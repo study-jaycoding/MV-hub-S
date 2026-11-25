@@ -22,7 +22,7 @@ def asset_name_options(project: str, request: Request) -> dict:
     return {"preserve_name": True} if preserve_asset_name(project, request) else {}
 
 
-def project_name_errors():
+async def project_name_errors():
     try:
         yield
     except repo.ProjectNameConflictError as exc:

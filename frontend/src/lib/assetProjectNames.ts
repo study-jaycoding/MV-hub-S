@@ -9,8 +9,9 @@ export function sameAssetProject(a: string, b: string, aliases: Readonly<Record<
   return currentAssetProject(a, aliases) === currentAssetProject(b, aliases);
 }
 
-export function assetProjectScope(name: string, ids: Readonly<Record<string, string>>): string {
-  return Object.prototype.hasOwnProperty.call(ids, name) ? `\u0000project:${ids[name]}` : name;
+export function assetProjectScope(name: string, ids: Readonly<Record<string, string>>, linked: ReadonlySet<string>, aliases: Readonly<Record<string, string>>): string {
+  return linked.has(currentAssetProject(name, aliases)) && Object.prototype.hasOwnProperty.call(ids, name)
+    ? `\u0000project:${ids[name]}` : name;
 }
 
 export function assetDrawingForProject(view: CommentDrawingView, project: string, aliases: Readonly<Record<string, string>>) {

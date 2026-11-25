@@ -45,16 +45,14 @@ export function useAssetProjectData({
   const [definitionIds, setProjectIds] = useState<Record<string, string>>({});
   const [aliases, setAliases] = useState<Record<string, string>>({});
   const projectIds = useMemo(() => {
-    const ids: Record<string, string> = Object.create(null);
+    const ids: Record<string, string> = Object.assign(Object.create(null), definitionIds);
     const definitionId = (name: string) => Object.prototype.hasOwnProperty.call(definitionIds, name) ? definitionIds[name] : undefined;
-    for (const name of linkedProjects) {
-      const former = Object.keys(aliases).find((old) => aliases[old] === name && definitionId(old));
-      const id = definitionId(name) || (former ? definitionId(former) : undefined);
-      if (id) ids[name] = id;
+    for (const [old, name] of Object.entries(aliases)) {
+      const id = definitionId(name) || definitionId(old);
+      if (id) ids[name] = ids[old] = id;
     }
-    for (const [old, name] of Object.entries(aliases)) if (ids[name]) ids[old] = ids[name];
     return ids;
-  }, [definitionIds, linkedProjects, aliases]);
+  }, [definitionIds, aliases]);
   // 찾을 수 없는 폴더 이름 — 목록 조회는 디스크를 일부러 안 봐서, 있음 여부는 등록 목록에서 받는다.
   const [missingProjects, setMissingProjects] = useState<string[]>([]);
   const [project, setProject] = useState("");

@@ -16,9 +16,9 @@ def manual_names(owner: str) -> tuple[str, ...]:
                  if restored or m.get("owner", "") in (owner, "", DEFAULT_WORKER_ID))
 
 
-def cache_projects(projects: list[dict], owner: str) -> None:
+def cache_projects(projects: list[dict], owner: str) -> dict[str, str]:
     with active_account.pinned_account_scope():
-        repo.cache_projects(projects, owner_uid=owner, manual_names=manual_names(owner))
+        return repo.cache_projects(projects, owner_uid=owner, manual_names=manual_names(owner))
 
 
 def preserve_name(name: str, owner: str) -> bool:

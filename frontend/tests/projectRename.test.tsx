@@ -35,7 +35,7 @@ it("old saved selection resolves only through valid aliases and keeps project ta
   let tabs!: ReturnType<typeof useViewTabs<{ dir: string }>>;
   function Host() {
     data = useAssetProjectData({});
-    tabs = useViewTabs({ scope: assetProjectScope(data.project, data.projectIds), read: () => ({ dir: "root" }),
+    tabs = useViewTabs({ scope: assetProjectScope(data.project, data.projectIds, data.linkedProjects, data.aliases), read: () => ({ dir: "root" }),
       apply: () => {}, canLeave: () => true, keyOf: (view) => view.dir });
     return null;
   }
@@ -89,7 +89,7 @@ it("old watcher notifications refresh the current project and comments", async (
   expect(mocks.comments).toHaveBeenCalledOnce();
 });
 
-it("manual names remain exact and never acquire an automatic project ID", async () => {
+it("manual names keep display IDs while only automatic mounts use ID tab scopes", async () => {
   expect(currentAssetProject("before", { Before: "After" })).toBe("before");
   expect(sameAssetProject("Before", "After", { Before: "After" })).toBe(true);
   expect(sameAssetProject("before", "After", { Before: "After" })).toBe(false);
@@ -98,10 +98,20 @@ it("manual names remain exact and never acquire an automatic project ID", async 
   let data!: ReturnType<typeof useAssetProjectData>;
   function Host() { data = useAssetProjectData({}); return null; }
   await act(async () => root.render(<Host />)); await settle();
-  expect(data.projectIds.Before).toBeUndefined();
-  expect(assetProjectScope("Before", data.projectIds)).toBe("Before");
-  expect(assetProjectScope("toString", {})).toBe("toString");
-  expect(assetProjectScope("project:pid", {})).not.toBe(assetProjectScope("After", { After: "pid" }));
+  expect(data.projectIds.Before).toBe("pid");
+  expect(assetProjectScope("Before", data.projectIds, data.linkedProjects, data.aliases)).toBe("Before");
+  expect(assetProjectScope("toString", {}, new Set(), {})).toBe("toString");
+  expect(assetProjectScope("project:pid", {}, new Set(), {})).not.toBe(assetProjectScope("After", { After: "pid" }, new Set(["After"]), {}));
+});
+
+it("project display IDs survive responses without linked mounts", async () => {
+  mocks.assetProjects.mockResolvedValue({ projects: ["Before"], default: "Before" });
+  mocks.projects.mockResolvedValue({ projects: [{ id: "pid", name: "Before", former_names: ["Earlier"] }] });
+  let data!: ReturnType<typeof useAssetProjectData>;
+  function Host() { data = useAssetProjectData({}); return null; }
+  await act(async () => root.render(<Host />)); await settle();
+  expect(data.projectIds).toEqual({ Before: "pid", Earlier: "pid" });
+  expect(assetProjectScope("Before", data.projectIds, data.linkedProjects, data.aliases)).toBe("Before");
 });
 
 it("drawing preview uses the current screen token without changing the stored target", () => {

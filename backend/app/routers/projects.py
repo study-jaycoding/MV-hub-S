@@ -83,10 +83,10 @@ def list_projects(
             with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
                 data = _proxy.proxy_get("/api/projects", request)
                 if isinstance(data, dict):
-                    try:
-                        project_names.cache_projects(data.get("projects") or [], actor_id(request))
-                    except repo.ProjectNameConflictError as exc:
-                        raise HTTPException(status_code=409, detail=str(exc)) from exc
+                    warnings = project_names.cache_projects(data.get("projects") or [], actor_id(request))
+                    for p in data.get("projects") or []:
+                        if isinstance(p, dict) and p.get("id") in warnings:
+                            p["local_sync_warning"] = warnings[p["id"]]
                     if tab != "team":  # 내 작업 탭만 로컬 카운트로 덮어씀
                         counts = repo.local_project_counts()
                         for p in data.get("projects") or []:
@@ -397,11 +397,12 @@ def update_project(pid: str, body: ProjectUpdate, request: Request):
     with active_account.pinned_account_scope():
         if _proxy.proxying():
             with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                before = repo.get_project(pid) if body.name is not None else None
                 updated = _proxy.proxy_json("PATCH", f"/api/projects/{pid}", body=body.model_dump())
-                try:
-                    project_names.cache_projects([updated], actor_id(request))
-                except repo.ProjectNameConflictError as exc:
-                    raise HTTPException(status_code=409, detail=f"서버 이름은 변경됐지만 이 PC 반영은 보류됨: {exc}") from exc
+                warnings = project_names.cache_projects([updated], actor_id(request))
+                if pid in warnings:
+                    prefix = "서버 이름은 변경됐지만 이 PC 반영은 보류됨" if before and before["name"] != updated["name"] else "이 PC 반영은 보류됨"
+                    updated["local_sync_warning"] = f"{prefix}: {warnings[pid]}"
                 if body.name is not None or body.archived is not None or body.render_root_path is not None:
                     asset_watcher.unwatch(asset_watcher.auto_registration_id(pid))
                 return updated
@@ -480,13 +481,12 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
                 "POST", "/api/projects/assign", params={"tab": "team"}, body=body.model_dump()
             )
         # 내 작업(로컬) 귀속 — 프로젝트 정의는 서버에 있으므로 검증 통과를 위해 먼저 미러(캐시).
+        cache_warnings = {}
         if _proxy.proxying() and body.project_id:
             try:
                 with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
                     data = _proxy.proxy_json("GET", "/api/projects")
-                    project_names.cache_projects(data.get("projects") or [] if isinstance(data, dict) else [], actor_id(request))
-            except repo.ProjectNameConflictError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
+                    cache_warnings = project_names.cache_projects(data.get("projects") or [] if isinstance(data, dict) else [], actor_id(request))
             except Exception:  # noqa: BLE001
                 pass
         _require_assign_target(request, body.project_id)
@@ -569,7 +569,8 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
             except Exception:  # noqa: BLE001
                 pass
         notice = delivery_notice(body.generation_ids, body.project_id, verified) if tab != "team" else {}
-        return {"ok": True, "updated": n, "team_synced": team_synced, **notice}
+        return {"ok": True, "updated": n, "team_synced": team_synced, **notice,
+                **({"local_sync_warnings": cache_warnings} if cache_warnings else {})}
 
 
 # ── 프로젝트 멤버·역할 (v02 RBAC PART 1) ───────────────────────────────────

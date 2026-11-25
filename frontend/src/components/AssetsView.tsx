@@ -273,7 +273,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   const isResolveLibraryRoot = dir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase() === "@davinci";
 
   const folderTabs = useAssetFolderTabs({
-    scope: `${myId}\u0000${workspaceId ?? ""}\u0000${assetProjectScope(project, projectIds)}`,
+    scope: `${myId}\u0000${workspaceId ?? ""}\u0000${assetProjectScope(project, projectIds, linkedProjects, aliases)}`,
     read: () => ({ dir, query, typeFilter, activeColors, activeTags, sourceOnly, commentOnly, grayOn,
       sortField, sortDir, scale, fit, layout, folderScale, folderFit, folderLayout, groupByDate, folderMode, folderModePath, scrollTop: gridRef.current?.scrollTop ?? 0 }),
     canLeave: () => canLeaveCommentRef.current(),

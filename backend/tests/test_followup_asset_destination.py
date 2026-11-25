@@ -72,6 +72,44 @@ def test_rename_reuses_pending_destination_and_old_upload_name(storage, monkeypa
     assert conn.execute("SELECT project_name FROM asset_destination_outbox").fetchone()[0] == "Project"
 
 
+@pytest.mark.parametrize("renamed", [False, True])
+def test_restored_upload_admission_resolves_mapped_auto_mount(storage, monkeypatch, renamed):
+    import asyncio
+    import io
+    import json
+    from fastapi import UploadFile
+    from starlette.requests import Request
+    from app import repo
+    from app.routers import assets
+    from app.services import asset_mounts
+
+    conn, base = storage
+    root = base / "assets"
+    (root / "selected").mkdir(parents=True)
+    monkeypatch.setattr(destination.config, "DATA_DIR", base)
+    conn.execute("INSERT INTO app_setting(key,value) VALUES(?,?)", (asset_mounts.restore_key(),
+        json.dumps({"id": "restore-admission", "confirmed": [{"name": "Project", "path": str(root)}]})))
+    if renamed:
+        repo.update_project_identity("p", name="Renamed")
+    monkeypatch.setattr(assets, "ASSETS_ROOT", base / "local-assets")
+    monkeypatch.setattr(assets, "_owner_mounts", lambda owner: [])
+    monkeypatch.setattr(assets, "_auto_project_mounts", lambda *a, **k: [
+        {"name": "Renamed" if renamed else "Project", "project_id": "p", "path": r"Z:\mapped-assets"}])
+    resolved = []
+    def resolve(path):
+        resolved.append(path)
+        assert path == r"Z:\mapped-assets"
+        return root
+    monkeypatch.setattr(assets, "_resolve_mount_path", resolve)
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": ("127.0.0.1", 1)})
+    result = asyncio.run(assets.upload_assets(request, project="Project", dir="selected",
+        files=[UploadFile(io.BytesIO(PNG), filename="mapped.png")]))
+    assert result["queued"] and resolved
+    row = conn.execute("SELECT root_path,project_name FROM asset_destination_outbox").fetchone()
+    assert asset_mounts.normalized_path(row["root_path"]) == asset_mounts.normalized_path(root)
+    assert row["project_name"] == ("Renamed" if renamed else "Project")
+
+
 def test_folder_conflict_never_overwrites_and_different_folder_has_own_intent(storage, monkeypatch):
     conn, base = storage
     register(conn, base, monkeypatch)

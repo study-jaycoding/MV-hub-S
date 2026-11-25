@@ -1244,7 +1244,7 @@ async def _queue_folder_upload(request, project, relative_dir, files):
             known = repo.known_project_name(conn, project)
         auto = None if registered else next((m for m in _auto_project_mounts(request)
             if identity and m["project_id"] == identity["id"]
-            and project_names.allowed_mount(state, m, actor_id(request))), None)
+            and _allowed_mount(state, m, owner)), None)
         mount = manual or auto
         if mount:
             if auto:

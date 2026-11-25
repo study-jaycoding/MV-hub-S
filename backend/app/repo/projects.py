@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import ntpath
+import json
 from typing import Any, Optional
 
 from ..db import get_connection
@@ -113,14 +114,18 @@ def _reserve_name(conn: sqlite3.Connection, name: str, pid: str) -> None:
     conn.execute("INSERT OR IGNORE INTO project_name_alias(name,project_id) VALUES(?,?)", (name, pid))
 
 
-def _move_asset_names(conn: sqlite3.Connection, pid: str, old_names: list[str], new_name: str,
-                      *, owner_uid: Optional[str] = None) -> None:
-    """이름 소유권을 입증한 행만 옮긴다. 값 충돌은 병합하지 않고 전체 롤백한다."""
-    scopes = {
+def _asset_name_scopes(owner_uid: Optional[str]) -> dict:
+    return {
         "asset_meta": (" AND owner_uid=?", [owner_uid]) if owner_uid is not None else ("", []),
         "asset_comment": (" AND is_private=1 AND author=?", [owner_uid]) if owner_uid is not None else ("", []),
         "asset_comment_read": (" AND worker_id=?", [owner_uid]) if owner_uid is not None else ("", []),
     }
+
+
+def _move_asset_names(conn: sqlite3.Connection, pid: str, old_names: list[str], new_name: str,
+                      *, owner_uid: Optional[str] = None) -> None:
+    """이름 소유권을 입증한 행만 옮긴다. 값 충돌은 병합하지 않고 전체 롤백한다."""
+    scopes = _asset_name_scopes(owner_uid)
     names = set(old_names)
     for table, (scope, args) in scopes.items():
         for name in old_names:
@@ -418,39 +423,16 @@ def update_project_identity(
 
 
 def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] = None,
-                   manual_names: tuple[str, ...] = ()) -> None:
+                   manual_names: tuple[str, ...] = ()) -> dict[str, str]:
     """서버 프로젝트 정의(id·이름·보관)를 로컬 project 테이블에 미러 — 로컬 우선에서 (1) assign 검증,
-    (2) 생성 카드의 project_name 해석이 로컬에서 되게 한다. 멱등 upsert(없으면 추가, 있으면 갱신)."""
-    if not projects:
-        return
-    # 프로젝트별 UPSERT+SELECT+UPDATE 반복(최대 3N 호출)을 소수 배치로(R6 2-G).
-    # 중복 project ID 입력의 현행 순차 의미 보존: UPSERT 최종 상태=마지막 입력
-    # (executemany 순서), unknown backfill 값=첫 team 입력(setdefault — 순차 실행에서
-    # 첫 team 입력이 backfill 을 소진하던 것과 동일).
-    upsert_args: list[tuple] = []
+    (2) 생성 카드의 project_name 해석이 로컬에서 되게 한다. 멱등 upsert(없으면 추가, 있으면 갱신).
+    owner_uid 생략·None은 정의만 미러하며 이름 기반 자료와 별칭은 건드리지 않는다."""
+    if owner_uid is not None and not isinstance(owner_uid, str):
+        raise TypeError("cache_projects owner_uid must be a string or None")
+    warnings: dict[str, str] = {}
     team_targets: dict[str, tuple[str, Optional[str]]] = {}
-    for p in projects:
-        pid = p.get("id") if isinstance(p, dict) else None
-        if not pid:
-            continue
-        workspace_scope, workspace_id, workspace_name = workspace_columns(p)
-        upsert_args.append(
-            (
-                pid,
-                p.get("name") or "",
-                p.get("kind") or "team",
-                p.get("created_by"),
-                1 if p.get("archived") else 0,
-                (p.get("render_root_path") or None),
-                workspace_scope,
-                workspace_id,
-                workspace_name,
-            )
-        )
-        if workspace_scope == "team" and workspace_id:
-            team_targets.setdefault(pid, (workspace_id, workspace_name))
-    if not upsert_args:
-        return
+    if not projects:
+        return warnings
     backfilled_ids: list[str] = []
     with get_connection() as conn:
         # UPSERT·unknown SELECT·backfill UPDATE 를 한 트랜잭션으로(코덱스 P2) — 사이에
@@ -460,43 +442,67 @@ def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] =
             if not isinstance(p, dict) or not p.get("id"):
                 continue
             pid, name = p["id"], p.get("name") or ""
-            current = conn.execute("SELECT name FROM project WHERE id=?", (pid,)).fetchone()
-            old_names = list(dict.fromkeys([
-                *([current["name"]] if current else []),
-                *(p.get("former_names") or []),
-                *[r["name"] for r in conn.execute("SELECT name FROM project_name_alias WHERE project_id=?", (pid,))],
-            ]))
-            renamed = any(old != name for old in old_names)
-            if not renamed:
-                continue
-            for candidate in [*old_names, name]:
-                if any(conn.execute("SELECT LOWER(TRIM(?))=LOWER(TRIM(?))", (candidate, manual)).fetchone()[0]
-                       for manual in manual_names):
-                    raise ProjectNameConflictError("수동 등록 폴더와 이름이 겹쳐 이 PC 반영을 보류했습니다")
-                if (_reserved_name_owner(conn, candidate) not in (None, pid)
-                        or _active_name_owner(conn, candidate, exclude_id=pid)):
-                    raise ProjectNameConflictError("프로젝트 이름 소유가 모호해 이 PC 반영을 보류했습니다")
-            _move_asset_names(conn, pid, old_names, name, owner_uid=owner_uid)
-            for candidate in [*old_names, name]:
-                _reserve_name(conn, candidate, pid)
-        conn.executemany(
-            "INSERT INTO project(id, name, kind, created_by, archived, render_root_path, "
-            "workspace_scope, workspace_id, workspace_name) "
-            "VALUES(?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, archived=excluded.archived, "
-            "render_root_path=excluded.render_root_path, "
-            "workspace_scope=CASE WHEN excluded.workspace_scope='unknown' "
-            "THEN project.workspace_scope ELSE excluded.workspace_scope END, "
-            "workspace_id=CASE WHEN excluded.workspace_scope='unknown' "
-            "THEN project.workspace_id ELSE excluded.workspace_id END, "
-            "workspace_name=CASE WHEN excluded.workspace_scope='unknown' "
-            "THEN project.workspace_name ELSE excluded.workspace_name END",
-            upsert_args,
-        )
-        # 구서버의 누락 필드는 기존 명시 연결을 지우지 않는다.
-        for p in projects:
-            if isinstance(p, dict) and p.get("id") and "asset_root_path" in p:
-                _set_asset_root(conn, p["id"], p.get("asset_root_path") or None)
+            workspace_scope, workspace_id, workspace_name = workspace_columns(p)
+            # 충돌한 프로젝트의 옛 정의도 보존해야 구서버 응답으로 재시도할 수 있다.
+            conn.execute("SAVEPOINT project_cache")
+            try:
+                if owner_uid is not None:
+                    current = conn.execute("SELECT name FROM project WHERE id=?", (pid,)).fetchone()
+                    pending_key = f"project_name_pending:{pid}:{owner_uid}"
+                    pending = conn.execute("SELECT value FROM app_setting WHERE key=?", (pending_key,)).fetchone()
+                    old_names = list(dict.fromkeys([
+                        *([current["name"]] if current else []),
+                        *(json.loads(pending["value"]) if pending else []),
+                        *(p.get("former_names") or []),
+                        *[r["name"] for r in conn.execute("SELECT name FROM project_name_alias WHERE project_id=?", (pid,))],
+                    ]))
+                    renamed = any(old != name for old in old_names)
+                    pending_alias = renamed and any(_reserved_name_owner(conn, n) != pid for n in [*old_names, name])
+                    pending_rows = renamed and any(conn.execute(
+                        f"SELECT 1 FROM {table} WHERE project<>? AND LOWER(TRIM(project))=LOWER(TRIM(?)){scope} LIMIT 1",
+                        [name, old, *args],
+                    ).fetchone() for table, (scope, args) in _asset_name_scopes(owner_uid).items() for old in old_names)
+                    if pending_alias or pending_rows:
+                        for candidate in [*old_names, name]:
+                            if any(conn.execute("SELECT LOWER(TRIM(?))=LOWER(TRIM(?))", (candidate, manual)).fetchone()[0]
+                                   for manual in manual_names):
+                                raise ProjectNameConflictError("수동 등록 폴더와 이름이 겹쳐 이 PC 반영을 보류했습니다")
+                            if (_reserved_name_owner(conn, candidate) not in (None, pid)
+                                    or _active_name_owner(conn, candidate, exclude_id=pid)):
+                                raise ProjectNameConflictError("프로젝트 이름 소유가 모호해 이 PC 반영을 보류했습니다")
+                        _move_asset_names(conn, pid, old_names, name, owner_uid=owner_uid)
+                        for candidate in [*old_names, name]:
+                            _reserve_name(conn, candidate, pid)
+                conn.execute(
+                    "INSERT INTO project(id, name, kind, created_by, archived, render_root_path, "
+                    "workspace_scope, workspace_id, workspace_name) VALUES(?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, archived=excluded.archived, "
+                    "render_root_path=excluded.render_root_path, "
+                    "workspace_scope=CASE WHEN excluded.workspace_scope='unknown' "
+                    "THEN project.workspace_scope ELSE excluded.workspace_scope END, "
+                    "workspace_id=CASE WHEN excluded.workspace_scope='unknown' "
+                    "THEN project.workspace_id ELSE excluded.workspace_id END, "
+                    "workspace_name=CASE WHEN excluded.workspace_scope='unknown' "
+                    "THEN project.workspace_name ELSE excluded.workspace_name END",
+                    (pid, name, p.get("kind") or "team", p.get("created_by"), 1 if p.get("archived") else 0,
+                     p.get("render_root_path") or None, workspace_scope, workspace_id, workspace_name),
+                )
+                # 구서버의 누락 필드는 기존 명시 연결을 지우지 않는다.
+                if "asset_root_path" in p:
+                    _set_asset_root(conn, pid, p.get("asset_root_path") or None)
+                if owner_uid is not None:
+                    conn.execute("DELETE FROM app_setting WHERE key=?", (pending_key,))
+            except ProjectNameConflictError as exc:
+                conn.execute("ROLLBACK TO project_cache")
+                conn.execute("INSERT INTO app_setting(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                             (pending_key, json.dumps(old_names)))
+                warnings[pid] = str(exc)
+            else:
+                warnings.pop(pid, None)
+                if workspace_scope == "team" and workspace_id:
+                    team_targets.setdefault(pid, (workspace_id, workspace_name))
+            finally:
+                conn.execute("RELEASE project_cache")
         if team_targets:
             # 실제 unknown→team 으로 바뀌는 행만 수집(telemetry 대상 계약) 후 배치 UPDATE.
             pids = list(team_targets)
@@ -534,6 +540,7 @@ def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] =
             mark_telemetry_dirty(backfilled_ids)
         except Exception:  # noqa: BLE001 — 프로젝트 캐시는 텔레메트리 실패와 무관하게 유효
             pass
+    return warnings
 
 
 def set_project_workspace(pid: str, workspace: Optional[dict[str, Any]]) -> bool:

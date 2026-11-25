@@ -643,6 +643,7 @@ class FinalReviewIn(BaseModel):
 # ── 프로젝트(작업 묶음) ───────────────────────────────────────────────────
 class ProjectOut(BaseModel):
     former_names: list[str] = Field(default_factory=list)
+    local_sync_warning: Optional[str] = None
     id: str
     name: str
     kind: str = "team"  # 'team' | 'personal'
