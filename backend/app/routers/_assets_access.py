@@ -8,6 +8,35 @@ from .. import rbac, repo
 from ..config import AUTH_ENABLED
 from ..deps import require_project_role
 from ..services.request_guards import require_loopback_request
+from ..usecases import project_names
+
+
+def preserve_asset_name(project: str, request: Request) -> bool:
+    from . import _proxy
+    from ..deps import actor_id
+
+    return not _proxy.is_shared_team_server() and project_names.preserve_name(project, actor_id(request))
+
+
+def asset_name_options(project: str, request: Request) -> dict:
+    return {"preserve_name": True} if preserve_asset_name(project, request) else {}
+
+
+def project_name_errors():
+    try:
+        yield
+    except repo.ProjectNameConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def asset_name(project: str, request: Request, *, local: bool = True) -> str:
+    from . import _proxy
+    from ..deps import actor_id
+
+    try:
+        return project_names.asset_name(project, actor_id(request), local=local and not _proxy.is_shared_team_server())
+    except repo.ProjectNameConflictError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 def require_mount_manager(request: Request) -> None:

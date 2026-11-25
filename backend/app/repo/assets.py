@@ -16,6 +16,7 @@ from ._common import (
 from ._visibility import alert_comment_visibility_clause as _alert_visibility_clause
 from .comment_drawings import TOMBSTONE, record_tombstones, require as require_comment_tables
 from .identity import resolve_display_names
+from .projects import asset_project_name
 
 
 def _name_comments(
@@ -46,7 +47,7 @@ def _empty_asset_meta() -> dict[str, Any]:
 
 # ── 분리 창(Assets 파일 브라우저) 파일별 메타데이터 ───────────────────────
 def get_asset_meta(
-    project: str, viewer_uid: str = ""
+    project: str, viewer_uid: str = "", *, preserve_name: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """파일별 메타 { path: {is_source, source_name, tags, comment, color,
     comment_count, has_unread} }. 메타(소스/태그/컬러/노트)는 **viewer_uid 개인 것만**
@@ -55,6 +56,7 @@ def get_asset_meta(
     out: dict[str, dict[str, Any]] = {}
     worker_id = viewer_uid
     with get_connection() as conn:
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         for r in conn.execute(
             "SELECT path, is_source, source_name, tags, comment, color "
             "FROM asset_meta WHERE project=? AND owner_uid=?",
@@ -93,10 +95,11 @@ def get_asset_meta(
 
 # ── 파일 코멘트 스레드(공유 + 내 비공개) ──────────────────────────────────
 def list_asset_comments(
-    project: str, path: str, viewer_uid: str = ""
+    project: str, path: str, viewer_uid: str = "", *, preserve_name: bool = False,
 ) -> list[dict[str, Any]]:
     """공유 코멘트 전부 + 비공개는 내 것만. 남의 비공개는 이 DB 에 있어도(이관 DB 등) 숨긴다."""
     with get_connection() as conn:
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         rows = conn.execute(
             "SELECT c.id, c.author, w.name AS worker_name, c.text, c.created_at, "
             "c.parent_id, c.is_private AS private "
@@ -112,10 +115,11 @@ def list_asset_comments(
 
 
 def list_private_asset_comments(
-    project: str, path: str, author: str
+    project: str, path: str, author: str, *, preserve_name: bool = False,
 ) -> list[dict[str, Any]]:
     """내 비공개 코멘트만 — 서버 모드에서 서버 스레드에 로컬 비공개를 합칠 때 쓴다."""
     with get_connection() as conn:
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         rows = conn.execute(
             "SELECT c.id, c.author, w.name AS worker_name, c.text, c.created_at, "
             "c.parent_id, 1 AS private "
@@ -130,9 +134,10 @@ def list_private_asset_comments(
         return out
 
 
-def private_asset_comment_counts(project: str, author: str) -> dict[str, int]:
+def private_asset_comment_counts(project: str, author: str, *, preserve_name: bool = False) -> dict[str, int]:
     """경로별 내 비공개 코멘트 수 — 서버 모드에서 배지 수에 합산."""
     with get_connection() as conn:
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         return {
             r["path"]: r["cnt"]
             for r in conn.execute(
@@ -161,7 +166,7 @@ def add_asset_comment(
     parent_id: Optional[str] = None,
     muted: bool = False,
     is_private: bool = False,
-    allow_external_parent: bool = False,
+    allow_external_parent: bool = False, *, preserve_name: bool = False,
 ) -> str:
     cid = new_id()
     with get_connection() as conn:
@@ -172,6 +177,7 @@ def add_asset_comment(
         # 허용한다. 부모가 '로컬에 있는데' 다른 스레드면 허용 여부와 무관하게 오류.
         conn.execute("BEGIN IMMEDIATE")
         try:
+            project = asset_project_name(conn, project, preserve_name=preserve_name)
             if parent_id:
                 parent = conn.execute(
                     "SELECT project, path FROM asset_comment WHERE id=?", (parent_id,)
@@ -283,8 +289,10 @@ def delete_asset_comment(comment_id: str, worker_id: str) -> None:
             raise
 
 
-def mark_asset_comments_read(worker_id: str, project: str, path: str) -> None:
+def mark_asset_comments_read(worker_id: str, project: str, path: str, *, preserve_name: bool = False) -> None:
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         conn.execute(
             "INSERT INTO asset_comment_read(worker_id, project, path, read_at) "
             "VALUES(?,?,?, datetime('now')) "
@@ -599,17 +607,17 @@ def set_asset_source(
     name: Optional[str],
     is_source: bool,
     owner_uid: str = "",
-    content_sha: Optional[str] = None,
+    content_sha: Optional[str] = None, *, preserve_name: bool = False,
 ) -> None:
     set_asset_sources_batch(
         [(project, path, name, is_source, content_sha)],
-        owner_uid,
+        owner_uid, preserve_name=preserve_name,
     )
 
 
 def set_asset_sources_batch(
     items: list[tuple[str, str, Optional[str], bool, Optional[str]]],
-    owner_uid: str = "",
+    owner_uid: str = "", *, preserve_name: bool = False,
 ) -> int:
     """여러 파일의 소스 지정을 한 트랜잭션으로 저장한다.
 
@@ -621,6 +629,7 @@ def set_asset_sources_batch(
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         for project, path, name, is_source, content_sha in items:
+            project = asset_project_name(conn, project, preserve_name=preserve_name)
             _ensure_asset_meta(conn, project, path, owner_uid)
             conn.execute(
                 "UPDATE asset_meta SET is_source=?, source_name=? "
@@ -655,7 +664,7 @@ def list_source_metas(owner_uid: str = "") -> list[tuple[str, str, Optional[str]
     return [(r["project"], r["path"], r["content_sha"]) for r in rows]
 
 
-def relink_asset_path(project: str, old_path: str, new_path: str, owner_uid: str = "") -> None:
+def relink_asset_path(project: str, old_path: str, new_path: str, owner_uid: str = "", *, preserve_name: bool = False) -> None:
     """소스 파일을 새 경로에서 찾으면 asset_meta 의 path 를 갱신(자가 치유).
     새 경로 행이 이미 있으면(그 파일에 태그·컬러만 달아둔 경우 등) 그 행을 지우지 않고, 옛 행의
     소스·메타를 보완 병합(새 행에 없는 값만 옛 값으로)해 PK 충돌을 피하면서 소스를 보존한다.
@@ -667,6 +676,7 @@ def relink_asset_path(project: str, old_path: str, new_path: str, owner_uid: str
         # 두 SELECT 도 트랜잭션 안으로(R6 assets-2) — 읽기 뒤 다른 요청이 old/new 행을
         # 바꾸면 낡은 판정으로 병합·삭제해 덮어쓰기·PK 경합이 났다.
         conn.execute("BEGIN IMMEDIATE")
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         old = conn.execute(
             "SELECT is_source, source_name, content_sha, tags, comment, color FROM asset_meta "
             "WHERE project=? AND path=? AND owner_uid=?",
@@ -704,12 +714,12 @@ def relink_asset_path(project: str, old_path: str, new_path: str, owner_uid: str
             raise
 
 
-def set_asset_tags(project: str, path: str, tags: list[str], owner_uid: str = "") -> None:
-    set_asset_tags_batch([(project, path, tags)], owner_uid)
+def set_asset_tags(project: str, path: str, tags: list[str], owner_uid: str = "", *, preserve_name: bool = False) -> None:
+    set_asset_tags_batch([(project, path, tags)], owner_uid, preserve_name=preserve_name)
 
 
 def set_asset_tags_batch(
-    items: list[tuple[str, str, list[str]]], owner_uid: str = ""
+    items: list[tuple[str, str, list[str]]], owner_uid: str = "", *, preserve_name: bool = False,
 ) -> int:
     """여러 파일의 태그를 한 트랜잭션으로 저장한다.
 
@@ -721,6 +731,7 @@ def set_asset_tags_batch(
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         for project, path, tags in items:
+            project = asset_project_name(conn, project, preserve_name=preserve_name)
             _ensure_asset_meta(conn, project, path, owner_uid)
             conn.execute(
                 "UPDATE asset_meta SET tags=? WHERE project=? AND path=? AND owner_uid=?",
@@ -735,7 +746,7 @@ def set_asset_tags_batch(
 
 
 def apply_asset_tag_ops(
-    items: list[tuple[str, str, list[str], list[str]]], owner_uid: str = ""
+    items: list[tuple[str, str, list[str], list[str]]], owner_uid: str = "", *, preserve_name: bool = False,
 ) -> list[list[str]]:
     """``(project, path, add, remove)`` 마다 지금 태그를 읽어 remove 를 빼고 add 를 끝에(없는 것만) 더한다.
 
@@ -748,6 +759,7 @@ def apply_asset_tag_ops(
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         for project, path, add, remove in items:
+            project = asset_project_name(conn, project, preserve_name=preserve_name)
             _ensure_asset_meta(conn, project, path, owner_uid)
             row = conn.execute(
                 "SELECT tags FROM asset_meta WHERE project=? AND path=? AND owner_uid=?",
@@ -765,9 +777,11 @@ def apply_asset_tag_ops(
 
 
 def set_asset_comment(
-    project: str, path: str, comment: Optional[str], owner_uid: str = ""
+    project: str, path: str, comment: Optional[str], owner_uid: str = "", *, preserve_name: bool = False,
 ) -> None:
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        project = asset_project_name(conn, project, preserve_name=preserve_name)
         _ensure_asset_meta(conn, project, path, owner_uid)
         conn.execute(
             "UPDATE asset_meta SET comment=? WHERE project=? AND path=? AND owner_uid=?",
@@ -775,12 +789,12 @@ def set_asset_comment(
         )
 
 
-def set_asset_color(project: str, path: str, color: Optional[str], owner_uid: str = "") -> None:
-    set_asset_colors_batch([(project, path)], color, owner_uid)
+def set_asset_color(project: str, path: str, color: Optional[str], owner_uid: str = "", *, preserve_name: bool = False) -> None:
+    set_asset_colors_batch([(project, path)], color, owner_uid, preserve_name=preserve_name)
 
 
 def set_asset_colors_batch(
-    items: list[tuple[str, str]], color: Optional[str], owner_uid: str = ""
+    items: list[tuple[str, str]], color: Optional[str], owner_uid: str = "", *, preserve_name: bool = False,
 ) -> int:
     """여러 파일에 같은 색상을 한 트랜잭션으로 저장한다."""
     if not items:
@@ -788,6 +802,7 @@ def set_asset_colors_batch(
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         for project, path in items:
+            project = asset_project_name(conn, project, preserve_name=preserve_name)
             _ensure_asset_meta(conn, project, path, owner_uid)
             conn.execute(
                 "UPDATE asset_meta SET color=? WHERE project=? AND path=? AND owner_uid=?",

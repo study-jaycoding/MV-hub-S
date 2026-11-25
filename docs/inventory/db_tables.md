@@ -10,7 +10,7 @@
 - **쓰는 모듈** = 리터럴 안의 `INSERT INTO`·`REPLACE INTO`·`UPDATE`·`DELETE FROM <테이블>`, **읽는 모듈** = `FROM`·`JOIN <테이블>`. 테이블 이름 자체를 `{}` 로 끼워 조립한 SQL 과 `FROM a, b` 의 둘째 이름은 못 잡는다 — **빈칸이 '아무도 안 쓴다'는 뜻은 아니다.** 경로는 `backend/app/` 을 뗀 것이다.
 - 컬럼은 싣지 않는다. 정의 파일의 `CREATE TABLE` 과 그 뒤 `ALTER TABLE … ADD COLUMN` 마이그레이션을 본다.
 
-테이블 128개.
+테이블 129개.
 
 | 테이블 | DB | 정의 파일 | 쓰는 모듈 | 읽는 모듈 |
 | --- | --- | --- | --- | --- |
@@ -26,14 +26,14 @@
 | `app_setting` | content DB | `backend/schema.sql` | `db.py` `db_migrations.py` `repo/account_cleanup.py` `repo/hf_balance.py` `repo/identity.py` `repo/mcp_v2.py` `repo/scene_notebook.py` `repo/slack_notifications.py` `routers/db_transfer.py` `routers/publish.py` `services/asset_mounts.py` `services/asset_registry.py` `services/auth.py` `services/db_scrub.py` `services/update_activity.py` | `db_account_dbs.py` `db_migrations.py` `repo/account_cleanup.py` `repo/accounts.py` `repo/asset_locations.py` `repo/hf_balance.py` `repo/identity.py` `repo/mcp_v2.py` `repo/restore_generation.py` `repo/scene_notebook.py` `repo/slack_notifications.py` `routers/db_transfer.py` `services/asset_mounts.py` `services/asset_registry.py` `services/auth.py` `services/backup.py` `services/db_scrub.py` `services/update_activity.py` `services/worker_backup.py` |
 | `asset` | content DB | `backend/schema.sql` | `backend/cleanup_orphan_creators.py` `repo/generation_delete.py` `repo/generation_sync.py` `repo/generations.py` `repo/result_fingerprint.py` `repo/scene_keeps.py` `services/asset_backfill.py` | `repo/asset_sync.py` `repo/assets.py` `repo/folder_cover.py` `repo/generation_rows.py` `repo/generation_sync.py` `repo/generations.py` `repo/generations_query.py` `repo/identity.py` `repo/manage.py` `repo/manage_task_previews.py` `repo/manage_tasks.py` `repo/manage_telemetry.py` `repo/result_fingerprint.py` `repo/scene_keeps.py` `repo/share.py` `repo/trash.py` `services/asset_backfill.py` `services/thumbs.py` `services/update_activity.py` |
 | `asset_blob` | content DB | `db_asset_sync.py` | `repo/asset_sync.py` | `repo/asset_locations.py` `repo/asset_sync.py` `routers/asset_sync.py` `services/asset_destination.py` `services/asset_sync.py` |
-| `asset_comment` | content DB | `backend/schema.sql` | `repo/asset_comment_drawings.py` `repo/assets.py` | `repo/asset_comment_drawings.py` `repo/assets.py` |
+| `asset_comment` | content DB | `backend/schema.sql` | `repo/asset_comment_drawings.py` `repo/assets.py` `repo/projects.py` | `repo/asset_comment_drawings.py` `repo/assets.py` |
 | `asset_comment_drawing` | content DB | `backend/schema.sql` | — | — |
-| `asset_comment_read` | content DB | `backend/schema.sql` | `repo/assets.py` | `repo/assets.py` |
+| `asset_comment_read` | content DB | `backend/schema.sql` | `repo/assets.py` `repo/projects.py` | `repo/assets.py` `repo/projects.py` |
 | `asset_comment_request` | content DB | `backend/schema.sql` | — | — |
 | `asset_destination_outbox` | content DB | `db_asset_destination.py` | `repo/identity.py` `services/asset_destination.py` | `services/asset_destination.py` |
 | `asset_location` | content DB | `db_asset_sync.py` | `repo/asset_sync.py` `routers/assets.py` `services/asset_destination.py` `services/asset_sync.py` | `repo/asset_locations.py` `repo/asset_registry.py` `repo/asset_sync.py` `routers/asset_sync.py` `routers/assets.py` `services/asset_backfill.py` `services/asset_destination.py` `services/asset_sync.py` |
 | `asset_location_alias` | content DB | `db_asset_sync.py` | `repo/identity.py` | `repo/asset_sync.py` |
-| `asset_meta` | content DB | `backend/schema.sql` | `repo/assets.py` `repo/identity.py` | `db_migrations.py` `repo/assets.py` `repo/identity.py` `repo/sources.py` |
+| `asset_meta` | content DB | `backend/schema.sql` | `repo/assets.py` `repo/identity.py` `repo/projects.py` | `db_migrations.py` `repo/assets.py` `repo/identity.py` `repo/projects.py` `repo/sources.py` |
 | `asset_owner_folder` | content DB | `db_asset_sync.py` | `services/asset_sync.py` | `services/asset_sync.py` |
 | `asset_registry` | content DB | `backend/schema.sql` | `repo/asset_registry.py` `repo/projects.py` `services/asset_sync.py` | `repo/asset_registry.py` `services/asset_sync.py` |
 | `asset_registry_event` | content DB | `backend/schema.sql` | `repo/asset_registry.py` | `repo/asset_registry.py` |
@@ -99,6 +99,7 @@
 | `project_folder_link` | content DB | `repo/manage_schema.py` | `repo/manage.py` | `repo/manage.py` `repo/nas_results.py` `routers/assets.py` `services/asset_destination.py` |
 | `project_member` | content DB | `backend/schema.sql` | `repo/identity.py` `repo/project_membership.py` `repo/projects.py` | `db_migrations.py` `deps.py` `repo/asset_sync.py` `repo/edit_shares.py` `repo/final_moves.py` `repo/identity.py` `repo/manage_member_table.py` `repo/projects.py` `repo/slack_notifications.py` `routers/_share_authority.py` `services/asset_destination.py` |
 | `project_member_removed` | content DB | `backend/schema.sql` | `db_migrations.py` `repo/project_membership.py` | `repo/identity.py` `repo/project_membership.py` |
+| `project_name_alias` | content DB | `backend/schema.sql` | `repo/projects.py` | `repo/projects.py` `routers/assets.py` |
 | `project_planning` | content DB | `repo/manage_schema.py` | `repo/manage.py` | `repo/manage.py` `repo/manage_credit_plan.py` `repo/manage_member_table.py` `repo/manage_tasks.py` `repo/workspace_console.py` |
 | `project_task` | content DB | `repo/manage_schema.py` | `repo/manage_schema.py` `repo/manage_tasks.py` | `repo/manage.py` `repo/manage_schema.py` `repo/manage_task_activity.py` `repo/manage_tasks.py` |
 | `reference` | content DB | `backend/schema.sql` | `repo/asset_registry.py` `repo/asset_sync.py` `repo/gen_requests.py` `repo/generation_references.py` `repo/generation_sync.py` `repo/generations.py` `services/asset_backfill.py` | `repo/asset_registry.py` `repo/asset_sync.py` `repo/gen_requests.py` `repo/generation_rows.py` `repo/generation_sync.py` `repo/generations.py` `repo/history.py` `repo/identity.py` `repo/share.py` `repo/trash.py` `routers/assets.py` `services/asset_backfill.py` |

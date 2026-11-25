@@ -35,6 +35,7 @@ from starlette.background import BackgroundTask
 from . import _assets_access, assets_metadata
 from . import asset_registry as _asset_registry_api
 from .. import rbac, repo
+from ..usecases import project_names
 from ..repo import asset_registry as _registry_repo
 from ..config import (
     ASSETS_ROOT,
@@ -93,7 +94,7 @@ def _mounts_file() -> Path:
     로그인하면 data/db/acct/<email-slug>/asset_mounts.json, 미로그인/단독이면 레거시 위치."""
     return asset_mounts.mounts_file()
 
-router = APIRouter(prefix="/api/assets", tags=["assets"])
+router = APIRouter(prefix="/api/assets", tags=["assets"], dependencies=[Depends(_assets_access.project_name_errors)])
 router.include_router(assets_metadata.router)
 
 _PROMPT_IMPORT_PROJECT = asset_paths.PROMPT_IMPORT_PROJECT
@@ -283,9 +284,12 @@ def _resolve_mount_path(raw: str) -> Optional[Path]:
         pending.set()
 
 
-def _allowed_mount(state, mount) -> bool:
+def _allowed_mount(state, mount, owner: str) -> bool:
     if state is None:
         return True
+    if mount.get("project_id"):
+        resolved = _resolve_mount_path(mount["path"])
+        return project_names.allowed_mount(state, {**mount, "path": str(resolved or mount["path"])}, owner)
     if not any(pair["name"] == mount["name"] for pair in state["confirmed"]):
         return False
     resolved = _resolve_mount_path(mount["path"])
@@ -296,7 +300,7 @@ def _mount_dir(name: str, owner: str) -> Optional[Path]:
     """등록 이름 → 실제 폴더(그 계정 소유 안에서만 해석 — 남의 마운트엔 접근 못 함)."""
     state = _restore_state()
     for m in _owner_mounts(owner):
-        if m["name"] == name and _allowed_mount(state, m):
+        if m["name"] == name and _allowed_mount(state, m, owner):
             return _resolve_mount_path(m["path"])
     return None
 
@@ -359,7 +363,7 @@ def _auto_project_mounts(
 def _auto_mount_dir(name: str, request: Request) -> Optional[tuple[Path, str]]:
     state = _restore_state()
     for m in _auto_project_mounts(request):
-        if m["name"] == name and _allowed_mount(state, m):
+        if m["name"] == name and _allowed_mount(state, m, actor_id(request)):
             directory = _resolve_mount_path(m["path"])
             if directory is not None:
                 return directory, m["project_id"]
@@ -382,16 +386,21 @@ def _project_dir_info(project: str, request: Request) -> Optional[tuple[Path, bo
         cand = (ASSETS_ROOT / project).resolve()
         return (cand, False, asset_watcher.manual_registration_id(owner, project)) if cand.is_dir() else None
     state = _restore_state()
-    if state is not None and not any(p["name"] == project for p in state["confirmed"]):
+    manual = next((m for m in _owner_mounts(owner) if m["name"] == project), None)
+    if manual:
+        directory = _mount_dir(project, owner)
+        return (directory, False, asset_watcher.manual_registration_id(owner, project)) if directory else None
+    with get_connection() as conn:
+        identity = repo.resolve_project_name(conn, project)
+        known = repo.known_project_name(conn, project)
+    for mount in _auto_project_mounts(request):
+        if (identity and mount["project_id"] == identity["id"] and mount["name"] == identity["name"]) or (not known and mount["name"] == project):
+            directory = _resolve_mount_path(mount["path"])
+            if directory and project_names.allowed_mount(state, {**mount, "path": str(directory)}, owner):
+                return directory, True, asset_watcher.auto_registration_id(mount["project_id"])
+            return None
+    if known:
         return None
-    # 내(owner)가 등록한 외부 폴더(마운트)가 있으면 그 경로 우선 — 임의 위치 허용.
-    md = _mount_dir(project, owner)
-    if md:
-        return (md, False, asset_watcher.manual_registration_id(owner, project)) if asset_mounts.allowed(state, project, md) else None
-    auto = _auto_mount_dir(project, request)
-    if auto:
-        directory, project_id = auto
-        return (directory, True, asset_watcher.auto_registration_id(project_id)) if asset_mounts.allowed(state, project, directory) else None
     cand = (ASSETS_ROOT / project).resolve()
     try:
         cand.relative_to(ASSETS_ROOT)
@@ -726,16 +735,17 @@ def _resolve_broken_sources(request: Request, prune: bool) -> tuple[int, list[st
         for path, sha in broken:
             new_rel = index.get(sha) if sha else None
             if new_rel and new_rel != path:
-                repo.relink_asset_path(project, path, new_rel, owner)
+                repo.relink_asset_path(project, path, new_rel, owner, **_assets_access.asset_name_options(project, request))
                 relinked += 1
             elif prune and scanned_all:
                 # 지문이 없거나(옛 소스) 폴더를 끝까지 훑어도 못 찾음 → 원본이 정말 없음 → 해제.
-                repo.set_asset_source(project, path, None, False, owner)
+                repo.set_asset_source(project, path, None, False, owner, **_assets_access.asset_name_options(project, request))
                 pruned.append(f"{project}/{path}")
     return relinked, pruned
 
 
 class ProjectsOut(BaseModel):
+    aliases: dict[str, str] = Field(default_factory=dict)
     projects: list[str]
     default: str
     root: str
@@ -754,7 +764,9 @@ def list_projects(
     디스크 폴더 자동 인식은 하지 않는다 — 사용자가 '폴더 등록'에서 직접 등록한 것만 보인다.
     workspace_id 가 오면 프로젝트 유래 폴더만 그 팀으로 좁힌다(수동 등록은 항상 노출)."""
     projects = [m["name"] for m in _owner_mounts(actor_id(request))]
-    auto_names = [m["name"] for m in _auto_project_mounts(request, workspace_id)]
+    manual_names = set(projects) | set(_INTERNAL_FOLDERS) | {_COMBINED_INTERNAL}
+    auto_mounts = _auto_project_mounts(request, workspace_id)
+    auto_names = [m["name"] for m in auto_mounts]
     for name in auto_names:
         if name not in projects:
             projects.append(name)
@@ -770,12 +782,22 @@ def list_projects(
     # 현재 프로젝트에서만 수행한다(등록된 모든 네트워크 폴더를 미리 훑던 지연 제거).
     # 기본 프로젝트가 목록에 있으면 그것, 아니면 첫 항목
     default = DEFAULT_PROJECT if DEFAULT_PROJECT in projects else (projects[0] if projects else "")
-    linked_set = set(auto_names)
+    linked_set = set(auto_names) - manual_names
+    aliases = {}
+    with get_connection() as conn:
+        for row in conn.execute("SELECT name,project_id FROM project_name_alias"):
+            identity = repo.resolve_project_name(conn, row["name"])
+            if row["name"] in manual_names or not identity:
+                continue
+            for mount in auto_mounts:
+                if mount["project_id"] == identity["id"] and mount["name"] in linked_set and row["name"] != mount["name"]:
+                    aliases[row["name"]] = mount["name"]
     return ProjectsOut(
         projects=projects,
         default=default,
         root=str(ASSETS_ROOT),
         linked=[p for p in projects if p in linked_set],
+        aliases=aliases,
     )
 
 
@@ -802,7 +824,7 @@ def _mounts_payload(request: Request, workspace_id: Optional[str] = None) -> dic
     mounts = []
     for mount in [*manual, *auto]:
         exists = _resolve_mount_path(mount["path"]) is not None
-        confirmed = _allowed_mount(state, mount)
+        confirmed = _allowed_mount(state, mount, actor_id(request))
         mounts.append({"name": mount["name"], "path": mount["path"], "exists": exists,
                        **({"auto": True} if mount.get("auto") else {}),
                        **({"restore_state": "pending" if not confirmed else "confirmed" if exists else "failed"}
@@ -1027,7 +1049,8 @@ def asset_set_source(body: AssetSourceIn, request: Request):
         if target and target.is_file():
             content_sha = _sha256_file(target)
     repo.set_asset_source(
-        real_project, real_path, body.name, body.is_source, actor_id(request), content_sha
+        real_project, real_path, body.name, body.is_source, actor_id(request), content_sha,
+        **_assets_access.asset_name_options(real_project, request),
     )
     return {"ok": True}
 
@@ -1045,7 +1068,7 @@ def asset_set_sources_batch(body: AssetSourcesBatchIn, request: Request):
         if target and target.is_file():
             content_sha = _sha256_file(target)
         prepared.append((real_project, real_path, item.name, True, content_sha))
-    count = repo.set_asset_sources_batch(prepared, actor_id(request))
+    count = repo.set_asset_sources_batch(prepared, actor_id(request), **_assets_access.asset_name_options(body.project, request))
     return {"ok": True, "count": count}
 
 
@@ -1214,10 +1237,14 @@ async def _queue_folder_upload(request, project, relative_dir, files):
     def admission():
         from ..deps import require_project_role
         state = _restore_state()
-        manual = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project
-                       and _allowed_mount(state, m)), None)
-        auto = None if manual else next((m for m in _auto_project_mounts(request) if m["name"] == project
-                                        and _allowed_mount(state, m)), None)
+        registered = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
+        manual = registered if registered and _allowed_mount(state, registered, owner) else None
+        with get_connection() as conn:
+            identity = repo.resolve_project_name(conn, project)
+            known = repo.known_project_name(conn, project)
+        auto = None if registered else next((m for m in _auto_project_mounts(request)
+            if identity and m["project_id"] == identity["id"]
+            and project_names.allowed_mount(state, m, actor_id(request))), None)
         mount = manual or auto
         if mount:
             if auto:
@@ -1228,7 +1255,9 @@ async def _queue_folder_upload(request, project, relative_dir, files):
             if state is not None:
                 root = Path(str(path_comparison_key(_resolve_mount_path(str(root)) or root)))
             return {"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
-                    "project_id": mount.get("project_id", ""), "project_name": project, "relative_dir": relative_dir}
+                    "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir}
+        if registered or known:
+            raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
         if not project or asset_destination.validate_relative(project) != project or "/" in project:
             raise HTTPException(status_code=404, detail="프로젝트 없음")
         local_root = safe_join(ASSETS_ROOT, project)
@@ -1668,8 +1697,9 @@ def locate_legacy_assets(body: LocateIn, request: Request):
     # 깊이로 등록하면(`뻘뻘뻘`=…/10_ai, `뻘뻘뻘_RnD`=…/10_ai/assets) 한 그림이 두 곳에서
     # 찾히는데, 그걸 '여럿'으로 세면 도리어 아무것도 못 고친다.
     restore = _restore_state()
-    manual_mounts = [m for m in _owner_mounts(owner) if _allowed_mount(restore, m)]
-    auto_mounts = [m for m in _auto_project_mounts(request) if _allowed_mount(restore, m)]
+    registered_names = {m["name"] for m in _owner_mounts(owner)}
+    manual_mounts = [m for m in _owner_mounts(owner) if _allowed_mount(restore, m, owner)]
+    auto_mounts = [m for m in _auto_project_mounts(request) if _allowed_mount(restore, m, owner)]
     mounts = [
         m
         for m in [*manual_mounts, *auto_mounts]
@@ -1756,7 +1786,7 @@ def locate_legacy_assets(body: LocateIn, request: Request):
             scoped_mounts = []
         scoped: list[tuple[str, Path]] = []
         for mount in scoped_mounts:
-            if not _allowed_mount(restore, mount):
+            if not _allowed_mount(restore, mount, owner):
                 continue
             # 이름이 아니라 **공간에 등록된 실제 폴더**를 훑는다. 이 PC 는 같은 이름의 개인 등록을
             # 먼저 보므로, 이름으로 좁히면 공간 밖 폴더를 훑게 된다(Codex 2026-09-28).
@@ -1863,6 +1893,14 @@ def locate_legacy_assets(body: LocateIn, request: Request):
             dir_cache[name] = _safe_project_dir(name, request)
         return dir_cache[name]
 
+    def held_project(name: str) -> bool:
+        if name in _INTERNAL_FOLDERS or project_dir_of(name) is not None:
+            return False
+        if restore is not None or name in registered_names:
+            return True
+        with get_connection() as conn:
+            return repo.known_project_name(conn, name)
+
     # 이 PC 사본(imports·captures)의 (지문, 크기, 파일 있음) — 대장 단계와 아래 본 판정이 같은 값을 쓴다(두 번 안 읽게).
     local_cache: dict[tuple[str, str], tuple[str, int, bool]] = {}
 
@@ -1900,7 +1938,7 @@ def locate_legacy_assets(body: LocateIn, request: Request):
             continue
         project, rest = asset_paths.real_meta_key(project, rest)
         internal = project in _INTERNAL_FOLDERS
-        if restore is not None and not internal and project_dir_of(project) is None:
+        if held_project(project):
             continue
         info: dict[str, Any] = {"rest": rest, "internal": internal, "open": None,
                                 "id": (body.registry_ids.get(token) or "").strip()}
@@ -2008,10 +2046,10 @@ def locate_legacy_assets(body: LocateIn, request: Request):
             continue
         old_project, rest = asset_paths.real_meta_key(old_project, rest)
         internal = old_project in _INTERNAL_FOLDERS
-        if restore is not None and not internal and project_dir_of(old_project) is None:
+        if held_project(old_project):
             unresolved.append(token)
             note(token, incomplete)
-            held_why[token] = {"why": "restore_confirmation_required", "count": 0, "projects": []}
+            held_why[token] = {"why": "restore_confirmation_required" if restore else "project_unavailable", "count": 0, "projects": []}
             continue
         # render 폴더 안을 가리키는 참조에는 '서버에 없음'을 말하지 않는다 — PM 프로젝트는 render 를 훑지 않는다.
         # '레퍼런스 찾기' 단추는 render 까지 훑으므로 말한다.

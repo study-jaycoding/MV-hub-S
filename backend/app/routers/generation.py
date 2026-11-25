@@ -1067,6 +1067,9 @@ def list_sources(
     """스포트라이트 @/# 피커: 소스 등록된 생성본을 이름/태그로 검색.
     asset_project 가 오면 에셋 파트 소스(현재 폴더 asset_dir 로 스코프)도 함께 반환.
     에셋 소스는 계정별 개인화라 내(actor_id) 것만 합류한다."""
+    if asset_project:
+        from ._assets_access import asset_name
+        asset_project = asset_name(asset_project, request)
     viewer_uid, read_all = _viewer_scope(request)
     member = repo.my_member_projects(viewer_uid) if (viewer_uid and not read_all) else []
     return repo.search_sources(

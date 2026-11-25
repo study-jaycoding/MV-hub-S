@@ -36,6 +36,42 @@ def test_folder_destination_is_distinct_from_imp_cap_and_idempotent(storage, mon
     assert not destination.process_one()
 
 
+@pytest.mark.parametrize("mapped_root", [False, True])
+def test_rename_reuses_pending_destination_and_old_upload_name(storage, monkeypatch, mapped_root):
+    import asyncio
+    import io
+    from fastapi import UploadFile
+    from starlette.requests import Request
+    from app import repo
+    from app.routers import assets
+    from app.services import asset_mounts
+    import json
+
+    conn, base = storage
+    queued = register(conn, base, monkeypatch)
+    monkeypatch.setattr(destination.config, "DATA_DIR", base)
+    conn.execute("INSERT INTO app_setting(key,value) VALUES(?,?)", (asset_mounts.restore_key(),
+        json.dumps({"id": "restore-one", "confirmed": [{"name": "Project", "path": str(base / "assets")}]})))
+    repo.update_project_identity("p", name="Renamed")
+    if mapped_root:
+        conn.execute("UPDATE project SET asset_root_path=? WHERE id='p'", (r"Z:\mapped-assets",))
+        canonical = asset_mounts.canonical_path
+        monkeypatch.setattr(asset_mounts, "canonical_path", lambda path:
+            canonical(base / "assets") if str(path) == r"Z:\mapped-assets" else canonical(path))
+    assert destination.process_one()
+    assert (base / "assets/selected/original.png").read_bytes() == PNG
+    monkeypatch.setattr(assets, "ASSETS_ROOT", base / "local-assets")
+    monkeypatch.setattr(assets, "_owner_mounts", lambda owner: [])
+    monkeypatch.setattr(assets, "_auto_project_mounts", lambda *a, **k: [
+        {"name": "Renamed", "project_id": "p", "path": str(base / "assets")}])
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": ("127.0.0.1", 1)})
+    result = asyncio.run(assets.upload_assets(request, project="Project", dir="selected",
+        files=[UploadFile(io.BytesIO(PNG), filename="original.png")]))
+    assert result["queued"][0]["sync_id"] == queued["sync_id"]
+    assert conn.execute("SELECT count(*) FROM asset_destination_outbox").fetchone()[0] == 1
+    assert conn.execute("SELECT project_name FROM asset_destination_outbox").fetchone()[0] == "Project"
+
+
 def test_folder_conflict_never_overwrites_and_different_folder_has_own_intent(storage, monkeypatch):
     conn, base = storage
     register(conn, base, monkeypatch)

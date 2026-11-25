@@ -16,6 +16,7 @@ import sqlite3
 from typing import Any, Iterable, Optional
 
 from ..db import get_connection
+from .projects import asset_project_name, resolve_project_name
 from ..services import comment_strokes
 from ..services.comment_strokes import ASSET_DRAWING, ASSET_REQUEST, StructureError, require, table_ok  # noqa: F401
 
@@ -131,7 +132,7 @@ def local_request_state(comment_id: str) -> Optional[dict[str, Any]]:
 
 
 def create_comment_v2(*, project: str, path: str, author: str, comment_id: str, text: str,
-                      is_private: bool, drawings: list[dict[str, Any]]) -> dict[str, Any]:
+                      is_private: bool, drawings: list[dict[str, Any]], preserve_name: bool = False) -> dict[str, Any]:
     """한 트랜잭션: 장부(지워짐 410 · 같은 지문 = 처음 결과 · 다르면 409) → 장부 없는 같은 id 의 기존 행(409)
     → 코멘트·그림·장부를 함께 쓴다. 검증은 라우터가 먼저 끝낸다(normalize_drawings·파일 종류). ★transaction-root 전용.
     답글(parent_id)은 받지 않는다(1단계 — 그림은 새 코멘트에만)."""
@@ -145,11 +146,21 @@ def create_comment_v2(*, project: str, path: str, author: str, comment_id: str, 
         conn.execute("BEGIN IMMEDIATE")
         try:
             require(conn, ASSET_REQUEST, *((ASSET_DRAWING,) if drawings else ()))
-            ledger = conn.execute(f"SELECT fingerprint FROM {ASSET_REQUEST} WHERE id=?", (comment_id,)).fetchone()
+            project = asset_project_name(conn, project, preserve_name=preserve_name)
+            ledger = conn.execute(f"SELECT fingerprint, asset_key FROM {ASSET_REQUEST} WHERE id=?", (comment_id,)).fetchone()
             if ledger is not None:
-                exists = conn.execute("SELECT 1 FROM asset_comment WHERE id=?", (comment_id,)).fetchone() is not None
-                if not exists:
+                comment = conn.execute("SELECT project, path FROM asset_comment WHERE id=?", (comment_id,)).fetchone()
+                if comment is None:
                     raise AssetCommentDeleted(comment_id)
+                if (asset_project_name(conn, comment["project"], preserve_name=preserve_name) != project
+                        or comment["path"] != path):
+                    raise AssetCommentConflict("comment_id_request_mismatch")
+                old_project, _, old_path = ledger["asset_key"].partition("\0")
+                old = resolve_project_name(conn, old_project) if not preserve_name else None
+                current = resolve_project_name(conn, project) if not preserve_name else None
+                if old_path == path and old and current and old["id"] == current["id"]:
+                    fp = fingerprint(author=author, asset_key=ledger["asset_key"], is_private=is_private,
+                                     parent_id=None, text=text, drawings=drawings)
                 if ledger["fingerprint"] != fp:
                     raise AssetCommentConflict("comment_id_request_mismatch")
                 conn.execute("COMMIT")

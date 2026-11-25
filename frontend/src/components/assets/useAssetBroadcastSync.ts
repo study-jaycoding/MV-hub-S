@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ASSET_CHANNEL_MESSAGES } from "../../lib/appEvents";
 import { openAssetBroadcast } from "../../lib/assetBroadcast";
+import { sameAssetProject } from "../../lib/assetProjectNames";
 import {
   consumeOwnDomainSync,
   type LibraryMutationOrigin,
@@ -14,6 +15,7 @@ const SEEN_EVENT_LIMIT = 128;
 
 interface UseAssetBroadcastSyncArgs {
   project: string;
+  aliases?: Record<string, string>;
   refreshProjectData: (project: string, fresh?: boolean) => Promise<void> | void;
   refreshTree: (project: string, fresh?: boolean) => Promise<void> | void;
   reloadProjects: (keepCurrent?: boolean) => void;
@@ -28,10 +30,10 @@ function originEventKey(origins: readonly LibraryMutationOrigin[] | undefined): 
     .join("|");
 }
 
-function isRelevantProject(current: string, projects: readonly string[]): boolean {
+function isRelevantProject(current: string, projects: readonly string[], aliases: Record<string, string>): boolean {
   if (!projects.length) return true;
   return (
-    projects.includes(current) ||
+    projects.some((project) => sameAssetProject(current, project, aliases)) ||
     (current === INTERNAL_COMBINED_PROJECT &&
       projects.some((project) => INTERNAL_FOLDERS.includes(project)))
   );
@@ -39,12 +41,15 @@ function isRelevantProject(current: string, projects: readonly string[]): boolea
 
 export function useAssetBroadcastSync({
   project,
+  aliases = {},
   refreshProjectData,
   refreshTree,
   reloadProjects,
   refreshComments,
 }: UseAssetBroadcastSyncArgs) {
   const projectRef = useRef(project);
+  const aliasesRef = useRef(aliases);
+  aliasesRef.current = aliases;
   const refreshProjectDataRef = useRef(refreshProjectData);
   const refreshTreeRef = useRef(refreshTree);
   const reloadProjectsRef = useRef(reloadProjects);
@@ -82,7 +87,7 @@ export function useAssetBroadcastSync({
       lastResumeRefreshRef.current = { project: projectRef.current, at: Date.now() };
       reloadProjectsRef.current(true);
       const current = projectRef.current;
-      if (!current || !isRelevantProject(current, changedProjects)) return;
+      if (!current || !isRelevantProject(current, changedProjects, aliasesRef.current)) return;
       void Promise.resolve(refreshProjectDataRef.current(current)).catch(() => {});
       void Promise.resolve(refreshCommentsRef.current?.()).catch(() => {});
     };

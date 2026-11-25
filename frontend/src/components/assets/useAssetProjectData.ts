@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { ingestAssetTreeVersions } from "../../lib/assetVersions";
 import { reconcileArrayState, reconcileRecordState } from "../../lib/stateReconciliation";
 import { makeStore } from "../../lib/storage";
+import { currentAssetProject } from "../../lib/assetProjectNames";
 import type { AssetMeta, AssetNode } from "../../types";
 
 const STORE = makeStore("ch.assets.");
@@ -41,7 +42,19 @@ export function useAssetProjectData({
   // PM 프로젝트에 연결된(자동 마운트) 이름 — 드롭다운에서 라임색으로 구분 표시.
   const [linkedProjects, setLinkedProjects] = useState<Set<string>>(new Set());
   // 폴더 이름 → PM 프로젝트 id — 맨 윗줄 마크 색이 메인과 같아지게. 자동 연결 폴더 이름은 프로젝트 이름과 같다.
-  const [projectIds, setProjectIds] = useState<Record<string, string>>({});
+  const [definitionIds, setProjectIds] = useState<Record<string, string>>({});
+  const [aliases, setAliases] = useState<Record<string, string>>({});
+  const projectIds = useMemo(() => {
+    const ids: Record<string, string> = Object.create(null);
+    const definitionId = (name: string) => Object.prototype.hasOwnProperty.call(definitionIds, name) ? definitionIds[name] : undefined;
+    for (const name of linkedProjects) {
+      const former = Object.keys(aliases).find((old) => aliases[old] === name && definitionId(old));
+      const id = definitionId(name) || (former ? definitionId(former) : undefined);
+      if (id) ids[name] = id;
+    }
+    for (const [old, name] of Object.entries(aliases)) if (ids[name]) ids[old] = ids[name];
+    return ids;
+  }, [definitionIds, linkedProjects, aliases]);
   // 찾을 수 없는 폴더 이름 — 목록 조회는 디스크를 일부러 안 봐서, 있음 여부는 등록 목록에서 받는다.
   const [missingProjects, setMissingProjects] = useState<string[]>([]);
   const [project, setProject] = useState("");
@@ -139,12 +152,16 @@ export function useAssetProjectData({
         if (keepCurrent && reconcileArrayState(namesRef.current, info.projects) === namesRef.current) refreshFolderInfoRef.current();
         setProjects((prev) => reconcileArrayState(prev, info.projects));
         setLinkedProjects(new Set(info.linked || []));
+        const validAliases = info.aliases || {};
+        setAliases(validAliases);
         // 워크스페이스를 옮기면 이전 팀 폴더는 목록에서 빠진다 — 그때는 저장된 선택도
         // 되살리지 않고 새 목록의 기본값으로 내려간다(남의 팀 폴더에 머무르지 않게).
         const current = projectRef.current;
         const saved = STORE.get("project", "");
-        const next = keepCurrent && current && info.projects.includes(current) ? current
-          : saved && info.projects.includes(saved) ? saved : info.default;
+        const currentName = currentAssetProject(current, validAliases);
+        const savedName = currentAssetProject(saved, validAliases);
+        const next = keepCurrent && current && info.projects.includes(currentName) ? currentName
+          : saved && info.projects.includes(savedName) ? savedName : info.default;
         // 쓰던 코멘트가 있으면 저절로 옮기기 전에도 묻는다 — 옮기면 코멘트 창이 닫혀 글이 사라졌다(Codex 5A 리뷰). 머무르면 지금 프로젝트를 둔다.
         if (current && next !== current && canLeaveProjectRef.current && !canLeaveProjectRef.current()) return;
         setProject(next);
@@ -164,7 +181,8 @@ export function useAssetProjectData({
       .projects("my", false, workspaceId)
       .then((info) => {
         if (seq !== folderInfoSeqRef.current) return;
-        const ids = Object.fromEntries(info.projects.map((item) => [item.name, item.id]));
+        const ids = Object.fromEntries(info.projects.flatMap((item) =>
+          [item.name, ...(item.former_names ?? [])].map((name) => [name, item.id])));
         setProjectIds((prev) => reconcileRecordState(prev, ids));
       })
       .catch(() => {});
@@ -348,6 +366,7 @@ export function useAssetProjectData({
     project,
     projects,
     projectIds,
+    aliases,
     linkedProjects,
     missingProjects,
     refreshProjectData,

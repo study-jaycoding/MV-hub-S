@@ -342,6 +342,18 @@ def _pid_of(ws):
         return conn.execute("SELECT id FROM project WHERE workspace_id=?", (ws,)).fetchone()["id"]
 
 
+def test_sub_project_adds_suffix_for_reserved_name(isolated):
+    from app import repo
+    _registry([("mv", "MILLIONVOLT", 0), ("abcdefg", "Reserved", 100)])
+    console.overview()
+    p = repo.create_project("Reserved")
+    repo.update_project_identity(p["id"], name="Moved")
+    repo.delete_project(p["id"])
+    created = console.ensure_sub_project("abcdefg", "u_pm")
+    assert created["name"] == "Reserved (abcdef)"
+    assert created["workspace_id"] == "abcdefg"
+
+
 def test_switch_copies_budget_then_console_owns_credits_status_and_archive(client):
     """설계 §13 — 전환(1회 옮기기) 전엔 종전대로, 뒤엔 서브스페이스 값만: 파생 끔·대시보드 서브스페이스 값·구버전 예산/상태/보관 쓰기 거절."""
     from app.repo import manage as repo_manage, projects as repo_projects

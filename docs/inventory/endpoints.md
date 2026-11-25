@@ -111,54 +111,54 @@
 
 | 메서드 | 경로 | 핸들러 | 중앙 프록시 분류(위임 모드에서) | Depends |
 | --- | --- | --- | --- | --- |
-| `POST` | `/api/assets/capture-discard` | `discard_capture` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/capture` | `upload_capture` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/clipboard-copy` | `clipboard_copy_files` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/file` | `get_file` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/locate` | `locate_legacy_assets` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/mounts/confirm` | `confirm_mount` | 로컬 예외 | `_require_mount_manager` |
-| `DELETE` | `/api/assets/mounts/{name:path}` | `del_mount` | 로컬 예외 | `_require_mount_manager` |
-| `GET` | `/api/assets/mounts` | `list_mounts` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/mounts` | `add_mount` | 로컬 예외 | `_require_mount_manager` |
-| `GET` | `/api/assets/native-drag-capabilities` | `native_drag_capabilities` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/native-drag` | `native_drag` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/projects` | `list_projects` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/reference-import` | `upload_reference_import` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/resolve-library/connect-dialog` | `open_resolve_library_connect_dialog` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/resolve-library/launch-state` | `resolve_launch_state` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/resolve-library/launch` | `launch_resolve_for_library` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/resolve-library/open` | `open_resolve_library_project` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/resolve-library/projects` | `list_resolve_library_projects` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/resolve-library/thumbnails` | `list_resolve_library_thumbnails` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/reveal` | `reveal_file` | 로컬 예외 | `_require_local_assets` |
-| `PUT` | `/api/assets/source` | `asset_set_source` | 로컬 예외 | `_require_local_assets` |
-| `PUT` | `/api/assets/sources/batch` | `asset_set_sources_batch` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/sources/prune` | `prune_broken_sources` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/sources/relink` | `relink_broken_sources` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/thumb` | `get_thumb` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/tree` | `project_tree` | 로컬 예외 | `_require_local_assets` |
-| `POST` | `/api/assets/upload` | `upload_assets` | 로컬 예외 | `_require_local_assets` |
-| `GET` | `/api/assets/zip` | `export_zip` | 로컬 예외 | `_require_local_assets` |
+| `POST` | `/api/assets/capture-discard` | `discard_capture` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/capture` | `upload_capture` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/clipboard-copy` | `clipboard_copy_files` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/file` | `get_file` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/locate` | `locate_legacy_assets` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/mounts/confirm` | `confirm_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
+| `DELETE` | `/api/assets/mounts/{name:path}` | `del_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
+| `GET` | `/api/assets/mounts` | `list_mounts` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/mounts` | `add_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
+| `GET` | `/api/assets/native-drag-capabilities` | `native_drag_capabilities` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/native-drag` | `native_drag` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/projects` | `list_projects` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/reference-import` | `upload_reference_import` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/resolve-library/connect-dialog` | `open_resolve_library_connect_dialog` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/resolve-library/launch-state` | `resolve_launch_state` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/resolve-library/launch` | `launch_resolve_for_library` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/resolve-library/open` | `open_resolve_library_project` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/resolve-library/projects` | `list_resolve_library_projects` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/resolve-library/thumbnails` | `list_resolve_library_thumbnails` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/reveal` | `reveal_file` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `PUT` | `/api/assets/source` | `asset_set_source` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `PUT` | `/api/assets/sources/batch` | `asset_set_sources_batch` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/sources/prune` | `prune_broken_sources` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/sources/relink` | `relink_broken_sources` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/thumb` | `get_thumb` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/tree` | `project_tree` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/upload` | `upload_assets` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `GET` | `/api/assets/zip` | `export_zip` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 
 ## `backend/app/routers/assets_metadata.py` — 15개
 
 | 메서드 | 경로 | 핸들러 | 중앙 프록시 분류(위임 모드에서) | Depends |
 | --- | --- | --- | --- | --- |
-| `PUT` | `/api/assets/color` | `asset_set_color` | 로컬 예외 | `_assets_access.require_local_assets` |
-| `PUT` | `/api/assets/colors/batch` | `asset_set_colors_batch` | 로컬 예외 | `_assets_access.require_local_assets` |
-| `PUT` | `/api/assets/comment` | `asset_set_comment` | 로컬 예외 | `_assets_access.require_local_assets` |
-| `POST` | `/api/assets/comments-v2` | `add_comment_v2` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `POST` | `/api/assets/comments/read` | `read_comments` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `GET` | `/api/assets/comments/{comment_id}/drawings/{drawing_id}/thumb` | `get_asset_comment_drawing_thumb` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `GET` | `/api/assets/comments/{comment_id}/drawings/{drawing_id}` | `get_asset_comment_drawing` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `DELETE` | `/api/assets/comments/{comment_id}` | `delete_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `PUT` | `/api/assets/comments/{comment_id}` | `edit_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `GET` | `/api/assets/comments` | `list_comments` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `POST` | `/api/assets/comments` | `add_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `GET` | `/api/assets/meta` | `asset_meta` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
-| `PUT` | `/api/assets/tags/batch` | `asset_set_tags_batch` | 로컬 예외 | `_assets_access.require_local_assets` |
-| `PUT` | `/api/assets/tags/ops` | `asset_apply_tag_ops` | 로컬 예외 | `_assets_access.require_local_assets` |
-| `PUT` | `/api/assets/tags` | `asset_set_tags` | 로컬 예외 | `_assets_access.require_local_assets` |
+| `PUT` | `/api/assets/color` | `asset_set_color` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_local_assets` |
+| `PUT` | `/api/assets/colors/batch` | `asset_set_colors_batch` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_local_assets` |
+| `PUT` | `/api/assets/comment` | `asset_set_comment` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_local_assets` |
+| `POST` | `/api/assets/comments-v2` | `add_comment_v2` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `POST` | `/api/assets/comments/read` | `read_comments` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `GET` | `/api/assets/comments/{comment_id}/drawings/{drawing_id}/thumb` | `get_asset_comment_drawing_thumb` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `GET` | `/api/assets/comments/{comment_id}/drawings/{drawing_id}` | `get_asset_comment_drawing` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `DELETE` | `/api/assets/comments/{comment_id}` | `delete_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `PUT` | `/api/assets/comments/{comment_id}` | `edit_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `GET` | `/api/assets/comments` | `list_comments` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `POST` | `/api/assets/comments` | `add_comment` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `GET` | `/api/assets/meta` | `asset_meta` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` |
+| `PUT` | `/api/assets/tags/batch` | `asset_set_tags_batch` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_local_assets` |
+| `PUT` | `/api/assets/tags/ops` | `asset_apply_tag_ops` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_local_assets` |
+| `PUT` | `/api/assets/tags` | `asset_set_tags` | 로컬 예외 | `_assets_access.project_name_errors` `_assets_access.require_local_assets` |
 
 ## `backend/app/routers/auth.py` — 16개
 

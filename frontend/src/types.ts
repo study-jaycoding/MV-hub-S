@@ -134,6 +134,7 @@ export interface HistoryGraph {
 
 // 프로젝트(작업 묶음) — 공유·이동의 단위. Assets 패널의 폴더(ProjectsInfo)와 별개.
 export interface Project {
+  former_names?: string[];
   asset_root_path?: string | null;
   asset_root_revision?: string;
   id: string;
@@ -513,6 +514,7 @@ export interface AssetTree {
 }
 
 export interface ProjectsInfo {
+  aliases?: Record<string, string>;
   projects: string[];
   default: string;
   root: string;

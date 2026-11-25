@@ -29,7 +29,7 @@ from ..services.asset_paths import (
 from ..services.media_types import asset_media_type
 
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(_assets_access.project_name_errors)])
 
 
 class AssetTagsIn(BaseModel):
@@ -90,7 +90,7 @@ def asset_meta(request: Request, project: str = Query(...)):
     )
     local: dict[str, Any] = {}
     for real_project, prefix in sources:
-        for path, meta in repo.get_asset_meta(real_project, actor).items():
+        for path, meta in repo.get_asset_meta(real_project, actor, **_assets_access.asset_name_options(real_project, request)).items():
             local[prefix + path] = meta
     if _proxy.proxying():
         for real_project, prefix in sources:
@@ -106,7 +106,7 @@ def asset_meta(request: Request, project: str = Query(...)):
             if not isinstance(remote, dict):
                 continue
             # 서버는 내 비공개 코멘트를 모른다 — 뱃지 수에 로컬 비공개를 합산(스레드 목록과 일치).
-            private_counts = repo.private_asset_comment_counts(real_project, actor)
+            private_counts = repo.private_asset_comment_counts(real_project, actor, **_assets_access.asset_name_options(real_project, request))
             for path in set(remote) | set(private_counts):
                 remote_meta = remote.get(path)
                 if remote_meta is not None and not isinstance(remote_meta, dict):
@@ -170,13 +170,14 @@ def list_comments(
                     params={"project": project, "path": path},
                 )
             mine = asset_comment_drawings.attach_meta(
-                repo.list_private_asset_comments(project, path, actor_id(request))
+                repo.list_private_asset_comments(project, path, actor_id(request), **_assets_access.asset_name_options(project, request))
             )
             merged = ([*shared, *mine] if isinstance(shared, list) else mine)
             merged.sort(key=lambda c: (str(c.get("created_at") or ""), str(c.get("id") or "")))
             return merged
         _assets_access.require_asset_comment_access(project, request, write=False)
-        return asset_comment_drawings.attach_meta(repo.list_asset_comments(project, path, actor_id(request)))
+        return asset_comment_drawings.attach_meta(repo.list_asset_comments(
+            project, path, actor_id(request), **_assets_access.asset_name_options(project, request)))
 
 
 @router.post("/comments")
@@ -211,7 +212,10 @@ def add_comment(body: CommentAddIn, request: Request):
             # 프록시 모드의 비공개 답글은 부모가 '서버 공개 코멘트'라 로컬에 없는 게
             # 정상(코덱스 재확인 회귀) — 그 경로만 외부 부모 허용.
             allow_external_parent=bool(body.private and _proxy.proxying()),
+            **_assets_access.asset_name_options(project, request),
         )
+    except repo.ProjectNameConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"id": comment_id}
@@ -276,7 +280,7 @@ def read_comments(body: CommentReadIn, request: Request):
             body={**body.model_dump(), "project": project, "path": path},
         )
     _assets_access.require_asset_comment_access(project, request, write=False)
-    repo.mark_asset_comments_read(actor_id(request), project, path)
+    repo.mark_asset_comments_read(actor_id(request), project, path, **_assets_access.asset_name_options(project, request))
     return {"ok": True}
 
 
@@ -323,7 +327,8 @@ def _create_here(body: AssetCommentV2In, project: str, path: str,
     try:
         return asset_comment_drawings.create_comment_v2(
             project=project, path=path, author=actor_id(request), comment_id=body.id, text=body.text,
-            is_private=body.private, drawings=drawings)
+            is_private=body.private, drawings=drawings,
+            **_assets_access.asset_name_options(project, request))
     except asset_comment_drawings.AssetCommentDeleted as exc:
         raise _fail(410, "deleted", "이미 지워진 코멘트입니다") from exc
     except comment_strokes.StructureError as exc:
@@ -492,8 +497,9 @@ def get_asset_comment_drawing_thumb(comment_id: str, drawing_id: str, request: R
     dependencies=[Depends(_assets_access.require_local_assets)],
 )
 def asset_set_tags(body: AssetTagsIn, request: Request):
+    name_options = _assets_access.asset_name_options(body.project, request)
     project, path = real_meta_key(body.project, body.path)
-    repo.set_asset_tags(project, path, body.tags, actor_id(request))
+    repo.set_asset_tags(project, path, body.tags, actor_id(request), **name_options)
     return {"ok": True}
 
 
@@ -502,13 +508,14 @@ def asset_set_tags(body: AssetTagsIn, request: Request):
     dependencies=[Depends(_assets_access.require_local_assets)],
 )
 def asset_set_tags_batch(body: AssetTagsBatchIn, request: Request):
+    name_options = _assets_access.asset_name_options(body.project, request)
     if len(body.items) > 500:
         raise HTTPException(status_code=400, detail="한 번에 최대 500개 파일까지 변경할 수 있습니다")
     items: list[tuple[str, str, list[str]]] = []
     for item in body.items:
         project, path = real_meta_key(body.project, item.path)
         items.append((project, path, item.tags))
-    count = repo.set_asset_tags_batch(items, actor_id(request))
+    count = repo.set_asset_tags_batch(items, actor_id(request), **name_options)
     return {"ok": True, "count": count}
 
 
@@ -519,10 +526,11 @@ def asset_set_tags_batch(body: AssetTagsBatchIn, request: Request):
 def asset_apply_tag_ops(body: AssetTagOpsIn, request: Request):
     """태그 더하기·빼기 — 목록 통째(/tags·/tags/batch)와 달리 다른 창이 그사이 더한 태그를 지우지 않는다(서버셋 설계 ③).
     옛 라우트는 옛 창을 위해 그대로 둔다."""
+    name_options = _assets_access.asset_name_options(body.project, request)
     if len(body.items) > 500:
         raise HTTPException(status_code=400, detail="한 번에 최대 500개 파일까지 변경할 수 있습니다")
     ops = [(*real_meta_key(body.project, item.path), item.add, item.remove) for item in body.items]
-    saved = repo.apply_asset_tag_ops(ops, actor_id(request))
+    saved = repo.apply_asset_tag_ops(ops, actor_id(request), **name_options)
     return {"ok": True, "items": [{"path": item.path, "tags": tags} for item, tags in zip(body.items, saved)]}
 
 
@@ -531,8 +539,9 @@ def asset_apply_tag_ops(body: AssetTagOpsIn, request: Request):
     dependencies=[Depends(_assets_access.require_local_assets)],
 )
 def asset_set_comment(body: AssetCommentIn, request: Request):
+    name_options = _assets_access.asset_name_options(body.project, request)
     project, path = real_meta_key(body.project, body.path)
-    repo.set_asset_comment(project, path, body.comment, actor_id(request))
+    repo.set_asset_comment(project, path, body.comment, actor_id(request), **name_options)
     return {"ok": True}
 
 
@@ -541,8 +550,9 @@ def asset_set_comment(body: AssetCommentIn, request: Request):
     dependencies=[Depends(_assets_access.require_local_assets)],
 )
 def asset_set_color(body: AssetColorIn, request: Request):
+    name_options = _assets_access.asset_name_options(body.project, request)
     project, path = real_meta_key(body.project, body.path)
-    repo.set_asset_color(project, path, body.color, actor_id(request))
+    repo.set_asset_color(project, path, body.color, actor_id(request), **name_options)
     return {"ok": True}
 
 
@@ -551,8 +561,9 @@ def asset_set_color(body: AssetColorIn, request: Request):
     dependencies=[Depends(_assets_access.require_local_assets)],
 )
 def asset_set_colors_batch(body: AssetColorsBatchIn, request: Request):
+    name_options = _assets_access.asset_name_options(body.project, request)
     if len(body.paths) > 500:
         raise HTTPException(status_code=400, detail="한 번에 최대 500개 파일까지 변경할 수 있습니다")
     items = [real_meta_key(body.project, path) for path in body.paths]
-    count = repo.set_asset_colors_batch(items, body.color, actor_id(request))
+    count = repo.set_asset_colors_batch(items, body.color, actor_id(request), **name_options)
     return {"ok": True, "count": count}

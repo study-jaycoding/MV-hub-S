@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .. import active_account, config, db, rbac
 from ..repo import asset_sync as ledger
+from ..repo.projects import resolve_project_name
 from . import asset_io, asset_mounts, asset_paths, asset_tree, shared_connection
 from .path_safety import safe_join
 
@@ -41,15 +42,19 @@ def register(conn, *, path, file_path, digest, size, media_type, owner, destinat
     key = (active_account.account_key() or "", owner, shared_connection.base_url(),
            destination["project_name"], destination.get("project_id", ""), destination["kind"],
            destination["root_path"], destination["relative_dir"], cid, name)
-    conn.execute(
-        "INSERT OR IGNORE INTO asset_destination_outbox(sync_id,asset_content_id,local_location_id,owner_uid,account_key,server_origin,"
-        "project_name,project_id,destination_kind,root_path,relative_dir,original_name,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (uuid.uuid4().hex, cid, location, owner, key[0], key[2], key[3],
-         key[4], key[5], key[6], key[7], name, time.time()))
-    row = conn.execute(
-        "SELECT sync_id,state FROM asset_destination_outbox WHERE account_key=? AND owner_uid=? AND server_origin=? "
-        "AND project_name=? AND project_id=? AND destination_kind=? AND root_path=? AND relative_dir=? AND asset_content_id=? AND original_name=?",
-        key).fetchone()
+    # 프로젝트 목적지는 이름이 바뀌어도 같은 ID·경로의 대기 작업을 재사용한다.
+    match = "AND project_name=? " if destination["kind"] != "project" else ""
+    lookup = key if match else (*key[:3], *key[4:])
+    query = ("SELECT sync_id,state FROM asset_destination_outbox WHERE account_key=? AND owner_uid=? AND server_origin=? "
+             + match + "AND project_id=? AND destination_kind=? AND root_path=? AND relative_dir=? AND asset_content_id=? AND original_name=?")
+    row = conn.execute(query, lookup).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO asset_destination_outbox(sync_id,asset_content_id,local_location_id,owner_uid,account_key,server_origin,"
+            "project_name,project_id,destination_kind,root_path,relative_dir,original_name,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uuid.uuid4().hex, cid, location, owner, key[0], key[2], key[3],
+             key[4], key[5], key[6], key[7], name, time.time()))
+        row = conn.execute(query, lookup).fetchone()
     if row["state"] == "ready":
         conn.execute("UPDATE asset_destination_outbox SET state='queued',next_retry_at=0 WHERE sync_id=?", (row["sync_id"],))
     return {"sync_id": row["sync_id"], "sync_state": "queued" if row["state"] == "ready" else row["state"], "asset_content_id": cid,
@@ -60,7 +65,7 @@ def register(conn, *, path, file_path, digest, size, media_type, owner, destinat
 def _current_root(conn, row):
     state = asset_mounts.restore_state(conn)
     internal = row["project_name"] in (*asset_paths.INTERNAL_FOLDERS, asset_paths.COMBINED_INTERNAL_PROJECT)
-    if not internal and not asset_mounts.allowed(state, row["project_name"], row["root_path"]):
+    if row["destination_kind"] != "project" and not internal and not asset_mounts.allowed(state, row["project_name"], row["root_path"]):
         return None
     if row["destination_kind"] == "manual":
         for mount in asset_mounts.load(asset_mounts.mounts_file()):
@@ -77,10 +82,26 @@ def _current_root(conn, row):
         project = conn.execute("SELECT * FROM project WHERE id=? AND archived=0", (row["project_id"],)).fetchone()
         if project:
             root = project["asset_root_path"] or project["render_root_path"]
-            if root:
-                return os.path.normpath(str(Path(root).expanduser()))
-            link = conn.execute("SELECT root_path FROM project_folder_link WHERE project_id=?", (row["project_id"],)).fetchone()
-            return os.path.normpath(link[0]) if link else None
+            if not root:
+                link = conn.execute("SELECT root_path FROM project_folder_link WHERE project_id=?", (row["project_id"],)).fetchone()
+                root = link[0] if link else None
+            if not root:
+                return None
+            current = os.path.normpath(str(Path(root).expanduser()))
+            # 현재 루트의 물리 경로 대조는 연결을 놓은 뒤 _root_matches에서 한다.
+            if not asset_mounts.allowed(state, project["name"], row["root_path"]):
+                manual = {m["name"] for m in asset_mounts.load(asset_mounts.mounts_file())
+                          if state is not None or m.get("owner", "") in (row["owner_uid"], config.DEFAULT_WORKER_ID, "")}
+                if not state or state.get("invalid") or project["name"] in manual:
+                    return None
+                for pair in state["confirmed"]:
+                    identity = resolve_project_name(conn, pair["name"])
+                    if (pair["name"] not in manual and identity and identity["id"] == row["project_id"]
+                            and asset_mounts.normalized_path(pair["path"]) == asset_mounts.normalized_path(row["root_path"])):
+                        break
+                else:
+                    return None
+            return current
     elif row["destination_kind"] == "internal":
         return os.path.normpath(str(config.ASSETS_ROOT / row["project_name"]))
     return None

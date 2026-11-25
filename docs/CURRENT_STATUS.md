@@ -5,10 +5,27 @@ tags:
   - mvhub
   - mvhub/현황
 status: active
-updated: 2026-11-21
+updated: 2026-11-25
 ---
 
 # MV Hub 현재 작업 현황
+
+## 11-25 프로젝트 이름 변경 1단계 — 구현 인계
+
+owner: Codex(구현·자기 검토) · reviewer: 총괄의 독립 리뷰 대기 · status: 검증 중 · updated: 2026-11-25
+
+- 작업실 `D:\ClaudeCode\work\project-rename-p1`, 브랜치 `codex/project-rename-p1`, 기준 `868cd8ec`. 계약 `project-rename-safe-p1-2026-11-25`(SHA `4b9f5fc2…`)의 1단계만 구현했다. dev의 합의 문서는 읽기만 했으며 커밋·병합·서버 실행은 하지 않았다.
+- 옛·새 이름을 같은 ID에 영구 예약하고 이름·메타·코멘트·읽음을 한 트랜잭션에서 옮긴다. 다른 값이나 소유 불명 자료는 이유가 있는 409로 보류한다. 로컬 따라잡기는 계정·소유자 범위를 지키며 양쪽 수동 등록 이름을 보호한다.
+- 옛 토큰·MCP 참조·그림 요청 재시도·업로드 대기 작업은 현재 프로젝트 ID로 이어진다. 접근 불가 프로젝트는 설치 폴더나 locate의 다른 후보로 넘기지 않는다. 복원 확인은 현재 세대·같은 ID·같은 물리 경로만 이어받는다. 화면은 유효 별칭으로 선택·알림·탭·그림을 연결하고 초안 이탈 확인을 유지한다.
+- touched_paths(제품 19): `backend/schema.sql`, `backend/app/models.py`, `backend/app/repo/projects.py`, `backend/app/repo/assets.py`, `backend/app/repo/asset_comment_drawings.py`, `backend/app/repo/workspace_console.py`, `backend/app/usecases/project_names.py`, `backend/app/routers/projects.py`, `backend/app/routers/assets.py`, `backend/app/routers/assets_metadata.py`, `backend/app/routers/_assets_access.py`, `backend/app/routers/generation.py`, `backend/app/routers/mcp_v2.py`, `backend/app/services/asset_destination.py`, `frontend/src/types.ts`, `frontend/src/lib/assetProjectNames.ts`, `frontend/src/components/assets/useAssetProjectData.ts`, `frontend/src/components/assets/useAssetBroadcastSync.ts`, `frontend/src/components/AssetsView.tsx`.
+- touched_paths(시험 8): `backend/tests/test_project_name_integrity.py`, `backend/tests/test_project_rename_safety.py`, `backend/tests/test_asset_comment_drawings.py`, `backend/tests/test_asset_restore_paths.py`, `backend/tests/test_followup_asset_destination.py`, `backend/tests/test_mcp_exact_references.py`, `backend/tests/test_workspace_console.py`, `frontend/tests/projectRename.test.tsx`. 문서 3: `docs/CODE_MAP.md`, `docs/CURRENT_STATUS.md`, `docs/inventory/db_tables.md`.
+- 격리 DB·TestClient 핵심 시험: 이름 무결성 10, 이름 변경 안전 28, 그림 코멘트 24, 복원 경로 46, 업로드 목적지 19, MCP 참조 26, 워크스페이스 콘솔 27 — **180 통과**(별도 하위 시험 23). 경합은 태그·소스·코멘트의 두 실행 순서 모두 확인했다.
+- 기존 회귀: 메타 8, 메타 일괄 6, 권한 3, 소스 재연결 3, 공간 범위 3, 대장 locate 17, 씬 보관함 105, 계층 경계 4 — **149 통과**(별도 하위 시험 13). 자기 검토 후 변경이 닿는 파일은 재검증했다. JUnit 근거는 임시 `mvhub-t\rename-review-*.xml` 및 `rename-final-*.xml`에 있다.
+- 프런트 소스 타입 검사와 `lint:architecture` 통과. `projectRename.test.tsx` 6개 및 기존 `assetCommentDrawing`·`assetFolderRevisitLoop`·`mcpContext` 시험은 dev로 연결된 `node_modules\.vite-temp` 쓰기 EPERM으로 시작하지 못했다. 표준 build도 같은 Vite 단계에서 막혔다. 샌드박스 우회 없이 총괄 재실행 대상으로 남긴다.
+- 코드맵: 없는 파일 0·미등재 파일 0. DB 목록 129개 갱신. `py -3.12`는 설치된 Python을 찾지 못해 기존 dev venv로 생성기를 실행했고, 허용된 `db_tables.md`만 썼다. `gen_inventory --check`와 `test_docs_inventory_fresh.py::test_generated_inventory_matches_the_code`는 **계약 밖 `docs/inventory/endpoints.md`**의 라우터 오류 변환 의존성 43행이 낡아 실패했다(문서 시험 1 통과·1 실패). 해당 파일은 수정하지 않았다. 재합의 후 목록 갱신이 필요하다.
+- `graft build`는 PowerShell 실행 정책의 UnauthorizedAccess로 실행하지 못했다. 독립 리뷰·프런트 실행 시험·전체 빌드·목록 검사가 남아 완료 판정은 보류한다. Resolve 이름 변경·배포·실사용 이름 변경은 2단계 및 별도 승인 범위다. 고아 자료로 거절된 이름의 자동 정리 기능은 이번 범위에 없다.
+
+## 11-21 최근 반영
 
 - 11-21 CLI 취소: Windows CLI를 Job으로 묶어 취소·시간 초과 때 후손까지 종료하며, 편입 실패는 종료 확인 뒤에만 기존 방식으로 한 번 재실행한다(독립 리뷰 Claude d93e2eab PASS·시험 기록 28·dev c5282489 반영).
 - 11-21 MV Agent import 순환: 실행기 설치 파일 계약과 허브 설치 service를 분리하고 Codex 표식 읽기를 process로 모았다(파일·잠금·버전 판독 유지, 독립 리뷰 Claude d9ac2111 PASS·시험 기록 15·dev 408d1e95 반영).

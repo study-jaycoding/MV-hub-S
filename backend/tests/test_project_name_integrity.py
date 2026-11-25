@@ -71,17 +71,62 @@ class ProjectNameIntegrityTests(unittest.TestCase):
         with self.assertRaises(repo.ProjectNameConflictError):
             repo.update_project_identity(first["id"], archived=False)
 
-    def test_combined_archive_and_duplicate_rename_uses_final_state(self):
+    def test_combined_archive_cannot_reserve_another_active_name(self):
         repo.create_project("Project A")
         second = repo.create_project("Project B")
-        self.assertTrue(
+        with self.assertRaises(repo.ProjectNameConflictError):
             repo.update_project_identity(
                 second["id"], name="Project A", archived=True
             )
-        )
         updated = repo.get_project(second["id"])
-        self.assertEqual(updated["name"], "Project A")
-        self.assertTrue(updated["archived"])
+        self.assertEqual(updated["name"], "Project B")
+        self.assertFalse(updated["archived"])
+
+    def test_both_names_remain_reserved_after_archive_and_delete(self):
+        for removed in (False, True):
+            with self.subTest(removed=removed):
+                old, new = f"old-{removed}", f"new-{removed}"
+                project = repo.create_project(old)
+                other = repo.create_project(f"other-{removed}")
+                repo.update_project_identity(project["id"], name=new)
+                if removed:
+                    repo.delete_project(project["id"])
+                else:
+                    repo.update_project_identity(project["id"], archived=True)
+                for name in (old, new):
+                    with self.assertRaisesRegex(repo.ProjectNameConflictError, "예전에"):
+                        repo.create_project(f" {name.upper()} ")
+                    with self.assertRaises(repo.ProjectNameConflictError):
+                        repo.update_project_identity(other["id"], name=name)
+                    with db.get_connection() as conn:
+                        conn.execute("INSERT INTO project(id,name,archived) VALUES(?,?,1)", (name, name))
+                    with self.assertRaises(repo.ProjectNameConflictError):
+                        repo.update_project_identity(name, archived=False)
+                    self.assertIsNone(repo.get_project_by_name(name))
+
+    def test_same_id_can_return_and_normalization_stays_sqlite_ascii(self):
+        project = repo.create_project("First")
+        repo.update_project_identity(project["id"], name="Second")
+        self.assertEqual(repo.get_project_by_name(" first ")["id"], project["id"])
+        repo.update_project_identity(project["id"], name="First")
+        self.assertEqual(repo.get_project(project["id"])["former_names"], ["Second"])
+        self.assertEqual(repo.list_projects()["projects"][0]["former_names"], ["Second"])
+        self.assertNotEqual(repo.create_project("Ä")["id"], repo.create_project("ä")["id"])
+
+    def test_invalid_names_and_legacy_ambiguous_rename_are_rejected(self):
+        project = repo.create_project("Valid")
+        for name in ("", "  ", "a|b", "a\0b", "IMPORTS", "captures", "imp/cap"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                repo.update_project_identity(project["id"], name=name)
+            with self.subTest(create=name), self.assertRaises(ValueError):
+                repo.create_project(name)
+        with db.get_connection() as conn:
+            conn.execute("DROP INDEX idx_project_active_name")
+            conn.execute("INSERT INTO project(id,name) VALUES('duplicate',' valid ')")
+        with self.assertRaisesRegex(repo.ProjectNameConflictError, "모호"):
+            repo.update_project_identity(project["id"], name="Next")
+        with self.assertRaisesRegex(repo.ProjectNameConflictError, "모호"):
+            repo.create_project("Valid")
 
     def test_legacy_duplicate_is_preserved_but_authority_lookup_fails_closed(self):
         first = repo.create_project("Project A")
@@ -101,7 +146,7 @@ class ProjectNameIntegrityTests(unittest.TestCase):
 
 class ProjectRouteConflictTests(unittest.TestCase):
     def test_patch_maps_name_conflict_to_409(self):
-        request = SimpleNamespace()
+        request = SimpleNamespace(state=SimpleNamespace(account=None))
         with (
             mock.patch.object(projects._proxy, "proxying", return_value=False),
             mock.patch.object(projects, "require_global_cap"),

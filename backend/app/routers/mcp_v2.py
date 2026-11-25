@@ -632,12 +632,17 @@ def _authorize_asset_project(ctx, ws, project):
     request = _internal(ctx, "/api/assets/projects", {"workspace_id": ws["id"]} if ws["id"] else {})
     available = assets.list_projects(request, BackgroundTasks(), ws["id"])
     allowed = available.projects if hasattr(available, "projects") else available["projects"]
-    if project not in allowed:
+    aliases = available.aliases if hasattr(available, "aliases") else (available.get("aliases", {}) if isinstance(available, dict) else {})
+    current = aliases.get(project, project)
+    if current not in allowed:
         raise HTTPException(404, "허용된 에셋 폴더가 아닙니다.")
     # AUTH-off auto mounts must also occur in the upstream-authorized project set.
     manual = {item["name"] for item in assets._owner_mounts(ctx.owner)} | {assets._COMBINED_INTERNAL}
-    if project not in manual and project not in {item["name"] for item in _projects(ctx, ws)}:
-        raise HTTPException(404, "프로젝트 에셋 권한이 없습니다.")
+    if project not in manual:
+        identity = repo.get_project_by_name(project)
+        upstream = _projects(ctx, ws)
+        if not identity or identity["id"] not in {item["id"] for item in upstream}:
+            raise HTTPException(404, "프로젝트 에셋 권한이 없습니다.")
 
 
 def _asset_tree(ctx, ws, project):

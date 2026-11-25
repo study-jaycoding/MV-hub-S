@@ -35,6 +35,7 @@ from ..models import (
     ReorderProjectsIn,
 )
 from ..services import asset_watcher
+from ..usecases import project_names
 from ..services.event_journal import journal_audit_event
 from ..services.telemetry_drain import drain_isolated_telemetry
 
@@ -77,17 +78,22 @@ def list_projects(
     # 로컬 우선 하이브리드: 프로젝트 '정의'는 서버(팀 공유). 카운트 기준은 탭마다 다르다 —
     #  · 내 작업(my): 내 로컬 DB 기준(내 미분류·내 프로젝트 수). 서버 정의에 로컬 카운트를 덮어씀.
     #  · 팀 공유(team): 팀 공유물의 프로젝트 귀속은 서버에 있으므로 서버 카운트를 그대로 쓴다.
-    if _proxy.proxying():
-        data = _proxy.proxy_get("/api/projects", request)
-        if isinstance(data, dict):
-            repo.cache_projects(data.get("projects") or [])  # 정의 미러(assign 검증·project_name 해석)
-            if tab != "team":  # 내 작업 탭만 로컬 카운트로 덮어씀
-                counts = repo.local_project_counts()
-                for p in data.get("projects") or []:
-                    if isinstance(p, dict):
-                        p["count"] = counts.get(p.get("id"), 0)
-                data["unassigned"] = repo.local_unassigned_count()
-        return data
+    with active_account.pinned_account_scope():
+        if _proxy.proxying():
+            with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                data = _proxy.proxy_get("/api/projects", request)
+                if isinstance(data, dict):
+                    try:
+                        project_names.cache_projects(data.get("projects") or [], actor_id(request))
+                    except repo.ProjectNameConflictError as exc:
+                        raise HTTPException(status_code=409, detail=str(exc)) from exc
+                    if tab != "team":  # 내 작업 탭만 로컬 카운트로 덮어씀
+                        counts = repo.local_project_counts()
+                        for p in data.get("projects") or []:
+                            if isinstance(p, dict):
+                                p["count"] = counts.get(p.get("id"), 0)
+                        data["unassigned"] = repo.local_unassigned_count()
+                return data
     # 가시성(§5-3): 전역 read_all(admin·PM·PD)은 전체 프로젝트, 그 외(일반 멤버)는 배정된 것만.
     # AUTH off 면 enforcement 없이 전체(기존 동작).
     viewer_uid = account_scope_uid(request)  # 카운트(미분류·프로젝트 수)를 내 작업 기준으로
@@ -388,18 +394,25 @@ def reorder_projects(body: ReorderProjectsIn, request: Request):
 
 @router.patch("/{pid}", response_model=ProjectOut)
 def update_project(pid: str, body: ProjectUpdate, request: Request):
-    if _proxy.proxying():
-        updated = _proxy.proxy_json("PATCH", f"/api/projects/{pid}", body=body.model_dump())
-        if body.name is not None or body.archived is not None or body.render_root_path is not None:
-            asset_watcher.unwatch(asset_watcher.auto_registration_id(pid))
-        return updated
+    with active_account.pinned_account_scope():
+        if _proxy.proxying():
+            with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                updated = _proxy.proxy_json("PATCH", f"/api/projects/{pid}", body=body.model_dump())
+                try:
+                    project_names.cache_projects([updated], actor_id(request))
+                except repo.ProjectNameConflictError as exc:
+                    raise HTTPException(status_code=409, detail=f"서버 이름은 변경됐지만 이 PC 반영은 보류됨: {exc}") from exc
+                if body.name is not None or body.archived is not None or body.render_root_path is not None:
+                    asset_watcher.unwatch(asset_watcher.auto_registration_id(pid))
+                return updated
     require_global_cap(request, "create_project")  # 이름변경·보관도 생성/삭제와 같은 역량으로 게이트
     if not repo.get_project(pid):
         raise HTTPException(status_code=404, detail="없는 프로젝트")
     try:
         if body.name is not None or body.archived is not None:
             # 이름과 보관 상태를 함께 보낸 PATCH 는 최종 상태 기준으로 한 트랜잭션에서 판정한다.
-            repo.update_project_identity(pid, name=body.name, archived=body.archived)
+            repo.update_project_identity(pid, name=body.name, archived=body.archived,
+                manual_names=() if _proxy.is_shared_team_server() else project_names.manual_names(actor_id(request)))
         if body.render_root_path is not None:
             repo.set_render_root(pid, body.render_root_path)  # 팀 공유 렌더 폴더 경로
         if body.asset_root_path is not None:
@@ -469,8 +482,11 @@ def assign_project(body: AssignProjectIn, request: Request, tab: str = "my"):
         # 내 작업(로컬) 귀속 — 프로젝트 정의는 서버에 있으므로 검증 통과를 위해 먼저 미러(캐시).
         if _proxy.proxying() and body.project_id:
             try:
-                data = _proxy.proxy_json("GET", "/api/projects")
-                repo.cache_projects(data.get("projects") or [] if isinstance(data, dict) else [])
+                with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                    data = _proxy.proxy_json("GET", "/api/projects")
+                    project_names.cache_projects(data.get("projects") or [] if isinstance(data, dict) else [], actor_id(request))
+            except repo.ProjectNameConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except Exception:  # noqa: BLE001
                 pass
         _require_assign_target(request, body.project_id)

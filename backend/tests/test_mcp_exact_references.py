@@ -152,6 +152,33 @@ def test_asset_paths_issue_handles_and_complete_scan_says_not_found(local, asset
     assert prepare(local, reference_ids=[again["references"][0]["id"]])["id"]
 
 
+def test_renamed_project_revalidates_old_reference_and_checks_upstream_ids(local, tmp_path, monkeypatch):
+    from app import repo
+    configure(local)
+    folder = tmp_path / "project-assets"
+    folder.mkdir()
+    (folder / "a.png").write_bytes(b"same-version")
+    p = repo.create_project("Before", asset_root_path=str(folder))
+    monkeypatch.setattr(api.assets, "_owner_mounts", lambda owner: [])
+    monkeypatch.setattr(api.assets, "_auto_project_mounts", lambda *a, **k: [
+        {"name": repo.get_project(p["id"])["name"], "project_id": p["id"], "path": str(folder)}])
+    monkeypatch.setattr(api.assets.asset_watcher, "watch", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_projects", lambda *a: [repo.get_project(p["id"])])
+    response = action(local, "read_context", {"kind": "references", "asset_project": "Before", "asset_paths": ["a.png"]})
+    assert response.status_code == 200, response.text
+    rid = response.json()["references"][0]["id"]
+    repo.update_project_identity(p["id"], name="After")
+    assert prepare(local, reference_ids=[rid])["id"]
+    again = action(local, "read_context", {"kind": "references", "asset_project": "Before", "asset_paths": ["a.png"]})
+    assert again.status_code == 200 and again.json()["lookups"][0]["status"] == "ok"
+    # 같은 표시 이름이라도 다른 공간에서 받은 다른 ID는 권한이 아니다.
+    monkeypatch.setattr(api, "_projects", lambda *a: [{"id": "different", "name": "After"}])
+    denied = action(local, "read_context", {"kind": "references", "asset_project": "Before", "asset_paths": ["a.png"]})
+    assert denied.status_code == 404
+    monkeypatch.setattr(api, "_projects", lambda *a: [])
+    assert action(local, "read_context", {"kind": "references", "asset_project": "Before", "asset_paths": ["a.png"]}).status_code == 404
+
+
 def test_incomplete_scan_says_unknown(local, asset_folder, monkeypatch):  # noqa: F811
     real = api._asset_tree_snapshot
     def partial(ctx, ws, project):

@@ -7,10 +7,15 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-21
+updated: 2026-11-25
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+프로젝트 이름 변경 1단계: `backend/app/repo/projects.py`가 옛·새 이름 영구 예약과 메타·코멘트·읽음의 원자 이동을 맡고,
+`backend/app/usecases/project_names.py`가 계정별 로컬 반영·수동 등록 보호·같은 경로의 복원 확인을 조립한다.
+`frontend/src/lib/assetProjectNames.ts`는 서버가 허용한 별칭의 화면 선택·알림·탭 ID·그림 대상을 연결한다.
+`backend/tests/test_project_rename_safety.py`·`frontend/tests/projectRename.test.tsx`는 계약 `project-rename-safe-p1-2026-11-25`의 실패·경합·화면 경계를 검증한다. Resolve 이름 변경은 2단계다.
 
 MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행기와 공유하는 요청/결과 표식·원자 저장·파일 잠금·공식 설치 환경을 맡고,
 `backend/app/services/agent_chat_install_service.py`는 허브의 설치 자격·요청·결과 검증과 검증 캐시를 맡는다.

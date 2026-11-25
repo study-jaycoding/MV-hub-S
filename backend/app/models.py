@@ -642,6 +642,7 @@ class FinalReviewIn(BaseModel):
 
 # ── 프로젝트(작업 묶음) ───────────────────────────────────────────────────
 class ProjectOut(BaseModel):
+    former_names: list[str] = Field(default_factory=list)
     id: str
     name: str
     kind: str = "team"  # 'team' | 'personal'

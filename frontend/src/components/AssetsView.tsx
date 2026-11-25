@@ -61,6 +61,7 @@ import { LocalImportCards } from "./assets/LocalImportCards";
 import { useAssetFilterActions } from "./assets/useAssetFilterActions";
 import { ASSET_META_NOT_READY, useAssetMetaActions } from "./assets/useAssetMetaActions";
 import { useAssetProjectData } from "./assets/useAssetProjectData";
+import { assetDrawingForProject, assetProjectScope } from "../lib/assetProjectNames";
 import { useAssetSelectionPersistence } from "./assets/useAssetSelectionPersistence";
 import { useAssetViewData } from "./assets/useAssetViewData";
 import { useAssetViewPersistence } from "./assets/useAssetViewPersistence";
@@ -128,6 +129,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     project,
     projects,
     projectIds,
+    aliases,
     linkedProjects,
     missingProjects,
     refreshProjectData,
@@ -271,7 +273,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   const isResolveLibraryRoot = dir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase() === "@davinci";
 
   const folderTabs = useAssetFolderTabs({
-    scope: `${myId}\u0000${workspaceId ?? ""}\u0000${project}`,
+    scope: `${myId}\u0000${workspaceId ?? ""}\u0000${assetProjectScope(project, projectIds)}`,
     read: () => ({ dir, query, typeFilter, activeColors, activeTags, sourceOnly, commentOnly, grayOn,
       sortField, sortDir, scale, fit, layout, folderScale, folderFit, folderLayout, groupByDate, folderMode, folderModePath, scrollTop: gridRef.current?.scrollTop ?? 0 }),
     canLeave: () => canLeaveCommentRef.current(),
@@ -846,14 +848,16 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   useLayoutEffect(() => setDrawFor(null), [project]);
   // 지난 그림을 누르면 크게 보기에서 겹쳐 본다 — 그 파일을 보고 있는 크게 보기가 받고, 없으면 그 파일의 크게 보기를 그림과 함께 연다
   const openAssetDrawing = (view: CommentDrawingView) => {
-    if (openDrawingInPreview(view) || view.target.kind !== "asset" || view.target.project !== project) return;
-    const assetPath = view.target.path;
+    const current = assetDrawingForProject(view, project, aliases);
+    if (!current || openDrawingInPreview(current)) return;
+    const assetPath = current.target.path;
     const f = filesRef.current.find((x) => x.path === assetPath);
     const target = f && assetPreviewTarget(project, filesRef.current, f, assetCellThumbPx(scale, isList, masonryOn));
-    if (target) onPreview({ ...target, drawing: view });
+    if (target) onPreview({ ...target, drawing: current });
   };
   useAssetBroadcastSync({
     project,
+    aliases,
     refreshProjectData: async (...args) => { await refreshProjectData(...args); },
     refreshTree: async (...args) => { await reloadTree(...args); },
     reloadProjects,
