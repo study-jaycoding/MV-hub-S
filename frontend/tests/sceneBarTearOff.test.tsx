@@ -308,6 +308,7 @@ describe("붙이기의 검증·준비·재읽기", () => {
     await store.settleSceneStoreForTest();
     expect(store.readConfirmedBucket(bucket).map(s => s.id)).toEqual(["b", "a", "c"]);
     expect(store.readConfirmedBucket(bucket).find(s => s.id === "a")).toMatchObject({ tabFolder: F, workspace: { id: "w", name: "Work" } });
+    expect(coordination.activeSceneId).toBe("a");
   });
   it("준비 거절이면 창·순서·편집권을 유지하고 삽입하지 않는다", async () => {
     await drawCoordination(); const { child, context } = await open("a"); child.__mvhubCanvasMemory.prepare.mockResolvedValue(false);
@@ -328,11 +329,19 @@ describe("붙이기의 검증·준비·재읽기", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(400); }); expect(await attached).toBe(true);
     expect(store.readWorkingBucket(bucket).map(s => s.id)).toEqual(["a", "b", "c"]);
     const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+    expect(coordination.activeSceneId).toBe("a");
     expect(app).toMatch(/onDropCapture=[\s\S]*?readSceneTabDrag\(event.dataTransfer\)[\s\S]*?attachCanvasScene\(context\);/);
   });
 });
 
 describe("활성 씬과 창 앞으로 가져오기", () => {
+  it("창을 닫아 돌아온 씬은 메인에서 보던 씬을 바꾸지 않는다", async () => {
+    vi.useFakeTimers(); await drawCoordination(); const { child } = await open("a");
+    expect(coordination.activeSceneId).toBe("b");
+    await act(async () => { child.close(); await popup.findSceneWindows(); await vi.advanceTimersByTimeAsync(400); });
+    expect(popup.ownsScene(target("a"))).toBe(true);
+    expect(coordination.activeSceneId).toBe("b");
+  });
   it("새 씬 추가를 포함한 모든 전환은 떠나기 전 화면 값을 같은 관문에서 잡는다", async () => {
     const captured: Array<string | null> = [];
     await drawCoordination(() => { captured.push(coordination.activeSceneId); });

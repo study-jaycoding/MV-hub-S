@@ -2964,7 +2964,7 @@ export default function App() {
               fixedScene={!!fixedCanvasScene}
               detachedIds={detachedIds}
               onFocusScene={sceneId => bringSceneForward(canvasSceneTarget(sceneId))}
-              onDetachScene={fixedCanvasScene ? undefined : detachCanvasScene}
+              onDetachScene={isCanvasWindow() ? undefined : detachCanvasScene}
               onAttachScene={ownsTabList() ? attachCanvasScene : undefined}
               activeId={activeSceneId}
               workspaceContext={workspaceContext}

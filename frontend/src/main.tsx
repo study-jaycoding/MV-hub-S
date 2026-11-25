@@ -127,7 +127,7 @@ if (cleanFeed) {
 } else if (isCanvasWindow() && retireCanvasWindow()) {
   // 잠금이 없는 주소에 남은 캔버스 창 — 알리지도 저장소를 열지도 않고 물러난다(lib/popupWindows). 메인 창이 떠 있음으로 바뀌지 않게 announce 앞이다.
 } else {
-  shareCanvasMemory(() => settleSceneWrites(3000));
+  shareCanvasMemory(context => settleSceneWrites(context ? 3000 : 10_000));
   setCanvasReturnRead(refreshSceneStore);
   setSceneOwnershipChanged(() => setAsidePendingWrites(true));
   // 캔버스 탭을 휠 클릭해 연 창(EMBED_MODES.canvas)도 여기 — 앱 그대로다(캔버스 탭에선 머리줄만 뺀다, App). 제목을 달리 둔다: 허브가 별도 창을

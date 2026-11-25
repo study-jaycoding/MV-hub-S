@@ -593,6 +593,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       if (applySceneMove(listScenes(null), move) && !reorderScenes(move)) return false;
     }
     refreshScenes();
+    selectScene(context.sceneId);
     return true;
   };
   // 탭 폴더 넣기·빼기·이름·풀기(Jay 2026-11-11). 활성 씬은 위에서 화면 사본을 지키므로 **폴더 값만** 저장본 것으로 맞춘다 —

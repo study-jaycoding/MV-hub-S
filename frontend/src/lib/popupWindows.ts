@@ -915,6 +915,7 @@ async function acceptSceneReady(context: SceneWindowContext): Promise<boolean> {
   return saved && sceneWindowStates.get(sceneKey(context)) === current && generation === sceneLeaseGeneration(context.bucket) && !canvasFollower;
 }
 export async function openSceneWindow(target: SceneTarget, handoff?: (context: SceneWindowContext) => CanvasHandoff, rect?: WindowRect): Promise<SceneWindowOpenResult> {
+  if (isCanvasWindow()) return { ok: false, reason: "unavailable" };
   if (target.bucket.split("::")[0] !== target.account) return { ok: false, reason: "unavailable" };
   if (!canFloatCanvas() || !sceneDiscoveryReady || sceneWindowsCollecting || !ownsTabList(target.account, target.bucket)) return { ok: false, reason: "unavailable" };
   if (canvasWindowLive() || sceneWindowStates.has(sceneKey(target))) { bringSceneForward(target); return { ok: false, reason: "elsewhere" }; }
@@ -1132,7 +1133,7 @@ function saveCanvasMemory(context?: SceneWindowContext): Record<string, unknown>
 }
 
 /** 메인 창 — 캔버스 창이 window.opener 로 부를 손잡이를 단다. 받은 값은 이 창의 것으로 복제해 둔다(닫히는 창의 객체를 붙들지 않게). */
-export function shareCanvasMemory(settled: () => Promise<boolean> = () => Promise.resolve(true)): void {
+export function shareCanvasMemory(settled: (context?: SceneWindowContext) => Promise<boolean> = () => Promise.resolve(true)): void {
   let leaving = false; // 이 창도 닫히는 중 — durable 칸을 받아도 끝까지 쓰지 못한다
   window.addEventListener("pagehide", () => {
     leaving = true;
@@ -1164,7 +1165,7 @@ export function shareCanvasMemory(settled: () => Promise<boolean> = () => Promis
     settled: context => {
       const own = currentSceneWindow();
       if (isSceneWindow() && (!own || !context || !sameContext(own, context))) return Promise.resolve(false);
-      return settled();
+      return settled(context);
     },
     load: (memory, context) => {
       const taken: string[] = [];

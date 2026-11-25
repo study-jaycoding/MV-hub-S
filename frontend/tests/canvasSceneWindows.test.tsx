@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSyncExternalStore } from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { SceneWindowContext } from "../src/lib/popupWindows";
 import type { WriterStatus } from "../src/lib/sceneWriter";
 
@@ -127,17 +129,17 @@ beforeEach(() => {
 afterEach(() => { for (const item of realms) item.store.resetSceneStoreForTest(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", () => {
-  function hub(main: Realm) {
+  function hub(main: Realm, generation = "g") {
     let status: WriterStatus = { boot_id: "boot", account_epoch: 1, writer: null, handoff: null };
     network.mockImplementation(async (_url: string, init: RequestInit) => {
       const { action } = JSON.parse(init.body as string);
-      if (action === "claim" || action === "force") status = { ...status, token: "token", writer: { browser_id: "browser", tab_id: "tab", generation: "g", expires_in_ms: 90000 }, handoff: null };
+      if (action === "claim" || action === "force") status = { ...status, token: "token", writer: { browser_id: "browser", tab_id: "tab", generation, expires_in_ms: 90000 }, handoff: null };
       if (action === "release") status = { ...status, token: undefined, writer: null, handoff: null };
       return { ...structuredClone(status), ...(action === "request" ? { request_id: "request" } : {}) };
     });
     const sync = vi.spyOn(main.notebook, "syncSceneNotebook").mockResolvedValue({ status: "ready", changed: false });
     main.features.setHubFeatures(["scene_writer_confirm_v1"]);
-    return { sync, handoff: () => { status.handoff = { request_id: "r", generation: "g", browser_id: "other", tab_id: "other" }; },
+    return { sync, handoff: () => { status.handoff = { request_id: "r", generation, browser_id: "other", tab_id: "other" }; },
       take: (forced: boolean) => { if (!forced) status.writer = null; } };
   }
   async function drive(main: Realm, steps = 25) {
@@ -146,24 +148,111 @@ describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", ()
   }
   it.each(["reload", "reopen"])("%s 뒤 새 메인의 claim은 두 씬 창을 준비·닫기 없이 유지하고 give는 모두 거둔다", async mode => {
     const old = await realm(); await old.popup.claimSceneWriter();
+    old.store.setSceneLeaseGeneration("local", "opening-generation");
+    old.session.setItem("mvhub.sceneLeaseGeneration", "opening-generation");
     const a = await childFor(old, "a"), b = await childFor(old, "b");
+    for (const { child } of [a, b]) {
+      enter(child); child.features.setHubFeatures(["scene_writer_confirm_v1"]); child.writer.startSceneWriter();
+      expect(child.store.sceneLeaseGeneration(bucket)).toBe("opening-generation");
+    }
     const ports = [a, b].map(({ child }) => (child.surface as unknown as { __mvhubCanvasMemory: { settled: () => Promise<boolean> } }).__mvhubCanvasMemory);
     const settled = ports.map(port => vi.spyOn(port, "settled"));
     old.surface.close();
     const main = await realm("", "http://localhost/", mode === "reload" ? old.session : storage());
+    if (mode === "reload") for (const { child } of [a, b]) Object.defineProperty(child.surface, "opener", { configurable: true, value: main.surface });
     await main.popup.claimSceneWriter(); expect(await main.popup.findSceneWindows()).toBe(true); await deliver(); enter(main);
-    const server = hub(main); main.writer.startSceneWriter(); await drive(main);
+    const server = hub(main, "new-generation"); main.writer.startSceneWriter(); await drive(main);
     expect(main.writer.getSceneWriterView().mode).toBe("writer");
     expect(a.child.closed).toBe(false); expect(b.child.closed).toBe(false);
     settled.forEach(fn => expect(fn).not.toHaveBeenCalled());
     expect(messages.filter(item => item.realm === main && item.message?.type === "prepare")).toHaveLength(0);
     expect(main.popup.getSceneWindows().map(state => state.context.sceneId)).toEqual(["a", "b"]);
     expect(main.popup.ownsScene(target("a"))).toBe(false); expect(main.popup.ownsScene(target("b"))).toBe(false);
+    for (const { child, context } of [a, b]) {
+      enter(child);
+      expect(child.popup.ownsScene(context)).toBe(true);
+      expect(child.store.sceneLeaseGeneration(bucket)).toBe("new-generation");
+      expect(child.session.getItem("mvhub.sceneLeaseGeneration")).toBe("new-generation");
+      expect(child.store.applySceneOp(all => {
+        all[bucket] = all[bucket].map(scene => scene.id === context.sceneId ? { ...scene, cards: [{ id: "after-refresh", kind: "text", x: 0, y: 0, text: "saved" }] } : scene);
+        return { write: true, value: null };
+      }).ok).toBe(true);
+      expect(await child.store.settleSceneWrites(3000)).toBe(true);
+      expect(child.store.readConfirmedBucket(bucket).find(scene => scene.id === context.sceneId)?.cards[0].id).toBe("after-refresh");
+    }
+    enter(main);
     server.handoff(); main.writer.signalSceneWriter(); await drive(main);
     expect(a.child.closed).toBe(true); expect(b.child.closed).toBe(true);
     settled.forEach(fn => expect(fn).toHaveBeenCalledOnce());
     expect(main.popup.getSceneWindows()).toHaveLength(0);
     expect(main.writer.getSceneWriterView()).toMatchObject({ mode: "away", handed: true });
+  });
+  it.each([false, true])("이전 세대 저장이 늦으면 바꾸지 않고 재시도하며 그사이 온 중지 신호도 지킨다: %s", async interrupt => {
+    const main = await realm(); main.store.setSceneLeaseGeneration("local", "old");
+    const { child } = await childFor(main, "a"); enter(child);
+    child.features.setHubFeatures(["scene_writer_confirm_v1"]); child.writer.startSceneWriter();
+    const channel = channels.find(item => item.realm === child && item.name === "mvhub-scene-lease")!;
+    const signal = (paused: boolean, generation: string) => channel.onmessage!({ data: { account: "local", paused, generation } } as MessageEvent);
+    child.store.delaySceneStoreWritesForTest(4000);
+    expect(child.store.applySceneOp(all => {
+      all[bucket] = all[bucket].map(scene => scene.id === "a" ? { ...scene, cards: [{ id: "old-edit", kind: "text", x: 0, y: 0 }] } : scene);
+      return { write: true, value: null };
+    }).ok).toBe(true);
+    signal(true, "old"); signal(false, "new");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(child.popup.ownsScene(target("a"))).toBe(false);
+    expect(child.store.unconfirmedSceneWrites()[0].leaseGeneration).toBe("old");
+    if (interrupt) signal(true, "new");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(child.store.sceneLeaseGeneration(bucket)).toBe("old");
+    child.store.delaySceneStoreWritesForTest(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    if (interrupt) {
+      expect(child.popup.ownsScene(target("a"))).toBe(false);
+      expect(child.store.sceneLeaseGeneration(bucket)).toBe("old");
+      signal(false, "new"); await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(child.popup.ownsScene(target("a"))).toBe(true);
+    expect(child.store.sceneLeaseGeneration(bucket)).toBe("new");
+    expect(child.store.readConfirmedBucket(bucket)[0].cards[0].id).toBe("old-edit");
+  });
+  it("통째 창 안에서는 씬 창을 열거나 상태·저장·잠금을 바꾸지 않는다", async () => {
+    const whole = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
+    expect(whole.popup.ownsTabList()).toBe(true); expect(whole.popup.canvasWindowLive()).toBe(false);
+    expect(await whole.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "unavailable" });
+    expect(whole.surface.open).not.toHaveBeenCalled(); expect(whole.popup.getSceneWindows()).toHaveLength(0);
+    expect(whole.store.sceneStoreLoadForTest().pending).toBe(0); expect(locks.size).toBe(0);
+    const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+    expect(app).toContain("onDetachScene={isCanvasWindow() ? undefined : detachCanvasScene}");
+  });
+  it.each([false, true])("닫기 인계 저장이 느려도 재읽기 확정까지 문맥을 유지해 원본에 쓴다: 첫 저장 실패 %s", async failFirst => {
+    const main = await realm(); await main.popup.claimSceneWriter(); await import("../src/lib/sceneBoot");
+    main.popup.setCanvasReturnRead(main.store.refreshSceneStore);
+    const { child } = await childFor(main, "a"); enter(child); await import("../src/lib/sceneBoot");
+    child.store.delaySceneStoreWritesForTest(10000);
+    expect(child.store.applySceneOp(all => {
+      all[bucket] = all[bucket].map(scene => scene.id === "a" ? { ...scene, cards: [{ id: "closing-edit", kind: "text", x: 0, y: 0 }] } : scene);
+      return { write: true, value: null };
+    }).ok).toBe(true);
+    main.store.delaySceneStoreWritesForTest(4000);
+    main.store.failSceneStoreWritesForTest(failFirst);
+    child.surface.close(); await deliver(); enter(main);
+    expect(main.store.sceneStoreHasPending()).toBe(true);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(main.popup.ownsScene(target("a"))).toBe(false);
+    expect(main.popup.getSceneWindows()).toHaveLength(1);
+    expect(main.store.readConfirmedBucket(bucket)[0].cards).toEqual([]);
+    if (failFirst) {
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(main.popup.ownsScene(target("a"))).toBe(false);
+      expect(main.store.sceneStoreHasPending()).toBe(true);
+      main.store.failSceneStoreWritesForTest(false); main.store.delaySceneStoreWritesForTest(0);
+    }
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(main.popup.ownsScene(target("a"))).toBe(true);
+    expect(main.store.sceneStoreConflicts()).toHaveLength(0);
+    expect(main.store.readConfirmedBucket(bucket).map(scene => scene.id)).toEqual(["a", "b"]);
+    expect(main.store.readConfirmedBucket(bucket)[0].cards[0].id).toBe("closing-edit");
   });
   it("claim에서도 통째 창의 준비·닫기·재읽기는 유지한다", async () => {
     const main = await realm(); await main.popup.claimSceneWriter();

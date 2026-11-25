@@ -640,6 +640,20 @@ describe("새로 고침 — 넘겨받은 쓰기가 끝난 뒤에 읽는다", () 
     await expect((window as unknown as { __mvhubCanvasMemory: { settled: () => Promise<boolean> } }).__mvhubCanvasMemory.settled()).resolves.toBe(false);
   });
 
+  it("저장 확정 손잡이는 씬 문맥을 전달하고 통째 창은 10초·씬은 3초를 기다린다", async () => {
+    const popup = await popupWindows();
+    const settled = vi.fn(async () => true);
+    popup.shareCanvasMemory(settled);
+    const port = (window as unknown as { __mvhubCanvasMemory: { settled: (context?: import("../src/lib/popupWindows").SceneWindowContext) => Promise<boolean> } }).__mvhubCanvasMemory;
+    const context = { account: "local", bucket: "local::_none", sceneId: "a", windowId: "w", documentId: "d", handoffId: "h" };
+    expect(await port.settled(context)).toBe(true);
+    expect(settled).toHaveBeenLastCalledWith(context);
+    expect(await port.settled()).toBe(true);
+    expect(settled).toHaveBeenLastCalledWith(undefined);
+    const main = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
+    expect(main).toContain("shareCanvasMemory(context => settleSceneWrites(context ? 3000 : 10_000))");
+  });
+
   it("opener 가 끝낼 때까지 기다리고 그 답을 돌려준다 · 없으면 바로 간다 · 답이 없으면 시간 뒤 간다", async () => {
     const popup = await popupWindows();
     await expect(popup.openerSceneWritesSettled()).resolves.toBe(true);

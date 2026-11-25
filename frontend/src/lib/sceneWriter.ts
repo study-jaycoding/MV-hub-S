@@ -452,16 +452,38 @@ export function startSceneWriter(): void {
   }
   if (isCanvasWindow()) {
     floatingStarted = true;
-    // 창이 열릴 때 복사된 세대를 고정한다. 늦은 인계에 새 세대를 붙이지 않는다.
+    const childWindow = window;
+    let pendingResume: { account: string; generation: string } | null = null;
+    let resuming = false;
+    const paused = (value: boolean) => {
+      view = { mode: value ? "away" : "local_only", handed: false, localCount: 0, floating: true };
+      setHubCanvasPaused(value);
+      subscribers.forEach((fn) => fn());
+    };
+    const resumeSceneLease = async () => {
+      const request = pendingResume;
+      if (!request || resuming) return;
+      resuming = true;
+      try {
+        // 이전 입력을 이전 세대로 끝낸 뒤 새 메인과 맞춘다. 늦은 인계에는 새 세대를 붙이지 않는다.
+        const saved = await settleSceneWrites(3000, () => flushWriterInput(flushPending));
+        if (!saved || pendingResume !== request || request.account !== getAccountNamespace() || !hubHasFeature(SCENE_WRITER_FEATURE)) return;
+        setSceneLeaseGeneration(request.account, request.generation);
+        try { childWindow.sessionStorage.setItem(GENERATION_KEY, request.generation); } catch { /* 저장소 차단 */ }
+        pendingResume = null;
+        paused(false);
+      } finally { resuming = false; }
+    };
     const enable = () => {
       if (!hubHasFeature(SCENE_WRITER_FEATURE)) {
+        pendingResume = null;
         setHubCanvasPaused(false);
         view = { mode: "disabled", handed: false, localCount: 0 };
         subscribers.forEach((fn) => fn());
         return;
       }
       let generation: string | null = null;
-      try { generation = sessionStorage.getItem(GENERATION_KEY); } catch { /* 저장소 차단 */ }
+      try { generation = childWindow.sessionStorage.getItem(GENERATION_KEY); } catch { /* 저장소 차단 */ }
       setSceneLeaseGeneration(getAccountNamespace(), generation);
     };
     subscribeHubFeatures(enable);
@@ -469,13 +491,19 @@ export function startSceneWriter(): void {
     const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("mvhub-scene-lease");
     if (channel) channel.onmessage = (event: MessageEvent<{ account: string; paused: boolean; generation?: string | null }>) => {
       if (!hubHasFeature(SCENE_WRITER_FEATURE) || event.data.account !== getAccountNamespace()) return;
-      if (!event.data.paused && event.data.generation !== sceneLeaseGeneration(`${event.data.account}::_none`)) return;
+      if (!event.data.paused && event.data.generation !== sceneLeaseGeneration(`${event.data.account}::_none`)) {
+        if (!isSceneWindow() || !event.data.generation) return;
+        pendingResume = { account: event.data.account, generation: event.data.generation };
+        paused(true);
+        void resumeSceneLease();
+        return;
+      }
+      pendingResume = null;
       if (event.data.paused) flushWriterInput(flushPending);
-      view = { mode: event.data.paused ? "away" : "local_only", handed: false, localCount: 0, floating: true };
-      setHubCanvasPaused(event.data.paused);
-      subscribers.forEach((fn) => fn());
+      paused(event.data.paused);
     };
     setInterval(() => {
+      if (pendingResume) { void resumeSceneLease(); return; }
       if (!window.opener || window.opener.closed) {
         const resume = () => {
           setHubCanvasPaused(false);
