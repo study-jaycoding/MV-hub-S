@@ -3092,8 +3092,10 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
             bin_ids = {payload.get("bin_id"), payload.get("episode_bin_id"), *(payload.get("bin_ids") or [])}
             for key in ("bins", "cuts", "records"):
                 bin_ids.update(row.get("bin_id") for row in payload.get(key, []))
-            actual_paths = [path for folder, path in _panel_walk(root)
-                            if len(path) >= 2 and _folder_identity(path[0]) == _folder_identity(MEDIA_POOL_ROOT) and _uid(folder) in bin_ids]
+            for hub in _strict_list(root.GetSubFolderList):
+                hub_name = _name(hub)
+                if _folder_identity(hub_name) == _folder_identity(MEDIA_POOL_ROOT):
+                    actual_paths.extend(path for folder, path in _panel_walk(hub, (hub_name,)) if _uid(folder) in bin_ids)
         _settle_project_recovery(payload, root, project_id, actual_paths, names=recovery_names)
         if operation == "unstage" and "bins" in payload:
             return {**result, **_panel_unstage_bins(pool, root, payload, project_id, guard)}

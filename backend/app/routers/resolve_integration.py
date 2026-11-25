@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Literal
+from typing import Annotated, Any, AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -81,7 +81,7 @@ class ResolveManualResultIn(BaseModel):
     error_count: int = Field(ge=0, le=500)
     error: str | None = Field(default=None, max_length=1000)
     error_code: str | None = Field(default=None, max_length=100)
-    warnings: list[str] = Field(default_factory=list)
+    warnings: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=20)
     target_root: str = Field(default="MV Hub", max_length=1000)
 
 

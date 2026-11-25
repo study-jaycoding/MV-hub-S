@@ -88,6 +88,21 @@ class BridgeTests(unittest.TestCase):
                 select.assert_not_called()
                 delete.assert_not_called()
 
+    def test_id_recovery_lookup_does_not_walk_unrelated_media_pool_roots(self):
+        self.run_panel()
+        target = self.pool.current
+        unrelated = self.pool.AddSubFolder(self.pool.root, "Unmanaged")
+        folder = Path(self.tmp.name) / ".mvhub" / "resolve-recovery"
+        folder.mkdir(parents=True)
+        (folder / "unrelated.json").write_text("{}")
+        with patch.object(unrelated, "GetSubFolderList", side_effect=RuntimeError("unrelated tree offline")) as outside:
+            for operation in ("stage", "unstage"):
+                with self.subTest(operation=operation):
+                    result = self.run_panel(operation, bin_id=target.unique_id, items=[])
+                    self.assertEqual(result["state"], "ok")
+                    self.assertEqual(result["bin_id"], target.unique_id)
+            outside.assert_not_called()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

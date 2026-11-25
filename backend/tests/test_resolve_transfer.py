@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app import db
@@ -406,6 +406,27 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manifest["resolve_import"]["warnings"], ["old bin remains"])
         self.assertEqual(manifest["resolve_import"]["target_root"], "MV Hub/Old")
         save.assert_awaited_once_with(manifest)
+
+    def test_manual_result_warning_limits_reject_oversized_requests_before_saving(self):
+        app = FastAPI()
+        app.include_router(resolve_integration.router)
+        client = TestClient(app)
+        body = {"project_id": "p1", "transfer_id": "t1", "status": "complete",
+                "total": 1, "imported": 1, "skipped": 0, "error_count": 0}
+        for warnings, expected in ((None, 200), (["x" * 1000] * 20, 200), (["x"] * 21, 422), (["x" * 1001], 422)):
+            with self.subTest(count=len(warnings) if warnings else 0, expected=expected), \
+                    mock.patch.object(resolve_integration, "_require_local_resolve"), \
+                    mock.patch.object(resolve_integration, "load_manifest", new=mock.AsyncMock(return_value={})) as load, \
+                    mock.patch.object(resolve_integration, "save_manifest", new=mock.AsyncMock()) as save:
+                response = client.post("/api/resolve/transfers/manual-result", json={**body, **({"warnings": warnings} if warnings is not None else {})})
+                self.assertEqual(response.status_code, expected)
+                if expected == 422:
+                    self.assertEqual(response.json()["detail"][0]["loc"][:2], ["body", "warnings"])
+                    load.assert_not_awaited()
+                    save.assert_not_awaited()
+                else:
+                    self.assertEqual(response.json()["resolve_import"]["warnings"], warnings or [])
+                    save.assert_awaited_once()
 
     async def test_manual_importer_endpoint_works_without_browser_cookie_only_locally(self):
         from app import main as main_module

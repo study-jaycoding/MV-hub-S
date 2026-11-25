@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -168,6 +169,26 @@ class ResolveImporterScriptTests(unittest.TestCase):
             self.assertIn("자동으로 합치지", message)
             self.assertTrue(old_bin.children[0].children[0].clips)
             self.assertEqual(post.call_args.args[2]["target_root"], "MV Hub/New")
+
+    def test_nfc_project_name_reuses_nfd_bin_without_creating_or_importing(self):
+        manifest = self._manifest()
+        composed = manifest["project_name"]
+        manifest["project_name"] = unicodedata.normalize("NFD", composed)
+        self.assertNotEqual(manifest["project_name"], composed)
+        with mock.patch.object(self.importer, "_post_result") as post:
+            self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+            hub = self.pool.root.children[0]
+            original = hub.children[0]
+            manifest["project_name"] = composed
+            with mock.patch.object(self.pool, "AddSubFolder", wraps=self.pool.AddSubFolder) as add, \
+                    mock.patch.object(self.pool, "ImportMedia", wraps=self.pool.ImportMedia) as imports:
+                self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+            result = post.call_args.args[2]
+            self.assertEqual((result["status"], result["imported"], result["skipped"]), ("complete", 0, 1))
+            self.assertEqual(hub.children, [original])
+            self.assertEqual(result["target_root"], "MV Hub/" + original.name)
+            add.assert_not_called()
+            imports.assert_not_called()
 
     def test_ambiguity_or_read_failure_posts_failure_without_mutations(self):
         manifest = self._manifest()
