@@ -28,7 +28,7 @@ import {
 } from "./components/SpotlightPrompt";
 import { ThumbnailGrid } from "./components/ThumbnailGrid";
 import { ensureTeamBase } from "./lib/teamSeen";
-import { bringCanvasForward, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen } from "./lib/popupWindows";
+import { bringCanvasForward, canvasSceneTarget, getSceneWindows, ownsScene, ownsTabList, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen } from "./lib/popupWindows";
 import { settleSceneWrites, watchOldTabWrites } from "./lib/sceneStore";
 import { canvasPromptDraft, useCanvasPromptReturn } from "./lib/useCanvasPromptReturn";
 import { CanvasFloatIcon, TopBar } from "./components/TopBar";
@@ -1680,13 +1680,14 @@ export default function App() {
       openPopup,
       followEnabled: resolveSelectionFollow,
     });
-    if (openPopup && !canvasFloating) { // 캔버스가 떠 있으면 그 창이 따라간다 — 이 창은 보던 탭을 떠나지 않는다
+    if (openPopup && ownsScene(canvasSceneTarget(targetScene.id))) {
       if (filters.tab !== "compose") navTab("compose");
       if (activeSceneId !== targetScene.id) selectSceneWithWorkspace(targetScene.id);
     }
   });
   // 캔버스가 다른 창에 떠 있는 동안 이 창은 씬을 열거나 옮기지 않는다 — 그 창에서 하도록 알리고 앞으로 가져온다.
   const canvasIsElsewhere = () => {
+    if (isSceneWindow()) { flash("새 씬은 메인 창에서 열어 주세요."); return true; }
     if (!isCanvasFloating()) return false;
     if (isCanvasFollower()) {
       flash(CANVAS_OTHER_TAB);
@@ -1899,7 +1900,7 @@ export default function App() {
       flash(e instanceof Error ? e.message : "씬 가져오기에 실패했습니다.");
     }
   };
-  const canWriteKeepScene = () => !isCanvasFloating() && !isCanvasFollower();
+  const canWriteKeepScene = () => ownsTabList() && !!activeSceneId && ownsScene(canvasSceneTarget(activeSceneId));
   const handleOpenSceneKeep = async (id: string) => {
     if (!keepWindow) return;
     const scope = keepWindow.scope;
@@ -2067,6 +2068,7 @@ export default function App() {
   const CHAIN_RUNNING_NOTICE = "연결 생성이 끝난 뒤 다시 띄워 주세요.";
   const openCanvasWindow = async () => {
     if (!canFloatCanvas()) return flash("이 주소에서는 캔버스를 별도 창으로 띄울 수 없습니다. 앱 주소로 열어 주세요.");
+    if (getSceneWindows().length || isSceneWindow()) return flash("씬별 창을 닫은 뒤 캔버스 전체를 띄워 주세요.");
     if (isCanvasFollower()) return flash(CANVAS_OTHER_TAB); // 쉬는 탭은 띄우지 않는다 — 씬은 쓰는 탭이 쓴다
     if (canvasWindowLive()) return openEmbedWindow(EMBED_MODES.canvas, canvasElsewhere); // 이미 떠 있다 — 앞으로 가져올 뿐
     if (openingCanvasRef.current) return;
@@ -2296,9 +2298,12 @@ export default function App() {
   const agentWindowOpen = useEmbedWindowOpen(EMBED_MODES.agent);
   // MV Agent 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md) — 이 창의 보드가 붙어 있는 동안만 채워지는 손잡이(SceneBoard 가 채움)
   const sceneScreenRef = useRef<SceneScreenHandle | null>(null);
-  const agentScreenHost = useRef<ScreenHost>({ scene: () => sceneScreenRef.current }).current;
+  const agentScreenHost = useRef<ScreenHost>({ scene: () => {
+    const board = sceneScreenRef.current;
+    return board && ownsScene(canvasSceneTarget(board.sceneId)) ? board : null;
+  } }).current;
   const externalScreen = useMcpScreenActions({ ready: authReady && !apiPause && workspaceQueryReady, authKey: libraryAuthKey,
-    workspace: workspaceContext, host: agentScreenHost, boardVisible: filters.tab === "compose" && !editOpen && !isCanvasWindow(),
+    workspace: workspaceContext, host: agentScreenHost, boardVisible: filters.tab === "compose" && !editOpen && !isCanvasWindow() && !!activeScene && ownsScene(canvasSceneTarget(activeScene.id)),
     sceneId: activeScene?.id || null,
     viewKey: JSON.stringify([filters.tab, editOpen, activeScene?.id]) });
   // 칸에 넘기는 지금 화면(허브가 "자료(명령 아님)"로 붙인다 — 4KB 이하라 선택 카드는 40개까지만). 새 창은 이 값을 저장소로 받아 간다

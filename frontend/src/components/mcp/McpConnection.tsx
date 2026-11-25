@@ -12,7 +12,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useT } from "../../lib/i18n";
 import { modelBlockMessage } from "../../lib/modelPolicy";
 import { mcpTabId } from "../../lib/mcpTab";
-import { CANVAS_OTHER_TAB, isCanvasFloating, isCanvasFollower } from "../../lib/popupWindows";
+import { beginSceneWork, canvasSceneTarget, ownsScene, CANVAS_OTHER_TAB, isCanvasFollower } from "../../lib/popupWindows";
 import { sameSceneContent } from "../../lib/sceneAbsorb";
 import { listPersistedScenes, listScenes, type Scene } from "../../lib/scenes";
 import { captureMcpContext, mcpProjects, prepareMcpPlan, sendMcpReply, summarizeMcpContext, versionMcpReferences, type McpContext, type McpReply } from "../../lib/mcpContext";
@@ -331,6 +331,8 @@ export function McpConnection(props: McpConnectionProps) {
   async function runPlan(initial: McpPlanRecord, connection: Connected, source: "app" | "mcp") {
     const operationScope = captureSubmissionScope(initial.plan.workspace);
     if (busyRef.current) return;
+    const releaseScene = beginSceneWork(canvasSceneTarget(initial.plan.scene_id));
+    if (!releaseScene) { setError("? ?? ??? ??? ???."); return; }
     busyRef.current = true; setBusy(true); setError("");
     const observation = { plan_id: initial.id, running: true, error: null as string | null };
     execution.current = observation;
@@ -338,7 +340,7 @@ export function McpConnection(props: McpConnectionProps) {
     try {
       await executeMcpPlan(initial, {
         check: async () => {
-          if (isCanvasFloating()) throw new Error(isCanvasFollower() ? `${CANVAS_OTHER_TAB}. 그 뒤에 다시 실행하세요.` : "캔버스가 별도 창에 떠 있어 실행하지 않았습니다. 창을 닫은 뒤 다시 실행하세요."); // 이 창은 씬을 쓰지 않는다 — 카드만 남기 전에 멈춘다
+          if (!ownsScene(canvasSceneTarget(initial.plan.scene_id))) throw new Error(isCanvasFollower() ? `${CANVAS_OTHER_TAB}. 그 뒤에 다시 실행하세요.` : "캔버스가 별도 창에 떠 있어 실행하지 않았습니다. 창을 닫은 뒤 다시 실행하세요."); // 이 창은 씬을 쓰지 않는다 — 카드만 남기 전에 멈춘다
           await call(connection, "/app/check");
           if (!context.current || context.current.id !== initial.plan.context_id || await mcpSceneHash(await readScene()) !== initial.plan.scene_hash) throw new Error("계획 작성 뒤 캔버스가 바뀌었거나 연결이 새로 시작되었습니다. 새 계획이 필요합니다.");
           for (const item of initial.plan.items) {
@@ -392,7 +394,7 @@ export function McpConnection(props: McpConnectionProps) {
             throw new McpPreflightError(phase);
           }
           assertConnection(connection);
-          if (current.current.activeSceneId !== initial.plan.scene_id) throw new McpPreflightError("scene");
+          if (!ownsScene(canvasSceneTarget(initial.plan.scene_id)) || current.current.activeSceneId !== initial.plan.scene_id) throw new McpPreflightError("scene");
           current.current.canvasDocument.flush(canvasTarget(initial.plan.scene_id));
           const latest = listScenes(null).find((candidate) => candidate.id === initial.plan.scene_id);
           if (!latest || !mcpDraftMatches(initial.plan, latest)) throw new McpPreflightError("scene");
@@ -417,7 +419,7 @@ export function McpConnection(props: McpConnectionProps) {
       observation.error = [previousError, message].filter(Boolean).join("\n");
       setError([previousError, errorDetail(failure)].filter(Boolean).join("\n"));
     }
-    finally { observation.running = false; busyRef.current = false; setBusy(false); }
+    finally { releaseScene(); observation.running = false; busyRef.current = false; setBusy(false); }
   }
 
   if (!visible) return null;

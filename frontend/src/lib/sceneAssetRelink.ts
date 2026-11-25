@@ -12,6 +12,8 @@ export { relinkCards, applyRelink, relinkKey, type RelinkTarget } from "../featu
 // 찾는다 — 이름만 같은 것으로는 잇지 않는다(2026-09-29). 여기서는 받은 것만 반영한다 — 묻지 않는다.
 import { api } from "../api";
 import { getAccountNamespace } from "./accountScope";
+import { beginSceneWork, canvasSceneTarget, ownsScene, sceneOwnershipToken } from "./popupWindows";
+const ownedScenes = () => listScenes(null).filter(scene => ownsScene(canvasSceneTarget(scene.id)));
 import {
   confirmSceneWrite,
   listPersistedScenes,
@@ -252,7 +254,7 @@ function saveVerdicts(keep?: Set<string>, drop?: Set<string>): void {
 /** 지금 씬들이 쓰는 열쇠만 남긴다 — 지운 씬·원본으로 이어져 사라진 옛 토큰의 판정이 쌓이지 않게. */
 function pruneVerdicts(): void {
   const keep = new Set<string>();
-  for (const group of sceneAssetGroups(listScenes(null))) {
+  for (const group of sceneAssetGroups(ownedScenes())) {
     for (const token of group.tokens) {
       keep.add(verdictKey(group.workspaceId, token, group.fingerprints[token], group.registryIds[token]));
     }
@@ -578,6 +580,9 @@ export async function applyFound(
   hooks: RelinkHooks,
 ): Promise<{ total: number; saved: boolean }> {
   if (!found.size) return { total: 0, saved: true };
+  const targets = ownedScenes().map(scene => [canvasSceneTarget(scene.id), sceneOwnershipToken(canvasSceneTarget(scene.id))] as const);
+  if (!targets.length) return { total: 0, saved: false };
+  const stillOwned = () => targets.every(([target, stamp]) => ownsScene(target) && sceneOwnershipToken(target) === stamp);
   // 열린 캔버스가 자기 메모리에 먼저 입히고(동기), 나머지 씬은 저장본에 입힌다. 화면 값에는 그 틱에
   // 반영되지만, '원본으로 이었다'는 판정은 **저장소에 확정된 뒤에만** 기억해야 한다 — 확정 못 한 채
   // 기억하면, 확정 전에 창이 닫혔을 때 옛 참조가 남은 채로 다시 묻지 않아 영영 안 이어진다. 그래서
@@ -589,8 +594,9 @@ export async function applyFound(
   const { value: applied, confirmed } = confirmSceneWrite(() => {
     onBoard = hooks.applyToBoard?.(found) ?? null;
     before = listScenes(null);
-    const result = applyRelink(before, found);
-    next = result.scenes;
+    const result = applyRelink(before.filter(scene => ownsScene(canvasSceneTarget(scene.id))), found);
+    const patched = new Map(result.scenes.map(scene => [scene.id, scene]));
+    next = before.map(scene => patched.get(scene.id) ?? scene);
     changed = result.changed;
     if (!changed) return true;
     // 실제 쓰기는 연산으로 넘긴다 — 저장소 내용 위에서 다시 계산되므로 다른 창이 그사이 한 변경을
@@ -607,6 +613,7 @@ export async function applyFound(
     //  씬과 달라 Ctrl+Z 가 지워졌다. 기록이 복구 전 씬과 이어질 때만(어긋난 낡은 기록은 종전대로 버려지게),
     //  전이 메타는 그대로(2026-10-03 점검 CXF-5).
     before.forEach((scene, i) => {
+      if (!ownsScene(canvasSceneTarget(scene.id))) return;
       const history = next[i] !== scene || managedTransition ? loadSceneHistory(scene.id) : undefined;
       if (!history || !sameSnap(history.lastCommit, { cards: scene.cards, edges: scene.edges, groups: scene.groups || [] })) return;
       const ws = sceneRefWorkspaceId(scene);
@@ -620,7 +627,7 @@ export async function applyFound(
   }
   // 확정 여부는 **확정본에 실제로 들어갔는지**까지 본다. 이 묶음에 연산이 없었어도(화면 값은 앞선 시도가
   //  이미 바꿔 놓았다) 그 앞선 연산이 아직 확정 전일 수 있다 — 그때 기억하면 위와 같은 구멍이 열린다.
-  const saved = (await confirmed) && !applyRelink(listPersistedScenes(null), found).changed;
+  const saved = (await confirmed) && stillOwned() && !applyRelink(listPersistedScenes(null).filter(scene => ownsScene(canvasSceneTarget(scene.id))), found).changed;
   return { total, saved };
 }
 
@@ -633,13 +640,16 @@ function sceneReferencesWithHistory(scene: Scene): SceneRef[] {
 /** 서버가 검증한 보관본만 같은 계정·서버 세대의 열린 보드/닫힌 씬/Undo에 파생 저장한다. */
 export async function syncSceneAssetReferences(hooks: RelinkHooks = {}, current: () => boolean = () => true): Promise<boolean> {
   const operation = captureOperationContext(loadStoredWorkspaceContext() || { scope: "unknown", id: null, name: null });
-  const stillCurrent = () => current() && isOperationContextCurrent(operation);
+  const targets = ownedScenes().map(scene => [canvasSceneTarget(scene.id), sceneOwnershipToken(canvasSceneTarget(scene.id))] as const);
+  if (!targets.length) return true;
+  const stillCurrent = () => current() && isOperationContextCurrent(operation)
+    && targets.every(([target, stamp]) => ownsScene(target) && sceneOwnershipToken(target) === stamp);
   if (!stillCurrent()) return false;
   let reply = await api.assetSyncStatus();
   if (!stillCurrent()) return false;
   const registrations = new Map<string, RelinkTarget>();
   const waiting = new Map<string, { workspaceId: string; ref: SceneRef }>();
-  for (const scene of listScenes(null)) for (const card of scene.cards) for (const ref of card.refs || []) {
+  for (const scene of ownedScenes()) for (const card of scene.cards) for (const ref of card.refs || []) {
     if (ref.target_project_id && !isLiveProjectRef(ref) && (!ref.asset_content_id || (!ref.server_location
       && !reply.items.some(item => item.asset_content_id === ref.asset_content_id && item.project_id === ref.target_project_id
         && item.server_origin?.replace(/\/$/, "") === operation.serverOrigin.replace(/\/$/, "")))))
@@ -664,7 +674,7 @@ export async function syncSceneAssetReferences(hooks: RelinkHooks = {}, current:
   if (!stillCurrent()) return false;
   const resolveByProject = new Map<string, Set<string>>();
   const previousLocations = new Map<string, Map<string, Set<string>>>();
-  for (const scene of listScenes(null)) for (const ref of sceneReferencesWithHistory(scene)) {
+  for (const scene of ownedScenes()) for (const ref of sceneReferencesWithHistory(scene)) {
     if (!ref.asset_content_id || !ref.target_project_id || isLiveProjectRef(ref)) continue;
     if (reply.items.some(item => item.state === "ready" && item.asset_content_id === ref.asset_content_id
       && item.project_id === ref.target_project_id && item.server_origin?.replace(/\/$/, "") === operation.serverOrigin.replace(/\/$/, "")
@@ -692,7 +702,7 @@ export async function syncSceneAssetReferences(hooks: RelinkHooks = {}, current:
   const receipts = reply.items.filter(item => item.state === "ready" && !!item.owner_uid && !!item.storage_id
     && item.server_origin?.replace(/\/$/, "") === origin);
   const found = new Map<string, RelinkTarget>();
-  for (const scene of listScenes(null)) {
+  for (const scene of ownedScenes()) {
     for (const ref of sceneReferencesWithHistory(scene)) {
       const receipt = receipts.find(item => promoteAssetReference(ref, item) !== ref);
       if (!receipt) continue;
@@ -721,6 +731,8 @@ async function askGroups(
   },
 ): Promise<void> {
   const ns = getAccountNamespace();
+  const owners = ownedScenes().map(scene => [canvasSceneTarget(scene.id), sceneOwnershipToken(canvasSceneTarget(scene.id))] as const);
+  const currentOwners = () => owners.every(([target, stamp]) => ownsScene(target) && sceneOwnershipToken(target) === stamp);
   for (const group of groups) {
     for (let at = 0; at < group.tokens.length; at += LOCATE_BATCH) {
       const batch = group.tokens.slice(at, at + LOCATE_BATCH); // 상한을 넘기면 뒤가 조용히 잘린다
@@ -738,12 +750,14 @@ async function askGroups(
       const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
       const askedAt = forceSeq;
       const reply = await api.locateAssets(batch, askWs, opts.scanId, fingerprints, signal, opts.includeRender, registryIds);
-      if (getAccountNamespace() !== ns) throw new Error("account changed while locating");
-      noteReply(ws, askWs, batch, group.fingerprints, group.registryIds, reply, opts.counts, askedAt);
+      if (getAccountNamespace() !== ns || !currentOwners()) throw new Error("scene owner changed while locating");
       const found = new Map(reply.fixed.map((item) => [relinkKey(ws, item.token), item] as const));
       const applied = await applyFound(found, opts.hooks);
       opts.done.total += applied.total;
-      if (applied.saved) rememberFixed(ws, askWs, reply.fixed, group.fingerprints, group.registryIds);
+      if (applied.saved && currentOwners()) {
+        noteReply(ws, askWs, batch, group.fingerprints, group.registryIds, reply, opts.counts, askedAt);
+        rememberFixed(ws, askWs, reply.fixed, group.fingerprints, group.registryIds);
+      }
       await attachOpenIds(ws, reply.open_ids, group.fingerprints, opts.hooks);
     }
   }
@@ -761,7 +775,7 @@ export async function relinkSceneAssetRefs(hooks: RelinkHooks = {}): Promise<num
     return inFlight;
   }
   const pending = (): RefGroup[] =>
-    sceneAssetGroups(listScenes(null))
+    sceneAssetGroups(ownedScenes())
       .map((group) => ({
         ...group,
         tokens: group.tokens.filter((token) => {
@@ -824,6 +838,8 @@ export interface FindSummary extends FindCounts {
  * 끝까지 한다). 멈춘 배치의 답은 기억하지 않는다. 서버 실패는 던진다(부르는 쪽이 알린다).
  */
 export function findSceneAssetRefs(sceneId: string, hooks: RelinkHooks, signal?: AbortSignal): Promise<FindSummary> {
+  const release = beginSceneWork(canvasSceneTarget(sceneId));
+  if (!release) return Promise.reject(new Error("? ?? ??? ????? ?? ???."));
   const cut = autoAbort;
   cut?.abort();
   const run = exclusive(async () => {
@@ -833,7 +849,7 @@ export function findSceneAssetRefs(sceneId: string, hooks: RelinkHooks, signal?:
     const mine = new Set(
       (scene ? sceneAssetGroups([scene]) : []).flatMap((g) => g.tokens.map((t) => relinkKey(g.workspaceId, t))),
     );
-    const groups = sceneAssetGroups(listScenes(null))
+    const groups = sceneAssetGroups(ownedScenes())
       .map((group) => ({ ...group, tokens: group.tokens.filter((t) => mine.has(relinkKey(group.workspaceId, t))) }))
       .filter((group) => group.tokens.length > 0);
     const summary = (aborted: boolean): FindSummary => ({ ...counts, asked: mine.size, aborted });

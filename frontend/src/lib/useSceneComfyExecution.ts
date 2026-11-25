@@ -18,7 +18,7 @@ import {
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getAuthToken } from "./http";
 import { COMFY_CANVAS_RUNS_FEATURE, hubHasFeature } from "./hubFeatures";
-import { isCanvasFloating } from "./popupWindows";
+import { beginSceneWork, canvasSceneTarget, isCanvasFloating, ownsScene } from "./popupWindows";
 import { notifyCanvasComfyRuns } from "./useCanvasComfyRuns";
 import {
   prepareSceneComfyInputs,
@@ -162,7 +162,7 @@ export function useSceneComfyExecution({
     if (!readScene()?.comfyRuns?.some(run => ids.includes(run.cardId) && run.localState !== "applied")) return null;
     const account = getAccountNamespace(), sceneId = sceneIdRef.current, connection = getConnectionKey(), token = getAuthToken();
     const current = () => account === getAccountNamespace() && sceneId === sceneIdRef.current && connection === getConnectionKey()
-      && token === getAuthToken() && !isCanvasFloating() && isDocumentCurrent();
+      && token === getAuthToken() && ownsScene(canvasSceneTarget(sceneId)) && isDocumentCurrent();
     try {
       const origin = await comfyApi.canvasOrigin();
       if (!current()) return "Comfy 실행 대상이 변경되어 제출하지 않았습니다.";
@@ -343,161 +343,169 @@ export function useSceneComfyExecution({
 
   const runComfy = async (cardId: string): Promise<boolean> => {
     if (!isDocumentCurrent()) return false;
-    flushPending();
-    const serverManaged = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
-    if (serverManaged) {
-      const notice = await conflictNotice([cardId]);
-      if (notice) { flashMsg(notice); return false; }
-    }
-    const group = serverManaged ? newGroup(cardId) : undefined;
-    const card = cardsRef.current.find((candidate) => candidate.id === cardId);
-    if (!card?.comfyCfg?.content) return false;
-    if (isWorkflowLoading?.(cardId)) {
-      flashMsg(WORKFLOW_LOADING_MESSAGE); // 교체 전 워크플로로 나가는 실행 — 시작하지 않는다(28회차 ③)
-      return false;
-    }
-    const batch = cardBatch(card);
-    const sceneId = sceneIdRef.current;
-    const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
-    const configSnapshot: SceneComfyConfigSnapshot = {
-      name: card.comfyCfg.name,
-      content: card.comfyCfg.content,
-      paramValues: { ...(card.comfyCfg.paramValues || {}) },
-      params: card.comfyCfg.params?.map((param) => ({
-        ...param,
-        choices: param.choices ? [...param.choices] : param.choices,
-      })),
-    };
-    const isRunCurrent = () =>
-      isDocumentCurrent() && sceneIdRef.current === sceneId &&
-      isSceneComfyConfigCurrent(cardsRef.current, cardId, configSnapshot);
-    const runId = serverManaged ? 0 : claimComfyRun(sceneId, cardId);
-    if (!serverManaged && !commitDocument({ type: "updateComfyRuntime", cardId, patch: { runId, status: "running", error: null } })) {
-      releaseComfyRun(sceneId, cardId, runId); return false;
-    }
-    markComfyRunning([cardId], true, runningScope);
+    const releaseScene = beginSceneWork(canvasSceneTarget(sceneIdRef.current));
+    if (!releaseScene) return false;
     try {
-      const settledSets = await Promise.allSettled(
-        Array.from({ length: batch }, async (_, copyIndex) => {
-          const startedAt = Date.now();
-          const execution = await runComfyRaw(
-            cardId,
-            undefined,
-            batch > 1,
-            configSnapshot,
-            isRunCurrent,
-            group && { ...group, copyIndex },
-          );
-          return { ...execution, elapsed: (Date.now() - startedAt) / 1000 };
-        }),
-      );
-      const sets = settledSets
-        .filter((result): result is PromiseFulfilledResult<SceneComfyExecutionResult & { elapsed: number }> =>
-          result.status === "fulfilled",
-        )
-        .map((result) => result.value);
-      const saveResult = await saveCompletedComfyResults(
-        sets.filter(result => !result.serverManaged).map((result) => {
-          const inputStillCurrent = () =>
-            !result.superseded &&
-            isRunCurrent() &&
-            isInputCurrent(cardId, configSnapshot, result.inputSnapshot);
-          return {
-            cardId,
-            outputCount: result.outputs.filter((output) =>
-              (output.kind === "image" || output.kind === "video") && !!output.url,
-            ).length,
-            options: {
-              silent: true,
-              elapsedSeconds: result.elapsed,
-              outputs: result.outputs,
-              configSnapshot,
-              inputSnapshot: result.inputSnapshot,
-              isInputCurrent: inputStillCurrent,
-            },
-          };
-        }),
-        saveComfyToLibrary,
-      );
-      const rejected = settledSets.find(
-        (result): result is PromiseRejectedResult => result.status === "rejected",
-      );
+      flushPending();
+      const serverManaged = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
       if (serverManaged) {
-        if (rejected) flashMsg(rejected.reason instanceof Error ? rejected.reason.message : "Comfy 실행을 마치지 못했습니다");
-        return !rejected && isRunCurrent() && sets.every(result => !result.superseded);
+        const notice = await conflictNotice([cardId]);
+        if (notice) { flashMsg(notice); return false; }
       }
-      const inputsStillCurrent =
-        isRunCurrent() &&
-        sets.every(
-          (result) =>
-            !result.superseded &&
-            isInputCurrent(cardId, configSnapshot, result.inputSnapshot),
+      const group = serverManaged ? newGroup(cardId) : undefined;
+      const card = cardsRef.current.find((candidate) => candidate.id === cardId);
+      if (!card?.comfyCfg?.content) return false;
+      if (isWorkflowLoading?.(cardId)) {
+        flashMsg(WORKFLOW_LOADING_MESSAGE); // 교체 전 워크플로로 나가는 실행 — 시작하지 않는다(28회차 ③)
+        return false;
+      }
+      const batch = cardBatch(card);
+      const sceneId = sceneIdRef.current;
+      const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
+      const configSnapshot: SceneComfyConfigSnapshot = {
+        name: card.comfyCfg.name,
+        content: card.comfyCfg.content,
+        paramValues: { ...(card.comfyCfg.paramValues || {}) },
+        params: card.comfyCfg.params?.map((param) => ({
+          ...param,
+          choices: param.choices ? [...param.choices] : param.choices,
+        })),
+      };
+      const isRunCurrent = () =>
+        isDocumentCurrent() && sceneIdRef.current === sceneId &&
+        isSceneComfyConfigCurrent(cardsRef.current, cardId, configSnapshot);
+      const runId = serverManaged ? 0 : claimComfyRun(sceneId, cardId);
+      if (!serverManaged && !commitDocument({ type: "updateComfyRuntime", cardId, patch: { runId, status: "running", error: null } })) {
+        releaseComfyRun(sceneId, cardId, runId); return false;
+      }
+      markComfyRunning([cardId], true, runningScope);
+      try {
+        const settledSets = await Promise.allSettled(
+          Array.from({ length: batch }, async (_, copyIndex) => {
+            const startedAt = Date.now();
+            const execution = await runComfyRaw(
+              cardId,
+              undefined,
+              batch > 1,
+              configSnapshot,
+              isRunCurrent,
+              group && { ...group, copyIndex },
+            );
+            return { ...execution, elapsed: (Date.now() - startedAt) / 1000 };
+          }),
         );
-      const superseded = !inputsStillCurrent || sets.some((result) => result.superseded);
-      const unresolved = rejected?.reason instanceof ComfyUnresolvedRunError ? rejected.reason.message : null;
-      const saveNotice = comfySaveNotice(!!saveResult.failed, superseded && !!saveResult.saved, unresolved);
-      if (saveNotice) flashMsg(saveNotice);
-      if (rejected) {
-        if (rejected.reason instanceof ComfyUnresolvedRunError) {
-          patchComfyRunIfOwner(sceneId, cardId, runId, { status: "failed", error: rejected.reason.message });
-        } else if (rejected.reason instanceof SceneComfyRunSupersededError || superseded) {
+        const sets = settledSets
+          .filter((result): result is PromiseFulfilledResult<SceneComfyExecutionResult & { elapsed: number }> =>
+            result.status === "fulfilled",
+          )
+          .map((result) => result.value);
+        const saveResult = await saveCompletedComfyResults(
+          sets.filter(result => !result.serverManaged).map((result) => {
+            const inputStillCurrent = () =>
+              !result.superseded &&
+              isRunCurrent() &&
+              isInputCurrent(cardId, configSnapshot, result.inputSnapshot);
+            return {
+              cardId,
+              outputCount: result.outputs.filter((output) =>
+                (output.kind === "image" || output.kind === "video") && !!output.url,
+              ).length,
+              options: {
+                silent: true,
+                elapsedSeconds: result.elapsed,
+                outputs: result.outputs,
+                configSnapshot,
+                inputSnapshot: result.inputSnapshot,
+                isInputCurrent: inputStillCurrent,
+              },
+            };
+          }),
+          saveComfyToLibrary,
+        );
+        const rejected = settledSets.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (serverManaged) {
+          if (rejected) flashMsg(rejected.reason instanceof Error ? rejected.reason.message : "Comfy 실행을 마치지 못했습니다");
+          return !rejected && isRunCurrent() && sets.every(result => !result.superseded);
+        }
+        const inputsStillCurrent =
+          isRunCurrent() &&
+          sets.every(
+            (result) =>
+              !result.superseded &&
+              isInputCurrent(cardId, configSnapshot, result.inputSnapshot),
+          );
+        const superseded = !inputsStillCurrent || sets.some((result) => result.superseded);
+        const unresolved = rejected?.reason instanceof ComfyUnresolvedRunError ? rejected.reason.message : null;
+        const saveNotice = comfySaveNotice(!!saveResult.failed, superseded && !!saveResult.saved, unresolved);
+        if (saveNotice) flashMsg(saveNotice);
+        if (rejected) {
+          if (rejected.reason instanceof ComfyUnresolvedRunError) {
+            patchComfyRunIfOwner(sceneId, cardId, runId, { status: "failed", error: rejected.reason.message });
+          } else if (rejected.reason instanceof SceneComfyRunSupersededError || superseded) {
+            patchComfyRunIfOwner(sceneId, cardId, runId, { status: "idle", error: null });
+          } else {
+            patchComfyRunIfOwner(sceneId, cardId, runId, {
+              status: "failed",
+              error: rejected.reason instanceof Error ? rejected.reason.message : "실행 실패",
+            });
+          }
+          return false;
+        }
+        if (!inputsStillCurrent) {
           patchComfyRunIfOwner(sceneId, cardId, runId, { status: "idle", error: null });
-        } else {
+          return false;
+        }
+        const latestOutputs = sets[sets.length - 1]?.outputs || [];
+        return patchComfyRunIfOwner(sceneId, cardId, runId, {
+          status: "done",
+          outputs: latestOutputs,
+          error: null,
+        });
+      } catch (error) {
+        if (serverManaged) { flashMsg(error instanceof Error ? error.message : "Comfy 실행 실패"); return false; }
+        // 교체된 실행은 소유 중인 옛 running만 idle로 돌리고, 새 실행 상태는 건드리지 않는다.
+        if (error instanceof SceneComfyRunSupersededError || !isRunCurrent())
+          patchComfyRunIfOwner(sceneId, cardId, runId, { status: "idle", error: null });
+        else
           patchComfyRunIfOwner(sceneId, cardId, runId, {
             status: "failed",
-            error: rejected.reason instanceof Error ? rejected.reason.message : "실행 실패",
+            error: error instanceof Error ? error.message : "실행 실패",
           });
-        }
         return false;
+      } finally {
+        if (serverManaged) notifyCanvasComfyRuns();
+        markComfyRunning([cardId], false, runningScope);
+        releaseComfyRun(sceneId, cardId, runId);
       }
-      if (!inputsStillCurrent) {
-        patchComfyRunIfOwner(sceneId, cardId, runId, { status: "idle", error: null });
-        return false;
-      }
-      const latestOutputs = sets[sets.length - 1]?.outputs || [];
-      return patchComfyRunIfOwner(sceneId, cardId, runId, {
-        status: "done",
-        outputs: latestOutputs,
-        error: null,
-      });
-    } catch (error) {
-      if (serverManaged) { flashMsg(error instanceof Error ? error.message : "Comfy 실행 실패"); return false; }
-      // 교체된 실행은 소유 중인 옛 running만 idle로 돌리고, 새 실행 상태는 건드리지 않는다.
-      if (error instanceof SceneComfyRunSupersededError || !isRunCurrent())
-        patchComfyRunIfOwner(sceneId, cardId, runId, { status: "idle", error: null });
-      else
-        patchComfyRunIfOwner(sceneId, cardId, runId, {
-          status: "failed",
-          error: error instanceof Error ? error.message : "실행 실패",
-        });
-      return false;
-    } finally {
-      if (serverManaged) notifyCanvasComfyRuns();
-      markComfyRunning([cardId], false, runningScope);
-      releaseComfyRun(sceneId, cardId, runId);
-    }
+    } finally { releaseScene(); }
   };
 
   const runPlanComfy = async (
     plan: SceneExecutionPlan,
     sceneId: string,
   ): Promise<{ runnableGenIds: string[]; aborted: boolean }> => {
-    const failed = new Set<string>(plan.skippedByCycle);
-    const runnableGenIds: string[] = [];
-    for (const step of plan.steps) {
-      if (!isDocumentCurrent() || sceneIdRef.current !== sceneId) return { runnableGenIds, aborted: true };
-      const dependencyFailed = step.dependsOn.some((dependency) => failed.has(dependency));
-      if (step.kind === "comfy") {
-        if (dependencyFailed) {
-          failed.add(step.id);
-          continue;
+    const releaseScene = beginSceneWork(canvasSceneTarget(sceneId));
+    if (!releaseScene) return { runnableGenIds: [], aborted: true };
+    try {
+      const failed = new Set<string>(plan.skippedByCycle);
+      const runnableGenIds: string[] = [];
+      for (const step of plan.steps) {
+        if (!isDocumentCurrent() || sceneIdRef.current !== sceneId) return { runnableGenIds, aborted: true };
+        const dependencyFailed = step.dependsOn.some((dependency) => failed.has(dependency));
+        if (step.kind === "comfy") {
+          if (dependencyFailed) {
+            failed.add(step.id);
+            continue;
+          }
+          if (!(await runComfy(step.id))) failed.add(step.id);
+        } else if (!dependencyFailed) {
+          runnableGenIds.push(step.id);
         }
-        if (!(await runComfy(step.id))) failed.add(step.id);
-      } else if (!dependencyFailed) {
-        runnableGenIds.push(step.id);
       }
-    }
-    return { runnableGenIds, aborted: false };
+      return { runnableGenIds, aborted: false };
+    } finally { releaseScene(); }
   };
 
   const runPlanComfyCopies = async (
@@ -506,304 +514,308 @@ export function useSceneComfyExecution({
     batch: number,
     isPlanCurrent: () => boolean,
   ): Promise<{ runs: SceneGenerationRun[]; aborted: boolean }> => {
-    flushPending();
-    const serverManaged = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
-    if (serverManaged) {
-      const notice = await conflictNotice(plan.comfyIds);
-      if (notice) { flashMsg(notice); return { runs: [], aborted: true }; }
-    }
-    const groups = new Map(serverManaged ? plan.comfyIds.map(id => [id, newGroup(id)] as const) : []);
-    if (plan.comfyIds.some((id) => isWorkflowLoading?.(id))) {
-      flashMsg(WORKFLOW_LOADING_MESSAGE); // 배치도 시작하지 않는다 — 옛 설정을 잡아 돌리게 된다(28회차 ③)
-      return { runs: [], aborted: true };
-    }
-    const executionStillCurrent = () =>
-      isDocumentCurrent() && sceneIdRef.current === sceneId && isPlanCurrent();
-    const configSnapshots = new Map<string, SceneComfyConfigSnapshot>();
-    for (const card of cardsRef.current) {
-      if (
-        card.kind === "comfy" &&
-        plan.comfyIds.includes(card.id) &&
-        card.comfyCfg?.content
-      ) {
-        configSnapshots.set(card.id, {
-          name: card.comfyCfg.name,
-          content: card.comfyCfg.content,
-          paramValues: { ...(card.comfyCfg.paramValues || {}) },
-          params: card.comfyCfg.params?.map((param) => ({
-            ...param,
-            choices: param.choices ? [...param.choices] : param.choices,
-          })),
-        });
+    const releaseScene = beginSceneWork(canvasSceneTarget(sceneId));
+    if (!releaseScene) return { runs: [], aborted: true };
+    try {
+      flushPending();
+      const serverManaged = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
+      if (serverManaged) {
+        const notice = await conflictNotice(plan.comfyIds);
+        if (notice) { flashMsg(notice); return { runs: [], aborted: true }; }
       }
-    }
-
-    const runIds = new Map<string, number>(
-      serverManaged ? [] : plan.comfyIds.map((id) => [id, claimComfyRun(sceneId, id)]),
-    );
-    const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
-
-    if (plan.comfyIds.length) {
-      if (!serverManaged && !commitDocument({ type: "showComfyRunning", runs: [...runIds].map(([cardId, runId]) => ({ cardId, runId })) })) {
-        runIds.forEach((runId, id) => releaseComfyRun(sceneId, id, runId));
+      const groups = new Map(serverManaged ? plan.comfyIds.map(id => [id, newGroup(id)] as const) : []);
+      if (plan.comfyIds.some((id) => isWorkflowLoading?.(id))) {
+        flashMsg(WORKFLOW_LOADING_MESSAGE); // 배치도 시작하지 않는다 — 옛 설정을 잡아 돌리게 된다(28회차 ③)
         return { runs: [], aborted: true };
       }
-      markComfyRunning(plan.comfyIds, true, runningScope);
-    }
+      const executionStillCurrent = () =>
+        isDocumentCurrent() && ownsScene(canvasSceneTarget(sceneId)) && sceneIdRef.current === sceneId && isPlanCurrent();
+      const configSnapshots = new Map<string, SceneComfyConfigSnapshot>();
+      for (const card of cardsRef.current) {
+        if (
+          card.kind === "comfy" &&
+          plan.comfyIds.includes(card.id) &&
+          card.comfyCfg?.content
+        ) {
+          configSnapshots.set(card.id, {
+            name: card.comfyCfg.name,
+            content: card.comfyCfg.content,
+            paramValues: { ...(card.comfyCfg.paramValues || {}) },
+            params: card.comfyCfg.params?.map((param) => ({
+              ...param,
+              choices: param.choices ? [...param.choices] : param.choices,
+            })),
+          });
+        }
+      }
 
-    const varySeed = batch > 1;
-    const isConfigCurrent = (id: string) => {
-      const snapshot = configSnapshots.get(id);
-      return !snapshot || isSceneComfyConfigCurrent(cardsRef.current, id, snapshot);
-    };
-    const arePlanConfigsCurrent = () => plan.comfyIds.every(isConfigCurrent);
-    const limiter = createLimiter(computeMaxParallel(batch, plan.comfyIds.length));
-    const tracker = createBatchTracker<ComfyOutput[]>(plan.comfyIds, batch);
-    const finalized = new Map<
-      string,
-      { outputs: ComfyOutput[] | null; failCount: number; firstError?: string }
-    >();
-    const releaseRunning = (id: string) => {
-      if (tracker.releaseOnce(id)) markComfyRunning([id], false, runningScope);
-    };
-    const noteStepSettled = (
-      id: string,
-      copyIndex: number,
-      outcome: StepOutcome<ComfyOutput[]>,
-    ) => {
-      const final = tracker.settle(id, copyIndex, outcome);
-      if (!final) return;
-      finalized.set(id, {
-        outputs: final.rep?.outputs || null,
-        failCount: final.failCount,
-        firstError: final.firstError,
-      });
-      releaseRunning(id);
-    };
+      const runIds = new Map<string, number>(
+        serverManaged ? [] : plan.comfyIds.map((id) => [id, claimComfyRun(sceneId, id)]),
+      );
+      const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
 
-    type CopyResult = {
-      runs: SceneGenerationRun[];
-      overlay: ComfyOutputsById;
-      elapsed: Record<string, number>;
-      inputSnapshots: Record<string, SceneComfyRunInputSnapshot>;
-      superseded: Record<string, boolean>;
-      aborted: boolean;
-    };
-    const runOneCopy = async (copyIndex: number): Promise<CopyResult> => {
-      const overlay: ComfyOutputsById = {};
-      const elapsed: Record<string, number> = {};
-      const inputSnapshots: Record<string, SceneComfyRunInputSnapshot> = {};
-      const superseded: Record<string, boolean> = {};
-      const failed = new Set<string>(plan.skippedByCycle);
-      let aborted = false;
-      const stepPromises = new Map<string, Promise<void>>();
-      for (const step of plan.steps) {
-        if (step.kind !== "comfy") continue;
-        const promise = (async () => {
-          await Promise.all(
-            step.dependsOn
-              .map((dependency) => stepPromises.get(dependency))
-              .filter((item): item is Promise<void> => !!item),
-          );
-          if (
-            !executionStillCurrent() ||
-            !isConfigCurrent(step.id) ||
-            step.dependsOn.some((dependency) => !isConfigCurrent(dependency))
-          ) {
-            aborted = true;
-            noteStepSettled(step.id, copyIndex, { kind: "skipped" });
-            return;
-          }
-          if (step.dependsOn.some((dependency) => failed.has(dependency))) {
-            failed.add(step.id);
-            noteStepSettled(step.id, copyIndex, { kind: "skipped" });
-            return;
-          }
-          try {
-            const startedAt = Date.now();
-            const execution = await limiter.run(() =>
-              !executionStillCurrent()
-                ? Promise.reject(new SceneComfyRunSupersededError())
-                : runComfyRaw(
-                    step.id,
-                    overlay,
-                    varySeed,
-                    configSnapshots.get(step.id),
-                    () => executionStillCurrent() && isConfigCurrent(step.id),
-                    groups.has(step.id) ? { ...groups.get(step.id)!, copyIndex } : undefined,
-                  ),
+      if (plan.comfyIds.length) {
+        if (!serverManaged && !commitDocument({ type: "showComfyRunning", runs: [...runIds].map(([cardId, runId]) => ({ cardId, runId })) })) {
+          runIds.forEach((runId, id) => releaseComfyRun(sceneId, id, runId));
+          return { runs: [], aborted: true };
+        }
+        markComfyRunning(plan.comfyIds, true, runningScope);
+      }
+
+      const varySeed = batch > 1;
+      const isConfigCurrent = (id: string) => {
+        const snapshot = configSnapshots.get(id);
+        return !snapshot || isSceneComfyConfigCurrent(cardsRef.current, id, snapshot);
+      };
+      const arePlanConfigsCurrent = () => plan.comfyIds.every(isConfigCurrent);
+      const limiter = createLimiter(computeMaxParallel(batch, plan.comfyIds.length));
+      const tracker = createBatchTracker<ComfyOutput[]>(plan.comfyIds, batch);
+      const finalized = new Map<
+        string,
+        { outputs: ComfyOutput[] | null; failCount: number; firstError?: string }
+      >();
+      const releaseRunning = (id: string) => {
+        if (tracker.releaseOnce(id)) markComfyRunning([id], false, runningScope);
+      };
+      const noteStepSettled = (
+        id: string,
+        copyIndex: number,
+        outcome: StepOutcome<ComfyOutput[]>,
+      ) => {
+        const final = tracker.settle(id, copyIndex, outcome);
+        if (!final) return;
+        finalized.set(id, {
+          outputs: final.rep?.outputs || null,
+          failCount: final.failCount,
+          firstError: final.firstError,
+        });
+        releaseRunning(id);
+      };
+
+      type CopyResult = {
+        runs: SceneGenerationRun[];
+        overlay: ComfyOutputsById;
+        elapsed: Record<string, number>;
+        inputSnapshots: Record<string, SceneComfyRunInputSnapshot>;
+        superseded: Record<string, boolean>;
+        aborted: boolean;
+      };
+      const runOneCopy = async (copyIndex: number): Promise<CopyResult> => {
+        const overlay: ComfyOutputsById = {};
+        const elapsed: Record<string, number> = {};
+        const inputSnapshots: Record<string, SceneComfyRunInputSnapshot> = {};
+        const superseded: Record<string, boolean> = {};
+        const failed = new Set<string>(plan.skippedByCycle);
+        let aborted = false;
+        const stepPromises = new Map<string, Promise<void>>();
+        for (const step of plan.steps) {
+          if (step.kind !== "comfy") continue;
+          const promise = (async () => {
+            await Promise.all(
+              step.dependsOn
+                .map((dependency) => stepPromises.get(dependency))
+                .filter((item): item is Promise<void> => !!item),
             );
-            overlay[step.id] = execution.outputs;
-            inputSnapshots[step.id] = execution.inputSnapshot;
-            superseded[step.id] = execution.superseded;
-            elapsed[step.id] = (Date.now() - startedAt) / 1000;
             if (
-              execution.superseded ||
               !executionStillCurrent() ||
               !isConfigCurrent(step.id) ||
               step.dependsOn.some((dependency) => !isConfigCurrent(dependency))
             ) {
               aborted = true;
+              noteStepSettled(step.id, copyIndex, { kind: "skipped" });
+              return;
+            }
+            if (step.dependsOn.some((dependency) => failed.has(dependency))) {
+              failed.add(step.id);
+              noteStepSettled(step.id, copyIndex, { kind: "skipped" });
+              return;
+            }
+            try {
+              const startedAt = Date.now();
+              const execution = await limiter.run(() =>
+                !executionStillCurrent()
+                  ? Promise.reject(new SceneComfyRunSupersededError())
+                  : runComfyRaw(
+                      step.id,
+                      overlay,
+                      varySeed,
+                      configSnapshots.get(step.id),
+                      () => executionStillCurrent() && isConfigCurrent(step.id),
+                      groups.has(step.id) ? { ...groups.get(step.id)!, copyIndex } : undefined,
+                    ),
+              );
+              overlay[step.id] = execution.outputs;
+              inputSnapshots[step.id] = execution.inputSnapshot;
+              superseded[step.id] = execution.superseded;
+              elapsed[step.id] = (Date.now() - startedAt) / 1000;
+              if (
+                execution.superseded ||
+                !executionStillCurrent() ||
+                !isConfigCurrent(step.id) ||
+                step.dependsOn.some((dependency) => !isConfigCurrent(dependency))
+              ) {
+                aborted = true;
+                noteStepSettled(step.id, copyIndex, {
+                  kind: "success",
+                  outputs: execution.outputs,
+                  elapsed: elapsed[step.id],
+                });
+                return;
+              }
               noteStepSettled(step.id, copyIndex, {
                 kind: "success",
                 outputs: execution.outputs,
                 elapsed: elapsed[step.id],
               });
-              return;
+            } catch (error) {
+              if (
+                !executionStillCurrent() ||
+                !isConfigCurrent(step.id) ||
+                error instanceof SceneComfyRunSupersededError
+              ) {
+                aborted = true;
+                noteStepSettled(step.id, copyIndex, { kind: "skipped" });
+                return;
+              }
+              failed.add(step.id);
+              noteStepSettled(step.id, copyIndex, {
+                kind: "failed",
+                error: error instanceof Error ? error.message : String(error),
+              });
             }
-            noteStepSettled(step.id, copyIndex, {
-              kind: "success",
-              outputs: execution.outputs,
-              elapsed: elapsed[step.id],
-            });
-          } catch (error) {
-            if (
-              !executionStillCurrent() ||
-              !isConfigCurrent(step.id) ||
-              error instanceof SceneComfyRunSupersededError
-            ) {
-              aborted = true;
-              noteStepSettled(step.id, copyIndex, { kind: "skipped" });
-              return;
-            }
-            failed.add(step.id);
-            noteStepSettled(step.id, copyIndex, {
-              kind: "failed",
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        })();
-        stepPromises.set(step.id, promise);
-      }
-      await Promise.all(stepPromises.values());
-      const inputsCurrent = Object.entries(inputSnapshots).every(([id, snapshot]) => {
-        const configSnapshot = configSnapshots.get(id);
-        const current =
-          !!configSnapshot &&
-          isInputCurrent(id, configSnapshot, snapshot, overlay);
-        return current;
-      });
-      if (!arePlanConfigsCurrent() || !inputsCurrent) aborted = true;
-      const runs: SceneGenerationRun[] = aborted
-        ? []
-        : plan.steps
-            .filter(
-              (step) =>
-                step.kind === "generation" &&
-                !step.dependsOn.some((dependency) => failed.has(dependency)),
-            )
-            .map((step) => ({
-              batchIndex: copyIndex,
-              cardId: step.id,
-              comfyOutputsById: { ...overlay },
-            }));
-      return { runs, overlay, elapsed, inputSnapshots, superseded, aborted };
-    };
+          })();
+          stepPromises.set(step.id, promise);
+        }
+        await Promise.all(stepPromises.values());
+        const inputsCurrent = Object.entries(inputSnapshots).every(([id, snapshot]) => {
+          const configSnapshot = configSnapshots.get(id);
+          const current =
+            !!configSnapshot &&
+            isInputCurrent(id, configSnapshot, snapshot, overlay);
+          return current;
+        });
+        if (!arePlanConfigsCurrent() || !inputsCurrent) aborted = true;
+        const runs: SceneGenerationRun[] = aborted
+          ? []
+          : plan.steps
+              .filter(
+                (step) =>
+                  step.kind === "generation" &&
+                  !step.dependsOn.some((dependency) => failed.has(dependency)),
+              )
+              .map((step) => ({
+                batchIndex: copyIndex,
+                cardId: step.id,
+                comfyOutputsById: { ...overlay },
+              }));
+        return { runs, overlay, elapsed, inputSnapshots, superseded, aborted };
+      };
 
-    const copies = await Promise.all(
-      Array.from({ length: batch }, (_, copyIndex) => runOneCopy(copyIndex)),
-    );
-    const areAllInputsCurrent = () =>
-      copies.every((copy) =>
-        Object.entries(copy.inputSnapshots).every(([id, snapshot]) => {
-          const configSnapshot = configSnapshots.get(id);
-          return (
-            !!configSnapshot &&
-            !copy.superseded[id] &&
-            isInputCurrent(id, configSnapshot, snapshot, copy.overlay)
-          );
-        }),
+      const copies = await Promise.all(
+        Array.from({ length: batch }, (_, copyIndex) => runOneCopy(copyIndex)),
       );
-    let aborted =
-      copies.some((copy) => copy.aborted) ||
-      !executionStillCurrent() ||
-      !arePlanConfigsCurrent() ||
-      !areAllInputsCurrent();
-    const saveResult = await saveCompletedComfyResults(
-      (serverManaged ? [] : plan.comfyIds).flatMap((comfyId) =>
-        copies.flatMap((copy) => {
-          const outputs = copy.overlay[comfyId];
-          const inputSnapshot = copy.inputSnapshots[comfyId];
-          const configSnapshot = configSnapshots.get(comfyId);
-          if (!outputs?.length || !inputSnapshot || !configSnapshot) return [];
-          const inputStillCurrent = () =>
-            !copy.superseded[comfyId] &&
-            executionStillCurrent() &&
-            arePlanConfigsCurrent() &&
-            isInputCurrent(comfyId, configSnapshot, inputSnapshot, copy.overlay);
-          return [{
-            cardId: comfyId,
-            outputCount: outputs.filter(
-              (output) => (output.kind === "image" || output.kind === "video") && !!output.url,
-            ).length,
-            options: {
-              silent: true,
-              elapsedSeconds: copy.elapsed[comfyId],
-              outputs,
-              configSnapshot,
-              inputSnapshot,
-              isInputCurrent: inputStillCurrent,
-            },
-          }];
-        }),
-      ),
-      saveComfyToLibrary,
-    );
-    if (!executionStillCurrent() || !arePlanConfigsCurrent() || !areAllInputsCurrent()) {
-      aborted = true;
-    }
-    const wasSuperseded =
-      aborted ||
-      copies.some((copy) => Object.values(copy.superseded).some(Boolean));
-    const saveNotice = comfySaveNotice(!!saveResult.failed, wasSuperseded && !!saveResult.saved);
-    if (saveNotice) flashMsg(saveNotice);
-    for (const id of plan.comfyIds) releaseRunning(id);
-    if (serverManaged) {
-      const failed = [...finalized.values()].find(result => result.firstError);
-      if (failed) flashMsg(failed.firstError!);
-      notifyCanvasComfyRuns();
-    }
-    // 실행 소유자만 최종 상태를 정산한다. 중간에 새 실행이 시작되면 runId가 달라져 이 블록은 아무것도 못 바꾼다.
-    for (const id of plan.comfyIds) {
-      const runId = runIds.get(id);
-      if (runId == null) continue;
-      const final = finalized.get(id);
-      const nodeCurrent =
-        !aborted &&
-        executionStillCurrent() &&
-        isConfigCurrent(id) &&
-        copies.every((copy) => {
-          const snapshot = copy.inputSnapshots[id];
-          const configSnapshot = configSnapshots.get(id);
-          return (
-            !!snapshot &&
-            !!configSnapshot &&
-            !copy.superseded[id] &&
-            isInputCurrent(id, configSnapshot, snapshot, copy.overlay)
-          );
-        });
-      let committed: boolean;
-      if (!nodeCurrent) {
-        committed = patchComfyRunIfOwner(sceneId, id, runId, { status: "idle", error: null });
-      } else if (final?.outputs) {
-        committed = patchComfyRunIfOwner(sceneId, id, runId, {
-          status: "done",
-          outputs: final.outputs,
-          error:
-            final.failCount > 0
-              ? `${final.failCount}/${batch} 실패${final.firstError ? `: ${final.firstError}` : ""}`
-              : null,
-        });
-      } else {
-        committed = patchComfyRunIfOwner(sceneId, id, runId, {
-          status: "failed",
-          error: final?.firstError || "실행 실패",
-        });
+      const areAllInputsCurrent = () =>
+        copies.every((copy) =>
+          Object.entries(copy.inputSnapshots).every(([id, snapshot]) => {
+            const configSnapshot = configSnapshots.get(id);
+            return (
+              !!configSnapshot &&
+              !copy.superseded[id] &&
+              isInputCurrent(id, configSnapshot, snapshot, copy.overlay)
+            );
+          }),
+        );
+      let aborted =
+        copies.some((copy) => copy.aborted) ||
+        !executionStillCurrent() ||
+        !arePlanConfigsCurrent() ||
+        !areAllInputsCurrent();
+      const saveResult = await saveCompletedComfyResults(
+        (serverManaged ? [] : plan.comfyIds).flatMap((comfyId) =>
+          copies.flatMap((copy) => {
+            const outputs = copy.overlay[comfyId];
+            const inputSnapshot = copy.inputSnapshots[comfyId];
+            const configSnapshot = configSnapshots.get(comfyId);
+            if (!outputs?.length || !inputSnapshot || !configSnapshot) return [];
+            const inputStillCurrent = () =>
+              !copy.superseded[comfyId] &&
+              executionStillCurrent() &&
+              arePlanConfigsCurrent() &&
+              isInputCurrent(comfyId, configSnapshot, inputSnapshot, copy.overlay);
+            return [{
+              cardId: comfyId,
+              outputCount: outputs.filter(
+                (output) => (output.kind === "image" || output.kind === "video") && !!output.url,
+              ).length,
+              options: {
+                silent: true,
+                elapsedSeconds: copy.elapsed[comfyId],
+                outputs,
+                configSnapshot,
+                inputSnapshot,
+                isInputCurrent: inputStillCurrent,
+              },
+            }];
+          }),
+        ),
+        saveComfyToLibrary,
+      );
+      if (!executionStillCurrent() || !arePlanConfigsCurrent() || !areAllInputsCurrent()) {
+        aborted = true;
       }
-      if (!committed) aborted = true; // 떠난 세션 결과로 후속 생성 요청을 제출하지 않는다.
-      releaseComfyRun(sceneId, id, runId);
-    }
-    return { runs: aborted ? [] : copies.flatMap((copy) => copy.runs), aborted };
+      const wasSuperseded =
+        aborted ||
+        copies.some((copy) => Object.values(copy.superseded).some(Boolean));
+      const saveNotice = comfySaveNotice(!!saveResult.failed, wasSuperseded && !!saveResult.saved);
+      if (saveNotice) flashMsg(saveNotice);
+      for (const id of plan.comfyIds) releaseRunning(id);
+      if (serverManaged) {
+        const failed = [...finalized.values()].find(result => result.firstError);
+        if (failed) flashMsg(failed.firstError!);
+        notifyCanvasComfyRuns();
+      }
+      // 실행 소유자만 최종 상태를 정산한다. 중간에 새 실행이 시작되면 runId가 달라져 이 블록은 아무것도 못 바꾼다.
+      for (const id of plan.comfyIds) {
+        const runId = runIds.get(id);
+        if (runId == null) continue;
+        const final = finalized.get(id);
+        const nodeCurrent =
+          !aborted &&
+          executionStillCurrent() &&
+          isConfigCurrent(id) &&
+          copies.every((copy) => {
+            const snapshot = copy.inputSnapshots[id];
+            const configSnapshot = configSnapshots.get(id);
+            return (
+              !!snapshot &&
+              !!configSnapshot &&
+              !copy.superseded[id] &&
+              isInputCurrent(id, configSnapshot, snapshot, copy.overlay)
+            );
+          });
+        let committed: boolean;
+        if (!nodeCurrent) {
+          committed = patchComfyRunIfOwner(sceneId, id, runId, { status: "idle", error: null });
+        } else if (final?.outputs) {
+          committed = patchComfyRunIfOwner(sceneId, id, runId, {
+            status: "done",
+            outputs: final.outputs,
+            error:
+              final.failCount > 0
+                ? `${final.failCount}/${batch} 실패${final.firstError ? `: ${final.firstError}` : ""}`
+                : null,
+          });
+        } else {
+          committed = patchComfyRunIfOwner(sceneId, id, runId, {
+            status: "failed",
+            error: final?.firstError || "실행 실패",
+          });
+        }
+        if (!committed) aborted = true; // 떠난 세션 결과로 후속 생성 요청을 제출하지 않는다.
+        releaseComfyRun(sceneId, id, runId);
+      }
+      return { runs: aborted ? [] : copies.flatMap((copy) => copy.runs), aborted };
+    } finally { releaseScene(); }
   };
 
   const orchestrateGenerate = async (generationId: string) => {

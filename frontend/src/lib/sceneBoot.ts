@@ -9,6 +9,8 @@ import {
   initSceneStore,
   markSceneWritesHanded,
   setSceneWriteGate,
+  setSceneOwnershipGate,
+  setSceneManagementGate,
   unconfirmedSceneWrites,
   type LegacyDiagnosis,
   type LegacyMark,
@@ -21,16 +23,18 @@ import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { adoptSceneHistory, historyReadEpoch } from "./sceneUndoStore";
 import { readLatestUndoSlots, readUndoSlots, savedSceneFingerprint } from "./sceneUndoPersistence";
-import { isCanvasFloating, isCanvasWindow, registerCanvasMemory } from "./popupWindows";
+import { allowsSceneChanges, currentSceneWindow, getSceneWindows, isCanvasFloating, isCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
 
 // 캔버스가 다른 창에 떠 있는 동안 이 창은 씬을 쓰지 않는다 — 조작은 그 창에서만 되고 씬도 그 창만 쓴다.
 setSceneWriteGate(isCanvasFloating);
+setSceneOwnershipGate(allowsSceneChanges, sceneOwnershipToken);
+setSceneManagementGate(full => ownsTabList() && (!full || getSceneWindows().length === 0));
 
 // 닫히는 캔버스 창의 미확정 변경을 메인 창이 이어 쓴다(sceneStore 의 '닫히는 창의 넘겨주기'). 메인 창이 받지 못하면 그 창이 지금처럼 직접 쓴다.
 registerCanvasMemory("sceneWrites", {
   durable: true,
-  save: () => (isCanvasWindow() ? unconfirmedSceneWrites() : null),
-  load: (value) => Array.isArray(value) && value.length > 0 && adoptCanvasSceneWrites(value as SceneHandover[]),
+  save: (context) => (isCanvasWindow() ? unconfirmedSceneWrites().filter(write => !context || write.bucket === context.bucket) : null),
+  load: (value, context) => Array.isArray(value) && value.length > 0 && adoptCanvasSceneWrites(value as SceneHandover[], context),
   accepted: markSceneWritesHanded,
 });
 
@@ -190,7 +194,8 @@ async function openSceneStore(): Promise<SceneStoreInit> {
   // 계정 네임스페이스 도입 전의 옛 버킷이 남아 있으면, 지금 계정으로의 귀속을 **확정한 뒤에** 화면을
   // 띄운다(확정 전에는 보이지 않는다 — scenes.adoptLegacyBucket). 확정에 실패해도 앱은 띄운다:
   // 저장소가 다시 시도하고, 확정되는 대로 목록에 나타난다.
-  await adoptLegacyBucket(null);
+  if (!isSceneWindow()) await adoptLegacyBucket(null);
+  else if (!currentSceneWindow()) return { kind: "failed", error: "씬 창 문맥을 확인하지 못했습니다." };
   watchLegacyWrites();
   return result;
 }
@@ -225,12 +230,16 @@ let watching = false;
 function watchLegacyWrites(): void {
   if (watching || typeof window === "undefined") return;
   watching = true;
+  const absorb = () => {
+    if (!ownsTabList()) return;
+    const legacy = readLegacy();
+    if (legacy) void absorbLegacyScenes(legacy);
+  };
+  subscribeSceneWindows(absorb);
   // 옛 판 창이 localStorage 에 쓰면 이 창에 storage 이벤트가 온다(같은 창의 쓰기에는 안 온다).
   // 흡수를 못 하거나 놓쳐도 다음 부팅의 재대조가 따라잡으므로, 여기서는 최선 노력이면 된다.
   window.addEventListener("storage", (event) => {
-    if (event.key !== STORAGE_KEYS.scenes || isCanvasFloating()) return; // 떠 있으면 그 창이 흡수한다 — 이 창은 씬을 쓰지 않는다
-    const legacy = readLegacy();
-    if (legacy) void absorbLegacyScenes(legacy);
+    if (event.key === STORAGE_KEYS.scenes) absorb();
   });
   // 창이 가려지거나 닫히기 시작하면, 아직 확정 안 된 변경을 곧바로 저장소로 보낸다. ★보강책일 뿐
   // 보장이 아니다 — 강제 종료에서는 이 이벤트가 안 오고, 보낸 쓰기가 끝나기 전에 창이 죽을 수 있다.

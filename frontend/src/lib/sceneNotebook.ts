@@ -2,6 +2,7 @@
 import {
   notebookKey as key, sceneNotebookTransaction, readSceneStoreMeta,
   holdNotebookWrites, newSceneIntentId,
+  takeNotebookOwnershipBlock,
   readSceneStoreForClose, readConfirmedTexts, readConfirmedNotebookJoin, sceneStoreHasPending,
   type SceneBase, type SceneIntent, type SceneOrderBase, type SceneOrderState,
 } from "./sceneStore";
@@ -12,6 +13,7 @@ import { jsonFetch } from "./http";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature, EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import { sha256Hex, sha256Js } from "./editShare";
+import { collectCanvasForWriter, getSceneWindows } from "./popupWindows";
 
 export type { SceneBase, SceneIntent, SceneOrderBase, SceneOrderState } from "./sceneStore";
 export interface NotebookSceneState {
@@ -717,7 +719,10 @@ export function syncSceneNotebook(options: { fresh?: boolean; startApproval?: No
   }
   if (inFlight) return inFlight;
   const account = getAccountNamespace(); // runNotebookSync 가 같은 틱에 잡는 계정과 같다
-  inFlight = runNotebookSync(options.startApproval).then((result) => {
+  takeNotebookOwnershipBlock();
+  inFlight = runNotebookSync(options.startApproval).then(async (result) => {
+    if (takeNotebookOwnershipBlock() && getSceneWindows().length && account === getAccountNamespace()
+      && await collectCanvasForWriter(4500) && account === getAccountNamespace()) result = await runNotebookSync(options.startApproval);
     resultListeners.forEach((fn) => fn(result, account));
     return result;
   }).finally(() => { inFlight = null; });

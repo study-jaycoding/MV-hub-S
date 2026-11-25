@@ -245,11 +245,11 @@ describe("②④ 되돌리기 기록·복사한 노드를 주고받는다", () =
     vi.resetModules();
     const mainPopup = await import("../src/lib/popupWindows");
     const mainUndo = await import("../src/lib/sceneUndoStore");
-    await import("../src/lib/useSceneClipboardDrop");
+    const mainClipboard = await import("../src/lib/useSceneClipboardDrop");
     mainPopup.shareCanvasMemory();
     const port = (window as unknown as Record<string, { save: () => Record<string, unknown>; load: (m: object) => void }>).__mvhubCanvasMemory;
     mainUndo.saveSceneHistory("s1", { undo: [snap("a")], redo: [], lastCommit: snap("b") });
-    port.load({ sceneClipboard: { snapshot: { cards: [{ id: "copied" }], edges: [], inEdges: [] }, marker: "m1" } }); // 메인 창에서 복사해 둔 노드
+    port.load({ sceneClipboard: { account: "local", snapshot: { cards: [{ id: "copied" }], edges: [], inEdges: [] }, marker: "m1" } });
     Object.defineProperty(window, "opener", { value: window, configurable: true });
 
     // 캔버스 창
@@ -258,7 +258,8 @@ describe("②④ 되돌리기 기록·복사한 노드를 주고받는다", () =
     const canvasPopup = await import("../src/lib/popupWindows");
     canvasPopup.announceCanvasWindow(); // 켜질 때 받아 둔다
     const canvasUndo = await import("../src/lib/sceneUndoStore"); // 등록하며 꺼내 간다
-    await import("../src/lib/useSceneClipboardDrop");
+    const canvasClipboard = await import("../src/lib/useSceneClipboardDrop");
+    expect(canvasClipboard.sceneClipboardForMarker("m1")?.cards[0].id).toBe("copied");
     expect(canvasUndo.loadSceneHistory("s1")).toEqual({ undo: [snap("a")], redo: [], lastCommit: snap("b") });
 
     // 캔버스 창에서 고쳤다 — 열린 보드는 기록을 언마운트 때만 store 에 남긴다(그래서 닫을 때 먼저 남긴다)
@@ -267,7 +268,7 @@ describe("②④ 되돌리기 기록·복사한 노드를 주고받는다", () =
       flush: () => canvasUndo.saveSceneHistory("s1", { undo: [snap("a"), snap("b")], redo: [], lastCommit: snap("c") }),
       adopt: () => true,
     });
-    port.load({ sceneClipboard: { snapshot: { cards: [{ id: "stale" }], edges: [], inEdges: [] }, marker: "m0" } }); // 메인 창 쪽은 옛것이라 치고
+    port.load({ sceneClipboard: { account: "local", snapshot: { cards: [{ id: "stale" }], edges: [], inEdges: [] }, marker: "m0" } });
     const heard: unknown[] = [];
     const listener = new BroadcastChannel("mvhub-canvas-window");
     listener.onmessage = (event) => heard.push(event.data);
@@ -277,7 +278,9 @@ describe("②④ 되돌리기 기록·복사한 노드를 주고받는다", () =
       expect(heard).toEqual([]);
       // 메인 창에 있던 기록은 덮지 않고, 보드가 열릴 때 지금 씬(c)과 이어지는 쪽 — 돌려받은 기록 — 을 쓴다
       expect(mainUndo.takeSceneHistory("s1", snap("c"))).toEqual({ undo: [snap("a"), snap("b")], redo: [], lastCommit: snap("c") });
-      expect(port.save().sceneClipboard).toEqual({ snapshot: { cards: [{ id: "copied" }], edges: [], inEdges: [] }, marker: "m1" });
+      expect(mainClipboard.sceneClipboardForMarker("m1")?.cards[0].id).toBe("copied");
+      expect(mainClipboard.sceneClipboardForMarker("m0")?.cards[0].id).toBe("stale");
+      expect(mainClipboard.sceneClipboardForMarker("unrelated")).toBeNull();
       await until(() => heard.includes("closed"));
     } finally {
       listener.close();

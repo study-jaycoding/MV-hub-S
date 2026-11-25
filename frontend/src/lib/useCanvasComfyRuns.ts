@@ -5,7 +5,7 @@ import { comfyApi } from "./comfyApi";
 import type { ComfyApplicationReceipt, ComfyCanvasRun } from "./comfyRunState";
 import { COMFY_CANVAS_RUNS_FEATURE, hubHasFeature } from "./hubFeatures";
 import { getApiPause, getAuthToken } from "./http";
-import { isCanvasFloating } from "./popupWindows";
+import { canvasSceneTarget, isCanvasFloating, ownsScene, subscribeSceneWindows } from "./popupWindows";
 import { listScenes, type Scene } from "./scenes";
 import { isComfyAttemptActive } from "./sceneComfyRunningStore";
 
@@ -30,17 +30,18 @@ export async function recoverCanvasComfyRuns(options: {
   now?: () => number;
 }): Promise<void> {
   const api = options.api || comfyApi;
-  const scenes = options.scenes || (() => listScenes(null));
+  const scenes = () => (options.scenes?.() ?? listScenes(null)).filter(scene => ownsScene(canvasSceneTarget(scene.id)));
   const missing = options.missingObservations || new Map<string, MissingObservation>();
   const now = options.now || Date.now;
   const accountNamespace = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
-  const current = () => options.canWrite() && accountNamespace === getAccountNamespace()
+  const globallyCurrent = () => options.canWrite() && accountNamespace === getAccountNamespace()
     && connection === getConnectionKey() && token === getAuthToken() && !getApiPause() && !isCanvasFloating();
-  if (!current() || !scenes().some(scene => scene.comfyRuns?.length)) return;
+  if (!globallyCurrent() || !scenes().some(scene => scene.comfyRuns?.length)) return;
   const origin = await api.canvasOrigin();
-  if (!current()) return;
+  if (!globallyCurrent()) return;
   const own = (run: ComfyCanvasRun) => run.originHubId === origin.hub_id && run.originDeviceId === origin.device_id;
   for (const scene of scenes()) {
+    const current = () => globallyCurrent() && ownsScene(canvasSceneTarget(scene.id));
     if (!current()) return;
     const target = { accountNamespace, sceneId: scene.id };
     const snapshot = () => options.canvasDocument.snapshot(target);
@@ -113,7 +114,7 @@ export function useCanvasComfyRuns({ authReady, authKey = "", canvasDocument }: 
   const ready = useRef(authReady); ready.current = authReady;
   const scope = useRef(authKey); scope.current = authKey;
   useEffect(() => {
-    let disposed = false, running = false;
+    let disposed = false, running = false, rerun = false;
     const missingObservations = new Map<string, MissingObservation>();
     const current = () => !disposed && ready.current && scope.current === authKey && hubHasFeature(COMFY_CANVAS_RUNS_FEATURE)
       && document.visibilityState !== "hidden" && !isCanvasFloating();
@@ -122,13 +123,14 @@ export function useCanvasComfyRuns({ authReady, authKey = "", canvasDocument }: 
       running = true;
       try { await recoverCanvasComfyRuns({ canvasDocument, canWrite: current, missingObservations }); }
       catch { /* 일시 연결 실패로 실행 기록을 지우지 않는다. */ }
-      finally { running = false; }
+      finally { running = false; if (rerun) { rerun = false; void tick(); } }
     };
     const wake = () => { void tick(); };
     listeners.add(wake);
+    const offOwnership = subscribeSceneWindows(() => { if (running) rerun = true; else wake(); });
     document.addEventListener("visibilitychange", wake);
     const timer = window.setInterval(wake, 2500);
     wake();
-    return () => { disposed = true; clearInterval(timer); listeners.delete(wake); document.removeEventListener("visibilitychange", wake); };
+    return () => { disposed = true; offOwnership(); clearInterval(timer); listeners.delete(wake); document.removeEventListener("visibilitychange", wake); };
   }, [canvasDocument, authReady, authKey]);
 }

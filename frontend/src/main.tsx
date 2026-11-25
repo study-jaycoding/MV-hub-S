@@ -3,10 +3,10 @@ import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptProvider } from "./lib/prompt";
 import { installFileDropGuard } from "./lib/media";
-import { announceCanvasWindow, claimCanvasWindow, claimSceneWriter, EMBED_MODES, findFloatingCanvas, isCanvasWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory } from "./lib/popupWindows";
+import { announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
 import { applyAccent, applyReduceMotion, loadAccent, loadLang, loadReduceMotion } from "./lib/theme";
 import { bootSceneStore, readLegacyScenesRaw, restoreUndoHistories } from "./lib/sceneBoot";
-import { refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
+import { readWorkingBucket, refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
 import { installApiGate } from "./lib/http";
 import { installPopupLogoutWatch } from "./lib/otherTabLogout";
 import "./styles.css";
@@ -126,12 +126,14 @@ if (cleanFeed) {
 } else if (isCanvasWindow() && retireCanvasWindow()) {
   // 잠금이 없는 주소에 남은 캔버스 창 — 알리지도 저장소를 열지도 않고 물러난다(lib/popupWindows). 메인 창이 떠 있음으로 바뀌지 않게 announce 앞이다.
 } else {
+  shareCanvasMemory(() => settleSceneWrites(3000));
+  setCanvasReturnRead(refreshSceneStore);
+  setSceneOwnershipChanged(() => setAsidePendingWrites(true));
   // 캔버스 탭을 휠 클릭해 연 창(EMBED_MODES.canvas)도 여기 — 앱 그대로다(캔버스 탭에선 머리줄만 뺀다, App). 제목을 달리 둔다: 허브가 별도 창을
   //  제목으로 찾아 올린다. 떠 있다고 메인 창에 알린다 — 메인 창은 그동안 캔버스 자리를 비운다(lib/popupWindows)
   if (isCanvasWindow()) {
     document.title = `${document.title} — 캔버스`;
   } else {
-    shareCanvasMemory(() => settleSceneWrites(10_000)); // 이 창이 연 캔버스 창이 창 메모리를 받아 가고 돌려줄 손잡이(lib/popupWindows)
     setCanvasReturnRead(refreshSceneStore); // 그 창이 닫히면 저장본을 다시 읽은 뒤에 캔버스를 돌려준다
     setCanvasFloatStart(setAsidePendingWrites); // 다른 창에 떴다 — 이 창에 밀린 쓰기가 그 창의 편집을 덮지 않게
     setSceneWriterRead(async () => { // 쓰던 탭이 끝났다 — 저장본을 읽어야 쓰기가 풀린다. 되돌리기 기록은 못 읽어도 부팅처럼 기록 없이 연다
@@ -145,18 +147,24 @@ if (cleanFeed) {
   //  메인 창은 떠 있는 캔버스 창을 먼저 안다(첫 그리기·배경 작업이 씬을 쓰지 않게), 새로 고친 캔버스 창은 넘긴 쓰기가 저장된 뒤에 읽는다.
   //  캔버스 창은 저장소를 열기 전에 하나로 정한다 — 다른 캔버스 창이 있으면 알리지도 열지도 않고 물러난다(둘이 함께 쓰지 않게).
   const claimThenSettle = async () => {
-    if (!(await claimCanvasWindow())) {
+    const claimed = isSceneWindow() ? await claimSceneWindow() : await claimCanvasWindow();
+    if (!claimed) {
       document.body.textContent = "캔버스가 이미 다른 창에 떠 있거나 창 상태를 확인하지 못했습니다.";
       return false;
     }
     announceCanvasWindow(); // 메인 창의 되돌리기 기록·복사한 노드도 이때 받아 온다
-    return openerSceneWritesSettled();
+    return isSceneWindow() || openerSceneWritesSettled();
   };
-  const ready = isCanvasWindow() ? claimThenSettle() : Promise.all([claimSceneWriter(), findFloatingCanvas()]).then(() => true);
+  const ready = isCanvasWindow() ? claimThenSettle() : Promise.all([claimSceneWriter(), findFloatingCanvas(), findSceneWindows()]).then(([, , found]) => found);
   void ready.then(async (go) => {
-    if (!go) return window.close(); // 넘긴 내용을 메인 창이 쥐고 있다 — 이 창이 물러나면 메인 창이 저장 뒤 돌려받는다
+    if (!go) {
+      if (!isCanvasWindow()) return renderStoreError("분리된 씬 창의 잠금을 확인하지 못했습니다.");
+      return window.close();
+    }
     const result = await bootSceneStore();
     if (result.kind === "failed") return renderStoreError(result.error);
+    const context = currentSceneWindow();
+    if (isSceneWindow() && (!context || !readWorkingBucket(context.bucket).some(scene => scene.id === context.sceneId))) return renderStoreError("대상 씬을 읽지 못했습니다.");
     await restoreUndoHistories(); // 새로 고치기 전의 되돌리기 기록 — 보드가 처음 열릴 때 바로 쓰게(늦으면 기다리지 않고 띄운다)
     render(<App />);
     startSceneWriter();

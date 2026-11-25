@@ -3,7 +3,7 @@ import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia
 import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getApiPause, getAuthToken } from "./http";
-import { isCanvasFloating } from "./popupWindows";
+import { canvasSceneTarget, isCanvasFloating, ownsScene } from "./popupWindows";
 import { COMFY_CANVAS_RUNS_FEATURE, hubHasFeature } from "./hubFeatures";
 import { fetchBlob } from "./download";
 import {
@@ -157,7 +157,7 @@ export async function executeSceneComfy(
   const initialScene = target && canvas?.document.snapshot(target);
   const fingerprints = initialScene && comfySceneFingerprints({ ...initialScene, cards: options.cards, edges: options.edges }, options.cardId);
   const current = () => accountNamespace === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken()
-    && !getApiPause() && !isCanvasFloating() && (!options.isRunCurrent || options.isRunCurrent());
+    && !getApiPause() && !isCanvasFloating() && (!target || ownsScene(canvasSceneTarget(target.sceneId))) && (!options.isRunCurrent || options.isRunCurrent());
   const assertDurableCurrent = () => {
     if (!canvas || !target) return;
     const scene = canvas.document.snapshot(target);

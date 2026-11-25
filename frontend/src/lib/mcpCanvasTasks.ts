@@ -7,7 +7,7 @@ import { getAuthToken, jsonBody, jsonFetch } from "./http";
 import { mcpTabId } from "./mcpTab";
 import { listPersistedScenes, listScenes, type Scene, type SceneCard } from "./scenes";
 import { sceneStoreReady } from "./sceneStore";
-import { isCanvasFloating } from "./popupWindows";
+import { canvasSceneTarget, isCanvasFloating, ownsScene, subscribeSceneWindows } from "./popupWindows";
 import { sceneMatchesWorkspace } from "./sceneWorkspace";
 import { hubHasFeature } from "./hubFeatures";
 import { completeNotebookMcpTask, SCENE_WRITER_FEATURE } from "./sceneNotebook";
@@ -38,6 +38,8 @@ export function appendMcpGenerations(scene: Scene, task: McpCanvasTask, generati
 }
 
 export async function attachMcpCanvasTask(task: McpCanvasTask, workspace: WorkspaceContext, ports: CanvasPorts, isCurrent: () => boolean): Promise<boolean> {
+  const originalCurrent = isCurrent;
+  isCurrent = () => originalCurrent() && ownsScene(canvasSceneTarget(task.scene_id));
   if (!isCurrent() || task.status !== "pending" || !sameWorkspace(task.workspace, workspace) || !task.generation_ids.length) return false;
   const existing = listScenes(null).find((scene) => scene.id === task.scene_id);
   if (!existing || !sceneMatchesWorkspace(existing, workspace)) return false;
@@ -73,8 +75,11 @@ export function useMcpCanvasTasks(props: CanvasPorts & { authReady: boolean; aut
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let retryDelay = 15_000;
+    let running = false, rerun = false;
     const fresh = () => !abort.signal.aborted && scopeRef.current === scope && account === getAccountNamespace() && token === getAuthToken();
     const poll = async () => {
+      if (running) { rerun = true; return; }
+      running = true;
       let failed = false;
       try {
         // 캔버스가 다른 창에 떠 있으면 그 창이 받아 붙인다 — 여기서 붙이면 그 창이 모른 채 덮고, 처리 기록이 남아 다시 붙지 않는다
@@ -85,8 +90,9 @@ export function useMcpCanvasTasks(props: CanvasPorts & { authReady: boolean; aut
         if (!fresh()) return;
         for (const task of result.tasks) {
           if (!fresh()) return;
+          if (!ownsScene(canvasSceneTarget(task.scene_id))) continue;
           try {
-            if (await attachMcpCanvasTask(task, props.workspace, current.current, fresh) && fresh()) {
+            if (await attachMcpCanvasTask(task, props.workspace, current.current, fresh) && fresh() && ownsScene(canvasSceneTarget(task.scene_id))) {
               if (hubHasFeature(SCENE_WRITER_FEATURE)) {
                 if (!await completeNotebookMcpTask(account, task.scene_id, task.id)) failed = true;
               } else {
@@ -97,14 +103,19 @@ export function useMcpCanvasTasks(props: CanvasPorts & { authReady: boolean; aut
         }
       } catch { failed = true; }
       finally {
+        running = false;
         // 카드 추가만 재확인하며, 막힌 작업을 완료 처리하거나 생성을 다시 요청하지 않는다.
         const delay = failed ? retryDelay : 15_000;
         retryDelay = failed ? Math.min(retryDelay * 2, 120_000) : 15_000;
-        if (fresh()) timer = setTimeout(() => void poll(), delay);
+        if (fresh()) {
+          if (rerun) { rerun = false; void poll(); }
+          else timer = setTimeout(() => void poll(), delay);
+        }
       }
     };
     void poll();
-    return () => { abort.abort(); if (timer) clearTimeout(timer); };
+    const offOwnership = subscribeSceneWindows(() => { if (timer) clearTimeout(timer); void poll(); });
+    return () => { offOwnership(); abort.abort(); if (timer) clearTimeout(timer); };
     // current carries the latest UI callbacks without restarting a poll on each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope]);

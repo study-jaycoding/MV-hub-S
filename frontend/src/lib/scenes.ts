@@ -13,6 +13,7 @@ import { normalizeForUndo, withoutComfyRuns, type ComfyCanvasRun, type ComfyCard
 import type { SceneSnap } from "./sceneUndoStore";
 import type { CanvasTarget, CanvasWriteReceipt } from "../features/canvas/api";
 import { holdUnload } from "./unloadGuard";
+import { acceptsSceneHandover, currentSceneWindow, isSceneWindow, type SceneWindowContext } from "./popupWindows";
 import {
   applySceneOp,
   captureSceneOps,
@@ -232,7 +233,7 @@ export function writeSceneSnapshot(
 //  계정 전환 시 서로 지워지지 않게. 인증 계정을 탭별 sessionStorage 에 고정해 다른 탭의 로그인으로
 //  activeAccount 가 바뀌어도 이미 열린 탭의 저장 대상은 바뀌지 않는다.
 //  AUTH off 로컬(로그인 없음)은 'local' 네임스페이스. legacyKeyOf = 네임스페이스 도입 전 옛 키(1회 이관용).
-const keyOf = (projectId: string | null | undefined) => `${getAccountNamespace()}::${projectId || "_none"}`;
+const keyOf = (projectId: string | null | undefined) => currentSceneWindow()?.bucket ?? `${getAccountNamespace()}::${projectId || "_none"}`;
 const legacyKeyOf = (projectId: string | null | undefined) => projectId || "_none";
 
 // 네임스페이스 도입 전 옛 버킷을 현재 계정 버킷으로 1회 이관(작업 유실 방지). 이관 후 옛 키는 제거해
@@ -751,8 +752,10 @@ export function makeLocalNotebookCopy(scene: Scene, id: string, reason: "upload_
  * 고친 씬은 남아 있을 때만 바꾼다(다른 창이 지웠으면 되살리지 않는다). 새 씬은 없으면 더하고 이미 있으면 바꾼다 — 먼저 출발한 쓰기가 앞 내용까지만 닿은
  * 것이고, 넘긴 값은 그 연산까지 재생한 결과라 더 새롭다.
  */
-export function adoptCanvasSceneWrites(writes: SceneHandover[]): boolean {
+export function adoptCanvasSceneWrites(writes: SceneHandover[], context?: SceneWindowContext): boolean {
   if (!sceneStoreReady()) return false;
+  if (context && (writes.some(write => write.bucket !== context.bucket || write.created.length || write.removed.length || write.order
+    || write.changed.some(scene => scene.id !== context.sceneId)) || context.account !== getAccountNamespace())) return false;
   const incoming = structuredClone(writes).map((write) => ({
     ...write,
     copyIds: [...write.changed, ...write.created].map(() => uid()),
@@ -764,7 +767,12 @@ export function adoptCanvasSceneWrites(writes: SceneHandover[]): boolean {
     for (const write of incoming) {
       const { bucket, created, changed, removed, order, leaseGeneration } = write;
       const current = generations[bucket.split("::")[0]];
-      if (notebook && (current === null || current !== leaseGeneration)) {
+      const invalidMetadata = context && changed.some(scene => {
+        const before = all[bucket]?.find(item => item.id === scene.id);
+        return before && (before.name !== scene.name || JSON.stringify(before.workspace) !== JSON.stringify(scene.workspace)
+          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder));
+      });
+      if (write.preserve || invalidMetadata || (context && !acceptsSceneHandover(context)) || (notebook && (current === null || current !== leaseGeneration))) {
         const copies = write.copies ??= [...changed, ...created].map((scene, i) => makeLocalNotebookCopy(scene, write.copyIds[i], "stale_handover"));
         const known = new Set((all[bucket] ?? []).map((scene) => scene.id));
         all[bucket] = [...(all[bucket] ?? []), ...copies.filter((scene) => !known.has(scene.id))];
@@ -1168,12 +1176,14 @@ export function importScene(projectId: string | null, snap: SceneSnapshot): Scen
 }
 
 export function getActiveSceneId(projectId: string | null): string | null {
+  if (isSceneWindow()) return currentSceneWindow()?.sceneId ?? null;
   const map = loadJSON<Record<string, string>>(STORAGE_KEYS.scenesActive) || {};
   if (migrateLegacyBucket(map, projectId)) saveJSON(STORAGE_KEYS.scenesActive, map); // '마지막 연 씬'도 계정별
   return map[keyOf(projectId)] || null;
 }
 
 export function setActiveSceneId(projectId: string | null, sceneId: string | null) {
+  if (isSceneWindow()) return;
   const map = loadJSON<Record<string, string>>(STORAGE_KEYS.scenesActive) || {};
   if (sceneId) map[keyOf(projectId)] = sceneId;
   else delete map[keyOf(projectId)];

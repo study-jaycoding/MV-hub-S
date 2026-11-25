@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SceneWindowContext } from "../src/lib/popupWindows";
+
+type Popup = typeof import("../src/lib/popupWindows");
+type Realm = { surface: Window; session: Storage; popup: Popup; store: typeof import("../src/lib/sceneStore"); queryFails: boolean; closed: boolean };
+const realms: Realm[] = [];
+const locks = new Map<string, Realm>();
+const queue: Array<{ name: string; realm: Realm; run: () => unknown; resolve: () => void; reject: (reason: unknown) => void; signal?: AbortSignal }> = [];
+const channels: Array<{ realm: Realm; name: string; onmessage: ((event: MessageEvent) => void) | null }> = [];
+const deliveries: Array<{ recipient: typeof channels[number]; message: unknown }> = [];
+let active: Realm;
+const bucket = "local::_none";
+const target = (sceneId: string) => ({ account: "local", bucket, sceneId });
+const baseScenes = ["a", "b"].map(id => ({ id, name: id, cards: [], edges: [], created_at: 1 }));
+function storage(): Storage {
+  const values = new Map<string, string>();
+  return { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null,
+    getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); }, removeItem: key => { values.delete(key); }, clear: () => values.clear() };
+}
+function enter(realm: Realm) {
+  active = realm;
+  vi.stubGlobal("window", realm.surface); vi.stubGlobal("sessionStorage", realm.session);
+  vi.stubGlobal("navigator", { locks: {
+    query: async () => { if (realm.queryFails) throw new Error("query denied"); return { held: [...locks.keys()].map(name => ({ name })), pending: [] }; },
+    request: (name: string, second: { signal?: AbortSignal } | (() => unknown), third?: () => unknown) => new Promise<void>((resolve, reject) => {
+      const item = { name, realm, run: (third ?? second) as () => unknown, resolve, reject, signal: third ? (second as { signal?: AbortSignal }).signal : undefined };
+      item.signal?.addEventListener("abort", () => { const at = queue.indexOf(item); if (at >= 0) { queue.splice(at, 1); reject(new Error("aborted")); } });
+      queue.push(item); pump();
+    }),
+  } });
+}
+function pump() {
+  for (const item of [...queue]) {
+    if (locks.has(item.name)) continue;
+    queue.splice(queue.indexOf(item), 1); locks.set(item.name, item.realm);
+    const previous = active; enter(item.realm);
+    const work = item.run(); enter(previous);
+    void Promise.resolve(work).then(() => { if (locks.get(item.name) === item.realm) locks.delete(item.name); item.resolve(); pump(); });
+  }
+}
+async function deliver() {
+  while (deliveries.length) {
+    const { recipient, message } = deliveries.shift()!;
+    if (recipient.realm.closed) continue;
+    enter(recipient.realm); recipient.onmessage?.({ data: structuredClone(message) } as MessageEvent);
+    await Promise.resolve(); await Promise.resolve();
+  }
+}
+async function realm(name = "", url = "http://localhost/", session = storage()): Promise<Realm> {
+  const events = new EventTarget();
+  const value = { surface: null!, session, popup: null!, store: null!, queryFails: false, closed: false } as Realm;
+  let address = new URL(url);
+  value.surface = Object.assign(events, {
+    name, document: { title: name || "main" }, opener: null, sessionStorage: session,
+    get closed() { return value.closed; },
+    close: () => {
+      const previous = active; enter(value);
+      events.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })); value.closed = true;
+      for (const [key, owner] of locks) if (owner === value) locks.delete(key);
+      enter(previous); pump();
+    },
+    focus: vi.fn(), open: vi.fn(), screen: { availWidth: 1920, availHeight: 1080 },
+    location: { get search() { return address.search; }, get href() { return address.href; }, set href(href: string) { address = new URL(href, address); } },
+  }) as unknown as Window;
+  Object.defineProperty(value.surface, "closed", { configurable: true, get: () => value.closed });
+  realms.push(value); enter(value); vi.resetModules();
+  value.store = await import("../src/lib/sceneStore");
+  value.popup = await import("../src/lib/popupWindows");
+  await value.store.initSceneStore(() => ({ [bucket]: structuredClone(baseScenes) }), null, () => true);
+  value.store.setSceneOwnershipGate(value.popup.allowsSceneChanges, value.popup.sceneOwnershipToken);
+  value.popup.setCanvasReturnRead(async () => true);
+  value.popup.shareCanvasMemory(() => value.store.settleSceneWrites(3000));
+  // 직접 손잡이도 실제 브라우저처럼 수신 창의 전역 환경에서 실행한다.
+  const port = (value.surface as unknown as Record<string, Record<string, (...args: unknown[]) => unknown>>).__mvhubCanvasMemory;
+  for (const [key, fn] of Object.entries(port)) port[key] = (...args) => {
+    const previous = active; enter(value);
+    try {
+      const result = fn(...args);
+      if (result instanceof Promise) return result.finally(() => enter(previous));
+      enter(previous); return result;
+    } catch (error) { enter(previous); throw error; }
+  };
+  return value;
+}
+async function childFor(main: Realm, id: string) {
+  const child = await realm();
+  enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(child.surface);
+  const opened = await main.popup.openSceneWindow(target(id));
+  expect(opened.ok).toBe(true);
+  child.surface.name = `contenthub-scene-${encodeURIComponent(JSON.stringify(["local", bucket, id]))}`;
+  Object.defineProperty(child.surface, "opener", { configurable: true, value: main.surface });
+  // 다시 부팅한 문서: 기존 빈 창의 모듈·문맥은 쓰지 않는다.
+  const booted = await realm(child.surface.name, child.surface.location.href, child.session);
+  Object.defineProperty(booted.surface, "opener", { configurable: true, value: main.surface });
+  // 실제 참조는 빈 창의 WindowProxy다. 그 손잡이로 새 문서의 포트를 노출한다.
+  Object.assign(child.surface, { __mvhubCanvasMemory: (booted.surface as unknown as Record<string, unknown>).__mvhubCanvasMemory, close: booted.surface.close });
+  Object.defineProperty(child.surface, "closed", { configurable: true, get: () => booted.closed });
+  enter(booted); expect(await booted.popup.claimSceneWindow()).toBe(true); booted.popup.announceCanvasWindow();
+  await deliver(); enter(main);
+  return { child: booted, context: (opened as { ok: true; context: SceneWindowContext }).context };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers(); locks.clear(); queue.length = 0; channels.length = 0; deliveries.length = 0; realms.length = 0;
+  localStorage.clear();
+  vi.stubGlobal("BroadcastChannel", class {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    realm = active;
+    constructor(public name: string) { channels.push(this); }
+    postMessage(message: unknown) { for (const recipient of channels) if (recipient !== this && recipient.name === this.name) deliveries.push({ recipient, message }); }
+    close() { const at = channels.indexOf(this); if (at >= 0) channels.splice(at, 1); }
+  });
+});
+afterEach(() => { for (const item of realms) item.store.resetSceneStoreForTest(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", () => {
+  it("빈 창 확보 실패와 확정 실패는 상태를 남기지 않는다", async () => {
+    const main = await realm(); enter(main);
+    vi.mocked(main.surface.open).mockReturnValueOnce(null);
+    expect(await main.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "blocked" });
+    expect(main.popup.getSceneWindows()).toHaveLength(0);
+    const close = vi.fn(); vi.mocked(main.surface.open).mockReturnValueOnce({ closed: false, close } as unknown as Window);
+    const port = (main.surface as unknown as Record<string, { settled: () => Promise<boolean> }>).__mvhubCanvasMemory;
+    port.settled = async () => false;
+    expect(await main.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "save" });
+    expect(close).toHaveBeenCalledOnce(); expect(main.popup.ownsScene(target("a"))).toBe(true);
+  });
+  it("두 씬을 따로 열고 A를 닫아도 B의 상태·문맥·잠금은 남는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const a = await childFor(main, "a"), b = await childFor(main, "b");
+    expect(main.popup.getSceneWindows().map(item => item.context.sceneId)).toEqual(["a", "b"]);
+    expect(main.popup.ownsScene(target("a"))).toBe(false);
+    enter(a.child); expect(a.child.popup.ownsScene(target("a"))).toBe(true); expect(a.child.popup.ownsScene(target("b"))).toBe(false);
+    a.child.surface.close(); await deliver(); enter(main); await vi.advanceTimersByTimeAsync(301);
+    expect(main.popup.ownsScene(target("a"))).toBe(true);
+    expect(main.popup.ownsScene(target("b"))).toBe(false);
+    expect(main.popup.getSceneWindows()[0].context.handoffId).toBe(b.context.handoffId);
+  });
+  it("조회 실패는 뗀 창 없음이 아니며 쓰기·전체 창 열기를 막는다", async () => {
+    const main = await realm(); main.queryFails = true;
+    expect(await main.popup.findSceneWindows()).toBe(false);
+    expect(main.popup.ownsTabList()).toBe(false);
+    const notice = vi.fn(); main.popup.openEmbedWindow("canvas", notice);
+    expect(notice).toHaveBeenCalledOnce(); expect(main.surface.open).not.toHaveBeenCalled();
+  });
+  it("새 메인은 잠금 조회로 두 씬을 발견하며 옛 문서 closed는 새 문서를 풀지 않는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const a = await childFor(main, "a"), b = await childFor(main, "b");
+    const refreshed = await realm(); enter(refreshed);
+    expect(await refreshed.popup.findSceneWindows()).toBe(true); await deliver(); enter(refreshed);
+    expect(refreshed.popup.getSceneWindows()).toHaveLength(2);
+    const old = { ...a.child.popup.currentSceneWindow()!, documentId: "old-document" };
+    for (const recipient of channels.filter(item => item.realm === refreshed && item.name === "mvhub-canvas-scenes")) deliveries.push({ recipient, message: { type: "closed", context: old } });
+    await deliver(); enter(refreshed); await vi.advanceTimersByTimeAsync(301);
+    expect(refreshed.popup.getSceneWindows().map(item => item.context.sceneId)).toEqual(["a", "b"]);
+    expect(b.child.popup).not.toBe(a.child.popup); expect(b.child.session).not.toBe(a.child.session);
+  });
+  it("재읽기 실패 동안은 복귀하지 않고 성공 뒤에만 돌아온다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const a = await childFor(main, "a");
+    const read = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    enter(main); main.popup.setCanvasReturnRead(read);
+    a.child.surface.close(); await deliver(); enter(main); await vi.advanceTimersByTimeAsync(301);
+    expect(main.popup.ownsScene(target("a"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000); expect(main.popup.ownsScene(target("a"))).toBe(true);
+  });
+  it("진행 중 작업은 그 씬만 막고 J5는 양방향으로 막는다", async () => {
+    const main = await realm();
+    const done = main.popup.beginSceneWork(target("a"))!;
+    expect(await main.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "busy" }); done();
+    const child = await realm(); enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(child.surface);
+    expect((await main.popup.openSceneWindow(target("b"))).ok).toBe(true);
+    const notice = vi.fn(); main.popup.openEmbedWindow("canvas", notice); expect(notice).toHaveBeenCalledOnce();
+    const whole = await realm(); enter(whole);
+    vi.mocked(whole.surface.open).mockReturnValueOnce({ closed: false, focus: vi.fn(), addEventListener: vi.fn() } as unknown as Window);
+    whole.popup.openEmbedWindow("canvas");
+    expect((await whole.popup.openSceneWindow(target("a"))).ok).toBe(false);
+  });
+  it("회수는 모든 자식 손잡이를 사용하고 한 창의 실패를 정상 인계로 보고하지 않는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const a = await childFor(main, "a"), b = await childFor(main, "b");
+    const bport = (b.child.surface as unknown as Record<string, { settled: () => Promise<boolean> }>).__mvhubCanvasMemory;
+    bport.settled = async () => false;
+    enter(main); const collected = main.popup.collectCanvasForWriter(4500);
+    await vi.advanceTimersByTimeAsync(4501); await deliver(); enter(main);
+    expect(await collected).toBe(false);
+    expect(a.child.closed).toBe(true); expect(b.child.closed).toBe(false);
+  });
+  it("회수 마감 뒤 늦게 성공한 prepare는 창을 닫지 않는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const a = await childFor(main, "a");
+    let finish!: (ok: boolean) => void;
+    const childPort = (a.child.surface as unknown as Record<string, { settled: () => Promise<boolean> }>).__mvhubCanvasMemory;
+    childPort.settled = () => new Promise(resolve => { finish = resolve; });
+    enter(main); const result = main.popup.collectCanvasForWriter(4500);
+    enter(main); await vi.advanceTimersByTimeAsync(4501); expect(await result).toBe(false);
+    finish(true); await Promise.resolve(); await deliver(); enter(main);
+    expect(a.child.closed).toBe(false); expect(main.popup.ownsScene(target("a"))).toBe(false);
+  });
+});

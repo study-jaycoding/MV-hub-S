@@ -80,6 +80,11 @@ let working: ScenesByProject = {};
 let conflictList: SceneAbsorbConflict[] = [];
 
 interface PendingOp {
+  ownership: Record<string, string>;
+  touches: SceneTarget[];
+  acceptedDelta: SceneAbsorbConflict[];
+  preservation?: SceneAbsorbConflict[];
+  deferred?: boolean;
   intentId: string;
   leaseGenerations: Record<string, string | null>;
   mutate: (all: ScenesByProject, generations: Readonly<Record<string, string | null>>) => void;
@@ -199,36 +204,155 @@ export function setSceneWriteGate(paused: () => boolean): void {
   writesPaused = paused;
 }
 
+export interface SceneTarget { account: string; bucket: string; sceneId: string }
+export interface SceneChanges {
+  changed: Array<{ target: SceneTarget; before: Scene; after: Scene }>;
+  created: SceneTarget[];
+  removed: SceneTarget[];
+  orders: string[];
+  buckets: string[];
+}
+const targetOf = (bucket: string, sceneId: string): SceneTarget => ({ account: bucket.split("::")[0], bucket, sceneId });
+export const sceneTargetKey = (target: SceneTarget): string => JSON.stringify([target.account, target.bucket, target.sceneId]);
+export function sceneChanges(before: ScenesByProject, after: ScenesByProject): SceneChanges {
+  const out: SceneChanges = { changed: [], created: [], removed: [], orders: [], buckets: [] };
+  for (const bucket of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (before[bucket] === after[bucket]) continue;
+    if ((bucket in before) !== (bucket in after)) out.buckets.push(bucket);
+    const was = new Map((before[bucket] ?? []).map(scene => [scene.id, scene]));
+    const now = new Map((after[bucket] ?? []).map(scene => [scene.id, scene]));
+    for (const [id, scene] of now) {
+      const target = targetOf(bucket, id), old = was.get(id);
+      if (!old) out.created.push(target);
+      else if (old !== scene) out.changed.push({ target, before: old, after: scene });
+    }
+    for (const id of was.keys()) if (!now.has(id)) out.removed.push(targetOf(bucket, id));
+    if (!sameIds(before[bucket] ?? [], after[bucket] ?? [])) out.orders.push(bucket);
+  }
+  return out;
+}
+let ownershipGate: (changes: SceneChanges, handover: boolean, replay?: boolean, direct?: boolean) => boolean = () => true;
+let ownershipStamp: (target: SceneTarget) => string = () => "";
+let managementGate: (full: boolean) => boolean = () => true;
+export function setSceneManagementGate(allows: typeof managementGate): void { managementGate = allows; }
+let notebookOwnershipBlocked = false;
+export function takeNotebookOwnershipBlock(): boolean { const blocked = notebookOwnershipBlocked; notebookOwnershipBlocked = false; return blocked; }
+export function setSceneOwnershipGate(
+  allows: typeof ownershipGate,
+  stamp: typeof ownershipStamp = () => "",
+): void { ownershipGate = allows; ownershipStamp = stamp; }
+const changedTargets = (changes: SceneChanges): SceneTarget[] => [...changes.changed.map(item => item.target), ...changes.created, ...changes.removed];
+function allowedChanges(before: ScenesByProject, after: ScenesByProject, op?: PendingOp, direct = false): boolean {
+  const changes = sceneChanges(before, after);
+  return ownershipGate(changes, !!op?.handover, !!op, direct)
+    && (!op || Object.entries(op.ownership).every(([key, stamp]) => {
+      const [account, bucket, sceneId] = JSON.parse(key) as string[];
+      return ownershipStamp({ account, bucket, sceneId }) === stamp;
+    }));
+}
+function replayOwned(all: ScenesByProject, op: PendingOp): void {
+  if (op.aside || op.handed) return;
+  const before = { ...all };
+  try { op.mutate(all, leaseGenerations); }
+  catch (error) { restoreBuckets(all, before); throw error; }
+  if (!allowedChanges(before, all, op)) { preserveOp(op, before, all); restoreBuckets(all, before); }
+}
+function sameOpEffect(before: ScenesByProject, intended: ScenesByProject, actual: ScenesByProject): boolean {
+  const changes = sceneChanges(before, intended);
+  return changedTargets(changes).every(target => JSON.stringify(intended[target.bucket]?.find(scene => scene.id === target.sceneId))
+      === JSON.stringify(actual[target.bucket]?.find(scene => scene.id === target.sceneId)))
+    && changes.orders.every(bucket => JSON.stringify(intended[bucket]?.map(scene => scene.id)) === JSON.stringify(actual[bucket]?.map(scene => scene.id)))
+    && changes.buckets.every(bucket => (bucket in intended) === (bucket in actual));
+}
+function preserveOp(op: PendingOp, before: ScenesByProject, after: ScenesByProject): void {
+  if (op.confirmedOnly) return;
+  op.aside = true;
+  if (op.preservation) return;
+  op.preservation = mergeConflicts(op.acceptedDelta, operationDelta(before, after));
+}
+function operationDelta(before: ScenesByProject, after: ScenesByProject): SceneAbsorbConflict[] {
+  const changes = sceneChanges(before, after);
+  const delta: SceneAbsorbConflict[] = [
+    ...changes.changed.map(({ target, before: mine, after: theirs }) => ({ bucket: target.bucket, sceneId: target.sceneId, mine, theirs })),
+    ...changes.created.map(target => ({ bucket: target.bucket, sceneId: target.sceneId, mine: null, theirs: after[target.bucket].find(scene => scene.id === target.sceneId)! })),
+    ...changes.removed.map(target => ({ bucket: target.bucket, sceneId: target.sceneId, mine: before[target.bucket].find(scene => scene.id === target.sceneId)!, theirs: null })),
+  ];
+  if (!delta.length) for (const bucket of changes.orders) for (const scene of after[bucket] ?? []) {
+    delta.push({ bucket, sceneId: scene.id, mine: before[bucket]?.find(item => item.id === scene.id) ?? null, theirs: scene });
+  }
+  return delta;
+}
+function joinAcceptedDelta(before: SceneAbsorbConflict[], next: SceneAbsorbConflict[]): SceneAbsorbConflict[] {
+  return mergeConflicts(before, next.map(item => {
+    const old = before.find(candidate => candidate.bucket === item.bucket && candidate.sceneId === item.sceneId);
+    return old ? { ...item, mine: old.mine } : item;
+  })).filter(item => item.mine || item.theirs);
+}
+function replayPreservation(all: ScenesByProject, op: PendingOp): void {
+  for (const item of op.preservation ?? []) {
+    const list = all[item.bucket] ?? [];
+    all[item.bucket] = item.theirs ? list.some(scene => scene.id === item.sceneId)
+      ? list.map(scene => scene.id === item.sceneId ? item.theirs! : scene) : [...list, item.theirs]
+      : list.filter(scene => scene.id !== item.sceneId);
+  }
+}
+
 // 표시된 연산이 저장소 내용을 어떻게 바꾸려 했나 — 그 차이를 충돌로. 내용이 같은 씬은 뺀다(같은 사본 탭이 생기지 않게).
 function setAsideConflicts(base: ScenesByProject, ops: PendingOp[]): SceneAbsorbConflict[] {
   const theirs: ScenesByProject = { ...base };
   for (const op of ops) {
-    try {
-      op.mutate(theirs, leaseGenerations);
-    } catch {
-      // 재생할 수 없는 연산 — 저장 때도 버려진다.
-    }
+    if (op.preservation) continue;
+    try { op.mutate(theirs, leaseGenerations); }
+    catch { /* 재생할 수 없는 연산은 저장 때도 버려진다. */ }
   }
-  return Object.entries(theirs).flatMap(([bucket, after]) => {
-    const was = new Map((base[bucket] || []).map((scene) => [scene.id, scene]));
-    const ids = new Set(after.map((scene) => scene.id));
+  const legacy = Object.entries(theirs).flatMap(([bucket, after]) => {
+    const was = new Map((base[bucket] || []).map(scene => [scene.id, scene]));
+    const ids = new Set(after.map(scene => scene.id));
     const changed = after.flatMap((scene): SceneAbsorbConflict[] => {
       const mine = was.get(scene.id);
       return mine && (mine === scene || sameSceneContent(mine, scene)) ? [] : [{ bucket, sceneId: scene.id, mine: mine ?? null, theirs: scene }];
     });
-    const removed = [...was.values()].filter((scene) => !ids.has(scene.id)).map((scene): SceneAbsorbConflict => ({ bucket, sceneId: scene.id, mine: scene, theirs: null }));
+    const removed = [...was.values()].filter(scene => !ids.has(scene.id)).map((scene): SceneAbsorbConflict => ({ bucket, sceneId: scene.id, mine: scene, theirs: null }));
     return [...changed, ...removed];
   });
+  return [...legacy, ...ops.flatMap(op => (op.preservation ?? []).map(item => ({
+    ...item, mine: base[item.bucket]?.find(scene => scene.id === item.sceneId) ?? null,
+  })))];
 }
 
 /**
  * 캔버스가 다른 창에 떴다는 것을 안 그 자리에서 부른다. 밀린 연산은 카드 배열을 통째로 재생해 그 창의 편집을 덮으므로, 표시만 남겨 다시는 재생하지 않고
  * 충돌 목록으로 옮겨 '[옛 창]' 사본으로 살린다(docs/CANVAS_SCENE_STORAGE.md). 큐에 밀린 저장이 떠 있음이 끝난 뒤에 출발해도 표시가 막는다.
+ * unownedOnly는 씬별 창의 소유권 변경 때만 쓴다. 인자 없는 통째 창 호출은 기존처럼 일반 연산 전부를 비켜 둔다.
  */
-export function setAsidePendingWrites(): void {
-  const found = pending.filter((op) => !op.handover && !op.confirmedOnly && !op.aside);
+export function setAsidePendingWrites(unownedOnly = false): void {
+  if (!unownedOnly) {
+    const found = pending.filter(op => !op.handover && !op.confirmedOnly && !op.aside);
+    if (!found.length) return;
+    for (const op of found) op.aside = true;
+    rebaseWorking();
+    externalSubs.forEach(fn => fn());
+    void runStoreTx();
+    return;
+  }
+  let next = { ...confirmed }, allowed = next;
+  const found: PendingOp[] = [];
+  for (const op of pending) {
+    if (op.handed || op.confirmedOnly || (op.aside && !op.preservation)) continue;
+    const before = { ...next };
+    try {
+      const draft = { ...next }; op.mutate(draft, leaseGenerations);
+      const actual = allowed === next ? draft : { ...allowed };
+      if (allowed !== next) op.mutate(actual, leaseGenerations);
+      if (op.aside || (!op.handover && writesPaused()) || !allowedChanges(allowed, actual, op) || (allowed !== next && !sameOpEffect(before, draft, actual))) {
+        preserveOp(op, before, draft);
+        replayPreservation(draft, op);
+        found.push(op);
+      } else allowed = actual;
+      next = draft;
+    } catch { /* 저장 재생에서 판정한다 */ }
+  }
   if (!found.length) return;
-  for (const op of found) op.aside = true;
   rebaseWorking();
   externalSubs.forEach((fn) => fn());
   void runStoreTx();
@@ -617,6 +741,7 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
     let storedConflicts: SceneAbsorbConflict[] = [];
     let notebookMeta: StoreValues | null = null;
     let shapeRefusals: SceneShapeRefusal[] = []; // 재생에서 모양 지킴이가 버린 연산 — 확정에 성공한 뒤에만 알린다(실패하면 재시도가 다시 판정)
+    let stepBlocked = false;
     try {
       if (!(await ensureDb())) throw new Error("scene store not open");
       await storeTx(
@@ -644,11 +769,34 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
           storedConflicts = [...((meta[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? []), ...movedConflicts];
           if (moved.length) meta[K_CONFLICTS] = storedConflicts;
           shapeRefusals = [];
+          let intended: ScenesByProject | null = null;
           for (const op of batch) {
-            if (op.handed || op.aside) continue;
+            if (op.handed) continue;
+            if (op.aside) {
+              intended ??= { ...live };
+              replayPreservation(intended, op);
+              continue;
+            }
+            const before = { ...live }, beforeIntended = intended ? { ...intended } : before;
             try {
-              const before = { ...live };
+              if (intended) op.mutate(intended, leaseGenerations);
               op.mutate(live, leaseGenerations);
+              if (!allowedChanges(before, live, op) || (intended && !sameOpEffect(beforeIntended, intended, live))) {
+                preserveOp(op, beforeIntended, intended ?? live);
+                if (!op.confirmedOnly) intended ??= { ...live };
+                if (intended && !op.confirmedOnly) replayPreservation(intended, op);
+                restoreBuckets(live, before);
+                if (op.confirmedOnly) op.deferred = true;
+                else {
+                  moved.push(op);
+                  movedConflicts.push(...(op.preservation ?? []));
+                  storedConflicts.push(...(op.preservation ?? []));
+                  meta[K_CONFLICTS] = storedConflicts;
+                }
+                if (op.confirmedOnly && intended) restoreBuckets(intended, beforeIntended);
+                continue;
+              }
+              op.deferred = false;
               const shape = shapeRegression(before, live);
               if (shape) {
                 // 접수 때는 통과했지만(이미 깨진 씬) 다른 창이 그사이 고친 최신본 위에서 틀린 항목을 늘린다 — 되돌리고 버린다(모양 지킴이)
@@ -659,6 +807,8 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
               }
               if (notebook) recordNotebookChanges(before, live, meta, op.intentId);
             } catch (error) {
+              restoreBuckets(live, before);
+              if (intended) restoreBuckets(intended, beforeIntended);
               // 화면(working)에서는 됐는데 저장소 내용 위에서는 던진 연산 — 다시 해도 같으므로 버린다.
               // 조용히 버리지 않는다: 그 연산을 기다리던 쪽은 실패를 받고, 콘솔에 남긴다.
               op.poisoned = true;
@@ -666,7 +816,15 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
             }
           }
           const beforeStep = { ...live };
+          const beforeStepMeta = { ...meta };
           stepOut = step ? step(live, meta) : stepOut;
+          if (step && !allowedChanges(beforeStep, live, undefined, true)) {
+            restoreBuckets(live, beforeStep);
+            for (const key of Object.keys(meta)) delete meta[key];
+            Object.assign(meta, beforeStepMeta);
+            stepOut = { changed: false, entries: [] };
+            stepBlocked = true;
+          }
           if (notebook && !fromHub) recordNotebookChanges(beforeStep, live, meta, stepIntent);
           if (notebook) {
             notebookMeta = { ...confirmedNotebookMeta };
@@ -707,6 +865,7 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
         if (!op.aside) op.waiters.splice(0).forEach((fn) => fn(false)); // 표시된 연산은 충돌로 옮겨 저장된 뒤에 답한다
       }
       compactPending();
+      if (batch.some(op => op.aside)) { rebaseWorking(); externalSubs.forEach(fn => fn()); }
       flushListener?.(false);
       scheduleRetry();
       return false;
@@ -716,7 +875,7 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
     if (notebookMeta) confirmedNotebookMeta = notebookMeta;
     confirmedVersion = liveVersion;
     baselineStale = false;
-    pending = pending.filter((op) => !batch.includes(op));
+    pending = pending.filter((op) => !batch.includes(op) || op.deferred);
     retryDelayMs = RETRY_MIN_MS;
     if (retryTimer !== undefined) {
       clearTimeout(retryTimer);
@@ -726,7 +885,7 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
     const nextConflicts = stepOut.entries.find(([key]) => key === K_CONFLICTS);
     if (nextConflicts) conflictList = nextConflicts[1] as SceneAbsorbConflict[];
     for (const op of moved) op.poisoned = true; // 기다리던 쪽에는 '저장되지 않았다' — 재생을 정한 뒤 표시가 붙은 연산은 저장됐다
-    after?.();
+    if (!stepBlocked) after?.();
     // working = confirmed + 남은 pending. 내 묶음만 확정됐고 바깥 변화가 없으면 내용이 같아 다시 계산할
     // 필요가 없다(종전 working = 옛 confirmed + 묶음 + 나머지). 바깥 변화·step·확정 전용 연산이 있었으면
     // 다시 계산하고 화면에 알린다. 버린 연산이 있을 때도 — 화면 값에는 그 연산이 남아 있어서, 그대로 두면
@@ -740,7 +899,7 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
     } else if (stepOut.notify) {
       externalSubs.forEach((fn) => fn());
     }
-    for (const op of batch) [...op.waiters.splice(0), ...(op.durable?.splice(0) ?? [])].forEach((fn) => fn(!op.poisoned));
+    for (const op of batch) [...op.waiters.splice(0), ...(!op.deferred ? op.durable?.splice(0) ?? [] : [])].forEach((fn) => fn(!op.poisoned && !op.deferred));
     if (wrote || stepOut.notify) {
       // 공책 내부 정리만 한 확정 — 공책 트랜잭션이 기준·영수증(b·d·r·ob·nj, 공책 메타)과 진행 기록(ns·nw)만 바꿨고, 함께 확정한 로컬 연산·
       //  다른 창 확정 읽기·씬/순서/버킷 쓰기·충돌·화면 알림이 없다. 저장 성공은 지금처럼 알리되 표시를 실어, 백업이 다음 공책 동기화를
@@ -757,9 +916,10 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
       announceWrite();
     }
     for (const refusal of shapeRefusals) shapeListener?.(refusal);
-    if (pending.length) scheduleFlush(); // 도중에 들어온 연산
+    if (pending.some(op => op.deferred)) scheduleRetry();
+    else if (pending.length) scheduleFlush(); // 도중에 들어온 연산
     clearExternalReadFailed();
-    return true;
+    return !stepBlocked && !batch.some(op => op.deferred);
   });
 }
 
@@ -776,8 +936,10 @@ function compactPending(): void {
   const out: PendingOp[] = [];
   for (const op of pending) {
     const host = out[out.length - 1];
-    if (host && plain(host) && plain(op) && host.family === op.family && host.leaseGenerations === op.leaseGenerations) {
+    if (host && plain(host) && plain(op) && host.family === op.family && host.leaseGenerations === op.leaseGenerations
+      && JSON.stringify(host.ownership) === JSON.stringify(op.ownership)) {
       host.absorb!(op.peek!());
+      host.acceptedDelta = joinAcceptedDelta(host.acceptedDelta, op.acceptedDelta);
       if (host.slot !== op.slot && host.slot?.startsWith(CAMERA_SLOT_PREFIX)) host.slot = op.slot;
       host.waiters.push(...op.waiters.splice(0));
       if (op.durable?.length) (host.durable ??= []).push(...op.durable.splice(0));
@@ -791,7 +953,7 @@ function rebaseWorking(): void {
   for (const op of pending) {
     if (op.confirmedOnly || op.aside) continue; // 표시된 연산이 화면 값에 남으면 그 위의 다음 저장이 숨은 옛 편집을 되살린다
     try {
-      op.mutate(next, leaseGenerations);
+      replayOwned(next, op);
     } catch {
       op.poisoned = true;
     }
@@ -816,6 +978,18 @@ export async function sceneNotebookTransaction<T>(
     let result: { value: T; changed: boolean; notify?: boolean };
     try { result = decide(draft, draftMeta); }
     catch { return { changed: false, entries: [] }; } // 허브 조건 실패로 같은 묶음의 사용자 편집을 실패시키지 않는다.
+    // 동일 본문은 전체 실행 기록까지 비교해 기존 객체를 유지한다. 정상 확인 동기화는 창 회수가 필요 없다.
+    for (const [bucket, scenes] of Object.entries(draft)) {
+      const old = all[bucket];
+      if (!old || old === scenes) continue;
+      const byId = new Map(old.map(scene => [scene.id, scene]));
+      const stable = scenes.map(scene => {
+        const before = byId.get(scene.id);
+        return before && JSON.stringify(before) === JSON.stringify(scene) ? before : scene;
+      });
+      draft[bucket] = stable.length === old.length && stable.every((scene, i) => scene === old[i]) ? old : stable;
+    }
+    if (!allowedChanges(all, draft, undefined, true)) { notebookOwnershipBlocked = true; return { changed: false, entries: [] }; }
     for (const name of Object.keys(all)) if (!(name in draft)) delete all[name];
     Object.assign(all, draft);
     for (const name of Object.keys(meta)) if (!(name in draftMeta)) delete meta[name];
@@ -975,7 +1149,8 @@ export function applySceneOp<T, P = never>(
   const { merge } = options;
   const last = pending[pending.length - 1];
   // 바로 앞 연산이 같은 대상이고 아직 저장으로 떠나지 않았으면 거기에 합친다.
-  const host = merge && last?.absorb && last.slot === merge.slot && !last.flying && !last.aside && !last.handover === !options.handover && !options.confirmedOnly ? last : null;
+  let host = merge && last?.absorb && last.slot === merge.slot && !last.flying && !last.aside && !last.handover === !options.handover && !options.confirmedOnly
+    && last.leaseGenerations === leaseGenerations ? last : null;
   const paused = !options.handover && writesPaused(); // 닫히는 창이 넘긴 변경(handover)만 받는다 — 이미 출발한 응답도 여기서 막힌다
   // 저장소 연결이 잠깐 끊긴 것(다시 열 수 있다)은 거절 사유가 아니다 — 연산은 받아 두고 저장이 다시 시도한다.
   const refused = !ready || paused || (!host && pending.length >= PENDING_MAX);
@@ -986,6 +1161,13 @@ export function applySceneOp<T, P = never>(
   }
   const draft: ScenesByProject = { ...working };
   const outcome = mutate(draft, leaseGenerations);
+  const touches = sceneChanges(working, draft);
+  const ownership = Object.fromEntries(changedTargets(touches).map(target => [sceneTargetKey(target), ownershipStamp(target)]));
+  if (outcome.write && !ownershipGate(touches, !!options.handover)) {
+    captureFailed = captureFailed.map(() => true);
+    return { ok: false, paused: true, value: outcome.value };
+  }
+  if (host && JSON.stringify(host.ownership) !== JSON.stringify(ownership)) host = null;
   if (outcome.write && [...new Set([...Object.keys(working), ...Object.keys(draft)])].some((bucket) =>
     notebookWriteHolds.has(bucket.split("::")[0]) && draft[bucket] !== working[bucket])) {
     captureFailed = captureFailed.map(() => true);
@@ -999,6 +1181,7 @@ export function applySceneOp<T, P = never>(
     shapeListener?.(shape);
     return { ok: false, value: outcome.value, shape: true };
   }
+  const acceptedDelta = options.confirmedOnly ? [] : operationDelta(working, draft);
   if (!options.confirmedOnly) {
     freezeScenes(draft);
     working = draft;
@@ -1006,11 +1189,13 @@ export function applySceneOp<T, P = never>(
   let op: PendingOp;
   if (host && merge) {
     host.absorb?.(merge.patch);
+    host.acceptedDelta = joinAcceptedDelta(host.acceptedDelta, acceptedDelta);
     op = host;
   } else if (merge) {
     let patch = merge.patch;
     op = {
       intentId: newSceneIntentId(),
+      ownership, touches: changedTargets(touches), acceptedDelta,
       leaseGenerations,
       confirmedOnly: Boolean(options.confirmedOnly),
       handover: options.handover,
@@ -1027,6 +1212,7 @@ export function applySceneOp<T, P = never>(
   } else {
     op = {
       intentId: newSceneIntentId(),
+      ownership, touches: changedTargets(touches), acceptedDelta,
       leaseGenerations,
       confirmedOnly: Boolean(options.confirmedOnly),
       handover: options.handover,
@@ -1128,12 +1314,13 @@ export function readConfirmedNotebookJoin(account: string): { restoreGeneration?
  * 성공 응답/영속화로 취급하지 않는다. 표식 꺼짐·다른 창의 재읽기 중에는 쓰지 않는다. */
 export function readSceneStoreForClose(): { scenes: ScenesByProject; meta: StoreValues } | null {
   if (!hubHasFeature("scene_writer_confirm_v1") || !ready || baselineStale || !confirmedNotebookMeta || notebookWriteHolds.size) return null;
+  setAsidePendingWrites(true);
   const all = { ...confirmed }, meta = { ...confirmedNotebookMeta };
   try {
     for (const op of pending) {
       if (op.confirmedOnly || op.aside || op.handed || op.poisoned) continue;
       const before = { ...all };
-      op.mutate(all, leaseGenerations);
+      replayOwned(all, op);
       // 저장 재생과 같은 판정 — 고친 확정본 위에서 틀린 항목을 늘리는 연산은 닫기 전송에 싣지 않는다(Codex 리뷰 P1, 닫히는 중이라 알리지 않는다)
       if (shapeRegression(before, all)) { restoreBuckets(all, before); continue; }
       recordNotebookChanges(before, all, meta, op.intentId);
@@ -1309,7 +1496,7 @@ export async function initSceneStore(
     pending = [];
     confirmedVersion = -1; // 첫 트랜잭션이 반드시 '바깥 변화'로 보고 working 을 계산하게
     // 쓰기가 멈춘 동안(캔버스가 다른 창에 떠 있다)은 읽기만 한다 — 옛 저장소 흡수는 그 창이 한다. 이 창의 낡은 원문이 그 창이 흡수한 것을 되돌리지 않게
-    const absorbed = await absorbInTx(writesPaused() ? null : legacy);
+    const absorbed = await absorbInTx(writesPaused() || !managementGate(false) ? null : legacy);
     if (absorbed === false) return failed("저장소를 열었지만 첫 정리에 실패했습니다");
     return { kind: "ready", migrated, absorbed };
   } catch (error) {
@@ -1329,6 +1516,7 @@ function mergeConflicts(kept: SceneAbsorbConflict[], found: SceneAbsorbConflict[
 async function absorbInTx(legacy: ScenesByProject | null): Promise<SceneAbsorbPlan | null | false> {
   let plan: SceneAbsorbPlan | null = null;
   let merged: SceneAbsorbConflict[] = [];
+  let blocked = false;
   const ok = await runStoreTx(
     [K_BASE, K_CONFLICTS],
     (live, current) => {
@@ -1338,6 +1526,7 @@ async function absorbInTx(legacy: ScenesByProject | null): Promise<SceneAbsorbPl
       const kept = (current[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? [];
       merged = kept;
       if (!legacy) return { changed: false, entries: [] };
+      if (!managementGate(false)) { blocked = true; return { changed: false, entries: [] }; }
       // 합류한 계정의 옛 localStorage는 보관 원본이다. 다시 흡수하면 첫 합류 뒤 옛 탭이 돌아온다.
       // 가입하지 않은 계정은 종전 흡수 계약을 그대로 적용한다.
       const joined = (bucket: string) => Boolean(current[notebookKey("nj", bucket.split("::")[0])]);
@@ -1358,7 +1547,7 @@ async function absorbInTx(legacy: ScenesByProject | null): Promise<SceneAbsorbPl
       conflictList = merged;
     },
   );
-  return ok ? plan : false;
+  return ok && !blocked ? plan : false;
 }
 
 /** 처음 옮길 때의 진단 기록. 옮긴 적이 없거나(새 설치) 기록을 남기기 전 판에서 옮겼으면 null. */
@@ -1374,7 +1563,7 @@ export async function readSceneMigrationInfo(): Promise<SceneMigrationInfo | nul
 
 /** 옛 판 창이 옛 저장소에 썼다(storage 이벤트) — 그 변경을 흡수한다. */
 export async function absorbLegacyScenes(legacy: ScenesByProject): Promise<SceneAbsorbPlan | null> {
-  if (!ready) return null;
+  if (!ready || !managementGate(false)) return null;
   const plan = await absorbInTx(shapedBuckets(legacy));
   return plan === false ? null : plan;
 }
@@ -1415,13 +1604,17 @@ export async function settleConflictsAsCopies(
   bucketKey: string,
   place: (scenes: Scene[], theirs: Scene) => Scene[],
 ): Promise<{ copied: number; refreshed: number; keptMine: number } | null> {
+  if (!managementGate(false)) return null;
   let copied = 0;
   let refreshed = 0;
   let keptMine = 0;
   let remaining: SceneAbsorbConflict[] = [];
+  let applied = false;
   const ok = await runStoreTx(
     [K_CONFLICTS],
     (live, current) => {
+      if (!managementGate(false)) return { changed: false, entries: [] };
+      applied = true;
       const all = (current[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? [];
       const mine = all.filter((c) => c.bucket === bucketKey);
       remaining = all.filter((c) => c.bucket !== bucketKey); // 다른 계정 버킷의 충돌은 그 계정이 정리한다
@@ -1433,6 +1626,7 @@ export async function settleConflictsAsCopies(
           continue;
         }
         const next = place(list, conflict.theirs);
+        if (!allowedChanges({ [bucketKey]: list }, { [bucketKey]: next })) { remaining.push(conflict); continue; }
         if (next.length > list.length) copied += 1;
         else refreshed += 1;
         list = next;
@@ -1442,10 +1636,10 @@ export async function settleConflictsAsCopies(
       return { changed, entries: [[K_CONFLICTS, remaining]], notify: true };
     },
     () => {
-      conflictList = remaining;
+      if (applied) conflictList = remaining;
     },
   );
-  return ok ? { copied, refreshed, keptMine } : null;
+  return ok && applied ? { copied, refreshed, keptMine } : null;
 }
 
 export interface SceneStoreDump {
@@ -1459,6 +1653,7 @@ export interface SceneStoreDump {
  *  저장소를 읽지도 못하면 화면 값을 그대로 준다 — 내보내기는 저장소 사정으로 실패하지 않는다.
  */
 export function dumpSceneStore(): Promise<SceneStoreDump> {
+  setAsidePendingWrites(true);
   return enqueueTx(async () => {
     const aside = pending.filter((op) => op.aside); // 아직 충돌로 옮기지 못한 연산 — 씬에 재생하지 않고 충돌로 싣는다
     try {
@@ -1471,14 +1666,14 @@ export function dumpSceneStore(): Promise<SceneStoreDump> {
       for (const op of pending) {
         if (op.aside) continue;
         try {
-          op.mutate(buckets, leaseGenerations);
+          replayOwned(buckets, op);
         } catch {
           // 재생할 수 없는 연산 — 확정 때 버려지고 그 작업에 알린다. 내보내기에서는 건너뛴다.
         }
       }
       return {
         buckets,
-        conflicts: [...((meta[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? []), ...setAsideConflicts(scenes ?? {}, aside)],
+        conflicts: [...((meta[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? []), ...setAsideConflicts(scenes ?? confirmed, pending.filter(op => op.aside))],
       };
     } catch {
       return { buckets: cloneStored(working), conflicts: cloneStored([...conflictList, ...setAsideConflicts(confirmed, aside)]) };
@@ -1504,12 +1699,15 @@ export async function mergeSceneStoreDump(
   dump: SceneStoreDump,
   mergeBucket: (local: Scene[], incoming: Scene[], bucket: string) => SceneBucketMerge,
 ): Promise<{ added: number; recovered: number } | null> {
+  if (!managementGate(true)) return null;
   let added = 0;
   let recovered = 0;
   let mergedConflicts: SceneAbsorbConflict[] = [];
+  let applied = false;
   const ok = await runStoreTx(
     [K_CONFLICTS],
     (live, current) => {
+      if (!managementGate(true)) return { changed: false, entries: [] };
       let changed = false;
       for (const [bucket, scenes] of Object.entries(dump.buckets)) {
         const local = live[bucket] || [];
@@ -1523,13 +1721,14 @@ export async function mergeSceneStoreDump(
       }
       const kept = (current[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? [];
       mergedConflicts = mergeConflicts(dump.conflicts || [], kept); // 지금 저장소의 충돌이 이긴다
+      applied = true;
       return { changed, entries: [[K_CONFLICTS, mergedConflicts]], notify: true };
     },
     () => {
       conflictList = mergedConflicts;
     },
   );
-  return ok ? { added, recovered } : null;
+  return ok && applied ? { added, recovered } : null;
 }
 
 // ── 창 사이 통지 ────────────────────────────────────────────────────────────
@@ -1766,20 +1965,22 @@ export interface SceneHandover {
   changed: Scene[];
   removed: string[];
   order: string[] | null; // 씬 순서가 달라졌을 때만 — 늘 보내면 다른 창이 바꾼 순서를 되돌린다
+  preserve?: boolean; // 원본에 재생하지 않는 옛 회차의 보존 자료(창 메모리 인계 전용).
 }
 
 /** 확정본 위에 밀린 연산을 재생한 결과와 확정본의 차이. 씬 단위다 — 버킷 통째로 넘기면 다른 창이 확정한 변경을 지운다(위 PENDING_MAX 주석). */
 export function unconfirmedSceneWrites(): SceneHandover[] {
+  setAsidePendingWrites(true);
   const next: ScenesByProject = { ...confirmed };
   for (const op of pending) {
-    if (op.confirmedOnly) continue; // 저장소 내용을 보고 정하는 연산(계정 귀속) — 씬 차이로 바꾸면 그 조건이 사라진다. 이 창에 남아 직접 쓰인다
+    if (op.confirmedOnly || op.aside || op.handed) continue; // 조건부 연산은 원래 목적 키와 조건으로 남긴다.
     try {
-      op.mutate(next, leaseGenerations);
+      replayOwned(next, op);
     } catch {
       // 재생할 수 없는 연산 — 확정 때도 버려진다.
     }
   }
-  return Object.entries(next).flatMap(([bucket, after]) => {
+  const normal = Object.entries(next).flatMap(([bucket, after]) => {
     const before = confirmed[bucket];
     if (after === before) return [];
     const was = new Map((before || []).map((scene) => [scene.id, scene]));
@@ -1789,16 +1990,23 @@ export function unconfirmedSceneWrites(): SceneHandover[] {
     const order = before && sameIds(before, after) ? null : after.map((scene) => scene.id);
     if (!fresh.length && !removed.length && !order) return [];
     const account = bucket.split("::")[0];
-    const generations = pending.filter((op) => !op.confirmedOnly).map((op) => op.leaseGenerations[account]);
+    const generations = pending.filter((op) => !op.confirmedOnly && !op.aside && !op.handed).map((op) => op.leaseGenerations[account]);
     const leaseGeneration = generations.every((value) => value === generations[0]) ? generations[0] : null;
     return [{ bucket, leaseGeneration, created: fresh.filter((scene) => !was.has(scene.id)), changed: fresh.filter((scene) => was.has(scene.id)), removed, order }];
   });
+  const preserved: SceneHandover[] = pending.filter(op => op.aside && !op.handed).flatMap(op =>
+    (op.preservation ?? []).flatMap(conflict => {
+      const scene = conflict.theirs ?? conflict.mine;
+      return scene ? [{ bucket: conflict.bucket, leaseGeneration: op.leaseGenerations[conflict.bucket.split("::")[0]],
+        created: [], changed: [scene], removed: [], order: null, preserve: true }] : [];
+    }));
+  return [...normal, ...preserved];
 }
 
 /** 메인 창이 받았다 — 넘긴 연산은 이 창에서 더 쓰지 않는다. 표시는 연산마다 달려, 이미 출발한 실행의 재생도 건너뛴다(runStoreTx). */
-export function markSceneWritesHanded(): void {
+export function markSceneWritesHanded(target?: SceneTarget): void {
   pending = pending.filter((op) => {
-    if (op.confirmedOnly) return true;
+    if (op.confirmedOnly || (target && (!op.touches.length || !op.touches.every(item => sceneTargetKey(item) === sceneTargetKey(target))))) return true;
     op.handed = true;
     op.durable?.splice(0).forEach((fn) => fn(false));
     return false;

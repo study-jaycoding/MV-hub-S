@@ -18,7 +18,7 @@ import type { Filters, GenQuery, WorkspaceContext } from "../types";
 import { sharedWorkspaceFilter, workspaceViewKey, type SharedWorkspaceMode } from "./libraryWorkspaceScope";
 import type { MediaFilter } from "./mediaTypes";
 import { buildGenerationQuery } from "./appGenerationQuery";
-import { isCanvasWindow, useCanvasFloating } from "./popupWindows";
+import { isCanvasWindow, useCanvasFloating, useSceneWindows } from "./popupWindows";
 import {
   FILTER_AUTO_TAGS_KEY,
   FILTERS_FORMAT_KEY,
@@ -474,7 +474,8 @@ export function useLibraryFilters(LS: Store, workspace?: WorkspaceContext, teamP
   //  보던 자리(filtersV2 — 탭·프로젝트·폴더)는 따라가지 않는다: 메인 창에서 폴더를 옮길 때마다 캔버스 창이 폴더 창을 열게 된다.
   //  자동 setter 라 선택·수동 횟수를 건드리지 않고, 같은 값이면 바꾸지 않아 두 창이 서로 되쓰지 않는다(같은 값 저장은 알림이 없다).
   const canvasFloating = useCanvasFloating();
-  const shareSettings = isCanvasWindow() || canvasFloating;
+  const sceneWindows = useSceneWindows();
+  const shareSettings = isCanvasWindow() || canvasFloating || sceneWindows.length > 0;
   const sharedRef = useRef({ colorFilter, tagFilter, armedFolder });
   sharedRef.current = { colorFilter, tagFilter, armedFolder };
   useEffect(() => {

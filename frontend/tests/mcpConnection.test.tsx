@@ -9,7 +9,7 @@ import type { Scene } from "../src/lib/scenes";
 import type { McpPlanBody, McpPlanRecord } from "../src/lib/mcpPlans";
 
 const io = vi.hoisted(() => ({ http: vi.fn(), scenes: vi.fn(), confirm: vi.fn(), floating: false }));
-vi.mock("../src/lib/popupWindows", async (original) => ({ ...await original<typeof import("../src/lib/popupWindows")>(), isCanvasFloating: () => io.floating }));
+vi.mock("../src/lib/popupWindows", async (original) => ({ ...await original<typeof import("../src/lib/popupWindows")>(), isCanvasFloating: () => io.floating, ownsScene: () => !io.floating }));
 vi.mock("../src/lib/http", async (original) => ({ ...await original<typeof import("../src/lib/http")>(), jsonFetch: io.http }));
 vi.mock("../src/lib/scenes", async (original) => ({
   ...await original<typeof import("../src/lib/scenes")>(),

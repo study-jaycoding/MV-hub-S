@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
-import { onCanvasMemoryReturn } from "../../lib/popupWindows";
+import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
 import { freezeLegacyCollectorOrder } from "../../lib/sceneEdges";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
@@ -49,7 +49,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const mounted = useRef(true);
   const gestureActiveRef = useRef<CanvasGestureActive | null>(null);
   const current = () => mounted.current && live.current === target && target.accountNamespace === getAccountNamespace()
-    && options.sceneIdRef.current === target.sceneId && !options.frozenRef.current;
+    && ownsScene(canvasSceneTarget(target.sceneId)) && options.sceneIdRef.current === target.sceneId && !options.frozenRef.current;
   const snapshot = (): CanvasSnapshot => ({ cards: options.cardsRef.current, edges: options.edgesRef.current, groups: options.groupsRef.current });
   const generations = () => options.generationDataRef?.current || {};
   const editOk = () => !options.editAllowed || options.editAllowed();

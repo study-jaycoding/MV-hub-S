@@ -4,9 +4,9 @@ import { getAccountNamespace } from "./accountScope";
 import { flashMsg } from "./flash";
 import { EXPECT_ACCOUNT_HEADER, hubHasFeature, subscribeHubFeatures } from "./hubFeatures";
 import { getApiPause, jsonFetch, subscribeApiPause } from "./http";
-import { collectCanvasForWriter, flushWriterInput, hasProfileSceneWriter, isCanvasWindow, setHubCanvasPaused, subscribeProfileSceneWriter } from "./popupWindows";
+import { collectCanvasForWriter, flushWriterInput, hasProfileSceneWriter, isCanvasWindow, isSceneWindow, setHubCanvasPaused, subscribeProfileSceneWriter } from "./popupWindows";
 import { SCENE_WRITER_FEATURE, NOTEBOOK_PROTOCOL_HEADERS, buildSceneNotebookClose, invalidateNotebookStart, prepareNotebookStart, setSceneNotebookTokenProvider, syncSceneNotebook, subscribeNotebookSyncResult, type NotebookStartApproval, type NotebookSyncResult, type NotebookToken } from "./sceneNotebook";
-import { isNotebookWriteHeld, setAsidePendingWrites, setSceneLeaseGeneration, settleSceneWrites, subscribeNotebookWriteHold } from "./sceneStore";
+import { isNotebookWriteHeld, sceneLeaseGeneration, setAsidePendingWrites, setSceneLeaseGeneration, settleSceneWrites, subscribeNotebookWriteHold } from "./sceneStore";
 import { listScenes, subscribeScenesPersisted } from "./scenes";
 import { t } from "./i18n";
 
@@ -466,8 +466,9 @@ export function startSceneWriter(): void {
     subscribeHubFeatures(enable);
     enable();
     const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("mvhub-scene-lease");
-    if (channel) channel.onmessage = (event: MessageEvent<{ account: string; paused: boolean }>) => {
+    if (channel) channel.onmessage = (event: MessageEvent<{ account: string; paused: boolean; generation?: string | null }>) => {
       if (!hubHasFeature(SCENE_WRITER_FEATURE) || event.data.account !== getAccountNamespace()) return;
+      if (!event.data.paused && event.data.generation !== sceneLeaseGeneration(`${event.data.account}::_none`)) return;
       if (event.data.paused) flushWriterInput(flushPending);
       view = { mode: event.data.paused ? "away" : "local_only", handed: false, localCount: 0, floating: true };
       setHubCanvasPaused(event.data.paused);
@@ -475,11 +476,20 @@ export function startSceneWriter(): void {
     };
     setInterval(() => {
       if (!window.opener || window.opener.closed) {
-        setHubCanvasPaused(false);
-        if (view.mode === "away") {
-          view = { mode: "local_only", handed: false, localCount: 0, floating: true };
-          subscribers.forEach((fn) => fn());
+        const resume = () => {
+          setHubCanvasPaused(false);
+          if (view.mode === "away") {
+            view = { mode: "local_only", handed: false, localCount: 0, floating: true };
+            subscribers.forEach((fn) => fn());
+          }
+        };
+        if (!navigator.locks?.query) {
+          if (!isSceneWindow()) resume(); // 잠금 API가 없는 통째 창은 기존 로컬 복귀를 유지한다.
+          return;
         }
+        void navigator.locks.query().then(snapshot => {
+          if (!snapshot.held?.some(lock => lock.name === "mvhub-scene-writer")) resume();
+        }).catch(() => {});
       }
     }, 1000);
     return;
@@ -494,8 +504,9 @@ export function startSceneWriter(): void {
     send: (account, body) => jsonFetch<WriterStatus>("/api/scenes/writer", { method: "POST", body: JSON.stringify(body), headers: { ...NOTEBOOK_PROTOCOL_HEADERS, [EXPECT_ACCOUNT_HEADER]: account }, signal: AbortSignal.timeout(5000) }),
     sync: (fresh, startApproval) => syncSceneNotebook({ fresh, startApproval }),
     settle: async () => {
+      const deadline = Date.now() + 4500;
       if (!(await collectCanvasForWriter(4500))) return false;
-      return settleSceneWrites(4500, () => flushWriterInput(flushPending));
+      return settleSceneWrites(Math.max(0, deadline - Date.now()), () => flushWriterInput(flushPending));
     },
     lost: () => { flushWriterInput(flushPending); setAsidePendingWrites(); },
     generation: (account, generation) => {
@@ -507,7 +518,7 @@ export function startSceneWriter(): void {
       view = next;
       const paused = blocked(next.mode) || (hubHasFeature(SCENE_WRITER_FEATURE) && isNotebookWriteHeld(getAccountNamespace()));
       setHubCanvasPaused(paused);
-      if (hasProfileSceneWriter()) channel?.postMessage({ account: getAccountNamespace(), paused });
+      if (hasProfileSceneWriter()) channel?.postMessage({ account: getAccountNamespace(), paused, generation: sceneLeaseGeneration(`${getAccountNamespace()}::_none`) });
       subscribers.forEach((fn) => fn());
     },
     notice: flashMsg,
@@ -520,7 +531,7 @@ export function startSceneWriter(): void {
     if (held) flushWriterInput(flushPending);
     const paused = blocked(view.mode) || held;
     setHubCanvasPaused(paused);
-    if (hasProfileSceneWriter()) channel?.postMessage({ account, paused });
+    if (hasProfileSceneWriter()) channel?.postMessage({ account, paused, generation: sceneLeaseGeneration(`${account}::_none`) });
   });
   setSceneNotebookTokenProvider(() => client?.token() ?? null);
   const configure = () => {

@@ -3,7 +3,7 @@
 //  시엔 의도적으로 리셋됐다 → 탭을 오가면 되돌리기가 사라졌다(사용자 보고). genData 캐시(sceneGenDataStore)와
 //  같은 '언마운트 생존' 패턴. LRU 상한 + 씬 삭제 정리로 메모리 무한 증가를 막는다.
 import type { SceneCard, SceneEdge, SceneGroup } from "./scenes";
-import { canvasHandoffId, registerCanvasMemory } from "./popupWindows";
+import { canvasHandoffId, registerCanvasMemory, type SceneWindowContext } from "./popupWindows";
 import { getAccountNamespace } from "./accountScope";
 import { normalizeForUndo } from "./comfyRunState";
 
@@ -144,7 +144,7 @@ export interface HistoryCandidate {
 }
 export type HistoryAdoptionGate =
   | { kind: "bootstrap"; readEpoch: number; expectedLocalRevision: number }
-  | { kind: "handoff"; handoffId: string | null; expectedLocalRevision: number };
+  | { kind: "handoff"; handoffId: string | null; expectedLocalRevision: number; context?: SceneWindowContext };
 let adoptEpoch = 0;
 const handoffAdopted = new Map<string, string>(); // 씬 → 인계로 받은 기록의 지문
 const bootstrapEpochs = new Map<string, number>();
@@ -161,7 +161,7 @@ export function adoptSceneHistory(
     || target.account !== getAccountNamespace()) return "mismatch";
   if (localSceneRevision(sceneId) !== gate.expectedLocalRevision) return "stale";
   const handedFp = handoffAdopted.get(sceneId);
-  if (gate.kind === "handoff" ? gate.handoffId !== canvasHandoffId()
+  if (gate.kind === "handoff" ? gate.handoffId !== canvasHandoffId(gate.context)
     : (handedFp !== undefined && (target.snapFp === null || handedFp === target.snapFp))
       || (bootstrapEpochs.get(sceneId) ?? -1) > gate.readEpoch) return "stale";
   const boards = [...liveBoards].filter((board) => board.sceneId() === sceneId);
@@ -197,14 +197,14 @@ const isHistory = (value: unknown): value is SceneHistory =>
   !!value && typeof value === "object" && Array.isArray((value as SceneHistory).undo) && Array.isArray((value as SceneHistory).redo)
   && isSnap((value as SceneHistory).lastCommit);
 // 인계를 시작할 때 이 창의 편집 횟수 — 돌려받을 때 '그 뒤 이 창에서 편집했나'를 본다. 이 창을 새로 고쳤으면 비어 있고 횟수도 0 부터다.
-let handoffBaseline = new Map<string, number>();
+const handoffBaselines = new Map<string, Map<string, number>>();
 registerCanvasMemory("sceneHistories", {
   flush: () => liveBoards.forEach((board) => board.flush()),
-  begin: () => {
-    handoffBaseline = new Map(localRevisions);
+  begin: (context) => {
+    handoffBaselines.set(context?.handoffId ?? "whole", new Map(localRevisions));
   },
-  save: () => ({ account: getAccountNamespace(), handoffId: canvasHandoffId(), entries: [...store.entries()] }),
-  load: (value) => {
+  save: (context) => ({ account: getAccountNamespace(), handoffId: canvasHandoffId(context), entries: [...store.entries()].filter(([id]) => !context || id === context.sceneId) }),
+  load: (value, context) => {
     // 옛 판 창이 보내는 배열은 받지 않는다 — 보낸 계정·인계 번호를 확인할 수 없다(받는 쪽 값을 붙이면 다른 계정의 기록도 통과했다, B 독립 리뷰 P1)
     const payload = Array.isArray(value) ? null : (value as { account?: unknown; handoffId?: unknown; entries?: unknown } | null);
     if (!payload || typeof payload.account !== "string" || !Array.isArray(payload.entries)) return;
@@ -212,11 +212,12 @@ registerCanvasMemory("sceneHistories", {
     for (const entry of payload.entries) {
       if (!Array.isArray(entry) || typeof entry[0] !== "string" || !isHistory(entry[1])) continue;
       const [sceneId, history] = entry as [string, SceneHistory];
+      if (context && (sceneId !== context.sceneId || payload.account !== context.account)) continue;
       if (!history.undo.length && !history.redo.length) continue; // 빈 초기 기록은 인계가 아니다 — 받으면 뒤에 올 정상 복원을 막는다(B 리뷰 P2)
       adoptSceneHistory(
         { account: getAccountNamespace(), sceneId, snapFp: null },
         { account: payload.account, sceneId, snapFp: snapFingerprint(history.lastCommit), history },
-        { kind: "handoff", handoffId, expectedLocalRevision: handoffBaseline.get(sceneId) ?? 0 },
+        { kind: "handoff", handoffId, context, expectedLocalRevision: handoffBaselines.get(context?.handoffId ?? "whole")?.get(sceneId) ?? 0 },
       );
     }
   },

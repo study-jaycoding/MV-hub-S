@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { isCanvasWindow, leaveCanvasHandoff, registerCanvasMemory, type CanvasHandoff, type CanvasPromptDraft } from "./popupWindows";
+import { canvasSceneTarget, ownsScene, subscribeSceneWindows, isCanvasWindow, leaveCanvasHandoff, registerCanvasMemory, type CanvasHandoff, type CanvasPromptDraft } from "./popupWindows";
 import type { SceneModelCfg } from "./scenes";
 
 // 떠 있는 캔버스 창의 프롬프트 값을 닫을 때 메인 창으로 돌려준다(2026-10-31, docs/status/캔버스_닫는순간_2026-10-31.md) — 여는 방향은 canvasHandoff.
@@ -32,31 +32,37 @@ export const canvasPromptDraft = (prompt: CanvasPromptPort | null, sceneId: stri
 export function useCanvasPromptReturn(view: CanvasPromptView): void {
   const latest = useRef(view);
   latest.current = view;
-  const returned = useRef<CanvasPromptReturn | null>(null);
+  const returned = useRef(new Map<string, CanvasPromptReturn>());
   useEffect(() => {
     registerCanvasMemory("promptView", {
-      save: () => {
+      save: (context) => {
         if (!isCanvasWindow()) return null;
         const { promptVisible, batchCount, prompt, sceneId } = latest.current;
         const value: CanvasPromptReturn = {
           promptVisible, batchCount, prompt: prompt.current?.shownModel() ?? null, promptDraft: canvasPromptDraft(prompt.current, sceneId),
         };
-        leaveCanvasHandoff({ ...value, selection: null }); // 닫는 것이 아니라 새로 고침이면 이 창이 다시 받는다
+        leaveCanvasHandoff({ ...value, selection: null }, context); // 닫는 것이 아니라 새로 고침이면 이 창이 다시 받는다
         return value;
       },
-      load: (value) => {
-        returned.current = value && latest.current.floating && latest.current.atCanvas ? (value as CanvasPromptReturn) : null;
+      load: (value, context) => {
+        if (value && (context || (latest.current.floating && latest.current.atCanvas))) returned.current.set(context?.sceneId ?? "whole", value as CanvasPromptReturn);
+        else returned.current.delete(context?.sceneId ?? "whole");
       },
     });
   }, []);
-  useEffect(() => {
-    if (view.floating) return;
-    const value = returned.current;
-    returned.current = null;
-    if (!value || !latest.current.atCanvas) return;
+  const applyReturned = () => {
+    const view = latest.current;
+    if (view.floating || !view.atCanvas || !view.sceneId || !ownsScene(canvasSceneTarget(view.sceneId))) return;
+    const key = returned.current.has(view.sceneId) ? view.sceneId : "whole";
+    const value = returned.current.get(key);
+    if (!value) return;
+    returned.current.delete(key);
     const { setBatchCount, setPromptVisible, prompt } = latest.current;
     setBatchCount(value.batchCount);
     setPromptVisible(value.promptVisible);
     if (value.promptDraft) prompt.current?.adoptCanvasPrompt({ ...value.promptDraft, model: value.prompt });
-  }, [view.floating]);
+  };
+  const applyRef = useRef(applyReturned); applyRef.current = applyReturned;
+  useEffect(() => subscribeSceneWindows(() => applyRef.current()), []);
+  useEffect(applyReturned, [view.floating, view.sceneId, view.atCanvas]);
 }
