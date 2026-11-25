@@ -38,6 +38,8 @@ _RESULT_FILE_S = 30.0  # 파일 하나(앞부분 + PNG 걷기)의 시간 상한
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _TEXT_MAX = 4096  # 텍스트 청크 본문은 이보다 크면 읽지 않는다(번호 칸은 수십 바이트)
 _PNG_KEYS = {b"hf-job-id": "hf", b"mvhub.job_id": "mj", b"mvhub.gen_id": "mg"}
+ROOT_UNREADABLE = "루트 폴더를 열 수 없음"  # 관리자 창이 이 글자로 시작하면 '로컬 · 이 PC 로 바꾸라' 안내를 띄운다(AssetRegistryTab)
+_ROOT_WHY = {5: "접근 거부", 65: "접근 거부", 86: "NAS 암호 틀림", 1219: "NAS 자격 증명 충돌", 1326: "NAS 로그인 실패"}
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -103,6 +105,17 @@ class _ParentWatch:
             self.last = now
             if not _process_alive(self.pid):
                 raise _Abort("부모 프로세스가 없음")
+
+
+def _check_root(root: Path) -> None:
+    """3.12 의 is_dir 는 '없음'만 False 로 넘기고 접근 거부·로그인 실패는 던진다 — 받지 않으면 자식이 '(1)'로 죽어 까닭이 사라진다."""
+    try:
+        ok = root.is_dir()
+    except OSError as exc:
+        code = getattr(exc, "winerror", None) or exc.errno
+        raise _Abort(f"{ROOT_UNREADABLE}: {_ROOT_WHY.get(code, type(exc).__name__)}({code})") from exc
+    if not ok:
+        raise _Abort(ROOT_UNREADABLE)
 
 
 def _walk(
@@ -298,8 +311,7 @@ def run_results(job: dict[str, Any]) -> dict[str, Any]:
         watch = _ParentWatch(int(job.get("parent_pid") or 0))
         limiter = _Limiter(float(job["rate_bytes"]))
         try:
-            if not root.is_dir():
-                raise _Abort("루트 폴더를 열 수 없음")
+            _check_root(root)
             for rel, size, mtime in _walk(root, _Limiter(float(job["dir_rate"])), deadline,
                                           int(job["max_entries"]), False, watch):
                 watch.check()
@@ -352,8 +364,7 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
                 for rel in job["hash_only"]:
                     queue.append((rel, 0, 0))
             else:
-                if not root.is_dir():
-                    raise _Abort("루트 폴더를 열 수 없음")
+                _check_root(root)
                 for rel, size, mtime in _walk(root, _Limiter(float(job["dir_rate"])), deadline,
                                               int(job["max_entries"]), bool(job.get("hide_render", True)), watch):
                     if size is None:
