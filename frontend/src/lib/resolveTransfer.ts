@@ -31,6 +31,7 @@ export interface ResolveTransferResult {
   project_id: string;
   project_name: string;
   source_root: string;
+  project_former_names?: string[];
   manifest_root: string;
   manifest_path: string;
   status: "pending" | "complete" | "partial" | "failed";
@@ -65,6 +66,9 @@ export interface ResolveImportResult {
   skipped: number;
   error_count: number;
   error: string | null;
+  error_code?: string | null;
+  warnings?: string[];
+  project_bin_id?: string;
   items: ResolveImportItem[];
 }
 
@@ -206,6 +210,7 @@ export function resolveTransferSummary(result: ResolveTransferResult): string {
   const prepareFailed = result.error_count;
   const firstPrepareError = result.items.find((item) => item.status === "error")?.error;
   const imported = result.resolve_import;
+  const warnings = imported.warnings?.length ? ` · ${imported.warnings.join(" · ")}` : "";
   if (imported.status === "unavailable") {
     return [
       `원본 ${prepared}개 준비 완료`,
@@ -213,7 +218,7 @@ export function resolveTransferSummary(result: ResolveTransferResult): string {
       `· ${imported.error || "Resolve 연결 실패"}`,
     ]
       .filter(Boolean)
-      .join(" ");
+      .join(" ") + warnings;
   }
   const importedCount = imported.imported + imported.skipped;
   const failedTotal = prepareFailed + imported.error_count;
@@ -226,10 +231,10 @@ export function resolveTransferSummary(result: ResolveTransferResult): string {
       prepareFailed ? `· 원본 준비 실패 ${prepareFailed}개 포함` : "",
     ]
       .filter(Boolean)
-      .join(" ");
+      .join(" ") + warnings;
   }
   const existing = imported.skipped ? ` · 기존 ${imported.skipped}개` : "";
-  return `Resolve ${imported.imported}개 가져오기 완료${existing} · ${imported.target_root}`;
+  return `Resolve ${imported.imported}개 가져오기 완료${existing} · ${imported.target_root}${warnings}`;
 }
 
 /** 닫을 때까지 남길 결과인가(Jay 2026-10-14 — 부분 성공·실패·결과 불명) — 위 요약의 마지막 가지("가져오기 완료")가 아닌 것 전부다:
@@ -237,7 +242,7 @@ export function resolveTransferSummary(result: ResolveTransferResult): string {
 export function resolveTransferNeedsCheck(result: ResolveTransferResult): boolean {
   const imported = result.resolve_import;
   return imported.status === "unavailable" || result.error_count + imported.error_count > 0
-    || imported.status === "failed" || !!imported.error;
+    || imported.status === "failed" || !!imported.error || !!imported.warnings?.length;
 }
 
 export function createResolveTransfer(
@@ -304,7 +309,7 @@ export function resolveTimelineSummary(result: ResolveTimelineResult): string {
   const built = result.timeline;
   const name = built.timeline_name;
   // 목록 칸이 빠진 응답에도 죽지 않는다 — 여기서 던지면 이미 지은 타임라인이 '보내기 실패'로 읽힌다
-  const warnings = built.warnings ?? [];
+  const warnings = [...new Set([...(built.warnings ?? []), ...(result.transfer.resolve_import?.warnings ?? [])])];
   const mismatches = built.mismatches ?? [];
   if (built.status === "complete") {
     const markers = built.markers_added ? ` · 북마크 ${built.markers_added}` : "";
@@ -329,13 +334,14 @@ export function resolveTimelineSummary(result: ResolveTimelineResult): string {
   const prepareFailed = result.transfer.error_count
     ? ` · 원본 준비 실패 ${result.transfer.error_count}개`
     : "";
-  return `타임라인을 만들지 못했습니다 · ${built.error || "Resolve 연결 실패"}${prepareFailed}`;
+  return `타임라인을 만들지 못했습니다 · ${built.error || "Resolve 연결 실패"}${prepareFailed}${warnings.length ? ` · ${warnings.join(" · ")}` : ""}`;
 }
 
 /** 닫을 때까지 남길 결과인가 — 계획대로 지은 것(complete)만 아니다: 계획과 다르게 지었다 · 못 지었다 · 지었는지 모른다.
  *  계획대로 지었어도 경고가 붙었으면(지금은 '전송 기록을 저장하지 못했습니다' 하나) 남긴다 — 알림이 지나가면 다시 볼 길이 없다. */
 export function resolveTimelineNeedsCheck(result: ResolveTimelineResult): boolean {
-  return result.timeline.status !== "complete" || (result.timeline.warnings ?? []).length > 0;
+  return result.timeline.status !== "complete" || (result.timeline.warnings ?? []).length > 0
+    || !!result.transfer.resolve_import?.warnings?.length;
 }
 
 export function getResolveConnectionStatus(): Promise<ResolveConnectionStatus> {

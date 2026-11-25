@@ -1,5 +1,5 @@
 ---
-updated: 2026-10-25
+updated: 2026-11-25
 status: active
 ---
 
@@ -449,6 +449,11 @@ ACK를 반환한 뒤 현재 `dirty_rev`와 일치할 때만 완료한다. 실패
 - 재공지는 회차를 증가시켜 다시 미확인으로 만들 뿐 표지는 바꾸지 않는다. [해제]는 목록·알림에서만 지운다. 세부 계약은 [UPDATE_ANNOUNCEMENTS.md](UPDATE_ANNOUNCEMENTS.md)를 따른다.
 
 ### 7.6 Resolve 전송 (현행)
+
+- 프로젝트 이름 변경 2단계는 [작업 기록](status/프로젝트이름변경_리졸브_2026-11-25.md)의 미배포 구현이다. `resolve_transfer.project_name_fields`가 현재 정의를 manifest·패널·채택 장부에 보강하며 pending GET은 디스크를 다시 쓰지 않는다. 정의는 `repo.get_project()`로 읽고, `repo.other_project_reserved_names()`가 `project`·`project_name_alias` 전체에서 다른 프로젝트의 이름을 반환한다. 서비스는 이를 Resolve 규칙으로 비교해 보관·삭제 프로젝트의 예약과 겹치는 옛 이름도 제외한다.
+- `resolve_bridge._select_project_bin`은 읽기만 한다. 현재 이름 빈이 하나면 사용하고 옛 빈 공존을 경고한다. 현재 빈이 없으면 유일한 옛 빈을 쓰며, 여러 후보·같은 이름 중복·조회 실패는 생성 근거로 삼지 않는다. 이름 기반 작업과 ID 기반 작업을 구분하고 `current-bin`은 이름 모호 시에도 현재 빈 정보를 유지한다.
+- 복구 기록 목록은 작업당 한 번 읽고 현재·옛 후보 및 ID가 가리킨 실제 루트의 기록을 검사한다. Importer는 같은 NFC·casefold·해시 경로를 사용하며 기록을 직접 해제하지 않는다. 타임라인은 방금 가져오기의 빈 ID·실제 경로를 검증하고 빈이 바뀌면 생성 전에 멈춘다. 과거 manifest의 가져오기 ID를 다음 전송에 재사용하지 않는다.
+- 브라우저의 색·비활성 설정은 Assets의 유효 별칭만 상속한다. 현재 키의 빈 값도 우선하며 서로 다른 옛 설정은 기본값과 안내로 처리한다. 첫 저장은 최신 현재 값 또는 최신 옛 값에 이 창의 변경만 합치고 옛 키를 보존한다.
 
 - **Media Pool 선택은 기존 MV Hub 캔버스의 결과 창에 표시한다.** 로컬 작업자 허브와 격리 `test_dev`가 브라우저
   WebSocket 연결이 있을 때만 `resolve_selection_worker.py`를 호환 Python 자식으로 띄워 기본 0.05초 대기 간격으로

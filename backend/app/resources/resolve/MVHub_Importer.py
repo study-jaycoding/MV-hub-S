@@ -10,8 +10,10 @@ Media Pool에 ``MV Hub / 프로젝트 / 에피소드 / 시퀀스`` 구조로 가
 from __future__ import print_function
 
 import json
+import hashlib
 import os
 import re
+import unicodedata
 
 try:
     from urllib.error import HTTPError, URLError
@@ -20,7 +22,7 @@ except ImportError:  # pragma: no cover - Resolve의 구형 Python 2 폴백
     from urllib2 import HTTPError, Request, URLError, urlopen
 
 
-PLUGIN_VERSION = "0.3.1"
+PLUGIN_VERSION = "0.3.2"
 WINDOW_ID = "com.millionvolt.mvhub.importer-result"
 MVHUB_METADATA_KEY = "MV Hub"
 # 허브 push 워커가 가져오기 전에 잡는 것과 **같은** 락 파일. 이 스크립트가 참여하지 않으면
@@ -49,7 +51,9 @@ _UNSAFE_FOLDER_CHARS = re.compile(r"[\\/\x00-\x1f]")
 
 
 class ImporterError(RuntimeError):
-    pass
+    def __init__(self, message, code="resolve_error"):
+        super(ImporterError, self).__init__(message)
+        self.code = code
 
 
 # ── 허브와 공유하는 배타 락 (설계 명세 §2.1~2.2) ──────────────────────────────
@@ -258,8 +262,86 @@ def _natural_key(value):
 
 
 def _identity(value):
-    text = str(value or "")
+    text = unicodedata.normalize("NFC", str(value or ""))
     return text.casefold() if hasattr(text, "casefold") else text.lower()
+
+
+def _project_labels(manifest):
+    current = _folder_name(manifest.get("project_name"), str(manifest.get("project_id") or "프로젝트"))
+    labels, seen = [current], {_identity(current)}
+    for name in manifest.get("project_former_names") or []:
+        label = _folder_name(name, "")
+        if label and _identity(label) not in seen:
+            labels.append(label)
+            seen.add(_identity(label))
+    return labels
+
+
+def _select_project_bin(root, manifest):
+    labels = _project_labels(manifest)
+
+    def children(parent):
+        values = parent.GetSubFolderList()
+        if values is None:
+            raise ImporterError("Resolve Bin 목록을 읽지 못했습니다")
+        rows = []
+        for child in values:
+            name = str(child.GetName() or "")
+            if not name:
+                raise ImporterError("Resolve Bin 이름을 읽지 못했습니다")
+            rows.append((child, name, _identity(name)))
+        return rows
+
+    def ambiguous(names):
+        raise ImporterError("프로젝트 빈이 여러 개라 대상 빈을 정할 수 없습니다: " + ", ".join(names)
+                            + ". 이번 전송의 Resolve 빈과 클립은 변경하지 않았습니다.", "project_bin_ambiguous")
+
+    hubs = [row for row in children(root) if row[2] == _identity("MV Hub")]
+    if len(hubs) > 1:
+        ambiguous([row[1] for row in hubs])
+    if not hubs:
+        return None, labels[0], []
+    identities = {_identity(label) for label in labels}
+    found = {}
+    for folder, name, identity in children(hubs[0][0]):
+        if identity in identities:
+            if identity in found:
+                ambiguous([found[identity][1], name])
+            found[identity] = (folder, name)
+    current = found.get(_identity(labels[0]))
+    if current:
+        old = [name for identity, (_folder, name) in found.items() if identity != _identity(labels[0])]
+        warnings = (["현재 이름 빈 MV Hub/{0}를 사용했습니다. 이전 이름 빈 {1}도 남아 있습니다. 기존 빈은 자동으로 합치지 않았습니다.".format(
+            current[1], ", ".join("MV Hub/" + name for name in old))] if old else [])
+        return current[0], current[1], warnings
+    if len(found) > 1:
+        ambiguous([name for _folder, name in found.values()])
+    if found:
+        folder, name = next(iter(found.values()))
+        return folder, name, []
+    return None, labels[0], []
+
+
+def _recovery_record_path(folder, project_id, label):
+    identity = "/".join((_identity("MV Hub"), _identity(label)))
+    key = hashlib.sha256((project_id + "\0" + identity).encode("utf-8")).hexdigest()
+    return os.path.join(folder, key + ".json")
+
+
+def _check_recovery(manifest, project_id):
+    raw = str(manifest.get("manifest_root") or "")
+    if not raw:
+        raise ImporterError("정렬 복구 기록 경로를 확인하지 못했습니다", "rebuild_recovery_pending")
+    folder = os.path.join(raw, ".mvhub", "resolve-recovery")
+    try:
+        names = set(os.listdir(folder))
+    except OSError as exc:
+        if exc.errno == 2:
+            return
+        raise ImporterError("Resolve 정렬 복구 기록을 읽지 못했습니다: {0}".format(exc), "rebuild_recovery_pending")
+    if any(name.endswith(".json") for name in names) and (not project_id or any(
+            os.path.basename(_recovery_record_path(folder, project_id, label)) in names for label in _project_labels(manifest))):
+        raise ImporterError("Resolve Bin 정렬 복구 기록이 남아 있습니다. 허브에서 복구를 확인한 뒤 다시 보내세요.", "rebuild_recovery_pending")
 
 
 def _project_identity(project):
@@ -437,6 +519,9 @@ def _post_result(base, manifest, result):
         "skipped": result["skipped"],
         "error_count": result["error_count"],
         "error": result.get("error"),
+        "error_code": result.get("error_code"),
+        "warnings": result.get("warnings") or [],
+        "target_root": result.get("target_root") or "MV Hub",
     }
     _http_json("POST", "/api/resolve/transfers/manual-result", payload, bases=(base,))
 
@@ -484,7 +569,7 @@ def _import_media_items(media_pool, sources):
     return imported
 
 
-def _import_manifest_items(media_pool, managed_root, manifest, ready):
+def _import_manifest_items(media_pool, project_folder, manifest, ready):
     """전송 하나를 현재 Media Pool 에 가져온다(호출자가 프로젝트 락을 보유한 상태)."""
     result = {
         "status": "failed",
@@ -495,11 +580,6 @@ def _import_manifest_items(media_pool, managed_root, manifest, ready):
         "error": None,
         "metadata_updated": 0,
     }
-    project_folder = _subfolder(
-        media_pool,
-        managed_root,
-        _folder_name(manifest.get("project_name"), "미분류 프로젝트"),
-    )
     grouped = {}
     for item in ready:
         parts = tuple(_folder_parts(item.get("folder_path")))
@@ -601,7 +681,7 @@ def _import_locked(resolve_obj, manifests, hub_base):
     if root is None:
         raise ImporterError("Resolve Media Pool을 열 수 없습니다")
     previous_folder = media_pool.GetCurrentFolder()
-    managed_root = None
+    mutation_started = False
 
     total_imported = 0
     total_skipped = 0
@@ -639,9 +719,22 @@ def _import_locked(resolve_obj, manifests, hub_base):
             )
             continue
         try:
-            if managed_root is None:
-                managed_root = _subfolder(media_pool, root, "MV Hub")
-            result = _import_manifest_items(media_pool, managed_root, manifest, ready)
+            try:
+                project_folder, label, selected_warnings = _select_project_bin(root, manifest)
+                _check_recovery(manifest, _project_identity(project)[0])
+            except Exception as exc:
+                result = {"status": "failed", "total": len(ready), "imported": 0, "skipped": 0,
+                          "error_count": len(ready), "metadata_updated": 0, "error": str(exc),
+                          "error_code": getattr(exc, "code", "resolve_error"), "warnings": []}
+                warnings.append(str(exc))
+            else:
+                mutation_started = True
+                if project_folder is None:
+                    hub = _subfolder(media_pool, root, "MV Hub")
+                    project_folder = _subfolder(media_pool, hub, label)
+                result = _import_manifest_items(media_pool, project_folder, manifest, ready)
+                result.update(warnings=selected_warnings, target_root="MV Hub/" + label)
+                warnings.extend(selected_warnings)
             total_imported += result["imported"]
             total_skipped += result["skipped"]
             total_errors += result["error_count"]
@@ -653,7 +746,7 @@ def _import_locked(resolve_obj, manifests, hub_base):
         finally:
             project_lock.release()
 
-    if previous_folder is not None:
+    if mutation_started and previous_folder is not None:
         try:
             media_pool.SetCurrentFolder(previous_folder)
         except Exception:

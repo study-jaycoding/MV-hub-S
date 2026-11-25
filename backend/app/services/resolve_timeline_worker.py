@@ -39,7 +39,7 @@ def run(payload: dict[str, Any]) -> dict[str, Any]:
                     error_code="import_incomplete",
                 )
             else:
-                timeline = build_timeline(manifest, plan)
+                timeline = build_timeline(manifest, plan, project_bin=imported)
     except ResolveTransferGateError as exc:
         code = "update_in_progress" if isinstance(exc, ResolveTransferGateBusy) else "transfer_guard_failed"
         imported = {**_journal_unavailable(str(exc)), "error_code": code}

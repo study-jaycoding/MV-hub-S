@@ -24,6 +24,70 @@ REAL_AUTHORIZED_GENERATIONS = integration._authorized_generations
 
 
 class BridgeTests(unittest.TestCase):
+    def test_name_lookup_reuses_old_bin_and_current_bin_keeps_id_when_ambiguous(self):
+        first = self.run_panel()
+        old = self.pool.current
+        self.payload.update(project_name="New", project_former_names=["영화", "Older"])
+        self.assertEqual(self.run_panel(create=False)["bin_id"], first["bin_id"])
+        self.assertEqual(self.run_panel("current-bin")["target_bin_id"], first["bin_id"])
+        self.pool.AddSubFolder(self.pool.root.children[0], "Older")
+        with patch.object(self.pool, "SetCurrentFolder") as select, patch.object(self.pool, "AddSubFolder") as add:
+            rejected = self.run_panel()
+            current = self.run_panel("current-bin")
+            self.assertEqual(rejected["code"], "project_bin_ambiguous")
+            self.assertEqual((current["state"], current["bin_id"], current["bin_path"]), ("ok", old.unique_id, "MV Hub/영화/S01/C010"))
+            self.assertEqual(current["code"], "project_bin_ambiguous")
+            self.assertNotIn("target_bin_id", current)
+            self.assertNotIn("used", current)
+            self.assertTrue(current["warnings"])
+            for operation in ("stage", "unstage"):
+                result = self.run_panel(operation, bin_id=old.unique_id, items=[])
+                self.assertEqual(result["state"], "ok")
+                self.assertEqual(result["bin_path"], "MV Hub/영화/S01/C010")
+            missing = self.run_panel("stage", bin_id="gone", items=[{"gen_id": "g"}])
+            self.assertEqual(missing["deferred"], 1)
+            self.assertEqual(missing["bin_id"], "")
+            self.assertEqual(self.run_panel("rename", cuts=[], labels={}, bin_ids=[])["state"], "ok")
+            prestage = self.run_panel("prestage", episode_bin_id=old.unique_id, cuts=[])
+            self.assertEqual(prestage["state"], "ok")
+            select.assert_not_called()
+            add.assert_not_called()
+        clip = FakeClip(self.payload["path"])
+        old.clips.append(clip)
+        bridge._panel_stamp(clip, "g", "p", lambda: None, hub_key="hub")
+        self.assertEqual(self.run_panel("adopt")["state"], "in_bin")
+        self.assertEqual(self.run_panel("inventory", media_root=self.tmp.name)["state"], "ok")
+
+    def test_current_and_old_coexistence_warns_and_settle_keeps_old_rows(self):
+        first = self.run_panel()
+        old = self.pool.current
+        self.payload.update(project_name="New", project_former_names=["영화"])
+        new = self.pool.AddSubFolder(self.pool.root.children[0], "New")
+        result = self.run_panel()
+        self.assertTrue(result["warnings"])
+        self.assertTrue(result["bin_path"].startswith("MV Hub/New/"))
+        self.assertIsNot(self.pool.current, old)
+        settled = self.run_panel("settle", bins=[{"bin_id": first["bin_id"], "folder_path": "S01/C010"}])
+        self.assertEqual(settled["bins"]["S01/C010"]["state"], "renamed")
+        self.assertTrue(bridge._folder_path_from_root(self.pool.root, old))
+        self.assertIn(new, self.pool.root.children[0].children)
+
+    def test_id_operation_checks_actual_root_recovery_even_without_name_candidate(self):
+        self.run_panel()
+        target = self.pool.current
+        self.pool.root.children[0].children[0].name = "Manually Renamed"
+        folder = Path(self.tmp.name) / ".mvhub" / "resolve-recovery"
+        folder.mkdir(parents=True)
+        record = bridge._recovery_record_path(folder, self.project.unique_id, ("mv hub", "manually renamed"))
+        record.write_text("{}")
+        for hub_name in ("MV Hub", "mv hub"):
+            with self.subTest(hub_name=hub_name), patch.object(self.pool, "SetCurrentFolder") as select, patch.object(self.pool, "DeleteClips") as delete:
+                self.pool.root.children[0].name = hub_name
+                result = self.run_panel("unstage", bin_id=target.unique_id, items=[])
+                self.assertEqual(result.get("code"), "rebuild_recovery_pending")
+                select.assert_not_called()
+                delete.assert_not_called()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -191,6 +255,26 @@ class BridgeTests(unittest.TestCase):
 
 
 class RouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_current_bin_payload_overrides_client_names_and_aliases(self):
+        with patch.object(route.repo, "get_project", return_value={"name": "Current", "former_names": ["Old"]}):
+            await route._operate("current-bin", {"project_id": "p", "folder_path": "S01/C010",
+                "project_name": "Forgery", "project_former_names": ["Foreign"]}, self.request, self.ctx)
+        payload = runner.run_resolve_panel_isolated.call_args.args[0]
+        self.assertEqual((payload["project_name"], payload["project_former_names"]), ("Current", ["Old"]))
+
+    async def test_adoption_ledger_enriches_ready_name(self):
+        await self.prepare()
+        ready = panel.prepared(self.ctx, "p", "S01/C010", "g")
+        result = {"state": "in_bin", "resolve_project_id": "r", "resolve_project_name": "DaVinci", "bin_path": "MV Hub/Old/S01/C010"}
+        with patch.object(route.repo, "get_project", return_value={"name": "Current", "former_names": ["Old"]}), \
+                patch.object(transfer, "save_manifest", AsyncMock()) as save:
+            recorded = await panel.record_adoption(self.ctx, "p", "g", ready, result)
+        self.assertEqual(recorded["state"], "in_bin")
+        manifest = save.call_args.args[0]
+        self.assertEqual((manifest["project_name"], manifest["project_former_names"]), ("Current", ["Old"]))
+        self.assertEqual(manifest["resolve_target"]["project_name"], "DaVinci")
+        self.assertEqual(manifest["resolve_import"]["target_root"], "MV Hub/Old")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -215,6 +299,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.manager = FakeProjectManager(self.project)
         self.resolve = FakeResolve(self.manager)
         self.patches = [
+            patch.object(transfer.repo, "other_project_reserved_names", return_value=[]),
             patch.object(integration, "_require_local_resolve"),
             patch.object(integration, "_reject_if_update_in_progress"),
             patch.object(integration, "_reject_while_launching"),
@@ -1270,7 +1355,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.adopt())["state"], "in_bin")
         self.assertEqual(recovery.call_args_list[0].args[3], recovery.call_args_list[1].args[3])
         with patch.object(route.repo, "get_project", return_value=None):
-            self.assertEqual(panel.project_name(self.ctx, "p"), "옛 이름")
+            self.assertEqual(panel.project_names(self.ctx, "p"), {"project_name": "옛 이름", "project_former_names": []})
 
     async def test_target_project_read_denial_precedes_resolve(self):
         from app import deps

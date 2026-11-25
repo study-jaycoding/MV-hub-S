@@ -1265,7 +1265,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           <LocalImportCards items={visibleLocalImports} onPreview={onPreview} />
 
           {isResolveLibraryRoot && !loading ? (
-            <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} />
+            <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
           ) : showFolders ? (
             <AssetFolderGrid key={folderGridKey} project={project} groups={visibleGroups}
               directFiles={folderGroups.directFiles} initialSelected={backTo?.key === folderGridKey ? backTo.path : null}

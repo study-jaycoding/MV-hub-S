@@ -141,6 +141,31 @@ function Harness() { control = useResolvePanel(); return null; }
 const flush = () => act(async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); });
 const tick = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await flush(); };
 async function render(screen = true) { await act(async () => root.render(screen ? <ResolvePanelApp /> : <Harness />)); await flush(); }
+
+it("대상 이름 모호 경고가 반복되어도 현재 빈 ID와 따라가기 stage를 유지한다", async () => {
+  await render(false);
+  mocks.target.mockResolvedValueOnce({ ...destination, bins: { "S/C2": "bin" }, episode_bin_id: "ep" });
+  await act(async () => control.selectFolder("p", "S", "S/C2", [gen], false, ["S/C2"])); await flush();
+  const warning = "이전 프로젝트 빈이 여러 개라 대상 빈을 정할 수 없습니다";
+  mocks.currentBin.mockResolvedValue({ state: "ok", resolve_project_id: "r", bin_id: "bin", bin_path: "MV Hub/Old/S/C2",
+    code: "project_bin_ambiguous", details: warning, warnings: [warning] });
+  await tick(6000);
+  expect(control.current?.bin_id).toBe("bin");
+  expect(control.current?.state).toBe("ok");
+  expect(control.failures.filter(item => item === warning)).toHaveLength(1);
+  expect(mocks.stage).toHaveBeenCalled();
+  await tick(6000);
+  expect(control.failures.filter(item => item === warning)).toHaveLength(1);
+});
+
+it("현재·옛 빈 공존 경고는 후속 에피소드 성공 안내에도 확인 목록에 남는다", async () => {
+  await render(false);
+  const warning = "현재 빈을 사용했습니다. 옛 빈도 남아 있습니다";
+  mocks.target.mockResolvedValueOnce({ ...destination, bins: { "S/C2": "bin" }, episode_bin_id: "ep", warnings: [warning] });
+  await act(async () => control.selectFolder("p", "S", "S/C2", [gen], false, ["S/C2"])); await flush();
+  expect(control.failures).toContain(warning);
+  expect(control.notice).toBe(`리졸브 빈: ${destination.bin_path}`);
+});
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 
 beforeEach(() => {

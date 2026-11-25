@@ -51,6 +51,81 @@ const openCard = (card: HTMLElement) => {
   card.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
 };
 
+it.each([false, true])("이름 변경 뒤 옛 표시를 잇고 첫 편집 때 최신 설정을 병합한다(current=%s)", async currentAppeared => {
+  localStorage.setItem("ch.resolve.colors.Before", JSON.stringify({ "/Mud_Ai": "#ff453a", "Episodes/Episode 1": "#30d158" }));
+  localStorage.setItem("ch.resolve.disabled.Before", JSON.stringify(["/Mud_Ai", "Episodes/Episode 1"]));
+  act(() => root.render(<StrictMode><ResolveProjectBrowser project="After" dir="@davinci" aliases={{ Before: "After" }} /></StrictMode>));
+  await settle();
+  expect(host.querySelectorAll(".rp-colorbar")).toHaveLength(2);
+  expect(host.querySelectorAll(".deactivated")).toHaveLength(2);
+  expect(localStorage.getItem("ch.resolve.colors.After")).toBeNull();
+  const source = currentAppeared ? "After" : "Before";
+  localStorage.setItem(`ch.resolve.colors.${source}`, JSON.stringify({ "/Mud_Ai": "#ff453a", "Episodes/Episode 1": "#64d2ff", unseen: "#30d158" }));
+  localStorage.setItem(`ch.resolve.disabled.${source}`, JSON.stringify(["/Mud_Ai", "Episodes/Episode 1", "unseen"]));
+  const card = host.querySelector<HTMLButtonElement>('[data-rp-key="/Mud_Ai"]')!;
+  await act(async () => { card.click(); });
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })); });
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true })); });
+  expect(JSON.parse(localStorage.getItem("ch.resolve.colors.After")!)).toEqual({ "Episodes/Episode 1": "#64d2ff", unseen: "#30d158" });
+  expect(JSON.parse(localStorage.getItem("ch.resolve.disabled.After")!)).toEqual(["Episodes/Episode 1", "unseen"]);
+  expect(localStorage.getItem("ch.resolve.colors.Before")).not.toBeNull();
+});
+
+it("명시적인 빈 현재 설정은 옛 설정보다 우선한다", async () => {
+  localStorage.setItem("ch.resolve.colors.Before", JSON.stringify({ "/Mud_Ai": "#ff453a" }));
+  localStorage.setItem("ch.resolve.disabled.Before", JSON.stringify(["/Mud_Ai"]));
+  localStorage.setItem("ch.resolve.colors.After", "{}");
+  localStorage.setItem("ch.resolve.disabled.After", "[]");
+  act(() => root.render(<ResolveProjectBrowser project="After" dir="@davinci" aliases={{ Before: "After" }} />));
+  await settle();
+  expect(host.querySelectorAll(".rp-colorbar, .deactivated")).toHaveLength(0);
+});
+
+it.each([false, true])("여러 옛 설정이 같으면 상속하고 다르면 기본값과 안내만 사용한다(conflict=%s)", async conflict => {
+  localStorage.setItem("ch.resolve.colors.Before", JSON.stringify({ "/Mud_Ai": "#ff453a" }));
+  localStorage.setItem("ch.resolve.colors.Earlier", JSON.stringify({ "/Mud_Ai": conflict ? "#30d158" : "#ff453a" }));
+  localStorage.setItem("ch.resolve.disabled.Before", JSON.stringify(["/Mud_Ai", "Episodes/Episode 1"]));
+  localStorage.setItem("ch.resolve.disabled.Earlier", JSON.stringify(["Episodes/Episode 1", "/Mud_Ai"]));
+  act(() => root.render(<ResolveProjectBrowser project="After" dir="@davinci" aliases={{ Before: "After", Earlier: "After" }} />));
+  await settle();
+  expect(host.querySelectorAll(".rp-colorbar")).toHaveLength(conflict ? 0 : 1);
+  expect(host.querySelectorAll(".deactivated")).toHaveLength(2);
+  expect(host.textContent?.includes("표시 설정이 서로 달라")).toBe(conflict);
+  expect(localStorage.getItem("ch.resolve.colors.After")).toBeNull();
+});
+
+it.each([false, true])("늦게 온 별칭은 표시를 잇되 이미 편집한 값은 덮지 않는다(edited=%s)", async edited => {
+  localStorage.setItem("ch.resolve.colors.Before", JSON.stringify({ "Episodes/Episode 1": "#ff453a" }));
+  localStorage.setItem("ch.resolve.disabled.Before", JSON.stringify(["Episodes/Episode 1"]));
+  act(() => root.render(<ResolveProjectBrowser project="After" dir="@davinci" />));
+  await settle();
+  if (edited) {
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-rp-key="/Mud_Ai"]')!.click(); });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true })); });
+  }
+  act(() => root.render(<ResolveProjectBrowser project="After" dir="@davinci" aliases={{ Before: "After" }} />));
+  await settle();
+  const episode = host.querySelector<HTMLElement>('[data-rp-key="Episodes/Episode 1"]')!;
+  expect(episode.querySelector(".rp-colorbar") !== null).toBe(!edited);
+  expect(episode.classList.contains("deactivated")).toBe(true);
+});
+
+it("유효 별칭에 없는 수동 마운트 설정은 상속하지 않는다", async () => {
+  localStorage.setItem("ch.resolve.colors.Manual", JSON.stringify({ "/Mud_Ai": "#ff453a" }));
+  act(() => root.render(<ResolveProjectBrowser project="After" dir="@davinci" aliases={{ Before: "After" }} />));
+  await settle();
+  expect(host.querySelectorAll(".rp-colorbar")).toHaveLength(0);
+});
+
+it("손상된 비활성 설정은 빈 값으로 읽고 현재 키가 있으면 옛 값으로 덮지 않는다", async () => {
+  localStorage.setItem("ch.resolve.disabled.After", "42");
+  localStorage.setItem("ch.resolve.disabled.Before", JSON.stringify(["/Mud_Ai"]));
+  act(() => root.render(<ResolveProjectBrowser project="After" dir="@davinci" aliases={{ Before: "After" }} />));
+  await settle();
+  expect(host.querySelectorAll(".deactivated")).toHaveLength(0);
+  expect(localStorage.getItem("ch.resolve.disabled.After")).toBe("42");
+});
+
 async function settle() {
   await act(async () => {
     await Promise.resolve();

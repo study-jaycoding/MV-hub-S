@@ -65,6 +65,18 @@ it("보내면 줄에 서고, 끝나면 결과로 풀리며 '보내는 중'이 �
   expect(flashed.at(-1)).toBe("Resolve 에 타임라인 'P1_e070' 을 만들었습니다 · 클립 2");
 });
 
+it("빈 선택 경고와 타임라인 생성 전 중단 원인을 마지막 알림에 남긴다", async () => {
+  for (const timeline of [
+    { status: "complete", timeline_name: "New", video: 1, warnings: ["옛 빈도 남아 있습니다"] },
+    { status: "unavailable", error_code: "import_incomplete", error: "이전 이름 빈이 여러 개입니다" },
+    { status: "failed", error_code: "project_bin_changed", error: "가져온 빈이 바뀌었습니다" },
+  ]) {
+    api.timeline.mockResolvedValue({ transfer: { error_count: 0 }, timeline });
+    await act(async () => { await hook.sendTimelineToResolve(plan, [gen("a")], target); });
+    expect(flashed.at(-1)).toContain(timeline.error || "옛 빈도 남아 있습니다");
+  }
+});
+
 it("요청이 실패해도 풀린다(null) — 단추가 '보내는 중'에 남지 않고, 실패를 알린다", async () => {
   api.timeline.mockRejectedValue(new HttpError(409, "409: 다른 Resolve 프로젝트가 열려 있습니다", "다른 Resolve 프로젝트가 열려 있습니다"));
   let answer: unknown = "대기";

@@ -6,6 +6,15 @@ import { adoptAction, bridgeCompatible, cacheBatches, inventoryAction, panelFail
   type AdoptState, type TargetState, type InventoryItem } from "../src/lib/resolvePanelApi";
 const identity = { instance: "hub", account: "a", epoch: 1, protocol: { min: 1, max: 2 } };
 const bridge = { protocol: 1, accepts: { min: 1, max: 1 }, startDrag: vi.fn(() => true) };
+it("모호한 current-bin은 현재 ID 준비를 유지하고 경고·실패 원인을 보여 준다", () => {
+  const details = "이전 프로젝트 빈이 여러 개라 대상 빈을 정할 수 없습니다";
+  const current = targetView({ state: "ok", bin_id: "old-id", bin_path: "MV Hub/Old/E/C", code: "project_bin_ambiguous", warnings: [details] });
+  expect(current.ready).toBe(true);
+  expect(current.message).toContain(details);
+  const target = targetView({ state: "unavailable", code: "project_bin_ambiguous", details });
+  expect(target.ready).toBe(false);
+  expect(target.message).toBe(details);
+});
 it("모든 패널 쓰기 reason을 그대로 전달하고 옛 요청에는 생략한다", async () => {
   const selection = { ctx: identity, project_id: "p", folder_path: "S/C1", window: "w", reason: "select" };
   const cuts = [{ folder_path: "S/C1", bin_id: "b", gen_ids: ["g"] }];

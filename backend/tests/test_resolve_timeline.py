@@ -468,6 +468,40 @@ class ValidatePlanTests(unittest.TestCase):
 
 
 class BuildTimelineTests(unittest.TestCase):
+    def test_timeline_keeps_import_bin_when_new_name_bin_appears(self):
+        self.add("a")
+        self.pool.root.child("MV Hub").child("New")
+        manifest = self.manifest(project_name="New", project_former_names=["프로젝트/테스트"],
+                                 resolve_import={"project_bin_id": "stale", "target_root": "MV Hub/Wrong"})
+        checked = validate_plan(plan([clip("a", 1, 0, 120)], tracks=1), {"a"})
+        chosen = {"project_bin_id": self.managed.GetUniqueId(), "target_root": "MV Hub/프로젝트_테스트", "warnings": ["selected old"]}
+        result = build_timeline(manifest, checked, resolve=self.resolve, project_bin=chosen)
+        self.assertEqual(result["status"], "complete")
+        self.assertIn("selected old", result["warnings"])
+
+    def test_selected_bin_replacement_or_move_stops_before_creating(self):
+        self.add("a")
+        checked = validate_plan(plan([clip("a", 1, 0, 120)], tracks=1), {"a"})
+        chosen = {"project_bin_id": self.managed.GetUniqueId(), "target_root": "MV Hub/프로젝트_테스트"}
+        hub = self.pool.root.child("MV Hub")
+        for mode in ("replaced", "moved"):
+            with self.subTest(mode=mode), mock.patch.object(self.pool, "CreateEmptyTimeline") as create, mock.patch.object(self.pool, "SetCurrentFolder") as select:
+                if mode == "replaced":
+                    hub.children = [FakeFolder("프로젝트_테스트")]
+                else:
+                    hub.children = [self.managed]
+                    self.managed.name = "Moved"
+                result = build_timeline(self.manifest(), checked, resolve=self.resolve, project_bin=chosen)
+                self.assertEqual(result["error_code"], "project_bin_changed")
+                create.assert_not_called()
+                select.assert_not_called()
+
+    def test_standalone_timeline_selects_unique_old_bin_without_creating(self):
+        self.add("a")
+        result = self.build(plan([clip("a", 1, 0, 120)], tracks=1), project_name="New", project_former_names=["프로젝트/테스트"])
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual([folder.name for folder in self.pool.root.child("MV Hub").children], ["프로젝트_테스트"])
+
     def setUp(self):
         self.project = FakeProject()
         self.pool = self.project.media_pool
@@ -1102,7 +1136,8 @@ class TimelineWorkerTests(unittest.TestCase):
             events.append("import")
             return imported
 
-        def fake_build(manifest, plan):
+        def fake_build(manifest, plan, *, project_bin):
+            self.assertIs(project_bin, imported)
             events.append("build")
             return resolve_timeline.new_result(status="complete")
 

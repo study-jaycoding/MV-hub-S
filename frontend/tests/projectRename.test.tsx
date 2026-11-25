@@ -45,6 +45,7 @@ it("old saved selection resolves only through valid aliases and keeps project ta
   mocks.projects.mockResolvedValue({ projects: [{ id: "pid", name: "After", former_names: ["Before"] }] });
   await act(async () => data.reloadFolderInfo()); await settle();
   expect(data.projectIds.Before).toBe("pid");
+  expect(data.aliases).toEqual({}); // Resolve 브라우저도 이 유효 표만 전달받는다.
   expect(tabs.tabs).toHaveLength(2);
   mocks.assetProjects.mockResolvedValue({ projects: ["After"], linked: ["After"], default: "After", aliases: { Before: "After" } });
   mocks.projects.mockResolvedValue({ projects: [{ id: "pid", name: "After", former_names: ["Before"] }] });

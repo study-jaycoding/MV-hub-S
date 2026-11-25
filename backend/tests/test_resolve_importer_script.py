@@ -131,6 +131,82 @@ class FakeResolve:
 
 
 class ResolveImporterScriptTests(unittest.TestCase):
+    def test_same_selector_as_hub_including_unicode_and_duplicates(self):
+        from app.services import resolve_bridge
+        cases = [("B", ["A"], []), ("B", ["A"], ["A"]), ("B", ["A"], ["B", "A"]),
+                 ("B", ["A", "C"], ["A", "C"]), ("A", ["A", "B"], ["A"]),
+                 ("한글/X", ["한글_x", "한글\\X"], ["한글_x"]),
+                 ("B", ["A"], ["B", "b"]), ("B", ["A"], ["A", "a"])]
+        for name, aliases, existing in cases:
+            with self.subTest(existing=existing):
+                root, hub = FakeFolder("Master"), FakeFolder("MV Hub")
+                root.children, hub.children = [hub], [FakeFolder(value) for value in existing]
+                manifest = {"project_name": name, "project_former_names": aliases}
+                try:
+                    expected = resolve_bridge._select_project_bin(root, manifest)
+                except resolve_bridge.ResolveBridgeError as exc:
+                    with self.assertRaises(self.importer.ImporterError) as raised:
+                        self.importer._select_project_bin(root, manifest)
+                    self.assertEqual(raised.exception.code, exc.code)
+                else:
+                    result = self.importer._select_project_bin(root, manifest)
+                    self.assertEqual(result, expected)
+
+    def test_renamed_import_uses_old_bin_then_warns_for_coexistence(self):
+        manifest = self._manifest()
+        with mock.patch.object(self.importer, "_post_result") as post:
+            self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+            old_bin = self.pool.root.children[0].children[0]
+            manifest.update(project_name="New", project_former_names=[manifest["project_name"]])
+            self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+            result = post.call_args.args[2]
+            self.assertEqual((result["imported"], result["skipped"]), (0, 1))
+            self.assertEqual(result["target_root"], "MV Hub/" + old_bin.name)
+            new_bin = FakeFolder("New")
+            self.pool.root.children[0].children.append(new_bin)
+            message = self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+            self.assertIn("자동으로 합치지", message)
+            self.assertTrue(old_bin.children[0].children[0].clips)
+            self.assertEqual(post.call_args.args[2]["target_root"], "MV Hub/New")
+
+    def test_ambiguity_or_read_failure_posts_failure_without_mutations(self):
+        manifest = self._manifest()
+        manifest.update(project_name="New", project_former_names=["Old", "Older"])
+        hub = FakeFolder("MV Hub")
+        self.pool.root.children = [hub]
+        hub.children = [FakeFolder("Old"), FakeFolder("Older")]
+        for failure in (False, True):
+            with self.subTest(failure=failure), mock.patch.object(self.importer, "_post_result") as post, \
+                    mock.patch.object(self.pool, "SetCurrentFolder") as select, mock.patch.object(self.pool, "AddSubFolder") as add, \
+                    mock.patch.object(hub, "GetSubFolderList", side_effect=RuntimeError("offline") if failure else None, return_value=hub.children):
+                self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+                result = post.call_args.args[2]
+                self.assertEqual((result["status"], result["imported"], result["skipped"], result["error_count"]), ("failed", 0, 0, 1))
+                if not failure:
+                    self.assertEqual(result["error_code"], "project_bin_ambiguous")
+                select.assert_not_called()
+                add.assert_not_called()
+                self.assertFalse(self.pool.import_calls)
+
+    def test_recovery_filename_matches_hub_and_missing_old_bin_still_blocks(self):
+        from app.services import resolve_bridge
+        manifest = self._manifest()
+        manifest.update(project_name="New", project_former_names=["한글/Film"])
+        folder = Path(manifest["manifest_root"]) / ".mvhub" / "resolve-recovery"
+        folder.mkdir(parents=True)
+        label = self.importer._project_labels(manifest)[1]
+        path = self.importer._recovery_record_path(str(folder), "resolve-1", label)
+        expected = resolve_bridge._recovery_record_path(folder, "resolve-1", resolve_bridge._path_identity(("MV Hub", label)))
+        self.assertEqual(Path(path), expected)
+        Path(path).write_text("{}")
+        with mock.patch.object(self.importer, "_post_result") as post, mock.patch.object(self.pool, "SetCurrentFolder") as select, \
+                mock.patch.object(self.pool, "AddSubFolder") as add:
+            self.importer._import_locked(self.resolve, [manifest], "http://127.0.0.1")
+        self.assertEqual(post.call_args.args[2]["error_code"], "rebuild_recovery_pending")
+        select.assert_not_called()
+        add.assert_not_called()
+        self.assertEqual(Path(path).read_text(), "{}")
+
     def setUp(self):
         self.importer = _load_importer()
         self.temp = tempfile.TemporaryDirectory()
@@ -147,6 +223,7 @@ class ResolveImporterScriptTests(unittest.TestCase):
         return {
             "project_id": "p1",
             "project_name": "MV 프로젝트",
+            "manifest_root": str(Path(self.temp.name) / "@davinci"),
             "transfer_id": "transfer-1",
             "resolve_target": {
                 "project_id": "resolve-1",

@@ -293,6 +293,20 @@ def media_tree(first, second):
 
 
 class ResolveClipExporterTests(unittest.TestCase):
+    def test_project_bin_name_does_not_change_clip_uid_episode_or_sequence(self):
+        first = FakeMediaItem("m1", "원본1", r"D:\Project\Render\e001\c0010\a.mp4")
+        second = FakeMediaItem("m2", "원본2", r"D:\Project\Render\e001\c0015\b.mp4")
+        media = media_tree(first, second)
+        timeline = FakeTimeline([FakeTimelineItem("t1", "첫번째", 10, 30, first)])
+        project = FakeProject(timeline, media)
+        rows = []
+        for name in ("Before", "After", "한글"):
+            media.GetRootFolder().children[0].children[0].name = name
+            rows.append(exporter.collect_timeline_clips(project, 1))
+        self.assertEqual(rows[0], rows[1])
+        self.assertEqual(rows[0], rows[2])
+        self.assertEqual((rows[0][0]["episode"], rows[0][0]["sequence"]), ("e001", "c0010"))
+
     def test_safe_filename_keeps_korean_and_rejects_unknown_template_field(self):
         self.assertEqual(exporter.sanitize_component(" 장면:01? "), "장면_01")
         self.assertEqual(exporter.sanitize_component("CON"), "_CON")

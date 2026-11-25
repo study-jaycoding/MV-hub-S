@@ -2094,6 +2094,87 @@ class NormalPathUncTests(unittest.TestCase):
 
 
 class ResolveBridgeTests(unittest.TestCase):
+    def test_project_bin_selection_table(self):
+        cases = [
+            ("B", ["A"], [], None, False),
+            ("B", ["A"], ["A"], "A", False),
+            ("B", ["A"], ["B", "A"], "B", True),
+            ("B", ["A", "C"], ["A", "C"], "ambiguous", False),
+            ("A", ["A", "B"], ["A"], "A", False),
+            ("한글/X", ["한글_x", "한글\\X"], ["한글_x"], "한글_x", False),
+            ("B", ["A"], ["B", "b"], "ambiguous", False),
+            ("B", ["A"], ["A", "a"], "ambiguous", False),
+        ]
+        for current, aliases, existing, expected, warned in cases:
+            with self.subTest(current=current, existing=existing):
+                root, hub = FakeFolder("Master"), FakeFolder("MV Hub")
+                root.children = [hub]
+                hub.children = [FakeFolder(name) for name in existing]
+                manifest = {"project_name": current, "project_former_names": aliases}
+                if expected == "ambiguous":
+                    with self.assertRaises(resolve_bridge.ResolveBridgeError) as raised:
+                        resolve_bridge._select_project_bin(root, manifest)
+                    self.assertEqual(raised.exception.code, "project_bin_ambiguous")
+                else:
+                    folder, label, warnings = resolve_bridge._select_project_bin(root, manifest)
+                    self.assertEqual(folder.name if folder else None, expected)
+                    self.assertEqual(bool(warnings), warned)
+                    if folder:
+                        self.assertEqual(label, folder.name)
+
+    def test_renamed_project_reuses_original_bin_and_clips(self):
+        manifest = self._manifest()
+        original = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        old_bin = self.pool.root.children[0].children[0]
+        manifest.update(project_name="새 이름", project_former_names=[manifest["project_name"]])
+        with mock.patch.object(self.pool, "AddSubFolder", side_effect=AssertionError("new bin")), \
+                mock.patch.object(resolve_bridge, "_reconcile_folder_tree", wraps=resolve_bridge._reconcile_folder_tree) as reorder:
+            again = import_manifest_to_current_project(manifest, resolve=self.resolve)
+        self.assertEqual(reorder.call_args.kwargs["project_label"], old_bin.name)
+        self.assertIs(reorder.call_args.args[5], old_bin)
+        self.assertEqual((again["status"], again["imported"], again["skipped"]), ("complete", 0, 2))
+        self.assertEqual(again["project_bin_id"], original["project_bin_id"])
+        self.assertEqual(again["target_root"], "MV Hub/" + old_bin.name)
+        self.assertIs(self.pool.root.children[0].children[0], old_bin)
+
+    def test_ambiguous_or_unreadable_project_bins_never_mutate(self):
+        manifest = self._manifest()
+        manifest.update(project_name="New", project_former_names=["Old", "Older"])
+        hub = self.pool.AddSubFolder(self.pool.root, "MV Hub")
+        hub.children = [FakeFolder("Old"), FakeFolder("Older")]
+        for read in (None, mock.Mock(side_effect=RuntimeError("offline")), mock.Mock(return_value=None)):
+            with self.subTest(read=read), mock.patch.object(self.pool, "SetCurrentFolder") as select, \
+                    mock.patch.object(self.pool, "AddSubFolder") as add, mock.patch.object(self.pool, "ImportMedia") as imports, \
+                    mock.patch.object(resolve_bridge, "_settle_recovery_record") as recovery:
+                with mock.patch.object(hub, "GetSubFolderList", read or hub.GetSubFolderList):
+                    result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+                self.assertEqual(result["status"], "unavailable")
+                if read is None:
+                    self.assertEqual(result["error_code"], "project_bin_ambiguous")
+                for call in (select, add, imports, recovery):
+                    call.assert_not_called()
+
+    def test_old_recovery_record_blocks_before_any_resolve_mutation(self):
+        manifest = self._manifest()
+        manifest.update(project_name="New", project_former_names=["Old"])
+        folder = Path(manifest["manifest_root"]) / ".mvhub" / "resolve-recovery"
+        folder.mkdir(parents=True)
+        record = resolve_bridge._recovery_record_path(folder, self.manager.project.unique_id, ("mv hub", "old"))
+        record.write_text("{}")
+        for existing in ([], ["Old"], ["New", "Old"]):
+            with self.subTest(existing=existing):
+                hub = FakeFolder("MV Hub")
+                hub.children = [FakeFolder(name) for name in existing]
+                self.pool.root.children = [hub]
+                with mock.patch.object(self.pool, "SetCurrentFolder") as select, mock.patch.object(self.pool, "AddSubFolder") as add, \
+                        mock.patch.object(resolve_bridge.os, "scandir", wraps=os.scandir) as scan:
+                    result = import_manifest_to_current_project(manifest, resolve=self.resolve)
+                self.assertEqual(result["error_code"], "rebuild_recovery_pending")
+                self.assertEqual(scan.call_count, 1)
+                select.assert_not_called()
+                add.assert_not_called()
+                self.assertEqual(record.read_text(), "{}")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -2442,7 +2523,7 @@ class ResolveBridgeTests(unittest.TestCase):
 
     def test_sending_into_an_existing_bin_does_not_look_up_every_sibling_again(self):
         # 실제 Resolve 21.1.1(시험 프로젝트): 형제 300 이면 클립 1개 보내기 9.5초 — 그중 8.8~9.0초가 이미 있는 Bin 을 모두 다시 찾는 데 갔다.
-        #  찾는 수가 형제 수와 무관해야 한다(MV Hub·프로젝트·에피소드·컷 각 1번 = 4).
+        # 선택한 프로젝트 객체를 재사용한다. 하위 경로 조회 수는 형제 수와 무관하다(에피소드·컷 각 1번).
         import_manifest_to_current_project(self._manifest(), resolve=self.resolve)
         counts = []
         for siblings in (10, 60):
@@ -2452,7 +2533,7 @@ class ResolveBridgeTests(unittest.TestCase):
             with mock.patch.object(resolve_bridge, "_subfolder", wraps=resolve_bridge._subfolder) as lookups:
                 result = self._send_one("ep001/c0010", f"one-{siblings}")
             counts.append((result["status"], result["imported"], lookups.call_count, len(episode.children)))
-        self.assertEqual(counts, [("complete", 1, 4, 10), ("complete", 1, 4, 60)])
+        self.assertEqual(counts, [("complete", 1, 2, 10), ("complete", 1, 2, 60)])
 
     def test_case_and_korean_normalization_differences_reuse_the_existing_bin(self):
         import unicodedata

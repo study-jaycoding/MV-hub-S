@@ -350,7 +350,7 @@ export function useResolvePanel() {
   }, [authReady, authRun, clear]);
 
 
-  const check = (result: { state: string; details?: unknown; cleanup_failed?: boolean }) => {
+  const check = (result: { state: string; details?: unknown; cleanup_failed?: boolean; warnings?: string[]; code?: string }) => {
     if (result.state === "account_changed") { clear(); throw new Error(t("계정 문맥을 확인 중입니다")); }
     if (result.state === "other_window") {
       resetPreparation();
@@ -358,6 +358,12 @@ export function useResolvePanel() {
       throw new Error(t("다른 MV 창이 리졸브를 맡고 있습니다"));
     }
     if (result.cleanup_failed) setNotice(panelFailure("cleanup_pending")); // 문맥을 모르는 공통 검사 — 저장 안내는 [저장] 마무리가 덮어쓴다
+    const warnings = [...(result.warnings || []),
+      ...(result.code === "project_bin_ambiguous" && typeof result.details === "string" ? [result.details] : [])];
+    if (warnings.length) setFailures(previous => {
+      const added = [...new Set(warnings)].filter(warning => !previous.includes(warning));
+      return added.length ? [...previous, ...added] : previous;
+    });
   };
   const itemName = (id: string) => {
     const gen = generations.current.find(item => item.id === id);

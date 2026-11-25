@@ -107,6 +107,14 @@ def _add_former_names(conn: sqlite3.Connection, projects: list[dict[str, Any]]) 
             p["former_names"].append(row["name"])
 
 
+def other_project_reserved_names(project_id: str) -> list[str]:
+    """보관·삭제된 프로젝트의 예약도 포함한 다른 프로젝트의 이름·별칭."""
+    with get_connection() as conn:
+        return [row["name"] for row in conn.execute(
+            "SELECT name FROM project WHERE id<>? UNION ALL "
+            "SELECT name FROM project_name_alias WHERE project_id<>?", (project_id, project_id))]
+
+
 def _reserve_name(conn: sqlite3.Connection, name: str, pid: str) -> None:
     owner = _reserved_name_owner(conn, name)
     if owner and owner != pid:

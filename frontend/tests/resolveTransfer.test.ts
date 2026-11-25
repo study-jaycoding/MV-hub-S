@@ -11,9 +11,19 @@ import {
   retryResolveTransfer,
   resolveTimelineSummary,
   resolveTransferSummary,
+  resolveTransferNeedsCheck,
   type ResolveTimelineBuild,
   type ResolveTransferResult,
 } from "../src/lib/resolveTransfer";
+
+it("빈 공존 경고는 성공 요약과 확인 알림에 남고 모호한 원인은 그대로 보인다", () => {
+  const value = result();
+  value.resolve_import.warnings = ["현재 빈 B를 사용했습니다. 이전 빈 A도 남아 있습니다"];
+  expect(resolveTransferSummary(value)).toContain("이전 빈 A");
+  expect(resolveTransferNeedsCheck(value)).toBe(true);
+  value.resolve_import = { ...value.resolve_import, status: "unavailable", error_code: "project_bin_ambiguous", error: "옛 빈 A, C가 모호합니다" };
+  expect(resolveTransferSummary(value)).toContain("옛 빈 A, C가 모호합니다");
+});
 
 function generation(overrides: Partial<Generation> = {}): Generation {
   return {

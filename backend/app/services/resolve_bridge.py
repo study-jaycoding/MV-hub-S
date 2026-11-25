@@ -505,6 +505,61 @@ def _folder_identity(value: str) -> str:
     return unicodedata.normalize("NFC", value).casefold()
 
 
+def _project_labels(manifest: dict[str, Any]) -> list[str]:
+    current = _folder_name(str(manifest.get("project_name") or ""), str(manifest.get("project_id") or "프로젝트"))
+    labels = {_folder_identity(current): current}
+    for name in manifest.get("project_former_names") or []:
+        label = _folder_name(str(name), "")
+        if label:
+            labels.setdefault(_folder_identity(label), label)
+    return list(labels.values())
+
+
+def _select_project_bin(root: Any, manifest: dict[str, Any]) -> tuple[Any, str, list[str]]:
+    """읽기만으로 이름 대상을 고른다. 조회 실패와 같은 이름의 여러 빈은 생성 근거가 아니다."""
+    labels = _project_labels(manifest)
+
+    def children(parent):
+        rows = []
+        for child in _strict_list(parent.GetSubFolderList):
+            name = _name(child)
+            if not name:
+                raise ResolveBridgeError("Resolve Bin 이름을 읽지 못했습니다", code="api_unavailable")
+            rows.append((child, name, _folder_identity(name)))
+        return rows
+
+    def ambiguous(names):
+        raise ResolveBridgeError(
+            "프로젝트 빈이 여러 개라 대상 빈을 정할 수 없습니다: " + ", ".join(names)
+            + ". 이번 전송의 Resolve 빈과 클립은 변경하지 않았습니다.", code="project_bin_ambiguous")
+
+    hubs = [row for row in children(root) if row[2] == _folder_identity(MEDIA_POOL_ROOT)]
+    if len(hubs) > 1:
+        ambiguous([row[1] for row in hubs])
+    if not hubs:
+        return None, labels[0], []
+    candidates = {_folder_identity(label) for label in labels}
+    found = {}
+    for folder, name, identity in children(hubs[0][0]):
+        if identity in candidates:
+            if identity in found:
+                ambiguous([found[identity][1], name])
+            found[identity] = (folder, name)
+    current = found.get(_folder_identity(labels[0]))
+    if current:
+        old = [name for identity, (_folder, name) in found.items() if identity != _folder_identity(labels[0])]
+        warnings = ([f"현재 이름 빈 {MEDIA_POOL_ROOT}/{current[1]}를 사용했습니다. 이전 이름 빈 "
+                     + ", ".join(f"{MEDIA_POOL_ROOT}/{name}" for name in old)
+                     + "도 남아 있습니다. 기존 빈은 자동으로 합치지 않았습니다."] if old else [])
+        return *current, warnings
+    if len(found) > 1:
+        ambiguous([name for _folder, name in found.values()])
+    if found:
+        folder, name = next(iter(found.values()))
+        return folder, name, []
+    return None, labels[0], []
+
+
 def _find_subfolder(parent: Any, name: str) -> Any | None:
     wanted = _folder_identity(name)
     for folder in parent.GetSubFolderList() or []:
@@ -1206,26 +1261,41 @@ def _find_by_uid(folder: Any, uid: str) -> Any | None:
     return None
 
 
-def _settle_recovery_record(
-    manifest: dict[str, Any], root: Any, project_id: str, managed_identity: tuple[str, ...]
-) -> None:
-    """앞서 빠른 Bin 정렬이 멈추며 남긴 기록 — **모든 보내기가 첫 Bin 을 만들기 전에** 본다. 지금 상태가 처음 상태(가) 또는
-    끝난 상태(나)와 정확히 같으면 기록을 지우고 이어 간다. 그 밖에는(읽기·조회 실패, 주인 확인 불가 포함) 멈춘다."""
+def _recovery_record_names(manifest: dict[str, Any]) -> set[str]:
     raw = str(manifest.get("manifest_root") or "").strip()
     if not raw:
-        return
+        return set()
     # 쓰는 쪽(_recovery_folder)과 같은 자리를 풀지 않은 경로로 본다 — 보통은 폴더가 없어 조회 한 번으로 끝난다. 그 자리가 프로젝트
     #  밖을 가리켜도(junction 등) 거기에 기록이 있으면 확인한다(Codex 구현 리뷰 P2).
     folder = Path(raw) / ".mvhub" / "resolve-recovery"
     try:
         names = {entry.name for entry in os.scandir(folder) if entry.name.endswith(".json")}
     except FileNotFoundError:
-        return
+        return set()
     except OSError as exc:
         raise _RebuildRecoveryNeeded(
             f"Resolve Bin 정렬 복구 기록을 읽지 못했습니다: {exc}",
             code="rebuild_recovery_pending", leftover={"rebuild_recovery_record": str(folder)},
         ) from exc
+    return names
+
+
+def _settle_project_recovery(manifest, root, project_id, actual_paths=(), *, names=None):
+    if names is None:
+        names = _recovery_record_names(manifest)
+    identities = {_path_identity((MEDIA_POOL_ROOT, label)) for label in _project_labels(manifest)}
+    identities.update(_path_identity(tuple(path[:2])) for path in actual_paths if len(path) >= 2)
+    for identity in sorted(identities):
+        _settle_recovery_record(manifest, root, project_id, identity, names=names)
+
+
+def _settle_recovery_record(
+    manifest: dict[str, Any], root: Any, project_id: str, managed_identity: tuple[str, ...], *, names=None
+) -> None:
+    """처음 상태 또는 끝난 상태와 정확히 같은 기록만 해제한다. 조회 실패·주인 불명은 멈춘다."""
+    folder = Path(str(manifest.get("manifest_root") or "")) / ".mvhub" / "resolve-recovery"
+    if names is None:
+        names = _recovery_record_names(manifest)
     if not names:
         return
     if not project_id:
@@ -1825,10 +1895,9 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
     previous_folder_path = (
         _folder_path_from_root(root, previous_folder) if previous_folder else None
     )
-    project_label = _folder_name(
-        str(manifest.get("project_name") or ""),
-        str(manifest.get("project_id") or "프로젝트"),
-    )
+    managed_root, project_label, warnings = _select_project_bin(root, manifest)
+    # 사전 보류는 finally의 SetCurrentFolder도 실행하지 않는다.
+    _settle_project_recovery(manifest, root, _current_id, [(MEDIA_POOL_ROOT, project_label)])
     result: dict[str, Any] = {
         "status": "pending",
         "project_name": str(project.GetName() or ""),
@@ -1843,15 +1912,17 @@ def _import_manifest_locked(manifest: dict[str, Any], resolve: Any) -> dict[str,
         "ordering_error_codes": [],
         "folder_order_backup": "",
         "items": [],
+        "warnings": warnings,
     }
 
     try:
-        # 앞서 빠른 Bin 정렬이 멈추며 남긴 기록 — 첫 Bin 을 만들기 전에, 정렬이 필요 없는 보내기도 본다(남았으면 여기서 멈춘다).
-        _settle_recovery_record(manifest, root, _current_id, _path_identity((MEDIA_POOL_ROOT, project_label)))
         # 첫 AddSubFolder 보다 먼저 기록한다(§부속 A) — 여기서부터 Resolve 에 부수효과가
         # 생길 수 있으므로, 이후 사망분은 자동 재실행이 아니라 복구 절차 대상이다.
         _journal("mutation_started", side_effects_started=True)
-        managed_root = _destination_folder(media_pool, root, [MEDIA_POOL_ROOT, project_label])
+        if managed_root is None:
+            managed_root = _destination_folder(media_pool, root, [MEDIA_POOL_ROOT, project_label])
+        result["project_bin_id"] = _uid(managed_root)
+        result["target_root"] = "/".join(_folder_path_from_root(root, managed_root) or (MEDIA_POOL_ROOT, project_label))
         source_items = [
             source_item
             for source_item in manifest.get("items") or []
@@ -2759,7 +2830,7 @@ def _panel_unstage_bins(pool, root, payload, resolve_project_id, guard):
     return {"state": "ok", "bin_results": results, "removed": removed}
 
 
-def _panel_settle(pool, root, payload, guard):
+def _panel_settle(pool, root, payload, guard, label):
     """앞 에피소드 컷 빈을 자식 하나로 한 번에 정리한다(Jay 11-12 '쓴 것은 빼고 Del 키처럼') — 컷마다 자식 둘을 띄우던 것을 대신한다.
     판정(표식·소유·파일)을 빈마다 먼저 끝내고, 지우기는 빈마다 _panel_delete_many(20개 묶음마다 guard·바로 전 사용 재확인),
     비게 된 빈은 빈마다 바로 전 확인 뒤 하나씩 DeleteFolders. 빈을 클립째 지우지 않는다 — DeleteFolders 는 클립이 든 빈도 지워 사용 확인을 건너뛴다.
@@ -2773,8 +2844,6 @@ def _panel_settle(pool, root, payload, guard):
             return _uid(folder), folder
         except Exception:  # noqa: BLE001 - 지금 빈 읽기 실패 = 모름
             return "", None
-
-    label = _folder_name(str(payload.get("project_name") or ""), payload["project_id"])
 
     def named_ok(path, bin_id):
         # 이름 경로로 찾은 빈이 그 ID 그대로인가 — 사람이 이름을 바꿨으면 손대지 않는다(읽기 실패는 _Unknown 으로 올라간다)
@@ -2892,18 +2961,17 @@ def _panel_settle(pool, root, payload, guard):
 _PANEL_STOP_CODES = frozenset({"project_changed", "rebuild_recovery_needed", "rebuild_recovery_pending"})
 
 
-def _panel_episode_bins(manager, pool, root, payload, label, started):
+def _panel_episode_bins(manager, pool, payload, started, managed_root):
     """기존 에피소드 컷 빈을 보존하고 없는 빈만 자연순으로 추가한다."""
     sguard = lambda: _assert_still_current(manager, started)  # noqa: E731
-    managed_root = _destination_folder(pool, root, [MEDIA_POOL_ROOT, label], sguard, cleanup_duplicate=False)
     before = {_uid(folder) for folder, _ in _panel_walk(managed_root)}
     bins, failed = {}, []
     for path in sorted(payload["create_paths"], key=lambda path: _folder_path_sort_key(tuple(_folder_parts(path)))):
-        parts = [MEDIA_POOL_ROOT, label, *[_folder_name(part, "미분류") for part in _folder_parts(path)]]
-        folder = _folder_at_path(root, tuple(parts))
+        parts = [_folder_name(part, "미분류") for part in _folder_parts(path)]
+        folder = _folder_at_path(managed_root, tuple(parts))
         if folder is None:
             try:
-                folder = _destination_folder(pool, root, parts, sguard, cleanup_duplicate=False)
+                folder = _destination_folder(pool, managed_root, parts, sguard, cleanup_duplicate=False)
             except Exception as exc:  # noqa: BLE001 - 한 컷 실패가 나머지와 지금 빈 맞추기를 막지 않는다
                 if getattr(exc, "code", "") in _PANEL_STOP_CODES:
                     raise
@@ -2972,9 +3040,16 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
             guard()
             result.update(state="ok", bin_id=_uid(current), bin_path="/".join(parts))
             if payload.get("project_id"):
-                target_parts = [MEDIA_POOL_ROOT, _folder_name(payload.get("project_name", ""), payload["project_id"]),
-                                *[_folder_name(part, "미분류") for part in _folder_parts(payload["folder_path"])]]
-                target = _folder_at_path(root, tuple(target_parts))
+                try:
+                    managed_root, _label, warnings = _select_project_bin(root, payload)
+                except ResolveBridgeError as exc:
+                    if exc.code != "project_bin_ambiguous":
+                        raise
+                    guard()
+                    return {**result, "code": exc.code, "details": str(exc), "warnings": [str(exc)]}
+                result["warnings"] = warnings
+                target_parts = tuple(_folder_name(part, "미분류") for part in _folder_parts(payload["folder_path"]))
+                target = _folder_at_path(managed_root, target_parts) if managed_root is not None else None
                 if target is not None:
                     result["used"] = list(dict.fromkeys(_panel_raw_mark(clip)["generation_id"] for clip in _strict_list(target.GetClipList)
                                                        if _panel_owned(clip, payload) and _panel_raw_mark(clip).get("project_id") == payload["project_id"]
@@ -2995,7 +3070,12 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
                 return {**result, "state": "project_changed", "code": "project_changed", "details": "Resolve 프로젝트가 바뀌었습니다"}
             return {**result, **scan, "state": "ok" if manager.SaveProject() else "save_failed"}
 
-        label = _folder_name(str(payload.get("project_name") or ""), payload["project_id"])
+        name_based = operation in {"target", "settle"} or (operation == "stage" and not payload.get("bin_id"))
+        managed_root = None
+        label = _project_labels(payload)[0]
+        if name_based:
+            managed_root, label, warnings = _select_project_bin(root, payload)
+            result["warnings"] = warnings
         parts = [MEDIA_POOL_ROOT, label, *[
             _folder_name(part, "미분류") for part in _folder_parts(payload["folder_path"])
         ]]
@@ -3004,19 +3084,31 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
             return {"state": "rebuild_recovery_pending", "code": "rebuild_recovery_pending",
                     "details": "정렬 복구 기록 경로를 확인하지 못했습니다"}
         guard()
-        _settle_recovery_record(payload, root, project_id, _path_identity((MEDIA_POOL_ROOT, label)))
+        recovery_names = _recovery_record_names(payload)
+        actual_paths = []
+        if name_based:
+            actual_paths.append((MEDIA_POOL_ROOT, label))
+        elif recovery_names:
+            bin_ids = {payload.get("bin_id"), payload.get("episode_bin_id"), *(payload.get("bin_ids") or [])}
+            for key in ("bins", "cuts", "records"):
+                bin_ids.update(row.get("bin_id") for row in payload.get(key, []))
+            actual_paths = [path for folder, path in _panel_walk(root)
+                            if len(path) >= 2 and _folder_identity(path[0]) == _folder_identity(MEDIA_POOL_ROOT) and _uid(folder) in bin_ids]
+        _settle_project_recovery(payload, root, project_id, actual_paths, names=recovery_names)
         if operation == "unstage" and "bins" in payload:
             return {**result, **_panel_unstage_bins(pool, root, payload, project_id, guard)}
-        target = _folder_at_path(root, tuple(parts))
+        target = _folder_at_path(managed_root, tuple(parts[2:])) if managed_root is not None else None
         if operation == "prestage":
             return {**result, **_panel_prestage(pool, root, payload, project_id, guard)}
         if operation == "rename":
             return {**result, **_panel_rename(root, payload, guard)}
         if operation == "settle":
-            return {**result, **_panel_settle(pool, root, payload, guard)}
+            return {**result, **_panel_settle(pool, root, payload, guard, label)}
         # 따라가기 stage 도 ID 로 찾는다 — 이름 경로로 찾으면 이름이 같은 다른 빈에 넣을 수 있다. 못 찾으면 경로로 대신하지 않는다.
         if operation == "unstage" or (operation == "stage" and payload.get("bin_id")):
             target = _panel_bin_by_id(root, payload.get("bin_id"))
+            if target is not None:
+                parts = list(_folder_path_from_root(root, target) or ())
             if target is None and operation == "unstage":
                 return {**result, "state": "not_seen"}
         if operation in {"stage", "unstage"}:
@@ -3039,11 +3131,13 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
             #  — 패널·서버가 옛 빈 ID 를 버리게. 멈춤 코드(프로젝트 바뀜·복구 대기)는 그대로 올린다.
             try:
                 if payload.get("create") and payload.get("create_paths"):
-                    episode_bins = _panel_episode_bins(manager, pool, root, payload, label, (project_id, project_name))
+                    if managed_root is None:
+                        managed_root = _destination_folder(pool, root, [MEDIA_POOL_ROOT, label], guard, cleanup_duplicate=False)
+                    episode_bins = _panel_episode_bins(manager, pool, payload, (project_id, project_name), managed_root)
                 restored = _panel_restore_current(pool, root, start_id, start_path, episode_bins.get("ids_changed", False), label, guard) if keep else None
                 if "create_paths" in payload:
-                    episode = _folder_at_path(root, (MEDIA_POOL_ROOT, label, *[
-                        _folder_name(part, "미분류") for part in _folder_parts(payload.get("episode_path", ""))]))
+                    episode = _folder_at_path(managed_root, tuple(
+                        _folder_name(part, "미분류") for part in _folder_parts(payload.get("episode_path", "")))) if managed_root is not None else None
                     episode_bins = {"bins": {}, "bin_create_failed": [], **episode_bins,
                                     "episode_bin_id": _uid(episode) if episode is not None else ""}
                 if keep:
@@ -3053,11 +3147,13 @@ def panel_operation(payload: dict[str, Any], *, resolve: Any = None) -> dict[str
                     return {**result, **episode_bins, "state": "ok", "bin_id": _uid(restored),
                             "bin_path": "/".join(_folder_path_from_root(root, restored) or ())}
                 if episode_bins:  # 없는 목적 빈을 추가했을 수 있어 다시 찾는다
-                    target = _folder_at_path(root, tuple(parts))
+                    target = _folder_at_path(managed_root, tuple(parts[2:])) if managed_root is not None else None
                 if target is None:
                     if not payload.get("create"):
                         return {**result, **episode_bins, "state": "missing", "bin_path": "/".join(parts), "bin_id": ""}
-                    target = _destination_folder(pool, root, parts, guard, cleanup_duplicate=False)
+                    if managed_root is None:
+                        managed_root = _destination_folder(pool, root, [MEDIA_POOL_ROOT, label], guard, cleanup_duplicate=False)
+                    target = _destination_folder(pool, managed_root, parts[2:], guard, cleanup_duplicate=False)
                 guard()
                 if not pool.SetCurrentFolder(target):
                     return {**result, **episode_bins, "state": "unavailable", "details": "지금 빈 선택에 실패했습니다"}
