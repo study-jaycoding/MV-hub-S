@@ -15,6 +15,7 @@ export const EMBED_MODES = {
 
 type EmbedMode = (typeof EMBED_MODES)[keyof typeof EMBED_MODES];
 
+const CANVAS_DEFAULT_RECT = { left: 100, top: 40, width: 1440, height: 900 };
 const WINDOW_OPTIONS: Record<EmbedMode, { name: string; features: string }> = {
   "resolve-panel": { name: "contenthub-resolve-panel", features: "popup=yes,width=540,height=820" },
   assets: {
@@ -27,7 +28,7 @@ const WINDOW_OPTIONS: Record<EmbedMode, { name: string; features: string }> = {
   },
   canvas: {
     name: "contenthub-canvas",
-    features: "popup=yes,width=1440,height=900,left=100,top=40",
+    features: `popup=yes,width=${CANVAS_DEFAULT_RECT.width},height=${CANVAS_DEFAULT_RECT.height},left=${CANVAS_DEFAULT_RECT.left},top=${CANVAS_DEFAULT_RECT.top}`,
   },
   agent: {
     name: "contenthub-agent",
@@ -61,6 +62,10 @@ function readRects(): Partial<Record<EmbedMode, unknown>> {
 function savedRect(mode: EmbedMode): WindowRect | null {
   const rect = readRects()[mode];
   return isWindowRect(rect) ? rect : null;
+}
+
+export function sceneWindowDropRect(screenX: number, screenY: number): WindowRect {
+  return { ...(savedRect(EMBED_MODES.canvas) ?? CANVAS_DEFAULT_RECT), left: screenX - 18, top: screenY - 16 };
 }
 
 const windowFeatures = (mode: EmbedMode, rect: WindowRect | null): string =>

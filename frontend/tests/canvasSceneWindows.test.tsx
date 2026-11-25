@@ -115,6 +115,24 @@ beforeEach(() => {
 afterEach(() => { for (const item of realms) item.store.resetSceneStoreForTest(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", () => {
+  it.each([
+    { saved: false, x: 2200, y: 100, width: 1440, height: 900, allowed: true },
+    { saved: true, x: -1800, y: -300, width: 1000, height: 800, allowed: true },
+    { saved: true, x: -1800, y: 100, width: 1000, height: 800, allowed: false },
+  ])("놓은 화면 좌표와 저장된 크기를 창 열기·허락 뒤 이동에 쓴다: %j", async ({ saved, x, y, width, height, allowed }) => {
+    const main = await realm(), child = await realm(); enter(main);
+    if (saved) localStorage.setItem("mvhub.popupRect", JSON.stringify({ canvas: { left: 100, top: 40, width, height } }));
+    const move = vi.fn(); child.surface.moveTo = move;
+    const permission = vi.fn(() => allowed ? Promise.resolve({}) : Promise.reject(new Error("denied")));
+    Object.assign(main.surface, { getScreenDetails: permission });
+    vi.mocked(main.surface.open).mockReturnValueOnce(child.surface);
+    expect((await main.popup.openSceneWindow(target("a"), undefined, main.popup.sceneWindowDropRect(x, y))).ok).toBe(true);
+    expect(main.surface.open).toHaveBeenCalledWith("about:blank", expect.any(String), `popup=yes,width=${width},height=${height},left=${x - 18},top=${y - 16}`);
+    expect(permission).toHaveBeenCalledOnce();
+    if (allowed) expect(move).toHaveBeenCalledExactlyOnceWith(x - 18, y - 16);
+    else expect(move).not.toHaveBeenCalled();
+    expect(main.popup.getSceneWindows()).toHaveLength(1);
+  });
   it("빈 창 확보 실패와 확정 실패는 상태를 남기지 않는다", async () => {
     const main = await realm(); enter(main);
     vi.mocked(main.surface.open).mockReturnValueOnce(null);

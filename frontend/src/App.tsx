@@ -28,7 +28,7 @@ import {
 } from "./components/SpotlightPrompt";
 import { ThumbnailGrid } from "./components/ThumbnailGrid";
 import { ensureTeamBase } from "./lib/teamSeen";
-import { bringCanvasForward, bringSceneForward, canvasSceneTarget, canvasSceneWindowTitle, currentSceneWindow, getSceneWindows, hasSceneTabDrag, openSceneWindow, ownsScene, ownsTabList, readSceneTabDrag, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen, type CanvasHandoff, type SceneWindowContext } from "./lib/popupWindows";
+import { bringCanvasForward, bringSceneForward, canvasSceneTarget, canvasSceneWindowTitle, currentSceneWindow, getSceneWindows, hasSceneTabDrag, openSceneWindow, ownsScene, ownsTabList, readSceneTabDrag, sceneWindowDropRect, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen, type CanvasHandoff, type SceneWindowContext } from "./lib/popupWindows";
 import { settleSceneWrites, watchOldTabWrites } from "./lib/sceneStore";
 import { canvasPromptDraft, useCanvasPromptReturn } from "./lib/useCanvasPromptReturn";
 import { CanvasFloatIcon, TopBar } from "./components/TopBar";
@@ -2078,13 +2078,13 @@ export default function App() {
       prompt: spotlightPromptRef.current?.shownModel() ?? null, promptDraft: canvasPromptDraft(spotlightPromptRef.current, sceneId),
       selection: sceneActionRef.current?.sceneId === sceneId ? sceneActionRef.current.selection() : null });
   };
-  const detachCanvasScene = (sceneId: string) => {
+  const detachCanvasScene = (sceneId: string, screenX: number, screenY: number) => {
     if (canvasWindowLive()) flash(t("캔버스 전체가 다른 창에 열려 있습니다"));
     return openSceneWindow(canvasSceneTarget(sceneId), () => {
       captureCanvasViewRef.current();
       return sceneViewMemoryRef.current.get(JSON.stringify([getAccountNamespace(), sceneId]))
         ?? { promptVisible: true, batchCount: 1, prompt: null, promptDraft: null, selection: null };
-    }).then(result => {
+    }, sceneWindowDropRect(screenX, screenY)).then(result => {
       if (!result.ok && result.reason === "busy") flash(t("작업이 끝난 뒤 다시 열어 주세요"));
       return result;
     });

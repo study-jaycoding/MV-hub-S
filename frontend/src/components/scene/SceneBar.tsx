@@ -68,7 +68,7 @@ interface Props {
   detachedIds?: ReadonlySet<string>;
   fixedScene?: boolean;
   onFocusScene?: (sceneId: string) => void;
-  onDetachScene?: (sceneId: string) => Promise<SceneWindowOpenResult>;
+  onDetachScene?: (sceneId: string, screenX: number, screenY: number) => Promise<SceneWindowOpenResult>;
   onAttachScene?: (context: SceneWindowContext, beforeId?: string | null) => Promise<boolean>;
 }
 
@@ -301,20 +301,20 @@ export function SceneBar({
   const dragImageRef = useRef<HTMLElement | null>(null);
   const [attachBeforeKey, setAttachBeforeKey] = useState<string | null | undefined>(undefined);
   const attachTimerRef = useRef<number | undefined>(undefined);
-  const [retryId, setRetryId] = useState<string | null>(null);
+  const [retry, setRetry] = useState<{ sceneId: string; screenX: number; screenY: number } | null>(null);
   const attemptRef = useRef(0);
   const account = getAccountNamespace();
-  useEffect(() => { setRetryId(null); attemptRef.current += 1; }, [account]);
+  useEffect(() => { setRetry(null); attemptRef.current += 1; }, [account]);
   useEffect(() => {
-    if (!retryId) return;
-    const timer = window.setTimeout(() => setRetryId(null), 12000);
+    if (!retry) return;
+    const timer = window.setTimeout(() => setRetry(null), 12000);
     const dismiss = (event: Event) => {
       if ((event.target as Element)?.closest?.("[data-scene-retry]")) return;
-      setRetryId(null); attemptRef.current += 1;
+      setRetry(null); attemptRef.current += 1;
     };
     document.addEventListener("mousedown", dismiss, true); document.addEventListener("keydown", dismiss, true);
     return () => { window.clearTimeout(timer); document.removeEventListener("mousedown", dismiss, true); document.removeEventListener("keydown", dismiss, true); };
-  }, [retryId]);
+  }, [retry]);
   useEffect(() => () => {
     dragImageRef.current?.remove(); window.clearTimeout(suppressTimerRef.current); window.clearTimeout(attachTimerRef.current);
     attemptRef.current += 1;
@@ -476,13 +476,13 @@ export function SceneBar({
     }, 0);
   };
 
-  const detach = async (sceneId: string) => {
+  const detach = async (sceneId: string, screenX: number, screenY: number) => {
     const attempt = ++attemptRef.current;
-    setRetryId(null);
+    setRetry(null);
     try {
-      const result = await onDetachScene?.(sceneId);
-      if (result && !result.ok && result.reason !== "elsewhere" && attempt === attemptRef.current && account === getAccountNamespace()) setRetryId(sceneId);
-    } catch { if (attempt === attemptRef.current && account === getAccountNamespace()) setRetryId(sceneId); }
+      const result = await onDetachScene?.(sceneId, screenX, screenY);
+      if (result && !result.ok && result.reason !== "elsewhere" && attempt === attemptRef.current && account === getAccountNamespace()) setRetry({ sceneId, screenX, screenY });
+    } catch { if (attempt === attemptRef.current && account === getAccountNamespace()) setRetry({ sceneId, screenX, screenY }); }
   };
   const dragHandlers = (source: { sceneId?: string; folderId?: string; fromList?: boolean }) => ({
     draggable: true,
@@ -490,7 +490,7 @@ export function SceneBar({
       event.stopPropagation();
       window.clearTimeout(suppressTimerRef.current);
       suppressClickRef.current = true;
-      setRetryId(null); attemptRef.current += 1;
+      setRetry(null); attemptRef.current += 1;
       const next: DragState = { sceneId: source.sceneId ?? null, folderId: source.folderId ?? null, fromList: !!source.fromList,
         active: true, dropBeforeKey: undefined, dropFolderId: null, listBeforeId: undefined };
       dragRef.current = next; setDrag(next); dragRectsRef.current = null;
@@ -509,7 +509,7 @@ export function SceneBar({
       const current = dragRef.current;
       endDrag(false); releaseSuppression(); dragImageRef.current?.remove();
       if (current?.sceneId && !current.fromList && !fixedScene && !detachedIds?.has(current.sceneId) && onDetachScene
-        && shouldTearOff(event.dataTransfer.dropEffect, event.screenX, event.screenY)) void detach(current.sceneId);
+        && shouldTearOff(event.dataTransfer.dropEffect, event.screenX, event.screenY)) void detach(current.sceneId, event.screenX, event.screenY);
     },
   });
   const attachKeyAt = (x: number, y: number) => {
@@ -744,7 +744,7 @@ export function SceneBar({
         if ((event.target as Element).closest("[data-scene-retry]")) return;
         if (event.target instanceof HTMLImageElement) event.target.draggable = false;
         suppressClickRef.current = false; window.clearTimeout(suppressTimerRef.current);
-        setRetryId(null); attemptRef.current += 1;
+        setRetry(null); attemptRef.current += 1;
       }}>
       <NodeTip
         rootRef={barRef}
@@ -819,10 +819,10 @@ export function SceneBar({
       >
         +
       </button> : null}
-      {retryId && scenes.some(scene => scene.id === retryId) && !detachedIds?.has(retryId) ? (
+      {retry && scenes.some(scene => scene.id === retry.sceneId) && !detachedIds?.has(retry.sceneId) ? (
         <span className="scene-window-retry" role="status">
           {t("창을 열지 못했습니다")}
-          <button type="button" data-scene-retry onClick={() => void detach(retryId)}>{t("다시 열기")}</button>
+          <button type="button" data-scene-retry onClick={() => void detach(retry.sceneId, retry.screenX, retry.screenY)}>{t("다시 열기")}</button>
         </span>
       ) : null}
       {saveFailing && onExportAll ? (

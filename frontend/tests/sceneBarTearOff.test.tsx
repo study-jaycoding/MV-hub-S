@@ -153,7 +153,7 @@ describe("떼기·취소·탭 표현", () => {
     send("dragstart", tab("a"), data); send("dragover", tab("a"), data, { clientX: 250 });
     act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     send("dragend", tab("a"), data); expect(callbacks.onReorder).not.toHaveBeenCalled();
-    await outside("a"); expect(detach).toHaveBeenCalledExactlyOnceWith("a"); expect(callbacks.onTabFolder).not.toHaveBeenCalled();
+    await outside("a"); expect(detach).toHaveBeenCalledExactlyOnceWith("a", window.screenX + window.outerWidth + 10, 15); expect(callbacks.onTabFolder).not.toHaveBeenCalled();
   });
   it("HTML 끌기 중 pointercancel은 취소로 오해하지 않는다", () => {
     draw(); const data = transfer(); send("dragstart", tab("c"), data);
@@ -233,12 +233,19 @@ describe("떼기·취소·탭 표현", () => {
   });
   it("열기 실패는 그대로 남고 다시 열기의 클릭으로 빈 창을 새로 확보한다", async () => {
     const child = childFor("a"); const opened = vi.spyOn(window, "open").mockReturnValueOnce(null).mockReturnValueOnce(child as unknown as Window);
-    draw({ onDetachScene: id => popup.openSceneWindow(target(id)) }); await outside("a");
+    const detach = vi.fn((id: string, screenX: number, screenY: number) => popup.openSceneWindow(target(id), undefined, popup.sceneWindowDropRect(screenX, screenY)));
+    draw({ onDetachScene: detach }); await outside("a");
     expect(popup.getSceneWindows()).toHaveLength(0); expect(callbacks.onSelect).not.toHaveBeenCalled();
     const retry = host.querySelector<HTMLButtonElement>("[data-scene-retry]")!;
     expect(retry.textContent).toBe("다시 열기");
     await act(async () => { retry.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); retry.click(); });
     expect(opened).toHaveBeenCalledTimes(2); expect(popup.getSceneWindows()).toHaveLength(1); expect(host.querySelector("[data-scene-retry]")).toBeNull();
+    expect(detach.mock.calls).toEqual([["a", window.screenX + window.outerWidth + 10, 15], ["a", window.screenX + window.outerWidth + 10, 15]]);
+    expect(opened.mock.calls[0][2]).toBe(`popup=yes,width=1440,height=900,left=${window.screenX + window.outerWidth + 10 - 18},top=-1`);
+    expect(opened.mock.calls[1][2]).toBe(opened.mock.calls[0][2]);
+    const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+    expect(app).toMatch(/const detachCanvasScene = \(sceneId: string, screenX: number, screenY: number\)/);
+    expect(app).toContain("}, sceneWindowDropRect(screenX, screenY)).then(result => {");
     act(() => document.body.click()); expect(child.close).not.toHaveBeenCalled();
   });
   it("다시 열기는 시간 또는 다른 누름으로 사라진다", async () => {
