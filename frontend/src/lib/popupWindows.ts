@@ -194,14 +194,14 @@ function noteBlur(): void {
   lastBlurAt = Date.now();
 }
 
-function raiseWindows(windows: Array<Window | null | undefined>): void {
-  const titles = windows.flatMap((w) => {
+function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = []): void {
+  const titles = [...new Set([...knownTitles, ...windows.flatMap((w) => {
     try {
       return w && !w.closed && w.document.title ? [w.document.title] : [];
     } catch {
       return [];
     }
-  });
+  })])].filter(title => title.length <= 200);
   if (!titles.length) return;
   for (let start = 0; start < titles.length; start += 8) {
     void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles: titles.slice(start, start + 8) }) })
@@ -211,7 +211,8 @@ function raiseWindows(windows: Array<Window | null | undefined>): void {
 
 function raisePopups(): void {
   if (Date.now() - lastBlurAt < INSIDE_MS) return; // 별도 창 → 이 창(앱 안)
-  raiseWindows([...Object.values(openWindows), ...[...sceneWindowStates.values()].map(state => state.window)]);
+  const scenes = [...sceneWindowStates.values()].filter(state => state.context.account === getAccountNamespace());
+  raiseWindows([...Object.values(openWindows), ...scenes.map(state => state.window)], scenes.flatMap(state => sceneTitleForTarget(state.context) ?? []));
 }
 
 /** 떠 있는 캔버스 창을 앞으로 — 이 창에서 못 하는 일을 그 창에서 하도록 안내할 때. 창 참조가 없으면(이 창을 새로 고친 뒤) 안내만 남는다. */
@@ -610,6 +611,29 @@ export type SceneWindowOpenResult = { ok: true; context: SceneWindowContext }
 const SCENE_LOCK_PREFIX = "mvhub-canvas-scene:";
 const SCENE_CHANNEL = "mvhub-canvas-scenes";
 const SCENE_CONTEXT_KEY = "mvhub.canvasSceneContext";
+export const SCENE_TAB_MIME = "application/x-mvhub-scene-tab";
+export const canvasSceneWindowTitle = (name: string): string => `${name.slice(0, 194)} — 캔버스`;
+function sceneTitleForTarget(target: SceneTarget): string | undefined {
+  const scene = readWorkingBucket(target.bucket).find(scene => scene.id === target.sceneId);
+  return scene && canvasSceneWindowTitle(scene.name);
+}
+export const hasSceneTabDrag = (transfer: DataTransfer): boolean => Array.from(transfer.types).includes(SCENE_TAB_MIME);
+export function sceneTabDragData(sceneId: string): string {
+  const target = canvasSceneTarget(sceneId);
+  const context = currentSceneWindow() ?? sceneWindowStates.get(sceneKey(target))?.context;
+  return JSON.stringify({ origin: window.location.origin, ...target, windowId: context?.windowId ?? "", handoffId: context?.handoffId ?? "" });
+}
+export function readSceneTabDrag(transfer: DataTransfer): SceneWindowContext | null {
+  if (!hasSceneTabDrag(transfer) || !ownsTabList()) return null;
+  try {
+    const value = JSON.parse(transfer.getData(SCENE_TAB_MIME));
+    if (!value || value.origin !== window.location.origin || value.account !== getAccountNamespace()
+      || typeof value.bucket !== "string" || typeof value.sceneId !== "string") return null;
+    const state = sceneWindowStates.get(sceneKey(value));
+    return state?.phase === "open" && state.context.windowId !== "unknown" && state.context.windowId === value.windowId
+      && state.context.handoffId === value.handoffId ? { ...state.context } : null;
+  } catch { return null; }
+}
 const sceneKey = (target: SceneTarget) => JSON.stringify([target.account, target.bucket, target.sceneId]);
 const sceneWindowName = (target: SceneTarget) => `contenthub-scene-${encodeURIComponent(sceneKey(target))}`;
 export const sceneWindowLock = (target: SceneTarget): string => SCENE_LOCK_PREFIX + sceneKey(target);
@@ -707,10 +731,32 @@ export function beginSceneWork(target: SceneTarget): (() => void) | null {
   return () => { if (done) return; done = true; const left = (sceneBusy.get(key) ?? 1) - 1; if (left) sceneBusy.set(key, left); else sceneBusy.delete(key); };
 }
 export function bringSceneForward(target: SceneTarget): void {
-  const state = sceneWindowStates.get(sceneKey(target));
-  try { state?.window?.focus(); } catch { /* 닫히는 창 */ }
+  let state = sceneWindowStates.get(sceneKey(target));
+  if (!state || target.account !== getAccountNamespace() || state.phase === "preparing") return;
+  if (!state.window || state.window.closed) {
+    state.window = undefined;
+    try {
+      const found = window.open("", sceneWindowName(target)); // 빈 URL은 살아 있는 창을 다시 읽지 않는다.
+      if (found?.location.href === "about:blank") found.close();
+      else if (found) {
+        const url = new URL(found.location.href);
+        if (url.origin === window.location.origin && url.searchParams.get("account") === target.account
+          && url.searchParams.get("bucket") === target.bucket && url.searchParams.get("scene") === target.sceneId) {
+          const context: unknown = JSON.parse(found.sessionStorage.getItem(SCENE_CONTEXT_KEY) ?? "null");
+          if (state.context.windowId === "unknown" && validSceneContext(context) && sameTarget(context, target)
+            && url.searchParams.get("windowId") === context.windowId && url.searchParams.get("handoffId") === context.handoffId) state = registerSceneWindow(context, found);
+          else if (url.searchParams.get("windowId") === state.context.windowId && url.searchParams.get("handoffId") === state.context.handoffId) state.window = found;
+        }
+      }
+    } catch { /* 창 참조 복구가 막히면 채널·확인된 제목으로 요청한다. */ }
+  }
+  try { if (!state.window?.closed) state.window?.focus(); } catch { /* 닫히는 창 */ }
   if (state?.window) raiseWindows([state.window]);
-  else ensureSceneChannel()?.postMessage({ type: "focus", context: state?.context });
+  else {
+    ensureSceneChannel()?.postMessage({ type: "focus", context: state.context });
+    const title = sceneTitleForTarget(target);
+    if (title) raiseWindows([], [title]);
+  }
 }
 let sceneChildReady = false;
 let sceneChildPreparing = false;

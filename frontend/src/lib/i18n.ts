@@ -7,6 +7,16 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "다른 창에 열려 있습니다 — 누르면 그 창으로": "Open in another window — click to go there",
+  "다른 창에서 작업 중입니다": "In use in another window",
+  "창을 열지 못했습니다": "Could not open the window",
+  "창 상태를 확인하지 못했습니다": "Could not verify the window state",
+  "다시 열기": "Open again",
+  "씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다": "Scenes are open in other windows — click a tab to go there",
+  "다른 창을 닫은 뒤 캔버스 전체를 열어 주세요": "Close the other windows before opening the whole canvas",
+  "캔버스 전체가 다른 창에 열려 있습니다": "The whole canvas is open in another window",
+  "작업이 끝난 뒤 다시 열어 주세요": "Open again when the current work has finished",
+  "씬을 이 창으로 가져오지 못했습니다": "Could not bring the scene into this window",
   "가려진 동안 바깥 앱이 화면을 {count}번 바꿨어요": "External apps changed this screen {count} times while it was hidden",
   "화면 동작 기한이 지나 실행하지 않았어요": "The screen action expired and was not executed",
   "MV Hub 본창에서 허브 연결을 확인한 뒤 켜 주세요": "Enable this in the main MV Hub window after verifying the hub connection",

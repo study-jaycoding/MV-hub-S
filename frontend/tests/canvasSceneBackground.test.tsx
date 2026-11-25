@@ -11,6 +11,7 @@ let held: string[];
 beforeEach(async () => {
   vi.resetModules(); vi.resetAllMocks(); localStorage.clear(); sessionStorage.clear(); window.name = "";
   vi.stubGlobal("BroadcastChannel", undefined);
+  vi.spyOn(window, "open").mockReturnValue(null);
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("unexpected network"); }));
   held = [];
   Object.defineProperty(navigator, "locks", { configurable: true, value: { query: async () => ({ held: held.map(name => ({ name })) }), request: () => new Promise(() => {}) } });

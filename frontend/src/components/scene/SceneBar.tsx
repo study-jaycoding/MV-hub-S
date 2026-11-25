@@ -6,9 +6,7 @@
 //  끌어 탭 줄에 놓으면 그 자리로 돌아온다(넣고 빼는 단추는 없다). 목록 안에서 위아래로 끌면 폴더 안 순서가 바뀐다.
 //  보는 탭이 폴더 안이면 폴더 칸과 붙은 한 알약으로 보인다(A안). 폴더 규칙은 lib/sceneWorkspace 의 탭 폴더 절.
 //
-// ★드래그는 포인터 이벤트로 한다(HTML5 DnD 는 자식 요소가 부모 드래그를 막고 투명 고스트가 생긴다).
-//  5px 임계 전에는 클릭이고, 드래그가 끝나면 그 뒤에 합성되는 click/dblclick 을 한 번 삼킨다 —
-//  안 그러면 순서만 바꾸려다 씬이 열리고 워크스페이스까지 바뀐다(코덱스 P1).
+// 탭 줄·폴더 목록·창 사이 이동은 브라우저 끌어놓기 하나로 처리한다(Jay 2026-11-25 J3).
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { dataTransferHasFiles, filesFromDataTransfer, referenceMediaTypeFromFile } from "../../lib/media";
 import type { Scene } from "../../lib/scenes";
@@ -38,8 +36,10 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneNameInput, SceneTipName } from "./SceneNameInput";
 import { SceneWorkspaceMenu, type SceneMenuTarget } from "./SceneWorkspaceMenu";
 import type { WorkspaceContext } from "../../types";
+import { hasSceneTabDrag, readSceneTabDrag, sceneTabDragData, SCENE_TAB_MIME, type SceneWindowContext, type SceneWindowOpenResult } from "../../lib/popupWindows";
+import { t } from "../../lib/i18n";
+import { getAccountNamespace } from "../../lib/accountScope";
 
-const DRAG_THRESHOLD = 5; // px — 이보다 덜 움직이면 클릭
 const FOLDER_EDGE = 0.2; // 폴더 칸 양 끝 이 비율은 '앞·뒤 자리', 가운데만 '폴더에 넣기'
 const BAR_SLACK = 8; // 폴더 목록에서 끈 탭은 탭 줄(± 이만큼) 안에 놓아야 돌아온다 — 밖이면 취소
 const LIST_SLACK = 6; // 폴더 목록 위·아래 끝에서 이만큼 벗어나도 목록 안 순서 바꾸기로 본다
@@ -53,7 +53,7 @@ interface Props {
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
   onReorder: (move: SceneMove) => void;
-  onTabFolder?: (op: TabFolderOp) => void; // 탭 폴더 — 없으면 '+' 우클릭 메뉴(폴더 추가)를 띄우지 않는다
+  onTabFolder?: (op: TabFolderOp) => boolean | void; // false면 저장 거절 — 목록을 닫거나 빈 폴더 표시를 바꾸지 않는다
   onAssignWorkspace: (sceneId: string, workspace: SceneWorkspace | null) => void;
   onWheelTab?: (sceneId: string) => void; // 탭 휠 클릭 → 그 탭 밑에 씬 패널(Import·Export·레퍼런스 찾기)
   tabActions?: SceneIoAction[]; // 탭 설명 창의 단추(Jay 2026-11-02)
@@ -65,6 +65,11 @@ interface Props {
   backupSkippedIds?: ReadonlySet<string>; // DB 백업에서 빠진 씬(5MB 초과 — Jay 결정 7A)
   // 탭 줄에 놓은 파일(미디어 첫 장) — '어떻게 만들었나'(히스토리)를 새 탭으로 연다(Jay 2026-11-23). 판에 놓으면 레퍼런스다.
   onDropFile?: (file: File) => void;
+  detachedIds?: ReadonlySet<string>;
+  fixedScene?: boolean;
+  onFocusScene?: (sceneId: string) => void;
+  onDetachScene?: (sceneId: string) => Promise<SceneWindowOpenResult>;
+  onAttachScene?: (context: SceneWindowContext, beforeId?: string | null) => Promise<boolean>;
 }
 
 type FolderItem = Extract<TabRowItem, { kind: "folder" }>;
@@ -182,10 +187,7 @@ interface DragState {
   sceneId: string | null; // 끄는 탭(폴더를 끌면 null)
   folderId: string | null; // 끄는 폴더(폴더째 옮기기)
   fromList: boolean; // 폴더 안 목록에서 끌기 시작 — 탭 줄 밖에 놓으면 취소
-  pointerId: number;
-  startX: number;
-  startY: number;
-  active: boolean; // 임계를 넘겨 실제 드래그로 전환됐는가
+  active: boolean;
   // 놓을 자리를 **줄 칸의 열쇠**(t:씬 id · f:폴더 id)로 들고 있는다(숫자 인덱스가 아니라) — 끌고 있는 동안 다른 창이
   // 씬을 지우면 같은 인덱스가 다른 자리를 뜻하게 된다(코덱스 P2). null = 맨 뒤, undefined = 놓을 곳 없음.
   dropBeforeKey: string | null | undefined;
@@ -194,6 +196,18 @@ interface DragState {
 }
 
 const ownKey = (drag: DragState) => (drag.folderId ? `f:${drag.folderId}` : `t:${drag.sceneId}`);
+
+// J6: OS가 창 밖 Esc를 구별해 주면 이 판정만 바꾼다.
+export function shouldTearOff(dropEffect: string, screenX: number, screenY: number): boolean {
+  return dropEffect === "none" && (screenX < window.screenX || screenY < window.screenY
+    || screenX >= window.screenX + window.outerWidth || screenY >= window.screenY + window.outerHeight);
+}
+
+function WindowIcon() {
+  return <svg className="scene-tab-icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <rect x="1.5" y="5.5" width="9" height="9" rx="1.5" /><path d="M5.5 5.5V3a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 14.5 3v6a1.5 1.5 0 0 1-1.5 1.5h-2.5" />
+  </svg>;
+}
 
 export function SceneBar({
   scenes,
@@ -215,6 +229,11 @@ export function SceneBar({
   onExportAll,
   backupSkippedIds,
   onDropFile,
+  detachedIds,
+  fixedScene = false,
+  onFocusScene,
+  onDetachScene,
+  onAttachScene,
 }: Props) {
   // 파일을 탭 줄 위로 끄는 중 — 줄이 받는 자리로 빛나고 끝에 새 탭 자리가 보인다(Jay 2026-11-23 시안). dragover 는 멈춰 있어도 계속 오므로
   //  끊기고 잠깐 지나면 끈다(dragleave 는 탭 사이를 지날 때마다 와서 믿을 수 없다).
@@ -259,12 +278,19 @@ export function SceneBar({
   const [shownTabs, setShownTabs] = useState(readShownTabs);
   const activeFolderId = normalizeTabFolder(scenes.find((scene) => scene.id === activeId)?.tabFolder)?.id;
   useEffect(() => {
-    if (!activeId || !activeFolderId || shownTabs[activeFolderId] === activeId) return;
+    if (fixedScene || !activeId || !activeFolderId || shownTabs[activeFolderId] === activeId) return;
     const next = { ...readShownTabs(), [activeFolderId]: activeId }; // 다른 창이 적은 폴더 값을 덮지 않게 저장본 위에 얹는다
     writeShownTabs(next);
     setShownTabs(next);
-  }, [activeId, activeFolderId, shownTabs]);
-  const items = tabRowItems(scenes, activeId, emptyFolders, shownTabs);
+  }, [activeId, activeFolderId, shownTabs, fixedScene]);
+  const items: TabRowItem[] = fixedScene ? scenes.filter(scene => scene.id === activeId).map(scene => ({ kind: "tab", key: `t:${scene.id}`, scene })) : tabRowItems(scenes, activeId, emptyFolders, shownTabs);
+  if (!fixedScene) for (const scene of scenes) {
+    if (!detachedIds?.has(scene.id) || items.some(item => item.kind === "tab" && item.scene.id === scene.id)) continue;
+    const folderId = normalizeTabFolder(scene.tabFolder)?.id;
+    let index = items.findIndex(item => item.kind === "folder" && item.folder.id === folderId) + 1;
+    while (items[index]?.kind === "tab" && normalizeTabFolder((items[index] as Extract<TabRowItem, { kind: "tab" }>).scene.tabFolder)?.id === folderId) index += 1;
+    items.splice(index, 0, { kind: "tab", key: `t:${scene.id}`, scene });
+  }
   const openItem = openFolder ? items.find((item): item is FolderItem => item.kind === "folder" && item.folder.id === openFolder.id) : undefined;
   const barRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef(new Map<string, HTMLElement>()); // 줄 칸 열쇠 → 요소(탭은 .scene-tab-wrap, 폴더는 칸 단추)
@@ -272,7 +298,27 @@ export function SceneBar({
   const suppressClickRef = useRef(false); // 드래그 직후의 합성 클릭 한 번을 삼킨다
   const suppressTimerRef = useRef<number | undefined>(undefined); // 그 억제를 푸는 예약(releaseSuppression) — 새 누름이 거둔다
   const dragRef = useRef<DragState | null>(null);
-  dragRef.current = drag;
+  const dragImageRef = useRef<HTMLElement | null>(null);
+  const [attachBeforeKey, setAttachBeforeKey] = useState<string | null | undefined>(undefined);
+  const attachTimerRef = useRef<number | undefined>(undefined);
+  const [retryId, setRetryId] = useState<string | null>(null);
+  const attemptRef = useRef(0);
+  const account = getAccountNamespace();
+  useEffect(() => { setRetryId(null); attemptRef.current += 1; }, [account]);
+  useEffect(() => {
+    if (!retryId) return;
+    const timer = window.setTimeout(() => setRetryId(null), 12000);
+    const dismiss = (event: Event) => {
+      if ((event.target as Element)?.closest?.("[data-scene-retry]")) return;
+      setRetryId(null); attemptRef.current += 1;
+    };
+    document.addEventListener("mousedown", dismiss, true); document.addEventListener("keydown", dismiss, true);
+    return () => { window.clearTimeout(timer); document.removeEventListener("mousedown", dismiss, true); document.removeEventListener("keydown", dismiss, true); };
+  }, [retryId]);
+  useEffect(() => () => {
+    dragImageRef.current?.remove(); window.clearTimeout(suppressTimerRef.current); window.clearTimeout(attachTimerRef.current);
+    attemptRef.current += 1;
+  }, []);
   // 끄는 동안 칸 위치는 안 바뀐다(움직이는 건 삽입선뿐). 포인터가 움직일 때마다 모든 칸을
   // 다시 재면 탭이 많을수록 레이아웃 계산이 쌓이므로, 드래그가 시작될 때 한 번만 재서 쓴다.
   // 그 사이 칸 수가 달라지면(다른 창이 추가·삭제) 버리고 다시 잰다.
@@ -337,20 +383,20 @@ export function SceneBar({
     }
     if (current.dropFolderId) {
       const target = folderItem(current.dropFolderId);
-      if (!target || from?.id === target.folder.id) return; // 자기 폴더 위 = 그대로
-      keepIfLast(from, sceneId);
-      onTabFolder?.({ type: "put", id: sceneId, folder: target.folder, beforeId: afterFolder(target, sceneId) });
-      return;
+      if (!target || from?.id === target.folder.id || !onTabFolder) return; // 자기 폴더 위 = 그대로
+      const moved = onTabFolder({ type: "put", id: sceneId, folder: target.folder, beforeId: afterFolder(target, sceneId) }) !== false;
+      if (moved) keepIfLast(from, sceneId);
+      return moved;
     }
     if (current.dropBeforeKey === undefined) return;
     if (current.dropBeforeKey === ownKey(current) && !current.fromList) return; // 자기 앞 = 제자리
     const beforeId = beforeIdOf(current.dropBeforeKey);
     if (beforeId === undefined) return;
-    if (from && onTabFolder) {
+    if (from && onTabFolder && !detachedIds?.has(sceneId)) {
       // 폴더 안 탭을 줄에 놓았다 = 폴더에서 빼서 그 자리로
-      keepIfLast(from, sceneId);
-      onTabFolder({ type: "put", id: sceneId, folder: null, beforeId });
-      return;
+      const moved = onTabFolder({ type: "put", id: sceneId, folder: null, beforeId }) !== false;
+      if (moved) keepIfLast(from, sceneId);
+      return moved;
     }
     if (beforeId === sceneId) return;
     onReorder({ id: sceneId, beforeId });
@@ -358,46 +404,17 @@ export function SceneBar({
 
   const endDrag = (commit: boolean) => {
     const current = dragRef.current;
-    // 바로 비운다 — 안 비우면 다시 그리기 전에 온 움직임이 옛 값을 읽어 끝난 끌기를 다시 켠다(포인터를 놓친 뒤 삽입선이 뗀 마우스를
-    //  따라왔고, 나중의 pointerup 이 그 자리로 순서를 확정했다 — 2026-10-11 격리 실측 2/2).
+    // 같은 묶음에 뒤따른 사건이 끝난 끌기를 다시 켜지 않게 바로 비운다.
     dragRef.current = null;
     setDrag(null);
     dragRectsRef.current = null;
     if (!current?.active) return;
-    // 드래그 뒤에 오는 합성 click 한 번을 삼킨다. 해제는 **포인터를 놓은 뒤**(releaseSuppression)에
-    // 예약한다 — Esc 로 취소하고 버튼을 나중에 놓으면, 그 사이 타이머가 풀려 클릭이 통과해
-    // 씬이 열리고 워크스페이스까지 바뀐다(코덱스 P2).
+    // Esc 뒤 단추를 놓기 전에 억제가 풀리지 않게, 해제는 drop·dragend에서 예약한다.
     suppressClickRef.current = true;
-    // 목록에서 끈 탭이 폴더를 떠날 때(탭 줄·다른 폴더에 놓음)만 목록을 닫는다 — 목록 안 순서 바꾸기·취소 뒤에는 열어 둔다(Jay 2026-11-11)
-    if (commit && current.fromList && current.listBeforeId === undefined && (current.dropBeforeKey !== undefined || current.dropFolderId)) {
-      setOpenFolder(null);
+    if (commit) {
+      const leftFolder = commitDrop(current);
+      if (current.fromList && leftFolder) setOpenFolder(null);
     }
-    if (commit) commitDrop(current);
-  };
-
-  const onPointerDown = (event: React.PointerEvent, source: { sceneId?: string; folderId?: string; fromList?: boolean }) => {
-    if (event.button !== 0 || !event.isPrimary) return; // 좌클릭·주 포인터만
-    // 새 누름이다 — 앞 끌기에 딸린 click 은 이미 지나갔다. 안 풀면, click 이 오지 않은 끌기(탭 밖에서 놓음) 바로 뒤의 탭 누름이
-    //  타이머(releaseSuppression)가 돌기 전에 삼켜진다(입력은 타이머보다 먼저 처리된다 — lib/useSceneCardMove 의 swallowDropClick 과 같은 약속)
-    //  앞 끌기가 예약해 둔 해제도 거둔다 — 남겨 두면 이 누름으로 시작한 끌기를 Esc 로 취소한 뒤(억제가 선다) 그 타이머가 억제를 풀어,
-    //  단추를 놓을 때의 click 이 씬을 연다(Codex 코드 리뷰).
-    suppressClickRef.current = false;
-    window.clearTimeout(suppressTimerRef.current);
-    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
-    const next: DragState = {
-      sceneId: source.sceneId ?? null,
-      folderId: source.folderId ?? null,
-      fromList: !!source.fromList,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      active: false,
-      dropBeforeKey: undefined,
-      dropFolderId: null,
-      listBeforeId: undefined,
-    };
-    if (!next.fromList) next.dropBeforeKey = ownKey(next); // 제자리
-    setDrag(next);
   };
 
   const nearBar = (x: number, y: number) => {
@@ -405,28 +422,16 @@ export function SceneBar({
     return !!rect && x >= rect.left - BAR_SLACK && x <= rect.right + BAR_SLACK && y >= rect.top - BAR_SLACK && y <= rect.bottom + BAR_SLACK;
   };
 
-  const onPointerMove = (event: React.PointerEvent) => {
-    const current = dragRef.current;
-    if (!current || current.pointerId !== event.pointerId) return;
-    // 단추를 뗀 채 온 움직임 = pointerup 을 놓쳤다(창 밖에서 뗌 등) — 순서를 바꾸지 않고 끝낸다(창을 떠날 때와 같은 길, 조작 규칙 21)
-    if (event.buttons === 0) {
-      endDrag(false);
-      releaseSuppression();
-      return;
-    }
-    const dx = event.clientX - current.startX;
-    const dy = event.clientY - current.startY;
-    if (!current.active && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+  const locateDrop = (current: DragState, x: number, y: number): DragState => {
     // 폴더 목록 안 = 폴더 안 순서 바꾸기. 목록은 짧아 움직일 때마다 잰다.
     if (current.fromList && openItem) {
       const rows = openItem.members.map((scene) => listRowRefs.current.get(scene.id)?.getBoundingClientRect());
       const first = rows[0];
       const last = rows[rows.length - 1];
-      if (first && last && rows.every(Boolean) && event.clientX >= first.left && event.clientX <= first.right
-        && event.clientY >= first.top - LIST_SLACK && event.clientY <= last.bottom + LIST_SLACK) {
-        const at = rows.findIndex((row) => !!row && event.clientY < (row.top + row.bottom) / 2);
-        setDrag({ ...current, active: true, dropBeforeKey: undefined, dropFolderId: null, listBeforeId: at < 0 ? null : openItem.members[at].id });
-        return;
+      if (first && last && rows.every(Boolean) && x >= first.left && x <= first.right
+        && y >= first.top - LIST_SLACK && y <= last.bottom + LIST_SLACK) {
+        const at = rows.findIndex((row) => !!row && y < (row.top + row.bottom) / 2);
+        return { ...current, active: true, dropBeforeKey: undefined, dropFolderId: null, listBeforeId: at < 0 ? null : openItem.members[at].id };
       }
     }
     let rects = dragRectsRef.current;
@@ -438,13 +443,11 @@ export function SceneBar({
     }
     if (rects.length !== items.length) {
       dragRectsRef.current = null; // 목록이 바뀌는 중 — 이번 이동은 건너뛰고 다음에 다시 잰다
-      return;
+      return current;
     }
     const measured = rects;
-    const x = event.clientX;
-    const y = event.clientY;
     // 폴더 칸 가운데 = 그 폴더에 넣기. 폴더를 끌 때는 넣지 않는다(폴더 안 폴더 없음).
-    const folderAt = current.folderId
+    const folderAt = current.folderId || (current.sceneId && detachedIds?.has(current.sceneId))
       ? -1
       : items.findIndex((item, index) => {
           if (item.kind !== "folder") return false;
@@ -462,11 +465,10 @@ export function SceneBar({
       if (at?.kind === "tab" && at.inFolder && at.scene.id !== current.sceneId) index += 1;
       dropBeforeKey = items[index]?.key ?? null;
     }
-    setDrag({ ...current, active: true, dropBeforeKey, dropFolderId, listBeforeId: undefined });
+    return { ...current, active: true, dropBeforeKey, dropFolderId, listBeforeId: undefined };
   };
 
-  // 포인터를 놓은 뒤(합성 click 이 지나간 뒤) 억제를 푼다. click 은 pointerup 과 같은 태스크에서 오므로
-  // 이 타이머보다 먼저 도착한다.
+  // 놓기에 딸린 click을 한 번 거른 뒤 푼다. 새 누름은 기다리지 않고 억제를 거둔다.
   const releaseSuppression = () => {
     window.clearTimeout(suppressTimerRef.current);
     suppressTimerRef.current = window.setTimeout(() => {
@@ -474,39 +476,82 @@ export function SceneBar({
     }, 0);
   };
 
-  const onPointerUp = (event: React.PointerEvent) => {
+  const detach = async (sceneId: string) => {
+    const attempt = ++attemptRef.current;
+    setRetryId(null);
+    try {
+      const result = await onDetachScene?.(sceneId);
+      if (result && !result.ok && result.reason !== "elsewhere" && attempt === attemptRef.current && account === getAccountNamespace()) setRetryId(sceneId);
+    } catch { if (attempt === attemptRef.current && account === getAccountNamespace()) setRetryId(sceneId); }
+  };
+  const dragHandlers = (source: { sceneId?: string; folderId?: string; fromList?: boolean }) => ({
+    draggable: true,
+    onDragStart: (event: DragEvent<HTMLElement>) => {
+      event.stopPropagation();
+      window.clearTimeout(suppressTimerRef.current);
+      suppressClickRef.current = true;
+      setRetryId(null); attemptRef.current += 1;
+      const next: DragState = { sceneId: source.sceneId ?? null, folderId: source.folderId ?? null, fromList: !!source.fromList,
+        active: true, dropBeforeKey: undefined, dropFolderId: null, listBeforeId: undefined };
+      dragRef.current = next; setDrag(next); dragRectsRef.current = null;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(source.sceneId ? SCENE_TAB_MIME : "application/x-mvhub-tab-folder",
+        source.sceneId ? sceneTabDragData(source.sceneId) : source.folderId!);
+      const image = document.createElement("div"); image.className = "scene-tab-drag-image";
+      const title = document.createElement("span"); title.textContent = scenes.find(scene => scene.id === source.sceneId)?.name ?? folderItem(source.folderId)?.folder.name ?? "";
+      const board = document.createElement("div"); board.className = "scene-tab-drag-board";
+      image.append(title, board); document.body.appendChild(image); dragImageRef.current = image;
+      event.dataTransfer.setDragImage(image, 18, 16);
+      window.setTimeout(() => image.remove(), 0);
+    },
+    onDragEnd: (event: DragEvent<HTMLElement>) => {
+      event.stopPropagation();
+      const current = dragRef.current;
+      endDrag(false); releaseSuppression(); dragImageRef.current?.remove();
+      if (current?.sceneId && !current.fromList && !fixedScene && !detachedIds?.has(current.sceneId) && onDetachScene
+        && shouldTearOff(event.dataTransfer.dropEffect, event.screenX, event.screenY)) void detach(current.sceneId);
+    },
+  });
+  const attachKeyAt = (x: number, y: number) => {
+    const rects = items.map(item => itemRefs.current.get(item.key)?.getBoundingClientRect());
+    if (!rects.every((rect): rect is DOMRect => !!rect)) return undefined;
+    let index = dropIndexAt(rects, x, y);
+    if (items[index]?.kind === "tab" && (items[index] as Extract<TabRowItem, { kind: "tab" }>).inFolder) index += 1;
+    return items[index]?.key ?? null;
+  };
+  const onDragOver = (event: DragEvent) => {
     const current = dragRef.current;
-    if (current && current.pointerId !== event.pointerId) return;
-    endDrag(true);
-    releaseSuppression(); // Esc 로 이미 취소된 뒤여도 여기서 푼다
+    if (current) {
+      event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move";
+      const next = locateDrop(current, event.clientX, event.clientY); dragRef.current = next; setDrag(next);
+    } else if (hasSceneTabDrag(event.dataTransfer)) {
+      if (!onAttachScene) return;
+      event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move";
+      setAttachBeforeKey(attachKeyAt(event.clientX, event.clientY));
+      window.clearTimeout(attachTimerRef.current);
+      attachTimerRef.current = window.setTimeout(() => setAttachBeforeKey(undefined), 160);
+    } else fileDrop.onDragOver?.(event);
   };
-
-  const cancelDrag = () => {
-    endDrag(false);
-    releaseSuppression();
+  const onDrop = (event: DragEvent) => {
+    if (dragRef.current) {
+      event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move";
+      dragRef.current = locateDrop(dragRef.current, event.clientX, event.clientY);
+      endDrag(true); releaseSuppression(); dragImageRef.current?.remove(); // 폴더 목록은 여기서 사라져 dragend가 전달되지 않을 수 있다.
+    } else if (hasSceneTabDrag(event.dataTransfer)) {
+      event.preventDefault(); event.stopPropagation(); setAttachBeforeKey(undefined);
+      const context = readSceneTabDrag(event.dataTransfer), key = attachKeyAt(event.clientX, event.clientY);
+      const beforeId = key === undefined ? undefined : beforeIdOf(key);
+      if (context && key !== undefined) void onAttachScene?.(context, beforeId);
+    } else fileDrop.onDrop?.(event);
   };
-  // 탭·폴더 칸·폴더 목록 줄이 같이 쓰는 끌기 처리
-  const dragHandlers = { onPointerMove, onPointerUp, onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag };
-
-  // 드래그 중 Esc 는 취소(캔버스 전역 Esc 로 넘기지 않는다). 창 포커스를 잃어도 취소.
   useEffect(() => {
     if (!drag?.active) return;
-    const onKey = (event: KeyboardEvent) => {
+    const cancel = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      endDrag(false);
+      event.preventDefault(); event.stopPropagation(); endDrag(false);
     };
-    const onBlur = () => {
-      endDrag(false);
-      releaseSuppression(); // 창 포커스를 잃으면 pointerup 이 안 올 수 있다
-    };
-    document.addEventListener("keydown", onKey, true);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("blur", onBlur);
-    };
+    document.addEventListener("keydown", cancel, true);
+    return () => document.removeEventListener("keydown", cancel, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drag?.active]);
 
@@ -540,6 +585,7 @@ export function SceneBar({
 
   // 삽입선 자리 — 줄 칸 열쇠 앞(null = 맨 뒤). 폴더에 넣는 중·놓을 곳 없음·제자리면 긋지 않는다.
   const dropLineKey = (() => {
+    if (attachBeforeKey !== undefined) return attachBeforeKey;
     if (!drag?.active || drag.dropFolderId || drag.dropBeforeKey === undefined) return undefined;
     if (drag.dropBeforeKey === ownKey(drag) && !drag.fromList) return undefined;
     if (drag.folderId) {
@@ -567,6 +613,7 @@ export function SceneBar({
 
   const renderTab = (item: Extract<TabRowItem, { kind: "tab" }>) => {
     const { scene } = item;
+    const away = !!detachedIds?.has(scene.id);
     const assigned = normalizeSceneWorkspace(scene.workspace);
     const label = sceneWorkspaceLabel(scene, options ?? []);
     const missing = sceneWorkspaceMissing(scene, options);
@@ -582,12 +629,13 @@ export function SceneBar({
           "scene-tab-wrap" +
           (activeId === scene.id ? " on" : "") +
           (dimmed ? " off-ws" : "") +
+          (away ? " away" : "") +
           (dragging ? " dragging" : "")
         }
         data-scene-tab={scene.id}
       >
         {/* 고치는 동안은 단추가 아니다 — 끌기·클릭이 글칸 조작을 가로채지 않고, 단추 안에 입력칸을 두지 않는다 */}
-        {editingId === scene.id ? (
+        {editingId === scene.id && !away && !fixedScene ? (
           <span className="scene-tab editing">
             {mark}
             <SceneNameInput name={scene.name} onRename={(next) => onRename(scene.id, next)} onDone={() => setEditingId(null)} />
@@ -596,20 +644,22 @@ export function SceneBar({
         <button
           className="scene-tab"
           onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }} // 휠 클릭의 자동 스크롤 막기
-          onDoubleClick={() => setEditingId(scene.id)}
+          onDoubleClick={() => { if (!away && !fixedScene && !takeSuppressedClick()) setEditingId(scene.id); }}
           onAuxClick={(event) => {
             if (event.button !== 1) return;
             event.preventDefault();
+            if (away) { onFocusScene?.(scene.id); return; }
             onWheelTab?.(scene.id);
           }}
-          onPointerDown={(event) => onPointerDown(event, { sceneId: scene.id })}
-          {...dragHandlers}
+          {...dragHandlers({ sceneId: scene.id })}
           onClick={() => {
             if (takeSuppressedClick()) return;
+            if (away) { onFocusScene?.(scene.id); return; }
             onSelect(scene.id);
           }}
           onContextMenu={(event) => {
             event.preventDefault();
+            if (away || fixedScene) return;
             setMenu({
               sceneId: scene.id,
               sceneName: scene.name,
@@ -619,21 +669,21 @@ export function SceneBar({
             });
           }}
           // 탭은 190px 에서 이름을 … 로 줄인다(scene.css) — 전체 이름은 여기 첫 줄로 본다. 앱 설명 창은 위 NodeTip(Jay 2026-11-02).
-          title={[scene.name, sceneTabTitle(scene, workspaceContext, label, missing)].filter(Boolean).join("\n")}
+          title={away ? `${scene.name}\n${t("다른 창에 열려 있습니다 — 누르면 그 창으로")}` : [scene.name, sceneTabTitle(scene, workspaceContext, label, missing)].filter(Boolean).join("\n")}
           data-tip-head={scene.name}
           data-tip-tone={missing ? "bad" : dimmed ? "warn" : undefined}
           data-tip-ws-id={assigned?.id}
           data-tip-ws-label={assigned ? label || assigned.name || assigned.id : undefined}
           data-tip-ws-missing={missing ? "" : undefined}
         >
-          {mark}
+          {away ? <WindowIcon /> : mark}
           <span className="scene-tab-name">{shortSceneName(scene.name)}</span>
           {backupSkippedIds?.has(scene.id) ? <BackupSkippedBadge name={scene.name} /> : null}
         </button>
         )}
-        <button className="scene-del" title="씬 삭제" onClick={() => setDeleteId(scene.id)}>
+        {!fixedScene ? <button className="scene-del" title={away ? t("다른 창에서 작업 중입니다") : "씬 삭제"} disabled={away} onClick={() => setDeleteId(scene.id)}>
           ×
-        </button>
+        </button> : null}
       </span>
     );
   };
@@ -641,7 +691,7 @@ export function SceneBar({
   // 폴더 칸 — 누름 = 안의 탭 목록, 더블클릭 = 이름, 우클릭 = 이름·풀기, 끌기 = 폴더째 옮기기. × 는 없다(탭 × 는 씬 삭제라 헷갈리지 않게).
   const renderFolder = (item: FolderItem) => {
     const { folder, members } = item;
-    if (editingFolderId === folder.id) {
+    if (editingFolderId === folder.id && !members.some(scene => detachedIds?.has(scene.id))) {
       return (
         <span ref={setItemRef(item.key)} className="scene-tab-folder editing" data-tab-folder={folder.id}>
           <FolderIcon />
@@ -665,13 +715,13 @@ export function SceneBar({
         aria-haspopup="menu"
         aria-expanded={open}
         title={members.length ? `${folder.name} — 탭 ${members.length}개` : `${folder.name} — 비어 있음, 탭을 끌어 넣으세요`}
-        onPointerDown={(event) => onPointerDown(event, { folderId: folder.id })}
-        {...dragHandlers}
+        {...dragHandlers({ folderId: folder.id })}
         onClick={(event) => {
           if (takeSuppressedClick()) return;
           toggleFolder(folder.id, event.currentTarget);
         }}
         onDoubleClick={() => {
+          if (members.some(scene => detachedIds?.has(scene.id))) return;
           setOpenFolder(null);
           setEditingFolderId(folder.id);
         }}
@@ -689,14 +739,20 @@ export function SceneBar({
   };
 
   return (
-    <div className={"scene-bar" + (fileOver ? " file-over" : "")} ref={barRef} {...fileDrop}>
+    <div className={"scene-bar" + (fileOver ? " file-over" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
+      onMouseDownCapture={event => {
+        if ((event.target as Element).closest("[data-scene-retry]")) return;
+        if (event.target instanceof HTMLImageElement) event.target.draggable = false;
+        suppressClickRef.current = false; window.clearTimeout(suppressTimerRef.current);
+        setRetryId(null); attemptRef.current += 1;
+      }}>
       <NodeTip
         rootRef={barRef}
         within=".scene-tab"
         className="tab"
         actions={(element, { close }) => {
           const sceneId = tipSceneId(element);
-          if (!sceneId || !tabActions?.length) return null;
+          if (!sceneId || !tabActions?.length || detachedIds?.has(sceneId)) return null;
           return (
             <SceneIoButtons
               actions={tabActions}
@@ -709,7 +765,7 @@ export function SceneBar({
         }}
         head={(element, { close, pin }) => {
           const sceneId = tipSceneId(element);
-          if (!sceneId) return null;
+          if (!sceneId || detachedIds?.has(sceneId) || fixedScene) return null;
           return <SceneTipName name={element.dataset.tipHead ?? ""} onRename={(next) => onRename(sceneId, next)} pin={pin} close={close} />;
         }}
       />
@@ -748,7 +804,7 @@ export function SceneBar({
           </span>
         </>
       ) : null}
-      <button
+      {!fixedScene ? <button
         className="scene-add"
         onClick={onAdd}
         onContextMenu={
@@ -762,7 +818,13 @@ export function SceneBar({
         title={onTabFolder ? "씬 추가 · 우클릭 = 폴더 추가" : "씬 추가"}
       >
         +
-      </button>
+      </button> : null}
+      {retryId && scenes.some(scene => scene.id === retryId) && !detachedIds?.has(retryId) ? (
+        <span className="scene-window-retry" role="status">
+          {t("창을 열지 못했습니다")}
+          <button type="button" data-scene-retry onClick={() => void detach(retryId)}>{t("다시 열기")}</button>
+        </span>
+      ) : null}
       {saveFailing && onExportAll ? (
         // 알림 한 줄은 다른 알림에 덮인다 — 실패하는 동안 여기 계속 떠 있고, 누르면 그 자리에서 건진다.
         <button
@@ -802,7 +864,7 @@ export function SceneBar({
           y={openFolder.y}
           label={`${openItem.folder.name} 폴더`}
           ignore={`[data-tab-folder="${openItem.folder.id}"]`}
-          onClose={() => setOpenFolder(null)}
+          onClose={() => { if (dragRef.current) endDrag(false); else setOpenFolder(null); }}
         >
           {openItem.members.length ? (
             openItem.members.map((scene, index) => (
@@ -819,15 +881,15 @@ export function SceneBar({
                   (listLine === null && index === openItem.members.length - 1 ? " drop-after" : "")
                 }
                 title={scene.name}
-                onPointerDown={(event) => onPointerDown(event, { sceneId: scene.id, fromList: true })}
-                {...dragHandlers}
+                {...dragHandlers({ sceneId: scene.id, fromList: true })}
                 onClick={() => {
                   if (takeSuppressedClick()) return;
+                  if (detachedIds?.has(scene.id)) { onFocusScene?.(scene.id); return; }
                   setOpenFolder(null);
                   onSelect(scene.id);
                 }}
               >
-                {workspaceMarkOf(scene) ?? <CanvasIcon />}
+                {detachedIds?.has(scene.id) ? <WindowIcon /> : workspaceMarkOf(scene) ?? <CanvasIcon />}
                 <span className="scene-tab-menu-name">{scene.name}</span>
               </button>
             ))
@@ -838,17 +900,20 @@ export function SceneBar({
       ) : null}
       {folderMenu ? (
         <FloatingMenu key={folderMenu.folder.id} x={folderMenu.x} y={folderMenu.y} label="폴더" onClose={() => setFolderMenu(null)}>
-          <SceneNameInput
+          {folderItem(folderMenu.folder.id)?.members.some(scene => detachedIds?.has(scene.id)) ? (
+            <button type="button" role="menuitem" className="scene-tab-menu-item" disabled>{t("다른 창에서 작업 중입니다")}</button>
+          ) : <SceneNameInput
             name={folderMenu.folder.name}
             label="폴더 이름"
             onRename={(next) => renameFolder(folderMenu.folder, next)}
             onDone={() => setFolderMenu(null)}
-          />
+          />}
           <div className="scene-tab-menu-sep" />
           <button
             type="button"
             role="menuitem"
             className="scene-tab-menu-item"
+            disabled={folderItem(folderMenu.folder.id)?.members.some(scene => detachedIds?.has(scene.id))}
             onClick={() => {
               setFolderMenu(null);
               ungroupFolder(folderMenu.folder);
@@ -859,7 +924,7 @@ export function SceneBar({
           </button>
         </FloatingMenu>
       ) : null}
-      {menu ? (
+      {menu && !detachedIds?.has(menu.sceneId) && !fixedScene ? (
         <SceneWorkspaceMenu
           // 다른 탭의 메뉴로 바뀌면 새로 만든다 — 메뉴는 바깥을 '눌러야' 닫히므로, 키보드(Shift+F10)로 다른 탭의 메뉴를 열면 떠 있는 채
           //  대상만 바뀐다. 그때 이름칸에 앞 탭의 이름이 남아 Enter 가 그 이름을 새 탭에 저장했다(조작 규칙 43).
@@ -870,7 +935,7 @@ export function SceneBar({
           onClose={() => setMenu(null)}
         />
       ) : null}
-      {deleting ? (
+      {deleting && !detachedIds?.has(deleting.id) && !fixedScene ? (
         <SceneDeleteConfirm
           key={deleting.id} // 다른 탭의 × 로 바뀌면 새로 띄운다(초점도 다시 삭제 단추로)
           name={deleting.name}

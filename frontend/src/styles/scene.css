@@ -1916,6 +1916,20 @@
 .scene-tab-wrap.off-ws:hover { opacity: 0.88; }
 .scene-tab-wrap.on.off-ws { opacity: 0.68; }
 .scene-tab-wrap.dragging { opacity: 0.45; }
+.scene-tab-wrap.away { border-style: dashed; border-color: var(--muted); }
+.scene-tab-wrap.away .scene-tab { color: var(--muted); }
+.scene-tab-wrap.away .scene-del { opacity: .3; }
+.scene-del, .scene-add { display: inline-flex; align-items: center; justify-content: center; }
+.scene-window-retry { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.scene-window-retry button { display: inline-flex; align-items: center; justify-content: center; }
+.scene-tab-drag-image {
+  position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none;
+  width: 230px; height: 136px; display: flex; flex-direction: column; padding: 6px;
+  border: 2px solid var(--accent); border-radius: 9px; background: var(--bg, #101214); color: var(--text);
+  box-shadow: 0 10px 30px rgba(0,0,0,.5);
+}
+.scene-tab-drag-image > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 4px 8px; font-size: 12px; }
+.scene-tab-drag-board { flex: 1; border-radius: 5px; background: radial-gradient(circle at 1px 1px, #45494e 1px, transparent 0) 0 0 / 14px 14px; }
 /* 삽입선 — 탭 바깥의 형제 요소(탭 wrap 은 overflow:hidden 이라 안에 그리면 잘린다) */
 .scene-drop-line {
   width: 2px; align-self: stretch; margin: 2px -2px; background: var(--accent); border-radius: 2px;

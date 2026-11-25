@@ -9,6 +9,7 @@ import { bootSceneStore, readLegacyScenesRaw, restoreUndoHistories } from "./lib
 import { readWorkingBucket, refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
 import { installApiGate } from "./lib/http";
 import { installPopupLogoutWatch } from "./lib/otherTabLogout";
+import { t } from "./lib/i18n";
 import "./styles.css";
 
 // 코드 스플리팅 — 메인 앱과 Assets 팝업을 별도 청크로. 메인 창은 App 청크만, 팝업(?embed=assets)은
@@ -158,7 +159,7 @@ if (cleanFeed) {
   const ready = isCanvasWindow() ? claimThenSettle() : Promise.all([claimSceneWriter(), findFloatingCanvas(), findSceneWindows()]).then(([, , found]) => found);
   void ready.then(async (go) => {
     if (!go) {
-      if (!isCanvasWindow()) return renderStoreError("분리된 씬 창의 잠금을 확인하지 못했습니다.");
+      if (!isCanvasWindow()) return renderStoreError(t("창 상태를 확인하지 못했습니다"));
       return window.close();
     }
     const result = await bootSceneStore();
