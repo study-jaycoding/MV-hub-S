@@ -23,7 +23,7 @@ interface WriterDeps {
   eligible: () => boolean;
   send: (account: string, body: Record<string, unknown>) => Promise<WriterStatus>;
   sync: (fresh?: boolean, startApproval?: NotebookStartApproval) => Promise<NotebookSyncResult>;
-  settle: () => Promise<boolean>;
+  settle: (collectScenes?: boolean) => Promise<boolean>;
   lost: () => void;
   generation: (account: string, value: string | null) => void;
   changed: (view: WriterView) => void;
@@ -255,7 +255,8 @@ export class SceneWriterClient {
         if (!this.valid(epoch)) return;
         this.confirm(granted);
         if ((!ownedAtStart || !this.reconciled) && this.view.mode !== "local_only") this.show("syncing");
-        if (!(await this.deps.settle())) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
+        // 새 메인은 발견한 씬 창을 유지한다. 통째 창과 이 메인의 밀린 쓰기만 확정한다.
+        if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
         if (!this.valid(epoch)) return;
         this.prepared = true;
         this.needsSync = false;
@@ -267,7 +268,7 @@ export class SceneWriterClient {
           this.confirm(renewed);
         }
         if (!this.prepared) {
-          if (!(await this.deps.settle())) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
+          if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
           if (!this.valid(epoch)) return;
           this.prepared = true;
         }
@@ -503,9 +504,9 @@ export function startSceneWriter(): void {
     eligible: () => hasProfileSceneWriter() && !getApiPause(),
     send: (account, body) => jsonFetch<WriterStatus>("/api/scenes/writer", { method: "POST", body: JSON.stringify(body), headers: { ...NOTEBOOK_PROTOCOL_HEADERS, [EXPECT_ACCOUNT_HEADER]: account }, signal: AbortSignal.timeout(5000) }),
     sync: (fresh, startApproval) => syncSceneNotebook({ fresh, startApproval }),
-    settle: async () => {
+    settle: async (collectScenes = true) => {
       const deadline = Date.now() + 4500;
-      if (!(await collectCanvasForWriter(4500))) return false;
+      if (!(await collectCanvasForWriter(4500, collectScenes))) return false;
       return settleSceneWrites(Math.max(0, deadline - Date.now()), () => flushWriterInput(flushPending));
     },
     lost: () => { flushWriterInput(flushPending); setAsidePendingWrites(); },

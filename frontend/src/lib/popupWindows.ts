@@ -1183,12 +1183,12 @@ export function shareCanvasMemory(settled: () => Promise<boolean> = () => Promis
 }
 
 /** 허브 인계는 분리 창의 입력·저장을 먼저 거둔다. 창이 응답하지 않으면 정상 인계가 아니다. */
-export async function collectCanvasForWriter(timeoutMs: number): Promise<boolean> {
+export async function collectCanvasForWriter(timeoutMs: number, collectScenes = true): Promise<boolean> {
   if (sceneWindowsCollecting) return false;
   sceneWindowsCollecting = true;
   const deadline = Date.now() + timeoutMs;
   try {
-    const targets = [...sceneWindowStates.values()];
+    const targets = collectScenes ? [...sceneWindowStates.values()] : [];
     const results = await Promise.all([
       collectWholeCanvasForWriter(Math.max(0, deadline - Date.now())),
       ...targets.map(state => state.phase === "preparing" ? Promise.resolve(false)
@@ -1197,7 +1197,7 @@ export async function collectCanvasForWriter(timeoutMs: number): Promise<boolean
           return !sceneWindowStates.has(sceneKey(state.context));
         })(), deadline) : requestSceneAttach(state.context, Math.max(0, deadline - Date.now()))),
     ]);
-    return results.every(Boolean) && !sceneWindowStates.size && !canvasFloating && Date.now() <= deadline;
+    return results.every(Boolean) && (!collectScenes || !sceneWindowStates.size) && !canvasFloating && Date.now() <= deadline;
   } finally { sceneWindowsCollecting = false; }
 }
 async function collectWholeCanvasForWriter(timeoutMs: number): Promise<boolean> {

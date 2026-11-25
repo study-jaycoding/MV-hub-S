@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useSyncExternalStore } from "react";
 import type { SceneWindowContext } from "../src/lib/popupWindows";
+import type { WriterStatus } from "../src/lib/sceneWriter";
+
+const network = vi.hoisted(() => vi.fn());
+vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useSyncExternalStore: vi.fn() }));
+vi.mock("../src/lib/http", async original => ({ ...await original<typeof import("../src/lib/http")>(), jsonFetch: network }));
 
 type Popup = typeof import("../src/lib/popupWindows");
-type Realm = { surface: Window; session: Storage; popup: Popup; store: typeof import("../src/lib/sceneStore"); queryFails: boolean; closed: boolean };
+type Realm = { surface: Window; session: Storage; popup: Popup; store: typeof import("../src/lib/sceneStore"); writer: typeof import("../src/lib/sceneWriter"); notebook: typeof import("../src/lib/sceneNotebook"); features: typeof import("../src/lib/hubFeatures"); queryFails: boolean; closed: boolean };
 const realms: Realm[] = [];
 const locks = new Map<string, Realm>();
 const queue: Array<{ name: string; realm: Realm; run: () => unknown; resolve: () => void; reject: (reason: unknown) => void; signal?: AbortSignal }> = [];
 const channels: Array<{ realm: Realm; name: string; onmessage: ((event: MessageEvent) => void) | null }> = [];
 const deliveries: Array<{ recipient: typeof channels[number]; message: unknown }> = [];
+const messages: Array<{ realm: Realm; message: { type?: string } }> = [];
 let active: Realm;
 const bucket = "local::_none";
 const target = (sceneId: string) => ({ account: "local", bucket, sceneId });
@@ -44,7 +51,8 @@ async function deliver() {
     const { recipient, message } = deliveries.shift()!;
     if (recipient.realm.closed) continue;
     enter(recipient.realm); recipient.onmessage?.({ data: structuredClone(message) } as MessageEvent);
-    await Promise.resolve(); await Promise.resolve();
+    // 같은 문서의 준비·저장 약속을 비운 뒤 다음 창의 전역으로 바꾼다.
+    for (let i = 0; i < 40; i++) await Promise.resolve();
   }
 }
 async function realm(name = "", url = "http://localhost/", session = storage()): Promise<Realm> {
@@ -67,6 +75,9 @@ async function realm(name = "", url = "http://localhost/", session = storage()):
   realms.push(value); enter(value); vi.resetModules();
   value.store = await import("../src/lib/sceneStore");
   value.popup = await import("../src/lib/popupWindows");
+  value.writer = await import("../src/lib/sceneWriter");
+  value.notebook = await import("../src/lib/sceneNotebook");
+  value.features = await import("../src/lib/hubFeatures");
   await value.store.initSceneStore(() => ({ [bucket]: structuredClone(baseScenes) }), null, () => true);
   value.store.setSceneOwnershipGate(value.popup.allowsSceneChanges, value.popup.sceneOwnershipToken);
   value.popup.setCanvasReturnRead(async () => true);
@@ -102,19 +113,112 @@ async function childFor(main: Realm, id: string) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers(); locks.clear(); queue.length = 0; channels.length = 0; deliveries.length = 0; realms.length = 0;
+  vi.useFakeTimers(); locks.clear(); queue.length = 0; channels.length = 0; deliveries.length = 0; messages.length = 0; realms.length = 0;
+  network.mockReset(); network.mockRejectedValue(new Error("unexpected network"));
   localStorage.clear();
   vi.stubGlobal("BroadcastChannel", class {
     onmessage: ((event: MessageEvent) => void) | null = null;
     realm = active;
     constructor(public name: string) { channels.push(this); }
-    postMessage(message: unknown) { for (const recipient of channels) if (recipient !== this && recipient.name === this.name) deliveries.push({ recipient, message }); }
+    postMessage(message: unknown) { messages.push({ realm: this.realm, message: message as { type?: string } }); for (const recipient of channels) if (recipient !== this && recipient.name === this.name) deliveries.push({ recipient, message }); }
     close() { const at = channels.indexOf(this); if (at >= 0) channels.splice(at, 1); }
   });
 });
 afterEach(() => { for (const item of realms) item.store.resetSceneStoreForTest(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", () => {
+  function hub(main: Realm) {
+    let status: WriterStatus = { boot_id: "boot", account_epoch: 1, writer: null, handoff: null };
+    network.mockImplementation(async (_url: string, init: RequestInit) => {
+      const { action } = JSON.parse(init.body as string);
+      if (action === "claim" || action === "force") status = { ...status, token: "token", writer: { browser_id: "browser", tab_id: "tab", generation: "g", expires_in_ms: 90000 }, handoff: null };
+      if (action === "release") status = { ...status, token: undefined, writer: null, handoff: null };
+      return { ...structuredClone(status), ...(action === "request" ? { request_id: "request" } : {}) };
+    });
+    const sync = vi.spyOn(main.notebook, "syncSceneNotebook").mockResolvedValue({ status: "ready", changed: false });
+    main.features.setHubFeatures(["scene_writer_confirm_v1"]);
+    return { sync, handoff: () => { status.handoff = { request_id: "r", generation: "g", browser_id: "other", tab_id: "other" }; },
+      take: (forced: boolean) => { if (!forced) status.writer = null; } };
+  }
+  async function drive(main: Realm, steps = 25) {
+    for (let i = 0; i < steps; i++) { enter(main); await vi.advanceTimersByTimeAsync(20); await deliver(); }
+    enter(main);
+  }
+  it.each(["reload", "reopen"])("%s 뒤 새 메인의 claim은 두 씬 창을 준비·닫기 없이 유지하고 give는 모두 거둔다", async mode => {
+    const old = await realm(); await old.popup.claimSceneWriter();
+    const a = await childFor(old, "a"), b = await childFor(old, "b");
+    const ports = [a, b].map(({ child }) => (child.surface as unknown as { __mvhubCanvasMemory: { settled: () => Promise<boolean> } }).__mvhubCanvasMemory);
+    const settled = ports.map(port => vi.spyOn(port, "settled"));
+    old.surface.close();
+    const main = await realm("", "http://localhost/", mode === "reload" ? old.session : storage());
+    await main.popup.claimSceneWriter(); expect(await main.popup.findSceneWindows()).toBe(true); await deliver(); enter(main);
+    const server = hub(main); main.writer.startSceneWriter(); await drive(main);
+    expect(main.writer.getSceneWriterView().mode).toBe("writer");
+    expect(a.child.closed).toBe(false); expect(b.child.closed).toBe(false);
+    settled.forEach(fn => expect(fn).not.toHaveBeenCalled());
+    expect(messages.filter(item => item.realm === main && item.message?.type === "prepare")).toHaveLength(0);
+    expect(main.popup.getSceneWindows().map(state => state.context.sceneId)).toEqual(["a", "b"]);
+    expect(main.popup.ownsScene(target("a"))).toBe(false); expect(main.popup.ownsScene(target("b"))).toBe(false);
+    server.handoff(); main.writer.signalSceneWriter(); await drive(main);
+    expect(a.child.closed).toBe(true); expect(b.child.closed).toBe(true);
+    settled.forEach(fn => expect(fn).toHaveBeenCalledOnce());
+    expect(main.popup.getSceneWindows()).toHaveLength(0);
+    expect(main.writer.getSceneWriterView()).toMatchObject({ mode: "away", handed: true });
+  });
+  it("claim에서도 통째 창의 준비·닫기·재읽기는 유지한다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    let off = () => {};
+    vi.mocked(useSyncExternalStore).mockImplementation((subscribe, snapshot) => { off = subscribe(() => {}); return snapshot(); });
+    main.popup.useCanvasFloating(); // 앱의 실제 구독처럼 닫힘 신호를 듣는다.
+    const child = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
+    const port = (child.surface as unknown as { __mvhubCanvasMemory: { prepare: () => Promise<boolean> } }).__mvhubCanvasMemory;
+    const prepare = vi.spyOn(port, "prepare");
+    enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(child.surface); main.popup.openEmbedWindow("canvas");
+    enter(child); child.popup.announceCanvasWindow(); await deliver(); enter(main);
+    hub(main); main.writer.startSceneWriter(); await drive(main);
+    expect(prepare).toHaveBeenCalledOnce(); expect(child.closed).toBe(true);
+    expect(main.popup.isCanvasFloating()).toBe(false); expect(main.writer.getSceneWriterView().mode).toBe("writer");
+    off();
+  });
+  it.each([
+    { notebook: false, forced: false }, { notebook: false, forced: true },
+    { notebook: true, forced: false }, { notebook: true, forced: true },
+  ])("명시적 take와 공책 시작은 합류·복원 전에 모든 씬 창을 거둔다: %j", async ({ notebook, forced }) => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const server = hub(main); main.writer.startSceneWriter(); await drive(main);
+    const a = await childFor(main, "a"), b = await childFor(main, "b"); enter(main);
+    server.take(forced);
+    if (notebook) {
+      vi.spyOn(main.notebook, "prepareNotebookStart").mockImplementation(async (_id, settle) => {
+        if (!await settle()) return null;
+        return { kind: "confirm", id: "offer", account: "local", count: 2, hubCount: 0, provenanceFingerprint: "source", localFingerprint: "local", bookFingerprint: "book" };
+      });
+      const start = main.writer.startSceneNotebook("offer"); await drive(main, forced ? 325 : 25); await start;
+    } else {
+      main.writer.takeSceneWriter(); await drive(main, forced ? 325 : 25);
+    }
+    expect(main.writer.getSceneWriterView().mode).toBe("writer");
+    expect(a.child.closed).toBe(true); expect(b.child.closed).toBe(true);
+    expect(main.popup.getSceneWindows()).toHaveLength(0);
+    expect(network.mock.calls.some(([, init]) => JSON.parse(init.body as string).action === "force")).toBe(forced);
+  });
+  it("임대를 받았지만 첫 준비가 중단된 뒤 재확인해도 씬 회수를 요청하지 않는다", async () => {
+    const main = await realm();
+    let eligible = true;
+    const status: WriterStatus = { boot_id: "boot", account_epoch: 1, writer: null, handoff: null };
+    const settle = vi.fn(async () => { eligible = false; return true; });
+    const client = new main.writer.SceneWriterClient({
+      account: () => "local", eligible: () => eligible,
+      send: async (_account, body) => {
+        if (body.action === "claim") { status.token = "token"; status.writer = { browser_id: "b", tab_id: "t", generation: "g", expires_in_ms: 90000 }; }
+        return structuredClone(status);
+      },
+      sync: async () => ({ status: "ready", changed: false }), settle, lost: () => {}, generation: () => {}, changed: () => {}, notice: () => {}, names: () => "", localCount: () => 0,
+    }, "b", "t");
+    client.configure(true); await client.refresh();
+    eligible = true; settle.mockImplementation(async () => true); await client.refresh();
+    expect(settle.mock.calls).toEqual([[false], [false]]); expect(client.view.mode).toBe("writer");
+  });
   it.each([
     { saved: false, x: 2200, y: 100, width: 1440, height: 900, allowed: true },
     { saved: true, x: -1800, y: -300, width: 1000, height: 800, allowed: true },
