@@ -114,6 +114,21 @@ it("project display IDs survive responses without linked mounts", async () => {
   expect(assetProjectScope("Before", data.projectIds, data.linkedProjects, data.aliases)).toBe("Before");
 });
 
+it("missing aliases behave like an empty map for every project name helper", () => {
+  const view: CommentDrawingView = { target: { kind: "asset", project: "Before", path: "x.png" }, commentId: "comment",
+    drawing: { id: "drawing", idx: 0, kind: "image", width: 10, height: 10, time_sec: null, has_thumb: false, content_hash: "hash", v: 1 }, author: "author" };
+  for (const aliases of [undefined, null, {}]) {
+    expect(currentAssetProject("Before", aliases)).toBe("Before");
+    expect(currentAssetProject("toString", aliases)).toBe("toString");
+    expect(sameAssetProject("Before", "Before", aliases)).toBe(true);
+    expect(sameAssetProject("Before", "After", aliases)).toBe(false);
+    expect(assetProjectScope("Before", { Before: "pid" }, new Set(["Before"]), aliases)).toBe("\u0000project:pid");
+    expect(assetProjectScope("Before", { Before: "pid" }, new Set(), aliases)).toBe("Before");
+    expect(assetDrawingForProject(view, "Before", aliases)).toEqual(view);
+    expect(assetDrawingForProject(view, "After", aliases)).toBeNull();
+  }
+});
+
 it("drawing preview uses the current screen token without changing the stored target", () => {
   const view: CommentDrawingView = { target: { kind: "asset", project: "Before", path: "x.png" }, commentId: "comment",
     drawing: { id: "drawing", idx: 0, kind: "image", width: 10, height: 10, time_sec: null, has_thumb: false, content_hash: "hash", v: 1 }, author: "author" };
