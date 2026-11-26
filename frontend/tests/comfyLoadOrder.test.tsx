@@ -451,6 +451,8 @@ it("캔버스의 Comfy 카드 — ComfyUI 정보 없이 글 칸으로 저장된 
   await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
   await settle();
   const selects = () => host.querySelectorAll(".scene-comfynode-param select").length;
+  await act(async () => { host.querySelector<HTMLElement>(".scene-comfynode-paramchip")!.click(); }); // 조절 칸 창 고정(Jay 11-26)
+  expect(host.querySelectorAll(".scene-comfynode-param").length).toBe(2);
   expect(selects()).toBe(0); // 목록 없이 저장돼 글 칸
   await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
   parses[0].resolve({ node_count: 1, candidates: [] }); // ComfyUI 가 아직 꺼져 있다 — 목록 없음

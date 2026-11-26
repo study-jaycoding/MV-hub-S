@@ -77,6 +77,41 @@ function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = w
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
 
+it("조절 칸은 카드 안엔 한 줄 · 올리면 카드 밑에 잠깐 뜨고 · 누르면 고정 · ✕·Esc 로 닫힌다(Jay 11-26)", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramValues: { "1|seed": 7 },
+    params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
+  const outer = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"] .scene-comfynode')!;
+  const pop = () => view.container.querySelector<HTMLElement>(".scene-comfynode-pop");
+  const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+  const hover = (target: Element, on: boolean) => act(() => {
+    target.dispatchEvent(new MouseEvent(on ? "mouseover" : "mouseout", { bubbles: true, relatedTarget: document.body }));
+  });
+  expect(outer.querySelector(".scene-comfynode-param")).toBeNull(); // 카드 안엔 칸 줄이 없다
+  expect(outer.querySelector(".scene-comfynode-paramchip")?.textContent).toContain("조절 칸 1");
+  hover(outer, true); await wait(220);
+  expect(pop()).not.toBeNull();
+  expect(pop()!.classList.contains("pinned")).toBe(false);
+  hover(outer, false); await wait(380);
+  expect(pop()).toBeNull(); // 벗어나면 닫힌다
+  hover(outer, true); await wait(220);
+  const number = pop()!.querySelector<HTMLInputElement>('input[type="number"]')!;
+  act(() => number.focus());
+  hover(outer, false); await wait(380);
+  expect(pop()).not.toBeNull(); // 창 안에 초점이 있으면 안 닫힌다
+  act(() => number.blur());
+  click(outer.querySelector(".scene-comfynode-paramchip")!);
+  expect(pop()!.classList.contains("pinned")).toBe(true);
+  hover(outer, false); await wait(380);
+  expect(pop()).not.toBeNull(); // 고정은 벗어나도 남는다
+  act(() => { pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(pop()).toBeNull();
+  click(outer.querySelector(".scene-comfynode-paramchip")!);
+  click(pop()!.querySelector('[aria-label="조절 칸 닫기"]')!);
+  expect(pop()).toBeNull();
+  act(() => actions.current?.flushPending());
+  expect(saved).not.toHaveBeenCalled(); // 열고 닫기만으로 저장되지 않는다
+});
+
 it("카드 머리 단추는 IN·P·API·↻ 순서다(Jay 11-26)", async () => {
   await mount();
   const head = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-actions')!;
@@ -235,6 +270,10 @@ it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는
 const row = (key: string) => inside()!.querySelector<HTMLElement>(`[data-param-key="${key}"]`)!;
 const dot = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-dot")!;
 const valueButton = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-value")!;
+/** 바깥 카드의 조절 칸은 카드 밑 창에 있다(Jay 11-26) — '조절 칸' 단추를 눌러 고정해 연다. */
+function openParams() {
+  if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-paramchip")!);
+}
 const cfg = () => screen.current!.snapshot().cards.find((item) => item.id === "comfy")!.comfyCfg!;
 function inputValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   act(() => {
@@ -260,6 +299,7 @@ it("점은 카드 칸과 choices를 만들고 끌 때 수동값은 남기며 Und
   await act(async () => { parses[0].resolve(parsed); });
   click(dot("1|seed"));
   expect(cfg().params).toEqual([{ key: "1|seed", label: "시드", type: "number", choices: [7, 9] }]);
+  openParams();
   expect(view.container.querySelector(".scene-comfynode-param select")?.textContent).toContain("9");
   click(valueButton("1|seed"));
   const select = row("1|seed").querySelector<HTMLSelectElement>("select")!;
@@ -445,6 +485,7 @@ it("저장한 씬으로 보드를 다시 열어도 점·수동값과 바깥 칸�
   expect(cfg().paramExposed).toEqual(["1|seed"]);
   expect(cfg().paramValues).toEqual({ "1|seed": 14 });
   expect(valueButton("1|seed").textContent).toContain("14");
+  openParams();
   expect(view.container.querySelector<HTMLInputElement>('.scene-comfynode-param input[type="number"]')?.value).toBe("14");
 });
 

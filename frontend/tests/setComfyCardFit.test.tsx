@@ -122,7 +122,7 @@ it("SET — 넉넉한 카드는 줄이지 않고, 사용자가 줄인 높이는 
   expect(cardEl("s").style.height).toBe("80px");
 });
 
-it("Comfy — 빈 노드는 로고와 API 단추만(안내 글 없음) · 파라미터 창에서 고른 줄이 넘치면 모두 보이게 늘어난다", async () => {
+it("Comfy — 빈 노드는 로고와 API 단추만(안내 글 없음) · 조절 칸은 카드 밑 창이라 많아도 카드가 늘어나지 않는다(Jay 11-26, 10-30 규칙을 대신)", async () => {
   await open({ id: "e", kind: "comfy", x: 400, y: 0, w: 210, h: 190, comfyCfg: { status: "idle" } });
   const empty = cardEl("e").querySelector(".scene-comfynode-empty")!;
   expect(empty.querySelector("img.scene-comfynode-empty-logo")).not.toBeNull();
@@ -134,7 +134,9 @@ it("Comfy — 빈 노드는 로고와 API 단추만(안내 글 없음) · 파라
   fixture.cfg = { ...base, params: ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, label: key, type: "text" as const })) };
   await act(async () => { cardEl("c").querySelector<HTMLElement>('button[title="파라미터 선택"]')!.click(); });
   await act(async () => { host.querySelector<HTMLElement>(".stub-comfy-save")!.click(); });
-  // 본문 126, 내용 40 + 22×6 = 172 → 46 넘침 → 176
-  expect(cardEl("c").style.height).toBe("176px");
-  expect(saved.find((card) => card.id === "c")).toMatchObject({ h: 176 });
+  // 조절 칸 6줄은 카드 안이 아니라 카드 밑 창에 있다 — 본문 내용은 그대로라 넘치지 않는다
+  expect(cardEl("c").style.height).toBe("130px");
+  expect(cardEl("c").querySelector(".scene-comfynode-body .scene-comfynode-param")).toBeNull();
+  await act(async () => { cardEl("c").querySelector<HTMLElement>(".scene-comfynode-paramchip")!.click(); });
+  expect(cardEl("c").querySelectorAll(".scene-comfynode-pop .scene-comfynode-param")).toHaveLength(6);
 });

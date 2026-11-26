@@ -1043,6 +1043,25 @@
 .scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
+/* 조절 칸 — 카드 안엔 한 줄, 칸은 카드 밑 창(Jay 11-26 시안). 고른 카드면 Generate 막대(top 100%+8 · 높이 약 38) 밑. */
+.scene-comfynode-paramrow { display: flex; align-items: center; gap: 6px; min-height: 24px; flex-wrap: wrap; }
+.scene-comfynode-paramchip {
+  border: 1px dashed var(--border2); border-radius: 8px; background: transparent; color: var(--muted);
+  font: inherit; font-size: 10.5px; padding: 3px 8px; cursor: pointer;
+}
+.scene-comfynode-paramchip:hover, .scene-comfynode-paramchip[aria-expanded="true"] { border-style: solid; border-color: var(--pc); color: var(--pc); }
+.scene-comfynode-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% + 8px); z-index: 15; min-width: 200px; box-sizing: border-box;
+  background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); padding: 6px 8px 8px;
+}
+.scene-comfynode-pop.below-bar { top: calc(100% + 54px); }
+.scene-comfynode-pop.pinned { border-color: var(--pc); }
+.scene-comfynode-pophd { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); padding: 0 0 5px; }
+.scene-comfynode-pophd b { flex: 1; color: var(--text); }
+.scene-comfynode-pophd button {
+  border: 1px solid var(--border2); border-radius: 6px; background: transparent; color: var(--text); font: inherit; padding: 1px 6px; cursor: pointer;
+}
+.scene-comfynode-pophd button[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
 .scene-comfynode-param {
   display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: 10.5px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);

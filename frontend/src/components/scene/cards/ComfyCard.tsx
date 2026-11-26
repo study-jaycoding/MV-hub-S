@@ -5,7 +5,7 @@
 import { ownEntry } from "../../../lib/ownEntry";
 import { comfyChangedKeys, comfyFileValues, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
 import { useT } from "../../../lib/i18n";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -148,6 +148,25 @@ export function ComfyCard({
   const values = { ...fileValues, ...cfg?.paramValues };
   const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, cfg?.paramExposed).length;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  // 조절 칸 창(Jay 11-26 시안) — 카드 안엔 '조절 칸 N' 한 줄만. 올리면 잠깐(0.15초 뒤 뜸 · 벗어나면 0.3초 뒤 닫힘 · 창 안에 초점이 있으면
+  //  안 닫힘), 누르면 고정. 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
+  const [paramsPop, setParamsPop] = useState<"closed" | "hover" | "pinned">("closed");
+  const popRef = useRef<HTMLDivElement>(null);
+  const popTimer = useRef<number | undefined>(undefined);
+  const popHover = useRef(false);
+  useEffect(() => () => window.clearTimeout(popTimer.current), []);
+  const popIn = () => {
+    popHover.current = true;
+    window.clearTimeout(popTimer.current);
+    popTimer.current = window.setTimeout(() => setParamsPop((state) => state === "closed" ? "hover" : state), 150);
+  };
+  const popOut = () => {
+    popHover.current = false;
+    window.clearTimeout(popTimer.current);
+    popTimer.current = window.setTimeout(() => setParamsPop((state) =>
+      state === "hover" && !popRef.current?.contains(document.activeElement) ? "closed" : state), 300);
+  };
+  const togglePin = () => { window.clearTimeout(popTimer.current); setParamsPop((state) => state === "pinned" ? "closed" : "pinned"); };
   // 텍스트가 '연결'돼 있으면(내용 유무 무관) 노출된 text 파라미터 입력칸을 비활성화하고, 연결된
   //  텍스트(라이브)를 표시한다. 실행 시 그 값이 자동 주입된다(내가 텍스트 노드에 적으면 그대로 반영).
   // 이 워크플로가 받을 수 있는 '텍스트 입력' 필드(Text Multiline 등) — 연결 무관. model·resolution 등
@@ -191,7 +210,7 @@ export function ComfyCard({
   return (
     <>
       <div className="scene-card-hd comfy scene-card-hd-float">Comfy</div>
-      <div className="scene-card-inner scene-comfynode">
+      <div className="scene-card-inner scene-comfynode" onMouseEnter={params.length ? popIn : undefined} onMouseLeave={params.length ? popOut : undefined}>
         {!cfg?.content ? (
           <div
             className="scene-comfynode-empty"
@@ -420,67 +439,15 @@ export function ComfyCard({
                 </div>
               );
             })()}
-            {changedCount > 0 && <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
-              onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
-            {params.length > 0 && (
-              <div className="scene-comfynode-params">
-                {params.map((p) => {
-                  const v = values[p.key];
-                  return (
-                    <div key={p.key} className="scene-comfynode-param">
-                      <label title={p.label}>{p.label}</label>
-                      {p.type === "bool" ? (
-                        <input
-                          type="checkbox"
-                          checked={!!v}
-                          onMouseDown={stop}
-                          onChange={(e) => actions.setComfyParam(card.id, p.key, e.target.checked)}
-                          onBlur={() => actions.flushPending()}
-                        />
-                      ) : p.choices && p.choices.length ? (
-                        <select
-                          value={String(v ?? "")}
-                          onMouseDown={stop}
-                          onChange={(e) => {
-                            const orig = p.choices?.find((ch) => String(ch) === e.target.value);
-                            actions.setComfyParam(card.id, p.key, orig ?? e.target.value);
-                          }}
-                          onBlur={() => actions.flushPending()}
-                        >
-                          {p.choices.map((ch) => (
-                            <option key={String(ch)} value={String(ch)}>
-                              {String(ch)}
-                            </option>
-                          ))}
-                        </select>
-                      ) : p.type === "number" ? (
-                        <ComfyNumberInput
-                          value={v == null ? null : (v as number)}
-                          onChange={(next) => actions.setComfyParam(card.id, p.key, next)}
-                          onBlur={() => actions.flushPending()}
-                        />
-                      ) : p.type === "text" && drivenKeys.has(p.key) ? (
-                        // 텍스트가 연결됨 → 비활성 + 연결된 텍스트 표시(실행 시 이 값이 자동 주입).
-                        <input
-                          type="text"
-                          className="driven"
-                          value={linkedText}
-                          placeholder="연결된 텍스트"
-                          disabled
-                          title="텍스트가 연결됨 — 연결한 텍스트 노드의 값이 자동 입력됩니다(연결을 끊으면 다시 편집 가능)"
-                        />
-                      ) : (
-                        <input
-                          type="text"
-                          value={String(v ?? "")}
-                          onMouseDown={stop}
-                          onChange={(e) => actions.setComfyParam(card.id, p.key, e.target.value)}
-                          onBlur={() => actions.flushPending()}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+            {(params.length > 0 || changedCount > 0) && (
+              <div className="scene-comfynode-paramrow">
+                {params.length > 0 && (
+                  <button className="scene-comfynode-paramchip" aria-expanded={paramsPop !== "closed"} onMouseDown={stop}
+                    title="조절 칸 — 올리면 잠깐 보이고, 누르면 고정"
+                    onClick={(event) => { event.stopPropagation(); togglePin(); }}>⚙ 조절 칸 {params.length}</button>
+                )}
+                {changedCount > 0 && <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
+                  onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
               </div>
             )}
             {/* 현재 상태 — 실행 중이면 생성카드와 같은 웨이브(생성중), 아니면 대기/완료/실패 텍스트. */}
@@ -581,6 +548,84 @@ export function ComfyCard({
           >
             {isRunning ? "실행 중" : "Generate ▶"}
           </button>
+        </div>
+      )}
+      {params.length > 0 && paramsPop !== "closed" && (
+        // 조절 칸 창 — 카드 밑(고른 카드면 Generate 막대 밑). 값 저장·flush 는 카드 안에 있던 때와 같다.
+        <div ref={popRef} className={"scene-comfynode-pop" + (cfg?.content && sel ? " below-bar" : "") + (paramsPop === "pinned" ? " pinned" : "")}
+          role="dialog" aria-label="조절 칸" onMouseEnter={popIn} onMouseLeave={popOut} onMouseDown={stop} onDoubleClick={stop}
+          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setParamsPop("closed"); } }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget) && !popHover.current) setParamsPop((state) => state === "hover" ? "closed" : state);
+          }}>
+          <div className="scene-comfynode-pophd">
+            <b>조절 칸 {params.length}</b>
+            <button aria-pressed={paramsPop === "pinned"} onClick={(event) => { event.stopPropagation(); togglePin(); }}>
+              {paramsPop === "pinned" ? "고정됨" : "고정"}
+            </button>
+            {paramsPop === "pinned" && (
+              <button aria-label="조절 칸 닫기" onClick={(event) => { event.stopPropagation(); setParamsPop("closed"); }}>✕</button>
+            )}
+          </div>
+          <div className="scene-comfynode-params">
+            {params.map((p) => {
+              const v = values[p.key];
+              return (
+                <div key={p.key} className="scene-comfynode-param">
+                  <label title={p.label}>{p.label}</label>
+                  {p.type === "bool" ? (
+                    <input
+                      type="checkbox"
+                      checked={!!v}
+                      onMouseDown={stop}
+                      onChange={(e) => actions.setComfyParam(card.id, p.key, e.target.checked)}
+                      onBlur={() => actions.flushPending()}
+                    />
+                  ) : p.choices && p.choices.length ? (
+                    <select
+                      value={String(v ?? "")}
+                      onMouseDown={stop}
+                      onChange={(e) => {
+                        const orig = p.choices?.find((ch) => String(ch) === e.target.value);
+                        actions.setComfyParam(card.id, p.key, orig ?? e.target.value);
+                      }}
+                      onBlur={() => actions.flushPending()}
+                    >
+                      {p.choices.map((ch) => (
+                        <option key={String(ch)} value={String(ch)}>
+                          {String(ch)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : p.type === "number" ? (
+                    <ComfyNumberInput
+                      value={v == null ? null : (v as number)}
+                      onChange={(next) => actions.setComfyParam(card.id, p.key, next)}
+                      onBlur={() => actions.flushPending()}
+                    />
+                  ) : p.type === "text" && drivenKeys.has(p.key) ? (
+                    // 텍스트가 연결됨 → 비활성 + 연결된 텍스트 표시(실행 시 이 값이 자동 주입).
+                    <input
+                      type="text"
+                      className="driven"
+                      value={linkedText}
+                      placeholder="연결된 텍스트"
+                      disabled
+                      title="텍스트가 연결됨 — 연결한 텍스트 노드의 값이 자동 입력됩니다(연결을 끊으면 다시 편집 가능)"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      value={String(v ?? "")}
+                      onMouseDown={stop}
+                      onChange={(e) => actions.setComfyParam(card.id, p.key, e.target.value)}
+                      onBlur={() => actions.flushPending()}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
       {/* 미디어 입력(레퍼런스/생성물 → LoadImage/LoadVideo)=ref 레인. 텍스트 파라미터가 노출돼 있으면
