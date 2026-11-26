@@ -241,21 +241,11 @@ export function ComfyCard({
                 {cfg.name || "workflow"} · {cfg.nodeCount || 0}노드
               </span>
               <span className="scene-comfynode-actions">
+                {/* 순서 IN · P · API · ↻ (Jay 11-26) */}
                 <button
-                  className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로"
+                  className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로 (I)"
                   onMouseDown={stop} onClick={(e) => { e.stopPropagation(); actions.enterComfy(card.id); }}
-                >안으로</button>
-                <button
-                  className="scene-comfynode-act"
-                  title="다른 API(.json)로 교체"
-                  onMouseDown={stop}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    actions.pickComfyFile(card.id);
-                  }}
-                >
-                  API
-                </button>
+                >IN</button>
                 <button
                   className="scene-comfynode-act"
                   title="파라미터 선택"
@@ -266,6 +256,17 @@ export function ComfyCard({
                   }}
                 >
                   P
+                </button>
+                <button
+                  className="scene-comfynode-act"
+                  title="다른 API(.json)로 교체"
+                  onMouseDown={stop}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    actions.pickComfyFile(card.id);
+                  }}
+                >
+                  API
                 </button>
                 <button
                   className="scene-comfynode-act"

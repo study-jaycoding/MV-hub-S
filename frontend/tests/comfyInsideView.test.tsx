@@ -72,12 +72,40 @@ async function mount(scene = initial) {
   saved.mockClear();
 }
 const inside = () => view.container.querySelector(".comfy-inside");
-const enter = () => click(button(view.container, "안으로"));
+const enter = () => click(button(view.container, "IN"));
 function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = window) {
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
 
-it("카드 더블클릭과 안으로 버튼으로 들어가고 U·밖으로·경로로 나와도 보드·카메라와 저장은 그대로다", async () => {
+it("카드 머리 단추는 IN·P·API·↻ 순서다(Jay 11-26)", async () => {
+  await mount();
+  const head = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-actions')!;
+  expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "API", "↻"]);
+});
+
+it("Comfy 카드 한 장을 고르고 I 를 누르면 들어가고 U 로 나오며, 저장·Undo 는 없다", async () => {
+  await mount({ ...initial, cards: [card, { id: "note", kind: "text", x: -300, y: 0, text: "메모" }] });
+  const pick = (id: string) => act(() => {
+    view.container.querySelector(`.scene-card[data-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+  });
+  pick("note");
+  key("i");
+  expect(inside()).toBeNull(); // Comfy 가 아닌 카드
+  key("a", { ctrlKey: true });
+  key("i");
+  expect(inside()).toBeNull(); // 둘을 골랐다
+  pick("comfy");
+  key("i");
+  expect(inside()).not.toBeNull();
+  key("u");
+  expect(inside()).toBeNull();
+  act(() => actions.current?.flushPending());
+  expect(saved).not.toHaveBeenCalled();
+});
+
+it("카드 더블클릭과 IN 버튼으로 들어가고 U·밖으로·경로로 나와도 보드·카메라와 저장은 그대로다", async () => {
   await mount();
   const board = view.container.querySelector(".scene-board");
   const canvas = view.container.querySelector<HTMLElement>(".scene-canvas")!;

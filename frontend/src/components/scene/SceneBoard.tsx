@@ -2432,6 +2432,13 @@ export function SceneBoard({
     onCutHeldChange: setCutHeld,
     onAlignHeldChange: setAlignHeld,
     onDelete: () => deleteCards([...selectedRef.current]),
+    onEnter: () => {
+      const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
+      const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;
+      if (card?.kind !== "comfy" || !card.comfyCfg?.content) return false;
+      enterComfy(card.id);
+      return true;
+    },
     // GPU 보기 모드 — 보는 키만(표식이 꺼져 있으면 넘기지 않아 지금과 같다)
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
   });
@@ -4326,7 +4333,7 @@ export function SceneBoard({
                 }}>
                   <div className="scene-comfynode-name">
                     <span className="scene-comfynode-nametext">{card.comfyCfg.name || "workflow"}</span>
-                    <button className="scene-comfynode-act" data-comfy-enter="" onClick={() => enterComfy(card.id)}>안으로</button>
+                    <button className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로 (I)" onClick={() => enterComfy(card.id)}>IN</button>
                   </div>
                 </div>
               ) : null}

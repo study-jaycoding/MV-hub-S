@@ -39,6 +39,8 @@ interface SceneKeyboardActions {
   /** A 를 누르고 있나 — 누른 채 왼쪽 끌기 = 고른 카드 줄 맞추기(가위 Y 와 같은 방식) */
   onAlignHeldChange: (held: boolean) => void;
   onDelete: () => void;
+  /** I — 고른 카드 한 장이 들어갈 수 있는 카드(워크플로 있는 Comfy)면 안으로 들어가고 참 */
+  onEnter?: () => boolean;
   /** GPU 보기 모드(features/canvas/gpu) — 참이면 보는 키(Esc·F 화면 맞춤·모드 바꾸기)만 받고 나머지 보드 키는 거절 안내 */
   isViewMode?: () => boolean;
   onViewRefuse?: () => void;
@@ -94,6 +96,10 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           return;
         }
         const intent = sceneKeyIntent(event, { pickerOpen: false, selectionCount: current.selectionCount() }, matchShortcut);
+        if (intent?.type === "enter") { // 들어가 보기는 보는 동작이다(안은 보기 전용)
+          if (!event.repeat && current.onEnter?.()) event.preventDefault();
+          return;
+        }
         const copy = sceneCopyShortcut(event, current.selectionCount());
         if (intent || copy) {
           event.preventDefault(); // 전체 선택이면 브라우저의 글자 전체 선택도 막는다
@@ -217,6 +223,9 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
         case "delete":
           event.preventDefault();
           current.onDelete();
+          return;
+        case "enter":
+          if (!event.repeat && current.onEnter?.()) event.preventDefault();
           return;
         case "escape":
           return;

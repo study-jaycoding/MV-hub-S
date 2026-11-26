@@ -108,6 +108,18 @@ describe("scene keyboard intent", () => {
     expect(sceneKeyIntent(key("a"), ctx, arrangeIsH)).toEqual({ type: "align-start" });
   });
 
+  it("I 는 한 장만 골랐을 때 들어가기 — 노드 고르기 메뉴의 I(Input)·수식키·지정 단축키가 먼저다(Jay 11-26)", () => {
+    const one = { pickerOpen: false, selectionCount: 1 };
+    expect(sceneKeyIntent(key("i"), one)).toEqual({ type: "enter" });
+    expect(sceneKeyIntent(key("I", { shiftKey: true }), one)).toEqual({ type: "enter" });
+    expect(sceneKeyIntent(key("i"), { pickerOpen: false, selectionCount: 0 })).toBeNull();
+    expect(sceneKeyIntent(key("i"), { pickerOpen: false, selectionCount: 2 })).toBeNull();
+    expect(sceneKeyIntent(key("i", { ctrlKey: true }), one)).toBeNull();
+    expect(sceneKeyIntent(key("i"), { pickerOpen: true, selectionCount: 1 })).toEqual({ type: "create-node", kind: "input" });
+    const redIsI = (event: SceneKeyLike, shortcut: string) => shortcut === "colorRed" && event.key === "i";
+    expect(sceneKeyIntent(key("i"), one, redIsI)).toEqual({ type: "color", color: "red" });
+  });
+
   it("연결 키(기본 c)는 두 카드 이상에서 연결이고 Delete는 선택 삭제다", () => {
     const connectIsC = (event: SceneKeyLike, shortcut: string) => shortcut === "boardConnect" && event.key === "c";
     expect(sceneKeyIntent(key("c"), { pickerOpen: false, selectionCount: 2 }, connectIsC)).toEqual({ type: "connect" });

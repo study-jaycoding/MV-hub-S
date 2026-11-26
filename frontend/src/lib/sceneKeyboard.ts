@@ -33,6 +33,7 @@ export type SceneKeyIntent =
   | { type: "tag" }
   | { type: "cut-start" }
   | { type: "align-start" }
+  | { type: "enter" }
   | { type: "delete" };
 
 export type SceneEscapeTarget = "color" | "picker" | "popup" | "selection" | null;
@@ -162,6 +163,8 @@ export function sceneKeyIntent(
   if (plain && lower === "y") return { type: "cut-start" };
   // 줄 맞추기 — A 를 누르고 있는 동안 왼쪽 끌기(후디니식, Jay 11-26). 자동 정렬은 H(boardArrange)로 옮겼고 A 는 고정 키다(lib/shortcuts RESERVED).
   if (plain && lower === "a") return { type: "align-start" };
+  // I = 고른 Comfy 카드 안으로(어셋 그래프의 I 와 같다, Jay 11-26 — 나오기 U 는 안쪽 화면이 받는다). 노드 고르기 메뉴의 I(Input)·지정 단축키가 먼저다.
+  if (plain && lower === "i" && context.selectionCount === 1) return { type: "enter" };
   if (key === "Delete" && context.selectionCount > 0) return { type: "delete" };
   return null;
 }
