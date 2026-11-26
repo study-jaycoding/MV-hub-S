@@ -26,9 +26,11 @@ import {
   generationListMeta,
   generationStatusLabelFor,
   generationStatusTitle,
+  isRecoveryRequired,
 } from "../lib/generationDisplay";
 import { InlinePromptRefs, hasInlinePromptRefs } from "./common/InlinePromptRefs";
 import { GenerationReviewOverlay } from "./generation/GenerationReviewOverlay";
+import { RecoveryMemo } from "./generation/RecoveryMemo";
 import { ReviewPicker } from "./generation/ReviewPicker";
 import { FinalStar } from "./generation/reviewOptions";
 import { applyWorkspaceReview, canOpenWorkspaceReview, canShowShareAction, reviewTargets, reviewState, workspaceReviewAllowed, workspaceReviewOptions, type ReviewAction } from "../lib/generationReview";
@@ -184,7 +186,8 @@ function GenerationCardImpl({
   const thumb = thumbOf(gen, thumbSize ?? 512);
   const isList = layout === "list";
   // 테두리의 상태색(공유 라임·보류 빨강·최종 골드·실패 빨강) — 휴지통 카드는 상태 표시 대상이 아니다. 실패·차단은 공유될 수 없어 검토 상태와 겹치지 않는다.
-  const failed = gen.status === "failed" || gen.status === "nsfw";
+  // 제출 확인 필요는 실패로 끝난 것도 빨간 틀이 아니라 확인 쪽지로 보인다(Jay 2026-11-26)
+  const failed = (gen.status === "failed" || gen.status === "nsfw") && !isRecoveryRequired(gen);
   const stateClass = gen.deleted ? "" : failed ? "failed" : reviewState(gen) === "unshared" ? "" : reviewState(gen);
   const videoRef = useRef<HTMLVideoElement>(null);
   // T 버튼 → 적용된 태그 목록 팝업(보기/✕삭제). 태그 '입력'은 # 키(editingField) 로만 — 에셋과 동일.
@@ -408,7 +411,7 @@ function GenerationCardImpl({
         onError={() => setBroken(true)}
         fallback={
           <div
-            className={`thumb-placeholder status-${gen.status}`}
+            className={`thumb-placeholder status-${gen.status}` + (isRecoveryRequired(gen) ? " recovery" : "")}
             title={
               generationStatusTitle(
                 gen.status,
@@ -420,7 +423,10 @@ function GenerationCardImpl({
               )
             }
           >
-            {gen.status === "running" || gen.status === "pending" ? (
+            {isRecoveryRequired(gen) ? (
+              // 제출 확인 필요 — 생성 중 로고·실패 ⚠ 대신 멈춘 확인 쪽지(Jay 2026-11-26 시안 A)
+              <RecoveryMemo gen={gen} />
+            ) : gen.status === "running" || gen.status === "pending" ? (
               // 로고 아래에 캔버스 카드와 같은 단계 문구를 함께 보여준다(2026-09-15 Jay).
               // 더 자세한 것(힉스필드 상태·마지막/다음 확인·오류)은 위 title 툴팁과 정보창에 있다.
               <span className="gen-generating gen-comfy-pending">

@@ -173,6 +173,35 @@ export function generationStatusLabelFor(
   return isVerifying(status, error) ? t("확인 중") : generationStatusLabel(status);
 }
 
+// '제출 확인 필요' 카드 — 외부 제출 여부를 모르는 요청(자동 재실행 안 함). 정보창(InfoPopup)과 같은 판별이다.
+//  status 가 running 으로 남아 있어도 '생성 중' 그림을 쓰지 않는다(Jay 2026-11-26 — 진짜 생성과 헷갈림). 결론 칸은 설명용일 뿐 판별에 안 쓴다.
+export function isRecoveryRequired(g: Pick<Generation, "status" | "execution_phase">): boolean {
+  return g.execution_phase === "recovery_required" && !["done", "nsfw", "canceled"].includes(g.status);
+}
+
+export interface RecoveryCardText { title: string; sub: string; issue: boolean; note: string; tone: "" | "warn" | "info" }
+
+// 확인 쪽지 글자 — 제목 · 원인 제목(분류했을 때) 또는 '자동 재실행 안 함' · 자동 조사 결론 한 줄(정보창 안내와 같은 뜻, 없는 기능·보장 못 하는 말은 안 쓴다)
+export function recoveryCardText(
+  g: Pick<Generation, "status" | "error" | "execution_phase" | "recovery_probe_status">,
+): RecoveryCardText {
+  const issue = generationIssueFor(g.status, g.error, g.execution_phase);
+  const probe = g.recovery_probe_status;
+  const note =
+    probe === "unreachable" ? t("자동 확인 불가 · 필요 없으면 지우기")
+      : probe === "multiple" ? t("후보 여러 개 · Higgsfield 에서 확인")
+        : probe === "no_match" ? t("외부 작업 못 찾음 · 직접 확인")
+          : probe === "unique" ? t("작업 후보 발견 · 연결 확인 필요")
+            : "";
+  return {
+    title: t("제출 여부 미확인"),
+    sub: issue ? issue.title : t("자동 재실행 안 함"),
+    issue: !!issue,
+    note,
+    tone: probe === "unreachable" ? "warn" : probe === "multiple" || probe === "unique" ? "info" : "",
+  };
+}
+
 export function generationStatusTitle(
   status: string,
   error: string | null,

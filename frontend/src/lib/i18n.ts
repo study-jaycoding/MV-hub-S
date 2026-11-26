@@ -1441,6 +1441,13 @@ const EN: Record<string, string> = {
   "조치 필요": "Action needed",
   "HF 확인 필요": "Check HF",
   "제출 확인 필요": "Submission check needed",
+  // 제출 확인 필요 카드의 확인 쪽지(lib/generationDisplay recoveryCardText)
+  "제출 여부 미확인": "Submission unconfirmed",
+  "자동 재실행 안 함": "No auto-retry",
+  "외부 작업 못 찾음 · 직접 확인": "No external job found · check manually",
+  "후보 여러 개 · Higgsfield 에서 확인": "Several candidates · check in Higgsfield",
+  "자동 확인 불가 · 필요 없으면 지우기": "Can't check automatically · delete if not needed",
+  "작업 후보 발견 · 연결 확인 필요": "Job candidate found · link pending",
   // 오류 원인 안내 — 원문은 보존하고 화면에 붙이는 안내만 번역한다.
   "크레딧 한도 초과": "Credit limit reached",
   "워크스페이스 그룹의 월간 크레딧 사용 한도에 도달했습니다.":

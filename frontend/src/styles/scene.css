@@ -1112,6 +1112,14 @@
 /* Hide failed(필터 단추 창) — 캔버스에서는 실패·차단 칸을 흐리게(다른 캔버스 필터의 흐림 .linb-node.dimmed 와 같은 값 · 노드는 그대로) */
 .scene-genfail.dimmed { opacity: 0.12; }
 .scene-genfail.dimmed:hover { opacity: 0.6; }
+/* 제출 확인 필요 — 확인 쪽지(generations.css .recovery-memo, Jay 2026-11-26). 빗금은 생성 칸의 남색 대신 옅은 앰버, 안쪽 점선 틀 */
+.scene-card-genbody.scene-genrecovery {
+  padding: 8px;
+  background: repeating-linear-gradient(135deg, rgba(231, 169, 60, 0.07) 0 10px, rgba(231, 169, 60, 0) 10px 20px), #0c0d11;
+  outline: 1.5px dashed rgba(231, 169, 60, 0.7); outline-offset: -5px;
+}
+.scene-genrecovery.dimmed { opacity: 0.12; }
+.scene-genrecovery.dimmed:hover { opacity: 0.6; }
 .scene-genempty-logo {
   position: absolute; inset: 0; margin: auto; width: 70%; height: 70%; object-fit: contain;
   opacity: 0.16; filter: grayscale(1) brightness(1.7); pointer-events: none; user-select: none;
