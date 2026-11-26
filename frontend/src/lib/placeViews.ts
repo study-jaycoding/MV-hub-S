@@ -14,6 +14,7 @@ export interface PlaceView {
   fill?: boolean;
   folders?: boolean;
   masonry?: boolean; // 카드 보기 Layout — true = Masonry(그림 비율 줄), 없거나 false = Square
+  graph?: boolean; // 어셋 [그래프] 보기(Jay 2026-11-25) — 켜면 모음/전체 대신 그래프. 없거나 false = 꺼짐
 }
 export type PlaceViews = Readonly<Record<string, PlaceView>>;
 
@@ -39,6 +40,7 @@ export function parsePlaceViews(raw: unknown): PlaceViews {
       ...(typeof view.fill === "boolean" ? { fill: view.fill } : {}),
       ...(typeof view.folders === "boolean" ? { folders: view.folders } : {}),
       ...(typeof view.masonry === "boolean" ? { masonry: view.masonry } : {}),
+      ...(typeof view.graph === "boolean" ? { graph: view.graph } : {}),
     };
   }
   return views;

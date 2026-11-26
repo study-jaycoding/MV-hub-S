@@ -5,6 +5,7 @@ import { downloadGeneration, downloadName } from "../../lib/download";
 import { thumbOf } from "../../lib/media";
 import { generationStatusLabelFor, generationStatusTitle } from "../../lib/generationDisplay";
 import { useT } from "../../lib/i18n";
+import { getBinding, prettyBinding } from "../../lib/shortcuts";
 import { inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
 import { canOpenWorkspaceReview, canShowShareAction, reviewState, workspaceReviewAllowed, workspaceReviewOptions, type ReviewAction, type ReviewFilter } from "../../lib/generationReview";
 import type { Generation, InfoTarget, PreviewTarget } from "../../types";
@@ -99,7 +100,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
       }
       style={{ left: x, top: y, width, height }}
       // 줄마다 한 가지 — 프롬프트(“ 로 묶어 설명 창이 나누지 않게) · 조작 키 두 줄(캔버스 설명 창 NodeTip, Jay 2026-10-30)
-      title={`“${generation.prompt.slice(0, 80)}”\n클릭 = 선택 · 드래그 = 옮기기(여럿 골랐으면 함께) · 더블클릭 = 미리보기\n휠클릭 = 정보 · D = 비활성 · L = 자동 정렬 · 배경 드래그 = 여러 개 고르기`}
+      title={`“${generation.prompt.slice(0, 80)}”\n클릭 = 선택 · 드래그 = 옮기기(여럿 골랐으면 함께) · 더블클릭 = 미리보기\n휠클릭 = 정보 · ${prettyBinding(getBinding("boardDisable"))} = 비활성 · ${prettyBinding(getBinding("boardArrange"))} = 자동 정렬 · 배경 드래그 = 여러 개 고르기`}
       onMouseEnter={(e) => {
         const video = e.currentTarget.querySelector("video") as HTMLVideoElement | null;
         if (video) {

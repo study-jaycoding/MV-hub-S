@@ -100,7 +100,7 @@ it("프롬프트 도크(Ctrl+K) — 길게 눌러도 한 번만 여닫는다", (
 it("캔버스의 Tab(노드 선택기) — 길게 눌러도 한 번만 여닫고, 첫 누름을 캔버스가 썼으면 반복이 초점을 옮기지 않는다", () => {
   type Actions = Parameters<typeof useSceneKeyboardShortcuts>[0];
   const onTogglePicker = vi.fn(() => true);
-  const base = { isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => false, isPickerOpen: () => false, selectionCount: () => 0, onTogglePicker, onCutHeldChange: () => {} };
+  const base = { isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => false, isPickerOpen: () => false, selectionCount: () => 0, onTogglePicker, onCutHeldChange: () => {}, onAlignHeldChange: () => {} };
   const actions = new Proxy(base, {
     get: (target, name) => (name in target ? target[name as keyof typeof target] : () => { throw new Error(`unexpected action: ${String(name)}`); }),
   }) as unknown as Actions;

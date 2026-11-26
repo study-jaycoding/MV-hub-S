@@ -1,8 +1,46 @@
 import { describe, it, expect } from "vitest";
-import { arrangeNodes } from "../src/lib/sceneLayout";
+import { alignNodes, alignWayOf, arrangeNodes } from "../src/lib/sceneLayout";
 import type { LayoutNode, LayoutLink } from "../src/lib/sceneLayout";
 
 const N = (id: string, x: number, y: number): LayoutNode => ({ id, x, y, w: 150, h: 100 });
+
+describe("alignNodes — A 누른 채 끌기 줄 맞추기(후디니식, Jay 11-26)", () => {
+  // 크기가 다른 카드 셋: 기준 b 가 가운데, a 는 왼쪽 위, c 는 오른쪽 아래
+  const nodes: LayoutNode[] = [{ id: "a", x: 0, y: 50, w: 100, h: 60 }, { id: "b", x: 300, y: 200, w: 150, h: 100 }, { id: "c", x: 700, y: 400, w: 80, h: 120 }];
+  it("오른쪽 = 기준 그대로, 나머지는 지금 x 순서로 기준 오른쪽에 틈 40 두고 붙고 윗변을 맞춘다", () => {
+    expect(alignNodes(nodes, "b", "x+")).toEqual({ b: { x: 300, y: 200 }, a: { x: 490, y: 200 }, c: { x: 630, y: 200 } });
+  });
+  it("왼쪽 = 기준 왼쪽으로 가까운(오른쪽에 있던) 것부터 — 화면 순서가 그대로 남는다", () => {
+    expect(alignNodes(nodes, "b", "x-")).toEqual({ b: { x: 300, y: 200 }, c: { x: 180, y: 200 }, a: { x: 40, y: 200 } });
+  });
+  it("아래·위 = 세로 한 줄, 왼변을 맞춘다", () => {
+    expect(alignNodes(nodes, "b", "y+", 10)).toEqual({ b: { x: 300, y: 200 }, a: { x: 300, y: 310 }, c: { x: 300, y: 380 } });
+    expect(alignNodes(nodes, "b", "y-", 10)).toEqual({ b: { x: 300, y: 200 }, c: { x: 300, y: 70 }, a: { x: 300, y: 0 } });
+  });
+  it("고른 카드끼리 연결이 있으면 연결 순서대로 열 — 입력 둘은 같은 열에 쌓고 받는 카드는 그 가운데 옆에, 기준은 그 자리(Jay 11-26 이미지 2)", () => {
+    // a·b → c (이미지 둘 → 리스트)
+    const flow: LayoutNode[] = [{ id: "a", x: 0, y: 0, w: 100, h: 60 }, { id: "b", x: 0, y: 200, w: 100, h: 80 }, { id: "c", x: 400, y: 100, w: 120, h: 100 }];
+    const links: LayoutLink[] = [{ from: "a", to: "c" }, { from: "b", to: "c" }];
+    // 받는 카드(c)를 누르고 왼쪽으로 끌면 입력이 왼쪽 열에 — 나머지 카드는 늘 끄는 방향 쪽
+    const left = alignNodes(flow, "c", "x-", 40, links);
+    expect(left).toEqual({ a: { x: 240, y: 66 }, b: { x: 240, y: 154 }, c: { x: 400, y: 100 } });
+    // 입력 열(66..234)의 가운데 = 리스트의 가운데(150) · 열 사이 60
+    expect([(66 + 154 + 80) / 2, 100 + 100 / 2, 400 - (240 + 100)]).toEqual([150, 150, 60]);
+    // 받는 카드에서 오른쪽으로 끌면 입력이 오른쪽에(전에는 반대편 — 위로 끌면 아래로 갔다, Jay 11-26)
+    expect(alignNodes(flow, "c", "x+", 40, links)).toEqual({ a: { x: 580, y: 66 }, b: { x: 580, y: 154 }, c: { x: 400, y: 100 } });
+    // 받는 카드에서 위로 끌면 입력 줄이 위에, 입력에서 아래로 끌면 받는 카드가 아래 가운데
+    const up = alignNodes(flow, "c", "y-", 40, links);
+    expect([up.a.y + 60, up.b.y + 80].every((bottom) => bottom <= up.c.y - 60)).toBe(true);
+    expect(up.c).toEqual({ x: 400, y: 100 });
+    expect(alignNodes(flow, "a", "y+", 40, links)).toEqual({ a: { x: 0, y: 0 }, b: { x: 128, y: 0 }, c: { x: 54, y: 140 } });
+    // 선택 밖으로 가는 연결만 있으면 연결이 없는 것과 같다(한 줄)
+    expect(alignNodes(flow, "a", "x+", 40, [{ from: "a", to: "zz" }])).toEqual(alignNodes(flow, "a", "x+"));
+  });
+  it("기준이 없으면 빈 결과 · 방향은 많이 움직인 축과 부호, 12px 안은 아직 없음", () => {
+    expect(alignNodes(nodes, "zz", "x+")).toEqual({});
+    expect([alignWayOf(5, 5), alignWayOf(30, 10), alignWayOf(-30, 10), alignWayOf(3, 40), alignWayOf(3, -40)]).toEqual([null, "x+", "x-", "y+", "y-"]);
+  });
+});
 
 describe("arrangeNodes", () => {
   it("연결 체인 A→B→C 는 왼→오른쪽 세 열로 배치(x 증가)", () => {
@@ -44,6 +82,15 @@ describe("arrangeNodes", () => {
     expect(pos.tl.x).toBeLessThan(pos.tr.x);
     expect(pos.bl.y).toBeGreaterThan(pos.tl.y);
     expect(pos.bl.x).toBe(pos.tl.x);
+  });
+
+  it("열끼리 세로 가운데를 맞춘다 — 받는 카드가 입력 두 장의 가운데 옆에(Jay 11-26 이미지 2, 전에는 윗변이 같아 맨 위에 붙었다)", () => {
+    const pos = arrangeNodes([N("a", 0, 0), N("b", 0, 300), N("c", 400, 0)], [{ from: "a", to: "c" }, { from: "b", to: "c" }]);
+    expect([pos.a.y, pos.b.y]).toEqual([0, 132]); // 입력 열 = 0..232
+    expect(pos.c.y).toBe(66); // (232 - 100) / 2 = 66 — 격자(22) 배수
+    expect(pos.c.y + 50).toBe((pos.a.y + pos.b.y + 100) / 2); // 가운데가 같다
+    const again = arrangeNodes([N("a", 0, 0), N("b", 0, 132), N("c", pos.c.x, 66)], [{ from: "a", to: "c" }, { from: "b", to: "c" }]);
+    expect(again).toEqual(pos); // 멱등
   });
 
   it("좌표는 격자(22)에 스냅", () => {

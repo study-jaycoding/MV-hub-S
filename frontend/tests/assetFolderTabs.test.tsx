@@ -101,6 +101,27 @@ it("폴더와 전체 보기의 레이아웃·맞춤을 따로 기억한다", asy
   expect(await contained()).toBe(true);
 });
 
+it("[그래프]는 직전의 모음/전체를 따른다 — 전체에서 가면 파일 카드, 모음에서 가면 폴더 카드(Jay 11-26, Codex 리뷰 지적 1)", async () => {
+  // 그래프는 판 크기를 잰 뒤에 카드를 그린다 — jsdom 은 0 이라 이 시험만 크기를 준다(assetGraph 시험과 같은 값)
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  try {
+    await mount();
+    const seg = (name: string) => [...host.querySelectorAll(".lib-cut-seg button")].find((el) => el.textContent === name)!;
+    const graphIds = () => [...host.querySelectorAll<HTMLElement>("[data-graph-card]")].map((el) => el.dataset.graphCard).sort();
+    await click(seg("전체"));
+    await click(seg("그래프"));
+    expect(graphIds()).toEqual(["assets/BG/beach.png", "assets/CH/매튜/a.png", "assets/CH/매튜/b.png", "assets/CH/미아/c.png"]);
+    expect(seg("그래프").getAttribute("aria-pressed")).toBe("true");
+    await click(seg("모음"));
+    await click(seg("그래프"));
+    expect(graphIds()).toEqual(["assets/BG", "assets/CH"]);
+  } finally {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  }
+});
+
 it("전체 파일 보기의 모양·날짜 구분·크기는 다른 폴더를 방문해도 그 자리에서 복원된다", async () => {
   const rootKey = JSON.stringify(["me", "", "P", "assets"]);
   const childKey = JSON.stringify(["me", "", "P", "assets/CH"]);
