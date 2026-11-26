@@ -7,10 +7,16 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-25
+updated: 2026-11-26
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+Comfy 안쪽 보기(1A): `frontend/src/lib/comfyWorkflow.ts`는 API JSON의 읽기 전용 노드·연결 해석, 큰 정수 표시와 기존 정렬 함수용 크기를 계산한다.
+`frontend/src/components/scene/ComfyInsideView.tsx`는 보드 위 그래프·소켓·값·경로와 화면 이동·확대·U 나가기를 맡는다.
+`SceneBoard.tsx`는 보드 세션을 유지하며 진입·메타 조회·늦은 응답 버림을 연결하고 `ComfyCard.tsx`에 안으로 단추를 둔다.
+`backend/app/services/comfy_workflow.py`·`backend/app/routers/comfy.py`의 `/parse`는 기존 조회 캐시에서 사용 클래스의 소켓 메타만 보강한다.
+`frontend/tests/comfyWorkflow.test.ts`·`frontend/tests/comfyInsideView.test.tsx`·`backend/tests/test_comfy_router.py`가 해석·배치·진입/나가기·지연 응답·오프라인 메타 계약을 검사한다. [설계·구현 기록](status/Comfy카드_안으로들어가기_설계_2026-11-26.md).
 
 프로젝트 이름 변경 1단계: `backend/app/repo/projects.py`가 옛·새 이름 영구 예약과 메타·코멘트·읽음의 원자 이동을 맡고,
 `backend/app/usecases/project_names.py`가 계정별 로컬 반영·수동 등록 보호·같은 경로의 복원 확인을 조립한다.
