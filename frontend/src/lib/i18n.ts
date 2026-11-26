@@ -1448,6 +1448,9 @@ const EN: Record<string, string> = {
   "후보 여러 개 · Higgsfield 에서 확인": "Several candidates · check in Higgsfield",
   "자동 확인 불가 · 필요 없으면 지우기": "Can't check automatically · delete if not needed",
   "작업 후보 발견 · 연결 확인 필요": "Job candidate found · link pending",
+  // 휴지통 카드의 미완료(lib/generationDisplay isStoppedByDelete)
+  "완료 전에 지움": "Deleted before finishing",
+  "생성이 끝나기 전에 지운 카드입니다. 휴지통에서는 진행 상태를 확인하지 않습니다.": "This card was deleted before it finished. Progress is not checked in the trash.",
   // 오류 원인 안내 — 원문은 보존하고 화면에 붙이는 안내만 번역한다.
   "크레딧 한도 초과": "Credit limit reached",
   "워크스페이스 그룹의 월간 크레딧 사용 한도에 도달했습니다.":

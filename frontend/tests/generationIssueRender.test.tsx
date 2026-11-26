@@ -448,6 +448,27 @@ describe("제출 확인 필요 카드 = 확인 쪽지", () => {
     expect(container.querySelector(".card.st-failed")).not.toBeNull();
   });
 
+  // Jay 2026-11-26 "휴지통 카드도 '생성 중' 안 보이게" — 휴지통 값은 지울 때의 사진(execution_phase 없음, 상태 갱신 안 함)
+  it("휴지통 카드(지운 running·pending)는 생성 중 로고·글자 없이 '완료 전에 지움' — 지우지 않은 생성 중은 그대로", async () => {
+    for (const status of ["running", "pending"] as const) {
+      await render(<GenerationCard {...libraryProps(generation({ status, execution_phase: null, error: unclassified, deleted: true }))} />);
+      const tile = required(".thumb-placeholder");
+      expect(tile.classList).toContain("stopped");
+      expect(container.querySelector(".gen-comfy-logo")).toBeNull();
+      expect(tile.textContent).toBe("완료 전에 지움");
+      expect(tile.title).toBe("생성이 끝나기 전에 지운 카드입니다. 휴지통에서는 진행 상태를 확인하지 않습니다.");
+    }
+    const image = [{ id: "a", generation_id: "issue-fixture", type: "image" as const, file_path: "/fixture.png", thumbnail_path: "/fixture.png", source_url: null, cached: false }];
+    await render(<GenerationCard {...libraryProps(generation({ execution_phase: null, deleted: true, assets: image }))} />);
+    expect(required(".status-pill").textContent).toBe("완료 전에 지움");
+    // 단계가 오는 지운 카드(메인 soft delete)는 확인 쪽지가 먼저 · 지우지 않은 생성 중은 로고
+    await render(<GenerationCard {...libraryProps(generation({ error: unclassified, deleted: true }))} />);
+    expect(container.querySelector(".recovery-memo")).not.toBeNull();
+    await render(<GenerationCard {...libraryProps(generation({ execution_phase: "tracking", error: null, deleted: false }))} />);
+    expect(container.querySelector(".gen-comfy-logo")).not.toBeNull();
+    expect(container.querySelector(".thumb-stopped")).toBeNull();
+  });
+
   it("캔버스 노드 — Hide failed 는 실패로 끝난 복구 카드만 흐린다(뜻 그대로)", async () => {
     const canvas = (g: Generation) => {
       const props = canvasProps(g);

@@ -143,6 +143,10 @@
   outline: 1.5px dashed rgba(231, 169, 60, 0.7); outline-offset: -6px;
 }
 .thumb-placeholder.recovery::before { content: none; }
+/* 휴지통 카드의 미완료(지울 때 running·pending) — 생성 중 앰버·로고 대신 멈춘 회색 '지운 그림'(캔버스 .scene-gendeleted 와 같은 색) */
+.thumb-placeholder.stopped, .status-pill.stopped { color: #6b7180; }
+.thumb-stopped { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.thumb-stopped svg { width: 34px; height: 34px; }
 .recovery-memo { display: flex; flex-direction: column; align-items: center; gap: 4px; max-width: 100%; text-align: center; word-break: keep-all; }
 .recovery-memo-q {
   display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%;

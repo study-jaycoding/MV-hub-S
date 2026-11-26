@@ -27,7 +27,11 @@ import {
   generationStatusLabelFor,
   generationStatusTitle,
   isRecoveryRequired,
+  isStoppedByDelete,
+  DELETED_UNFINISHED_HINT,
+  DELETED_UNFINISHED_LABEL,
 } from "../lib/generationDisplay";
+import { ImageOffIcon } from "./common/ViewIcons";
 import { InlinePromptRefs, hasInlinePromptRefs } from "./common/InlinePromptRefs";
 import { GenerationReviewOverlay } from "./generation/GenerationReviewOverlay";
 import { RecoveryMemo } from "./generation/RecoveryMemo";
@@ -188,6 +192,11 @@ function GenerationCardImpl({
   // 테두리의 상태색(공유 라임·보류 빨강·최종 골드·실패 빨강) — 휴지통 카드는 상태 표시 대상이 아니다. 실패·차단은 공유될 수 없어 검토 상태와 겹치지 않는다.
   // 제출 확인 필요는 실패로 끝난 것도 빨간 틀이 아니라 확인 쪽지로 보인다(Jay 2026-11-26)
   const failed = (gen.status === "failed" || gen.status === "nsfw") && !isRecoveryRequired(gen);
+  // 휴지통 카드의 running·pending = 지울 때의 값(진행 아님) — 생성 중 로고·글자 대신 멈춘 '완료 전에 지움'(Jay 2026-11-26)
+  const stoppedByDelete = isStoppedByDelete(gen) && !isRecoveryRequired(gen);
+  const statusTitle = stoppedByDelete ? t(DELETED_UNFINISHED_HINT) : generationStatusTitle(
+    gen.status, gen.error, gen.execution_phase, gen.provider_status, gen.last_checked_at, gen.next_check_at,
+  );
   const stateClass = gen.deleted ? "" : failed ? "failed" : reviewState(gen) === "unshared" ? "" : reviewState(gen);
   const videoRef = useRef<HTMLVideoElement>(null);
   // T 버튼 → 적용된 태그 목록 팝업(보기/✕삭제). 태그 '입력'은 # 키(editingField) 로만 — 에셋과 동일.
@@ -313,20 +322,8 @@ function GenerationCardImpl({
   // 미디어가 있을 때만 하단 상태 라벨 — 미디어 없으면 placeholder가 이미 표시(중복 방지)
   const statusPill =
     gen.status !== "done" && (!!thumb || (isVideo && !!asset)) ? (
-      <span
-        className={`status-pill status-${gen.status}`}
-        title={
-          generationStatusTitle(
-            gen.status,
-            gen.error,
-            gen.execution_phase,
-            gen.provider_status,
-            gen.last_checked_at,
-            gen.next_check_at,
-          )
-        }
-      >
-        {generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}
+      <span className={`status-pill status-${gen.status}` + (stoppedByDelete ? " stopped" : "")} title={statusTitle}>
+        {stoppedByDelete ? t(DELETED_UNFINISHED_LABEL) : generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}
       </span>
     ) : null;
   // 이름표에 초점을 두고 누른 Enter·Space 는 격자의 단축키(크게 보기·선택)로 올라가지 않는다 — 격자가 preventDefault 하면
@@ -411,21 +408,18 @@ function GenerationCardImpl({
         onError={() => setBroken(true)}
         fallback={
           <div
-            className={`thumb-placeholder status-${gen.status}` + (isRecoveryRequired(gen) ? " recovery" : "")}
-            title={
-              generationStatusTitle(
-                gen.status,
-                gen.error,
-                gen.execution_phase,
-                gen.provider_status,
-                gen.last_checked_at,
-                gen.next_check_at,
-              )
-            }
+            className={`thumb-placeholder status-${gen.status}` + (isRecoveryRequired(gen) ? " recovery" : stoppedByDelete ? " stopped" : "")}
+            title={statusTitle}
           >
             {isRecoveryRequired(gen) ? (
               // 제출 확인 필요 — 생성 중 로고·실패 ⚠ 대신 멈춘 확인 쪽지(Jay 2026-11-26 시안 A)
               <RecoveryMemo gen={gen} />
+            ) : stoppedByDelete ? (
+              // 지운 카드 — 캔버스의 지운 생성물과 같은 '지운 그림' 아이콘, 움직임 없음
+              <span className="thumb-stopped">
+                <ImageOffIcon />
+                <span>{t(DELETED_UNFINISHED_LABEL)}</span>
+              </span>
             ) : gen.status === "running" || gen.status === "pending" ? (
               // 로고 아래에 캔버스 카드와 같은 단계 문구를 함께 보여준다(2026-09-15 Jay).
               // 더 자세한 것(힉스필드 상태·마지막/다음 확인·오류)은 위 title 툴팁과 정보창에 있다.
