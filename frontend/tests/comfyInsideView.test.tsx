@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act, useRef, useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Scene, SceneCard } from "../src/lib/scenes";
@@ -127,6 +129,15 @@ it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오�
   const api = comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-apiout")!; // 카드 안쪽 틀 밖
   expect([api.textContent?.trim(), api.title]).toEqual(["📂 API", "다른 API(.json)로 교체"]);
   expect(comfy.querySelector(".scene-comfynode .scene-comfynode-apiout")).toBeNull();
+});
+
+it("카드 밖 API 단추는 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다(Jay 11-27)", () => {
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (sel: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join(";");
+  expect(rule(".scene-comfynode-apiout")).toMatch(/opacity: 0; pointer-events: none/);
+  expect(rule(".scene-card.sel .scene-comfynode-apiout")).toMatch(/opacity: 1; pointer-events: auto/);
+  expect(rule(".scene-comfynode-pop.pinned")).toBe(""); // 고정해도 창 테두리는 그대로(고정 표시 = 창 머리 ⚙ 라임)
+  expect(rule('.scene-comfynode-pophd button[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/);
 });
 
 it("조절 칸이 0개면 머리줄에 ⚙ 가 없다(Jay 11-27)", async () => {
