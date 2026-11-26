@@ -33,14 +33,20 @@ export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, strin
     !input.link && comfyEditableValue(input.value) ? [[`${node.id}|${input.field}`, input.value]] : [])));
 }
 
-/** ComfyUI 화면과 같은 칸 순서(Jay 11-26) — 연결 칸 먼저, 그다음 값 칸. 각 무리 안은 노드 정의(/object_info) 순서, 정의에 없는 칸은 파일 순서.
- *  API JSON 은 KSampler 처럼 값 칸을 앞에 적기도 해서 파일 순서 그대로면 ComfyUI 와 위아래가 다르다. */
+/** ComfyUI 화면과 같은 칸 순서(Jay 11-26·11-27) — 선 전용 칸(MODEL·IMAGE 등) 먼저, 값 칸(INT·STRING·COMBO 등)은 선이 꽂혀도 그 뒤.
+ *  허브는 선 꽂힌 칸을 위 줄에 그리므로 무리는 선 꽂힘 → 칸 종류 순. 각 무리 안은 노드 정의(/object_info) 순서, 정의에 없는 칸은 파일 순서.
+ *  늘어나는 칸(ref_images.ref_image_0)은 묶음 이름(ref_images)의 자리·종류를 따른다. API JSON 은 값 칸을 앞에 적기도 해서 파일 순서 그대로면 위아래가 다르다. */
+const COMFY_WIDGET_TYPE = /^(INT|FLOAT|STRING|BOOLEAN|COMBO)$|DYNAMICCOMBO/;
 export function comfyDisplayOrder(graph: ComfyWorkflowGraph, metadata: ComfyMetadata): ComfyWorkflowGraph {
   return { ...graph, nodes: graph.nodes.map((node) => {
-    const defined = Object.keys(ownEntry(metadata, node.classType)?.input_types ?? {});
-    const rank = (field: string) => { const at = defined.indexOf(field); return at < 0 ? defined.length : at; };
+    const types = ownEntry(metadata, node.classType)?.input_types ?? {};
+    const defined = Object.keys(types);
+    const own = (field: string) => defined.includes(field) ? field : field.split(".")[0];
+    const rank = (field: string) => { const at = defined.indexOf(own(field)); return at < 0 ? defined.length : at; };
+    const widget = (field: string) => Number(COMFY_WIDGET_TYPE.test(ownEntry(types, own(field)) ?? ""));
     const inputs = node.inputs.map((input, index) => ({ input, index }))
-      .sort((a, b) => Number(!a.input.link) - Number(!b.input.link) || rank(a.input.field) - rank(b.input.field) || a.index - b.index)
+      .sort((a, b) => Number(!a.input.link) - Number(!b.input.link) || (a.input.link ? widget(a.input.field) - widget(b.input.field) : 0)
+        || rank(a.input.field) - rank(b.input.field) || a.index - b.index)
       .map(({ input }) => input);
     return { ...node, inputs };
   }) };

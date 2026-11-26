@@ -24,6 +24,22 @@ it("칸 순서는 ComfyUI 처럼 연결 칸 먼저·노드 정의 순서·정의
   expect(graph.nodes.find((node) => node.id === "1")!.inputs.map((input) => input.field)).toEqual(["seed", "extra", "steps", "model", "positive"]); // 원본은 그대로
 });
 
+it("선이 꽂힌 값 칸은 선 전용 칸 뒤, 늘어나는 칸은 묶음 이름 자리다 — ComfyUI 의 MiniMax 화면 순서(Jay 11-27)", () => {
+  const src = ["0", 0];
+  const graph = parseComfyWorkflow(JSON.stringify({ "0": { class_type: "Src", inputs: {} },
+    "1": { class_type: "MiniMaxH3ReferenceToVid", inputs: { prompt: src, width: src, height: src, length: src, ref_image_size: "match",
+      clip: src, vae: src, audio_vae: src, "ref_images.ref_image_0": src, "ref_images.ref_image_1": src } } }));
+  const fields = (input_types: Record<string, string>) => comfyDisplayOrder(graph, { MiniMaxH3ReferenceToVid: { input_types, outputs: [], api_node: null } })
+    .nodes.find((node) => node.id === "1")!.inputs.map((input) => input.field);
+  const types = { clip: "CLIP", prompt: "STRING", width: "INT", height: "INT", length: "INT", vae: "VAE", audio_vae: "VAE",
+    ref_images: "COMFY_AUTOGROW_V3", ref_image_size: "COMBO" };
+  expect(fields(types)).toEqual(["clip", "vae", "audio_vae", "ref_images.ref_image_0", "ref_images.ref_image_1",
+    "prompt", "width", "height", "length", "ref_image_size"]);
+  const { ref_images, ...rest } = types; // 묶음을 vae 앞에 정의하면 늘어나는 칸도 그 자리로
+  expect(fields({ clip: "CLIP", ref_images, ...rest })).toEqual(["clip", "ref_images.ref_image_0", "ref_images.ref_image_1", "vae", "audio_vae",
+    "prompt", "width", "height", "length", "ref_image_size"]);
+});
+
 it("영상 노드의 미디어 칸은 백엔드처럼 글자 값인 첫 칸이다", () => {
   const graph = parseComfyWorkflow(JSON.stringify({ "0": { class_type: "Source", inputs: {} },
     "1": { class_type: "LoadVideo", inputs: { video: ["0", 0], file: "clip.mp4", path: "other.mp4" } } }));
