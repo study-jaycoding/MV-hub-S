@@ -1902,7 +1902,8 @@ export function SceneBoard({
       if (canvasTargetRef.current !== target || sceneIdRef.current !== sid || !documentSession.snapshot() || !isOperationContextCurrent(comfyOperation)) return;
       // 다시 읽는 사이에 다른 워크플로로 바뀌었으면 버린다 — 옛 워크플로의 노드 수를 새것에 적고 그 상태를 지웠다(조작 규칙 39)
       if (cardsRef.current.find((c) => c.id === cardId)?.comfyCfg?.content !== content) return;
-      commit({ type: "refreshComfyMetadata", cardId, expectedContent: content, nodeCount: res.node_count });
+      const choices = Object.fromEntries(res.candidates.flatMap((c) => c.choices?.length ? [[`${c.node_id}|${c.field}`, c.choices]] : []));
+      commit({ type: "refreshComfyMetadata", cardId, expectedContent: content, nodeCount: res.node_count, choices });
     } catch (reason) {
       // 파싱 실패 — 카드는 그대로 둔다. 눌렀는데 아무 일도 없는 것처럼 보이지 않게 알린다(이 씬·이 워크플로를 아직 보고 있을 때만)
       if (canvasTargetRef.current === target && sceneIdRef.current === sid && isOperationContextCurrent(comfyOperation) && documentSession.snapshot()?.cards.find((c) => c.id === cardId)?.comfyCfg?.content === content) {

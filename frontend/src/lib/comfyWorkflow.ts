@@ -32,6 +32,19 @@ export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, strin
     !input.link && comfyEditableValue(input.value) ? [[`${node.id}|${input.field}`, input.value]] : [])));
 }
 
+/** ComfyUI 화면과 같은 칸 순서(Jay 11-26) — 연결 칸 먼저, 그다음 값 칸. 각 무리 안은 노드 정의(/object_info) 순서, 정의에 없는 칸은 파일 순서.
+ *  API JSON 은 KSampler 처럼 값 칸을 앞에 적기도 해서 파일 순서 그대로면 ComfyUI 와 위아래가 다르다. */
+export function comfyDisplayOrder(graph: ComfyWorkflowGraph, metadata: ComfyMetadata): ComfyWorkflowGraph {
+  return { ...graph, nodes: graph.nodes.map((node) => {
+    const defined = Object.keys(ownEntry(metadata, node.classType)?.input_types ?? {});
+    const rank = (field: string) => { const at = defined.indexOf(field); return at < 0 ? defined.length : at; };
+    const inputs = node.inputs.map((input, index) => ({ input, index }))
+      .sort((a, b) => Number(!a.input.link) - Number(!b.input.link) || rank(a.input.field) - rank(b.input.field) || a.index - b.index)
+      .map(({ input }) => input);
+    return { ...node, inputs };
+  }) };
+}
+
 export function comfyChangedKeys(graph: ComfyWorkflowGraph, values: Record<string, string | number | boolean> = {}, exposed: string[] = []) {
   const visible = new Set(exposed);
   return graph.nodes.flatMap((node) => node.inputs.flatMap((input) => {

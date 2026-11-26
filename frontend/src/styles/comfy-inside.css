@@ -41,6 +41,7 @@
 .comfy-inside-socket { position: absolute; width: 8px; height: 8px; border: 1px solid var(--border2); border-radius: 50%; left: -5px; }
 .comfy-inside-output .comfy-inside-socket { left: auto; right: -5px; }
 .comfy-inside-unavailable { color: var(--muted); padding: 20px; }
+.comfy-inside-notice { margin: 0; padding: 6px 14px; font-size: 12px; color: #fb923c; border-bottom: 1px solid var(--border2); }
 .comfy-inside-dot { flex: 0 0 10px; width: 10px; height: 10px; padding: 0; margin-right: 6px; border: 1px solid var(--muted); border-radius: 50%; background: var(--muted); cursor: pointer; }
 .comfy-inside-dot:disabled { opacity: .45; cursor: default; }
 .comfy-inside-input.exposed .comfy-inside-dot { background: var(--accent); border-color: var(--accent); }

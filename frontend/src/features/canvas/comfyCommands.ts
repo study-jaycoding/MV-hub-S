@@ -79,7 +79,7 @@ export type CanvasComfyCommand =
   | { type: "editComfyParam"; cardId: string; key: string; value?: string | number | boolean }
   | { type: "replaceComfyWorkflow"; cardId: string; workflow: { name: string; content: string; nodeCount: number } }
   | { type: "saveComfyConfig"; cardId: string; cfg: ComfyConfigEdit }
-  | { type: "refreshComfyMetadata"; cardId: string; expectedContent: string; nodeCount: number }
+  | { type: "refreshComfyMetadata"; cardId: string; expectedContent: string; nodeCount: number; choices?: Record<string, (string | number)[]> }
   | { type: "showComfyRunning"; runs: { cardId: string; runId: number }[] }
   | { type: "updateComfyRuntime"; cardId: string; patch: ComfyRuntimeUpdate; expectedRunId?: number }
   | { type: "recoverCardGeneration"; cardId: string; generationId: string; createdAtById: Record<string, string> }
@@ -192,10 +192,16 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       mode = "persistUser";
       break;
     }
-    case "refreshComfyMetadata":
+    case "refreshComfyMetadata": {
       if (cfg.content !== command.expectedContent) return false;
-      next = { ...card, comfyCfg: { ...cfg, nodeCount: command.nodeCount, status: "idle", error: null } };
+      // 칸을 켤 때 ComfyUI 정보를 못 받아 목록 없이 저장된 칸 — 다시 읽을 때 받은 목록으로 채운다(Jay 11-26). 못 받은 칸은 그대로.
+      const params = cfg.params?.map((param) => {
+        const choices = command.choices && ownEntry(command.choices, param.key);
+        return choices?.length ? { ...param, choices } : param;
+      });
+      next = { ...card, comfyCfg: { ...cfg, nodeCount: command.nodeCount, status: "idle", error: null, ...(params ? { params } : {}) } };
       break;
+    }
     case "updateComfyRuntime": {
       if (command.expectedRunId !== undefined && cfg.runId !== command.expectedRunId) return false;
       const patch: ComfyRuntimeUpdate = {};

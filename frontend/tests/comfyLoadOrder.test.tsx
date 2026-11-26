@@ -442,6 +442,32 @@ it("캔버스의 Comfy 카드 — 불러오기·다시 읽기에 실패하면 �
   }
 });
 
+it("캔버스의 Comfy 카드 — ComfyUI 정보 없이 글 칸으로 저장된 노출 칸은 ↻ 로 받은 목록이 있으면 고르기 칸이 되고 값은 그대로다(Jay 11-26)", async () => {
+  const content = '{"1":{"class_type":"ModelSamplingAuraFlow","inputs":{"shift":3,"sampling":"flow"}}}';
+  const scene = { id: "s", name: "s", created_at: 0, edges: [], cards: [{ id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: {
+    name: "wf", content, nodeCount: 1, paramExposed: ["1|sampling", "1|shift"], paramValues: { "1|sampling": "flow", "1|shift": 3 },
+    params: [{ key: "1|sampling", label: "sampling", type: "text" }, { key: "1|shift", label: "shift", type: "number" }] } }] } as unknown as Scene;
+  const saved: Scene["cards"][] = [];
+  await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
+  await settle();
+  const selects = () => host.querySelectorAll(".scene-comfynode-param select").length;
+  expect(selects()).toBe(0); // 목록 없이 저장돼 글 칸
+  await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
+  parses[0].resolve({ node_count: 1, candidates: [] }); // ComfyUI 가 아직 꺼져 있다 — 목록 없음
+  await settle();
+  expect(selects()).toBe(0);
+  await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
+  parses[1].resolve({ node_count: 1, candidates: [{ node_id: "1", field: "sampling", label: "sampling", type: "text", value: "flow",
+    title: "ModelSamplingAuraFlow", choices: ["flow", "img_to_img_velocity"] }] as never });
+  await settle();
+  const select = host.querySelector<HTMLSelectElement>(".scene-comfynode-param select")!;
+  expect([...select.options].map((option) => option.value)).toEqual(["flow", "img_to_img_velocity"]);
+  expect(select.value).toBe("flow");
+  const cfg = saved.at(-1)!.find((item) => item.id === "comfy")!.comfyCfg!;
+  expect(cfg.paramValues).toEqual({ "1|sampling": "flow", "1|shift": 3 });
+  expect(cfg.params).toEqual([{ key: "1|sampling", label: "sampling", type: "text", choices: ["flow", "img_to_img_velocity"] }, { key: "1|shift", label: "shift", type: "number" }]);
+});
+
 it("캔버스의 Comfy 카드 — 다시 읽기(↻)가 도는 사이에 다른 워크플로로 바뀌면 옛 것의 노드 수를 새것에 적지 않는다", async () => {
   const card = await board();
   await dropFile(card.zone(), "base");

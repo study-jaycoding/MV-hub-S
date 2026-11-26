@@ -3,7 +3,7 @@ import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from
 import { ownEntry } from "../../lib/ownEntry";
 import {
   COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, comfyLayoutShape, comfyOutputs, comfyTypeColor,
-  comfyChangedKeys, comfyEditableValue, comfyMediaInput, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata,
+  comfyChangedKeys, comfyDisplayOrder, comfyEditableValue, comfyMediaInput, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata,
 } from "../../lib/comfyWorkflow";
 import { ComfyNumberInput } from "./cards/ComfyCard";
 import type { ComfyParamCandidate } from "../../lib/comfyApi";
@@ -97,7 +97,10 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const [editing, setEditing] = useState<string | null>(null);
   // 끌기·확대는 매 프레임 다시 그리므로, 그래프에서 나오는 표는 내용이 바뀔 때만 만든다.
   const outputsById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, comfyOutputs(node, graph, metadata)])), [graph, metadata]);
-  const nodeById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph]);
+  const shown = useMemo(() => comfyDisplayOrder(graph, metadata), [graph, metadata]); // 그리는 칸 순서만 ComfyUI 처럼
+  const nodeById = useMemo(() => new Map(shown.nodes.map((node) => [node.id, node])), [shown]);
+  // /parse 는 왔는데 노드 정보가 비었다 = 허브가 ComfyUI 에서 노드 정의를 못 받았다(꺼짐·연결 안 됨) — 종류·목록·선 색이 빠진다
+  const noComfyInfo = !!candidates && graph.drawable && graph.nodes.length > 0 && !Object.keys(metadata).length;
   const { paramByKey, textKeys } = useMemo(() => {
     const candidateByKey = new Map<string, ComfyParamCandidate>();
     for (const item of candidates ?? []) {
@@ -190,6 +193,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
         <span>› Comfy · {workflowName || "workflow"}</span>
         <button className="comfy-inside-exit" onClick={exit}>↑ 밖으로</button><kbd>U</kbd>
       </nav>
+      {noComfyInfo && <p className="comfy-inside-notice" role="status">
+        ComfyUI 노드 정보를 받지 못해 칸 종류·목록·선 색이 빠졌습니다 · ComfyUI 를 켠 뒤 다시 들어오고, 바깥 카드 칸의 목록은 ↻ 로 다시 받으세요
+      </p>}
       <div className="comfy-inside-viewport" ref={viewportRef}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
@@ -229,7 +235,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                   stroke={comfyTypeColor(output?.type)} />;
               })}
             </svg>
-            {graph.nodes.map((node) => {
+            {shown.nodes.map((node) => {
               const rect = byId.get(node.id)!;
               const outputs = outputsById.get(node.id)!;
               const nodeMeta = ownEntry(metadata, node.classType);

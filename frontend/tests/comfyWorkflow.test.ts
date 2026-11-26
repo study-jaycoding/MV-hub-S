@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  COMFY_LARGE_INTEGER, comfyChangedKeys, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
+  COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
 
@@ -12,6 +12,16 @@ it("주황 집계는 파일과 다른 비노출 수동값만 세며 사용자가
   expect(comfyChangedKeys(graph, manual, ["1|text"])).toEqual(["1|gain"]);
   expect(comfyFileValues(graph)["1|gain"]).toBe(.5);
   expect(comfyChangedKeys(graph, { "1|seed": 8 })).toEqual(["1|seed"]);
+});
+
+it("칸 순서는 ComfyUI 처럼 연결 칸 먼저·노드 정의 순서·정의 밖은 파일 순서다(Jay 11-26)", () => {
+  const graph = parseComfyWorkflow(JSON.stringify({ "0": { class_type: "Src", inputs: {} },
+    "1": { class_type: "KSampler", inputs: { seed: 42, extra: 1, steps: 8, model: ["0", 0], positive: ["0", 0] } } }));
+  const fields = (metadata: ComfyMetadata) => comfyDisplayOrder(graph, metadata).nodes.find((node) => node.id === "1")!.inputs.map((input) => input.field);
+  expect(fields({})).toEqual(["model", "positive", "seed", "extra", "steps"]); // 정보 없음 = 연결 칸 먼저·파일 순서
+  const meta = { KSampler: { input_types: { positive: "CONDITIONING", model: "MODEL", steps: "INT", seed: "INT" }, outputs: [], api_node: null } };
+  expect(fields(meta)).toEqual(["positive", "model", "steps", "seed", "extra"]);
+  expect(graph.nodes.find((node) => node.id === "1")!.inputs.map((input) => input.field)).toEqual(["seed", "extra", "steps", "model", "positive"]); // 원본은 그대로
 });
 
 it("영상 노드의 미디어 칸은 백엔드처럼 글자 값인 첫 칸이다", () => {

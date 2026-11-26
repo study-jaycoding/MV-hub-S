@@ -183,11 +183,14 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   expect(parses).toHaveLength(3);
   await act(async () => { parses[2].resolve(result("새 내용")); });
   expect(inside()?.textContent).toContain("새 내용");
+  expect(inside()?.querySelector(".comfy-inside-notice")).toBeNull(); // 노드 정보를 받았다
   key("u");
   enter();
+  expect(inside()?.querySelector(".comfy-inside-notice")).toBeNull(); // 아직 응답 전
   await act(async () => { parses[3].reject(new Error("ComfyUI 꺼짐")); });
   expect(inside()?.querySelectorAll(".comfy-inside-node")).toHaveLength(2);
   expect(inside()?.textContent).toContain("출력 1");
+  expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain("ComfyUI 노드 정보를 받지 못해");
 });
 
 it("씬 전환·카드 삭제는 안쪽을 닫고 그 뒤 옛 메타는 새 화면에 나오지 않는다", async () => {
@@ -505,6 +508,18 @@ it("긴 글 편집 칸 위 휠은 그래프를 확대하지 않고 Shift+Enter �
   expect(numberWheel.defaultPrevented).toBe(true);
   expect(graph.style.transform).not.toBe(before);
   expect(number.value).toBe("20");
+});
+
+it("노드 안 칸은 연결 칸이 먼저이고 선은 옮긴 칸 자리에 닿는다(Jay 11-26)", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT } = await import("../src/lib/comfyWorkflow");
+  const workflow = JSON.stringify({ "0": { class_type: "Src", inputs: {} }, "1": { class_type: "Sink", inputs: { value: 5, link: ["0", 0] } } });
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow} metadata={{}} candidates={[]}
+    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const sink = [...inside()!.querySelectorAll<HTMLElement>(".comfy-inside-node")].find((node) => node.getAttribute("aria-label") === "Sink")!;
+  expect([...sink.querySelectorAll("[data-param-key]")].map((item) => item.getAttribute("data-param-key"))).toEqual(["1|link", "1|value"]);
+  const end = inside()!.querySelector("path")!.getAttribute("d")!.trim().split(/[\s,]+/).slice(-1)[0];
+  expect(Number(end)).toBe(parseFloat(sink.style.top) + COMFY_HEADER_HEIGHT + 0.5 * COMFY_ROW_HEIGHT);
 });
 
 it("칸 정보가 오기 전에는 점 켜기만 잠기고 이미 켠 점은 끌 수 있다", async () => {
