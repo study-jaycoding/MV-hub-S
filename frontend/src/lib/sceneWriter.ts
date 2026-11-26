@@ -75,6 +75,7 @@ export class SceneWriterClient {
   private again = false;
   private pendingNotice: string | undefined;
   private mayClaim = true;
+  private retryClaimAt: number | null = null;
   private reconciled = false;
   private needsSync = false;
   private startApproval: NotebookStartApproval | undefined;
@@ -109,6 +110,7 @@ export class SceneWriterClient {
     this.needsSync = false;
     this.pendingNotice = undefined;
     this.mayClaim = true;
+    this.retryClaimAt = null;
     if (enabled) this.deps.generation(account, null);
     this.show(enabled ? "checking" : "disabled", false);
   }
@@ -117,8 +119,9 @@ export class SceneWriterClient {
     return this.deps.send(this.account, { action, browser_id: this.browserId, tab_id: this.tabId, ...extra });
   }
   private lose(handed = false) {
-    if (this.view.mode === "away" && !this.lease) return;
     this.mayClaim = false;
+    this.retryClaimAt = null;
+    if (this.view.mode === "away" && !this.lease) return;
     this.confirmedUntil = 0;
     this.lease = null;
     this.prepared = false;
@@ -148,12 +151,13 @@ export class SceneWriterClient {
     }
     return true;
   }
-  private async failedStart(epoch: number, error = t("캔버스를 맞추지 못했습니다. 전체 내보내기로 작업을 보관한 뒤 다시 시도해 주세요.")) {
+  private async failedStart(epoch: number, error = t("캔버스를 맞추지 못했습니다. 전체 내보내기로 작업을 보관한 뒤 다시 시도해 주세요."), retry = false) {
     const token = this.lease?.token;
     this.confirmedUntil = 0;
     if (token) { try { await this.send("release", { token }); } catch { /* 만료가 남아도 원래 토큰으로만 해제한다. */ } }
     if (!this.valid(epoch)) return;
     this.lose();
+    this.retryClaimAt = retry ? Date.now() + 20_000 : null;
     this.show("away", false, error);
   }
   private confirm(status: WriterStatus) {
@@ -253,14 +257,18 @@ export class SceneWriterClient {
       }
       if (!status.writer) {
         // 넘겨준 탭은 자동으로 되찾지 않는다. 요청한 탭에 claim 기회를 남긴다.
-        if (!this.mayClaim && !ownedAtStart) return;
+        if (!this.mayClaim && !ownedAtStart) {
+          if (this.retryClaimAt === null || Date.now() < this.retryClaimAt) return;
+          this.mayClaim = true;
+          this.retryClaimAt = null;
+        }
         if (!this.localReady()) return;
         const granted = await this.send("claim");
         if (!this.valid(epoch)) return;
         this.confirm(granted);
         if ((!ownedAtStart || !this.reconciled) && this.view.mode !== "local_only") this.show("syncing");
         // 자동 claim은 창을 유지하고 이전 입력만 확정한다. 명시적 회수와 구별한다.
-        if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
+        if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요"), true); return; }
         if (!this.valid(epoch)) return;
         this.prepared = true;
         this.needsSync = false;
@@ -272,7 +280,7 @@ export class SceneWriterClient {
           this.confirm(renewed);
         }
         if (!this.prepared) {
-          if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
+          if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요"), true); return; }
           if (!this.valid(epoch)) return;
           this.prepared = true;
         }
