@@ -529,7 +529,8 @@ def list_recovery_probe_requests(
             "JOIN generation g ON g.id=r.gen_id "
             "WHERE r.account_email=? AND r.status='recovery_required' "
             "AND r.submission_fingerprint IS NOT NULL "
-            "AND COALESCE(r.recovery_probe_status,'') <> 'multiple' "
+            # multiple 은 영구 보류, unreachable 은 지금 조회 범위로 자동 확인 불가 — 둘 다 다시 묻지 않는다.
+            "AND COALESCE(r.recovery_probe_status,'') NOT IN ('multiple','unreachable') "
             "AND (g.job_id IS NULL OR g.job_id='') "
             "ORDER BY r.updated_at, r.id LIMIT ?",
             (norm_email(account_email), max(1, min(limit, 100))),
@@ -564,12 +565,12 @@ def record_recovery_probe_result(
     job_id: str | None = None,
 ) -> Optional[dict[str, Any]]:
     """읽기 전용 조사 결론만 ledger에 기록한다. job 앵커는 기존 CAS API가 따로 맡는다."""
-    if outcome not in {"unique", "multiple", "no_match"}:
+    if outcome not in {"unique", "multiple", "no_match", "unreachable"}:
         return None
     count = max(0, min(int(candidate_count), 100))
     if (outcome == "unique" and (count != 1 or not job_id)) or (
         outcome == "multiple" and count < 2
-    ) or (outcome == "no_match" and count != 0):
+    ) or (outcome in ("no_match", "unreachable") and count != 0):
         return None
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -591,6 +592,10 @@ def record_recovery_probe_result(
                 "candidate_count": int(current["matches"]),
                 "job_id": current["recovery_probe_job_id"],
             }
+        # unreachable 은 늦게 도착한 no_match(그전에 받아 둔 목록의 관측)로 덮지 않는다 — 덮으면 수신 시각으로
+        # fresh 가 되어 재큐 근거가 된다. 후보 증거(unique·multiple)는 받는다(2026-11-26 합의).
+        if current["recovery_probe_status"] == "unreachable" and outcome == "no_match":
+            return {"outcome": "unreachable", "candidate_count": 0, "job_id": None}
         cursor = conn.execute(
             "UPDATE gen_request SET recovery_probe_status=?, recovery_probe_matches=?, "
             "recovery_probe_at=datetime('now'), recovery_probe_job_id=? "
@@ -646,6 +651,10 @@ def prepare_recovery_requeue(rid: str, account_email: str) -> dict[str, Any]:
                 "gen_id": str(row["gen_id"]),
                 "candidate_count": int(row["recovery_probe_matches"]),
             }
+        # 지금 조회 범위로 자동 확인할 수 없는 요청은 재큐하지 않는다 — 정리는 카드 삭제(휴지통)로.
+        if row["recovery_probe_status"] == "unreachable":
+            conn.execute("ROLLBACK")
+            return {"status": "probe_unreachable", "gen_id": str(row["gen_id"])}
         # 지문 없는 구버전 요청은 조사할 수 없으므로 종전의 명시 확인 동작을 보존한다.
         if row["submission_fingerprint"] and not (
             row["recovery_probe_status"] == "no_match" and row["probe_fresh"]

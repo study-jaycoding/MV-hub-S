@@ -135,6 +135,15 @@ def _pending(rid: str, want: str | None = None) -> dict:
     return {"id": rid, "want": want, "submission_started_at": None}
 
 
+def _dated(rid: str) -> dict:
+    """제출 시각을 아는 미조사 요청 — 아래 창(_FAR_WINDOW)이 이 제출 구간을 못 덮는다."""
+    return {"id": rid, "want": None, "submission_started_at": "2026-11-19 02:29:23"}
+
+
+# 꽉 찬 최신 100건이 전부 제출 뒤(시각을 다 읽을 수 있음) — 창이 제출 구간을 못 덮는다 → unreachable(2026-11-26)
+_FAR_WINDOW = [{"id": f"j{i}", "created_at": "2026-11-25T00:00:00Z"} for i in range(100)]
+
+
 class RecoveryProbeBudgetTests(unittest.TestCase):
     def setUp(self):
         self.agent = _load_agent()
@@ -281,6 +290,40 @@ class RecoveryProbeBudgetTests(unittest.TestCase):
         )
         self.assertEqual(h.run(self.clock.now + 10.0), 0)
         self.assertEqual(h.anchors, [])  # 보류 뒤 앵커는 하나도 시작하지 않는다
+
+    def test_unreachable_report_takes_the_common_report_path(self):
+        """'창 밖'(unreachable) 보고도 no_match 와 같은 공통 보고 구간을 지난다(2026-11-26 합의) — 첫 보고만 보장되고,
+        그 뒤 예산을 넘기면 추가 보고도 저장된 unique 앵커도 시작하지 않는다."""
+        h = RecoveryProbeHarness(
+            self.agent,
+            self.clock,
+            [_dated("far1"), _dated("far2"), _unique("u0", "job-0"), _unique("u1", "job-1")],
+            jobs=_FAR_WINDOW,
+            list_seconds=12.0,
+            report_seconds=1.0,
+            anchor_seconds=60.0,
+        )
+        self.assertEqual(h.run(self.clock.now + 10.0), 0)
+        self.assertEqual(len(h.list_calls), 1)
+        self.assertEqual([(rid, outcome) for rid, outcome, _ in h.reports], [("far1", "unreachable")])
+        self.assertEqual(h.anchors, [])
+
+    def test_a_failed_unreachable_report_still_moves_on(self):
+        """옛 서버가 unreachable 을 422 로 거절해도(보고 실패) 그 시도·커서는 소비된다 — 예산이 다 떨어진 패스에서도
+        같은 요청이 매 패스 앞을 막지 않고 다음 패스는 그다음 요청을 본다."""
+        requests = [_dated("far1"), _dated("far2"), _unique("u", "job-u")]
+        first = RecoveryProbeHarness(
+            self.agent, self.clock, requests, jobs=_FAR_WINDOW, report_ok=False
+        )
+        self.assertEqual(first.run(self.clock.now - 1.0), 0)
+        self.assertEqual([(rid, outcome) for rid, outcome, _ in first.reports], [("far1", "unreachable")])
+        self.assertEqual(first.anchors, [])
+
+        second = RecoveryProbeHarness(
+            self.agent, self.clock, requests, jobs=_FAR_WINDOW, report_ok=False
+        )
+        self.assertEqual(second.run(self.clock.now - 1.0), 0)
+        self.assertEqual([rid for rid, _, _ in second.reports], ["far2"])
 
     def test_fingerprint_matching_time_counts_before_a_new_report(self):
         """★루프 top 검사와 보고 사이의 **지문 대조**에도 시간이 흐른다(코덱스).

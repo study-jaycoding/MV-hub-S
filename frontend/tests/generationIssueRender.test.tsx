@@ -390,6 +390,19 @@ it("자동 조사 no_match 뒤에도 원인 해결과 수동 제출 확인 안�
   expect(requeue).not.toHaveBeenCalled();
 });
 
+it("자동 확인 불가(unreachable)는 관측 사실과 정리 방법만 보이고 다시 실행 단추가 없다", async () => {
+  const g = generation({ recovery_probe_status: "unreachable" });
+  const requeue = vi.fn();
+  await render(<InfoPopup target={{ kind: "generation", gen: g, x: 0, y: 0 }}
+    onClose={noop} onPreview={noop} onRecoveryRequeue={requeue} />);
+  const panel = required(".info-recovery");
+  expect(panel.textContent).toContain("현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않아 자동으로 확인할 수 없습니다");
+  expect(panel.textContent).toContain("필요 없으면 이 카드를 지우세요");
+  expect(panel.textContent).toContain("자동 재실행 안 함 · 제출 확인 필요");
+  expect(container.querySelector(".info-recovery-btn")).toBeNull();
+  expect(requeue).not.toHaveBeenCalled();
+});
+
 // 19회차(조작 규칙 46): 정보 창은 다른 카드를 열어도 그대로 떠서 대상만 바뀐다. 앞 카드의 크레딧·생성 시간을 걷는 일이 '그린 뒤'로 밀려,
 //  새 카드의 정보 아래 앞 카드의 값이 한 박자 그려졌다.
 it("정보 창 — 다른 생성물로 바뀐 그 박자에 앞 생성물의 크레딧·생성 시간이 남아 있지 않다", async () => {

@@ -365,6 +365,32 @@ def test_recovery_requeue_reports_auto_probe_candidate_instead_of_requeueing():
     signals.signal.assert_not_called()
 
 
+def test_recovery_requeue_explains_unreachable_without_waking_the_agent():
+    """지금 조회 범위로 자동 확인할 수 없는 요청 — 재큐하지 않고, 다시 조사해도 결론이 안 나므로 에이전트도 안 깨운다."""
+    from app.usecases.gen_requests import (
+        RecoveryRequeueBlocked,
+        confirm_not_submitted_and_requeue,
+    )
+
+    with patch("app.usecases.gen_requests.repo") as repo, patch(
+        "app.usecases.gen_requests.agent_signals"
+    ) as signals:
+        repo.prepare_recovery_requeue.return_value = {
+            "status": "probe_unreachable",
+            "gen_id": "g1",
+        }
+        try:
+            asyncio.run(confirm_not_submitted_and_requeue("a@b.com", "acct:a", "r1"))
+        except RecoveryRequeueBlocked as exc:
+            assert "자동으로 확인할 수 없습니다" in str(exc)
+            assert "필요 없으면 이 카드를 지우세요" in str(exc)
+        else:
+            raise AssertionError("자동 확인 불가 요청이 재큐됨")
+
+    repo.prepare_recovery_requeue.assert_called_once_with("r1", "a@b.com")
+    signals.signal.assert_not_called()
+
+
 def test_fulfill_request_applies_result_once_and_broadcasts():
     result = SimpleNamespace(
         params={"draft": True, "seed": 5},
