@@ -28,7 +28,7 @@ import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { adoptSceneHistory, historyReadEpoch } from "./sceneUndoStore";
 import { readLatestUndoSlots, readUndoSlots, savedSceneFingerprint } from "./sceneUndoPersistence";
-import { allowsSceneChanges, canRecoverSceneUnload, currentSceneWindow, getSceneWindows, hasProfileSceneWriter, isCanvasFloating, isCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
+import { allowsSceneChanges, canRecoverSceneUnload, currentSceneWindow, flushWriterInput, getSceneWindows, hasProfileSceneWriter, isCanvasFloating, isCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
 import { flashMsg } from "./flash";
 
 // 캔버스가 다른 창에 떠 있는 동안 이 창은 씬을 쓰지 않는다 — 조작은 그 창에서만 되고 씬도 그 창만 쓴다.
@@ -266,8 +266,12 @@ export function saveSceneUnloadJournal(): void {
   flushUnloadInput();
   try {
     const previous = sessionStorage.getItem(UNLOAD_KEY);
-    if (previous !== null && previous !== ownUnloadRaw) return;
-    const journal = buildUnloadJournal(getAccountNamespace());
+    const account = getAccountNamespace();
+    if (previous !== null && previous !== ownUnloadRaw) {
+      if (parseUnloadJournal(previous, account)) return;
+      sessionStorage.removeItem(UNLOAD_KEY);
+    }
+    const journal = flushWriterInput(() => buildUnloadJournal(account));
     const raw = journal ? JSON.stringify(journal) : null;
     if (raw !== null && raw.length <= SCENE_UNLOAD_LIMIT) {
       sessionStorage.setItem(UNLOAD_KEY, raw);

@@ -2015,7 +2015,7 @@ export interface SceneUnloadJournal {
   createdAt: number;
   notebook: boolean;
   joinBase: UnloadJoin | null;
-  buckets: Array<{ write: SceneHandover; bases: Record<string, string | null>; orderBase: string[] | null }>;
+  buckets: Array<{ write: SceneHandover; bases: Record<string, string | null>; flyingBases?: Record<string, string | null>; orderBase: string[] | null }>;
 }
 const unloadFingerprint = (scene: Scene | undefined): string | null =>
   scene ? sha256Js(new TextEncoder().encode(JSON.stringify(scene))) : null;
@@ -2032,48 +2032,68 @@ export function buildUnloadJournal(account: string): SceneUnloadJournal | null {
   if (notebook && !confirmedNotebookMeta) throw new Error("notebook baseline unavailable");
   const writes = unconfirmedSceneWrites().filter(write => write.bucket.startsWith(`${account}::`));
   if (!writes.length) return null;
+  // 이미 출발한 묶음만 닫힌 뒤 확정될 수 있으므로, 그 중간 판도 기준으로 인정한다.
+  const flying: ScenesByProject = { ...confirmed };
+  for (const op of pending) {
+    if (!op.flying || op.confirmedOnly || op.aside || op.handed) continue;
+    const before = { ...flying };
+    try {
+      replayOwned(flying, op);
+      if (shapeRegression(before, flying)) restoreBuckets(flying, before);
+    } catch { restoreBuckets(flying, before); }
+  }
   return {
     v: 1, id: newSceneIntentId(), account, createdAt: Date.now(), notebook,
     joinBase: unloadJoin(confirmedNotebookMeta?.[notebookKey("nj", account)]),
     buckets: writes.map(write => {
       const before = confirmed[write.bucket] ?? [];
       const byId = new Map(before.map(scene => [scene.id, scene]));
+      const flyingById = new Map((flying[write.bucket] ?? []).map(scene => [scene.id, scene]));
       const ids = [...write.created, ...write.changed].map(scene => scene.id).concat(write.removed);
-      return { write, bases: Object.fromEntries(ids.map(id => [id, unloadFingerprint(byId.get(id))])),
+      const bases = Object.fromEntries(ids.map(id => [id, unloadFingerprint(byId.get(id))]));
+      const flyingBases = Object.fromEntries(ids.flatMap(id => {
+        const fingerprint = unloadFingerprint(flyingById.get(id));
+        return fingerprint === bases[id] ? [] : [[id, fingerprint]];
+      }));
+      return { write, bases, ...(Object.keys(flyingBases).length ? { flyingBases } : {}),
         orderBase: write.order === null ? null : before.map(scene => scene.id) };
     }),
   };
 }
 
-/** sessionStorage는 신뢰 경계다. 깨진 본문을 충돌 사본 경로로도 들이지 않는다. */
+/** 새 씬의 모양은 입구에서, 기존 씬의 모양 퇴행은 재생할 저장본과 견준다. */
 export function parseUnloadJournal(raw: string, account: string, now = Date.now()): SceneUnloadJournal | null {
   if (raw.length > SCENE_UNLOAD_LIMIT) return null;
   const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
   const id = (value: unknown): value is string => typeof value === "string" && value.length > 0;
   const ids = (value: unknown): value is string[] => Array.isArray(value) && value.every(id) && new Set(value).size === value.length;
+  const fingerprint = (value: unknown): boolean => value === null || (typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
   const scene = (value: unknown): value is Scene => object(value) && id(value.id) && typeof value.name === "string"
-    && typeof value.created_at === "number" && Number.isFinite(value.created_at) && wrongShape(value as unknown as Scene) === 0;
+    && typeof value.created_at === "number" && Number.isFinite(value.created_at);
   try {
     const journal: unknown = JSON.parse(raw);
     if (!object(journal) || journal.v !== 1 || !id(journal.id) || journal.account !== account || typeof journal.notebook !== "boolean"
       || typeof journal.createdAt !== "number" || !Number.isFinite(journal.createdAt)
       || now - journal.createdAt < 0 || now - journal.createdAt > SCENE_UNLOAD_TTL || !Array.isArray(journal.buckets) || !journal.buckets.length) return null;
     const join = journal.joinBase;
-    if (join !== null && (!object(join) || !id(join.notebookId) || !id(join.history)
-      || (join.restoreGeneration !== null && !id(join.restoreGeneration)))) return null;
+    if (join !== null && (!object(join) || typeof join.notebookId !== "string" || typeof join.history !== "string"
+      || (join.restoreGeneration !== null && typeof join.restoreGeneration !== "string"))) return null;
     const normalBuckets = new Set<string>();
     for (const item of journal.buckets) {
       if (!object(item) || !object(item.write) || !object(item.bases)) return null;
       const write = item.write;
       const bases = item.bases;
       if (!id(write.bucket) || !write.bucket.startsWith(`${account}::`) || write.bucket.length <= account.length + 2
-        || !Array.isArray(write.created) || !write.created.every(scene) || !Array.isArray(write.changed) || !write.changed.every(scene)
+        || !Array.isArray(write.created) || !write.created.every(value => scene(value) && wrongShape(value) === 0)
+        || !Array.isArray(write.changed) || !write.changed.every(scene)
         || !ids(write.removed) || (write.order !== null && !ids(write.order))
         || (write.preserve !== undefined && typeof write.preserve !== "boolean")
         || (write.leaseGeneration !== undefined && write.leaseGeneration !== null && !id(write.leaseGeneration))) return null;
       const touched = [...write.created, ...write.changed].map(scene => scene.id).concat(write.removed);
       if (new Set(touched).size !== touched.length || Object.keys(item.bases).length !== touched.length) return null;
-      if (touched.some(key => !Object.prototype.hasOwnProperty.call(bases, key) || (bases[key] !== null && (typeof bases[key] !== "string" || !/^[a-f0-9]{64}$/.test(bases[key] as string))))) return null;
+      if (touched.some(key => !Object.prototype.hasOwnProperty.call(bases, key) || !fingerprint(bases[key]))) return null;
+      if (item.flyingBases !== undefined && (!object(item.flyingBases)
+        || Object.entries(item.flyingBases).some(([key, value]) => !touched.includes(key) || !fingerprint(value)))) return null;
       if ((write.order === null) !== (item.orderBase === null) || (item.orderBase !== null && !ids(item.orderBase))) return null;
       if (write.preserve) {
         if (write.order !== null) return null;
@@ -2096,31 +2116,36 @@ export async function adoptUnloadJournal(journal: SceneUnloadJournal, canRecover
   if (!canRecover()) return { ok: false, orderConflict };
   const processedKey = notebookKey("uj", journal.account), joinKey = notebookKey("nj", journal.account);
   const ok = await runStoreTx([processedKey, joinKey], (all, meta) => {
-    if (!canRecover()) throw new Error("unload recovery authority changed");
     const now = Date.now();
-    if (now < journal.createdAt || now - journal.createdAt > SCENE_UNLOAD_TTL) throw new Error("unload journal expired");
+    if (now - journal.createdAt > SCENE_UNLOAD_TTL) return { changed: false, entries: [], unloadRecovery: true };
+    if (!canRecover() || now < journal.createdAt) throw new Error("unload recovery authority changed");
     const processed = Object.fromEntries(Object.entries((meta[processedKey] ?? {}) as Record<string, number>).filter(([, expiry]) => expiry >= now));
     if (Object.prototype.hasOwnProperty.call(processed, journal.id)) return { changed: false, entries: [], unloadRecovery: true };
     const joined = JSON.stringify(unloadJoin(meta[joinKey])) === JSON.stringify(journal.joinBase);
     const conflicts = [...((meta[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? [])];
     const oldConflictCount = conflicts.length;
     let changed = false;
-    for (const { write, bases, orderBase } of journal.buckets) {
+    for (const { write, bases, flyingBases, orderBase } of journal.buckets) {
       const bucket = write.bucket;
       const originalOrder = (all[bucket] ?? []).map(scene => scene.id);
       const targets: Array<[string, Scene | null]> = [...write.created, ...write.changed].map(scene => [scene.id, scene]);
       targets.push(...write.removed.map(id => [id, null] as [string, null]));
       for (const [id, theirs] of targets) {
         const list = all[bucket] ?? [], mine = list.find(scene => scene.id === id) ?? null;
-        if (!write.preserve && JSON.stringify(mine) === JSON.stringify(theirs)) continue;
+        const theirsText = JSON.stringify(theirs);
+        if (JSON.stringify(mine) === theirsText) continue;
         const next = theirs ? (mine ? list.map(scene => scene.id === id ? theirs : scene) : [...list, theirs]) : list.filter(scene => scene.id !== id);
         const candidate = { ...all, [bucket]: next };
-        if (shapeRegression(all, candidate)) continue;
-        if (!write.preserve && joined && unloadFingerprint(mine ?? undefined) === bases[id]
+        if (shapeRegression(all, candidate) || (!mine && theirs && wrongShape(theirs) > 0)) continue;
+        const fingerprint = unloadFingerprint(mine ?? undefined);
+        if (!write.preserve && joined && (fingerprint === bases[id] || fingerprint === flyingBases?.[id])
           && allowedChanges(all, candidate, undefined, true, true)) {
           all[bucket] = next;
           changed = true;
-        } else conflicts.push({ bucket, sceneId: id, mine, theirs });
+        } else if ((!theirs || wrongShape(theirs) === 0)
+          && !conflicts.some(item => item.bucket === bucket && item.sceneId === id && JSON.stringify(item.theirs) === theirsText)) {
+          conflicts.push({ bucket, sceneId: id, mine, theirs });
+        }
       }
       if (write.order !== null && !write.preserve && JSON.stringify(originalOrder) !== JSON.stringify(write.order)) {
         if (joined && JSON.stringify(originalOrder) === JSON.stringify(orderBase)) {

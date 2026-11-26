@@ -66,6 +66,9 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "locks");
   Reflect.deleteProperty(window, "__mvhubCanvasMemory");
   vi.restoreAllMocks();
+  vi.doUnmock("react-dom/client");
+  vi.doUnmock("../src/lib/sceneWriter");
+  vi.doUnmock("../src/lib/sceneBoot");
 });
 
 describe("옛 탭이 쓰면 알린다", () => {
@@ -208,6 +211,58 @@ describe("쓰던 탭이 끝날 때", () => {
     await popup.claimSceneWriter();
     return { locks, writer, popup };
   }
+
+  it("L4 실제 main의 promoteRead는 부팅 완료를 기다려 다시 읽기 → 재생 → Undo를 수행한다", async () => {
+    const { writer, popup } = await follower();
+    const store = await import("../src/lib/sceneStore");
+    const bucket = "local::_none";
+    const original = { id: "s", name: "원본", cards: [], edges: [], created_at: 1 };
+    await store.initSceneStore(() => ({ [bucket]: [original] }), null, () => true);
+    store.delaySceneStoreWritesForTest(5);
+    store.applySceneOp(all => { all[bucket] = [{ ...original, name: "마지막 편집" }]; return { write: true, value: null }; });
+    const journal = store.buildUnloadJournal("local")!;
+    await store.reloadSceneStoreForTest();
+    await store.initSceneStore(() => null, null, () => true);
+    const boot = await import("../src/lib/sceneBoot");
+    sessionStorage.setItem("mvhub.sceneUnloadJournal", JSON.stringify(journal));
+    vi.spyOn(performance, "getEntriesByType").mockReturnValue([{ type: "reload" }] as PerformanceEntry[]);
+    vi.spyOn(popup, "claimSceneWriter").mockResolvedValue(); // follower()가 이미 같은 문서의 잠금을 요청했다.
+    let finishBoot!: (value: Awaited<ReturnType<typeof boot.bootSceneStore>>) => void;
+    const ready = new Promise<Awaited<ReturnType<typeof boot.bootSceneStore>>>(resolve => { finishBoot = resolve; });
+    const open = vi.fn(() => ready), events: string[] = [];
+    const refresh = store.refreshSceneStore;
+    const read = vi.spyOn(store, "refreshSceneStore").mockImplementation(() => { events.push("read"); return refresh(); });
+    let recoveries = 0;
+    vi.doMock("../src/lib/sceneBoot", () => ({ ...boot, bootSceneStore: open,
+      recoverSceneUnloadJournal: () => {
+        if (++recoveries > 1) events.push("replay"); // 첫 호출은 main의 첫 부팅 경로다.
+        return boot.recoverSceneUnloadJournal();
+      },
+      restoreUndoHistories: (wait: number | undefined, anyTab: boolean | undefined) => {
+        if (anyTab) {
+          expect(store.readConfirmedBucket(bucket)[0].name).toBe("마지막 편집");
+          events.push("undo");
+        }
+        return boot.restoreUndoHistories(wait, anyTab);
+      },
+    }));
+    vi.doMock("react-dom/client", () => ({ createRoot: () => ({ render: vi.fn() }) }));
+    vi.doMock("../src/lib/sceneWriter", () => ({ flushSceneWriterInput: vi.fn(), startSceneWriter: vi.fn() }));
+    document.body.innerHTML = '<div id="root"></div>';
+    await import("../src/main");
+    await until(() => open.mock.calls.length === 1);
+    writer();
+    await until(() => popup.canRecoverSceneUnload("local"));
+    expect(read).not.toHaveBeenCalled();
+    expect(popup.isCanvasFollower()).toBe(true);
+    finishBoot(await boot.bootSceneStore());
+    await until(() => !popup.isCanvasFollower());
+    expect(events).toEqual(["read", "replay", "undo"]);
+    expect(recoveries).toBe(2);
+    expect(store.sceneStoreConflicts()).toEqual([]);
+    expect(sessionStorage.getItem("mvhub.sceneUnloadJournal")).toBeNull();
+    await store.reloadSceneStoreForTest();
+  });
 
   it("저장소를 다시 읽은 뒤에만 풀린다 — 실패하면 쓰기를 멈춘 채 다시 읽는다", async () => {
     const { writer, popup } = await follower();

@@ -183,7 +183,7 @@ describe("conflict / order", () => {
 });
 
 describe("invalid", () => {
-  it.each(["missing", "json", "account", "bucket", "future", "expired", "large", "navigate", "back_forward", "duplicate", "base", "shape", "version"])("무효 일지(%s)는 제품 데이터 변경 없이 버린다", async kind => {
+  it.each(["missing", "json", "account", "bucket", "future", "expired", "large", "navigate", "back_forward", "duplicate", "base", "shape", "version", "flyingShape", "flyingHash", "flyingTarget"])("무효 일지(%s)는 제품 데이터 변경 없이 버린다", async kind => {
     const value = await captured();
     if (kind === "account") value.account = "other";
     if (kind === "bucket") value.buckets[0].write.bucket = "other::_none";
@@ -192,7 +192,13 @@ describe("invalid", () => {
     if (kind === "navigate" || kind === "back_forward") navigation = kind;
     if (kind === "duplicate") value.buckets[0].write.removed = ["s"];
     if (kind === "base") delete value.buckets[0].bases.s;
-    if (kind === "shape") value.buckets[0].write.changed[0].cards = [{}] as never;
+    if (kind === "flyingShape") value.buckets[0].flyingBases = null as never;
+    if (kind === "flyingHash") value.buckets[0].flyingBases = { s: "invalid" };
+    if (kind === "flyingTarget") value.buckets[0].flyingBases = { other: "a".repeat(64) };
+    if (kind === "shape") {
+      value.buckets[0].write.created = [{ ...scene("new"), cards: [{}] as never }];
+      value.buckets[0].bases.new = null;
+    }
     if (kind === "version") value.v = 2 as never;
     sessionStorage.setItem(KEY, kind === "json" ? "{" : kind === "large" ? "x".repeat(2_000_001) : JSON.stringify(value));
     if (kind === "missing") sessionStorage.removeItem(KEY);
@@ -221,6 +227,115 @@ describe("invalid", () => {
     expect(undo).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(sessionStorage.getItem(KEY)).toBe(raw);
+  });
+});
+
+describe("fix1 리뷰 회귀", () => {
+  it.each([undefined, "g1"])("M1 공책 시작 전 빈 notebookId 일지를 재생한다(세대=%s)", async restoreGeneration => {
+    features.setHubFeatures(["scene_writer_confirm_v1"]);
+    const joined = { notebookId: "", history: "h", beforeStart: true, ...(restoreGeneration ? { restoreGeneration } : {}) };
+    await store.sceneNotebookTransaction([], (_all, values) => {
+      values[store.notebookKey("nj", "local")] = joined;
+      return { value: true, changed: true };
+    });
+    await captured();
+    await boot.recoverSceneUnloadJournal();
+    expect(store.readConfirmedBucket(BUCKET)[0].cards.map(card => card.id)).toEqual(["b"]);
+    expect(store.sceneStoreConflicts()).toEqual([]);
+    expect((await meta())[store.notebookKey("nj", "local")]).toEqual(joined);
+  });
+
+  it("M2a 저장본과 같은 preserve는 건너뛴다", async () => {
+    const value = await captured();
+    value.buckets[0].write.preserve = true;
+    store.writeSceneStoreAsOtherWindowForTest(all => { all[BUCKET] = value.buckets[0].write.changed; });
+    sessionStorage.setItem(KEY, JSON.stringify(value));
+    await boot.recoverSceneUnloadJournal();
+    expect(store.sceneStoreConflicts()).toEqual([]);
+  });
+  it("M2a 서로 다른 일지의 동일 preserve도 기존 충돌 한 건만 유지한다", async () => {
+    const value = await captured();
+    value.buckets[0].write.preserve = true;
+    sessionStorage.setItem(KEY, JSON.stringify(value));
+    await boot.recoverSceneUnloadJournal();
+    const first = store.sceneStoreConflicts();
+    value.id = store.newSceneIntentId(); // uj가 아니라 충돌 내용으로 중복을 막아야 한다.
+    sessionStorage.setItem(KEY, JSON.stringify(value));
+    await boot.recoverSceneUnloadJournal();
+    expect(store.sceneStoreConflicts()).toHaveLength(1);
+    expect(store.sceneStoreConflicts()).toEqual(first);
+    expect(store.readConfirmedBucket(BUCKET)).toEqual([scene()]);
+  });
+  it.each([false, true])("M2b 허브 일시 정지 중 정상 편집 일지는 preserve가 아니다(hold=%s)", async held => {
+    store.delaySceneStoreWritesForTest(5);
+    edit(all => { all[BUCKET] = [{ ...scene(), name: "마지막 입력" }]; });
+    const release = held ? store.holdNotebookWrites("local") : () => {};
+    popup.setHubCanvasPaused(true);
+    hide();
+    expect(journal().buckets[0].write.preserve).not.toBe(true);
+    expect(popup.isCanvasFloating()).toBe(true); // 일지 작성 뒤에도 일반 쓰기는 잠겨 있다.
+    release();
+    await reload();
+    await boot.recoverSceneUnloadJournal();
+    expect(store.readConfirmedBucket(BUCKET)[0].name).toBe("마지막 입력");
+    expect(store.sceneStoreConflicts()).toEqual([]);
+  });
+
+  it("L1 출발한 A만 확정되고 B는 중단돼도 원본에 A+B를 복구한다", async () => {
+    store.delaySceneStoreWritesForTest(30);
+    const starts = store.sceneStoreLoadForTest().txStarts;
+    const a = store.captureSceneOps(() => edit(all => { all[BUCKET] = [{ ...all[BUCKET][0], name: "A" }]; }));
+    store.flushSceneStoreNow();
+    await vi.waitFor(() => expect(store.sceneStoreLoadForTest().txStarts).toBeGreaterThan(starts), { interval: 1 });
+    edit(all => { all[BUCKET] = [{ ...all[BUCKET][0], cards: [all[BUCKET][0].cards[1]] }]; });
+    hide();
+    expect(await a.confirmed).toBe(true);
+    store.failSceneStoreWritesForTest(true);
+    expect(store.readConfirmedBucket(BUCKET)[0]).toMatchObject({ name: "A", cards: [{ id: "a" }, { id: "b" }] });
+    await reload();
+    await boot.recoverSceneUnloadJournal();
+    expect(store.readConfirmedBucket(BUCKET)[0]).toMatchObject({ name: "A", cards: [{ id: "b" }] });
+    expect(store.sceneStoreConflicts()).toEqual([]);
+  });
+  it("L2 이미 깨진 씬이 섞여도 나빠지지 않은 편집과 다른 씬을 복구한다", async () => {
+    await store.writeScenesStore({ [BUCKET]: [scene(), { ...scene("broken"), cards: [{}] as never }] });
+    await captured(all => { all[BUCKET] = all[BUCKET].map(item => ({ ...item, name: "편집" })); });
+    await boot.recoverSceneUnloadJournal();
+    expect(store.readConfirmedBucket(BUCKET).map(item => item.name)).toEqual(["편집", "편집"]);
+    expect(store.sceneStoreConflicts()).toEqual([]);
+  });
+  it("L2 모양이 나빠진 변경 항목은 원본과 충돌에 쓰지 않고 나머지만 복구한다", async () => {
+    await store.writeScenesStore({ [BUCKET]: [scene(), scene("t")] });
+    const value = await captured(all => { all[BUCKET] = all[BUCKET].map(item => ({ ...item, name: "편집" })); });
+    value.buckets[0].write.changed[0].cards = [{}] as never;
+    sessionStorage.setItem(KEY, JSON.stringify(value));
+    await boot.recoverSceneUnloadJournal();
+    expect(store.readConfirmedBucket(BUCKET).map(item => item.name)).toEqual(["s", "편집"]);
+    expect(store.sceneStoreConflicts()).toEqual([]);
+  });
+
+  it.each(["expired", "invalid"])("L3 미룬 이전 일지가 %s면 현재 문서 일지를 쓴다", async kind => {
+    const value = await captured();
+    value.createdAt = Date.now() - 120_001;
+    sessionStorage.setItem(KEY, kind === "expired" ? JSON.stringify(value) : "{");
+    store.delaySceneStoreWritesForTest(5);
+    edit(all => { all[BUCKET] = [{ ...scene(), name: "현재 문서 편집" }]; });
+    hide();
+    expect(journal().id).not.toBe(value.id);
+    expect(journal().buckets[0].write.changed[0].name).toBe("현재 문서 편집");
+  });
+  it("L5 재생 대기 중 만료되면 일지를 지우고 정상 진행한다", async () => {
+    const value = await captured();
+    const now = Date.now();
+    value.createdAt = now - 119_999;
+    sessionStorage.setItem(KEY, JSON.stringify(value));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const replay = boot.recoverSceneUnloadJournal();
+    clock.mockReturnValue(now + 2);
+    await expect(replay).resolves.toBeUndefined();
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(store.readConfirmedBucket(BUCKET)).toEqual([scene()]);
+    expect(store.sceneStoreKeysForTest()).not.toContain(store.notebookKey("uj", "local"));
   });
 });
 

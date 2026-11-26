@@ -520,9 +520,9 @@ export function isCanvasFloating(): boolean {
 let hubPaused = false;
 let flushingWriter = false;
 /** 새 입력과 배경 쓰기는 막되 이미 화면에 받은 입력을 동기로 확정하는 동안만 통과시킨다. */
-export function flushWriterInput(flush: () => void): void {
+export function flushWriterInput<T>(flush: () => T): T {
   flushingWriter = true;
-  try { flush(); } finally { flushingWriter = false; }
+  try { return flush(); } finally { flushingWriter = false; }
 }
 export function setHubCanvasPaused(paused: boolean): void {
   const changed = hubPaused !== paused || (!paused && sceneChildPreparing);
