@@ -167,6 +167,7 @@ export function ComfyCard({
       state === "hover" && !popRef.current?.contains(document.activeElement) ? "closed" : state), 300);
   };
   const togglePin = () => { window.clearTimeout(popTimer.current); setParamsPop((state) => state === "pinned" ? "closed" : "pinned"); };
+  const popOpen = params.length > 0 && paramsPop !== "closed";
   // 텍스트가 '연결'돼 있으면(내용 유무 무관) 노출된 text 파라미터 입력칸을 비활성화하고, 연결된
   //  텍스트(라이브)를 표시한다. 실행 시 그 값이 자동 주입된다(내가 텍스트 노드에 적으면 그대로 반영).
   // 이 워크플로가 받을 수 있는 '텍스트 입력' 필드(Text Multiline 등) — 연결 무관. model·resolution 등
@@ -512,10 +513,11 @@ export function ComfyCard({
           ▤ {resultCount}
         </button>
       )}
-      {cfg?.content && sel && (
-        // 실행 버튼 — 생성카드 Generate 처럼 카드 '밑'에 바로 표시(선택 시). 배치 N=여러 장 한 번에.
-        // Comfy 막대는 카드 넓이 — 밑의 조절 칸 창과 좌우 끝을 맞춘다(Jay 11-27)
-        <div className="scene-cardgen-bar comfy" onMouseDown={(e) => e.stopPropagation()}>
+      {cfg?.content && (sel || popOpen) && (
+        // 카드 밑 묶음(Jay 11-27) — Generate 막대(생성카드처럼 제 크기, 선택 시) 밑에 조절 칸 창. 창 넓이 = 막대 넓이.
+        //  고르지 않았는데 창이 열려 있으면 보이지 않는 막대(ghost)가 자리·넓이만 잡아, 고를 때 창이 밀리지 않는다.
+        <div className="scene-comfynode-below">
+        <div className={"scene-cardgen-bar" + (sel ? "" : " ghost")} aria-hidden={sel ? undefined : true} onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="scene-cardgen-step"
             title="배치 줄이기"
@@ -550,9 +552,8 @@ export function ComfyCard({
             {isRunning ? "실행 중" : "Generate ▶"}
           </button>
         </div>
-      )}
-      {params.length > 0 && paramsPop !== "closed" && (
-        // 조절 칸 창 — 늘 Generate 막대 자리 밑(고르지 않아도 — 골랐을 때 밀리지 않게, Jay 11-27). 값 저장·flush 는 카드 안에 있던 때와 같다.
+      {popOpen && (
+        // 조절 칸 창 — 값 저장·flush 는 카드 안에 있던 때와 같다.
         <div ref={popRef} className={"scene-comfynode-pop" + (paramsPop === "pinned" ? " pinned" : "")}
           role="dialog" aria-label="조절 칸" onMouseEnter={popIn} onMouseLeave={popOut} onMouseDown={stop} onDoubleClick={stop}
           onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setParamsPop("closed"); } }}
@@ -627,6 +628,8 @@ export function ComfyCard({
               );
             })}
           </div>
+        </div>
+      )}
         </div>
       )}
       {/* 미디어 입력(레퍼런스/생성물 → LoadImage/LoadVideo)=ref 레인. 텍스트 파라미터가 노출돼 있으면
