@@ -118,6 +118,7 @@ export function ComfyCard({
   actions: {
     applyComfyApi: (cardId: string, file: File) => Promise<boolean>; // 파일째 넘긴다 — 순번을 읽기 전에 잡는다(SceneBoard)
     pickComfyFile: (cardId: string) => void;
+    enterComfy: (cardId: string) => void;
     setComfyModalId: (cardId: string | null) => void;
     refreshComfy: (cardId: string) => Promise<void>;
     setComfyParam: (cardId: string, key: string, value: string | number | boolean) => void;
@@ -133,7 +134,7 @@ export function ComfyCard({
   const t = useT();
   const { cards, cardsById, edges, refParents, genData, missingIds } = graph;
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
-  // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=API 로드·파라미터 노출 모달.
+  // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
   const cfg = card.comfyCfg;
   const st = cfg?.status;
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
@@ -235,6 +236,10 @@ export function ComfyCard({
                 {cfg.name || "workflow"} · {cfg.nodeCount || 0}노드
               </span>
               <span className="scene-comfynode-actions">
+                <button
+                  className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로"
+                  onMouseDown={stop} onClick={(e) => { e.stopPropagation(); actions.enterComfy(card.id); }}
+                >안으로</button>
                 <button
                   className="scene-comfynode-act"
                   title="다른 API(.json)로 교체"

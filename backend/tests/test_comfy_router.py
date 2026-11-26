@@ -55,6 +55,54 @@ class MalformedWorkflowTests(unittest.TestCase):
             comfy_workflow.detect_slots({"1": {"inputs": {}}}, set())  # class_type 없음
 
 
+class ParseMetadataTests(unittest.TestCase):
+    def test_parse_returns_only_used_class_socket_metadata_and_choices(self):
+        wf = {"1": {"class_type": "Source", "inputs": {}},
+              "2": {"class_type": "Sink", "inputs": {"image": ["1", 0], "mode": "a"}},
+              "3": {"class_type": "Unknown", "inputs": {}}}
+        info = {
+            "Source": {"input": {}, "output": ["IMAGE", "MASK"], "output_name": ["picture"],
+                       "api_node": False, "description": "not sent"},
+            "Sink": {"input": {"required": {"image": ["IMAGE"], "mode": [["a", "b"]]},
+                               "optional": {"steps": ["INT", {"default": 20}]}},
+                     "output": [], "api_node": True},
+            "Unknown": {"output": ["STRING"]},
+            "Unused": {"output": ["SECRET"], "api_node": True},
+        }
+        with mock.patch.object(comfy, "_raw_settings", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "make_target", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "get_object_info", return_value=info) as get_info:
+            result = comfy.parse(comfy.ParseReq(content=json.dumps(wf)))
+        get_info.assert_called_once()
+        self.assertEqual(result["node_count"], 3)
+        self.assertEqual(set(result["node_metadata"]), {"Source", "Sink", "Unknown"})
+        self.assertEqual(result["node_metadata"]["Source"], {
+            "input_types": {}, "outputs": [{"index": 0, "name": "picture", "type": "IMAGE"},
+                                           {"index": 1, "name": None, "type": "MASK"}], "api_node": False})
+        self.assertEqual(result["node_metadata"]["Sink"], {
+            "input_types": {"image": "IMAGE", "mode": "COMBO", "steps": "INT"}, "outputs": [], "api_node": True})
+        self.assertIsNone(result["node_metadata"]["Unknown"]["api_node"])
+        self.assertEqual(result["candidates"][0]["choices"], ["a", "b"])
+
+    def test_dynamic_input_types_are_flattened_without_sending_options(self):
+        info = {"API": {"input": {"required": {"model": ["DYNAMICCOMBO", {"options": [
+            {"key": "a", "inputs": {"required": {"prompt": ["STRING"], "size": [["small", "large"]]}}},
+            {"key": "b", "inputs": {"required": {"prompt": ["STRING"], "size": ["INT"]}}},
+        ]}]}}, "output": ["IMAGE"], "api_node": "yes"}}
+        metadata = comfy_workflow.extract_node_metadata(info, ["API"])["API"]
+        self.assertEqual(metadata["input_types"], {"model": "DYNAMICCOMBO", "model.prompt": "STRING", "model.size": None})
+        self.assertIsNone(metadata["api_node"])
+
+    def test_parse_succeeds_with_empty_metadata_when_comfy_is_down(self):
+        wf = {"1": {"class_type": "Source", "inputs": {}}}
+        with mock.patch.object(comfy, "_raw_settings", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "make_target", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "get_object_info", side_effect=OSError("offline")):
+            result = comfy.parse(comfy.ParseReq(content=json.dumps(wf)))
+        self.assertEqual(result["node_count"], 1)
+        self.assertEqual(result["node_metadata"], {})
+
+
 class VideoPathSanitizeTests(unittest.TestCase):
     def test_path_mode_filename_cannot_escape_mvhub(self):
         wf = {"1": {"class_type": "VHS_LoadVideoPath", "inputs": {"video": "x.mp4"}}}

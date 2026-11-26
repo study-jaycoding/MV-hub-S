@@ -127,6 +127,45 @@ def extract_combo_choices(object_info: dict, class_type: str) -> dict:
     return out
 
 
+def extract_node_metadata(object_info: dict, class_types) -> dict:
+    """사용 중인 클래스의 소켓 계약만 반환한다. API 여부는 명시된 bool만 믿는다."""
+    out = {}
+    for class_type in sorted(set(class_types)):
+        node = _dict(_dict(object_info).get(class_type))
+        if not node:
+            continue
+        inputs = {}
+
+        def collect_types(raw_input, prefix=""):
+            for section in ("required", "optional"):
+                for field, spec in _dict(_dict(raw_input).get(section)).items():
+                    if not isinstance(spec, (list, tuple)) or not spec:
+                        continue
+                    kind = spec[0]
+                    key = prefix + field
+                    type_name = kind if isinstance(kind, str) else "COMBO" if isinstance(kind, list) else None
+                    inputs[key] = type_name if key not in inputs or inputs[key] == type_name else None
+                    if isinstance(kind, str) and "DYNAMICCOMBO" in kind.upper():
+                        options = _dict(spec[1]).get("options") if len(spec) > 1 else None
+                        for option in options if isinstance(options, list) else []:
+                            collect_types(_dict(option).get("inputs"), key + ".")
+
+        collect_types(node.get("input"))
+        kinds = node.get("output")
+        names = node.get("output_name")
+        kinds = kinds if isinstance(kinds, list) else []
+        names = names if isinstance(names, list) else []
+        out[class_type] = {
+            "input_types": inputs,
+            "outputs": [{"index": index,
+                         "name": names[index] if index < len(names) and isinstance(names[index], str) else None,
+                         "type": kind if isinstance(kind, str) else None}
+                        for index, kind in enumerate(kinds)],
+            "api_node": node.get("api_node") if isinstance(node.get("api_node"), bool) else None,
+        }
+    return out
+
+
 def detect_slots(wf: dict, exposed=None) -> dict:
     """API 포맷 JSON에서 이미지/영상 슬롯과 노출된 조절 파라미터를 감지한다.
     필드명은 추측하지 않고 실제 inputs에 존재하는 키만 대상으로 한다.

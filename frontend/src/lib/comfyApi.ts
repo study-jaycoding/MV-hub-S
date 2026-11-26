@@ -4,6 +4,7 @@ import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { COMFY_CANVAS_RUNS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
+import type { ComfyMetadata } from "./comfyWorkflow";
 
 export interface ComfyCanvasSubmission {
   canvas_run: { attempt_id: string; run_group_id: string; group_seq: number; copy_index: number;
@@ -56,6 +57,7 @@ export interface ComfyParamCandidate {
 }
 
 export interface ComfyParseResult {
+  node_metadata?: ComfyMetadata;
   slots: {
     image_slots: { node_id: string; title: string; class_type: string; field: string; current: unknown }[];
     video_slots: { node_id: string; title: string; class_type: string; field: string; current: unknown; mode: string }[];

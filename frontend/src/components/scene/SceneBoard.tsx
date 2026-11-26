@@ -122,6 +122,8 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
+import { ComfyInsideView } from "./ComfyInsideView";
+import type { ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi } from "../../lib/comfyApi";
 import {
   isRecentlyDone,
@@ -202,6 +204,7 @@ import {
 import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelLeft, type SceneCullItems, type SceneViewRect } from "../../lib/sceneViewport";
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
+const EMPTY_COMFY_METADATA: ComfyMetadata = {};
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
 // CULL_ENABLED=false 면 완전 무동작(rAF·setState·ResizeObserver 없음, renderCards===visibleCards).
 // Phase 1: 켜되 마진 넉넉(먼 카드만 언마운트) — 문제 시 이 값만 false 로 되돌리면 즉시 원복.
@@ -745,6 +748,31 @@ export function SceneBoard({
   nodePickerRef.current = nodePicker; // 열림여부(truthy) + 생성 좌표(cx/cy) 둘 다 여기서 참조
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
+  const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
+  const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
+    ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
+  const insideContent = insideCard?.comfyCfg?.content;
+  const insideRequest = useMemo(() => insideCard && insideContent
+    ? { sceneId: scene.id, cardId: insideCard.id, content: insideContent } : null,
+  [scene.id, insideCard?.id, insideContent]);
+  const insideRequestRef = useRef(insideRequest);
+  insideRequestRef.current = insideRequest;
+  const insideSeq = useRef(0);
+  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata } | null>(null);
+  useEffect(() => {
+    if (comfyInside && !insideCard) setComfyInside(null);
+  }, [comfyInside, insideCard]);
+  useEffect(() => {
+    const request = insideRequest;
+    const seq = ++insideSeq.current;
+    if (!request) return;
+    void comfyApi.parse(request.content).then((result) => {
+      if (insideRequestRef.current === request && insideSeq.current === seq)
+        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA });
+    }).catch(() => { /* 메타 조회가 실패해도 API JSON 그래프는 그대로 보인다. */ });
+    return () => { insideSeq.current += 1; };
+  }, [insideRequest]);
+  const enterComfy = (cardId: string) => setComfyInside({ sceneId: scene.id, cardId });
   // 리스트 더블클릭 → 텍스트 노드처럼 카드 안에서 키워 순서 바꾸기(Jay 2026-11-11, ListCard expanded)
   const [listPop, setListPop] = useState<{ id: string } | null>(null);
   const [viewTextModal, setViewTextModal] = useState<string[] | null>(null); // View 텍스트 보기 모달 내용
@@ -3325,6 +3353,10 @@ export function SceneBoard({
     const hit = gpuTopAt(clientX, clientY);
     const card = hit?.card;
     if (!hit || !card) return;
+    if (card.kind === "comfy" && card.comfyCfg?.content && what === "preview") {
+      enterComfy(card.id);
+      return;
+    }
     if (card.kind === "list" && what === "preview") {
       // 리스트 — DOM 의 두 번 누름은 카드 안에서 펼쳐 순서를 바꾸는 편집이다(d670d568). 보기 모드에서는 모은 항목을 크게 보기 창으로 읽는다
       //  (생성물·레퍼런스 = 여러 장 넘기는 크게 보기, 글 = 글 보기 창). 가려진 카드에 덧판을 띄우면 앞 카드를 덮는다(계약 overlay)
@@ -3397,6 +3429,7 @@ export function SceneBoard({
     const board = scrollRef.current;
     if (!gpuView || !board) return;
     const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest?.(".comfy-inside")) return;
       if ((e.target as HTMLElement).closest?.(".scene-gpu-overlay") || gpuOverlayPinned) return;
       const hit = gpuTopAtRef.current(e.clientX, e.clientY);
       const card = hit?.card;
@@ -3432,6 +3465,7 @@ export function SceneBoard({
       // GPU 보기 모드 — 판(배경·카드) 누름은 캡처에서 자식에 닿기 전에 거절하고 안내 한 번(가운데 버튼 화면 이동만 남김). 덧판(읽기 카드)·판 밖
       //  창·단추의 누름은 그대로 둔다 — 아래 onMouseDown 이 보드 동작(고르기·끌기·범위 선택)만 막는다.
       onMouseDownCapture={(e) => {
+        if ((e.target as HTMLElement).closest?.(".comfy-inside, [data-comfy-enter]")) return;
         if (gpuView && (e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuOverlayPopupRef.current = gpuOverlayId; // 덧판에서 연 창이면 덧판을 둔다
         if (gpuFlag && !gpuEditRef.current && e.button !== 1 && onGpuPlate(e)) {
           e.stopPropagation();
@@ -3456,8 +3490,15 @@ export function SceneBoard({
       onBlur={gpuFlag ? () => setBoardTyping(false) : undefined}
       // 검사(probing) 중엔 DOM 카드가 보이지만 보기 모드다 — 카드의 클릭(Generate·S·↻ 같은 단추 — 키보드 Enter·Space 로 난 클릭 포함)·두 번 누름(리스트 카드 안
       //  펼치기·모델 설정 창 등)이 카드에 닿지 않게 캡처에서 막는다. 누름은 위 onMouseDownCapture 가 막지만 click 은 따로 온다(11-11 리뷰 2차: 보기 모드에서 유료 생성).
-      onClickCapture={gpuFlag ? (e) => { if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } } : undefined}
-      onDoubleClickCapture={gpuFlag ? (e) => { if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) e.stopPropagation(); } : undefined}
+      onClickCapture={gpuFlag ? (e) => { if (!(e.target as HTMLElement).closest?.("[data-comfy-enter]") && !gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } } : undefined}
+      onDoubleClickCapture={gpuFlag ? (e) => {
+        if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) {
+          const id = (e.target as HTMLElement).closest<HTMLElement>(".scene-card")?.dataset.id;
+          if (!(e.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize")
+            && id && cardsById.get(id)?.kind === "comfy" && cardsById.get(id)?.comfyCfg?.content) enterComfy(id);
+          e.stopPropagation();
+        }
+      } : undefined}
       // GPU 보기 모드 — 덧판이 뜨기 전(또는 가려져 덧판이 안 뜨는 카드)의 더블클릭·휠클릭도 읽기 동작으로 받는다(사라지지 않게)
       onDoubleClick={gpuView ? (e) => { if (!(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "preview"); } : undefined}
       onAuxClick={gpuView ? (e) => { if (e.button === 1 && !(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "info"); } : undefined}
@@ -3883,7 +3924,13 @@ export function SceneBoard({
               }}
               // View=재생, 모델=모달, 리스트=그 자리에서 크게. 레퍼런스는 각 썸네일 더블클릭으로 큰화면(아래). 생성 카드는 각자 처리.
               onDoubleClick={
-                card.kind === "view"
+                card.kind === "comfy" && card.comfyCfg?.content
+                  ? (event) => {
+                      if ((event.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize")) return;
+                      event.stopPropagation();
+                      enterComfy(card.id);
+                    }
+                  : card.kind === "view"
                   ? () => openView(card.id)
                   : card.kind === "model"
                     ? () => setModelModalId(card.id)
@@ -4062,6 +4109,7 @@ export function SceneBoard({
                   actions={{
                     applyComfyApi,
                     pickComfyFile,
+                    enterComfy,
                     setComfyModalId,
                     refreshComfy,
                     setComfyParam,
@@ -4202,6 +4250,17 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{ disabledIds, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel, onInfo }}
                 />
+              ) : card.kind === "comfy" && card.comfyCfg?.content ? (
+                <div className="scene-card-inner scene-comfynode" onDoubleClick={(event) => {
+                  if ((event.target as HTMLElement).closest("button")) return;
+                  event.stopPropagation();
+                  enterComfy(card.id);
+                }}>
+                  <div className="scene-comfynode-name">
+                    <span className="scene-comfynode-nametext">{card.comfyCfg.name || "workflow"}</span>
+                    <button className="scene-comfynode-act" data-comfy-enter="" onClick={() => enterComfy(card.id)}>안으로</button>
+                  </div>
+                </div>
               ) : null}
             </GpuOverlayCard>
           );
@@ -4391,7 +4450,15 @@ export function SceneBoard({
           );
         })()}
 
-      {/* Comfy 노드 더블클릭 → ComfyUI 워크플로우 로드 + 파라미터 노출 모달. 저장 시 comfyCfg 스냅샷. */}
+      {/* 안쪽은 보드 세션을 유지하는 덮개, [P] 설정은 별도 모달이다. */}
+      {insideCard?.comfyCfg?.content && <ComfyInsideView
+        key={`${scene.id}|${insideCard.id}`}
+        sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
+        content={insideCard.comfyCfg.content}
+        paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
+        metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
+        onExit={() => setComfyInside(null)}
+      />}
       {comfyModalId &&
         (() => {
           const c = cards.find((x) => x.id === comfyModalId);

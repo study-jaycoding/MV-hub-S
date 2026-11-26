@@ -855,18 +855,18 @@ class ParseReq(BaseModel):
     exposed: Optional[list[str]] = None  # 현재 노출된 "node|field" 목록(체크 표시용)
 
 
-def _enrich_choices(candidates: list[dict]) -> None:
+def _enrich_choices(candidates: list[dict], class_types=()) -> dict:
     """ComfyUI /object_info 의 COMBO 위젯 후보를 candidates 에 채워 dropdown 으로 만든다(best-effort).
     이미 CURATED choices 가 있으면 유지. 서버 꺼짐·미지원이면 조용히 넘어간다(텍스트 폴백).
     class_type 당 1회만 조회(같은 노드종류 여러 필드 공유)."""
     need = {c["class_type"] for c in candidates if not c.get("choices")}
-    if not need:
-        return
+    if not need and not class_types:
+        return {}
     try:
         target = comfy_client.make_target(_raw_settings(fetch_team=False))  # 파싱은 서버에 묻지 않는다 — 팀 키 캐시 값만
         full = comfy_client.get_object_info(target)  # 전체 1회(캐시) — cloud 는 개별 조회 불가
     except Exception:  # noqa: BLE001 — 서버 꺼짐·설정 미비 등: 선택지 없이(텍스트) 진행
-        return
+        return {}
     combos: dict[str, dict] = {}
     for c in candidates:
         if c.get("choices"):
@@ -877,6 +877,7 @@ def _enrich_choices(candidates: list[dict]) -> None:
         ch = combos[ct].get(c["field"])
         if ch:
             c["choices"] = ch
+    return comfy_workflow.extract_node_metadata(full, class_types)
 
 
 @router.post("/parse")
@@ -888,8 +889,9 @@ def parse(req: ParseReq):
         candidates = comfy_workflow.param_candidates(wf, exposed)
     except (json.JSONDecodeError, ValueError) as e:
         raise HTTPException(400, f"워크플로우 파싱 실패: {e}")
-    _enrich_choices(candidates)  # ComfyUI 위젯 후보를 dropdown 으로(best-effort)
-    return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"]}
+    metadata = _enrich_choices(candidates, {node["class_type"] for node in wf.values()})
+    return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"],
+            "node_metadata": metadata}
 
 
 # ── 실행 ─────────────────────────────────────────────────────────────────────

@@ -1,3 +1,47 @@
+/* Comfy 안쪽은 보드 세션을 유지한 채 덮는다. 좌표와 크기는 comfyWorkflow.ts와 맞춘다. */
+.comfy-inside {
+  position: absolute; inset: 0; z-index: 60; display: flex; flex-direction: column;
+  background: var(--bg, #15171b); color: var(--text); outline: none;
+}
+.comfy-inside-path {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border2); font-size: 12px;
+}
+.comfy-inside-path > span { overflow-wrap: anywhere; }
+.comfy-inside-path button {
+  border: 1px solid var(--border2); border-radius: 8px; padding: 5px 9px;
+  background: transparent; color: var(--text); cursor: pointer;
+}
+.comfy-inside-path button:hover { border-color: var(--accent); color: var(--accent); }
+.comfy-inside-path .comfy-inside-exit { margin-left: auto; }
+.comfy-inside-path kbd { color: var(--muted); }
+.comfy-inside-viewport {
+  flex: 1; min-height: 0; overflow: hidden; position: relative; cursor: grab; touch-action: none;
+  background: radial-gradient(circle at 1px 1px, var(--border2) 1px, transparent 0) 0 0 / 22px 22px;
+}
+.comfy-inside-viewport:active { cursor: grabbing; }
+.comfy-inside-graph { position: absolute; transform-origin: 0 0; }
+.comfy-inside-wires { position: absolute; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.comfy-inside-wires path { fill: none; stroke-width: 2; }
+.comfy-inside-node {
+  position: absolute; box-sizing: border-box; border: 1px solid var(--border2); border-radius: 10px;
+  background: var(--surface, #202329); box-shadow: 0 4px 18px #0004; font-size: 12px;
+}
+.comfy-inside-node > header { height: 47px; box-sizing: border-box; padding: 6px 10px; border-bottom: 1px solid var(--border2); }
+.comfy-inside-node > header b, .comfy-inside-node > header small { display: block; overflow: hidden; white-space: nowrap; text-overflow: clip; }
+.comfy-inside-node > header small { color: var(--muted); font-size: 10px; }
+.comfy-inside-row { display: flex; height: 28px; align-items: center; position: relative; }
+.comfy-inside-input { display: flex; min-width: 0; flex: 1; align-items: center; padding-left: 10px; }
+.comfy-inside-input > span { overflow: hidden; white-space: nowrap; text-overflow: clip; }
+.comfy-inside-value { color: var(--text); }
+.comfy-inside-input.exposed, .comfy-inside-input.exposed .comfy-inside-value { color: var(--accent); }
+.comfy-inside-input.exposed .comfy-inside-socket { background: var(--accent) !important; }
+.comfy-inside-output { display: flex; align-items: center; padding: 0 10px; max-width: 44%; min-width: 0; }
+.comfy-inside-output > span { overflow: hidden; white-space: nowrap; text-overflow: clip; }
+.comfy-inside-socket { position: absolute; width: 8px; height: 8px; border: 1px solid var(--border2); border-radius: 50%; left: -5px; }
+.comfy-inside-output .comfy-inside-socket { left: auto; right: -5px; }
+.comfy-inside-unavailable { color: var(--muted); padding: 20px; }
+
 /* Canvas 씬 — 구성 탭의 빈 캔버스 워크스페이스(S1: 씬 바 + 빈 보드) */
 .scene-bar {
   display: flex; align-items: center; gap: 6px; padding: 6px 12px;
