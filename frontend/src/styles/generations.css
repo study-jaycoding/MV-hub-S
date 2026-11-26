@@ -398,6 +398,10 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
   color: #ff9a9a; border-color: rgba(255, 91, 91, 0.5);
   background: rgba(54, 12, 17, 0.82);
 }
+/* 그림이 있는 제출 확인 필요 카드의 배지 — 쪽지와 같은 앰버 점선, 결론은 둘째 줄. 실패로 끝난 것도 이 모양이라
+   위 status-failed(같은 명시도)보다 **뒤에** 둔다(앞에 두면 빨간 실패 배지가 된다 — Codex 묶음 검토 01a21695) */
+.status-pill.recovery { color: #f1c27a; border: 1px dashed rgba(231, 169, 60, 0.7); background: rgba(8, 9, 12, 0.72); }
+.status-pill-note { display: block; font-size: 10px; font-weight: 600; color: var(--muted); }
 
 .card-body { padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; flex: 0 0 auto; }
 .card-prompt {

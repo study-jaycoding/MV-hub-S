@@ -1,5 +1,7 @@
 import { preparedFixture } from "./preparedSubmissionFixture";
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -437,6 +439,26 @@ describe("제출 확인 필요 카드 = 확인 쪽지", () => {
     expect(line.textContent).toBe(note);
     if (tone) expect(line.classList).toContain(tone);
     expect(container.textContent).not.toContain("고르기"); // 정보창에 후보 고르기 기능이 없다(Codex)
+  });
+
+  it("그림이 있는 복구 카드는 그림을 가리지 않고 배지가 쪽지 제목·결론을 말한다(Codex 묶음 검토 B-1)", async () => {
+    const image = [{ id: "a", generation_id: "issue-fixture", type: "image" as const, file_path: "/fixture.png", thumbnail_path: "/fixture.png", source_url: null, cached: false }];
+    for (const status of ["running", "failed"] as const) {
+      await render(<GenerationCard {...libraryProps(generation({ status, error: unclassified, recovery_probe_status: "unreachable", assets: image }))} />);
+      const pill = required(".status-pill");
+      expect(pill.classList).toContain("recovery");
+      expect(pill.textContent).toBe("제출 여부 미확인자동 확인 불가 · 필요 없으면 지우기");
+      expect(required(".status-pill-note").textContent).toBe("자동 확인 불가 · 필요 없으면 지우기");
+      expect(container.querySelector(".recovery-memo")).toBeNull(); // 그림 자리는 그대로
+      expect(container.querySelector(".card.st-failed")).toBeNull();
+    }
+  });
+
+  it("CSS — 쪽지·복구 배지 규칙은 같은 명시도의 실패 빨강 규칙보다 뒤에 있다(앞이면 실패로 끝난 복구가 빨갛게 — Codex 재확인)", () => {
+    const css = readFileSync(new NodeURL("../src/styles/generations.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const at = (rule: string) => { const i = css.indexOf(rule); expect(i, rule).toBeGreaterThanOrEqual(0); return i; };
+    expect(at(".status-pill.recovery {")).toBeGreaterThan(at(".status-pill.status-failed,"));
+    expect(at(".thumb-placeholder.recovery {")).toBeGreaterThan(at(".thumb-placeholder.status-nsfw::before"));
   });
 
   it("실패로 끝난 복구 카드도 빨간 ⚠·빨간 틀이 아니라 쪽지다 — 그냥 실패는 종전대로", async () => {

@@ -28,6 +28,7 @@ import {
   generationStatusTitle,
   isRecoveryRequired,
   isStoppedByDelete,
+  recoveryCardText,
   DELETED_UNFINISHED_HINT,
   DELETED_UNFINISHED_LABEL,
 } from "../lib/generationDisplay";
@@ -320,10 +321,17 @@ function GenerationCardImpl({
     </span>
   ) : null;
   // 미디어가 있을 때만 하단 상태 라벨 — 미디어 없으면 placeholder가 이미 표시(중복 방지)
+  //  제출 확인 필요인데 그림이 있으면(실데이터 0건이지만 코드상 가능 — Codex 묶음 검토) 그림은 가리지 않고 배지가 쪽지의 제목·결론을 말한다
+  const recoveryText = isRecoveryRequired(gen) ? recoveryCardText(gen) : null;
   const statusPill =
     gen.status !== "done" && (!!thumb || (isVideo && !!asset)) ? (
-      <span className={`status-pill status-${gen.status}` + (stoppedByDelete ? " stopped" : "")} title={statusTitle}>
-        {stoppedByDelete ? t(DELETED_UNFINISHED_LABEL) : generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}
+      <span className={`status-pill status-${gen.status}` + (recoveryText ? " recovery" : stoppedByDelete ? " stopped" : "")} title={statusTitle}>
+        {recoveryText ? (
+          <>
+            {recoveryText.title}
+            {recoveryText.note && <span className="status-pill-note">{recoveryText.note}</span>}
+          </>
+        ) : stoppedByDelete ? t(DELETED_UNFINISHED_LABEL) : generationStatusLabelFor(gen.status, gen.error, gen.execution_phase)}
       </span>
     ) : null;
   // 이름표에 초점을 두고 누른 Enter·Space 는 격자의 단축키(크게 보기·선택)로 올라가지 않는다 — 격자가 preventDefault 하면
