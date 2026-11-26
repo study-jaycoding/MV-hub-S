@@ -733,13 +733,14 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/InputChannelPicker.tsx`(185줄) | Input 의 출력 고르기 목록 — 검색칸·종류별 무리(모델·레퍼런스·텍스트·입력 없음)·이어진 칸에 맞는 것만 | `InputChannelPicker` |
 | `cards/OutputCard.tsx`(53줄) | Output(무선 발신) — 채널 이름 발행 · 색 = 내보내는 것의 무리(outputPickGroup) | `OutputCard` |
 
-#### 캔버스 팝업·모달(`scene/`, 6파일)
+#### 캔버스 팝업·모달(`scene/`, 7파일)
 
 | 파일 | 한 줄 책임 | 주 진입점 |
 |---|---|---|
 | `scene/SceneVariantPopup.tsx`(296줄) | 캔버스 카드의 '생성 결과' 창 — 라이브러리 격자(`ThumbnailGrid`)·툴바·선택 막대를 조립(2026-10-07, 폴더 창과 같은 모양). 대표 표시/지정 단추(`cellHeader`) · 고른 묶음 끌기(`generationList`, 캡처 단계) · 하단 프롬프트 높이 재기(`--dock-gap`). 데이터·선택은 SceneBoard 소유 | `SceneVariantPopup` |
 | `scene/ViewTimeline.tsx`(419줄) | View 연속재생 플레이어 — 클립 이어보기·스크럽·전체화면·병합 다운로드 | `ViewTimeline` |
 | `scene/SceneComfyModal.tsx`(202줄) | Comfy 워크플로 JSON 로드 + 노출 파라미터 체크리스트 | `SceneComfyModal` |
+| `scene/ComfyInsideView.tsx`(약 290줄) | Comfy 카드 안쪽 보기 — API JSON 그래프를 보드 위에 덮어 그림(보드 세션·카메라 유지), 값 앞 점으로 바깥 칸 노출·안쪽 값 편집·주황 표시. 저장은 SceneBoard 가 넘긴 `editComfyParam`·`saveComfyConfig` 로만. 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md) | `ComfyInsideView` |
 | `scene/SceneWorkspaceMenu.tsx`(177줄) | 씬 탭 우클릭 메뉴 — 이름 변경 + 워크스페이스 지정 | `SceneWorkspaceMenu` |
 | `scene/SceneModelModal.tsx`(136줄) | 모델 노드 설정 모달 — SpotlightOptionsBar 재사용 | `SceneModelModal` |
 | `scene/ViewSequencePreview.tsx`(73줄) | View 카드 안 호버 연속재생 미리보기 | `ViewSequencePreview` |
@@ -1115,6 +1116,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneInteractions.ts` | 순수 | 스냅·리사이즈·복사/붙여넣기·드롭 분류·그룹 재배정 |
 | `sceneViewport.ts` | 순수 | 카메라 줌·팬·프레이밍 계산 · 컬링 문턱·단순화 배율 · 미니맵 보는 영역 상자(정수 px) |
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
+| `comfyWorkflow.ts` | 순수 | Comfy API JSON 읽기(유효 연결만)·자동 배치(`arrangeNodes`)·편집 가능 값·미디어 칸(백엔드 `detect_slots` 와 같은 규칙)·주황 집계·ComfyUI 기본 선 색 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
@@ -1338,6 +1340,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app-shell.css` | 906 | 최상위 앱 셸(`TopBar`·상단 메뉴) |
 | `generations.css` | 954 | 라이브러리 그리드·카드(`ThumbnailGrid`·`GenerationCard`). ★**끝없이 도는 CSS 애니메이션은 합성 가능한 속성(transform·opacity)만** — `background-position`·`box-shadow` 를 무한으로 움직이면 요소 하나만 화면에 있어도 브라우저가 매 프레임 다시 그려 가만히 둔 탭이 CPU 를 계속 쓴다(골드 광택 실측: 0장 1% · 1장 24~38% of one core). 팀 탭 새 항목 글로우(`.card.fresh`)도 같은 이유로 **멈춘 빛**이다(box-shadow 무한: 1장 42~49% · 19장 86~124% → 정지 2~3%. opacity 층으로 바꿔도 절반이 남았다 — 끝없이 도는 한 합성 비용은 남는다). ★**부드러운 무한 애니메이션은 opacity·transform 이어도 비싸다**(화면에 하나만 있어도 페이지를 초당 60번 새로 합친다 — '생성 중' 로고 1장 17%). 그래서 장식은 멈추고 '진행 중' 표시만 계단식 `steps(4)`(17% → 3%)로 남긴다. 계약 시험 = `frontend/tests/idleCssAnimations.test.ts`(모든 CSS 의 `infinite` 는 같은 선언에 `steps(` — 예외는 재서 비용이 없던 11px 알림 스피너 선언 하나). 전수 조사 기록 = `docs/status/브라우저실측_2026-09-19.md` "부하 전수 조사" |
 | `episode-board.css` | 175 | 공유 & 리뷰 탭의 에피소드 화면·컷 화면의 리스트(`EpisodeCardBody`) — 같은 `.cut-card` 의 모양만 덮는다(`.ep-card.ep-list`(+`.leaf` 컷 줄)·`.ep-grid`·`.ep-table` 표와 `.ep-table-head`). 크기는 격자가 주는 `--ep-scale`(크기 슬라이더), 번호 칸은 `--ep-num-w`·`--ep-num-size`. 표의 열 폭은 고정·비율만(`auto` 금지 — 머리줄과 줄이 저마다의 격자) |
+| `comfy-inside.css` | 56 | Comfy 카드 안쪽 보기(`scene/ComfyInsideView`) — `.comfy-inside*`. `styles.css` 에서 `scene.css` 바로 뒤에 불러온다 |
 | `scene.css` | 1574 | 씬 캔버스(`scene/`) — 비슷한 이름의 클래스가 많다(§5-b). ★**카드 안에 스크롤 칸을 새로 만들 때 기본 규칙에 `overflow:auto` 를 쓰지 않는다** — 파일 앞쪽 "카드 안 스크롤 칸" 규칙 한 쌍의 목록에 넣는다(평소 hidden, 호버·포커스한 카드만 auto, 막대 숨김). 넘치는 auto 칸은 합성 레이어가 되고 그 위에 겹친 포트·배지까지 레이어가 되어, 큰 씬에서 화면 이동·확대가 끊겼다(기록 = `docs/status/캔버스_버벅임_2026-09-29.md`) |
 | `prompt-dock.css` | 566 | 스포트라이트 프롬프트 도크(`SpotlightPrompt`·`spotlight/`) |
 | `history.css` | 216 | 히스토리 보드(계보 그래프). 최종 노드는 `content-visibility` 가 풀려 있어 화면 밖에서도 그린다 — 여기에 무한 애니메이션을 두지 않는다 |
