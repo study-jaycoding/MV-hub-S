@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act, useRef, useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Scene, SceneCard } from "../src/lib/scenes";
@@ -78,7 +80,7 @@ function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = w
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
 
-it("조절 칸은 카드 안엔 한 줄 · 올리면 카드 밑에 잠깐 뜨고 · 누르면 고정 · ✕·Esc 로 닫힌다(Jay 11-26)", async () => {
+it("조절 칸은 머리줄 ⚙ · 올리면 카드 밑에 잠깐 뜨고 · 누르면 고정(창 머리도 ⚙) · ✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramValues: { "1|seed": 7 },
     params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
   const outer = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"] .scene-comfynode')!;
@@ -87,8 +89,11 @@ it("조절 칸은 카드 안엔 한 줄 · 올리면 카드 밑에 잠깐 뜨고
   const hover = (target: Element, on: boolean) => act(() => {
     target.dispatchEvent(new MouseEvent(on ? "mouseover" : "mouseout", { bubbles: true, relatedTarget: document.body }));
   });
+  const gear = () => outer.querySelector<HTMLElement>(".scene-comfynode-gear")!;
   expect(outer.querySelector(".scene-comfynode-param")).toBeNull(); // 카드 안엔 칸 줄이 없다
-  expect(outer.querySelector(".scene-comfynode-paramchip")?.textContent).toContain("조절 칸 1");
+  expect(outer.querySelector(".scene-comfynode-paramrow")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
+  expect(gear().textContent).toBe("⚙");
+  expect(gear().getAttribute("aria-label")).toBe("조절 칸 1");
   hover(outer, true); await wait(220);
   expect(pop()).not.toBeNull();
   expect(pop()!.classList.contains("pinned")).toBe(false);
@@ -100,23 +105,45 @@ it("조절 칸은 카드 안엔 한 줄 · 올리면 카드 밑에 잠깐 뜨고
   hover(outer, false); await wait(380);
   expect(pop()).not.toBeNull(); // 창 안에 초점이 있으면 안 닫힌다
   act(() => number.blur());
-  click(outer.querySelector(".scene-comfynode-paramchip")!);
+  click(gear());
   expect(pop()!.classList.contains("pinned")).toBe(true);
+  expect(gear().getAttribute("aria-expanded")).toBe("true");
+  const pin = pop()!.querySelector<HTMLElement>('[aria-label="조절 칸 고정"]')!;
+  expect([pin.textContent, pin.getAttribute("aria-pressed")]).toEqual(["⚙", "true"]); // '고정됨' 글자 대신 ⚙
   hover(outer, false); await wait(380);
   expect(pop()).not.toBeNull(); // 고정은 벗어나도 남는다
   act(() => { pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(pop()).toBeNull();
-  click(outer.querySelector(".scene-comfynode-paramchip")!);
+  click(gear());
   click(pop()!.querySelector('[aria-label="조절 칸 닫기"]')!);
   expect(pop()).toBeNull();
   act(() => actions.current?.flushPending());
   expect(saved).not.toHaveBeenCalled(); // 열고 닫기만으로 저장되지 않는다
 });
 
-it("카드 머리 단추는 IN·P·API·↻ 순서다(Jay 11-26)", async () => {
-  await mount();
+it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오른쪽 위 단추다(Jay 11-26·11-27)", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
+  const comfy = view.container.querySelector('.scene-card[data-id="comfy"]')!;
+  const head = comfy.querySelector(".scene-comfynode-actions")!;
+  expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "⚙", "↻"]);
+  const api = comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-apiout")!; // 카드 안쪽 틀 밖
+  expect([api.textContent?.trim(), api.title]).toEqual(["📂 API", "다른 API(.json)로 교체"]);
+  expect(comfy.querySelector(".scene-comfynode .scene-comfynode-apiout")).toBeNull();
+});
+
+it("카드 밖 API 단추는 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다(Jay 11-27)", () => {
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (sel: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join(";");
+  expect(rule(".scene-comfynode-apiout")).toMatch(/opacity: 0; pointer-events: none/);
+  expect(rule(".scene-card.sel .scene-comfynode-apiout")).toMatch(/opacity: 1; pointer-events: auto/);
+  expect(rule(".scene-comfynode-pop.pinned")).toBe(""); // 고정해도 창 테두리는 그대로(고정 표시 = 창 머리 ⚙ 라임)
+  expect(rule('.scene-comfynode-pophd button[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/);
+});
+
+it("조절 칸이 0개면 머리줄에 ⚙ 가 없다(Jay 11-27)", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, params: [] } }] });
   const head = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-actions')!;
-  expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "API", "↻"]);
+  expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "↻"]);
 });
 
 it("Comfy 카드 한 장을 고르고 I 를 누르면 들어가고 U 로 나오며, 저장·Undo 는 없다", async () => {
@@ -271,9 +298,9 @@ it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는
 const row = (key: string) => inside()!.querySelector<HTMLElement>(`[data-param-key="${key}"]`)!;
 const dot = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-dot")!;
 const valueButton = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-value")!;
-/** 바깥 카드의 조절 칸은 카드 밑 창에 있다(Jay 11-26) — '조절 칸' 단추를 눌러 고정해 연다. */
+/** 바깥 카드의 조절 칸은 카드 밑 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 고정해 연다(11-27). */
 function openParams() {
-  if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-paramchip")!);
+  if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-gear")!);
 }
 const cfg = () => screen.current!.snapshot().cards.find((item) => item.id === "comfy")!.comfyCfg!;
 function inputValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
