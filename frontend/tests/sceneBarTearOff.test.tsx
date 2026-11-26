@@ -77,7 +77,10 @@ function send(type: string, element: Element, data: DataTransfer, init: MouseEve
 const tab = (id: string) => host.querySelector<HTMLElement>(`[data-scene-tab="${id}"] .scene-tab`)!;
 async function outside(id: string) {
   const data = transfer(); send("dragstart", tab(id), data);
-  await act(async () => { send("dragend", tab(id), data, { screenX: window.screenX + window.outerWidth + 10 }); });
+  await act(async () => {
+    send("dragend", tab(id), data, { screenX: window.screenX + window.outerWidth + 10 });
+    await vi.advanceTimersByTimeAsync(400);
+  });
   return data;
 }
 function childFor(id: string) {
@@ -137,6 +140,88 @@ async function reloadMain(context: Parameters<Popup["acceptsSceneHandover"]>[0],
 }
 
 describe("떼기·취소·탭 표현", () => {
+  it("창 밖 dragend는 400ms 기다린 뒤 한 번만 떼며 끝 좌표를 유지한다", async () => {
+    vi.useFakeTimers(); const detach = vi.fn(async () => ({ ok: false as const, reason: "blocked" as const })); draw({ onDetachScene: detach });
+    const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data, { screenX: -200, screenY: 500 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(399); }); expect(detach).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(detach).toHaveBeenCalledExactlyOnceWith("a", -200, 500);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(detach).toHaveBeenCalledOnce();
+  });
+  it("창 밖 dragend 뒤 120ms의 Escape keyup은 창과 다시 열기 없이 취소한다", async () => {
+    vi.useFakeTimers(); const opened = vi.spyOn(window, "open").mockReturnValue(null);
+    const detach = vi.fn((id: string) => popup.openSceneWindow(target(id))); draw({ onDetachScene: detach });
+    const data = transfer(); send("dragstart", tab("a"), data); send("dragover", tab("a"), data, { clientX: 250 });
+    data.dropEffect = "none";
+    send("dragend", tab("a"), data, { screenX: -1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    act(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(detach).not.toHaveBeenCalled(); expect(opened).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-scene-retry], .scene-drop-line")).toBeNull();
+    expect(callbacks.onReorder).not.toHaveBeenCalled(); expect(callbacks.onTabFolder).not.toHaveBeenCalled();
+    expect(store.readWorkingBucket(bucket).map(scene => scene.id)).toEqual(["a", "b", "c"]);
+  });
+  it("400ms 뒤의 Escape keyup은 이미 시작한 떼기에 영향이 없다", async () => {
+    vi.useFakeTimers(); const detach = vi.fn(async () => ({ ok: false as const, reason: "blocked" as const })); draw({ onDetachScene: detach });
+    await outside("a"); expect(detach).toHaveBeenCalledOnce();
+    act(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(detach).toHaveBeenCalledOnce(); expect(host.querySelector("[data-scene-retry]")).not.toBeNull();
+  });
+  it("기다리는 동안 Shift keyup은 떼기를 취소하지 않는다", async () => {
+    vi.useFakeTimers(); const detach = vi.fn(async () => ({ ok: false as const, reason: "blocked" as const })); draw({ onDetachScene: detach });
+    const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data, { screenX: -1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    act(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(280); }); expect(detach).toHaveBeenCalledExactlyOnceWith("a", -1, 15);
+  });
+  it("기다리는 동안 언마운트하면 keyup 리스너와 떼기 예약을 거둔다", async () => {
+    vi.useFakeTimers(); const removed = vi.spyOn(window, "removeEventListener"), detach = vi.fn(); draw({ onDetachScene: detach });
+    const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data, { screenX: -1 });
+    const keyup = windowListeners.filter(([name]) => name === "keyup").at(-1)?.[1];
+    act(() => root.unmount()); expect(removed).toHaveBeenCalledWith("keyup", keyup, true);
+    await vi.advanceTimersByTimeAsync(1000); expect(detach).not.toHaveBeenCalled();
+  });
+  it("다른 끌기를 시작하면 앞선 떼기 예약을 취소한다", async () => {
+    vi.useFakeTimers(); const detach = vi.fn(async () => ({ ok: false as const, reason: "blocked" as const })); draw({ onDetachScene: detach });
+    const first = transfer(); send("dragstart", tab("a"), first); send("dragend", tab("a"), first, { screenX: -1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    const next = transfer(); send("dragstart", tab("c"), next); send("dragend", tab("c"), next, { screenX: -2 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(399); }); expect(detach).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(detach).toHaveBeenCalledExactlyOnceWith("c", -2, 15);
+  });
+  it("다른 요소의 HTML 끌기를 시작해도 앞선 떼기 예약을 취소한다", async () => {
+    vi.useFakeTimers(); const detach = vi.fn(); draw({ onDetachScene: detach });
+    const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data, { screenX: -1 });
+    const other = document.createElement("div"); host.append(other);
+    act(() => other.dispatchEvent(new Event("dragstart", { bubbles: true })));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(detach).not.toHaveBeenCalled(); expect(host.querySelector("[data-scene-retry]")).toBeNull();
+  });
+  it("기다리는 동안 계정을 바꾸면 옛 씬을 떼지 않는다", async () => {
+    vi.useFakeTimers(); const detach = vi.fn(); draw({ onDetachScene: detach });
+    const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data, { screenX: -1 });
+    const account = await import("../src/lib/accountScope"); account.setAccountScope("other"); draw({ onDetachScene: detach });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(detach).not.toHaveBeenCalled(); expect(host.querySelector("[data-scene-retry]")).toBeNull();
+  });
+  it.each([1000, 5000])("400ms 뒤 빈 창부터 확보하고 긴 끌기는 다시 열기 클릭의 허가로 연다: %sms", async elapsed => {
+    vi.useFakeTimers(); let activatedAt = Date.now(); const child = childFor("a");
+    const opened = vi.spyOn(window, "open").mockImplementation(() => Date.now() - activatedAt < 4500 ? child as unknown as Window : null);
+    draw({ onDetachScene: (id, x, y) => popup.openSceneWindow(target(id), undefined, popup.sceneWindowDropRect(x, y)) });
+    const data = transfer(); send("dragstart", tab("a"), data);
+    await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+    send("dragend", tab("a"), data, { screenX: -1 }); expect(opened).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(opened).toHaveBeenCalledOnce(); expect(opened.mock.calls[0][0]).toBe("about:blank");
+    if (elapsed === 5000) {
+      expect(popup.getSceneWindows()).toHaveLength(0); activatedAt = Date.now();
+      await act(async () => { host.querySelector<HTMLButtonElement>("[data-scene-retry]")!.click(); });
+      expect(opened).toHaveBeenCalledTimes(2); expect(opened.mock.calls[1][0]).toBe("about:blank");
+    }
+    expect(popup.getSceneWindows()).toHaveLength(1); expect(child.location.href).toContain("scene=a");
+    expect(host.querySelector("[data-scene-retry]")).toBeNull();
+  });
   it.each([["none", -1, true], ["none", 20, false], ["move", -1, false]])("떼기 판정은 창 밖·dropEffect none만: %s %s", (effect, x, expected) => {
     expect(bar.shouldTearOff(effect as string, x as number, 20)).toBe(expected);
   });
@@ -147,6 +232,7 @@ describe("떼기·취소·탭 표현", () => {
     expect(JSON.parse(data.getData(popup.SCENE_TAB_MIME))).toEqual({ origin: window.location.origin, ...target("a"), windowId: "", handoffId: "" });
   });
   it("창 밖에 놓아야 떼고 창 안 취소·놓을 곳 없음·Esc는 그대로 둔다", async () => {
+    vi.useFakeTimers();
     const detach = vi.fn(async () => ({ ok: false as const, reason: "blocked" as const })); draw({ onDetachScene: detach });
     const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data);
     expect(detach).not.toHaveBeenCalled();
@@ -192,6 +278,7 @@ describe("떼기·취소·탭 표현", () => {
     expect(host.querySelector(".scene-tab-menu")).not.toBeNull();
   });
   it("고정된 창은 탭 하나·추가와 삭제 없음·자기 탭을 밖에 놓아도 그대로", async () => {
+    vi.useFakeTimers();
     const detach = vi.fn(); draw({ fixedScene: true, onDetachScene: detach });
     expect(host.querySelectorAll(".scene-tab")).toHaveLength(1); expect(host.querySelector(".scene-add, .scene-del, .scene-tab-folder")).toBeNull();
     await outside("b"); expect(detach).not.toHaveBeenCalled();
@@ -232,6 +319,7 @@ describe("떼기·취소·탭 표현", () => {
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull(); draw({ detachedIds: new Set(["b"]) }); expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
   it("열기 실패는 그대로 남고 다시 열기의 클릭으로 빈 창을 새로 확보한다", async () => {
+    vi.useFakeTimers();
     const child = childFor("a"); const opened = vi.spyOn(window, "open").mockReturnValueOnce(null).mockReturnValueOnce(child as unknown as Window);
     const detach = vi.fn((id: string, screenX: number, screenY: number) => popup.openSceneWindow(target(id), undefined, popup.sceneWindowDropRect(screenX, screenY)));
     draw({ onDetachScene: detach }); await outside("a");
@@ -255,6 +343,7 @@ describe("떼기·취소·탭 표현", () => {
     act(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); expect(host.querySelector("[data-scene-retry]")).toBeNull();
   });
   it("계정을 바꾼 뒤 도착한 열기 실패로 다시 열기를 표시하지 않는다", async () => {
+    vi.useFakeTimers();
     const result = deferred<Awaited<ReturnType<Popup["openSceneWindow"]>>>(); draw({ onDetachScene: () => result.promise }); await outside("a");
     const account = await import("../src/lib/accountScope"); account.setAccountScope("other"); draw({ onDetachScene: () => result.promise });
     await act(async () => { result.resolve({ ok: false, reason: "blocked" }); }); expect(host.querySelector("[data-scene-retry]")).toBeNull();
@@ -361,6 +450,7 @@ describe("활성 씬과 창 앞으로 가져오기", () => {
     expect(coordination.activeSceneId).toBe("a"); expect(host.querySelector('[data-board="a"]')).not.toBeNull();
   });
   it("빈 창 확보 실패는 보던 씬과 폴더·순서를 바꾸지 않는다", async () => {
+    vi.useFakeTimers();
     await drawCoordination(); vi.spyOn(window, "open").mockReturnValue(null); await outside("b");
     expect(coordination.activeSceneId).toBe("b"); expect(host.querySelector('[data-board="b"]')).not.toBeNull();
     expect(store.readWorkingBucket(bucket).map(s => s.id)).toEqual(["a", "b", "c"]);
