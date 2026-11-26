@@ -534,3 +534,37 @@ describe("executeSceneComfy", () => {
     expect(JSON.stringify(source.comfyCfg)).toBe(manual); // 자동 변경은 안쪽 수동 편집으로 저장되지 않는다.
   });
 });
+
+it("자리 move/import/reset은 실행 지문·배치 실행과 영속 결과 연결을 바꾸지 않는다", async () => {
+  const { applyCanvasComfyCommand, applyComfyResolution } = await import("../src/features/canvas/comfyCommands");
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const content = '{"1":{"class_type":"A","inputs":{"seed":7}}}';
+  let scene: Scene = { id: "layout-runtime", name: "runtime", created_at: 1, cards: [comfyCard({ comfyCfg: { content } })], edges: [] };
+  const before = comfySceneFingerprints(scene, "comfy")!;
+  scene.comfyCardRuns = { comfy: { groupId: "g", groupSeq: 1 } };
+  scene.comfyRuns = [{ version: 1, attemptId: "a", runGroupId: "g", groupSeq: 1, copyIndex: 0, cardId: "comfy", originHubId: "h", originDeviceId: "d", localState: "submitted", ...before }];
+  const layout = { v: 1 as const, source: "comfyui" as const, contentKey: comfyContentKey(content), nodes: { "1": { x: 500, y: 200 } } };
+  const commands = [
+    { type: "moveComfyInsideNodes" as const, cardId: "comfy", expectedContent: content, positions: { "1": { x: 10, y: 20 } } },
+    { type: "importComfyLayout" as const, cardId: "comfy", expectedContent: content, layout },
+    { type: "resetComfyLayout" as const, cardId: "comfy", expectedContent: content },
+  ];
+  let at = 0;
+  const run = vi.fn(async () => {
+    const cardsRef = { current: scene.cards };
+    expect(applyCanvasComfyCommand(commands[at++], { sceneId: scene.id, scene, cardsRef,
+      input: { applyCards: (cards) => { scene = { ...scene, cards }; } }, history: { propagateGenIdsToHistory: vi.fn() } })).toBe(true);
+    expect(comfySceneFingerprints(scene, "comfy")).toEqual(before);
+    return { outputs: [{ kind: "text" as const, text: "ok" }], prompt_id: "p" };
+  });
+  for (let i = 0; i < 3; i++) {
+    const result = await executeSceneComfy({ cardId: "comfy", cards: scene.cards, edges: [], genData: {}, refParents: {}, varySeed: false,
+      getLiveCards: () => scene.cards, getLiveEdges: () => [] }, { run });
+    expect(result.superseded).toBe(false);
+  }
+  expect(run).toHaveBeenCalledTimes(3);
+  const resolved = applyComfyResolution(scene, { attempt_id: "a", run_group_id: "g", group_seq: 1, copy_index: 0,
+    result_revision: 1, origin: { hub_id: "h", device_id: "d" }, state: "saved", disposition: "attached",
+    outputs: [{ output_key: "image:0", kind: "image", url: "/synthetic.png", generation_id: "result", state: "saved" }] } as never);
+  expect(resolved.receipt?.disposition).toBe("attached"); expect(resolved.scene.cards[0].genId).toBe("result");
+});

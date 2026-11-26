@@ -4,6 +4,7 @@
 //  '마지막 연 씬'(scenesActive)처럼 작은 값은 그대로 localStorage 에 남는다.
 import { loadJSON, saveJSON } from "./storage";
 import { ownEntry } from "./ownEntry";
+import { cleanComfyInsideLayout, type ComfyInsideLayout } from "./comfyWorkflow";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature } from "./hubFeatures";
@@ -75,6 +76,7 @@ export interface SceneSetCfg {
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
 export interface SceneComfyCfg {
+  insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
   content?: string; // API 포맷 워크플로우 JSON 원문
   nodeCount?: number; // 파싱된 노드 수(표시용)
@@ -974,6 +976,11 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
     error: orNull(isStr),
     runId: isFiniteNum,
   });
+  if (Object.prototype.hasOwnProperty.call(cfg, "insideLayout")) {
+    const layout = cleanComfyInsideLayout(cfg.insideLayout);
+    if (layout) cfg.insideLayout = layout;
+    else delete cfg.insideLayout;
+  }
   if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed);
   if (isPlain(cfg.paramValues)) cfg.paramValues = primitives(cfg.paramValues);
   if (Array.isArray(cfg.params)) {

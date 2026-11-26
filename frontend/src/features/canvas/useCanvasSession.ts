@@ -38,12 +38,14 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
    *  시작)를 거절한다. 씬 수신·실패 정리·Comfy 결과(승인된 비동기 결과)·참조 동기화(파생)는 막지 않는다. 없으면 늘 허용. */
   editAllowed?: () => boolean;
   onEditRefused?: () => void;
+  onComfyLayoutError?: (message: string) => void;
   beforeFlush?: () => void; // 화면의 임시 입력도 씬 전환·창 인계·닫기 전에 문서 명령으로 확정한다.
 }) {
   // 값 반환을 버리는 래퍼를 두지 않는다. B의 history가 이 편집의 영수증을 그대로 받는다.
   const history = useSceneHistory({ ...options, onChange: snapshot => options.onChange(snapshot) });
   const input = useSceneInputCommit({ ...options, switchingRef: options.frozenRef,
     persist: history.persist, hasUncommittedSnapshot: history.hasUncommittedSnapshot, canPersist: () => current() });
+  const sourceSceneRef = useRef(options.sourceScene); sourceSceneRef.current = options.sourceScene;
   const account = getAccountNamespace();
   const target = useMemo(() => Object.freeze({ accountNamespace: account, sceneId: options.sceneId, openEpoch: ++lastOpenEpoch }), [account, options.sceneId]);
   const live = useRef(target); live.current = target;
@@ -79,6 +81,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      if (["moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout"].includes(command.type)) input.flushPending();
       if (command.type === "saveComfyConfig") {
         input.flushPending();
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
@@ -93,7 +96,9 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       }
       if (command.type === "updateComfyRuntime" || command.type === "refreshComfyMetadata" || command.type === "saveComfyOutputs")
         input.confirmPendingInput();
-      return applyCanvasComfyCommand(command, { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
+      return applyCanvasComfyCommand(command, { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history,
+        scene: { ...(sourceSceneRef.current ?? { id: options.sceneId, name: "", created_at: 0 }), ...snapshot() },
+        onLayoutError: options.onComfyLayoutError });
     } else {
       if (command.type === "selectCardVariant") input.flushPending();
       else if (command.type === "synchronizeReferences" || command.type === "removeCardVariants") input.confirmPendingInput();

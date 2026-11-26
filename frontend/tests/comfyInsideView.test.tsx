@@ -53,6 +53,7 @@ afterEach(() => {
   view?.dispose();
   vi.restoreAllMocks();
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
+  for (const name of ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"]) delete (Element.prototype as unknown as Record<string, unknown>)[name];
   vi.unstubAllGlobals();
 });
 
@@ -575,4 +576,147 @@ it("칸 정보가 오기 전에는 점 켜기만 잠기고 이미 켠 점은 끌
   expect(dot("1|seed").disabled).toBe(false);
   click(dot("1|seed"));
   expect(expose).toHaveBeenCalledWith([], []);
+});
+
+function pointer(target: Element, type: string, x: number, y: number) {
+  act(() => { target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+    { pointerId: 17, button: 0, clientX: x, clientY: y })); });
+}
+function capturePointers() {
+  Object.defineProperty(Element.prototype, "setPointerCapture", { configurable: true, value: vi.fn() });
+  Object.defineProperty(Element.prototype, "releasePointerCapture", { configurable: true, value: vi.fn() });
+  Object.defineProperty(Element.prototype, "hasPointerCapture", { configurable: true, value: () => true });
+}
+const nodeBox = (id: string) => inside()!.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+const nodeTitle = (id: string) => nodeBox(id).querySelector("header")!;
+
+it("제목 끌기는 선과 함께 움직이고 확대율을 반영하며 놓기·캡처 상실은 한 번만 저장한다", async () => {
+  capturePointers(); await mount(); enter();
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 180, clientX: 40, clientY: 50, bubbles: true, cancelable: true })));
+  const camera = graph.style.transform;
+  const zoom = Number(camera.match(/scale\(([^)]+)\)/)![1]);
+  const from = { x: parseFloat(nodeBox("1").style.left), y: parseFloat(nodeBox("1").style.top) };
+  const other = { x: parseFloat(nodeBox("2").style.left), y: parseFloat(nodeBox("2").style.top) };
+  const wire = inside()!.querySelector("path")!.getAttribute("d");
+  const header = nodeTitle("1");
+  pointer(header, "pointerdown", 10, 10); pointer(header, "pointermove", 70, 40);
+  expect(parseFloat(nodeBox("1").style.left)).toBeCloseTo(from.x + 60 / zoom);
+  expect(inside()!.querySelector("path")!.getAttribute("d")).not.toBe(wire);
+  expect(graph.style.transform).toBe(camera); expect(saved).not.toHaveBeenCalled();
+  pointer(header, "pointerup", 70, 40); pointer(header, "lostpointercapture", 70, 40);
+  expect(saved).toHaveBeenCalledTimes(1);
+  const layout = cfg().insideLayout!;
+  expect(layout.nodes["1"].x).toBeCloseTo(from.x + 60 / zoom);
+  expect(layout.nodes["2"]).toEqual(other); // 첫 이동은 화면 전체 좌표를 저장
+  key("z", { ctrlKey: true }); expect(cfg().insideLayout).toBeUndefined();
+  key("y", { ctrlKey: true }); expect(cfg().insideLayout).toEqual(layout);
+  key("u"); enter(); expect(parseFloat(nodeBox("1").style.left)).toBe(layout.nodes["1"].x);
+});
+
+it.each(["click", "Escape", "pointercancel", "lostpointercapture"])("제목 끌기의 %s는 저장하지 않는다", async (ending) => {
+  capturePointers(); await mount(); enter();
+  const header = nodeTitle("1"), left = nodeBox("1").style.left;
+  pointer(header, "pointerdown", 10, 10);
+  if (ending !== "click") pointer(header, "pointermove", 70, 40);
+  if (ending === "Escape") key("Escape"); else pointer(header, ending === "click" ? "pointerup" : ending, 70, 40);
+  pointer(header, "pointerup", 70, 40);
+  expect(nodeBox("1").style.left).toBe(left); expect(saved).not.toHaveBeenCalled();
+});
+
+it.each(["scene", "handoff", "close"])("끌기 중 %s flush는 기존 대상에 한 번 확정한다", async (kind) => {
+  capturePointers(); await mount(); enter();
+  const header = nodeTitle("1");
+  pointer(header, "pointerdown", 10, 10); pointer(header, "pointermove", 70, 40);
+  if (kind === "handoff") {
+    const { flushCanvasMemoryReturn } = await import("../src/lib/popupWindows"); act(() => flushCanvasMemoryReturn());
+  } else if (kind === "close") act(() => window.dispatchEvent(new Event("pagehide")));
+  else act(() => actions.current!.flushPending());
+  expect(cfg().insideLayout?.nodes["1"]).toBeDefined(); expect(saved).toHaveBeenCalledTimes(1);
+  pointer(header, "pointerup", 70, 40); expect(saved).toHaveBeenCalledTimes(1);
+  act(() => changeScene({ ...initial, id: "next", cards: [] })); await settle();
+  expect(inside()).toBeNull();
+});
+
+it("권한·대상 변경은 끌기를 취소하고 보기 모드의 배치 단추·끌기는 잠긴다", async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const move = vi.fn(), flushRef = { current: null as (() => void) | null };
+  const render = (readOnly = false, workflow = content) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow}
+    metadata={{}} readOnly={readOnly} flushRef={flushRef} onMoveNodes={move} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render(); const left = nodeBox("1").style.left;
+  pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50); render(true);
+  act(() => flushRef.current?.()); expect(move).not.toHaveBeenCalled(); expect(nodeBox("1").style.left).toBe(left);
+  pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50); pointer(nodeTitle("1"), "pointerup", 50, 50);
+  expect(move).not.toHaveBeenCalled(); expect(button(inside()!, "ComfyUI 배치 가져오기").disabled).toBe(true);
+  expect(button(inside()!, "자동 배치").disabled).toBe(true);
+  render(); pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50);
+  render(false, content.replace('"seed":7', '"seed":8')); act(() => flushRef.current?.()); expect(move).not.toHaveBeenCalled();
+});
+
+const uiLayoutText = JSON.stringify({ nodes: [{ id: 1, type: "Source", pos: [100, 200], size: [400, 200], flags: { collapsed: true } },
+  { id: 2, type: "Sink", pos: [700, 200], size: [300, 100] }, { id: 9, type: "Note", pos: [0, 0], size: [100, 100] }],
+  groups: [{ title: "그룹", color: "#3f789e", bounding: [20, 50, 1200, 700] }] });
+function dropInside(text = uiLayoutText) {
+  const file = Object.assign(new File([text], "layout.json"), { text: async () => text });
+  act(() => inside()!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file] } })));
+}
+
+it("안쪽 놓기·파일 고르기는 배치만 가져오고 접힌 경계·선 끝점·임시 펼치기·자동 배치를 처리한다", async () => {
+  await mount(); enter();
+  expect(button(inside()!, "자동 배치").disabled).toBe(true); // 저장된 자리가 없으면 잠김(Claude 화면 확인 11-26)
+  dropInside(); await settle();
+  expect(button(inside()!, "자동 배치").disabled).toBe(false);
+  expect(parses).toHaveLength(1); // 진입 메타만, 일반 저장 파일은 /parse에 보내지 않는다
+  expect(cfg().content).toBe(content); expect(inside()?.textContent).toContain("메모 1개");
+  expect(inside()?.textContent).toContain("배치만 가져왔습니다");
+  expect(nodeBox("1").style.height).toBe("30px");
+  expect(inside()!.querySelector("path")!.getAttribute("d")).toMatch(/^M500,185 /);
+  expect(inside()!.querySelector<HTMLElement>(".comfy-inside-group")!.style.top).toBe("50px");
+  const count = saved.mock.calls.length;
+  click(nodeBox("1").querySelector(".comfy-inside-collapse")!);
+  expect(parseFloat(nodeBox("1").style.height)).toBeGreaterThan(30); expect(saved).toHaveBeenCalledTimes(count);
+  expect(cfg().insideLayout?.nodes["1"].collapsed).toBe(true);
+  click(button(inside()!, "자동 배치")); expect(cfg().insideLayout).toBeUndefined();
+  const input = inside()!.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = Object.assign(new File([uiLayoutText], "layout.json"), { text: async () => uiLayoutText });
+  const pick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  click(button(inside()!, "ComfyUI 배치 가져오기")); expect(pick).toHaveBeenCalledOnce(); pick.mockRestore();
+  Object.defineProperty(input, "files", { configurable: true, value: [file] }); act(() => input.dispatchEvent(new Event("change", { bubbles: true })));
+  await settle(); expect(cfg().insideLayout?.source).toBe("comfyui"); expect(parses).toHaveLength(1);
+});
+
+it("IDB·허브 원문인 손상 배치와 contentKey 불일치는 사용 지점에서 자동 배치한다", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const raw = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(content), nodes: { "1": { x: 9999, y: 8888 }, "2": { x: 7777, y: 6666 } } };
+  const render = (layout?: typeof raw) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}}
+    insideLayout={layout} flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render(); const automatic = nodeBox("1").style.left;
+  render(raw); expect(nodeBox("1").style.left).toBe("9999px");
+  render({ ...raw, nodes: { ...raw.nodes, "2": { x: NaN, y: 0 } } }); expect(nodeBox("1").style.left).toBe(automatic);
+  render({ ...raw, contentKey: "different" }); expect(nodeBox("1").style.left).toBe(automatic); expect(raw.nodes["1"].x).toBe(9999);
+});
+
+it("늦은 배치 가져오기는 먼저 확정한 제목 끌기를 덮지 않는다", async () => {
+  capturePointers(); await mount(); enter();
+  let release!: (text: string) => void;
+  const read = new Promise<string>((resolve) => { release = resolve; });
+  const file = Object.assign(new File([], "late.json"), { text: () => read });
+  act(() => inside()!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file] } })));
+  pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 40, 20); pointer(nodeTitle("1"), "pointerup", 40, 20);
+  const manual = cfg().insideLayout;
+  await act(async () => { release(uiLayoutText); }); await settle();
+  expect(cfg().insideLayout).toEqual(manual); expect(cfg().insideLayout?.source).toBe("manual"); expect(parses).toHaveLength(1);
+});
+
+it("값은 소켓 뒤의 둥근 상자·긴 글 상자 안에 있고 임시 편집도 노드 안에 둔다", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const long = JSON.stringify({ "1": { class_type: "A", inputs: { text: "긴 글".repeat(100) } } });
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={long} metadata={{}} candidates={[]}
+    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect(valueButton("1|text").classList.contains("comfy-inside-multiline")).toBe(true);
+  expect(row("1|text").closest(".comfy-inside-widget.multiline")).not.toBeNull();
+  expect(row("1|text").closest(".comfy-inside-body")).not.toBeNull();
+  click(valueButton("1|text")); expect(row("1|text").querySelector(".comfy-inside-editor.multiline textarea")).not.toBeNull();
 });

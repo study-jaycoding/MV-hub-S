@@ -13,6 +13,7 @@ import {
   exportSceneText,
   importScene,
   parseSceneImport,
+  readStoredScene, listPersistedScenes, mergeScenesFromBackup,
   SCENE_EXPORT_FORMAT,
   SCENE_EXPORT_VERSION,
   type Scene,
@@ -345,5 +346,47 @@ describe("씬 파일이 캔버스의 공간을 들고 다닌다", () => {
     expect(JSON.parse(exportSceneText(hinted)).scene.workspace).toEqual({ id: "ws-1", name: "가" });
     const both = base({ refWorkspaceHint: { id: "ws-1", name: "가" }, workspace: { id: "ws-2", name: "나" } });
     expect(JSON.parse(exportSceneText(both)).scene.workspace).toEqual({ id: "ws-2", name: "나" });
+  });
+});
+
+describe("Comfy 안쪽 자리 저장 경계", () => {
+  beforeEach(installStorageMocks);
+  const content = '{"1":{"class_type":"A","inputs":{"seed":7}}}';
+  const layout = { v: 1 as const, source: "comfyui" as const, contentKey: "saved-key", nodes: { "1": { x: 12, y: -30, w: 350, h: 200, collapsed: true as const } },
+    groups: [{ title: "group", x: 0, y: -50, w: 500, h: 500, color: "#123" }] };
+  const scene = (): Scene => ({ id: "layout-save", name: "자리", created_at: 1, cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, insideLayout: layout } }], edges: [] });
+
+  it("씬 파일·전체 복원 검사는 같은 검사로 배치를 복사하고 손상 배치는 통째로 뺀다", () => {
+    const original = scene();
+    const file = parseSceneImport(exportSceneText(original));
+    const restored = readStoredScene(JSON.parse(JSON.stringify(original)));
+    expect(file.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    expect(restored.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    file.cards[0].comfyCfg!.insideLayout!.nodes["1"].x = 999;
+    expect(original.cards[0].comfyCfg!.insideLayout!.nodes["1"].x).toBe(12);
+    const bad = scene(); bad.cards[0].comfyCfg!.insideLayout = { ...layout, nodes: { "1": { x: Infinity, y: 0 } } };
+    expect(readStoredScene(bad).cards[0].comfyCfg!.insideLayout).toBeUndefined();
+    expect(parseSceneImport(exportSceneText(bad)).cards[0].comfyCfg!.insideLayout).toBeUndefined();
+    expect(readStoredScene({ ...scene(), cards: [{ ...scene().cards[0], comfyCfg: { content, insideLayout: { ...layout, unknown: 1 } } }] })
+      .cards[0].comfyCfg!.insideLayout).not.toHaveProperty("unknown");
+  });
+
+  it("씬 저장소의 직렬화·재열기와 백업/전체 복원 입구 뒤 배치를 보존한다(메모리 IDB 대체)", async () => {
+    const { reloadSceneStoreForTest, initSceneStore } = await import("../src/lib/sceneStore");
+    const { getAccountNamespace } = await import("../src/lib/accountScope");
+    const { restoreCanvasDocuments } = await import("../src/features/canvas/api");
+    setAccountScope("inside-layout-serialize");
+    saveScenes(null, [scene()]); await settleSceneStoreForTest();
+    expect(listPersistedScenes(null)[0].cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    await reloadSceneStoreForTest(); await initSceneStore(() => ({}), { state: "committed", generation: "layout-test" }, () => true);
+    expect(listScenes(null)[0].cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    const restored = readStoredScene({ ...scene(), id: "full-restore" });
+    expect(restoreCanvasDocuments(getAccountNamespace(), [restored]).ok).toBe(true);
+    const backup = mergeScenesFromBackup(null, [{ ...scene(), id: "backup-restored" }]);
+    expect(backup.ok).toBe(true); await settleSceneStoreForTest();
+    expect(listPersistedScenes(null).find((item) => item.id === "full-restore")!.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    expect(listPersistedScenes(null).find((item) => item.id === "backup-restored")!.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    setAccountScope("");
   });
 });

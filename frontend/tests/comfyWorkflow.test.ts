@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
+  cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyPositionedNodes, importComfyUILayout, COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT, COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
 
@@ -99,4 +99,74 @@ it("uses ComfyUI's default slot colors and gray for unknown or missing types", (
   expect(comfyTypeColor("STRING")).toBe("var(--muted)");
   expect(comfyTypeColor("constructor")).toBe("var(--muted)");
   expect(comfyTypeColor(null)).toBe("var(--muted)");
+});
+
+const layoutContent = JSON.stringify({ "1": { class_type: "A", inputs: { seed: 7 } }, "2": { class_type: "B", inputs: { link: ["1", 0] } },
+  "10:1": { class_type: "Inner", inputs: {} } });
+const uiNode = (id: number | string, type = "A", extra = {}) => ({ id, type, pos: [100, 200], size: [320, 100], flags: {}, ...extra });
+const validLayout = () => ({ v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(layoutContent), nodes: { "1": { x: 1, y: 2 } } });
+
+it("배치 검사는 알려진 칸만 복사하고 contentKey가 다르면 원본을 지우지 않고 무시한다", () => {
+  const raw = { ...validLayout(), unknown: "gone", nodes: { "1": { x: -1e6, y: 1e6, w: 20, h: 20000, collapsed: true, unknown: 1 } },
+    groups: [{ title: "그룹", x: 0, y: -30, w: 300, h: 300, color: "#123", unknown: true }] };
+  const clean = cleanComfyInsideLayout(raw)!;
+  expect(clean).toEqual({ ...validLayout(), nodes: { "1": { x: -1e6, y: 1e6, w: 20, h: 20000, collapsed: true } },
+    groups: [{ title: "그룹", x: 0, y: -30, w: 300, h: 300, color: "#123" }] });
+  expect(comfySavedLayout(raw, "other")).toBeUndefined();
+  expect(raw.unknown).toBe("gone");
+  expect(comfyPositionedNodes([{ id: "1", x: 0, y: 0, w: 300, h: 100 }], clean)[0]).toMatchObject({ w: 300, h: 20000, collapsed: true });
+});
+
+it.each([
+  { v: 2 }, { source: "other" }, { contentKey: "x".repeat(65) }, { nodes: [] },
+  { nodes: { "1": { x: Infinity, y: 0 } } }, { nodes: { "1": { x: 1e6 + 1, y: 0 } } },
+  { nodes: { "1": { x: 0, y: 0, w: 19 } } }, { nodes: { "1": { x: 0, y: 0, h: 20001 } } },
+  { nodes: { "1": { x: 0, y: 0, collapsed: false } } }, { nodes: { ["x".repeat(65)]: { x: 0, y: 0 } } },
+  { nodes: Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [String(i), { x: 0, y: 0 }])) },
+  { groups: Array.from({ length: 501 }, () => ({ title: "g", x: 0, y: 0, w: 30, h: 30 })) },
+  { groups: [{ title: "x".repeat(201), x: 0, y: 0, w: 30, h: 30 }] },
+  { groups: [{ title: "g", x: NaN, y: 0, w: 30, h: 30 }] },
+  { groups: [{ title: "g", x: 0, y: 0, w: 30, h: 30, color: "x".repeat(33) }] },
+])("손상 배치는 통째로 거절한다: %j", (invalid) => {
+  expect(cleanComfyInsideLayout({ ...validLayout(), ...invalid })).toBeUndefined();
+});
+
+it("ComfyUI 짝은 최상위 id+종류이며 50%는 허용하고 접힘·제목·그룹·오른쪽 열을 보존한다", () => {
+  const imported = importComfyUILayout({ nodes: [uiNode(1, "A", { flags: { collapsed: true } }), uiNode(2, "Wrong"),
+    uiNode(10, "Inner"), uiNode(40, "Note"), uiNode(41, "MarkdownNote"), uiNode(42, "A", { mode: 2 }),
+    uiNode(43, "B", { mode: 4 }), uiNode(44, "Reroute")],
+    groups: [{ title: "group", color: "#123", bounding: [10, 20, 500, 400] }], definitions: { subgraphs: [{ nodes: [uiNode(1, "Inner")] }] } }, layoutContent);
+  expect(imported.layout?.nodes["1"]).toEqual({ x: 100, y: 170, w: 320, h: 130, collapsed: true });
+  expect(imported.layout?.nodes["2"].x).toBe(480);
+  expect(imported.layout?.nodes["10:1"].x).toBe(480);
+  expect(imported.layout!.nodes["10:1"].y).toBeGreaterThan(imported.layout!.nodes["2"].y);
+  expect(imported.layout?.groups?.[0]).toEqual({ title: "group", color: "#123", x: 10, y: 20, w: 500, h: 400 });
+  expect(imported.message).toContain("메모 2개·꺼 둔 노드 2개");
+  expect(imported.message).toContain("서브그래프라 v1 미지원 1개");
+  expect(imported.message).toContain("짝 없는 노드 1개");
+});
+
+it("50% 미만·최상위 없음·중복 id·잘못된 좌표는 저장하지 않는다", () => {
+  expect(importComfyUILayout({ nodes: [uiNode(1, "Wrong")] }, layoutContent).message).toContain("맞는 노드 0/2");
+  const three = JSON.stringify({ "1": { class_type: "A" }, "2": { class_type: "B" }, "3": { class_type: "C" } });
+  expect(importComfyUILayout({ nodes: [uiNode(1)] }, three).layout).toBeUndefined();
+  expect(importComfyUILayout({ nodes: [uiNode(1)] }, '{"10:1":{"class_type":"A"}}').message).toContain("최상위 API 노드가 없습니다");
+  expect(importComfyUILayout({ nodes: [uiNode(1), uiNode("1")] }, layoutContent).message).toContain("번호가 겹치는");
+  expect(importComfyUILayout({ nodes: [uiNode(1, "A", { pos: [NaN, 0] })] }, layoutContent).layout).toBeUndefined();
+  expect(importComfyUILayout({ nodes: [uiNode(1)] }, "").message).toContain("API 파일을 먼저");
+  expect(importComfyUILayout({ nodes: [uiNode(1, "A", { mode: 4 })] }, layoutContent).layout).toBeUndefined();
+});
+
+it("가져오기 알림은 0개인 항목을 적지 않는다(Claude 화면 확인 11-26)", () => {
+  const imported = importComfyUILayout({ nodes: [uiNode(1, "A"), uiNode(2, "B")] }, JSON.stringify({ "1": { class_type: "A" }, "2": { class_type: "B" } }));
+  expect(imported.layout).toBeDefined();
+  expect(imported.message).toBe("노드 2개 자리를 가져왔습니다");
+});
+
+it("ComfyUI 모양은 제목 30·소켓 20·값 22와 긴 글 최소 높이를 쓴다", () => {
+  expect([COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT]).toEqual([30, 20, 22]);
+  const short = parseComfyWorkflow('{"1":{"class_type":"A","inputs":{"value":7}}}');
+  expect(comfyLayoutShape(short, {}).nodes[0].h).toBe(30 + 28 + 10);
+  const long = parseComfyWorkflow(JSON.stringify({ "1": { class_type: "A", inputs: { text: "x".repeat(100) } } }));
+  expect(comfyLayoutShape(long, {}).nodes[0].h).toBe(30 + 106 + 10);
 });

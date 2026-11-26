@@ -24,20 +24,30 @@
 .comfy-inside-wires { position: absolute; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .comfy-inside-wires path { fill: none; stroke-width: 2; }
 .comfy-inside-node {
-  position: absolute; box-sizing: border-box; border: 1px solid var(--border2); border-radius: 10px;
-  background: var(--surface, #202329); box-shadow: 0 4px 18px #0004; font-size: 12px;
+  position: absolute; box-sizing: border-box; border: 0; border-radius: 9px;
+  background: #353535; box-shadow: 0 2px 10px #0006; font-size: 12px;
 }
-.comfy-inside-node > header { height: 47px; box-sizing: border-box; padding: 6px 10px; border-bottom: 1px solid var(--border2); }
+.comfy-inside-node > header { height: 30px; box-sizing: border-box; padding: 0 10px; display: flex; align-items: center; gap: 8px; cursor: grab; }
+.comfy-inside-node.dragging { outline: 2px solid var(--accent); outline-offset: 2px; }
+.comfy-inside-node > header:active { cursor: grabbing; }
+.comfy-inside-node > header b { flex: 1; min-width: 0; }
+.comfy-inside-node > header small { max-width: 42%; }
+.comfy-inside-body { height: calc(100% - 30px); }
+.comfy-inside-collapse { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; }
+.comfy-inside-group { position: absolute; box-sizing: border-box; border: 1px solid #3b4a5a; border-radius: 6px; background: #3b4a5a44; color: #9fb3c8; pointer-events: none; }
+.comfy-inside-group > span { display: block; padding: 6px 10px; overflow-wrap: anywhere; }
+.comfy-inside-hint { color: var(--muted); font-size: 11px; }
+.comfy-inside-layout-notice { color: var(--accent); }
 .comfy-inside-node > header b, .comfy-inside-node > header small { display: block; overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .comfy-inside-node > header small { color: var(--muted); font-size: 10px; }
-.comfy-inside-row { display: flex; height: 28px; align-items: center; position: relative; }
+.comfy-inside-row { display: flex; height: 20px; align-items: center; position: relative; }
 .comfy-inside-input { display: flex; min-width: 0; flex: 1; align-items: center; padding-left: 10px; }
 .comfy-inside-input > span { overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .comfy-inside-value { color: var(--text); }
 .comfy-inside-input.exposed, .comfy-inside-input.exposed .comfy-inside-value { color: var(--accent); }
 .comfy-inside-input.exposed .comfy-inside-socket { background: var(--accent) !important; }
 .comfy-inside-output { display: flex; align-items: center; padding: 0 10px; max-width: 44%; min-width: 0; }
-.comfy-inside-output > span { overflow: hidden; white-space: nowrap; text-overflow: clip; }
+.comfy-inside-output > span { text-transform: uppercase; overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .comfy-inside-socket { position: absolute; width: 8px; height: 8px; border: 1px solid var(--border2); border-radius: 50%; left: -5px; }
 .comfy-inside-output .comfy-inside-socket { left: auto; right: -5px; }
 .comfy-inside-unavailable { color: var(--muted); padding: 20px; }
@@ -52,6 +62,18 @@
 .comfy-inside-reset { border: 0; background: none; cursor: pointer; margin-left: 4px; padding: 2px; }
 .comfy-inside-editor { position: absolute; left: 26px; right: 12px; top: 0; z-index: 2; }
 .comfy-inside-editor input:not([type="checkbox"]), .comfy-inside-editor select, .comfy-inside-editor textarea { box-sizing: border-box; width: 100%; color: var(--text); background: var(--surface, #202329); border: 1px solid var(--accent); font: inherit; padding: 3px 5px; }
-.comfy-inside-editor.multiline { right: auto; width: 440px; }
+.comfy-inside-widget { position: relative; margin: 3px 10px; height: 22px; background: #222; border-radius: 11px; font-size: 11px; }
+.comfy-inside-widget > .comfy-inside-input { box-sizing: border-box; height: 100%; padding: 0 10px 0 7px; }
+.comfy-inside-widget .comfy-inside-input > span { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; }
+.comfy-inside-widget label { flex-shrink: 0; color: var(--muted); }
+.comfy-inside-widget .comfy-inside-value { margin-left: auto; overflow: hidden; white-space: nowrap; text-align: right; }
+.comfy-inside-widget .exposed { box-shadow: inset 0 0 0 1px var(--accent); border-radius: inherit; }
+.comfy-inside-widget .exposed label { color: var(--accent); }
+.comfy-inside-widget.multiline { height: 96px; margin: 4px 10px 6px; border-radius: 6px; }
+.comfy-inside-widget.multiline > .comfy-inside-input { align-items: flex-start; padding-top: 6px; padding-bottom: 6px; }
+.comfy-inside-widget.multiline .comfy-inside-input > span { display: flex; flex-direction: column; align-items: stretch; height: 100%; }
+.comfy-inside-widget .comfy-inside-multiline { display: block; flex: 1; min-height: 0; width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; font: 10.5px/1.45 Consolas, monospace; }
+.comfy-inside-editor.multiline { inset: 0 0 0 22px; width: auto; }
+.comfy-inside-widget.multiline .comfy-inside-editor textarea { height: 100%; min-height: 0; resize: none; overflow: auto; }
 .comfy-inside-editor textarea { min-height: 130px; resize: both; white-space: pre-wrap; }
 .scene-comfynode-inside-changes { display: block; border: 0; background: none; font: inherit; padding: 5px 8px; cursor: pointer; }

@@ -249,12 +249,12 @@ it("Comfy 워크플로 창 — A → B → A 가 겹쳐도 마지막 A 는 자�
 
 // ── 캔버스의 Comfy 카드 ──
 const comfyScene = () => ({ id: "s", name: "s", created_at: 0, edges: [], cards: [{ id: "comfy", kind: "comfy", x: 0, y: 0 }] }) as unknown as Scene;
-async function board() {
+async function board(scene = comfyScene()) {
   const saved: Scene["cards"][] = [];
-  await act(async () => { root.render(<SceneBoard scene={comfyScene()} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
+  await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
   await settle();
   const names = () => saved.map((cards) => cards.find((card) => card.id === "comfy")?.comfyCfg?.name).filter(Boolean);
-  return { names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => host.querySelector(".scene-comfynode-nametext")!.textContent };
+  return { saved, names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => host.querySelector(".scene-comfynode-nametext")!.textContent };
 }
 const cardButton = (title: string) => host.querySelector<HTMLButtonElement>(`.scene-comfynode-act[title^="${title}"]`)!;
 
@@ -481,4 +481,70 @@ it("캔버스의 Comfy 카드 — 다시 읽기(↻)가 도는 사이에 다른 
   expect(card.label()).toContain("next · 3노드");
   await finish(1, 9); // base 의 다시 읽기가 늦게 끝났다
   expect(card.label()).toContain("next · 3노드");
+});
+
+const insideAPI = '{"1":{"class_type":"A","inputs":{"seed":9007199254740993}}}';
+const layoutText = (x = 100) => JSON.stringify({ nodes: [{ id: 1, type: "A", pos: [x, 200], size: [300, 100] }] });
+const layoutScene = (): Scene => ({ ...comfyScene(), cards: [
+  { id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { name: "api", content: insideAPI, nodeCount: 1 } },
+] });
+const lastCfg = (current: Awaited<ReturnType<typeof board>>) => current.saved.at(-1)?.find((item) => item.id === "comfy")?.comfyCfg;
+
+it("바깥 일반 저장 파일은 API를 그대로 두고 배치만 저장하며 API 없으면 안내한다", async () => {
+  const flashes: string[] = [];
+  const listener = (event: Event) => flashes.push((event as CustomEvent<string>).detail);
+  window.addEventListener("ch:flash", listener);
+  try {
+    const empty = await board(); await dropFile(empty.zone(), "ui", async () => layoutText());
+    expect(mocks.parse).not.toHaveBeenCalled(); expect(empty.saved).toHaveLength(0);
+    expect(flashes.at(-1)).toContain("API 파일을 먼저 넣으세요");
+    act(() => root.render(<SceneBoard scene={{ ...layoutScene(), id: "with-api" }} onChange={() => {}} />)); await settle();
+    const loaded = await board(layoutScene()); await dropFile(loaded.zone(), "ui", async () => layoutText());
+    expect(mocks.parse).not.toHaveBeenCalled(); expect(lastCfg(loaded)?.content).toBe(insideAPI);
+    expect(lastCfg(loaded)?.insideLayout?.nodes["1"]).toMatchObject({ x: 100, y: 170 });
+    expect(flashes.at(-1)).toContain("배치만 가져왔습니다 — 실행은 API 그대로");
+  } finally { window.removeEventListener("ch:flash", listener); }
+});
+
+it("20MB 파일은 읽기 전에 거절하고 API는 판별 뒤에도 큰 정수 원문 그대로 보낸다", async () => {
+  const current = await board(); const read = vi.fn(async () => insideAPI);
+  const file = Object.assign(new File([], "large.json"), { text: read });
+  Object.defineProperty(file, "size", { value: 20 * 1024 * 1024 + 1 });
+  act(() => current.zone().dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }),
+    { dataTransfer: { types: ["Files"], files: [file], items: [] } })));
+  await settle(); expect(read).not.toHaveBeenCalled(); expect(mocks.parse).not.toHaveBeenCalled();
+  await dropFile(current.zone(), "api", async () => insideAPI);
+  expect(mocks.parse).toHaveBeenCalledWith(insideAPI, []); await finish(0, 1);
+  expect(lastCfg(current)?.content).toContain("9007199254740993");
+});
+
+it("늦은 일반 파일은 먼저 성공한 API 교체를 덮지 않고 나중 실패는 앞선 유효 배치를 버리지 않는다", async () => {
+  const current = await board(layoutScene()); const slow = heldRead();
+  await dropFile(current.zone(), "late-layout", slow.read);
+  const nextAPI = insideAPI.replace('"A"', '"B"');
+  await dropFile(current.zone(), "next", async () => nextAPI); await finish(0, 1);
+  slow.finish(layoutText()); await settle();
+  expect(lastCfg(current)?.content).toBe(nextAPI); expect(lastCfg(current)?.insideLayout).toBeUndefined();
+  const first = heldRead(); await dropFile(current.zone(), "valid-first", first.read);
+  await dropFile(current.zone(), "invalid-next", async () => "{");
+  first.finish(layoutText(400).replace('"A"', '"B"')); await settle();
+  expect(lastCfg(current)?.insideLayout?.nodes["1"].x).toBe(400);
+});
+
+it.each(["reset", "P"])("늦게 읽힌 배치는 먼저 성공한 %s를 덮지 않는다", async (action) => {
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const initial = layoutScene();
+  initial.cards[0].comfyCfg!.insideLayout = { v: 1, source: "manual", contentKey: comfyContentKey(insideAPI), nodes: { "1": { x: 10, y: 20 } } };
+  const current = await board(initial); const slow = heldRead();
+  await dropFile(current.zone(), "late", slow.read);
+  if (action === "reset") {
+    act(() => cardButton("워크플로 안으로").click()); await settle();
+    act(() => [...host.querySelectorAll<HTMLButtonElement>(".comfy-inside-path button")].find((item) => item.textContent === "자동 배치")!.click());
+  } else {
+    act(() => cardButton("파라미터 선택").click()); await settle();
+    await finish(0, 1); act(() => saveButton().click());
+  }
+  slow.finish(layoutText(999)); await settle();
+  expect(lastCfg(current)?.insideLayout).toEqual(action === "reset" ? undefined : initial.cards[0].comfyCfg!.insideLayout);
+  expect(mocks.parse).toHaveBeenCalledTimes(1);
 });

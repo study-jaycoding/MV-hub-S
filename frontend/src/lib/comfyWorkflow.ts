@@ -1,5 +1,6 @@
 import { arrangeNodes, type LayoutNode } from "./sceneLayout";
 import { ownEntry } from "./ownEntry";
+import { sha256Js } from "./editShare";
 
 export interface ComfyNodeMetadata {
   input_types: Record<string, string | null>;
@@ -104,17 +105,65 @@ export function comfyOutputs(node: ComfyWorkflowNode, graph: ComfyWorkflowGraph,
   return [...outputs.values()].sort((a, b) => a.index - b.index);
 }
 
+export interface ComfyInsideLayout {
+  v: 1;
+  contentKey: string;
+  source: "manual" | "comfyui";
+  nodes: Record<string, { x: number; y: number; w?: number; h?: number; collapsed?: true }>;
+  groups?: { title: string; x: number; y: number; w: number; h: number; color?: string }[];
+}
+
+export const comfyContentKey = (content: string) => sha256Js(new TextEncoder().encode(content));
+export const COMFY_LAYOUT_NODE_LIMIT = 2000;
+export const COMFY_LAYOUT_FILE_LIMIT = 20 * 1024 * 1024;
+const coordinate = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1e6;
+const dimension = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 20 && value <= 20000;
+const plain = (value: unknown): value is Record<string, unknown> => record(value)
+  && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+
+/** 씬 파일·IDB·허브 수신과 사용 지점 모두 같은 검사. 하나라도 손상되면 전체를 버린다. */
+export function cleanComfyInsideLayout(raw: unknown): ComfyInsideLayout | undefined {
+  if (!plain(raw) || raw.v !== 1 || typeof raw.contentKey !== "string" || raw.contentKey.length > 64
+    || (raw.source !== "manual" && raw.source !== "comfyui") || !plain(raw.nodes)
+    || Object.keys(raw.nodes).length > COMFY_LAYOUT_NODE_LIMIT) return;
+  const entries: [string, ComfyInsideLayout["nodes"][string]][] = [];
+  for (const [id, item] of Object.entries(raw.nodes)) {
+    if (id.length > 64 || !plain(item) || !coordinate(item.x) || !coordinate(item.y)
+      || (item.w !== undefined && !dimension(item.w)) || (item.h !== undefined && !dimension(item.h))
+      || (item.collapsed !== undefined && item.collapsed !== true)) return;
+    entries.push([id, { x: item.x, y: item.y, ...(item.w !== undefined ? { w: item.w as number } : {}),
+      ...(item.h !== undefined ? { h: item.h as number } : {}), ...(item.collapsed === true ? { collapsed: true } : {}) }]);
+  }
+  let groups: ComfyInsideLayout["groups"];
+  if (raw.groups !== undefined) {
+    if (!Array.isArray(raw.groups) || raw.groups.length > 500) return;
+    groups = [];
+    for (const item of raw.groups) {
+      if (!plain(item) || typeof item.title !== "string" || item.title.length > 200 || !coordinate(item.x) || !coordinate(item.y)
+        || !dimension(item.w) || !dimension(item.h) || (item.color !== undefined && (typeof item.color !== "string" || item.color.length > 32))) return;
+      groups.push({ title: item.title, x: item.x, y: item.y, w: item.w, h: item.h,
+        ...(item.color !== undefined ? { color: item.color as string } : {}) });
+    }
+  }
+  return { v: 1, contentKey: raw.contentKey, source: raw.source, nodes: Object.fromEntries(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), ...(groups?.length ? { groups } : {}) };
+}
+
 export const COMFY_NODE_WIDTH = 300;
-export const COMFY_ROW_HEIGHT = 28;
-export const COMFY_HEADER_HEIGHT = 48;
+export const COMFY_ROW_HEIGHT = 20;
+export const COMFY_HEADER_HEIGHT = 30;
+export const COMFY_VALUE_HEIGHT = 22;
+export const comfyMultiline = (field: string, value: unknown, type?: string | null) => typeof value === "string"
+  && (value.includes("\n") || value.length > 80 || (type !== "COMBO" && /text|prompt|positive|negative|string/i.test(field)));
 
 export function comfyLayoutShape(graph: ComfyWorkflowGraph, metadata: ComfyMetadata) {
   let y = 0;
   const nodes: LayoutNode[] = graph.nodes.map((node) => {
-    const rows = Math.max(node.inputs.length, comfyOutputs(node, graph, metadata).length, 1);
-    const h = COMFY_HEADER_HEIGHT + rows * COMFY_ROW_HEIGHT + 12;
+    const sockets = Math.max(node.inputs.filter((input) => input.link).length, comfyOutputs(node, graph, metadata).length);
+    const widgets = node.inputs.filter((input) => !input.link).reduce((height, input) => height
+      + (comfyMultiline(input.field, input.value, ownEntry(metadata, node.classType)?.input_types[input.field]) ? 106 : COMFY_VALUE_HEIGHT + 6), 0);
+    const h = COMFY_HEADER_HEIGHT + sockets * COMFY_ROW_HEIGHT + widgets + 10;
     const shape = { id: node.id, x: 0, y, w: COMFY_NODE_WIDTH, h };
-    y += h + 28; // arrangeNodes는 처음부터 겹친 노드를 같은 행으로 묶으므로 분리해 시작한다.
+    y += h + 28;
     return shape;
   });
   return { nodes, links: graph.links.map(({ from, to }) => ({ from, to })) };
@@ -123,6 +172,80 @@ export function comfyLayoutShape(graph: ComfyWorkflowGraph, metadata: ComfyMetad
 export function layoutComfyWorkflow(shape: ReturnType<typeof comfyLayoutShape>) {
   const positions = arrangeNodes(shape.nodes, shape.links);
   return shape.nodes.map((node) => ({ ...node, ...positions[node.id] }));
+}
+
+export function comfySavedLayout(raw: unknown, contentKey: string) {
+  const layout = cleanComfyInsideLayout(raw);
+  return layout?.contentKey === contentKey ? layout : undefined;
+}
+
+export function comfyPositionedNodes(automatic: LayoutNode[], layout?: ComfyInsideLayout) {
+  return automatic.map((node) => {
+    const saved = layout && ownEntry(layout.nodes, node.id);
+    return saved ? { ...node, x: saved.x, y: saved.y, w: Math.max(node.w, saved.w ?? 0), h: Math.max(node.h, saved.h ?? 0),
+      ...(saved.collapsed ? { collapsed: true as const } : {}) } : node;
+  });
+}
+
+/** 일반 저장 파일을 실행용으로 변환하지 않고 최상위 id+종류의 자리만 읽는다. */
+export function importComfyUILayout(raw: unknown, content: string, metadata: ComfyMetadata = {}): { layout?: ComfyInsideLayout; message: string } {
+  const graph = parseComfyWorkflow(content);
+  if (!graph.drawable) return { message: "API 파일을 먼저 넣으세요 — 일반 저장 파일은 노드 자리만 가져옵니다" };
+  if (graph.nodes.length > COMFY_LAYOUT_NODE_LIMIT) return { message: "노드 2000개를 넘는 배치는 저장할 수 없습니다" };
+  if (!record(raw) || !Array.isArray(raw.nodes)) return { message: "ComfyUI 일반 저장 파일을 골라 주세요" };
+  const ui = new Map<string, Record<string, unknown>>();
+  const apiById = new Map(graph.nodes.map((node) => [node.id, node]));
+  let notes = 0, disabled = 0, virtual = 0;
+  for (const node of raw.nodes) {
+    if (!record(node) || !((typeof node.id === "string" && node.id.length <= 64) || (typeof node.id === "number" && Number.isSafeInteger(node.id)))
+      || typeof node.type !== "string") return { message: "노드 번호·종류를 읽을 수 없습니다" };
+    const id = String(node.id);
+    if (ui.has(id)) return { message: "노드 번호가 겹치는 저장 파일은 가져올 수 없습니다" };
+    ui.set(id, node);
+    if (["Note", "MarkdownNote"].includes(node.type)) notes++;
+    else if (node.mode === 2 || node.mode === 4) disabled++;
+    else if (node.type === "Reroute" || apiById.get(id)?.classType !== node.type) virtual++;
+  }
+  const supported = graph.nodes.filter((node) => !node.id.includes(":"));
+  if (!supported.length) return { message: `서브그래프라 v1 미지원 ${graph.nodes.length}개 — 가져올 수 있는 최상위 API 노드가 없습니다` };
+  const entries: [string, ComfyInsideLayout["nodes"][string]][] = [];
+  for (const node of supported) {
+    const match = ui.get(node.id);
+    if (!match || match.type !== node.classType || match.mode === 2 || match.mode === 4 || ["Note", "MarkdownNote", "Reroute"].includes(match.type as string)) continue;
+    const pos = match.pos, size = match.size;
+    if (!Array.isArray(pos) || !Array.isArray(size) || !coordinate(pos[0]) || !coordinate(pos[1]) || !dimension(size[0]) || !dimension(size[1]))
+      return { message: "노드 자리·크기가 올바르지 않습니다" };
+    entries.push([node.id, { x: pos[0], y: pos[1] - COMFY_HEADER_HEIGHT, w: size[0], h: size[1] + COMFY_HEADER_HEIGHT,
+      ...(record(match.flags) && match.flags.collapsed === true ? { collapsed: true as const } : {}) }]);
+  }
+  const matched = entries.length;
+  if (matched / supported.length < .5) return { message: `이 워크플로의 저장 파일이 아닌 것 같습니다(맞는 노드 ${matched}/${supported.length})` };
+  const nodes = Object.fromEntries(entries);
+  const shape = comfyLayoutShape(graph, metadata);
+  const placed = comfyPositionedNodes(shape.nodes, { v: 1, source: "comfyui", contentKey: "", nodes }).filter((node) => ownEntry(nodes, node.id));
+  const right = Math.max(...placed.map((node) => node.x + node.w)) + 60;
+  let y = Math.min(...placed.map((node) => node.y));
+  for (const node of shape.nodes) if (!ownEntry(nodes, node.id)) {
+    entries.push([node.id, { x: right, y }]);
+    y += node.h + 28;
+  }
+  const groups: NonNullable<ComfyInsideLayout["groups"]> = [];
+  if (raw.groups !== undefined) {
+    if (!Array.isArray(raw.groups)) return { message: "그룹 상자를 읽을 수 없습니다" };
+    for (const group of raw.groups) {
+      if (!record(group) || !Array.isArray(group.bounding)) return { message: "그룹 상자를 읽을 수 없습니다" };
+      const [x, y, w, h] = group.bounding;
+      groups.push({ title: group.title as string, x, y, w, h, ...(group.color !== undefined ? { color: group.color as string } : {}) });
+    }
+  }
+  const layout = cleanComfyInsideLayout({ v: 1, contentKey: comfyContentKey(content), source: "comfyui", nodes: Object.fromEntries(entries), ...(groups.length ? { groups } : {}) });
+  if (!layout) return { message: "노드·그룹 배치가 저장 범위를 벗어났습니다" };
+  const subgraphs = graph.nodes.length - supported.length, unmatched = supported.length - matched;
+  // 0개인 항목은 알림에 적지 않는다(Claude 화면 확인 11-26)
+  const dropped = [notes && `메모 ${notes}개`, disabled && `꺼 둔 노드 ${disabled}개`, virtual && `가상 노드 ${virtual}개`].filter(Boolean);
+  const message = [`노드 ${matched}개 자리를 가져왔습니다`, dropped.length ? `${dropped.join("·")}는 API 에 없어 뺐습니다` : "",
+    subgraphs ? `서브그래프라 v1 미지원 ${subgraphs}개` : "", unmatched ? `짝 없는 노드 ${unmatched}개는 오른쪽에` : ""].filter(Boolean).join(" · ");
+  return { layout, message };
 }
 
 // ComfyUI 기본 어두운 테마의 소켓·선 색(comfyui_frontend_package 1.53.6 'Dark (Default)' node_slot) — 시안 '선 색 = ComfyUI 와 같은 종류 색'
