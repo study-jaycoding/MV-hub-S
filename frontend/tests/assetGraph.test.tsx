@@ -220,6 +220,16 @@ describe("기억", () => {
     writeGraphPlace(store, "p300", { selected: [], view: null, pins: {}, anchors: {} });
     expect(readGraphPlace(store, "p300").selected).toEqual([]);
   });
+  it("모음 그래프 400장 + 전체 그래프 400장의 옮긴 자리를 한 자리에 함께 남긴다(그래프가 모음/전체를 따름 — Codex 리뷰 11-26)", () => {
+    const store = makeStore("t.");
+    const pins: Record<string, { x: number; y: number }> = {};
+    for (let index = 0; index < 400; index++) pins[`assets/F${index}`] = { x: index, y: 0 }; // 모음 — 폴더 카드
+    for (let index = 0; index < 400; index++) pins[`assets/F${index}/a.png`] = { x: index, y: 1 }; // 전체 — 파일 카드
+    writeGraphPlace(store, "mix", { selected: [], view: null, pins, anchors: {} });
+    const back = readGraphPlace(store, "mix").pins;
+    expect(Object.keys(back)).toHaveLength(800);
+    expect(back["assets/F0"]).toEqual({ x: 0, y: 0 }); // 먼저 적힌 폴더 자리도 남는다
+  });
 });
 
 describe("그래프 화면", () => {

@@ -359,10 +359,11 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   }, [project, loading, canShowFolders, rememberedFolderMode, showFolders, setFolderMode]);
   const visibleGroups = searchActive || typeFilter || grayOn
     ? folderGroups.groups.filter((group) => group.files.length > 0) : folderGroups.groups;
-  // 어셋 [그래프](Jay 2026-11-25) — 보이는 카드 그대로: 하위 폴더가 있는 폴더면 폴더 카드 + 직접 파일, 아니면 파일(필터·검색이 이미 먹은 목록)
+  // 어셋 [그래프](Jay 2026-11-25) — 보던 카드 그대로: 그래프 직전의 [모음]이면 폴더 카드 + 직접 파일, [전체]면 파일(필터·검색이 이미 먹은 목록).
+  //  [그래프] 단추는 모음/전체 값을 그대로 두므로 showFolders 가 그 선택이다(Jay 11-26 "모음/전체를 따르게" — 전엔 하위 폴더만 있으면 폴더 카드였다)
   const graphMode = graphView && !isResolveLibraryRoot;
-  const graphCardList = useMemo(() => graphMode ? graphCards(canShowFolders, visibleGroups, folderGroups.directFiles, files) : [],
-    [graphMode, canShowFolders, visibleGroups, folderGroups.directFiles, files]);
+  const graphCardList = useMemo(() => graphMode ? graphCards(showFolders, visibleGroups, folderGroups.directFiles, files) : [],
+    [graphMode, showFolders, visibleGroups, folderGroups.directFiles, files]);
   const dirSegments = useMemo(() => dir.replace(/\\/g, "/").split("/").filter(Boolean), [dir]);
 
   // 콘텐츠가 렌더된 뒤 보던 스크롤 위치 복원(같은 폴더/레이아웃/검색일 때만). 고정 높이라 이미지 로드 무관.
