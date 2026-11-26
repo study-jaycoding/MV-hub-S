@@ -76,6 +76,7 @@ export class SceneWriterClient {
   private pendingNotice: string | undefined;
   private mayClaim = true;
   private retryClaimAt: number | null = null;
+  private retryClaimDelay = 20_000;
   private reconciled = false;
   private needsSync = false;
   private startApproval: NotebookStartApproval | undefined;
@@ -111,6 +112,7 @@ export class SceneWriterClient {
     this.pendingNotice = undefined;
     this.mayClaim = true;
     this.retryClaimAt = null;
+    this.retryClaimDelay = 20_000;
     if (enabled) this.deps.generation(account, null);
     this.show(enabled ? "checking" : "disabled", false);
   }
@@ -142,6 +144,9 @@ export class SceneWriterClient {
   localChanged() {
     if (this.localStopped && this.localReason !== "start_confirmation" && this.deps.canRetryLocal?.(this.localReason, this.localSceneIds) !== false) this.localStopped = false;
   }
+  canvasReturned() {
+    if (this.retryClaimAt !== null || this.lease && !this.prepared) this.retryClaimAt = 0;
+  }
   private localReady() {
     if (this.localReason === "start_confirmation" && !this.startApproval) return false;
     if (this.localReason && this.deps.canRetryLocal?.(this.localReason, this.localSceneIds) === false) {
@@ -156,8 +161,10 @@ export class SceneWriterClient {
     this.confirmedUntil = 0;
     if (token) { try { await this.send("release", { token }); } catch { /* 만료가 남아도 원래 토큰으로만 해제한다. */ } }
     if (!this.valid(epoch)) return;
+    const retryAt = this.retryClaimAt === 0 ? 0 : Date.now() + this.retryClaimDelay;
     this.lose();
-    this.retryClaimAt = retry ? Date.now() + 20_000 : null;
+    this.retryClaimAt = retry ? retryAt : null;
+    if (retry) this.retryClaimDelay = Math.min(this.retryClaimDelay * 2, 300_000); // 20초 확인 주기에서 두 배씩 늦추되 5분을 넘기지 않는다.
     this.show("away", false, error);
   }
   private confirm(status: WriterStatus) {
@@ -271,6 +278,7 @@ export class SceneWriterClient {
         if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요"), true); return; }
         if (!this.valid(epoch)) return;
         this.prepared = true;
+        this.retryClaimDelay = 20_000;
         this.needsSync = false;
         await this.reconcile(epoch);
       } else if (this.lease && status.writer.generation === this.lease.generation) {
@@ -283,6 +291,7 @@ export class SceneWriterClient {
           if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요"), true); return; }
           if (!this.valid(epoch)) return;
           this.prepared = true;
+          this.retryClaimDelay = 20_000;
         }
         if (status.handoff && status.handoff.generation === this.lease.generation && status.handoff.tab_id !== this.tabId) {
           await this.give(epoch);
@@ -387,6 +396,7 @@ export class SceneWriterClient {
           if (!(await this.deps.settle())) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
           if (!this.valid(epoch)) return;
           this.prepared = true;
+          this.retryClaimDelay = 20_000;
           this.pendingNotice = this.startApproval ? undefined : t("넘겨받았습니다");
           await this.reconcile(epoch);
           return;
@@ -406,6 +416,7 @@ export class SceneWriterClient {
       if (!(await this.deps.settle())) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
       if (!this.valid(epoch)) return;
       this.prepared = true;
+      this.retryClaimDelay = 20_000;
       this.pendingNotice = this.startApproval ? undefined : forced ? t("강제로 넘겨받았습니다\n다른 브라우저의 마지막 편집은 그 브라우저를 다시 열 때 [옛 창] 탭으로 들어옵니다") : t("넘겨받았습니다");
       await this.reconcile(epoch);
     } catch { if (this.valid(epoch)) this.lose(); }
@@ -627,7 +638,7 @@ export function startSceneWriter(): void {
   };
   subscribeHubFeatures(configure);
   subscribeApiPause(configure);
-  subscribeProfileSceneWriter(configure);
+  subscribeProfileSceneWriter(() => { client!.canvasReturned(); configure(); });
   subscribeNotebookSyncResult((result) => {
     if (result.status === "waiting_token" && ["writer_required", "writer_changed", "writer_expired"].includes(result.reason ?? "")) {
       sceneWriterSuspended();

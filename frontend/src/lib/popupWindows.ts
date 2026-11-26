@@ -446,7 +446,7 @@ async function returnCanvas(): Promise<void> {
         return;
       }
       coordinatorChanging = false;
-      if (ready) { notifySceneWindows(); return; }
+      if (ready) { notifySceneWindows(); profileWriterListeners.forEach(fn => fn()); return; }
       temporaryCoordinator = true;
       setCanvasFloating(true);
       returnReading = true;
@@ -485,6 +485,7 @@ async function settleCanvasReturn(): Promise<void> {
   } else if (!isEmbedWindowOpen(EMBED_MODES.canvas) && !coordinatorChanging) {
     remoteCoordinator = null;
     temporaryCoordinator = true;
+    for (const pending of pendingCoordinatorMemory.splice(0)) receiveCanvasMemory(pending.memory, pending.context, pending.info);
     announceSceneCoordinator();
     void returnCanvas();
   } else waitCanvasReturn();
@@ -769,10 +770,11 @@ let temporaryCoordinator = false;
 let remoteCoordinator: CoordinatorIdentity | null = null;
 let coordinatorChannel: BroadcastChannel | null = null;
 let coordinatorProbe: string | null = null;
-const coordinatorRequests = new Map<string, (transfer: CoordinatorTransfer | null) => void>();
+const coordinatorRequests = new Map<string, (transfer: CoordinatorTransfer | null | undefined) => void>();
 const returnReceipts = new Map<string, ReturnReceipt>();
 const endedCoordinatorDocuments = new Set<string>();
 const pendingCoordinatorMemory: Array<{ memory: Record<string, unknown>; context: SceneWindowContext; info?: CanvasReturn }> = [];
+const confirmedCoordinatorReturns = new Set<string>();
 let settleReceiver: (context?: SceneWindowContext) => Promise<boolean> = () => Promise.resolve(true);
 let coordinatorLeaving = false;
 let discoveryTurn = 0;
@@ -861,7 +863,23 @@ async function confirmCanvasReturns(context?: SceneWindowContext): Promise<boole
       receipt.confirmed = true;
       for (const [name, part] of memoryParts) if (part.durable) delete receipt.memory[name];
     }
+    announceConfirmedReturns(waiting.map(receipt => receipt.info.id));
     if (![...returnReceipts.values()].some(receipt => receipt.info.account === getAccountNamespace() && !receipt.confirmed && (!context || !receipt.context || sameContext(receipt.context, context)))) return true;
+  }
+}
+
+function announceConfirmedReturns(ids: string[]): void {
+  if (ids.length && coordinatorRole === "whole" && isSceneCoordinator()) ensureCoordinatorChannel()?.postMessage({
+    type: "confirmed", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, ids,
+  });
+}
+function trimCoordinatorMemory(ids: string[]): void {
+  if (coordinatorRole !== "main") return;
+  const account = getAccountNamespace();
+  for (const id of ids) confirmedCoordinatorReturns.add(JSON.stringify([account, id]));
+  for (let at = pendingCoordinatorMemory.length - 1; at >= 0; at--) {
+    const info = pendingCoordinatorMemory[at].info;
+    if (info && confirmedCoordinatorReturns.has(JSON.stringify([info.account, info.id]))) pendingCoordinatorMemory.splice(at, 1);
   }
 }
 
@@ -923,7 +941,7 @@ function ensureCoordinatorChannel(): BroadcastChannel | null {
   if (coordinatorChannel || typeof BroadcastChannel === "undefined") return coordinatorChannel;
   coordinatorChannel = new BroadcastChannel(COORDINATOR_CHANNEL);
   coordinatorChannel.onmessage = event => {
-    const message = event.data as { type?: string; identity?: CoordinatorIdentity; request?: string; deadline?: number; receiver?: string; ok?: boolean; targets?: WriterTargets | null; transfer?: CoordinatorTransfer; memory?: Record<string, unknown>; info?: CanvasReturn };
+    const message = event.data as { type?: string; identity?: CoordinatorIdentity; request?: string; deadline?: number; receiver?: string; ok?: boolean; targets?: WriterTargets | null; transfer?: CoordinatorTransfer; memory?: Record<string, unknown>; info?: CanvasReturn; ids?: string[] };
     if (message.identity?.account !== getAccountNamespace() || typeof message.identity.documentId !== "string") return;
     if (message.type === "writer-targets" && message.request && message.receiver === coordinatorDocumentId) {
       writerRequests.get(message.request)?.(message.targets ?? null);
@@ -949,7 +967,10 @@ function ensureCoordinatorChannel(): BroadcastChannel | null {
       const { identity, request } = message;
       void transferCoordinator(identity).then(transfer => coordinatorChannel?.postMessage({ type: "grant", identity, request, transfer }));
     } else if (message.type === "grant" && message.identity.documentId === coordinatorDocumentId && message.request) {
-      coordinatorRequests.get(message.request)?.(message.transfer ?? null);
+      coordinatorRequests.get(message.request)?.(message.transfer);
+    } else if (message.type === "confirmed" && remoteCoordinator?.documentId === message.identity.documentId && !temporaryCoordinator
+      && Array.isArray(message.ids) && message.ids.every(id => typeof id === "string" && !!id)) {
+      trimCoordinatorMemory(message.ids);
     } else if (message.type === "ping" && isWholeCanvasWindow() && isSceneCoordinator()) {
       coordinatorChannel?.postMessage({ type: "observe", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, request: message.request, transfer: coordinatorSnapshot() });
     } else if (message.type === "observe" && !isCanvasWindow() && message.transfer && !endedCoordinatorDocuments.has(message.identity.documentId)) {
@@ -958,6 +979,9 @@ function ensureCoordinatorChannel(): BroadcastChannel | null {
       coordinatorProbe = null;
       remoteCoordinator = message.identity;
       setCanvasFloating(true);
+      if (Array.isArray(message.transfer.returns)) trimCoordinatorMemory(message.transfer.returns
+        .filter(receipt => receipt?.confirmed === true && receipt.info?.account === getAccountNamespace() && typeof receipt.info.id === "string")
+        .map(receipt => receipt.info.id));
       // 관측 창에는 반환·메모리를 접수하지 않는다.
       for (const saved of message.transfer.states) if (validSceneContext(saved.context) && saved.context.account === getAccountNamespace()) registerSceneWindow(saved.context);
     } else if (message.type === "return" && message.memory && message.info && !isCanvasWindow() && profileWriter) {
@@ -984,31 +1008,36 @@ export async function adoptCanvasCoordinator(): Promise<boolean> {
   if (!isWholeCanvasWindow() || !wholeCanvasClaimed) return false;
   wholeCoordinatorAdopting = true;
   const identity = { account: getAccountNamespace(), documentId: coordinatorDocumentId };
+  const task = canvasTaskEpoch;
+  const valid = () => identity.account === getAccountNamespace() && task === canvasTaskEpoch && !coordinatorLeaving;
   wholeCoordinatorAccount = identity.account;
   let adopted = false;
   ensureCoordinatorChannel();
   try {
-    if (!await findSceneWindows() || identity.account !== getAccountNamespace()) return false;
-    const port = openerPort();
-    let transfer: CoordinatorTransfer | null = null;
-    if (port?.takeCoordinator) {
-      const direct = await port.takeCoordinator(identity, window);
-      if (direct === null) return false;
-      transfer = direct ?? null;
+    if (!await findSceneWindows() || !valid()) return false;
+    const deadline = Date.now() + OPENER_SETTLE_WAIT_MS;
+    let transfer: CoordinatorTransfer | null | undefined;
+    while (valid() && Date.now() < deadline) {
+      const direct = await beforeDeadline(Promise.resolve(openerPort()?.takeCoordinator?.(identity, window)), deadline);
+      if (direct === false || !valid()) return false;
+      transfer = direct;
+      if (transfer === undefined) {
+        const snapshot = await beforeDeadline(Promise.resolve(canvasLocks()?.query()), deadline);
+        if (snapshot === false || !valid()) return false;
+        if (snapshot?.held?.some(lock => lock.name === WRITER_LOCK)) {
+          const request = nonce();
+          transfer = await new Promise<CoordinatorTransfer | null | undefined>(resolve => {
+            const timer = setTimeout(() => { coordinatorRequests.delete(request); resolve(undefined); }, Math.max(0, deadline - Date.now()));
+            coordinatorRequests.set(request, value => { clearTimeout(timer); coordinatorRequests.delete(request); resolve(value); });
+            coordinatorChannel?.postMessage({ type: "take", identity, request });
+          });
+          if (transfer === undefined) return false; // 무응답은 앞 요청의 인수 여부를 알 수 없어 다시 묻지 않는다.
+        } else transfer = { account: identity.account, states: [], returns: [] };
+      }
+      if (transfer !== null) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
     }
-    if (!transfer) {
-      const snapshot = await canvasLocks()?.query();
-      if (snapshot?.held?.some(lock => lock.name === WRITER_LOCK)) {
-        const request = nonce();
-        transfer = await new Promise<CoordinatorTransfer | null>(resolve => {
-          const timer = setTimeout(() => { coordinatorRequests.delete(request); resolve(null); }, OPENER_SETTLE_WAIT_MS);
-          coordinatorRequests.set(request, value => { clearTimeout(timer); coordinatorRequests.delete(request); resolve(value); });
-          coordinatorChannel?.postMessage({ type: "take", identity, request });
-        });
-        if (!transfer) return false;
-      } else transfer = { account: identity.account, states: [], returns: [] };
-    }
-    if (identity.account !== getAccountNamespace()) return false;
+    if (!transfer || !valid() || Date.now() >= deadline) return false;
     wholeCoordinatorReady = true; // 복구할 반환에만 쓰기 예외를 열고, 일반 쓰기는 adopting 동안 막는다.
     if (!restoreCoordinator(transfer) || !await findSceneWindows()) return false;
     for (const pending of pendingCoordinatorMemory.splice(0)) receiveCanvasMemory(pending.memory, pending.context, pending.info);
@@ -1198,7 +1227,8 @@ function ensureSceneChannel(): BroadcastChannel | null {
       const memory = message.memory;
       if (wholeCoordinatorAdopting && !wholeCoordinatorReady) { pendingCoordinatorMemory.push({ memory, context, info: message.info }); return; }
       if (!isSceneCoordinator()) {
-        if (profileWriter && !coordinatorLeaving) pendingCoordinatorMemory.push({ memory, context, info: message.info });
+        if (profileWriter && !coordinatorLeaving && (!message.info || !confirmedCoordinatorReturns.has(JSON.stringify([message.info.account, message.info.id]))))
+          pendingCoordinatorMemory.push({ memory, context, info: message.info });
         return;
       }
       if (!state) return;
@@ -1628,7 +1658,10 @@ function receiveCanvasMemory(memory: Record<string, unknown>, context?: SceneWin
   });
   const declined = [...memoryParts].some(([name, part]) => part.durable && name in copied && !taken.includes(name)
     && !(name === "sceneWrites" && (copied[name] === null || Array.isArray(copied[name]) && copied[name].length === 0)));
-  if (info && !leaving && (taken.length || !declined)) returnReceipts.set(info.id, { info, context, memory: copied, taken: [...taken], confirmed: taken.length === 0 });
+  if (info && !leaving && (taken.length || !declined)) {
+    returnReceipts.set(info.id, { info, context, memory: copied, taken: [...taken], confirmed: taken.length === 0 });
+    if (!taken.length) announceConfirmedReturns([info.id]);
+  }
   return taken;
 }
 
