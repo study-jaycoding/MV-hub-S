@@ -210,6 +210,18 @@ export function ComfyCard({
   return (
     <>
       <div className="scene-card-hd comfy scene-card-hd-float">Comfy</div>
+      {/* API 는 카드 밖 오른쪽 위(Jay 11-27 시안) — 빈 카드면 불러오기, 불러온 카드면 교체. 늘 보인다. */}
+      <button
+        className="scene-comfynode-apiout"
+        title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
+        onMouseDown={stop}
+        onClick={(e) => {
+          e.stopPropagation();
+          actions.pickComfyFile(card.id);
+        }}
+      >
+        📂 API
+      </button>
       <div className="scene-card-inner scene-comfynode" onMouseEnter={params.length ? popIn : undefined} onMouseLeave={params.length ? popOut : undefined}>
         {!cfg?.content ? (
           <div
@@ -227,19 +239,7 @@ export function ComfyCard({
           >
             {/* 빈 노드 = 생성 카드의 빈 자리처럼 로고만 흐리게(Jay 2026-10-30 안 B) — 안내는 설명창(title)으로 */}
             <img src={comfyLogo} alt="" className="scene-comfynode-empty-logo" draggable={false} />
-            {/* API 넣기 전에는 파라미터가 없으므로 P(파라미터 선택) 버튼을 두지 않는다. */}
-            {/* API 를 불러오면(로드된 상태) 그때 P 버튼이 나타나 파라미터를 고른다. */}
-            <button
-              className="scene-comfynode-act"
-              title="ComfyUI Export(API) .json 불러오기"
-              onMouseDown={stop}
-              onClick={(e) => {
-                e.stopPropagation();
-                actions.pickComfyFile(card.id);
-              }}
-            >
-              📂 API
-            </button>
+            {/* API 단추는 카드 밖 오른쪽 위(Jay 11-27). P 는 API 를 불러온 뒤에 나타난다. */}
           </div>
         ) : (
           <div
@@ -260,7 +260,7 @@ export function ComfyCard({
                 {cfg.name || "workflow"} · {cfg.nodeCount || 0}노드
               </span>
               <span className="scene-comfynode-actions">
-                {/* 순서 IN · P · API · ↻ (Jay 11-26) */}
+                {/* 순서 IN · P · ⚙ · ↻ (Jay 11-26 · 11-27 API 는 카드 밖으로, 그 자리에 조절 칸 ⚙) */}
                 <button
                   className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로 (I)"
                   onMouseDown={stop} onClick={(e) => { e.stopPropagation(); actions.enterComfy(card.id); }}
@@ -276,17 +276,21 @@ export function ComfyCard({
                 >
                   P
                 </button>
-                <button
-                  className="scene-comfynode-act"
-                  title="다른 API(.json)로 교체"
-                  onMouseDown={stop}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    actions.pickComfyFile(card.id);
-                  }}
-                >
-                  API
-                </button>
+                {params.length > 0 && (
+                  <button
+                    className="scene-comfynode-act scene-comfynode-gear"
+                    aria-label={`조절 칸 ${params.length}`}
+                    aria-expanded={paramsPop !== "closed"}
+                    title="조절 칸 — 올리면 잠깐 보이고, 누르면 고정"
+                    onMouseDown={stop}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePin();
+                    }}
+                  >
+                    ⚙
+                  </button>
+                )}
                 <button
                   className="scene-comfynode-act"
                   title={loadingWorkflow ? "워크플로 읽는 중" : "현재 워크플로우 다시 읽기\n노드 수 갱신·상태 초기화"}
@@ -439,15 +443,11 @@ export function ComfyCard({
                 </div>
               );
             })()}
-            {(params.length > 0 || changedCount > 0) && (
+            {changedCount > 0 && (
+              // 조절 칸 단추는 머리줄 ⚙(Jay 11-27) — 이 줄은 '안에서 고친 값' 이 있을 때만
               <div className="scene-comfynode-paramrow">
-                {params.length > 0 && (
-                  <button className="scene-comfynode-paramchip" aria-expanded={paramsPop !== "closed"} onMouseDown={stop}
-                    title="조절 칸 — 올리면 잠깐 보이고, 누르면 고정"
-                    onClick={(event) => { event.stopPropagation(); togglePin(); }}>⚙ 조절 칸 {params.length}</button>
-                )}
-                {changedCount > 0 && <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
-                  onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
+                <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
+                  onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>
               </div>
             )}
             {/* 현재 상태 — 실행 중이면 생성카드와 같은 웨이브(생성중), 아니면 대기/완료/실패 텍스트. */}
@@ -514,7 +514,8 @@ export function ComfyCard({
       )}
       {cfg?.content && sel && (
         // 실행 버튼 — 생성카드 Generate 처럼 카드 '밑'에 바로 표시(선택 시). 배치 N=여러 장 한 번에.
-        <div className="scene-cardgen-bar" onMouseDown={(e) => e.stopPropagation()}>
+        // Comfy 막대는 카드 넓이 — 밑의 조절 칸 창과 좌우 끝을 맞춘다(Jay 11-27)
+        <div className="scene-cardgen-bar comfy" onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="scene-cardgen-step"
             title="배치 줄이기"
@@ -551,8 +552,8 @@ export function ComfyCard({
         </div>
       )}
       {params.length > 0 && paramsPop !== "closed" && (
-        // 조절 칸 창 — 카드 밑(고른 카드면 Generate 막대 밑). 값 저장·flush 는 카드 안에 있던 때와 같다.
-        <div ref={popRef} className={"scene-comfynode-pop" + (cfg?.content && sel ? " below-bar" : "") + (paramsPop === "pinned" ? " pinned" : "")}
+        // 조절 칸 창 — 늘 Generate 막대 자리 밑(고르지 않아도 — 골랐을 때 밀리지 않게, Jay 11-27). 값 저장·flush 는 카드 안에 있던 때와 같다.
+        <div ref={popRef} className={"scene-comfynode-pop" + (paramsPop === "pinned" ? " pinned" : "")}
           role="dialog" aria-label="조절 칸" onMouseEnter={popIn} onMouseLeave={popOut} onMouseDown={stop} onDoubleClick={stop}
           onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setParamsPop("closed"); } }}
           onBlur={(event) => {
@@ -560,9 +561,9 @@ export function ComfyCard({
           }}>
           <div className="scene-comfynode-pophd">
             <b>조절 칸 {params.length}</b>
-            <button aria-pressed={paramsPop === "pinned"} onClick={(event) => { event.stopPropagation(); togglePin(); }}>
-              {paramsPop === "pinned" ? "고정됨" : "고정"}
-            </button>
+            <button aria-pressed={paramsPop === "pinned"} aria-label="조절 칸 고정"
+              title={paramsPop === "pinned" ? "고정됨 — 누르면 풂" : "고정 — 마우스를 떼도 남음"}
+              onClick={(event) => { event.stopPropagation(); togglePin(); }}>⚙</button>
             {paramsPop === "pinned" && (
               <button aria-label="조절 칸 닫기" onClick={(event) => { event.stopPropagation(); setParamsPop("closed"); }}>✕</button>
             )}

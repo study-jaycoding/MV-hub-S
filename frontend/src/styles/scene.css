@@ -1043,18 +1043,22 @@
 .scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
-/* 조절 칸 — 카드 안엔 한 줄, 칸은 카드 밑 창(Jay 11-26 시안). 고른 카드면 Generate 막대(top 100%+8 · 높이 약 38) 밑. */
+/* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). 창은 고르지 않아도 늘 Generate 막대(top 100%+8 · 높이 약 38) 자리 밑 —
+   골라서 막대가 나와도 밀리지 않는다. 좌우 끝은 막대(.scene-cardgen-bar.comfy)와 같다. 아래 줄은 '안에서 고친 값' 이 있을 때만. */
 .scene-comfynode-paramrow { display: flex; align-items: center; gap: 6px; min-height: 24px; flex-wrap: wrap; }
-.scene-comfynode-paramchip {
-  border: 1px dashed var(--border2); border-radius: 8px; background: transparent; color: var(--muted);
-  font: inherit; font-size: 10.5px; padding: 3px 8px; cursor: pointer;
+.scene-comfynode-gear[aria-expanded="true"] { border-color: var(--pc); color: var(--pc); }
+/* API 단추 — 카드 밖 오른쪽 위, 이름표·결과 배지와 같은 줄(Jay 11-27). 늘 보인다. */
+.scene-comfynode-apiout {
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 12;
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; border-radius: 8px;
+  font-size: 12px; font-weight: 800; line-height: 1.5; cursor: pointer;
+  background: #1b1e24; color: var(--text); border: 1px solid var(--border2); box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
 }
-.scene-comfynode-paramchip:hover, .scene-comfynode-paramchip[aria-expanded="true"] { border-style: solid; border-color: var(--pc); color: var(--pc); }
+.scene-comfynode-apiout:hover { border-color: var(--pc); color: var(--pc); }
 .scene-comfynode-pop {
-  position: absolute; left: 0; right: 0; top: calc(100% + 8px); z-index: 15; min-width: 200px; box-sizing: border-box;
+  position: absolute; left: 0; right: 0; top: calc(100% + 54px); z-index: 15; min-width: 200px; box-sizing: border-box;
   background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); padding: 6px 8px 8px;
 }
-.scene-comfynode-pop.below-bar { top: calc(100% + 54px); }
 .scene-comfynode-pop.pinned { border-color: var(--pc); }
 .scene-comfynode-pophd { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); padding: 0 0 5px; }
 .scene-comfynode-pophd b { flex: 1; color: var(--text); }
@@ -1685,6 +1689,9 @@
   background: #14171c; border: 1px solid var(--border2); border-radius: 999px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
 }
+/* Comfy 카드 막대는 카드 넓이 — 밑의 조절 칸 창과 좌우 끝을 맞추고 Generate 가 남은 폭을 채운다(Jay 11-27). 생성 카드 막대는 그대로. */
+.scene-cardgen-bar.comfy { left: 0; right: 0; transform: none; display: flex; }
+.scene-cardgen-bar.comfy .scene-cardgen-go { flex: 1; }
 /* −/+ 는 SVG(StepIcon) — 글자는 기준선 탓에 2.4px 아래였다. ★padding:0 이 없으면 전역 button 여백 때문에
    가로로 늘어난 타원이 된다(2026-09-22 실측). */
 .scene-cardgen-step {
