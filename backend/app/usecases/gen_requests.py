@@ -673,6 +673,12 @@ async def confirm_not_submitted_and_requeue(
         raise RecoveryRequeueBlocked(
             "자동 제출 조사를 요청했습니다. 잠시 후 다시 시도해 주세요."
         )
+    if decision.get("status") == "probe_unreachable":
+        # 에이전트를 깨우지 않는다 — 다시 조사해도 지금 창으로는 결론이 나지 않는다.
+        raise RecoveryRequeueBlocked(
+            "현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않아 자동으로 확인할 수 없습니다. "
+            "다시 실행하지 않습니다 — Higgsfield 생성 목록에서 직접 확인하고, 필요 없으면 이 카드를 지우세요."
+        )
     if decision.get("status") == "candidate_found":
         raise RecoveryRequeueBlocked(
             "자동 조사에서 기존 Higgsfield 생성 후보를 찾았습니다. 재실행하지 않고 자동 연결을 기다립니다."

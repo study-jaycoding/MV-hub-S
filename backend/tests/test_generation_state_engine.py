@@ -511,6 +511,57 @@ class TestGenerationStateEngine:
             "candidate_count": 1,
         }
 
+    def test_unreachable_probe_stops_auto_probing_and_never_requeues(self):
+        """지금 최신 100건 창이 제출 구간을 못 덮는 요청(2026-11-26) — 자동 조사에서 빠지고, 늦은 no_match 로도
+        풀리지 않으며, 명시 재큐도 막힌다. 후보 증거(unique)는 여전히 받는다."""
+        rid, gen_id = self._request()
+        fingerprint = {
+            "version": 1,
+            "model": "model",
+            "prompt_sha256": "d" * 64,
+            "params": {},
+            "reference_roles": [],
+        }
+        repo.claim_pending_requests(
+            "worker@example.com",
+            limit=1,
+            lease_owner="agent-1",
+            submission_stage_capable=True,
+        )
+        repo.begin_request_submission(
+            rid, "worker@example.com", "agent-1", fingerprint
+        )
+        repo.mark_request_recovery_required(rid, "worker@example.com")
+
+        assert repo.record_recovery_probe_result(
+            rid, "worker@example.com", "unreachable", 1
+        ) is None  # 후보 0 일 때만
+        unreachable = {"outcome": "unreachable", "candidate_count": 0, "job_id": None}
+        assert repo.record_recovery_probe_result(
+            rid, "worker@example.com", "unreachable", 0
+        ) == unreachable
+        assert repo.list_recovery_probe_requests("worker@example.com") == []
+
+        # 그전에 받아 둔 목록의 늦은 no_match 는 unreachable 을 덮지 못한다(fresh 재큐 근거 금지).
+        assert repo.record_recovery_probe_result(
+            rid, "worker@example.com", "no_match", 0
+        ) == unreachable
+        assert repo.prepare_recovery_requeue(rid, "worker@example.com") == {
+            "status": "probe_unreachable",
+            "gen_id": gen_id,
+        }
+        held = repo.get_gen_request(rid)
+        assert held["status"] == "recovery_required"
+        assert held["recovery_probe_status"] == "unreachable"
+
+        # 후보 증거는 받는다 — 그 뒤로는 기존 unique 규칙(앵커 대기, 재큐 금지)을 따른다.
+        assert repo.record_recovery_probe_result(
+            rid, "worker@example.com", "unique", 1, "job-late"
+        ) == {"outcome": "unique", "candidate_count": 1, "job_id": "job-late"}
+        assert repo.prepare_recovery_requeue(rid, "worker@example.com")["status"] == (
+            "candidate_found"
+        )
+
     def test_server_restart_preserves_persistent_queue_and_recovery_hold(self):
         pending_rid, pending_gen = self._request()
         recovery_rid, recovery_gen = self._request()

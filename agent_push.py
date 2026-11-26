@@ -1603,6 +1603,8 @@ def recovery_probe_pass(
         #  2. CLI 목록을 이미 샀으면 **첫 보고까지** 간다 — 그 비용(최대 120초)이 통째로
         #     버려지지 않게. 목록을 산 직후의 요청이 '창 가득참' 으로 **보류**되면 시도는 1건이
         #     되지만 보고는 0건이라, 보장 1 만으로는 그 패스가 결론을 하나도 못 남긴다.
+        #     (2026-11-26 부터 시각을 읽은 '창 밖'은 보류가 아니라 unreachable 보고다 — 보류는
+        #      시각을 비교할 수 없을 때만 남는다.)
         #     ★저장된 unique 앵커는 보장 2에 **들지 않는다**(코덱스 재현): 보류 사이에 낀
         #      앵커 15건이 전부 시작돼 한 패스가 912초가 됐다. 보장 2는 '첫 보고까지 가는 길'
         #      이지 앵커 허가가 아니다.
@@ -1639,6 +1641,9 @@ def recovery_probe_pass(
                 if epoch is not None
             ]
             oldest_listed = min(listed_epochs) if listed_epochs else None
+            # 'unreachable' 은 받은 잡 **전부**의 시각을 읽었을 때만 — 일부만 읽으면 창이 실제보다 짧게
+            # 잡혀 덮는데도 창 밖으로 판정할 수 있다(Claude 합의 검토 낮음 1). 그때는 보류로 둔다.
+            all_listed_dated = len(listed_epochs) == sum(1 for job in jobs if isinstance(job, dict))
         matches_by_id = {
             str(job["id"]): job
             for job in jobs
@@ -1661,14 +1666,23 @@ def recovery_probe_pass(
                 and oldest_listed is not None
                 and oldest_listed <= submitted_at - 120
             )
-            if list_saturated and not window_covers_submission:
-                print("  ⚠ 모호한 제출 조사 보류 — 최신 100건 창이 가득 참")
+            # ★꽉 찬 창에서 시각을 하나라도 못 읽으면 창이 덮는지 보기 **전에** 보류한다(Codex 독립 리뷰 중간):
+            #  지문 대조는 시각 없는 잡을 후보에서 빼므로(_matches_submission_fingerprint) 다른 잡이 창을
+            #  덮어 보여도 '없음'을 확정할 수 없고, 창 밖이라 단정할 수도 없다(Codex 설계 검토 2).
+            if list_saturated and (submitted_at is None or oldest_listed is None or not all_listed_dated):
+                print("  ⚠ 모호한 제출 조사 보류 — 최신 100건 창이 가득 참(시각 비교 불가)")
                 # ★보류도 이 요청을 **검토한 결과**다(코덱스) — 보고 건수를 채우려고 없는
                 #  no_match 를 만들지 않는다. 커서는 옮겨 다음 패스가 뒤를 보게 한다.
                 attempted += 1
                 _RECOVERY_CURSOR[scope] = rid
                 continue
-            outcome = "no_match"
+            if list_saturated and not window_covers_submission:
+                # 지금 최신 100건 창이 제출 확인 구간을 포함하지 않는다 — 'unreachable' 로 보고해 서버가
+                #  자동 조사에서 뺀다. 안 그러면 결론 없이 매 패스 CLI 목록을 다시 사고 보류 줄만 찍었다
+                #  (2026-11-26 dev: 2건이 약 28초마다). 보고는 no_match 와 같은 아래 공통 구간을 지난다.
+                outcome = "unreachable"
+            else:
+                outcome = "no_match"
         # ★새 HTTP 를 시작하기 **직전에 다시 본다**(코덱스 재현). 루프 top 검사와 여기 사이에는
         #  위의 지문 대조(최대 100건)가 있어 그동안에도 시간이 흐른다 — "루프 top 한 곳이면
         #  충분하다" 는 내 판단이 틀렸다. 첫 보고는 위 보장 2가 통과시키므로 여기 안 걸린다.
@@ -1684,6 +1698,8 @@ def recovery_probe_pass(
         if not recorded:
             continue
         effective_outcome = recorded.get("outcome", outcome)
+        if effective_outcome == "unreachable":
+            print("  ⚠ 모호한 제출 자동 확인 불가 — 현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않음(카드 정보에서 정리)")
         effective_job_id = recorded.get("job_id") if effective_outcome == "unique" else None
         anchor_done = False
         if effective_job_id:

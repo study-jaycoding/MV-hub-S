@@ -350,7 +350,7 @@ class GenerationOut(BaseModel):
     error: Optional[str] = None  # 실패 사유(status=failed 일 때)
     execution_phase: Optional[str] = None  # preparing|pending|claimed|submitting|tracking|verifying|blocked|recovery_required|done|failed
     provider_status: Optional[str] = None  # Higgsfield 원시 상태(진단용)
-    recovery_probe_status: Optional[str] = None  # 모호 제출 자동조사 결론(no_match|unique|multiple) — 복구 안내 문구용
+    recovery_probe_status: Optional[str] = None  # 모호 제출 자동조사 결론(no_match|unique|multiple|unreachable) — 복구 안내 문구용
     last_checked_at: Optional[str] = None
     next_check_at: Optional[str] = None
     check_failures: int = 0
@@ -575,7 +575,7 @@ class SubmissionFingerprintIn(BaseModel):
 class RecoveryProbeResultIn(BaseModel):
     """에이전트의 읽기 전용 최신 목록 조사 결과."""
 
-    outcome: str = Field(pattern="^(unique|multiple|no_match)$")
+    outcome: str = Field(pattern="^(unique|multiple|no_match|unreachable)$")
     candidate_count: int = Field(ge=0, le=100)
     job_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
 

@@ -69,7 +69,7 @@ export interface Generation {
   error: string | null; // 실패 사유(status=failed 일 때)
   execution_phase?: "preparing" | "pending" | "claimed" | "submitting" | "tracking" | "verifying" | "blocked" | "recovery_required" | "done" | "failed" | "canceled" | "running" | null;
   provider_status?: string | null;
-  recovery_probe_status?: "no_match" | "unique" | "multiple" | null; // 모호 제출 자동조사 결론 — 복구 안내 문구용
+  recovery_probe_status?: "no_match" | "unique" | "multiple" | "unreachable" | null; // 모호 제출 자동조사 결론 — 복구 안내 문구용(unreachable = 지금 최신 100건 범위로 자동 확인 불가)
 
   last_checked_at?: string | null;
   next_check_at?: string | null;

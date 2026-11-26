@@ -733,7 +733,7 @@ def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Reques
     acc = _require_account(request)
     if body.outcome == "unique" and (body.candidate_count != 1 or not body.job_id):
         raise HTTPException(status_code=400, detail="유일 후보 결과에는 job_id 1개가 필요합니다")
-    if body.outcome == "no_match" and body.candidate_count != 0:
+    if body.outcome in ("no_match", "unreachable") and body.candidate_count != 0:
         raise HTTPException(status_code=400, detail="후보 없음 결과의 개수가 올바르지 않습니다")
     if body.outcome == "multiple" and body.candidate_count < 2:
         raise HTTPException(status_code=400, detail="복수 후보 결과의 개수가 올바르지 않습니다")

@@ -271,12 +271,14 @@ export function InfoPopup({
             {issueGuidance}
             <span className="info-recovery-text">{t("자동 재실행 안 함 · 제출 확인 필요")}</span>
             <span className="info-recovery-text">
-              {g.recovery_probe_status === "no_match"
-                ? t("자동 조사에서 외부 작업을 찾지 못했습니다. 원인을 해결한 뒤 작업이 없는지 직접 확인하고 다시 실행하세요.")
-                : t("외부 작업이 이미 만들어졌을 수 있어 자동 재생성을 멈췄습니다. 먼저 같은 계정의 Higgsfield 생성 목록에서 해당 작업이 없는지 확인하세요.")}
+              {g.recovery_probe_status === "unreachable"
+                ? t("현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않아 자동으로 확인할 수 없습니다. 다시 실행하지 않습니다 — Higgsfield 생성 목록에서 직접 확인하고, 필요 없으면 이 카드를 지우세요.")
+                : g.recovery_probe_status === "no_match"
+                  ? t("자동 조사에서 외부 작업을 찾지 못했습니다. 원인을 해결한 뒤 작업이 없는지 직접 확인하고 다시 실행하세요.")
+                  : t("외부 작업이 이미 만들어졌을 수 있어 자동 재생성을 멈췄습니다. 먼저 같은 계정의 Higgsfield 생성 목록에서 해당 작업이 없는지 확인하세요.")}
             </span>
             {originalError}
-            {onRecoveryRequeue && (
+            {onRecoveryRequeue && g.recovery_probe_status !== "unreachable" && (
               <button
                 type="button"
                 className="info-recovery-btn"

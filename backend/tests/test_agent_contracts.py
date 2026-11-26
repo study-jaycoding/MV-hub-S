@@ -2351,7 +2351,9 @@ def test_recovery_probe_retries_only_persisted_unique_job_without_listing():
     )
 
 
-def test_recovery_probe_does_not_confirm_absence_when_latest_window_is_full():
+def test_recovery_probe_reports_unreachable_not_absence_when_latest_window_is_full():
+    """창이 꽉 찼고 그 창이 제출 구간을 못 덮으면 '없음'을 확정하지 않고 'unreachable'(후보 0)을 보고한다(2026-11-26) —
+    종전엔 보고 없이 보류해 매 패스 CLI 목록을 다시 사고 같은 줄을 찍었다."""
     agent = _load_agent()
     fingerprint = agent._submission_fingerprint(
         "nano-banana", "missing prompt", {}, set(), []
@@ -2374,11 +2376,56 @@ def test_recovery_probe_does_not_confirm_absence_when_latest_window_is_full():
     with patch.object(
         agent, "_list_recovery_probes", return_value=(200, {"requests": [request]})
     ), patch.object(agent, "_read_generate_json", return_value=jobs), patch.object(
-        agent, "_report_recovery_probe"
-    ) as report:
+        agent,
+        "_report_recovery_probe",
+        return_value={"applied": True, "outcome": "unreachable", "candidate_count": 0},
+    ) as report, patch.object(agent, "_anchor") as anchor:
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
-    report.assert_not_called()
+    report.assert_called_once_with(
+        "http://hub", "token-1", "request-1", "unreachable", 0, None
+    )
+    anchor.assert_not_called()
+
+
+def test_recovery_probe_holds_without_reporting_when_times_cannot_be_compared():
+    """시각을 하나라도 못 읽으면 창 밖이라 단정하지 않고 지금처럼 보류한다(보고 없음) — 일부 잡만으로 창 경계를
+    잡으면 실제보다 짧아 덮는데도 unreachable 이 될 수 있다(2026-11-26 합의 검토)."""
+    agent = _load_agent()
+    fingerprint = agent._submission_fingerprint(
+        "nano-banana", "missing prompt", {}, set(), []
+    )
+    jobs = [
+        {
+            "id": f"other-{index}",
+            "job_type": "nano-banana",
+            "created_at": "2026-08-20T00:00:10Z" if index else None,  # 한 건의 시각을 못 읽음
+            "params": {"prompt": f"other prompt {index}"},
+        }
+        for index in range(100)
+    ]
+    # 시각 없는 한 건 + 제출보다 오래된 한 건 — 창이 덮어 보여도 시각 없는 잡은 지문 대조에서 빠지므로 '없음'을
+    # 확정하지 않는다(Codex 독립 리뷰 중간 반례).
+    covering = [dict(jobs[0])] + [dict(job) for job in jobs[1:]]
+    covering[-1]["created_at"] = "2026-08-19T00:00:00Z"
+    for submitted, listed in (
+        ("2026-08-20 00:00:00", jobs),
+        (None, jobs[1:] + [jobs[1]]),
+        ("2026-08-20 00:00:00", covering),
+    ):
+        request = {
+            "id": "request-1",
+            "fingerprint": fingerprint,
+            "submission_started_at": submitted,
+            "recovery_required_at": "2026-08-20 00:05:00",
+        }
+        with patch.object(
+            agent, "_list_recovery_probes", return_value=(200, {"requests": [request]})
+        ), patch.object(agent, "_read_generate_json", return_value=listed), patch.object(
+            agent, "_report_recovery_probe"
+        ) as report:
+            assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
+        report.assert_not_called()
 
 
 def test_suppressed_result_is_still_sent_to_library_ingest():
