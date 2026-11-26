@@ -505,6 +505,8 @@ describe("executeSceneComfy", () => {
   });
 
   it("배치 복사본은 전달된 시드 변환 결과로 실행한다", async () => {
+    const source = comfyCard();
+    const manual = JSON.stringify(source.comfyCfg);
     const run = vi.fn().mockResolvedValue({ outputs: [], prompt_id: "p3" });
     const randomizeContent = vi.fn().mockReturnValue("random-workflow");
     const randomizeParams = vi.fn().mockReturnValue({ prompt: "random" });
@@ -513,7 +515,7 @@ describe("executeSceneComfy", () => {
     await executeSceneComfy(
       {
         cardId: "comfy",
-        cards: [comfyCard()],
+        cards: [source],
         edges: [],
         genData: {},
         refParents: {},
@@ -529,5 +531,6 @@ describe("executeSceneComfy", () => {
     expect(randomizeParams).toHaveBeenCalledWith({ prompt: "hello" });
     expect(run).toHaveBeenCalledWith("random-workflow", { prompt: "random" }, []);
     expect(prepared?.executedParamValues).toEqual({ prompt: "random" });
+    expect(JSON.stringify(source.comfyCfg)).toBe(manual); // 자동 변경은 안쪽 수동 편집으로 저장되지 않는다.
   });
 });

@@ -55,6 +55,54 @@ class MalformedWorkflowTests(unittest.TestCase):
             comfy_workflow.detect_slots({"1": {"inputs": {}}}, set())  # class_type 없음
 
 
+class ParseMetadataTests(unittest.TestCase):
+    def test_parse_returns_only_used_class_socket_metadata_and_choices(self):
+        wf = {"1": {"class_type": "Source", "inputs": {}},
+              "2": {"class_type": "Sink", "inputs": {"image": ["1", 0], "mode": "a"}},
+              "3": {"class_type": "Unknown", "inputs": {}}}
+        info = {
+            "Source": {"input": {}, "output": ["IMAGE", "MASK"], "output_name": ["picture"],
+                       "api_node": False, "description": "not sent"},
+            "Sink": {"input": {"required": {"image": ["IMAGE"], "mode": [["a", "b"]]},
+                               "optional": {"steps": ["INT", {"default": 20}]}},
+                     "output": [], "api_node": True},
+            "Unknown": {"output": ["STRING"]},
+            "Unused": {"output": ["SECRET"], "api_node": True},
+        }
+        with mock.patch.object(comfy, "_raw_settings", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "make_target", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "get_object_info", return_value=info) as get_info:
+            result = comfy.parse(comfy.ParseReq(content=json.dumps(wf)))
+        get_info.assert_called_once()
+        self.assertEqual(result["node_count"], 3)
+        self.assertEqual(set(result["node_metadata"]), {"Source", "Sink", "Unknown"})
+        self.assertEqual(result["node_metadata"]["Source"], {
+            "input_types": {}, "outputs": [{"index": 0, "name": "picture", "type": "IMAGE"},
+                                           {"index": 1, "name": None, "type": "MASK"}], "api_node": False})
+        self.assertEqual(result["node_metadata"]["Sink"], {
+            "input_types": {"image": "IMAGE", "mode": "COMBO", "steps": "INT"}, "outputs": [], "api_node": True})
+        self.assertIsNone(result["node_metadata"]["Unknown"]["api_node"])
+        self.assertEqual(result["candidates"][0]["choices"], ["a", "b"])
+
+    def test_dynamic_input_types_are_flattened_without_sending_options(self):
+        info = {"API": {"input": {"required": {"model": ["DYNAMICCOMBO", {"options": [
+            {"key": "a", "inputs": {"required": {"prompt": ["STRING"], "size": [["small", "large"]]}}},
+            {"key": "b", "inputs": {"required": {"prompt": ["STRING"], "size": ["INT"]}}},
+        ]}]}}, "output": ["IMAGE"], "api_node": "yes"}}
+        metadata = comfy_workflow.extract_node_metadata(info, ["API"])["API"]
+        self.assertEqual(metadata["input_types"], {"model": "DYNAMICCOMBO", "model.prompt": "STRING", "model.size": None})
+        self.assertIsNone(metadata["api_node"])
+
+    def test_parse_succeeds_with_empty_metadata_when_comfy_is_down(self):
+        wf = {"1": {"class_type": "Source", "inputs": {}}}
+        with mock.patch.object(comfy, "_raw_settings", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "make_target", return_value={}), \
+             mock.patch.object(comfy.comfy_client, "get_object_info", side_effect=OSError("offline")):
+            result = comfy.parse(comfy.ParseReq(content=json.dumps(wf)))
+        self.assertEqual(result["node_count"], 1)
+        self.assertEqual(result["node_metadata"], {})
+
+
 class VideoPathSanitizeTests(unittest.TestCase):
     def test_path_mode_filename_cannot_escape_mvhub(self):
         wf = {"1": {"class_type": "VHS_LoadVideoPath", "inputs": {"video": "x.mp4"}}}
@@ -550,6 +598,41 @@ class SubscriptionTierTests(unittest.TestCase):
             self.assertIsNone(comfy.comfy_client.get_subscription_tier(t, use_cache=False))
         finally:
             comfy.comfy_client._get_json = orig
+
+
+class InjectParamsFloatTests(unittest.TestCase):
+    """API 내보내기가 denoise: 1 처럼 정수로 적은 FLOAT 칸에도 안에서 고친 소수가 실행에 들어간다."""
+
+    INFO = {"KSampler": {"input": {"required": {"denoise": ["FLOAT", {}], "steps": ["INT", {}]}}}}
+
+    def _wf(self):
+        return {"3": {"class_type": "KSampler", "inputs": {"denoise": 1, "steps": 20, "model": ["4", 0]}}}
+
+    def test_float_field_with_integer_file_value_takes_fraction(self):
+        wf = self._wf()
+        comfy._inject_params(wf, {"3|denoise": 0.6, "3|steps": 25.5}, lambda: self.INFO)
+        self.assertEqual(wf["3"]["inputs"]["denoise"], 0.6)
+        self.assertEqual(wf["3"]["inputs"]["steps"], 20)  # 진짜 INT 칸은 예전처럼 원값 유지
+
+    def test_unknown_type_or_lookup_failure_keeps_old_rule(self):
+        def down():
+            raise comfy.comfy_client.ComfyError("down")
+        for lookup in (down, lambda: {}, None):
+            wf = self._wf()
+            comfy._inject_params(wf, {"3|denoise": 0.6}, lookup)
+            self.assertEqual(wf["3"]["inputs"]["denoise"], 1)
+
+    def test_lookup_only_when_an_integer_field_gets_a_fraction(self):
+        calls = []
+        wf = self._wf()
+        comfy._inject_params(wf, {"3|denoise": 2, "3|steps": "30"}, lambda: calls.append(1) or self.INFO)
+        self.assertEqual((wf["3"]["inputs"]["denoise"], wf["3"]["inputs"]["steps"], calls), (2, 30, []))
+
+    def test_huge_integer_does_not_crash_and_keeps_file_value(self):
+        calls = []
+        wf = self._wf()
+        comfy._inject_params(wf, {"3|steps": 10 ** 400, "3|denoise": 10 ** 400}, lambda: calls.append(1) or self.INFO)
+        self.assertEqual((wf["3"]["inputs"]["steps"], wf["3"]["inputs"]["denoise"], calls), (20, 1, []))
 
 
 if __name__ == "__main__":

@@ -245,8 +245,37 @@ it("동일 workflow 설정 저장은 현재 실행 결과를 보존하고 modal�
   act(() => { session.commit({ type: "updateComfyRuntime", cardId: "comfy", patch: { status: "running", runId: 2 } }); });
   const cfg = { content: "workflow", name: "renamed", paramValues: { seed: 3 }, status: "idle" as const, outputs: [] };
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg }); });
-  expect(readCards()[1]).toMatchObject({ genIds: ["old"], comfyCfg: { name: "renamed", runId: 2, status: "running", paramValues: { seed: 3 } } });
+  expect(readCards()[1]).toMatchObject({ genIds: ["old"], comfyCfg: { name: "renamed", runId: 2, status: "running", paramValues: { seed: 1 } } });
   expect(markCardGenerationsRemoved).not.toHaveBeenCalled();
+});
+
+it("같은 workflow의 [P] 명령은 비노출·최신 수동값과 삭제를 보존하고 다른 workflow면 비운다", () => {
+  show();
+  act(() => {
+    session.commit({ type: "editComfyParam", cardId: "comfy", key: "hidden", value: "안쪽 글" });
+    session.commit({ type: "editComfyParam", cardId: "comfy", key: "seed", value: 22 });
+    session.flush();
+  });
+  const stale = { content: "workflow", paramExposed: [], params: [], paramValues: { seed: 1, reset: "옛 값" } };
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: stale }); });
+  expect(readCards()[1].comfyCfg!.paramValues).toEqual({ seed: 22, hidden: "안쪽 글" });
+  act(() => {
+    session.commit({ type: "editComfyParam", cardId: "comfy", key: "hidden" }); session.flush();
+    session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { ...stale, paramValues: { hidden: "옛 값" } } });
+  });
+  expect(readCards()[1].comfyCfg!.paramValues).toEqual({ seed: 22 });
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { ...stale, content: "other-workflow" } }); });
+  expect(readCards()[1].comfyCfg!.paramValues).toEqual({});
+});
+
+it("노출한 칸에 값이 없으면 워크플로 파일 값으로 채우고 수동값은 덮지 않는다", () => {
+  show();
+  const content = JSON.stringify({ "5": { class_type: "KSampler", inputs: { seed: 7, text: "파일 글", model: ["1", 0] } } });
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content, paramExposed: ["5|seed"], params: [] } }); });
+  expect(readCards()[1].comfyCfg!.paramValues).toEqual({ "5|seed": 7 });
+  act(() => { session.commit({ type: "editComfyParam", cardId: "comfy", key: "5|seed", value: 9 }); session.flush(); });
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content, paramExposed: ["5|seed", "5|text", "5|model"], params: [] } }); });
+  expect(readCards()[1].comfyCfg!.paramValues).toEqual({ "5|seed": 9, "5|text": "파일 글" }); // 연결(model)은 값이 아니다
 });
 
 it("배치 실행은 live 표시이고 옛 실행의 완료는 거절하며 저장 마킹을 유지한다", () => {

@@ -60,6 +60,27 @@ const finish = async (index: number, nodeCount: number) => { parses[index].resol
 const modal = () => <SceneComfyModal onSave={() => {}} onClose={() => {}} />;
 const saveButton = () => document.querySelector<HTMLButtonElement>(".scene-modelmodal-ft button.primary")!;
 
+it("[P] 같은 워크플로는 비노출 값도 남기고 열린 뒤 받은 최신값을 저장한다", async () => {
+  const onSave = vi.fn();
+  const cfg = { name: "wf", content: '{"wf":1}', paramExposed: [], paramValues: { hidden: "처음 값" } };
+  const render = (initial = cfg) => act(() => root.render(<SceneComfyModal initial={initial} onSave={onSave} onClose={() => {}} />));
+  render();
+  await finish(0, 1);
+  render({ ...cfg, paramValues: { hidden: "새 값" } });
+  act(() => saveButton().click());
+  expect(onSave.mock.calls[0][0]).toMatchObject({ paramExposed: [], paramValues: { hidden: "새 값" } });
+});
+
+it("[P] 다른 워크플로를 불러와 저장하면 이전 수동값은 비운다", async () => {
+  const onSave = vi.fn();
+  act(() => root.render(<SceneComfyModal initial={{ name: "wf", content: '{"wf":1}', paramValues: { hidden: "옛 값" } }} onSave={onSave} onClose={() => {}} />));
+  await finish(0, 1);
+  await dropFile(host.querySelector(".scene-comfy-drop")!, "other");
+  await finish(1, 1);
+  act(() => saveButton().click());
+  expect(onSave.mock.calls[0][0]).toMatchObject({ content: '{"other":1}', paramValues: {} });
+});
+
 it("Comfy 워크플로 창 — 불러오는 중에 다른 파일을 넣으면 나중 것이 남는다(늦게 끝난 앞 파싱이 덮지 않는다)", async () => {
   act(() => root.render(modal()));
   const zone = host.querySelector(".scene-comfy-drop")!;
@@ -419,6 +440,34 @@ it("캔버스의 Comfy 카드 — 불러오기·다시 읽기에 실패하면 �
   } finally {
     window.removeEventListener("ch:flash", onFlash);
   }
+});
+
+it("캔버스의 Comfy 카드 — ComfyUI 정보 없이 글 칸으로 저장된 노출 칸은 ↻ 로 받은 목록이 있으면 고르기 칸이 되고 값은 그대로다(Jay 11-26)", async () => {
+  const content = '{"1":{"class_type":"ModelSamplingAuraFlow","inputs":{"shift":3,"sampling":"flow"}}}';
+  const scene = { id: "s", name: "s", created_at: 0, edges: [], cards: [{ id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: {
+    name: "wf", content, nodeCount: 1, paramExposed: ["1|sampling", "1|shift"], paramValues: { "1|sampling": "flow", "1|shift": 3 },
+    params: [{ key: "1|sampling", label: "sampling", type: "text" }, { key: "1|shift", label: "shift", type: "number" }] } }] } as unknown as Scene;
+  const saved: Scene["cards"][] = [];
+  await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
+  await settle();
+  const selects = () => host.querySelectorAll(".scene-comfynode-param select").length;
+  await act(async () => { host.querySelector<HTMLElement>(".scene-comfynode-paramchip")!.click(); }); // 조절 칸 창 고정(Jay 11-26)
+  expect(host.querySelectorAll(".scene-comfynode-param").length).toBe(2);
+  expect(selects()).toBe(0); // 목록 없이 저장돼 글 칸
+  await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
+  parses[0].resolve({ node_count: 1, candidates: [] }); // ComfyUI 가 아직 꺼져 있다 — 목록 없음
+  await settle();
+  expect(selects()).toBe(0);
+  await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
+  parses[1].resolve({ node_count: 1, candidates: [{ node_id: "1", field: "sampling", label: "sampling", type: "text", value: "flow",
+    title: "ModelSamplingAuraFlow", choices: ["flow", "img_to_img_velocity"] }] as never });
+  await settle();
+  const select = host.querySelector<HTMLSelectElement>(".scene-comfynode-param select")!;
+  expect([...select.options].map((option) => option.value)).toEqual(["flow", "img_to_img_velocity"]);
+  expect(select.value).toBe("flow");
+  const cfg = saved.at(-1)!.find((item) => item.id === "comfy")!.comfyCfg!;
+  expect(cfg.paramValues).toEqual({ "1|sampling": "flow", "1|shift": 3 });
+  expect(cfg.params).toEqual([{ key: "1|sampling", label: "sampling", type: "text", choices: ["flow", "img_to_img_velocity"] }, { key: "1|shift", label: "shift", type: "number" }]);
 });
 
 it("캔버스의 Comfy 카드 — 다시 읽기(↻)가 도는 사이에 다른 워크플로로 바뀌면 옛 것의 노드 수를 새것에 적지 않는다", async () => {

@@ -36,7 +36,11 @@ interface SceneKeyboardActions {
   onColor: (color: string) => void;
   onTag: () => boolean;
   onCutHeldChange: (held: boolean) => void;
+  /** A 를 누르고 있나 — 누른 채 왼쪽 끌기 = 고른 카드 줄 맞추기(가위 Y 와 같은 방식) */
+  onAlignHeldChange: (held: boolean) => void;
   onDelete: () => void;
+  /** I — 고른 카드 한 장이 들어갈 수 있는 카드(워크플로 있는 Comfy)면 안으로 들어가고 참 */
+  onEnter?: () => boolean;
   /** GPU 보기 모드(features/canvas/gpu) — 참이면 보는 키(Esc·F 화면 맞춤·모드 바꾸기)만 받고 나머지 보드 키는 거절 안내 */
   isViewMode?: () => boolean;
   onViewRefuse?: () => void;
@@ -92,6 +96,10 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           return;
         }
         const intent = sceneKeyIntent(event, { pickerOpen: false, selectionCount: current.selectionCount() }, matchShortcut);
+        if (intent?.type === "enter") { // 들어가 보기는 보는 동작이다(안은 보기 전용)
+          if (!event.repeat && current.onEnter?.()) event.preventDefault();
+          return;
+        }
         const copy = sceneCopyShortcut(event, current.selectionCount());
         if (intent || copy) {
           event.preventDefault(); // 전체 선택이면 브라우저의 글자 전체 선택도 막는다
@@ -209,9 +217,15 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
         case "cut-start":
           if (!event.repeat) current.onCutHeldChange(true);
           return;
+        case "align-start":
+          if (!event.repeat) current.onAlignHeldChange(true);
+          return;
         case "delete":
           event.preventDefault();
           current.onDelete();
+          return;
+        case "enter":
+          if (!event.repeat && current.onEnter?.()) event.preventDefault();
           return;
         case "escape":
           return;
@@ -221,11 +235,13 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
     const onKeyUp = (event: KeyboardEvent) => {
       // 물리 키도 본다 — 한글 입력 상태에서는 keyup 의 key 가 글자가 아닐 수 있다(keydown 만 lib/keyGate 가 글자로 읽어 준다).
       if (event.key === "y" || event.key === "Y" || event.code === "KeyY") actionsRef.current.onCutHeldChange(false);
+      if (event.key === "a" || event.key === "A" || event.code === "KeyA") actionsRef.current.onAlignHeldChange(false);
       if (event.key === "Tab") pickerTabHeld = false;
     };
     const onBlur = () => {
       pickerTabHeld = false; // 창을 떠난 사이에 뗀 키는 keyup 이 오지 않는다
       actionsRef.current.onCutHeldChange(false);
+      actionsRef.current.onAlignHeldChange(false);
     };
 
     window.addEventListener("keydown", onKeyDown);

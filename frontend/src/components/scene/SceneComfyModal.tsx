@@ -6,6 +6,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useRef, useState } from "react";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import type { SceneComfyCfg } from "../../lib/scenes";
+import { comfyEditableValue } from "../../lib/comfyWorkflow";
 
 export function SceneComfyModal({
   initial,
@@ -114,21 +115,13 @@ export function SceneComfyModal({
   }
 
   function save() {
-    // 노출 선택 순서를 유지. 값의 출처:
-    //  · 같은 워크플로우(내용 동일)면 카드에서 사용자가 바꾼 값(initial.paramValues)을 우선한다.
-    //  · 다른 워크플로우를 새로 불러왔으면 그 워크플로우의 기본값(candidates)에서 새로 채운다(옛 값 잔존 금지).
+    // 같은 워크플로의 비노출 수동값도 보존한다. 명령 입구가 저장 순간의 최신 값과 다시 대조한다.
     const byKey = new Map<string, ComfyParamCandidate>(
       candidates.map((c) => [`${c.node_id}|${c.field}`, c]),
     );
     const paramExposed = [...exposed].filter((key) => { const c = byKey.get(key); return !c || !inexact(c); }); // 전에 노출해 둔 것도 뺀다
     const sameWorkflow = content === (initial?.content || "");
-    const values: Record<string, string | number | boolean> = {};
-    for (const key of paramExposed) {
-      const prior = sameWorkflow ? initial?.paramValues?.[key] : undefined;
-      const c = byKey.get(key);
-      if (prior !== undefined) values[key] = prior;
-      else if (c) values[key] = c.value;
-    }
+    const values = sameWorkflow ? Object.fromEntries(Object.entries(initial?.paramValues ?? {}).filter(([, value]) => comfyEditableValue(value))) : {};
     // 노출 파라미터 메타 스냅샷(카드 인라인 컨트롤 렌더용) — 노출 순서 유지.
     const params = paramExposed
       .map((key) => byKey.get(key))

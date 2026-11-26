@@ -7,10 +7,11 @@ import type { SceneCard, SceneEdgeRole, ScenePortLane } from "../../../lib/scene
 import { cardBatch } from "../../../lib/scenes";
 import type { Generation, InfoTarget, PreviewTarget } from "../../../types";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../../lib/workspaceCommand";
-import { generationIssueFor, generationStatusLabelFor, generationStatusTitle } from "../../../lib/generationDisplay";
+import { generationIssueFor, generationStatusLabelFor, generationStatusTitle, isRecoveryRequired } from "../../../lib/generationDisplay";
 import { folderChipLabel } from "../../../lib/folderLabel";
 import { useT } from "../../../lib/i18n";
 import { HistoryBoardNode, type HistoryBoardNodeActions } from "../../history/HistoryBoardNode";
+import { RecoveryMemo } from "../../generation/RecoveryMemo";
 import { ImageOffIcon, StepIcon } from "../../common/ViewIcons";
 import { LastViewedBadge } from "../LastViewedBadge";
 import { TagEditor } from "../../TagEditor";
@@ -201,6 +202,22 @@ function GenerationCardBody({
               // 외부에서 삭제(휴지통)된 생성물 — 무한 'Generating' 대신 명시. 글자 대신 지운 그림 아이콘(Jay 2026-10-30), 뜻은 설명·화면 읽기 이름으로.
               <div className="scene-card-genbody scene-gendeleted" title={t("삭제됨")} role="img" aria-label={t("삭제됨")}>
                 <ImageOffIcon />
+              </div>
+            ) : g && isRecoveryRequired(g) ? (
+              // 제출 확인 필요 — 생성 중 로고·실패 ⚠ 대신 확인 쪽지(라이브러리 카드와 같은 조각, Jay 2026-11-26).
+              //  Hide failed 의 뜻은 그대로 — 실패로 끝난 것만 흐린다. 정보는 실패 칸처럼 휠클릭.
+              <div
+                className={"scene-card-genbody scene-genrecovery" + (String(g.status) === "failed" && hist.hideFailed ? " dimmed" : "")}
+                title={generationStatusTitle(g.status, g.error, g.execution_phase, g.provider_status, g.last_checked_at, g.next_check_at)}
+                onMouseDown={(e) => e.button === 1 && e.preventDefault()} // 휠클릭 자동스크롤 방지
+                onAuxClick={(e) => {
+                  if (e.button === 1 && hist.onInfo) {
+                    e.preventDefault();
+                    hist.onInfo({ kind: "generation", gen: g, x: e.clientX, y: e.clientY });
+                  }
+                }}
+              >
+                <RecoveryMemo gen={g} compact />
               </div>
             ) : String(g?.status) === "failed" || String(g?.status) === "nsfw" || String(g?.status) === "error" ? (
               // 실패·NSFW 차단 — 라이브러리(My Work) 그리드와 동일한 경고 비주얼(빨강+⚠+라벨).

@@ -3,14 +3,16 @@ import { APP_EVENTS, dispatchAppEvent } from "../../lib/appEvents";
 import { DRAG_TYPES } from "../../lib/dragTypes";
 import { downloadGeneration, downloadName } from "../../lib/download";
 import { thumbOf } from "../../lib/media";
-import { generationStatusLabelFor, generationStatusTitle } from "../../lib/generationDisplay";
+import { generationStatusLabelFor, generationStatusTitle, isRecoveryRequired } from "../../lib/generationDisplay";
 import { useT } from "../../lib/i18n";
+import { getBinding, prettyBinding } from "../../lib/shortcuts";
 import { inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
 import { canOpenWorkspaceReview, canShowShareAction, reviewState, workspaceReviewAllowed, workspaceReviewOptions, type ReviewAction, type ReviewFilter } from "../../lib/generationReview";
 import type { Generation, InfoTarget, PreviewTarget } from "../../types";
 import { MediaThumbnail } from "../MediaThumbnail";
 import { ReviewPicker } from "../generation/ReviewPicker";
 import { FinalStar } from "../generation/reviewOptions";
+import { RecoveryMemo } from "../generation/RecoveryMemo";
 import { InfoIcon } from "../common/ViewIcons";
 import { isDraftGeneration } from "../../lib/seedanceDraft";
 
@@ -99,7 +101,7 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
       }
       style={{ left: x, top: y, width, height }}
       // 줄마다 한 가지 — 프롬프트(“ 로 묶어 설명 창이 나누지 않게) · 조작 키 두 줄(캔버스 설명 창 NodeTip, Jay 2026-10-30)
-      title={`“${generation.prompt.slice(0, 80)}”\n클릭 = 선택 · 드래그 = 옮기기(여럿 골랐으면 함께) · 더블클릭 = 미리보기\n휠클릭 = 정보 · D = 비활성 · L = 자동 정렬 · 배경 드래그 = 여러 개 고르기`}
+      title={`“${generation.prompt.slice(0, 80)}”\n클릭 = 선택 · 드래그 = 옮기기(여럿 골랐으면 함께) · 더블클릭 = 미리보기\n휠클릭 = 정보 · ${prettyBinding(getBinding("boardDisable"))} = 비활성 · ${prettyBinding(getBinding("boardArrange"))} = 자동 정렬 · 배경 드래그 = 여러 개 고르기`}
       onMouseEnter={(e) => {
         const video = e.currentTarget.querySelector("video") as HTMLVideoElement | null;
         if (video) {
@@ -144,11 +146,14 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
         src={asset?.file_path}
         keep // 씬을 다시 열 때 그림이 늦게 차지 않게(lib/keptThumbs)
         fallback={
-          <span className={"linb-ph status-" + generation.status} title={generationStatusTitle(
+          <span className={"linb-ph status-" + generation.status + (isRecoveryRequired(generation) ? " recovery" : "")} title={generationStatusTitle(
             generation.status, generation.error, generation.execution_phase, generation.provider_status,
             generation.last_checked_at, generation.next_check_at,
           )}>
-            {generationStatusLabelFor(generation.status, generation.error, generation.execution_phase)}
+            {/* 제출 확인 필요 — 라이브러리 카드와 같은 확인 쪽지(Jay 2026-11-26) */}
+            {isRecoveryRequired(generation)
+              ? <RecoveryMemo gen={generation} compact />
+              : generationStatusLabelFor(generation.status, generation.error, generation.execution_phase)}
           </span>
         }
       />

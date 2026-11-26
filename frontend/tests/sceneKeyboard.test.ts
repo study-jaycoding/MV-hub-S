@@ -98,6 +98,28 @@ describe("scene keyboard intent", () => {
     expect(sceneKeyIntent(key("y", { altKey: true }), { pickerOpen: false, selectionCount: 0 })).toBeNull();
   });
 
+  it("줄 맞추기는 수식키 없는 A(누르고 있기) — 자동 정렬은 H(boardArrange)로 옮겼다(Jay 11-26)", () => {
+    const ctx = { pickerOpen: false, selectionCount: 2 };
+    expect(sceneKeyIntent(key("a"), ctx)).toEqual({ type: "align-start" });
+    expect(sceneKeyIntent(key("A", { shiftKey: true }), ctx)).toEqual({ type: "align-start" });
+    expect(sceneKeyIntent(key("a", { altKey: true }), ctx)).toBeNull();
+    const arrangeIsH = (event: SceneKeyLike, shortcut: string) => shortcut === "boardArrange" && event.key === "h";
+    expect(sceneKeyIntent(key("h"), ctx, arrangeIsH)).toEqual({ type: "arrange" });
+    expect(sceneKeyIntent(key("a"), ctx, arrangeIsH)).toEqual({ type: "align-start" });
+  });
+
+  it("I 는 한 장만 골랐을 때 들어가기 — 노드 고르기 메뉴의 I(Input)·수식키·지정 단축키가 먼저다(Jay 11-26)", () => {
+    const one = { pickerOpen: false, selectionCount: 1 };
+    expect(sceneKeyIntent(key("i"), one)).toEqual({ type: "enter" });
+    expect(sceneKeyIntent(key("I", { shiftKey: true }), one)).toEqual({ type: "enter" });
+    expect(sceneKeyIntent(key("i"), { pickerOpen: false, selectionCount: 0 })).toBeNull();
+    expect(sceneKeyIntent(key("i"), { pickerOpen: false, selectionCount: 2 })).toBeNull();
+    expect(sceneKeyIntent(key("i", { ctrlKey: true }), one)).toBeNull();
+    expect(sceneKeyIntent(key("i"), { pickerOpen: true, selectionCount: 1 })).toEqual({ type: "create-node", kind: "input" });
+    const redIsI = (event: SceneKeyLike, shortcut: string) => shortcut === "colorRed" && event.key === "i";
+    expect(sceneKeyIntent(key("i"), one, redIsI)).toEqual({ type: "color", color: "red" });
+  });
+
   it("연결 키(기본 c)는 두 카드 이상에서 연결이고 Delete는 선택 삭제다", () => {
     const connectIsC = (event: SceneKeyLike, shortcut: string) => shortcut === "boardConnect" && event.key === "c";
     expect(sceneKeyIntent(key("c"), { pickerOpen: false, selectionCount: 2 }, connectIsC)).toEqual({ type: "connect" });
@@ -111,7 +133,7 @@ describe("scene keyboard intent", () => {
     expect(sceneKeyIntent(key("a", { ctrlKey: true }), { pickerOpen: false, selectionCount: 0 }, selectAll)).toEqual({
       type: "select-all",
     });
-    // 같은 글자를 쓰는 자동 정렬(a)보다 먼저 판정한다
+    // 같은 글자를 쓰는 다른 보드 단축키(예전 자동 정렬 a)보다 먼저 판정한다
     const both = (_event: SceneKeyLike, shortcut: string) => shortcut === "selectAll" || shortcut === "boardArrange";
     expect(sceneKeyIntent(key("a", { ctrlKey: true }), { pickerOpen: false, selectionCount: 2 }, both)).toEqual({
       type: "select-all",

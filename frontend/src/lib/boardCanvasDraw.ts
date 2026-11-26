@@ -3,7 +3,7 @@
 //  buildBoardItem = 카드 하나를 '그릴 것'으로 바꾼다(기존 표시 계산을 그대로 부르고, 바깥 상태는 ctx 로만 받는다). null = 지원하지 않는 종류.
 //  drawBoardItem = 카드 틀 안쪽(몸통)을 그린다. 틀 테두리·선택·포트·카드 밖 배지(이름표·결과 수·폴더 이름표)는 GPU 판이 따로 그린다.
 import { inBoardFolder, matchesBoardFilters, type BoardFilters, type BoardFolderSelection } from "./boardFilters";
-import { generationStatusLabelFor } from "./generationDisplay";
+import { generationStatusLabelFor, isRecoveryRequired, recoveryCardText } from "./generationDisplay";
 import { thumbOf } from "./media";
 import { ownEntry } from "./ownEntry";
 import type { refServerStatus } from "./sceneAssetRelink";
@@ -30,7 +30,8 @@ export type BoardItem = Box & (
   | { kind: "model"; name: string | null; type: string; blocked: boolean; params: Array<[string, string, boolean]> }
   | { kind: "list"; mode: "thumbs" | "rows" | "label"; label: string; thumbPx: number; tiles: Tile[]; color: string;
       rows: Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean }> }
-  | { kind: "generation"; state: "empty" | "blank" | "loading" | "fail" | "deleted" | "done"; label: string; src: string | null; fill: boolean;
+  | { kind: "generation"; state: "empty" | "blank" | "loading" | "fail" | "deleted" | "done" | "recovery"; label: string; src: string | null; fill: boolean;
+      sub?: string; note?: string; // recovery(확인 쪽지)만 — 원인 또는 '자동 재실행 안 함' · 조사 결론 한 줄
       dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
   | { kind: "head"; text: string; color: string; fontSize: number }
@@ -213,6 +214,11 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     }
     if (!card.genId) return { ...base, state: "empty" };
     if (ctx.genMissing(card.genId)) return { ...base, state: "deleted" };
+    if (g && isRecoveryRequired(g)) {
+      // 제출 확인 필요 — GenerationCard 의 확인 쪽지와 같은 글자. Hide failed 는 실패로 끝난 것만 흐린다(뜻 그대로)
+      const memo = recoveryCardText(g);
+      return { ...base, state: "recovery", label: memo.title, sub: memo.sub, note: memo.note, dim: String(g.status) === "failed" && ctx.hideFailed };
+    }
     const status = String(g?.status || "");
     if (status === "failed" || status === "nsfw" || status === "error") {
       const st = status === "error" ? "failed" : status;
@@ -624,6 +630,18 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
         g.moveTo(cx - s, cy - s);
         g.lineTo(cx + s, cy + s);
         g.stroke();
+      } else if (item.state === "recovery") {
+        // 확인 쪽지(.scene-genrecovery) — 25% 에서는 앰버 테두리 원 속 '?' 와 글 세 줄이면 같은 인상(점선·옅은 빗금은 생략)
+        if (item.dim) g.globalAlpha = 0.12;
+        const cx = ix + iw / 2, top = iy + ih / 2 - 36, r = 14;
+        g.strokeStyle = "#e7a93c";
+        g.lineWidth = 1.5;
+        roundRect(g, cx - r, top, r * 2, r * 2, r);
+        g.stroke();
+        text(g, "?", cx, top + r + 6, 16, "#f1c27a", 800, "center");
+        text(g, item.label, cx, top + r * 2 + 18, 11.5, "#f6d8a6", 800, "center");
+        if (item.sub) text(g, item.sub, cx, top + r * 2 + 33, 10, "#d8a86a", 600, "center");
+        if (item.note) text(g, item.note, cx, top + r * 2 + 48, 10, MUTED, 600, "center");
       } else if (item.state === "loading") {
         const logo = imageOf(item.logo);
         const lw = Math.min(iw * 0.6, 170);

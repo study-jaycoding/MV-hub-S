@@ -15,6 +15,7 @@ export interface SceneScreenHandle {
   snapshot: () => ScreenSnapshot;
   viewCenter: () => { x: number; y: number };
   canEdit: () => boolean; // 보기 모드(GPU 판)·씬 전환 중이면 거짓 — '바뀐 것 없음'과 '거절'을 가른다
+  insideComfy?: () => boolean;
   selectCards: (ids: string[]) => void;
   selectedCardIds: () => string[];
 }
@@ -47,6 +48,7 @@ const fail = (summary: string): ScreenReceipt => ({ ok: false, summary, data: {}
 function board(host: ScreenHost, sceneId: unknown, edit: boolean): SceneScreenHandle | ScreenReceipt {
   const scene = host.scene();
   if (!scene || typeof sceneId !== "string" || scene.sceneId !== sceneId) return fail("그 씬을 이 창의 캔버스에서 열어 주세요");
+  if (edit && scene.insideComfy?.()) return fail("Comfy 안쪽을 보고 있어요 — 밖으로 나온 뒤 캔버스를 바꿔 주세요");
   if (edit && !scene.canEdit()) return fail("보기 모드라 바꿀 수 없어요");
   return scene;
 }
@@ -159,6 +161,7 @@ export function undoScreenAction(undo: ScreenUndo, host: ScreenHost, later: stri
   }
   const scene = host.scene();
   if (!scene || scene.sceneId !== undo.sceneId) return { ok: false, message: "그 씬을 이 창의 캔버스에서 열어 주세요" };
+  if (scene.insideComfy?.()) return { ok: false, message: "Comfy 안쪽을 보고 있어요 — 밖으로 나온 뒤 되돌려 주세요" };
   if (!scene.canEdit()) return { ok: false, message: "보기 모드라 바꿀 수 없어요" };
   const now = sceneFingerprint(scene.snapshot()); // 확인과 명령 사이에 다른 편집이 끼지 않게 한 처리 안에서
   if (now !== undo.fingerprint) {
