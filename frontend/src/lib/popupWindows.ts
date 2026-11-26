@@ -610,6 +610,7 @@ export interface SceneWindowState {
   window?: Window;
   turn: number;
   watch?: AbortController;
+  pendingReady?: SceneWindowContext;
 }
 export type SceneWindowOpenResult = { ok: true; context: SceneWindowContext }
   | { ok: false; reason: "blocked" | "busy" | "elsewhere" | "save" | "unavailable" };
@@ -854,6 +855,7 @@ function watchSceneWindow(state: SceneWindowState): void {
   }).catch(() => {});
 }
 function waitSceneReturn(state: SceneWindowState): void {
+  if (state.pendingReady) return;
   const key = sceneKey(state.context), turn = ++state.turn;
   state.phase = "returning";
   notifySceneWindows();
@@ -908,15 +910,25 @@ export async function findSceneWindows(): Promise<boolean> {
 async function acceptSceneReady(context: SceneWindowContext): Promise<boolean> {
   if (isCanvasWindow() || isCanvasFollower() || context.account !== getAccountNamespace() || canvasFloating || sceneWindowsCollecting) return false;
   const state = sceneWindowStates.get(sceneKey(context));
-  if (state && state.context.windowId !== "unknown" && (state.context.windowId !== context.windowId || state.context.handoffId !== context.handoffId)) return false;
-  if (state && state.context.documentId !== context.documentId && (context.documentSequence ?? 0) <= (state.context.documentSequence ?? 0)) return false;
+  const latest = state?.pendingReady ?? state?.context;
+  if (latest && latest.windowId !== "unknown" && (latest.windowId !== context.windowId || latest.handoffId !== context.handoffId)) return false;
+  if (latest && latest.documentId !== context.documentId && (context.documentSequence ?? 0) <= (latest.documentSequence ?? 0)) return false;
   const generation = sceneLeaseGeneration(context.bucket);
-  const saved = await ((window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT]?.settled(context) ?? Promise.resolve(false));
-  if (!saved || sceneWindowStates.get(sceneKey(context)) !== state || generation !== sceneLeaseGeneration(context.bucket)
-    || canvasFollower || canvasFloating || sceneWindowsCollecting || context.account !== getAccountNamespace()) return false;
-  // 옛 문서의 접수된 인계를 먼저 확정해야 재생에서 새 문서의 옛 창 사본으로 갈라지지 않는다.
-  registerSceneWindow(context);
-  return true;
+  // 옛 소유 문맥은 유지하고, 앞서 시작한 복귀 읽기만 무효화한다.
+  if (state) { state.pendingReady = context; state.turn += 1; }
+  try {
+    const saved = await ((window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT]?.settled(context) ?? Promise.resolve(false));
+    if (!saved || sceneWindowStates.get(sceneKey(context)) !== state || (state && state.pendingReady !== context) || generation !== sceneLeaseGeneration(context.bucket)
+      || canvasFollower || canvasFloating || sceneWindowsCollecting || context.account !== getAccountNamespace()) return false;
+    registerSceneWindow(context);
+    return true;
+  } catch { return false; }
+  finally {
+    if (state && sceneWindowStates.get(sceneKey(context)) === state && state.pendingReady === context) {
+      delete state.pendingReady;
+      waitSceneReturn(state);
+    }
+  }
 }
 export async function openSceneWindow(target: SceneTarget, handoff?: (context: SceneWindowContext) => CanvasHandoff, rect?: WindowRect): Promise<SceneWindowOpenResult> {
   if (isCanvasWindow()) return { ok: false, reason: "unavailable" };

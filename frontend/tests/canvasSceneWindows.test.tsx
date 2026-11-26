@@ -173,6 +173,54 @@ beforeEach(() => {
 afterEach(() => { for (const item of realms) item.store.resetSceneStoreForTest(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", () => {
+  it.each([
+    ["opener", "success"], ["channel", "success"], ["opener", "refuse"], ["channel", "refuse"],
+    ["opener", "throw"], ["channel", "throw"],
+  ])("복귀 읽기 중 %s의 새 문서 준비는 옛 문맥을 유지하고 %s 뒤 수명을 잇는다", async (path, outcome) => {
+    const main = await realm(); await main.popup.claimSceneWriter(); const { child } = await childFor(main, "a");
+    enter(child); const oldContext = child.popup.currentSceneWindow()!;
+    let finishRead!: (ok: boolean) => void, finishSaved!: (ok: boolean) => void, failSaved!: (error: Error) => void;
+    const read = vi.fn().mockReturnValueOnce(new Promise<boolean>(resolve => { finishRead = resolve; })).mockResolvedValue(true);
+    const saved = new Promise<boolean>((resolve, reject) => { finishSaved = resolve; failSaved = reject; });
+    enter(main); main.popup.setCanvasReturnRead(read);
+    const port = (main.surface as unknown as { __mvhubCanvasMemory: { settled: () => Promise<boolean>; ready: (context: SceneWindowContext) => Promise<boolean> } }).__mvhubCanvasMemory;
+    port.settled = vi.fn(() => saved);
+    child.surface.close(); await deliver(); enter(main); await vi.advanceTimersByTimeAsync(301);
+    expect(read).toHaveBeenCalledOnce();
+    const next = await realm(child.surface.name, child.surface.location.href, child.session);
+    if (path === "opener") Object.defineProperty(next.surface, "opener", { configurable: true, value: main.surface });
+    const nextContext = next.popup.currentSceneWindow()!;
+    const claiming = next.popup.claimSceneWindow();
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    await deliver(); enter(main); expect(port.settled).toHaveBeenCalledOnce();
+    expect(main.popup.acceptsSceneHandover(oldContext)).toBe(true);
+    expect(await port.ready(oldContext)).toBe(false);
+    expect(await port.ready({ ...nextContext, windowId: "other-window" })).toBe(false);
+    expect(await port.ready({ ...nextContext, handoffId: "old-handoff" })).toBe(false);
+    expect(port.settled).toHaveBeenCalledOnce();
+    finishRead(true);
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    expect(main.popup.acceptsSceneHandover(oldContext)).toBe(true);
+    // 저장 대기 중 도착한 옛 문서의 closed도 새 준비를 취소해서는 안 된다.
+    for (const recipient of channels.filter(item => item.realm === main && item.name === "mvhub-canvas-scenes")) deliveries.push({ recipient, message: { type: "closed", context: oldContext } });
+    await deliver(); enter(main); await vi.advanceTimersByTimeAsync(301);
+    expect(main.popup.acceptsSceneHandover(oldContext)).toBe(true);
+    if (outcome === "throw") failSaved(new Error("settle failed")); else finishSaved(outcome === "success");
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    await deliver(); enter(main);
+    expect(await claiming).toBe(outcome === "success");
+    if (outcome === "success") {
+      expect(main.popup.acceptsSceneHandover(nextContext)).toBe(true);
+      expect(main.popup.acceptsSceneHandover(oldContext)).toBe(false);
+      enter(next); expect(next.popup.ownsScene(target("a"))).toBe(true);
+    } else {
+      expect(main.popup.acceptsSceneHandover(oldContext)).toBe(true);
+      expect(main.popup.getSceneWindows()[0].phase).toBe("returning");
+      next.surface.close(); await deliver(); enter(main); await vi.advanceTimersByTimeAsync(1000);
+      expect(read.mock.calls.length).toBeGreaterThan(1);
+      expect(main.popup.getSceneWindows()).toHaveLength(0); expect(main.popup.ownsScene(target("a"))).toBe(true);
+    }
+  });
   it.each([false, true])("공유 저장소의 옛 문서 인계를 확정한 뒤 새 문서 준비를 허용해 원본 편집을 지킨다: 저장 거절 %s", async refuse => {
     sharedIndexedDB();
     const main = await realm(); await main.popup.claimSceneWriter(); await import("../src/lib/sceneBoot");

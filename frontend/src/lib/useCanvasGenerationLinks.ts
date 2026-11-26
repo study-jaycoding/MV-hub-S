@@ -182,6 +182,7 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
             : { links: [] };
           if (!alive || accountNamespace !== getAccountNamespace()) return;
           const recoveryLinks = [...resolved.links, ...repaired.links];
+          const resolvedAttempts = new Map(recoveryLinks.map(link => [link.attempt_id, link]));
           for (const sceneId of queried.keys()) {
             if (!stillOwned(sceneId)) continue;
             const target = { accountNamespace, sceneId };
@@ -189,7 +190,11 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
             if (!receipt.queued) continue;
             const pending = new Set(canvasDocument.snapshot(target)?.cards.flatMap(card =>
               (card.pendingGenerationAttempts ?? []).map(attempt => attempt.generationId)));
-            for (const { scene, attempt } of attempts) if (scene.id === sceneId && !pending.has(attempt.generationId)) finishGeneration(attempt.generationId);
+            for (const { scene, card, attempt } of attempts) {
+              const linked = resolvedAttempts.get(attempt.attemptId);
+              if (scene.id === sceneId && linked?.scene_id === sceneId && linked.card_id === card.id
+                && linked.generation_id === attempt.generationId && !pending.has(attempt.generationId)) finishGeneration(attempt.generationId);
+            }
           }
         } catch {
           // 백엔드가 아직 시작 중이거나 일시 끊김이면 표식을 그대로 두고 다음 주기에 재확인한다.
