@@ -32,6 +32,7 @@ export type SceneKeyIntent =
   | { type: "color"; color: "red" | "green" | "blue" }
   | { type: "tag" }
   | { type: "cut-start" }
+  | { type: "align-start" }
   | { type: "delete" };
 
 export type SceneEscapeTarget = "color" | "picker" | "popup" | "selection" | null;
@@ -159,6 +160,8 @@ export function sceneKeyIntent(
   if (matchesShortcut(event, "colorBlue")) return { type: "color", color: "blue" };
   if (matchesShortcut(event, "tag")) return { type: "tag" };
   if (plain && lower === "y") return { type: "cut-start" };
+  // 줄 맞추기 — A 를 누르고 있는 동안 왼쪽 끌기(후디니식, Jay 11-26). 자동 정렬은 H(boardArrange)로 옮겼고 A 는 고정 키다(lib/shortcuts RESERVED).
+  if (plain && lower === "a") return { type: "align-start" };
   if (key === "Delete" && context.selectionCount > 0) return { type: "delete" };
   return null;
 }

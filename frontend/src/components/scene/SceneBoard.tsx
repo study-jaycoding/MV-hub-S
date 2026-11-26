@@ -85,7 +85,7 @@ import {
   resolveEdgeRoles,
   resolvePortEdges,
 } from "../../lib/sceneEdges";
-import { arrangeNodes } from "../../lib/sceneLayout";
+import { alignNodes, alignWayOf, arrangeNodes, type AlignWay } from "../../lib/sceneLayout";
 import {
   GROUP_HEADER_HEIGHT,
   deriveGroupViews,
@@ -936,6 +936,9 @@ export function SceneBoard({
   const [cutHeld, setCutHeld] = useState(false); // Y 키를 누르고 있는 중
   const [cutStroke, setCutStroke] = useState<{ x: number; y: number }[] | null>(null); // 드래그 궤적(캔버스 좌표)
   const [edgesToCut, setEdgesToCut] = useState<Set<string>>(new Set()); // 끊을 예정(빨강) 연결 id
+  // 줄 맞추기 — 후디니식(Jay 11-26): A 를 누르고 있는 동안 왼쪽 끌기 = 고른 카드를 끄는 방향으로 한 줄(lib/sceneLayout alignNodes)
+  const [alignHeld, setAlignHeld] = useState(false);
+  const [alignGhost, setAlignGhost] = useState<{ id: string; x: number; y: number; w: number; h: number }[] | null>(null); // 놓일 자리(캔버스 좌표)
   // 순서변경 드래그 — 삽입 위치 흰 선(화면좌표·fixed) + 잡고 있는 항목(흐리게)
   const [reorderLine, setReorderLine] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [reorderFrom, setReorderFrom] = useState<string | null>(null);
@@ -1039,7 +1042,7 @@ export function SceneBoard({
     sceneId: cardsSceneId,
     unsupported: gpuUnsupported,
     cameraSource,
-    busy: !!(editTextId || draggingIds.length || tempWire || cutHeld || cardMenu || nodePicker || modelModalId || comfyModalId || listPop
+    busy: !!(editTextId || draggingIds.length || tempWire || cutHeld || alignHeld || cardMenu || nodePicker || modelModalId || comfyModalId || listPop
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
   const gpuView = gpu.mode.phase === "gpu";
@@ -2390,6 +2393,7 @@ export function SceneBoard({
       selectedGroupIdsRef.current.size ? setSelectedGroupsColor(color) : setSelColor(color),
     onTag: editSelectedTag,
     onCutHeldChange: setCutHeld,
+    onAlignHeldChange: setAlignHeld,
     onDelete: () => deleteCards([...selectedRef.current]),
     // GPU 보기 모드 — 보는 키만(표식이 꺼져 있으면 넘기지 않아 지금과 같다)
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
@@ -2650,6 +2654,48 @@ export function SceneBoard({
       };
       beginDrag(move, up, () => { setCutStroke(null); setEdgesToCut(new Set()); }); // blur: 절단 안 하고 표시만 정리
       return;
+    }
+    // 줄 맞추기(A 누른 채) → 고른 카드 2장 이상을 끄는 방향으로 한 줄 — 고른 카드끼리 연결이 있으면 연결 순서대로 열(입력이 앞, 같은 열은 쌓아
+    //  가운데 맞춤, Jay 11-26 이미지 2). 기준 = 누른 카드(고른 것이면), 아니면 누른 곳에서 가장 가까운 고른 카드 — 그 자리. 끄는 동안 놓일 자리를
+    //  점선 상자로 미리 보이고, 손을 떼면 자동 정렬과 같은 편집 한 번으로 옮긴다(Ctrl+Z 로 되돌림).
+    if (alignHeld && e.button === 0) {
+      const picked = [...selectedRef.current]
+        .map((id) => cardsRef.current.find((card) => card.id === id))
+        .filter((card): card is SceneCard => !!card);
+      if (picked.length >= 2) {
+        e.preventDefault();
+        const nodes = picked.map((card) => ({
+          id: card.id, x: card.x, y: card.y, w: widthOf(card), h: cardEls.current[card.id]?.offsetHeight || heightOf(card),
+        }));
+        const at = toCanvas(e.clientX, e.clientY);
+        const under = ((e.target as HTMLElement).closest(".scene-card") as HTMLElement | null)?.dataset.id;
+        const far = (node: (typeof nodes)[number]) => Math.hypot(node.x + node.w / 2 - at.x, node.y + node.h / 2 - at.y);
+        const ref = under && nodes.some((node) => node.id === under) ? under : nodes.reduce((best, node) => (far(node) < far(best) ? node : best)).id;
+        const sx = e.clientX, sy = e.clientY;
+        let way: AlignWay | null = null;
+        let plan: Record<string, { x: number; y: number }> | null = null;
+        const move = (ev: MouseEvent) => {
+          const next = alignWayOf(ev.clientX - sx, ev.clientY - sy);
+          if (next === way) return; // 방향이 바뀔 때만 다시 그린다
+          way = next;
+          const placed = next ? alignNodes(nodes, ref, next, 40, edgesRef.current) : null; // 고른 카드끼리 연결이 있으면 연결 순서대로 열
+          plan = placed;
+          setAlignGhost(placed ? nodes.map((node) => ({ ...node, ...placed[node.id] })) : null);
+        };
+        const up = () => {
+          setAlignGhost(null);
+          endMoveGesture();
+          const placed = plan;
+          if (placed && picked.some((card) => card.x !== placed[card.id].x || card.y !== placed[card.id].y)) {
+            commitDocument({ type: "arrangeCards", positions: placed });
+          }
+        };
+        // blur·놓친 mouseup: 옮기지 않고 미리 보기만 지운다 · Esc: 끌기를 버린다(놓아도 옮기지 않는다 — 카드 끌기의 Esc 와 같다, Codex 리뷰 11-26).
+        //  셋 다 아래 holdMove 의 '누르고 있음'을 바로 내린다 — 안 내리면 다음 mouseup 까지 H·Ctrl+Z·묶기가 잠겼다(그룹 크기 손잡이와 같다)
+        beginDrag(move, up, () => { setAlignGhost(null); endMoveGesture(); }, undefined, () => { plan = null; setAlignGhost(null); endMoveGesture(); });
+        holdMove(); // 끄는 동안 H·Ctrl+Z·묶기는 받지 않는다 — 시작 좌표로 만든 줄이 놓을 때 그 편집을 덮었다(카드 끌기와 같은 보호)
+        return;
+      }
     }
     if (e.button !== 0) return;
     // 그룹 헤더/테두리 잡기 → 선택된 그룹 전체 이동 · 제자리 클릭 = 그룹 자체 선택(Shift/Ctrl=토글)
@@ -3800,6 +3846,19 @@ export function SceneBoard({
               points={cutStroke.map((p) => `${p.x},${p.y}`).join(" ")}
             />
           )}
+          {/* 줄 맞추기 — 놓일 자리(점선 상자). 손을 떼면 카드가 이 자리로 간다 */}
+          {alignGhost?.map((ghost) => (
+            <rect
+              key={`align-${ghost.id}`}
+              className="scene-align-ghost"
+              x={ghost.x}
+              y={ghost.y}
+              width={ghost.w}
+              height={ghost.h}
+              rx={10}
+              style={{ fill: "rgba(var(--accent-rgb), 0.08)", stroke: "var(--accent)", strokeWidth: 2, strokeDasharray: "6 5", pointerEvents: "none" }}
+            />
+          ))}
           {tempWire &&
             (() => {
               const a = cardById(tempWire.fromId);
@@ -4297,6 +4356,9 @@ export function SceneBoard({
 
       {cutHeld && (
         <div className="scene-cut-hint">✂ 연결 자르기 — 드래그로 선을 지나가고 손을 떼면 끊깁니다</div>
+      )}
+      {alignHeld && !cutHeld && (
+        <div className="scene-cut-hint">⇔ 줄 맞추기 — 고른 카드를 끄는 방향으로 정리합니다(연결된 카드는 연결 순서대로 · 누른 카드는 그 자리)</div>
       )}
 
       {/* 무선 짝이 화면 밖이면 위쪽 가운데 꼬리표 — 누르면 그 카드로 화면 이동(선택은 그대로). 오른쪽 위는 미니맵 자리.

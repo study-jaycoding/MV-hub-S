@@ -1,0 +1,162 @@
+/* ── 어셋 [그래프] 보기 (components/assets/graph/AssetGraphView) ─────────────────────────────
+   카드는 폴더 카드(.cut-card.ep-card.ep-grid.assets-folder-card)를 그대로 작게 쓰고, 점·조절판은 MV-ch 그래프(옵시디언식) 모양을 옮겼다
+   (Jay 시안 2026-11-25). 전역 button 규칙(padding·:active 튐)을 이기도록 .agv 아래로 묶는다. */
+.agv {
+  --agv-pane2: #24262d; --agv-line: #31343d; --agv-ink: #e6e6ea; --agv-ink2: #a3a6b0; --agv-ink3: #6f727c;
+  position: relative; flex: 1; min-height: 0; overflow: hidden; outline: none; cursor: default;
+  background: #17181d; user-select: none; -webkit-user-select: none; touch-action: none;
+}
+.agv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.agv-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+
+/* 카드 — 폴더 카드 그대로, 크기만 작게 */
+.agv .cut-card.ep-card.agv-card { position: absolute; margin: 0; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+.agv .agv-card .ep-cover { aspect-ratio: 16 / 9; pointer-events: none; }
+.agv .agv-card .ep-cover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.agv.agv-contain .agv-card .ep-cover > img { object-fit: contain; }
+.agv .agv-card .ep-num { font-size: 22px; left: 9px; top: 2px; letter-spacing: -1px; }
+.agv .agv-card .ep-cap { padding: 18px 9px 6px; gap: 6px; }
+.agv .agv-card .ep-cap > b { font-size: 14px; max-width: 72%; }
+.agv .agv-card .ep-cap > b:only-child { font-size: 12px; font-weight: 600; max-width: 100%; }
+.agv .agv-card .ep-cap > span { font-size: 10.5px; }
+.agv .cut-card.ep-card.agv-card.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent), 0 0 18px 4px rgba(var(--accent-rgb), 0.45); }
+.agv .cut-card.ep-card.agv-card.dim { opacity: 0.28; filter: grayscale(1); }
+.agv .cut-card.ep-card.agv-card.dragging { z-index: 5; opacity: 0.92; cursor: grabbing; }
+/* 파일 카드의 S·T·C·컬러 띠·비활성 — 격자 카드(AssetCell, generations.css)와 같은 모양(Jay 11-26 시안). 단추는 마우스를 올렸을 때만,
+   늘 보이는 것(소스·태그 있음·안 읽은 코멘트)은 generations.css 의 .on·.alert. 흐림은 보일 때만(늘 걸면 카드마다 합성 층이 된다) */
+.agv .agv-card:hover .card-sf, .agv .agv-card:hover .card-cm { opacity: 1; pointer-events: auto; backdrop-filter: blur(6px); }
+.agv .agv-card.deactivated .ep-cover > img { filter: grayscale(1) brightness(0.55); }
+.agv .agv-card.deactivated:hover .ep-cover > img { filter: grayscale(0.3) brightness(0.85); }
+.agv .agv-card.deactivated .ep-cover::after {
+  content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.55) 0 4px, rgba(255, 255, 255, 0.1) 4px 5px, transparent 5px 14px);
+}
+.agv .agv-card.deactivated .ep-cap { z-index: 2; } /* 빗금 위로 — 이름은 읽히게 */
+/* 새로 들어온 레퍼런스(Jay 11-26) — 라임 테 + 오른쪽 위 NEW. 고른 표시(라임 테 + 빛)와 헷갈리지 않게 빛 없이 얇게 */
+.agv .cut-card.ep-card.agv-card.fresh:not(.sel) { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0, 0, 0, 0.45); }
+.agv .agv-card .agv-new {
+  position: absolute; top: 7px; right: 7px; z-index: 4; padding: 2px 7px; border-radius: 999px; pointer-events: none;
+  background: var(--accent); color: var(--accent-ink, #16171b); font-size: 11px; font-weight: 900; letter-spacing: 0.5px;
+}
+/* 텍스트 표시 끔(조절판 단추, 11-26) — 키워드 이름·수와 태그 글자만 숨긴다(자리는 그대로). 카드 이름은 카드의 것이라 둔다 */
+.agv.agv-nolabel .agv-kw span, .agv.agv-nolabel .agv-center small { visibility: hidden; }
+.agv.agv-nolabel .agv-tag, .agv.agv-nolabel .agv-tag b { color: transparent; }
+/* 파일명 표시 끔(조절판 단추, 11-26) — 카드 위 글자(분류·이름·건수)를 숨긴다 */
+.agv.agv-noname .agv-card .ep-cap, .agv.agv-noname .agv-card .ep-num { visibility: hidden; }
+
+/* 가운데 = 지금 폴더. 글자 크기 = --agv-text(조절판 '텍스트 크기') */
+.agv-center {
+  position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 7px; height: calc(34px * var(--agv-text, 1));
+  padding: 0 calc(12px * var(--agv-text, 1)); border-radius: 999px; background: #22262e; border: 1px solid rgba(var(--accent-rgb), 0.55); color: #e8f7b8;
+  font-weight: 700; font-size: calc(15px * var(--agv-text, 1)); white-space: nowrap; box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.08), 0 8px 22px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+.agv-center small { font-weight: 500; font-size: calc(11.5px * var(--agv-text, 1)); color: var(--agv-ink2); }
+/* 가운데를 누르면 — 키워드·태그만 또렷하게(Jay 11-26 시안): 가운데는 고른 모양, 점은 밝게 빛, 이름은 하얗고 굵게(카드 흐림은 .dim) */
+.agv-center.sel { background: var(--accent); color: #111; border-color: var(--accent); box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.25), 0 0 18px rgba(var(--accent-rgb), 0.5); }
+.agv-center.sel small { color: #111; }
+
+/* 키워드 = 회색 점 + 이름 + 함께 쓰는 카드 수 */
+.agv-kw { position: absolute; transform: translate(-50%, -50%); cursor: pointer; padding: 4px; }
+.agv-kw i { display: block; margin: 0 auto; border-radius: 50%; background: #c2c5cf; }
+.agv-kw span { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 1px; white-space: nowrap; font-size: calc(13px * var(--agv-text, 1)); color: #9ea2ad; }
+.agv-kw span b { color: var(--accent); font-weight: 700; }
+.agv-kw:hover i { background: #e6e6ea; }
+.agv-kw.sel i { background: var(--accent); box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.22), 0 0 16px rgba(var(--accent-rgb), 0.45); }
+.agv-kw.sel span { color: var(--accent); font-weight: 700; }
+.agv-kw.dim { opacity: 0.25; }
+
+/* 태그 = 태그 색 알약(#이름 + 수) · 없음 = 회색 점선 */
+.agv-tag {
+  position: absolute; transform: translate(-50%, -50%); white-space: nowrap; padding: calc(7px * var(--agv-text, 1)) calc(14px * var(--agv-text, 1)); border-radius: 999px; cursor: pointer;
+  background: color-mix(in srgb, var(--c) 18%, #1b1e24); border: 1.5px solid var(--c); color: #f0f2f5; font-weight: 700; font-size: calc(15px * var(--agv-text, 1)); line-height: 1;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.agv-tag b { color: var(--c); margin-left: 4px; }
+.agv-tag.none { border-style: dashed; color: #a9aeb9; }
+.agv-tag.sel { background: var(--c); color: #111; box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 30%, transparent), 0 0 20px color-mix(in srgb, var(--c) 55%, transparent); }
+.agv-tag.sel b { color: #111; }
+.agv-tag.dim { opacity: 0.3; filter: grayscale(1); }
+/* 가운데를 눌렀을 때의 점(키워드·태그) — 또렷하게 */
+.agv-kw.lit i { background: #f2f3f6; box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.22), 0 0 14px rgba(var(--accent-rgb), 0.45); }
+.agv-kw.lit span { color: #fff; font-weight: 700; }
+.agv-tag.lit { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 35%, transparent), 0 0 16px color-mix(in srgb, var(--c) 55%, transparent); }
+/* 점을 끄는 동안 — 카드 위로 올리고 쥔 손 */
+.agv-kw.dragging, .agv-tag.dragging { z-index: 5; cursor: grabbing; }
+/* A 를 누르고 있는 동안 — 끌면 줄 맞추기 */
+.agv.agv-align, .agv.agv-align .cut-card.ep-card.agv-card, .agv.agv-align .agv-kw, .agv.agv-align .agv-tag { cursor: crosshair; }
+
+.agv-marquee { position: absolute; z-index: 20; border: 1px solid var(--accent); background: rgba(var(--accent-rgb), 0.08); pointer-events: none; }
+.agv-restore {
+  position: absolute; left: 14px; top: 12px; z-index: 6; padding: 5px 11px; border-radius: 8px; pointer-events: none;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); color: #b9bdc7; font-size: 12px;
+}
+.agv-restore b { color: #e8eaee; }
+.agv-stat { position: absolute; left: 14px; bottom: 10px; z-index: 6; font-size: 12px; color: var(--agv-ink3); pointer-events: none; }
+.agv-stat b { color: var(--accent); }
+.agv-tagpop {
+  position: absolute; z-index: 30; width: 230px; padding: 8px; border-radius: 10px; background: #1d2027;
+  border: 1px solid var(--accent); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
+}
+.agv .agv-fit, .agv .agv-open {
+  position: absolute; z-index: 15; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border-radius: 8px; background: var(--agv-pane2); border: 1px solid var(--agv-line); color: var(--agv-ink2); cursor: pointer;
+}
+.agv .agv-fit:hover, .agv .agv-open:hover { color: var(--accent); border-color: var(--accent); }
+.agv .agv-fit { right: 12px; bottom: 12px; }
+.agv .agv-open { right: 12px; top: 12px; }
+.agv-empty { display: flex; align-items: center; justify-content: center; }
+.agv-empty-card { max-width: 440px; padding: 20px 24px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.03); color: var(--agv-ink2); line-height: 1.7; font-size: 13px; }
+
+/* ── 조절판 — MV-ch 그래프 조절판(옵시디언 그래프 설정)과 같은 짜임 ── */
+.agv-panel {
+  position: absolute; right: 12px; top: 12px; z-index: 15; width: 246px; max-height: calc(100% - 24px); overflow: auto;
+  display: flex; flex-direction: column; background: var(--agv-pane2); border: 1px solid var(--agv-line); border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5); font-size: 12px; cursor: default;
+}
+.agv-sec + .agv-sec { border-top: 1px solid var(--agv-line); }
+.agv-sec > header { display: flex; align-items: center; gap: 4px; padding: 7px 8px; color: var(--agv-ink2); cursor: pointer; }
+.agv-sec > header:hover { color: var(--agv-ink); }
+.agv-sec > header b { flex: 1; font-weight: 600; font-size: 12.5px; }
+.agv-sec > header .ar { display: flex; color: var(--agv-ink3); transition: transform 0.12s; }
+.agv-sec.open > header .ar { transform: rotate(90deg); }
+.agv .agv-sec > header button {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+  flex: none; background: transparent; color: var(--agv-ink3); cursor: pointer;
+}
+.agv .agv-sec > header button:hover { background: rgba(255, 255, 255, 0.08); color: var(--agv-ink); }
+.agv-b { display: none; padding: 2px 11px 11px; flex-direction: column; gap: 9px; }
+.agv-sec.open > .agv-b { display: flex; }
+.agv-row { display: flex; flex-direction: column; gap: 4px; color: var(--agv-ink2); }
+.agv-row small { color: var(--agv-ink3); font-size: 10.5px; }
+.agv-row.tg { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+.agv-row.off { opacity: 0.35; }
+.agv-sl { display: flex; align-items: center; gap: 8px; }
+.agv-sl b { min-width: 40px; color: var(--agv-ink); font-weight: 600; font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.agv-sl input[type="range"] { flex: 1; min-width: 0; height: 4px; margin: 0; padding: 0; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; }
+.agv-sl input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); }
+.agv-sl input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50%;
+  background: var(--accent); border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.agv-steps { position: relative; flex: 1; min-width: 0; height: 15px; display: flex; align-items: center; justify-content: space-between; }
+.agv-steps::before { content: ""; position: absolute; left: 5px; right: 5px; top: 50%; height: 2px; margin-top: -1px; border-radius: 2px; background: rgba(255, 255, 255, 0.14); }
+.agv .agv-steps button { position: relative; width: 9px; height: 9px; flex: none; padding: 0; border: 0; border-radius: 50%; background: var(--agv-ink3); cursor: pointer; }
+.agv .agv-steps button:hover { background: var(--agv-ink2); }
+.agv .agv-steps button.on { width: 13px; height: 13px; background: var(--accent); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.18); }
+.agv .agv-sw { position: relative; flex: none; width: 32px; height: 18px; padding: 0; border: 0; border-radius: 999px; background: rgba(255, 255, 255, 0.13); cursor: pointer; }
+.agv .agv-sw i { position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--agv-ink2); transition: transform 0.12s; }
+.agv .agv-sw.on { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.agv .agv-sw.on i { transform: translateX(14px); background: #16171b; }
+/* 칸 머리의 켜기/끄기(장력) — 머리 단추 공통 모양(22px·투명)이 덮지 않게 같은 단추 모양을 다시 준다 */
+.agv .agv-sec > header .agv-sw, .agv .agv-sec > header .agv-sw:hover { width: 32px; height: 18px; border-radius: 999px; background: rgba(255, 255, 255, 0.13); }
+.agv .agv-sec > header .agv-sw.on, .agv .agv-sec > header .agv-sw.on:hover { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+/* 장력 끔 — 막대 손잡이만 회색으로 잠근다(이름·숫자·줄은 그대로, Jay 11-26) */
+.agv-sec.force-off .agv-sl input[type="range"] { cursor: not-allowed; }
+.agv-sec.force-off .agv-sl input[type="range"]::-webkit-slider-thumb { background: #6b6f78; box-shadow: none; }
+.agv-seg { display: flex; gap: 4px; }
+.agv .agv-seg button {
+  flex: 1; padding: 3px 0; border: 0; border-radius: 7px; font: inherit; font-weight: 600; cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); color: var(--agv-ink2);
+}
+.agv .agv-seg button.on { background: var(--accent); color: var(--accent-ink, #111); }

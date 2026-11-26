@@ -1,0 +1,839 @@
+// @vitest-environment jsdom
+// 어셋 [그래프] 보기(설계 docs/status/에셋그래프_2026-11-25.md) — 자료·배치·기억의 순수 계산과, 실제 부품을 그려 조작해 본다.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AssetMeta, AssetNode } from "../src/types";
+
+vi.mock("../src/api", () => ({ api: new Proxy({
+  assetThumbUrl: (_project: string, path: string) => `/thumbs/${path}`,
+  revealAsset: vi.fn(() => Promise.resolve()), // 원본 위치 열기 — 누가 불렸나 본다
+}, { get: (target, name: string) => target[name as keyof typeof target] ?? (() => new Promise(() => {})) }) }));
+// 다시 그리기·다시 배치 횟수를 센다(화면 이동·태그 저장이 400장을 다시 그리던 것 — 실측 11-25)
+const thumbRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock("../src/components/MediaThumbnail", () => ({ MediaThumbnail: () => { thumbRenders.n++; return null; } }));
+vi.mock("../src/components/assets/graph/assetGraphLayout", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/components/assets/graph/assetGraphLayout")>();
+  return { ...original, layoutGraph: vi.fn(original.layoutGraph) };
+});
+
+import { api } from "../src/api";
+import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
+import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagModel } from "../src/components/assets/graph/assetGraphModel";
+import { layoutGraph } from "../src/components/assets/graph/assetGraphLayout";
+import { DEFAULT_GRAPH_SETTINGS, GRAPH_PLACES_MAX, parseGraphSettings, readGraphPlace, writeGraphPlace } from "../src/components/assets/graph/assetGraphStore";
+import { makeStore } from "../src/lib/storage";
+import type { AssetFolderGroup } from "../src/components/assets/assetFolderGroups";
+
+const file = (path: string): AssetNode => ({ name: path.split("/").pop()!, path, type: "image" });
+const group = (path: string, files: AssetNode[]): AssetFolderGroup => ({
+  folder: { name: path.split("/").pop()!, path, type: "dir" }, files, category: "CH", folderCount: 0,
+  imageCount: files.length, videoCount: 0, audioCount: 0, children: [],
+});
+const meta = (tags: string[]): AssetMeta => ({ is_source: false, source_name: null, tags, comment: null, color: null, comment_count: 0, has_unread: false });
+
+// 매튜 폴더 안 — 바디 3장·표정 2장·mtw 2장·혼자인 것 1장
+const matthew = ["매튜_바디(모자O).png", "매튜_바디(모자X).png", "폴_바디.png", "매튜_표정.png", "매튜_표정(눈감음).png",
+  "mtw_aa_001.png", "mtw_aa_002.png", "e090_집크기.png"].map((name) => file(`assets/CH/매튜/${name}`));
+
+describe("자료", () => {
+  it("파일 이름 조각 — 확장자·숫자만·지금 폴더 이름을 뺀다", () => {
+    expect(keywordParts("매튜_바디(모자O_e060).png", new Set(["매튜"]))).toEqual(["바디", "모자O", "e060"]);
+    expect(keywordParts("mtw_aa_001.png", new Set())).toEqual(["mtw", "aa"]);
+  });
+
+  it("키워드 = 두 카드 이상이 함께 쓰는 것 중 많이 쓰인 순 N개, 이어진 데 없는 카드는 '없음' 하나에", () => {
+    const cards = graphCards(false, [], [], matthew);
+    const top2 = keywordModel(cards, ["assets", "CH", "매튜"], 2);
+    // 같은 2장(표정·aa·mtw)은 한국어 이름순 — 한글이 먼저
+    expect(top2.anchors.filter((a) => a.kind === "keyword").map((a) => [a.label, a.count])).toEqual([["바디", 3], ["표정", 2]]);
+    const none = top2.anchors.find((a) => a.id === NONE_ANCHOR_ID)!;
+    expect(none.count).toBe(3); // mtw 2장(3위 밖)·e090 1장
+    expect(keywordModel(cards, ["assets", "CH", "매튜"], 0).anchors.some((a) => a.label === "표정")).toBe(true); // 0 = 전부
+    expect(keywordModel(cards, ["매튜"], 6).anchors.some((a) => a.label === "매튜")).toBe(false); // 폴더 이름은 키워드가 아니다
+  });
+
+  it("폴더 카드의 키워드 = 안 파일 이름 조각(폴더 자기 이름 제외) · 태그 = 폴더 경로에 단 태그", () => {
+    const cards = graphCards(true, [group("assets/CH/매튜", matthew.slice(0, 2)), group("assets/CH/미아", [file("assets/CH/미아/미아_바디.png")])], [file("assets/CH/x_바디.png")], []);
+    expect(cards.map((c) => c.kind)).toEqual(["folder", "folder", "file"]);
+    const kw = keywordModel(cards, ["assets", "CH"], 6);
+    expect(kw.anchors.find((a) => a.label === "바디")?.count).toBe(3);
+    const tags = tagModel(cards, { "assets/CH/매튜": meta(["주인공", "조연"]), "assets/CH/미아": meta(["주인공"]) });
+    expect(tags.anchors.map((a) => a.label)).toEqual(["#주인공", "#조연", "태그 없음"]);
+    const primary = tags.links.filter((l) => l.card === "assets/CH/매튜" && l.primary).map((l) => l.anchor);
+    expect(primary).toEqual(["tag:주인공"]); // 카드가 많은 태그가 주 태그
+  });
+
+  it("깊이 = 폴더 안 몇 단계까지 키워드를 볼지 — 1 = 보이는 카드 이름만, 2 = 폴더 바로 안 파일, 3 = 그 안 폴더의 파일(Jay 11-26)", () => {
+    const cards = graphCards(true, [
+      group("assets/CH/매튜_바디", [file("assets/CH/매튜_바디/a_표정.png"), file("assets/CH/매튜_바디/깊은/b_다리.png")]),
+      group("assets/CH/매튜_얼굴", [file("assets/CH/매튜_얼굴/c_표정.png"), file("assets/CH/매튜_얼굴/깊은/d_다리.png")]),
+    ], [], []);
+    const labels = (depth: number) => keywordModel(cards, ["assets", "CH"], 0, true, depth).anchors.filter((a) => a.kind === "keyword").map((a) => a.label).sort();
+    expect(labels(1)).toEqual(["매튜"]); // 들어가야 보이는 '표정'은 아직 없다 — 보이는 폴더 이름끼리 겹치는 말만
+    expect(labels(2)).toEqual(["표정"]); // 폴더 바로 안 파일까지(폴더 자기 이름은 전처럼 뺀다)
+    expect(labels(3)).toEqual(["다리", "표정"]); // 그 안 폴더의 파일까지
+  });
+
+  it("고른 점에서 깊이만큼 — 1 = 바로 이어진 카드, 2 = 그 카드들이 쓰는 다른 점의 카드까지", () => {
+    // a·b 가 바디, b·c 가 표정 — b 가 다리
+    const cards = graphCards(false, [], [], ["a_바디.png", "b_바디_표정.png", "c_표정.png"].map((name) => file(`x/${name}`)));
+    const model = keywordModel(cards, ["x"], 0);
+    const one = litFrom(model, "kw:바디", 1)!;
+    expect([...one].filter((id) => id.startsWith("x/")).sort()).toEqual(["x/a_바디.png", "x/b_바디_표정.png"]);
+    const two = litFrom(model, "kw:바디", 2)!;
+    expect(two.has("kw:표정") && two.has("x/c_표정.png")).toBe(true); // b 를 거쳐 표정까지
+    expect(litFrom(model, null, 1)).toBeNull();
+    expect(litFrom(model, "kw:없는것", 1)).toBeNull();
+  });
+});
+
+describe("배치", () => {
+  const opts = { card: { w: 170, h: 98 }, center: { w: 90, h: 34 }, aspect: 1.45, forces: { center: 0.5, repel: 10, linkStrength: 1, linkDistance: 250 },
+    anchor: () => ({ w: 80, h: 30 }) };
+  it("결정적 — 같은 자료·값이면 늘 같은 자리(다시 열 때 같은 모양)", () => {
+    const model = keywordModel(graphCards(false, [], [], matthew), ["매튜"], 6);
+    const a = layoutGraph(model, "keyword", opts), b = layoutGraph(model, "keyword", opts);
+    expect([...a.cards]).toEqual([...b.cards]);
+    expect([...a.anchors]).toEqual([...b.anchors]);
+    for (const p of a.cards.values()) { expect(Number.isFinite(p.x)).toBe(true); expect(Number.isFinite(p.y)).toBe(true); }
+  });
+  it("옮긴 카드는 그 자리에 고정 · 태그 묶기는 묶음 상자를 낸다", () => {
+    const cards = graphCards(false, [], [], matthew);
+    const pinned = layoutGraph(keywordModel(cards, ["매튜"], 6), "keyword", { ...opts, pins: { [matthew[0].path]: { x: 1234, y: -567 } } });
+    expect(pinned.cards.get(matthew[0].path)).toEqual({ x: 1234, y: -567 });
+    const tagged = layoutGraph(tagModel(cards, { [matthew[0].path]: meta(["A"]), [matthew[1].path]: meta(["A"]) }), "tag", opts);
+    expect(tagged.boxes.map((b) => b.anchor).sort()).toEqual([NONE_ANCHOR_ID, "tag:A"].sort());
+  });
+  it("장력 막대가 배치를 실제로 바꾼다 — 반발력↑ 넓게 · 링크 장력↓ 퍼짐 · 링크 거리↑ 멀리(실측 11-26 — 전에는 거의 안 바뀌거나 거꾸로였다)", () => {
+    const names = [...Array.from({ length: 12 }, (_, i) => `mtw_aa_${i}.png`), ...Array.from({ length: 12 }, (_, i) => `mtw_ab_${i}.png`),
+      ...Array.from({ length: 60 }, (_, i) => `${i}.png`)];
+    const model = keywordModel(graphCards(false, [], [], names.map((name) => file(`m/${name}`))), ["m"], 6);
+    const run = (patch: Partial<typeof opts.forces>) => layoutGraph(model, "keyword", { ...opts, forces: { ...opts.forces, ...patch } });
+    const width = (out: ReturnType<typeof run>) => { const xs = [...out.cards.values()].map((p) => p.x); return Math.max(...xs) - Math.min(...xs); };
+    const toHome = (out: ReturnType<typeof run>) => {
+      const home = new Map(model.links.filter((l) => l.primary).map((l) => [l.card, l.anchor]));
+      const d = [...out.cards].map(([id, p]) => { const a = out.anchors.get(home.get(id)!)!; return Math.hypot(p.x - a.x, p.y - a.y); });
+      return d.reduce((s, v) => s + v, 0) / d.length;
+    };
+    expect(width(run({ repel: 20 }))).toBeGreaterThan(width(run({ repel: 0 })) * 1.05);
+    expect(toHome(run({ linkStrength: 0 }))).toBeGreaterThan(toHome(run({ linkStrength: 1 })) * 1.05);
+    expect(toHome(run({ linkDistance: 500 }))).toBeGreaterThan(toHome(run({ linkDistance: 250 })) * 1.05);
+    // 점 원도 네 막대 모두에 반응한다(Jay 11-26 B안) — 기본 대비 넓게/좁게, 원 모양(각 점의 방향)은 그대로
+    const ring = (out: ReturnType<typeof run>) => [...out.anchors.values()].map((p) => Math.hypot(p.x, p.y));
+    const base = run({}), angle = (p: { x: number; y: number }) => Math.atan2(p.y, p.x);
+    for (const [patch, wider] of [[{ repel: 20 }, true], [{ repel: 0 }, false], [{ linkDistance: 500 }, true], [{ linkDistance: 30 }, false], [{ linkStrength: 0 }, true]] as const) {
+      const out = run(patch);
+      ring(out).forEach((r, i) => (wider ? expect(r).toBeGreaterThan(ring(base)[i] * 1.1) : expect(r).toBeLessThan(ring(base)[i] * 0.9)));
+      [...out.anchors].forEach(([id, p]) => expect(angle(p)).toBeCloseTo(angle(base.anchors.get(id)!), 6));
+    }
+  });
+  it("옮긴 점·카드도 장력을 따라간다 — 점 = 적힌 자리 × 원 배율, 카드 = 적힌 자리 + 제 점이 움직인 만큼(Jay 11-26)", () => {
+    const model = keywordModel(graphCards(false, [], [], matthew), ["매튜"], 6);
+    const homeOf = new Map(model.links.filter((l) => l.primary).map((l) => [l.card, l.anchor]));
+    const cardId = matthew[0].path, anchorId = homeOf.get(cardId)!;
+    const pinned = { anchorPins: { [anchorId]: { x: 300, y: -200 } }, pins: { [cardId]: { x: 500, y: -260 } } };
+    const run = (patch: Partial<typeof opts.forces>) => layoutGraph(model, "keyword", { ...opts, ...pinned, forces: { ...opts.forces, ...patch } });
+    const base = run({}), wide = run({ repel: 20 });
+    expect(base.frame!.scale).toBeCloseTo(1, 6);
+    expect(base.anchors.get(anchorId)).toEqual({ x: 300, y: -200 }); // 기본값에서는 적힌 자리 그대로
+    expect(base.cards.get(cardId)).toEqual({ x: 500, y: -260 });
+    const s = wide.frame!.scale, a = wide.anchors.get(anchorId)!;
+    expect(s).toBeGreaterThan(1.1);
+    expect([a.x, a.y]).toEqual([300 * s, -200 * s]);
+    const c = wide.cards.get(cardId)!;
+    expect(c.x).toBeCloseTo(500 + a.x - 300, 6); // 제 점과 같은 만큼
+    expect(c.y).toBeCloseTo(-260 + a.y + 200, 6);
+  });
+
+  it("붙잡기(hold) = 그 카드·점은 보이던 자리 그대로, 나머지만 빈 곳에 — 붙잡은 점의 기본값 자리는 보이던 자리 ÷ 원 배율(새 레퍼런스, Jay 11-26)", () => {
+    const model = keywordModel(graphCards(false, [], [], matthew), ["매튜"], 6);
+    const wide = { ...opts, forces: { ...opts.forces, repel: 20 } };
+    const first = layoutGraph(keywordModel(graphCards(false, [], [], matthew.slice(0, 5)), ["매튜"], 6), "keyword", wide);
+    const hold = { cards: Object.fromEntries(first.cards), anchors: Object.fromEntries(first.anchors) };
+    const out = layoutGraph(model, "keyword", { ...wide, hold });
+    for (const [id, p] of first.cards) expect(out.cards.get(id)).toEqual(p); // 원래 카드 그대로
+    for (const [id, p] of first.anchors) if (out.anchors.has(id)) expect(out.anchors.get(id)).toEqual(p); // 원래 점 그대로
+    const s = out.frame!.scale;
+    for (const [id, p] of first.anchors) if (out.frame!.anchors.has(id)) {
+      expect(out.frame!.anchors.get(id)!.x).toBeCloseTo(p.x / s, 6);
+      expect(out.frame!.anchors.get(id)!.y).toBeCloseTo(p.y / s, 6);
+    }
+    const cards = [...out.cards.values()]; // 새 카드도 다른 카드와 안 겹친다
+    expect(cards.flatMap((p, i) => cards.slice(i + 1).filter((q) => Math.abs(p.x - q.x) < 170 && Math.abs(p.y - q.y) < 98))).toHaveLength(0);
+  });
+
+  it("장력 끔(still) = 힘 계산 없이 처음 자리 + 겹침 풀기만 — 막대 값과 상관없고 카드끼리 안 겹친다(Jay 11-26)", () => {
+    const names = Array.from({ length: 40 }, (_, i) => `${i % 3 ? "mtw_aa" : "mtw_ab"}_${i}.png`);
+    const model = keywordModel(graphCards(false, [], [], names.map((name) => file(`m/${name}`))), ["m"], 6);
+    const still = (patch: Partial<typeof opts.forces>) => layoutGraph(model, "keyword", { ...opts, forces: { ...opts.forces, ...patch }, still: true });
+    expect([...still({ repel: 0, linkDistance: 30 }).cards]).toEqual([...still({ repel: 20, linkDistance: 500 }).cards]);
+    const cards = [...still({}).cards.values()];
+    const hits = cards.flatMap((p, i) => cards.slice(i + 1).filter((q) => Math.abs(p.x - q.x) < 170 && Math.abs(p.y - q.y) < 98));
+    expect(hits.length).toBe(0);
+    expect([...still({}).cards]).not.toEqual([...layoutGraph(model, "keyword", opts).cards]); // 켠 배치와는 다르다
+  });
+  it("옮긴 점은 그 자리에 고정되고, 그 점의 카드가 따라간다", () => {
+    const model = tagModel(graphCards(false, [], [], matthew), { [matthew[0].path]: meta(["A"]), [matthew[1].path]: meta(["A"]) });
+    const before = layoutGraph(model, "tag", opts);
+    const at = { x: before.anchors.get("tag:A")!.x + 3000, y: before.anchors.get("tag:A")!.y + 2000 };
+    const after = layoutGraph(model, "tag", { ...opts, anchorPins: { "tag:A": at } });
+    expect(after.anchors.get("tag:A")).toEqual(at);
+    for (const path of [matthew[0].path, matthew[1].path]) { // 따라간 카드는 원래 자리보다 새 점에 훨씬 가깝다
+      const p = after.cards.get(path)!, old = before.cards.get(path)!;
+      expect(Math.hypot(p.x - at.x, p.y - at.y)).toBeLessThan(Math.hypot(old.x - at.x, old.y - at.y) / 3);
+    }
+    expect(after.anchors.get(NONE_ANCHOR_ID)).toEqual(before.anchors.get(NONE_ANCHOR_ID)); // 다른 점은 그대로
+  });
+  it("카드끼리·점끼리 겹치지 않는다 — 주인 카드 없는 키워드(aa·ab)도 한 자리에 몰리지 않고, 한 묶음 200장도 풀린다(실측 11-25)", () => {
+    // aa·ab 는 mtw 쪽이 주인이라 자기 카드가 0 — 전에는 두 점이 한 자리에 겹쳤다. 숫자만 다른 이름 200장은 전부 '키워드 없음' 한 묶음.
+    const names = [...Array.from({ length: 10 }, (_, i) => `mtw_aa_${i}.png`), ...Array.from({ length: 10 }, (_, i) => `mtw_ab_${i}.png`),
+      ...Array.from({ length: 200 }, (_, i) => `${i}.png`)];
+    const model = keywordModel(graphCards(false, [], [], names.map((name) => file(`m/${name}`))), ["m"], 6);
+    const out = layoutGraph(model, "keyword", opts);
+    const cards = [...out.cards.values()];
+    const hits = cards.flatMap((p, i) => cards.slice(i + 1).filter((q) => Math.abs(p.x - q.x) < 170 && Math.abs(p.y - q.y) < 98));
+    expect(hits.length).toBe(0);
+    const [aa, ab] = [out.anchors.get("kw:aa")!, out.anchors.get("kw:ab")!];
+    expect(Math.abs(aa.x - ab.x) >= 80 || Math.abs(aa.y - ab.y) >= 30).toBe(true);
+  });
+});
+
+describe("기억", () => {
+  beforeEach(() => localStorage.clear());
+  it("깨진 값은 기본값·제 범위로", () => {
+    expect(parseGraphSettings("garbage")).toEqual(DEFAULT_GRAPH_SETTINGS);
+    const s = parseGraphSettings({ keywordCount: 999, depth: 9, groupBy: "x", repel: -5, sections: { force: false } });
+    expect([s.keywordCount, s.depth, s.groupBy, s.repel, s.sections.force, s.sections.connect]).toEqual([40, 3, "keyword", 0, false, true]);
+  });
+  it("자리마다 적고 읽는다 · 오래된 자리부터 버린다 · 빈 상태는 지운다", () => {
+    const store = makeStore("t.");
+    const state = { selected: ["kw:바디", "kw:표정"], view: { x: 1, y: 2, z: 0.5 }, pins: { p: { x: 3, y: 4 } }, anchors: { "keyword|kw:바디": { x: 5, y: 6 } }, picked: ["c1", "c2"] };
+    writeGraphPlace(store, "a", state);
+    expect(readGraphPlace(store, "a")).toEqual(state); // 고른 카드도(누른 차례 그대로)
+    expect(readGraphPlace(store, "none")).toEqual({ selected: [], view: null, pins: {}, anchors: {}, picked: [] });
+    store.setJSON("graph.places", { old: { selected: "kw:바디" } }); // 고른 점이 하나라 글자로 적던 옛 모양도 읽는다
+    expect(readGraphPlace(store, "old").selected).toEqual(["kw:바디"]);
+    writeGraphPlace(store, "a", state);
+    for (let index = 0; index < GRAPH_PLACES_MAX + 5; index++) writeGraphPlace(store, `p${index}`, { selected: ["x"], view: null, pins: {}, anchors: {} });
+    expect(readGraphPlace(store, "a").selected).toEqual([]);
+    writeGraphPlace(store, "p300", { selected: [], view: null, pins: {}, anchors: {} });
+    expect(readGraphPlace(store, "p300").selected).toEqual([]);
+  });
+});
+
+describe("그래프 화면", () => {
+  let host: HTMLDivElement, root: Root;
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+    localStorage.clear();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  });
+
+  const render = (patch: Partial<AssetGraphViewProps> = {}) => {
+    const props: AssetGraphViewProps = {
+      project: "P", place: "place-1", store: makeStore("ch.assets."), centerLabel: "매튜", dirSegments: ["assets", "CH", "매튜"],
+      cards: graphCards(false, [], [], matthew), meta: {}, scale: 1, fit: "cover", tagResetSignal: 0,
+      onEnter: vi.fn(), onPreview: vi.fn(), onSetTags: vi.fn(), onAddTags: vi.fn(), onRemoveTags: vi.fn(), ...patch,
+    };
+    act(() => root.render(<AssetGraphView {...props} />));
+    return props;
+  };
+  const press = (el: Element, type: string, init: MouseEventInit = {}) => act(() => {
+    el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: 10, ...init }));
+  });
+  const click = (el: Element, init: MouseEventInit = {}) => { press(el, "pointerdown", init); press(el, "pointerup", init); };
+  // 키는 초점 받은 곳으로 간다 — 그래프를 누르면 초점이 그래프 판으로 온다
+  const key = (name: string) => act(() => {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+  });
+
+  it("카드 모양 노드와 키워드 점·수를 그린다", () => {
+    render();
+    expect(host.querySelectorAll("[data-graph-card]").length).toBe(matthew.length);
+    const kw = host.querySelector('[data-graph-anchor="kw:바디"]')!;
+    expect(kw.textContent).toContain("3");
+    expect(host.querySelector(".agv-stat")?.textContent).toContain("8");
+  });
+
+  it("키워드를 누르면 이어진 카드만 그대로·나머지 흐리게, 다시 누르면 풀린다 · 다시 열면 고른 것이 그대로", async () => {
+    const props = render();
+    const kw = host.querySelector('[data-graph-anchor="kw:바디"]')!;
+    click(kw);
+    const dim = host.querySelectorAll("[data-graph-card].dim").length;
+    expect(dim).toBe(matthew.length - 3);
+    expect(kw.classList.contains("sel")).toBe(true);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); }); // 기억은 조금 뒤에 적힌다
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<AssetGraphView {...props} />));
+    expect(host.querySelectorAll("[data-graph-card].dim").length).toBe(dim);
+    expect(host.querySelector(".agv-restore")).not.toBeNull();
+    click(host.querySelector('[data-graph-anchor="kw:바디"]')!);
+    expect(host.querySelectorAll("[data-graph-card].dim").length).toBe(0);
+  });
+
+  it("키워드·태그 점도 Ctrl/Shift 로 여럿 고른다 — 이어진 카드를 합쳐 밝게, 다시 Ctrl = 빼기, 그냥 누르기 = 그것 하나(Jay 11-26)", () => {
+    render();
+    const kw = (id: string) => host.querySelector(`[data-graph-anchor="${id}"]`)!;
+    const dim = () => host.querySelectorAll("[data-graph-card].dim").length;
+    click(kw("kw:바디"));
+    expect(dim()).toBe(matthew.length - 3);
+    click(kw("kw:표정"), { ctrlKey: true });
+    expect([kw("kw:바디").classList.contains("sel"), kw("kw:표정").classList.contains("sel")]).toEqual([true, true]);
+    expect(dim()).toBe(matthew.length - 5); // 바디 3 + 표정 2
+    click(kw("kw:바디"), { shiftKey: true }); // 빼기
+    expect([kw("kw:바디").classList.contains("sel"), dim()]).toEqual([false, matthew.length - 2]);
+    click(kw("kw:바디"), { ctrlKey: true });
+    click(kw("kw:aa")); // 그냥 누르기 = 그것 하나
+    expect([...host.querySelectorAll(".agv-kw.sel")].map((e) => (e as HTMLElement).dataset.graphAnchor)).toEqual(["kw:aa"]);
+    click(kw("kw:바디"), { ctrlKey: true });
+    key("Escape"); // Esc = 전부 풀기
+    expect(host.querySelectorAll(".agv-kw.sel").length).toBe(0);
+  });
+
+  it("Esc 로 고른 점을 푼다", () => {
+    render();
+    click(host.querySelector('[data-graph-anchor="kw:바디"]')!);
+    expect(document.activeElement?.classList.contains("agv")).toBe(true);
+    key("Escape");
+    expect(host.querySelectorAll("[data-graph-card].dim").length).toBe(0);
+  });
+
+  it("폴더 카드 두 번 클릭 = 들어가기 · 파일 카드 = 크게 보기", () => {
+    const props = render({ cards: graphCards(true, [group("assets/CH/매튜", matthew)], [file("assets/CH/x.png")], []), dirSegments: ["assets", "CH"] });
+    press(host.querySelector('[data-graph-card="assets/CH/매튜"]')!, "dblclick");
+    expect(props.onEnter).toHaveBeenCalledWith("assets/CH/매튜");
+    press(host.querySelector('[data-graph-card="assets/CH/x.png"]')!, "dblclick");
+    expect(props.onPreview).toHaveBeenCalledWith(expect.objectContaining({ path: "assets/CH/x.png" }));
+  });
+
+  it("카드를 골라 # 를 누르면 태그 입력칸이 뜬다(고른 카드 수)", () => {
+    render();
+    click(host.querySelector(`[data-graph-card="${matthew[0].path}"]`)!);
+    click(host.querySelector(`[data-graph-card="${matthew[1].path}"]`)!, { ctrlKey: true });
+    key("#");
+    expect(host.querySelector(".agv-tagpop .tag-editor")).not.toBeNull();
+  });
+
+  it("태그로 묶으면 태그 알약·묶음 상자가 그려진다", () => {
+    localStorage.setItem("ch.assets.graph.settings", JSON.stringify({ ...DEFAULT_GRAPH_SETTINGS, groupBy: "tag" }));
+    render({ meta: { [matthew[0].path]: meta(["주인공"]), [matthew[1].path]: meta(["주인공"]) } });
+    expect(host.querySelector('[data-graph-anchor="tag:주인공"]')?.textContent).toContain("#주인공");
+    expect(host.querySelectorAll(".agv-edges rect").length).toBe(2); // 주인공 + 태그 없음
+    // 고른 카드는 태그 색 테두리 대신 고른 표시(.sel) — 글자 위 style 이 덮어 안 보였다(Jay 11-26). Ctrl 로 여러 장
+    const card = (index: number) => host.querySelector<HTMLElement>(`[data-graph-card="${matthew[index].path}"]`)!;
+    expect(card(0).style.boxShadow).not.toBe("");
+    click(card(0));
+    click(card(1), { ctrlKey: true });
+    for (const index of [0, 1]) {
+      expect(card(index).classList.contains("sel")).toBe(true);
+      expect([card(index).style.boxShadow, card(index).style.borderColor]).toEqual(["", ""]);
+    }
+  });
+
+  it("다시 열 때 태그가 늦게 와도 고른 태그가 그대로(실측 11-25 — 전에는 빈 태그로 한 번 그리며 고름을 지웠다)", async () => {
+    localStorage.setItem("ch.assets.graph.settings", JSON.stringify({ ...DEFAULT_GRAPH_SETTINGS, groupBy: "tag" }));
+    writeGraphPlace(makeStore("ch.assets."), "place-1", { selected: ["tag:주인공"], view: null, pins: {}, anchors: {} });
+    const props = render({ meta: {} }); // 태그를 아직 못 읽음
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); }); // 기억을 다시 적는 때를 지나도
+    act(() => root.render(<AssetGraphView {...props} meta={{ [matthew[0].path]: meta(["주인공"]) }} />));
+    expect(host.querySelector('[data-graph-anchor="tag:주인공"]')?.classList.contains("sel")).toBe(true);
+    expect(host.querySelectorAll("[data-graph-card].dim").length).toBe(matthew.length - 1);
+  });
+
+  it("휠 확대로는 카드를 다시 그리지 않고, 키워드 묶기에서 태그만 바뀌면 배치를 다시 돌지 않는다(실측 11-25 — 400장에서 걸음마다 10ms·저장마다 50ms)", () => {
+    const props = render();
+    const world = () => host.querySelector(".agv-world")!.getAttribute("style");
+    const before = world(), thumbs = thumbRenders.n, layouts = vi.mocked(layoutGraph).mock.calls.length;
+    expect(thumbs).toBeGreaterThan(0);
+    const listen = vi.spyOn(HTMLElement.prototype, "addEventListener");
+    for (let step = 0; step < 2; step++) {
+      act(() => { host.querySelector(".agv")!.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, clientX: 300, clientY: 300, bubbles: true, cancelable: true })); });
+    }
+    expect(world()).not.toBe(before);
+    expect(thumbRenders.n).toBe(thumbs);
+    // 조절판 위 휠은 그래프를 키우지 않고 조절판 스크롤로 둔다(Codex 리뷰 11-26 — 창이 낮으면 조절판에 스크롤이 생긴다)
+    const zoomed = world();
+    const overPanel = new WheelEvent("wheel", { deltaY: 100, clientX: 300, clientY: 300, bubbles: true, cancelable: true });
+    act(() => { host.querySelector(".agv-panel")!.dispatchEvent(overPanel); });
+    expect(world()).toBe(zoomed);
+    expect(overPanel.defaultPrevented).toBe(false);
+    // 휠 리스너는 화면이 바뀌어도 다시 붙이지 않는다 — 떼고 붙일 때마다 크롬이 판 전체를 다시 칠했다
+    expect(listen.mock.calls.filter(([type]) => type === "wheel")).toHaveLength(0);
+    listen.mockRestore();
+    // 태그를 저장하면 부모가 카드 목록을 새로 만든다 — 키워드 묶기에선 모양이 같으니 배치는 그대로
+    act(() => root.render(<AssetGraphView {...props} cards={graphCards(false, [], [], matthew)} meta={{ [matthew[0].path]: meta(["주인공"]) }} />));
+    expect(vi.mocked(layoutGraph).mock.calls.length).toBe(layouts);
+  });
+
+  const combo = (name: string, init: KeyboardEventInit = {}) => act(() => {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: name, ctrlKey: true, bubbles: true, cancelable: true, ...init }));
+  });
+  const at = (el: Element) => [parseFloat((el as HTMLElement).style.left), parseFloat((el as HTMLElement).style.top)];
+  const near = (actual: number[], expected: number[]) => actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 6));
+  // 건드리지 않은 카드 — 다른 카드를 고정하면 배치가 다시 돌아 묶음 무게중심(반발력)이 아주 조금 달라진다(소수점 아래). 1px 안이면 그대로다
+  const still = (actual: number[], expected: number[]) => actual.forEach((value, index) => expect(Math.abs(value - expected[index])).toBeLessThan(1));
+
+  it("키워드 점을 끌면 그 점의 카드가 같이 움직이고 놓은 자리에 남는다 · Ctrl+Z 되돌리기 · Ctrl+Shift+Z 다시 하기(Jay 11-26)", () => {
+    render();
+    const anchor = () => host.querySelector('[data-graph-anchor="kw:바디"]')!;
+    const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;
+    const [a0, member0, other0] = [at(anchor()), at(card(0)), at(card(5))]; // 0 = 바디 카드(주 이음 바디) · 5 = mtw_aa(바디와 무관)
+    press(anchor(), "pointerdown", { clientX: 10, clientY: 10 });
+    press(anchor(), "pointermove", { clientX: 70, clientY: 40 });
+    const [dx, dy] = [at(anchor())[0] - a0[0], at(anchor())[1] - a0[1]];
+    expect(dx).toBeGreaterThan(0);
+    expect(dy).toBeGreaterThan(0);
+    near(at(card(0)), [member0[0] + dx, member0[1] + dy]); // 같이 끌려온다
+    expect(at(card(5))).toEqual(other0);
+    press(anchor(), "pointerup", { clientX: 70, clientY: 40 });
+    near(at(anchor()), [a0[0] + dx, a0[1] + dy]); // 놓은 자리에 남는다(배치를 다시 돌아도)
+    near(at(card(0)), [member0[0] + dx, member0[1] + dy]); // 따라온 카드도 놓은 자리 그대로 — 다시 배치하며 튀지 않는다(실측 11-26)
+    expect(anchor().classList.contains("sel")).toBe(false); // 끈 것은 누르기(고르기)가 아니다
+    combo("z");
+    near(at(anchor()), a0);
+    combo("Z", { shiftKey: true });
+    near(at(anchor()), [a0[0] + dx, a0[1] + dy]);
+  });
+
+  it("조절판 값도 Ctrl+Z 로 되돌린다 — 막대를 이어 움직인 것은 한 칸, 열기·접기는 칸이 아니다(Jay 11-26)", () => {
+    render();
+    const slider = host.querySelector<HTMLInputElement>('.agv-sec input[type="range"]')!; // 연결 칸의 막대 = 키워드 수
+    const slide = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, value);
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const seg = () => [...host.querySelectorAll(".agv-seg button")].map((b) => b.getAttribute("aria-pressed"));
+    press(slider, "pointerdown");
+    slide("3"); slide("2");
+    act(() => (host.querySelectorAll(".agv-seg button")[1] as HTMLElement).click()); // 묶기 = 태그
+    act(() => (host.querySelectorAll(".agv-sec > header")[1] as HTMLElement).click()); // '표시' 접기 — 칸이 아니다
+    expect([slider.value, seg()]).toEqual(["2", ["false", "true"]]);
+    combo("z");
+    expect([slider.value, seg()]).toEqual(["2", ["true", "false"]]);
+    combo("z");
+    expect(slider.value).toBe("6"); // 3·2 를 이어 움직인 것은 한 칸
+    expect(JSON.parse(localStorage.getItem("ch.assets.graph.settings")!).keywordCount).toBe(6); // 되돌린 값도 기억한다
+    combo("z"); // 더 되돌릴 것이 없으면 그대로
+    expect(slider.value).toBe("6");
+    expect(host.querySelectorAll(".agv-sec")[1].classList.contains("open")).toBe(false); // 접은 것은 그대로
+    combo("y");
+    expect([slider.value, seg()]).toEqual(["2", ["true", "false"]]);
+  });
+
+  it("A 를 누른 채 끌면 끄는 방향으로 한 줄 정리 — 누른 키워드의 카드·고른 카드, 기준 카드는 그 자리, 놓으면 남고 Ctrl+Z(후디니식, Jay 11-26)", () => {
+    render();
+    const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;
+    const plain = (type: "keydown" | "keyup", name: string) => act(() => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: name, code: "KeyA", bubbles: true, cancelable: true }));
+    });
+    const [stepX, stepY] = [170 + 16, Math.round(170 * 9 / 16) + 2 + 16]; // 카드 너비·높이 + 틈
+    const start = [0, 1, 2, 3, 4].map((index) => at(card(index)));
+    click(host.querySelector('[data-graph-anchor="kw:바디"]')!); // 바디 = 카드 0·1·2
+    plain("keydown", "a");
+    expect(host.querySelector(".agv")!.classList.contains("agv-align")).toBe(true);
+    press(card(1), "pointerdown", { clientX: 10, clientY: 10 });
+    press(card(1), "pointermove", { clientX: 110, clientY: 20 }); // 오른쪽
+    const ref = at(card(1));
+    expect(ref).toEqual(start[1]); // 기준 카드는 그 자리
+    const row = [0, 2].map((index) => at(card(index)));
+    expect(row.map(([, y]) => y)).toEqual([ref[1], ref[1]]);
+    expect(row.map(([x]) => Math.round(x - ref[0])).sort((a, b) => a - b)).toEqual([stepX, stepX * 2]);
+    press(card(1), "pointermove", { clientX: 15, clientY: 110 }); // 끄는 중에 아래로 바꾸면 세로 한 줄
+    const column = [0, 2].map((index) => at(card(index)));
+    expect(column.map(([x]) => x)).toEqual([ref[0], ref[0]]);
+    expect(column.map(([, y]) => Math.round(y - ref[1])).sort((a, b) => a - b)).toEqual([stepY, stepY * 2]);
+    expect(at(card(3))).toEqual(start[3]); // 미리 보기 동안 대상 밖은 그대로(놓은 뒤에는 나머지가 비켜 다시 놓일 수 있다)
+    press(card(1), "pointerup", { clientX: 15, clientY: 110 });
+    expect([0, 2].map((index) => at(card(index)))).toEqual(column); // 놓은 자리에 남는다(배치를 다시 돌아도)
+    combo("z");
+    [0, 1, 2].forEach((index) => near(at(card(index)), start[index]));
+    // 고른 카드(2장 이상)가 있으면 그것이 대상 — 왼쪽으로 끌면 기준 카드 왼쪽에 붙는다. A 를 누른 채의 누름은 고르기가 아니다(먼저 고르고 A).
+    plain("keyup", "a");
+    click(card(3));
+    click(card(4), { ctrlKey: true });
+    plain("keydown", "a");
+    press(card(3), "pointerdown", { clientX: 200, clientY: 10 });
+    press(card(3), "pointermove", { clientX: 100, clientY: 10 });
+    press(card(3), "pointerup", { clientX: 100, clientY: 10 });
+    near(at(card(4)), [start[3][0] - stepX, start[3][1]]);
+    plain("keyup", "a");
+    expect(host.querySelector(".agv")!.classList.contains("agv-align")).toBe(false);
+  });
+
+  it("H = 고른 것 둘레로 정렬 — 고른 키워드면 그 점의 카드를 점 둘레 첫 고리에, 고른 카드면 마지막에 누른 카드 둘레에(Jay 11-26)", () => {
+    render();
+    const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;
+    const centerOf = (index: number) => { const [x, y] = at(card(index)); return [x + 170 / 2, y + (Math.round(170 * 9 / 16) + 2) / 2]; };
+    const [cellW, cellH] = [170 + 16, Math.round(170 * 9 / 16) + 2 + 16];
+    const ring = ([x, y]: number[], [cx, cy]: number[]) => Math.max(Math.round(Math.abs(x - cx) / cellW * 100) / 100, Math.round(Math.abs(y - cy) / cellH * 100) / 100);
+    const start = [0, 1, 2, 5].map(centerOf);
+    click(host.querySelector('[data-graph-anchor="kw:바디"]')!);
+    key("h");
+    const anchor = at(host.querySelector('[data-graph-anchor="kw:바디"]')!);
+    expect([0, 1, 2].map((index) => ring(centerOf(index), anchor))).toEqual([1, 1, 1]); // 첫 고리 = 한 칸 둘레
+    expect(new Set([0, 1, 2].map((index) => centerOf(index).join(","))).size).toBe(3); // 서로 다른 칸
+    still(centerOf(5), start[3]); // 바디 밖은 그대로
+    combo("z");
+    [0, 1, 2].forEach((index) => near(centerOf(index), start[index]));
+    // 고른 카드 셋 — 마지막에 누른 카드가 기준(그 자리), 나머지는 그 둘레
+    key("Escape");
+    click(card(3));
+    click(card(4), { ctrlKey: true });
+    click(card(5), { ctrlKey: true });
+    const hub = centerOf(5);
+    key("h");
+    expect(centerOf(5)).toEqual(hub);
+    expect([3, 4].map((index) => ring(centerOf(index), hub))).toEqual([1, 1]);
+  });
+
+  it("장력을 바꾼 채 옮긴 점도 놓은 자리에 남고, 장력을 되돌리면 원과 같이 안쪽으로 온다 — 같이 끌려온 카드도(Jay 11-26)", () => {
+    render();
+    const repel = host.querySelectorAll(".agv-sec")[2].querySelectorAll<HTMLInputElement>('input[type="range"]')[1];
+    const slide = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(repel, value);
+      repel.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const anchor = () => host.querySelector('[data-graph-anchor="kw:바디"]')!;
+    const member = () => host.querySelector(`[data-graph-card="${matthew[0].path}"]`)!; // 바디가 주 키워드
+    slide("20");
+    press(anchor(), "pointerdown", { clientX: 10, clientY: 10 });
+    press(anchor(), "pointermove", { clientX: 70, clientY: 40 });
+    const [dropped, memberAt] = [at(anchor()), at(member())];
+    press(anchor(), "pointerup", { clientX: 70, clientY: 40 });
+    near(at(anchor()), dropped); // 놓은 자리 그대로
+    near(at(member()), memberAt);
+    slide("10");
+    const back = at(anchor());
+    expect(Math.hypot(back[0], back[1])).toBeLessThan(Math.hypot(dropped[0], dropped[1]) * 0.9); // 원과 같이 안쪽으로
+    near(at(member()), [memberAt[0] + back[0] - dropped[0], memberAt[1] + back[1] - dropped[1]]); // 카드도 점과 같은 만큼
+  });
+
+  it("가운데를 고르면 A·H 가 점(키워드·태그)을 옮긴다 — H = 가운데 둘레 같은 간격, A 끌기 = 끄는 방향 한 줄, 놓으면 남고 Ctrl+Z(Jay 11-26)", () => {
+    render();
+    const dots = () => [...host.querySelectorAll("[data-graph-anchor]")];
+    const plain = (type: "keydown" | "keyup", name: string) => act(() => {
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: name, code: "KeyA", bubbles: true, cancelable: true }));
+    });
+    const before = dots().map(at);
+    click(host.querySelector("[data-graph-center]")!);
+    key("h");
+    // 점 자리(left/top = 점 가운데, 가운데 폴더 = 0,0) 의 각도 — 가로는 1.45 배 늘인 타원이라 나눠서 잰다
+    const angles = dots().map((dot) => { const [x, y] = at(dot); return Math.atan2(y, x / 1.45); }).sort((a, b) => a - b);
+    angles.forEach((angle, i) => expect(i ? angle - angles[i - 1] : angle + Math.PI * 2 - angles[angles.length - 1]).toBeCloseTo((Math.PI * 2) / angles.length, 3));
+    combo("z");
+    dots().forEach((dot, i) => near(at(dot), before[i]));
+    // A 를 누른 채 오른쪽으로 끌기 = 점들이 기준 점 오른쪽으로 한 줄(가운데 높이가 같다)
+    plain("keydown", "a");
+    const ref = dots()[0], refAt = at(ref);
+    press(ref, "pointerdown", { clientX: 10, clientY: 10 });
+    press(ref, "pointermove", { clientX: 110, clientY: 20 });
+    expect(at(ref)).toEqual(refAt); // 기준 점은 그 자리
+    dots().forEach((dot) => { expect(at(dot)[1]).toBeCloseTo(refAt[1], 6); expect(at(dot)[0]).toBeGreaterThanOrEqual(refAt[0]); });
+    press(ref, "pointerup", { clientX: 110, clientY: 20 });
+    dots().forEach((dot) => expect(at(dot)[1]).toBeCloseTo(refAt[1], 6)); // 놓은 자리에 남는다
+    plain("keyup", "a");
+    combo("z");
+    dots().forEach((dot, i) => near(at(dot), before[i]));
+  });
+
+  it("고른 카드 여럿 중 하나를 끌면 고른 카드가 전부 같이 움직이고 놓은 자리에 남는다 · 고르지 않은 카드는 그 한 장만(Jay 11-26)", () => {
+    render();
+    const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;
+    const start = [0, 1, 2, 3].map((index) => at(card(index)));
+    click(card(0));
+    click(card(1), { ctrlKey: true });
+    click(card(2), { ctrlKey: true });
+    press(card(1), "pointerdown", { clientX: 10, clientY: 10 });
+    press(card(1), "pointermove", { clientX: 90, clientY: 50 });
+    const [dx, dy] = [at(card(1))[0] - start[1][0], at(card(1))[1] - start[1][1]];
+    expect(dx).toBeGreaterThan(0);
+    [0, 2].forEach((index) => near(at(card(index)), [start[index][0] + dx, start[index][1] + dy])); // 같이 끌려온다
+    expect(at(card(3))).toEqual(start[3]); // 고르지 않은 카드는 그대로
+    press(card(1), "pointerup", { clientX: 90, clientY: 50 });
+    [0, 1, 2].forEach((index) => near(at(card(index)), [start[index][0] + dx, start[index][1] + dy])); // 놓은 자리에 남는다
+    expect(host.querySelectorAll("[data-graph-card].sel").length).toBe(3); // 끈 것은 고르기를 바꾸지 않는다
+    combo("z"); // 되돌리기 한 칸으로 셋 다
+    [0, 1, 2].forEach((index) => near(at(card(index)), start[index]));
+    // 고르지 않은 카드를 끌면 그 한 장만
+    press(card(3), "pointerdown", { clientX: 10, clientY: 10 });
+    press(card(3), "pointermove", { clientX: 90, clientY: 10 });
+    [0, 1, 2].forEach((index) => near(at(card(index)), start[index])); // 끄는 동안 고른 카드는 안 따라온다
+    press(card(3), "pointerup", { clientX: 90, clientY: 10 });
+    expect(at(card(3))).not.toEqual(start[3]);
+  });
+
+  it("표시 칸 — 텍스트 표시 켜기/끄기 단추 · 텍스트 크기 막대가 글자 크기(--agv-text)를 바꾸고 둘 다 Ctrl+Z 로 돌아간다(Jay 11-26 시안)", () => {
+    render();
+    const box = () => host.querySelector<HTMLElement>(".agv")!;
+    const display = () => host.querySelectorAll(".agv-sec")[1];
+    // 맨 위 = 파일명 표시(카드 위 글자) — 끄면 agv-noname, Ctrl+Z 로 돌아온다
+    const nameSwitch = () => display().querySelectorAll<HTMLButtonElement>(".agv-sw")[0];
+    act(() => nameSwitch().click());
+    expect([box().classList.contains("agv-noname"), box().classList.contains("agv-nolabel")]).toEqual([true, false]);
+    combo("z");
+    expect(box().classList.contains("agv-noname")).toBe(false);
+    const toggle = () => display().querySelectorAll<HTMLButtonElement>(".agv-sw")[1]; // 텍스트 표시
+    expect([box().classList.contains("agv-nolabel"), toggle().getAttribute("aria-checked")]).toEqual([false, "true"]);
+    act(() => toggle().click());
+    expect([box().classList.contains("agv-nolabel"), toggle().getAttribute("aria-checked")]).toEqual([true, "false"]);
+    expect(display().querySelectorAll(".agv-row")[2].classList.contains("off")).toBe(true); // 끄면 크기 줄은 흐리게
+    combo("z");
+    expect(box().classList.contains("agv-nolabel")).toBe(false);
+    const slider = display().querySelector<HTMLInputElement>('input[type="range"]')!; // 첫 막대 = 텍스트 크기
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "1.5");
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(box().style.getPropertyValue("--agv-text")).toBe("1.5");
+    expect(JSON.parse(localStorage.getItem("ch.assets.graph.settings")!)).toMatchObject({ textSize: 1.5, textOn: true });
+    combo("z");
+    expect(box().style.getPropertyValue("--agv-text")).toBe("1");
+  });
+
+  it("가운데(폴더 이름)를 누르면 키워드·태그만 또렷하게 — 카드 전부 흐리게, 점 전부 강조, 다시 누르기·Esc 로 풀고 키워드를 누르면 그쪽으로(Jay 11-26 시안)", () => {
+    render();
+    const center = () => host.querySelector(".agv-center")!;
+    click(center());
+    expect(center().classList.contains("sel")).toBe(true);
+    expect(host.querySelectorAll("[data-graph-card].dim").length).toBe(matthew.length);
+    const anchors = host.querySelectorAll(".agv-kw, .agv-tag");
+    expect(host.querySelectorAll(".agv-kw.lit, .agv-tag.lit").length).toBe(anchors.length);
+    click(center()); // 다시 누르기 = 풀기
+    expect([center().classList.contains("sel"), host.querySelectorAll("[data-graph-card].dim").length]).toEqual([false, 0]);
+    click(center());
+    key("Escape");
+    expect(center().classList.contains("sel")).toBe(false);
+    click(center());
+    click(host.querySelector('[data-graph-anchor="kw:바디"]')!); // 그냥 누르기 = 그 점 하나로 바뀐다
+    expect([center().classList.contains("sel"), host.querySelector('[data-graph-anchor="kw:바디"]')!.classList.contains("sel")]).toEqual([false, true]);
+    expect(host.querySelectorAll("[data-graph-card].dim").length).toBe(matthew.length - 3);
+  });
+
+  it("장력 켜기/끄기 — 끄면 막대가 잠기고(손잡이 회색) 배치가 힘 계산 없이 돈다 · Ctrl+Z 로 다시 켠다(Jay 11-26 시안)", () => {
+    render();
+    const force = () => host.querySelectorAll(".agv-sec")[2];
+    const sw = () => force().querySelector<HTMLButtonElement>("header .agv-sw")!;
+    expect([sw().getAttribute("aria-checked"), force().classList.contains("force-off")]).toEqual(["true", false]);
+    act(() => sw().click());
+    expect([sw().getAttribute("aria-checked"), force().classList.contains("force-off"), force().classList.contains("open")]).toEqual(["false", true, true]); // 단추는 칸을 접지 않는다
+    expect([...force().querySelectorAll<HTMLInputElement>('input[type="range"]')].map((input) => input.disabled)).toEqual([true, true, true, true]);
+    const calls = vi.mocked(layoutGraph).mock.calls;
+    expect(calls[calls.length - 1][2].still).toBe(true);
+    combo("z");
+    expect([sw().getAttribute("aria-checked"), force().querySelector<HTMLInputElement>('input[type="range"]')!.disabled]).toEqual(["true", false]);
+  });
+
+  it("파일 카드에 격자와 같은 표시·단축키 — R·G·B 컬러 띠 · D 비활성 · S 소스 · C 코멘트 · S·T·C 단추, 폴더 카드는 없다(Jay 11-26 시안)", () => {
+    const [a, b] = [matthew[0].path, matthew[1].path];
+    const props = render({
+      meta: { [a]: { ...meta(["주인공"]), is_source: true, source_name: "x", color: "#ff453a" }, [b]: { ...meta([]), has_unread: true, comment_count: 2 } },
+      disabled: new Set([b]), onColor: vi.fn(), onToggleDisabled: vi.fn(), onSource: vi.fn(), onToggleSource: vi.fn(), onComment: vi.fn(),
+    });
+    const card = (path: string) => host.querySelector(`[data-graph-card="${path}"]`)!;
+    const [sA, tA] = [card(a).querySelector(".card-sf")!, card(a).querySelectorAll(".card-cm")[0]];
+    expect([sA.classList.contains("on"), tA.classList.contains("on")]).toEqual([true, true]); // 소스·태그 있음 = 늘 보임
+    expect(card(a).querySelector<HTMLElement>(".card-colorbar")!.getAttribute("style")).toMatch(/ff453a|255, 69, 58/i);
+    expect([card(b).classList.contains("deactivated"), card(b).querySelectorAll(".card-cm")[1].classList.contains("alert")]).toEqual([true, true]);
+    expect(host.querySelector(".agv-sec .agv-row")!.classList.contains("off")).toBe(true); // 파일만이면 깊이는 뜻이 없다
+    // 단축키 — 두 장 고르고(마지막에 누른 것 = b)
+    click(card(a));
+    click(card(b), { ctrlKey: true });
+    key("r");
+    expect(props.onColor).toHaveBeenLastCalledWith([a, b], "#ff453a");
+    key("d");
+    expect(props.onToggleDisabled).toHaveBeenLastCalledWith([a, b]);
+    key("s");
+    expect(props.onSource).toHaveBeenLastCalledWith([a, b]);
+    key("c");
+    expect(props.onComment).toHaveBeenLastCalledWith(b);
+    // 단추 — S = 그 카드 소스 켜기/끄기, T = 그 카드 태그 입력
+    act(() => (sA as HTMLElement).click());
+    expect(props.onToggleSource).toHaveBeenLastCalledWith(a);
+    act(() => (tA as HTMLElement).click());
+    expect(host.querySelector(".agv-tagpop")).not.toBeNull();
+    // 폴더 카드는 격자처럼 표시·단축키가 없다
+    act(() => root.render(<AssetGraphView {...props} cards={graphCards(true, [group("assets/CH/매튜", matthew)], [], [])} />));
+    const folder = host.querySelector('[data-graph-card="assets/CH/매튜"]')!;
+    expect(folder.querySelector(".card-tl")).toBeNull();
+    expect(host.querySelector(".agv-sec .agv-row")!.classList.contains("off")).toBe(false);
+    key("Escape");
+    click(folder);
+    key("g");
+    expect(props.onColor).toHaveBeenCalledTimes(1);
+  });
+
+  it("장력을 바꾸면 카드·선이 옛 자리에서 새 자리로 미끄러진다 — 끝 자리는 배치 그대로, 끝나면 멈추고, 끌기를 시작하면 곧장 끝 자리(Jay 11-26 A안)", () => {
+    const frames: FrameRequestCallback[] = [], dropped = new Set<number>();
+    let done = 0; // 이 번호까지는 이미 돌았다(번호 = 1부터)
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => dropped.add(id));
+    const pending = () => frames.map((_, i) => i + 1).filter((id) => id > done && !dropped.has(id));
+    const run = (time: number) => { const id = pending()[0]; done = id; act(() => frames[id - 1](time)); };
+    // 카드·점은 브라우저 애니메이션(Element.animate — jsdom 엔 없다)으로 옮긴다: 무엇을 얼마에서 시작했나·지웠나를 적고,
+    //  진행(progress — 브라우저가 시작하기 전엔 0, 끝나면 null)은 시험이 정한다
+    let progress: number | null = 0;
+    const anims: { el: Element; from: string; cancel: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>; play: ReturnType<typeof vi.fn> }[] = [];
+    Object.defineProperty(Element.prototype, "animate", { configurable: true, value(this: Element, keyframes: Keyframe[]) {
+      const anim = { el: this, from: String(keyframes[0].transform), cancel: vi.fn(), pause: vi.fn(), play: vi.fn(),
+        effect: { getComputedTiming: () => ({ progress }) } };
+      anims.push(anim);
+      return anim;
+    } });
+    const offset = (from: string) => from.match(/-?[\d.e-]+(?=px)/g)!.map(Number);
+    try {
+      render();
+      const cards = () => [...host.querySelectorAll("[data-graph-card]")];
+      const ids = cards().map((card) => card.getAttribute("data-graph-card")!);
+      const x1 = (cardId: string) => parseFloat([...host.querySelectorAll("line[data-c]")].find((l) => l.getAttribute("data-c") === cardId)!.getAttribute("x1")!);
+      const before = cards().map(at);
+      const repel = host.querySelectorAll(".agv-sec")[2].querySelectorAll<HTMLInputElement>('input[type="range"]')[1];
+      const slide = (value: string) => act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(repel, value);
+        repel.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const worldEl = host.querySelector<HTMLElement>(".agv-world")!, world0 = worldEl.style.transform;
+      slide("20");
+      expect(worldEl.style.transform).toBe(world0); // 화면 맞춤이면 다시 맞춘 화면도 옛 화면에서 출발(아래에서 같이 간다)
+      const after = cards().map(at); // left/top 은 곧장 끝 자리 — 옛 자리에서 오는 것은 애니메이션 몫
+      const index = after.findIndex((p, i) => Math.abs(p[0] - before[i][0]) > 5), id = ids[index];
+      expect(index).toBeGreaterThanOrEqual(0);
+      const anim = anims.find((a) => a.el === cards()[index])!;
+      offset(anim.from).forEach((value, axis) => expect(value).toBeCloseTo(before[index][axis] - after[index][axis], 6)); // 옛 자리만큼 비켜서 출발
+      expect(anims.filter((a) => a.el.matches("[data-graph-anchor]")).every((a) => a.from.endsWith(" translate(-50%, -50%)"))).toBe(true); // 점의 가운데 맞춤은 그대로
+      // 선 끝은 카드 애니메이션의 진행을 따라간다: 시작 전엔 옛 자리 → 진행만큼 → 끝나면 끝 자리, 그리고 멈춤
+      const [x0, xe] = [before[index][0] + 85, after[index][0] + 85];
+      expect(x1(id)).toBeCloseTo(x0, 6);
+      run(1000);
+      expect(x1(id)).toBeCloseTo(x0, 6); // 브라우저가 아직 시작 안 했다(400장은 첫 프레임이 길다) — 선만 먼저 가지 않는다
+      progress = 0.4; run(1017);
+      expect(x1(id)).toBeCloseTo(x0 + (xe - x0) * 0.4, 6);
+      const worldMid = offset(worldEl.style.transform);
+      progress = null; run(1400);
+      expect(x1(id)).toBeCloseTo(xe, 6);
+      expect(pending()).toHaveLength(0);
+      const [w0, w1] = [offset(world0), offset(worldEl.style.transform)];
+      expect(w1).not.toEqual(w0);
+      worldMid.forEach((value, axis) => expect(value).toBeCloseTo(w0[axis] + (w1[axis] - w0[axis]) * 0.4, 3)); // 판도 같은 진행만큼
+      // 미끄러지는 중에 값이 또 바뀌면 다시 배치하는 동안 카드를 세우고(pause), 새 배치는 지금 보이는 자리에서 이어 간다
+      const lastEnd = () => { const results = vi.mocked(layoutGraph).mock.results; return (results[results.length - 1].value as ReturnType<typeof layoutGraph>).cards.get(id)!; };
+      const second = anims.length;
+      slide("0");
+      progress = 0.3; run(2000);
+      const xMid = x1(id), third = anims.length;
+      slide("5");
+      expect(anims.slice(second, third).every((a) => a.pause.mock.calls.length === 1 && a.cancel.mock.calls.length === 1)).toBe(true);
+      const end = lastEnd(); // 장력 5 배치
+      offset(anims.slice(third).find((a) => a.el === cards()[index])!.from).slice(0, 1).forEach((dx) => expect(dx).toBeCloseTo(xMid - end.x, 6));
+      expect(x1(id)).toBeCloseTo(xMid, 6);
+      // 미끄러지는 중에 카드를 끌기 시작하면 애니메이션을 지우고 선도 끝 자리로
+      run(2100);
+      expect(Math.abs(x1(id) - end.x)).toBeGreaterThan(1); // 아직 가는 중
+      const target = cards()[index === 0 ? 1 : 0];
+      press(target, "pointerdown", { clientX: 10, clientY: 10 });
+      press(target, "pointermove", { clientX: 60, clientY: 10 });
+      expect(pending()).toHaveLength(0);
+      expect(anims.slice(third).every((a) => a.cancel.mock.calls.length === 1)).toBe(true);
+      expect(x1(id)).toBeCloseTo(end.x, 6);
+    } finally {
+      delete (Element.prototype as { animate?: unknown }).animate;
+    }
+  });
+
+  it("새 레퍼런스가 들어오면 원래 카드는 그 자리, 새 카드만 빈 곳에 NEW — 누르면 NEW 가 지워지고, 필터로 다시 보이는 카드는 새것이 아니다(Jay 11-26)", () => {
+    const old = matthew.slice(0, 5), added = matthew.slice(5);
+    const props = render({ cards: graphCards(false, [], [], old), treeKey: "t1" });
+    const card = (path: string) => host.querySelector(`[data-graph-card="${path}"]`)!;
+    const before = Object.fromEntries(old.map((f) => [f.path, at(card(f.path))]));
+    const dots = Object.fromEntries([...host.querySelectorAll("[data-graph-anchor]")].map((d) => [d.getAttribute("data-graph-anchor")!, at(d)]));
+    act(() => root.render(<AssetGraphView {...props} cards={graphCards(false, [], [], matthew)} treeKey="t2" />)); // 어셋 창이 폴더를 다시 읽어 3장이 생김
+    old.forEach((f) => near(at(card(f.path)), before[f.path]));
+    for (const [id, p] of Object.entries(dots)) { const d = host.querySelector(`[data-graph-anchor="${id}"]`); if (d) near(at(d), p); }
+    expect(added.map((f) => [card(f.path).classList.contains("fresh"), card(f.path).querySelector(".agv-new")?.textContent])).toEqual(added.map(() => [true, "NEW"]));
+    expect(old.some((f) => card(f.path).classList.contains("fresh"))).toBe(false);
+    click(card(added[0].path));
+    expect(card(added[0].path).classList.contains("fresh")).toBe(false); // 누르면 지운다
+    expect(card(added[1].path).classList.contains("fresh")).toBe(true);
+    // 필터로 줄었다가 다시 보이는 카드(폴더 내용은 그대로 — treeKey 같음)는 새것이 아니다
+    act(() => root.render(<AssetGraphView {...props} cards={graphCards(false, [], [], old)} treeKey="t2" />));
+    act(() => root.render(<AssetGraphView {...props} cards={graphCards(false, [], [], matthew)} treeKey="t2" />));
+    expect([...host.querySelectorAll(".agv-card.fresh")].map((e) => e.getAttribute("data-graph-card")).sort())
+      .toEqual(added.slice(1).map((f) => f.path).sort()); // 아직 안 누른 새 카드 둘만 — 다시 보인 원래 카드·누른 카드는 NEW 아님
+  });
+
+  it("카드 오른쪽 누르기 = 그 카드를 고르고 '원본 위치 열기' 메뉴 — 누르면 탐색기 열기 요청·메뉴 닫힘, Esc 로도 닫힘, 점 위는 메뉴 없음(Jay 11-26 시안)", () => {
+    const cards = graphCards(true, [group("assets/CH/매튜", matthew)], [file("assets/CH/x_바디.png")], []);
+    render({ cards, dirSegments: ["assets", "CH"] });
+    const right = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 300, clientY: 200 })); });
+    const menu = () => document.body.querySelector(".folder-ctx-menu");
+    const fileCard = host.querySelector('[data-graph-card="assets/CH/x_바디.png"]')!;
+    right(fileCard);
+    expect(menu()?.querySelector(".folder-ctx-name")?.textContent).toBe("x_바디.png");
+    expect(fileCard.classList.contains("sel")).toBe(true); // 우클릭한 카드는 고른 것으로
+    const btn = menu()!.querySelector(".folder-ctx-btn") as HTMLElement;
+    press(btn, "pointerdown"); // 실제 마우스처럼 누르기 먼저 — 그래프 판이 초점을 가져가 메뉴가 닫히면 안 된다(격리 크롬에서 클릭이 안 먹던 것)
+    expect(menu()).not.toBeNull();
+    act(() => btn.click());
+    expect(vi.mocked(api.revealAsset)).toHaveBeenLastCalledWith("P", "assets/CH/x_바디.png");
+    expect(menu()).toBeNull();
+    // 폴더 카드 = 그 폴더 · Esc 로 닫힘
+    right(host.querySelector('[data-graph-card="assets/CH/매튜"]')!);
+    expect(menu()?.querySelector(".folder-ctx-name")?.textContent).toBe("매튜");
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(menu()).toBeNull();
+    right(host.querySelector("[data-graph-anchor]")!); // 점 위는 메뉴 없음
+    expect(menu()).toBeNull();
+  });
+
+  it("I 로 들어갔다 U 로 나와도 고른 카드가 그대로 — 곧바로 나와도(300ms 전) 다시 I 로 들어간다(Jay 11-26)", () => {
+    const cards = graphCards(true, [group("assets/CH/매튜", matthew), group("assets/CH/미아", [file("assets/CH/미아/미아_바디.png")])], [], []);
+    const first = render({ cards, dirSegments: ["assets", "CH"] });
+    click(host.querySelector('[data-graph-card="assets/CH/미아"]')!);
+    click(host.querySelector('[data-graph-card="assets/CH/매튜"]')!, { ctrlKey: true }); // 둘 고름 — 마지막에 누른 매튜가 I 의 대상
+    key("i");
+    expect(first.onEnter).toHaveBeenLastCalledWith("assets/CH/매튜");
+    act(() => root.render(<div />)); // 들어가면 어셋 창은 그 자리의 그래프를 새로 그린다(자리 = key)
+    const back = render({ cards, dirSegments: ["assets", "CH"] }); // U 로 나와 같은 자리
+    const sel = (path: string) => host.querySelector(`[data-graph-card="${path}"]`)!.classList.contains("sel");
+    expect([sel("assets/CH/매튜"), sel("assets/CH/미아")]).toEqual([true, true]);
+    act(() => host.querySelector<HTMLElement>(".agv")!.focus()); // 키는 그래프 판으로
+    key("i");
+    expect(back.onEnter).toHaveBeenLastCalledWith("assets/CH/매튜");
+  });
+
+  it("I = 고른 카드 안으로(폴더 들어가기·파일 크게 보기) · U = 한 단계 밖으로(Jay 11-26)", () => {
+    const props = render({ cards: graphCards(true, [group("assets/CH/매튜", matthew)], [file("assets/CH/x.png")], []), dirSegments: ["assets", "CH"] });
+    key("i"); // 고른 카드가 없으면 아무 일도 없다
+    expect([props.onEnter, props.onPreview].map((fn) => vi.mocked(fn).mock.calls.length)).toEqual([0, 0]);
+    click(host.querySelector('[data-graph-card="assets/CH/매튜"]')!);
+    key("i");
+    expect(props.onEnter).toHaveBeenLastCalledWith("assets/CH/매튜");
+    click(host.querySelector('[data-graph-card="assets/CH/x.png"]')!);
+    key("I"); // 대문자(Shift)도 같다
+    expect(props.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({ path: "assets/CH/x.png" }));
+    key("u");
+    expect(props.onEnter).toHaveBeenLastCalledWith("assets");
+  });
+
+  it("400장 넘으면 그리지 않고 안내", () => {
+    const many = Array.from({ length: 401 }, (_, index) => file(`assets/CLIP/c${index}.png`));
+    render({ cards: graphCards(false, [], [], many) });
+    expect(host.querySelector("[data-graph-card]")).toBeNull();
+    expect(host.querySelector(".agv-empty-card")?.textContent).toContain("401");
+  });
+});

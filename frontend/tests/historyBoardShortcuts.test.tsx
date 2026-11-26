@@ -38,15 +38,18 @@ function mount(selected: string[], positions: Record<string, XY>) {
 const press = (key: string, init: KeyboardEventInit = {}) =>
   act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); });
 
-it("선택 없이 a 는 지금 보는 계보의 노드만 자동 자리로 돌린다 — 다른 계보의 수동 배치는 남는다", () => {
+// 자동 정렬 키는 h(11-26 Jay — 전에는 a. A 는 캔버스·어셋 그래프의 '누른 채 끌기 = 줄 맞추기'로 비웠다)
+it("선택 없이 h 는 지금 보는 계보의 노드만 자동 자리로 돌린다 — 다른 계보의 수동 배치는 남는다 · a 는 더 이상 정렬이 아니다", () => {
   const state = mount([], { a: at(1), b: at(2), other: at(9) });
   press("a");
+  expect(state.positions).toEqual({ a: at(1), b: at(2), other: at(9) });
+  press("h");
   expect(state.positions).toEqual({ other: at(9) });
 });
 
 it("선택이 있으면 고른 노드만 돌린다", () => {
   const state = mount(["b"], { a: at(1), b: at(2), other: at(9) });
-  press("a");
+  press("h");
   expect(state.positions).toEqual({ a: at(1), other: at(9) });
 });
 
@@ -60,7 +63,7 @@ it("d 는 길게 눌러도 한 번만 뒤집는다", () => {
 
 // 2026-10-11(7회차): 글자 입력 대상의 판정은 isTypingTarget 하나로. 전엔 INPUT 이면 전부 양보해 체크박스에 초점이 남으면 d·a 가
 //  죽었고, select 는 양보하지 않아 글자 키가 목록 고르기와 보드에 같이 먹었다.
-it("체크박스에 초점이 남아 있어도 d·a 가 먹는다 — 글 칸과 select 에서는 먹지 않는다", () => {
+it("체크박스에 초점이 남아 있어도 d·h(자동 정렬) 가 먹는다 — 글 칸과 select 에서는 먹지 않는다", () => {
   const state = mount(["a"], { a: at(1), b: at(2) });
   const add = (html: string) => {
     const holder = document.createElement("div"); holder.innerHTML = html;
@@ -71,10 +74,10 @@ it("체크박스에 초점이 남아 있어도 d·a 가 먹는다 — 글 칸과
     act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
   const text = add('<input type="text">'); const select = add("<select><option>x</option></select>"); const check = add('<input type="checkbox">');
   try {
-    fire("d", text); fire("a", text); fire("d", select); fire("a", select);
+    fire("d", text); fire("h", text); fire("d", select); fire("h", select);
     expect(toggleDisabledGen).not.toHaveBeenCalled();
     expect(state.positions).toEqual({ a: at(1), b: at(2) });
-    fire("d", check); fire("a", check);
+    fire("d", check); fire("h", check);
     expect(toggleDisabledGen).toHaveBeenCalledTimes(1);
     expect(state.positions).toEqual({ b: at(2) });
   } finally {

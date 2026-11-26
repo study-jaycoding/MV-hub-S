@@ -35,6 +35,8 @@ import { AssetsCrumbBar } from "./assets/AssetsCrumbBar";
 import { AssetsSidebar } from "./assets/AssetsSidebar";
 import { AssetFolderGrid } from "./assets/AssetFolderGrid";
 import { AssetFolderTabs } from "./assets/AssetFolderTabs";
+import { AssetGraphView } from "./assets/graph/AssetGraphView";
+import { graphCards } from "./assets/graph/assetGraphModel";
 import { assetFolderGroups, FOLDER_SORT_FIELDS } from "./assets/assetFolderGroups";
 import { useAssetFolderTabs, type AssetFolderLayout } from "./assets/useAssetFolderTabs";
 import { MountManager } from "./assets/MountManager";
@@ -182,7 +184,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     scale: Number(LS.get("folderScale", "1")) || 1,
     fill: LS.get("folderFit", "cover") !== "contain",
   });
-  const { layout, setLayout, groupByDate, setGroupByDate, scale, setScale, folders: folderMode, setFolders: setFolderMode, masonry, setMasonry } = fileView;
+  const { layout, setLayout, groupByDate, setGroupByDate, scale, setScale, folders: folderMode, setFolders: setFolderMode, masonry, setMasonry,
+    graph: graphView, setGraph: setGraphView } = fileView;
   const { scale: folderScale, setScale: setFolderScale } = folderView;
   const fit = fileView.fill ? "cover" : "contain";
   const folderFit = folderView.fill ? "cover" : "contain";
@@ -356,6 +359,11 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   }, [project, loading, canShowFolders, rememberedFolderMode, showFolders, setFolderMode]);
   const visibleGroups = searchActive || typeFilter || grayOn
     ? folderGroups.groups.filter((group) => group.files.length > 0) : folderGroups.groups;
+  // 어셋 [그래프](Jay 2026-11-25) — 보이는 카드 그대로: 하위 폴더가 있는 폴더면 폴더 카드 + 직접 파일, 아니면 파일(필터·검색이 이미 먹은 목록)
+  const graphMode = graphView && !isResolveLibraryRoot;
+  const graphCardList = useMemo(() => graphMode ? graphCards(canShowFolders, visibleGroups, folderGroups.directFiles, files) : [],
+    [graphMode, canShowFolders, visibleGroups, folderGroups.directFiles, files]);
+  const dirSegments = useMemo(() => dir.replace(/\\/g, "/").split("/").filter(Boolean), [dir]);
 
   // 콘텐츠가 렌더된 뒤 보던 스크롤 위치 복원(같은 폴더/레이아웃/검색일 때만). 고정 높이라 이미지 로드 무관.
   // files.length 에만 의존 → 태그/소스/컬러 등 메타 편집(개수 불변)으로는 스크롤이 튀지 않음.
@@ -867,7 +875,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   useOutsideDragSelect(".assets-grid-wrap", (e) => {
     e.preventDefault(); // 글자 선택·네이티브 드래그 방지(격자 안 경로는 자체 처리)
     onGridMouseDown(e as unknown as React.MouseEvent);
-  }, !showFolders);
+  }, !showFolders && !graphMode);
 
   const enterFolder = useCallback((path: string) => {
     if (!canLeaveCommentRef.current()) return false;
@@ -1175,7 +1183,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
             fileCount={files.length}
             folderMode={showFolders}
             canShowFolders={canShowFolders}
-            onFolderModeChange={(value) => { setFolderMode(value); setFolderModePath(`${project}|${dir}`); setSelected(new Set()); setFocusIdx(-1); }}
+            onFolderModeChange={(value) => { setGraphView(false); setFolderMode(value); setFolderModePath(`${project}|${dir}`); setSelected(new Set()); setFocusIdx(-1); }}
+            graphMode={graphMode}
+            onGraphModeChange={isResolveLibraryRoot ? undefined : (value) => { setGraphView(value); setSelected(new Set()); setFocusIdx(-1); }}
             onToggleColor={toggleColor}
             grayOn={grayOn}
             onToggleGray={() => setGrayOn((v) => !v)}
@@ -1266,6 +1276,16 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
 
           {isResolveLibraryRoot && !loading ? (
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
+          ) : graphMode ? (
+            <AssetGraphView key={place} project={project} place={place} store={LS}
+              centerLabel={dirSegments[dirSegments.length - 1] || project} dirSegments={dirSegments}
+              cards={graphCardList} meta={meta} scale={showFolders ? folderScale : scale} fit={showFolders ? folderFit : fit}
+              tagResetSignal={restoreEpoch} onEnter={enterFolder} onPreview={openPreview}
+              onSetTags={setAssetTagsReplace}
+              onAddTags={(paths, names) => { if (paths.length) bulkTagAdd(paths[0], names, paths); }}
+              onRemoveTags={(paths, names) => { if (paths.length) bulkTagRemove(paths[0], names, paths); }}
+              disabled={disabledAssets} onColor={colorAssets} onToggleDisabled={toggleDisabledAssets} onSource={sourceAssets}
+              onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree} />
           ) : showFolders ? (
             <AssetFolderGrid key={folderGridKey} project={project} groups={visibleGroups}
               directFiles={folderGroups.directFiles} initialSelected={backTo?.key === folderGridKey ? backTo.path : null}
