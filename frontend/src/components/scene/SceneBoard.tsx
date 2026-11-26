@@ -1823,7 +1823,10 @@ export function SceneBoard({
   // applied = 워크플로·배치 불러오기와 [P] 저장의 순번 · layoutApplied = 안쪽 끌기·자동 배치의 순번 — 앞선 '배치 가져오기'만 막고
   //  앞서 놓은 API 교체는 막지 않는다(1C 독립 리뷰 80911ed4 지적 1, 11-26).
   const comfyLoads = useRef({ next: 0, applied: new Map<string, number>(), layoutApplied: new Map<string, number>() }).current;
-  const [insideLayoutFit, setInsideLayoutFit] = useState(0); // 가져오기·자동 배치를 실제로 적용했을 때만 올린다 — 안쪽 화면이 한 번 전체 맞춤
+  // 가져오기·자동 배치를 실제로 적용했을 때만 그 씬·카드의 값을 올린다 — 그 카드의 안쪽 화면만 한 번 전체 맞춤
+  //  (다른 카드의 가져오기가 지금 보는 카드의 카메라를 맞추지 않게 — Codex 1C 합의 2차 지적, 11-26)
+  const [insideLayoutFits, setInsideLayoutFits] = useState<ReadonlyMap<string, number>>(new Map());
+  const bumpInsideLayoutFit = (key: string) => setInsideLayoutFits((prev) => new Map(prev).set(key, (prev.get(key) ?? 0) + 1));
   const comfyLoadKey = (sceneId: string, cardId: string) => `${sceneId}\n${cardId}`;
   // 워크플로를 읽는 중인 카드(키 = comfyLoadKey) — JSON 을 놓거나 ↻ 를 누른 뒤 응답(Comfy 서버 조회, 최대 30초)까지 카드가 그대로라 또
   //  눌렀다(28회차, Jay 결정). 카드는 덮개를 보이고 ↻·실행을 잠근다(새 파일은 계속 받는다 — 규칙 39). 돌고 있는 수는 ref 로 세고 0↔1 에서만
@@ -1879,8 +1882,9 @@ export function SceneBoard({
         const result = importComfyUILayout(raw, expectedContent ?? "", metadata);
         if (!result.layout) { flashMsg(result.message); setInsideLayoutNotice(result.message); return false; }
         if (!commit({ type: "importComfyLayout", cardId, expectedContent: expectedContent!, layout: result.layout })) return false;
-        comfyLoads.applied.set(key, seq);
-        setInsideLayoutFit((tick) => tick + 1);
+        // 배치만 바꿨다 — 배치 전용 순번만 올린다. 앞선 API 교체는 막지 않고, 앞선 배치 가져오기는 위 확인이 막는다(Claude 1C 합의 2차 낮음 1)
+        comfyLoads.layoutApplied.set(key, seq);
+        bumpInsideLayoutFit(key);
         const message = result.message + " · 배치만 가져왔습니다 — 실행은 API 그대로";
         flashMsg(message); setInsideLayoutNotice(message);
         return true;
@@ -4577,10 +4581,10 @@ export function SceneBoard({
           if (commitDocument({ type: "resetComfyLayout", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content! })) {
             comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
             setInsideLayoutNotice("자동 배치로 돌아왔습니다");
-            setInsideLayoutFit((tick) => tick + 1);
+            bumpInsideLayoutFit(comfyLoadKey(scene.id, insideCard.id));
           }
         }}
-        fitEpoch={insideLayoutFit}
+        fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
         candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
         metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
         drivenValues={driveTextParams(insideCard.id, {}, insideCard.comfyCfg.params, cards, edges, refParents)}

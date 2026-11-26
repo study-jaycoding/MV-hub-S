@@ -601,9 +601,29 @@ it("안쪽 끌기 뒤에도 앞서 바깥 카드에 놓은 API 교체는 반영�
   enter();
   pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 40, 30); pointer(nodeTitle("1"), "pointerup", 40, 30);
   expect(cfg().insideLayout?.source).toBe("manual");
+  click(button(inside()!, "자동 배치")); // 자동 배치도 배치 전용 순번만 올린다
+  expect(cfg().insideLayout).toBeUndefined();
   await act(async () => { parses[apiParse].resolve(result("새 출력")); });
   await settle();
-  expect(cfg().content).toBe(next); // 전엔 끌기가 같은 순번을 올려 이 교체가 알림 없이 버려졌다
+  expect(cfg().content).toBe(next); // 전엔 끌기·자동 배치가 같은 순번을 올려 이 교체가 알림 없이 버려졌다
+});
+
+it("나중에 놓은 일반 저장 파일이 성공해도 앞서 놓은 API 교체는 반영된다(Claude 1C 합의 2차 낮음 1)", async () => {
+  await mount();
+  const next = content.replace('"seed":7', '"seed":22');
+  const drop = (text: string, name: string) => {
+    const file = Object.assign(new File([text], name, { type: "application/json" }), { text: async () => text });
+    const zone = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-body')!;
+    act(() => { zone.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { types: ["Files"], files: [file], items: [] } })); });
+  };
+  drop(next, "next.json"); await settle();
+  const apiParse = parses.length - 1; // API 교체 — /parse 응답 전
+  drop(uiLayoutText, "layout.json"); await settle(); // 배치 가져오기는 /parse 없이 바로 반영
+  expect(cfg().insideLayout?.source).toBe("comfyui");
+  await act(async () => { parses[apiParse].resolve(result("새 출력")); });
+  await settle();
+  expect(cfg().content).toBe(next);
+  expect(cfg().insideLayout).toBeUndefined(); // 교체는 지난 워크플로의 배치를 비운다(기존 규칙)
 });
 
 it("보드가 가져오기·자동 배치를 적용했을 때(fitEpoch)만 다시 맞추고, 배치가 바뀌는 것만으로는 맞추지 않는다(Codex 1C 합의 지적)", async () => {
@@ -624,6 +644,30 @@ it("보드가 가져오기·자동 배치를 적용했을 때(fitEpoch)만 다�
   expect(graph.style.transform).toBe(first); // 끌기·되돌리기·수신으로 배치만 바뀐 경우
   render(far, 1);
   expect(graph.style.transform).not.toBe(first); // 보드가 적용을 알렸다
+});
+
+it("다른 카드의 배치 가져오기가 끝나도 지금 보는 카드의 안쪽 카메라는 그대로다(Codex 1C 합의 2차 지적)", async () => {
+  const nativeRect = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.classList.contains("comfy-inside-viewport") ? { x: 0, y: 0, left: 0, top: 0, right: 600, bottom: 350, width: 600, height: 350, toJSON() {} }
+      : nativeRect.call(this);
+  });
+  await mount({ ...initial, cards: [card, { ...card, id: "second", x: 400 }] });
+  let finishRead!: (text: string) => void;
+  const held = new Promise<string>((done) => { finishRead = done; });
+  const file = Object.assign(new File(["{}"], "layout.json", { type: "application/json" }), { text: () => held });
+  const zone = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-body')!;
+  act(() => { zone.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { types: ["Files"], files: [file], items: [] } })); });
+  click(view.container.querySelector('[data-id="second"] [data-comfy-enter]')!); // A 를 읽는 동안 B 로 들어간다
+  act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const moved = graph.style.transform;
+  await act(async () => { finishRead(uiLayoutText); });
+  await settle();
+  const cardCfg = (id: string) => screen.current!.snapshot().cards.find((item) => item.id === id)!.comfyCfg!;
+  expect(cardCfg("comfy").insideLayout?.source).toBe("comfyui"); // A 에는 들어갔다
+  expect(cardCfg("second").insideLayout).toBeUndefined();
+  expect(graph.style.transform).toBe(moved); // B 의 카메라는 맞추지 않는다
 });
 
 it("가운데 단추는 노드 위에서도 화면을 옮긴다(1C 독립 리뷰 지적 6)", async () => {
