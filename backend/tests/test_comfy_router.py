@@ -628,6 +628,12 @@ class InjectParamsFloatTests(unittest.TestCase):
         comfy._inject_params(wf, {"3|denoise": 2, "3|steps": "30"}, lambda: calls.append(1) or self.INFO)
         self.assertEqual((wf["3"]["inputs"]["denoise"], wf["3"]["inputs"]["steps"], calls), (2, 30, []))
 
+    def test_huge_integer_does_not_crash_and_keeps_file_value(self):
+        calls = []
+        wf = self._wf()
+        comfy._inject_params(wf, {"3|steps": 10 ** 400, "3|denoise": 10 ** 400}, lambda: calls.append(1) or self.INFO)
+        self.assertEqual((wf["3"]["inputs"]["steps"], wf["3"]["inputs"]["denoise"], calls), (20, 1, []))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -157,11 +157,9 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   expect(inside()?.textContent).toContain("새 내용");
   key("u");
   enter();
-  expect(dot("1|seed").disabled).toBe(true); // 칸 정보가 오기 전에는 점을 잠근다
   await act(async () => { parses[3].reject(new Error("ComfyUI 꺼짐")); });
   expect(inside()?.querySelectorAll(".comfy-inside-node")).toHaveLength(2);
   expect(inside()?.textContent).toContain("출력 1");
-  expect(dot("1|seed").disabled).toBe(false); // 조회 실패면 칸 이름 그대로 켤 수 있다
 });
 
 it("씬 전환·카드 삭제는 안쪽을 닫고 그 뒤 옛 메타는 새 화면에 나오지 않는다", async () => {
@@ -251,6 +249,9 @@ it("점은 카드 칸과 choices를 만들고 끌 때 수동값은 남기며 Und
 it("비노출 편집은 주황·카드 N개이고 파일과 같은 값은 세지 않으며 ↺는 키를 지운다", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramExposed: [] } }] });
   enter();
+  expect(dot("1|seed").disabled).toBe(true); // 칸 정보가 오기 전에는 점 켜기를 잠근다
+  await act(async () => { parses[0].reject(new Error("ComfyUI 꺼짐")); });
+  expect(dot("1|seed").disabled).toBe(false); // 조회 실패면 칸 이름 그대로 켤 수 있다
   editValue("1|seed", "12");
   expect(cfg().paramValues).toEqual({ "1|seed": 12 });
   expect(row("1|seed").classList.contains("changed")).toBe(true);
@@ -450,7 +451,8 @@ it("첫 카메라는 전체를 여백과 최대 1배율로 맞추고 같은 구�
 it("긴 글 편집 칸 위 휠은 그래프를 확대하지 않고 Shift+Enter 는 줄바꿈, Enter 는 확정이다", async () => {
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const edit = vi.fn();
-  const long = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "가".repeat(120) } } });
+  const long = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "가".repeat(120) } },
+    "2": { class_type: "KSampler", inputs: { steps: 20 } } });
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={long} metadata={{}} candidates={[]}
     flushRef={{ current: null }} onEdit={edit} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
@@ -468,4 +470,24 @@ it("긴 글 편집 칸 위 휠은 그래프를 확대하지 않고 Shift+Enter �
   inputValue(area, "첫 줄\n둘째 줄");
   key("Enter", {}, area);
   expect(edit).toHaveBeenCalledWith("1|text", "첫 줄\n둘째 줄");
+  click(valueButton("2|steps")); // 초점 받은 숫자 칸 위 휠은 값을 바꾸지 않고 그래프를 확대한다
+  const number = row("2|steps").querySelector<HTMLInputElement>('input[type="number"]')!;
+  const numberWheel = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
+  act(() => { number.dispatchEvent(numberWheel); });
+  expect(numberWheel.defaultPrevented).toBe(true);
+  expect(graph.style.transform).not.toBe(before);
+  expect(number.value).toBe("20");
+});
+
+it("칸 정보가 오기 전에는 점 켜기만 잠기고 이미 켠 점은 끌 수 있다", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const expose = vi.fn();
+  const two = JSON.stringify({ "1": { class_type: "Source", inputs: { seed: 7, steps: 20 } } });
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={two} metadata={{}} paramExposed={["1|seed"]}
+    params={[{ key: "1|seed", label: "시드", type: "number", choices: [7, 9] }]} flushRef={{ current: null }}
+    onEdit={vi.fn()} onExpose={expose} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect(dot("1|steps").disabled).toBe(true);
+  expect(dot("1|seed").disabled).toBe(false);
+  click(dot("1|seed"));
+  expect(expose).toHaveBeenCalledWith([], []);
 });

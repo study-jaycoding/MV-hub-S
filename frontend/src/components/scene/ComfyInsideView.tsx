@@ -82,8 +82,10 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   useKeyOwner();
   useModalFocus(rootRef);
   const graph = useMemo(() => parseComfyWorkflow(content), [content]);
-  const shape = comfyLayoutShape(graph, metadata);
-  const layoutKey = JSON.stringify(shape);
+  const { shape, layoutKey } = useMemo(() => {
+    const shape = comfyLayoutShape(graph, metadata);
+    return { shape, layoutKey: JSON.stringify(shape) };
+  }, [graph, metadata]);
   const layoutCache = useRef<{ key: string; nodes: ReturnType<typeof layoutComfyWorkflow> } | null>(null);
   if (layoutCache.current?.key !== layoutKey) layoutCache.current = { key: layoutKey, nodes: layoutComfyWorkflow(shape) };
   const nodes = layoutCache.current.nodes;
@@ -163,7 +165,8 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     if (!viewport) return;
     const onWheel = (event: WheelEvent) => {
       event.stopPropagation();
-      if (event.target instanceof Element && event.target.closest(".comfy-inside-editor")) return; // 긴 글 칸은 제 스크롤
+      // 긴 글 칸만 제 스크롤 — 초점 받은 숫자 칸은 기본 동작에 맡기면 휠로 값이 바뀐다(바깥 보드와 같게 막는다)
+      if (event.target instanceof Element && event.target.closest(".comfy-inside-editor textarea")) return;
       event.preventDefault();
       const rect = viewport.getBoundingClientRect();
       const x = event.clientX - rect.left, y = event.clientY - rect.top;
@@ -252,9 +255,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                     <div data-param-key={key} className={"comfy-inside-input" + (exposed.has(key) ? " exposed" : changed.has(key) ? " changed" : "")}>
                       {input && <>{input.link ? <i className="comfy-inside-socket" style={{ background: color }} />
                         : <button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={exposed.has(key)}
-                          disabled={readOnly || !scalar || media || !candidates} onClick={toggle}
+                          disabled={readOnly || !scalar || media || (!candidates && !exposed.has(key))} onClick={toggle}
                           title={media ? "미디어 입력점은 다음 묶음에서 지원합니다" : !scalar ? "이 값은 편집·노출할 수 없습니다" : readOnly ? "보기 모드"
-                            : !candidates ? "칸 정보를 불러오는 중" : "바깥 카드에 표시"} />}
+                            : !candidates && !exposed.has(key) ? "칸 정보를 불러오는 중" : "바깥 카드에 표시"} />}
                         <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(value)}`}`}>
                           {input.field}{!input.link && (editing === key && !readOnly && driven === undefined && scalar && !media
                             ? <ComfyValueEditor key={`${key}|${content}`} value={value as Value} choices={candidate?.choices}

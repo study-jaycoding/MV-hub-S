@@ -913,7 +913,7 @@ def _media_kind(filename: str) -> Optional[str]:
 def _fractional(val) -> bool:
     try:
         f = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # 10**400 같은 큰 정수는 float 가 못 담는다
         return False
     return math.isfinite(f) and not f.is_integer()
 
@@ -958,12 +958,12 @@ def _coerce(val, like):
         try:
             f = float(val)
             return int(f) if f.is_integer() else like  # 정수칸에 소수가 오면 원값 유지(조용한 절삭 방지)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return like
     if isinstance(like, float):
         try:
             return float(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return like
     return val
 
