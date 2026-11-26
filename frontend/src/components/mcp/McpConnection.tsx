@@ -332,7 +332,7 @@ export function McpConnection(props: McpConnectionProps) {
     const operationScope = captureSubmissionScope(initial.plan.workspace);
     if (busyRef.current) return;
     const releaseScene = beginSceneWork(canvasSceneTarget(initial.plan.scene_id));
-    if (!releaseScene) { setError("? ?? ??? ??? ???."); return; }
+    if (!releaseScene) { setError(t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")); return; }
     busyRef.current = true; setBusy(true); setError("");
     const observation = { plan_id: initial.id, running: true, error: null as string | null };
     execution.current = observation;

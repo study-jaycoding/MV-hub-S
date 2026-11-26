@@ -27,6 +27,50 @@ function storage(): Storage {
   return { get length() { return values.size; }, key: index => [...values.keys()][index] ?? null,
     getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); }, removeItem: key => { values.delete(key); }, clear: () => values.clear() };
 }
+// 문서별 연결이 같은 저장소를 읽고, 트랜잭션은 공유 큐에서 원자적으로 확정된다.
+function sharedIndexedDB() {
+  let saved = new Map<string, unknown>(), tail = Promise.resolve();
+  type Request = { result?: unknown; onsuccess?: () => void };
+  vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const database = { close: () => {}, transaction: () => {
+      const jobs: Array<() => void> = [];
+      let live: Map<string, unknown>, started = false, scheduled = false, committed = false, ended = false;
+      let finish!: () => void;
+      const previous = tail; tail = new Promise<void>(resolve => { finish = resolve; });
+      const tick = () => {
+        if (!started || scheduled || ended) return;
+        scheduled = true;
+        queueMicrotask(() => {
+          scheduled = false;
+          if (ended) return;
+          jobs.shift()?.();
+          if (jobs.length) tick();
+          else if (committed) { ended = true; saved = live; tx.oncomplete?.(); finish(); }
+        });
+      };
+      const request = (read: () => unknown) => {
+        const result: Request = {};
+        jobs.push(() => { result.result = structuredClone(read()); result.onsuccess?.(); }); tick(); return result;
+      };
+      const entries = (range: { lower: string; upper: string }) => [...live].filter(([key]) => key >= range.lower && key <= range.upper).sort(([a], [b]) => a.localeCompare(b));
+      const tx = { durability: "strict", oncomplete: null as (() => void) | null, onabort: null as (() => void) | null,
+        objectStore: () => ({ get: (key: string) => request(() => live.get(key)),
+          getAllKeys: (range: { lower: string; upper: string }) => request(() => entries(range).map(([key]) => key)),
+          getAll: (range: { lower: string; upper: string }) => request(() => entries(range).map(([, value]) => value)),
+          put: (value: unknown, key: string) => request(() => { live.set(key, structuredClone(value)); }),
+          delete: (key: string) => request(() => { live.delete(key); }),
+        }),
+        commit: () => { committed = true; tick(); },
+        abort: () => { ended = true; tx.onabort?.(); finish(); },
+      };
+      void previous.then(() => { live = new Map(saved); started = true; tick(); });
+      return tx;
+    } };
+    const request: { result: typeof database; onsuccess?: () => void } = { result: database };
+    queueMicrotask(() => request.onsuccess?.()); return request;
+  } });
+}
 function enter(realm: Realm) {
   active = realm;
   vi.stubGlobal("window", realm.surface); vi.stubGlobal("sessionStorage", realm.session);
@@ -129,6 +173,51 @@ beforeEach(() => {
 afterEach(() => { for (const item of realms) item.store.resetSceneStoreForTest(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", () => {
+  it.each([false, true])("공유 저장소의 옛 문서 인계를 확정한 뒤 새 문서 준비를 허용해 원본 편집을 지킨다: 저장 거절 %s", async refuse => {
+    sharedIndexedDB();
+    const main = await realm(); await main.popup.claimSceneWriter(); await import("../src/lib/sceneBoot");
+    main.popup.setCanvasReturnRead(main.store.refreshSceneStore);
+    const { child, context } = await childFor(main, "a"); enter(child); await import("../src/lib/sceneBoot");
+    child.store.delaySceneStoreWritesForTest(5000);
+    expect(child.store.applySceneOp(all => {
+      all[bucket] = all[bucket].map(scene => scene.id === "a" ? { ...scene, cards: [{ id: "before-reload", kind: "text", x: 0, y: 0, text: "kept" }] } : scene);
+      return { write: true, value: null };
+    }).ok).toBe(true);
+    main.store.delaySceneStoreWritesForTest(800);
+    main.store.failSceneStoreWritesForTest(refuse);
+    child.surface.close(); enter(main);
+    expect(main.store.sceneStoreHasPending()).toBe(true);
+    const next = await realm(child.surface.name, child.surface.location.href, child.session);
+    Object.defineProperty(next.surface, "opener", { configurable: true, value: main.surface });
+    const nextContext = next.popup.currentSceneWindow()!;
+    expect(nextContext).toMatchObject({ windowId: context.windowId, handoffId: context.handoffId });
+    expect(nextContext.documentId).not.toBe(child.popup.currentSceneWindow()!.documentId);
+    let ready: boolean | undefined;
+    const claiming = next.popup.claimSceneWindow().then(value => { ready = value; return value; });
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    expect(ready).toBeUndefined(); enter(next); expect(next.popup.ownsScene(target("a"))).toBe(false);
+    enter(main); await vi.advanceTimersByTimeAsync(2000);
+    if (refuse) {
+      await deliver(); enter(main); await vi.advanceTimersByTimeAsync(1000); await deliver(); enter(main);
+      expect(await claiming).toBe(false);
+      expect(main.popup.acceptsSceneHandover(child.popup.currentSceneWindow()!)).toBe(true);
+      expect(main.popup.acceptsSceneHandover(nextContext)).toBe(false);
+      enter(next); expect(next.popup.ownsScene(target("a"))).toBe(false);
+      return;
+    }
+    expect(await claiming).toBe(true);
+    enter(next); expect(await next.store.refreshSceneStore()).toBe(true);
+    expect(next.store.readConfirmedBucket(bucket).map(scene => scene.id)).toEqual(["a", "b"]);
+    expect(next.store.readConfirmedBucket(bucket)[0].cards[0]?.id).toBe("before-reload");
+    enter(main); expect(await main.store.refreshSceneStore()).toBe(true);
+    expect(main.store.sceneStoreConflicts()).toHaveLength(0);
+    expect(main.popup.acceptsSceneHandover(nextContext)).toBe(true);
+    expect(main.popup.acceptsSceneHandover(context)).toBe(false);
+    const readyPort = (main.surface as unknown as { __mvhubCanvasMemory: { ready: (context: SceneWindowContext) => Promise<boolean> } }).__mvhubCanvasMemory;
+    expect(await readyPort.ready(child.popup.currentSceneWindow()!)).toBe(false);
+    expect(await readyPort.ready({ ...nextContext, windowId: "other-window" })).toBe(false);
+    expect(await readyPort.ready({ ...nextContext, handoffId: "old-handoff" })).toBe(false);
+  });
   function hub(main: Realm, generation = "g") {
     let status: WriterStatus = { boot_id: "boot", account_epoch: 1, writer: null, handoff: null };
     network.mockImplementation(async (_url: string, init: RequestInit) => {

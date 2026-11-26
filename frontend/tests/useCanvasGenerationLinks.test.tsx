@@ -9,6 +9,7 @@ import type { Scene, SceneCard } from "../src/lib/scenes";
 import { prepareCanvasGenerationLinks, type CanvasGenerationLink } from "../src/lib/canvasGenerationRecovery";
 import { useCanvasGenerationLinks } from "../src/lib/useCanvasGenerationLinks";
 import { executeSceneGenerationBatch } from "../src/lib/sceneGenerationSubmission";
+import * as popup from "../src/lib/popupWindows";
 
 const io = vi.hoisted(() => ({
   scenes: [] as Scene[],
@@ -95,6 +96,58 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  Reflect.deleteProperty(navigator, "locks");
+});
+
+it.each(["returned", "reacquired"])("복구 응답은 조회한 씬의 같은 소유 회차에만 적용한다: %s", async mode => {
+  vi.stubGlobal("BroadcastChannel", undefined);
+  let held = mode === "returned";
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    query: async () => ({ held: held ? [{ name: popup.sceneWindowLock(popup.canvasSceneTarget("scene-a")) }] : [] }),
+    request: () => new Promise(() => {}),
+  } });
+  const mine = link(), other = { ...link("other"), scene_id: "scene-b" };
+  io.scenes = [scene(prepareCanvasGenerationLinks([card()], [mine], Date.now() - 180_000).cards),
+    { ...scene(prepareCanvasGenerationLinks([card()], [other]).cards), id: "scene-b" }];
+  const before = currentCard();
+  await popup.findSceneWindows();
+  const response = deferred<{ links: CanvasGenerationLink[] }>();
+  io.resolve.mockReturnValueOnce(response.promise).mockImplementation(() => new Promise(() => {}));
+  await show(true);
+  expect(io.resolve.mock.calls[0][0]).toEqual(mode === "returned" ? [other.attempt_id] : [mine.attempt_id, other.attempt_id]);
+  if (mode === "reacquired") { held = true; await act(async () => { await popup.findSceneWindows(); }); }
+  held = false;
+  await act(async () => { await popup.findSceneWindows(); await vi.advanceTimersByTimeAsync(301); });
+  expect(popup.ownsScene(popup.canvasSceneTarget("scene-a"))).toBe(true);
+  await act(async () => { response.resolve({ links: mode === "returned" ? [] : [mine] }); });
+  expect(currentCard()).toBe(before);
+  expect(currentCard().pendingGenerationAttempts?.[0].attemptId).toBe(mine.attempt_id);
+  expect(currentCard().genIds).toEqual([mine.generation_id]);
+  Reflect.deleteProperty(navigator, "locks");
+});
+
+it.each(["resolved", "discarded", "pending", "refused"])("응답 유실 뒤 복구는 끝난 시도의 작업만 해제한다: %s", async outcome => {
+  vi.stubGlobal("BroadcastChannel", undefined);
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { query: async () => ({ held: [] }), request: () => new Promise(() => {}) } });
+  const store = await import("../src/lib/sceneStore");
+  await store.initSceneStore(() => ({ "local::_none": io.scenes }), null, () => true);
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  const mine = link();
+  try {
+    await show();
+    const preparing = links.prepareCanvasGenerationBatch("scene-a", ["card-a"], [mine]);
+    io.persisted = io.scenes;
+    expect(await preparing).toEqual([mine]);
+    expect(await popup.openSceneWindow(popup.canvasSceneTarget("scene-a"))).toEqual({ ok: false, reason: "busy" });
+    if (outcome === "discarded") await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+    io.resolve.mockResolvedValue({ links: outcome === "resolved" || outcome === "refused" ? [mine] : [] });
+    if (outcome === "refused") patch.mockImplementationOnce(() => false);
+    await show(true);
+    const unfinished = outcome === "pending" || outcome === "refused";
+    expect(currentCard().pendingGenerationAttempts?.length ?? 0).toBe(unfinished ? 1 : 0);
+    expect(await popup.openSceneWindow(popup.canvasSceneTarget("scene-a"))).toEqual({ ok: false, reason: unfinished ? "busy" : "blocked" });
+    if (outcome === "pending") act(() => links.discardCanvasGeneration(mine));
+  } finally { act(() => links.discardCanvasGeneration(mine)); store.resetSceneStoreForTest(); opened.mockRestore(); }
 });
 
 it("확정 실패는 빈 링크를 돌려주고 자신이 만든 표식만 걷는다", async () => {

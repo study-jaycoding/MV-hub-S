@@ -10,7 +10,7 @@ import {
   type CanvasGenerationLink, type CanvasGenerationTarget,
 } from "./canvasGenerationRecovery";
 import { seedPending } from "./sceneRecentDoneStore";
-import { beginSceneWork, canvasSceneTarget, isCanvasFloating, ownsScene, subscribeSceneWindows } from "./popupWindows";
+import { beginSceneWork, canvasSceneTarget, isCanvasFloating, ownsScene, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
 
 interface Args {
   authReady: boolean;
@@ -140,6 +140,9 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
           ),
         );
         if (!attempts.length) return;
+        const queried = new Map(attempts.map(({ scene }) => [scene.id, sceneOwnershipToken(canvasSceneTarget(scene.id))]));
+        const stillOwned = (sceneId: string) => ownsScene(canvasSceneTarget(sceneId))
+          && queried.get(sceneId) === sceneOwnershipToken(canvasSceneTarget(sceneId));
         // 숨은 창에선 서버를 찌르지 않는다(앱의 다른 폴러와 같은 규칙 — useSceneGenData·
         // useSyncStatus 참고). ★탭이 아니라 '창이 보이는가'로만 쉰다: 이건 표시용 조회가 아니라
         // 생성 시도 이어붙이기라 캔버스 탭 밖에서도 돌아야 한다.
@@ -166,7 +169,7 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
           const resolvedAttemptIds = new Set(resolved.links.map((link) => link.attempt_id));
           const orphanLinks = attempts
             .filter(({ scene, attempt }) =>
-              ownsScene(canvasSceneTarget(scene.id)) && existing.has(attempt.generationId) && !resolvedAttemptIds.has(attempt.attemptId),
+              stillOwned(scene.id) && existing.has(attempt.generationId) && !resolvedAttemptIds.has(attempt.attemptId),
             )
             .map(({ scene, card, attempt }) => ({
               attempt_id: attempt.attemptId,
@@ -179,9 +182,14 @@ export function useCanvasGenerationLinks({ authReady, scenes, canvasDocument, se
             : { links: [] };
           if (!alive || accountNamespace !== getAccountNamespace()) return;
           const recoveryLinks = [...resolved.links, ...repaired.links];
-          for (const scene of listScenes(null)) {
-            if (!ownsScene(canvasSceneTarget(scene.id))) continue;
-            canvasDocument.commit({ accountNamespace, sceneId: scene.id }, { type: "reconcileGenerations", links: recoveryLinks, now: Date.now() });
+          for (const sceneId of queried.keys()) {
+            if (!stillOwned(sceneId)) continue;
+            const target = { accountNamespace, sceneId };
+            const receipt = canvasDocument.commit(target, { type: "reconcileGenerations", links: recoveryLinks, now: Date.now() });
+            if (!receipt.queued) continue;
+            const pending = new Set(canvasDocument.snapshot(target)?.cards.flatMap(card =>
+              (card.pendingGenerationAttempts ?? []).map(attempt => attempt.generationId)));
+            for (const { scene, attempt } of attempts) if (scene.id === sceneId && !pending.has(attempt.generationId)) finishGeneration(attempt.generationId);
           }
         } catch {
           // 백엔드가 아직 시작 중이거나 일시 끊김이면 표식을 그대로 두고 다음 주기에 재확인한다.

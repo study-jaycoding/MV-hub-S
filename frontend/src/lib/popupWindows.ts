@@ -910,9 +910,13 @@ async function acceptSceneReady(context: SceneWindowContext): Promise<boolean> {
   const state = sceneWindowStates.get(sceneKey(context));
   if (state && state.context.windowId !== "unknown" && (state.context.windowId !== context.windowId || state.context.handoffId !== context.handoffId)) return false;
   if (state && state.context.documentId !== context.documentId && (context.documentSequence ?? 0) <= (state.context.documentSequence ?? 0)) return false;
-  const current = registerSceneWindow(context), generation = sceneLeaseGeneration(context.bucket);
+  const generation = sceneLeaseGeneration(context.bucket);
   const saved = await ((window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT]?.settled(context) ?? Promise.resolve(false));
-  return saved && sceneWindowStates.get(sceneKey(context)) === current && generation === sceneLeaseGeneration(context.bucket) && !canvasFollower;
+  if (!saved || sceneWindowStates.get(sceneKey(context)) !== state || generation !== sceneLeaseGeneration(context.bucket)
+    || canvasFollower || canvasFloating || sceneWindowsCollecting || context.account !== getAccountNamespace()) return false;
+  // 옛 문서의 접수된 인계를 먼저 확정해야 재생에서 새 문서의 옛 창 사본으로 갈라지지 않는다.
+  registerSceneWindow(context);
+  return true;
 }
 export async function openSceneWindow(target: SceneTarget, handoff?: (context: SceneWindowContext) => CanvasHandoff, rect?: WindowRect): Promise<SceneWindowOpenResult> {
   if (isCanvasWindow()) return { ok: false, reason: "unavailable" };

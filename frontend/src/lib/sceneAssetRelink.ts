@@ -12,6 +12,7 @@ export { relinkCards, applyRelink, relinkKey, type RelinkTarget } from "../featu
 // 찾는다 — 이름만 같은 것으로는 잇지 않는다(2026-09-29). 여기서는 받은 것만 반영한다 — 묻지 않는다.
 import { api } from "../api";
 import { getAccountNamespace } from "./accountScope";
+import { t } from "./i18n";
 import { beginSceneWork, canvasSceneTarget, ownsScene, sceneOwnershipToken } from "./popupWindows";
 const ownedScenes = () => listScenes(null).filter(scene => ownsScene(canvasSceneTarget(scene.id)));
 import {
@@ -839,7 +840,7 @@ export interface FindSummary extends FindCounts {
  */
 export function findSceneAssetRefs(sceneId: string, hooks: RelinkHooks, signal?: AbortSignal): Promise<FindSummary> {
   const release = beginSceneWork(canvasSceneTarget(sceneId));
-  if (!release) return Promise.reject(new Error("? ?? ??? ????? ?? ???."));
+  if (!release) return Promise.reject(new Error(t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")));
   const cut = autoAbort;
   cut?.abort();
   const run = exclusive(async () => {
@@ -870,7 +871,7 @@ export function findSceneAssetRefs(sceneId: string, hooks: RelinkHooks, signal?:
       pruneVerdicts();
     }
     return summary(false);
-  });
+  }).finally(release);
   // 끊은 자동 복구가 못 다 물은 것(도는 중 새로 들어와 다음 바퀴를 기다리던 참조 포함)은 단추 뒤에 한 번 더 돈다(Codex P1)
   if (cut) void run.finally(() => relinkSceneAssetRefs(hooks)).catch(() => undefined);
   return run;

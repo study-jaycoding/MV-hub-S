@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Scene } from "../src/lib/scenes";
 import type { CanvasDocumentPort } from "../src/features/canvas/session";
-const io = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock("../src/api", () => ({ api: { getGeneration: io.get } }));
+const io = vi.hoisted(() => ({ get: vi.fn(), locate: vi.fn() }));
+vi.mock("../src/api", () => ({ api: { getGeneration: io.get, locateAssets: io.locate } }));
 const bucket = "local::_none", origin = { hub_id: "hub", device_id: "device" };
 const target = (sceneId: string) => ({ account: "local", bucket, sceneId });
 let store: typeof import("../src/lib/sceneStore"), popup: typeof import("../src/lib/popupWindows");
@@ -38,6 +38,33 @@ const api = () => ({ canvasOrigin: vi.fn(async () => origin),
 });
 
 describe("배경 작업의 조회·저장·ACK/complete 경계", () => {
+  it.each(["success", "failure", "abort"])("레퍼런스 찾기는 %s 뒤 씬 이동 제한을 푼다", async outcome => {
+    store.applySceneOp(all => {
+      all[bucket] = all[bucket].map(scene => scene.id === "a" ? { ...scene, cards: [{ id: "ref", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "asset:imports|a.png" }] }] } : scene);
+      return { write: true, value: null };
+    });
+    await store.settleSceneStoreForTest();
+    let resolve!: (reply: unknown) => void, reject!: (reason: unknown) => void;
+    io.locate.mockReturnValue(new Promise((yes, no) => { resolve = yes; reject = no; }));
+    const controller = new AbortController();
+    const { findSceneAssetRefs } = await import("../src/lib/sceneAssetRelink");
+    const result = findSceneAssetRefs("a", {}, controller.signal).then(value => value, error => error);
+    await Promise.resolve();
+    expect(io.locate).toHaveBeenCalledOnce();
+    expect(await popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "busy" });
+    if (outcome === "success") resolve({ fixed: [], unresolved: [], missing: [], local: [] });
+    else { if (outcome === "abort") controller.abort(); reject(new Error("locate failed")); }
+    const finished = await result;
+    if (outcome === "failure") expect(finished).toBeInstanceOf(Error);
+    else expect(finished.aborted).toBe(outcome === "abort");
+    expect(await popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "blocked" });
+  });
+  it("다른 창에 있는 씬의 레퍼런스 찾기는 읽을 수 있는 안내로 거절한다", async () => {
+    await detach("a");
+    const { findSceneAssetRefs } = await import("../src/lib/sceneAssetRelink");
+    await expect(findSceneAssetRefs("a", {})).rejects.toThrow("씬이 다른 창에 열려 있습니다");
+    expect(io.locate).not.toHaveBeenCalled();
+  });
   it.each(["held", "absent", "failed"] as const)("부모가 닫힌 통째 창도 현재 메인 잠금을 확인한 뒤 pause를 푼다: %s", async state => {
     vi.useFakeTimers();
     window.name = "contenthub-canvas";
