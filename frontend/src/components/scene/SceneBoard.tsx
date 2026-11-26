@@ -114,7 +114,7 @@ import {
   type SaveComfyOptions,
   type SaveComfyResult,
 } from "../../lib/useSceneComfyExecution";
-import { useT } from "../../lib/i18n";
+import { getLang, useT } from "../../lib/i18n";
 import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project } from "../../types";
 import { SceneMinimap } from "./SceneMinimap";
 import { NodeTip } from "./NodeTip";
@@ -623,6 +623,7 @@ export function SceneBoard({
   escBlocked = false,
 }: Props) {
   const t = useT(); // 언어(한/영) — View 노드 헤더 등 라벨 치환. 언어 변경 시 즉시 리렌더.
+  const lang = getLang(); // t 는 늘 같은 함수라 기억 조건이 못 본다 — 그림판(gpuModel)이 번역 글자를 구워 두므로 언어 값을 조건에 넣는다(Codex 묶음 검토 01a21695)
   // 최초 마운트에도 박제된 running 을 치유해 시작(effect 전 첫 페인트에 '생성중' 잔상 방지).
   const [cards, setCardsNow] = useState<SceneCard[]>(() => settleComfyRunning(scene.cards, comfyRunningIn(getAccountNamespace(), scene.id)));
   const sceneIdRef = useRef(scene.id);
@@ -3359,7 +3360,7 @@ export function SceneBoard({
   }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
     fill, refWorkspaceId, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, folderSel, comfyWaitingIds, genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, hideFailed, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts]);
+    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
     if (!gpuView) return [];

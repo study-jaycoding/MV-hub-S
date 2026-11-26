@@ -1,5 +1,7 @@
 import { preparedFixture } from "./preparedSubmissionFixture";
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -159,7 +161,9 @@ describe.each(["ko", "en"] as const)("생성 오류 실제 UI — %s", (lang) =>
         expect(issue).not.toBeNull();
         await render(<GenerationCard {...libraryProps(g)} layout={layout} tab={tab} />);
         const tile = required(".thumb-placeholder");
-        expect(tile.textContent).toBe(issue.title);
+        // 제출 확인 필요({} = recovery_required)는 확인 쪽지 — 둘째 줄이 원인 제목(Jay 2026-11-26)
+        const shown = g.execution_phase === "recovery_required" ? required(".recovery-memo-sub").textContent : tile.textContent;
+        expect(shown).toBe(issue.title);
         expect(tile.title).toContain(issue.action);
         expect(tile.textContent).not.toContain("HF 확인");
       }
@@ -201,15 +205,19 @@ describe.each(["ko", "en"] as const)("생성 오류 실제 UI — %s", (lang) =>
     for (const patch of [{}, { status: "failed" as const, execution_phase: "failed" as const }]) {
       const g = generation(patch);
       const issue = generationIssueFor(g.status, g.error, g.execution_phase)!;
+      // 제출 확인 필요({})는 세 화면 모두 확인 쪽지 — 원인 제목은 둘째 줄(.recovery-memo-sub), 실패는 종전 글자
+      const recovery = g.execution_phase === "recovery_required";
+      const shownIn = (box: HTMLElement) => recovery ? box.querySelector(".recovery-memo-sub")?.textContent : box.textContent;
       await render(<CanvasGenerationCard {...canvasProps(g)} />);
-      expect(required(".scene-card-genbody").textContent).toBe(issue.title);
+      expect(shownIn(required(".scene-card-genbody"))).toBe(issue.title);
       expect(required(".scene-card-genbody").title).toContain(issue.action);
+      expect(container.querySelector(".scene-genloading-logo")).toBeNull();
       await render(<SceneVariantPopup {...variantProps(g)} />);
       const result = required(".scene-varwin .thumb-placeholder");
-      expect(result.textContent).toBe(issue.title);
+      expect(shownIn(result)).toBe(issue.title);
       expect(result.title).toContain(issue.action);
       await render(<HistoryBoardNode {...historyProps(g)} />);
-      expect(required(".linb-ph").textContent).toBe(issue.title);
+      expect(shownIn(required(".linb-ph"))).toBe(issue.title);
       expect(required(".linb-ph").title).toContain(issue.action);
     }
   });
@@ -262,7 +270,8 @@ it("잔액 부족은 그룹 한도와 다른 카드·정보 제목을 표시한�
 it("이유가 불명확한 기존 보류도 중립 제출 확인 안내와 원문을 보존한다", async () => {
   const g = generation({ error: "HF 확인 필요 — 외부 제출 여부 불명확" });
   await render(<GenerationCard {...libraryProps(g)} />);
-  expect(required(".thumb-placeholder").textContent).toBe("제출 확인 필요");
+  expect(required(".recovery-memo-title").textContent).toBe("제출 여부 미확인");
+  expect(required(".recovery-memo-sub").textContent).toBe("자동 재실행 안 함");
   await render(<InfoPopup target={{ kind: "generation", gen: g, x: 0, y: 0 }} onClose={noop} onPreview={noop} />);
   expect(required(".info-recovery-label").textContent).toContain("제출 확인 필요");
   expect(required(".info-error-details").textContent).toContain(g.error);
@@ -326,7 +335,8 @@ it("메모된 히스토리 카드와 정보창도 언어 변경 즉시 원인 �
   expect(required(".linb-ph").textContent).toContain("크레딧");
   act(() => setLang("en"));
   const issue = generationIssueFor(g.status, g.error, g.execution_phase)!;
-  expect(required(".linb-ph").textContent).toBe(issue.title);
+  expect(required(".linb-ph .recovery-memo-sub").textContent).toBe(issue.title);
+  expect(required(".linb-ph .recovery-memo-title").textContent).toBe("Submission unconfirmed");
   expect(required(".info-recovery-label").textContent).toContain(issue.title);
   expect(required(".info-error-details > summary").textContent).toBe("Original error");
 });
@@ -401,6 +411,97 @@ it("자동 확인 불가(unreachable)는 관측 사실과 정리 방법만 보�
   expect(panel.textContent).toContain("자동 재실행 안 함 · 제출 확인 필요");
   expect(container.querySelector(".info-recovery-btn")).toBeNull();
   expect(requeue).not.toHaveBeenCalled();
+});
+
+// Jay 2026-11-26 "실제 생성이랑 헷갈린다" → 시안 A(확인 쪽지). 판별은 정보창과 같은 execution_phase 기준.
+describe("제출 확인 필요 카드 = 확인 쪽지", () => {
+  const unclassified = "HF 확인 필요 — 외부 제출 여부 불명확";
+
+  it("생성 중 로고·맥동 없이 쪽지를 그리고, 진짜 생성 중 카드는 로고 그대로다", async () => {
+    await render(<GenerationCard {...libraryProps(generation({ error: unclassified }))} />);
+    expect(required(".thumb-placeholder").classList).toContain("recovery");
+    expect(container.querySelector(".gen-comfy-logo")).toBeNull();
+    expect(required(".recovery-memo-q").textContent).toBe("?");
+    expect(container.querySelector(".recovery-memo-note")).toBeNull(); // 결론 없음 = 줄 없음('자동 확인 중'은 보장 못 함)
+    await render(<GenerationCard {...libraryProps(generation({ execution_phase: "tracking", error: null }))} />);
+    expect(container.querySelector(".gen-comfy-logo")).not.toBeNull();
+    expect(container.querySelector(".recovery-memo")).toBeNull();
+  });
+
+  it.each([
+    ["no_match", "외부 작업 못 찾음 · 직접 확인", ""],
+    ["multiple", "후보 여러 개 · Higgsfield 에서 확인", "tone-info"],
+    ["unreachable", "자동 확인 불가 · 필요 없으면 지우기", "tone-warn"],
+    ["unique", "작업 후보 발견 · 연결 확인 필요", "tone-info"],
+  ] as const)("조사 결론 %s 는 '%s' 한 줄", async (probe, note, tone) => {
+    await render(<GenerationCard {...libraryProps(generation({ error: unclassified, recovery_probe_status: probe }))} />);
+    const line = required(".recovery-memo-note");
+    expect(line.textContent).toBe(note);
+    if (tone) expect(line.classList).toContain(tone);
+    expect(container.textContent).not.toContain("고르기"); // 정보창에 후보 고르기 기능이 없다(Codex)
+  });
+
+  it("그림이 있는 복구 카드는 그림을 가리지 않고 배지가 쪽지 제목·결론을 말한다(Codex 묶음 검토 B-1)", async () => {
+    const image = [{ id: "a", generation_id: "issue-fixture", type: "image" as const, file_path: "/fixture.png", thumbnail_path: "/fixture.png", source_url: null, cached: false }];
+    for (const status of ["running", "failed"] as const) {
+      await render(<GenerationCard {...libraryProps(generation({ status, error: unclassified, recovery_probe_status: "unreachable", assets: image }))} />);
+      const pill = required(".status-pill");
+      expect(pill.classList).toContain("recovery");
+      expect(pill.textContent).toBe("제출 여부 미확인자동 확인 불가 · 필요 없으면 지우기");
+      expect(required(".status-pill-note").textContent).toBe("자동 확인 불가 · 필요 없으면 지우기");
+      expect(container.querySelector(".recovery-memo")).toBeNull(); // 그림 자리는 그대로
+      expect(container.querySelector(".card.st-failed")).toBeNull();
+    }
+  });
+
+  it("CSS — 쪽지·복구 배지 규칙은 같은 명시도의 실패 빨강 규칙보다 뒤에 있다(앞이면 실패로 끝난 복구가 빨갛게 — Codex 재확인)", () => {
+    const css = readFileSync(new NodeURL("../src/styles/generations.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const at = (rule: string) => { const i = css.indexOf(rule); expect(i, rule).toBeGreaterThanOrEqual(0); return i; };
+    expect(at(".status-pill.recovery {")).toBeGreaterThan(at(".status-pill.status-failed,"));
+    expect(at(".thumb-placeholder.recovery {")).toBeGreaterThan(at(".thumb-placeholder.status-nsfw::before"));
+  });
+
+  it("실패로 끝난 복구 카드도 빨간 ⚠·빨간 틀이 아니라 쪽지다 — 그냥 실패는 종전대로", async () => {
+    await render(<GenerationCard {...libraryProps(generation({ status: "failed", error: unclassified }))} />);
+    expect(required(".thumb-placeholder").classList).toContain("recovery");
+    expect(container.querySelector(".card.st-failed")).toBeNull();
+    await render(<GenerationCard {...libraryProps(generation({ status: "failed", execution_phase: "failed", error: unclassified }))} />);
+    expect(required(".thumb-placeholder").classList).not.toContain("recovery");
+    expect(container.querySelector(".card.st-failed")).not.toBeNull();
+  });
+
+  // Jay 2026-11-26 "휴지통 카드도 '생성 중' 안 보이게" — 휴지통 값은 지울 때의 사진(execution_phase 없음, 상태 갱신 안 함)
+  it("휴지통 카드(지운 running·pending)는 생성 중 로고·글자 없이 '완료 전에 지움' — 지우지 않은 생성 중은 그대로", async () => {
+    for (const status of ["running", "pending"] as const) {
+      await render(<GenerationCard {...libraryProps(generation({ status, execution_phase: null, error: unclassified, deleted: true }))} />);
+      const tile = required(".thumb-placeholder");
+      expect(tile.classList).toContain("stopped");
+      expect(container.querySelector(".gen-comfy-logo")).toBeNull();
+      expect(tile.textContent).toBe("완료 전에 지움");
+      expect(tile.title).toBe("생성이 끝나기 전에 지운 카드입니다. 휴지통에서는 진행 상태를 확인하지 않습니다.");
+    }
+    const image = [{ id: "a", generation_id: "issue-fixture", type: "image" as const, file_path: "/fixture.png", thumbnail_path: "/fixture.png", source_url: null, cached: false }];
+    await render(<GenerationCard {...libraryProps(generation({ execution_phase: null, deleted: true, assets: image }))} />);
+    expect(required(".status-pill").textContent).toBe("완료 전에 지움");
+    // 단계가 오는 지운 카드(메인 soft delete)는 확인 쪽지가 먼저 · 지우지 않은 생성 중은 로고
+    await render(<GenerationCard {...libraryProps(generation({ error: unclassified, deleted: true }))} />);
+    expect(container.querySelector(".recovery-memo")).not.toBeNull();
+    await render(<GenerationCard {...libraryProps(generation({ execution_phase: "tracking", error: null, deleted: false }))} />);
+    expect(container.querySelector(".gen-comfy-logo")).not.toBeNull();
+    expect(container.querySelector(".thumb-stopped")).toBeNull();
+  });
+
+  it("캔버스 노드 — Hide failed 는 실패로 끝난 복구 카드만 흐린다(뜻 그대로)", async () => {
+    const canvas = (g: Generation) => {
+      const props = canvasProps(g);
+      return <CanvasGenerationCard {...props} hist={{ ...props.hist, hideFailed: true }} />;
+    };
+    await render(canvas(generation({ error: unclassified })));
+    expect(required(".scene-genrecovery").classList).not.toContain("dimmed");
+    await render(canvas(generation({ status: "failed", error: unclassified })));
+    expect(required(".scene-genrecovery").classList).toContain("dimmed");
+    expect(container.querySelector(".scene-genfail")).toBeNull();
+  });
 });
 
 // 19회차(조작 규칙 46): 정보 창은 다른 카드를 열어도 그대로 떠서 대상만 바뀐다. 앞 카드의 크레딧·생성 시간을 걷는 일이 '그린 뒤'로 밀려,

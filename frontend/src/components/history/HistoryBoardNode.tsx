@@ -3,7 +3,7 @@ import { APP_EVENTS, dispatchAppEvent } from "../../lib/appEvents";
 import { DRAG_TYPES } from "../../lib/dragTypes";
 import { downloadGeneration, downloadName } from "../../lib/download";
 import { thumbOf } from "../../lib/media";
-import { generationStatusLabelFor, generationStatusTitle } from "../../lib/generationDisplay";
+import { generationStatusLabelFor, generationStatusTitle, isRecoveryRequired } from "../../lib/generationDisplay";
 import { useT } from "../../lib/i18n";
 import { getBinding, prettyBinding } from "../../lib/shortcuts";
 import { inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
@@ -12,6 +12,7 @@ import type { Generation, InfoTarget, PreviewTarget } from "../../types";
 import { MediaThumbnail } from "../MediaThumbnail";
 import { ReviewPicker } from "../generation/ReviewPicker";
 import { FinalStar } from "../generation/reviewOptions";
+import { RecoveryMemo } from "../generation/RecoveryMemo";
 import { InfoIcon } from "../common/ViewIcons";
 import { isDraftGeneration } from "../../lib/seedanceDraft";
 
@@ -145,11 +146,14 @@ export const HistoryBoardNode = memo(function HistoryBoardNode(props: (ViewProps
         src={asset?.file_path}
         keep // 씬을 다시 열 때 그림이 늦게 차지 않게(lib/keptThumbs)
         fallback={
-          <span className={"linb-ph status-" + generation.status} title={generationStatusTitle(
+          <span className={"linb-ph status-" + generation.status + (isRecoveryRequired(generation) ? " recovery" : "")} title={generationStatusTitle(
             generation.status, generation.error, generation.execution_phase, generation.provider_status,
             generation.last_checked_at, generation.next_check_at,
           )}>
-            {generationStatusLabelFor(generation.status, generation.error, generation.execution_phase)}
+            {/* 제출 확인 필요 — 라이브러리 카드와 같은 확인 쪽지(Jay 2026-11-26) */}
+            {isRecoveryRequired(generation)
+              ? <RecoveryMemo gen={generation} compact />
+              : generationStatusLabelFor(generation.status, generation.error, generation.execution_phase)}
           </span>
         }
       />

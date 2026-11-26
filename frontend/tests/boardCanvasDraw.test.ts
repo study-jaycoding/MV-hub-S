@@ -214,6 +214,20 @@ describe("생성", () => {
     expect(s.texts()).toContain("Last viewed");
   });
 
+  it("제출 확인 필요 = 확인 쪽지(Jay 2026-11-26) — 로고 없이 ?·제목·결론, Hide failed 는 실패로 끝난 것만 흐린다", () => {
+    const recovery = (status: string) => gen("x", { status, execution_phase: "recovery_required", error: "HF 확인 필요", recovery_probe_status: "unreachable", assets: [] });
+    const item = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: recovery("running") } as never, hideFailed: true }))!;
+    expect(item).toMatchObject({ state: "recovery", label: "제출 여부 미확인", sub: "자동 재실행 안 함", note: "자동 확인 불가 · 필요 없으면 지우기", dim: false });
+    expect(boardItemSources(item)).toHaveLength(0); // 생성 중 로고를 불러오지 않는다
+    const r = recorder();
+    drawBoardItem(r.g, item, () => img);
+    expect(r.count("drawImage")).toBe(0);
+    expect(r.texts()).toEqual(expect.arrayContaining(["?", "제출 여부 미확인", "자동 재실행 안 함", "자동 확인 불가 · 필요 없으면 지우기"]));
+    const failed = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: recovery("failed") } as never, hideFailed: true }))!;
+    expect(failed).toMatchObject({ state: "recovery", dim: true });
+    expect(state(card({ genId: "x" }), { genData: { x: gen("x", { status: "running", execution_phase: "tracking" }) } as never })).toBe("loading");
+  });
+
   it("공유 안 된 남의 결과·비활성은 고르면 원래 크기 — 고름이 모습 열쇠에 들어가는 것은 이 둘뿐", () => {
     const theirs = gen("x", { shared: false, is_mine: false } as never);
     const a = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: theirs } as never, isSelected: () => true }))!;
