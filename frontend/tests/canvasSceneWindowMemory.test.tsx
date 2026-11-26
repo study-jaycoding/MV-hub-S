@@ -21,6 +21,10 @@ async function documentFor(ctx: SceneWindowContext, session = storage()) {
   return { popup: await import("../src/lib/popupWindows"), session };
 }
 beforeEach(() => { window.name = ""; window.history.replaceState(null, "", "/"); localStorage.clear(); sessionStorage.clear(); vi.resetModules(); vi.stubGlobal("BroadcastChannel", undefined); });
+async function claimMain(popup: typeof import("../src/lib/popupWindows")) {
+  if (navigator.locks) vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, run: () => unknown) => Promise.resolve().then(run)) as never);
+  await popup.claimSceneWriter();
+}
 afterEach(() => { window.name = ""; window.history.replaceState(null, "", "/"); Reflect.deleteProperty(navigator, "locks"); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("씬·창·인계 번호별 화면 값과 메모리", () => {
@@ -57,6 +61,7 @@ describe("씬·창·인계 번호별 화면 값과 메모리", () => {
   it("클립보드 반환 후보를 marker별로 보존하고 표식 없는 후보·다른 계정을 거절한다", async () => {
     const popup = await import("../src/lib/popupWindows");
     const clipboard = await import("../src/lib/useSceneClipboardDrop");
+    await claimMain(popup);
     popup.shareCanvasMemory();
     const port = (window as unknown as Record<string, { load: (memory: Record<string, unknown>) => void }>).__mvhubCanvasMemory;
     const snapshot = (id: string) => ({ cards: [{ id, kind: "text", x: 0, y: 0 }], edges: [] });
@@ -73,6 +78,7 @@ describe("씬·창·인계 번호별 화면 값과 메모리", () => {
     const store = await import("../src/lib/sceneStore");
     await store.initSceneStore(() => ({ [bucket]: ["a", "b"].map(id => ({ id, name: id, cards: [], edges: [], created_at: 1 })) }), null, () => true);
     const popup = await import("../src/lib/popupWindows"), undo = await import("../src/lib/sceneUndoStore");
+    await claimMain(popup);
     const history = (id: string) => ({ undo: [{ cards: [], edges: [], groups: [] }], redo: [], lastCommit: { cards: [{ id, kind: "text" as const, x: 0, y: 0 }], edges: [], groups: [] } });
     undo.saveSceneHistory("a", history("original-a")); undo.saveSceneHistory("b", history("original-b"));
     popup.shareCanvasMemory();
@@ -93,6 +99,7 @@ describe("씬·창·인계 번호별 화면 값과 메모리", () => {
     vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     Object.defineProperty(navigator, "locks", { configurable: true, value: { request: () => new Promise(() => {}), query: async () => ({ held: [] }) } });
     const store = await import("../src/lib/sceneStore"), popup = await import("../src/lib/popupWindows");
+    await claimMain(popup);
     await store.initSceneStore(() => ({ [bucket]: ["a", "b", "c"].map(id => ({ id, name: id, cards: [], edges: [], created_at: 1 })) }), null, () => true);
     popup.shareCanvasMemory(); popup.setCanvasReturnRead(async () => true);
     vi.spyOn(window, "open").mockImplementation(() => {
@@ -113,10 +120,12 @@ describe("씬·창·인계 번호별 화면 값과 메모리", () => {
       return null;
     }
     const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
-    const port = (window as unknown as Record<string, { load: (memory: Record<string, unknown>, ctx: SceneWindowContext) => void }>).__mvhubCanvasMemory;
+    const port = (window as unknown as Record<string, { load: (memory: Record<string, unknown>, ctx: SceneWindowContext) => void;
+      save: () => { __sceneCoordinator: { parts: { promptView: { account: string; entries: Array<[string, CanvasHandoff]> } } } } }>).__mvhubCanvasMemory;
     try {
       await act(async () => root.render(createElement(Consumer, { id: "c" })));
       for (const item of [b, a]) port.load({ promptView: view(item.context.sceneId, item.context.sceneId === "a" ? 2 : 3) }, item.context);
+      expect(port.save().__sceneCoordinator.parts.promptView).toEqual({ account: "local", entries: [["b", view("b", 3)], ["a", view("a", 2)]] });
       const attachB = popup.requestSceneAttach(b.context);
       await act(async () => { await vi.advanceTimersByTimeAsync(340); }); expect(await attachB).toBe(true);
       expect(adopt).not.toHaveBeenCalled();

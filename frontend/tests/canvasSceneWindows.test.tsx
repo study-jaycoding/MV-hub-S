@@ -355,7 +355,7 @@ describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", ()
   });
   it("통째 창 안에서는 씬 창을 열거나 상태·저장·잠금을 바꾸지 않는다", async () => {
     const whole = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
-    expect(whole.popup.ownsTabList()).toBe(true); expect(whole.popup.canvasWindowLive()).toBe(false);
+    expect(whole.popup.ownsTabList()).toBe(false); expect(whole.popup.canvasWindowLive()).toBe(false);
     expect(await whole.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "unavailable" });
     expect(whole.surface.open).not.toHaveBeenCalled(); expect(whole.popup.getSceneWindows()).toHaveLength(0);
     expect(whole.store.sceneStoreLoadForTest().pending).toBe(0); expect(locks.size).toBe(0);

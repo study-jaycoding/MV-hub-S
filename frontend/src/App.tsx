@@ -28,7 +28,8 @@ import {
 } from "./components/SpotlightPrompt";
 import { ThumbnailGrid } from "./components/ThumbnailGrid";
 import { ensureTeamBase } from "./lib/teamSeen";
-import { bringCanvasForward, bringSceneForward, canvasSceneTarget, canvasSceneWindowTitle, currentSceneWindow, getSceneWindows, hasSceneTabDrag, openSceneWindow, ownsScene, ownsTabList, readSceneTabDrag, sceneWindowDropRect, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen, type CanvasHandoff, type SceneWindowContext } from "./lib/popupWindows";
+import { beginCanvasCoordinatorHandoff, bringCanvasForward, bringSceneForward, canvasSceneTarget, canvasSceneWindowTitle, currentSceneWindow, getSceneWindows, hasSceneTabDrag, openSceneWindow, ownsScene, ownsTabList, readSceneTabDrag, sceneWindowDropRect, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen, type CanvasHandoff, type SceneWindowContext } from "./lib/popupWindows";
+import { flushWriterInput } from "./lib/popupWindows";
 import { settleSceneWrites, watchOldTabWrites } from "./lib/sceneStore";
 import { canvasPromptDraft, useCanvasPromptReturn } from "./lib/useCanvasPromptReturn";
 import { CanvasFloatIcon, TopBar } from "./components/TopBar";
@@ -2105,9 +2106,10 @@ export default function App() {
     if (openingCanvasRef.current) return;
     if (sceneActionRef.current?.comfyPlanRunning()) return flash(CHAIN_RUNNING_NOTICE); // 떠나면 메인 창이 뒤 단계를 이어 가지 못한다
     openingCanvasRef.current = true;
+    const finishHandoff = beginCanvasCoordinatorHandoff();
     try {
       // 새 창은 씬 문서의 카메라로 열린다 — 밀린 카메라 기록을 입력과 함께 먼저 넘긴다(lib/useSceneViewport leaveCamera)
-      const settled = await settleSceneWrites(3000, () => { sceneActionRef.current?.flushCamera(); sceneActionRef.current?.flushPending(); }, () => {
+      const settled = await settleSceneWrites(3000, () => flushWriterInput(() => { sceneActionRef.current?.flushCamera(); sceneActionRef.current?.flushPending(); }), () => {
         if (sceneActionRef.current?.comfyPlanRunning()) return flash(CHAIN_RUNNING_NOTICE); // 저장을 기다리는 사이 시작했다
         const { sceneId, ...view } = canvasViewRef.current;
         // 새 창이 보던 그대로 시작하게 저장 안 되는 화면 값을 넘긴다(lib/popupWindows)
@@ -2120,6 +2122,7 @@ export default function App() {
       });
       if (!settled) flash("캔버스 저장이 끝나지 않아 창을 띄우지 않았습니다. 잠시 뒤 다시 시도해 주세요.");
     } finally {
+      finishHandoff();
       openingCanvasRef.current = false;
     }
   };

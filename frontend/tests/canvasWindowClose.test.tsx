@@ -35,6 +35,11 @@ const BUCKET = "local::_none";
 const scene = (id: string, text = "") => ({ id, name: id, created_at: 1, edges: [], cards: text ? [{ id: "c", kind: "text", x: 0, y: 0, text }] : [] }) as never;
 const textOf = (found: { cards: unknown[] } | undefined) => (found?.cards[0] as { text?: string } | undefined)?.text;
 
+async function claimMain(popup: typeof import("../src/lib/popupWindows")) {
+  vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, run: () => unknown) => Promise.resolve().then(run)) as never);
+  await popup.claimSceneWriter();
+}
+
 async function openWindowStore(scenes: object[]) {
   vi.resetModules();
   const store = await import("../src/lib/sceneStore");
@@ -192,6 +197,7 @@ describe("창 메모리 손잡이", () => {
   it("닫기 전 확정 → 값 모으기 → 넘기기 순서이고, 받은 칸만 accepted 를 듣는다 · 칸 하나가 던져도 나머지는 넘어간다", async () => {
     vi.resetModules();
     const main = await import("../src/lib/popupWindows");
+    await claimMain(main);
     const received: unknown[] = [];
     main.registerCanvasMemory("broken", { save: () => null, load: () => { throw new Error("깨진 칸"); } });
     main.registerCanvasMemory("taken", { durable: true, save: () => null, load: (value) => { received.push(value); return true; } });
@@ -221,6 +227,7 @@ describe("창 메모리 손잡이", () => {
   it("보내는 문서가 돌아올 수 있으면(persisted) durable 칸을 넘기지 않는다", async () => {
     vi.resetModules();
     const main = await import("../src/lib/popupWindows");
+    await claimMain(main);
     const received: unknown[] = [];
     main.registerCanvasMemory("taken", { durable: true, save: () => null, load: (value) => { received.push(value); return true; } });
     main.registerCanvasMemory("plain", { save: () => null, load: (value) => { received.push(value); } });
@@ -246,6 +253,7 @@ describe("창 메모리 손잡이", () => {
   it("받는 창이 닫히는 중이면 durable 칸을 받지 않고, 돌아오면(pageshow) 다시 받는다", async () => {
     vi.resetModules();
     const main = await import("../src/lib/popupWindows");
+    await claimMain(main);
     const load = vi.fn(() => true);
     main.registerCanvasMemory("taken", { durable: true, save: () => null, load });
     main.shareCanvasMemory();
@@ -285,6 +293,10 @@ describe("닫기 전 확정 — 돌려준 되돌리기 기록과 넘긴 씬이 �
     Object.defineProperty(window, "opener", { value: { __mvhubCanvasMemory: { save: () => ({}), load: (memory: Record<string, unknown>) => { sent.push(memory); return []; } } }, configurable: true });
     const box = { session: null as unknown as ReturnType<typeof useCanvasSession>, cards: () => [] as SceneCard[] };
     const onChange = vi.fn();
+    vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, _options: unknown, run: () => unknown) => Promise.resolve().then(run)) as never);
+    expect(await popup.claimCanvasWindow()).toBe(true);
+    popup.shareCanvasMemory();
+    expect(await popup.adoptCanvasCoordinator()).toBe(true);
     function Harness() {
       const [cards, setCards] = useState<SceneCard[]>([card as SceneCard]);
       const [edges, setEdges] = useState<SceneEdge[]>([]);
@@ -534,6 +546,7 @@ describe("프롬프트 값 돌려주기(useCanvasPromptReturn)", () => {
     const hook = await import("../src/lib/useCanvasPromptReturn");
     const popup = await import("../src/lib/popupWindows");
     popup.shareCanvasMemory();
+    await claimMain(popup);
     const setBatchCount = vi.fn();
     const setPromptVisible = vi.fn();
     const adoptCanvasPrompt = vi.fn();

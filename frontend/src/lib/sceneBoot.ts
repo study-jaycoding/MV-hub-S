@@ -28,7 +28,7 @@ import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { adoptSceneHistory, historyReadEpoch } from "./sceneUndoStore";
 import { readLatestUndoSlots, readUndoSlots, savedSceneFingerprint } from "./sceneUndoPersistence";
-import { allowsSceneChanges, canRecoverSceneUnload, currentSceneWindow, flushWriterInput, getSceneWindows, hasProfileSceneWriter, isCanvasFloating, isCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
+import { allowsSceneChanges, canRecoverSceneUnload, currentSceneWindow, flushWriterInput, getSceneWindows, hasProfileSceneWriter, isCanvasFloating, isCanvasWindow, isWholeCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
 import { flashMsg } from "./flash";
 
 // 캔버스가 다른 창에 떠 있는 동안 이 창은 씬을 쓰지 않는다 — 조작은 그 창에서만 되고 씬도 그 창만 쓴다.
@@ -38,10 +38,13 @@ setSceneManagementGate(full => ownsTabList() && (!full || getSceneWindows().leng
 
 // 닫히는 캔버스 창의 미확정 변경을 메인 창이 이어 쓴다(sceneStore 의 '닫히는 창의 넘겨주기'). 메인 창이 받지 못하면 그 창이 지금처럼 직접 쓴다.
 registerCanvasMemory("sceneWrites", {
+  canTransferCoordinator: () => {
+    try { return !mainWindow() || sessionStorage.getItem(UNLOAD_KEY) === null; } catch { return false; }
+  },
   durable: true,
-  save: (context) => (isCanvasWindow() ? unconfirmedSceneWrites().filter(write => !context || write.bucket === context.bucket) : null),
+  save: (context) => (isCanvasWindow() ? unconfirmedSceneWrites(!isWholeCanvasWindow()).filter(write => !context || write.bucket === context.bucket) : null),
   load: (value, context) => Array.isArray(value) && value.length > 0 && adoptCanvasSceneWrites(value as SceneHandover[], context),
-  accepted: markSceneWritesHanded,
+  accepted: context => markSceneWritesHanded(context, isWholeCanvasWindow() ? "ordinary" : undefined),
 });
 
 const readLegacy = (): ScenesByProject | null =>

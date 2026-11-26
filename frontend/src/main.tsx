@@ -3,7 +3,7 @@ import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptProvider } from "./lib/prompt";
 import { installFileDropGuard } from "./lib/media";
-import { announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
+import { adoptCanvasCoordinator, announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
 import { applyAccent, applyReduceMotion, loadAccent, loadLang, loadReduceMotion } from "./lib/theme";
 import { bootSceneStore, notifySceneUnloadRecovery, readLegacyScenesRaw, recoverSceneUnloadJournal, restoreUndoHistories, setSceneUnloadInputFlush } from "./lib/sceneBoot";
 import { readWorkingBucket, refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
@@ -136,7 +136,10 @@ if (cleanFeed) {
   let storeBooted!: (ok: boolean) => void;
   const storeReady = new Promise<boolean>(resolve => { storeBooted = resolve; });
   let appReady = false;
-  shareCanvasMemory(context => settleSceneWrites(context ? 3000 : 10_000));
+  shareCanvasMemory(async context => {
+    if (!await storeReady) return false;
+    return settleSceneWrites(context ? 3000 : 10_000);
+  });
   setCanvasReturnRead(refreshSceneStore);
   setSceneOwnershipChanged(() => setAsidePendingWrites(true));
   // 캔버스 탭을 휠 클릭해 연 창(EMBED_MODES.canvas)도 여기 — 앱 그대로다(캔버스 탭에선 머리줄만 뺀다, App). 제목을 달리 둔다: 허브가 별도 창을
@@ -180,6 +183,7 @@ if (cleanFeed) {
     const result = await bootSceneStore();
     storeBooted(result.kind === "ready");
     if (result.kind === "failed") return renderStoreError(result.error);
+    if (isCanvasWindow() && !isSceneWindow() && !await adoptCanvasCoordinator()) return window.close();
     try { await recoverSceneUnloadJournal(); }
     catch (error) {
       // 승격과 겹친 실패는 follower 화면을 유지한다. promoteToWriter가 복구부터 다시 시도한다.

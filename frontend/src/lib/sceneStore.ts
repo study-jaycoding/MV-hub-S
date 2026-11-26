@@ -1971,11 +1971,11 @@ export interface SceneHandover {
 }
 
 /** 확정본 위에 밀린 연산을 재생한 결과와 확정본의 차이. 씬 단위다 — 버킷 통째로 넘기면 다른 창이 확정한 변경을 지운다(위 PENDING_MAX 주석). */
-export function unconfirmedSceneWrites(): SceneHandover[] {
+export function unconfirmedSceneWrites(includeHandovers = true): SceneHandover[] {
   setAsidePendingWrites(true);
   const next: ScenesByProject = { ...confirmed };
   for (const op of pending) {
-    if (op.confirmedOnly || op.aside || op.handed) continue; // 조건부 연산은 원래 목적 키와 조건으로 남긴다.
+    if (op.confirmedOnly || op.aside || op.handed || !includeHandovers && op.handover) continue; // 조건부 연산은 원래 목적 키와 조건으로 남긴다.
     try {
       replayOwned(next, op);
     } catch {
@@ -1992,11 +1992,11 @@ export function unconfirmedSceneWrites(): SceneHandover[] {
     const order = before && sameIds(before, after) ? null : after.map((scene) => scene.id);
     if (!fresh.length && !removed.length && !order) return [];
     const account = bucket.split("::")[0];
-    const generations = pending.filter((op) => !op.confirmedOnly && !op.aside && !op.handed).map((op) => op.leaseGenerations[account]);
+    const generations = pending.filter((op) => !op.confirmedOnly && !op.aside && !op.handed && (includeHandovers || !op.handover)).map((op) => op.leaseGenerations[account]);
     const leaseGeneration = generations.every((value) => value === generations[0]) ? generations[0] : null;
     return [{ bucket, leaseGeneration, created: fresh.filter((scene) => !was.has(scene.id)), changed: fresh.filter((scene) => was.has(scene.id)), removed, order }];
   });
-  const preserved: SceneHandover[] = pending.filter(op => op.aside && !op.handed).flatMap(op =>
+  const preserved: SceneHandover[] = pending.filter(op => op.aside && !op.handed && (includeHandovers || !op.handover)).flatMap(op =>
     (op.preservation ?? []).flatMap(conflict => {
       const scene = conflict.theirs ?? conflict.mine;
       return scene ? [{ bucket: conflict.bucket, leaseGeneration: op.leaseGenerations[conflict.bucket.split("::")[0]],
@@ -2168,8 +2168,9 @@ export async function adoptUnloadJournal(journal: SceneUnloadJournal, canRecover
 }
 
 /** 메인 창이 받았다 — 넘긴 연산은 이 창에서 더 쓰지 않는다. 표시는 연산마다 달려, 이미 출발한 실행의 재생도 건너뛴다(runStoreTx). */
-export function markSceneWritesHanded(target?: SceneTarget): void {
+export function markSceneWritesHanded(target?: SceneTarget, kind?: "ordinary" | "handover"): void {
   pending = pending.filter((op) => {
+    if (kind === "ordinary" && op.handover || kind === "handover" && !op.handover) return true;
     if (op.confirmedOnly || (target && (!op.touches.length || !op.touches.every(item => sceneTargetKey(item) === sceneTargetKey(target))))) return true;
     op.handed = true;
     op.durable?.splice(0).forEach((fn) => fn(false));

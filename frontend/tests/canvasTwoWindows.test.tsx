@@ -244,6 +244,8 @@ describe("②④ 되돌리기 기록·복사한 노드를 주고받는다", () =
     // 메인 창
     vi.resetModules();
     const mainPopup = await import("../src/lib/popupWindows");
+    vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, run: () => unknown) => Promise.resolve().then(run)) as never);
+    await mainPopup.claimSceneWriter();
     const mainUndo = await import("../src/lib/sceneUndoStore");
     const mainClipboard = await import("../src/lib/useSceneClipboardDrop");
     mainPopup.shareCanvasMemory();

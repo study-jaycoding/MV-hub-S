@@ -651,7 +651,7 @@ describe("새로 고침 — 넘겨받은 쓰기가 끝난 뒤에 읽는다", () 
     expect(await port.settled()).toBe(true);
     expect(settled).toHaveBeenLastCalledWith(undefined);
     const main = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
-    expect(main).toContain("shareCanvasMemory(context => settleSceneWrites(context ? 3000 : 10_000))");
+    expect(main).toMatch(/shareCanvasMemory\(async context => \{\s+if \(!await storeReady\) return false;\s+return settleSceneWrites\(context \? 3000 : 10_000\);/);
   });
 
   it("opener 가 끝낼 때까지 기다리고 그 답을 돌려준다 · 없으면 바로 간다 · 답이 없으면 시간 뒤 간다", async () => {

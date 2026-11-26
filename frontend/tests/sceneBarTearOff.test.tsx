@@ -45,6 +45,8 @@ beforeEach(async () => {
   store = await import("../src/lib/sceneStore"); stores.push(store);
   await store.initSceneStore(() => ({ [bucket]: initial() }), null, () => true);
   popup = await import("../src/lib/popupWindows"); bar = await import("../src/components/scene/SceneBar");
+  vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, run: () => unknown) => Promise.resolve().then(run)) as never);
+  await popup.claimSceneWriter();
   popup.shareCanvasMemory(async () => true); popup.setCanvasReturnRead(async () => true);
   callbacks = { onSelect: vi.fn(), onAdd: vi.fn(), onRename: vi.fn(), onDelete: vi.fn(), onReorder: vi.fn(),
     onAssignWorkspace: vi.fn(), onTabFolder: vi.fn(), onFocusScene: vi.fn(), onDropFile: vi.fn() };
@@ -131,7 +133,9 @@ async function reloadMain(context: Parameters<Popup["acceptsSceneHandover"]>[0],
   });
   const freshStore = await import("../src/lib/sceneStore"); stores.push(freshStore);
   await freshStore.initSceneStore(() => ({ [bucket]: saved }), null, () => true);
-  const fresh = await import("../src/lib/popupWindows"); await fresh.findSceneWindows();
+  const fresh = await import("../src/lib/popupWindows");
+  vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, run: () => unknown) => Promise.resolve().then(run)) as never);
+  await fresh.claimSceneWriter(); await fresh.findSceneWindows();
   if (announce) {
     await act(async () => { channel!.onmessage!(new MessageEvent("message", { data: { type: "open", context } })); });
     expect(fresh.getSceneWindows()[0].context).toMatchObject(context);
