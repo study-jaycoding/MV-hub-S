@@ -1820,7 +1820,10 @@ export function SceneBoard({
   //  · 그 카드에 **이미 반영된 것(applied)보다 앞선 것만** 버린다 — 나중 것이 읽기·파싱에 실패하면 아직 돌던 앞의 것은 그대로 들어온다.
   //  · 워크플로 창에서 저장한 것도 '반영된 것'이다(아래 onSave) — 그 전에 카드에 놓아 아직 파싱 중인 불러오기가 그것을 덮지 않는다.
   //  · 반영된 순번은 **씬과 카드**로 적는다 — 같은 씬 파일을 두 번 가져오면 카드 id 가 같다(다른 씬의 반영이 이 씬의 불러오기를 버리지 않게).
-  const comfyLoads = useRef({ next: 0, applied: new Map<string, number>() }).current;
+  // applied = 워크플로·배치 불러오기와 [P] 저장의 순번 · layoutApplied = 안쪽 끌기·자동 배치의 순번 — 앞선 '배치 가져오기'만 막고
+  //  앞서 놓은 API 교체는 막지 않는다(1C 독립 리뷰 80911ed4 지적 1, 11-26).
+  const comfyLoads = useRef({ next: 0, applied: new Map<string, number>(), layoutApplied: new Map<string, number>() }).current;
+  const [insideLayoutFit, setInsideLayoutFit] = useState(0); // 가져오기·자동 배치를 실제로 적용했을 때만 올린다 — 안쪽 화면이 한 번 전체 맞춤
   const comfyLoadKey = (sceneId: string, cardId: string) => `${sceneId}\n${cardId}`;
   // 워크플로를 읽는 중인 카드(키 = comfyLoadKey) — JSON 을 놓거나 ↻ 를 누른 뒤 응답(Comfy 서버 조회, 최대 30초)까지 카드가 그대로라 또
   //  눌렀다(28회차, Jay 결정). 카드는 덮개를 보이고 ↻·실행을 잠근다(새 파일은 계속 받는다 — 규칙 39). 돌고 있는 수는 ref 로 세고 0↔1 에서만
@@ -1866,15 +1869,18 @@ export function SceneBoard({
     try {
       const content = await file.text();
       if (stale()) return false;
-      const raw: unknown = JSON.parse(content);
+      let raw: unknown = null;
+      try { raw = JSON.parse(content); } catch { /* JS 가 못 읽는 API 파일(NaN·Infinity 등)은 예전처럼 서버 /parse 가 판단한다 */ }
       if (raw && typeof raw === "object" && "nodes" in raw && Array.isArray(raw.nodes)) {
         if (documentSession.snapshot()?.cards.find(card => card.id === cardId)?.comfyCfg?.content !== expectedContent) return false;
+        if ((comfyLoads.layoutApplied.get(key) ?? 0) > seq) return false; // 그사이 끌기·자동 배치가 반영됐다
         const metadata = insideMeta?.request === insideRequest && insideRequest?.cardId === cardId && insideRequest.content === expectedContent
           ? insideMeta.metadata : EMPTY_COMFY_METADATA;
         const result = importComfyUILayout(raw, expectedContent ?? "", metadata);
         if (!result.layout) { flashMsg(result.message); setInsideLayoutNotice(result.message); return false; }
         if (!commit({ type: "importComfyLayout", cardId, expectedContent: expectedContent!, layout: result.layout })) return false;
         comfyLoads.applied.set(key, seq);
+        setInsideLayoutFit((tick) => tick + 1);
         const message = result.message + " · 배치만 가져왔습니다 — 실행은 API 그대로";
         flashMsg(message); setInsideLayoutNotice(message);
         return true;
@@ -4565,14 +4571,16 @@ export function SceneBoard({
         onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
         onMoveNodes={(positions) => {
           if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions }))
-            comfyLoads.applied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
+            comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
         }}
         onResetLayout={() => {
           if (commitDocument({ type: "resetComfyLayout", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content! })) {
-            comfyLoads.applied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
+            comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
             setInsideLayoutNotice("자동 배치로 돌아왔습니다");
+            setInsideLayoutFit((tick) => tick + 1);
           }
         }}
+        fitEpoch={insideLayoutFit}
         candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
         metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
         drivenValues={driveTextParams(insideCard.id, {}, insideCard.comfyCfg.params, cards, edges, refParents)}

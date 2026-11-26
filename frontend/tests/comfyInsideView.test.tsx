@@ -590,6 +590,56 @@ function capturePointers() {
 const nodeBox = (id: string) => inside()!.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
 const nodeTitle = (id: string) => nodeBox(id).querySelector("header")!;
 
+it("안쪽 끌기 뒤에도 앞서 바깥 카드에 놓은 API 교체는 반영된다(1C 독립 리뷰 지적 1)", async () => {
+  capturePointers(); await mount();
+  const next = content.replace('"seed":7', '"seed":21');
+  const file = Object.assign(new File([next], "next.json", { type: "application/json" }), { text: async () => next });
+  const zone = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-body')!;
+  act(() => { zone.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { types: ["Files"], files: [file], items: [] } })); });
+  await settle();
+  const apiParse = parses.length - 1; // 바깥 카드 API 교체의 /parse — 아직 응답 전
+  enter();
+  pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 40, 30); pointer(nodeTitle("1"), "pointerup", 40, 30);
+  expect(cfg().insideLayout?.source).toBe("manual");
+  await act(async () => { parses[apiParse].resolve(result("새 출력")); });
+  await settle();
+  expect(cfg().content).toBe(next); // 전엔 끌기가 같은 순번을 올려 이 교체가 알림 없이 버려졌다
+});
+
+it("보드가 가져오기·자동 배치를 적용했을 때(fitEpoch)만 다시 맞추고, 배치가 바뀌는 것만으로는 맞추지 않는다(Codex 1C 합의 지적)", async () => {
+  const nativeRect = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.classList.contains("comfy-inside-viewport") ? { x: 0, y: 0, left: 0, top: 0, right: 600, bottom: 350, width: 600, height: 350, toJSON() {} }
+      : nativeRect.call(this);
+  });
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const far = { v: 1 as const, source: "comfyui" as const, contentKey: comfyContentKey(content), nodes: { "1": { x: 3000, y: 2000 }, "2": { x: 3600, y: 2000 } } };
+  const render = (layout: typeof far | undefined, fitEpoch: number) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content}
+    metadata={{}} insideLayout={layout} fitEpoch={fitEpoch} flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render(undefined, 0);
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const first = graph.style.transform;
+  render(far, 0);
+  expect(graph.style.transform).toBe(first); // 끌기·되돌리기·수신으로 배치만 바뀐 경우
+  render(far, 1);
+  expect(graph.style.transform).not.toBe(first); // 보드가 적용을 알렸다
+});
+
+it("가운데 단추는 노드 위에서도 화면을 옮긴다(1C 독립 리뷰 지적 6)", async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}}
+    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const before = graph.style.transform;
+  const press = (type: string, x: number, y: number) => act(() => {
+    nodeTitle("1").dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId: 18, button: 1, clientX: x, clientY: y }));
+  });
+  press("pointerdown", 0, 0); press("pointermove", 30, 20); press("pointerup", 30, 20);
+  expect(graph.style.transform).not.toBe(before);
+});
+
 it("제목 끌기는 선과 함께 움직이고 확대율을 반영하며 놓기·캡처 상실은 한 번만 저장한다", async () => {
   capturePointers(); await mount(); enter();
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;

@@ -58,7 +58,8 @@ function ComfyValueEditor({ value, choices, integer, multiline, flushRef, onSave
 }
 
 export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates, params, paramExposed, paramValues,
-  drivenValues = {}, readOnly = false, flushRef, insideLayout, layoutNotice, onMoveNodes, onImportFile, onResetLayout, onEdit, onExpose, onUndo, onRedo, onExit }: {
+  drivenValues = {}, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onResetLayout, onEdit, onExpose, onUndo, onRedo, onExit }: {
+  fitEpoch?: number;
   insideLayout?: SceneComfyCfg["insideLayout"];
   layoutNotice?: string;
   onMoveNodes?: (positions: Record<string, { x: number; y: number }>) => void;
@@ -95,8 +96,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   if (layoutCache.current?.key !== layoutKey) layoutCache.current = { key: layoutKey, nodes: layoutComfyWorkflow(shape) };
   const contentKey = useMemo(() => comfyContentKey(content), [content]);
   const savedLayout = useMemo(() => comfySavedLayout(insideLayout, contentKey), [insideLayout, contentKey]);
-  const savedLayoutKey = JSON.stringify(savedLayout);
-  const collapseKey = JSON.stringify(Object.entries(savedLayout?.nodes ?? {}).filter(([, node]) => node.collapsed).map(([id]) => id));
+  // 끌기 중 매 프레임 다시 그려도 큰 배치를 다시 문자열로 만들지 않게 배치가 바뀔 때만 만든다(1C 독립 리뷰 지적 7)
+  const { savedLayoutKey, collapseKey } = useMemo(() => ({ savedLayoutKey: JSON.stringify(savedLayout),
+    collapseKey: JSON.stringify(Object.entries(savedLayout?.nodes ?? {}).filter(([, node]) => node.collapsed).map(([id]) => id)) }), [savedLayout]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const positioned = comfyPositionedNodes(layoutCache.current.nodes, savedLayout);
@@ -108,10 +110,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     node?: { id: string; x: number; y: number; dx: number; dy: number; moved: boolean } } | null>(null);
   const editorFlushRef = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  // 가져오기·자동 배치는 자리가 통째로 바뀐다 — 그 결과가 오면 한 번 전체 맞춤(끌어 옮기기는 맞추지 않는다)
-  const fitPending = useRef(false);
-  const [fitTick, setFitTick] = useState(0);
-  const importFile = (file: File) => { flushRef.current?.(); fitPending.current = true; onImportFile?.(file); };
+  const importFile = (file: File) => { flushRef.current?.(); onImportFile?.(file); };
   const finishDrag = (save: boolean) => {
     const active = drag.current;
     if (!active) return;
@@ -119,7 +118,6 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     setPreview(null);
     const node = active.node;
     if (save && node?.moved && !readOnly) {
-      fitPending.current = false;
       const positions = savedLayout ? {} : Object.fromEntries(positioned.map((item) => [item.id, { x: item.x, y: item.y }]));
       Object.defineProperty(positions, node.id, { enumerable: true, value: { x: node.x + node.dx, y: node.y + node.dy } });
       onMoveNodes?.(positions);
@@ -132,11 +130,6 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     return () => { if (flushRef.current === flush) flushRef.current = null; };
   });
   useLayoutEffect(() => { finishDrag(false); }, [content, readOnly, savedLayoutKey]); // 같은 값의 수신 사본은 끌기를 취소하지 않는다.
-  useLayoutEffect(() => {
-    if (!fitPending.current) return;
-    fitPending.current = false;
-    setFitTick((tick) => tick + 1);
-  }, [savedLayoutKey]);
   useLayoutEffect(() => { setExpanded(new Set()); }, [content, collapseKey]);
   useEffect(() => () => { drag.current = null; }, []);
   const exposed = new Set(paramExposed);
@@ -187,7 +180,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     return () => observer.disconnect();
     // 같은 구조에서 값·선택·카메라만 바뀌면 사용자가 옮긴 위치를 보존한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, fitTick]);
+  }, [layoutKey, fitEpoch]); // fitEpoch = 보드가 가져오기·자동 배치를 실제로 적용했을 때만 오른다(끌어 옮기기는 맞추지 않는다)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -251,7 +244,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
             if (file && !readOnly) importFile(file); }} />
         <button disabled={readOnly} onClick={() => fileRef.current?.click()}>ComfyUI 배치 가져오기</button>
         <button disabled={readOnly || !insideLayout} title={insideLayout ? undefined : "저장된 노드 자리가 없습니다"}
-          onClick={() => { flushRef.current?.(); fitPending.current = true; onResetLayout?.(); }}>자동 배치</button>
+          onClick={() => { flushRef.current?.(); onResetLayout?.(); }}>자동 배치</button>
         <span className="comfy-inside-hint">노드 제목을 끌면 옮겨지고 자리는 카드에 저장 · Ctrl+Z 되돌리기</span>
         <button className="comfy-inside-exit" onClick={exit}>↑ 밖으로</button><kbd>U</kbd>
       </nav>
@@ -262,7 +255,8 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       <div className="comfy-inside-viewport" ref={viewportRef}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
-          if ((event.target as Element).closest("button, input, select, textarea, .comfy-inside-node")) return;
+          // 노드 위 왼쪽 누름은 노드 몫(제목줄 끌기·값 편집) — 가운데 단추는 노드 위에서도 화면을 옮긴다(1C 독립 리뷰 지적 6)
+          if ((event.target as Element).closest(event.button === 0 ? "button, input, select, textarea, .comfy-inside-node" : "input, select, textarea")) return;
           flushRef.current?.();
           event.preventDefault();
           event.stopPropagation();

@@ -470,6 +470,13 @@ it("캔버스의 Comfy 카드 — ComfyUI 정보 없이 글 칸으로 저장된 
   expect(cfg.params).toEqual([{ key: "1|sampling", label: "sampling", type: "text", choices: ["flow", "img_to_img_velocity"] }, { key: "1|shift", label: "shift", type: "number" }]);
 });
 
+it("캔버스의 Comfy 카드 — JS 가 못 읽는 API 파일(NaN 등)은 예전처럼 서버 /parse 로 넘긴다(1C 독립 리뷰 지적 3)", async () => {
+  const card = await board();
+  await dropFile(card.zone(), "nan", async () => '{"1":{"class_type":"A","inputs":{"x":NaN}}}');
+  expect(mocks.parse).toHaveBeenCalledTimes(1);
+  expect(String(mocks.parse.mock.calls[0][0])).toContain("NaN");
+});
+
 it("캔버스의 Comfy 카드 — 다시 읽기(↻)가 도는 사이에 다른 워크플로로 바뀌면 옛 것의 노드 수를 새것에 적지 않는다", async () => {
   const card = await board();
   await dropFile(card.zone(), "base");
