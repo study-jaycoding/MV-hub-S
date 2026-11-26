@@ -1078,7 +1078,7 @@
 .scene-comfynode-inputs { font-size: 10px; color: var(--pc); letter-spacing: 0.02em; } /* Comfy 자기 색 */
 /* 상태 = 글만(생성 카드 '생성 중'·'실패' 와 같은 11px 굵게, Jay 2026-10-30) · 색은 상태색 */
 .scene-comfynode-status { font-size: 11px; font-weight: 800; letter-spacing: 0.02em; text-align: center; }
-.scene-comfynode-status.s-idle { color: var(--muted); }
+.scene-comfynode-status.s-idle { color: var(--muted); margin-block: auto; } /* 대기 = 본문 남는 공간의 세로 가운데(Jay 11-26) */
 .scene-comfynode-status.s-running { color: var(--accent); }
 .scene-comfynode-status.s-done { color: var(--pc); } /* Comfy 자기 색 */
 .scene-comfynode-status.s-failed { color: #ff8f8f; }

@@ -97,6 +97,7 @@ it("Comfy 카드 한 장을 고르고 I 를 누르면 들어가고 U 로 나오�
   key("i");
   expect(inside()).toBeNull(); // 둘을 골랐다
   pick("comfy");
+  expect(view.container.querySelector(".scene-cardgen-go")?.textContent).toBe("Generate ▶"); // 실행 단추 글자(Jay 11-26)
   key("i");
   expect(inside()).not.toBeNull();
   key("u");
