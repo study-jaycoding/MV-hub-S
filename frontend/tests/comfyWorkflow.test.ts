@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  COMFY_LARGE_INTEGER, comfyChangedKeys, comfyFileValues, comfyLayoutShape, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
+  COMFY_LARGE_INTEGER, comfyChangedKeys, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
 
@@ -12,6 +12,13 @@ it("주황 집계는 파일과 다른 비노출 수동값만 세며 사용자가
   expect(comfyChangedKeys(graph, manual, ["1|text"])).toEqual(["1|gain"]);
   expect(comfyFileValues(graph)["1|gain"]).toBe(.5);
   expect(comfyChangedKeys(graph, { "1|seed": 8 })).toEqual(["1|seed"]);
+});
+
+it("영상 노드의 미디어 칸은 백엔드처럼 글자 값인 첫 칸이다", () => {
+  const graph = parseComfyWorkflow(JSON.stringify({ "0": { class_type: "Source", inputs: {} },
+    "1": { class_type: "LoadVideo", inputs: { video: ["0", 0], file: "clip.mp4", path: "other.mp4" } } }));
+  const node = graph.nodes.find((item) => item.id === "1")!;
+  expect(["video", "file", "path"].filter((field) => comfyMediaInput(node, field))).toEqual(["file"]);
 });
 
 const workflow = {

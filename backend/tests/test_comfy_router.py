@@ -600,5 +600,34 @@ class SubscriptionTierTests(unittest.TestCase):
             comfy.comfy_client._get_json = orig
 
 
+class InjectParamsFloatTests(unittest.TestCase):
+    """API 내보내기가 denoise: 1 처럼 정수로 적은 FLOAT 칸에도 안에서 고친 소수가 실행에 들어간다."""
+
+    INFO = {"KSampler": {"input": {"required": {"denoise": ["FLOAT", {}], "steps": ["INT", {}]}}}}
+
+    def _wf(self):
+        return {"3": {"class_type": "KSampler", "inputs": {"denoise": 1, "steps": 20, "model": ["4", 0]}}}
+
+    def test_float_field_with_integer_file_value_takes_fraction(self):
+        wf = self._wf()
+        comfy._inject_params(wf, {"3|denoise": 0.6, "3|steps": 25.5}, lambda: self.INFO)
+        self.assertEqual(wf["3"]["inputs"]["denoise"], 0.6)
+        self.assertEqual(wf["3"]["inputs"]["steps"], 20)  # 진짜 INT 칸은 예전처럼 원값 유지
+
+    def test_unknown_type_or_lookup_failure_keeps_old_rule(self):
+        def down():
+            raise comfy.comfy_client.ComfyError("down")
+        for lookup in (down, lambda: {}, None):
+            wf = self._wf()
+            comfy._inject_params(wf, {"3|denoise": 0.6}, lookup)
+            self.assertEqual(wf["3"]["inputs"]["denoise"], 1)
+
+    def test_lookup_only_when_an_integer_field_gets_a_fraction(self):
+        calls = []
+        wf = self._wf()
+        comfy._inject_params(wf, {"3|denoise": 2, "3|steps": "30"}, lambda: calls.append(1) or self.INFO)
+        self.assertEqual((wf["3"]["inputs"]["denoise"], wf["3"]["inputs"]["steps"], calls), (2, 30, []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,8 @@ export function comfyEditableValue(value: unknown): value is string | number | b
 export function comfyMediaInput(node: ComfyWorkflowNode, field: string): boolean {
   return (["LoadImage", "LoadImageMask"].includes(node.classType) && field === "image")
     || (["VHS_LoadVideoPath", "VHS_LoadVideo", "LoadVideo"].includes(node.classType)
-      && field === ["video", "file", "path"].find((key) => node.inputs.some((input) => input.field === key)));
+      // 백엔드 detect_slots 와 같은 규칙 — 글자 값인 첫 칸이 영상 슬롯
+      && field === ["video", "file", "path"].find((key) => node.inputs.some((input) => input.field === key && typeof input.value === "string")));
 }
 
 export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, string | number | boolean> {

@@ -771,7 +771,11 @@ export function SceneBoard({
     void comfyApi.parse(request.content).then((result) => {
       if (insideRequestRef.current === request && insideSeq.current === seq)
         setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
-    }).catch(() => { /* 메타 조회가 실패해도 API JSON 그래프는 그대로 보인다. */ });
+    }).catch(() => {
+      // 메타 조회가 실패해도 API JSON 그래프는 그대로 보이고, 점은 칸 이름 그대로 켤 수 있다.
+      if (insideRequestRef.current === request && insideSeq.current === seq)
+        setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, candidates: [] });
+    });
     return () => { insideSeq.current += 1; };
   }, [insideRequest]);
   const enterComfy = (cardId: string) => setComfyInside({ sceneId: scene.id, cardId });

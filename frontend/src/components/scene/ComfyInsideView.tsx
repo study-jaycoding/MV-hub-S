@@ -40,6 +40,7 @@ function ComfyValueEditor({ value, choices, integer, multiline, flushRef, onSave
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) finish(true); }}
     onKeyDown={(event) => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter" && event.shiftKey && event.target instanceof HTMLTextAreaElement) return; // 여러 줄 칸의 줄바꿈
       if (event.key === "Escape" || event.key === "Enter") {
         event.preventDefault(); event.stopPropagation(); finish(event.key === "Enter");
       }
@@ -56,7 +57,7 @@ function ComfyValueEditor({ value, choices, integer, multiline, flushRef, onSave
   </div>;
 }
 
-export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates = [], params, paramExposed, paramValues,
+export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates, params, paramExposed, paramValues,
   drivenValues = {}, readOnly = false, flushRef, onEdit, onExpose, onUndo, onRedo, onExit }: {
   sceneName: string;
   workflowName: string;
@@ -65,6 +66,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   paramExposed?: string[];
   paramValues?: Record<string, string | number | boolean>;
   params?: SceneComfyCfg["params"];
+  /** undefined = /parse 응답 전 — 그동안 점은 잠근다(칸 이름·선택지 없이 노출되지 않게). */
   candidates?: ComfyParamCandidate[];
   drivenValues?: Record<string, Value>;
   readOnly?: boolean;
@@ -91,16 +93,26 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const exposed = new Set(paramExposed);
   const changed = new Set(comfyChangedKeys(graph, paramValues, paramExposed));
   const [editing, setEditing] = useState<string | null>(null);
-  const paramByKey = new Map((params ?? []).map((param) => [param.key, param]));
-  for (const node of graph.nodes) for (const input of node.inputs) {
-    if (input.link || !comfyEditableValue(input.value) || comfyMediaInput(node, input.field)) continue;
-    const key = `${node.id}|${input.field}`;
-    const candidate = candidates.find((item) => `${item.node_id}|${item.field}` === key) ?? paramByKey.get(key);
-    paramByKey.set(key, { key, label: candidate?.label ?? input.field,
-      type: candidate?.type ?? (typeof input.value === "boolean" ? "bool" : typeof input.value === "number" ? "number" : "text"),
-      choices: candidate?.choices?.filter(comfyEditableValue) });
-  }
-  const textKeys = comfyTextDriveKeys([...paramByKey.values()], content);
+  // 끌기·확대는 매 프레임 다시 그리므로, 그래프에서 나오는 표는 내용이 바뀔 때만 만든다.
+  const outputsById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, comfyOutputs(node, graph, metadata)])), [graph, metadata]);
+  const nodeById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph]);
+  const { paramByKey, textKeys } = useMemo(() => {
+    const candidateByKey = new Map<string, ComfyParamCandidate>();
+    for (const item of candidates ?? []) {
+      const key = `${item.node_id}|${item.field}`;
+      if (!candidateByKey.has(key)) candidateByKey.set(key, item);
+    }
+    const paramByKey = new Map((params ?? []).map((param) => [param.key, param]));
+    for (const node of graph.nodes) for (const input of node.inputs) {
+      if (input.link || !comfyEditableValue(input.value) || comfyMediaInput(node, input.field)) continue;
+      const key = `${node.id}|${input.field}`;
+      const candidate = candidateByKey.get(key) ?? paramByKey.get(key);
+      paramByKey.set(key, { key, label: candidate?.label ?? input.field,
+        type: candidate?.type ?? (typeof input.value === "boolean" ? "bool" : typeof input.value === "number" ? "number" : "text"),
+        choices: candidate?.choices?.filter(comfyEditableValue) });
+    }
+    return { paramByKey, textKeys: comfyTextDriveKeys([...paramByKey.values()], content) };
+  }, [graph, params, candidates, content]);
   const exit = () => { flushRef.current?.(); onExit(); };
 
   useLayoutEffect(() => {
@@ -150,8 +162,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     const viewport = viewportRef.current;
     if (!viewport) return;
     const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
       event.stopPropagation();
+      if (event.target instanceof Element && event.target.closest(".comfy-inside-editor")) return; // 긴 글 칸은 제 스크롤
+      event.preventDefault();
       const rect = viewport.getBoundingClientRect();
       const x = event.clientX - rect.left, y = event.clientY - rect.top;
       setCamera((prev) => {
@@ -202,9 +215,8 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
             <svg className="comfy-inside-wires" aria-label="노드 연결">
               {graph.links.map((link) => {
                 const from = byId.get(link.from)!, to = byId.get(link.to)!;
-                const source = graph.nodes.find((node) => node.id === link.from)!;
-                const target = graph.nodes.find((node) => node.id === link.to)!;
-                const outputs = comfyOutputs(source, graph, metadata);
+                const target = nodeById.get(link.to)!;
+                const outputs = outputsById.get(link.from)!;
                 const outputRow = outputs.findIndex((output) => output.index === link.output);
                 const output = outputs[outputRow];
                 const x1 = from.x + from.w, y1 = from.y + COMFY_HEADER_HEIGHT + (outputRow + 0.5) * COMFY_ROW_HEIGHT;
@@ -216,7 +228,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
             </svg>
             {graph.nodes.map((node) => {
               const rect = byId.get(node.id)!;
-              const outputs = comfyOutputs(node, graph, metadata);
+              const outputs = outputsById.get(node.id)!;
               const nodeMeta = ownEntry(metadata, node.classType);
               return <section key={node.id} className="comfy-inside-node" aria-label={node.title}
                 style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
@@ -240,8 +252,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                     <div data-param-key={key} className={"comfy-inside-input" + (exposed.has(key) ? " exposed" : changed.has(key) ? " changed" : "")}>
                       {input && <>{input.link ? <i className="comfy-inside-socket" style={{ background: color }} />
                         : <button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={exposed.has(key)}
-                          disabled={readOnly || !scalar || media} onClick={toggle}
-                          title={media ? "미디어 입력점은 다음 묶음에서 지원합니다" : !scalar ? "이 값은 편집·노출할 수 없습니다" : readOnly ? "보기 모드" : "바깥 카드에 표시"} />}
+                          disabled={readOnly || !scalar || media || !candidates} onClick={toggle}
+                          title={media ? "미디어 입력점은 다음 묶음에서 지원합니다" : !scalar ? "이 값은 편집·노출할 수 없습니다" : readOnly ? "보기 모드"
+                            : !candidates ? "칸 정보를 불러오는 중" : "바깥 카드에 표시"} />}
                         <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(value)}`}`}>
                           {input.field}{!input.link && (editing === key && !readOnly && driven === undefined && scalar && !media
                             ? <ComfyValueEditor key={`${key}|${content}`} value={value as Value} choices={candidate?.choices}

@@ -157,9 +157,11 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   expect(inside()?.textContent).toContain("새 내용");
   key("u");
   enter();
+  expect(dot("1|seed").disabled).toBe(true); // 칸 정보가 오기 전에는 점을 잠근다
   await act(async () => { parses[3].reject(new Error("ComfyUI 꺼짐")); });
   expect(inside()?.querySelectorAll(".comfy-inside-node")).toHaveLength(2);
   expect(inside()?.textContent).toContain("출력 1");
+  expect(dot("1|seed").disabled).toBe(false); // 조회 실패면 칸 이름 그대로 켤 수 있다
 });
 
 it("씬 전환·카드 삭제는 안쪽을 닫고 그 뒤 옛 메타는 새 화면에 나오지 않는다", async () => {
@@ -253,6 +255,7 @@ it("비노출 편집은 주황·카드 N개이고 파일과 같은 값은 세지
   expect(cfg().paramValues).toEqual({ "1|seed": 12 });
   expect(row("1|seed").classList.contains("changed")).toBe(true);
   expect(view.container.textContent).toContain("안에서 고친 값 1개");
+  expect(button(view.container, "안에서 고친 값 1개").hasAttribute("data-comfy-enter")).toBe(true); // GPU 검사 중에도 눌림
   click(row("1|seed").querySelector(".comfy-inside-reset")!);
   expect(cfg().paramValues).toEqual({});
   expect(valueButton("1|seed").textContent).toContain("7");
@@ -303,6 +306,7 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   const { driveTextParams } = await import("../src/lib/sceneComfyInputs");
   const connected = screen.current!.snapshot();
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, connected.cards, connected.edges, {})).toEqual({ "1|text": "연결 글" });
+  await act(async () => { parses[0].resolve(result("출력")); });
   click(dot("1|text"));
   expect(screen.current!.snapshot().edges).toEqual([]);
   expect(valueButton("1|text").textContent).toContain("연결 중 보관한 글");
@@ -399,6 +403,7 @@ it("읽기 전용은 점·값·되돌리기가 잠기며 나가기는 된다", a
 it("저장한 씬으로 보드를 다시 열어도 점·수동값과 바깥 칸이 같다", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramExposed: [] } }] }); enter();
   editValue("1|seed", "14");
+  await act(async () => { parses[0].resolve(result("출력")); });
   click(dot("1|seed"));
   const stored = { ...initial, ...saved.mock.calls.at(-1)![0] };
   view.dispose();
@@ -440,4 +445,27 @@ it("첫 카메라는 전체를 여백과 최대 1배율로 맞추고 같은 구�
   render({}, '{"1":{"class_type":"Single","inputs":{"value":1}}}');
   expect(graph.style.transform).not.toBe(moved);
   expect(graph.style.transform).toContain("scale(1)");
+});
+
+it("긴 글 편집 칸 위 휠은 그래프를 확대하지 않고 Shift+Enter 는 줄바꿈, Enter 는 확정이다", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const edit = vi.fn();
+  const long = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "가".repeat(120) } } });
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={long} metadata={{}} candidates={[]}
+    flushRef={{ current: null }} onEdit={edit} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  click(valueButton("1|text"));
+  const area = row("1|text").querySelector("textarea")!;
+  const before = graph.style.transform;
+  const wheel = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
+  act(() => { area.dispatchEvent(wheel); });
+  expect(wheel.defaultPrevented).toBe(false);
+  expect(graph.style.transform).toBe(before);
+  const shiftEnter = new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true });
+  act(() => { area.dispatchEvent(shiftEnter); });
+  expect(shiftEnter.defaultPrevented).toBe(false);
+  expect(row("1|text").querySelector("textarea")).not.toBeNull();
+  inputValue(area, "첫 줄\n둘째 줄");
+  key("Enter", {}, area);
+  expect(edit).toHaveBeenCalledWith("1|text", "첫 줄\n둘째 줄");
 });

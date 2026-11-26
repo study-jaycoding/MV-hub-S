@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -909,8 +910,19 @@ def _media_kind(filename: str) -> Optional[str]:
     return _MEDIA_EXT_KIND.get(ext)
 
 
-def _inject_params(wf: dict, param_values: dict[str, Any]) -> None:
-    """플랫 {"node|field": value} 를 워크플로우 inputs 에 주입. 원래 값 타입으로 강제."""
+def _fractional(val) -> bool:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(f) and not f.is_integer()
+
+
+def _inject_params(wf: dict, param_values: dict[str, Any], object_info=None) -> None:
+    """플랫 {"node|field": value} 를 워크플로우 inputs 에 주입. 원래 값 타입으로 강제.
+    object_info: 정수로 적힌 칸에 소수가 올 때만 부르는 지연 조회 — ComfyUI 가 FLOAT 로 선언한 칸이면
+    (API 내보내기가 denoise: 1 처럼 적어도) 소수를 그대로 넣는다. 못 받으면 예전 규칙(원값 유지)."""
+    info = None
     for key, val in (param_values or {}).items():
         nid, sep, field = str(key).partition("|")
         if not sep:
@@ -924,6 +936,17 @@ def _inject_params(wf: dict, param_values: dict[str, Any]) -> None:
         cur = inputs[field]
         if isinstance(cur, (list, dict)):
             continue  # wire([id,slot])/구조 입력은 덮어쓰지 않는다(그래프 연결 파손 방지)
+        if object_info and type(cur) is int and _fractional(val):
+            if info is None:
+                try:
+                    info = object_info() or {}
+                except Exception:  # noqa: BLE001 — 서버 꺼짐 등: 예전 규칙으로
+                    info = {}
+            ct = node.get("class_type")
+            meta = comfy_workflow.extract_node_metadata(info, [ct]).get(ct, {}) if isinstance(ct, str) else {}
+            if meta.get("input_types", {}).get(field) == "FLOAT":
+                inputs[field] = float(val)
+                continue
         inputs[field] = _coerce(val, cur)
 
 
@@ -1549,7 +1572,7 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     """실제 무거운 실행 — 미디어 주입 → 제출 → 폴링 → 출력 수집. 백그라운드 스레드에서 돈다.
     (예전 /run 동기 핸들러 본문을 그대로 옮긴 것. 에러는 HTTPException 으로 던져 worker 가 잡는다.)"""
     target = comfy_client.make_target(settings)
-    _inject_params(wf, pvals if isinstance(pvals, dict) else {})
+    _inject_params(wf, pvals if isinstance(pvals, dict) else {}, lambda: comfy_client.get_object_info(target))
 
     # 연결된 레퍼런스를 타입별 슬롯에 자동 주입(+미사용 슬롯 prune)
     try:

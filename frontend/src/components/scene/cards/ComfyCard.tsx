@@ -419,7 +419,7 @@ export function ComfyCard({
                 </div>
               );
             })()}
-            {changedCount > 0 && <button className="scene-comfynode-inside-changes" onMouseDown={stop}
+            {changedCount > 0 && <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
               onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
             {params.length > 0 && (
               <div className="scene-comfynode-params">
