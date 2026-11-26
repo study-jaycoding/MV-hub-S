@@ -123,7 +123,7 @@ import { SceneVariantPopup, type VariantDraftControls, type VariantResolveContro
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
 import { ComfyInsideView } from "./ComfyInsideView";
-import type { ComfyMetadata } from "../../lib/comfyWorkflow";
+import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import { driveTextParams } from "../../lib/sceneComfyInputs";
 import {
@@ -751,6 +751,7 @@ export function SceneBoard({
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
+  const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
   const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
     ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
@@ -767,6 +768,7 @@ export function SceneBoard({
   }, [comfyInside, insideCard]);
   useEffect(() => {
     const request = insideRequest;
+    setInsideLayoutNotice("");
     const seq = ++insideSeq.current;
     if (!request) return;
     void comfyApi.parse(request.content).then((result) => {
@@ -1278,6 +1280,7 @@ export function SceneBoard({
   const canvasSession = useCanvasSession({
     layerMoveRef,
     beforeFlush: () => insideInputRef.current?.(),
+    onComfyLayoutError: (message) => { flashMsg(message); setInsideLayoutNotice(message); },
     generationDataRef: genDataRef,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     sourceScene: scene,
@@ -1817,7 +1820,13 @@ export function SceneBoard({
   //  · 그 카드에 **이미 반영된 것(applied)보다 앞선 것만** 버린다 — 나중 것이 읽기·파싱에 실패하면 아직 돌던 앞의 것은 그대로 들어온다.
   //  · 워크플로 창에서 저장한 것도 '반영된 것'이다(아래 onSave) — 그 전에 카드에 놓아 아직 파싱 중인 불러오기가 그것을 덮지 않는다.
   //  · 반영된 순번은 **씬과 카드**로 적는다 — 같은 씬 파일을 두 번 가져오면 카드 id 가 같다(다른 씬의 반영이 이 씬의 불러오기를 버리지 않게).
-  const comfyLoads = useRef({ next: 0, applied: new Map<string, number>() }).current;
+  // applied = API 교체·[P] 저장의 순번 · layoutApplied = 배치 가져오기·안쪽 끌기·자동 배치의 순번 — 앞선 '배치 가져오기'는 둘 다로 막고
+  //  앞서 놓은 API 교체는 배치 쪽 변경이 막지 않는다(1C 독립 리뷰 80911ed4 지적 1·Claude 합의 2차 낮음 1, 11-26).
+  const comfyLoads = useRef({ next: 0, applied: new Map<string, number>(), layoutApplied: new Map<string, number>() }).current;
+  // 가져오기·자동 배치를 실제로 적용했을 때만 그 씬·카드의 값을 올린다 — 그 카드의 안쪽 화면만 한 번 전체 맞춤
+  //  (다른 카드의 가져오기가 지금 보는 카드의 카메라를 맞추지 않게 — Codex 1C 합의 2차 지적, 11-26)
+  const [insideLayoutFits, setInsideLayoutFits] = useState<ReadonlyMap<string, number>>(new Map());
+  const bumpInsideLayoutFit = (key: string) => setInsideLayoutFits((prev) => new Map(prev).set(key, (prev.get(key) ?? 0) + 1));
   const comfyLoadKey = (sceneId: string, cardId: string) => `${sceneId}\n${cardId}`;
   // 워크플로를 읽는 중인 카드(키 = comfyLoadKey) — JSON 을 놓거나 ↻ 를 누른 뒤 응답(Comfy 서버 조회, 최대 30초)까지 카드가 그대로라 또
   //  눌렀다(28회차, Jay 결정). 카드는 덮개를 보이고 ↻·실행을 잠근다(새 파일은 계속 받는다 — 규칙 39). 돌고 있는 수는 ref 로 세고 0↔1 에서만
@@ -1847,16 +1856,39 @@ export function SceneBoard({
     const documentSession = canvasSession;
     const commit = commitDocument;
     const seq = ++comfyLoads.next;
+    const expectedContent = documentSession.snapshot()?.cards.find(card => card.id === cardId)?.comfyCfg?.content;
     const key = comfyLoadKey(sid, cardId);
     const stale = () => canvasTargetRef.current !== target || sceneIdRef.current !== sid
       || !isOperationContextCurrent(comfyOperation)
       || !documentSession.snapshot()?.cards.some(card => card.id === cardId && card.kind === "comfy")
       || (comfyLoads.applied.get(key) ?? 0) > seq;
     if (stale()) return false;
+    if (file.size > COMFY_LAYOUT_FILE_LIMIT) {
+      const message = "20MB를 넘는 파일은 가져올 수 없습니다";
+      flashMsg(message); setInsideLayoutNotice(message);
+      return false;
+    }
     beginComfyBusy(key);
     try {
       const content = await file.text();
       if (stale()) return false;
+      let raw: unknown = null;
+      try { raw = JSON.parse(content); } catch { /* JS 가 못 읽는 API 파일(NaN·Infinity 등)은 예전처럼 서버 /parse 가 판단한다 */ }
+      if (raw && typeof raw === "object" && "nodes" in raw && Array.isArray(raw.nodes)) {
+        if (documentSession.snapshot()?.cards.find(card => card.id === cardId)?.comfyCfg?.content !== expectedContent) return false;
+        if ((comfyLoads.layoutApplied.get(key) ?? 0) > seq) return false; // 그사이 끌기·자동 배치가 반영됐다
+        const metadata = insideMeta?.request === insideRequest && insideRequest?.cardId === cardId && insideRequest.content === expectedContent
+          ? insideMeta.metadata : EMPTY_COMFY_METADATA;
+        const result = importComfyUILayout(raw, expectedContent ?? "", metadata);
+        if (!result.layout) { flashMsg(result.message); setInsideLayoutNotice(result.message); return false; }
+        if (!commit({ type: "importComfyLayout", cardId, expectedContent: expectedContent!, layout: result.layout })) return false;
+        // 배치만 바꿨다 — 배치 전용 순번만 올린다. 앞선 API 교체는 막지 않고, 앞선 배치 가져오기는 위 확인이 막는다(Claude 1C 합의 2차 낮음 1)
+        comfyLoads.layoutApplied.set(key, seq);
+        bumpInsideLayoutFit(key);
+        const message = result.message + " · 배치만 가져왔습니다 — 실행은 API 그대로";
+        flashMsg(message); setInsideLayoutNotice(message);
+        return true;
+      }
       const res = await comfyApi.parse(content, []);
       if (stale()) return false;
       if (!commit({ type: "replaceComfyWorkflow", cardId, workflow: {
@@ -1868,7 +1900,10 @@ export function SceneBoard({
     } catch (reason) {
       // 읽기·파싱 실패 — 기존 워크플로우 그대로 둔다(교체 취소). 그 사실을 알린다(조작 규칙 41): 전엔 아무 반응이 없어, 새 파일이
       //  들어간 줄 알고 옛 워크플로를 실행할 수 있었다. 낡은 불러오기(그사이 다른 것이 반영됐거나 씬을 떠났다)의 실패는 알리지 않는다.
-      if (!stale()) flashMsg(`워크플로를 불러오지 못했습니다 — 카드는 그대로입니다. ${reason instanceof Error ? reason.message : ""}`.trim());
+      if (!stale()) {
+        const message = `워크플로를 불러오지 못했습니다 — 카드는 그대로입니다. ${reason instanceof Error ? reason.message : ""}`.trim();
+        flashMsg(message); setInsideLayoutNotice(message);
+      }
       return false;
     } finally {
       endComfyBusy(key);
@@ -4536,6 +4571,20 @@ export function SceneBoard({
         content={insideCard.comfyCfg.content}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
+        insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
+        onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
+        onMoveNodes={(positions) => {
+          if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions }))
+            comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
+        }}
+        onResetLayout={() => {
+          if (commitDocument({ type: "resetComfyLayout", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content! })) {
+            comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
+            setInsideLayoutNotice("자동 배치로 돌아왔습니다");
+            bumpInsideLayoutFit(comfyLoadKey(scene.id, insideCard.id));
+          }
+        }}
+        fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
         candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
         metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
         drivenValues={driveTextParams(insideCard.id, {}, insideCard.comfyCfg.params, cards, edges, refParents)}
@@ -4563,8 +4612,10 @@ export function SceneBoard({
               initial={c.comfyCfg}
               onClose={() => setComfyModalId(null)}
               onSave={(cfg) => {
-                comfyLoads.applied.set(comfyLoadKey(scene.id, comfyModalId), ++comfyLoads.next); // 창에서 확정한 것이 최신이다 — 아직 파싱 중인 앞선 불러오기가 이것을 덮지 않는다
-                if (commitDocument({ type: "saveComfyConfig", cardId: comfyModalId, cfg })) requestFit(comfyModalId); // 고른 파라미터가 모두 보이게
+                if (commitDocument({ type: "saveComfyConfig", cardId: comfyModalId, cfg })) {
+                  comfyLoads.applied.set(comfyLoadKey(scene.id, comfyModalId), ++comfyLoads.next);
+                  requestFit(comfyModalId); // 고른 파라미터가 모두 보이게
+                }
               }}
             />
           );

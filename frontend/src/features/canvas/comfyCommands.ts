@@ -1,11 +1,11 @@
 import type { MutableRefObject } from "react";
-import { updateScenesWith, variantIds, type Scene, type SceneCard, type SceneComfyCfg } from "../../lib/scenes";
+import { SCENE_IMPORT_MAX_BYTES, updateScenesWith, variantIds, type Scene, type SceneCard, type SceneComfyCfg } from "../../lib/scenes";
 import { comfySceneFingerprints } from "../../lib/sceneComfyInputs";
 import type { ComfyApplicationReceipt, ComfyCanvasResolution } from "../../lib/comfyRunState";
 import { markCardGenerationsRemoved } from "../../lib/sceneCardLinks";
 import { settleCanvasGenerationAttempt } from "../../lib/canvasGenerationRecovery";
 import { ownEntry } from "../../lib/ownEntry";
-import { comfyEditableValue, comfyFileValues, parseComfyWorkflow } from "../../lib/comfyWorkflow";
+import { cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, parseComfyWorkflow, type ComfyInsideLayout } from "../../lib/comfyWorkflow";
 import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
 
@@ -76,6 +76,9 @@ export function applyComfyResolution(scene: Scene, resolution: ComfyCanvasResolu
 }
 export type ComfyRuntimeUpdate = Pick<SceneComfyCfg, "runId" | "status" | "error" | "output" | "outputs">;
 export type CanvasComfyCommand =
+  | { type: "moveComfyInsideNodes"; cardId: string; expectedContent: string; positions: Record<string, { x: number; y: number }> }
+  | { type: "importComfyLayout"; cardId: string; expectedContent: string; layout: ComfyInsideLayout }
+  | { type: "resetComfyLayout"; cardId: string; expectedContent: string }
   | { type: "editComfyParam"; cardId: string; key: string; value?: string | number | boolean }
   | { type: "replaceComfyWorkflow"; cardId: string; workflow: { name: string; content: string; nodeCount: number } }
   | { type: "saveComfyConfig"; cardId: string; cfg: ComfyConfigEdit }
@@ -88,13 +91,15 @@ export type CanvasComfyCommand =
 
 interface Context {
   sceneId: string;
+  scene?: Scene;
+  onLayoutError?: (message: string) => void;
   cardsRef: MutableRefObject<SceneCard[]>;
   input: Pick<ReturnType<typeof useSceneInputCommit>, "applyCards">;
   history: Pick<ReturnType<typeof useSceneHistory>, "propagateGenIdsToHistory">;
 }
 
 export function isCanvasComfyCommand(command: { type: string }): command is CanvasComfyCommand {
-  return ["editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
+  return ["moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
     "showComfyRunning", "updateComfyRuntime", "recoverCardGeneration", "saveComfyOutputs"].includes(command.type);
 }
 
@@ -117,7 +122,7 @@ function forgetComfyFailure(sceneId: string, cardId: string): void {
 }
 
 // 세션의 target 검사 뒤에만 호출한다. 소비자는 저장 방식이나 전체 카드 사본을 넘기지 않는다.
-export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, cardsRef, input, history }: Context): boolean {
+export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, scene, onLayoutError, cardsRef, input, history }: Context): boolean {
   const cards = cardsRef.current;
   if (command.type === "showComfyRunning") {
     const runs = new Map(command.runs.map(run => [run.cardId, run.runId]));
@@ -146,6 +151,52 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
   let mode: Parameters<Context["input"]["applyCards"]>[1] = "persistDerived";
   let removedForward: { cardId: string; genIds: string[] }[] | undefined;
   switch (command.type) {
+    case "moveComfyInsideNodes":
+    case "importComfyLayout":
+    case "resetComfyLayout": {
+      if (cfg.content !== command.expectedContent) return false;
+      const graph = parseComfyWorkflow(command.expectedContent);
+      const contentKey = comfyContentKey(command.expectedContent);
+      const saved = comfySavedLayout(cfg.insideLayout, contentKey);
+      let layout: ComfyInsideLayout | undefined;
+      if (command.type === "resetComfyLayout") {
+        if (cfg.insideLayout === undefined) return false;
+      } else {
+        if (graph.nodes.length > COMFY_LAYOUT_NODE_LIMIT) {
+          onLayoutError?.("노드 2000개를 넘는 배치는 저장할 수 없습니다");
+          return false;
+        }
+        if (command.type === "importComfyLayout") layout = cleanComfyInsideLayout(command.layout);
+        else {
+          const ids = new Set(graph.nodes.map((node) => node.id));
+          const positions = command.positions;
+          if (!positions || typeof positions !== "object" || Array.isArray(positions)
+            || Object.keys(positions).some((id) => !ids.has(id))
+            || (!saved && graph.nodes.some((node) => !Object.prototype.hasOwnProperty.call(positions, node.id)))) return false;
+          const nodes = { ...saved?.nodes };
+          for (const [id, position] of Object.entries(positions)) {
+            if (!position || typeof position !== "object") return false;
+            Object.defineProperty(nodes, id, { enumerable: true, configurable: true, writable: true,
+              value: { ...ownEntry(nodes, id), x: position.x, y: position.y } });
+          }
+          layout = cleanComfyInsideLayout({ ...(saved ?? { v: 1, source: "manual", contentKey }), nodes });
+        }
+        if (!layout || layout.contentKey !== contentKey) return false;
+        if (JSON.stringify(cleanComfyInsideLayout(cfg.insideLayout)) === JSON.stringify(layout)) return false;
+      }
+      const nextCfg = { ...cfg };
+      if (layout) nextCfg.insideLayout = layout;
+      else delete nextCfg.insideLayout;
+      next = { ...card, comfyCfg: nextCfg };
+      // sceneBackup/sceneNotebook과 같은 UTF-8 5MiB 상한. 반영·Undo 전에 전체 씬을 검사한다.
+      if (layout && new TextEncoder().encode(JSON.stringify({ ...scene, id: sceneId,
+        cards: cards.map((item) => item === card ? next : item) })).byteLength > SCENE_IMPORT_MAX_BYTES) {
+        onLayoutError?.("씬이 5MiB를 넘어 노드 자리를 저장하지 못했습니다 — 기존 배치는 그대로입니다");
+        return false;
+      }
+      mode = "persistUser";
+      break;
+    }
     case "editComfyParam": {
       if (command.value !== undefined && !comfyEditableValue(command.value)) return false;
       const paramValues = { ...cfg.paramValues };
@@ -183,6 +234,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       edit.paramValues = values;
       next = { ...card, comfyCfg: { ...cfg, ...edit } };
       if (changed) {
+        delete next.comfyCfg!.insideLayout;
         const genIds = variantIds(card).filter(Boolean);
         removedForward = genIds.length ? [{ cardId: card.id, genIds }] : [];
         if (genIds.length) void markCardGenerationsRemoved(sceneId, card.id, genIds);

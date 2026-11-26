@@ -127,6 +127,8 @@ vi.mock("../src/lib/sceneCardLinks", async importOriginal => ({
 }));
 let root: Root, host: HTMLDivElement;
 let session: ReturnType<typeof useCanvasSession>;
+let canEdit = true;
+let sessionFrozen: { current: boolean };
 let readCards: () => SceneCard[];
 let liveCardsRef: { current: SceneCard[] };
 let execution: ReturnType<typeof useSceneComfyExecution>;
@@ -137,10 +139,10 @@ const setGenData = vi.fn();
 const changed = vi.fn();
 const initial: SceneCard[] = [{ id: "other", kind: "generation", x: 0, y: 0, prompt: "before" },
   { id: "comfy", kind: "comfy", x: 0, y: 1, genId: "old", genIds: ["old"], comfyCfg: { content: "workflow", paramValues: { seed: 1 }, outputs: [] } }];
-const initialEdges: SceneEdge[] = [{ from: "comfy", to: "other" }];
+const initialEdges: SceneEdge[] = [{ id: "comfy-other", from: "comfy", to: "other" }];
 function Harness({ sceneId, chain = false }: { sceneId: string; chain?: boolean }) {
   const fixture = useRef({ cards: chain ? [...initial, { id: "second", kind: "comfy", x: 100, y: 0, comfyCfg: { content: "second" } } as SceneCard] : initial,
-    edges: chain ? [{ from: "comfy", to: "second" }, { from: "second", to: "other" }] : initialEdges });
+    edges: chain ? [{ id: "comfy-second", from: "comfy", to: "second" }, { id: "second-other", from: "second", to: "other" }] : initialEdges });
   const [cards, setCards] = useState(fixture.current.cards);
   const [edges, setEdges] = useState<SceneEdge[]>(fixture.current.edges);
   const [groups, setGroups] = useState<SceneGroup[]>([]);
@@ -148,9 +150,10 @@ function Harness({ sceneId, chain = false }: { sceneId: string; chain?: boolean 
   const cardsRef = useRef(cards); cardsRef.current = cards;
   const edgesRef = useRef(edges); edgesRef.current = edges;
   const groupsRef = useRef(groups); groupsRef.current = groups;
+  sessionFrozen = useRef(false);
   session = useCanvasSession({ sceneId, initialSnapshot: { ...fixture.current, groups: [] },
     sceneIdRef, cardsRef, edgesRef, groupsRef, setCards, setEdges, setGroups,
-    frozenRef: useRef(false), layerMoveRef: useRef(null), clearSelection: vi.fn(), onChange: changed });
+    frozenRef: sessionFrozen, editAllowed: () => canEdit, layerMoveRef: useRef(null), clearSelection: vi.fn(), onChange: changed });
   readCards = () => cardsRef.current;
   liveCardsRef = cardsRef;
   const commitDocument = session.commit;
@@ -171,7 +174,7 @@ const show = (sceneId = "comfy-session-a", chain = false) => act(() => root.rend
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); sessionStorage.clear(); localStorage.clear();
   clearSceneHistory("comfy-session-a"); clearSceneHistory("comfy-session-b"); vi.clearAllMocks();
-  linkState.rows = [];
+  linkState.rows = []; canEdit = true;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 
@@ -332,4 +335,123 @@ it.each(["current", "reopen", "account", "unmount"])("복구 helper 응답은 �
   await act(async () => { release(); await pending; });
   expect(readCards()[1].genIds).toEqual(change === "current" ? ["old", "recovered"] : ["old"]);
   expect(setGenData).toHaveBeenCalledTimes(change === "current" ? 1 : 0);
+});
+
+const insideContent = '{"1":{"class_type":"A","inputs":{"seed":7}},"2":{"class_type":"B","inputs":{"a":["1",0]}}}';
+async function layoutFixture() {
+  show();
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "api", content: insideContent, nodeCount: 2 } }); });
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const layout = { v: 1 as const, source: "comfyui" as const, contentKey: comfyContentKey(insideContent),
+    nodes: { "1": { x: 100, y: 200, w: 400, h: 300, collapsed: true as const }, "2": { x: 600, y: 200 } },
+    groups: [{ title: "g", x: 50, y: 100, w: 1000, h: 500 }] };
+  changed.mockClear();
+  return layout;
+}
+const layoutCfg = () => readCards().find((item) => item.id === "comfy")!.comfyCfg!;
+
+it("자리 세 명령은 persistUser·Undo/Redo를 공유하고 변경 없음·낡은 내용은 저장하지 않는다", async () => {
+  const layout = await layoutFixture();
+  const move = { type: "moveComfyInsideNodes" as const, cardId: "comfy", expectedContent: insideContent, positions: { "1": { x: 10, y: 20 }, "2": { x: 400, y: 30 } } };
+  act(() => { expect(session.commit(move)).toBe(true); });
+  expect(layoutCfg().insideLayout?.source).toBe("manual");
+  const manual = layoutCfg().insideLayout;
+  act(() => { session.undo(); }); expect(layoutCfg().insideLayout).toBeUndefined();
+  act(() => { session.redo(); }); expect(layoutCfg().insideLayout).toEqual(manual);
+  const before = changed.mock.calls.length;
+  act(() => { expect(session.commit(move)).toBe(false); });
+  expect(changed).toHaveBeenCalledTimes(before);
+  act(() => { expect(session.commit({ ...move, expectedContent: "old" })).toBe(false); });
+  act(() => { expect(session.commit({ type: "importComfyLayout", cardId: "comfy", expectedContent: insideContent, layout })).toBe(true); });
+  const sameImported = { ...layout, groups: layout.groups, nodes: Object.fromEntries(Object.entries(layout.nodes).reverse()) };
+  const importedCount = changed.mock.calls.length;
+  act(() => { expect(session.commit({ type: "importComfyLayout", cardId: "comfy", expectedContent: insideContent, layout: sameImported })).toBe(false); });
+  expect(changed).toHaveBeenCalledTimes(importedCount);
+  act(() => { session.undo(); }); expect(layoutCfg().insideLayout).toEqual(manual);
+  act(() => { session.redo(); }); expect(layoutCfg().insideLayout).toEqual(layout);
+  act(() => { session.commit({ ...move, positions: { "1": { x: 150, y: 250 } } }); });
+  expect(layoutCfg().insideLayout).toEqual({ ...layout, nodes: { ...layout.nodes, "1": { ...layout.nodes["1"], x: 150, y: 250 } } });
+  expect(layout.nodes["1"].x).toBe(100); // 명령 인자·복사 원본 불변
+  act(() => { expect(session.commit({ type: "resetComfyLayout", cardId: "comfy", expectedContent: "old" })).toBe(false); });
+  const moved = layoutCfg().insideLayout;
+  act(() => { expect(session.commit({ type: "resetComfyLayout", cardId: "comfy", expectedContent: insideContent })).toBe(true); });
+  expect(layoutCfg().insideLayout).toBeUndefined();
+  act(() => { session.undo(); }); expect(layoutCfg().insideLayout).toEqual(moved);
+  act(() => { session.redo(); }); expect(layoutCfg().insideLayout).toBeUndefined();
+  const count = changed.mock.calls.length;
+  act(() => { expect(session.commit({ type: "resetComfyLayout", cardId: "comfy", expectedContent: insideContent })).toBe(false); });
+  expect(changed).toHaveBeenCalledTimes(count);
+});
+
+it("자리 명령 전 밀린 값은 먼저 확정하고 같은 [P]는 배치 유지·다른 내용과 교체는 비운다", async () => {
+  const layout = await layoutFixture();
+  act(() => { session.commit({ type: "editComfyParam", cardId: "comfy", key: "1|seed", value: 9 });
+    session.commit({ type: "importComfyLayout", cardId: "comfy", expectedContent: insideContent, layout }); });
+  act(() => { session.undo(); });
+  expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().paramValues).toEqual({ "1|seed": 9 });
+  act(() => { session.undo(); }); expect(layoutCfg().paramValues).toEqual({});
+  act(() => { session.redo(); session.redo(); });
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: insideContent, name: "renamed" } }); });
+  expect(layoutCfg().insideLayout).toEqual(layout);
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: "other" } }); });
+  expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().paramValues).toEqual({});
+  act(() => { session.undo(); session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { content: insideContent, name: "api", nodeCount: 2 } }); });
+  expect(layoutCfg().insideLayout).toBeUndefined();
+});
+
+it("자리 세 명령은 GPU 보기 모드·동결 문서에서 기본 거절한다", async () => {
+  const layout = await layoutFixture();
+  const commands = [
+    { type: "importComfyLayout" as const, cardId: "comfy", expectedContent: insideContent, layout },
+    { type: "resetComfyLayout" as const, cardId: "comfy", expectedContent: insideContent },
+    { type: "moveComfyInsideNodes" as const, cardId: "comfy", expectedContent: insideContent, positions: { "1": { x: 0, y: 0 } } },
+  ];
+  canEdit = false;
+  act(() => { for (const command of commands) expect(session.commit(command)).toBe(false); });
+  canEdit = true; sessionFrozen.current = true;
+  act(() => { for (const command of commands) expect(session.commit(command)).toBe(false); });
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it("손상·부분 첫 이동·2000노드 초과·5MiB 초과는 반영·Undo 없이 알린다", async () => {
+  const { applyCanvasComfyCommand } = await import("../src/features/canvas/comfyCommands");
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const cards = [{ id: "c", kind: "comfy" as const, x: 0, y: 0, comfyCfg: { content: insideContent } }];
+  const applyCards = vi.fn(), onLayoutError = vi.fn();
+  const context = { sceneId: "s", scene: { id: "s", name: "한".repeat(1800000), created_at: 0, cards, edges: [] },
+    cardsRef: { current: cards }, input: { applyCards }, history: { propagateGenIdsToHistory: vi.fn() }, onLayoutError };
+  const layout = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(insideContent), nodes: { "1": { x: 1, y: 1 } } };
+  expect(applyCanvasComfyCommand({ type: "moveComfyInsideNodes", cardId: "c", expectedContent: insideContent, positions: layout.nodes }, context)).toBe(false);
+  expect(applyCanvasComfyCommand({ type: "importComfyLayout", cardId: "c", expectedContent: insideContent, layout: { ...layout, v: 2 } as never }, context)).toBe(false);
+  expect(applyCanvasComfyCommand({ type: "importComfyLayout", cardId: "c", expectedContent: insideContent, layout }, context)).toBe(false);
+  expect(onLayoutError).toHaveBeenCalledWith(expect.stringContaining("5MiB"));
+  const bigContent = JSON.stringify(Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [String(i), { class_type: "A" }])));
+  const bigContext = { ...context, cardsRef: { current: [{ ...cards[0], comfyCfg: { content: bigContent } }] } };
+  expect(applyCanvasComfyCommand({ type: "moveComfyInsideNodes", cardId: "c", expectedContent: bigContent, positions: {} }, bigContext)).toBe(false);
+  expect(onLayoutError).toHaveBeenCalledWith(expect.stringContaining("2000개"));
+  expect(applyCards).not.toHaveBeenCalled(); expect(context.cardsRef.current).toBe(cards);
+});
+
+it("Comfy 카드를 복사해 붙인 뒤 사본 자리만 바꿔도 원본 배치는 그대로다", async () => {
+  const layout = await layoutFixture();
+  act(() => { session.commit({ type: "importComfyLayout", cardId: "comfy", expectedContent: insideContent, layout }); });
+  const original = readCards().find((card) => card.id === "comfy")!;
+  let copiedId = "";
+  act(() => { copiedId = [...session.pasteNodes({ cards: [original], edges: [], inEdges: [] })!.pastedCardIds][0]; });
+  act(() => { expect(session.commit({ type: "moveComfyInsideNodes", cardId: copiedId, expectedContent: insideContent,
+    positions: { "1": { x: 999, y: 888 } } })).toBe(true); });
+  expect(layoutCfg().insideLayout).toEqual(layout);
+  expect(readCards().find((card) => card.id === copiedId)!.comfyCfg!.insideLayout!.nodes["1"].x).toBe(999);
+  expect(original.comfyCfg!.insideLayout).toEqual(layout);
+});
+
+it("파일 읽기 뒤 권한이 바뀌면 시작 때 받은 배치 명령도 거절한다", async () => {
+  const layout = await layoutFixture();
+  let finish!: () => void;
+  const read = new Promise<void>((resolve) => { finish = resolve; });
+  const commit = session.commit;
+  const pending = read.then(() => commit({ type: "importComfyLayout", cardId: "comfy", expectedContent: insideContent, layout }));
+  canEdit = false; finish();
+  await expect(pending).resolves.toBe(false); expect(changed).not.toHaveBeenCalled();
+  expect(layoutCfg().insideLayout).toBeUndefined();
 });
