@@ -12,9 +12,10 @@ updated: 2026-11-26
 
 # CODE_MAP — 파일 단위 코드 지도
 
-Comfy 안쪽 보기(1A): `frontend/src/lib/comfyWorkflow.ts`는 API JSON의 읽기 전용 노드·연결 해석, 큰 정수 표시와 기존 정렬 함수용 크기를 계산한다.
-`frontend/src/components/scene/ComfyInsideView.tsx`는 보드 위 그래프·소켓·값·경로와 화면 이동·확대·U 나가기를 맡는다.
-`SceneBoard.tsx`는 보드 세션을 유지하며 진입·메타 조회·늦은 응답 버림을 연결하고 `ComfyCard.tsx`에 안으로 단추를 둔다.
+Comfy 안쪽 보기·편집(1A·1B): `frontend/src/lib/comfyWorkflow.ts`는 API JSON의 노드·연결 해석, 큰 정수 보호, 파일 기본값·비노출 수동 변경 집계와 기존 정렬 함수용 크기를 계산한다.
+`frontend/src/components/scene/ComfyInsideView.tsx`는 보드 위 그래프·소켓·값·경로, 전체 맞춤·화면 이동·확대·U 나가기, 값 앞 노출 점·종류별 편집·주황/되돌리기를 맡는다.
+`SceneBoard.tsx`는 보드 세션을 유지하며 진입·메타/choices 조회·늦은 응답 버림과 기존 편집 명령을 연결하고 `ComfyCard.tsx`에 안으로 단추·비노출 변경 개수와 파일 기본값을 표시한다.
+`features/canvas/comfyCommands.ts`는 [P] 저장 때 최신 비노출 수동값을 보존하고, `useCanvasSession.ts`는 마지막 글 노출 해제와 텍스트 선 제거를 한 Undo로 저장하며 임시 입력을 씬 전환·창 인계 전에 확정한다. `lib/agentScreenActions.ts`는 안쪽 표시 중 바깥 MCP 편집·되돌리기를 안내와 함께 거절한다.
 `backend/app/services/comfy_workflow.py`·`backend/app/routers/comfy.py`의 `/parse`는 기존 조회 캐시에서 사용 클래스의 소켓 메타만 보강한다.
 `frontend/tests/comfyWorkflow.test.ts`·`frontend/tests/comfyInsideView.test.tsx`·`backend/tests/test_comfy_router.py`가 해석·배치·진입/나가기·지연 응답·오프라인 메타 계약을 검사한다. [설계·구현 기록](status/Comfy카드_안으로들어가기_설계_2026-11-26.md).
 
