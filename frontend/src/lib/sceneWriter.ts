@@ -4,11 +4,12 @@ import { getAccountNamespace } from "./accountScope";
 import { flashMsg } from "./flash";
 import { EXPECT_ACCOUNT_HEADER, hubHasFeature, subscribeHubFeatures } from "./hubFeatures";
 import { getApiPause, jsonFetch, subscribeApiPause } from "./http";
-import { collectCanvasForWriter, flushWriterInput, hasProfileSceneWriter, isCanvasWindow, isSceneWindow, setHubCanvasPaused, subscribeProfileSceneWriter } from "./popupWindows";
+import { collectCanvasForWriter, flushWriterInput, hasProfileSceneWriter, isCanvasWindow, isSceneWindow, setCanvasLeaseRecheck, setHubCanvasPaused, subscribeProfileSceneWriter } from "./popupWindows";
 import { SCENE_WRITER_FEATURE, NOTEBOOK_PROTOCOL_HEADERS, buildSceneNotebookClose, invalidateNotebookStart, prepareNotebookStart, setSceneNotebookTokenProvider, syncSceneNotebook, subscribeNotebookSyncResult, type NotebookStartApproval, type NotebookSyncResult, type NotebookToken } from "./sceneNotebook";
 import { isNotebookWriteHeld, sceneLeaseGeneration, setAsidePendingWrites, setSceneLeaseGeneration, settleSceneWrites, subscribeNotebookWriteHold } from "./sceneStore";
 import { listScenes, subscribeScenesPersisted } from "./scenes";
 import { t } from "./i18n";
+import { APP_EVENTS } from "./appEvents";
 
 /** 허브 표식/시작을 기다리지 않고 이미 받은 입력을 저장소에 접수한다. */
 export function flushSceneWriterInput(): void { flushWriterInput(flushPending); }
@@ -258,7 +259,7 @@ export class SceneWriterClient {
         if (!this.valid(epoch)) return;
         this.confirm(granted);
         if ((!ownedAtStart || !this.reconciled) && this.view.mode !== "local_only") this.show("syncing");
-        // 새 메인은 발견한 씬 창을 유지한다. 통째 창과 이 메인의 밀린 쓰기만 확정한다.
+        // 자동 claim은 창을 유지하고 이전 입력만 확정한다. 명시적 회수와 구별한다.
         if (!(await this.deps.settle(false))) { await this.failedStart(epoch, t("분리 캔버스 창을 닫아 주세요")); return; }
         if (!this.valid(epoch)) return;
         this.prepared = true;
@@ -456,6 +457,7 @@ export function startSceneWriter(): void {
   if (isCanvasWindow()) {
     floatingStarted = true;
     const childWindow = window;
+    const openingAccount = getAccountNamespace();
     let pendingResume: { account: string; generation: string } | null = null;
     let resuming = false;
     const paused = (value: boolean) => {
@@ -463,18 +465,19 @@ export function startSceneWriter(): void {
       setHubCanvasPaused(value);
       subscribers.forEach((fn) => fn());
     };
-    const resumeSceneLease = async () => {
+    const resumeSceneLease = async (): Promise<boolean> => {
       const request = pendingResume;
-      if (!request || resuming) return;
+      if (!request || resuming) return false;
       resuming = true;
       try {
         // 이전 입력을 이전 세대로 끝낸 뒤 새 메인과 맞춘다. 늦은 인계에는 새 세대를 붙이지 않는다.
         const saved = await settleSceneWrites(3000, () => flushWriterInput(flushPending));
-        if (!saved || pendingResume !== request || request.account !== getAccountNamespace() || !hubHasFeature(SCENE_WRITER_FEATURE)) return;
+        if (!saved || pendingResume !== request || request.account !== getAccountNamespace() || !hubHasFeature(SCENE_WRITER_FEATURE)) return false;
+        try { childWindow.sessionStorage.setItem(GENERATION_KEY, request.generation); } catch { return false; }
         setSceneLeaseGeneration(request.account, request.generation);
-        try { childWindow.sessionStorage.setItem(GENERATION_KEY, request.generation); } catch { /* 저장소 차단 */ }
         pendingResume = null;
         paused(false);
+        return true;
       } finally { resuming = false; }
     };
     const enable = () => {
@@ -485,6 +488,7 @@ export function startSceneWriter(): void {
         subscribers.forEach((fn) => fn());
         return;
       }
+      if (openingAccount !== getAccountNamespace()) { pendingResume = null; paused(true); return; }
       let generation: string | null = null;
       try { generation = childWindow.sessionStorage.getItem(GENERATION_KEY); } catch { /* 저장소 차단 */ }
       setSceneLeaseGeneration(getAccountNamespace(), generation);
@@ -492,18 +496,41 @@ export function startSceneWriter(): void {
     subscribeHubFeatures(enable);
     enable();
     const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("mvhub-scene-lease");
-    if (channel) channel.onmessage = (event: MessageEvent<{ account: string; paused: boolean; generation?: string | null }>) => {
-      if (!hubHasFeature(SCENE_WRITER_FEATURE) || event.data.account !== getAccountNamespace()) return;
+    const rechecks = new Map<string, (ok: boolean) => void>();
+    childWindow.addEventListener(APP_EVENTS.accountUpdated, () => {
+      pendingResume = null;
+      rechecks.forEach(resolve => resolve(false));
+      rechecks.clear();
+      paused(true);
+    });
+    setCanvasLeaseRecheck(async () => {
+      if (!hubHasFeature(SCENE_WRITER_FEATURE)) return true;
+      if (!channel) return false;
+      const account = getAccountNamespace(), request = id();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await new Promise<boolean>(resolve => {
+          rechecks.set(request, ok => resolve(ok && account === getAccountNamespace()));
+          timer = setTimeout(() => resolve(false), 3000);
+          channel.postMessage({ account, recheck: true, request });
+        });
+      } finally { clearTimeout(timer); rechecks.delete(request); }
+    });
+    if (channel) channel.onmessage = (event: MessageEvent<{ account: string; paused: boolean; generation?: string | null; recheck?: boolean; request?: string }>) => {
+      if (!hubHasFeature(SCENE_WRITER_FEATURE) || event.data.account !== getAccountNamespace() || openingAccount !== getAccountNamespace()) return;
+      if (event.data.recheck || event.data.request && !rechecks.has(event.data.request)) return;
+      const checked = event.data.request ? rechecks.get(event.data.request) : undefined;
       if (!event.data.paused && event.data.generation !== sceneLeaseGeneration(`${event.data.account}::_none`)) {
-        if (!isSceneWindow() || !event.data.generation) return;
+        if (!event.data.generation) { checked?.(false); return; }
         pendingResume = { account: event.data.account, generation: event.data.generation };
         paused(true);
-        void resumeSceneLease();
+        void resumeSceneLease().then(ok => checked?.(ok));
         return;
       }
       pendingResume = null;
       if (event.data.paused) flushWriterInput(flushPending);
       paused(event.data.paused);
+      checked?.(!event.data.paused);
     };
     setInterval(() => {
       if (pendingResume) { void resumeSceneLease(); return; }
@@ -519,8 +546,9 @@ export function startSceneWriter(): void {
           if (!isSceneWindow()) resume(); // 잠금 API가 없는 통째 창은 기존 로컬 복귀를 유지한다.
           return;
         }
+        const account = getAccountNamespace();
         void navigator.locks.query().then(snapshot => {
-          if (!snapshot.held?.some(lock => lock.name === "mvhub-scene-writer")) resume();
+          if (account === getAccountNamespace() && !pendingResume && !snapshot.held?.some(lock => lock.name === "mvhub-scene-writer")) resume();
         }).catch(() => {});
       }
     }, 1000);
@@ -558,6 +586,24 @@ export function startSceneWriter(): void {
     localCount: () => listScenes(null).filter((s) => s.localNotebookCopy === "upload_failed").length,
     canRetryLocal: canRetryLocalNotebook,
   }, browserId, id());
+  let leaseCheckTurn = 0;
+  window.addEventListener(APP_EVENTS.accountUpdated, () => { leaseCheckTurn += 1; });
+  const recheckLease = async () => {
+    if (!hubHasFeature(SCENE_WRITER_FEATURE)) return true;
+    const account = getAccountNamespace(), turn = leaseCheckTurn;
+    await client!.refresh(false, true);
+    return account === getAccountNamespace() && turn === leaseCheckTurn && !!client!.token()
+      && !blocked(view.mode) && !isNotebookWriteHeld(account);
+  };
+  setCanvasLeaseRecheck(recheckLease);
+  if (channel) channel.onmessage = (event: MessageEvent<{ account: string; request?: string; recheck?: boolean }>) => {
+    const { account, request } = event.data;
+    if (!event.data.recheck || !request || account !== getAccountNamespace() || !hasProfileSceneWriter()) return;
+    void recheckLease().then(ok => {
+      if (account === getAccountNamespace() && hasProfileSceneWriter()) channel.postMessage({ account, request, paused: !ok,
+        generation: sceneLeaseGeneration(`${account}::_none`) });
+    });
+  };
   subscribeNotebookWriteHold((account, held) => {
     if (!hubHasFeature(SCENE_WRITER_FEATURE) || account !== getAccountNamespace()) return;
     if (held) flushWriterInput(flushPending);
@@ -567,6 +613,7 @@ export function startSceneWriter(): void {
   });
   setSceneNotebookTokenProvider(() => client?.token() ?? null);
   const configure = () => {
+    leaseCheckTurn += 1;
     client!.configure(hubHasFeature(SCENE_WRITER_FEATURE) && !getApiPause());
     void client!.refresh(false);
   };
@@ -592,8 +639,9 @@ export function startSceneWriter(): void {
       void syncSceneNotebook({ fresh: true });
     } else resume();
   });
-  window.addEventListener("pagehide", () => {
+  window.addEventListener("pagehide", event => {
     flushWriterInput(flushPending);
+    if (event.persisted) return;
     client?.releaseBeacon((body, path, account) => {
       if (getApiPause()) return;
       if (path === "/api/scenes/notebook/close") {

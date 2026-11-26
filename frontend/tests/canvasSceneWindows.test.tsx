@@ -397,13 +397,15 @@ describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", ()
     vi.mocked(useSyncExternalStore).mockImplementation((subscribe, snapshot) => { off = subscribe(() => {}); return snapshot(); });
     main.popup.useCanvasFloating(); // 앱의 실제 구독처럼 닫힘 신호를 듣는다.
     const child = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
-    const port = (child.surface as unknown as { __mvhubCanvasMemory: { prepare: () => Promise<boolean> } }).__mvhubCanvasMemory;
-    const prepare = vi.spyOn(port, "prepare");
+    const port = (child.surface as unknown as { __mvhubCanvasMemory: { prepare: () => Promise<boolean>; settled: () => Promise<boolean> } }).__mvhubCanvasMemory;
+    const prepare = vi.spyOn(port, "prepare"), settled = vi.spyOn(port, "settled");
     enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(child.surface); main.popup.openEmbedWindow("canvas");
+    Object.defineProperty(child.surface, "opener", { configurable: true, value: main.surface });
+    enter(child); expect(await child.popup.claimCanvasWindow()).toBe(true); expect(await child.popup.adoptCanvasCoordinator()).toBe(true);
     enter(child); child.popup.announceCanvasWindow(); await deliver(); enter(main);
     hub(main); main.writer.startSceneWriter(); await drive(main);
-    expect(prepare).toHaveBeenCalledOnce(); expect(child.closed).toBe(true);
-    expect(main.popup.isCanvasFloating()).toBe(false); expect(main.writer.getSceneWriterView().mode).toBe("writer");
+    expect(prepare).not.toHaveBeenCalled(); expect(settled).toHaveBeenCalled(); expect(child.closed).toBe(false);
+    expect(main.popup.isCanvasFloating()).toBe(true); expect(main.writer.getSceneWriterView().mode).toBe("writer");
     off();
   });
   it.each([

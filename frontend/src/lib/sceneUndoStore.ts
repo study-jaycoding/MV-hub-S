@@ -198,12 +198,25 @@ const isHistory = (value: unknown): value is SceneHistory =>
   && isSnap((value as SceneHistory).lastCommit);
 // 인계를 시작할 때 이 창의 편집 횟수 — 돌려받을 때 '그 뒤 이 창에서 편집했나'를 본다. 이 창을 새로 고쳤으면 비어 있고 횟수도 0 부터다.
 const handoffBaselines = new Map<string, Map<string, number>>();
+const pendingHistoryEntries = () => [...pendingHandoffs].filter(([id]) => ![...liveBoards].some(board => board.sceneId() === id));
 registerCanvasMemory("sceneHistories", {
+  saveCoordinator: () => ({ account: getAccountNamespace(), entries: pendingHistoryEntries() }),
+  loadCoordinator: value => {
+    const payload = value as { account?: string; entries?: unknown } | null;
+    if (payload?.account !== getAccountNamespace() || !Array.isArray(payload.entries)) return;
+    for (const entry of payload.entries) {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string" || !isHistory(entry[1])) continue;
+      const [sceneId, history] = entry as [string, SceneHistory];
+      adoptSceneHistory({ account: payload.account, sceneId, snapFp: null },
+        { account: payload.account, sceneId, snapFp: snapFingerprint(history.lastCommit), history },
+        { kind: "handoff", handoffId: canvasHandoffId(), expectedLocalRevision: handoffBaselines.get("whole")?.get(sceneId) ?? 0 });
+    }
+  },
   flush: () => liveBoards.forEach((board) => board.flush()),
   begin: (context) => {
     handoffBaselines.set(context?.handoffId ?? "whole", new Map(localRevisions));
   },
-  save: (context) => ({ account: getAccountNamespace(), handoffId: canvasHandoffId(context), entries: [...store.entries()].filter(([id]) => !context || id === context.sceneId) }),
+  save: (context) => ({ account: getAccountNamespace(), handoffId: canvasHandoffId(context), entries: [...new Map([...store, ...pendingHistoryEntries()])].filter(([id]) => !context || id === context.sceneId) }),
   load: (value, context) => {
     // 옛 판 창이 보내는 배열은 받지 않는다 — 보낸 계정·인계 번호를 확인할 수 없다(받는 쪽 값을 붙이면 다른 계정의 기록도 통과했다, B 독립 리뷰 P1)
     const payload = Array.isArray(value) ? null : (value as { account?: unknown; handoffId?: unknown; entries?: unknown } | null);
