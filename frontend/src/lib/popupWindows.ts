@@ -546,6 +546,13 @@ const WRITER_WAIT_MS = 500; // 새로 고침의 새 문서가 옛 문서의 해�
 export const CANVAS_OTHER_TAB = "캔버스는 다른 탭에서 열려 있습니다. 그 탭을 닫으면 여기서 이어집니다";
 let canvasFollower = false;
 let promoteRead: (() => Promise<boolean>) | null = null;
+let promotingWriter = false;
+
+/** 실제 프로필 잠금을 얻은 메인 문서만 새로 고침 일지를 재생한다. */
+export function canRecoverSceneUnload(account: string): boolean {
+  return (profileWriter || promotingWriter) && !isCanvasWindow() && !isSceneWindow()
+    && !canvasFloating && sceneDiscoveryReady && account === getAccountNamespace();
+}
 
 /** 메인 창 — 쓰는 탭이 되기 전에 부를 읽기(저장소 다시 읽기). 성공해야 쓰기가 풀린다. */
 export function setSceneWriterRead(read: () => Promise<boolean>): void {
@@ -561,7 +568,12 @@ export function useCanvasFollower(): boolean {
 
 async function promoteToWriter(): Promise<void> {
   for (let wait = RETURN_RETRY_MS; ; wait = Math.min(wait * 2, RETURN_RETRY_MAX_MS)) { // 실패한 채 풀면 낡은 보드가 열려 같은 소실이 난다(returnCanvas 와 같은 규칙)
-    if (await findSceneWindows() && (!promoteRead || (await promoteRead().catch(() => false)))) break;
+    if (await findSceneWindows()) {
+      promotingWriter = true;
+      try {
+        if (!promoteRead || (await promoteRead().catch(() => false))) break;
+      } finally { promotingWriter = false; }
+    }
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
   canvasFollower = false;
@@ -708,10 +720,11 @@ export function sceneOwnershipToken(target: SceneTarget): string {
   const context = currentSceneWindow() ?? (state?.phase === "preparing" ? null : state?.context);
   return context ? JSON.stringify([context.windowId, context.documentId, context.handoffId]) : `main:${sceneOwnershipEpochs.get(sceneKey(target)) ?? 0}`;
 }
-export function allowsSceneChanges(changes: SceneChanges, handover = false, replay = false, direct = false): boolean {
+export function allowsSceneChanges(changes: SceneChanges, handover = false, replay = false, direct = false, unloadRecovery = false): boolean {
   const own = currentSceneWindow();
-  const manages = (account: string) => ownsTabList(account) || ((replay || direct) && !isCanvasWindow() && !canvasFollower && !canvasFloating && sceneDiscoveryReady && account === getAccountNamespace());
-  const owns = (target: SceneTarget) => ownsScene(target) || ((replay || direct) && !canvasFollower && !canvasFloating && sceneDiscoveryReady && target.account === getAccountNamespace()
+  const recovery = direct && unloadRecovery && promotingWriter;
+  const manages = (account: string) => ownsTabList(account) || ((replay || direct) && !isCanvasWindow() && (!canvasFollower || recovery) && !canvasFloating && sceneDiscoveryReady && account === getAccountNamespace());
+  const owns = (target: SceneTarget) => ownsScene(target) || ((replay || direct) && (!canvasFollower || recovery) && !canvasFloating && sceneDiscoveryReady && target.account === getAccountNamespace()
     && (own ? replay && sameTarget(own, target) : !sceneWindowStates.has(sceneKey(target)) || (replay && sceneWindowStates.get(sceneKey(target))?.phase === "preparing")));
   const administrative = [...changes.created, ...changes.removed];
   const legacy = (bucket: string) => !bucket.includes("::") && !isCanvasWindow() && !canvasFollower && !canvasFloating && sceneDiscoveryReady;

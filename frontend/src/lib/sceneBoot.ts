@@ -12,18 +12,24 @@ import {
   setSceneOwnershipGate,
   setSceneManagementGate,
   unconfirmedSceneWrites,
+  adoptUnloadJournal,
+  buildUnloadJournal,
+  parseUnloadJournal,
+  SCENE_UNLOAD_LIMIT,
+  sceneStoreHasPending,
   type LegacyDiagnosis,
   type LegacyMark,
   type SceneHandover,
   type SceneStoreInit,
 } from "./sceneStore";
-import { adoptCanvasSceneWrites, adoptLegacyBucket, type ScenesByProject } from "./scenes";
+import { adoptCanvasSceneWrites, adoptLegacyBucket, subscribeScenesPersisted, type ScenesByProject } from "./scenes";
 import { loadJSON, loadString, saveString } from "./storage";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { adoptSceneHistory, historyReadEpoch } from "./sceneUndoStore";
 import { readLatestUndoSlots, readUndoSlots, savedSceneFingerprint } from "./sceneUndoPersistence";
-import { allowsSceneChanges, currentSceneWindow, getSceneWindows, isCanvasFloating, isCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
+import { allowsSceneChanges, canRecoverSceneUnload, currentSceneWindow, getSceneWindows, hasProfileSceneWriter, isCanvasFloating, isCanvasWindow, isSceneWindow, ownsTabList, registerCanvasMemory, sceneOwnershipToken, subscribeSceneWindows } from "./popupWindows";
+import { flashMsg } from "./flash";
 
 // 캔버스가 다른 창에 떠 있는 동안 이 창은 씬을 쓰지 않는다 — 조작은 그 창에서만 되고 씬도 그 창만 쓴다.
 setSceneWriteGate(isCanvasFloating);
@@ -227,9 +233,78 @@ export function restoreUndoHistories(waitMs = 1500, anyTab = false): Promise<voi
 
 let watching = false;
 
+const UNLOAD_KEY = "mvhub.sceneUnloadJournal";
+let ownUnloadRaw: string | null = null;
+let unloadRecovery: Promise<void> | null = null;
+let unloadOrderConflict = false;
+let flushUnloadInput: () => void = () => {};
+export function setSceneUnloadInputFlush(flush: () => void): void { flushUnloadInput = flush; }
+/** 첫 복구의 알림은 App이 이벤트를 구독한 뒤 전달한다. */
+export function notifySceneUnloadRecovery(): void {
+  if (unloadOrderConflict) {
+    unloadOrderConflict = false;
+    flashMsg("다른 창에서 바뀐 씬 순서를 유지했습니다.");
+  }
+}
+const mainWindow = () => !isCanvasWindow() && !isSceneWindow() && !new URLSearchParams(window.location.search).has("embed")
+  && !new URLSearchParams(window.location.search).has("cleanfeed");
+
+function removeUnloadRaw(raw: string): void {
+  try { if (sessionStorage.getItem(UNLOAD_KEY) === raw) sessionStorage.removeItem(UNLOAD_KEY); } catch { /* 차단된 저장소 */ }
+}
+
+/** 이전 문서의 미처리 일지는 pending=0이나 일반 저장 성공으로 지우지 않는다. */
+function clearOwnUnloadJournal(): void {
+  if (ownUnloadRaw !== null && !sceneStoreHasPending()) {
+    removeUnloadRaw(ownUnloadRaw);
+    ownUnloadRaw = null;
+  }
+}
+
+export function saveSceneUnloadJournal(): void {
+  if (!mainWindow() || !hasProfileSceneWriter()) return;
+  flushUnloadInput();
+  try {
+    const previous = sessionStorage.getItem(UNLOAD_KEY);
+    if (previous !== null && previous !== ownUnloadRaw) return;
+    const journal = buildUnloadJournal(getAccountNamespace());
+    const raw = journal ? JSON.stringify(journal) : null;
+    if (raw !== null && raw.length <= SCENE_UNLOAD_LIMIT) {
+      sessionStorage.setItem(UNLOAD_KEY, raw);
+      ownUnloadRaw = raw;
+      return;
+    }
+  } catch { /* 직렬화·용량·접근 실패도 기존 IDB flush를 막지 않는다. */ }
+  if (ownUnloadRaw !== null) removeUnloadRaw(ownUnloadRaw);
+  ownUnloadRaw = null;
+}
+
+/** 첫 부팅과 잠금 승격이 겹쳐도 같은 복구를 기다린다. 실패는 호출자가 부팅/승격별로 처리한다. */
+export function recoverSceneUnloadJournal(): Promise<void> {
+  if (unloadRecovery) return unloadRecovery;
+  const recover = async () => {
+    if (!mainWindow()) return;
+    let raw: string | null;
+    try { raw = sessionStorage.getItem(UNLOAD_KEY); } catch { return; }
+    if (raw === null) return;
+    const navigation = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+    const account = getAccountNamespace();
+    const journal = navigation?.type === "reload" ? parseUnloadJournal(raw, account) : null;
+    if (!journal) { removeUnloadRaw(raw); return; }
+    if (!canRecoverSceneUnload(account)) return; // follower는 일지를 그대로 가지고 승격을 기다린다.
+    const result = await adoptUnloadJournal(journal, () => canRecoverSceneUnload(account));
+    if (!result.ok) throw new Error("새로 고침 전 캔버스 편집을 복구하지 못했습니다.");
+    removeUnloadRaw(raw);
+    unloadOrderConflict ||= result.orderConflict;
+  };
+  unloadRecovery = recover().finally(() => { unloadRecovery = null; });
+  return unloadRecovery;
+}
+
 function watchLegacyWrites(): void {
   if (watching || typeof window === "undefined") return;
   watching = true;
+  subscribeScenesPersisted(clearOwnUnloadJournal);
   const absorb = () => {
     if (!ownsTabList()) return;
     const legacy = readLegacy();
@@ -247,5 +322,5 @@ function watchLegacyWrites(): void {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flush();
   });
-  window.addEventListener("pagehide", flush);
+  window.addEventListener("pagehide", () => { try { saveSceneUnloadJournal(); } finally { flush(); } });
 }

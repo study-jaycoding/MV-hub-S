@@ -243,6 +243,73 @@ describe("쓰던 탭이 끝날 때", () => {
     expect(seen).toHaveBeenCalledWith(true);
     expect(popup.isCanvasFollower()).toBe(true);
   });
+
+  it("실제 잠금 → 부팅 대기 → 일지 재생 → Undo 복원 뒤 승격한다; 실패하면 follower로 재시도한다", async () => {
+    const { locks, writer, popup } = await follower();
+    const store = await import("../src/lib/sceneStore");
+    const bucket = "local::_none";
+    const original = { id: "s", name: "원본", cards: [], edges: [], created_at: 1 };
+    const owned = { ...original, id: "child", name: "다른 씬 창" };
+    await store.initSceneStore(() => ({ [bucket]: [original, owned] }), null, () => true);
+    store.delaySceneStoreWritesForTest(5);
+    store.applySceneOp(all => { all[bucket] = [{ ...original, name: "마지막 편집" }, { ...owned, name: "겹친 편집" }]; return { write: true, value: null }; });
+    const journal = store.buildUnloadJournal("local")!;
+    expect(journal).not.toBeNull();
+    await store.reloadSceneStoreForTest();
+    await store.initSceneStore(() => null, null, () => true);
+    const boot = await import("../src/lib/sceneBoot");
+    const key = "mvhub.sceneUnloadJournal";
+    sessionStorage.setItem(key, JSON.stringify(journal));
+    vi.spyOn(performance, "getEntriesByType").mockReturnValue([{ type: "reload" }] as PerformanceEntry[]);
+    await boot.recoverSceneUnloadJournal(); // 잠금 전에는 일지를 소비하지 않는다.
+    expect(sessionStorage.getItem(key)).not.toBeNull();
+    let booted!: () => void;
+    const ready = new Promise<void>(resolve => { booted = resolve; });
+    const events: string[] = [];
+    const changes = store.sceneChanges({ [bucket]: [original] }, { [bucket]: [{ ...original, name: "복구" }] });
+    const read = vi.fn(async () => {
+      events.push("lock");
+      expect(popup.hasProfileSceneWriter()).toBe(false);
+      expect(popup.isCanvasFollower()).toBe(true);
+      expect(popup.allowsSceneChanges(changes)).toBe(false);
+      expect(popup.allowsSceneChanges(changes, false, true)).toBe(false);
+      expect(popup.allowsSceneChanges(changes, false, false, true)).toBe(false);
+      expect(popup.allowsSceneChanges(changes, false, false, true, true)).toBe(true);
+      expect(store.applySceneOp(() => ({ write: true, value: null }))).toMatchObject({ ok: false });
+      await ready;
+      events.push("boot");
+      if (!await store.refreshSceneStore()) return false;
+      const recovery = boot.recoverSceneUnloadJournal();
+      expect(boot.recoverSceneUnloadJournal()).toBe(recovery); // 첫 부팅과 겹친 호출
+      await recovery;
+      events.push("replay");
+      expect(store.readConfirmedBucket(bucket)[0].name).toBe("마지막 편집");
+      await boot.restoreUndoHistories(0, true);
+      events.push("undo");
+      return true;
+    });
+    popup.setSceneWriterRead(read);
+    holdBy(locks, `mvhub-canvas-scene:${JSON.stringify(["local", bucket, "child"])}`);
+    store.abortSceneStoreWritesForTest(true);
+    writer();
+    await until(() => read.mock.calls.length === 1);
+    expect(events).toEqual(["lock"]);
+    booted();
+    await until(() => events.includes("boot"));
+    await sleep(20);
+    expect(popup.isCanvasFollower()).toBe(true);
+    expect(sessionStorage.getItem(key)).not.toBeNull();
+    expect(store.readConfirmedBucket(bucket)[0].name).toBe("원본");
+    store.abortSceneStoreWritesForTest(false);
+    await until(() => !popup.isCanvasFollower());
+    expect(events).toEqual(["lock", "boot", "lock", "boot", "replay", "undo"]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(popup.hasProfileSceneWriter()).toBe(true);
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(store.readConfirmedBucket(bucket).find(scene => scene.id === "child")).toEqual(owned);
+    expect(store.sceneStoreConflicts()).toMatchObject([{ sceneId: "child", mine: owned, theirs: { name: "겹친 편집" } }]);
+    await store.reloadSceneStoreForTest();
+  });
 });
 
 describe("쉬는 탭은 닫히는 분리 창의 인계를 받지 않는다", () => {

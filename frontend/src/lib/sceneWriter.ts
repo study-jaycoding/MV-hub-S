@@ -10,6 +10,9 @@ import { isNotebookWriteHeld, sceneLeaseGeneration, setAsidePendingWrites, setSc
 import { listScenes, subscribeScenesPersisted } from "./scenes";
 import { t } from "./i18n";
 
+/** 허브 표식/시작을 기다리지 않고 이미 받은 입력을 저장소에 접수한다. */
+export function flushSceneWriterInput(): void { flushWriterInput(flushPending); }
+
 export type WriterMode = "disabled" | "checking" | "syncing" | "writer" | "uncertain" | "away" | "taking" | "giving" | "local_only";
 export interface WriterView { mode: WriterMode; handed: boolean; localCount: number; error?: string; floating?: boolean }
 export interface WriterStatus {

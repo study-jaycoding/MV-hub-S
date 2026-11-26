@@ -32,6 +32,7 @@
 import { planAbsorption, sameSceneContent, type SceneAbsorbConflict, type SceneAbsorbPlan } from "./sceneAbsorb";
 import type { Scene, ScenesByProject } from "./scenes";
 import { hubHasFeature } from "./hubFeatures";
+import { sha256Js } from "./editShare";
 
 const DB_NAME = "mvhub-scenes";
 // 2 = 씬별 키 배치(아래 '씬별 키'). ★object store 는 그대로지만 버전을 올린다. 옛 배치(씬 전체가 한 키)를 쓰는
@@ -231,7 +232,7 @@ export function sceneChanges(before: ScenesByProject, after: ScenesByProject): S
   }
   return out;
 }
-let ownershipGate: (changes: SceneChanges, handover: boolean, replay?: boolean, direct?: boolean) => boolean = () => true;
+let ownershipGate: (changes: SceneChanges, handover: boolean, replay?: boolean, direct?: boolean, unloadRecovery?: boolean) => boolean = () => true;
 let ownershipStamp: (target: SceneTarget) => string = () => "";
 let managementGate: (full: boolean) => boolean = () => true;
 export function setSceneManagementGate(allows: typeof managementGate): void { managementGate = allows; }
@@ -242,9 +243,9 @@ export function setSceneOwnershipGate(
   stamp: typeof ownershipStamp = () => "",
 ): void { ownershipGate = allows; ownershipStamp = stamp; }
 const changedTargets = (changes: SceneChanges): SceneTarget[] => [...changes.changed.map(item => item.target), ...changes.created, ...changes.removed];
-function allowedChanges(before: ScenesByProject, after: ScenesByProject, op?: PendingOp, direct = false): boolean {
+function allowedChanges(before: ScenesByProject, after: ScenesByProject, op?: PendingOp, direct = false, unloadRecovery = false): boolean {
   const changes = sceneChanges(before, after);
-  return ownershipGate(changes, !!op?.handover, !!op, direct)
+  return ownershipGate(changes, !!op?.handover, !!op, direct, unloadRecovery)
     && (!op || Object.entries(op.ownership).every(([key, stamp]) => {
       const [account, bucket, sceneId] = JSON.parse(key) as string[];
       return ownershipStamp({ account, bucket, sceneId }) === stamp;
@@ -701,6 +702,7 @@ export function readSceneStoreMeta(key: string, stillCurrent: () => boolean): Pr
 }
 
 interface TxStepResult {
+  unloadRecovery?: boolean;
   /** 씬 내용을 바꿨는가. */
   changed: boolean;
   /** 같은 트랜잭션에 함께 쓸 다른 키(기준·충돌 등). */
@@ -718,11 +720,11 @@ type TxStep = (live: ScenesByProject, current: StoreValues) => TxStepResult;
  * 아직 확정 안 된 내 편집을 흡수가 추월하지 않는다.
  * @returns 트랜잭션이 끝났는가
  */
-function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void, fromHub = false, onStart?: () => void): Promise<boolean> {
+function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void, fromHub = false, onStart?: () => void, forceNotebook = false): Promise<boolean> {
   return enqueueTx(async () => {
     onStart?.();
     txStartsForTest += 1;
-    const notebook = fromHub || hubHasFeature("scene_writer_confirm_v1");
+    const notebook = forceNotebook || fromHub || hubHasFeature("scene_writer_confirm_v1");
     const stepIntent = notebook ? newSceneIntentId() : "";
     if (!ready) return false;
     const batch = pending.slice(); // ★묶음 고정 — 끝난 뒤 이 묶음만 뺀다(도중에 들어온 연산은 남긴다)
@@ -818,7 +820,7 @@ function runStoreTx(extraReads: string[] = [], step?: TxStep, after?: () => void
           const beforeStep = { ...live };
           const beforeStepMeta = { ...meta };
           stepOut = step ? step(live, meta) : stepOut;
-          if (step && !allowedChanges(beforeStep, live, undefined, true)) {
+          if (step && !allowedChanges(beforeStep, live, undefined, true, stepOut.unloadRecovery)) {
             restoreBuckets(live, beforeStep);
             for (const key of Object.keys(meta)) delete meta[key];
             Object.assign(meta, beforeStepMeta);
@@ -2003,6 +2005,143 @@ export function unconfirmedSceneWrites(): SceneHandover[] {
   return [...normal, ...preserved];
 }
 
+export const SCENE_UNLOAD_LIMIT = 2_000_000;
+export const SCENE_UNLOAD_TTL = 120_000;
+type UnloadJoin = { notebookId: string; history: string; restoreGeneration: string | null };
+export interface SceneUnloadJournal {
+  v: 1;
+  id: string;
+  account: string;
+  createdAt: number;
+  notebook: boolean;
+  joinBase: UnloadJoin | null;
+  buckets: Array<{ write: SceneHandover; bases: Record<string, string | null>; orderBase: string[] | null }>;
+}
+const unloadFingerprint = (scene: Scene | undefined): string | null =>
+  scene ? sha256Js(new TextEncoder().encode(JSON.stringify(scene))) : null;
+const unloadJoin = (value: unknown): UnloadJoin | null => {
+  if (!value) return null;
+  const join = value as UnloadJoin;
+  return { notebookId: join.notebookId, history: join.history, restoreGeneration: join.restoreGeneration ?? null };
+};
+
+/** pagehide 전용 동기 스냅샷. 미확정 연산과 기준은 같은 호출 안에서 읽는다. */
+export function buildUnloadJournal(account: string): SceneUnloadJournal | null {
+  if (!ready || baselineStale) return null;
+  const notebook = hubHasFeature("scene_writer_confirm_v1");
+  if (notebook && !confirmedNotebookMeta) throw new Error("notebook baseline unavailable");
+  const writes = unconfirmedSceneWrites().filter(write => write.bucket.startsWith(`${account}::`));
+  if (!writes.length) return null;
+  return {
+    v: 1, id: newSceneIntentId(), account, createdAt: Date.now(), notebook,
+    joinBase: unloadJoin(confirmedNotebookMeta?.[notebookKey("nj", account)]),
+    buckets: writes.map(write => {
+      const before = confirmed[write.bucket] ?? [];
+      const byId = new Map(before.map(scene => [scene.id, scene]));
+      const ids = [...write.created, ...write.changed].map(scene => scene.id).concat(write.removed);
+      return { write, bases: Object.fromEntries(ids.map(id => [id, unloadFingerprint(byId.get(id))])),
+        orderBase: write.order === null ? null : before.map(scene => scene.id) };
+    }),
+  };
+}
+
+/** sessionStorage는 신뢰 경계다. 깨진 본문을 충돌 사본 경로로도 들이지 않는다. */
+export function parseUnloadJournal(raw: string, account: string, now = Date.now()): SceneUnloadJournal | null {
+  if (raw.length > SCENE_UNLOAD_LIMIT) return null;
+  const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+  const id = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+  const ids = (value: unknown): value is string[] => Array.isArray(value) && value.every(id) && new Set(value).size === value.length;
+  const scene = (value: unknown): value is Scene => object(value) && id(value.id) && typeof value.name === "string"
+    && typeof value.created_at === "number" && Number.isFinite(value.created_at) && wrongShape(value as unknown as Scene) === 0;
+  try {
+    const journal: unknown = JSON.parse(raw);
+    if (!object(journal) || journal.v !== 1 || !id(journal.id) || journal.account !== account || typeof journal.notebook !== "boolean"
+      || typeof journal.createdAt !== "number" || !Number.isFinite(journal.createdAt)
+      || now - journal.createdAt < 0 || now - journal.createdAt > SCENE_UNLOAD_TTL || !Array.isArray(journal.buckets) || !journal.buckets.length) return null;
+    const join = journal.joinBase;
+    if (join !== null && (!object(join) || !id(join.notebookId) || !id(join.history)
+      || (join.restoreGeneration !== null && !id(join.restoreGeneration)))) return null;
+    const normalBuckets = new Set<string>();
+    for (const item of journal.buckets) {
+      if (!object(item) || !object(item.write) || !object(item.bases)) return null;
+      const write = item.write;
+      const bases = item.bases;
+      if (!id(write.bucket) || !write.bucket.startsWith(`${account}::`) || write.bucket.length <= account.length + 2
+        || !Array.isArray(write.created) || !write.created.every(scene) || !Array.isArray(write.changed) || !write.changed.every(scene)
+        || !ids(write.removed) || (write.order !== null && !ids(write.order))
+        || (write.preserve !== undefined && typeof write.preserve !== "boolean")
+        || (write.leaseGeneration !== undefined && write.leaseGeneration !== null && !id(write.leaseGeneration))) return null;
+      const touched = [...write.created, ...write.changed].map(scene => scene.id).concat(write.removed);
+      if (new Set(touched).size !== touched.length || Object.keys(item.bases).length !== touched.length) return null;
+      if (touched.some(key => !Object.prototype.hasOwnProperty.call(bases, key) || (bases[key] !== null && (typeof bases[key] !== "string" || !/^[a-f0-9]{64}$/.test(bases[key] as string))))) return null;
+      if ((write.order === null) !== (item.orderBase === null) || (item.orderBase !== null && !ids(item.orderBase))) return null;
+      if (write.preserve) {
+        if (write.order !== null) return null;
+      } else {
+        if (normalBuckets.has(write.bucket)) return null;
+        normalBuckets.add(write.bucket);
+        const order = write.order;
+        if (write.created.some(scene => bases[scene.id] !== null)
+          || [...write.changed.map(scene => scene.id), ...write.removed].some(key => bases[key] === null)
+          || (Array.isArray(order) && write.removed.some(key => order.includes(key)))) return null;
+      }
+    }
+    return journal as unknown as SceneUnloadJournal;
+  } catch { return null; }
+}
+
+/** 일지·씬·충돌·공책 의도를 한 트랜잭션으로 확정한다. 권한은 실행 시점에도 다시 확인한다. */
+export async function adoptUnloadJournal(journal: SceneUnloadJournal, canRecover: () => boolean): Promise<{ ok: boolean; orderConflict: boolean }> {
+  let orderConflict = false;
+  if (!canRecover()) return { ok: false, orderConflict };
+  const processedKey = notebookKey("uj", journal.account), joinKey = notebookKey("nj", journal.account);
+  const ok = await runStoreTx([processedKey, joinKey], (all, meta) => {
+    if (!canRecover()) throw new Error("unload recovery authority changed");
+    const now = Date.now();
+    if (now < journal.createdAt || now - journal.createdAt > SCENE_UNLOAD_TTL) throw new Error("unload journal expired");
+    const processed = Object.fromEntries(Object.entries((meta[processedKey] ?? {}) as Record<string, number>).filter(([, expiry]) => expiry >= now));
+    if (Object.prototype.hasOwnProperty.call(processed, journal.id)) return { changed: false, entries: [], unloadRecovery: true };
+    const joined = JSON.stringify(unloadJoin(meta[joinKey])) === JSON.stringify(journal.joinBase);
+    const conflicts = [...((meta[K_CONFLICTS] as SceneAbsorbConflict[] | undefined) ?? [])];
+    const oldConflictCount = conflicts.length;
+    let changed = false;
+    for (const { write, bases, orderBase } of journal.buckets) {
+      const bucket = write.bucket;
+      const originalOrder = (all[bucket] ?? []).map(scene => scene.id);
+      const targets: Array<[string, Scene | null]> = [...write.created, ...write.changed].map(scene => [scene.id, scene]);
+      targets.push(...write.removed.map(id => [id, null] as [string, null]));
+      for (const [id, theirs] of targets) {
+        const list = all[bucket] ?? [], mine = list.find(scene => scene.id === id) ?? null;
+        if (!write.preserve && JSON.stringify(mine) === JSON.stringify(theirs)) continue;
+        const next = theirs ? (mine ? list.map(scene => scene.id === id ? theirs : scene) : [...list, theirs]) : list.filter(scene => scene.id !== id);
+        const candidate = { ...all, [bucket]: next };
+        if (shapeRegression(all, candidate)) continue;
+        if (!write.preserve && joined && unloadFingerprint(mine ?? undefined) === bases[id]
+          && allowedChanges(all, candidate, undefined, true, true)) {
+          all[bucket] = next;
+          changed = true;
+        } else conflicts.push({ bucket, sceneId: id, mine, theirs });
+      }
+      if (write.order !== null && !write.preserve && JSON.stringify(originalOrder) !== JSON.stringify(write.order)) {
+        if (joined && JSON.stringify(originalOrder) === JSON.stringify(orderBase)) {
+          const list = all[bucket] ?? [], byId = new Map(list.map(scene => [scene.id, scene]));
+          const requested = new Set(write.order);
+          const next = [...write.order.flatMap(id => byId.has(id) ? [byId.get(id)!] : []), ...list.filter(scene => !requested.has(scene.id))];
+          const candidate = { ...all, [bucket]: next };
+          if (allowedChanges(all, candidate, undefined, true, true)) {
+            if (!sameIds(list, next)) { all[bucket] = next; changed = true; }
+          } else orderConflict = true;
+        } else orderConflict = true;
+      }
+    }
+    const entries: Entries = [[processedKey, { ...processed, [journal.id]: journal.createdAt + SCENE_UNLOAD_TTL }]];
+    const notify = conflicts.length !== oldConflictCount;
+    if (notify) entries.push([K_CONFLICTS, conflicts]);
+    return { changed, entries, notify, unloadRecovery: true };
+  }, undefined, false, undefined, journal.notebook);
+  return { ok, orderConflict: ok && orderConflict };
+}
+
 /** 메인 창이 받았다 — 넘긴 연산은 이 창에서 더 쓰지 않는다. 표시는 연산마다 달려, 이미 출발한 실행의 재생도 건너뛴다(runStoreTx). */
 export function markSceneWritesHanded(target?: SceneTarget): void {
   pending = pending.filter((op) => {
@@ -2100,6 +2239,17 @@ export async function settleSceneStoreForTest(): Promise<boolean> {
   if (pending.length) await runStoreTx();
   await txQueue;
   return pending.length === 0;
+}
+
+/** 옛 비동기 실행을 실패·종료시킨 뒤 저장 자료만 보존해 새 문서를 흉내 낸다. */
+export async function reloadSceneStoreForTest(saved?: Map<string, unknown>): Promise<Map<string, unknown>> {
+  failWritesForTest = true;
+  await settleSceneStoreForTest();
+  const stored = saved ?? memory;
+  if (!stored) throw new Error("memory scene store only");
+  resetSceneStoreForTest();
+  memory = stored;
+  return stored;
 }
 
 /** 시험 전용 — 모듈 상태를 비운다. */

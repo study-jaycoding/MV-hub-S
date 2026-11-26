@@ -1,11 +1,11 @@
-import { startSceneWriter } from "./lib/sceneWriter";
-import { StrictMode, Suspense, lazy } from "react";
+import { flushSceneWriterInput, startSceneWriter } from "./lib/sceneWriter";
+import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { PromptProvider } from "./lib/prompt";
 import { installFileDropGuard } from "./lib/media";
-import { announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
+import { announceCanvasWindow, claimCanvasWindow, claimSceneWriter, claimSceneWindow, currentSceneWindow, EMBED_MODES, findFloatingCanvas, findSceneWindows, isCanvasFollower, isCanvasWindow, isSceneWindow, openerSceneWritesSettled, rememberEmbedWindowRect, retireCanvasWindow, setCanvasFloatStart, setCanvasReturnRead, setSceneWriterRead, shareCanvasMemory, setSceneOwnershipChanged } from "./lib/popupWindows";
 import { applyAccent, applyReduceMotion, loadAccent, loadLang, loadReduceMotion } from "./lib/theme";
-import { bootSceneStore, readLegacyScenesRaw, restoreUndoHistories } from "./lib/sceneBoot";
+import { bootSceneStore, notifySceneUnloadRecovery, readLegacyScenesRaw, recoverSceneUnloadJournal, restoreUndoHistories, setSceneUnloadInputFlush } from "./lib/sceneBoot";
 import { readWorkingBucket, refreshSceneStore, setAsidePendingWrites, settleSceneWrites } from "./lib/sceneStore";
 import { installApiGate } from "./lib/http";
 import { installPopupLogoutWatch } from "./lib/otherTabLogout";
@@ -57,6 +57,11 @@ function render(children: React.ReactNode) {
       </PromptProvider>
     </StrictMode>,
   );
+}
+
+function SceneBootNotice({ onReady }: { onReady: () => void }) {
+  useEffect(onReady, [onReady]);
+  return null;
 }
 
 // 씬 저장소를 못 열면 **빈 데이터로 진행하지 않는다**. 빈 캔버스로 띄우면 사용자는 작업물이 사라진 줄
@@ -127,6 +132,10 @@ if (cleanFeed) {
 } else if (isCanvasWindow() && retireCanvasWindow()) {
   // 잠금이 없는 주소에 남은 캔버스 창 — 알리지도 저장소를 열지도 않고 물러난다(lib/popupWindows). 메인 창이 떠 있음으로 바뀌지 않게 announce 앞이다.
 } else {
+  setSceneUnloadInputFlush(flushSceneWriterInput);
+  let storeBooted!: (ok: boolean) => void;
+  const storeReady = new Promise<boolean>(resolve => { storeBooted = resolve; });
+  let appReady = false;
   shareCanvasMemory(context => settleSceneWrites(context ? 3000 : 10_000));
   setCanvasReturnRead(refreshSceneStore);
   setSceneOwnershipChanged(() => setAsidePendingWrites(true));
@@ -138,8 +147,13 @@ if (cleanFeed) {
     setCanvasReturnRead(refreshSceneStore); // 그 창이 닫히면 저장본을 다시 읽은 뒤에 캔버스를 돌려준다
     setCanvasFloatStart(setAsidePendingWrites); // 다른 창에 떴다 — 이 창에 밀린 쓰기가 그 창의 편집을 덮지 않게
     setSceneWriterRead(async () => { // 쓰던 탭이 끝났다 — 저장본을 읽어야 쓰기가 풀린다. 되돌리기 기록은 못 읽어도 부팅처럼 기록 없이 연다
+      if (!await storeReady) return false;
       const read = await refreshSceneStore();
-      if (read) await restoreUndoHistories(1500, true);
+      if (read) {
+        await recoverSceneUnloadJournal();
+        await restoreUndoHistories(1500, true);
+        if (appReady) notifySceneUnloadRecovery();
+      }
       return read;
     });
   }
@@ -159,15 +173,22 @@ if (cleanFeed) {
   const ready = isCanvasWindow() ? claimThenSettle() : Promise.all([claimSceneWriter(), findFloatingCanvas(), findSceneWindows()]).then(([, , found]) => found);
   void ready.then(async (go) => {
     if (!go) {
+      storeBooted(false);
       if (!isCanvasWindow()) return renderStoreError(t("창 상태를 확인하지 못했습니다"));
       return window.close();
     }
     const result = await bootSceneStore();
+    storeBooted(result.kind === "ready");
     if (result.kind === "failed") return renderStoreError(result.error);
+    try { await recoverSceneUnloadJournal(); }
+    catch (error) {
+      // 승격과 겹친 실패는 follower 화면을 유지한다. promoteToWriter가 복구부터 다시 시도한다.
+      if (!isCanvasFollower()) return renderStoreError(error instanceof Error ? error.message : String(error));
+    }
     const context = currentSceneWindow();
     if (isSceneWindow() && (!context || !readWorkingBucket(context.bucket).some(scene => scene.id === context.sceneId))) return renderStoreError("대상 씬을 읽지 못했습니다.");
     await restoreUndoHistories(); // 새로 고치기 전의 되돌리기 기록 — 보드가 처음 열릴 때 바로 쓰게(늦으면 기다리지 않고 띄운다)
-    render(<App />);
+    render(<><App /><SceneBootNotice onReady={() => { appReady = true; notifySceneUnloadRecovery(); }} /></>);
     startSceneWriter();
   });
 }
