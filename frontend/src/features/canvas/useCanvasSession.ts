@@ -3,7 +3,7 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { freezeLegacyCollectorOrder } from "../../lib/sceneEdges";
+import { comfyTextDriveKeys, freezeLegacyCollectorOrder, resolveEdgeRole } from "../../lib/sceneEdges";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -38,6 +38,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
    *  시작)를 거절한다. 씬 수신·실패 정리·Comfy 결과(승인된 비동기 결과)·참조 동기화(파생)는 막지 않는다. 없으면 늘 허용. */
   editAllowed?: () => boolean;
   onEditRefused?: () => void;
+  beforeFlush?: () => void; // 화면의 임시 입력도 씬 전환·창 인계·닫기 전에 문서 명령으로 확정한다.
 }) {
   // 값 반환을 버리는 래퍼를 두지 않는다. B의 history가 이 편집의 영수증을 그대로 받는다.
   const history = useSceneHistory({ ...options, onChange: snapshot => options.onChange(snapshot) });
@@ -78,6 +79,18 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      if (command.type === "saveComfyConfig") {
+        input.flushPending();
+        const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
+        const cfg = card?.comfyCfg;
+        if (cfg && command.cfg.params && comfyTextDriveKeys(cfg.params, cfg.content).size
+          && !comfyTextDriveKeys(command.cfg.params, command.cfg.content ?? cfg.content).size) {
+          const map = new Map(options.cardsRef.current.map(item => [item.id, item]));
+          const edges = options.edgesRef.current.filter(edge => edge.to !== command.cardId
+            || resolveEdgeRole(edge, map, {}, options.edgesRef.current) !== "text");
+          reflect({ ...snapshot(), edges }); // 카드 설정과 선을 같은 persistUser 스냅샷으로 저장한다.
+        }
+      }
       if (command.type === "updateComfyRuntime" || command.type === "refreshComfyMetadata" || command.type === "saveComfyOutputs")
         input.confirmPendingInput();
       return applyCanvasComfyCommand(command, { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
@@ -94,11 +107,13 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   }, [target, input.applyCards, history.propagateGenIdsToHistory]);
   const flush = (): CanvasWriteReceipt => {
     if (!current()) return { queued: false, confirmed: Promise.resolve(false) };
+    options.beforeFlush?.();
     return createCanvasDocumentPort({ flushPending: () => input.flushPending() }).flush(target);
   };
   const dispose = () => {
     if (!mounted.current || live.current !== target) return;
     if (target.accountNamespace === getAccountNamespace() && options.sceneIdRef.current === target.sceneId) {
+      options.beforeFlush?.();
       input.flushPending();
       history.endGesture();
       history.persistSceneHistory(target.sceneId);
@@ -110,6 +125,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   // 캔버스 창이 값을 돌려주기 전에 — 끌기 끝맺음 → 밀린 입력 확정. 그래야 돌려준 되돌리기·다시 실행 기록과 넘긴 씬이 서로 맞다.
   const settle = () => {
     if (!current()) return;
+    options.beforeFlush?.();
     gestureActiveRef.current?.finish();
     input.flushPending();
     history.endGesture();
@@ -192,8 +208,8 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     history.propagateAssetRelinkToHistory(workspaceId, found);
     return result.changed;
   };
-  const undo = () => { if (current() && userGate()) { input.flushPending(); history.undo(); synchronizeReferences(); } };
-  const redo = () => { if (current() && userGate()) { input.flushPending(); history.redo(); synchronizeReferences(); } };
+  const undo = () => { if (current() && userGate()) { options.beforeFlush?.(); input.flushPending(); history.undo(); synchronizeReferences(); } };
+  const redo = () => { if (current() && userGate()) { options.beforeFlush?.(); input.flushPending(); history.redo(); synchronizeReferences(); } };
   return { target, commit, flush, dispose, gestures,
     snapshot: () => current() ? snapshot() : undefined, addReferences, pasteNodes, relinkAssets, undo, redo };
 }

@@ -5,6 +5,7 @@ import type { ComfyApplicationReceipt, ComfyCanvasResolution } from "../../lib/c
 import { markCardGenerationsRemoved } from "../../lib/sceneCardLinks";
 import { settleCanvasGenerationAttempt } from "../../lib/canvasGenerationRecovery";
 import { ownEntry } from "../../lib/ownEntry";
+import { comfyEditableValue, comfyFileValues, parseComfyWorkflow } from "../../lib/comfyWorkflow";
 import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
 
@@ -75,7 +76,7 @@ export function applyComfyResolution(scene: Scene, resolution: ComfyCanvasResolu
 }
 export type ComfyRuntimeUpdate = Pick<SceneComfyCfg, "runId" | "status" | "error" | "output" | "outputs">;
 export type CanvasComfyCommand =
-  | { type: "editComfyParam"; cardId: string; key: string; value: string | number | boolean }
+  | { type: "editComfyParam"; cardId: string; key: string; value?: string | number | boolean }
   | { type: "replaceComfyWorkflow"; cardId: string; workflow: { name: string; content: string; nodeCount: number } }
   | { type: "saveComfyConfig"; cardId: string; cfg: ComfyConfigEdit }
   | { type: "refreshComfyMetadata"; cardId: string; expectedContent: string; nodeCount: number }
@@ -145,10 +146,15 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
   let mode: Parameters<Context["input"]["applyCards"]>[1] = "persistDerived";
   let removedForward: { cardId: string; genIds: string[] }[] | undefined;
   switch (command.type) {
-    case "editComfyParam":
-      next = { ...card, comfyCfg: { ...cfg, paramValues: { ...cfg.paramValues, [command.key]: command.value } } };
+    case "editComfyParam": {
+      if (command.value !== undefined && !comfyEditableValue(command.value)) return false;
+      const paramValues = { ...cfg.paramValues };
+      if (command.value === undefined) delete paramValues[command.key];
+      else paramValues[command.key] = command.value;
+      next = { ...card, comfyCfg: { ...cfg, paramValues } };
       mode = "deferUser";
       break;
+    }
     case "replaceComfyWorkflow":
     case "saveComfyConfig": {
       const edit: ComfyConfigEdit = {};
@@ -163,6 +169,18 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       }
       const editedContent = Object.prototype.hasOwnProperty.call(edit, "content") ? edit.content : cfg.content;
       const changed = command.type === "replaceComfyWorkflow" || (cfg.content || "") !== (editedContent || "");
+      // [P]는 값 편집기가 아니다. 저장 순간의 수동값 전체를 보존해 오래 열린 창의 사본을 받지 않는다.
+      const values: Record<string, string | number | boolean> = changed ? {} : Object.fromEntries(Object.entries(cfg.paramValues ?? {}).filter(([, value]) => comfyEditableValue(value)));
+      // 노출한 칸에 값이 없으면 워크플로 파일 값으로 채운다(옛 [P] 저장 규칙) — 저장 프롬프트·텍스트 전달(sceneComfyLibrary·comfyInputPromptTextOf)이
+      //  노출 칸 값을 paramValues 에서 읽는다. 파일 값과 같아 주황·'안에서 고친 값' 에는 안 잡힌다.
+      if (edit.paramExposed?.length) {
+        const fileValues = comfyFileValues(parseComfyWorkflow(editedContent || ""));
+        for (const key of edit.paramExposed) {
+          const value = ownEntry(fileValues, key);
+          if (value !== undefined && ownEntry(values, key) === undefined) values[key] = value;
+        }
+      }
+      edit.paramValues = values;
       next = { ...card, comfyCfg: { ...cfg, ...edit } };
       if (changed) {
         const genIds = variantIds(card).filter(Boolean);

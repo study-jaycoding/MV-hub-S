@@ -3,6 +3,7 @@
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
+import { comfyChangedKeys, comfyFileValues, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
 import { useT } from "../../../lib/i18n";
 import { useMemo, useState } from "react";
 import type React from "react";
@@ -41,11 +42,12 @@ const inexactInteger = (text: string): boolean => {
 /** 숫자 파라미터 칸 — 치는 동안은 친 글자를 그대로 든다(조작 규칙 43). 전엔 바뀔 때마다 `Number()` 로 바꿔 넘겨, 칸을 지우면 곧바로
  *  0 이 저장되고(빈 글 → 0) 그 0 이 칸에 되써져 '-' 로 시작하는 수를 칠 수 없었다. 수로 읽히는 동안만 값을 넘기고, 수가 아닌 채로
  *  벗어나면 앞의 값으로 돌아간다. 모듈 최상단 선언이라 치는 중에 다시 올라가지 않는다(초점 유지 — 위 머리 주석). */
-export function ComfyNumberInput({ value, onChange, onBlur }: { value: number | null; onChange: (next: number) => void; onBlur: () => void }) {
+export function ComfyNumberInput({ value, onChange, onBlur, label }: { value: number | null; onChange: (next: number) => void; onBlur: () => void; label?: string }) {
   const [draft, setDraft] = useState<string | null>(null); // null = 치는 중이 아니다 — 저장된 값을 보인다
   return (
     <input
       type="number"
+      aria-label={label}
       value={draft ?? (value == null ? "" : String(value))}
       onMouseDown={(e) => e.stopPropagation()}
       onChange={(e) => {
@@ -141,7 +143,10 @@ export function ComfyCard({
   //  배치/오케 경로는 status 를 persist 안 하므로 store(#2)·메모리로 유지된다.
   const isRunning = runtimeRunning ?? (isComfyRunning(card.id, runningScope) || runningLocal || st === "running");
   const params = cfg?.params || [];
-  const values = cfg?.paramValues || {};
+  const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
+  const fileValues = useMemo(() => comfyFileValues(workflow), [workflow]);
+  const values = { ...fileValues, ...cfg?.paramValues };
+  const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, cfg?.paramExposed).length;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   // 텍스트가 '연결'돼 있으면(내용 유무 무관) 노출된 text 파라미터 입력칸을 비활성화하고, 연결된
   //  텍스트(라이브)를 표시한다. 실행 시 그 값이 자동 주입된다(내가 텍스트 노드에 적으면 그대로 반영).
@@ -414,6 +419,8 @@ export function ComfyCard({
                 </div>
               );
             })()}
+            {changedCount > 0 && <button className="scene-comfynode-inside-changes" onMouseDown={stop}
+              onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
             {params.length > 0 && (
               <div className="scene-comfynode-params">
                 {params.map((p) => {

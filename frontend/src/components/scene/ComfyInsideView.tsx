@@ -1,18 +1,78 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from "../../lib/keyGate";
 import { ownEntry } from "../../lib/ownEntry";
 import {
   COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, comfyLayoutShape, comfyOutputs, comfyTypeColor,
-  comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata,
+  comfyChangedKeys, comfyEditableValue, comfyMediaInput, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata,
 } from "../../lib/comfyWorkflow";
+import { ComfyNumberInput } from "./cards/ComfyCard";
+import type { ComfyParamCandidate } from "../../lib/comfyApi";
+import type { SceneComfyCfg } from "../../lib/scenes";
+import { comfyTextDriveKeys } from "../../lib/sceneEdges";
 
-export function ComfyInsideView({ sceneName, workflowName, content, metadata, paramExposed, paramValues, onExit }: {
+type Value = string | number | boolean;
+type FlushRef = MutableRefObject<(() => void) | null>;
+
+function ComfyValueEditor({ value, choices, integer, multiline, flushRef, onSave, onClose }: {
+  value: Value; choices?: (string | number)[] | null; integer: boolean; multiline: boolean;
+  flushRef: FlushRef; onSave: (value: Value) => void; onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const current = useRef(value);
+  const closed = useRef(false);
+  const root = useRef<HTMLDivElement>(null);
+  const change = (next: Value) => { current.current = next; setDraft(next); };
+  const finish = (save: boolean) => {
+    if (closed.current) return;
+    closed.current = true;
+    flushRef.current = null;
+    if (save && current.current !== value) onSave(current.current);
+    onClose();
+  };
+  useLayoutEffect(() => {
+    const flush = () => finish(true);
+    flushRef.current = flush;
+    return () => { if (flushRef.current === flush) flushRef.current = null; };
+  });
+  useLayoutEffect(() => { root.current?.querySelector<HTMLElement>("input, select, textarea")?.focus(); }, []);
+  return <div ref={root} className={"comfy-inside-editor" + (multiline ? " multiline" : "")}
+    onPointerDown={(event) => event.stopPropagation()}
+    onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) finish(true); }}
+    onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape" || event.key === "Enter") {
+        event.preventDefault(); event.stopPropagation(); finish(event.key === "Enter");
+      }
+    }}>
+    {typeof value === "boolean" ? <input aria-label="값 편집" type="checkbox" checked={!!draft} onChange={(event) => change(event.target.checked)} />
+      : choices?.length ? <select aria-label="값 편집" value={String(draft)} onChange={(event) => {
+        change(choices.find((item) => String(item) === event.target.value) ?? event.target.value);
+      }}>{choices.map((item) => <option key={String(item)} value={String(item)}>{item}</option>)}</select>
+      : typeof value === "number" ? <ComfyNumberInput label="값 편집" value={draft as number} onChange={(next) => {
+        if (!integer || Number.isInteger(next)) change(next);
+      }} onBlur={() => finish(true)} />
+      : multiline ? <textarea aria-label="값 편집" value={String(draft)} onChange={(event) => change(event.target.value)} />
+      : <input aria-label="값 편집" value={String(draft)} onChange={(event) => change(event.target.value)} />}
+  </div>;
+}
+
+export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates = [], params, paramExposed, paramValues,
+  drivenValues = {}, readOnly = false, flushRef, onEdit, onExpose, onUndo, onRedo, onExit }: {
   sceneName: string;
   workflowName: string;
   content: string;
   metadata: ComfyMetadata;
   paramExposed?: string[];
   paramValues?: Record<string, string | number | boolean>;
+  params?: SceneComfyCfg["params"];
+  candidates?: ComfyParamCandidate[];
+  drivenValues?: Record<string, Value>;
+  readOnly?: boolean;
+  flushRef: FlushRef;
+  onEdit: (key: string, value?: Value) => void;
+  onExpose: (paramExposed: string[], params: NonNullable<SceneComfyCfg["params"]>) => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onExit: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -29,19 +89,62 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, pa
   const [camera, setCamera] = useState({ x: 36, y: 36, z: 1 });
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const exposed = new Set(paramExposed);
+  const changed = new Set(comfyChangedKeys(graph, paramValues, paramExposed));
+  const [editing, setEditing] = useState<string | null>(null);
+  const paramByKey = new Map((params ?? []).map((param) => [param.key, param]));
+  for (const node of graph.nodes) for (const input of node.inputs) {
+    if (input.link || !comfyEditableValue(input.value) || comfyMediaInput(node, input.field)) continue;
+    const key = `${node.id}|${input.field}`;
+    const candidate = candidates.find((item) => `${item.node_id}|${item.field}` === key) ?? paramByKey.get(key);
+    paramByKey.set(key, { key, label: candidate?.label ?? input.field,
+      type: candidate?.type ?? (typeof input.value === "boolean" ? "bool" : typeof input.value === "number" ? "number" : "text"),
+      choices: candidate?.choices?.filter(comfyEditableValue) });
+  }
+  const textKeys = comfyTextDriveKeys([...paramByKey.values()], content);
+  const exit = () => { flushRef.current?.(); onExit(); };
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !nodes.length) return;
+    const minX = Math.min(...nodes.map((node) => node.x)), minY = Math.min(...nodes.map((node) => node.y));
+    const width = Math.max(...nodes.map((node) => node.x + node.w)) - minX;
+    const height = Math.max(...nodes.map((node) => node.y + node.h)) - minY;
+    const fit = () => {
+      const rect = viewport.getBoundingClientRect();
+      if (!rect.width || !rect.height) return false;
+      const z = Math.min(1, Math.max(1, rect.width - 72) / width, Math.max(1, rect.height - 72) / height);
+      setCamera({ x: (rect.width - width * z) / 2 - minX * z, y: (rect.height - height * z) / 2 - minY * z, z });
+      return true;
+    };
+    if (fit()) return;
+    const observer = new ResizeObserver(() => { if (fit()) observer.disconnect(); });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+    // 같은 구조에서 값·선택·카메라만 바뀌면 사용자가 옮긴 위치를 보존한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layoutKey]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.repeat && !event.isComposing
+        && !isTypingTarget(event.target) && !isTypingTarget(document.activeElement) && backgroundBlockCount() <= 1) {
+        const key = event.key.toLowerCase();
+        if (key === "z" || key === "y") {
+          event.preventDefault(); event.stopPropagation();
+          if (!readOnly) { if (key === "y" || event.shiftKey) onRedo(); else onUndo(); }
+          return;
+        }
+      }
       if (event.key.toLowerCase() !== "u" || event.ctrlKey || event.metaKey || event.altKey || event.repeat
         || event.isComposing || event.keyCode === 229 || isTypingTarget(event.target)
         || isTypingTarget(document.activeElement) || backgroundBlockCount() > 1) return;
       event.preventDefault();
       event.stopPropagation();
-      onExit();
+      exit();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onExit]);
+  });
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -67,13 +170,15 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, pa
       onDoubleClick={(event) => event.stopPropagation()} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
       onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); }} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); }}>
       <nav className="comfy-inside-path" aria-label="워크플로 경로">
-        <button onClick={onExit}>캔버스 · {sceneName}</button>
+        <button onClick={exit}>캔버스 · {sceneName}</button>
         <span>› Comfy · {workflowName || "workflow"}</span>
-        <button className="comfy-inside-exit" onClick={onExit}>↑ 밖으로</button><kbd>U</kbd>
+        <button className="comfy-inside-exit" onClick={exit}>↑ 밖으로</button><kbd>U</kbd>
       </nav>
       <div className="comfy-inside-viewport" ref={viewportRef}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
+          if ((event.target as Element).closest("button, input, select, textarea")) return;
+          flushRef.current?.();
           event.preventDefault();
           event.stopPropagation();
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -115,17 +220,39 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, pa
               const nodeMeta = ownEntry(metadata, node.classType);
               return <section key={node.id} className="comfy-inside-node" aria-label={node.title}
                 style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
-                <header title={node.title}><b>{node.title}</b><small>{node.classType}{nodeMeta?.api_node === true ? " · API" : ""}</small></header>
+                <header title={node.title}><b>{node.title}</b>{(node.title !== node.classType || nodeMeta?.api_node === true)
+                  && <small>{node.title !== node.classType ? node.classType + (nodeMeta?.api_node === true ? " · API" : "") : "API"}</small>}</header>
                 {Array.from({ length: Math.max(node.inputs.length, outputs.length, 1) }, (_, index) => {
                   const input = node.inputs[index], output = outputs[index];
                   const key = input ? `${node.id}|${input.field}` : "";
                   const color = comfyTypeColor(input ? nodeMeta?.input_types[input.field] : null);
+                  const scalar = !!input && !input.link && comfyEditableValue(input.value);
+                  const media = !!input && comfyMediaInput(node, input.field);
+                  const driven = ownEntry(drivenValues, key);
+                  const value = input && (driven ?? ownEntry(paramValues ?? {}, key) ?? input.value);
+                  const candidate = paramByKey.get(key);
+                  const toggle = () => {
+                    flushRef.current?.();
+                    const next = exposed.has(key) ? (paramExposed ?? []).filter((item) => item !== key) : [...(paramExposed ?? []), key];
+                    onExpose(next, next.flatMap((item) => { const param = paramByKey.get(item); return param ? [param] : []; }));
+                  };
                   return <div className="comfy-inside-row" key={index}>
-                    <div className={"comfy-inside-input" + (exposed.has(key) ? " exposed" : "")}>
-                      {input && <><i className="comfy-inside-socket" style={{ background: color }} />
-                        <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(paramValues?.[key] ?? input.value)}`}`}>
-                          {input.field}{!input.link && <span className="comfy-inside-value">: {comfyValueLabel(paramValues?.[key] ?? input.value)}</span>}
+                    <div data-param-key={key} className={"comfy-inside-input" + (exposed.has(key) ? " exposed" : changed.has(key) ? " changed" : "")}>
+                      {input && <>{input.link ? <i className="comfy-inside-socket" style={{ background: color }} />
+                        : <button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={exposed.has(key)}
+                          disabled={readOnly || !scalar || media} onClick={toggle}
+                          title={media ? "미디어 입력점은 다음 묶음에서 지원합니다" : !scalar ? "이 값은 편집·노출할 수 없습니다" : readOnly ? "보기 모드" : "바깥 카드에 표시"} />}
+                        <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(value)}`}`}>
+                          {input.field}{!input.link && (editing === key && !readOnly && driven === undefined && scalar && !media
+                            ? <ComfyValueEditor key={`${key}|${content}`} value={value as Value} choices={candidate?.choices}
+                              integer={nodeMeta?.input_types[input.field] === "INT"} multiline={typeof value === "string" && (textKeys.has(key) || value.includes("\n") || value.length > 80)}
+                              flushRef={flushRef} onSave={(next) => onEdit(key, next)} onClose={() => setEditing(null)} />
+                            : <button className="comfy-inside-value" disabled={readOnly || !scalar || media || driven !== undefined}
+                              onClick={() => setEditing(key)} title={driven !== undefined ? "연결된 텍스트 — 연결을 끊으면 수동값을 다시 씁니다" : undefined}>
+                              : {driven !== undefined ? "연결된 텍스트 · " : ""}{comfyValueLabel(value)}</button>)}
                         </span></>}
+                      {changed.has(key) && <button className="comfy-inside-reset" aria-label={`${input.field} 파일 값으로 되돌리기`}
+                        disabled={readOnly} onClick={() => onEdit(key)}>↺</button>}
                     </div>
                     {output && <div className="comfy-inside-output" title={output.type ?? "종류 정보 없음"}>
                       <span>{output.name || `출력 ${output.index + 1}`}</span>

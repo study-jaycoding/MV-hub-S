@@ -1,8 +1,18 @@
 import { expect, it } from "vitest";
 import {
-  COMFY_LARGE_INTEGER, comfyLayoutShape, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
+  COMFY_LARGE_INTEGER, comfyChangedKeys, comfyFileValues, comfyLayoutShape, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
+
+it("주황 집계는 파일과 다른 비노출 수동값만 세며 사용자가 직접 바꾼 seed도 포함한다", () => {
+  const content = JSON.stringify({ "1": { class_type: "Source", inputs: { seed: 7, gain: .5, text: "file" } },
+    "2": { class_type: "LoadImage", inputs: { image: "file.png" } } });
+  const graph = parseComfyWorkflow(content);
+  const manual = { "1|seed": 7, "1|gain": .7, "1|text": "manual", "2|image": "other.png", gone: 3 };
+  expect(comfyChangedKeys(graph, manual, ["1|text"])).toEqual(["1|gain"]);
+  expect(comfyFileValues(graph)["1|gain"]).toBe(.5);
+  expect(comfyChangedKeys(graph, { "1|seed": 8 })).toEqual(["1|seed"]);
+});
 
 const workflow = {
   "1": { class_type: "Source", _meta: { title: "그림" }, inputs: { seed: 7 } },

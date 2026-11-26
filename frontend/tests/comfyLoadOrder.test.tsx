@@ -60,6 +60,27 @@ const finish = async (index: number, nodeCount: number) => { parses[index].resol
 const modal = () => <SceneComfyModal onSave={() => {}} onClose={() => {}} />;
 const saveButton = () => document.querySelector<HTMLButtonElement>(".scene-modelmodal-ft button.primary")!;
 
+it("[P] 같은 워크플로는 비노출 값도 남기고 열린 뒤 받은 최신값을 저장한다", async () => {
+  const onSave = vi.fn();
+  const cfg = { name: "wf", content: '{"wf":1}', paramExposed: [], paramValues: { hidden: "처음 값" } };
+  const render = (initial = cfg) => act(() => root.render(<SceneComfyModal initial={initial} onSave={onSave} onClose={() => {}} />));
+  render();
+  await finish(0, 1);
+  render({ ...cfg, paramValues: { hidden: "새 값" } });
+  act(() => saveButton().click());
+  expect(onSave.mock.calls[0][0]).toMatchObject({ paramExposed: [], paramValues: { hidden: "새 값" } });
+});
+
+it("[P] 다른 워크플로를 불러와 저장하면 이전 수동값은 비운다", async () => {
+  const onSave = vi.fn();
+  act(() => root.render(<SceneComfyModal initial={{ name: "wf", content: '{"wf":1}', paramValues: { hidden: "옛 값" } }} onSave={onSave} onClose={() => {}} />));
+  await finish(0, 1);
+  await dropFile(host.querySelector(".scene-comfy-drop")!, "other");
+  await finish(1, 1);
+  act(() => saveButton().click());
+  expect(onSave.mock.calls[0][0]).toMatchObject({ content: '{"other":1}', paramValues: {} });
+});
+
 it("Comfy 워크플로 창 — 불러오는 중에 다른 파일을 넣으면 나중 것이 남는다(늦게 끝난 앞 파싱이 덮지 않는다)", async () => {
   act(() => root.render(modal()));
   const zone = host.querySelector(".scene-comfy-drop")!;

@@ -124,7 +124,8 @@ import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
 import { ComfyInsideView } from "./ComfyInsideView";
 import type { ComfyMetadata } from "../../lib/comfyWorkflow";
-import { comfyApi } from "../../lib/comfyApi";
+import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
+import { driveTextParams } from "../../lib/sceneComfyInputs";
 import {
   isRecentlyDone,
   observeStatus,
@@ -749,6 +750,7 @@ export function SceneBoard({
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
+  const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
     ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
   const insideContent = insideCard?.comfyCfg?.content;
@@ -758,7 +760,7 @@ export function SceneBoard({
   const insideRequestRef = useRef(insideRequest);
   insideRequestRef.current = insideRequest;
   const insideSeq = useRef(0);
-  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata } | null>(null);
+  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[] } | null>(null);
   useEffect(() => {
     if (comfyInside && !insideCard) setComfyInside(null);
   }, [comfyInside, insideCard]);
@@ -768,7 +770,7 @@ export function SceneBoard({
     if (!request) return;
     void comfyApi.parse(request.content).then((result) => {
       if (insideRequestRef.current === request && insideSeq.current === seq)
-        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA });
+        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
     }).catch(() => { /* 메타 조회가 실패해도 API JSON 그래프는 그대로 보인다. */ });
     return () => { insideSeq.current += 1; };
   }, [insideRequest]);
@@ -1267,6 +1269,7 @@ export function SceneBoard({
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
   const canvasSession = useCanvasSession({
     layerMoveRef,
+    beforeFlush: () => insideInputRef.current?.(),
     generationDataRef: genDataRef,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     sourceScene: scene,
@@ -2255,6 +2258,7 @@ export function SceneBoard({
           return rect ? toCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2) : { x: 200, y: 200 };
         },
         canEdit: () => !(gpuFlag && !gpuEditRef.current) && !switchingRef.current,
+        insideComfy: () => !!insideCard,
         selectCards: (ids) => setSelected(new Set(ids)),
         selectedCardIds: () => [...selectedRef.current],
       };
@@ -4456,7 +4460,22 @@ export function SceneBoard({
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
         content={insideCard.comfyCfg.content}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
+        params={insideCard.comfyCfg.params}
+        candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
         metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
+        drivenValues={driveTextParams(insideCard.id, {}, insideCard.comfyCfg.params, cards, edges, refParents)}
+        readOnly={!gpu.editAllowed || switchingRef.current}
+        flushRef={insideInputRef}
+        onEdit={(key, value) => {
+          commitDocument({ type: "editComfyParam", cardId: insideCard.id, key, value });
+          canvasSession.flush();
+          requestFit(insideCard.id);
+        }}
+        onExpose={(paramExposed, params) => {
+          commitDocument({ type: "saveComfyConfig", cardId: insideCard.id, cfg: { paramExposed, params } });
+          requestFit(insideCard.id);
+        }}
+        onUndo={undo} onRedo={redo}
         onExit={() => setComfyInside(null)}
       />}
       {comfyModalId &&

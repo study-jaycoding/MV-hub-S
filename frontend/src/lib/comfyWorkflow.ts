@@ -15,6 +15,31 @@ export interface ComfyWorkflowGraph {
   links: { from: string; output: number; to: string; field: string }[];
 }
 
+export function comfyEditableValue(value: unknown): value is string | number | boolean {
+  return typeof value === "string" || typeof value === "boolean"
+    || (typeof value === "number" && Number.isFinite(value) && !inexact(value));
+}
+
+export function comfyMediaInput(node: ComfyWorkflowNode, field: string): boolean {
+  return (["LoadImage", "LoadImageMask"].includes(node.classType) && field === "image")
+    || (["VHS_LoadVideoPath", "VHS_LoadVideo", "LoadVideo"].includes(node.classType)
+      && field === ["video", "file", "path"].find((key) => node.inputs.some((input) => input.field === key)));
+}
+
+export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, string | number | boolean> {
+  return Object.fromEntries(graph.nodes.flatMap((node) => node.inputs.flatMap((input) =>
+    !input.link && comfyEditableValue(input.value) ? [[`${node.id}|${input.field}`, input.value]] : [])));
+}
+
+export function comfyChangedKeys(graph: ComfyWorkflowGraph, values: Record<string, string | number | boolean> = {}, exposed: string[] = []) {
+  const visible = new Set(exposed);
+  return graph.nodes.flatMap((node) => node.inputs.flatMap((input) => {
+    const key = `${node.id}|${input.field}`;
+    return !input.link && !comfyMediaInput(node, input.field) && comfyEditableValue(input.value)
+      && !visible.has(key) && ownEntry(values, key) !== undefined && ownEntry(values, key) !== input.value ? [key] : [];
+  }));
+}
+
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const inexact = (value: unknown) => typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value);

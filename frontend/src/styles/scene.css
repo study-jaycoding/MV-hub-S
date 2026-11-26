@@ -41,6 +41,19 @@
 .comfy-inside-socket { position: absolute; width: 8px; height: 8px; border: 1px solid var(--border2); border-radius: 50%; left: -5px; }
 .comfy-inside-output .comfy-inside-socket { left: auto; right: -5px; }
 .comfy-inside-unavailable { color: var(--muted); padding: 20px; }
+.comfy-inside-dot { flex: 0 0 10px; width: 10px; height: 10px; padding: 0; margin-right: 6px; border: 1px solid var(--muted); border-radius: 50%; background: var(--muted); cursor: pointer; }
+.comfy-inside-dot:disabled { opacity: .45; cursor: default; }
+.comfy-inside-input.exposed .comfy-inside-dot { background: var(--accent); border-color: var(--accent); }
+.comfy-inside-input .comfy-inside-dot:disabled { background: var(--muted); border-color: var(--muted); }
+.comfy-inside-value { border: 0; padding: 0; background: none; font: inherit; text-align: left; cursor: text; }
+.comfy-inside-value:disabled { opacity: 1; cursor: default; }
+.comfy-inside-input.changed .comfy-inside-value, .comfy-inside-reset, .scene-comfynode-inside-changes { color: #fb923c; }
+.comfy-inside-reset { border: 0; background: none; cursor: pointer; margin-left: 4px; padding: 2px; }
+.comfy-inside-editor { position: absolute; left: 26px; right: 12px; top: 0; z-index: 2; }
+.comfy-inside-editor input:not([type="checkbox"]), .comfy-inside-editor select, .comfy-inside-editor textarea { box-sizing: border-box; width: 100%; color: var(--text); background: var(--surface, #202329); border: 1px solid var(--accent); font: inherit; padding: 3px 5px; }
+.comfy-inside-editor.multiline { right: auto; width: 440px; }
+.comfy-inside-editor textarea { min-height: 130px; resize: both; white-space: pre-wrap; }
+.scene-comfynode-inside-changes { display: block; border: 0; background: none; font: inherit; padding: 5px 8px; cursor: pointer; }
 
 /* Canvas 씬 — 구성 탭의 빈 캔버스 워크스페이스(S1: 씬 바 + 빈 보드) */
 .scene-bar {
