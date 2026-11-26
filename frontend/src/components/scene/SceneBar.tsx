@@ -197,7 +197,7 @@ interface DragState {
 
 const ownKey = (drag: DragState) => (drag.folderId ? `f:${drag.folderId}` : `t:${drag.sceneId}`);
 
-// J6: OS가 창 밖 Esc를 구별해 주면 이 판정만 바꾼다.
+// 창 밖·dropEffect none은 떼기 후보다. Esc 취소는 dragend 뒤 keyup으로 확인한다.
 export function shouldTearOff(dropEffect: string, screenX: number, screenY: number): boolean {
   return dropEffect === "none" && (screenX < window.screenX || screenY < window.screenY
     || screenX >= window.screenX + window.outerWidth || screenY >= window.screenY + window.outerHeight);
@@ -303,8 +303,9 @@ export function SceneBar({
   const attachTimerRef = useRef<number | undefined>(undefined);
   const [retry, setRetry] = useState<{ sceneId: string; screenX: number; screenY: number } | null>(null);
   const attemptRef = useRef(0);
+  const cancelTearOffRef = useRef<(() => void) | null>(null);
   const account = getAccountNamespace();
-  useEffect(() => { setRetry(null); attemptRef.current += 1; }, [account]);
+  useEffect(() => { cancelTearOffRef.current?.(); setRetry(null); attemptRef.current += 1; }, [account]);
   useEffect(() => {
     if (!retry) return;
     const timer = window.setTimeout(() => setRetry(null), 12000);
@@ -316,6 +317,7 @@ export function SceneBar({
     return () => { window.clearTimeout(timer); document.removeEventListener("mousedown", dismiss, true); document.removeEventListener("keydown", dismiss, true); };
   }, [retry]);
   useEffect(() => () => {
+    cancelTearOffRef.current?.();
     dragImageRef.current?.remove(); window.clearTimeout(suppressTimerRef.current); window.clearTimeout(attachTimerRef.current);
     attemptRef.current += 1;
   }, []);
@@ -484,6 +486,20 @@ export function SceneBar({
       if (result && !result.ok && result.reason !== "elsewhere" && attempt === attemptRef.current && account === getAccountNamespace()) setRetry({ sceneId, screenX, screenY });
     } catch { if (attempt === attemptRef.current && account === getAccountNamespace()) setRetry({ sceneId, screenX, screenY }); }
   };
+  const scheduleDetach = (sceneId: string, screenX: number, screenY: number) => {
+    cancelTearOffRef.current?.();
+    const onKeyUp = (event: KeyboardEvent) => { if (event.key === "Escape") cancel(); };
+    const cancel = () => {
+      window.clearTimeout(timer); window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("dragstart", cancel, true);
+      cancelTearOffRef.current = null;
+    };
+    // 실측 keyup은 91~149ms 뒤 도착했다. 키를 오래 누르는 경우도 기다리도록 400ms 여유를 둔다.
+    const timer = window.setTimeout(() => { cancel(); void detach(sceneId, screenX, screenY); }, 400);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("dragstart", cancel, true);
+    cancelTearOffRef.current = cancel;
+  };
   const dragHandlers = (source: { sceneId?: string; folderId?: string; fromList?: boolean }) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {
@@ -509,7 +525,7 @@ export function SceneBar({
       const current = dragRef.current;
       endDrag(false); releaseSuppression(); dragImageRef.current?.remove();
       if (current?.sceneId && !current.fromList && !fixedScene && !detachedIds?.has(current.sceneId) && onDetachScene
-        && shouldTearOff(event.dataTransfer.dropEffect, event.screenX, event.screenY)) void detach(current.sceneId, event.screenX, event.screenY);
+        && shouldTearOff(event.dataTransfer.dropEffect, event.screenX, event.screenY)) scheduleDetach(current.sceneId, event.screenX, event.screenY);
     },
   });
   const attachKeyAt = (x: number, y: number) => {
