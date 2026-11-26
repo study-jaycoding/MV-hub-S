@@ -156,7 +156,7 @@ function trackEmbedWindow(mode: EmbedMode, w: Window | null): void {
 // onElsewhere = 캔버스 창이 이미 다른 메인 창에 떠 있어 열지 않았을 때
 export function openEmbedWindow(mode: EmbedMode, onElsewhere?: () => void): void {
   if (mode === EMBED_MODES.canvas && !canFloatCanvas()) return;
-  if (mode === EMBED_MODES.canvas && (isSceneWindow() || sceneWindowStates.size || !sceneDiscoveryReady)) {
+  if (mode === EMBED_MODES.canvas && (isSceneWindow() || !sceneDiscoveryReady || sceneWindowsCollecting)) {
     onElsewhere?.();
     return;
   }
@@ -691,7 +691,7 @@ export function sceneTabDragData(sceneId: string): string {
   return JSON.stringify({ origin: window.location.origin, ...target, windowId: context?.windowId ?? "", handoffId: context?.handoffId ?? "" });
 }
 export function readSceneTabDrag(transfer: DataTransfer): SceneWindowContext | null {
-  if (!hasSceneTabDrag(transfer) || !ownsTabList()) return null;
+  if (!hasSceneTabDrag(transfer) || !isSceneCoordinator() || !ownsTabList()) return null;
   try {
     const value = JSON.parse(transfer.getData(SCENE_TAB_MIME));
     if (!value || value.origin !== window.location.origin || value.account !== getAccountNamespace()
@@ -1315,10 +1315,10 @@ async function acceptSceneReady(context: SceneWindowContext): Promise<boolean> {
   }
 }
 export async function openSceneWindow(target: SceneTarget, handoff?: (context: SceneWindowContext) => CanvasHandoff, rect?: WindowRect): Promise<SceneWindowOpenResult> {
-  if (isCanvasWindow()) return { ok: false, reason: "unavailable" };
+  if (isSceneWindow() || isWholeCanvasWindow() && !isSceneCoordinator()) return { ok: false, reason: "unavailable" };
   if (target.bucket.split("::")[0] !== target.account) return { ok: false, reason: "unavailable" };
   if (!canFloatCanvas() || !sceneDiscoveryReady || sceneWindowsCollecting || !ownsTabList(target.account, target.bucket)) return { ok: false, reason: "unavailable" };
-  if (canvasWindowLive() || sceneWindowStates.has(sceneKey(target))) { bringSceneForward(target); return { ok: false, reason: "elsewhere" }; }
+  if (sceneWindowStates.has(sceneKey(target))) { bringSceneForward(target); return { ok: false, reason: "elsewhere" }; }
   if (sceneBusy.has(sceneKey(target))) return { ok: false, reason: "busy" };
   if (!readWorkingBucket(target.bucket).some(scene => scene.id === target.sceneId)) return { ok: false, reason: "unavailable" };
   flushCanvasMemoryReturn();

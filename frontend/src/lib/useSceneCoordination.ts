@@ -56,7 +56,7 @@ import {
 } from "./sceneCardLinks";
 import { subscribeSceneStoreExternal } from "./sceneStore";
 import type { CanvasSelection } from "./popupWindows";
-import { acceptsSceneHandover, bringSceneForward, canvasSceneTarget, currentSceneWindow, flushCanvasMemoryReturn, ownsScene, ownsTabList, requestSceneAttach, subscribeSceneWindows, useSceneWindows, type SceneWindowContext } from "./popupWindows";
+import { acceptsSceneHandover, bringSceneForward, canvasSceneTarget, currentSceneWindow, flushCanvasMemoryReturn, isSceneCoordinator, ownsScene, ownsTabList, requestSceneAttach, subscribeSceneWindows, useSceneWindows, type SceneWindowContext } from "./popupWindows";
 import { STORAGE_KEYS } from "./storageKeys";
 import type { Generation } from "../types";
 
@@ -585,9 +585,9 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   const reorderScenes = (move: SceneMove): boolean =>
     applySceneListOp((current) => applySceneMove(current, move), "탭 순서를 저장하지 못했습니다(저장 공간 부족).");
   const attachScene = async (context: SceneWindowContext, beforeId?: string | null): Promise<boolean> => {
-    if (!ownsTabList() || !acceptsSceneHandover(context)) return false;
+    if (!isSceneCoordinator() || !ownsTabList() || !acceptsSceneHandover(context)) return false;
     if (!await requestSceneAttach(context)) return false;
-    if (getAccountNamespace() !== context.account || !ownsTabList() || !ownsScene(context)) return false;
+    if (getAccountNamespace() !== context.account || !isSceneCoordinator() || !ownsTabList() || !ownsScene(context)) return false;
     if (beforeId !== undefined && (!beforeId || listScenes(null).some(scene => scene.id === beforeId))) {
       const move = { id: context.sceneId, beforeId };
       if (applySceneMove(listScenes(null), move) && !reorderScenes(move)) return false;

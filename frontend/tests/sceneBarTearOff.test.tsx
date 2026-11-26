@@ -56,6 +56,7 @@ afterEach(() => {
   act(() => root.unmount()); host.remove(); stores.forEach(value => value.resetSceneStoreForTest());
   windowListeners.forEach(([name, listener, options]) => window.removeEventListener(name, listener, options));
   vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); Reflect.deleteProperty(navigator, "locks");
+  Reflect.deleteProperty(window, "opener"); window.name = "";
 });
 const layout = () => {
   vi.spyOn(host.querySelector(".scene-bar")!, "getBoundingClientRect").mockReturnValue(rect(0, 0, 600));
@@ -108,6 +109,24 @@ const dataFor = (context: Parameters<Popup["acceptsSceneHandover"]>[0], change =
     account: context.account, bucket: context.bucket, sceneId: context.sceneId, windowId: context.windowId, handoffId: context.handoffId, ...change })); return data;
 };
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+async function bootWholeCoordinator() {
+  // 창 사이 전달 자체는 V2 시험의 분리된 모듈·저장소로 검증하고, 여기서는 그 인수 자료로 실제 UI를 부팅한다.
+  const memory = (window as unknown as { __mvhubCanvasMemory: { save: () => Record<string, unknown> } }).__mvhubCanvasMemory.save();
+  const values = new Map<string, string>();
+  const session: Storage = { get length() { return values.size; }, key: at => [...values.keys()][at] ?? null,
+    getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); },
+    removeItem: key => { values.delete(key); }, clear: () => values.clear() };
+  vi.stubGlobal("sessionStorage", session); vi.spyOn(window, "sessionStorage", "get").mockReturnValue(session);
+  Object.defineProperty(window, "opener", { configurable: true, value: { __mvhubCanvasMemory: { takeCoordinator: async () => memory.__sceneCoordinator } } });
+  window.name = "contenthub-canvas"; vi.resetModules();
+  store = await import("../src/lib/sceneStore"); stores.push(store);
+  await store.initSceneStore(() => ({ [bucket]: initial() }), null, () => true);
+  popup = await import("../src/lib/popupWindows"); bar = await import("../src/components/scene/SceneBar");
+  popup.shareCanvasMemory(async () => true); popup.setCanvasReturnRead(async () => true);
+  vi.spyOn(navigator.locks, "request").mockImplementationOnce(((_name: string, _options: unknown, run: () => unknown) => Promise.resolve().then(run)) as never);
+  expect(await popup.claimCanvasWindow()).toBe(true); held.add("mvhub-canvas-window");
+  expect(await popup.adoptCanvasCoordinator()).toBe(true); expect(popup.isSceneCoordinator()).toBe(true); expect(popup.ownsTabList()).toBe(true);
+}
 async function drawCoordination(beforeSelect?: () => void) {
   const { useSceneCoordination } = await import("../src/lib/useSceneCoordination");
   const data = await import("../src/lib/scenes"); data.setActiveSceneId(null, "b");
@@ -144,6 +163,18 @@ async function reloadMain(context: Parameters<Popup["acceptsSceneHandover"]>[0],
 }
 
 describe("떼기·취소·탭 표현", () => {
+  it("App은 씬 창에만 떼기를 숨기고 현재 조정 창에 붙이기를 연결하며 J5 안내를 표시하지 않는다", () => {
+    const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
+    expect(app).toContain("onDetachScene={isSceneWindow() ? undefined : detachCanvasScene}");
+    expect(app).toContain("onAttachScene={isSceneCoordinator() && ownsTabList() ? attachCanvasScene : undefined}");
+    expect(app).not.toContain("다른 창을 닫은 뒤 캔버스 전체를 열어 주세요");
+    expect(app).not.toContain("캔버스 전체가 다른 창에 열려 있습니다");
+    expect(app).toContain('t(canvasOtherTab ? CANVAS_OTHER_TAB : "캔버스가 별도 창에 떠 있습니다")');
+    const opening = app.slice(app.indexOf("const openCanvasWindow = async"), app.indexOf("const onLogout = async"));
+    expect(opening).toContain("isSceneCoordinator()");
+    expect(opening.indexOf("beginCanvasCoordinatorHandoff()")).toBeLessThan(opening.indexOf("settleSceneWrites("));
+    expect(opening.indexOf("settleSceneWrites(")).toBeLessThan(opening.indexOf("openEmbedWindow(EMBED_MODES.canvas" , opening.indexOf("beginCanvasCoordinatorHandoff()")));
+  });
   it("창 밖 dragend는 400ms 기다린 뒤 한 번만 떼며 끝 좌표를 유지한다", async () => {
     vi.useFakeTimers(); const detach = vi.fn(async () => ({ ok: false as const, reason: "blocked" as const })); draw({ onDetachScene: detach });
     const data = transfer(); send("dragstart", tab("a"), data); send("dragend", tab("a"), data, { screenX: -200, screenY: 500 });
@@ -151,7 +182,8 @@ describe("떼기·취소·탭 표현", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(detach).toHaveBeenCalledExactlyOnceWith("a", -200, 500);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(detach).toHaveBeenCalledOnce();
   });
-  it("창 밖 dragend 뒤 120ms의 Escape keyup은 창과 다시 열기 없이 취소한다", async () => {
+  it.each(["main", "whole"])("%s: 창 밖 dragend 뒤 120ms의 Escape keyup은 창과 다시 열기 없이 취소한다", async role => {
+    if (role === "whole") await bootWholeCoordinator();
     vi.useFakeTimers(); const opened = vi.spyOn(window, "open").mockReturnValue(null);
     const detach = vi.fn((id: string) => popup.openSceneWindow(target(id))); draw({ onDetachScene: detach });
     const data = transfer(); send("dragstart", tab("a"), data); send("dragover", tab("a"), data, { clientX: 250 });
@@ -209,7 +241,8 @@ describe("떼기·취소·탭 표현", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     expect(detach).not.toHaveBeenCalled(); expect(host.querySelector("[data-scene-retry]")).toBeNull();
   });
-  it.each([1000, 5000])("400ms 뒤 빈 창부터 확보하고 긴 끌기는 다시 열기 클릭의 허가로 연다: %sms", async elapsed => {
+  it.each([["main", 1000], ["main", 5000], ["whole", 1000], ["whole", 5000]] as const)("%s: 400ms 뒤 빈 창부터 확보하고 긴 끌기는 다시 열기 클릭의 허가로 연다: %sms", async (role, elapsed) => {
+    if (role === "whole") await bootWholeCoordinator();
     vi.useFakeTimers(); let activatedAt = Date.now(); const child = childFor("a");
     const opened = vi.spyOn(window, "open").mockImplementation(() => Date.now() - activatedAt < 4500 ? child as unknown as Window : null);
     draw({ onDetachScene: (id, x, y) => popup.openSceneWindow(target(id), undefined, popup.sceneWindowDropRect(x, y)) });
@@ -218,10 +251,12 @@ describe("떼기·취소·탭 표현", () => {
     send("dragend", tab("a"), data, { screenX: -1 }); expect(opened).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     expect(opened).toHaveBeenCalledOnce(); expect(opened.mock.calls[0][0]).toBe("about:blank");
+    expect(opened.mock.calls[0][2]).toBe("popup=yes,width=1440,height=900,left=-19,top=-1");
     if (elapsed === 5000) {
       expect(popup.getSceneWindows()).toHaveLength(0); activatedAt = Date.now();
       await act(async () => { host.querySelector<HTMLButtonElement>("[data-scene-retry]")!.click(); });
       expect(opened).toHaveBeenCalledTimes(2); expect(opened.mock.calls[1][0]).toBe("about:blank");
+      expect(opened.mock.calls[1][2]).toBe(opened.mock.calls[0][2]);
     }
     expect(popup.getSceneWindows()).toHaveLength(1); expect(child.location.href).toContain("scene=a");
     expect(host.querySelector("[data-scene-retry]")).toBeNull();
@@ -294,7 +329,8 @@ describe("떼기·취소·탭 표현", () => {
     expect(app).toContain("canvasSceneWindowTitle(activeScene.name)");
     expect(app).toMatch(/useEffect\(\(\) => \{ if \(canvasTitle\) document.title = canvasTitle; \}, \[canvasTitle\]\)/);
   });
-  it("점선 탭은 창을 앞으로 가져오고 이름·삭제·공간·폴더 변경은 받지 않는다", () => {
+  it.each(["main", "whole"])("%s: 점선 탭은 창을 앞으로 가져오고 이름·삭제·공간·폴더 변경은 받지 않는다", async role => {
+    if (role === "whole") await bootWholeCoordinator();
     draw({ detachedIds: new Set(["a"]) });
     expect(tab("a").closest(".scene-tab-wrap")?.classList.contains("away")).toBe(true);
     act(() => tab("a").click()); expect(callbacks.onFocusScene).toHaveBeenCalledExactlyOnceWith("a"); expect(callbacks.onSelect).not.toHaveBeenCalled();
@@ -304,14 +340,16 @@ describe("떼기·취소·탭 표현", () => {
     const data = transfer(); send("dragstart", tab("a"), data); send("dragover", tab("a"), data, { clientX: 250 }); send("drop", tab("a"), data, { clientX: 250 });
     expect(callbacks.onReorder).toHaveBeenCalledExactlyOnceWith({ id: "a", beforeId: null }); expect(callbacks.onTabFolder).not.toHaveBeenCalled();
   });
-  it("폴더 안에 숨은 뗀 탭도 각각 점선으로 남고 폴더 이름·풀기는 막는다", () => {
+  it.each(["main", "whole"])("%s: 폴더 안에 숨은 뗀 탭도 각각 점선으로 남고 폴더 이름·풀기는 막는다", async role => {
+    if (role === "whole") await bootWholeCoordinator();
     draw({ scenes: [scene("a"), scene("b", { tabFolder: F }), scene("c", { tabFolder: F })], activeId: "a", detachedIds: new Set(["b", "c"]) });
     expect(host.querySelectorAll(".scene-tab-wrap.away")).toHaveLength(2);
     act(() => host.querySelector(".scene-tab-folder")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
     expect(host.querySelector(".scene-tab-menu input")).toBeNull();
     expect(host.querySelectorAll(".scene-tab-menu button:disabled")).toHaveLength(2);
   });
-  it("점선 탭을 폴더 가운데에 놓아도 폴더를 바꾸지 않고 순서만 바꾼다", () => {
+  it.each(["main", "whole"])("%s: 점선 탭을 폴더 가운데에 놓아도 폴더를 바꾸지 않고 순서만 바꾼다", async role => {
+    if (role === "whole") await bootWholeCoordinator();
     draw({ scenes: [scene("a"), scene("b", { tabFolder: F }), scene("c")], activeId: "c", detachedIds: new Set(["a"]) });
     const data = transfer(); send("dragstart", tab("a"), data); send("dragover", tab("a"), data, { clientX: 150 }); send("drop", tab("a"), data, { clientX: 150 });
     expect(callbacks.onReorder).toHaveBeenCalledExactlyOnceWith({ id: "a", beforeId: "c" }); expect(callbacks.onTabFolder).not.toHaveBeenCalled();
@@ -352,12 +390,27 @@ describe("떼기·취소·탭 표현", () => {
     const account = await import("../src/lib/accountScope"); account.setAccountScope("other"); draw({ onDetachScene: () => result.promise });
     await act(async () => { result.resolve({ ok: false, reason: "blocked" }); }); expect(host.querySelector("[data-scene-retry]")).toBeNull();
   });
-  it("전용 MIME은 파일·다른 앱 자료로 처리하지 않는다", () => {
+  it.each(["main", "whole"])("%s: 전용 MIME은 파일·다른 앱 자료로 처리하지 않는다", async role => {
+    if (role === "whole") await bootWholeCoordinator();
     draw({ onAttachScene: vi.fn(async () => true) }); const data = transfer(); data.setData(popup.SCENE_TAB_MIME, "{}");
     Object.defineProperty(data, "types", { value: [popup.SCENE_TAB_MIME, "Files"] });
     send("dragover", host.querySelector(".scene-bar")!, data); expect(host.querySelector(".file-over")).toBeNull();
     send("drop", host.querySelector(".scene-bar")!, data); expect(callbacks.onDropFile).not.toHaveBeenCalled();
     expect(callbacks.onTabFolder).not.toHaveBeenCalled();
+  });
+  it("통째 창의 보통 탭도 휠 패널·이름 바꾸기·선택을 유지한다", async () => {
+    await bootWholeCoordinator(); const wheel = vi.fn(); draw({ onWheelTab: wheel });
+    act(() => tab("a").dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })));
+    expect(wheel).toHaveBeenCalledExactlyOnceWith("a");
+    act(() => tab("a").click()); expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith("a");
+    act(() => tab("a").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    const input = host.querySelector<HTMLInputElement>(".scene-tab input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Changed");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(callbacks.onRename).toHaveBeenCalledExactlyOnceWith("a", "Changed");
   });
 });
 
@@ -382,7 +435,8 @@ describe("붙이기의 검증·준비·재읽기", () => {
     const { context } = await open("a"); popup.setHubCanvasPaused(true);
     expect(popup.readSceneTabDrag(dataFor(context))).toBeNull(); popup.setHubCanvasPaused(false);
   });
-  it("탭 줄은 삽입선을 표시하고 준비·닫기·재읽기가 끝난 뒤 최신 순서에만 삽입한다", async () => {
+  it.each(["main", "whole"])("%s: 탭 줄은 삽입선을 표시하고 준비·닫기·재읽기가 끝난 뒤 최신 순서에만 삽입한다", async role => {
+    if (role === "whole") await bootWholeCoordinator();
     vi.useFakeTimers();
     store.applySceneOp(all => { all[bucket] = all[bucket].map(s => s.id === "a" ? { ...s, tabFolder: F, workspace: { id: "w", name: "Work" } } : s); return { write: true, value: null }; });
     await store.settleSceneStoreForTest(); await drawCoordination();

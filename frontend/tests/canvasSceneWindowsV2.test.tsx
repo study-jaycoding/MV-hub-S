@@ -110,7 +110,7 @@ async function realm(name = "", url = "http://localhost/", session = storage()):
       enter(previous); pump();
     },
     focus: vi.fn(), open: vi.fn(), screen: { availWidth: 1920, availHeight: 1080 },
-    location: { get search() { return address.search; }, get href() { return address.href; }, set href(href: string) { address = new URL(href, address); } },
+    location: { get origin() { return address.origin; }, get search() { return address.search; }, get href() { return address.href; }, set href(href: string) { address = new URL(href, address); } },
   }) as unknown as Window;
   Object.defineProperty(value.surface, "closed", { configurable: true, get: () => value.closed });
   realms.push(value); enter(value); vi.resetModules();
@@ -135,7 +135,7 @@ async function realm(name = "", url = "http://localhost/", session = storage()):
   };
   return value;
 }
-async function childFor(main: Realm, id: string) {
+async function childFor(main: Realm, id: string, announceOpen = true) {
   const child = await realm();
   enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(child.surface);
   const opened = await main.popup.openSceneWindow(target(id));
@@ -149,7 +149,8 @@ async function childFor(main: Realm, id: string) {
   Object.assign(child.surface, { __mvhubCanvasMemory: (booted.surface as unknown as Record<string, unknown>).__mvhubCanvasMemory, close: booted.surface.close });
   Object.defineProperty(child.surface, "closed", { configurable: true, get: () => booted.closed });
   enter(booted); expect(await booted.popup.claimSceneWindow()).toBe(true); booted.popup.announceCanvasWindow();
-  await deliver(); enter(main);
+  if (announceOpen) await deliver();
+  enter(main);
   return { child: booted, context: (opened as { ok: true; context: SceneWindowContext }).context };
 }
 
@@ -207,18 +208,82 @@ async function wholeFor(main: Realm, announce = true) {
   await deliver(); enter(whole);
   return whole;
 }
-// J5 입구는 C까지 유지한다. 새 문서 부팅부터 구성해 통째 창만 아는 자식의 회수 경로를 시험한다.
+// open 방송 전에는 통째 창만 아는 자식도 실제 열기 입구를 거친다.
 async function spawnedByWhole(whole: Realm, sceneId: string) {
-  const context = { ...target(sceneId), windowId: `new-${sceneId}`, handoffId: `handoff-${sceneId}`, documentId: "opening", documentSequence: 0 };
-  const session = storage(); session.setItem("mvhub.canvasSceneContext", JSON.stringify(context));
-  session.setItem("mvhub.sceneLeaseGeneration", whole.session.getItem("mvhub.sceneLeaseGeneration") ?? "opening");
-  const child = await realm(`contenthub-scene-${encodeURIComponent(JSON.stringify(["local", bucket, sceneId]))}`, `http://localhost/?embed=canvas&${new URLSearchParams({ ...target(sceneId), scene: sceneId, windowId: context.windowId, handoffId: context.handoffId })}`, session);
-  Object.defineProperty(child.surface, "opener", { configurable: true, value: whole.surface });
-  enter(child); expect(await child.popup.claimSceneWindow()).toBe(true); child.popup.announceCanvasWindow();
-  return child;
+  return (await childFor(whole, sceneId, false)).child;
 }
 
 describe("통째 창 조정 역할과 단일 반환", () => {
+  it("씬 창이 있어도 통째 창을 열고 인수 뒤에만 그 탭 줄과 나머지 씬을 연다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter(); const { child } = await childFor(main, "a");
+    const whole = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
+    Object.defineProperty(whole.surface, "opener", { configurable: true, value: main.surface });
+    enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(whole.surface);
+    const finish = main.popup.beginCanvasCoordinatorHandoff(); const notice = vi.fn(); main.popup.openEmbedWindow("canvas", notice); finish();
+    expect(main.surface.open).toHaveBeenLastCalledWith(expect.stringContaining("?embed=canvas"), "contenthub-canvas", expect.any(String));
+    expect(notice).not.toHaveBeenCalled(); expect(child.closed).toBe(false);
+    enter(whole); expect(whole.popup.ownsTabList()).toBe(false); expect(await whole.popup.claimCanvasWindow()).toBe(true);
+    whole.popup.announceCanvasWindow(); const adoption = whole.popup.adoptCanvasCoordinator(); await ticks(); enter(whole); expect(await adoption).toBe(true);
+    expect(whole.popup.getSceneWindows()[0].context).toEqual(child.popup.currentSceneWindow());
+    expect(whole.popup.ownsTabList()).toBe(true); expect(whole.popup.ownsScene(target("a"))).toBe(false); expect(whole.popup.ownsScene(target("b"))).toBe(true);
+    enter(main); expect(main.popup.ownsScene(target("b"))).toBe(false);
+  });
+
+  it("통째 창이 직접 빈 창을 확보해 떼고 씬 창은 다시 떼거나 통째 창을 열지 않는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter(); const whole = await wholeFor(main);
+    const { child } = await childFor(whole, "a");
+    expect(whole.surface.open).toHaveBeenCalledWith("about:blank", expect.stringContaining("contenthub-scene-"), expect.any(String));
+    expect(main.surface.open).not.toHaveBeenCalled(); expect(child.surface.opener).toBe(whole.surface);
+    enter(child); expect(await child.popup.openSceneWindow(target("b"))).toEqual({ ok: false, reason: "unavailable" }); child.popup.openEmbedWindow("canvas");
+    expect(child.surface.open).not.toHaveBeenCalled();
+  });
+
+  it("통째 창의 점선 탭은 넘겨받은 창을 이름으로 찾고 빈 창이면 닫은 뒤 채널로만 알린다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter(); const { child } = await childFor(main, "a"); const whole = await wholeFor(main);
+    enter(whole); network.mockResolvedValue({}); vi.mocked(whole.surface.open).mockReturnValueOnce(child.surface);
+    const href = child.surface.location.href;
+    whole.popup.bringSceneForward(target("a"));
+    expect(whole.surface.open).toHaveBeenCalledExactlyOnceWith("", child.surface.name);
+    expect(child.surface.location.href).toBe(href); expect(child.surface.focus).toHaveBeenCalledOnce();
+    whole.popup.bringSceneForward(target("a"));
+    expect(whole.surface.open).toHaveBeenCalledOnce(); expect(child.surface.focus).toHaveBeenCalledTimes(2);
+    // 재인수로 참조를 잃은 새 문서에서는 이름 재획득 뒤의 채널 경로를 확인한다.
+    whole.surface.close(); await deliver(); await drive(main, 350); const next = await wholeFor(main);
+    const blank = { location: { href: "about:blank" }, close: vi.fn(), focus: vi.fn() };
+    enter(next); vi.mocked(next.surface.open).mockReturnValueOnce(blank as unknown as Window);
+    const before = messages.length; next.popup.bringSceneForward(target("a"));
+    expect(blank.close).toHaveBeenCalledOnce(); expect(blank.focus).not.toHaveBeenCalled();
+    expect(next.surface.open).toHaveBeenCalledExactlyOnceWith("", child.surface.name);
+    expect(messages.slice(before).some(item => item.realm === next && item.message.type === "focus")).toBe(true);
+    expect(child.surface.location.href).toBe(href);
+  });
+
+  it.each(["main", "whole"])("통째 탭 줄은 %s이 연 씬 창도 문맥을 확인하고 저장·재읽기 뒤 붙인다", async source => {
+    sharedIndexedDB(); const main = await realm(); await main.popup.claimSceneWriter();
+    const first = source === "main" ? await childFor(main, "a") : null;
+    const whole = await wholeFor(main); const { child } = first ?? await childFor(whole, "a");
+    const context = child.popup.currentSceneWindow()!;
+    const memory = child.popup.sceneTabDragData("a");
+    const data = { types: [whole.popup.SCENE_TAB_MIME], getData: () => memory } as unknown as DataTransfer;
+    enter(main); expect(main.popup.readSceneTabDrag(data)).toBeNull(); enter(whole); expect(whole.popup.readSceneTabDrag(data)).toEqual(context);
+    const wrong = { ...data, getData: () => JSON.stringify({ ...JSON.parse(memory), handoffId: "old" }) };
+    expect(whole.popup.readSceneTabDrag(wrong)).toBeNull();
+    let finish!: (ok: boolean) => void; whole.popup.setCanvasReturnRead(() => new Promise(resolve => { finish = resolve; }));
+    const attach = whole.popup.requestSceneAttach(context); await drive(whole, 350);
+    expect(child.closed).toBe(true); expect(whole.popup.ownsScene(target("a"))).toBe(false);
+    finish(true); await drive(whole, 80); expect(await attach).toBe(true);
+    expect(whole.popup.ownsScene(target("a"))).toBe(true); expect(whole.popup.getSceneWindows()).toHaveLength(0);
+  });
+
+  it("통째 창이 연 씬 창은 그 창 종료 뒤 메인의 붙이기로 닫히고 opener를 바꾸지 않는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter(); const whole = await wholeFor(main); const { child } = await childFor(whole, "a");
+    whole.surface.close(); await deliver(); enter(main); await vi.advanceTimersByTimeAsync(350);
+    expect(main.popup.isSceneCoordinator()).toBe(true); expect(child.surface.opener).toBe(whole.surface); expect(child.closed).toBe(false);
+    const context = child.popup.currentSceneWindow()!; const memory = child.popup.sceneTabDragData("a");
+    expect(main.popup.readSceneTabDrag({ types: [main.popup.SCENE_TAB_MIME], getData: () => memory } as unknown as DataTransfer)).toEqual(context);
+    const attach = main.popup.requestSceneAttach(context); await drive(main, 400); expect(await attach).toBe(true);
+    expect(child.closed).toBe(true); expect(main.popup.ownsScene(target("a"))).toBe(true);
+  });
   it("자동 claim 준비는 통째 창과 씬 창을 닫지 않고 각 저장 큐를 확정한다", async () => {
     const main = await realm(); await main.popup.claimSceneWriter(); const { child } = await childFor(main, "a");
     const whole = await wholeFor(main);
@@ -309,6 +374,9 @@ describe("통째 창 조정 역할과 단일 반환", () => {
     const wholePrepare = vi.spyOn(portOf(whole), "prepare"), childPrepare = vi.spyOn(portOf(child), "prepare");
     enter(main); const collecting = main.popup.collectCanvasForWriter(4500); await ticks();
     enter(whole); expect(whole.popup.ownsTabList()).toBe(false); expect(await whole.popup.requestSceneAttach(target("a"), 1)).toBe(false);
+    const openCount = vi.mocked(whole.surface.open).mock.calls.length;
+    expect(await whole.popup.openSceneWindow(target("b"))).toEqual({ ok: false, reason: "unavailable" });
+    expect(whole.surface.open).toHaveBeenCalledTimes(openCount);
     enter(main); await drive(main, 600);
     expect(whole.closed).toBe(true); expect(child.closed).toBe(false);
     await drive(main, 3500);

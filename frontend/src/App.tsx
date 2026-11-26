@@ -28,7 +28,7 @@ import {
 } from "./components/SpotlightPrompt";
 import { ThumbnailGrid } from "./components/ThumbnailGrid";
 import { ensureTeamBase } from "./lib/teamSeen";
-import { beginCanvasCoordinatorHandoff, bringCanvasForward, bringSceneForward, canvasSceneTarget, canvasSceneWindowTitle, currentSceneWindow, getSceneWindows, hasSceneTabDrag, openSceneWindow, ownsScene, ownsTabList, readSceneTabDrag, sceneWindowDropRect, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen, type CanvasHandoff, type SceneWindowContext } from "./lib/popupWindows";
+import { beginCanvasCoordinatorHandoff, bringCanvasForward, bringSceneForward, canvasSceneTarget, canvasSceneWindowTitle, currentSceneWindow, hasSceneTabDrag, openSceneWindow, ownsScene, ownsTabList, readSceneTabDrag, sceneWindowDropRect, isSceneCoordinator, isSceneWindow, CANVAS_OTHER_TAB, canFloatCanvas, canvasWindowLive, closeEmbedWindow, EMBED_MODES, isCanvasFloating, isCanvasFollower, isCanvasWindow, leaveCanvasHandoff, openEmbedWindow, takeCanvasHandoff, useCanvasFloating, useCanvasFollower, useEmbedWindowOpen, type CanvasHandoff, type SceneWindowContext } from "./lib/popupWindows";
 import { flushWriterInput } from "./lib/popupWindows";
 import { settleSceneWrites, watchOldTabWrites } from "./lib/sceneStore";
 import { canvasPromptDraft, useCanvasPromptReturn } from "./lib/useCanvasPromptReturn";
@@ -2080,7 +2080,6 @@ export default function App() {
       selection: sceneActionRef.current?.sceneId === sceneId ? sceneActionRef.current.selection() : null });
   };
   const detachCanvasScene = (sceneId: string, screenX: number, screenY: number) => {
-    if (canvasWindowLive()) flash(t("캔버스 전체가 다른 창에 열려 있습니다"));
     return openSceneWindow(canvasSceneTarget(sceneId), () => {
       captureCanvasViewRef.current();
       return sceneViewMemoryRef.current.get(JSON.stringify([getAccountNamespace(), sceneId]))
@@ -2100,9 +2099,10 @@ export default function App() {
   const CHAIN_RUNNING_NOTICE = "연결 생성이 끝난 뒤 다시 띄워 주세요.";
   const openCanvasWindow = async () => {
     if (!canFloatCanvas()) return flash("이 주소에서는 캔버스를 별도 창으로 띄울 수 없습니다. 앱 주소로 열어 주세요.");
-    if (getSceneWindows().length || isSceneWindow()) return flash(t("다른 창을 닫은 뒤 캔버스 전체를 열어 주세요"));
+    if (isSceneWindow()) return;
     if (isCanvasFollower()) return flash(CANVAS_OTHER_TAB); // 쉬는 탭은 띄우지 않는다 — 씬은 쓰는 탭이 쓴다
     if (canvasWindowLive()) return openEmbedWindow(EMBED_MODES.canvas, canvasElsewhere); // 이미 떠 있다 — 앞으로 가져올 뿐
+    if (!isSceneCoordinator() || !ownsTabList()) return;
     if (openingCanvasRef.current) return;
     if (sceneActionRef.current?.comfyPlanRunning()) return flash(CHAIN_RUNNING_NOTICE); // 떠나면 메인 창이 뒤 단계를 이어 가지 못한다
     openingCanvasRef.current = true;
@@ -2967,8 +2967,8 @@ export default function App() {
               fixedScene={!!fixedCanvasScene}
               detachedIds={detachedIds}
               onFocusScene={sceneId => bringSceneForward(canvasSceneTarget(sceneId))}
-              onDetachScene={isCanvasWindow() ? undefined : detachCanvasScene}
-              onAttachScene={ownsTabList() ? attachCanvasScene : undefined}
+              onDetachScene={isSceneWindow() ? undefined : detachCanvasScene}
+              onAttachScene={isSceneCoordinator() && ownsTabList() ? attachCanvasScene : undefined}
               activeId={activeSceneId}
               workspaceContext={workspaceContext}
               // 씬 전환 직전 flush 는 selectScene(모든 전환의 단일 관문) 내부에서 중앙 처리된다.

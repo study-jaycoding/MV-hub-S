@@ -353,14 +353,17 @@ describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", ()
     expect(child.store.sceneLeaseGeneration(bucket)).toBe("new");
     expect(child.store.readConfirmedBucket(bucket)[0].cards[0].id).toBe("old-edit");
   });
-  it("통째 창 안에서는 씬 창을 열거나 상태·저장·잠금을 바꾸지 않는다", async () => {
+  it("통째 창은 인수 전 씬 창·상태·저장·잠금을 바꾸지 않고 인수 뒤 씬 창을 연다", async () => {
     const whole = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
     expect(whole.popup.ownsTabList()).toBe(false); expect(whole.popup.canvasWindowLive()).toBe(false);
     expect(await whole.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "unavailable" });
     expect(whole.surface.open).not.toHaveBeenCalled(); expect(whole.popup.getSceneWindows()).toHaveLength(0);
     expect(whole.store.sceneStoreLoadForTest().pending).toBe(0); expect(locks.size).toBe(0);
     const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
-    expect(app).toContain("onDetachScene={isCanvasWindow() ? undefined : detachCanvasScene}");
+    expect(app).toContain("onDetachScene={isSceneWindow() ? undefined : detachCanvasScene}");
+    expect(await whole.popup.claimCanvasWindow()).toBe(true); expect(await whole.popup.adoptCanvasCoordinator()).toBe(true);
+    const { child } = await childFor(whole, "a");
+    expect(child.closed).toBe(false); expect(whole.popup.ownsTabList()).toBe(true); expect(whole.popup.ownsScene(target("a"))).toBe(false);
   });
   it.each([false, true])("닫기 인계 저장이 느려도 재읽기 확정까지 문맥을 유지해 원본에 쓴다: 첫 저장 실패 %s", async failFirst => {
     const main = await realm(); await main.popup.claimSceneWriter(); await import("../src/lib/sceneBoot");
@@ -487,12 +490,17 @@ describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", ()
     expect(main.popup.ownsScene(target("b"))).toBe(false);
     expect(main.popup.getSceneWindows()[0].context.handoffId).toBe(b.context.handoffId);
   });
-  it("조회 실패는 뗀 창 없음이 아니며 쓰기·전체 창 열기를 막는다", async () => {
-    const main = await realm(); main.queryFails = true;
+  it("조회 실패는 쓰기·전체 창 열기를 막고 확인된 씬 창의 존재는 전체 창 열기를 막지 않는다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter(); main.queryFails = true;
     expect(await main.popup.findSceneWindows()).toBe(false);
     expect(main.popup.ownsTabList()).toBe(false);
     const notice = vi.fn(); main.popup.openEmbedWindow("canvas", notice);
     expect(notice).toHaveBeenCalledOnce(); expect(main.surface.open).not.toHaveBeenCalled();
+    main.queryFails = false; expect(await main.popup.findSceneWindows()).toBe(true);
+    const { child } = await childFor(main, "a"); const whole = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
+    enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(whole.surface); notice.mockClear(); main.popup.openEmbedWindow("canvas", notice);
+    expect(notice).not.toHaveBeenCalled(); expect(main.surface.open).toHaveBeenLastCalledWith(expect.stringContaining("?embed=canvas"), "contenthub-canvas", expect.any(String));
+    expect(child.closed).toBe(false);
   });
   it("새 메인은 잠금 조회로 두 씬을 발견하며 옛 문서 closed는 새 문서를 풀지 않는다", async () => {
     const main = await realm(); await main.popup.claimSceneWriter();
@@ -515,17 +523,18 @@ describe("창별 모듈·세션·잠금 클라이언트를 분리한 수명", ()
     expect(main.popup.ownsScene(target("a"))).toBe(false);
     await vi.advanceTimersByTimeAsync(1000); expect(main.popup.ownsScene(target("a"))).toBe(true);
   });
-  it("진행 중 작업은 그 씬만 막고 J5는 양방향으로 막는다", async () => {
-    const main = await realm();
+  it("진행 중 작업은 그 씬만 막고 씬 창·통째 창은 함께 쓴다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
     const done = main.popup.beginSceneWork(target("a"))!;
+    expect(await main.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "busy" });
+    const b = await childFor(main, "b"); enter(main);
     expect(await main.popup.openSceneWindow(target("a"))).toEqual({ ok: false, reason: "busy" }); done();
-    const child = await realm(); enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(child.surface);
-    expect((await main.popup.openSceneWindow(target("b"))).ok).toBe(true);
-    const notice = vi.fn(); main.popup.openEmbedWindow("canvas", notice); expect(notice).toHaveBeenCalledOnce();
-    const whole = await realm(); enter(whole);
-    vi.mocked(whole.surface.open).mockReturnValueOnce({ closed: false, focus: vi.fn(), addEventListener: vi.fn() } as unknown as Window);
-    whole.popup.openEmbedWindow("canvas");
-    expect((await whole.popup.openSceneWindow(target("a"))).ok).toBe(false);
+    const whole = await realm("contenthub-canvas", "http://localhost/?embed=canvas");
+    Object.defineProperty(whole.surface, "opener", { configurable: true, value: main.surface });
+    enter(main); vi.mocked(main.surface.open).mockReturnValueOnce(whole.surface); const notice = vi.fn(); main.popup.openEmbedWindow("canvas", notice);
+    expect(notice).not.toHaveBeenCalled(); enter(whole); expect(await whole.popup.claimCanvasWindow()).toBe(true); expect(await whole.popup.adoptCanvasCoordinator()).toBe(true);
+    const a = await childFor(whole, "a");
+    expect(a.child.closed || b.child.closed).toBe(false); expect(whole.popup.getSceneWindows()).toHaveLength(2);
   });
   it("회수는 모든 자식 손잡이를 사용하고 한 창의 실패를 정상 인계로 보고하지 않는다", async () => {
     const main = await realm(); await main.popup.claimSceneWriter();
