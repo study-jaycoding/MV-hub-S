@@ -3,6 +3,7 @@
 로그인 전에 포트를 듣는 프로세스가 이 설치의 서버인지 본다(2단계 설계 3판 (1)): 포트 주인 PID 의 실행 파일·
 정확한 serve.py 경로·생성 시각(모두 WMI — 서버 프로세스를 열지 않는다), /api/ready 의 process_id·role·build_id·
 execution_nonce(= server-activation.json), 그리고 다시 조회해 같은 프로세스인지(두 관측의 일치).
+자기 검사를 통과한 Windows API 관측이 같은 인스턴스를 입증하면 뒤 WMI 조회와 토큰 요청의 WMI 재확인만 생략한다.
 하나라도 확인하지 못하면 로그인하지 않는다. TLS 는 서버 전용 공개 인증서와 이름을 검증한다.
 """
 from __future__ import annotations
@@ -11,19 +12,133 @@ import ctypes
 import json
 import os
 import re
+import socket
+import struct
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from ctypes import wintypes
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import names, status
+from . import jobs, names, status
 from .install import Installation, Runner, powershell_exe, TLSConfigError, tls_transport, server_tls, TLS_TOOL_NOTICE
 from .jobs import read_json, valid_token
 
 _NONCE = re.compile(r"^[0-9a-f]{32}$")
+
+_NATIVE_MAX = 16 * 1024 * 1024
+_NATIVE_ATTEMPTS = 5
+_native_lock = threading.Lock()
+_native_checked = False
+_native_functions = None
+
+
+def _native_processes(query) -> dict[int, int]:
+    size = 1024 * 1024
+    for _ in range(_NATIVE_ATTEMPTS):
+        if not 0 < size <= _NATIVE_MAX:
+            raise ValueError("process buffer limit")
+        buf = ctypes.create_string_buffer(size)
+        used = ctypes.c_uint32()
+        code = query(5, buf, size, ctypes.byref(used)) & 0xFFFFFFFF
+        if code == 0xC0000004:
+            size = max(size * 2, used.value)
+            continue
+        if code != 0 or not 0x100 <= used.value <= size:
+            raise ValueError("process query length/status")
+        data = buf.raw[:used.value]
+        result, offset = {}, 0
+        while True:
+            # SYSTEM_PROCESS_INFORMATION x64: fixed header 0x100, then threads/name.
+            if offset + 0x100 > len(data):
+                raise ValueError("process record truncated")
+            following = struct.unpack_from("<I", data, offset)[0]
+            created = struct.unpack_from("<q", data, offset + 0x20)[0]
+            pid = struct.unpack_from("<Q", data, offset + 0x50)[0]
+            if pid in result:
+                raise ValueError("duplicate process")
+            result[pid] = created
+            if following == 0:
+                return result
+            if following < 0x100 or following % 8 or offset + following + 0x100 > len(data):
+                raise ValueError("process record offset")
+            offset += following
+    raise ValueError("process buffer retries")
+
+
+def _native_pids(table, port: int) -> set[int]:
+    found = set()
+    for family, row_size, port_offset, pid_offset in ((2, 24, 8, 20), (23, 56, 20, 52)):
+        size = 4096
+        for _ in range(_NATIVE_ATTEMPTS):
+            if not 0 < size <= _NATIVE_MAX:
+                raise ValueError("TCP buffer limit")
+            buf = ctypes.create_string_buffer(size)
+            used = ctypes.c_uint32(size)
+            code = table(buf, ctypes.byref(used), False, family, 3, 0)
+            if code == 122:
+                size = max(size * 2, used.value)
+                continue
+            if code != 0 or not 4 <= used.value <= size:
+                raise ValueError("TCP query length/status")
+            data = buf.raw[:used.value]
+            count = struct.unpack_from("<I", data)[0]
+            if count > (len(data) - 4) // row_size:
+                raise ValueError("TCP row count")
+            for i in range(count):
+                offset = 4 + i * row_size
+                local_port = struct.unpack_from("<I", data, offset + port_offset)[0]
+                if local_port & 0xFFFF == socket.htons(port):
+                    found.add(struct.unpack_from("<I", data, offset + pid_offset)[0])
+            break
+        else:
+            raise ValueError("TCP buffer retries")
+    return found
+
+
+def _native_api():
+    global _native_checked, _native_functions
+    with _native_lock:
+        if not _native_checked:
+            _native_checked = True
+            try:
+                if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
+                    return None
+                table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+                table.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), wintypes.BOOL,
+                                  ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+                table.restype = ctypes.c_uint32
+                query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+                query.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+                                  ctypes.POINTER(ctypes.c_uint32))
+                query.restype = ctypes.c_uint32
+                mine = jobs.process_created(os.getpid())
+                if mine is not None and _native_processes(query).get(os.getpid()) == mine:
+                    _native_functions = (query, table)
+            except Exception:
+                pass  # API/구조체를 확인하지 못한 프로세스는 끝까지 PowerShell 사용.
+        return _native_functions
+
+
+def native_listeners(port: int) -> list[tuple[int, int]] | None:
+    """앞뒤 생성 시각까지 같은 모든 리스너. 불확실하면 기존 PowerShell 확인에 맡긴다."""
+    try:
+        functions = _native_api()
+        if functions is None:
+            return None
+        query, table = functions
+        before = _native_processes(query)
+        pids = _native_pids(table, port)
+        after = _native_processes(query)
+        if any(pid not in before or pid not in after or before[pid] != after[pid] for pid in pids):
+            return None
+        return [(pid, before[pid]) for pid in sorted(pids)]
+    except Exception:
+        return None
 
 
 class ServerError(RuntimeError):
@@ -152,10 +267,13 @@ def python_family(python: Path) -> list[Path]:
 
 def verify_server(inst: Installation, runner: Runner) -> dict:
     """확인한 서버 대상(port·pid·created·nonce·build_id). 확인 대상(Plan.params)에 그대로 넣고 실행 직전에 다시 비교한다."""
+    with _binding:
+        generation = _generation
     if inst.tls_state == 'error' or 'tls_config_error' in inst.problems:
         raise ServerError('TLS 설정 오류 — 인증서 설정을 확인하세요')
     script, build_id = expected_server(inst)
     nonce = activation_nonce(inst)
+    n0 = native_listeners(inst.port)
     found = listeners(inst.port, runner)
     if found is None:
         raise ServerError(f"{inst.port} 포트를 듣는 프로세스를 확인하지 못했습니다")
@@ -172,20 +290,33 @@ def verify_server(inst: Installation, runner: Runner) -> dict:
     if not _same_path(argv[1], script):
         raise ServerError(f"{inst.port} 포트를 듣는 프로세스(PID {pid})가 이 설치의 서버(serve.py)가 아닙니다"
                           f"({_shown(argv[1])})")
-    if not exe or not any(_same_path(exe, python) for python in expected_pythons(inst)):
+    pythons = expected_pythons(inst)
+    if not exe or not any(_same_path(exe, python) for python in pythons):
         raise ServerError(f"{inst.port} 포트를 듣는 프로세스(PID {pid})의 실행 파일이 이 서버의 Python 이 아닙니다({exe or '확인 불가'})")
     ready = status.read_ready(inst.port, tls=inst.tls)
-    payload = ready.payload if isinstance(ready.payload, dict) else {}
-    runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
-    if not (ready.code == 200 and payload.get("status") == "ready" and runtime.get("process_id") == pid
-            and runtime.get("role") == "server" and runtime.get("build_id") == build_id
-            and runtime.get("execution_nonce") == nonce):
+    if not _ready_matches(ready, pid, build_id, nonce):
         raise ServerError("서버 응답(/api/ready)이 확인한 프로세스·실행 기록과 맞지 않습니다")
     # 두 관측(앞의 조회·지금 조회)에서 같은 서버인지 — 같은 PID 의 재사용·포트 주인 교체를 이 사이에서 잡는다.
-    if listeners(inst.port, runner) != [found[0]]:
+    n1 = native_listeners(inst.port)
+    fast = bool(n0 is not None and len(n0) == 1 and n0[0][0] == pid and n1 == n0)
+    if not fast and listeners(inst.port, runner) != [found[0]]:
         raise ServerError("확인하는 사이 서버 프로세스가 바뀌었습니다 — 다시 시도하세요")
-    return {"port": inst.port, "pid": pid, "created": created, "nonce": nonce, "build_id": build_id,
-            **({'tls': True} if inst.tls else {})}
+    server = {"port": inst.port, "pid": pid, "created": created, "nonce": nonce, "build_id": build_id,
+              **({'tls': True} if inst.tls else {})}
+    if fast:
+        with _binding:
+            if generation == _generation:
+                _records[:] = [r for r in _records if r[1] != server]
+                _records.append((generation, server.copy(), (inst.root, script, tuple(pythons)), n0[0][1]))
+    return server
+
+
+def _ready_matches(ready, pid: int, build_id: str, nonce: str) -> bool:
+    payload = ready.payload if isinstance(ready.payload, dict) else {}
+    runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else {}
+    return (ready.code == 200 and payload.get("status") == "ready" and runtime.get("process_id") == pid
+            and runtime.get("role") == "server" and runtime.get("build_id") == build_id
+            and runtime.get("execution_nonce") == nonce)
 
 
 def _shown(value: str, limit: int = 160) -> str:
@@ -205,43 +336,101 @@ def _json(raw: bytes) -> dict | list | None:
 
 
 _recheck: Callable[[], dict] | None = None
+_binding = threading.Condition()
+_generation = 0
+_bound_inst: Installation | None = None
+_bound_runner: Runner | None = None
+_records: list[tuple[int, dict, tuple, int]] = []
+_leases = 0
+_binding_waiters = 0
 
 
 def bind(inst: Installation, runner: Runner) -> None:
     """이 프로세스에서 토큰을 실은 요청은 보내기 **바로 전에** 서버를 다시 확인한다 — 확인한 뒤 NAS 읽기·지문 계산처럼
     오래 걸린 사이에 서버가 꺼지고 다른 프로세스가 포트를 차지했으면 보내지 않는다(화면·실행기가 시작할 때 부른다)."""
-    global _recheck
-    _recheck = lambda: verify_server(inst, runner)  # noqa: E731
+    global _recheck, _generation, _bound_inst, _bound_runner, _binding_waiters
+    with _binding:
+        _binding_waiters += 1
+        try:
+            _binding.wait_for(lambda: _leases == 0)
+            _generation += 1
+            _records.clear()
+            _bound_inst, _bound_runner = inst, runner
+            _recheck = lambda: verify_server(inst, runner)  # noqa: E731
+        finally:
+            _binding_waiters -= 1
+            _binding.notify_all()
+
+
+def _fast_target(server: dict, inst: Installation | None, record) -> bool:
+    if inst is None or record is None or inst.tls_state == 'error' or 'tls_config_error' in inst.problems:
+        return False
+    try:
+        script, build_id = expected_server(inst)
+        if ((inst.root, script, tuple(expected_pythons(inst))) != record[2]
+                or build_id != server['build_id'] or activation_nonce(inst) != server['nonce']
+                or inst.port != server['port'] or bool(inst.tls) != bool(server.get('tls'))):
+            return False
+        na = native_listeners(inst.port)
+        if na != [(server['pid'], record[3])]:
+            return False
+        if not _ready_matches(status.read_ready(inst.port, tls=inst.tls), server['pid'], build_id, server['nonce']):
+            return False
+        return native_listeners(inst.port) == na
+    except Exception:
+        return False
+
+
+@contextmanager
+def _token_target(server: dict, token: str):
+    global _leases
+    if not token:
+        yield
+        return
+    leased = False
+    try:
+        with _binding:
+            _binding.wait_for(lambda: _binding_waiters == 0)
+            _leases += 1
+            leased = True
+            recheck, inst = _recheck, _bound_inst
+            record = next((r for r in _records if r[0] == _generation and r[1] == server), None)
+        if recheck is None:
+            raise ServerError("서버를 다시 확인할 수 없어 로그인 정보를 보내지 않았습니다")
+        if not _fast_target(server, inst, record) and recheck() != server:
+            raise ServerError("확인했던 서버와 지금 포트의 서버가 다릅니다 — 로그인 정보를 보내지 않았습니다. 다시 시도하세요")
+        yield
+    finally:
+        if leased:
+            with _binding:
+                _leases -= 1
+                _binding.notify_all()
 
 
 def call(server: dict, method: str, path: str, token: str = "", body: dict | None = None,
          timeout: float = 15.0) -> tuple[int | None, dict | list | None]:
     """(HTTP 코드 또는 응답 없음 None, JSON 객체·배열). 프록시·리다이렉트를 쓰지 않고 127.0.0.1 로만.
     token 이 있으면 먼저 bind 한 확인으로 지금 서버가 server 와 같은지 본다(다르거나 확인 수단이 없으면 보내지 않음)."""
-    if token:
-        if _recheck is None:
-            raise ServerError("서버를 다시 확인할 수 없어 로그인 정보를 보내지 않았습니다")
-        if _recheck() != server:
-            raise ServerError("확인했던 서버와 지금 포트의 서버가 다릅니다 — 로그인 정보를 보내지 않았습니다. 다시 시도하세요")
-    try:
-        scheme, opener = tls_transport(bool(server.get('tls')))
-    except (TLSConfigError, OSError) as exc:
-        notice = f' — {TLS_TOOL_NOTICE}' if server_tls is None else ''
-        raise ServerError('TLS 설정 오류 — 로그인 정보를 보내지 않았습니다' + notice) from exc
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    request = urllib.request.Request(f"{scheme}://127.0.0.1:{int(server['port'])}{path}", data=data, method=method)
-    request.add_header("Accept", "application/json")
-    if data is not None:
-        request.add_header("Content-Type", "application/json")
-    if token:
-        request.add_header("Authorization", f"Bearer {token}")
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            return response.status, _json(response.read(1_000_000))
-    except urllib.error.HTTPError as exc:
-        return exc.code, _json(exc.read(65536))
-    except (urllib.error.URLError, OSError):
-        return None, None
+    with _token_target(server, token):
+        try:
+            scheme, opener = tls_transport(bool(server.get('tls')))
+        except (TLSConfigError, OSError) as exc:
+            notice = f' — {TLS_TOOL_NOTICE}' if server_tls is None else ''
+            raise ServerError('TLS 설정 오류 — 로그인 정보를 보내지 않았습니다' + notice) from exc
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(f"{scheme}://127.0.0.1:{int(server['port'])}{path}", data=data, method=method)
+        request.add_header("Accept", "application/json")
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return response.status, _json(response.read(1_000_000))
+        except urllib.error.HTTPError as exc:
+            return exc.code, _json(exc.read(65536))
+        except (urllib.error.URLError, OSError):
+            return None, None
 
 
 def detail(payload) -> str:
