@@ -849,6 +849,8 @@ it("2D Tab creates Ref/Text at the pointer; sockets reject original wires, suppo
   chooseRole("7|model.prompt", "Prompt");
   expect(role).not.toHaveBeenCalled(); expect(inside()!.textContent).toContain("먼저 Y 로 선을 끊으세요");
   expect(dot("7|model.prompt").disabled).toBe(false);
+  expect(dot("7|model.prompt").getAttribute("aria-description")).toContain("먼저 Y 로 선을 끊으세요");
+  expect(dot("7|model.prompt").hasAttribute("aria-haspopup")).toBe(false);
   const ref = inside()!.querySelector('[data-input-node="ref"]')!;
   pointer(ref, "pointerdown", 20, 20); pointer(viewport, "pointermove", 50, 60); pointer(viewport, "pointerup", 50, 60);
   expect(placed).toHaveBeenLastCalledWith("ref", expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
@@ -871,6 +873,52 @@ it("2D background R/Tab stay inside the card and Ctrl+Y never enters cutting mod
   expect(screen.current!.snapshot().cards).toHaveLength(count);
 });
 
+it("2D uses actual focus for blank R/T and Tab; browser modifiers and focused buttons keep their keys", async () => {
+  await mount(); enter();
+  const root = inside() as HTMLElement, viewport = root.querySelector<HTMLElement>(".comfy-inside-viewport")!;
+  const back = button(root, "캔버스 · 안쪽 시험");
+  act(() => back.focus()); key("r"); key("Tab", {}, back);
+  expect(cfg().insideLayout?.inputs).toBeUndefined(); expect(root.querySelector('[role="menu"]')).toBeNull();
+  act(() => root.focus());
+  for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) { key("r", modifier); key("t", modifier); }
+  expect(cfg().insideLayout?.inputs).toBeUndefined();
+  pointer(viewport, "pointermove", 110, 160); key("r");
+  const first = cfg().insideLayout!.inputs!.ref;
+  pointer(viewport, "pointermove", 210, 260); key("r");
+  expect(cfg().insideLayout!.inputs!.ref).not.toEqual(first);
+  expect(root.querySelector('[role="menu"]')).toBeNull();
+  act(() => viewport.focus()); key("t", {}, viewport);
+  expect(cfg().insideLayout?.inputs?.text).toBeDefined();
+  key("Tab"); const menu = root.querySelector('[role="menu"]'); expect(menu).not.toBeNull();
+  key("Tab", { repeat: true }, document.activeElement!); expect(root.querySelector('[role="menu"]')).toBe(menu);
+});
+
+it("2D damaged cut originals block cutting and the restore button has one-step Undo", async () => {
+  const cutLinks = { broken: ["2|image"] };
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, cutLinks } }] }); enter();
+  expect(inside()!.textContent).toContain("실행과 끊기 편집을 막습니다");
+  key("y"); expect(inside()!.querySelector(".cutting")).toBeNull();
+  const restore = button(inside()!, "이 끊김 풀기 · 원래 선 복원");
+  expect(restore.title).toContain("원래 선이 돌아옵니다"); click(restore);
+  expect(cfg().cutLinks).toBeUndefined(); expect(cfg().content).toBe(content);
+  key("z", { ctrlKey: true }); expect(cfg().cutLinks).toEqual(cutLinks);
+  expect(inside()!.querySelector('[data-cut-key="2|image"]')).not.toBeNull();
+});
+
+it("2D roles without positions auto-place inputs, zero roles hide them, and inactive cuts show a nonblocking notice", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const f = cutFixture();
+  const render = (inputRoles: Record<string, "prompt">, paramValues = {}) => act(() => view.root.render(<ComfyInsideView
+    sceneName="auto" workflowName="auto" content={f.content} metadata={f.metadata} candidates={[]} inputBindingVersion={2}
+    inputRoles={inputRoles} cutLinks={["7|model.prompt"]} paramValues={paramValues} flushRef={{ current: null }}
+    onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render({ "7|model.prompt": "prompt" }); expect(inside()!.querySelector('[data-input-node="text"]')).not.toBeNull();
+  render({}); expect(inside()!.querySelector('[data-input-node]')).toBeNull();
+  render({}, { "7|model": "other" }); expect(inside()!.textContent).toContain("비활성 끊김");
+  expect(inside()!.textContent).toContain("실행을 막지 않습니다"); expect(inside()!.textContent).not.toContain("실행과 끊기 편집을 막습니다");
+});
+
 it("2D dragging Text output connects the cut STRING socket; cutting its role wire only removes the role", async () => {
   capturePointers();
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
@@ -888,6 +936,8 @@ it("2D dragging Text output connects the cut STRING socket; cutting its role wir
   pointer(output, "pointerdown", 10, 10); pointer(dot("7|model.prompt"), "pointerup", 60, 60);
   expect(onRole).toHaveBeenCalledWith("7|model.prompt", "prompt", expect.objectContaining({ inputType: "STRING" }));
   render({ "7|model.prompt": "prompt" });
+  expect(dot("7|model.prompt").getAttribute("aria-pressed")).toBe("true");
+  expect(dot("7|model.prompt").getAttribute("aria-description")).toContain("prompt");
   const roleWire = inside()!.querySelector('[data-cut-role="7|model.prompt"]')!;
   Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [roleWire] });
   key("y"); const viewport = inside()!.querySelector(".comfy-inside-viewport")!;

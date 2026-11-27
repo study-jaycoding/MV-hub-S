@@ -28,8 +28,26 @@ it("2D fills cut physical group holes before append and blocks missing cut STRIN
   expect(result.drivenParamValues["7|model.prompt"]).toBe("manual");
   expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("7|model.reference_images.image_1");
   invalidateComfyMetadata();
-  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("끊긴 입력의 노드 정보");
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("노드 정보 확인");
   expect(cfg.cutLinks).toEqual(["7|model.reference_images.image_1", "7|model.prompt"]);
+});
+
+it("2D inactive cuts do not block execution and become active again when the option returns", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.prompt"]; cfg.inputRoles = {};
+  cfg.paramValues = { "7|model": "other" };
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).media).toEqual([]);
+  cfg.paramValues = { "7|model": "Seedance 2.0" };
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("값 입력 필요");
+  cfg.paramValues["7|model.prompt"] = "manual";
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).drivenParamValues["7|model.prompt"]).toBe("manual");
+  expect(cfg.cutLinks).toEqual(["7|model.prompt"]);
+});
+
+it.each([null, "bad", ["missing|wire"], ["7|model.prompt", 5]])("2D raw damaged cuts block before assigning inputs (%j)", cutLinks => {
+  const f = cutFixture(); f.card.comfyCfg!.cutLinks = cutLinks;
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow("손상");
+  expect(f.card.comfyCfg!.cutLinks).toEqual(cutLinks);
 });
 
 it("assigns_only_marked_active_destinations_in_stage_order — C1 기존 로더·점 경로 Prompt", () => {

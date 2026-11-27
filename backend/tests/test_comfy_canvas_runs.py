@@ -70,6 +70,43 @@ def test_cut_execution_copy_is_the_request_identity_across_restart(h):
     h.mocks["submit"].assert_not_called()
 
 
+def test_cut_copy_run_key_hash_reuses_only_the_submitted_content(h):
+    h.successful()
+    original = {"1": {"class_type": "LoadImage", "inputs": {"image": "old.png"}},
+                "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}
+    cut_copy = json.loads(json.dumps(original))
+    del cut_copy["2"]["inputs"]["images"]
+    content, run_key = json.dumps(cut_copy), str(uuid4())
+    args = dict(request=h.request(), param_values="{}", media_meta="[]", media=[], run_key=run_key)
+    job = comfy.run(content=content, **args)["job_id"]
+    assert comfy.run(content=content, **args)["job_id"] == job
+    with pytest.raises(HTTPException) as failure:
+        comfy.run(content=json.dumps(original), **args)
+    assert failure.value.status_code == 409
+    assert comfy._run_fingerprint(content, "{}", "[]", []) != comfy._run_fingerprint(json.dumps(original), "{}", "[]", [])
+    h.drain()
+    assert h.mocks["submit"].call_count == 1
+
+
+def test_cut_copy_journal_library_and_recovery_keep_the_submitted_workflow(h):
+    h.successful()
+    content = '{"1":{"class_type":"LoadImage","inputs":{"image":"old.png"}},"2":{"class_type":"SaveImage","inputs":{}}}'
+    attempt = descriptor()
+    start(h, attempt, content=content)
+    h.drain()
+    result = resolve(h, attempt)
+    assert result["state"] == "saved"
+    snapshot = runs.get(attempt["attempt_id"])["context"]["execution_snapshot"]
+    assert snapshot["workflow"] == json.loads(content)
+    generation_id = next(out["generation_id"] for out in result["outputs"] if out.get("generation_id"))
+    stored = repo.get_generation(generation_id)["params"]
+    params = json.loads(stored) if isinstance(stored, str) else stored
+    assert params["comfy_workflow"] == json.loads(content)
+    restart(h)
+    assert resolve(h, attempt) == result
+    assert "images" not in params["comfy_workflow"]["2"]["inputs"]
+
+
 def test_concurrent_attempt_starts_only_one_job(h):
     attempt = descriptor()
     with ThreadPoolExecutor(max_workers=2) as pool:

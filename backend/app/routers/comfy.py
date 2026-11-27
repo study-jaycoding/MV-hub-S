@@ -1408,14 +1408,14 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
             raise HTTPException(400, "Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요")
         group = destination.get("group")
         key = (destination["node_id"], destination.get("field") or group)
+        if ":" in key[0]:
+            raise HTTPException(400, "서브그래프의 입력은 지원하지 않습니다")
         node = wf.get(key[0])
         if not isinstance(node, dict):
             raise HTTPException(400, "미디어 목적 노드가 없습니다")
         inputs = comfy_workflow._dict(node.get("inputs"))
         found = known.get(key)
         if not found or group:
-            if ":" in key[0]:
-                raise HTTPException(400, "서브그래프의 새 입력은 지원하지 않습니다")
             if node.get("class_type") in comfy_workflow.IMAGE_CLASSES | comfy_workflow.VIDEO_PATH_CLASSES | comfy_workflow.VIDEO_FILE_CLASSES | {"LoadAudio"}:
                 raise HTTPException(400, "로더의 파일 입력 칸이 아닙니다")
             if metadata is None:

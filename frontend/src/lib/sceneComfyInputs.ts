@@ -26,7 +26,7 @@ import { sha256Js } from "./editShare";
 import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
 import { overLimitItems } from "./spotlightPromptConfig";
-import { comfyRunContent, comfyCutGraph, comfyInactiveSources, comfyFileValues, comfyMetadataFor, comfyUnappliedValueKeys, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
+import { cleanComfyCutLinks, comfyCutKeys, comfyCutStatus, comfyRunContent, comfyCutGraph, comfyInactiveSources, comfyFileValues, comfyMetadataFor, comfyUnappliedValueKeys, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
 
 // 화면에 보일 이름 — 파일 경로가 있으면 그 마지막 조각(파일 이름엔 # 이 들어갈 수 있어 그대로), 없으면 주소의 마지막 조각
 //  (주소만 물음표·# 뒤를 뺀다 — 2A-1 합의 지적). 둘 다 없으면 빈 글자.
@@ -143,7 +143,7 @@ function inputGraphFingerprint(
           id,
           kind: card.kind,
           content: card.comfyCfg?.content || "",
-          ...(card.comfyCfg?.cutLinks !== undefined ? { cutLinks: [...card.comfyCfg.cutLinks].sort() } : {}),
+          ...(card.comfyCfg?.cutLinks !== undefined ? { cutLinks: cleanComfyCutLinks(card.comfyCfg.cutLinks, card.comfyCfg.content) } : {}),
           paramValues: stableParamValues(card.comfyCfg?.paramValues || {}),
           executionId: id === cardId ? null : cardRuns ? cardRuns[id]?.groupId || null : card.comfyCfg?.runId || null,
           // 실행할 카드의 점만 — 상류 Comfy 의 점은 이 카드 입력이 아니다(리뷰 재확인 낮음 3).
@@ -501,14 +501,11 @@ export function prepareSceneComfyInputs(
   const card = cards.find((candidate) => candidate.id === cardId);
   const cfg = card?.comfyCfg;
   if (cfg) comfyRunContent(cfg);
-  if (cfg?.cutLinks?.length && cfg.inputBindingVersion !== 2) throw new Error("끊긴 선은 Comfy 입력 버전 2가 필요합니다 — API 파일을 다시 넣으세요");
-  if (cfg?.cutLinks?.length) {
-    const nodes = parseComfyWorkflow(cfg.content || "").nodes, metadata = comfyMetadataFor(cfg.content);
-    for (const key of cfg.cutLinks) {
-      const node = nodes.find(node => node.id === key.split("|")[0]);
-      const meta = node && ownEntry(metadata ?? {}, node.classType);
-      if (!meta?.input_definitions || meta.incomplete) throw new Error(`끊긴 입력의 노드 정보를 확인할 수 없습니다: ${key} — 정보를 다시 불러오세요`);
-    }
+  if (cfg?.cutLinks !== undefined) {
+    const status = comfyCutStatus(cfg);
+    if (status.error) throw new Error(status.error);
+    if (comfyCutKeys(cfg.cutLinks).length && cfg.inputBindingVersion !== 2)
+      throw new Error("끊긴 선은 Comfy 입력 버전 2가 필요합니다 — API 파일을 다시 넣으세요");
   }
   const unapplied = comfyUnappliedValueKeys(cfg?.content || "", { ...cfg?.paramValues, ...baseParams });
   if (unapplied.length) throw new Error(`적용할 수 없는 저장 값: ${unapplied.join(", ")} — 안쪽 보기에서 지워 주세요`);
@@ -577,7 +574,7 @@ export function prepareSceneComfyInputs(
     for (const node of graph.nodes) if (!inactive.has(node.id)) for (const input of node.inputs) {
       const key = `${node.id}|${input.field}`, definition = input.definition;
       if (input.link || !input.missing || !definition?.required
-        || (definition.autogrow && (!cfg.cutLinks?.includes(key) || !definition.autogrow.template_required))) continue;
+        || (definition.autogrow && (!comfyCutKeys(cfg.cutLinks).includes(key) || !definition.autogrow.template_required))) continue;
       if (definition.autogrow || ["IMAGE", "VIDEO", "AUDIO"].includes(definition.type)) {
         if (!filled.has(key)) throw new Error(`값 입력 필요: ${key} — Ref를 연결하세요`);
       } else if (copiedParamValues[key] === undefined && input.value === undefined) throw new Error(`값 입력 필요: ${key}`);
@@ -604,7 +601,7 @@ export function comfySceneFingerprints(scene: Scene, cardId: string): { configFp
   if (!card?.comfyCfg) return null;
   const cfg = card.comfyCfg;
   const config = { name: cfg.name, content: cfg.content, nodeCount: cfg.nodeCount,
-    ...(cfg.cutLinks !== undefined ? { cutLinks: [...cfg.cutLinks].sort() } : {}),
+    ...(cfg.cutLinks !== undefined ? { cutLinks: cleanComfyCutLinks(cfg.cutLinks, cfg.content) } : {}),
     paramExposed: cfg.paramExposed, paramValues: stableParamValues(cfg.paramValues || {}), params: cfg.params,
     ...(comfyBound(cfg) ? { inputBindingVersion: cfg.inputBindingVersion,
       ...(cfg.inputBindingVersion === 2 ? { inputRoles: Object.entries(cleanComfyInputRoles(cfg.inputRoles)).sort(([a], [b]) => a.localeCompare(b)) } : {}) } : {}) };

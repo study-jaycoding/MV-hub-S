@@ -4619,6 +4619,10 @@ export function SceneBoard({
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
         content={insideCard.comfyCfg.content}
         cutLinks={insideCard.comfyCfg.cutLinks}
+        onRestoreCuts={() => {
+          commitDocument({ type: "restoreComfyLinks", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content! });
+          requestFit(insideCard.id);
+        }}
         onCutLinks={(keys, roleKeys) => {
           commitDocument({ type: "cutComfyLinks", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, keys, roleKeys });
           requestFit(insideCard.id);

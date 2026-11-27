@@ -268,6 +268,26 @@ class DynamicInputTests(unittest.TestCase):
                 self.assertEqual(failure.exception.status_code, 400)
                 upload.assert_not_called()
 
+    def test_cut_group_physical_field_rejects_subgraphs_and_noninjectable_groups_before_upload(self):
+        self.info["CustomReference"] = copy.deepcopy(self.info["ByteDance2ReferenceNodeV2"])
+        for node_id, class_type in (("parent:7", "ByteDance2ReferenceNodeV2"), ("7", "CustomReference")):
+            wf = {node_id: {"class_type": class_type, "inputs": {"model": "Seedance 2.0", "model.prompt": "file"}}}
+            for target_key, path in (("field", "model.reference_images.image_1"), ("group", "model.reference_images")):
+                entry = {"type": "image", "target": {"node_id": node_id, target_key: path}}
+                with self.subTest(node_id=node_id, target_key=target_key), TemporaryDirectory() as directory, \
+                     mock.patch.object(comfy.comfy_client, "upload_file") as upload:
+                    source = Path(directory) / "input.bin"
+                    source.write_bytes(b"synthetic")
+                    with self.assertRaises(comfy.HTTPException) as failure:
+                        comfy._inject_media_files({"cloud": False}, wf, [entry], [comfy._MediaUpload("input.bin", source, 9)], "", "cut-job", 1)
+                    self.assertEqual(failure.exception.status_code, 400)
+                    upload.assert_not_called()
+
+        with self.assertRaises(comfy.HTTPException) as failure:
+            self.plan({"parent:7": {"class_type": "LoadImage", "inputs": {"image": "old.png"}}},
+                      [{"type": "image", "target": {"node_id": "parent:7", "field": "image"}}])
+        self.assertEqual(failure.exception.status_code, 400)
+
     def test_autogrow_ids_avoid_nodes_links_and_reserved_ids(self):
         wf = self.workflow()
         wf.update({"1": {"class_type": "Custom", "inputs": {"x": ["2", 0], "y": ["999999999999999999", 0]}},

@@ -53,7 +53,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
           name: cfg?.name,
           inputBindingVersion: cfg?.inputBindingVersion,
           inputRoles: cfg?.inputRoles ? { ...cfg.inputRoles } : undefined,
-          cutLinks: cfg?.cutLinks ? [...cfg.cutLinks].sort() : undefined,
+          cutLinks: structuredClone(cfg?.cutLinks),
           content: runContent,
           paramValues: { ...(cfg?.paramValues || {}) },
           params: cfg?.params?.map((param) => ({

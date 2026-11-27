@@ -5,7 +5,7 @@ import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/po
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
 import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
-import { cleanComfyCutLinks, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyCuttableKeys, comfyCutGraph, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
+import { comfyCutKeys, comfyCutStatus, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyCuttableKeys, comfyCutGraph, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -83,13 +83,23 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
-      if (command.type === "cutComfyLinks" || command.type === "placeComfyInputNode") {
+      if (command.type === "restoreComfyLinks" || command.type === "cutComfyLinks" || command.type === "placeComfyInputNode") {
         input.flushPending();
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
         if (!card?.comfyCfg || card.comfyCfg.content !== command.expectedContent) return false;
         const cfg = card.comfyCfg;
         try {
-          if (cfg.cutLinks && cleanComfyCutLinks(cfg.cutLinks, cfg.content).includes("!invalid")) return false;
+          if (command.type === "restoreComfyLinks") {
+            if (cfg.cutLinks === undefined) return false;
+            const restored = { ...cfg };
+            delete restored.cutLinks;
+            input.applyCards(options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: restored } : item), "persistUser");
+            return true;
+          }
+          if (command.type === "cutComfyLinks") {
+            const error = comfyCutStatus(cfg).error;
+            if (error) throw new Error(error);
+          }
           const deleting = command.type === "placeComfyInputNode" && command.position === undefined;
           const upgraded = command.type === "cutComfyLinks" || deleting
             ? upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations())
@@ -102,7 +112,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             if (command.keys.some(key => !allowed.has(key))) return false;
             removed = command.roleKeys ?? [];
             if (removed.some(key => !roles[key])) return false;
-            nextCfg.cutLinks = [...new Set([...(cfg.cutLinks ?? []), ...command.keys])].sort();
+            nextCfg.cutLinks = [...new Set([...comfyCutKeys(cfg.cutLinks), ...command.keys])].sort();
           } else {
             const contentKey = comfyContentKey(command.expectedContent);
             const saved = comfySavedLayout(cfg.insideLayout, contentKey);

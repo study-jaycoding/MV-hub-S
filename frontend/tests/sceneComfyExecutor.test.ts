@@ -41,7 +41,7 @@ it("2D changing cuts while files are fetched prevents submission, including an i
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
   const f = cutFixture(), cfg = f.card.comfyCfg!;
   cfg.cutLinks = ["7|model.reference_images.image_1"];
-  const run = vi.fn(), fetchMedia = vi.fn(async () => { cfg.cutLinks!.push("7|model.reference_images.image_2"); return new Blob(["fake"]); });
+  const run = vi.fn(), fetchMedia = vi.fn(async () => { if (Array.isArray(cfg.cutLinks)) cfg.cutLinks.push("7|model.reference_images.image_2"); return new Blob(["fake"]); });
   await expect(executeSceneComfy({ cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia }))
     .rejects.toBeInstanceOf(SceneComfyRunSupersededError);
   expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).not.toHaveBeenCalled();

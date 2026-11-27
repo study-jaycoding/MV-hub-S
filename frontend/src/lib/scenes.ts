@@ -79,7 +79,7 @@ export interface SceneSetCfg {
 export interface SceneComfyCfg {
   inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
   inputRoles?: Record<string, ComfyInputRole>;
-  cutLinks?: string[];
+  cutLinks?: unknown; // 손상된 수신 원문도 보존하고 실행·편집 경계에서 거절한다.
   insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
   content?: string; // API 포맷 워크플로우 JSON 원문

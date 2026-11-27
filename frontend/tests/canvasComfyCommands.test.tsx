@@ -14,7 +14,7 @@ import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
 import { useSceneCardRecovery } from "../src/lib/useSceneCardRecovery";
 import type { Generation } from "../src/types";
 import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
-import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
+import { comfySceneFingerprints, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
 
@@ -375,7 +375,41 @@ it("2D cut upgrades a legacy card; deleting Ref removes its role, outside edges 
   act(() => { session.commit({ type: "resetComfyLayout", cardId: "comfy", expectedContent: f.content }); });
   expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
   act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "replacement", content: f.content, nodeCount: 3 } }); });
+  expect(layoutCfg().cutLinks).toEqual([key]); expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
+  expect(layoutCfg().inputRoles).toEqual({ "1|image": "multimodal", "7|model.reference_images": "multimodal" });
+});
+
+it("2D cutting STRING then connecting Text creates Prompt params; manual values survive cut/connect/unset and content saves reset together", () => {
+  show(); const f = cutFixture(), key = "7|model.prompt";
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "string", content: f.content, nodeCount: 3 } });
+    session.commit({ type: "editComfyParam", cardId: "comfy", key, value: "manual" });
+    expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: [key] })).toBe(true);
+    expect(session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: f.content, key, role: "prompt",
+      param: { key, label: "prompt", type: "text", inputType: "STRING" } })).toBe(true);
+    session.commit({ type: "placeComfyInputNode", cardId: "comfy", expectedContent: f.content, kind: "text", position: { x: -150, y: 10 } });
+  });
+  expect(layoutCfg().params).toContainEqual(expect.objectContaining({ key, inputType: "STRING" }));
+  expect(layoutCfg().inputRoles?.[key]).toBe("prompt"); expect(layoutCfg().paramValues?.[key]).toBe("manual");
+  expect(prepareSceneComfyInputs("comfy", layoutCfg().paramValues!, readCards(), [], {}, {}).drivenParamValues[key]).toBe("manual");
+  act(() => { session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: f.content, key }); });
+  expect(layoutCfg().paramValues?.[key]).toBe("manual");
+  act(() => { session.undo(); }); expect(layoutCfg().inputRoles?.[key]).toBe("prompt");
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: f.content + " " } }); });
   expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().inputRoles).toEqual({});
+  act(() => { session.undo(); });
+  expect(layoutCfg().cutLinks).toEqual([key]); expect(layoutCfg().insideLayout?.inputs?.text).toEqual({ x: -150, y: 10 });
+  expect(layoutCfg().inputRoles?.[key]).toBe("prompt");
+});
+
+it("2D restoring cuts returns original wires and one Undo restores the cut record", () => {
+  show(); const f = cutFixture(), key = "7|model.prompt";
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "restore", content: f.content, nodeCount: 3 } });
+    session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: [key] });
+  });
+  const { content } = layoutCfg();
+  act(() => { expect(session.commit({ type: "restoreComfyLinks", cardId: "comfy", expectedContent: f.content })).toBe(true); });
+  expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().content).toBe(content);
+  act(() => { session.undo(); }); expect(layoutCfg().cutLinks).toEqual([key]);
 });
 
 it("C1 Prompt↔Option은 수동값 보존·해당 글 선만 정리·Undo 한 번이고 P는 역할·선 유지", () => {
@@ -440,7 +474,7 @@ it("자리 세 명령은 persistUser·Undo/Redo를 공유하고 변경 없음·�
   expect(changed).toHaveBeenCalledTimes(count);
 });
 
-it("자리 명령 전 밀린 값은 먼저 확정하고 같은 [P]는 배치 유지·다른 내용과 교체는 비운다", async () => {
+it("자리 명령 전 밀린 값은 먼저 확정하고 같은 content 저장·교체는 배치 유지·다른 내용은 비운다", async () => {
   const layout = await layoutFixture();
   act(() => { session.commit({ type: "editComfyParam", cardId: "comfy", key: "1|seed", value: 9 });
     session.commit({ type: "importComfyLayout", cardId: "comfy", expectedContent: insideContent, layout }); });
@@ -453,7 +487,7 @@ it("자리 명령 전 밀린 값은 먼저 확정하고 같은 [P]는 배치 유
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: "other" } }); });
   expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().paramValues).toEqual({});
   act(() => { session.undo(); session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { content: insideContent, name: "api", nodeCount: 2 } }); });
-  expect(layoutCfg().insideLayout).toBeUndefined();
+  expect(layoutCfg().insideLayout).toEqual(layout);
 });
 
 it("자리 세 명령은 GPU 보기 모드·동결 문서에서 기본 거절한다", async () => {

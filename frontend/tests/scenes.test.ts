@@ -236,7 +236,7 @@ describe("parseSceneImport 방어(#3)", () => {
     const restored = parseSceneImport(wrap([{ ...f.card, comfyCfg: cfg }]));
     expect(restored.cards[0].comfyCfg).toMatchObject({ content: f.content, cutLinks: cfg.cutLinks, insideLayout: cfg.insideLayout });
     for (const cutLinks of [null, "bad", ["7|model"], ["7|model.prompt", false]]) {
-      expect(parseSceneImport(wrap([{ ...f.card, comfyCfg: { ...cfg, cutLinks } }])).cards[0].comfyCfg?.cutLinks).toEqual(["!invalid"]);
+      expect(parseSceneImport(wrap([{ ...f.card, comfyCfg: { ...cfg, cutLinks } }])).cards[0].comfyCfg?.cutLinks).toEqual(cutLinks);
     }
   });
 

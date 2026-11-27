@@ -2,7 +2,7 @@
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
 //  · 등가성 보존이 목적이라 원본의 반복/큐 순서·판정 로직을 그대로 옮긴다.
 import { ownEntry } from "./ownEntry";
-import { comfyRunContent, comfyCutGraph, comfyMediaInput, comfyPromptKeys, comfyFileValues, comfyDisplayOrder, comfyInactiveSources, comfyMetadataFor, comfyMetadataRevision, comfyMetadataScope, resolveComfyInputs, parseComfyWorkflow, type ComfyMetadata } from "./comfyWorkflow";
+import { comfyCutKeys, comfyRunContent, comfyCutGraph, comfyMediaInput, comfyPromptKeys, comfyFileValues, comfyDisplayOrder, comfyInactiveSources, comfyMetadataFor, comfyMetadataRevision, comfyMetadataScope, resolveComfyInputs, parseComfyWorkflow, type ComfyMetadata } from "./comfyWorkflow";
 import { refMediaType } from "./sceneMedia";
 import {
   variantIds,
@@ -521,7 +521,8 @@ export function comfyMultimodalCandidates(cfg: SceneCard["comfyCfg"], metadata =
   const original = parseComfyWorkflow(cfg.content || ""), sourceMetadata = metadata;
   metadata ??= {};
   const graph = comfyDisplayOrder(comfyCutGraph(cfg, metadata), metadata);
-  const cutNodes = graph.drawable ? parseComfyWorkflow(comfyRunContent(cfg)).nodes : [];
+  let cutNodes = original.nodes;
+  try { cutNodes = parseComfyWorkflow(comfyRunContent(cfg)).nodes; } catch { /* 손상된 끊김도 안내·풀기 화면은 열어 둔다. */ }
   const inactive = comfyInactiveSources(original, graph);
   const values = comfyFileValues(original);
   const loaders = comfyMediaSlots(cfg).filter(slot => !inactive.has(slot.key.split("|")[0]) && typeof values[slot.key] === "string")
@@ -541,7 +542,7 @@ export function comfyMultimodalCandidates(cfg: SceneCard["comfyCfg"], metadata =
       if (grow?.injectable) {
         const fileNode = original.nodes.find(item => item.id === node.id)!;
         const last = Math.max(-1, ...grow.names.flatMap((name, index) => fileNode.inputs.some(input => input.field === `${field}.${name}`) ? [index] : []));
-        const cutFields = grow.names.map(name => `${field}.${name}`).filter(path => cfg.cutLinks?.includes(`${node.id}|${path}`));
+        const cutFields = grow.names.map(name => `${field}.${name}`).filter(path => comfyCutKeys(cfg.cutLinks).includes(`${node.id}|${path}`));
         const fields = [...cutFields, ...grow.names.slice(last + 1).map(name => `${field}.${name}`).filter(path => !cutFields.includes(path))];
         groups.push({ ...port, group: true, capacity: fields.length, fields, cutFields });
       } else if (!grow && !definition.widget && !source.inputs.some(input => input.field === field)) blank.push({ ...port, capacity: 1 });

@@ -23,7 +23,7 @@ it("2D manual saving derives metadata from the cut copy and does not mark a chan
   state.cardsRef.current = [f.card];
   const metadata = vi.spyOn(edges, "comfyGenMeta");
   vi.spyOn(comfyApi, "saveToLibrary").mockImplementation(async () => {
-    f.card.comfyCfg!.cutLinks!.push("7|model.reference_images.image_1");
+    f.card.comfyCfg!.cutLinks = ["7|model.prompt", "7|model.reference_images.image_1"];
     return { saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] };
   });
   await saveSceneComfyToLibrary(f.card.id, undefined, state);

@@ -1,5 +1,5 @@
 import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
-import { cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
+import { cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCutStatus, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
 import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs, comfyUnappliedValueKeys } from "../src/lib/comfyWorkflow";
 import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
@@ -25,7 +25,7 @@ it("2D cut copies remove only receiving keys; holes, STRING roles and invalid cu
   expect(cleanComfyCutLinks([...cuts, cuts[0]], f.content)).toEqual([...cuts].sort());
   for (const invalid of [null, "bad", ["7|model"], ["no|field"], [cuts[0], 5]]) {
     const cutLinks = cleanComfyCutLinks(invalid, f.content);
-    expect(cutLinks).toEqual(["!invalid"]);
+    expect(cutLinks).toEqual(invalid);
     expect(() => comfyRunContent({ ...cfg, cutLinks })).toThrow(/API/);
   }
   const insideLayout = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -50, y: 20 }, text: { x: -50, y: 120 } } };
@@ -44,6 +44,24 @@ it("2D a cut forceInput STRING becomes an editable empty value and still accepts
   const input = comfyCutGraph(cfg).nodes.find(node => node.id === "7")!.inputs.find(input => input.field === "model.prompt")!;
   expect(comfyIsSocket(input)).toBe(false); expect(input.missing).toBe(true);
   expect(comfyPromptKeys(cfg)).toEqual(new Set(["7|model.prompt"]));
+});
+
+it("2D storage preserves unsupported cuts; runtime distinguishes inactive branches from damaged active targets", () => {
+  const f = cutFixture(), cutLinks = ["7|model.prompt"];
+  const cfg = { ...f.card.comfyCfg!, cutLinks, inputRoles: {}, paramValues: { "7|model": "other" } };
+  expect(cleanComfyCutLinks(cutLinks, f.content)).toEqual(cutLinks);
+  expect(comfyCutStatus(cfg)).toEqual({ error: undefined, inactive: cutLinks });
+  expect(comfyCutStatus({ ...cfg, paramValues: {} })).toEqual({ error: undefined, inactive: [] });
+  const raw = JSON.parse(f.content);
+  raw["7"].inputs.unsupported = ["1", 0];
+  const content = JSON.stringify(raw);
+  const meta = structuredClone(f.metadata);
+  meta.ByteDance2ReferenceNodeV2.input_definitions!.push({ field: "unsupported", type: "MODEL", required: false, widget: false, forceInput: false });
+  cacheComfyMetadata(content, meta);
+  const unsupported = { ...cfg, content, paramValues: {}, cutLinks: ["7|unsupported"] };
+  expect(cleanComfyCutLinks(unsupported.cutLinks, content)).toEqual(unsupported.cutLinks);
+  expect(comfyCutStatus(unsupported).error).toContain("Ref·Text");
+  expect(comfyCutStatus({ ...cfg, cutLinks: { damaged: cutLinks } }).error).toContain("손상");
 });
 
 it("2D cut copies preserve numeric tokens, escaped strings and node IDs without placeholder collisions", () => {

@@ -15,19 +15,36 @@ export function cleanComfyInputRoles(value: unknown): Record<string, ComfyInputR
 // 모르는 표식을 버리면 옛 순서 주입으로 실행된다. 손상도 지원하지 않는 버전으로 남겨 실행을 막는다.
 export const cleanComfyBindingVersion = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) ? value : -1;
 
-/** 손상된 끊김을 지우면 원래 선으로 실행된다. 거절 표식을 보존한다. */
-export function cleanComfyCutLinks(value: unknown, content = ""): string[] {
+export const comfyCutKeys = (value: unknown): string[] => Array.isArray(value) ? value.filter((key): key is string => typeof key === "string") : [];
+
+/** 손상된 끊김을 지우면 원래 선으로 실행된다. 수신 원문을 그대로 보존한다. */
+export function cleanComfyCutLinks(value: unknown, content = ""): unknown {
   const links = new Set(parseComfyWorkflow(content).links.map(link => `${link.to}|${link.field}`));
-  if (!Array.isArray(value) || value.some(key => !isComfyInputKey(key) || !links.has(key))) return ["!invalid"];
+  if (!Array.isArray(value) || value.some(key => !isComfyInputKey(key) || !links.has(key))) return value;
   return [...new Set(value as string[])].sort();
+}
+
+export function comfyCutStatus(cfg: SceneComfyCfg, metadata = comfyMetadataFor(cfg.content)) {
+  if (cfg.cutLinks === undefined || (Array.isArray(cfg.cutLinks) && !cfg.cutLinks.length)) return { error: undefined, inactive: [] as string[] };
+  const cuts = comfyCutKeys(cfg.cutLinks), original = parseComfyWorkflow(cfg.content || "");
+  const links = new Set(original.links.map(link => `${link.to}|${link.field}`));
+  if (cfg.cutLinks !== undefined && (!Array.isArray(cfg.cutLinks) || cfg.cutLinks.some(key => !isComfyInputKey(key) || !links.has(key))))
+    return { error: "끊긴 선 목록이 손상되었습니다 — 이 끊김을 풀면 원래 선이 돌아옵니다", inactive: [] as string[] };
+  const active = comfyCutGraph({ ...cfg, cutLinks: undefined }, metadata);
+  const activeLinks = new Set(active.links.map(link => `${link.to}|${link.field}`));
+  const inactiveNodes = comfyInactiveSources(original, active), allowed = comfyCuttableKeys({ ...cfg, cutLinks: undefined }, metadata);
+  const inactive = cuts.filter(key => !activeLinks.has(key) || inactiveNodes.has(key.split("|")[0]));
+  const invalid = cuts.filter(key => !inactive.includes(key) && !allowed.has(key));
+  return { error: invalid.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${invalid.join(", ")}` : undefined, inactive };
 }
 
 /** 메타/contentKey는 원본을 사용하고, 제출할 때만 이 사본을 만든다. 앞 노드는 남긴다. */
 export function comfyRunContent(cfg: SceneComfyCfg): string {
   const content = cfg.content || "";
   if (cfg.cutLinks === undefined) return content;
-  const cuts = cleanComfyCutLinks(cfg.cutLinks, content);
-  if (cuts.includes("!invalid")) throw new Error("끊긴 선 목록이 손상되었습니다 — API 파일을 다시 넣으세요");
+  const cuts = comfyCutKeys(cfg.cutLinks), links = new Set(parseComfyWorkflow(content).links.map(link => `${link.to}|${link.field}`));
+  if (!Array.isArray(cfg.cutLinks) || cfg.cutLinks.some(key => !isComfyInputKey(key) || !links.has(key)))
+    throw new Error("끊긴 선 목록이 손상되었습니다 — 안쪽에서 이 끊김을 풀거나 API 파일을 다시 넣으세요");
   if (!cuts.length) return content;
   // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
   const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
@@ -52,8 +69,8 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
 
 export function comfyCutGraph(cfg: SceneComfyCfg | undefined, metadata = comfyMetadataFor(cfg?.content)) {
   let content = cfg?.content || "";
-  try { if (cfg) content = comfyRunContent(cfg); } catch { content = ""; }
-  return comfyActiveGraph(parseComfyWorkflow(content), metadata ?? {}, cfg?.paramValues, new Set(cfg?.cutLinks));
+  try { if (cfg) content = comfyRunContent(cfg); } catch { /* 손상 안내와 함께 원본을 보여 주되 실행은 거절한다. */ }
+  return comfyActiveGraph(parseComfyWorkflow(content), metadata ?? {}, cfg?.paramValues, new Set(comfyCutKeys(cfg?.cutLinks)));
 }
 
 /** 활성 정의에서 실제 Ref/Text로 대신할 수 있는 원래 선만 고른다. */
@@ -321,7 +338,7 @@ export function comfyPromptKeys(cfg: SceneComfyCfg | undefined): ReadonlySet<str
       return !resolved.error && definition?.type === "STRING" && !definition.upload && !definition.autogrow && !definition.choices?.length ? [key] : [];
     }
     const param = cfg?.params?.find(item => item.key === key);
-    return (input || cfg?.cutLinks?.includes(key)) && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
+    return (input || comfyCutKeys(cfg?.cutLinks).includes(key)) && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
   }));
 }
 

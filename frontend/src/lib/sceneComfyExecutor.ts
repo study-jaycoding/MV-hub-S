@@ -1,4 +1,4 @@
-import { comfyRunContent, comfyNeedsDynamicInputs } from "./comfyWorkflow";
+import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs } from "./comfyWorkflow";
 import type { Generation } from "../types";
 import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
 import type { CanvasDocumentPort } from "../features/canvas/api";
@@ -30,7 +30,7 @@ export interface SceneComfyConfigSnapshot {
   params?: SceneComfyCfg["params"];
   inputBindingVersion?: number;
   inputRoles?: SceneComfyCfg["inputRoles"];
-  cutLinks?: string[];
+  cutLinks?: unknown;
 }
 
 export interface SceneComfyRunInputSnapshot extends PreparedSceneComfyInputs {
@@ -114,13 +114,13 @@ export function isSceneComfyConfigCurrent(
     sameComfyParamValues(card.comfyCfg.paramValues, snapshot.paramValues)
     && card.comfyCfg.inputBindingVersion === snapshot.inputBindingVersion
     && sameComfyParamValues(card.comfyCfg.inputRoles, snapshot.inputRoles || {})
-    && JSON.stringify([...(card.comfyCfg.cutLinks ?? [])].sort()) === JSON.stringify([...(snapshot.cutLinks ?? [])].sort())
+    && JSON.stringify(cleanComfyCutLinks(card.comfyCfg.cutLinks, snapshot.content)) === JSON.stringify(cleanComfyCutLinks(snapshot.cutLinks, snapshot.content))
   );
 }
 
-function assertRunCurrent(options: ExecuteSceneComfyOptions): void {
+function assertRunCurrent(options: ExecuteSceneComfyOptions, cards = options.cards): void {
   if ((options.isRunCurrent && !options.isRunCurrent())
-    || (options.configSnapshot && !isSceneComfyConfigCurrent(options.getLiveCards?.() ?? options.cards, options.cardId, options.configSnapshot))) {
+    || (options.configSnapshot && !isSceneComfyConfigCurrent(cards, options.cardId, options.configSnapshot))) {
     throw new SceneComfyRunSupersededError();
   }
 }
@@ -129,10 +129,12 @@ function currentPreparedInputs(
   options: ExecuteSceneComfyOptions,
   baseParams: Record<string, string | number | boolean>,
 ): PreparedSceneComfyInputs {
+  const cards = options.getLiveCards?.() ?? options.cards;
+  assertRunCurrent(options, cards);
   return prepareSceneComfyInputs(
     options.cardId,
     baseParams,
-    options.getLiveCards?.() ?? options.cards,
+    cards,
     options.getLiveEdges?.() ?? options.edges,
     options.getLiveGenData?.() ?? options.genData,
     options.getLiveRefParents?.() ?? options.refParents,
@@ -146,7 +148,6 @@ function assertPreparedInputsCurrent(
   baseParams: Record<string, string | number | boolean>,
   prepared: PreparedSceneComfyInputs,
 ): void {
-  assertRunCurrent(options);
   if (!samePreparedSceneComfyInputs(prepared, currentPreparedInputs(options, baseParams))) {
     throw new SceneComfyRunSupersededError();
   }
@@ -161,7 +162,7 @@ export async function executeSceneComfy(
   const startCfg = options.cards.find(card => card.id === options.cardId)?.comfyCfg;
   if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
-    inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: startCfg.cutLinks ? [...startCfg.cutLinks].sort() : undefined,
+    inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
   } };
   const deps = { ...defaultDependencies, ...dependencies };
   const durable = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
@@ -176,11 +177,12 @@ export async function executeSceneComfy(
   const assertDurableCurrent = () => {
     if (!canvas || !target) return;
     const scene = canvas.document.snapshot(target);
-    const fp = scene && comfySceneFingerprints({ ...scene, cards: options.getLiveCards?.() ?? options.cards,
+    const liveCards = options.getLiveCards?.() ?? options.cards;
+    const fp = scene && comfySceneFingerprints({ ...scene, cards: liveCards,
       edges: options.getLiveEdges?.() ?? options.edges }, options.cardId);
     if (!current() || !fp || !fingerprints || fp.configFp !== fingerprints.configFp || fp.inputFp !== fingerprints.inputFp)
       throw new SceneComfyRunSupersededError();
-    if (options.configSnapshot && !isSceneComfyConfigCurrent(options.getLiveCards?.() ?? options.cards, options.cardId, options.configSnapshot))
+    if (options.configSnapshot && !isSceneComfyConfigCurrent(liveCards, options.cardId, options.configSnapshot))
       throw new SceneComfyRunSupersededError();
   };
   const card = options.cards.find((candidate) => candidate.id === options.cardId);
@@ -208,7 +210,7 @@ export async function executeSceneComfy(
     throw new Error("Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요");
   const media: ComfyRunMedia[] = [];
   for (const item of initialInputs.media) {
-    assertRunCurrent(options);
+    assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
     const blob = await deps.fetchMedia(item.url, item.name);
     if (!blob) throw new Error(`입력을 불러오지 못했습니다: ${item.name}`);
     media.push({ ...assetIdentity(item), type: item.type, name: item.name, blob,
@@ -216,10 +218,7 @@ export async function executeSceneComfy(
       source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "audio" ? "@Audio" : item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
   }
 
-  // 큰 입력을 받는 동안 교체됐다면 유료/장시간 API 호출 자체를 시작하지 않는다.
-  assertRunCurrent(options);
-
-  // 미디어를 받는 동안 연결 텍스트가 편집될 수 있으므로 API 호출 직전에 최신 그래프를 다시 읽는다.
+  // 파일을 받는 동안 바뀐 끊김·역할·값과 그래프를 같은 최신 카드 사본으로 검사한다.
   const prepared = currentPreparedInputs(options, baseParams);
   // 이미 받은 blob과 현재 미디어 슬롯이 다르면 잘못된 파일로 실행하지 않는다. 텍스트는 위 prepared의
   // 최신값을 그대로 사용해, 다운로드 중 편집을 허용하던 기존 동작을 유지한다.
