@@ -3840,6 +3840,170 @@ def test_ui_side_job_completion_does_not_wait_for_blocked_status_read(tmp_path, 
     assert not network.is_alive() and not observer.is_alive() and errors == []
 
 
+def test_ui_update_job_progress_does_not_wait_for_blocked_status_read(tmp_path, monkeypatch):
+    """업데이트 화면의 작업 진행은 _worker(느린 주기 일)가 막혀 있어도 0.5초 대기 일꾼이 전달한다 — 읽는 쪽은 그 일꾼 하나."""
+    import threading
+    ui, root, app, errors = _app(tmp_path, monkeypatch)
+    blocked, release_read, observed = threading.Event(), threading.Event(), threading.Event()
+    state = {"status": "finished", "kind": "tools-update", "exit_code": 0}
+    app.job_id = "c" * 32
+    view = app.job_view
+    seen = []
+    def slow_status(*_args):
+        blocked.set()
+        assert release_read.wait(3)
+        return _status({})
+    def put(event):
+        if event[0] == "job":
+            seen.append((threading.current_thread().name, event))
+            observed.set()
+        return True
+    monkeypatch.setattr(install, "task_states", lambda *_args: {})
+    monkeypatch.setattr(install, "addresses", lambda *_args: [])
+    monkeypatch.setattr(status, "collect_status", slow_status)
+    monkeypatch.setattr(jobs, "read_job", lambda *_args: state)
+    monkeypatch.setattr(jobs, "read_output", lambda *_args, **_kwargs: (["done"], 4))
+    monkeypatch.setattr(app, "_put", put)
+    monkeypatch.setattr(app, "_activity_step", lambda *_args: 0)
+    monkeypatch.setattr(app, "_presence_step", lambda *_args: 0)
+    network = threading.Thread(target=app._worker, name="network")
+    observer = threading.Thread(target=app._side_job_worker, name="observer")
+    try:
+        network.start()
+        assert blocked.wait(1)
+        observer.start()
+        assert observed.wait(1) and not release_read.is_set()
+    finally:
+        app.stop.set()
+        release_read.set()
+        network.join(3)
+        if observer.ident is not None:
+            observer.join(3)
+        root.destroy()
+    assert not network.is_alive() and not observer.is_alive() and errors == []
+    assert {name for name, _event in seen} == {"observer"}  # _worker 는 더 이상 작업 진행을 읽지 않는다
+    assert seen[0][1] == ("job", view, ["done"], state)
+
+
+def test_ui_job_view_offsets_follow_the_queue_and_reselect(tmp_path, monkeypatch):
+    """큐에 못 넣으면 같은 위치부터 다시 읽고, 같은 작업을 다시 고르면 처음부터 · 끝났으면 final 로 읽는다."""
+    ui, root, app, errors = _app(tmp_path, monkeypatch)
+    try:
+        reads = []
+        state = {"status": "running"}
+        monkeypatch.setattr(jobs, "read_job", lambda *_args: state)
+        def read_output(_inst, job_id, offset, _limit, final=False):
+            reads.append((job_id, offset, final))
+            return [f"line@{offset}"], offset + 10
+        monkeypatch.setattr(jobs, "read_output", read_output)
+        results = iter([False, True, True, True, True])
+        monkeypatch.setattr(app, "_put", lambda _event: next(results))
+        offsets: dict = {}
+        app.job_id = "d" * 32
+        app._poll_job_view(offsets)  # 큐에 못 넣음 → 위치 그대로
+        app._poll_job_view(offsets)  # 같은 0 부터 다시
+        app._poll_job_view(offsets)  # 10 부터
+        app.job_id = "d" * 32  # 같은 작업을 다시 고르면 출력은 처음부터
+        app._poll_job_view(offsets)
+        state = {"status": "finished", "exit_code": 0}
+        app._poll_job_view(offsets)
+        assert [(offset, final) for _job, offset, final in reads] == [(0, False), (0, False), (10, False), (0, False),
+                                                                     (10, True)]
+        app.job_id = ""  # 따라가는 작업이 없으면 읽지 않는다
+        app._poll_job_view(offsets)
+        assert len(reads) == 5 and errors == []
+    finally:
+        root.destroy()
+
+
+def test_ui_job_view_switch_during_read_drops_the_old_view(tmp_path, monkeypatch):
+    """읽는 도중 다른 작업으로 바뀌면 그 알림은 옛 보기로 가서 화면이 버리고, 새 보기는 처음(0)부터 읽는다(Codex 리뷰 낮음 1)."""
+    ui, root, app, errors = _app(tmp_path, monkeypatch)
+    try:
+        first, second = "f" * 32, "g" * 32
+        app.job_id = first
+        old_view = app.job_view
+        sent, reads = [], []
+        monkeypatch.setattr(jobs, "read_job", lambda *_args: {"status": "running"})
+        def read_output(_inst, job_id, offset, _limit, final=False):
+            reads.append((job_id, offset))
+            if len(reads) == 1:
+                app.job_id = second  # 상태를 읽은 뒤·출력을 넘기기 전에 바뀜
+            return [f"{job_id[0]}@{offset}"], offset + 10
+        monkeypatch.setattr(jobs, "read_output", read_output)
+        monkeypatch.setattr(app, "_put", lambda event: sent.append(event) or True)
+        offsets: dict = {}
+        app._poll_job_view(offsets)
+        app._poll_job_view(offsets)
+        assert reads == [(first, 0), (second, 0)]
+        assert sent[0][1] == old_view and sent[1][1] == app.job_view != old_view
+        app._handle(sent[0])  # 옛 보기 알림은 버린다
+        assert app.job_text.get("1.0", "end").strip() == ""
+        app._handle(sent[1])
+        assert app.job_text.get("1.0", "end").strip() == "g@0" and errors == []
+    finally:
+        root.destroy()
+
+
+def test_ui_update_progress_failure_keeps_area_jobs_observed(tmp_path, monkeypatch):
+    """업데이트 진행 읽기가 실패해도 영역 작업(릴리스 등) 관찰은 다음 차례에 계속된다."""
+    import threading
+    ui, root, app, errors = _app(tmp_path, monkeypatch)
+    observed = threading.Event()
+    side, followed = "a" * 32, "e" * 32
+    app.side_jobs["release"] = side
+    app.job_id = followed
+    seen = []
+    def read_job(_inst, job_id):
+        if job_id == followed:
+            raise OSError("job folder")
+        return {"status": "running"}
+    def put(event):
+        if event[0] == "side_job":
+            seen.append(event)
+            if len(seen) >= 2:
+                observed.set()
+        return True
+    monkeypatch.setattr(jobs, "read_job", read_job)
+    monkeypatch.setattr(jobs, "read_output", lambda *_args, **_kwargs: ([], 0))
+    monkeypatch.setattr(app, "_put", put)
+    observer = threading.Thread(target=app._side_job_worker)
+    try:
+        observer.start()
+        assert observed.wait(3)  # 두 차례 넘게 영역 작업을 계속 본다
+    finally:
+        app.stop.set()
+        observer.join(3)
+        root.destroy()
+    assert not observer.is_alive() and errors and all("OSError" in error for error in errors)
+
+
+def test_ui_release_job_end_requests_only_the_release_list(tmp_path, monkeypatch):
+    """릴리스 작업이 끝나면 릴리스 목록만 갱신 요청 — 이미 서 있는 백업·이사 요청은 지우지 않는다. 다른 영역은 셋 다."""
+    ui, root, app, errors = _app(tmp_path, monkeypatch)
+    try:
+        done = {"status": "finished", "kind": "release-remove", "exit_code": 0}
+        app.release_due = app.move_due = app.backup_due = False
+        app.side_jobs["release"] = "a" * 32
+        app._on_area_job("release", done, "")
+        assert (app.release_due, app.move_due, app.backup_due) == (True, False, False)
+        app.release_due, app.move_due, app.backup_due = False, True, True  # 다른 작업이 먼저 요청해 둔 갱신
+        app._on_area_job("release", done, "")
+        assert (app.release_due, app.move_due, app.backup_due) == (True, True, True)
+        # 끝 알림이 늦게 한 번 더 와도 처리는 한 번 — 이미 내려간 작업의 알림은 버린다
+        app.side_jobs["release"] = "b" * 32
+        app._handle(("side_job", "release", "b" * 32, done, ""))
+        app.release_due = False
+        app._handle(("side_job", "release", "b" * 32, done, ""))
+        assert app.release_due is False
+        app.release_due = app.move_due = app.backup_due = False
+        app._on_area_job("move", {"status": "finished", "kind": "move-export", "exit_code": 0}, "")
+        assert (app.release_due, app.move_due, app.backup_due) == (True, True, True)
+        assert errors == []
+    finally:
+        root.destroy()
+
+
 def test_ui_release_batch_results_show_partial_failure_and_all_files(tmp_path, monkeypatch):
     ui, root, app, errors = _app(tmp_path, monkeypatch)
     try:
