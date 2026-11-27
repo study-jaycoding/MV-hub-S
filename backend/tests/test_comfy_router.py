@@ -19,6 +19,299 @@ from unittest import mock
 
 from app.routers import comfy
 from app.services import comfy_workflow
+import copy
+
+
+def dynamic_object_info():
+    def grow(kind, names, required=True):
+        return ["COMFY_AUTOGROW_V3", {"template": {"input": {"required" if required else "optional": {"item": [kind, {"forceInput": True}]}}, "names": names, "min": 0}}]
+    def branch(images, videos, audios):
+        return {"required": {"prompt": ["STRING", {}],
+                             "reference_images": grow("IMAGE", [f"image_{i}" for i in range(1, images + 1)]),
+                             "reference_videos": grow("VIDEO", [f"video_{i}" for i in range(1, videos + 1)]),
+                             "reference_audios": grow("AUDIO", [f"audio_{i}" for i in range(1, audios + 1)]),
+                             "reference_assets": grow("STRING", [f"asset_{i}" for i in range(1, images + 1)])},
+                "optional": {"strength": ["FLOAT", {"min": 0, "max": 1}]}}
+    info = {"ByteDance2ReferenceNodeV2": {"input": {"required": {"model": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "Seedance 2.0", "inputs": branch(9, 3, 3)},
+        {"key": "Seedance 2.5", "inputs": branch(30, 10, 10)},
+        {"key": "other", "inputs": {"optional": {"first_frame": ["IMAGE", {}]}}},
+    ]}]}}, "output": ["VIDEO"]},
+        "MiniMaxH3ReferenceToVideo": {"input": {"required": {
+            "ref_images": ["COMFY_AUTOGROW_V3", {"template": {"prefix": "ref_image_", "min": 0, "max": 9,
+                "input": {"optional": {"item": ["IMAGE", {}]}}}}],
+            "ref_videos": grow("IMAGE", ["video_0", "video_1"])}}},
+        "MiniMaxH3ImageToVideo": {"input": {"optional": {"first_frame": ["IMAGE", {}], "video": ["VIDEO", {}], "audio": ["AUDIO", {}]}}}}
+    for kind, cls, field in (("IMAGE", "LoadImage", "image"), ("VIDEO", "LoadVideo", "file"), ("AUDIO", "LoadAudio", "audio")):
+        info[cls] = {"input": {"required": {field: [["private-file"], {kind.lower() + "_upload": True}]}}, "output": [kind]}
+    return info
+
+
+class DynamicInputTests(unittest.TestCase):
+    def setUp(self):
+        self.info = dynamic_object_info()
+        self.get_info = mock.patch.object(comfy.comfy_client, "get_object_info", return_value=self.info).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def workflow(self):
+        return {"7": {"class_type": "ByteDance2ReferenceNodeV2", "inputs": {"model": "Seedance 2.0", "model.prompt": "file"}}}
+
+    def entry(self, group, kind="image"):
+        return {"type": kind, "target": {"node_id": "7", "group": group}}
+
+    def plan(self, wf, entries):
+        return comfy._validate_media_targets(wf, entries, len(entries), {"cloud": False}, "")
+
+    def inject(self, wf, entries, job_id="job-full-identifier"):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "in.bin"
+            source.write_bytes(b"content")
+            with mock.patch.object(comfy.comfy_client, "upload_file", side_effect=lambda _target, name, _source: "returned/" + name) as upload:
+                result = comfy._inject_media_files({"cloud": False}, wf, entries, [comfy._MediaUpload("in.bin", source, 7)] * len(entries), "", job_id, 1)
+            return result, upload.call_args_list
+
+    def test_dynamic_combo_metadata_preserves_option_branches_and_limits(self):
+        meta = comfy_workflow.extract_node_metadata(self.info, ["ByteDance2ReferenceNodeV2"])["ByteDance2ReferenceNodeV2"]
+        options = meta["input_definitions"][0]["options"]
+        self.assertFalse(meta["incomplete"])
+        for option, maximum in zip(options, (9, 30)):
+            definition = option["inputs"][1]
+            self.assertEqual(definition["autogrow"]["names"], [f"image_{i}" for i in range(1, maximum + 1)])
+            self.assertEqual(definition["autogrow"]["min"], 0)
+            self.assertTrue(definition["autogrow"]["template_required"])
+            self.assertTrue(definition["autogrow"]["injectable"])
+        self.assertTrue(options[0]["inputs"][0]["widget"])
+        self.assertEqual(options[0]["inputs"][2]["autogrow"]["type"], "VIDEO")
+        self.assertFalse(options[0]["inputs"][4]["autogrow"]["injectable"])
+
+    def test_dynamic_metadata_budget_is_explicit_and_hides_upload_choices(self):
+        meta = comfy_workflow.extract_node_metadata(self.info, ["LoadImage"])["LoadImage"]
+        self.assertNotIn("private-file", json.dumps(meta))
+        self.info["LoadImage"]["input"]["required"]["image"][1] = {}
+        self.assertNotIn("private-file", json.dumps(comfy_workflow.extract_node_metadata(self.info, ["LoadImage"])))
+        self.info["LoadImage"]["input"]["hidden"] = {"token": ["STRING", {"default": "private"}]}
+        self.info["LoadImage"]["input"]["optional"] = {"api_key": ["STRING", {"default": "private-credential"}]}
+        self.assertNotIn("token", json.dumps(comfy_workflow.extract_node_metadata(self.info, ["LoadImage"])))
+        self.assertNotIn("private-credential", json.dumps(comfy_workflow.extract_node_metadata(self.info, ["LoadImage"])))
+        self.assertNotIn("api_key", json.dumps(comfy_workflow.extract_node_metadata(self.info, ["LoadImage"])))
+        for limit in ("_DEFINITION_LIMIT", "_CLASS_BYTES", "_TOTAL_BYTES"):
+            with mock.patch.object(comfy_workflow, limit, 1):
+                meta = comfy_workflow.extract_node_metadata(self.info, ["ByteDance2ReferenceNodeV2"])["ByteDance2ReferenceNodeV2"]
+            self.assertTrue(meta["incomplete"])
+            self.assertEqual(meta["input_definitions"], [])
+        nested = {"optional": {"end": ["IMAGE", {}]}}
+        for i in range(10):
+            nested = {"required": {"choice": ["COMFY_DYNAMICCOMBO_V3", {"options": [{"key": str(i), "inputs": nested}]}]}}
+        self.info["Deep"] = {"input": nested}
+        self.assertTrue(comfy_workflow.extract_node_metadata(self.info, ["Deep"])["Deep"]["incomplete"])
+
+    def test_dynamic_targets_use_effective_values_before_validation(self):
+        wf = self.workflow()
+        comfy._prepare_bound_workflow(wf, {"7|model": "Seedance 2.5", "7|model.prompt": "linked", "7|model.strength": .25}, [], {"cloud": False})
+        self.assertEqual(wf["7"]["inputs"], {"model": "Seedance 2.5", "model.prompt": "linked", "model.strength": .25})
+        for value in ("missing", ["3", 0], None):
+            wf = self.workflow(); wf["7"]["inputs"]["model"] = value
+            with self.assertRaises(comfy.HTTPException):
+                comfy._prepare_bound_workflow(wf, {}, [], {"cloud": False})
+        for value in ("bad", 2):
+            with self.assertRaises(comfy.HTTPException):
+                comfy._prepare_bound_workflow(self.workflow(), {"7|model.strength": value}, [], {"cloud": False})
+
+    def test_inactive_option_links_are_not_submitted(self):
+        original = self.workflow()
+        original["7"]["inputs"].update({"model.reference_images.image_1": ["1", 0], "unknown.path": ["missing", 0]})
+        wf = copy.deepcopy(original)
+        comfy._prepare_bound_workflow(wf, {"7|model": "other"}, [], {"cloud": False})
+        self.assertNotIn("model.reference_images.image_1", wf["7"]["inputs"])
+        self.assertIn("unknown.path", wf["7"]["inputs"])
+        self.assertIn("model.reference_images.image_1", original["7"]["inputs"])
+        with self.assertRaises(comfy.HTTPException):
+            self.plan(wf, [self.entry("model.reference_images")])
+
+    def test_empty_wire_binding_preserves_existing_links_and_loader_slots(self):
+        entry = {"type": "image", "target": {"node_id": "7", "field": "first_frame"}}
+        wf = {"7": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {}}}
+        self.inject(wf, [entry])
+        loader_id = wf["7"]["inputs"]["first_frame"][0]
+        self.assertEqual(wf[loader_id]["class_type"], "LoadImage")
+        for value in (None, "value", ["9", 0], 0):
+            blocked = {"7": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {"first_frame": value}}}
+            with self.assertRaises(comfy.HTTPException): self.plan(blocked, [entry])
+            self.assertEqual(blocked["7"]["inputs"]["first_frame"], value)
+        counts, _ = self.inject(wf, [{"type": "image", "target": {"node_id": loader_id, "field": "image"}}])
+        self.assertEqual(counts["images"], 1)
+        self.assertEqual(wf["7"]["inputs"]["first_frame"], [loader_id, 0])
+
+    def test_nested_autogrow_creates_matching_media_loaders(self):
+        wf = self.workflow()
+        entries = [self.entry("model.reference_images")] * 2 + [self.entry("model.reference_videos", "video"), self.entry("model.reference_audios", "audio")]
+        counts, uploads = self.inject(wf, entries)
+        self.assertEqual((counts["images"], counts["videos"], counts["audios"]), (2, 1, 1))
+        for path, loader, field in (("model.reference_images.image_1", "LoadImage", "image"), ("model.reference_images.image_2", "LoadImage", "image"),
+                                    ("model.reference_videos.video_1", "LoadVideo", "file"), ("model.reference_audios.audio_1", "LoadAudio", "audio")):
+            node_id, output = wf["7"]["inputs"][path]
+            self.assertEqual(output, 0)
+            self.assertEqual(wf[node_id]["class_type"], loader)
+            self.assertTrue(wf[node_id]["inputs"][field].startswith("returned/"))
+        self.assertEqual(len(uploads), 4)
+
+    def test_missing_loader_file_never_becomes_a_new_general_input(self):
+        for cls, kind, field in (("LoadImage", "image", "image"), ("LoadAudio", "audio", "audio"),
+                                 ("LoadVideo", "video", "file")):
+            for value in ({}, {field: None}, {field: ["old", 0]}, {field: 3}):
+                wf = {"7": {"class_type": cls, "inputs": value}}
+                entry = {"type": kind, "target": {"node_id": "7", "field": field}}
+                with self.subTest(cls=cls, value=value), mock.patch.object(comfy.comfy_client, "upload_file") as upload:
+                    with self.assertRaises(comfy.HTTPException):
+                        self.plan(wf, [entry])
+                    self.assertEqual(wf, {"7": {"class_type": cls, "inputs": value}})
+                    upload.assert_not_called()
+        self.get_info.assert_not_called()
+
+    def test_blank_general_media_requires_an_absent_key_of_the_active_kind(self):
+        for field, kind in (("first_frame", "image"), ("video", "video"), ("audio", "audio")):
+            entry = {"type": kind, "target": {"node_id": "7", "field": field}}
+            wf = {"7": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {}}}
+            self.assertEqual(self.plan(wf, [entry])[0]["destination"]["field"], field)
+            for value in (None, "file", ["9", 0], 0, {}, False):
+                wf["7"]["inputs"] = {field: value}
+                with self.subTest(field=field, value=value), self.assertRaises(comfy.HTTPException):
+                    self.plan(wf, [entry])
+            wf["7"]["inputs"] = {}
+            with self.assertRaises(comfy.HTTPException):
+                self.plan(wf, [{**entry, "type": "video" if kind == "image" else "image"}])
+
+    def test_bound_worker_uses_the_admitted_copy_without_reapplying_values(self):
+        wf = {"7": {"class_type": "Custom", "inputs": {"value": "admitted"}}}
+        settings = {"comfy_target": "local", "comfy_url": "http://example.invalid", "comfy_input_dir": "", "comfy_api_key": "", "_input_binding_version": 1}
+        with mock.patch.object(comfy, "_inject_params") as inject_params, \
+             mock.patch.object(comfy, "_inject_media_files", side_effect=comfy.HTTPException(400, "stop before submission")), \
+             mock.patch.object(comfy.comfy_client, "submit") as submit:
+            with self.assertRaises(comfy.HTTPException):
+                comfy._run_comfy_job_impl("job", wf, {"7|value": "unvalidated"}, [], [], settings)
+        inject_params.assert_not_called()
+        submit.assert_not_called()
+        self.assertEqual(wf["7"]["inputs"]["value"], "admitted")
+
+    def test_autogrow_metadata_prefix_names_and_requiredness(self):
+        meta = comfy_workflow.extract_node_metadata(self.info, ["MiniMaxH3ReferenceToVideo"])["MiniMaxH3ReferenceToVideo"]
+        grow = meta["input_definitions"][0]["autogrow"]
+        self.assertEqual(grow["names"], [f"ref_image_{i}" for i in range(9)])
+        self.assertFalse(grow["template_required"])
+        self.assertTrue(grow["injectable"])
+        broken = copy.deepcopy(self.info)
+        broken["MiniMaxH3ReferenceToVideo"]["input"]["required"]["ref_images"][1]["template"]["max"] = 101
+        self.assertTrue(comfy_workflow.extract_node_metadata(broken, ["MiniMaxH3ReferenceToVideo"])["MiniMaxH3ReferenceToVideo"]["incomplete"])
+        broken = copy.deepcopy(self.info)
+        template = broken["MiniMaxH3ReferenceToVideo"]["input"]["required"]["ref_images"][1]["template"]
+        template["names"] = [f"image_{i}" for i in range(101)]
+        self.assertTrue(comfy_workflow.extract_node_metadata(broken, ["MiniMaxH3ReferenceToVideo"])["MiniMaxH3ReferenceToVideo"]["incomplete"])
+
+    def test_autogrow_append_preserves_sparse_input_order(self):
+        wf = {"7": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {"ref_images.ref_image_0": ["a", 0], "ref_images.ref_image_2": None}}}
+        plan = self.plan(wf, [self.entry("ref_images")])
+        self.assertEqual(plan[0]["destination"]["field"], "ref_images.ref_image_3")
+        self.inject(wf, [self.entry("ref_images")])
+        self.assertEqual(list(wf["7"]["inputs"]), ["ref_images.ref_image_0", "ref_images.ref_image_2", "ref_images.ref_image_3"])
+
+    def test_autogrow_rejects_invalid_plan_before_remote_upload(self):
+        entries = ([self.entry("model.reference_assets")], [self.entry("model.reference_images", "video")],
+                   [self.entry("model.reference_images")] * 10, [{"type": "image", "target": {"node_id": "7", "field": "model.reference_images.image_1"}}],
+                   [self.entry("model.reference_images"), {**self.entry("model.reference_images"), "source_url": {}}])
+        for batch in entries:
+            with self.subTest(batch=batch), mock.patch.object(comfy.comfy_client, "upload_file") as upload:
+                with TemporaryDirectory() as directory:
+                    source = Path(directory) / "i.png"; source.write_bytes(b"x")
+                    with self.assertRaises(comfy.HTTPException):
+                        comfy._inject_media_files({"cloud": False}, self.workflow(), batch, [comfy._MediaUpload("i.png", source, 1)] * len(batch), "", "job", 1)
+                upload.assert_not_called()
+
+    def test_autogrow_ids_avoid_nodes_links_and_reserved_ids(self):
+        wf = self.workflow()
+        wf.update({"1": {"class_type": "Custom", "inputs": {"x": ["2", 0], "y": ["999999999999999999", 0]}},
+                   "name:3": {"class_type": "Custom", "inputs": {}}, "text": {"class_type": "Custom", "inputs": {}}})
+        plan = self.plan(wf, [self.entry("model.reference_images")] * 2 + [self.entry("model.reference_videos", "video")])
+        self.assertEqual([slot["node_id"] for slot in plan], ["3", "4", "5"])
+
+    def test_autogrow_upload_names_are_unique_per_job_and_item(self):
+        names = []
+        for job in ("a" * 12 + "first", "a" * 12 + "second"):
+            _, calls = self.inject(self.workflow(), [self.entry("model.reference_images")] * 2, job)
+            names.extend(call.args[1] for call in calls)
+        self.assertEqual(len(set(names)), 4)
+        self.assertTrue(all("first" in name or "second" in name for name in names))
+
+    def test_autogrow_partial_upload_failure_does_not_submit(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "i.png"; source.write_bytes(b"x")
+            with mock.patch.object(comfy.comfy_client, "upload_file", side_effect=["uploaded", comfy.comfy_client.ComfyError("fail")]), \
+                 mock.patch.object(comfy.comfy_client, "submit") as submit:
+                with self.assertRaises(comfy.comfy_client.ComfyError):
+                    comfy._inject_media_files({"cloud": False}, self.workflow(), [self.entry("model.reference_images")] * 2,
+                                              [comfy._MediaUpload("i.png", source, 1)] * 2, "", "job", 1)
+                submit.assert_not_called()
+                self.assertTrue(source.exists())  # worker owns cleanup, archive is not deleted by injection
+
+    def test_dynamic_malformed_targets_and_colliding_paths_are_rejected(self):
+        identity = mock.Mock(settings={"comfy_target": "local", "comfy_url": "http://example.invalid", "comfy_input_dir": "", "comfy_api_key": ""})
+        for target in ({"node_id": [], "group": "x"}, {"node_id": "7", "field": "a", "group": "b"}, {"node_id": "7", "group": None}):
+            with self.assertRaises(comfy.HTTPException) as error:
+                comfy._start_run(json.dumps(self.workflow()), "{}", json.dumps([{"type": "image", "target": target}]), [mock.Mock()], identity, input_binding_version="1")
+            self.assertEqual(error.exception.status_code, 400)
+        self.get_info.assert_not_called()
+        branch = self.info["ByteDance2ReferenceNodeV2"]["input"]["required"]["model"][1]["options"][0]["inputs"]
+        branch["optional"]["reference_images.image_1"] = ["IMAGE", {}]
+        with self.assertRaises(comfy.HTTPException, msg="group and literal dotted path collide"):
+            self.plan(self.workflow(), [self.entry("model.reference_images")])
+
+    def test_dynamic_malformed_inputs_and_ambiguous_templates_are_rejected(self):
+        for inputs in ([], "bad", None):
+            wf = self.workflow()
+            wf["7"]["inputs"] = inputs
+            with self.subTest(inputs=inputs), self.assertRaises(comfy.HTTPException) as error:
+                comfy._prepare_bound_workflow(wf, {}, [self.entry("model.reference_images")], {"cloud": False})
+            self.assertEqual(error.exception.status_code, 400)
+        template = self.info["MiniMaxH3ReferenceToVideo"]["input"]["required"]["ref_images"][1]["template"]
+        template["input"]["optional"]["other"] = ["VIDEO", {}]
+        self.assertTrue(comfy_workflow.extract_node_metadata(self.info, ["MiniMaxH3ReferenceToVideo"])["MiniMaxH3ReferenceToVideo"]["incomplete"])
+
+    def test_request_metadata_cannot_supply_an_archived_source_path(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "input.png"; source.write_bytes(b"selected")
+            entry = {**self.entry("model.reference_images"), "_archived_source": "synthetic-unselected-path"}
+            with mock.patch.object(comfy.comfy_client, "upload_file", return_value="uploaded") as upload:
+                comfy._inject_media_files({"cloud": False}, self.workflow(), [entry], [comfy._MediaUpload("input.png", source, 8)], "", "job", 1)
+            self.assertEqual(upload.call_args.args[2], source)
+
+    def test_existing_loader_binding_with_model_wire_keeps_legacy_param_rules_without_schema_lookup(self):
+        wf = {"1": {"class_type": "LoadImage", "inputs": {"image": "original.png"}},
+              "8": {"class_type": "KSampler", "inputs": {"model": ["9", 0], "steps": 20}},
+              "9": {"class_type": "Model", "inputs": {}}}
+        comfy._prepare_bound_workflow(wf, {"8|steps": "25"}, [{"type": "image", "target": {"node_id": "1", "field": "image"}}], {"cloud": False})
+        self.get_info.assert_not_called()
+        self.assertEqual(wf["8"]["inputs"]["steps"], 25)
+
+    def test_inactive_links_still_reserve_ids_and_do_not_accept_loader_binding(self):
+        wf = self.workflow()
+        wf["7"]["inputs"]["model.reference_images.image_1"] = ["1", 0]
+        wf["1"] = {"class_type": "LoadImage", "inputs": {"image": "original.png"}}
+        reserved = comfy._workflow_reserved_ids(wf)
+        with self.assertRaises(comfy.HTTPException, msg="inactive-only loader"):
+            comfy._prepare_bound_workflow(copy.deepcopy(wf), {"7|model": "other"}, [{"type": "image", "target": {"node_id": "1", "field": "image"}}], {"cloud": False})
+        del wf["1"]  # dangling original link must also reserve 1
+        comfy._prepare_bound_workflow(wf, {"7|model": "other"}, [], {"cloud": False})
+        plan = comfy._validate_media_targets(wf, [{"type": "image", "target": {"node_id": "7", "field": "model.first_frame"}}], 1, {"cloud": False}, "", reserved)
+        self.assertEqual(plan[0]["node_id"], "2")
+        chain = self.workflow()
+        chain["7"]["inputs"]["model.reference_images.image_1"] = ["pass", 0]
+        chain["pass"] = {"class_type": "Pass", "inputs": {"image": ["1", 0]}}
+        chain["1"] = {"class_type": "LoadImage", "inputs": {"image": "original.png"}}
+        target = [{"type": "image", "target": {"node_id": "1", "field": "image"}}]
+        with self.assertRaises(comfy.HTTPException, msg="inactive branch through intermediate node"):
+            comfy._prepare_bound_workflow(copy.deepcopy(chain), {"7|model": "other"}, target, {"cloud": False})
+        chain["keep"] = {"class_type": "Keep", "inputs": {"image": ["1", 0]}}
+        comfy._prepare_bound_workflow(chain, {"7|model": "other"}, target, {"cloud": False})
+        self.assertEqual(self.plan(chain, target)[0]["node_id"], "1")
 
 
 class _TrackingStream(io.BytesIO):
@@ -76,21 +369,23 @@ class ParseMetadataTests(unittest.TestCase):
         get_info.assert_called_once()
         self.assertEqual(result["node_count"], 3)
         self.assertEqual(set(result["node_metadata"]), {"Source", "Sink", "Unknown"})
-        self.assertEqual(result["node_metadata"]["Source"], {
+        self.assertEqual({key: result["node_metadata"]["Source"][key] for key in ("input_types", "outputs", "api_node")}, {
             "input_types": {}, "outputs": [{"index": 0, "name": "picture", "type": "IMAGE"},
                                            {"index": 1, "name": None, "type": "MASK"}], "api_node": False})
-        self.assertEqual(result["node_metadata"]["Sink"], {
+        self.assertEqual({key: result["node_metadata"]["Sink"][key] for key in ("input_types", "outputs", "api_node")}, {
             "input_types": {"image": "IMAGE", "mode": "COMBO", "steps": "INT"}, "outputs": [], "api_node": True})
         self.assertIsNone(result["node_metadata"]["Unknown"]["api_node"])
         self.assertEqual(result["candidates"][0]["choices"], ["a", "b"])
 
-    def test_dynamic_input_types_are_flattened_without_sending_options(self):
+    def test_dynamic_input_types_are_flattened_with_bounded_option_definitions(self):
         info = {"API": {"input": {"required": {"model": ["DYNAMICCOMBO", {"options": [
             {"key": "a", "inputs": {"required": {"prompt": ["STRING"], "size": [["small", "large"]]}}},
             {"key": "b", "inputs": {"required": {"prompt": ["STRING"], "size": ["INT"]}}},
         ]}]}}, "output": ["IMAGE"], "api_node": "yes"}}
         metadata = comfy_workflow.extract_node_metadata(info, ["API"])["API"]
         self.assertEqual(metadata["input_types"], {"model": "DYNAMICCOMBO", "model.prompt": "STRING", "model.size": None})
+        # C2 exposes bounded option schemas while keeping the legacy type union.
+        self.assertEqual([option["key"] for option in metadata["input_definitions"][0]["options"]], ["a", "b"])
         self.assertIsNone(metadata["api_node"])
 
     def test_parse_succeeds_with_empty_metadata_when_comfy_is_down(self):
@@ -215,6 +510,13 @@ class InputBindingTests(unittest.TestCase):
         from app.routers import auth
         with mock.patch.object(auth.repo, "count_accounts", return_value=1):
             self.assertIn("comfy_input_binding_v1", auth.auth_config()["features"])
+
+    def test_auth_config_advertises_one_dynamic_input_contract(self):
+        from app.routers import auth
+        with mock.patch.object(auth.repo, "count_accounts", return_value=1):
+            features = auth.auth_config()["features"]
+        self.assertIn("comfy_dynamic_inputs_v1", features)
+        self.assertNotIn("comfy_autogrow_image_v1", features)
 
     def test_load_audio_detection_upload_injection_and_evidence_keep_other_slots(self):
         wf = self.workflow()

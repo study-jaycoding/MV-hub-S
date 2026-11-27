@@ -49,7 +49,7 @@
 .comfy-inside-input { display: flex; min-width: 0; flex: 1; align-items: center; padding-left: 10px; }
 .comfy-inside-input > span { overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .comfy-inside-value { color: var(--text); }
-.comfy-inside-input.exposed, .comfy-inside-input.exposed .comfy-inside-value { color: var(--accent); }
+.comfy-inside-input.exposed, .comfy-inside-input.exposed .comfy-inside-value { color: var(--role-color, var(--accent)); }
 .comfy-inside-input.exposed .comfy-inside-socket { background: var(--accent) !important; }
 .comfy-inside-output { display: flex; align-items: center; padding: 0 10px; max-width: 44%; min-width: 0; }
 .comfy-inside-output > span { text-transform: uppercase; overflow: hidden; white-space: nowrap; text-overflow: clip; }
@@ -105,3 +105,6 @@
 .scene-comfy-port-label { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); font: bold 10px/1.3 sans-serif; white-space: nowrap; padding: 1px 4px; border-radius: 3px; background: #14161be6; color: #6ea8ff; pointer-events: none; }
 .lane-text .scene-comfy-port-label, .scene-comfynode-input.prompt small { color: #b48cff; }
 [aria-disabled="true"] .scene-comfy-port-label { color: #727782; }
+
+.comfy-inside-input.empty-socket > span { color: var(--muted); }
+.comfy-inside-invalid-role { margin-left: 8px; border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; font: inherit; }

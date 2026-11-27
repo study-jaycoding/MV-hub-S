@@ -1,10 +1,10 @@
 import { ApiPausedError, authFormHeaders, getAuthToken, HttpError, jsonBody, jsonFetch, NO_RESPONSE_MESSAGE, throwHttpError } from "./http";
 import { t } from "./i18n";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
-import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
-import type { ComfyMetadata } from "./comfyWorkflow";
+import { cacheComfyMetadata, comfyMetadataScope, comfyNeedsDynamicInputs, invalidateComfyMetadata, type ComfyMetadata } from "./comfyWorkflow";
 
 export interface ComfyCanvasSubmission {
   canvas_run: { attempt_id: string; run_group_id: string; group_seq: number; copy_index: number;
@@ -19,7 +19,7 @@ const RUN_POLL_NET_TOLERANCE = 40; // 상태 폴링의 '일시적' 네트워크 
 
 // 실행 시 연결된 레퍼런스를 타입별로 실어 보내는 미디어 항목(순서 = 슬롯 채움 순서).
 export interface ComfyRunMedia extends AssetReferenceIdentity {
-  target?: { node_id: string; field: string };
+  target?: { node_id: string; field: string; group?: never } | { node_id: string; group: string; field?: never };
   comfySourceIndex?: number;
   type: "image" | "video" | "audio";
   name: string;
@@ -180,14 +180,21 @@ export const comfyApi = {
     return origin;
   },
   settings: () => jsonFetch<ComfySettings>("/api/comfy/settings"),
-  setSettings: (patch: Partial<Omit<ComfySettings, "has_api_key" | "team_key">>) =>
-    jsonFetch<ComfySettings>("/api/comfy/settings", { method: "PUT", body: jsonBody(patch) }),
+  setSettings: async (patch: Partial<Omit<ComfySettings, "has_api_key" | "team_key">>) => {
+    const result = await jsonFetch<ComfySettings>("/api/comfy/settings", { method: "PUT", body: jsonBody(patch) });
+    invalidateComfyMetadata(); return result;
+  },
   health: () => jsonFetch<{ alive: boolean; target: string }>("/api/comfy/health"),
-  parse: (content: string, exposed?: string[]) =>
-    jsonFetch<ComfyParseResult>("/api/comfy/parse", {
+  parse: async (content: string, exposed?: string[]) => {
+    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    const scope = comfyMetadataScope();
+    const result = await jsonFetch<ComfyParseResult>("/api/comfy/parse", {
       method: "POST",
       body: jsonBody({ content, exposed: exposed ?? [] }),
-    }),
+    });
+    if (scope === comfyMetadataScope() && account === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken()) cacheComfyMetadata(content, result.node_metadata ?? {});
+    return result;
+  },
   // Comfy 출력(이미지/영상)을 라이브러리 generation 으로 저장 → '내 작업'에 편입. 텍스트는 서버가 제외.
   saveToLibrary: (payload: ComfySavePayload) =>
     jsonFetch<ComfySaveResult>("/api/comfy/save-to-library", { method: "POST", body: jsonBody(payload) }),
@@ -219,6 +226,8 @@ export const comfyApi = {
     const bound = (inputBindingVersion === 1 || inputBindingVersion === 2) || !!media?.some(item => item.target);
     if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
       throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
+    if (bound && comfyNeedsDynamicInputs(content, paramValues ?? {}, media ?? []) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
+      throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
     const fd = new FormData();
     if (bound) fd.append("input_binding_version", "1");
     fd.append("content", content);

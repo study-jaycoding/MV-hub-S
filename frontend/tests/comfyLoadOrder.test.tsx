@@ -269,7 +269,8 @@ it("C1 오래 열린 P의 재파싱·저장이 Prompt 역할 메타·선·수동
   await settle();
   act(() => cardButton("파라미터 선택").click());
   // 창을 연 뒤의 /parse가 후보를 비워도 역할 편집으로 해석하지 않는다.
-  await finish(0, 1);
+  // C2: 보드가 버전 2 카드의 메타를 먼저 조회하므로(parses[0]) 창의 /parse 는 마지막 것이다.
+  await finish(parses.length - 1, 1);
   act(() => saveButton().click()); await settle();
   const last = saved.at(-1)!;
   expect(last.cards?.find(item => item.id === "comfy")?.comfyCfg).toMatchObject({ inputBindingVersion: 2,

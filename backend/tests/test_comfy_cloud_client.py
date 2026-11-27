@@ -18,6 +18,44 @@ from unittest import mock
 
 from app.services import comfy_client
 from app.routers import comfy
+from test_comfy_router import dynamic_object_info
+
+
+def test_dynamic_media_upload_uses_returned_names_and_target_support(tmp_path):
+    info = dynamic_object_info()
+    original = tmp_path / "source.mov"; original.write_bytes(b"video")
+    converted = tmp_path / "converted.mp4"; converted.write_bytes(b"converted")
+    workflow = {"7": {"class_type": "ByteDance2ReferenceNodeV2", "inputs": {"model": "Seedance 2.0", "model.prompt": "p"}}}
+    metadata = [{"type": "video", "target": {"node_id": "7", "group": "model.reference_videos"}}]
+    with mock.patch.object(comfy_client, "get_object_info", return_value=info), \
+         mock.patch.object(comfy.video_convert, "to_cloud_mp4_path", return_value=converted), \
+         mock.patch.object(comfy_client, "upload_file", return_value="provider/returned.mp4") as upload:
+        comfy._inject_media_files({"cloud": True}, workflow, metadata, [comfy._MediaUpload("source.mov", original, 5)], "", "job-full", 1)
+        node_id = workflow["7"]["inputs"]["model.reference_videos.video_1"][0]
+        assert workflow[node_id]["inputs"]["file"] == "provider/returned.mp4"
+        assert upload.call_args.args[1] == "job-full-0-source.mp4"
+        assert not converted.exists()
+        audio = [{"type": "audio", "target": {"node_id": "7", "group": "model.reference_audios"}}]
+        import pytest
+        with pytest.raises(comfy.HTTPException, match="Cloud"):
+            comfy._inject_media_files({"cloud": True}, workflow, audio, [comfy._MediaUpload("a.wav", original, 5)], "", "job", 1)
+        assert upload.call_count == 1
+        info["LoadVideo"]["output"] = ["IMAGE"]
+        with pytest.raises(comfy.HTTPException, match="로더"):
+            comfy._validate_media_targets(workflow, metadata, 1, {"cloud": True}, "")
+        assert upload.call_count == 1
+
+
+def test_autogrow_uses_cloud_upload_name_and_numeric_string_ids(tmp_path):
+    workflow = {"7": {"class_type": "ByteDance2ReferenceNodeV2", "inputs": {"model": "Seedance 2.0", "model.prompt": "p"}}}
+    source = tmp_path / "a.png"; source.write_bytes(b"image")
+    metadata = [{"type": "image", "target": {"node_id": "7", "group": "model.reference_images"}}]
+    with mock.patch.object(comfy_client, "get_object_info", return_value=dynamic_object_info()), \
+         mock.patch.object(comfy_client, "upload_file", return_value="cloud/chosen-name"):
+        comfy._inject_media_files({"cloud": True}, workflow, metadata, [comfy._MediaUpload("a.png", source, 5)], "", "job", 1)
+    node_id, slot = workflow["7"]["inputs"]["model.reference_images.image_1"]
+    assert node_id.isdecimal() and int(node_id) > 0 and slot == 0
+    assert workflow[node_id]["inputs"]["image"] == "cloud/chosen-name"
 
 
 def _cloud_target(key="k-123"):

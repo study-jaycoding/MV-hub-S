@@ -3,9 +3,9 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { freezeLegacyCollectorOrder } from "../../lib/sceneEdges";
+import { freezeLegacyCollectorOrder, comfyMultimodalCandidates } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
-import { cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType, parseComfyWorkflow } from "../../lib/comfyWorkflow";
+import { cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyActiveGraph, comfyMetadataFor, parseComfyWorkflow } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -90,15 +90,16 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         if (!card?.comfyCfg || card.comfyCfg.content !== edit.expectedContent) return false;
         const cfg = card.comfyCfg;
         const [id, field] = edit.key.split("|");
-        const node = parseComfyWorkflow(cfg.content || "").nodes.find(item => item.id === id);
+        const node = comfyActiveGraph(parseComfyWorkflow(cfg.content || ""), comfyMetadataFor(cfg.content) ?? {}, cfg.paramValues).nodes.find(item => item.id === id);
         const value = node?.inputs.find(item => item.field === field);
         const media = !!node && comfyMediaInput(node, field);
         const param = edit.param?.key === edit.key ? edit.param : cfg.params?.find(item => item.key === edit.key);
-        // 해제는 메타 실패 뒤에도 가능. 새 역할은 C1이 지원하는 기존 칸만 받는다.
-        if (edit.role && (!value || value.link || !comfyEditableValue(value.value)
-          || (edit.role === "multimodal" ? !media || typeof value.value !== "string" : media || !param)
-          || (edit.role === "option" && !comfyOptionType(param?.inputType))
-          || (edit.role === "prompt" && (typeof value.value !== "string" || param?.type !== "text" || param.inputType !== "STRING" || param.choices?.length)))) return false;
+        // 해제는 메타 실패 뒤에도 가능. 새 미디어 역할은 배정과 같은 활성 목적 목록을 검사한다.
+        if (edit.role === "multimodal") {
+          if (!comfyMultimodalCandidates(cfg).some(slot => slot.key === edit.key)) return false;
+        } else if (edit.role && (!value || value.link || (!comfyEditableValue(value.value) && !value.definition?.widget)
+          || media || value.definition?.upload || !param || (edit.role === "option" && !comfyOptionType(param.inputType))
+          || (edit.role === "prompt" && (param.type !== "text" || param.inputType !== "STRING" || (value.definition && value.definition.type !== "STRING") || param.choices?.length)))) return false;
         try {
           const upgraded = upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations());
           const roles = { ...cleanComfyInputRoles(upgraded.cfg.inputRoles) };

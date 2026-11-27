@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
+import { setAuthToken, getAuthToken } from "../src/lib/http";
+import { setAccountScope, getAccountScope } from "../src/lib/accountScope";
+import { dynamicFixture } from "./comfyDynamicFixture";
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -616,4 +620,78 @@ it.each(["media", "text", "wireless"])("리뷰 2: 옛 카드 seed 노출 저장�
   expect(current.cards[0].comfyCfg?.paramExposed).toEqual(["6|text", "8|seed"]);
   act(() => { session.undo(); });
   expect(JSON.stringify(current)).toBe(before);
+});
+
+it("keeps_inactive_bindings_across_option_switch_save_and_undo", async () => {
+  const f = dynamicFixture();
+  let current: CanvasSnapshot = { cards: [f.card, f.ref], edges: f.edges, groups: [] };
+  const before = JSON.stringify(current), save = vi.fn();
+  let session!: ReturnType<typeof useCanvasSession>;
+  const sceneId = "dynamic-binding-undo";
+  clearSceneHistory(sceneId);
+  function Harness() {
+    const [cards, setCards] = useState(current.cards), [edges, setEdges] = useState(current.edges), [groups, setGroups] = useState(current.groups);
+    const cardsRef = useRef(cards), edgesRef = useRef(edges), groupsRef = useRef(groups);
+    cardsRef.current = cards; edgesRef.current = edges; groupsRef.current = groups; current = { cards, edges, groups };
+    session = useCanvasSession({ sceneId, initialSnapshot: JSON.parse(before), sceneIdRef: useRef(sceneId), cardsRef, edgesRef, groupsRef,
+      setCards, setEdges, setGroups, frozenRef: useRef(false), layerMoveRef: useRef(null), clearSelection: () => {}, onChange: save });
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  act(() => root!.render(createElement(Harness)));
+  expect(save).not.toHaveBeenCalled();
+  act(() => { session.commit({ type: "editComfyParam", cardId: f.card.id, key: "7|model", value: "other" }); session.flush(); });
+  expect(current.edges).toEqual(f.edges);
+  expect(current.cards[0].comfyCfg!.inputRoles!["7|model.reference_images"]).toBe("multimodal");
+  expect(comfyInputPorts(current.cards[0].comfyCfg)[0].enabled).toBe(false);
+  expect(() => prepareSceneComfyInputs(f.card.id, current.cards[0].comfyCfg!.paramValues!, current.cards, current.edges, {}, {})).toThrow("저장된 역할");
+  const value: Scene = { id: sceneId, name: sceneId, created_at: 1, ...current };
+  const reopened = readStoredScene({ ...value, ...parseSceneImport(exportSceneText(value)) });
+  expect(reopened.edges).toEqual(f.edges);
+  expect(reopened.cards[0].comfyCfg!.inputRoles).toEqual(f.card.comfyCfg!.inputRoles);
+  const clipboard = copySceneSelection(current.cards, current.edges, new Set(current.cards.map(card => card.id)));
+  expect(JSON.stringify(clipboard)).toContain("model.reference_images");
+  act(() => { session.undo(); });
+  expect(current.edges).toEqual(f.edges);
+  expect(comfyInputPorts(current.cards[0].comfyCfg)[0].enabled).toBe(true);
+  expect(prepareSceneComfyInputs(f.card.id, {}, current.cards, current.edges, {}, {}).media).toHaveLength(2);
+});
+
+it("metadata_cache_is_scoped_to_account_and_authentication_without_scene_writes", () => {
+  const account = getAccountScope(), token = getAuthToken();
+  const f = dynamicFixture(), before = JSON.stringify(f.card);
+  try {
+    setAccountScope("metadata-a"); setAuthToken("fake-a"); cacheComfyMetadata(f.content, f.metadata);
+    expect(comfyMetadataFor(f.content)).toBe(f.metadata);
+    setAccountScope("metadata-b"); expect(comfyMetadataFor(f.content)).toBeUndefined();
+    setAccountScope("metadata-a"); setAuthToken("fake-b"); expect(comfyMetadataFor(f.content)).toBeUndefined();
+    setAuthToken("fake-a"); expect(comfyMetadataFor(f.content)).toBe(f.metadata);
+    expect(JSON.stringify(f.card)).toBe(before);
+  } finally { setAccountScope(account); setAuthToken(token); invalidateComfyMetadata(); }
+});
+
+it("persisted_fingerprints_do_not_depend_on_transient_metadata_or_new_prompt_fields", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content); delete raw["7"].inputs["model.prompt"];
+  f.card.comfyCfg!.content = JSON.stringify(raw);
+  f.card.comfyCfg!.inputRoles = { "7|model.prompt": "prompt" };
+  cacheComfyMetadata(f.card.comfyCfg!.content!, f.metadata);
+  const value: Scene = { id: "metadata-fp", name: "fp", created_at: 1, cards: [f.card], edges: [] };
+  const before = comfySceneFingerprints(value, f.card.id);
+  invalidateComfyMetadata();
+  expect(comfySceneFingerprints(value, f.card.id)).toEqual(before);
+  cacheComfyMetadata(f.card.comfyCfg!.content!, {});
+  expect(comfySceneFingerprints(value, f.card.id)).toEqual(before);
+});
+
+it("persisted_fingerprints_keep_wireless_dynamic_edges_when_metadata_is_unavailable", () => {
+  const f = dynamicFixture();
+  const value: Scene = { id: "wireless-metadata-fp", name: "fp", created_at: 1,
+    cards: [f.card, f.ref, { id: "out", kind: "output", x: 0, y: 0 }, { id: "in", kind: "input", x: 50, y: 0, channel: "out" }],
+    edges: [{ id: "to-out", from: f.ref.id, to: "out" }, { id: "wireless-to-comfy", from: "in", to: f.card.id }] };
+  const before = comfySceneFingerprints(value, f.card.id);
+  expect(prepareSceneComfyInputs(f.card.id, {}, value.cards, value.edges, {}, {}).media).toHaveLength(2);
+  invalidateComfyMetadata();
+  expect(comfySceneFingerprints(value, f.card.id)).toEqual(before);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, value.cards, value.edges, {}, {})).toThrow("저장된 역할");
 });

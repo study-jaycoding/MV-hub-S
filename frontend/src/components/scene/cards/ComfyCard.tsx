@@ -3,10 +3,10 @@
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
-import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
+import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -143,10 +143,11 @@ export function ComfyCard({
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
   const cfg = card.comfyCfg;
+  const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
   const bound = comfyBound(cfg);
-  const inputPorts = useMemo(() => comfyInputPorts(cfg), [cfg]);
+  const inputPorts = useMemo(() => comfyInputPorts(cfg), [cfg, metadataRevision]);
   const boundText = useMemo(() => bound ? driveTextParams(card.id, {}, cfg?.params, cards, edges, refParents) : {},
-    [bound, card.id, cfg?.params, cards, edges, refParents]);
+    [bound, card.id, cfg?.params, cards, edges, refParents, metadataRevision]);
   const st = cfg?.status;
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
   //  배치/오케 경로는 status 를 persist 안 하므로 store(#2)·메모리로 유지된다.
@@ -154,7 +155,7 @@ export function ComfyCard({
   const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
-  const assignment = useMemo(() => comfyMediaAssignment(card.id, cards, edges, genData), [card.id, cards, edges, genData]);
+  const assignment = useMemo(() => comfyMediaAssignment(card.id, cards, edges, genData), [card.id, cards, edges, genData, metadataRevision]);
   const inputCount = assignment.rows.length + (cfg?.inputBindingVersion === 2 ? promptPorts.length : 0);
   const hasControls = params.length > 0 || inputCount > 0 || assignment.extras.length > 0;
   const fileValues = useMemo(() => comfyFileValues(workflow), [workflow]);
@@ -576,7 +577,7 @@ export function ComfyCard({
             {isRunning ? "실행 중" : "Generate ▶"}
           </button>
         </div>
-        {sel && mediaOver && <RefOverLine items={mediaOver} />}
+        {sel && (assignment.selectionNeeded ? <span className="ref-over-line" role="status">{assignment.overflowReason}</span> : mediaOver && <RefOverLine items={mediaOver} />)}
       {popOpen && (
         // 파라미터 보기 창 — 값 저장·flush 는 카드 안에 있던 때와 같다.
         <div ref={popRef} className={"scene-comfynode-pop" + (paramsPop === "pinned" ? " pinned" : "")}
@@ -608,7 +609,7 @@ export function ComfyCard({
                 </div>;
               })}
               {assignment.extras.map((item, index) => <div key={index} className="scene-comfynode-input excess">
-                <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"} 칸 없음</span>
+                <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"} {item.reason || "칸 없음"}</span>
                 <span title={item.label || item.name}>{item.label || item.name}</span><small className="m-left">남음</small>
               </div>)}
               {cfg?.inputBindingVersion === 2 && promptPorts.map(port => {

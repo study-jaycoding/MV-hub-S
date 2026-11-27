@@ -1,10 +1,11 @@
+import { comfyNeedsDynamicInputs } from "./comfyWorkflow";
 import type { Generation } from "../types";
 import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
 import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getApiPause, getAuthToken } from "./http";
 import { canvasSceneTarget, isCanvasFloating, ownsScene } from "./popupWindows";
-import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, hubHasFeature } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, hubHasFeature } from "./hubFeatures";
 import { fetchBlob } from "./download";
 import {
   prepareSceneComfyInputs,
@@ -193,6 +194,8 @@ export async function executeSceneComfy(
     options.overlay,
     canvas ? initialScene?.comfyCardRuns || {} : undefined,
   );
+  if (bound && comfyNeedsDynamicInputs(baseContent, initialInputs.drivenParamValues, initialInputs.media) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
+    throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
   if (bound && initialInputs.media.some(item => item.type === "audio") && (await deps.settings()).comfy_target === "cloud")
     throw new Error("Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요");
   const media: ComfyRunMedia[] = [];

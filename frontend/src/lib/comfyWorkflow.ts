@@ -2,6 +2,8 @@ import { arrangeNodes, type LayoutNode } from "./sceneLayout";
 import { ownEntry } from "./ownEntry";
 import { sha256Js } from "./editShare";
 import type { Scene, SceneComfyCfg } from "./scenes";
+import { getAccountNamespace, getConnectionKey } from "./accountScope";
+import { getAuthToken } from "./http";
 
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -49,17 +51,135 @@ export function cleanSceneComfyBindings(scene: Scene): Scene {
 }
 
 export interface ComfyNodeMetadata {
+  input_definitions?: ComfyInputDefinition[];
+  incomplete?: boolean;
   input_types: Record<string, string | null>;
   outputs: { index: number; name: string | null; type: string | null }[];
   api_node: boolean | null;
 }
 export type ComfyMetadata = Record<string, ComfyNodeMetadata>;
-export interface ComfyWorkflowInput { field: string; value: unknown; link?: { from: string; output: number } }
+export interface ComfyInputDefinition {
+  field: string; type: string; required: boolean; forceInput: boolean; widget: boolean; upload?: boolean;
+  default?: string | number | boolean; choices?: (string | number)[]; min?: number; max?: number;
+  options?: { key: string | number; inputs: ComfyInputDefinition[] }[];
+  autogrow?: { names: string[]; min: number; type: string; template_required: boolean; injectable: boolean };
+}
+export interface ComfyWorkflowInput { field: string; value: unknown; link?: { from: string; output: number }; socket?: boolean;
+  definition?: ComfyInputDefinition; group?: string; injectable?: boolean; missing?: boolean }
 export interface ComfyWorkflowNode { id: string; classType: string; title: string; inputs: ComfyWorkflowInput[] }
 export interface ComfyWorkflowGraph {
   drawable: boolean;
   nodes: ComfyWorkflowNode[];
   links: { from: string; output: number; to: string; field: string }[];
+}
+
+// Transient definitions are scoped to the signed-in hub; never part of scene storage or Undo.
+let metadataEpoch = 0;
+const metadataCache = new Map<string, ComfyMetadata>();
+const metadataListeners = new Set<() => void>();
+export const comfyMetadataScope = () => JSON.stringify([getConnectionKey(), getAccountNamespace(), getAuthToken(), metadataEpoch]);
+const metadataKey = (content: string) => JSON.stringify([comfyMetadataScope(), content]);
+let metadataRevision = 0;
+export const subscribeComfyMetadata = (listener: () => void) => { metadataListeners.add(listener); return () => { metadataListeners.delete(listener); }; };
+export const comfyMetadataRevision = () => metadataRevision;
+export function invalidateComfyMetadata() { metadataCache.clear(); metadataEpoch++; metadataRevision++; metadataListeners.forEach(listener => listener()); }
+export function cacheComfyMetadata(content: string, metadata: ComfyMetadata) {
+  if (metadataCache.size >= 64) metadataCache.delete(metadataCache.keys().next().value!);
+  metadataCache.set(metadataKey(content), metadata); metadataRevision++; metadataListeners.forEach(listener => listener());
+}
+export const comfyMetadataFor = (content = "") => metadataCache.get(metadataKey(content));
+
+export function resolveComfyInputs(meta: ComfyNodeMetadata | undefined, values: Record<string, unknown>) {
+  const active = new Map<string, ComfyInputDefinition>(), all = new Set<string>(), claimed = new Set<string>();
+  let error = !meta?.input_definitions || meta.incomplete ? "노드 정보 불완전 — 입력 지원을 확인할 수 없습니다" : undefined;
+  const walk = (definitions: ComfyInputDefinition[], prefix = "", enabled = true) => {
+    for (const definition of definitions) {
+      const path = prefix + definition.field;
+      const paths = definition.autogrow ? definition.autogrow.names.map(name => `${path}.${name}`) : [path];
+      paths.forEach(path => all.add(path));
+      if (enabled) {
+        if (claimed.has(path) || paths.some(path => claimed.has(path))) error = "모호한 입력 경로";
+        active.set(path, definition);
+        [path, ...paths].forEach(path => claimed.add(path));
+      }
+      if (definition.options) {
+        const match = definition.options.find(option => option.key === ownEntry(values, path));
+        if (enabled && !match) error = "모델 선택값을 확인할 수 없습니다";
+        for (const option of definition.options) walk(option.inputs, path + ".", enabled && option === match);
+      }
+    }
+  };
+  if (!error) walk(meta!.input_definitions!);
+  const expanded = new Set(active.keys());
+  for (const [path, definition] of active) definition.autogrow?.names.forEach(name => expanded.add(`${path}.${name}`));
+  return { active, inactive: new Set([...all].filter(path => !expanded.has(path))), error };
+}
+
+export function comfyActiveGraph(graph: ComfyWorkflowGraph, metadata: ComfyMetadata, overrides: Record<string, string | number | boolean> = {}): ComfyWorkflowGraph {
+  const nodes = graph.nodes.map(node => {
+    const meta = ownEntry(metadata, node.classType);
+    const values = Object.fromEntries(node.inputs.map(input => [input.field, input.value]));
+    for (const [key, value] of Object.entries(overrides)) if (key.startsWith(node.id + "|")) {
+      const field = key.slice(node.id.length + 1);
+      if (!Array.isArray(ownEntry(values, field))) Object.defineProperty(values, field, { value, enumerable: true, configurable: true });
+    }
+    const resolved = resolveComfyInputs(meta, values);
+    if (resolved.error) return node;
+    const original = new Map(node.inputs.map(input => [input.field, input]));
+    const inputs: ComfyWorkflowInput[] = [];
+    for (const [field, definition] of resolved.active) {
+      const grow = definition.autogrow;
+      if (grow) {
+        const last = Math.max(-1, ...grow.names.flatMap((name, index) => original.has(`${field}.${name}`) ? [index] : []));
+        for (const [index, name] of grow.names.entries()) {
+          const path = `${field}.${name}`, input = original.get(path);
+          if (input || index === last + 1) inputs.push({ ...(input ?? { field: path, value: undefined }), socket: true, definition, group: field,
+            injectable: !node.id.includes(":") && grow.injectable, missing: !input });
+          original.delete(path);
+        }
+      } else {
+        const input = original.get(field);
+        inputs.push({ ...(input ?? { field, value: undefined }), definition, missing: !input,
+          socket: !!input?.link || !definition.widget,
+          injectable: !node.id.includes(":") && !input && !definition.widget && ["IMAGE", "VIDEO", "AUDIO"].includes(definition.type)
+            && !["LoadImage", "LoadImageMask", "LoadVideo", "VHS_LoadVideo", "VHS_LoadVideoPath", "LoadAudio"].includes(node.classType) });
+        original.delete(field);
+      }
+    }
+    for (const input of original.values()) if (!resolved.inactive.has(input.field)) inputs.push(input);
+    return { ...node, inputs };
+  });
+  const allowed = new Set(nodes.flatMap(node => node.inputs.filter(input => input.link).map(input => `${node.id}|${input.field}`)));
+  return { ...graph, nodes, links: graph.links.filter(link => allowed.has(`${link.to}|${link.field}`)) };
+}
+
+export const comfyIsSocket = (input: ComfyWorkflowInput) => !!input.link || input.socket === true;
+
+export function comfyInactiveSources(original: ComfyWorkflowGraph, active: ComfyWorkflowGraph) {
+  const remaining = new Map<string, Set<string>>(), upstream = new Map(active.nodes.map(node => [node.id, node.inputs.flatMap(input => input.link ? [input.link.from] : [])]));
+  for (const link of active.links) { const consumers = remaining.get(link.from) ?? new Set<string>(); consumers.add(link.to); remaining.set(link.from, consumers); }
+  const present = new Set(active.links.map(link => `${link.to}|${link.field}`));
+  const pending = original.links.filter(link => !present.has(`${link.to}|${link.field}`)).map(link => link.from), dead = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (dead.has(id) || [...(remaining.get(id) ?? [])].some(consumer => !dead.has(consumer))) continue;
+    dead.add(id); pending.push(...(upstream.get(id) ?? []));
+  }
+  return dead;
+}
+
+export function comfyNeedsDynamicInputs(content: string, values: Record<string, unknown>, media: { target?: { node_id: string; field?: string; group?: string } }[]) {
+  const graph = parseComfyWorkflow(content), metadata = comfyMetadataFor(content);
+  if (media.some(item => item.target && (item.target.group !== undefined || !graph.nodes.some(node => node.id === item.target!.node_id && comfyMediaInput(node, item.target!.field ?? ""))))) return true;
+  return Object.entries(values).some(([key, value]) => {
+    const [id, field] = key.split("|"), node = graph.nodes.find(node => node.id === id);
+    if (!node) return false;
+    const input = node.inputs.find(input => input.field === field);
+    const effective = { ...Object.fromEntries(node.inputs.map(input => [input.field, input.value])),
+      ...Object.fromEntries(Object.entries(values).filter(([key]) => key.startsWith(id + "|")).map(([key, value]) => [key.slice(id.length + 1), value])) };
+    const definition = resolveComfyInputs(ownEntry(metadata ?? {}, node.classType), effective).active.get(field);
+    return !input || (!!definition?.options && input.value !== value);
+  });
 }
 
 export function comfyEditableValue(value: unknown): value is string | number | boolean {
@@ -96,14 +216,22 @@ export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, strin
 
 /** v2에서 역할을 고를 때 확인한 STRING 메타를 params에 함께 보관한다. Option 표시와는 별개다. */
 export function comfyPromptKeys(cfg: SceneComfyCfg | undefined): ReadonlySet<string> {
-  const graph = parseComfyWorkflow(cfg?.content || "");
+  const graph = parseComfyWorkflow(cfg?.content || ""), metadata = comfyMetadataFor(cfg?.content);
   return new Set(Object.entries(cleanComfyInputRoles(cfg?.inputRoles)).flatMap(([key, role]) => {
     const [id, field] = key.split("|");
     const node = graph.nodes.find(item => item.id === id);
-    const input = node?.inputs.find(item => item.field === field);
+    if (role !== "prompt" || !node || comfyMediaInput(node, field)) return [];
+    const input = node.inputs.find(item => item.field === field);
+    if (input?.link || (input && typeof input.value !== "string")) return [];
+    const meta = ownEntry(metadata ?? {}, node.classType);
+    if (meta?.input_definitions) {
+      const values = { ...Object.fromEntries(node.inputs.map(item => [item.field, item.value])),
+        ...Object.fromEntries(Object.entries(cfg?.paramValues ?? {}).filter(([key]) => key.startsWith(id + "|")).map(([key, value]) => [key.slice(id.length + 1), value])) };
+      const resolved = resolveComfyInputs(meta, values), definition = resolved.active.get(field);
+      return !resolved.error && definition?.type === "STRING" && !definition.upload && !definition.autogrow && !definition.choices?.length ? [key] : [];
+    }
     const param = cfg?.params?.find(item => item.key === key);
-    return role === "prompt" && input && !input.link && typeof input.value === "string" && node && !comfyMediaInput(node, field)
-      && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
+    return input && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
   }));
 }
 
@@ -116,11 +244,12 @@ export function comfyDisplayOrder(graph: ComfyWorkflowGraph, metadata: ComfyMeta
   return { ...graph, nodes: graph.nodes.map((node) => {
     const types = ownEntry(metadata, node.classType)?.input_types ?? {};
     const defined = Object.keys(types);
+    const activeOrder = node.inputs.some(input => input.definition) ? node.inputs.map(input => input.field) : undefined;
     const own = (field: string) => defined.includes(field) ? field : field.split(".")[0];
-    const rank = (field: string) => { const at = defined.indexOf(own(field)); return at < 0 ? defined.length : at; };
-    const widget = (field: string) => Number(COMFY_WIDGET_TYPE.test(ownEntry(types, own(field)) ?? ""));
+    const rank = (field: string) => { if (activeOrder) return activeOrder.indexOf(field); const at = defined.indexOf(own(field)); return at < 0 ? defined.length : at; };
+    const widget = (input: ComfyWorkflowInput) => Number(input.definition?.widget ?? COMFY_WIDGET_TYPE.test(ownEntry(types, own(input.field)) ?? ""));
     const inputs = node.inputs.map((input, index) => ({ input, index }))
-      .sort((a, b) => Number(!a.input.link) - Number(!b.input.link) || (a.input.link ? widget(a.input.field) - widget(b.input.field) : 0)
+      .sort((a, b) => Number(!comfyIsSocket(a.input)) - Number(!comfyIsSocket(b.input)) || (comfyIsSocket(a.input) ? widget(a.input) - widget(b.input) : 0)
         || rank(a.input.field) - rank(b.input.field) || a.index - b.index)
       .map(({ input }) => input);
     return { ...node, inputs };
@@ -239,8 +368,8 @@ export const comfyMultiline = (field: string, value: unknown, type?: string | nu
 export function comfyLayoutShape(graph: ComfyWorkflowGraph, metadata: ComfyMetadata) {
   let y = 0;
   const nodes: LayoutNode[] = graph.nodes.map((node) => {
-    const sockets = Math.max(node.inputs.filter((input) => input.link).length, comfyOutputs(node, graph, metadata).length);
-    const widgets = node.inputs.filter((input) => !input.link).reduce((height, input) => height
+    const sockets = Math.max(node.inputs.filter(comfyIsSocket).length, comfyOutputs(node, graph, metadata).length);
+    const widgets = node.inputs.filter((input) => !comfyIsSocket(input)).reduce((height, input) => height
       + (comfyMultiline(input.field, input.value, ownEntry(metadata, node.classType)?.input_types[input.field]) ? 106 : COMFY_VALUE_HEIGHT + 6), 0);
     const h = COMFY_HEADER_HEIGHT + sockets * COMFY_ROW_HEIGHT + widgets + 10;
     const shape = { id: node.id, x: 0, y, w: COMFY_NODE_WIDTH, h };

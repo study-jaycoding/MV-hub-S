@@ -17,6 +17,21 @@ from app.services import comfy_client
 from test_comfy_run_journal import h  # noqa: F401
 
 
+def test_nested_autogrow_recovery_keeps_destination_and_never_resubmits(h, monkeypatch):
+    from test_comfy_asset_provenance import start_dynamic_media
+    from app.usecases import comfy_save
+    job_id = start_dynamic_media(h, monkeypatch)
+    h.drain()
+    context = comfy_save.durable_context(h.rows()[0])
+    monkeypatch.setattr(comfy, "_RUN_JOBS", {})
+    comfy.recover_interrupted_run_jobs()
+    restored = comfy_save.durable_context(h.rows()[0])
+    assert restored == context
+    assert restored["input_evidence"][0]["destination"]["field"] == "model.reference_images.image_1"
+    assert "path" not in restored["input_evidence"][0]
+    assert h.mocks["submit"].call_count == 1
+
+
 def test_canvas_restart_after_generation_commit_before_completion_record(h):
     from app import repo
     from app.repo import comfy_canvas_runs as runs

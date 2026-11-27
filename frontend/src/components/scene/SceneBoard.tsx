@@ -124,7 +124,7 @@ import { SceneVariantPopup, type VariantDraftControls, type VariantResolveContro
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
 import { ComfyInsideView } from "./ComfyInsideView";
-import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, type ComfyMetadata } from "../../lib/comfyWorkflow";
+import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import { driveTextParams } from "../../lib/sceneComfyInputs";
 import {
@@ -753,6 +753,20 @@ export function SceneBoard({
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
+  const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
+  const metadataScope = comfyMetadataScope();
+  const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
+  const metadataContents = JSON.stringify([...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))]);
+  useEffect(() => {
+    metadataRequests.current.clear();
+    for (const content of JSON.parse(metadataContents) as string[]) if (!comfyMetadataFor(content)) {
+      const promise = comfyApi.parse(content);
+      metadataRequests.current.set(content, promise);
+      void promise.catch(() => {}).finally(() => {
+        if (metadataRequests.current.get(content) === promise) metadataRequests.current.delete(content);
+      });
+    }
+  }, [metadataContents, metadataScope]);
   const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
   const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
@@ -760,7 +774,7 @@ export function SceneBoard({
   const insideContent = insideCard?.comfyCfg?.content;
   const insideRequest = useMemo(() => insideCard && insideContent
     ? { sceneId: scene.id, cardId: insideCard.id, content: insideContent } : null,
-  [scene.id, insideCard?.id, insideContent]);
+  [scene.id, insideCard?.id, insideContent, metadataScope]);
   const insideRequestRef = useRef(insideRequest);
   insideRequestRef.current = insideRequest;
   const insideSeq = useRef(0);
@@ -773,7 +787,7 @@ export function SceneBoard({
     setInsideLayoutNotice("");
     const seq = ++insideSeq.current;
     if (!request) return;
-    void comfyApi.parse(request.content).then((result) => {
+    void (metadataRequests.current.get(request.content) ?? comfyApi.parse(request.content)).then((result) => {
       if (insideRequestRef.current === request && insideSeq.current === seq)
         setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
     }).catch(() => {
@@ -3193,7 +3207,7 @@ export function SceneBoard({
   // 엣지 역할(model/ref/text/lineage/list) — 색·생성카드 입력 레인 결정. edge.role 우선, 없으면 추론.
   const edgeRoles = useMemo(
     () => resolveEdgeRoles(edges, cardsById, refParents),
-    [edges, cardsById, refParents],
+    [edges, cardsById, refParents, metadataRevision],
   );
   // 물리 레인 — model/text/set 은 각자, ref·lineage 는 같은 중앙 레인('ref')으로 묶는다(같은 y라 fan 을 합쳐야
   // 겹치지 않는다). 위=모델·중간=ref/계보·아래=텍스트·맨아래=세트(Set 노드 전용 입력, Jay 2026-09-09).
@@ -3308,7 +3322,7 @@ export function SceneBoard({
       laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, portGap: PORT_GAP,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleEdges, cardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges],
+    [visibleEdges, cardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, metadataRevision],
   );
   const cullEdgeBoxes = edgeGeometry.cullEdgeBoxes;
   const traceGeometry = useMemo(

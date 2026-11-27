@@ -11,6 +11,8 @@ input 값의 종류로 역할이 갈린다:
   - dict                          = 구조(제외)
 """
 import re
+import json
+import math
 
 IMAGE_CLASSES = {"LoadImage", "LoadImageMask"}
 # 경로 입력형(절대경로 치환 가능) 영상 노드
@@ -127,35 +129,189 @@ def extract_combo_choices(object_info: dict, class_type: str) -> dict:
     return out
 
 
+_DEFINITION_LIMIT = 4096
+_CLASS_BYTES = 1024 * 1024
+_TOTAL_BYTES = 8 * _CLASS_BYTES
+_SEEDANCE_OPTIONS = {"Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"}
+
+
+def image_group_supported(class_type, path, selectors):
+    if class_type == "MiniMaxH3ReferenceToVideo" and path == "ref_images" and not selectors:
+        return True
+    options = _SEEDANCE_OPTIONS | ({"Seedance 2.5 Draft"} if class_type == "ByteDance2ReferenceNodeV2" else set())
+    return (class_type in {"ByteDance2ReferenceNode", "ByteDance2ReferenceNodeV2"}
+            and path == "model.reference_images" and len(selectors) == 1
+            and selectors[0][0] == "model" and selectors[0][1] in options)
+
+
+def _input_definitions(node, class_type):
+    """Bounded, public schema; never expose hidden inputs or upload file choices."""
+    count = 0
+
+    def collect(raw, prefix="", selectors=(), depth=0):
+        nonlocal count
+        if depth > 8:
+            raise ValueError("depth")
+        result, seen = [], set()
+        for section in ("required", "optional"):
+            fields = _dict(_dict(raw).get(section))
+            for field, spec in fields.items():
+                count += 1
+                if count > _DEFINITION_LIMIT or not isinstance(field, str) or not field or "|" in field:
+                    raise ValueError("definition limit or name")
+                if field in seen or not isinstance(spec, (list, tuple)) or not spec:
+                    raise ValueError("ambiguous input")
+                seen.add(field)
+                if re.search(r"(^|_)(api_key|token|password|secret|authorization|cookie|credentials?)(_|$)", field.lower()):
+                    continue
+                kind = spec[0] if isinstance(spec[0], str) else "COMBO"
+                opts = _dict(spec[1]) if len(spec) > 1 else {}
+                path = prefix + field
+                upload = any(opts.get(key) for key in ("image_upload", "video_upload", "audio_upload", "file_upload"))
+                upload |= not prefix and ((class_type in IMAGE_CLASSES and field == "image")
+                                          or (class_type == "LoadAudio" and field == "audio")
+                                          or (class_type in VIDEO_PATH_CLASSES | VIDEO_FILE_CLASSES and field in VIDEO_FIELD_CANDIDATES))
+                entry = {"field": field, "type": kind, "required": section == "required",
+                         "forceInput": opts.get("forceInput") is True,
+                         "widget": bool(re.fullmatch("INT|FLOAT|STRING|BOOLEAN|COMBO", kind)) and opts.get("forceInput") is not True,
+                         "upload": upload}
+                for key in ("default", "min", "max", "step", "multiline"):
+                    value = opts.get(key)
+                    if not upload and isinstance(value, (str, int, float, bool)):
+                        entry[key] = value
+                if "DYNAMICCOMBO" in kind:
+                    entry["widget"] = True
+                    options = opts.get("options")
+                    if not isinstance(options, list):
+                        raise ValueError("options")
+                    entry["options"] = []
+                    keys = []
+                    for option in options:
+                        count += 1
+                        key = _dict(option).get("key")
+                        if count > _DEFINITION_LIMIT or not isinstance(key, (str, int, float)) or isinstance(key, bool) or key in keys:
+                            raise ValueError("option key")
+                        keys.append(key)
+                        entry["options"].append({"key": key, "inputs": collect(option.get("inputs"), path + ".", (*selectors, (path, key)), depth + 1)})
+                elif kind == "COMFY_AUTOGROW_V3":
+                    template = _dict(opts.get("template"))
+                    names = template.get("names")
+                    if names is None:
+                        prefix_name, maximum = template.get("prefix"), template.get("max")
+                        if not isinstance(prefix_name, str) or type(maximum) is not int or not 1 <= maximum <= 100:
+                            raise ValueError("autogrow prefix")
+                        names = [prefix_name + str(i) for i in range(maximum)]
+                    if (not isinstance(names, list) or not names or any(not isinstance(n, str) or not n or "." in n or "|" in n for n in names)
+                            or len(names) > 100 or len(set(names)) != len(names)):
+                        raise ValueError("autogrow names")
+                    count += len(names)
+                    if count > _DEFINITION_LIMIT:
+                        raise ValueError("autogrow definition limit")
+                    minimum = template.get("min")
+                    if type(minimum) is not int or not 0 <= minimum <= len(names):
+                        raise ValueError("autogrow min")
+                    templates = collect(template.get("input"), path + ".", selectors, depth + 1)
+                    if len(templates) != 1 or templates[0].get("options") is not None or templates[0].get("autogrow") is not None:
+                        raise ValueError("autogrow template")
+                    first = templates[0]
+                    entry["autogrow"] = {"names": names, "min": minimum, "type": first["type"],
+                                         "template_required": first["required"],
+                                         "injectable": first["type"] in {"VIDEO", "AUDIO"} or (first["type"] == "IMAGE" and image_group_supported(class_type, path, selectors))}
+                else:
+                    choices = _combo_choices_from_spec(spec)
+                    if choices and not upload:
+                        entry["choices"] = choices
+                result.append(entry)
+        return result
+
+    return collect(node.get("input"))
+
+
+def active_inputs(metadata, values):
+    """Exact flattened paths, plus only provably inactive paths (including links)."""
+    if not metadata or metadata.get("incomplete") or "input_definitions" not in metadata:
+        raise ValueError("노드 정보 불완전 — 입력 지원을 확인할 수 없습니다")
+    active, all_paths, claimed = {}, set(), set()
+
+    def walk(definitions, prefix="", enabled=True):
+        for definition in definitions:
+            path = prefix + definition["field"]
+            if "autogrow" in definition:
+                paths = [path + "." + name for name in definition["autogrow"]["names"]]
+            else:
+                paths = [path]
+            all_paths.update(paths)
+            if enabled:
+                if path in claimed or any(p in claimed for p in paths):
+                    raise ValueError("모호한 입력 경로")
+                active[path] = definition
+                claimed.update([path, *paths])
+            if "options" in definition:
+                selected = values.get(path)
+                matches = [option for option in definition["options"] if not isinstance(selected, (bool, list, dict)) and option["key"] == selected]
+                if enabled and len(matches) != 1:
+                    raise ValueError("모델 선택값을 확인할 수 없습니다")
+                for option in definition["options"]:
+                    walk(option["inputs"], path + ".", enabled and option in matches)
+    walk(metadata["input_definitions"])
+    expanded = set(active)
+    for path, definition in active.items():
+        if "autogrow" in definition:
+            expanded.update(path + "." + name for name in definition["autogrow"]["names"])
+    return active, all_paths - expanded
+
+
+def validate_scalar(value, definition):
+    kind = definition["type"]
+    valid = ((kind == "STRING" and isinstance(value, str)) or (kind == "BOOLEAN" and type(value) is bool)
+             or (kind == "INT" and type(value) is int)
+             or (kind == "FLOAT" and type(value) in (int, float) and math.isfinite(value)))
+    choices = definition.get("choices")
+    if "options" in definition:
+        choices = [option["key"] for option in definition["options"]]
+    if choices is not None:
+        valid = not isinstance(value, (bool, list, dict)) and any(value == choice for choice in choices)
+    if not valid:
+        raise ValueError("입력 값 종류 또는 선택지가 올바르지 않습니다")
+    if type(value) in (int, float) and (value < definition.get("min", -math.inf) or value > definition.get("max", math.inf)):
+        raise ValueError("입력 값 범위를 벗어났습니다")
+
+
 def extract_node_metadata(object_info: dict, class_types) -> dict:
     """사용 중인 클래스의 소켓 계약만 반환한다. API 여부는 명시된 bool만 믿는다."""
     out = {}
+    total_bytes = 0
     for class_type in sorted(set(class_types)):
         node = _dict(_dict(object_info).get(class_type))
         if not node:
             continue
         inputs = {}
 
-        def collect_types(raw_input, prefix=""):
-            for section in ("required", "optional"):
-                for field, spec in _dict(_dict(raw_input).get(section)).items():
-                    if not isinstance(spec, (list, tuple)) or not spec:
-                        continue
-                    kind = spec[0]
-                    key = prefix + field
-                    type_name = kind if isinstance(kind, str) else "COMBO" if isinstance(kind, list) else None
-                    inputs[key] = type_name if key not in inputs or inputs[key] == type_name else None
-                    if isinstance(kind, str) and "DYNAMICCOMBO" in kind.upper():
-                        options = _dict(spec[1]).get("options") if len(spec) > 1 else None
-                        for option in options if isinstance(options, list) else []:
-                            collect_types(_dict(option).get("inputs"), key + ".")
+        def collect_types(definitions, prefix=""):
+            for definition in definitions:
+                key, kind = prefix + definition["field"], definition["type"]
+                inputs[key] = kind if key not in inputs or inputs[key] == kind else None
+                for option in definition.get("options", []):
+                    collect_types(option["inputs"], key + ".")
 
-        collect_types(node.get("input"))
+        try:
+            definitions = _input_definitions(node, class_type)
+            size = len(json.dumps(definitions, ensure_ascii=True).encode())
+            if size > _CLASS_BYTES or total_bytes + size > _TOTAL_BYTES:
+                raise ValueError("metadata bytes")
+            incomplete = False
+            collect_types(definitions)
+        except (ValueError, TypeError, RecursionError):
+            definitions, incomplete, inputs = [], True, {}
         kinds = node.get("output")
         names = node.get("output_name")
         kinds = kinds if isinstance(kinds, list) else []
         names = names if isinstance(names, list) else []
         out[class_type] = {
+            "input_definitions": definitions, "incomplete": incomplete,
+            "autogrow": {definition["field"]: {**definition["autogrow"],
+                         "image_injectable": definition["autogrow"]["type"] == "IMAGE" and definition["autogrow"]["injectable"]}
+                         for definition in definitions if "autogrow" in definition},
             "input_types": inputs,
             "outputs": [{"index": index,
                          "name": names[index] if index < len(names) and isinstance(names[index], str) else None,
@@ -163,6 +319,12 @@ def extract_node_metadata(object_info: dict, class_types) -> dict:
                         for index, kind in enumerate(kinds)],
             "api_node": node.get("api_node") if isinstance(node.get("api_node"), bool) else None,
         }
+        size = len(json.dumps(out[class_type], ensure_ascii=True).encode())
+        if size > _CLASS_BYTES or total_bytes + size > _TOTAL_BYTES:
+            out[class_type] = {"input_definitions": [], "incomplete": True, "input_types": {}, "outputs": [],
+                               "api_node": out[class_type]["api_node"]}
+            size = len(json.dumps(out[class_type]).encode())
+        total_bytes += size
     return out
 
 

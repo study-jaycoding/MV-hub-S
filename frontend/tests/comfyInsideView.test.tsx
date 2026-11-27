@@ -4,6 +4,7 @@ import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 �
 import { act, useRef, useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Scene, SceneCard } from "../src/lib/scenes";
+import type { ComfyInputDefinition, ComfyMetadata } from "../src/lib/comfyWorkflow";
 import type { ComfyParseResult } from "../src/lib/comfyApi";
 import { button, click, createRenderRoot, installPromptBoundaryMocks, settle } from "./seedanceRenderHarness";
 
@@ -1084,4 +1085,126 @@ it("값은 소켓 뒤의 둥근 상자·긴 글 상자 안에 있고 임시 편�
   expect(row("1|text").closest(".comfy-inside-widget.multiline")).not.toBeNull();
   expect(row("1|text").closest(".comfy-inside-body")).not.toBeNull();
   click(valueButton("1|text")); expect(row("1|text").querySelector(".comfy-inside-editor.multiline textarea")).not.toBeNull();
+});
+
+
+it("좁은 181px 파라미터 창도 제목과 입력 개수를 자르지 않는다 — 보통 한 줄, 안 들어가면 개수 묶음만 통째 다음 줄", () => {
+  // jsdom은 글자 폭을 재지 않는다. 실측(미리보기 181px 창): gap 4px 에서 한 자리 개수는 높이 14px·넘침 0,
+  // '12 · 입력 12' 는 높이 28px·넘침 0. 자르던 CSS 제한이 없고, 개수 묶음이 글자 단위로 쪼개지지 않는지 본다.
+  expect(rule(".scene-comfynode-pophd b")).toMatch(/white-space: normal/);
+  expect(rule(".scene-comfynode-pophd b")).not.toMatch(/overflow: hidden|white-space: nowrap/);
+  expect(rule(".scene-comfynode-pophd b small")).toMatch(/white-space: nowrap/);
+  expect(rule(".scene-comfynode-pophd b small")).toMatch(/display: inline-block/);
+  expect(rule(".scene-comfynode-pophd")).toMatch(/gap: 4px/);
+});
+
+it("Prompt 값은 보라·Multimodal은 파랑·Option은 라임의 같은 역할색을 쓴다", () => {
+  const css = readFileSync(new NodeURL("../src/styles/comfy-inside.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.comfy-inside-input\.exposed \.comfy-inside-value \{ color: var\(--role-color, var\(--accent\)\); \}/);
+  expect(css).toContain(".comfy-inside-input.role-prompt { --role-color: #b48cff; }");
+  expect(css).toContain(".comfy-inside-input.role-multimodal { --role-color: #6ea8ff; }");
+  expect(css).toContain(".comfy-inside-input.role-option { --role-color: var(--accent); }");
+});
+
+async function dynamicInside() {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { setHubFeatures, COMFY_DYNAMIC_INPUTS_FEATURE } = await import("../src/lib/hubFeatures");
+  setHubFeatures([COMFY_DYNAMIC_INPUTS_FEATURE]);
+  const grow = (field: string, type: string): ComfyInputDefinition => ({ field, type: "COMFY_AUTOGROW_V3", widget: false, forceInput: false, required: false,
+    autogrow: { names: ["item_0", "item_1", "item_2"], min: 0, type, template_required: true, injectable: type === "IMAGE" } });
+  let metadata: ComfyMetadata = { Switch: { input_types: { model: "COMFY_DYNAMICCOMBO_V3" }, outputs: [], api_node: true,
+    input_definitions: [{ field: "model", type: "COMFY_DYNAMICCOMBO_V3", widget: true, forceInput: false, required: true, options: [
+      { key: "A", inputs: [
+        { field: "first_frame", type: "IMAGE", widget: false, forceInput: false, required: false },
+        grow("ref_images", "IMAGE"), grow("assets", "STRING"),
+        { field: "prompt", type: "STRING", widget: true, forceInput: false, required: true, default: "기본 글" },
+      ] },
+      { key: "B", inputs: [{ field: "audio", type: "AUDIO", widget: false, forceInput: false, required: false }] },
+    ] }] } };
+  const api = JSON.stringify({ "7": { class_type: "Switch", inputs: { model: "A", "model.ref_images.item_1": ["2", 0] } },
+    "2": { class_type: "Source", inputs: {} } });
+  let roles: NonNullable<SceneCard["comfyCfg"]>["inputRoles"] = {};
+  let values: Record<string, string | number | boolean> = {};
+  const onRole = vi.fn((key: string, role: "multimodal" | "prompt" | "option" | undefined) => {
+    roles = { ...roles }; if (role === "multimodal" || role === "prompt") roles[key] = role; else delete roles[key]; render();
+  });
+  const onEdit = vi.fn((key: string, value?: string | number | boolean) => { values = { ...values }; if (value === undefined) delete values[key]; else values[key] = value; render(); });
+  function render() {
+    act(() => view.root.render(<ComfyInsideView sceneName="C2" workflowName="options" content={api} metadata={metadata} candidates={[]}
+      inputBindingVersion={2} inputRoles={roles} paramValues={values} flushRef={{ current: null }} onRole={onRole} onEdit={onEdit}
+      onUndo={() => {}} onRedo={() => {}} onExit={() => {}} />));
+  }
+  render();
+  return { onRole, onEdit, roles: () => roles, values: () => values,
+    metadata: (next: ComfyMetadata) => { metadata = next; render(); }, setHubFeatures };
+}
+
+it("C2 빈 일반 입력과 묶음 마지막 사용 이름 다음 줄을 보여 주고 우클릭만 Multimodal로 고른다", async () => {
+  const state = await dynamicInside();
+  expect(row("7|model.first_frame").textContent).toContain("빈 칸");
+  expect(row("7|model.ref_images.item_2").textContent).toContain("빈 칸");
+  expect(inside()!.querySelector('[data-param-key="7|model.ref_images.item_0"]')).toBeNull(); // 앞 빈 이름을 메우지 않는다
+  click(dot("7|model.first_frame"));
+  expect(state.onRole).not.toHaveBeenCalled();
+  chooseRole("7|model.first_frame", "Multimodal");
+  expect(state.roles()).toHaveProperty("7|model.first_frame", "multimodal");
+  key("F10", { shiftKey: true }, dot("7|model.ref_images.item_2"));
+  key("Enter", {}, document.activeElement!);
+  expect(state.roles()).toHaveProperty("7|model.ref_images", "multimodal");
+  act(() => dot("7|model.assets.item_0").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] button')!;
+  expect(media.disabled).toBe(true);
+  expect(media.textContent).toContain("이 미디어 입력은 지원하지 않습니다");
+});
+
+it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 남기고 직접 해제할 수 있다", async () => {
+  const state = await dynamicInside();
+  chooseRole("7|model.first_frame", "Multimodal");
+  click(valueButton("7|model"));
+  inputValue(row("7|model").querySelector("select")!, "B");
+  key("Enter", {}, row("7|model").querySelector("select")!);
+  expect(state.values()).toHaveProperty("7|model", "B");
+  expect(inside()!.querySelector('[data-param-key="7|model.first_frame"]')).toBeNull();
+  expect(row("7|model.audio").textContent).toContain("빈 칸");
+  expect(state.roles()).toHaveProperty("7|model.first_frame", "multimodal");
+  const invalid = inside()!.querySelector<HTMLButtonElement>(".comfy-inside-invalid-role")!;
+  expect(invalid.textContent).toContain("7|model.first_frame");
+  click(invalid);
+  click(view.container.querySelector('[role="menu"] button')!);
+  expect(state.roles()).not.toHaveProperty("7|model.first_frame");
+});
+
+it("C2 정의에만 있던 글 기본값도 저장하고 메타 실패·불완전에서는 역할을 보존한다", async () => {
+  const state = await dynamicInside();
+  expect(valueButton("7|model.prompt").textContent).toBe("값 입력 필요 · 기본 글");
+  click(valueButton("7|model.prompt"));
+  key("Enter", {}, row("7|model.prompt").querySelector("input")!);
+  expect(state.onEdit).toHaveBeenCalledWith("7|model.prompt", "기본 글");
+  chooseRole("7|model.first_frame", "Multimodal");
+  state.metadata({ Switch: { input_types: {}, outputs: [], api_node: true, incomplete: true } });
+  expect(inside()!.textContent).toContain("노드 정보 불완전");
+  expect(state.roles()).toHaveProperty("7|model.first_frame", "multimodal");
+  state.metadata({});
+  expect(state.roles()).toHaveProperty("7|model.first_frame", "multimodal");
+  expect(state.onRole).toHaveBeenCalledTimes(1);
+});
+
+it("C2 지원 표시가 없으면 빈 칸 메뉴에서 이유를 보이고 역할을 추가하지 않는다", async () => {
+  const state = await dynamicInside();
+  state.setHubFeatures([]);
+  chooseRole("7|model.first_frame", "Multimodal");
+  const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] button')!;
+  expect(media.disabled).toBe(true);
+  expect(media.textContent).toContain("허브의 동적 입력 지원이 필요합니다");
+  expect(state.onRole).not.toHaveBeenCalled();
+});
+
+it("C2 완료된 빈 메타 요청은 재진입 때 다시 조회한다", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { content, inputBindingVersion: 2, inputRoles: {} } }] });
+  expect(parses).toHaveLength(1); // 바깥에서도 실행 준비용 메타를 미리 받는다.
+  await act(async () => { parses[0].resolve({ ...result(""), node_metadata: {} }); });
+  await settle();
+  enter(); expect(parses).toHaveLength(2);
+  await act(async () => { parses[1].resolve(result("다시 받은 출력")); });
+  expect(inside()?.textContent).toContain("다시 받은 출력");
 });

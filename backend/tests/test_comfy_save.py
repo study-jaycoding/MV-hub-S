@@ -10,6 +10,22 @@ import os
 import tempfile
 import unittest
 
+from test_comfy_run_journal import h  # noqa: F401
+
+
+def test_nested_autogrow_save_keeps_destination_and_execution_snapshot(h, monkeypatch):
+    from app import repo
+    from app.routers import comfy
+    from test_comfy_asset_provenance import start_dynamic_media
+    job_id = start_dynamic_media(h, monkeypatch)
+    h.drain()
+    output = comfy.run_status(job_id, h.request())["outputs"][0]
+    saved = comfy.save_to_library(comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(**output)]), h.request())["saved"][0]
+    params = repo.get_generation(saved["generation_id"])["params"]
+    assert params["comfy_input_provenance"][0]["destination"] == {"node_id": "7", "field": "model.reference_images.image_1"}
+    assert params["comfy_workflow"]["7"]["inputs"]["model"] == "Seedance 2.5"
+    assert params["comfy_workflow"]["7"]["inputs"]["model.reference_images.image_1"] == ["1", 0]
+
 
 class ComfySaveRepoTests(unittest.TestCase):
     def setUp(self):

@@ -1115,6 +1115,8 @@ def _cleanup_media_uploads(uploads: list[_MediaUpload]) -> None:
 
 def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
                    source: Optional[Path] = None, filename: Optional[str] = None) -> Path:
+    if source is None and upload.metadata and upload.metadata.get("_archived_source"):
+        return upload.metadata["_archived_source"]
     with _RUN_JOBS_LOCK:
         job = _RUN_JOBS.get(job_id)
         identity = job.get("identity") if job else None
@@ -1154,8 +1156,14 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
                     source_url=provenance._metadata_value(metadata.get("source_url"), "source_url"))
     if original:
         evidence["source_file_path"] = original["file_path"]
+    if slot.get("destination"):
+        evidence["destination"] = slot["destination"]
     with _RUN_JOBS_LOCK:
-        _RUN_JOBS[job_id].setdefault("input_evidence", []).append(evidence)
+        evidence_list = _RUN_JOBS[job_id].setdefault("input_evidence", [])
+        evidence_list[:] = [item for item in evidence_list if not (item.get("position") == upload.position and item.get("slot") == evidence["slot"])]
+        evidence_list.append(evidence)
+    if source is None and upload.metadata is not None:
+        upload.metadata["_archived_source"] = Path(evidence["path"])
     return Path(evidence["path"])
 
 
@@ -1360,7 +1368,23 @@ def _stage_media_uploads(files: list[UploadFile]) -> list[_MediaUpload]:
         raise
 
 
-def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, input_dir: str) -> list[dict]:
+def _workflow_reserved_ids(wf):
+    reserved = set(wf)
+    for node in wf.values():
+        for value in comfy_workflow._dict(comfy_workflow._dict(node).get("inputs")).values():
+            if isinstance(value, list) and len(value) == 2:
+                reserved.add(str(value[0]))
+    return reserved
+
+
+def _injection_object_info(target):
+    try:
+        return comfy_client.get_object_info(target)
+    except comfy_client.ComfyError as error:
+        raise HTTPException(402 if error.auth_error else 502, f"입력 노드 정보 조회 실패: {error}") from error
+
+
+def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, input_dir: str, reserved_ids=()) -> list[dict]:
     """파일을 올리기 전에 전체 목적지를 검사한다. 한 항목도 빠뜨린 채 실행하지 않는다."""
     if len(meta) != count:
         raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
@@ -1371,19 +1395,77 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
     known = {(slot["node_id"], slot["field"]): (kind, slot)
              for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"]), ("audio", slots["audio_slots"])) for slot in group}
     selected, seen = [], set()
+    metadata = None
+    active_by_node = {}
+    reserved = _workflow_reserved_ids(wf) | set(reserved_ids)
+    next_id = 1
     for entry in meta:
         destination = entry.get("target") if isinstance(entry, dict) else None
-        if (not isinstance(destination, dict) or set(destination) != {"node_id", "field"}
-                or not all(isinstance(destination[key], str) and destination[key] for key in ("node_id", "field"))):
+        if (not isinstance(destination, dict) or set(destination) not in ({"node_id", "field"}, {"node_id", "group"})
+                or not all(isinstance(value, str) and value for value in destination.values())):
             raise HTTPException(400, "미디어 목적 칸(target) 형식이 아닙니다")
-        key = (destination["node_id"], destination["field"])
+        if entry.get("type") == "audio" and target["cloud"]:
+            raise HTTPException(400, "Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요")
+        group = destination.get("group")
+        key = (destination["node_id"], destination.get("field") or group)
+        node = wf.get(key[0])
+        if not isinstance(node, dict):
+            raise HTTPException(400, "미디어 목적 노드가 없습니다")
+        inputs = comfy_workflow._dict(node.get("inputs"))
         found = known.get(key)
+        if not found or group:
+            if ":" in key[0]:
+                raise HTTPException(400, "서브그래프의 새 입력은 지원하지 않습니다")
+            if node.get("class_type") in comfy_workflow.IMAGE_CLASSES | comfy_workflow.VIDEO_PATH_CLASSES | comfy_workflow.VIDEO_FILE_CLASSES | {"LoadAudio"}:
+                raise HTTPException(400, "로더의 파일 입력 칸이 아닙니다")
+            if metadata is None:
+                info = _injection_object_info(target)
+                metadata = comfy_workflow.extract_node_metadata(info, {n["class_type"] for n in wf.values()})
+            if key[0] not in active_by_node:
+                try:
+                    active_by_node[key[0]] = comfy_workflow.active_inputs(metadata.get(node["class_type"]), inputs)[0]
+                except ValueError as error:
+                    raise HTTPException(400, str(error)) from error
+            definition = active_by_node[key[0]].get(key[1])
+            if not definition:
+                raise HTTPException(400, "현재 옵션에 없는 입력")
+            grow = definition.get("autogrow")
+            kind = grow["type"] if grow else definition["type"]
+            if (bool(group) != bool(grow) or kind not in {"IMAGE", "VIDEO", "AUDIO"}
+                    or (grow and not grow["injectable"]) or kind.lower() != entry.get("type")
+                    or (not grow and (definition["widget"] or key[1] in inputs))):
+                raise HTTPException(400, "빈 미디어 입력 칸이 아니거나 지원하지 않는 묶음입니다")
+            if grow:
+                names = grow["names"]
+                used = [i for i, name in enumerate(names) if key[1] + "." + name in inputs]
+                start = max(used, default=-1) + 1
+                offset = sum(s.get("group_key") == key for s in selected)
+                if start + offset >= len(names):
+                    raise HTTPException(400, "늘어나는 입력 칸의 용량을 넘었습니다")
+                field = key[1] + "." + names[start + offset]
+            else:
+                field = key[1]
+            loader, loader_field = {"IMAGE": ("LoadImage", "image"), "VIDEO": ("LoadVideo", "file"), "AUDIO": ("LoadAudio", "audio")}[kind]
+            loader_info = comfy_workflow._dict(info.get(loader))
+            loader_inputs = {**comfy_workflow._dict(comfy_workflow._dict(loader_info.get("input")).get("required")),
+                             **comfy_workflow._dict(comfy_workflow._dict(loader_info.get("input")).get("optional"))}
+            file_spec = loader_inputs.get(loader_field)
+            if (not loader_info or not isinstance(loader_info.get("output"), list) or not loader_info["output"]
+                    or loader_info["output"][0] != kind or not isinstance(file_spec, (list, tuple)) or not file_spec
+                    or not (isinstance(file_spec[0], list) or file_spec[0] in ("STRING", "COMBO"))):
+                raise HTTPException(400, "대상의 미디어 로더 지원을 확인할 수 없습니다")
+            while str(next_id) in reserved:
+                next_id += 1
+            new_id = str(next_id)
+            reserved.add(new_id)
+            slot = {"node_id": new_id, "field": loader_field, "class_type": loader, "mode": "file",
+                    "destination": {"node_id": key[0], "field": field}, "group_key": key if group else None}
+            found = (kind.lower(), slot)
         if not found or found[0] != entry.get("type"):
             raise HTTPException(400, "미디어 목적 칸이 없거나 지원하는 입력 종류가 아닙니다")
-        if key in seen:
+        if key in seen and not group:
             raise HTTPException(400, "같은 미디어 목적 칸에 입력이 둘 이상 있습니다")
-        inputs = wf[key[0]].get("inputs")
-        if not isinstance(inputs, dict) or not isinstance(inputs.get(key[1]), str):
+        if "destination" not in found[1] and (not isinstance(inputs, dict) or not isinstance(inputs.get(key[1]), str)):
             raise HTTPException(400, "미디어 목적 칸은 파일 문자열이어야 합니다")
         if "source_index" in entry and (type(entry["source_index"]) is not int or entry["source_index"] < 0):
             raise HTTPException(400, "미디어 항목 번호 형식이 아닙니다")
@@ -1397,6 +1479,69 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
     return selected
 
 
+def _prepare_bound_workflow(wf: dict, pvals: dict, meta: list, target: dict) -> None:
+    """Resolve values once before both admission validation and worker validation."""
+    try:
+        slots = comfy_workflow.detect_slots(wf, set())
+    except (ValueError, TypeError) as error:
+        raise HTTPException(400, f"워크플로우 파싱 실패: {error}") from error
+    media_keys = {f"{s['node_id']}|{s['field']}" for s in slots["image_slots"] + slots["video_slots"] + slots["audio_slots"]}
+    values = {key: value for key, value in pvals.items() if key not in media_keys}
+    needs_schema = any("." in field or field == "model" and isinstance(value, str)
+                       for node in wf.values() for field, value in comfy_workflow._dict(node.get("inputs")).items())
+    needs_schema |= any(isinstance(e, dict) and isinstance(e.get("target"), dict)
+                        and ("group" in e["target"] or f"{e['target'].get('node_id')}|{e['target'].get('field')}" not in media_keys) for e in meta)
+    needs_schema |= any("|" in key and key.split("|", 1)[0] in wf and key.split("|", 1)[1] not in comfy_workflow._dict(wf[key.split("|", 1)[0]].get("inputs")) for key in values)
+    if not needs_schema:
+        _inject_params(wf, values, lambda: comfy_client.get_object_info(target))
+        return
+    info = _injection_object_info(target)
+    metadata = comfy_workflow.extract_node_metadata(info, {node["class_type"] for node in wf.values()})
+    removed_sources = set()
+    for node_id, node in wf.items():
+        node_meta = metadata.get(node["class_type"])
+        if not node_meta or node_meta.get("incomplete"):
+            if any("." in field for field in comfy_workflow._dict(node.get("inputs"))):
+                raise HTTPException(400, "노드 정보 불완전 — 활성 입력을 확인할 수 없습니다")
+            continue  # unknown unrelated nodes are left to provider validation
+        inputs = node.setdefault("inputs", {})
+        if not isinstance(inputs, dict):
+            raise HTTPException(400, "입력 값은 객체여야 합니다")
+        overrides = {key.split("|", 1)[1]: value for key, value in values.items() if key.startswith(node_id + "|")}
+        effective = {**inputs, **{key: value for key, value in overrides.items() if not isinstance(inputs.get(key), (list, dict))}}
+        try:
+            active, inactive = comfy_workflow.active_inputs(node_meta, effective)
+            for field, value in overrides.items():
+                definition = active.get(field)
+                if definition and (definition["widget"] or definition["type"] in {"INT", "FLOAT", "STRING", "BOOLEAN"}) and not definition.get("upload") and not isinstance(inputs.get(field), (list, dict)):
+                    comfy_workflow.validate_scalar(value, definition)
+                    inputs[field] = value
+            for field in inactive:
+                old = inputs.pop(field, None)
+                if isinstance(old, list) and len(old) == 2:
+                    removed_sources.add(str(old[0]))
+            for field, definition in active.items():
+                if definition["required"] and definition["widget"] and field not in inputs:
+                    raise ValueError(f"값 입력 필요: {node_id}|{field}")
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+    consumers, upstream = {}, {}
+    for node_id, node in wf.items():
+        for value in comfy_workflow._dict(node.get("inputs")).values():
+            if isinstance(value, list) and len(value) == 2:
+                consumers.setdefault(str(value[0]), set()).add(node_id)
+                upstream.setdefault(node_id, []).append(str(value[0]))
+    pending, inactive_only = list(removed_sources), set()
+    while pending:
+        node_id = pending.pop()
+        if node_id in inactive_only or consumers.get(node_id, set()) - inactive_only:
+            continue
+        inactive_only.add(node_id)
+        pending.extend(upstream.get(node_id, []))
+    if any(isinstance(entry, dict) and comfy_workflow._dict(entry.get("target")).get("node_id") in inactive_only for entry in meta):
+        raise HTTPException(400, "현재 옵션에 없는 입력 로더입니다")
+
+
 def _inject_media_files(
     target: dict,
     wf: dict,
@@ -1405,6 +1550,7 @@ def _inject_media_files(
     input_dir: str,
     job_id: str = "",
     input_binding_version: Optional[int] = None,
+    reserved_ids=(),
 ) -> dict:
     """meta[i] 는 uploads[i] 와 순서 대응({type}). 타입별로 분리해 이미지→image_slots,
     영상→video_slots 에 순서대로 채우고 미사용 슬롯 prune. 실제 채운 개수를 반환(표시용).
@@ -1412,18 +1558,38 @@ def _inject_media_files(
     if len(meta) != len(uploads):
         raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
     bound = input_binding_version == 1 or any(isinstance(entry, dict) and "target" in entry for entry in meta)
-    selected = _validate_media_targets(wf, meta, len(uploads), target, input_dir) if bound else []
+    selected = _validate_media_targets(wf, meta, len(uploads), target, input_dir, reserved_ids) if bound else []
     # ★잡별 유일 파일명: 프론트가 주는 이름은 image1.png 식이라 병렬 배치에서 잡 B 의
     #  업로드(overwrite=true)가 잡 A 의 input/mvhub/image1.png 를 덮어써, A 가 B 의
     #  이미지를 입력으로 실행되는 무오류 오답이 났다. 잡 uuid + **업로드 순번** 접두로
     #  잡 간·잡 내(같은 원본 이름 2개 업로드) 충돌을 모두 차단한다
     #  (반환된 이름이 그대로 노드에 주입되므로 이 한 곳이 유일한 관문이다).
     prefix = job_id
-    uploads = [replace(upload, position=i, metadata={**(meta[i] if isinstance(meta[i], dict) else {}), "original_name": upload.filename},
+    uploads = [replace(upload, position=i, metadata={**(meta[i] if isinstance(meta[i], dict) else {}), "_archived_source": None, "original_name": upload.filename},
                        filename=f"{prefix}-{i}-{Path(upload.filename).name or 'input.bin'}" if job_id else upload.filename)
                for i, upload in enumerate(uploads)]
     slots = comfy_workflow.detect_slots(wf, set())
     if bound:
+        # Validate every source before the first remote upload, including later items.
+        for upload in uploads:
+            for key in ("asset_content_id", "source_gen_id", "source_url", "role"):
+                value = upload.metadata.get(key)
+                if value is not None and (not isinstance(value, str) or len(value) > 8192):
+                    raise HTTPException(400, "Comfy 입력의 출처 형식을 확인할 수 없습니다")
+            expected = upload.metadata.get("asset_content_id")
+            actual = provenance.asset_io.sha256_file(upload.path)
+            if not actual:
+                raise HTTPException(400, "Comfy 입력 원본을 확인할 수 없습니다")
+            if expected and expected != "sha256:" + actual:
+                raise HTTPException(400, "Comfy 입력이 선택한 자료의 바이트와 다릅니다")
+        for slot in selected:
+            if "destination" in slot:
+                wf[slot["node_id"]] = {"class_type": slot["class_type"], "inputs": {slot["field"]: ""},
+                                       "_meta": {"title": "MV 입력 · " + slot["destination"]["field"]}}
+                destination = slot["destination"]
+                wf[destination["node_id"]].setdefault("inputs", {})[destination["field"]] = [slot["node_id"], 0]
+        for entry, slot in zip(uploads, selected):
+            _archive_input(job_id, entry, entry.metadata["type"], slot)
         for entry, slot in zip(uploads, selected):
             if entry.metadata["type"] == "image":
                 _fill_images(target, wf, [slot], [entry], job_id)
@@ -1434,6 +1600,7 @@ def _inject_media_files(
                 wf[slot["node_id"]]["inputs"][slot["field"]] = name
             else:
                 _fill_videos(target, wf, [slot], [entry], input_dir, job_id)
+        slots = comfy_workflow.detect_slots(wf, set())
         return {"images": sum(entry["type"] == "image" for entry in meta),
                 "videos": sum(entry["type"] == "video" for entry in meta),
                 "audios": sum(entry["type"] == "audio" for entry in meta),
@@ -1627,16 +1794,14 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     """실제 무거운 실행 — 미디어 주입 → 제출 → 폴링 → 출력 수집. 백그라운드 스레드에서 돈다.
     (예전 /run 동기 핸들러 본문을 그대로 옮긴 것. 에러는 HTTPException 으로 던져 worker 가 잡는다.)"""
     target = comfy_client.make_target(settings)
-    if settings.get("_input_binding_version") == 1 and isinstance(pvals, dict):
-        slots = comfy_workflow.detect_slots(wf, set())
-        media_keys = {f"{slot['node_id']}|{slot['field']}" for slot in slots["image_slots"] + slots["video_slots"] + slots["audio_slots"]}
-        pvals = {key: value for key, value in pvals.items() if key not in media_keys}
-    _inject_params(wf, pvals if isinstance(pvals, dict) else {}, lambda: comfy_client.get_object_info(target))
+    # Bound requests already carry the post-injection copy admitted by _start_run.
+    if settings.get("_input_binding_version") != 1:
+        _inject_params(wf, pvals if isinstance(pvals, dict) else {}, lambda: comfy_client.get_object_info(target))
 
     # 연결된 레퍼런스를 타입별 슬롯에 자동 주입(+미사용 슬롯 prune)
     try:
         _inject_media_files(target, wf, meta, uploads, settings["comfy_input_dir"], job_id,
-                            settings.get("_input_binding_version"))
+                            settings.get("_input_binding_version"), settings.get("_reserved_node_ids", ()))
     except comfy_client.ComfyError as e:
         code = 402 if getattr(e, "auth_error", False) else 502
         raise HTTPException(code, f"입력 미디어 업로드 실패: {e}")
@@ -1862,8 +2027,16 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
     settings = identity.settings
     bound = input_binding_version == "1" or any(isinstance(entry, dict) and "target" in entry for entry in meta)
     if bound:
-        _validate_media_targets(wf, meta, len(media_files), comfy_client.make_target(settings), settings["comfy_input_dir"])
-        settings = {**settings, "_input_binding_version": 1}
+        reserved_ids = _workflow_reserved_ids(wf)
+        # Do not resolve a schema for a malformed/missing destination.
+        for entry in meta:
+            dest = entry.get("target") if isinstance(entry, dict) else None
+            if (not isinstance(dest, dict) or set(dest) not in ({"node_id", "field"}, {"node_id", "group"})
+                    or not all(isinstance(value, str) and value for value in dest.values()) or dest["node_id"] not in wf):
+                raise HTTPException(400, "미디어 목적 칸이 없습니다")
+        _prepare_bound_workflow(wf, pvals if isinstance(pvals, dict) else {}, meta, comfy_client.make_target(settings))
+        _validate_media_targets(wf, meta, len(media_files), comfy_client.make_target(settings), settings["comfy_input_dir"], reserved_ids)
+        settings = {**settings, "_input_binding_version": 1, "_reserved_node_ids": reserved_ids}
         # 입력이 0개인 버전 1 요청도 옛 순서 주입 요청과 같은 요청표로 취급하지 않는다.
         media_meta += "\0comfy_input_binding_v1"
     if not canvas_run and len(run_journal.read(identity.owner, identity.auth_enabled)) >= run_journal.CAP:

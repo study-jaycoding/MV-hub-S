@@ -26,7 +26,7 @@ import { sha256Js } from "./editShare";
 import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
 import { overLimitItems } from "./spotlightPromptConfig";
-import { comfyFileValues, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
+import { comfyFileValues, comfyMetadataFor, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
 
 // 화면에 보일 이름 — 파일 경로가 있으면 그 마지막 조각(파일 이름엔 # 이 들어갈 수 있어 그대로), 없으면 주소의 마지막 조각
 //  (주소만 물음표·# 뒤를 뺀다 — 2A-1 합의 지적). 둘 다 없으면 빈 글자.
@@ -39,7 +39,7 @@ export interface ComfyMediaInput extends AssetReferenceIdentity {
   name: string; // 업로드 파일 이름(image1.png 식 — 서버가 잡 ID·순번을 앞에 붙인다)
   label?: string; // 화면에 보일 원래 이름(레퍼런스 이름·파일 이름) — 요청에는 싣지 않는다
   source_gen_id?: string | null;
-  target?: { node_id: string; field: string };
+  target?: { node_id: string; field: string; group?: never } | { node_id: string; group: string; field?: never };
   comfySourceIndex?: number;
 }
 
@@ -70,7 +70,10 @@ export function samePreparedSceneComfyInputs(
   left: PreparedSceneComfyInputs,
   right: PreparedSceneComfyInputs,
 ): boolean {
-  return left.inputFingerprint === right.inputFingerprint;
+  // 메타 재조회로 배정 순서가 달라져도 받은 파일을 옛 목적에 제출하지 않는다.
+  return left.inputFingerprint === right.inputFingerprint
+    && ((!left.media.some(item => item.target) && !right.media.some(item => item.target))
+      || JSON.stringify(left.media.map(item => item.target ?? null)) === JSON.stringify(right.media.map(item => item.target ?? null)));
 }
 
 function stableParamValues(values: Record<string, string | number | boolean>): [string, string | number | boolean][] {
@@ -186,7 +189,7 @@ function inputGraphFingerprint(
     drivenParamValues: stableParamValues(drivenParamValues),
     textParamKeys,
     // 수집기는 목적 카드의 미디어를 y→x로 읽는다(edge.order와 무관). 좌표값 대신 그 순서만 담는다.
-    ...(bound ? { mediaOrder: [...resolvePortEdges(byId, relevantEdges)].filter(edge => edge.to === cardId)
+    ...(bound ? { mediaOrder: [...resolvePortEdges(byId, relevantEdges, cfg?.inputBindingVersion !== 2)].filter(edge => edge.to === cardId)
       .sort((a, b) => (byId.get(a.from)?.y || 0) - (byId.get(b.from)?.y || 0)
         || (byId.get(a.from)?.x || 0) - (byId.get(b.from)?.x || 0)).map(sceneEdgeKey), inputBindingVersion: cfg?.inputBindingVersion } : {}),
   });
@@ -296,10 +299,10 @@ export function comfyMediaAssignment(
   const bound = comfyBound(cfg);
   const v2 = cfg?.inputBindingVersion === 2;
   const ports = bound ? comfyInputPorts(cfg) : [];
-  const slots = bound ? v2 ? comfyMultimodalSlots(cfg) : comfyMediaSlots(cfg) : [];
-  const rows = slots.map(slot => ({ ...slot, mode: "파일 그대로" as "파일 그대로" | "자동" | "고정", item: undefined as ComfyMediaInput | undefined }));
+  const slots = bound ? v2 ? comfyMultimodalSlots(cfg) : comfyMediaSlots(cfg).map(slot => ({ ...slot, capacity: 1, group: undefined, fields: undefined })) : [];
+  const rows = slots.filter(slot => !slot.group || slot.capacity > 0).map(slot => ({ ...slot, roleKey: slot.key, key: slot.group ? `${slot.key.split("|")[0]}|${slot.fields![0]}` : slot.key, mode: "파일 그대로" as "파일 그대로" | "자동" | "고정", item: undefined as ComfyMediaInput | undefined }));
   const automatic: ComfyMediaInput[] = [];
-  const extras: ComfyMediaInput[] = [];
+  const extras: (ComfyMediaInput & { reason?: "수량 초과" | "묶음 선택 필요" })[] = [];
   const counts = { image: 0, video: 0, audio: 0 };
   const fixedKeys = new Set(slots.filter(slot => !v2 && cfg?.paramExposed?.includes(slot.key)).map(slot => slot.key));
   for (const slot of slots) if (fixedKeys.has(slot.key) && (slot.type === "image" || slot.type === "video" || slot.type === "audio")) counts[slot.type]++;
@@ -380,7 +383,7 @@ export function comfyMediaAssignment(
     if (bound) {
       const items = out.splice(before);
       if (!e.comfyInput) {
-        if (v2 && !slots.length) fail("Multimodal로 표시한 로더 파일 칸이 없습니다 — 안쪽에서 역할을 정하세요");
+        if (v2 && !slots.length) fail("Multimodal로 표시한 활성 미디어 칸이 없습니다 — 안쪽에서 역할을 정하세요");
         if (resolveEdgeRole(e, cardsById, {}, resolved) === "text" && !items.length)
           fail("글 입력에는 목적 칸이 필요합니다 — 글 입력점에 연결하세요");
         if (!items.length || items.some(item => !item.url)) fail("연결된 미디어를 아직 얻지 못했습니다");
@@ -404,20 +407,42 @@ export function comfyMediaAssignment(
       out.push({ ...item, target: { node_id, field }, ...(e.comfySourceIndex !== undefined ? { comfySourceIndex: e.comfySourceIndex } : {}) });
     }
   }
+  const assigned = new Map<string, number>();
+  let selectionNeeded = false;
   for (const item of automatic) {
     counts[item.type]++;
-    const row = rows.find(row => row.type === item.type && row.mode === "파일 그대로" && !fixedKeys.has(row.key));
-    if (!row) { extras.push(item); continue; }
+    let row = rows.find(row => !row.group && row.type === item.type && row.mode === "파일 그대로" && !fixedKeys.has(row.key));
+    if (!row && v2) {
+      const groups = slots.filter(slot => slot.group && slot.type === item.type && slot.capacity > (assigned.get(slot.key) ?? 0));
+      if (groups.length !== 1) {
+        selectionNeeded ||= groups.length > 1;
+        extras.push({ ...item, reason: groups.length > 1 ? "묶음 선택 필요" : "수량 초과" });
+        continue;
+      }
+      const slot = groups[0], offset = assigned.get(slot.key) ?? 0;
+      row = rows.find(row => row.roleKey === slot.key && row.mode === "파일 그대로");
+      if (!row) {
+        row = { ...slot, key: `${slot.key.split("|")[0]}|${slot.fields![offset]}`, roleKey: slot.key, mode: "파일 그대로", item: undefined };
+        rows.push(row);
+      }
+      assigned.set(slot.key, offset + 1);
+    }
+    if (!row) { extras.push({ ...item, reason: "수량 초과" }); continue; }
     row.mode = "자동";
     row.item = item;
-    const [node_id, field] = row.key.split("|");
-    out.push({ ...item, target: { node_id, field } });
+    const [node_id, field] = row.roleKey.split("|");
+    out.push({ ...item, target: row.group ? { node_id, group: field } : { node_id, field } });
   }
-  const limits = { image: slots.filter(slot => slot.type === "image").length, video: slots.filter(slot => slot.type === "video").length, audio: slots.filter(slot => slot.type === "audio").length };
+  const capacity = (type: string) => {
+    const groups = slots.filter(slot => slot.type === type && slot.group && slot.capacity > 0);
+    return slots.filter(slot => slot.type === type && !slot.group).length + (groups.length === 1 ? groups[0].capacity : 0);
+  };
+  const limits = { image: capacity("image"), video: capacity("video"), audio: capacity("audio") };
   const over = bound ? overLimitItems(counts, limits) : null;
-  const overflowReason = over?.map(item => `${item.label} ${item.count}/${item.max}`).join(" · ");
-  if (strict && (overflowReason || error)) throw new Error(overflowReason || error);
-  return { media: out, rows, extras, counts, over, error, overflowReason };
+  const overflowReason = selectionNeeded ? "묶음 선택 필요 — 같은 종류의 Multimodal 묶음을 하나만 표시하세요"
+    : over?.map(item => `${item.label} ${item.count}/${item.max}`).join(" · ");
+  if (strict && (error || overflowReason)) throw new Error(error || overflowReason);
+  return { media: out, rows, extras, counts, over, error, overflowReason, selectionNeeded };
 }
 
 export function gatherComfyMedia(comfyId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>, overlay?: ComfyOutputsById, strict = false): ComfyMediaInput[] {
@@ -515,8 +540,22 @@ export function prepareSceneComfyInputs(
   );
   const textParamKeys = [...comfyTextKeys(card?.comfyCfg)];
   const copiedParamValues = { ...drivenParamValues };
+  if (cfg?.inputBindingVersion === 2) {
+    const metadata = comfyMetadataFor(cfg.content);
+    for (const node of parseComfyWorkflow(cfg.content || "").nodes) {
+      const meta = ownEntry(metadata ?? {}, node.classType);
+      if (!meta?.input_definitions || meta.incomplete) continue;
+      const values = { ...Object.fromEntries(node.inputs.map(input => [input.field, input.value])),
+        ...Object.fromEntries(Object.entries(copiedParamValues).filter(([key]) => key.startsWith(node.id + "|")).map(([key, value]) => [key.slice(node.id.length + 1), value])) };
+      const resolved = resolveComfyInputs(meta, values);
+      if (resolved.error) throw new Error(resolved.error);
+      for (const [field, definition] of resolved.active) if (definition.required && definition.widget && ownEntry(values, field) === undefined)
+        throw new Error(`값 입력 필요: ${node.id}|${field}`);
+    }
+  }
+  const effectiveCards = cfg?.inputBindingVersion === 2 ? cards.map(item => item.id === cardId ? { ...item, comfyCfg: { ...cfg, paramValues: copiedParamValues } } : item) : cards;
   return {
-    media: gatherComfyMedia(cardId, cards, edges, genData, overlay, comfyBound(card?.comfyCfg)),
+    media: gatherComfyMedia(cardId, effectiveCards, edges, genData, overlay, comfyBound(card?.comfyCfg)),
     drivenParamValues: copiedParamValues,
     textParamKeys,
     inputFingerprint: inputGraphFingerprint(
@@ -543,8 +582,10 @@ export function comfySceneFingerprints(scene: Scene, cardId: string): { configFp
   // 연결 텍스트는 그래프의 편집 값으로, 상류 Comfy 출력은 묶음 소유로 식별한다.
   // 같은 상류 묶음의 copy/대표 출력이 바뀌어도 후속 실행을 스스로 무효화하지 않는다.
   const values = cfg.paramValues || {};
+  // 복구 지문은 임시 메타의 성공/실패와 무관해야 한다. 활성 여부는 실행 준비에서 검사한다.
+  const promptKeys = cfg.inputBindingVersion === 2 ? Object.entries(cleanComfyInputRoles(cfg.inputRoles)).filter(([, role]) => role === "prompt").map(([key]) => key) : [...comfyTextKeys(cfg)];
   const input = inputGraphFingerprint(cardId, scene.cards, scene.edges, values,
-    [...comfyTextKeys(cfg)], scene.comfyCardRuns || {});
+    promptKeys, scene.comfyCardRuns || {});
   const hash = (value: string) => sha256Js(new TextEncoder().encode(value));
   return { configFp: hash(JSON.stringify(config)), inputFp: hash(input) };
 }

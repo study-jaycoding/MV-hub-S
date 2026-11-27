@@ -32,3 +32,5 @@ export const AGENT_CHAT_CONNECT_FEATURE = "agent_chat_connect_v1";
 export const EXPECT_ACCOUNT_HEADER = "X-MVHub-Expect-Account";
 
 export const EXTERNAL_SCREEN_FEATURE = "external_screen";
+
+export const COMFY_DYNAMIC_INPUTS_FEATURE = "comfy_dynamic_inputs_v1";

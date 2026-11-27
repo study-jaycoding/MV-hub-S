@@ -1,3 +1,4 @@
+import { dynamicFixture } from "./comfyDynamicFixture";
 // scenes 순수 헬퍼 특성화 — 변형 id·지문(양방향 동기화 안정성 근거).
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
@@ -389,4 +390,17 @@ describe("Comfy 안쪽 자리 저장 경계", () => {
     expect(listPersistedScenes(null).find((item) => item.id === "backup-restored")!.cards[0].comfyCfg!.insideLayout).toEqual(layout);
     setAccountScope("");
   });
+});
+
+it("dot_paths_roundtrip_without_view_only_inputs_or_metadata", () => {
+  const { card, ref, edges } = dynamicFixture();
+  const value: Scene = { id: "dynamic-roundtrip", name: "dynamic", created_at: 1, cards: [card, ref], edges };
+  const exported = exportSceneText(value);
+  const restored = parseSceneImport(exported);
+  expect(restored.edges).toEqual(edges);
+  expect(restored.cards[0].comfyCfg?.inputRoles).toEqual({ "7|model.reference_images": "multimodal" });
+  expect(exported).not.toContain("input_definitions");
+  expect(exported).not.toContain("reference_images.image_1");
+  const old = { ...value, cards: [{ ...card, comfyCfg: { content: card.comfyCfg!.content } }], edges: [] };
+  expect(parseSceneImport(exportSceneText(old)).cards[0].comfyCfg?.inputBindingVersion).toBeUndefined();
 });

@@ -1,3 +1,5 @@
+import { dynamicFixture } from "./comfyDynamicFixture";
+import { cacheComfyMetadata, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
 // sceneComfyInputs 순수 이동 계약 — 세부 그래프 로직은 sceneEdges.test 가 커버, 여기선 경계·위임 계약만.
 import { describe, it, expect } from "vitest";
 import {
@@ -141,4 +143,86 @@ describe("sceneComfyInputs", () => {
     expect(samePreparedSceneComfyInputs(initial, moved)).toBe(true);
     expect(samePreparedSceneComfyInputs(initial, edited)).toBe(false);
   });
+});
+
+it("assigns_only_marked_active_destinations_in_stage_order — C3 로더·빈 일반 칸·단일 묶음", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content);
+  raw["1"] = { class_type: "LoadImage", inputs: { image: "one.png" } };
+  raw["2"] = { class_type: "LoadImage", inputs: { image: "two.png" } };
+  raw["5"] = { class_type: "Blank", inputs: { occupied: null } };
+  raw["8"] = { class_type: "Sink", inputs: { ref_0: ["2", 0], ref_1: ["1", 0] } };
+  f.metadata.Blank = { input_types: {}, outputs: [], api_node: true, input_definitions: [
+    { field: "first_frame", type: "IMAGE", required: false, widget: false, forceInput: false },
+    { field: "occupied", type: "IMAGE", required: false, widget: false, forceInput: false },
+    { field: "unmarked", type: "IMAGE", required: false, widget: false, forceInput: false },
+  ] };
+  const cfg = f.card.comfyCfg!;
+  cfg.content = JSON.stringify(raw);
+  cfg.inputRoles = { "1|image": "multimodal", "2|image": "multimodal", "5|first_frame": "multimodal", "7|model.reference_images": "multimodal" };
+  cacheComfyMetadata(cfg.content, f.metadata);
+  f.ref.refs = Array.from({ length: 5 }, (_, i) => ({ type: "image", file_path: `/media/${i}.png` }));
+  const result = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true);
+  expect(result.media.map(item => item.target)).toEqual([
+    { node_id: "2", field: "image" }, { node_id: "1", field: "image" }, { node_id: "5", field: "first_frame" },
+    { node_id: "7", group: "model.reference_images" }, { node_id: "7", group: "model.reference_images" },
+  ]);
+  expect(result.rows.map(row => row.key)).toEqual(["2|image", "1|image", "5|first_frame", "7|model.reference_images.image_1", "7|model.reference_images.image_2"]);
+  expect(result.rows.map(row => row.item?.url)).toEqual(result.media.map(item => item.url));
+  expect(result.counts.image).toBe(5); expect(result.over).toBeNull(); expect(result.extras).toEqual([]);
+  f.ref.refs.push(...Array.from({ length: 2 }, (_, i) => ({ type: "image" as const, file_path: `/media/extra${i}.png` })));
+  expect(() => comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true)).toThrow("7/6");
+});
+
+it("ignores_full_or_inactive_groups_when_selecting_single_group", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content);
+  raw["9"] = { class_type: "Full", inputs: { "frames.last": null } };
+  f.card.comfyCfg!.content = JSON.stringify(raw);
+  f.card.comfyCfg!.inputRoles!["9|frames"] = "multimodal";
+  const definition: ComfyInputDefinition = { field: "frames", type: "COMFY_AUTOGROW_V3", required: false, widget: false, forceInput: false,
+    autogrow: { names: ["first", "last"], min: 0, type: "IMAGE", injectable: true, template_required: true } };
+  f.metadata.Full = { input_types: {}, outputs: [], api_node: true, input_definitions: [definition] };
+  cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
+  const result = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true);
+  expect(result.media.map(item => item.target)).toEqual([{ node_id: "7", group: "model.reference_images" }, { node_id: "7", group: "model.reference_images" }]);
+  expect(result.selectionNeeded).toBe(false);
+  delete raw["9"].inputs["frames.last"];
+  f.card.comfyCfg!.content = JSON.stringify(raw);
+  cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
+  const ambiguous = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {});
+  expect(ambiguous.media).toEqual([]); expect(ambiguous.selectionNeeded).toBe(true);
+  expect(ambiguous.extras.map(item => item.reason)).toEqual(["묶음 선택 필요", "묶음 선택 필요"]);
+  expect(ambiguous.overflowReason).toContain("묶음 선택 필요");
+  expect(() => comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true)).toThrow("묶음 선택 필요");
+  f.card.comfyCfg!.paramValues = { "7|model": "other" };
+  const inactive = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {});
+  expect(inactive.media).toHaveLength(2);
+  expect(inactive.media.every(item => item.target?.group === "frames")).toBe(true);
+  expect(() => prepareSceneComfyInputs(f.card.id, f.card.comfyCfg!.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("저장된 역할");
+});
+
+it("never_reclassifies_missing_loader_files_or_existing_values_as_blank_destinations", () => {
+  const f = dynamicFixture();
+  const raw = { "1": { class_type: "LoadImage", inputs: {} }, "7": { class_type: "Blank", inputs: { first_frame: null } } };
+  f.card.comfyCfg = { content: JSON.stringify(raw), inputBindingVersion: 2, inputRoles: { "1|image": "multimodal", "7|first_frame": "multimodal" } };
+  const socket: ComfyInputDefinition = { field: "image", type: "IMAGE", required: false, widget: false, forceInput: false };
+  cacheComfyMetadata(f.card.comfyCfg.content!, { LoadImage: { input_types: {}, outputs: [], api_node: false, input_definitions: [socket] },
+    Blank: { input_types: {}, outputs: [], api_node: false, input_definitions: [{ ...socket, field: "first_frame" }] } });
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("저장된 역할");
+  expect(comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}).media).toEqual([]);
+});
+
+it("prepared_inputs_detect_changed_destinations_even_when_the_document_is_identical", () => {
+  const base = { inputFingerprint: "same-document", drivenParamValues: {}, textParamKeys: [] };
+  const item = { type: "image" as const, name: "one.png", url: "/media/one.png" };
+  expect(samePreparedSceneComfyInputs({ ...base, media: [{ ...item, target: { node_id: "7", field: "first_frame" } }] },
+    { ...base, media: [{ ...item, target: { node_id: "7", field: "last_frame" } }] })).toBe(false);
+});
+
+it("a_marked_full_group_reports_quantity_overflow_instead_of_a_missing_role", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content); raw["7"].inputs["model.reference_images.image_3"] = null;
+  f.card.comfyCfg!.content = JSON.stringify(raw); cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("2/0");
 });

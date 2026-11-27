@@ -13,6 +13,50 @@ from app import db, repo
 from app.routers import comfy
 from app.repo import asset_sync as ledger
 from test_comfy_run_journal import h  # noqa: F401 - 동일한 격리 실행 harness 재사용
+from test_comfy_router import dynamic_object_info
+
+
+def start_dynamic_media(h, monkeypatch, count=1):
+    h.successful()
+    monkeypatch.setattr(comfy.comfy_client, "get_object_info", Mock(return_value=dynamic_object_info()))
+    monkeypatch.setattr(comfy.comfy_client, "upload_file", Mock(return_value="provider/actual.png"))
+    workflow = {"7": {"class_type": "ByteDance2ReferenceNodeV2", "inputs": {"model": "Seedance 2.0", "model.prompt": "file"}},
+                "3": {"class_type": "LoadImage", "inputs": {"image": "provider-only.png"}}}
+    return comfy.run(request=h.request(), content=json.dumps(workflow), param_values=json.dumps({"7|model": "Seedance 2.5", "7|model.prompt": "actual"}),
+                     media_meta=json.dumps([{"type": "image", "target": {"node_id": "7", "group": "model.reference_images"}}] * count),
+                     media=[UploadFile(io.BytesIO(b"dynamic-image"), filename="reference.png") for _ in range(count)], input_binding_version="1")["job_id"]
+
+
+def test_nested_autogrow_evidence_uses_physical_slot_and_actual_destination(h, monkeypatch):
+    job_id = start_dynamic_media(h, monkeypatch)
+    h.drain()
+    record = h.rows()[0]
+    evidence = record["input_evidence"][0]
+    assert evidence["slot"] == {"node_id": "1", "field": "image"}
+    assert evidence["destination"] == {"node_id": "7", "field": "model.reference_images.image_1"}
+    assert Path(evidence["path"]).read_bytes() == b"dynamic-image"
+    assert record["comfy_unverified_input_slots"] == [{"node_id": "3", "field": "image", "type": "image"}]
+    workflow = record["execution_snapshot"]["workflow"]
+    assert workflow["7"]["inputs"]["model"] == "Seedance 2.5"
+    assert workflow["7"]["inputs"]["model.reference_images.image_1"] == ["1", 0]
+    assert h.mocks["submit"].call_args.args[1] == workflow
+    assert comfy.run_status(job_id, h.request())["outputs"]
+
+
+def test_dynamic_partial_upload_failure_cleans_staging_and_keeps_all_archives(h, monkeypatch):
+    job_id = start_dynamic_media(h, monkeypatch, count=2)
+    staged = [item.path for item in h.starts[0][1][4]]
+    def upload(_target, _name, _source):
+        evidence = comfy._RUN_JOBS[job_id]["input_evidence"]
+        assert len(evidence) == 2 and all(Path(item["path"]).exists() for item in evidence)
+        if comfy.comfy_client.upload_file.call_count == 2:
+            raise comfy.comfy_client.ComfyError("second upload failed")
+        return "provider/first.png"
+    comfy.comfy_client.upload_file.side_effect = upload
+    h.drain()
+    h.mocks["submit"].assert_not_called()
+    assert not any(path.exists() for path in staged)
+    assert all(Path(item["path"]).exists() for item in comfy._RUN_JOBS[job_id]["input_evidence"])
 
 
 def start_media(h, monkeypatch, data, *, kind="image", content_id=None, project_id=""):

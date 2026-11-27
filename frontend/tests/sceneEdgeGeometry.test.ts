@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { dynamicFixture } from "./comfyDynamicFixture";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -193,4 +194,20 @@ it("실제 SceneBoard는 선택만 바꾸면 일반선 기하를 재계산하지
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("multimodal_role_edges_keep_fixed_geometry_when_option_becomes_inactive", () => {
+  const f = dynamicFixture();
+  f.card.w = 220; f.card.h = 160; f.ref.w = 100; f.ref.h = 100;
+  const initial = sceneEdges.comfyPortDelta(f.card, "");
+  const geometry = buildEdgeGeometry(inputFor([f.card, f.ref], f.edges));
+  expect(geometry).toBeTruthy();
+  f.card.comfyCfg!.paramValues = { "7|model": "other" };
+  expect(sceneEdges.comfyInputPorts(f.card.comfyCfg)[0].enabled).toBe(false);
+  expect(sceneEdges.comfyPortDelta(f.card, "")).toBe(initial);
+  const changed = buildEdgeGeometry(inputFor([f.card, f.ref], f.edges));
+  expect(JSON.stringify(changed)).toContain('"invalid":true');
+  f.card.comfyCfg!.paramValues = {};
+  expect(sceneEdges.comfyInputPorts(f.card.comfyCfg)[0].enabled).toBe(true);
+  expect(sceneEdges.comfyPortDelta(f.card, "")).toBe(initial);
 });

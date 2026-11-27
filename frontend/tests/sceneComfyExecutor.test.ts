@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { dynamicFixture } from "./comfyDynamicFixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   executeSceneComfy,
@@ -30,7 +31,7 @@ it("sends_binding_v1_for_v2_with_zero_media", async () => {
   expect(fetchMedia).not.toHaveBeenCalled();
 });
 
-it("blocks_dynamic_inputs_without_capability_before_media_fetch — C1은 기존 로더까지만", async () => {
+it("blocks_undefined_dynamic_destinations_before_media_fetch — 메타 없는 목적은 C3도 추측하지 않음", async () => {
   setHubFeatures(["comfy_input_binding_v1"]);
   const cards: SceneCard[] = [
     { id: "c", kind: "comfy", x: 200, y: 0, comfyCfg: { content: '{"7":{"class_type":"Video","inputs":{}}}', inputBindingVersion: 2,
@@ -604,4 +605,37 @@ it("자리 move/import/reset은 실행 지문·배치 실행과 영속 결과 �
     result_revision: 1, origin: { hub_id: "h", device_id: "d" }, state: "saved", disposition: "attached",
     outputs: [{ output_key: "image:0", kind: "image", url: "/synthetic.png", generation_id: "result", state: "saved" }] } as never);
   expect(resolved.receipt?.disposition).toBe("attached"); expect(resolved.scene.cards[0].genId).toBe("result");
+});
+
+it("blocks_dynamic_inputs_without_capability_before_media_fetch", async () => {
+  const f = dynamicFixture();
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" })), fetchMedia = vi.fn(async () => new Blob(["fake"]));
+  const options = { cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {}, varySeed: false };
+  await expect(executeSceneComfy(options, { run, fetchMedia })).rejects.toThrow("허브");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  await executeSceneComfy(options, { run, fetchMedia });
+  expect((run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>)[2]).toMatchObject([{ target: { node_id: "7", group: "model.reference_images" } }, { target: { node_id: "7", group: "model.reference_images" } }]);
+});
+
+it("option_change_during_media_fetch_blocks_submission_and_preserves_roles", async () => {
+  const f = dynamicFixture(); setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const cards = [f.card, f.ref], run = vi.fn();
+  const fetchMedia = vi.fn(async () => { f.card.comfyCfg!.paramValues = { "7|model": "other" }; return new Blob(["fake"]); });
+  await expect(executeSceneComfy({ cardId: f.card.id, cards, getLiveCards: () => cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia })).rejects.toThrow();
+  expect(run).not.toHaveBeenCalled(); expect(f.card.comfyCfg!.inputRoles!["7|model.reference_images"]).toBe("multimodal");
+});
+
+it("v1_existing_loader_and_existing_dot_scalar_need_only_binding_v1", async () => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const card: SceneCard = { id: "v1-dot", kind: "comfy", x: 100, y: 0, comfyCfg: { inputBindingVersion: 1,
+    content: JSON.stringify({ "1": { class_type: "LoadImage", inputs: { image: "original.png" } }, "7": { class_type: "Video", inputs: { "model.prompt": "file" } } }),
+    paramExposed: [], paramValues: { "7|model.prompt": "edited" } } };
+  const ref: SceneCard = { id: "v1-ref", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/v1.png" }] };
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" })), fetchMedia = vi.fn(async () => new Blob(["fake"]));
+  await executeSceneComfy({ cardId: card.id, cards: [card, ref], edges: [{ id: "v1-edge", from: ref.id, to: card.id }], genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(args[1]).toEqual({ "7|model.prompt": "edited" });
+  expect(args[2]).toMatchObject([{ target: { node_id: "1", field: "image" } }]); expect(args[5]).toBe(1);
 });

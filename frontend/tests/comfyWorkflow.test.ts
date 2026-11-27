@@ -1,3 +1,6 @@
+import { dynamicFixture } from "./comfyDynamicFixture";
+import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs } from "../src/lib/comfyWorkflow";
+import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
 import {
   cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyPositionedNodes, importComfyUILayout, COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT, COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
@@ -185,4 +188,68 @@ it("ComfyUI 모양은 제목 30·소켓 20·값 22와 긴 글 최소 높이를 �
   expect(comfyLayoutShape(short, {}).nodes[0].h).toBe(30 + 28 + 10);
   const long = parseComfyWorkflow(JSON.stringify({ "1": { class_type: "A", inputs: { text: "x".repeat(100) } } }));
   expect(comfyLayoutShape(long, {}).nodes[0].h).toBe(30 + 106 + 10);
+});
+
+it("resolves_only_selected_option_and_preserves_template_order", () => {
+  const { content, metadata } = dynamicFixture();
+  const raw = JSON.parse(content);
+  raw["7"].inputs["model.reference_images.image_1"] = ["1", 0];
+  raw["7"].inputs["model.reference_images.image_3"] = null;
+  const original = parseComfyWorkflow(JSON.stringify(raw));
+  const graph = comfyActiveGraph(original, metadata);
+  const inputs = graph.nodes[0].inputs;
+  expect(inputs.filter(input => input.group === "model.reference_images").map(input => input.field)).toEqual(["model.reference_images.image_1", "model.reference_images.image_3"]);
+  expect(inputs.find(input => input.field === "model.reference_assets.asset_1")).toMatchObject({ missing: true, injectable: false });
+  const switched = comfyActiveGraph(original, metadata, { "7|model": "other" });
+  expect(switched.nodes[0].inputs.map(input => input.field)).toEqual(["model", "model.first_frame"]);
+  expect(switched.nodes[0].inputs.find(input => input.field === "model.first_frame")).toMatchObject({ missing: true, socket: true, injectable: true });
+  expect(resolveComfyInputs(metadata.ByteDance2ReferenceNodeV2, { model: ["1", 0] }).error).toContain("모델 선택값");
+  expect(original.nodes[0].inputs).toHaveLength(4);
+  const empty = comfyActiveGraph(parseComfyWorkflow(content), metadata);
+  expect(empty.nodes[0].inputs.filter(comfyIsSocket)).toHaveLength(4);
+  expect(comfyLayoutShape(empty, metadata).nodes[0].h).toBeGreaterThan(comfyLayoutShape(parseComfyWorkflow(content), metadata).nodes[0].h);
+});
+
+
+it("metadata_scope_rejects_other_connections_and_invalidates_settings_epoch", () => {
+  const { content, metadata } = dynamicFixture();
+  const scope = comfyMetadataScope();
+  expect(comfyMetadataFor(content)).toBe(metadata);
+  const previous = getConnectionKey();
+  setConnectionKey("other-connection");
+  expect(comfyMetadataFor(content)).toBeUndefined();
+  setConnectionKey(previous);
+  cacheComfyMetadata(content, metadata);
+  invalidateComfyMetadata();
+  expect(comfyMetadataScope()).not.toBe(scope);
+  expect(comfyMetadataFor(content)).toBeUndefined();
+});
+
+it("prompt_roles_follow_active_STRING_definitions_including_new_option_fields", () => {
+  const { content, metadata, card } = dynamicFixture();
+  card.comfyCfg!.inputRoles = { "7|model.prompt": "prompt", "7|model": "prompt" };
+  expect([...comfyPromptKeys(card.comfyCfg)]).toEqual(["7|model.prompt"]);
+  card.comfyCfg!.paramValues = { "7|model": "other" };
+  expect([...comfyPromptKeys(card.comfyCfg)]).toEqual([]);
+  cacheComfyMetadata(content, { ...metadata, ByteDance2ReferenceNodeV2: { ...metadata.ByteDance2ReferenceNodeV2, incomplete: true } });
+  expect([...comfyPromptKeys(card.comfyCfg)]).toEqual([]);
+  expect(card.comfyCfg!.inputRoles["7|model.prompt"]).toBe("prompt");
+});
+
+it("dynamic_capability_tracks_nested_selectors_but_not_existing_dot_scalar_edits", () => {
+  const { card, metadata } = dynamicFixture();
+  const definition = metadata.ByteDance2ReferenceNodeV2.input_definitions![0];
+  definition.options![0].inputs.push({ field: "mode", type: "COMFY_DYNAMICCOMBO_V3", widget: true, required: false, forceInput: false,
+    options: [{ key: "A", inputs: [] }, { key: "B", inputs: [] }] });
+  const raw = JSON.parse(card.comfyCfg!.content!); raw["7"].inputs["model.mode"] = "A";
+  const content = JSON.stringify(raw); cacheComfyMetadata(content, metadata);
+  expect(comfyNeedsDynamicInputs(content, { "7|model.prompt": "edited" }, [])).toBe(false);
+  expect(comfyNeedsDynamicInputs(content, { "7|model.mode": "B" }, [])).toBe(true);
+});
+
+it("STRING_upload_fields_are_never_Prompt_destinations", () => {
+  const f = dynamicFixture();
+  f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs[0].upload = true;
+  f.card.comfyCfg!.inputRoles = { "7|model.prompt": "prompt" };
+  expect([...comfyPromptKeys(f.card.comfyCfg)]).toEqual([]);
 });
