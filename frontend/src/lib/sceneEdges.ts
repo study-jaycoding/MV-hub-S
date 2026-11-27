@@ -452,11 +452,15 @@ export const sceneEdgeKey = (edge: Pick<SceneEdge, "from" | "to" | "comfyInput" 
 export interface ComfyInputPort { key: string; lane: "ref" | "text"; type: "image" | "video" | "audio" | "text" | "auto"; label: string }
 const comfyPortsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; exposed: string[] | undefined;
   params: SceneComfyCfg["params"]; version: SceneComfyCfg["inputBindingVersion"]; ports: ComfyInputPort[] }>();
+const comfySlotsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; slots: ComfyInputPort[] }>();
 
 /** 옛 순서 주입과 같은 슬롯 순서. 화면용 자동 점과 명시 전환에서만 사용한다. */
 export function comfyMediaSlots(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
+  if (!cfg) return [];
+  const cached = comfySlotsCache.get(cfg);
+  if (cached && cached.content === cfg.content) return cached.slots;
   const graph = parseComfyWorkflow(cfg?.content || "");
-  const ports = graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)).map(input => ({
+  const ports = graph.nodes.flatMap(node => node.inputs.filter(input => !input.link && comfyMediaInput(node, input.field)).map(input => ({
     key: `${node.id}|${input.field}`, lane: "ref" as const, type: input.field === "image" ? "image" as const : input.field === "audio" ? "audio" as const : "video" as const,
     label: `${input.field} #${node.id} · ${node.title}`,
   })));
@@ -465,8 +469,10 @@ export function comfyMediaSlots(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
     const numbers = graph.links.filter(link => link.from === id).flatMap(link => { const match = /(\d+)\s*$/.exec(link.field); return match ? [Number(match[1])] : []; });
     return numbers.length ? Math.min(...numbers) : Infinity;
   };
-  return [...ports.filter(port => port.type === "image").sort((a, b) => order(a.key) - order(b.key)
+  const slots = [...ports.filter(port => port.type === "image").sort((a, b) => order(a.key) - order(b.key)
     || (a.key.split("|")[0] < b.key.split("|")[0] ? -1 : 1)), ...ports.filter(port => port.type === "video"), ...ports.filter(port => port.type === "audio")];
+  comfySlotsCache.set(cfg, { content: cfg.content, slots });
+  return slots;
 }
 
 export function comfyVisibleExposed(card: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[]): string[] {

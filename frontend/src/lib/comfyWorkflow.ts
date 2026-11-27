@@ -8,6 +8,8 @@ export const isComfySourceIndex = (value: unknown): value is number => typeof va
 
 /** IDB·허브 수신은 실행 표식을 보존한다. 새 입력 계약의 자료형만 검사하고 정상 씬은 그대로 돌려준다. */
 export function cleanSceneComfyBindings(scene: Scene): Scene {
+  // 목록이 아닌 깨진 씬은 손대지 않고 그대로 — 여기서 비우면 다음 저장 때 원문이 빈 씬으로 덮일 수 있다(리뷰 5, 2A-1 전과 같은 처리).
+  if (!Array.isArray(scene.cards) || !Array.isArray(scene.edges)) return scene;
   let changed = false;
   const cards = scene.cards.map(card => {
     if (card.comfyCfg?.inputBindingVersion === undefined || card.comfyCfg.inputBindingVersion === 1) return card;

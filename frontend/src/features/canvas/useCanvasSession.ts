@@ -86,7 +86,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         input.flushPending();
         const cardId = command.cardId;
         if (options.cardsRef.current.find(card => card.id === cardId)?.comfyCfg?.inputBindingVersion === 1)
-          reflect({ ...snapshot(), edges: options.edgesRef.current.filter(edge => edge.to !== cardId) });
+          reflect({ ...snapshot(), edges: options.edgesRef.current.filter(edge => edge.to !== cardId || !edge.comfyInput) });
       }
       if (["moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout"].includes(command.type)) input.flushPending();
       if (command.type === "saveComfyConfig") {
@@ -102,17 +102,15 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             ...command.cfg.paramExposed, ...(cfg?.paramExposed || []).filter(key => mediaKeys.has(key)),
           ])] } };
         }
+        const inputKeys = (value: typeof cfg) => comfyInputPorts({ ...value, inputBindingVersion: 1 }).map(port => port.key);
         if (cfg && sameContent && command.cfg.paramExposed && cfg.inputBindingVersion !== 1
-          && JSON.stringify(command.cfg.paramExposed) !== JSON.stringify(cfg.paramExposed || [])) {
+          && (command.inputEdit || JSON.stringify(inputKeys(cfg)) !== JSON.stringify(inputKeys({ ...cfg, ...command.cfg })))) {
           try {
-            const upgraded = upgradeComfyInputBindings(command.cardId, options.cardsRef.current, links, generations());
+            const nextCfg = { ...cfg, ...command.cfg };
+            const upgraded = upgradeComfyInputBindings(command.cardId, options.cardsRef.current.map(item => item.id === cardId
+              ? { ...item, comfyCfg: nextCfg } : item), links, generations());
             links = upgraded.edges;
-            const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
-            command = { ...command, cfg: { ...command.cfg, inputBindingVersion: 1,
-              // P에는 미디어 선택 목록이 없다. 보기용 자동 점도 전환 때 함께 저장한다.
-              paramExposed: command.inputEdit ? command.cfg.paramExposed : [...new Set([
-                ...command.cfg.paramExposed, ...upgraded.cfg.paramExposed.filter(key => mediaKeys.has(key)),
-              ])] } };
+            command = { ...command, cfg: { ...command.cfg, inputBindingVersion: 1 } };
           } catch (error) {
             options.onComfyLayoutError?.(error instanceof Error ? error.message : "입력점을 전환하지 못했습니다");
             return false;

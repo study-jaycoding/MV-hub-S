@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
-import { buildEdgeGeometry, comfyInputPorts, comfyPortDelta, comfyVisibleExposed, resolvePortEdges } from "../src/lib/sceneEdges";
+import { buildEdgeGeometry, comfyInputPorts, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges } from "../src/lib/sceneEdges";
 import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { cleanSceneComfyBindings, exportSceneText, parseSceneImport, readStoredScene, saveScenes, listPersistedScenes, mergeScenesFromBackup, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
@@ -84,7 +84,8 @@ it("K5 목적 없는 글 자동 호출은 후보가 하나일 때만 연결한�
 });
 
 it("K1 자동 선은 소스별로 중복을 막고 같은 소스의 고정 선·무선·복사·저장과 함께 남는다", () => {
-  const snapshot = { cards: [target(), ref], edges: [] as SceneEdge[], groups: [] };
+  const c = target(); c.comfyCfg!.paramExposed = ["1|image"]; // 점 켠 칸은 선 없이도 고정이므로 자동용 #2를 남긴다.
+  const snapshot = { cards: [c, ref], edges: [] as SceneEdge[], groups: [] };
   const automatic = applyCanvasEdit(snapshot, { type: "connectCards", pairs: [["r", "c"]] }, {})!.snapshot;
   expect(automatic.edges[0]).not.toHaveProperty("comfyInput");
   expect(applyCanvasEdit(automatic, { type: "connectCards", pairs: [["r", "c"]] }, {})).toBeNull();
@@ -110,7 +111,7 @@ const audioContent = JSON.stringify({ ...JSON.parse(content),
   "11": { class_type: "LoadAudio", inputs: { audio: "second.wav" } },
 });
 const audioTarget = (): SceneCard => ({ ...target(), comfyCfg: { ...target().comfyCfg!, content: audioContent,
-  paramExposed: [...target().comfyCfg!.paramExposed!, "10|audio", "11|audio"] } });
+  paramExposed: ["2|image", "6|text", "7|text", "8|seed"] } }); // 리뷰 1: 자동이 채울 칸의 점은 끈다.
 const autoEdge: SceneEdge = { id: "auto", from: "r", to: "c", role: "ref" };
 
 it("K2·K3 섞어 이은 그림·영상·소리 → 종류별·칸 순서 target · 고정 칸 제외 · 덜 이으면 남은 칸 미전송", () => {
@@ -141,11 +142,56 @@ it("K2·K3 섞어 이은 그림·영상·소리 → 종류별·칸 순서 target
 it("K2 리스트 순서로 모으고 그림은 소비 소켓 번호순으로 넣으며 자동 미디어가 없으면 멈춘다", () => {
   const list: SceneCard = { id: "list", kind: "list", x: 0, y: 0, listOrder: ["r2", "r"] };
   const r2 = { ...ref, id: "r2", refs: [{ type: "image", file_path: "/media/two.png" }] };
-  const cards = [target(), ref, r2, list];
+  const c = target(); c.comfyCfg!.paramExposed = [];
+  const cards = [c, ref, r2, list];
   const links = [{ ...autoEdge, from: "list" }, { id: "lr", from: "r", to: "list" }, { id: "lr2", from: "r2", to: "list" }];
   expect(prepared(cards, links).media.map(item => [item.url, item.target?.node_id])).toEqual([["/media/two.png", "2"], ["/media/one.png", "1"]]);
-  expect(() => prepared([target(), ref, { ...r2, refs: [] }, list], links)).toThrow("미디어"); // 일부 항목만 빠져도 제출 안 함
-  expect(() => prepared([target(), { ...ref, refs: [] }], [autoEdge])).toThrow("미디어");
+  expect(() => prepared([c, ref, { ...r2, refs: [] }, list], links)).toThrow("미디어"); // 일부 항목만 빠져도 제출 안 함
+  expect(() => prepared([c, { ...ref, refs: [] }], [autoEdge])).toThrow("미디어");
+});
+
+it("리뷰 1: 점만 켠 #1은 파일 그대로, 자동 그림은 #2로 가며 점 둘+자동 둘은 전송 전에 넘침", async () => {
+  const c = target(); c.comfyCfg!.paramExposed = ["1|image"];
+  const assignment = comfyMediaAssignment("c", [c, ref], [autoEdge], {});
+  expect(assignment.media.map(item => item.target)).toEqual([{ node_id: "2", field: "image" }]);
+  expect(assignment.rows.find(row => row.key === "1|image")).toMatchObject({ mode: "파일 그대로", item: undefined });
+  expect(assignment.counts.image).toBe(2); // 점 켠 칸 하나 + 자동 한 장
+  expect(assignment.over).toBeNull();
+  c.comfyCfg!.paramExposed = ["1|image", "2|image"];
+  const r = { ...ref, refs: [...ref.refs!, ...ref.refs!] };
+  const over = comfyMediaAssignment("c", [c, r], [autoEdge], {});
+  expect(over.media).toEqual([]);
+  expect(over.counts.image).toBe(4);
+  expect(over.extras).toHaveLength(2);
+  const fetchMedia = vi.fn(), run = vi.fn();
+  await expect(executeSceneComfy(runOptions([c, r], [autoEdge]), { fetchMedia, run })).rejects.toThrow(over.overflowReason);
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+});
+
+it("리뷰 1: 파일을 받는 동안 미디어 점만 바뀌어도 입력 지문이 달라져 제출을 멈춘다", async () => {
+  const c = target(); c.comfyCfg!.paramExposed = [];
+  const cards = [c, ref];
+  const run = vi.fn();
+  const before = comfySceneFingerprints(scene(cards, [autoEdge]), "c")!.inputFp;
+  await expect(executeSceneComfy(runOptions(cards, [autoEdge]), { run, fetchMedia: async () => {
+    c.comfyCfg!.paramExposed = ["1|image"];
+    return new Blob(["bytes"]);
+  } })).rejects.toBeInstanceOf(SceneComfyRunSupersededError);
+  // #2 배정은 그대로여도 미디어 점 목록 변경 자체가 지문에 들어간다.
+  expect(comfySceneFingerprints(scene(cards, [autoEdge]), "c")!.inputFp).not.toBe(before);
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("리뷰 4·6: 선으로 이어진 미디어 칸은 자동 후보에서 빼고 같은 원문의 슬롯 결과는 재사용한다", () => {
+  const c = target(); c.comfyCfg!.paramExposed = [];
+  const first = comfyMediaSlots(c.comfyCfg);
+  expect(comfyMediaSlots(c.comfyCfg)).toBe(first);
+  const workflow = JSON.parse(content);
+  workflow["2"].inputs.image = ["8", 0]; // 워크플로 안에 있는 노드에서 온 선(없는 노드 번호는 선으로 읽지 않는다)
+  c.comfyCfg!.content = JSON.stringify(workflow);
+  expect(comfyMediaSlots(c.comfyCfg)).not.toBe(first);
+  expect(comfyMediaSlots(c.comfyCfg).map(slot => slot.key)).not.toContain("2|image");
+  expect(prepared([c, ref], [autoEdge]).media[0].target).toEqual({ node_id: "1", field: "image" });
 });
 
 it("K4 넘치면 개수 줄(소리 포함)과 같은 이유로 누를 때 업로드·제출 0, K3 Cloud 소리도 전송 전 중단", async () => {
@@ -216,6 +262,15 @@ it("새 필드 자료형은 파일과 IDB·허브 수신 경계에서 검사한�
     expect(value.edges[0]).not.toHaveProperty("comfySourceIndex");
   }
   expect(cleanSceneComfyBindings(scene())).toEqual(scene());
+});
+
+it("리뷰 5: 깨진 cards·edges 목록은 던지지 않고 원문 그대로 두며(비우면 다음 저장에 원문이 덮임) 정상 씬도 그대로 둔다", () => {
+  const good = scene();
+  for (const shape of [{ cards: undefined, edges: null }, { cards: {}, edges: "broken" }, { cards: good.cards, edges: "broken" }]) {
+    const broken = { ...good, ...shape } as unknown as Scene;
+    expect(cleanSceneComfyBindings(broken)).toBe(broken);
+  }
+  expect(cleanSceneComfyBindings(good)).toBe(good);
 });
 
 it("저장·IDB 재열기 뒤에도 목적과 버전이 남고 정상 옛 씬은 읽기 검사로 변하지 않는다", async () => {
@@ -349,8 +404,8 @@ it("옛 카드 실행 요청에는 목적·버전·선택 항목을 새로 붙�
   expect(Object.keys(shape)).toEqual(["edges", "cards", "drivenParamValues", "textParamKeys"]);
 });
 
-it("명시 전환·미디어 점 끄기는 카드와 선을 Undo 한 번에 저장하고 재열기에도 같다", async () => {
-  const c = target(true); c.comfyCfg!.paramExposed = ["6|text", "7|text"];
+it("리뷰 1~3: 글 입력점 명시 전환·미디어 점 끄기·API 교체는 자동 선을 지키며 Undo 한 번과 재열기에 같다", async () => {
+  const c = target(true); c.comfyCfg!.paramExposed = ["6|text"];
   const r = { ...ref, refs: [...ref.refs!, { type: "image", file_path: "/media/two.png" }] };
   let current: CanvasSnapshot = { cards: [c, r], edges: [{ id: "old", from: "r", to: "c" }], groups: [] };
   let session!: ReturnType<typeof useCanvasSession>;
@@ -375,7 +430,8 @@ it("명시 전환·미디어 점 끄기는 카드와 선을 Undo 한 번에 저�
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "c",
     cfg: { paramExposed: ["6|text", "7|text", "8|seed"], params: c.comfyCfg!.params } }); });
   expect(error).not.toHaveBeenCalled();
-  expect(current.cards[0].comfyCfg?.inputBindingVersion).toBe(1);
+  expect(current.cards[0].comfyCfg?.inputBindingVersion).toBe(1); // seed가 아니라 새 글 입력점 #7로 전환
+  expect(current.cards[0].comfyCfg?.paramExposed).toEqual(["6|text", "7|text", "8|seed"]); // 파생 미디어 점은 저장 안 함
   expect(current.edges.map(item => [item.comfyInput, item.comfySourceIndex])).toEqual([[undefined, undefined]]); // K7 자동 선 하나
   expect(current.cards[0].comfyCfg?.params?.some(param => param.key.endsWith("|image"))).toBe(false);
   expect(current.cards[0].comfyCfg?.paramValues).not.toHaveProperty("2|image");
@@ -387,17 +443,66 @@ it("명시 전환·미디어 점 끄기는 카드와 선을 Undo 한 번에 저�
   const reopened = readStoredScene({ ...scene(), ...JSON.parse(converted) });
   expect(reopened.edges).toEqual(current.edges);
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "c", cfg: { content, paramExposed: ["6|text", "7|text"], params: c.comfyCfg!.params } }); });
-  expect(current.cards[0].comfyCfg?.paramExposed).toContain("2|image"); // 오래 열린 P가 미디어 점·선을 지우지 않음
+  expect(current.cards[0].comfyCfg?.paramExposed).not.toContain("2|image");
   expect(current.edges).toEqual(reopened.edges);
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "c", inputEdit: true,
+    cfg: { paramExposed: ["1|image", "6|text", "7|text"], params: c.comfyCfg!.params } }); });
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "c",
+    cfg: { paramExposed: ["6|text", "7|text"], params: c.comfyCfg!.params } }); });
+  expect(current.cards[0].comfyCfg?.paramExposed).toContain("1|image"); // 오래 열린 P는 실제로 켠 미디어 점을 보존
+  act(() => { session.commit({ type: "connectCards", pairs: [["r", "c"]], comfyInput: "1|image", comfySourceIndex: 0 }); });
+  expect(current.edges).toHaveLength(2);
   const beforeOff = JSON.stringify(current);
-  act(() => { session.commit({ type: "saveComfyConfig", cardId: "c", inputEdit: true, cfg: { paramExposed: ["1|image", "6|text", "7|text"], params: c.comfyCfg!.params } }); });
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "c", inputEdit: true, cfg: { paramExposed: ["6|text", "7|text"], params: c.comfyCfg!.params } }); });
   expect(current.edges).toEqual(reopened.edges); // 고정 점을 꺼도 K7 자동 선은 남는다.
   act(() => { session.undo(); });
   expect(JSON.stringify(current)).toBe(beforeOff);
   act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "c", workflow: { content, name: "replacement", nodeCount: 8 } }); });
-  expect(current.edges).toEqual([]);
+  expect(current.edges).toEqual(reopened.edges); // 리뷰 3: API 교체는 목적 칸 선만 지운다.
   expect(current.cards[0].comfyCfg?.paramExposed).toEqual([]);
   act(() => { session.undo(); });
   expect(current.edges).toEqual(JSON.parse(beforeOff).edges);
   expect(current.cards[0].comfyCfg).toMatchObject(JSON.parse(beforeOff).cards[0].comfyCfg);
+});
+
+it.each(["media", "text", "wireless"])("리뷰 2: 옛 카드 seed 노출 저장은 전환 없이 선 그대로·저장 한 번 (%s)", async (kind) => {
+  const c = target(true); c.comfyCfg!.paramExposed = ["6|text"];
+  const source: SceneCard = kind === "wireless" ? { id: "in", kind: "input", x: 0, y: 0 }
+    : kind === "text" ? text : { ...ref, refs: [...ref.refs!, { type: "audio", file_path: "/media/voice.wav" }] };
+  const links: SceneEdge[] = kind === "text" ? [{ id: "a", from: "t", to: "c" }, { id: "b", from: "t2", to: "c" }]
+    : [{ id: "old", from: source.id, to: "c" }];
+  let current: CanvasSnapshot = { cards: [c, source, ...(kind === "text" ? [{ ...text, id: "t2" }] : [])], edges: links, groups: [] };
+  const before = JSON.stringify(current), save = vi.fn(), error = vi.fn();
+  const sceneId = `seed-only-${kind}`;
+  let session!: ReturnType<typeof useCanvasSession>;
+  clearSceneHistory(sceneId);
+  function Harness() {
+    const [cards, setCards] = useState(current.cards), [edges, setEdges] = useState(current.edges), [groups, setGroups] = useState(current.groups);
+    const cardsRef = useRef(cards), edgesRef = useRef(edges), groupsRef = useRef(groups);
+    cardsRef.current = cards; edgesRef.current = edges; groupsRef.current = groups;
+    current = { cards, edges, groups };
+    session = useCanvasSession({ sceneId, initialSnapshot: JSON.parse(before), sceneIdRef: useRef(sceneId), cardsRef, edgesRef, groupsRef,
+      setCards, setEdges, setGroups, frozenRef: useRef(false), layerMoveRef: useRef(null), clearSelection: () => {}, onChange: save, onComfyLayoutError: error });
+    return null;
+  }
+  root = createRoot(document.createElement("div"));
+  act(() => root!.render(createElement(Harness)));
+  await act(async () => {});
+  save.mockClear();
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "c", cfg: {
+    paramExposed: ["6|text", "8|seed"], params: c.comfyCfg!.params,
+  } }); });
+  expect(error).not.toHaveBeenCalled();
+  // 첫 편집 때 세션이 편집 전 판을 한 번 더 쓴다(2A-1 밖 기존 동작) — 횟수가 아니라 어느 저장에도 전환·선 변화가 없음을 본다.
+  expect(save).toHaveBeenCalled();
+  for (const [snap] of save.mock.calls) {
+    expect(snap.cards[0].comfyCfg).not.toHaveProperty("inputBindingVersion");
+    expect(snap.edges).toEqual(links);
+  }
+  expect(save.mock.calls.at(-1)![0].cards[0].comfyCfg?.paramExposed).toEqual(["6|text", "8|seed"]);
+  expect(current.cards[0].comfyCfg).not.toHaveProperty("inputBindingVersion");
+  expect(current.edges).toEqual(links);
+  expect(current.cards[0].comfyCfg?.paramExposed).toEqual(["6|text", "8|seed"]);
+  act(() => { session.undo(); });
+  expect(JSON.stringify(current)).toBe(before);
 });

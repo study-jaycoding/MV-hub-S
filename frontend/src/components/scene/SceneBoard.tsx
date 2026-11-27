@@ -72,7 +72,7 @@ import {
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
   comfyTextDriveKeys,
-  comfyVisibleExposed,
+  comfyMediaSlots,
   buildEdgeGeometry,
   buildWireTraceGeometry,
   edgeBoxOutside,
@@ -4584,7 +4584,7 @@ export function SceneBoard({
         key={`${scene.id}|${insideCard.id}`}
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
         content={insideCard.comfyCfg.content}
-        paramExposed={comfyVisibleExposed(insideCard, cardsById, edges)} paramValues={insideCard.comfyCfg.paramValues}
+        paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
         onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
@@ -4611,7 +4611,9 @@ export function SceneBoard({
           requestFit(insideCard.id);
         }}
         onExpose={(paramExposed, params) => {
-          commitDocument({ type: "saveComfyConfig", cardId: insideCard.id, cfg: { paramExposed, params }, inputEdit: true });
+          const before = new Set(insideCard.comfyCfg?.paramExposed || []), after = new Set(paramExposed);
+          const inputEdit = comfyMediaSlots(insideCard.comfyCfg).some(slot => before.has(slot.key) !== after.has(slot.key));
+          commitDocument({ type: "saveComfyConfig", cardId: insideCard.id, cfg: { paramExposed, params }, ...(inputEdit ? { inputEdit: true } : {}) });
           requestFit(insideCard.id);
         }}
         onUndo={undo} onRedo={redo}

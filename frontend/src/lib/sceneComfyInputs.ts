@@ -10,7 +10,6 @@ import {
   comfyInputPorts,
   sceneEdgeKey,
   comfyMediaSlots,
-  comfyVisibleExposed,
   comfyDeclaredKinds,
   resolveInputSourceId,
   type ComfyOutputsById,
@@ -137,6 +136,7 @@ function inputGraphFingerprint(
           content: card.comfyCfg?.content || "",
           paramValues: stableParamValues(card.comfyCfg?.paramValues || {}),
           executionId: id === cardId ? null : cardRuns ? cardRuns[id]?.groupId || null : card.comfyCfg?.runId || null,
+          ...(bound ? { exposedMediaInputs: comfyMediaSlots(card.comfyCfg).filter(slot => card.comfyCfg?.paramExposed?.includes(slot.key)).map(slot => slot.key) } : {}),
         };
       if (card.kind === "text" || card.kind === "output")
         return { id, kind: card.kind, text: card.text || "" };
@@ -220,7 +220,7 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
   const map = new Map(cards.map(card => [card.id, card]));
   const card = map.get(cardId);
   if (!card?.comfyCfg) throw new Error("Comfy 카드를 찾을 수 없습니다");
-  const cfg = { ...card.comfyCfg, inputBindingVersion: 1 as const, paramExposed: comfyVisibleExposed(card, map, edges) };
+  const cfg = { ...card.comfyCfg, inputBindingVersion: 1 as const, paramExposed: card.comfyCfg.paramExposed || [] };
   const textKeys = [...comfyTextDriveKeys(cfg.params, cfg.content)];
   const resolvedEdges = resolvePortEdges(map, edges);
   if (edges.some(edge => edge.to === cardId && map.get(edge.from)?.kind === "input" && !resolveInputSourceId(edge.from, map, edges)))
@@ -275,6 +275,8 @@ export function comfyMediaAssignment(
   const automatic: ComfyMediaInput[] = [];
   const extras: ComfyMediaInput[] = [];
   const counts = { image: 0, video: 0, audio: 0 };
+  const fixedKeys = new Set(slots.filter(slot => cfg?.paramExposed?.includes(slot.key)).map(slot => slot.key));
+  for (const slot of slots) if (fixedKeys.has(slot.key) && (slot.type === "image" || slot.type === "video" || slot.type === "audio")) counts[slot.type]++;
   let error: string | undefined;
   const fail = (message: string) => { error ??= message; };
   const out: ComfyMediaInput[] = [];
@@ -363,7 +365,6 @@ export function comfyMediaAssignment(
       if (row) {
         if (row.mode !== "파일 그대로") { fail(`입력 칸 ${row.label}에 선이 둘 이상 연결돼 있습니다`); continue; }
         row.mode = "고정";
-        if (row.type === "image" || row.type === "video" || row.type === "audio") counts[row.type]++;
       }
       if (!port || !item?.url || item.type !== port.type) {
         fail(`입력을 확인할 수 없습니다: ${e.comfyInput} — 미디어 하나를 연결하세요`);
@@ -377,7 +378,7 @@ export function comfyMediaAssignment(
   }
   for (const item of automatic) {
     counts[item.type]++;
-    const row = rows.find(row => row.type === item.type && row.mode === "파일 그대로");
+    const row = rows.find(row => row.type === item.type && row.mode === "파일 그대로" && !fixedKeys.has(row.key));
     if (!row) { extras.push(item); continue; }
     row.mode = "자동";
     row.item = item;

@@ -396,6 +396,7 @@ it("점은 카드 칸과 choices를 만들고 끌 때 수동값은 남기며 Und
   await act(async () => { parses[0].resolve(parsed); });
   click(dot("1|seed"));
   expect(cfg().params).toEqual([{ key: "1|seed", label: "시드", type: "number", choices: [7, 9] }]);
+  expect(cfg()).not.toHaveProperty("inputBindingVersion"); // 리뷰 2: 안쪽에서도 숫자 점만 켜면 옛 형식 유지
   openParams();
   expect(view.container.querySelector(".scene-comfynode-param select")?.textContent).toContain("9");
   click(valueButton("1|seed"));
@@ -490,6 +491,34 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   expect(cfg().paramValues).toEqual({ "1|text": "연결 중 보관한 글" });
   const disconnected = screen.current!.snapshot();
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, disconnected.cards, disconnected.edges, {})).toEqual({ "1|text": "연결 중 보관한 글" });
+});
+
+it("리뷰 1: 옛 카드 안쪽 미디어 점은 사용자가 켠 칸만 저장하고 한 번 Undo로 전환을 되돌린다", async () => {
+  const mediaContent = JSON.stringify({
+    "1": { class_type: "LoadImage", inputs: { image: "one.png" } },
+    "2": { class_type: "LoadImage", inputs: { image: "two.png" } },
+  });
+  const value: Scene = { ...initial, cards: [{ ...card, comfyCfg: { content: mediaContent, paramExposed: [] } },
+    { id: "ref", kind: "reference", x: -300, y: 0, refs: [{ type: "image", file_path: "/media/photo.png" }] }],
+    edges: [{ id: "old-ref", from: "ref", to: "comfy" }] };
+  await mount(value); enter();
+  expect(saved).not.toHaveBeenCalled();
+  expect(cfg()).not.toHaveProperty("inputBindingVersion");
+  expect(dot("1|image").getAttribute("aria-pressed")).toBe("false");
+  expect(dot("2|image").getAttribute("aria-pressed")).toBe("false");
+  click(dot("1|image"));
+  expect(cfg().inputBindingVersion).toBe(1);
+  expect(cfg().paramExposed).toEqual(["1|image"]); // 보기용 파생 점 #2는 저장하지 않음
+  const current = screen.current!.snapshot();
+  expect(current.edges).toEqual([{ ...value.edges[0], role: "ref" }]);
+  const { comfyMediaAssignment } = await import("../src/lib/sceneComfyInputs");
+  const assignment = comfyMediaAssignment("comfy", current.cards, current.edges, {});
+  expect(assignment.media[0].target).toEqual({ node_id: "2", field: "image" });
+  expect(assignment.rows.find(row => row.key === "1|image")?.mode).toBe("파일 그대로");
+  key("z", { ctrlKey: true });
+  expect(cfg()).not.toHaveProperty("inputBindingVersion");
+  expect(cfg().paramExposed).toEqual([]);
+  expect(screen.current!.snapshot().edges).toEqual(value.edges);
 });
 
 it("미디어는 입력점만 켜고 큰 정수·구조 값은 점과 편집이 잠긴다", async () => {

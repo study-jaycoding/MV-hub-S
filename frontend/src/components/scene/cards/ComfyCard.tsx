@@ -21,7 +21,7 @@ import {
   comfyInputPorts,
   comfyPortDelta,
 } from "../../../lib/sceneEdges";
-import { comfyMediaAssignment, driveTextParams, gatherComfyMedia, hasTextConnection } from "../../../lib/sceneComfyInputs";
+import { comfyMediaAssignment, driveTextParams, hasTextConnection } from "../../../lib/sceneComfyInputs";
 import { isComfyRunning } from "../../../lib/sceneComfyRunningStore";
 import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
@@ -208,12 +208,12 @@ export function ComfyCard({
   const inputMediaCounts = useMemo(() => {
     if (bound) return assignment.counts;
     const counts = { image: 0, video: 0, audio: 0 };
-    for (const media of gatherComfyMedia(card.id, cards, edges, genData)) {
+    for (const media of assignment.media) {
       if (media.type === "image") counts.image += 1;
       else if (media.type === "video") counts.video += 1;
     }
     return counts;
-  }, [bound, assignment, card.id, cards, edges, genData]);
+  }, [bound, assignment]);
   // 연결한 그림·영상이 워크플로 입력 칸보다 많으면 막대 밑에 한 줄(넘칠 때만, Jay 11-27) — 서버가 같은 규칙으로 실행을 거절한다
   const mediaOver = useMemo(
     () => {
