@@ -6,7 +6,7 @@ import { ownEntry } from "../../../lib/ownEntry";
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -150,11 +150,26 @@ export function ComfyCard({
   const values = { ...fileValues, ...cfg?.paramValues };
   const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, cfg?.paramExposed).length;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
-  // '파라미터 보기' 창(Jay 11-26 시안 · 11-27) — 머리줄 ⚙ 를 눌렀을 때만 열린다(마우스를 올려선 안 열림 — Jay 11-27).
-  //  다시 누르기·창의 ⚙·✕·Esc 로 닫힌다. 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
-  const [paramsOpen, setParamsOpen] = useState(false);
-  const toggleParams = () => setParamsOpen((open) => !open);
-  const popOpen = params.length > 0 && paramsOpen;
+  // '파라미터 보기' 창(Jay 11-26 시안 · 11-27) — 올리면 잠깐(0.15초 뒤 뜸 · 벗어나면 0.3초 뒤 닫힘 · 창 안에 초점이 있으면
+  //  안 닫힘), 머리줄 ⚙ 를 누르면 고정. ⚙ 의 라임 표시는 고정했을 때만(Jay 11-27). 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
+  const [paramsPop, setParamsPop] = useState<"closed" | "hover" | "pinned">("closed");
+  const popRef = useRef<HTMLDivElement>(null);
+  const popTimer = useRef<number | undefined>(undefined);
+  const popHover = useRef(false);
+  useEffect(() => () => window.clearTimeout(popTimer.current), []);
+  const popIn = () => {
+    popHover.current = true;
+    window.clearTimeout(popTimer.current);
+    popTimer.current = window.setTimeout(() => setParamsPop((state) => state === "closed" ? "hover" : state), 150);
+  };
+  const popOut = () => {
+    popHover.current = false;
+    window.clearTimeout(popTimer.current);
+    popTimer.current = window.setTimeout(() => setParamsPop((state) =>
+      state === "hover" && !popRef.current?.contains(document.activeElement) ? "closed" : state), 300);
+  };
+  const togglePin = () => { window.clearTimeout(popTimer.current); setParamsPop((state) => state === "pinned" ? "closed" : "pinned"); };
+  const popOpen = params.length > 0 && paramsPop !== "closed";
   // 텍스트가 '연결'돼 있으면(내용 유무 무관) 노출된 text 파라미터 입력칸을 비활성화하고, 연결된
   //  텍스트(라이브)를 표시한다. 실행 시 그 값이 자동 주입된다(내가 텍스트 노드에 적으면 그대로 반영).
   // 이 워크플로가 받을 수 있는 '텍스트 입력' 필드(Text Multiline 등) — 연결 무관. model·resolution 등
@@ -215,7 +230,7 @@ export function ComfyCard({
       >
         📂 API
       </button>
-      <div className="scene-card-inner scene-comfynode">
+      <div className="scene-card-inner scene-comfynode" onMouseEnter={params.length ? popIn : undefined} onMouseLeave={params.length ? popOut : undefined}>
         {!cfg?.content ? (
           <div
             className="scene-comfynode-empty"
@@ -273,12 +288,13 @@ export function ComfyCard({
                   <button
                     className="scene-comfynode-act scene-comfynode-gear"
                     aria-label={`파라미터 보기 ${params.length}`}
-                    aria-expanded={paramsOpen}
-                    title="파라미터 보기 — 누르면 열고, 다시 누르면 닫음"
+                    aria-expanded={paramsPop !== "closed"}
+                    aria-pressed={paramsPop === "pinned"}
+                    title="파라미터 보기 — 올리면 잠깐 보이고, 누르면 고정"
                     onMouseDown={stop}
                     onClick={(e) => {
                       e.stopPropagation();
-                      toggleParams();
+                      togglePin();
                     }}
                   >
                     ⚙
@@ -547,14 +563,20 @@ export function ComfyCard({
         {sel && mediaOver && <RefOverLine items={mediaOver} />}
       {popOpen && (
         // 파라미터 보기 창 — 값 저장·flush 는 카드 안에 있던 때와 같다.
-        <div className="scene-comfynode-pop"
-          role="dialog" aria-label="파라미터 보기" onMouseDown={stop} onDoubleClick={stop}
-          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setParamsOpen(false); } }}>
+        <div ref={popRef} className={"scene-comfynode-pop" + (paramsPop === "pinned" ? " pinned" : "")}
+          role="dialog" aria-label="파라미터 보기" onMouseEnter={popIn} onMouseLeave={popOut} onMouseDown={stop} onDoubleClick={stop}
+          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setParamsPop("closed"); } }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget) && !popHover.current) setParamsPop((state) => state === "hover" ? "closed" : state);
+          }}>
           <div className="scene-comfynode-pophd">
             <b>파라미터 보기 {params.length}</b>
-            <button aria-pressed aria-label="파라미터 보기 닫기(⚙)" title="파라미터 보기 — 누르면 닫음"
-              onClick={(event) => { event.stopPropagation(); setParamsOpen(false); }}>⚙</button>
-            <button aria-label="파라미터 보기 닫기" onClick={(event) => { event.stopPropagation(); setParamsOpen(false); }}>✕</button>
+            <button aria-pressed={paramsPop === "pinned"} aria-label="파라미터 보기 고정"
+              title={paramsPop === "pinned" ? "고정됨 — 누르면 풂" : "고정 — 마우스를 떼도 남음"}
+              onClick={(event) => { event.stopPropagation(); togglePin(); }}>⚙</button>
+            {paramsPop === "pinned" && (
+              <button aria-label="파라미터 보기 닫기" onClick={(event) => { event.stopPropagation(); setParamsPop("closed"); }}>✕</button>
+            )}
           </div>
           <div className="scene-comfynode-params">
             {params.map((p) => {

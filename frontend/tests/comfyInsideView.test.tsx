@@ -80,7 +80,7 @@ function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = w
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
 
-it("파라미터 보기는 머리줄 ⚙ 를 눌렀을 때만 열린다 — 마우스를 올려선 안 열림·⚙ 그대로, 다시 누르기·창 ⚙·✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
+it("파라미터 보기 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르면 고정되고 ⚙ 라임, ✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramValues: { "1|seed": 7 },
     params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
   const outer = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"] .scene-comfynode')!;
@@ -94,28 +94,33 @@ it("파라미터 보기는 머리줄 ⚙ 를 눌렀을 때만 열린다 — 마�
   expect(outer.querySelector(".scene-comfynode-paramrow")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
   expect(gear().textContent).toBe("⚙");
   expect(gear().getAttribute("aria-label")).toBe("파라미터 보기 1");
-  hover(outer, true); hover(gear(), true); await wait(400);
-  expect(pop()).toBeNull(); // 올리기만 해서는 안 열린다
-  expect(gear().getAttribute("aria-expanded")).toBe("false"); // ⚙ 도 눌린 표시가 아님
-  click(gear());
+  hover(outer, true); await wait(220);
+  expect(pop()).not.toBeNull(); // 올리면 잠깐 보인다
   expect(pop()!.getAttribute("aria-label")).toBe("파라미터 보기");
   expect(pop()!.querySelector(".scene-comfynode-pophd b")!.textContent).toBe("파라미터 보기 1");
-  expect(gear().getAttribute("aria-expanded")).toBe("true");
-  hover(outer, false); await wait(400);
-  expect(pop()).not.toBeNull(); // 누른 창은 마우스가 벗어나도 남는다
+  expect([gear().getAttribute("aria-expanded"), gear().getAttribute("aria-pressed")]).toEqual(["true", "false"]); // ⚙ 는 라임 아님(고정 때만)
+  hover(outer, false); await wait(380);
+  expect(pop()).toBeNull(); // 벗어나면 닫힌다
+  hover(outer, true); await wait(220);
+  const number = pop()!.querySelector<HTMLInputElement>('input[type="number"]')!;
+  act(() => number.focus());
+  hover(outer, false); await wait(380);
+  expect(pop()).not.toBeNull(); // 창 안에 초점이 있으면 안 닫힌다
+  act(() => number.blur());
   click(gear());
-  expect(pop()).toBeNull(); // 다시 누르면 닫힘
-  click(gear());
+  expect(pop()!.classList.contains("pinned")).toBe(true);
+  expect(gear().getAttribute("aria-pressed")).toBe("true"); // 누르면 고정 — ⚙ 라임
+  const pin = pop()!.querySelector<HTMLElement>('[aria-label="파라미터 보기 고정"]')!;
+  expect([pin.textContent, pin.getAttribute("aria-pressed")]).toEqual(["⚙", "true"]);
+  hover(outer, false); await wait(380);
+  expect(pop()).not.toBeNull(); // 고정은 벗어나도 남는다
   act(() => { pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-  expect(pop()).toBeNull();
-  click(gear());
-  const popGear = pop()!.querySelector<HTMLElement>('[aria-label="파라미터 보기 닫기(⚙)"]')!;
-  expect([popGear.textContent, popGear.getAttribute("aria-pressed")]).toEqual(["⚙", "true"]); // 창 머리 ⚙ = 열림 표시, 누르면 닫힘
-  click(popGear);
   expect(pop()).toBeNull();
   click(gear());
   click(pop()!.querySelector('[aria-label="파라미터 보기 닫기"]')!);
   expect(pop()).toBeNull();
+  expect(rule('.scene-comfynode-gear[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/); // 라임 = 고정 때만
+  expect(rule('.scene-comfynode-gear[aria-expanded="true"]')).toBe("");
   act(() => actions.current?.flushPending());
   expect(saved).not.toHaveBeenCalled(); // 열고 닫기만으로 저장되지 않는다
 });
@@ -147,7 +152,7 @@ it("카드 밑 묶음 — Generate 막대는 제 크기, 조절 칸 창은 막�
   const below = () => comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-below");
   expect(below()).toBeNull(); // 고르지 않았고 창도 닫힘 — 아무것도 없음
   click(comfy.querySelector(".scene-comfynode-gear")!);
-  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop"]);
+  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop pinned"]);
   expect(below()!.querySelector(".scene-cardgen-bar")!.getAttribute("aria-hidden")).toBe("true");
   act(() => {
     comfy.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
@@ -321,7 +326,7 @@ it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는
 const row = (key: string) => inside()!.querySelector<HTMLElement>(`[data-param-key="${key}"]`)!;
 const dot = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-dot")!;
 const valueButton = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-value")!;
-/** 바깥 카드의 파라미터는 카드 밑 '파라미터 보기' 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 연다(11-27). */
+/** 바깥 카드의 파라미터는 카드 밑 '파라미터 보기' 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 고정해 연다(11-27). */
 function openParams() {
   if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-gear")!);
 }

@@ -1045,7 +1045,8 @@
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
 /* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). 아래 줄은 '안에서 고친 값' 이 있을 때만. */
 .scene-comfynode-paramrow { display: flex; align-items: center; gap: 6px; min-height: 24px; flex-wrap: wrap; }
-.scene-comfynode-gear[aria-expanded="true"] { border-color: var(--pc); color: var(--pc); }
+/* 머리줄 ⚙ 라임 = 고정했을 때만(Jay 11-27) — 올려서 잠깐 보일 때(aria-expanded 만 참)는 그대로 */
+.scene-comfynode-gear[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
 /* API 단추 — 카드 밖 오른쪽 위, 이름표·결과 배지와 같은 줄(Jay 11-27). 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다. */
 .scene-comfynode-apiout {
   position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 12;
