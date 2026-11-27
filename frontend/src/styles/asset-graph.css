@@ -32,6 +32,14 @@
   background: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.55) 0 4px, rgba(255, 255, 255, 0.1) 4px 5px, transparent 5px 14px);
 }
 .agv .agv-card.deactivated .ep-cap { z-index: 2; } /* 빗금 위로 — 이름은 읽히게 */
+/* S·T·C 표시 끔(조절판, Jay 11-27 시안 v3) — 단추 대신 왼쪽 위 S·T·C 자리 원, 켜진 것만 색(나머지 자리는 안 보임). 색 = 격자 단추와 같은 값
+   (켬 --accent · 안 읽은 코멘트 .card-cm.alert #f5a623), 테두리 = 단추 바탕 rgba(12,13,17,.82) — 밝은 그림 위에서도 보이게 */
+.agv-dots { position: absolute; top: 9px; left: 9px; z-index: 4; display: flex; gap: 5px; pointer-events: none; }
+.agv-dots i { display: block; width: 10px; height: 10px; border-radius: 50%; visibility: hidden; }
+.agv-dots i.on, .agv-dots i.alert, .agv-dots i.read { visibility: visible; box-shadow: 0 0 0 2px rgba(12, 13, 17, 0.82); }
+.agv-dots i.on { background: var(--accent); }
+.agv-dots i.alert { background: #f5a623; box-shadow: 0 0 0 2px rgba(12, 13, 17, 0.82), 0 0 7px rgba(245, 166, 35, 0.65); }
+.agv-dots i.read { background: rgba(255, 255, 255, 0.78); }
 /* 새로 들어온 레퍼런스(Jay 11-26) — 라임 테 + 오른쪽 위 NEW. 고른 표시(라임 테 + 빛)와 헷갈리지 않게 빛 없이 얇게 */
 .agv .cut-card.ep-card.agv-card.fresh:not(.sel) { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0, 0, 0, 0.45); }
 .agv .agv-card .agv-new {
@@ -92,6 +100,13 @@
   background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); color: #b9bdc7; font-size: 12px;
 }
 .agv-restore b { color: #e8eaee; }
+/* 카드를 끄는 동안 — 판 밖으로 끌면 원본 끌어내기(Jay 11-27): 위 가운데 안내 · 끌어낼 수 있으면 판 테두리 라임 */
+.agv-drag-hint { left: 50%; transform: translateX(-50%); white-space: nowrap; border-color: rgba(var(--accent-rgb), 0.5); }
+.agv.agv-export { box-shadow: inset 0 0 0 2px rgba(var(--accent-rgb), 0.55); }
+/* 카드 우클릭 메뉴 — 크게 보기 우클릭 메뉴(.preview-menu, assets.css) 모양 + 위에 카드 이름(Jay 11-27) */
+.agv-card-menu { z-index: 1000; min-width: 220px; }
+.agv-card-menu .folder-ctx-name { padding: 4px 8px 6px; }
+.agv-card-menu .folder-ctx-name small { font-weight: 500; font-size: inherit; color: var(--muted); }
 .agv-stat { position: absolute; left: 14px; bottom: 10px; z-index: 6; font-size: 12px; color: var(--agv-ink3); pointer-events: none; }
 .agv-stat b { color: var(--accent); }
 .agv-tagpop {
@@ -130,6 +145,11 @@
 .agv-row { display: flex; flex-direction: column; gap: 4px; color: var(--agv-ink2); }
 .agv-row small { color: var(--agv-ink3); font-size: 10.5px; }
 .agv-row.tg { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+/* 'S·T·C 표시'의 앞칸 — 폭은 겹쳐 둔 안 보이는 '파일명' 글자 폭, S·T·C 는 그 폭에 고르게(아래 '파일명 표시'·'텍스트 표시'와 '표시' 자리가 같다) */
+.agv-lab3 { display: inline-grid; vertical-align: top; }
+.agv-lab3 > * { grid-area: 1 / 1; }
+.agv-lab3 > .w { visibility: hidden; }
+.agv-lab3 > .s { display: flex; justify-content: space-between; }
 .agv-row.off { opacity: 0.35; }
 .agv-sl { display: flex; align-items: center; gap: 8px; }
 .agv-sl b { min-width: 40px; color: var(--agv-ink); font-weight: 600; font-variant-numeric: tabular-nums; font-size: 11.5px; }

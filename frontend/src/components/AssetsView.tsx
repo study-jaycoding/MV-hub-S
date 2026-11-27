@@ -40,7 +40,8 @@ import { graphCards } from "./assets/graph/assetGraphModel";
 import { assetFolderGroups, FOLDER_SORT_FIELDS } from "./assets/assetFolderGroups";
 import { useAssetFolderTabs, type AssetFolderLayout } from "./assets/useAssetFolderTabs";
 import { MountManager } from "./assets/MountManager";
-import { nativeDragBrowserSupported, setSingleFileDrag, startNativeAssetDrag } from "./assets/exportDrag";
+import { beginNativeAssetDrag, nativeDragBrowserSupported, setSingleFileDrag, startNativeAssetDrag } from "./assets/exportDrag";
+import type { SpotlightAssetDragItem } from "../lib/spotlightAssetRefs";
 import {
   EMPTY_ASSET_META,
   FOLDER_KIND_TONE,
@@ -375,6 +376,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   // Backspace 로 돌아온 폴더(Jay 2026-10-30) — 그 자리의 폴더 격자가 이 카드를 고른 채 서고, 아래 복원 뒤에 보이게 한 다음 비운다.
   const [backTo, setBackTo] = useState<{ key: string; path: string } | null>(null);
   const folderGridKey = `${project}|${dir}`;
+  // 그래프를 보고 돌아오면 그래프를 열기 직전 자리로(Jay 11-27) — 돌아오는 [전체]·[모음] 단추가 scrollKey(folderModePath)를 바꿔 저장된 자리가
+  //  안 맞을 수 있다. [그래프]를 누를 때 적고, 같은 폴더(place)·같은 보기(모음/전체)로 돌아올 때만 쓴다. 한 번 쓰면 버린다.
+  const graphBack = useRef<{ place: string; folders: boolean; top: number } | null>(null);
   useEffect(() => {
     const el = gridRef.current;
     if (!el) {
@@ -382,17 +386,20 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
       pendingTabScroll.current = null;
       return;
     }
-    if (pendingTabScroll.current === null && scrollRestored.current.key === scrollKey && scrollRestored.current.filled) return;
+    const back = graphBack.current;
+    graphBack.current = null;
+    const backTop = back && back.place === place && back.folders === showFolders ? back.top : null;
+    if (backTop === null && pendingTabScroll.current === null && scrollRestored.current.key === scrollKey && scrollRestored.current.filled) return;
     scrollRestored.current = { key: scrollKey, filled: files.length > 0 };
     const s = LS.loadJSON<{ key: string; top: number }>("scroll");
-    el.scrollTop = pendingTabScroll.current ?? (s && s.key === scrollKey ? s.top || 0 : 0);
+    el.scrollTop = pendingTabScroll.current ?? backTop ?? (s && s.key === scrollKey ? s.top || 0 : 0);
     pendingTabScroll.current = null;
     if (backTo?.key === folderGridKey) {
       [...el.querySelectorAll<HTMLElement>("[data-folder-path]")].find((card) => card.getAttribute("data-folder-path") === backTo.path)?.scrollIntoView?.({ block: "nearest" });
       setBackTo(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollKey, folderTabs.active, files.length]);
+  }, [scrollKey, folderTabs.active, files.length, graphMode]); // graphMode — 그래프에서 돌아온 새 격자도 맞춘다
 
   // scrollKey 가 바뀌면(폴더·레이아웃·검색·정렬 변경) 아직 안 터진 스크롤 저장 타이머를 취소한다.
   // 안 그러면 옛 클로저 타이머가 150ms 뒤 '옛 key + 변경 후 위치'를 저장해 복원이 어긋난다.
@@ -441,7 +448,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [scale, isList, files.length, showFolders, masonryOn]);
+    // graphMode — 그래프에 있는 동안엔 격자가 없어(el 없음) 1칸이 된다. 돌아온 새 격자를 다시 재야 한다(Jay 11-27 — 카드 한 장이 한 줄을 다 차지했다)
+  }, [scale, isList, files.length, showFolders, masonryOn, graphMode]);
   // 썸네일이 뜨면 그림 비율을 잰다(Masonry 만 — 어셋 파일에는 비율 정보가 없다). 여러 장이 떠도 한 프레임에 한 번 다시 짠다.
   const [ratioVersion, setRatioVersion] = useState(0);
   useEffect(() => {
@@ -468,7 +476,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
       el.removeEventListener("loadedmetadata", onLoad, true);
       cancelAnimationFrame(frame);
     };
-  }, [masonryOn, files, project]);
+  }, [masonryOn, files, project, graphMode]); // graphMode — 그래프에서 돌아온 새 격자에 다시 붙인다(위 칸 수 재기와 같은 이유)
   const masonryRowHeight = Math.round(MASONRY_ROW_HEIGHT * scale);
   const rowModel = useMemo(
     () => buildAssetRows(files, isList ? 1 : columns, groupByDate,
@@ -661,6 +669,21 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
       ),
     [],
   );
+
+  // 그래프 카드에서 격자와 같은 것(Jay 11-27) — 판 밖으로 끌기 = 같은 원본 끌기(고른 것·폴더 빼기는 그래프가 정해 넘긴다) · 우클릭 원본 복사·정보
+  const exportGraphDrag = useCallback((items: SpotlightAssetDragItem[]) => {
+    const cancel = beginNativeAssetDrag(projectRef.current, items);
+    if (cancel) cancelNativeDragRef.current = cancel;
+  }, []);
+  const copyGraphFiles = useCallback((paths: string[]) => {
+    void api.clipboardCopyFiles(projectRef.current, paths)
+      .then(({ count }) => flashMsg(count < paths.length
+        ? `${paths.length}개 중 ${count}개만 복사했습니다 — 한 번에 올릴 수 있는 수를 넘었거나, 올릴 수 없는 파일이 섞였습니다.`
+        : `원본 ${count}개를 복사했습니다 — 붙일 곳에서 Ctrl+V`))
+      .catch((err) => flashMsg(`클립보드 복사 실패: ${err?.message || err}`));
+  }, []);
+  const graphInfo = useCallback((node: AssetNode, x: number, y: number) =>
+    onInfo({ kind: "file", project: projectRef.current, node, meta: metaRef.current[node.path], x, y }), [onInfo]);
 
   const onAssetsImported = useCallback((targetProject: string) => refreshProjectData(targetProject, true), [refreshProjectData]);
   const {
@@ -1186,7 +1209,10 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
             canShowFolders={canShowFolders}
             onFolderModeChange={(value) => { setGraphView(false); setFolderMode(value); setFolderModePath(`${project}|${dir}`); setSelected(new Set()); setFocusIdx(-1); }}
             graphMode={graphMode}
-            onGraphModeChange={isResolveLibraryRoot ? undefined : (value) => { setGraphView(value); setSelected(new Set()); setFocusIdx(-1); }}
+            onGraphModeChange={isResolveLibraryRoot ? undefined : (value) => {
+              if (value && !graphMode) graphBack.current = gridRef.current ? { place, folders: showFolders, top: gridRef.current.scrollTop } : null;
+              setGraphView(value); setSelected(new Set()); setFocusIdx(-1);
+            }}
             onToggleColor={toggleColor}
             grayOn={grayOn}
             onToggleGray={() => setGrayOn((v) => !v)}
@@ -1286,7 +1312,10 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               onAddTags={(paths, names) => { if (paths.length) bulkTagAdd(paths[0], names, paths); }}
               onRemoveTags={(paths, names) => { if (paths.length) bulkTagRemove(paths[0], names, paths); }}
               disabled={disabledAssets} onColor={colorAssets} onToggleDisabled={toggleDisabledAssets} onSource={sourceAssets}
-              onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree} />
+              onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree}
+              onExportDrag={nativeDragAvailable ? exportGraphDrag : undefined} onInfo={graphInfo} onCopyFiles={copyGraphFiles}
+              // 썸네일 폭 = 그 자리 격자와 같게(Jay 11-27 A안) — 모음 = AssetFolderGrid 표지·직접 파일의 512, 전체 = 격자 칸(AssetCell)과 같은 계산
+              thumbPx={showFolders ? 512 : assetCellThumbPx(scale, isList, masonryOn)} />
           ) : showFolders ? (
             <AssetFolderGrid key={folderGridKey} project={project} groups={visibleGroups}
               directFiles={folderGroups.directFiles} initialSelected={backTo?.key === folderGridKey ? backTo.path : null}

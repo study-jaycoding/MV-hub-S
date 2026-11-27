@@ -10,6 +10,7 @@ export interface GraphSettings {
   linkKeywords: boolean;
   keywordCount: number; // 1~40, 0 = 전부
   groupBy: GraphGroupBy;
+  stcOn: boolean; // 파일 카드 S·T·C 단추 켜기/끄기(11-27 Jay) — 끄면 왼쪽 위 S·T·C 자리 원(켜진 것만 색)
   nameOn: boolean; // 카드 위 글자(이름·건수·분류) 켜기/끄기(11-26 Jay '파일명 표시')
   textOn: boolean; // 키워드·태그 글자 켜기/끄기(11-26 Jay — 전의 '텍스트 표시 시작점' 막대는 확대에 따라 보였다 안 보였다만 했다)
   textSize: number; // 0.5~3 — 키워드·태그·가운데 폴더 이름의 글자 크기
@@ -24,7 +25,7 @@ export interface GraphSettings {
 }
 
 export const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
-  depth: 2, linkKeywords: true, keywordCount: 6, groupBy: "keyword", nameOn: true, textOn: true, textSize: 1, linkWidth: 1,
+  depth: 2, linkKeywords: true, keywordCount: 6, groupBy: "keyword", stcOn: true, nameOn: true, textOn: true, textSize: 1, linkWidth: 1,
   center: 0.5, repel: 10, linkStrength: 1, linkDistance: 250, forceOn: true, panelOpen: true,
   sections: { connect: true, display: true, force: true },
 };
@@ -61,6 +62,7 @@ export function parseGraphSettings(raw: unknown): GraphSettings {
     linkKeywords: bool(raw.linkKeywords, d.linkKeywords),
     keywordCount: Math.round(count),
     groupBy: raw.groupBy === "tag" ? "tag" : "keyword",
+    stcOn: bool(raw.stcOn, d.stcOn),
     nameOn: bool(raw.nameOn, d.nameOn),
     textOn: bool(raw.textOn, d.textOn),
     textSize: num(raw.textSize, 0.5, 3, d.textSize),

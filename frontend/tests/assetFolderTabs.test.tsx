@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ assetProjects: vi.fn(), assetTree: vi.fn(), as
 vi.mock("../src/api", () => ({ api: new Proxy({
   ...mocks,
   assetFileUrl: (_project: string, path: string) => `/files/${path}`,
-  assetThumbUrl: (_project: string, path: string) => `/thumbs/${path}`,
+  assetThumbUrl: (_project: string, path: string, width?: number) => `/thumbs/${path}?w=${width}`, // 폭까지 — 그래프·격자가 같은 주소를 쓰는지 본다
 }, { get: (target, name: string) => target[name as keyof typeof target] ?? (() => new Promise(() => {})) }) }));
 vi.mock("virtua", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
@@ -116,6 +116,86 @@ it("[그래프]는 직전의 모음/전체를 따른다 — 전체에서 가면 
     await click(seg("모음"));
     await click(seg("그래프"));
     expect(graphIds()).toEqual(["assets/BG", "assets/CH"]);
+  } finally {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  }
+});
+
+it("그래프에서 검색·폴더 이동으로 파일 수가 바뀐 뒤 [전체]로 돌아와도 격자는 여러 칸이다(Jay 11-27 — 카드 한 장이 한 줄을 다 차지했다)", async () => {
+  // 그래프에 있는 동안 칸 수를 다시 재면 격자가 없어 1칸이 되는데, [전체]로 돌아올 때 다시 재지 않았다
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  try {
+    await mount();
+    const seg = (name: string) => [...host.querySelectorAll(".lib-cut-seg button")].find((el) => el.textContent === name)!;
+    const firstRow = () => host.querySelector(".assets-virtual .asset-vrow-grid")?.querySelectorAll(".asset-cell").length ?? 0;
+    await click(seg("전체"));
+    expect(firstRow()).toBe(4); // 1200px 에 네 장 모두 한 줄
+    await click(seg("그래프"));
+    await search("c"); // beach.png · c.png — 그래프에 있는 동안 파일 수가 바뀐다
+    await click(seg("전체"));
+    expect(firstRow()).toBe(2);
+  } finally {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  }
+});
+
+it("그래프 카드 썸네일은 그 자리 격자와 같은 주소(같은 폭)다 — 전체 = 격자 칸, 모음 = 폴더 표지 512, 320 은 쓰지 않는다(Jay 11-27 A안)", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  const seg = (name: string) => [...host.querySelectorAll(".lib-cut-seg button")].find((el) => el.textContent === name)!;
+  const src = (selector: string) => host.querySelector<HTMLImageElement>(selector)?.getAttribute("src") ?? null;
+  try {
+    await mount();
+    await click(seg("전체"));
+    const grid = src('.assets-virtual .asset-cell img[alt="beach.png"]');
+    expect(grid).toMatch(/assets\/BG\/beach\.png\?w=(256|512)$/);
+    await click(seg("그래프"));
+    expect(src('[data-graph-card="assets/BG/beach.png"] img')).toBe(grid);
+    await click(seg("모음"));
+    const cover = src('[data-folder-path="assets/BG"] .ep-cover img');
+    expect(cover).toBe("/thumbs/assets/BG/beach.png?w=512");
+    await click(seg("그래프"));
+    expect(src('[data-graph-card="assets/BG"] img')).toBe(cover);
+    expect([...host.querySelectorAll<HTMLImageElement>("[data-graph-card] img")].some((img) => img.getAttribute("src")?.endsWith("w=320"))).toBe(false);
+  } finally {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  }
+});
+
+it("그래프를 보고 같은 폴더의 같은 보기로 돌아오면 그래프를 열기 직전 스크롤 자리다 — 돌아오는 [전체] 단추가 보기 기억 열쇠를 바꿔도(Jay 11-27)", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  const scrollTo = async (el: HTMLElement, top: number) => {
+    el.scrollTop = top;
+    await act(async () => { el.dispatchEvent(new Event("scroll", { bubbles: true })); await new Promise((resolve) => setTimeout(resolve, 180)); });
+  };
+  const seg = (name: string) => [...host.querySelectorAll(".lib-cut-seg button")].find((el) => el.textContent === name)!;
+  try {
+    await mount();
+    await click(seg("전체"));
+    await scrollTo(host.querySelector<HTMLElement>(".assets-virtual")!, 120);
+    await click(seg("그래프"));
+    expect(host.querySelector(".assets-virtual")).toBeNull();
+    await click(seg("전체"));
+    expect(host.querySelector<HTMLElement>(".assets-virtual")!.scrollTop).toBe(120);
+    await click(seg("모음"));
+    await scrollTo(host.querySelector<HTMLElement>(".assets-folder-grid")!, 155);
+    await click(seg("그래프"));
+    await click(seg("모음"));
+    expect(host.querySelector<HTMLElement>(".assets-folder-grid")!.scrollTop).toBe(155);
+    // 하위 폴더가 없는 폴더(전체가 기본) — 돌아오는 [전체] 단추가 처음으로 보기를 적어 열쇠가 바뀐다
+    act(() => root.unmount()); root = createRoot(host);
+    localStorage.clear();
+    localStorage.setItem("ch.assets.dir", "assets/CH/매튜");
+    await mount();
+    await scrollTo(host.querySelector<HTMLElement>(".assets-virtual")!, 90);
+    await click(seg("그래프"));
+    await click(seg("전체"));
+    expect(host.querySelector<HTMLElement>(".assets-virtual")!.scrollTop).toBe(90);
   } finally {
     delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
     delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;

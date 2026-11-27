@@ -4,11 +4,14 @@
 //   카드 두 번 클릭 = 폴더 들어가기/파일 크게 보기 · 키워드·태그 클릭 = 이어진 카드만 남기고 흐리게(Ctrl/Shift = 여럿, 다시 누르기·빈 곳·Esc = 풀기) · # = 고른 카드에 태그 ·
 //   키워드·태그 끌기 = 그 점에 속한(주 이음) 카드와 같이 옮기기 · Ctrl+Z / Ctrl+Shift+Z·Ctrl+Y = 조절판 값·옮긴 자리 되돌리기/다시 하기 ·
 //   A 누른 채 왼쪽 끌기 = 고른 카드(없으면 누른 키워드·태그의 카드)를 끄는 방향으로 한 줄 정리(후디니식) ·
-//   H(자동 정렬, 캔버스와 같은 지정) = 고른 것 둘레로 정렬 · I = 고른 카드 안으로 · U = 한 단계 밖으로 · 가운데 누르기 = 키워드·태그만 또렷하게(Jay 11-26).
+//   H(자동 정렬, 캔버스와 같은 지정) = 고른 것 둘레로 정렬 · I = 고른 카드 안으로 · U = 한 단계 밖으로 · 가운데 누르기 = 키워드·태그만 또렷하게(Jay 11-26) ·
+//   카드를 판 밖으로 끌기 = 원본 끌어내기(캔버스·프롬프트·바탕화면) · 카드 우클릭 = 크게 보기·정보·원본 복사·원본 위치·다운로드 · Ctrl+A = 전부 고르기(Jay 11-27).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../../api";
-import { clampMenuPosition, FOLDER_MENU_W, folderMenuHeight } from "../../../lib/folderContextMenu";
+import { downloadOne } from "../../../lib/download";
+import { clampMenuPosition } from "../../../lib/folderContextMenu";
+import type { SpotlightAssetDragItem } from "../../../lib/spotlightAssetRefs";
 import { useT } from "../../../lib/i18n";
 import { reportSourceLocationError } from "../../../lib/sourceLocationFeedback";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
@@ -57,6 +60,14 @@ export interface AssetGraphViewProps {
   onComment?: (path: string) => void;
   /** 폴더 내용(어셋 창이 읽은 트리) — 이것이 바뀌며 처음 보는 카드가 생기면 새 레퍼런스(필터로 다시 보이는 카드는 아니다). Jay 11-26 */
   treeKey?: unknown;
+  // 격자 카드에서 되던 것(Jay 11-27 J1~J5)
+  /** 카드를 판 밖으로 끌면 원본 끌기(허브 Windows 끌기) — 허브가 열 수 있을 때만 준다. 없으면 끌어내기 대신 '격자에서' 안내(J3) */
+  onExportDrag?: (items: SpotlightAssetDragItem[]) => void;
+  onInfo?: (file: AssetNode, x: number, y: number) => void;
+  onCopyFiles?: (paths: string[]) => void; // 원본 복사(허브 파일 클립보드) — 붙일 곳에서 Ctrl+V
+  /** 카드 썸네일 폭 = 그 자리 격자가 같은 파일에 쓰는 폭(Jay 11-27 A안) — 전엔 320 고정이라 격자(256/512)와 주소가 달라 서버가 새로 줄이고 캐시도 따로였다.
+   *  없으면 256(서버가 미리 굽는 폭 — backend thumbs.THUMB_WIDTHS) */
+  thumbPx?: number;
 }
 
 const CARD_BASE_W = 170;
@@ -72,7 +83,8 @@ const ALIGN_GAP = 16;
 
 type Press =
   | { kind: "pan"; id: number; sx: number; sy: number; vx: number; vy: number }
-  | { kind: "card"; id: number; cardId: string; sx: number; sy: number; ox: number; oy: number; bx: number; by: number; moved: boolean; additive: boolean; group: string[] | null }
+  // box = 누를 때 잰 판의 화면 사각형 — 끄는 커서가 그 밖으로 나가면 끌어내기(이동마다 재지 않는다)
+  | { kind: "card"; id: number; cardId: string; sx: number; sy: number; ox: number; oy: number; bx: number; by: number; moved: boolean; additive: boolean; group: string[] | null; box: Box }
   | { kind: "anchor"; id: number; anchorId: string; sx: number; sy: number; wx: number; wy: number; moved: boolean; additive: boolean }
   | { kind: "marquee"; id: number; sx: number; sy: number; x: number; y: number; additive: boolean; moved: boolean }
   | { kind: "align"; id: number; sx: number; sy: number; ref: string; targets: string[]; way: string; dots: boolean } // dots = 점(키워드·태그)을 줄 세운다
@@ -97,6 +109,20 @@ const isDiveKey = (e: KeyboardEvent, letter: "i" | "u") => !e.ctrlKey && !e.meta
 /** 원본 위치 열기는 이 PC 에서 띄운 앱에서만 — 원격 접속이면 서버 PC 의 탐색기가 열린다(어셋 폴더 트리 메뉴와 같은 기준, 최종 판정은 백엔드 로컬 가드) */
 const canOpenFolder = () => ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 const isMarkKey = (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.toLowerCase() in ASSET_COLOR_BY_KEY || /^[dsc]$/i.test(e.key));
+/** Ctrl+A = 보이는 카드 전부 고르기(격자와 같다, Jay 11-27) — 한글 입력 상태도 물리 키로 */
+const isSelectAllKey = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "a" || e.code === "KeyA");
+type Box = { left: number; top: number; right: number; bottom: number };
+const outsideBox = (box: Box, x: number, y: number) => x < box.left || x > box.right || y < box.top || y > box.bottom;
+const CARD_MENU_W = 240;
+const CARD_MENU_ROW_H = 32;
+const menuIcon = (d: string) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+const MENU_ICON = {
+  open: menuIcon("M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"),
+  info: menuIcon("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 11v6M12 7.5v.5"),
+  copy: menuIcon("M10 8h10v12H10zM16 8V4H4v12h4"),
+  folder: menuIcon("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
+  download: menuIcon("M12 4v11M7 10l5 5 5-5M5 20h14"),
+};
 
 /** H(자동 정렬) — center 를 가운데 칸으로 두고 카드 칸(cellW×cellH) 격자의 고리마다(안쪽부터 8·16·24…칸) 둘러 놓는다(Jay 11-26
  *  "선택한 것을 기준으로 주변으로"). 가까이 있던 카드가 안쪽 고리, 고리 안에서는 지금 방향 순서(12시부터 시계 방향) — 선이 덜 엇갈린다.
@@ -207,9 +233,11 @@ function paintEdges(root: HTMLElement, at: GraphLayout) {
 type CardOp = (id: string) => void;
 const stopPress = (e: { stopPropagation: () => void }) => e.stopPropagation(); // 단추 누르기가 카드 고르기·끌기로 가지 않게
 
-const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, tone, sel, dim, dragging, title, unit, meta, off, onS, onT, onC, fresh }: {
+const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, thumbPx, tone, sel, dim, dragging, title, unit, meta, off, onS, onT, onC, dots, fresh }: {
   card: GraphCard; project: string; x: number; y: number; w: number; tone?: string; sel: boolean; dim: boolean; dragging: boolean; title: string; unit: string;
+  thumbPx: number; // 썸네일 폭 = 그 자리 격자가 같은 파일에 쓰는 폭(AssetsView 가 넘김) — 같은 주소라 서버가 미리 구운 판·브라우저 캐시를 같이 쓴다
   meta?: AssetMeta; off?: boolean; onS?: CardOp; onT?: CardOp; onC?: CardOp; // 파일 카드만 — 격자 카드(AssetCell)의 S·T·C·컬러 띠·비활성과 같다
+  dots?: boolean; // 조절판 'S·T·C 표시' 끔(Jay 11-27) — 단추 대신 S·T·C 자리 원, 켜진 것만 색
   fresh?: boolean; // 새로 들어온 레퍼런스 — NEW(누르거나 폴더를 다시 열 때까지)
 }) {
   const cover = card.kind === "folder" ? card.group.files[0] : card.file;
@@ -219,7 +247,12 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, tone
     className={"cut-card ep-card ep-grid assets-folder-card agv-card" + (sel ? " sel" : "") + (dim ? " dim" : "") + (dragging ? " dragging" : "") + (off ? " deactivated" : "") + (fresh ? " fresh" : "")}
     style={{ left: x, top: y, width: w, ...(tone && !sel ? { borderColor: tone, boxShadow: `0 0 0 1.5px ${tone}88, 0 6px 18px rgba(0,0,0,.45)` } : {}) }}
     title={title}>
-    {meta && <div className="card-tl" onPointerDown={stopPress} onDoubleClick={stopPress}>
+    {meta && dots && <div className="agv-dots" aria-hidden="true">
+      <i className={meta.is_source ? "on" : undefined} />
+      <i className={meta.tags.length ? "on" : undefined} />
+      <i className={meta.has_unread ? "alert" : meta.comment_count ? "read" : undefined} />
+    </div>}
+    {meta && !dots && <div className="card-tl" onPointerDown={stopPress} onDoubleClick={stopPress}>
       <button type="button" className={"card-sf" + (meta.is_source ? " on" : "")} onClick={tap(onS)}
         title={meta.is_source ? `소스: @${meta.source_name || ""} · 클릭=해제` : "소스로 등록 (s)"}>S</button>
       <button type="button" className={"card-cm" + (meta.tags.length ? " on" : "")} onClick={tap(onT)}
@@ -229,7 +262,7 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, tone
     </div>}
     <span className="ep-cover">
       {cover && cover.type !== "audio"
-        ? <MediaThumbnail thumb={api.assetThumbUrl(project, cover.path, 320, cover.version)} isVideo={false} alt={cover.name}
+        ? <MediaThumbnail thumb={api.assetThumbUrl(project, cover.path, thumbPx, cover.version)} isVideo={false} alt={cover.name}
             fallback={<span className="assets-folder-placeholder"><FolderIcon /></span>} />
         : <span className="assets-folder-placeholder"><FolderIcon width={36} height={30} /></span>}
       {card.kind === "folder"
@@ -243,7 +276,7 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, tone
 });
 
 export function AssetGraphView(props: AssetGraphViewProps) {
-  const { project, place, store, centerLabel, dirSegments, cards, meta, scale, fit, tagResetSignal } = props;
+  const { project, place, store, centerLabel, dirSegments, cards, meta, scale, fit, tagResetSignal, thumbPx = 256 } = props;
   const t = useT();
   const boxRef = useRef<HTMLDivElement>(null);
   const [settings, setSettingsState] = useState<GraphSettings>(() => readGraphSettings(store));
@@ -537,15 +570,15 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         const p = drag && drag.id === card.id ? drag : layout.cards.get(card.id);
         if (!p) return null;
         const anchor = isTag ? anchorById.get(home.get(card.id) ?? "") : undefined;
-        return <GraphCardItem key={card.id} card={card} project={project} x={p.x - cardW / 2} y={p.y - cardH / 2} w={cardW}
+        return <GraphCardItem key={card.id} card={card} project={project} x={p.x - cardW / 2} y={p.y - cardH / 2} w={cardW} thumbPx={thumbPx}
           tone={anchor && anchor.id !== NONE_ANCHOR_ID ? anchor.color : undefined} sel={picked.has(card.id)} dim={!!lit && !lit.has(card.id)}
           dragging={drag?.id === card.id || !!grouped?.has(card.id)} title={card.kind === "folder" ? `${card.group.folder.path} — ${openHint}` : card.file.name} unit={unit}
-          {...(card.kind === "file" ? { meta: meta[card.id] ?? EMPTY_ASSET_META, off: !!disabled?.has(card.id), onS: onCardS, onT: onCardT, onC: onCardC } : {})}
+          {...(card.kind === "file" ? { meta: meta[card.id] ?? EMPTY_ASSET_META, off: !!disabled?.has(card.id), onS: onCardS, onT: onCardT, onC: onCardC, dots: !settings.stcOn } : {})}
           fresh={fresh.has(card.id)} />;
       })}
     </>;
   }, [model, shownLayout, anchorById, lit, liveSelected, centerOn, textSize, picked, drag, anchorDrag, groupDrag, staticLinks, home, isTag, settings.linkWidth, cardW, cardH, centerLabel, cards.length, project, t,
-    meta, disabled, onCardS, onCardT, onCardC, fresh]);
+    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx]);
 
   // 장력·정렬(H·A)·놓기·되돌리기로 배치가 바뀌면 지금 보이는 자리 → 새 자리로 미끄러진다. 끄는 중(미리 보기)엔 곧장 따라가고,
   //  미끄러지는 중에 끌기를 시작하거나 배치가 또 바뀌면 그 자리에서 이어 간다.
@@ -701,6 +734,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (live.length >= 2) return live;
     return model.cards.filter((c) => liveSelected.includes(home.get(c.id) ?? "") && layout.cards.has(c.id)).map((c) => c.id);
   };
+  // 끌어내기·원본 복사에 실을 파일 — 폴더 카드는 뺀다(허브 원본 끌기는 파일만 받는다, Jay J2). 순서 = 보이는 카드 순서(격자처럼)
+  const exportItems = (ids: string[]): SpotlightAssetDragItem[] => {
+    const wanted = new Set(ids);
+    return model.cards.flatMap((c) => (c.kind === "file" && wanted.has(c.id)
+      ? [{ project, path: c.file.path, name: c.file.name, type: c.file.type }] : []));
+  };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -733,8 +772,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         // 고른 카드(2장 이상) 중 하나를 잡으면 고른 카드 전부를 같이 끈다(Jay 11-26 — 전에는 잡은 한 장만 움직였다). 고르지 않은 카드는 그 한 장만.
         const live = [...picked].filter((cardId) => layout.cards.has(cardId));
         const group = picked.has(id) && live.length >= 2 ? live : null;
+        const r = boxRef.current!.getBoundingClientRect();
         press.current = { kind: "card", id: e.pointerId, cardId: id, sx: e.clientX, sy: e.clientY, ox: world.x - pos.x, oy: world.y - pos.y,
-          bx: pos.x, by: pos.y, moved: false, additive, group };
+          bx: pos.x, by: pos.y, moved: false, additive, group, box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } };
       } else if (anchorEl) {
         const world = toWorld(e.clientX, e.clientY);
         press.current = { kind: "anchor", id: e.pointerId, anchorId: anchorEl.dataset.graphAnchor!, sx: e.clientX, sy: e.clientY, wx: world.x, wy: world.y, moved: false, additive };
@@ -757,6 +797,19 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       if (!p.moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < DRAG_PX) return;
       if (!p.moved) { e.currentTarget.setPointerCapture?.(e.pointerId); holdView(); }
       p.moved = true;
+      if (p.kind === "card" && props.onExportDrag && outsideBox(p.box, e.clientX, e.clientY)) {
+        const items = exportItems(p.group ?? [p.cardId]);
+        if (items.length) {
+          // 판 밖 = 끌어내기(Jay 11-27 J1) — 끄는 상태를 여기서 비우고 카드는 제자리(고정 안 함). 원본 끌기가 마우스를 가져가 pointerup 이
+          //  안 올 수 있다 — 남겨 두면 놓은 뒤 마우스를 움직일 때 카드가 따라온다(마우스 pointerId 는 늘 같다).
+          press.current = null;
+          setDrag(null);
+          setGroupDrag(null);
+          e.currentTarget.releasePointerCapture?.(e.pointerId);
+          props.onExportDrag(items);
+          return;
+        }
+      }
       const world = toWorld(e.clientX, e.clientY);
       if (p.kind === "card" && p.group) setGroupDrag({ ids: p.group, dx: world.x - p.ox - p.bx, dy: world.y - p.oy - p.by });
       else if (p.kind === "card") setDrag({ id: p.cardId, x: world.x - p.ox, y: world.y - p.oy });
@@ -879,9 +932,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     else props.onPreview(card.file);
   };
 
-  // 카드 오른쪽 누르기 = 그 카드를 고르고 그 자리에 '원본 위치 열기'(Jay 11-26 시안 — 어셋 폴더 트리 우클릭 메뉴와 같은 모양·닫기).
-  //  파일 카드는 탐색기에서 그 파일을 골라 열고 폴더 카드는 그 폴더를 연다. 점·빈 곳·원격 접속은 지금처럼(브라우저 메뉴).
-  const [cardMenu, setCardMenu] = useState<{ path: string; name: string; x: number; y: number } | null>(null);
+  // 카드 오른쪽 누르기 = 그 카드를 고르고 그 자리에 목록 메뉴(Jay 11-27 J4 — 격자 카드 단추 ⓘ·📋·📂·⤓ 를 모은 것, 크게 보기 우클릭 메뉴 모양).
+  //  파일 = 크게 보기·정보·원본 복사(고른 파일 전부)·원본 위치 열기·다운로드, 폴더 = 들어가기·원본 위치 열기. 원본 위치는 이 PC 앱에서만. 점·빈 곳은 브라우저 메뉴.
+  const [cardMenu, setCardMenu] = useState<{ card: GraphCard; copy: string[]; x: number; y: number } | null>(null);
   const cardMenuRef = useRef<HTMLDivElement>(null);
   const closeCardMenu = (refocus: boolean) => {
     setCardMenu(null);
@@ -892,11 +945,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const onContextMenu = (e: React.MouseEvent) => {
     const cardEl = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-card]");
     const card = cardEl && model.cards.find((c) => c.id === cardEl.dataset.graphCard);
-    if (!card || !canOpenFolder()) return;
+    if (!card) return;
     e.preventDefault();
+    const group = picked.has(card.id) ? [...picked] : [card.id];
     if (!picked.has(card.id)) setPicked(new Set([card.id]));
     setFocusCard(card.id);
-    setCardMenu({ path: card.id, name: card.kind === "folder" ? card.name : card.file.name, x: e.clientX, y: e.clientY });
+    setCardMenu({ card, copy: exportItems(group).map((item) => item.path), x: e.clientX, y: e.clientY });
   };
 
   // 키 — Esc = 태그 입력 닫기 → 고른 점 풀기 → 고른 카드 풀기 · # = 고른 카드에 태그 · Ctrl+Z = 되돌리기 · Ctrl+Shift+Z·Ctrl+Y = 다시 하기 ·
@@ -906,6 +960,13 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (isAlignKey(e)) {
       if (!alignHeld) setAlignHeld(true);
       e.preventDefault();
+    } else if (isSelectAllKey(e)) {
+      const all = model.cards.map((c) => c.id);
+      if (!all.length) return;
+      e.preventDefault();
+      markKeyHandled(e);
+      setPicked(new Set(all));
+      setFocusCard((prev) => (prev && all.includes(prev) ? prev : all[all.length - 1]));
     } else if (isDiveKey(e, "i")) {
       // 고른 카드 = 마지막에 누른 카드(고른 것 중), 한 장만 골랐으면 그것
       const id = focusCard && picked.has(focusCard) ? focusCard : picked.size === 1 ? [...picked][0] : null;
@@ -964,7 +1025,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     }
   };
   useLooseKeys(boxRef, onKey, (e) => e.key === "Escape" || e.key === "#" || isUndoKey(e) || isAlignKey(e) || isDiveKey(e, "i") || isDiveKey(e, "u")
-    || matchShortcut(e, "boardArrange") || isMarkKey(e));
+    || matchShortcut(e, "boardArrange") || isMarkKey(e) || isSelectAllKey(e));
   // A 를 뗐다·창을 떠났다(떠난 사이에 뗀 키는 keyup 이 오지 않는다) — 초점이 어디에 있든 window 에서 받는다
   useEffect(() => {
     const up = (e: KeyboardEvent) => { if (e.key === "a" || e.key === "A" || e.code === "KeyA") setAlignHeld(false); };
@@ -994,8 +1055,26 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const labelsOn = settings.textOn; // 켜면 확대와 상관없이 늘 보인다(11-26 — 전에는 '텍스트 표시 시작점'으로 멀리서 숨겼다)
   const anchorCount = model.anchors.filter((a) => a.id !== NONE_ANCHOR_ID).length;
   const tagFocusPos = tagging ? cardPos(tagging.focus) : null;
+  // 카드를 끄는 동안 — 판 밖으로 끌면 끌어내기라는 안내(Jay 11-27). 끌어낼 수 있으면 판 테두리 라임
+  const movingIds = groupDrag?.ids ?? (drag ? [drag.id] : null);
+  const exportCount = movingIds ? exportItems(movingIds).length : 0;
+  const exportable = !!props.onExportDrag && exportCount > 0;
+  const menuRows: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void }[] = [];
+  if (cardMenu) {
+    const { card, copy, x, y } = cardMenu;
+    if (card.kind === "folder") menuRows.push({ key: "enter", label: t("들어가기"), icon: MENU_ICON.open, kbd: "I", run: () => props.onEnter(card.group.folder.path) });
+    else {
+      const file = card.file, { onInfo, onCopyFiles } = props;
+      menuRows.push({ key: "preview", label: t("크게 보기"), icon: MENU_ICON.open, kbd: "I", run: () => props.onPreview(file) });
+      if (onInfo) menuRows.push({ key: "info", label: t("정보"), icon: MENU_ICON.info, run: () => onInfo(file, x, y) });
+      if (onCopyFiles && copy.length) menuRows.push({ key: "copy", label: copy.length > 1 ? t("원본 복사 · {n}장").replace("{n}", String(copy.length)) : t("원본 복사"),
+        icon: MENU_ICON.copy, kbd: t("붙이기 Ctrl+V"), run: () => onCopyFiles(copy) });
+    }
+    if (canOpenFolder()) menuRows.push({ key: "reveal", label: t("원본 위치 열기"), icon: MENU_ICON.folder, run: () => { api.revealAsset(project, card.id).catch(reportSourceLocationError); } });
+    if (card.kind === "file") menuRows.push({ key: "download", label: t("다운로드"), icon: MENU_ICON.download, run: () => { void downloadOne(api.assetFileUrl(project, card.file.path), card.file.name); } });
+  }
   return (
-    <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "")} ref={boxRef} tabIndex={0}
+    <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "")} ref={boxRef} tabIndex={0}
       style={{ "--agv-text": textSize } as CSSProperties}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
@@ -1006,6 +1085,11 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {marquee && <div className="agv-marquee" style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1),
         width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }} />}
       {hint && <div className="agv-restore">⟲ {t("마지막으로 본 그대로 열림")}{liveSelected.length || centerOn ? <> · <b>{[...(centerOn ? [centerLabel] : []), ...liveSelected.map((id) => anchorById.get(id)!.label)].join(", ")}</b></> : null}</div>}
+      {movingIds && <div className="agv-restore agv-drag-hint">
+        {!props.onExportDrag ? t("이 창에서는 그래프 밖으로 끌어낼 수 없습니다 — 격자 보기에서 끌어 주세요")
+          : !exportCount ? t("폴더 카드는 끌어낼 수 없습니다 — 폴더로 들어가 파일을 끌어 주세요")
+          : <>{t("밖으로 끌어 놓으면 캔버스·프롬프트·바탕화면으로")} <b>{t("원본 복사 · 파일 {n}장").replace("{n}", String(exportCount))}</b></>}
+      </div>}
       {tagging && tagFocusPos && shown && (
         <div className="agv-tagpop" style={{ left: shown.x + tagFocusPos.x * shown.z - 115, top: shown.y + (tagFocusPos.y + cardH / 2) * shown.z + 10 }}
           onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
@@ -1033,22 +1117,21 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.5v2.2M12 19.3v2.2M21.5 12h-2.2M4.7 12H2.5M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9L5.3 5.3" /></svg>
           </button>}
       {cardMenu && createPortal(
-        <div ref={cardMenuRef} className="folder-ctx-menu assets-tree-menu" role="menu"
-          style={clampMenuPosition(cardMenu.x, cardMenu.y, window.innerWidth, window.innerHeight, FOLDER_MENU_W, folderMenuHeight(1))}
+        <div ref={cardMenuRef} className="preview-menu agv-card-menu" role="menu"
+          style={clampMenuPosition(cardMenu.x, cardMenu.y, window.innerWidth, window.innerHeight, CARD_MENU_W, 46 + menuRows.length * CARD_MENU_ROW_H)}
           // 포털이라도 React 이벤트는 그래프 판으로 올라간다 — 단추를 누르면 판이 초점을 가져가 메뉴가 '초점이 밖으로'로 닫혀 클릭이 안 됐다(격리 크롬 실측)
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-          <div className="folder-ctx-head">
-            <div className="folder-ctx-name" title={cardMenu.path}>{cardMenu.name}</div>
+          <div className="folder-ctx-name" title={cardMenu.card.id}>
+            {cardMenu.card.kind === "folder" ? cardMenu.card.name : cardMenu.card.file.name}
+            {cardMenu.card.kind === "file" && cardMenu.copy.length > 1 ? <small> · {t("고른 파일 {n}장").replace("{n}", String(cardMenu.copy.length))}</small> : null}
           </div>
-          <button type="button" role="menuitem" autoFocus className="folder-ctx-btn tone-child" title={t("원본 위치 열기 (탐색기)")}
-            onClick={() => {
-              const path = cardMenu.path;
-              closeCardMenu(true);
-              api.revealAsset(project, path).catch(reportSourceLocationError);
-            }}>
-            📂 {t("원본 위치 열기")}
-          </button>
+          {menuRows.map((row, index) => (
+            <button key={row.key} type="button" role="menuitem" autoFocus={index === 0} className="preview-menu-item" data-menu={row.key}
+              onClick={() => { closeCardMenu(true); row.run(); }}>
+              {row.icon}{row.label}{row.kbd ? <kbd>{row.kbd}</kbd> : null}
+            </button>
+          ))}
         </div>,
         document.body,
       )}
@@ -1132,6 +1215,12 @@ const GraphPanel = memo(function GraphPanel({ settings, setSettings, onReset, on
         {head("display", "표시")}
         <div className="agv-b">
           {/* 텍스트 표시 = 켜기/끄기(키워드로 잇기와 같은 단추) · 텍스트 크기 = 키워드·태그·가운데 이름(끄면 흐리게) — Jay 11-26 시안 */}
+          {/* S·T·C 표시(Jay 11-27 시안 v3) — 앞칸 폭 = 안 보이는 '파일명' 글자 폭이라 '표시'가 아래 줄과 같은 자리에서 시작한다(글꼴이 바뀌어도) */}
+          <div className="agv-row tg">
+            <span><span className="agv-lab3"><span className="w" aria-hidden="true">{t("파일명")}</span><span className="s" aria-hidden="true"><span>S</span><span>·</span><span>T</span><span>·</span><span>C</span></span></span> {t("표시")}</span>
+            <button type="button" role="switch" aria-checked={settings.stcOn} aria-label={t("S·T·C 표시")} title={t("끄면 카드의 S·T·C 단추 대신 왼쪽 위 작은 원 — 켜진 것만 색")}
+              className={"agv-sw" + (settings.stcOn ? " on" : "")} onClick={() => setSettings({ stcOn: !settings.stcOn })}><i /></button>
+          </div>
           <div className="agv-row tg">
             <span>{t("파일명 표시")}</span>
             <button type="button" role="switch" aria-checked={settings.nameOn} aria-label={t("파일명 표시")} className={"agv-sw" + (settings.nameOn ? " on" : "")}
