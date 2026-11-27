@@ -80,7 +80,7 @@ function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = w
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
 
-it("조절 칸은 머리줄 ⚙ · 올리면 카드 밑에 잠깐 뜨고 · 누르면 고정(창 머리도 ⚙) · ✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
+it("파라미터 보기는 머리줄 ⚙ 를 눌렀을 때만 열린다 — 마우스를 올려선 안 열림·⚙ 그대로, 다시 누르기·창 ⚙·✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramValues: { "1|seed": 7 },
     params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
   const outer = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"] .scene-comfynode')!;
@@ -93,29 +93,28 @@ it("조절 칸은 머리줄 ⚙ · 올리면 카드 밑에 잠깐 뜨고 · 누�
   expect(outer.querySelector(".scene-comfynode-param")).toBeNull(); // 카드 안엔 칸 줄이 없다
   expect(outer.querySelector(".scene-comfynode-paramrow")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
   expect(gear().textContent).toBe("⚙");
-  expect(gear().getAttribute("aria-label")).toBe("조절 칸 1");
-  hover(outer, true); await wait(220);
-  expect(pop()).not.toBeNull();
-  expect(pop()!.classList.contains("pinned")).toBe(false);
-  hover(outer, false); await wait(380);
-  expect(pop()).toBeNull(); // 벗어나면 닫힌다
-  hover(outer, true); await wait(220);
-  const number = pop()!.querySelector<HTMLInputElement>('input[type="number"]')!;
-  act(() => number.focus());
-  hover(outer, false); await wait(380);
-  expect(pop()).not.toBeNull(); // 창 안에 초점이 있으면 안 닫힌다
-  act(() => number.blur());
+  expect(gear().getAttribute("aria-label")).toBe("파라미터 보기 1");
+  hover(outer, true); hover(gear(), true); await wait(400);
+  expect(pop()).toBeNull(); // 올리기만 해서는 안 열린다
+  expect(gear().getAttribute("aria-expanded")).toBe("false"); // ⚙ 도 눌린 표시가 아님
   click(gear());
-  expect(pop()!.classList.contains("pinned")).toBe(true);
+  expect(pop()!.getAttribute("aria-label")).toBe("파라미터 보기");
+  expect(pop()!.querySelector(".scene-comfynode-pophd b")!.textContent).toBe("파라미터 보기 1");
   expect(gear().getAttribute("aria-expanded")).toBe("true");
-  const pin = pop()!.querySelector<HTMLElement>('[aria-label="조절 칸 고정"]')!;
-  expect([pin.textContent, pin.getAttribute("aria-pressed")]).toEqual(["⚙", "true"]); // '고정됨' 글자 대신 ⚙
-  hover(outer, false); await wait(380);
-  expect(pop()).not.toBeNull(); // 고정은 벗어나도 남는다
+  hover(outer, false); await wait(400);
+  expect(pop()).not.toBeNull(); // 누른 창은 마우스가 벗어나도 남는다
+  click(gear());
+  expect(pop()).toBeNull(); // 다시 누르면 닫힘
+  click(gear());
   act(() => { pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(pop()).toBeNull();
   click(gear());
-  click(pop()!.querySelector('[aria-label="조절 칸 닫기"]')!);
+  const popGear = pop()!.querySelector<HTMLElement>('[aria-label="파라미터 보기 닫기(⚙)"]')!;
+  expect([popGear.textContent, popGear.getAttribute("aria-pressed")]).toEqual(["⚙", "true"]); // 창 머리 ⚙ = 열림 표시, 누르면 닫힘
+  click(popGear);
+  expect(pop()).toBeNull();
+  click(gear());
+  click(pop()!.querySelector('[aria-label="파라미터 보기 닫기"]')!);
   expect(pop()).toBeNull();
   act(() => actions.current?.flushPending());
   expect(saved).not.toHaveBeenCalled(); // 열고 닫기만으로 저장되지 않는다
@@ -148,7 +147,7 @@ it("카드 밑 묶음 — Generate 막대는 제 크기, 조절 칸 창은 막�
   const below = () => comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-below");
   expect(below()).toBeNull(); // 고르지 않았고 창도 닫힘 — 아무것도 없음
   click(comfy.querySelector(".scene-comfynode-gear")!);
-  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop pinned"]);
+  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop"]);
   expect(below()!.querySelector(".scene-cardgen-bar")!.getAttribute("aria-hidden")).toBe("true");
   act(() => {
     comfy.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
@@ -322,7 +321,7 @@ it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는
 const row = (key: string) => inside()!.querySelector<HTMLElement>(`[data-param-key="${key}"]`)!;
 const dot = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-dot")!;
 const valueButton = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-value")!;
-/** 바깥 카드의 조절 칸은 카드 밑 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 고정해 연다(11-27). */
+/** 바깥 카드의 파라미터는 카드 밑 '파라미터 보기' 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 연다(11-27). */
 function openParams() {
   if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-gear")!);
 }

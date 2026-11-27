@@ -217,7 +217,7 @@ export function SceneComfyModal({
                       const key = `${c.node_id}|${c.field}`;
                       const tooBig = inexact(c);
                       return (
-                        <label key={key} className="scene-comfy-item" title={tooBig ? "너무 큰 정수라 조절 칸으로 낼 수 없습니다 — 워크플로에 적힌 값 그대로 실행됩니다" : undefined}>
+                        <label key={key} className="scene-comfy-item" title={tooBig ? "너무 큰 정수라 파라미터 보기에 낼 수 없습니다 — 워크플로에 적힌 값 그대로 실행됩니다" : undefined}>
                           <input type="checkbox" checked={!tooBig && exposed.has(key)} disabled={tooBig} onChange={() => toggle(key)} />
                           <span className="scene-comfy-item-label">{c.label}</span>
                           {c.curated && <span className="scene-comfy-badge">추천</span>}
