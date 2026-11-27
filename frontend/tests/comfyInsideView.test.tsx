@@ -787,6 +787,74 @@ it("가운데 단추는 노드 위에서도 화면을 옮긴다(1C 독립 리뷰
   expect(graph.style.transform).not.toBe(before);
 });
 
+function press(target: Element, type: string, x: number, y: number, extra: { shiftKey?: boolean } = {}) {
+  act(() => { target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+    { pointerId: 19, button: 0, clientX: x, clientY: y, shiftKey: !!extra.shiftKey, ctrlKey: false, metaKey: false })); });
+}
+async function renderInside(props: { readOnly?: boolean; onMoveNodes?: (positions: Record<string, { x: number; y: number }>) => void } = {}) {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}} {...props}
+    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+}
+const isSelected = (id: string) => nodeBox(id).getAttribute("aria-selected") === "true";
+
+it("캔버스처럼 — 빈 곳 왼쪽 끌기는 화면을 옮기지 않고 범위 선택, 빈 곳 클릭은 풀기, Shift 끌기는 더한다(Jay 11-27)", async () => {
+  await renderInside();
+  const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const before = graph.style.transform;
+  const [cx, cy] = graph.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!.slice(1).map(Number);
+  const at = (id: string) => ({ x: cx + parseFloat(nodeBox(id).style.left), y: cy + parseFloat(nodeBox(id).style.top) }); // 카메라 배율 1
+  press(viewport, "pointerdown", 0, 0); press(viewport, "pointermove", 3000, 3000);
+  expect(inside()!.querySelector(".comfy-inside-marquee")).not.toBeNull(); // 끄는 동안 사각형
+  press(viewport, "pointerup", 3000, 3000);
+  expect(graph.style.transform).toBe(before); // 화면은 그대로
+  expect([isSelected("1"), isSelected("2")]).toEqual([true, true]);
+  expect(inside()!.querySelector(".comfy-inside-marquee")).toBeNull();
+  press(viewport, "pointerdown", 1, 1); press(viewport, "pointerup", 1, 1); // 빈 곳 클릭 = 풀기
+  expect([isSelected("1"), isSelected("2")]).toEqual([false, false]);
+  const one = at("1");
+  press(viewport, "pointerdown", one.x - 4, one.y - 4); press(viewport, "pointerup", one.x + 8, one.y + 8); // 노드 1 에만 걸침
+  expect([isSelected("1"), isSelected("2")]).toEqual([true, false]);
+  const two = at("2");
+  press(viewport, "pointerdown", two.x - 4, two.y - 4, { shiftKey: true }); press(viewport, "pointerup", two.x + 8, two.y + 8, { shiftKey: true });
+  expect([isSelected("1"), isSelected("2")]).toEqual([true, true]); // Shift = 더하기
+  key("Escape"); expect([isSelected("1"), isSelected("2")]).toEqual([false, false]);
+  key("a", { ctrlKey: true }); expect([isSelected("1"), isSelected("2")]).toEqual([true, true]);
+});
+
+it("노드 몸통을 눌러도 고르고 끌어 옮긴다 — 고른 두 노드는 함께 옮겨 한 번 저장·Ctrl+Z 한 번(Jay 11-27)", async () => {
+  capturePointers(); await mount(); enter();
+  const from = (id: string) => ({ x: parseFloat(nodeBox(id).style.left), y: parseFloat(nodeBox(id).style.top) });
+  const one = from("1"), two = from("2");
+  const body = nodeBox("1").querySelector(".comfy-inside-body")!; // 제목줄이 아닌 몸통
+  pointer(body, "pointerdown", 10, 10); pointer(body, "pointerup", 10, 10);
+  expect([isSelected("1"), isSelected("2")]).toEqual([true, false]); expect(saved).not.toHaveBeenCalled(); // 누르기만 = 고르기(저장 없음)
+  key("a", { ctrlKey: true });
+  pointer(body, "pointerdown", 10, 10); pointer(body, "pointermove", 70, 50);
+  expect(from("1")).toEqual({ x: one.x + 60, y: one.y + 40 }); expect(from("2")).toEqual({ x: two.x + 60, y: two.y + 40 });
+  pointer(body, "pointerup", 70, 50);
+  expect(saved).toHaveBeenCalledTimes(1);
+  const layout = cfg().insideLayout!;
+  expect([layout.nodes["1"], layout.nodes["2"]]).toEqual([{ x: one.x + 60, y: one.y + 40 }, { x: two.x + 60, y: two.y + 40 }]);
+  key("z", { ctrlKey: true }); expect(cfg().insideLayout).toBeUndefined(); // 한 번에 되돌림
+});
+
+it("Shift+클릭은 고르기 더하기·빼기, 보기 모드는 고르기만 되고 옮기지 않는다(Jay 11-27)", async () => {
+  const move = vi.fn();
+  await renderInside({ onMoveNodes: move });
+  press(nodeBox("1"), "pointerdown", 5, 5); press(nodeBox("1"), "pointerup", 5, 5);
+  press(nodeBox("2"), "pointerdown", 5, 5, { shiftKey: true }); press(nodeBox("2"), "pointerup", 5, 5, { shiftKey: true });
+  expect([isSelected("1"), isSelected("2")]).toEqual([true, true]);
+  press(nodeBox("1"), "pointerdown", 5, 5, { shiftKey: true }); press(nodeBox("1"), "pointerup", 5, 5, { shiftKey: true });
+  expect([isSelected("1"), isSelected("2")]).toEqual([false, true]);
+  await renderInside({ readOnly: true, onMoveNodes: move });
+  const left = nodeBox("1").style.left;
+  press(nodeBox("1"), "pointerdown", 5, 5); press(nodeBox("1"), "pointermove", 80, 60); press(nodeBox("1"), "pointerup", 80, 60);
+  expect(isSelected("1")).toBe(true); expect(nodeBox("1").style.left).toBe(left); expect(move).not.toHaveBeenCalled();
+});
+
 it("제목 끌기는 선과 함께 움직이고 확대율을 반영하며 놓기·캡처 상실은 한 번만 저장한다", async () => {
   capturePointers(); await mount(); enter();
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;

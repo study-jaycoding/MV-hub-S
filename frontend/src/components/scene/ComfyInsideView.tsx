@@ -100,14 +100,19 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const { savedLayoutKey, collapseKey } = useMemo(() => ({ savedLayoutKey: JSON.stringify(savedLayout),
     collapseKey: JSON.stringify(Object.entries(savedLayout?.nodes ?? {}).filter(([, node]) => node.collapsed).map(([id]) => id)) }), [savedLayout]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [preview, setPreview] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  // 캔버스처럼(Jay 11-27) — 고른 노드(화면 상태, 저장·되돌리기 없음)·끄는 중 미리보기(고른 노드를 함께 옮김)·범위 선택 사각형(뷰 좌표)
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [preview, setPreview] = useState<{ ids: string[]; dx: number; dy: number } | null>(null);
+  const [marquee, setMarquee] = useState<{ l: number; t: number; w: number; h: number } | null>(null);
   const positioned = comfyPositionedNodes(layoutCache.current.nodes, savedLayout);
   const nodes = positioned.map((node) => ({ ...node, collapsed: "collapsed" in node && node.collapsed && !expanded.has(node.id),
-    ...(preview?.nodeId === node.id ? { x: preview.x, y: preview.y } : {}) }));
+    ...(preview?.ids.includes(node.id) ? { x: node.x + preview.dx, y: node.y + preview.dy } : {}) }));
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const [camera, setCamera] = useState({ x: 36, y: 36, z: 1 });
+  // 한 포인터 동작: nodes = 노드 끌기(고른 노드들) · box = 빈 곳 범위 선택 · 둘 다 없음 = 가운데 단추 화면 이동
   const drag = useRef<{ id: number; x: number; y: number; target: HTMLElement;
-    node?: { id: string; x: number; y: number; dx: number; dy: number; moved: boolean } } | null>(null);
+    nodes?: { ids: string[]; from: Record<string, { x: number; y: number }>; dx: number; dy: number; moved: boolean };
+    box?: { sx: number; sy: number; base: Set<string> } } | null>(null);
   const editorFlushRef = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const importFile = (file: File) => { flushRef.current?.(); onImportFile?.(file); };
@@ -116,10 +121,14 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     if (!active) return;
     drag.current = null; // releasePointerCapture가 lost 이벤트를 보내도 한 번만 끝낸다.
     setPreview(null);
-    const node = active.node;
-    if (save && node?.moved && !readOnly) {
+    setMarquee(null);
+    const moving = active.nodes;
+    if (save && moving?.moved && !readOnly) {
       const positions = savedLayout ? {} : Object.fromEntries(positioned.map((item) => [item.id, { x: item.x, y: item.y }]));
-      Object.defineProperty(positions, node.id, { enumerable: true, value: { x: node.x + node.dx, y: node.y + node.dy } });
+      for (const id of moving.ids) { // 고른 노드 모두 한 번에 — 저장·되돌리기 한 번
+        Object.defineProperty(positions, id, { enumerable: true, configurable: true, writable: true,
+          value: { x: moving.from[id].x + moving.dx, y: moving.from[id].y + moving.dy } });
+      }
       onMoveNodes?.(positions);
     }
     if (active.target.hasPointerCapture?.(active.id)) active.target.releasePointerCapture(active.id);
@@ -131,6 +140,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   });
   useLayoutEffect(() => { finishDrag(false); }, [content, readOnly, savedLayoutKey]); // 같은 값의 수신 사본은 끌기를 취소하지 않는다.
   useLayoutEffect(() => { setExpanded(new Set()); }, [content, collapseKey]);
+  useLayoutEffect(() => { setSelected(new Set()); }, [content]); // 다른 워크플로면 고르기도 새로
   useEffect(() => () => { drag.current = null; }, []);
   const exposed = new Set(paramExposed);
   const changed = new Set(comfyChangedKeys(graph, paramValues, paramExposed));
@@ -162,12 +172,12 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport || !nodes.length || drag.current?.node) return;
+    if (!viewport || !nodes.length || drag.current?.nodes) return;
     const minX = Math.min(...nodes.map((node) => node.x)), minY = Math.min(...nodes.map((node) => node.y));
     const width = Math.max(...nodes.map((node) => node.x + node.w)) - minX;
     const height = Math.max(...nodes.map((node) => node.y + (node.collapsed ? COMFY_HEADER_HEIGHT : node.h))) - minY;
     const fit = () => {
-      if (drag.current?.node) return false;
+      if (drag.current?.nodes) return false;
       const rect = viewport.getBoundingClientRect();
       if (!rect.width || !rect.height) return false;
       const z = Math.min(1, Math.max(1, rect.width - 72) / width, Math.max(1, rect.height - 72) / height);
@@ -184,12 +194,19 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && drag.current?.node) {
+      if (event.key === "Escape" && (drag.current?.nodes || drag.current?.box)) {
         event.preventDefault(); event.stopPropagation(); finishDrag(false); return;
+      }
+      // Esc = 고르기 풀기(끄는 중이 아닐 때 — 글 칸의 Esc 는 그 칸 몫)
+      if (event.key === "Escape" && selected.size && !isTypingTarget(event.target) && !isTypingTarget(document.activeElement)) {
+        event.preventDefault(); event.stopPropagation(); setSelected(new Set()); return;
       }
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.repeat && !event.isComposing
         && !isTypingTarget(event.target) && !isTypingTarget(document.activeElement) && backgroundBlockCount() <= 1) {
         const key = event.key.toLowerCase();
+        if (key === "a") { // 모두 고르기(캔버스와 같음)
+          event.preventDefault(); event.stopPropagation(); setSelected(new Set(nodes.map((node) => node.id))); return;
+        }
         if (key === "z" || key === "y") {
           event.preventDefault(); event.stopPropagation();
           if (!readOnly) { if (key === "y" || event.shiftKey) onRedo(); else onUndo(); }
@@ -245,7 +262,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
         <button disabled={readOnly} onClick={() => fileRef.current?.click()}>ComfyUI 배치 가져오기</button>
         <button disabled={readOnly || !insideLayout} title={insideLayout ? undefined : "저장된 노드 자리가 없습니다"}
           onClick={() => { flushRef.current?.(); onResetLayout?.(); }}>자동 배치</button>
-        <span className="comfy-inside-hint">노드 제목을 끌면 옮겨지고 자리는 카드에 저장 · Ctrl+Z 되돌리기</span>
+        <span className="comfy-inside-hint">빈 곳을 끌면 범위 선택 · 노드를 끌면 옮기고 자리는 카드에 저장 · 가운데 단추로 화면 이동 · Ctrl+Z 되돌리기</span>
         <button className="comfy-inside-exit" onClick={exit}>↑ 밖으로</button><kbd>U</kbd>
       </nav>
       {layoutNotice && <p className="comfy-inside-notice comfy-inside-layout-notice" role="status">{layoutNotice}</p>}
@@ -255,30 +272,72 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       <div className="comfy-inside-viewport" ref={viewportRef}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
-          // 노드 위 왼쪽 누름은 노드 몫(제목줄 끌기·값 편집) — 가운데 단추는 노드 위에서도 화면을 옮긴다(1C 독립 리뷰 지적 6)
-          if ((event.target as Element).closest(event.button === 0 ? "button, input, select, textarea, .comfy-inside-node" : "input, select, textarea")) return;
+          // 캔버스처럼(Jay 11-27): 가운데 = 화면 이동(노드 위에서도 — 1C 독립 리뷰 지적 6) · 왼쪽 + 노드 몸통 = 고르기·끌기 ·
+          //  왼쪽 + 빈 곳 = 범위 선택. 단추·값 칸·글 칸 위의 왼쪽 누름은 그것의 동작.
+          const el = event.target as Element;
+          if (el.closest(event.button === 0 ? "button, input, select, textarea" : "input, select, textarea")) return;
           flushRef.current?.();
           event.preventDefault();
           event.stopPropagation();
+          const start = { id: event.pointerId, x: event.clientX, y: event.clientY, target: event.currentTarget };
+          const add = event.shiftKey || event.ctrlKey || event.metaKey;
+          const nodeId = event.button === 0 ? (el.closest(".comfy-inside-node") as HTMLElement | null)?.dataset.nodeId : undefined;
+          if (nodeId !== undefined) {
+            if (add) { // Shift/Ctrl+클릭 = 고르기 더하기·빼기(끌지 않음)
+              setSelected((prev) => { const next = new Set(prev); if (next.has(nodeId)) next.delete(nodeId); else next.add(nodeId); return next; });
+              return;
+            }
+            const ids = selected.has(nodeId) ? [...selected].filter((id) => byId.has(id)) : [nodeId];
+            if (!selected.has(nodeId)) setSelected(new Set([nodeId]));
+            if (readOnly) return; // 보기 모드는 고르기만
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { ...start, nodes: { ids, from: Object.fromEntries(ids.map((id) => [id, { x: byId.get(id)!.x, y: byId.get(id)!.y }])),
+              dx: 0, dy: 0, moved: false } };
+            return;
+          }
           event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, target: event.currentTarget };
+          if (event.button === 1) { drag.current = start; return; }
+          const rect = event.currentTarget.getBoundingClientRect();
+          drag.current = { ...start, box: { sx: event.clientX - rect.left, sy: event.clientY - rect.top, base: add ? new Set(selected) : new Set() } };
         }}
         onPointerMove={(event) => {
           const prev = drag.current;
           if (!prev || prev.id !== event.pointerId) return;
           const dx = event.clientX - prev.x, dy = event.clientY - prev.y;
-          if (prev.node) {
-            prev.node.dx = dx / camera.z; prev.node.dy = dy / camera.z;
-            prev.node.moved = Math.hypot(dx, dy) > 2;
-            setPreview({ nodeId: prev.node.id, x: prev.node.x + prev.node.dx, y: prev.node.y + prev.node.dy });
+          if (prev.nodes) {
+            prev.nodes.dx = dx / camera.z; prev.nodes.dy = dy / camera.z;
+            prev.nodes.moved = Math.hypot(dx, dy) > 2;
+            setPreview({ ids: prev.nodes.ids, dx: prev.nodes.dx, dy: prev.nodes.dy });
+          } else if (prev.box) {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const cx = event.clientX - rect.left, cy = event.clientY - rect.top;
+            setMarquee({ l: Math.min(prev.box.sx, cx), t: Math.min(prev.box.sy, cy), w: Math.abs(cx - prev.box.sx), h: Math.abs(cy - prev.box.sy) });
           } else {
             prev.x = event.clientX; prev.y = event.clientY;
             setCamera((camera) => ({ ...camera, x: camera.x + dx, y: camera.y + dy }));
           }
         }}
-        onPointerUp={(event) => { if (drag.current?.id === event.pointerId) finishDrag(true); }}
+        onPointerUp={(event) => {
+          const prev = drag.current;
+          if (prev?.id !== event.pointerId) return;
+          if (prev.box) {
+            // 범위 선택 — 사각형(뷰 좌표)을 그래프 좌표로 바꿔 걸친 노드를 고른다. 거의 안 움직였으면 빈 곳 클릭 = 풀기(Shift 면 그대로)
+            const rect = event.currentTarget.getBoundingClientRect();
+            const cx = event.clientX - rect.left, cy = event.clientY - rect.top;
+            const l = Math.min(prev.box.sx, cx), t = Math.min(prev.box.sy, cy), r = Math.max(prev.box.sx, cx), b = Math.max(prev.box.sy, cy);
+            if (r - l < 3 && b - t < 3) setSelected(prev.box.base);
+            else {
+              const gl = (l - camera.x) / camera.z, gt = (t - camera.y) / camera.z, gr = (r - camera.x) / camera.z, gb = (b - camera.y) / camera.z;
+              const hit = nodes.filter((node) => node.x < gr && node.x + node.w > gl && node.y < gb
+                && node.y + (node.collapsed ? COMFY_HEADER_HEIGHT : node.h) > gt).map((node) => node.id);
+              setSelected(new Set([...prev.box.base, ...hit]));
+            }
+          }
+          finishDrag(true);
+        }}
         onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) finishDrag(false); }}
         onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId) finishDrag(false); }}>
+        {marquee && <div className="comfy-inside-marquee" aria-hidden style={{ left: marquee.l, top: marquee.t, width: marquee.w, height: marquee.h }} />}
         {!graph.drawable ? <p className="comfy-inside-unavailable">이 워크플로는 그릴 수 없습니다 · API 형식 JSON을 확인하세요</p> : (
           <div className="comfy-inside-graph" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.z})` }}>
             {savedLayout?.groups?.map((group, index) => <div className="comfy-inside-group" key={index}
@@ -302,15 +361,10 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
               const outputs = outputsById.get(node.id)!;
               const nodeMeta = ownEntry(metadata, node.classType);
               const sockets = node.inputs.filter((input) => input.link), widgets = node.inputs.filter((input) => !input.link);
-              return <section key={node.id} data-node-id={node.id} className={"comfy-inside-node" + (rect.collapsed ? " collapsed" : "") + (preview?.nodeId === node.id ? " dragging" : "")} aria-label={node.title}
+              return <section key={node.id} data-node-id={node.id} aria-label={node.title} aria-selected={selected.has(node.id)}
+                className={"comfy-inside-node" + (rect.collapsed ? " collapsed" : "") + (selected.has(node.id) ? " selected" : "") + (preview?.ids.includes(node.id) ? " dragging" : "")}
                 style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.collapsed ? COMFY_HEADER_HEIGHT : rect.h }}>
-                <header title={node.title} onPointerDown={(event) => {
-                  if (event.button !== 0 || readOnly || (event.target as Element).closest("button")) return;
-                  flushRef.current?.(); event.preventDefault(); event.stopPropagation();
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                  drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, target: event.currentTarget,
-                    node: { id: node.id, x: rect.x, y: rect.y, dx: 0, dy: 0, moved: false } };
-                }}>
+                <header title={node.title}>
                   {ownEntry(savedLayout?.nodes ?? {}, node.id)?.collapsed && <button className="comfy-inside-collapse"
                     aria-label={`${node.title} ${rect.collapsed ? "임시 펼치기" : "접기"}`} onClick={() => {
                       flushRef.current?.();
