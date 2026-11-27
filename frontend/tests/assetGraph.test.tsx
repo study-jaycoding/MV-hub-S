@@ -588,6 +588,60 @@ describe("그래프 화면", () => {
     expect(at(card(3))).not.toEqual(start[3]);
   });
 
+  it("빠르게 끌어 놓아도(마지막 이동을 그리기 전에 놓기) 놓은 자리에 남는다 — 카드 한 장·고른 카드 여럿·키워드 점, 고르기 그대로·끄는 표시 없음·다시 열어도 그 자리(Jay 11-27)", () => {
+    const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;
+    const anchor = () => host.querySelector('[data-graph-anchor="kw:바디"]')!;
+    const fire = (el: Element, type: string, x: number, y: number) =>
+      el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+    // 놓기는 마지막 이동(60,30)보다 더 간 자리(120,60) — 빠른 손은 마지막 이동과 놓기 사이에도 움직인다
+    const fast = (el: Element) => act(() => { fire(el, "pointerdown", 10, 10); fire(el, "pointermove", 60, 30); fire(el, "pointerup", 120, 60); });
+    const slow = (el: Element) => { press(el, "pointerdown", { clientX: 10, clientY: 10 }); press(el, "pointermove", { clientX: 120, clientY: 60 }); press(el, "pointerup", { clientX: 120, clientY: 60 }); };
+    const fresh = () => { act(() => root.unmount()); localStorage.clear(); root = createRoot(host); render(); };
+    const reopen = () => { act(() => root.unmount()); root = createRoot(host); render(); };
+    const pickTwo = () => { click(card(0)); click(card(1), { ctrlKey: true }); };
+
+    // 기준 = 천천히 끈 자리(이동마다 그림)
+    render();
+    slow(card(3));
+    const oneSlow = at(card(3));
+    fresh();
+    pickTwo();
+    slow(card(1));
+    const groupSlow = [at(card(0)), at(card(1))];
+    fresh();
+    slow(anchor());
+    const dotSlow = at(anchor());
+
+    // 카드 한 장
+    fresh();
+    const one0 = at(card(3));
+    fast(card(3));
+    near(at(card(3)), oneSlow);
+    expect(at(card(3))).not.toEqual(one0);
+    expect(card(3).classList.contains("sel")).toBe(false); // 끈 것은 누르기(고르기)가 아니다
+    expect(host.querySelectorAll("[data-graph-card].dragging").length).toBe(0); // 늦게 그려진 끄는 자리가 남지 않는다
+    reopen();
+    near(at(card(3)), oneSlow); // 고정됐다 — 다시 열어도 그 자리
+
+    // 고른 카드 여럿
+    fresh();
+    pickTwo();
+    fast(card(1));
+    near(at(card(0)), groupSlow[0]);
+    near(at(card(1)), groupSlow[1]);
+    expect(host.querySelectorAll("[data-graph-card].sel").length).toBe(2);
+    reopen();
+    near(at(card(1)), groupSlow[1]);
+
+    // 키워드 점
+    fresh();
+    fast(anchor());
+    near(at(anchor()), dotSlow);
+    expect(anchor().classList.contains("sel")).toBe(false);
+    reopen();
+    near(at(anchor()), dotSlow);
+  });
+
   it("표시 칸 — 텍스트 표시 켜기/끄기 단추 · 텍스트 크기 막대가 글자 크기(--agv-text)를 바꾸고 둘 다 Ctrl+Z 로 돌아간다(Jay 11-26 시안)", () => {
     render();
     const box = () => host.querySelector<HTMLElement>(".agv")!;

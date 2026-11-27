@@ -838,9 +838,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (!p || p.id !== e.pointerId) return;
     press.current = null;
     if (p.kind === "card") {
-      if (p.moved && groupDrag) {
+      // 자리는 놓는 순간의 마우스로 정한다 — 끄는 상태(drag·groupDrag)는 마지막 이동을 아직 안 그렸을 수 있다. 빠르게 끌면 그 그림보다
+      //  놓기가 먼저 와서 덜 간 자리에 고정되거나, 상태가 비어 '누르기'로 처리돼 고정 없이 끄는 자리만 남았다(Jay 11-27). 끌기 여부는 누르기 기록으로.
+      const world = toWorld(e.clientX, e.clientY);
+      if (p.moved && p.group) {
         // 같이 끈 카드는 모두 그 자리에 고정 — 되돌리기 한 칸
-        const { ids, dx, dy } = groupDrag;
+        const ids = p.group, dx = world.x - p.ox - p.bx, dy = world.y - p.oy - p.by;
         setGroupDrag(null);
         remember();
         setPins((prev) => {
@@ -850,10 +853,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         });
         return;
       }
-      if (p.moved && drag) {
+      if (p.moved) {
         // 옮긴 카드는 그 자리에 고정 — 다른 카드는 그것을 피해 다시 놓인다(다시 열어도 같은 모양)
         remember();
-        setPins((prev) => ({ ...prev, [p.cardId]: cardRef(p.cardId, { x: drag.x, y: drag.y }) }));
+        setPins((prev) => ({ ...prev, [p.cardId]: cardRef(p.cardId, { x: world.x - p.ox, y: world.y - p.oy }) }));
         setDrag(null);
         return;
       }
@@ -872,10 +875,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           : (prev.length === 1 && prev[0] === p.anchorId ? [] : [p.anchorId]));
         return;
       }
-      if (!anchorDrag) return;
       // 점과 같이 끌려온 카드도 보이는 그 자리에 고정한다(카드를 끌어 놓을 때와 같다). 고정하지 않으면 배치를 다시 돌 때 키워드가 여럿인
       //  카드가 다른 키워드 쪽으로 끌려가 놓자마자 튀었다(격리 실측 11-26: CH 에서 평균 204px·최대 453px). 나머지 카드만 다시 놓인다.
-      const { id, dx, dy } = anchorDrag, at = layout.anchors.get(id);
+      //  자리는 카드처럼 놓는 순간의 마우스로(anchorDrag 는 마지막 이동을 아직 안 그렸을 수 있다 — Jay 11-27).
+      const world = toWorld(e.clientX, e.clientY), id = p.anchorId, dx = world.x - p.wx, dy = world.y - p.wy, at = layout.anchors.get(id);
       setAnchorDrag(null);
       if (!at || (!dx && !dy)) return;
       remember();
