@@ -203,6 +203,10 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   const [lastViewed, setLastViewed] = useState(() => LS.get("lastViewed", ""));
   useEffect(() => LS.set("folderMode", folderMode ? "1" : "0"), [folderMode]);
   useEffect(() => LS.set("folderScale", String(folderScale)), [folderScale]);
+  // 그래프 카드 크기 — 모음·전체 격자 크기와 따로 기억한다. 같이 쓰면 그래프에서 막대를 올린 만큼 격자도 커져 모음으로 돌아오면
+  //  폴더 카드가 340 × 1.7 ≈ 578px 로 한 줄에 한 장이 됐다(Jay 11-27).
+  const [graphScale, setGraphScale] = useState(() => Number(LS.get("graphScale", "1")) || 1);
+  useEffect(() => LS.set("graphScale", String(graphScale)), [graphScale]);
   useEffect(() => LS.set("folderLayout", folderLayout), [folderLayout]);
   useEffect(() => LS.set("folderFit", folderFit), [folderFit]);
   useEffect(() => LS.set("lastViewed", lastViewed), [lastViewed]);
@@ -1224,8 +1228,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
             onToggleCommentOnly={() => setCommentOnly((v) => !v)}
             fit={showFolders ? folderFit : fit}
             onToggleFit={() => (showFolders ? setFolderFit : setFit)((f) => (f === "cover" ? "contain" : "cover"))}
-            scale={showFolders ? folderScale : scale}
-            onScale={showFolders ? setFolderScale : setScale}
+            scale={graphMode ? graphScale : showFolders ? folderScale : scale}
+            onScale={graphMode ? setGraphScale : showFolders ? setFolderScale : setScale}
             layout={showFolders ? (folderLayout === "table" ? "list" : folderLayout) : layout}
             groupByDate={showFolders ? folderLayout === "table" : groupByDate}
             onSelectLayout={showFolders ? setFolderLayout : setLayout}
@@ -1306,7 +1310,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           ) : graphMode ? (
             <AssetGraphView key={place} project={project} place={place} store={LS}
               centerLabel={dirSegments[dirSegments.length - 1] || project} dirSegments={dirSegments}
-              cards={graphCardList} meta={meta} scale={showFolders ? folderScale : scale} fit={showFolders ? folderFit : fit}
+              cards={graphCardList} meta={meta} scale={graphScale} fit={showFolders ? folderFit : fit}
               tagResetSignal={restoreEpoch} onEnter={enterFolder} onPreview={openPreview}
               onSetTags={setAssetTagsReplace}
               onAddTags={(paths, names) => { if (paths.length) bulkTagAdd(paths[0], names, paths); }}

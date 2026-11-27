@@ -166,6 +166,47 @@ it("그래프 카드 썸네일은 그 자리 격자와 같은 주소(같은 폭)
   }
 });
 
+it("그래프에서 크기 막대를 움직여도 모음·전체 격자 크기는 그대로 — 그래프는 제 크기를 쓰고 기억한다(Jay 11-27 — 모음으로 돌아오니 폴더 카드 한 장이 한 줄을 다 차지했다)", async () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
+  const seg = (name: string) => [...host.querySelectorAll(".lib-cut-seg button")].find((el) => el.textContent === name)!;
+  const folderColumns = () => host.querySelector<HTMLElement>(".assets-folder-grid")?.style.gridTemplateColumns ?? "";
+  const graphCardWidth = () => host.querySelector<HTMLElement>("[data-graph-card]")?.style.width ?? "";
+  const setSize = async (value: string) => {
+    const input = await sizeInput();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await closeView();
+  };
+  try {
+    await mount();
+    const folderBefore = folderColumns(); // 모음(기본) 격자 칸 폭
+    expect(folderBefore).toContain("340px");
+    await click(seg("그래프"));
+    const graphBefore = graphCardWidth();
+    await setSize("1.7");
+    expect(graphCardWidth()).not.toBe(graphBefore); // 그래프 카드는 커진다
+    await click(seg("모음"));
+    expect(folderColumns()).toBe(folderBefore); // 모음 격자 칸 폭은 그대로 — 한 장씩 보이지 않는다
+    expect(localStorage.getItem("ch.assets.folderScale")).not.toBe("1.7");
+    // 전체에서 가도 같다
+    await click(seg("전체"));
+    const wholeBefore = await sizeValue();
+    await click(seg("그래프"));
+    expect(await sizeValue()).toBe("1.7"); // 그래프 크기는 기억한다(모음·전체 그래프 공통)
+    await setSize("0.8");
+    await click(seg("전체"));
+    expect(await sizeValue()).toBe(wholeBefore);
+    await click(seg("그래프"));
+    expect(await sizeValue()).toBe("0.8");
+  } finally {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+  }
+});
+
 it("그래프를 보고 같은 폴더의 같은 보기로 돌아오면 그래프를 열기 직전 스크롤 자리다 — 돌아오는 [전체] 단추가 보기 기억 열쇠를 바꿔도(Jay 11-27)", async () => {
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1200 });
   Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
