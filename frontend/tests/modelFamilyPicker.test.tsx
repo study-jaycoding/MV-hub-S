@@ -130,14 +130,15 @@ it("영상 목록(ALLOWED): Jay 가 고른 8개가 들어 있고 타일은 6계�
   expect(ALLOWED.video.slice(0, 3)).toEqual(["seedance_2_5", "seedance_2_0", "seedance_2_0_mini"]); // 기본 모델은 그대로
   for (const code of added) expect(inferModelType(code)).toBe("video");
   bar("video", "seedance_2_5", ALLOWED.video.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
-  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Kling", "Gemini Omni", "Wan", "MiniMax", "MAGI"]);
+  // 계열 순서 = Jay 11-27 시안(Seedance·MAGI·MiniMax·Kling·Google·Wan)
+  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "MAGI", "MiniMax", "Kling", "Gemini Omni", "Wan"]);
   expect(rowNames()).toEqual(["Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"]); // 2.0 은 Fast 변형 줄이 따로
   const rowsOf = (i: number) => { act(() => tabs()[i].click()); return rowNames(); };
-  expect(rowsOf(1)).toEqual(["Kling 4.0", "Kling 4.0 Flash"]);
-  expect(rowsOf(2)).toEqual(["Gemini Omni Flash 1.2"]);
-  expect(rowsOf(3)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
-  expect(rowsOf(4)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
-  expect(rowsOf(5)).toEqual(["MAGI-2"]);
+  expect(rowsOf(1)).toEqual(["MAGI-2"]);
+  expect(rowsOf(2)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
+  expect(rowsOf(3)).toEqual(["Kling 4.0", "Kling 4.0 Flash"]);
+  expect(rowsOf(4)).toEqual(["Gemini Omni Flash 1.2"]);
+  expect(rowsOf(5)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
 });
 
 it("계열을 모르는 모델이 섞이면 기존 평평한 목록(타일·아이콘 없음)", () => {

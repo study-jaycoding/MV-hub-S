@@ -18,6 +18,7 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 //  비디오: Seedance 2.5(seedance_2_5, duration 4~30s·오디오 생성 지원·480p/720p/1080p) · Seedance 2.0(seedance_2_0) · Seedance 2.0 Mini(seedance_2_0_mini, 저가·빠름·최대 720p)
 //        · 2026-11-19 Jay 추가: Kling 4.0(kling4_0)·4.0 Flash(kling_4_0_flash) · Gemini Omni Flash 1.2(gemini_omni_flash_1_2) · Wan 3.0(wan3_0)·3.0 Prime(wan3_0_prime) · MiniMax H3(minimax_h3)·H3 Max(minimax_h3_max)
 //        · 2026-11-27 Jay 추가: MAGI-2(magi_2, Sand AI — 1080p 하나·4~30초·소리, CLI 1.2.2 카탈로그)
+//        · 2026-11-27 Jay: 계열 순서 = Seedance·MAGI·MiniMax·Kling·Google(Gemini)·Wan — 타일은 이 목록에 처음 나오는 계열 순서로 선다(첫 자리 Seedance 2.5 = 기본 모델 그대로)
 //   ※ Gemini Omni Flash(gemini_omni)는 2026-09-15 노출 제외(Jay 요청). CLI 카탈로그엔 남아 있고 이 목록에서만 뺐다 —
 //     이 모델로 만든 생성물은 0건이라 기존 카드 표시엔 영향 없다(DB 대조 확인).
 // 각 모델의 옵션은 CLI 스키마(get_model_params)로 동적 렌더 — 모델마다 다른 파라미터 자동 반영.
@@ -25,7 +26,7 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 //   ai_stylist/skin_enhancer/shots 변형도 표시명은 "Nano Banana Pro"지만 프리셋 전용(프롬프트 없음)이라 일반 드롭다운엔 제외.
 export const ALLOWED: Record<"image" | "video" | "audio", string[]> = {
   image: ["nano_banana_flash", "nano_banana_2_1", "nano_banana_2_lite", "nano_banana_pro", "gpt_image_2_6", "gpt_image_2_6_flare", "gpt_image_2_5", "gpt_image_2", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"],
-  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"],
+  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "magi_2", "minimax_h3", "minimax_h3_max", "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
   audio: ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"],
 };
 
