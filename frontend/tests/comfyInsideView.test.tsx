@@ -389,7 +389,9 @@ it("C1 메뉴는 종류별 이유·색·동일 역할 해제와 키보드 열기
   act(() => dot("1|image").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
   const items = [...view.container.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
   expect(items.map(item => [item.querySelector("b")?.textContent, item.disabled])).toEqual([["Multimodal", false], ["Prompt", true], ["Option", true]]);
-  expect(items[1].textContent).toContain("파일 칸");
+  // Jay 11-27 알약 메뉴 — 설명 글 없이 이름만, 안 되는 이유는 흐린 알약의 title
+  expect(items.map(item => item.textContent)).toEqual(["Multimodal", "Prompt", "Option"]);
+  expect(items[1].title).toContain("파일 칸");
   expect(inside()!.querySelector(".comfy-inside-node.selected")).toBeNull();
   click(items[0]);
   expect(row("1|image").classList.contains("role-multimodal")).toBe(true);
@@ -411,7 +413,8 @@ it("C1 메뉴는 종류별 이유·색·동일 역할 해제와 키보드 열기
   chooseRole("1|image", "Multimodal");
   expect(cfg().inputRoles).not.toHaveProperty("1|image");
   const placeholders = [...view.container.querySelectorAll<HTMLElement>('.scene-port.in[data-comfy-version="2"]')];
-  expect(placeholders.map(item => item.textContent)).toEqual(["Multimodal", "Prompt", "SET"]);
+  // Jay 11-27 '앞에 글씨는 없애고' — 점에 글씨 원소 없이, 어느 점인지는 title 첫 단어로
+  expect(placeholders.map(item => [item.textContent, item.title.split(" ")[0]])).toEqual([["", "Multimodal"], ["", "Prompt"], ["", "SET"]]);
   expect(placeholders.every(item => item.getAttribute("aria-disabled") === "true")).toBe(true);
 });
 
@@ -1157,7 +1160,7 @@ it("C2 빈 일반 입력과 묶음 마지막 사용 이름 다음 줄을 보여 
   act(() => dot("7|model.assets.item_0").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
   const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] button')!;
   expect(media.disabled).toBe(true);
-  expect(media.textContent).toContain("이 미디어 입력은 지원하지 않습니다");
+  expect(media.title).toContain("이 미디어 입력은 지원하지 않습니다");
 });
 
 it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 남기고 직접 해제할 수 있다", async () => {
@@ -1198,7 +1201,7 @@ it("C2 지원 표시가 없으면 빈 칸 메뉴에서 이유를 보이고 역�
   chooseRole("7|model.first_frame", "Multimodal");
   const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] button')!;
   expect(media.disabled).toBe(true);
-  expect(media.textContent).toContain("허브의 동적 입력 지원이 필요합니다");
+  expect(media.title).toContain("허브의 동적 입력 지원이 필요합니다");
   expect(state.onRole).not.toHaveBeenCalled();
 });
 

@@ -34,7 +34,7 @@ const inputFor = (cards: SceneCard[], edges: SceneEdge[]): EdgeGeometryInput => 
     edgeRoles: new Map(edges.filter((e) => e.role).map((e) => [e.id, e.role!])), inEdges, outEdges, inEdgesLaned };
 };
 
-it.each([0, 1, 3])("C1 Prompt %i개: 세 영역·SVG/GPU 공유 좌표와 클릭 간격이 고정된다", count => {
+it.each([0, 1, 3])("C1 Prompt %i개: 점이 생성 카드처럼 카드 가운데 대칭·SVG/GPU 공유 좌표", count => {
   const fields = Object.fromEntries(Array.from({ length: count }, (_, i) => [`prompt${i}`, `file${i}`]));
   const keys = Object.keys(fields).map(field => `7|${field}`);
   const target: SceneCard = { ...card("c", "comfy", 400, 50, 180, 184), comfyCfg: { inputBindingVersion: 2,
@@ -43,8 +43,10 @@ it.each([0, 1, 3])("C1 Prompt %i개: 세 영역·SVG/GPU 공유 좌표와 클릭
   const ports = sceneEdges.comfyInputPorts(target.comfyCfg);
   expect(ports.map(port => port.label)).toEqual(["Multimodal", ...Array(Math.max(1, count)).fill("Prompt"), "SET"]);
   const positions = ports.map(port => target.y + target.h! / 2 + sceneEdges.comfyPortDelta(target, port.key));
-  expect(positions.slice(0, 2)).toEqual([82, 110]); // Prompt가 늘어도 앞의 두 영역을 움직이지 않는다.
-  expect(positions.every((y, i) => i === 0 || y - positions[i - 1] === 28)).toBe(true); // 16px 고리/클릭 영역보다 넓음
+  // Jay 11-27 '카드에 맞춰서 정렬' — 생성 카드 laneDelta 와 같은 식: 가운데(142) 대칭, 간격 26px(16px 고리/클릭 영역보다 넓음)
+  const center = target.y + target.h! / 2;
+  expect(positions).toEqual(ports.map((_, i) => center + (i - (ports.length - 1) / 2) * 26));
+  expect(ports.length === 3 ? positions : null).toEqual(ports.length === 3 ? [116, 142, 168] : null);
   const source = card("t", "text", 0, 0);
   const edges = keys.map((key, i) => ({ id: `p${i}`, from: "t", to: "c", comfyInput: key, role: "text" as const }));
   expect(buildEdgeGeometry(inputFor([source, target], edges)).edges.map(edge => edge.y2)).toEqual(positions.slice(1, 1 + count));

@@ -362,9 +362,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
         {(["multimodal", "prompt", "option"] as const).map(role => {
           const label = role === "multimodal" ? "Multimodal" : role === "prompt" ? "Prompt" : "Option";
           const reason = roleReason(role), current = roleOf(menu.key, menu.media) === role;
-          return <button key={role} role="menuitemradio" aria-checked={current} disabled={!!reason} title={reason || undefined}
+          return <button key={role} role="menuitemradio" aria-checked={current} disabled={!!reason} title={reason || (current ? "다시 고르면 해제" : undefined)}
             className={`role-${role}`} onClick={() => { chooseRole(menu.key, current ? undefined : role, role === "option" && inputBindingVersion !== 2 ? true : undefined); closeMenu(); }}>
-            <i /><b>{label}</b><small>{reason || (current ? "다시 고르면 해제" : role === "multimodal" ? "미디어 받기" : role === "prompt" ? "글 받기" : "파라미터 창에만")}</small>
+            <i /><b>{label}</b>
           </button>;
         })}
       </div>}

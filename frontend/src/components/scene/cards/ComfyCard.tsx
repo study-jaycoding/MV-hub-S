@@ -687,9 +687,7 @@ export function ComfyCard({
       {bound ? inputPorts.map(port => <span key={port.key} data-comfy-input={port.key} data-role={port.lane}
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta(card, port.key)}px)` }}
-        title={port.reason || `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`}>
-        {cfg?.inputBindingVersion === 2 && <span className="scene-comfy-port-label">{port.label}</span>}
-      </span>) : <><span
+        title={port.reason ? `${port.label} — ${port.reason}` : `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
         title={"레퍼런스 입력\n레퍼런스·생성물·리스트를 이으면 종류별로 LoadImage·LoadVideo 에 자동으로 넣는다"}

@@ -601,8 +601,9 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
 
 export function comfyPortDelta(card: SceneCard, key: string): number {
   const ports = comfyInputPorts(card.comfyCfg), index = ports.findIndex(port => port.key === key);
-  // 세 영역은 카드 위에서부터 고정 간격. Prompt가 늘어도 Multimodal과 첫 Prompt는 움직이지 않는다.
-  if (card.comfyCfg?.inputBindingVersion === 2) return -(card.h ?? 150) / 2 + 32 + Math.max(0, index) * 28;
+  // 버전 2 — 생성 카드(SceneBoard laneDelta)와 같은 규칙: 카드 세로 가운데에 대칭, 간격 26px(짧으면 좁힘). Jay 11-27 '카드에 맞춰서 정렬'.
+  if (card.comfyCfg?.inputBindingVersion === 2)
+    return index < 0 || ports.length <= 1 ? 0 : (index - (ports.length - 1) / 2) * Math.min(26, Math.max(8, ((card.h ?? 150) - 16) / (ports.length - 1)));
   if (index < 0 || ports.length <= 1) return 0;
   return (index - (ports.length - 1) / 2) * Math.min(26, Math.max(8, ((card.h ?? 130) - 16) / (ports.length - 1)));
 }
