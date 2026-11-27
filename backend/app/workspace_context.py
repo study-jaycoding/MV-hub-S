@@ -63,16 +63,16 @@ def workspace_columns(value: Any = None) -> tuple[str, str | None, str | None]:
     return context["scope"], context["id"], context["name"]
 
 
-def validated_team_workspace(workspace, account_email: str, *, auth_enabled: bool):
+def validated_team_workspace(workspace, account_email: str, *, auth_enabled: bool,
+                             list_workspace_registry, get_registry_workspace):
     """Higgsfield와 Comfy가 공유하는 팀 등록부 검사. unknown 정책은 호출자가 정한다."""
     from fastapi import HTTPException
-    from . import repo
 
     if workspace.scope != "team":
         return workspace
-    registered = (next((item for item in repo.list_workspace_registry(account_email, available_only=True)
+    registered = (next((item for item in list_workspace_registry(account_email, available_only=True)
                         if item.get("id") == workspace.id), None) if auth_enabled
-                  else repo.get_registry_workspace(workspace.id))
+                  else get_registry_workspace(workspace.id))
     official_name = str((registered or {}).get("name") or "").strip()
     if official_name:
         return workspace.model_copy(update={"name": official_name})

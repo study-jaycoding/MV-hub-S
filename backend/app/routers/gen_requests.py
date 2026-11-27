@@ -213,7 +213,9 @@ def _validated_generation_workspace(
             headers=dict(NOT_STARTED),
         )
     from ..workspace_context import validated_team_workspace
-    return validated_team_workspace(workspace, account_email, auth_enabled=AUTH_ENABLED)
+    return validated_team_workspace(workspace, account_email, auth_enabled=AUTH_ENABLED,
+                                    list_workspace_registry=repo.list_workspace_registry,
+                                    get_registry_workspace=repo.get_registry_workspace)
 
 def _require_account(request: Request) -> dict:
     """생성요청용 신원. 공용 require_agent_account 로 단일화(신원 규칙 분산 방지)."""

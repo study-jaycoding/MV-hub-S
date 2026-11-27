@@ -2072,7 +2072,9 @@ def run(
             captured = WorkspaceContext.model_validate(raw_workspace, strict=True)
         except (ValueError, ValidationError):
             raise HTTPException(400, "workspace 형식이 아닙니다") from None
-        captured = validated_team_workspace(captured, identity.owner, auth_enabled=identity.auth_enabled)
+        captured = validated_team_workspace(captured, identity.owner, auth_enabled=identity.auth_enabled,
+                                            list_workspace_registry=repo.list_workspace_registry,
+                                            get_registry_workspace=repo.get_registry_workspace)
         descriptor = metadata = None
         if canvas_run:
             try:
