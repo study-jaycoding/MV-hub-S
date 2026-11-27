@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
 import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
 import { setAuthToken, getAuthToken } from "../src/lib/http";
 import { setAccountScope, getAccountScope } from "../src/lib/accountScope";
@@ -8,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
-import { buildEdgeGeometry, comfyInputPorts, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges } from "../src/lib/sceneEdges";
+import { buildEdgeGeometry, comfyInputPorts, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges, comfyMultimodalCandidates, comfyInputPromptTextOf } from "../src/lib/sceneEdges";
 import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { cleanSceneComfyBindings, exportSceneText, parseSceneImport, readStoredScene, saveScenes, listPersistedScenes, mergeScenesFromBackup, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
@@ -694,4 +695,82 @@ it("persisted_fingerprints_keep_wireless_dynamic_edges_when_metadata_is_unavaila
   invalidateComfyMetadata();
   expect(comfySceneFingerprints(value, f.card.id)).toEqual(before);
   expect(() => prepareSceneComfyInputs(f.card.id, {}, value.cards, value.edges, {}, {})).toThrow("저장된 역할");
+});
+
+it.each(["manual", "file"])("review v2: one of two Prompt bindings changes only its destination (%s fallback)", async fallback => {
+  const c = v2Target();
+  if (fallback === "file") delete c.comfyCfg!.paramValues!["7|text"];
+  const cards = [c, text], edges = [edge("6|text")], untouched = fallback === "manual" ? "manual negative" : "negative";
+  const expected = { "6|text": "linked", "7|text": untouched, "8|seed": 42 };
+  const before = JSON.stringify(c.comfyCfg);
+  const input = prepared(cards, edges);
+  expect(input.drivenParamValues).toEqual(expected);
+  const rows = comfyInputPorts(c.comfyCfg).filter(port => port.type === "text").map(port => [port.key,
+    driveTextParams(c.id, c.comfyCfg!.paramValues!, c.comfyCfg!.params, cards, edges, {})[port.key]]);
+  expect(rows).toEqual([["6|text", "linked"], ["7|text", untouched]]); // 바깥 입력 행과 같은 목록/값 함수
+  expect(comfyInputPromptTextOf(c.id, new Map(cards.map(card => [card.id, card])), edges)).toBe(`linked\n${untouched}`);
+  const outputs = [{ kind: "image" as const, url: "/synthetic-result.png" }];
+  const run = vi.fn<typeof comfyApi.run>().mockResolvedValue({ outputs, prompt_id: "synthetic" });
+  const executed = await executeSceneComfy(runOptions(cards, edges), { run });
+  expect(run.mock.calls[0][1]).toEqual(expected);
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  const context = { sceneIdRef: { current: "two-prompts" }, cardsRef: { current: cards }, edgesRef: { current: edges },
+    genDataRef: { current: {} }, refParents: {}, commitDocument: vi.fn(() => true), isOperationCurrent: () => true };
+  await saveSceneComfyToLibrary(c.id, { silent: true, outputs }, context);
+  await saveSceneComfyToLibrary(c.id, { silent: true, outputs, inputSnapshot: executed.inputSnapshot }, context);
+  expect(save.mock.calls.map(([payload]) => payload.prompt)).toEqual([`linked\n${untouched}`, `linked\n${untouched}`]);
+  expect(JSON.stringify(c.comfyCfg)).toBe(before);
+});
+
+it.each([true, false])("review B4: Option toggles keep legacy/v1 version, edges, values and one Undo (legacy=%s)", legacy => {
+  const c = target(legacy); c.comfyCfg!.paramExposed = ["2|image", "6|text"];
+  const links = [edge("2|image", "r")];
+  let current: CanvasSnapshot = { cards: [c, ref], edges: links, groups: [] };
+  const before = JSON.stringify(current), sceneId = `option-only-${legacy}`, save = vi.fn(), error = vi.fn();
+  let session!: ReturnType<typeof useCanvasSession>;
+  clearSceneHistory(sceneId);
+  function Harness() {
+    const [cards, setCards] = useState(current.cards), [edges, setEdges] = useState(current.edges), [groups, setGroups] = useState(current.groups);
+    const cardsRef = useRef(cards), edgesRef = useRef(edges), groupsRef = useRef(groups);
+    cardsRef.current = cards; edgesRef.current = edges; groupsRef.current = groups; current = { cards, edges, groups };
+    session = useCanvasSession({ sceneId, initialSnapshot: JSON.parse(before), sceneIdRef: useRef(sceneId), cardsRef, edgesRef, groupsRef,
+      setCards, setEdges, setGroups, frozenRef: useRef(false), layerMoveRef: useRef(null), clearSelection: () => {}, onChange: save, onComfyLayoutError: error });
+    return null;
+  }
+  root = createRoot(document.createElement("div")); act(() => root!.render(createElement(Harness)));
+  const option = { type: "setComfyInputRole" as const, cardId: "c", expectedContent: content, key: "8|seed", optionOnly: true as const,
+    param: { key: "8|seed", label: "seed", type: "number" as const, inputType: "INT" } };
+  act(() => { expect(session.commit({ ...option, role: "option" })).toBe(true); });
+  expect(current.cards[0].comfyCfg?.inputBindingVersion).toBe(legacy ? undefined : 1);
+  expect(current.cards[0].comfyCfg).not.toHaveProperty("inputRoles");
+  expect(current.cards[0].comfyCfg?.paramExposed).toContain("8|seed");
+  expect(current.cards[0].comfyCfg?.paramValues).toEqual(c.comfyCfg!.paramValues); expect(current.edges).toEqual(links);
+  const enabled = JSON.stringify(current);
+  act(() => { session.undo(); }); expect(JSON.stringify(current)).toBe(before);
+  act(() => { session.redo(); }); expect(JSON.stringify(current)).toBe(enabled);
+  act(() => { expect(session.commit(option)).toBe(true); });
+  expect(current.cards[0].comfyCfg?.paramExposed).not.toContain("8|seed");
+  expect(current.cards[0].comfyCfg?.inputBindingVersion).toBe(legacy ? undefined : 1);
+  expect(current.edges).toEqual(links); expect(error).not.toHaveBeenCalled();
+  act(() => { session.undo(); }); expect(JSON.stringify(current)).toBe(enabled);
+});
+
+it("review B2: v2 ports and candidates reuse cfg caches and invalidate for values, roles, metadata and auth", () => {
+  const f = dynamicFixture(), cfg = f.card.comfyCfg!;
+  const ports = comfyInputPorts(cfg), candidates = comfyMultimodalCandidates(cfg);
+  expect(comfyInputPorts(cfg)).toBe(ports); expect(comfyMultimodalCandidates(cfg)).toBe(candidates);
+  cfg.paramValues = { "7|model": "other" };
+  const switched = comfyInputPorts(cfg);
+  expect(switched).not.toBe(ports); expect(switched[0].enabled).toBe(false);
+  expect(comfyInputPorts(cfg)).toBe(switched); expect(comfyMultimodalCandidates(cfg)).not.toBe(candidates);
+  cfg.paramValues = {}; delete cfg.inputRoles!["7|model.reference_images"];
+  const cleared = comfyInputPorts(cfg); expect(cleared[0].enabled).toBe(false); expect(cleared[0].reason).not.toContain("현재 옵션");
+  cfg.inputRoles!["7|model.reference_images"] = "multimodal";
+  const restored = comfyInputPorts(cfg); expect(restored[0].enabled).toBe(true);
+  cacheComfyMetadata(f.content, f.metadata); // 같은 메타 객체라도 개정 번호가 바뀌면 새로 계산한다.
+  expect(comfyInputPorts(cfg)).not.toBe(restored); expect(comfyMultimodalCandidates(cfg)).not.toBe(candidates);
+  const token = getAuthToken();
+  try { setAuthToken("fake-cache-switch"); expect(comfyInputPorts(cfg)[0].enabled).toBe(false); }
+  finally { setAuthToken(token); }
+  expect(comfyInputPorts(cfg)[0].enabled).toBe(true);
 });

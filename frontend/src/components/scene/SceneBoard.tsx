@@ -756,17 +756,22 @@ export function SceneBoard({
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
   const metadataScope = comfyMetadataScope();
   const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
-  const metadataContents = JSON.stringify([...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))]);
+  const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
+  const metadataContentList = useRef({ contents: [] as string[], revision: 0 });
+  if (metadataContents.length !== metadataContentList.current.contents.length
+    || metadataContents.some((content, index) => content !== metadataContentList.current.contents[index]))
+    metadataContentList.current = { contents: metadataContents, revision: metadataContentList.current.revision + 1 };
+  const metadataContentsKey = metadataContentList.current.revision;
   useEffect(() => {
     metadataRequests.current.clear();
-    for (const content of JSON.parse(metadataContents) as string[]) if (!comfyMetadataFor(content)) {
+    for (const content of metadataContentList.current.contents) if (!comfyMetadataFor(content)) {
       const promise = comfyApi.parse(content);
       metadataRequests.current.set(content, promise);
       void promise.catch(() => {}).finally(() => {
         if (metadataRequests.current.get(content) === promise) metadataRequests.current.delete(content);
       });
     }
-  }, [metadataContents, metadataScope]);
+  }, [metadataContentsKey, metadataScope]);
   const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
   const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
@@ -4632,8 +4637,8 @@ export function SceneBoard({
           canvasSession.flush();
           requestFit(insideCard.id);
         }}
-        onRole={(key, role, param) => {
-          commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param });
+        onRole={(key, role, param, optionOnly) => {
+          commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param, ...(optionOnly ? { optionOnly } : {}) });
           requestFit(insideCard.id);
         }}
         onUndo={undo} onRedo={redo}

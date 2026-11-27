@@ -3,7 +3,7 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { freezeLegacyCollectorOrder, comfyMultimodalCandidates } from "../../lib/sceneEdges";
+import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
 import { cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyActiveGraph, comfyMetadataFor, parseComfyWorkflow } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
@@ -100,6 +100,16 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         } else if (edit.role && (!value || value.link || (!comfyEditableValue(value.value) && !value.definition?.widget)
           || media || value.definition?.upload || !param || (edit.role === "option" && !comfyOptionType(param.inputType))
           || (edit.role === "prompt" && (param.type !== "text" || param.inputType !== "STRING" || (value.definition && value.definition.type !== "STRING") || param.choices?.length)))) return false;
+        if ((cfg.inputBindingVersion === undefined || cfg.inputBindingVersion === 1) && cfg.inputRoles === undefined
+          && (edit.role === "option" || (edit.role === undefined && !media && cfg.paramExposed?.includes(edit.key) && (edit.optionOnly || !comfyTextKeys(cfg).has(edit.key))))) {
+          const exposed = (cfg.paramExposed || []).filter(key => key !== edit.key);
+          if (edit.role === "option") exposed.push(edit.key);
+          const params = (cfg.params || []).filter(item => item.key !== edit.key);
+          if (param && edit.role === "option") params.push(param);
+          if (JSON.stringify(exposed) === JSON.stringify(cfg.paramExposed || []) && JSON.stringify(params) === JSON.stringify(cfg.params || [])) return false;
+          return applyCanvasComfyCommand({ type: "saveComfyConfig", cardId: card.id, cfg: { paramExposed: exposed, params }, inputEdit: true },
+            { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
+        }
         try {
           const upgraded = upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations());
           const roles = { ...cleanComfyInputRoles(upgraded.cfg.inputRoles) };

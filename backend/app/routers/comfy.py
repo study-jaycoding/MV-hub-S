@@ -1498,6 +1498,7 @@ def _prepare_bound_workflow(wf: dict, pvals: dict, meta: list, target: dict) -> 
     info = _injection_object_info(target)
     metadata = comfy_workflow.extract_node_metadata(info, {node["class_type"] for node in wf.values()})
     removed_sources = set()
+    remaining = dict(values)
     for node_id, node in wf.items():
         node_meta = metadata.get(node["class_type"])
         if not node_meta or node_meta.get("incomplete"):
@@ -1516,7 +1517,9 @@ def _prepare_bound_workflow(wf: dict, pvals: dict, meta: list, target: dict) -> 
                 if definition and (definition["widget"] or definition["type"] in {"INT", "FLOAT", "STRING", "BOOLEAN"}) and not definition.get("upload") and not isinstance(inputs.get(field), (list, dict)):
                     comfy_workflow.validate_scalar(value, definition)
                     inputs[field] = value
+                    remaining.pop(f"{node_id}|{field}", None)
             for field in inactive:
+                remaining.pop(f"{node_id}|{field}", None)  # saved values in inactive branches must not restore them
                 old = inputs.pop(field, None)
                 if isinstance(old, list) and len(old) == 2:
                     removed_sources.add(str(old[0]))
@@ -1525,6 +1528,24 @@ def _prepare_bound_workflow(wf: dict, pvals: dict, meta: list, target: dict) -> 
                     raise ValueError(f"값 입력 필요: {node_id}|{field}")
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
+    # Incomplete/unlisted/upload definitions still use the original API scalar rules.
+    for key in remaining:
+        node_id, sep, field = key.partition("|")
+        inputs = comfy_workflow._dict(comfy_workflow._dict(wf.get(node_id)).get("inputs"))
+        if not sep or field not in inputs or isinstance(inputs[field], (list, dict)) or isinstance(remaining[key], (list, dict)):
+            raise HTTPException(400, f"입력 값을 적용할 수 없습니다: {key}")
+        try:
+            value = remaining[key]
+            if type(value) is float and not math.isfinite(value):
+                raise ValueError("non-finite")
+            if type(inputs[field]) in (int, float):
+                number = float(value)
+                kind = metadata.get(wf[node_id]["class_type"], {}).get("input_types", {}).get(field)
+                if not math.isfinite(number) or (type(inputs[field]) is int and not number.is_integer() and kind != "FLOAT"):
+                    raise ValueError("invalid number")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise HTTPException(400, f"입력 숫자 값을 적용할 수 없습니다: {key}") from error
+    _inject_params(wf, remaining, lambda: info)
     consumers, upstream = {}, {}
     for node_id, node in wf.items():
         for value in comfy_workflow._dict(node.get("inputs")).values():

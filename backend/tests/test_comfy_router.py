@@ -291,6 +291,76 @@ class DynamicInputTests(unittest.TestCase):
         self.get_info.assert_not_called()
         self.assertEqual(wf["8"]["inputs"]["steps"], 25)
 
+    def test_schema_preparation_keeps_existing_values_without_complete_node_information(self):
+        for node_info in (None, {"input": {"optional": {"broken": []}}}):
+            wf = self.workflow()
+            wf["8"] = {"class_type": "Unlisted", "inputs": {"steps": 20, "enabled": False, "title": "old"}}
+            if node_info is not None:
+                self.info["Unlisted"] = node_info  # an explicit incomplete schema, not merely a missing class
+            with self.subTest(node_info=node_info):
+                comfy._prepare_bound_workflow(wf, {"8|steps": "25", "8|enabled": "true", "8|title": "new"}, [], {"cloud": False})
+                self.assertEqual(wf["8"]["inputs"], {"steps": 25, "enabled": True, "title": "new"})
+
+    def test_schema_preparation_applies_upload_and_unlisted_existing_scalar_overrides(self):
+        self.info["LoadImageOutput"] = {"input": {"required": {"image": [["old.png"], {"image_upload": True}]}}}
+        self.info["Partial"] = {"input": {"required": {"steps": ["INT", {}]}}}
+        wf = self.workflow()
+        wf["8"] = {"class_type": "LoadImageOutput", "inputs": {"image": "old.png"}}
+        wf["9"] = {"class_type": "Partial", "inputs": {"steps": 20, "scale": .5}}
+        comfy._prepare_bound_workflow(wf, {"8|image": "new.png", "9|steps": 25, "9|scale": "0.75"}, [], {"cloud": False})
+        self.assertEqual(wf["8"]["inputs"]["image"], "new.png")
+        self.assertEqual(wf["9"]["inputs"], {"steps": 25, "scale": .75})
+
+    def test_v1_existing_loader_and_legacy_values_survive_schema_preparation_together(self):
+        wf = self.workflow()
+        wf["1"] = {"class_type": "LoadImage", "inputs": {"image": "file.png"}}
+        wf["8"] = {"class_type": "KSampler", "inputs": {"model": ["9", 0], "steps": 20}}
+        wf["9"] = {"class_type": "Model", "inputs": {}}
+        entry = {"type": "image", "target": {"node_id": "1", "field": "image"}}
+        # v1's old scalar coercion still applies when another node requires option metadata.
+        comfy._prepare_bound_workflow(wf, {"8|steps": "25", "1|image": "manual-is-not-a-media-source.png"}, [entry], {"cloud": False})
+        self.assertEqual(wf["8"]["inputs"]["steps"], 25)
+        self.assertEqual(wf["8"]["inputs"]["model"], ["9", 0])
+        self.assertEqual(wf["1"]["inputs"]["image"], "file.png")
+        self.assertEqual(self.plan(wf, [entry])[0]["node_id"], "1")
+
+    def test_unhandled_override_must_apply_to_an_existing_scalar_or_fail(self):
+        for key, value in (("8|missing", "new"), ("missing|text", "new"), ("8|wire", "new"), ("8|structure", "new"),
+                           ("8|text", ["9", 0]), ("8|text", {"new": True})):
+            wf = self.workflow()
+            wf["8"] = {"class_type": "Unlisted", "inputs": {"wire": ["9", 0], "structure": {"keep": True}, "text": "old"}}
+            before = copy.deepcopy(wf["8"])
+            with self.subTest(key=key), self.assertRaises(comfy.HTTPException) as error:
+                comfy._prepare_bound_workflow(wf, {key: value}, [], {"cloud": False})
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertEqual(wf["8"], before)
+
+    def test_fallback_overrides_do_not_restore_inactive_option_values_or_links(self):
+        wf = self.workflow()
+        wf["7"]["inputs"]["model.reference_images.image_1"] = ["1", 0]
+        wf["8"] = {"class_type": "Unlisted", "inputs": {"steps": 20}}
+        comfy._prepare_bound_workflow(wf, {"7|model": "other", "7|model.prompt": "saved inactive prompt", "8|steps": "25"}, [], {"cloud": False})
+        self.assertEqual(wf["7"]["inputs"], {"model": "other"})
+        self.assertEqual(wf["8"]["inputs"]["steps"], 25)
+
+    def test_fallback_rejects_numbers_that_legacy_coercion_would_silently_ignore(self):
+        for original, value in ((42, "bad"), (42, 25.5), (42, "25.5"), (.5, "bad"),
+                                (.5, "nan"), (42, "inf"), (.5, float("inf")), (42, 10 ** 400),
+                                ("text", float("nan"))):
+            wf = self.workflow()
+            wf["8"] = {"class_type": "Unlisted", "inputs": {"value": original}}
+            with self.subTest(original=original, value=value), self.assertRaises(comfy.HTTPException) as error:
+                comfy._prepare_bound_workflow(wf, {"8|value": value}, [], {"cloud": False})
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertEqual(wf["8"]["inputs"]["value"], original)
+
+    def test_fallback_keeps_integer_file_values_declared_as_float(self):
+        self.info["UploadedFloat"] = {"input": {"required": {"value": ["FLOAT", {"file_upload": True}]}}}
+        wf = self.workflow()
+        wf["8"] = {"class_type": "UploadedFloat", "inputs": {"value": 1}}
+        comfy._prepare_bound_workflow(wf, {"8|value": .25}, [], {"cloud": False})
+        self.assertEqual(wf["8"]["inputs"]["value"], .25)
+
     def test_inactive_links_still_reserve_ids_and_do_not_accept_loader_binding(self):
         wf = self.workflow()
         wf["7"]["inputs"]["model.reference_images.image_1"] = ["1", 0]

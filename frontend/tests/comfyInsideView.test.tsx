@@ -452,8 +452,8 @@ function editValue(keyName: string, value: string) {
   key("Enter", {}, input);
 }
 
-it("C1 왼쪽 Option 첫 역할 편집은 v2로 전환하며 choices·수동값·Undo/Redo 보존", async () => {
-  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramExposed: [] } }] });
+it.each([undefined, 1])("B4 버전 %s 카드의 첫 Option 편집은 입력 버전을 유지하며 choices·수동값·Undo/Redo 보존", async (inputBindingVersion) => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, inputBindingVersion, paramExposed: [] } }] });
   enter();
   const parsed = result("출력");
   parsed.candidates = [{ node_id: "1", class_type: "Source", title: "그림 원본", field: "seed", value: 7,
@@ -461,7 +461,8 @@ it("C1 왼쪽 Option 첫 역할 편집은 v2로 전환하며 choices·수동값�
   await act(async () => { parses[0].resolve(parsed); });
   click(dot("1|seed"));
   expect(cfg().params).toEqual([{ key: "1|seed", label: "시드", type: "number", choices: [7, 9], inputType: "INT" }]);
-  expect(cfg().inputBindingVersion).toBe(2); // C1: 값 편집과 달리 역할 편집은 명시 전환이다.
+  expect(cfg().inputBindingVersion).toBe(inputBindingVersion); // B4: Option은 미디어·Prompt 입력 역할을 바꾸지 않는다.
+  expect(cfg().inputRoles).toBeUndefined();
   openParams();
   expect(view.container.querySelector(".scene-comfynode-param select")?.textContent).toContain("9");
   click(valueButton("1|seed"));
@@ -779,7 +780,7 @@ it("칸 정보가 오기 전에는 점 켜기만 잠기고 이미 켠 점은 끌
   expect(expose).not.toHaveBeenCalled();
   expect(dot("1|seed").disabled).toBe(false);
   click(dot("1|seed"));
-  expect(expose).toHaveBeenCalledWith("1|seed", undefined, expect.objectContaining({ key: "1|seed" }));
+  expect(expose).toHaveBeenCalledWith("1|seed", undefined, expect.objectContaining({ key: "1|seed" }), true); // B4: Option만 해제한다는 뜻을 별도로 전달한다.
 });
 
 function pointer(target: Element, type: string, x: number, y: number) {
@@ -1122,7 +1123,7 @@ async function dynamicInside() {
       { key: "B", inputs: [{ field: "audio", type: "AUDIO", widget: false, forceInput: false, required: false }] },
     ] }] } };
   const api = JSON.stringify({ "7": { class_type: "Switch", inputs: { model: "A", "model.ref_images.item_1": ["2", 0] } },
-    "2": { class_type: "Source", inputs: {} } });
+    "2": { class_type: "LoadImage", inputs: { image: "source.png" } } });
   let roles: NonNullable<SceneCard["comfyCfg"]>["inputRoles"] = {};
   let values: Record<string, string | number | boolean> = {};
   const onRole = vi.fn((key: string, role: "multimodal" | "prompt" | "option" | undefined) => {
@@ -1207,4 +1208,105 @@ it("C2 완료된 빈 메타 요청은 재진입 때 다시 조회한다", async 
   enter(); expect(parses).toHaveLength(2);
   await act(async () => { parses[1].resolve(result("다시 받은 출력")); });
   expect(inside()?.textContent).toContain("다시 받은 출력");
+});
+
+
+it("B3 비활성 분기에서만 쓰던 로더는 공통 후보에서 빠지고 안쪽의 안내·메뉴 이유·해제가 일치한다", async () => {
+  const state = await dynamicInside();
+  chooseRole("2|image", "Multimodal");
+  expect(state.roles()).toHaveProperty("2|image", "multimodal");
+  click(valueButton("7|model"));
+  inputValue(row("7|model").querySelector("select")!, "B");
+  key("Enter", {}, row("7|model").querySelector("select")!);
+  const invalid = inside()!.querySelector<HTMLButtonElement>(".comfy-inside-invalid-role")!;
+  expect(invalid.textContent).toContain("2|image");
+  expect(invalid.title).toBe("현재 활성 입력 목적이 아닙니다");
+  expect(state.roles()).toHaveProperty("2|image", "multimodal");
+  click(invalid);
+  const menu = view.container.querySelector('[role="menu"]')!;
+  expect(menu.querySelector("small")!.textContent).toContain(invalid.title);
+  const current = menu.querySelector<HTMLButtonElement>('button[aria-checked="true"]')!;
+  expect(current.disabled).toBe(false); // 무효 역할도 사용자가 직접 해제할 수 있다.
+  click(current);
+  expect(state.roles()).not.toHaveProperty("2|image");
+  act(() => dot("2|image").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  const disabled = view.container.querySelector<HTMLButtonElement>('[role="menu"] .role-multimodal')!;
+  expect(disabled.disabled).toBe(true);
+  expect(disabled.title).toBe("현재 활성 입력 목적이 아닙니다");
+  expect(state.onRole).toHaveBeenCalledTimes(2); // 다시 켜려는 메뉴는 저장 명령을 보내지 않는다.
+});
+
+it("B6 화면을 이동·확대한 뒤 옵션으로 칸 수가 바뀌어도 카메라는 유지한다", async () => {
+  const nativeRect = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.classList.contains("comfy-inside-viewport") ? { x: 0, y: 0, left: 0, top: 0, right: 600, bottom: 350, width: 600, height: 350, toJSON() {} }
+      : nativeRect.call(this);
+  });
+  await dynamicInside();
+  act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const moved = graph.style.transform;
+  const beforeRows = inside()!.querySelectorAll(".comfy-inside-row").length;
+  click(valueButton("7|model"));
+  inputValue(row("7|model").querySelector("select")!, "B");
+  key("Enter", {}, row("7|model").querySelector("select")!);
+  expect(inside()!.querySelectorAll(".comfy-inside-row").length).not.toBe(beforeRows);
+  expect(graph.style.transform).toBe(moved);
+});
+
+
+it.each([undefined, 1])("B4 버전 %s의 노출된 STRING 칸도 왼클릭으로 Option만 끄고 버전·글 선·수동값을 보존한다", async (inputBindingVersion) => {
+  const textContent = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "파일 글" } } });
+  const scene: Scene = { ...initial, cards: [
+    { ...card, comfyCfg: { content: textContent, inputBindingVersion, paramExposed: ["1|text"], paramValues: { "1|text": "수동 글" },
+      params: [{ key: "1|text", label: "text", type: "text", inputType: "STRING" }] } },
+    { id: "text", kind: "text", x: -250, y: 0, text: "연결 글" },
+  ], edges: [{ id: "text-wire", from: "text", to: "comfy", role: "text", ...(inputBindingVersion === 1 ? { comfyInput: "1|text" } : {}) }] };
+  await mount(scene); enter();
+  await act(async () => { parses[0].resolve({ ...result(""), node_metadata: { CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false } } }); });
+  click(dot("1|text"));
+  expect(cfg().paramExposed).toEqual([]);
+  expect(cfg().inputBindingVersion).toBe(inputBindingVersion);
+  expect(cfg().inputRoles).toBeUndefined();
+  expect(cfg().paramValues).toEqual({ "1|text": "수동 글" });
+  expect(screen.current!.snapshot().edges).toEqual(scene.edges);
+  key("z", { ctrlKey: true });
+  expect(cfg().paramExposed).toEqual(["1|text"]);
+  expect(screen.current!.snapshot().edges).toEqual(scene.edges);
+});
+
+
+it("B4 옛 카드의 메뉴는 Option 선택과 명시적 Prompt 해제 명령을 구분한다", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const onRole = vi.fn();
+  const api = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "글" } } });
+  act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={api}
+    metadata={{ CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false } }} candidates={[]}
+    paramExposed={["1|text"]} params={[{ key: "1|text", type: "text", label: "text", inputType: "STRING" }]}
+    flushRef={{ current: null }} onRole={onRole} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  chooseRole("1|text", "Option");
+  expect(onRole).toHaveBeenLastCalledWith("1|text", "option", expect.objectContaining({ key: "1|text" }), true);
+  onRole.mockClear();
+  chooseRole("1|text", "Prompt");
+  expect(onRole).toHaveBeenLastCalledWith("1|text", undefined, expect.objectContaining({ key: "1|text" }));
+});
+
+
+it("B2 같은 워크플로를 부모가 다시 그릴 때 메타 목록 키로 본문을 JSON 직렬화하지 않는다", async () => {
+  const scene: Scene = { ...initial, cards: [{ ...card, comfyCfg: { content, inputBindingVersion: 2, inputRoles: {} } }] };
+  await mount(scene);
+  expect(parses).toHaveLength(1);
+  await act(async () => { parses[0].resolve(result("메타 완료")); });
+  await settle();
+  const stringify = vi.spyOn(JSON, "stringify");
+  let bodyListCalls: unknown[][];
+  try {
+    act(() => changeScene({ ...scene })); // 같은 카드·본문, 다른 씬 사본으로 부모 렌더를 일으킨다.
+    await settle();
+    // scope·content 캐시 키와 구분해, 이전 보드가 만들던 본문 1개짜리 목록만 잡는다.
+    bodyListCalls = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value.length === 1 && value[0] === content);
+  } finally {
+    stringify.mockRestore();
+  }
+  expect(bodyListCalls).toHaveLength(0);
 });
