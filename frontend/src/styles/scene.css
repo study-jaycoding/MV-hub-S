@@ -1125,7 +1125,12 @@
   font-size: 10px; color: #ff8f8f; white-space: pre-wrap; word-break: break-word;
   max-height: 120px; user-select: text; cursor: text;
 }
-.scene-comfynode-inputs { font-size: 10px; color: var(--pc); letter-spacing: 0.02em; } /* Comfy 자기 색 */
+/* 입력·안에서 고친 값 칩 줄(Jay 11-27 시안 B) — 칩 색 = 밖 입력점 색(파랑 Multimodal·보라 Prompt), 고친 값 = 주황(comfy-inside.css) */
+.scene-comfynode-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 10px; letter-spacing: 0.02em; }
+.scene-comfynode-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 9.5px; font-weight: 800; line-height: 15px; padding: 0 5px; border-radius: 5px; border: 1px solid; white-space: nowrap; }
+.scene-comfynode-chip svg { width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.scene-comfynode-chip.media { color: #6ea8ff; border-color: color-mix(in srgb, #6ea8ff 45%, transparent); }
+.scene-comfynode-chip.text { color: #b48cff; border-color: color-mix(in srgb, #b48cff 45%, transparent); }
 /* 상태 = 글만(생성 카드 '생성 중'·'실패' 와 같은 11px 굵게, Jay 2026-10-30) · 색은 상태색 */
 .scene-comfynode-status { font-size: 11px; font-weight: 800; letter-spacing: 0.02em; text-align: center; }
 .scene-comfynode-status.s-idle { color: var(--muted); margin-block: auto; } /* 대기 = 본문 남는 공간의 세로 가운데(Jay 11-26) */

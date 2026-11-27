@@ -81,10 +81,9 @@
 .comfy-inside-editor.multiline { inset: 0 0 0 22px; width: auto; }
 .comfy-inside-widget.multiline .comfy-inside-editor textarea { height: 100%; min-height: 0; resize: none; overflow: auto; }
 .comfy-inside-editor textarea { min-height: 130px; resize: both; white-space: pre-wrap; }
-/* 카드 '입력' 줄(.scene-comfynode-inputs)과 같은 작은 줄 — 전역 button 의 padding·:active 튐을 덮는다 */
-.scene-comfynode-inside-changes { display: block; border: 0; background: none; font: inherit; font-size: 10px; letter-spacing: 0.02em; line-height: inherit;
-  padding: 0; margin: 0; text-align: left; cursor: pointer; }
-.scene-comfynode-inside-changes:hover { text-decoration: underline; }
+/* 카드 칩 줄의 주황 '안에서 고친 값' 칩(.scene-comfynode-chip) — 전역 button 의 padding·배경·:active 튐을 덮는다 */
+.scene-comfynode-chip.scene-comfynode-inside-changes { background: none; border-color: color-mix(in srgb, #fb923c 45%, transparent); font-family: inherit; padding: 0 5px; margin: 0; cursor: pointer; }
+.scene-comfynode-chip.scene-comfynode-inside-changes:hover { border-color: #fb923c; background: color-mix(in srgb, #fb923c 12%, transparent); }
 .scene-comfynode-inside-changes:active { transform: none; }
 .comfy-inside-input.role-multimodal { --role-color: #6ea8ff; }
 .comfy-inside-input.role-prompt { --role-color: #b48cff; }

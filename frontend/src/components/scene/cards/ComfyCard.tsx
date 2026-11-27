@@ -37,6 +37,16 @@ import type { HistPass } from "./GenerationCard";
 // 안정 참조 no-op — HistoryBoardNode(memo) 무효화 방지(코덱스 P2). GenerationCard 와 동일 원칙.
 const NOOP = () => {};
 
+// 카드 입력 칩 아이콘(24 격자 선 그림) — 그림·글은 캔버스 노드 아이콘(SceneNodeIcon reference·text)과 같은 모양
+const CHIP_ICON = {
+  image: "M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4zM21 15.5l-4.8-4.8L6 20M8.5 7.9a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z",
+  video: "M3 6.5h12v11H3zM15 10.5l6-3.5v10l-6-3.5",
+  audio: "M4 9.5h4l5-4v13l-5-4H4zM17 9a4.5 4.5 0 0 1 0 6",
+  text: "M4 8V5h16v3M12 5v14M8.5 19h7",
+  changed: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+} as const;
+const ChipIcon = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
+
 /** 친 글이 '정확히 담을 수 없는 정수'인가 — 2^53 을 넘는 정수는 `Number()` 가 **다른 수로 바꾼다**(9007199254740993 → …992). 그대로 넘기면
  *  친 것과 다른 seed 가 저장돼 그 값으로 실행된다(조작 규칙 49). 소수는 원래 근사라 보지 않는다. */
 const inexactInteger = (text: string): boolean => {
@@ -330,18 +340,18 @@ export function ComfyCard({
                 </button>
               </span>
             </div>
-            {/* 연결된 입력 미리 보기 — 그래프가 그대로면 선택/마퀴 렌더에서 다시 수집하지 않는다. */}
-            {inputMediaCounts.image || inputMediaCounts.video || inputMediaCounts.audio || textDriven ? (
+            {/* 연결된 입력·안에서 고친 값 = 한 줄 칩(Jay 11-27 시안 B) — 파랑 미디어·보라 글 = 밖 입력점 색, 주황 = 고친 값(누르면 안으로).
+                그래프가 그대로면 선택/마퀴 렌더에서 다시 수집하지 않는다. */}
+            {inputMediaCounts.image || inputMediaCounts.video || inputMediaCounts.audio || textDriven || changedCount > 0 ? (
               <div className="scene-comfynode-inputs">
-                입력 {inputMediaCounts.image ? `🖼×${inputMediaCounts.image}` : ""}{" "}
-                {inputMediaCounts.video ? `🎬×${inputMediaCounts.video}` : ""}
-                {inputMediaCounts.audio ? `🔊×${inputMediaCounts.audio}` : ""}
-                {textDriven ? " 🔗text" : ""}
+                {(["image", "video", "audio"] as const).map(kind => inputMediaCounts[kind] ? <span key={kind} className="scene-comfynode-chip media"
+                  title={`${kind === "image" ? "그림" : kind === "video" ? "영상" : "소리"} 입력 ${inputMediaCounts[kind]}개`}><ChipIcon d={CHIP_ICON[kind]} />{inputMediaCounts[kind]}</span> : null)}
+                {textDriven && <span className="scene-comfynode-chip text" title={`글 입력 ${drivenKeys.size}칸`}><ChipIcon d={CHIP_ICON.text} />{drivenKeys.size}</span>}
+                {changedCount > 0 && <button className="scene-comfynode-chip scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
+                  aria-label={`안에서 고친 값 ${changedCount}개`} title={`안에서 고친 값 ${changedCount}개`}
+                  onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}><ChipIcon d={CHIP_ICON.changed} />{changedCount}</button>}
               </div>
             ) : null}
-            {/* '입력' 줄 바로 아래 같은 작은 줄(Jay 11-27 '입력칸 디자인처럼') — 주황 = 안에서 고친 값, 누르면 안으로 */}
-            {changedCount > 0 && <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
-              onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
             {(() => {
               // 실행 중이면 미디어 영역을 Comfy 로고로 덮어 '작업 중'을 보인다(이전 결과가 있어도 우선).
               //  하단 상태 웨이브와 별개로, 생성물이 뜨는 자리에 브랜드 로고를 크게 표시.

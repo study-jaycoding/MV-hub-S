@@ -76,6 +76,7 @@ async function mount(scene = initial) {
   saved.mockClear();
 }
 const inside = () => view.container.querySelector(".comfy-inside");
+const changesChip = (count: number) => view.container.querySelector<HTMLButtonElement>(`button[aria-label="안에서 고친 값 ${count}개"]`);
 const enter = () => click(button(view.container, "IN"));
 
 it("K6 창 '입력' 줄 = 실행 배정 · 조절 칸 0개도 열리고 소리·파일 그대로·빨간 남음을 보인다", async () => {
@@ -494,20 +495,20 @@ it("비노출 편집은 주황·카드 N개이고 파일과 같은 값은 세지
   editValue("1|seed", "12");
   expect(cfg().paramValues).toEqual({ "1|seed": 12 });
   expect(row("1|seed").classList.contains("changed")).toBe(true);
-  expect(view.container.textContent).toContain("안에서 고친 값 1개");
-  expect(button(view.container, "안에서 고친 값 1개").hasAttribute("data-comfy-enter")).toBe(true); // GPU 검사 중에도 눌림
-  // Jay 11-27 '입력칸 디자인처럼' — 이름줄(입력 줄이 있으면 그 줄) 바로 아래 작은 줄
-  expect(button(view.container, "안에서 고친 값 1개").previousElementSibling?.className).toMatch(/scene-comfynode-(name|inputs)/);
+  expect(changesChip(1)!.hasAttribute("data-comfy-enter")).toBe(true); // GPU 검사 중에도 눌림
+  // Jay 11-27 시안 B — 이름줄 바로 아래 칩 줄의 주황 칩(연필 + 개수)
+  expect(changesChip(1)!.closest(".scene-comfynode-inputs")?.previousElementSibling?.className).toBe("scene-comfynode-name");
+  expect(changesChip(1)!.textContent).toBe("1");
   click(row("1|seed").querySelector(".comfy-inside-reset")!);
   expect(cfg().paramValues).toEqual({});
   expect(valueButton("1|seed").textContent).toContain("7");
   expect(row("1|seed").classList.contains("changed")).toBe(false);
-  expect(view.container.textContent).not.toContain("안에서 고친 값 1개");
+  expect(changesChip(1)).toBeNull();
   editValue("1|seed", "7");
   expect(cfg().paramValues).toEqual({});
   editValue("1|seed", "8");
   key("u");
-  click(button(view.container, "안에서 고친 값 1개"));
+  click(changesChip(1)!);
   expect(inside()).not.toBeNull();
   expect(valueButton("1|seed").textContent).toContain("8");
 });
@@ -633,7 +634,7 @@ it("체크·소수·여러 줄 글은 종류대로 고치고 원본 JSON은 그�
   key("Enter", {}, textarea);
   expect(cfg().paramValues?.["1|text"]).toBe("바꾼 첫 줄\n바꾼 둘째 줄");
   expect(cfg().content).toBe(original);
-  expect(view.container.textContent).toContain("안에서 고친 값 3개");
+  expect(changesChip(3)).not.toBeNull();
 });
 
 it("안에 있을 때 MCP 생성·연결·되돌리기는 거절하고 나온 뒤에는 허용한다", async () => {
@@ -1170,6 +1171,10 @@ it("Jay 11-27 '컨피처럼' — 밖에서 Multimodal 로 이은 만큼 묶음 �
   const f = dynamicFixture(); // 묶음 이름 image_1~3 · 밖 레퍼런스 카드 한 장에 그림 둘
   const parseResult = (): ComfyParseResult => ({ ...result(""), node_metadata: f.metadata });
   await mount({ ...initial, cards: [f.card, f.ref], edges: f.edges });
+  // 카드 칩 줄(Jay 11-27 시안 B) — 파랑 그림 칩 = 밖에서 들어오는 개수, 글·고친 값이 없으면 그 칩은 없다
+  const media = view.container.querySelector<HTMLElement>(".scene-comfynode-chip.media")!;
+  expect([media.textContent, media.title]).toEqual(["2", "그림 입력 2개"]);
+  expect(view.container.querySelector(".scene-comfynode-chip.text, .scene-comfynode-inside-changes")).toBeNull();
   enter();
   await act(async () => { parses.forEach(parse => parse.resolve(parseResult())); });
   await settle();
