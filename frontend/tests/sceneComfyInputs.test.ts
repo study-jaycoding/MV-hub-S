@@ -7,9 +7,34 @@ import {
   prepareSceneComfyInputs,
   samePreparedSceneComfyInputs,
   comfySceneFingerprints,
+  comfyMediaAssignment,
 } from "../src/lib/sceneComfyInputs";
 import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
+import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+
+it("assigns_only_marked_active_destinations_in_stage_order — C1 기존 로더·점 경로 Prompt", () => {
+  const cards: SceneCard[] = [
+    { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { inputBindingVersion: 2,
+      content: JSON.stringify({ "1": { class_type: "LoadImage", inputs: { image: "one.png" } }, "2": { class_type: "LoadImage", inputs: { image: "two.png" } },
+        "7": { class_type: "Seedance", inputs: { "model.prompt": "file", model: "video" } }, "8": { class_type: "Sink", inputs: { ref_0: ["2", 0], ref_1: ["1", 0] } } }),
+      inputRoles: { "1|image": "multimodal", "2|image": "multimodal", "7|model.prompt": "prompt" }, paramExposed: ["7|model"],
+      params: [{ key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }, { key: "7|model", type: "text", label: "model", choices: ["video"] }] } },
+    { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "https://example.invalid/a.png" }, { type: "image", file_path: "https://example.invalid/b.png" }] },
+    { id: "t", kind: "text", x: 0, y: 0, text: "linked" },
+  ];
+  const edges = [{ id: "m", from: "r", to: "c" }, { id: "p", from: "t", to: "c", comfyInput: "7|model.prompt" }];
+  const assigned = comfyMediaAssignment("c", cards, edges, {});
+  expect(assigned.rows.map(row => row.key)).toEqual(["2|image", "1|image"]);
+  expect(assigned.media.map(item => item.target?.node_id)).toEqual(["2", "1"]);
+  const snapshot = prepareSceneComfyInputs("c", { "7|model": "video" }, cards, edges, {}, {});
+  expect(snapshot.textParamKeys).toEqual(["7|model.prompt"]);
+  expect(snapshot.drivenParamValues).toEqual({ "7|model": "video", "7|model.prompt": "linked" });
+  expect(comfyInputPromptTextOf("c", new Map(cards.map(card => [card.id, card])), edges)).toBe("linked");
+  delete cards[0].comfyCfg!.inputRoles!["2|image"];
+  expect(() => prepareSceneComfyInputs("c", {}, cards, edges, {}, {})).toThrow("2/1");
+  expect(comfyMediaAssignment("c", cards, edges, {}).rows.map(row => row.key)).toEqual(["1|image"]);
+});
 
 it("문서 입력 지문은 seed·연결 텍스트·상류 묶음을 구분하고 자기 묶음과 같은 묶음 copy 출력은 제외한다", () => {
   const scene: Scene = { id: "s", name: "s", created_at: 1, cards: [

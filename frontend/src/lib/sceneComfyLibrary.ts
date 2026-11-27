@@ -1,8 +1,8 @@
 import type { MutableRefObject } from "react";
 import { comfyApi, type ComfyOutput, type ComfySaveRef } from "./comfyApi";
 import { assetIdentity } from "../shared/contracts/assets";
-import { comfyTextDriveKeys, incomingTextOf, comfyGenMeta } from "./sceneEdges";
-import { gatherComfyMedia, hasTextConnection } from "./sceneComfyInputs";
+import { comfyTextKeys, incomingTextOf, comfyGenMeta } from "./sceneEdges";
+import { gatherComfyMedia, hasTextConnection, driveTextParams } from "./sceneComfyInputs";
 import { isSceneComfyConfigCurrent, type SceneComfyConfigSnapshot, type SceneComfyRunInputSnapshot } from "./sceneComfyExecutor";
 import type { SceneCard, SceneEdge } from "./scenes";
 import type { Generation } from "../types";
@@ -50,6 +50,8 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
     (runContent
       ? {
           name: cfg?.name,
+          inputBindingVersion: cfg?.inputBindingVersion,
+          inputRoles: cfg?.inputRoles ? { ...cfg.inputRoles } : undefined,
           content: runContent,
           paramValues: { ...(cfg?.paramValues || {}) },
           params: cfg?.params?.map((param) => ({
@@ -93,12 +95,13 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       }));
     } else {
       // 수동 저장은 현재 카드 기준으로 메타를 수집한다.
-      const driveKeys = [...comfyTextDriveKeys(cfg?.params, cfg?.content)];
+      const driveKeys = [...comfyTextKeys(cfg)];
       const connected = hasTextConnection(cardId, map, edgesRef.current, refParents);
       const linked = connected ? incomingTextOf(cardId, map, edgesRef.current) : "";
+      const driven = cfg?.inputBindingVersion === 2 ? driveTextParams(cardId, executedParamValues, cfg.params, cardsRef.current, edgesRef.current, refParents) : undefined;
       promptText =
         driveKeys
-          .map((key) => (connected ? linked : String(executedParamValues[key] ?? "")))
+          .map((key) => driven ? String(driven[key] ?? "") : connected ? linked : String(executedParamValues[key] ?? ""))
           .filter((text) => text.trim())
           .join("\n") || configSnapshot?.name || "Comfy 출력";
       inputs = gatherComfyMedia(cardId, cardsRef.current, edgesRef.current, genDataRef.current).map((item) => ({

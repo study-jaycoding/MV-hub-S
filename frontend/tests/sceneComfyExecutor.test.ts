@@ -19,6 +19,43 @@ afterEach(async () => {
   setHubFeatures([]); setAccountScope("");
 });
 
+it("sends_binding_v1_for_v2_with_zero_media", async () => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"original.png"}}}';
+  const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, inputBindingVersion: 2, inputRoles: {}, params: [], paramValues: {} } };
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" })), fetchMedia = vi.fn();
+  await executeSceneComfy({ cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia });
+  expect(run).toHaveBeenCalledWith(content, {}, [], undefined, undefined, 1);
+  expect(fetchMedia).not.toHaveBeenCalled();
+});
+
+it("blocks_dynamic_inputs_without_capability_before_media_fetch — C1은 기존 로더까지만", async () => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const cards: SceneCard[] = [
+    { id: "c", kind: "comfy", x: 200, y: 0, comfyCfg: { content: '{"7":{"class_type":"Video","inputs":{}}}', inputBindingVersion: 2,
+      inputRoles: { "7|first_frame": "multimodal" } } },
+    { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/a.png" }] },
+  ];
+  const run = vi.fn(), fetchMedia = vi.fn();
+  await expect(executeSceneComfy({ cardId: "c", cards, edges: [{ id: "e", from: "r", to: "c" }], genData: {}, refParents: {}, varySeed: false },
+    { run, fetchMedia })).rejects.toThrow("아직 지원하지 않습니다");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+});
+
+it("C1 미디어를 받는 동안 역할을 바꾸면 제출하지 않는다", async () => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const cards: SceneCard[] = [
+    { id: "c", kind: "comfy", x: 200, y: 0, comfyCfg: { content: '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}', inputBindingVersion: 2, inputRoles: { "1|image": "multimodal" } } },
+    { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/a.png" }] },
+  ];
+  const run = vi.fn();
+  const fetchMedia = vi.fn(async () => { cards[0].comfyCfg = { ...cards[0].comfyCfg, inputRoles: {} }; return new Blob(["fake"]); });
+  await expect(executeSceneComfy({ cardId: "c", cards, getLiveCards: () => cards, edges: [{ id: "e", from: "r", to: "c" }], genData: {}, refParents: {}, varySeed: false },
+    { run, fetchMedia })).rejects.toThrow();
+  expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).not.toHaveBeenCalled();
+});
+
 describe("영속 Comfy 제출", () => {
   async function fixture() {
     setHubFeatures(["comfy_canvas_runs_v1"]);

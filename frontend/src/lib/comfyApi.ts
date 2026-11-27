@@ -212,9 +212,11 @@ export const comfyApi = {
     media?: ComfyRunMedia[],
     projectId?: string,
     canvas?: ComfyCanvasSubmission,
-    inputBindingVersion?: 1,
+    inputBindingVersion?: 1 | 2,
   ): Promise<ComfyRunResult> => {
-    const bound = inputBindingVersion === 1 || !!media?.some(item => item.target);
+    if (inputBindingVersion !== undefined && inputBindingVersion !== 1 && inputBindingVersion !== 2)
+      throw new Error("지원하지 않는 Comfy 입력 버전입니다");
+    const bound = (inputBindingVersion === 1 || inputBindingVersion === 2) || !!media?.some(item => item.target);
     if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
       throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
     const fd = new FormData();

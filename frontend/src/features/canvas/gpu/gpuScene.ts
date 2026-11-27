@@ -4,7 +4,7 @@
 //  색·굵기는 styles/scene.css·history.css 의 값을 옮겨 적었다(바꾸면 같이 바꿀 것).
 import type { buildBoardItem, boardItemSources, drawBoardItem, BoardBuildContext, BoardItem } from "../../../lib/boardCanvasDraw";
 import type { SceneCard } from "../../../lib/scenes";
-import { comfyInputPorts, comfyPortDelta } from "../../../lib/sceneEdges";
+import { comfyInputPorts, comfyPortDelta, comfyBound } from "../../../lib/sceneEdges";
 import type { AtlasRequest } from "./cardAtlas";
 import type { GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRenderer";
 
@@ -86,6 +86,7 @@ export function edgeStyle(cls: string): LineStyle {
   if (has.has("cut")) set("#f2777c", 3, 1, [0, 0]);
   if (has.has("bridge")) set("#8a8f98", 1.2, 0.6, [2, 6]);
   if (has.has("trace")) set("#ff4d5e", 3, 0.999, [8, 6]);
+  if (has.has("invalid")) set("#fb7185", null, 1, [6, 5]);
   return { color: hexRgba(color, opacity), width, dash, gap };
 }
 
@@ -351,10 +352,19 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         rects.push({ x: x - r, y: y - r, w: r * 2, h: r * 2, radius: r, fill: [0, 0, 0, 0], border: hexRgba(color), borderWidth: bw, owner, ...(hideLow ? { hideLow } : null) });
       const dy = (lane: PortLane | null) => (lane && input.laneDelta ? input.laneDelta(lane, card) : 0);
       if (sel) {
-        if (card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 1)
+        if (card.kind === "comfy" && comfyBound(card.comfyCfg))
           // 고정 칸(칸 점을 켠 미디어 칸) 입력점 = 노드 색(라임, 시안 v3) · 레퍼런스(자동)·글은 레인 색 — scene.css 의 [data-comfy-input] 규칙과 같다
-          for (const port of comfyInputPorts(card.comfyCfg)) ring(card.x - gap, cy + comfyPortDelta(card, port.key), 8,
-            port.lane === "ref" && port.type !== "auto" ? pc : LANE_COLOR[port.lane], 2);
+          for (const port of comfyInputPorts(card.comfyCfg)) {
+            const y = cy + comfyPortDelta(card, port.key);
+            const color = port.enabled === false ? "#5d636e" : card.comfyCfg?.inputBindingVersion === 1 && port.lane === "ref" && port.type !== "auto" ? pc : LANE_COLOR[port.lane];
+            ring(card.x - gap, y, 8, color, 2);
+            if (card.comfyCfg?.inputBindingVersion === 2) {
+              const label = pillQuad(`comfy-port:${card.id}:${port.key}`, port.label, 0, 0,
+                { size: 10, weight: 700, padX: 4, padY: 1, radius: 3, bg: "#14161b", fg: color });
+              label.x = card.x - gap - 16 - label.w; label.y = y - label.h / 2; label.owner = owner;
+              textQuads.push(label);
+            }
+          }
         for (const lane of lanes) ring(card.x - gap, cy + dy(lane), 8, lane ? LANE_COLOR[lane] : pc, 2);
         ring(card.x + w + gap, cy, 8, card.kind === "set" ? LANE_COLOR.set : pc, 2);
       } else if (card.kind === "generation") {

@@ -82,3 +82,26 @@
 .comfy-inside-widget.multiline .comfy-inside-editor textarea { height: 100%; min-height: 0; resize: none; overflow: auto; }
 .comfy-inside-editor textarea { min-height: 130px; resize: both; white-space: pre-wrap; }
 .scene-comfynode-inside-changes { display: block; border: 0; background: none; font: inherit; padding: 5px 8px; cursor: pointer; }
+.comfy-inside-input.role-multimodal { --role-color: #6ea8ff; }
+.comfy-inside-input.role-prompt { --role-color: #b48cff; }
+.comfy-inside-input.role-option { --role-color: var(--accent); }
+.comfy-inside-widget .comfy-inside-input.exposed { box-shadow: inset 0 0 0 1px var(--role-color); }
+.comfy-inside-input.exposed .comfy-inside-dot { background: var(--role-color); border-color: var(--role-color); }
+.comfy-inside-widget .exposed label { color: var(--role-color); }
+.comfy-inside-role-menu { position: fixed; z-index: 20; width: 265px; padding: 7px; background: #181a20; border: 1px solid var(--border2); border-radius: 9px; box-shadow: 0 8px 24px #0008; }
+.comfy-inside-role-menu > small { display: block; padding: 4px 7px 7px; color: var(--muted); }
+.comfy-inside-role-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 6px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; }
+.comfy-inside-role-menu button:not(:disabled):hover, .comfy-inside-role-menu button:focus-visible { background: #ffffff12; outline: 1px solid var(--accent); }
+.comfy-inside-role-menu button:disabled { opacity: .4; }
+.comfy-inside-role-menu button small { margin-left: auto; color: var(--muted); font-size: 10px; }
+.comfy-inside-role-menu button i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.comfy-inside-role-menu .role-multimodal i { background: #6ea8ff; }
+.comfy-inside-role-menu .role-prompt i { background: #b48cff; }
+.scene-port.in[data-comfy-version="2"][data-role="ref"] { border-color: #6ea8ff; }
+.scene-card .scene-port.in[data-comfy-version="2"][aria-disabled="true"], .scene-board.wiring .scene-card .scene-port.in[data-comfy-version="2"][aria-disabled="true"] { border-color: #5d636e; background: #282b32; cursor: not-allowed; }
+.scene-port.in[data-comfy-version="2"]::before { top: -4px; bottom: -4px; }
+.scene-card .scene-port.in[data-comfy-version="2"]:hover { transform: translateY(-50%); }
+.scene-edge.invalid { stroke: #fb7185; stroke-dasharray: 6 5; opacity: 1; }
+.scene-comfy-port-label { position: absolute; right: 16px; top: 50%; transform: translateY(-50%); font: bold 10px/1.3 sans-serif; white-space: nowrap; padding: 1px 4px; border-radius: 3px; background: #14161be6; color: #6ea8ff; pointer-events: none; }
+.lane-text .scene-comfy-port-label, .scene-comfynode-input.prompt small { color: #b48cff; }
+[aria-disabled="true"] .scene-comfy-port-label { color: #727782; }

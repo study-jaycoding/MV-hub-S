@@ -2,7 +2,7 @@
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
 //  · 등가성 보존이 목적이라 원본의 반복/큐 순서·판정 로직을 그대로 옮긴다.
 import { ownEntry } from "./ownEntry";
-import { comfyMediaInput, parseComfyWorkflow } from "./comfyWorkflow";
+import { comfyMediaInput, comfyPromptKeys, comfyFileValues, parseComfyWorkflow } from "./comfyWorkflow";
 import { refMediaType } from "./sceneMedia";
 import {
   variantIds,
@@ -65,7 +65,7 @@ export function canConnect(
     // 출력을 아직 못 푸는 INPUT 은 생성 카드에만 미리 이어 둘 수 있다(놓은 칸을 선에 기억 — Jay 2026-10-29).
     //  출력을 고르기 전엔 resolvePortEdges 가 이 선을 빼므로 아무것도 전하지 않는다.
     if (!real) return to.kind === "generation";
-    return canConnect(real, to); // real 은 input 이 아니므로 컨텍스트 불필요
+    return canConnect(real, to);
   }
   // 여기 오면 from 은 output/input 이 아니다(위에서 처리) — output 은 출력 포트 있는 소스만(view 제외).
   if (to.kind === "output") return from.kind !== "view";
@@ -164,6 +164,11 @@ export function resolvePortEdges(
       const r = resolveInputSourceIdIndexed(e.from, cardsById, edges, new Set(), incomingByTarget);
       if (!r) continue; // 못 푼 input 엣지는 수집에서 제외
       realFrom = r;
+      const target = cardsById.get(e.to), source = cardsById.get(realFrom);
+      if (target?.kind === "comfy" && comfyBound(target.comfyCfg)) {
+        const port = comfyInputPorts(target.comfyCfg).find(item => item.key === (e.comfyInput ?? ""));
+        if (!port || !source || !comfyPortAcceptsSource(port, source, target, cardsById, edges)) continue;
+      }
     }
     const key = sceneEdgeKey({ ...e, from: realFrom });
     if (seenPair.has(key)) continue;
@@ -449,7 +454,33 @@ export function comfyTextDriveKeys(
 export const sceneEdgeKey = (edge: Pick<SceneEdge, "from" | "to" | "comfyInput" | "comfySourceIndex">) =>
   JSON.stringify([edge.from, edge.to, edge.comfyInput ?? null, edge.comfyInput ? edge.comfySourceIndex ?? null : null]);
 
-export interface ComfyInputPort { key: string; lane: "ref" | "text"; type: "image" | "video" | "audio" | "text" | "auto"; label: string }
+export interface ComfyInputPort { key: string; lane: "ref" | "text" | "set"; type: "image" | "video" | "audio" | "text" | "auto" | "set"; label: string; enabled?: boolean; reason?: string }
+// 목적 글 입력은 실제 출력을 읽는다. 아직 없는 Comfy 출력을 입력 프롬프트로 대신하지 않는다.
+export function comfyBoundTextOf(id: string, map: Map<string, SceneCard>, edges: SceneEdge[], overlay?: ComfyOutputsById, seen = new Set<string>()): string | undefined {
+  const card = map.get(id);
+  if (!card || seen.has(id)) return;
+  seen.add(id);
+  if (card.kind === "comfy") {
+    const outputs = (overlay ? overlay[id] : card.comfyCfg?.outputs)?.filter(output => output.kind === "text" && output.text !== undefined);
+    return outputs?.length ? outputs.map(output => output.text).join("\n") : undefined;
+  }
+  if (card.kind === "text" && card.text?.trim()) return card.text;
+  if (card.kind !== "text" && card.kind !== "list") return;
+  const list = card.kind === "list" ? collectListInputs(id, map, edges, overlay) : undefined;
+  if (list && list.kind !== "text") return;
+  const sourceIds = list ? list.sourceIds : edges.filter(edge => edge.to === id && ["text", "list", "comfy"].includes(map.get(edge.from)?.kind || ""))
+    .sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)
+      || (map.get(a.from)?.y || 0) - (map.get(b.from)?.y || 0) || (map.get(a.from)?.x || 0) - (map.get(b.from)?.x || 0))
+    .map(edge => edge.from);
+  const values = sourceIds.map(source => comfyBoundTextOf(source, map, edges, overlay, new Set(seen)));
+  return values.some(value => value === undefined) ? undefined : values.filter(value => value?.trim()).join("\n");
+}
+
+export const COMFY_PROMPT_PLACEHOLDER = "$prompt";
+export const COMFY_SET_PLACEHOLDER = "$set";
+export const comfyBound = (cfg: SceneComfyCfg | undefined) => cfg?.inputBindingVersion !== undefined || cfg?.inputRoles !== undefined;
+export const comfyTextKeys = (cfg: SceneComfyCfg | undefined): ReadonlySet<string> => cfg?.inputBindingVersion === 2
+  ? comfyPromptKeys(cfg) : comfyTextDriveKeys(cfg?.params, cfg?.content);
 const comfyPortsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; exposed: string[] | undefined;
   params: SceneComfyCfg["params"]; version: SceneComfyCfg["inputBindingVersion"]; ports: ComfyInputPort[] }>();
 const comfySlotsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; slots: ComfyInputPort[] }>();
@@ -475,9 +506,14 @@ export function comfyMediaSlots(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
   return slots;
 }
 
+export function comfyMultimodalSlots(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
+  const values = comfyFileValues(parseComfyWorkflow(cfg?.content || ""));
+  return comfyMediaSlots(cfg).filter(slot => cfg?.inputRoles?.[slot.key] === "multimodal" && typeof values[slot.key] === "string");
+}
+
 export function comfyVisibleExposed(card: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[]): string[] {
   const exposed = card.comfyCfg?.paramExposed || [];
-  if (card.comfyCfg?.inputBindingVersion === 1 || !edges.some(edge => edge.to === card.id
+  if (comfyBound(card.comfyCfg) || !edges.some(edge => edge.to === card.id
     && resolveEdgeRole(edge, cards, {}, edges) !== "text")) return exposed;
   return [...new Set([...exposed, ...comfyMediaSlots(card.comfyCfg).map(port => port.key)])];
 }
@@ -485,6 +521,17 @@ export function comfyVisibleExposed(card: SceneCard, cards: Map<string, SceneCar
 /** 카드의 노출 순서 안에서 파랑 → 보라. 숫자·선택 칸은 입력점이 아니다. */
 export function comfyInputPorts(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
   if (!cfg) return [];
+  if (cfg.inputBindingVersion === 2) {
+    const media = comfyMultimodalSlots(cfg).length > 0;
+    const prompts = [...comfyPromptKeys(cfg)];
+    return [
+      { key: "", lane: "ref", type: "auto", label: "Multimodal", enabled: media, reason: media ? undefined : "안쪽에서 로더 파일 칸을 Multimodal로 표시하세요" },
+      ...(prompts.length ? prompts.map(key => ({ key, lane: "text" as const, type: "text" as const, label: "Prompt", enabled: true }))
+        : [{ key: COMFY_PROMPT_PLACEHOLDER, lane: "text" as const, type: "text" as const, label: "Prompt", enabled: false, reason: "안쪽에서 글 칸을 Prompt로 표시하세요" }]),
+      { key: COMFY_SET_PLACEHOLDER, lane: "set", type: "set", label: "SET", enabled: false, reason: "SET 입력은 다음 단계에서 지원합니다" },
+    ];
+  }
+  if (cfg.inputBindingVersion !== undefined && cfg.inputBindingVersion !== 1) return [];
   const cached = comfyPortsCache.get(cfg);
   if (cached && cached.content === cfg.content && cached.exposed === cfg.paramExposed && cached.params === cfg.params && cached.version === cfg.inputBindingVersion) return cached.ports;
   const graph = parseComfyWorkflow(cfg?.content || "");
@@ -504,12 +551,15 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
 
 export function comfyPortDelta(card: SceneCard, key: string): number {
   const ports = comfyInputPorts(card.comfyCfg), index = ports.findIndex(port => port.key === key);
+  // 세 영역은 카드 위에서부터 고정 간격. Prompt가 늘어도 Multimodal과 첫 Prompt는 움직이지 않는다.
+  if (card.comfyCfg?.inputBindingVersion === 2) return -(card.h ?? 150) / 2 + 32 + Math.max(0, index) * 28;
   if (index < 0 || ports.length <= 1) return 0;
   return (index - (ports.length - 1) / 2) * Math.min(26, Math.max(8, ((card.h ?? 130) - 16) / (ports.length - 1)));
 }
 
 /** 목적 없는 미디어는 자동 점, 글은 맞는 후보가 하나일 때만 연결한다. */
 export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
+  if (to.comfyCfg?.inputBindingVersion !== 1 && to.comfyCfg?.inputBindingVersion !== 2) return;
   const candidates = comfyInputPorts(to.comfyCfg).filter(port => comfyPortAcceptsSource(port, from, to, cards, edges));
   if (key === "" || (key === undefined && candidates.some(port => port.type === "auto"))) {
     if (!candidates.some(port => port.type === "auto")) return;
@@ -518,10 +568,18 @@ export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<stri
     return "";
   }
   const ports = candidates.filter(port => key === undefined || port.key === key);
-  return ports.length === 1 ? ports[0].key : undefined;
+  if (ports.length !== 1 || edges.some(edge => edge.to === to.id && edge.comfyInput === ports[0].key)) return;
+  return ports[0].key;
+}
+
+export function comfyConnectionReason(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
+  if (to.kind !== "comfy" || !comfyBound(to.comfyCfg) || selectComfyInput(from, to, cards, edges, key) !== undefined) return;
+  const port = comfyInputPorts(to.comfyCfg).find(item => item.key === key);
+  return port?.reason || "연결할 수 없습니다 — 역할·입력 종류·중복을 확인하고 Prompt가 여러 개면 목적 점을 고르세요";
 }
 
 function comfyPortAcceptsSource(port: ComfyInputPort, from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[]): boolean {
+  if (port.enabled === false || port.type === "set") return false;
   const source = from.kind === "input" ? cards.get(resolveInputSourceId(from.id, cards, edges) || "") : from;
   if (!source) return false;
   if (port.type === "auto") {
@@ -602,10 +660,18 @@ export function comfyInputPromptTextOf(
 ): string {
   const card = cardsById.get(cardId);
   if (!card || card.kind !== "comfy") return "";
+  const cfg = card.comfyCfg;
+  const keys = [...comfyTextKeys(cfg)];
+  if (cfg?.inputBindingVersion === 2) {
+    const resolved = resolvePortEdges(cardsById, edges);
+    const file = comfyFileValues(parseComfyWorkflow(cfg.content || ""));
+    return keys.map(key => {
+      const edge = resolved.find(item => item.to === cardId && item.comfyInput === key);
+      return edge ? comfyBoundTextOf(edge.from, cardsById, resolved, overlay, new Set(seen)) ?? "" : String(cfg.paramValues?.[key] ?? file[key] ?? "");
+    }).filter(text => text.trim()).join("\n");
+  }
   const linked = incomingTextOf(cardId, cardsById, edges, seen, overlay);
   if (linked.trim()) return linked;
-  const cfg = card.comfyCfg;
-  const keys = [...comfyTextDriveKeys(cfg?.params, cfg?.content)];
   return keys
     .map((k) => String(cfg?.paramValues?.[k] ?? ""))
     .filter((t) => t.trim())
@@ -1336,7 +1402,7 @@ function resolveEdgeRoleWithContext(
   // Set 노드는 명시 role 이 있어도(예전 저장분 "text") 세트 전용 레인으로 — 'Set 은 전용 포트로만'(2026-09-09).
   if (rawFrom?.kind === "set") return "set";
   const target = cardsById.get(edge.to);
-  if (target?.kind === "comfy" && target.comfyCfg?.inputBindingVersion === 1 && edge.comfyInput) {
+  if (target?.kind === "comfy" && comfyBound(target.comfyCfg) && edge.comfyInput) {
     const port = comfyInputPorts(target.comfyCfg).find(item => item.key === edge.comfyInput);
     if (port) return port.lane;
   }
@@ -1449,6 +1515,7 @@ export function edgePathMerged(x1: number, y1: number, x2: number, y2: number, m
 export interface EdgeGeometryBox { l: number; t: number; r: number; b: number }
 export interface EdgeGeometryPath { id: string; from: string; to: string; d: string }
 export interface EdgeGeometryLine extends EdgeGeometryPath {
+  invalid?: boolean;
   x1: number;
   y1: number;
   x2: number;
@@ -1504,12 +1571,14 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
     const laned = b.kind === "generation" || b.kind === "comfy";
     const as = cardSize(a), bs = cardSize(b);
     const x1 = Math.round(a.x + as.w + portGap), y1 = Math.round(a.y + as.h / 2);
-    const bound = b.kind === "comfy" && b.comfyCfg?.inputBindingVersion === 1;
+    const bound = b.kind === "comfy" && comfyBound(b.comfyCfg);
+    const port = bound ? comfyInputPorts(b.comfyCfg).find(item => item.key === (e.comfyInput ?? "")) : undefined;
+    const invalid = bound && (!port || port.enabled === false);
     const x2 = Math.round(b.x - portGap), y2 = Math.round(b.y + bs.h * 0.5 + (bound ? comfyPortDelta(b, e.comfyInput || "") : laned ? laneDelta(lane, b) : 0));
     const fanList = laned ? inEdgesLaned.get(b.id + ":" + lane) : inEdges.get(b.id);
     const m1 = (outEdges.get(a.id)?.length ?? 0) > 1, m2 = bound
       ? (boundCounts.get(JSON.stringify([b.id, e.comfyInput ?? ""])) || 0) > 1 : (fanList?.length ?? 0) > 1;
-    edges.push({ id: e.id, from: e.from, to: e.to, x1, y1, x2, y2, m1, m2,
+    edges.push({ id: e.id, from: e.from, to: e.to, x1, y1, x2, y2, m1, m2, ...(invalid ? { invalid: true } : {}),
       d: edgePathMerged(x1, y1, x2, y2, m1, m2),
       box: { l: Math.min(x1, x2), t: Math.min(y1, y2), r: Math.max(x1, x2), b: Math.max(y1, y2) } });
   }
@@ -1543,6 +1612,7 @@ export function edgeBoxOutside(box: EdgeGeometryBox, view: EdgeGeometryBox | nul
 }
 
 export interface EdgeClassState {
+  invalid?: boolean;
   role?: SceneEdgeRole;
   ref: boolean;
   refg: boolean;
@@ -1550,10 +1620,10 @@ export interface EdgeClassState {
   pending?: boolean;
   cut?: boolean;
 }
-export function edgeClassName({ role, ref, refg, active, pending, cut }: EdgeClassState): string {
+export function edgeClassName({ role, ref, refg, active, pending, cut, invalid }: EdgeClassState): string {
   const color = role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set" :
     ref ? " ref" : refg ? " refg" : role === "ref" ? " ref" : "";
-  return "scene-edge" + (active ? color + " onsel" : " idle") + (pending ? " pending" : "") + (cut ? " cut" : "");
+  return "scene-edge" + (active ? color + " onsel" : " idle") + (pending ? " pending" : "") + (cut ? " cut" : "") + (invalid ? " invalid" : "");
 }
 
 // 무선 짝 표시(Jay 2026-10-29) — INPUT 하나를 고르면 그 INPUT 이 고른 OUTPUT, OUTPUT 하나를 고르면 그 OUTPUT 을 고른 INPUT 들.

@@ -350,6 +350,35 @@ async function layoutFixture() {
 }
 const layoutCfg = () => readCards().find((item) => item.id === "comfy")!.comfyCfg!;
 
+it("C1 Prompt↔Option은 수동값 보존·해당 글 선만 정리·Undo 한 번이고 P는 역할·선 유지", () => {
+  show();
+  const content = '{"7":{"class_type":"Video","inputs":{"model.prompt":"file"}}}';
+  act(() => {
+    session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "v2", content, nodeCount: 1 } });
+    session.commit({ type: "createNode", id: "t", kind: "text", position: { x: -200, y: 0 }, text: "linked" });
+    session.commit({ type: "saveComfyConfig", cardId: "comfy", inputEdit: true, cfg: { inputBindingVersion: 2, inputRoles: { "7|model.prompt": "prompt" },
+      paramExposed: [], params: [{ key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }] } });
+    session.commit({ type: "editComfyParam", cardId: "comfy", key: "7|model.prompt", value: "manual" });
+    session.flush();
+    session.commit({ type: "connectCards", pairs: [["t", "comfy"]], comfyInput: "7|model.prompt" });
+  });
+  const before = session.snapshot()!;
+  expect(before.edges.some(edge => edge.from === "t")).toBe(true);
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { paramExposed: [], params: [] } }); });
+  expect(session.snapshot()!.edges).toEqual(before.edges);
+  expect(layoutCfg().inputRoles).toEqual({ "7|model.prompt": "prompt" });
+  act(() => { session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: content, key: "7|model.prompt", role: "option" }); });
+  expect(layoutCfg().paramValues?.["7|model.prompt"]).toBe("manual");
+  expect(layoutCfg().paramExposed).toEqual(["7|model.prompt"]);
+  expect(session.snapshot()!.edges.some(edge => edge.from === "t")).toBe(false);
+  expect(session.snapshot()!.edges.some(edge => edge.to === "other")).toBe(true);
+  act(() => { session.undo(); });
+  expect(layoutCfg().inputRoles).toEqual({ "7|model.prompt": "prompt" });
+  expect(session.snapshot()!.edges).toEqual(before.edges);
+  act(() => { session.redo(); });
+  expect(session.snapshot()!.edges.some(edge => edge.from === "t")).toBe(false);
+});
+
 it("자리 세 명령은 persistUser·Undo/Redo를 공유하고 변경 없음·낡은 내용은 저장하지 않는다", async () => {
   const layout = await layoutFixture();
   const move = { type: "moveComfyInsideNodes" as const, cardId: "comfy", expectedContent: insideContent, positions: { "1": { x: 10, y: 20 }, "2": { x: 400, y: 30 } } };

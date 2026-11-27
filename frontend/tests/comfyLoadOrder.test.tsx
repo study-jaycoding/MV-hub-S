@@ -256,6 +256,27 @@ async function board(scene = comfyScene()) {
   const names = () => saved.map((cards) => cards.find((card) => card.id === "comfy")?.comfyCfg?.name).filter(Boolean);
   return { saved, names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => host.querySelector(".scene-comfynode-nametext")!.textContent };
 }
+
+it("C1 오래 열린 P의 재파싱·저장이 Prompt 역할 메타·선·수동값을 지우지 않는다", async () => {
+  const content = '{"7":{"class_type":"Video","inputs":{"model.prompt":"file"}}}';
+  const scene: Scene = { ...comfyScene(), cards: [
+    { id: "comfy", kind: "comfy", x: 300, y: 0, comfyCfg: { content, inputBindingVersion: 2, inputRoles: { "7|model.prompt": "prompt" },
+      paramExposed: [], paramValues: { "7|model.prompt": "manual" }, params: [{ key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }] } },
+    { id: "t", kind: "text", x: 0, y: 0, text: "linked" },
+  ], edges: [{ id: "p", from: "t", to: "comfy", comfyInput: "7|model.prompt" }] };
+  const saved: Partial<Scene>[] = [];
+  await act(async () => root.render(<SceneBoard scene={scene} onChange={next => { saved.push(next); }} />));
+  await settle();
+  act(() => cardButton("파라미터 선택").click());
+  // 창을 연 뒤의 /parse가 후보를 비워도 역할 편집으로 해석하지 않는다.
+  await finish(0, 1);
+  act(() => saveButton().click()); await settle();
+  const last = saved.at(-1)!;
+  expect(last.cards?.find(item => item.id === "comfy")?.comfyCfg).toMatchObject({ inputBindingVersion: 2,
+    inputRoles: { "7|model.prompt": "prompt" }, paramValues: { "7|model.prompt": "manual" },
+    params: [{ key: "7|model.prompt", inputType: "STRING" }] });
+  expect(last.edges).toEqual(scene.edges);
+});
 const cardButton = (title: string) => host.querySelector<HTMLButtonElement>(`.scene-comfynode-act[title^="${title}"]`)!;
 
 it.each(["unmount", "delete", "server", "credential"])("캔버스 파일 읽기 중 %s되면 새 파싱 API를 시작하지 않는다", async change => {

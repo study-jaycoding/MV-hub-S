@@ -364,6 +364,8 @@ export function useSceneComfyExecution({
       const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
       const configSnapshot: SceneComfyConfigSnapshot = {
         name: card.comfyCfg.name,
+        inputBindingVersion: card.comfyCfg.inputBindingVersion,
+        inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
         content: card.comfyCfg.content,
         paramValues: { ...(card.comfyCfg.paramValues || {}) },
         params: card.comfyCfg.params?.map((param) => ({
@@ -539,6 +541,8 @@ export function useSceneComfyExecution({
         ) {
           configSnapshots.set(card.id, {
             name: card.comfyCfg.name,
+            inputBindingVersion: card.comfyCfg.inputBindingVersion,
+            inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
             content: card.comfyCfg.content,
             paramValues: { ...(card.comfyCfg.paramValues || {}) },
             params: card.comfyCfg.params?.map((param) => ({

@@ -1,10 +1,17 @@
 import { arrangeNodes, type LayoutNode } from "./sceneLayout";
 import { ownEntry } from "./ownEntry";
 import { sha256Js } from "./editShare";
-import type { Scene } from "./scenes";
+import type { Scene, SceneComfyCfg } from "./scenes";
 
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+export type ComfyInputRole = "multimodal" | "prompt";
+export function cleanComfyInputRoles(value: unknown): Record<string, ComfyInputRole> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([key, role]) => isComfyInputKey(key) && (role === "multimodal" || role === "prompt")));
+}
+// 모르는 표식을 버리면 옛 순서 주입으로 실행된다. 손상도 지원하지 않는 버전으로 남겨 실행을 막는다.
+export const cleanComfyBindingVersion = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) ? value : -1;
 
 /** IDB·허브 수신은 실행 표식을 보존한다. 새 입력 계약의 자료형만 검사하고 정상 씬은 그대로 돌려준다. */
 export function cleanSceneComfyBindings(scene: Scene): Scene {
@@ -12,16 +19,30 @@ export function cleanSceneComfyBindings(scene: Scene): Scene {
   if (!scene || typeof scene !== "object" || !Array.isArray(scene.cards) || !Array.isArray(scene.edges)) return scene;
   let changed = false;
   const cards = scene.cards.map(card => {
-    if (card.comfyCfg?.inputBindingVersion === undefined || card.comfyCfg.inputBindingVersion === 1) return card;
-    const cfg = { ...card.comfyCfg }; delete cfg.inputBindingVersion;
+    if (!card.comfyCfg) return card;
+    if ((card.comfyCfg.inputBindingVersion === undefined || card.comfyCfg.inputBindingVersion === 1) && card.comfyCfg.inputRoles === undefined) return card;
+    const cfg = { ...card.comfyCfg };
+    let cfgChanged = false;
+    if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
+    if (cfg.inputRoles !== undefined) {
+      cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
+      cfgChanged = JSON.stringify(cfg.inputRoles) !== JSON.stringify(card.comfyCfg.inputRoles);
+    }
+    if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
+    if (cfg.inputBindingVersion === 2 && Array.isArray(cfg.paramExposed)) {
+      cfg.paramExposed = cfg.paramExposed.filter(key => !cfg.inputRoles?.[key]);
+      cfgChanged ||= cfg.paramExposed.length !== card.comfyCfg.paramExposed?.length;
+    }
+    if (!cfgChanged && cfg.inputBindingVersion === card.comfyCfg.inputBindingVersion) return card;
     changed = true; return { ...card, comfyCfg: cfg };
   });
   const edges = scene.edges.map(edge => {
     if ((edge.comfyInput === undefined || isComfyInputKey(edge.comfyInput))
       && (edge.comfySourceIndex === undefined || isComfySourceIndex(edge.comfySourceIndex))) return edge;
     const next = { ...edge };
-    if (!isComfyInputKey(next.comfyInput)) delete next.comfyInput;
-    if (!isComfySourceIndex(next.comfySourceIndex)) delete next.comfySourceIndex;
+    if (next.comfyInput !== undefined && !isComfyInputKey(next.comfyInput)) next.comfyInput = "!invalid";
+    if (next.comfySourceIndex !== undefined && !isComfySourceIndex(next.comfySourceIndex)) next.comfySourceIndex = -1;
+    if (next.comfyInput === edge.comfyInput && next.comfySourceIndex === edge.comfySourceIndex) return edge;
     changed = true; return next;
   });
   return changed ? { ...scene, cards, edges } : scene;
@@ -73,10 +94,24 @@ export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, strin
     !input.link && comfyEditableValue(input.value) ? [[`${node.id}|${input.field}`, input.value]] : [])));
 }
 
+/** v2에서 역할을 고를 때 확인한 STRING 메타를 params에 함께 보관한다. Option 표시와는 별개다. */
+export function comfyPromptKeys(cfg: SceneComfyCfg | undefined): ReadonlySet<string> {
+  const graph = parseComfyWorkflow(cfg?.content || "");
+  return new Set(Object.entries(cleanComfyInputRoles(cfg?.inputRoles)).flatMap(([key, role]) => {
+    const [id, field] = key.split("|");
+    const node = graph.nodes.find(item => item.id === id);
+    const input = node?.inputs.find(item => item.field === field);
+    const param = cfg?.params?.find(item => item.key === key);
+    return role === "prompt" && input && !input.link && typeof input.value === "string" && node && !comfyMediaInput(node, field)
+      && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
+  }));
+}
+
 /** ComfyUI 화면과 같은 칸 순서(Jay 11-26·11-27) — 선 전용 칸(MODEL·IMAGE 등) 먼저, 값 칸(INT·STRING·COMBO 등)은 선이 꽂혀도 그 뒤.
  *  허브는 선 꽂힌 칸을 위 줄에 그리므로 무리는 선 꽂힘 → 칸 종류 순. 각 무리 안은 노드 정의(/object_info) 순서, 정의에 없는 칸은 파일 순서.
  *  늘어나는 칸(ref_images.ref_image_0)은 묶음 이름(ref_images)의 자리·종류를 따른다. API JSON 은 값 칸을 앞에 적기도 해서 파일 순서 그대로면 위아래가 다르다. */
 const COMFY_WIDGET_TYPE = /^(INT|FLOAT|STRING|BOOLEAN|COMBO)$|DYNAMICCOMBO/;
+export const comfyOptionType = (type: string | null | undefined) => !type || COMFY_WIDGET_TYPE.test(type);
 export function comfyDisplayOrder(graph: ComfyWorkflowGraph, metadata: ComfyMetadata): ComfyWorkflowGraph {
   return { ...graph, nodes: graph.nodes.map((node) => {
     const types = ownEntry(metadata, node.classType)?.input_types ?? {};

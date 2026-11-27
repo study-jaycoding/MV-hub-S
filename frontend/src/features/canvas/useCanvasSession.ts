@@ -3,8 +3,9 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { comfyTextDriveKeys, comfyInputPorts, comfyMediaSlots, freezeLegacyCollectorOrder, resolveEdgeRole } from "../../lib/sceneEdges";
+import { freezeLegacyCollectorOrder } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
+import { cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType, parseComfyWorkflow } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -82,54 +83,47 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
-      if (command.type === "replaceComfyWorkflow") {
+      if (command.type === "setComfyInputRole") {
+        const edit = command;
         input.flushPending();
-        const cardId = command.cardId;
-        if (options.cardsRef.current.find(card => card.id === cardId)?.comfyCfg?.inputBindingVersion === 1)
-          reflect({ ...snapshot(), edges: options.edgesRef.current.filter(edge => edge.to !== cardId || !edge.comfyInput) });
-      }
-      if (["moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout"].includes(command.type)) input.flushPending();
-      if (command.type === "saveComfyConfig") {
-        input.flushPending();
-        const cardId = command.cardId;
-        const card = options.cardsRef.current.find(item => item.id === cardId && item.kind === "comfy");
-        const cfg = card?.comfyCfg;
-        let links = options.edgesRef.current;
-        const sameContent = command.cfg.content === undefined || command.cfg.content === cfg?.content;
-        if (sameContent && !command.inputEdit && command.cfg.paramExposed) {
-          const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
-          command = { ...command, cfg: { ...command.cfg, paramExposed: [...new Set([
-            ...command.cfg.paramExposed, ...(cfg?.paramExposed || []).filter(key => mediaKeys.has(key)),
-          ])] } };
-        }
-        const inputKeys = (value: typeof cfg) => comfyInputPorts({ ...value, inputBindingVersion: 1 }).map(port => port.key);
-        if (cfg && sameContent && command.cfg.paramExposed && cfg.inputBindingVersion !== 1
-          && (command.inputEdit || JSON.stringify(inputKeys(cfg)) !== JSON.stringify(inputKeys({ ...cfg, ...command.cfg })))) {
-          try {
-            const nextCfg = { ...cfg, ...command.cfg };
-            const upgraded = upgradeComfyInputBindings(command.cardId, options.cardsRef.current.map(item => item.id === cardId
-              ? { ...item, comfyCfg: nextCfg } : item), links, generations());
-            links = upgraded.edges;
-            command = { ...command, cfg: { ...command.cfg, inputBindingVersion: 1 } };
-          } catch (error) {
-            options.onComfyLayoutError?.(error instanceof Error ? error.message : "입력점을 전환하지 못했습니다");
-            return false;
-          }
-        }
-        if (cfg?.inputBindingVersion === 1 || command.cfg.inputBindingVersion === 1) {
-          const exposed = command.cfg.paramExposed || cfg?.paramExposed || [];
-          const ports = comfyInputPorts({ ...cfg, ...command.cfg, paramExposed: exposed });
-          links = links.filter(edge => edge.to !== cardId || ports.some(port => port.key === (edge.comfyInput ?? "")));
+        const card = options.cardsRef.current.find(item => item.id === edit.cardId && item.kind === "comfy");
+        if (!card?.comfyCfg || card.comfyCfg.content !== edit.expectedContent) return false;
+        const cfg = card.comfyCfg;
+        const [id, field] = edit.key.split("|");
+        const node = parseComfyWorkflow(cfg.content || "").nodes.find(item => item.id === id);
+        const value = node?.inputs.find(item => item.field === field);
+        const media = !!node && comfyMediaInput(node, field);
+        const param = edit.param?.key === edit.key ? edit.param : cfg.params?.find(item => item.key === edit.key);
+        // 해제는 메타 실패 뒤에도 가능. 새 역할은 C1이 지원하는 기존 칸만 받는다.
+        if (edit.role && (!value || value.link || !comfyEditableValue(value.value)
+          || (edit.role === "multimodal" ? !media || typeof value.value !== "string" : media || !param)
+          || (edit.role === "option" && !comfyOptionType(param?.inputType))
+          || (edit.role === "prompt" && (typeof value.value !== "string" || param?.type !== "text" || param.inputType !== "STRING" || param.choices?.length)))) return false;
+        try {
+          const upgraded = upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations());
+          const roles = { ...cleanComfyInputRoles(upgraded.cfg.inputRoles) };
+          const oldRole = roles[edit.key];
+          const exposed = (upgraded.cfg.paramExposed || []).filter(key => key !== edit.key);
+          delete roles[edit.key];
+          if (edit.role === "option") exposed.push(edit.key);
+          else if (edit.role) roles[edit.key] = edit.role;
+          const params = (upgraded.cfg.params || []).filter(item => item.key !== edit.key);
+          if (param && (edit.role === "option" || edit.role === "prompt")) params.push(param);
+          const nextCfg = { ...upgraded.cfg, inputRoles: roles, paramExposed: exposed, params };
+          if (JSON.stringify(nextCfg) === JSON.stringify(cfg)) return false;
+          const lastMedia = oldRole === "multimodal" && !Object.values(roles).includes("multimodal");
+          const links = upgraded.edges.filter(edge => edge.to !== card.id
+            || !(oldRole === "prompt" && edit.role !== "prompt" && edge.comfyInput === edit.key)
+              && !(lastMedia && !edge.comfyInput));
           reflect({ ...snapshot(), edges: links });
-        }
-        if (cfg && command.cfg.params && comfyTextDriveKeys(cfg.params, cfg.content).size
-          && !comfyTextDriveKeys(command.cfg.params, command.cfg.content ?? cfg.content).size) {
-          const map = new Map(options.cardsRef.current.map(item => [item.id, item]));
-          const edges = links.filter(edge => edge.to !== cardId
-            || resolveEdgeRole(edge, map, {}, options.edgesRef.current) !== "text");
-          reflect({ ...snapshot(), edges }); // 카드 설정과 선을 같은 persistUser 스냅샷으로 저장한다.
+          return applyCanvasComfyCommand({ type: "saveComfyConfig", cardId: card.id, cfg: nextCfg, inputEdit: true },
+            { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
+        } catch (error) {
+          options.onComfyLayoutError?.(error instanceof Error ? error.message : "입력 역할을 전환하지 못했습니다");
+          return false;
         }
       }
+      if (["replaceComfyWorkflow", "saveComfyConfig", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout"].includes(command.type)) input.flushPending();
       if (command.type === "updateComfyRuntime" || command.type === "refreshComfyMetadata" || command.type === "saveComfyOutputs")
         input.confirmPendingInput();
       return applyCanvasComfyCommand(command, { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history,
@@ -139,7 +133,14 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       if (command.type === "selectCardVariant") input.flushPending();
       else if (command.type === "synchronizeReferences" || command.type === "removeCardVariants") input.confirmPendingInput();
       const edit = applyCanvasEdit(snapshot(), command, generations());
-      if (!edit) return false;
+      if (!edit) {
+        if (command.type === "connectCards" || command.type === "connectSelectedCards") {
+          const targets = command.type === "connectCards" ? command.pairs.map(([, to]) => to) : command.cardIds;
+          if (options.cardsRef.current.some(card => card.kind === "comfy" && targets.includes(card.id)))
+            options.onComfyLayoutError?.("연결할 수 없습니다 — Comfy 입력 역할·종류·중복을 확인하고 Prompt가 여러 개면 목적 점을 고르세요");
+        }
+        return false;
+      }
       reflect(edit.snapshot);
       if (command.type === "removeCardVariants") history.pruneGenIdsFromHistory(command.cardId, new Set(command.removedIds)); // 저장보다 먼저 — 저장이 기록을 복제해 보존 슬롯에 예약한다
       input.applyCards(edit.snapshot.cards, edit.policy === "deferred" ? "deferUser" : edit.policy === "derived" ? "persistDerived" : "persistUser");
@@ -237,6 +238,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const pasteNodes = (clipboard: SceneClipboard, position?: { x: number; y: number; cardWidth: number; cardHeight: number }) => {
     if (!current() || !clipboard.cards.length || !userGate()) return null;
     const pasted = pasteSceneClipboard(options.cardsRef.current, options.edgesRef.current, clipboard, uid, undefined, position);
+    if (!pasted.pastedCardIds.size) { if (pasted.reason) options.onComfyLayoutError?.(pasted.reason); return null; }
     reflect({ ...snapshot(), edges: pasted.edges });
     input.applyCards(withCanvasReferences(pasted.cards, pasted.edges, generations()), "persistUser");
     return { pastedCardIds: pasted.pastedCardIds, nextClipboard: pasted.nextClipboard };

@@ -13,6 +13,21 @@ import {
 } from "../src/lib/sceneInteractions";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
 
+it("C1 회색 Comfy 입력은 선택 연결·내부/공유 선 붙여넣기로도 새로 저장하지 않는다", () => {
+  const cards: SceneCard[] = [{ id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/a.png" }] },
+    { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, content: '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}' } }];
+  const invalid = { id: "bad", from: "r", to: "c" };
+  expect(buildSelectedConnections(cards, [], new Set(["r", "c"]), () => "unused")).toEqual([]);
+  let n = 0;
+  for (const selected of [["c"], ["r", "c"]]) {
+    const copy = pasteSceneClipboard(cards, [invalid], copySceneSelection(cards, [invalid], selected), () => `copy-${++n}`);
+    expect(copy.edges).toEqual([invalid]); // 읽어 둔 무효 선은 보존, 새 복사 선은 거절
+    expect(copy.pastedCardIds.size).toBe(0); // 연결 거절은 카드·저장·Undo까지 원자적으로 무변경
+    expect(copy.cards).toBe(cards);
+  }
+  expect(cards[1].comfyCfg?.inputRoles).toEqual({});
+});
+
 it("붙여넣기는 새 카드 ID에 옛 Comfy 실행 소유를 넘기지 않는다 — 이미 나온 결과는 완료형으로 온다", () => {
   const source: SceneCard = { id: "source", kind: "comfy", x: 0, y: 0,
     comfyCfg: { content: "{}", runId: 10, status: "running", outputs: [{ kind: "text", text: "old" }] } };

@@ -34,6 +34,23 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); setAuthToken(null); setAccountScope(""); });
 
+it("C1 Option이 아닌 model.prompt의 수동 저장과 실행 스냅샷 프롬프트가 같다", async () => {
+  const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const state = context();
+  state.cardsRef.current = [{ id: "c", kind: "comfy", x: 200, y: 0, comfyCfg: { content: JSON.stringify({ "7": { class_type: "Seedance", inputs: { "model.prompt": "file", model: "video" } } }),
+    name: "wf", inputBindingVersion: 2, inputRoles: { "7|model.prompt": "prompt" }, paramExposed: ["7|model"],
+    paramValues: { "7|model.prompt": "manual", "7|model": "video" },
+    params: [{ key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }, { key: "7|model", type: "text", label: "model", choices: ["video"] }],
+    outputs: [{ kind: "image", url: "/executed.png" }] } }];
+  const input = prepareSceneComfyInputs("c", state.cardsRef.current[0].comfyCfg!.paramValues!, state.cardsRef.current, [], {}, {});
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  await saveSceneComfyToLibrary("c", undefined, state);
+  expect(save.mock.calls[0][0].prompt).toBe("manual");
+  await saveSceneComfyToLibrary("c", { outputs: [{ kind: "image", url: "/executed.png" }], inputSnapshot: { ...input, executedParamValues: input.drivenParamValues } }, state);
+  expect(save.mock.calls[1][0].prompt).toBe("manual");
+  expect(input.textParamKeys).toEqual(["7|model.prompt"]);
+});
+
 it("저장 시작 때 실행한 스냅샷 메타를 보내고 파생 반영·Undo 이력 갱신을 순서대로 한다", async () => {
   const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] });
   const state = context();
@@ -59,7 +76,7 @@ it.each(["scene", "workflow", "input"])("저장 응답 중 %s 변경은 원격 �
   expect(state.commitDocument).not.toHaveBeenCalled();
 });
 it("수동 메타 수집이 실패해도 출력 저장은 계속하고 워크플로 이름으로 대체한다", async () => {
-  vi.spyOn(edges, "comfyTextDriveKeys").mockImplementation(() => { throw new Error("metadata collection failed"); });
+  vi.spyOn(edges, "comfyTextKeys").mockImplementation(() => { throw new Error("metadata collection failed"); });
   const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] });
   expect(await saveSceneComfyToLibrary("c", { silent: true }, context())).toEqual({ saved: 1, failed: 0 });
   expect(save.mock.calls[0][0]).toMatchObject({ prompt: "executed workflow", inputs: [], outputs: [{ url: "/executed.png", kind: "image" }] });

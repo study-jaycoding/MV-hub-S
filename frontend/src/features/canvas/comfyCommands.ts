@@ -5,11 +5,11 @@ import type { ComfyApplicationReceipt, ComfyCanvasResolution } from "../../lib/c
 import { markCardGenerationsRemoved } from "../../lib/sceneCardLinks";
 import { settleCanvasGenerationAttempt } from "../../lib/canvasGenerationRecovery";
 import { ownEntry } from "../../lib/ownEntry";
-import { cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, comfyMediaInput, parseComfyWorkflow, type ComfyInsideLayout } from "../../lib/comfyWorkflow";
+import { comfyPromptKeys, cleanComfyInputRoles, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, comfyMediaInput, parseComfyWorkflow, type ComfyInsideLayout, type ComfyInputRole } from "../../lib/comfyWorkflow";
 import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
 
-export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params" | "inputBindingVersion">;
+export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params" | "inputBindingVersion" | "inputRoles">;
 
 /** 즉시 응답과 재시작 복구가 공유하는 반영. 저장/ACK는 호출자가 영수증과 함께 확정한다. */
 export function applyComfyResolution(scene: Scene, resolution: ComfyCanvasResolution): { scene: Scene; receipt: ComfyApplicationReceipt | null } {
@@ -76,6 +76,7 @@ export function applyComfyResolution(scene: Scene, resolution: ComfyCanvasResolu
 }
 export type ComfyRuntimeUpdate = Pick<SceneComfyCfg, "runId" | "status" | "error" | "output" | "outputs">;
 export type CanvasComfyCommand =
+  | { type: "setComfyInputRole"; cardId: string; expectedContent: string; key: string; role?: ComfyInputRole | "option"; param?: NonNullable<SceneComfyCfg["params"]>[number] }
   | { type: "moveComfyInsideNodes"; cardId: string; expectedContent: string; positions: Record<string, { x: number; y: number }> }
   | { type: "importComfyLayout"; cardId: string; expectedContent: string; layout: ComfyInsideLayout }
   | { type: "resetComfyLayout"; cardId: string; expectedContent: string }
@@ -99,7 +100,7 @@ interface Context {
 }
 
 export function isCanvasComfyCommand(command: { type: string }): command is CanvasComfyCommand {
-  return ["moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
+  return ["setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
     "showComfyRunning", "updateComfyRuntime", "recoverCardGeneration", "saveComfyOutputs"].includes(command.type);
 }
 
@@ -214,16 +215,25 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       const edit: ComfyConfigEdit = {};
       if (command.type === "replaceComfyWorkflow") {
         const { name, content, nodeCount } = command.workflow;
-        Object.assign(edit, { name, content, nodeCount, paramExposed: [], paramValues: {}, params: [] });
+        Object.assign(edit, { name, content, nodeCount, paramExposed: [], paramValues: {}, params: [], ...(cfg.inputBindingVersion === 2 ? { inputRoles: {} } : {}) });
       } else {
         // 구조적으로 넓은 모달 값이 들어와도 실행상태/출력은 편집 필드가 아니다.
-        for (const key of ["name", "content", "nodeCount", "paramExposed", "paramValues", "params", "inputBindingVersion"] as const) {
-          if (key === "inputBindingVersion" && command.cfg[key] !== 1) continue;
+        for (const key of ["name", "content", "nodeCount", "paramExposed", "paramValues", "params", "inputBindingVersion", "inputRoles"] as const) {
+          if (key === "inputBindingVersion" && command.cfg[key] !== 1 && command.cfg[key] !== 2) continue;
+          if (key === "inputRoles" && command.cfg[key] !== undefined) { edit.inputRoles = cleanComfyInputRoles(command.cfg[key]); continue; }
           if (Object.prototype.hasOwnProperty.call(command.cfg, key)) Object.assign(edit, { [key]: command.cfg[key] });
         }
       }
       const editedContent = Object.prototype.hasOwnProperty.call(edit, "content") ? edit.content : cfg.content;
       const changed = command.type === "replaceComfyWorkflow" || (cfg.content || "") !== (editedContent || "");
+      if (!changed && cfg.inputBindingVersion === 2 && !command.inputEdit) {
+        // [P]는 역할 편집이 아니다. Prompt 메타도 남겨 실행·표시가 같은 목록을 읽는다.
+        edit.inputRoles = cfg.inputRoles;
+        if (edit.paramExposed) edit.paramExposed = edit.paramExposed.filter(key => !cfg.inputRoles?.[key]);
+        if (edit.params) edit.params = [...edit.params.filter(param => !cfg.inputRoles?.[param.key]),
+          ...(cfg.params || []).filter(param => cfg.inputRoles?.[param.key] === "prompt")];
+      }
+      if (changed && cfg.inputBindingVersion === 2) edit.inputRoles = {};
       // [P]는 값 편집기가 아니다. 저장 순간의 수동값 전체를 보존해 오래 열린 창의 사본을 받지 않는다.
       const values: Record<string, string | number | boolean> = changed ? {} : Object.fromEntries(Object.entries(cfg.paramValues ?? {}).filter(([, value]) => comfyEditableValue(value)));
       const graph = parseComfyWorkflow(editedContent || "");
@@ -245,6 +255,10 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       }
       edit.paramValues = values;
       next = { ...card, comfyCfg: { ...cfg, ...edit } };
+      if (next.comfyCfg?.inputBindingVersion === 2) {
+        next.comfyCfg.paramExposed = next.comfyCfg.paramExposed?.filter(key => !next.comfyCfg?.inputRoles?.[key]);
+        next.h = Math.max(card.h ?? 150, 64 + (1 + Math.max(1, comfyPromptKeys(next.comfyCfg).size)) * 28);
+      }
       if (changed) {
         delete next.comfyCfg!.insideLayout;
         const genIds = variantIds(card).filter(Boolean);
@@ -256,6 +270,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       mode = "persistUser";
       break;
     }
+    case "setComfyInputRole": return false; // 세션에서 카드·선 원자 편집으로 처리한다.
     case "refreshComfyMetadata": {
       if (cfg.content !== command.expectedContent) return false;
       // 칸을 켤 때 ComfyUI 정보를 못 받아 목록 없이 저장된 칸 — 다시 읽을 때 받은 목록으로 채운다(Jay 11-26). 못 받은 칸은 그대로.

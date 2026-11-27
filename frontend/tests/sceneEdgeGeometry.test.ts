@@ -7,6 +7,7 @@ import { buildEdgeGeometry, buildWireTraceGeometry, edgeBoxOutside, edgeClassNam
 import type { SceneCard, SceneEdge, SceneEdgeRole } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
@@ -31,6 +32,38 @@ const inputFor = (cards: SceneCard[], edges: SceneEdge[]): EdgeGeometryInput => 
   return { cardsById: new Map(cards.map((c) => [c.id, c])), edges, cardSize: size, laneDelta,
     edgeRoles: new Map(edges.filter((e) => e.role).map((e) => [e.id, e.role!])), inEdges, outEdges, inEdgesLaned };
 };
+
+it.each([0, 1, 3])("C1 Prompt %i개: 세 영역·SVG/GPU 공유 좌표와 클릭 간격이 고정된다", count => {
+  const fields = Object.fromEntries(Array.from({ length: count }, (_, i) => [`prompt${i}`, `file${i}`]));
+  const keys = Object.keys(fields).map(field => `7|${field}`);
+  const target: SceneCard = { ...card("c", "comfy", 400, 50, 180, 184), comfyCfg: { inputBindingVersion: 2,
+    content: JSON.stringify({ "7": { class_type: "Video", inputs: fields } }),
+    inputRoles: Object.fromEntries(keys.map(key => [key, "prompt" as const])), params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })) } };
+  const ports = sceneEdges.comfyInputPorts(target.comfyCfg);
+  expect(ports.map(port => port.label)).toEqual(["Multimodal", ...Array(Math.max(1, count)).fill("Prompt"), "SET"]);
+  const positions = ports.map(port => target.y + target.h! / 2 + sceneEdges.comfyPortDelta(target, port.key));
+  expect(positions.slice(0, 2)).toEqual([82, 110]); // Prompt가 늘어도 앞의 두 영역을 움직이지 않는다.
+  expect(positions.every((y, i) => i === 0 || y - positions[i - 1] === 28)).toBe(true); // 16px 고리/클릭 영역보다 넓음
+  const source = card("t", "text", 0, 0);
+  const edges = keys.map((key, i) => ({ id: `p${i}`, from: "t", to: "c", comfyInput: key, role: "text" as const }));
+  expect(buildEdgeGeometry(inputFor([source, target], edges)).edges.map(edge => edge.y2)).toEqual(positions.slice(1, 1 + count));
+  expect(ports[0].enabled).toBe(false); expect(ports.at(-1)?.enabled).toBe(false);
+  // Comfy 본문은 현재 GPU 지원 목록 밖이다. 포트 그리기 계약은 가짜 본문만 주고 별도로 확인한다.
+  const gpu = buildGpuScene({ cards: [{ card: target, w: 180, h: 184 }], selected: new Set(["c"]), glow: new Set(), offServer: new Set(),
+    boardDraw: { kinds: new Set(["comfy"]), build: () => ({ id: "c", kind: "text", x: 0, y: 0, w: 180, h: 184 }), sources: () => [], draw: () => {} },
+    build: {}, listKind: () => null, lines: [], dots: [], groups: [], linkedPorts: () => "", variantCount: () => 0,
+    folderChip: () => undefined, refTypeLabel: () => "", portGap: 24 } as unknown as GpuSceneInput);
+  expect(gpu.rects.filter(rect => rect.x + rect.w / 2 === 376).map(rect => rect.y + rect.h / 2)).toEqual(positions);
+  expect(gpu.quads.filter(quad => quad.id.startsWith("comfy-port:c:")).map(quad => quad.y + quad.h / 2)).toEqual(positions);
+});
+
+it("C1 API 교체로 무효인 선도 기하에 남고 붉은 점선 표시 상태를 가진다", () => {
+  const target: SceneCard = { ...card("c", "comfy", 400, 0), comfyCfg: { inputBindingVersion: 2, inputRoles: {}, content: "{}" } };
+  const wire = { id: "old", from: "r", to: "c" };
+  const line = buildEdgeGeometry(inputFor([card("r", "reference", 0, 0), target], [wire])).edges[0];
+  expect(line).toMatchObject({ id: "old", invalid: true });
+  expect(edgeClassName({ active: false, ref: true, refg: false, invalid: line.invalid })).toContain("invalid");
+});
 
 // 추출 전의 끝점·문자열 계산을 독립적으로 고정해 같은 함수를 두 번 부르는 시험이 되지 않게 한다.
 function oldGeometry(input: EdgeGeometryInput) {

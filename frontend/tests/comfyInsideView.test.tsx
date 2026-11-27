@@ -367,6 +367,70 @@ it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는
 const row = (key: string) => inside()!.querySelector<HTMLElement>(`[data-param-key="${key}"]`)!;
 const dot = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-dot")!;
 const valueButton = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-value")!;
+function chooseRole(key: string, role: "Multimodal" | "Prompt" | "Option") {
+  act(() => dot(key).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+  const menu = view.container.querySelector('[role="menu"]')!;
+  click([...menu.querySelectorAll("button")].find(item => item.querySelector("b")?.textContent === role)!);
+}
+
+it("C1 메뉴는 종류별 이유·색·동일 역할 해제와 키보드 열기·고르기·닫기를 제공한다", async () => {
+  const api = JSON.stringify({
+    "1": { class_type: "LoadImage", inputs: { image: "file.png" } },
+    "7": { class_type: "Seedance", inputs: { model: "video", "model.prompt": "파일 글", duration: 5 } },
+  });
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: api, inputBindingVersion: 2, inputRoles: {}, params: [], paramExposed: [] } }] });
+  enter();
+  await act(async () => parses[0].resolve({ ...result("VIDEO"), candidates: [], node_metadata: {
+    LoadImage: { input_types: { image: "COMBO" }, outputs: [], api_node: false },
+    Seedance: { input_types: { model: "COMBO", "model.prompt": "STRING", duration: "INT" }, outputs: [], api_node: true },
+  } }));
+  act(() => dot("1|image").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 })));
+  act(() => dot("1|image").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  const items = [...view.container.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
+  expect(items.map(item => [item.querySelector("b")?.textContent, item.disabled])).toEqual([["Multimodal", false], ["Prompt", true], ["Option", true]]);
+  expect(items[1].textContent).toContain("파일 칸");
+  expect(inside()!.querySelector(".comfy-inside-node.selected")).toBeNull();
+  click(items[0]);
+  expect(row("1|image").classList.contains("role-multimodal")).toBe(true);
+  key("F10", { shiftKey: true }, dot("7|model.prompt"));
+  expect((document.activeElement as HTMLElement).textContent).toContain("Prompt");
+  key("Enter", {}, document.activeElement!);
+  expect(cfg().inputRoles?.["7|model.prompt"]).toBe("prompt");
+  expect(row("7|model.prompt").classList.contains("role-prompt")).toBe(true);
+  click(dot("7|model.prompt")); // 왼쪽은 Option, 수동값은 보존
+  expect(cfg().paramExposed).toContain("7|model.prompt");
+  expect(cfg().inputRoles).not.toHaveProperty("7|model.prompt");
+  expect(row("7|model.prompt").classList.contains("role-option")).toBe(true);
+  key("F10", { shiftKey: true }, dot("7|model.prompt"));
+  key("ArrowDown", {}, document.activeElement!);
+  expect((document.activeElement as HTMLElement).textContent).toContain("Option");
+  key("Escape", {}, document.activeElement!);
+  expect(view.container.querySelector('[role="menu"]')).toBeNull();
+  expect(document.activeElement).toBe(dot("7|model.prompt"));
+  chooseRole("1|image", "Multimodal");
+  expect(cfg().inputRoles).not.toHaveProperty("1|image");
+  const placeholders = [...view.container.querySelectorAll<HTMLElement>('.scene-port.in[data-comfy-version="2"]')];
+  expect(placeholders.map(item => item.textContent)).toEqual(["Multimodal", "Prompt", "SET"]);
+  expect(placeholders.every(item => item.getAttribute("aria-disabled") === "true")).toBe(true);
+});
+
+it("C1 Prompt 입력 행과 실행은 같은 model.prompt를 쓰고 아래 파라미터에는 Option만 보인다", async () => {
+  const api = JSON.stringify({ "7": { class_type: "Seedance", inputs: { "model.prompt": "파일 글", duration: 5 } } });
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: api, inputBindingVersion: 2,
+    inputRoles: { "7|model.prompt": "prompt" }, paramExposed: ["7|duration"], params: [
+      { key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }, { key: "7|duration", type: "number", label: "duration" },
+    ] } }, { id: "t", kind: "text", x: -100, y: 0, text: "연결 글" }], edges: [{ id: "prompt", from: "t", to: "comfy", comfyInput: "7|model.prompt" }] });
+  openParams();
+  const pop = view.container.querySelector(".scene-comfynode-pop")!;
+  expect(pop.querySelector('[data-input-key="7|model.prompt"]')?.textContent).toContain("연결 글Prompt");
+  expect(pop.querySelectorAll(".scene-comfynode-param")).toHaveLength(1);
+  expect(pop.querySelector(".scene-comfynode-param")?.textContent).toContain("duration");
+  const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const doc = screen.current!.snapshot();
+  const snapshot = prepareSceneComfyInputs("comfy", {}, doc.cards, doc.edges, {}, {});
+  expect(snapshot.textParamKeys).toEqual(["7|model.prompt"]);
+  expect(snapshot.drivenParamValues["7|model.prompt"]).toBe("연결 글");
+});
 /** 바깥 카드의 파라미터는 카드 밑 '파라미터 보기' 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 고정해 연다(11-27). */
 function openParams() {
   if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-gear")!);
@@ -387,7 +451,7 @@ function editValue(keyName: string, value: string) {
   key("Enter", {}, input);
 }
 
-it("점은 카드 칸과 choices를 만들고 끌 때 수동값은 남기며 Undo/Redo로 점·값을 복원한다", async () => {
+it("C1 왼쪽 Option 첫 역할 편집은 v2로 전환하며 choices·수동값·Undo/Redo 보존", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramExposed: [] } }] });
   enter();
   const parsed = result("출력");
@@ -395,8 +459,8 @@ it("점은 카드 칸과 choices를 만들고 끌 때 수동값은 남기며 Und
     type: "number", label: "시드", choices: [7, 9], curated: true, exposed: false }];
   await act(async () => { parses[0].resolve(parsed); });
   click(dot("1|seed"));
-  expect(cfg().params).toEqual([{ key: "1|seed", label: "시드", type: "number", choices: [7, 9] }]);
-  expect(cfg()).not.toHaveProperty("inputBindingVersion"); // 리뷰 2: 안쪽에서도 숫자 점만 켜면 옛 형식 유지
+  expect(cfg().params).toEqual([{ key: "1|seed", label: "시드", type: "number", choices: [7, 9], inputType: "INT" }]);
+  expect(cfg().inputBindingVersion).toBe(2); // C1: 값 편집과 달리 역할 편집은 명시 전환이다.
   openParams();
   expect(view.container.querySelector(".scene-comfynode-param select")?.textContent).toContain("9");
   click(valueButton("1|seed"));
@@ -478,7 +542,7 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   const connected = screen.current!.snapshot();
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, connected.cards, connected.edges, {})).toEqual({ "1|text": "연결 글" });
   await act(async () => { parses[0].resolve(result("출력")); });
-  click(dot("1|text"));
+  chooseRole("1|text", "Prompt"); // 같은 Prompt를 고르면 역할 해제. 왼쪽 클릭은 Option 전환이다.
   expect(screen.current!.snapshot().edges).toEqual([]);
   expect(valueButton("1|text").textContent).toContain("연결 중 보관한 글");
   expect(valueButton("1|text").disabled).toBe(false);
@@ -493,7 +557,7 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, disconnected.cards, disconnected.edges, {})).toEqual({ "1|text": "연결 중 보관한 글" });
 });
 
-it("리뷰 1: 옛 카드 안쪽 미디어 점은 사용자가 켠 칸만 저장하고 한 번 Undo로 전환을 되돌린다", async () => {
+it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, 우클릭 전환은 모든 로더 Multimodal·K7·Undo 한 번", async () => {
   const mediaContent = JSON.stringify({
     "1": { class_type: "LoadImage", inputs: { image: "one.png" } },
     "2": { class_type: "LoadImage", inputs: { image: "two.png" } },
@@ -507,14 +571,18 @@ it("리뷰 1: 옛 카드 안쪽 미디어 점은 사용자가 켠 칸만 저장�
   expect(dot("1|image").getAttribute("aria-pressed")).toBe("false");
   expect(dot("2|image").getAttribute("aria-pressed")).toBe("false");
   click(dot("1|image"));
-  expect(cfg().inputBindingVersion).toBe(1);
-  expect(cfg().paramExposed).toEqual(["1|image"]); // 보기용 파생 점 #2는 저장하지 않음
+  expect(cfg()).not.toHaveProperty("inputBindingVersion");
+  expect(saved).not.toHaveBeenCalled();
+  chooseRole("1|image", "Multimodal");
+  expect(cfg().inputBindingVersion).toBe(2);
+  expect(cfg().inputRoles).toEqual({ "1|image": "multimodal", "2|image": "multimodal" });
+  expect(cfg().paramExposed).toEqual([]);
   const current = screen.current!.snapshot();
   expect(current.edges).toEqual([{ ...value.edges[0], role: "ref" }]);
   const { comfyMediaAssignment } = await import("../src/lib/sceneComfyInputs");
   const assignment = comfyMediaAssignment("comfy", current.cards, current.edges, {});
-  expect(assignment.media[0].target).toEqual({ node_id: "2", field: "image" });
-  expect(assignment.rows.find(row => row.key === "1|image")?.mode).toBe("파일 그대로");
+  expect(assignment.media[0].target).toEqual({ node_id: "1", field: "image" });
+  expect(assignment.rows.find(row => row.key === "2|image")?.mode).toBe("파일 그대로");
   key("z", { ctrlKey: true });
   expect(cfg()).not.toHaveProperty("inputBindingVersion");
   expect(cfg().paramExposed).toEqual([]);
@@ -533,7 +601,9 @@ it("미디어는 입력점만 켜고 큰 정수·구조 값은 점과 편집이 
     expect(valueButton(key).disabled).toBe(true);
   }
   click(dot("1|image"));
-  expect(cfg().paramExposed).toContain("1|image");
+  expect(cfg().inputRoles).toBeUndefined(); // C1: 왼쪽 클릭은 미디어 역할을 켜지 않는다.
+  chooseRole("1|image", "Multimodal");
+  expect(cfg().inputRoles?.["1|image"]).toBe("multimodal");
   expect(cfg().params).toEqual([]);
   expect(cfg().paramValues).not.toHaveProperty("1|image");
   expect(valueButton("1|seed").textContent).toContain("큰 정수");
@@ -595,9 +665,9 @@ it("읽기 전용은 점·값·되돌리기가 잠기며 나가기는 된다", a
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const edit = vi.fn(), expose = vi.fn(), undo = vi.fn(), exit = vi.fn();
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}}
-    paramValues={{ "1|seed": 9 }} readOnly flushRef={{ current: null }} onEdit={edit} onExpose={expose}
+    paramValues={{ "1|seed": 9 }} readOnly flushRef={{ current: null }} onEdit={edit} onRole={expose}
     onUndo={undo} onRedo={vi.fn()} onExit={exit} />));
-  expect(dot("1|seed").disabled).toBe(true);
+  expect(dot("1|seed").getAttribute("aria-haspopup")).toBe("menu"); // 보기 모드의 메뉴는 이유만 보여 주며 항목은 잠긴다.
   expect(valueButton("1|seed").disabled).toBe(true);
   expect(row("1|seed").querySelector<HTMLButtonElement>(".comfy-inside-reset")?.disabled).toBe(true);
   key("z", { ctrlKey: true });
@@ -633,7 +703,7 @@ it("첫 카메라는 전체를 여백과 최대 1배율로 맞추고 같은 구�
     class_type: "Chain", inputs: { value: index, ...(index ? { link: [String(index - 1), 0] } : {}) },
   }])));
   const render = (values = {}, workflow = chain) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow} metadata={{}}
-    paramValues={values} flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    paramValues={values} flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render();
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
   const [x, y, z] = graph.style.transform.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
@@ -660,7 +730,7 @@ it("긴 글 편집 칸 위 휠은 그래프를 확대하지 않고 Shift+Enter �
   const long = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "가".repeat(120) } },
     "2": { class_type: "KSampler", inputs: { steps: 20 } } });
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={long} metadata={{}} candidates={[]}
-    flushRef={{ current: null }} onEdit={edit} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    flushRef={{ current: null }} onEdit={edit} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
   click(valueButton("1|text"));
   const area = row("1|text").querySelector("textarea")!;
@@ -690,7 +760,7 @@ it("노드 안 칸은 연결 칸이 먼저이고 선은 옮긴 칸 자리에 닿
   const { COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT } = await import("../src/lib/comfyWorkflow");
   const workflow = JSON.stringify({ "0": { class_type: "Src", inputs: {} }, "1": { class_type: "Sink", inputs: { value: 5, link: ["0", 0] } } });
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow} metadata={{}} candidates={[]}
-    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   const sink = [...inside()!.querySelectorAll<HTMLElement>(".comfy-inside-node")].find((node) => node.getAttribute("aria-label") === "Sink")!;
   expect([...sink.querySelectorAll("[data-param-key]")].map((item) => item.getAttribute("data-param-key"))).toEqual(["1|link", "1|value"]);
   const end = inside()!.querySelector("path")!.getAttribute("d")!.trim().split(/[\s,]+/).slice(-1)[0];
@@ -703,11 +773,12 @@ it("칸 정보가 오기 전에는 점 켜기만 잠기고 이미 켠 점은 끌
   const two = JSON.stringify({ "1": { class_type: "Source", inputs: { seed: 7, steps: 20 } } });
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={two} metadata={{}} paramExposed={["1|seed"]}
     params={[{ key: "1|seed", label: "시드", type: "number", choices: [7, 9] }]} flushRef={{ current: null }}
-    onEdit={vi.fn()} onExpose={expose} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
-  expect(dot("1|steps").disabled).toBe(true);
+    onEdit={vi.fn()} onRole={expose} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  click(dot("1|steps"));
+  expect(expose).not.toHaveBeenCalled();
   expect(dot("1|seed").disabled).toBe(false);
   click(dot("1|seed"));
-  expect(expose).toHaveBeenCalledWith([], []);
+  expect(expose).toHaveBeenCalledWith("1|seed", undefined, expect.objectContaining({ key: "1|seed" }));
 });
 
 function pointer(target: Element, type: string, x: number, y: number) {
@@ -768,7 +839,7 @@ it("보드가 가져오기·자동 배치를 적용했을 때(fitEpoch)만 다�
   const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
   const far = { v: 1 as const, source: "comfyui" as const, contentKey: comfyContentKey(content), nodes: { "1": { x: 3000, y: 2000 }, "2": { x: 3600, y: 2000 } } };
   const render = (layout: typeof far | undefined, fitEpoch: number) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content}
-    metadata={{}} insideLayout={layout} fitEpoch={fitEpoch} flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    metadata={{}} insideLayout={layout} fitEpoch={fitEpoch} flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render(undefined, 0);
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
   const first = graph.style.transform;
@@ -806,7 +877,7 @@ it("가운데 단추는 노드 위에서도 화면을 옮긴다(1C 독립 리뷰
   capturePointers();
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}}
-    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
   const before = graph.style.transform;
   const press = (type: string, x: number, y: number) => act(() => {
@@ -824,7 +895,7 @@ async function renderInside(props: { readOnly?: boolean; onMoveNodes?: (position
   capturePointers();
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}} {...props}
-    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
 }
 const isSelected = (id: string) => nodeBox(id).getAttribute("aria-selected") === "true";
 
@@ -937,7 +1008,7 @@ it("권한·대상 변경은 끌기를 취소하고 보기 모드의 배치 단�
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const move = vi.fn(), flushRef = { current: null as (() => void) | null };
   const render = (readOnly = false, workflow = content) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow}
-    metadata={{}} readOnly={readOnly} flushRef={flushRef} onMoveNodes={move} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    metadata={{}} readOnly={readOnly} flushRef={flushRef} onMoveNodes={move} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render(); const left = nodeBox("1").style.left;
   pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50); render(true);
   act(() => flushRef.current?.()); expect(move).not.toHaveBeenCalled(); expect(nodeBox("1").style.left).toBe(left);
@@ -985,7 +1056,7 @@ it("IDB·허브 원문인 손상 배치와 contentKey 불일치는 사용 지점
   const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
   const raw = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(content), nodes: { "1": { x: 9999, y: 8888 }, "2": { x: 7777, y: 6666 } } };
   const render = (layout?: typeof raw) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}}
-    insideLayout={layout} flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    insideLayout={layout} flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render(); const automatic = nodeBox("1").style.left;
   render(raw); expect(nodeBox("1").style.left).toBe("9999px");
   render({ ...raw, nodes: { ...raw.nodes, "2": { x: NaN, y: 0 } } }); expect(nodeBox("1").style.left).toBe(automatic);
@@ -1008,7 +1079,7 @@ it("값은 소켓 뒤의 둥근 상자·긴 글 상자 안에 있고 임시 편�
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const long = JSON.stringify({ "1": { class_type: "A", inputs: { text: "긴 글".repeat(100) } } });
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={long} metadata={{}} candidates={[]}
-    flushRef={{ current: null }} onEdit={vi.fn()} onExpose={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   expect(valueButton("1|text").classList.contains("comfy-inside-multiline")).toBe(true);
   expect(row("1|text").closest(".comfy-inside-widget.multiline")).not.toBeNull();
   expect(row("1|text").closest(".comfy-inside-body")).not.toBeNull();

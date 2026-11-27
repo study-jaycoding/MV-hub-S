@@ -71,8 +71,8 @@ import {
   computeBridgeEdges,
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
-  comfyTextDriveKeys,
-  comfyMediaSlots,
+  comfyTextKeys,
+  comfyConnectionReason,
   buildEdgeGeometry,
   buildWireTraceGeometry,
   edgeBoxOutside,
@@ -234,7 +234,7 @@ const laneSlots = (card: SceneCard): ScenePortLane[] =>
   card.kind === "generation"
     ? ["model", "ref", "text", "set"]
     : card.kind === "comfy" &&
-        comfyTextDriveKeys(card.comfyCfg?.params, card.comfyCfg?.content).size > 0
+        comfyTextKeys(card.comfyCfg).size > 0
       ? ["ref", "text"]
       : ["ref"];
 const laneDelta = (lane: ScenePortLane, card: SceneCard) => {
@@ -1737,6 +1737,9 @@ export function SceneBoard({
         ? laneFromDrop(toCard, el, toCanvas(ev.clientX, ev.clientY).y)
         : undefined;
       const comfyInput = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+      const source = byId.get(cardId);
+      const reason = source && comfyConnectionReason(source, toCard, byId, edgesRef.current, comfyInput);
+      if (reason) { flashMsg(`✕ ${reason}`); return; }
       if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role, comfyInput);
     };
     beginDrag(move, up, () => setTempWire(null)); // blur: 유효 드롭 좌표 없음 → 연결 안 만들고 임시선만 제거
@@ -2365,7 +2368,10 @@ export function SceneBoard({
     if (selectedCards.length < 2) return false;
     const cardsById = new Map(cardsRef.current.map((card) => [card.id, card] as const));
     const pairs = planAutoConnections(selectedCards, cardsById, edgesRef.current);
-    if (!pairs.length) return false;
+    if (!pairs.length) {
+      if (selectedCards.some(card => card.kind === "comfy")) flashMsg("Comfy 입력 역할·종류를 확인하세요 — 회색 입력이나 모호한 Prompt에는 자동 연결하지 않습니다");
+      return false;
+    }
     addEdges(pairs);
     return true;
   };
@@ -3366,7 +3372,7 @@ export function SceneBoard({
     for (const e of edgeGeometry.edges) {
       const role = edgeRoles.get(e.id);
       const active = selected.has(e.from) || selected.has(e.to);
-      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id) }) });
+      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) });
       const dotCls = "scene-dot" + (active
         ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
           : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
@@ -3896,6 +3902,7 @@ export function SceneBoard({
             if (edgeBoxOutside(e.box, edgeCullRect)) return null;
             const cls = edgeClassName({
               role: edgeRoles.get(e.id), ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id),
+              invalid: e.invalid,
               active: selected.has(e.from) || selected.has(e.to), pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id),
             });
             const { d } = e;
@@ -3907,7 +3914,7 @@ export function SceneBoard({
                   d={d}
                   onClick={() => removeEdge(e.id)}
                 />
-                <path className={cls} d={d} />
+                <path className={cls} d={d}>{e.invalid && <title>Comfy 입력 역할을 확인하세요 — 실행할 수 없는 선입니다</title>}</path>
               </g>
             );
           })}
@@ -4584,6 +4591,7 @@ export function SceneBoard({
         key={`${scene.id}|${insideCard.id}`}
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
         content={insideCard.comfyCfg.content}
+        inputRoles={insideCard.comfyCfg.inputRoles} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
@@ -4610,10 +4618,8 @@ export function SceneBoard({
           canvasSession.flush();
           requestFit(insideCard.id);
         }}
-        onExpose={(paramExposed, params) => {
-          const before = new Set(insideCard.comfyCfg?.paramExposed || []), after = new Set(paramExposed);
-          const inputEdit = comfyMediaSlots(insideCard.comfyCfg).some(slot => before.has(slot.key) !== after.has(slot.key));
-          commitDocument({ type: "saveComfyConfig", cardId: insideCard.id, cfg: { paramExposed, params }, ...(inputEdit ? { inputEdit: true } : {}) });
+        onRole={(key, role, param) => {
+          commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param });
           requestFit(insideCard.id);
         }}
         onUndo={undo} onRedo={redo}

@@ -3,7 +3,7 @@ import {
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
   type SceneModelCfg, type SceneRef, type SceneSetFolder,
 } from "../../lib/scenes";
-import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput } from "../../lib/sceneEdges";
+import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound } from "../../lib/sceneEdges";
 import { pruneGroups, reconcileRefs } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
@@ -59,7 +59,7 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     case "set": return { ...base, w: 152, h: 130, setCfg: { tagsText: "" } }; // 모델·리스트 등 기본 노드와 같은 크기(Jay 2026-10-30, 전엔 160×136)
     case "head": return { ...base, text: "제목", color: "#e8c341", fontSize: 32 };
     // 새 생성·Comfy 카드의 처음 크기 = 180×150(Jay 2026-10-30 안 B). Comfy 는 파라미터를 고르면 넘친 만큼 저절로 늘어난다(SceneBoard requestFit).
-    case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 1, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
+    case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
     case "reference": case "generation": return { ...base, kind: "generation", w: 180, h: 150, status: "empty", refs: [], genId: null };
     default: return base;
   }
@@ -130,7 +130,8 @@ export function applyCanvasEdit(
       for (const [from, to] of command.pairs) {
         const source = byId.get(from), target = byId.get(to);
         if (!source || !target || !canConnect(source, target, byId, [...edges, ...additions])) continue;
-        const bound = target.kind === "comfy" && target.comfyCfg?.inputBindingVersion === 1;
+        const bound = target.kind === "comfy" && comfyBound(target.comfyCfg);
+        if (target.comfyCfg?.inputBindingVersion === 2 && command.comfySourceIndex !== undefined) continue;
         const comfyInput = bound ? selectComfyInput(source, target, byId, [...edges, ...additions], command.comfyInput) : undefined;
         if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput)))) continue;
         const binding = bound ? { ...(comfyInput ? { comfyInput } : { role: "ref" as const }), ...(comfyInput && command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};

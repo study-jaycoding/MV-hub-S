@@ -17,7 +17,7 @@ import {
   randomizeExposedSeedParams,
   randomizeWorkflowSeeds,
 } from "./sceneComfySeeds";
-import type { ComfyOutputsById } from "./sceneEdges";
+import { comfyBound, type ComfyOutputsById } from "./sceneEdges";
 import type { SceneCard, SceneComfyCfg, SceneEdge } from "./scenes";
 import { assetIdentity } from "../shared/contracts/assets";
 import { beginComfyAttempt } from "./sceneComfyRunningStore";
@@ -27,6 +27,8 @@ export interface SceneComfyConfigSnapshot {
   content: string;
   paramValues: Record<string, string | number | boolean>;
   params?: SceneComfyCfg["params"];
+  inputBindingVersion?: number;
+  inputRoles?: SceneComfyCfg["inputRoles"];
 }
 
 export interface SceneComfyRunInputSnapshot extends PreparedSceneComfyInputs {
@@ -108,6 +110,8 @@ export function isSceneComfyConfigCurrent(
     card?.kind === "comfy" &&
     card.comfyCfg?.content === snapshot.content &&
     sameComfyParamValues(card.comfyCfg.paramValues, snapshot.paramValues)
+    && card.comfyCfg.inputBindingVersion === snapshot.inputBindingVersion
+    && sameComfyParamValues(card.comfyCfg.inputRoles, snapshot.inputRoles || {})
   );
 }
 
@@ -171,7 +175,7 @@ export async function executeSceneComfy(
       throw new SceneComfyRunSupersededError();
   };
   const card = options.cards.find((candidate) => candidate.id === options.cardId);
-  const bound = card?.comfyCfg?.inputBindingVersion === 1;
+  const bound = comfyBound(card?.comfyCfg);
   if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
     throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
   const baseContent = options.configSnapshot?.content ?? card?.comfyCfg?.content;

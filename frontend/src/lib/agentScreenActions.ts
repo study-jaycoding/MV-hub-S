@@ -4,6 +4,7 @@
 import type { CanvasInputCommand } from "../features/canvas/api";
 import { disabledGenRev, disabledGenStamp, loadDisabledGen, setDisabledGen } from "./deactivated";
 import { uid, type SceneCard, type SceneEdge, type SceneGroup } from "./scenes";
+import { comfyConnectionReason } from "./sceneEdges";
 
 /** 보드의 지금 문서(캔버스 편집의 스냅샷과 같은 모양 — 기능 내부 타입 대신 씬 타입으로 적는다). */
 export interface ScreenSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
@@ -98,13 +99,20 @@ const HANDLERS: Record<string, Handler> = {
     if (isReceipt(scene)) return scene;
     const pairs = (Array.isArray(args.pairs) ? args.pairs : []).slice(0, 10)
       .filter((pair): pair is [string, string] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "string"));
-    const before = new Set(scene.snapshot().edges.map((edge) => edge.id));
+    const snapshot = scene.snapshot();
+    const byId = new Map(snapshot.cards.map(card => [card.id, card]));
+    const reasons = pairs.flatMap(([from, to]) => {
+      const source = byId.get(from), target = byId.get(to);
+      const reason = source && target && comfyConnectionReason(source, target, byId, snapshot.edges);
+      return reason ? [reason] : [];
+    });
+    const before = new Set(snapshot.edges.map((edge) => edge.id));
     if (pairs.length) scene.commit({ type: "connectCards", pairs });
     const after = scene.snapshot();
     const added = after.edges.filter((edge) => !before.has(edge.id));
     const joined = new Set(added.map((edge) => `${edge.from}>${edge.to}`));
     const skipped = pairs.filter(([from, to]) => !joined.has(`${from}>${to}`));
-    if (!added.length) return { ok: false, summary: "이을 수 있는 쌍이 없었어요", data: { skipped } };
+    if (!added.length) return { ok: false, summary: reasons[0] || "이을 수 있는 쌍이 없었어요", data: { skipped, reasons } };
     return {
       ok: true, summary: `${added.length}개 이음${skipped.length ? ` · ${skipped.length}개 건너뜀` : ""}`,
       data: { edge_ids: added.map((edge) => edge.id), skipped },

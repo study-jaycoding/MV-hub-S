@@ -4,7 +4,7 @@
 //  '마지막 연 씬'(scenesActive)처럼 작은 값은 그대로 localStorage 에 남는다.
 import { loadJSON, saveJSON } from "./storage";
 import { ownEntry } from "./ownEntry";
-import { cleanComfyInsideLayout, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout } from "./comfyWorkflow";
+import { cleanComfyInsideLayout, cleanComfyInputRoles, cleanComfyBindingVersion, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout, type ComfyInputRole } from "./comfyWorkflow";
 export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
@@ -77,7 +77,8 @@ export interface SceneSetCfg {
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
 export interface SceneComfyCfg {
-  inputBindingVersion?: 1;
+  inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
+  inputRoles?: Record<string, ComfyInputRole>;
   insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
   content?: string; // API 포맷 워크플로우 JSON 원문
@@ -85,7 +86,7 @@ export interface SceneComfyCfg {
   paramExposed?: string[]; // 노출 선택한 "node|field" 목록
   paramValues?: Record<string, string | number | boolean>; // {"node|field": value} 현재 조절값
   // 노출 파라미터 메타 스냅샷(카드 인라인 컨트롤 렌더용) — 노출 순서 유지.
-  params?: { key: string; label: string; type: "bool" | "number" | "text"; choices?: (string | number)[] | null }[];
+  params?: { key: string; label: string; type: "bool" | "number" | "text"; choices?: (string | number)[] | null; inputType?: string | null }[];
   output?: { url: string; kind: "image" | "video" } | null; // (구) 단일 결과 — 하위호환용
   // 실행 결과(복수·혼합). saved_generation_id = '내 작업'에 저장한 gen id(표시용 캐시 — "저장됨" 배지).
   outputs?: { kind: "image" | "video" | "text"; url?: string; text?: string; saved_generation_id?: string }[];
@@ -971,7 +972,6 @@ function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
 function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
   const cfg = { ...raw };
   keepShaped(cfg, {
-    inputBindingVersion: (value) => value === 1,
     name: isStr,
     content: isStr,
     nodeCount: isFiniteNum,
@@ -984,17 +984,21 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
     error: orNull(isStr),
     runId: isFiniteNum,
   });
+  if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
+  if (cfg.inputRoles !== undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
+  if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
   if (Object.prototype.hasOwnProperty.call(cfg, "insideLayout")) {
     const layout = cleanComfyInsideLayout(cfg.insideLayout);
     if (layout) cfg.insideLayout = layout;
     else delete cfg.insideLayout;
   }
-  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed);
+  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed).filter(key => cfg.inputBindingVersion !== 2 || !(cfg.inputRoles as SceneComfyCfg["inputRoles"])?.[key]);
   if (isPlain(cfg.paramValues)) cfg.paramValues = primitives(cfg.paramValues);
   if (Array.isArray(cfg.params)) {
     cfg.params = cleanList(cfg.params, (item) => {
       if (!isPlain(item) || !isStr(item.key) || !isStr(item.label) || !oneOf("bool", "number", "text")(item.type)) return null;
       const param = { ...item };
+      if (param.inputType !== null && typeof param.inputType !== "string") delete param.inputType;
       if (Array.isArray(param.choices)) param.choices = param.choices.filter((choice) => isStr(choice) || isFiniteNum(choice));
       else if (param.choices !== null) delete param.choices;
       return param;
@@ -1097,7 +1101,9 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
     if (!isPlain(item) || !isSafeId(item.id) || !isSafeId(item.from) || !isSafeId(item.to)) return null;
     const edge = { ...item };
     keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum,
-      comfyInput: isComfyInputKey, comfySourceIndex: isComfySourceIndex });
+    });
+    if (edge.comfyInput !== undefined && !isComfyInputKey(edge.comfyInput)) edge.comfyInput = "!invalid";
+    if (edge.comfySourceIndex !== undefined && !isComfySourceIndex(edge.comfySourceIndex)) edge.comfySourceIndex = -1;
     return edge as unknown as SceneEdge;
   });
   const rawGroups = Array.isArray(s.groups) ? (s.groups as unknown[]) : [];
