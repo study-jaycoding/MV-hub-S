@@ -182,6 +182,18 @@ it("리뷰 1: 파일을 받는 동안 미디어 점만 바뀌어도 입력 지�
   expect(run).not.toHaveBeenCalled();
 });
 
+it("리뷰 재확인 낮음 3: 상류 Comfy 카드의 미디어 점만 바뀌면 아래 카드 입력 지문은 그대로다", () => {
+  const c = target(); c.comfyCfg!.paramExposed = [];
+  const up: SceneCard = { id: "u", kind: "comfy", x: 0, y: 0, comfyCfg: { content, inputBindingVersion: 1, paramExposed: [],
+    outputs: [{ kind: "image", url: "/media/out.png" }] } };
+  const links = [{ ...autoEdge, from: "u" }];
+  const before = comfySceneFingerprints(scene([c, up], links), "c")!.inputFp;
+  up.comfyCfg!.paramExposed = ["1|image"];
+  expect(comfySceneFingerprints(scene([c, up], links), "c")!.inputFp).toBe(before);
+  c.comfyCfg!.paramExposed = ["1|image"];
+  expect(comfySceneFingerprints(scene([c, up], links), "c")!.inputFp).not.toBe(before); // 실행할 카드의 점은 들어간다
+});
+
 it("리뷰 4·6: 선으로 이어진 미디어 칸은 자동 후보에서 빼고 같은 원문의 슬롯 결과는 재사용한다", () => {
   const c = target(); c.comfyCfg!.paramExposed = [];
   const first = comfyMediaSlots(c.comfyCfg);
@@ -270,6 +282,8 @@ it("리뷰 5: 깨진 cards·edges 목록은 던지지 않고 원문 그대로 �
     const broken = { ...good, ...shape } as unknown as Scene;
     expect(cleanSceneComfyBindings(broken)).toBe(broken);
   }
+  // IDB 씬 열쇠의 null 은 조립(sceneStore assembleScenes)이 조용히 버린다 — 여기서 던지면 모든 씬 불러오기가 막힌다(리뷰 재확인 낮음 1).
+  expect(cleanSceneComfyBindings(null as unknown as Scene)).toBeNull();
   expect(cleanSceneComfyBindings(good)).toBe(good);
 });
 

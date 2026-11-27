@@ -136,7 +136,8 @@ function inputGraphFingerprint(
           content: card.comfyCfg?.content || "",
           paramValues: stableParamValues(card.comfyCfg?.paramValues || {}),
           executionId: id === cardId ? null : cardRuns ? cardRuns[id]?.groupId || null : card.comfyCfg?.runId || null,
-          ...(bound ? { exposedMediaInputs: comfyMediaSlots(card.comfyCfg).filter(slot => card.comfyCfg?.paramExposed?.includes(slot.key)).map(slot => slot.key) } : {}),
+          // 실행할 카드의 점만 — 상류 Comfy 의 점은 이 카드 입력이 아니다(리뷰 재확인 낮음 3).
+          ...(bound && id === cardId ? { exposedMediaInputs: comfyMediaSlots(card.comfyCfg).filter(slot => card.comfyCfg?.paramExposed?.includes(slot.key)).map(slot => slot.key) } : {}),
         };
       if (card.kind === "text" || card.kind === "output")
         return { id, kind: card.kind, text: card.text || "" };
