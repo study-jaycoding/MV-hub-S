@@ -83,6 +83,40 @@ it("완료·실패·API 없음이면 미니 그림이 없고 지금 글자 그�
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
 });
 
+it("Jay 11-27 — 결과를 더블클릭하면 안으로 들어가지 않고(크게 보기는 결과 몫), 결과 밖 본문 더블클릭은 지금처럼 안으로", async () => {
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
+  const result = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
+  await act(async () => { result.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(host.querySelector(".comfy-inside")).toBeNull();
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfynode-nametext")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+});
+
+it("Jay 11-27 — 결과가 생기는 순간 본문이 넘친 만큼 카드를 늘리고(줄이지 않음), 씬을 열기만 해서는 안 늘린다", async () => {
+  const px = (el: Element) => parseFloat((el as HTMLElement).style.height) || 0;
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".scene-card") ? px(this) : 0; });
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+    return this.matches(".scene-comfynode-body") ? px(this.closest(".scene-card")!) - 4 : 0;
+  });
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+    return this.matches(".scene-comfynode-body") ? (this.querySelector(".scene-comfynode-genwrap") ? 300 : 100) : 0;
+  });
+  const changes: SceneCard[][] = [];
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  const render = async (card: SceneCard) => {
+    fixture.data = genData({ g1: gen });
+    await act(async () => { root.render(<SceneBoard scene={{ id: "m", name: "S", created_at: 0, edges: [], cards: [card] } as Scene}
+      onChange={(patch) => { if (patch.cards) changes.push(patch.cards); }} />); });
+  };
+  await render(comfy({ genId: "g1", genIds: ["g1"] })); // 이미 결과가 있는 씬을 열기만 함
+  expect(changes.some(cards => cards.find(card => card.id === "c")?.h !== 180)).toBe(false);
+  await act(async () => root.unmount()); root = createRoot(host);
+  await render(comfy()); // 결과 없음(대기)
+  await render(comfy({ genId: "g1", genIds: ["g1"] })); // 결과가 생김
+  expect(changes.at(-1)?.find(card => card.id === "c")?.h).toBe(180 + (300 - 176));
+});
+
 it("결과가 있으면 미니 그림 대신 결과 — 결과 그림 폭 = 카드 폭 − 20(테두리 2×2 + 본문 여백 8×2, 좌우 같은 여백)", async () => {
   const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
   await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });

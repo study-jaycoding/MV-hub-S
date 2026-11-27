@@ -187,6 +187,7 @@ export function ComfyCard({
     setCardBatch: (cardId: string, n: number) => void;
     onOutPortDown: (e: React.MouseEvent, cardId: string) => void;
     onResizeDown: (e: React.MouseEvent, cardId: string) => void;
+    requestFit: (cardId: string) => void; // 본문이 넘친 만큼 카드를 늘린다(줄이지 않음) — SceneBoard
   };
 }) {
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
@@ -204,6 +205,16 @@ export function ComfyCard({
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
   //  배치/오케 경로는 status 를 persist 안 하므로 store(#2)·메모리로 유지된다.
   const isRunning = runtimeRunning ?? (isComfyRunning(card.id, runningScope) || runningLocal || st === "running");
+  // 실행 시작·결과가 생기는 순간 본문(로고·결과 150px)이 다 보이게 카드를 늘린다(Jay 11-27 '밑으로 내려가 보인다').
+  //  첫 그림은 건너뛴다 — 씬을 열기만 해서 높이가 바뀌어 저장되면 안 된다.
+  const fitRepId = card.genId || card.genIds?.[card.genIds.length - 1] || "";
+  const fitKey = [isRunning ? "run" : "", fitRepId, fitRepId && ownEntry(genData, fitRepId) ? "loaded" : "", cfg?.outputs?.length ?? 0, cfg?.output?.url ? 1 : 0].join("|");
+  const lastFitKey = useRef(fitKey);
+  useEffect(() => {
+    if (lastFitKey.current === fitKey) return;
+    lastFitKey.current = fitKey;
+    actions.requestFit(card.id);
+  }, [fitKey, card.id, actions]);
   const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
