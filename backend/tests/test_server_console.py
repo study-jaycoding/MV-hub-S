@@ -27,6 +27,21 @@ if str(TOOLS) not in sys.path:
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows server console")
 
 from server_console import actions, install, jobs, logs, names, status  # noqa: E402
+from server_console import server_api as native_api  # noqa: E402
+
+REAL_NATIVE_LISTENERS = native_api.native_listeners
+
+
+@pytest.fixture(autouse=True)
+def isolate_native_console(monkeypatch):
+    import threading
+    monkeypatch.setattr(native_api, 'native_listeners', lambda port: None)
+    monkeypatch.setattr(native_api, '_binding', threading.Condition())
+    monkeypatch.setattr(native_api, '_records', [])
+    for name, value in (('_generation', 0), ('_leases', 0), ('_binding_waiters', 0),
+                        ('_bound_inst', None), ('_bound_runner', None), ('_recheck', None),
+                        ('_native_checked', False), ('_native_functions', None)):
+        monkeypatch.setattr(native_api, name, value)
 
 
 def make_inst(tmp_path: Path, **overrides) -> install.Installation:
@@ -51,6 +66,540 @@ def fake_runner(outputs: dict[str, tuple[int | None, str]] | None = None, defaul
         return default
     run.calls = calls
     return run
+
+
+# ---------- native listener / binding lease contract ----------
+
+class NativeTables:
+    """ctypes ABI에 실제 바이트를 돌려주는 가짜 API(제품 파서를 그대로 시험)."""
+
+    def __init__(self, before=None, after=None, sockets=None):
+        self.before = before if before is not None else {9: 90, 3: 30}
+        self.after = after if after is not None else self.before
+        self.sockets = sockets if sockets is not None else {2: [9, 3, 9], 23: [3]}
+        self.events = []
+        self.mode = ''
+        self.queries = 0
+        self.tables = 0
+
+    def query(self, kind, buf, size, used):
+        import ctypes
+        import struct
+        self.events.append('process')
+        self.queries += 1
+        values = self.before if self.queries == 1 else self.after
+        data = bytearray(0x100 * len(values))
+        for index, (pid, created) in enumerate(values.items()):
+            offset = index * 0x100
+            struct.pack_into('<I', data, offset, 0x100 if index + 1 < len(values) else 0)
+            struct.pack_into('<q', data, offset + 0x20, created)
+            struct.pack_into('<Q', data, offset + 0x50, pid)
+        if self.mode.startswith('process-offset-'):
+            struct.pack_into('<I', data, 0, int(self.mode.rsplit('-', 1)[1]))
+        if self.mode == 'process-duplicate':
+            struct.pack_into('<Q', data, 0x150, next(iter(values)))
+        used._obj.value = len(data)
+        if self.mode == 'process-short':
+            used._obj.value = 0xFF
+        if self.mode == 'process-long':
+            used._obj.value = size + 1
+        if self.mode == 'process-limit':
+            used._obj.value = native_api._NATIVE_MAX + 1
+            return -1073741820  # signed STATUS_INFO_LENGTH_MISMATCH
+        if self.mode == 'process-retries' or (self.mode == 'process-race' and self.queries == 1):
+            return -1073741820
+        if self.mode == 'process-error':
+            return -1
+        ctypes.memmove(buf, bytes(data), min(size, len(data)))
+        return 0
+
+    def table(self, buf, used, ordered, family, kind, reserved):
+        import ctypes
+        import socket
+        import struct
+        self.events.append(f'tcp{family}')
+        self.tables += 1
+        size = used._obj.value
+        row_size, port_offset, pid_offset = (24, 8, 20) if family == 2 else (56, 20, 52)
+        pids = self.sockets.get(family, [])
+        data = bytearray(4 + row_size * len(pids))
+        struct.pack_into('<I', data, 0, len(pids))
+        for index, pid in enumerate(pids):
+            struct.pack_into('<I', data, 4 + index * row_size + port_offset, socket.htons(45678))
+            struct.pack_into('<I', data, 4 + index * row_size + pid_offset, pid)
+        used._obj.value = len(data)
+        if self.mode == 'tcp-count':
+            struct.pack_into('<I', data, 0, 0xFFFFFFFF)
+        if self.mode == 'tcp-short':
+            used._obj.value = 3
+        if self.mode == 'tcp-long':
+            used._obj.value = size + 1
+        if self.mode == 'tcp-limit':
+            used._obj.value = native_api._NATIVE_MAX + 1
+            return 122
+        if self.mode == 'tcp-retries' or (self.mode == 'tcp-race' and self.tables == 1):
+            return 122
+        if self.mode == 'ipv6-error' and family == 23:
+            return 5
+        if self.mode == 'exception':
+            raise OSError('query failed')
+        ctypes.memmove(buf, bytes(data), min(size, len(data)))
+        return 0
+
+    def enable(self, monkeypatch):
+        monkeypatch.setattr(native_api, '_native_api', lambda: (self.query, self.table))
+        return REAL_NATIVE_LISTENERS
+
+
+def test_native_fake_preserves_all_pids_and_observation_order(monkeypatch):
+    fake = NativeTables()
+    assert fake.enable(monkeypatch)(45678) == [(3, 30), (9, 90)]
+    assert fake.events == ['process', 'tcp2', 'tcp23', 'process']
+
+
+@pytest.mark.parametrize('after', [{9: 91, 3: 30}, {3: 30}, {9: 90}])
+def test_native_fake_reuse_or_missing_pid_is_unknown(monkeypatch, after):
+    assert NativeTables(after=after).enable(monkeypatch)(45678) is None
+
+
+def test_native_fake_pid_missing_before_socket_is_unknown(monkeypatch):
+    assert NativeTables(before={3: 30}, after={3: 30, 9: 90}).enable(monkeypatch)(45678) is None
+
+
+def test_native_fake_empty_is_empty(monkeypatch):
+    assert NativeTables(sockets={}).enable(monkeypatch)(45678) == []
+
+
+@pytest.mark.parametrize('mode', [
+    'process-offset-1', 'process-offset-255', 'process-offset-264', 'process-offset-512',
+    'process-duplicate', 'process-short', 'process-long', 'process-error', 'process-limit', 'process-retries',
+    'tcp-short', 'tcp-long', 'tcp-count', 'tcp-limit', 'tcp-retries', 'ipv6-error', 'exception',
+])
+def test_native_fake_bad_api_falls_back(monkeypatch, mode):
+    fake = NativeTables()
+    fake.mode = mode
+    assert fake.enable(monkeypatch)(45678) is None
+    assert fake.queries <= native_api._NATIVE_ATTEMPTS + 1
+    assert fake.tables <= native_api._NATIVE_ATTEMPTS + 1
+
+
+@pytest.mark.parametrize('mode', ['process-race', 'tcp-race'])
+def test_native_fake_buffer_race_recovers(monkeypatch, mode):
+    fake = NativeTables()
+    fake.mode = mode
+    assert fake.enable(monkeypatch)(45678) == [(3, 30), (9, 90)]
+
+
+@pytest.mark.parametrize('failure', ['missing-api', 'self-mismatch', 'self-missing', '32-bit', 'not-windows'])
+def test_native_self_check_failure_is_sticky(monkeypatch, failure):
+    from types import SimpleNamespace
+    import ctypes
+    fake = NativeTables(before={os.getpid(): 123})
+    calls = []
+    def query(*args):
+        return fake.query(*args)
+    def table(*args):
+        return fake.table(*args)
+    def dll(name):
+        calls.append(name)
+        if failure == 'missing-api':
+            raise OSError('not available')
+        return SimpleNamespace(NtQuerySystemInformation=query, GetExtendedTcpTable=table)
+    monkeypatch.setattr(ctypes, 'WinDLL', dll)
+    monkeypatch.setattr(jobs, 'process_created', lambda pid: None if failure == 'self-missing' else 456)
+    if failure == '32-bit':
+        monkeypatch.setattr(ctypes, 'sizeof', lambda value: 4)
+    if failure == 'not-windows':
+        monkeypatch.setattr(native_api, 'os', SimpleNamespace(name='posix'))
+    assert REAL_NATIVE_LISTENERS(45678) is None
+    first = list(calls)
+    monkeypatch.setattr(jobs, 'process_created', lambda pid: 123)
+    assert REAL_NATIVE_LISTENERS(45678) is None
+    assert calls == first
+
+
+def test_native_self_check_sets_signatures_and_runs_once(monkeypatch):
+    from types import SimpleNamespace
+    import ctypes
+    fake = NativeTables(before={os.getpid(): 123}, sockets={})
+    def query(*args):
+        return fake.query(*args)
+    def table(*args):
+        return fake.table(*args)
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda name: SimpleNamespace(
+        NtQuerySystemInformation=query, GetExtendedTcpTable=table))
+    checked = []
+    monkeypatch.setattr(jobs, 'process_created', lambda pid: checked.append(pid) or 123)
+    assert REAL_NATIVE_LISTENERS(45678) == []
+    assert REAL_NATIVE_LISTENERS(45678) == []
+    assert checked == [os.getpid()]
+    assert len(query.argtypes) == 4 and len(table.argtypes) == 6
+    assert query.restype is ctypes.c_uint32 and table.restype is ctypes.c_uint32
+
+
+def _ipv6_listener(port):
+    import socket
+    sock = socket.socket(socket.AF_INET6)
+    try:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind(('::1', port))
+        sock.listen()
+        return sock
+    except OSError as exc:
+        sock.close()
+        pytest.skip(f'IPv6 loopback unavailable: {exc}')
+
+
+def test_native_real_one_process_ipv4_ipv6():
+    import socket
+    with socket.socket() as first:
+        first.bind(('127.0.0.1', 0))
+        first.listen()
+        port = first.getsockname()[1]
+        expected = [(os.getpid(), jobs.process_created(os.getpid()))]
+        assert REAL_NATIVE_LISTENERS(port) == expected
+        with _ipv6_listener(port):
+            assert REAL_NATIVE_LISTENERS(port) == expected
+    assert REAL_NATIVE_LISTENERS(port) == []
+
+
+def test_native_real_two_processes_ipv4_ipv6():
+    code = ('import socket,os,sys; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); '
+            'print(os.getpid(),s.getsockname()[1],flush=True); sys.stdin.readline()')
+    child = subprocess.Popen([sys.executable, '-B', '-c', code], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        pid, port = map(int, child.stdout.readline().split())
+        with _ipv6_listener(port):
+            assert REAL_NATIVE_LISTENERS(port) == sorted([
+                (pid, jobs.process_created(pid)), (os.getpid(), jobs.process_created(os.getpid()))])
+    finally:
+        child.communicate('\n', timeout=10)
+    assert child.returncode == 0
+    assert REAL_NATIVE_LISTENERS(port) == []
+
+
+def _native_verified(tmp_path, monkeypatch):
+    inst, script, build, nonce = _server_inst(tmp_path)
+    api = _fake_server(monkeypatch, script, build, nonce)
+    monkeypatch.setattr(api, 'native_listeners', lambda port: [(4321, 770)])
+    api.bind(inst, fake_runner())
+    server = api.verify_server(inst, fake_runner())
+    return api, inst, server
+
+
+def _no_transport(monkeypatch):
+    monkeypatch.setattr(native_api, 'tls_transport', lambda *a: pytest.fail('opened transport'))
+
+
+def _fake_transport(monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    sent = []
+    response = SimpleNamespace(status=200, read=lambda size: b'{}')
+    def transport(tls):
+        def opened(request, timeout):
+            sent.append(request)
+            return nullcontext(response)
+        return 'http', SimpleNamespace(open=opened)
+    monkeypatch.setattr(native_api, 'tls_transport', transport)
+    return sent
+
+
+def test_verify_native_success_uses_one_powershell_and_copies_record(tmp_path, monkeypatch):
+    inst, script, build, nonce = _server_inst(tmp_path)
+    api = _fake_server(monkeypatch, script, build, nonce)
+    events = []
+    read, listen = status.read_ready, api.listeners
+    monkeypatch.setattr(api, 'listeners', lambda *args: events.append('ps') or listen(*args))
+    monkeypatch.setattr(status, 'read_ready', lambda *a, **kw: events.append('ready') or read(*a, **kw))
+    monkeypatch.setattr(api, 'native_listeners', lambda port: events.append('native') or [(4321, 770)])
+    result = api.verify_server(inst, fake_runner())
+    assert events == ['native', 'ps', 'ready', 'native']
+    assert result['created'] == 77  # WMI 정밀도를 NT 생성 시각으로 바꾸지 않는다.
+    assert api._records[0][1] == result and api._records[0][3] == 770
+    result['nonce'] = 'changed'
+    assert api._records[0][1]['nonce'] == nonce
+
+
+@pytest.mark.parametrize('n0,n1', [
+    (None, [(4321, 770)]), ([(4321, 770)], None), ([], []),
+    ([(4321, 770), (9, 1)], [(4321, 770), (9, 1)]),
+    ([(4321, 770)], [(4321, 770), (9, 1)]),
+    ([(9, 770)], [(9, 770)]), ([(4321, 770)], [(9, 770)]),
+    ([(4321, 770)], [(4321, 771)]),
+])
+def test_verify_native_uncertain_uses_both_powershells(tmp_path, monkeypatch, n0, n1):
+    inst, script, build, nonce = _server_inst(tmp_path)
+    api = _fake_server(monkeypatch, script, build, nonce)
+    observations = iter([n0, n1])
+    monkeypatch.setattr(api, 'native_listeners', lambda port: next(observations))
+    calls, listen = [], api.listeners
+    monkeypatch.setattr(api, 'listeners', lambda *args: calls.append(1) or listen(*args))
+    assert api.verify_server(inst, fake_runner())['pid'] == 4321
+    assert len(calls) == 2 and api._records == []
+
+
+@pytest.mark.parametrize('change', ['script', 'exe', 'ready'])
+def test_verify_native_does_not_bypass_original_refusals(tmp_path, monkeypatch, change):
+    inst, script, build, nonce = _server_inst(tmp_path)
+    kwargs = {'exe': 'other.exe'} if change == 'exe' else {'runtime': {'role': 'other'}} if change == 'ready' else {}
+    api = _fake_server(monkeypatch, script if change != 'script' else inst.root / 'wrong.py', build, nonce, **kwargs)
+    monkeypatch.setattr(api, 'native_listeners', lambda port: [(4321, 770)])
+    with pytest.raises(api.ServerError):
+        api.verify_server(inst, fake_runner())
+    assert api._records == []
+
+
+def test_verify_rebind_during_ready_cannot_restore_old_record(tmp_path, monkeypatch):
+    inst, script, build, nonce = _server_inst(tmp_path)
+    api = _fake_server(monkeypatch, script, build, nonce)
+    monkeypatch.setattr(api, 'native_listeners', lambda port: [(4321, 770)])
+    read = status.read_ready
+    def rebind(*args, **kwargs):
+        api.bind(inst, fake_runner())
+        return read(*args, **kwargs)
+    monkeypatch.setattr(status, 'read_ready', rebind)
+    assert api.verify_server(inst, fake_runner())['pid'] == 4321
+    assert api._records == []
+
+
+def test_call_native_fast_path_still_observes_ready_and_both_sides(tmp_path, monkeypatch):
+    api, inst, server = _native_verified(tmp_path, monkeypatch)
+    events, read = [], status.read_ready
+    monkeypatch.setattr(api, '_recheck', lambda: pytest.fail('PowerShell recheck'))
+    monkeypatch.setattr(api, 'native_listeners', lambda port: events.append('native') or [(4321, 770)])
+    monkeypatch.setattr(status, 'read_ready', lambda *a, **kw: events.append('ready') or read(*a, **kw))
+    sent = _fake_transport(monkeypatch)
+    assert api.call(server, 'GET', '/api/x', 'token') == (200, {})
+    assert events == ['native', 'ready', 'native']
+    assert sent[0].get_header('Authorization') == 'Bearer token'
+    assert api._leases == 0
+
+
+@pytest.mark.parametrize('change', [
+    'pid', 'created', 'two', 'none', 'second-pid', 'second-created', 'second-two', 'second-none',
+    'dict-nonce', 'dict-build_id', 'dict-tls', 'dict-extra', 'root', 'script', 'pythons',
+    'file-build', 'file-nonce', 'ready-status', 'ready-nonce', 'ready-code', 'ready-role', 'ready-pid',
+    'ready-build', 'ready-malformed', 'tls-error', 'tls-problem', 'unbound', 'rebind', 'no-record',
+    'unreadable', 'no-recheck',
+])
+def test_call_native_any_uncertainty_rechecks_before_transport(tmp_path, monkeypatch, change):
+    from dataclasses import replace
+    api, inst, server = _native_verified(tmp_path, monkeypatch)
+    if change in ('pid', 'created', 'two', 'none') or change.startswith('second-'):
+        bad = {'pid': [(999, 770)], 'created': [(4321, 771)], 'two': [(4321, 770), (9, 90)], 'none': None}
+        value = bad[change.removeprefix('second-')]
+        answers = iter([[(4321, 770)], value] if change.startswith('second-') else [value])
+        monkeypatch.setattr(api, 'native_listeners', lambda port: next(answers))
+    elif change.startswith('dict-'):
+        field = change[5:]
+        server = dict(server, **{field: True if field == 'tls' else 'changed'})
+    elif change == 'root':
+        target, pythons = api.expected_server(inst), api.expected_pythons(inst)
+        monkeypatch.setattr(api, 'expected_server', lambda inst: target)
+        monkeypatch.setattr(api, 'expected_pythons', lambda inst: pythons)
+        monkeypatch.setattr(api, 'activation_nonce', lambda inst: server['nonce'])
+        monkeypatch.setattr(api, '_bound_inst', replace(inst, root=tmp_path / 'elsewhere'))
+    elif change == 'script':
+        monkeypatch.setattr(api, 'expected_server', lambda inst: (inst.root / 'elsewhere.py', server['build_id']))
+    elif change == 'pythons':
+        pointer = inst.logs / names.SERVER_CURRENT
+        value = json.loads(pointer.read_text())
+        value['python'] = 'D:/other/python.exe'
+        pointer.write_text(json.dumps(value))
+    elif change == 'file-build':
+        script, _ = api.expected_server(inst)
+        monkeypatch.setattr(api, 'expected_server', lambda inst: (script, 'changed'))
+    elif change == 'file-nonce':
+        (inst.logs / 'server-activation.json').write_text(json.dumps(
+            {'format_version': 1, 'execution_nonce': 'd' * 32}))
+    elif change.startswith('ready-'):
+        ready = status.read_ready(inst.port)
+        payload = json.loads(json.dumps(ready.payload))
+        field = change[6:]
+        if field in ('nonce', 'role', 'pid', 'build'):
+            key = {'nonce': 'execution_nonce', 'role': 'role', 'pid': 'process_id', 'build': 'build_id'}[field]
+            payload['runtime'][key] = 'changed'
+        elif field == 'status':
+            payload['status'] = 'stopping'
+        elif field == 'malformed':
+            payload = []
+        monkeypatch.setattr(status, 'read_ready', lambda *a, **kw: status.Ready(
+            503 if field == 'code' else 200, payload, ''))
+    elif change == 'tls-error':
+        monkeypatch.setattr(api, '_bound_inst', replace(inst, tls_state='error'))
+    elif change == 'tls-problem':
+        monkeypatch.setattr(api, '_bound_inst', replace(inst, problems=('tls_config_error',)))
+    elif change == 'unbound':
+        monkeypatch.setattr(api, '_bound_inst', None)
+    elif change == 'rebind':
+        api.bind(inst, fake_runner())
+    elif change == 'no-record':
+        api._records.clear()
+    elif change == 'unreadable':
+        monkeypatch.setattr(api, 'expected_server', lambda inst: (_ for _ in ()).throw(OSError('unreadable')))
+    checks = []
+    monkeypatch.setattr(api, '_recheck', None if change == 'no-recheck' else lambda: checks.append(1) or {})
+    _no_transport(monkeypatch)
+    with pytest.raises(api.ServerError):
+        api.call(server, 'GET', '/api/x', 'token')
+    assert checks == ([] if change == 'no-recheck' else [1])
+    assert api._leases == 0
+
+
+def test_call_native_fallback_can_still_accept_same_server(tmp_path, monkeypatch):
+    api, inst, server = _native_verified(tmp_path, monkeypatch)
+    monkeypatch.setattr(api, 'native_listeners', lambda port: None)
+    checks = []
+    monkeypatch.setattr(api, '_recheck', lambda: checks.append(1) or server)
+    sent = _fake_transport(monkeypatch)
+    assert api.call(server, 'GET', '/api/x', 'token') == (200, {})
+    assert checks == [1] and len(sent) == 1
+
+
+@pytest.mark.parametrize('outcome', ['refusal', 'exception', 'connection-error', 'transport-error'])
+def test_call_releases_lease_after_failures_so_bind_finishes(tmp_path, monkeypatch, outcome):
+    import threading
+    from types import SimpleNamespace
+    api, inst, server = _native_verified(tmp_path, monkeypatch)
+    def fail(*args, **kwargs):
+        raise OSError('failed')
+    if outcome in ('refusal', 'exception'):
+        api._records.clear()
+        monkeypatch.setattr(api, '_recheck', (lambda: {}) if outcome == 'refusal' else fail)
+        _no_transport(monkeypatch)
+    else:
+        monkeypatch.setattr(api, 'tls_transport', fail if outcome == 'transport-error' else
+                            lambda tls: ('http', SimpleNamespace(open=fail)))
+    if outcome == 'connection-error':
+        assert api.call(server, 'GET', '/api/x', 'token') == (None, None)
+    else:
+        with pytest.raises((api.ServerError, OSError)):
+            api.call(server, 'GET', '/api/x', 'token')
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (api.bind(inst, fake_runner()), done.set()), daemon=True)
+    thread.start()
+    assert done.wait(3), 'lease leaked'
+    thread.join(3)
+    assert api._leases == 0
+
+
+@pytest.mark.parametrize('pause_at', ['native', 'ready', 'response', 'fallback'])
+def test_bind_waits_through_call_and_blocks_new_leases(tmp_path, monkeypatch, pause_at):
+    import threading
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    api, inst, server = _native_verified(tmp_path, monkeypatch)
+    paused, resume, binding_waits, bound, queued_waits = (threading.Event() for _ in range(5))
+    results, errors = [], []
+    wait_for = api._binding.wait_for
+    def watched_wait(predicate, timeout=None):
+        if api._binding_waiters:
+            binding_waits.set()
+            if threading.current_thread().name == 'queued-token-call':
+                queued_waits.set()
+        return wait_for(predicate, timeout)
+    monkeypatch.setattr(api._binding, 'wait_for', watched_wait)
+    def pause():
+        paused.set()
+        assert resume.wait(5), 'test did not release request'
+    observe, read = api.native_listeners, status.read_ready
+    def native(port):
+        if pause_at == 'native':
+            pause()
+        return observe(port)
+    def ready(*args, **kwargs):
+        if pause_at == 'ready':
+            pause()
+        return read(*args, **kwargs)
+    def response_read(size):
+        if pause_at == 'response':
+            pause()
+        return b'{}'
+    def fallback():
+        pause()
+        return server
+    if pause_at == 'fallback':
+        api._records.clear()
+        monkeypatch.setattr(api, '_recheck', fallback)
+    monkeypatch.setattr(api, 'native_listeners', native)
+    monkeypatch.setattr(status, 'read_ready', ready)
+    monkeypatch.setattr(api, 'tls_transport', lambda tls: ('http', SimpleNamespace(
+        open=lambda *a, **kw: nullcontext(SimpleNamespace(status=200, read=response_read)))))
+    def request():
+        try:
+            results.append(api.call(server, 'GET', '/api/x', 'token'))
+        except BaseException as exc:
+            errors.append(exc)
+    call_thread = threading.Thread(target=request, daemon=True)
+    bind_thread = threading.Thread(target=lambda: (api.bind(inst, fake_runner()), bound.set()), daemon=True)
+    queued_errors = []
+    def queued_request():
+        try:
+            api.call(server, 'GET', '/api/x', 'token')
+        except BaseException as exc:
+            queued_errors.append(exc)
+    queued_thread = threading.Thread(target=queued_request, name='queued-token-call', daemon=True)
+    call_thread.start()
+    try:
+        assert paused.wait(3)
+        monkeypatch.setattr(api, 'verify_server', lambda *a: {})
+        bind_thread.start()
+        assert binding_waits.wait(3)
+        queued_thread.start()
+        assert queued_waits.wait(3)
+        assert not bound.is_set()
+        assert api._leases == 1
+    finally:
+        resume.set()
+        call_thread.join(5)
+        if bind_thread.ident is not None:
+            bind_thread.join(5)
+        if queued_thread.ident is not None:
+            queued_thread.join(5)
+    assert not errors and results == [(200, {})]
+    assert bound.is_set() and api._records == [] and api._leases == 0
+    assert len(queued_errors) == 1 and isinstance(queued_errors[0], api.ServerError)
+    monkeypatch.setattr(api, '_recheck', lambda: {})
+    _no_transport(monkeypatch)
+    with pytest.raises(api.ServerError):
+        api.call(server, 'GET', '/api/x', 'token')
+
+
+def test_token_calls_share_binding_lease(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    api, inst, server = _native_verified(tmp_path, monkeypatch)
+    both_open, release = threading.Event(), threading.Event()
+    errors, opened = [], []
+    def transport(tls):
+        def open_request(*args, **kwargs):
+            with api._binding:
+                opened.append(1)
+                if len(opened) == 2:
+                    both_open.set()
+            assert release.wait(5)
+            return nullcontext(SimpleNamespace(status=200, read=lambda size: b'{}'))
+        return 'http', SimpleNamespace(open=open_request)
+    monkeypatch.setattr(api, 'tls_transport', transport)
+    def request():
+        try:
+            assert api.call(server, 'GET', '/api/x', 'token') == (200, {})
+        except BaseException as exc:
+            errors.append(exc)
+    threads = [threading.Thread(target=request, daemon=True) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        assert both_open.wait(3), 'requests serialized instead of sharing the binding lease'
+        assert api._leases == 2
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    assert errors == [] and api._leases == 0
 
 
 def test_console_tls_status_login_and_api(tmp_path, monkeypatch, certificates, tls_dir):
