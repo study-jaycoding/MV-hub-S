@@ -24,7 +24,7 @@ it("3A combined cuts, workspace and only manual edited keys share one request", 
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
   const f = cutFixture(), cfg = f.card.comfyCfg!;
   cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.prompt"];
-  cfg.paramValues = { "7|model.prompt": "manual" };
+  cfg.paramValues = { "7|model.prompt": "manual", "2|text": "edited source" };
   const workspace = { scope: "team" as const, id: "team-a", name: "Team A" };
   const run = vi.fn(async () => ({ outputs: [], prompt_id: "p" }));
   await executeSceneComfy({ cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {},
@@ -33,8 +33,8 @@ it("3A combined cuts, workspace and only manual edited keys share one request", 
     randomizeParams: value => value });
   const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
   expect(JSON.parse(args[0])["7"].inputs).not.toHaveProperty("model.prompt");
-  expect(args[6]).toMatchObject({ workspace, editedKeys: ["7|model.prompt"] });
-  expect(cfg.paramValues).toEqual({ "7|model.prompt": "manual" });
+  expect(args[6]).toMatchObject({ workspace, editedKeys: ["2|text"] });
+  expect(cfg.paramValues).toEqual({ "7|model.prompt": "manual", "2|text": "edited source" });
 });
 
 it("3A blocks a mismatched scene before fetching files and blocks a space change before submission", async () => {
@@ -65,11 +65,26 @@ it("3A unknown workspace is allowed and external text keys are not manual edits"
 
 it("3A randomized manual seed keys are not counted as manual values in the submitted run", async () => {
   const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: {
-    content: '{"1":{"class_type":"Sampler","inputs":{"seed":7,"steps":20}}}', paramValues: { "1|seed": 7, "1|steps": 20 } } };
+    content: '{"1":{"class_type":"Sampler","inputs":{"seed":7,"steps":20}}}', paramValues: { "1|seed": 9, "1|steps": 20 } } };
   const run = vi.fn(async () => ({ outputs: [], prompt_id: "p" }));
   await executeSceneComfy({ cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: true }, { run });
   const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
-  expect(args[6]?.editedKeys).toEqual(["1|steps"]);
+  expect(args[6]?.editedKeys).toEqual([]);
+});
+
+it.each([1, 2] as const)("3A edited keys match inside chips, excluding exposed and unchanged values (v%s)", async version => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: {
+    content: '{"1":{"class_type":"Sampler","inputs":{"seed":7,"steps":20,"visible":4,"cfg":4,"denoise":1,"prompt":"file"}}}',
+    inputBindingVersion: version, paramExposed: ["1|steps", "1|visible"],
+    inputRoles: version === 2 ? { "1|prompt": "prompt" } : undefined,
+    params: [{ key: "1|prompt", label: "Prompt", type: "text", inputType: "STRING" }],
+    paramValues: { "1|seed": 9, "1|steps": 20, "1|visible": 5, "1|cfg": 5, "1|denoise": 1, "1|prompt": "edited" } } };
+  const run = vi.fn();
+  run.mockResolvedValue({ outputs: [], prompt_id: "p" });
+  await executeSceneComfy({ cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: false }, { run });
+  expect(run.mock.calls[0][6]).toEqual({ workspace: { scope: "unknown", id: null, name: null },
+    editedKeys: version === 2 ? ["1|cfg", "1|seed"] : ["1|cfg", "1|prompt", "1|seed"], isCurrent: expect.any(Function) });
 });
 
 it.each([false, true])("2D submits a cut copy with upstream nodes kept (varySeed=%s)", async varySeed => {

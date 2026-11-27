@@ -33,13 +33,18 @@ export function ComfyRunWorkflowView({ generation, action, onClose, onOpenCanvas
     api.comfyGenerationWorkflow(generation.id).then(async result => {
       if (!current()) return;
       if (!result.workflow) { setMessage("실행 당시 워크플로 정보가 없습니다"); return; }
-      if (action === "canvas") { callbacks.current.onOpenCanvas?.(generation, result.workflow); return; }
+      if (action === "canvas") {
+        if (!callbacks.current.onOpenCanvas) throw new Error("캔버스를 열 수 없습니다");
+        await callbacks.current.onOpenCanvas(generation, result.workflow);
+        if (current()) setMessage("캔버스에 Comfy 카드를 열었습니다");
+        return;
+      }
       setWorkflow(result.workflow);
       try {
         const parsed = await comfyApi.parse(result.workflow);
         if (current()) setMetadata(parsed.node_metadata ?? {});
       } catch { /* 기록 원문은 메타 조회 실패에도 볼 수 있다. */ }
-    }).catch(() => { if (current()) setMessage("워크플로를 읽지 못했습니다"); });
+    }).catch(error => { if (current()) setMessage(action === "canvas" && error instanceof Error ? error.message : "워크플로를 읽지 못했습니다"); });
     return () => { alive = false; };
   }, [generation.id, action]);
 

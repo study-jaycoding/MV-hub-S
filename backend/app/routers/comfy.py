@@ -199,6 +199,16 @@ def _comfy_request_scope(request: Request):
         yield identity
 
 
+def _fill_missing_context(current: dict, recovered: dict) -> dict:
+    merged = dict(current)
+    for key, value in recovered.items():
+        if merged.get(key) is None:
+            merged[key] = value
+        elif isinstance(merged[key], dict) and isinstance(value, dict):
+            merged[key] = _fill_missing_context(merged[key], value)
+    return merged
+
+
 def _reconcile_canvas_runs(identity: _ComfyIdentity) -> None:
     pending = canvas_runs.unsettled(identity.owner)
     if not pending:
@@ -220,8 +230,8 @@ def _reconcile_canvas_runs(identity: _ComfyIdentity) -> None:
             canvas_runs.record_outputs(run["attempt_id"], media, enumerated=True)
             run = canvas_runs.get(run["attempt_id"])
         if journal.get("execution_snapshot"):
-            context = comfy_save.durable_context(journal)
-            if any(run["context"].get(key) != value for key, value in context.items()):
+            context = _fill_missing_context(run["context"], comfy_save.durable_context(journal))
+            if context != run["context"]:
                 canvas_runs.record_context(run["attempt_id"], context)
         # Local reconciliation only: never submit again or guess remote completion.
         fallback = run["state"]
@@ -626,7 +636,7 @@ def _track_inflight_run(job_id: str, prompt_id: str, target_kind: str) -> None:
         record["comfy_run"]["prompt_id"] = prompt_id
         _patch_run_record(job_id, comfy_run=record["comfy_run"])
         if record.get("canvas_attempt_id"):
-            canvas_runs.record_context(record["canvas_attempt_id"], comfy_save.durable_context(record))
+            _note_canvas_context(record["canvas_attempt_id"], **comfy_save.durable_context(record))
 
 
 def _forget_inflight_run(job_id: str) -> None:

@@ -11,6 +11,7 @@ import {
   executeSceneComfy,
   isSceneComfyConfigCurrent,
   SceneComfyRunSupersededError,
+  SceneComfyWorkspaceError,
   COMFY_CONFLICT_MESSAGE,
   type SceneComfyConfigSnapshot,
   type SceneComfyExecutionResult,
@@ -384,6 +385,7 @@ export function useSceneComfyExecution({
         cutLinks: structuredClone(card.comfyCfg.cutLinks),
         content: card.comfyCfg.content,
         paramValues: { ...(card.comfyCfg.paramValues || {}) },
+        paramExposed: [...(card.comfyCfg.paramExposed || [])],
         params: card.comfyCfg.params?.map((param) => ({
           ...param,
           choices: param.choices ? [...param.choices] : param.choices,
@@ -459,7 +461,10 @@ export function useSceneComfyExecution({
         const saveNotice = comfySaveNotice(!!saveResult.failed, superseded && !!saveResult.saved, unresolved);
         if (saveNotice) flashMsg(saveNotice);
         if (rejected) {
-          if (rejected.reason instanceof ComfyUnresolvedRunError) {
+          if (rejected.reason instanceof SceneComfyWorkspaceError) {
+            flashMsg(rejected.reason.message);
+            patchComfyRunIfOwner(sceneId, cardId, runId, { status: "failed", error: rejected.reason.message });
+          } else if (rejected.reason instanceof ComfyUnresolvedRunError) {
             patchComfyRunIfOwner(sceneId, cardId, runId, { status: "failed", error: rejected.reason.message });
           } else if (rejected.reason instanceof SceneComfyRunSupersededError || superseded) {
             patchComfyRunIfOwner(sceneId, cardId, runId, { status: "idle", error: null });
@@ -565,6 +570,7 @@ export function useSceneComfyExecution({
             cutLinks: structuredClone(card.comfyCfg.cutLinks),
             content: card.comfyCfg.content,
             paramValues: { ...(card.comfyCfg.paramValues || {}) },
+            paramExposed: [...(card.comfyCfg.paramExposed || [])],
             params: card.comfyCfg.params?.map((param) => ({
               ...param,
               choices: param.choices ? [...param.choices] : param.choices,
@@ -693,15 +699,16 @@ export function useSceneComfyExecution({
               });
             } catch (error) {
               if (
-                !executionStillCurrent() ||
-                !isConfigCurrent(step.id) ||
-                error instanceof SceneComfyRunSupersededError
+                !(error instanceof SceneComfyWorkspaceError) && (
+                  !executionStillCurrent() || !isConfigCurrent(step.id) || error instanceof SceneComfyRunSupersededError
+                )
               ) {
                 aborted = true;
                 noteStepSettled(step.id, copyIndex, { kind: "skipped" });
                 return;
               }
               failed.add(step.id);
+              if (!serverManaged && error instanceof SceneComfyWorkspaceError) flashMsg(error.message);
               noteStepSettled(step.id, copyIndex, {
                 kind: "failed",
                 error: error instanceof Error ? error.message : String(error),

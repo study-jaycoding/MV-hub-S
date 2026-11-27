@@ -2,7 +2,7 @@
 // (예전 Assets 플로팅 패널의 '구성'을 이 정보 팝업에 재사용)
 // 헤더를 잡고 드래그해 옮긴다. Esc/바깥 클릭으로 닫음.
 import { useT } from "../lib/i18n";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { APP_EVENTS } from "../lib/appEvents";
 import {
@@ -109,6 +109,14 @@ export function InfoPopup({
     elapsed_seconds: number | null;
   } | null>(null); // 실제 크레딧·소요시간(있으면 우선)
   const [workflowAction, setWorkflowAction] = useState<"view" | "canvas" | null>(null);
+  const workflowSnapshot = target.kind === "generation" ? target.gen.params?.comfy_workflow : undefined;
+  const textNodes = useMemo(() => {
+    const workflow = workflowSnapshot && typeof workflowSnapshot === "object" ? JSON.stringify(workflowSnapshot) : "";
+    return parseComfyWorkflow(workflow).nodes.flatMap(node => node.inputs.filter(input =>
+      typeof input.value === "string" && comfyMultiline(input.field, input.value)).map(input => ({
+        key: `${node.id}|${input.field}`, label: `${node.title} · ${input.field}`, text: input.value as string,
+      })));
+  }, [workflowSnapshot]);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   // 지금 이 창이 보이는 생성물(내려가면 null) — 늦게 끝난 '다시 실행'이 그사이 열린 **다른 카드의 창**을 닫지 않게 한다(아래 단추).
   //  창은 App 에 하나뿐이라, 닫고 다른 카드를 열어도 옛 요청의 onClose 는 지금 떠 있는 창을 닫는다(Codex 검토).
@@ -244,11 +252,6 @@ export function InfoPopup({
     title = g.prompt.slice(0, 60) || "(제목 없음)";
     const params = (g.params || {}) as Record<string, unknown>;
     const comfyRun = params.comfy_run as ComfyRunRecord | undefined;
-    const workflow = params.comfy_workflow && typeof params.comfy_workflow === "object" ? JSON.stringify(params.comfy_workflow) : "";
-    const textNodes = parseComfyWorkflow(workflow).nodes.flatMap(node => node.inputs.filter(input =>
-      typeof input.value === "string" && comfyMultiline(input.field, input.value)).map(input => ({
-        key: `${node.id}|${input.field}`, label: `${node.title} · ${input.field}`, text: input.value as string,
-      })));
     const estimate = metrics?.est_credits ?? credits;
     const estimateText = estimate != null
       ? `견적 ${formatCredits(estimate)} credits`

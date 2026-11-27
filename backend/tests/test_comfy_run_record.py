@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import sqlite3
 from uuid import uuid4
 
 import pytest
@@ -216,13 +217,19 @@ def test_combined_cut_workspace_partial_save_restart_collect_keeps_record(h, mon
         return original(**kwargs)
 
     monkeypatch.setattr(repo, "create_comfy_generation", fail_second)
-    job = begin(h, canvas_run=json.dumps(attempt), input_binding_version="1")
+    source = copy.deepcopy(WORKFLOW)
+    source["2"]["inputs"]["images"] = ["1", 0]
+    submitted = copy.deepcopy(source)
+    del submitted["2"]["inputs"]["images"]
+    job = begin(h, content=json.dumps(submitted), canvas_run=json.dumps(attempt), input_binding_version="1")
     h.drain()
     first = resolve(h, attempt)
     gid = next(out["generation_id"] for out in first["outputs"] if out.get("generation_id"))
     public = params(gid)["comfy_run"]
     assert public["timing"]["start"] == 1 and public["cache"] == {"state": "confirmed", "nodes": []}
+    assert source["2"]["inputs"]["images"] == ["1", 0]
     assert "images" not in params(gid)["comfy_workflow"]["2"]["inputs"]
+    assert params(gid)["comfy_workflow"] == h.mocks["submit"].call_args.args[1]
     assert public["credit"] == CREDIT and public["edited_keys"] == ["1|text"]
     restart(h)
     # Recover a context that already has execution_snapshot but lost the new fields.
@@ -244,6 +251,59 @@ def test_combined_cut_workspace_partial_save_restart_collect_keeps_record(h, mon
     assert all(params(item)["comfy_workflow"] == h.mocks["submit"].call_args.args[1] for item in gids)
     assert public["run_id"] == job and h.mocks["submit"].call_count == 1
     assert len(repo.get_comfy_run_origin(job)["generation_ids"]) == 2
+
+
+def test_run_record_post_submit_context_lock_does_not_cancel_or_fail(h, monkeypatch):
+    h.successful()
+    attempt = descriptor()
+    original = runs.record_context
+    failures = []
+
+    def locked_once(attempt_id, context):
+        if context.get("comfy_run", {}).get("prompt_id") and not failures:
+            failures.append(True)
+            raise sqlite3.OperationalError("database is locked")
+        return original(attempt_id, context)
+
+    monkeypatch.setattr(runs, "record_context", locked_once)
+    job = begin(h, canvas_run=json.dumps(attempt))
+    h.drain()
+    assert failures == [True]
+    assert h.mocks["cloud_cancel_pending"].call_count == 0
+    assert comfy._RUN_JOBS[job]["state"] == "done"
+    assert resolve(h, attempt)["state"] == "saved"
+    assert runs.get(attempt["attempt_id"])["context"]["comfy_run"]["prompt_id"] == "synthetic-prompt"
+
+
+def test_run_record_reconcile_fills_missing_and_null_context_without_overwriting(h, monkeypatch):
+    h.successful()
+    attempt = descriptor()
+    job = begin(h, canvas_run=json.dumps(attempt))
+    def save_later(**_kwargs):
+        raise RuntimeError("synthetic save pending")
+    monkeypatch.setattr(repo, "create_comfy_generation", save_later)
+    h.drain()
+    record = copy.deepcopy(h.rows()[0])
+    record.update(execution_snapshot={"workflow": WORKFLOW}, workspace=TEAM,
+                  comfy_run={"prompt_id": "old-prompt", "target": "cloud",
+                             "timing": {"start": None, "end": None},
+                             "cache": {"state": "unknown", "nodes": []}})
+    journal.admit(record, False)
+    newer = {"workspace": {**TEAM, "name": "Confirmed team"},
+             "comfy_run": {"prompt_id": "confirmed-prompt", "target": None,
+                           "timing": {"start": 1, "end": 3.5},
+                           "cache": {"state": "confirmed", "nodes": ["1"]}}}
+    runs.record_context(attempt["attempt_id"], newer)
+    with db.get_connection() as conn:
+        context = runs.get(attempt["attempt_id"])["context"]
+        context.pop("execution_snapshot")
+        conn.execute("UPDATE comfy_canvas_run SET context_json=? WHERE attempt_id=?", (json.dumps(context), attempt["attempt_id"]))
+    restart(h)
+    resolve(h, attempt)
+    context = runs.get(attempt["attempt_id"])["context"]
+    assert context["execution_snapshot"] == record["execution_snapshot"]
+    assert context["workspace"] == newer["workspace"]
+    assert context["comfy_run"] == {**newer["comfy_run"], "target": "cloud"}
 
 
 def test_run_record_legacy_browser_forgery_and_secret_named_fields(h):

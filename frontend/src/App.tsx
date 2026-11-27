@@ -3426,8 +3426,8 @@ export default function App() {
           onShowHistory(g);
         }}
         onInfoOpenComfyCanvas={(g, workflow) => {
-          if (canvasIsElsewhere()) return;
-          if (!importSceneSnapshot(buildComfyRunScene(g, workflow))) return;
+          if (canvasIsElsewhere()) throw new Error("캔버스가 다른 창에 열려 있습니다 — 그 창을 닫은 뒤 다시 열어 주세요");
+          if (!importSceneSnapshot(buildComfyRunScene(g, workflow))) throw new Error("Comfy 카드를 가져오지 못했습니다 — 캔버스 저장 상태를 확인하세요");
           setInfo(null);
           setSceneBinding(null);
           setSceneSelGens([]);

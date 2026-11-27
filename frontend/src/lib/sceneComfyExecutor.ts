@@ -1,4 +1,4 @@
-import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, isComfyInputKey } from "./comfyWorkflow";
+import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, comfyChangedKeys, comfyCutGraph } from "./comfyWorkflow";
 import type { Generation, WorkspaceContext } from "../types";
 import { sameWorkspace, UNKNOWN_WORKSPACE, workspaceMismatch } from "./workspaceContext";
 import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
@@ -30,6 +30,7 @@ export interface SceneComfyConfigSnapshot {
   name?: string;
   content: string;
   paramValues: Record<string, string | number | boolean>;
+  paramExposed?: string[];
   params?: SceneComfyCfg["params"];
   inputBindingVersion?: number;
   inputRoles?: SceneComfyCfg["inputRoles"];
@@ -99,7 +100,7 @@ export class SceneComfyRunSupersededError extends Error {
   }
 }
 
-class SceneComfyWorkspaceError extends SceneComfyRunSupersededError {
+export class SceneComfyWorkspaceError extends SceneComfyRunSupersededError {
   constructor() {
     super();
     this.message = "워크스페이스가 달라 Comfy 실행을 중단했습니다 — 캔버스와 현재 공간을 확인하세요";
@@ -183,6 +184,7 @@ export async function executeSceneComfy(
   const startCfg = options.cards.find(card => card.id === options.cardId)?.comfyCfg;
   if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
+    paramExposed: [...(startCfg.paramExposed || [])],
     inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
   } };
   const deps = { ...defaultDependencies, ...dependencies };
@@ -309,7 +311,9 @@ export async function executeSceneComfy(
     const map = new Map(options.cards.map(item => [item.id, item]));
     const linkedText = bound ? new Set(resolvePortEdges(map, options.edges).filter(edge => edge.to === options.cardId).map(edge => edge.comfyInput))
       : new Set(hasTextConnection(options.cardId, map, options.edges, options.refParents) ? prepared.textParamKeys : []);
-    const editedKeys = Object.keys(baseParams).filter(key => isComfyInputKey(key) && key in prepared.drivenParamValues && !linkedText.has(key)
+    const cfg = { ...options.configSnapshot!, paramValues: baseParams };
+    const exposed = cfg.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
+    const editedKeys = comfyChangedKeys(comfyCutGraph(cfg), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
       && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
     const context = { workspace: options.workspace!, editedKeys, isCurrent: () => {
       try { assertRunCurrent(options, options.getLiveCards?.() ?? options.cards); return current(); } catch { return false; }

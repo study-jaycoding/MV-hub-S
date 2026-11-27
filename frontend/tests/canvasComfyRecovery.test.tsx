@@ -14,6 +14,7 @@ import { setHubFeatures } from "../src/lib/hubFeatures";
 import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
 import { beginComfyAttempt, comfyRunningScope, setComfyRunning as setStoredComfyRunning, subscribeComfyRunning } from "../src/lib/sceneComfyRunningStore";
+import * as flash from "../src/lib/flash";
 
 const windowState = vi.hoisted(() => ({ floating: false }));
 vi.mock("../src/lib/popupWindows", async original => ({
@@ -576,4 +577,28 @@ it("배치 일부만 실패해도 성공 copy는 정산하고 미회수 copy만 
   expect(currentScene().comfyRuns).toHaveLength(1);
   expect(currentScene().cards[0].genId).toBe("g1");
   expect(comfyCardRuntime(currentScene(), "c")?.settledState).toBe("needs_collect");
+});
+
+it.each([["direct", false], ["plan", false], ["direct", true], ["plan", true]] as const)("3A workspace mismatch reports the reason (%s, canvas runs=%s)", async (entry, managed) => {
+  setHubFeatures(managed ? ["comfy_canvas_runs_v1"] : []);
+  scene = { ...scene, comfyRuns: [], comfyCardRuns: {}, cards: [{ ...scene.cards[0], batchCount: 2 },
+    { id: "out", kind: "generation", x: 200, y: 0, batchCount: 2 }], edges: [{ from: "c", to: "out" }] };
+  saveScenes(null, [scene]); await settleSceneStoreForTest();
+  const notice = vi.spyOn(flash, "flashMsg");
+  const submit = vi.spyOn(comfyApi, "run");
+  vi.spyOn(comfyApi, "canvasOrigin").mockResolvedValue(origin);
+  const documentPort = port(); let execution!: ReturnType<typeof useSceneComfyExecution>;
+  function Screen() {
+    execution = useSceneComfyExecution({ sceneIdRef: { current: scene.id }, cardsRef: { current: scene.cards }, edgesRef: { current: scene.edges },
+      workspace: { scope: "team", id: "now", name: "Now" }, getSceneWorkspace: () => ({ scope: "team", id: "scene", name: "Scene" }),
+      genDataRef: { current: {} }, refParents: {}, flushPending: () => {}, commitDocument: vi.fn(() => true), isDocumentCurrent: () => true,
+      canvasDocument: documentPort, saveComfyToLibrary: vi.fn() });
+    return null;
+  }
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(<Screen />));
+  await act(async () => { if (entry === "direct") await execution.runComfy("c"); else await execution.orchestrateGenerate("out"); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("워크스페이스가 달라"));
+  expect(currentScene().comfyRuns).toEqual([]);
 });

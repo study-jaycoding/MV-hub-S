@@ -8,6 +8,7 @@ import { comfyApi } from "../src/lib/comfyApi";
 import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { buildComfyRunScene } from "../src/lib/sceneComfyLibrary";
+import * as comfyWorkflow from "../src/lib/comfyWorkflow";
 import type { Generation } from "../src/types";
 
 vi.mock("../src/api", () => ({ api: {
@@ -93,6 +94,29 @@ it("only the explicit Comfy canvas action opens a card, hidden without a canvas 
   const scene = buildComfyRunScene(gen(), workflow);
   expect(scene.cards).toHaveLength(1); expect(scene.cards[0].kind).toBe("comfy");
   expect(scene.cards[0].comfyCfg?.content).toBe(workflow);
+});
+
+it.each(["캔버스가 다른 창에 열려 있습니다", "Comfy 카드를 가져오지 못했습니다"])("shows canvas opening failure and clears loading: %s", async reason => {
+  show(gen(), { onOpenComfyCanvas: () => { throw new Error(reason); } });
+  await click("캔버스에 Comfy 카드로 열기");
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(reason);
+  expect(container.textContent).not.toContain("워크플로를 읽는 중…");
+  await click("닫기");
+  expect(container.querySelector('[aria-label="실행 당시 Comfy 워크플로"]')).toBeFalsy();
+});
+
+it("memoizes workflow serialization and prompt parsing across popup rerenders", () => {
+  const snapshot = JSON.parse(workflow), serialize = vi.fn(() => snapshot);
+  const parse = vi.spyOn(comfyWorkflow, "parseComfyWorkflow");
+  const g = gen({ params: { comfy_run: run, comfy_workflow: { toJSON: serialize } } });
+  show(g);
+  const parsed = parse.mock.calls.length, serialized = serialize.mock.calls.length;
+  expect(serialized).toBe(1);
+  show(g);
+  expect(serialize).toHaveBeenCalledTimes(serialized);
+  expect(parse).toHaveBeenCalledTimes(parsed);
+  show(gen());
+  expect(parse.mock.calls.length).toBeGreaterThan(parsed);
 });
 
 it.each(["target", "account", "connection", "close"])("discards a late workflow after %s changes", async change => {
