@@ -1117,7 +1117,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneInteractions.ts` | 순수 | 스냅·리사이즈·복사/붙여넣기·드롭 분류·그룹 재배정 |
 | `sceneViewport.ts` | 순수 | 카메라 줌·팬·프레이밍 계산 · 컬링 문턱·단순화 배율 · 미니맵 보는 영역 상자(정수 px) |
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
-| `comfyWorkflow.ts` | 순수 | Comfy API JSON 읽기(유효 연결만)·자동 배치(`arrangeNodes`)·편집 가능 값·미디어 칸(백엔드 `detect_slots` 와 같은 규칙)·주황 집계·ComfyUI 기본 선 색·씬/IDB/허브 입력 바인딩 자료형 검사 |
+| `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). Comfy API JSON 읽기(유효 연결만)·자동 배치(`arrangeNodes`)·편집 가능 값·미디어 칸(백엔드 `detect_slots` 와 같은 규칙)·주황 집계·ComfyUI 기본 선 색·씬/IDB/허브 입력 바인딩 자료형 검사 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
@@ -1164,7 +1164,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `useSceneComfyExecution.ts` | 훅 | Comfy 단독/배치 실행 오케스트레이션·소유권·결과 저장 | 약 856줄 |
 | `sceneComfyExecutor.ts` | api | 한 번의 Comfy 실행 경계(스냅샷 최신성·superseded) |
-| `sceneComfyInputs.ts` | 순수 | Comfy 노드 입력(그림·영상·소리·연결텍스트) 수집·자동/고정 배정(실행과 조절 칸 창 공유)·목적 칸/항목 번호·옛 선 명시 전환·지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·무선·저장/재열기·Undo·실행 요청 계약 확인 |
+| `sceneComfyInputs.ts` | 순수 | Comfy 노드 입력(그림·영상·소리·연결텍스트) 수집·v2 역할의 로더→빈 칸→단일 묶음 배정·v1 자동/고정 배정(실행과 조절 칸 창 공유)·목적 칸/항목 번호·옛 선 명시 전환·지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·무선·저장/재열기·Undo·실행 요청 계약 확인 |
 | `sceneComfySeeds.ts` | 순수 | 배치 복사본 seed 무작위화 |
 | `sceneComfyRunningStore.ts` | store | Comfy '생성중' 표시(언마운트 생존, 버전 구독) |
 | `comfyRunState.ts` | 순수 | 배치 실행 판정 상태기계·동시성 리미터 |
