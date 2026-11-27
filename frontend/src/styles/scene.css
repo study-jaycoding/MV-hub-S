@@ -1134,6 +1134,11 @@
 /* 상태 = 글만(생성 카드 '생성 중'·'실패' 와 같은 11px 굵게, Jay 2026-10-30) · 색은 상태색 */
 .scene-comfynode-status { font-size: 11px; font-weight: 800; letter-spacing: 0.02em; text-align: center; }
 .scene-comfynode-status.s-idle { color: var(--muted); margin-block: auto; } /* 대기 = 본문 남는 공간의 세로 가운데(Jay 11-26) */
+/* '대기' 대신 워크플로 미니 그림(Jay 11-27 시안 B) — 본문 남는 공간을 채우고, 마우스는 카드가 받는다(끌기·고르기 그대로) */
+.scene-comfynode-mini { display: block; flex: 1 1 0; min-height: 40px; width: 100%; pointer-events: none; }
+.scene-comfynode-mini rect { fill: #262a31; stroke: #353a43; stroke-width: 1; }
+.scene-comfynode-mini rect.out { stroke: color-mix(in srgb, var(--pc) 55%, transparent); }
+.scene-comfynode-mini path { fill: none; stroke: #3f4652; stroke-width: 1.4; }
 .scene-comfynode-status.s-running { color: var(--accent); }
 .scene-comfynode-status.s-done { color: var(--pc); } /* Comfy 자기 색 */
 .scene-comfynode-status.s-failed { color: #ff8f8f; }

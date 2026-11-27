@@ -1,0 +1,126 @@
+// Comfy 카드 '대기' → 워크플로 미니 그림 · 결과 그림 폭(Jay 11-27 '둘 다 넣기') — 실제 SceneBoard 로 본다.
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SceneBoard } from "../src/components/scene/SceneBoard";
+import type { Scene, SceneCard } from "../src/lib/scenes";
+import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+import type { Generation } from "../src/types";
+
+const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+
+let host: HTMLDivElement;
+let root: Root;
+const noop = () => {};
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("requestAnimationFrame", () => 0); vi.stubGlobal("cancelAnimationFrame", noop);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("Unexpected network"))));
+  localStorage.clear(); sessionStorage.clear();
+  host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const genData = (gens: Record<string, Generation> = {}) => ({ genData: gens, genDataRef: { current: gens }, setGenData: noop, missingIds: new Set(),
+  disabledIds: new Set(), refParents: {}, colors: { begin: () => null, end: noop, isLive: () => false, currentIds: () => [], applyRecovered: () => [] } }) as unknown as SceneGenDataApi;
+// 노드 셋: 그림 둘 → 영상 노드 하나(받는 쪽 없음 = 출력)
+const content = JSON.stringify({
+  "1": { class_type: "LoadImage", inputs: { image: "a.png" } },
+  "2": { class_type: "LoadImage", inputs: { image: "b.png" } },
+  "7": { class_type: "Video", inputs: { first: ["1", 0], second: ["2", 0], prompt: "글" } },
+});
+const comfy = (extra: Partial<SceneCard> = {}, cfg: Partial<NonNullable<SceneCard["comfyCfg"]>> = {}): SceneCard =>
+  ({ id: "c", kind: "comfy", x: 0, y: 0, w: 200, h: 180, comfyCfg: { name: "test", content, ...cfg }, ...extra });
+const open = async (card: SceneCard, gens?: Record<string, Generation>) => {
+  fixture.data = genData(gens);
+  await act(async () => { root.render(<SceneBoard scene={{ id: "m", name: "S", created_at: 0, edges: [], cards: [card] } as Scene} onChange={noop} />); });
+};
+const cardEl = () => host.querySelector<HTMLElement>('.scene-card[data-id="c"]')!;
+
+const mini = () => cardEl().querySelector<SVGSVGElement>("svg.scene-comfynode-mini")!;
+const rects = () => [...mini().querySelectorAll("rect")].map(rect => ({ x: Number(rect.getAttribute("x")), y: Number(rect.getAttribute("y")),
+  w: Number(rect.getAttribute("width")), h: Number(rect.getAttribute("height")), out: rect.classList.contains("out") }));
+
+it("API 있고 결과·실행·완료·실패가 없으면 '대기' 대신 고정형 미니 그림 — 노드·연결 수 그대로, 출력 노드만 크게·라임, 글자 없음", async () => {
+  await open(comfy());
+  expect(mini()).not.toBeNull();
+  expect(mini().querySelectorAll("rect")).toHaveLength(3);
+  expect(mini().querySelectorAll("path:not(.tail)")).toHaveLength(2);
+  expect(mini().querySelectorAll("path.tail")).toHaveLength(1); // 출력에서 나가는 짧은 선
+  const [a, b, out] = rects();
+  expect([a.out, b.out, out.out]).toEqual([false, false, true]);
+  expect([a.w, a.h]).toEqual([b.w, b.h]); // 같은 크기 상자
+  expect(out.x).toBeGreaterThan(a.x + a.w); // 연결 순서 = 왼쪽 입력 → 오른쪽 출력
+  expect(out.h).toBeGreaterThan(a.h);
+  expect(mini().textContent).toBe("");
+  expect(cardEl().querySelector(".scene-comfynode-status")).toBeNull();
+});
+
+it("고정형 — 안쪽 자리(insideLayout)·값 칸 수와 무관, 아무것도 안 이은 노드는 왼쪽 칸·라임 아님", async () => {
+  await open(comfy());
+  const before = { box: mini().getAttribute("viewBox"), rects: rects() };
+  await open(comfy({}, { insideLayout: { v: 1, contentKey: "x", source: "manual", nodes: { "7": { x: 900, y: -400 } } } }));
+  expect({ box: mini().getAttribute("viewBox"), rects: rects() }).toEqual(before);
+  const lone = JSON.stringify({ ...JSON.parse(content), "9": { class_type: "Note", inputs: { text: "a", b: 1, c: 2, d: 3 } } });
+  await open(comfy({}, { content: lone }));
+  const [one, two, isolated, out] = rects(); // 칸 순서(0칸 = 1·2·9, 1칸 = 7)
+  expect([one.out, two.out, isolated.out, out.out]).toEqual([false, false, false, true]);
+  expect(isolated.x).toBe(one.x);
+  expect([isolated.w, isolated.h]).toEqual([one.w, one.h]); // 값 칸이 많아도 같은 크기
+});
+
+it("완료·실패·API 없음이면 미니 그림이 없고 지금 글자 그대로", async () => {
+  await open(comfy({}, { status: "done" }));
+  expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  expect(cardEl().querySelector(".scene-comfynode-status")?.textContent).toBe("완료");
+  await open(comfy({}, { status: "failed", error: "x" }));
+  expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  await open(comfy({}, { content: undefined }));
+  expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+});
+
+it("Jay 11-27 — 결과를 더블클릭하면 안으로 들어가지 않고(크게 보기는 결과 몫), 결과 밖 본문 더블클릭은 지금처럼 안으로", async () => {
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
+  const result = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
+  await act(async () => { result.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(host.querySelector(".comfy-inside")).toBeNull();
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfynode-nametext")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+});
+
+it("Jay 11-27 — 결과가 생기는 순간 본문이 넘친 만큼 카드를 늘리고(줄이지 않음), 씬을 열기만 해서는 안 늘린다", async () => {
+  const px = (el: Element) => parseFloat((el as HTMLElement).style.height) || 0;
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".scene-card") ? px(this) : 0; });
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+    return this.matches(".scene-comfynode-body") ? px(this.closest(".scene-card")!) - 4 : 0;
+  });
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+    return this.matches(".scene-comfynode-body") ? (this.querySelector(".scene-comfynode-genwrap") ? 300 : 100) : 0;
+  });
+  const changes: SceneCard[][] = [];
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  const render = async (card: SceneCard) => {
+    fixture.data = genData({ g1: gen });
+    await act(async () => { root.render(<SceneBoard scene={{ id: "m", name: "S", created_at: 0, edges: [], cards: [card] } as Scene}
+      onChange={(patch) => { if (patch.cards) changes.push(patch.cards); }} />); });
+  };
+  await render(comfy({ genId: "g1", genIds: ["g1"] })); // 이미 결과가 있는 씬을 열기만 함
+  expect(changes.some(cards => cards.find(card => card.id === "c")?.h !== 180)).toBe(false);
+  await act(async () => root.unmount()); root = createRoot(host);
+  await render(comfy()); // 결과 없음(대기)
+  await render(comfy({ genId: "g1", genIds: ["g1"] })); // 결과가 생김
+  expect(changes.at(-1)?.find(card => card.id === "c")?.h).toBe(180 + (300 - 176));
+});
+
+it("결과가 있으면 미니 그림 대신 결과 — 결과 그림 폭 = 카드 폭 − 20(테두리 2×2 + 본문 여백 8×2, 좌우 같은 여백)", async () => {
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
+  expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  const node = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
+  expect(node.style.width).toBe("180px");
+});

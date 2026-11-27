@@ -4085,7 +4085,8 @@ export function SceneBoard({
               onDoubleClick={
                 card.kind === "comfy" && card.comfyCfg?.content
                   ? (event) => {
-                      if ((event.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize")) return;
+                      // 결과(.scene-comfynode-outputs)의 더블클릭은 결과 크게 보기만 — 안으로 들어가지 않는다(Jay 11-27)
+                      if ((event.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize, .scene-comfynode-outputs")) return;
                       event.stopPropagation();
                       enterComfy(card.id);
                     }
@@ -4278,6 +4279,7 @@ export function SceneBoard({
                     setCardBatch,
                     onOutPortDown,
                     onResizeDown,
+                    requestFit,
                   }}
                 />
               ) : card.kind === "head" ? (
