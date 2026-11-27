@@ -115,6 +115,28 @@ export function resolveComfyInputs(meta: ComfyNodeMetadata | undefined, values: 
   return { active, inactive: new Set([...all].filter(path => !expanded.has(path))), error };
 }
 
+/** 메타 실패만으로 저장 값을 지우게 하지 않는다. 알려진 비활성 분기 값도 옵션 복귀 때 재사용한다. */
+export function comfyUnappliedValueKeys(content: string, values: Record<string, string | number | boolean> = {}, metadata = comfyMetadataFor(content)): string[] {
+  const graph = parseComfyWorkflow(content);
+  if (!graph.drawable) return [];
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const resolved = new Map(graph.nodes.map(node => {
+    const effective = Object.fromEntries(node.inputs.map(input => [input.field, input.value]));
+    for (const [key, value] of Object.entries(values)) if (key.startsWith(node.id + "|")) {
+      const field = key.slice(node.id.length + 1);
+      if (!Array.isArray(ownEntry(effective, field))) Object.defineProperty(effective, field, { value, enumerable: true, configurable: true });
+    }
+    return [node.id, resolveComfyInputs(ownEntry(metadata ?? {}, node.classType), effective)] as const;
+  }));
+  return Object.keys(values).filter(key => {
+    const [id, field] = key.split("|"), node = nodes.get(id);
+    if (!node) return true;
+    if (node.inputs.some(input => input.field === field)) return false;
+    const inputs = resolved.get(id)!;
+    return !inputs.error && !inputs.active.has(field) && !inputs.inactive.has(field);
+  });
+}
+
 export function comfyActiveGraph(graph: ComfyWorkflowGraph, metadata: ComfyMetadata, overrides: Record<string, string | number | boolean> = {}): ComfyWorkflowGraph {
   const nodes = graph.nodes.map(node => {
     const meta = ownEntry(metadata, node.classType);

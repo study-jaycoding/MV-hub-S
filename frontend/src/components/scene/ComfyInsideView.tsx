@@ -3,7 +3,7 @@ import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from
 import { ownEntry } from "../../lib/ownEntry";
 import {
   COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, comfyContentKey, comfySavedLayout, comfyPositionedNodes, comfyMultiline, comfyLayoutShape, comfyOutputs, comfyTypeColor,
-  comfyChangedKeys, comfyDisplayOrder, comfyActiveGraph, comfyIsSocket, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata, type ComfyInputRole,
+  comfyChangedKeys, comfyUnappliedValueKeys, comfyDisplayOrder, comfyActiveGraph, comfyIsSocket, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata, type ComfyInputRole,
 } from "../../lib/comfyWorkflow";
 import { COMFY_DYNAMIC_INPUTS_FEATURE, hubHasFeature } from "../../lib/hubFeatures";
 import { ComfyNumberInput } from "./cards/ComfyCard";
@@ -202,6 +202,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     if (readOnly) return "보기 모드";
     if (roleOf(menu.key, menu.media) === role) return ""; // 메타 실패 때도 저장된 역할은 직접 해제 가능
     if (role === "multimodal") {
+      if (!menu.media && !menu.dynamic) return "빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원";
       if (menu.dynamic && !menu.injectable) return "이 미디어 입력은 지원하지 않습니다";
       if (!multimodalKeys.has(menu.key)) return inactiveDestinationReason;
       return menu.dynamic && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE) ? "허브의 동적 입력 지원이 필요합니다" : "";
@@ -216,6 +217,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     if (!comfyOptionType(type)) return "지원하지 않는 칸 종류";
     return !candidates && !exposed.has(menu.key) ? "칸 정보를 불러오는 중" : "";
   };
+  const unappliedValues = useMemo(() => comfyUnappliedValueKeys(content, paramValues ?? {}, metadata), [content, paramValues, metadata]);
   const unavailableRoles = Object.entries(inputRoles ?? {}).filter(([key, role]) => !(role === "prompt" ? textKeys : multimodalKeys).has(key)).map(([key]) => key);
   const openRoleMenu = (anchor: HTMLButtonElement, details: Omit<NonNullable<typeof menu>, "anchor" | "x" | "y">, x: number, y: number) => {
     flushRef.current?.();
@@ -243,7 +245,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     return () => observer.disconnect();
     // 같은 구조에서 값·선택·카메라만 바뀌면 사용자가 옮긴 위치를 보존한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodeSetKey, fitEpoch]); // 칸 수·옵션이 바뀌어도 사용자가 옮긴 카메라는 유지한다. fitEpoch = 보드가 가져오기·자동 배치를 실제로 적용했을 때만 오른다(끌어 옮기기는 맞추지 않는다)
+  }, [nodeSetKey, fitEpoch, metadata, content]); // 저장값·옵션만 바뀌면 카메라를 유지하고, 새 API·메타는 다시 맞춘다. fitEpoch = 보드가 가져오기·자동 배치를 실제로 적용했을 때만 오른다(끌어 옮기기는 맞추지 않는다)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -326,6 +328,13 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       {Object.values(metadata).some(meta => meta.incomplete) && <p className="comfy-inside-notice" role="status">
         노드 정보 불완전 — API에 있는 칸만 표시합니다. 새 빈 칸과 묶음은 지원 확인이 필요합니다
       </p>}
+      {unappliedValues.length > 0 && <div className="comfy-inside-notice" role="status">
+        현재 API에 적용되지 않는 저장값이 있습니다 · 삭제한 뒤 다시 실행하세요
+        {unappliedValues.map(key => <button key={key} className="comfy-inside-invalid-role" data-unapplied-key={key}
+          aria-label={`${key} 저장값 삭제`} disabled={readOnly} onClick={() => { flushRef.current?.(); onEdit(key); }}>
+          {key} · 저장값 삭제
+        </button>)}
+      </div>}
       {unavailableRoles.length > 0 && <div className="comfy-inside-notice" role="status">
         저장된 역할의 목적이 비활성이거나 지원 확인이 필요합니다 · 역할을 보존하며 실행을 막습니다
         {unavailableRoles.map(key => <button key={key} className="comfy-inside-invalid-role" title={inactiveDestinationReason} onClick={event => {

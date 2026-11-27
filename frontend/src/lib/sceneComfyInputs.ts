@@ -26,7 +26,7 @@ import { sha256Js } from "./editShare";
 import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
 import { overLimitItems } from "./spotlightPromptConfig";
-import { comfyFileValues, comfyMetadataFor, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
+import { comfyFileValues, comfyMetadataFor, comfyUnappliedValueKeys, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
 
 // 화면에 보일 이름 — 파일 경로가 있으면 그 마지막 조각(파일 이름엔 # 이 들어갈 수 있어 그대로), 없으면 주소의 마지막 조각
 //  (주소만 물음표·# 뒤를 뺀다 — 2A-1 합의 지적). 둘 다 없으면 빈 글자.
@@ -498,6 +498,8 @@ export function prepareSceneComfyInputs(
 ): PreparedSceneComfyInputs {
   const card = cards.find((candidate) => candidate.id === cardId);
   const cfg = card?.comfyCfg;
+  const unapplied = comfyUnappliedValueKeys(cfg?.content || "", { ...cfg?.paramValues, ...baseParams });
+  if (unapplied.length) throw new Error(`적용할 수 없는 저장 값: ${unapplied.join(", ")} — 안쪽 보기에서 지워 주세요`);
   if (comfyBound(cfg)) {
     if (cfg?.inputBindingVersion !== 1 && cfg?.inputBindingVersion !== 2) throw new Error("지원하지 않는 Comfy 입력 버전입니다 — 실행하지 않았습니다");
     if (cfg.inputBindingVersion === 1 && cfg.inputRoles !== undefined) throw new Error("v1 카드에 v2 역할이 섞여 있습니다 — 입력 버전을 확인하세요");

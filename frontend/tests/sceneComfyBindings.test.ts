@@ -58,6 +58,18 @@ afterEach(async () => {
   setHubFeatures([]); vi.unstubAllGlobals(); vi.restoreAllMocks(); await settleSceneStoreForTest();
 });
 
+it.each([undefined, 1, 2])("blocks unapplied saved values with field names before media fetch (version=%s)", async version => {
+  const f = dynamicFixture();
+  f.card.comfyCfg!.inputBindingVersion = version;
+  if (version !== 2) delete f.card.comfyCfg!.inputRoles;
+  f.card.comfyCfg!.paramValues = { "7|removed": "saved" };
+  const run = vi.fn(), fetchMedia = vi.fn(), before = JSON.stringify(f.card);
+  await expect(executeSceneComfy({ ...runOptions([f.card, f.ref], f.edges), cardId: f.card.id }, { run, fetchMedia }))
+    .rejects.toThrow("적용할 수 없는 저장 값: 7|removed");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+  expect(JSON.stringify(f.card)).toBe(before); // 실행 시 자동 삭제하지 않고 안쪽에서 직접 지운다.
+});
+
 it("C1 v2는 표시한 기존 로더만 배정·용량 계산하고 넘치면 Blob·제출 0", async () => {
   const c = v2Target();
   const links = [{ id: "auto", from: "r", to: "c", role: "ref" as const }];

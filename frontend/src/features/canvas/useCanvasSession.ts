@@ -3,7 +3,7 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys } from "../../lib/sceneEdges";
+import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
 import { cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyActiveGraph, comfyMetadataFor, parseComfyWorkflow } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
@@ -107,6 +107,11 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           const params = (cfg.params || []).filter(item => item.key !== edit.key);
           if (param && edit.role === "option") params.push(param);
           if (JSON.stringify(exposed) === JSON.stringify(cfg.paramExposed || []) && JSON.stringify(params) === JSON.stringify(cfg.params || [])) return false;
+          if (comfyTextKeys(cfg).size && !comfyTextDriveKeys(params, cfg.content).size) {
+            const cards = new Map(options.cardsRef.current.map(item => [item.id, item]));
+            const edges = options.edgesRef.current;
+            reflect({ ...snapshot(), edges: edges.filter(edge => edge.to !== card.id || resolveEdgeRole(edge, cards, {}, edges) !== "text") });
+          }
           return applyCanvasComfyCommand({ type: "saveComfyConfig", cardId: card.id, cfg: { paramExposed: exposed, params }, inputEdit: true },
             { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
         }

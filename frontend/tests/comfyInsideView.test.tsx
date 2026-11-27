@@ -704,7 +704,8 @@ it("첫 카메라는 전체를 여백과 최대 1배율로 맞추고 같은 구�
   const chain = JSON.stringify(Object.fromEntries(Array.from({ length: 5 }, (_, index) => [String(index), {
     class_type: "Chain", inputs: { value: index, ...(index ? { link: [String(index - 1), 0] } : {}) },
   }])));
-  const render = (values = {}, workflow = chain) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow} metadata={{}}
+  const metadata: ComfyMetadata = {};
+  const render = (values = {}, workflow = chain) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={workflow} metadata={metadata}
     paramValues={values} flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render();
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
@@ -840,8 +841,9 @@ it("보드가 가져오기·자동 배치를 적용했을 때(fitEpoch)만 다�
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
   const far = { v: 1 as const, source: "comfyui" as const, contentKey: comfyContentKey(content), nodes: { "1": { x: 3000, y: 2000 }, "2": { x: 3600, y: 2000 } } };
+  const metadata: ComfyMetadata = {};
   const render = (layout: typeof far | undefined, fitEpoch: number) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content}
-    metadata={{}} insideLayout={layout} fitEpoch={fitEpoch} flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    metadata={metadata} insideLayout={layout} fitEpoch={fitEpoch} flushRef={{ current: null }} onEdit={vi.fn()} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render(undefined, 0);
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
   const first = graph.style.transform;
@@ -1255,7 +1257,7 @@ it("B6 화면을 이동·확대한 뒤 옵션으로 칸 수가 바뀌어도 카�
 });
 
 
-it.each([undefined, 1])("B4 버전 %s의 노출된 STRING 칸도 왼클릭으로 Option만 끄고 버전·글 선·수동값을 보존한다", async (inputBindingVersion) => {
+it.each([undefined, 1])("B4 버전 %s의 마지막 STRING Option을 끄면 입력 버전·수동값을 보존하고 글 선은 함께 정리한다", async (inputBindingVersion) => {
   const textContent = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "파일 글" } } });
   const scene: Scene = { ...initial, cards: [
     { ...card, comfyCfg: { content: textContent, inputBindingVersion, paramExposed: ["1|text"], paramValues: { "1|text": "수동 글" },
@@ -1269,7 +1271,7 @@ it.each([undefined, 1])("B4 버전 %s의 노출된 STRING 칸도 왼클릭으로
   expect(cfg().inputBindingVersion).toBe(inputBindingVersion);
   expect(cfg().inputRoles).toBeUndefined();
   expect(cfg().paramValues).toEqual({ "1|text": "수동 글" });
-  expect(screen.current!.snapshot().edges).toEqual(scene.edges);
+  expect(screen.current!.snapshot().edges).toEqual([]); // 재확인 #3: 마지막 글 목적과 글 선은 같은 Undo로 정리한다.
   key("z", { ctrlKey: true });
   expect(cfg().paramExposed).toEqual(["1|text"]);
   expect(screen.current!.snapshot().edges).toEqual(scene.edges);
@@ -1309,4 +1311,80 @@ it("B2 같은 워크플로를 부모가 다시 그릴 때 메타 목록 키로 �
     stringify.mockRestore();
   }
   expect(bodyListCalls).toHaveLength(0);
+});
+
+
+it("재확인 #1 빈 메타에서 정의가 도착하면 새 칸까지 카메라를 다시 맞춘다", async () => {
+  const nativeRect = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.classList.contains("comfy-inside-viewport") ? { x: 0, y: 0, left: 0, top: 0, right: 600, bottom: 350, width: 600, height: 350, toJSON() {} }
+      : nativeRect.call(this);
+  });
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const api = JSON.stringify({ "1": { class_type: "NeedsMetadata", inputs: {} } });
+  const render = (metadata: ComfyMetadata) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={api}
+    metadata={metadata} candidates={[]} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render({});
+  act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const moved = graph.style.transform;
+  render({ NeedsMetadata: { input_types: {}, outputs: [], api_node: false, input_definitions: Array.from({ length: 25 }, (_, index) => ({
+    field: `image_${index}`, type: "IMAGE", widget: false, forceInput: false, required: false,
+  })) } });
+  expect(inside()!.querySelectorAll(".empty-socket")).toHaveLength(25);
+  expect(graph.style.transform).not.toBe(moved);
+  const [x, y, z] = graph.style.transform.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  const node = nodeBox("1");
+  expect(x + parseFloat(node.style.left) * z).toBeGreaterThanOrEqual(35.99);
+  expect(y + (parseFloat(node.style.top) + parseFloat(node.style.height)) * z).toBeLessThanOrEqual(314.01);
+});
+
+it("재확인 #1 같은 노드 번호의 다른 API를 열어도 카메라를 다시 맞춘다", async () => {
+  const nativeRect = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.classList.contains("comfy-inside-viewport") ? { x: 0, y: 0, left: 0, top: 0, right: 600, bottom: 350, width: 600, height: 350, toJSON() {} }
+      : nativeRect.call(this);
+  });
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const metadata: ComfyMetadata = {};
+  const render = (api: string) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={api}
+    metadata={metadata} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render(content);
+  act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
+  const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
+  const moved = graph.style.transform;
+  render(content.replace('"seed":7', '"seed":8'));
+  expect(graph.style.transform).not.toBe(moved);
+});
+
+it("재확인 #4 값 칸의 Multimodal은 지원 종류를 설명하고 비활성 목적과 구분한다", async () => {
+  await mount(); enter();
+  await act(async () => { parses[0].resolve(result("")); });
+  act(() => dot("1|seed").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] .role-multimodal')!;
+  expect(media.disabled).toBe(true);
+  expect(media.title).toBe("빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원");
+  expect(media.textContent).not.toContain("현재 활성 입력 목적이 아닙니다");
+});
+
+it("재확인 #2 API에 적용되지 않는 저장값은 이름을 보여 주고 삭제·Undo·Redo를 한 번씩 한다", async () => {
+  const values = { "1|seed": 12, "1|removed": "이전 값" };
+  const parsed = result("");
+  parsed.node_metadata!.Source.input_definitions = [{ field: "seed", type: "INT", required: true, widget: true, forceInput: false }];
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { content, inputBindingVersion: 2, inputRoles: {}, paramValues: values } }] });
+  await act(async () => { parses[0].resolve(parsed); });
+  enter();
+  await act(async () => { parses[1].resolve(parsed); });
+  const remove = inside()!.querySelector<HTMLButtonElement>('[data-unapplied-key="1|removed"]')!;
+  expect(remove.textContent).toContain("1|removed");
+  expect(remove.getAttribute("aria-label")).toBe("1|removed 저장값 삭제");
+  expect(inside()!.textContent).toContain("현재 API에 적용되지 않는 저장값");
+  click(remove);
+  expect(cfg().paramValues).toEqual({ "1|seed": 12 });
+  key("z", { ctrlKey: true });
+  expect(cfg().paramValues).toEqual(values);
+  expect(inside()!.querySelector('[data-unapplied-key="1|removed"]')).not.toBeNull();
+  key("y", { ctrlKey: true });
+  expect(cfg().paramValues).toEqual({ "1|seed": 12 });
+  expect(inside()!.querySelector('[data-unapplied-key="1|removed"]')).toBeNull();
 });

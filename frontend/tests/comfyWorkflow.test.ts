@@ -1,11 +1,26 @@
 import { dynamicFixture } from "./comfyDynamicFixture";
-import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs } from "../src/lib/comfyWorkflow";
+import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs, comfyUnappliedValueKeys } from "../src/lib/comfyWorkflow";
 import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
 import {
   cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyPositionedNodes, importComfyUILayout, COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT, COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
+
+it("unapplied saved values exclude API fields, active definitions and known inactive branches", () => {
+  const f = dynamicFixture(), raw = JSON.parse(f.content);
+  delete raw["7"].inputs["model.prompt"];
+  raw["7"].inputs.legacy = "API-only";
+  const content = JSON.stringify(raw), values = { "7|legacy": "kept", "7|model.prompt": "active",
+    "7|model.first_frame": "inactive", "7|removed": "orphan", "99|gone": 1 };
+  const before = JSON.stringify(values);
+  expect(comfyUnappliedValueKeys(content, values, f.metadata)).toEqual(["7|removed", "99|gone"]);
+  expect(comfyUnappliedValueKeys(content, { ...values, "7|model": "other" }, f.metadata)).toEqual(["7|removed", "99|gone"]);
+  expect(JSON.stringify(values)).toBe(before);
+  expect(comfyUnappliedValueKeys(content, values, {})).toEqual(["99|gone"]); // 메타 실패만으로 노드의 값을 삭제 대상으로 보지 않는다.
+  expect(comfyUnappliedValueKeys(content, values, { ...f.metadata,
+    ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } })).toEqual(["99|gone"]);
+});
 
 it("주황 집계는 파일과 다른 비노출 수동값만 세며 사용자가 직접 바꾼 seed도 포함한다", () => {
   const content = JSON.stringify({ "1": { class_type: "Source", inputs: { seed: 7, gain: .5, text: "file" } },
