@@ -779,9 +779,12 @@ export function adoptCanvasSceneWrites(writes: SceneHandover[], context?: SceneW
           || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder));
       });
       if (write.preserve || invalidMetadata || (context && !acceptsSceneHandover(context)) || (notebook && (current === null || current !== leaseGeneration))) {
-        const copies = write.copies ??= [...changed, ...created].map((scene, i) => makeLocalNotebookCopy(scene, write.copyIds[i], "stale_handover"));
+        const originals = [...changed, ...created];
+        const copies = write.copies ??= originals.map((scene, i) => makeLocalNotebookCopy(scene, write.copyIds[i], "stale_handover"));
         const known = new Set((all[bucket] ?? []).map((scene) => scene.id));
-        all[bucket] = [...(all[bucket] ?? []), ...copies.filter((scene) => !known.has(scene.id))];
+        // 저장소 읽기와 같은 JSON 정규화로 실행 기록까지 포함한 전체 씬을 비교한다.
+        all[bucket] = [...(all[bucket] ?? []), ...copies.filter((scene, i) => !known.has(scene.id)
+          && (!context || !all[bucket]?.some(saved => saved.id === originals[i].id && JSON.stringify(saved) === JSON.stringify(originals[i]))))];
         continue;
       }
       if (!all[bucket] && !created.length) continue;

@@ -51,6 +51,18 @@ export function comfyMediaInput(node: ComfyWorkflowNode, field: string): boolean
       && field === ["video", "file", "path"].find((key) => node.inputs.some((input) => input.field === key && typeof input.value === "string")));
 }
 
+/** 워크플로의 그림·영상 입력 칸 수 — 노드 하나가 칸 하나(백엔드 detect_slots 와 같다). 연결한 미디어가 이보다 많으면 서버가 실행을 거절한다(comfy.py). */
+export function comfyMediaSlotCounts(graph: ComfyWorkflowGraph): { image: number; video: number } {
+  let image = 0;
+  let video = 0;
+  for (const node of graph.nodes) {
+    if (!node.inputs.some((input) => comfyMediaInput(node, input.field))) continue;
+    if (node.classType === "LoadImage" || node.classType === "LoadImageMask") image += 1;
+    else video += 1;
+  }
+  return { image, video };
+}
+
 export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, string | number | boolean> {
   return Object.fromEntries(graph.nodes.flatMap((node) => node.inputs.flatMap((input) =>
     !input.link && comfyEditableValue(input.value) ? [[`${node.id}|${input.field}`, input.value]] : [])));

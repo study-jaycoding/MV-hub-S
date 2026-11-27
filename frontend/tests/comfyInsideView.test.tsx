@@ -131,13 +131,37 @@ it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오�
   expect(comfy.querySelector(".scene-comfynode .scene-comfynode-apiout")).toBeNull();
 });
 
+// 주석을 뺀 scene.css 에서 그 선택자가 든 규칙의 선언들
+const sceneCss = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const rule = (sel: string) => [...sceneCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join(";");
+
 it("카드 밖 API 단추는 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다(Jay 11-27)", () => {
-  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = (sel: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join(";");
   expect(rule(".scene-comfynode-apiout")).toMatch(/opacity: 0; pointer-events: none/);
   expect(rule(".scene-card.sel .scene-comfynode-apiout")).toMatch(/opacity: 1; pointer-events: auto/);
   expect(rule(".scene-comfynode-pop.pinned")).toBe(""); // 고정해도 창 테두리는 그대로(고정 표시 = 창 머리 ⚙ 라임)
   expect(rule('.scene-comfynode-pophd button[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/);
+});
+
+it("카드 밑 묶음 — Generate 막대는 제 크기, 조절 칸 창은 막대와 같은 넓이 · 고르지 않으면 보이지 않는 막대가 자리를 잡는다(Jay 11-27)", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
+  const comfy = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"]')!;
+  const below = () => comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-below");
+  expect(below()).toBeNull(); // 고르지 않았고 창도 닫힘 — 아무것도 없음
+  click(comfy.querySelector(".scene-comfynode-gear")!);
+  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop pinned"]);
+  expect(below()!.querySelector(".scene-cardgen-bar")!.getAttribute("aria-hidden")).toBe("true");
+  act(() => {
+    comfy.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+  });
+  const bar = below()!.querySelector(".scene-cardgen-bar")!;
+  expect([bar.className, bar.getAttribute("aria-hidden")]).toEqual(["scene-cardgen-bar", null]); // 고르면 보이는 막대, 창은 같은 묶음 그대로
+  expect(below()!.querySelector(".scene-comfynode-pop")).not.toBeNull();
+  // 넓이 규칙 — 묶음 = 내용(막대) 넓이, 창 = 묶음 넓이, Comfy 막대를 카드 넓이로 늘리던 규칙은 없음
+  expect(rule(".scene-comfynode-below")).toMatch(/width: max-content/);
+  expect(rule(".scene-comfynode-pop")).toMatch(/width: 0; min-width: 100%/);
+  expect(rule(".scene-comfynode-below > .scene-cardgen-bar.ghost")).toMatch(/visibility: hidden/);
+  expect(sceneCss).not.toMatch(/\.scene-cardgen-bar\.comfy/);
 });
 
 it("조절 칸이 0개면 머리줄에 ⚙ 가 없다(Jay 11-27)", async () => {

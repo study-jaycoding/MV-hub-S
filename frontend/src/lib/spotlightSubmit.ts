@@ -282,9 +282,9 @@ export function buildSpotlightCreateBody({
 
 // 이미지 레퍼런스의 최소 변(px) — 이보다 작으면 힉스필드가 사유 없이 실패한다(2026-11-19 유료 실측: Kling 4.0·Flash 299 실패·300 성공,
 // Wan 3.0·Prime 224 실패·240 성공). 에이전트(agent_push._reference_image_error)가 같은 값으로 한 번 더 막는다.
-// 프롬프트를 필수로 요구하는 프레임 모델(CLI `model get` 의 required: Gemini·Wan·Prime·H3 Max). Kling·Flash·H3 는 선택이다.
+// 프롬프트를 필수로 요구하는 프레임 모델(CLI `model get` 의 required: Gemini·Wan·Prime·H3 Max·MAGI-2). Kling·Flash·H3 는 선택이다.
 const FRAME_PROMPT_REQUIRED_MODELS: ReadonlySet<string> = new Set([
-  "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3_max",
+  "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3_max", "magi_2",
 ]);
 
 const MIN_REF_IMAGE_SIDE: Record<string, number> = { kling4_0: 300, kling_4_0_flash: 300, wan3_0: 240, wan3_0_prime: 240 };

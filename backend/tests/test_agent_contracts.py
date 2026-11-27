@@ -3046,6 +3046,13 @@ def test_reference_rule_error_blocks_combinations_the_cli_rejects():
     assert agent._reference_rule_error(gemini, {"mode": "edit", "duration": 15}, [video]) is None
     assert agent._reference_rule_error(gemini, {"mode": "text-to-video", "duration": 15}, []) is None
     assert agent._reference_rule_error("kling4_0", {"mode": "reference-to-video", "duration": 30}, [image]) is None
+    # MAGI-2(2026-11-27 CLI 규칙): 시작 프레임은 다른 참조와 못 섞는다 · 끝 프레임은 시작과 함께
+    start = {"file_path": "s.png", "type": "image", "role": "@Start"}
+    end = {"file_path": "e.png", "type": "image", "role": "@End"}
+    assert agent._reference_rule_error("magi_2", {}, [start, image])
+    assert agent._reference_rule_error("magi_2", {}, [end])
+    assert agent._reference_rule_error("magi_2", {}, [start, end]) is None
+    assert agent._reference_rule_error("magi_2", {}, [image, video, audio]) is None
 
 
 def test_reference_count_error_follows_the_measured_per_model_limits():
@@ -3067,6 +3074,7 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("seedance_2_5", refs(image=30), False), ("seedance_2_5", refs(image=31), True),
         ("nano_banana_pro", refs(image=14), False), ("nano_banana_2_lite", refs(image=15), True),
         ("seedream_5_5", refs(image=11), True), ("seedream_v5_lite", refs(image=16), False), ("gpt_image_2_6", refs(image=16), False),
+        ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
     ]
     for model, items, bad in cases:
         assert bool(agent._reference_count_error(model, items)) is bad, (model, [r["role"] for r in items][:3], len(items))
