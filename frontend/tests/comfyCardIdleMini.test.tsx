@@ -73,14 +73,59 @@ it("고정형 — 안쪽 자리(insideLayout)·값 칸 수와 무관, 아무것�
   expect([isolated.w, isolated.h]).toEqual([one.w, one.h]); // 값 칸이 많아도 같은 크기
 });
 
-it("완료·실패·API 없음이면 미니 그림이 없고 지금 글자 그대로", async () => {
+it("Jay 11-27 시안 A — 생성 중이면 물결·'생성 중' 글자·상태 줄 없이 본문을 채우는 큰 로고만", async () => {
+  const { setComfyRunning, comfyRunningScope } = await import("../src/lib/sceneComfyRunningStore");
+  const { getAccountNamespace } = await import("../src/lib/accountScope");
+  const scope = comfyRunningScope(getAccountNamespace(), "m");
+  setComfyRunning(["c"], true, scope); // 앱이 실행을 시작할 때와 같은 표시
+  try {
+    await open(comfy());
+    expect(cardEl().querySelector(".gen-wave, .gen-generating, .scene-comfynode-status")).toBeNull();
+    expect(cardEl().textContent).not.toContain("생성 중");
+    const box = cardEl().querySelector(".scene-comfynode-outputs.running")!;
+    expect(box.querySelectorAll("img.scene-comfynode-loading-logo")).toHaveLength(1);
+    expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  } finally {
+    act(() => setComfyRunning(["c"], false, scope));
+  }
+});
+
+it("완료·실패·API 없음이면 미니 그림이 없고, 완료는 상태 글자도 없다(Jay 11-27 '완료되어도 밑에 글씨 나오지 않고')", async () => {
   await open(comfy({}, { status: "done" }));
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
-  expect(cardEl().querySelector(".scene-comfynode-status")?.textContent).toBe("완료");
+  expect(cardEl().querySelector(".scene-comfynode-status")).toBeNull();
+  expect(cardEl().textContent).not.toContain("완료");
   await open(comfy({}, { status: "failed", error: "x" }));
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
   await open(comfy({}, { content: undefined }));
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+});
+
+it("Jay 11-27 — 실패는 New 카드처럼 빨간 판(⚠·실패·원인 한 줄) + '상세 정보' → 카드 밑 상세 창(원인·노드·원문·복사), 다시 누르거나 ✕·Esc 로 닫힘", async () => {
+  const error = "Prompt outputs failed validation:\nLoadImage 1:\n  - Invalid image file: a.png\nUnknown 99: 없는 노드";
+  await open(comfy({}, { status: "failed", error }));
+  const panel = cardEl().querySelector<HTMLElement>(".scene-comfynode-fail")!;
+  expect(panel.querySelector(".warn")?.textContent).toBe("⚠");
+  expect(panel.querySelector(".why")?.textContent).toBe("Prompt outputs failed validation:");
+  expect(cardEl().querySelector(".scene-comfynode-status, .scene-comfynode-errwrap")).toBeNull();
+  const more = panel.querySelector<HTMLButtonElement>("button.more")!;
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => { more.click(); });
+  const dialog = () => cardEl().querySelector<HTMLElement>('[role="dialog"][aria-label="실패 상세"]');
+  expect(dialog()).not.toBeNull();
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  const rows = [...dialog()!.querySelectorAll(".scene-comfynode-failrow")].map(row => row.textContent);
+  expect(rows).toEqual(["원인Prompt outputs failed validation:", "노드#1 LoadImage"]); // 워크플로에 없는 'Unknown 99' 는 안 보임
+  expect(dialog()!.querySelector("pre.scene-comfynode-failraw")?.textContent).toBe(error);
+  expect([...dialog()!.querySelectorAll("button")].map(button => button.textContent)).toContain("⧉ 원문 복사");
+  await act(async () => { more.click(); });
+  expect(dialog()).toBeNull();
+  await act(async () => { more.click(); });
+  await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(dialog()).toBeNull();
+  await act(async () => { more.click(); });
+  await act(async () => { dialog()!.querySelector<HTMLButtonElement>('[aria-label="실패 상세 닫기"]')!.click(); });
+  expect(dialog()).toBeNull();
 });
 
 it("Jay 11-27 — 결과를 더블클릭하면 안으로 들어가지 않고(크게 보기는 결과 몫), 결과 밖 본문 더블클릭은 지금처럼 안으로", async () => {

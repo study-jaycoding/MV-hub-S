@@ -449,12 +449,12 @@
    보므로 켜진 칸 위 휠은 그대로 칸을 스크롤한다. 막대는 숨긴다(켤 때 막대 폭만큼 글이 다시 줄바꿈되는 들썩임 방지).
    한 장 레퍼런스(.single)는 원래 overflow:visible 이라 뺀다. */
 .scene-card :is(.scene-card-body:not(.single), .scene-textview-inline, .scene-modelnode-body, .scene-listrows,
-  .scene-listthumbs, .scene-viewtext, .scene-comfynode-body, .scene-comfynode-err, .scene-comfynode-outtext-body, .scene-setnode-body) {
+  .scene-listthumbs, .scene-viewtext, .scene-comfynode-body, .scene-comfynode-outtext-body, .scene-setnode-body) {
   overflow: hidden; scrollbar-width: none;
 }
 .scene-card:is(:hover, :focus-within) :is(.scene-card-body:not(.single), .scene-textview-inline,
   .scene-modelnode-body, .scene-listrows, .scene-listthumbs, .scene-viewtext, .scene-comfynode-body,
-  .scene-comfynode-err, .scene-comfynode-outtext-body, .scene-setnode-body) {
+  .scene-comfynode-outtext-body, .scene-setnode-body) {
   overflow: auto;
 }
 /* 멀리서 볼 때 단순화(툴바 25% 이하, Jay 2026-09-29 시안 승인) — 이 배율에서는 읽을 수 없는 작은 조각(연결 동그라미·
@@ -1078,7 +1078,7 @@
   position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 15;
   width: max-content; display: flex; flex-direction: column; gap: 12px;
 }
-.scene-comfynode-below > .scene-cardgen-bar { position: static; transform: none; }
+.scene-comfynode-below > .scene-cardgen-bar { position: static; transform: none; align-self: center; } /* 제 크기 — 넓은 실패 상세 창이 와도 안 늘어남 */
 .scene-comfynode-below > .scene-cardgen-bar.ghost { visibility: hidden; }
 /* 개수 넘침 줄(넘칠 때만, Jay 11-27) — 막대 밑 가운데. 묶음은 세로 flex 라 늘어나지 않게 제 크기로 */
 .scene-comfynode-below > .ref-over-line { align-self: center; }
@@ -1119,11 +1119,31 @@
 .scene-comfynode-preview { border-radius: 8px; overflow: hidden; background: #05060a; } /* 미리보기 노드 그림 칸과 같게 */
 .scene-comfynode-preview img,
 .scene-comfynode-preview video { display: block; width: 100%; max-height: 120px; object-fit: contain; }
-.scene-comfynode-errwrap { position: relative; }
-.scene-comfynode-err {
-  padding-right: 26px;
-  font-size: 10px; color: #ff8f8f; white-space: pre-wrap; word-break: break-word;
-  max-height: 120px; user-select: text; cursor: text;
+/* 실패 = 생성(New) 카드 실패와 같은 빨간 판(.scene-card-genbody.scene-genfail 값, Jay 11-27) — 원인 한 줄 + '상세 정보' */
+.scene-comfynode-fail {
+  flex: 1 1 0; min-height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px; text-align: center; border-radius: 9px;
+  background: linear-gradient(150deg, rgba(74, 16, 22, 0.96), rgba(26, 8, 11, 0.96));
+  color: #ff9a9a; font-size: 11px; font-weight: 800; letter-spacing: 0.3px;
+}
+.scene-comfynode-fail .warn { font-size: 46px; line-height: 1; color: #ff5b5b; }
+.scene-comfynode-fail .why { color: #f2b3b3; font-weight: 600; font-size: 10.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.scene-comfynode-fail .more {
+  margin: 2px 0 0; padding: 2px 10px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgba(255, 91, 91, 0.55); background: rgba(0, 0, 0, 0.25); color: #ffb0b0; font: inherit; font-size: 10.5px;
+}
+.scene-comfynode-fail .more[aria-expanded="true"] { background: rgba(255, 91, 91, 0.18); border-color: #ff5b5b; }
+.scene-comfynode-fail .more:active { transform: none; }
+/* 실패 상세 창 — 파라미터 창 모양, 너비만 300(원문을 읽을 수 있게) */
+.scene-comfynode-pop.fail { width: 300px; }
+.scene-comfynode-pop.fail .scene-comfynode-pophd b { color: #ff9a9a; }
+.scene-comfynode-failrow { display: grid; grid-template-columns: 34px 1fr; gap: 6px; padding: 3px 0; font-size: 10.5px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.scene-comfynode-failrow > span:first-child { color: var(--muted); font-weight: 700; }
+.scene-comfynode-failrow > span:last-child { color: var(--text); overflow-wrap: anywhere; }
+.scene-comfynode-failraw {
+  margin: 6px 0 0; max-height: 120px; overflow: auto; padding: 6px 8px; border-radius: 6px;
+  background: #0c0e12; border: 1px solid var(--border2); color: #f2b3b3; font: 10px/1.45 Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text;
 }
 /* 입력·안에서 고친 값 칩 줄(Jay 11-27 시안 B) — 칩 색 = 밖 입력점 색(파랑 Multimodal·보라 Prompt), 고친 값 = 주황(comfy-inside.css) */
 .scene-comfynode-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 10px; letter-spacing: 0.02em; }
@@ -1153,6 +1173,10 @@
   width: 60%; max-width: 170px; height: auto;
   animation: comfy-loading-pulse 1.4s steps(4) infinite;
 }
+/* 생성 중 = 큰 로고만(Jay 11-27 시안 A) — 로고 칸이 본문 남는 공간을 채우고 로고는 빈 카드 로고와 같은 크기(본문 폭 82%) */
+.scene-comfynode-outputs.running { flex: 1 1 0; min-height: 90px; }
+.scene-comfynode-outputs.running .scene-comfynode-loading { flex: 1; height: auto; min-height: 0; background: none; }
+.scene-comfynode-outputs.running .scene-comfynode-loading-logo { width: 82%; max-width: none; max-height: 100%; }
 @keyframes comfy-loading-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .scene-comfynode-loading-logo { animation: none; opacity: 0.85; } }
 .reduce-motion .scene-comfynode-loading-logo { animation: none; opacity: 0.85; }

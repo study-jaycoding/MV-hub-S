@@ -49,6 +49,13 @@ const ChipIcon = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden=
 
 /** '대기' 자리의 워크플로 미니 그림(Jay 11-27 시안 B → '고정형') — 같은 크기 상자를 연결 순서대로 왼쪽(입력) → 오른쪽(출력) 칸에 놓는다.
  *  값 칸 수·안쪽에서 옮긴 자리와 무관하고 연결이 바뀔 때만 바뀐다. 출력 노드(연결을 받고 넘기지 않음)만 시안처럼 조금 크게·라임 테두리. 보기 전용. */
+/** 실패 상세 창의 '노드' 줄 — 오류 원문의 "<종류> <번호>:" 중 이 워크플로에 실제로 있는 노드만(모르면 빈 목록 = 줄 없음). */
+function comfyErrorNodes(error: string, graph: ComfyWorkflowGraph): string[] {
+  const byId = new Map(graph.nodes.map(node => [node.id, node.classType]));
+  const found = new Set<string>();
+  for (const match of error.matchAll(/\b([A-Za-z_][\w.]*)\s+(\d+)\s*:/g)) if (byId.get(match[2]) === match[1]) found.add(`#${match[2]} ${match[1]}`);
+  return [...found];
+}
 const MINI_GRAPH_NODE_LIMIT = 300; // shortcut: 이보다 크면 '대기' 글자 그대로 — 큰 워크플로 그림이 필요해지면 노드를 묶어 그린다
 const MINI = { w: 34, h: 16, outW: 44, outH: 36, gapX: 46, gapY: 8, pad: 4 };
 function comfyMiniGraph(graph: ComfyWorkflowGraph) {
@@ -208,7 +215,7 @@ export function ComfyCard({
   // 실행 시작·결과가 생기는 순간 본문(로고·결과 150px)이 다 보이게 카드를 늘린다(Jay 11-27 '밑으로 내려가 보인다').
   //  첫 그림은 건너뛴다 — 씬을 열기만 해서 높이가 바뀌어 저장되면 안 된다.
   const fitRepId = card.genId || card.genIds?.[card.genIds.length - 1] || "";
-  const fitKey = [isRunning ? "run" : "", fitRepId, fitRepId && ownEntry(genData, fitRepId) ? "loaded" : "", cfg?.outputs?.length ?? 0, cfg?.output?.url ? 1 : 0].join("|");
+  const fitKey = [isRunning ? "run" : "", st === "failed" ? "fail" : "", fitRepId, fitRepId && ownEntry(genData, fitRepId) ? "loaded" : "", cfg?.outputs?.length ?? 0, cfg?.output?.url ? 1 : 0].join("|");
   const lastFitKey = useRef(fitKey);
   useEffect(() => {
     if (lastFitKey.current === fitKey) return;
@@ -246,6 +253,10 @@ export function ComfyCard({
   };
   const togglePin = () => { window.clearTimeout(popTimer.current); setParamsPop((state) => state === "pinned" ? "closed" : "pinned"); };
   const popOpen = hasControls && paramsPop !== "closed";
+  // 실패 상세 창(Jay 11-27 — New 카드처럼 빨간 판 + '상세 정보'). 화면 상태라 저장·되돌리기에 안 들어가고, 실패가 아니게 되면 닫는다.
+  const [failInfo, setFailInfo] = useState(false);
+  const failOpen = failInfo && st === "failed" && !!cfg?.error;
+  useEffect(() => { if (st !== "failed") setFailInfo(false); }, [st]);
   // 텍스트가 '연결'돼 있으면(내용 유무 무관) 노출된 text 파라미터 입력칸을 비활성화하고, 연결된
   //  텍스트(라이브)를 표시한다. 실행 시 그 값이 자동 주입된다(내가 텍스트 노드에 적으면 그대로 반영).
   // 이 워크플로가 받을 수 있는 '텍스트 입력' 필드(Text Multiline 등) — 연결 무관. model·resolution 등
@@ -411,7 +422,8 @@ export function ComfyCard({
               //  하단 상태 웨이브와 별개로, 생성물이 뜨는 자리에 브랜드 로고를 크게 표시.
               if (isRunning)
                 return (
-                  <div className="scene-comfynode-outputs">
+                  // 생성 중 = 큰 로고만(Jay 11-27 시안 A — 물결·'생성 중' 글자 없음, 아래 막대 '실행 중' 그대로)
+                  <div className="scene-comfynode-outputs running">
                     <div className="scene-comfynode-loading">
                       <img src={comfyLogo} alt="Comfy 작업 중" className="scene-comfynode-loading-logo" draggable={false} />
                     </div>
@@ -537,21 +549,8 @@ export function ComfyCard({
                 </div>
               );
             })()}
-            {/* 현재 상태 — 실행 중이면 생성카드와 같은 웨이브(생성중), 아니면 대기/완료/실패 텍스트. */}
-            {isRunning ? (
-              <div className="scene-comfynode-status s-running">
-                <span className="gen-generating">
-                  <span className="gen-wave" aria-hidden>
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                  </span>
-                  <span className="gen-generating-label">{t("생성 중")}</span>
-                </span>
-              </div>
-            ) : miniGraph && (!st || st === "idle") && !cfg.outputs?.length && !cfg.output?.url && !card.genId && !card.genIds?.length ? (
+            {/* 현재 상태 — 실행 중이면 위 큰 로고만(상태 줄 없음), 아니면 미니 그림(대기) 또는 완료/실패 텍스트. */}
+            {isRunning ? null : miniGraph && (!st || st === "idle") && !cfg.outputs?.length && !cfg.output?.url && !card.genId && !card.genIds?.length ? (
               // '대기' 대신 워크플로 미니 그림(Jay 11-27 시안 B · 글씨 없음) — 보기 전용, 카드 끌기·고르기는 그대로
               <svg className="scene-comfynode-mini" viewBox={miniGraph.viewBox} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
                 {miniGraph.links.map((d, i) => <path key={i} d={d} vectorEffect="non-scaling-stroke" />)}
@@ -559,28 +558,17 @@ export function ComfyCard({
                 {miniGraph.nodes.map(node => <rect key={node.id} className={node.out ? "out" : undefined} x={node.x} y={node.y} width={node.w} height={node.h}
                   rx={node.out ? 4 : 3} vectorEffect="non-scaling-stroke" />)}
               </svg>
-            ) : (
-              <div className={"scene-comfynode-status s-" + (st || "idle")}>
-                {st === "done" ? t("완료") : st === "failed" ? t("실패") : t("대기")}
+            ) : st === "failed" ? (
+              // 실패 = 생성(New) 카드 실패와 같은 빨간 판(Jay 11-27) — 원인 한 줄(오류 원문 첫 줄, 줄바꿈해 다 보임) + '상세 정보' → 카드 밑 상세 창
+              <div className="scene-comfynode-fail" role="status" title={cfg.error || undefined}>
+                <span className="warn" aria-hidden="true">⚠</span>
+                <span>{t("실패")}</span>
+                {cfg.error && <span className="why">{cfg.error.split("\n").map(line => line.trim()).find(Boolean)}</span>}
+                {cfg.error && <button className="more" aria-expanded={failOpen} onMouseDown={stop}
+                  onClick={(event) => { event.stopPropagation(); setFailInfo(open => !open); }}>상세 정보{failOpen ? " ▴" : ""}</button>}
               </div>
-            )}
-            {st === "failed" && cfg.error && (
-              <div className="scene-comfynode-errwrap">
-                <button
-                  className="scene-comfynode-copy"
-                  title="에러 메시지 복사"
-                  onMouseDown={stop}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void copyText(cfg.error || "");
-                  }}
-                >
-                  ⧉
-                </button>
-                <div className="scene-comfynode-err" title={cfg.error}>
-                  실패: {cfg.error}
-                </div>
-              </div>
+            ) : st === "done" ? null : ( // 완료 = 결과만(밑 '완료' 글자 없음, Jay 11-27)
+              <div className={"scene-comfynode-status s-" + (st || "idle")}>{t("대기")}</div>
             )}
           </div>
         )}
@@ -607,7 +595,7 @@ export function ComfyCard({
           ▤ {resultCount}
         </button>
       )}
-      {cfg?.content && (sel || popOpen) && (
+      {cfg?.content && (sel || popOpen || failOpen) && (
         // 카드 밑 묶음(Jay 11-27) — Generate 막대(생성카드처럼 제 크기, 선택 시) 밑에 파라미터 보기 창. 창 넓이 = 막대 넓이.
         //  고르지 않았는데 창이 열려 있으면 보이지 않는 막대(ghost)가 자리·넓이만 잡아, 고를 때 창이 밀리지 않는다.
         <div className="scene-comfynode-below">
@@ -647,6 +635,24 @@ export function ComfyCard({
           </button>
         </div>
         {sel && (assignment.selectionNeeded ? <span className="ref-over-line" role="status">{assignment.overflowReason}</span> : mediaOver && <RefOverLine items={mediaOver} />)}
+      {failOpen && (() => {
+        // 실패 상세 창(Jay 11-27 시안) — 원인·노드(확인될 때만)·오류 원문(자르지 않고 스크롤)·원문 복사. 단계·시각·대상은 기록에 없어 안 보인다.
+        const error = cfg?.error || "";
+        const nodes = comfyErrorNodes(error, workflow);
+        return (
+          <div className="scene-comfynode-pop fail" role="dialog" aria-label="실패 상세" onMouseDown={stop} onDoubleClick={stop}
+            onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setFailInfo(false); } }}>
+            <div className="scene-comfynode-pophd">
+              <b>⚠ 실행 실패</b>
+              <button onClick={(event) => { event.stopPropagation(); void copyText(error); }}>⧉ 원문 복사</button>
+              <button aria-label="실패 상세 닫기" onClick={(event) => { event.stopPropagation(); setFailInfo(false); }}>✕</button>
+            </div>
+            <div className="scene-comfynode-failrow"><span>원인</span><span>{error.split("\n").map(line => line.trim()).find(Boolean)}</span></div>
+            {nodes.length > 0 && <div className="scene-comfynode-failrow"><span>노드</span><span>{nodes.join(" · ")}</span></div>}
+            <pre className="scene-comfynode-failraw">{error}</pre>
+          </div>
+        );
+      })()}
       {popOpen && (
         // 파라미터 보기 창 — 값 저장·flush 는 카드 안에 있던 때와 같다.
         <div ref={popRef} className={"scene-comfynode-pop" + (paramsPop === "pinned" ? " pinned" : "")}
