@@ -789,7 +789,7 @@ function capturePointers() {
   Object.defineProperty(Element.prototype, "hasPointerCapture", { configurable: true, value: () => true });
 }
 
-it("2D Y cuts only replaceable active wires before selection and resets on keyup, blur, Escape and cancel", async () => {
+it("2D Y cuts only replaceable active wires; keyup finishes at pointerup, blur/Escape/cancel abort", async () => {
   capturePointers();
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const { cutFixture } = await import("./comfyDynamicFixture");
@@ -810,15 +810,23 @@ it("2D Y cuts only replaceable active wires before selection and resets on keyup
   pointer(viewport, "pointerup", 90, 50);
   expect(onCut).toHaveBeenCalledWith(["7|model.prompt"], []);
   expect(inside()!.textContent).toContain("Ref·Text 로 바꿀 수 없는 선 1개");
-  for (const finish of ["keyup", "blur", "Escape", "pointercancel"]) {
+  key("y"); pointer(viewport, "pointerdown", 10, 10);
+  act(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: "y" })));
+  expect(viewport.classList.contains("cutting")).toBe(false);
+  expect(inside()!.querySelector(".scene-cut-stroke")).not.toBeNull();
+  expect(onCut).toHaveBeenCalledTimes(1);
+  pointer(viewport, "pointermove", 30, 35); pointer(viewport, "pointerup", 40, 45);
+  expect(onCut).toHaveBeenCalledTimes(2);
+  expect(inside()!.querySelector(".scene-cut-stroke")).toBeNull();
+  for (const finish of ["blur", "Escape", "pointercancel"]) {
     key("y"); pointer(viewport, "pointerdown", 10, 10);
     if (finish === "Escape") key("Escape");
     else if (finish === "pointercancel") pointer(viewport, finish, 10, 10);
-    else act(() => window.dispatchEvent(finish === "keyup" ? new KeyboardEvent("keyup", { key: "y" }) : new Event("blur")));
+    else act(() => window.dispatchEvent(new Event("blur")));
     expect(viewport.classList.contains("cutting")).toBe(false);
     expect(inside()!.querySelector(".scene-cut-stroke")).toBeNull();
   }
-  expect(onCut).toHaveBeenCalledTimes(1);
+  expect(onCut).toHaveBeenCalledTimes(2);
   delete (document as unknown as Record<string, unknown>).elementsFromPoint;
 });
 
@@ -903,6 +911,32 @@ it("2D damaged cut originals block cutting and the restore button has one-step U
   expect(cfg().cutLinks).toBeUndefined(); expect(cfg().content).toBe(content);
   key("z", { ctrlKey: true }); expect(cfg().cutLinks).toEqual(cutLinks);
   expect(inside()!.querySelector('[data-cut-key="2|image"]')).not.toBeNull();
+});
+
+it("2D review 2 metadata outage blocks execution without offering to restore valid cuts", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const f = cutFixture();
+  act(() => view.root.render(<ComfyInsideView sceneName="metadata" workflowName="metadata" content={f.content} metadata={{}}
+    candidates={[]} cutLinks={["7|model.prompt"]} inputBindingVersion={2} inputRoles={{}} flushRef={{ current: null }}
+    onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect(inside()!.textContent).toContain("ComfyUI 노드 정보 필요");
+  expect(inside()!.textContent).not.toContain("이 끊김 풀기");
+  key("y"); expect(inside()!.querySelector(".cutting")).toBeNull();
+});
+
+it("2D review 2 restoring a damaged cut list exposes the saved linked value for explicit deletion and Undo", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const f = cutFixture(), keyName = "7|model.prompt", cutLinks = [keyName, "missing|wire"];
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...f.card.comfyCfg, inputRoles: {}, cutLinks, paramValues: { [keyName]: "manual" } } }] }); enter();
+  expect(inside()!.querySelector(`[aria-label="${keyName} 저장값 삭제"]`)).toBeNull();
+  click(button(inside()!, "이 끊김 풀기 · 원래 선 복원"));
+  expect(cfg().paramValues?.[keyName]).toBe("manual");
+  const remove = inside()!.querySelector<HTMLButtonElement>(`[aria-label="${keyName} 저장값 삭제"]`)!;
+  expect(remove).not.toBeNull(); click(remove);
+  expect(cfg().paramValues?.[keyName]).toBeUndefined();
+  key("z", { ctrlKey: true }); expect(cfg().paramValues?.[keyName]).toBe("manual");
+  key("z", { ctrlKey: true }); expect(cfg().cutLinks).toEqual(cutLinks);
 });
 
 it("2D roles without positions auto-place inputs, zero roles hide them, and inactive cuts show a nonblocking notice", async () => {

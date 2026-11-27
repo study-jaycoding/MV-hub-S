@@ -64,6 +64,25 @@ it("2D storage preserves unsupported cuts; runtime distinguishes inactive branch
   expect(comfyCutStatus({ ...cfg, cutLinks: { damaged: cutLinks } }).error).toContain("손상");
 });
 
+it("2D review 2 requires node information without calling valid cuts damaged", () => {
+  const f = cutFixture(), cfg = { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt"] };
+  for (const metadata of [{}, { ...f.metadata, ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } }]) {
+    expect(comfyCutStatus(cfg, metadata).error).toContain("ComfyUI 노드 정보 필요");
+    expect(comfyCutStatus(cfg, metadata).damaged).not.toBe(true);
+  }
+  expect(comfyCutStatus({ ...cfg, cutLinks: ["missing|wire"] }, {}).damaged).toBe(true);
+});
+
+it("2D review 2 exposes saved values on restored wires, preserving cut and inactive branch values", () => {
+  const f = cutFixture(), values = { "7|model.prompt": "manual" }, cuts = ["7|model.prompt"];
+  const before = JSON.stringify(values);
+  expect(comfyUnappliedValueKeys(f.content, values, f.metadata, cuts)).toEqual([]);
+  expect(comfyUnappliedValueKeys(f.content, values, f.metadata)).toEqual(cuts);
+  expect(comfyUnappliedValueKeys(f.content, values, {})).toEqual(cuts);
+  expect(comfyUnappliedValueKeys(f.content, { ...values, "7|model": "other" }, f.metadata)).toEqual([]);
+  expect(JSON.stringify(values)).toBe(before);
+});
+
 it("2D cut copies preserve numeric tokens, escaped strings and node IDs without placeholder collisions", () => {
   const content = '{"1":{"class_type":"Source","inputs":{"large":9007199254740993,"precise":0.123456789012345678901,"exp":1e+100,"negative":-0,"literal":"\\u0000comfy-number:0","quoted":"123 \\\"456\\\""}},"2":{"class_type":"Sink","inputs":{"text":["1",0],"keep":true}}}';
   const result = comfyRunContent({ content, cutLinks: ["2|text"] });

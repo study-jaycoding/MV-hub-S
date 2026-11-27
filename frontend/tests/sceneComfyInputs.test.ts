@@ -28,8 +28,20 @@ it("2D fills cut physical group holes before append and blocks missing cut STRIN
   expect(result.drivenParamValues["7|model.prompt"]).toBe("manual");
   expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("7|model.reference_images.image_1");
   invalidateComfyMetadata();
-  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("노드 정보 확인");
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("ComfyUI 노드 정보 필요");
   expect(cfg.cutLinks).toEqual(["7|model.reference_images.image_1", "7|model.prompt"]);
+});
+
+it("2D review 2 reports a restored wire's manual value before submission and accepts explicit deletion", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.prompt";
+  cfg.inputRoles = {}; cfg.cutLinks = [key]; cfg.paramValues = { [key]: "manual" };
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).drivenParamValues[key]).toBe("manual");
+  delete cfg.cutLinks;
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("적용할 수 없는 저장 값");
+  expect(cfg.paramValues[key]).toBe("manual");
+  delete cfg.paramValues[key];
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).drivenParamValues[key]).toBeUndefined();
+  expect(JSON.parse(cfg.content!)["7"].inputs["model.prompt"]).toEqual(["2", 0]);
 });
 
 it("2D inactive cuts do not block execution and become active again when the option returns", () => {

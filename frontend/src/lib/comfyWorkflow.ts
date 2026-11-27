@@ -24,18 +24,24 @@ export function cleanComfyCutLinks(value: unknown, content = ""): unknown {
   return [...new Set(value as string[])].sort();
 }
 
-export function comfyCutStatus(cfg: SceneComfyCfg, metadata = comfyMetadataFor(cfg.content)) {
+export function comfyCutStatus(cfg: SceneComfyCfg, metadata = comfyMetadataFor(cfg.content)): { error?: string; inactive: string[]; damaged?: true } {
   if (cfg.cutLinks === undefined || (Array.isArray(cfg.cutLinks) && !cfg.cutLinks.length)) return { error: undefined, inactive: [] as string[] };
   const cuts = comfyCutKeys(cfg.cutLinks), original = parseComfyWorkflow(cfg.content || "");
   const links = new Set(original.links.map(link => `${link.to}|${link.field}`));
   if (cfg.cutLinks !== undefined && (!Array.isArray(cfg.cutLinks) || cfg.cutLinks.some(key => !isComfyInputKey(key) || !links.has(key))))
-    return { error: "끊긴 선 목록이 손상되었습니다 — 이 끊김을 풀면 원래 선이 돌아옵니다", inactive: [] as string[] };
+    return { error: "끊긴 선 목록이 손상되었습니다 — 이 끊김을 풀면 원래 선이 돌아옵니다", inactive: [], damaged: true };
   const active = comfyCutGraph({ ...cfg, cutLinks: undefined }, metadata);
   const activeLinks = new Set(active.links.map(link => `${link.to}|${link.field}`));
   const inactiveNodes = comfyInactiveSources(original, active), allowed = comfyCuttableKeys({ ...cfg, cutLinks: undefined }, metadata);
   const inactive = cuts.filter(key => !activeLinks.has(key) || inactiveNodes.has(key.split("|")[0]));
   const invalid = cuts.filter(key => !inactive.includes(key) && !allowed.has(key));
-  return { error: invalid.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${invalid.join(", ")}` : undefined, inactive };
+  const missingMetadata = invalid.filter(key => {
+    const node = original.nodes.find(node => node.id === key.split("|")[0]);
+    const meta = node && ownEntry(metadata ?? {}, node.classType);
+    return !meta?.input_definitions || meta.incomplete;
+  });
+  return { error: missingMetadata.length ? `ComfyUI 노드 정보 필요: ${missingMetadata.join(", ")}`
+    : invalid.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${invalid.join(", ")}` : undefined, inactive };
 }
 
 /** 메타/contentKey는 원본을 사용하고, 제출할 때만 이 사본을 만든다. 앞 노드는 남긴다. */
@@ -201,7 +207,7 @@ export function resolveComfyInputs(meta: ComfyNodeMetadata | undefined, values: 
 }
 
 /** 메타 실패만으로 저장 값을 지우게 하지 않는다. 알려진 비활성 분기 값도 옵션 복귀 때 재사용한다. */
-export function comfyUnappliedValueKeys(content: string, values: Record<string, string | number | boolean> = {}, metadata = comfyMetadataFor(content)): string[] {
+export function comfyUnappliedValueKeys(content: string, values: Record<string, string | number | boolean> = {}, metadata = comfyMetadataFor(content), cutLinks?: unknown): string[] {
   const graph = parseComfyWorkflow(content);
   if (!graph.drawable) return [];
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
@@ -216,8 +222,9 @@ export function comfyUnappliedValueKeys(content: string, values: Record<string, 
   return Object.keys(values).filter(key => {
     const [id, field] = key.split("|"), node = nodes.get(id);
     if (!node) return true;
-    if (node.inputs.some(input => input.field === field)) return false;
     const inputs = resolved.get(id)!;
+    const input = node.inputs.find(input => input.field === field);
+    if (input) return !!input.link && !comfyCutKeys(cutLinks).includes(key) && !inputs.inactive.has(field);
     return !inputs.error && !inputs.active.has(field) && !inputs.inactive.has(field);
   });
 }

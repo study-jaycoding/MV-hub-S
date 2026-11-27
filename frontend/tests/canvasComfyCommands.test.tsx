@@ -14,7 +14,8 @@ import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
 import { useSceneCardRecovery } from "../src/lib/useSceneCardRecovery";
 import type { Generation } from "../src/types";
 import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
-import { comfySceneFingerprints, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
+import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
+import { cacheComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
 
@@ -141,8 +142,8 @@ const changed = vi.fn();
 const initial: SceneCard[] = [{ id: "other", kind: "generation", x: 0, y: 0, prompt: "before" },
   { id: "comfy", kind: "comfy", x: 0, y: 1, genId: "old", genIds: ["old"], comfyCfg: { content: "workflow", paramValues: { seed: 1 }, outputs: [] } }];
 const initialEdges: SceneEdge[] = [{ id: "comfy-other", from: "comfy", to: "other" }];
-function Harness({ sceneId, chain = false }: { sceneId: string; chain?: boolean }) {
-  const fixture = useRef({ cards: chain ? [...initial, { id: "second", kind: "comfy", x: 100, y: 0, comfyCfg: { content: "second" } } as SceneCard] : initial,
+function Harness({ sceneId, chain = false, start }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] } }) {
+  const fixture = useRef(start ?? { cards: chain ? [...initial, { id: "second", kind: "comfy", x: 100, y: 0, comfyCfg: { content: "second" } } as SceneCard] : initial,
     edges: chain ? [{ id: "comfy-second", from: "comfy", to: "second" }, { id: "second-other", from: "second", to: "other" }] : initialEdges });
   const [cards, setCards] = useState(fixture.current.cards);
   const [edges, setEdges] = useState<SceneEdge[]>(fixture.current.edges);
@@ -410,6 +411,54 @@ it("2D restoring cuts returns original wires and one Undo restores the cut recor
   act(() => { expect(session.commit({ type: "restoreComfyLinks", cardId: "comfy", expectedContent: f.content })).toBe(true); });
   expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().content).toBe(content);
   act(() => { session.undo(); }); expect(layoutCfg().cutLinks).toEqual([key]);
+});
+
+it("2D review 4 cutting the final consumer removes unused loader roles in the same Undo", () => {
+  const f = cutFixture(), raw = JSON.parse(f.content);
+  raw["7"].inputs["model.reference_images.image_3"] = ["1", 0];
+  const content = JSON.stringify(raw), group = "7|model.reference_images";
+  cacheComfyMetadata(content, f.metadata);
+  const target: SceneCard = { ...f.card, id: "comfy", comfyCfg: { ...f.card.comfyCfg, content, inputRoles: { "1|image": "multimodal", [group]: "multimodal" } } };
+  const ref = { ...f.ref, refs: [1, 2, 3].map(i => ({ type: "image" as const, file_path: `/media/${i}.png` })) };
+  const edges: SceneEdge[] = [{ id: "auto", from: ref.id, to: "comfy" }];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target, ref], edges }} />));
+  const cuts = [1, 2, 3].map(i => `${group}.image_${i}`);
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: content, keys: cuts.slice(0, 2) })).toBe(true); });
+  expect(layoutCfg().inputRoles?.["1|image"]).toBe("multimodal");
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: content, keys: cuts.slice(2) })).toBe(true); });
+  expect(layoutCfg().inputRoles).toEqual({ [group]: "multimodal" });
+  expect(session.snapshot()!.edges).toEqual(edges);
+  expect(prepareSceneComfyInputs("comfy", {}, readCards(), edges, {}, {}).media.map(item => item.target))
+    .toEqual(cuts.map(key => ({ node_id: "7", field: key.split("|")[1] })));
+  act(() => { session.undo(); });
+  expect(layoutCfg().cutLinks).toEqual(cuts.slice(0, 2)); expect(layoutCfg().inputRoles?.["1|image"]).toBe("multimodal");
+  expect(session.snapshot()!.edges).toEqual(edges); expect(layoutCfg().content).toBe(content);
+});
+
+it.each(["ref", "text"] as const)("2D review 5 deleting an unassigned v1 %s node preserves lossy bindings and version", kind => {
+  const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"one.png"}},"2":{"class_type":"LoadImage","inputs":{"image":"two.png"}}}';
+  const target: SceneCard = { id: "comfy", kind: "comfy", x: 100, y: 0, comfyCfg: { content, inputBindingVersion: 1, paramExposed: [], params: [],
+    insideLayout: { v: 1, source: "manual", contentKey: comfyContentKey(content), nodes: {}, inputs: { ref: { x: -20, y: 10 }, text: { x: -20, y: 100 } } } } };
+  const refs: SceneCard[] = ["x", "y"].map((id, i) => ({ id, kind: "reference", x: 0, y: i * 50, refs: [{ type: "image", file_path: `/media/${id}.png` }] }));
+  const edges: SceneEdge[] = [{ id: "fixed", from: "x", to: "comfy", comfyInput: "1|image", comfySourceIndex: 0 }, { id: "auto", from: "y", to: "comfy" }];
+  const cards = [target, ...refs];
+  expect(() => upgradeComfyInputBindings("comfy", cards, edges, {})).toThrow();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards, edges }} />));
+  act(() => { expect(session.commit({ type: "placeComfyInputNode", cardId: "comfy", expectedContent: content, kind })).toBe(true); });
+  expect(layoutCfg().insideLayout?.inputs?.[kind]).toBeUndefined();
+  expect(layoutCfg().inputBindingVersion).toBe(1); expect(layoutCfg().inputRoles).toBeUndefined();
+  expect(session.snapshot()!.edges).toEqual(edges);
+  act(() => { session.undo(); }); expect(layoutCfg().insideLayout).toEqual(target.comfyCfg!.insideLayout);
+  expect(layoutCfg().inputBindingVersion).toBe(1); expect(session.snapshot()!.edges).toEqual(edges);
+});
+
+it.each([{ cutLinks: undefined }, { cutLinks: [] }, { cutLinks: ["7|model.prompt"] }])("2D review 9 cutting only a role wire preserves cutLinks ($cutLinks)", ({ cutLinks }) => {
+  const f = cutFixture(), key = "7|model.reference_images";
+  const target: SceneCard = { ...f.card, id: "comfy", comfyCfg: { ...f.card.comfyCfg, ...(cutLinks !== undefined ? { cutLinks } : {}) } };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target], edges: [] }} />));
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: [], roleKeys: [key] })).toBe(true); });
+  expect(layoutCfg().cutLinks).toEqual(cutLinks); expect(Object.hasOwn(layoutCfg(), "cutLinks")).toBe(cutLinks !== undefined);
+  act(() => { session.undo(); }); expect(layoutCfg().cutLinks).toEqual(cutLinks); expect(layoutCfg().inputRoles?.[key]).toBe("multimodal");
 });
 
 it("C1 Prompt↔Option은 수동값 보존·해당 글 선만 정리·Undo 한 번이고 P는 역할·선 유지", () => {

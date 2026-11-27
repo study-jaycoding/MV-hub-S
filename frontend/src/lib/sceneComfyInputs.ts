@@ -507,7 +507,7 @@ export function prepareSceneComfyInputs(
     if (comfyCutKeys(cfg.cutLinks).length && cfg.inputBindingVersion !== 2)
       throw new Error("끊긴 선은 Comfy 입력 버전 2가 필요합니다 — API 파일을 다시 넣으세요");
   }
-  const unapplied = comfyUnappliedValueKeys(cfg?.content || "", { ...cfg?.paramValues, ...baseParams });
+  const unapplied = comfyUnappliedValueKeys(cfg?.content || "", { ...cfg?.paramValues, ...baseParams }, undefined, cfg?.cutLinks);
   if (unapplied.length) throw new Error(`적용할 수 없는 저장 값: ${unapplied.join(", ")} — 안쪽 보기에서 지워 주세요`);
   if (comfyBound(cfg)) {
     if (cfg?.inputBindingVersion !== 1 && cfg?.inputBindingVersion !== 2) throw new Error("지원하지 않는 Comfy 입력 버전입니다 — 실행하지 않았습니다");

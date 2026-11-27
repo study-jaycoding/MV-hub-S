@@ -283,10 +283,16 @@ class DynamicInputTests(unittest.TestCase):
                     self.assertEqual(failure.exception.status_code, 400)
                     upload.assert_not_called()
 
-        with self.assertRaises(comfy.HTTPException) as failure:
-            self.plan({"parent:7": {"class_type": "LoadImage", "inputs": {"image": "old.png"}}},
-                      [{"type": "image", "target": {"node_id": "parent:7", "field": "image"}}])
-        self.assertEqual(failure.exception.status_code, 400)
+    def test_existing_subgraph_loader_file_replacement_preserves_legacy_support(self):
+        wf = {"12:5": {"class_type": "LoadImage", "inputs": {"image": "old.png"}},
+              "7": {"class_type": "SaveImage", "inputs": {"images": ["12:5", 0]}}}
+        entries = [{"type": "image", "target": {"node_id": "12:5", "field": "image"}}]
+        self.assertEqual(len(self.plan(wf, entries)), 1)
+        counts, uploads = self.inject(wf, entries)
+        self.assertEqual(counts["images"], 1)
+        self.assertEqual(len(uploads), 1)
+        self.assertNotEqual(wf["12:5"]["inputs"]["image"], "old.png")
+        self.assertEqual(wf["7"]["inputs"]["images"], ["12:5", 0])
 
     def test_autogrow_ids_avoid_nodes_links_and_reserved_ids(self):
         wf = self.workflow()

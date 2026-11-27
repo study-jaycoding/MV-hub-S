@@ -5,7 +5,7 @@ import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/po
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
 import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
-import { comfyCutKeys, comfyCutStatus, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyCuttableKeys, comfyCutGraph, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
+import { comfyCutKeys, comfyCutStatus, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyCuttableKeys, comfyCutGraph, comfyInactiveSources, parseComfyWorkflow, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -101,7 +101,10 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             if (error) throw new Error(error);
           }
           const deleting = command.type === "placeComfyInputNode" && command.position === undefined;
-          const upgraded = command.type === "cutComfyLinks" || deleting
+          const deletingRole = deleting && (cfg.inputBindingVersion === 2
+            ? Object.values(cfg.inputRoles ?? {}).includes(command.kind === "ref" ? "multimodal" : "prompt")
+            : (cfg.paramExposed ?? []).some(key => command.kind === "text" ? comfyTextKeys(cfg).has(key) : comfyMultimodalCandidates(cfg).some(slot => slot.key === key)));
+          const upgraded = command.type === "cutComfyLinks" || deletingRole
             ? upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations())
             : { cfg, edges: options.edgesRef.current };
           const nextCfg = { ...upgraded.cfg }, roles = { ...nextCfg.inputRoles };
@@ -112,7 +115,15 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             if (command.keys.some(key => !allowed.has(key))) return false;
             removed = command.roleKeys ?? [];
             if (removed.some(key => !roles[key])) return false;
-            nextCfg.cutLinks = [...new Set([...comfyCutKeys(cfg.cutLinks), ...command.keys])].sort();
+            if (command.keys.length) {
+              nextCfg.cutLinks = [...new Set([...comfyCutKeys(cfg.cutLinks), ...command.keys])].sort();
+              const original = parseComfyWorkflow(cfg.content || "");
+              const before = comfyInactiveSources(original, comfyCutGraph(cfg)), after = comfyInactiveSources(original, comfyCutGraph(nextCfg));
+              removed = [...new Set([...removed, ...Object.keys(roles).filter(key => {
+                const id = key.split("|")[0];
+                return after.has(id) && !before.has(id);
+              })])];
+            }
           } else {
             const contentKey = comfyContentKey(command.expectedContent);
             const saved = comfySavedLayout(cfg.insideLayout, contentKey);

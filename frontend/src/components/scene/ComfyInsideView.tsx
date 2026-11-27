@@ -281,7 +281,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     closeMenu();
   };
   const inputNodeSetKey = inputPositions.map(node => node.kind).join(",");
-  const unappliedValues = useMemo(() => comfyUnappliedValueKeys(content, paramValues ?? {}, metadata), [content, paramValues, metadata]);
+  const unappliedValues = useMemo(() => comfyUnappliedValueKeys(content, paramValues ?? {}, metadata, cutLinks), [content, paramValues, metadata, cutLinks]);
   const unavailableRoles = Object.entries(inputRoles ?? {}).filter(([key, role]) => !(role === "prompt" ? textKeys : multimodalKeys).has(key)).map(([key]) => key);
   const cutStatus = useMemo(() => comfyCutStatus({ content, cutLinks, paramValues: { ...paramValues, ...drivenValues } }, metadata),
     [content, cutLinks, paramValues, drivenValues, metadata]);
@@ -403,7 +403,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       event.stopPropagation();
       exit();
     };
-    const release = (event: KeyboardEvent) => { if ((event.key.toLowerCase() === "y" || event.code === "KeyY") && cutActive.current) { resetTools(); } };
+    const release = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() === "y" || event.code === "KeyY") { cutActive.current = false; setCutHeld(false); }
+    };
     const blur = () => { resetTools(); finishDrag(false); };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", release);
@@ -473,8 +475,8 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       </div>}
       {cutStatus.error && <div className="comfy-inside-notice" role="status">
         {cutStatus.error} · 실행과 끊기 편집을 막습니다
-        <button disabled={readOnly} title="저장된 끊김을 모두 풀면 원래 선이 돌아옵니다. Ctrl+Z 한 번으로 되돌릴 수 있습니다"
-          onClick={() => { flushRef.current?.(); onRestoreCuts?.(); }}>이 끊김 풀기 · 원래 선 복원</button>
+        {cutStatus.damaged && <button disabled={readOnly} title="저장된 끊김을 모두 풀면 원래 선이 돌아옵니다. Ctrl+Z 한 번으로 되돌릴 수 있습니다"
+          onClick={() => { flushRef.current?.(); onRestoreCuts?.(); }}>이 끊김 풀기 · 원래 선 복원</button>}
       </div>}
       {cutStatus.inactive.length > 0 && <div className="comfy-inside-notice" role="status">
         비활성 끊김: {cutStatus.inactive.join(", ")} · 실행을 막지 않습니다 · 원래 옵션이면 다시 적용됩니다
