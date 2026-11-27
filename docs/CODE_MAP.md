@@ -740,7 +740,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `scene/SceneVariantPopup.tsx`(296줄) | 캔버스 카드의 '생성 결과' 창 — 라이브러리 격자(`ThumbnailGrid`)·툴바·선택 막대를 조립(2026-10-07, 폴더 창과 같은 모양). 대표 표시/지정 단추(`cellHeader`) · 고른 묶음 끌기(`generationList`, 캡처 단계) · 하단 프롬프트 높이 재기(`--dock-gap`). 데이터·선택은 SceneBoard 소유 | `SceneVariantPopup` |
 | `scene/ViewTimeline.tsx`(419줄) | View 연속재생 플레이어 — 클립 이어보기·스크럽·전체화면·병합 다운로드 | `ViewTimeline` |
 | `scene/SceneComfyModal.tsx`(202줄) | Comfy 워크플로 JSON 로드 + 노출 파라미터 체크리스트 | `SceneComfyModal` |
-| `scene/ComfyInsideView.tsx`(약 290줄) | Comfy 카드 안쪽 보기 — API JSON 그래프를 보드 위에 덮어 그림(보드 세션·카메라 유지), 값 앞 점으로 바깥 칸 노출·안쪽 값 편집·주황 표시. 저장은 SceneBoard 가 넘긴 `editComfyParam`·`saveComfyConfig` 로만. 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md) | `ComfyInsideView` |
+| `scene/ComfyInsideView.tsx` | Comfy 카드 안쪽 보기 — 끊김·활성 분기 그래프, Y 선 자르기, Tab Ref/Text 노드·끌기·출력 잇기, 초점 점 R/T 역할, 값 앞 점 Option·안쪽 값 편집. 저장은 SceneBoard의 문서 명령으로만. 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md) | `ComfyInsideView` |
 | `scene/SceneWorkspaceMenu.tsx`(177줄) | 씬 탭 우클릭 메뉴 — 이름 변경 + 워크스페이스 지정 | `SceneWorkspaceMenu` |
 | `scene/SceneModelModal.tsx`(136줄) | 모델 노드 설정 모달 — SpotlightOptionsBar 재사용 | `SceneModelModal` |
 | `scene/ViewSequencePreview.tsx`(73줄) | View 카드 안 호버 연속재생 미리보기 | `ViewSequencePreview` |
@@ -1117,7 +1117,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneInteractions.ts` | 순수 | 스냅·리사이즈·복사/붙여넣기·드롭 분류·그룹 재배정 |
 | `sceneViewport.ts` | 순수 | 카메라 줌·팬·프레이밍 계산 · 컬링 문턱·단순화 배율 · 미니맵 보는 영역 상자(정수 px) |
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
-| `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). Comfy API JSON 읽기(유효 연결만)·자동 배치(`arrangeNodes`)·편집 가능 값·미디어 칸(백엔드 `detect_slots` 와 같은 규칙)·주황 집계·ComfyUI 기본 선 색·씬/IDB/허브 입력 바인딩 자료형 검사 |
+| `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). `comfyRunContent`는 원본을 보존하며 끊긴 받는 키만 뺀 사본, `comfyCutGraph`는 같은 사본의 활성 그래프, `comfyCuttableKeys`는 대체 가능한 활성 선을 검사. Comfy API 읽기·자동 배치·편집 값·미디어 칸·주황 집계·선 색·씬/IDB/허브 바인딩 및 cutLinks/입력 노드 자리 검사 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
@@ -1163,8 +1163,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
 | `useSceneComfyExecution.ts` | 훅 | Comfy 단독/배치 실행 오케스트레이션·소유권·결과 저장 | 약 856줄 |
-| `sceneComfyExecutor.ts` | api | 한 번의 Comfy 실행 경계(스냅샷 최신성·superseded) |
-| `sceneComfyInputs.ts` | 순수 | Comfy 노드 입력(그림·영상·소리·연결텍스트) 수집·v2 역할의 로더→빈 칸→단일 묶음 배정·v1 자동/고정 배정(실행과 조절 칸 창 공유)·목적 칸/항목 번호·옛 선 명시 전환·지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·무선·저장/재열기·Undo·실행 요청 계약 확인 |
+| `sceneComfyExecutor.ts` | api | 한 번의 Comfy 실행 경계 — 원본 content와 정렬 cutLinks 스냅샷 최신성·superseded 검사, 제출 직전 끊김 사본 생성 |
+| `sceneComfyInputs.ts` | 순수 | Comfy 입력 수집·v2 역할의 로더→빈 칸→단일 묶음 배정. 끊긴 묶음 물리 칸은 target.field로 먼저, 남는 것은 target.group으로 추가. v1 자동/고정 배정·옛 선 명시 전환·필수값 사전 검사·끊김 포함 지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·저장·Undo·실행 요청 계약 확인 |
 | `sceneComfySeeds.ts` | 순수 | 배치 복사본 seed 무작위화 |
 | `sceneComfyRunningStore.ts` | store | Comfy '생성중' 표시(언마운트 생존, 버전 구독) |
 | `comfyRunState.ts` | 순수 | 배치 실행 판정 상태기계·동시성 리미터 |
