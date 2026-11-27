@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
-import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
+import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
 import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
-import { cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyActiveGraph, comfyMetadataFor, parseComfyWorkflow } from "../../lib/comfyWorkflow";
+import { cleanComfyCutLinks, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyCuttableKeys, comfyCutGraph, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -83,6 +83,58 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      if (command.type === "cutComfyLinks" || command.type === "placeComfyInputNode") {
+        input.flushPending();
+        const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
+        if (!card?.comfyCfg || card.comfyCfg.content !== command.expectedContent) return false;
+        const cfg = card.comfyCfg;
+        try {
+          if (cfg.cutLinks && cleanComfyCutLinks(cfg.cutLinks, cfg.content).includes("!invalid")) return false;
+          const deleting = command.type === "placeComfyInputNode" && command.position === undefined;
+          const upgraded = command.type === "cutComfyLinks" || deleting
+            ? upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations())
+            : { cfg, edges: options.edgesRef.current };
+          const nextCfg = { ...upgraded.cfg }, roles = { ...nextCfg.inputRoles };
+          let removed: string[] = [];
+          if (command.type === "cutComfyLinks") {
+            if (!command.keys.length && !command.roleKeys?.length) return false;
+            const allowed = comfyCuttableKeys(cfg);
+            if (command.keys.some(key => !allowed.has(key))) return false;
+            removed = command.roleKeys ?? [];
+            if (removed.some(key => !roles[key])) return false;
+            nextCfg.cutLinks = [...new Set([...(cfg.cutLinks ?? []), ...command.keys])].sort();
+          } else {
+            const contentKey = comfyContentKey(command.expectedContent);
+            const saved = comfySavedLayout(cfg.insideLayout, contentKey);
+            const positions = { ...saved?.inputs };
+            if (deleting) {
+              delete positions[command.kind];
+              removed = Object.keys(roles).filter(key => roles[key] === (command.kind === "ref" ? "multimodal" : "prompt"));
+            } else positions[command.kind] = command.position;
+            const layout = cleanComfyInsideLayout({ ...(saved ?? { v: 1, contentKey, source: "manual", nodes: {} }), inputs: positions });
+            if (!layout) return false;
+            nextCfg.insideLayout = layout;
+          }
+          for (const key of removed) delete roles[key];
+          const dropMedia = removed.some(key => upgraded.cfg.inputRoles?.[key] === "multimodal") && !Object.values(roles).includes("multimodal");
+          if (nextCfg.inputBindingVersion === 2) nextCfg.inputRoles = roles;
+          if (JSON.stringify(nextCfg) === JSON.stringify(cfg)) return false;
+          const links = removed.length ? upgraded.edges.filter(edge => edge.to !== card.id
+            || (edge.comfyInput ? !removed.includes(edge.comfyInput) : !dropMedia))
+            : upgraded.edges;
+          const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg } : item);
+          if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards, edges: links })).byteLength > SCENE_IMPORT_MAX_BYTES) {
+            options.onComfyLayoutError?.("씬이 5MiB를 넘어 입력 편집을 저장하지 못했습니다");
+            return false;
+          }
+          reflect({ ...snapshot(), edges: links });
+          input.applyCards(cards, "persistUser");
+          return true;
+        } catch (error) {
+          options.onComfyLayoutError?.(error instanceof Error ? error.message : "입력을 바꾸지 못했습니다");
+          return false;
+        }
+      }
       if (command.type === "setComfyInputRole") {
         const edit = command;
         input.flushPending();
@@ -90,14 +142,14 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         if (!card?.comfyCfg || card.comfyCfg.content !== edit.expectedContent) return false;
         const cfg = card.comfyCfg;
         const [id, field] = edit.key.split("|");
-        const node = comfyActiveGraph(parseComfyWorkflow(cfg.content || ""), comfyMetadataFor(cfg.content) ?? {}, cfg.paramValues).nodes.find(item => item.id === id);
+        const node = comfyCutGraph(cfg).nodes.find(item => item.id === id);
         const value = node?.inputs.find(item => item.field === field);
         const media = !!node && comfyMediaInput(node, field);
         const param = edit.param?.key === edit.key ? edit.param : cfg.params?.find(item => item.key === edit.key);
         // 해제는 메타 실패 뒤에도 가능. 새 미디어 역할은 배정과 같은 활성 목적 목록을 검사한다.
         if (edit.role === "multimodal") {
           if (!comfyMultimodalCandidates(cfg).some(slot => slot.key === edit.key)) return false;
-        } else if (edit.role && (!value || value.link || (!comfyEditableValue(value.value) && !value.definition?.widget)
+        } else if (edit.role && (!value || value.link || (!comfyEditableValue(value.value) && !value.definition?.widget && value.definition?.type !== "STRING")
           || media || value.definition?.upload || !param || (edit.role === "option" && !comfyOptionType(param.inputType))
           || (edit.role === "prompt" && (param.type !== "text" || param.inputType !== "STRING" || (value.definition && value.definition.type !== "STRING") || param.choices?.length)))) return false;
         if ((cfg.inputBindingVersion === undefined || cfg.inputBindingVersion === 1) && cfg.inputRoles === undefined

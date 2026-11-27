@@ -1,4 +1,5 @@
-import { dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
 import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs, comfyUnappliedValueKeys } from "../src/lib/comfyWorkflow";
 import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
@@ -6,6 +7,56 @@ import {
   cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyPositionedNodes, importComfyUILayout, COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT, COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
+
+it("2D cut copies remove only receiving keys; holes, STRING roles and invalid cuts survive cleaning", () => {
+  const f = cutFixture(), cuts = ["7|model.prompt", "7|model.reference_images.image_1"];
+  const cfg = { ...f.card.comfyCfg!, cutLinks: cuts, inputRoles: { "7|model.prompt": "prompt" as const } };
+  const before = cfg.content;
+  const copy = JSON.parse(comfyRunContent(cfg));
+  expect(copy["1"].inputs.image).toBe("old.png");
+  expect(copy["7"].inputs).not.toHaveProperty("model.prompt");
+  expect(copy["7"].inputs["model.reference_images.image_2"]).toEqual(["1", 0]);
+  expect(cfg.content).toBe(before);
+  expect(comfyCuttableKeys(f.card.comfyCfg!)).toEqual(new Set(["7|model.prompt", "7|model.reference_images.image_1", "7|model.reference_images.image_2"]));
+  expect(comfyCuttableKeys(f.card.comfyCfg!, {})).toEqual(new Set());
+  expect(comfyCutGraph(cfg).nodes.find(node => node.id === "7")!.inputs.find(input => input.field === "model.reference_images.image_1"))
+    .toMatchObject({ missing: true, group: "model.reference_images", injectable: true });
+  expect(comfyPromptKeys(cfg)).toEqual(new Set(["7|model.prompt"]));
+  expect(cleanComfyCutLinks([...cuts, cuts[0]], f.content)).toEqual([...cuts].sort());
+  for (const invalid of [null, "bad", ["7|model"], ["no|field"], [cuts[0], 5]]) {
+    const cutLinks = cleanComfyCutLinks(invalid, f.content);
+    expect(cutLinks).toEqual(["!invalid"]);
+    expect(() => comfyRunContent({ ...cfg, cutLinks })).toThrow(/API/);
+  }
+  const insideLayout = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -50, y: 20 }, text: { x: -50, y: 120 } } };
+  expect(cleanComfyInsideLayout(insideLayout)).toEqual(insideLayout);
+  expect(cleanComfyInsideLayout({ ...insideLayout, inputs: { ref: { x: Infinity, y: 0 } } })).toBeUndefined();
+  const scene = { id: "cuts", name: "cuts", created_at: 1, cards: [{ ...f.card, comfyCfg: { ...cfg, insideLayout } }], edges: [] };
+  expect(cleanSceneComfyBindings(JSON.parse(JSON.stringify(scene))).cards[0].comfyCfg).toMatchObject({ cutLinks: [...cuts].sort(), insideLayout });
+});
+
+it("2D a cut forceInput STRING becomes an editable empty value and still accepts Prompt", () => {
+  const f = cutFixture();
+  const definition = f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs[0];
+  definition.widget = false; definition.forceInput = true;
+  const cfg = { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt"], inputRoles: { "7|model.prompt": "prompt" as const } };
+  cacheComfyMetadata(f.content, f.metadata);
+  const input = comfyCutGraph(cfg).nodes.find(node => node.id === "7")!.inputs.find(input => input.field === "model.prompt")!;
+  expect(comfyIsSocket(input)).toBe(false); expect(input.missing).toBe(true);
+  expect(comfyPromptKeys(cfg)).toEqual(new Set(["7|model.prompt"]));
+});
+
+it("2D cut copies preserve numeric tokens, escaped strings and node IDs without placeholder collisions", () => {
+  const content = '{"1":{"class_type":"Source","inputs":{"large":9007199254740993,"precise":0.123456789012345678901,"exp":1e+100,"negative":-0,"literal":"\\u0000comfy-number:0","quoted":"123 \\\"456\\\""}},"2":{"class_type":"Sink","inputs":{"text":["1",0],"keep":true}}}';
+  const result = comfyRunContent({ content, cutLinks: ["2|text"] });
+  expect(result).toContain('"large":9007199254740993');
+  expect(result).toContain('"precise":0.123456789012345678901');
+  expect(result).toContain('"exp":1e+100'); expect(result).toContain('"negative":-0');
+  const parsed = JSON.parse(result);
+  expect(parsed["1"].inputs.literal).toBe("\u0000comfy-number:0");
+  expect(parsed["1"].inputs.quoted).toBe('123 "456"');
+  expect(parsed["2"].inputs).toEqual({ keep: true });
+});
 
 it("unapplied saved values exclude API fields, active definitions and known inactive branches", () => {
   const f = dynamicFixture(), raw = JSON.parse(f.content);

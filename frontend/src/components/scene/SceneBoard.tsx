@@ -4618,6 +4618,15 @@ export function SceneBoard({
         key={`${scene.id}|${insideCard.id}`}
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
         content={insideCard.comfyCfg.content}
+        cutLinks={insideCard.comfyCfg.cutLinks}
+        onCutLinks={(keys, roleKeys) => {
+          commitDocument({ type: "cutComfyLinks", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, keys, roleKeys });
+          requestFit(insideCard.id);
+        }}
+        onPlaceInput={(kind, position) => {
+          commitDocument({ type: "placeComfyInputNode", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kind, position });
+          requestFit(insideCard.id);
+        }}
         inputRoles={insideCard.comfyCfg.inputRoles} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
@@ -4647,8 +4656,9 @@ export function SceneBoard({
           requestFit(insideCard.id);
         }}
         onRole={(key, role, param, optionOnly) => {
-          commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param, ...(optionOnly ? { optionOnly } : {}) });
+          const applied = commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param, ...(optionOnly ? { optionOnly } : {}) });
           requestFit(insideCard.id);
+          return applied;
         }}
         onUndo={undo} onRedo={redo}
         onExit={() => setComfyInside(null)}

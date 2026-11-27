@@ -1394,7 +1394,7 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
         raise HTTPException(400, f"워크플로우 파싱 실패: {error}") from error
     known = {(slot["node_id"], slot["field"]): (kind, slot)
              for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"]), ("audio", slots["audio_slots"])) for slot in group}
-    selected, seen = [], set()
+    selected, seen, destinations = [], set(), set()
     metadata = None
     active_by_node = {}
     reserved = _workflow_reserved_ids(wf) | set(reserved_ids)
@@ -1427,24 +1427,34 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
                 except ValueError as error:
                     raise HTTPException(400, str(error)) from error
             definition = active_by_node[key[0]].get(key[1])
+            physical_group = None
+            if not definition and not group:
+                matches = [(path, item) for path, item in active_by_node[key[0]].items()
+                           if item.get("autogrow") and key[1] in {path + "." + name for name in item["autogrow"]["names"]}]
+                if len(matches) == 1:
+                    physical_group, definition = matches[0]
             if not definition:
                 raise HTTPException(400, "현재 옵션에 없는 입력")
             grow = definition.get("autogrow")
             kind = grow["type"] if grow else definition["type"]
-            if (bool(group) != bool(grow) or kind not in {"IMAGE", "VIDEO", "AUDIO"}
+            if ((bool(group) or physical_group is not None) != bool(grow) or kind not in {"IMAGE", "VIDEO", "AUDIO"}
                     or (grow and not grow["injectable"]) or kind.lower() != entry.get("type")
+                    or (physical_group is not None and key[1] in inputs)
                     or (not grow and (definition["widget"] or key[1] in inputs))):
                 raise HTTPException(400, "빈 미디어 입력 칸이 아니거나 지원하지 않는 묶음입니다")
-            if grow:
+            if grow and group:
                 names = grow["names"]
-                used = [i for i, name in enumerate(names) if key[1] + "." + name in inputs]
+                used = [i for i, name in enumerate(names) if key[1] + "." + name in inputs
+                        or (key[0], key[1] + "." + name) in destinations]
                 start = max(used, default=-1) + 1
-                offset = sum(s.get("group_key") == key for s in selected)
-                if start + offset >= len(names):
+                if start >= len(names):
                     raise HTTPException(400, "늘어나는 입력 칸의 용량을 넘었습니다")
-                field = key[1] + "." + names[start + offset]
+                field = key[1] + "." + names[start]
             else:
                 field = key[1]
+            if (key[0], field) in destinations:
+                raise HTTPException(400, "같은 미디어 목적 칸에 입력이 둘 이상 있습니다")
+            destinations.add((key[0], field))
             loader, loader_field = {"IMAGE": ("LoadImage", "image"), "VIDEO": ("LoadVideo", "file"), "AUDIO": ("LoadAudio", "audio")}[kind]
             loader_info = comfy_workflow._dict(info.get(loader))
             loader_inputs = {**comfy_workflow._dict(comfy_workflow._dict(loader_info.get("input")).get("required")),

@@ -1,4 +1,4 @@
-import { comfyNeedsDynamicInputs } from "./comfyWorkflow";
+import { comfyRunContent, comfyNeedsDynamicInputs } from "./comfyWorkflow";
 import type { Generation } from "../types";
 import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
 import type { CanvasDocumentPort } from "../features/canvas/api";
@@ -30,6 +30,7 @@ export interface SceneComfyConfigSnapshot {
   params?: SceneComfyCfg["params"];
   inputBindingVersion?: number;
   inputRoles?: SceneComfyCfg["inputRoles"];
+  cutLinks?: string[];
 }
 
 export interface SceneComfyRunInputSnapshot extends PreparedSceneComfyInputs {
@@ -113,11 +114,13 @@ export function isSceneComfyConfigCurrent(
     sameComfyParamValues(card.comfyCfg.paramValues, snapshot.paramValues)
     && card.comfyCfg.inputBindingVersion === snapshot.inputBindingVersion
     && sameComfyParamValues(card.comfyCfg.inputRoles, snapshot.inputRoles || {})
+    && JSON.stringify([...(card.comfyCfg.cutLinks ?? [])].sort()) === JSON.stringify([...(snapshot.cutLinks ?? [])].sort())
   );
 }
 
 function assertRunCurrent(options: ExecuteSceneComfyOptions): void {
-  if (options.isRunCurrent && !options.isRunCurrent()) {
+  if ((options.isRunCurrent && !options.isRunCurrent())
+    || (options.configSnapshot && !isSceneComfyConfigCurrent(options.getLiveCards?.() ?? options.cards, options.cardId, options.configSnapshot))) {
     throw new SceneComfyRunSupersededError();
   }
 }
@@ -155,6 +158,11 @@ export async function executeSceneComfy(
   options: ExecuteSceneComfyOptions,
   dependencies: Partial<SceneComfyExecutorDependencies> = {},
 ): Promise<SceneComfyExecutionResult> {
+  const startCfg = options.cards.find(card => card.id === options.cardId)?.comfyCfg;
+  if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
+    content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
+    inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: startCfg.cutLinks ? [...startCfg.cutLinks].sort() : undefined,
+  } };
   const deps = { ...defaultDependencies, ...dependencies };
   const durable = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
   const canvas = durable ? options.canvas : undefined;
@@ -194,7 +202,7 @@ export async function executeSceneComfy(
     options.overlay,
     canvas ? initialScene?.comfyCardRuns || {} : undefined,
   );
-  if (bound && comfyNeedsDynamicInputs(baseContent, initialInputs.drivenParamValues, initialInputs.media) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
+  if (bound && comfyNeedsDynamicInputs(comfyRunContent({ content: baseContent, cutLinks: options.configSnapshot?.cutLinks }), initialInputs.drivenParamValues, initialInputs.media) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
     throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
   if (bound && initialInputs.media.some(item => item.type === "audio") && (await deps.settings()).comfy_target === "cloud")
     throw new Error("Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요");
@@ -218,7 +226,7 @@ export async function executeSceneComfy(
   if (!samePreparedSceneComfyInputs(initialInputs, prepared)) {
     throw new SceneComfyRunSupersededError();
   }
-  const content = options.varySeed ? deps.randomizeContent(baseContent) : baseContent;
+  const seededContent = options.varySeed ? deps.randomizeContent(baseContent) : baseContent;
   const paramValues = options.varySeed
     ? deps.randomizeParams(prepared.drivenParamValues)
     : prepared.drivenParamValues;
@@ -276,7 +284,9 @@ export async function executeSceneComfy(
       assertDurableCurrent();
       if (!owns()) throw new SceneComfyRunSupersededError();
     }
-      runStarted = true;
+    assertRunCurrent(options);
+    const content = comfyRunContent({ content: seededContent, cutLinks: options.configSnapshot?.cutLinks });
+    runStarted = true;
     const result = bound ? await deps.run(content, paramValues, media, options.projectId, submission, 1) : submission ? await deps.run(content, paramValues, media, options.projectId, submission) : options.projectId
       ? await deps.run(content, paramValues, media, options.projectId)
       : await deps.run(content, paramValues, media);

@@ -1,5 +1,5 @@
-import { dynamicFixture } from "./comfyDynamicFixture";
-import { cacheComfyMetadata, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
+import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cacheComfyMetadata, invalidateComfyMetadata, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
 // sceneComfyInputs 순수 이동 계약 — 세부 그래프 로직은 sceneEdges.test 가 커버, 여기선 경계·위임 계약만.
 import { describe, it, expect } from "vitest";
 import {
@@ -14,6 +14,23 @@ import {
 import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+
+it("2D fills cut physical group holes before append and blocks missing cut STRING/media values", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.prompt"];
+  cfg.inputRoles!["7|model.prompt"] = "prompt";
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("7|model.prompt");
+  cfg.paramValues = { "7|model.prompt": "manual" };
+  const result = prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card, f.ref], f.edges, {}, {});
+  expect(result.media.map(item => item.target)).toEqual([
+    { node_id: "7", field: "model.reference_images.image_1" }, { node_id: "7", group: "model.reference_images" },
+  ]);
+  expect(result.drivenParamValues["7|model.prompt"]).toBe("manual");
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("7|model.reference_images.image_1");
+  invalidateComfyMetadata();
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("끊긴 입력의 노드 정보");
+  expect(cfg.cutLinks).toEqual(["7|model.reference_images.image_1", "7|model.prompt"]);
+});
 
 it("assigns_only_marked_active_destinations_in_stage_order — C1 기존 로더·점 경로 Prompt", () => {
   const cards: SceneCard[] = [

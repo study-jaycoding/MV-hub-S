@@ -4,7 +4,7 @@
 //  '마지막 연 씬'(scenesActive)처럼 작은 값은 그대로 localStorage 에 남는다.
 import { loadJSON, saveJSON } from "./storage";
 import { ownEntry } from "./ownEntry";
-import { cleanComfyInsideLayout, cleanComfyInputRoles, cleanComfyBindingVersion, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout, type ComfyInputRole } from "./comfyWorkflow";
+import { cleanComfyCutLinks, cleanComfyInsideLayout, cleanComfyInputRoles, cleanComfyBindingVersion, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout, type ComfyInputRole } from "./comfyWorkflow";
 export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
@@ -79,6 +79,7 @@ export interface SceneSetCfg {
 export interface SceneComfyCfg {
   inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
   inputRoles?: Record<string, ComfyInputRole>;
+  cutLinks?: string[];
   insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
   content?: string; // API 포맷 워크플로우 JSON 원문
@@ -985,6 +986,7 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
     runId: isFiniteNum,
   });
   if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
+  if (cfg.cutLinks !== undefined) cfg.cutLinks = cleanComfyCutLinks(cfg.cutLinks, typeof cfg.content === "string" ? cfg.content : "");
   if (cfg.inputRoles !== undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
   if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
   if (Object.prototype.hasOwnProperty.call(cfg, "insideLayout")) {

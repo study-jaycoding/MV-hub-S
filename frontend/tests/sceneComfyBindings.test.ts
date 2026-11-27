@@ -3,7 +3,7 @@ import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
 import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
 import { setAuthToken, getAuthToken } from "../src/lib/http";
 import { setAccountScope, getAccountScope } from "../src/lib/accountScope";
-import { dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -50,6 +50,29 @@ const v2Target = (): SceneCard => {
     params: c.comfyCfg!.params!.map(param => param.type === "text" ? { ...param, inputType: "STRING" } : param) } };
 };
 const runOptions = (cards: SceneCard[], edges: SceneEdge[]) => ({ cardId: "c", cards, edges, genData: {}, refParents: {}, varySeed: false });
+
+it("2D candidate cache includes in-place cuts and leaves a shared source active", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  const before = comfyMultimodalCandidates(cfg);
+  cfg.cutLinks = ["7|model.reference_images.image_1"];
+  const after = comfyMultimodalCandidates(cfg);
+  expect(after).not.toBe(before);
+  expect(after.find(slot => slot.key === "7|model.reference_images")).toMatchObject({ capacity: 2,
+    cutFields: ["model.reference_images.image_1"], fields: ["model.reference_images.image_1", "model.reference_images.image_3"] });
+  expect(after.some(slot => slot.key === "1|image")).toBe(true);
+  cfg.cutLinks.push("7|model.reference_images.image_2");
+  expect(comfyMultimodalCandidates(cfg).some(slot => slot.key === "1|image")).toBe(false);
+});
+
+it("2D cutting a sparse last group slot appends after that slot once it has been filled", () => {
+  const f = cutFixture(), raw = JSON.parse(f.content);
+  delete raw["7"].inputs["model.reference_images.image_2"];
+  raw["7"].inputs["model.reference_images.image_3"] = ["1", 0];
+  const content = JSON.stringify(raw); cacheComfyMetadata(content, f.metadata);
+  const cfg = { ...f.card.comfyCfg!, content, cutLinks: ["7|model.reference_images.image_3"] };
+  expect(comfyMultimodalCandidates(cfg).find(slot => slot.key === "7|model.reference_images")).toMatchObject({ capacity: 1,
+    fields: ["model.reference_images.image_3"], cutFields: ["model.reference_images.image_3"] });
+});
 
 let root: Root | undefined;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); setHubFeatures(["comfy_input_binding_v1"]); });

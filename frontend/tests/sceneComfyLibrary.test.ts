@@ -11,6 +11,25 @@ import { setApiPause, setAuthToken } from "../src/lib/http";
 import { saveCompletedComfyResults } from "../src/lib/useSceneComfyExecution";
 
 const config = { name: "executed workflow", content: "{}", params: [{ key: "1|text", label: "Prompt", type: "text" }], paramValues: { "1|text": "executed prompt" } };
+
+it("2D manual saving derives metadata from the cut copy and does not mark a changed card", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyRunContent } = await import("../src/lib/comfyWorkflow");
+  const f = cutFixture(), state = context();
+  f.card.comfyCfg!.cutLinks = ["7|model.prompt"];
+  f.card.comfyCfg!.inputRoles!["7|model.prompt"] = "prompt";
+  f.card.comfyCfg!.paramValues = { "7|model.prompt": "manual" };
+  f.card.comfyCfg!.outputs = [{ kind: "image", url: "/executed.png" }];
+  state.cardsRef.current = [f.card];
+  const metadata = vi.spyOn(edges, "comfyGenMeta");
+  vi.spyOn(comfyApi, "saveToLibrary").mockImplementation(async () => {
+    f.card.comfyCfg!.cutLinks!.push("7|model.reference_images.image_1");
+    return { saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] };
+  });
+  await saveSceneComfyToLibrary(f.card.id, undefined, state);
+  expect(metadata.mock.calls[0][0]).toBe(comfyRunContent({ content: f.content, cutLinks: ["7|model.prompt"] }));
+  expect(state.commitDocument).not.toHaveBeenCalled(); expect(f.card.comfyCfg!.content).toBe(f.content);
+});
 const options = (): SaveComfyOptions => ({ silent: true, elapsedSeconds: 4, configSnapshot: config,
   outputs: [{ kind: "image", url: "/executed.png" }],
   inputSnapshot: { media: [{ url: "/input.png", type: "image", name: "executed input", source_gen_id: "source" }],

@@ -366,6 +366,7 @@ export function useSceneComfyExecution({
         name: card.comfyCfg.name,
         inputBindingVersion: card.comfyCfg.inputBindingVersion,
         inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
+        cutLinks: card.comfyCfg.cutLinks ? [...card.comfyCfg.cutLinks].sort() : undefined,
         content: card.comfyCfg.content,
         paramValues: { ...(card.comfyCfg.paramValues || {}) },
         params: card.comfyCfg.params?.map((param) => ({
@@ -543,6 +544,7 @@ export function useSceneComfyExecution({
             name: card.comfyCfg.name,
             inputBindingVersion: card.comfyCfg.inputBindingVersion,
             inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
+            cutLinks: card.comfyCfg.cutLinks ? [...card.comfyCfg.cutLinks].sort() : undefined,
             content: card.comfyCfg.content,
             paramValues: { ...(card.comfyCfg.paramValues || {}) },
             params: card.comfyCfg.params?.map((param) => ({

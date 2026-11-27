@@ -3,7 +3,7 @@ import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from
 import { ownEntry } from "../../lib/ownEntry";
 import {
   COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, comfyContentKey, comfySavedLayout, comfyPositionedNodes, comfyMultiline, comfyLayoutShape, comfyOutputs, comfyTypeColor,
-  comfyChangedKeys, comfyUnappliedValueKeys, comfyDisplayOrder, comfyActiveGraph, comfyIsSocket, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata, type ComfyInputRole,
+  comfyCutGraph, comfyCuttableKeys, comfyInactiveSources, comfyChangedKeys, comfyUnappliedValueKeys, comfyDisplayOrder, comfyIsSocket, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata, type ComfyInputRole,
 } from "../../lib/comfyWorkflow";
 import { COMFY_DYNAMIC_INPUTS_FEATURE, hubHasFeature } from "../../lib/hubFeatures";
 import { ComfyNumberInput } from "./cards/ComfyCard";
@@ -60,8 +60,11 @@ function ComfyValueEditor({ value, choices, integer, multiline, saveInitial = fa
   </div>;
 }
 
-export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates, params, paramExposed, paramValues, inputRoles, inputBindingVersion,
+export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates, params, paramExposed, paramValues, inputRoles, inputBindingVersion, cutLinks, onCutLinks, onPlaceInput,
   drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
+  cutLinks?: string[];
+  onCutLinks?: (keys: string[], roleKeys: string[]) => void;
+  onPlaceInput?: (kind: "ref" | "text", position?: { x: number; y: number }) => void;
   fitEpoch?: number;
   insideLayout?: SceneComfyCfg["insideLayout"];
   layoutNotice?: string;
@@ -77,7 +80,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   params?: SceneComfyCfg["params"];
   inputRoles?: SceneComfyCfg["inputRoles"];
   inputBindingVersion?: number;
-  onRole: (key: string, role: ComfyInputRole | "option" | undefined, param?: NonNullable<SceneComfyCfg["params"]>[number], optionOnly?: true) => void;
+  onRole: (key: string, role: ComfyInputRole | "option" | undefined, param?: NonNullable<SceneComfyCfg["params"]>[number], optionOnly?: true) => boolean | void;
   /** undefined = /parse 응답 전 — 그동안 점은 잠근다(칸 이름·선택지 없이 노출되지 않게). */
   candidates?: ComfyParamCandidate[];
   drivenValues?: Record<string, Value>;
@@ -95,7 +98,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   useKeyOwner();
   useModalFocus(rootRef);
   const graph = useMemo(() => {
-    const active = comfyActiveGraph(parseComfyWorkflow(content), metadata, { ...paramValues, ...drivenValues });
+    const active = comfyCutGraph({ content, cutLinks, paramValues: { ...paramValues, ...drivenValues } }, metadata);
     if (!assignedMedia?.size) return active;
     // ComfyUI 처럼 — 묶음 끝 빈 칸에 밖에서 들어갈 미디어가 있으면 그 칸부터 들어갈 만큼 줄을 잇고, 그 아래 빈 칸 하나(보기용 줄, 저장 안 함)
     return { ...active, nodes: active.nodes.map(node => ({ ...node, inputs: node.inputs.flatMap(input => {
@@ -104,12 +107,13 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       let index = names.indexOf(input.field.slice(input.group.length + 1));
       if (index < 0) return [input];
       const rows = [];
+      const existing = new Set(node.inputs.filter(item => item !== input).map(item => item.field));
       for (; index < names.length && assignedMedia.has(`${node.id}|${input.group}.${names[index]}`); index++)
-        rows.push({ ...input, field: `${input.group}.${names[index]}` });
-      if (index < names.length) rows.push({ ...input, field: `${input.group}.${names[index]}` });
+        if (!existing.has(`${input.group}.${names[index]}`)) rows.push({ ...input, field: `${input.group}.${names[index]}` });
+      if (index < names.length && !existing.has(`${input.group}.${names[index]}`)) rows.push({ ...input, field: `${input.group}.${names[index]}` });
       return rows;
     }) })) };
-  }, [content, metadata, paramValues, drivenValues, assignedMedia]);
+  }, [content, cutLinks, metadata, paramValues, drivenValues, assignedMedia]);
   const { shape, layoutKey } = useMemo(() => {
     const shape = comfyLayoutShape(graph, metadata);
     return { shape, layoutKey: JSON.stringify(shape) };
@@ -168,17 +172,28 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const exposed = new Set(paramExposed);
   const changed = new Set(comfyChangedKeys(graph, paramValues, inputBindingVersion === 2 ? [...(paramExposed || []), ...Object.keys(inputRoles || {})] : paramExposed));
   const [editing, setEditing] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ key: string; field: string; media: boolean; scalar: boolean; dynamic?: boolean; injectable?: boolean; x: number; y: number; anchor: HTMLButtonElement } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const closeMenu = () => { menu?.anchor.focus(); setMenu(null); };
-  useLayoutEffect(() => { (menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? menuRef.current)?.focus(); }, [menu]);
-  useEffect(() => { setMenu(null); }, [content, readOnly]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
-    document.addEventListener("pointerdown", close, true);
-    return () => document.removeEventListener("pointerdown", close, true);
-  }, [menu]);
+  const [notice, setNotice] = useState("");
+  const [cutHeld, setCutHeld] = useState(false);
+  const cutActive = useRef(false);
+  const [cutStroke, setCutStroke] = useState<{ x: number; y: number }[] | null>(null);
+  const cut = useRef<{ id: number; x: number; y: number; marked: Set<string>; roles: Set<string> } | null>(null);
+  const pointer = useRef({ x: 40, y: 40 });
+  const [wiring, setWiring] = useState<{ id: number; kind: "ref" | "text"; x: number; y: number } | null>(null);
+  const inputDrag = useRef<{ id: number; kind: "ref" | "text"; x: number; y: number; from: { x: number; y: number }; moved: boolean } | null>(null);
+  const [inputPreview, setInputPreview] = useState<{ kind: "ref" | "text"; x: number; y: number } | null>(null);
+  const toGraph = (x: number, y: number) => {
+    const rect = viewportRef.current!.getBoundingClientRect();
+    return { x: (x - rect.left - camera.x) / camera.z, y: (y - rect.top - camera.y) / camera.z };
+  };
+  const closeMenu = () => { setMenu(null); rootRef.current?.focus(); };
+  useLayoutEffect(() => { menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [menu]);
+  const resetTools = () => {
+    const viewport = viewportRef.current;
+    for (const id of [cut.current?.id, inputDrag.current?.id, wiring?.id]) if (id !== undefined && viewport?.hasPointerCapture?.(id)) viewport.releasePointerCapture(id);
+    cut.current = null; cutActive.current = false; setCutHeld(false); setCutStroke(null); setWiring(null); inputDrag.current = null; setInputPreview(null); };
+  useEffect(() => { resetTools(); setMenu(null); }, [content, readOnly]);
   // 끌기·확대는 매 프레임 다시 그리므로, 그래프에서 나오는 표는 내용이 바뀔 때만 만든다.
   const outputsById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, comfyOutputs(node, graph, metadata)])), [graph, metadata]);
   const shown = useMemo(() => comfyDisplayOrder(graph, metadata), [graph, metadata]); // 그리는 칸 순서만 ComfyUI 처럼
@@ -193,7 +208,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     }
     const paramByKey = new Map((params ?? []).map((param) => [param.key, param]));
     for (const node of graph.nodes) for (const input of node.inputs) {
-      if (comfyIsSocket(input) || (!comfyEditableValue(input.value) && !input.definition?.widget) || comfyMediaInput(node, input.field)) continue;
+      if ((comfyIsSocket(input) && !(input.missing && input.definition?.type === "STRING")) || (!comfyEditableValue(input.value) && !input.definition?.widget && input.definition?.type !== "STRING") || comfyMediaInput(node, input.field)) continue;
       const key = `${node.id}|${input.field}`;
       const candidate = candidateByKey.get(key) ?? paramByKey.get(key);
       paramByKey.set(key, { key, label: candidate?.label ?? input.field,
@@ -201,53 +216,109 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           : ["INT", "FLOAT"].includes(input.definition?.type ?? "") || typeof input.value === "number" ? "number" : "text"),
         choices: (input.definition?.options?.map(option => option.key) ?? input.definition?.choices ?? candidate?.choices)?.filter(comfyEditableValue), inputType: input.definition?.type ?? ownEntry(metadata, node.classType)?.input_types[input.field] });
     }
-    return { paramByKey, textKeys: inputBindingVersion === 2 ? comfyTextKeys({ content, params, inputRoles, inputBindingVersion, paramValues }) : comfyTextDriveKeys([...paramByKey.values()], content) };
-  }, [graph, params, candidates, content, metadata, inputRoles, inputBindingVersion, paramValues]);
+    return { paramByKey, textKeys: inputBindingVersion === 2 ? comfyTextKeys({ content, cutLinks, params, inputRoles, inputBindingVersion, paramValues }) : comfyTextDriveKeys([...paramByKey.values()], content) };
+  }, [graph, params, candidates, content, cutLinks, metadata, inputRoles, inputBindingVersion, paramValues]);
   const roleOf = (key: string, media: boolean): ComfyInputRole | "option" | undefined => inputBindingVersion === 2
     ? inputRoles?.[key] ?? (exposed.has(key) ? "option" : undefined)
     : exposed.has(key) ? media ? "multimodal" : textKeys.has(key) ? "prompt" : "option" : undefined;
   const chooseRole = (key: string, role: ComfyInputRole | "option" | undefined, optionOnly?: true) => {
     flushRef.current?.();
-    if (optionOnly) onRole(key, role, paramByKey.get(key), true);
-    else onRole(key, role, paramByKey.get(key));
+    if (optionOnly) return onRole(key, role, paramByKey.get(key), true);
+    return onRole(key, role, paramByKey.get(key));
   };
-  const multimodalKeys = useMemo(() => new Set(comfyMultimodalCandidates({ content, paramValues: { ...paramValues, ...drivenValues } }, metadata).map(slot => slot.key)),
-    [content, paramValues, drivenValues, metadata]);
+  const multimodalKeys = useMemo(() => new Set(comfyMultimodalCandidates({ content, cutLinks, paramValues: { ...paramValues, ...drivenValues } }, metadata).map(slot => slot.key)),
+    [content, cutLinks, paramValues, drivenValues, metadata]);
   const inactiveDestinationReason = "현재 활성 입력 목적이 아닙니다";
-  const roleReason = (role: ComfyInputRole | "option") => {
-    if (!menu) return "";
-    if (readOnly) return "보기 모드";
-    if (roleOf(menu.key, menu.media) === role) return ""; // 메타 실패 때도 저장된 역할은 직접 해제 가능
-    if (role === "multimodal") {
-      if (!menu.media && !menu.dynamic) return "빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원";
-      if (menu.dynamic && !menu.injectable) return "이 미디어 입력은 지원하지 않습니다";
-      if (!multimodalKeys.has(menu.key)) return inactiveDestinationReason;
-      return menu.dynamic && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE) ? "허브의 동적 입력 지원이 필요합니다" : "";
+  const connectInput = (kind: "ref" | "text", key: string, physicalKey = key, toggle = true) => {
+    const [id, field] = physicalKey.split("|"), node = graph.nodes.find(node => node.id === id);
+    const input = node?.inputs.find(input => input.field === field);
+    const role = kind === "ref" ? "multimodal" : "prompt";
+    let reason = readOnly ? "보기 모드" : "";
+    const current = roleOf(key, !!node && comfyMediaInput(node, field)) === role;
+    if (!reason && input?.link && (!current || !toggle)) reason = "먼저 Y 로 선을 끊으세요";
+    if (!reason && !current) {
+      if (input?.link) reason = "먼저 Y 로 선을 끊으세요";
+      else if (id.includes(":")) reason = "서브그래프 입력은 지원하지 않습니다";
+      else if (kind === "ref") {
+        if (!multimodalKeys.has(key)) reason = "빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원";
+        else if (!comfyMediaInput(node!, field) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE)) reason = "허브의 동적 입력 지원이 필요합니다";
+      } else {
+        const param = paramByKey.get(key);
+        if (param?.inputType !== "STRING" || param.type !== "text" || param.choices?.length || input?.definition?.upload || input?.definition?.autogrow)
+          reason = "STRING 글 칸 정의 필요";
+      }
     }
-    const [nodeId, field] = menu.key.split("|");
-    const definition = graph.nodes.find(node => node.id === nodeId)?.inputs.find(input => input.field === field)?.definition;
-    if (menu.media || definition?.upload) return "파일 칸";
-    if (menu.dynamic) return "미디어 입력 칸";
-    if (!menu.scalar) return "편집할 수 없는 값";
-    if (role === "prompt") return paramByKey.get(menu.key)?.inputType === "STRING" && paramByKey.get(menu.key)?.type === "text" && !paramByKey.get(menu.key)?.choices?.length ? "" : "STRING 글 칸 정의 필요";
-    const type = paramByKey.get(menu.key)?.inputType;
-    if (!comfyOptionType(type)) return "지원하지 않는 칸 종류";
-    return !candidates && !exposed.has(menu.key) ? "칸 정보를 불러오는 중" : "";
+    if (reason) { setNotice(reason); return; }
+    if (!current || toggle) {
+      if (chooseRole(key, current && toggle ? undefined : role) === false) {
+        setNotice("입력 연결을 적용하지 못했습니다 — 안내를 확인하세요"); return;
+      }
+    }
+    setNotice(`${kind === "ref" ? "Ref · Multimodal" : "Text · Prompt"} ${current && toggle ? "해제" : "연결"}`);
   };
+  const socketKeys = (event: React.KeyboardEvent<HTMLButtonElement>, key: string, physicalKey = key) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return;
+    const kind = event.key.toLowerCase() === "r" ? "ref" : event.key.toLowerCase() === "t" ? "text" : undefined;
+    if (kind) { event.preventDefault(); event.stopPropagation(); if (!event.repeat) connectInput(kind, key, physicalKey); }
+  };
+  const inactive = useMemo(() => comfyInactiveSources(parseComfyWorkflow(content), graph), [content, graph]);
+  const inputPositions = (["ref", "text"] as const).flatMap((kind, index) => {
+    const hasRole = inputBindingVersion === 2 ? Object.values(inputRoles ?? {}).includes(kind === "ref" ? "multimodal" : "prompt")
+      : (paramExposed ?? []).some(key => roleOf(key, graph.nodes.some(node => node.inputs.some(input => `${node.id}|${input.field}` === key && comfyMediaInput(node, input.field)))) === (kind === "ref" ? "multimodal" : "prompt"));
+    const saved = savedLayout?.inputs?.[kind];
+    if (!saved && !hasRole) return [];
+    const point = inputPreview?.kind === kind ? inputPreview : saved ?? { x: Math.min(0, ...nodes.map(node => node.x)) - 240, y: index * 110 };
+    return [{ id: `$${kind}`, kind, x: point.x, y: point.y, w: 180, h: 68 }];
+  });
+  const createInput = (kind: "ref" | "text") => {
+    if (!readOnly) { flushRef.current?.(); onPlaceInput?.(kind, toGraph(pointer.current.x, pointer.current.y)); }
+    closeMenu();
+  };
+  const inputNodeSetKey = inputPositions.map(node => node.kind).join(",");
   const unappliedValues = useMemo(() => comfyUnappliedValueKeys(content, paramValues ?? {}, metadata), [content, paramValues, metadata]);
   const unavailableRoles = Object.entries(inputRoles ?? {}).filter(([key, role]) => !(role === "prompt" ? textKeys : multimodalKeys).has(key)).map(([key]) => key);
-  const openRoleMenu = (anchor: HTMLButtonElement, details: Omit<NonNullable<typeof menu>, "anchor" | "x" | "y">, x: number, y: number) => {
-    flushRef.current?.();
-    setMenu({ ...details, anchor, x: Math.max(0, Math.min(x, window.innerWidth - 275)), y: Math.max(0, Math.min(y, window.innerHeight - 150)) });
+  const sampleCut = (x: number, y: number) => {
+    const active = cut.current;
+    if (!active) return;
+    const steps = Math.max(1, Math.ceil(Math.hypot(x - active.x, y - active.y) / 8));
+    for (let index = 1; index <= steps; index++) {
+      const cx = active.x + (x - active.x) * index / steps, cy = active.y + (y - active.y) * index / steps;
+      for (const element of document.elementsFromPoint(cx, cy)) {
+        const key = element.getAttribute("data-cut-key"), role = element.getAttribute("data-cut-role");
+        if (key) active.marked.add(key);
+        if (role) active.roles.add(role);
+      }
+    }
+    active.x = x; active.y = y;
+    setCutStroke(points => [...(points ?? []), toGraph(x, y)]);
   };
+  const roleLinks = Object.entries(inputBindingVersion === 2 ? inputRoles ?? {} : Object.fromEntries((paramExposed ?? []).flatMap(key => {
+    const [id, field] = key.split("|"), node = graph.nodes.find(node => node.id === id);
+    const role = roleOf(key, !!node && comfyMediaInput(node, field));
+    return role === "multimodal" || role === "prompt" ? [[key, role]] : [];
+  }))).flatMap(([key, role]) => {
+    const [id, field] = key.split("|"), node = nodeById.get(id), rect = byId.get(id);
+    const from = inputPositions.find(input => input.kind === (role === "multimodal" ? "ref" : "text"));
+    if (!node || !rect || !from) return [];
+    const input = node.inputs.find(input => input.field === field) ?? node.inputs.find(input => input.group === field && input.missing) ?? node.inputs.find(input => input.group === field);
+    if (!input) return [];
+    const sockets = node.inputs.filter(comfyIsSocket), widgets = node.inputs.filter(input => !comfyIsSocket(input));
+    const widgetIndex = widgets.indexOf(input);
+    const before = widgets.slice(0, widgetIndex).reduce((height, item) => height + (comfyMultiline(item.field, item.value, item.definition?.type) ? 106 : 28), 0);
+    const y2 = rect.y + (rect.collapsed ? COMFY_HEADER_HEIGHT / 2 : COMFY_HEADER_HEIGHT + (widgetIndex < 0 ? (sockets.indexOf(input) + .5) * COMFY_ROW_HEIGHT
+      : Math.max(sockets.length, outputsById.get(id)?.length ?? 0) * COMFY_ROW_HEIGHT + before + 14));
+    const x1 = from.x + from.w, y1 = from.y + 48, x2 = rect.x + 14;
+    return [{ key, role, d: `M${x1},${y1} C${x1 + 60},${y1} ${x2 - 60},${y2} ${x2},${y2}` }];
+  });
   const exit = () => { flushRef.current?.(); onExit(); };
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport || !nodes.length || drag.current?.nodes) return;
-    const minX = Math.min(...nodes.map((node) => node.x)), minY = Math.min(...nodes.map((node) => node.y));
-    const width = Math.max(...nodes.map((node) => node.x + node.w)) - minX;
-    const height = Math.max(...nodes.map((node) => node.y + (node.collapsed ? COMFY_HEADER_HEIGHT : node.h))) - minY;
+    const fitNodes = [...nodes, ...inputPositions];
+    const minX = Math.min(...fitNodes.map((node) => node.x)), minY = Math.min(...fitNodes.map((node) => node.y));
+    const width = Math.max(...fitNodes.map((node) => node.x + node.w)) - minX;
+    const height = Math.max(...fitNodes.map((node) => node.y + ("collapsed" in node && node.collapsed ? COMFY_HEADER_HEIGHT : node.h))) - minY;
     const fit = () => {
       if (drag.current?.nodes) return false;
       const rect = viewport.getBoundingClientRect();
@@ -262,11 +333,37 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     return () => observer.disconnect();
     // 같은 구조에서 값·선택·카메라만 바뀌면 사용자가 옮긴 위치를 보존한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodeSetKey, fitEpoch, metadata, content]); // 저장값·옵션만 바뀌면 카메라를 유지하고, 새 API·메타는 다시 맞춘다. fitEpoch = 보드가 가져오기·자동 배치를 실제로 적용했을 때만 오른다(끌어 옮기기는 맞추지 않는다)
+  }, [nodeSetKey, inputNodeSetKey, fitEpoch, metadata, content]); // 저장값·옵션·자리 이동은 카메라 유지, 입력 노드 생성/삭제·새 API·메타는 맞춘다.
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (menu) return;
+      if (event.isComposing || event.keyCode === 229 || isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
+      const key = event.key.toLowerCase();
+      if (event.key === "Escape" && (cutActive.current || cut.current || wiring || inputDrag.current)) {
+        event.preventDefault(); event.stopPropagation(); resetTools(); return;
+      }
+      if (menu) {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeMenu(); }
+        else if (key === "r" || key === "t") { event.preventDefault(); event.stopPropagation(); if (!event.repeat) createInput(key === "r" ? "ref" : "text"); }
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && backgroundBlockCount() <= 1) {
+        if (key === "y" && !readOnly) { event.preventDefault(); event.stopPropagation(); cutActive.current = true; setCutHeld(true); return; }
+        if (event.key === "Delete" && selected.size && !readOnly) {
+          event.preventDefault(); event.stopPropagation();
+          for (const node of inputPositions) if (selected.has(node.id)) onPlaceInput?.(node.kind);
+          setSelected(new Set()); return;
+        }
+        const background = event.target === window || event.target === document.body || event.target === rootRef.current || event.target === viewportRef.current;
+        if (background && !event.repeat && (key === "r" || key === "t" || event.key === "Tab")) {
+          event.preventDefault(); event.stopPropagation();
+          if (event.key === "Tab") {
+            const rect = viewportRef.current!.getBoundingClientRect();
+            setMenu({ x: Math.max(0, Math.min(pointer.current.x - rect.left, rect.width - 150)), y: Math.max(0, Math.min(pointer.current.y - rect.top, rect.height - 90)) });
+          } else createInput(key === "r" ? "ref" : "text");
+          return;
+        }
+      }
       if (event.key === "Escape" && (drag.current?.nodes || drag.current?.box)) {
         event.preventDefault(); event.stopPropagation(); finishDrag(false); return;
       }
@@ -293,8 +390,12 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       event.stopPropagation();
       exit();
     };
+    const release = (event: KeyboardEvent) => { if ((event.key.toLowerCase() === "y" || event.code === "KeyY") && cutActive.current) { resetTools(); } };
+    const blur = () => { resetTools(); finishDrag(false); };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", release);
+    window.addEventListener("blur", blur);
+    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("keyup", release); window.removeEventListener("blur", blur); };
   });
 
   useEffect(() => {
@@ -354,47 +455,41 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       </div>}
       {unavailableRoles.length > 0 && <div className="comfy-inside-notice" role="status">
         저장된 역할의 목적이 비활성이거나 지원 확인이 필요합니다 · 역할을 보존하며 실행을 막습니다
-        {unavailableRoles.map(key => <button key={key} className="comfy-inside-invalid-role" title={inactiveDestinationReason} onClick={event => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          openRoleMenu(event.currentTarget, { key, field: key.split("|")[1], media: false, scalar: false }, rect.left, rect.bottom);
-        }}>{key} · {inputRoles?.[key] === "prompt" ? "Prompt" : "Multimodal"}</button>)}
+        {unavailableRoles.map(key => <button key={key} className="comfy-inside-invalid-role" title={inactiveDestinationReason}
+          disabled={readOnly} onClick={() => chooseRole(key, undefined)}>{key} · {inputRoles?.[key] === "prompt" ? "Prompt" : "Multimodal"} 해제</button>)}
       </div>}
-      {menu && <div ref={menuRef} tabIndex={-1} className="comfy-inside-role-menu" role="menu" aria-label={`${menu.field} 역할`}
-        style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}
-        onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
-        onKeyDown={event => {
-          event.stopPropagation();
-          if (event.key === "Escape" || event.key === "Tab") { event.preventDefault(); closeMenu(); return; }
-          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); (document.activeElement as HTMLButtonElement)?.click(); return; }
-          const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
-          if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-            event.preventDefault();
-            const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-            const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
-              : (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-            buttons[next]?.focus();
-          }
-        }}>
-        <small>{menu.field} · #{menu.key.split("|")[0]}{unavailableRoles.includes(menu.key) ? ` · ${inactiveDestinationReason}` : ""}</small>
-        {(["multimodal", "prompt", "option"] as const).map(role => {
-          const label = role === "multimodal" ? "Multimodal" : role === "prompt" ? "Prompt" : "Option";
-          const reason = roleReason(role), current = roleOf(menu.key, menu.media) === role;
-          return <button key={role} role="menuitemradio" aria-checked={current} disabled={!!reason} title={reason || (current ? "다시 고르면 해제" : undefined)}
-            className={`role-${role}`} onClick={() => { chooseRole(menu.key, current ? undefined : role, role === "option" && inputBindingVersion !== 2 ? true : undefined); closeMenu(); }}>
-            <i /><b>{label}</b>
-          </button>;
-        })}
-      </div>}
-      <div className="comfy-inside-viewport" ref={viewportRef}
+      {notice && <p className="comfy-inside-notice" role="status">{notice}</p>}
+      <div className={"comfy-inside-viewport" + (cutHeld ? " cutting" : "")} ref={viewportRef}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
           // 캔버스처럼(Jay 11-27): 가운데 = 화면 이동(노드 위에서도 — 1C 독립 리뷰 지적 6) · 왼쪽 + 노드 몸통 = 고르기·끌기 ·
           //  왼쪽 + 빈 곳 = 범위 선택. 단추·값 칸·글 칸 위의 왼쪽 누름은 그것의 동작.
           const el = event.target as Element;
+          pointer.current = { x: event.clientX, y: event.clientY };
+          if (cutActive.current && event.button === 0 && !readOnly && !el.closest("input, select, textarea")) {
+            event.preventDefault(); event.stopPropagation(); finishDrag(false);
+            cut.current = { id: event.pointerId, x: event.clientX, y: event.clientY, marked: new Set(), roles: new Set() };
+            setCutStroke([toGraph(event.clientX, event.clientY)]);
+            event.currentTarget.setPointerCapture(event.pointerId); sampleCut(event.clientX, event.clientY); return;
+          }
+          const inputKind = el.closest<HTMLElement>("[data-input-node]")?.dataset.inputNode as "ref" | "text" | undefined;
+          if (inputKind && event.button === 0) {
+            event.preventDefault(); event.stopPropagation();
+            rootRef.current?.focus();
+            if (readOnly) return;
+            setSelected(new Set([`$${inputKind}`]));
+            if (el.closest("[data-input-output]")) setWiring({ id: event.pointerId, kind: inputKind, ...toGraph(event.clientX, event.clientY) });
+            else {
+              const from = inputPositions.find(node => node.kind === inputKind)!;
+              inputDrag.current = { id: event.pointerId, kind: inputKind, x: event.clientX, y: event.clientY, from, moved: false };
+            }
+            event.currentTarget.setPointerCapture(event.pointerId); return;
+          }
           if (el.closest(event.button === 0 ? "button, input, select, textarea" : "input, select, textarea")) return;
           flushRef.current?.();
           event.preventDefault();
           event.stopPropagation();
+          rootRef.current?.focus();
           const start = { id: event.pointerId, x: event.clientX, y: event.clientY, target: event.currentTarget };
           const add = event.shiftKey || event.ctrlKey || event.metaKey;
           const nodeId = event.button === 0 ? (el.closest(".comfy-inside-node") as HTMLElement | null)?.dataset.nodeId : undefined;
@@ -417,6 +512,14 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           drag.current = { ...start, box: { sx: event.clientX - rect.left, sy: event.clientY - rect.top, base: add ? new Set(selected) : new Set() } };
         }}
         onPointerMove={(event) => {
+          pointer.current = { x: event.clientX, y: event.clientY };
+          if (cut.current?.id === event.pointerId) { sampleCut(event.clientX, event.clientY); return; }
+          if (wiring) { setWiring({ ...wiring, ...toGraph(event.clientX, event.clientY) }); return; }
+          const moving = inputDrag.current;
+          if (moving?.id === event.pointerId) {
+            moving.moved = Math.hypot(event.clientX - moving.x, event.clientY - moving.y) > 2;
+            setInputPreview({ kind: moving.kind, x: moving.from.x + (event.clientX - moving.x) / camera.z, y: moving.from.y + (event.clientY - moving.y) / camera.z }); return;
+          }
           const prev = drag.current;
           if (!prev || prev.id !== event.pointerId) return;
           const dx = event.clientX - prev.x, dy = event.clientY - prev.y;
@@ -434,6 +537,33 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           }
         }}
         onPointerUp={(event) => {
+          if (cut.current?.id === event.pointerId) {
+            sampleCut(event.clientX, event.clientY);
+            const active = cut.current, allowed = comfyCuttableKeys({ content, cutLinks, paramValues }, metadata);
+            const keys = [...active.marked].filter(key => allowed.has(key)), refused = active.marked.size - keys.length;
+            if (keys.length || active.roles.size) onCutLinks?.(keys, [...active.roles]);
+            if (refused) setNotice(`Ref·Text 로 바꿀 수 없는 선 ${refused}개는 그대로 두었습니다`);
+            cut.current = null; setCutStroke(null);
+            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+            return;
+          }
+          if (wiring) {
+            const elements = [event.target as Element, ...(document.elementsFromPoint?.(event.clientX, event.clientY) ?? [])];
+            const dot = elements.map(element => element.closest<HTMLElement>("[data-input-key]")).find(Boolean);
+            if (dot?.dataset.inputKey) connectInput(wiring.kind, dot.dataset.inputKey, dot.dataset.physicalKey, false);
+            else setNotice("받는 칸의 점에 놓으세요");
+            setWiring(null);
+            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+            return;
+          }
+          const moving = inputDrag.current;
+          if (moving?.id === event.pointerId) {
+            inputDrag.current = null;
+            if (moving.moved) onPlaceInput?.(moving.kind, { x: moving.from.x + (event.clientX - moving.x) / camera.z, y: moving.from.y + (event.clientY - moving.y) / camera.z });
+            setInputPreview(null);
+            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+            return;
+          }
           const prev = drag.current;
           if (prev?.id !== event.pointerId) return;
           if (prev.box) {
@@ -451,8 +581,21 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           }
           finishDrag(true);
         }}
-        onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) finishDrag(false); }}
-        onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId) finishDrag(false); }}>
+        onPointerCancel={(event) => { resetTools(); if (drag.current?.id === event.pointerId) finishDrag(false); }}
+        onLostPointerCapture={(event) => { if (cut.current?.id === event.pointerId || inputDrag.current?.id === event.pointerId || wiring?.id === event.pointerId) resetTools(); if (drag.current?.id === event.pointerId) finishDrag(false); }}>
+        {cutHeld && <div className="scene-cut-hint">✂ 연결 자르기 — 드래그로 선을 지나가고 손을 떼면 끊깁니다</div>}
+        {menu && <><div className="scene-nodepick-backdrop" onPointerDown={event => { event.stopPropagation(); closeMenu(); }} />
+          <div ref={menuRef} className="scene-nodepick" role="menu" aria-label="입력 노드" style={{ left: menu.x, top: menu.y }}
+            onPointerDown={event => event.stopPropagation()} onKeyDown={event => {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault(); event.stopPropagation();
+                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+                buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length]?.focus();
+              }
+            }}>
+            {(["ref", "text"] as const).map(kind => <button key={kind} className="scene-nodepick-item" role="menuitem" disabled={readOnly}
+              onClick={() => createInput(kind)}><span className="scene-nodepick-lead"><span className={`scene-nodepick-tile k-${kind}`}>{kind === "ref" ? "R" : "T"}</span>{kind === "ref" ? "Ref" : "Text"}</span><span className="scene-nodepick-key">{kind === "ref" ? "R" : "T"}</span></button>)}
+          </div></>}
         {marquee && <div className="comfy-inside-marquee" aria-hidden style={{ left: marquee.l, top: marquee.t, width: marquee.w, height: marquee.h }} />}
         {!graph.drawable ? <p className="comfy-inside-unavailable">이 워크플로는 그릴 수 없습니다 · API 형식 JSON을 확인하세요</p> : (
           <div className="comfy-inside-graph" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.z})` }}>
@@ -467,47 +610,55 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                 const output = outputs[outputRow];
                 const x1 = from.x + from.w, y1 = from.y + (from.collapsed ? COMFY_HEADER_HEIGHT / 2 : COMFY_HEADER_HEIGHT + (outputRow + 0.5) * COMFY_ROW_HEIGHT);
                 const x2 = to.x, y2 = to.y + (to.collapsed ? COMFY_HEADER_HEIGHT / 2 : COMFY_HEADER_HEIGHT + (target.inputs.filter(comfyIsSocket).findIndex((input) => input.field === link.field) + 0.5) * COMFY_ROW_HEIGHT);
-                return <path key={`${link.to}|${link.field}`} data-output-type={output?.type ?? "unknown"}
-                  d={`M${x1},${y1} C${x1 + 60},${y1} ${x2 - 60},${y2} ${x2},${y2}`}
-                  stroke={comfyTypeColor(output?.type)} />;
+                const d = `M${x1},${y1} C${x1 + 60},${y1} ${x2 - 60},${y2} ${x2},${y2}`;
+                return <g key={`${link.to}|${link.field}`}><path data-output-type={output?.type ?? "unknown"} d={d} stroke={comfyTypeColor(output?.type)} />
+                  <path data-cut-key={`${link.to}|${link.field}`} className="comfy-inside-wire-hit" d={d} /></g>;
               })}
+              {roleLinks.map(link => <g key={link.key}><path d={link.d} stroke={link.role === "multimodal" ? "#6ea8ff" : "#b48cff"} />
+                <path className="comfy-inside-wire-hit" d={link.d} data-cut-role={link.key} /></g>)}
+              {wiring && (() => { const from = inputPositions.find(node => node.kind === wiring.kind)!;
+                return <path d={`M${from.x + from.w},${from.y + 48} L${wiring.x},${wiring.y}`} stroke={wiring.kind === "ref" ? "#6ea8ff" : "#b48cff"} />; })()}
+              {cutStroke && <polyline className="scene-cut-stroke" points={cutStroke.map(point => `${point.x},${point.y}`).join(" ")} />}
             </svg>
+            {inputPositions.map(node => <section key={node.id} data-input-node={node.kind} aria-label={node.kind === "ref" ? "Ref" : "Text"}
+              aria-selected={selected.has(node.id)} className={`comfy-inside-node comfy-inside-input-node ${node.kind}${selected.has(node.id) ? " selected" : ""}`}
+              style={{ left: node.x, top: node.y, width: node.w, height: node.h }}>
+              <header><b>{node.kind === "ref" ? "Ref" : "Text"}</b></header>
+              <div className="comfy-inside-row"><span>{node.kind === "ref" ? "MEDIA" : "TEXT"}</span>
+                <button data-input-output aria-label={`${node.kind === "ref" ? "Ref MEDIA" : "Text TEXT"} 출력`} className="comfy-inside-dot" /></div>
+            </section>)}
             {shown.nodes.map((node) => {
               const rect = byId.get(node.id)!;
               const outputs = outputsById.get(node.id)!;
               const nodeMeta = ownEntry(metadata, node.classType);
               const sockets = node.inputs.filter(comfyIsSocket), widgets = node.inputs.filter((input) => !comfyIsSocket(input));
               return <section key={node.id} data-node-id={node.id} aria-label={node.title} aria-selected={selected.has(node.id)}
-                className={"comfy-inside-node" + (rect.collapsed ? " collapsed" : "") + (selected.has(node.id) ? " selected" : "") + (preview?.ids.includes(node.id) ? " dragging" : "")}
+                className={"comfy-inside-node" + (inactive.has(node.id) ? " inactive" : "") + (rect.collapsed ? " collapsed" : "") + (selected.has(node.id) ? " selected" : "") + (preview?.ids.includes(node.id) ? " dragging" : "")}
                 style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.collapsed ? COMFY_HEADER_HEIGHT : rect.h }}>
                 <header title={node.title}>
                   {ownEntry(savedLayout?.nodes ?? {}, node.id)?.collapsed && <button className="comfy-inside-collapse"
                     aria-label={`${node.title} ${rect.collapsed ? "임시 펼치기" : "접기"}`} onClick={() => {
                       flushRef.current?.();
                       setExpanded((previous) => { const next = new Set(previous); if (next.has(node.id)) next.delete(node.id); else next.add(node.id); return next; });
-                    }}>{rect.collapsed ? "▸" : "▾"}</button>}<b>{node.title}</b>{(node.title !== node.classType || nodeMeta?.api_node === true)
+                    }}>{rect.collapsed ? "▸" : "▾"}</button>}<b>{node.title}</b>{inactive.has(node.id) && <small>실행에 안 씀</small>}{(node.title !== node.classType || nodeMeta?.api_node === true)
                   && <small>{node.title !== node.classType ? node.classType + (nodeMeta?.api_node === true ? " · API" : "") : "API"}</small>}</header>
                 {!rect.collapsed && <div className="comfy-inside-body">
                 {Array.from({ length: Math.max(sockets.length, outputs.length) }, (_, index) => {
                   const input = sockets[index], output = outputs[index];
                   const key = input ? `${node.id}|${input.group ?? input.field}` : "";
                   const role = roleOf(key, false);
-                  const dynamic = !!input && (!!input.group || !!input.missing);
-                  const menuDetails = { key, field: input?.group ?? input?.field ?? "", media: false, scalar: false, dynamic, injectable: input?.injectable };
                   const incoming = input?.group ? assignedMedia?.get(`${node.id}|${input.field}`) : undefined; // 밖에서 실행 때 들어갈 미디어
                   return <div className="comfy-inside-row" key={index}>
                     <div className={"comfy-inside-input" + (input?.missing && !incoming ? " empty-socket" : "") + (role ? ` exposed role-${role}` : "")}
                         data-param-key={input ? `${node.id}|${input.field}` : undefined} data-role-key={key || undefined}>{input && <>
-                        {dynamic || role ? <button className="comfy-inside-dot" aria-label={`${input.group ?? input.field} 밖으로 내보내기`}
-                          aria-pressed={!!role} aria-haspopup="menu" onPointerDown={event => { if (event.button !== 1) event.stopPropagation(); }}
-                          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openRoleMenu(event.currentTarget, menuDetails, event.clientX, event.clientY); }}
-                          onKeyDown={event => {
-                            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-                              event.preventDefault(); event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect();
-                              openRoleMenu(event.currentTarget, menuDetails, rect.right, rect.bottom);
-                            }
-                          }} title="우클릭 → Multimodal" /> : <i className="comfy-inside-socket"
-                          style={{ background: comfyTypeColor(input.definition?.type ?? nodeMeta?.input_types[input.field]) }} />}
+                        <button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`}
+                          data-input-key={key} data-physical-key={`${node.id}|${input.field}`}
+                          aria-disabled={readOnly || undefined}
+                          aria-pressed={!!role} aria-description={`R: Ref · T: Text · ${role ?? "역할 없음"}${input.link ? " · 먼저 Y 로 선을 끊으세요" : ""}`}
+                          onPointerDown={event => { if (!cutActive.current && event.button !== 1) event.stopPropagation(); }}
+                          onKeyDown={event => socketKeys(event, key, `${node.id}|${input.field}`)}
+                          title={`R: Ref 잇기/떼기 · T: Text 잇기/떼기${input.link ? " · 먼저 Y 로 선을 끊으세요" : ""}`}
+                          style={role ? undefined : { background: comfyTypeColor(input.definition?.autogrow?.type ?? input.definition?.type ?? nodeMeta?.input_types[input.field]) }} />
                         <span title={incoming ? `밖에서 연결 — ${incoming}` : undefined}>{input.field}{incoming ? ` · ${incoming}` : input.missing ? " · 빈 칸" : ""}</span></>}</div>
                     {output && <div className="comfy-inside-output" title={output.type ?? "종류 정보 없음"}>
                       <span>{output.name || `출력 ${output.index + 1}`}</span><i className="comfy-inside-socket" style={{ background: comfyTypeColor(output.type) }} />
@@ -516,29 +667,23 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                 })}
                 {widgets.map((input) => {
                   const key = input ? `${node.id}|${input.field}` : "";
-                  const scalar = !!input && !input.link && (comfyEditableValue(input.value) || !!input.definition?.widget);
+                  const scalar = !!input && !input.link && (comfyEditableValue(input.value) || !!input.definition?.widget || (input.missing && input.definition?.type === "STRING"));
                   const media = !!input && comfyMediaInput(node, input.field);
                   const driven = ownEntry(drivenValues, key);
                   const value = input && (driven ?? ownEntry(paramValues ?? {}, key) ?? input.value ?? input.definition?.default);
                   const candidate = paramByKey.get(key);
                   const missingRequired = input.missing && input.definition?.required && driven === undefined && ownEntry(paramValues ?? {}, key) === undefined;
                   const role = roleOf(key, media);
-                  const openMenu = (anchor: HTMLButtonElement, x: number, y: number) => {
-                    openRoleMenu(anchor, { key, field: input.field, media, scalar }, x, y);
-                  };
                   const multiline = comfyMultiline(input.field, input.value, input.definition?.type ?? nodeMeta?.input_types[input.field]);
                   return <div key={key} className={"comfy-inside-widget" + (multiline ? " multiline" : "")}>
                     <div data-param-key={key} className={"comfy-inside-input" + (role ? ` exposed role-${role}` : changed.has(key) ? " changed" : "")}>
-                      {input && <><button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={!!role} aria-haspopup="menu"
-                          onPointerDown={event => { if (event.button !== 1) event.stopPropagation(); }}
-                          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openMenu(event.currentTarget, event.clientX, event.clientY); }}
-                          onKeyDown={event => {
-                            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-                              event.preventDefault(); event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); openMenu(event.currentTarget, rect.right, rect.bottom);
-                            }
-                          }}
-                          disabled={(!scalar && !role) || (!media && !candidates && !role)} onClick={() => { if (!readOnly && scalar && !media && comfyOptionType(candidate?.inputType) && (candidates || exposed.has(key))) chooseRole(key, (inputBindingVersion === 2 ? role === "option" : exposed.has(key)) ? undefined : "option", inputBindingVersion !== 2 ? true : undefined); }}
-                          title={readOnly ? "보기 모드" : !scalar ? "이 값은 편집·역할을 설정할 수 없습니다" : media ? "우클릭 → Multimodal" : "왼쪽 클릭 → Option · 우클릭 → 역할 고르기"} />
+                      {input && <><button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={!!role}
+                          data-input-key={key} data-physical-key={key} aria-description={`R: Ref · T: Text · ${role ?? "역할 없음"}`}
+                          aria-disabled={readOnly || undefined}
+                          onPointerDown={event => { if (!cutActive.current && event.button !== 1) event.stopPropagation(); }}
+                          onKeyDown={event => socketKeys(event, key)}
+                          onClick={() => { if (!readOnly && scalar && !media && comfyOptionType(candidate?.inputType) && (candidates || exposed.has(key))) chooseRole(key, (inputBindingVersion === 2 ? role === "option" : exposed.has(key)) ? undefined : "option", inputBindingVersion !== 2 ? true : undefined); }}
+                          title={readOnly ? "보기 모드" : "왼쪽 클릭 → Option · R: Ref 잇기/떼기 · T: Text 잇기/떼기"} />
                         <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(value)}`}`}>
                           <label>{input.field}</label>{!input.link && (editing === key && !readOnly && driven === undefined && scalar && !media
                             ? <ComfyValueEditor key={`${key}|${content}`} value={(value ?? candidate?.choices?.[0] ?? (input.definition?.type === "BOOLEAN" ? false : ["INT", "FLOAT"].includes(input.definition?.type ?? "") ? 0 : "")) as Value} choices={candidate?.choices}

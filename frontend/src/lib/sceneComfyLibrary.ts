@@ -1,3 +1,4 @@
+import { comfyRunContent } from "./comfyWorkflow";
 import type { MutableRefObject } from "react";
 import { comfyApi, type ComfyOutput, type ComfySaveRef } from "./comfyApi";
 import { assetIdentity } from "../shared/contracts/assets";
@@ -52,6 +53,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
           name: cfg?.name,
           inputBindingVersion: cfg?.inputBindingVersion,
           inputRoles: cfg?.inputRoles ? { ...cfg.inputRoles } : undefined,
+          cutLinks: cfg?.cutLinks ? [...cfg.cutLinks].sort() : undefined,
           content: runContent,
           paramValues: { ...(cfg?.paramValues || {}) },
           params: cfg?.params?.map((param) => ({
@@ -123,7 +125,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       // 파라미터값(노드|필드) + 생성 정보용 표준 메타(model·비율·해상도)를 함께 저장.
       params: {
         ...executedParamValues,
-        ...comfyGenMeta(configSnapshot?.content, configSnapshot?.params, executedParamValues),
+        ...comfyGenMeta(configSnapshot ? comfyRunContent(configSnapshot) : undefined, configSnapshot?.params, executedParamValues),
       },
       inputs,
       elapsed_seconds: opts?.elapsedSeconds ?? null,

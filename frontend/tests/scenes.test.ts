@@ -227,6 +227,19 @@ describe("parseSceneImport 방어(#3)", () => {
       scene: { name: "t", cards, edges: [], ...extra },
     });
 
+  it("2D cut links and Ref/Text positions round-trip; damaged cuts remain blocked", async () => {
+    const { cutFixture } = await import("./comfyDynamicFixture");
+    const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+    const f = cutFixture(), cfg = { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt"], insideLayout: {
+      v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -50, y: 20 }, text: { x: -50, y: 100 } },
+    } };
+    const restored = parseSceneImport(wrap([{ ...f.card, comfyCfg: cfg }]));
+    expect(restored.cards[0].comfyCfg).toMatchObject({ content: f.content, cutLinks: cfg.cutLinks, insideLayout: cfg.insideLayout });
+    for (const cutLinks of [null, "bad", ["7|model"], ["7|model.prompt", false]]) {
+      expect(parseSceneImport(wrap([{ ...f.card, comfyCfg: { ...cfg, cutLinks } }])).cards[0].comfyCfg?.cutLinks).toEqual(["!invalid"]);
+    }
+  });
+
   it("손상 카드 필드(refs/genIds/comfyCfg 비배열, 좌표 비수치)를 정규화한다", async () => {
     const snap = parseSceneImport(
       wrap([

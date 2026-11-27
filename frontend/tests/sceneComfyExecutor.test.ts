@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   executeSceneComfy,
@@ -18,6 +18,33 @@ import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
 afterEach(async () => {
   failSceneStoreWritesForTest(false); delaySceneStoreWritesForTest(0); await settleSceneStoreForTest();
   setHubFeatures([]); setAccountScope("");
+});
+
+it.each([false, true])("2D submits a cut copy with upstream nodes kept (varySeed=%s)", async varySeed => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.prompt"];
+  cfg.paramValues = { "7|model.prompt": "replacement" };
+  const before = cfg.content, run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  await executeSceneComfy({ cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {}, varySeed },
+    { run, fetchMedia: async () => new Blob(["fake"]), randomizeContent: value => value, randomizeParams: value => value });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  const submitted = JSON.parse(args[0]);
+  expect(submitted["7"].inputs).not.toHaveProperty("model.reference_images.image_1");
+  expect(submitted["7"].inputs).not.toHaveProperty("model.prompt");
+  expect(submitted["1"].inputs.image).toBe("old.png"); expect(submitted["2"].class_type).toBe("TextSource");
+  expect(args[2]?.map(item => item.target)).toEqual([{ node_id: "7", field: "model.reference_images.image_1" }, { node_id: "7", group: "model.reference_images" }]);
+  expect(cfg.content).toBe(before);
+});
+
+it("2D changing cuts while files are fetched prevents submission, including an in-place edit", async () => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_1"];
+  const run = vi.fn(), fetchMedia = vi.fn(async () => { cfg.cutLinks!.push("7|model.reference_images.image_2"); return new Blob(["fake"]); });
+  await expect(executeSceneComfy({ cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia }))
+    .rejects.toBeInstanceOf(SceneComfyRunSupersededError);
+  expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).not.toHaveBeenCalled();
 });
 
 it("sends_binding_v1_for_v2_with_zero_media", async () => {

@@ -1,6 +1,18 @@
 import { cacheComfyMetadata, invalidateComfyMetadata, type ComfyInputDefinition, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
 
+export function cutFixture() {
+  const f = dynamicFixture(), raw = JSON.parse(f.content);
+  raw["1"] = { class_type: "LoadImage", inputs: { image: "old.png" } };
+  raw["2"] = { class_type: "TextSource", inputs: { text: "old" } };
+  raw["7"].inputs["model.reference_images.image_1"] = ["1", 0];
+  raw["7"].inputs["model.reference_images.image_2"] = ["1", 0];
+  raw["7"].inputs["model.prompt"] = ["2", 0];
+  const content = JSON.stringify(raw);
+  cacheComfyMetadata(content, f.metadata);
+  return { ...f, content, card: { ...f.card, comfyCfg: { ...f.card.comfyCfg!, content } } };
+}
+
 export function dynamicFixture() {
   invalidateComfyMetadata();
   const grow = (field: string, type: string, names: string[]): ComfyInputDefinition => ({ field, type: "COMFY_AUTOGROW_V3", required: true, forceInput: false, widget: false,

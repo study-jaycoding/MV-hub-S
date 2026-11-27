@@ -222,7 +222,7 @@ class DynamicInputTests(unittest.TestCase):
 
     def test_autogrow_rejects_invalid_plan_before_remote_upload(self):
         entries = ([self.entry("model.reference_assets")], [self.entry("model.reference_images", "video")],
-                   [self.entry("model.reference_images")] * 10, [{"type": "image", "target": {"node_id": "7", "field": "model.reference_images.image_1"}}],
+                   [self.entry("model.reference_images")] * 10, [{"type": "image", "target": {"node_id": "7", "field": "model.reference_images.image_99"}}],
                    [self.entry("model.reference_images"), {**self.entry("model.reference_images"), "source_url": {}}])
         for batch in entries:
             with self.subTest(batch=batch), mock.patch.object(comfy.comfy_client, "upload_file") as upload:
@@ -230,6 +230,42 @@ class DynamicInputTests(unittest.TestCase):
                     source = Path(directory) / "i.png"; source.write_bytes(b"x")
                     with self.assertRaises(comfy.HTTPException):
                         comfy._inject_media_files({"cloud": False}, self.workflow(), batch, [comfy._MediaUpload("i.png", source, 1)] * len(batch), "", "job", 1)
+                upload.assert_not_called()
+
+    def test_cut_group_physical_hole_is_filled_before_append_without_mutating_plan_input(self):
+        wf = self.workflow()
+        wf["7"]["inputs"]["model.reference_images.image_2"] = ["old", 0]
+        physical = {"type": "image", "target": {"node_id": "7", "field": "model.reference_images.image_1"}}
+        before = copy.deepcopy(wf)
+        entries = [physical, self.entry("model.reference_images"), self.entry("model.reference_images")]
+        self.assertEqual([slot["destination"]["field"] for slot in self.plan(wf, entries)],
+                         ["model.reference_images.image_1", "model.reference_images.image_3", "model.reference_images.image_4"])
+        self.assertEqual(wf, before)
+        counts, uploads = self.inject(wf, entries)
+        self.assertEqual(counts["images"], 3)
+        self.assertEqual(len(uploads), 3)
+        self.assertEqual(wf["7"]["inputs"]["model.reference_images.image_2"], ["old", 0])
+        self.assertEqual(wf[wf["7"]["inputs"]["model.reference_images.image_1"][0]]["class_type"], "LoadImage")
+
+    def test_cut_group_physical_target_checks_names_kind_absence_duplicates_and_capacity_before_upload(self):
+        physical = {"type": "image", "target": {"node_id": "7", "field": "model.reference_images.image_1"}}
+        occupied = self.workflow()
+        occupied["7"]["inputs"]["model.reference_images.image_1"] = ["old", 0]
+        inactive = self.workflow(); inactive["7"]["inputs"]["model"] = "other"
+        last = {**physical, "target": {"node_id": "7", "field": "model.reference_images.image_9"}}
+        cases = [(self.workflow(), [physical, physical]), (occupied, [physical]), (inactive, [physical]),
+                 (self.workflow(), [{**physical, "type": "video"}]),
+                 (self.workflow(), [last, self.entry("model.reference_images")]),
+                 (self.workflow(), [self.entry("model.reference_images"), physical])]
+        for wf, entries in cases:
+            with self.subTest(entries=entries), mock.patch.object(comfy.comfy_client, "upload_file") as upload:
+                with TemporaryDirectory() as directory:
+                    source = Path(directory) / "input.bin"
+                    source.write_bytes(b"x")
+                    with self.assertRaises(comfy.HTTPException) as failure:
+                        comfy._inject_media_files({"cloud": False}, wf, entries,
+                                                  [comfy._MediaUpload("input.bin", source, 1)] * len(entries), "", "cut-job", 1)
+                self.assertEqual(failure.exception.status_code, 400)
                 upload.assert_not_called()
 
     def test_autogrow_ids_avoid_nodes_links_and_reserved_ids(self):

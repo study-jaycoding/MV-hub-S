@@ -91,19 +91,6 @@
 .comfy-inside-widget .comfy-inside-input.exposed { box-shadow: inset 0 0 0 1px var(--role-color); }
 .comfy-inside-input.exposed .comfy-inside-dot { background: var(--role-color); border-color: var(--role-color); }
 .comfy-inside-widget .exposed label { color: var(--role-color); }
-/* 우클릭 메뉴 = 세로 알약(Jay 11-27 시안 A) — 항목 설명 글 없음, 안 되는 이유는 흐린 알약의 title, 고른 역할은 그 색으로 채운 알약 */
-.comfy-inside-role-menu { position: fixed; z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; width: max-content;
-  padding: 6px; background: #181a20; border: 1px solid var(--border2); border-radius: 14px; box-shadow: 0 8px 24px #0008; }
-.comfy-inside-role-menu > small { display: block; padding: 2px 6px 1px; color: var(--muted); font: 10.5px Consolas, monospace; }
-.comfy-inside-role-menu button { --role-c: var(--accent); display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 13px 0 10px; border: 1px solid transparent;
-  border-radius: 999px; background: #23262d; color: var(--text); font-size: 12.5px; font-weight: 800; white-space: nowrap; }
-.comfy-inside-role-menu button b { font-weight: inherit; }
-.comfy-inside-role-menu button:not(:disabled):hover, .comfy-inside-role-menu button:focus-visible { background: #2b2f37; border-color: var(--accent); outline: 0; }
-.comfy-inside-role-menu button:disabled { opacity: .35; }
-.comfy-inside-role-menu button[aria-checked="true"] { background: color-mix(in srgb, var(--role-c) 14%, transparent); border-color: var(--role-c); }
-.comfy-inside-role-menu button i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--role-c); }
-.comfy-inside-role-menu .role-multimodal { --role-c: #6ea8ff; }
-.comfy-inside-role-menu .role-prompt { --role-c: #b48cff; }
 .scene-port.in[data-comfy-version="2"][data-role="ref"] { border-color: #6ea8ff; }
 .scene-card .scene-port.in[data-comfy-version="2"][aria-disabled="true"], .scene-board.wiring .scene-card .scene-port.in[data-comfy-version="2"][aria-disabled="true"] { border-color: #5d636e; background: #282b32; cursor: not-allowed; }
 .scene-port.in[data-comfy-version="2"]::before { top: -4px; bottom: -4px; }
@@ -113,3 +100,51 @@
 
 .comfy-inside-input.empty-socket > span { color: var(--muted); }
 .comfy-inside-invalid-role { margin-left: 8px; border: 1px solid currentColor; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+
+.comfy-inside-viewport.cutting {
+  cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2724%27%20height%3D%2724%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27%23c4e84a%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Ccircle%20cx%3D%276%27%20cy%3D%276%27%20r%3D%273%27%2F%3E%3Ccircle%20cx%3D%276%27%20cy%3D%2718%27%20r%3D%273%27%2F%3E%3Cpath%20d%3D%27M20%204%208.12%2015.88M14.47%2014.48%2020%2020M8.12%208.12%2012%2012%27%2F%3E%3C%2Fsvg%3E") 8 12, crosshair;
+}
+.comfy-inside-viewport.cutting * { cursor: inherit !important; }
+/* 가위 모드 안내 배너 */
+.comfy-inside .scene-cut-hint {
+  position: absolute; z-index: 12; left: 50%; top: 10px; transform: translateX(-50%);
+  padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; pointer-events: none;
+  background: rgba(var(--accent-rgb), 0.14); color: var(--accent); border: 1px solid var(--accent);
+  white-space: nowrap;
+}
+
+.comfy-inside .scene-nodepick-backdrop { position: absolute; inset: 0; z-index: 69; }
+.comfy-inside .scene-nodepick {
+  position: absolute; z-index: 70; min-width: 132px; padding: 3px;
+  background: #1b1e24; border: 1px solid #3a3f48; border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); overflow: hidden;
+}
+.comfy-inside .scene-nodepick-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; background: transparent; border: 0; color: var(--text);
+  cursor: pointer; padding: 6px 9px; border-radius: 6px; font-size: 12px; text-align: left;
+}
+.comfy-inside .scene-nodepick-item:hover { background: rgba(255, 255, 255, 0.08); }
+.comfy-inside .scene-nodepick-key {
+  flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; color: var(--muted); border: 1px solid var(--border2); border-radius: 4px;
+}
+.comfy-inside .scene-nodepick-lead { display: inline-flex; align-items: center; gap: 8px; }
+/* 종류 색 칸(Jay 2026-11-02 C안) — 색 = 노드 틀 색(아래 --pc 절) · 높이 18 = 단축키 칸이라 메뉴 높이는 그대로 */
+.comfy-inside .scene-nodepick-tile {
+  flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px;
+  background: var(--accent); color: var(--accent-ink);
+}
+.comfy-inside .scene-nodepick-tile.k-text { background: #b57aff; color: #0b0d12; }
+
+.comfy-inside .scene-nodepick-tile.k-ref { background: #6ea8ff; color: #0b0d12; }
+.comfy-inside .scene-cut-stroke { fill: none; stroke: #f2777c; stroke-width: 2; stroke-dasharray: 4 4; opacity: .85; }
+.comfy-inside-wires .comfy-inside-wire-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; }
+.comfy-inside-node.inactive { opacity: .35; }
+.comfy-inside-input-node.ref { --input-color: #6ea8ff; }
+.comfy-inside-input-node.text { --input-color: #b48cff; }
+.comfy-inside-input-node { border: 1px solid var(--input-color); }
+.comfy-inside-input-node > header { color: var(--input-color); }
+.comfy-inside-input-node .comfy-inside-row { justify-content: flex-end; padding: 7px 10px; color: var(--input-color); }
+.comfy-inside-input-node .comfy-inside-dot { position: absolute; right: -6px; margin: 0; background: var(--input-color); border-color: var(--input-color); cursor: crosshair; }
+.comfy-inside-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

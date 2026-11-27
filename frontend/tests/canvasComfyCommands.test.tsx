@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, useRef, useState } from "react";
+import { cutFixture } from "./comfyDynamicFixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
@@ -349,6 +350,33 @@ async function layoutFixture() {
   return layout;
 }
 const layoutCfg = () => readCards().find((item) => item.id === "comfy")!.comfyCfg!;
+
+it("2D cut upgrades a legacy card; deleting Ref removes its role, outside edges and position in one Undo", () => {
+  show(); const f = cutFixture(), key = "7|model.reference_images.image_1";
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "cut", content: f.content, nodeCount: 3 } }); });
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: [key] })).toBe(true); });
+  expect(layoutCfg()).toMatchObject({ inputBindingVersion: 2, cutLinks: [key], content: f.content });
+  act(() => { session.undo(); }); expect(layoutCfg().cutLinks).toBeUndefined();
+  act(() => { session.redo(); session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: f.content, key: "7|model.reference_images", role: "multimodal" });
+    session.commit({ type: "createNode", id: "outside-ref", kind: "generation", position: { x: -200, y: 0 } });
+    session.commit({ type: "connectCards", pairs: [["outside-ref", "comfy"]], role: "ref" });
+    session.commit({ type: "placeComfyInputNode", cardId: "comfy", expectedContent: f.content, kind: "ref", position: { x: -100, y: 25 } }); });
+  const before = session.snapshot()!;
+  expect(before.edges.some(edge => edge.from === "outside-ref")).toBe(true);
+  act(() => { expect(session.commit({ type: "placeComfyInputNode", cardId: "comfy", expectedContent: f.content, kind: "ref" })).toBe(true); });
+  expect(layoutCfg().inputRoles).not.toHaveProperty("7|model.reference_images");
+  expect(layoutCfg().insideLayout?.inputs?.ref).toBeUndefined();
+  expect(layoutCfg().cutLinks).toEqual([key]);
+  expect(session.snapshot()!.edges.some(edge => edge.from === "outside-ref")).toBe(false);
+  act(() => { session.undo(); }); expect(session.snapshot()).toEqual(before);
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: f.content, params: [] } }); });
+  expect(layoutCfg().cutLinks).toEqual([key]);
+  expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
+  act(() => { session.commit({ type: "resetComfyLayout", cardId: "comfy", expectedContent: f.content }); });
+  expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "replacement", content: f.content, nodeCount: 3 } }); });
+  expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().inputRoles).toEqual({});
+});
 
 it("C1 Prompt↔Option은 수동값 보존·해당 글 선만 정리·Undo 한 번이고 P는 역할·선 유지", () => {
   show();

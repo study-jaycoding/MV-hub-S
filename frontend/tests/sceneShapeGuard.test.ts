@@ -67,6 +67,17 @@ const fixP2 = (all: Record<string, Scene[]>) => {
 
 let clock = 1_000_000;
 describe("씬 저장 입구 모양 검사", () => {
+  it("2D IDB and received scene cleaning retain cuts, input positions and damaged cut markers", async () => {
+    const { cutFixture } = await import("./comfyDynamicFixture");
+    const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+    const f = cutFixture(), insideLayout = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -20, y: 10 } } };
+    const cards = [{ ...f.card, comfyCfg: { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt"], insideLayout } }];
+    expect(await confirmSceneWrite(() => updateScene(null, "s1", { cards, edges: [] })).confirmed).toBe(true);
+    expect(listPersistedScenes(null)[0].cards[0].comfyCfg).toMatchObject({ cutLinks: ["7|model.prompt"], insideLayout });
+    const damaged = cleanSceneComfyBindings({ ...healthy(), cards: [{ ...cards[0], comfyCfg: { ...cards[0].comfyCfg, cutLinks: ["bad"] } }] });
+    expect(damaged.cards[0].comfyCfg?.cutLinks).toEqual(["!invalid"]);
+    expect(damaged.cards[0].comfyCfg?.insideLayout).toEqual(insideLayout);
+  });
   it("dot_role_keys_survive_storage_and_invalid_edge_targets_remain_blocked", async () => {
     const value = { ...healthy(), cards: healthy().cards.map(card => ({ ...card })) };
     value.cards[0] = { ...value.cards[0], kind: "comfy", comfyCfg: { inputBindingVersion: 2,

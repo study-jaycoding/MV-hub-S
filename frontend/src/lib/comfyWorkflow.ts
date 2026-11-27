@@ -15,6 +15,67 @@ export function cleanComfyInputRoles(value: unknown): Record<string, ComfyInputR
 // 모르는 표식을 버리면 옛 순서 주입으로 실행된다. 손상도 지원하지 않는 버전으로 남겨 실행을 막는다.
 export const cleanComfyBindingVersion = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) ? value : -1;
 
+/** 손상된 끊김을 지우면 원래 선으로 실행된다. 거절 표식을 보존한다. */
+export function cleanComfyCutLinks(value: unknown, content = ""): string[] {
+  const links = new Set(parseComfyWorkflow(content).links.map(link => `${link.to}|${link.field}`));
+  if (!Array.isArray(value) || value.some(key => !isComfyInputKey(key) || !links.has(key))) return ["!invalid"];
+  return [...new Set(value as string[])].sort();
+}
+
+/** 메타/contentKey는 원본을 사용하고, 제출할 때만 이 사본을 만든다. 앞 노드는 남긴다. */
+export function comfyRunContent(cfg: SceneComfyCfg): string {
+  const content = cfg.content || "";
+  if (cfg.cutLinks === undefined) return content;
+  const cuts = cleanComfyCutLinks(cfg.cutLinks, content);
+  if (cuts.includes("!invalid")) throw new Error("끊긴 선 목록이 손상되었습니다 — API 파일을 다시 넣으세요");
+  if (!cuts.length) return content;
+  // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
+  const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  const tokens = content.match(tokenPattern) ?? [];
+  let prefix = "\u0000comfy-number:";
+  while (tokens.some(token => token.startsWith('"') && (JSON.parse(token) as string).includes(prefix))) prefix += ":";
+  const numbers: string[] = [];
+  const copy = JSON.parse(content.replace(tokenPattern, token => {
+    if (token.startsWith('"')) return token;
+    numbers.push(token);
+    return JSON.stringify(prefix + (numbers.length - 1));
+  }));
+  for (const key of cuts) {
+    const [id, field] = key.split("|");
+    delete copy[id].inputs[field];
+  }
+  return JSON.stringify(copy).replace(/"(?:\\.|[^"\\])*"/g, token => {
+    const value = JSON.parse(token) as string;
+    return value.startsWith(prefix) ? numbers[Number(value.slice(prefix.length))] : token;
+  });
+}
+
+export function comfyCutGraph(cfg: SceneComfyCfg | undefined, metadata = comfyMetadataFor(cfg?.content)) {
+  let content = cfg?.content || "";
+  try { if (cfg) content = comfyRunContent(cfg); } catch { content = ""; }
+  return comfyActiveGraph(parseComfyWorkflow(content), metadata ?? {}, cfg?.paramValues, new Set(cfg?.cutLinks));
+}
+
+/** 활성 정의에서 실제 Ref/Text로 대신할 수 있는 원래 선만 고른다. */
+export function comfyCuttableKeys(cfg: SceneComfyCfg, metadata = comfyMetadataFor(cfg.content)) {
+  const graph = comfyCutGraph(cfg, metadata), inactive = comfyInactiveSources(parseComfyWorkflow(cfg.content || ""), graph);
+  return new Set(graph.nodes.flatMap(node => {
+    const meta = ownEntry(metadata ?? {}, node.classType);
+    if (node.id.includes(":") || inactive.has(node.id) || !meta?.input_definitions || meta.incomplete) return [];
+    const values = { ...Object.fromEntries(node.inputs.map(input => [input.field, input.value])),
+      ...Object.fromEntries(Object.entries(cfg.paramValues ?? {}).filter(([key]) => key.startsWith(node.id + "|")).map(([key, value]) => [key.slice(node.id.length + 1), value])) };
+    if (resolveComfyInputs(meta, values).error) return [];
+    return node.inputs.flatMap(input => {
+      const definition = input.definition, grow = definition?.autogrow;
+      const type = grow?.type ?? definition?.type;
+      const supported = grow ? grow.injectable && ["IMAGE", "VIDEO", "AUDIO"].includes(grow.type) : definition && !definition.upload && !definition.options && !definition.choices?.length
+        && (type === "STRING" || (!definition.widget && ["IMAGE", "VIDEO", "AUDIO"].includes(type ?? "")
+          && !["LoadImage", "LoadImageMask", "LoadVideo", "VHS_LoadVideo", "VHS_LoadVideoPath", "LoadAudio"].includes(node.classType)));
+      return input.link && !input.link.from.includes(":") && supported ? [`${node.id}|${input.field}`] : [];
+    });
+  }));
+}
+
 /** IDB·허브 수신은 실행 표식을 보존한다. 새 입력 계약의 자료형만 검사하고 정상 씬은 그대로 돌려준다. */
 export function cleanSceneComfyBindings(scene: Scene): Scene {
   // 목록이 아닌 깨진 씬은 손대지 않고 그대로 — 여기서 비우면 다음 저장 때 원문이 빈 씬으로 덮일 수 있다(리뷰 5, 2A-1 전과 같은 처리).
@@ -22,13 +83,20 @@ export function cleanSceneComfyBindings(scene: Scene): Scene {
   let changed = false;
   const cards = scene.cards.map(card => {
     if (!card.comfyCfg) return card;
-    if ((card.comfyCfg.inputBindingVersion === undefined || card.comfyCfg.inputBindingVersion === 1) && card.comfyCfg.inputRoles === undefined) return card;
     const cfg = { ...card.comfyCfg };
     let cfgChanged = false;
+    if (cfg.cutLinks !== undefined) {
+      cfg.cutLinks = cleanComfyCutLinks(cfg.cutLinks, cfg.content);
+      cfgChanged ||= JSON.stringify(cfg.cutLinks) !== JSON.stringify(card.comfyCfg.cutLinks);
+    }
+    if (cfg.insideLayout !== undefined) {
+      cfg.insideLayout = cleanComfyInsideLayout(cfg.insideLayout);
+      cfgChanged ||= JSON.stringify(cfg.insideLayout) !== JSON.stringify(card.comfyCfg.insideLayout);
+    }
     if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
     if (cfg.inputRoles !== undefined) {
       cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
-      cfgChanged = JSON.stringify(cfg.inputRoles) !== JSON.stringify(card.comfyCfg.inputRoles);
+      cfgChanged ||= JSON.stringify(cfg.inputRoles) !== JSON.stringify(card.comfyCfg.inputRoles);
     }
     if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
     if (cfg.inputBindingVersion === 2 && Array.isArray(cfg.paramExposed)) {
@@ -137,7 +205,7 @@ export function comfyUnappliedValueKeys(content: string, values: Record<string, 
   });
 }
 
-export function comfyActiveGraph(graph: ComfyWorkflowGraph, metadata: ComfyMetadata, overrides: Record<string, string | number | boolean> = {}): ComfyWorkflowGraph {
+export function comfyActiveGraph(graph: ComfyWorkflowGraph, metadata: ComfyMetadata, overrides: Record<string, string | number | boolean> = {}, cutLinks: ReadonlySet<string> = new Set()): ComfyWorkflowGraph {
   const nodes = graph.nodes.map(node => {
     const meta = ownEntry(metadata, node.classType);
     const values = Object.fromEntries(node.inputs.map(input => [input.field, input.value]));
@@ -155,14 +223,14 @@ export function comfyActiveGraph(graph: ComfyWorkflowGraph, metadata: ComfyMetad
         const last = Math.max(-1, ...grow.names.flatMap((name, index) => original.has(`${field}.${name}`) ? [index] : []));
         for (const [index, name] of grow.names.entries()) {
           const path = `${field}.${name}`, input = original.get(path);
-          if (input || index === last + 1) inputs.push({ ...(input ?? { field: path, value: undefined }), socket: true, definition, group: field,
+          if (input || index === last + 1 || cutLinks.has(`${node.id}|${path}`)) inputs.push({ ...(input ?? { field: path, value: undefined }), socket: true, definition, group: field,
             injectable: !node.id.includes(":") && grow.injectable, missing: !input });
           original.delete(path);
         }
       } else {
         const input = original.get(field);
         inputs.push({ ...(input ?? { field, value: undefined }), definition, missing: !input,
-          socket: !!input?.link || !definition.widget,
+          socket: !!input?.link || (!definition.widget && !(definition.type === "STRING" && cutLinks.has(`${node.id}|${field}`))),
           injectable: !node.id.includes(":") && !input && !definition.widget && ["IMAGE", "VIDEO", "AUDIO"].includes(definition.type)
             && !["LoadImage", "LoadImageMask", "LoadVideo", "VHS_LoadVideo", "VHS_LoadVideoPath", "LoadAudio"].includes(node.classType) });
         original.delete(field);
@@ -238,13 +306,13 @@ export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, strin
 
 /** v2에서 역할을 고를 때 확인한 STRING 메타를 params에 함께 보관한다. Option 표시와는 별개다. */
 export function comfyPromptKeys(cfg: SceneComfyCfg | undefined): ReadonlySet<string> {
-  const graph = parseComfyWorkflow(cfg?.content || ""), metadata = comfyMetadataFor(cfg?.content);
+  const metadata = comfyMetadataFor(cfg?.content), graph = comfyCutGraph(cfg, metadata);
   return new Set(Object.entries(cleanComfyInputRoles(cfg?.inputRoles)).flatMap(([key, role]) => {
     const [id, field] = key.split("|");
     const node = graph.nodes.find(item => item.id === id);
     if (role !== "prompt" || !node || comfyMediaInput(node, field)) return [];
     const input = node.inputs.find(item => item.field === field);
-    if (input?.link || (input && typeof input.value !== "string")) return [];
+    if (input?.link || (input && input.value !== undefined && typeof input.value !== "string")) return [];
     const meta = ownEntry(metadata ?? {}, node.classType);
     if (meta?.input_definitions) {
       const values = { ...Object.fromEntries(node.inputs.map(item => [item.field, item.value])),
@@ -253,7 +321,7 @@ export function comfyPromptKeys(cfg: SceneComfyCfg | undefined): ReadonlySet<str
       return !resolved.error && definition?.type === "STRING" && !definition.upload && !definition.autogrow && !definition.choices?.length ? [key] : [];
     }
     const param = cfg?.params?.find(item => item.key === key);
-    return input && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
+    return (input || cfg?.cutLinks?.includes(key)) && param?.type === "text" && param.inputType === "STRING" && !param.choices?.length ? [key] : [];
   }));
 }
 
@@ -342,6 +410,7 @@ export interface ComfyInsideLayout {
   contentKey: string;
   source: "manual" | "comfyui";
   nodes: Record<string, { x: number; y: number; w?: number; h?: number; collapsed?: true }>;
+  inputs?: { ref?: { x: number; y: number }; text?: { x: number; y: number } };
   groups?: { title: string; x: number; y: number; w: number; h: number; color?: string }[];
 }
 
@@ -377,7 +446,18 @@ export function cleanComfyInsideLayout(raw: unknown): ComfyInsideLayout | undefi
         ...(item.color !== undefined ? { color: item.color as string } : {}) });
     }
   }
-  return { v: 1, contentKey: raw.contentKey, source: raw.source, nodes: Object.fromEntries(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), ...(groups?.length ? { groups } : {}) };
+  let inputs: ComfyInsideLayout["inputs"];
+  if (raw.inputs !== undefined) {
+    if (!plain(raw.inputs) || Object.keys(raw.inputs).some(key => key !== "ref" && key !== "text")) return;
+    inputs = {};
+    for (const key of ["ref", "text"] as const) {
+      const point = raw.inputs[key];
+      if (point === undefined) continue;
+      if (!plain(point) || !coordinate(point.x) || !coordinate(point.y)) return;
+      inputs[key] = { x: point.x, y: point.y };
+    }
+  }
+  return { v: 1, contentKey: raw.contentKey, source: raw.source, nodes: Object.fromEntries(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)), ...(groups?.length ? { groups } : {}), ...(inputs ? { inputs } : {}) };
 }
 
 export const COMFY_NODE_WIDTH = 300;

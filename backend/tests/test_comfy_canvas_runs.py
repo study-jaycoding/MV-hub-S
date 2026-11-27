@@ -52,6 +52,24 @@ def test_attempt_record_precedes_thread_and_lost_response_returns_original_job(h
     h.mocks["submit"].assert_not_called()
 
 
+def test_cut_execution_copy_is_the_request_identity_across_restart(h):
+    attempt = descriptor()
+    original = {"1": {"class_type": "LoadImage", "inputs": {"image": "old.png"}},
+                "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}
+    cut_copy = json.loads(json.dumps(original))
+    del cut_copy["2"]["inputs"]["images"]
+    content = json.dumps(cut_copy)
+    job = start(h, attempt, content=content)
+    restart(h)
+    assert start(h, attempt, content=content) == job
+    assert not h.starts
+    with pytest.raises(HTTPException) as failure:
+        start(h, attempt, content=json.dumps(original))
+    assert failure.value.status_code == 409
+    assert original["2"]["inputs"]["images"] == ["1", 0]
+    h.mocks["submit"].assert_not_called()
+
+
 def test_concurrent_attempt_starts_only_one_job(h):
     attempt = descriptor()
     with ThreadPoolExecutor(max_workers=2) as pool:

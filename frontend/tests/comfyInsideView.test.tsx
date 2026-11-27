@@ -57,6 +57,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
   for (const name of ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"]) delete (Element.prototype as unknown as Record<string, unknown>)[name];
+  delete (document as unknown as Record<string, unknown>).elementsFromPoint;
   vi.unstubAllGlobals();
 });
 
@@ -369,54 +370,42 @@ it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는
 const row = (key: string) => inside()!.querySelector<HTMLElement>(`[data-param-key="${key}"]`)!;
 const dot = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-dot")!;
 const valueButton = (key: string) => row(key).querySelector<HTMLButtonElement>(".comfy-inside-value")!;
-function chooseRole(key: string, role: "Multimodal" | "Prompt" | "Option") {
-  act(() => dot(key).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
-  const menu = view.container.querySelector('[role="menu"]')!;
-  click([...menu.querySelectorAll("button")].find(item => item.querySelector("b")?.textContent === role)!);
+function chooseRole(keyName: string, role: "Multimodal" | "Prompt" | "Option") {
+  if (role === "Option") click(dot(keyName));
+  else { act(() => dot(keyName).focus()); key(role === "Multimodal" ? "r" : "t", {}, dot(keyName)); }
 }
 
-it("C1 메뉴는 종류별 이유·색·동일 역할 해제와 키보드 열기·고르기·닫기를 제공한다", async () => {
-  const api = JSON.stringify({
-    "1": { class_type: "LoadImage", inputs: { image: "file.png" } },
-    "7": { class_type: "Seedance", inputs: { model: "video", "model.prompt": "파일 글", duration: 5 } },
-  });
+it("2D dots expose focus, R/T instructions and role state without a context menu", async () => {
+  const api = JSON.stringify({ "1": { class_type: "LoadImage", inputs: { image: "file.png" } },
+    "7": { class_type: "Seedance", inputs: { "model.prompt": "file", duration: 5 } } });
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: api, inputBindingVersion: 2, inputRoles: {}, params: [], paramExposed: [] } }] });
   enter();
-  await act(async () => parses[0].resolve({ ...result("VIDEO"), candidates: [], node_metadata: {
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result("VIDEO"), candidates: [], node_metadata: {
     LoadImage: { input_types: { image: "COMBO" }, outputs: [], api_node: false },
-    Seedance: { input_types: { model: "COMBO", "model.prompt": "STRING", duration: "INT" }, outputs: [], api_node: true },
-  } }));
-  act(() => dot("1|image").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 2 })));
-  act(() => dot("1|image").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-  const items = [...view.container.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
-  expect(items.map(item => [item.querySelector("b")?.textContent, item.disabled])).toEqual([["Multimodal", false], ["Prompt", true], ["Option", true]]);
-  // Jay 11-27 알약 메뉴 — 설명 글 없이 이름만, 안 되는 이유는 흐린 알약의 title
-  expect(items.map(item => item.textContent)).toEqual(["Multimodal", "Prompt", "Option"]);
-  expect(items[1].title).toContain("파일 칸");
-  expect(inside()!.querySelector(".comfy-inside-node.selected")).toBeNull();
-  click(items[0]);
+    Seedance: { input_types: { "model.prompt": "STRING", duration: "INT" }, outputs: [], api_node: true },
+  } })); });
+  for (const keyName of ["1|image", "7|model.prompt"]) {
+    expect(dot(keyName).hasAttribute("aria-haspopup")).toBe(false);
+    expect(dot(keyName).getAttribute("aria-description")).toContain("R: Ref");
+    act(() => { dot(keyName).focus(); dot(keyName).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    expect(document.activeElement).toBe(dot(keyName));
+    expect(inside()!.querySelector('[role="menu"]')).toBeNull();
+  }
+  chooseRole("1|image", "Multimodal");
+  expect(dot("1|image").getAttribute("aria-pressed")).toBe("true");
   expect(row("1|image").classList.contains("role-multimodal")).toBe(true);
-  key("F10", { shiftKey: true }, dot("7|model.prompt"));
-  expect((document.activeElement as HTMLElement).textContent).toContain("Prompt");
-  key("Enter", {}, document.activeElement!);
+  chooseRole("7|model.prompt", "Prompt");
   expect(cfg().inputRoles?.["7|model.prompt"]).toBe("prompt");
-  expect(row("7|model.prompt").classList.contains("role-prompt")).toBe(true);
-  click(dot("7|model.prompt")); // 왼쪽은 Option, 수동값은 보존
+  expect(inside()!.querySelector('[data-input-node="ref"]')).not.toBeNull();
+  expect(inside()!.querySelector('[data-input-node="text"]')).not.toBeNull();
+  expect(inside()!.querySelectorAll('[data-cut-role]')).toHaveLength(2);
+  click(dot("7|model.prompt"));
   expect(cfg().paramExposed).toContain("7|model.prompt");
   expect(cfg().inputRoles).not.toHaveProperty("7|model.prompt");
-  expect(row("7|model.prompt").classList.contains("role-option")).toBe(true);
-  key("F10", { shiftKey: true }, dot("7|model.prompt"));
-  key("ArrowDown", {}, document.activeElement!);
-  expect((document.activeElement as HTMLElement).textContent).toContain("Option");
-  key("Escape", {}, document.activeElement!);
-  expect(view.container.querySelector('[role="menu"]')).toBeNull();
-  expect(document.activeElement).toBe(dot("7|model.prompt"));
+  chooseRole("1|image", "Prompt");
+  expect(inside()!.textContent).toContain("STRING 글 칸 정의 필요");
   chooseRole("1|image", "Multimodal");
   expect(cfg().inputRoles).not.toHaveProperty("1|image");
-  const placeholders = [...view.container.querySelectorAll<HTMLElement>('.scene-port.in[data-comfy-version="2"]')];
-  // Jay 11-27 '앞에 글씨는 없애고' — 점에 글씨 원소 없이, 어느 점인지는 title 첫 단어로
-  expect(placeholders.map(item => [item.textContent, item.title.split(" ")[0]])).toEqual([["", "Multimodal"], ["", "Prompt"], ["", "SET"]]);
-  expect(placeholders.every(item => item.getAttribute("aria-disabled") === "true")).toBe(true);
 });
 
 it("C1 Prompt 입력 행과 실행은 같은 model.prompt를 쓰고 아래 파라미터에는 Option만 보인다", async () => {
@@ -489,7 +478,7 @@ it.each([undefined, 1])("B4 버전 %s 카드의 첫 Option 편집은 입력 버�
 it("비노출 편집은 주황·카드 N개이고 파일과 같은 값은 세지 않으며 ↺는 키를 지운다", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramExposed: [] } }] });
   enter();
-  expect(dot("1|seed").disabled).toBe(true); // 칸 정보가 오기 전에는 점 켜기를 잠근다
+  expect(dot("1|seed").disabled).toBe(false); // 2D: 초점·R/T 안내는 유지하고 Option 변경은 검사한다.
   await act(async () => { parses[0].reject(new Error("ComfyUI 꺼짐")); });
   expect(dot("1|seed").disabled).toBe(false); // 조회 실패면 칸 이름 그대로 켤 수 있다
   editValue("1|seed", "12");
@@ -565,7 +554,7 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, disconnected.cards, disconnected.edges, {})).toEqual({ "1|text": "연결 중 보관한 글" });
 });
 
-it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, 우클릭 전환은 모든 로더 Multimodal·K7·Undo 한 번", async () => {
+it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로더 Multimodal·K7·Undo 한 번", async () => {
   const mediaContent = JSON.stringify({
     "1": { class_type: "LoadImage", inputs: { image: "one.png" } },
     "2": { class_type: "LoadImage", inputs: { image: "two.png" } },
@@ -601,7 +590,7 @@ it("미디어는 입력점만 켜고 큰 정수·구조 값은 점과 편집이 
   const blockedContent = '{"1":{"class_type":"LoadImage","inputs":{"image":"source.png","seed":9007199254740993,"object":{}}},"2":{"class_type":"VHS_LoadVideoPath","inputs":{"video":"clip.mp4"}}}';
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: blockedContent } }] }); enter();
   for (const key of ["1|seed", "1|object"]) {
-    expect(dot(key).disabled).toBe(true);
+    expect(dot(key).disabled).toBe(false); // 2D: 초점·R/T 거절 이유는 읽을 수 있다.
     expect(valueButton(key).disabled).toBe(true);
   }
   for (const key of ["1|image", "2|video"]) {
@@ -675,7 +664,7 @@ it("읽기 전용은 점·값·되돌리기가 잠기며 나가기는 된다", a
   act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={content} metadata={{}}
     paramValues={{ "1|seed": 9 }} readOnly flushRef={{ current: null }} onEdit={edit} onRole={expose}
     onUndo={undo} onRedo={vi.fn()} onExit={exit} />));
-  expect(dot("1|seed").getAttribute("aria-haspopup")).toBe("menu"); // 보기 모드의 메뉴는 이유만 보여 주며 항목은 잠긴다.
+  expect(dot("1|seed").hasAttribute("aria-haspopup")).toBe(false);
   expect(valueButton("1|seed").disabled).toBe(true);
   expect(row("1|seed").querySelector<HTMLButtonElement>(".comfy-inside-reset")?.disabled).toBe(true);
   key("z", { ctrlKey: true });
@@ -799,6 +788,114 @@ function capturePointers() {
   Object.defineProperty(Element.prototype, "releasePointerCapture", { configurable: true, value: vi.fn() });
   Object.defineProperty(Element.prototype, "hasPointerCapture", { configurable: true, value: () => true });
 }
+
+it("2D Y cuts only replaceable active wires before selection and resets on keyup, blur, Escape and cancel", async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const f = cutFixture(), raw = JSON.parse(f.content);
+  raw["7"].inputs.unsupported = ["1", 0];
+  const onCut = vi.fn();
+  act(() => view.root.render(<ComfyInsideView sceneName="cut" workflowName="cut" content={JSON.stringify(raw)} metadata={f.metadata}
+    candidates={[]} inputBindingVersion={2} inputRoles={{}} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()}
+    onCutLinks={onCut} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
+  const hit = inside()!.querySelector('[data-cut-key="7|model.prompt"]')!;
+  const model = inside()!.querySelector('[data-cut-key="7|unsupported"]')!;
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: vi.fn(() => [hit, model]) });
+  key("y"); expect(viewport.classList.contains("cutting")).toBe(true);
+  pointer(viewport, "pointerdown", 20, 30); pointer(viewport, "pointermove", 90, 50);
+  expect(inside()!.querySelector(".scene-cut-stroke")).not.toBeNull();
+  expect(inside()!.querySelector(".comfy-inside-marquee")).toBeNull();
+  pointer(viewport, "pointerup", 90, 50);
+  expect(onCut).toHaveBeenCalledWith(["7|model.prompt"], []);
+  expect(inside()!.textContent).toContain("Ref·Text 로 바꿀 수 없는 선 1개");
+  for (const finish of ["keyup", "blur", "Escape", "pointercancel"]) {
+    key("y"); pointer(viewport, "pointerdown", 10, 10);
+    if (finish === "Escape") key("Escape");
+    else if (finish === "pointercancel") pointer(viewport, finish, 10, 10);
+    else act(() => window.dispatchEvent(finish === "keyup" ? new KeyboardEvent("keyup", { key: "y" }) : new Event("blur")));
+    expect(viewport.classList.contains("cutting")).toBe(false);
+    expect(inside()!.querySelector(".scene-cut-stroke")).toBeNull();
+  }
+  expect(onCut).toHaveBeenCalledTimes(1);
+  delete (document as unknown as Record<string, unknown>).elementsFromPoint;
+});
+
+it("2D Tab creates Ref/Text at the pointer; sockets reject original wires, support R/T, and input-node drag/Delete save once", async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const { setHubFeatures } = await import("../src/lib/hubFeatures");
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = cutFixture(), placed = vi.fn(), role = vi.fn();
+  act(() => view.root.render(<ComfyInsideView sceneName="keys" workflowName="keys" content={f.content} metadata={f.metadata}
+    candidates={[]} inputBindingVersion={2} inputRoles={{ "7|model.reference_images": "multimodal" }}
+    insideLayout={{ v: 1, source: "manual", contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -200, y: 10 } } }}
+    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onPlaceInput={placed} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
+  pointer(viewport, "pointermove", 200, 150);
+  act(() => (inside() as HTMLElement).focus()); key("Tab", {}, inside()!);
+  expect(inside()!.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+  key("t", {}, document.activeElement!);
+  expect(placed).toHaveBeenCalledWith("text", expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+  click(valueButton("7|model"));
+  const editor = row("7|model").querySelector("select")!;
+  key("Tab", {}, editor);
+  expect(inside()!.querySelector('[role="menu"]')).toBeNull();
+  expect(placed).toHaveBeenCalledTimes(1);
+  key("Escape", {}, editor);
+  chooseRole("7|model.prompt", "Prompt");
+  expect(role).not.toHaveBeenCalled(); expect(inside()!.textContent).toContain("먼저 Y 로 선을 끊으세요");
+  expect(dot("7|model.prompt").disabled).toBe(false);
+  const ref = inside()!.querySelector('[data-input-node="ref"]')!;
+  pointer(ref, "pointerdown", 20, 20); pointer(viewport, "pointermove", 50, 60); pointer(viewport, "pointerup", 50, 60);
+  expect(placed).toHaveBeenLastCalledWith("ref", expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+  act(() => (inside() as HTMLElement).focus()); key("Delete", {}, inside()!);
+  expect(placed).toHaveBeenLastCalledWith("ref");
+  setHubFeatures([]);
+});
+
+it("2D background R/Tab stay inside the card and Ctrl+Y never enters cutting mode", async () => {
+  await mount(); enter();
+  const count = screen.current!.snapshot().cards.length;
+  key("r");
+  expect(cfg().insideLayout?.inputs?.ref).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+  expect(screen.current!.snapshot().cards).toHaveLength(count);
+  key("y", { ctrlKey: true });
+  expect(inside()!.querySelector(".cutting")).toBeNull();
+  key("Tab"); expect(inside()!.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+  key("Escape", {}, document.activeElement!);
+  expect(inside()!.querySelector('[role="menu"]')).toBeNull();
+  expect(screen.current!.snapshot().cards).toHaveLength(count);
+});
+
+it("2D dragging Text output connects the cut STRING socket; cutting its role wire only removes the role", async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const f = cutFixture(), cuts = ["7|model.prompt"], onRole = vi.fn(), onCut = vi.fn();
+  function render(roles: Record<string, "prompt">) {
+    act(() => view.root.render(<ComfyInsideView sceneName="wire" workflowName="wire" content={f.content} metadata={f.metadata}
+      candidates={[]} inputBindingVersion={2} inputRoles={roles} cutLinks={cuts}
+      insideLayout={{ v: 1, source: "manual", contentKey: comfyContentKey(f.content), nodes: {}, inputs: { text: { x: -220, y: 10 } } }}
+      flushRef={{ current: null }} onRole={onRole} onEdit={vi.fn()} onCutLinks={onCut} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  }
+  render({});
+  const output = inside()!.querySelector('[data-input-output]')!;
+  pointer(output, "pointerdown", 10, 10); pointer(dot("7|model.prompt"), "pointerup", 60, 60);
+  expect(onRole).toHaveBeenCalledWith("7|model.prompt", "prompt", expect.objectContaining({ inputType: "STRING" }));
+  render({ "7|model.prompt": "prompt" });
+  const roleWire = inside()!.querySelector('[data-cut-role="7|model.prompt"]')!;
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [roleWire] });
+  key("y"); const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
+  pointer(viewport, "pointerdown", 20, 20); pointer(viewport, "pointerup", 30, 40);
+  expect(onCut).toHaveBeenCalledWith([], ["7|model.prompt"]);
+  expect(cuts).toEqual(["7|model.prompt"]); expect(f.card.comfyCfg!.content).toBe(f.content);
+  delete (document as unknown as Record<string, unknown>).elementsFromPoint;
+});
 const nodeBox = (id: string) => inside()!.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
 const nodeTitle = (id: string) => nodeBox(id).querySelector("header")!;
 
@@ -1148,7 +1245,7 @@ async function dynamicInside() {
     metadata: (next: ComfyMetadata) => { metadata = next; render(); }, setHubFeatures };
 }
 
-it("C2 빈 일반 입력과 묶음 마지막 사용 이름 다음 줄을 보여 주고 우클릭만 Multimodal로 고른다", async () => {
+it("C2 빈 일반 입력과 묶음 마지막 사용 이름 다음 줄을 보여 주고 R로 Multimodal을 고른다", async () => {
   const state = await dynamicInside();
   expect(row("7|model.first_frame").textContent).toContain("빈 칸");
   expect(row("7|model.ref_images.item_2").textContent).toContain("빈 칸");
@@ -1157,13 +1254,11 @@ it("C2 빈 일반 입력과 묶음 마지막 사용 이름 다음 줄을 보여 
   expect(state.onRole).not.toHaveBeenCalled();
   chooseRole("7|model.first_frame", "Multimodal");
   expect(state.roles()).toHaveProperty("7|model.first_frame", "multimodal");
-  key("F10", { shiftKey: true }, dot("7|model.ref_images.item_2"));
-  key("Enter", {}, document.activeElement!);
+  chooseRole("7|model.ref_images.item_2", "Multimodal");
   expect(state.roles()).toHaveProperty("7|model.ref_images", "multimodal");
-  act(() => dot("7|model.assets.item_0").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-  const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] button')!;
-  expect(media.disabled).toBe(true);
-  expect(media.title).toContain("이 미디어 입력은 지원하지 않습니다");
+  chooseRole("7|model.assets.item_0", "Multimodal");
+  expect(inside()!.textContent).toContain("빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원");
+  expect(state.roles()).not.toHaveProperty("7|model.assets");
 });
 
 it("Jay 11-27 '컨피처럼' — 밖에서 Multimodal 로 이은 만큼 묶음 칸이 늘고(실행 배정과 같은 칸) 그 아래 빈 칸 하나", async () => {
@@ -1217,7 +1312,6 @@ it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 �
   const invalid = inside()!.querySelector<HTMLButtonElement>(".comfy-inside-invalid-role")!;
   expect(invalid.textContent).toContain("7|model.first_frame");
   click(invalid);
-  click(view.container.querySelector('[role="menu"] button')!);
   expect(state.roles()).not.toHaveProperty("7|model.first_frame");
 });
 
@@ -1240,9 +1334,7 @@ it("C2 지원 표시가 없으면 빈 칸 메뉴에서 이유를 보이고 역�
   const state = await dynamicInside();
   state.setHubFeatures([]);
   chooseRole("7|model.first_frame", "Multimodal");
-  const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] button')!;
-  expect(media.disabled).toBe(true);
-  expect(media.title).toContain("허브의 동적 입력 지원이 필요합니다");
+  expect(inside()!.textContent).toContain("허브의 동적 입력 지원이 필요합니다");
   expect(state.onRole).not.toHaveBeenCalled();
 });
 
@@ -1269,16 +1361,9 @@ it("B3 비활성 분기에서만 쓰던 로더는 공통 후보에서 빠지고 
   expect(invalid.title).toBe("현재 활성 입력 목적이 아닙니다");
   expect(state.roles()).toHaveProperty("2|image", "multimodal");
   click(invalid);
-  const menu = view.container.querySelector('[role="menu"]')!;
-  expect(menu.querySelector("small")!.textContent).toContain(invalid.title);
-  const current = menu.querySelector<HTMLButtonElement>('button[aria-checked="true"]')!;
-  expect(current.disabled).toBe(false); // 무효 역할도 사용자가 직접 해제할 수 있다.
-  click(current);
   expect(state.roles()).not.toHaveProperty("2|image");
-  act(() => dot("2|image").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-  const disabled = view.container.querySelector<HTMLButtonElement>('[role="menu"] .role-multimodal')!;
-  expect(disabled.disabled).toBe(true);
-  expect(disabled.title).toBe("현재 활성 입력 목적이 아닙니다");
+  chooseRole("2|image", "Multimodal");
+  expect(inside()!.textContent).toContain("빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원");
   expect(state.onRole).toHaveBeenCalledTimes(2); // 다시 켜려는 메뉴는 저장 명령을 보내지 않는다.
 });
 
@@ -1331,7 +1416,7 @@ it("B4 옛 카드의 메뉴는 Option 선택과 명시적 Prompt 해제 명령�
     paramExposed={["1|text"]} params={[{ key: "1|text", type: "text", label: "text", inputType: "STRING" }]}
     flushRef={{ current: null }} onRole={onRole} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   chooseRole("1|text", "Option");
-  expect(onRole).toHaveBeenLastCalledWith("1|text", "option", expect.objectContaining({ key: "1|text" }), true);
+  expect(onRole).toHaveBeenLastCalledWith("1|text", undefined, expect.objectContaining({ key: "1|text" }), true);
   onRole.mockClear();
   chooseRole("1|text", "Prompt");
   expect(onRole).toHaveBeenLastCalledWith("1|text", undefined, expect.objectContaining({ key: "1|text" }));
@@ -1404,11 +1489,9 @@ it("재확인 #1 같은 노드 번호의 다른 API를 열어도 카메라를 �
 it("재확인 #4 값 칸의 Multimodal은 지원 종류를 설명하고 비활성 목적과 구분한다", async () => {
   await mount(); enter();
   await act(async () => { parses[0].resolve(result("")); });
-  act(() => dot("1|seed").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
-  const media = view.container.querySelector<HTMLButtonElement>('[role="menu"] .role-multimodal')!;
-  expect(media.disabled).toBe(true);
-  expect(media.title).toBe("빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원");
-  expect(media.textContent).not.toContain("현재 활성 입력 목적이 아닙니다");
+  chooseRole("1|seed", "Multimodal");
+  expect(inside()!.textContent).toContain("빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원");
+  expect(cfg().inputRoles).toBeUndefined();
 });
 
 it("재확인 #2 API에 적용되지 않는 저장값은 이름을 보여 주고 삭제·Undo·Redo를 한 번씩 한다", async () => {

@@ -42,6 +42,22 @@ function fakeApi(responses = [resolution()]) {
 const run = (api = fakeApi(), document = port(), canWrite = () => true) =>
   recoverCanvasComfyRuns({ canvasDocument: document, api, canWrite, missingObservations, now: () => clock });
 
+it("2D sorted cuts are part of recovery fingerprints and changing them supersedes old output", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const f = cutFixture();
+  scene.cards = [{ ...f.card, id: "c", comfyCfg: { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt", "7|model.reference_images.image_1"] } }];
+  const before = comfySceneFingerprints(scene, "c")!;
+  scene.cards[0].comfyCfg!.cutLinks!.reverse(); expect(comfySceneFingerprints(scene, "c")).toEqual(before);
+  Object.assign(scene.comfyRuns![0], before);
+  scene.cards[0].comfyCfg!.cutLinks = ["7|model.prompt"];
+  expect(comfySceneFingerprints(scene, "c")?.configFp).not.toBe(before.configFp);
+  expect(comfySceneFingerprints(scene, "c")?.inputFp).not.toBe(before.inputFp);
+  saveScenes(null, [scene]); await settleSceneStoreForTest();
+  const api = fakeApi(); await run(api);
+  expect(api.ackCanvasRun).toHaveBeenCalledWith(expect.objectContaining({ disposition: "superseded" }));
+  expect(currentScene().cards[0].genId).toBeFalsy();
+});
+
 beforeEach(async () => {
   missingObservations = new Map(); clock = 0;
   setAccountScope(""); setConnectionKey("local"); windowState.floating = false;
