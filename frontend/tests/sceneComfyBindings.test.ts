@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
 import { buildEdgeGeometry, comfyInputPorts, comfyPortDelta, comfyVisibleExposed, resolvePortEdges } from "../src/lib/sceneEdges";
-import { comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
+import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { cleanSceneComfyBindings, exportSceneText, parseSceneImport, readStoredScene, saveScenes, listPersistedScenes, mergeScenesFromBackup, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
 import { restoreCanvasDocuments } from "../src/features/canvas/api";
@@ -47,12 +47,12 @@ afterEach(async () => {
   setHubFeatures([]); vi.unstubAllGlobals(); vi.restoreAllMocks(); await settleSceneStoreForTest();
 });
 
-it("새 카드는 버전 1이며 뺀 칸이 없으면 입력점이 없다", () => {
+it("K1 새 카드는 뺀 칸이 없어도 레퍼런스(자동)가 맨 위에 있다", () => {
   const created = applyCanvasEdit({ cards: [], edges: [], groups: [] }, { type: "createNode", id: "c", kind: "comfy", position: { x: 0, y: 0 } }, {})!;
   expect(created.snapshot.cards[0].comfyCfg?.inputBindingVersion).toBe(1);
-  expect(comfyInputPorts(created.snapshot.cards[0].comfyCfg)).toEqual([]);
+  expect(comfyInputPorts(created.snapshot.cards[0].comfyCfg)).toMatchObject([{ key: "", type: "auto", label: "레퍼런스(자동)" }]);
   expect(comfyInputPorts(target().comfyCfg).map(port => [port.key, port.lane])).toEqual([
-    ["2|image", "ref"], ["1|image", "ref"], ["3|video", "ref"], ["4|file", "ref"], ["6|text", "text"], ["7|text", "text"],
+    ["", "ref"], ["2|image", "ref"], ["1|image", "ref"], ["3|video", "ref"], ["4|file", "ref"], ["6|text", "text"], ["7|text", "text"],
   ]);
 });
 
@@ -67,11 +67,110 @@ it("같은 글 카드에서 두 목적 칸으로 연결하고 한 목적 칸의 
   expect(() => prepared(snapshot.cards, [...snapshot.edges, edge("6|text", "t2")])).toThrow("둘 이상");
 });
 
-it("목적 없는 자동 호출은 후보가 하나일 때만 연결한다", () => {
+it("K5 목적 없는 글 자동 호출은 후보가 하나일 때만 연결한다", () => {
   const snapshot = { cards: [target(), text], edges: [], groups: [] };
   expect(applyCanvasEdit(snapshot, { type: "connectCards", pairs: [["t", "c"]] }, {})).toBeNull();
   snapshot.cards[0].comfyCfg!.paramExposed = ["6|text"];
   expect(applyCanvasEdit(snapshot, { type: "connectCards", pairs: [["t", "c"]] }, {})!.snapshot.edges[0].comfyInput).toBe("6|text");
+});
+
+it("K1 자동 선은 소스별로 중복을 막고 같은 소스의 고정 선·무선·복사·저장과 함께 남는다", () => {
+  const snapshot = { cards: [target(), ref], edges: [] as SceneEdge[], groups: [] };
+  const automatic = applyCanvasEdit(snapshot, { type: "connectCards", pairs: [["r", "c"]] }, {})!.snapshot;
+  expect(automatic.edges[0]).not.toHaveProperty("comfyInput");
+  expect(applyCanvasEdit(automatic, { type: "connectCards", pairs: [["r", "c"]] }, {})).toBeNull();
+  const fixed = applyCanvasEdit(automatic, { type: "connectCards", pairs: [["r", "c"]], comfyInput: "1|image" }, {})!.snapshot;
+  expect(fixed.edges).toHaveLength(2);
+  const wireless: SceneCard[] = [...fixed.cards, { id: "out", kind: "output", x: 0, y: 0 }, { id: "in", kind: "input", channel: "out", x: 0, y: 0 }];
+  const links = [...fixed.edges, { id: "o", from: "r", to: "out" }, { id: "i", from: "in", to: "c" }];
+  expect(resolvePortEdges(new Map(wireless.map(card => [card.id, card])), links).filter(edge => edge.to === "c")).toHaveLength(2);
+  expect(prepared(wireless, links).media).toHaveLength(2); // 같은 자동 소스는 무선 해석 뒤 한 번만 수집
+  expect(applyCanvasEdit({ ...fixed, cards: wireless, edges: [...fixed.edges, links[2]] }, { type: "connectCards", pairs: [["in", "c"]] }, {})).toBeNull();
+  const value = scene(fixed.cards, fixed.edges);
+  expect(parseSceneImport(exportSceneText(value)).edges).toEqual(fixed.edges);
+  const clipboard = copySceneSelection(fixed.cards, fixed.edges, ["c", "r"]);
+  let id = 0;
+  const pasted = pasteSceneClipboard([], [], clipboard, () => `auto-copy-${++id}`);
+  expect(pasted.edges.map(edge => edge.comfyInput)).toEqual([undefined, "1|image"]);
+  const first = comfySceneFingerprints(value, "c")!.inputFp;
+  expect(comfySceneFingerprints(scene(fixed.cards, [fixed.edges[1]]), "c")!.inputFp).not.toBe(first);
+});
+
+const audioContent = JSON.stringify({ ...JSON.parse(content),
+  "10": { class_type: "LoadAudio", inputs: { audio: "original.wav" } },
+  "11": { class_type: "LoadAudio", inputs: { audio: "second.wav" } },
+});
+const audioTarget = (): SceneCard => ({ ...target(), comfyCfg: { ...target().comfyCfg!, content: audioContent,
+  paramExposed: [...target().comfyCfg!.paramExposed!, "10|audio", "11|audio"] } });
+const autoEdge: SceneEdge = { id: "auto", from: "r", to: "c", role: "ref" };
+
+it("K2·K3 섞어 이은 그림·영상·소리 → 종류별·칸 순서 target · 고정 칸 제외 · 덜 이으면 남은 칸 미전송", () => {
+  const mixed: SceneCard = { ...ref, refs: [
+    { type: "audio", file_path: "/media/voice.wav" }, { type: "video", file_path: "/media/clip.mp4" },
+    { type: "image", file_path: "/media/first.png" },
+  ] };
+  const cards = [audioTarget(), mixed, { ...ref, id: "fixed", y: 100 }];
+  const links = [autoEdge, edge("2|image", "fixed")];
+  const assignment = comfyMediaAssignment("c", cards, links, {});
+  expect(assignment.media.map(item => [item.type, item.target])).toEqual([
+    ["image", { node_id: "2", field: "image" }], ["audio", { node_id: "10", field: "audio" }],
+    ["video", { node_id: "3", field: "video" }], ["image", { node_id: "1", field: "image" }],
+  ]);
+  expect(prepared(cards, links).media).toEqual(assignment.media);
+  expect(assignment.rows.filter(row => row.mode === "파일 그대로").map(row => row.key)).toEqual(["4|file", "11|audio"]);
+  expect(assignment.rows.find(row => row.key === "2|image")?.mode).toBe("고정");
+  const list: SceneCard = { id: "mixed-list", kind: "list", x: 0, y: 20 };
+  const listLinks = [{ ...autoEdge, from: list.id }, { id: "member", from: "r", to: list.id }, edge("2|image", "fixed")];
+  expect(prepared([...cards, list], listLinks).media).toEqual(assignment.media); // 같은 혼합 입력을 리스트로 묶어도 같음
+  const legacy = { ...audioTarget(), comfyCfg: { ...audioTarget().comfyCfg! } };
+  delete legacy.comfyCfg.inputBindingVersion;
+  const before = JSON.stringify(legacy);
+  expect(prepared([legacy, mixed], [autoEdge]).media.map(item => item.type)).toEqual(["video", "image"]);
+  expect(JSON.stringify(legacy)).toBe(before);
+});
+
+it("K2 리스트 순서로 모으고 그림은 소비 소켓 번호순으로 넣으며 자동 미디어가 없으면 멈춘다", () => {
+  const list: SceneCard = { id: "list", kind: "list", x: 0, y: 0, listOrder: ["r2", "r"] };
+  const r2 = { ...ref, id: "r2", refs: [{ type: "image", file_path: "/media/two.png" }] };
+  const cards = [target(), ref, r2, list];
+  const links = [{ ...autoEdge, from: "list" }, { id: "lr", from: "r", to: "list" }, { id: "lr2", from: "r2", to: "list" }];
+  expect(prepared(cards, links).media.map(item => [item.url, item.target?.node_id])).toEqual([["/media/two.png", "2"], ["/media/one.png", "1"]]);
+  expect(() => prepared([target(), ref, { ...r2, refs: [] }, list], links)).toThrow("미디어"); // 일부 항목만 빠져도 제출 안 함
+  expect(() => prepared([target(), { ...ref, refs: [] }], [autoEdge])).toThrow("미디어");
+});
+
+it("K4 넘치면 개수 줄(소리 포함)과 같은 이유로 누를 때 업로드·제출 0, K3 Cloud 소리도 전송 전 중단", async () => {
+  const audio: SceneCard = { ...ref, refs: [1, 2, 3].map(index => ({ type: "audio", file_path: `/media/${index}.wav` })) };
+  const cards = [audioTarget(), audio];
+  const assignment = comfyMediaAssignment("c", cards, [autoEdge], {});
+  expect(assignment.over).toContainEqual(expect.objectContaining({ kind: "audio", count: 3, max: 2, over: true }));
+  const fetchMedia = vi.fn(), run = vi.fn();
+  await expect(executeSceneComfy(runOptions(cards, [autoEdge]), { fetchMedia, run })).rejects.toThrow(assignment.overflowReason);
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+  audio.refs = audio.refs!.slice(0, 1);
+  const settings = vi.fn<typeof comfyApi.settings>().mockResolvedValue({ comfy_target: "cloud" } as Awaited<ReturnType<typeof comfyApi.settings>>);
+  await expect(executeSceneComfy(runOptions(cards, [autoEdge]), { fetchMedia, run, settings })).rejects.toThrow("Cloud 소리");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+});
+
+it("K3 로컬 소리는 Blob·@Audio 역할·직렬화 target까지 보존하고 옛 소리는 요청에 넣지 않는다", async () => {
+  const audio: SceneCard = { ...ref, refs: [{ type: "audio", file_path: "/media/voice.wav" }] };
+  const run = vi.fn<typeof comfyApi.run>().mockResolvedValue({ outputs: [], prompt_id: "audio" });
+  const fetchMedia = vi.fn(async () => new Blob(["sound"], { type: "audio/wav" }));
+  const settings = vi.fn<typeof comfyApi.settings>().mockResolvedValue({ comfy_target: "local" } as Awaited<ReturnType<typeof comfyApi.settings>>);
+  await executeSceneComfy(runOptions([audioTarget(), audio], [autoEdge]), { run, fetchMedia, settings });
+  expect(run.mock.calls[0][2]![0]).toMatchObject({ type: "audio", role: "@Audio1", target: { node_id: "10", field: "audio" }, blob: expect.any(Blob) });
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ outputs: [], prompt_id: "p" }), { status: 200 }));
+  vi.stubGlobal("fetch", fetch);
+  await comfyApi.run(audioContent, {}, run.mock.calls[0][2], undefined, undefined, 1);
+  const form = fetch.mock.calls[0][1]!.body as FormData;
+  expect(JSON.parse(form.get("media_meta") as string)[0]).toMatchObject({ type: "audio", role: "@Audio1", target: { node_id: "10", field: "audio" } });
+  const legacy = audioTarget(); delete legacy.comfyCfg!.inputBindingVersion;
+  run.mockClear(); fetchMedia.mockClear(); settings.mockClear();
+  await executeSceneComfy(runOptions([legacy, audio], [autoEdge]), { run, fetchMedia, settings });
+  expect(run.mock.calls[0]).toHaveLength(3);
+  expect(run.mock.calls[0][2]).toEqual([]);
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(settings).not.toHaveBeenCalled();
 });
 
 it("무선 해석은 목적 칸과 선택 항목 번호로 중복을 구분한다", () => {
@@ -153,20 +252,21 @@ it("SVG·GPU가 함께 쓰는 선 기하는 각 목적 입력점의 높이로 �
   expect(geometry.edges[0].y2).not.toBe(geometry.edges[1].y2);
 });
 
-it("옛 복수 미디어는 detect_slots 순서의 목적 선으로 나누고 원래 항목 번호를 보존한다", () => {
+it("K7 옛 복수 미디어 선은 나누지 않고 자동 선으로 전환하며 출력 전 상류 Comfy도 허용한다", () => {
   const c = target(true); c.comfyCfg!.paramExposed = ["6|text", "7|text"];
   const r = { ...ref, refs: [...ref.refs!, { type: "image", file_path: "/media/two.png" }, { type: "video", file_path: "/media/clip.mp4" }] };
   const edges = [{ id: "old", from: "r", to: "c" }, { id: "text", from: "t", to: "c" }];
   const before = JSON.stringify([c, edges]);
   const upgraded = upgradeComfyInputBindings("c", [c, r, text], edges, {});
   expect(upgraded.edges.filter(item => item.from === "r").map(item => [item.comfyInput, item.comfySourceIndex])).toEqual([
-    ["2|image", 0], ["1|image", 1], ["3|video", 2],
+    [undefined, undefined], // K7이 1차 구현의 목적별 선 나누기를 대체한다.
   ]);
   expect(upgraded.edges.filter(item => item.from === "t").map(item => item.comfyInput)).toEqual(["6|text", "7|text"]);
   expect(JSON.stringify([c, edges])).toBe(before);
   const media = prepared([{ ...c, comfyCfg: upgraded.cfg }, r, text], upgraded.edges).media;
-  expect(media.map(item => [item.target?.node_id, item.comfySourceIndex])).toEqual([["2", 0], ["1", 1], ["3", 2]]);
-  expect(() => upgradeComfyInputBindings("c", [c, { id: "up", kind: "comfy", x: 0, y: 0 }], [{ id: "pending", from: "up", to: "c" }], {})).toThrow("대응");
+  expect(media.map(item => [item.target?.node_id, item.comfySourceIndex])).toEqual([["2", undefined], ["1", undefined], ["3", undefined]]);
+  const pending = upgradeComfyInputBindings("c", [c, { id: "up", kind: "comfy", x: 0, y: 0 }], [{ id: "pending", from: "up", to: "c" }], {});
+  expect(pending.edges).toEqual([{ id: "pending", from: "up", to: "c", role: "ref" }]);
 });
 
 it("연결됐지만 미디어가 없거나 여러 개인 경우·번호가 범위를 벗어나면 실행하지 않는다", async () => {
@@ -267,7 +367,7 @@ it("명시 전환·미디어 점 끄기는 카드와 선을 Undo 한 번에 저�
     cfg: { paramExposed: ["6|text", "7|text", "8|seed"], params: c.comfyCfg!.params } }); });
   expect(error).not.toHaveBeenCalled();
   expect(current.cards[0].comfyCfg?.inputBindingVersion).toBe(1);
-  expect(current.edges.map(item => [item.comfyInput, item.comfySourceIndex])).toEqual([["2|image", 0], ["1|image", 1]]);
+  expect(current.edges.map(item => [item.comfyInput, item.comfySourceIndex])).toEqual([[undefined, undefined]]); // K7 자동 선 하나
   expect(current.cards[0].comfyCfg?.params?.some(param => param.key.endsWith("|image"))).toBe(false);
   expect(current.cards[0].comfyCfg?.paramValues).not.toHaveProperty("2|image");
   const converted = JSON.stringify(current);
@@ -282,7 +382,7 @@ it("명시 전환·미디어 점 끄기는 카드와 선을 Undo 한 번에 저�
   expect(current.edges).toEqual(reopened.edges);
   const beforeOff = JSON.stringify(current);
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "c", inputEdit: true, cfg: { paramExposed: ["1|image", "6|text", "7|text"], params: c.comfyCfg!.params } }); });
-  expect(current.edges.map(item => item.comfyInput)).toEqual(["1|image"]);
+  expect(current.edges).toEqual(reopened.edges); // 고정 점을 꺼도 K7 자동 선은 남는다.
   act(() => { session.undo(); });
   expect(JSON.stringify(current)).toBe(beforeOff);
   act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "c", workflow: { content, name: "replacement", nodeCount: 8 } }); });

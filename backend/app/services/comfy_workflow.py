@@ -173,7 +173,7 @@ def detect_slots(wf: dict, exposed=None) -> dict:
     if not isinstance(wf, dict) or not wf:
         raise ValueError("빈 JSON")
     exposed = _str_set(exposed) if not isinstance(exposed, set) else exposed
-    image_slots, video_slots, unknown_video_like = [], [], []
+    image_slots, video_slots, audio_slots, unknown_video_like = [], [], [], []
 
     for node_id, node in wf.items():
         if not isinstance(node, dict) or "class_type" not in node:
@@ -190,6 +190,9 @@ def detect_slots(wf: dict, exposed=None) -> dict:
                 "node_id": node_id, "title": title, "class_type": ct,
                 "field": "image", "current": inputs.get("image"),
             })
+        elif ct == "LoadAudio":
+            audio_slots.append({"node_id": node_id, "title": title, "class_type": ct,
+                                "field": "audio", "current": inputs.get("audio")})
         elif ct in VIDEO_PATH_CLASSES or ct in VIDEO_FILE_CLASSES:
             field = next((f for f in VIDEO_FIELD_CANDIDATES
                           if isinstance(inputs.get(f), str)), None)
@@ -226,7 +229,7 @@ def detect_slots(wf: dict, exposed=None) -> dict:
 
     # 조절 가능한 파라미터: 사용자가 노출(체크)한 것만. CURATED 는 라벨/choices 만 제공.
     # 이미지/영상 슬롯 필드는 별도 처리하므로 파라미터에서 제외한다.
-    slot_keys = {(s["node_id"], s["field"]) for s in (image_slots + video_slots)}
+    slot_keys = {(s["node_id"], s["field"]) for s in (image_slots + video_slots + audio_slots)}
     params = []
     for node_id, node in wf.items():
         curated = CURATED_PARAMS.get(node["class_type"]) or {}
@@ -245,7 +248,7 @@ def detect_slots(wf: dict, exposed=None) -> dict:
                 "fields": fields,
             })
 
-    return {"image_slots": image_slots, "video_slots": video_slots,
+    return {"image_slots": image_slots, "video_slots": video_slots, "audio_slots": audio_slots,
             "unknown_video_like": unknown_video_like, "node_count": len(wf),
             "params": params}
 
@@ -258,7 +261,7 @@ def param_candidates(wf: dict, exposed=None) -> list:
     exposed = _str_set(exposed) if not isinstance(exposed, set) else exposed
     slots = detect_slots(wf, exposed)
     slot_keys = {(s["node_id"], s["field"])
-                 for s in (slots["image_slots"] + slots["video_slots"])}
+                 for s in (slots["image_slots"] + slots["video_slots"] + slots["audio_slots"])}
     out = []
     for node_id, node in wf.items():
         ct = node["class_type"]

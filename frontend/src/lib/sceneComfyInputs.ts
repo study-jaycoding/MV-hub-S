@@ -11,6 +11,7 @@ import {
   sceneEdgeKey,
   comfyMediaSlots,
   comfyVisibleExposed,
+  comfyDeclaredKinds,
   resolveInputSourceId,
   type ComfyOutputsById,
 } from "./sceneEdges";
@@ -21,9 +22,10 @@ import { assetIdentity, isLiveProjectRef, type AssetReferenceIdentity } from "..
 import { sha256Js } from "./editShare";
 import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
+import { overLimitItems } from "./spotlightPromptConfig";
 
 export interface ComfyMediaInput extends AssetReferenceIdentity {
-  type: "image" | "video";
+  type: "image" | "video" | "audio";
   url: string;
   name: string;
   source_gen_id?: string | null;
@@ -207,13 +209,12 @@ function boundTextOf(id: string, map: Map<string, SceneCard>, edges: SceneEdge[]
   return values.some(value => value === undefined) ? undefined : values.filter(value => value?.trim()).join("\n");
 }
 
-/** 명시 편집 때만 부른다. 대응을 모르면 저장하지 않고 사용자가 연결을 정하게 한다. */
-export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>) {
+/** 명시 편집 때만 부른다. K7: 미디어는 자동 선 유지, 글만 목적 칸으로 전환한다. */
+export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], edges: SceneEdge[], _genData: Record<string, Generation>) {
   const map = new Map(cards.map(card => [card.id, card]));
   const card = map.get(cardId);
   if (!card?.comfyCfg) throw new Error("Comfy 카드를 찾을 수 없습니다");
   const cfg = { ...card.comfyCfg, inputBindingVersion: 1 as const, paramExposed: comfyVisibleExposed(card, map, edges) };
-  const slots = comfyMediaSlots(cfg), used = { image: 0, video: 0 };
   const textKeys = [...comfyTextDriveKeys(cfg.params, cfg.content)];
   const resolvedEdges = resolvePortEdges(map, edges);
   if (edges.some(edge => edge.to === cardId && map.get(edge.from)?.kind === "input" && !resolveInputSourceId(edge.from, map, edges)))
@@ -223,35 +224,36 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
   const converted: SceneEdge[] = [];
   for (const resolved of incoming) {
     const edge = edges.find(item => item.id === resolved.id)!;
-    if (resolveEdgeRole(resolved, map, {}, resolvedEdges) === "text") {
+    const source = map.get(resolved.from);
+    // K7: 출력 전 Comfy도 레퍼런스 선을 그대로 전환한다. 글 출력/글 선언이 있는 경우만 글로 본다.
+    const pendingComfy = source?.kind === "comfy" && !source.comfyCfg?.outputs?.length
+      && !comfyDeclaredKinds(source.comfyCfg?.content).text;
+    if (edge.role === "text" || (edge.role !== "ref" && !pendingComfy && resolveEdgeRole(resolved, map, {}, resolvedEdges) === "text")) {
       if (textKeys.some(key => converted.some(item => item.comfyInput === key)))
         throw new Error("옛 글 입력이 둘 이상입니다 — 한 목적 칸에 넣을 글을 하나로 정한 뒤 다시 편집하세요");
       for (const key of textKeys) converted.push({ ...edge, id: converted.some(item => item.id === edge.id) ? uid() : edge.id, comfyInput: key });
     } else {
-      const media = gatherComfyMedia(cardId, cards, edges.filter(item => item.to !== cardId || item.id === edge.id), genData, undefined, true);
-      if (!media.length) throw new Error("옛 미디어 입력의 대응을 아직 알 수 없습니다 — 입력을 준비하거나 선을 끊은 뒤 다시 편집하세요");
-      for (const [index, item] of media.entries()) {
-        const slot = slots.filter(port => port.type === item.type)[used[item.type]++];
-        if (!slot) throw new Error("옛 미디어 입력이 목적 칸보다 많아 전환하지 않았습니다");
-        converted.push({ ...edge, id: index ? uid() : edge.id, comfyInput: slot.key, comfySourceIndex: index });
-      }
+      const automatic = { ...edge, role: "ref" as const };
+      delete automatic.comfyInput;
+      delete automatic.comfySourceIndex;
+      converted.push(automatic);
     }
   }
   const valid = new Set(comfyInputPorts(cfg).map(port => port.key));
-  if (converted.some(edge => !valid.has(edge.comfyInput!)))
+  if (converted.some(edge => edge.comfyInput !== undefined && !valid.has(edge.comfyInput)))
     throw new Error("옛 입력의 목적 칸을 안전하게 전환할 수 없습니다 — 입력점을 다시 확인하세요");
   return { cfg, edges: [...edges.filter(edge => edge.to !== cardId), ...converted] };
 }
 
 // comfy 노드로 들어오는 레퍼런스/생성물/상류comfy/리스트를 이미지·영상 입력 슬롯 목록으로 수집(y→x 순).
-export function gatherComfyMedia(
+export function comfyMediaAssignment(
   comfyId: string,
   cards: SceneCard[],
   edges: SceneEdge[],
   genData: Record<string, Generation>,
   overlay?: ComfyOutputsById,
   strict = false,
-): ComfyMediaInput[] {
+) {
   const cardsById = new Map(cards.map((c) => [c.id, c] as const));
   const resolved = resolvePortEdges(cardsById, edges);
   const srcs = resolved
@@ -262,10 +264,17 @@ export function gatherComfyMedia(
   const cfg = cardsById.get(comfyId)?.comfyCfg;
   const bound = cfg?.inputBindingVersion === 1;
   const ports = bound ? comfyInputPorts(cfg) : [];
+  const slots = bound ? comfyMediaSlots(cfg) : [];
+  const rows = slots.map(slot => ({ ...slot, mode: "파일 그대로" as "파일 그대로" | "자동" | "고정", item: undefined as ComfyMediaInput | undefined }));
+  const automatic: ComfyMediaInput[] = [];
+  const extras: ComfyMediaInput[] = [];
+  const counts = { image: 0, video: 0, audio: 0 };
+  let error: string | undefined;
+  const fail = (message: string) => { error ??= message; };
   const out: ComfyMediaInput[] = [];
   const pushRef = (r: SceneRef) => {
     const mt = refMediaType(r);
-    if (mt === "audio") return; // 오디오는 image/video 슬롯 대상이 아님 — 제외
+    if (mt === "audio" && !bound) return; // 옛 요청은 소리를 보내지 않는다.
     // 원본 추종 판정은 URL 로 바꾸기 전의 원래 참조로 한다 — live 면 서버가 대조할 옛 내용 ID 를 싣지 않는다.
     const identity = isLiveProjectRef(r) ? { ...assetIdentity(r), asset_content_id: undefined } : assetIdentity(r);
     const url = refMediaSrc(r);
@@ -281,7 +290,7 @@ export function gatherComfyMedia(
     const url = raw ? refMediaSrc({ file_path: raw, type: a?.type || "image" }) : undefined;
     if (!url && strict && !bound) throw new Error("연결된 생성물 미디어를 아직 얻지 못했습니다");
     if (!url && !bound) return;
-    const type = a?.type === "video" ? "video" : "image";
+    const type = bound && a?.type === "audio" ? "audio" : a?.type === "video" ? "video" : "image";
     out.push({ ...(a ? assetIdentity(a) : {}), type, url: url || "", name: mediaFileName(url || "", type, out.length + 1), source_gen_id: gid });
   };
   const pushComfy = (card: SceneCard) => {
@@ -313,6 +322,7 @@ export function gatherComfyMedia(
         if (gc?.kind === "comfy") {
           const before = out.length;
           pushComfy(gc);
+          if (bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다");
           if (out.length > before || overlay) return;
         }
         pushGen(gc);
@@ -321,7 +331,10 @@ export function gatherComfyMedia(
         for (const cid of li.referenceCardIds) {
           const item = cardsById.get(cid);
           // 레퍼런스 + 생성물로 섞인 리스트(2026-10-22) — 생성물 항목은 생성물 리스트와 같게
-          if (item?.kind === "reference") (item.refs || []).forEach(pushRef);
+          if (item?.kind === "reference") {
+            if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다");
+            (item.refs || []).forEach(pushRef);
+          }
           else pushGenItem(item);
         }
       else if (li.kind === "generation")
@@ -329,16 +342,48 @@ export function gatherComfyMedia(
     }
     if (bound) {
       const items = out.splice(before);
-      const item = e.comfySourceIndex === undefined ? items.length === 1 ? items[0] : undefined : items[e.comfySourceIndex];
-      if (!port || !item?.url || item.type !== port.type) {
-        if (strict) throw new Error(`입력을 확인할 수 없습니다: ${e.comfyInput || "목적 칸 없음"} — 미디어 하나를 연결하세요`);
+      if (!e.comfyInput) {
+        if (resolveEdgeRole(e, cardsById, {}, resolved) === "text" && !items.length)
+          fail("글 입력에는 목적 칸이 필요합니다 — 글 입력점에 연결하세요");
+        if (!items.length || items.some(item => !item.url)) fail("연결된 미디어를 아직 얻지 못했습니다");
+        automatic.push(...items);
         continue;
       }
+      const item = e.comfySourceIndex === undefined ? items.length === 1 ? items[0] : undefined : items[e.comfySourceIndex];
+      const row = rows.find(row => row.key === e.comfyInput);
+      if (row) {
+        if (row.mode !== "파일 그대로") { fail(`입력 칸 ${row.label}에 선이 둘 이상 연결돼 있습니다`); continue; }
+        row.mode = "고정";
+        if (row.type === "image" || row.type === "video" || row.type === "audio") counts[row.type]++;
+      }
+      if (!port || !item?.url || item.type !== port.type) {
+        fail(`입력을 확인할 수 없습니다: ${e.comfyInput} — 미디어 하나를 연결하세요`);
+        continue;
+      }
+      if (!row) { fail(`입력 칸 ${port.label}을 찾을 수 없습니다`); continue; }
+      row.item = item;
       const [node_id, field] = port.key.split("|");
       out.push({ ...item, target: { node_id, field }, ...(e.comfySourceIndex !== undefined ? { comfySourceIndex: e.comfySourceIndex } : {}) });
     }
   }
-  return out;
+  for (const item of automatic) {
+    counts[item.type]++;
+    const row = rows.find(row => row.type === item.type && row.mode === "파일 그대로");
+    if (!row) { extras.push(item); continue; }
+    row.mode = "자동";
+    row.item = item;
+    const [node_id, field] = row.key.split("|");
+    out.push({ ...item, target: { node_id, field } });
+  }
+  const limits = { image: slots.filter(slot => slot.type === "image").length, video: slots.filter(slot => slot.type === "video").length, audio: slots.filter(slot => slot.type === "audio").length };
+  const over = bound ? overLimitItems(counts, limits) : null;
+  const overflowReason = over?.map(item => `${item.label} ${item.count}/${item.max}`).join(" · ");
+  if (strict && (overflowReason || error)) throw new Error(overflowReason || error);
+  return { media: out, rows, extras, counts, over, error, overflowReason };
+}
+
+export function gatherComfyMedia(comfyId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>, overlay?: ComfyOutputsById, strict = false): ComfyMediaInput[] {
+  return comfyMediaAssignment(comfyId, cards, edges, genData, overlay, strict).media;
 }
 
 // 연결된 텍스트로 노출된 text 파라미터를 구동 — 텍스트가 연결돼 있으면(빈 값이어도) 모든 text 타입 파라미터를
@@ -393,11 +438,13 @@ export function prepareSceneComfyInputs(
     const seen = new Set<string>();
     const resolvedEdges = resolvePortEdges(map, edges);
     for (const edge of edges.filter(item => item.to === cardId)) {
-      const port = ports.find(item => item.key === edge.comfyInput);
+      const port = ports.find(item => item.key === (edge.comfyInput ?? ""));
       if (!port) throw new Error("이어진 입력의 목적 칸이 없습니다 — 입력점을 다시 연결하세요");
-      if (seen.has(port.key)) throw new Error(`입력 칸 ${port.label}에 선이 둘 이상 연결돼 있습니다`);
-      seen.add(port.key);
-      const resolved = resolvedEdges.find(item => item.id === edge.id);
+      if (port.type !== "auto" && seen.has(port.key)) throw new Error(`입력 칸 ${port.label}에 선이 둘 이상 연결돼 있습니다`);
+      if (port.type !== "auto") seen.add(port.key);
+      const sourceId = resolveInputSourceId(edge.from, map, edges);
+      const resolved = resolvedEdges.find(item => item.id === edge.id)
+        || (port.type === "auto" && sourceId ? resolvedEdges.find(item => sceneEdgeKey(item) === sceneEdgeKey({ ...edge, from: sourceId })) : undefined);
       if (!resolved) throw new Error(`입력을 찾을 수 없습니다: ${port.label}`);
       const source = map.get(resolved.from);
       if (!source) throw new Error(`입력을 찾을 수 없습니다: ${port.label}`);

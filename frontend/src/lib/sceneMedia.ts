@@ -40,8 +40,8 @@ export function refMediaType(r: SceneRef): "image" | "video" | "audio" {
 }
 
 // URL/이름에서 확장자를 뽑고, 없으면 타입 기본값(png/mp4). ComfyUI 가 파일종류를 알도록 이름에 확장자를 붙인다.
-export function mediaFileName(nameOrUrl: string, type: "image" | "video", idx: number): string {
+export function mediaFileName(nameOrUrl: string, type: "image" | "video" | "audio", idx: number): string {
   const m = /\.([a-z0-9]{2,4})(?:\?|#|$)/i.exec(nameOrUrl);
-  const ext = m ? m[1].toLowerCase() : type === "video" ? "mp4" : "png";
+  const ext = m ? m[1].toLowerCase() : type === "audio" ? "wav" : type === "video" ? "mp4" : "png";
   return `${type}${idx}.${ext}`;
 }

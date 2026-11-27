@@ -210,6 +210,59 @@ class UploadNameCollisionTests(unittest.TestCase):
 
 
 class InputBindingTests(unittest.TestCase):
+    def test_load_audio_detection_upload_injection_and_evidence_keep_other_slots(self):
+        wf = self.workflow()
+        wf["6"] = {"class_type": "LoadAudio", "inputs": {"audio": "original.wav"}}
+        wf["7"] = {"class_type": "LoadAudio", "inputs": {"audio": "untouched.wav"}}
+        slots = comfy.comfy_workflow.detect_slots(wf, {"6|audio"})
+        self.assertEqual([(slot["node_id"], slot["field"]) for slot in slots["audio_slots"]], [("6", "audio"), ("7", "audio")])
+        self.assertNotIn("6|audio", [param["key"] for param in slots["params"]])
+        self.assertNotIn("6|audio", [param["key"] for param in comfy.comfy_workflow.param_candidates(wf)])
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "voice.wav"
+            source.write_bytes(b"audio bytes")
+            with mock.patch.object(comfy.comfy_client, "upload_file", return_value="mvhub/voice.wav") as upload, \
+                 mock.patch.object(comfy, "_archive_input", return_value=source) as archive, \
+                 mock.patch.object(comfy, "_prune_node") as prune:
+                result = comfy._inject_media_files({"cloud": False}, wf, [self.entry("6", "audio", "audio")],
+                                                  [comfy._MediaUpload("voice.wav", source, 11)], "", "full-audio-job-id", 1)
+            self.assertEqual(upload.call_args.args[1], "full-audio-job-id-0-voice.wav")
+            self.assertEqual(archive.call_args.args[2], "audio")
+            self.assertEqual(archive.call_args.args[3]["node_id"], "6")
+            self.assertEqual(wf["6"]["inputs"]["audio"], "mvhub/voice.wav")
+            self.assertEqual(wf["7"]["inputs"]["audio"], "untouched.wav")
+            self.assertEqual(result["audios"], 1)
+            self.assertEqual(result["audio_slots"], 2)
+            self.assertEqual(wf["1"], self.workflow()["1"])
+            prune.assert_not_called()
+
+    def test_audio_cloud_and_wrong_kind_rejected_before_any_upload(self):
+        wf = self.workflow()
+        wf["6"] = {"class_type": "LoadAudio", "inputs": {"audio": "original.wav"}}
+        for cloud, kind in ((True, "audio"), (False, "image")):
+            with self.subTest(cloud=cloud, kind=kind), mock.patch.object(comfy.comfy_client, "upload_file") as upload, \
+                 self.assertRaises(comfy.HTTPException) as error:
+                comfy._validate_media_targets(wf, [self.entry("1"), self.entry("6", "audio", kind)], 2, {"cloud": cloud}, "")
+            self.assertEqual(error.exception.status_code, 400)
+            upload.assert_not_called()
+
+    def test_audio_unverified_only_untouched_and_legacy_excludes_audio(self):
+        for bound in (True, False):
+            wf = self.workflow()
+            wf["6"] = {"class_type": "LoadAudio", "inputs": {"audio": "injected.wav"}}
+            wf["7"] = {"class_type": "LoadAudio", "inputs": {"audio": "original.wav"}}
+            evidence = [{"slot": {"node_id": "6", "field": "audio"}, "type": "audio"}]
+            settings = {"comfy_target": "local", "comfy_url": "http://127.0.0.1:8188", "comfy_input_dir": "", "comfy_api_key": ""}
+            if bound:
+                settings["_input_binding_version"] = 1
+            with mock.patch.dict(comfy._RUN_JOBS, {"job": {"identity": mock.Mock(), "input_evidence": evidence}}, clear=True), \
+                 mock.patch.object(comfy, "_inject_media_files"), mock.patch.object(comfy, "_new_run_record", return_value={}), \
+                 mock.patch.object(comfy.run_journal, "admit", side_effect=OSError("stop before submit")) as admit, \
+                 self.assertRaises(comfy.HTTPException):
+                comfy._run_comfy_job_impl("job", wf, {}, [], [], settings)
+            audio = [slot for slot in admit.call_args.args[0]["comfy_unverified_input_slots"] if slot["type"] == "audio"]
+            self.assertEqual(audio, [{"node_id": "7", "field": "audio", "type": "audio"}] if bound else [])
+
     def workflow(self):
         return {
             "1": {"class_type": "LoadImage", "inputs": {"image": "original-1.png"}},

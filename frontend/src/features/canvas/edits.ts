@@ -131,9 +131,9 @@ export function applyCanvasEdit(
         const source = byId.get(from), target = byId.get(to);
         if (!source || !target || !canConnect(source, target, byId, [...edges, ...additions])) continue;
         const bound = target.kind === "comfy" && target.comfyCfg?.inputBindingVersion === 1;
-        const comfyInput = bound ? selectComfyInput(source, target, byId, edges, command.comfyInput) : undefined;
-        if (bound && (!comfyInput || [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput))) continue;
-        const binding = bound ? { comfyInput, ...(command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};
+        const comfyInput = bound ? selectComfyInput(source, target, byId, [...edges, ...additions], command.comfyInput) : undefined;
+        if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput)))) continue;
+        const binding = bound ? { ...(comfyInput ? { comfyInput } : { role: "ref" as const }), ...(comfyInput && command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};
         const key = sceneEdgeKey({ from, to, ...binding });
         if (seen.has(key)) continue;
         const role = command.role && source.kind === "input" && !resolveInputSourceId(from, byId, edges) ? command.role : undefined;

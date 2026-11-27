@@ -1369,7 +1369,7 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
     except (ValueError, TypeError) as error:
         raise HTTPException(400, f"워크플로우 파싱 실패: {error}") from error
     known = {(slot["node_id"], slot["field"]): (kind, slot)
-             for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"])) for slot in group}
+             for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"]), ("audio", slots["audio_slots"])) for slot in group}
     selected, seen = [], set()
     for entry in meta:
         destination = entry.get("target") if isinstance(entry, dict) else None
@@ -1388,6 +1388,8 @@ def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, inpu
         if "source_index" in entry and (type(entry["source_index"]) is not int or entry["source_index"] < 0):
             raise HTTPException(400, "미디어 항목 번호 형식이 아닙니다")
         slot = found[1]
+        if found[0] == "audio" and target["cloud"]:
+            raise HTTPException(400, "Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요")
         if slot.get("mode") == "path" and (target["cloud"] or not input_dir):
             raise HTTPException(400, "경로형 영상 입력은 로컬 ComfyUI input 폴더 설정이 필요합니다")
         seen.add(key)
@@ -1425,11 +1427,17 @@ def _inject_media_files(
         for entry, slot in zip(uploads, selected):
             if entry.metadata["type"] == "image":
                 _fill_images(target, wf, [slot], [entry], job_id)
+            elif entry.metadata["type"] == "audio":
+                # ComfyUI /upload/image는 파일 바이트를 그대로 저장하고 LoadAudio는 그 경로를 읽는다.
+                source = _archive_input(job_id, entry, "audio", slot)
+                name = comfy_client.upload_file(target, entry.filename, source)
+                wf[slot["node_id"]]["inputs"][slot["field"]] = name
             else:
                 _fill_videos(target, wf, [slot], [entry], input_dir, job_id)
         return {"images": sum(entry["type"] == "image" for entry in meta),
                 "videos": sum(entry["type"] == "video" for entry in meta),
-                "image_slots": len(slots["image_slots"]), "video_slots": len(slots["video_slots"])}
+                "audios": sum(entry["type"] == "audio" for entry in meta),
+                "image_slots": len(slots["image_slots"]), "video_slots": len(slots["video_slots"]), "audio_slots": len(slots["audio_slots"])}
     images: list[_MediaUpload] = []
     videos: list[_MediaUpload] = []
     for i, entry in enumerate(uploads):
@@ -1621,7 +1629,7 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     target = comfy_client.make_target(settings)
     if settings.get("_input_binding_version") == 1 and isinstance(pvals, dict):
         slots = comfy_workflow.detect_slots(wf, set())
-        media_keys = {f"{slot['node_id']}|{slot['field']}" for slot in slots["image_slots"] + slots["video_slots"]}
+        media_keys = {f"{slot['node_id']}|{slot['field']}" for slot in slots["image_slots"] + slots["video_slots"] + slots["audio_slots"]}
         pvals = {key: value for key, value in pvals.items() if key not in media_keys}
     _inject_params(wf, pvals if isinstance(pvals, dict) else {}, lambda: comfy_client.get_object_info(target))
 
@@ -1655,7 +1663,8 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     slots = comfy_workflow.detect_slots(wf, set())
     record["comfy_unverified_input_slots"] = [
         {"node_id": slot["node_id"], "field": slot["field"], "type": kind}
-        for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"])) for slot in group
+        for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"]),
+                            ("audio", slots["audio_slots"] if settings.get("_input_binding_version") == 1 else [])) for slot in group
         if (slot["node_id"], slot["field"]) not in known_slots
     ]
     if record.get("canvas_attempt_id"):

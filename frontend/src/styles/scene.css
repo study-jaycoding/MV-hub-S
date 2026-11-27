@@ -1043,6 +1043,10 @@
 .scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
+.scene-comfynode-input { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 6px 0; align-items: center; }
+.scene-comfynode-input > span:nth-child(2) { overflow-wrap: anywhere; }
+.scene-comfynode-input small { color: var(--text-muted); white-space: nowrap; }
+.scene-comfynode-input.excess, .scene-comfynode-input.excess small { color: #ff7373; }
 /* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). 아래 줄은 '안에서 고친 값' 이 있을 때만. */
 .scene-comfynode-paramrow { display: flex; align-items: center; gap: 6px; min-height: 24px; flex-wrap: wrap; }
 .scene-comfynode-gear[aria-expanded="true"] { border-color: var(--pc); color: var(--pc); }

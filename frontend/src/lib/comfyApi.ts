@@ -21,7 +21,7 @@ const RUN_POLL_NET_TOLERANCE = 40; // 상태 폴링의 '일시적' 네트워크 
 export interface ComfyRunMedia extends AssetReferenceIdentity {
   target?: { node_id: string; field: string };
   comfySourceIndex?: number;
-  type: "image" | "video";
+  type: "image" | "video" | "audio";
   name: string;
   blob: Blob;
   source_url?: string;
@@ -63,6 +63,7 @@ export interface ComfyParseResult {
   slots: {
     image_slots: { node_id: string; title: string; class_type: string; field: string; current: unknown }[];
     video_slots: { node_id: string; title: string; class_type: string; field: string; current: unknown; mode: string }[];
+    audio_slots?: { node_id: string; title: string; class_type: string; field: string; current: unknown }[];
     unknown_video_like: { node_id: string; class_type: string; inputs: string[] }[];
     node_count: number;
     params: { node_id: string; title: string; fields: unknown[] }[];
@@ -85,7 +86,7 @@ export interface ComfyRunResult {
 // Comfy 출력 → '내 작업' 저장 요청/응답.
 export interface ComfySaveRef extends AssetReferenceIdentity {
   url: string;
-  type: "image" | "video";
+  type: "image" | "video" | "audio";
   source_gen_id?: string | null;
   name?: string | null;
   source_url?: string | null;

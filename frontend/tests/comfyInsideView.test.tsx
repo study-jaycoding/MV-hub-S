@@ -76,6 +76,43 @@ async function mount(scene = initial) {
 }
 const inside = () => view.container.querySelector(".comfy-inside");
 const enter = () => click(button(view.container, "IN"));
+
+it("K6 창 '입력' 줄 = 실행 배정 · 조절 칸 0개도 열리고 소리·파일 그대로·빨간 남음을 보인다", async () => {
+  const mediaContent = JSON.stringify({
+    "1": { class_type: "LoadImage", inputs: { image: "original.png" } },
+    "2": { class_type: "LoadAudio", inputs: { audio: "original.wav" } },
+    "3": { class_type: "LoadVideo", inputs: { file: "original.mp4" } },
+  });
+  const source: SceneCard = { id: "r", kind: "reference", x: -300, y: 0, refs: [
+    { type: "audio", file_path: "/media/voice.wav" }, { type: "image", file_path: "/media/photo.png" },
+    { type: "audio", file_path: "/media/extra.wav" },
+  ] };
+  const value: Scene = { ...initial, cards: [{ ...card, comfyCfg: { content: mediaContent, inputBindingVersion: 1, params: [] } }, source],
+    edges: [{ id: "auto", from: "r", to: "comfy", role: "ref" }] };
+  await mount(value);
+  const gear = view.container.querySelector<HTMLElement>(".scene-comfynode-gear")!;
+  expect(gear.getAttribute("aria-label")).toBe("조절 칸 0 · 입력 3");
+  click(gear);
+  const { comfyMediaAssignment } = await import("../src/lib/sceneComfyInputs");
+  const assignment = comfyMediaAssignment("comfy", value.cards, value.edges, {});
+  const pop = view.container.querySelector(".scene-comfynode-pop")!;
+  expect(pop.textContent).toContain("입력");
+  expect(pop.textContent).toContain("조절 칸");
+  for (const row of assignment.rows) {
+    const line = pop.querySelector(`[data-input-key="${row.key}"]`)!;
+    expect(line.textContent).toContain(row.mode);
+    expect(line.textContent).toContain(row.item?.name || "original.mp4");
+  }
+  expect(pop.querySelector(".excess")?.textContent).toContain("남음");
+  expect(pop.querySelector(".excess")?.textContent).toContain(assignment.extras[0].name);
+  act(() => {
+    view.container.querySelector('.scene-card[data-id="comfy"]')!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  expect(view.container.querySelector(".ref-over-line")?.textContent).toContain("오디오 2/1");
+  expect(view.container.querySelector<HTMLButtonElement>(".scene-cardgen-go")?.disabled).toBe(false);
+});
 function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = window) {
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
@@ -93,7 +130,7 @@ it("조절 칸은 머리줄 ⚙ · 올리면 카드 밑에 잠깐 뜨고 · 누�
   expect(outer.querySelector(".scene-comfynode-param")).toBeNull(); // 카드 안엔 칸 줄이 없다
   expect(outer.querySelector(".scene-comfynode-paramrow")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
   expect(gear().textContent).toBe("⚙");
-  expect(gear().getAttribute("aria-label")).toBe("조절 칸 1");
+  expect(gear().getAttribute("aria-label")).toBe("조절 칸 1 · 입력 0"); // K6 창 제목과 같은 개수
   hover(outer, true); await wait(220);
   expect(pop()).not.toBeNull();
   expect(pop()!.classList.contains("pinned")).toBe(false);
@@ -164,7 +201,7 @@ it("카드 밑 묶음 — Generate 막대는 제 크기, 조절 칸 창은 막�
   expect(sceneCss).not.toMatch(/\.scene-cardgen-bar\.comfy/);
 });
 
-it("조절 칸이 0개면 머리줄에 ⚙ 가 없다(Jay 11-27)", async () => {
+it("조절 칸과 미디어 칸이 모두 0개면 머리줄에 ⚙ 가 없다(K6)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, params: [] } }] });
   const head = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-actions')!;
   expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "↻"]);

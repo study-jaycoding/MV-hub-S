@@ -21,7 +21,7 @@ import {
   comfyInputPorts,
   comfyPortDelta,
 } from "../../../lib/sceneEdges";
-import { driveTextParams, gatherComfyMedia, hasTextConnection } from "../../../lib/sceneComfyInputs";
+import { comfyMediaAssignment, driveTextParams, gatherComfyMedia, hasTextConnection } from "../../../lib/sceneComfyInputs";
 import { isComfyRunning } from "../../../lib/sceneComfyRunningStore";
 import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
@@ -152,6 +152,9 @@ export function ComfyCard({
   const isRunning = runtimeRunning ?? (isComfyRunning(card.id, runningScope) || runningLocal || st === "running");
   const params = cfg?.params || [];
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
+  const assignment = useMemo(() => comfyMediaAssignment(card.id, cards, edges, genData), [card.id, cards, edges, genData]);
+  const inputCount = assignment.rows.length;
+  const hasControls = params.length > 0 || inputCount > 0 || assignment.extras.length > 0;
   const fileValues = useMemo(() => comfyFileValues(workflow), [workflow]);
   const values = { ...fileValues, ...cfg?.paramValues };
   const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, cfg?.paramExposed).length;
@@ -175,7 +178,7 @@ export function ComfyCard({
       state === "hover" && !popRef.current?.contains(document.activeElement) ? "closed" : state), 300);
   };
   const togglePin = () => { window.clearTimeout(popTimer.current); setParamsPop((state) => state === "pinned" ? "closed" : "pinned"); };
-  const popOpen = params.length > 0 && paramsPop !== "closed";
+  const popOpen = hasControls && paramsPop !== "closed";
   // 텍스트가 '연결'돼 있으면(내용 유무 무관) 노출된 text 파라미터 입력칸을 비활성화하고, 연결된
   //  텍스트(라이브)를 표시한다. 실행 시 그 값이 자동 주입된다(내가 텍스트 노드에 적으면 그대로 반영).
   // 이 워크플로가 받을 수 있는 '텍스트 입력' 필드(Text Multiline 등) — 연결 무관. model·resolution 등
@@ -203,17 +206,21 @@ export function ComfyCard({
   //  ★출력을 '내 작업' 생성물로 저장한 노드(genIds 보유)는 생성물색(lane 없음=기본, 생성카드와 동일).
   const odk = useMemo(() => comfyDeclaredKinds(cfg?.content), [cfg?.content]);
   const inputMediaCounts = useMemo(() => {
-    const counts = { image: 0, video: 0 };
+    if (bound) return assignment.counts;
+    const counts = { image: 0, video: 0, audio: 0 };
     for (const media of gatherComfyMedia(card.id, cards, edges, genData)) {
       if (media.type === "image") counts.image += 1;
       else if (media.type === "video") counts.video += 1;
     }
     return counts;
-  }, [card.id, cards, edges, genData]);
+  }, [bound, assignment, card.id, cards, edges, genData]);
   // 연결한 그림·영상이 워크플로 입력 칸보다 많으면 막대 밑에 한 줄(넘칠 때만, Jay 11-27) — 서버가 같은 규칙으로 실행을 거절한다
   const mediaOver = useMemo(
-    () => (cfg?.content ? overLimitItems(inputMediaCounts, comfyMediaSlotCounts(workflow)) : null),
-    [cfg?.content, inputMediaCounts, workflow],
+    () => {
+      const { image, video } = comfyMediaSlotCounts(workflow);
+      return bound ? assignment.over : cfg?.content ? overLimitItems(inputMediaCounts, { image, video }) : null;
+    },
+    [bound, assignment, cfg?.content, inputMediaCounts, workflow],
   );
   const hasSavedGen = !!(card.genIds?.length || card.genId);
   const outLane = hasSavedGen
@@ -236,7 +243,7 @@ export function ComfyCard({
       >
         📂 API
       </button>
-      <div className="scene-card-inner scene-comfynode" onMouseEnter={params.length ? popIn : undefined} onMouseLeave={params.length ? popOut : undefined}>
+      <div className="scene-card-inner scene-comfynode" onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
         {!cfg?.content ? (
           <div
             className="scene-comfynode-empty"
@@ -290,10 +297,10 @@ export function ComfyCard({
                 >
                   P
                 </button>
-                {params.length > 0 && (
+                {hasControls && (
                   <button
                     className="scene-comfynode-act scene-comfynode-gear"
-                    aria-label={`조절 칸 ${params.length}`}
+                    aria-label={`조절 칸 ${params.length} · 입력 ${inputCount}`}
                     aria-expanded={paramsPop !== "closed"}
                     title="조절 칸 — 올리면 잠깐 보이고, 누르면 고정"
                     onMouseDown={stop}
@@ -320,10 +327,11 @@ export function ComfyCard({
               </span>
             </div>
             {/* 연결된 입력 미리 보기 — 그래프가 그대로면 선택/마퀴 렌더에서 다시 수집하지 않는다. */}
-            {inputMediaCounts.image || inputMediaCounts.video || textDriven ? (
+            {inputMediaCounts.image || inputMediaCounts.video || inputMediaCounts.audio || textDriven ? (
               <div className="scene-comfynode-inputs">
                 입력 {inputMediaCounts.image ? `🖼×${inputMediaCounts.image}` : ""}{" "}
                 {inputMediaCounts.video ? `🎬×${inputMediaCounts.video}` : ""}
+                {inputMediaCounts.audio ? `🔊×${inputMediaCounts.audio}` : ""}
                 {textDriven ? " 🔗text" : ""}
               </div>
             ) : null}
@@ -575,7 +583,7 @@ export function ComfyCard({
             if (!event.currentTarget.contains(event.relatedTarget) && !popHover.current) setParamsPop((state) => state === "hover" ? "closed" : state);
           }}>
           <div className="scene-comfynode-pophd">
-            <b>조절 칸 {params.length}</b>
+            <b>조절 칸 {params.length} · 입력 {inputCount}</b>
             <button aria-pressed={paramsPop === "pinned"} aria-label="조절 칸 고정"
               title={paramsPop === "pinned" ? "고정됨 — 누르면 풂" : "고정 — 마우스를 떼도 남음"}
               onClick={(event) => { event.stopPropagation(); togglePin(); }}>⚙</button>
@@ -584,6 +592,18 @@ export function ComfyCard({
             )}
           </div>
           <div className="scene-comfynode-params">
+            {(inputCount > 0 || assignment.extras.length > 0) && <>
+              <b>입력</b>
+              {assignment.rows.map(row => <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
+                <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} #{row.key.split("|")[0]}</span>
+                <span title={row.item?.name || row.label}>{row.item?.name || (row.mode === "고정" ? "입력 준비 필요" : String(fileValues[row.key] ?? ""))}</span>
+                <small>{row.mode}</small>
+              </div>)}
+              {assignment.extras.map((item, index) => <div key={index} className="scene-comfynode-input excess">
+                <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"}</span><span>{item.name}</span><small>남음</small>
+              </div>)}
+              <b>조절 칸</b>
+            </>}
             {params.map((p) => {
               const v = values[p.key];
               return (

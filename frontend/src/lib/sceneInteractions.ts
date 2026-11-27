@@ -325,9 +325,9 @@ export function buildSelectedConnections(
     }
 
     const bound = to.kind === "comfy" && to.comfyCfg?.inputBindingVersion === 1;
-    const comfyInput = bound ? selectComfyInput(from, to, byId, edges) : undefined;
-    if (bound && (!comfyInput || [...edges, ...additions].some(edge => edge.to === to.id && edge.comfyInput === comfyInput))) continue;
-    const binding = comfyInput ? { comfyInput } : {};
+    const comfyInput = bound ? selectComfyInput(from, to, byId, [...edges, ...additions]) : undefined;
+    if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to.id && edge.comfyInput === comfyInput)))) continue;
+    const binding = comfyInput ? { comfyInput } : bound ? { role: "ref" as const } : {};
     const key = sceneEdgeKey({ from: from.id, to: to.id, ...binding });
     if (existing.has(key)) continue;
     existing.add(key);

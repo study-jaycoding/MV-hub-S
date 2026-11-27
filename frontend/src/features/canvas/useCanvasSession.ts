@@ -121,7 +121,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         if (cfg?.inputBindingVersion === 1 || command.cfg.inputBindingVersion === 1) {
           const exposed = command.cfg.paramExposed || cfg?.paramExposed || [];
           const ports = comfyInputPorts({ ...cfg, ...command.cfg, paramExposed: exposed });
-          links = links.filter(edge => edge.to !== cardId || ports.some(port => port.key === edge.comfyInput));
+          links = links.filter(edge => edge.to !== cardId || ports.some(port => port.key === (edge.comfyInput ?? "")));
           reflect({ ...snapshot(), edges: links });
         }
         if (cfg && command.cfg.params && comfyTextDriveKeys(cfg.params, cfg.content).size

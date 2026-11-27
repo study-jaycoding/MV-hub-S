@@ -69,6 +69,7 @@ export interface SceneComfyExecutorDependencies {
   randomizeContent: typeof randomizeWorkflowSeeds;
   randomizeParams: typeof randomizeExposedSeedParams;
   origin: typeof comfyApi.canvasOrigin;
+  settings: typeof comfyApi.settings;
 }
 
 const defaultDependencies: SceneComfyExecutorDependencies = {
@@ -77,6 +78,7 @@ const defaultDependencies: SceneComfyExecutorDependencies = {
   randomizeContent: randomizeWorkflowSeeds,
   randomizeParams: randomizeExposedSeedParams,
   origin: () => comfyApi.canvasOrigin(),
+  settings: () => comfyApi.settings(),
 };
 
 export class SceneComfyRunSupersededError extends Error {
@@ -187,6 +189,8 @@ export async function executeSceneComfy(
     options.overlay,
     canvas ? initialScene?.comfyCardRuns || {} : undefined,
   );
+  if (bound && initialInputs.media.some(item => item.type === "audio") && (await deps.settings()).comfy_target === "cloud")
+    throw new Error("Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요");
   const media: ComfyRunMedia[] = [];
   for (const item of initialInputs.media) {
     assertRunCurrent(options);
@@ -194,7 +198,7 @@ export async function executeSceneComfy(
     if (!blob) throw new Error(`입력을 불러오지 못했습니다: ${item.name}`);
     media.push({ ...assetIdentity(item), type: item.type, name: item.name, blob,
       ...(item.target ? { target: item.target } : {}), ...(item.comfySourceIndex !== undefined ? { comfySourceIndex: item.comfySourceIndex } : {}),
-      source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
+      source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "audio" ? "@Audio" : item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
   }
 
   // 큰 입력을 받는 동안 교체됐다면 유료/장시간 API 호출 자체를 시작하지 않는다.
