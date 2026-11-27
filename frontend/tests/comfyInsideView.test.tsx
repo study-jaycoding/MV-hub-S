@@ -61,6 +61,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("3A readOnly displays the submitted large integer without rounding and cannot edit it", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const edit = vi.fn(), raw = '{"1":{"class_type":"Source","inputs":{"seed":9007199254740993}}}';
+  act(() => view.root.render(<ComfyInsideView sceneName="Record" workflowName="wf" content={raw} metadata={{}}
+    readOnly flushRef={{ current: null }} onEdit={edit} onRole={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect(view.container.textContent).toContain("9007199254740993");
+  const value = [...view.container.querySelectorAll<HTMLButtonElement>(".comfy-inside-value")].find(item => item.textContent === "9007199254740993");
+  expect(value?.disabled).toBe(true);
+  expect(edit).not.toHaveBeenCalled();
+});
+
 async function mount(scene = initial) {
   const { SceneBoard } = await import("../src/components/scene/SceneBoard");
   function Host() {

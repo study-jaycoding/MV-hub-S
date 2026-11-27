@@ -59,6 +59,7 @@ import {
 import { KEY_COLORS } from "./lib/appConstants";
 import { useCanvasGenerationLinks } from "./lib/useCanvasGenerationLinks";
 import { useCanvasComfyRuns } from "./lib/useCanvasComfyRuns";
+import { buildComfyRunScene } from "./lib/sceneComfyLibrary";
 import { canvasTarget, type CanvasWriteReceipt } from "./features/canvas/api";
 import { useSceneGenerationSubmission } from "./lib/useSceneGenerationSubmission";
 import { useMcpCanvasTasks } from "./lib/mcpCanvasTasks";
@@ -3009,6 +3010,7 @@ export default function App() {
                 </div>
               }>
               <SceneBoard
+                workspaceContext={workspaceContext}
                 comfyDocument={canvasDocument}
                 authKey={libraryAuthKey}
                 authReady={authReady}
@@ -3422,6 +3424,14 @@ export default function App() {
         onInfoOpenCanvas={(g) => {
           setInfo(null);
           onShowHistory(g);
+        }}
+        onInfoOpenComfyCanvas={(g, workflow) => {
+          if (canvasIsElsewhere()) return;
+          if (!importSceneSnapshot(buildComfyRunScene(g, workflow))) return;
+          setInfo(null);
+          setSceneBinding(null);
+          setSceneSelGens([]);
+          navTab("compose");
         }}
         onRecoveryRequeue={onRecoveryRequeue}
         onOpenInBoardFromPreview={onOpenInBoardFromPreview}

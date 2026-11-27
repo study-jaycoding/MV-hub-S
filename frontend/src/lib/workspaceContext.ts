@@ -72,7 +72,11 @@ export function isGenerationWorkspaceReady(context: WorkspaceContext): boolean {
 }
 
 export function sameWorkspace(a: WorkspaceContext, b: WorkspaceContext): boolean {
-  return a.scope === b.scope && a.id === b.id;
+  return a.scope === b.scope && (a.scope !== "team" || (a.id?.trim() || null) === (b.id?.trim() || null));
+}
+
+export function workspaceMismatch(a: WorkspaceContext, b: WorkspaceContext): boolean {
+  return a.scope !== "unknown" && b.scope !== "unknown" && !sameWorkspace(a, b);
 }
 
 /**

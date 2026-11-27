@@ -374,7 +374,8 @@ it("K3 로컬 소리는 Blob·@Audio 역할·직렬화 target까지 보존하고
   const legacy = audioTarget(); delete legacy.comfyCfg!.inputBindingVersion;
   run.mockClear(); fetchMedia.mockClear(); settings.mockClear();
   await executeSceneComfy(runOptions([legacy, audio], [autoEdge]), { run, fetchMedia, settings });
-  expect(run.mock.calls[0]).toHaveLength(3);
+  expect(run.mock.calls[0]).toEqual([audioContent, legacy.comfyCfg!.paramValues, [], undefined, undefined, undefined,
+    { workspace: { scope: "unknown", id: null, name: null }, editedKeys: ["6|text", "7|text", "8|seed"], isCurrent: expect.any(Function) }]);
   expect(run.mock.calls[0][2]).toEqual([]);
   expect(fetchMedia).not.toHaveBeenCalled(); expect(settings).not.toHaveBeenCalled();
 });
@@ -518,7 +519,8 @@ it("미디어 0개는 파일값을 유지하고 Blob부터 직렬화까지 목�
   const run = vi.fn<typeof comfyApi.run>().mockResolvedValue({ outputs: [], prompt_id: "p" });
   const fetchMedia = vi.fn(async () => new Blob(["bytes"]));
   await executeSceneComfy(runOptions([target()], []), { run, fetchMedia });
-  expect(run.mock.calls[0]).toEqual([content, target().comfyCfg!.paramValues, [], undefined, undefined, 1]);
+  expect(run.mock.calls[0]).toEqual([content, target().comfyCfg!.paramValues, [], undefined, undefined, 1,
+    { workspace: { scope: "unknown", id: null, name: null }, editedKeys: ["6|text", "7|text", "8|seed"], isCurrent: expect.any(Function) }]);
   const boundMedia = await executeSceneComfy(runOptions([target(), ref], [edge("2|image", "r", 0)]), { run, fetchMedia });
   expect(boundMedia.inputSnapshot.media[0]).toMatchObject({ target: { node_id: "2", field: "image" }, comfySourceIndex: 0 });
   expect(run.mock.calls[1][2]![0]).toMatchObject({ target: { node_id: "2", field: "image" }, comfySourceIndex: 0, blob: expect.any(Blob) });
@@ -548,7 +550,9 @@ it("옛 카드 실행 요청에는 목적·버전·선택 항목을 새로 붙�
   const run = vi.fn<typeof comfyApi.run>().mockResolvedValue({ outputs: [], prompt_id: "p" });
   setHubFeatures([]);
   await executeSceneComfy(runOptions(cards, edges), { run, fetchMedia: async () => new Blob(["b"]) });
-  expect(run.mock.calls[0]).toHaveLength(3);
+  expect(run.mock.calls[0]).toHaveLength(7);
+  expect(run.mock.calls[0].slice(3)).toEqual([undefined, undefined, undefined,
+    { workspace: { scope: "unknown", id: null, name: null }, editedKeys: ["8|seed"], isCurrent: expect.any(Function) }]);
   expect(run.mock.calls[0][1]).toMatchObject({ "6|text": "linked", "7|text": "linked" });
   expect(run.mock.calls[0][2]![0]).not.toHaveProperty("target");
   expect(run.mock.calls[0][2]![0]).not.toHaveProperty("comfySourceIndex");

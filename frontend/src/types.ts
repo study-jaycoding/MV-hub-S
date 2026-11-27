@@ -20,6 +20,18 @@ export interface WorkspaceContext {
   name: string | null;
 }
 
+export interface ComfyRunRecord {
+  v: number;
+  run_id: string;
+  target: "local" | "cloud";
+  prompt_id: string | null;
+  key_source: "personal" | "team";
+  timing: { start: number | null; end: number | null; source: string | null; checked_at: number | null; reason?: string | null };
+  cache: { state: "unknown" | "confirmed"; nodes: string[] | null };
+  edited_keys: string[];
+  credit: { state: "unknown"; reason: string; amount: null; complete: false; checked_at: null; revision: number };
+}
+
 export interface Asset extends AssetReferenceIdentity {
   id: string;
   generation_id: string;

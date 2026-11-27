@@ -3,6 +3,7 @@ import { t } from "./i18n";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
+import type { WorkspaceContext } from "../types";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
 import { cacheComfyMetadata, comfyMetadataScope, comfyNeedsDynamicInputs, invalidateComfyMetadata, type ComfyMetadata } from "./comfyWorkflow";
 
@@ -11,6 +12,12 @@ export interface ComfyCanvasSubmission {
     scene_id: string; card_id: string; config_fp: string; input_fp: string };
   save_meta: { name: string };
   isCurrent: () => boolean;
+}
+
+export interface ComfyRunContext {
+  workspace: WorkspaceContext;
+  editedKeys: string[];
+  isCurrent?: () => boolean;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -220,6 +227,7 @@ export const comfyApi = {
     projectId?: string,
     canvas?: ComfyCanvasSubmission,
     inputBindingVersion?: 1 | 2,
+    context?: ComfyRunContext,
   ): Promise<ComfyRunResult> => {
     if (inputBindingVersion !== undefined && inputBindingVersion !== 1 && inputBindingVersion !== 2)
       throw new Error("지원하지 않는 Comfy 입력 버전입니다");
@@ -232,6 +240,10 @@ export const comfyApi = {
     if (bound) fd.append("input_binding_version", "1");
     fd.append("content", content);
     fd.append("param_values", JSON.stringify(paramValues ?? {}));
+    if (context) {
+      fd.append("workspace", JSON.stringify(context.workspace));
+      fd.append("comfy_edited_keys", JSON.stringify(context.editedKeys));
+    }
     fd.append("media_meta", JSON.stringify((media ?? []).map((m) => ({ type: m.type,
       source_url: m.source_url, source_gen_id: m.source_gen_id, role: m.role, asset_content_id: m.asset_content_id,
       ...(m.target ? { target: m.target } : {}), ...(m.comfySourceIndex !== undefined ? { source_index: m.comfySourceIndex } : {}) }))));
@@ -246,10 +258,10 @@ export const comfyApi = {
     const retry = !!canvas || (hubHasFeature(REQUEST_RETRY_FEATURE) && typeof crypto?.randomUUID === "function");
     if (retry) fd.append("run_key", canvas?.canvas_run.attempt_id || crypto.randomUUID());
     const account = getAccountNamespace(), connection = getConnectionKey();
-    const isCurrent = () => account === getAccountNamespace() && connection === getConnectionKey() && (!canvas || canvas.isCurrent());
+    const isCurrent = () => account === getAccountNamespace() && connection === getConnectionKey() && (!canvas || canvas.isCurrent()) && (!context?.isCurrent || context.isCurrent());
     const headers = { ...authFormHeaders(), ...(retry ? { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() } : {}) };
     const send = async () => {
-      if (canvas && !isCurrent()) throw new DOMException("실행 대상이 변경되었습니다", "AbortError");
+      if ((canvas || context) && !isCurrent()) throw new DOMException("실행 대상이 변경되었습니다", "AbortError");
       const res = await fetch("/api/comfy/run", { method: "POST", body: fd, headers });
       if (!res.ok) await throwHttpError(res, "/api/comfy/run");
       return (await res.json()) as ComfyRunResult & { job_id?: string };

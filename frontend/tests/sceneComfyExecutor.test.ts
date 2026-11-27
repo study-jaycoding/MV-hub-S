@@ -20,6 +20,58 @@ afterEach(async () => {
   setHubFeatures([]); setAccountScope("");
 });
 
+it("3A combined cuts, workspace and only manual edited keys share one request", async () => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.prompt"];
+  cfg.paramValues = { "7|model.prompt": "manual" };
+  const workspace = { scope: "team" as const, id: "team-a", name: "Team A" };
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "p" }));
+  await executeSceneComfy({ cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {},
+    varySeed: true, workspace, sceneWorkspace: workspace },
+  { run, fetchMedia: async () => new Blob(["fake"]), randomizeContent: value => value,
+    randomizeParams: value => value });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(JSON.parse(args[0])["7"].inputs).not.toHaveProperty("model.prompt");
+  expect(args[6]).toMatchObject({ workspace, editedKeys: ["7|model.prompt"] });
+  expect(cfg.paramValues).toEqual({ "7|model.prompt": "manual" });
+});
+
+it("3A blocks a mismatched scene before fetching files and blocks a space change before submission", async () => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = cutFixture(), workspace = { scope: "team" as const, id: "a", name: "A" };
+  f.card.comfyCfg!.cutLinks = ["7|model.reference_images.image_1"];
+  let current = workspace;
+  const options = { cardId: f.card.id, cards: [f.card, f.ref], edges: f.edges, genData: {}, refParents: {}, varySeed: false,
+    workspace, sceneWorkspace: { ...workspace, id: "b" }, getLiveWorkspace: () => current };
+  const run = vi.fn(), fetchMedia = vi.fn(async () => { current = { ...workspace, id: "b" }; return new Blob(["fake"]); });
+  await expect(executeSceneComfy(options, { run, fetchMedia })).rejects.toThrow("워크스페이스");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+  await expect(executeSceneComfy({ ...options, sceneWorkspace: workspace }, { run, fetchMedia })).rejects.toThrow("워크스페이스");
+  expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).not.toHaveBeenCalled();
+});
+
+it("3A unknown workspace is allowed and external text keys are not manual edits", async () => {
+  const content = '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"file"}}}';
+  const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content,
+    paramValues: { "1|text": "manual" }, params: [{ key: "1|text", label: "Text", type: "text" }] } };
+  const text: SceneCard = { id: "t", kind: "text", x: 0, y: 0, text: "outside" };
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "p" }));
+  await executeSceneComfy({ cardId: "c", cards: [card, text], edges: [{ id: "e", from: "t", to: "c" }], genData: {}, refParents: {},
+    varySeed: false, workspace: { scope: "unknown", id: null, name: null }, sceneWorkspace: { scope: "team", id: "a", name: "A" } }, { run });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(args[6]?.editedKeys).toEqual([]);
+});
+
+it("3A randomized manual seed keys are not counted as manual values in the submitted run", async () => {
+  const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: {
+    content: '{"1":{"class_type":"Sampler","inputs":{"seed":7,"steps":20}}}', paramValues: { "1|seed": 7, "1|steps": 20 } } };
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "p" }));
+  await executeSceneComfy({ cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: true }, { run });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(args[6]?.editedKeys).toEqual(["1|steps"]);
+});
+
 it.each([false, true])("2D submits a cut copy with upstream nodes kept (varySeed=%s)", async varySeed => {
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
   const f = cutFixture(), cfg = f.card.comfyCfg!;
@@ -54,7 +106,7 @@ it("sends_binding_v1_for_v2_with_zero_media", async () => {
     comfyCfg: { content, inputBindingVersion: 2, inputRoles: {}, params: [], paramValues: {} } };
   const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" })), fetchMedia = vi.fn();
   await executeSceneComfy({ cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia });
-  expect(run).toHaveBeenCalledWith(content, {}, [], undefined, undefined, 1);
+  expect(run).toHaveBeenCalledWith(content, {}, [], undefined, undefined, 1, expect.objectContaining({ editedKeys: [] }));
   expect(fetchMedia).not.toHaveBeenCalled();
 });
 
@@ -179,7 +231,8 @@ describe("영속 Comfy 제출", () => {
     const reserve = vi.spyOn(f.document, "reserveComfyAttempt");
     await executeSceneComfy({ ...f.options, canvas: undefined }, { run: f.run, origin: f.origin });
     expect(reserve).not.toHaveBeenCalled(); expect(f.origin).not.toHaveBeenCalled();
-    expect(f.run).toHaveBeenCalledExactlyOnceWith("workflow", { prompt: "hello" }, []);
+    expect(f.run).toHaveBeenCalledExactlyOnceWith("workflow", { prompt: "hello" }, [], undefined, undefined, undefined,
+      { workspace: { scope: "unknown", id: null, name: null }, editedKeys: [], isCurrent: expect.any(Function) });
   });
   it("예약 후 확정 문서의 입력이 바뀌면 attempt가 남아 있어도 제출하지 않는다", async () => {
     const f = await fixture();
@@ -263,7 +316,7 @@ describe("executeSceneComfy", () => {
     });
     expect(getLiveCards).toHaveBeenCalledTimes(2); // API 직전 + 완료 후 입력 지문 재검사
     expect(getLiveEdges).toHaveBeenCalledTimes(2);
-    expect(run).toHaveBeenCalledWith("workflow", { prompt: "hello" }, []);
+    expect(run).toHaveBeenCalledWith("workflow", { prompt: "hello" }, [], undefined, undefined, undefined, expect.objectContaining({ editedKeys: [] }));
   });
 
   it("연결된 미디어를 모두 받은 뒤 API에 전달한다", async () => {
@@ -294,7 +347,7 @@ describe("executeSceneComfy", () => {
     expect(fetchMedia).toHaveBeenCalledWith("/input.png", "image1.png");
     expect(run).toHaveBeenCalledWith("workflow", { prompt: "hello" }, [
       { type: "image", name: "image1.png", blob, source_url: "/input.png", source_gen_id: undefined, role: "@Image1" },
-    ]);
+    ], undefined, undefined, undefined, expect.objectContaining({ editedKeys: [] }));
   });
 
   it("입력 하나라도 받지 못하면 부분 입력으로 실행하지 않는다", async () => {
@@ -459,7 +512,7 @@ describe("executeSceneComfy", () => {
       superseded: true,
       inputSnapshot: { executedParamValues: { "1|prompt": "old" } },
     });
-    expect(run).toHaveBeenCalledWith("workflow", { "1|prompt": "old" }, []);
+    expect(run).toHaveBeenCalledWith("workflow", { "1|prompt": "old" }, [], undefined, undefined, undefined, expect.objectContaining({ editedKeys: [] }));
   });
 
   it("상류 pending 생성물의 URL만 실행 중 해소되어도 superseded로 처리하지 않는다", async () => {
@@ -594,7 +647,7 @@ describe("executeSceneComfy", () => {
 
     expect(randomizeContent).toHaveBeenCalledWith("workflow");
     expect(randomizeParams).toHaveBeenCalledWith({ prompt: "hello" });
-    expect(run).toHaveBeenCalledWith("random-workflow", { prompt: "random" }, []);
+    expect(run).toHaveBeenCalledWith("random-workflow", { prompt: "random" }, [], undefined, undefined, undefined, expect.objectContaining({ editedKeys: [] }));
     expect(prepared?.executedParamValues).toEqual({ prompt: "random" });
     expect(JSON.stringify(source.comfyCfg)).toBe(manual); // 자동 변경은 안쪽 수동 편집으로 저장되지 않는다.
   });

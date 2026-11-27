@@ -408,6 +408,36 @@ def get_history(target: dict, prompt_id: str) -> dict | None:
     return (data or {}).get(prompt_id)
 
 
+def execution_details(entry: dict, prompt_id: str, *, cloud: bool = False) -> dict:
+    """Only local history messages belonging to this exact prompt are evidence."""
+    import math
+    import time
+
+    checked = time.time()
+    timing = dict(start=None, end=None, source=None, checked_at=None,
+                  reason="cloud_detail_unverified" if cloud else "history_messages_unavailable")
+    cache = {"state": "unknown", "nodes": None}
+    status = entry.get("status")
+    messages = status.get("messages") if isinstance(status, dict) else None
+    start = end = None
+    for message in messages if isinstance(messages, list) and not cloud else []:
+        if not (isinstance(message, (list, tuple)) and len(message) == 2
+                and isinstance(message[1], dict) and message[1].get("prompt_id") == prompt_id):
+            continue
+        kind, data = message
+        stamp = data.get("timestamp")
+        valid = type(stamp) in (int, float) and math.isfinite(stamp)
+        if kind == "execution_start" and valid:
+            start = stamp / 1000
+        elif kind in ("execution_success", "execution_error", "execution_interrupted") and valid:
+            end = stamp / 1000
+        elif kind == "execution_cached" and isinstance(data.get("nodes"), list) and all(isinstance(node, str) for node in data["nodes"]):
+            cache = {"state": "confirmed", "nodes": list(data["nodes"])}
+    if start is not None and end is not None and start <= end:
+        timing.update(start=start, end=end, source="history.status.messages", checked_at=checked, reason=None)
+    return {"timing": timing, "cache": cache}
+
+
 def finished_at(entry: dict) -> float | None:
     """실행이 끝난 시각(초) — history 의 status.messages. 없으면(Cloud·옛 기록) None."""
     status = entry.get("status")

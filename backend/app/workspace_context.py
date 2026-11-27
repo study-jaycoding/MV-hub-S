@@ -61,3 +61,22 @@ def workspace_columns(value: Any = None) -> tuple[str, str | None, str | None]:
     """DB의 ``workspace_scope, workspace_id, workspace_name`` 순서로 반환한다."""
     context = normalize_workspace_context(value)
     return context["scope"], context["id"], context["name"]
+
+
+def validated_team_workspace(workspace, account_email: str, *, auth_enabled: bool):
+    """Higgsfield와 Comfy가 공유하는 팀 등록부 검사. unknown 정책은 호출자가 정한다."""
+    from fastapi import HTTPException
+    from . import repo
+
+    if workspace.scope != "team":
+        return workspace
+    registered = (next((item for item in repo.list_workspace_registry(account_email, available_only=True)
+                        if item.get("id") == workspace.id), None) if auth_enabled
+                  else repo.get_registry_workspace(workspace.id))
+    official_name = str((registered or {}).get("name") or "").strip()
+    if official_name:
+        return workspace.model_copy(update={"name": official_name})
+    if not auth_enabled and workspace.name:
+        return workspace
+    raise HTTPException(409, "현재 계정에서 워크스페이스 이름을 확인할 수 없습니다 — 에이전트 동기화 후 다시 시도하세요",
+                        headers={"X-MVHub-Submission": "not-started"})

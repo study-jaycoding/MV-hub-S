@@ -3,7 +3,8 @@ export { doneOutputsPatch } from "../features/canvas/api";
 import type { SaveComfyOptions, SaveComfyResult } from "./sceneComfyLibrary";
 import { useRef, useState } from "react";
 import type { MutableRefObject } from "react";
-import type { Generation } from "../types";
+import type { Generation, WorkspaceContext } from "../types";
+import { sameWorkspace, UNKNOWN_WORKSPACE } from "./workspaceContext";
 import { computeMaxParallel, createBatchTracker, createLimiter, type ComfyCanvasRun, type StepOutcome } from "./comfyRunState";
 import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput } from "./comfyApi";
 import {
@@ -93,6 +94,8 @@ export function comfySaveNotice(failed: boolean, supersededSaved: boolean, lead?
 }
 
 interface UseSceneComfyExecutionOptions {
+  workspace?: WorkspaceContext;
+  getSceneWorkspace?: () => WorkspaceContext;
   canvasDocument?: CanvasDocumentPort;
   projectId?: string;
   sceneIdRef: MutableRefObject<string>;
@@ -131,6 +134,8 @@ interface UseSceneComfyExecutionOptions {
 // SceneBoard의 Comfy 실행 수명주기 전용 훅.
 // 그래프 상태는 ref로 읽고, 저장은 주입받은 기존 커밋 경계를 통해서만 수행한다.
 export function useSceneComfyExecution({
+  workspace = UNKNOWN_WORKSPACE,
+  getSceneWorkspace,
   canvasDocument,
   projectId,
   sceneIdRef,
@@ -149,6 +154,10 @@ export function useSceneComfyExecution({
   onComfyRunningChange,
   isWorkflowLoading,
 }: UseSceneComfyExecutionOptions) {
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const sceneWorkspaceRef = useRef(getSceneWorkspace);
+  sceneWorkspaceRef.current = getSceneWorkspace;
   const orchestratingRef = useRef(false);
   const [comfyWaitingIds, setComfyWaitingIds] = useState<Set<string>>(new Set());
   const [runningComfyIds, setRunningComfyIds] = useState<Map<string, number>>(new Map());
@@ -278,6 +287,9 @@ export function useSceneComfyExecution({
     const inputsById = new Map(cardsRef.current.map(card => [card.id, card]));
     const destination = collectSceneGenerationAssignment(cardId, inputsById, resolvePortEdges(inputsById, edgesRef.current));
     const execution = await executeSceneComfy({
+      workspace: configSnapshot?.workspace ?? { ...workspaceRef.current },
+      getLiveWorkspace: () => workspaceRef.current,
+      getLiveSceneWorkspace: () => sceneWorkspaceRef.current?.() ?? UNKNOWN_WORKSPACE,
       projectId: destination?.projectId || projectId,
       cardId,
       cards: cardsRef.current,
@@ -326,11 +338,12 @@ export function useSceneComfyExecution({
     sceneId: string,
     evaluate: (cards: SceneCard[], edges: SceneEdge[]) => boolean,
   ) => {
+    const capturedWorkspace = { ...workspaceRef.current };
     let lastCards: SceneCard[] | undefined;
     let lastEdges: SceneEdge[] | undefined;
     let lastResult = false;
     return () => {
-      if (!isDocumentCurrent() || sceneIdRef.current !== sceneId) return false;
+      if (!isDocumentCurrent() || sceneIdRef.current !== sceneId || !sameWorkspace(capturedWorkspace, workspaceRef.current)) return false;
       const currentCards = cardsRef.current;
       const currentEdges = edgesRef.current;
       if (currentCards === lastCards && currentEdges === lastEdges) return lastResult;
@@ -342,6 +355,7 @@ export function useSceneComfyExecution({
   };
 
   const runComfy = async (cardId: string): Promise<boolean> => {
+    const capturedWorkspace = { ...workspaceRef.current };
     if (!isDocumentCurrent()) return false;
     const releaseScene = beginSceneWork(canvasSceneTarget(sceneIdRef.current));
     if (!releaseScene) return false;
@@ -363,6 +377,7 @@ export function useSceneComfyExecution({
       const sceneId = sceneIdRef.current;
       const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
       const configSnapshot: SceneComfyConfigSnapshot = {
+        workspace: capturedWorkspace,
         name: card.comfyCfg.name,
         inputBindingVersion: card.comfyCfg.inputBindingVersion,
         inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
@@ -489,13 +504,14 @@ export function useSceneComfyExecution({
     plan: SceneExecutionPlan,
     sceneId: string,
   ): Promise<{ runnableGenIds: string[]; aborted: boolean }> => {
+    const capturedWorkspace = { ...workspaceRef.current };
     const releaseScene = beginSceneWork(canvasSceneTarget(sceneId));
     if (!releaseScene) return { runnableGenIds: [], aborted: true };
     try {
       const failed = new Set<string>(plan.skippedByCycle);
       const runnableGenIds: string[] = [];
       for (const step of plan.steps) {
-        if (!isDocumentCurrent() || sceneIdRef.current !== sceneId) return { runnableGenIds, aborted: true };
+        if (!isDocumentCurrent() || sceneIdRef.current !== sceneId || !sameWorkspace(capturedWorkspace, workspaceRef.current)) return { runnableGenIds, aborted: true };
         const dependencyFailed = step.dependsOn.some((dependency) => failed.has(dependency));
         if (step.kind === "comfy") {
           if (dependencyFailed) {
@@ -517,6 +533,7 @@ export function useSceneComfyExecution({
     batch: number,
     isPlanCurrent: () => boolean,
   ): Promise<{ runs: SceneGenerationRun[]; aborted: boolean }> => {
+    const capturedWorkspace = { ...workspaceRef.current };
     const releaseScene = beginSceneWork(canvasSceneTarget(sceneId));
     if (!releaseScene) return { runs: [], aborted: true };
     try {
@@ -541,6 +558,7 @@ export function useSceneComfyExecution({
           card.comfyCfg?.content
         ) {
           configSnapshots.set(card.id, {
+            workspace: capturedWorkspace,
             name: card.comfyCfg.name,
             inputBindingVersion: card.comfyCfg.inputBindingVersion,
             inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,

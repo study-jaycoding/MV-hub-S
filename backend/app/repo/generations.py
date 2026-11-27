@@ -21,6 +21,7 @@ from .generation_delete import delete_generation_rows as _delete_generation
 from .generation_sync import NO_REVIVE_ERROR
 from .lineage import _record_history  # generations 가 쓰는 lineage private helper (단방향: generations → lineage)
 from .personal_meta_transactions import _current_personal_meta_batch_connection
+from .comfy_run_records import link_comfy_run_origin, stored_comfy_run
 from ._common import (
     VERIFYING_NOTE,
     clean_folder_path as _clean_folder_path,
@@ -120,6 +121,7 @@ def create_comfy_generation(
     output_bytes: Optional[int] = None,
     canvas_attempt_id: Optional[str] = None,
     canvas_output_key: Optional[str] = None,
+    run_origin: Optional[dict] = None,
 ) -> tuple[str, bool]:
     """캔버스 Comfy 노드 출력 1개를 라이브러리 generation(+asset)으로 물질화. (gen_id, existed) 반환.
 
@@ -157,8 +159,12 @@ def create_comfy_generation(
             if dup:
                 if canvas_attempt_id is not None:
                     comfy_canvas_runs.link_output(conn, canvas_attempt_id, canvas_output_key, dup["id"])
+                link_comfy_run_origin(conn, run_origin, dup["id"], params.get("comfy_run"))
                 conn.execute("COMMIT")
                 return dup["id"], True
+            saved_run = stored_comfy_run(conn, run_origin)
+            if saved_run:
+                params = {**params, "comfy_run": saved_run}
             conn.execute(
                 "INSERT INTO generation"
                 "(id, worker_id, prompt, display_prompt, model, params, status, sort_ts, "
@@ -211,6 +217,7 @@ def create_comfy_generation(
                 _record_history(conn, sgid, gen_id, "reference")
             if canvas_attempt_id is not None:
                 comfy_canvas_runs.link_output(conn, canvas_attempt_id, canvas_output_key, gen_id)
+            link_comfy_run_origin(conn, run_origin, gen_id, params.get("comfy_run"))
             conn.execute("COMMIT")
             return gen_id, False
         except Exception:

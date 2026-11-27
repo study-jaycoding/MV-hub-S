@@ -1,7 +1,7 @@
 """DB 내보내기 비밀값 정제 — 전송용/테스트 스냅샷용 프로파일을 한곳에서 관리한다.
 
 두 프로파일은 목적이 달라 강도가 다르다(합치면 전송·복원 의미가 깨진다):
-- 전송(transfer): 개인 DB를 다른 PC/서버로 옮길 때 세션·서명키만 제거.
+- 전송(transfer): 개인 DB를 다른 PC/서버로 옮길 때 세션·서명키·Comfy 내부 출처 제거.
   계정·비밀번호 해시는 보존한다 — 받는 쪽 ``_install_db`` 가 재로그인을 강제한다.
 - 테스트 스냅샷(test snapshot): 운영 DB 사본을 테스트 서버용으로 만들 때
   운영 서명키·세션은 물론 운영 비밀번호 해시까지 무력화하고, 알려진 테스트
@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -53,7 +54,7 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
 
 
 def strip_transfer_secrets(db_path: Path) -> None:
-    """전송 프로파일: 주어진 .db 의 세션·보안 설정만 비운다(업로드 사본/복원 대상에 적용)."""
+    """전송 사본의 세션·보안 설정·Comfy 내부 출처를 비운다."""
     # workroom_data loads only SESSION_KEYS without importing the app package.
     from . import trash_transfer
 
@@ -62,7 +63,9 @@ def strip_transfer_secrets(db_path: Path) -> None:
         trash_transfer.configure_connection(c)
         c.execute("BEGIN")
         scrub_slack_connection(c)  # Strict errors stay outside the legacy best-effort block.
+        origin_scrubbed = scrub_comfy_origins(c)
         compact = scrub_hf_org_usage_connection(c)
+        compact = compact or origin_scrubbed
         compact = scrub_hf_balance_connection(c) or compact
         c.execute('SAVEPOINT legacy_secrets')
         try:
@@ -99,7 +102,9 @@ def scrub_test_snapshot_db(db_path: Path, *, create_test_admin: bool) -> None:
         trash_transfer.configure_connection(conn)
         conn.execute("BEGIN")
         scrub_slack_connection(conn)
+        origin_scrubbed = scrub_comfy_origins(conn)
         compact = scrub_hf_org_usage_connection(conn)
+        compact = compact or origin_scrubbed
         compact = scrub_hf_balance_connection(conn) or compact
         if _table_exists(conn, "app_setting"):
             for k in SESSION_KEYS:
@@ -131,6 +136,31 @@ def scrub_test_snapshot_db(db_path: Path, *, create_test_admin: bool) -> None:
         conn.execute("COMMIT")
 
         _compact_scrubbed_copy(conn, changed=compact)
+
+
+def scrub_comfy_origins(conn: sqlite3.Connection) -> bool:
+    if not _table_exists(conn, "app_setting"):
+        return False
+    changed = bool(conn.execute("DELETE FROM app_setting WHERE key GLOB 'comfy_run_origin:*'").rowcount)
+    row = conn.execute("SELECT value FROM app_setting WHERE key='comfy_run_journal'").fetchone()
+    if row:
+        journal = json.loads(row[0])
+        stripped = False
+        for run in journal.get("runs", []):
+            if "run_origin" in run:
+                del run["run_origin"]
+                stripped = True
+        if stripped:
+            conn.execute("UPDATE app_setting SET value=? WHERE key='comfy_run_journal'", (json.dumps(journal, ensure_ascii=False),))
+            changed = True
+    if _table_exists(conn, "comfy_canvas_run"):
+        for attempt_id, raw in conn.execute("SELECT attempt_id,context_json FROM comfy_canvas_run").fetchall():
+            context = json.loads(raw)
+            if "run_origin" in context:
+                del context["run_origin"]
+                conn.execute("UPDATE comfy_canvas_run SET context_json=? WHERE attempt_id=?", (json.dumps(context, ensure_ascii=False), attempt_id))
+                changed = True
+    return changed
 
 
 def _compact_scrubbed_copy(conn: sqlite3.Connection, *, changed: bool = False) -> None:

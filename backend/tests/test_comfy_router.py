@@ -701,7 +701,10 @@ class InputBindingTests(unittest.TestCase):
             settings = {"comfy_target": "local", "comfy_url": "http://127.0.0.1:8188", "comfy_input_dir": "", "comfy_api_key": ""}
             if bound:
                 settings["_input_binding_version"] = 1
-            with mock.patch.dict(comfy._RUN_JOBS, {"job": {"identity": mock.Mock(), "input_evidence": evidence}}, clear=True), \
+            identity = comfy._ComfyIdentity(("", None), "local", None, "1" * 32, "2" * 16, settings, False)
+            with mock.patch.dict(comfy._RUN_JOBS, {"job": {"identity": identity, "input_evidence": evidence}}, clear=True), \
+                 mock.patch.object(comfy, "get_connection"), mock.patch.object(comfy, "storage_id", return_value="synthetic-db"), \
+                 mock.patch.object(comfy, "hub_id", return_value="synthetic-hub"), \
                  mock.patch.object(comfy, "_inject_media_files"), mock.patch.object(comfy, "_new_run_record", return_value={}), \
                  mock.patch.object(comfy.run_journal, "admit", side_effect=OSError("stop before submit")) as admit, \
                  self.assertRaises(comfy.HTTPException):
@@ -811,9 +814,12 @@ class InputBindingTests(unittest.TestCase):
     def test_record_marks_only_untouched_slots_unverified(self):
         wf = self.workflow()
         evidence = [{"slot": {"node_id": "2", "field": "image"}}]
-        jobs = {"job": {"identity": mock.Mock(), "input_evidence": evidence}}
         settings = {"comfy_target": "local", "comfy_url": "http://127.0.0.1:8188", "comfy_input_dir": "", "comfy_api_key": "", "_input_binding_version": 1}
+        identity = comfy._ComfyIdentity(("", None), "local", None, "1" * 32, "2" * 16, settings, False)
+        jobs = {"job": {"identity": identity, "input_evidence": evidence}}
         with mock.patch.dict(comfy._RUN_JOBS, jobs, clear=True), \
+             mock.patch.object(comfy, "get_connection"), mock.patch.object(comfy, "storage_id", return_value="synthetic-db"), \
+             mock.patch.object(comfy, "hub_id", return_value="synthetic-hub"), \
              mock.patch.object(comfy, "_inject_media_files"), mock.patch.object(comfy, "_new_run_record", return_value={}), \
              mock.patch.object(comfy.run_journal, "admit", side_effect=OSError("stop before submit")) as admit, \
              self.assertRaises(comfy.HTTPException):

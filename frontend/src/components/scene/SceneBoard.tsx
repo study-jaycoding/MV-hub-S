@@ -116,7 +116,8 @@ import {
   type SaveComfyResult,
 } from "../../lib/useSceneComfyExecution";
 import { getLang, useT } from "../../lib/i18n";
-import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project } from "../../types";
+import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
+import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
 import { SceneMinimap } from "./SceneMinimap";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
@@ -397,6 +398,7 @@ type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fa
 
 interface Props {
   scene: Scene;
+  workspaceContext?: WorkspaceContext;
   comfyDocument?: CanvasDocumentPort;
   authKey?: string;
   authReady?: boolean;
@@ -550,6 +552,7 @@ interface Props {
 
 export function SceneBoard({
   scene,
+  workspaceContext,
   comfyDocument,
   authKey = "",
   authReady = true,
@@ -1999,6 +2002,11 @@ export function SceneBoard({
     orchestrateRender,
     comfyPlanRunning,
   } = useSceneComfyExecution({
+    workspace: workspaceContext,
+    getSceneWorkspace: () => {
+      const assigned = normalizeSceneWorkspace(scene.workspace);
+      return assigned ? { scope: "team", id: assigned.id, name: assigned.name } : { scope: "unknown", id: null, name: null };
+    },
     canvasDocument: comfyDocument,
     projectId: folderSel?.projectId,
     isDocumentCurrent: () => canvasSession.snapshot() !== undefined && isOperationContextCurrent(comfyOperation),

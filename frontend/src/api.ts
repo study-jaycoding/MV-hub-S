@@ -452,9 +452,11 @@ export const api = {
       elapsed_seconds: number | null;
     }>(`/api/generations/${pathPart(id)}/metrics`, signal ? { signal } : undefined),
 
-  // Comfy 실행 대상의 구독 정보(크레딧 표시용) — Cloud 는 건별 크레딧 API 미노출(정액 구독제)이라 등급만.
+  // 현재 연결 대상의 구독 정보. 생성 정보는 저장된 comfy_run을 사용한다.
   comfySubscription: () =>
     jsonFetch<{ target: "cloud" | "local"; tier: string | null }>(`/api/comfy/subscription`),
+  comfyGenerationWorkflow: (id: string) =>
+    jsonFetch<{ workflow: string | null }>(`/api/comfy/generations/${pathPart(id)}/workflow`),
 
   // 생성 직후 파생 부모(들) 일괄 기록 — 서버가 전이 축소(조상 잉여 엣지 제거)해 가장 가까운 부모만 남김
   deriveFrom: (id: string, parentIds: string[]) =>

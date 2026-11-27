@@ -55,6 +55,11 @@ from ..services.path_safety import safe_join
 from ..services.media_types import asset_content_type
 from ..services.auth import hub_id
 from ..repo import comfy_canvas_runs as canvas_runs
+from ..repo import comfy_run_records
+from ..repo.asset_sync import storage_id
+from ..db import get_connection
+from ..models import WorkspaceContext
+from ..workspace_context import normalize_workspace_context, validated_team_workspace
 from ..usecases import comfy_save
 from ..ws import manager
 
@@ -214,8 +219,10 @@ def _reconcile_canvas_runs(identity: _ComfyIdentity) -> None:
         if journal.get("outputs_enumerated") and media and not journal.get("text_files_unread"):
             canvas_runs.record_outputs(run["attempt_id"], media, enumerated=True)
             run = canvas_runs.get(run["attempt_id"])
-        if not run["context"].get("execution_snapshot") and journal.get("execution_snapshot"):
-            canvas_runs.record_context(run["attempt_id"], comfy_save.durable_context(journal))
+        if journal.get("execution_snapshot"):
+            context = comfy_save.durable_context(journal)
+            if any(run["context"].get(key) != value for key, value in context.items()):
+                canvas_runs.record_context(run["attempt_id"], context)
         # Local reconciliation only: never submit again or guess remote completion.
         fallback = run["state"]
         if fallback in ("accepted", "running", "saving"):
@@ -613,6 +620,13 @@ def _track_inflight_run(job_id: str, prompt_id: str, target_kind: str) -> None:
     """알려진 prompt를 메모리에 먼저 보존. 새 실행을 legacy 키에 쓰지 않는다."""
     _update_run_job(job_id, prompt_id=prompt_id)
     _patch_run_record(job_id, prompt_id=prompt_id, target_kind=target_kind, phase="running")
+    with _RUN_JOBS_LOCK:
+        record = copy.deepcopy((_RUN_JOBS.get(job_id) or {}).get("journal_record") or {})
+    if record.get("comfy_run"):
+        record["comfy_run"]["prompt_id"] = prompt_id
+        _patch_run_record(job_id, comfy_run=record["comfy_run"])
+        if record.get("canvas_attempt_id"):
+            canvas_runs.record_context(record["canvas_attempt_id"], comfy_save.durable_context(record))
 
 
 def _forget_inflight_run(job_id: str) -> None:
@@ -1719,6 +1733,21 @@ def _collect_run_outputs(job_id: str, target: dict, entry: dict, wf: Optional[di
         identity = job["identity"]
         deadline = job.get("result_deadline") or (time.monotonic() + _JOB_TIMEOUT)
     prompt_id = record["prompt_id"]
+    if record.get("comfy_run"):
+        origin = repo.get_comfy_run_origin(record["comfy_run"]["run_id"])
+        saved = (origin or {}).get("comfy_run")
+        public = saved or record["comfy_run"]
+        record["comfy_run"] = public
+        details = comfy_client.execution_details(entry, prompt_id, cloud=target["cloud"])
+        # Sparse recovery never replaces evidence already confirmed before a partial save.
+        for key in ("timing", "cache"):
+            confirmed = public[key].get("start") is not None if key == "timing" else public[key].get("state") == "confirmed"
+            incoming_confirmed = details[key].get("start") is not None if key == "timing" else details[key].get("state") == "confirmed"
+            if not saved and not confirmed and incoming_confirmed:
+                public[key] = details[key]
+        _patch_run_record(job_id, comfy_run=public)
+        if record.get("canvas_attempt_id"):
+            canvas_runs.record_context(record["canvas_attempt_id"], comfy_save.durable_context(record))
     previous = {item["rel"]: item for item in record.get("outputs") or []}
     remote = {}
     planned = []
@@ -1845,6 +1874,9 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
 
     tgt_kind = "cloud" if target["cloud"] else "local"
     prompt_id: Optional[str] = None
+    with get_connection() as conn:
+        database_id = storage_id(conn)
+    origin_hub_id = hub_id()
     with _RUN_JOBS_LOCK:
         job = _RUN_JOBS[job_id]
         identity = job["identity"]
@@ -1853,6 +1885,21 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
                       execution_snapshot=provenance.execution_snapshot(copy.deepcopy(wf)),
                       asset_project_id=job.get("asset_project_id"),
                       asset_server_origin=job.get("asset_server_origin", ""))
+        record["workspace"] = copy.deepcopy(job.get("workspace", normalize_workspace_context()))
+        record["comfy_run"] = comfy_run_records.public_comfy_run({
+            "run_id": job_id, "target": tgt_kind, "prompt_id": None,
+            "key_source": settings.get("comfy_key_source", "personal" if settings.get("comfy_api_key") else "team"),
+            "edited_keys": job.get("comfy_edited_keys", []),
+            **comfy_client.execution_details({}, "", cloud=target["cloud"]),
+        })
+        key = settings.get("comfy_api_key") or ""
+        record["run_origin"] = {
+            "run_id": job_id, "database_id": database_id, "owner": identity.owner,
+            "account_key": identity.pin[0], "account_uid": identity.pin[1],
+            "hub_id": origin_hub_id, "device_id": identity.device_id,
+            "key_source": record["comfy_run"]["key_source"],
+            "credential_fp": hashlib.sha256(("mvhub-comfy-credential-v1\0" + key).encode()).hexdigest() if key else None,
+        }
         if job.get("canvas_attempt_id"):
             record.update(canvas_attempt_id=job["canvas_attempt_id"], save_meta=job.get("save_meta", {}))
     known_slots = {(item["slot"]["node_id"], item["slot"]["field"]) for item in record["input_evidence"]}
@@ -1987,6 +2034,8 @@ def run(
     canvas_run: Annotated[str, Form()] = "",
     save_meta: Annotated[str, Form()] = "",
     input_binding_version: Annotated[str, Form()] = "",
+    workspace: Annotated[str, Form()] = "",
+    comfy_edited_keys: Annotated[str, Form()] = "[]",
 ):
     """Comfy 노드 실행 '시작' — 실제 제출/폴링/다운로드는 백그라운드 스레드에서 처리하고 즉시 job_id 반환.
     (긴 HTTP 연결을 붙잡지 않아 배치 병렬 시 연결 끊김='Failed to fetch' 오판을 없앤다.)
@@ -2006,6 +2055,14 @@ def run(
         pid = (project_id or "").strip() or None
         if pid and AUTH_ENABLED:
             require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
+        try:
+            raw_workspace = json.loads(workspace) if workspace else {}
+            if not isinstance(raw_workspace, dict) or set(raw_workspace) - {"scope", "id", "name"}:
+                raise ValueError()
+            captured = WorkspaceContext.model_validate(raw_workspace, strict=True)
+        except (ValueError, ValidationError):
+            raise HTTPException(400, "workspace 형식이 아닙니다") from None
+        captured = validated_team_workspace(captured, identity.owner, auth_enabled=identity.auth_enabled)
         descriptor = metadata = None
         if canvas_run:
             try:
@@ -2014,7 +2071,8 @@ def run(
             except ValidationError:
                 raise HTTPException(422, "canvas_run 또는 save_meta 형식이 아닙니다") from None
         return _start_run(content, param_values, media_meta, media, identity, run_key, pid,
-                          descriptor, metadata, request, input_binding_version)
+                          descriptor, metadata, request, input_binding_version,
+                          normalize_workspace_context(captured), comfy_edited_keys)
 
 
 def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: list[_MediaUpload]) -> str:
@@ -2033,7 +2091,7 @@ def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: 
 
 def _start_run(content: str, param_values: str, media_meta: str, media: list[UploadFile], identity: _ComfyIdentity, run_key: str = "", project_id: Optional[str] = None,
                canvas_run: Optional[dict] = None, save_meta: Optional[dict] = None, request: Optional[Request] = None,
-               input_binding_version: str = ""):
+               input_binding_version: str = "", workspace: Optional[dict] = None, comfy_edited_keys: str = "[]"):
     try:
         wf = json.loads(content)
         pvals = json.loads(param_values or "{}")
@@ -2042,6 +2100,25 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         raise HTTPException(400, f"요청 파싱 실패: {e}")
     if not isinstance(wf, dict) or not wf:
         raise HTTPException(400, "빈 워크플로우입니다")
+    try:
+        edited_keys = json.loads(comfy_edited_keys)
+        if not isinstance(edited_keys, list) or len(edited_keys) > 200:
+            raise ValueError()
+        for key in edited_keys:
+            if not isinstance(key, str) or key.count("|") != 1:
+                raise ValueError()
+            node_id, field = key.split("|")
+            node = wf.get(node_id)
+            inputs = node.get("inputs") if isinstance(node, dict) else None
+            if (not field or not isinstance(node, dict)
+                    or not (isinstance(pvals, dict) and key in pvals
+                            or isinstance(inputs, dict) and field in inputs)):
+                raise ValueError()
+        edited_keys = sorted(set(edited_keys))
+    except (ValueError, TypeError):
+        raise HTTPException(400, "comfy_edited_keys 형식 또는 편집 칸을 확인할 수 없습니다") from None
+    workspace = normalize_workspace_context(workspace)
+    request_context = json.dumps([workspace["scope"], workspace["id"], edited_keys], ensure_ascii=False)
     if not isinstance(meta, list):
         if input_binding_version:
             raise HTTPException(400, "media_meta 는 목록이어야 합니다")
@@ -2077,6 +2154,7 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
                     asset_project_id=project_id, asset_server_origin=identity.server_origin,
                     canvas_attempt_id=canvas_run["attempt_id"] if canvas_run else None,
                     save_meta=save_meta or {},
+                    workspace=copy.deepcopy(workspace), comfy_edited_keys=edited_keys,
                     save_request=Request({**request.scope, "state": copy.deepcopy(request.scope.get("state", {}))}) if request else None)
     uploads: list[_MediaUpload] = []
     try:
@@ -2085,11 +2163,11 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         if update_in_progress():
             raise HTTPException(409, "업데이트 중이거나 상태를 확인할 수 없어 새 Comfy 작업을 시작할 수 없습니다. 프로그램을 다시 실행한 뒤에도 계속되면 관리자에게 문의하세요")
         if canvas_run:
-            fingerprint = _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or "") + "\0" + json.dumps(save_meta or {}, sort_keys=True), uploads)
+            fingerprint = _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or "") + "\0" + json.dumps(save_meta or {}, sort_keys=True) + "\0" + request_context, uploads)
             verdict, known = canvas_runs.claim(
                 canvas_run, owner=identity.owner, hub_id=hub_id(), device_id=identity.device_id,
                 job_id=job_id, request_fp=fingerprint,
-                context={"save_meta": save_meta or {}, "asset_project_id": project_id, "asset_server_origin": identity.server_origin},
+                context={"save_meta": save_meta or {}, "asset_project_id": project_id, "asset_server_origin": identity.server_origin, "workspace": workspace},
             )
             if verdict == "conflict":
                 raise HTTPException(409, "같은 attempt에 다른 내용 또는 소유자가 왔습니다")
@@ -2100,7 +2178,7 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         elif run_key:
             # 준비 중 잡을 먼저 등록한 뒤(업데이트가 유휴로 오판하지 않게) 접수 장부에 적는다 — 장부를 못 적으면 실행하지 않는다(Codex D7).
             try:
-                verdict, known = comfy_run_keys.claim(identity.owner, run_key, _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or ""), uploads), job_id)
+                verdict, known = comfy_run_keys.claim(identity.owner, run_key, _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or "") + "\0" + request_context, uploads), job_id)
             except comfy_run_keys.RunKeyError as error:
                 raise HTTPException(409, f"{error} — 실행하지 않았습니다") from error
             if verdict == "conflict":
@@ -2179,7 +2257,8 @@ def _collect_available(row: dict, jobs: dict) -> bool:
     owner_job = row.get("collect_job_id")
     if row.get("phase") == "collecting":
         return owner_job not in jobs
-    return row.get("phase") in ("result_pending", "orphaned") and jobs.get(owner_job) not in (_RUN_PENDING, _RUN_RUNNING)
+    return (row.get("phase") in ("result_pending", "orphaned")
+            or row.get("phase") == "collected" and bool(row.get("canvas_attempt_id"))) and jobs.get(owner_job) not in (_RUN_PENDING, _RUN_RUNNING)
 
 
 @router.get("/unresolved-runs")
@@ -2393,6 +2472,20 @@ class SaveToLibraryReq(BaseModel):
     project_id: Optional[str] = None
     folder_path: Optional[str] = None
     elapsed_seconds: Optional[float] = None  # 실행 누른→결과 나온 소요시간(프론트 측정). PM 메트릭용.
+
+
+@router.get("/generations/{generation_id}/workflow")
+def generation_workflow(generation_id: str, request: Request):
+    with _comfy_request_scope(request):
+        generation, _local_id, _server_id = repo.resolve_and_get(generation_id)
+        members = batch_view_member_projects(request, [generation]) if generation else None
+        if not generation or not can_view_generation_with_member_projects(request, generation, members):
+            raise HTTPException(404, "generation 없음")
+        params = generation.get("params") or {}
+        if isinstance(params, str):
+            params = json.loads(params)
+        workflow = params.get("comfy_workflow")
+        return {"workflow": json.dumps(workflow, ensure_ascii=False) if isinstance(workflow, dict) else None}
 
 
 def _pm(action) -> None:

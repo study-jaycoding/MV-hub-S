@@ -5,7 +5,7 @@ import { assetIdentity } from "../shared/contracts/assets";
 import { comfyTextKeys, incomingTextOf, comfyGenMeta } from "./sceneEdges";
 import { gatherComfyMedia, hasTextConnection, driveTextParams } from "./sceneComfyInputs";
 import { isSceneComfyConfigCurrent, type SceneComfyConfigSnapshot, type SceneComfyRunInputSnapshot } from "./sceneComfyExecutor";
-import type { SceneCard, SceneEdge } from "./scenes";
+import type { SceneCard, SceneEdge, SceneSnapshot } from "./scenes";
 import type { Generation } from "../types";
 import { flashMsg } from "./flash";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
@@ -24,6 +24,15 @@ export interface SaveComfyOptions {
 export interface SaveComfyResult {
   saved: number;
   failed: number;
+}
+
+export function buildComfyRunScene(generation: Generation, workflow: string): SceneSnapshot {
+  const name = String(generation.params?.workflow_name || "Comfy 실행 기록");
+  return { name, cards: [{ id: crypto.randomUUID(), kind: "comfy", x: 0, y: 0,
+    comfyCfg: { name, content: workflow, inputBindingVersion: 2, inputRoles: {}, params: [], paramValues: {} } }], edges: [],
+    ...(generation.workspace_scope === "team" && generation.workspace_id
+      ? { workspace: { id: generation.workspace_id, name: generation.workspace_name } } : {}),
+  };
 }
 
 interface SceneComfyLibraryOptions {

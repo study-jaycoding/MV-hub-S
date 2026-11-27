@@ -95,6 +95,22 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   onExit: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const rawNumberLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    if (!readOnly) return labels;
+    const pattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+    const tokens = content.match(pattern) ?? [];
+    let prefix = "comfy-raw-number:";
+    try {
+      while (tokens.some(token => token.startsWith('"') && (JSON.parse(token) as string).includes(prefix))) prefix += ":";
+      // Reading must not display a rounded seed as the submitted value.
+      const raw = JSON.parse(content.replace(pattern,
+        token => token.startsWith('"') ? token : JSON.stringify(prefix + token))) as Record<string, { inputs?: Record<string, unknown> }>;
+      for (const [id, node] of Object.entries(raw)) for (const [field, value] of Object.entries(node?.inputs ?? {}))
+        if (typeof value === "string" && value.startsWith(prefix)) labels.set(`${id}|${field}`, value.slice(prefix.length));
+    } catch { /* 손상된 기록의 그래프 표시는 기존 파서가 처리한다. */ }
+    return labels;
+  }, [content, readOnly]);
   const viewportRef = useRef<HTMLDivElement>(null);
   useKeyOwner();
   useModalFocus(rootRef);
@@ -707,7 +723,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                           onKeyDown={event => socketKeys(event, key)}
                           onClick={() => { if (!readOnly && scalar && !media && comfyOptionType(candidate?.inputType) && (candidates || exposed.has(key))) chooseRole(key, (inputBindingVersion === 2 ? role === "option" : exposed.has(key)) ? undefined : "option", inputBindingVersion !== 2 ? true : undefined); }}
                           title={readOnly ? "보기 모드" : "왼쪽 클릭 → Option · R: Ref 잇기/떼기 · T: Text 잇기/떼기"} />
-                        <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(value)}`}`}>
+                        <span title={`${input.field}${input.link ? "" : `: ${rawNumberLabels.get(`${node.id}|${input.field}`) ?? comfyValueLabel(value)}`}`}>
                           <label>{input.field}</label>{!input.link && (editing === key && !readOnly && driven === undefined && scalar && !media
                             ? <ComfyValueEditor key={`${key}|${content}`} value={(value ?? candidate?.choices?.[0] ?? (input.definition?.type === "BOOLEAN" ? false : ["INT", "FLOAT"].includes(input.definition?.type ?? "") ? 0 : "")) as Value} choices={candidate?.choices}
                               saveInitial={input.missing && ownEntry(paramValues ?? {}, key) === undefined}
@@ -715,7 +731,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                               flushRef={editorFlushRef} onSave={(next) => onEdit(key, next)} onClose={() => setEditing(null)} />
                             : <button className={"comfy-inside-value" + (multiline ? " comfy-inside-multiline" : "")} disabled={readOnly || !scalar || media || driven !== undefined}
                               onClick={() => setEditing(key)} title={driven !== undefined ? "연결된 텍스트 — 연결을 끊으면 수동값을 다시 씁니다" : undefined}>
-                              {driven !== undefined ? "연결된 텍스트 · " : ""}{missingRequired ? `값 입력 필요${value === undefined ? "" : " · " + comfyValueLabel(value)}` : comfyValueLabel(value)}</button>)}
+                              {driven !== undefined ? "연결된 텍스트 · " : ""}{missingRequired ? `값 입력 필요${value === undefined ? "" : " · " + comfyValueLabel(value)}` : rawNumberLabels.get(`${node.id}|${input.field}`) ?? comfyValueLabel(value)}</button>)}
                         </span></>}
                       {changed.has(key) && <button className="comfy-inside-reset" aria-label={`${input.field} 파일 값으로 되돌리기`}
                         disabled={readOnly} onClick={() => onEdit(key)}>↺</button>}

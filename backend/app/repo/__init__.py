@@ -58,6 +58,7 @@ from .last_admin import LastAdminError  # noqa: F401 (라우터가 409 로 바�
 
 # ── cross-module/외부에서 쓰일 수 있는 private 명시 re-export ──────────────
 from .identity import _MY_UID_CACHE, ensure_worker, get_setting, set_setting
+from .comfy_run_records import get_comfy_run_origin
 from .tags import _add_tags, _set_auto_tags, _set_tags
 from .generation_rows import _attach_children
 from .generation_delete import delete_generation_rows as _delete_generation

@@ -1,5 +1,6 @@
-import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs } from "./comfyWorkflow";
-import type { Generation } from "../types";
+import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, isComfyInputKey } from "./comfyWorkflow";
+import type { Generation, WorkspaceContext } from "../types";
+import { sameWorkspace, UNKNOWN_WORKSPACE, workspaceMismatch } from "./workspaceContext";
 import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
 import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
@@ -12,18 +13,20 @@ import {
   comfySceneFingerprints,
   sameComfyParamValues,
   samePreparedSceneComfyInputs,
+  hasTextConnection,
   type PreparedSceneComfyInputs,
 } from "./sceneComfyInputs";
 import {
   randomizeExposedSeedParams,
   randomizeWorkflowSeeds,
 } from "./sceneComfySeeds";
-import { comfyBound, type ComfyOutputsById } from "./sceneEdges";
+import { comfyBound, resolvePortEdges, type ComfyOutputsById } from "./sceneEdges";
 import type { SceneCard, SceneComfyCfg, SceneEdge } from "./scenes";
 import { assetIdentity } from "../shared/contracts/assets";
 import { beginComfyAttempt } from "./sceneComfyRunningStore";
 
 export interface SceneComfyConfigSnapshot {
+  workspace?: WorkspaceContext;
   name?: string;
   content: string;
   paramValues: Record<string, string | number | boolean>;
@@ -48,6 +51,10 @@ export interface SceneComfyExecutionResult {
 }
 
 export interface ExecuteSceneComfyOptions {
+  workspace?: WorkspaceContext;
+  sceneWorkspace?: WorkspaceContext;
+  getLiveWorkspace?: () => WorkspaceContext;
+  getLiveSceneWorkspace?: () => WorkspaceContext;
   projectId?: string;
   cardId: string;
   cards: SceneCard[];
@@ -92,6 +99,13 @@ export class SceneComfyRunSupersededError extends Error {
   }
 }
 
+class SceneComfyWorkspaceError extends SceneComfyRunSupersededError {
+  constructor() {
+    super();
+    this.message = "워크스페이스가 달라 Comfy 실행을 중단했습니다 — 캔버스와 현재 공간을 확인하세요";
+  }
+}
+
 export const COMFY_CONFLICT_MESSAGE = "이 카드에 처리 중인 Comfy 실행이 있습니다. 완료 또는 미회수 실행 정리 후 다시 실행하세요.";
 export class SceneComfyReservationError extends Error {
   constructor(readonly status: "conflict" | "stale" | "storage_failed") {
@@ -119,6 +133,11 @@ export function isSceneComfyConfigCurrent(
 }
 
 function assertRunCurrent(options: ExecuteSceneComfyOptions, cards = options.cards): void {
+  const workspace = options.workspace ?? UNKNOWN_WORKSPACE;
+  if (workspaceMismatch(options.getLiveSceneWorkspace?.() ?? options.sceneWorkspace ?? UNKNOWN_WORKSPACE, workspace)
+      || !sameWorkspace(workspace, options.getLiveWorkspace?.() ?? workspace)) {
+    throw new SceneComfyWorkspaceError();
+  }
   if ((options.isRunCurrent && !options.isRunCurrent())
     || (options.configSnapshot && !isSceneComfyConfigCurrent(cards, options.cardId, options.configSnapshot))) {
     throw new SceneComfyRunSupersededError();
@@ -159,6 +178,8 @@ export async function executeSceneComfy(
   options: ExecuteSceneComfyOptions,
   dependencies: Partial<SceneComfyExecutorDependencies> = {},
 ): Promise<SceneComfyExecutionResult> {
+  options = { ...options, workspace: { ...(options.workspace ?? UNKNOWN_WORKSPACE) } };
+  assertRunCurrent(options);
   const startCfg = options.cards.find(card => card.id === options.cardId)?.comfyCfg;
   if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
@@ -285,10 +306,16 @@ export async function executeSceneComfy(
     }
     assertRunCurrent(options);
     const content = comfyRunContent({ content: seededContent, cutLinks: options.configSnapshot?.cutLinks });
+    const map = new Map(options.cards.map(item => [item.id, item]));
+    const linkedText = bound ? new Set(resolvePortEdges(map, options.edges).filter(edge => edge.to === options.cardId).map(edge => edge.comfyInput))
+      : new Set(hasTextConnection(options.cardId, map, options.edges, options.refParents) ? prepared.textParamKeys : []);
+    const editedKeys = Object.keys(baseParams).filter(key => isComfyInputKey(key) && key in prepared.drivenParamValues && !linkedText.has(key)
+      && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
+    const context = { workspace: options.workspace!, editedKeys, isCurrent: () => {
+      try { assertRunCurrent(options, options.getLiveCards?.() ?? options.cards); return current(); } catch { return false; }
+    } };
     runStarted = true;
-    const result = bound ? await deps.run(content, paramValues, media, options.projectId, submission, 1) : submission ? await deps.run(content, paramValues, media, options.projectId, submission) : options.projectId
-      ? await deps.run(content, paramValues, media, options.projectId)
-      : await deps.run(content, paramValues, media);
+    const result = await deps.run(content, paramValues, media, options.projectId, submission, bound ? 1 : undefined, context);
     // API 호출은 취소할 수 없지만, 완료 전에 바뀐 입력의 결과도 라이브러리에는 남긴다.
     // superseded 표식만 붙여 현재 카드 연결을 막는다.
     let superseded = false;
