@@ -897,7 +897,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/AssetSourcePath.tsx` | Assets 목록·표의 공통 원본 경로 버튼. 기존 로컬 reveal API·오류 피드백과 행 이벤트 분리를 재사용 |
 | `assets/useAssetFolderTabs.ts` | 배경 탭·순서·탭별 보기 상태·이탈 보호·계정/공간/프로젝트 범위 초기화 |
 | `assets/AssetFolderTabs.tsx` | 기존 씬 탭 디자인·끌기 계산을 재사용하는 폴더 탭·정렬·닫기·키보드 이동 |
-| `assets/graph/AssetGraphView.tsx` | 어셋 [그래프] 보기(2026-11-25) — 보이는 카드를 카드 모양 노드로 그리고 키워드·태그 점과 잇는다. 휠 확대·가운데 버튼 이동·사각 선택·카드 끌기·두 번 클릭 진입/크게 보기·점 누르면 나머지 흐리게·`#` 태그·조절판(연결·표시·장력)·배치가 바뀌면 0.4초 미끄러지기·파일 카드 S·T·C·컬러 띠·비활성과 R·G·B·D·S·C 키(격자와 같은 함수를 `AssetsView` 가 넘김)·새 레퍼런스(폴더 내용 `treeKey` 가 바뀌며 생긴 카드)는 원래 카드를 그 자리에 두고 빈 곳에 NEW·카드 우클릭 = 원본 위치 열기(폴더 트리와 같은 메뉴) |
+| `assets/graph/AssetGraphView.tsx` | 어셋 [그래프] 보기(2026-11-25) — 보이는 카드를 카드 모양 노드로 그리고 키워드·태그 점과 잇는다. 휠 확대·가운데 버튼 이동·사각 선택·카드 끌기·두 번 클릭 진입/크게 보기·점 누르면 나머지 흐리게·`#` 태그·조절판(연결·표시·장력)·배치가 바뀌면 0.4초 미끄러지기·파일 카드 S·T·C·컬러 띠·비활성과 R·G·B·D·S·C 키(격자와 같은 함수를 `AssetsView` 가 넘김)·새 레퍼런스(폴더 내용 `treeKey` 가 바뀌며 생긴 카드)는 원래 카드를 그 자리에 두고 빈 곳에 NEW·카드 우클릭 = 목록 메뉴(크게 보기·정보·원본 복사·원본 위치 열기·다운로드, 폴더 = 들어가기·원본 위치 — 2026-11-27)·카드를 판 밖으로 끌면 원본 끌어내기(누를 때 잰 판 사각형 밖 → 끄는 상태를 비우고 `exportDrag.ts` `beginNativeAssetDrag`, 파일 카드만)·Ctrl+A 전부 고르기·조절판 'S·T·C 표시'(`stcOn`) 끔 = 단추 대신 S·T·C 자리 원(`.agv-dots`, 켜진 것만 색)·카드 썸네일 폭 `thumbPx` = 그 자리 격자와 같게(`AssetsView` 가 모음 512·전체 `assetCellThumbPx` 를 넘김 — 같은 주소라 서버 미리 구운 판·브라우저 캐시 공유) |
 | `assets/graph/assetGraphModel.ts` | 그래프 자료(순수) — 카드 목록(폴더 카드+직접 파일 / 파일), 파일 이름 키워드(많이 쓰인 순 N개, 폴더 카드는 깊이 = 폴더 안 몇 단계까지)·태그(폴더 카드 = 폴더 경로 태그)·'없음' 묶음, 고른 점에서 닿는 범위 |
 | `assets/graph/assetGraphLayout.ts` | 그래프 배치(순수·결정적) — 점은 안쪽 타원(크기 = 장력 네 막대), 카드는 이어진 점으로 끌림·사각형 안 겹치기·다른 묶음 밀기, 옮긴 카드·점 고정(기본값 원 기준 — 원을 따라감)·붙잡기(hold), 태그 묶음 상자 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
@@ -906,7 +906,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/AssetsCrumbBar.tsx`(216줄) · `AssetsSidebar.tsx`(62줄) · `FolderTree.tsx`(69줄) | 경로 빵부스러기 / 좌측 패널(여닫기 = `AssetsView` 의 `treeOpen` — `ch.assets.treeOpen`, 이 창만의 기억) / 폴더 트리(`common/FolderTreeView.tsx` 와 다른 에셋 전용 트리, §5-b) |
 | `assets/ResolveProjectBrowser.tsx`(571줄) | `@davinci` 루트의 Resolve 프로젝트 카드 목록·라이브러리 연결·프로젝트 열기 |
 | `assets/AssetSortMenu.tsx`(120줄) · `MountManager.tsx`(206줄) | 정렬 드롭다운 / 외부 폴더 등록 창 |
-| `assets/assetsViewModel.ts`(247줄) · `treeUtils.ts`(114줄) · `exportDrag.ts`(27줄) · `assetRefreshPolicy.ts`(26줄) | 순수 계산(필터·정렬·트리·OS 드래그·복귀 갱신 정책) |
+| `assets/assetsViewModel.ts`(247줄) · `treeUtils.ts`(114줄) · `exportDrag.ts`(76줄) · `assetRefreshPolicy.ts`(26줄) | 순수 계산(필터·정렬·트리·OS 드래그·복귀 갱신 정책) — 원본 끌기는 `startNativeAssetDrag`(격자 dragstart) · `beginNativeAssetDrag`(브라우저 끌기 없이, 그래프) |
 | `assets/useAssetViewData.ts`·`useAssetMetaActions.ts`·`useAssetCommentActions.ts`·`useAssetFilterActions.ts`·`useAssetSelectionPersistence.ts`·`useAssetViewPersistence.ts`·`useAssetBroadcastSync.ts`·`useAssetDropImport.ts`·`useAssetProjectData.ts`·`useAssetViewerIdentity.ts`(10개, 806줄) | 컨테이너 훅 — 뷰 데이터·메타 저장·코멘트·필터·선택 영속·뷰 영속·브로드캐스트·드롭임포트·프로젝트 데이터·뷰어 신원(파일명 순서와 1:1) |
 | `sidebar/ProjectSection.tsx`(930줄) | 프로젝트·폴더 사이드바(트리 파생·폴더 컨텍스트 메뉴·보관함) |
 | `sidebar/CanvasFolderSidebar.tsx`(66줄) · `CreatorSection.tsx`(71줄) | 캔버스용 슬림 사이드바 / 생성자 필터 절 |
