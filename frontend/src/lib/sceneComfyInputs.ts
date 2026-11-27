@@ -24,8 +24,10 @@ import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
 import { overLimitItems } from "./spotlightPromptConfig";
 
-// 화면에 보일 이름 — 경로·주소의 마지막 조각(물음표·# 뒤는 뺀다). 없으면 빈 글자.
-const fileLabel = (path?: string) => (path || "").split(/[?#]/)[0].split(/[\\/|]/).filter(Boolean).pop() || "";
+// 화면에 보일 이름 — 파일 경로가 있으면 그 마지막 조각(파일 이름엔 # 이 들어갈 수 있어 그대로), 없으면 주소의 마지막 조각
+//  (주소만 물음표·# 뒤를 뺀다 — 2A-1 합의 지적). 둘 다 없으면 빈 글자.
+const lastPart = (value: string) => value.split(/[\\/|]/).filter(Boolean).pop() || "";
+const fileLabel = (path?: string, url?: string) => path ? lastPart(path) : lastPart((url || "").split(/[?#]/)[0]);
 
 export interface ComfyMediaInput extends AssetReferenceIdentity {
   type: "image" | "video" | "audio";
@@ -286,7 +288,7 @@ export function comfyMediaAssignment(
     if (!url && !bound) return;
     // 레퍼런스가 생성물에서 온 것이면 그 gid 를 계보용으로 전달(source_gen_id).
     out.push({ ...identity, type: mt, url: url || "", name: mediaFileName(r.name || url || "", mt, out.length + 1),
-      label: r.name || fileLabel(r.file_path || url), source_gen_id: r.source_gen_id });
+      label: r.name || fileLabel(r.file_path, url), source_gen_id: r.source_gen_id });
   };
   const pushGen = (gc?: SceneCard) => {
     const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
@@ -297,7 +299,7 @@ export function comfyMediaAssignment(
     if (!url && !bound) return;
     const type = bound && a?.type === "audio" ? "audio" : a?.type === "video" ? "video" : "image";
     out.push({ ...(a ? assetIdentity(a) : {}), type, url: url || "", name: mediaFileName(url || "", type, out.length + 1),
-      label: fileLabel(a?.file_path || url), source_gen_id: gid });
+      label: fileLabel(a?.file_path, url), source_gen_id: gid });
   };
   const pushComfy = (card: SceneCard) => {
     const outputs = overlay ? overlay[card.id] || [] : card.comfyCfg?.outputs || [];
@@ -309,7 +311,7 @@ export function comfyMediaAssignment(
       const url = output.url || (raw ? refMediaSrc({ file_path: raw, type: output.kind }) : undefined);
       if (!url && strict && !bound) throw new Error("연결된 Comfy 미디어를 아직 얻지 못했습니다");
       if (url || bound) out.push({ ...(asset ? assetIdentity(asset) : {}), type: output.kind, url: url || "",
-        name: mediaFileName(url || "", output.kind, out.length + 1), label: fileLabel(asset?.file_path || url),
+        name: mediaFileName(url || "", output.kind, out.length + 1), label: fileLabel(asset?.file_path, url),
         source_gen_id: typeof gid === "string" ? gid : undefined });
     }
   };

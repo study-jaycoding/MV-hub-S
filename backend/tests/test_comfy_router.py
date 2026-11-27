@@ -210,6 +210,12 @@ class UploadNameCollisionTests(unittest.TestCase):
 
 
 class InputBindingTests(unittest.TestCase):
+    def test_auth_config_advertises_input_binding_feature(self):
+        # 화면은 허브가 이 표식을 알릴 때만 버전 1 요청(목적 칸 target)을 보낸다(2A-1 합의 지적).
+        from app.routers import auth
+        with mock.patch.object(auth.repo, "count_accounts", return_value=1):
+            self.assertIn("comfy_input_binding_v1", auth.auth_config()["features"])
+
     def test_load_audio_detection_upload_injection_and_evidence_keep_other_slots(self):
         wf = self.workflow()
         wf["6"] = {"class_type": "LoadAudio", "inputs": {"audio": "original.wav"}}

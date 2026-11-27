@@ -56,6 +56,15 @@ it("K1 새 카드는 뺀 칸이 없어도 레퍼런스(자동)가 맨 위에 있
   ]);
 });
 
+it("창 '입력' 줄 이름(label)은 파일 경로의 # 를 지키고 주소일 때만 ?·# 뒤를 뺀다(2A-1 합의 지적)", () => {
+  const free = { ...target(), comfyCfg: { ...target().comfyCfg!, paramExposed: [] } }; // 고정 칸 없음 — 그림 둘 다 자동
+  const hashRef: SceneCard = { id: "h", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "D:/media/photo#1.png" }] };
+  const up = { id: "u", kind: "comfy", x: 0, y: 40, comfyCfg: { content: "{}", outputs: [{ kind: "image", url: "/media/out.png?v=2#frag" }] } } as unknown as SceneCard;
+  const labels = comfyMediaAssignment("c", [free, hashRef, up], [{ id: "a1", from: "h", to: "c" }, { id: "a2", from: "u", to: "c" }], {})
+    .rows.flatMap(row => row.item ? [row.item.label] : []);
+  expect(labels).toEqual(["photo#1.png", "out.png"]);
+});
+
 it("같은 글 카드에서 두 목적 칸으로 연결하고 한 목적 칸의 두 번째 입력은 거절한다", () => {
   let snapshot: CanvasSnapshot = { cards: [target(), text, { ...text, id: "t2" }], edges: [], groups: [] };
   for (const key of ["6|text", "7|text"]) snapshot = applyCanvasEdit(snapshot, { type: "connectCards", pairs: [["t", "c"]], comfyInput: key }, {})!.snapshot;
