@@ -42,6 +42,7 @@ it("계열 판정은 모델 코드 앞부분으로, 모르는 모델은 null", (
   expect(modelFamily("gemini_omni_flash_1_2")).toBe("gemini");
   expect(modelFamily("wan3_0_prime")).toBe("wan");
   expect(modelFamily("minimax_h3_max")).toBe("minimax");
+  expect(modelFamily("magi_2")).toBe("magi"); // 계열이 없으면 영상 목록의 계열 타일 줄이 통째로 사라진다(SpotlightOptionsBar rowsAllFamilied)
   expect(modelFamily("flux_kontext")).toBeNull();
   expect(modelFamily("")).toBeNull();
 });
@@ -123,19 +124,20 @@ it("영상: 계열이 하나(Seedance)면 타일 없이 줄 아이콘만, 모델
   expect(rowNames()).toContain("Seedance 2.0 Mini");
 });
 
-it("영상 목록(ALLOWED): Jay 가 고른 7개가 들어 있고 타일은 5계열, 계열마다 그 모델만 보인다", () => {
-  const added = ["kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max"];
+it("영상 목록(ALLOWED): Jay 가 고른 8개가 들어 있고 타일은 6계열, 계열마다 그 모델만 보인다", () => {
+  const added = ["kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"];
   expect(ALLOWED.video).toEqual(expect.arrayContaining(added));
   expect(ALLOWED.video.slice(0, 3)).toEqual(["seedance_2_5", "seedance_2_0", "seedance_2_0_mini"]); // 기본 모델은 그대로
   for (const code of added) expect(inferModelType(code)).toBe("video");
   bar("video", "seedance_2_5", ALLOWED.video.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
-  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Kling", "Gemini Omni", "Wan", "MiniMax"]);
+  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Kling", "Gemini Omni", "Wan", "MiniMax", "MAGI"]);
   expect(rowNames()).toEqual(["Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"]); // 2.0 은 Fast 변형 줄이 따로
   const rowsOf = (i: number) => { act(() => tabs()[i].click()); return rowNames(); };
   expect(rowsOf(1)).toEqual(["Kling 4.0", "Kling 4.0 Flash"]);
   expect(rowsOf(2)).toEqual(["Gemini Omni Flash 1.2"]);
   expect(rowsOf(3)).toEqual(["Wan 3.0", "Wan 3.0 Prime"]);
   expect(rowsOf(4)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
+  expect(rowsOf(5)).toEqual(["MAGI-2"]);
 });
 
 it("계열을 모르는 모델이 섞이면 기존 평평한 목록(타일·아이콘 없음)", () => {

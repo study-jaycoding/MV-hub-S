@@ -13,6 +13,8 @@ import { useT } from "../../../lib/i18n";
 import { HistoryBoardNode, type HistoryBoardNodeActions } from "../../history/HistoryBoardNode";
 import { RecoveryMemo } from "../../generation/RecoveryMemo";
 import { ImageOffIcon, StepIcon } from "../../common/ViewIcons";
+import { RefOverLine } from "../../common/RefOverLine";
+import type { RefCountItem } from "../../../lib/spotlightPromptConfig";
 import { LastViewedBadge } from "../LastViewedBadge";
 import { TagEditor } from "../../TagEditor";
 import higgsfieldLogo from "../../../assets/higgsfield-logo.svg";
@@ -87,6 +89,7 @@ type GenerationCardEditProps = GenerationCardView & {
   mode?: "edit";
   sel: boolean;
   selectedOnly: boolean; // 이 카드 '하나만' 선택됨 — Generate 툴바 노출 조건
+  refOver?: readonly RefCountItem[] | null; // 레퍼런스가 이어진 모델 노드의 한도를 넘었을 때만(SceneBoard 가 고른 카드 하나만 센다) — 막대 밑 한 줄
   laneDelta: (lane: ScenePortLane, card: SceneCard) => number; // 카드별 레인 목록·높이로 대칭 배치(SceneBoard 소유)
   hist: HistPass;
   actions: {
@@ -308,7 +311,7 @@ function GenerationCardBody({
 
 // 편집 형태에만 있는 조각 — 입력 단자·출력 포트·크기 손잡이·Generate 막대·태그 편집
 function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel: boolean; g: Generation | null; edit: GenerationCardEditProps }) {
-  const { laneDelta, selectedOnly, actions, tagEdit } = edit;
+  const { laneDelta, selectedOnly, refOver, actions, tagEdit } = edit;
   return (
     <>
       {/* 4 입력 단자 — 위=모델(주황)·중간=레퍼런스(파랑)·아래=텍스트(보라)·맨아래=세트(금색, Set 노드만).
@@ -395,6 +398,9 @@ function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel:
             </button>
           )}
         </div>
+      )}
+      {selectedOnly && sel && actions.showGenerateBar && refOver && (
+        <div className="scene-cardgen-over"><RefOverLine items={refOver} /></div>
       )}
       {g && tagEdit.active && (
         <div className="scene-tagpop" onMouseDown={(e) => e.stopPropagation()}>

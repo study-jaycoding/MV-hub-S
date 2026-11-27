@@ -753,11 +753,12 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `spotlight/SpotlightOptionsBar.tsx`(447줄) | 모델·타입·파라미터 칩/드롭다운/고급 옵션 | `SpotlightOptionsBar` |
 | `spotlight/useSpotlightSubmit.ts`(293줄) | 제출 1건 — 검증·body 조립·배치 병렬 create·캔버스 링크 정산·히스토리 저장 | `useSpotlightSubmit`·`SPOTLIGHT_MAX_COUNT` |
 | `spotlight/ServerConsolePanel.tsx`(298줄) | 상태줄 + Host 콘솔 창(버전·CLI·로그 꼬리·앱 종료) | `ServerConsolePanel`·`LogTail` |
-| `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 | `SpotlightRefTray` |
+| `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 · 개수가 모델 한도를 넘을 때만 오른쪽 아래 넘침 줄(`referenceOverLimit`) | `SpotlightRefTray` |
+| `common/RefOverLine.tsx` | 레퍼런스 개수 넘침 줄("이미지 11/10 · 영상 0/5 · 오디오 0/5", 넘친 종류만 굵게) — 넘칠 때만 그린다(Jay 11-27). 하단 바 트레이·캔버스 생성 카드·Comfy 카드의 Generate 막대 밑 공용. 계산은 `spotlightPromptConfig.overLimitItems`, Comfy 칸 수는 `comfyWorkflow.comfyMediaSlotCounts`(서버 detect_slots 와 같은 규칙) | `RefOverLine` |
 | `spotlight/SpotlightMentionPicker.tsx`(152줄) | @/# 피커 목록(트레이 항목 + 소스 + 태그) | `SpotlightMentionPicker` |
 | `spotlight/SpotlightPromptRow.tsx`(92줄) | 프롬프트 입력 행(순수 프레젠테이션) | `SpotlightPromptRow` |
 | `spotlight/SpotlightOptionIcon.tsx`(85줄) | 옵션 이름 → SVG 아이콘 매핑 | `SpotlightOptionIcon` |
-| `spotlight/ModelFamilyIcon.tsx`(107줄) | 모델 선택 목록의 계열 판정(`modelFamily`·줄 단위 `rowFamily` — 오디오 Text to Speech 엔진 줄 포함)과 계열 아이콘 11종(Nano Banana·GPT Image·Seedream·Seedance·Kling·Gemini·Wan·MiniMax·Seed·ElevenLabs·Qwen — 힉스필드 이미지·비디오·오디오 아이콘 폴더 SVG) | `ModelFamilyIcon`, `modelFamily` |
+| `spotlight/ModelFamilyIcon.tsx`(107줄) | 모델 선택 목록의 계열 판정(`modelFamily`·줄 단위 `rowFamily` — 오디오 Text to Speech 엔진 줄 포함)과 계열 아이콘 12종(Nano Banana·GPT Image·Seedream·Seedance·Kling·Gemini·Wan·MiniMax·MAGI·Seed·ElevenLabs·Qwen — 힉스필드 이미지·비디오·오디오 아이콘 폴더 SVG). ★목록의 한 줄이라도 계열이 없으면 계열 타일 줄 전체가 사라진다 — 새 모델은 계열부터 | `ModelFamilyIcon`, `modelFamily` |
 | `spotlight/SvgReferenceBand.tsx`(14줄) | GPT 2.6 SVG 와 참조 이미지를 함께 쓸 때 프롬프트 창 위에 붙는 띠(메시지 + [png 로 바꾸기]) — 판정은 `useModels` 의 `isSvgWithReferences` | `SvgReferenceBand` |
 | `spotlight/SpotlightDurationChip.tsx`(74줄) | 길이 칩("4s") + 누르면 위에 뜨는 눈금 슬라이더 창 — 생성창·수정 창 공용 | `SpotlightDurationChip` |
 | `spotlight/SpotlightGenerateControls.tsx`(77줄) | 배치 수·비용·생성 버튼 줄 | `SpotlightGenerateControls` |
