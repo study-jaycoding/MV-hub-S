@@ -352,7 +352,9 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       const dy = (lane: PortLane | null) => (lane && input.laneDelta ? input.laneDelta(lane, card) : 0);
       if (sel) {
         if (card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 1)
-          for (const port of comfyInputPorts(card.comfyCfg)) ring(card.x - gap, cy + comfyPortDelta(card, port.key), 8, LANE_COLOR[port.lane], 2);
+          // 고정 칸(칸 점을 켠 미디어 칸) 입력점 = 노드 색(라임, 시안 v3) · 레퍼런스(자동)·글은 레인 색 — scene.css 의 [data-comfy-input] 규칙과 같다
+          for (const port of comfyInputPorts(card.comfyCfg)) ring(card.x - gap, cy + comfyPortDelta(card, port.key), 8,
+            port.lane === "ref" && port.type !== "auto" ? pc : LANE_COLOR[port.lane], 2);
         for (const lane of lanes) ring(card.x - gap, cy + dy(lane), 8, lane ? LANE_COLOR[lane] : pc, 2);
         ring(card.x + w + gap, cy, 8, card.kind === "set" ? LANE_COLOR.set : pc, 2);
       } else if (card.kind === "generation") {

@@ -101,10 +101,14 @@ it("K6 창 '입력' 줄 = 실행 배정 · 조절 칸 0개도 열리고 소리·
   for (const row of assignment.rows) {
     const line = pop.querySelector(`[data-input-key="${row.key}"]`)!;
     expect(line.textContent).toContain(row.mode);
-    expect(line.textContent).toContain(row.item?.name || "original.mp4");
+    // 화면엔 원래 이름(label) — 업로드 이름(image1.png 식)이 아니다
+    expect(line.textContent).toContain(row.item ? row.item.label : "original.mp4");
+    if (row.item) expect(line.textContent).not.toContain(row.item.name);
   }
+  expect(pop.textContent).toContain("photo.png");
+  expect(pop.textContent).toContain("voice.wav");
   expect(pop.querySelector(".excess")?.textContent).toContain("남음");
-  expect(pop.querySelector(".excess")?.textContent).toContain(assignment.extras[0].name);
+  expect(pop.querySelector(".excess")?.textContent).toContain("extra.wav");
   act(() => {
     view.container.querySelector('.scene-card[data-id="comfy"]')!
       .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));

@@ -584,7 +584,7 @@ export function ComfyCard({
             if (!event.currentTarget.contains(event.relatedTarget) && !popHover.current) setParamsPop((state) => state === "hover" ? "closed" : state);
           }}>
           <div className="scene-comfynode-pophd">
-            <b>파라미터 보기 {params.length} · 입력 {inputCount}</b>
+            <b>파라미터 보기 <small>{params.length} · 입력 {inputCount}</small></b>
             <button aria-pressed={paramsPop === "pinned"} aria-label="파라미터 보기 고정"
               title={paramsPop === "pinned" ? "고정됨 — 누르면 풂" : "고정 — 마우스를 떼도 남음"}
               onClick={(event) => { event.stopPropagation(); togglePin(); }}>⚙</button>
@@ -595,13 +595,19 @@ export function ComfyCard({
           <div className="scene-comfynode-params">
             {(inputCount > 0 || assignment.extras.length > 0) && <>
               <b>입력</b>
-              {assignment.rows.map(row => <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
-                <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} #{row.key.split("|")[0]}</span>
-                <span title={row.item?.name || row.label}>{row.item?.name || (row.mode === "고정" ? "입력 준비 필요" : String(fileValues[row.key] ?? ""))}</span>
-                <small>{row.mode}</small>
-              </div>)}
+              {assignment.rows.map(row => {
+                // 화면엔 원래 이름(label), 없으면 업로드 이름 — 모드 표시 색: 자동 파랑 · 고정 라임 · 파일 그대로 회색(시안 v3)
+                const shown = row.item ? row.item.label || row.item.name : row.mode === "고정" ? "입력 준비 필요" : String(fileValues[row.key] ?? "");
+                const tone = row.mode === "자동" ? "auto" : row.mode === "고정" ? "pin" : "file";
+                return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
+                  <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} #{row.key.split("|")[0]}</span>
+                  <span title={shown}>{shown}</span>
+                  <small className={"m-" + tone}>{row.mode}</small>
+                </div>;
+              })}
               {assignment.extras.map((item, index) => <div key={index} className="scene-comfynode-input excess">
-                <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"}</span><span>{item.name}</span><small>남음</small>
+                <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"} 칸 없음</span>
+                <span title={item.label || item.name}>{item.label || item.name}</span><small className="m-left">남음</small>
               </div>)}
               <b>파라미터</b>
             </>}

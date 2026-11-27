@@ -1043,10 +1043,21 @@
 .scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
-.scene-comfynode-input { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 6px 0; align-items: center; }
-.scene-comfynode-input > span:nth-child(2) { overflow-wrap: anywhere; }
-.scene-comfynode-input small { color: var(--text-muted); white-space: nowrap; }
-.scene-comfynode-input.excess, .scene-comfynode-input.excess small { color: #ff7373; }
+/* 파라미터 보기 창의 '입력' 줄(2A-1 보강 K6 · 시안 v3) — 파라미터 줄과 같은 크기·선. 이름은 한 줄(넘치면 잘림), 모드는 작은 칩 */
+.scene-comfynode-params > b { font-size: 9.5px; font-weight: 800; color: var(--muted); letter-spacing: 0.04em; margin: 4px 1px 1px; }
+.scene-comfynode-input {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; min-height: 22px; align-items: center;
+  font-size: 10.5px; color: var(--text); border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.scene-comfynode-input > span:first-child { font-weight: 700; white-space: nowrap; }
+.scene-comfynode-input > span:nth-child(2) { white-space: nowrap; overflow: hidden; }
+.scene-comfynode-input small { font-size: 9.5px; font-weight: 800; white-space: nowrap; padding: 0 4px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.14); color: var(--muted); }
+.scene-comfynode-input small.m-auto { color: #6ea8ff; border-color: rgba(110, 168, 255, 0.4); }
+.scene-comfynode-input small.m-pin { color: var(--pc); border-color: color-mix(in srgb, var(--pc) 40%, transparent); }
+.scene-comfynode-input.excess, .scene-comfynode-input.excess small { color: #ff8f84; border-color: rgba(255, 143, 132, 0.4); }
+/* 창 제목은 한 줄 — 개수는 작게(좁은 창에서 '입력 N' 이 꺾이지 않게) */
+.scene-comfynode-pophd b { white-space: nowrap; overflow: hidden; min-width: 0; }
+.scene-comfynode-pophd b small { font-size: 9.5px; font-weight: 600; color: var(--muted); }
 /* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). 아래 줄은 '안에서 고친 값' 이 있을 때만. */
 .scene-comfynode-paramrow { display: flex; align-items: center; gap: 6px; min-height: 24px; flex-wrap: wrap; }
 /* 머리줄 ⚙ 라임 = 고정했을 때만(Jay 11-27) — 올려서 잠깐 보일 때(aria-expanded 만 참)는 그대로 */
@@ -1427,6 +1438,11 @@
 .scene-card:hover .scene-port.in.lane-ref { border-color: #7fa9ff; }
 .scene-card:hover .scene-port.in.lane-text { border-color: #b57aff; }
 .scene-card:hover .scene-port.in.lane-set { border-color: #e8c341; }
+/* Comfy 고정 칸(칸 점을 켠 미디어 칸) 입력점 = 노드 색(라임, 2A-1 보강 시안 v3) — 레퍼런스(자동)은 data-comfy-input="" 라 파랑 그대로.
+   GPU 판의 같은 고리는 gpuScene.ts 가 같은 규칙으로 그린다. */
+.scene-card.sel .scene-port.in.lane-ref[data-comfy-input]:not([data-comfy-input=""]),
+.scene-card:hover .scene-port.in.lane-ref[data-comfy-input]:not([data-comfy-input=""]) { border-color: var(--pc, var(--accent)); }
+.scene-board.wiring .scene-card .scene-port.in.lane-ref[data-comfy-input]:not([data-comfy-input=""]) { background: var(--pc, var(--accent)); }
 /* comfy 출력 포트 — 출력 종류별 색(미디어=파랑·텍스트=보라). 선택/호버 시 링 색으로 표시. */
 .scene-card.sel .scene-port.out.lane-ref,
 .scene-card:hover .scene-port.out.lane-ref { border-color: #7fa9ff; }
