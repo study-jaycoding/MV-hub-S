@@ -435,6 +435,56 @@ it("2D review 4 cutting the final consumer removes unused loader roles in the sa
   expect(session.snapshot()!.edges).toEqual(edges); expect(layoutCfg().content).toBe(content);
 });
 
+it("2D review N2 automatic loader role removal preserves the outside wire for Ref reassignment and one-step Undo", () => {
+  const f = cutFixture(), raw = JSON.parse(f.content);
+  raw["7"].inputs["model.reference_images.image_3"] = ["1", 0];
+  const content = JSON.stringify(raw), group = "7|model.reference_images";
+  cacheComfyMetadata(content, f.metadata);
+  const target: SceneCard = { ...f.card, id: "comfy", comfyCfg: { ...f.card.comfyCfg, content, inputRoles: { "1|image": "multimodal" } } };
+  const ref = { ...f.ref, refs: [1, 2, 3].map(i => ({ type: "image" as const, file_path: `/media/${i}.png` })) };
+  const edges: SceneEdge[] = [{ id: "auto", from: ref.id, to: "comfy" }];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target, ref], edges }} />));
+  const cuts = [1, 2, 3].map(i => `${group}.image_${i}`);
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: content, keys: cuts })).toBe(true); });
+  expect(layoutCfg().inputRoles).toEqual({}); expect(session.snapshot()!.edges).toEqual(edges);
+  expect(() => prepareSceneComfyInputs("comfy", {}, readCards(), session.snapshot()!.edges, {}, {}))
+    .toThrow("안쪽에서 활성 미디어 칸을 Multimodal로 표시하세요");
+  act(() => { session.undo(); });
+  expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().inputRoles).toEqual({ "1|image": "multimodal" });
+  expect(session.snapshot()!.edges).toEqual(edges);
+  act(() => { session.redo(); });
+  act(() => { expect(session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: content, key: group, role: "multimodal" })).toBe(true); });
+  expect(session.snapshot()!.edges).toEqual(edges);
+  expect(prepareSceneComfyInputs("comfy", {}, readCards(), session.snapshot()!.edges, {}, {}).media.map(item => item.target))
+    .toEqual(cuts.map(key => ({ node_id: "7", field: key.split("|")[1] })));
+  act(() => { session.undo(); });
+  expect(layoutCfg().inputRoles).toEqual({}); expect(layoutCfg().cutLinks).toEqual(cuts);
+  expect(session.snapshot()!.edges).toEqual(edges); expect(layoutCfg().content).toBe(content);
+});
+
+it("2D review N2 automatic Prompt removal retains outside text, while explicit role removal drops it with one-step Undo", () => {
+  const f = cutFixture(), key = "2|text";
+  f.metadata.TextSource = { input_types: { text: "STRING" }, api_node: false, outputs: [{ index: 0, name: "STRING", type: "STRING" }],
+    input_definitions: [{ field: "text", type: "STRING", required: true, widget: true, forceInput: false }] };
+  cacheComfyMetadata(f.content, f.metadata);
+  const target: SceneCard = { ...f.card, id: "comfy", comfyCfg: { ...f.card.comfyCfg, inputRoles: { [key]: "prompt" },
+    params: [{ key, type: "text", label: "text", inputType: "STRING" }] } };
+  const text: SceneCard = { id: "outside-text", kind: "text", x: 0, y: 0, text: "outside" };
+  const edges: SceneEdge[] = [{ id: "prompt", from: text.id, to: "comfy", comfyInput: key }];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target, text], edges }} />));
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: ["7|model.prompt"] })).toBe(true); });
+  expect(layoutCfg().inputRoles).toEqual({}); expect(session.snapshot()!.edges).toEqual(edges);
+  expect(() => prepareSceneComfyInputs("comfy", {}, readCards(), session.snapshot()!.edges, {}, {}))
+    .toThrow("이어진 입력의 목적 칸이 없습니다");
+  act(() => { session.undo(); });
+  expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().inputRoles).toEqual({ [key]: "prompt" });
+  expect(session.snapshot()!.edges).toEqual(edges);
+  act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: [], roleKeys: [key] })).toBe(true); });
+  expect(session.snapshot()!.edges).toEqual([]); expect(layoutCfg().cutLinks).toBeUndefined();
+  act(() => { session.undo(); });
+  expect(layoutCfg().inputRoles).toEqual({ [key]: "prompt" }); expect(session.snapshot()!.edges).toEqual(edges);
+});
+
 it.each(["ref", "text"] as const)("2D review 5 deleting an unassigned v1 %s node preserves lossy bindings and version", kind => {
   const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"one.png"}},"2":{"class_type":"LoadImage","inputs":{"image":"two.png"}}}';
   const target: SceneCard = { id: "comfy", kind: "comfy", x: 100, y: 0, comfyCfg: { content, inputBindingVersion: 1, paramExposed: [], params: [],

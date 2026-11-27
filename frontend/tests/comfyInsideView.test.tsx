@@ -913,6 +913,25 @@ it("2D damaged cut originals block cutting and the restore button has one-step U
   expect(inside()!.querySelector('[data-cut-key="2|image"]')).not.toBeNull();
 });
 
+it("2D review N1 an unsupported MODEL cut with metadata can restore its wire with one-step Undo", async () => {
+  const cutLinks = ["2|image"], metadata: ComfyMetadata = {
+    Source: { input_types: { seed: "INT" }, api_node: false, input_definitions: [], outputs: [{ index: 0, name: "MODEL", type: "MODEL" }] },
+    Sink: { input_types: { image: "MODEL" }, api_node: false, outputs: [],
+      input_definitions: [{ field: "image", type: "MODEL", required: true, widget: false, forceInput: false }] },
+  };
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { content, inputBindingVersion: 2, inputRoles: {}, cutLinks } }] }); enter();
+  expect(parses.length).toBeGreaterThan(0);
+  await act(async () => { for (const request of parses) request.resolve({ ...result("MODEL"), node_metadata: metadata }); });
+  expect(inside()!.textContent).toContain("Ref·Text로 대신할 수 없거나");
+  expect(inside()!.querySelector('[data-cut-key="2|image"]')).toBeNull();
+  click(button(inside()!, "이 끊김 풀기 · 원래 선 복원"));
+  expect(cfg().cutLinks).toBeUndefined(); expect(cfg().content).toBe(content);
+  expect(inside()!.querySelector('[data-cut-key="2|image"]')).not.toBeNull();
+  key("z", { ctrlKey: true });
+  expect(cfg().cutLinks).toEqual(cutLinks); expect(cfg().content).toBe(content);
+  expect(inside()!.querySelector('[data-cut-key="2|image"]')).toBeNull();
+});
+
 it("2D review 2 metadata outage blocks execution without offering to restore valid cuts", async () => {
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const { cutFixture } = await import("./comfyDynamicFixture");

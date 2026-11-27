@@ -41,7 +41,8 @@ export function comfyCutStatus(cfg: SceneComfyCfg, metadata = comfyMetadataFor(c
     return !meta?.input_definitions || meta.incomplete;
   });
   return { error: missingMetadata.length ? `ComfyUI 노드 정보 필요: ${missingMetadata.join(", ")}`
-    : invalid.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${invalid.join(", ")}` : undefined, inactive };
+    : invalid.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${invalid.join(", ")}` : undefined,
+    inactive, ...(invalid.length > missingMetadata.length ? { damaged: true as const } : {}) };
 }
 
 /** 메타/contentKey는 원본을 사용하고, 제출할 때만 이 사본을 만든다. 앞 노드는 남긴다. */

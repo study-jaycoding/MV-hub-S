@@ -108,7 +108,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             ? upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations())
             : { cfg, edges: options.edgesRef.current };
           const nextCfg = { ...upgraded.cfg }, roles = { ...nextCfg.inputRoles };
-          let removed: string[] = [];
+          let removed: string[] = [], automaticRemoved: string[] = [];
           if (command.type === "cutComfyLinks") {
             if (!command.keys.length && !command.roleKeys?.length) return false;
             const allowed = comfyCuttableKeys(cfg);
@@ -119,10 +119,10 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
               nextCfg.cutLinks = [...new Set([...comfyCutKeys(cfg.cutLinks), ...command.keys])].sort();
               const original = parseComfyWorkflow(cfg.content || "");
               const before = comfyInactiveSources(original, comfyCutGraph(cfg)), after = comfyInactiveSources(original, comfyCutGraph(nextCfg));
-              removed = [...new Set([...removed, ...Object.keys(roles).filter(key => {
+              automaticRemoved = Object.keys(roles).filter(key => {
                 const id = key.split("|")[0];
                 return after.has(id) && !before.has(id);
-              })])];
+              });
             }
           } else {
             const contentKey = comfyContentKey(command.expectedContent);
@@ -136,7 +136,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             if (!layout) return false;
             nextCfg.insideLayout = layout;
           }
-          for (const key of removed) delete roles[key];
+          for (const key of [...removed, ...automaticRemoved]) delete roles[key];
           const dropMedia = removed.some(key => upgraded.cfg.inputRoles?.[key] === "multimodal") && !Object.values(roles).includes("multimodal");
           if (nextCfg.inputBindingVersion === 2) nextCfg.inputRoles = roles;
           if (JSON.stringify(nextCfg) === JSON.stringify(cfg)) return false;

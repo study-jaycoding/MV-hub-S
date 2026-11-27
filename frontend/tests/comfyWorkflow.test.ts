@@ -61,6 +61,12 @@ it("2D storage preserves unsupported cuts; runtime distinguishes inactive branch
   const unsupported = { ...cfg, content, paramValues: {}, cutLinks: ["7|unsupported"] };
   expect(cleanComfyCutLinks(unsupported.cutLinks, content)).toEqual(unsupported.cutLinks);
   expect(comfyCutStatus(unsupported).error).toContain("Ref·Text");
+  expect(comfyCutStatus(unsupported).damaged).toBe(true);
+  raw["8"] = { class_type: "Unknown", inputs: { image: ["1", 0] } };
+  const mixed = { ...unsupported, content: JSON.stringify(raw), cutLinks: ["7|unsupported", "8|image"] };
+  expect(comfyCutStatus(mixed, meta).error).toContain("ComfyUI 노드 정보 필요");
+  expect(comfyCutStatus(mixed, meta).damaged).toBe(true);
+  expect(comfyCutStatus({ ...mixed, cutLinks: ["8|image"] }, meta).damaged).not.toBe(true);
   expect(comfyCutStatus({ ...cfg, cutLinks: { damaged: cutLinks } }).error).toContain("손상");
 });
 
