@@ -1933,7 +1933,8 @@ _AUDIO_NEEDS_VISUAL_MODELS = frozenset({"minimax_h3", "minimax_h3_max"})
 #  · 시작·끝 프레임(@Start·@End): 끝은 시작과 함께 · Kling 4.0 Flash 는 끝 프레임 없음 · Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞음
 #    · Gemini 의 시작+끝(image-to-video)은 10초까지(시작만이면 15초까지)
 _REFERENCE_MAX_SECONDS = {"gemini_omni_flash_1_2": (10, frozenset({"reference-to-video", "extend"}))}
-_NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max"})
+#    · MAGI-2 도 프레임과 다른 참조를 못 섞는다(CLI 1.2.2 `model get magi_2` 규칙, 2026-11-27)
+_NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"})
 _FRAME_MODELS = _NO_FRAME_MIX_MODELS | {"kling4_0", "kling_4_0_flash"}
 
 
@@ -1947,6 +1948,7 @@ _REF_COUNT_LIMITS = {
     "seedance_2_5": {"image": 30},
     "nano_banana_2_lite": {"image": 14}, "nano_banana_pro": {"image": 14},
     "seedream_5_5": {"image": 10}, "seedream_v5_pro": {"image": 10}, "seedream_5_0_flash": {"image": 10},
+    "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
 }
 
 

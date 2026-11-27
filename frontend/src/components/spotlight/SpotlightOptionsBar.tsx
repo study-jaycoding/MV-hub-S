@@ -672,6 +672,15 @@ export function SpotlightOptionsBar({
               <span aria-hidden="true">🔒</span>
             </span>);
         }
+        if (p.name === "resolution" && p.enum?.length === 1) {
+          // 해상도가 하나뿐인 모델(MAGI-2 1080p, Jay 11-27 J4) — 고를 것이 없어 목록 대신 잠긴 칩. 값은 스키마 그대로 보낸다
+          return row(p.name, rowLabel, <SpotlightOptionIcon name={p.name} />,
+            <span className="sl-chip sl-opt-chip sl-chip-locked" key={p.name} aria-disabled="true" title="이 모델은 해상도가 하나뿐입니다">
+              <span className="sl-opt-ic"><SpotlightOptionIcon name={p.name} /></span>
+              <span className="sl-opt-text">{p.enum[0]}</span>
+              <span aria-hidden="true">🔒</span>
+            </span>);
+        }
         if (rows && p.enum?.length) {
           // 줄 배치 — 목록 대신 값을 한 캡슐에 다 펼친다. 합성 'auto'·막힌 값·Draft 표시·무시되는 값 규칙은 목록과 같다.
           const values = p.name === "aspect_ratio" && !p.enum.includes("auto") ? ["auto", ...p.enum] : p.enum;

@@ -3,7 +3,8 @@
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
-import { comfyChangedKeys, comfyFileValues, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
+import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
+import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
@@ -24,6 +25,7 @@ import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
 import { HistoryBoardNode } from "../../history/HistoryBoardNode";
 import { StepIcon } from "../../common/ViewIcons";
+import { RefOverLine } from "../../common/RefOverLine";
 import { MediaThumbnail } from "../../MediaThumbnail";
 import { TagEditor } from "../../TagEditor";
 import comfyLogo from "../../../assets/comfy-logo.svg";
@@ -202,6 +204,11 @@ export function ComfyCard({
     }
     return counts;
   }, [card.id, cards, edges, genData]);
+  // 연결한 그림·영상이 워크플로 입력 칸보다 많으면 막대 밑에 한 줄(넘칠 때만, Jay 11-27) — 서버가 같은 규칙으로 실행을 거절한다
+  const mediaOver = useMemo(
+    () => (cfg?.content ? overLimitItems(inputMediaCounts, comfyMediaSlotCounts(workflow)) : null),
+    [cfg?.content, inputMediaCounts, workflow],
+  );
   const hasSavedGen = !!(card.genIds?.length || card.genId);
   const outLane = hasSavedGen
     ? ""
@@ -552,6 +559,7 @@ export function ComfyCard({
             {isRunning ? "실행 중" : "Generate ▶"}
           </button>
         </div>
+        {sel && mediaOver && <RefOverLine items={mediaOver} />}
       {popOpen && (
         // 조절 칸 창 — 값 저장·flush 는 카드 안에 있던 때와 같다.
         <div ref={popRef} className={"scene-comfynode-pop" + (paramsPop === "pinned" ? " pinned" : "")}

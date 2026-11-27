@@ -1064,6 +1064,8 @@
 }
 .scene-comfynode-below > .scene-cardgen-bar { position: static; transform: none; }
 .scene-comfynode-below > .scene-cardgen-bar.ghost { visibility: hidden; }
+/* 개수 넘침 줄(넘칠 때만, Jay 11-27) — 막대 밑 가운데. 묶음은 세로 flex 라 늘어나지 않게 제 크기로 */
+.scene-comfynode-below > .ref-over-line { align-self: center; }
 .scene-comfynode-pop {
   width: 0; min-width: 100%; box-sizing: border-box;
   background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); padding: 6px 8px 8px;
@@ -1712,6 +1714,10 @@
   background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 800;
 }
 .scene-cardgen-go:hover:not(:disabled) { filter: brightness(1.08); }
+/* 생성 카드 Generate 막대 바로 밑의 개수 넘침 줄(넘칠 때만, Jay 11-27) — 막대 자리(카드 밑 8px + 막대 높이 32px) + 8px */
+.scene-cardgen-over {
+  position: absolute; top: calc(100% + 48px); left: 50%; transform: translateX(-50%); z-index: 14; pointer-events: none;
+}
 .scene-cardgen-go:disabled { opacity: 0.4; cursor: default; }
 /* 세로점 3개 — 아이콘 단추다. ★padding:0 필수(base.css 의 전역 button padding 이 폭 하한을
    26px 로 밀어 동그라미가 찌그러진다). 크기·배경은 옆의 ± 단추(.scene-cardgen-step)와 맞춘다. */

@@ -178,7 +178,8 @@ import {
 } from "../../lib/canvasDetached";
 import type { SceneModelCfg } from "../../lib/scenes";
 import { canvasHandoffSelection, markCanvasHandoffSelectionUsed, onCanvasMemoryReturn, type CanvasSelection } from "../../lib/popupWindows";
-import { modelNodeImageRefCount, modelNodeRefSummary, svgReferenceConflicts, type SceneGenerationAssignment } from "../../lib/sceneGenerationInputs";
+import { collectSceneGenerationCardInput, modelNodeImageRefCount, modelNodeRefSummary, resolveSceneGenerationModel, svgReferenceConflicts, type SceneGenerationAssignment } from "../../lib/sceneGenerationInputs";
+import { referenceOverLimit } from "../../lib/spotlightPromptConfig";
 import { ViewTimeline, type TimelineClip } from "./ViewTimeline";
 import { displayThumb, thumbOf } from "../../lib/media";
 import { planAutoConnections } from "../../lib/sceneAutoConnect";
@@ -3084,6 +3085,17 @@ export function SceneBoard({
   const resolvedEdges = useMemo(() => resolvePortEdges(cardsById, edges), [cardsById, edges]);
   // GPT 2.6 SVG 인데 연결된 생성카드에 참조 이미지가 붙은 모델 노드 — 'SVG + 참조 불가' 알약(제출은 건너뛴다). svg 가 아닌 노드는 계산하지 않는다.
   const svgConflicts = useMemo(() => svgReferenceConflicts(cardsById, resolvedEdges), [cardsById, resolvedEdges]);
+  // 고른 생성 카드 하나의 레퍼런스가 이어진 모델 노드의 한도를 넘었는가 — Generate 막대 밑 한 줄(넘칠 때만, Jay 11-27).
+  //  막대가 뜨는 때(카드 하나만 고름)만 세서 큰 판에서도 가볍다. 셈은 제출과 같은 함수, 모델은 노드 것만(노드가 없으면 줄 없음 — 제출 검사는 그대로).
+  const refOver = useMemo(() => {
+    if (selected.size !== 1) return null;
+    const [id] = selected;
+    if (cardsById.get(id)?.kind !== "generation") return null;
+    const model = resolveSceneGenerationModel(id, cardsById, resolvedEdges)?.model;
+    const refs = model ? collectSceneGenerationCardInput(id, cardsById, resolvedEdges)?.refs : null;
+    const items = model && refs ? referenceOverLimit(model, refs) : null;
+    return items ? { id, items } : null;
+  }, [selected, cardsById, resolvedEdges]);
   // 연결 종류 판정 — 카드 종류가 아니라 실제 데이터 기준. input 은 해석된 실제 소스로 판정(레퍼런스 무선연결도 파란점선).
   //  · refCardEdgeIds: 레퍼런스 카드 → 생성(파란 점선)
   //  · genRefEdgeIds : 생성물을 레퍼런스로 사용 → 초록 점선. 두 근거를 OR:
@@ -4259,6 +4271,7 @@ export function SceneBoard({
                   height={heightOf(card)}
                   fill={fill}
                   selectedOnly={selected.size === 1}
+                  refOver={refOver?.id === card.id ? refOver.items : null}
                   laneDelta={laneDelta}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
