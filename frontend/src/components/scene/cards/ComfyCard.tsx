@@ -3,7 +3,7 @@
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
-import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow } from "../../../lib/comfyWorkflow";
+import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -46,6 +46,48 @@ const CHIP_ICON = {
   changed: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
 } as const;
 const ChipIcon = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
+
+/** '대기' 자리의 워크플로 미니 그림(Jay 11-27 시안 B → '고정형') — 같은 크기 상자를 연결 순서대로 왼쪽(입력) → 오른쪽(출력) 칸에 놓는다.
+ *  값 칸 수·안쪽에서 옮긴 자리와 무관하고 연결이 바뀔 때만 바뀐다. 출력 노드(연결을 받고 넘기지 않음)만 시안처럼 조금 크게·라임 테두리. 보기 전용. */
+const MINI_GRAPH_NODE_LIMIT = 300; // shortcut: 이보다 크면 '대기' 글자 그대로 — 큰 워크플로 그림이 필요해지면 노드를 묶어 그린다
+const MINI = { w: 34, h: 16, outW: 44, outH: 36, gapX: 46, gapY: 8, pad: 4 };
+function comfyMiniGraph(graph: ComfyWorkflowGraph) {
+  if (!graph.drawable || !graph.nodes.length || graph.nodes.length > MINI_GRAPH_NODE_LIMIT) return null;
+  const ids = graph.nodes.map(node => node.id), known = new Set(ids);
+  const links = graph.links.filter(link => link.from !== link.to && known.has(link.from) && known.has(link.to));
+  const feeds = new Set(links.map(link => link.from)), fed = new Set(links.map(link => link.to));
+  // 칸 = 앞에서 오는 가장 긴 연결 길이(순환이 있어도 노드 수만큼만 돈다)
+  const column = new Map(ids.map(id => [id, 0]));
+  for (let pass = 0; pass < ids.length; pass++) {
+    let changed = false;
+    for (const link of links) if (column.get(link.to)! < column.get(link.from)! + 1) { column.set(link.to, column.get(link.from)! + 1); changed = true; }
+    if (!changed) break;
+  }
+  const columns: string[][] = [];
+  for (const id of ids) (columns[column.get(id)!] ??= []).push(id);
+  const size = (id: string) => fed.has(id) && !feeds.has(id) ? { w: MINI.outW, h: MINI.outH, out: true } : { w: MINI.w, h: MINI.h, out: false };
+  const heightOf = (col: string[]) => col.reduce((sum, id) => sum + size(id).h, 0) + MINI.gapY * (col.length - 1);
+  const tallest = Math.max(...columns.map(col => col ? heightOf(col) : 0));
+  const nodes: { id: string; x: number; y: number; w: number; h: number; out: boolean }[] = [];
+  let x = MINI.pad;
+  for (const col of columns) {
+    if (!col) continue;
+    let y = MINI.pad + (tallest - heightOf(col)) / 2; // 칸마다 세로 가운데
+    const colW = Math.max(...col.map(id => size(id).w));
+    for (const id of col) { const s = size(id); nodes.push({ id, x, y, ...s }); y += s.h + MINI.gapY; }
+    x += colW + MINI.gapX;
+  }
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const paths = links.map(link => {
+    const a = byId.get(link.from)!, b = byId.get(link.to)!;
+    const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2, bend = Math.max(12, Math.abs(x2 - x1) / 2);
+    return `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
+  });
+  // 출력 노드 오른쪽으로 나가는 짧은 선(시안처럼 '결과가 나감')
+  const tails = nodes.filter(node => node.out).map(node => `M${node.x + node.w} ${node.y + node.h / 2}h${MINI.gapX / 3}`);
+  const width = x - MINI.gapX + MINI.gapX / 3 + MINI.pad;
+  return { viewBox: `0 0 ${width} ${tallest + MINI.pad * 2}`, nodes, links: paths, tails };
+}
 
 /** 친 글이 '정확히 담을 수 없는 정수'인가 — 2^53 을 넘는 정수는 `Number()` 가 **다른 수로 바꾼다**(9007199254740993 → …992). 그대로 넘기면
  *  친 것과 다른 seed 가 저장돼 그 값으로 실행된다(조작 규칙 49). 소수는 원래 근사라 보지 않는다. */
@@ -165,6 +207,7 @@ export function ComfyCard({
   const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
+  const miniGraph = useMemo(() => comfyMiniGraph(workflow), [workflow]);
   const assignment = useMemo(() => comfyMediaAssignment(card.id, cards, edges, genData), [card.id, cards, edges, genData, metadataRevision]);
   const inputCount = assignment.rows.length + (cfg?.inputBindingVersion === 2 ? promptPorts.length : 0);
   const hasControls = params.length > 0 || inputCount > 0 || assignment.extras.length > 0;
@@ -377,7 +420,8 @@ export function ComfyCard({
                 ? []
                 : outs.filter((o) => (o.kind === "image" || o.kind === "video") && o.url);
               if (!textOuts.length && !repGen && !mediaFallback.length) return null;
-              const outputNodeW = Math.max(96, width - 24);
+              // 본문 안쪽 폭 = 카드 − 20(카드 테두리 --bw 2px×2 + 본문 여백 8px×2) — 전엔 − 24 라 4px 좁고 왼쪽에 붙었다(Jay 11-27)
+              const outputNodeW = Math.max(96, width - 20);
               const outputNodeH = 150;
               return (
                 <div className="scene-comfynode-outputs">
@@ -496,6 +540,14 @@ export function ComfyCard({
                   <span className="gen-generating-label">{t("생성 중")}</span>
                 </span>
               </div>
+            ) : miniGraph && (!st || st === "idle") && !cfg.outputs?.length && !cfg.output?.url && !card.genId && !card.genIds?.length ? (
+              // '대기' 대신 워크플로 미니 그림(Jay 11-27 시안 B · 글씨 없음) — 보기 전용, 카드 끌기·고르기는 그대로
+              <svg className="scene-comfynode-mini" viewBox={miniGraph.viewBox} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                {miniGraph.links.map((d, i) => <path key={i} d={d} vectorEffect="non-scaling-stroke" />)}
+                {miniGraph.tails.map((d, i) => <path key={"t" + i} className="tail" d={d} vectorEffect="non-scaling-stroke" />)}
+                {miniGraph.nodes.map(node => <rect key={node.id} className={node.out ? "out" : undefined} x={node.x} y={node.y} width={node.w} height={node.h}
+                  rx={node.out ? 4 : 3} vectorEffect="non-scaling-stroke" />)}
+              </svg>
             ) : (
               <div className={"scene-comfynode-status s-" + (st || "idle")}>
                 {st === "done" ? t("완료") : st === "failed" ? t("실패") : t("대기")}
