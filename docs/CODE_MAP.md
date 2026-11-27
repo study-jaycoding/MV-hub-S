@@ -12,6 +12,11 @@ updated: 2026-11-27
 
 # CODE_MAP — 파일 단위 코드 지도
 
+Comfy 묶음 3A: `backend/app/repo/comfy_run_records.py`는 공개 실행 기록 허용 목록과 실행별 내부 출처·생성물 연결을 기존 DB 거래에 보존한다.
+`frontend/src/components/ComfyRunWorkflowView.tsx`는 실행 당시 워크플로 문자열을 읽기 전용으로 표시하며 명시적 카드 열기만 호출한다.
+`backend/tests/test_comfy_run_record.py`는 기록·공간·원본·시간/캐시·접근·사본 정제·부분 저장 후 재시작 결합 경로를 격리 시험한다.
+`frontend/tests/infoPopupComfy.test.tsx`는 기록 정보·늦은 응답 폐기·읽기 전용 보기·명시적 카드 열기·같은 FormData 재전송을 확인한다.
+
 프로젝트 이름 변경 1단계: `backend/app/repo/projects.py`가 옛·새 이름 영구 예약과 메타·코멘트·읽음의 원자 이동을 맡고,
 `backend/app/usecases/project_names.py`가 계정별 로컬 반영·수동 등록 보호·같은 경로의 복원 확인을 조립한다.
 로컬 따라잡기는 프로젝트별 저장점으로 충돌을 격리하며 응답의 `local_sync_warning`으로 보류를 알린다. 보류된 옛 이름은 계정 DB의 소유자별 `app_setting`에 남겨 다음 응답에 `former_names`가 없어도 다시 시도한다.
