@@ -1153,6 +1153,10 @@
   width: 60%; max-width: 170px; height: auto;
   animation: comfy-loading-pulse 1.4s steps(4) infinite;
 }
+/* 생성 중 = 큰 로고만(Jay 11-27 시안 A) — 로고 칸이 본문 남는 공간을 채우고 로고는 빈 카드 로고와 같은 크기(본문 폭 82%) */
+.scene-comfynode-outputs.running { flex: 1 1 0; min-height: 90px; }
+.scene-comfynode-outputs.running .scene-comfynode-loading { flex: 1; height: auto; min-height: 0; background: none; }
+.scene-comfynode-outputs.running .scene-comfynode-loading-logo { width: 82%; max-width: none; max-height: 100%; }
 @keyframes comfy-loading-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .scene-comfynode-loading-logo { animation: none; opacity: 0.85; } }
 .reduce-motion .scene-comfynode-loading-logo { animation: none; opacity: 0.85; }

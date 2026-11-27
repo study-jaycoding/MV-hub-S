@@ -411,7 +411,8 @@ export function ComfyCard({
               //  하단 상태 웨이브와 별개로, 생성물이 뜨는 자리에 브랜드 로고를 크게 표시.
               if (isRunning)
                 return (
-                  <div className="scene-comfynode-outputs">
+                  // 생성 중 = 큰 로고만(Jay 11-27 시안 A — 물결·'생성 중' 글자 없음, 아래 막대 '실행 중' 그대로)
+                  <div className="scene-comfynode-outputs running">
                     <div className="scene-comfynode-loading">
                       <img src={comfyLogo} alt="Comfy 작업 중" className="scene-comfynode-loading-logo" draggable={false} />
                     </div>
@@ -537,21 +538,8 @@ export function ComfyCard({
                 </div>
               );
             })()}
-            {/* 현재 상태 — 실행 중이면 생성카드와 같은 웨이브(생성중), 아니면 대기/완료/실패 텍스트. */}
-            {isRunning ? (
-              <div className="scene-comfynode-status s-running">
-                <span className="gen-generating">
-                  <span className="gen-wave" aria-hidden>
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                    <span className="gen-wave-bar" />
-                  </span>
-                  <span className="gen-generating-label">{t("생성 중")}</span>
-                </span>
-              </div>
-            ) : miniGraph && (!st || st === "idle") && !cfg.outputs?.length && !cfg.output?.url && !card.genId && !card.genIds?.length ? (
+            {/* 현재 상태 — 실행 중이면 위 큰 로고만(상태 줄 없음), 아니면 미니 그림(대기) 또는 완료/실패 텍스트. */}
+            {isRunning ? null : miniGraph && (!st || st === "idle") && !cfg.outputs?.length && !cfg.output?.url && !card.genId && !card.genIds?.length ? (
               // '대기' 대신 워크플로 미니 그림(Jay 11-27 시안 B · 글씨 없음) — 보기 전용, 카드 끌기·고르기는 그대로
               <svg className="scene-comfynode-mini" viewBox={miniGraph.viewBox} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
                 {miniGraph.links.map((d, i) => <path key={i} d={d} vectorEffect="non-scaling-stroke" />)}

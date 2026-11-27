@@ -73,6 +73,23 @@ it("고정형 — 안쪽 자리(insideLayout)·값 칸 수와 무관, 아무것�
   expect([isolated.w, isolated.h]).toEqual([one.w, one.h]); // 값 칸이 많아도 같은 크기
 });
 
+it("Jay 11-27 시안 A — 생성 중이면 물결·'생성 중' 글자·상태 줄 없이 본문을 채우는 큰 로고만", async () => {
+  const { setComfyRunning, comfyRunningScope } = await import("../src/lib/sceneComfyRunningStore");
+  const { getAccountNamespace } = await import("../src/lib/accountScope");
+  const scope = comfyRunningScope(getAccountNamespace(), "m");
+  setComfyRunning(["c"], true, scope); // 앱이 실행을 시작할 때와 같은 표시
+  try {
+    await open(comfy());
+    expect(cardEl().querySelector(".gen-wave, .gen-generating, .scene-comfynode-status")).toBeNull();
+    expect(cardEl().textContent).not.toContain("생성 중");
+    const box = cardEl().querySelector(".scene-comfynode-outputs.running")!;
+    expect(box.querySelectorAll("img.scene-comfynode-loading-logo")).toHaveLength(1);
+    expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  } finally {
+    act(() => setComfyRunning(["c"], false, scope));
+  }
+});
+
 it("완료·실패·API 없음이면 미니 그림이 없고 지금 글자 그대로", async () => {
   await open(comfy({}, { status: "done" }));
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
