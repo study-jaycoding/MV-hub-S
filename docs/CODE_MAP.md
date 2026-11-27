@@ -1117,7 +1117,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneInteractions.ts` | 순수 | 스냅·리사이즈·복사/붙여넣기·드롭 분류·그룹 재배정 |
 | `sceneViewport.ts` | 순수 | 카메라 줌·팬·프레이밍 계산 · 컬링 문턱·단순화 배율 · 미니맵 보는 영역 상자(정수 px) |
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
-| `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). `comfyRunContent`는 원본을 보존하며 끊긴 받는 키만 뺀 사본, `comfyCutGraph`는 같은 사본의 활성 그래프, `comfyCuttableKeys`는 대체 가능한 활성 선을 검사. Comfy API 읽기·자동 배치·편집 값·미디어 칸·주황 집계·선 색·씬/IDB/허브 바인딩 및 cutLinks/입력 노드 자리 검사 |
+| `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). `comfyRunContent`는 원본을 보존하며 끊긴 받는 키만 뺀 사본, `comfyCutGraph`는 같은 사본의 활성 그래프, `comfyCuttableKeys`는 대체 가능한 활성 선을 검사. `comfyCutStatus`는 손상·활성 대체 불가·옵션 비활성을 구분하며, 저장 정리는 손상 원문을 보존한다. Comfy API 읽기·자동 배치·편집 값·미디어 칸·주황 집계·선 색·씬/IDB/허브 바인딩 및 cutLinks/입력 노드 자리 검사 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
