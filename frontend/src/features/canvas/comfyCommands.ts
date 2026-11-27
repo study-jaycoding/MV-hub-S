@@ -5,11 +5,11 @@ import type { ComfyApplicationReceipt, ComfyCanvasResolution } from "../../lib/c
 import { markCardGenerationsRemoved } from "../../lib/sceneCardLinks";
 import { settleCanvasGenerationAttempt } from "../../lib/canvasGenerationRecovery";
 import { ownEntry } from "../../lib/ownEntry";
-import { cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, parseComfyWorkflow, type ComfyInsideLayout } from "../../lib/comfyWorkflow";
+import { cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, comfyMediaInput, parseComfyWorkflow, type ComfyInsideLayout } from "../../lib/comfyWorkflow";
 import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
 
-export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params">;
+export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params" | "inputBindingVersion">;
 
 /** 즉시 응답과 재시작 복구가 공유하는 반영. 저장/ACK는 호출자가 영수증과 함께 확정한다. */
 export function applyComfyResolution(scene: Scene, resolution: ComfyCanvasResolution): { scene: Scene; receipt: ComfyApplicationReceipt | null } {
@@ -81,7 +81,7 @@ export type CanvasComfyCommand =
   | { type: "resetComfyLayout"; cardId: string; expectedContent: string }
   | { type: "editComfyParam"; cardId: string; key: string; value?: string | number | boolean }
   | { type: "replaceComfyWorkflow"; cardId: string; workflow: { name: string; content: string; nodeCount: number } }
-  | { type: "saveComfyConfig"; cardId: string; cfg: ComfyConfigEdit }
+  | { type: "saveComfyConfig"; cardId: string; cfg: ComfyConfigEdit; inputEdit?: true }
   | { type: "refreshComfyMetadata"; cardId: string; expectedContent: string; nodeCount: number; choices?: Record<string, (string | number)[]> }
   | { type: "showComfyRunning"; runs: { cardId: string; runId: number }[] }
   | { type: "updateComfyRuntime"; cardId: string; patch: ComfyRuntimeUpdate; expectedRunId?: number }
@@ -198,6 +198,9 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       break;
     }
     case "editComfyParam": {
+      const [id, field] = command.key.split("|");
+      const node = parseComfyWorkflow(cfg.content || "").nodes.find(item => item.id === id);
+      if (node && comfyMediaInput(node, field)) return false;
       if (command.value !== undefined && !comfyEditableValue(command.value)) return false;
       const paramValues = { ...cfg.paramValues };
       if (command.value === undefined) delete paramValues[command.key];
@@ -214,7 +217,8 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
         Object.assign(edit, { name, content, nodeCount, paramExposed: [], paramValues: {}, params: [] });
       } else {
         // 구조적으로 넓은 모달 값이 들어와도 실행상태/출력은 편집 필드가 아니다.
-        for (const key of ["name", "content", "nodeCount", "paramExposed", "paramValues", "params"] as const) {
+        for (const key of ["name", "content", "nodeCount", "paramExposed", "paramValues", "params", "inputBindingVersion"] as const) {
+          if (key === "inputBindingVersion" && command.cfg[key] !== 1) continue;
           if (Object.prototype.hasOwnProperty.call(command.cfg, key)) Object.assign(edit, { [key]: command.cfg[key] });
         }
       }
@@ -222,11 +226,19 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       const changed = command.type === "replaceComfyWorkflow" || (cfg.content || "") !== (editedContent || "");
       // [P]는 값 편집기가 아니다. 저장 순간의 수동값 전체를 보존해 오래 열린 창의 사본을 받지 않는다.
       const values: Record<string, string | number | boolean> = changed ? {} : Object.fromEntries(Object.entries(cfg.paramValues ?? {}).filter(([, value]) => comfyEditableValue(value)));
+      const graph = parseComfyWorkflow(editedContent || "");
+      const mediaKeys = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)).map(input => `${node.id}|${input.field}`)));
+      if (!changed && command.type === "saveComfyConfig" && !command.inputEdit && edit.paramExposed)
+        edit.paramExposed = [...new Set([...edit.paramExposed, ...(cfg.paramExposed || []).filter(key => mediaKeys.has(key))])];
+      if (changed && graph.drawable && edit.paramExposed) edit.paramExposed = edit.paramExposed.filter(key => graph.nodes.some(node => node.inputs.some(input => `${node.id}|${input.field}` === key)));
+      if (edit.params) edit.params = edit.params.filter(param => !mediaKeys.has(param.key));
+      for (const key of mediaKeys) delete values[key];
       // 노출한 칸에 값이 없으면 워크플로 파일 값으로 채운다(옛 [P] 저장 규칙) — 저장 프롬프트·텍스트 전달(sceneComfyLibrary·comfyInputPromptTextOf)이
       //  노출 칸 값을 paramValues 에서 읽는다. 파일 값과 같아 주황·'안에서 고친 값' 에는 안 잡힌다.
       if (edit.paramExposed?.length) {
         const fileValues = comfyFileValues(parseComfyWorkflow(editedContent || ""));
         for (const key of edit.paramExposed) {
+          if (mediaKeys.has(key)) continue;
           const value = ownEntry(fileValues, key);
           if (value !== undefined && ownEntry(values, key) === undefined) values[key] = value;
         }

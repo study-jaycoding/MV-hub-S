@@ -72,6 +72,7 @@ import {
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
   comfyTextDriveKeys,
+  comfyVisibleExposed,
   buildEdgeGeometry,
   buildWireTraceGeometry,
   edgeBoxOutside,
@@ -1685,7 +1686,7 @@ export function SceneBoard({
 
   // ── S4: 출력 포트 드래그 → 입력 포트에 놓으면 연결 · 엣지 클릭으로 해제 ──
   // 여러 연결을 한 번에 추가(중복·자기연결 제외). 다중 레퍼런스 일괄 연결·c 자동연결에서 재사용.
-  const addEdges = (pairs: Array<[string, string]>, role?: SceneEdgeRole) => { commitDocument({ type: "connectCards", pairs, role }); };
+  const addEdges = (pairs: Array<[string, string]>, role?: SceneEdgeRole, comfyInput?: string) => { commitDocument({ type: "connectCards", pairs, role, comfyInput }); };
   // 생성 카드에 놓은 칸 — 칸 점 위면 그 점, 아니면 놓은 높이에 가장 가까운 모델·레퍼런스·텍스트 점(세트 칸은 Set 노드 전용).
   //  출력을 아직 못 푸는 INPUT 을 미리 이을 때만 쓰인다(edits 가 그 선에만 붙인다).
   const laneFromDrop = (toCard: SceneCard, el: HTMLElement | null, y: number): SceneEdgeRole => {
@@ -1734,7 +1735,8 @@ export function SceneBoard({
       const role = srcKind === "input" && toCard.kind === "generation"
         ? laneFromDrop(toCard, el, toCanvas(ev.clientX, ev.clientY).y)
         : undefined;
-      if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role);
+      const comfyInput = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+      if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role, comfyInput);
     };
     beginDrag(move, up, () => setTempWire(null)); // blur: 유효 드롭 좌표 없음 → 연결 안 만들고 임시선만 제거
   };
@@ -4569,7 +4571,7 @@ export function SceneBoard({
         key={`${scene.id}|${insideCard.id}`}
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
         content={insideCard.comfyCfg.content}
-        paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
+        paramExposed={comfyVisibleExposed(insideCard, cardsById, edges)} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
         onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
@@ -4596,7 +4598,7 @@ export function SceneBoard({
           requestFit(insideCard.id);
         }}
         onExpose={(paramExposed, params) => {
-          commitDocument({ type: "saveComfyConfig", cardId: insideCard.id, cfg: { paramExposed, params } });
+          commitDocument({ type: "saveComfyConfig", cardId: insideCard.id, cfg: { paramExposed, params }, inputEdit: true });
           requestFit(insideCard.id);
         }}
         onUndo={undo} onRedo={redo}

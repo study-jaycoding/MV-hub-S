@@ -4,6 +4,7 @@
 //  색·굵기는 styles/scene.css·history.css 의 값을 옮겨 적었다(바꾸면 같이 바꿀 것).
 import type { buildBoardItem, boardItemSources, drawBoardItem, BoardBuildContext, BoardItem } from "../../../lib/boardCanvasDraw";
 import type { SceneCard } from "../../../lib/scenes";
+import { comfyInputPorts, comfyPortDelta } from "../../../lib/sceneEdges";
 import type { AtlasRequest } from "./cardAtlas";
 import type { GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRenderer";
 
@@ -350,6 +351,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         rects.push({ x: x - r, y: y - r, w: r * 2, h: r * 2, radius: r, fill: [0, 0, 0, 0], border: hexRgba(color), borderWidth: bw, owner, ...(hideLow ? { hideLow } : null) });
       const dy = (lane: PortLane | null) => (lane && input.laneDelta ? input.laneDelta(lane, card) : 0);
       if (sel) {
+        if (card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 1)
+          for (const port of comfyInputPorts(card.comfyCfg)) ring(card.x - gap, cy + comfyPortDelta(card, port.key), 8, LANE_COLOR[port.lane], 2);
         for (const lane of lanes) ring(card.x - gap, cy + dy(lane), 8, lane ? LANE_COLOR[lane] : pc, 2);
         ring(card.x + w + gap, cy, 8, card.kind === "set" ? LANE_COLOR.set : pc, 2);
       } else if (card.kind === "generation") {

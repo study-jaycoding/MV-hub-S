@@ -17,8 +17,10 @@ import {
   comfyOutputMedia,
   comfyTextDriveKeys,
   incomingTextOf,
+  comfyInputPorts,
+  comfyPortDelta,
 } from "../../../lib/sceneEdges";
-import { gatherComfyMedia, hasTextConnection } from "../../../lib/sceneComfyInputs";
+import { driveTextParams, gatherComfyMedia, hasTextConnection } from "../../../lib/sceneComfyInputs";
 import { isComfyRunning } from "../../../lib/sceneComfyRunningStore";
 import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
@@ -138,6 +140,10 @@ export function ComfyCard({
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
   const cfg = card.comfyCfg;
+  const bound = cfg?.inputBindingVersion === 1;
+  const inputPorts = useMemo(() => comfyInputPorts(cfg), [cfg]);
+  const boundText = useMemo(() => bound ? driveTextParams(card.id, {}, cfg?.params, cards, edges, refParents) : {},
+    [bound, card.id, cfg?.params, cards, edges, refParents]);
   const st = cfg?.status;
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
   //  배치/오케 경로는 status 를 persist 안 하므로 store(#2)·메모리로 유지된다.
@@ -181,7 +187,7 @@ export function ComfyCard({
     () => hasTextConnection(card.id, cardsById, edges, refParents),
     [card.id, cardsById, edges, refParents],
   );
-  const drivenKeys = textConnected
+  const drivenKeys = bound ? new Set(Object.keys(boundText)) : textConnected
     ? textDriveTargets
     : new Set<string>();
   const textDriven = drivenKeys.size > 0;
@@ -609,7 +615,7 @@ export function ComfyCard({
                     <input
                       type="text"
                       className="driven"
-                      value={linkedText}
+                      value={bound ? String(boundText[p.key] ?? "") : linkedText}
                       placeholder="연결된 텍스트"
                       disabled
                       title="텍스트가 연결됨 — 연결한 텍스트 노드의 값이 자동 입력됩니다(연결을 끊으면 다시 편집 가능)"
@@ -631,7 +637,9 @@ export function ComfyCard({
       )}
       {/* 미디어 입력(레퍼런스/생성물 → LoadImage/LoadVideo)=ref 레인. 텍스트 파라미터가 노출돼 있으면
           text 레인에 텍스트 입력 포트(보라)도 추가 — 둘이 카드 세로 중앙에 대칭(-13·+13)으로 놓인다(laneDelta). */}
-      <span
+      {bound ? inputPorts.map(port => <span key={port.key} data-comfy-input={port.key} data-role={port.lane}
+        className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta(card, port.key)}px)` }}
+        title={`${port.type === "text" ? "텍스트" : "미디어"} 입력 · ${port.label}`} />) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
         title={"레퍼런스 입력\n레퍼런스·생성물·리스트를 이으면 종류별로 LoadImage·LoadVideo 에 자동으로 넣는다"}
@@ -643,6 +651,7 @@ export function ComfyCard({
           title={"텍스트 입력\n이으면 노출된 text 파라미터에 자동으로 넣는다(이어진 동안 입력칸 잠김)"}
         />
       )}
+      </>}
       <span
         className={"scene-port out" + (outLane ? " lane-" + outLane : "")}
         onMouseDown={(e) => actions.onOutPortDown(e, card.id)}

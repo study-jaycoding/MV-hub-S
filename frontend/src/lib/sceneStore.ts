@@ -31,6 +31,7 @@
 //    함께 사라져, 낡은 옛 저장소를 '처음 이관'으로 착각해 최신인 양 되살린다.
 import { planAbsorption, sameSceneContent, type SceneAbsorbConflict, type SceneAbsorbPlan } from "./sceneAbsorb";
 import type { Scene, ScenesByProject } from "./scenes";
+import { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { hubHasFeature } from "./hubFeatures";
 import { sha256Js } from "./editShare";
 
@@ -446,7 +447,7 @@ function assembleScenes(entries: Iterable<[string, unknown]>): ScenesByProject {
     else if (kind === "s" && id !== undefined) {
       let inBucket = scenes.get(bucket);
       if (!inBucket) scenes.set(bucket, (inBucket = new Map()));
-      inBucket.set(id, value as Scene);
+      inBucket.set(id, cleanSceneComfyBindings(value as Scene));
     }
   }
   const all: ScenesByProject = {};

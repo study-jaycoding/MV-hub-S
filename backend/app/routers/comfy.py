@@ -1360,6 +1360,41 @@ def _stage_media_uploads(files: list[UploadFile]) -> list[_MediaUpload]:
         raise
 
 
+def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, input_dir: str) -> list[dict]:
+    """파일을 올리기 전에 전체 목적지를 검사한다. 한 항목도 빠뜨린 채 실행하지 않는다."""
+    if len(meta) != count:
+        raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
+    try:
+        slots = comfy_workflow.detect_slots(wf, set())
+    except (ValueError, TypeError) as error:
+        raise HTTPException(400, f"워크플로우 파싱 실패: {error}") from error
+    known = {(slot["node_id"], slot["field"]): (kind, slot)
+             for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"])) for slot in group}
+    selected, seen = [], set()
+    for entry in meta:
+        destination = entry.get("target") if isinstance(entry, dict) else None
+        if (not isinstance(destination, dict) or set(destination) != {"node_id", "field"}
+                or not all(isinstance(destination[key], str) and destination[key] for key in ("node_id", "field"))):
+            raise HTTPException(400, "미디어 목적 칸(target) 형식이 아닙니다")
+        key = (destination["node_id"], destination["field"])
+        found = known.get(key)
+        if not found or found[0] != entry.get("type"):
+            raise HTTPException(400, "미디어 목적 칸이 없거나 지원하는 입력 종류가 아닙니다")
+        if key in seen:
+            raise HTTPException(400, "같은 미디어 목적 칸에 입력이 둘 이상 있습니다")
+        inputs = wf[key[0]].get("inputs")
+        if not isinstance(inputs, dict) or not isinstance(inputs.get(key[1]), str):
+            raise HTTPException(400, "미디어 목적 칸은 파일 문자열이어야 합니다")
+        if "source_index" in entry and (type(entry["source_index"]) is not int or entry["source_index"] < 0):
+            raise HTTPException(400, "미디어 항목 번호 형식이 아닙니다")
+        slot = found[1]
+        if slot.get("mode") == "path" and (target["cloud"] or not input_dir):
+            raise HTTPException(400, "경로형 영상 입력은 로컬 ComfyUI input 폴더 설정이 필요합니다")
+        seen.add(key)
+        selected.append(slot)
+    return selected
+
+
 def _inject_media_files(
     target: dict,
     wf: dict,
@@ -1367,22 +1402,34 @@ def _inject_media_files(
     uploads: list[_MediaUpload],
     input_dir: str,
     job_id: str = "",
+    input_binding_version: Optional[int] = None,
 ) -> dict:
     """meta[i] 는 uploads[i] 와 순서 대응({type}). 타입별로 분리해 이미지→image_slots,
     영상→video_slots 에 순서대로 채우고 미사용 슬롯 prune. 실제 채운 개수를 반환(표시용).
     잘못된 요청(타입 누락/불일치, 슬롯 초과)은 업로드 전에 400 으로 거부한다."""
     if len(meta) != len(uploads):
         raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
+    bound = input_binding_version == 1 or any(isinstance(entry, dict) and "target" in entry for entry in meta)
+    selected = _validate_media_targets(wf, meta, len(uploads), target, input_dir) if bound else []
     # ★잡별 유일 파일명: 프론트가 주는 이름은 image1.png 식이라 병렬 배치에서 잡 B 의
     #  업로드(overwrite=true)가 잡 A 의 input/mvhub/image1.png 를 덮어써, A 가 B 의
     #  이미지를 입력으로 실행되는 무오류 오답이 났다. 잡 uuid + **업로드 순번** 접두로
     #  잡 간·잡 내(같은 원본 이름 2개 업로드) 충돌을 모두 차단한다
     #  (반환된 이름이 그대로 노드에 주입되므로 이 한 곳이 유일한 관문이다).
-    prefix = job_id[:12]
+    prefix = job_id
     uploads = [replace(upload, position=i, metadata={**(meta[i] if isinstance(meta[i], dict) else {}), "original_name": upload.filename},
                        filename=f"{prefix}-{i}-{Path(upload.filename).name or 'input.bin'}" if job_id else upload.filename)
                for i, upload in enumerate(uploads)]
     slots = comfy_workflow.detect_slots(wf, set())
+    if bound:
+        for entry, slot in zip(uploads, selected):
+            if entry.metadata["type"] == "image":
+                _fill_images(target, wf, [slot], [entry], job_id)
+            else:
+                _fill_videos(target, wf, [slot], [entry], input_dir, job_id)
+        return {"images": sum(entry["type"] == "image" for entry in meta),
+                "videos": sum(entry["type"] == "video" for entry in meta),
+                "image_slots": len(slots["image_slots"]), "video_slots": len(slots["video_slots"])}
     images: list[_MediaUpload] = []
     videos: list[_MediaUpload] = []
     for i, entry in enumerate(uploads):
@@ -1572,11 +1619,16 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     """실제 무거운 실행 — 미디어 주입 → 제출 → 폴링 → 출력 수집. 백그라운드 스레드에서 돈다.
     (예전 /run 동기 핸들러 본문을 그대로 옮긴 것. 에러는 HTTPException 으로 던져 worker 가 잡는다.)"""
     target = comfy_client.make_target(settings)
+    if settings.get("_input_binding_version") == 1 and isinstance(pvals, dict):
+        slots = comfy_workflow.detect_slots(wf, set())
+        media_keys = {f"{slot['node_id']}|{slot['field']}" for slot in slots["image_slots"] + slots["video_slots"]}
+        pvals = {key: value for key, value in pvals.items() if key not in media_keys}
     _inject_params(wf, pvals if isinstance(pvals, dict) else {}, lambda: comfy_client.get_object_info(target))
 
     # 연결된 레퍼런스를 타입별 슬롯에 자동 주입(+미사용 슬롯 prune)
     try:
-        _inject_media_files(target, wf, meta, uploads, settings["comfy_input_dir"], job_id)
+        _inject_media_files(target, wf, meta, uploads, settings["comfy_input_dir"], job_id,
+                            settings.get("_input_binding_version"))
     except comfy_client.ComfyError as e:
         code = 402 if getattr(e, "auth_error", False) else 502
         raise HTTPException(code, f"입력 미디어 업로드 실패: {e}")
@@ -1729,6 +1781,7 @@ def run(
     project_id: Annotated[str, Form()] = "",
     canvas_run: Annotated[str, Form()] = "",
     save_meta: Annotated[str, Form()] = "",
+    input_binding_version: Annotated[str, Form()] = "",
 ):
     """Comfy 노드 실행 '시작' — 실제 제출/폴링/다운로드는 백그라운드 스레드에서 처리하고 즉시 job_id 반환.
     (긴 HTTP 연결을 붙잡지 않아 배치 병렬 시 연결 끊김='Failed to fetch' 오판을 없앤다.)
@@ -1756,7 +1809,7 @@ def run(
             except ValidationError:
                 raise HTTPException(422, "canvas_run 또는 save_meta 형식이 아닙니다") from None
         return _start_run(content, param_values, media_meta, media, identity, run_key, pid,
-                          descriptor, metadata, request)
+                          descriptor, metadata, request, input_binding_version)
 
 
 def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: list[_MediaUpload]) -> str:
@@ -1774,7 +1827,8 @@ def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: 
 
 
 def _start_run(content: str, param_values: str, media_meta: str, media: list[UploadFile], identity: _ComfyIdentity, run_key: str = "", project_id: Optional[str] = None,
-               canvas_run: Optional[dict] = None, save_meta: Optional[dict] = None, request: Optional[Request] = None):
+               canvas_run: Optional[dict] = None, save_meta: Optional[dict] = None, request: Optional[Request] = None,
+               input_binding_version: str = ""):
     try:
         wf = json.loads(content)
         pvals = json.loads(param_values or "{}")
@@ -1784,15 +1838,25 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
     if not isinstance(wf, dict) or not wf:
         raise HTTPException(400, "빈 워크플로우입니다")
     if not isinstance(meta, list):
+        if input_binding_version:
+            raise HTTPException(400, "media_meta 는 목록이어야 합니다")
         meta = []
 
     media_files = media or []
     if len(meta) != len(media_files):
         raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
+    if input_binding_version not in ("", "1"):
+        raise HTTPException(400, "지원하지 않는 Comfy 입력 버전입니다")
 
     # 준비 중인 잡도 업데이트의 활동 집계에 먼저 등록한다. checking 기록과 경합하면
     # 준비 뒤 재검사에서 거부하고, 등록이 먼저 보이면 업데이트 쪽이 busy로 중단한다.
     settings = identity.settings
+    bound = input_binding_version == "1" or any(isinstance(entry, dict) and "target" in entry for entry in meta)
+    if bound:
+        _validate_media_targets(wf, meta, len(media_files), comfy_client.make_target(settings), settings["comfy_input_dir"])
+        settings = {**settings, "_input_binding_version": 1}
+        # 입력이 0개인 버전 1 요청도 옛 순서 주입 요청과 같은 요청표로 취급하지 않는다.
+        media_meta += "\0comfy_input_binding_v1"
     if not canvas_run and len(run_journal.read(identity.owner, identity.auth_enabled)) >= run_journal.CAP:
         raise HTTPException(409, "미해결 Comfy 실행 기록이 가득 찼습니다. 설정에서 확인·정리한 뒤 실행하세요")
     job_id = _create_run_job()

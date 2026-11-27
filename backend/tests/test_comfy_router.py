@@ -161,8 +161,11 @@ class UploadNameCollisionTests(unittest.TestCase):
         a = self._run_inject("aaaaaaaaaaaa1111")
         b = self._run_inject("bbbbbbbbbbbb2222")
         self.assertNotEqual(a[0], b[0])
-        self.assertTrue(a[0].startswith("aaaaaaaaaaaa-"))
+        self.assertTrue(a[0].startswith("aaaaaaaaaaaa1111-0-"))
         self.assertTrue(a[0].endswith("image1.png"))
+
+    def test_equal_prefix_jobs_without_targets_also_stay_distinct(self):
+        self.assertNotEqual(self._run_inject("aaaaaaaaaaaa1111")[0], self._run_inject("aaaaaaaaaaaa2222")[0])
 
     def test_same_filename_twice_in_one_job_stays_distinct(self):
         # 한 잡 안에서 같은 원본 이름 2개(두 슬롯) — 순번 접두가 없으면 둘 다 같은 이름이 돼
@@ -204,6 +207,137 @@ class UploadNameCollisionTests(unittest.TestCase):
         # 하위 호환 — job_id 없이 호출되면 기존 이름 유지.
         uploaded = self._run_inject("")
         self.assertEqual(uploaded[0], "image1.png")
+
+
+class InputBindingTests(unittest.TestCase):
+    def workflow(self):
+        return {
+            "1": {"class_type": "LoadImage", "inputs": {"image": "original-1.png"}},
+            "2": {"class_type": "LoadImage", "inputs": {"image": "original-2.png"}},
+            "3": {"class_type": "VHS_LoadVideo", "inputs": {"video": "original-3.mp4"}},
+            "4": {"class_type": "LoadVideo", "inputs": {"file": "original-4.mp4"}},
+            "5": {"class_type": "Sink", "inputs": {"image_1": ["1", 0], "image_2": ["2", 0],
+                                                        "video_1": ["3", 0], "video_2": ["4", 0]}},
+        }
+
+    def entry(self, node="2", field="image", kind="image"):
+        return {"type": kind, "target": {"node_id": node, "field": field}}
+
+    def test_zero_partial_and_all_inputs_keep_other_nodes_and_links(self):
+        selections = [[], [self.entry(), self.entry("4", "file", "video")],
+                      [self.entry("2"), self.entry("1"), self.entry("4", "file", "video"), self.entry("3", "video", "video")]]
+        for meta in selections:
+            with self.subTest(count=len(meta)), TemporaryDirectory() as directory:
+                wf = self.workflow()
+                source = Path(directory) / "input.bin"
+                source.write_bytes(b"actual input")
+                uploads = [comfy._MediaUpload("same.bin", source, 12) for _ in meta]
+                with mock.patch.object(comfy.comfy_client, "upload_file", side_effect=lambda target, name, path: "mvhub/" + name) as upload, \
+                     mock.patch.object(comfy, "_archive_input", side_effect=lambda job, item, kind, slot, *rest: item.path) as archive, \
+                     mock.patch.object(comfy, "_prune_node") as prune:
+                    counts = comfy._inject_media_files({"cloud": False}, wf, meta, uploads, "", "a" * 32, 1)
+                self.assertEqual(len(wf), 5)
+                self.assertEqual(wf["5"], self.workflow()["5"])
+                prune.assert_not_called()
+                for index, entry in enumerate(meta):
+                    target = entry["target"]
+                    self.assertEqual(wf[target["node_id"]]["inputs"][target["field"]], f"mvhub/{'a' * 32}-{index}-same.bin")
+                    self.assertEqual(archive.call_args_list[index].args[3]["node_id"], target["node_id"])
+                    self.assertEqual(archive.call_args_list[index].args[3]["field"], target["field"])
+                for node, field in (("1", "image"), ("2", "image"), ("3", "video"), ("4", "file")):
+                    if not any(entry["target"] == {"node_id": node, "field": field} for entry in meta):
+                        self.assertEqual(wf[node], self.workflow()[node])
+                self.assertEqual(upload.call_count, len(meta))
+                self.assertEqual(counts["images"], sum(entry["type"] == "image" for entry in meta))
+
+    def test_invalid_batch_is_rejected_before_any_upload(self):
+        invalid = [self.entry("missing"), self.entry("2", "missing"), self.entry("2", "image", "video"),
+                   {"type": "image"}, {"type": "image", "target": []},
+                   {"type": "image", "target": {"node_id": 2, "field": "image"}},
+                   {**self.entry(), "source_index": True}]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.png"
+            path.write_bytes(b"x")
+            for bad in invalid:
+                with self.subTest(bad=bad), mock.patch.object(comfy.comfy_client, "upload_file") as upload:
+                    with self.assertRaises(comfy.HTTPException) as error:
+                        comfy._inject_media_files({"cloud": False}, self.workflow(), [self.entry("1"), bad],
+                                                  [comfy._MediaUpload("a.png", path, 1)] * 2, "", "job", 1)
+                    self.assertEqual(error.exception.status_code, 400)
+                    upload.assert_not_called()
+            for meta, uploads in (([self.entry(), self.entry()], [comfy._MediaUpload("a.png", path, 1)] * 2),
+                                  ([self.entry()], [])):
+                with mock.patch.object(comfy.comfy_client, "upload_file") as upload, self.assertRaises(comfy.HTTPException) as error:
+                    comfy._inject_media_files({"cloud": False}, self.workflow(), meta, uploads, "", "job", 1)
+                self.assertEqual(error.exception.status_code, 400)
+                upload.assert_not_called()
+
+    def test_path_video_and_malformed_image_are_rejected_before_first_upload(self):
+        for cloud, image_inputs in ((True, {"image": "original.png"}), (False, [])):
+            wf = self.workflow()
+            wf["2"]["inputs"] = image_inputs
+            wf["4"] = {"class_type": "VHS_LoadVideoPath", "inputs": {"video": "original.mp4"}}
+            with mock.patch.object(comfy.comfy_client, "upload_file") as upload, self.assertRaises(comfy.HTTPException) as error:
+                comfy._validate_media_targets(wf, [self.entry("1"), self.entry(), self.entry("4", "video", "video")], 3, {"cloud": cloud}, "")
+            self.assertEqual(error.exception.status_code, 400)
+            upload.assert_not_called()
+
+    def test_full_job_id_prevents_equal_prefix_collision(self):
+        names = []
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "a.png"
+            source.write_bytes(b"a")
+            with mock.patch.object(comfy.comfy_client, "upload_file", side_effect=lambda target, name, path: names.append(name) or name):
+                for job in ("a" * 12 + "1" * 20, "a" * 12 + "2" * 20):
+                    comfy._inject_media_files({"cloud": False}, self.workflow(), [self.entry()], [comfy._MediaUpload("a.png", source, 1)], "", job, 1)
+        self.assertNotEqual(*names)
+        self.assertTrue(names[0].startswith("a" * 12 + "1" * 20 + "-0-"))
+
+    def test_run_validation_returns_400_before_staging_or_starting_thread(self):
+        identity = comfy._ComfyIdentity(("", None), "local", None, "1" * 32, "2" * 16,
+                                       {"comfy_target": "local", "comfy_url": "http://127.0.0.1:8188", "comfy_input_dir": "", "comfy_api_key": ""}, False)
+        with mock.patch.object(comfy, "_stage_media_uploads") as stage, \
+             mock.patch.object(comfy.threading.Thread, "start") as start, self.assertRaises(comfy.HTTPException) as error:
+            comfy._start_run(json.dumps(self.workflow()), "{}", json.dumps([self.entry("missing")]), [mock.Mock()], identity, input_binding_version="1")
+        self.assertEqual(error.exception.status_code, 400)
+        stage.assert_not_called()
+        start.assert_not_called()
+
+        with mock.patch.object(comfy, "_stage_media_uploads") as stage, self.assertRaises(comfy.HTTPException) as error:
+            comfy._start_run(json.dumps(self.workflow()), "{}", "{}", [], identity, input_binding_version="1")
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertIn("media_meta", error.exception.detail)
+        stage.assert_not_called()
+
+    def test_record_marks_only_untouched_slots_unverified(self):
+        wf = self.workflow()
+        evidence = [{"slot": {"node_id": "2", "field": "image"}}]
+        jobs = {"job": {"identity": mock.Mock(), "input_evidence": evidence}}
+        settings = {"comfy_target": "local", "comfy_url": "http://127.0.0.1:8188", "comfy_input_dir": "", "comfy_api_key": "", "_input_binding_version": 1}
+        with mock.patch.dict(comfy._RUN_JOBS, jobs, clear=True), \
+             mock.patch.object(comfy, "_inject_media_files"), mock.patch.object(comfy, "_new_run_record", return_value={}), \
+             mock.patch.object(comfy.run_journal, "admit", side_effect=OSError("stop before submit")) as admit, \
+             self.assertRaises(comfy.HTTPException):
+            comfy._run_comfy_job_impl("job", wf, {}, [], [], settings)
+        record = admit.call_args.args[0]
+        self.assertEqual(record["input_evidence"], evidence)
+        self.assertEqual(record["comfy_unverified_input_slots"], [
+            {"node_id": "1", "field": "image", "type": "image"},
+            {"node_id": "3", "field": "video", "type": "video"},
+            {"node_id": "4", "field": "file", "type": "video"},
+        ])
+
+    def test_legacy_requests_keep_type_order_and_prune(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "a.png"
+            source.write_bytes(b"a")
+            wf = self.workflow()
+            with mock.patch.object(comfy.comfy_client, "upload_file", return_value="uploaded.png"):
+                comfy._inject_media_files({"cloud": False}, wf, [{"type": "image"}], [comfy._MediaUpload("a.png", source, 1)], "", "job")
+            self.assertEqual(wf["1"]["inputs"]["image"], "uploaded.png")
+            self.assertNotIn("2", wf)
+            self.assertNotIn("image_2", wf["5"]["inputs"])
+            self.assertEqual(wf["3"], self.workflow()["3"])
 
 
 class MediaStagingTests(unittest.TestCase):

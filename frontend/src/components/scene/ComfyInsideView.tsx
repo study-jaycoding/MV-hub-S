@@ -344,9 +344,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                   return <div key={key} className={"comfy-inside-widget" + (multiline ? " multiline" : "")}>
                     <div data-param-key={key} className={"comfy-inside-input" + (exposed.has(key) ? " exposed" : changed.has(key) ? " changed" : "")}>
                       {input && <><button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={exposed.has(key)}
-                          disabled={readOnly || !scalar || media || (!candidates && !exposed.has(key))} onClick={toggle}
-                          title={media ? "미디어 입력점은 다음 묶음에서 지원합니다" : !scalar ? "이 값은 편집·노출할 수 없습니다" : readOnly ? "보기 모드"
-                            : !candidates && !exposed.has(key) ? "칸 정보를 불러오는 중" : "바깥 카드에 표시"} />
+                          disabled={readOnly || !scalar || (!media && !candidates && !exposed.has(key))} onClick={toggle}
+                          title={!scalar ? "이 값은 편집·노출할 수 없습니다" : readOnly ? "보기 모드"
+                            : !media && !candidates && !exposed.has(key) ? "칸 정보를 불러오는 중" : "바깥 카드에 표시"} />
                         <span title={`${input.field}${input.link ? "" : `: ${comfyValueLabel(value)}`}`}>
                           <label>{input.field}</label>{!input.link && (editing === key && !readOnly && driven === undefined && scalar && !media
                             ? <ComfyValueEditor key={`${key}|${content}`} value={value as Value} choices={candidate?.choices}

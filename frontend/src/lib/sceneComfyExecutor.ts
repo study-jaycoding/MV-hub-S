@@ -4,7 +4,7 @@ import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getApiPause, getAuthToken } from "./http";
 import { canvasSceneTarget, isCanvasFloating, ownsScene } from "./popupWindows";
-import { COMFY_CANVAS_RUNS_FEATURE, hubHasFeature } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, hubHasFeature } from "./hubFeatures";
 import { fetchBlob } from "./download";
 import {
   prepareSceneComfyInputs,
@@ -169,6 +169,9 @@ export async function executeSceneComfy(
       throw new SceneComfyRunSupersededError();
   };
   const card = options.cards.find((candidate) => candidate.id === options.cardId);
+  const bound = card?.comfyCfg?.inputBindingVersion === 1;
+  if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
+    throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
   const baseContent = options.configSnapshot?.content ?? card?.comfyCfg?.content;
   const baseParams = options.configSnapshot?.paramValues ?? card?.comfyCfg?.paramValues ?? {};
   if (!baseContent) throw new Error("워크플로우가 없습니다");
@@ -190,6 +193,7 @@ export async function executeSceneComfy(
     const blob = await deps.fetchMedia(item.url, item.name);
     if (!blob) throw new Error(`입력을 불러오지 못했습니다: ${item.name}`);
     media.push({ ...assetIdentity(item), type: item.type, name: item.name, blob,
+      ...(item.target ? { target: item.target } : {}), ...(item.comfySourceIndex !== undefined ? { comfySourceIndex: item.comfySourceIndex } : {}),
       source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
   }
 
@@ -262,7 +266,7 @@ export async function executeSceneComfy(
       if (!owns()) throw new SceneComfyRunSupersededError();
     }
       runStarted = true;
-    const result = submission ? await deps.run(content, paramValues, media, options.projectId, submission) : options.projectId
+    const result = bound ? await deps.run(content, paramValues, media, options.projectId, submission, 1) : submission ? await deps.run(content, paramValues, media, options.projectId, submission) : options.projectId
       ? await deps.run(content, paramValues, media, options.projectId)
       : await deps.run(content, paramValues, media);
     // API 호출은 취소할 수 없지만, 완료 전에 바뀐 입력의 결과도 라이브러리에는 남긴다.

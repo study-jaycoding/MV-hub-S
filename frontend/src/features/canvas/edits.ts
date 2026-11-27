@@ -3,11 +3,12 @@ import {
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
   type SceneModelCfg, type SceneRef, type SceneSetFolder,
 } from "../../lib/scenes";
-import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder } from "../../lib/sceneEdges";
+import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput } from "../../lib/sceneEdges";
 import { pruneGroups, reconcileRefs } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
 import { gatherCanvasReferences, withCanvasReferences } from "./references";
+import { isComfySourceIndex } from "../../lib/comfyWorkflow";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
@@ -24,7 +25,7 @@ export type CanvasEditCommand =
   | { type: "setCardReferences"; cardId: string; references: SceneRef[] }
   | { type: "synchronizeReferences" }
   // role: 출력을 못 푸는 INPUT 을 생성 카드에 미리 이을 때 놓은 칸(그 선에만 붙인다 — 풀린 INPUT 은 소스 종류로 칸이 정해진다)
-  | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole }
+  | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole; comfyInput?: string; comfySourceIndex?: number }
   | { type: "disconnectEdges"; edgeIds: string[] }
   | { type: "connectSelectedCards"; cardIds: string[] }
   // text: 글 카드의 처음 글 — 만들기와 한 명령(되돌리기 한 칸, MV Agent 화면 동작 docs/status/MVAgent_화면동작_2026-11-12.md 3-3b)
@@ -58,7 +59,7 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     case "set": return { ...base, w: 152, h: 130, setCfg: { tagsText: "" } }; // 모델·리스트 등 기본 노드와 같은 크기(Jay 2026-10-30, 전엔 160×136)
     case "head": return { ...base, text: "제목", color: "#e8c341", fontSize: 32 };
     // 새 생성·Comfy 카드의 처음 크기 = 180×150(Jay 2026-10-30 안 B). Comfy 는 파라미터를 고르면 넘친 만큼 저절로 늘어난다(SceneBoard requestFit).
-    case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { status: "idle", paramExposed: [], paramValues: {}, params: [] } };
+    case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 1, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
     case "reference": case "generation": return { ...base, kind: "generation", w: 180, h: 150, status: "empty", refs: [], genId: null };
     default: return base;
   }
@@ -122,15 +123,21 @@ export function applyCanvasEdit(
       cards = next; policy = "derived"; break;
     }
     case "connectCards": {
-      const seen = new Set(edges.map(edge => `${edge.from}>${edge.to}`));
+      if (command.comfySourceIndex !== undefined && !isComfySourceIndex(command.comfySourceIndex)) return null;
+      const seen = new Set(edges.map(sceneEdgeKey));
       const additions: SceneEdge[] = [];
       const byId = new Map(cards.map(card => [card.id, card]));
       for (const [from, to] of command.pairs) {
-        const key = `${from}>${to}`;
         const source = byId.get(from), target = byId.get(to);
-        if (seen.has(key) || !source || !target || !canConnect(source, target, byId, [...edges, ...additions])) continue;
+        if (!source || !target || !canConnect(source, target, byId, [...edges, ...additions])) continue;
+        const bound = target.kind === "comfy" && target.comfyCfg?.inputBindingVersion === 1;
+        const comfyInput = bound ? selectComfyInput(source, target, byId, edges, command.comfyInput) : undefined;
+        if (bound && (!comfyInput || [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput))) continue;
+        const binding = bound ? { comfyInput, ...(command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};
+        const key = sceneEdgeKey({ from, to, ...binding });
+        if (seen.has(key)) continue;
         const role = command.role && source.kind === "input" && !resolveInputSourceId(from, byId, edges) ? command.role : undefined;
-        seen.add(key); additions.push(role ? { id: uid(), from, to, role } : { id: uid(), from, to });
+        seen.add(key); additions.push({ id: uid(), from, to, ...binding, ...(role ? { role } : {}) });
       }
       if (!additions.length) return null;
       edges = [...edges, ...withCollectorOrder(edges, additions, byId)];

@@ -423,14 +423,21 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, disconnected.cards, disconnected.edges, {})).toEqual({ "1|text": "연결 중 보관한 글" });
 });
 
-it("미디어·큰 정수·구조 값은 점과 편집이 잠긴다", async () => {
+it("미디어는 입력점만 켜고 큰 정수·구조 값은 점과 편집이 잠긴다", async () => {
   const blockedContent = '{"1":{"class_type":"LoadImage","inputs":{"image":"source.png","seed":9007199254740993,"object":{}}},"2":{"class_type":"VHS_LoadVideoPath","inputs":{"video":"clip.mp4"}}}';
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: blockedContent } }] }); enter();
-  for (const key of ["1|image", "1|seed", "1|object", "2|video"]) {
+  for (const key of ["1|seed", "1|object"]) {
     expect(dot(key).disabled).toBe(true);
     expect(valueButton(key).disabled).toBe(true);
   }
-  expect(dot("1|image").title).toContain("미디어 입력점");
+  for (const key of ["1|image", "2|video"]) {
+    expect(dot(key).disabled).toBe(false);
+    expect(valueButton(key).disabled).toBe(true);
+  }
+  click(dot("1|image"));
+  expect(cfg().paramExposed).toContain("1|image");
+  expect(cfg().params).toEqual([]);
+  expect(cfg().paramValues).not.toHaveProperty("1|image");
   expect(valueButton("1|seed").textContent).toContain("큰 정수");
   expect(cfg().content).toBe(blockedContent);
 });

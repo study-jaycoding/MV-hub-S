@@ -1,6 +1,29 @@
 import { arrangeNodes, type LayoutNode } from "./sceneLayout";
 import { ownEntry } from "./ownEntry";
 import { sha256Js } from "./editShare";
+import type { Scene } from "./scenes";
+
+export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
+export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** IDB·허브 수신은 실행 표식을 보존한다. 새 입력 계약의 자료형만 검사하고 정상 씬은 그대로 돌려준다. */
+export function cleanSceneComfyBindings(scene: Scene): Scene {
+  let changed = false;
+  const cards = scene.cards.map(card => {
+    if (card.comfyCfg?.inputBindingVersion === undefined || card.comfyCfg.inputBindingVersion === 1) return card;
+    const cfg = { ...card.comfyCfg }; delete cfg.inputBindingVersion;
+    changed = true; return { ...card, comfyCfg: cfg };
+  });
+  const edges = scene.edges.map(edge => {
+    if ((edge.comfyInput === undefined || isComfyInputKey(edge.comfyInput))
+      && (edge.comfySourceIndex === undefined || isComfySourceIndex(edge.comfySourceIndex))) return edge;
+    const next = { ...edge };
+    if (!isComfyInputKey(next.comfyInput)) delete next.comfyInput;
+    if (!isComfySourceIndex(next.comfySourceIndex)) delete next.comfySourceIndex;
+    changed = true; return next;
+  });
+  return changed ? { ...scene, cards, edges } : scene;
+}
 
 export interface ComfyNodeMetadata {
   input_types: Record<string, string | null>;

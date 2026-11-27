@@ -7,6 +7,7 @@ import {
   type SceneBase, type SceneIntent, type SceneOrderBase, type SceneOrderState,
 } from "./sceneStore";
 import { makeLocalNotebookCopy, readStoredScene, type Scene, type ScenesByProject } from "./scenes";
+import { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { flashMsg } from "./flash";
 import type { SceneAbsorbConflict } from "./sceneAbsorb";
 import { jsonFetch } from "./http";
@@ -694,7 +695,7 @@ function parseBook(value: HubBook): HubBook {
 function rowScene(row: HubRow): Scene {
   const raw = JSON.parse(row.data) as Scene;
   // 파일 가져오기 관문은 실행 표식을 제거한다. 같은 id 받기에서는 원문 표식을 그대로 보존한다.
-  return { ...raw, ...(typeof raw.name !== "string" || !raw.name ? { name: readStoredScene({ ...raw, edges: raw.edges ?? [] }).name } : {}), ...(!Array.isArray(raw.edges) ? { edges: [] } : {}) };
+  return cleanSceneComfyBindings({ ...raw, ...(typeof raw.name !== "string" || !raw.name ? { name: readStoredScene({ ...raw, edges: raw.edges ?? [] }).name } : {}), ...(!Array.isArray(raw.edges) ? { edges: [] } : {}) });
 }
 function hubBucket(book: HubBook): NotebookHubBucket {
   const rows = new Map(book.items.map((row) => [row.id, row]));

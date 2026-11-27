@@ -1,7 +1,7 @@
 import { ApiPausedError, authFormHeaders, getAuthToken, HttpError, jsonBody, jsonFetch, NO_RESPONSE_MESSAGE, throwHttpError } from "./http";
 import { t } from "./i18n";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
-import { COMFY_CANVAS_RUNS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
 import type { ComfyMetadata } from "./comfyWorkflow";
@@ -19,6 +19,8 @@ const RUN_POLL_NET_TOLERANCE = 40; // 상태 폴링의 '일시적' 네트워크 
 
 // 실행 시 연결된 레퍼런스를 타입별로 실어 보내는 미디어 항목(순서 = 슬롯 채움 순서).
 export interface ComfyRunMedia extends AssetReferenceIdentity {
+  target?: { node_id: string; field: string };
+  comfySourceIndex?: number;
   type: "image" | "video";
   name: string;
   blob: Blob;
@@ -209,12 +211,18 @@ export const comfyApi = {
     media?: ComfyRunMedia[],
     projectId?: string,
     canvas?: ComfyCanvasSubmission,
+    inputBindingVersion?: 1,
   ): Promise<ComfyRunResult> => {
+    const bound = inputBindingVersion === 1 || !!media?.some(item => item.target);
+    if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
+      throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
     const fd = new FormData();
+    if (bound) fd.append("input_binding_version", "1");
     fd.append("content", content);
     fd.append("param_values", JSON.stringify(paramValues ?? {}));
     fd.append("media_meta", JSON.stringify((media ?? []).map((m) => ({ type: m.type,
-      source_url: m.source_url, source_gen_id: m.source_gen_id, role: m.role, asset_content_id: m.asset_content_id }))));
+      source_url: m.source_url, source_gen_id: m.source_gen_id, role: m.role, asset_content_id: m.asset_content_id,
+      ...(m.target ? { target: m.target } : {}), ...(m.comfySourceIndex !== undefined ? { source_index: m.comfySourceIndex } : {}) }))));
     if (projectId) fd.append("project_id", projectId);
     if (canvas) {
       fd.append("canvas_run", JSON.stringify(canvas.canvas_run));

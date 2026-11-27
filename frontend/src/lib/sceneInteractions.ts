@@ -1,5 +1,5 @@
 import { settleComfyRunning, withoutVariants, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
-import { canConnect } from "./sceneEdges";
+import { canConnect, sceneEdgeKey, selectComfyInput } from "./sceneEdges";
 
 export const SCENE_GRID = 22;
 
@@ -309,7 +309,7 @@ export function buildSelectedConnections(
   if (picked.length < 2) return [];
 
   const byId = new Map(cards.map((card) => [card.id, card] as const));
-  const existing = new Set(edges.map((edge) => `${edge.from}>${edge.to}`));
+  const existing = new Set(edges.map(sceneEdgeKey));
   const additions: SceneEdge[] = [];
 
   for (let index = 0; index < picked.length - 1; index++) {
@@ -324,10 +324,14 @@ export function buildSelectedConnections(
       to = left;
     }
 
-    const key = `${from.id}>${to.id}`;
+    const bound = to.kind === "comfy" && to.comfyCfg?.inputBindingVersion === 1;
+    const comfyInput = bound ? selectComfyInput(from, to, byId, edges) : undefined;
+    if (bound && (!comfyInput || [...edges, ...additions].some(edge => edge.to === to.id && edge.comfyInput === comfyInput))) continue;
+    const binding = comfyInput ? { comfyInput } : {};
+    const key = sceneEdgeKey({ from: from.id, to: to.id, ...binding });
     if (existing.has(key)) continue;
     existing.add(key);
-    additions.push({ id: makeId(), from: from.id, to: to.id });
+    additions.push({ id: makeId(), from: from.id, to: to.id, ...binding });
   }
 
   return additions;

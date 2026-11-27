@@ -4,7 +4,8 @@
 //  '마지막 연 씬'(scenesActive)처럼 작은 값은 그대로 localStorage 에 남는다.
 import { loadJSON, saveJSON } from "./storage";
 import { ownEntry } from "./ownEntry";
-import { cleanComfyInsideLayout, type ComfyInsideLayout } from "./comfyWorkflow";
+import { cleanComfyInsideLayout, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout } from "./comfyWorkflow";
+export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature } from "./hubFeatures";
@@ -76,6 +77,7 @@ export interface SceneSetCfg {
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
 export interface SceneComfyCfg {
+  inputBindingVersion?: 1;
   insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
   content?: string; // API 포맷 워크플로우 JSON 원문
@@ -154,6 +156,8 @@ export type SceneEdgeRole = "model" | "ref" | "text" | "set" | "lineage" | "list
 export type ScenePortLane = "model" | "ref" | "text" | "set";
 
 export interface SceneEdge {
+  comfyInput?: string;
+  comfySourceIndex?: number;
   id: string;
   from: string; // 출력 카드 id
   to: string; // 입력 카드 id
@@ -964,6 +968,7 @@ function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
 function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
   const cfg = { ...raw };
   keepShaped(cfg, {
+    inputBindingVersion: (value) => value === 1,
     name: isStr,
     content: isStr,
     nodeCount: isFiniteNum,
@@ -1088,7 +1093,8 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
   const edges = cleanList(s.edges as unknown[], (item): SceneEdge | null => {
     if (!isPlain(item) || !isSafeId(item.id) || !isSafeId(item.from) || !isSafeId(item.to)) return null;
     const edge = { ...item };
-    keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum });
+    keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum,
+      comfyInput: isComfyInputKey, comfySourceIndex: isComfySourceIndex });
     return edge as unknown as SceneEdge;
   });
   const rawGroups = Array.isArray(s.groups) ? (s.groups as unknown[]) : [];

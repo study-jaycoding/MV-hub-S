@@ -3,7 +3,8 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { comfyTextDriveKeys, freezeLegacyCollectorOrder, resolveEdgeRole } from "../../lib/sceneEdges";
+import { comfyTextDriveKeys, comfyInputPorts, comfyMediaSlots, freezeLegacyCollectorOrder, resolveEdgeRole } from "../../lib/sceneEdges";
+import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
 import { useSceneHistory } from "../../lib/useSceneHistory";
 import { useSceneInputCommit } from "../../lib/useSceneInputCommit";
@@ -81,15 +82,52 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      if (command.type === "replaceComfyWorkflow") {
+        input.flushPending();
+        const cardId = command.cardId;
+        if (options.cardsRef.current.find(card => card.id === cardId)?.comfyCfg?.inputBindingVersion === 1)
+          reflect({ ...snapshot(), edges: options.edgesRef.current.filter(edge => edge.to !== cardId) });
+      }
       if (["moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout"].includes(command.type)) input.flushPending();
       if (command.type === "saveComfyConfig") {
         input.flushPending();
-        const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
+        const cardId = command.cardId;
+        const card = options.cardsRef.current.find(item => item.id === cardId && item.kind === "comfy");
         const cfg = card?.comfyCfg;
+        let links = options.edgesRef.current;
+        const sameContent = command.cfg.content === undefined || command.cfg.content === cfg?.content;
+        if (sameContent && !command.inputEdit && command.cfg.paramExposed) {
+          const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
+          command = { ...command, cfg: { ...command.cfg, paramExposed: [...new Set([
+            ...command.cfg.paramExposed, ...(cfg?.paramExposed || []).filter(key => mediaKeys.has(key)),
+          ])] } };
+        }
+        if (cfg && sameContent && command.cfg.paramExposed && cfg.inputBindingVersion !== 1
+          && JSON.stringify(command.cfg.paramExposed) !== JSON.stringify(cfg.paramExposed || [])) {
+          try {
+            const upgraded = upgradeComfyInputBindings(command.cardId, options.cardsRef.current, links, generations());
+            links = upgraded.edges;
+            const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
+            command = { ...command, cfg: { ...command.cfg, inputBindingVersion: 1,
+              // P에는 미디어 선택 목록이 없다. 보기용 자동 점도 전환 때 함께 저장한다.
+              paramExposed: command.inputEdit ? command.cfg.paramExposed : [...new Set([
+                ...command.cfg.paramExposed, ...upgraded.cfg.paramExposed.filter(key => mediaKeys.has(key)),
+              ])] } };
+          } catch (error) {
+            options.onComfyLayoutError?.(error instanceof Error ? error.message : "입력점을 전환하지 못했습니다");
+            return false;
+          }
+        }
+        if (cfg?.inputBindingVersion === 1 || command.cfg.inputBindingVersion === 1) {
+          const exposed = command.cfg.paramExposed || cfg?.paramExposed || [];
+          const ports = comfyInputPorts({ ...cfg, ...command.cfg, paramExposed: exposed });
+          links = links.filter(edge => edge.to !== cardId || ports.some(port => port.key === edge.comfyInput));
+          reflect({ ...snapshot(), edges: links });
+        }
         if (cfg && command.cfg.params && comfyTextDriveKeys(cfg.params, cfg.content).size
           && !comfyTextDriveKeys(command.cfg.params, command.cfg.content ?? cfg.content).size) {
           const map = new Map(options.cardsRef.current.map(item => [item.id, item]));
-          const edges = options.edgesRef.current.filter(edge => edge.to !== command.cardId
+          const edges = links.filter(edge => edge.to !== cardId
             || resolveEdgeRole(edge, map, {}, options.edgesRef.current) !== "text");
           reflect({ ...snapshot(), edges }); // 카드 설정과 선을 같은 persistUser 스냅샷으로 저장한다.
         }

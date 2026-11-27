@@ -2,6 +2,8 @@
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
 //  · 등가성 보존이 목적이라 원본의 반복/큐 순서·판정 로직을 그대로 옮긴다.
 import { ownEntry } from "./ownEntry";
+import { comfyMediaInput, parseComfyWorkflow } from "./comfyWorkflow";
+import { refMediaType } from "./sceneMedia";
 import {
   variantIds,
   type SceneCard,
@@ -10,6 +12,7 @@ import {
   type SceneEdgeRole,
   type SceneModelCfg,
   type SceneRef,
+  type SceneComfyCfg,
 } from "./scenes";
 
 type IncomingEdgeIndex = ReadonlyMap<string, readonly SceneEdge[]>;
@@ -162,7 +165,7 @@ export function resolvePortEdges(
       if (!r) continue; // 못 푼 input 엣지는 수집에서 제외
       realFrom = r;
     }
-    const key = realFrom + ">" + e.to;
+    const key = sceneEdgeKey({ ...e, from: realFrom });
     if (seenPair.has(key)) continue;
     seenPair.add(key);
     out.push(realFrom === e.from ? e : { ...e, from: realFrom });
@@ -441,6 +444,79 @@ export function comfyTextDriveKeys(
   }
   byContent.set(content, out);
   return out;
+}
+
+export const sceneEdgeKey = (edge: Pick<SceneEdge, "from" | "to" | "comfyInput" | "comfySourceIndex">) =>
+  JSON.stringify([edge.from, edge.to, edge.comfyInput ?? null, edge.comfySourceIndex ?? null]);
+
+export interface ComfyInputPort { key: string; lane: "ref" | "text"; type: "image" | "video" | "text"; label: string }
+const comfyPortsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; exposed: string[] | undefined;
+  params: SceneComfyCfg["params"]; ports: ComfyInputPort[] }>();
+
+/** 옛 순서 주입과 같은 슬롯 순서. 화면용 자동 점과 명시 전환에서만 사용한다. */
+export function comfyMediaSlots(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
+  const graph = parseComfyWorkflow(cfg?.content || "");
+  const ports = graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)).map(input => ({
+    key: `${node.id}|${input.field}`, lane: "ref" as const, type: input.field === "image" ? "image" as const : "video" as const,
+    label: `${input.field} #${node.id} · ${node.title}`,
+  })));
+  const order = (key: string) => {
+    const id = key.split("|")[0];
+    const numbers = graph.links.filter(link => link.from === id).flatMap(link => { const match = /(\d+)\s*$/.exec(link.field); return match ? [Number(match[1])] : []; });
+    return numbers.length ? Math.min(...numbers) : Infinity;
+  };
+  return [...ports.filter(port => port.type === "image").sort((a, b) => order(a.key) - order(b.key)
+    || (a.key.split("|")[0] < b.key.split("|")[0] ? -1 : 1)), ...ports.filter(port => port.type === "video")];
+}
+
+export function comfyVisibleExposed(card: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[]): string[] {
+  const exposed = card.comfyCfg?.paramExposed || [];
+  if (card.comfyCfg?.inputBindingVersion === 1 || !edges.some(edge => edge.to === card.id
+    && resolveEdgeRole(edge, cards, {}, edges) !== "text")) return exposed;
+  return [...new Set([...exposed, ...comfyMediaSlots(card.comfyCfg).map(port => port.key)])];
+}
+
+/** 카드의 노출 순서 안에서 파랑 → 보라. 숫자·선택 칸은 입력점이 아니다. */
+export function comfyInputPorts(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
+  if (!cfg) return [];
+  const cached = comfyPortsCache.get(cfg);
+  if (cached && cached.content === cfg.content && cached.exposed === cfg.paramExposed && cached.params === cfg.params) return cached.ports;
+  const graph = parseComfyWorkflow(cfg?.content || "");
+  const textKeys = comfyTextDriveKeys(cfg?.params, cfg?.content);
+  const ports: ComfyInputPort[] = [];
+  for (const key of cfg?.paramExposed || []) {
+    const [id, field] = key.split("|");
+    const node = graph.nodes.find(item => item.id === id);
+    if (!node?.inputs.some(input => input.field === field && !input.link)) continue;
+    if (comfyMediaInput(node, field)) ports.push({ key, lane: "ref", type: field === "image" ? "image" : "video", label: `${field} #${id} · ${node.title}` });
+    else if (textKeys.has(key)) ports.push({ key, lane: "text", type: "text", label: `${field} #${id} · ${node.title}` });
+  }
+  const ordered = [...ports.filter(port => port.lane === "ref"), ...ports.filter(port => port.lane === "text")];
+  comfyPortsCache.set(cfg, { content: cfg.content, exposed: cfg.paramExposed, params: cfg.params, ports: ordered });
+  return ordered;
+}
+
+export function comfyPortDelta(card: SceneCard, key: string): number {
+  const ports = comfyInputPorts(card.comfyCfg), index = ports.findIndex(port => port.key === key);
+  if (index < 0 || ports.length <= 1) return 0;
+  return (index - (ports.length - 1) / 2) * Math.min(26, Math.max(8, ((card.h ?? 130) - 16) / (ports.length - 1)));
+}
+
+/** 점 없는 자동 연결은 맞는 후보가 정확히 하나일 때만 허용한다. */
+export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
+  const ports = comfyInputPorts(to.comfyCfg).filter(port => (!key || port.key === key) && comfyPortAcceptsSource(port, from, to, cards, edges));
+  return ports.length === 1 ? ports[0].key : undefined;
+}
+
+function comfyPortAcceptsSource(port: ComfyInputPort, from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[]): boolean {
+  const source = from.kind === "input" ? cards.get(resolveInputSourceId(from.id, cards, edges) || "") : from;
+  if (!source) return false;
+  if (source.kind === "comfy" && port.type === "text")
+    return comfyDeclaredKinds(source.comfyCfg?.content).text || !!source.comfyCfg?.outputs?.some(output => output.kind === "text");
+  if (source.kind === "reference" && port.type !== "text" && source.refs?.length)
+    return source.refs.some(ref => refMediaType(ref) === port.type);
+  const role = resolveEdgeRole({ id: "", from: source.id, to: to.id }, cards, {}, edges);
+  return (role === "text") === (port.type === "text");
 }
 
 // Comfy 출력을 생성물로 저장할 때 '생성 정보'에 담을 표준 메타(model·비율·해상도·영상길이)를 뽑는다.
@@ -1239,6 +1315,11 @@ function resolveEdgeRoleWithContext(
   const rawFrom = cardsById.get(edge.from);
   // Set 노드는 명시 role 이 있어도(예전 저장분 "text") 세트 전용 레인으로 — 'Set 은 전용 포트로만'(2026-09-09).
   if (rawFrom?.kind === "set") return "set";
+  const target = cardsById.get(edge.to);
+  if (target?.kind === "comfy" && target.comfyCfg?.inputBindingVersion === 1 && edge.comfyInput) {
+    const port = comfyInputPorts(target.comfyCfg).find(item => item.key === edge.comfyInput);
+    if (port) return port.lane;
+  }
   if (edge.role) return edge.role;
   // 소스가 input(무선)이면 실제 소스 종류로 색을 맞춘다 — 못 풀면 그대로(중립 폴백).
   const fromId =
@@ -1390,6 +1471,11 @@ export interface EdgeGeometry {
 export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
   const { cardsById, cardSize, laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, portGap = 24 } = input;
   const edges: EdgeGeometryLine[] = [];
+  const boundCounts = new Map<string, number>();
+  for (const edge of input.edges) if (edge.comfyInput) {
+    const key = JSON.stringify([edge.to, edge.comfyInput]);
+    boundCounts.set(key, (boundCounts.get(key) || 0) + 1);
+  }
   for (const e of input.edges) {
     const a = cardsById.get(e.from), b = cardsById.get(e.to);
     if (!a || !b) continue;
@@ -1398,9 +1484,11 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
     const laned = b.kind === "generation" || b.kind === "comfy";
     const as = cardSize(a), bs = cardSize(b);
     const x1 = Math.round(a.x + as.w + portGap), y1 = Math.round(a.y + as.h / 2);
-    const x2 = Math.round(b.x - portGap), y2 = Math.round(b.y + bs.h * 0.5 + (laned ? laneDelta(lane, b) : 0));
+    const bound = b.kind === "comfy" && b.comfyCfg?.inputBindingVersion === 1;
+    const x2 = Math.round(b.x - portGap), y2 = Math.round(b.y + bs.h * 0.5 + (bound ? comfyPortDelta(b, e.comfyInput || "") : laned ? laneDelta(lane, b) : 0));
     const fanList = laned ? inEdgesLaned.get(b.id + ":" + lane) : inEdges.get(b.id);
-    const m1 = (outEdges.get(a.id)?.length ?? 0) > 1, m2 = (fanList?.length ?? 0) > 1;
+    const m1 = (outEdges.get(a.id)?.length ?? 0) > 1, m2 = bound
+      ? (boundCounts.get(JSON.stringify([b.id, e.comfyInput])) || 0) > 1 : (fanList?.length ?? 0) > 1;
     edges.push({ id: e.id, from: e.from, to: e.to, x1, y1, x2, y2, m1, m2,
       d: edgePathMerged(x1, y1, x2, y2, m1, m2),
       box: { l: Math.min(x1, x2), t: Math.min(y1, y2), r: Math.max(x1, x2), b: Math.max(y1, y2) } });
