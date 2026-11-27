@@ -133,7 +133,7 @@ it("파라미터 보기 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르
   });
   const gear = () => outer.querySelector<HTMLElement>(".scene-comfynode-gear")!;
   expect(outer.querySelector(".scene-comfynode-param")).toBeNull(); // 카드 안엔 칸 줄이 없다
-  expect(outer.querySelector(".scene-comfynode-paramrow")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
+  expect(outer.querySelector(".scene-comfynode-inside-changes")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
   expect(gear().textContent).toBe("⚙");
   expect(gear().getAttribute("aria-label")).toBe("파라미터 보기 1 · 입력 0"); // K6 창 제목과 같은 개수
   hover(outer, true); await wait(220);
@@ -496,6 +496,8 @@ it("비노출 편집은 주황·카드 N개이고 파일과 같은 값은 세지
   expect(row("1|seed").classList.contains("changed")).toBe(true);
   expect(view.container.textContent).toContain("안에서 고친 값 1개");
   expect(button(view.container, "안에서 고친 값 1개").hasAttribute("data-comfy-enter")).toBe(true); // GPU 검사 중에도 눌림
+  // Jay 11-27 '입력칸 디자인처럼' — 이름줄(입력 줄이 있으면 그 줄) 바로 아래 작은 줄
+  expect(button(view.container, "안에서 고친 값 1개").previousElementSibling?.className).toMatch(/scene-comfynode-(name|inputs)/);
   click(row("1|seed").querySelector(".comfy-inside-reset")!);
   expect(cfg().paramValues).toEqual({});
   expect(valueButton("1|seed").textContent).toContain("7");

@@ -339,6 +339,9 @@ export function ComfyCard({
                 {textDriven ? " 🔗text" : ""}
               </div>
             ) : null}
+            {/* '입력' 줄 바로 아래 같은 작은 줄(Jay 11-27 '입력칸 디자인처럼') — 주황 = 안에서 고친 값, 누르면 안으로 */}
+            {changedCount > 0 && <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
+              onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>}
             {(() => {
               // 실행 중이면 미디어 영역을 Comfy 로고로 덮어 '작업 중'을 보인다(이전 결과가 있어도 우선).
               //  하단 상태 웨이브와 별개로, 생성물이 뜨는 자리에 브랜드 로고를 크게 표시.
@@ -469,13 +472,6 @@ export function ComfyCard({
                 </div>
               );
             })()}
-            {changedCount > 0 && (
-              // 파라미터 보기 단추는 머리줄 ⚙(Jay 11-27) — 이 줄은 '안에서 고친 값' 이 있을 때만
-              <div className="scene-comfynode-paramrow">
-                <button className="scene-comfynode-inside-changes" data-comfy-enter onMouseDown={stop}
-                  onClick={(event) => { event.stopPropagation(); actions.enterComfy(card.id); }}>안에서 고친 값 {changedCount}개</button>
-              </div>
-            )}
             {/* 현재 상태 — 실행 중이면 생성카드와 같은 웨이브(생성중), 아니면 대기/완료/실패 텍스트. */}
             {isRunning ? (
               <div className="scene-comfynode-status s-running">
