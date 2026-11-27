@@ -61,7 +61,7 @@ function ComfyValueEditor({ value, choices, integer, multiline, saveInitial = fa
 }
 
 export function ComfyInsideView({ sceneName, workflowName, content, metadata, candidates, params, paramExposed, paramValues, inputRoles, inputBindingVersion,
-  drivenValues = EMPTY_DRIVEN_VALUES, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
+  drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
   fitEpoch?: number;
   insideLayout?: SceneComfyCfg["insideLayout"];
   layoutNotice?: string;
@@ -81,6 +81,8 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   /** undefined = /parse 응답 전 — 그동안 점은 잠근다(칸 이름·선택지 없이 노출되지 않게). */
   candidates?: ComfyParamCandidate[];
   drivenValues?: Record<string, Value>;
+  /** 밖에서 Multimodal 로 이어 실행 때 묶음에 들어갈 칸("<노드>|<전체 경로>") → 미디어 이름 — 실행 배정(comfyMediaAssignment)과 같은 칸. 보기 전용. */
+  assignedMedia?: ReadonlyMap<string, string>;
   readOnly?: boolean;
   flushRef: FlushRef;
   onEdit: (key: string, value?: Value) => void;
@@ -92,7 +94,22 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const viewportRef = useRef<HTMLDivElement>(null);
   useKeyOwner();
   useModalFocus(rootRef);
-  const graph = useMemo(() => comfyActiveGraph(parseComfyWorkflow(content), metadata, { ...paramValues, ...drivenValues }), [content, metadata, paramValues, drivenValues]);
+  const graph = useMemo(() => {
+    const active = comfyActiveGraph(parseComfyWorkflow(content), metadata, { ...paramValues, ...drivenValues });
+    if (!assignedMedia?.size) return active;
+    // ComfyUI 처럼 — 묶음 끝 빈 칸에 밖에서 들어갈 미디어가 있으면 그 칸부터 들어갈 만큼 줄을 잇고, 그 아래 빈 칸 하나(보기용 줄, 저장 안 함)
+    return { ...active, nodes: active.nodes.map(node => ({ ...node, inputs: node.inputs.flatMap(input => {
+      const names = input.definition?.autogrow?.names;
+      if (!input.group || !input.missing || !names || !assignedMedia.has(`${node.id}|${input.field}`)) return [input];
+      let index = names.indexOf(input.field.slice(input.group.length + 1));
+      if (index < 0) return [input];
+      const rows = [];
+      for (; index < names.length && assignedMedia.has(`${node.id}|${input.group}.${names[index]}`); index++)
+        rows.push({ ...input, field: `${input.group}.${names[index]}` });
+      if (index < names.length) rows.push({ ...input, field: `${input.group}.${names[index]}` });
+      return rows;
+    }) })) };
+  }, [content, metadata, paramValues, drivenValues, assignedMedia]);
   const { shape, layoutKey } = useMemo(() => {
     const shape = comfyLayoutShape(graph, metadata);
     return { shape, layoutKey: JSON.stringify(shape) };
@@ -477,8 +494,9 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                   const role = roleOf(key, false);
                   const dynamic = !!input && (!!input.group || !!input.missing);
                   const menuDetails = { key, field: input?.group ?? input?.field ?? "", media: false, scalar: false, dynamic, injectable: input?.injectable };
+                  const incoming = input?.group ? assignedMedia?.get(`${node.id}|${input.field}`) : undefined; // 밖에서 실행 때 들어갈 미디어
                   return <div className="comfy-inside-row" key={index}>
-                    <div className={"comfy-inside-input" + (input?.missing ? " empty-socket" : "") + (role ? ` exposed role-${role}` : "")}
+                    <div className={"comfy-inside-input" + (input?.missing && !incoming ? " empty-socket" : "") + (role ? ` exposed role-${role}` : "")}
                         data-param-key={input ? `${node.id}|${input.field}` : undefined} data-role-key={key || undefined}>{input && <>
                         {dynamic || role ? <button className="comfy-inside-dot" aria-label={`${input.group ?? input.field} 밖으로 내보내기`}
                           aria-pressed={!!role} aria-haspopup="menu" onPointerDown={event => { if (event.button !== 1) event.stopPropagation(); }}
@@ -490,7 +508,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
                             }
                           }} title="우클릭 → Multimodal" /> : <i className="comfy-inside-socket"
                           style={{ background: comfyTypeColor(input.definition?.type ?? nodeMeta?.input_types[input.field]) }} />}
-                        <span>{input.field}{input.missing ? " · 빈 칸" : ""}</span></>}</div>
+                        <span title={incoming ? `밖에서 연결 — ${incoming}` : undefined}>{input.field}{incoming ? ` · ${incoming}` : input.missing ? " · 빈 칸" : ""}</span></>}</div>
                     {output && <div className="comfy-inside-output" title={output.type ?? "종류 정보 없음"}>
                       <span>{output.name || `출력 ${output.index + 1}`}</span><i className="comfy-inside-socket" style={{ background: comfyTypeColor(output.type) }} />
                     </div>}

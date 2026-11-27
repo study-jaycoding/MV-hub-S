@@ -1163,6 +1163,40 @@ it("C2 빈 일반 입력과 묶음 마지막 사용 이름 다음 줄을 보여 
   expect(media.title).toContain("이 미디어 입력은 지원하지 않습니다");
 });
 
+it("Jay 11-27 '컨피처럼' — 밖에서 Multimodal 로 이은 만큼 묶음 칸이 늘고(실행 배정과 같은 칸) 그 아래 빈 칸 하나", async () => {
+  const { dynamicFixture } = await import("./comfyDynamicFixture");
+  const f = dynamicFixture(); // 묶음 이름 image_1~3 · 밖 레퍼런스 카드 한 장에 그림 둘
+  const parseResult = (): ComfyParseResult => ({ ...result(""), node_metadata: f.metadata });
+  await mount({ ...initial, cards: [f.card, f.ref], edges: f.edges });
+  enter();
+  await act(async () => { parses.forEach(parse => parse.resolve(parseResult())); });
+  await settle();
+  const label = (field: string) => row(`7|model.reference_images.${field}`);
+  expect(label("image_1").textContent).toContain("image_1 · ");
+  expect(label("image_1").textContent).not.toContain("빈 칸");
+  expect(label("image_1").classList.contains("empty-socket")).toBe(false);
+  expect(label("image_2").textContent).not.toContain("빈 칸");
+  expect(label("image_3").textContent).toContain("빈 칸");
+  expect(label("image_3").classList.contains("empty-socket")).toBe(true);
+  // 실행 배정과 같은 칸 이름 — 안쪽에 보인 칸 = 실행 때 넣을 칸
+  const { comfyMediaAssignment } = await import("../src/lib/sceneComfyInputs");
+  const assigned = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}).rows.filter(item => item.mode === "자동").map(item => item.key);
+  expect(assigned).toEqual(["7|model.reference_images.image_1", "7|model.reference_images.image_2"]);
+});
+
+it("밖 배정이 묶음 이름 끝까지 차면 빈 칸을 더 만들지 않는다", async () => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { dynamicFixture } = await import("./comfyDynamicFixture");
+  const f = dynamicFixture();
+  const assigned = new Map(["image_1", "image_2", "image_3"].map(name => [`7|model.reference_images.${name}`, `${name}.png`]));
+  act(() => view.root.render(<ComfyInsideView sceneName="끝" workflowName="grow" content={f.content} metadata={f.metadata} candidates={[]}
+    inputBindingVersion={2} inputRoles={f.card.comfyCfg!.inputRoles} assignedMedia={assigned} flushRef={{ current: null }}
+    onRole={() => {}} onEdit={() => {}} onUndo={() => {}} onRedo={() => {}} onExit={() => {}} />));
+  const rows = [...inside()!.querySelectorAll<HTMLElement>('[data-param-key^="7|model.reference_images."]')];
+  expect(rows.map(item => item.textContent)).toEqual(["model.reference_images.image_1 · image_1.png", "model.reference_images.image_2 · image_2.png",
+    "model.reference_images.image_3 · image_3.png"]);
+});
+
 it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 남기고 직접 해제할 수 있다", async () => {
   const state = await dynamicInside();
   chooseRole("7|model.first_frame", "Multimodal");

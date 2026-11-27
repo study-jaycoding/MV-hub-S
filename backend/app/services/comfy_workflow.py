@@ -138,7 +138,8 @@ _SEEDANCE_OPTIONS = {"Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seeda
 def image_group_supported(class_type, path, selectors):
     if class_type == "MiniMaxH3ReferenceToVideo" and path == "ref_images" and not selectors:
         return True
-    options = _SEEDANCE_OPTIONS | ({"Seedance 2.5 Draft"} if class_type == "ByteDance2ReferenceNodeV2" else set())
+    # V2 에만 있는 2.5 Draft·Flash — 원본(ComfyUI master nodes_bytedance.py)에서 2.5 와 같은 _seedance25_reference_inputs 확인
+    options = _SEEDANCE_OPTIONS | ({"Seedance 2.5 Draft", "Seedance 2.5 Flash"} if class_type == "ByteDance2ReferenceNodeV2" else set())
     return (class_type in {"ByteDance2ReferenceNode", "ByteDance2ReferenceNodeV2"}
             and path == "model.reference_images" and len(selectors) == 1
             and selectors[0][0] == "model" and selectors[0][1] in options)

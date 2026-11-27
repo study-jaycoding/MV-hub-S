@@ -70,6 +70,12 @@ class DynamicInputTests(unittest.TestCase):
                 result = comfy._inject_media_files({"cloud": False}, wf, entries, [comfy._MediaUpload("in.bin", source, 7)] * len(entries), "", job_id, 1)
             return result, upload.call_args_list
 
+    def test_seedance_25_flash_reference_images_are_injectable_on_v2_only(self):
+        # Jay 11-27 — Flash 모델에서 그림 묶음 Multimodal 이 흐렸다. Flash 는 V2 에만 있는 옵션이다.
+        flash = (("model", "Seedance 2.5 Flash"),)
+        self.assertTrue(comfy_workflow.image_group_supported("ByteDance2ReferenceNodeV2", "model.reference_images", flash))
+        self.assertFalse(comfy_workflow.image_group_supported("ByteDance2ReferenceNode", "model.reference_images", flash))
+
     def test_dynamic_combo_metadata_preserves_option_branches_and_limits(self):
         meta = comfy_workflow.extract_node_metadata(self.info, ["ByteDance2ReferenceNodeV2"])["ByteDance2ReferenceNodeV2"]
         options = meta["input_definitions"][0]["options"]

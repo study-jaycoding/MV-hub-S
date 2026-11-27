@@ -126,7 +126,7 @@ import { SceneComfyModal } from "./SceneComfyModal";
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
-import { driveTextParams } from "../../lib/sceneComfyInputs";
+import { comfyMediaAssignment, driveTextParams } from "../../lib/sceneComfyInputs";
 import {
   isRecentlyDone,
   observeStatus,
@@ -777,6 +777,14 @@ export function SceneBoard({
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
     ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
   const insideContent = insideCard?.comfyCfg?.content;
+  // 안쪽 늘어나는 묶음이 밖에서 이은 만큼 칸을 보이게(Jay 11-27 '컨피처럼') — 실행 배정과 같은 칸 이름 → 들어갈 미디어 이름. 보기 전용.
+  const insideAssigned = useMemo(() => {
+    if (!insideCard) return undefined;
+    const assigned = new Map<string, string>();
+    for (const row of comfyMediaAssignment(insideCard.id, cards, edges, genData).rows)
+      if (row.group && row.mode === "자동" && row.item) assigned.set(row.key, row.item.label || row.item.name);
+    return assigned;
+  }, [insideCard, cards, edges, genData, metadataRevision]);
   const insideRequest = useMemo(() => insideCard && insideContent
     ? { sceneId: scene.id, cardId: insideCard.id, content: insideContent } : null,
   [scene.id, insideCard?.id, insideContent, metadataScope]);
@@ -4630,6 +4638,7 @@ export function SceneBoard({
         candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
         metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
         drivenValues={driveTextParams(insideCard.id, {}, insideCard.comfyCfg.params, cards, edges, refParents)}
+        assignedMedia={insideAssigned}
         readOnly={!gpu.editAllowed || switchingRef.current}
         flushRef={insideInputRef}
         onEdit={(key, value) => {
