@@ -84,8 +84,8 @@ const ALIGN_GAP = 16;
 type Press =
   | { kind: "pan"; id: number; sx: number; sy: number; vx: number; vy: number }
   // box = 누를 때 잰 판의 화면 사각형 — 끄는 커서가 그 밖으로 나가면 끌어내기(이동마다 재지 않는다)
-  | { kind: "card"; id: number; cardId: string; sx: number; sy: number; ox: number; oy: number; bx: number; by: number; moved: boolean; additive: boolean; group: string[] | null; box: Box }
-  | { kind: "anchor"; id: number; anchorId: string; sx: number; sy: number; wx: number; wy: number; moved: boolean; additive: boolean }
+  | { kind: "card"; id: number; cardId: string; sx: number; sy: number; ox: number; oy: number; bx: number; by: number; moved: boolean; additive: boolean; group: string[] | null; box: Box; paint?: DragPaint }
+  | { kind: "anchor"; id: number; anchorId: string; sx: number; sy: number; wx: number; wy: number; moved: boolean; additive: boolean; paint?: DragPaint }
   | { kind: "marquee"; id: number; sx: number; sy: number; x: number; y: number; additive: boolean; moved: boolean }
   | { kind: "align"; id: number; sx: number; sy: number; ref: string; targets: string[]; way: string; dots: boolean } // dots = 점(키워드·태그)을 줄 세운다
   | { kind: "center"; id: number; sx: number; sy: number; additive: boolean };
@@ -227,6 +227,31 @@ function paintEdges(root: HTMLElement, at: GraphLayout) {
     el.setAttribute("x", String(box.x0)); el.setAttribute("y", String(box.y0));
     el.setAttribute("width", String(box.x1 - box.x0)); el.setAttribute("height", String(box.y1 - box.y0));
   }
+}
+
+/** 끄는 동안 직접 옮긴 DOM(Jay 11-27 — 이동마다 판 전체를 다시 그리지 않게). saved = 처음 옮기기 전 값(카드·점 left/top, 선·상자 속성) —
+ *  놓기·끌어내기·취소 때 되돌린 뒤 상태를 바꾼다. React 는 바뀐 값만 다시 쓰므로 그대로인 값(제자리로 돌아가는 카드)은 우리가 되돌려야 한다. */
+type DragDom = { cards: Map<string, HTMLElement>; anchors: Map<string, HTMLElement>; lines: SVGLineElement[]; rects: Map<string, SVGRectElement> };
+type DragPaint = { saved: Map<Element, Record<string, string>>; dom: DragDom | null };
+type Painted = Pick<GraphLayout, "cards" | "anchors" | "boxes">;
+
+function dragDom(root: HTMLElement): DragDom {
+  const cards = new Map<string, HTMLElement>(), anchors = new Map<string, HTMLElement>(), rects = new Map<string, SVGRectElement>();
+  for (const el of root.querySelectorAll<HTMLElement>("[data-graph-card]")) cards.set(el.dataset.graphCard!, el);
+  for (const el of root.querySelectorAll<HTMLElement>("[data-graph-anchor]")) anchors.set(el.dataset.graphAnchor!, el);
+  for (const el of root.querySelectorAll<SVGRectElement>("rect[data-b]")) rects.set(el.dataset.b!, el);
+  return { cards, anchors, lines: [...root.querySelectorAll<SVGLineElement>("line[data-a]")], rects };
+}
+
+function restorePaint(paint: DragPaint | undefined) {
+  if (!paint) return;
+  for (const [el, values] of paint.saved) {
+    for (const [name, value] of Object.entries(values)) {
+      if (name === "left" || name === "top") (el as HTMLElement).style.setProperty(name, value);
+      else el.setAttribute(name, value);
+    }
+  }
+  paint.saved.clear();
 }
 
 /** 카드 한 장 — 값이 같으면 다시 그리지 않는다(고르기·끌기·흐리게는 바뀐 카드만). */
@@ -424,14 +449,13 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     return out;
   }, [model, liveSelected, centerOn]);
   // 점을 끄는 동안 — 그 점과 그 점에 속한(주 이음) 카드·묶음 상자를 같이 민다. 놓으면 점 자리를 고정하고 배치를 다시 돈다.
-  const shownLayout = useMemo(() => {
+  //  끄는 동안의 직접 그리기(paintDrag)와 놓을 때 '보이던 자리'(seenRef)도 같은 계산을 쓴다.
+  const groupMoves = useCallback((ids: readonly string[], dx: number, dy: number): Record<string, Point> => Object.fromEntries(ids.flatMap((cardId) => {
+    const p = layout.cards.get(cardId);
+    return p ? [[cardId, { x: p.x + dx, y: p.y + dy }]] : [];
+  })), [layout]);
+  const previewOf = useCallback((moved: Record<string, Point> | null, dotMoves: Record<string, { dx: number; dy: number }>): GraphLayout => {
     // 줄 맞추기(A 끌기) 미리 보기 · 고른 카드 여러 장 끌기 — 그 카드들만 다른 자리에
-    const moved: Record<string, Point> | null = alignDrag ?? (groupDrag
-      ? Object.fromEntries(groupDrag.ids.flatMap((cardId) => {
-        const p = layout.cards.get(cardId);
-        return p ? [[cardId, { x: p.x + groupDrag.dx, y: p.y + groupDrag.dy }]] : [];
-      }))
-      : null);
     if (moved) {
       const cards = new Map(layout.cards);
       for (const [cardId, point] of Object.entries(moved)) cards.set(cardId, point);
@@ -448,19 +472,22 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       return { cards, anchors: layout.anchors, boxes };
     }
     // 점을 옮기는 미리 보기 — 점 끌기(하나) 또는 점 줄 세우기(가운데를 고른 A 끌기, 여럿). 그 점에 속한 카드·묶음 상자도 같은 만큼
-    const dotMoves: Record<string, { dx: number; dy: number }> = anchorDrag ? { [anchorDrag.id]: { dx: anchorDrag.dx, dy: anchorDrag.dy } }
-      : alignDots ? Object.fromEntries(Object.entries(alignDots).flatMap(([id, p]) => {
-        const at = layout.anchors.get(id);
-        return at ? [[id, { dx: p.x - at.x, dy: p.y - at.y }]] : [];
-      }))
-      : {};
     if (!Object.keys(dotMoves).length) return layout;
     const cards = new Map(layout.cards), anchors = new Map(layout.anchors);
     for (const [cardId, point] of layout.cards) { const d = dotMoves[home.get(cardId) ?? ""]; if (d) cards.set(cardId, { x: point.x + d.dx, y: point.y + d.dy }); }
     for (const [id, d] of Object.entries(dotMoves)) { const at = layout.anchors.get(id); if (at) anchors.set(id, { x: at.x + d.dx, y: at.y + d.dy }); }
     const boxes = layout.boxes.map((box) => { const d = dotMoves[box.anchor]; return d ? { ...box, x0: box.x0 + d.dx, x1: box.x1 + d.dx, y0: box.y0 + d.dy, y1: box.y1 + d.dy } : box; });
     return { cards, anchors, boxes };
-  }, [layout, anchorDrag, alignDrag, alignDots, groupDrag, home, model, anchorById, cardW, cardH, textSize]);
+  }, [layout, home, model, anchorById, cardW, cardH, textSize]);
+  const shownLayout = useMemo(() => previewOf(
+    alignDrag ?? (groupDrag ? groupMoves(groupDrag.ids, groupDrag.dx, groupDrag.dy) : null),
+    anchorDrag ? { [anchorDrag.id]: { dx: anchorDrag.dx, dy: anchorDrag.dy } }
+      : alignDots ? Object.fromEntries(Object.entries(alignDots).flatMap(([id, p]) => {
+        const at = layout.anchors.get(id);
+        return at ? [[id, { dx: p.x - at.x, dy: p.y - at.y }]] : [];
+      }))
+      : {},
+  ), [previewOf, groupMoves, layout, alignDrag, groupDrag, anchorDrag, alignDots]);
 
   // 화면 맞추기 — 카드·점·묶음 상자를 모두 넣는다(조절판이 가리는 오른쪽은 뺀다)
   const fitView = useCallback((): GraphView | null => {
@@ -491,13 +518,55 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   useEffect(() => () => writeGraphPlace(store, place, placeRef.current), [store, place]);
 
   // 판 위 그림(선·점·카드)은 화면 이동·확대로는 다시 만들지 않는다 — 바뀌는 것은 판의 transform 뿐이다.
-  //  다시 만들면 400장에서 한 걸음마다 메인 스레드 약 10ms 였다(실측 11-25). 끄는 동안은 그 카드와 그 카드의 선만 다시 그린다.
+  //  다시 만들면 400장에서 한 걸음마다 메인 스레드 약 10ms 였다(실측 11-25). 끄는 동안도 다시 만들지 않는다 — 움직이는 것만 paintDrag 가 직접 옮긴다.
   const isTag = settings.groupBy === "tag";
-  const dragId = drag?.id ?? null;
   const staticLinks = useMemo(() => model.links.map((link) => {
     const from = shownLayout.cards.get(link.card), to = shownLayout.anchors.get(link.anchor), a = anchorById.get(link.anchor);
-    return link.card !== dragId && from && to && a ? linkLine(link, from, to, a, lit, isTag, settings.linkWidth) : null;
-  }), [model, shownLayout, anchorById, lit, isTag, settings.linkWidth, dragId]);
+    return from && to && a ? linkLine(link, from, to, a, lit, isTag, settings.linkWidth) : null;
+  }), [model, shownLayout, anchorById, lit, isTag, settings.linkWidth]);
+  /** 끄는 동안 — 움직이는 카드·점과 거기 이어진 선·바뀐 묶음 상자만 DOM 에서 직접 옮긴다(이동마다 React 커밋 없음, Jay 11-27).
+   *  next = 미리 보기 자리(previewOf 와 같은 계산). 처음 옮기는 요소는 원래 값을 paint.saved 에 적는다. */
+  const paintDrag = (paint: DragPaint, next: Painted, cardIds: readonly string[], anchorIds: readonly string[]) => {
+    const root = boxRef.current;
+    if (!root) return;
+    const probe = cardIds.length ? paint.dom?.cards.get(cardIds[0]) : paint.dom?.anchors.get(anchorIds[0]);
+    if (!paint.dom || !probe?.isConnected) paint.dom = dragDom(root); // 처음이거나 React 가 요소를 새로 만들었으면 다시 찾는다
+    const { saved } = paint, dom = paint.dom;
+    const keep = (el: Element, names: string[], read: (name: string) => string) => {
+      if (!saved.has(el)) saved.set(el, Object.fromEntries(names.map((name) => [name, read(name)])));
+    };
+    for (const id of cardIds) {
+      const el = dom.cards.get(id), at = next.cards.get(id);
+      if (!el || !at) continue;
+      keep(el, ["left", "top"], (name) => el.style.getPropertyValue(name));
+      el.style.left = `${at.x - cardW / 2}px`;
+      el.style.top = `${at.y - cardH / 2}px`;
+    }
+    for (const id of anchorIds) {
+      const el = dom.anchors.get(id), at = next.anchors.get(id);
+      if (!el || !at) continue;
+      keep(el, ["left", "top"], (name) => el.style.getPropertyValue(name));
+      el.style.left = `${at.x}px`;
+      el.style.top = `${at.y}px`;
+    }
+    const movedCards = new Set(cardIds), movedAnchors = new Set(anchorIds);
+    for (const el of dom.lines) {
+      const c = el.dataset.c, a = el.dataset.a!;
+      const from = c !== undefined && movedCards.has(c) ? next.cards.get(c) : undefined, to = movedAnchors.has(a) ? next.anchors.get(a) : undefined;
+      if (!from && !to) continue;
+      keep(el, ["x1", "y1", "x2", "y2"], (name) => el.getAttribute(name) ?? "");
+      if (from) { el.setAttribute("x1", String(from.x)); el.setAttribute("y1", String(from.y)); }
+      if (to) { el.setAttribute("x2", String(to.x)); el.setAttribute("y2", String(to.y)); }
+    }
+    const before = new Map(shownLayout.boxes.map((box) => [box.anchor, box]));
+    for (const box of next.boxes) {
+      const was = before.get(box.anchor), el = dom.rects.get(box.anchor);
+      if (!el || (was && was.x0 === box.x0 && was.y0 === box.y0 && was.x1 === box.x1 && was.y1 === box.y1)) continue;
+      keep(el, ["x", "y", "width", "height"], (name) => el.getAttribute(name) ?? "");
+      el.setAttribute("x", String(box.x0)); el.setAttribute("y", String(box.y0));
+      el.setAttribute("width", String(box.x1 - box.x0)); el.setAttribute("height", String(box.y1 - box.y0));
+    }
+  };
   // 카드 S·T·C 단추 — 카드는 memo 라 늘 같은 함수를 주고, 할 일은 지금 값으로 한다. T = 그 카드에 태그 입력(고른 카드에 들어 있으면 고른 것 전부, # 와 같다)
   const cardOps = useRef<{ s: CardOp; t: CardOp; c: CardOp }>({ s: () => {}, t: () => {}, c: () => {} });
   cardOps.current = {
@@ -540,10 +609,6 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             strokeDasharray={a.id === NONE_ANCHOR_ID ? "5 5" : undefined} />;
         })}
         {staticLinks}
-        {drag && model.links.map((link) => {
-          const to = layout.anchors.get(link.anchor), a = anchorById.get(link.anchor);
-          return link.card === drag.id && to && a ? linkLine(link, drag, to, a, lit, isTag, settings.linkWidth) : null;
-        })}
       </svg>
       {model.anchors.map((a) => {
         const p = layout.anchors.get(a.id);
@@ -795,7 +860,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       if (current) setView({ z: current.z, x: p.vx + e.clientX - p.sx, y: p.vy + e.clientY - p.sy });
     } else if (p.kind === "card" || p.kind === "anchor") {
       if (!p.moved && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < DRAG_PX) return;
-      if (!p.moved) { e.currentTarget.setPointerCapture?.(e.pointerId); holdView(); }
+      const starting = !p.moved;
+      if (starting) { e.currentTarget.setPointerCapture?.(e.pointerId); holdView(); }
       p.moved = true;
       if (p.kind === "card" && props.onExportDrag && outsideBox(p.box, e.clientX, e.clientY)) {
         const items = exportItems(p.group ?? [p.cardId]);
@@ -803,6 +869,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           // 판 밖 = 끌어내기(Jay 11-27 J1) — 끄는 상태를 여기서 비우고 카드는 제자리(고정 안 함). 원본 끌기가 마우스를 가져가 pointerup 이
           //  안 올 수 있다 — 남겨 두면 놓은 뒤 마우스를 움직일 때 카드가 따라온다(마우스 pointerId 는 늘 같다).
           press.current = null;
+          restorePaint(p.paint); // 직접 옮긴 카드·선을 제자리로
           setDrag(null);
           setGroupDrag(null);
           e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -810,10 +877,20 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           return;
         }
       }
-      const world = toWorld(e.clientX, e.clientY);
-      if (p.kind === "card" && p.group) setGroupDrag({ ids: p.group, dx: world.x - p.ox - p.bx, dy: world.y - p.oy - p.by });
-      else if (p.kind === "card") setDrag({ id: p.cardId, x: world.x - p.ox, y: world.y - p.oy });
-      else setAnchorDrag({ id: p.anchorId, dx: world.x - p.wx, dy: world.y - p.wy });
+      // 끄는 상태는 시작할 때 한 번만(끄는 표시·판 밖 안내) — 자리는 바꾸지 않은 채로 세워 React 가 그린 자리와 직접 옮긴 자리가 다투지 않게.
+      //  그 뒤 이동은 움직이는 것만 직접 옮긴다(이동마다 판 전체를 다시 그리던 것 — Jay 11-27 '끄는 중 끊김').
+      const world = toWorld(e.clientX, e.clientY), paint = (p.paint ??= { saved: new Map(), dom: null });
+      if (p.kind === "card" && p.group) {
+        if (starting) setGroupDrag({ ids: p.group, dx: 0, dy: 0 });
+        paintDrag(paint, previewOf(groupMoves(p.group, world.x - p.ox - p.bx, world.y - p.oy - p.by), {}), p.group, []);
+      } else if (p.kind === "card") {
+        if (starting) setDrag({ id: p.cardId, x: p.bx, y: p.by });
+        paintDrag(paint, { cards: new Map([[p.cardId, { x: world.x - p.ox, y: world.y - p.oy }]]), anchors: new Map(), boxes: [] }, [p.cardId], []);
+      } else {
+        if (starting) setAnchorDrag({ id: p.anchorId, dx: 0, dy: 0 });
+        const members = [...layout.cards.keys()].filter((cardId) => home.get(cardId) === p.anchorId);
+        paintDrag(paint, previewOf(null, { [p.anchorId]: { dx: world.x - p.wx, dy: world.y - p.wy } }), members, [p.anchorId]);
+      }
     } else if (p.kind === "align") {
       // 방향은 끄는 동안 계속 바뀔 수 있다 — 가로·세로 중 많이 움직인 쪽, 그 부호. 바뀔 때만 다시 그린다.
       const way: AlignWay | "" = alignWayOf(e.clientX - p.sx, e.clientY - p.sy, ALIGN_PX) ?? "";
@@ -844,6 +921,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       if (p.moved && p.group) {
         // 같이 끈 카드는 모두 그 자리에 고정 — 되돌리기 한 칸
         const ids = p.group, dx = world.x - p.ox - p.bx, dy = world.y - p.oy - p.by;
+        // 미끄러지기의 '보이던 자리'를 놓은 자리로 — 끄는 동안은 다시 그리지 않아 옛 자리가 남아 있다(놓자마자 옛 자리에서 다시 미끄러져 오지 않게)
+        seenRef.current = previewOf(groupMoves(ids, dx, dy), {});
+        restorePaint(p.paint); // 직접 옮긴 값을 걷고 — 곧바로 아래 상태로 React 가 놓은 자리를 그린다(그 사이 화면 칠하기 없음)
         setGroupDrag(null);
         remember();
         setPins((prev) => {
@@ -855,8 +935,11 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       }
       if (p.moved) {
         // 옮긴 카드는 그 자리에 고정 — 다른 카드는 그것을 피해 다시 놓인다(다시 열어도 같은 모양)
+        const at = { x: world.x - p.ox, y: world.y - p.oy };
+        seenRef.current = { ...shownLayout, cards: new Map(shownLayout.cards).set(p.cardId, at) };
+        restorePaint(p.paint);
         remember();
-        setPins((prev) => ({ ...prev, [p.cardId]: cardRef(p.cardId, { x: world.x - p.ox, y: world.y - p.oy }) }));
+        setPins((prev) => ({ ...prev, [p.cardId]: cardRef(p.cardId, at) }));
         setDrag(null);
         return;
       }
@@ -879,6 +962,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       //  카드가 다른 키워드 쪽으로 끌려가 놓자마자 튀었다(격리 실측 11-26: CH 에서 평균 204px·최대 453px). 나머지 카드만 다시 놓인다.
       //  자리는 카드처럼 놓는 순간의 마우스로(anchorDrag 는 마지막 이동을 아직 안 그렸을 수 있다 — Jay 11-27).
       const world = toWorld(e.clientX, e.clientY), id = p.anchorId, dx = world.x - p.wx, dy = world.y - p.wy, at = layout.anchors.get(id);
+      if (at && (dx || dy)) seenRef.current = previewOf(null, { [id]: { dx, dy } }); // 놓자마자 옛 자리에서 다시 미끄러져 오지 않게(카드와 같다)
+      restorePaint(p.paint);
       setAnchorDrag(null);
       if (!at || (!dx && !dy)) return;
       remember();
@@ -1079,7 +1164,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   return (
     <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "")} ref={boxRef} tabIndex={0}
       style={{ "--agv-text": textSize } as CSSProperties}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor") restorePaint(p.paint); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
       aria-label={t("어셋 그래프")}>
       {shown && (

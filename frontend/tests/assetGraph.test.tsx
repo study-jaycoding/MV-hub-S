@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 어셋 [그래프] 보기(설계 docs/status/에셋그래프_2026-11-25.md) — 자료·배치·기억의 순수 계산과, 실제 부품을 그려 조작해 본다.
-import { act } from "react";
+import { Profiler, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetMeta, AssetNode } from "../src/types";
@@ -640,6 +640,98 @@ describe("그래프 화면", () => {
     expect(anchor().classList.contains("sel")).toBe(false);
     reopen();
     near(at(anchor()), dotSlow);
+  });
+
+  it("끄는 동안 이동마다 판 전체를 다시 그리지 않는다 — 카드 한 장·고른 여럿·키워드 점, 그래도 끄는 자리·선이 따라오고 놓으면 그 자리·취소하면 제자리(Jay 11-27)", () => {
+    let commits = 0;
+    const show = () => act(() => root.render(<Profiler id="graph" onRender={() => { commits++; }}>
+      <AssetGraphView project="P" place="place-1" store={makeStore("ch.assets.")} centerLabel="매튜" dirSegments={["assets", "CH", "매튜"]}
+        cards={graphCards(false, [], [], matthew)} meta={{}} scale={1} fit="cover" tagResetSignal={0}
+        onEnter={vi.fn()} onPreview={vi.fn()} onSetTags={vi.fn()} onAddTags={vi.fn()} onRemoveTags={vi.fn()} />
+    </Profiler>));
+    const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;
+    const anchor = () => host.querySelector('[data-graph-anchor="kw:바디"]')!;
+    const lineOf = (index: number) => host.querySelector<SVGLineElement>(`line[data-c="${matthew[index].path}"]`)!;
+    const end = (line: SVGLineElement) => [Number(line.getAttribute("x1")), Number(line.getAttribute("y1"))];
+    const move = (el: Element, x: number, y: number) => press(el, "pointermove", { clientX: x, clientY: y });
+    show();
+
+    // 카드 한 장 — 첫 이동(끌기 시작)만 그리고, 그 뒤 이동은 커밋 없이 카드와 그 선이 같이 간다
+    const one0 = at(card(3)), line0 = end(lineOf(3));
+    press(card(3), "pointerdown", { clientX: 10, clientY: 10 });
+    move(card(3), 40, 20);
+    const startCommits = commits;
+    move(card(3), 80, 40);
+    move(card(3), 120, 60);
+    expect(commits).toBe(startCommits); // 이동마다 다시 그리지 않는다
+    const [dx, dy] = [at(card(3))[0] - one0[0], at(card(3))[1] - one0[1]];
+    expect(dx).toBeGreaterThan(0);
+    near(end(lineOf(3)), [line0[0] + dx, line0[1] + dy]); // 선도 같은 만큼
+    const shown = at(card(3));
+    press(card(3), "pointerup", { clientX: 120, clientY: 60 });
+    near(at(card(3)), shown); // 놓으면 그 자리 — 튀지 않는다
+    expect(card(3).getAnimations?.().length ?? 0).toBe(0); // 옛 자리에서 다시 미끄러지지 않는다
+
+    // 고른 카드 여럿 — 같이 끄는 카드와 그 선도 커밋 없이 따라온다
+    click(card(0));
+    click(card(1), { ctrlKey: true });
+    const g0 = [at(card(0)), at(card(1))], gl0 = end(lineOf(0));
+    press(card(1), "pointerdown", { clientX: 10, clientY: 10 });
+    move(card(1), 40, 30);
+    const groupCommits = commits;
+    move(card(1), 70, 50);
+    move(card(1), 100, 70);
+    expect(commits).toBe(groupCommits);
+    const [gx, gy] = [at(card(1))[0] - g0[1][0], at(card(1))[1] - g0[1][1]];
+    near(at(card(0)), [g0[0][0] + gx, g0[0][1] + gy]);
+    near(end(lineOf(0)), [gl0[0] + gx, gl0[1] + gy]);
+    const gShown = [at(card(0)), at(card(1))];
+    press(card(1), "pointerup", { clientX: 100, clientY: 70 });
+    near(at(card(0)), gShown[0]);
+    near(at(card(1)), gShown[1]);
+
+    // 키워드 점 — 점과 그 점의 카드가 커밋 없이 따라온다
+    const a0 = at(anchor()), member0 = at(card(2));
+    press(anchor(), "pointerdown", { clientX: 10, clientY: 10 });
+    move(anchor(), 30, 20);
+    const dotCommits = commits;
+    move(anchor(), 60, 40);
+    expect(commits).toBe(dotCommits);
+    const [ax, ay] = [at(anchor())[0] - a0[0], at(anchor())[1] - a0[1]];
+    expect(ax).toBeGreaterThan(0);
+    near(at(card(2)), [member0[0] + ax, member0[1] + ay]); // 2 = 폴_바디(주 이음 바디)
+    const aShown = at(anchor());
+    press(anchor(), "pointerup", { clientX: 60, clientY: 40 });
+    near(at(anchor()), aShown);
+
+    // 취소(pointercancel) — 직접 옮긴 것이 남지 않고 제자리
+    const c0 = at(card(4)), cl0 = end(lineOf(4));
+    press(card(4), "pointerdown", { clientX: 10, clientY: 10 });
+    move(card(4), 60, 40);
+    move(card(4), 90, 60);
+    press(card(4), "pointercancel", { clientX: 90, clientY: 60 });
+    near(at(card(4)), c0);
+    near(end(lineOf(4)), cl0);
+    expect(host.querySelectorAll("[data-graph-card].dragging").length).toBe(0);
+  });
+
+  it("400장 끄기 — 이동마다 커밋 없음(이동 한 번에 드는 시간을 찍어 둔다)", () => {
+    let commits = 0;
+    const many = Array.from({ length: 400 }, (_, i) => file(`assets/CH/매튜/k${i % 12}_p${i % 7}_${i}.png`));
+    act(() => root.render(<Profiler id="graph" onRender={() => { commits++; }}>
+      <AssetGraphView project="P" place="place-400" store={makeStore("ch.assets.")} centerLabel="매튜" dirSegments={["assets", "CH", "매튜"]}
+        cards={graphCards(false, [], [], many)} meta={{}} scale={1} fit="cover" tagResetSignal={0}
+        onEnter={vi.fn()} onPreview={vi.fn()} onSetTags={vi.fn()} onAddTags={vi.fn()} onRemoveTags={vi.fn()} />
+    </Profiler>));
+    const target = host.querySelector(`[data-graph-card="${many[5].path}"]`)!;
+    press(target, "pointerdown", { clientX: 10, clientY: 10 });
+    press(target, "pointermove", { clientX: 40, clientY: 20 });
+    const before = commits, t0 = performance.now();
+    for (let i = 1; i <= 30; i++) press(target, "pointermove", { clientX: 40 + i * 3, clientY: 20 + i * 2 });
+    const perMove = (performance.now() - t0) / 30, during = commits - before;
+    console.info(`[graph-drag-400] 이동 1번 평균 ${perMove.toFixed(2)}ms · 이동 30번 동안 커밋 ${during}번`);
+    press(target, "pointerup", { clientX: 130, clientY: 80 });
+    expect(during).toBe(0); // 놓을 때의 한 번은 정상(놓은 자리를 그린다)
   });
 
   it("표시 칸 — 텍스트 표시 켜기/끄기 단추 · 텍스트 크기 막대가 글자 크기(--agv-text)를 바꾸고 둘 다 Ctrl+Z 로 돌아간다(Jay 11-26 시안)", () => {
