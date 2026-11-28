@@ -31,6 +31,17 @@ def ordinary_mount_state(monkeypatch):
     monkeypatch.setattr(assets, "_restore_state", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def own_database(tmp_path, monkeypatch):
+    # locate·PM 시험이 기본 DB 표(project_name_alias 등)를 쓴다 — 앞 시험 파일이 init_db 해 둔 순서에 기대지 않는다.
+    from app import db
+    monkeypatch.setenv("CONTENT_HUB_DB", str(tmp_path / "content_hub.db"))
+    db.flush_pool()
+    db.init_db()
+    yield
+    db.flush_pool()
+
+
 class _ChunkUpload:
     def __init__(self, *chunks: bytes):
         self._chunks = list(chunks)

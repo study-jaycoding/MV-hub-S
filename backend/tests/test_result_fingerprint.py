@@ -379,7 +379,9 @@ class DrainOriginTests(unittest.TestCase):
             _proxy, "proxying", lambda: True
         ), patch.object(_proxy, "base_url", lambda: next(addresses)), patch.object(
             _proxy, "proxy_json", fake_proxy_json
-        ), patch.object(_telemetry, "drain_remote_telemetry", fake_drain), patch.object(
+        ), patch.object(_proxy, "token", lambda: "t"), patch.object(  # 토큰은 이 시험의 뜻 밖 — 기본 DB 를 읽지 않게
+            _telemetry, "drain_remote_telemetry", fake_drain
+        ), patch.object(
             _telemetry, "drain_remote_account_reports", lambda *a, **k: None
         ), patch.object(_telemetry.repo, "get_my_uid", lambda: "u_me"):
             _telemetry._drain_once()
