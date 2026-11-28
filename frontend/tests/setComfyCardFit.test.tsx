@@ -158,5 +158,5 @@ it.each([1, 2] as const)("H1 v%s 짧은 카드 열기·메타 도착은 저장�
   await act(async () => { host.querySelector<HTMLElement>(".stub-comfy-save")!.click(); });
   const current = saved.find(item => item.id === "c")!;
   expect(current.h).toBeGreaterThan(40);
-  expect(current.h! / 2 + comfyPortDelta(current, "$set") + (version === 2 ? 12 : 16.5)).toBeLessThanOrEqual(current.h!);
+  expect(current.h! / 2 + comfyPortDelta(current, "$set") + 16.5).toBeLessThanOrEqual(current.h!);
 });

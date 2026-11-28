@@ -12,9 +12,9 @@ import {
   updateSceneEjectedCards,
 } from "../src/lib/sceneInteractions";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
-import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
+import { comfyInputPorts, comfyMinCardHeight, comfyPortDelta } from "../src/lib/sceneEdges";
 
-it.each([1, 2] as const)("H1 v%s 크기 조절은 SET 클릭 영역을 포함하고 기존 높이를 줄이지 않는다", version => {
+it.each([1, 2] as const)("H1 v%s 사용자 크기 조절은 600에서 SET 클릭 영역 하한까지 줄고 그 아래로는 내려가지 않는다", version => {
   const keys = Array.from({ length: 8 }, (_, i) => `1|text${i}`);
   const target: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, w: 180, h: 40, comfyCfg: { inputBindingVersion: version,
     content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: Object.fromEntries(keys.map(key => [key.split("|")[1], "file"])) } }),
@@ -24,10 +24,16 @@ it.each([1, 2] as const)("H1 v%s 크기 조절은 SET 클릭 영역을 포함하
     clientDelta: { x: 10, y: -1000 }, zoom: 1, minSize: { w: 100, h: 30 } });
   const current = resize(target).cards[0];
   for (const port of comfyInputPorts(current.comfyCfg)) {
-    const y = current.h! / 2 + comfyPortDelta(current, port.key), radius = version === 2 ? 12 : 16.5;
+    const y = current.h! / 2 + comfyPortDelta(current, port.key), radius = 16.5;
     expect(y - radius).toBeGreaterThanOrEqual(0); expect(y + radius).toBeLessThanOrEqual(current.h!);
   }
-  expect(resize({ ...target, h: 600 }).cards[0].h).toBe(600);
+  // D1의 높이 보존은 자동 맞춤 규칙이며, 사용자 축소는 SET 클릭 영역 하한까지 허용한다.
+  expect(resize({ ...target, h: 600 }).cards[0].h).toBe(comfyMinCardHeight(target.comfyCfg));
+  const options = { cardId: "c", startSize: { w: 180, h: 600 }, zoom: 1, minSize: { w: 100, h: 30 } };
+  const grown = resizeSceneCard({ ...options, cards: [{ ...target, h: 600 }], clientDelta: { x: 0, y: 100 } });
+  const returned = resizeSceneCard({ ...options, cards: grown.cards, clientDelta: { x: 0, y: 0 } });
+  expect(grown.size.h).toBeGreaterThan(600);
+  expect(returned.size.h).toBe(594); // 같은 끌기에서 되돌릴 때도 원래 시작 높이와 22px 격자를 쓴다.
 });
 
 it("C1 회색 Comfy 입력은 선택 연결·내부/공유 선 붙여넣기로도 새로 저장하지 않는다", () => {

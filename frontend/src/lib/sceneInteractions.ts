@@ -40,7 +40,7 @@ export function resizeSceneCard({
 
   const currentWidth = current.w ?? startSize.w;
   const currentHeight = current.h ?? startSize.h;
-  if (current.kind === "comfy") size.h = Math.max(size.h, currentHeight, comfyMinCardHeight(current.comfyCfg));
+  if (current.kind === "comfy") size.h = Math.max(size.h, comfyMinCardHeight(current.comfyCfg));
   if (currentWidth === size.w && currentHeight === size.h) {
     return { cards, size, changed: false };
   }

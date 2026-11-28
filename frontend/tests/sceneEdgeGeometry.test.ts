@@ -26,7 +26,7 @@ it.each([undefined, 1, 2] as const)("H1 v%s 높이 하한은 좌표 공식을 �
   const ports = sceneEdges.comfyInputPorts(target.comfyCfg), count = version === undefined ? 2 : ports.length - 1;
   const delta = sceneEdges.comfyPortDelta(target, "$set");
   expect(delta).toBe(version === 2 ? (ports.length - 1) / 2 * 26 : (count - 1) / 2 * 26 + 26);
-  expect(target.h / 2 + delta + (version === 2 ? 12 : 16.5)).toBeLessThanOrEqual(target.h);
+  expect(target.h / 2 + delta + 16.5).toBeLessThanOrEqual(target.h);
 });
 const laneDelta = (lane: EdgeLane, c: SceneCard) => {
   const slots: EdgeLane[] = c.kind === "generation" ? ["model", "ref", "text", "set"] : ["ref", "text"];

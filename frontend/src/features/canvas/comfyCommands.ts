@@ -10,6 +10,7 @@ import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
 import { isComfyApiWorkflow } from "../../lib/comfyWorkflow";
 import { comfyMinCardHeight } from "../../lib/sceneEdges";
+import { CARD_H } from "../../lib/sceneDerive";
 
 export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params" | "inputBindingVersion" | "inputRoles">;
 
@@ -229,7 +230,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
         const { name, content, nodeCount } = command.workflow;
         if (content === (cfg.content || "")) {
           next = { ...card, comfyCfg: { ...cfg, name, content, nodeCount } };
-          next.h = Math.max(card.h ?? 150, comfyMinCardHeight(next.comfyCfg));
+          next.h = Math.max(card.h ?? CARD_H, comfyMinCardHeight(next.comfyCfg));
           if (isComfyApiWorkflow(content)) {
             delete next.comfyCfg!.comfyPublic;
             if (cfg.comfyPublic?.reason === "unparsed") { next.comfyCfg!.error = null; next.comfyCfg!.status = "idle"; }
@@ -285,7 +286,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       if (next.comfyCfg?.inputBindingVersion === 2) {
         next.comfyCfg.paramExposed = next.comfyCfg.paramExposed?.filter(key => !next.comfyCfg?.inputRoles?.[key]);
       }
-      next.h = Math.max(card.h ?? 150, comfyMinCardHeight(next.comfyCfg));
+      next.h = Math.max(card.h ?? CARD_H, comfyMinCardHeight(next.comfyCfg));
       if (changed) {
         delete next.comfyCfg!.insideLayout;
         delete next.comfyCfg!.cutLinks;

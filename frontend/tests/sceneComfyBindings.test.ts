@@ -51,7 +51,7 @@ it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", ver
   ]);
   expect(next.cards).toEqual([{ ...c, h: Math.max(c.h!, comfyMinCardHeight(c.comfyCfg)) }, s, s2]); // D1: SET 연결 편집은 높이만 늘리고 나머지 값은 보존한다.
   const fitted = next.cards[0], setY = fitted.h! / 2 + comfyPortDelta(fitted, "$set");
-  const hitRadius = version === 2 ? 12 : 16.5;
+  const hitRadius = 16.5;
   expect(setY - hitRadius).toBeGreaterThanOrEqual(0);
   expect(setY + hitRadius).toBeLessThanOrEqual(fitted.h!);
   expect(prepareSceneComfyInputs("c", {}, next.cards, next.edges, {}, {}).media).toEqual([]);
