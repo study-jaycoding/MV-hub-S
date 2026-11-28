@@ -316,6 +316,24 @@ def test_recovery_does_not_borrow_another_execution_summary(different):
     assert comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"] == current
 
 
+@pytest.mark.parametrize("current_prompt,recovered_prompt", [(None, "prompt"), ("prompt", None), (None, None)])
+def test_recovery_fills_same_run_with_unknown_prompt_id(current_prompt, recovered_prompt):
+    current = {"run_id": "run", "prompt_id": current_prompt, "target": None,
+               "timing": {"start": None}, "cache": {"state": "unknown"}}
+    recovered = {"run_id": "run", "prompt_id": recovered_prompt, "target": "local",
+                 "timing": {"start": 1, "end": 3, "source": "history.status.messages", "checked_at": 4},
+                 "cache": {"state": "confirmed", "nodes": ["1"]}}
+    merged = comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"]
+    assert merged == {**recovered, "prompt_id": current_prompt or recovered_prompt}
+
+
+@pytest.mark.parametrize("current_run,recovered_run", [(None, None), (None, "run"), ("run", None), ("run", "other")])
+def test_recovery_requires_matching_known_run_id(current_run, recovered_run):
+    current = {"run_id": current_run, "prompt_id": "prompt", "target": None}
+    recovered = {"run_id": recovered_run, "prompt_id": "prompt", "target": "local"}
+    assert comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"] == current
+
+
 @pytest.mark.parametrize("timing_confirmed,cache_confirmed", [(False, False), (True, False), (False, True), (True, True)])
 def test_recovery_selects_whole_timing_and_cache_bundles(timing_confirmed, cache_confirmed):
     timing = {"start": 10, "end": 12, "source": "history.status.messages", "checked_at": 13, "reason": None}

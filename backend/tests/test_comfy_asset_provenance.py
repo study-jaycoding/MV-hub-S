@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
@@ -147,6 +148,49 @@ def test_cloud_conversion_reused_original_still_checks_bytes_and_scope(h, monkey
     h.mocks["submit"].assert_not_called()
     comfy.comfy_client.upload_file.assert_not_called()
     assert not converted.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 확장 경로 표기 회귀")
+@pytest.mark.parametrize("path_form", ["extended", "junction", "other_file"])
+def test_cloud_conversion_reuse_compares_canonical_archive_paths(h, monkeypatch, path_form):
+    from app.services.path_safety import path_comparison_key
+    h.successful()
+    converted = h.tmp / "converted.mp4"
+    converted.write_bytes(b"actual-h264-input")
+    archive = comfy.provenance.archive
+    def archive_with_alternate_path(path, **kwargs):
+        evidence = archive(path, **kwargs)
+        if kwargs["kind"] == "video" and kwargs["name"] == "source.mov":
+            canonical = Path(evidence["path"])
+            if path_form == "extended":
+                alternate = Path("\\\\?\\" + str(canonical))
+                assert alternate != canonical
+                assert path_comparison_key(alternate) == path_comparison_key(canonical)
+            elif path_form == "junction":
+                import _winapi
+                junction = h.tmp / "archive-junction"
+                _winapi.CreateJunction(str(canonical.parent), str(junction))
+                alternate = junction / canonical.name
+                assert alternate != canonical
+                assert alternate.resolve() == canonical.resolve()
+            else:
+                alternate = h.tmp / canonical.name
+                alternate.write_bytes(canonical.read_bytes())
+            evidence["path"] = str(alternate)
+        return evidence
+    monkeypatch.setattr(comfy.provenance, "archive", archive_with_alternate_path)
+    monkeypatch.setattr(comfy.video_convert, "to_cloud_mp4_path", lambda _source: converted)
+    job = start_media(h, monkeypatch, b"original-mov-content", kind="video", bound=True)
+    h.drain()
+    if path_form == "other_file":
+        h.mocks["submit"].assert_not_called()
+        comfy.comfy_client.upload_file.assert_not_called()
+    else:
+        assert comfy._RUN_JOBS[job]["state"] == "done"
+        evidence = h.rows()[0]["input_evidence"][0]
+        assert Path(evidence["path"]).read_bytes() == b"actual-h264-input"
+        assert evidence["source_asset_content_id"] == "sha256:" + hashlib.sha256(b"original-mov-content").hexdigest()
+        assert comfy.comfy_client.upload_file.call_args.args[2] == Path(evidence["path"])
 
 
 def test_claimed_content_id_mismatch_stops_before_provider_submission(h, monkeypatch):

@@ -51,7 +51,7 @@ from ..deps import (
 from ..services import comfy_asset_provenance as provenance, comfy_client, comfy_run_journal as run_journal, comfy_run_keys, comfy_team_key, comfy_workflow, shared_connection, upload_limits, video_convert, worker_backup
 from ..services.release_update import update_in_progress
 from ..services.request_guards import require_loopback_request
-from ..services.path_safety import safe_join
+from ..services.path_safety import path_comparison_key, safe_join
 from ..services.media_types import asset_content_type
 from ..services.auth import hub_id
 from ..repo import comfy_canvas_runs as canvas_runs
@@ -267,8 +267,9 @@ def _fill_missing_context(current: dict, recovered: dict) -> dict:
         elif isinstance(merged[key], dict) and isinstance(value, dict):
             if key == "comfy_run":
                 summary = dict(merged[key])
-                if (not any(summary.get(field) for field in ("run_id", "prompt_id"))
-                        or any(summary.get(field) != value.get(field) for field in ("run_id", "prompt_id"))):
+                current_prompt, recovered_prompt = summary.get("prompt_id"), value.get("prompt_id")
+                if (not summary.get("run_id") or summary["run_id"] != value.get("run_id")
+                        or (current_prompt is not None and recovered_prompt is not None and current_prompt != recovered_prompt)):
                     continue
                 # 시각·캐시는 한 관측의 증거 묶음이므로 빈 칸별로 이어 붙이지 않는다.
                 for bundle in ("timing", "cache"):
@@ -1271,7 +1272,9 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
         archived_source = metadata.get("_archived_source")
         if archived_source:
             original_url = f"/api/comfy/inputs/{identity.scope}/{archived_source.name}"
-            if (provenance.local_input_path(original_url, MEDIA_DIR, identity.scope) != archived_source
+            original_path = provenance.local_input_path(original_url, MEDIA_DIR, identity.scope)
+            if (original_path is None
+                    or path_comparison_key(original_path) != path_comparison_key(archived_source.resolve())
                     or provenance.asset_io.sha256_file(archived_source) != original_sha):
                 raise ValueError("Comfy 입력 보관본이 원본 바이트와 다릅니다")
             original = {"file_path": original_url}
