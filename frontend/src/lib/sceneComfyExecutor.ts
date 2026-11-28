@@ -220,6 +220,8 @@ export async function executeSceneComfy(
     throw new SceneComfyRunSupersededError();
   if ((destination || comfySetDestination(options.cardId, options.cards, options.edges)) && !hubHasFeature(COMFY_SET_DESTINATION_FEATURE))
     throw new Error("이 허브는 Comfy SET 목적지를 지원하지 않습니다 — 허브를 업데이트하세요");
+  if (destination && destination.tags.length > 100) throw new Error("SET 태그는 합쳐서 100개까지 보낼 수 있습니다");
+  if (destination?.tags.some(tag => /[\u0000-\u001f\u007f]/.test(tag))) throw new Error("SET 태그에 제어 문자가 있습니다 — 태그를 고쳐 주세요");
   const bound = comfyBound(card?.comfyCfg);
   if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
     throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
@@ -325,7 +327,7 @@ export async function executeSceneComfy(
       : new Set(hasTextConnection(options.cardId, map, options.edges, options.refParents) ? prepared.textParamKeys : []);
     const cfg = { ...options.configSnapshot!, paramValues: baseParams };
     const exposed = cfg.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
-    const editedKeys = comfyChangedKeys(comfyCutGraph(cfg), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
+    const editedKeys = comfyChangedKeys(comfyCutGraph({ ...cfg, paramValues: prepared.drivenParamValues }), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
       && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
     const context = { workspace: options.workspace!, editedKeys, ...(destination ? { destination: structuredClone(destination) } : {}), isCurrent: () => {
       try { assertRunCurrent(options, options.getLiveCards?.() ?? options.cards); return current(); } catch { return false; }

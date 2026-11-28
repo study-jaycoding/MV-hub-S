@@ -631,6 +631,7 @@ export function useSceneComfyExecution({
         superseded: Record<string, boolean>;
         aborted: boolean;
       };
+      let workspaceNoticeShown = false;
       const runOneCopy = async (copyIndex: number): Promise<CopyResult> => {
         const overlay: ComfyOutputsById = {};
         const elapsed: Record<string, number> = {};
@@ -709,7 +710,10 @@ export function useSceneComfyExecution({
                 return;
               }
               failed.add(step.id);
-              if (!serverManaged && error instanceof SceneComfyWorkspaceError) flashMsg(error.message);
+              if (!serverManaged && error instanceof SceneComfyWorkspaceError && !workspaceNoticeShown) {
+                workspaceNoticeShown = true;
+                flashMsg(error.message);
+              }
               noteStepSettled(step.id, copyIndex, {
                 kind: "failed",
                 error: error instanceof Error ? error.message : String(error),

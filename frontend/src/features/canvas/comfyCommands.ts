@@ -226,6 +226,15 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       const edit: ComfyConfigEdit = {};
       if (command.type === "replaceComfyWorkflow") {
         const { name, content, nodeCount } = command.workflow;
+        if (content === (cfg.content || "")) {
+          next = { ...card, comfyCfg: { ...cfg, name, content, nodeCount } };
+          if (isComfyApiWorkflow(content)) {
+            delete next.comfyCfg!.comfyPublic;
+            if (cfg.comfyPublic?.reason === "unparsed") { next.comfyCfg!.error = null; next.comfyCfg!.status = "idle"; }
+          }
+          mode = "persistUser";
+          break;
+        }
         Object.assign(edit, { name, content, nodeCount, paramExposed: [], paramValues: {}, params: [], ...(cfg.inputBindingVersion === 2 ? { inputRoles: {} } : {}) });
       } else {
         // 구조적으로 넓은 모달 값이 들어와도 실행상태/출력은 편집 필드가 아니다.

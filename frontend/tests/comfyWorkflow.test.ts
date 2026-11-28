@@ -46,7 +46,7 @@ it("2D a cut forceInput STRING becomes an editable empty value and still accepts
   expect(comfyPromptKeys(cfg)).toEqual(new Set(["7|model.prompt"]));
 });
 
-it("2D storage preserves unsupported cuts; runtime distinguishes inactive branches from damaged active targets", () => {
+it("mixed_cut_errors_name_all_affected_keys — storage preserves unsupported and inactive cuts", () => {
   const f = cutFixture(), cutLinks = ["7|model.prompt"];
   const cfg = { ...f.card.comfyCfg!, cutLinks, inputRoles: {}, paramValues: { "7|model": "other" } };
   expect(cleanComfyCutLinks(cutLinks, f.content)).toEqual(cutLinks);
@@ -65,6 +65,9 @@ it("2D storage preserves unsupported cuts; runtime distinguishes inactive branch
   raw["8"] = { class_type: "Unknown", inputs: { image: ["1", 0] } };
   const mixed = { ...unsupported, content: JSON.stringify(raw), cutLinks: ["7|unsupported", "8|image"] };
   expect(comfyCutStatus(mixed, meta).error).toContain("ComfyUI 노드 정보 필요");
+  // A5 두 종류 끊김을 모두 안내한다.
+  expect(comfyCutStatus(mixed, meta).error).toContain("8|image");
+  expect(comfyCutStatus(mixed, meta).error).toContain("7|unsupported");
   expect(comfyCutStatus(mixed, meta).damaged).toBe(true);
   expect(comfyCutStatus({ ...mixed, cutLinks: ["8|image"] }, meta).damaged).not.toBe(true);
   expect(comfyCutStatus({ ...cfg, cutLinks: { damaged: cutLinks } }).error).toContain("손상");
@@ -113,7 +116,8 @@ it("unapplied saved values exclude API fields, active definitions and known inac
   expect(JSON.stringify(values)).toBe(before);
   expect(comfyUnappliedValueKeys(content, values, {})).toEqual(["99|gone"]); // 메타 실패만으로 노드의 값을 삭제 대상으로 보지 않는다.
   expect(comfyUnappliedValueKeys(content, values, { ...f.metadata,
-    ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } })).toEqual(["99|gone"]);
+    // A7 명시적 incomplete에서는 API에도 없는 저장 키를 지울 수 있어야 한다.
+    ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } })).toEqual(["7|model.prompt", "7|model.first_frame", "7|removed", "99|gone"]);
 });
 
 it("주황 집계는 파일과 다른 비노출 수동값만 세며 사용자가 직접 바꾼 seed도 포함한다", () => {

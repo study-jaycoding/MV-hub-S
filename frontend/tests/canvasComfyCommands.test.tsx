@@ -12,7 +12,9 @@ import { comfyApi } from "../src/lib/comfyApi";
 import { setAccountScope } from "../src/lib/accountScope";
 import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
 import { useSceneCardRecovery } from "../src/lib/useSceneCardRecovery";
-import type { Generation } from "../src/types";
+import type { Generation, WorkspaceContext } from "../src/types";
+import * as flash from "../src/lib/flash";
+import * as runState from "../src/lib/comfyRunState";
 import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
 import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
 import { cacheComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
@@ -143,7 +145,7 @@ const changed = vi.fn();
 const initial: SceneCard[] = [{ id: "other", kind: "generation", x: 0, y: 0, prompt: "before" },
   { id: "comfy", kind: "comfy", x: 0, y: 1, genId: "old", genIds: ["old"], comfyCfg: { content: "workflow", paramValues: { seed: 1 }, outputs: [] } }];
 const initialEdges: SceneEdge[] = [{ id: "comfy-other", from: "comfy", to: "other" }];
-function Harness({ sceneId, chain = false, start, projectId }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] }; projectId?: string }) {
+function Harness({ sceneId, chain = false, start, projectId, workspace, getSceneWorkspace }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] }; projectId?: string; workspace?: WorkspaceContext; getSceneWorkspace?: () => WorkspaceContext }) {
   const fixture = useRef(start ?? { cards: chain ? [...initial, { id: "second", kind: "comfy", x: 100, y: 0, comfyCfg: { content: "second" } } as SceneCard] : initial,
     edges: chain ? [{ id: "comfy-second", from: "comfy", to: "second" }, { id: "second-other", from: "second", to: "other" }] : initialEdges });
   const [cards, setCards] = useState(fixture.current.cards);
@@ -161,7 +163,7 @@ function Harness({ sceneId, chain = false, start, projectId }: { sceneId: string
   liveCardsRef = cardsRef;
   const commitDocument = session.commit;
   const currentSession = session;
-  execution = useSceneComfyExecution({ sceneIdRef, cardsRef, edgesRef, genDataRef: useRef({}), refParents: {}, projectId,
+  execution = useSceneComfyExecution({ sceneIdRef, cardsRef, edgesRef, genDataRef: useRef({}), refParents: {}, projectId, workspace, getSceneWorkspace,
     flushPending: () => { currentSession.flush(); }, commitDocument, isDocumentCurrent: () => currentSession.snapshot() !== undefined,
     saveComfyToLibrary: async () => ({ saved: 0, failed: 0 }),
     onRenderCardRuns: renderRuns });
@@ -179,6 +181,27 @@ beforeEach(() => {
   clearSceneHistory("comfy-session-a"); clearSceneHistory("comfy-session-b"); vi.clearAllMocks();
   linkState.rows = []; canEdit = true;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+
+it("legacy_batch_workspace_notice_once", async () => {
+  setHubFeatures([]);
+  const cards: SceneCard[] = [{ id: "other", kind: "generation", x: 500, y: 0, batchCount: 3 },
+    ...["comfy", "second"].map((id): SceneCard => ({ id, kind: "comfy", x: 0, y: 0,
+      comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } }))];
+  const edges: SceneEdge[] = ["comfy", "second"].map(from => ({ id: from, from, to: "other", role: "ref" }));
+  const notice = vi.spyOn(flash, "flashMsg");
+  const tracker = runState.createBatchTracker(["comfy", "second"], 3);
+  const settled = vi.spyOn(tracker, "settle");
+  vi.spyOn(runState, "createBatchTracker").mockReturnValue(tracker as never);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards, edges }}
+    workspace={{ scope: "personal", id: null, name: null }}
+    getSceneWorkspace={() => ({ scope: "team", id: "other", name: "다른 공간" })} />));
+  await act(async () => { await execution.orchestrateGenerate("other"); });
+  expect(notice).toHaveBeenCalledOnce(); expect(notice.mock.calls[0][0]).toContain("워크스페이스");
+  expect(apiRun).not.toHaveBeenCalled(); expect(renderRuns).not.toHaveBeenCalled();
+  expect(settled).toHaveBeenCalledTimes(6);
+  for (const id of ["comfy", "second"]) for (let copy = 0; copy < 3; copy++)
+    expect(settled).toHaveBeenCalledWith(id, copy, expect.objectContaining({ kind: "failed", error: expect.stringContaining("워크스페이스") }));
 });
 
 it("set_connections_preserve_role_and_geometry", () => {
@@ -415,6 +438,24 @@ async function layoutFixture() {
   return layout;
 }
 const layoutCfg = () => readCards().find((item) => item.id === "comfy")!.comfyCfg!;
+
+it.each([undefined, 1, 2])("same_content_replace_preserves_all_input_edits (v%s)", version => {
+  const f = cutFixture();
+  const cfg = { ...f.card.comfyCfg!, inputBindingVersion: version,
+    name: "before", nodeCount: 1, paramExposed: ["7|model"],
+    params: [{ key: "7|model", label: "model", type: "text" as const, choices: ["Seedance 2.0", "other"] }],
+    paramValues: { "7|model": "other", "7|model.prompt": "manual" },
+    cutLinks: ["7|model.prompt"], insideLayout: { v: 1 as const, source: "manual" as const,
+      contentKey: comfyContentKey(f.content), nodes: { "7": { x: 100, y: 200 } }, inputs: { ref: { x: -100, y: 20 } } } };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [{ ...f.card, id: "comfy", comfyCfg: cfg }], edges: [] }} />));
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "after", content: f.content, nodeCount: 3 } }); });
+  expect(layoutCfg()).toEqual({ ...cfg, name: "after", nodeCount: 3 });
+  act(() => { session.undo(); }); expect(layoutCfg()).toEqual(cfg);
+  act(() => { session.redo(); }); expect(layoutCfg()).toEqual({ ...cfg, name: "after", nodeCount: 3 });
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "different", content: insideContent, nodeCount: 2 } }); });
+  expect(layoutCfg()).toMatchObject({ paramExposed: [], paramValues: {}, params: [], inputRoles: {} });
+  expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().cutLinks).toBeUndefined();
+});
 
 it("2D cut upgrades a legacy card; deleting Ref removes its role, outside edges and position in one Undo", () => {
   show(); const f = cutFixture(), key = "7|model.reference_images.image_1";

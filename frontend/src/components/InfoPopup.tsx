@@ -64,7 +64,7 @@ const COMFY_USAGE_REASONS: Record<string, string> = {
   auth_rejected: "사용 내역 인증 거절", malformed: "사용 내역 형식 확인 불가", too_many_pages: "사용 내역 페이지 한도 초과",
   redirect_blocked: "사용 내역 주소 이동 차단", timeout: "사용 내역 조회 시간 초과",
   http_error: "사용 내역 서버 오류", connection_error: "사용 내역 연결 실패",
-  changed: "조회 중 내역이 바뀌어 다음 회차에 다시 확인",
+  changed: "조회 중 사용 내역이 바뀌어 이번 금액을 확정하지 못함",
 };
 
 function clampStart(x: number, y: number) {
