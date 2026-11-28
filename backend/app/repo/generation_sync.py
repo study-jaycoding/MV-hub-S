@@ -38,7 +38,7 @@ def _merged_params(stored_json, incoming):
 
 def _local_comfy_original(conn, existing, stored):
     from ..services.comfy_public_params import is_comfy_metadata
-    if not existing or not is_comfy_metadata(stored, is_comfy=existing["generator"] == "comfy"):
+    if not existing or not isinstance(stored, dict) or not is_comfy_metadata(stored, is_comfy=existing["generator"] == "comfy"):
         return False
     if existing["origin"] == "local":
         return True

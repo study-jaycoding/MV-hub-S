@@ -56,9 +56,9 @@ def _public_url(value):
 
 def public_comfy_copy(params, references=None, *, is_comfy=False):
     """Return (params, references), classifying file slots rather than arbitrary text."""
+    if not is_comfy_metadata(params, is_comfy=is_comfy):
+        return params, references
     result, refs = deepcopy(params), deepcopy(references)
-    if not is_comfy_metadata(result, is_comfy=is_comfy):
-        return result, refs
     if not isinstance(result, dict):
         result = {}
     previous = result.get("comfy_public")
@@ -154,7 +154,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
     for row in refs or []:
         if not isinstance(row, dict):
             continue
-        for key in ("file_path", "source", "source_url", "thumbnail_path", "share_url", "local_location_id", "target_project_id"):
+        for key in ("file_path", "source", "source_url", "thumbnail_path", "share_url", "local_location_id"):
             if row.get(key) and (key not in {"file_path", "source_url", "thumbnail_path", "share_url"} or not _public_url(row[key])):
                 row[key] = ""
                 changed = True

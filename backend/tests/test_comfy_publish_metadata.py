@@ -199,8 +199,51 @@ def test_public_boundaries_and_legacy_replay(storage, monkeypatch):
     proxy.raw_request.assert_not_called()
 
 
-def test_public_boundaries_and_legacy_replay_reconciler_keeps_frozen_body(storage, monkeypatch):
+@pytest.mark.parametrize("composite,applied", [(False, False), (False, True), (True, False), (True, True)])
+def test_public_boundaries_and_legacy_replay_reconciler_keeps_frozen_body(storage, monkeypatch, composite, applied):
     from app.services import share_state_reconciler
+    gid = original()
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    item["generation"]["params"] = repo.get_generation(gid)["params"]
+    ref = repo.prepare_share_state_intent("https://example.test", job_anchor=gid, local_id=gid,
+        operation_kind="composite_finalize" if composite else "publish", desired_shared=True,
+        desired_final=composite, base_shared=False, base_final=False)
+    command = share_commands.build_command("legacy", gid, "publish_bundle", {"share_revision": 0}, {"item": item})
+    assert repo.store_share_command(ref, command)
+    intent = repo.get_share_state_intent(ref["intent_id"])
+    frozen = intent["remote_command_json"]
+    server = {"id": gid, "shared": applied, "is_final": False, "is_held": False}
+    receipts = {command["operation_id"]: {"operation_id": command["operation_id"], "id": gid,
+        "state": "completed", "result_code": "ok", "share_revision": 1,
+        "shared": True, "is_final": False, "request_hash": share_commands.request_hash(command)}} if applied else {}
+    observe = Mock(side_effect=lambda *args: dict(server))
+    def unpublish(*args):
+        server["shared"] = False
+        return dict(server)
+    cleanup = Mock(side_effect=unpublish)
+    monkeypatch.setattr(share_state_reconciler, "_observe_remote_state", observe)
+    monkeypatch.setattr(share_state_reconciler, "_unpublish_remote", cleanup)
+    proxy = SimpleNamespace(raw_request=Mock())
+    monkeypatch.setattr(share_state_reconciler, "_proxy", proxy)
+    result = asyncio.run(share_state_reconciler._process_claimed_intent(
+        intent, ref["claim_token"], "https://example.test", "synthetic", {"id": gid, "shared": False, "is_final": False}))
+    # public-boundaries: 전송 차단은 이미 처리된 서버 결과를 취소하지 않으므로 관측·보정 뒤 닫는다.
+    expected = "converged" if applied and not composite else "rejected"
+    assert result == expected
+    saved = repo.get_share_state_intent(ref["intent_id"])
+    assert saved["status"] == expected
+    if not applied:
+        assert saved["last_error_code"] == "comfy_public_republish_required"
+    assert saved["remote_command_json"] == frozen
+    assert bool(repo.get_generation(gid)["shared"]) == server["shared"] == (applied and not composite)
+    assert bool(receipts) == applied
+    observe.assert_called()
+    assert cleanup.call_count == int(applied and composite)
+    proxy.raw_request.assert_not_called()
+
+
+def test_public_boundaries_and_legacy_replay_reconciler_observation_failure_retries(storage, monkeypatch):
+    from app.services import share_state_reconciler as reconciler
     gid = original()
     item = repo.export_bundle(gen_ids=[gid])["generations"][0]
     item["generation"]["params"] = repo.get_generation(gid)["params"]
@@ -208,17 +251,43 @@ def test_public_boundaries_and_legacy_replay_reconciler_keeps_frozen_body(storag
         operation_kind="publish", desired_shared=True, desired_final=False, base_shared=False, base_final=False)
     command = share_commands.build_command("legacy", gid, "publish_bundle", {"share_revision": 0}, {"item": item})
     assert repo.store_share_command(ref, command)
-    intent = repo.get_share_state_intent(ref["intent_id"])
-    frozen = intent["remote_command_json"]
+    frozen = ref["remote_command_json"]
+    monkeypatch.setattr(reconciler, "_observe_remote_state", Mock(side_effect=reconciler._RemoteObservationError("remote_observation_unavailable")))
     proxy = SimpleNamespace(raw_request=Mock())
-    monkeypatch.setattr(share_state_reconciler, "_proxy", proxy)
-    result = asyncio.run(share_state_reconciler._process_claimed_intent(
-        intent, ref["claim_token"], "https://example.test", "synthetic", {"id": gid, "shared": False, "is_final": False}))
-    assert result == "rejected"
+    monkeypatch.setattr(reconciler, "_proxy", proxy)
+    assert asyncio.run(reconciler._process_claimed_intent(ref, ref["claim_token"], "https://example.test", "synthetic",
+        {"id": gid, "shared": False, "is_final": False})) == "retry"
     saved = repo.get_share_state_intent(ref["intent_id"])
-    assert saved["status"] == "rejected" and saved["last_error_code"] == "comfy_public_republish_required"
+    assert saved["status"] == "prepared" and saved["last_error_code"] == "remote_observation_unavailable"
     assert saved["remote_command_json"] == frozen
     proxy.raw_request.assert_not_called()
+
+
+def test_non_comfy_public_copy_returns_original_objects():
+    params, refs = {"prompt": "plain", "nested": [1, 2]}, references()
+    before = copy.deepcopy((params, refs))
+    result, result_refs = public(params, refs)
+    assert result is params and result_refs is refs
+    assert (params, refs) == before
+
+
+def test_public_reference_project_survives_while_provenance_project_is_redacted():
+    refs = references()
+    refs[0].update(target_project_id="server-project", server_location={"project_id": "server-project"})
+    params, clean_refs = public(metadata(), refs)
+    assert clean_refs[0]["target_project_id"] == clean_refs[0]["server_location"]["project_id"] == "server-project"
+    assert "target_project_id" not in params["comfy_input_provenance"][0]
+    assert public(params, clean_refs) == (params, clean_refs)
+    assert refs[0]["file_path"].startswith("/api/comfy/inputs/private/")
+
+
+def test_redacted_roundtrip_non_dict_stored_comfy_params_are_not_protected(storage):
+    gid = original()
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET origin='synced',params='[]' WHERE id=?", (gid,))
+    repo.import_bundle_item(item, "me", "me")
+    assert repo.get_generation(gid)["params"]["comfy_public"]["redacted"]
 
 
 def test_public_boundaries_and_legacy_replay_all_queries_and_private_keep(storage, monkeypatch):

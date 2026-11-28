@@ -628,10 +628,22 @@ async def _process_claimed_intent(
                     response = await asyncio.to_thread(share_commands.replay, _proxy, intent, server_origin, token)
                 except HTTPException as exc:
                     if exc.detail == "comfy_public_republish_required":
-                        await asyncio.to_thread(functools.partial(
-                            repo.transition_share_state_intent, intent["intent_id"], intent["intent_seq"],
-                            claim_token, "rejected", last_error_code="comfy_public_republish_required"))
-                        return "rejected"
+                        observed = await asyncio.to_thread(_observe_remote_state, server_origin, token, intent)
+                        if composite and command["command_kind"] == "publish_bundle" and observed.get("shared"):
+                            return await _process_composite_partial(intent, claim_token, server_origin, token, observed, held)
+                        if not observed.get("shared") and not observed.get("is_final"):
+                            # Mirror first while retaining the claim, then close with the safe republish code.
+                            result = await _apply_or_retry(intent, claim_token, observed, status="pending",
+                                link_job_id=_link_job_id(intent, observed), held_anchors=held)
+                            if result != "pending":
+                                return result
+                            closed = await asyncio.to_thread(functools.partial(
+                                repo.transition_share_state_intent, intent["intent_id"], intent["intent_seq"],
+                                claim_token, "rejected", last_error_code="comfy_public_republish_required"))
+                            return "rejected" if closed else repo.SHARE_STATE_APPLY_CAS_LOST
+                        status = _terminal_status({**intent, "status": "prepared"}, observed)
+                        return await _apply_or_retry(intent, claim_token, observed, status=status,
+                            link_job_id=_link_job_id(intent, observed), held_anchors=held)
                     if exc.status_code == 401:
                         raise _RemoteAuthRequired() from exc
                     if exc.status_code in {403, 404, 409}:

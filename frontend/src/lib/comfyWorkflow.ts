@@ -122,7 +122,8 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
     if (input.definition && ["IMAGE", "VIDEO", "AUDIO"].includes(input.definition.autogrow?.type ?? input.definition.type)) mediaKeys.add(`${node.id}|${input.field}`);
   for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
   for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
-  const unparsed = previous?.reason === "unparsed" || !isComfyApiWorkflow(cfg.content || "");
+  const hasContent = !!cfg.content?.trim();
+  const unparsed = previous?.reason === "unparsed" || (hasContent && !isComfyApiWorkflow(cfg.content!));
   let changed = !!previous;
   const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
   const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
@@ -144,7 +145,7 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   if (unparsed) {
     copy.content = ""; copy.paramValues = {}; copy.params = []; changed = true;
   } else {
-    copy.content = editWorkflowNumbers(cfg.content!, raw => {
+    if (hasContent) copy.content = editWorkflowNumbers(cfg.content!, raw => {
       for (const [id, node] of Object.entries(raw)) {
         for (const [field, value] of Object.entries(node.inputs || {})) node.inputs[field] = redact(id, field, value);
         for (const [key, value] of Object.entries(node)) if (key !== "inputs") scrubMetadata(value);

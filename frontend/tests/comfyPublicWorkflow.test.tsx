@@ -59,6 +59,17 @@ it("public Export redacts input values, errors and local outputs while the keep 
   expect(parseSceneImport(exportSceneText(scene({ ...card, comfyCfg: restored }))).cards[0].comfyCfg!.content).toContain("18446744073709551615");
 });
 
+it("empty Comfy card Export does not add an unparsed marker or a rerun error", () => {
+  for (const value of [undefined, "", " \n "]) {
+    const card: SceneCard = { id: "empty", kind: "comfy", x: 0, y: 0, comfyCfg: { content: value } };
+    const restored = parseSceneImport(exportSceneText(scene(card))).cards[0].comfyCfg!;
+    expect(restored.comfyPublic).toBeUndefined();
+    expect(restored.error).toBeUndefined();
+    expect(restored.status).not.toBe("failed");
+    expect(card.comfyCfg?.content).toBe(value);
+  }
+});
+
 it("redacted_inputs_require_replacement_before_run: none, partial, all, and Undo with no metadata", async () => {
   const card = privateCard();
   card.comfyCfg = publicComfyConfig(card.comfyCfg!);
