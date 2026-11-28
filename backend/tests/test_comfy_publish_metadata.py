@@ -40,6 +40,60 @@ def public(params, refs=None, **kwargs):
     return public_comfy_copy(params, refs, **kwargs)
 
 
+def test_h3_all_video_candidates_and_secret_inputs_block_rerun():
+    source = {"comfy_workflow": {
+        "1": {"class_type": "LoadVideo", "inputs": {"video": "one.mp4", "file": "two.mp4", "path": "three.mp4"}},
+        "2": {"class_type": "Text", "inputs": {"api_key": "fake-private", "prompt": "http://internal.corp/story", "seed": 18446744073709551615},
+              "_meta": {"token": "fake-private"}}}, "2|api_key": "fake-private"}
+    before = copy.deepcopy(source)
+    safe, _ = public(source)
+    assert safe["comfy_workflow"]["1"]["inputs"] == dict.fromkeys(("video", "file", "path"), "")
+    assert safe["comfy_workflow"]["2"]["inputs"] == {"api_key": "", "prompt": "http://internal.corp/story", "seed": 18446744073709551615}
+    assert safe["2|api_key"] == ""
+    assert safe["comfy_workflow"]["2"]["_meta"]["token"] == "<redacted>"
+    assert { (s["node_id"], s["field"]) for s in safe["comfy_public"]["redacted_slots"] } == {
+        ("1", "video"), ("1", "file"), ("1", "path"), ("2", "api_key")}
+    assert safe["comfy_public"]["rerun_blocked"] is True
+    assert source == before
+    assert public(safe)[0] == safe
+
+
+@pytest.mark.parametrize("evidence", [None, "text", "image"])
+def test_h3_dynamic_values_need_slot_classification(evidence):
+    source = {"comfy_workflow": {"7": {"class_type": "Dynamic", "inputs": {"model.image_1": "private.png"}}},
+              "7|model.image_1": "private.png"}
+    if evidence:
+        source["comfy_unverified_input_slots"] = [{"node_id": "7", "field": "model.image_1", "type": evidence}]
+    before = copy.deepcopy(source)
+    safe, _ = public(source)
+    if evidence == "text":
+        assert safe == source
+    elif evidence == "image":
+        assert safe["comfy_workflow"]["7"]["inputs"]["model.image_1"] == ""
+        assert safe["comfy_public"]["rerun_blocked"] is True
+    else:
+        assert "private.png" not in json.dumps(safe)
+        assert safe["comfy_public"] == {"v": 1, "redacted": True, "rerun_blocked": True, "redacted_slots": [], "reason": "unparsed"}
+    assert source == before
+    assert public(safe)[0] == safe
+
+
+@pytest.mark.parametrize("url", ["http://workstation/a", "http://host.local/a", "https://files.private.corp/a",
+                                 "https://cdn.example.com/a", "https://user:fake@8.8.8.8/a", "https://@8.8.8.8/a"])
+def test_h3_unverified_hostname_locations_are_hidden_without_touching_text(url):
+    source = {"comfy_workflow": {"1": {"class_type": "Text", "inputs": {"text": url}}}}
+    safe, refs = public(source, [{"file_path": url, "source_url": url, "asset_content_id": "sha256:" + "a" * 64}])
+    assert safe["comfy_workflow"] == source["comfy_workflow"]
+    assert refs == [{"file_path": "", "source_url": "", "asset_content_id": "sha256:" + "a" * 64}]
+
+
+def test_h3_verified_asset_and_global_ip_locations_survive():
+    urls = ["asset-sync:" + "f" * 32, "/api/asset-sync/files/" + "f" * 32, "https://8.8.8.8/a", "https://[2606:4700:4700::1111]/a"]
+    source = {"comfy_workflow": {"1": {"class_type": "Text", "inputs": {"text": "keep"}}}}
+    rows = [{"file_path": url} for url in urls]
+    assert public(source, rows)[1] == rows
+
+
 def test_autogrow_public_metadata_preserves_binding_without_private_locations():
     original, refs = metadata(), references()
     before = copy.deepcopy((original, refs))
@@ -88,7 +142,7 @@ def test_flat_secret_names_and_verified_server_reference_locations():
     refs = [{**references()[0], "file_path": "asset-sync:" + location,
              "source_url": "/api/asset-sync/files/" + location}]
     safe, rows = public(params, refs)
-    assert safe["3|api_key"] == "<redacted>"
+    assert safe["3|api_key"] == ""  # H3: 실제 비밀 입력은 빈 값 + 입력 가림 + 재실행 차단.
     assert safe["3|max_tokens"] == 4096
     assert rows[0]["file_path"] == "asset-sync:" + location
     assert rows[0]["source_url"] == "/api/asset-sync/files/" + location
@@ -108,7 +162,7 @@ def test_string_workflow_secrets_and_safe_legacy_command_are_lossless():
 def test_secret_named_node_id_is_still_a_node_id():
     params, _ = public({"comfy_workflow": {"key": {"class_type": "Text", "inputs": {"text": "keep", "api_key": "synthetic-private"}}}})
     assert params["comfy_workflow"]["key"]["inputs"]["text"] == "keep"
-    assert params["comfy_workflow"]["key"]["inputs"]["api_key"] == "<redacted>"
+    assert params["comfy_workflow"]["key"]["inputs"]["api_key"] == ""  # H3: 부가 메타와 달리 실행 입력은 빈 값.
 
 
 def test_secret_named_input_does_not_remove_a_wire():
@@ -235,10 +289,12 @@ def test_public_boundaries_and_legacy_replay_reconciler_keeps_frozen_body(storag
     if not applied:
         assert saved["last_error_code"] == "remote_result_unknown"
     assert saved["remote_command_json"] == frozen
-    assert bool(repo.get_generation(gid)["shared"]) == server["shared"] == (applied and not composite)
+    assert bool(repo.get_generation(gid)["shared"]) == server["shared"] == applied  # H3: 발행 증거 없는 옛 공유는 유지.
     assert bool(receipts) == applied
     observe.assert_called()
-    assert cleanup.call_count == int(applied and composite)
+    assert cleanup.call_count == 0  # H3: 현재 관측만으로 자동 해제하지 않는다.
+    if applied and composite:
+        assert repo.share_intent_outcome(ref["intent_id"], ref["intent_seq"])["reason"] == "share_correction_deferred"
     proxy.raw_request.assert_not_called()
 
 
@@ -274,8 +330,8 @@ def test_blocked_legacy_unknown_waits_for_late_server_apply(storage, monkeypatch
         claimed, claimed["claim_token"], "https://example.test", "synthetic", dict(server))) == expected
     saved = repo.get_share_state_intent(ref["intent_id"])
     assert saved["status"] == expected and saved["remote_command_json"] == frozen
-    assert repo.get_generation(gid)["shared"] == server["shared"] == (not composite)
-    assert cleanup.call_count == int(composite)
+    assert repo.get_generation(gid)["shared"] == server["shared"] is True  # H3: 기한 대기 뒤에도 증거 없는 공유 유지.
+    assert cleanup.call_count == 0  # H3: 늦게 적용돼도 최초 발행 증거를 새로 얻지는 않는다.
     proxy.raw_request.assert_not_called()
 
 

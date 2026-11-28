@@ -481,6 +481,8 @@ def test_composite_cleanup_uses_publish_revision_not_latest(generation, monkeypa
                                          operation_kind="composite_finalize", desired_shared=True, desired_final=True,
                                          base_shared=False, base_final=False)
     cmd = command(generation, op="composite-publish")
+    # H3: 실제 발행처럼 서버 DB 세대를 고정해야 조건부 보정을 시험할 수 있다.
+    cmd["db_generation"] = http_call(share.inspect_state, authority(request()), generation)["db_generation"]
     assert repo.store_share_command(ref, cmd)
     published = http_call(share.execute, authority(request()), cmd)
     assert repo.store_share_command(ref, cmd, published["receipt"])

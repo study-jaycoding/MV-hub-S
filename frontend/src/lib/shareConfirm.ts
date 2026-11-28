@@ -74,6 +74,7 @@ export async function settleIntents(refs: IntentRef[], pollMs = 5000, limitMs = 
 }
 
 const REASONS: Record<string, string> = {
+  share_correction_deferred: "공유 보정 보류 — 최초 발행을 확인할 수 없어 공유는 그대로 두었습니다",
   composite_reverted: "최종 지정이 들어가지 않아 공유도 되돌렸습니다",
   composite_final_refused: "최종 지정이 들어가지 않았습니다(공유는 그대로)",
   account_changed: "그사이 계정이 바뀌어 확인하지 못했습니다",

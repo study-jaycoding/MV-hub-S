@@ -4,7 +4,7 @@ import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata
 import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
 import {
-  cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyPositionedNodes, importComfyUILayout, COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT, COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow,
+  cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyPositionedNodes, importComfyUILayout, COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_VALUE_HEIGHT, COMFY_LARGE_INTEGER, comfyChangedKeys, comfyDisplayOrder, comfyFileValues, comfyLayoutShape, comfyMediaInput, comfyTypeColor, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, publicComfyConfig,
   type ComfyMetadata,
 } from "../src/lib/comfyWorkflow";
 
@@ -161,6 +161,10 @@ it("영상 노드의 미디어 칸은 백엔드처럼 글자 값인 첫 칸이�
     "1": { class_type: "LoadVideo", inputs: { video: ["0", 0], file: "clip.mp4", path: "other.mp4" } } }));
   const node = graph.nodes.find((item) => item.id === "1")!;
   expect(["video", "file", "path"].filter((field) => comfyMediaInput(node, field))).toEqual(["file"]);
+  // H3: 실행 슬롯은 첫 문자열 칸, 공개 가림은 모든 후보 칸(배선 보존).
+  const safe = publicComfyConfig({ content: JSON.stringify({ "0": { class_type: "Source", inputs: {} },
+    "1": { class_type: "LoadVideo", inputs: { video: ["0", 0], file: "clip.mp4", path: "other.mp4" } } }) });
+  expect(JSON.parse(safe.content!)["1"].inputs).toEqual({ video: ["0", 0], file: "", path: "" });
 });
 
 const workflow = {

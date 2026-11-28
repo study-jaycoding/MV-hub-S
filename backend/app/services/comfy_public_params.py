@@ -43,13 +43,14 @@ def _public_url(value):
     if not isinstance(value, str) or not value.startswith(("http://", "https://")):
         return False
     try:
-        host = urlsplit(value).hostname
-        if not host or host.lower() == "localhost":
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        if not host or parsed.username is not None or parsed.password is not None:
             return False
         try:
             return ipaddress.ip_address(host).is_global
         except ValueError:
-            return True
+            return False
     except ValueError:
         return False
 
@@ -83,7 +84,9 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
     if not isinstance(evidence, list) or any(not isinstance(row, dict) for row in evidence):
         unparsed = True
         evidence = []
-    media_slots = set()
+    media_slots, classified_slots = set(), set()
+    secret = lambda field: re.sub(r"[^a-z0-9]", "", field.lower()) in _SECRETS
+    secret_slots = set()
     if isinstance(workflow, dict) and not unparsed:
         for node_id, node in workflow.items():
             cls, inputs = node["class_type"], node["inputs"]
@@ -91,6 +94,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                       else [f for f in VIDEO_FIELD_CANDIDATES if f in inputs]
                       if cls in VIDEO_FILE_CLASSES | VIDEO_PATH_CLASSES else [])
             media_slots.update((str(node_id), field) for field in fields)
+            secret_slots.update((str(node_id), field) for field in inputs if secret(field))
     for key in ("comfy_input_slots", "comfy_unverified_input_slots"):
         raw = result.get(key, [])
         if isinstance(raw, dict):
@@ -98,6 +102,9 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                    if kind in {"image_slots", "video_slots", "audio_slots"} and isinstance(group, list)
                    for slot in group if isinstance(slot, dict)]
         if isinstance(raw, list):
+            classified_slots.update((s["node_id"], s["field"]) for s in raw if isinstance(s, dict)
+                                    and str(s.get("type", "")).lower() in {"image", "video", "audio", "text", "string", "int", "float", "boolean"}
+                                    and isinstance(s.get("node_id"), str) and isinstance(s.get("field"), str))
             media_slots.update((s["node_id"], s["field"]) for s in raw if isinstance(s, dict)
                                and str(s.get("type", "")).lower() in {"image", "video", "audio"}
                                and isinstance(s.get("node_id"), str) and isinstance(s.get("field"), str))
@@ -108,23 +115,37 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                 media_slots.add((slot["node_id"], slot["field"]))
             if any(row.get(key) for key in _LOCATIONS):
                 slots.add((slot["node_id"], slot["field"], "provenance"))
+    secret_slots.update(tuple(key.split("|", 1)) for key in result if "|" in key and secret(key.split("|", 1)[1]))
+    classified_slots |= media_slots | secret_slots
+    values = [(str(node_id), field, value) for node_id, node in (workflow.items() if isinstance(workflow, dict) and not unparsed else [])
+              for field, value in node["inputs"].items()]
+    values += [(key.split("|", 1)[0], key.split("|", 1)[1], value) for key, value in result.items() if "|" in key]
+    # 점 경로는 동적 입력이다. 분류 증거가 없는 값은 파일이 아니라고 추측하지 않는다.
+    unparsed |= any("." in field and value not in (None, "")
+                    and not (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
+                             and isinstance(value[0], (str, int)) and str(value[0]) in workflow
+                             and type(value[1]) is int and value[1] >= 0)
+                    and (node_id, field) not in classified_slots for node_id, field, value in values)
     if unparsed:
         result = {key: value for key, value in result.items() if not key.startswith("comfy_") and "|" not in key}
         changed = True
     else:
-        for node_id, field in sorted(media_slots):
+        for node_id, field in sorted(media_slots | secret_slots):
             inputs = workflow.get(node_id, {}).get("inputs", {}) if isinstance(workflow, dict) else {}
             for mapping, key in ((inputs, field), (result, f"{node_id}|{field}")):
                 value = mapping.get(key)
                 # Wires and structured values describe binding, not a file location.
-                if value not in (None, "") and not isinstance(value, (list, dict)):
+                wire = (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
+                        and isinstance(value[0], (str, int)) and str(value[0]) in workflow
+                        and type(value[1]) is int and value[1] >= 0)
+                if value not in (None, "") and not wire and ((node_id, field) in secret_slots or not isinstance(value, (list, dict))):
                     mapping[key] = ""
                     slots.add((node_id, field, "input"))
                     changed = True
         if "comfy_workflow" in result:
             result["comfy_workflow"] = workflow
 
-    def clean(value, *, location=False):
+    def clean(value, *, location=False, node_id=None, inputs=False):
         nonlocal changed
         if isinstance(value, dict):
             output = {}
@@ -135,11 +156,13 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                 wire = (isinstance(item, list) and len(item) == 2 and isinstance(workflow, dict)
                         and isinstance(item[0], (str, int)) and str(item[0]) in workflow
                         and type(item[1]) is int and item[1] >= 0)
-                if not wire and re.sub(r"[^a-z0-9]", "", str(key).split("|", 1)[-1].lower()) in _SECRETS:
+                if not wire and secret(str(key).split("|", 1)[-1]) and not inputs and "|" not in str(key):
                     changed |= item != "<redacted>"
                     output[key] = "<redacted>"
                 elif key == "comfy_workflow" and isinstance(item, dict):
-                    output[key] = {node_id: clean(node) for node_id, node in item.items()}
+                    output[key] = {node_id: clean(node, node_id=node_id) for node_id, node in item.items()}
+                elif key == "inputs" and node_id is not None:
+                    output[key] = clean(item, inputs=True)
                 else:
                     output[key] = clean(item, location=location or key == "comfy_input_provenance")
             return output

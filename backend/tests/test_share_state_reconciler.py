@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import pytest
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from app import db, repo
 from app.routers import _proxy, publish
@@ -475,7 +475,7 @@ def test_remote_observation_supersedes_stale_finalize_without_blind_replay(
     remote_mutation.assert_not_called()
 
 
-def test_composite_partial_unpublishes_only_when_base_was_unshared(
+def test_composite_partial_without_publish_proof_defers_cleanup(
     isolated_content_db, monkeypatch
 ):
     new_share_id = _seed_generation("local-new-share", "job-new-share", shared=True)
@@ -516,11 +516,87 @@ def test_composite_partial_unpublishes_only_when_base_was_unshared(
     )
 
     assert counts["rejected"] == 2
-    assert cleanup_calls == ["job-new-share"]
-    assert repo.get_generation(new_share_id)["shared"] is False
+    # H3: 최초 발행 revision·DB 세대가 없는 옛 합성 원장은 관측만으로 공유를 거두지 않는다.
+    assert cleanup_calls == []
+    assert repo.get_generation(new_share_id)["shared"] is True
     assert repo.get_generation(existing_share_id)["shared"] is True
     assert repo.get_share_state_intent(new_share["intent_id"])["status"] == "rejected"
     assert repo.get_share_state_intent(existing_share["intent_id"])["status"] == "rejected"
+    assert repo.share_intent_outcome(new_share["intent_id"], new_share["intent_seq"]) == {
+        "state": "failed", "reason": "share_correction_deferred"}
+    assert repo.share_intent_outcome(existing_share["intent_id"], existing_share["intent_seq"]) == {
+        "state": "failed", "reason": "composite_final_refused"}
+
+
+def test_h3_current_revision_does_not_prove_legacy_publish(isolated_content_db, monkeypatch):
+    gid = _seed_generation("local-legacy", "job-legacy", shared=False)
+    ref = _pending_composite(gid, "job-legacy", base_shared=False)
+    _patch_observer(monkeypatch, lambda *_: {"id": "server-legacy", "job_id": "job-legacy",
+        "shared": True, "is_final": False, "share_revision": 99, "db_generation": "current-db"})
+    cleanup = mock.Mock()
+    monkeypatch.setattr(reconciler, "_unpublish_remote", cleanup)
+    counts = asyncio.run(reconciler.run_share_state_reconciliation_cycle("legacy-worker"))
+    assert counts["rejected"] == 1
+    cleanup.assert_not_called()
+    assert repo.get_generation(gid)["shared"] is True
+    assert repo.share_intent_outcome(ref["intent_id"], ref["intent_seq"]) == {
+        "state": "failed", "reason": "share_correction_deferred"}
+
+
+def test_h3_modern_cleanup_without_database_generation_defers(isolated_content_db, monkeypatch):
+    from app.services import share_commands
+    gid = _seed_generation("local-no-generation", "job-no-generation", shared=True)
+    ref = repo.prepare_share_state_intent("http://share.example.test", job_anchor="job-no-generation", local_id=gid,
+        operation_kind="composite_finalize", desired_shared=True, desired_final=True, base_shared=False, base_final=False)
+    command = share_commands.build_command("old-publish", "server-no-generation", "publish_bundle", {"share_revision": 1})
+    assert repo.store_share_command(ref, command)
+    intent = repo.get_share_state_intent(ref["intent_id"])
+    replay = mock.Mock()
+    monkeypatch.setattr(share_commands, "replay", replay)
+    observed = {"id": "server-no-generation", "job_id": "job-no-generation", "shared": True,
+                "is_final": False, "share_revision": 9, "db_generation": "current-db"}
+    result = asyncio.run(reconciler._process_modern_composite_partial(
+        intent, ref["claim_token"], "http://share.example.test", "fixture", observed, 2, ("job-no-generation",)))
+    assert result == "rejected"
+    replay.assert_not_called()
+    assert repo.get_generation(gid)["shared"] is True
+    assert repo.share_intent_outcome(ref["intent_id"], ref["intent_seq"]) == {
+        "state": "failed", "reason": "share_correction_deferred"}
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_h3_saved_publish_proof_uses_original_revision_and_generation(isolated_content_db, monkeypatch, conflict):
+    from app.services import share_commands
+    gid = _seed_generation("local-proof", "job-proof", shared=True)
+    ref = repo.prepare_share_state_intent("http://share.example.test", job_anchor="job-proof", local_id=gid,
+        operation_kind="composite_finalize", desired_shared=True, desired_final=True, base_shared=False, base_final=False)
+    command = share_commands.build_command("publish-proof", "server-proof", "publish_bundle",
+        {"share_revision": 3, "db_generation": "original-db"})
+    receipt = {"operation_id": command["operation_id"], "request_hash": share_commands.request_hash(command),
+               "state": "completed", "result_code": "ok", "share_revision": 4}
+    assert repo.store_share_command(ref, command, receipt)
+    intent = repo.get_share_state_intent(ref["intent_id"])
+    observed = {"id": "server-proof", "job_id": "job-proof", "shared": True, "is_final": False,
+                "share_revision": 99, "db_generation": "new-db" if conflict else "original-db"}
+    monkeypatch.setattr(reconciler, "_observe_remote_state", lambda *_: dict(observed))
+    unconditional = mock.Mock()
+    monkeypatch.setattr(reconciler, "_unpublish_remote", unconditional)
+    sent = []
+    def replay(_proxy, row, *_):
+        cleanup = json.loads(row["remote_command_json"])
+        sent.append(cleanup)
+        if conflict:
+            raise HTTPException(409, "share_revision_conflict")
+        return {"current": {**observed, "shared": False}, "receipt": {"share_revision": 5}}
+    monkeypatch.setattr(share_commands, "replay", replay)
+    result = asyncio.run(reconciler._process_composite_partial(
+        intent, ref["claim_token"], "http://share.example.test", "fixture", observed, ("job-proof",)))
+    assert result == ("superseded" if conflict else "rejected")
+    assert len(sent) == 1 and sent[0]["command_kind"] == "unpublish"
+    assert sent[0]["expected_revision"] == 4
+    assert sent[0]["db_generation"] == "original-db"
+    assert repo.get_generation(gid)["shared"] == conflict
+    unconditional.assert_not_called()
 
 
 def test_claim_scopes_to_server_origin_and_avoids_starvation(isolated_content_db):

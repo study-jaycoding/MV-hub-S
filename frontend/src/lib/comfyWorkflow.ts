@@ -94,7 +94,7 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
   });
 }
 
-function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown> }>) => void): string {
+function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>) => void): string {
   // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
   const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
   const tokens = content.match(tokenPattern) ?? [];
@@ -116,19 +116,25 @@ function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inpu
 /** Public scene files share the backend's known-slot rule; private scene keeps skip this. */
 export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   const copy = structuredClone(cfg), previous = cleanComfyPublic(cfg.comfyPublic);
-  const graph = parseComfyWorkflow(cfg.content || "");
+  const graph = parseComfyWorkflow(cfg.content || ""), active = comfyCutGraph(cfg);
   const slots = new Map((previous?.redacted_slots || []).map(slot => [`${slot.node_id}|${slot.field}|${slot.kind}`, slot]));
-  const mediaKeys = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)).map(input => `${node.id}|${input.field}`)));
-  for (const node of comfyCutGraph(cfg).nodes) for (const input of node.inputs)
+  const mediaKeys = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)
+    || (["LoadVideo", "VHS_LoadVideo", "VHS_LoadVideoPath"].includes(node.classType) && ["video", "file", "path"].includes(input.field))).map(input => `${node.id}|${input.field}`)));
+  for (const node of active.nodes) for (const input of node.inputs)
     if (input.definition && ["IMAGE", "VIDEO", "AUDIO"].includes(input.definition.autogrow?.type ?? input.definition.type)) mediaKeys.add(`${node.id}|${input.field}`);
   for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
   for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
   const hasContent = !!cfg.content?.trim();
-  const unparsed = previous?.reason === "unparsed" || (hasContent && !isComfyApiWorkflow(cfg.content!));
+  const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
+  const classified = new Set(active.nodes.flatMap(node => node.inputs.filter(input => input.definition
+    && (!input.definition.autogrow || input.definition.autogrow.names.some(name => input.field === `${input.group}.${name}`))).map(input => `${node.id}|${input.field}`)));
+  const values = [...graph.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input.value] as const)), ...Object.entries(cfg.paramValues || {})];
+  const noEvidence = values.some(([key, value]) => key.split("|")[1]?.includes(".") && value !== undefined && value !== null && value !== ""
+    && !(Array.isArray(value) && linkKeys.has(key)) && !classified.has(key));
+  const unparsed = previous?.reason === "unparsed" || (hasContent && (!isComfyApiWorkflow(cfg.content!) || noEvidence));
   let changed = !!previous;
   const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
   const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
-  const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
   const redact = (id: string, field: string, value: unknown) => {
     if (value !== undefined && value !== "" && !(linkKeys.has(`${id}|${field}`) && Array.isArray(value))
       && (secret(field) || (mediaKeys.has(`${id}|${field}`) && !Array.isArray(value) && !record(value)))) {
@@ -143,13 +149,17 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
       else scrubMetadata(item);
     }
   };
-  if (unparsed) {
-    copy.content = ""; copy.paramValues = {}; copy.params = []; changed = true;
+  if (unparsed || !hasContent) {
+    if (unparsed) { copy.content = ""; changed = true; }
+    copy.paramValues = {}; copy.params = [];
   } else {
     if (hasContent) copy.content = editWorkflowNumbers(cfg.content!, raw => {
       for (const [id, node] of Object.entries(raw)) {
         for (const [field, value] of Object.entries(node.inputs || {})) node.inputs[field] = redact(id, field, value);
-        for (const [key, value] of Object.entries(node)) if (key !== "inputs") scrubMetadata(value);
+        for (const [key, value] of Object.entries(node)) if (key !== "inputs") {
+          if (secret(key)) { node[key] = "<redacted>"; changed ||= value !== "<redacted>"; }
+          else scrubMetadata(value);
+        }
       }
     });
     copy.paramValues = Object.fromEntries(Object.entries(copy.paramValues || {}).map(([key, value]) => {
@@ -159,10 +169,13 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
     if (copy.params) copy.params = copy.params.filter(param => !mediaKeys.has(param.key) && !secret(param.key.split("|").pop() || ""));
   }
   const publicOutput = (url: string | undefined) => {
+    if (url && /^(?:asset-sync:|\/api\/asset-sync\/files\/)[0-9a-f]{32}$/.test(url)) return true;
     if (!url || !/^https?:\/\//i.test(url)) return false;
     try {
-      const host = new URL(url).hostname.toLowerCase();
-      return !/^(localhost$|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[(::|fc|fd|fe[89ab]))/.test(host) && !host.endsWith(".local");
+      const parsed = new URL(url), host = parsed.hostname.toLowerCase();
+      return !parsed.username && !parsed.password && !/^https?:\/\/[^/?#]*@/i.test(url)
+        && (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith("["))
+        && !/^(127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[(::|fc|fd|fe[89ab]))/.test(host);
     } catch { return false; }
   };
   delete copy.error;
