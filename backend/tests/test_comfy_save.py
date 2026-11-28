@@ -9,8 +9,107 @@
 import os
 import tempfile
 import unittest
+import pytest
 
 from test_comfy_run_journal import h  # noqa: F401
+
+
+@pytest.mark.parametrize("failure", ["deleted", "permission", "workspace"])
+def test_set_destination_survives_all_save_paths_rechecks_project(h, monkeypatch, failure):
+    import json
+    from dataclasses import replace
+    from fastapi import HTTPException
+    from app import db, repo
+    from app.routers import comfy
+    project = repo.create_project("SET destination", workspace={"scope": "team", "id": "a", "name": "A"})
+    h.successful()
+    comfy.run(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+              param_values="{}", media_meta="[]", media=[], project_id=project["id"], folder_path="shots/frozen", tags='["frozen"]',
+              workspace=json.dumps({"scope": "team", "id": "a", "name": "A"}))
+    h.drain()
+    output = h.rows()[0]["outputs"][0]
+    req = comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(url="/media/" + output["rel"], kind="image")],
+                                project_id="forged", folder_path="forged", tags=["forged"])
+    lookup = repo.get_project
+    def denied(*args, **kwargs):
+        raise HTTPException(403, "synthetic revoked permission")
+    monkeypatch.setattr(comfy, "require_project_role", denied if failure == "permission" else lambda *a, **kw: None)
+    if failure == "deleted":
+        monkeypatch.setattr(repo, "get_project", lambda pid: None)
+    elif failure == "workspace":
+        monkeypatch.setattr(repo, "get_project", lambda pid: {**lookup(pid), "workspace_id": "b"})
+    with comfy._comfy_request_scope(h.request()) as identity:
+        identity = replace(identity, auth_enabled=True)
+        with pytest.raises(HTTPException) as error:
+            comfy._save_to_library_pinned(req, h.request(), identity)
+        assert error.value.status_code == {"deleted": 404, "permission": 403, "workspace": 409}[failure]
+        assert h.rows()[0]["outputs"][0]["acked"] is False
+        with db.get_connection() as conn:
+            assert conn.execute("SELECT count(*) FROM generation WHERE generator='comfy'").fetchone()[0] == 0
+        monkeypatch.setattr(repo, "get_project", lookup)
+        monkeypatch.setattr(comfy, "require_project_role", lambda *a, **kw: None)
+        saved = comfy._save_to_library_pinned(req, h.request(), identity)["saved"][0]
+    row = repo.get_generation(saved["generation_id"])
+    assert row["project_id"] == project["id"] and row["folder_path"] == "shots/frozen" and row["tags"] == ["frozen"]
+
+
+def test_set_destination_survives_all_save_paths(h, monkeypatch):
+    from app import db, repo
+    from app.repo import tags
+    from app.routers import comfy
+    from test_comfy_canvas_runs import descriptor, start, resolve
+
+    h.successful()
+    args = dict(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                param_values="{}", media_meta="[]", media=[], folder_path="shots/one", tags='["A","a","B"]')
+    job = comfy.run(**args)["job_id"]
+    h.drain()
+    url = comfy.run_status(job, h.request())["outputs"][0]["url"]
+    req = comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(url=url, kind="image")], folder_path="forged", tags=["forged"])
+    original = tags._set_tags
+    def fail(conn, gid, names):
+        original(conn, gid, names)
+        raise RuntimeError("synthetic tags failure")
+    monkeypatch.setattr(tags, "_set_tags", fail)
+    with pytest.raises(RuntimeError, match="synthetic tags failure"):
+        comfy.save_to_library(req, h.request())
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT count(*) FROM generation WHERE generator='comfy'").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM gen_tag").fetchone()[0] == 0
+    assert h.rows()[0]["outputs"][0]["acked"] is False
+    monkeypatch.setattr(tags, "_set_tags", original)
+    gid = comfy.save_to_library(req, h.request())["saved"][0]["generation_id"]
+    assert repo.get_generation(gid)["folder_path"] == "shots/one"
+    assert set(repo.get_generation(gid)["tags"]) == {"A", "B"}
+    repo.set_generation_tags_batch([(gid, ["edited"])])
+    comfy.save_to_library(req, h.request())
+    assert repo.get_generation(gid)["tags"] == ["edited"]
+
+    attempt = descriptor()
+    start(h, attempt, folder_path="shots/auto", tags='["auto"]')
+    h.drain()
+    saved = resolve(h, attempt)
+    assert saved["state"] == "saved"
+    row = repo.get_generation(saved["outputs"][0]["generation_id"])
+    assert row["folder_path"] == "shots/auto" and row["tags"] == ["auto"]
+
+    from app.repo import comfy_canvas_runs as runs
+    failed_attempt = descriptor()
+    monkeypatch.setattr(tags, "_set_tags", fail)
+    start(h, failed_attempt, folder_path="shots/retry", tags='["retry"]')
+    h.drain()
+    failed = runs.get(failed_attempt["attempt_id"])
+    assert failed["state"] == "needs_collect"
+    assert all(not item.get("generation_id") for item in failed["outputs"])
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT count(*) FROM generation WHERE folder_path='shots/retry'").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM tag WHERE name='retry'").fetchone()[0] == 0
+    monkeypatch.setattr(tags, "_set_tags", original)
+    output = failed["outputs"][0]
+    url = "/media/" + output["output_key"]
+    gid = comfy.save_to_library(comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(url=url, kind="image")]), h.request())["saved"][0]["generation_id"]
+    row = repo.get_generation(gid)
+    assert row["folder_path"] == "shots/retry" and row["tags"] == ["retry"]
 
 
 def test_nested_autogrow_save_keeps_destination_and_execution_snapshot(h, monkeypatch):

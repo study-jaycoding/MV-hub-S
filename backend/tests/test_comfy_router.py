@@ -21,6 +21,69 @@ from app.routers import comfy
 from app.services import comfy_workflow
 import copy
 
+from test_comfy_run_journal import h  # noqa: F401
+
+
+def test_set_destination_validation_and_request_conflict(h, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from app import repo
+    args = dict(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                param_values="{}", media_meta="[]", media=[], tags="[]")
+    for folder in (12, "../x", "a/../b", "C:\\x", "\\\\srv\\x", "/abs", "./x", "a\n/x", "x" * 256):
+        with pytest.raises(HTTPException) as error:
+            comfy.run(**args, folder_path=folder)
+        assert error.value.status_code == 400
+    for tags in ('{}', '[1]', '["' + 'x' * 101 + '"]', json.dumps(["t"] * 101)):
+        with pytest.raises(HTTPException) as error:
+            comfy.run(**{**args, "tags": tags}, folder_path="ok")
+        assert error.value.status_code == 400
+    assert not h.starts
+    project = repo.create_project("SET team", workspace={"scope": "team", "id": "team-a", "name": "A"})
+    # unknown·SET 없음·빈 SET은 확인된 불일치가 아니다.
+    comfy.run(**args, project_id=project["id"], folder_path="ok")
+    comfy.run(**{**args, "tags": None}, project_id=project["id"], workspace='{"scope":"personal"}')
+    comfy.run(**args, workspace='{"scope":"personal"}')
+    with pytest.raises(HTTPException) as mismatch:
+        comfy.run(**args, project_id=project["id"], folder_path="ok", workspace='{"scope":"personal"}')
+    assert mismatch.value.status_code == 409
+    with pytest.raises(HTTPException) as missing:
+        comfy.run(**args, project_id="missing", folder_path="ok")
+    assert missing.value.status_code == 404
+    from dataclasses import replace
+    with comfy._comfy_request_scope(h.request()) as identity:
+        protected = replace(identity, auth_enabled=True)
+    monkeypatch.setattr(comfy, "_comfy_request_scope", lambda request: nullcontext(protected))
+    def denied(*args, **kwargs):
+        raise HTTPException(403, "synthetic project permission")
+    monkeypatch.setattr(comfy, "require_project_role", denied)
+    before = len(h.starts)
+    with pytest.raises(HTTPException) as forbidden:
+        comfy.run(**args, project_id=project["id"], folder_path="ok")
+    assert forbidden.value.status_code == 403 and len(h.starts) == before
+    h.mocks["submit"].assert_not_called()
+
+
+def test_set_destination_capability(h):
+    from app.routers import auth
+    assert "comfy_set_destination_v1" in auth.auth_config()["features"]
+
+
+def test_set_destination_validation_and_request_conflict_write_permission(h, monkeypatch):
+    import pytest
+    from dataclasses import replace
+    from fastapi import HTTPException
+    from app import deps, rbac, repo
+    project = repo.create_project("SET write boundary")
+    with comfy._comfy_request_scope(h.request()) as identity:
+        protected = replace(identity, auth_enabled=True)
+    monkeypatch.setattr(deps, "AUTH_ENABLED", True)
+    monkeypatch.setattr(deps, "project_roles_of", lambda *args: set())
+    monkeypatch.setattr(deps, "account_global_roles", lambda *args: {rbac.ADMIN})
+    with pytest.raises(HTTPException) as error:
+        comfy._require_set_destination({"project_id": project["id"]}, None, protected, h.request())
+    assert error.value.status_code == 403
+
 
 def dynamic_object_info():
     def grow(kind, names, required=True):

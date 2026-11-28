@@ -1,7 +1,8 @@
 import { ApiPausedError, authFormHeaders, getAuthToken, HttpError, jsonBody, jsonFetch, NO_RESPONSE_MESSAGE, throwHttpError } from "./http";
 import { t } from "./i18n";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
-import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, COMFY_SET_DESTINATION_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
+import type { ComfySetDestination } from "./sceneComfyInputs";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
 import type { ComfyRunRecord, WorkspaceContext } from "../types";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
@@ -15,6 +16,7 @@ export interface ComfyCanvasSubmission {
 }
 
 export interface ComfyRunContext {
+  destination?: ComfySetDestination;
   workspace: WorkspaceContext;
   editedKeys: string[];
   isCurrent?: () => boolean;
@@ -107,6 +109,7 @@ export interface ComfySavePayload {
   inputs?: ComfySaveRef[]; // 연결된 입력 레퍼런스(계보)
   project_id?: string | null;
   folder_path?: string | null;
+  tags?: string[];
   elapsed_seconds?: number | null; // 실행 누른→결과 나온 소요시간(초). PM 메트릭용.
 }
 export interface ComfySaveResult {
@@ -236,6 +239,8 @@ export const comfyApi = {
     const bound = (inputBindingVersion === 1 || inputBindingVersion === 2) || !!media?.some(item => item.target);
     if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
       throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
+    if (context?.destination && !hubHasFeature(COMFY_SET_DESTINATION_FEATURE))
+      throw new Error("이 허브는 Comfy SET 목적지를 지원하지 않습니다 — 허브를 업데이트하세요");
     if (bound && comfyNeedsDynamicInputs(content, paramValues ?? {}, media ?? []) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
       throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
     const fd = new FormData();
@@ -245,11 +250,16 @@ export const comfyApi = {
     if (context) {
       fd.append("workspace", JSON.stringify(context.workspace));
       fd.append("comfy_edited_keys", JSON.stringify(context.editedKeys));
+      if (context.destination) {
+        fd.append("folder_path", context.destination.folder_path ?? "");
+        fd.append("tags", JSON.stringify(context.destination.tags));
+      }
     }
     fd.append("media_meta", JSON.stringify((media ?? []).map((m) => ({ type: m.type,
       source_url: m.source_url, source_gen_id: m.source_gen_id, role: m.role, asset_content_id: m.asset_content_id,
       ...(m.target ? { target: m.target } : {}), ...(m.comfySourceIndex !== undefined ? { source_index: m.comfySourceIndex } : {}) }))));
-    if (projectId) fd.append("project_id", projectId);
+    const pid = context?.destination ? context.destination.project_id : projectId;
+    if (pid) fd.append("project_id", pid);
     if (canvas) {
       fd.append("canvas_run", JSON.stringify(canvas.canvas_run));
       fd.append("save_meta", JSON.stringify(canvas.save_meta));

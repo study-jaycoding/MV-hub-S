@@ -6,7 +6,7 @@ import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getApiPause, getAuthToken } from "./http";
 import { canvasSceneTarget, isCanvasFloating, ownsScene } from "./popupWindows";
-import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, hubHasFeature } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, COMFY_SET_DESTINATION_FEATURE, hubHasFeature } from "./hubFeatures";
 import { fetchBlob } from "./download";
 import {
   prepareSceneComfyInputs,
@@ -14,6 +14,8 @@ import {
   sameComfyParamValues,
   samePreparedSceneComfyInputs,
   hasTextConnection,
+  comfySetDestination,
+  type ComfySetDestination,
   type PreparedSceneComfyInputs,
 } from "./sceneComfyInputs";
 import {
@@ -26,6 +28,7 @@ import { assetIdentity } from "../shared/contracts/assets";
 import { beginComfyAttempt } from "./sceneComfyRunningStore";
 
 export interface SceneComfyConfigSnapshot {
+  destination?: ComfySetDestination;
   workspace?: WorkspaceContext;
   name?: string;
   content: string;
@@ -186,6 +189,7 @@ export async function executeSceneComfy(
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
     paramExposed: [...(startCfg.paramExposed || [])],
     inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
+    destination: comfySetDestination(options.cardId, options.cards, options.edges),
   } };
   const deps = { ...defaultDependencies, ...dependencies };
   const durable = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
@@ -209,6 +213,11 @@ export async function executeSceneComfy(
       throw new SceneComfyRunSupersededError();
   };
   const card = options.cards.find((candidate) => candidate.id === options.cardId);
+  const destination = options.configSnapshot?.destination;
+  if (options.configSnapshot && JSON.stringify(destination) !== JSON.stringify(comfySetDestination(options.cardId, options.cards, options.edges)))
+    throw new SceneComfyRunSupersededError();
+  if ((destination || comfySetDestination(options.cardId, options.cards, options.edges)) && !hubHasFeature(COMFY_SET_DESTINATION_FEATURE))
+    throw new Error("이 허브는 Comfy SET 목적지를 지원하지 않습니다 — 허브를 업데이트하세요");
   const bound = comfyBound(card?.comfyCfg);
   if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
     throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
@@ -259,6 +268,7 @@ export async function executeSceneComfy(
     drivenParamValues: { ...prepared.drivenParamValues },
     textParamKeys: [...prepared.textParamKeys],
     inputFingerprint: prepared.inputFingerprint,
+    ...(destination ? { destination: structuredClone(destination) } : {}),
     executedParamValues: { ...paramValues },
     ...(canvas ? { serverManaged: true } : {}),
   };
@@ -315,11 +325,11 @@ export async function executeSceneComfy(
     const exposed = cfg.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
     const editedKeys = comfyChangedKeys(comfyCutGraph(cfg), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
       && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
-    const context = { workspace: options.workspace!, editedKeys, isCurrent: () => {
+    const context = { workspace: options.workspace!, editedKeys, ...(destination ? { destination: structuredClone(destination) } : {}), isCurrent: () => {
       try { assertRunCurrent(options, options.getLiveCards?.() ?? options.cards); return current(); } catch { return false; }
     } };
     runStarted = true;
-    const result = await deps.run(content, paramValues, media, options.projectId, submission, bound ? 1 : undefined, context);
+    const result = await deps.run(content, paramValues, media, destination ? destination.project_id ?? undefined : options.projectId, submission, bound ? 1 : undefined, context);
     // API 호출은 취소할 수 없지만, 완료 전에 바뀐 입력의 결과도 라이브러리에는 남긴다.
     // superseded 표식만 붙여 현재 카드 연결을 막는다.
     let superseded = false;

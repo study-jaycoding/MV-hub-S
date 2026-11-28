@@ -183,17 +183,8 @@ NOT_STARTED = {"X-MVHub-Submission": "not-started"}
 
 def _require_matching_project_workspace(pid: str, workspace) -> None:
     """팀 프로젝트 생성물이 다른 워크스페이스 계정으로 제출되는 것을 차단한다."""
-    project = repo.get_project(pid)
-    if not project:
-        raise HTTPException(status_code=400, detail="없는 프로젝트에는 생성할 수 없습니다")
-    if project.get("workspace_scope") != "team":
-        return  # 기존 미지정 프로젝트는 하위호환
-    if workspace.scope != "team" or workspace.id != project.get("workspace_id"):
-        raise HTTPException(
-            status_code=409,
-            detail="현재 워크스페이스와 프로젝트 워크스페이스가 다릅니다",
-            headers=dict(NOT_STARTED),
-        )
+    from ..workspace_context import require_matching_project_workspace
+    require_matching_project_workspace(pid, workspace, get_project=repo.get_project)
 
 
 def _validated_generation_workspace(

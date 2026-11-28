@@ -53,6 +53,18 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); setAuthToken(null); setAccountScope(""); });
 
+it("test_set_destination_survives_all_save_paths", async () => {
+  const state = context(), opts = options();
+  opts.inputSnapshot!.destination = { project_id: "start", folder_path: "shots/start", tags: ["start"] };
+  state.cardsRef.current.push({ id: "set", kind: "set", x: 0, y: 0, setCfg: { tagsText: "changed", folder: { projectId: "changed", path: "changed" } } });
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  await saveSceneComfyToLibrary("c", opts, state);
+  expect(save.mock.calls[0][0]).toMatchObject({ project_id: "start", folder_path: "shots/start", tags: ["start"] });
+  opts.inputSnapshot!.destination = { project_id: null, folder_path: null, tags: [] };
+  await saveSceneComfyToLibrary("c", opts, state);
+  expect(save.mock.calls[1][0]).toMatchObject({ project_id: null, folder_path: null, tags: [] });
+});
+
 it("C1 Option이 아닌 model.prompt의 수동 저장과 실행 스냅샷 프롬프트가 같다", async () => {
   const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
   const state = context();

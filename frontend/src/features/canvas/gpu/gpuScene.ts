@@ -365,6 +365,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
               textQuads.push(label);
             }
           }
+        if (card.kind === "comfy" && !comfyBound(card.comfyCfg))
+          ring(card.x - gap, cy + comfyPortDelta(card, "$set"), 8, LANE_COLOR.set, 2);
         for (const lane of lanes) ring(card.x - gap, cy + dy(lane), 8, lane ? LANE_COLOR[lane] : pc, 2);
         ring(card.x + w + gap, cy, 8, card.kind === "set" ? LANE_COLOR.set : pc, 2);
       } else if (card.kind === "generation") {

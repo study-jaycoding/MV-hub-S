@@ -24,6 +24,7 @@ import { beginSceneWork, canvasSceneTarget, isCanvasFloating, ownsScene } from "
 import { notifyCanvasComfyRuns } from "./useCanvasComfyRuns";
 import {
   prepareSceneComfyInputs,
+  comfySetDestination,
   samePreparedSceneComfyInputs,
 } from "./sceneComfyInputs";
 import {
@@ -285,13 +286,11 @@ export function useSceneComfyExecution({
     isRunCurrent?: () => boolean,
     group?: { runGroupId: string; copyIndex: number; current: () => boolean },
   ): Promise<SceneComfyExecutionResult> => {
-    const inputsById = new Map(cardsRef.current.map(card => [card.id, card]));
-    const destination = collectSceneGenerationAssignment(cardId, inputsById, resolvePortEdges(inputsById, edgesRef.current));
     const execution = await executeSceneComfy({
       workspace: configSnapshot?.workspace ?? { ...workspaceRef.current },
       getLiveWorkspace: () => workspaceRef.current,
       getLiveSceneWorkspace: () => sceneWorkspaceRef.current?.() ?? UNKNOWN_WORKSPACE,
-      projectId: destination?.projectId || projectId,
+      projectId,
       cardId,
       cards: cardsRef.current,
       edges: edgesRef.current,
@@ -378,6 +377,7 @@ export function useSceneComfyExecution({
       const sceneId = sceneIdRef.current;
       const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
       const configSnapshot: SceneComfyConfigSnapshot = {
+        destination: comfySetDestination(cardId, cardsRef.current, edgesRef.current),
         workspace: capturedWorkspace,
         name: card.comfyCfg.name,
         inputBindingVersion: card.comfyCfg.inputBindingVersion,
@@ -563,6 +563,7 @@ export function useSceneComfyExecution({
           card.comfyCfg?.content
         ) {
           configSnapshots.set(card.id, {
+            destination: comfySetDestination(card.id, cardsRef.current, edgesRef.current),
             workspace: capturedWorkspace,
             name: card.comfyCfg.name,
             inputBindingVersion: card.comfyCfg.inputBindingVersion,

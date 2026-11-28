@@ -34,6 +34,18 @@ const inputFor = (cards: SceneCard[], edges: SceneEdge[]): EdgeGeometryInput => 
     edgeRoles: new Map(edges.filter((e) => e.role).map((e) => [e.id, e.role!])), inEdges, outEdges, inEdgesLaned };
 };
 
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
+  const c: SceneCard = { ...card("c", "comfy", 400, 50, 180, 150), comfyCfg: { inputBindingVersion: version, content: "{}", inputRoles: version === 2 ? {} : undefined } };
+  const sources = [card("r", "reference", 0, 0), card("s", "set", 0, 50), card("s2", "set", 0, 100)];
+  const edges: SceneEdge[] = [{ id: "r", from: "r", to: "c", role: "ref" }, { id: "s", from: "s", to: "c", role: "set" }, { id: "s2", from: "s2", to: "c", role: "set" }];
+  const lines = buildEdgeGeometry({ ...inputFor([...sources, c], edges), laneDelta: () => 0 }).edges;
+  expect(lines[1]).toMatchObject({ y2: 151, m2: true });
+  expect(lines[1].invalid).toBeUndefined();
+  expect(lines[2].y2).toBe(lines[1].y2);
+  expect(lines[0].y2).toBe(version === 2 ? 99 : 125);
+  expect(lines[0].m2).toBe(false);
+});
+
 it.each([0, 1, 3])("C1 Prompt %i개: 점이 생성 카드처럼 카드 가운데 대칭·SVG/GPU 공유 좌표", count => {
   const fields = Object.fromEntries(Array.from({ length: count }, (_, i) => [`prompt${i}`, `file${i}`]));
   const keys = Object.keys(fields).map(field => `7|${field}`);
@@ -50,7 +62,7 @@ it.each([0, 1, 3])("C1 Prompt %i개: 점이 생성 카드처럼 카드 가운데
   const source = card("t", "text", 0, 0);
   const edges = keys.map((key, i) => ({ id: `p${i}`, from: "t", to: "c", comfyInput: key, role: "text" as const }));
   expect(buildEdgeGeometry(inputFor([source, target], edges)).edges.map(edge => edge.y2)).toEqual(positions.slice(1, 1 + count));
-  expect(ports[0].enabled).toBe(false); expect(ports.at(-1)?.enabled).toBe(false);
+  expect(ports[0].enabled).toBe(false); expect(ports.at(-1)?.enabled).toBe(true);
   // Comfy 본문은 현재 GPU 지원 목록 밖이다. 포트 그리기 계약은 가짜 본문만 주고 별도로 확인한다.
   const gpu = buildGpuScene({ cards: [{ card: target, w: 180, h: 184 }], selected: new Set(["c"]), glow: new Set(), offServer: new Set(),
     boardDraw: { kinds: new Set(["comfy"]), build: () => ({ id: "c", kind: "text", x: 0, y: 0, w: 180, h: 184 }), sources: () => [], draw: () => {} },

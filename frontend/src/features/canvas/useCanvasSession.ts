@@ -141,7 +141,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           if (nextCfg.inputBindingVersion === 2) nextCfg.inputRoles = roles;
           if (JSON.stringify(nextCfg) === JSON.stringify(cfg)) return false;
           const links = removed.length ? upgraded.edges.filter(edge => edge.to !== card.id
-            || (edge.comfyInput ? !removed.includes(edge.comfyInput) : !dropMedia))
+            || edge.role === "set" || (edge.comfyInput ? !removed.includes(edge.comfyInput) : !dropMedia))
             : upgraded.edges;
           const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg } : item);
           if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards, edges: links })).byteLength > SCENE_IMPORT_MAX_BYTES) {
@@ -203,7 +203,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           const lastMedia = oldRole === "multimodal" && !Object.values(roles).includes("multimodal");
           const links = upgraded.edges.filter(edge => edge.to !== card.id
             || !(oldRole === "prompt" && edit.role !== "prompt" && edge.comfyInput === edit.key)
-              && !(lastMedia && !edge.comfyInput));
+              && !(lastMedia && !edge.comfyInput && edge.role !== "set"));
           reflect({ ...snapshot(), edges: links });
           return applyCanvasComfyCommand({ type: "saveComfyConfig", cardId: card.id, cfg: nextCfg, inputEdit: true },
             { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });

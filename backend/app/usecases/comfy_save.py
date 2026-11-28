@@ -12,6 +12,7 @@ def durable_context(record: dict) -> dict:
     result = {key: record[key] for key in (
         "execution_snapshot", "asset_project_id", "asset_server_origin",
         "comfy_unverified_input_slots", "save_meta", "workspace", "comfy_run", "run_origin",
+        "set_destination",
     ) if key in record}
     result["input_evidence"] = [
         {key: value for key, value in item.items() if key not in ("path", "server_location")}
@@ -23,13 +24,16 @@ def durable_context(record: dict) -> dict:
 def save_output(*, url: str, kind: str, record: dict, output: dict,
                 creator_uid, prompt: str, params: dict, references: list,
                 project_id, folder_path, can_view_source, archive_output,
-                canvas_attempt_id=None, canvas_output_key=None) -> dict:
+                canvas_attempt_id=None, canvas_output_key=None, tags=None) -> dict:
     # A persisted link wins even if the user deleted the generation or its file.
     if canvas_attempt_id:
         row = repo.comfy_canvas_runs.get(canvas_attempt_id)
         linked = next((item for item in row["outputs"] if item["output_key"] == canvas_output_key), None)
         if linked and linked.get("generation_id"):
             return {"url": url, "generation_id": linked["generation_id"], "existed": True}
+    destination = record.get("set_destination")
+    if isinstance(destination, dict):
+        project_id, folder_path, tags = destination["project_id"], destination["folder_path"], destination["tags"]
     params = dict(params)
     params.pop("comfy_run", None)  # Browser summaries are not execution evidence.
     snapshot = record.get("execution_snapshot")
@@ -68,6 +72,7 @@ def save_output(*, url: str, kind: str, record: dict, output: dict,
         output_sha=evidence["sha256"] if evidence else None,
         output_bytes=evidence["bytes"] if evidence else None,
         workspace=record.get("workspace"), run_origin=record.get("run_origin"),
+        tags=tags,
         **({"canvas_attempt_id": canvas_attempt_id, "canvas_output_key": canvas_output_key} if canvas_attempt_id else {}),
     )
     return {"url": url, "generation_id": gid, "existed": existed}

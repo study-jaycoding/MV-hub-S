@@ -17,6 +17,11 @@ const links = (pairs: Array<[string, string]>) => [...pairs.map(([f, t]) => `${f
 const plan = (selected: SceneCard[], extra: SceneCard[] = [], edges: SceneEdge[] = []) =>
   links(planAutoConnections(selected, byId([...selected, ...extra]), edges));
 
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
+  const c = node("c", "comfy", { comfyCfg: { inputBindingVersion: version, inputRoles: version === 2 ? {} : undefined } });
+  expect(plan([node("s", "set"), node("s2", "set"), c])).toEqual(["s2>c", "s>c"]);
+});
+
 const gen = (id: string, x: number) => node(id, "generation", { x, refs: [], genId: null });
 const text = (id: string, x: number, t = "") => node(id, "text", { x, text: t });
 const ref = (id: string, x: number, y = 0) => node(id, "reference", { x, y, refs: [] });

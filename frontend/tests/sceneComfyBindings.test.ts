@@ -38,6 +38,36 @@ const target = (legacy = false): SceneCard => ({ id: "c", kind: "comfy", x: 300,
   params: [{ key: "6|text", label: "text", type: "text" }, { key: "7|text", label: "text", type: "text" }, { key: "8|seed", label: "seed", type: "number" }],
 } });
 const text: SceneCard = { id: "t", kind: "text", x: 0, y: 0, text: "linked" };
+
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
+  const c = target(true); c.comfyCfg!.inputBindingVersion = version;
+  if (version === 2) c.comfyCfg!.inputRoles = {};
+  const s: SceneCard = { id: "s", kind: "set", x: 0, y: 0 };
+  const s2: SceneCard = { ...s, id: "s2", y: 20 };
+  const snapshot = { cards: [c, s, s2], edges: [], groups: [] };
+  const next = applyCanvasEdit(snapshot, { type: "connectCards", pairs: [["s", "c"], ["s2", "c"]] }, {})!.snapshot;
+  expect(next.edges.map(e => ({ from: e.from, role: e.role, comfyInput: e.comfyInput }))).toEqual([
+    { from: "s", role: "set", comfyInput: undefined }, { from: "s2", role: "set", comfyInput: undefined },
+  ]);
+  expect(next.cards).toEqual(snapshot.cards);
+  expect(prepareSceneComfyInputs("c", {}, next.cards, next.edges, {}, {}).media).toEqual([]);
+  expect(comfyInputPorts(c.comfyCfg).find(p => p.key === "$set")).toMatchObject({ enabled: true });
+  expect(comfyPortDelta(c, "$set")).not.toBe(comfyPortDelta(c, ""));
+  const clipboard = copySceneSelection(next.cards, next.edges, new Set(next.cards.map(card => card.id)));
+  let id = 0;
+  const pasted = pasteSceneClipboard([], [], clipboard, () => `set-copy-${++id}`);
+  expect(pasted.edges).toHaveLength(2);
+  expect(pasted.edges.every(e => e.role === "set" && e.comfyInput === undefined)).toBe(true);
+});
+
+it("migrate_v1_keeps_set_edges", () => {
+  const c = target();
+  const s: SceneCard = { id: "s", kind: "set", x: 0, y: 0 };
+  const e: SceneEdge = { id: "set", from: "s", to: "c", role: "set" };
+  const upgraded = upgradeComfyInputBindings("c", [c, s], [e], {});
+  expect(upgraded.edges).toEqual([e]);
+  expect(upgraded.cfg.inputRoles).toEqual({ "1|image": "multimodal", "2|image": "multimodal", "3|video": "multimodal", "4|file": "multimodal", "6|text": "prompt", "7|text": "prompt" });
+});
 const ref: SceneCard = { id: "r", kind: "reference", x: 0, y: 20, refs: [{ type: "image", file_path: "/media/one.png" }] };
 const edge = (key: string, from = "t", index?: number): SceneEdge => ({ id: `e-${key}-${from}`, from, to: "c", comfyInput: key,
   ...(index !== undefined ? { comfySourceIndex: index } : {}) });
@@ -188,10 +218,10 @@ it("C1 새 카드는 v2의 회색 세 영역, v1은 레퍼런스(자동)와 고�
   const created = applyCanvasEdit({ cards: [], edges: [], groups: [] }, { type: "createNode", id: "c", kind: "comfy", position: { x: 0, y: 0 } }, {})!;
   expect(created.snapshot.cards[0].comfyCfg?.inputBindingVersion).toBe(2);
   expect(comfyInputPorts(created.snapshot.cards[0].comfyCfg)).toMatchObject([
-    { key: "", label: "Multimodal", enabled: false }, { key: "$prompt", label: "Prompt", enabled: false }, { key: "$set", label: "SET", enabled: false },
+    { key: "", label: "Multimodal", enabled: false }, { key: "$prompt", label: "Prompt", enabled: false }, { key: "$set", label: "SET", enabled: true },
   ]);
   expect(comfyInputPorts(target().comfyCfg).map(port => [port.key, port.lane])).toEqual([
-    ["", "ref"], ["2|image", "ref"], ["1|image", "ref"], ["3|video", "ref"], ["4|file", "ref"], ["6|text", "text"], ["7|text", "text"],
+    ["", "ref"], ["2|image", "ref"], ["1|image", "ref"], ["3|video", "ref"], ["4|file", "ref"], ["6|text", "text"], ["7|text", "text"], ["$set", "set"],
   ]);
 });
 

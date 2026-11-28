@@ -18,6 +18,7 @@ import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindi
 import { cacheComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
+import { setHubFeatures } from "../src/lib/hubFeatures";
 
 function durableScene(): Scene {
   const scene: Scene = { id: "durable", name: "durable", cards: [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: "{}" } }], edges: [], created_at: 1,
@@ -178,6 +179,40 @@ beforeEach(() => {
   clearSceneHistory("comfy-session-a"); clearSceneHistory("comfy-session-b"); vi.clearAllMocks();
   linkState.rows = []; canEdit = true;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+
+it("set_connections_preserve_role_and_geometry", () => {
+  const card: SceneCard = { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { inputBindingVersion: 2,
+    content: '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}', inputRoles: { "1|image": "multimodal" } } };
+  const set: SceneCard = { id: "s", kind: "set", x: 0, y: 0 };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [card, set], edges: [] }} />));
+  act(() => { session.commit({ type: "connectCards", pairs: [["s", "c"]], comfyInput: "$set" }); });
+  const linked = session.snapshot()!.edges;
+  expect(linked).toHaveLength(1); expect(linked[0]).toMatchObject({ role: "set", from: "s", to: "c" });
+  expect(linked[0].comfyInput).toBeUndefined();
+  act(() => { session.undo(); }); expect(session.snapshot()!.edges).toEqual([]);
+  act(() => { session.redo(); }); expect(session.snapshot()!.edges).toEqual(linked);
+  act(() => { session.commit({ type: "setComfyInputRole", cardId: "c", expectedContent: card.comfyCfg!.content!, key: "1|image" }); });
+  expect(session.snapshot()!.edges).toEqual(linked);
+  act(() => { session.undo(); }); expect(session.snapshot()!.edges).toEqual(linked);
+});
+
+it.each([1, 2])("set_destination_is_frozen_and_fingerprinted batch %s", async batchCount => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  try {
+    const c: SceneCard = { id: "comfy", kind: "comfy", x: 300, y: 0, batchCount,
+      comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } };
+    const s: SceneCard = { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "start" } };
+    act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [c, s], edges: [{ id: "set", from: "s", to: "comfy", role: "set" }] }} />));
+    const release: Array<(result: Awaited<ReturnType<typeof comfyApi.run>>) => void> = [];
+    apiRun.mockImplementation(() => new Promise(resolve => release.push(resolve)));
+    let pending!: Promise<boolean>;
+    await act(async () => { pending = execution.runComfy("comfy"); });
+    expect(apiRun).toHaveBeenCalledTimes(batchCount);
+    liveCardsRef.current.find(card => card.id === "s")!.setCfg!.tagsText = "changed";
+    await act(async () => { for (const done of release) done({ outputs: [], prompt_id: "fake" }); await pending; });
+    for (const args of apiRun.mock.calls) expect(args[6].destination).toEqual({ project_id: null, folder_path: null, tags: ["start"] });
+  } finally { setHubFeatures([]); }
 });
 
 it.each([false, true])("Comfy 뒤 후속 생성은 시작 세션 commit 수락 때만 진행한다(전환=%s)", async change => {

@@ -1,8 +1,26 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { comfyApi } from "../src/lib/comfyApi";
 import type { ComfyCanvasResolution } from "../src/lib/comfyRunState";
+import { setHubFeatures } from "../src/lib/hubFeatures";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); setHubFeatures([]); });
+
+it("blocks_set_without_destination_capability", async () => {
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ outputs: [], prompt_id: "fake" })));
+  vi.stubGlobal("fetch", fetcher);
+  const context = { workspace: { scope: "unknown" as const, id: null, name: null }, editedKeys: [],
+    destination: { project_id: null, folder_path: null, tags: [] } };
+  setHubFeatures([]);
+  await expect(comfyApi.run("{}", {}, [], undefined, undefined, undefined, context)).rejects.toThrow("SET");
+  expect(fetcher).not.toHaveBeenCalled();
+  setHubFeatures(["comfy_set_destination_v1"]);
+  await comfyApi.run("{}", {}, [], undefined, undefined, undefined, context);
+  const form = (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+  expect(form.get("folder_path")).toBe(""); expect(form.get("tags")).toBe("[]");
+  await comfyApi.run("{}", {}, []);
+  const legacy = (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].body as FormData;
+  expect(legacy.has("folder_path")).toBe(false); expect(legacy.has("tags")).toBe(false);
+});
 it("resolve와 반복 ACK가 백엔드 필드 이름과 linked 응답을 보존한다", async () => {
   const result: ComfyCanvasResolution = { attempt_id: "attempt", state: "saved", result_revision: 7,
     outputs: [{ output_key: "text:1", kind: "text", text: "hello", state: "text" }], origin: { hub_id: "hub", device_id: "pc" } };

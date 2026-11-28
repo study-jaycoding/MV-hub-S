@@ -130,11 +130,13 @@ export function applyCanvasEdit(
       for (const [from, to] of command.pairs) {
         const source = byId.get(from), target = byId.get(to);
         if (!source || !target || !canConnect(source, target, byId, [...edges, ...additions])) continue;
-        const bound = target.kind === "comfy" && comfyBound(target.comfyCfg);
+        const set = target.kind === "comfy" && source.kind === "set";
+        if (set && command.comfyInput !== undefined && command.comfyInput !== "$set") continue;
+        const bound = target.kind === "comfy" && !set && comfyBound(target.comfyCfg);
         if (target.comfyCfg?.inputBindingVersion === 2 && command.comfySourceIndex !== undefined) continue;
         const comfyInput = bound ? selectComfyInput(source, target, byId, [...edges, ...additions], command.comfyInput) : undefined;
         if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput)))) continue;
-        const binding = bound ? { ...(comfyInput ? { comfyInput } : { role: "ref" as const }), ...(comfyInput && command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};
+        const binding = set ? { role: "set" as const } : bound ? { ...(comfyInput ? { comfyInput } : { role: "ref" as const }), ...(comfyInput && command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};
         const key = sceneEdgeKey({ from, to, ...binding });
         if (seen.has(key)) continue;
         const role = command.role && source.kind === "input" && !resolveInputSourceId(from, byId, edges) ? command.role : undefined;

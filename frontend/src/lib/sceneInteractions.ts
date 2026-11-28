@@ -325,10 +325,11 @@ export function buildSelectedConnections(
       to = left;
     }
 
-    const bound = to.kind === "comfy" && comfyBound(to.comfyCfg);
+    const set = to.kind === "comfy" && from.kind === "set";
+    const bound = to.kind === "comfy" && !set && comfyBound(to.comfyCfg);
     const comfyInput = bound ? selectComfyInput(from, to, byId, [...edges, ...additions]) : undefined;
     if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to.id && edge.comfyInput === comfyInput)))) continue;
-    const binding = comfyInput ? { comfyInput } : bound ? { role: "ref" as const } : {};
+    const binding = set ? { role: "set" as const } : comfyInput ? { comfyInput } : bound ? { role: "ref" as const } : {};
     const key = sceneEdgeKey({ from: from.id, to: to.id, ...binding });
     if (existing.has(key)) continue;
     existing.add(key);
@@ -464,7 +465,7 @@ export function pasteSceneClipboard(
     if (to.kind === "comfy" && comfyBound(to.comfyCfg)
       && (!canConnect(from, to, byId, [...currentEdges, ...additions])
         || (edge.comfySourceIndex !== undefined && (!isComfySourceIndex(edge.comfySourceIndex) || to.comfyCfg?.inputBindingVersion === 2))
-        || selectComfyInput(from, to, byId, [...currentEdges, ...additions], edge.comfyInput ?? "") === undefined))
+        || selectComfyInput(from, to, byId, [...currentEdges, ...additions], edge.role === "set" ? "$set" : edge.comfyInput ?? "") === undefined))
       return { cards: currentCards, edges: currentEdges, pastedCardIds: new Set(), nextClipboard: clipboard, shift: 0,
         reason: "붙여넣을 Comfy 선의 역할·종류·목적을 확인하세요 — 회색 입력에는 연결할 수 없습니다" };
     additions.push(edge);

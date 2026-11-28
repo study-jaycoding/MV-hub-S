@@ -59,7 +59,7 @@ from ..repo import comfy_run_records
 from ..repo.asset_sync import storage_id
 from ..db import get_connection
 from ..models import WorkspaceContext
-from ..workspace_context import normalize_workspace_context, validated_team_workspace
+from ..workspace_context import normalize_workspace_context, validated_team_workspace, require_matching_project_workspace
 from ..usecases import comfy_save, comfy_usage
 from ..ws import manager
 
@@ -161,6 +161,47 @@ class CanvasSaveMeta(BaseModel):
     name: Optional[str] = Field(default=None, max_length=500)
 
 
+def _set_destination(project_id, folder_path, tags) -> dict:
+    # clean_folder_path는 잘못된 경로도 바꾸므로, 목적지가 바뀌기 전에 원문을 검사한다.
+    if folder_path is not None:
+        if (not isinstance(folder_path, str) or len(folder_path) > 255
+                or any(ord(char) < 32 or ord(char) == 127 for char in folder_path)):
+            raise HTTPException(400, "folder_path 형식이 아닙니다")
+        folder_path = folder_path.strip()
+        if (folder_path.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", folder_path)
+                or any(part.strip() in (".", "..") for part in folder_path.replace("\\", "/").split("/"))):
+            raise HTTPException(400, "folder_path는 상대 폴더여야 합니다")
+        from ..repo._common import clean_folder_path
+        normalized = re.sub(r"/+", "/", folder_path.replace("\\", "/")).rstrip("/") or None
+        if clean_folder_path(folder_path) != normalized:
+            raise HTTPException(400, "folder_path 정규화로 목적지가 바뀝니다")
+        folder_path = normalized
+    if not isinstance(tags, list) or len(tags) > 100 or any(
+            not isinstance(tag, str) or len(tag) > 100
+            or any(ord(char) < 32 or ord(char) == 127 for char in tag) for tag in tags):
+        raise HTTPException(400, "tags는 100개 이하의 문자열 목록이어야 합니다(각 100자 이하)")
+    unique, seen = [], set()
+    for tag in tags:
+        tag = tag.strip()
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            unique.append(tag)
+    return {"project_id": project_id, "folder_path": folder_path, "tags": unique}
+
+
+def _require_set_destination(destination: dict, workspace, identity: _ComfyIdentity, request) -> None:
+    pid = destination.get("project_id")
+    if not pid:
+        return
+    if not repo.get_project(pid):
+        raise HTTPException(404, "프로젝트를 찾을 수 없습니다")
+    if identity.auth_enabled:
+        if request is None:
+            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
+        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
+    require_matching_project_workspace(pid, workspace, get_project=repo.get_project, allow_unknown=True)
+
+
 class CanvasResolveReq(BaseModel):
     attempt_ids: list[uuid.UUID] = Field(max_length=200)
 
@@ -202,6 +243,8 @@ def _comfy_request_scope(request: Request, *, fetch_team: bool = True):
 def _fill_missing_context(current: dict, recovered: dict) -> dict:
     merged = dict(current)
     for key, value in recovered.items():
+        if key == "set_destination" and key in merged:
+            continue  # 명시적 미지정도 접수된 목적지의 일부다.
         if merged.get(key) is None:
             merged[key] = value
         elif isinstance(merged[key], dict) and isinstance(value, dict):
@@ -270,7 +313,10 @@ def _save_canvas_run(run: dict, identity: _ComfyIdentity, request: Optional[Requ
         return settled
     record = run["context"]
     pid = record.get("asset_project_id")
-    if identity.auth_enabled and pid:
+    if isinstance(record.get("set_destination"), dict):
+        _require_set_destination(record["set_destination"], record.get("workspace"), identity, request)
+        pid = record["set_destination"]["project_id"]
+    elif identity.auth_enabled and pid:
         if request is None:
             raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
         require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
@@ -1931,6 +1977,8 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
                       asset_project_id=job.get("asset_project_id"),
                       asset_server_origin=job.get("asset_server_origin", ""))
         record["workspace"] = copy.deepcopy(job.get("workspace", normalize_workspace_context()))
+        if job.get("set_destination") is not None:
+            record["set_destination"] = copy.deepcopy(job["set_destination"])
         record["comfy_run"] = comfy_run_records.public_comfy_run({
             "run_id": job_id, "target": tgt_kind, "prompt_id": None,
             "key_source": settings.get("comfy_key_source", "personal" if settings.get("comfy_api_key") else "team"),
@@ -2086,6 +2134,8 @@ def run(
     input_binding_version: Annotated[str, Form()] = "",
     workspace: Annotated[str, Form()] = "",
     comfy_edited_keys: Annotated[str, Form()] = "[]",
+    folder_path: Annotated[Optional[str], Form()] = None,
+    tags: Annotated[Optional[str], Form()] = None,
 ):
     """Comfy 노드 실행 '시작' — 실제 제출/폴링/다운로드는 백그라운드 스레드에서 처리하고 즉시 job_id 반환.
     (긴 HTTP 연결을 붙잡지 않아 배치 병렬 시 연결 끊김='Failed to fetch' 오판을 없앤다.)
@@ -2103,7 +2153,14 @@ def run(
         if expected_account_differs(request, identity.owner):
             raise HTTPException(409, "그사이 이 PC 의 계정이 바뀌어 실행하지 않았습니다 — 화면을 새로 고친 뒤 다시 눌러 주세요")
         pid = (project_id or "").strip() or None
-        if pid and AUTH_ENABLED:
+        destination = None
+        if folder_path is not None or tags is not None:
+            try:
+                parsed_tags = json.loads(tags) if tags is not None else []
+            except (ValueError, TypeError):
+                raise HTTPException(400, "tags 형식이 아닙니다") from None
+            destination = _set_destination(pid, folder_path, parsed_tags)
+        if destination is None and pid and AUTH_ENABLED:
             require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
         try:
             raw_workspace = json.loads(workspace) if workspace else {}
@@ -2115,6 +2172,8 @@ def run(
         captured = validated_team_workspace(captured, identity.owner, auth_enabled=identity.auth_enabled,
                                             list_workspace_registry=repo.list_workspace_registry,
                                             get_registry_workspace=repo.get_registry_workspace)
+        if destination is not None:
+            _require_set_destination(destination, captured, identity, request)
         descriptor = metadata = None
         if canvas_run:
             try:
@@ -2124,7 +2183,7 @@ def run(
                 raise HTTPException(422, "canvas_run 또는 save_meta 형식이 아닙니다") from None
         return _start_run(content, param_values, media_meta, media, identity, run_key, pid,
                           descriptor, metadata, request, input_binding_version,
-                          normalize_workspace_context(captured), comfy_edited_keys)
+                          normalize_workspace_context(captured), comfy_edited_keys, destination)
 
 
 def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: list[_MediaUpload]) -> str:
@@ -2143,7 +2202,8 @@ def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: 
 
 def _start_run(content: str, param_values: str, media_meta: str, media: list[UploadFile], identity: _ComfyIdentity, run_key: str = "", project_id: Optional[str] = None,
                canvas_run: Optional[dict] = None, save_meta: Optional[dict] = None, request: Optional[Request] = None,
-               input_binding_version: str = "", workspace: Optional[dict] = None, comfy_edited_keys: str = "[]"):
+               input_binding_version: str = "", workspace: Optional[dict] = None, comfy_edited_keys: str = "[]",
+               set_destination: Optional[dict] = None):
     try:
         wf = json.loads(content)
         pvals = json.loads(param_values or "{}")
@@ -2171,6 +2231,8 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         raise HTTPException(400, "comfy_edited_keys 형식 또는 편집 칸을 확인할 수 없습니다") from None
     workspace = normalize_workspace_context(workspace)
     request_context = json.dumps([workspace["scope"], workspace["id"], edited_keys], ensure_ascii=False)
+    if set_destination is not None:
+        request_context += "\0" + json.dumps(set_destination, sort_keys=True, ensure_ascii=False)
     if not isinstance(meta, list):
         if input_binding_version:
             raise HTTPException(400, "media_meta 는 목록이어야 합니다")
@@ -2207,6 +2269,7 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
                     canvas_attempt_id=canvas_run["attempt_id"] if canvas_run else None,
                     save_meta=save_meta or {},
                     workspace=copy.deepcopy(workspace), comfy_edited_keys=edited_keys,
+                    set_destination=copy.deepcopy(set_destination),
                     save_request=Request({**request.scope, "state": copy.deepcopy(request.scope.get("state", {}))}) if request else None)
     uploads: list[_MediaUpload] = []
     try:
@@ -2219,7 +2282,8 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
             verdict, known = canvas_runs.claim(
                 canvas_run, owner=identity.owner, hub_id=hub_id(), device_id=identity.device_id,
                 job_id=job_id, request_fp=fingerprint,
-                context={"save_meta": save_meta or {}, "asset_project_id": project_id, "asset_server_origin": identity.server_origin, "workspace": workspace},
+                context={"save_meta": save_meta or {}, "asset_project_id": project_id, "asset_server_origin": identity.server_origin, "workspace": workspace,
+                         **({"set_destination": set_destination} if set_destination is not None else {})},
             )
             if verdict == "conflict":
                 raise HTTPException(409, "같은 attempt에 다른 내용 또는 소유자가 왔습니다")
@@ -2523,6 +2587,7 @@ class SaveToLibraryReq(BaseModel):
     inputs: Optional[list[ComfyRefItem]] = None  # 연결된 입력 레퍼런스
     project_id: Optional[str] = None
     folder_path: Optional[str] = None
+    tags: Optional[list[Annotated[str, Field(strict=True, max_length=100)]]] = Field(default=None, max_length=100)
     elapsed_seconds: Optional[float] = None  # 실행 누른→결과 나온 소요시간(프론트 측정). PM 메트릭용.
 
 
@@ -2636,12 +2701,6 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     pid = (req.project_id or "").strip()
     if pid in ("", "none"):
         pid = None
-    elif AUTH_ENABLED:
-        if not repo.get_project(pid):
-            raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
-        require_project_role(
-            request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True
-        )
 
     prompt = (req.prompt or "").strip() or (req.name or "Comfy 출력")
     params = dict(req.params or {})
@@ -2693,12 +2752,18 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
             row, output = by_output.get(o.url, ({}, {}))
             actual_kind = output.get("kind") or _media_kind(o.url) or o.kind
             actual_project = row.get("asset_project_id") or pid
-            if AUTH_ENABLED and actual_project and actual_project != pid:
+            if isinstance(row.get("set_destination"), dict):
+                _require_set_destination(row["set_destination"], row.get("workspace"), identity, request)
+                actual_project = row["set_destination"]["project_id"]
+            elif AUTH_ENABLED and actual_project:
+                if not repo.get_project(actual_project):
+                    raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
                 require_project_role(request, actual_project, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
             item = comfy_save.save_output(
                 url=o.url, kind=actual_kind, record=row, output=output,
                 creator_uid=creator_uid, prompt=prompt, params=params, references=ref_dicts,
                 project_id=actual_project, folder_path=req.folder_path,
+                tags=req.tags,
                 can_view_source=lambda sgid: bool(source_gens.get(sgid)) and can_view_generation_with_member_projects(request, source_gens[sgid], member_projects),
                 archive_output=lambda url, kind, project, expected: _archive_output(
                     url, kind, identity, project_id=project,

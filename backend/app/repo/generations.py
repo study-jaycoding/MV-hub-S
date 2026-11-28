@@ -122,6 +122,7 @@ def create_comfy_generation(
     canvas_attempt_id: Optional[str] = None,
     canvas_output_key: Optional[str] = None,
     run_origin: Optional[dict] = None,
+    tags: Optional[list[str]] = None,
 ) -> tuple[str, bool]:
     """캔버스 Comfy 노드 출력 1개를 라이브러리 generation(+asset)으로 물질화. (gen_id, existed) 반환.
 
@@ -217,6 +218,9 @@ def create_comfy_generation(
                 _record_history(conn, sgid, gen_id, "reference")
             if canvas_attempt_id is not None:
                 comfy_canvas_runs.link_output(conn, canvas_attempt_id, canvas_output_key, gen_id)
+            if tags:
+                from .tags import _set_tags
+                _set_tags(conn, gen_id, tags)
             link_comfy_run_origin(conn, run_origin, gen_id, params.get("comfy_run"))
             conn.execute("COMMIT")
             return gen_id, False

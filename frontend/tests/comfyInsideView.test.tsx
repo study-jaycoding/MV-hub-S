@@ -91,6 +91,18 @@ const inside = () => view.container.querySelector(".comfy-inside");
 const changesChip = (count: number) => view.container.querySelector<HTMLButtonElement>(`button[aria-label="안에서 고친 값 ${count}개"]`);
 const enter = () => click(button(view.container, "IN"));
 
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", async version => {
+  const c: SceneCard = { ...card, h: 150, comfyCfg: { ...card.comfyCfg, inputBindingVersion: version,
+    inputRoles: version === 2 ? {} : undefined } };
+  await mount({ ...initial, cards: [c], edges: [] });
+  const port = view.container.querySelector<HTMLElement>('.scene-port.in[data-comfy-input="$set"]');
+  expect(port).not.toBeNull(); expect(port!.classList.contains("lane-set")).toBe(true);
+  expect(port!.getAttribute("aria-disabled")).not.toBe("true");
+  expect(port!.title).not.toContain("다음 단계");
+  expect(port!.style.top).toBe("calc(50% + 26px)");
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it("K6 창 '입력' 줄 = 실행 배정 · 조절 칸 0개도 열리고 소리·파일 그대로·빨간 남음을 보인다", async () => {
   const mediaContent = JSON.stringify({
     "1": { class_type: "LoadImage", inputs: { image: "original.png" } },

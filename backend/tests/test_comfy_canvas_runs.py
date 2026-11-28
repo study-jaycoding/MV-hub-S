@@ -40,6 +40,16 @@ def restart(h):
     journal._JOURNAL_BOOTSTRAPPED.clear()
 
 
+def test_set_destination_validation_and_request_conflict(h):
+    attempt = descriptor()
+    start(h, attempt, folder_path="shots/one", tags='["A"]')
+    for change in ({"folder_path": "shots/two"}, {"tags": '["B"]'}):
+        with pytest.raises(HTTPException) as error:
+            start(h, attempt, **{"folder_path": "shots/one", "tags": '["A"]', **change})
+        assert error.value.status_code == 409
+    assert len(h.starts) == 1
+
+
 def test_attempt_record_precedes_thread_and_lost_response_returns_original_job(h):
     attempt = descriptor()
     job = start(h, attempt)

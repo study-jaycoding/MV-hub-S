@@ -774,6 +774,8 @@ export function ComfyCard({
           title={"텍스트 입력\n이으면 노출된 text 파라미터에 자동으로 넣는다(이어진 동안 입력칸 잠김)"}
         />
       )}
+      <span className="scene-port in lane-set" data-comfy-input="$set" data-role="set"
+        style={{ top: `calc(50% + ${comfyPortDelta(card, "$set")}px)` }} title="SET 입력" />
       </>}
       <span
         className={"scene-port out" + (outLane ? " lane-" + outLane : "")}

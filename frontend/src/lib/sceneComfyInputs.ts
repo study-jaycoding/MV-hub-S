@@ -1,6 +1,7 @@
 // Comfy 노드 실행 입력(미디어·연결텍스트) 수집 — SceneBoard 에서 분리한 순수 로직(React·ref 무관, 인자만으로 계산).
 //  실행부(runComfyRaw)가 cards/edges/genData/refParents 를 넘기면 그대로 계산한다. 테스트 대상.
 import { ownEntry } from "./ownEntry";
+import { collectSceneGenerationAssignment } from "./sceneGenerationInputs";
 import {
   collectListInputs,
   incomingTextOf,
@@ -44,11 +45,28 @@ export interface ComfyMediaInput extends AssetReferenceIdentity {
 }
 
 export interface PreparedSceneComfyInputs {
+  destination?: ComfySetDestination;
   media: ComfyMediaInput[];
   drivenParamValues: Record<string, string | number | boolean>;
   textParamKeys: string[];
   // URL 해소 상태와 무관한 사용자 입력 지문. pending 생성물이 완료되어 URL만 생기는 경우에는 바뀌지 않는다.
   inputFingerprint: string;
+}
+
+export interface ComfySetDestination {
+  project_id: string | null;
+  folder_path: string | null;
+  tags: string[];
+}
+
+export function comfySetDestination(cardId: string, cards: SceneCard[], edges: SceneEdge[]): ComfySetDestination | undefined {
+  const map = new Map(cards.map(card => [card.id, card]));
+  const resolved = resolvePortEdges(map, edges);
+  if (!resolved.some(edge => edge.to === cardId && map.get(edge.from)?.kind === "set")) return;
+  const assignment = collectSceneGenerationAssignment(cardId, map, resolved);
+  return { project_id: assignment?.projectId || null,
+    folder_path: assignment?.folderPath?.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "") || null,
+    tags: [...(assignment?.tags || [])] };
 }
 
 export function sameComfyParamValues(
@@ -185,6 +203,7 @@ function inputGraphFingerprint(
       ...(edge.comfySourceIndex !== undefined ? { comfySourceIndex: edge.comfySourceIndex } : {}),
     }));
   return JSON.stringify({
+    destination: comfySetDestination(cardId, cards, edges),
     edges: edgeState,
     cards: cardState,
     drivenParamValues: stableParamValues(drivenParamValues),
@@ -224,7 +243,7 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
     ...textKeys.map(key => [key, "prompt" as const]),
   ]);
   // v1 자동 입력의 후보도 표시해야 기존 실행 배정을 보존할 수 있다.
-  if (previous.inputBindingVersion === 1 && edges.some(edge => edge.to === cardId && !edge.comfyInput))
+  if (previous.inputBindingVersion === 1 && edges.some(edge => edge.to === cardId && edge.role !== "set" && !edge.comfyInput))
     for (const slot of slots) inputRoles[slot.key] = "multimodal";
   const cfg = { ...previous, inputBindingVersion: 2, inputRoles,
     paramExposed: (previous.paramExposed || []).filter(key => !inputRoles[key]),
@@ -239,6 +258,7 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
   const converted: SceneEdge[] = [];
   for (const resolved of incoming) {
     const edge = edges.find(item => item.id === resolved.id)!;
+    if (edge.role === "set" || map.get(resolved.from)?.kind === "set") { converted.push(edge); continue; }
     if (previous.inputBindingVersion === 1) {
       if (edge.comfyInput && textKeys.includes(edge.comfyInput)) { converted.push(edge); continue; }
       const automatic = { ...edge, role: "ref" as const };
@@ -348,6 +368,7 @@ export function comfyMediaAssignment(
     }
   };
   for (const { s, e } of srcs) {
+    if (e.role === "set" || s.kind === "set") continue;
     const port = ports.find(item => item.key === e.comfyInput);
     if (bound && (port?.type === "text" || (v2 && e.comfyInput && cfg?.inputRoles?.[e.comfyInput] === "prompt"))) continue;
     const before = out.length;
@@ -523,6 +544,7 @@ export function prepareSceneComfyInputs(
     const seen = new Set<string>();
     const resolvedEdges = resolvePortEdges(map, edges);
     for (const edge of edges.filter(item => item.to === cardId)) {
+      if (edge.role === "set" && map.get(edge.from)?.kind === "set") continue;
       const port = ports.find(item => item.key === (edge.comfyInput ?? ""));
       if ((edge.comfyInput !== undefined && !isComfyInputKey(edge.comfyInput)) || (edge.comfySourceIndex !== undefined && !isComfySourceIndex(edge.comfySourceIndex)))
         throw new Error("입력 선의 목적이나 항목 번호가 잘못되었습니다 — 다시 연결하세요");
@@ -580,8 +602,10 @@ export function prepareSceneComfyInputs(
       } else if (copiedParamValues[key] === undefined && input.value === undefined) throw new Error(`값 입력 필요: ${key}`);
     }
   }
+  const destination = comfySetDestination(cardId, cards, edges);
   return {
     media: assignment.media,
+    ...(destination ? { destination } : {}),
     drivenParamValues: copiedParamValues,
     textParamKeys,
     inputFingerprint: inputGraphFingerprint(

@@ -72,6 +72,7 @@ import {
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
   comfyTextKeys,
+  comfyPortDelta,
   comfyConnectionReason,
   buildEdgeGeometry,
   buildWireTraceGeometry,
@@ -239,6 +240,7 @@ const laneSlots = (card: SceneCard): ScenePortLane[] =>
       ? ["ref", "text"]
       : ["ref"];
 const laneDelta = (lane: ScenePortLane, card: SceneCard) => {
+  if (card.kind === "comfy" && lane === "set") return comfyPortDelta(card, "$set");
   const slots = laneSlots(card);
   const n = slots.length;
   if (n <= 1) return 0;

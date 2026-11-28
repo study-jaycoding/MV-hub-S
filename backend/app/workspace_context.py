@@ -63,6 +63,21 @@ def workspace_columns(value: Any = None) -> tuple[str, str | None, str | None]:
     return context["scope"], context["id"], context["name"]
 
 
+def require_matching_project_workspace(pid: str, workspace, *, get_project, allow_unknown=False) -> None:
+    """공용 프로젝트–실행 공간 검사. 옛 Comfy 요청의 unknown은 불일치로 추정하지 않는다."""
+    from fastapi import HTTPException
+
+    project = get_project(pid)
+    if not project:
+        raise HTTPException(400, "없는 프로젝트에는 생성할 수 없습니다")
+    context = normalize_workspace_context(workspace)
+    if project.get("workspace_scope") != "team" or (allow_unknown and context["scope"] == "unknown"):
+        return
+    if context["scope"] != "team" or context["id"] != project.get("workspace_id"):
+        raise HTTPException(409, "현재 워크스페이스와 프로젝트 워크스페이스가 다릅니다",
+                            headers={"X-MVHub-Submission": "not-started"})
+
+
 def validated_team_workspace(workspace, account_email: str, *, auth_enabled: bool,
                              list_workspace_registry, get_registry_workspace):
     """Higgsfield와 Comfy가 공유하는 팀 등록부 검사. unknown 정책은 호출자가 정한다."""

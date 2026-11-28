@@ -15,6 +15,27 @@ import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
 
+it("set_destination_is_frozen_and_fingerprinted", () => {
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "A, a, B", folder: { projectId: "p", path: " shots\\one// ", projectName: "P" } } }];
+  const edges = [{ id: "e", from: "s", to: "c", role: "set" as const }];
+  const first = prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
+  expect(first.destination).toEqual({ project_id: "p", folder_path: "shots/one", tags: ["A", "B"] });
+  cards[1].setCfg!.tagsText = "changed";
+  const second = prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
+  expect(second.inputFingerprint).not.toBe(first.inputFingerprint);
+  expect(first.destination?.tags).toEqual(["A", "B"]);
+  const scene = { id: "s", name: "s", cards, edges } as Scene;
+  const fp = comfySceneFingerprints(scene, "c");
+  cards[1].setCfg!.tagsText = "again";
+  expect(comfySceneFingerprints(scene, "c")?.inputFp).not.toBe(fp?.inputFp);
+  cards[1].setCfg!.tagsText = "A, a, B";
+  cards.push({ id: "last-folder", kind: "set", x: 0, y: 30, setCfg: { tagsText: "b, C", folder: { projectId: "last", path: "last" } } },
+    { id: "tags-only", kind: "set", x: 0, y: 40, setCfg: { tagsText: "c, D" } });
+  edges.push({ id: "e2", from: "last-folder", to: "c", role: "set" }, { id: "e3", from: "tags-only", to: "c", role: "set" });
+  expect(prepareSceneComfyInputs("c", {}, cards, edges, {}, {}).destination).toEqual({ project_id: "last", folder_path: "last", tags: ["A", "B", "C", "D"] });
+});
+
 it("2D fills cut physical group holes before append and blocks missing cut STRING/media values", () => {
   const f = cutFixture(), cfg = f.card.comfyCfg!;
   cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.prompt"];

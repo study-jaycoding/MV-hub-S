@@ -138,6 +138,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       },
       inputs,
       elapsed_seconds: opts?.elapsedSeconds ?? null,
+      ...(opts?.inputSnapshot?.destination ? structuredClone(opts.inputSnapshot.destination) : {}),
     });
     if (!isOperationCurrent() || sceneIdRef.current !== sid) return { saved: res.saved.length, failed: 0 }; // 원래 요청의 저장 성공은 유지하고 현재 화면에는 적용하지 않는다.
     if (opts?.isInputCurrent && !opts.isInputCurrent()) return { saved: res.saved.length, failed: 0 };

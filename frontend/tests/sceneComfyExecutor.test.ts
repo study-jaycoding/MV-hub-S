@@ -20,6 +20,26 @@ afterEach(async () => {
   setHubFeatures([]); setAccountScope("");
 });
 
+it("blocks_set_without_destination_capability", async () => {
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    { id: "s", kind: "set", x: 0, y: 0 }];
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  await expect(executeSceneComfy({ cardId: "c", cards, edges: [{ id: "e", from: "s", to: "c", role: "set" }], genData: {}, refParents: {}, varySeed: false }, { run })).rejects.toThrow("SET");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("set_destination_is_frozen_and_fingerprinted", async () => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "start" } }];
+  const run = vi.fn(async () => { cards[1].setCfg!.tagsText = "changed"; return { outputs: [], prompt_id: "fake" }; });
+  const result = await executeSceneComfy({ cardId: "c", cards, edges: [{ id: "e", from: "s", to: "c", role: "set" }], genData: {}, refParents: {}, varySeed: false }, { run });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(args[6]?.destination).toEqual({ project_id: null, folder_path: null, tags: ["start"] });
+  expect(result.inputSnapshot.destination?.tags).toEqual(["start"]);
+  expect(result.superseded).toBe(true);
+});
+
 it("3A combined cuts, workspace and only manual edited keys share one request", async () => {
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
   const f = cutFixture(), cfg = f.card.comfyCfg!;

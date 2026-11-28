@@ -123,6 +123,9 @@ export function planAutoConnections(
   const hasRender = others.some((card) => card.kind === "render");
   const layer = (card: SceneCard) => layerOf(card, hasRender);
 
+  for (const source of others.filter(card => card.kind === "set"))
+    for (const target of others.filter(card => card.kind === "comfy")) add(source, target);
+
   // ① 텍스트를 뺀 카드끼리 층 규칙.
   for (const source of others) {
     const candidates = others.filter((target) => layer(target) > layer(source) && ok(source, target));
