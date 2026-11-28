@@ -75,7 +75,7 @@ def test_set_destination_validation_and_request_conflict(admission):
                 folder_path=" shots\\one// ", tags='["A", "a", " B "]')
     first = comfy.run(**args)
     assert comfy.run(**{**args, "folder_path": "shots/one", "tags": '["A","B"]'}) == first
-    for change in ({"folder_path": "shots/two"}, {"tags": '["C"]'}):
+    for change in ({"folder_path": "shots/two"}, {"tags": '["C"]'}, {"project_from_set": "false"}):
         with pytest.raises(HTTPException) as error:
             comfy.run(**{**args, **change})
         assert error.value.status_code == 409

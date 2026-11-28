@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
-import { buildEdgeGeometry, comfyInputPorts, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges, comfyMultimodalCandidates, comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+import { buildEdgeGeometry, comfyInputPorts, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges, comfyMultimodalCandidates, comfyInputPromptTextOf, comfyConnectionReason } from "../src/lib/sceneEdges";
 import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { cleanSceneComfyBindings, exportSceneText, parseSceneImport, readStoredScene, saveScenes, listPersistedScenes, mergeScenesFromBackup, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
@@ -58,6 +58,19 @@ it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", ver
   const pasted = pasteSceneClipboard([], [], clipboard, () => `set-copy-${++id}`);
   expect(pasted.edges).toHaveLength(2);
   expect(pasted.edges.every(e => e.role === "set" && e.comfyInput === undefined)).toBe(true);
+});
+
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry rejects non-SET on the SET port v%s", version => {
+  const c = target(true); c.comfyCfg!.inputBindingVersion = version;
+  if (version === 2) c.comfyCfg!.inputRoles = {};
+  const ref: SceneCard = { id: "r", kind: "reference", x: 0, y: 0 };
+  const s: SceneCard = { id: "s", kind: "set", x: 0, y: 0 };
+  const cards = [c, ref, s], byId = new Map(cards.map(card => [card.id, card]));
+  expect(comfyConnectionReason(ref, c, byId, [], "$set")).toBeTruthy();
+  expect(applyCanvasEdit({ cards, edges: [], groups: [] }, { type: "connectCards", pairs: [["r", "c"]], comfyInput: "$set" }, {})).toBeNull();
+  expect(comfyConnectionReason(s, c, byId, [], "$set")).toBeUndefined();
+  expect(applyCanvasEdit({ cards, edges: [], groups: [] }, { type: "connectCards", pairs: [["s", "c"]], comfyInput: "$set" }, {})!.snapshot.edges[0]).toMatchObject({ role: "set" });
+  if (version === undefined) expect(applyCanvasEdit({ cards, edges: [], groups: [] }, { type: "connectCards", pairs: [["r", "c"]], comfyInput: "" }, {})!.snapshot.edges).toHaveLength(1);
 });
 
 it("migrate_v1_keeps_set_edges", () => {

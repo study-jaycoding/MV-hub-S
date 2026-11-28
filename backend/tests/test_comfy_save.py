@@ -14,6 +14,65 @@ import pytest
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize("path", ["browser", "auto", "restart"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_set_destination_survives_all_save_paths_fallback_project(h, monkeypatch, path, empty):
+    from app import repo
+    from app.routers import comfy
+    from test_comfy_canvas_runs import descriptor, start, restart, resolve
+    project = repo.create_project("Current project", workspace={"scope": "team", "id": "other", "name": "Other"})
+    h.successful()
+    args = dict(project_id=project["id"], project_from_set="false", folder_path="",
+                tags="[]" if empty else '["start"]', workspace='{"scope":"personal"}')
+    attempt = descriptor()
+    create = repo.create_comfy_generation
+    if path == "restart":
+        def fail(**kwargs):
+            raise RuntimeError("synthetic save failure")
+        monkeypatch.setattr(repo, "create_comfy_generation", fail)
+    if path == "browser":
+        comfy.run(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                  param_values="{}", media_meta="[]", media=[], **args)
+    else:
+        start(h, attempt, **args)
+    h.drain()
+    if path == "auto":
+        gid = resolve(h, attempt)["outputs"][0]["generation_id"]
+    else:
+        if path == "restart":
+            restart(h)
+            resolve(h, attempt)
+            monkeypatch.setattr(repo, "create_comfy_generation", create)
+        output = h.rows()[0]["outputs"][0]
+        req = comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(url="/media/" + output["rel"], kind="image")],
+                                    project_id="changed", tags=["changed"])
+        gid = comfy.save_to_library(req, h.request())["saved"][0]["generation_id"]
+    row = repo.get_generation(gid)
+    assert row["project_id"] == project["id"]
+    assert row["tags"] == ([] if empty else ["start"])
+    assert h.mocks["submit"].call_count == 1
+
+
+def test_browser_save_tags_use_set_destination_validation(h, monkeypatch):
+    from fastapi import HTTPException
+    from unittest.mock import Mock
+    from app.routers import comfy
+    h.successful()
+    job = h.start()
+    h.drain()
+    url = comfy.run_status(job, h.request())["outputs"][0]["url"]
+    for tag in ("bad\nname", "bad\x00name", "bad\x7fname"):
+        with pytest.raises(HTTPException) as error:
+            comfy.save_to_library(comfy.SaveToLibraryReq(
+                outputs=[comfy.ComfyOutputItem(url=url, kind="image")], tags=[tag]), h.request())
+        assert error.value.status_code == 400
+    save = Mock(wraps=comfy.comfy_save.save_output)
+    monkeypatch.setattr(comfy.comfy_save, "save_output", save)
+    comfy.save_to_library(comfy.SaveToLibraryReq(
+        outputs=[comfy.ComfyOutputItem(url=url, kind="image")], tags=[" A ", "a", "", " B "]), h.request())
+    assert save.call_args.kwargs["tags"] == ["A", "B"]
+
+
 @pytest.mark.parametrize("failure", ["deleted", "permission", "workspace"])
 def test_set_destination_survives_all_save_paths_rechecks_project(h, monkeypatch, failure):
     import json

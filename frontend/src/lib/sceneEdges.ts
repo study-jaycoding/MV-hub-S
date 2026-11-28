@@ -638,6 +638,7 @@ export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<stri
 }
 
 export function comfyConnectionReason(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
+  if (to.kind === "comfy" && key === COMFY_SET_PLACEHOLDER && from.kind !== "set") return "SET 입력점에는 SET 카드만 연결할 수 있습니다";
   if (to.kind !== "comfy" || !comfyBound(to.comfyCfg) || selectComfyInput(from, to, cards, edges, key) !== undefined) return;
   const port = comfyInputPorts(to.comfyCfg).find(item => item.key === key);
   return port?.reason || "연결할 수 없습니다 — 역할·입력 종류·중복을 확인하고 Prompt가 여러 개면 목적 점을 고르세요";

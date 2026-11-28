@@ -43,7 +43,7 @@ def restart(h):
 def test_set_destination_validation_and_request_conflict(h):
     attempt = descriptor()
     start(h, attempt, folder_path="shots/one", tags='["A"]')
-    for change in ({"folder_path": "shots/two"}, {"tags": '["B"]'}):
+    for change in ({"folder_path": "shots/two"}, {"tags": '["B"]'}, {"project_from_set": "false"}):
         with pytest.raises(HTTPException) as error:
             start(h, attempt, **{"folder_path": "shots/one", "tags": '["A"]', **change})
         assert error.value.status_code == 409

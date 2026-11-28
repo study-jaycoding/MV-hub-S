@@ -55,16 +55,18 @@ export interface PreparedSceneComfyInputs {
 
 export interface ComfySetDestination {
   project_id: string | null;
+  project_from_set?: boolean; // false면 SET 대신 실행 시작 프로젝트를 썼으므로 공간 일치 검사에서 제외한다.
   folder_path: string | null;
   tags: string[];
 }
 
-export function comfySetDestination(cardId: string, cards: SceneCard[], edges: SceneEdge[]): ComfySetDestination | undefined {
+export function comfySetDestination(cardId: string, cards: SceneCard[], edges: SceneEdge[], projectId?: string): ComfySetDestination | undefined {
   const map = new Map(cards.map(card => [card.id, card]));
   const resolved = resolvePortEdges(map, edges);
   if (!resolved.some(edge => edge.to === cardId && map.get(edge.from)?.kind === "set")) return;
   const assignment = collectSceneGenerationAssignment(cardId, map, resolved);
-  return { project_id: assignment?.projectId || null,
+  return { project_id: assignment?.projectId || projectId || null,
+    ...(!assignment?.projectId && projectId ? { project_from_set: false } : {}),
     folder_path: assignment?.folderPath?.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "") || null,
     tags: [...(assignment?.tags || [])] };
 }

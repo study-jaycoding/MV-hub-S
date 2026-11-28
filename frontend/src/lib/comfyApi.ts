@@ -253,6 +253,7 @@ export const comfyApi = {
       if (context.destination) {
         fd.append("folder_path", context.destination.folder_path ?? "");
         fd.append("tags", JSON.stringify(context.destination.tags));
+        if (context.destination.project_from_set === false) fd.append("project_from_set", "false");
       }
     }
     fd.append("media_meta", JSON.stringify((media ?? []).map((m) => ({ type: m.type,

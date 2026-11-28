@@ -69,6 +69,25 @@ def test_set_destination_capability(h):
     assert "comfy_set_destination_v1" in auth.auth_config()["features"]
 
 
+def test_set_destination_validation_and_request_conflict_fallback_project(h):
+    import pytest
+    from fastapi import HTTPException
+    from app import repo
+    project = repo.create_project("Current project", workspace={"scope": "team", "id": "other", "name": "Other"})
+    args = dict(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                param_values="{}", media_meta="[]", media=[], project_id=project["id"],
+                folder_path="", tags="[]", workspace='{"scope":"personal"}')
+    job = comfy.run(**args, project_from_set="false")["job_id"]
+    assert comfy._RUN_JOBS[job]["set_destination"] == {
+        "project_id": project["id"], "folder_path": None, "tags": [], "project_from_set": False}
+    with pytest.raises(HTTPException) as mismatch:
+        comfy.run(**args, project_from_set="true")
+    assert mismatch.value.status_code == 409
+    with pytest.raises(HTTPException) as malformed:
+        comfy.run(**args, project_from_set="invalid")
+    assert malformed.value.status_code == 400
+
+
 def test_set_destination_validation_and_request_conflict_write_permission(h, monkeypatch):
     import pytest
     from dataclasses import replace

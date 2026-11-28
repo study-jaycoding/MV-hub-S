@@ -189,7 +189,7 @@ export async function executeSceneComfy(
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
     paramExposed: [...(startCfg.paramExposed || [])],
     inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
-    destination: comfySetDestination(options.cardId, options.cards, options.edges),
+    destination: comfySetDestination(options.cardId, options.cards, options.edges, options.projectId),
   } };
   const deps = { ...defaultDependencies, ...dependencies };
   const durable = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
@@ -214,7 +214,7 @@ export async function executeSceneComfy(
   };
   const card = options.cards.find((candidate) => candidate.id === options.cardId);
   const destination = options.configSnapshot?.destination;
-  if (options.configSnapshot && JSON.stringify(destination) !== JSON.stringify(comfySetDestination(options.cardId, options.cards, options.edges)))
+  if (options.configSnapshot && JSON.stringify(destination) !== JSON.stringify(comfySetDestination(options.cardId, options.cards, options.edges, options.projectId)))
     throw new SceneComfyRunSupersededError();
   if ((destination || comfySetDestination(options.cardId, options.cards, options.edges)) && !hubHasFeature(COMFY_SET_DESTINATION_FEATURE))
     throw new Error("이 허브는 Comfy SET 목적지를 지원하지 않습니다 — 허브를 업데이트하세요");

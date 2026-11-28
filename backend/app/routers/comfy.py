@@ -199,7 +199,8 @@ def _require_set_destination(destination: dict, workspace, identity: _ComfyIdent
         if request is None:
             raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
         require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
-    require_matching_project_workspace(pid, workspace, get_project=repo.get_project, allow_unknown=True)
+    if destination.get("project_from_set") is not False:
+        require_matching_project_workspace(pid, workspace, get_project=repo.get_project, allow_unknown=True)
 
 
 class CanvasResolveReq(BaseModel):
@@ -2136,6 +2137,7 @@ def run(
     comfy_edited_keys: Annotated[str, Form()] = "[]",
     folder_path: Annotated[Optional[str], Form()] = None,
     tags: Annotated[Optional[str], Form()] = None,
+    project_from_set: Annotated[str, Form()] = "true",
 ):
     """Comfy 노드 실행 '시작' — 실제 제출/폴링/다운로드는 백그라운드 스레드에서 처리하고 즉시 job_id 반환.
     (긴 HTTP 연결을 붙잡지 않아 배치 병렬 시 연결 끊김='Failed to fetch' 오판을 없앤다.)
@@ -2155,11 +2157,15 @@ def run(
         pid = (project_id or "").strip() or None
         destination = None
         if folder_path is not None or tags is not None:
+            if project_from_set not in ("true", "false"):
+                raise HTTPException(400, "project_from_set 형식이 아닙니다")
             try:
                 parsed_tags = json.loads(tags) if tags is not None else []
             except (ValueError, TypeError):
                 raise HTTPException(400, "tags 형식이 아닙니다") from None
             destination = _set_destination(pid, folder_path, parsed_tags)
+            if project_from_set == "false":
+                destination["project_from_set"] = False
         if destination is None and pid and AUTH_ENABLED:
             require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
         try:
@@ -2685,6 +2691,7 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     힉스필드 생성물과 구분(generator='comfy', job_id 없음). 텍스트 출력은 제외.
     멱등: 같은 출력 파일(asset.file_path)이 이미 저장돼 있으면 그 gen 을 재사용(중복 방지)."""
     creator_uid = identity.creator_uid
+    tags = _set_destination(None, None, req.tags or [])["tags"]
     # 전체 배치를 먼저 대조한다. scope는 신규 파일의 계정/기기 소유 경계일 뿐 파일 존재 증명이 아니다.
     for output in req.outputs:
         if output.kind not in ("image", "video"):
@@ -2763,7 +2770,7 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
                 url=o.url, kind=actual_kind, record=row, output=output,
                 creator_uid=creator_uid, prompt=prompt, params=params, references=ref_dicts,
                 project_id=actual_project, folder_path=req.folder_path,
-                tags=req.tags,
+                tags=tags,
                 can_view_source=lambda sgid: bool(source_gens.get(sgid)) and can_view_generation_with_member_projects(request, source_gens[sgid], member_projects),
                 archive_output=lambda url, kind, project, expected: _archive_output(
                     url, kind, identity, project_id=project,

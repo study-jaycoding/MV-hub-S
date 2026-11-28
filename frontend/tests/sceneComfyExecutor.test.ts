@@ -40,6 +40,20 @@ it("set_destination_is_frozen_and_fingerprinted", async () => {
   expect(result.superseded).toBe(true);
 });
 
+it("set_destination_is_frozen_and_fingerprinted falls back to the starting project", async () => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "start" } }];
+  const options = { cardId: "c", cards, edges: [{ id: "e", from: "s", to: "c", role: "set" as const }],
+    genData: {}, refParents: {}, varySeed: false, projectId: "P" };
+  const run = vi.fn(async () => { options.projectId = "changed"; return { outputs: [], prompt_id: "fake" }; });
+  const result = await executeSceneComfy(options, { run });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(args[3]).toBe("P");
+  expect(args[6]?.destination).toEqual({ project_id: "P", folder_path: null, tags: ["start"], project_from_set: false });
+  expect(result.inputSnapshot.destination).toEqual(args[6]?.destination);
+});
+
 it("3A combined cuts, workspace and only manual edited keys share one request", async () => {
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
   const f = cutFixture(), cfg = f.card.comfyCfg!;

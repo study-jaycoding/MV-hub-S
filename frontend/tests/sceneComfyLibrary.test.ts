@@ -63,6 +63,9 @@ it("test_set_destination_survives_all_save_paths", async () => {
   opts.inputSnapshot!.destination = { project_id: null, folder_path: null, tags: [] };
   await saveSceneComfyToLibrary("c", opts, state);
   expect(save.mock.calls[1][0]).toMatchObject({ project_id: null, folder_path: null, tags: [] });
+  opts.inputSnapshot!.destination = { project_id: "P", folder_path: null, tags: ["start"], project_from_set: false };
+  await saveSceneComfyToLibrary("c", opts, state);
+  expect(save.mock.calls[2][0]).toMatchObject({ project_id: "P", folder_path: null, tags: ["start"] });
 });
 
 it("C1 Option이 아닌 model.prompt의 수동 저장과 실행 스냅샷 프롬프트가 같다", async () => {

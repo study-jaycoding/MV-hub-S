@@ -143,7 +143,7 @@ const changed = vi.fn();
 const initial: SceneCard[] = [{ id: "other", kind: "generation", x: 0, y: 0, prompt: "before" },
   { id: "comfy", kind: "comfy", x: 0, y: 1, genId: "old", genIds: ["old"], comfyCfg: { content: "workflow", paramValues: { seed: 1 }, outputs: [] } }];
 const initialEdges: SceneEdge[] = [{ id: "comfy-other", from: "comfy", to: "other" }];
-function Harness({ sceneId, chain = false, start }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] } }) {
+function Harness({ sceneId, chain = false, start, projectId }: { sceneId: string; chain?: boolean; start?: { cards: SceneCard[]; edges: SceneEdge[] }; projectId?: string }) {
   const fixture = useRef(start ?? { cards: chain ? [...initial, { id: "second", kind: "comfy", x: 100, y: 0, comfyCfg: { content: "second" } } as SceneCard] : initial,
     edges: chain ? [{ id: "comfy-second", from: "comfy", to: "second" }, { id: "second-other", from: "second", to: "other" }] : initialEdges });
   const [cards, setCards] = useState(fixture.current.cards);
@@ -161,7 +161,7 @@ function Harness({ sceneId, chain = false, start }: { sceneId: string; chain?: b
   liveCardsRef = cardsRef;
   const commitDocument = session.commit;
   const currentSession = session;
-  execution = useSceneComfyExecution({ sceneIdRef, cardsRef, edgesRef, genDataRef: useRef({}), refParents: {},
+  execution = useSceneComfyExecution({ sceneIdRef, cardsRef, edgesRef, genDataRef: useRef({}), refParents: {}, projectId,
     flushPending: () => { currentSession.flush(); }, commitDocument, isDocumentCurrent: () => currentSession.snapshot() !== undefined,
     saveComfyToLibrary: async () => ({ saved: 0, failed: 0 }),
     onRenderCardRuns: renderRuns });
@@ -203,15 +203,44 @@ it.each([1, 2])("set_destination_is_frozen_and_fingerprinted batch %s", async ba
     const c: SceneCard = { id: "comfy", kind: "comfy", x: 300, y: 0, batchCount,
       comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } };
     const s: SceneCard = { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "start" } };
-    act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [c, s], edges: [{ id: "set", from: "s", to: "comfy", role: "set" }] }} />));
+    act(() => root.render(<Harness sceneId="comfy-session-a" projectId="P" start={{ cards: [c, s], edges: [{ id: "set", from: "s", to: "comfy", role: "set" }] }} />));
     const release: Array<(result: Awaited<ReturnType<typeof comfyApi.run>>) => void> = [];
     apiRun.mockImplementation(() => new Promise(resolve => release.push(resolve)));
     let pending!: Promise<boolean>;
     await act(async () => { pending = execution.runComfy("comfy"); });
     expect(apiRun).toHaveBeenCalledTimes(batchCount);
+    act(() => root.render(<Harness sceneId="comfy-session-a" projectId="changed" />));
     liveCardsRef.current.find(card => card.id === "s")!.setCfg!.tagsText = "changed";
     await act(async () => { for (const done of release) done({ outputs: [], prompt_id: "fake" }); await pending; });
-    for (const args of apiRun.mock.calls) expect(args[6].destination).toEqual({ project_id: null, folder_path: null, tags: ["start"] });
+    for (const args of apiRun.mock.calls) {
+      expect(args[3]).toBe("P");
+      expect(args[6].destination).toEqual({ project_id: "P", folder_path: null, tags: ["start"], project_from_set: false });
+    }
+  } finally { setHubFeatures([]); }
+});
+
+it("set_destination_is_frozen_and_fingerprinted chain keeps the starting project after a project switch", async () => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  try {
+    const c: SceneCard = { id: "comfy", kind: "comfy", x: 300, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } };
+    const second: SceneCard = { ...c, id: "second", x: 600 };
+    const s: SceneCard = { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "start" } };
+    const g: SceneCard = { id: "other", kind: "generation", x: 900, y: 0 };
+    const edges: SceneEdge[] = [{ id: "s1", from: "s", to: "comfy", role: "set" }, { id: "s2", from: "s", to: "second", role: "set" },
+      { id: "c1", from: "comfy", to: "second" }, { id: "c2", from: "second", to: "other" }];
+    act(() => root.render(<Harness sceneId="comfy-session-a" projectId="P" start={{ cards: [c, second, s, g], edges }} />));
+    let release!: (result: Awaited<ReturnType<typeof comfyApi.run>>) => void;
+    apiRun.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValue({ outputs: [], prompt_id: "second" });
+    let pending!: Promise<void>;
+    await act(async () => { pending = execution.orchestrateGenerate("other"); });
+    expect(apiRun).toHaveBeenCalledTimes(1);
+    act(() => root.render(<Harness sceneId="comfy-session-a" projectId="changed" />));
+    await act(async () => { release({ outputs: [], prompt_id: "first" }); await pending; });
+    expect(apiRun).toHaveBeenCalledTimes(2);
+    for (const args of apiRun.mock.calls) {
+      expect(args[3]).toBe("P");
+      expect(args[6].destination).toEqual({ project_id: "P", folder_path: null, tags: ["start"], project_from_set: false });
+    }
   } finally { setHubFeatures([]); }
 });
 

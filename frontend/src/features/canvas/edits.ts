@@ -131,6 +131,7 @@ export function applyCanvasEdit(
         const source = byId.get(from), target = byId.get(to);
         if (!source || !target || !canConnect(source, target, byId, [...edges, ...additions])) continue;
         const set = target.kind === "comfy" && source.kind === "set";
+        if (target.kind === "comfy" && command.comfyInput === "$set" && !set) continue;
         if (set && command.comfyInput !== undefined && command.comfyInput !== "$set") continue;
         const bound = target.kind === "comfy" && !set && comfyBound(target.comfyCfg);
         if (target.comfyCfg?.inputBindingVersion === 2 && command.comfySourceIndex !== undefined) continue;

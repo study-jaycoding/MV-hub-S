@@ -21,6 +21,19 @@ it("blocks_set_without_destination_capability", async () => {
   const legacy = (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].body as FormData;
   expect(legacy.has("folder_path")).toBe(false); expect(legacy.has("tags")).toBe(false);
 });
+it("set_destination_is_frozen_and_fingerprinted sends the fallback project separately from its SET origin", async () => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ outputs: [], prompt_id: "fake" })));
+  vi.stubGlobal("fetch", fetcher);
+  await comfyApi.run("{}", {}, [], "changed", undefined, undefined, {
+    workspace: { scope: "personal", id: null, name: null }, editedKeys: [],
+    destination: { project_id: "P", folder_path: null, tags: ["start"], project_from_set: false },
+  });
+  const form = (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+  expect(form.get("project_id")).toBe("P");
+  expect(form.get("project_from_set")).toBe("false");
+});
+
 it("resolve와 반복 ACK가 백엔드 필드 이름과 linked 응답을 보존한다", async () => {
   const result: ComfyCanvasResolution = { attempt_id: "attempt", state: "saved", result_revision: 7,
     outputs: [{ output_key: "text:1", kind: "text", text: "hello", state: "text" }], origin: { hub_id: "hub", device_id: "pc" } };

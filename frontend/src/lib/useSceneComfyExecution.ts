@@ -377,7 +377,7 @@ export function useSceneComfyExecution({
       const sceneId = sceneIdRef.current;
       const runningScope = comfyRunningScope(getAccountNamespace(), sceneId);
       const configSnapshot: SceneComfyConfigSnapshot = {
-        destination: comfySetDestination(cardId, cardsRef.current, edgesRef.current),
+        destination: comfySetDestination(cardId, cardsRef.current, edgesRef.current, projectId),
         workspace: capturedWorkspace,
         name: card.comfyCfg.name,
         inputBindingVersion: card.comfyCfg.inputBindingVersion,
@@ -563,7 +563,7 @@ export function useSceneComfyExecution({
           card.comfyCfg?.content
         ) {
           configSnapshots.set(card.id, {
-            destination: comfySetDestination(card.id, cardsRef.current, edgesRef.current),
+            destination: comfySetDestination(card.id, cardsRef.current, edgesRef.current, projectId),
             workspace: capturedWorkspace,
             name: card.comfyCfg.name,
             inputBindingVersion: card.comfyCfg.inputBindingVersion,
