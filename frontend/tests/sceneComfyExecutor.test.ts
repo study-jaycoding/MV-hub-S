@@ -77,6 +77,35 @@ it.each([100, 101, "control"])("set_tags_reject_total_over_100_and_controls_befo
   }
 });
 
+it.each([
+  ["success", 101], ["success", "control"], ["failure", 101], ["failure", "control"], ["failure", "unchanged"],
+] as const)("set_tag_edits_during_run_do_not_replace_outcome_with_validation_error (%s, %s)", async (outcome, edit) => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0,
+    comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    ...Array.from({ length: 4 }, (_, group): SceneCard => ({ id: `s${group}`, kind: "set", x: 0, y: group * 100,
+      setCfg: { tagsText: Array.from({ length: group === 3 ? 4 : 32 }, (_, index) => `tag-${group * 32 + index}`).join(",") } }))];
+  const edges: SceneEdge[] = cards.slice(1).map(source => ({ id: source.id, from: source.id, to: "c", role: "set" }));
+  const outputs = [{ kind: "text" as const, text: "completed" }];
+  let finish!: (value: { outputs: typeof outputs; prompt_id: string }) => void;
+  let fail!: (error: Error) => void;
+  const run = vi.fn(() => new Promise<{ outputs: typeof outputs; prompt_id: string }>((resolve, reject) => { finish = resolve; fail = reject; }));
+  const pending = executeSceneComfy({ cardId: "c", cards, edges, genData: {}, refParents: {}, varySeed: false }, { run });
+  expect(run).toHaveBeenCalledOnce();
+  if (edit !== "unchanged") cards[4].setCfg!.tagsText = edit === 101 ? "tag-96,tag-97,tag-98,tag-99,tag-100" : "bad\ttag";
+  if (outcome === "success") {
+    finish({ outputs, prompt_id: "fake" });
+    const result = await pending;
+    expect(result.outputs).toEqual(outputs); expect(result.superseded).toBe(true);
+    expect(result.inputSnapshot.destination?.tags).toHaveLength(100);
+  } else {
+    const error = new Error("original run failure");
+    fail(error);
+    if (edit === "unchanged") await expect(pending).rejects.toBe(error);
+    else await expect(pending).rejects.toBeInstanceOf(SceneComfyRunSupersededError);
+  }
+});
+
 it("blocks_set_without_destination_capability", async () => {
   const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
     { id: "s", kind: "set", x: 0, y: 0 }];

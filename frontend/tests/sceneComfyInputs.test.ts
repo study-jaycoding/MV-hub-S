@@ -15,15 +15,19 @@ import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
 
-it.each([100, 101, "control"])("set_tags_reject_total_over_100_and_controls_before_fetch (%s)", count => {
+it.each([100, 101, "control"])("set_tag_snapshots_preserve_invalid_edits_for_current_input_comparison (%s)", count => {
   const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0,
     comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
     ...Array.from({ length: 4 }, (_, group): SceneCard => ({ id: `s${group}`, kind: "set", x: 0, y: group * 100,
       setCfg: { tagsText: count === "control" ? "bad\u0001tag" : Array.from({ length: group === 3 ? count - 96 : 32 }, (_, index) => `tag-${group * 32 + index}`).join(",") } }))];
   const edges = cards.slice(1).map(source => ({ id: source.id, from: source.id, to: "c", role: "set" as const }));
   const prepare = () => prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
-  if (count === 100) expect(prepare().destination?.tags).toHaveLength(100);
-  else expect(prepare).toThrow(count === 101 ? "100개" : "제어 문자");
+  // A10 검사는 제출 전에만 한다. 입력 재확인은 잘못된 태그도 보존해 지문 차이로 판정한다.
+  const prepared = prepare();
+  expect(prepared.destination?.tags).toHaveLength(typeof count === "number" ? count : 1);
+  if (count === "control") expect(prepared.destination?.tags).toEqual(["bad\u0001tag"]);
+  cards[1].setCfg!.tagsText = "changed";
+  expect(prepare().inputFingerprint).not.toBe(prepared.inputFingerprint);
 });
 
 it("set_destination_is_frozen_and_fingerprinted", () => {
