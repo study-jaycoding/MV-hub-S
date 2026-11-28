@@ -203,11 +203,14 @@ it.each(["account", "connection"])("usage lifecycle checks %s again before a sch
   expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);
 });
 
-it("usage display explains another device and never refreshes legacy or non-Comfy results", async () => {
-  const unknown = { ...run, credit: { ...partial.credit, state: "unknown", amount: null, by_model: [], reason: "other_device" } };
+it.each([
+  ["other_device", "확인 못 함 — 다른 PC 결과"],
+  ["changed", "확인 못 함 — 조회 중 내역이 바뀌어 다음 회차에 다시 확인"],
+])("usage display explains %s and never refreshes legacy or non-Comfy results", async (reason, message) => {
+  const unknown = { ...run, credit: { ...partial.credit, state: "unknown", amount: null, by_model: [], reason } };
   vi.mocked(comfyApi.usageRefresh).mockResolvedValue({ comfy_run: unknown, next_refresh_in: null } as never);
   await act(async () => show());
-  expect(container.textContent).toContain("확인 못 함 — 다른 PC 결과");
+  expect(container.textContent).toContain(message);
   expect(container.textContent).not.toContain("...");
   show(gen({ params: {} })); show(gen({ model: "other", params: {} }));
   expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);

@@ -33,7 +33,7 @@ def public_credit(value: dict) -> dict:
             "usage_lookup_disabled", "usage_lookup_not_available", "origin_missing", "database_changed",
             "account_mismatch", "other_device", "key_source_changed", "credential_changed", "no_credential",
             "auth_rejected", "http_error", "timeout", "malformed", "too_many_pages", "redirect_blocked",
-            "connection_error", "no_events", "partial", "local_no_api_nodes",
+            "connection_error", "changed", "no_events", "partial", "local_no_api_nodes",
         } else "usage_lookup_not_available",
         "amount": amount if finite_amount(amount) else None,
         "by_model": [{"model": public_model(row.get("model"), {}) if row.get("model") != "모름" else "모름",

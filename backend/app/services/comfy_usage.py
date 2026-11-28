@@ -87,14 +87,15 @@ def lookup(key: str, prompt_id: str, start: float, origin: dict) -> dict:
             for field in ("page", "limit", "total", "totalPages"):
                 if type(data.get(field)) is not int or data[field] < (1 if field in ("page", "limit") else 0):
                     raise UsageError("malformed")
-            if data["totalPages"] > 20:
-                raise UsageError("too_many_pages")
             current = (data["totalPages"], data["total"], data["limit"])
             if (data["page"] != page or data["limit"] != 100 or
-                    (pagination is not None and pagination != current) or
                     (data["totalPages"] == 0 and (data["total"] != 0 or data["events"])) or
                     len(data["events"]) > 100):
                 raise UsageError("malformed")
+            if pagination is not None and pagination[:2] != current[:2]:
+                raise UsageError("changed")
+            if data["totalPages"] > 20:
+                raise UsageError("too_many_pages")
             pagination = current
             received += len(data["events"])
             for item in data["events"]:
@@ -108,7 +109,7 @@ def lookup(key: str, prompt_id: str, start: float, origin: dict) -> dict:
                     raise UsageError("malformed")
                 if eid in seen:
                     if seen[eid] != item:
-                        raise UsageError("malformed")
+                        raise UsageError("changed")
                     continue
                 seen[eid] = item
                 model = public_model(params.get("model"), origin)
@@ -120,8 +121,10 @@ def lookup(key: str, prompt_id: str, start: float, origin: dict) -> dict:
                 break
             page += 1
         amount = sum(totals.values()) if seen else None
-        if received != pagination[1] or (amount is not None and not finite_amount(amount)):
+        if amount is not None and not finite_amount(amount):
             raise UsageError("malformed")
+        if received != pagination[1]:
+            raise UsageError("changed")
         _remaining(deadline)
         return {"amount": amount, "by_model": [{"model": model, "credits": value,
             **({"node_id": next(iter(node_ids[model]))} if len(node_ids[model]) == 1 and None not in node_ids[model] else {})}

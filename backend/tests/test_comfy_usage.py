@@ -64,11 +64,12 @@ def test_protocol_rejects_invalid_matching_amount(monkeypatch, bad):
         usage.lookup("synthetic", "p", 0, {})
 
 
-@pytest.mark.parametrize("events", [[event(id="")], [event(), event(amount=4)],
-                                     [event(amount=1e308), event(id="e2", amount=1e308)]])
-def test_protocol_rejects_missing_conflicting_ids_and_sum_overflow(monkeypatch, events):
+@pytest.mark.parametrize("events,reason", [([event(id="")], "malformed"),
+    ([event(), event(amount=4)], "changed"),
+    ([event(amount=1e308), event(id="e2", amount=1e308)], "malformed")])
+def test_protocol_rejects_missing_conflicting_ids_and_sum_overflow(monkeypatch, events, reason):
     respond(monkeypatch, [envelope(events)])
-    with pytest.raises(usage.UsageError, match="malformed"):
+    with pytest.raises(usage.UsageError, match=reason):
         usage.lookup("synthetic", "p", 0, {})
 
 
@@ -80,11 +81,17 @@ def test_protocol_rejects_invalid_envelope(monkeypatch, patch, reason):
         usage.lookup("synthetic", "p", 0, {})
 
 
-@pytest.mark.parametrize("patch", [{"total": 3}, {"totalPages": 3}, {"page": 1}])
-def test_protocol_rejects_changing_pagination(monkeypatch, patch):
+@pytest.mark.parametrize("patch,reason", [({"total": 3}, "changed"), ({"totalPages": 3}, "changed"), ({"page": 1}, "malformed")])
+def test_protocol_rejects_changing_pagination(monkeypatch, patch, reason):
     respond(monkeypatch, [envelope([event()], pages=2, total=2),
         {**envelope([event(id="e2")], page=2, pages=2, total=2), **patch}])
-    with pytest.raises(usage.UsageError, match="malformed"):
+    with pytest.raises(usage.UsageError, match=reason):
+        usage.lookup("synthetic", "p", 0, {})
+
+
+def test_protocol_received_count_mismatch_is_changed(monkeypatch):
+    respond(monkeypatch, [envelope([event()], total=2)])
+    with pytest.raises(usage.UsageError, match="changed"):
         usage.lookup("synthetic", "p", 0, {})
 
 
@@ -232,6 +239,29 @@ def test_lifecycle_disabled_reason_also_when_current_credential_is_missing(saved
     saved[0].settings["comfy_api_key"] = ""
     assert refresh(saved)["comfy_run"]["credit"]["reason"] == "usage_lookup_disabled"
     assert not repo.get_comfy_run_origin(saved[1]).get("usage", {}).get("attempts")
+
+
+@pytest.mark.parametrize("entrypoint", ["refresh", "initial"])
+def test_lifecycle_already_disabled_refresh_and_initial_skip_writes_and_revision(saved, monkeypatch, entrypoint):
+    monkeypatch.setattr(usage, "USAGE_LOOKUP_LIVE", False)
+    original = records.apply_usage
+    writes = []
+    def apply(*args):
+        writes.append(True)
+        return original(*args)
+    monkeypatch.setattr(records, "apply_usage", apply)
+    first = refresh(saved)
+    assert len(writes) == 1 and first["comfy_run"]["credit"]["reason"] == "usage_lookup_disabled"
+    before = repo.get_comfy_run_origin(saved[1])
+    writes.clear()
+    if entrypoint == "refresh":
+        assert refresh(saved) == first
+    else:
+        identity = comfy._RUN_JOBS[saved[1]]["identity"]
+        flow._initial_worker(saved[1], identity.pin, lambda: comfy._usage_context(identity), comfy._JOB_TIMEOUT)
+    assert writes == []
+    assert repo.get_comfy_run_origin(saved[1]) == before
+    assert summary(saved[2]) == first["comfy_run"]
 
 
 def test_lifecycle_schedule_skips_old_rounds_and_stops_after_last(saved, monkeypatch):
@@ -409,7 +439,29 @@ def test_lifecycle_empty_or_incomplete_lookup_preserves_confirmed_amount(saved, 
     refresh(saved); now[0] += 2
     result = refresh(saved)
     assert result["comfy_run"]["credit"]["amount"] == 3
-    assert result["comfy_run"]["credit"]["reason"] == ("malformed" if incomplete else "no_events")
+    assert result["comfy_run"]["credit"]["reason"] == ("changed" if incomplete else "no_events")
+
+
+@pytest.mark.parametrize("kind", ["pagination", "received_count", "event_conflict", "malformed"])
+def test_lifecycle_changed_keeps_retry_but_malformed_stops(saved, monkeypatch, kind):
+    now = [1000.0]; monkeypatch.setattr(flow, "now", lambda: now[0])
+    if kind == "pagination":
+        pages = [envelope([event(id=str(index), job="synthetic-prompt") for index in range(100)], pages=2, total=150),
+                 envelope([event(id=str(index), job="synthetic-prompt") for index in range(100, 150)], page=2, pages=2, total=151)]
+    elif kind == "received_count":
+        pages = [envelope([event(job="synthetic-prompt")], total=2)]
+    elif kind == "event_conflict":
+        pages = [envelope([event(job="synthetic-prompt"), event(job="synthetic-prompt", amount=4)])]
+    else:
+        pages = [{**envelope([]), "events": {}}]
+    calls = respond(monkeypatch, pages + [envelope([])])
+    result = refresh(saved)
+    assert result["comfy_run"]["credit"]["reason"] == ("malformed" if kind == "malformed" else "changed")
+    assert result["comfy_run"]["credit"]["amount"] is None
+    assert result["next_refresh_in"] == (None if kind == "malformed" else 2)
+    now[0] += 2
+    refresh(saved)
+    assert len(calls) == len(pages) + (kind != "malformed")
 
 
 def test_display_public_credit_allowlist_never_publishes_private_query_state():

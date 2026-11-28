@@ -97,6 +97,8 @@ def _refresh(summary: dict | None, current_context, *, job_timeout: float, initi
         state = copy.deepcopy(origin.get("usage") or {})
         attempts = state.get("attempts", 0)
         if not protocol.USAGE_LOOKUP_LIVE:
+            if summary["credit"].get("reason") == "usage_lookup_disabled":
+                return _reply(summary)
             credit = {**summary["credit"], "reason": "usage_lookup_disabled", "revision": summary["credit"].get("revision", 0) + 1}
             return _reply(records.apply_usage(origin, credit, None) or summary)
         if attempts and (initial or state.get("next_at") is None or now() < state["next_at"]):
