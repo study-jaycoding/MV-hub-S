@@ -14,6 +14,113 @@ import pytest
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize("path,failure", [
+    (path, failure) for path in ("ordinary", "journal_set", "journal_asset", "canvas_set", "canvas_asset")
+    for failure in ("missing", "permission")
+] + [(path, "workspace") for path in ("journal_set", "canvas_set")]
+  + [("canvas_set", failure) for failure in ("hub", "device", "allowed", "unknown", "fallback")]
+  + [("ordinary", "revoked")])
+def test_mixed_save_preflights_all_projects_before_any_write(h, monkeypatch, path, failure):
+    import copy
+    import json
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from fastapi import HTTPException
+    from app import db, repo
+    from app.repo import comfy_canvas_runs as runs
+    from app.routers import comfy
+    from app.services import comfy_run_journal as journal
+    from test_comfy_canvas_runs import descriptor, start
+
+    workspace = {"scope": "team", "id": "a", "name": "A"}
+    good = repo.create_project("Allowed", workspace=workspace)["id"]
+    bad = repo.create_project("Late destination", workspace=workspace)["id"]
+    h.successful()
+    job = comfy.run(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                    param_values="{}", media_meta="[]", media=[], project_id=good, workspace=json.dumps(workspace),
+                    folder_path="shots", tags='["frozen"]')["job_id"]
+    attempt = descriptor()
+    start(h, attempt, project_id=good, workspace=json.dumps(workspace), folder_path="shots", tags='["frozen"]')
+    with monkeypatch.context() as patch:
+        patch.setattr(comfy, "_save_canvas_run", lambda run, *args: run)
+        h.drain()
+    run = runs.get(attempt["attempt_id"])
+    urls = {"ordinary": "/media/legacy.png",
+            "journal": "/media/" + next(row for row in h.rows() if row["job_id"] == job)["outputs"][0]["rel"],
+            "canvas": "/media/" + run["outputs"][0]["output_key"]}
+    target = path.split("_")[0]
+    if target == "journal":
+        with journal.edit(run["owner"], False) as rows:
+            record = next(row for row in rows if row["job_id"] == job)
+            record["asset_project_id"] = bad
+            if path.endswith("_set"):
+                record["set_destination"]["project_id"] = bad
+            else:
+                record.pop("set_destination", None)
+    elif target == "canvas":
+        context = copy.deepcopy(run["context"])
+        context["asset_project_id"] = bad
+        context["set_destination"] = {**context["set_destination"], "project_id": bad} if path.endswith("_set") else None
+        if failure == "unknown":
+            context["workspace"] = {"scope": "unknown"}
+        elif failure == "fallback":
+            context["set_destination"]["project_from_set"] = False
+        runs.record_context(attempt["attempt_id"], context)
+    if failure in ("hub", "device"):
+        column = "hub_id" if failure == "hub" else "device_id"
+        with db.get_connection() as conn:
+            conn.execute(f"UPDATE comfy_canvas_run SET {column}=? WHERE attempt_id=?", ("other", attempt["attempt_id"]))
+    lookup = repo.get_project
+    def project(pid):
+        if pid == bad:
+            if failure == "missing":
+                return None
+            if failure in ("workspace", "unknown", "fallback"):
+                return {**lookup(pid), "workspace_id": "b"}
+        return lookup(pid)
+    monkeypatch.setattr(repo, "get_project", project)
+    good_checks = 0
+    def role(request, pid, *args, **kwargs):
+        nonlocal good_checks
+        if pid == good:
+            good_checks += 1
+        if pid == bad and failure == "permission":
+            raise HTTPException(403, "synthetic denied")
+        if failure == "revoked" and good_checks > 2:
+            raise HTTPException(403, "synthetic revoked after preflight")
+    monkeypatch.setattr(comfy, "require_project_role", role)
+    monkeypatch.setattr(comfy, "AUTH_ENABLED", True)
+    order = [key for key in urls if key != target] + [target]
+    req = comfy.SaveToLibraryReq(project_id=bad if target == "ordinary" else good,
+                                outputs=[comfy.ComfyOutputItem(url=urls[key], kind="image") for key in order])
+    archive = Mock(wraps=comfy._archive_output)
+    monkeypatch.setattr(comfy, "_archive_output", archive)
+    with comfy._comfy_request_scope(h.request()) as identity:
+        identity = replace(identity, auth_enabled=True)
+        before_journal = h.rows()
+        before_canvas = runs.get(attempt["attempt_id"])
+        before_files = {str(file.relative_to(comfy.MEDIA_DIR)) for file in comfy.MEDIA_DIR.rglob("*") if file.is_file()}
+        if failure in ("allowed", "unknown", "fallback"):
+            first = comfy._save_to_library_pinned(req, h.request(), identity)["saved"]
+            again = comfy._save_to_library_pinned(req, h.request(), identity)["saved"]
+            assert len(first) == len(again) == 3
+            assert [item["generation_id"] for item in first] == [item["generation_id"] for item in again]
+            assert all(item["existed"] for item in again)
+            assert repo.get_generation(first[-1]["generation_id"])["project_id"] == bad
+            return
+        with pytest.raises(HTTPException) as error:
+            comfy._save_to_library_pinned(req, h.request(), identity)
+    expected = 409 if failure == "workspace" else 404 if failure == "missing" and path.endswith("_set") else 400 if failure == "missing" else 403
+    assert error.value.status_code == expected
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT count(*) FROM generation").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM asset").fetchone()[0] == 0
+    archive.assert_not_called()
+    assert h.rows() == before_journal
+    assert runs.get(attempt["attempt_id"]) == before_canvas
+    assert {str(file.relative_to(comfy.MEDIA_DIR)) for file in comfy.MEDIA_DIR.rglob("*") if file.is_file()} == before_files
+
+
 @pytest.mark.parametrize("path", ["browser", "auto", "restart"])
 @pytest.mark.parametrize("empty", [False, True])
 def test_set_destination_survives_all_save_paths_fallback_project(h, monkeypatch, path, empty):

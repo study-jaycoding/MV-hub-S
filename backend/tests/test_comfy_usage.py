@@ -473,10 +473,105 @@ def test_display_public_credit_allowlist_never_publishes_private_query_state():
     assert value["credit"]["complete"] is False and "synthetic-private" not in json.dumps(value)
 
 
-def test_display_local_zero_only_when_all_api_flags_false(saved):
+@pytest.mark.parametrize("keyless", [False, True])
+def test_display_local_zero_only_when_all_api_flags_false(saved, monkeypatch, keyless):
     origin = repo.get_comfy_run_origin(saved[1]); origin["comfy_run"]["target"] = "local"
     change_origin(saved[1], comfy_run=origin["comfy_run"], api_nodes={"1": {"api_node": False, "models": []}})
-    assert refresh(saved)["comfy_run"]["credit"]["state"] == "zero"
+    if keyless:
+        saved[0].settings.update(comfy_api_key="", comfy_key_source=origin["key_source"])
+        change_origin(saved[1], credential_fp=None)
+    calls = respond(monkeypatch, [])
+    credit = refresh(saved)["comfy_run"]["credit"]
+    assert (credit["state"], credit["amount"], credit["reason"]) == ("zero", 0, "local_no_api_nodes")
+    assert calls == []
+
+
+@pytest.mark.parametrize("target,flags", [
+    ("cloud", {"1": {"api_node": False}}), ("local", {}), ("local", None),
+    ("local", {"1": {}}), ("local", {"1": {"api_node": None}}),
+    ("local", {"1": {"api_node": False}, "2": {"api_node": True}}),
+    ("local", {"1": {"api_node": False}, "2": {"api_node": None}}),
+])
+def test_keyless_zero_requires_internal_local_and_explicit_false_flags(saved, monkeypatch, target, flags):
+    origin = repo.get_comfy_run_origin(saved[1]); origin["comfy_run"]["target"] = target
+    saved[0].settings.update(comfy_api_key="", comfy_key_source=origin["key_source"])
+    change_origin(saved[1], credential_fp=None, comfy_run=origin["comfy_run"], api_nodes=flags)
+    # The public generation cannot turn a Cloud/unknown origin into a verified local run.
+    public = {**origin["comfy_run"], "target": "local"}
+    calls = respond(monkeypatch, [])
+    reply = flow.refresh(public, lambda: comfy._usage_context(comfy._RUN_JOBS[saved[1]]["identity"]), job_timeout=comfy._JOB_TIMEOUT)
+    assert reply["comfy_run"]["credit"]["reason"] == "no_credential"
+    assert summary(saved[2])["credit"]["amount"] is None and calls == []
+
+
+@pytest.mark.parametrize("patch,reason", [
+    ({"account_key": "other"}, "account_mismatch"), ({"account_uid": "other"}, "account_mismatch"),
+    ({"database_id": "other"}, "database_changed"), ({"hub_id": "other"}, "other_device"),
+    ({"device_id": "other"}, "other_device"), ({"key_source": "team"}, "key_source_changed"),
+])
+def test_keyless_local_zero_preserves_identity_checks(saved, monkeypatch, patch, reason):
+    origin = repo.get_comfy_run_origin(saved[1]); origin["comfy_run"]["target"] = "local"
+    saved[0].settings.update(comfy_api_key="", comfy_key_source=origin["key_source"])
+    change_origin(saved[1], credential_fp=None, comfy_run=origin["comfy_run"],
+                  api_nodes={"1": {"api_node": False}}, **patch)
+    calls = respond(monkeypatch, [])
+    assert refresh(saved)["comfy_run"]["credit"]["reason"] == reason
+    assert summary(saved[2])["credit"]["amount"] is None and calls == []
+
+
+@pytest.mark.parametrize("missing", ["current", "origin"])
+def test_local_zero_blocks_only_one_side_missing_key(saved, monkeypatch, missing):
+    origin = repo.get_comfy_run_origin(saved[1]); origin["comfy_run"]["target"] = "local"
+    change_origin(saved[1], comfy_run=origin["comfy_run"], api_nodes={"1": {"api_node": False}})
+    if missing == "current":
+        saved[0].settings["comfy_api_key"] = ""
+    else:
+        change_origin(saved[1], credential_fp=None)
+    calls = respond(monkeypatch, [])
+    assert refresh(saved)["comfy_run"]["credit"]["reason"] == "no_credential"
+    assert summary(saved[2])["credit"]["amount"] is None and calls == []
+
+
+def test_keyless_local_zero_disabled_still_reports_usage_lookup_disabled(saved, monkeypatch):
+    origin = repo.get_comfy_run_origin(saved[1]); origin["comfy_run"]["target"] = "local"
+    saved[0].settings.update(comfy_api_key="", comfy_key_source=origin["key_source"])
+    change_origin(saved[1], credential_fp=None, comfy_run=origin["comfy_run"], api_nodes={"1": {"api_node": False}})
+    monkeypatch.setattr(usage, "USAGE_LOOKUP_LIVE", False)
+    calls = respond(monkeypatch, [])
+    before = repo.get_comfy_run_origin(saved[1])
+    assert refresh(saved)["comfy_run"]["credit"]["reason"] == "usage_lookup_disabled"
+    assert repo.get_comfy_run_origin(saved[1]) == before
+    assert not repo.get_comfy_run_origin(saved[1]).get("usage", {}).get("attempts")
+    assert summary(saved[2])["credit"]["amount"] is None and calls == []
+
+
+@pytest.mark.parametrize("change", ["key", "source", "account", "hub", "device", "database", "origin"])
+def test_keyless_local_zero_rechecks_identity_before_apply(saved, monkeypatch, change):
+    origin = repo.get_comfy_run_origin(saved[1]); origin["comfy_run"]["target"] = "local"
+    saved[0].settings.update(comfy_api_key="", comfy_key_source=origin["key_source"])
+    change_origin(saved[1], credential_fp=None, comfy_run=origin["comfy_run"], api_nodes={"1": {"api_node": False}})
+    identity = comfy._RUN_JOBS[saved[1]]["identity"]
+    current = comfy._usage_context(identity)
+    count = 0
+    def context():
+        nonlocal count
+        count += 1
+        if count == 2:
+            if change == "database":
+                with db.get_connection() as conn:
+                    conn.execute("UPDATE schema_meta SET database_id=?", (str(uuid4()),))
+            elif change == "origin":
+                latest = repo.get_comfy_run_origin(saved[1]); latest["comfy_run"]["target"] = "cloud"
+                change_origin(saved[1], comfy_run=latest["comfy_run"])
+            else:
+                current.update({"key": {"key": "synthetic-new"}, "source": {"key_source": "team"},
+                                "account": {"pin": ("other", None)}, "hub": {"hub_id": "other"},
+                                "device": {"device_id": "other"}}[change])
+        return dict(current)
+    calls = respond(monkeypatch, [])
+    flow.refresh(summary(saved[2]), context, job_timeout=comfy._JOB_TIMEOUT)
+    assert count == 2
+    assert summary(saved[2])["credit"]["amount"] is None and calls == []
 
 
 @pytest.mark.parametrize("flags", [None, {"1": {"api_node": None}}, {"1": {"api_node": False}, "2": {"api_node": None}}])

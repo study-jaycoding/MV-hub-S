@@ -2710,6 +2710,27 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     if pid in ("", "none"):
         pid = None
 
+    # 뒤 출력의 알려진 거절로 앞 출력만 저장되지 않게 실제 목적지를 먼저 전부 검사한다.
+    for output in req.outputs:
+        if output.kind not in ("image", "video"):
+            continue
+        match = _OUTPUT_REL.fullmatch(output.url.removeprefix("/media/"))
+        canvas = canvas_runs.by_job(match.group(2), identity.owner) if match else None
+        if canvas:
+            if canvas["device_id"] != identity.device_id or canvas["hub_id"] != hub_id():
+                raise HTTPException(403, "다른 허브 또는 PC의 실행입니다")
+            record = canvas["context"]
+            actual_project = record.get("asset_project_id")
+        else:
+            record, _ = by_output.get(output.url, ({}, {}))
+            actual_project = record.get("asset_project_id") or pid
+        if isinstance(record.get("set_destination"), dict):
+            _require_set_destination(record["set_destination"], record.get("workspace"), identity, request)
+        elif (identity.auth_enabled if canvas else AUTH_ENABLED) and actual_project:
+            if not repo.get_project(actual_project):
+                raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
+            require_project_role(request, actual_project, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+
     prompt = (req.prompt or "").strip() or (req.name or "Comfy 출력")
     params = dict(req.params or {})
     if req.name:

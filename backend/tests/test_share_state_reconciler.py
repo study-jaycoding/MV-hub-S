@@ -67,6 +67,58 @@ def _release(ref: dict) -> None:
     )
 
 
+@pytest.mark.parametrize("case", ["unknown", "expired", "pending", "rejected", "lost_before", "lost_during"])
+def test_blocked_legacy_watch_preserves_expiry_known_results_and_claim(isolated_content_db, monkeypatch, case):
+    from fastapi import HTTPException
+    from app.services import share_commands
+    gid = _seed_generation("legacy-local", "legacy-job")
+    ref = repo.prepare_share_state_intent("http://share.example.test", job_anchor="legacy-job", local_id=gid,
+        operation_kind="publish", desired_shared=True, desired_final=False, base_shared=False, base_final=False)
+    assert repo.store_share_command(ref, share_commands.build_command("legacy", gid, "publish_bundle", {"share_revision": 0}))
+    with db.get_connection() as conn:
+        if case in ("pending", "rejected"):
+            conn.execute("UPDATE share_state_intent SET status=? WHERE intent_id=?", (case, ref["intent_id"]))
+        if case == "expired":
+            conn.execute("UPDATE share_state_intent SET observed_state_json=? WHERE intent_id=?",
+                         (json.dumps({"result_unknown": True, "unknown_since": "2000-01-01 00:00:00"}), ref["intent_id"]))
+    intent = repo.get_share_state_intent(ref["intent_id"])
+    frozen = intent["remote_command_json"]
+    def blocked(*args):
+        raise HTTPException(409, "comfy_public_republish_required")
+    replay = mock.Mock(side_effect=blocked)
+    monkeypatch.setattr(share_commands, "replay", replay)
+    observed = {"id": gid, "shared": False, "is_final": False}
+    after_release = []
+    def observe(*args):
+        if case == "lost_during":
+            _release(ref)
+            after_release.append(repo.get_share_state_intent(ref["intent_id"]))
+        return dict(observed)
+    monkeypatch.setattr(reconciler, "_observe_remote_state", observe)
+    apply = mock.Mock(wraps=reconciler._apply_observed_local)
+    monkeypatch.setattr(reconciler, "_apply_observed_local", apply)
+    if case == "lost_before":
+        _release(ref)
+    before = repo.get_share_state_intent(ref["intent_id"])
+    result = asyncio.run(reconciler._process_claimed_intent(
+        intent, ref["claim_token"], "http://share.example.test", "synthetic", observed))
+    saved = repo.get_share_state_intent(ref["intent_id"])
+    if case.startswith("lost"):
+        assert result == repo.SHARE_STATE_APPLY_CAS_LOST
+        if case == "lost_during":
+            before = after_release[0]
+        assert saved == before
+    elif case == "unknown":
+        assert result == "retry" and saved["status"] == "prepared"
+        assert saved["last_error_code"] == "remote_result_unknown"
+        apply.assert_not_called()
+    else:
+        assert result == saved["status"] == "rejected"
+        assert saved["last_error_code"] == "comfy_public_republish_required"
+    assert saved["remote_command_json"] == frozen
+    assert replay.call_count == (0 if case == "lost_before" else 1)
+
+
 def test_scheme_login_keeps_target_account_pending_intent(account_hub, monkeypatch):
     from app import active_account
 

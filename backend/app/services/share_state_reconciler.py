@@ -632,6 +632,9 @@ async def _process_claimed_intent(
                         if composite and command["command_kind"] == "publish_bundle" and observed.get("shared"):
                             return await _process_composite_partial(intent, claim_token, server_origin, token, observed, held)
                         if not observed.get("shared") and not observed.get("is_final"):
+                            if _result_unknown(intent) and not _unknown_watch_expired(intent):
+                                kept = await asyncio.to_thread(_keep_watching, intent, claim_token, observed)
+                                return "retry" if kept else repo.SHARE_STATE_APPLY_CAS_LOST
                             # Mirror first while retaining the claim, then close with the safe republish code.
                             result = await _apply_or_retry(intent, claim_token, observed, status="pending",
                                 link_job_id=_link_job_id(intent, observed), held_anchors=held)

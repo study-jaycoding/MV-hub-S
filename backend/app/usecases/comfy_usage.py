@@ -27,10 +27,16 @@ def _identity_reason(origin, current, database_id):
     if origin.get("hub_id") != current["hub_id"] or origin.get("device_id") != current["device_id"]:
         return "other_device"
     key = current.get("key")
-    if not key or not origin.get("credential_fp"):
+    flags = origin.get("api_nodes")
+    keyless_local = (protocol.USAGE_LOOKUP_LIVE and not key and not origin.get("credential_fp")
+                     and (origin.get("comfy_run") or {}).get("target") == "local"
+                     and bool(flags) and all(item.get("api_node") is False for item in flags.values()))
+    if (not key or not origin.get("credential_fp")) and not keyless_local:
         return "no_credential"
     if origin.get("key_source") != current["key_source"]:
         return "key_source_changed"
+    if keyless_local:
+        return None
     fp = hashlib.sha256(("mvhub-comfy-credential-v1\0" + key).encode()).hexdigest()
     if origin["credential_fp"] != fp:
         return "credential_changed"

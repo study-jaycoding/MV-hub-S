@@ -228,17 +228,54 @@ def test_public_boundaries_and_legacy_replay_reconciler_keeps_frozen_body(storag
     result = asyncio.run(share_state_reconciler._process_claimed_intent(
         intent, ref["claim_token"], "https://example.test", "synthetic", {"id": gid, "shared": False, "is_final": False}))
     # public-boundaries: 전송 차단은 이미 처리된 서버 결과를 취소하지 않으므로 관측·보정 뒤 닫는다.
-    expected = "converged" if applied and not composite else "rejected"
+    expected = ("converged" if not composite else "rejected") if applied else "retry"
     assert result == expected
     saved = repo.get_share_state_intent(ref["intent_id"])
-    assert saved["status"] == expected
+    assert saved["status"] == ("prepared" if expected == "retry" else expected)
     if not applied:
-        assert saved["last_error_code"] == "comfy_public_republish_required"
+        assert saved["last_error_code"] == "remote_result_unknown"
     assert saved["remote_command_json"] == frozen
     assert bool(repo.get_generation(gid)["shared"]) == server["shared"] == (applied and not composite)
     assert bool(receipts) == applied
     observe.assert_called()
     assert cleanup.call_count == int(applied and composite)
+    proxy.raw_request.assert_not_called()
+
+
+@pytest.mark.parametrize("composite", [False, True])
+def test_blocked_legacy_unknown_waits_for_late_server_apply(storage, monkeypatch, composite):
+    from app.services import share_state_reconciler as reconciler
+    gid = original()
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    item["generation"]["params"] = repo.get_generation(gid)["params"]
+    ref = repo.prepare_share_state_intent("https://example.test", job_anchor=gid, local_id=gid,
+        operation_kind="composite_finalize" if composite else "publish", desired_shared=True,
+        desired_final=composite, base_shared=False, base_final=False)
+    command = share_commands.build_command("legacy", gid, "publish_bundle", {"share_revision": 0}, {"item": item})
+    assert repo.store_share_command(ref, command)
+    intent = repo.get_share_state_intent(ref["intent_id"])
+    frozen = intent["remote_command_json"]
+    server = {"id": gid, "shared": False, "is_final": False, "is_held": False}
+    monkeypatch.setattr(reconciler, "_observe_remote_state", lambda *args: dict(server))
+    cleanup = Mock(side_effect=lambda *args: server.update(shared=False) or dict(server))
+    monkeypatch.setattr(reconciler, "_unpublish_remote", cleanup)
+    proxy = SimpleNamespace(raw_request=Mock())
+    monkeypatch.setattr(reconciler, "_proxy", proxy)
+    assert asyncio.run(reconciler._process_claimed_intent(
+        intent, ref["claim_token"], "https://example.test", "synthetic", dict(server))) == "retry"
+    saved = repo.get_share_state_intent(ref["intent_id"])
+    assert saved["status"] == "prepared" and saved["claim_token"] is None and saved["next_retry_at"]
+    assert json.loads(saved["observed_state_json"])["result_unknown"] is True
+    assert repo.get_generation(gid)["shared"] is False
+    server["shared"] = True
+    claimed = repo.claim_due_share_state_intents("late-worker", now="2099-01-01 00:00:00")[0]
+    expected = "rejected" if composite else "converged"
+    assert asyncio.run(reconciler._process_claimed_intent(
+        claimed, claimed["claim_token"], "https://example.test", "synthetic", dict(server))) == expected
+    saved = repo.get_share_state_intent(ref["intent_id"])
+    assert saved["status"] == expected and saved["remote_command_json"] == frozen
+    assert repo.get_generation(gid)["shared"] == server["shared"] == (not composite)
+    assert cleanup.call_count == int(composite)
     proxy.raw_request.assert_not_called()
 
 
