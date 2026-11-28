@@ -72,7 +72,8 @@ it.each([100, 101, "control"])("set_tags_reject_total_over_100_and_controls_befo
     const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
     expect(args[6]?.destination?.tags).toHaveLength(100);
   } else {
-    await expect(pending).rejects.toThrow(count === 101 ? "100개" : "제어 문자");
+    // H1 태그 초과 안내는 합친 실제 개수와 상한을 함께 보여 준다.
+    await expect(pending).rejects.toThrow(count === 101 ? "현재 101개 / 최대 100개" : "제어 문자");
     expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
   }
 });

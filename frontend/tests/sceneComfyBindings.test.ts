@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
-import { buildEdgeGeometry, comfyInputPorts, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges, comfyMultimodalCandidates, comfyInputPromptTextOf, comfyConnectionReason } from "../src/lib/sceneEdges";
+import { buildEdgeGeometry, comfyInputPorts, comfyMinCardHeight, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges, comfyMultimodalCandidates, comfyInputPromptTextOf, comfyConnectionReason } from "../src/lib/sceneEdges";
 import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { cleanSceneComfyBindings, exportSceneText, parseSceneImport, readStoredScene, saveScenes, listPersistedScenes, mergeScenesFromBackup, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
@@ -49,7 +49,11 @@ it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", ver
   expect(next.edges.map(e => ({ from: e.from, role: e.role, comfyInput: e.comfyInput }))).toEqual([
     { from: "s", role: "set", comfyInput: undefined }, { from: "s2", role: "set", comfyInput: undefined },
   ]);
-  expect(next.cards).toEqual(snapshot.cards);
+  expect(next.cards).toEqual([{ ...c, h: Math.max(c.h!, comfyMinCardHeight(c.comfyCfg)) }, s, s2]); // D1: SET 연결 편집은 높이만 늘리고 나머지 값은 보존한다.
+  const fitted = next.cards[0], setY = fitted.h! / 2 + comfyPortDelta(fitted, "$set");
+  const hitRadius = 16.5;
+  expect(setY - hitRadius).toBeGreaterThanOrEqual(0);
+  expect(setY + hitRadius).toBeLessThanOrEqual(fitted.h!);
   expect(prepareSceneComfyInputs("c", {}, next.cards, next.edges, {}, {}).media).toEqual([]);
   expect(comfyInputPorts(c.comfyCfg).find(p => p.key === "$set")).toMatchObject({ enabled: true });
   expect(comfyPortDelta(c, "$set")).not.toBe(comfyPortDelta(c, ""));

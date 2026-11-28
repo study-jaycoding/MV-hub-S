@@ -1,5 +1,5 @@
 import { settleComfyRunning, withoutVariants, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
-import { canConnect, sceneEdgeKey, selectComfyInput, comfyBound } from "./sceneEdges";
+import { canConnect, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "./sceneEdges";
 import { isComfySourceIndex } from "./comfyWorkflow";
 
 export const SCENE_GRID = 22;
@@ -40,6 +40,7 @@ export function resizeSceneCard({
 
   const currentWidth = current.w ?? startSize.w;
   const currentHeight = current.h ?? startSize.h;
+  if (current.kind === "comfy") size.h = Math.max(size.h, comfyMinCardHeight(current.comfyCfg));
   if (currentWidth === size.w && currentHeight === size.h) {
     return { cards, size, changed: false };
   }

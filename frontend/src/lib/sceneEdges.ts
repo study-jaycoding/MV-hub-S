@@ -605,6 +605,14 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
   return ordered;
 }
 
+/** 점 좌표는 그대로 두고 편집할 때만 카드와 세로 클릭 영역을 함께 늘린다. */
+export function comfyMinCardHeight(cfg: SceneCard["comfyCfg"]): number {
+  const ports = comfyInputPorts(cfg);
+  if (cfg?.inputBindingVersion === 2) return 64 + (ports.length - 1) * 28;
+  const count = comfyBound(cfg) ? ports.length - 1 : comfyTextKeys(cfg).size ? 2 : 1;
+  return (count + 1) * 26 + 33; // scene-port의 16px 고리와 위아래 8.5px 클릭 여백
+}
+
 export function comfyPortDelta(card: SceneCard, key: string): number {
   const ports = comfyInputPorts(card.comfyCfg), index = ports.findIndex(port => port.key === key);
   // 버전 2 — 생성 카드(SceneBoard laneDelta)와 같은 규칙: 카드 세로 가운데에 대칭, 간격 26px(짧으면 좁힘). Jay 11-27 '카드에 맞춰서 정렬'.

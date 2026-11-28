@@ -142,3 +142,21 @@ it("Comfy — 빈 노드 안은 로고만, API 단추는 카드 밖 오른쪽 �
   await act(async () => { cardEl("c").querySelector<HTMLElement>(".scene-comfynode-gear")!.click(); });
   expect(cardEl("c").querySelectorAll(".scene-comfynode-pop .scene-comfynode-param")).toHaveLength(6);
 });
+
+it.each([1, 2] as const)("H1 v%s 짧은 카드 열기·메타 도착은 저장하지 않고 입력 편집 때만 높이를 늘린다", async version => {
+  const { comfyApi } = await import("../src/lib/comfyApi");
+  const { comfyPortDelta } = await import("../src/lib/sceneEdges");
+  const content = '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"file"}}}';
+  vi.spyOn(comfyApi, "parse").mockResolvedValue({ node_count: 1, candidates: [], slots: { image_slots: [], video_slots: [], unknown_video_like: [], node_count: 1, params: [] },
+    node_metadata: { CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false } } });
+  const base: SceneComfyCfg = { content, inputBindingVersion: version, paramExposed: version === 1 ? ["1|text"] : [],
+    params: [{ key: "1|text", label: "text", type: "text", inputType: "STRING" }], ...(version === 2 ? { inputRoles: { "1|text": "prompt" } } : {}) };
+  await open({ id: "c", kind: "comfy", x: 0, y: 0, w: 180, h: 40, comfyCfg: base });
+  expect(saved).toEqual([]); expect(cardEl("c").style.height).toBe("40px");
+  fixture.cfg = base;
+  await act(async () => { cardEl("c").querySelector<HTMLElement>('button[title="파라미터 선택"]')!.click(); });
+  await act(async () => { host.querySelector<HTMLElement>(".stub-comfy-save")!.click(); });
+  const current = saved.find(item => item.id === "c")!;
+  expect(current.h).toBeGreaterThan(40);
+  expect(current.h! / 2 + comfyPortDelta(current, "$set") + 16.5).toBeLessThanOrEqual(current.h!);
+});

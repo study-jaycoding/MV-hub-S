@@ -14,11 +14,71 @@ import pytest
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize("state", ["saved", "linked", "dismissed"])
+@pytest.mark.parametrize("destination", ["set", "asset"])
+@pytest.mark.parametrize("ownership", ["current", "hub", "device"])
+def test_mixed_save_reuses_completed_canvas_without_destination_check(h, monkeypatch, state, destination, ownership):
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from fastapi import HTTPException
+    from app import db, repo
+    from app.repo import comfy_canvas_runs as runs
+    from app.routers import comfy
+    from test_comfy_canvas_runs import descriptor, start
+
+    project = repo.create_project("Later unavailable")["id"]
+    h.successful()
+    attempt = descriptor()
+    start(h, attempt, project_id=project, folder_path="frozen" if destination == "set" else "")
+    h.drain()
+    run = runs.get(attempt["attempt_id"])
+    assert run["state"] == "saved"
+    job = h.start()
+    h.drain()
+    new_output = next(row for row in h.rows() if row["job_id"] == job)["outputs"][0]
+    context = dict(run["context"])
+    if destination == "asset":
+        context["set_destination"] = None
+    else:
+        assert isinstance(context["set_destination"], dict)
+    runs.record_context(attempt["attempt_id"], context)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE comfy_canvas_run SET state=? WHERE attempt_id=?", (state, attempt["attempt_id"]))
+        if ownership != "current":
+            conn.execute(f"UPDATE comfy_canvas_run SET {ownership}_id=? WHERE attempt_id=?", ("other", attempt["attempt_id"]))
+    lookup = repo.get_project
+    monkeypatch.setattr(repo, "get_project", lambda pid: None if pid == project else lookup(pid))
+    role = Mock(side_effect=AssertionError("completed destination must not be checked"))
+    monkeypatch.setattr(comfy, "require_project_role", role)
+    archive = Mock(wraps=comfy._archive_output)
+    monkeypatch.setattr(comfy, "_archive_output", archive)
+    req = comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(url="/media/" + new_output["rel"], kind="image"),
+        comfy.ComfyOutputItem(url="/media/" + run["outputs"][0]["output_key"], kind="image")])
+    with comfy._comfy_request_scope(h.request()) as identity:
+        identity = replace(identity, auth_enabled=True)
+        if ownership != "current":
+            before_journal = h.rows()
+            with pytest.raises(HTTPException) as error:
+                comfy._save_to_library_pinned(req, h.request(), identity)
+            assert error.value.status_code == 403
+            archive.assert_not_called()
+            assert h.rows() == before_journal
+            with db.get_connection() as conn:
+                assert conn.execute("SELECT count(*) FROM generation").fetchone()[0] == 1
+            return
+        saved = comfy._save_to_library_pinned(req, h.request(), identity)["saved"]
+    assert len(saved) == 2 and saved[1]["generation_id"] == run["outputs"][0]["generation_id"]
+    assert saved[1]["existed"]
+    assert archive.call_count == 1
+    role.assert_not_called()
+
+
 @pytest.mark.parametrize("path,failure", [
     (path, failure) for path in ("ordinary", "journal_set", "journal_asset", "canvas_set", "canvas_asset")
     for failure in ("missing", "permission")
 ] + [(path, "workspace") for path in ("journal_set", "canvas_set")]
-  + [("canvas_set", failure) for failure in ("hub", "device", "allowed", "unknown", "fallback")]
+  + [(path, "allowed") for path in ("ordinary", "journal_set", "journal_asset", "canvas_set", "canvas_asset")]
+  + [("canvas_set", failure) for failure in ("hub", "device", "unknown", "fallback")]
   + [("ordinary", "revoked")])
 def test_mixed_save_preflights_all_projects_before_any_write(h, monkeypatch, path, failure):
     import copy
@@ -95,6 +155,13 @@ def test_mixed_save_preflights_all_projects_before_any_write(h, monkeypatch, pat
                                 outputs=[comfy.ComfyOutputItem(url=urls[key], kind="image") for key in order])
     archive = Mock(wraps=comfy._archive_output)
     monkeypatch.setattr(comfy, "_archive_output", archive)
+    destinations = []
+    resolve_destination = comfy._save_destination
+    def resolve_and_record(*args, **kwargs):
+        result = resolve_destination(*args, **kwargs)
+        destinations.append(result)
+        return result
+    monkeypatch.setattr(comfy, "_save_destination", resolve_and_record)
     with comfy._comfy_request_scope(h.request()) as identity:
         identity = replace(identity, auth_enabled=True)
         before_journal = h.rows()
@@ -104,6 +171,9 @@ def test_mixed_save_preflights_all_projects_before_any_write(h, monkeypatch, pat
             first = comfy._save_to_library_pinned(req, h.request(), identity)["saved"]
             again = comfy._save_to_library_pinned(req, h.request(), identity)["saved"]
             assert len(first) == len(again) == 3
+            assert destinations[:3] == [repo.get_generation(item["generation_id"])["project_id"] for item in first]
+            # 사전 검사 세 번 뒤, 같은 목적지를 저장 직전에 다시 검사한다.
+            assert destinations[3:6] == destinations[:3]
             assert [item["generation_id"] for item in first] == [item["generation_id"] for item in again]
             assert all(item["existed"] for item in again)
             assert repo.get_generation(first[-1]["generation_id"])["project_id"] == bad

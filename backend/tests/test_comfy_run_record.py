@@ -303,7 +303,61 @@ def test_run_record_reconcile_fills_missing_and_null_context_without_overwriting
     context = runs.get(attempt["attempt_id"])["context"]
     assert context["execution_snapshot"] == record["execution_snapshot"]
     assert context["workspace"] == newer["workspace"]
-    assert context["comfy_run"] == {**newer["comfy_run"], "target": "cloud"}
+    assert context["comfy_run"] == newer["comfy_run"]
+
+
+@pytest.mark.parametrize("different", ["run_id", "prompt_id"])
+def test_recovery_does_not_borrow_another_execution_summary(different):
+    current = {"run_id": "run", "prompt_id": "prompt", "target": None,
+               "timing": {"start": None}, "cache": {"state": "unknown"}}
+    recovered = {**current, different: "other", "target": "local",
+                 "timing": {"start": 1, "end": 3, "source": "history.status.messages", "checked_at": 4},
+                 "cache": {"state": "confirmed", "nodes": ["1"]}}
+    assert comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"] == current
+
+
+@pytest.mark.parametrize("current_prompt,recovered_prompt", [(None, "prompt"), ("prompt", None), (None, None)])
+def test_recovery_fills_same_run_with_unknown_prompt_id(current_prompt, recovered_prompt):
+    current = {"run_id": "run", "prompt_id": current_prompt, "target": None,
+               "timing": {"start": None}, "cache": {"state": "unknown"}}
+    recovered = {"run_id": "run", "prompt_id": recovered_prompt, "target": "local",
+                 "timing": {"start": 1, "end": 3, "source": "history.status.messages", "checked_at": 4},
+                 "cache": {"state": "confirmed", "nodes": ["1"]}}
+    merged = comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"]
+    assert merged == {**recovered, "prompt_id": current_prompt or recovered_prompt}
+
+
+@pytest.mark.parametrize("current_run,recovered_run", [(None, None), (None, "run"), ("run", None), ("run", "other")])
+def test_recovery_requires_matching_known_run_id(current_run, recovered_run):
+    current = {"run_id": current_run, "prompt_id": "prompt", "target": None}
+    recovered = {"run_id": recovered_run, "prompt_id": "prompt", "target": "local"}
+    assert comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"] == current
+
+
+@pytest.mark.parametrize("timing_confirmed,cache_confirmed", [(False, False), (True, False), (False, True), (True, True)])
+def test_recovery_selects_whole_timing_and_cache_bundles(timing_confirmed, cache_confirmed):
+    timing = {"start": 10, "end": 12, "source": "history.status.messages", "checked_at": 13, "reason": None}
+    unknown_timing = {"start": None, "end": 99, "source": None, "checked_at": None, "reason": "unverified"}
+    cache = {"state": "confirmed", "nodes": ["current"]}
+    current = {"run_id": "run", "prompt_id": "prompt", "credit": {"amount": 7, "revision": 2},
+               "timing": timing if timing_confirmed else unknown_timing,
+               "cache": cache if cache_confirmed else {"state": "unknown", "nodes": None}}
+    recovered = {"run_id": "run", "prompt_id": "prompt", "credit": {"amount": 1, "revision": 1},
+                 "timing": {**timing, "start": 1, "end": 3, "checked_at": 4},
+                 "cache": {"state": "confirmed", "nodes": ["recovered"]}}
+    before = copy.deepcopy((current, recovered))
+    merged = comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"]
+    assert merged["timing"] == (current if timing_confirmed else recovered)["timing"]
+    assert merged["cache"] == (current if cache_confirmed else recovered)["cache"]
+    assert merged["credit"] == current["credit"]
+    assert (current, recovered) == before
+
+
+def test_recovery_keeps_unverified_bundles_without_confirmed_replacement():
+    current = {"run_id": "run", "prompt_id": "prompt", "timing": {"start": 1, "end": None},
+               "cache": {"state": "unknown", "nodes": None}}
+    recovered = {**current, "timing": {"start": None, "end": 3}, "cache": {"state": "unknown", "nodes": []}}
+    assert comfy._fill_missing_context({"comfy_run": current}, {"comfy_run": recovered})["comfy_run"] == current
 
 
 def test_run_record_legacy_browser_forgery_and_secret_named_fields(h):

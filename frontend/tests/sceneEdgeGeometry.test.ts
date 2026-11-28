@@ -15,6 +15,19 @@ vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.da
 
 const card = (id: string, kind: SceneCard["kind"], x: number, y: number, w = 152, h = 131): SceneCard => ({ id, kind, x, y, w, h });
 const size = (c: SceneCard) => ({ w: c.w!, h: c.h! });
+
+it.each([undefined, 1, 2] as const)("H1 v%s 높이 하한은 좌표 공식을 유지하고 SET 클릭 영역까지 포함한다", version => {
+  const keys = Array.from({ length: 8 }, (_, i) => `1|text${i}`);
+  const target: SceneCard = { ...card("c", "comfy", 0, 0), comfyCfg: { inputBindingVersion: version,
+    content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: Object.fromEntries(keys.map(key => [key.split("|")[1], "file"])) } }),
+    paramExposed: keys, params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })),
+    ...(version === 2 ? { inputRoles: Object.fromEntries(keys.map(key => [key, "prompt" as const])) } : {}) } };
+  target.h = sceneEdges.comfyMinCardHeight(target.comfyCfg);
+  const ports = sceneEdges.comfyInputPorts(target.comfyCfg), count = version === undefined ? 2 : ports.length - 1;
+  const delta = sceneEdges.comfyPortDelta(target, "$set");
+  expect(delta).toBe(version === 2 ? (ports.length - 1) / 2 * 26 : (count - 1) / 2 * 26 + 26);
+  expect(target.h / 2 + delta + 16.5).toBeLessThanOrEqual(target.h);
+});
 const laneDelta = (lane: EdgeLane, c: SceneCard) => {
   const slots: EdgeLane[] = c.kind === "generation" ? ["model", "ref", "text", "set"] : ["ref", "text"];
   const gap = Math.min(26, Math.max(8, (c.h! - 16) / (slots.length - 1)));

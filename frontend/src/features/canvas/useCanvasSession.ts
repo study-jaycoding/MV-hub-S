@@ -3,7 +3,7 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
+import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyMinCardHeight, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings } from "../../lib/sceneComfyInputs";
 import { comfyCutKeys, comfyCutStatus, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, comfyCuttableKeys, comfyCutGraph, comfyInactiveSources, parseComfyWorkflow, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
@@ -93,7 +93,8 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             if (cfg.cutLinks === undefined) return false;
             const restored = { ...cfg };
             delete restored.cutLinks;
-            input.applyCards(options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: restored } : item), "persistUser");
+            input.applyCards(options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: restored,
+              h: Math.max(card.h ?? CARD_H, comfyMinCardHeight(restored)) } : item), "persistUser");
             return true;
           }
           if (command.type === "cutComfyLinks") {
@@ -143,7 +144,8 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           const links = removed.length ? upgraded.edges.filter(edge => edge.to !== card.id
             || edge.role === "set" || (edge.comfyInput ? !removed.includes(edge.comfyInput) : !dropMedia))
             : upgraded.edges;
-          const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg } : item);
+          const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg,
+            h: Math.max(card.h ?? CARD_H, comfyMinCardHeight(nextCfg)) } : item);
           if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards, edges: links })).byteLength > SCENE_IMPORT_MAX_BYTES) {
             options.onComfyLayoutError?.("씬이 5MiB를 넘어 입력 편집을 저장하지 못했습니다");
             return false;
@@ -180,10 +182,12 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           const params = (cfg.params || []).filter(item => item.key !== edit.key);
           if (param && edit.role === "option") params.push(param);
           if (JSON.stringify(exposed) === JSON.stringify(cfg.paramExposed || []) && JSON.stringify(params) === JSON.stringify(cfg.params || [])) return false;
-          if (comfyTextKeys(cfg).size && !comfyTextDriveKeys(params, cfg.content).size) {
+          if (comfyTextKeys(cfg).has(edit.key) && !comfyTextDriveKeys(params, cfg.content).has(edit.key)) {
             const cards = new Map(options.cardsRef.current.map(item => [item.id, item]));
             const edges = options.edgesRef.current;
-            reflect({ ...snapshot(), edges: edges.filter(edge => edge.to !== card.id || resolveEdgeRole(edge, cards, {}, edges) !== "text") });
+            const lastText = !comfyTextDriveKeys(params, cfg.content).size;
+            reflect({ ...snapshot(), edges: edges.filter(edge => edge.to !== card.id || resolveEdgeRole(edge, cards, {}, edges) !== "text"
+              || (!lastText && edge.comfyInput !== edit.key)) });
           }
           return applyCanvasComfyCommand({ type: "saveComfyConfig", cardId: card.id, cfg: { paramExposed: exposed, params }, inputEdit: true },
             { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
