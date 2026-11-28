@@ -3,7 +3,7 @@ import {
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
   type SceneModelCfg, type SceneRef, type SceneSetFolder,
 } from "../../lib/scenes";
-import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound } from "../../lib/sceneEdges";
+import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
 import { pruneGroups, reconcileRefs } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
@@ -145,6 +145,8 @@ export function applyCanvasEdit(
       }
       if (!additions.length) return null;
       edges = [...edges, ...withCollectorOrder(edges, additions, byId)];
+      for (const edge of additions.filter(edge => edge.role === "set"))
+        patchCard(edge.to, card => card.kind === "comfy" ? { ...card, h: Math.max(card.h ?? 150, comfyMinCardHeight(card.comfyCfg)) } : card);
       cards = withRefs(cards); break;
     }
     case "disconnectEdges": {
@@ -157,6 +159,8 @@ export function applyCanvasEdit(
       const additions = buildSelectedConnections(cards, edges, new Set(command.cardIds), uid);
       if (!additions.length) return null;
       edges = [...edges, ...withCollectorOrder(edges, additions, new Map(cards.map(card => [card.id, card])))];
+      for (const edge of additions.filter(edge => edge.role === "set"))
+        patchCard(edge.to, card => card.kind === "comfy" ? { ...card, h: Math.max(card.h ?? 150, comfyMinCardHeight(card.comfyCfg)) } : card);
       cards = withRefs(cards); break;
     }
     case "createNode":

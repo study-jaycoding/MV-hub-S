@@ -782,6 +782,9 @@ export function SceneBoard({
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
     ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
   const insideContent = insideCard?.comfyCfg?.content;
+  const insideDrivenValues = useMemo(() => insideCard
+    ? driveTextParams(insideCard.id, {}, insideCard.comfyCfg?.params, cards, edges, refParents) : undefined,
+  [insideCard, cards, edges, refParents, metadataRevision]);
   // 안쪽 늘어나는 묶음이 밖에서 이은 만큼 칸을 보이게(Jay 11-27 '컨피처럼') — 실행 배정과 같은 칸 이름 → 들어갈 미디어 이름. 보기 전용.
   const insideAssigned = useMemo(() => {
     if (!insideCard) return undefined;
@@ -4662,7 +4665,7 @@ export function SceneBoard({
         fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
         candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
         metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
-        drivenValues={driveTextParams(insideCard.id, {}, insideCard.comfyCfg.params, cards, edges, refParents)}
+        drivenValues={insideDrivenValues}
         assignedMedia={insideAssigned}
         readOnly={!gpu.editAllowed || switchingRef.current}
         flushRef={insideInputRef}

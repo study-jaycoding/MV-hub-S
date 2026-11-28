@@ -21,6 +21,63 @@ import { cacheComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
 import { setHubFeatures } from "../src/lib/hubFeatures";
+import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
+
+it.each([1, 2] as const)("H1 v%s API 교체·같은 내용 교체·입력 편집은 SET 클릭 영역까지 늘리고 편집 상태를 보존한다", version => {
+  const content = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "one", prompt: "two" } } });
+  const keys = ["1|text", "1|prompt"];
+  const cfg: NonNullable<SceneCard["comfyCfg"]> = { content, inputBindingVersion: version,
+    paramExposed: version === 1 ? keys : [], inputRoles: version === 2 ? Object.fromEntries(keys.map(key => [key, "prompt" as const])) : undefined,
+    params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })), paramValues: { "1|text": "manual" },
+    insideLayout: { v: 1, source: "manual", contentKey: comfyContentKey(content), nodes: { "1": { x: 10, y: 20 } } }, cutLinks: [] };
+  const short: SceneCard = { id: "comfy", kind: "comfy", x: 0, y: 0, h: 40, comfyCfg: cfg };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [short], edges: [] }} />));
+  expect(changed).not.toHaveBeenCalled();
+  const fits = () => {
+    const current = readCards()[0];
+    for (const port of comfyInputPorts(current.comfyCfg)) {
+      const y = current.h! / 2 + comfyPortDelta(current, port.key), radius = version === 2 ? 12 : 16.5;
+      expect(y - radius).toBeGreaterThanOrEqual(0); expect(y + radius).toBeLessThanOrEqual(current.h!);
+    }
+  };
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "same", content, nodeCount: 1 } }); });
+  fits();
+  expect(layoutCfg()).toMatchObject({ ...cfg, name: "same" });
+  act(() => { session.undo(); }); expect(readCards()[0]).toEqual(short);
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", inputEdit: true, cfg: { params: cfg.params, paramExposed: cfg.paramExposed } }); });
+  fits();
+  act(() => { session.undo(); });
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "new", content: content.replace("one", "new"), nodeCount: 1 } }); });
+  fits();
+});
+
+it.each(["connectCards", "connectSelectedCards"] as const)("H1 %s SET 연결은 짧은 v1 높이를 같은 Undo로 보정한다", type => {
+  const target: SceneCard = { id: "comfy", kind: "comfy", x: 300, y: 0, h: 40, comfyCfg: { inputBindingVersion: 1, content: "{}" } };
+  const set: SceneCard = { id: "set", kind: "set", x: 0, y: 0 };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [set, target], edges: [] }} />));
+  act(() => { session.commit(type === "connectCards" ? { type, pairs: [["set", "comfy"]] } : { type, cardIds: ["set", "comfy"] }); });
+  const current = readCards().find(item => item.id === "comfy")!;
+  expect(session.snapshot()!.edges).toHaveLength(1);
+  expect(current.h! / 2 + comfyPortDelta(current, "$set") + 16.5).toBeLessThanOrEqual(current.h!);
+  act(() => { session.undo(); }); expect(readCards()).toEqual([set, target]); expect(session.snapshot()!.edges).toEqual([]);
+});
+
+it("H1 v1 글 칸 일부 해제는 대상 선만 정리하고 옛 자동 선은 마지막 칸까지 보존한다", () => {
+  const content = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "first" } }, "2": { class_type: "CLIPTextEncode", inputs: { text: "second" } } });
+  const keys = ["1|text", "2|text"];
+  const target: SceneCard = { id: "comfy", kind: "comfy", x: 300, y: 0, comfyCfg: { content, inputBindingVersion: 1, paramExposed: keys,
+    params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })), paramValues: { "1|text": "manual" } } };
+  const text: SceneCard = { id: "text", kind: "text", x: 0, y: 0, text: "linked" };
+  const edges: SceneEdge[] = keys.map((key, i) => ({ id: `e${i}`, from: "text", to: "comfy", role: "text", comfyInput: key }));
+  edges.push({ id: "legacy", from: "text", to: "comfy", role: "text" });
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target, text], edges }} />));
+  act(() => { session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: content, key: keys[0], optionOnly: true }); });
+  expect(session.snapshot()!.edges).toEqual(edges.slice(1)); expect(layoutCfg().inputBindingVersion).toBe(1);
+  expect(layoutCfg().paramValues).toEqual({ "1|text": "manual", "2|text": "second" }); // comfyCommands.ts의 기존 [P] 저장 규칙: 남은 노출 칸의 빈 값은 파일 값으로 채운다.
+  act(() => { session.undo(); }); expect(session.snapshot()!.edges).toEqual(edges); expect(layoutCfg().paramExposed).toEqual(keys);
+  act(() => { session.redo(); session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: content, key: keys[1], optionOnly: true }); });
+  expect(session.snapshot()!.edges).toEqual([]);
+});
 
 function durableScene(): Scene {
   const scene: Scene = { id: "durable", name: "durable", cards: [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: "{}" } }], edges: [], created_at: 1,

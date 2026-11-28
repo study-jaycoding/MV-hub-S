@@ -12,6 +12,23 @@ import {
   updateSceneEjectedCards,
 } from "../src/lib/sceneInteractions";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
+import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
+
+it.each([1, 2] as const)("H1 v%s 크기 조절은 SET 클릭 영역을 포함하고 기존 높이를 줄이지 않는다", version => {
+  const keys = Array.from({ length: 8 }, (_, i) => `1|text${i}`);
+  const target: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, w: 180, h: 40, comfyCfg: { inputBindingVersion: version,
+    content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: Object.fromEntries(keys.map(key => [key.split("|")[1], "file"])) } }),
+    paramExposed: version === 1 ? keys : [], inputRoles: version === 2 ? Object.fromEntries(keys.map(key => [key, "prompt" as const])) : undefined,
+    params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })) } };
+  const resize = (value: SceneCard) => resizeSceneCard({ cards: [value], cardId: "c", startSize: { w: value.w!, h: value.h! },
+    clientDelta: { x: 10, y: -1000 }, zoom: 1, minSize: { w: 100, h: 30 } });
+  const current = resize(target).cards[0];
+  for (const port of comfyInputPorts(current.comfyCfg)) {
+    const y = current.h! / 2 + comfyPortDelta(current, port.key), radius = version === 2 ? 12 : 16.5;
+    expect(y - radius).toBeGreaterThanOrEqual(0); expect(y + radius).toBeLessThanOrEqual(current.h!);
+  }
+  expect(resize({ ...target, h: 600 }).cards[0].h).toBe(600);
+});
 
 it("C1 회색 Comfy 입력은 선택 연결·내부/공유 선 붙여넣기로도 새로 저장하지 않는다", () => {
   const cards: SceneCard[] = [{ id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/a.png" }] },

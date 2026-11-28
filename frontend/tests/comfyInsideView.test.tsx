@@ -91,6 +91,51 @@ const inside = () => view.container.querySelector(".comfy-inside");
 const changesChip = (count: number) => view.container.querySelector<HTMLButtonElement>(`button[aria-label="안에서 고친 값 ${count}개"]`);
 const enter = () => click(button(view.container, "IN"));
 
+it("H1 카메라 이동·확대·선택은 cutGraph 0회, 수동값·연결값 변경은 다시 계산한다", async () => {
+  const workflow = await import("../src/lib/comfyWorkflow");
+  const cutGraph = vi.spyOn(workflow, "comfyCutGraph");
+  const content = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "file", seed: 7 } } });
+  const source: SceneCard = { id: "text", kind: "text", x: -300, y: 0, text: "linked" };
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { content, inputBindingVersion: 1, paramExposed: ["1|text"],
+    params: [{ key: "1|text", label: "text", type: "text", inputType: "STRING" }], paramValues: { "1|seed": 8 } } }, source],
+    edges: [{ id: "wire", from: "text", to: "comfy", role: "text", comfyInput: "1|text" }] });
+  capturePointers(); enter();
+  await act(async () => { parses[0].resolve({ ...result(""), candidates: [], node_metadata: { CLIPTextEncode: {
+    input_types: { text: "STRING", seed: "INT" }, outputs: [], api_node: false } } }); });
+  await settle();
+  cutGraph.mockClear(); saved.mockClear();
+  act(() => { actions.current!.zoomStep(1); screen.current!.selectCards(["comfy"]); });
+  act(() => { actions.current!.zoomStep(-1); screen.current!.selectCards([]); });
+  const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
+  const pan = (type: string, x: number, y: number) => act(() => viewport.dispatchEvent(Object.assign(new Event(type, { bubbles: true }),
+    { pointerId: 18, button: 1, clientX: x, clientY: y })));
+  pan("pointerdown", 0, 0); pan("pointermove", 30, 20); pan("pointerup", 30, 20);
+  act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
+  press(viewport, "pointerdown", 0, 0); press(viewport, "pointermove", 3000, 3000); press(viewport, "pointerup", 3000, 3000);
+  expect(nodeBox("1").getAttribute("aria-selected")).toBe("true");
+  expect(cutGraph).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
+  act(() => { screen.current!.commit({ type: "editComfyParam", cardId: "comfy", key: "1|seed", value: 9 }); actions.current!.flushPending(); });
+  expect(cutGraph.mock.calls.length).toBeGreaterThan(0); cutGraph.mockClear();
+  act(() => { screen.current!.commit({ type: "editNodeText", cardId: "text", text: "changed link" }); actions.current!.flushPending(); });
+  expect(cutGraph.mock.calls.length).toBeGreaterThan(0);
+  expect(inside()!.textContent).toContain("changed link");
+});
+
+it("H1 v1 두 글 칸 중 하나만 끄면 그 선만 사라지고 Undo 한 번으로 복원한다", async () => {
+  const textContent = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "one" } }, "2": { class_type: "CLIPTextEncode", inputs: { text: "two" } } });
+  const keys = ["1|text", "2|text"];
+  const scene: Scene = { ...initial, cards: [{ ...card, comfyCfg: { content: textContent, inputBindingVersion: 1,
+    paramExposed: keys, params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })) } },
+    { id: "text", kind: "text", x: -250, y: 0, text: "linked" }],
+    edges: keys.map((key, i) => ({ id: `wire${i}`, from: "text", to: "comfy", role: "text", comfyInput: key })) };
+  await mount(scene); enter();
+  await act(async () => { parses[0].resolve({ ...result(""), node_metadata: { CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false } } }); });
+  click(dot(keys[0]));
+  expect(cfg().paramExposed).toEqual([keys[1]]); expect(screen.current!.snapshot().edges).toEqual(scene.edges.slice(1));
+  key("z", { ctrlKey: true });
+  expect(cfg().paramExposed).toEqual(keys); expect(screen.current!.snapshot().edges).toEqual(scene.edges);
+});
+
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", async version => {
   const c: SceneCard = { ...card, h: 150, comfyCfg: { ...card.comfyCfg, inputBindingVersion: version,
     inputRoles: version === 2 ? {} : undefined } };

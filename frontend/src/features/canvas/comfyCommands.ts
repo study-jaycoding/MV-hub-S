@@ -5,10 +5,11 @@ import type { ComfyApplicationReceipt, ComfyCanvasResolution } from "../../lib/c
 import { markCardGenerationsRemoved } from "../../lib/sceneCardLinks";
 import { settleCanvasGenerationAttempt } from "../../lib/canvasGenerationRecovery";
 import { ownEntry } from "../../lib/ownEntry";
-import { comfyPromptKeys, cleanComfyInputRoles, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, comfyMediaInput, parseComfyWorkflow, type ComfyInsideLayout, type ComfyInputRole } from "../../lib/comfyWorkflow";
+import { cleanComfyInputRoles, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, comfyMediaInput, parseComfyWorkflow, type ComfyInsideLayout, type ComfyInputRole } from "../../lib/comfyWorkflow";
 import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
 import { isComfyApiWorkflow } from "../../lib/comfyWorkflow";
+import { comfyMinCardHeight } from "../../lib/sceneEdges";
 
 export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params" | "inputBindingVersion" | "inputRoles">;
 
@@ -228,6 +229,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
         const { name, content, nodeCount } = command.workflow;
         if (content === (cfg.content || "")) {
           next = { ...card, comfyCfg: { ...cfg, name, content, nodeCount } };
+          next.h = Math.max(card.h ?? 150, comfyMinCardHeight(next.comfyCfg));
           if (isComfyApiWorkflow(content)) {
             delete next.comfyCfg!.comfyPublic;
             if (cfg.comfyPublic?.reason === "unparsed") { next.comfyCfg!.error = null; next.comfyCfg!.status = "idle"; }
@@ -282,8 +284,8 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       }
       if (next.comfyCfg?.inputBindingVersion === 2) {
         next.comfyCfg.paramExposed = next.comfyCfg.paramExposed?.filter(key => !next.comfyCfg?.inputRoles?.[key]);
-        next.h = Math.max(card.h ?? 150, 64 + (1 + Math.max(1, comfyPromptKeys(next.comfyCfg).size)) * 28);
       }
+      next.h = Math.max(card.h ?? 150, comfyMinCardHeight(next.comfyCfg));
       if (changed) {
         delete next.comfyCfg!.insideLayout;
         delete next.comfyCfg!.cutLinks;
