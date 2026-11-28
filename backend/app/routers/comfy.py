@@ -51,7 +51,7 @@ from ..deps import (
 from ..services import comfy_asset_provenance as provenance, comfy_client, comfy_run_journal as run_journal, comfy_run_keys, comfy_team_key, comfy_workflow, shared_connection, upload_limits, video_convert, worker_backup
 from ..services.release_update import update_in_progress
 from ..services.request_guards import require_loopback_request
-from ..services.path_safety import safe_join
+from ..services.path_safety import path_comparison_key, safe_join
 from ..services.media_types import asset_content_type
 from ..services.auth import hub_id
 from ..repo import comfy_canvas_runs as canvas_runs
@@ -203,6 +203,22 @@ def _require_set_destination(destination: dict, workspace, identity: _ComfyIdent
         require_matching_project_workspace(pid, workspace, get_project=repo.get_project, allow_unknown=True)
 
 
+def _save_destination(record: dict, identity: _ComfyIdentity, request: Optional[Request],
+                      fallback_project=None, *, canvas: bool = False):
+    destination = record.get("set_destination")
+    if isinstance(destination, dict):
+        _require_set_destination(destination, record.get("workspace"), identity, request)
+        return destination["project_id"]
+    pid = record.get("asset_project_id") if canvas else record.get("asset_project_id") or fallback_project
+    if (identity.auth_enabled if canvas else AUTH_ENABLED) and pid:
+        if not repo.get_project(pid):
+            raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
+        if request is None:
+            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
+        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+    return pid
+
+
 class CanvasResolveReq(BaseModel):
     attempt_ids: list[uuid.UUID] = Field(max_length=200)
 
@@ -249,6 +265,26 @@ def _fill_missing_context(current: dict, recovered: dict) -> dict:
         if merged.get(key) is None:
             merged[key] = value
         elif isinstance(merged[key], dict) and isinstance(value, dict):
+            if key == "comfy_run":
+                summary = dict(merged[key])
+                current_prompt, recovered_prompt = summary.get("prompt_id"), value.get("prompt_id")
+                if (not summary.get("run_id") or summary["run_id"] != value.get("run_id")
+                        or (current_prompt is not None and recovered_prompt is not None and current_prompt != recovered_prompt)):
+                    continue
+                # 시각·캐시는 한 관측의 증거 묶음이므로 빈 칸별로 이어 붙이지 않는다.
+                for bundle in ("timing", "cache"):
+                    old, recovered_bundle = summary.get(bundle) or {}, value.get(bundle) or {}
+                    if bundle == "timing":
+                        old_confirmed, recovered_confirmed = (
+                            all(item.get(field) is not None for field in ("start", "end", "source", "checked_at"))
+                            for item in (old, recovered_bundle))
+                    else:
+                        old_confirmed, recovered_confirmed = (item.get("state") == "confirmed" for item in (old, recovered_bundle))
+                    if not old_confirmed and recovered_confirmed:
+                        summary[bundle] = recovered_bundle
+                merged[key] = _fill_missing_context(summary, {field: item for field, item in value.items()
+                                                            if field not in ("timing", "cache")})
+                continue
             merged[key] = _fill_missing_context(merged[key], value)
     return merged
 
@@ -313,14 +349,7 @@ def _save_canvas_run(run: dict, identity: _ComfyIdentity, request: Optional[Requ
         _ack_canvas_journal(settled, identity)
         return settled
     record = run["context"]
-    pid = record.get("asset_project_id")
-    if isinstance(record.get("set_destination"), dict):
-        _require_set_destination(record["set_destination"], record.get("workspace"), identity, request)
-        pid = record["set_destination"]["project_id"]
-    elif identity.auth_enabled and pid:
-        if request is None:
-            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
-        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+    pid = _save_destination(record, identity, request, canvas=True)
     sources = [item["source_gen_id"] for item in record.get("input_evidence", []) if item.get("source_gen_id")]
     source_gens = repo.get_generations_batch(sources) if sources else {}
     member_projects = batch_view_member_projects(request, source_gens.values()) if request else None
@@ -1240,10 +1269,20 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
     original = None
     original_name = Path(metadata.get("original_name") or upload.filename).name
     if source is not None and source != upload.path:
-        original = provenance.archive(
-            upload.path, name=original_name, kind=kind, media_dir=MEDIA_DIR, scope=identity.scope,
-            owner_uid=owner_uid, project_id=project_id, server_origin=server_origin, expected_sha=original_sha,
-        )
+        archived_source = metadata.get("_archived_source")
+        if archived_source:
+            original_url = f"/api/comfy/inputs/{identity.scope}/{archived_source.name}"
+            original_path = provenance.local_input_path(original_url, MEDIA_DIR, identity.scope)
+            if (original_path is None
+                    or path_comparison_key(original_path) != path_comparison_key(archived_source.resolve())
+                    or provenance.asset_io.sha256_file(archived_source) != original_sha):
+                raise ValueError("Comfy 입력 보관본이 원본 바이트와 다릅니다")
+            original = {"file_path": original_url}
+        else:
+            original = provenance.archive(
+                upload.path, name=original_name, kind=kind, media_dir=MEDIA_DIR, scope=identity.scope,
+                owner_uid=owner_uid, project_id=project_id, server_origin=server_origin, expected_sha=original_sha,
+            )
     evidence = provenance.archive(
         source or upload.path, name=Path(original_name).stem + Path(filename or upload.filename).suffix, kind=kind,
         media_dir=MEDIA_DIR, scope=identity.scope, owner_uid=owner_uid,
@@ -2719,17 +2758,12 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
         if canvas:
             if canvas["device_id"] != identity.device_id or canvas["hub_id"] != hub_id():
                 raise HTTPException(403, "다른 허브 또는 PC의 실행입니다")
+            if canvas["state"] in ("linked", "dismissed", "saved"):
+                continue
             record = canvas["context"]
-            actual_project = record.get("asset_project_id")
         else:
             record, _ = by_output.get(output.url, ({}, {}))
-            actual_project = record.get("asset_project_id") or pid
-        if isinstance(record.get("set_destination"), dict):
-            _require_set_destination(record["set_destination"], record.get("workspace"), identity, request)
-        elif (identity.auth_enabled if canvas else AUTH_ENABLED) and actual_project:
-            if not repo.get_project(actual_project):
-                raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
-            require_project_role(request, actual_project, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+        _save_destination(record, identity, request, pid, canvas=bool(canvas))
 
     prompt = (req.prompt or "").strip() or (req.name or "Comfy 출력")
     params = dict(req.params or {})
@@ -2780,14 +2814,7 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
                 continue
             row, output = by_output.get(o.url, ({}, {}))
             actual_kind = output.get("kind") or _media_kind(o.url) or o.kind
-            actual_project = row.get("asset_project_id") or pid
-            if isinstance(row.get("set_destination"), dict):
-                _require_set_destination(row["set_destination"], row.get("workspace"), identity, request)
-                actual_project = row["set_destination"]["project_id"]
-            elif AUTH_ENABLED and actual_project:
-                if not repo.get_project(actual_project):
-                    raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
-                require_project_role(request, actual_project, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+            actual_project = _save_destination(row, identity, request, pid)
             item = comfy_save.save_output(
                 url=o.url, kind=actual_kind, record=row, output=output,
                 creator_uid=creator_uid, prompt=prompt, params=params, references=ref_dicts,
