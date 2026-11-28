@@ -26,6 +26,7 @@ import { comfyBound, resolvePortEdges, type ComfyOutputsById } from "./sceneEdge
 import type { SceneCard, SceneComfyCfg, SceneEdge } from "./scenes";
 import { assetIdentity } from "../shared/contracts/assets";
 import { beginComfyAttempt } from "./sceneComfyRunningStore";
+import { assertComfyPublicWorkflow } from "./comfyWorkflow";
 
 export interface SceneComfyConfigSnapshot {
   destination?: ComfySetDestination;
@@ -185,6 +186,7 @@ export async function executeSceneComfy(
   options = { ...options, workspace: { ...(options.workspace ?? UNKNOWN_WORKSPACE) } };
   assertRunCurrent(options);
   const startCfg = options.cards.find(card => card.id === options.cardId)?.comfyCfg;
+  assertComfyPublicWorkflow(startCfg);
   if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
     paramExposed: [...(startCfg.paramExposed || [])],

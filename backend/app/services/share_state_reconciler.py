@@ -627,6 +627,11 @@ async def _process_claimed_intent(
                 try:
                     response = await asyncio.to_thread(share_commands.replay, _proxy, intent, server_origin, token)
                 except HTTPException as exc:
+                    if exc.detail == "comfy_public_republish_required":
+                        await asyncio.to_thread(functools.partial(
+                            repo.transition_share_state_intent, intent["intent_id"], intent["intent_seq"],
+                            claim_token, "rejected", last_error_code="comfy_public_republish_required"))
+                        return "rejected"
                     if exc.status_code == 401:
                         raise _RemoteAuthRequired() from exc
                     if exc.status_code in {403, 404, 409}:

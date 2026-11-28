@@ -2608,7 +2608,8 @@ def generation_workflow(generation_id: str, request: Request):
         if isinstance(params, str):
             params = json.loads(params)
         workflow = params.get("comfy_workflow")
-        return {"workflow": json.dumps(workflow, ensure_ascii=False) if isinstance(workflow, dict) else None}
+        return {"workflow": json.dumps(workflow, ensure_ascii=False) if isinstance(workflow, dict) else workflow if isinstance(workflow, str) else None,
+                **({"comfy_public": params["comfy_public"]} if "comfy_public" in params else {})}
 
 
 @router.post("/generations/{generation_id}/usage-refresh")

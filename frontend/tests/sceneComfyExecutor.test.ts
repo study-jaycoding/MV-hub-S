@@ -14,6 +14,22 @@ import { getAccountNamespace, setAccountScope } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
 import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
+import { publicComfyConfig } from "../src/lib/comfyWorkflow";
+
+it("redacted_inputs_require_replacement_before_run even without node metadata", async () => {
+  const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}}}';
+  const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: publicComfyConfig({ content }) };
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  const options = { cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: false };
+  await expect(executeSceneComfy(options, { run })).rejects.toThrow("그대로 다시 실행할 수 없는 입력 있음");
+  expect(run).not.toHaveBeenCalled();
+  card.comfyCfg!.content = card.comfyCfg!.content!.replace('"image":""', '"image":"new.png"');
+  await executeSceneComfy(options, { run });
+  expect(run).toHaveBeenCalledOnce();
+  card.comfyCfg!.content = card.comfyCfg!.content!.replace("new.png", "");
+  await expect(executeSceneComfy(options, { run })).rejects.toThrow("그대로 다시 실행할 수 없는 입력 있음");
+  expect(run).toHaveBeenCalledOnce();
+});
 
 afterEach(async () => {
   failSceneStoreWritesForTest(false); delaySceneStoreWritesForTest(0); await settleSceneStoreForTest();

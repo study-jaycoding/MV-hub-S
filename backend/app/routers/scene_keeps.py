@@ -13,6 +13,7 @@ from ..deps import (account_author_uids, batch_view_member_projects,
                     can_view_generation_with_member_projects, current_account, require_agent_account)
 from ..emailnorm import norm_email
 from ..repo import scene_keeps as keeps
+from ..repo.generation_rows import original_generation_metadata
 from ..services import trash_transfer
 
 router = APIRouter(prefix='/api/scene-keeps', tags=['scene-keeps'])
@@ -75,7 +76,8 @@ def build_envelope(scene_text, request):
     account = require_agent_account(request)
     account_uid = account.get('creator_uid') or f"acct:{account['email']}"
     for batch in keeps.chunks(wanted):
-        local, _materials = repo.get_generations_with_materials(batch, account_uid=account_uid)
+        with original_generation_metadata():
+            local, _materials = repo.get_generations_with_materials(batch, account_uid=account_uid)
         projects = batch_view_member_projects(request, local.values())
         local = {key: item for key, item in local.items()
                  if not item.get('deleted_at') and not item.get('deleted')

@@ -1,0 +1,363 @@
+"""D-3: public copies redact file inputs; private records remain executable."""
+import asyncio
+import copy
+import hashlib
+import json
+import zipfile
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from fastapi import HTTPException
+
+from app import db, repo
+from app.services import asset_bundle, share_commands, comfy_public_params
+
+
+def metadata():
+    return {
+        "comfy_workflow": {
+            "1": {"class_type": "LoadImage", "inputs": {"image": "portrait.png"}},
+            "2": {"class_type": "VHS_LoadVideoPath", "inputs": {"video": r"C:\private\take.mp4"}},
+            "3": {"class_type": "Video", "inputs": {"images.ref_0": ["1", 0], "prompt": "https://example.test/story", "max_tokens": 4096, "seed": 18446744073709551615}},
+            "4": {"class_type": "Custom", "inputs": {"audio": "voice.wav", "text": "https://example.test/text"}},
+        },
+        "1|image": "portrait.png", "2|video": r"C:\private\take.mp4",
+        "4|audio": "voice.wav", "4|text": "https://example.test/text", "3|max_tokens": 4096,
+        "comfy_unverified_input_slots": [{"node_id": "4", "field": "audio", "type": "audio"}, {"node_id": "4", "field": "text", "type": "text"}],
+        "comfy_input_provenance": [{"type": "image", "slot": {"node_id": "1", "field": "image"}, "destination": {"node_id": "3", "field": "images.ref_0"}, "file_path": "/api/comfy/inputs/private/old.png", "original_file_path": r"C:\private\portrait.png", "source_file_path": "portrait.png", "source_url": "asset:private", "name": "portrait.png", "local_location_id": "private-location", "target_project_id": "private-project", "sha256": "a" * 64, "asset_content_id": "sha256:" + "a" * 64, "bytes": 9, "position": 0}],
+        "comfy_run": {"provider": "local", "elapsed_seconds": 5},
+        "api_key": "synthetic-key", "workflow_name": "My workflow",
+    }
+
+
+def references():
+    return [{"id": "ref", "type": "image", "file_path": "/api/comfy/inputs/private/old.png", "source": "portrait.png", "source_url": "asset:private", "role": "image", "position": 0, "content_sha": "a" * 64, "asset_content_id": "sha256:" + "a" * 64}]
+
+
+def public(params, refs=None, **kwargs):
+    from app.services.comfy_public_params import public_comfy_copy
+    return public_comfy_copy(params, refs, **kwargs)
+
+
+def test_autogrow_public_metadata_preserves_binding_without_private_locations():
+    original, refs = metadata(), references()
+    before = copy.deepcopy((original, refs))
+    params, rows = public(original, refs)
+    text = json.dumps((params, rows))
+    for private in ("portrait.png", "take.mp4", "voice.wav", "private", "synthetic-key"):
+        assert private not in text
+    assert (original, refs) == before
+    assert public(params, rows) == (params, rows)
+    wf = params["comfy_workflow"]
+    assert wf["3"]["inputs"] == original["comfy_workflow"]["3"]["inputs"]
+    assert wf["4"]["inputs"]["text"] == params["4|text"] == "https://example.test/text"
+    assert params["3|max_tokens"] == 4096
+    assert params["comfy_input_provenance"][0]["destination"] == {"node_id": "3", "field": "images.ref_0"}
+    assert params["comfy_input_provenance"][0]["sha256"] == "a" * 64
+    assert rows[0]["role"] == "image" and rows[0]["position"] == 0
+    assert rows[0]["content_sha"] == "a" * 64
+    assert params["comfy_public"]["rerun_blocked"] is True
+    assert {tuple(sorted(s.items())) for s in params["comfy_public"]["redacted_slots"] if s["kind"] == "input"} == {
+        tuple(sorted({"node_id": n, "field": f, "kind": "input"}.items())) for n, f in (("1", "image"), ("2", "video"), ("4", "audio"))}
+    assert public({"ordinary": "C:/keep.png"}, references())[0] == {"ordinary": "C:/keep.png"}
+
+
+@pytest.mark.parametrize("workflow", ["broken {", [], {"nodes": []}, {"1": {"class_type": "LoadImage", "inputs": []}}])
+def test_autogrow_public_metadata_preserves_binding_without_private_locations_unparsed(workflow):
+    params, refs = public({"comfy_workflow": workflow, "12|image": "private.png", "comfy_input_provenance": metadata()["comfy_input_provenance"], "prompt": "keep"}, references())
+    assert "private" not in json.dumps((params, refs))
+    assert "12|image" not in params and "comfy_workflow" not in params
+    assert params["comfy_public"]["reason"] == "unparsed"
+    assert params["comfy_public"]["rerun_blocked"] is True
+    assert public(params, refs) == (params, refs)
+    refs[0]["file_path"] = "/api/comfy/inputs/new-private/new.png"
+    again = public(params, refs)
+    assert "new-private" not in json.dumps(again)
+
+
+def test_provenance_only_is_not_an_execution_block():
+    params, _ = public({"comfy_input_provenance": [{"type": "image", "name": "private.png", "slot": {"node_id": "1", "field": "image"}, "sha256": "a" * 64}]})
+    assert params["comfy_public"]["rerun_blocked"] is False
+
+
+def test_flat_secret_names_and_verified_server_reference_locations():
+    params = metadata()
+    params["3|api_key"] = "synthetic-private-key"
+    location = "f" * 32
+    refs = [{**references()[0], "file_path": "asset-sync:" + location,
+             "source_url": "/api/asset-sync/files/" + location}]
+    safe, rows = public(params, refs)
+    assert safe["3|api_key"] == "<redacted>"
+    assert safe["3|max_tokens"] == 4096
+    assert rows[0]["file_path"] == "asset-sync:" + location
+    assert rows[0]["source_url"] == "/api/asset-sync/files/" + location
+
+
+def test_string_workflow_secrets_and_safe_legacy_command_are_lossless():
+    workflow = ' { "3": {"class_type": "Text", "inputs": {"text":"https://example.test", "max_tokens":4096, "seed":18446744073709551615}}} '
+    params, _ = public({"comfy_workflow": workflow})
+    assert params["comfy_workflow"] == workflow
+    item = {"generation": {"params": params}}
+    comfy_public_params.require_public_command({"command_kind": "publish_bundle", "parameters": {"item": item}})
+    params, _ = public({"comfy_workflow": workflow.replace('"text":', '"api_key":"synthetic-private", "text":')})
+    assert "synthetic-private" not in params["comfy_workflow"]
+    assert "18446744073709551615" in params["comfy_workflow"]
+
+
+def test_secret_named_node_id_is_still_a_node_id():
+    params, _ = public({"comfy_workflow": {"key": {"class_type": "Text", "inputs": {"text": "keep", "api_key": "synthetic-private"}}}})
+    assert params["comfy_workflow"]["key"]["inputs"]["text"] == "keep"
+    assert params["comfy_workflow"]["key"]["inputs"]["api_key"] == "<redacted>"
+
+
+def test_secret_named_input_does_not_remove_a_wire():
+    workflow = {"1": {"class_type": "Text", "inputs": {"text": "keep"}},
+                "2": {"class_type": "UseToken", "inputs": {"token": ["1", 0]}}}
+    params, _ = public({"comfy_workflow": workflow})
+    assert params["comfy_workflow"]["2"]["inputs"]["token"] == ["1", 0]
+
+
+def test_process_role_matches_shared_server_and_honors_explicit_isolation(monkeypatch):
+    monkeypatch.setattr(comfy_public_params, "AUTH_ENABLED", True)
+    monkeypatch.delenv("CONTENT_HUB_NO_PROXY", raising=False)
+    assert comfy_public_params.shared_server_metadata()
+    monkeypatch.setenv("CONTENT_HUB_NO_PROXY", "1")
+    assert not comfy_public_params.shared_server_metadata()
+    monkeypatch.delenv("CONTENT_HUB_NO_PROXY")
+    monkeypatch.setattr(comfy_public_params, "AUTH_ENABLED", False)
+    assert not comfy_public_params.shared_server_metadata()
+
+
+def test_process_role_matches_shared_connection_and_reads_environment_per_call(monkeypatch):
+    from app.services import shared_connection
+
+    for auth_enabled in (False, True):
+        monkeypatch.setattr(comfy_public_params, "AUTH_ENABLED", auth_enabled)
+        monkeypatch.setattr(shared_connection, "AUTH_ENABLED", auth_enabled)
+        for no_proxy in (None, "1"):
+            if no_proxy is None:
+                monkeypatch.delenv("CONTENT_HUB_NO_PROXY", raising=False)
+            else:
+                monkeypatch.setenv("CONTENT_HUB_NO_PROXY", no_proxy)
+            expected = auth_enabled and no_proxy is None
+            assert (comfy_public_params.shared_server_metadata()
+                    == shared_connection.is_shared_team_server() == expected), (auth_enabled, no_proxy)
+
+
+def test_stored_comfy_kind_without_parseable_metadata_closes_flat_values(storage, monkeypatch):
+    gid = original({"12|image": "private.png"})
+    bundle = repo.export_bundle(gen_ids=[gid])
+    assert "private" not in json.dumps(bundle["generations"][0])
+    assert bundle["generations"][0]["generation"]["params"]["comfy_public"]["reason"] == "unparsed"
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_source=1 WHERE id=?", (gid,))
+    monkeypatch.setattr(comfy_public_params, "shared_server_metadata", lambda: True)
+    assert "private" not in json.dumps(repo.search_sources(read_all=True)[0]["params"])
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTENT_HUB_DB", str(tmp_path / "content.db"))
+    monkeypatch.setattr(comfy_public_params, "shared_server_metadata", lambda: False)
+    db.init_db()
+    repo.ensure_default_worker()
+    yield tmp_path
+    db.flush_pool()
+
+
+def original(params=None):
+    gid, _ = repo.create_comfy_generation(worker_id="me", creator_uid="author", prompt="prompt", display_prompt=None,
+        params=metadata() if params is None else params, kind="image", file_path="https://example.test/output.png", thumbnail_path=None,
+        references=[{"file_path": "/api/comfy/inputs/private/old.png", "type": "image", "name": "portrait.png", "role": "image", "_submitted_sha": "a" * 64, "_submitted_bytes": 9}])
+    return gid
+
+
+def test_public_boundaries_and_legacy_replay(storage, monkeypatch):
+    gid = original()
+    before = repo.get_generation(gid)
+    bundle = repo.export_bundle(gen_ids=[gid])
+    item = bundle["generations"][0]
+    assert "private" not in json.dumps((item["generation"]["params"], item["references"]))
+    assert item["references"][0]["content_sha"] == "a" * 64
+    assert repo.get_generation(gid)["params"] == before["params"]
+    monkeypatch.setattr(comfy_public_params, "shared_server_metadata", lambda: True)
+    assert "private" not in json.dumps(repo.get_generation(gid)["params"])
+    assert "private" not in json.dumps(repo.get_generation(gid)["references"])
+    from app.repo.generation_rows import original_generation_metadata
+    with original_generation_metadata():
+        assert repo.get_generation(gid)["params"] == before["params"]
+    assert repo.get_generation(gid)["params"] != before["params"]
+    command = {"operation_id": "old", "command_kind": "publish_bundle", "target_id": gid,
+               "parameters": {"item": {**item, "generation": {**item["generation"], "params": before["params"]}}}}
+    frozen = json.dumps(command)
+    proxy = SimpleNamespace(raw_request=Mock())
+    with pytest.raises(HTTPException) as exc:
+        share_commands.replay(proxy, {"remote_command_json": frozen}, "https://example.test", "synthetic")
+    assert exc.value.detail == "comfy_public_republish_required"
+    assert json.dumps(command) == frozen
+    proxy.raw_request.assert_not_called()
+
+
+def test_public_boundaries_and_legacy_replay_reconciler_keeps_frozen_body(storage, monkeypatch):
+    from app.services import share_state_reconciler
+    gid = original()
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    item["generation"]["params"] = repo.get_generation(gid)["params"]
+    ref = repo.prepare_share_state_intent("https://example.test", job_anchor=gid, local_id=gid,
+        operation_kind="publish", desired_shared=True, desired_final=False, base_shared=False, base_final=False)
+    command = share_commands.build_command("legacy", gid, "publish_bundle", {"share_revision": 0}, {"item": item})
+    assert repo.store_share_command(ref, command)
+    intent = repo.get_share_state_intent(ref["intent_id"])
+    frozen = intent["remote_command_json"]
+    proxy = SimpleNamespace(raw_request=Mock())
+    monkeypatch.setattr(share_state_reconciler, "_proxy", proxy)
+    result = asyncio.run(share_state_reconciler._process_claimed_intent(
+        intent, ref["claim_token"], "https://example.test", "synthetic", {"id": gid, "shared": False, "is_final": False}))
+    assert result == "rejected"
+    saved = repo.get_share_state_intent(ref["intent_id"])
+    assert saved["status"] == "rejected" and saved["last_error_code"] == "comfy_public_republish_required"
+    assert saved["remote_command_json"] == frozen
+    proxy.raw_request.assert_not_called()
+
+
+def test_public_boundaries_and_legacy_replay_all_queries_and_private_keep(storage, monkeypatch):
+    from app.routers import scene_keeps
+    from app.repo.generation_rows import original_generation_metadata
+    gid = original()
+    before = repo.get_generation(gid)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET is_source=1 WHERE id=?", (gid,))
+    monkeypatch.setattr(comfy_public_params, "shared_server_metadata", lambda: True)
+    queries = [repo.get_history(gid)["target"], repo.get_history_graph(gid)["nodes"][0],
+               repo.resolve_and_get(gid)[0], repo.search_sources(read_all=True)[0],
+               repo.get_generations_with_materials([gid])[0][gid],
+               repo.list_generations(account_uid="author")[0]]
+    for row in queries:
+        assert "private" not in json.dumps((row["params"], row["references"]))
+    monkeypatch.setattr(scene_keeps, "require_agent_account", lambda request: {"creator_uid": "author", "email": "author@example.test"})
+    monkeypatch.setattr(scene_keeps, "batch_view_member_projects", lambda *args: set())
+    monkeypatch.setattr(scene_keeps, "can_view_generation_with_member_projects", lambda *args: True)
+    text = json.dumps({"format": "mv-scene", "version": 1, "scene": {"cards": [{"genId": gid}]}})
+    envelope, missing = scene_keeps.build_envelope(text, SimpleNamespace())
+    assert missing == 0
+    assert envelope["generations"][0]["params"] == before["params"]
+    with original_generation_metadata():
+        assert repo.get_generation(gid)["references"] == before["references"]
+    assert "private" not in json.dumps(repo.get_generation(gid)["params"])
+
+
+def test_public_boundaries_and_legacy_replay_old_sender_and_reference_identity(storage, monkeypatch):
+    from app.routers import publish
+    gid = original()
+    before = repo.get_generation(gid)
+    item = {"generation": {**before, "id": "legacy-sender", "origin": "local"},
+            "asset": {"type": "image", "file_path": "https://example.test/other.png"}, "references": before["references"]}
+    monkeypatch.setattr(comfy_public_params, "shared_server_metadata", lambda: True)
+    request = SimpleNamespace(state=SimpleNamespace(account=None))
+    publish.receive_published_bundle(publish.PublishBundleIn(bundle={"generations": [item]}), request)
+    received = repo.resolve_and_get("legacy-sender")[0]
+    with db.get_connection() as conn:
+        raw = json.loads(conn.execute("SELECT params FROM generation WHERE id=?", (received["id"],)).fetchone()[0])
+    assert "private" not in json.dumps(raw)
+    assert received["references"][0]["content_sha"] == "a" * 64
+    assert received["references"][0]["role"] == before["references"][0]["role"]
+    assert received["references"][0]["asset_content_id"] == before["references"][0]["asset_content_id"]
+
+
+def test_autogrow_public_metadata_preserves_binding_without_private_locations_roundtrip(storage, monkeypatch):
+    gid = original({"comfy_workflow": "broken {", "12|image": "private.png"})
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    db.flush_pool()
+    monkeypatch.setenv("CONTENT_HUB_DB", str(storage / "receiver.db"))
+    db.init_db()
+    repo.ensure_default_worker()
+    repo.import_bundle_item(item, "me", "me")
+    received = repo.resolve_and_get(item["generation"]["id"])[0]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE reference SET file_path='/api/comfy/inputs/new-private/new.png', source='new-private.png' "
+                     "WHERE id=?", (received["references"][0]["id"],))
+    again = repo.export_bundle(gen_ids=[received["id"]])["generations"][0]
+    assert "private" not in json.dumps(again)
+    assert again["generation"]["params"]["comfy_public"]["reason"] == "unparsed"
+    assert again["generation"]["params"]["comfy_public"]["rerun_blocked"] is True
+    assert again["references"][0]["content_sha"] == "a" * 64
+
+
+def test_redacted_roundtrip_reference_id_collision_cannot_change_local_original(storage):
+    gid = original()
+    before = repo.get_generation(gid)
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    item["generation"]["id"] = "new-shared"
+    item["asset"]["file_path"] = "https://example.test/other.png"
+    repo.import_bundle_item(item, "me", "me")
+    assert repo.get_generation(gid)["references"] == before["references"]
+    assert repo.resolve_and_get("new-shared")[0]["references"][0]["content_sha"] == "a" * 64
+
+
+@pytest.mark.parametrize("match", ["id", "job_id", "url"])
+def test_redacted_roundtrip_preserves_local_original(storage, monkeypatch, match):
+    gid = original()
+    before = repo.get_generation(gid)["params"]
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    if match == "job_id":
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET job_id='job' WHERE id=?", (gid,))
+        item["generation"]["id"] = "job"
+    elif match == "url":
+        item["generation"]["id"] = "other-anchor"
+    repo.import_bundle_item(item, "me", "me")
+    assert repo.get_generation(gid)["params"] == before
+    monkeypatch.setattr(comfy_public_params, "shared_server_metadata", lambda: True)
+    repo.import_bundle_item({**item, "generation": {**item["generation"], "params": before}}, "me", "me")
+    with db.get_connection() as conn:
+        stored = json.loads(conn.execute("SELECT params FROM generation WHERE id=?", (gid,)).fetchone()[0])
+    assert "private" not in json.dumps(stored)
+    assert stored["comfy_public"]["rerun_blocked"]
+
+
+def test_redacted_roundtrip_does_not_trust_incoming_origin(storage):
+    gid = original()
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET origin='synced' WHERE id=?", (gid,))
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    item["generation"]["origin"] = "local"
+    repo.import_bundle_item(item, "me", "me")
+    assert repo.get_generation(gid)["params"]["comfy_public"]["rerun_blocked"]
+    assert "private" not in json.dumps(repo.get_generation(gid)["params"])
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_redacted_roundtrip_uses_only_this_database_run_link(storage, linked):
+    from app.repo.comfy_run_records import link_comfy_run_origin
+    from app.repo.asset_sync import storage_id
+    gid = original()
+    before = repo.get_generation(gid)["params"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE generation SET origin='synced' WHERE id=?", (gid,))
+        if linked:
+            link_comfy_run_origin(conn, {"database_id": storage_id(conn), "run_id": "run-local"}, gid, None)
+        before["comfy_run"]["run_id"] = "run-local"
+        conn.execute("UPDATE generation SET params=? WHERE id=?", (json.dumps(before), gid))
+    item = repo.export_bundle(gen_ids=[gid])["generations"][0]
+    repo.import_bundle_item(item, "me", "me")
+    saved = repo.get_generation(gid)["params"]
+    assert (saved == before) is linked
+    assert ("comfy_public" in saved) is (not linked)
+
+
+def test_public_boundaries_and_legacy_replay_zip(storage):
+    path = storage / "submitted.png"
+    path.write_bytes(b"submitted")
+    cid = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    params = metadata()
+    archive = asset_bundle.build_bundle({"params": params, "assets": [{"type": "image", "asset_content_id": cid}], "references": [{"type": "image", "asset_content_id": cid, "role": "image", "position": 0}]}, lambda row, content_id: path)
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            assert "private" not in json.dumps(manifest)
+            assert manifest["params"]["comfy_workflow"]["3"]["inputs"]["prompt"] == "https://example.test/story"
+            assert manifest["params"]["comfy_workflow"]["3"]["inputs"]["max_tokens"] == 4096
+            assert bundle.read(manifest["references"][0]["path"]) == b"submitted"
+    finally:
+        archive.unlink()

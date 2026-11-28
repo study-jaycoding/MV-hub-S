@@ -1,4 +1,4 @@
-import { comfyRunContent } from "./comfyWorkflow";
+import { comfyRunContent, cleanComfyPublic, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 import type { MutableRefObject } from "react";
 import { comfyApi, type ComfyOutput, type ComfySaveRef } from "./comfyApi";
 import { assetIdentity } from "../shared/contracts/assets";
@@ -28,8 +28,10 @@ export interface SaveComfyResult {
 
 export function buildComfyRunScene(generation: Generation, workflow: string): SceneSnapshot {
   const name = String(generation.params?.workflow_name || "Comfy 실행 기록");
+  const mark = cleanComfyPublic(generation.params?.comfy_public);
   return { name, cards: [{ id: crypto.randomUUID(), kind: "comfy", x: 0, y: 0,
-    comfyCfg: { name, content: workflow, inputBindingVersion: 2, inputRoles: {}, params: [], paramValues: {} } }], edges: [],
+    comfyCfg: { name, content: workflow, inputBindingVersion: 2, inputRoles: {}, params: [], paramValues: {},
+      ...(mark ? { comfyPublic: mark, ...(mark.rerun_blocked ? { status: "failed", error: COMFY_PUBLIC_INPUT_MESSAGE } : {}) } : {}) } }], edges: [],
     ...(generation.workspace_scope === "team" && generation.workspace_id
       ? { workspace: { id: generation.workspace_id, name: generation.workspace_name } } : {}),
   };

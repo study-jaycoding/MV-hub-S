@@ -36,6 +36,30 @@ def _merged_params(stored_json, incoming):
     return {**stored, **incoming}
 
 
+def _local_comfy_original(conn, existing, stored):
+    from ..services.comfy_public_params import is_comfy_metadata
+    if not existing or not is_comfy_metadata(stored, is_comfy=existing["generator"] == "comfy"):
+        return False
+    if existing["origin"] == "local":
+        return True
+    if conn.execute("SELECT 1 FROM comfy_canvas_output WHERE generation_id=? LIMIT 1", (existing["id"],)).fetchone():
+        return True
+    from .comfy_run_records import ORIGIN_PREFIX
+    from .asset_sync import storage_id
+    run = stored.get("comfy_run")
+    run_id = run.get("run_id") if isinstance(run, dict) else None
+    if not isinstance(run_id, str):
+        return False
+    row = conn.execute("SELECT value FROM app_setting WHERE key=?", (ORIGIN_PREFIX + run_id,)).fetchone()
+    if not row:
+        return False
+    try:
+        origin = json.loads(row[0])
+        return origin.get("database_id") == storage_id(conn) and existing["id"] in origin.get("generation_ids", [])
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def _upsert_synced(
     conn,
     parsed: dict[str, Any],
@@ -45,6 +69,7 @@ def _upsert_synced(
     adopt_owner_uid: Optional[str] = None,
     author_uids: Optional[set[str]] = None,
     validate_target=None,
+    share_import: bool = False,
 ) -> str:
     """업서트 본체 — 주어진 커넥션에서 실행(트랜잭션 제어는 호출측). apply_synced_jobs 가
     한 트랜잭션에 묶어 호출하고, 단건 wrapper(upsert_synced_generation)는 자체 커넥션을 연다.
@@ -87,7 +112,7 @@ def _upsert_synced(
         # 이미 이 잡을 대표하는 행이 있는가? — 동기화본(id=job_id) 이거나
         # 로컬 생성본(job_id 컬럼=job_id). 있으면 그 행을 갱신해 중복 삽입을 막는다.
         existing = conn.execute(
-            "SELECT id, status, error, workspace_scope, creator_uid, model, origin, params "
+            "SELECT id, status, error, workspace_scope, creator_uid, model, origin, generator, params "
             "FROM generation WHERE id = ? OR job_id = ? "
             "ORDER BY CASE WHEN origin='synced' THEN 0 ELSE 1 END LIMIT 1",
             (job_id, job_id),
@@ -102,7 +127,7 @@ def _upsert_synced(
             incoming_creator_uid = str(g.get("creator_uid") or "").strip() or None
             scoped_owner_uid = str(adopt_owner_uid or "").strip() or None
             existing = conn.execute(
-                "SELECT g.id, g.status, g.error, g.workspace_scope, g.creator_uid, g.model, g.origin, g.params "
+                "SELECT g.id, g.status, g.error, g.workspace_scope, g.creator_uid, g.model, g.origin, g.generator, g.params "
                 "FROM generation g "
                 "JOIN asset a ON a.generation_id=g.id "
                 "WHERE (a.file_path=? OR a.source_url=?) "
@@ -128,6 +153,22 @@ def _upsert_synced(
 
         if validate_target is not None:
             validate_target(existing["id"] if existing else None)
+        merged_params = _merged_params(existing["params"], g["params"]) if existing else g["params"]
+        redacted_import = False
+        if share_import:
+            from ..services.comfy_public_params import is_comfy_metadata, public_comfy_copy, shared_server_metadata
+            server = shared_server_metadata()
+            stored = json.loads(existing["params"] or "{}") if existing else {}
+            stored_comfy = bool(existing and existing["generator"] == "comfy")
+            # Only this DB's local creation marker proves an original (including pre-3A runs).
+            protect = not server and _local_comfy_original(conn, existing, stored)
+            if protect:
+                merged_params = stored
+                parsed = {**parsed, "references": []}
+            else:
+                merged_params, refs = public_comfy_copy(merged_params, parsed.get("references"), is_comfy=stored_comfy)
+                parsed = {**parsed, "references": refs}
+                redacted_import = is_comfy_metadata(merged_params, is_comfy=stored_comfy)
         if existing:
             target_id = existing["id"]
             workspace_filled = (
@@ -175,7 +216,7 @@ def _upsert_synced(
                     g["status"],
                     next_error,
                     g["model"],
-                    json.dumps(_merged_params(existing["params"], g["params"]), ensure_ascii=False),
+                    json.dumps(merged_params, ensure_ascii=False),
                     g.get("sort_ts"),
                     g.get("creator_uid"),
                     workspace_scope,
@@ -209,7 +250,7 @@ def _upsert_synced(
                     worker_id,
                     g["prompt"],
                     g["model"],
-                    json.dumps(g["params"], ensure_ascii=False),
+                    json.dumps(merged_params, ensure_ascii=False),
                     None,
                     g["status"],
                     stored_error(g["status"], g.get("error")),
@@ -310,7 +351,8 @@ def _upsert_synced(
                 fp, thumb, src = _cached_or_remote(ref["file_path"], is_img)
                 rid = _upsert_reference(
                     conn,
-                    ref_id=ref.get("id"),
+                    # A received public reference must not overwrite a shared reference row of a local original.
+                    ref_id=None if redacted_import and not server else ref.get("id"),
                     type_=ref["type"],
                     file_path=fp,
                     # 번들이 실어 온 @소스명 보존(없으면 'uploaded') — create_local_generation 과 동일 규칙.
@@ -323,6 +365,15 @@ def _upsert_synced(
                 )
                 _link_reference(conn, target_id, rid, ref.get("role"), ref.get("position", position))
                 asset_registry.attach_reference_registry(conn, rid)
+
+        if redacted_import and server:
+            rows = [dict(row) for row in conn.execute(
+                "SELECT r.* FROM reference r JOIN gen_reference gr ON gr.reference_id=r.id WHERE gr.generation_id=?",
+                (target_id,))]
+            _, safe_rows = public_comfy_copy(merged_params, rows, is_comfy=True)
+            for row in safe_rows:
+                conn.execute("UPDATE reference SET file_path=?, source=?, source_url=?, thumbnail_path=? WHERE id=?",
+                             (row["file_path"], row["source"], row["source_url"], row["thumbnail_path"], row["id"]))
 
         # ★공유 전용 share_url 백필 — 로컬 토큰 레퍼런스(asset:캡쳐 등)에도 힉스필드 공개 URL 을 보관해
         # 두면, 팀에 공유했을 때 받는 쪽이 내 PC 파일 없이도 그 소스를 쓸 수 있다. 로컬 동작(file_path/

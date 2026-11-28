@@ -12,6 +12,7 @@ import {
   saveScenes,
   getActiveSceneId,
   exportSceneText,
+  exportSceneKeepText,
   importScene,
   parseSceneImport,
   readStoredScene, listPersistedScenes, mergeScenesFromBackup,
@@ -23,6 +24,17 @@ import { saveJSON, saveString } from "../src/lib/storage";
 import { settleSceneStoreForTest, writeScenesStore } from "../src/lib/sceneStore";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import { setAccountScope } from "../src/lib/accountScope";
+
+it("D-3 J1: scene Export is public while the personal keep retains original Comfy inputs", () => {
+  const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}},"2":{"class_type":"Sampler","inputs":{"seed":18446744073709551615}}}';
+  const value: Scene = { id: "s", name: "Scene", created_at: 1, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, error: "C:/private/error", paramValues: { "1|image": "private.png" } } }] };
+  const exported = exportSceneText(value);
+  expect(exported).not.toContain("private");
+  expect(parseSceneImport(exported).cards[0].comfyCfg?.content).toContain("18446744073709551615");
+  expect(parseSceneImport(exportSceneKeepText(value, "Keep")).cards[0].comfyCfg?.content).toBe(content);
+  expect(value.cards[0].comfyCfg?.error).toBe("C:/private/error");
+});
 
 // node 환경엔 localStorage 가 없어 인메모리 목을 심는다(계정 네임스페이스·이관 검증용).
 function storageMock(): Storage {

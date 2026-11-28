@@ -27,6 +27,7 @@ import { sha256Js } from "./editShare";
 import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
 import { overLimitItems } from "./spotlightPromptConfig";
+import { assertComfyPublicWorkflow, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 import { cleanComfyCutLinks, comfyCutKeys, comfyCutStatus, comfyRunContent, comfyCutGraph, comfyInactiveSources, comfyFileValues, comfyMetadataFor, comfyUnappliedValueKeys, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
 
 // 화면에 보일 이름 — 파일 경로가 있으면 그 마지막 조각(파일 이름엔 # 이 들어갈 수 있어 그대로), 없으면 주소의 마지막 조각
@@ -523,6 +524,7 @@ export function prepareSceneComfyInputs(
 ): PreparedSceneComfyInputs {
   const card = cards.find((candidate) => candidate.id === cardId);
   const cfg = card?.comfyCfg;
+  assertComfyPublicWorkflow(cfg);
   if (cfg) comfyRunContent(cfg);
   if (cfg?.cutLinks !== undefined) {
     const status = comfyCutStatus(cfg);
@@ -592,6 +594,19 @@ export function prepareSceneComfyInputs(
   }
   const effectiveCards = cfg?.inputBindingVersion === 2 ? cards.map(item => item.id === cardId ? { ...item, comfyCfg: { ...cfg, paramValues: copiedParamValues } } : item) : cards;
   const assignment = comfyMediaAssignment(cardId, effectiveCards, edges, genData, overlay, comfyBound(card?.comfyCfg));
+  if (cfg?.comfyPublic?.rerun_blocked) {
+    const graph = parseComfyWorkflow(cfg.content || "");
+    const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === "input");
+    const missing = needed.filter(slot => {
+      const key = `${slot.node_id}|${slot.field}`;
+      if (assignment.rows.some(row => row.key === key && row.item?.url)) return false;
+      const input = graph.nodes.find(node => node.id === slot.node_id)?.inputs.find(input => input.field === slot.field);
+      if (input?.link) return false;
+      const value = ownEntry(copiedParamValues, key) ?? input?.value;
+      return typeof value !== "string" || !value.trim();
+    });
+    if (!needed.length || missing.length) throw new Error(`${COMFY_PUBLIC_INPUT_MESSAGE} — ${missing.map(slot => `${slot.node_id}|${slot.field}`).join(", ") || "입력을 새로 넣으세요"}`);
+  }
   if (cfg?.inputBindingVersion === 2) {
     const graph = comfyCutGraph(cfg), inactive = comfyInactiveSources(parseComfyWorkflow(cfg.content || ""), graph);
     const filled = new Set(assignment.rows.filter(row => row.item).map(row => row.key));

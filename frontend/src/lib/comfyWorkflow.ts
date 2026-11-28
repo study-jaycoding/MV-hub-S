@@ -8,6 +8,38 @@ import { getAuthToken } from "./http";
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
+export interface ComfyPublic {
+  v: 1;
+  redacted: true;
+  rerun_blocked: boolean;
+  redacted_slots: { node_id: string; field: string; kind: "input" | "provenance" }[];
+  reason?: "unparsed";
+}
+export const COMFY_PUBLIC_INPUT_MESSAGE = "그대로 다시 실행할 수 없는 입력 있음";
+
+export function cleanComfyPublic(value: unknown): ComfyPublic | undefined {
+  if (!record(value) || value.v !== 1 || value.redacted !== true || typeof value.rerun_blocked !== "boolean"
+    || !Array.isArray(value.redacted_slots) || value.redacted_slots.some(slot => !record(slot)
+      || typeof slot.node_id !== "string" || typeof slot.field !== "string" || !isComfyInputKey(`${slot.node_id}|${slot.field}`)
+      || !["input", "provenance"].includes(String(slot.kind)))
+    || (value.reason !== undefined && value.reason !== "unparsed")) return undefined;
+  return { v: 1, redacted: true, rerun_blocked: value.rerun_blocked,
+    redacted_slots: value.redacted_slots.map(slot => ({ node_id: slot.node_id, field: slot.field, kind: slot.kind })),
+    ...(value.reason === "unparsed" ? { reason: "unparsed" as const } : {}) };
+}
+
+export function assertComfyPublicWorkflow(cfg: SceneComfyCfg | undefined): void {
+  if (cfg?.comfyPublic?.reason === "unparsed")
+    throw new Error(`${COMFY_PUBLIC_INPUT_MESSAGE} — API 워크플로 파일을 새로 넣으세요`);
+}
+
+export function isComfyApiWorkflow(content: string): boolean {
+  if (!parseComfyWorkflow(content).drawable) return false;
+  try {
+    const raw: unknown = JSON.parse(content);
+    return record(raw) && Object.values(raw).every(node => record(node) && record(node.inputs));
+  } catch { return false; }
+}
 export function cleanComfyInputRoles(value: unknown): Record<string, ComfyInputRole> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter(([key, role]) => isComfyInputKey(key) && (role === "multimodal" || role === "prompt")));
@@ -53,6 +85,15 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
   if (!Array.isArray(cfg.cutLinks) || cfg.cutLinks.some(key => !isComfyInputKey(key) || !links.has(key)))
     throw new Error("끊긴 선 목록이 손상되었습니다 — 안쪽에서 이 끊김을 풀거나 API 파일을 다시 넣으세요");
   if (!cuts.length) return content;
+  return editWorkflowNumbers(content, copy => {
+    for (const key of cuts) {
+      const [id, field] = key.split("|");
+      delete copy[id].inputs[field];
+    }
+  });
+}
+
+function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown> }>) => void): string {
   // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
   const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
   const tokens = content.match(tokenPattern) ?? [];
@@ -64,14 +105,76 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
     numbers.push(token);
     return JSON.stringify(prefix + (numbers.length - 1));
   }));
-  for (const key of cuts) {
-    const [id, field] = key.split("|");
-    delete copy[id].inputs[field];
-  }
+  edit(copy);
   return JSON.stringify(copy).replace(/"(?:\\.|[^"\\])*"/g, token => {
     const value = JSON.parse(token) as string;
     return value.startsWith(prefix) ? numbers[Number(value.slice(prefix.length))] : token;
   });
+}
+
+/** Public scene files share the backend's known-slot rule; private scene keeps skip this. */
+export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
+  const copy = structuredClone(cfg), previous = cleanComfyPublic(cfg.comfyPublic);
+  const graph = parseComfyWorkflow(cfg.content || "");
+  const slots = new Map((previous?.redacted_slots || []).map(slot => [`${slot.node_id}|${slot.field}|${slot.kind}`, slot]));
+  const mediaKeys = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)).map(input => `${node.id}|${input.field}`)));
+  for (const node of comfyCutGraph(cfg).nodes) for (const input of node.inputs)
+    if (input.definition && ["IMAGE", "VIDEO", "AUDIO"].includes(input.definition.autogrow?.type ?? input.definition.type)) mediaKeys.add(`${node.id}|${input.field}`);
+  for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
+  for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
+  const unparsed = previous?.reason === "unparsed" || !isComfyApiWorkflow(cfg.content || "");
+  let changed = !!previous;
+  const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
+  const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
+  const redact = (id: string, field: string, value: unknown) => {
+    if (value !== undefined && value !== "" && !(linkKeys.has(`${id}|${field}`) && Array.isArray(value))
+      && (secret(field) || (mediaKeys.has(`${id}|${field}`) && !Array.isArray(value) && !record(value)))) {
+      slots.set(`${id}|${field}|input`, { node_id: id, field, kind: "input" }); changed = true; return "";
+    }
+    return value;
+  };
+  const scrubMetadata = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(scrubMetadata);
+    else if (record(value)) for (const [key, item] of Object.entries(value)) {
+      if (secret(key)) { value[key] = "<redacted>"; changed ||= item !== "<redacted>"; }
+      else scrubMetadata(item);
+    }
+  };
+  if (unparsed) {
+    copy.content = ""; copy.paramValues = {}; copy.params = []; changed = true;
+  } else {
+    copy.content = editWorkflowNumbers(cfg.content!, raw => {
+      for (const [id, node] of Object.entries(raw)) {
+        for (const [field, value] of Object.entries(node.inputs || {})) node.inputs[field] = redact(id, field, value);
+        for (const [key, value] of Object.entries(node)) if (key !== "inputs") scrubMetadata(value);
+      }
+    });
+    copy.paramValues = Object.fromEntries(Object.entries(copy.paramValues || {}).map(([key, value]) => {
+      const [id, field] = key.split("|");
+      return [key, redact(id, field ?? key, value) as string | number | boolean];
+    }));
+    if (copy.params) copy.params = copy.params.filter(param => !mediaKeys.has(param.key) && !secret(param.key.split("|").pop() || ""));
+  }
+  const publicOutput = (url: string | undefined) => {
+    if (!url || !/^https?:\/\//i.test(url)) return false;
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return !/^(localhost$|127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[(::|fc|fd|fe[89ab]))/.test(host) && !host.endsWith(".local");
+    } catch { return false; }
+  };
+  delete copy.error;
+  if (copy.output && !publicOutput(copy.output.url)) copy.output = null;
+  if (copy.outputs) copy.outputs = copy.outputs.flatMap(output => {
+    if (!output.url || publicOutput(output.url)) return [output];
+    const { url: _omitted, ...kept } = output;
+    return kept.saved_generation_id || kept.kind === "text" ? [kept] : [];
+  });
+  if (changed) copy.comfyPublic = { v: 1, redacted: true,
+    rerun_blocked: unparsed || !!previous?.rerun_blocked || [...slots.values()].some(slot => slot.kind === "input"),
+    redacted_slots: [...slots.values()].sort((a, b) => `${a.node_id}|${a.field}|${a.kind}`.localeCompare(`${b.node_id}|${b.field}|${b.kind}`)),
+    ...(unparsed ? { reason: "unparsed" as const } : {}) };
+  return copy;
 }
 
 export function comfyCutGraph(cfg: SceneComfyCfg | undefined, metadata = comfyMetadataFor(cfg?.content)) {

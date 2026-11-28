@@ -456,7 +456,7 @@ export const api = {
   comfySubscription: () =>
     jsonFetch<{ target: "cloud" | "local"; tier: string | null }>(`/api/comfy/subscription`),
   comfyGenerationWorkflow: (id: string) =>
-    jsonFetch<{ workflow: string | null }>(`/api/comfy/generations/${pathPart(id)}/workflow`),
+    jsonFetch<{ workflow: string | null; comfy_public?: import("./lib/comfyWorkflow").ComfyPublic }>(`/api/comfy/generations/${pathPart(id)}/workflow`),
 
   // 생성 직후 파생 부모(들) 일괄 기록 — 서버가 전이 축소(조상 잉여 엣지 제거)해 가장 가까운 부모만 남김
   deriveFrom: (id: string, parentIds: string[]) =>

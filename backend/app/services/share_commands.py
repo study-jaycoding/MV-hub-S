@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from ..repo.share_state_intents import store_share_command
 from ..repo.share_commands import request_hash
+from .comfy_public_params import require_public_command
 
 
 def validate_result(command, result):
@@ -74,6 +75,7 @@ def send(proxy, ref, server_id, kind, parameters=None, *, expected_revision=None
             state = {**state, "db_generation": saved["db_generation"]}
         command = build_command(f"{ref['intent_id']}:{ref['intent_seq']}:{kind}", server_id, kind, state,
                                 parameters, expected_revision=expected_revision)
+    require_public_command(command)
     if not store_share_command(ref, command):
         raise HTTPException(409, "share_intent_superseded")
     result = proxy.proxy_json("POST", "/api/share/commands", body=command)
@@ -94,6 +96,11 @@ def send(proxy, ref, server_id, kind, parameters=None, *, expected_revision=None
 
 def replay(proxy, intent, server_origin, token):
     command = json.loads(intent["remote_command_json"])
+    local = None
+    if command.get("command_kind") == "publish_bundle" and intent.get("local_id"):
+        from .. import repo
+        local = repo.get_generation(intent["local_id"])
+    require_public_command(command, is_comfy=bool(local and local.get("generator") == "comfy"))
     body, path = command, "/api/share/commands"
     if command["command_kind"] == "publish_bundle":
         body = {"bundle": {"provider": command["parameters"].get("provider", {}), "generations": [command["parameters"]["item"]]}, "commands": [command]}
@@ -134,6 +141,7 @@ def prepare_bundle(http_json, url, token, bundle, refs_by_anchor, *, expected_re
                 command = build_command(f"{ref['intent_id']}:{ref['intent_seq']}:publish", anchor, "publish_bundle", state,
                                         {"item": item, "provider": bundle.get("provider", {})},
                                         expected_revision=(expected_revisions or {}).get(anchor, state["share_revision"]))
+                require_public_command(command)
                 if not store_share_command(ref, command):
                     raise HTTPException(409, "share_intent_superseded")
                 commands.append(command)

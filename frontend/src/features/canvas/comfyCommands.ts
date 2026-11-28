@@ -8,6 +8,7 @@ import { ownEntry } from "../../lib/ownEntry";
 import { comfyPromptKeys, cleanComfyInputRoles, cleanComfyInsideLayout, comfyContentKey, comfySavedLayout, COMFY_LAYOUT_NODE_LIMIT, comfyEditableValue, comfyFileValues, comfyMediaInput, parseComfyWorkflow, type ComfyInsideLayout, type ComfyInputRole } from "../../lib/comfyWorkflow";
 import type { useSceneInputCommit } from "../../lib/useSceneInputCommit";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
+import { isComfyApiWorkflow } from "../../lib/comfyWorkflow";
 
 export type ComfyConfigEdit = Pick<SceneComfyCfg, "name" | "content" | "nodeCount" | "paramExposed" | "paramValues" | "params" | "inputBindingVersion" | "inputRoles">;
 
@@ -265,6 +266,11 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       }
       edit.paramValues = values;
       next = { ...card, comfyCfg: { ...cfg, ...edit } };
+      if (isComfyApiWorkflow(editedContent || "") && (command.type === "replaceComfyWorkflow"
+        || (command.type === "saveComfyConfig" && !command.inputEdit && changed))) {
+        delete next.comfyCfg!.comfyPublic;
+        if (cfg.comfyPublic?.reason === "unparsed") { next.comfyCfg!.error = null; next.comfyCfg!.status = "idle"; }
+      }
       if (next.comfyCfg?.inputBindingVersion === 2) {
         next.comfyCfg.paramExposed = next.comfyCfg.paramExposed?.filter(key => !next.comfyCfg?.inputRoles?.[key]);
         next.h = Math.max(card.h ?? 150, 64 + (1 + Math.max(1, comfyPromptKeys(next.comfyCfg).size)) * 28);

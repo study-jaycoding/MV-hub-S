@@ -5,6 +5,7 @@
 import { loadJSON, saveJSON } from "./storage";
 import { ownEntry } from "./ownEntry";
 import { cleanComfyCutLinks, cleanComfyInsideLayout, cleanComfyInputRoles, cleanComfyBindingVersion, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout, type ComfyInputRole } from "./comfyWorkflow";
+import { cleanComfyPublic, publicComfyConfig, COMFY_PUBLIC_INPUT_MESSAGE, type ComfyPublic } from "./comfyWorkflow";
 export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
@@ -77,6 +78,7 @@ export interface SceneSetCfg {
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
 export interface SceneComfyCfg {
+  comfyPublic?: ComfyPublic;
   inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
   inputRoles?: Record<string, ComfyInputRole>;
   cutLinks?: unknown; // 손상된 수신 원문도 보존하고 실행·편집 경계에서 거절한다.
@@ -850,6 +852,11 @@ function normalizeCardForExport(card: SceneCard): SceneCard {
 
 // 활성 씬 → 저장 텍스트(JSON). 다운로드해서 파일로 보관.
 export function exportSceneText(scene: Scene): string {
+  return serializeSceneText({ ...scene, cards: scene.cards.map(card => card.kind === "comfy" && card.comfyCfg
+    ? { ...card, comfyCfg: publicComfyConfig(card.comfyCfg) } : card) });
+}
+
+function serializeSceneText(scene: Scene): string {
   const snapshot: SceneSnapshot = {
     name: scene.name,
     cards: scene.cards.map(normalizeCardForExport),
@@ -868,7 +875,7 @@ export function exportSceneText(scene: Scene): string {
 
 // 보관 전용 사본. 파일 Export·자동 저장의 시간과 실행 복구 표식은 그대로 둔다.
 export function exportSceneKeepText(scene: Scene, name: string, camera = scene.camera): string {
-  const copy = JSON.parse(exportSceneText({ ...scene, name, camera }));
+  const copy = JSON.parse(serializeSceneText({ ...scene, name, camera }));
   copy.savedAt = 0;
   for (const card of copy.scene.cards) {
     delete card.pendingGenerationAttempts;
@@ -972,6 +979,11 @@ function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
 
 function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
   const cfg = { ...raw };
+  if (cfg.comfyPublic !== undefined) {
+    const mark = cleanComfyPublic(cfg.comfyPublic);
+    if (mark) cfg.comfyPublic = mark;
+    else delete cfg.comfyPublic;
+  }
   keepShaped(cfg, {
     name: isStr,
     content: isStr,
@@ -1013,6 +1025,11 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
       keepShaped(output, { url: isStr, text: isStr, saved_generation_id: isSafeId });
       return output;
     });
+  }
+  // Export drops the original error; reopening derives only this safe input-validation notice.
+  if ((cfg.comfyPublic as ComfyPublic | undefined)?.rerun_blocked && !cfg.error) {
+    cfg.status = "failed";
+    cfg.error = COMFY_PUBLIC_INPUT_MESSAGE;
   }
   return cfg as SceneComfyCfg;
 }
