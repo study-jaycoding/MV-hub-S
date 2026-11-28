@@ -94,7 +94,7 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
   });
 }
 
-function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>) => void): string {
+function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>, numberValue: (value: unknown) => unknown) => void): string {
   // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
   const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
   const tokens = content.match(tokenPattern) ?? [];
@@ -106,11 +106,42 @@ function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inpu
     numbers.push(token);
     return JSON.stringify(prefix + (numbers.length - 1));
   }));
-  edit(copy);
+  edit(copy, value => typeof value === "string" && value.startsWith(prefix) ? Number(numbers[Number(value.slice(prefix.length))]) : value);
   return JSON.stringify(copy).replace(/"(?:\\.|[^"\\])*"/g, token => {
     const value = JSON.parse(token) as string;
     return value.startsWith(prefix) ? numbers[Number(value.slice(prefix.length))] : token;
   });
+}
+
+function publicComfyIp(host: string): boolean {
+  if (!host.startsWith("[")) {
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+    const address = host.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+    const contains = (cidr: string) => {
+      const [network, bits] = cidr.split("/"), size = 2 ** (32 - Number(bits));
+      const base = network.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+      return Math.floor(address / size) === Math.floor(base / size);
+    };
+    // Python 3.14.3 ipaddress 특수 목적 대역·예외: https://github.com/python/cpython/blob/v3.14.3/Lib/ipaddress.py
+    return ["192.0.0.9/32", "192.0.0.10/32"].some(contains) || ![
+      "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+      "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+    ].some(contains);
+  }
+  const [left, right] = host.slice(1, -1).split("::"), head = left ? left.split(":") : [], tail = right ? right.split(":") : [];
+  const words = right === undefined ? head : [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail];
+  const address = words.reduce((n, word) => (n << 16n) | BigInt("0x" + word), 0n);
+  if (address >> 32n === 0xffffn)
+    return publicComfyIp([24n, 16n, 8n, 0n].map(shift => String((address >> shift) & 255n)).join("."));
+  const contains = ([prefix, bits]: [string, number]) => {
+    const shift = BigInt(128 - bits);
+    return address >> shift === BigInt("0x" + prefix.padEnd(32, "0")) >> shift;
+  };
+  const exceptions: [string, number][] = [["20010001000000000000000000000001", 128], ["20010001000000000000000000000002", 128],
+    ["20010003", 32], ["200100040112", 48], ["2001002", 28], ["2001003", 28]];
+  const blocked: [string, number][] = [["00000000000000000000000000000001", 128], ["0", 128], ["0064ff9b0001", 48],
+    ["0100", 64], ["2001", 23], ["20010db8", 32], ["2002", 16], ["3fff", 20], ["fc", 7], ["fe80", 10]];
+  return exceptions.some(contains) || !blocked.some(contains);
 }
 
 /** Public scene files share the backend's known-slot rule; private scene keeps skip this. */
@@ -121,44 +152,53 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   const mediaKeys = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => comfyMediaInput(node, input.field)
     || (["LoadVideo", "VHS_LoadVideo", "VHS_LoadVideoPath"].includes(node.classType) && ["video", "file", "path"].includes(input.field))).map(input => `${node.id}|${input.field}`)));
   for (const node of active.nodes) for (const input of node.inputs)
-    if (input.definition && ["IMAGE", "VIDEO", "AUDIO"].includes(input.definition.autogrow?.type ?? input.definition.type)) mediaKeys.add(`${node.id}|${input.field}`);
+    if (input.definition && (input.definition.upload || ["IMAGE", "VIDEO", "AUDIO"].includes(input.definition.autogrow?.type ?? input.definition.type))) mediaKeys.add(`${node.id}|${input.field}`);
   for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
   for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
   const hasContent = !!cfg.content?.trim();
+  const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
+  const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
   const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
   const classified = new Set(active.nodes.flatMap(node => node.inputs.filter(input => input.definition
-    && (!input.definition.autogrow || input.definition.autogrow.names.some(name => input.field === `${input.group}.${name}`))).map(input => `${node.id}|${input.field}`)));
+    && (!input.definition.autogrow || (["IMAGE", "VIDEO", "AUDIO", "STRING", "INT", "FLOAT", "BOOLEAN"].includes(input.definition.autogrow.type)
+      && input.definition.autogrow.names.some(name => input.field === `${input.group}.${name}`)))).map(input => `${node.id}|${input.field}`)));
   const values = [...graph.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input.value] as const)), ...Object.entries(cfg.paramValues || {})];
-  const noEvidence = values.some(([key, value]) => key.split("|")[1]?.includes(".") && value !== undefined && value !== null && value !== ""
+  const noEvidence = values.some(([key, value]) => key.split("|")[1]?.includes(".") && value !== undefined && value !== ""
+    && typeof value !== "number" && typeof value !== "boolean" && !secret(key.split("|")[1])
     && !(Array.isArray(value) && linkKeys.has(key)) && !classified.has(key));
   const unparsed = previous?.reason === "unparsed" || (hasContent && (!isComfyApiWorkflow(cfg.content!) || noEvidence));
   let changed = !!previous;
-  const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
-  const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
   const redact = (id: string, field: string, value: unknown) => {
-    if (value !== undefined && value !== "" && !(linkKeys.has(`${id}|${field}`) && Array.isArray(value))
+    if (value !== undefined && value !== null && value !== "" && !(linkKeys.has(`${id}|${field}`) && Array.isArray(value))
       && (secret(field) || (mediaKeys.has(`${id}|${field}`) && !Array.isArray(value) && !record(value)))) {
       slots.set(`${id}|${field}|input`, { node_id: id, field, kind: "input" }); changed = true; return "";
     }
     return value;
   };
-  const scrubMetadata = (value: unknown): void => {
-    if (Array.isArray(value)) value.forEach(scrubMetadata);
+  const scrubMetadata = (value: unknown, numberValue: (value: unknown) => unknown): void => {
+    if (Array.isArray(value)) value.forEach(item => scrubMetadata(item, numberValue));
     else if (record(value)) for (const [key, item] of Object.entries(value)) {
-      if (secret(key)) { value[key] = "<redacted>"; changed ||= item !== "<redacted>"; }
-      else scrubMetadata(item);
+      const source = Array.isArray(item) ? numberValue(item[0]) : undefined, output = Array.isArray(item) ? numberValue(item[1]) : undefined;
+      const wire = Array.isArray(item) && item.length === 2 && (typeof source === "string" || typeof source === "number")
+        && graph.nodes.some(node => node.id === String(source)) && typeof output === "number" && Number.isSafeInteger(output) && output >= 0;
+      if (secret(key) && !wire) { value[key] = "<redacted>"; changed ||= item !== "<redacted>"; }
+      else scrubMetadata(item, numberValue);
     }
   };
   if (unparsed || !hasContent) {
     if (unparsed) { copy.content = ""; changed = true; }
     copy.paramValues = {}; copy.params = [];
   } else {
-    if (hasContent) copy.content = editWorkflowNumbers(cfg.content!, raw => {
+    if (hasContent) copy.content = editWorkflowNumbers(cfg.content!, (raw, numberValue) => {
       for (const [id, node] of Object.entries(raw)) {
-        for (const [field, value] of Object.entries(node.inputs || {})) node.inputs[field] = redact(id, field, value);
+        for (const [field, value] of Object.entries(node.inputs || {})) {
+          const cleaned = redact(id, field, value);
+          scrubMetadata(cleaned, numberValue);
+          node.inputs[field] = cleaned;
+        }
         for (const [key, value] of Object.entries(node)) if (key !== "inputs") {
           if (secret(key)) { node[key] = "<redacted>"; changed ||= value !== "<redacted>"; }
-          else scrubMetadata(value);
+          else scrubMetadata(value, numberValue);
         }
       }
     });
@@ -173,9 +213,7 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
     if (!url || !/^https?:\/\//i.test(url)) return false;
     try {
       const parsed = new URL(url), host = parsed.hostname.toLowerCase();
-      return !parsed.username && !parsed.password && !/^https?:\/\/[^/?#]*@/i.test(url)
-        && (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith("["))
-        && !/^(127\.|0\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[(::|fc|fd|fe[89ab]))/.test(host);
+      return !parsed.username && !parsed.password && !/^https?:\/\/[^/?#]*@/i.test(url) && publicComfyIp(host);
     } catch { return false; }
   };
   delete copy.error;

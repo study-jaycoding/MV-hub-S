@@ -58,24 +58,83 @@ def test_h3_all_video_candidates_and_secret_inputs_block_rerun():
     assert public(safe)[0] == safe
 
 
-@pytest.mark.parametrize("evidence", [None, "text", "image"])
-def test_h3_dynamic_values_need_slot_classification(evidence):
-    source = {"comfy_workflow": {"7": {"class_type": "Dynamic", "inputs": {"model.image_1": "private.png"}}},
-              "7|model.image_1": "private.png"}
+@pytest.mark.parametrize("location", ["workflow", "flat"])
+@pytest.mark.parametrize("evidence", [None, "text", "string", "int", "float", "boolean", "image"])
+def test_h3_dynamic_values_need_slot_classification(evidence, location):
+    source = {"comfy_workflow": {"7": {"class_type": "Dynamic", "inputs": {}}}}
+    if location == "workflow":
+        source["comfy_workflow"]["7"]["inputs"]["model.image_1"] = "private.png"
+    else:
+        source["7|model.image_1"] = "private.png"
     if evidence:
         source["comfy_unverified_input_slots"] = [{"node_id": "7", "field": "model.image_1", "type": evidence}]
     before = copy.deepcopy(source)
     safe, _ = public(source)
-    if evidence == "text":
-        assert safe == source
-    elif evidence == "image":
-        assert safe["comfy_workflow"]["7"]["inputs"]["model.image_1"] == ""
+    if evidence == "image":
+        if location == "workflow":
+            assert safe["comfy_workflow"]["7"]["inputs"]["model.image_1"] == ""
+        else:
+            assert safe["7|model.image_1"] == ""
         assert safe["comfy_public"]["rerun_blocked"] is True
     else:
+        # H3 리뷰 3: 옛 슬롯의 글·숫자 종류 표시는 공개 허용 근거가 아니다.
         assert "private.png" not in json.dumps(safe)
         assert safe["comfy_public"] == {"v": 1, "redacted": True, "rerun_blocked": True, "redacted_slots": [], "reason": "unparsed"}
     assert source == before
     assert public(safe)[0] == safe
+
+
+def test_h3_upload_without_server_classification_is_blocked():
+    source = {"comfy_workflow": {"7": {"class_type": "X", "inputs": {"model": "a", "model.image": "mvhub/job-0-portrait.png"}}}}
+    safe, _ = public(source)
+    assert "portrait.png" not in json.dumps(safe)
+    assert safe["comfy_public"]["rerun_blocked"] is True
+
+
+def test_h3_null_secret_and_media_inputs_do_not_block_rerun():
+    source = {"comfy_workflow": {"1": {"class_type": "LoadImage", "inputs": {"image": None, "api_key": None}}},
+              "1|image": None, "1|api_key": None}
+    assert public(source)[0] == source
+
+
+@pytest.mark.parametrize("location", ["workflow", "flat"])
+@pytest.mark.parametrize("value", [0, 5, 1.5, True, False, "x", ["private.png"], {"file": "private.png"}, None])
+def test_h3_dynamic_scalar_types_are_their_own_classification(location, value):
+    source = {"comfy_workflow": {"7": {"class_type": "X", "inputs": {}}}}
+    if location == "workflow":
+        source["comfy_workflow"]["7"]["inputs"]["model.duration"] = value
+    else:
+        source["7|model.duration"] = value
+    safe, _ = public(source)
+    if type(value) in (int, float, bool):
+        assert safe == source
+    else:
+        assert safe["comfy_public"]["reason"] == "unparsed"
+        assert "comfy_workflow" not in safe and "7|model.duration" not in safe
+
+
+def test_h3_numeric_secrets_still_block_but_structured_secrets_are_metadata():
+    source = {"comfy_workflow": {"7": {"class_type": "X", "inputs": {
+        "settings": {"api_key": "fake", "rows": [{"token": "fake"}], "token_count": 5}, "seed": 18446744073709551615}}}}
+    before = copy.deepcopy(source)
+    safe, _ = public(source)
+    assert safe["comfy_workflow"]["7"]["inputs"]["settings"] == {
+        "api_key": "<redacted>", "rows": [{"token": "<redacted>"}], "token_count": 5}
+    assert safe["comfy_workflow"]["7"]["inputs"]["seed"] == 18446744073709551615
+    assert safe["comfy_public"]["rerun_blocked"] is False
+    assert source == before and public(safe)[0] == safe
+    source["comfy_workflow"]["7"]["inputs"].update(api_key=5, token=True)
+    safe, _ = public(source)
+    assert safe["comfy_workflow"]["7"]["inputs"]["api_key"] == safe["comfy_workflow"]["7"]["inputs"]["token"] == ""
+    assert safe["comfy_public"]["rerun_blocked"] is True
+
+
+def test_h3_structured_secret_named_wires_keep_their_binding():
+    source = {"comfy_workflow": {"1": {"class_type": "Source", "inputs": {}},
+        "7": {"class_type": "X", "inputs": {"settings": {"token": ["1", 0], "password": "fake"}}}}}
+    safe, _ = public(source)
+    assert safe["comfy_workflow"]["7"]["inputs"]["settings"] == {"token": ["1", 0], "password": "<redacted>"}
+    assert safe["comfy_public"]["rerun_blocked"] is False
 
 
 @pytest.mark.parametrize("url", ["http://workstation/a", "http://host.local/a", "https://files.private.corp/a",
@@ -91,6 +150,24 @@ def test_h3_verified_asset_and_global_ip_locations_survive():
     urls = ["asset-sync:" + "f" * 32, "/api/asset-sync/files/" + "f" * 32, "https://8.8.8.8/a", "https://[2606:4700:4700::1111]/a"]
     source = {"comfy_workflow": {"1": {"class_type": "Text", "inputs": {"text": "keep"}}}}
     rows = [{"file_path": url} for url in urls]
+    assert public(source, rows)[1] == rows
+
+
+@pytest.mark.parametrize("host", ["0.0.0.1", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.1.1",
+    "172.16.0.1", "192.0.0.8", "192.0.2.1", "192.168.0.1", "198.18.0.1", "198.19.255.255", "198.51.100.1",
+    "203.0.113.1", "240.0.0.1", "255.255.255.255", "[::]", "[::1]", "[::ffff:100.64.0.1]", "[::ffff:10.0.0.1]",
+    "[64:ff9b:1::1]", "[100::1]", "[2001:2::1]", "[2001:db8::1]", "[2002::1]", "[3fff::1]", "[fc00::1]", "[fdff::1]", "[fe80::1]", "[febf::1]"])
+def test_h3_non_global_ip_location_ranges_are_hidden(host):
+    source = {"comfy_workflow": {"1": {"class_type": "Text", "inputs": {"text": "keep"}}}}
+    assert public(source, [{"file_path": f"https://{host}/a"}])[1] == [{"file_path": ""}]
+
+
+@pytest.mark.parametrize("host", ["8.8.8.8", "100.63.255.255", "100.128.0.0", "192.0.0.9", "192.0.0.10", "198.17.255.255", "198.20.0.0",
+    "223.255.255.255", "224.0.0.1", "239.255.255.255", "[2606:4700:4700::1111]", "[::ffff:8.8.8.8]", "[64:ff9b::1]",
+    "[2001:1::1]", "[2001:1::2]", "[2001:3::1]", "[2001:4:112::1]", "[2001:20::1]", "[2001:30::1]", "[fec0::1]", "[ff00::1]"])
+def test_h3_global_ip_exceptions_and_range_boundaries_remain_public(host):
+    source = {"comfy_workflow": {"1": {"class_type": "Text", "inputs": {"text": "keep"}}}}
+    rows = [{"file_path": f"https://{host}/a"}]
     assert public(source, rows)[1] == rows
 
 

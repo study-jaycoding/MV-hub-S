@@ -8,7 +8,7 @@ import { ComfyRunWorkflowView } from "../src/components/ComfyRunWorkflowView";
 import { buildComfyRunScene } from "../src/lib/sceneComfyLibrary";
 import { prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import { executeSceneComfy } from "../src/lib/sceneComfyExecutor";
-import { publicComfyConfig, cacheComfyMetadata, invalidateComfyMetadata, type ComfyPublic } from "../src/lib/comfyWorkflow";
+import { publicComfyConfig, cacheComfyMetadata, invalidateComfyMetadata, type ComfyPublic, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { exportSceneText, exportSceneKeepText, parseSceneImport, type Scene, type SceneCard, type SceneComfyCfg } from "../src/lib/scenes";
 import { applyCanvasComfyCommand } from "../src/features/canvas/comfyCommands";
 import { setHubFeatures } from "../src/lib/hubFeatures";
@@ -89,6 +89,7 @@ it("H3 public video copies redact every candidate and secret input but keep exec
 
 it.each(["workflow", "override", "incomplete"])("H3 missing current metadata closes dynamic %s values despite old parameter descriptions", mode => {
   const f = dynamicFixture(), raw = JSON.parse(f.content);
+  if (mode === "override") raw["7"].inputs["model.prompt"] = "";
   if (mode !== "override") raw["7"].inputs["model.reference_images.image_1"] = "private.png";
   const value = JSON.stringify(raw);
   invalidateComfyMetadata();
@@ -103,6 +104,78 @@ it.each(["workflow", "override", "incomplete"])("H3 missing current metadata clo
   expect(safe.comfyPublic).toMatchObject({ reason: "unparsed", rerun_blocked: true });
   expect(cfg).toEqual(before);
   expect(publicComfyConfig(safe)).toEqual(safe);
+});
+
+it("H3 upload COMBO inside a dynamic option is redacted and blocked like the server copy", () => {
+  const cfg = { content: '{"7":{"class_type":"X","inputs":{"model":"a","model.image":"mvhub/job-0-portrait.png"}}}',
+    paramValues: { "7|model.image": "mvhub/job-0-portrait.png" } };
+  const metadata: ComfyMetadata = { X: { input_types: { model: "COMFY_DYNAMICCOMBO_V3", "model.image": "COMBO" }, outputs: [], api_node: false,
+    incomplete: false, input_definitions: [{ field: "model", type: "COMFY_DYNAMICCOMBO_V3", required: true, forceInput: false, widget: true,
+      options: [{ key: "a", inputs: [{ field: "image", type: "COMBO", required: true, forceInput: false, widget: true, upload: true }] }] }] } };
+  cacheComfyMetadata(cfg.content, metadata);
+  const before = structuredClone(cfg), safe = publicComfyConfig(cfg);
+  expect(JSON.parse(safe.content!)["7"].inputs["model.image"]).toBe("");
+  expect(safe.paramValues?.["7|model.image"]).toBe("");
+  expect(safe.comfyPublic).toMatchObject({ rerun_blocked: true, redacted_slots: [{ node_id: "7", field: "model.image", kind: "input" }] });
+  expect(cfg).toEqual(before);
+  expect(publicComfyConfig(safe)).toEqual(safe);
+});
+
+it.each(["COMBO", "FILE", "CUSTOM"])("H3 autogrow %s without template upload evidence is not public classification", type => {
+  const f = dynamicFixture(), raw = JSON.parse(f.content);
+  raw["7"].inputs["model.reference_assets.asset_1"] = "private.png";
+  const metadata = structuredClone(f.metadata);
+  const grow = metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs.find(input => input.field === "reference_assets")!;
+  grow.autogrow!.type = type;
+  const value = JSON.stringify(raw);
+  cacheComfyMetadata(value, metadata);
+  const safe = publicComfyConfig({ content: value });
+  expect(safe.content).toBe("");
+  expect(safe.comfyPublic).toMatchObject({ reason: "unparsed", rerun_blocked: true });
+});
+
+it("H3 null secret and media inputs do not create a rerun block", () => {
+  const cfg = { content: '{"1":{"class_type":"LoadImage","inputs":{"image":null,"api_key":null}}}' };
+  const safe = publicComfyConfig(cfg);
+  expect(JSON.parse(safe.content!)).toEqual(JSON.parse(cfg.content));
+  expect(safe.comfyPublic).toBeUndefined();
+});
+
+it.each(["workflow", "override"])("H3 unclassified numeric and boolean %s values remain public", location => {
+  const inputs = { "model.duration": 5, "model.ratio": 1.5, "model.enabled": true, "model.disabled": false, "model.zero": 0 };
+  const cfg: SceneComfyCfg = { content: JSON.stringify({ "7": { class_type: "X", inputs: location === "workflow" ? inputs : {} } }),
+    paramValues: location === "override" ? Object.fromEntries(Object.entries(inputs).map(([key, value]) => [`7|${key}`, value])) : {} };
+  const safe = publicComfyConfig(cfg);
+  expect(JSON.parse(safe.content!)).toEqual(JSON.parse(cfg.content!));
+  expect(safe.paramValues).toEqual(cfg.paramValues);
+  expect(safe.comfyPublic).toBeUndefined();
+});
+
+it.each([{ value: "x" }, { value: ["private.png"] }, { value: { file: "private.png" } }, { value: null }])("H3 unclassified nonnumeric dynamic values are blocked: $value", ({ value }) => {
+  const safe = publicComfyConfig({ content: JSON.stringify({ "7": { class_type: "X", inputs: { "model.prompt": value } } }) });
+  expect(safe.content).toBe("");
+  expect(safe.comfyPublic).toMatchObject({ reason: "unparsed", rerun_blocked: true });
+});
+
+it("H3 structured input secrets are metadata while numeric secret inputs still block rerun", () => {
+  const cfg = { content: '{"7":{"class_type":"X","inputs":{"settings":{"api_key":"fake","rows":[{"token":"fake"}],"token_count":5},"seed":18446744073709551615}}}' };
+  const before = structuredClone(cfg), safe = publicComfyConfig(cfg);
+  expect(JSON.parse(safe.content!)["7"].inputs.settings).toEqual({ api_key: "<redacted>", rows: [{ token: "<redacted>" }], token_count: 5 });
+  expect(safe.content).toContain("18446744073709551615");
+  expect(safe.comfyPublic?.rerun_blocked).toBe(false);
+  expect(cfg).toEqual(before);
+  expect(publicComfyConfig(safe)).toEqual(safe);
+  const secrets = publicComfyConfig({ content: '{"7":{"class_type":"X","inputs":{"api_key":5,"token":true,"token_count":5}}}' });
+  expect(JSON.parse(secrets.content!)["7"].inputs).toEqual({ api_key: "", token: "", token_count: 5 });
+  expect(secrets.comfyPublic?.rerun_blocked).toBe(true);
+});
+
+it("H3 structured secret-named wires keep their binding", () => {
+  const cfg = { content: JSON.stringify({ "1": { class_type: "Source", inputs: {} },
+    "7": { class_type: "X", inputs: { settings: { token: ["1", 0], password: "fake" } } } }) };
+  const safe = publicComfyConfig(cfg);
+  expect(JSON.parse(safe.content!)["7"].inputs.settings).toEqual({ token: ["1", 0], password: "<redacted>" });
+  expect(safe.comfyPublic?.rerun_blocked).toBe(false);
 });
 
 it("H3 empty public cards discard stale values and parameter descriptions while private keeps preserve them", () => {
@@ -130,6 +203,26 @@ it.each(["http://workstation/a", "http://host.local/a", "https://files.private.c
 it.each(["asset-sync:" + "f".repeat(32), "/api/asset-sync/files/" + "f".repeat(32), "https://8.8.8.8/a", "https://[2606:4700:4700::1111]/a"])
   ("H3 managed asset and global IP outputs remain: %s", url => {
     const output = { kind: "image" as const, url };
+    expect(publicComfyConfig({ content: "", output, outputs: [output] }).outputs).toEqual([output]);
+    expect(publicComfyConfig({ content: "", output }).output).toEqual(output);
+  });
+
+it.each(["0.0.0.1", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.1.1",
+  "172.16.0.1", "192.0.0.8", "192.0.2.1", "192.168.0.1", "198.18.0.1", "198.19.255.255", "198.51.100.1",
+  "203.0.113.1", "240.0.0.1", "255.255.255.255", "[::]", "[::1]", "[::ffff:100.64.0.1]", "[::ffff:10.0.0.1]",
+  "[64:ff9b:1::1]", "[100::1]", "[2001:2::1]", "[2001:db8::1]", "[2002::1]", "[3fff::1]", "[fc00::1]", "[fdff::1]", "[fe80::1]", "[febf::1]"])
+  ("H3 non-global IP output range is hidden: %s", host => {
+    const url = `https://${host}/a`, output = { kind: "image" as const, url };
+    const safe = publicComfyConfig({ content: "", output, outputs: [{ ...output, saved_generation_id: "saved" }] });
+    expect(safe.output).toBeNull();
+    expect(safe.outputs).toEqual([{ kind: "image", saved_generation_id: "saved" }]);
+  });
+
+it.each(["8.8.8.8", "100.63.255.255", "100.128.0.0", "192.0.0.9", "192.0.0.10", "198.17.255.255", "198.20.0.0",
+  "223.255.255.255", "224.0.0.1", "239.255.255.255", "[2606:4700:4700::1111]", "[::ffff:8.8.8.8]", "[64:ff9b::1]",
+  "[2001:1::1]", "[2001:1::2]", "[2001:3::1]", "[2001:4:112::1]", "[2001:20::1]", "[2001:30::1]", "[fec0::1]", "[ff00::1]"])
+  ("H3 Python global IP exceptions and range boundaries stay public: %s", host => {
+    const output = { kind: "image" as const, url: `https://${host}/a` };
     expect(publicComfyConfig({ content: "", output, outputs: [output] }).outputs).toEqual([output]);
     expect(publicComfyConfig({ content: "", output }).output).toEqual(output);
   });

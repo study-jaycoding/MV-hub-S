@@ -84,7 +84,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
     if not isinstance(evidence, list) or any(not isinstance(row, dict) for row in evidence):
         unparsed = True
         evidence = []
-    media_slots, classified_slots = set(), set()
+    media_slots = set()
     secret = lambda field: re.sub(r"[^a-z0-9]", "", field.lower()) in _SECRETS
     secret_slots = set()
     if isinstance(workflow, dict) and not unparsed:
@@ -102,9 +102,6 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                    if kind in {"image_slots", "video_slots", "audio_slots"} and isinstance(group, list)
                    for slot in group if isinstance(slot, dict)]
         if isinstance(raw, list):
-            classified_slots.update((s["node_id"], s["field"]) for s in raw if isinstance(s, dict)
-                                    and str(s.get("type", "")).lower() in {"image", "video", "audio", "text", "string", "int", "float", "boolean"}
-                                    and isinstance(s.get("node_id"), str) and isinstance(s.get("field"), str))
             media_slots.update((s["node_id"], s["field"]) for s in raw if isinstance(s, dict)
                                and str(s.get("type", "")).lower() in {"image", "video", "audio"}
                                and isinstance(s.get("node_id"), str) and isinstance(s.get("field"), str))
@@ -116,12 +113,12 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
             if any(row.get(key) for key in _LOCATIONS):
                 slots.add((slot["node_id"], slot["field"], "provenance"))
     secret_slots.update(tuple(key.split("|", 1)) for key in result if "|" in key and secret(key.split("|", 1)[1]))
-    classified_slots |= media_slots | secret_slots
+    classified_slots = media_slots | secret_slots
     values = [(str(node_id), field, value) for node_id, node in (workflow.items() if isinstance(workflow, dict) and not unparsed else [])
               for field, value in node["inputs"].items()]
     values += [(key.split("|", 1)[0], key.split("|", 1)[1], value) for key, value in result.items() if "|" in key]
     # 점 경로는 동적 입력이다. 분류 증거가 없는 값은 파일이 아니라고 추측하지 않는다.
-    unparsed |= any("." in field and value not in (None, "")
+    unparsed |= any("." in field and value != "" and type(value) not in (int, float, bool)
                     and not (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
                              and isinstance(value[0], (str, int)) and str(value[0]) in workflow
                              and type(value[1]) is int and value[1] >= 0)
