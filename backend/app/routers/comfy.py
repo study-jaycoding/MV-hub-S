@@ -60,7 +60,7 @@ from ..repo.asset_sync import storage_id
 from ..db import get_connection
 from ..models import WorkspaceContext
 from ..workspace_context import normalize_workspace_context, validated_team_workspace
-from ..usecases import comfy_save
+from ..usecases import comfy_save, comfy_usage
 from ..ws import manager
 
 log = logging.getLogger("comfy")
@@ -172,7 +172,7 @@ class CanvasAckReq(BaseModel):
 
 
 @contextmanager
-def _comfy_request_scope(request: Request):
+def _comfy_request_scope(request: Request, *, fetch_team: bool = True):
     # 신원 조회도 반드시 먼저 캡처한 DB pin 아래에서. transition lock은 느린 I/O 전에 해제된다.
     pin = active_account.capture_account_pin()
     with active_account.pinned_account_scope(pin):
@@ -182,7 +182,7 @@ def _comfy_request_scope(request: Request):
         if not owner:
             raise HTTPException(409, "계정 신원을 확인할 수 없습니다")
         creator_uid = account_actor_uid(request) if AUTH_ENABLED else account.get("creator_uid")
-        settings = _raw_settings()
+        settings = _raw_settings() if fetch_team else _raw_settings(fetch_team=False)
         # public helper는 자체 기기 lock을 가진다. transition/PERSIST/DB 거래 밖에서만 호출.
         try:
             device = worker_backup.device_identity()["device_id"]
@@ -315,7 +315,36 @@ def _save_canvas_run(run: dict, identity: _ComfyIdentity, request: Optional[Requ
             # 예외로 끝나도, 정리(settle·ack)가 실패해도 알린다 — 다시 시도하면 이미 저장된 출력이라 신호를 낼 기회가 없다.
             # 범위는 realtime_scope 와 같은 규칙(AUTH on = 그 계정 이메일, off = 전체).
             manager.notify_mutation_threadsafe(f"acct:{identity.owner}" if identity.auth_enabled else None)
+            _schedule_usage(record, identity)
     return settled
+
+
+def _usage_context(identity: _ComfyIdentity) -> dict:
+    settings = _raw_settings(fetch_team=False)
+    return {"pin": identity.pin, "hub_id": hub_id(),
+            "device_id": worker_backup.device_identity()["device_id"],
+            "key": settings.get("comfy_api_key"),
+            "key_source": settings.get("comfy_key_source", "personal" if settings.get("comfy_api_key") else "team")}
+
+
+def _schedule_usage(record: dict, identity: _ComfyIdentity) -> None:
+    summary = record.get("comfy_run")
+    if not summary or summary["run_id"] in _RUN_WORKERS_LIVE:
+        return
+    try:
+        origin = repo.get_comfy_run_origin(summary["run_id"])
+        if origin and not origin.get("usage", {}).get("attempts"):
+            comfy_usage.schedule_initial(summary["run_id"], identity.pin, lambda: _usage_context(identity), _JOB_TIMEOUT)
+    except Exception:
+        log.warning("Comfy 사용 내역 조회를 시작하지 못함")
+
+
+def _usage_object_info(target: dict) -> dict:
+    try:
+        info = comfy_client.get_object_info(target)
+        return {key: value for key, value in info.items() if isinstance(value, dict)} if isinstance(info, dict) else {}
+    except Exception:
+        return {}
 
 
 def _note_canvas_context(attempt_id: str, **fields) -> None:
@@ -1887,6 +1916,12 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     with get_connection() as conn:
         database_id = storage_id(conn)
     origin_hub_id = hub_id()
+    object_info = _usage_object_info(target)
+    api_nodes = {str(node_id): {"api_node": (object_info.get(node.get("class_type"), {}).get("api_node")
+                                           if type(object_info.get(node.get("class_type"), {}).get("api_node")) is bool else None),
+                                "models": [value for field, value in node.get("inputs", {}).items()
+                                           if field.lower().split(".")[-1] in ("model", "model_name") and isinstance(value, str)]}
+                 for node_id, node in wf.items() if isinstance(node, dict)}
     with _RUN_JOBS_LOCK:
         job = _RUN_JOBS[job_id]
         identity = job["identity"]
@@ -1909,6 +1944,7 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
             "hub_id": origin_hub_id, "device_id": identity.device_id,
             "key_source": record["comfy_run"]["key_source"],
             "credential_fp": hashlib.sha256(("mvhub-comfy-credential-v1\0" + key).encode()).hexdigest() if key else None,
+            "submitted_at": time.time(), "api_nodes": api_nodes,
         }
         if job.get("canvas_attempt_id"):
             record.update(canvas_attempt_id=job["canvas_attempt_id"], save_meta=job.get("save_meta", {}))
@@ -2030,6 +2066,10 @@ def _execute_run_worker(job_id: str, settings: dict, action, uploads: list[_Medi
         _cleanup_media_uploads(uploads)
         _release_run_slot()
         _RUN_WORKERS_LIVE.discard(job_id)
+        with _RUN_JOBS_LOCK:
+            job = _RUN_JOBS.get(job_id)
+        if job and job.get("identity"):
+            _schedule_usage(job.get("journal_record") or {}, job["identity"])
 
 
 @router.post("/run")
@@ -2500,6 +2540,19 @@ def generation_workflow(generation_id: str, request: Request):
         return {"workflow": json.dumps(workflow, ensure_ascii=False) if isinstance(workflow, dict) else None}
 
 
+@router.post("/generations/{generation_id}/usage-refresh")
+def usage_refresh(generation_id: str, request: Request):
+    with _comfy_request_scope(request, fetch_team=False) as identity:
+        generation, _local_id, _server_id = repo.resolve_and_get(generation_id)
+        members = batch_view_member_projects(request, [generation]) if generation else None
+        if not generation or not can_view_generation_with_member_projects(request, generation, members):
+            raise HTTPException(404, "generation 없음")
+        params = generation.get("params") or {}
+        if isinstance(params, str):
+            params = json.loads(params)
+        return comfy_usage.refresh(params.get("comfy_run"), lambda: _usage_context(identity), job_timeout=_JOB_TIMEOUT)
+
+
 def _pm(action) -> None:
     """PM 메트릭 best-effort — MANAGE off 거나 실패해도 저장 흐름에 영향 0(gen_requests 와 동일 패턴)."""
     if not MANAGE_ENABLED:
@@ -2656,4 +2709,14 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
                 _pm(lambda _m, g=item["generation_id"]: _m.record_elapsed(g, req.elapsed_seconds))
     finally:
         _ack_saved_outputs(identity, saved, expected)
+        try:
+            for item in saved:
+                generation = repo.get_generation(item["generation_id"])
+                if generation:
+                    params = generation.get("params") or {}
+                    if isinstance(params, str):
+                        params = json.loads(params)
+                    _schedule_usage(params, identity)
+        except Exception:
+            log.warning("Comfy 사용 내역 조회를 시작하지 못함")
     return {"saved": saved}

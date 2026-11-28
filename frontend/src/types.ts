@@ -29,7 +29,9 @@ export interface ComfyRunRecord {
   timing: { start: number | null; end: number | null; source: string | null; checked_at: number | null; reason?: string | null };
   cache: { state: "unknown" | "confirmed"; nodes: string[] | null };
   edited_keys: string[];
-  credit: { state: "unknown"; reason: string; amount: null; complete: false; checked_at: null; revision: number };
+  credit: { state: "unknown" | "partial" | "zero"; reason: string; amount: number | null;
+    by_model?: { model: string; credits: number; node_id?: string }[];
+    complete: false; checked_at: number | null; revision: number };
 }
 
 export interface Asset extends AssetReferenceIdentity {

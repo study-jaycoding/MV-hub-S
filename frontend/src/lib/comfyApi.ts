@@ -3,7 +3,7 @@ import { t } from "./i18n";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
-import type { WorkspaceContext } from "../types";
+import type { ComfyRunRecord, WorkspaceContext } from "../types";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
 import { cacheComfyMetadata, comfyMetadataScope, comfyNeedsDynamicInputs, invalidateComfyMetadata, type ComfyMetadata } from "./comfyWorkflow";
 
@@ -173,6 +173,8 @@ async function waitForRun(jobId: string, isCurrent?: () => boolean): Promise<Com
 }
 
 export const comfyApi = {
+  usageRefresh: (generationId: string) => jsonFetch<{ comfy_run: ComfyRunRecord | null; next_refresh_in: number | null }>(
+    `/api/comfy/generations/${encodeURIComponent(generationId)}/usage-refresh`, { method: "POST" }),
   resolveCanvasRuns: (attemptIds: string[]) => jsonFetch<ComfyCanvasResolveResponse>("/api/comfy/canvas-runs/resolve", {
     method: "POST", body: jsonBody({ attempt_ids: attemptIds }), headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
   }),

@@ -24,6 +24,7 @@ import type { ComfyRunRecord, Generation, InfoTarget, PreviewTarget, Project, Re
 import { getAccountNamespace, getConnectionKey } from "../lib/accountScope";
 import { getAuthToken } from "../lib/http";
 import { comfyMultiline, parseComfyWorkflow } from "../lib/comfyWorkflow";
+import { comfyApi } from "../lib/comfyApi";
 import { ComfyRunWorkflowView } from "./ComfyRunWorkflowView";
 import { InlinePromptRefs } from "./common/InlinePromptRefs";
 import { MediaThumbnail } from "./MediaThumbnail";
@@ -55,6 +56,14 @@ const TRANSACTION_PENDING_REASONS: Record<string, string> = {
   transaction_pending_ambiguous: "특정 거래를 유일하게 연결할 수 없습니다.",
   transaction_pending_incomplete: "모든 생성물에 연결할 거래가 아직 부족합니다.",
   transaction_pending_limit: "연결 후보가 너무 많아 자동 확정을 보류했습니다.",
+};
+const COMFY_USAGE_REASONS: Record<string, string> = {
+  other_device: "다른 PC 결과", origin_missing: "실행 출처 기록 없음", database_changed: "데이터베이스 변경",
+  account_mismatch: "실행 계정과 다름", key_source_changed: "키 출처 변경", credential_changed: "실행 키와 다름",
+  no_credential: "키 확인 불가", usage_lookup_disabled: "사용 내역 조회 꺼짐", no_events: "사용 내역 아직 없음",
+  auth_rejected: "사용 내역 인증 거절", malformed: "사용 내역 형식 확인 불가", too_many_pages: "사용 내역 페이지 한도 초과",
+  redirect_blocked: "사용 내역 주소 이동 차단", timeout: "사용 내역 조회 시간 초과",
+  http_error: "사용 내역 서버 오류", connection_error: "사용 내역 연결 실패",
 };
 
 function clampStart(x: number, y: number) {
@@ -109,6 +118,29 @@ export function InfoPopup({
     elapsed_seconds: number | null;
   } | null>(null); // 실제 크레딧·소요시간(있으면 우선)
   const [workflowAction, setWorkflowAction] = useState<"view" | "canvas" | null>(null);
+  const [usageRun, setUsageRun] = useState<ComfyRunRecord | null>(null);
+  const generationId = target.kind === "generation" ? target.gen.id : null;
+  const storedRun = target.kind === "generation" && target.gen.model === "comfy"
+    ? target.gen.params?.comfy_run as ComfyRunRecord | undefined : undefined;
+  useLayoutEffect(() => {
+    setUsageRun(null);
+    if (!generationId || !storedRun?.run_id) return;
+    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
+    const current = () => alive && account === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken();
+    const refresh = async () => {
+      if (!current()) return;
+      try {
+        const result = await comfyApi.usageRefresh(generationId);
+        if (!current()) return;
+        if (result.comfy_run?.run_id === storedRun.run_id) setUsageRun(result.comfy_run);
+        if (result.next_refresh_in != null && Number.isFinite(result.next_refresh_in))
+          timer = setTimeout(refresh, Math.max(100, result.next_refresh_in * 1000));
+      } catch { /* Keep the stored summary when a read request fails. */ }
+    };
+    void refresh();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [generationId, storedRun?.run_id]);
   const workflowSnapshot = target.kind === "generation" ? target.gen.params?.comfy_workflow : undefined;
   const textNodes = useMemo(() => {
     const workflow = workflowSnapshot && typeof workflowSnapshot === "object" ? JSON.stringify(workflowSnapshot) : "";
@@ -251,7 +283,7 @@ export function InfoPopup({
     }
     title = g.prompt.slice(0, 60) || "(제목 없음)";
     const params = (g.params || {}) as Record<string, unknown>;
-    const comfyRun = params.comfy_run as ComfyRunRecord | undefined;
+    const comfyRun = usageRun || params.comfy_run as ComfyRunRecord | undefined;
     const estimate = metrics?.est_credits ?? credits;
     const estimateText = estimate != null
       ? `견적 ${formatCredits(estimate)} credits`
@@ -377,7 +409,12 @@ export function InfoPopup({
         />
         {g.model === "comfy" ? (
           <>
-            <Row label="크레딧" value="확인 못 함" />
+            <Row label="크레딧" value={comfyRun?.credit.amount != null
+              ? `현재 확인된 금액 ${formatCredits(comfyRun.credit.amount)} 크레딧(≈ $${formatCredits(comfyRun.credit.amount / 211)} 참고) · 전체 미확정`
+              : `확인 못 함${COMFY_USAGE_REASONS[comfyRun?.credit.reason || ""] ? ` — ${COMFY_USAGE_REASONS[comfyRun!.credit.reason]}` : ""}`} />
+            {comfyRun?.credit.by_model?.map((row, index) => <Row key={index} label={row.node_id ? `${row.model} · 노드 ${row.node_id}` : row.model}
+              value={`${formatCredits(row.credits)} 크레딧`} />)}
+            {comfyRun?.target === "cloud" && <Row label="비용 범위" value="API 노드 크레딧만 · GPU 확인 못 함" />}
             <Row label="실행 대상" value={comfyRun ? comfyRun.target === "cloud" ? "Comfy Cloud" : "로컬 ComfyUI" : "확인 못 함"} />
             <Row label="Comfy 실행 시간" value={comfyRun?.timing.start != null && comfyRun.timing.end != null
               ? fmtElapsed(comfyRun.timing.end - comfyRun.timing.start) : "확인 못 함"} />

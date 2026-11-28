@@ -38,11 +38,13 @@ async function click(text: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks(); setAccountScope(""); setConnectionKey("");
+  vi.mocked(api.estimateCost).mockResolvedValue({ credits: null } as never);
   vi.spyOn(comfyApi, "parse").mockResolvedValue({ params: [], node_metadata: {} } as never);
+  vi.spyOn(comfyApi, "usageRefresh").mockResolvedValue({ comfy_run: null, next_refresh_in: null });
   vi.mocked(api.comfyGenerationWorkflow).mockResolvedValue({ workflow });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); setAccountScope(""); setConnectionKey(""); setHubFeatures([]); });
+afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.useRealTimers(); setAccountScope(""); setConnectionKey(""); setHubFeatures([]); });
 
 it("shows recorded workspace, timing, cache, manual keys and unknown credit without current subscription", async () => {
   show();
@@ -149,4 +151,64 @@ it("3A run retries use the same FormData with captured workspace and manual edit
     expect(JSON.parse(form.get("workspace") as string)).toEqual(workspace);
     expect(JSON.parse(form.get("comfy_edited_keys") as string)).toEqual(["1|text"]);
   } finally { vi.unstubAllGlobals(); }
+});
+
+const partial = { ...run, v: 2, target: "cloud", credit: { state: "partial", reason: "partial", amount: 211,
+  by_model: [{ model: "Flux.1", credits: 211, node_id: "1" }], complete: false, checked_at: 1, revision: 1 } };
+
+it("usage display shows observed amount, reference dollars, model and unconfirmed cloud GPU", async () => {
+  vi.mocked(comfyApi.usageRefresh).mockResolvedValue({ comfy_run: partial, next_refresh_in: null } as never);
+  await act(async () => show());
+  expect(container.textContent).toContain("현재 확인된 금액 211 크레딧");
+  expect(container.textContent).toContain("≈ $1"); expect(container.textContent).toContain("전체 미확정");
+  expect(container.textContent).toContain("Flux.1"); expect(container.textContent).toContain("API 노드 크레딧만 · GPU 확인 못 함");
+});
+
+it("usage lifecycle follows next_refresh_in only while the popup is mounted", async () => {
+  vi.useFakeTimers();
+  vi.mocked(comfyApi.usageRefresh).mockResolvedValue({ comfy_run: partial, next_refresh_in: 10 } as never);
+  await act(async () => show());
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(9999));
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(2);
+  act(() => root.render(null));
+  await act(async () => vi.advanceTimersByTimeAsync(20000));
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(2);
+});
+
+it.each(["account", "connection", "target", "close"])("usage lifecycle discards late response and stops old timers after %s", async change => {
+  vi.useFakeTimers();
+  let finish!: (value: never) => void;
+  vi.mocked(comfyApi.usageRefresh).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => show());
+  if (change === "account") setAccountScope("other@example.invalid");
+  if (change === "connection") setConnectionKey("other");
+  if (change === "target") show(gen({ id: "other", params: {} }));
+  if (change === "close") act(() => root.render(null));
+  await act(async () => finish({ comfy_run: partial, next_refresh_in: 2 } as never));
+  expect(container.textContent).not.toContain("현재 확인된 금액 211");
+  await act(async () => vi.advanceTimersByTimeAsync(10000));
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);
+});
+
+it.each(["account", "connection"])("usage lifecycle checks %s again before a scheduled call", async change => {
+  vi.useFakeTimers();
+  vi.mocked(comfyApi.usageRefresh).mockResolvedValue({ comfy_run: partial, next_refresh_in: 2 } as never);
+  await act(async () => show());
+  if (change === "account") setAccountScope("other@example.invalid");
+  else setConnectionKey("other");
+  await act(async () => vi.advanceTimersByTimeAsync(10000));
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);
+});
+
+it("usage display explains another device and never refreshes legacy or non-Comfy results", async () => {
+  const unknown = { ...run, credit: { ...partial.credit, state: "unknown", amount: null, by_model: [], reason: "other_device" } };
+  vi.mocked(comfyApi.usageRefresh).mockResolvedValue({ comfy_run: unknown, next_refresh_in: null } as never);
+  await act(async () => show());
+  expect(container.textContent).toContain("확인 못 함 — 다른 PC 결과");
+  expect(container.textContent).not.toContain("...");
+  show(gen({ params: {} })); show(gen({ model: "other", params: {} }));
+  expect(comfyApi.usageRefresh).toHaveBeenCalledTimes(1);
 });

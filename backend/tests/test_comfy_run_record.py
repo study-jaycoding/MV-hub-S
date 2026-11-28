@@ -20,7 +20,7 @@ WORKFLOW = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "synthetic 
             "2": {"class_type": "SaveImage", "inputs": {}}}
 TEAM = {"scope": "team", "id": "synthetic-team", "name": "Captured team"}
 CREDIT = dict(state="unknown", reason="usage_lookup_not_available", amount=None,
-              complete=False, checked_at=None, revision=0)
+              by_model=[], complete=False, checked_at=None, revision=0)
 
 
 def begin(h, **changes):
