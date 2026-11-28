@@ -59,7 +59,7 @@ def test_dynamic_partial_upload_failure_cleans_staging_and_keeps_all_archives(h,
     assert all(Path(item["path"]).exists() for item in comfy._RUN_JOBS[job_id]["input_evidence"])
 
 
-def start_media(h, monkeypatch, data, *, kind="image", content_id=None, project_id=""):
+def start_media(h, monkeypatch, data, *, kind="image", content_id=None, project_id="", bound=False):
     media_node = {"class_type": "LoadImage", "inputs": {"image": "x.png"}} if kind == "image" else {
         "class_type": "VHS_LoadVideo", "inputs": {"video": "x.mov"}}
     workflow = {"1": media_node, "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "old"}}}
@@ -67,9 +67,11 @@ def start_media(h, monkeypatch, data, *, kind="image", content_id=None, project_
     return comfy.run(
         request=h.request(), content=json.dumps(workflow), param_values='{"2|text":"executed prompt"}',
         media_meta=json.dumps([{"type": kind, "role": "character", "source_url": "asset:imports|original.png",
+                                **({"target": {"node_id": "1", "field": "video" if kind == "video" else "image"}} if bound else {}),
                                 "asset_content_id": content_id or "sha256:" + hashlib.sha256(data).hexdigest()}]),
         media=[UploadFile(io.BytesIO(data), filename="source.png" if kind == "image" else "source.mov")],
         project_id=project_id,
+        input_binding_version="1" if bound else "",
     )["job_id"]
 
 
@@ -98,13 +100,16 @@ def test_run_journal_freezes_actual_bytes_and_save_ignores_later_form(h, monkeyp
     assert generation["assets"][0]["type"] == "image"
 
 
-def test_cloud_conversion_archives_and_records_transmitted_mp4_not_original(h, monkeypatch):
+@pytest.mark.parametrize("bound", [False, True])
+def test_cloud_conversion_archives_and_records_transmitted_mp4_not_original(h, monkeypatch, bound):
     h.successful()
+    archive = Mock(wraps=comfy.provenance.archive)
+    monkeypatch.setattr(comfy.provenance, "archive", archive)
     source = b"original-mov-content"
     converted = h.tmp / "converted.mp4"
     converted.write_bytes(b"actual-h264-input")
     monkeypatch.setattr(comfy.video_convert, "to_cloud_mp4_path", lambda _source: converted)
-    start_media(h, monkeypatch, source, kind="video")
+    start_media(h, monkeypatch, source, kind="video", bound=bound)
     h.drain()
     evidence = h.rows()[0]["input_evidence"][0]
     assert evidence["sha256"] == hashlib.sha256(b"actual-h264-input").hexdigest()
@@ -115,6 +120,33 @@ def test_cloud_conversion_archives_and_records_transmitted_mp4_not_original(h, m
     assert Path(evidence["path"]).read_bytes() == b"actual-h264-input"
     assert not converted.exists()
     assert comfy.comfy_client.upload_file.call_args.args[2] == Path(evidence["path"])
+    inputs = [call for call in archive.call_args_list if call.kwargs["kind"] == "video"]
+    assert len(inputs) == 2
+    assert [call.kwargs["name"] for call in inputs] == ["source.mov", "source.mp4"]
+
+
+@pytest.mark.parametrize("changed", ["original", "snapshot", "scope"])
+def test_cloud_conversion_reused_original_still_checks_bytes_and_scope(h, monkeypatch, changed):
+    h.successful()
+    converted = h.tmp / "converted.mp4"
+    converted.write_bytes(b"actual-h264-input")
+    def convert(source):
+        evidence = next(iter(comfy._RUN_JOBS.values()))["input_evidence"][0]
+        if changed == "original":
+            source.write_bytes(b"changed-original")
+        elif changed == "snapshot":
+            Path(evidence["path"]).write_bytes(b"changed-snapshot")
+        else:
+            job = next(iter(comfy._RUN_JOBS.values()))
+            from dataclasses import replace
+            job["identity"] = replace(job["identity"], scope="0" * 16)
+        return converted
+    monkeypatch.setattr(comfy.video_convert, "to_cloud_mp4_path", convert)
+    start_media(h, monkeypatch, b"original-mov-content", kind="video", bound=True)
+    h.drain()
+    h.mocks["submit"].assert_not_called()
+    comfy.comfy_client.upload_file.assert_not_called()
+    assert not converted.exists()
 
 
 def test_claimed_content_id_mismatch_stops_before_provider_submission(h, monkeypatch):
