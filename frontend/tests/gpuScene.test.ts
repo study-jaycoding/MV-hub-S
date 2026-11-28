@@ -22,7 +22,7 @@ it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", ver
   const c: SceneCard = { id: "c", kind: "comfy", x: 400, y: 50, w: 180, h: 150,
     comfyCfg: { inputBindingVersion: version, content: "{}", inputRoles: version === 2 ? {} : undefined } };
   const gpu = buildGpuScene(input({ cards: [{ card: c, w: 180, h: 150 }], selected: new Set(["c"]), linkedPorts: () => "",
-    boardDraw: { ...boardDraw, kinds: new Set(["comfy"]), build: () => ({ id: "c", kind: "text", x: 0, y: 0, w: 180, h: 150 }) as never } }));
+    boardDraw: { ...boardDraw, kinds: new Set(["comfy"]), sources: () => [], build: () => ({ id: "c", kind: "text", x: 0, y: 0, w: 180, h: 150 }) as never } }));
   const rings = gpu.rects.filter(rect => rect.x + rect.w / 2 === 376);
   expect(rings.some(rect => rect.y + rect.h / 2 === 151)).toBe(true);
   if (version === 1) expect(rings.map(rect => rect.y + rect.h / 2)).toEqual([125, 151]);

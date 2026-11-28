@@ -118,9 +118,18 @@ describe("buildEdgeGeometry", () => {
     const edges: SceneEdge[] = ["model", "text", "set", "ref", "lineage"].map((role, i) => ({ id: "e" + i, from: i % 2 ? "a" : "c", to: "b", role: role as SceneEdgeRole }));
     const input = inputFor(cards, edges);
     const geometry = buildEdgeGeometry(input);
-    expect(geometry.edges).toEqual(oldGeometry(input));
+    const expected = oldGeometry(input);
+    if (kind === "comfy") {
+      const edge = expected[2];
+      edge.y2 = 85 + 26; // 계약 set-connect: SET은 마지막 점 아래 26px.
+      const { x1, y1, x2, y2, m1, m2 } = edge;
+      const sx = m1 ? x1 + 28 / 3 : x1, ex = m2 ? x2 - 28 / 3 : x2, mx = (sx + ex) / 2;
+      edge.d = `M ${x1} ${y1}` + (m1 ? ` L ${sx} ${y1}` : "") + ` C ${mx} ${y1}, ${mx} ${y2}, ${ex} ${y2}` + (m2 ? ` L ${x2} ${y2}` : "");
+      edge.box = { l: Math.min(x1, x2), t: Math.min(y1, y2), r: Math.max(x1, x2), b: Math.max(y1, y2) };
+    }
+    expect(geometry.edges).toEqual(expected);
     expect(geometry.edges.map((e) => e.m2)).toEqual([false, false, false, true, true]);
-    expect(geometry.cullEdgeBoxes).toEqual(oldGeometry(input).map((e) => e.box));
+    expect(geometry.cullEdgeBoxes).toEqual(expected.map((e) => e.box));
   });
 
   it("숨긴 우회선·접힌 그룹의 문자열과 일반선만 들어가는 컬링 순서", () => {
