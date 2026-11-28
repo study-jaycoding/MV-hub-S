@@ -12,6 +12,10 @@ updated: 2026-11-28
 
 # CODE_MAP — 파일 단위 코드 지도
 
+Comfy 묶음 D-3: `backend/app/services/comfy_public_params.py`는 알려진 파일 칸·출처·레퍼런스의 공개 사본 가림과 옛 민감 재전송 차단을 맡는다.
+`backend/tests/test_comfy_publish_metadata.py`는 공개 경계·해석 실패 닫힘·로컬 원본 보호·참조 내용 식별자 보존을 격리 DB에서 확인한다.
+`frontend/tests/comfyPublicWorkflow.test.tsx`는 공개 씬 가림·원문 보관·큰 정수·가림 표시·재실행 입력 보충을 확인한다.
+
 Comfy 묶음 3B: `backend/app/services/comfy_usage.py`는 고정 주소·리다이렉트 차단·페이지/이벤트 검증·공개 모델명 정제를 맡는다(실호출 기본 꺼짐).
 `backend/app/usecases/comfy_usage.py`는 실행 신원 재확인·영속 재조회 회차·동시 조회 합류·잠금 밖 HTTP와 원자 적용을 조립한다.
 `backend/tests/test_comfy_usage.py`는 protocol·identity·lifecycle·display 계약을 가짜 응답과 격리 DB로 확인한다.
