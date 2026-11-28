@@ -34,6 +34,19 @@ const inputFor = (cards: SceneCard[], edges: SceneEdge[]): EdgeGeometryInput => 
     edgeRoles: new Map(edges.filter((e) => e.role).map((e) => [e.id, e.role!])), inEdges, outEdges, inEdgesLaned };
 };
 
+it("inferred_set_edges_share_bundle_count", () => {
+  const c: SceneCard = { ...card("c", "comfy", 400, 50, 180, 150), comfyCfg: { inputBindingVersion: 2, content: "{}", inputRoles: {} } };
+  const sources = [card("s", "set", 0, 50), card("s2", "set", 0, 100)];
+  const inferred: SceneEdge[] = sources.map(source => ({ id: source.id, from: source.id, to: "c" }));
+  const explicit = inferred.map(edge => ({ ...edge, role: "set" as const }));
+  const input = inputFor([...sources, c], inferred);
+  input.edgeRoles = new Map(inferred.map(edge => [edge.id, "set" as const]));
+  const actual = buildEdgeGeometry(input).edges;
+  expect(actual).toEqual(buildEdgeGeometry(inputFor([...sources, c], explicit)).edges);
+  expect(actual.map(edge => edge.m2)).toEqual([true, true]);
+  expect(actual[0].y2).toBe(151); expect(actual[1].y2).toBe(151);
+});
+
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
   const c: SceneCard = { ...card("c", "comfy", 400, 50, 180, 150), comfyCfg: { inputBindingVersion: version, content: "{}", inputRoles: version === 2 ? {} : undefined } };
   const sources = [card("r", "reference", 0, 0), card("s", "set", 0, 50), card("s2", "set", 0, 100)];

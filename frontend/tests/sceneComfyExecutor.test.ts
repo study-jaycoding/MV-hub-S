@@ -14,7 +14,26 @@ import { getAccountNamespace, setAccountScope } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
 import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
-import { publicComfyConfig } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, publicComfyConfig } from "../src/lib/comfyWorkflow";
+
+it("linked_selector_uses_effective_branch_for_manual_edit_keys", async () => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const content = JSON.stringify({ "1": { class_type: "Switch", inputs: { model: "a", "model.left": 1, "model.right": 2, seed: 7 } } });
+  cacheComfyMetadata(content, { Switch: { input_types: { model: "STRING", seed: "INT" }, outputs: [], api_node: true,
+    input_definitions: [{ field: "model", type: "STRING", widget: true, required: true, forceInput: false, options: [
+      { key: "a", inputs: [{ field: "left", type: "INT", widget: true, required: true, forceInput: false }] },
+      { key: "b", inputs: [{ field: "right", type: "INT", widget: true, required: true, forceInput: false }] },
+    ] }, { field: "seed", type: "INT", widget: true, required: true, forceInput: false }] } });
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { content, inputBindingVersion: 2,
+    inputRoles: { "1|model": "prompt" }, paramValues: { "1|model": "a", "1|model.left": 10, "1|model.right": 20, "1|seed": 9 } } },
+    { id: "t", kind: "text", x: 0, y: 0, text: "b" }];
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  await executeSceneComfy({ cardId: "c", cards, edges: [{ id: "text", from: "t", to: "c", role: "text", comfyInput: "1|model" }],
+    genData: {}, refParents: {}, varySeed: true }, { run, randomizeParams: value => value, randomizeContent: value => value });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+  expect(args[1]).toMatchObject({ "1|model": "b", "1|model.right": 20 });
+  expect(args[6]?.editedKeys).toEqual(["1|model.right"]);
+});
 
 it("redacted_inputs_require_replacement_before_run even without node metadata", async () => {
   const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}}}';
@@ -34,6 +53,28 @@ it("redacted_inputs_require_replacement_before_run even without node metadata", 
 afterEach(async () => {
   failSceneStoreWritesForTest(false); delaySceneStoreWritesForTest(0); await settleSceneStoreForTest();
   setHubFeatures([]); setAccountScope("");
+});
+
+it.each([100, 101, "control"])("set_tags_reject_total_over_100_and_controls_before_fetch (%s)", async count => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0,
+    comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    { id: "r", kind: "reference", x: -100, y: 0, refs: [{ type: "image", file_path: "/fake.png" }] },
+    ...Array.from({ length: 4 }, (_, group): SceneCard => ({ id: `s${group}`, kind: "set", x: 0, y: group * 100,
+      setCfg: { tagsText: count === "control" ? "bad\u007ftag" : Array.from({ length: group === 3 ? count - 96 : 32 }, (_, index) => `tag-${group * 32 + index}`).join(",") } }))];
+  const edges: SceneEdge[] = [{ id: "ref", from: "r", to: "c", role: "ref" },
+    ...cards.slice(2).map(source => ({ id: source.id, from: source.id, to: "c", role: "set" as const }))];
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" })), fetchMedia = vi.fn(async () => new Blob(["fake"]));
+  const pending = executeSceneComfy({ cardId: "c", cards, edges, genData: {}, refParents: {}, varySeed: false }, { run, fetchMedia });
+  if (count === 100) {
+    await pending;
+    expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).toHaveBeenCalledOnce();
+    const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
+    expect(args[6]?.destination?.tags).toHaveLength(100);
+  } else {
+    await expect(pending).rejects.toThrow(count === 101 ? "100개" : "제어 문자");
+    expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+  }
 });
 
 it("blocks_set_without_destination_capability", async () => {

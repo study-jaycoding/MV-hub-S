@@ -325,7 +325,7 @@ export async function executeSceneComfy(
       : new Set(hasTextConnection(options.cardId, map, options.edges, options.refParents) ? prepared.textParamKeys : []);
     const cfg = { ...options.configSnapshot!, paramValues: baseParams };
     const exposed = cfg.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
-    const editedKeys = comfyChangedKeys(comfyCutGraph(cfg), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
+    const editedKeys = comfyChangedKeys(comfyCutGraph({ ...cfg, paramValues: prepared.drivenParamValues }), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
       && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
     const context = { workspace: options.workspace!, editedKeys, ...(destination ? { destination: structuredClone(destination) } : {}), isCurrent: () => {
       try { assertRunCurrent(options, options.getLiveCards?.() ?? options.cards); return current(); } catch { return false; }

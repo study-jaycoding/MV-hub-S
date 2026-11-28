@@ -1627,7 +1627,7 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
   const edges: EdgeGeometryLine[] = [];
   const boundCounts = new Map<string, number>();
   for (const edge of input.edges) {
-    const key = JSON.stringify([edge.to, edge.role === "set" ? COMFY_SET_PLACEHOLDER : edge.comfyInput ?? ""]);
+    const key = JSON.stringify([edge.to, edgeRoles.get(edge.id) === "set" ? COMFY_SET_PLACEHOLDER : edge.comfyInput ?? ""]);
     boundCounts.set(key, (boundCounts.get(key) || 0) + 1);
   }
   for (const e of input.edges) {

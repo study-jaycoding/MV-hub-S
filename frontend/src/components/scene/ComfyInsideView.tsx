@@ -196,7 +196,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const cutActive = useRef(false);
   const [cutStroke, setCutStroke] = useState<{ x: number; y: number }[] | null>(null);
   const cut = useRef<{ id: number; x: number; y: number; marked: Set<string>; roles: Set<string> } | null>(null);
-  const pointer = useRef({ x: 40, y: 40 });
+  const pointer = useRef({ x: 40, y: 40, cameraTouched: false, fitKey: "", metadata });
   const [wiring, setWiring] = useState<{ id: number; kind: "ref" | "text"; x: number; y: number } | null>(null);
   const inputDrag = useRef<{ id: number; kind: "ref" | "text"; x: number; y: number; from: { x: number; y: number }; moved: boolean } | null>(null);
   const [inputPreview, setInputPreview] = useState<{ kind: "ref" | "text"; x: number; y: number } | null>(null);
@@ -337,14 +337,19 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
   const exit = () => { flushRef.current?.(); onExit(); };
 
   useLayoutEffect(() => {
+    const fitKey = JSON.stringify([fitEpoch, contentKey]);
+    // 메타 때문에 Ref/Text가 새로 보여도 사용자가 옮긴 보기는 보존한다.
+    if (pointer.current.fitKey !== fitKey || pointer.current.metadata === metadata) pointer.current.cameraTouched = false;
+    pointer.current.fitKey = fitKey;
+    pointer.current.metadata = metadata;
     const viewport = viewportRef.current;
-    if (!viewport || !nodes.length || drag.current?.nodes) return;
+    if (!viewport || !nodes.length || drag.current?.nodes || pointer.current.cameraTouched) return;
     const fitNodes = [...nodes, ...inputPositions];
     const minX = Math.min(...fitNodes.map((node) => node.x)), minY = Math.min(...fitNodes.map((node) => node.y));
     const width = Math.max(...fitNodes.map((node) => node.x + node.w)) - minX;
     const height = Math.max(...fitNodes.map((node) => node.y + ("collapsed" in node && node.collapsed ? COMFY_HEADER_HEIGHT : node.h))) - minY;
     const fit = () => {
-      if (drag.current?.nodes) return false;
+      if (drag.current?.nodes || pointer.current.cameraTouched) return false;
       const rect = viewport.getBoundingClientRect();
       if (!rect.width || !rect.height) return false;
       const z = Math.min(1, Math.max(1, rect.width - 72) / width, Math.max(1, rect.height - 72) / height);
@@ -357,7 +362,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
     return () => observer.disconnect();
     // 같은 구조에서 값·선택·카메라만 바뀌면 사용자가 옮긴 위치를 보존한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodeSetKey, inputNodeSetKey, fitEpoch, metadata, content]); // 저장값·옵션·자리 이동은 카메라 유지, 입력 노드 생성/삭제·새 API·메타는 맞춘다.
+  }, [nodeSetKey, inputNodeSetKey, fitEpoch, metadata, content]); // 입력 노드 생성/삭제·새 API·명시적 맞춤만 사용자 카메라를 초기화한다.
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -377,7 +382,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           if (cutStatus.error) { setNotice(cutStatus.error); return; }
           cutActive.current = true; setCutHeld(true); return;
         }
-        if (event.key === "Delete" && selected.size && !readOnly) {
+        if (event.key === "Delete" && inputPositions.some(node => selected.has(node.id)) && !readOnly) {
           event.preventDefault(); event.stopPropagation();
           for (const node of inputPositions) if (selected.has(node.id)) onPlaceInput?.(node.kind);
           setSelected(new Set()); return;
@@ -437,6 +442,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
       // 긴 글 칸만 제 스크롤 — 초점 받은 숫자 칸은 기본 동작에 맡기면 휠로 값이 바뀐다(바깥 보드와 같게 막는다)
       if (event.target instanceof Element && event.target.closest(".comfy-inside-editor textarea, .comfy-inside-multiline")) return;
       event.preventDefault();
+      pointer.current.cameraTouched = true;
       const rect = viewport.getBoundingClientRect();
       const x = event.clientX - rect.left, y = event.clientY - rect.top;
       setCamera((prev) => {
@@ -504,7 +510,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           // 캔버스처럼(Jay 11-27): 가운데 = 화면 이동(노드 위에서도 — 1C 독립 리뷰 지적 6) · 왼쪽 + 노드 몸통 = 고르기·끌기 ·
           //  왼쪽 + 빈 곳 = 범위 선택. 단추·값 칸·글 칸 위의 왼쪽 누름은 그것의 동작.
           const el = event.target as Element;
-          pointer.current = { x: event.clientX, y: event.clientY };
+          pointer.current.x = event.clientX; pointer.current.y = event.clientY;
           if (cutActive.current && event.button === 0 && !readOnly && !el.closest("input, select, textarea")) {
             event.preventDefault(); event.stopPropagation(); finishDrag(false);
             cut.current = { id: event.pointerId, x: event.clientX, y: event.clientY, marked: new Set(), roles: new Set() };
@@ -551,7 +557,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
           drag.current = { ...start, box: { sx: event.clientX - rect.left, sy: event.clientY - rect.top, base: add ? new Set(selected) : new Set() } };
         }}
         onPointerMove={(event) => {
-          pointer.current = { x: event.clientX, y: event.clientY };
+          pointer.current.x = event.clientX; pointer.current.y = event.clientY;
           if (cut.current?.id === event.pointerId) { sampleCut(event.clientX, event.clientY); return; }
           if (wiring) { setWiring({ ...wiring, ...toGraph(event.clientX, event.clientY) }); return; }
           const moving = inputDrag.current;
@@ -571,6 +577,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
             const cx = event.clientX - rect.left, cy = event.clientY - rect.top;
             setMarquee({ l: Math.min(prev.box.sx, cx), t: Math.min(prev.box.sy, cy), w: Math.abs(cx - prev.box.sx), h: Math.abs(cy - prev.box.sy) });
           } else {
+            if (dx || dy) pointer.current.cameraTouched = true;
             prev.x = event.clientX; prev.y = event.clientY;
             setCamera((camera) => ({ ...camera, x: camera.x + dx, y: camera.y + dy }));
           }
@@ -626,10 +633,11 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, ca
         {menu && <><div className="scene-nodepick-backdrop" onPointerDown={event => { event.stopPropagation(); closeMenu(); }} />
           <div ref={menuRef} className="scene-nodepick" role="menu" aria-label="입력 노드" style={{ left: menu.x, top: menu.y }}
             onPointerDown={event => event.stopPropagation()} onKeyDown={event => {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Tab") {
                 event.preventDefault(); event.stopPropagation();
-                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
-                buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + 1) % buttons.length]?.focus();
+                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+                const step = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey) ? -1 : 1;
+                buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + step + buttons.length) % buttons.length]?.focus();
               }
             }}>
             {(["ref", "text"] as const).map(kind => <button key={kind} className="scene-nodepick-item" role="menuitem" disabled={readOnly}

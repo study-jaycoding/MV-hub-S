@@ -15,6 +15,17 @@ import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
 
+it.each([100, 101, "control"])("set_tags_reject_total_over_100_and_controls_before_fetch (%s)", count => {
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0,
+    comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    ...Array.from({ length: 4 }, (_, group): SceneCard => ({ id: `s${group}`, kind: "set", x: 0, y: group * 100,
+      setCfg: { tagsText: count === "control" ? "bad\u0001tag" : Array.from({ length: group === 3 ? count - 96 : 32 }, (_, index) => `tag-${group * 32 + index}`).join(",") } }))];
+  const edges = cards.slice(1).map(source => ({ id: source.id, from: source.id, to: "c", role: "set" as const }));
+  const prepare = () => prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
+  if (count === 100) expect(prepare().destination?.tags).toHaveLength(100);
+  else expect(prepare).toThrow(count === 101 ? "100개" : "제어 문자");
+});
+
 it("set_destination_is_frozen_and_fingerprinted", () => {
   const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
     { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "A, a, B", folder: { projectId: "p", path: " shots\\one// ", projectName: "P" } } }];

@@ -205,7 +205,8 @@ it.each(["account", "connection"])("usage lifecycle checks %s again before a sch
 
 it.each([
   ["other_device", "확인 못 함 — 다른 PC 결과"],
-  ["changed", "확인 못 함 — 조회 중 내역이 바뀌어 다음 회차에 다시 확인"],
+  // A15 changed는 현재 사실만 설명하며 다음 조회를 약속하지 않는다(next_refresh_in=null 포함).
+  ["changed", "확인 못 함 — 조회 중 사용 내역이 바뀌어 이번 금액을 확정하지 못함"],
 ])("usage display explains %s and never refreshes legacy or non-Comfy results", async (reason, message) => {
   const unknown = { ...run, credit: { ...partial.credit, state: "unknown", amount: null, by_model: [], reason } };
   vi.mocked(comfyApi.usageRefresh).mockResolvedValue({ comfy_run: unknown, next_refresh_in: null } as never);

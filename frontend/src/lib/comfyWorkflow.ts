@@ -72,8 +72,9 @@ export function comfyCutStatus(cfg: SceneComfyCfg, metadata = comfyMetadataFor(c
     const meta = node && ownEntry(metadata ?? {}, node.classType);
     return !meta?.input_definitions || meta.incomplete;
   });
-  return { error: missingMetadata.length ? `ComfyUI 노드 정보 필요: ${missingMetadata.join(", ")}`
-    : invalid.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${invalid.join(", ")}` : undefined,
+  const unsupported = invalid.filter(key => !missingMetadata.includes(key));
+  return { error: [missingMetadata.length ? `ComfyUI 노드 정보 필요: ${missingMetadata.join(", ")}` : "",
+    unsupported.length ? `끊긴 입력은 Ref·Text로 대신할 수 없거나 노드 정보 확인이 필요합니다: ${unsupported.join(", ")}` : ""].filter(Boolean).join(" · ") || undefined,
     inactive, ...(invalid.length > missingMetadata.length ? { damaged: true as const } : {}) };
 }
 
@@ -330,6 +331,7 @@ export function comfyUnappliedValueKeys(content: string, values: Record<string, 
     const inputs = resolved.get(id)!;
     const input = node.inputs.find(input => input.field === field);
     if (input) return !!input.link && !comfyCutKeys(cutLinks).includes(key) && !inputs.inactive.has(field);
+    if (ownEntry(metadata ?? {}, node.classType)?.incomplete === true) return true;
     return !inputs.error && !inputs.active.has(field) && !inputs.inactive.has(field);
   });
 }
