@@ -7,10 +7,14 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+Comfy 묶음 3B: `backend/app/services/comfy_usage.py`는 고정 주소·리다이렉트 차단·페이지/이벤트 검증·공개 모델명 정제를 맡는다(실호출 기본 꺼짐).
+`backend/app/usecases/comfy_usage.py`는 실행 신원 재확인·영속 재조회 회차·동시 조회 합류·잠금 밖 HTTP와 원자 적용을 조립한다.
+`backend/tests/test_comfy_usage.py`는 protocol·identity·lifecycle·display 계약을 가짜 응답과 격리 DB로 확인한다.
 
 Comfy 묶음 3A: `backend/app/repo/comfy_run_records.py`는 공개 실행 기록 허용 목록과 실행별 내부 출처·생성물 연결을 기존 DB 거래에 보존한다.
 `frontend/src/components/ComfyRunWorkflowView.tsx`는 실행 당시 워크플로 문자열을 읽기 전용으로 표시하며 명시적 카드 열기만 호출한다.
