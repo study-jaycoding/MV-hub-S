@@ -87,6 +87,56 @@ def test_db_read_lock_excludes_a_second_holder_and_inspect_reports_busy(tmp_path
         pass
 
 
+_CRASHED_WAL_WRITER = textwrap.dedent("""
+    import os, sqlite3, sys
+    conn = sqlite3.connect(sys.argv[1])
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA wal_autocheckpoint=0")
+    conn.execute("CREATE TABLE app_setting(key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO app_setting VALUES('x', '1')")
+    conn.commit()
+    os._exit(0)  # 서버를 강제 종료한 것처럼 -wal·-shm 을 남긴다
+""")
+
+
+def _db_bytes(db: Path) -> dict[str, bytes | None]:
+    return {suffix: (Path(str(db) + suffix).read_bytes() if Path(str(db) + suffix).exists() else None)
+            for suffix in ("", "-wal", "-shm")}
+
+
+@pytest.mark.parametrize("trace", ["request", "journal", "prepare", "unknown"])
+def test_update_traces_keep_console_db_reads_off_the_live_db(tmp_path, monkeypatch, trace):
+    """11-30 서버: 관리 창의 4초 DB 조회가 -shm 을 바꿔 supervisor 사본이 database_changed_while_checkpointing 으로 실패했다."""
+    import deploy_fence_check
+    from server_console import activity
+    inst = make_inst(tmp_path)
+    writer = tmp_path / "writer.py"
+    writer.write_text(_CRASHED_WAL_WRITER, encoding="utf-8")
+    subprocess.run([str(PY), str(writer), str(inst.content_db)], check=True, timeout=30)
+    before = _db_bytes(inst.content_db)
+    assert before["-wal"] is not None and before["-shm"] is not None
+    if trace == "request":
+        (inst.logs / names.UPDATE_REQUEST).write_text("{}", encoding="utf-8")
+    elif trace == "journal":
+        (inst.logs / names.INSTALL_JOURNAL).write_text(json.dumps({"phase": "checkpointed"}), encoding="utf-8")
+    elif trace == "prepare":
+        (inst.logs / names.PREPARE_RECORD).write_text(json.dumps({"status": "running"}), encoding="utf-8")
+    else:
+        (inst.logs / names.INSTALL_JOURNAL).write_text("{broken", encoding="utf-8")
+    opened = []
+    real_fence = deploy_fence_check.inspect_fence
+    monkeypatch.setattr(deploy_fence_check, "inspect_fence", lambda db: opened.append("intake") or real_fence(db))
+    intake, why = status.inspect_intake(inst)
+    assert intake is None and "업데이트" in why
+    with pytest.raises(status.DbBusy, match="업데이트"):
+        activity.read_activity(inst)
+    assert opened == [] and _db_bytes(inst.content_db) == before  # DB·-wal·-shm 한 바이트도 안 바뀜
+    for name in (names.UPDATE_REQUEST, names.INSTALL_JOURNAL, names.PREPARE_RECORD):
+        (inst.logs / name).unlink(missing_ok=True)
+    status.inspect_intake(inst)  # 흔적이 없으면 지금처럼 연다(시험 DB 라 표가 없어 읽기 실패여도 연 것은 같다)
+    assert opened == ["intake"]
+
+
 # ---------- 이사 기록 허용표·공통 거절 ----------
 
 def _out_state(inst, phase, **extra):
