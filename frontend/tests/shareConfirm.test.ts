@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Jay 결정 10A(10-15) — 공유 서버가 60초 넘게 늦으면 허브가 '실패' 대신 결과 불명(502 + 원장 참조)으로 돌려주고,
 //  화면은 '확인 중'으로 센 뒤 원장으로 끝을 묻는다. 설계 docs/status/결정일곱_설계_2026-10-15.md 10A.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,11 +26,13 @@ vi.mock("../src/lib/http", async (importOriginal) => {
 
 import { HttpError, throwHttpError } from "../src/lib/http";
 import { settledSummary, settleIntents, slowRefs } from "../src/lib/shareConfirm";
+import { setLang } from "../src/lib/i18n";
 
 function key(id: string, seq: number) {
   return `${id}:${seq}`;
 }
 afterEach(() => {
+  setLang("ko");
   answers.clear();
   asked.length = 0;
 });
@@ -48,6 +51,17 @@ describe("늦은 서버의 오류 모양", () => {
 });
 
 describe("원장으로 끝을 묻기", () => {
+  it("H3 deferred legacy correction never claims that sharing was undone", async () => {
+    answers.set(key("legacy", 1), [{ state: "failed", reason: "share_correction_deferred" }]);
+    const counts = await settleIntents([{ gen_id: "g", intent_id: "legacy", seq: 1 }], 1, 1000);
+    const summary = settledSummary(counts);
+    expect(summary).toContain("공유 보정 보류 — 최초 발행을 확인할 수 없어 공유는 그대로 두었습니다");
+    expect(summary).not.toContain("되돌렸습니다");
+    expect(counts).toEqual({ confirmed: 0, failed: 1, unknown: 0, reasons: ["share_correction_deferred"] });
+    setLang("en");
+    expect(settledSummary(counts)).toContain("Share correction deferred");
+  });
+
   it("확인 중이면 다시 묻고, 끝난 것은 반영·실패·확인 불가로 세며, 기한이 지나도 안 끝난 것은 확인 불가다", async () => {
     answers.set(key("a", 1), [{ state: "pending" }, { state: "confirmed" }]);
     answers.set(key("b", 1), [{ state: "failed", reason: "composite_reverted" }]);

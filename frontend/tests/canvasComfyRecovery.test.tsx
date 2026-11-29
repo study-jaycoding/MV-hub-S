@@ -14,6 +14,7 @@ import { setHubFeatures } from "../src/lib/hubFeatures";
 import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
 import { beginComfyAttempt, comfyRunningScope, setComfyRunning as setStoredComfyRunning, subscribeComfyRunning } from "../src/lib/sceneComfyRunningStore";
+import * as flash from "../src/lib/flash";
 
 const windowState = vi.hoisted(() => ({ floating: false }));
 vi.mock("../src/lib/popupWindows", async original => ({
@@ -41,6 +42,22 @@ function fakeApi(responses = [resolution()]) {
 }
 const run = (api = fakeApi(), document = port(), canWrite = () => true) =>
   recoverCanvasComfyRuns({ canvasDocument: document, api, canWrite, missingObservations, now: () => clock });
+
+it("2D sorted cuts are part of recovery fingerprints and changing them supersedes old output", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const f = cutFixture();
+  scene.cards = [{ ...f.card, id: "c", comfyCfg: { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt", "7|model.reference_images.image_1"] } }];
+  const before = comfySceneFingerprints(scene, "c")!;
+  scene.cards[0].comfyCfg!.cutLinks!.reverse(); expect(comfySceneFingerprints(scene, "c")).toEqual(before);
+  Object.assign(scene.comfyRuns![0], before);
+  scene.cards[0].comfyCfg!.cutLinks = ["7|model.prompt"];
+  expect(comfySceneFingerprints(scene, "c")?.configFp).not.toBe(before.configFp);
+  expect(comfySceneFingerprints(scene, "c")?.inputFp).not.toBe(before.inputFp);
+  saveScenes(null, [scene]); await settleSceneStoreForTest();
+  const api = fakeApi(); await run(api);
+  expect(api.ackCanvasRun).toHaveBeenCalledWith(expect.objectContaining({ disposition: "superseded" }));
+  expect(currentScene().cards[0].genId).toBeFalsy();
+});
 
 beforeEach(async () => {
   missingObservations = new Map(); clock = 0;
@@ -560,4 +577,28 @@ it("배치 일부만 실패해도 성공 copy는 정산하고 미회수 copy만 
   expect(currentScene().comfyRuns).toHaveLength(1);
   expect(currentScene().cards[0].genId).toBe("g1");
   expect(comfyCardRuntime(currentScene(), "c")?.settledState).toBe("needs_collect");
+});
+
+it.each([["direct", false], ["plan", false], ["direct", true], ["plan", true]] as const)("3A workspace mismatch reports the reason (%s, canvas runs=%s)", async (entry, managed) => {
+  setHubFeatures(managed ? ["comfy_canvas_runs_v1"] : []);
+  scene = { ...scene, comfyRuns: [], comfyCardRuns: {}, cards: [{ ...scene.cards[0], batchCount: 2 },
+    { id: "out", kind: "generation", x: 200, y: 0, batchCount: 2 }], edges: [{ from: "c", to: "out" }] };
+  saveScenes(null, [scene]); await settleSceneStoreForTest();
+  const notice = vi.spyOn(flash, "flashMsg");
+  const submit = vi.spyOn(comfyApi, "run");
+  vi.spyOn(comfyApi, "canvasOrigin").mockResolvedValue(origin);
+  const documentPort = port(); let execution!: ReturnType<typeof useSceneComfyExecution>;
+  function Screen() {
+    execution = useSceneComfyExecution({ sceneIdRef: { current: scene.id }, cardsRef: { current: scene.cards }, edgesRef: { current: scene.edges },
+      workspace: { scope: "team", id: "now", name: "Now" }, getSceneWorkspace: () => ({ scope: "team", id: "scene", name: "Scene" }),
+      genDataRef: { current: {} }, refParents: {}, flushPending: () => {}, commitDocument: vi.fn(() => true), isDocumentCurrent: () => true,
+      canvasDocument: documentPort, saveComfyToLibrary: vi.fn() });
+    return null;
+  }
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(<Screen />));
+  await act(async () => { if (entry === "direct") await execution.runComfy("c"); else await execution.orchestrateGenerate("out"); });
+  expect(submit).not.toHaveBeenCalled();
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("워크스페이스가 달라"));
+  expect(currentScene().comfyRuns).toEqual([]);
 });

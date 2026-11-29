@@ -12,6 +12,44 @@ import {
   updateSceneEjectedCards,
 } from "../src/lib/sceneInteractions";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
+import { comfyInputPorts, comfyMinCardHeight, comfyPortDelta } from "../src/lib/sceneEdges";
+
+it.each([1, 2] as const)("H1 v%s 사용자 크기 조절은 600에서 SET 클릭 영역 하한까지 줄고 그 아래로는 내려가지 않는다", version => {
+  const keys = Array.from({ length: 8 }, (_, i) => `1|text${i}`);
+  const target: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, w: 180, h: 40, comfyCfg: { inputBindingVersion: version,
+    content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: Object.fromEntries(keys.map(key => [key.split("|")[1], "file"])) } }),
+    paramExposed: version === 1 ? keys : [], inputRoles: version === 2 ? Object.fromEntries(keys.map(key => [key, "prompt" as const])) : undefined,
+    params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })) } };
+  const resize = (value: SceneCard) => resizeSceneCard({ cards: [value], cardId: "c", startSize: { w: value.w!, h: value.h! },
+    clientDelta: { x: 10, y: -1000 }, zoom: 1, minSize: { w: 100, h: 30 } });
+  const current = resize(target).cards[0];
+  for (const port of comfyInputPorts(current.comfyCfg)) {
+    const y = current.h! / 2 + comfyPortDelta(current, port.key), radius = 16.5;
+    expect(y - radius).toBeGreaterThanOrEqual(0); expect(y + radius).toBeLessThanOrEqual(current.h!);
+  }
+  // D1의 높이 보존은 자동 맞춤 규칙이며, 사용자 축소는 SET 클릭 영역 하한까지 허용한다.
+  expect(resize({ ...target, h: 600 }).cards[0].h).toBe(comfyMinCardHeight(target.comfyCfg));
+  const options = { cardId: "c", startSize: { w: 180, h: 600 }, zoom: 1, minSize: { w: 100, h: 30 } };
+  const grown = resizeSceneCard({ ...options, cards: [{ ...target, h: 600 }], clientDelta: { x: 0, y: 100 } });
+  const returned = resizeSceneCard({ ...options, cards: grown.cards, clientDelta: { x: 0, y: 0 } });
+  expect(grown.size.h).toBeGreaterThan(600);
+  expect(returned.size.h).toBe(594); // 같은 끌기에서 되돌릴 때도 원래 시작 높이와 22px 격자를 쓴다.
+});
+
+it("C1 회색 Comfy 입력은 선택 연결·내부/공유 선 붙여넣기로도 새로 저장하지 않는다", () => {
+  const cards: SceneCard[] = [{ id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/a.png" }] },
+    { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, content: '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}' } }];
+  const invalid = { id: "bad", from: "r", to: "c" };
+  expect(buildSelectedConnections(cards, [], new Set(["r", "c"]), () => "unused")).toEqual([]);
+  let n = 0;
+  for (const selected of [["c"], ["r", "c"]]) {
+    const copy = pasteSceneClipboard(cards, [invalid], copySceneSelection(cards, [invalid], selected), () => `copy-${++n}`);
+    expect(copy.edges).toEqual([invalid]); // 읽어 둔 무효 선은 보존, 새 복사 선은 거절
+    expect(copy.pastedCardIds.size).toBe(0); // 연결 거절은 카드·저장·Undo까지 원자적으로 무변경
+    expect(copy.cards).toBe(cards);
+  }
+  expect(cards[1].comfyCfg?.inputRoles).toEqual({});
+});
 
 it("붙여넣기는 새 카드 ID에 옛 Comfy 실행 소유를 넘기지 않는다 — 이미 나온 결과는 완료형으로 온다", () => {
   const source: SceneCard = { id: "source", kind: "comfy", x: 0, y: 0,

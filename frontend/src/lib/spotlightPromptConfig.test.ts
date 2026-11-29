@@ -10,12 +10,33 @@ import {
   isVariantParam,
   modelChipLabel,
   modelRows,
+  overLimitItems,
+  referenceOverLimit,
   refTrayShown,
   requiredVariantParam,
   spotlightIgnoredOptions,
   variantChoiceMissing,
   variantDisplayName,
 } from "./spotlightPromptConfig";
+
+describe("넘침 줄 — 평소 숨김, 넘칠 때만(Jay 11-27)", () => {
+  const of = (type: string, n: number) => Array.from({ length: n }, () => ({ type }));
+  it("모델 한도 안이면 null, 넘치면 종류별 칸(넘친 것 표시) · 받지 않는 종류·한도 모르는 모델은 뺀다", () => {
+    expect(referenceOverLimit("magi_2", [...of("image", 10), ...of("video", 5), ...of("audio", 5)])).toBeNull();
+    expect(referenceOverLimit("magi_2", of("image", 11))).toEqual([
+      { kind: "image", label: "이미지", count: 11, max: 10, over: true },
+      { kind: "video", label: "영상", count: 0, max: 5, over: false },
+      { kind: "audio", label: "오디오", count: 0, max: 5, over: false },
+    ]);
+    expect(referenceOverLimit("kling4_0", of("video", 6))?.map((item) => item.kind)).toEqual(["image", "video"]);
+    expect(referenceOverLimit("gpt_image_2_6", of("image", 40))).toBeNull();
+  });
+  it("Comfy 입력 칸 — 칸 0 인 종류는 넣은 것이 있을 때만 적는다", () => {
+    expect(overLimitItems({ image: 2, video: 0 }, { image: 3, video: 0 })).toBeNull();
+    expect(overLimitItems({ image: 4, video: 0 }, { image: 3, video: 1 })?.map((item) => `${item.count}/${item.max}${item.over ? "!" : ""}`)).toEqual(["4/3!", "0/1"]);
+    expect(overLimitItems({ image: 1, video: 1 }, { image: 1, video: 0 })?.map((item) => item.kind)).toEqual(["image", "video"]);
+  });
+});
 
 describe("refTrayShown — 레퍼런스 칸(Codex A-1)", () => {
   it("레퍼런스를 안 받는 음성 모델은 칸을 숨기되, 남은 레퍼런스가 있으면 지울 수 있게 보인다", () => {

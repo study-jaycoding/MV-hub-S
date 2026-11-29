@@ -1,32 +1,44 @@
-import type { Generation } from "../types";
-import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
+import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, comfyChangedKeys, comfyCutGraph } from "./comfyWorkflow";
+import type { Generation, WorkspaceContext } from "../types";
+import { sameWorkspace, UNKNOWN_WORKSPACE, workspaceMismatch } from "./workspaceContext";
+import { comfyApi, ensureComfyRunMetadata, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
 import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getApiPause, getAuthToken } from "./http";
-import { isCanvasFloating } from "./popupWindows";
-import { COMFY_CANVAS_RUNS_FEATURE, hubHasFeature } from "./hubFeatures";
+import { canvasSceneTarget, isCanvasFloating, ownsScene } from "./popupWindows";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, COMFY_SET_DESTINATION_FEATURE, hubHasFeature } from "./hubFeatures";
 import { fetchBlob } from "./download";
 import {
   prepareSceneComfyInputs,
   comfySceneFingerprints,
   sameComfyParamValues,
   samePreparedSceneComfyInputs,
+  hasTextConnection,
+  comfySetDestination,
+  type ComfySetDestination,
   type PreparedSceneComfyInputs,
 } from "./sceneComfyInputs";
 import {
   randomizeExposedSeedParams,
   randomizeWorkflowSeeds,
 } from "./sceneComfySeeds";
-import type { ComfyOutputsById } from "./sceneEdges";
+import { comfyBound, resolvePortEdges, type ComfyOutputsById } from "./sceneEdges";
 import type { SceneCard, SceneComfyCfg, SceneEdge } from "./scenes";
 import { assetIdentity } from "../shared/contracts/assets";
 import { beginComfyAttempt } from "./sceneComfyRunningStore";
+import { assertComfyPublicWorkflow, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 
 export interface SceneComfyConfigSnapshot {
+  destination?: ComfySetDestination;
+  workspace?: WorkspaceContext;
   name?: string;
   content: string;
   paramValues: Record<string, string | number | boolean>;
+  paramExposed?: string[];
   params?: SceneComfyCfg["params"];
+  inputBindingVersion?: number;
+  inputRoles?: SceneComfyCfg["inputRoles"];
+  cutLinks?: unknown;
 }
 
 export interface SceneComfyRunInputSnapshot extends PreparedSceneComfyInputs {
@@ -44,6 +56,10 @@ export interface SceneComfyExecutionResult {
 }
 
 export interface ExecuteSceneComfyOptions {
+  workspace?: WorkspaceContext;
+  sceneWorkspace?: WorkspaceContext;
+  getLiveWorkspace?: () => WorkspaceContext;
+  getLiveSceneWorkspace?: () => WorkspaceContext;
   projectId?: string;
   cardId: string;
   cards: SceneCard[];
@@ -69,6 +85,8 @@ export interface SceneComfyExecutorDependencies {
   randomizeContent: typeof randomizeWorkflowSeeds;
   randomizeParams: typeof randomizeExposedSeedParams;
   origin: typeof comfyApi.canvasOrigin;
+  settings: typeof comfyApi.settings;
+  parse: typeof comfyApi.parse;
 }
 
 const defaultDependencies: SceneComfyExecutorDependencies = {
@@ -77,12 +95,21 @@ const defaultDependencies: SceneComfyExecutorDependencies = {
   randomizeContent: randomizeWorkflowSeeds,
   randomizeParams: randomizeExposedSeedParams,
   origin: () => comfyApi.canvasOrigin(),
+  settings: () => comfyApi.settings(),
+  parse: (...args) => comfyApi.parse(...args),
 };
 
 export class SceneComfyRunSupersededError extends Error {
   constructor() {
     super("실행 중 Comfy 입력이 변경되었습니다");
     this.name = "SceneComfyRunSupersededError";
+  }
+}
+
+export class SceneComfyWorkspaceError extends SceneComfyRunSupersededError {
+  constructor() {
+    super();
+    this.message = "워크스페이스가 달라 Comfy 실행을 중단했습니다 — 캔버스와 현재 공간을 확인하세요";
   }
 }
 
@@ -106,11 +133,20 @@ export function isSceneComfyConfigCurrent(
     card?.kind === "comfy" &&
     card.comfyCfg?.content === snapshot.content &&
     sameComfyParamValues(card.comfyCfg.paramValues, snapshot.paramValues)
+    && card.comfyCfg.inputBindingVersion === snapshot.inputBindingVersion
+    && sameComfyParamValues(card.comfyCfg.inputRoles, snapshot.inputRoles || {})
+    && JSON.stringify(cleanComfyCutLinks(card.comfyCfg.cutLinks, snapshot.content)) === JSON.stringify(cleanComfyCutLinks(snapshot.cutLinks, snapshot.content))
   );
 }
 
-function assertRunCurrent(options: ExecuteSceneComfyOptions): void {
-  if (options.isRunCurrent && !options.isRunCurrent()) {
+function assertRunCurrent(options: ExecuteSceneComfyOptions, cards = options.cards): void {
+  const workspace = options.workspace ?? UNKNOWN_WORKSPACE;
+  if (workspaceMismatch(options.getLiveSceneWorkspace?.() ?? options.sceneWorkspace ?? UNKNOWN_WORKSPACE, workspace)
+      || !sameWorkspace(workspace, options.getLiveWorkspace?.() ?? workspace)) {
+    throw new SceneComfyWorkspaceError();
+  }
+  if ((options.isRunCurrent && !options.isRunCurrent())
+    || (options.configSnapshot && !isSceneComfyConfigCurrent(cards, options.cardId, options.configSnapshot))) {
     throw new SceneComfyRunSupersededError();
   }
 }
@@ -119,10 +155,12 @@ function currentPreparedInputs(
   options: ExecuteSceneComfyOptions,
   baseParams: Record<string, string | number | boolean>,
 ): PreparedSceneComfyInputs {
+  const cards = options.getLiveCards?.() ?? options.cards;
+  assertRunCurrent(options, cards);
   return prepareSceneComfyInputs(
     options.cardId,
     baseParams,
-    options.getLiveCards?.() ?? options.cards,
+    cards,
     options.getLiveEdges?.() ?? options.edges,
     options.getLiveGenData?.() ?? options.genData,
     options.getLiveRefParents?.() ?? options.refParents,
@@ -136,7 +174,6 @@ function assertPreparedInputsCurrent(
   baseParams: Record<string, string | number | boolean>,
   prepared: PreparedSceneComfyInputs,
 ): void {
-  assertRunCurrent(options);
   if (!samePreparedSceneComfyInputs(prepared, currentPreparedInputs(options, baseParams))) {
     throw new SceneComfyRunSupersededError();
   }
@@ -148,6 +185,16 @@ export async function executeSceneComfy(
   options: ExecuteSceneComfyOptions,
   dependencies: Partial<SceneComfyExecutorDependencies> = {},
 ): Promise<SceneComfyExecutionResult> {
+  options = { ...options, workspace: { ...(options.workspace ?? UNKNOWN_WORKSPACE) } };
+  assertRunCurrent(options);
+  const startCfg = options.cards.find(card => card.id === options.cardId)?.comfyCfg;
+  assertComfyPublicWorkflow(startCfg);
+  if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
+    content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
+    paramExposed: [...(startCfg.paramExposed || [])],
+    inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
+    destination: comfySetDestination(options.cardId, options.cards, options.edges, options.projectId),
+  } };
   const deps = { ...defaultDependencies, ...dependencies };
   const durable = hubHasFeature(COMFY_CANVAS_RUNS_FEATURE);
   const canvas = durable ? options.canvas : undefined;
@@ -157,24 +204,34 @@ export async function executeSceneComfy(
   const initialScene = target && canvas?.document.snapshot(target);
   const fingerprints = initialScene && comfySceneFingerprints({ ...initialScene, cards: options.cards, edges: options.edges }, options.cardId);
   const current = () => accountNamespace === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken()
-    && !getApiPause() && !isCanvasFloating() && (!options.isRunCurrent || options.isRunCurrent());
+    && !getApiPause() && !isCanvasFloating() && (!target || ownsScene(canvasSceneTarget(target.sceneId))) && (!options.isRunCurrent || options.isRunCurrent());
   const assertDurableCurrent = () => {
     if (!canvas || !target) return;
     const scene = canvas.document.snapshot(target);
-    const fp = scene && comfySceneFingerprints({ ...scene, cards: options.getLiveCards?.() ?? options.cards,
+    const liveCards = options.getLiveCards?.() ?? options.cards;
+    const fp = scene && comfySceneFingerprints({ ...scene, cards: liveCards,
       edges: options.getLiveEdges?.() ?? options.edges }, options.cardId);
     if (!current() || !fp || !fingerprints || fp.configFp !== fingerprints.configFp || fp.inputFp !== fingerprints.inputFp)
       throw new SceneComfyRunSupersededError();
-    if (options.configSnapshot && !isSceneComfyConfigCurrent(options.getLiveCards?.() ?? options.cards, options.cardId, options.configSnapshot))
+    if (options.configSnapshot && !isSceneComfyConfigCurrent(liveCards, options.cardId, options.configSnapshot))
       throw new SceneComfyRunSupersededError();
   };
   const card = options.cards.find((candidate) => candidate.id === options.cardId);
+  const destination = options.configSnapshot?.destination;
+  if (options.configSnapshot && JSON.stringify(destination) !== JSON.stringify(comfySetDestination(options.cardId, options.cards, options.edges, options.projectId)))
+    throw new SceneComfyRunSupersededError();
+  if ((destination || comfySetDestination(options.cardId, options.cards, options.edges)) && !hubHasFeature(COMFY_SET_DESTINATION_FEATURE))
+    throw new Error("이 허브는 Comfy SET 목적지를 지원하지 않습니다 — 허브를 업데이트하세요");
+  if (destination && destination.tags.length > 100) throw new Error(`SET 태그가 너무 많습니다 — 현재 ${destination.tags.length}개 / 최대 100개`);
+  if (destination?.tags.some(tag => /[\u0000-\u001f\u007f]/.test(tag))) throw new Error("SET 태그에 제어 문자가 있습니다 — 태그를 고쳐 주세요");
+  const bound = comfyBound(card?.comfyCfg);
+  if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
+    throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
   const baseContent = options.configSnapshot?.content ?? card?.comfyCfg?.content;
   const baseParams = options.configSnapshot?.paramValues ?? card?.comfyCfg?.paramValues ?? {};
   if (!baseContent) throw new Error("워크플로우가 없습니다");
   assertRunCurrent(options);
-
-  const initialInputs = prepareSceneComfyInputs(
+  const prepareInputs = () => prepareSceneComfyInputs(
     options.cardId,
     baseParams,
     options.cards,
@@ -184,26 +241,47 @@ export async function executeSceneComfy(
     options.overlay,
     canvas ? initialScene?.comfyCardRuns || {} : undefined,
   );
+  let initialInputs: ReturnType<typeof prepareInputs> | undefined;
+  let inputError: unknown;
+  try { initialInputs = prepareInputs(); }
+  catch (error) {
+    // 공개 사본의 빈 입력은 메타 재조회보다 먼저 막는다. 불완전한 메타 오류는 회복 뒤 다시 검사한다.
+    if (error instanceof Error && error.message.startsWith(COMFY_PUBLIC_INPUT_MESSAGE)) throw error;
+    inputError = error;
+  }
+  const recheck = ensureComfyRunMetadata(baseContent, () => {
+    assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
+    return current();
+  }, deps.parse);
+  if (recheck) {
+    await recheck;
+    if (!current()) throw new SceneComfyRunSupersededError();
+    assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
+    initialInputs = prepareInputs();
+  }
+  if (!initialInputs) throw inputError;
+  if (bound && comfyNeedsDynamicInputs(comfyRunContent({ content: baseContent, cutLinks: options.configSnapshot?.cutLinks }), initialInputs.drivenParamValues, initialInputs.media) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
+    throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
+  if (bound && initialInputs.media.some(item => item.type === "audio") && (await deps.settings()).comfy_target === "cloud")
+    throw new Error("Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요");
   const media: ComfyRunMedia[] = [];
   for (const item of initialInputs.media) {
-    assertRunCurrent(options);
+    assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
     const blob = await deps.fetchMedia(item.url, item.name);
     if (!blob) throw new Error(`입력을 불러오지 못했습니다: ${item.name}`);
     media.push({ ...assetIdentity(item), type: item.type, name: item.name, blob,
-      source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
+      ...(item.target ? { target: item.target } : {}), ...(item.comfySourceIndex !== undefined ? { comfySourceIndex: item.comfySourceIndex } : {}),
+      source_url: item.url, source_gen_id: item.source_gen_id, role: `${item.type === "audio" ? "@Audio" : item.type === "video" ? "@Video" : "@Image"}${media.filter(m => m.type === item.type).length + 1}` });
   }
 
-  // 큰 입력을 받는 동안 교체됐다면 유료/장시간 API 호출 자체를 시작하지 않는다.
-  assertRunCurrent(options);
-
-  // 미디어를 받는 동안 연결 텍스트가 편집될 수 있으므로 API 호출 직전에 최신 그래프를 다시 읽는다.
+  // 파일을 받는 동안 바뀐 끊김·역할·값과 그래프를 같은 최신 카드 사본으로 검사한다.
   const prepared = currentPreparedInputs(options, baseParams);
   // 이미 받은 blob과 현재 미디어 슬롯이 다르면 잘못된 파일로 실행하지 않는다. 텍스트는 위 prepared의
   // 최신값을 그대로 사용해, 다운로드 중 편집을 허용하던 기존 동작을 유지한다.
   if (!samePreparedSceneComfyInputs(initialInputs, prepared)) {
     throw new SceneComfyRunSupersededError();
   }
-  const content = options.varySeed ? deps.randomizeContent(baseContent) : baseContent;
+  const seededContent = options.varySeed ? deps.randomizeContent(baseContent) : baseContent;
   const paramValues = options.varySeed
     ? deps.randomizeParams(prepared.drivenParamValues)
     : prepared.drivenParamValues;
@@ -214,6 +292,7 @@ export async function executeSceneComfy(
     drivenParamValues: { ...prepared.drivenParamValues },
     textParamKeys: [...prepared.textParamKeys],
     inputFingerprint: prepared.inputFingerprint,
+    ...(destination ? { destination: structuredClone(destination) } : {}),
     executedParamValues: { ...paramValues },
     ...(canvas ? { serverManaged: true } : {}),
   };
@@ -261,10 +340,20 @@ export async function executeSceneComfy(
       assertDurableCurrent();
       if (!owns()) throw new SceneComfyRunSupersededError();
     }
-      runStarted = true;
-    const result = submission ? await deps.run(content, paramValues, media, options.projectId, submission) : options.projectId
-      ? await deps.run(content, paramValues, media, options.projectId)
-      : await deps.run(content, paramValues, media);
+    assertRunCurrent(options);
+    const content = comfyRunContent({ content: seededContent, cutLinks: options.configSnapshot?.cutLinks });
+    const map = new Map(options.cards.map(item => [item.id, item]));
+    const linkedText = bound ? new Set(resolvePortEdges(map, options.edges).filter(edge => edge.to === options.cardId).map(edge => edge.comfyInput))
+      : new Set(hasTextConnection(options.cardId, map, options.edges, options.refParents) ? prepared.textParamKeys : []);
+    const cfg = { ...options.configSnapshot!, paramValues: baseParams };
+    const exposed = cfg.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
+    const editedKeys = comfyChangedKeys(comfyCutGraph({ ...cfg, paramValues: prepared.drivenParamValues }), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
+      && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
+    const context = { workspace: options.workspace!, editedKeys, ...(destination ? { destination: structuredClone(destination) } : {}), isCurrent: () => {
+      try { assertRunCurrent(options, options.getLiveCards?.() ?? options.cards); return current(); } catch { return false; }
+    } };
+    runStarted = true;
+    const result = await deps.run(content, paramValues, media, destination ? destination.project_id ?? undefined : options.projectId, submission, bound ? 1 : undefined, context);
     // API 호출은 취소할 수 없지만, 완료 전에 바뀐 입력의 결과도 라이브러리에는 남긴다.
     // superseded 표식만 붙여 현재 카드 연결을 막는다.
     let superseded = false;

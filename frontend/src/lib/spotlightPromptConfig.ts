@@ -126,6 +126,7 @@ const DURATION_RANGE: Record<string, { min: number; max: number }> = {
   wan3_0_prime: { min: 2, max: 30 }, // 2·4·30 허용
   minimax_h3: { min: 5, max: 15 }, // 견적: 2·3 거부, 4·5·10·15 허용, 16·20 거부 — 그러나 4초는 실제 생성이 세 번 실패(11-19 R&D)해 5초부터
   minimax_h3_max: { min: 5, max: 15 }, // 2·3·4 거부, 5·6·10·15 허용(15 위는 재지 않음)
+  magi_2: { min: 4, max: 30 }, // 2026-11-27 견적: 3·31 거부, 4·30 허용(정수)
 };
 
 // 참조가 붙으면 길이 상한이 더 낮은 모델 — CLI 가 "References, first/last frames and extensions support at most 10 seconds" 로 거절한다
@@ -169,7 +170,7 @@ const NO_AUDIO_REFERENCE: ReadonlySet<string> = new Set(["kling4_0", "kling_4_0_
 const AUDIO_NEEDS_VISUAL: ReadonlySet<string> = new Set(["minimax_h3", "minimax_h3_max"]);
 // 시작·끝 프레임(2026-11-19 generate cost 실측): Kling 4.0·Flash 는 프레임과 다른 참조를 함께 쓸 수 있지만(Flash 는 끝 프레임 없음),
 //  Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞는다("cannot be mixed/combined with reference media"). 끝 프레임은 시작 프레임이 있어야 한다.
-const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max"]);
+const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"]);
 export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[]): string | null {
   const audio = refs.filter((r) => r.type === "audio").length;
   if (audio && NO_AUDIO_REFERENCE.has(model)) return "이 모델은 오디오 레퍼런스를 받지 않습니다. 오디오를 빼고 생성하세요.";
@@ -199,8 +200,32 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   seedance_2_5: { image: 30 },
   nano_banana_2_lite: { image: 14 }, nano_banana_pro: { image: 14 },
   seedream_5_5: { image: 10 }, seedream_v5_pro: { image: 10 }, seedream_5_0_flash: { image: 10 },
+  // MAGI-2 — 힉스필드 모델 목록에 적힌 값(2026-11-27). 견적은 개수를 검사하지 않아(11장 통과) 실제 거절 경계는 재지 않았다.
+  magi_2: { image: 10, video: 5, audio: 5 },
 };
 const COUNT_LABEL = { image: "이미지", video: "영상", audio: "오디오" } as const;
+
+/** 넘침 줄 한 칸 — "이미지 11/10" */
+export interface RefCountItem { kind: keyof typeof COUNT_LABEL; label: string; count: number; max: number; over: boolean }
+/** 종류별 개수·한도 → 하나라도 넘치면 줄에 적을 칸들, 아니면 null(평소엔 숨김 — 넘칠 때만 보인다, Jay 11-27).
+ *  한도가 없는 종류는 뺀다. 한도 0 인 종류는 넣은 것이 있을 때만 적는다(Comfy 칸 없는 영상). */
+export function overLimitItems(
+  counts: Partial<Record<RefCountItem["kind"], number>>,
+  limits: Partial<Record<RefCountItem["kind"], number>> | undefined,
+): RefCountItem[] | null {
+  if (!limits) return null;
+  const items = (["image", "video", "audio"] as const).flatMap((kind) => {
+    const max = limits[kind];
+    const count = counts[kind] ?? 0;
+    return max == null || (max === 0 && count === 0) ? [] : [{ kind, label: COUNT_LABEL[kind], count, max, over: count > max }];
+  });
+  return items.some((item) => item.over) ? items : null;
+}
+/** 모델의 레퍼런스 한도(REF_COUNT_LIMITS)를 넘었는지 — 하단 바·캔버스 생성 카드의 넘침 줄. 시작·끝 프레임은 이미지로 센다(제출 검사와 같다). */
+export function referenceOverLimit(model: string, refs: readonly { type: string }[]): RefCountItem[] | null {
+  const count = (kind: string) => refs.filter((ref) => ref.type === kind).length;
+  return overLimitItems({ image: count("image"), video: count("video"), audio: count("audio") }, REF_COUNT_LIMITS[model]);
+}
 /** 종류별 개수가 모델 한도를 넘으면 이유를, 아니면 null. 시작·끝 프레임은 이미지로 센다. */
 export function referenceCountError(model: string, refs: readonly { type: string }[]): string | null {
   const limits = REF_COUNT_LIMITS[model];

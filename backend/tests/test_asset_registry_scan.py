@@ -90,6 +90,17 @@ class ChildScanTests(unittest.TestCase):
             child.run(_job(self.root, self.out))
         self.assertFalse(_lines(self.out)[0]["complete"])
 
+    def test_root_access_or_login_failure_is_reported_not_a_crash(self) -> None:
+        """3.12 is_dir 는 접근 거부·로그인 실패를 던진다 — 자식이 죽지 않고 까닭을 남긴다(11-25 서버 '자식 비정상 종료(1)')."""
+        for code, why in ((5, "접근 거부"), (1326, "NAS 로그인 실패")):
+            for over in ({}, {"results": True}):
+                with patch.object(child.Path, "is_dir", side_effect=OSError(0, "x", None, code)):
+                    child.run(_job(self.root, self.out, **over))
+                end = _lines(self.out)[0]
+                self.assertEqual((end["complete"], end["note"]), (False, f"루트 폴더를 열 수 없음: {why}({code})"))
+        child.run(_job(self.root / "nope", self.out))
+        self.assertEqual(_lines(self.out)[0]["note"], "루트 폴더를 열 수 없음")  # 없는 루트는 지금 글자 그대로
+
     def test_one_file_whose_info_cannot_be_read_is_only_that_file(self) -> None:
         """파일 하나의 정보 읽기 실패는 그 파일만 미판정이다 — 루트 전체를 버리지 않는다(Codex P1)."""
         real_scandir = os.scandir
@@ -270,11 +281,24 @@ class ControllerTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 15)
         self.assertEqual((end, files, note), (None, [], "시간 초과 — 자식을 끝냄"))
 
+    def test_crashed_child_shows_its_error_kind_and_leaves_no_work_files(self) -> None:
+        crasher = [sys.executable, "-c", r"raise PermissionError(13, '거부', '\\\\nas\\share')"]
+        real_popen = subprocess.Popen
+
+        def fake_popen(_args, **kw):
+            return real_popen(crasher, **kw)
+
+        with patch.object(svc.subprocess, "Popen", side_effect=fake_popen):
+            end, files, pending, note = asyncio.run(self.ctl._run_child({"root": str(self.root)}, 30))
+        self.assertEqual((end, files, note), (None, [], "자식 비정상 종료(1) — PermissionError [Errno 13]"))
+        self.assertEqual(list((svc.DATA_DIR / "asset_registry").glob("err-*")), [])
+
     def test_start_clears_work_files_left_by_a_hard_kill(self) -> None:
         work = svc.DATA_DIR / "asset_registry"
         work.mkdir(parents=True, exist_ok=True)
         (work / "job-dead.json").write_text("{}", encoding="utf-8")
         (work / "out-dead.jsonl").write_text("", encoding="utf-8")
+        (work / "err-dead.txt").write_text("", encoding="utf-8")
         (work / "manual-dead.json").write_text("{}", encoding="utf-8")  # 작업 파일이 아니면 두고 본다(Codex)
         async def start_then_stop() -> None:  # start 는 정한 시간 루프를 늘 띄운다 — 바로 멈춘다
             self.ctl.start()

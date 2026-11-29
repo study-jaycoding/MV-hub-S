@@ -38,7 +38,7 @@ export function AssetsWindow() {
   return (
     <div className="assets-window">
       <AssetsView onInfo={setInfo} onPreview={setPreview} writeContext={writeContext} />
-      {info && <InfoPopup target={info} onClose={() => setInfo(null)} onPreview={setPreview} />}
+      {info && <InfoPopup key={writeContext?.key} target={info} onClose={() => setInfo(null)} onPreview={setPreview} />}
       {preview && (
         // 비공개 허용은 실제 모드로 — 서버 직결 화면이면 숨긴다(기본 true 로 두면 서버 직결에도 비공개 입력이 보였다)
         <MediaPreview target={preview} onClose={() => setPreview(null)} localHub={writeContext ? writeContext.allowPrivate : false} />

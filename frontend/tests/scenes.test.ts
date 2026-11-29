@@ -1,3 +1,4 @@
+import { dynamicFixture } from "./comfyDynamicFixture";
 // scenes 순수 헬퍼 특성화 — 변형 id·지문(양방향 동기화 안정성 근거).
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
@@ -11,8 +12,10 @@ import {
   saveScenes,
   getActiveSceneId,
   exportSceneText,
+  exportSceneKeepText,
   importScene,
   parseSceneImport,
+  readStoredScene, listPersistedScenes, mergeScenesFromBackup,
   SCENE_EXPORT_FORMAT,
   SCENE_EXPORT_VERSION,
   type Scene,
@@ -21,6 +24,34 @@ import { saveJSON, saveString } from "../src/lib/storage";
 import { settleSceneStoreForTest, writeScenesStore } from "../src/lib/sceneStore";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import { setAccountScope } from "../src/lib/accountScope";
+import { cacheComfyDisplayMetadata } from '../src/lib/comfyDisplayMetadata';
+import { invalidateComfyMetadata } from '../src/lib/comfyWorkflow';
+
+it('H4 scene serialization and both exports exclude display memory', () => {
+  invalidateComfyMetadata();
+  const content = '{"1":{"class_type":"Unknown","inputs":{"seed":7}}}';
+  cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'MEMORY_SCOPE', metadata: { Unknown: {
+    api_node: null, input_types: { seed: 'INT' }, outputs: [{ index: 0, name: 'MEMORY_OUTPUT', type: 'IMAGE' }], input_definitions: [],
+  } }, sources: { Unknown: { source: 'memory', checked_at: 1 } } } });
+  const scene: Scene = { id: 'h4', name: 'H4', created_at: 1, cards: [{ id: 'c', kind: 'comfy', x: 0, y: 0, comfyCfg: { content } }], edges: [] };
+  for (const serialized of [JSON.stringify(scene), exportSceneText(scene), exportSceneKeepText(scene, 'Keep')]) {
+    expect(serialized).not.toContain('MEMORY_SCOPE');
+    expect(serialized).not.toContain('MEMORY_OUTPUT');
+    expect(serialized).not.toContain('display_metadata');
+  }
+  invalidateComfyMetadata();
+});
+
+it("D-3 J1: scene Export is public while the personal keep retains original Comfy inputs", () => {
+  const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}},"2":{"class_type":"Sampler","inputs":{"seed":18446744073709551615}}}';
+  const value: Scene = { id: "s", name: "Scene", created_at: 1, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, error: "C:/private/error", paramValues: { "1|image": "private.png" } } }] };
+  const exported = exportSceneText(value);
+  expect(exported).not.toContain("private");
+  expect(parseSceneImport(exported).cards[0].comfyCfg?.content).toContain("18446744073709551615");
+  expect(parseSceneImport(exportSceneKeepText(value, "Keep")).cards[0].comfyCfg?.content).toBe(content);
+  expect(value.cards[0].comfyCfg?.error).toBe("C:/private/error");
+});
 
 // node 환경엔 localStorage 가 없어 인메모리 목을 심는다(계정 네임스페이스·이관 검증용).
 function storageMock(): Storage {
@@ -225,6 +256,19 @@ describe("parseSceneImport 방어(#3)", () => {
       scene: { name: "t", cards, edges: [], ...extra },
     });
 
+  it("2D cut links and Ref/Text positions round-trip; damaged cuts remain blocked", async () => {
+    const { cutFixture } = await import("./comfyDynamicFixture");
+    const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+    const f = cutFixture(), cfg = { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt"], insideLayout: {
+      v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -50, y: 20 }, text: { x: -50, y: 100 } },
+    } };
+    const restored = parseSceneImport(wrap([{ ...f.card, comfyCfg: cfg }]));
+    expect(restored.cards[0].comfyCfg).toMatchObject({ content: f.content, cutLinks: cfg.cutLinks, insideLayout: cfg.insideLayout });
+    for (const cutLinks of [null, "bad", ["7|model"], ["7|model.prompt", false]]) {
+      expect(parseSceneImport(wrap([{ ...f.card, comfyCfg: { ...cfg, cutLinks } }])).cards[0].comfyCfg?.cutLinks).toEqual(cutLinks);
+    }
+  });
+
   it("손상 카드 필드(refs/genIds/comfyCfg 비배열, 좌표 비수치)를 정규화한다", async () => {
     const snap = parseSceneImport(
       wrap([
@@ -346,4 +390,59 @@ describe("씬 파일이 캔버스의 공간을 들고 다닌다", () => {
     const both = base({ refWorkspaceHint: { id: "ws-1", name: "가" }, workspace: { id: "ws-2", name: "나" } });
     expect(JSON.parse(exportSceneText(both)).scene.workspace).toEqual({ id: "ws-2", name: "나" });
   });
+});
+
+describe("Comfy 안쪽 자리 저장 경계", () => {
+  beforeEach(installStorageMocks);
+  const content = '{"1":{"class_type":"A","inputs":{"seed":7}}}';
+  const layout = { v: 1 as const, source: "comfyui" as const, contentKey: "saved-key", nodes: { "1": { x: 12, y: -30, w: 350, h: 200, collapsed: true as const } },
+    groups: [{ title: "group", x: 0, y: -50, w: 500, h: 500, color: "#123" }] };
+  const scene = (): Scene => ({ id: "layout-save", name: "자리", created_at: 1, cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, insideLayout: layout } }], edges: [] });
+
+  it("씬 파일·전체 복원 검사는 같은 검사로 배치를 복사하고 손상 배치는 통째로 뺀다", () => {
+    const original = scene();
+    const file = parseSceneImport(exportSceneText(original));
+    const restored = readStoredScene(JSON.parse(JSON.stringify(original)));
+    expect(file.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    expect(restored.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    file.cards[0].comfyCfg!.insideLayout!.nodes["1"].x = 999;
+    expect(original.cards[0].comfyCfg!.insideLayout!.nodes["1"].x).toBe(12);
+    const bad = scene(); bad.cards[0].comfyCfg!.insideLayout = { ...layout, nodes: { "1": { x: Infinity, y: 0 } } };
+    expect(readStoredScene(bad).cards[0].comfyCfg!.insideLayout).toBeUndefined();
+    expect(parseSceneImport(exportSceneText(bad)).cards[0].comfyCfg!.insideLayout).toBeUndefined();
+    expect(readStoredScene({ ...scene(), cards: [{ ...scene().cards[0], comfyCfg: { content, insideLayout: { ...layout, unknown: 1 } } }] })
+      .cards[0].comfyCfg!.insideLayout).not.toHaveProperty("unknown");
+  });
+
+  it("씬 저장소의 직렬화·재열기와 백업/전체 복원 입구 뒤 배치를 보존한다(메모리 IDB 대체)", async () => {
+    const { reloadSceneStoreForTest, initSceneStore } = await import("../src/lib/sceneStore");
+    const { getAccountNamespace } = await import("../src/lib/accountScope");
+    const { restoreCanvasDocuments } = await import("../src/features/canvas/api");
+    setAccountScope("inside-layout-serialize");
+    saveScenes(null, [scene()]); await settleSceneStoreForTest();
+    expect(listPersistedScenes(null)[0].cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    await reloadSceneStoreForTest(); await initSceneStore(() => ({}), { state: "committed", generation: "layout-test" }, () => true);
+    expect(listScenes(null)[0].cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    const restored = readStoredScene({ ...scene(), id: "full-restore" });
+    expect(restoreCanvasDocuments(getAccountNamespace(), [restored]).ok).toBe(true);
+    const backup = mergeScenesFromBackup(null, [{ ...scene(), id: "backup-restored" }]);
+    expect(backup.ok).toBe(true); await settleSceneStoreForTest();
+    expect(listPersistedScenes(null).find((item) => item.id === "full-restore")!.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    expect(listPersistedScenes(null).find((item) => item.id === "backup-restored")!.cards[0].comfyCfg!.insideLayout).toEqual(layout);
+    setAccountScope("");
+  });
+});
+
+it("dot_paths_roundtrip_without_view_only_inputs_or_metadata", () => {
+  const { card, ref, edges } = dynamicFixture();
+  const value: Scene = { id: "dynamic-roundtrip", name: "dynamic", created_at: 1, cards: [card, ref], edges };
+  const exported = exportSceneText(value);
+  const restored = parseSceneImport(exported);
+  expect(restored.edges).toEqual(edges);
+  expect(restored.cards[0].comfyCfg?.inputRoles).toEqual({ "7|model.reference_images": "multimodal" });
+  expect(exported).not.toContain("input_definitions");
+  expect(exported).not.toContain("reference_images.image_1");
+  const old = { ...value, cards: [{ ...card, comfyCfg: { content: card.comfyCfg!.content } }], edges: [] };
+  expect(parseSceneImport(exportSceneText(old)).cards[0].comfyCfg?.inputBindingVersion).toBeUndefined();
 });

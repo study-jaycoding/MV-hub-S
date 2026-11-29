@@ -56,7 +56,7 @@ function comfyProps(g: Generation, h: HistPass): ComponentProps<typeof ComfyCard
     graph: { cards: [c], cardsById: new Map([[c.id, c]]), edges: [], refParents: {}, genData: { [g.id]: g }, missingIds: new Set() },
     tagEdit: { cardId: null, nodeGenId: null, enabled: false, hasAutoTags: false,
       autoTagOptions: [], applyCardTags: noop, applyCardAutoTags: noop, close: noop },
-    actions: { applyComfyApi: async () => false, pickComfyFile: noop, setComfyModalId: noop,
+    actions: { applyComfyApi: async () => false, pickComfyFile: noop, enterComfy: noop, setComfyModalId: noop,
       refreshComfy: async () => {}, setComfyParam: noop, flushPending: noop, runComfy: async () => false,
       setCardMenu: noop, setCardBatch: noop, onOutPortDown: noop, onResizeDown: noop },
   };

@@ -4,6 +4,7 @@
 // 이쪽은 **백업·복원**이다 — 버킷(계정)·씬 id 를 그대로 싣고, 가져올 때 지금 것을 덮지 않고 합친다.
 // 저장소가 막혔을 때 사용자가 작업을 건질 유일한 길이므로, 내보내기는 아직 확정 안 된 편집까지 싣는다.
 import { getAccountNamespace } from "./accountScope";
+import { getSceneWindows, ownsTabList } from "./popupWindows";
 import { readRestoreArchives, notebookRestoreGeneration, SCENE_WRITER_FEATURE, type NotebookArchive, type RestoreArchive } from "./sceneNotebook";
 import { hubHasFeature, hubFeaturesKnown } from "./hubFeatures";
 import { readEditRecoveryCandidates } from "./editDocBackup";
@@ -284,6 +285,7 @@ export function restoreArchiveText(account: string, rows: RestoreRow[]): string 
  * @returns added = 더한 씬 수, recovered = 사본으로 따로 둔 씬 수
  */
 export async function importSceneArchiveText(text: string): Promise<{ added: number; recovered: number }> {
+  if (!ownsTabList() || getSceneWindows().length) throw new Error("분리 캔버스 창을 닫은 뒤 메인 창에서 가져와 주세요.");
   if (!sceneStoreReady()) throw new Error("캔버스 저장소가 아직 열리지 않았습니다.");
   const dump = parseSceneArchive(text);
   if (!hubFeaturesKnown()) throw new Error("캔버스 저장 상태를 아직 확인하지 못했습니다 — 잠시 뒤 다시 시도하세요.");

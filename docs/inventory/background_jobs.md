@@ -121,6 +121,7 @@
 | `backend/app/services/windows_drag.py` | `drag_files` | Thread | `read_messages` |
 | `backend/app/services/windows_drag.py` | `drag_files` | Thread | `write_messages` |
 | `backend/app/services/worker_backup.py` | `PeriodicWorkerBackupUpload.start` | create_task | `self._run() (name=periodic-worker-backup)` |
+| `backend/app/usecases/comfy_usage.py` | `schedule_initial` | Thread | `_initial_worker` |
 | `backend/app/usecases/gen_requests.py` | `_schedule_request_estimate` | create_task | `_record_request_estimate(gen_id, account_email, payload)` |
 | `backend/app/usecases/hf_missing.py` | `trash_missing_generations.existence` | create_task | `_ask(key)` |
 | `backend/app/ws.py` | `ConnectionManager._debounced_notify` | create_task | `self._debounced_notify()` |

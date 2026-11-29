@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// 씬 탭 순서 끌기 — 포인터를 놓은 것을 놓쳐도(단추를 뗀 채 온 움직임) 삽입선이 뗀 마우스를 따라오지 않고, 나중의 pointerup 이 순서를 바꾸지 않는다.
-// 2026-10-11 격리 실측(dist_b46) 2/2: lostpointercapture 로 끝낸 끌기를 바로 뒤의 pointermove 가 다시 켰다(다시 그리기 전이라 옛 값을 읽었다).
+// 씬 탭 HTML 끌기 — drop 없이 끝난 끌기는 취소하고 뒤따른 사건이 다시 켜지 못한다.
+// 옛 포인터 끌기의 재활성 버그(2026-10-11 격리 실측 2/2)를 dragend·합성 클릭·Esc 경계로 다시 확인한다.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -35,82 +35,75 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const tab = (index: number) => host.querySelectorAll<HTMLElement>(".scene-tab")[index];
-// jsdom 의 MouseEvent 에는 pointerId·isPrimary 가 없다 — 붙여서 쏜다
-const pointer = (type: string, target: EventTarget, init: MouseEventInit) => {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init });
-  Object.defineProperty(event, "pointerId", { value: 1 });
-  Object.defineProperty(event, "isPrimary", { value: true });
-  act(() => { target.dispatchEvent(event); });
+// jsdom에는 DataTransfer가 없어 브라우저의 자료 칸과 끌기 사건을 채운다.
+let transfer: DataTransfer;
+const sendDrag = (type: string, target: EventTarget, init: MouseEventInit = {}) => {
+  if (type === "dragstart") {
+    const values = new Map<string, string>();
+    transfer = { types: [], effectAllowed: "uninitialized", dropEffect: "none", setDragImage: vi.fn(),
+      setData: (key, value) => { values.set(key, value); (transfer.types as string[]).push(key); }, getData: key => values.get(key) ?? "" } as unknown as DataTransfer;
+  }
+  act(() => target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, ...init }), { dataTransfer: transfer })));
 };
 const line = () => host.querySelector(".scene-drop-line");
 
 it("끌어 놓으면 순서가 바뀐다", () => {
-  pointer("pointerdown", tab(2), { clientX: 250, clientY: 15 });
-  pointer("pointermove", tab(2), { clientX: 20, clientY: 15, buttons: 1 }); // 맨 앞으로
+  sendDrag("dragstart", tab(2), { clientX: 250, clientY: 15 });
+  sendDrag("dragover", tab(2), { clientX: 20, clientY: 15 });
   expect(line()).not.toBeNull();
-  pointer("pointerup", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("drop", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("dragend", tab(2));
   expect(onReorder).toHaveBeenCalledExactlyOnceWith({ id: "s3", beforeId: "s1" });
   expect(line()).toBeNull();
 });
 
-it("포인터를 놓은 것을 놓치면 끝난다 — 단추를 뗀 채 온 움직임에 삽입선이 따라오지 않고, 나중의 pointerup 이 순서를 바꾸지 않는다", () => {
-  pointer("pointerdown", tab(2), { clientX: 250, clientY: 15 });
-  pointer("pointermove", tab(2), { clientX: 120, clientY: 15, buttons: 1 }); // s2 앞
+it("drop 없이 끝나면 취소한다 — 뒤의 dragover·drop이 순서를 바꾸지 않는다", () => {
+  sendDrag("dragstart", tab(2));
+  sendDrag("dragover", tab(2), { clientX: 120, clientY: 15 });
   expect(line()).not.toBeNull();
-  pointer("pointermove", tab(2), { clientX: 20, clientY: 15, buttons: 0 }); // 놓친 뒤의 움직임
+  sendDrag("dragend", tab(2), { screenX: 20, screenY: 15 });
   expect(line()).toBeNull();
-  pointer("pointermove", tab(2), { clientX: 30, clientY: 15, buttons: 0 });
-  expect(line()).toBeNull();
-  pointer("pointerup", tab(2), { clientX: 30, clientY: 15 });
+  sendDrag("dragover", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("drop", tab(2), { clientX: 20, clientY: 15 });
   expect(onReorder).not.toHaveBeenCalled();
 });
 
-it("끝난 끌기는 다시 그리기 전에 온 움직임에도 다시 켜지지 않는다 — 포인터 잡기를 잃은 직후의 움직임", () => {
-  pointer("pointerdown", tab(2), { clientX: 250, clientY: 15 });
-  pointer("pointermove", tab(2), { clientX: 120, clientY: 15, buttons: 1 });
-  act(() => { // 같은 묶음 안에서: 잡기를 잃음 → 곧바로 (단추가 눌린 것으로 보이는) 움직임
-    tab(2).dispatchEvent(new Event("lostpointercapture", { bubbles: true }));
-    const move = new MouseEvent("pointermove", { bubbles: true, clientX: 20, clientY: 15, buttons: 1 });
-    Object.defineProperty(move, "pointerId", { value: 1 });
-    tab(2).dispatchEvent(move);
+it("끝난 끌기는 다시 그리기 전에 온 dragover에도 다시 켜지지 않는다", () => {
+  sendDrag("dragstart", tab(2));
+  sendDrag("dragover", tab(2), { clientX: 120, clientY: 15 });
+  act(() => {
+    tab(2).dispatchEvent(Object.assign(new MouseEvent("dragend", { bubbles: true }), { dataTransfer: transfer }));
+    tab(2).dispatchEvent(Object.assign(new MouseEvent("dragover", { bubbles: true, clientX: 20, clientY: 15 }), { dataTransfer: transfer }));
   });
   expect(line()).toBeNull();
-  pointer("pointerup", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("drop", tab(2), { clientX: 20, clientY: 15 });
   expect(onReorder).not.toHaveBeenCalled();
 });
 
-// 9회차: 끈 뒤의 click 삼키기가 타이머에만 기대면, click 이 오지 않은 끌기 바로 뒤의 누름이 타이머가 돌기 전이라 삼켜진다(입력은 타이머보다 먼저 처리된다).
-it("끈 뒤에 삼키는 click 은 그 끌기에 딸린 한 번이다 — 딸린 click 은 씬을 열지 않고, 새로 누른 탭은 타이머가 돌기 전이어도 열린다", () => {
-  pointer("pointerdown", tab(2), { clientX: 250, clientY: 15 });
-  pointer("pointermove", tab(2), { clientX: 20, clientY: 15, buttons: 1 });
-  pointer("pointerup", tab(2), { clientX: 20, clientY: 15 });
-  act(() => { tab(2).click(); }); // 놓기에 딸린 click — 끌어 놓은 탭의 씬은 열리지 않는다
+it("끈 뒤 합성 click만 삼키고 새 누름·키보드 클릭은 바로 연다", () => {
+  sendDrag("dragstart", tab(2)); sendDrag("dragover", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("drop", tab(2), { clientX: 20, clientY: 15 }); sendDrag("dragend", tab(2));
+  act(() => tab(2).click());
   expect(onSelect).not.toHaveBeenCalled();
-  act(() => { tab(0).click(); }); // 삼킨 것은 한 번뿐이다(키보드로 누른 탭 — 누름 없이 click 만)
+  act(() => tab(0).click());
   expect(onSelect).toHaveBeenCalledExactlyOnceWith("s1");
-
   onSelect.mockClear();
-  pointer("pointerdown", tab(2), { clientX: 250, clientY: 15 });
-  pointer("pointermove", tab(2), { clientX: 20, clientY: 15, buttons: 1 });
-  pointer("pointerup", tab(2), { clientX: 20, clientY: 15 }); // 이번에는 click 이 딸려 오지 않았다(뗀 자리가 탭 밖)
-  pointer("pointerdown", tab(1), { clientX: 150, clientY: 15 }); // 곧바로 다른 탭을 누른다 — 타이머는 아직 안 돌았다
-  pointer("pointerup", tab(1), { clientX: 150, clientY: 15 });
-  act(() => { tab(1).click(); });
+  sendDrag("dragstart", tab(2)); sendDrag("dragover", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("drop", tab(2), { clientX: 20, clientY: 15 }); sendDrag("dragend", tab(2));
+  act(() => { tab(1).dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); tab(1).click(); });
   expect(onSelect).toHaveBeenCalledExactlyOnceWith("s2");
 });
 
-it("앞 끌기가 예약해 둔 억제 해제가 다음 끌기의 억제를 풀지 않는다 — 곧바로 다시 끌다 Esc 로 취소하고 놓아도 씬이 열리지 않는다", async () => {
-  pointer("pointerdown", tab(2), { clientX: 250, clientY: 15 }); // 끌기 A
-  pointer("pointermove", tab(2), { clientX: 20, clientY: 15, buttons: 1 });
-  pointer("pointerup", tab(2), { clientX: 20, clientY: 15 }); // 억제 해제가 예약됐다(아직 안 돌았다)
-  pointer("pointerdown", tab(1), { clientX: 150, clientY: 15 }); // 끌기 B — 그 타이머가 돌기 전에 시작한다
-  pointer("pointermove", tab(1), { clientX: 20, clientY: 15, buttons: 1 });
+it("앞 끌기의 해제 예약은 다음 끌기·Esc의 클릭 억제를 풀지 않는다", async () => {
+  sendDrag("dragstart", tab(2)); sendDrag("dragover", tab(2), { clientX: 20, clientY: 15 });
+  sendDrag("drop", tab(2), { clientX: 20, clientY: 15 }); sendDrag("dragend", tab(2));
+  sendDrag("dragstart", tab(1)); sendDrag("dragover", tab(1), { clientX: 20, clientY: 15 });
   expect(line()).not.toBeNull();
-  act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); }); // 취소 — 단추는 누른 채
+  act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   expect(line()).toBeNull();
-  await act(async () => { await new Promise((done) => setTimeout(done, 0)); }); // A 의 타이머가 돌 시간이 지났다
-  pointer("pointerup", tab(1), { clientX: 20, clientY: 15 });
-  act(() => { tab(1).click(); }); // 놓을 때 딸려 오는 click — 취소한 끌기가 씬을 열면 안 된다
+  await act(async () => { await new Promise(done => setTimeout(done, 0)); });
+  sendDrag("dragend", tab(1));
+  act(() => tab(1).click());
   expect(onSelect).not.toHaveBeenCalled();
-  expect(onReorder).toHaveBeenCalledTimes(1); // A 만 순서를 바꿨다
+  expect(onReorder).toHaveBeenCalledTimes(1);
 });

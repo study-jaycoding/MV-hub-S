@@ -4,6 +4,8 @@ import {
   generationIssueFor,
   generationStatusLabelFor,
   generationStatusTitle,
+  isRecoveryRequired,
+  recoveryCardText,
 } from "../src/lib/generationDisplay";
 import { setLang } from "../src/lib/i18n";
 
@@ -261,4 +263,35 @@ it("실제 저장 만료 사유를 새 실패·옛 복구 보류에 표시하며
     "CLI 실패: other error — cmd: --prompt Seedance 2.5 draft has expired", "CLI 실패: Error: Seedance 2.5 draft has expiredXYZ"]) {
     expect(generationIssueFor("failed", error, "failed")?.title).not.toBe("드래프트 만료");
   }
+});
+
+// 확인 쪽지(Jay 2026-11-26) — 판별은 정보창과 같은 조건, 글자는 결론별 한 줄·원인 보존
+describe("제출 확인 필요 판별·쪽지 글자", () => {
+  afterEach(() => setLang("ko"));
+
+  it("execution_phase 가 recovery_required 이고 끝나지 않은 것만 — status running·failed 둘 다", () => {
+    expect(isRecoveryRequired({ status: "running", execution_phase: "recovery_required" })).toBe(true);
+    expect(isRecoveryRequired({ status: "failed", execution_phase: "recovery_required" })).toBe(true);
+    for (const status of ["done", "nsfw", "canceled"]) {
+      expect(isRecoveryRequired({ status, execution_phase: "recovery_required" } as never)).toBe(false);
+    }
+    for (const phase of ["tracking", "verifying", "pending", "failed", null]) {
+      expect(isRecoveryRequired({ status: "running", execution_phase: phase as never })).toBe(false);
+    }
+  });
+
+  it("원인을 분류했으면 둘째 줄이 원인 제목, 아니면 '자동 재실행 안 함' — 결론 없으면 셋째 줄 없음", () => {
+    const seedance = recoveryCardText({ status: "running", execution_phase: "recovery_required", recovery_probe_status: null,
+      error: "제출 확인 필요\n제출 진단: CLI 실패: Error: audio_references require at least one image, video, start_image, or end_image" });
+    expect(seedance).toMatchObject({ title: "제출 여부 미확인", sub: "Seedance 오디오 레퍼런스 규칙", issue: true, note: "" });
+    const plain = recoveryCardText({ status: "running", execution_phase: "recovery_required", error: "HF 확인 필요", recovery_probe_status: "no_match" });
+    expect(plain).toMatchObject({ sub: "자동 재실행 안 함", issue: false, note: "외부 작업 못 찾음 · 직접 확인", tone: "" });
+    expect(plain.title + plain.sub + plain.note).not.toContain("생성 결과 아님"); // 외부 작업이 생겼을 수 있다(Codex)
+  });
+
+  it("영어 화면에서도 쪽지 글자가 번역된다", () => {
+    setLang("en");
+    const text = recoveryCardText({ status: "running", execution_phase: "recovery_required", error: "HF 확인 필요", recovery_probe_status: "unreachable" });
+    expect(text).toMatchObject({ title: "Submission unconfirmed", sub: "No auto-retry", note: "Can't check automatically · delete if not needed", tone: "warn" });
+  });
 });

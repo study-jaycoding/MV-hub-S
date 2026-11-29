@@ -183,17 +183,8 @@ NOT_STARTED = {"X-MVHub-Submission": "not-started"}
 
 def _require_matching_project_workspace(pid: str, workspace) -> None:
     """팀 프로젝트 생성물이 다른 워크스페이스 계정으로 제출되는 것을 차단한다."""
-    project = repo.get_project(pid)
-    if not project:
-        raise HTTPException(status_code=400, detail="없는 프로젝트에는 생성할 수 없습니다")
-    if project.get("workspace_scope") != "team":
-        return  # 기존 미지정 프로젝트는 하위호환
-    if workspace.scope != "team" or workspace.id != project.get("workspace_id"):
-        raise HTTPException(
-            status_code=409,
-            detail="현재 워크스페이스와 프로젝트 워크스페이스가 다릅니다",
-            headers=dict(NOT_STARTED),
-        )
+    from ..workspace_context import require_matching_project_workspace
+    require_matching_project_workspace(pid, workspace, get_project=repo.get_project)
 
 
 def _validated_generation_workspace(
@@ -212,38 +203,10 @@ def _validated_generation_workspace(
             ),
             headers=dict(NOT_STARTED),
         )
-    if workspace.scope != "team":
-        return workspace
-
-    registered = None
-    if AUTH_ENABLED:
-        registered = next(
-            (
-                item
-                for item in repo.list_workspace_registry(
-                    account_email, available_only=True
-                )
-                if item.get("id") == workspace.id
-            ),
-            None,
-        )
-    else:
-        registered = repo.get_registry_workspace(workspace.id)
-
-    official_name = str((registered or {}).get("name") or "").strip()
-    if official_name:
-        return workspace.model_copy(update={"name": official_name})
-    if not AUTH_ENABLED and workspace.name:
-        # 로컬 단독 모드는 서버 등록부가 없어도 에이전트가 캡처한 이름을 사용한다.
-        return workspace
-    raise HTTPException(
-        status_code=409,
-        detail=(
-            "현재 계정에서 워크스페이스 이름을 확인할 수 없습니다 "
-            "— 에이전트 동기화 후 다시 시도하세요"
-        ),
-        headers=dict(NOT_STARTED),
-    )
+    from ..workspace_context import validated_team_workspace
+    return validated_team_workspace(workspace, account_email, auth_enabled=AUTH_ENABLED,
+                                    list_workspace_registry=repo.list_workspace_registry,
+                                    get_registry_workspace=repo.get_registry_workspace)
 
 def _require_account(request: Request) -> dict:
     """생성요청용 신원. 공용 require_agent_account 로 단일화(신원 규칙 분산 방지)."""
@@ -733,7 +696,7 @@ def record_recovery_probe(rid: str, body: RecoveryProbeResultIn, request: Reques
     acc = _require_account(request)
     if body.outcome == "unique" and (body.candidate_count != 1 or not body.job_id):
         raise HTTPException(status_code=400, detail="유일 후보 결과에는 job_id 1개가 필요합니다")
-    if body.outcome == "no_match" and body.candidate_count != 0:
+    if body.outcome in ("no_match", "unreachable") and body.candidate_count != 0:
         raise HTTPException(status_code=400, detail="후보 없음 결과의 개수가 올바르지 않습니다")
     if body.outcome == "multiple" and body.candidate_count < 2:
         raise HTTPException(status_code=400, detail="복수 후보 결과의 개수가 올바르지 않습니다")

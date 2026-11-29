@@ -126,6 +126,15 @@ describe("탭 설명 창", () => {
 });
 
 describe("SceneBoard 의 단추 요청", () => {
+  it("씬 하나만 보는 창의 휠 클릭 패널은 새 씬 동작 없이 Export·레퍼런스 찾기를 유지한다", async () => {
+    setHubFeatures(["scene_keep_v1"]);
+    const current = scene("A"), save = vi.fn();
+    await act(async () => root.render(<SceneBoard scene={current} onChange={noop} onSaveScene={save}
+      onFindRefs={async () => {}} ioPanelScene="A" />));
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>(".scene-io-panel .scene-io-btn")];
+    expect(buttons.map(button => button.textContent)).toEqual(["Export", "레퍼런스 찾기"]);
+    await act(async () => buttons[0].click()); expect(save).toHaveBeenCalledOnce();
+  });
   it("그 씬이 열렸을 때 한 번만 실행한다 — 다른 씬의 요청은 기다린다", async () => {
     const save = vi.fn();
     const done = vi.fn();

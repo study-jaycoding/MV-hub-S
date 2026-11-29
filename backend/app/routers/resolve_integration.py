@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Literal
+from typing import Annotated, Any, AsyncIterator, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -80,6 +80,9 @@ class ResolveManualResultIn(BaseModel):
     skipped: int = Field(ge=0, le=500)
     error_count: int = Field(ge=0, le=500)
     error: str | None = Field(default=None, max_length=1000)
+    error_code: str | None = Field(default=None, max_length=100)
+    warnings: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=20)
+    target_root: str = Field(default="MV Hub", max_length=1000)
 
 
 def _reject_while_launching() -> None:
@@ -461,12 +464,14 @@ async def record_manual_resolve_result(body: ResolveManualResultIn, request: Req
             "status": body.status,
             "method": "resolve_menu_script",
             "project_name": "",
-            "target_root": "MV Hub",
+            "target_root": body.target_root,
             "total": body.total,
             "imported": body.imported,
             "skipped": body.skipped,
             "error_count": body.error_count,
             "error": body.error,
+            "error_code": body.error_code,
+            "warnings": body.warnings,
             "items": [],
             "completed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }

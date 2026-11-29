@@ -13,8 +13,10 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -50,11 +52,18 @@ from ..deps import (
 from ..services import comfy_asset_provenance as provenance, comfy_client, comfy_run_journal as run_journal, comfy_run_keys, comfy_team_key, comfy_workflow, shared_connection, upload_limits, video_convert, worker_backup
 from ..services.release_update import update_in_progress
 from ..services.request_guards import require_loopback_request
-from ..services.path_safety import safe_join
+from ..services.path_safety import path_comparison_key, safe_join
 from ..services.media_types import asset_content_type
 from ..services.auth import hub_id
 from ..repo import comfy_canvas_runs as canvas_runs
-from ..usecases import comfy_save
+from ..repo import comfy_run_records
+from ..repo.asset_sync import storage_id
+from ..db import get_connection
+from ..db import get_db_path
+from ..services import comfy_display_metadata
+from ..models import WorkspaceContext
+from ..workspace_context import normalize_workspace_context, validated_team_workspace, require_matching_project_workspace
+from ..usecases import comfy_save, comfy_usage
 from ..ws import manager
 
 log = logging.getLogger("comfy")
@@ -155,6 +164,64 @@ class CanvasSaveMeta(BaseModel):
     name: Optional[str] = Field(default=None, max_length=500)
 
 
+def _set_destination(project_id, folder_path, tags) -> dict:
+    # clean_folder_path는 잘못된 경로도 바꾸므로, 목적지가 바뀌기 전에 원문을 검사한다.
+    if folder_path is not None:
+        if (not isinstance(folder_path, str) or len(folder_path) > 255
+                or any(ord(char) < 32 or ord(char) == 127 for char in folder_path)):
+            raise HTTPException(400, "folder_path 형식이 아닙니다")
+        folder_path = folder_path.strip()
+        if (folder_path.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", folder_path)
+                or any(part.strip() in (".", "..") for part in folder_path.replace("\\", "/").split("/"))):
+            raise HTTPException(400, "folder_path는 상대 폴더여야 합니다")
+        from ..repo._common import clean_folder_path
+        normalized = re.sub(r"/+", "/", folder_path.replace("\\", "/")).rstrip("/") or None
+        if clean_folder_path(folder_path) != normalized:
+            raise HTTPException(400, "folder_path 정규화로 목적지가 바뀝니다")
+        folder_path = normalized
+    if not isinstance(tags, list) or len(tags) > 100 or any(
+            not isinstance(tag, str) or len(tag) > 100
+            or any(ord(char) < 32 or ord(char) == 127 for char in tag) for tag in tags):
+        raise HTTPException(400, "tags는 100개 이하의 문자열 목록이어야 합니다(각 100자 이하)")
+    unique, seen = [], set()
+    for tag in tags:
+        tag = tag.strip()
+        if tag and tag.lower() not in seen:
+            seen.add(tag.lower())
+            unique.append(tag)
+    return {"project_id": project_id, "folder_path": folder_path, "tags": unique}
+
+
+def _require_set_destination(destination: dict, workspace, identity: _ComfyIdentity, request) -> None:
+    pid = destination.get("project_id")
+    if not pid:
+        return
+    if not repo.get_project(pid):
+        raise HTTPException(404, "프로젝트를 찾을 수 없습니다")
+    if identity.auth_enabled:
+        if request is None:
+            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
+        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
+    if destination.get("project_from_set") is not False:
+        require_matching_project_workspace(pid, workspace, get_project=repo.get_project, allow_unknown=True)
+
+
+def _save_destination(record: dict, identity: _ComfyIdentity, request: Optional[Request],
+                      fallback_project=None, *, canvas: bool = False):
+    destination = record.get("set_destination")
+    if isinstance(destination, dict):
+        _require_set_destination(destination, record.get("workspace"), identity, request)
+        return destination["project_id"]
+    pid = record.get("asset_project_id") if canvas else record.get("asset_project_id") or fallback_project
+    if (identity.auth_enabled if canvas else AUTH_ENABLED) and pid:
+        if not repo.get_project(pid):
+            raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
+        if request is None:
+            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
+        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+    return pid
+
+
 class CanvasResolveReq(BaseModel):
     attempt_ids: list[uuid.UUID] = Field(max_length=200)
 
@@ -166,7 +233,7 @@ class CanvasAckReq(BaseModel):
 
 
 @contextmanager
-def _comfy_request_scope(request: Request):
+def _comfy_request_scope(request: Request, *, fetch_team: bool = True):
     # 신원 조회도 반드시 먼저 캡처한 DB pin 아래에서. transition lock은 느린 I/O 전에 해제된다.
     pin = active_account.capture_account_pin()
     with active_account.pinned_account_scope(pin):
@@ -176,7 +243,7 @@ def _comfy_request_scope(request: Request):
         if not owner:
             raise HTTPException(409, "계정 신원을 확인할 수 없습니다")
         creator_uid = account_actor_uid(request) if AUTH_ENABLED else account.get("creator_uid")
-        settings = _raw_settings()
+        settings = _raw_settings() if fetch_team else _raw_settings(fetch_team=False)
         # public helper는 자체 기기 lock을 가진다. transition/PERSIST/DB 거래 밖에서만 호출.
         try:
             device = worker_backup.device_identity()["device_id"]
@@ -191,6 +258,38 @@ def _comfy_request_scope(request: Request):
             raise HTTPException(409, "Comfy 실행 기록을 확인할 수 없어 작업을 진행할 수 없습니다") from error
         _reconcile_canvas_runs(identity)
         yield identity
+
+
+def _fill_missing_context(current: dict, recovered: dict) -> dict:
+    merged = dict(current)
+    for key, value in recovered.items():
+        if key == "set_destination" and key in merged:
+            continue  # 명시적 미지정도 접수된 목적지의 일부다.
+        if merged.get(key) is None:
+            merged[key] = value
+        elif isinstance(merged[key], dict) and isinstance(value, dict):
+            if key == "comfy_run":
+                summary = dict(merged[key])
+                current_prompt, recovered_prompt = summary.get("prompt_id"), value.get("prompt_id")
+                if (not summary.get("run_id") or summary["run_id"] != value.get("run_id")
+                        or (current_prompt is not None and recovered_prompt is not None and current_prompt != recovered_prompt)):
+                    continue
+                # 시각·캐시는 한 관측의 증거 묶음이므로 빈 칸별로 이어 붙이지 않는다.
+                for bundle in ("timing", "cache"):
+                    old, recovered_bundle = summary.get(bundle) or {}, value.get(bundle) or {}
+                    if bundle == "timing":
+                        old_confirmed, recovered_confirmed = (
+                            all(item.get(field) is not None for field in ("start", "end", "source", "checked_at"))
+                            for item in (old, recovered_bundle))
+                    else:
+                        old_confirmed, recovered_confirmed = (item.get("state") == "confirmed" for item in (old, recovered_bundle))
+                    if not old_confirmed and recovered_confirmed:
+                        summary[bundle] = recovered_bundle
+                merged[key] = _fill_missing_context(summary, {field: item for field, item in value.items()
+                                                            if field not in ("timing", "cache")})
+                continue
+            merged[key] = _fill_missing_context(merged[key], value)
+    return merged
 
 
 def _reconcile_canvas_runs(identity: _ComfyIdentity) -> None:
@@ -213,8 +312,10 @@ def _reconcile_canvas_runs(identity: _ComfyIdentity) -> None:
         if journal.get("outputs_enumerated") and media and not journal.get("text_files_unread"):
             canvas_runs.record_outputs(run["attempt_id"], media, enumerated=True)
             run = canvas_runs.get(run["attempt_id"])
-        if not run["context"].get("execution_snapshot") and journal.get("execution_snapshot"):
-            canvas_runs.record_context(run["attempt_id"], comfy_save.durable_context(journal))
+        if journal.get("execution_snapshot"):
+            context = _fill_missing_context(run["context"], comfy_save.durable_context(journal))
+            if context != run["context"]:
+                canvas_runs.record_context(run["attempt_id"], context)
         # Local reconciliation only: never submit again or guess remote completion.
         fallback = run["state"]
         if fallback in ("accepted", "running", "saving"):
@@ -251,11 +352,7 @@ def _save_canvas_run(run: dict, identity: _ComfyIdentity, request: Optional[Requ
         _ack_canvas_journal(settled, identity)
         return settled
     record = run["context"]
-    pid = record.get("asset_project_id")
-    if identity.auth_enabled and pid:
-        if request is None:
-            raise HTTPException(403, "프로젝트 저장 권한을 확인할 수 없습니다")
-        require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+    pid = _save_destination(record, identity, request, canvas=True)
     sources = [item["source_gen_id"] for item in record.get("input_evidence", []) if item.get("source_gen_id")]
     source_gens = repo.get_generations_batch(sources) if sources else {}
     member_projects = batch_view_member_projects(request, source_gens.values()) if request else None
@@ -297,7 +394,36 @@ def _save_canvas_run(run: dict, identity: _ComfyIdentity, request: Optional[Requ
             # 예외로 끝나도, 정리(settle·ack)가 실패해도 알린다 — 다시 시도하면 이미 저장된 출력이라 신호를 낼 기회가 없다.
             # 범위는 realtime_scope 와 같은 규칙(AUTH on = 그 계정 이메일, off = 전체).
             manager.notify_mutation_threadsafe(f"acct:{identity.owner}" if identity.auth_enabled else None)
+            _schedule_usage(record, identity)
     return settled
+
+
+def _usage_context(identity: _ComfyIdentity) -> dict:
+    settings = _raw_settings(fetch_team=False)
+    return {"pin": identity.pin, "hub_id": hub_id(),
+            "device_id": worker_backup.device_identity()["device_id"],
+            "key": settings.get("comfy_api_key"),
+            "key_source": settings.get("comfy_key_source", "personal" if settings.get("comfy_api_key") else "team")}
+
+
+def _schedule_usage(record: dict, identity: _ComfyIdentity) -> None:
+    summary = record.get("comfy_run")
+    if not summary or summary["run_id"] in _RUN_WORKERS_LIVE:
+        return
+    try:
+        origin = repo.get_comfy_run_origin(summary["run_id"])
+        if origin and not origin.get("usage", {}).get("attempts"):
+            comfy_usage.schedule_initial(summary["run_id"], identity.pin, lambda: _usage_context(identity), _JOB_TIMEOUT)
+    except Exception:
+        log.warning("Comfy 사용 내역 조회를 시작하지 못함")
+
+
+def _usage_object_info(target: dict) -> dict:
+    try:
+        info = comfy_client.get_object_info(target)
+        return {key: value for key, value in info.items() if isinstance(value, dict)} if isinstance(info, dict) else {}
+    except Exception:
+        return {}
 
 
 def _note_canvas_context(attempt_id: str, **fields) -> None:
@@ -612,6 +738,13 @@ def _track_inflight_run(job_id: str, prompt_id: str, target_kind: str) -> None:
     """알려진 prompt를 메모리에 먼저 보존. 새 실행을 legacy 키에 쓰지 않는다."""
     _update_run_job(job_id, prompt_id=prompt_id)
     _patch_run_record(job_id, prompt_id=prompt_id, target_kind=target_kind, phase="running")
+    with _RUN_JOBS_LOCK:
+        record = copy.deepcopy((_RUN_JOBS.get(job_id) or {}).get("journal_record") or {})
+    if record.get("comfy_run"):
+        record["comfy_run"]["prompt_id"] = prompt_id
+        _patch_run_record(job_id, comfy_run=record["comfy_run"])
+        if record.get("canvas_attempt_id"):
+            _note_canvas_context(record["canvas_attempt_id"], **comfy_save.durable_context(record))
 
 
 def _forget_inflight_run(job_id: str) -> None:
@@ -853,20 +986,24 @@ def subscription():
 class ParseReq(BaseModel):
     content: str                       # API 포맷 워크플로우 JSON 원문
     exposed: Optional[list[str]] = None  # 현재 노출된 "node|field" 목록(체크 표시용)
+    force_refresh: bool = False
 
 
-def _enrich_choices(candidates: list[dict]) -> None:
+def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, force_refresh=False, observation=None) -> dict:
     """ComfyUI /object_info 의 COMBO 위젯 후보를 candidates 에 채워 dropdown 으로 만든다(best-effort).
     이미 CURATED choices 가 있으면 유지. 서버 꺼짐·미지원이면 조용히 넘어간다(텍스트 폴백).
     class_type 당 1회만 조회(같은 노드종류 여러 필드 공유)."""
     need = {c["class_type"] for c in candidates if not c.get("choices")}
-    if not need:
-        return
+    if not need and not class_types:
+        return {}
     try:
-        target = comfy_client.make_target(_raw_settings(fetch_team=False))  # 파싱은 서버에 묻지 않는다 — 팀 키 캐시 값만
-        full = comfy_client.get_object_info(target)  # 전체 1회(캐시) — cloud 는 개별 조회 불가
+        if target is None:
+            target = comfy_client.make_target(_raw_settings(fetch_team=False))
+        full = comfy_client.get_object_info(target, use_cache=False) if force_refresh else comfy_client.get_object_info(target)
+        if observation is not None:
+            observation['checked_at'] = comfy_client.object_info_checked_at(target, full)
     except Exception:  # noqa: BLE001 — 서버 꺼짐·설정 미비 등: 선택지 없이(텍스트) 진행
-        return
+        return {}
     combos: dict[str, dict] = {}
     for c in candidates:
         if c.get("choices"):
@@ -877,6 +1014,7 @@ def _enrich_choices(candidates: list[dict]) -> None:
         ch = combos[ct].get(c["field"])
         if ch:
             c["choices"] = ch
+    return comfy_workflow.extract_node_metadata(full, class_types)
 
 
 @router.post("/parse")
@@ -888,8 +1026,61 @@ def parse(req: ParseReq):
         candidates = comfy_workflow.param_candidates(wf, exposed)
     except (json.JSONDecodeError, ValueError) as e:
         raise HTTPException(400, f"워크플로우 파싱 실패: {e}")
-    _enrich_choices(candidates)  # ComfyUI 위젯 후보를 dropdown 으로(best-effort)
-    return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"]}
+    pin = active_account.capture_account_pin()
+    with active_account.pinned_account_scope(pin):
+        path = get_db_path()
+        scope, target = None, None
+        try:
+            settings = _raw_settings(fetch_team=False)
+            target = comfy_client.make_target(settings)
+            if not shared_connection.is_shared_team_server():
+                scope = comfy_display_metadata.scope_key(path, pin, settings, target, hub_id())
+        except Exception:  # noqa: BLE001 — 연결 설정·허브 신원 실패는 기존처럼 목록 없이 진행한다.
+            pass
+        sequence = comfy_display_metadata.begin_request(scope) if scope else 0
+        observation = {}
+        metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()}, target=target,
+                                   force_refresh=req.force_refresh, observation=observation)
+        if scope:
+            try:
+                latest_settings = _raw_settings(fetch_team=False)
+                latest_scope = comfy_display_metadata.scope_key(path, pin, latest_settings,
+                                comfy_client.make_target(latest_settings), hub_id())
+            except Exception:  # noqa: BLE001 — 기억 범위를 재확인할 수 없으면 기억만 생략한다.
+                scope = None
+            else:
+                if latest_scope != scope:
+                    raise HTTPException(409, '노드 정보 대상이 변경되었습니다 — 다시 받아 주세요')
+        checked_at = observation.get('checked_at')
+        try:
+            memory = {}
+            if scope:
+                if any(not meta.get('incomplete') and 'input_definitions' in meta for meta in metadata.values()):
+                    memory = comfy_display_metadata.remember(path, scope, sequence, metadata, checked_at)
+                else:
+                    memory = comfy_display_metadata.recall(path, scope)
+        except (OSError, ValueError, sqlite3.DatabaseError):
+            memory = {}  # 표시 기억 실패가 파싱·실행 검사를 중단하지 않는다.
+    display, sources = {}, {}
+    display_bytes = 0
+    for class_type in {node['class_type'] for node in wf.values()}:
+        meta = metadata.get(class_type)
+        if meta and not meta.get('incomplete'):
+            display[class_type] = comfy_display_metadata.display_schema(meta)
+            sources[class_type] = {'source': 'cache', 'checked_at': checked_at}
+        elif class_type in memory:
+            display[class_type] = memory[class_type]['metadata']
+            sources[class_type] = {'source': 'memory', 'checked_at': memory[class_type]['checked_at']}
+        if class_type in display:
+            size = len(json.dumps(display[class_type], ensure_ascii=True).encode())
+            if size > comfy_workflow._CLASS_BYTES or display_bytes + size > comfy_workflow._TOTAL_BYTES:
+                del display[class_type]
+                del sources[class_type]
+            else:
+                display_bytes += size
+    return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"],
+            "node_metadata": metadata, 'metadata_checked_at': checked_at,
+            'display_metadata': {'scope': scope or '', 'metadata': display, 'sources': sources}}
 
 
 # ── 실행 ─────────────────────────────────────────────────────────────────────
@@ -907,8 +1098,19 @@ def _media_kind(filename: str) -> Optional[str]:
     return _MEDIA_EXT_KIND.get(ext)
 
 
-def _inject_params(wf: dict, param_values: dict[str, Any]) -> None:
-    """플랫 {"node|field": value} 를 워크플로우 inputs 에 주입. 원래 값 타입으로 강제."""
+def _fractional(val) -> bool:
+    try:
+        f = float(val)
+    except (TypeError, ValueError, OverflowError):  # 10**400 같은 큰 정수는 float 가 못 담는다
+        return False
+    return math.isfinite(f) and not f.is_integer()
+
+
+def _inject_params(wf: dict, param_values: dict[str, Any], object_info=None) -> None:
+    """플랫 {"node|field": value} 를 워크플로우 inputs 에 주입. 원래 값 타입으로 강제.
+    object_info: 정수로 적힌 칸에 소수가 올 때만 부르는 지연 조회 — ComfyUI 가 FLOAT 로 선언한 칸이면
+    (API 내보내기가 denoise: 1 처럼 적어도) 소수를 그대로 넣는다. 못 받으면 예전 규칙(원값 유지)."""
+    info = None
     for key, val in (param_values or {}).items():
         nid, sep, field = str(key).partition("|")
         if not sep:
@@ -922,6 +1124,17 @@ def _inject_params(wf: dict, param_values: dict[str, Any]) -> None:
         cur = inputs[field]
         if isinstance(cur, (list, dict)):
             continue  # wire([id,slot])/구조 입력은 덮어쓰지 않는다(그래프 연결 파손 방지)
+        if object_info and type(cur) is int and _fractional(val):
+            if info is None:
+                try:
+                    info = object_info() or {}
+                except Exception:  # noqa: BLE001 — 서버 꺼짐 등: 예전 규칙으로
+                    info = {}
+            ct = node.get("class_type")
+            meta = comfy_workflow.extract_node_metadata(info, [ct]).get(ct, {}) if isinstance(ct, str) else {}
+            if meta.get("input_types", {}).get(field) == "FLOAT":
+                inputs[field] = float(val)
+                continue
         inputs[field] = _coerce(val, cur)
 
 
@@ -933,12 +1146,12 @@ def _coerce(val, like):
         try:
             f = float(val)
             return int(f) if f.is_integer() else like  # 정수칸에 소수가 오면 원값 유지(조용한 절삭 방지)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return like
     if isinstance(like, float):
         try:
             return float(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return like
     return val
 
@@ -1090,6 +1303,8 @@ def _cleanup_media_uploads(uploads: list[_MediaUpload]) -> None:
 
 def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
                    source: Optional[Path] = None, filename: Optional[str] = None) -> Path:
+    if source is None and upload.metadata and upload.metadata.get("_archived_source"):
+        return upload.metadata["_archived_source"]
     with _RUN_JOBS_LOCK:
         job = _RUN_JOBS.get(job_id)
         identity = job.get("identity") if job else None
@@ -1113,10 +1328,20 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
     original = None
     original_name = Path(metadata.get("original_name") or upload.filename).name
     if source is not None and source != upload.path:
-        original = provenance.archive(
-            upload.path, name=original_name, kind=kind, media_dir=MEDIA_DIR, scope=identity.scope,
-            owner_uid=owner_uid, project_id=project_id, server_origin=server_origin, expected_sha=original_sha,
-        )
+        archived_source = metadata.get("_archived_source")
+        if archived_source:
+            original_url = f"/api/comfy/inputs/{identity.scope}/{archived_source.name}"
+            original_path = provenance.local_input_path(original_url, MEDIA_DIR, identity.scope)
+            if (original_path is None
+                    or path_comparison_key(original_path) != path_comparison_key(archived_source.resolve())
+                    or provenance.asset_io.sha256_file(archived_source) != original_sha):
+                raise ValueError("Comfy 입력 보관본이 원본 바이트와 다릅니다")
+            original = {"file_path": original_url}
+        else:
+            original = provenance.archive(
+                upload.path, name=original_name, kind=kind, media_dir=MEDIA_DIR, scope=identity.scope,
+                owner_uid=owner_uid, project_id=project_id, server_origin=server_origin, expected_sha=original_sha,
+            )
     evidence = provenance.archive(
         source or upload.path, name=Path(original_name).stem + Path(filename or upload.filename).suffix, kind=kind,
         media_dir=MEDIA_DIR, scope=identity.scope, owner_uid=owner_uid,
@@ -1129,8 +1354,14 @@ def _archive_input(job_id: str, upload: _MediaUpload, kind: str, slot: dict,
                     source_url=provenance._metadata_value(metadata.get("source_url"), "source_url"))
     if original:
         evidence["source_file_path"] = original["file_path"]
+    if slot.get("destination"):
+        evidence["destination"] = slot["destination"]
     with _RUN_JOBS_LOCK:
-        _RUN_JOBS[job_id].setdefault("input_evidence", []).append(evidence)
+        evidence_list = _RUN_JOBS[job_id].setdefault("input_evidence", [])
+        evidence_list[:] = [item for item in evidence_list if not (item.get("position") == upload.position and item.get("slot") == evidence["slot"])]
+        evidence_list.append(evidence)
+    if source is None and upload.metadata is not None:
+        upload.metadata["_archived_source"] = Path(evidence["path"])
     return Path(evidence["path"])
 
 
@@ -1335,6 +1566,211 @@ def _stage_media_uploads(files: list[UploadFile]) -> list[_MediaUpload]:
         raise
 
 
+def _workflow_reserved_ids(wf):
+    reserved = set(wf)
+    for node in wf.values():
+        for value in comfy_workflow._dict(comfy_workflow._dict(node).get("inputs")).values():
+            if isinstance(value, list) and len(value) == 2:
+                reserved.add(str(value[0]))
+    return reserved
+
+
+def _injection_object_info(target):
+    try:
+        return comfy_client.get_object_info(target)
+    except comfy_client.ComfyError as error:
+        raise HTTPException(402 if error.auth_error else 502, f"입력 노드 정보 조회 실패: {error}") from error
+
+
+def _validate_media_targets(wf: dict, meta: list, count: int, target: dict, input_dir: str, reserved_ids=()) -> list[dict]:
+    """파일을 올리기 전에 전체 목적지를 검사한다. 한 항목도 빠뜨린 채 실행하지 않는다."""
+    if len(meta) != count:
+        raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
+    try:
+        slots = comfy_workflow.detect_slots(wf, set())
+    except (ValueError, TypeError) as error:
+        raise HTTPException(400, f"워크플로우 파싱 실패: {error}") from error
+    known = {(slot["node_id"], slot["field"]): (kind, slot)
+             for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"]), ("audio", slots["audio_slots"])) for slot in group}
+    selected, seen, destinations = [], set(), set()
+    metadata = None
+    active_by_node = {}
+    reserved = _workflow_reserved_ids(wf) | set(reserved_ids)
+    next_id = 1
+    for entry in meta:
+        destination = entry.get("target") if isinstance(entry, dict) else None
+        if (not isinstance(destination, dict) or set(destination) not in ({"node_id", "field"}, {"node_id", "group"})
+                or not all(isinstance(value, str) and value for value in destination.values())):
+            raise HTTPException(400, "미디어 목적 칸(target) 형식이 아닙니다")
+        if entry.get("type") == "audio" and target["cloud"]:
+            raise HTTPException(400, "Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요")
+        group = destination.get("group")
+        key = (destination["node_id"], destination.get("field") or group)
+        node = wf.get(key[0])
+        if not isinstance(node, dict):
+            raise HTTPException(400, "미디어 목적 노드가 없습니다")
+        inputs = comfy_workflow._dict(node.get("inputs"))
+        found = known.get(key)
+        if not found or group:
+            if ":" in key[0]:
+                raise HTTPException(400, "서브그래프의 새 입력은 지원하지 않습니다")
+            if node.get("class_type") in comfy_workflow.IMAGE_CLASSES | comfy_workflow.VIDEO_PATH_CLASSES | comfy_workflow.VIDEO_FILE_CLASSES | {"LoadAudio"}:
+                raise HTTPException(400, "로더의 파일 입력 칸이 아닙니다")
+            if metadata is None:
+                info = _injection_object_info(target)
+                metadata = comfy_workflow.extract_node_metadata(info, {n["class_type"] for n in wf.values()})
+            if key[0] not in active_by_node:
+                try:
+                    active_by_node[key[0]] = comfy_workflow.active_inputs(metadata.get(node["class_type"]), inputs)[0]
+                except ValueError as error:
+                    raise HTTPException(400, str(error)) from error
+            definition = active_by_node[key[0]].get(key[1])
+            physical_group = None
+            if not definition and not group:
+                matches = [(path, item) for path, item in active_by_node[key[0]].items()
+                           if item.get("autogrow") and key[1] in {path + "." + name for name in item["autogrow"]["names"]}]
+                if len(matches) == 1:
+                    physical_group, definition = matches[0]
+            if not definition:
+                raise HTTPException(400, "현재 옵션에 없는 입력")
+            grow = definition.get("autogrow")
+            kind = grow["type"] if grow else definition["type"]
+            if ((bool(group) or physical_group is not None) != bool(grow) or kind not in {"IMAGE", "VIDEO", "AUDIO"}
+                    or (grow and not grow["injectable"]) or kind.lower() != entry.get("type")
+                    or (physical_group is not None and key[1] in inputs)
+                    or (not grow and (definition["widget"] or key[1] in inputs))):
+                raise HTTPException(400, "빈 미디어 입력 칸이 아니거나 지원하지 않는 묶음입니다")
+            if grow and group:
+                names = grow["names"]
+                used = [i for i, name in enumerate(names) if key[1] + "." + name in inputs
+                        or (key[0], key[1] + "." + name) in destinations]
+                start = max(used, default=-1) + 1
+                if start >= len(names):
+                    raise HTTPException(400, "늘어나는 입력 칸의 용량을 넘었습니다")
+                field = key[1] + "." + names[start]
+            else:
+                field = key[1]
+            if (key[0], field) in destinations:
+                raise HTTPException(400, "같은 미디어 목적 칸에 입력이 둘 이상 있습니다")
+            destinations.add((key[0], field))
+            loader, loader_field = {"IMAGE": ("LoadImage", "image"), "VIDEO": ("LoadVideo", "file"), "AUDIO": ("LoadAudio", "audio")}[kind]
+            loader_info = comfy_workflow._dict(info.get(loader))
+            loader_inputs = {**comfy_workflow._dict(comfy_workflow._dict(loader_info.get("input")).get("required")),
+                             **comfy_workflow._dict(comfy_workflow._dict(loader_info.get("input")).get("optional"))}
+            file_spec = loader_inputs.get(loader_field)
+            if (not loader_info or not isinstance(loader_info.get("output"), list) or not loader_info["output"]
+                    or loader_info["output"][0] != kind or not isinstance(file_spec, (list, tuple)) or not file_spec
+                    or not (isinstance(file_spec[0], list) or file_spec[0] in ("STRING", "COMBO"))):
+                raise HTTPException(400, "대상의 미디어 로더 지원을 확인할 수 없습니다")
+            while str(next_id) in reserved:
+                next_id += 1
+            new_id = str(next_id)
+            reserved.add(new_id)
+            slot = {"node_id": new_id, "field": loader_field, "class_type": loader, "mode": "file",
+                    "destination": {"node_id": key[0], "field": field}, "group_key": key if group else None}
+            found = (kind.lower(), slot)
+        if not found or found[0] != entry.get("type"):
+            raise HTTPException(400, "미디어 목적 칸이 없거나 지원하는 입력 종류가 아닙니다")
+        if key in seen and not group:
+            raise HTTPException(400, "같은 미디어 목적 칸에 입력이 둘 이상 있습니다")
+        if "destination" not in found[1] and (not isinstance(inputs, dict) or not isinstance(inputs.get(key[1]), str)):
+            raise HTTPException(400, "미디어 목적 칸은 파일 문자열이어야 합니다")
+        if "source_index" in entry and (type(entry["source_index"]) is not int or entry["source_index"] < 0):
+            raise HTTPException(400, "미디어 항목 번호 형식이 아닙니다")
+        slot = found[1]
+        if found[0] == "audio" and target["cloud"]:
+            raise HTTPException(400, "Comfy Cloud 소리 업로드 지원을 확인하지 못했습니다 — 로컬 ComfyUI를 사용하세요")
+        if slot.get("mode") == "path" and (target["cloud"] or not input_dir):
+            raise HTTPException(400, "경로형 영상 입력은 로컬 ComfyUI input 폴더 설정이 필요합니다")
+        seen.add(key)
+        selected.append(slot)
+    return selected
+
+
+def _prepare_bound_workflow(wf: dict, pvals: dict, meta: list, target: dict) -> None:
+    """Resolve values once before both admission validation and worker validation."""
+    try:
+        slots = comfy_workflow.detect_slots(wf, set())
+    except (ValueError, TypeError) as error:
+        raise HTTPException(400, f"워크플로우 파싱 실패: {error}") from error
+    media_keys = {f"{s['node_id']}|{s['field']}" for s in slots["image_slots"] + slots["video_slots"] + slots["audio_slots"]}
+    values = {key: value for key, value in pvals.items() if key not in media_keys}
+    needs_schema = any("." in field or field == "model" and isinstance(value, str)
+                       for node in wf.values() for field, value in comfy_workflow._dict(node.get("inputs")).items())
+    needs_schema |= any(isinstance(e, dict) and isinstance(e.get("target"), dict)
+                        and ("group" in e["target"] or f"{e['target'].get('node_id')}|{e['target'].get('field')}" not in media_keys) for e in meta)
+    needs_schema |= any("|" in key and key.split("|", 1)[0] in wf and key.split("|", 1)[1] not in comfy_workflow._dict(wf[key.split("|", 1)[0]].get("inputs")) for key in values)
+    if not needs_schema:
+        _inject_params(wf, values, lambda: comfy_client.get_object_info(target))
+        return
+    info = _injection_object_info(target)
+    metadata = comfy_workflow.extract_node_metadata(info, {node["class_type"] for node in wf.values()})
+    removed_sources = set()
+    remaining = dict(values)
+    for node_id, node in wf.items():
+        node_meta = metadata.get(node["class_type"])
+        if not node_meta or node_meta.get("incomplete"):
+            if any("." in field for field in comfy_workflow._dict(node.get("inputs"))):
+                raise HTTPException(400, "노드 정보 불완전 — 활성 입력을 확인할 수 없습니다")
+            continue  # unknown unrelated nodes are left to provider validation
+        inputs = node.setdefault("inputs", {})
+        if not isinstance(inputs, dict):
+            raise HTTPException(400, "입력 값은 객체여야 합니다")
+        overrides = {key.split("|", 1)[1]: value for key, value in values.items() if key.startswith(node_id + "|")}
+        effective = {**inputs, **{key: value for key, value in overrides.items() if not isinstance(inputs.get(key), (list, dict))}}
+        try:
+            active, inactive = comfy_workflow.active_inputs(node_meta, effective)
+            for field, value in overrides.items():
+                definition = active.get(field)
+                if definition and (definition["widget"] or definition["type"] in {"INT", "FLOAT", "STRING", "BOOLEAN"}) and not definition.get("upload") and not isinstance(inputs.get(field), (list, dict)):
+                    comfy_workflow.validate_scalar(value, definition)
+                    inputs[field] = value
+                    remaining.pop(f"{node_id}|{field}", None)
+            for field in inactive:
+                remaining.pop(f"{node_id}|{field}", None)  # saved values in inactive branches must not restore them
+                old = inputs.pop(field, None)
+                if isinstance(old, list) and len(old) == 2:
+                    removed_sources.add(str(old[0]))
+            for field, definition in active.items():
+                if definition["required"] and definition["widget"] and field not in inputs:
+                    raise ValueError(f"값 입력 필요: {node_id}|{field}")
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+    # Incomplete/unlisted/upload definitions still use the original API scalar rules.
+    for key in remaining:
+        node_id, sep, field = key.partition("|")
+        inputs = comfy_workflow._dict(comfy_workflow._dict(wf.get(node_id)).get("inputs"))
+        if not sep or field not in inputs or isinstance(inputs[field], (list, dict)) or isinstance(remaining[key], (list, dict)):
+            raise HTTPException(400, f"입력 값을 적용할 수 없습니다: {key}")
+        try:
+            value = remaining[key]
+            if type(value) is float and not math.isfinite(value):
+                raise ValueError("non-finite")
+            if type(inputs[field]) in (int, float):
+                number = float(value)
+                kind = metadata.get(wf[node_id]["class_type"], {}).get("input_types", {}).get(field)
+                if not math.isfinite(number) or (type(inputs[field]) is int and not number.is_integer() and kind != "FLOAT"):
+                    raise ValueError("invalid number")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise HTTPException(400, f"입력 숫자 값을 적용할 수 없습니다: {key}") from error
+    _inject_params(wf, remaining, lambda: info)
+    consumers, upstream = {}, {}
+    for node_id, node in wf.items():
+        for value in comfy_workflow._dict(node.get("inputs")).values():
+            if isinstance(value, list) and len(value) == 2:
+                consumers.setdefault(str(value[0]), set()).add(node_id)
+                upstream.setdefault(node_id, []).append(str(value[0]))
+    pending, inactive_only = list(removed_sources), set()
+    while pending:
+        node_id = pending.pop()
+        if node_id in inactive_only or consumers.get(node_id, set()) - inactive_only:
+            continue
+        inactive_only.add(node_id)
+        pending.extend(upstream.get(node_id, []))
+    if any(isinstance(entry, dict) and comfy_workflow._dict(entry.get("target")).get("node_id") in inactive_only for entry in meta):
+        raise HTTPException(400, "현재 옵션에 없는 입력 로더입니다")
+
+
 def _inject_media_files(
     target: dict,
     wf: dict,
@@ -1342,22 +1778,62 @@ def _inject_media_files(
     uploads: list[_MediaUpload],
     input_dir: str,
     job_id: str = "",
+    input_binding_version: Optional[int] = None,
+    reserved_ids=(),
 ) -> dict:
     """meta[i] 는 uploads[i] 와 순서 대응({type}). 타입별로 분리해 이미지→image_slots,
     영상→video_slots 에 순서대로 채우고 미사용 슬롯 prune. 실제 채운 개수를 반환(표시용).
     잘못된 요청(타입 누락/불일치, 슬롯 초과)은 업로드 전에 400 으로 거부한다."""
     if len(meta) != len(uploads):
         raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
+    bound = input_binding_version == 1 or any(isinstance(entry, dict) and "target" in entry for entry in meta)
+    selected = _validate_media_targets(wf, meta, len(uploads), target, input_dir, reserved_ids) if bound else []
     # ★잡별 유일 파일명: 프론트가 주는 이름은 image1.png 식이라 병렬 배치에서 잡 B 의
     #  업로드(overwrite=true)가 잡 A 의 input/mvhub/image1.png 를 덮어써, A 가 B 의
     #  이미지를 입력으로 실행되는 무오류 오답이 났다. 잡 uuid + **업로드 순번** 접두로
     #  잡 간·잡 내(같은 원본 이름 2개 업로드) 충돌을 모두 차단한다
     #  (반환된 이름이 그대로 노드에 주입되므로 이 한 곳이 유일한 관문이다).
-    prefix = job_id[:12]
-    uploads = [replace(upload, position=i, metadata={**(meta[i] if isinstance(meta[i], dict) else {}), "original_name": upload.filename},
+    prefix = job_id
+    uploads = [replace(upload, position=i, metadata={**(meta[i] if isinstance(meta[i], dict) else {}), "_archived_source": None, "original_name": upload.filename},
                        filename=f"{prefix}-{i}-{Path(upload.filename).name or 'input.bin'}" if job_id else upload.filename)
                for i, upload in enumerate(uploads)]
     slots = comfy_workflow.detect_slots(wf, set())
+    if bound:
+        # Validate every source before the first remote upload, including later items.
+        for upload in uploads:
+            for key in ("asset_content_id", "source_gen_id", "source_url", "role"):
+                value = upload.metadata.get(key)
+                if value is not None and (not isinstance(value, str) or len(value) > 8192):
+                    raise HTTPException(400, "Comfy 입력의 출처 형식을 확인할 수 없습니다")
+            expected = upload.metadata.get("asset_content_id")
+            actual = provenance.asset_io.sha256_file(upload.path)
+            if not actual:
+                raise HTTPException(400, "Comfy 입력 원본을 확인할 수 없습니다")
+            if expected and expected != "sha256:" + actual:
+                raise HTTPException(400, "Comfy 입력이 선택한 자료의 바이트와 다릅니다")
+        for slot in selected:
+            if "destination" in slot:
+                wf[slot["node_id"]] = {"class_type": slot["class_type"], "inputs": {slot["field"]: ""},
+                                       "_meta": {"title": "MV 입력 · " + slot["destination"]["field"]}}
+                destination = slot["destination"]
+                wf[destination["node_id"]].setdefault("inputs", {})[destination["field"]] = [slot["node_id"], 0]
+        for entry, slot in zip(uploads, selected):
+            _archive_input(job_id, entry, entry.metadata["type"], slot)
+        for entry, slot in zip(uploads, selected):
+            if entry.metadata["type"] == "image":
+                _fill_images(target, wf, [slot], [entry], job_id)
+            elif entry.metadata["type"] == "audio":
+                # ComfyUI /upload/image는 파일 바이트를 그대로 저장하고 LoadAudio는 그 경로를 읽는다.
+                source = _archive_input(job_id, entry, "audio", slot)
+                name = comfy_client.upload_file(target, entry.filename, source)
+                wf[slot["node_id"]]["inputs"][slot["field"]] = name
+            else:
+                _fill_videos(target, wf, [slot], [entry], input_dir, job_id)
+        slots = comfy_workflow.detect_slots(wf, set())
+        return {"images": sum(entry["type"] == "image" for entry in meta),
+                "videos": sum(entry["type"] == "video" for entry in meta),
+                "audios": sum(entry["type"] == "audio" for entry in meta),
+                "image_slots": len(slots["image_slots"]), "video_slots": len(slots["video_slots"]), "audio_slots": len(slots["audio_slots"])}
     images: list[_MediaUpload] = []
     videos: list[_MediaUpload] = []
     for i, entry in enumerate(uploads):
@@ -1441,6 +1917,21 @@ def _collect_run_outputs(job_id: str, target: dict, entry: dict, wf: Optional[di
         identity = job["identity"]
         deadline = job.get("result_deadline") or (time.monotonic() + _JOB_TIMEOUT)
     prompt_id = record["prompt_id"]
+    if record.get("comfy_run"):
+        origin = repo.get_comfy_run_origin(record["comfy_run"]["run_id"])
+        saved = (origin or {}).get("comfy_run")
+        public = saved or record["comfy_run"]
+        record["comfy_run"] = public
+        details = comfy_client.execution_details(entry, prompt_id, cloud=target["cloud"])
+        # Sparse recovery never replaces evidence already confirmed before a partial save.
+        for key in ("timing", "cache"):
+            confirmed = public[key].get("start") is not None if key == "timing" else public[key].get("state") == "confirmed"
+            incoming_confirmed = details[key].get("start") is not None if key == "timing" else details[key].get("state") == "confirmed"
+            if not saved and not confirmed and incoming_confirmed:
+                public[key] = details[key]
+        _patch_run_record(job_id, comfy_run=public)
+        if record.get("canvas_attempt_id"):
+            canvas_runs.record_context(record["canvas_attempt_id"], comfy_save.durable_context(record))
     previous = {item["rel"]: item for item in record.get("outputs") or []}
     remote = {}
     planned = []
@@ -1547,11 +2038,14 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
     """실제 무거운 실행 — 미디어 주입 → 제출 → 폴링 → 출력 수집. 백그라운드 스레드에서 돈다.
     (예전 /run 동기 핸들러 본문을 그대로 옮긴 것. 에러는 HTTPException 으로 던져 worker 가 잡는다.)"""
     target = comfy_client.make_target(settings)
-    _inject_params(wf, pvals if isinstance(pvals, dict) else {})
+    # Bound requests already carry the post-injection copy admitted by _start_run.
+    if settings.get("_input_binding_version") != 1:
+        _inject_params(wf, pvals if isinstance(pvals, dict) else {}, lambda: comfy_client.get_object_info(target))
 
     # 연결된 레퍼런스를 타입별 슬롯에 자동 주입(+미사용 슬롯 prune)
     try:
-        _inject_media_files(target, wf, meta, uploads, settings["comfy_input_dir"], job_id)
+        _inject_media_files(target, wf, meta, uploads, settings["comfy_input_dir"], job_id,
+                            settings.get("_input_binding_version"), settings.get("_reserved_node_ids", ()))
     except comfy_client.ComfyError as e:
         code = 402 if getattr(e, "auth_error", False) else 502
         raise HTTPException(code, f"입력 미디어 업로드 실패: {e}")
@@ -1564,6 +2058,15 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
 
     tgt_kind = "cloud" if target["cloud"] else "local"
     prompt_id: Optional[str] = None
+    with get_connection() as conn:
+        database_id = storage_id(conn)
+    origin_hub_id = hub_id()
+    object_info = _usage_object_info(target)
+    api_nodes = {str(node_id): {"api_node": (object_info.get(node.get("class_type"), {}).get("api_node")
+                                           if type(object_info.get(node.get("class_type"), {}).get("api_node")) is bool else None),
+                                "models": [value for field, value in node.get("inputs", {}).items()
+                                           if field.lower().split(".")[-1] in ("model", "model_name") and isinstance(value, str)]}
+                 for node_id, node in wf.items() if isinstance(node, dict)}
     with _RUN_JOBS_LOCK:
         job = _RUN_JOBS[job_id]
         identity = job["identity"]
@@ -1572,13 +2075,32 @@ def _run_comfy_job_impl(job_id: str, wf: dict, pvals: Any, meta: list,
                       execution_snapshot=provenance.execution_snapshot(copy.deepcopy(wf)),
                       asset_project_id=job.get("asset_project_id"),
                       asset_server_origin=job.get("asset_server_origin", ""))
+        record["workspace"] = copy.deepcopy(job.get("workspace", normalize_workspace_context()))
+        if job.get("set_destination") is not None:
+            record["set_destination"] = copy.deepcopy(job["set_destination"])
+        record["comfy_run"] = comfy_run_records.public_comfy_run({
+            "run_id": job_id, "target": tgt_kind, "prompt_id": None,
+            "key_source": settings.get("comfy_key_source", "personal" if settings.get("comfy_api_key") else "team"),
+            "edited_keys": job.get("comfy_edited_keys", []),
+            **comfy_client.execution_details({}, "", cloud=target["cloud"]),
+        })
+        key = settings.get("comfy_api_key") or ""
+        record["run_origin"] = {
+            "run_id": job_id, "database_id": database_id, "owner": identity.owner,
+            "account_key": identity.pin[0], "account_uid": identity.pin[1],
+            "hub_id": origin_hub_id, "device_id": identity.device_id,
+            "key_source": record["comfy_run"]["key_source"],
+            "credential_fp": hashlib.sha256(("mvhub-comfy-credential-v1\0" + key).encode()).hexdigest() if key else None,
+            "submitted_at": time.time(), "api_nodes": api_nodes,
+        }
         if job.get("canvas_attempt_id"):
             record.update(canvas_attempt_id=job["canvas_attempt_id"], save_meta=job.get("save_meta", {}))
     known_slots = {(item["slot"]["node_id"], item["slot"]["field"]) for item in record["input_evidence"]}
     slots = comfy_workflow.detect_slots(wf, set())
     record["comfy_unverified_input_slots"] = [
         {"node_id": slot["node_id"], "field": slot["field"], "type": kind}
-        for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"])) for slot in group
+        for kind, group in (("image", slots["image_slots"]), ("video", slots["video_slots"]),
+                            ("audio", slots["audio_slots"] if settings.get("_input_binding_version") == 1 else [])) for slot in group
         if (slot["node_id"], slot["field"]) not in known_slots
     ]
     if record.get("canvas_attempt_id"):
@@ -1691,6 +2213,10 @@ def _execute_run_worker(job_id: str, settings: dict, action, uploads: list[_Medi
         _cleanup_media_uploads(uploads)
         _release_run_slot()
         _RUN_WORKERS_LIVE.discard(job_id)
+        with _RUN_JOBS_LOCK:
+            job = _RUN_JOBS.get(job_id)
+        if job and job.get("identity"):
+            _schedule_usage(job.get("journal_record") or {}, job["identity"])
 
 
 @router.post("/run")
@@ -1704,6 +2230,12 @@ def run(
     project_id: Annotated[str, Form()] = "",
     canvas_run: Annotated[str, Form()] = "",
     save_meta: Annotated[str, Form()] = "",
+    input_binding_version: Annotated[str, Form()] = "",
+    workspace: Annotated[str, Form()] = "",
+    comfy_edited_keys: Annotated[str, Form()] = "[]",
+    folder_path: Annotated[Optional[str], Form()] = None,
+    tags: Annotated[Optional[str], Form()] = None,
+    project_from_set: Annotated[str, Form()] = "true",
 ):
     """Comfy 노드 실행 '시작' — 실제 제출/폴링/다운로드는 백그라운드 스레드에서 처리하고 즉시 job_id 반환.
     (긴 HTTP 연결을 붙잡지 않아 배치 병렬 시 연결 끊김='Failed to fetch' 오판을 없앤다.)
@@ -1721,8 +2253,31 @@ def run(
         if expected_account_differs(request, identity.owner):
             raise HTTPException(409, "그사이 이 PC 의 계정이 바뀌어 실행하지 않았습니다 — 화면을 새로 고친 뒤 다시 눌러 주세요")
         pid = (project_id or "").strip() or None
-        if pid and AUTH_ENABLED:
+        destination = None
+        if folder_path is not None or tags is not None:
+            if project_from_set not in ("true", "false"):
+                raise HTTPException(400, "project_from_set 형식이 아닙니다")
+            try:
+                parsed_tags = json.loads(tags) if tags is not None else []
+            except (ValueError, TypeError):
+                raise HTTPException(400, "tags 형식이 아닙니다") from None
+            destination = _set_destination(pid, folder_path, parsed_tags)
+            if project_from_set == "false":
+                destination["project_from_set"] = False
+        if destination is None and pid and AUTH_ENABLED:
             require_project_role(request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER)
+        try:
+            raw_workspace = json.loads(workspace) if workspace else {}
+            if not isinstance(raw_workspace, dict) or set(raw_workspace) - {"scope", "id", "name"}:
+                raise ValueError()
+            captured = WorkspaceContext.model_validate(raw_workspace, strict=True)
+        except (ValueError, ValidationError):
+            raise HTTPException(400, "workspace 형식이 아닙니다") from None
+        captured = validated_team_workspace(captured, identity.owner, auth_enabled=identity.auth_enabled,
+                                            list_workspace_registry=repo.list_workspace_registry,
+                                            get_registry_workspace=repo.get_registry_workspace)
+        if destination is not None:
+            _require_set_destination(destination, captured, identity, request)
         descriptor = metadata = None
         if canvas_run:
             try:
@@ -1731,7 +2286,8 @@ def run(
             except ValidationError:
                 raise HTTPException(422, "canvas_run 또는 save_meta 형식이 아닙니다") from None
         return _start_run(content, param_values, media_meta, media, identity, run_key, pid,
-                          descriptor, metadata, request)
+                          descriptor, metadata, request, input_binding_version,
+                          normalize_workspace_context(captured), comfy_edited_keys, destination)
 
 
 def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: list[_MediaUpload]) -> str:
@@ -1749,7 +2305,9 @@ def _run_fingerprint(content: str, param_values: str, media_meta: str, uploads: 
 
 
 def _start_run(content: str, param_values: str, media_meta: str, media: list[UploadFile], identity: _ComfyIdentity, run_key: str = "", project_id: Optional[str] = None,
-               canvas_run: Optional[dict] = None, save_meta: Optional[dict] = None, request: Optional[Request] = None):
+               canvas_run: Optional[dict] = None, save_meta: Optional[dict] = None, request: Optional[Request] = None,
+               input_binding_version: str = "", workspace: Optional[dict] = None, comfy_edited_keys: str = "[]",
+               set_destination: Optional[dict] = None):
     try:
         wf = json.loads(content)
         pvals = json.loads(param_values or "{}")
@@ -1758,16 +2316,55 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         raise HTTPException(400, f"요청 파싱 실패: {e}")
     if not isinstance(wf, dict) or not wf:
         raise HTTPException(400, "빈 워크플로우입니다")
+    try:
+        edited_keys = json.loads(comfy_edited_keys)
+        if not isinstance(edited_keys, list) or len(edited_keys) > 200:
+            raise ValueError()
+        for key in edited_keys:
+            if not isinstance(key, str) or key.count("|") != 1:
+                raise ValueError()
+            node_id, field = key.split("|")
+            node = wf.get(node_id)
+            inputs = node.get("inputs") if isinstance(node, dict) else None
+            if (not field or not isinstance(node, dict)
+                    or not (isinstance(pvals, dict) and key in pvals
+                            or isinstance(inputs, dict) and field in inputs)):
+                raise ValueError()
+        edited_keys = sorted(set(edited_keys))
+    except (ValueError, TypeError):
+        raise HTTPException(400, "comfy_edited_keys 형식 또는 편집 칸을 확인할 수 없습니다") from None
+    workspace = normalize_workspace_context(workspace)
+    request_context = json.dumps([workspace["scope"], workspace["id"], edited_keys], ensure_ascii=False)
+    if set_destination is not None:
+        request_context += "\0" + json.dumps(set_destination, sort_keys=True, ensure_ascii=False)
     if not isinstance(meta, list):
+        if input_binding_version:
+            raise HTTPException(400, "media_meta 는 목록이어야 합니다")
         meta = []
 
     media_files = media or []
     if len(meta) != len(media_files):
         raise HTTPException(400, "media 파일 수와 media_meta 수가 일치하지 않습니다")
+    if input_binding_version not in ("", "1"):
+        raise HTTPException(400, "지원하지 않는 Comfy 입력 버전입니다")
 
     # 준비 중인 잡도 업데이트의 활동 집계에 먼저 등록한다. checking 기록과 경합하면
     # 준비 뒤 재검사에서 거부하고, 등록이 먼저 보이면 업데이트 쪽이 busy로 중단한다.
     settings = identity.settings
+    bound = input_binding_version == "1" or any(isinstance(entry, dict) and "target" in entry for entry in meta)
+    if bound:
+        reserved_ids = _workflow_reserved_ids(wf)
+        # Do not resolve a schema for a malformed/missing destination.
+        for entry in meta:
+            dest = entry.get("target") if isinstance(entry, dict) else None
+            if (not isinstance(dest, dict) or set(dest) not in ({"node_id", "field"}, {"node_id", "group"})
+                    or not all(isinstance(value, str) and value for value in dest.values()) or dest["node_id"] not in wf):
+                raise HTTPException(400, "미디어 목적 칸이 없습니다")
+        _prepare_bound_workflow(wf, pvals if isinstance(pvals, dict) else {}, meta, comfy_client.make_target(settings))
+        _validate_media_targets(wf, meta, len(media_files), comfy_client.make_target(settings), settings["comfy_input_dir"], reserved_ids)
+        settings = {**settings, "_input_binding_version": 1, "_reserved_node_ids": reserved_ids}
+        # 입력이 0개인 버전 1 요청도 옛 순서 주입 요청과 같은 요청표로 취급하지 않는다.
+        media_meta += "\0comfy_input_binding_v1"
     if not canvas_run and len(run_journal.read(identity.owner, identity.auth_enabled)) >= run_journal.CAP:
         raise HTTPException(409, "미해결 Comfy 실행 기록이 가득 찼습니다. 설정에서 확인·정리한 뒤 실행하세요")
     job_id = _create_run_job()
@@ -1775,6 +2372,8 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
                     asset_project_id=project_id, asset_server_origin=identity.server_origin,
                     canvas_attempt_id=canvas_run["attempt_id"] if canvas_run else None,
                     save_meta=save_meta or {},
+                    workspace=copy.deepcopy(workspace), comfy_edited_keys=edited_keys,
+                    set_destination=copy.deepcopy(set_destination),
                     save_request=Request({**request.scope, "state": copy.deepcopy(request.scope.get("state", {}))}) if request else None)
     uploads: list[_MediaUpload] = []
     try:
@@ -1783,11 +2382,12 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         if update_in_progress():
             raise HTTPException(409, "업데이트 중이거나 상태를 확인할 수 없어 새 Comfy 작업을 시작할 수 없습니다. 프로그램을 다시 실행한 뒤에도 계속되면 관리자에게 문의하세요")
         if canvas_run:
-            fingerprint = _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or "") + "\0" + json.dumps(save_meta or {}, sort_keys=True), uploads)
+            fingerprint = _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or "") + "\0" + json.dumps(save_meta or {}, sort_keys=True) + "\0" + request_context, uploads)
             verdict, known = canvas_runs.claim(
                 canvas_run, owner=identity.owner, hub_id=hub_id(), device_id=identity.device_id,
                 job_id=job_id, request_fp=fingerprint,
-                context={"save_meta": save_meta or {}, "asset_project_id": project_id, "asset_server_origin": identity.server_origin},
+                context={"save_meta": save_meta or {}, "asset_project_id": project_id, "asset_server_origin": identity.server_origin, "workspace": workspace,
+                         **({"set_destination": set_destination} if set_destination is not None else {})},
             )
             if verdict == "conflict":
                 raise HTTPException(409, "같은 attempt에 다른 내용 또는 소유자가 왔습니다")
@@ -1798,7 +2398,7 @@ def _start_run(content: str, param_values: str, media_meta: str, media: list[Upl
         elif run_key:
             # 준비 중 잡을 먼저 등록한 뒤(업데이트가 유휴로 오판하지 않게) 접수 장부에 적는다 — 장부를 못 적으면 실행하지 않는다(Codex D7).
             try:
-                verdict, known = comfy_run_keys.claim(identity.owner, run_key, _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or ""), uploads), job_id)
+                verdict, known = comfy_run_keys.claim(identity.owner, run_key, _run_fingerprint(content, param_values, media_meta + "\0" + (project_id or "") + "\0" + request_context, uploads), job_id)
             except comfy_run_keys.RunKeyError as error:
                 raise HTTPException(409, f"{error} — 실행하지 않았습니다") from error
             if verdict == "conflict":
@@ -1877,7 +2477,8 @@ def _collect_available(row: dict, jobs: dict) -> bool:
     owner_job = row.get("collect_job_id")
     if row.get("phase") == "collecting":
         return owner_job not in jobs
-    return row.get("phase") in ("result_pending", "orphaned") and jobs.get(owner_job) not in (_RUN_PENDING, _RUN_RUNNING)
+    return (row.get("phase") in ("result_pending", "orphaned")
+            or row.get("phase") == "collected" and bool(row.get("canvas_attempt_id"))) and jobs.get(owner_job) not in (_RUN_PENDING, _RUN_RUNNING)
 
 
 @router.get("/unresolved-runs")
@@ -2090,7 +2691,36 @@ class SaveToLibraryReq(BaseModel):
     inputs: Optional[list[ComfyRefItem]] = None  # 연결된 입력 레퍼런스
     project_id: Optional[str] = None
     folder_path: Optional[str] = None
+    tags: Optional[list[Annotated[str, Field(strict=True, max_length=100)]]] = Field(default=None, max_length=100)
     elapsed_seconds: Optional[float] = None  # 실행 누른→결과 나온 소요시간(프론트 측정). PM 메트릭용.
+
+
+@router.get("/generations/{generation_id}/workflow")
+def generation_workflow(generation_id: str, request: Request):
+    with _comfy_request_scope(request):
+        generation, _local_id, _server_id = repo.resolve_and_get(generation_id)
+        members = batch_view_member_projects(request, [generation]) if generation else None
+        if not generation or not can_view_generation_with_member_projects(request, generation, members):
+            raise HTTPException(404, "generation 없음")
+        params = generation.get("params") or {}
+        if isinstance(params, str):
+            params = json.loads(params)
+        workflow = params.get("comfy_workflow")
+        return {"workflow": json.dumps(workflow, ensure_ascii=False) if isinstance(workflow, dict) else workflow if isinstance(workflow, str) else None,
+                **({"comfy_public": params["comfy_public"]} if "comfy_public" in params else {})}
+
+
+@router.post("/generations/{generation_id}/usage-refresh")
+def usage_refresh(generation_id: str, request: Request):
+    with _comfy_request_scope(request, fetch_team=False) as identity:
+        generation, _local_id, _server_id = repo.resolve_and_get(generation_id)
+        members = batch_view_member_projects(request, [generation]) if generation else None
+        if not generation or not can_view_generation_with_member_projects(request, generation, members):
+            raise HTTPException(404, "generation 없음")
+        params = generation.get("params") or {}
+        if isinstance(params, str):
+            params = json.loads(params)
+        return comfy_usage.refresh(params.get("comfy_run"), lambda: _usage_context(identity), job_timeout=_JOB_TIMEOUT)
 
 
 def _pm(action) -> None:
@@ -2160,6 +2790,7 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     힉스필드 생성물과 구분(generator='comfy', job_id 없음). 텍스트 출력은 제외.
     멱등: 같은 출력 파일(asset.file_path)이 이미 저장돼 있으면 그 gen 을 재사용(중복 방지)."""
     creator_uid = identity.creator_uid
+    tags = _set_destination(None, None, req.tags or [])["tags"]
     # 전체 배치를 먼저 대조한다. scope는 신규 파일의 계정/기기 소유 경계일 뿐 파일 존재 증명이 아니다.
     for output in req.outputs:
         if output.kind not in ("image", "video"):
@@ -2176,12 +2807,22 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
     pid = (req.project_id or "").strip()
     if pid in ("", "none"):
         pid = None
-    elif AUTH_ENABLED:
-        if not repo.get_project(pid):
-            raise HTTPException(400, "없는 프로젝트에는 저장할 수 없습니다")
-        require_project_role(
-            request, pid, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True
-        )
+
+    # 뒤 출력의 알려진 거절로 앞 출력만 저장되지 않게 실제 목적지를 먼저 전부 검사한다.
+    for output in req.outputs:
+        if output.kind not in ("image", "video"):
+            continue
+        match = _OUTPUT_REL.fullmatch(output.url.removeprefix("/media/"))
+        canvas = canvas_runs.by_job(match.group(2), identity.owner) if match else None
+        if canvas:
+            if canvas["device_id"] != identity.device_id or canvas["hub_id"] != hub_id():
+                raise HTTPException(403, "다른 허브 또는 PC의 실행입니다")
+            if canvas["state"] in ("linked", "dismissed", "saved"):
+                continue
+            record = canvas["context"]
+        else:
+            record, _ = by_output.get(output.url, ({}, {}))
+        _save_destination(record, identity, request, pid, canvas=bool(canvas))
 
     prompt = (req.prompt or "").strip() or (req.name or "Comfy 출력")
     params = dict(req.params or {})
@@ -2232,13 +2873,12 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
                 continue
             row, output = by_output.get(o.url, ({}, {}))
             actual_kind = output.get("kind") or _media_kind(o.url) or o.kind
-            actual_project = row.get("asset_project_id") or pid
-            if AUTH_ENABLED and actual_project and actual_project != pid:
-                require_project_role(request, actual_project, rbac.CREATOR, rbac.SUPERVISOR, rbac.PROJECT_MANAGER, read_only=True)
+            actual_project = _save_destination(row, identity, request, pid)
             item = comfy_save.save_output(
                 url=o.url, kind=actual_kind, record=row, output=output,
                 creator_uid=creator_uid, prompt=prompt, params=params, references=ref_dicts,
                 project_id=actual_project, folder_path=req.folder_path,
+                tags=tags,
                 can_view_source=lambda sgid: bool(source_gens.get(sgid)) and can_view_generation_with_member_projects(request, source_gens[sgid], member_projects),
                 archive_output=lambda url, kind, project, expected: _archive_output(
                     url, kind, identity, project_id=project,
@@ -2249,4 +2889,14 @@ def _save_to_library_pinned(req: SaveToLibraryReq, request: Request, identity: _
                 _pm(lambda _m, g=item["generation_id"]: _m.record_elapsed(g, req.elapsed_seconds))
     finally:
         _ack_saved_outputs(identity, saved, expected)
+        try:
+            for item in saved:
+                generation = repo.get_generation(item["generation_id"])
+                if generation:
+                    params = generation.get("params") or {}
+                    if isinstance(params, str):
+                        params = json.loads(params)
+                    _schedule_usage(params, identity)
+        except Exception:
+            log.warning("Comfy 사용 내역 조회를 시작하지 못함")
     return {"saved": saved}

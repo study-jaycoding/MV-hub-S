@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import pytest
+from test_server_console import isolate_native_console  # noqa: F401 -- isolate binding/native state
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))

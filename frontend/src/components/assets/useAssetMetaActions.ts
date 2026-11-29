@@ -177,8 +177,9 @@ export function useAssetMetaActions({
     if (add.length || remove.length) saveTagOps([{ path, add, remove }]);
   };
 
-  const bulkTagAdd = (path: string, names: string[]) => {
-    const targets = Array.from(new Set([...selPaths(), path]));
+  // only = 격자 선택 대신 이 경로들에(어셋 [그래프] 의 고른 카드 — 폴더 카드는 폴더 경로, Jay 2026-11-25)
+  const bulkTagAdd = (path: string, names: string[], only?: string[]) => {
+    const targets = Array.from(new Set([...(only ?? selPaths()), path]));
     if (!targets.length) return;
     commitMeta((current) => {
       const out = { ...current };
@@ -191,8 +192,8 @@ export function useAssetMetaActions({
     saveTagOps(targets.map((target) => ({ path: target, add: names })));
   };
 
-  const bulkTagRemove = (path: string, names: string[]) => {
-    const targets = Array.from(new Set([...selPaths(), path]));
+  const bulkTagRemove = (path: string, names: string[], only?: string[]) => {
+    const targets = Array.from(new Set([...(only ?? selPaths()), path]));
     if (!targets.length) return;
     const drop = new Set(names);
     commitMeta((current) => {

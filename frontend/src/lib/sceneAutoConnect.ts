@@ -9,7 +9,7 @@
 //      (Jay 2026-09-09: 화면 위치와 무관). 텍스트 → 생성 · 레퍼런스 → 텍스트 · 레퍼런스/빈 리스트 → 텍스트 · 텍스트 → 텍스트 리스트.
 //      생성물·혼합 리스트와 텍스트는 잇지 않는다(텍스트→생성→리스트→텍스트 순환, comfy 혼합 입력 방지). 리스트를 거치는 사슬
 //      (레퍼런스→리스트→텍스트, 텍스트→텍스트리스트→생성)이 생기면 직접 연결은 생략한다. 남는 대상(view 등)은 가장 가까운 층에만.
-import { canConnect, collectListInputs, resolvePortEdges, type ListInputs } from "./sceneEdges";
+import { canConnect, collectListInputs, resolvePortEdges, selectComfyInput, comfyBound, type ListInputs } from "./sceneEdges";
 import type { SceneCard, SceneEdge } from "./scenes";
 
 // comfyAsGeneration: 렌더가 선택에 있으면 comfy 를 생성 카드와 같은 1층으로 — 렌더는 New·comfy 를 함께 모아 배치 실행하는
@@ -70,6 +70,7 @@ export function planAutoConnections(
     return false;
   };
   const add = (from: SceneCard, to: SceneCard) => {
+    if (to.kind === "comfy" && comfyBound(to.comfyCfg) && selectComfyInput(from, to, cardsById, edges) === undefined) return;
     const key = from.id + ">" + to.id;
     if (seen.has(key)) return;
     if (reaches(to.id, from.id)) return; // 순환 (코덱스 4차)
@@ -121,6 +122,9 @@ export function planAutoConnections(
   const lists = others.filter((card) => card.kind === "list");
   const hasRender = others.some((card) => card.kind === "render");
   const layer = (card: SceneCard) => layerOf(card, hasRender);
+
+  for (const source of others.filter(card => card.kind === "set"))
+    for (const target of others.filter(card => card.kind === "comfy")) add(source, target);
 
   // ① 텍스트를 뺀 카드끼리 층 규칙.
   for (const source of others) {

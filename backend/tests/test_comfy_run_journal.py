@@ -110,6 +110,30 @@ def test_unknown_response_is_retained_and_never_resubmitted(h):
     h.mocks["cloud_cancel_pending"].assert_not_called()
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_set_destination_survives_all_save_paths(h, empty):
+    from app.usecases import comfy_save
+    h.successful()
+    frozen = {"project_id": None, "folder_path": None if empty else "shots/one", "tags": [] if empty else ["A"]}
+    job = comfy.run(request=h.request(), content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                    param_values="{}", media_meta="[]", media=[], folder_path=frozen["folder_path"] or "",
+                    tags=json.dumps(frozen["tags"]))["job_id"]
+    h.drain()
+    snapshot = h.rows()[0]["execution_snapshot"]
+    comfy._RUN_JOBS.clear()
+    journal._JOURNAL_BOOTSTRAPPED.clear()
+    listed = comfy.list_unresolved_runs(h.request())["runs"][0]
+    assert listed["job_id"] == job
+    assert comfy_save.durable_context(h.rows()[0])["set_destination"] == frozen
+    assert h.rows()[0]["execution_snapshot"] == snapshot
+    output = listed["outputs"][0]
+    saved = comfy.save_to_library(comfy.SaveToLibraryReq(outputs=[comfy.ComfyOutputItem(url=output["url"], kind="image")],
+                                                        folder_path="forged", tags=["forged"]), h.request())["saved"][0]
+    row = repo.get_generation(saved["generation_id"])
+    assert row["folder_path"] == frozen["folder_path"] and row["tags"] == frozen["tags"]
+    assert h.mocks["submit"].call_count == 1
+
+
 @pytest.mark.parametrize("cause", ["scheme", "dns", "connect_refused", "tls_cert"])
 def test_only_proven_pre_submit_failure_is_removed(h, cause):
     h.mocks["submit"].side_effect = comfy_client.ComfyError("synthetic", cause_kind=cause)

@@ -21,6 +21,26 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def block_live_comfy_usage(monkeypatch):
+    """No live usage HTTP, and no initial thread may outlive its test database."""
+    from app.services import comfy_usage
+    from app.usecases import comfy_usage as usage_flow
+    from app.routers import comfy
+    originals = {"object_info": comfy._usage_object_info, "schedule_initial": usage_flow.schedule_initial}
+    blocked_attempts = []
+
+    def blocked(*args, **kwargs):
+        blocked_attempts.append(True)
+        raise AssertionError("Live Comfy usage API is disabled in tests")
+
+    monkeypatch.setattr(comfy_usage, "_open", blocked)
+    monkeypatch.setattr(usage_flow, "schedule_initial", lambda *args, **kwargs: None)
+    monkeypatch.setattr(comfy, "_usage_object_info", lambda target: {})
+    yield originals
+    assert not blocked_attempts, "A test attempted live Comfy usage HTTP (even if its worker caught the error)"
+
+
+@pytest.fixture(autouse=True)
 def block_live_slack(monkeypatch):
     """No test may accidentally send a real Slack request, including lifespan workers."""
     from app.services import slack_client

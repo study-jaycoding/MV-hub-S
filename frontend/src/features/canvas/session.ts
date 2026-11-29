@@ -1,4 +1,5 @@
 import { getAccountNamespace } from "../../lib/accountScope";
+import { canvasSceneTarget, ownsScene } from "../../lib/popupWindows";
 import {
   confirmSceneWrite, listScenes, listPersistedScenes, updateScenesWith,
   variantIds, importScene, mergeScenesFromBackup, type SceneSnapshot,
@@ -40,7 +41,7 @@ export interface CanvasDocumentPort {
 }
 
 export const canvasTarget = (sceneId: string): CanvasTarget => Object.freeze({ accountNamespace: getAccountNamespace(), sceneId });
-const authorized = (target: CanvasTarget) => target.accountNamespace === getAccountNamespace();
+const authorized = (target: CanvasTarget) => target.accountNamespace === getAccountNamespace() && ownsScene(canvasSceneTarget(target.sceneId));
 const stopped = (): CanvasWriteReceipt => ({ queued: false, confirmed: Promise.resolve(false) });
 
 function reservation(scene: Scene | undefined, target: ComfyAttemptTarget, prepared: PreparedComfyAttempt): { result: ReserveResult; scene?: Scene } {
@@ -163,7 +164,7 @@ export function createCanvasDocumentPort(adapter: {
   /** 작업본에서 그 씬의 존재·카메라만(읽기 사본 없이) — 있으면 recordCamera 가 전체 읽기·두 번째 입력 확정 없이 {camera} 만 쓴다 */
   readCamera?: (sceneId: string) => { exists: boolean; camera?: NonNullable<Scene["camera"]> };
 }): CanvasDocumentPort {
-  const snapshot = (target: CanvasTarget, persisted = false) => authorized(target)
+  const snapshot = (target: CanvasTarget, persisted = false) => target.accountNamespace === getAccountNamespace()
     ? (persisted ? listPersistedScenes(null) : listScenes(null)).find(scene => scene.id === target.sceneId) : undefined;
   const flush = (target: CanvasTarget): CanvasWriteReceipt => {
     if (!authorized(target)) return stopped();
@@ -245,15 +246,23 @@ export function createCanvasDocumentPort(adapter: {
 // 파일 재연결은 여러 씬의 순수 연산 하나로 접수한다. 열린 보드·Undo 투영은 기존 어댑터가 맡는다.
 export function relinkCanvasDocuments(accountNamespace: string, found: Map<string, RelinkTarget>): boolean {
   if (accountNamespace !== getAccountNamespace()) return false;
+  const targets = new Set(listScenes(null).filter(scene => ownsScene(canvasSceneTarget(scene.id))).map(scene => scene.id));
   return updateScenesWith(null, current => {
-    const result = applyRelink(current, found);
-    return result.changed ? result.scenes : null;
+    const result = applyRelink(current.filter(scene => targets.has(scene.id)), found);
+    const patched = new Map(result.scenes.map(scene => [scene.id, scene]));
+    return result.changed ? current.map(scene => patched.get(scene.id) ?? scene) : null;
   });
 }
 
 export function restoreCanvasCardLinks(accountNamespace: string, links: CardLink[]): boolean {
   if (accountNamespace !== getAccountNamespace()) return false;
-  return updateScenesWith(null, current => mergeCardLinksIntoScenes(current, links));
+  const targets = new Set(listScenes(null).filter(scene => ownsScene(canvasSceneTarget(scene.id))).map(scene => scene.id));
+  return updateScenesWith(null, current => {
+    const next = mergeCardLinksIntoScenes(current.filter(scene => targets.has(scene.id)), links);
+    if (!next) return null;
+    const patched = new Map(next.map(scene => [scene.id, scene]));
+    return current.map(scene => patched.get(scene.id) ?? scene);
+  });
 }
 
 export function importCanvasSnapshot(accountNamespace: string, snapshot: SceneSnapshot): Scene | null {

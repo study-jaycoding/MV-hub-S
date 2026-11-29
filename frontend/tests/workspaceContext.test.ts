@@ -9,6 +9,8 @@ import {
   scopedCredits,
   selectedWorkspaceContext,
   workspaceContextOf,
+  sameWorkspace,
+  workspaceMismatch,
 } from "../src/lib/workspaceContext";
 
 function okResponse(result: unknown): Pick<Response, "ok" | "json"> {
@@ -16,6 +18,13 @@ function okResponse(result: unknown): Pick<Response, "ok" | "json"> {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("3A compares normalized scope/id, ignores names and permits unknown", () => {
+  const a = { scope: "team" as const, id: " a ", name: "Old" };
+  expect(sameWorkspace(a, { ...a, id: "a", name: "New" })).toBe(true);
+  expect(workspaceMismatch(a, { scope: "personal", id: null, name: null })).toBe(true);
+  expect(workspaceMismatch(a, { scope: "unknown", id: null, name: null })).toBe(false);
+});
 
 describe("workspace context", () => {
   it("팀과 개인 컨텍스트를 구분하고 CLI 선택값을 초기값으로 사용한다", () => {

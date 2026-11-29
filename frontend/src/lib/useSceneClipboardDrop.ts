@@ -25,7 +25,8 @@ import { uid, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
 import type { useCanvasSession } from "../features/canvas/api";
 import { assetIdentityForProject, type AssetImportTarget } from "../shared/contracts/assets";
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
-import { registerCanvasMemory } from "./popupWindows";
+import { beginSceneWork, bringSceneForward, canvasSceneTarget, ownsScene, registerCanvasMemory } from "./popupWindows";
+import { getAccountNamespace } from "./accountScope";
 
 type ClipboardDocument = Pick<ReturnType<typeof useCanvasSession>, "target" | "addReferences" | "pasteNodes">;
 
@@ -88,15 +89,21 @@ let sceneClipboardSnapshot: SceneClipboard | null = null;
 // 사용자가 그 사이 외부에서 다른 것을 복사한 것이므로 옛 노드 스냅샷을 붙이지 않는다.
 // null = 표식 기록 실패(클립보드 권한 등) — 그땐 기존 이미지 지문 휴리스틱만 쓴다.
 let sceneClipboardMarker: string | null = null;
+const returnedClipboards = new Map<string, SceneClipboard>();
+export function sceneClipboardForMarker(marker: string): SceneClipboard | null {
+  return marker && marker === sceneClipboardMarker ? sceneClipboardSnapshot : returnedClipboards.get(marker) ?? null;
+}
 // 휠 클릭으로 띄운 캔버스 창과 메인 창이 복사한 노드를 주고받는다(lib/popupWindows — 켤 때 받고 닫을 때 돌려준다). 표식도 함께 —
 //  시스템 클립보드는 두 창이 같이 쓰므로, 받은 창에서도 '그 사이 다른 것을 복사했나' 판정이 그대로 맞는다.
 registerCanvasMemory("sceneClipboard", {
-  save: () => ({ snapshot: sceneClipboardSnapshot, marker: sceneClipboardMarker }),
+  save: () => ({ account: getAccountNamespace(), snapshot: sceneClipboardSnapshot, marker: sceneClipboardMarker, candidates: [...returnedClipboards] }),
   load: (value) => {
-    const handed = value as { snapshot?: SceneClipboard | null; marker?: unknown } | null;
-    if (!handed || !Array.isArray(handed.snapshot?.cards)) return; // 저쪽에서 복사한 것이 없다 — 이 창의 것을 둔다
-    sceneClipboardSnapshot = handed.snapshot ?? null;
-    sceneClipboardMarker = typeof handed.marker === "string" ? handed.marker : null;
+    const handed = value as { account?: string; snapshot?: SceneClipboard | null; marker?: unknown; candidates?: unknown } | null;
+    if (!handed || handed.account !== getAccountNamespace()) return;
+    if (typeof handed.marker === "string" && handed.marker && Array.isArray(handed.snapshot?.cards)) returnedClipboards.set(handed.marker, handed.snapshot!);
+    if (Array.isArray(handed.candidates)) for (const item of handed.candidates) {
+      if (Array.isArray(item) && typeof item[0] === "string" && item[0] && Array.isArray(item[1]?.cards)) returnedClipboards.set(item[0], item[1]);
+    }
   },
 });
 
@@ -227,6 +234,8 @@ export function useSceneClipboardDrop(
       };
       if (!accepted.length) return tell();
       const sceneId = sceneAtDrop ?? optionsRef.current.sceneIdRef.current;
+      const release = beginSceneWork(canvasSceneTarget(sceneId));
+      if (!release) { flashMsg("이 씬의 창에서 파일을 넣어 주세요."); return; }
       const pendingId = uid();
       pendingOpsRef.current!.add({ id: pendingId, sceneId, x: centerX, y: centerY, count: accepted.length, names: accepted.map((file) => file.name), error: null });
       try {
@@ -241,7 +250,7 @@ export function useSceneClipboardDrop(
         if (items.length) {
           if (!aliveRef.current) {
             switched = `${items.length}개 파일을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.`;
-          } else if (optionsRef.current.document.target === documentAtDrop.target && optionsRef.current.sceneIdRef.current === sceneId) {
+          } else if (ownsScene(canvasSceneTarget(sceneId)) && optionsRef.current.document.target === documentAtDrop.target && optionsRef.current.sceneIdRef.current === sceneId) {
             const refs = items.map((item) => ({ ...assetItemToRef(item), origin: "upload" as const }));
             if (addReferenceCards(refs, centerX, centerY, undefined, documentAtDrop))
               optionsRef.current.onLocalRefsAdded?.(refs.map((ref) => ref.file_path));
@@ -257,7 +266,7 @@ export function useSceneClipboardDrop(
         // 알린다(조작 규칙 41) — 전엔 콘솔에만 남아, 놓은 파일이 들어오는 중인지·못 쓰는 파일인지·실패했는지 화면으로는 알 수 없었다
         pendingOpsRef.current!.patch(pendingId, { error: IMPORT_FAILED }); // 자리 표시가 빨갛게 남는다(✕ 로 치움) — 토스트는 곧 사라지므로
         flashMsg("파일을 캔버스에 넣지 못했습니다 — 다시 놓아 주세요.");
-      }
+      } finally { release(); }
     },
     [addReferenceCards],
   );
@@ -325,6 +334,7 @@ export function useSceneClipboardDrop(
       event.stopPropagation();
       const current = optionsRef.current;
       if (current.frozenRef.current) return;
+      if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 씬의 창에서 넣어 주세요."); return; }
       if (current.isViewMode?.()) {
         current.onViewRefuse?.();
         return;
@@ -400,6 +410,7 @@ export function useSceneClipboardDrop(
   }, []);
 
   const pasteCopiedNodes = useCallback((documentAtStart = optionsRef.current.document): boolean => {
+    if (!ownsScene(canvasSceneTarget(optionsRef.current.sceneIdRef.current))) return false;
     const clipboard = clipboardRef.current;
     if (!clipboard?.cards.length) return false;
     const current = optionsRef.current;
@@ -433,6 +444,7 @@ export function useSceneClipboardDrop(
       if (isTextEntryTarget(event.target)) return;
       if (backgroundKeysBlocked() || gridWindowOpen()) return; // 위에 뜬 창·메뉴의 붙여넣기 — 가려진 보드에 붙이지 않는다
       if (optionsRef.current.frozenRef.current) return; // 씬을 바꾸는 틈 — 화면은 아직 떠난 씬이다
+      if (!ownsScene(canvasSceneTarget(optionsRef.current.sceneIdRef.current))) return;
       if (optionsRef.current.isViewMode?.()) {
         event.preventDefault();
         optionsRef.current.onViewRefuse?.();
@@ -455,6 +467,9 @@ export function useSceneClipboardDrop(
         return;
       }
       const imageKey = image ? `${image.size}:${image.type}` : null;
+      const marker = event.clipboardData?.getData("text/plain") || "";
+      const candidate = sceneClipboardForMarker(marker);
+      if (candidate) { clipboardRef.current = candidate; sceneClipboardMarker = marker; sceneClipboardSnapshot = candidate; }
       const clipboard = clipboardRef.current;
       // 표식을 클립보드에 써 넣은 뒤라면, 지금 클립보드의 그림은 **그 뒤에 밖에서 새로 복사한 것**이다 — 방금 붙인 그림과 같아도 그림이다.
       //  (전엔 같은 그림을 두 번 붙이면 두 번째에 예전에 복사해 둔 노드가 붙었다.) 표식을 못 쓴 환경만 '방금 붙인 그림과 같은가'로 가린다.
@@ -499,6 +514,8 @@ export function useSceneClipboardDrop(
         }
 
         const sceneId = current.sceneIdRef.current;
+        const release = beginSceneWork(canvasSceneTarget(sceneId));
+        if (!release) return;
         const documentAtPaste = current.document;
         const pendingId = uid();
         pendingOpsRef.current!.add({ id: pendingId, sceneId, x: centerX, y: centerY, count: 1, names: ["붙여 넣은 그림"], error: null });
@@ -511,7 +528,7 @@ export function useSceneClipboardDrop(
             if (!isOperationContextCurrent(operation)) return;
             if (!aliveRef.current) {
               flashMsg("붙여 넣은 그림을 가져왔지만, 그사이 캔버스를 떠나 넣지 않았습니다 — Assets 에서 끌어 넣으세요.");
-            } else if (optionsRef.current.document.target === documentAtPaste.target && optionsRef.current.sceneIdRef.current === sceneId) {
+            } else if (ownsScene(canvasSceneTarget(sceneId)) && optionsRef.current.document.target === documentAtPaste.target && optionsRef.current.sceneIdRef.current === sceneId) {
               const ref = {
                 ...assetItemToRef({
                   ...result,
@@ -540,7 +557,7 @@ export function useSceneClipboardDrop(
             console.warn("[scene] 캡쳐 붙여넣기 실패", error);
             pendingOpsRef.current!.patch(pendingId, { error: IMPORT_FAILED });
             flashMsg("붙여 넣은 그림을 캔버스에 넣지 못했습니다 — 다시 붙여 넣어 주세요.");
-          });
+          }).finally(release);
         return;
       }
 
@@ -565,7 +582,7 @@ export function useSceneClipboardDrop(
       }
       if (optionsRef.current.frozenRef.current) return; // 씬을 바꾸는 틈 — 예약(0.18초 뒤의 폴백)도 걸지 않는다
       if (optionsRef.current.isViewMode?.()) return; // 보기 모드 — 거절 안내는 뒤따르는 paste 가 한 번 한다
-      if (!scenePasteShortcut(event, clipboardRef.current?.cards.length || 0)) return;
+      if (!ownsScene(canvasSceneTarget(optionsRef.current.sceneIdRef.current)) || !scenePasteShortcut(event, clipboardRef.current?.cards.length || returnedClipboards.size)) return;
       // 직전 폴백 직후 사용자가 빠르게 Ctrl+V를 한 번 더 누른 것은 새로운 명령이다. 뒤늦게 도착한
       // 이전 paste 이벤트와 구분할 수 있도록 새 keydown에서 중복 방지 표식을 해제한다.
       fallbackPasteAtRef.current = 0;
@@ -579,16 +596,18 @@ export function useSceneClipboardDrop(
       const documentAtKey = optionsRef.current.document;
       // 예약한 뒤(0.18초)·클립보드를 읽은 뒤에 창이 떴거나 씬이 바뀌었으면 붙이지 않는다 — 그 키는 이미 지나간 화면의 것이다.
       //  보드가 내려갔어도(캔버스를 떠남) 같다 — 이미 시작한 클립보드 읽기는 타이머를 지워도 끝까지 간다(Codex 코드 리뷰).
-      const stale = () => !aliveRef.current || backgroundKeysBlocked() || gridWindowOpen() || optionsRef.current.document.target !== documentAtKey.target || optionsRef.current.sceneIdRef.current !== sceneAtKey;
+      const stale = () => !aliveRef.current || !ownsScene(canvasSceneTarget(sceneAtKey)) || backgroundKeysBlocked() || gridWindowOpen() || optionsRef.current.document.target !== documentAtKey.target || optionsRef.current.sceneIdRef.current !== sceneAtKey;
       pasteFallbackTimerRef.current = window.setTimeout(() => {
         pasteFallbackTimerRef.current = null;
         void (async () => {
           if (stale()) return;
           // 폴백도 표식을 검사한다(검증 P3) — 노드 복사 후 외부에서 다른 것을 복사했다면
           // 옛 노드 스냅샷을 붙이면 안 된다. readText 미지원/권한 거부면 기존 동작 유지.
-          if (sceneClipboardMarker) {
+          if (sceneClipboardMarker || returnedClipboards.size) {
             try {
               const text = await navigator.clipboard?.readText?.();
+              const candidate = text ? sceneClipboardForMarker(text) : null;
+              if (text && candidate) { clipboardRef.current = candidate; sceneClipboardMarker = text; sceneClipboardSnapshot = candidate; }
               if (text && text !== sceneClipboardMarker) return;
             } catch {
               /* 권한 없음 — 표식 검사 생략(폴백은 최후 수단) */

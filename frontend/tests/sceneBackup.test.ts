@@ -704,6 +704,22 @@ describe("sceneBackup (DB 미러·복구)", { timeout: 20_000 }, () => {
     expect(putBody(puts()[1]).deleted_ids).toEqual(["s1"]);
   });
 
+  it("Comfy 안쪽 자리는 백업 요청의 원문과 새 저장소 복구 뒤에도 그대로다", async () => {
+    const layout = { v: 1, contentKey: "layout-key", source: "comfyui", nodes: { "1": { x: -20, y: 300, w: 400, h: 200, collapsed: true } },
+      groups: [{ title: "group", x: -100, y: 0, w: 1000, h: 600, color: "#123" }] };
+    const original = { id: "layout", name: "자리", cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+      comfyCfg: { content: '{"1":{"class_type":"A"}}', insideLayout: layout } }], edges: [], created_at: 1 };
+    const first = await boot(); first.scenes.saveScenes(null, [original as never]); await first.settle();
+    await first.backup.initSceneBackup(); await vi.advanceTimersByTimeAsync(2500);
+    const upsert = putBody(puts()[0]).upserts.find((item: { id: string }) => item.id === "layout");
+    expect(JSON.parse(upsert.data).cards[0].comfyCfg.insideLayout).toEqual(layout);
+    vi.clearAllTimers(); calls = []; mem.clear(); localStorage.setItem("ch.activeAccount", `user${acctSeq}@test`);
+    const items = [{ id: "layout", data: upsert.data, data_hash: sha256Js(new TextEncoder().encode(upsert.data)) }];
+    getFull = () => Promise.resolve({ items }); getMeta = () => Promise.resolve({ items });
+    const second = await boot(); expect(await second.backup.initSceneBackup()).toBe(true); await second.settle();
+    expect(second.scenes.listPersistedScenes(null)[0].cards[0].comfyCfg?.insideLayout).toEqual(layout);
+  });
+
   it("복구 — 버킷 키가 없으면 DB 전체를 복원하고, 직후 sync 에코(재업로드)가 없다", async () => {
     const items = [
       { id: "a", data: sceneJson("a"), data_hash: "x" },

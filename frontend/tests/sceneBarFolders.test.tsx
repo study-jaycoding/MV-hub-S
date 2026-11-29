@@ -48,16 +48,21 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-const pointer = (type: string, target: EventTarget, init: MouseEventInit) => {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init });
-  Object.defineProperty(event, "pointerId", { value: 1 });
-  Object.defineProperty(event, "isPrimary", { value: true });
+let transfer: DataTransfer;
+const sendDrag = (type: string, target: EventTarget, init: MouseEventInit) => {
+  if (type === "dragstart") {
+    const values = new Map<string, string>();
+    transfer = { types: [], effectAllowed: "uninitialized", dropEffect: "none", setDragImage: vi.fn(),
+      setData: (key, value) => { values.set(key, value); (transfer.types as string[]).push(key); }, getData: key => values.get(key) ?? "" } as unknown as DataTransfer;
+  }
+  const event = Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, ...init }), { dataTransfer: transfer });
   act(() => { target.dispatchEvent(event); });
+  if (type === "drop") act(() => target.dispatchEvent(Object.assign(new MouseEvent("dragend", { bubbles: true, ...init }), { dataTransfer: transfer })));
 };
 const drag = (target: Element, from: [number, number], to: [number, number]) => {
-  pointer("pointerdown", target, { clientX: from[0], clientY: from[1] });
-  pointer("pointermove", target, { clientX: to[0], clientY: to[1], buttons: 1 });
-  pointer("pointerup", target, { clientX: to[0], clientY: to[1] });
+  sendDrag("dragstart", target, { clientX: from[0], clientY: from[1] });
+  sendDrag("dragover", target, { clientX: to[0], clientY: to[1] });
+  sendDrag("drop", target, { clientX: to[0], clientY: to[1] });
 };
 const contextMenu = (target: Element) => act(() => {
   target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 40 }));
@@ -104,11 +109,11 @@ it("폴더 추가 = 줄 맨 끝에 빈 폴더, 이름이 골라진 채 열린다
 
 it("탭을 폴더 가운데에 놓으면 그 폴더 마지막 탭 뒤로 넣는다 · 폴더 가장자리는 지금처럼 순서만 바꾼다", () => {
   mount([scene("s1"), scene("s2", F), scene("s3"), scene("s4")], "s1"); // 줄: s1 | 폴더(s2) | s3 | s4
-  pointer("pointerdown", tab("s4")!, { clientX: 350, clientY: 15 });
-  pointer("pointermove", tab("s4")!, { clientX: 150, clientY: 15, buttons: 1 });
+  sendDrag("dragstart", tab("s4")!, { clientX: 350, clientY: 15 });
+  sendDrag("dragover", tab("s4")!, { clientX: 150, clientY: 15, buttons: 1 });
   expect(folderChip()!.classList.contains("drop")).toBe(true);
   expect(host.querySelector(".scene-drop-line")).toBeNull();
-  pointer("pointerup", tab("s4")!, { clientX: 150, clientY: 15 });
+  sendDrag("drop", tab("s4")!, { clientX: 150, clientY: 15 });
   expect(onTabFolder).toHaveBeenCalledExactlyOnceWith({ type: "put", id: "s4", folder: F, beforeId: "s3" });
   expect(onReorder).not.toHaveBeenCalled();
 
@@ -175,11 +180,11 @@ it("폴더 밖 탭을 골라도 그 폴더에서 마지막으로 연 탭은 폴�
 
 it("덩어리 안(폴더 칸과 보는 탭 사이)에는 삽입선을 긋지 않는다 — 다른 탭을 거기 놓으면 덩어리 뒤로", () => {
   mount([scene("s1"), scene("s2", F), scene("s3"), scene("s4")], "s2"); // 줄: s1 | [폴더 s2] | s3 | s4
-  pointer("pointerdown", tab("s4")!, { clientX: 450, clientY: 15 });
-  pointer("pointermove", tab("s4")!, { clientX: 210, clientY: 15, buttons: 1 }); // 보는 탭 s2 왼쪽 반
+  sendDrag("dragstart", tab("s4")!, { clientX: 450, clientY: 15 });
+  sendDrag("dragover", tab("s4")!, { clientX: 210, clientY: 15, buttons: 1 }); // 보는 탭 s2 왼쪽 반
   expect(host.querySelector(".scene-tab-folder-join .scene-drop-line")).toBeNull();
   expect(host.querySelector(".scene-drop-line")?.nextElementSibling?.getAttribute("data-scene-tab")).toBe("s3");
-  pointer("pointerup", tab("s4")!, { clientX: 210, clientY: 15 });
+  sendDrag("drop", tab("s4")!, { clientX: 210, clientY: 15 });
   expect(onReorder).toHaveBeenCalledExactlyOnceWith({ id: "s4", beforeId: "s3" });
 });
 
@@ -191,18 +196,18 @@ it("폴더 목록 안에서 위아래로 끌면 폴더 안 순서(order) · 삽�
     menuItems().forEach((el, index) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect(100, 40 + index * 30, 180, 30)));
   };
   openList();
-  pointer("pointerdown", itemNamed("s4")!, { clientX: 150, clientY: 115 });
-  pointer("pointermove", itemNamed("s4")!, { clientX: 150, clientY: 45, buttons: 1 }); // s2 줄 위쪽 반
+  sendDrag("dragstart", itemNamed("s4")!, { clientX: 150, clientY: 115 });
+  sendDrag("dragover", itemNamed("s4")!, { clientX: 150, clientY: 45, buttons: 1 }); // s2 줄 위쪽 반
   expect(itemNamed("s2")!.classList.contains("drop-before")).toBe(true);
   expect(host.querySelector(".scene-drop-line")).toBeNull(); // 탭 줄 삽입선은 아니다
-  pointer("pointerup", itemNamed("s4")!, { clientX: 150, clientY: 45 });
+  sendDrag("drop", itemNamed("s4")!, { clientX: 150, clientY: 45 });
   expect(onTabFolder).toHaveBeenCalledExactlyOnceWith({ type: "order", folderId: "F", id: "s4", beforeId: "s2" });
   expect(menuItems().map((el) => el.textContent)).toEqual(["s2", "s3", "s4"]); // 순서를 바꾼 뒤에도 목록은 열린 채(Jay)
 
-  pointer("pointerdown", itemNamed("s2")!, { clientX: 150, clientY: 55 });
-  pointer("pointermove", itemNamed("s2")!, { clientX: 150, clientY: 128, buttons: 1 }); // s4 줄 아래쪽 반
+  sendDrag("dragstart", itemNamed("s2")!, { clientX: 150, clientY: 55 });
+  sendDrag("dragover", itemNamed("s2")!, { clientX: 150, clientY: 128, buttons: 1 }); // s4 줄 아래쪽 반
   expect(itemNamed("s4")!.classList.contains("drop-after")).toBe(true);
-  pointer("pointerup", itemNamed("s2")!, { clientX: 150, clientY: 128 });
+  sendDrag("drop", itemNamed("s2")!, { clientX: 150, clientY: 128 });
   expect(onTabFolder).toHaveBeenLastCalledWith({ type: "order", folderId: "F", id: "s2", beforeId: null });
   expect(menuItems()).toHaveLength(3);
 });

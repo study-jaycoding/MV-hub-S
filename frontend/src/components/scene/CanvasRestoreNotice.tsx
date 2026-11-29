@@ -7,7 +7,7 @@ import { getAccountNamespace } from "../../lib/accountScope";
 import { flashMsg } from "../../lib/flash";
 import { hubHasFeature, subscribeHubFeatures } from "../../lib/hubFeatures";
 import { useModalFocus } from "../../lib/keyGate";
-import { isCanvasFloating, isCanvasWindow } from "../../lib/popupWindows";
+import { getSceneWindows, ownsTabList, isCanvasWindow } from "../../lib/popupWindows";
 import { downloadNotebookArchive, importSceneArchiveText, restoreArchiveRows, restoreArchiveText, type RestoreRow } from "../../lib/sceneArchive";
 import { dismissNotebookStarted, getNotebookStartNotice, readRestoreArchives, SCENE_WRITER_FEATURE, subscribeNotebookStartNotice, subscribeRestoreArchived, type RestoreArchive } from "../../lib/sceneNotebook";
 import { subscribeSceneStoreExternal, subscribeSceneStoreStale } from "../../lib/sceneStore";
@@ -36,7 +36,7 @@ export function markSeen(account: string, ids: string[], existing: string[]): vo
 export const selectable = (row: RestoreRow) => row.state === "differs" || row.state === "absent";
 const rowKey = (row: RestoreRow) => `${row.archiveId}|${row.bucket}|${row.scene.id}`;
 
-const writable = () => !isCanvasFloating() && !BLOCKED_WRITER.includes(getSceneWriterView().mode);
+const writable = () => ownsTabList() && !getSceneWindows().length && !BLOCKED_WRITER.includes(getSceneWriterView().mode);
 
 /** 고른 행을 되살린다. 확인은 가져오기 호출 바로 앞에서, 사이에 기다림 없이. 반환 = 결과 문구(로컬·허브를 나눈다).
  *  저장 뒤 계정이 바뀌어 던지면 가져오기 함수가 같은 ID 로 들어간 씬의 카드 소속을 시작 계정 대기열에 넣어 둔다(sceneArchive). */

@@ -71,7 +71,11 @@ import {
   computeBridgeEdges,
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
-  comfyTextDriveKeys,
+  comfyTextKeys,
+  comfyBound,
+  comfyInputPorts,
+  comfyPortDelta,
+  comfyConnectionReason,
   buildEdgeGeometry,
   buildWireTraceGeometry,
   edgeBoxOutside,
@@ -85,7 +89,7 @@ import {
   resolveEdgeRoles,
   resolvePortEdges,
 } from "../../lib/sceneEdges";
-import { arrangeNodes } from "../../lib/sceneLayout";
+import { alignNodes, alignWayOf, arrangeNodes, type AlignWay } from "../../lib/sceneLayout";
 import {
   GROUP_HEADER_HEIGHT,
   deriveGroupViews,
@@ -114,15 +118,20 @@ import {
   type SaveComfyOptions,
   type SaveComfyResult,
 } from "../../lib/useSceneComfyExecution";
-import { useT } from "../../lib/i18n";
-import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project } from "../../types";
+import { getLang, useT } from "../../lib/i18n";
+import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
+import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
 import { SceneMinimap } from "./SceneMinimap";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
-import { comfyApi } from "../../lib/comfyApi";
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
+import { ComfyInsideView } from "./ComfyInsideView";
+import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
+import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
+import { comfyMediaAssignment, driveTextParams, sameComfyParamValues } from "../../lib/sceneComfyInputs";
 import {
   isRecentlyDone,
   observeStatus,
@@ -175,7 +184,8 @@ import {
 } from "../../lib/canvasDetached";
 import type { SceneModelCfg } from "../../lib/scenes";
 import { canvasHandoffSelection, markCanvasHandoffSelectionUsed, onCanvasMemoryReturn, type CanvasSelection } from "../../lib/popupWindows";
-import { modelNodeImageRefCount, modelNodeRefSummary, svgReferenceConflicts, type SceneGenerationAssignment } from "../../lib/sceneGenerationInputs";
+import { collectSceneGenerationCardInput, modelNodeImageRefCount, modelNodeRefSummary, resolveSceneGenerationModel, svgReferenceConflicts, type SceneGenerationAssignment } from "../../lib/sceneGenerationInputs";
+import { referenceOverLimit } from "../../lib/spotlightPromptConfig";
 import { ViewTimeline, type TimelineClip } from "./ViewTimeline";
 import { displayThumb, thumbOf } from "../../lib/media";
 import { planAutoConnections } from "../../lib/sceneAutoConnect";
@@ -202,6 +212,7 @@ import {
 import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelLeft, type SceneCullItems, type SceneViewRect } from "../../lib/sceneViewport";
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
+const EMPTY_COMFY_METADATA: ComfyMetadata = {};
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
 // CULL_ENABLED=false 면 완전 무동작(rAF·setState·ResizeObserver 없음, renderCards===visibleCards).
 // Phase 1: 켜되 마진 넉넉(먼 카드만 언마운트) — 문제 시 이 값만 false 로 되돌리면 즉시 원복.
@@ -228,10 +239,11 @@ const laneSlots = (card: SceneCard): ScenePortLane[] =>
   card.kind === "generation"
     ? ["model", "ref", "text", "set"]
     : card.kind === "comfy" &&
-        comfyTextDriveKeys(card.comfyCfg?.params, card.comfyCfg?.content).size > 0
+        comfyTextKeys(card.comfyCfg).size > 0
       ? ["ref", "text"]
       : ["ref"];
 const laneDelta = (lane: ScenePortLane, card: SceneCard) => {
+  if (card.kind === "comfy" && lane === "set") return comfyPortDelta(card, "$set");
   const slots = laneSlots(card);
   const n = slots.length;
   if (n <= 1) return 0;
@@ -391,6 +403,7 @@ type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fa
 
 interface Props {
   scene: Scene;
+  workspaceContext?: WorkspaceContext;
   comfyDocument?: CanvasDocumentPort;
   authKey?: string;
   authReady?: boolean;
@@ -544,6 +557,7 @@ interface Props {
 
 export function SceneBoard({
   scene,
+  workspaceContext,
   comfyDocument,
   authKey = "",
   authReady = true,
@@ -619,6 +633,7 @@ export function SceneBoard({
   escBlocked = false,
 }: Props) {
   const t = useT(); // 언어(한/영) — View 노드 헤더 등 라벨 치환. 언어 변경 시 즉시 리렌더.
+  const lang = getLang(); // t 는 늘 같은 함수라 기억 조건이 못 본다 — 그림판(gpuModel)이 번역 글자를 구워 두므로 언어 값을 조건에 넣는다(Codex 묶음 검토 01a21695)
   // 최초 마운트에도 박제된 running 을 치유해 시작(effect 전 첫 페인트에 '생성중' 잔상 방지).
   const [cards, setCardsNow] = useState<SceneCard[]>(() => settleComfyRunning(scene.cards, comfyRunningIn(getAccountNamespace(), scene.id)));
   const sceneIdRef = useRef(scene.id);
@@ -745,6 +760,106 @@ export function SceneBoard({
   nodePickerRef.current = nodePicker; // 열림여부(truthy) + 생성 좌표(cx/cy) 둘 다 여기서 참조
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
+  const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
+  const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
+  const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
+  const metadataScope = comfyMetadataScope();
+  const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
+  const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
+  const metadataContentList = useRef({ contents: [] as string[], revision: 0 });
+  if (metadataContents.length !== metadataContentList.current.contents.length
+    || metadataContents.some((content, index) => content !== metadataContentList.current.contents[index]))
+    metadataContentList.current = { contents: metadataContents, revision: metadataContentList.current.revision + 1 };
+  const metadataContentsKey = metadataContentList.current.revision;
+  useEffect(() => {
+    metadataRequests.current.clear();
+    for (const content of metadataContentList.current.contents) if (!comfyMetadataFor(content)) {
+      const promise = comfyApi.parse(content);
+      metadataRequests.current.set(content, promise);
+      void promise.catch(() => {}).finally(() => {
+        if (metadataRequests.current.get(content) === promise) metadataRequests.current.delete(content);
+      });
+    }
+  }, [metadataContentsKey, metadataScope]);
+  const displayCfgs = useRef(new WeakMap<NonNullable<SceneCard['comfyCfg']>, NonNullable<SceneCard['comfyCfg']>>());
+  const displayCardsById = useMemo(() => new Map(cards.map(card => {
+    const id = card.id;
+    const cfg = card.comfyCfg;
+    if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
+    const metadata = comfyDisplayMetadataFor(cfg.content);
+    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, cards, edges, refParents, undefined, metadata);
+    if (sameComfyParamValues(cfg.paramValues, paramValues)) return [id, card] as const;
+    let displayCfg = displayCfgs.current.get(cfg);
+    if (!displayCfg || !sameComfyParamValues(displayCfg.paramValues, paramValues)) {
+      displayCfg = { ...cfg, paramValues };
+      displayCfgs.current.set(cfg, displayCfg);
+    }
+    return [id, { ...card, comfyCfg: displayCfg }] as const;
+  })), [cards, edges, refParents, metadataRevision, displayRevision, metadataScope]);
+  const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
+  const insideInputRef = useRef<(() => void) | null>(null);
+  const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
+    ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
+  const insideContent = insideCard?.comfyCfg?.content;
+  const insideDisplayMetadata = useMemo(() => comfyDisplayMetadataFor(insideContent), [insideContent, metadataRevision, displayRevision, metadataScope]);
+  const insideDrivenCache = useRef<Record<string, string | number | boolean>>({});
+  const insideDrivenValues = useMemo(() => {
+    if (!insideCard) return undefined;
+    const cfg = insideCard.comfyCfg;
+    const values = displayCardsById.get(insideCard.id)?.comfyCfg?.paramValues ?? {};
+    const ports = comfyInputPorts(cfg, insideDisplayMetadata);
+    const driven = comfyBound(cfg) ? Object.fromEntries(resolvePortEdges(displayCardsById, edges, true, comfyDisplayMetadataFor)
+      .filter(edge => edge.to === insideCard.id && ports.some(port => port.type === 'text' && port.enabled !== false && port.key === edge.comfyInput))
+      .map(edge => [edge.comfyInput!, values[edge.comfyInput!] ?? '']))
+      : driveTextParams(insideCard.id, {}, cfg?.params, cards, edges, refParents, undefined, insideDisplayMetadata);
+    if (sameComfyParamValues(insideDrivenCache.current, driven)) return insideDrivenCache.current;
+    insideDrivenCache.current = driven;
+    return driven;
+  }, [insideCard, cards, edges, refParents, insideDisplayMetadata, displayCardsById]);
+  // 안쪽 늘어나는 묶음이 밖에서 이은 만큼 칸을 보이게(Jay 11-27 '컨피처럼') — 실행 배정과 같은 칸 이름 → 들어갈 미디어 이름. 보기 전용.
+  const insideAssignedCache = useRef(new Map<string, string>());
+  const insideAssigned = useMemo(() => {
+    if (!insideCard) return undefined;
+    const assigned = new Map<string, string>();
+    const effectiveCards = cards.map(item => displayCardsById.get(item.id) ?? item);
+    for (const row of comfyMediaAssignment(insideCard.id, effectiveCards, edges, genData, undefined, false, insideDisplayMetadata).rows)
+      if (row.group && row.mode === "자동" && row.item) assigned.set(row.key, row.item.label || row.item.name);
+    const previous = insideAssignedCache.current;
+    if (assigned.size === previous.size && [...assigned].every(([key, value]) => previous.get(key) === value)) return previous;
+    insideAssignedCache.current = assigned;
+    return assigned;
+  }, [insideCard, cards, edges, genData, displayCardsById, insideDisplayMetadata]);
+  const insideRequest = useMemo(() => insideCard && insideContent
+    ? { sceneId: scene.id, cardId: insideCard.id, content: insideContent } : null,
+  [scene.id, insideCard?.id, insideContent, metadataScope]);
+  const insideRequestRef = useRef(insideRequest);
+  insideRequestRef.current = insideRequest;
+  const insideSeq = useRef(0);
+  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[] } | null>(null);
+  useEffect(() => {
+    if (comfyInside && !insideCard) setComfyInside(null);
+  }, [comfyInside, insideCard]);
+  useEffect(() => {
+    const request = insideRequest;
+    setInsideLayoutNotice("");
+    const seq = ++insideSeq.current;
+    if (!request) return;
+    void (metadataRequests.current.get(request.content) ?? comfyApi.parse(request.content)).then((result) => {
+      if (insideRequestRef.current === request && insideSeq.current === seq) {
+        cacheComfyDisplayMetadata(request.content, result);
+        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
+      }
+    }).catch(error => {
+      if ((error as { name?: string } | null)?.name === 'AbortError') return;
+      // 메타 조회가 실패해도 API JSON 그래프는 그대로 보이고, 점은 칸 이름 그대로 켤 수 있다.
+      if (insideRequestRef.current === request && insideSeq.current === seq) {
+        cacheComfyDisplayMetadata(request.content, { node_metadata: {} });
+        setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, candidates: [] });
+      }
+    });
+    return () => { insideSeq.current += 1; };
+  }, [insideRequest]);
+  const enterComfy = (cardId: string) => setComfyInside({ sceneId: scene.id, cardId });
   // 리스트 더블클릭 → 텍스트 노드처럼 카드 안에서 키워 순서 바꾸기(Jay 2026-11-11, ListCard expanded)
   const [listPop, setListPop] = useState<{ id: string } | null>(null);
   const [viewTextModal, setViewTextModal] = useState<string[] | null>(null); // View 텍스트 보기 모달 내용
@@ -936,6 +1051,9 @@ export function SceneBoard({
   const [cutHeld, setCutHeld] = useState(false); // Y 키를 누르고 있는 중
   const [cutStroke, setCutStroke] = useState<{ x: number; y: number }[] | null>(null); // 드래그 궤적(캔버스 좌표)
   const [edgesToCut, setEdgesToCut] = useState<Set<string>>(new Set()); // 끊을 예정(빨강) 연결 id
+  // 줄 맞추기 — 후디니식(Jay 11-26): A 를 누르고 있는 동안 왼쪽 끌기 = 고른 카드를 끄는 방향으로 한 줄(lib/sceneLayout alignNodes)
+  const [alignHeld, setAlignHeld] = useState(false);
+  const [alignGhost, setAlignGhost] = useState<{ id: string; x: number; y: number; w: number; h: number }[] | null>(null); // 놓일 자리(캔버스 좌표)
   // 순서변경 드래그 — 삽입 위치 흰 선(화면좌표·fixed) + 잡고 있는 항목(흐리게)
   const [reorderLine, setReorderLine] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [reorderFrom, setReorderFrom] = useState<string | null>(null);
@@ -1039,7 +1157,7 @@ export function SceneBoard({
     sceneId: cardsSceneId,
     unsupported: gpuUnsupported,
     cameraSource,
-    busy: !!(editTextId || draggingIds.length || tempWire || cutHeld || cardMenu || nodePicker || modelModalId || comfyModalId || listPop
+    busy: !!(editTextId || draggingIds.length || tempWire || cutHeld || alignHeld || cardMenu || nodePicker || modelModalId || comfyModalId || listPop
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
   const gpuView = gpu.mode.phase === "gpu";
@@ -1239,6 +1357,8 @@ export function SceneBoard({
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
   const canvasSession = useCanvasSession({
     layerMoveRef,
+    beforeFlush: () => insideInputRef.current?.(),
+    onComfyLayoutError: (message) => { flashMsg(message); setInsideLayoutNotice(message); },
     generationDataRef: genDataRef,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     sourceScene: scene,
@@ -1643,7 +1763,7 @@ export function SceneBoard({
 
   // ── S4: 출력 포트 드래그 → 입력 포트에 놓으면 연결 · 엣지 클릭으로 해제 ──
   // 여러 연결을 한 번에 추가(중복·자기연결 제외). 다중 레퍼런스 일괄 연결·c 자동연결에서 재사용.
-  const addEdges = (pairs: Array<[string, string]>, role?: SceneEdgeRole) => { commitDocument({ type: "connectCards", pairs, role }); };
+  const addEdges = (pairs: Array<[string, string]>, role?: SceneEdgeRole, comfyInput?: string) => { commitDocument({ type: "connectCards", pairs, role, comfyInput }); };
   // 생성 카드에 놓은 칸 — 칸 점 위면 그 점, 아니면 놓은 높이에 가장 가까운 모델·레퍼런스·텍스트 점(세트 칸은 Set 노드 전용).
   //  출력을 아직 못 푸는 INPUT 을 미리 이을 때만 쓰인다(edits 가 그 선에만 붙인다).
   const laneFromDrop = (toCard: SceneCard, el: HTMLElement | null, y: number): SceneEdgeRole => {
@@ -1692,7 +1812,11 @@ export function SceneBoard({
       const role = srcKind === "input" && toCard.kind === "generation"
         ? laneFromDrop(toCard, el, toCanvas(ev.clientX, ev.clientY).y)
         : undefined;
-      if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role);
+      const comfyInput = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+      const source = byId.get(cardId);
+      const reason = source && comfyConnectionReason(source, toCard, byId, edgesRef.current, comfyInput);
+      if (reason) { flashMsg(`✕ ${reason}`); return; }
+      if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role, comfyInput);
     };
     beginDrag(move, up, () => setTempWire(null)); // blur: 유효 드롭 좌표 없음 → 연결 안 만들고 임시선만 제거
   };
@@ -1778,7 +1902,13 @@ export function SceneBoard({
   //  · 그 카드에 **이미 반영된 것(applied)보다 앞선 것만** 버린다 — 나중 것이 읽기·파싱에 실패하면 아직 돌던 앞의 것은 그대로 들어온다.
   //  · 워크플로 창에서 저장한 것도 '반영된 것'이다(아래 onSave) — 그 전에 카드에 놓아 아직 파싱 중인 불러오기가 그것을 덮지 않는다.
   //  · 반영된 순번은 **씬과 카드**로 적는다 — 같은 씬 파일을 두 번 가져오면 카드 id 가 같다(다른 씬의 반영이 이 씬의 불러오기를 버리지 않게).
-  const comfyLoads = useRef({ next: 0, applied: new Map<string, number>() }).current;
+  // applied = API 교체·[P] 저장의 순번 · layoutApplied = 배치 가져오기·안쪽 끌기·자동 배치의 순번 — 앞선 '배치 가져오기'는 둘 다로 막고
+  //  앞서 놓은 API 교체는 배치 쪽 변경이 막지 않는다(1C 독립 리뷰 80911ed4 지적 1·Claude 합의 2차 낮음 1, 11-26).
+  const comfyLoads = useRef({ next: 0, applied: new Map<string, number>(), layoutApplied: new Map<string, number>() }).current;
+  // 가져오기·자동 배치를 실제로 적용했을 때만 그 씬·카드의 값을 올린다 — 그 카드의 안쪽 화면만 한 번 전체 맞춤
+  //  (다른 카드의 가져오기가 지금 보는 카드의 카메라를 맞추지 않게 — Codex 1C 합의 2차 지적, 11-26)
+  const [insideLayoutFits, setInsideLayoutFits] = useState<ReadonlyMap<string, number>>(new Map());
+  const bumpInsideLayoutFit = (key: string) => setInsideLayoutFits((prev) => new Map(prev).set(key, (prev.get(key) ?? 0) + 1));
   const comfyLoadKey = (sceneId: string, cardId: string) => `${sceneId}\n${cardId}`;
   // 워크플로를 읽는 중인 카드(키 = comfyLoadKey) — JSON 을 놓거나 ↻ 를 누른 뒤 응답(Comfy 서버 조회, 최대 30초)까지 카드가 그대로라 또
   //  눌렀다(28회차, Jay 결정). 카드는 덮개를 보이고 ↻·실행을 잠근다(새 파일은 계속 받는다 — 규칙 39). 돌고 있는 수는 ref 로 세고 0↔1 에서만
@@ -1808,18 +1938,42 @@ export function SceneBoard({
     const documentSession = canvasSession;
     const commit = commitDocument;
     const seq = ++comfyLoads.next;
+    const expectedContent = documentSession.snapshot()?.cards.find(card => card.id === cardId)?.comfyCfg?.content;
     const key = comfyLoadKey(sid, cardId);
     const stale = () => canvasTargetRef.current !== target || sceneIdRef.current !== sid
       || !isOperationContextCurrent(comfyOperation)
       || !documentSession.snapshot()?.cards.some(card => card.id === cardId && card.kind === "comfy")
       || (comfyLoads.applied.get(key) ?? 0) > seq;
     if (stale()) return false;
+    if (file.size > COMFY_LAYOUT_FILE_LIMIT) {
+      const message = "20MB를 넘는 파일은 가져올 수 없습니다";
+      flashMsg(message); setInsideLayoutNotice(message);
+      return false;
+    }
     beginComfyBusy(key);
     try {
       const content = await file.text();
       if (stale()) return false;
+      let raw: unknown = null;
+      try { raw = JSON.parse(content); } catch { /* JS 가 못 읽는 API 파일(NaN·Infinity 등)은 예전처럼 서버 /parse 가 판단한다 */ }
+      if (raw && typeof raw === "object" && "nodes" in raw && Array.isArray(raw.nodes)) {
+        if (documentSession.snapshot()?.cards.find(card => card.id === cardId)?.comfyCfg?.content !== expectedContent) return false;
+        if ((comfyLoads.layoutApplied.get(key) ?? 0) > seq) return false; // 그사이 끌기·자동 배치가 반영됐다
+        const metadata = insideMeta?.request === insideRequest && insideRequest?.cardId === cardId && insideRequest.content === expectedContent
+          ? insideMeta.metadata : EMPTY_COMFY_METADATA;
+        const result = importComfyUILayout(raw, expectedContent ?? "", metadata);
+        if (!result.layout) { flashMsg(result.message); setInsideLayoutNotice(result.message); return false; }
+        if (!commit({ type: "importComfyLayout", cardId, expectedContent: expectedContent!, layout: result.layout })) return false;
+        // 배치만 바꿨다 — 배치 전용 순번만 올린다. 앞선 API 교체는 막지 않고, 앞선 배치 가져오기는 위 확인이 막는다(Claude 1C 합의 2차 낮음 1)
+        comfyLoads.layoutApplied.set(key, seq);
+        bumpInsideLayoutFit(key);
+        const message = result.message + " · 배치만 가져왔습니다 — 실행은 API 그대로";
+        flashMsg(message); setInsideLayoutNotice(message);
+        return true;
+      }
       const res = await comfyApi.parse(content, []);
       if (stale()) return false;
+      cacheComfyDisplayMetadata(content, res);
       if (!commit({ type: "replaceComfyWorkflow", cardId, workflow: {
         name: file.name.replace(/\.json$/i, ""), content, nodeCount: res.node_count,
       } })) return false;
@@ -1829,7 +1983,10 @@ export function SceneBoard({
     } catch (reason) {
       // 읽기·파싱 실패 — 기존 워크플로우 그대로 둔다(교체 취소). 그 사실을 알린다(조작 규칙 41): 전엔 아무 반응이 없어, 새 파일이
       //  들어간 줄 알고 옛 워크플로를 실행할 수 있었다. 낡은 불러오기(그사이 다른 것이 반영됐거나 씬을 떠났다)의 실패는 알리지 않는다.
-      if (!stale()) flashMsg(`워크플로를 불러오지 못했습니다 — 카드는 그대로입니다. ${reason instanceof Error ? reason.message : ""}`.trim());
+      if (!stale()) {
+        const message = `워크플로를 불러오지 못했습니다 — 카드는 그대로입니다. ${reason instanceof Error ? reason.message : ""}`.trim();
+        flashMsg(message); setInsideLayoutNotice(message);
+      }
       return false;
     } finally {
       endComfyBusy(key);
@@ -1855,15 +2012,14 @@ export function SceneBoard({
     if (!content) return;
     const sid = sceneIdRef.current;
     const target = canvasTargetRef.current;
-    const commit = commitDocument;
     const key = comfyLoadKey(sid, cardId);
     beginComfyBusy(key);
     try {
-      const res = await comfyApi.parse(content, []);
+      const res = await comfyApi.parse(content, [], true);
       if (canvasTargetRef.current !== target || sceneIdRef.current !== sid || !documentSession.snapshot() || !isOperationContextCurrent(comfyOperation)) return;
       // 다시 읽는 사이에 다른 워크플로로 바뀌었으면 버린다 — 옛 워크플로의 노드 수를 새것에 적고 그 상태를 지웠다(조작 규칙 39)
       if (cardsRef.current.find((c) => c.id === cardId)?.comfyCfg?.content !== content) return;
-      commit({ type: "refreshComfyMetadata", cardId, expectedContent: content, nodeCount: res.node_count });
+      cacheComfyDisplayMetadata(content, res);
     } catch (reason) {
       // 파싱 실패 — 카드는 그대로 둔다. 눌렀는데 아무 일도 없는 것처럼 보이지 않게 알린다(이 씬·이 워크플로를 아직 보고 있을 때만)
       if (canvasTargetRef.current === target && sceneIdRef.current === sid && isOperationContextCurrent(comfyOperation) && documentSession.snapshot()?.cards.find((c) => c.id === cardId)?.comfyCfg?.content === content) {
@@ -1891,6 +2047,11 @@ export function SceneBoard({
     orchestrateRender,
     comfyPlanRunning,
   } = useSceneComfyExecution({
+    workspace: workspaceContext,
+    getSceneWorkspace: () => {
+      const assigned = normalizeSceneWorkspace(scene.workspace);
+      return assigned ? { scope: "team", id: assigned.id, name: assigned.name } : { scope: "unknown", id: null, name: null };
+    },
     canvasDocument: comfyDocument,
     projectId: folderSel?.projectId,
     isDocumentCurrent: () => canvasSession.snapshot() !== undefined && isOperationContextCurrent(comfyOperation),
@@ -2227,6 +2388,7 @@ export function SceneBoard({
           return rect ? toCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2) : { x: 200, y: 200 };
         },
         canEdit: () => !(gpuFlag && !gpuEditRef.current) && !switchingRef.current,
+        insideComfy: () => !!insideCard,
         selectCards: (ids) => setSelected(new Set(ids)),
         selectedCardIds: () => [...selectedRef.current],
       };
@@ -2286,7 +2448,10 @@ export function SceneBoard({
     if (selectedCards.length < 2) return false;
     const cardsById = new Map(cardsRef.current.map((card) => [card.id, card] as const));
     const pairs = planAutoConnections(selectedCards, cardsById, edgesRef.current);
-    if (!pairs.length) return false;
+    if (!pairs.length) {
+      if (selectedCards.some(card => card.kind === "comfy")) flashMsg("Comfy 입력 역할·종류를 확인하세요 — 회색 입력이나 모호한 Prompt에는 자동 연결하지 않습니다");
+      return false;
+    }
     addEdges(pairs);
     return true;
   };
@@ -2390,7 +2555,15 @@ export function SceneBoard({
       selectedGroupIdsRef.current.size ? setSelectedGroupsColor(color) : setSelColor(color),
     onTag: editSelectedTag,
     onCutHeldChange: setCutHeld,
+    onAlignHeldChange: setAlignHeld,
     onDelete: () => deleteCards([...selectedRef.current]),
+    onEnter: () => {
+      const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
+      const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;
+      if (card?.kind !== "comfy" || !card.comfyCfg?.content) return false;
+      enterComfy(card.id);
+      return true;
+    },
     // GPU 보기 모드 — 보는 키만(표식이 꺼져 있으면 넘기지 않아 지금과 같다)
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
   });
@@ -2650,6 +2823,48 @@ export function SceneBoard({
       };
       beginDrag(move, up, () => { setCutStroke(null); setEdgesToCut(new Set()); }); // blur: 절단 안 하고 표시만 정리
       return;
+    }
+    // 줄 맞추기(A 누른 채) → 고른 카드 2장 이상을 끄는 방향으로 한 줄 — 고른 카드끼리 연결이 있으면 연결 순서대로 열(입력이 앞, 같은 열은 쌓아
+    //  가운데 맞춤, Jay 11-26 이미지 2). 기준 = 누른 카드(고른 것이면), 아니면 누른 곳에서 가장 가까운 고른 카드 — 그 자리. 끄는 동안 놓일 자리를
+    //  점선 상자로 미리 보이고, 손을 떼면 자동 정렬과 같은 편집 한 번으로 옮긴다(Ctrl+Z 로 되돌림).
+    if (alignHeld && e.button === 0) {
+      const picked = [...selectedRef.current]
+        .map((id) => cardsRef.current.find((card) => card.id === id))
+        .filter((card): card is SceneCard => !!card);
+      if (picked.length >= 2) {
+        e.preventDefault();
+        const nodes = picked.map((card) => ({
+          id: card.id, x: card.x, y: card.y, w: widthOf(card), h: cardEls.current[card.id]?.offsetHeight || heightOf(card),
+        }));
+        const at = toCanvas(e.clientX, e.clientY);
+        const under = ((e.target as HTMLElement).closest(".scene-card") as HTMLElement | null)?.dataset.id;
+        const far = (node: (typeof nodes)[number]) => Math.hypot(node.x + node.w / 2 - at.x, node.y + node.h / 2 - at.y);
+        const ref = under && nodes.some((node) => node.id === under) ? under : nodes.reduce((best, node) => (far(node) < far(best) ? node : best)).id;
+        const sx = e.clientX, sy = e.clientY;
+        let way: AlignWay | null = null;
+        let plan: Record<string, { x: number; y: number }> | null = null;
+        const move = (ev: MouseEvent) => {
+          const next = alignWayOf(ev.clientX - sx, ev.clientY - sy);
+          if (next === way) return; // 방향이 바뀔 때만 다시 그린다
+          way = next;
+          const placed = next ? alignNodes(nodes, ref, next, 40, edgesRef.current) : null; // 고른 카드끼리 연결이 있으면 연결 순서대로 열
+          plan = placed;
+          setAlignGhost(placed ? nodes.map((node) => ({ ...node, ...placed[node.id] })) : null);
+        };
+        const up = () => {
+          setAlignGhost(null);
+          endMoveGesture();
+          const placed = plan;
+          if (placed && picked.some((card) => card.x !== placed[card.id].x || card.y !== placed[card.id].y)) {
+            commitDocument({ type: "arrangeCards", positions: placed });
+          }
+        };
+        // blur·놓친 mouseup: 옮기지 않고 미리 보기만 지운다 · Esc: 끌기를 버린다(놓아도 옮기지 않는다 — 카드 끌기의 Esc 와 같다, Codex 리뷰 11-26).
+        //  셋 다 아래 holdMove 의 '누르고 있음'을 바로 내린다 — 안 내리면 다음 mouseup 까지 H·Ctrl+Z·묶기가 잠겼다(그룹 크기 손잡이와 같다)
+        beginDrag(move, up, () => { setAlignGhost(null); endMoveGesture(); }, undefined, () => { plan = null; setAlignGhost(null); endMoveGesture(); });
+        holdMove(); // 끄는 동안 H·Ctrl+Z·묶기는 받지 않는다 — 시작 좌표로 만든 줄이 놓을 때 그 편집을 덮었다(카드 끌기와 같은 보호)
+        return;
+      }
     }
     if (e.button !== 0) return;
     // 그룹 헤더/테두리 잡기 → 선택된 그룹 전체 이동 · 제자리 클릭 = 그룹 자체 선택(Shift/Ctrl=토글)
@@ -2958,6 +3173,17 @@ export function SceneBoard({
   const resolvedEdges = useMemo(() => resolvePortEdges(cardsById, edges), [cardsById, edges]);
   // GPT 2.6 SVG 인데 연결된 생성카드에 참조 이미지가 붙은 모델 노드 — 'SVG + 참조 불가' 알약(제출은 건너뛴다). svg 가 아닌 노드는 계산하지 않는다.
   const svgConflicts = useMemo(() => svgReferenceConflicts(cardsById, resolvedEdges), [cardsById, resolvedEdges]);
+  // 고른 생성 카드 하나의 레퍼런스가 이어진 모델 노드의 한도를 넘었는가 — Generate 막대 밑 한 줄(넘칠 때만, Jay 11-27).
+  //  막대가 뜨는 때(카드 하나만 고름)만 세서 큰 판에서도 가볍다. 셈은 제출과 같은 함수, 모델은 노드 것만(노드가 없으면 줄 없음 — 제출 검사는 그대로).
+  const refOver = useMemo(() => {
+    if (selected.size !== 1) return null;
+    const [id] = selected;
+    if (cardsById.get(id)?.kind !== "generation") return null;
+    const model = resolveSceneGenerationModel(id, cardsById, resolvedEdges)?.model;
+    const refs = model ? collectSceneGenerationCardInput(id, cardsById, resolvedEdges)?.refs : null;
+    const items = model && refs ? referenceOverLimit(model, refs) : null;
+    return items ? { id, items } : null;
+  }, [selected, cardsById, resolvedEdges]);
   // 연결 종류 판정 — 카드 종류가 아니라 실제 데이터 기준. input 은 해석된 실제 소스로 판정(레퍼런스 무선연결도 파란점선).
   //  · refCardEdgeIds: 레퍼런스 카드 → 생성(파란 점선)
   //  · genRefEdgeIds : 생성물을 레퍼런스로 사용 → 초록 점선. 두 근거를 OR:
@@ -3047,7 +3273,7 @@ export function SceneBoard({
   // 엣지 역할(model/ref/text/lineage/list) — 색·생성카드 입력 레인 결정. edge.role 우선, 없으면 추론.
   const edgeRoles = useMemo(
     () => resolveEdgeRoles(edges, cardsById, refParents),
-    [edges, cardsById, refParents],
+    [edges, cardsById, refParents, metadataRevision],
   );
   // 물리 레인 — model/text/set 은 각자, ref·lineage 는 같은 중앙 레인('ref')으로 묶는다(같은 y라 fan 을 합쳐야
   // 겹치지 않는다). 위=모델·중간=ref/계보·아래=텍스트·맨아래=세트(Set 노드 전용 입력, Jay 2026-09-09).
@@ -3158,11 +3384,12 @@ export function SceneBoard({
   );
   const edgeGeometry = useMemo(
     () => buildEdgeGeometry({
-      edges: visibleEdges, cardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
+      edges: visibleEdges, cardsById: displayCardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
       laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, portGap: PORT_GAP,
+      comfyMetadata: comfyDisplayMetadataFor,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleEdges, cardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges],
+    [visibleEdges, displayCardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges],
   );
   const cullEdgeBoxes = edgeGeometry.cullEdgeBoxes;
   const traceGeometry = useMemo(
@@ -3226,7 +3453,7 @@ export function SceneBoard({
     for (const e of edgeGeometry.edges) {
       const role = edgeRoles.get(e.id);
       const active = selected.has(e.from) || selected.has(e.to);
-      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id) }) });
+      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) });
       const dotCls = "scene-dot" + (active
         ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
           : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
@@ -3277,7 +3504,7 @@ export function SceneBoard({
   }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
     fill, refWorkspaceId, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, folderSel, comfyWaitingIds, genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, hideFailed, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts]);
+    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
     if (!gpuView) return [];
@@ -3325,6 +3552,10 @@ export function SceneBoard({
     const hit = gpuTopAt(clientX, clientY);
     const card = hit?.card;
     if (!hit || !card) return;
+    if (card.kind === "comfy" && card.comfyCfg?.content && what === "preview") {
+      enterComfy(card.id);
+      return;
+    }
     if (card.kind === "list" && what === "preview") {
       // 리스트 — DOM 의 두 번 누름은 카드 안에서 펼쳐 순서를 바꾸는 편집이다(d670d568). 보기 모드에서는 모은 항목을 크게 보기 창으로 읽는다
       //  (생성물·레퍼런스 = 여러 장 넘기는 크게 보기, 글 = 글 보기 창). 가려진 카드에 덧판을 띄우면 앞 카드를 덮는다(계약 overlay)
@@ -3397,6 +3628,7 @@ export function SceneBoard({
     const board = scrollRef.current;
     if (!gpuView || !board) return;
     const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest?.(".comfy-inside")) return;
       if ((e.target as HTMLElement).closest?.(".scene-gpu-overlay") || gpuOverlayPinned) return;
       const hit = gpuTopAtRef.current(e.clientX, e.clientY);
       const card = hit?.card;
@@ -3432,6 +3664,7 @@ export function SceneBoard({
       // GPU 보기 모드 — 판(배경·카드) 누름은 캡처에서 자식에 닿기 전에 거절하고 안내 한 번(가운데 버튼 화면 이동만 남김). 덧판(읽기 카드)·판 밖
       //  창·단추의 누름은 그대로 둔다 — 아래 onMouseDown 이 보드 동작(고르기·끌기·범위 선택)만 막는다.
       onMouseDownCapture={(e) => {
+        if ((e.target as HTMLElement).closest?.(".comfy-inside, [data-comfy-enter]")) return;
         if (gpuView && (e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuOverlayPopupRef.current = gpuOverlayId; // 덧판에서 연 창이면 덧판을 둔다
         if (gpuFlag && !gpuEditRef.current && e.button !== 1 && onGpuPlate(e)) {
           e.stopPropagation();
@@ -3456,8 +3689,15 @@ export function SceneBoard({
       onBlur={gpuFlag ? () => setBoardTyping(false) : undefined}
       // 검사(probing) 중엔 DOM 카드가 보이지만 보기 모드다 — 카드의 클릭(Generate·S·↻ 같은 단추 — 키보드 Enter·Space 로 난 클릭 포함)·두 번 누름(리스트 카드 안
       //  펼치기·모델 설정 창 등)이 카드에 닿지 않게 캡처에서 막는다. 누름은 위 onMouseDownCapture 가 막지만 click 은 따로 온다(11-11 리뷰 2차: 보기 모드에서 유료 생성).
-      onClickCapture={gpuFlag ? (e) => { if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } } : undefined}
-      onDoubleClickCapture={gpuFlag ? (e) => { if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) e.stopPropagation(); } : undefined}
+      onClickCapture={gpuFlag ? (e) => { if (!(e.target as HTMLElement).closest?.("[data-comfy-enter]") && !gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } } : undefined}
+      onDoubleClickCapture={gpuFlag ? (e) => {
+        if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) {
+          const id = (e.target as HTMLElement).closest<HTMLElement>(".scene-card")?.dataset.id;
+          if (!(e.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize")
+            && id && cardsById.get(id)?.kind === "comfy" && cardsById.get(id)?.comfyCfg?.content) enterComfy(id);
+          e.stopPropagation();
+        }
+      } : undefined}
       // GPU 보기 모드 — 덧판이 뜨기 전(또는 가려져 덧판이 안 뜨는 카드)의 더블클릭·휠클릭도 읽기 동작으로 받는다(사라지지 않게)
       onDoubleClick={gpuView ? (e) => { if (!(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "preview"); } : undefined}
       onAuxClick={gpuView ? (e) => { if (e.button === 1 && !(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "info"); } : undefined}
@@ -3743,6 +3983,7 @@ export function SceneBoard({
             if (edgeBoxOutside(e.box, edgeCullRect)) return null;
             const cls = edgeClassName({
               role: edgeRoles.get(e.id), ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id),
+              invalid: e.invalid,
               active: selected.has(e.from) || selected.has(e.to), pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id),
             });
             const { d } = e;
@@ -3754,7 +3995,7 @@ export function SceneBoard({
                   d={d}
                   onClick={() => removeEdge(e.id)}
                 />
-                <path className={cls} d={d} />
+                <path className={cls} d={d}>{e.invalid && <title>Comfy 입력 역할을 확인하세요 — 실행할 수 없는 선입니다</title>}</path>
               </g>
             );
           })}
@@ -3800,6 +4041,19 @@ export function SceneBoard({
               points={cutStroke.map((p) => `${p.x},${p.y}`).join(" ")}
             />
           )}
+          {/* 줄 맞추기 — 놓일 자리(점선 상자). 손을 떼면 카드가 이 자리로 간다 */}
+          {alignGhost?.map((ghost) => (
+            <rect
+              key={`align-${ghost.id}`}
+              className="scene-align-ghost"
+              x={ghost.x}
+              y={ghost.y}
+              width={ghost.w}
+              height={ghost.h}
+              rx={10}
+              style={{ fill: "rgba(var(--accent-rgb), 0.08)", stroke: "var(--accent)", strokeWidth: 2, strokeDasharray: "6 5", pointerEvents: "none" }}
+            />
+          ))}
           {tempWire &&
             (() => {
               const a = cardById(tempWire.fromId);
@@ -3883,7 +4137,14 @@ export function SceneBoard({
               }}
               // View=재생, 모델=모달, 리스트=그 자리에서 크게. 레퍼런스는 각 썸네일 더블클릭으로 큰화면(아래). 생성 카드는 각자 처리.
               onDoubleClick={
-                card.kind === "view"
+                card.kind === "comfy" && card.comfyCfg?.content
+                  ? (event) => {
+                      // 결과(.scene-comfynode-outputs)의 더블클릭은 결과 크게 보기만 — 안으로 들어가지 않는다(Jay 11-27)
+                      if ((event.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize, .scene-comfynode-outputs")) return;
+                      event.stopPropagation();
+                      enterComfy(card.id);
+                    }
+                  : card.kind === "view"
                   ? () => openView(card.id)
                   : card.kind === "model"
                     ? () => setModelModalId(card.id)
@@ -4062,6 +4323,7 @@ export function SceneBoard({
                   actions={{
                     applyComfyApi,
                     pickComfyFile,
+                    enterComfy,
                     setComfyModalId,
                     refreshComfy,
                     setComfyParam,
@@ -4071,6 +4333,7 @@ export function SceneBoard({
                     setCardBatch,
                     onOutPortDown,
                     onResizeDown,
+                    requestFit,
                   }}
                 />
               ) : card.kind === "head" ? (
@@ -4100,6 +4363,7 @@ export function SceneBoard({
                   height={heightOf(card)}
                   fill={fill}
                   selectedOnly={selected.size === 1}
+                  refOver={refOver?.id === card.id ? refOver.items : null}
                   laneDelta={laneDelta}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
@@ -4202,6 +4466,17 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{ disabledIds, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel, onInfo }}
                 />
+              ) : card.kind === "comfy" && card.comfyCfg?.content ? (
+                <div className="scene-card-inner scene-comfynode" onDoubleClick={(event) => {
+                  if ((event.target as HTMLElement).closest("button")) return;
+                  event.stopPropagation();
+                  enterComfy(card.id);
+                }}>
+                  <div className="scene-comfynode-name">
+                    <span className="scene-comfynode-nametext">{card.comfyCfg.name || "workflow"}</span>
+                    <button className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로 (I)" onClick={() => enterComfy(card.id)}>IN</button>
+                  </div>
+                </div>
               ) : null}
             </GpuOverlayCard>
           );
@@ -4298,6 +4573,9 @@ export function SceneBoard({
       {cutHeld && (
         <div className="scene-cut-hint">✂ 연결 자르기 — 드래그로 선을 지나가고 손을 떼면 끊깁니다</div>
       )}
+      {alignHeld && !cutHeld && (
+        <div className="scene-cut-hint">⇔ 줄 맞추기 — 고른 카드를 끄는 방향으로 정리합니다(연결된 카드는 연결 순서대로 · 누른 카드는 그 자리)</div>
+      )}
 
       {/* 무선 짝이 화면 밖이면 위쪽 가운데 꼬리표 — 누르면 그 카드로 화면 이동(선택은 그대로). 오른쪽 위는 미니맵 자리.
           최신 범위를 스스로 구독한다 — 끄는 동안 컬링 확정을 건너뛰어도 꼬리표는 범위가 바뀔 때마다 갱신된다. */}
@@ -4391,7 +4669,63 @@ export function SceneBoard({
           );
         })()}
 
-      {/* Comfy 노드 더블클릭 → ComfyUI 워크플로우 로드 + 파라미터 노출 모달. 저장 시 comfyCfg 스냅샷. */}
+      {/* 안쪽은 보드 세션을 유지하는 덮개, [P] 설정은 별도 모달이다. */}
+      {insideCard?.comfyCfg?.content && <ComfyInsideView
+        key={`${scene.id}|${insideCard.id}`}
+        sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
+        content={insideCard.comfyCfg.content}
+        cutLinks={insideCard.comfyCfg.cutLinks}
+        onRestoreCuts={() => {
+          commitDocument({ type: "restoreComfyLinks", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content! });
+          requestFit(insideCard.id);
+        }}
+        onCutLinks={(keys, roleKeys) => {
+          commitDocument({ type: "cutComfyLinks", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, keys, roleKeys });
+          requestFit(insideCard.id);
+        }}
+        onPlaceInput={(kind, position) => {
+          commitDocument({ type: "placeComfyInputNode", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kind, position });
+          requestFit(insideCard.id);
+        }}
+        inputRoles={insideCard.comfyCfg.inputRoles} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
+        paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
+        params={insideCard.comfyCfg.params}
+        insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
+        onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
+        onMoveNodes={(positions) => {
+          if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions }))
+            comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
+        }}
+        onResetLayout={() => {
+          if (commitDocument({ type: "resetComfyLayout", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content! })) {
+            comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
+            setInsideLayoutNotice("자동 배치로 돌아왔습니다");
+            bumpInsideLayoutFit(comfyLoadKey(scene.id, insideCard.id));
+          }
+        }}
+        fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
+        candidates={comfyDisplayFor(insideContent)?.candidates ?? (insideMeta?.request === insideRequest ? insideMeta.candidates : undefined)}
+        metadata={insideDisplayMetadata}
+        currentMetadata={comfyMetadataFor(insideContent) ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
+        metadataNotice={comfyDisplayNotice(insideContent ?? '')}
+        nodeMetadataNotice={classType => comfyDisplayNotice(insideContent!, classType)}
+        drivenValues={insideDrivenValues}
+        assignedMedia={insideAssigned}
+        readOnly={!gpu.editAllowed || switchingRef.current}
+        flushRef={insideInputRef}
+        onEdit={(key, value) => {
+          commitDocument({ type: "editComfyParam", cardId: insideCard.id, key, value });
+          canvasSession.flush();
+          requestFit(insideCard.id);
+        }}
+        onRole={(key, role, param, optionOnly) => {
+          const applied = commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param, ...(optionOnly ? { optionOnly } : {}) });
+          requestFit(insideCard.id);
+          return applied;
+        }}
+        onUndo={undo} onRedo={redo}
+        onExit={() => setComfyInside(null)}
+      />}
       {comfyModalId &&
         (() => {
           const c = cards.find((x) => x.id === comfyModalId);
@@ -4402,8 +4736,10 @@ export function SceneBoard({
               initial={c.comfyCfg}
               onClose={() => setComfyModalId(null)}
               onSave={(cfg) => {
-                comfyLoads.applied.set(comfyLoadKey(scene.id, comfyModalId), ++comfyLoads.next); // 창에서 확정한 것이 최신이다 — 아직 파싱 중인 앞선 불러오기가 이것을 덮지 않는다
-                if (commitDocument({ type: "saveComfyConfig", cardId: comfyModalId, cfg })) requestFit(comfyModalId); // 고른 파라미터가 모두 보이게
+                if (commitDocument({ type: "saveComfyConfig", cardId: comfyModalId, cfg })) {
+                  comfyLoads.applied.set(comfyLoadKey(scene.id, comfyModalId), ++comfyLoads.next);
+                  requestFit(comfyModalId); // 고른 파라미터가 모두 보이게
+                }
               }}
             />
           );

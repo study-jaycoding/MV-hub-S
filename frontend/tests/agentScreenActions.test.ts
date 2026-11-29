@@ -42,6 +42,23 @@ function fakeBoard(sceneId = "s1", initial?: Partial<CanvasSnapshot>) {
 
 beforeEach(() => localStorage.clear());
 
+it("C1 MCP 회색 Comfy는 선·Undo 0과 이유, Prompt 여러 개면 목적 없는 연결을 거절", () => {
+  const target = { id: "c", kind: "comfy" as const, x: 300, y: 0, comfyCfg: { inputBindingVersion: 2, inputRoles: {},
+    content: '{"7":{"class_type":"Video","inputs":{"prompt":"file","negative":"negative"}}}' } };
+  const gray = fakeBoard("s1", { cards: [{ id: "t", kind: "text", x: 0, y: 0, text: "text" }, target] });
+  const first = runScreenAction("canvas.connect", { scene_id: "s1", pairs: [["t", "c"]] }, gray.host);
+  expect(first.ok).toBe(false); expect(first).not.toHaveProperty("undo"); expect(gray.doc().edges).toEqual([]);
+  expect(first.summary).toContain("역할");
+  const active = fakeBoard("s1", { cards: [gray.doc().cards[0], { ...target, comfyCfg: { ...target.comfyCfg,
+    inputRoles: { "7|prompt": "prompt", "7|negative": "prompt" }, params: ["prompt", "negative"].map(field => ({ key: `7|${field}`, label: field, type: "text" as const, inputType: "STRING" })) } }] });
+  expect(runScreenAction("canvas.connect", { scene_id: "s1", pairs: [["t", "c"]] }, active.host).ok).toBe(false);
+  expect(active.doc().edges).toEqual([]);
+  const single = fakeBoard("s1", { cards: [gray.doc().cards[0], { ...target, comfyCfg: { ...target.comfyCfg,
+    inputRoles: { "7|prompt": "prompt" }, params: [{ key: "7|prompt", label: "prompt", type: "text", inputType: "STRING" }] } }] });
+  expect(runScreenAction("canvas.connect", { scene_id: "s1", pairs: [["t", "c"]] }, single.host).ok).toBe(true);
+  expect(single.doc().edges[0].comfyInput).toBe("7|prompt");
+});
+
 describe("MV Agent 화면 동작 실행기", () => {
   it("모르는 이름·다른 씬·이 창에 보드 없음은 실행하지 않는다", () => {
     const board = fakeBoard();

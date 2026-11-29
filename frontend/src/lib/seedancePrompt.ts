@@ -7,7 +7,7 @@ export function usesSeedanceMediaRefs(model: string): boolean {
 // 시작·끝 프레임(@simage·@eimage)을 쓰는 Seedance 밖의 영상 모델 — CLI 가 start_image·end_image 를 받는다(2026-11-19 견적·실생성).
 // 모델별 제약(Flash 끝 프레임 없음, Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞음)은 spotlightPromptConfig.videoReferenceError.
 export const FRAME_ROLE_MODELS: ReadonlySet<string> = new Set([
-  "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max",
+  "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
 ]);
 /** 이 모델은 @simage·@eimage 를 시작·끝 프레임으로 읽는다 — Seedance 와 위 모델들. */
 export function usesFrameRoles(model: string): boolean {

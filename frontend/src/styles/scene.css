@@ -449,12 +449,12 @@
    보므로 켜진 칸 위 휠은 그대로 칸을 스크롤한다. 막대는 숨긴다(켤 때 막대 폭만큼 글이 다시 줄바꿈되는 들썩임 방지).
    한 장 레퍼런스(.single)는 원래 overflow:visible 이라 뺀다. */
 .scene-card :is(.scene-card-body:not(.single), .scene-textview-inline, .scene-modelnode-body, .scene-listrows,
-  .scene-listthumbs, .scene-viewtext, .scene-comfynode-body, .scene-comfynode-err, .scene-comfynode-outtext-body, .scene-setnode-body) {
+  .scene-listthumbs, .scene-viewtext, .scene-comfynode-body, .scene-comfynode-outtext-body, .scene-setnode-body) {
   overflow: hidden; scrollbar-width: none;
 }
 .scene-card:is(:hover, :focus-within) :is(.scene-card-body:not(.single), .scene-textview-inline,
   .scene-modelnode-body, .scene-listrows, .scene-listthumbs, .scene-viewtext, .scene-comfynode-body,
-  .scene-comfynode-err, .scene-comfynode-outtext-body, .scene-setnode-body) {
+  .scene-comfynode-outtext-body, .scene-setnode-body) {
   overflow: auto;
 }
 /* 멀리서 볼 때 단순화(툴바 25% 이하, Jay 2026-09-29 시안 승인) — 이 배율에서는 읽을 수 없는 작은 조각(연결 동그라미·
@@ -1043,6 +1043,56 @@
 .scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
+/* 파라미터 보기 창의 '입력' 줄(2A-1 보강 K6 · 시안 v3) — 파라미터 줄과 같은 크기·선. 이름은 한 줄(넘치면 잘림), 모드는 작은 칩 */
+.scene-comfynode-params > b { font-size: 9.5px; font-weight: 800; color: var(--muted); letter-spacing: 0.04em; margin: 4px 1px 1px; }
+.scene-comfynode-input {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; min-height: 22px; align-items: center;
+  font-size: 10.5px; color: var(--text); border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.scene-comfynode-input > span:first-child { font-weight: 700; white-space: nowrap; }
+.scene-comfynode-input > span:nth-child(2) { white-space: nowrap; overflow: hidden; }
+.scene-comfynode-input small { font-size: 9.5px; font-weight: 800; white-space: nowrap; padding: 0 4px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.14); color: var(--muted); }
+.scene-comfynode-input small.m-auto { color: #6ea8ff; border-color: rgba(110, 168, 255, 0.4); }
+.scene-comfynode-input small.m-pin { color: var(--pc); border-color: color-mix(in srgb, var(--pc) 40%, transparent); }
+.scene-comfynode-input.excess, .scene-comfynode-input.excess small { color: #ff8f84; border-color: rgba(255, 143, 132, 0.4); }
+/* 창 제목은 보통 한 줄 — 좁은 창(약 181px)에서 머리줄 간격을 4px 로(아래 gap). 두 자리 개수처럼 안 들어가면
+   개수 묶음('12 · 입력 12')만 통째로 다음 줄로 — 글자를 자르지 않는다. */
+.scene-comfynode-pophd b { white-space: normal; min-width: 0; }
+.scene-comfynode-pophd b small { font-size: 9.5px; font-weight: 600; color: var(--muted); white-space: nowrap; display: inline-block; }
+/* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). '안에서 고친 값' 은 '입력' 줄 밑 작은 줄(11-27). */
+/* 머리줄 ⚙ 라임 = 고정했을 때만(Jay 11-27) — 올려서 잠깐 보일 때(aria-expanded 만 참)는 그대로 */
+.scene-comfynode-gear[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
+/* API 단추 — 카드 밖 오른쪽 위, 이름표·결과 배지와 같은 줄(Jay 11-27). 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다. */
+.scene-comfynode-apiout {
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 12;
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; border-radius: 8px;
+  font-size: 12px; font-weight: 800; line-height: 1.5; cursor: pointer;
+  background: #1b1e24; color: var(--text); border: 1px solid var(--border2); box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+  opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
+}
+.scene-card.sel .scene-comfynode-apiout { opacity: 1; pointer-events: auto; }
+.scene-comfynode-apiout:hover { border-color: var(--pc); color: var(--pc); }
+/* 카드 밑 묶음 = Generate 막대 + 조절 칸 창(Jay 11-27). 막대는 생성 카드처럼 제 크기·카드 가운데(카드가 넓어져도 그대로),
+   창은 width 0 + min-width 100% 로 묶음 넓이(= 막대 넓이)를 정확히 따른다. 고르지 않았을 땐 보이지 않는 막대(.ghost)가 자리·넓이만 잡는다. */
+.scene-comfynode-below {
+  position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 15;
+  width: max-content; display: flex; flex-direction: column; gap: 12px;
+}
+.scene-comfynode-below > .scene-cardgen-bar { position: static; transform: none; align-self: center; } /* 제 크기 — 넓은 실패 상세 창이 와도 안 늘어남 */
+.scene-comfynode-below > .scene-cardgen-bar.ghost { visibility: hidden; }
+/* 개수 넘침 줄(넘칠 때만, Jay 11-27) — 막대 밑 가운데. 묶음은 세로 flex 라 늘어나지 않게 제 크기로 */
+.scene-comfynode-below > .ref-over-line { align-self: center; }
+.scene-comfynode-pop {
+  width: 0; min-width: 100%; box-sizing: border-box;
+  background: #121317; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6); padding: 6px 8px 8px;
+}
+/* 고정해도 테두리는 그대로(Jay 11-27) — 고정 표시는 창 머리 ⚙ 단추의 라임색만 */
+.scene-comfynode-pophd { display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); padding: 0 0 5px; }
+.scene-comfynode-pophd b { flex: 1; color: var(--text); }
+.scene-comfynode-pophd button {
+  border: 1px solid var(--border2); border-radius: 6px; background: transparent; color: var(--text); font: inherit; padding: 1px 6px; cursor: pointer;
+}
+.scene-comfynode-pophd button[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
 .scene-comfynode-param {
   display: flex; align-items: center; gap: 6px; min-height: 22px; font-size: 10.5px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
@@ -1069,16 +1119,46 @@
 .scene-comfynode-preview { border-radius: 8px; overflow: hidden; background: #05060a; } /* 미리보기 노드 그림 칸과 같게 */
 .scene-comfynode-preview img,
 .scene-comfynode-preview video { display: block; width: 100%; max-height: 120px; object-fit: contain; }
-.scene-comfynode-errwrap { position: relative; }
-.scene-comfynode-err {
-  padding-right: 26px;
-  font-size: 10px; color: #ff8f8f; white-space: pre-wrap; word-break: break-word;
-  max-height: 120px; user-select: text; cursor: text;
+/* 실패 = 생성(New) 카드 실패와 같은 빨간 판(.scene-card-genbody.scene-genfail 값, Jay 11-27) — 원인 한 줄 + '상세 정보' */
+.scene-comfynode-fail {
+  flex: 1 1 0; min-height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px; text-align: center; border-radius: 9px;
+  background: linear-gradient(150deg, rgba(74, 16, 22, 0.96), rgba(26, 8, 11, 0.96));
+  color: #ff9a9a; font-size: 11px; font-weight: 800; letter-spacing: 0.3px;
 }
-.scene-comfynode-inputs { font-size: 10px; color: var(--pc); letter-spacing: 0.02em; } /* Comfy 자기 색 */
+.scene-comfynode-fail .warn { font-size: 46px; line-height: 1; color: #ff5b5b; }
+.scene-comfynode-fail .why { color: #f2b3b3; font-weight: 600; font-size: 10.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.scene-comfynode-fail .more {
+  margin: 2px 0 0; padding: 2px 10px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgba(255, 91, 91, 0.55); background: rgba(0, 0, 0, 0.25); color: #ffb0b0; font: inherit; font-size: 10.5px;
+}
+.scene-comfynode-fail .more[aria-expanded="true"] { background: rgba(255, 91, 91, 0.18); border-color: #ff5b5b; }
+.scene-comfynode-fail .more:active { transform: none; }
+/* 실패 상세 창 — 파라미터 창 모양, 너비만 300(원문을 읽을 수 있게) */
+.scene-comfynode-pop.fail { width: 300px; }
+.scene-comfynode-pop.fail .scene-comfynode-pophd b { color: #ff9a9a; }
+.scene-comfynode-failrow { display: grid; grid-template-columns: 34px 1fr; gap: 6px; padding: 3px 0; font-size: 10.5px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.scene-comfynode-failrow > span:first-child { color: var(--muted); font-weight: 700; }
+.scene-comfynode-failrow > span:last-child { color: var(--text); overflow-wrap: anywhere; }
+.scene-comfynode-failraw {
+  margin: 6px 0 0; max-height: 120px; overflow: auto; padding: 6px 8px; border-radius: 6px;
+  background: #0c0e12; border: 1px solid var(--border2); color: #f2b3b3; font: 10px/1.45 Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text;
+}
+/* 입력·안에서 고친 값 칩 줄(Jay 11-27 시안 B) — 칩 색 = 밖 입력점 색(파랑 Multimodal·보라 Prompt), 고친 값 = 주황(comfy-inside.css) */
+.scene-comfynode-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 10px; letter-spacing: 0.02em; }
+.scene-comfynode-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 9.5px; font-weight: 800; line-height: 15px; padding: 0 5px; border-radius: 5px; border: 1px solid; white-space: nowrap; }
+.scene-comfynode-chip svg { width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.scene-comfynode-chip.media { color: #6ea8ff; border-color: color-mix(in srgb, #6ea8ff 45%, transparent); }
+.scene-comfynode-chip.text { color: #b48cff; border-color: color-mix(in srgb, #b48cff 45%, transparent); }
 /* 상태 = 글만(생성 카드 '생성 중'·'실패' 와 같은 11px 굵게, Jay 2026-10-30) · 색은 상태색 */
 .scene-comfynode-status { font-size: 11px; font-weight: 800; letter-spacing: 0.02em; text-align: center; }
-.scene-comfynode-status.s-idle { color: var(--muted); }
+.scene-comfynode-status.s-idle { color: var(--muted); margin-block: auto; } /* 대기 = 본문 남는 공간의 세로 가운데(Jay 11-26) */
+/* '대기' 대신 워크플로 미니 그림(Jay 11-27 시안 B) — 본문 남는 공간을 채우고, 마우스는 카드가 받는다(끌기·고르기 그대로) */
+.scene-comfynode-mini { display: block; flex: 1 1 0; min-height: 40px; width: 100%; pointer-events: none; }
+.scene-comfynode-mini rect { fill: #262a31; stroke: #353a43; stroke-width: 1; }
+.scene-comfynode-mini rect.out { stroke: color-mix(in srgb, var(--pc) 55%, transparent); }
+.scene-comfynode-mini path { fill: none; stroke: #3f4652; stroke-width: 1.4; }
 .scene-comfynode-status.s-running { color: var(--accent); }
 .scene-comfynode-status.s-done { color: var(--pc); } /* Comfy 자기 색 */
 .scene-comfynode-status.s-failed { color: #ff8f8f; }
@@ -1093,6 +1173,10 @@
   width: 60%; max-width: 170px; height: auto;
   animation: comfy-loading-pulse 1.4s steps(4) infinite;
 }
+/* 생성 중 = 큰 로고만(Jay 11-27 시안 A) — 로고 칸이 본문 남는 공간을 채우고 로고는 빈 카드 로고와 같은 크기(본문 폭 82%) */
+.scene-comfynode-outputs.running { flex: 1 1 0; min-height: 90px; }
+.scene-comfynode-outputs.running .scene-comfynode-loading { flex: 1; height: auto; min-height: 0; background: none; }
+.scene-comfynode-outputs.running .scene-comfynode-loading-logo { width: 82%; max-width: none; max-height: 100%; }
 @keyframes comfy-loading-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .scene-comfynode-loading-logo { animation: none; opacity: 0.85; } }
 .reduce-motion .scene-comfynode-loading-logo { animation: none; opacity: 0.85; }
@@ -1112,6 +1196,14 @@
 /* Hide failed(필터 단추 창) — 캔버스에서는 실패·차단 칸을 흐리게(다른 캔버스 필터의 흐림 .linb-node.dimmed 와 같은 값 · 노드는 그대로) */
 .scene-genfail.dimmed { opacity: 0.12; }
 .scene-genfail.dimmed:hover { opacity: 0.6; }
+/* 제출 확인 필요 — 확인 쪽지(generations.css .recovery-memo, Jay 2026-11-26). 빗금은 생성 칸의 남색 대신 옅은 앰버, 안쪽 점선 틀 */
+.scene-card-genbody.scene-genrecovery {
+  padding: 8px;
+  background: repeating-linear-gradient(135deg, rgba(231, 169, 60, 0.07) 0 10px, rgba(231, 169, 60, 0) 10px 20px), #0c0d11;
+  outline: 1.5px dashed rgba(231, 169, 60, 0.7); outline-offset: -5px;
+}
+.scene-genrecovery.dimmed { opacity: 0.12; }
+.scene-genrecovery.dimmed:hover { opacity: 0.6; }
 .scene-genempty-logo {
   position: absolute; inset: 0; margin: auto; width: 70%; height: 70%; object-fit: contain;
   opacity: 0.16; filter: grayscale(1) brightness(1.7); pointer-events: none; user-select: none;
@@ -1380,6 +1472,11 @@
 .scene-card:hover .scene-port.in.lane-ref { border-color: #7fa9ff; }
 .scene-card:hover .scene-port.in.lane-text { border-color: #b57aff; }
 .scene-card:hover .scene-port.in.lane-set { border-color: #e8c341; }
+/* Comfy 고정 칸(칸 점을 켠 미디어 칸) 입력점 = 노드 색(라임, 2A-1 보강 시안 v3) — 레퍼런스(자동)은 data-comfy-input="" 라 파랑 그대로.
+   GPU 판의 같은 고리는 gpuScene.ts 가 같은 규칙으로 그린다. */
+.scene-card.sel .scene-port.in.lane-ref[data-comfy-input]:not([data-comfy-input=""]),
+.scene-card:hover .scene-port.in.lane-ref[data-comfy-input]:not([data-comfy-input=""]) { border-color: var(--pc, var(--accent)); }
+.scene-board.wiring .scene-card .scene-port.in.lane-ref[data-comfy-input]:not([data-comfy-input=""]) { background: var(--pc, var(--accent)); }
 /* comfy 출력 포트 — 출력 종류별 색(미디어=파랑·텍스트=보라). 선택/호버 시 링 색으로 표시. */
 .scene-card.sel .scene-port.out.lane-ref,
 .scene-card:hover .scene-port.out.lane-ref { border-color: #7fa9ff; }
@@ -1672,6 +1769,10 @@
   background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 800;
 }
 .scene-cardgen-go:hover:not(:disabled) { filter: brightness(1.08); }
+/* 생성 카드 Generate 막대 바로 밑의 개수 넘침 줄(넘칠 때만, Jay 11-27) — 막대 자리(카드 밑 8px + 막대 높이 32px) + 8px */
+.scene-cardgen-over {
+  position: absolute; top: calc(100% + 48px); left: 50%; transform: translateX(-50%); z-index: 14; pointer-events: none;
+}
 .scene-cardgen-go:disabled { opacity: 0.4; cursor: default; }
 /* 세로점 3개 — 아이콘 단추다. ★padding:0 필수(base.css 의 전역 button padding 이 폭 하한을
    26px 로 밀어 동그라미가 찌그러진다). 크기·배경은 옆의 ± 단추(.scene-cardgen-step)와 맞춘다. */
@@ -1916,6 +2017,20 @@
 .scene-tab-wrap.off-ws:hover { opacity: 0.88; }
 .scene-tab-wrap.on.off-ws { opacity: 0.68; }
 .scene-tab-wrap.dragging { opacity: 0.45; }
+.scene-tab-wrap.away { border-style: dashed; border-color: var(--muted); }
+.scene-tab-wrap.away .scene-tab { color: var(--muted); }
+.scene-tab-wrap.away .scene-del { opacity: .3; }
+.scene-del, .scene-add { display: inline-flex; align-items: center; justify-content: center; }
+.scene-window-retry { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.scene-window-retry button { display: inline-flex; align-items: center; justify-content: center; }
+.scene-tab-drag-image {
+  position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none;
+  width: 230px; height: 136px; display: flex; flex-direction: column; padding: 6px;
+  border: 2px solid var(--accent); border-radius: 9px; background: var(--bg, #101214); color: var(--text);
+  box-shadow: 0 10px 30px rgba(0,0,0,.5);
+}
+.scene-tab-drag-image > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 4px 8px; font-size: 12px; }
+.scene-tab-drag-board { flex: 1; border-radius: 5px; background: radial-gradient(circle at 1px 1px, #45494e 1px, transparent 0) 0 0 / 14px 14px; }
 /* 삽입선 — 탭 바깥의 형제 요소(탭 wrap 은 overflow:hidden 이라 안에 그리면 잘린다) */
 .scene-drop-line {
   width: 2px; align-self: stretch; margin: 2px -2px; background: var(--accent); border-radius: 2px;

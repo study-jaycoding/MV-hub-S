@@ -71,7 +71,7 @@ it("충돌은 같이 켜지는 화면끼리만 — 코멘트와 보드 연결은
   expect(getBinding("comment")).toBe("x");
   expect(conflictOf("c", "comment")).toBeNull(); // 다시 c 로 돌아갈 수 있다
   expect(conflictOf("h", "comment")).toBe("showHistory"); // 같은 화면(라이브러리)끼리는 충돌
-  expect(conflictOf("a", "boardConnect")).toBe("boardArrange"); // 같은 화면(보드)끼리
+  expect(conflictOf("h", "boardConnect")).toBe("boardArrange"); // 같은 화면(보드)끼리 — 라이브러리의 h(히스토리)와는 아니다
   expect(conflictOf("r", "comment")).toBe("colorRed"); // 어디서나 듣는 키와는 충돌
   expect(conflictOf("c", "colorRed")).not.toBeNull();
 });
@@ -91,6 +91,14 @@ it("다른 탭에서 바꾼 항목을 덮지 않는다 — 저장 직전에 다�
   window.dispatchEvent(new StorageEvent("storage", { key: "ch.shortcuts" }));
   expect(getBinding("colorGreen")).toBe("9");
   expect(getBinding("colorBlue")).toBe("b");
+});
+
+it("자동 정렬 기본은 H, A 는 줄 맞추기의 고정 키 — 예전에 A 로 저장한 지정은 걸러져 H 로 돌아간다(Jay 11-26)", async () => {
+  expect(shortcuts.defaultBinding("boardArrange")).toBe("h");
+  expect(shortcuts.isReservedBinding("a")).toBe(true);
+  expect(shortcuts.isReservedBinding("mod+a")).toBe(false); // 전체 선택은 그대로 지정 가능
+  const fresh = await reload({ boardArrange: "a", colorRed: "a" });
+  expect([fresh.getBinding("boardArrange"), fresh.getBinding("colorRed")]).toEqual(["h", "r"]);
 });
 
 it("저장돼 있던 고정 키·깨진 값은 읽을 때 걸러 기본값으로 돌아간다 — 막기 전에 저장한 Enter 가 계속 듣지 않게", async () => {
@@ -143,10 +151,10 @@ it("걸러져 기본값으로 돌아간 항목과 겹치는 지정은 같이 기
 
 it("겹침 정리는 결정적이다 — 기본값이 지정을 이기고, 지정끼리는 목록의 위가 이기고, 같이 켜지지 않는 화면끼리는 겹침이 아니다", async () => {
   expect(clashing(shortcuts)).toEqual([]); // 전제: 기본값끼리는 안 겹친다
-  // 같이 켜지지 않는 화면(보드의 a ↔ 라이브러리의 a)은 그대로 둔다
-  expect(custom(await reload({ boardArrange: "enter", comment: "a" }))).toEqual({ comment: "a" });
+  // 같이 켜지지 않는 화면(보드 ↔ 라이브러리)은 같은 키여도 그대로 둔다 — 기본값부터 보드의 h(자동 정렬)·라이브러리의 h(히스토리)가 그렇다
+  expect(custom(await reload({ boardArrange: "q", comment: "q" }))).toEqual({ boardArrange: "q", comment: "q" });
   // 같은 화면(보드)끼리, 어디서나 듣는 키(빨강 r)와는 겹침이다
-  expect(custom(await reload({ boardArrange: "enter", boardConnect: "a" }))).toEqual({});
+  expect(custom(await reload({ boardArrange: "enter", boardConnect: "h" }))).toEqual({});
   expect(custom(await reload({ colorRed: "enter", comment: "r" }))).toEqual({});
   // 걷힌 항목의 기본값이 또 다른 지정과 겹친다(빨강 → 초록 → 파랑) — 겹침이 없을 때까지
   const chain = await reload({ colorRed: "enter", colorGreen: "r", colorBlue: "g" });

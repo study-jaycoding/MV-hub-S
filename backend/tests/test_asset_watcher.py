@@ -509,6 +509,7 @@ class AssetWatcherTests(unittest.TestCase):
             patch.object(projects._proxy, "proxying", return_value=False),
             patch.object(projects, "require_global_cap"),
             patch.object(projects.repo, "get_project", return_value={"id": "p1"}),
+            patch.object(projects, "actor_id", return_value="owner"),
             patch.object(
                 projects.repo,
                 "update_project_identity",

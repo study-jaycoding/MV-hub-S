@@ -4,6 +4,9 @@
 //  '마지막 연 씬'(scenesActive)처럼 작은 값은 그대로 localStorage 에 남는다.
 import { loadJSON, saveJSON } from "./storage";
 import { ownEntry } from "./ownEntry";
+import { cleanComfyCutLinks, cleanComfyInsideLayout, cleanComfyInputRoles, cleanComfyBindingVersion, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout, type ComfyInputRole } from "./comfyWorkflow";
+import { cleanComfyPublic, publicComfyConfig, COMFY_PUBLIC_INPUT_MESSAGE, type ComfyPublic } from "./comfyWorkflow";
+export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature } from "./hubFeatures";
@@ -13,6 +16,7 @@ import { normalizeForUndo, withoutComfyRuns, type ComfyCanvasRun, type ComfyCard
 import type { SceneSnap } from "./sceneUndoStore";
 import type { CanvasTarget, CanvasWriteReceipt } from "../features/canvas/api";
 import { holdUnload } from "./unloadGuard";
+import { acceptsSceneHandover, currentSceneWindow, isSceneWindow, type SceneWindowContext } from "./popupWindows";
 import {
   applySceneOp,
   captureSceneOps,
@@ -74,13 +78,18 @@ export interface SceneSetCfg {
 
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
 export interface SceneComfyCfg {
+  comfyPublic?: ComfyPublic;
+  inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
+  inputRoles?: Record<string, ComfyInputRole>;
+  cutLinks?: unknown; // 손상된 수신 원문도 보존하고 실행·편집 경계에서 거절한다.
+  insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
   content?: string; // API 포맷 워크플로우 JSON 원문
   nodeCount?: number; // 파싱된 노드 수(표시용)
   paramExposed?: string[]; // 노출 선택한 "node|field" 목록
   paramValues?: Record<string, string | number | boolean>; // {"node|field": value} 현재 조절값
   // 노출 파라미터 메타 스냅샷(카드 인라인 컨트롤 렌더용) — 노출 순서 유지.
-  params?: { key: string; label: string; type: "bool" | "number" | "text"; choices?: (string | number)[] | null }[];
+  params?: { key: string; label: string; type: "bool" | "number" | "text"; choices?: (string | number)[] | null; inputType?: string | null }[];
   output?: { url: string; kind: "image" | "video" } | null; // (구) 단일 결과 — 하위호환용
   // 실행 결과(복수·혼합). saved_generation_id = '내 작업'에 저장한 gen id(표시용 캐시 — "저장됨" 배지).
   outputs?: { kind: "image" | "video" | "text"; url?: string; text?: string; saved_generation_id?: string }[];
@@ -151,6 +160,8 @@ export type SceneEdgeRole = "model" | "ref" | "text" | "set" | "lineage" | "list
 export type ScenePortLane = "model" | "ref" | "text" | "set";
 
 export interface SceneEdge {
+  comfyInput?: string;
+  comfySourceIndex?: number;
   id: string;
   from: string; // 출력 카드 id
   to: string; // 입력 카드 id
@@ -232,7 +243,7 @@ export function writeSceneSnapshot(
 //  계정 전환 시 서로 지워지지 않게. 인증 계정을 탭별 sessionStorage 에 고정해 다른 탭의 로그인으로
 //  activeAccount 가 바뀌어도 이미 열린 탭의 저장 대상은 바뀌지 않는다.
 //  AUTH off 로컬(로그인 없음)은 'local' 네임스페이스. legacyKeyOf = 네임스페이스 도입 전 옛 키(1회 이관용).
-const keyOf = (projectId: string | null | undefined) => `${getAccountNamespace()}::${projectId || "_none"}`;
+const keyOf = (projectId: string | null | undefined) => currentSceneWindow()?.bucket ?? `${getAccountNamespace()}::${projectId || "_none"}`;
 const legacyKeyOf = (projectId: string | null | undefined) => projectId || "_none";
 
 // 네임스페이스 도입 전 옛 버킷을 현재 계정 버킷으로 1회 이관(작업 유실 방지). 이관 후 옛 키는 제거해
@@ -751,8 +762,10 @@ export function makeLocalNotebookCopy(scene: Scene, id: string, reason: "upload_
  * 고친 씬은 남아 있을 때만 바꾼다(다른 창이 지웠으면 되살리지 않는다). 새 씬은 없으면 더하고 이미 있으면 바꾼다 — 먼저 출발한 쓰기가 앞 내용까지만 닿은
  * 것이고, 넘긴 값은 그 연산까지 재생한 결과라 더 새롭다.
  */
-export function adoptCanvasSceneWrites(writes: SceneHandover[]): boolean {
+export function adoptCanvasSceneWrites(writes: SceneHandover[], context?: SceneWindowContext): boolean {
   if (!sceneStoreReady()) return false;
+  if (context && (writes.some(write => write.bucket !== context.bucket || write.created.length || write.removed.length || write.order
+    || write.changed.some(scene => scene.id !== context.sceneId)) || context.account !== getAccountNamespace())) return false;
   const incoming = structuredClone(writes).map((write) => ({
     ...write,
     copyIds: [...write.changed, ...write.created].map(() => uid()),
@@ -764,10 +777,18 @@ export function adoptCanvasSceneWrites(writes: SceneHandover[]): boolean {
     for (const write of incoming) {
       const { bucket, created, changed, removed, order, leaseGeneration } = write;
       const current = generations[bucket.split("::")[0]];
-      if (notebook && (current === null || current !== leaseGeneration)) {
-        const copies = write.copies ??= [...changed, ...created].map((scene, i) => makeLocalNotebookCopy(scene, write.copyIds[i], "stale_handover"));
+      const invalidMetadata = context && changed.some(scene => {
+        const before = all[bucket]?.find(item => item.id === scene.id);
+        return before && (before.name !== scene.name || JSON.stringify(before.workspace) !== JSON.stringify(scene.workspace)
+          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder));
+      });
+      if (write.preserve || invalidMetadata || (context && !acceptsSceneHandover(context)) || (notebook && (current === null || current !== leaseGeneration))) {
+        const originals = [...changed, ...created];
+        const copies = write.copies ??= originals.map((scene, i) => makeLocalNotebookCopy(scene, write.copyIds[i], "stale_handover"));
         const known = new Set((all[bucket] ?? []).map((scene) => scene.id));
-        all[bucket] = [...(all[bucket] ?? []), ...copies.filter((scene) => !known.has(scene.id))];
+        // 저장소 읽기와 같은 JSON 정규화로 실행 기록까지 포함한 전체 씬을 비교한다.
+        all[bucket] = [...(all[bucket] ?? []), ...copies.filter((scene, i) => !known.has(scene.id)
+          && (!context || !all[bucket]?.some(saved => saved.id === originals[i].id && JSON.stringify(saved) === JSON.stringify(originals[i]))))];
         continue;
       }
       if (!all[bucket] && !created.length) continue;
@@ -831,6 +852,11 @@ function normalizeCardForExport(card: SceneCard): SceneCard {
 
 // 활성 씬 → 저장 텍스트(JSON). 다운로드해서 파일로 보관.
 export function exportSceneText(scene: Scene): string {
+  return serializeSceneText({ ...scene, cards: scene.cards.map(card => card.kind === "comfy" && card.comfyCfg
+    ? { ...card, comfyCfg: publicComfyConfig(card.comfyCfg) } : card) });
+}
+
+function serializeSceneText(scene: Scene): string {
   const snapshot: SceneSnapshot = {
     name: scene.name,
     cards: scene.cards.map(normalizeCardForExport),
@@ -849,7 +875,7 @@ export function exportSceneText(scene: Scene): string {
 
 // 보관 전용 사본. 파일 Export·자동 저장의 시간과 실행 복구 표식은 그대로 둔다.
 export function exportSceneKeepText(scene: Scene, name: string, camera = scene.camera): string {
-  const copy = JSON.parse(exportSceneText({ ...scene, name, camera }));
+  const copy = JSON.parse(serializeSceneText({ ...scene, name, camera }));
   copy.savedAt = 0;
   for (const card of copy.scene.cards) {
     delete card.pendingGenerationAttempts;
@@ -953,6 +979,11 @@ function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
 
 function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
   const cfg = { ...raw };
+  if (cfg.comfyPublic !== undefined) {
+    const mark = cleanComfyPublic(cfg.comfyPublic);
+    if (mark) cfg.comfyPublic = mark;
+    else delete cfg.comfyPublic;
+  }
   keepShaped(cfg, {
     name: isStr,
     content: isStr,
@@ -966,12 +997,22 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
     error: orNull(isStr),
     runId: isFiniteNum,
   });
-  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed);
+  if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
+  if (cfg.cutLinks !== undefined) cfg.cutLinks = cleanComfyCutLinks(cfg.cutLinks, typeof cfg.content === "string" ? cfg.content : "");
+  if (cfg.inputRoles !== undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
+  if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
+  if (Object.prototype.hasOwnProperty.call(cfg, "insideLayout")) {
+    const layout = cleanComfyInsideLayout(cfg.insideLayout);
+    if (layout) cfg.insideLayout = layout;
+    else delete cfg.insideLayout;
+  }
+  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed).filter(key => cfg.inputBindingVersion !== 2 || !(cfg.inputRoles as SceneComfyCfg["inputRoles"])?.[key]);
   if (isPlain(cfg.paramValues)) cfg.paramValues = primitives(cfg.paramValues);
   if (Array.isArray(cfg.params)) {
     cfg.params = cleanList(cfg.params, (item) => {
       if (!isPlain(item) || !isStr(item.key) || !isStr(item.label) || !oneOf("bool", "number", "text")(item.type)) return null;
       const param = { ...item };
+      if (param.inputType !== null && typeof param.inputType !== "string") delete param.inputType;
       if (Array.isArray(param.choices)) param.choices = param.choices.filter((choice) => isStr(choice) || isFiniteNum(choice));
       else if (param.choices !== null) delete param.choices;
       return param;
@@ -984,6 +1025,11 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
       keepShaped(output, { url: isStr, text: isStr, saved_generation_id: isSafeId });
       return output;
     });
+  }
+  // Export drops the original error; reopening derives only this safe input-validation notice.
+  if ((cfg.comfyPublic as ComfyPublic | undefined)?.rerun_blocked && !cfg.error) {
+    cfg.status = "failed";
+    cfg.error = COMFY_PUBLIC_INPUT_MESSAGE;
   }
   return cfg as SceneComfyCfg;
 }
@@ -1073,7 +1119,10 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
   const edges = cleanList(s.edges as unknown[], (item): SceneEdge | null => {
     if (!isPlain(item) || !isSafeId(item.id) || !isSafeId(item.from) || !isSafeId(item.to)) return null;
     const edge = { ...item };
-    keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum });
+    keepShaped(edge, { role: oneOf("model", "ref", "text", "set", "lineage", "list"), order: isFiniteNum,
+    });
+    if (edge.comfyInput !== undefined && !isComfyInputKey(edge.comfyInput)) edge.comfyInput = "!invalid";
+    if (edge.comfySourceIndex !== undefined && !isComfySourceIndex(edge.comfySourceIndex)) edge.comfySourceIndex = -1;
     return edge as unknown as SceneEdge;
   });
   const rawGroups = Array.isArray(s.groups) ? (s.groups as unknown[]) : [];
@@ -1168,12 +1217,14 @@ export function importScene(projectId: string | null, snap: SceneSnapshot): Scen
 }
 
 export function getActiveSceneId(projectId: string | null): string | null {
+  if (isSceneWindow()) return currentSceneWindow()?.sceneId ?? null;
   const map = loadJSON<Record<string, string>>(STORAGE_KEYS.scenesActive) || {};
   if (migrateLegacyBucket(map, projectId)) saveJSON(STORAGE_KEYS.scenesActive, map); // '마지막 연 씬'도 계정별
   return map[keyOf(projectId)] || null;
 }
 
 export function setActiveSceneId(projectId: string | null, sceneId: string | null) {
+  if (isSceneWindow()) return;
   const map = loadJSON<Record<string, string>>(STORAGE_KEYS.scenesActive) || {};
   if (sceneId) map[keyOf(projectId)] = sceneId;
   else delete map[keyOf(projectId)];

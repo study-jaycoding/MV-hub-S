@@ -7,6 +7,7 @@ import { CommentDrawModal } from "../comment/CommentDrawModal";
 import type { CommentMedia } from "../common/CommentPanel";
 import { GenCommentPanel } from "../GenCommentPanel";
 import { InfoPopup } from "../InfoPopup";
+import { getConnectionKey } from "../../lib/accountScope";
 import { MediaPreview, type PreviewCardActions } from "../MediaPreview";
 import type { CompareVideo } from "../VideoCompareModal";
 import type {
@@ -106,6 +107,7 @@ export function AppOverlays({
   onInfoClose,
   onInfoOpenInBoard,
   onInfoOpenCanvas,
+  onInfoOpenComfyCanvas,
   onRecoveryRequeue,
   onOpenInBoardFromPreview,
   onPreview,
@@ -136,6 +138,7 @@ export function AppOverlays({
   onInfoClose: () => void;
   onInfoOpenInBoard: (generation: Generation) => void;
   onInfoOpenCanvas: (generation: Generation) => void;
+  onInfoOpenComfyCanvas?: (generation: Generation, workflow: string) => void;
   onRecoveryRequeue: (generation: Generation) => Promise<boolean>;
   onOpenInBoardFromPreview: (generationId: string) => void;
   onPreview: (target: PreviewTarget) => void;
@@ -180,12 +183,14 @@ export function AppOverlays({
       )}
       {info && (
         <InfoPopup
+          key={JSON.stringify([info.kind === "generation" ? info.gen.id : info.kind, account?.email, getConnectionKey()])}
           target={info}
           onClose={onInfoClose}
           onPreview={onPreview}
           projects={projects}
           onOpenInBoard={onInfoOpenInBoard}
           onOpenCanvas={onInfoOpenCanvas}
+          onOpenComfyCanvas={onInfoOpenComfyCanvas}
           onRecoveryRequeue={onRecoveryRequeue}
         />
       )}

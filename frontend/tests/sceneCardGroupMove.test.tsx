@@ -387,15 +387,98 @@ it("누르기만 하고 움직이지 않았으면 끄는 중의 키가 좌표를
   }
 });
 
-it("끄는 중의 정렬(a)은 받지 않는다 — 정렬한 좌표와 끌기의 시작 좌표가 엇갈리지 않는다", async () => {
+it("끄는 중의 정렬(h — 11-26 전에는 a)은 받지 않는다 — 정렬한 좌표와 끌기의 시작 좌표가 엇갈리지 않는다", async () => {
   await show([textCard("a1", 110), textCard("b1", 660, 330)], []);
   await selectAll();
   await grab("b1", 700, 370);
   await dragTo(920, 370, 2000); // +220
-  await key({ key: "a", code: "KeyA" });
+  await key({ key: "h", code: "KeyH" });
   await release(920, 370);
   expect([card("a1").style.left, card("a1").style.top]).toEqual(["330px", "110px"]);
   expect([card("b1").style.left, card("b1").style.top]).toEqual(["880px", "330px"]);
+});
+
+it("A 를 누른 채 끌면 고른 카드가 끄는 방향으로 한 줄 — 누른 카드는 그 자리, 놓으면 저장, Ctrl+Z 로 돌아간다(후디니식, Jay 11-26)", async () => {
+  await show([textCard("a1", 110, 110), textCard("b1", 660, 330), textCard("c1", 330, 550)], []);
+  await selectAll();
+  await key({ key: "a", code: "KeyA" }); // 누르고 있다(떼기 전)
+  expect(host.querySelector(".scene-cut-hint")?.textContent).toContain("줄 맞추기");
+  await grab("a1", 150, 150);
+  await dragTo(300, 160, 50); // 오른쪽으로
+  expect(host.querySelectorAll(".scene-align-ghost").length).toBe(3); // 놓일 자리 미리 보기
+  expect([card("a1").style.left, card("b1").style.left]).toEqual(["110px", "660px"]); // 놓기 전에는 그대로
+  await release(300, 160);
+  expect(host.querySelectorAll(".scene-align-ghost").length).toBe(0);
+  // a1 그대로, 나머지는 지금 x 순서(c1 → b1)로 오른쪽에 틈 40 — 카드 폭 152. 윗변은 a1 에 맞춘다
+  const at = (id: string) => [card(id).style.left, card(id).style.top];
+  expect([at("a1"), at("c1"), at("b1")]).toEqual([["110px", "110px"], ["302px", "110px"], ["494px", "110px"]]);
+  expect(savedCards().find((item) => item.id === "b1")).toMatchObject({ x: 494, y: 110 });
+  await key({ key: "z", code: "KeyZ", ctrlKey: true });
+  expect([at("a1"), at("c1"), at("b1")]).toEqual([["110px", "110px"], ["330px", "550px"], ["660px", "330px"]]);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "a", code: "KeyA" })); });
+  expect(host.querySelector(".scene-cut-hint")).toBeNull();
+});
+
+it("A 끌기 중 Esc = 끌기 버림(놓아도 안 옮김, 선택은 그대로) · 끄는 동안 Ctrl+Z·H 는 받지 않는다(Codex 리뷰 11-26)", async () => {
+  await show([textCard("a1", 110, 110), textCard("b1", 660, 330), textCard("c1", 330, 550)], []);
+  await selectAll();
+  const at = (id: string) => [card(id).style.left, card(id).style.top];
+  const start = [at("a1"), at("b1"), at("c1")];
+  await key({ key: "a", code: "KeyA" });
+  await grab("a1", 150, 150);
+  await dragTo(300, 160, 50);
+  expect(host.querySelectorAll(".scene-align-ghost").length).toBe(3);
+  await key({ key: "Escape", code: "Escape" });
+  expect(host.querySelectorAll(".scene-align-ghost").length).toBe(0);
+  expect(host.querySelectorAll(".scene-card.sel").length).toBe(3); // 끌기를 버린 Esc 는 선택까지 풀지 않는다
+  // 버린 끌기는 끄는 중 보호도 바로 내린다 — 단추를 떼기 전에도 H(자동 정렬)가 먹는다(Codex 재확인 11-26). Ctrl+Z 로 그 정렬만 되돌린다
+  await key({ key: "h", code: "KeyH" });
+  expect([at("a1"), at("b1"), at("c1")]).not.toEqual(start);
+  await key({ key: "z", code: "KeyZ", ctrlKey: true });
+  expect([at("a1"), at("b1"), at("c1")]).toEqual(start);
+  await release(300, 160);
+  expect([at("a1"), at("b1"), at("c1")]).toEqual(start); // 버린 끌기는 놓아도 옮기지 않는다
+  await selectAll(); // 되돌리기가 고른 것을 바꿀 수 있다 — 다음 끌기를 위해 다시 전부 고른다
+  // 끄는 동안의 H(자동 정렬)는 받지 않는다 — 받으면 놓을 때 시작 좌표의 줄이 그 정렬을 덮고, 기록엔 정렬이 한 칸 더 남아
+  //  Ctrl+Z 한 번으로 끌기 전 자리에 못 돌아간다
+  await grab("a1", 150, 150);
+  await dragTo(300, 160, 50);
+  await key({ key: "h", code: "KeyH" });
+  await release(300, 160);
+  expect([at("a1"), at("c1"), at("b1")]).toEqual([["110px", "110px"], ["302px", "110px"], ["494px", "110px"]]);
+  await key({ key: "z", code: "KeyZ", ctrlKey: true });
+  expect([at("a1"), at("b1"), at("c1")]).toEqual(start);
+  // mouseup 을 놓친 끌기(단추를 다 뗀 채 움직임 = 취소의 길)도 보호를 바로 내린다 — 미리 보기를 지우고 옮기지 않으며 H 가 먹는다
+  await selectAll();
+  await grab("a1", 150, 150);
+  await dragTo(300, 160, 50);
+  await hoverTo(320, 170);
+  expect(host.querySelectorAll(".scene-align-ghost").length).toBe(0);
+  expect([at("a1"), at("b1"), at("c1")]).toEqual(start);
+  await key({ key: "h", code: "KeyH" });
+  expect([at("a1"), at("b1"), at("c1")]).not.toEqual(start);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "a", code: "KeyA" })); });
+});
+
+it("A 끌기 — 고른 카드끼리 연결이 있으면 연결 순서대로 열: 입력 둘은 같은 열에 쌓고 받는 카드는 그 가운데 옆에(Jay 11-26 이미지 2)", async () => {
+  // a1·b1 → c1. 기준 = c1(누른 카드). 글 카드 폭 152 — 높이는 jsdom 에서 재지 못해 기본값으로 계산되니 x 와 위아래 순서·가운데만 본다
+  await act(async () => {
+    const scene = { id: "S", name: "S", created_at: 0, groups: [], cards: [textCard("a1", 110, 110), textCard("b1", 110, 550), textCard("c1", 660, 330)],
+      edges: [{ id: "e1", from: "a1", to: "c1" }, { id: "e2", from: "b1", to: "c1" }] } as never;
+    root.render(<SceneBoard scene={scene} onChange={(patch) => patches.push(patch as Record<string, unknown>)} />);
+  });
+  await selectAll();
+  await key({ key: "a", code: "KeyA" });
+  await grab("c1", 700, 370);
+  await dragTo(540, 380, 50); // 받는 카드에서 왼쪽으로 — 입력이 왼쪽 열에(나머지는 늘 끄는 방향 쪽), 기준 c1 은 그 자리
+  await release(540, 380);
+  const n = (id: string, side: "left" | "top") => parseFloat(card(id).style[side]);
+  expect([n("c1", "left"), n("c1", "top")]).toEqual([660, 330]);
+  expect([n("a1", "left"), n("b1", "left")]).toEqual([660 - 60 - 152, 660 - 60 - 152]); // 입력 열 = 받는 카드 왼쪽에 열 간격 60
+  expect(n("a1", "top")).toBeLessThan(n("b1", "top")); // 위아래 순서 그대로
+  const h = card("c1").offsetHeight || parseFloat(card("c1").style.height) || 0;
+  expect((n("a1", "top") + n("b1", "top") + (h || 0)) / 2).toBeCloseTo(n("c1", "top") + (h || 0) / 2, 0); // 입력 열의 가운데 = 받는 카드의 가운데
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "a", code: "KeyA" })); });
 });
 
 // 저장소처럼 구는 부모 — 저장한 것은 복제해 쥐고, 카메라만 저장하면 '마지막으로 저장한 카드'(복제본)를 돌려준다(lib/scenes.updateScene 과 같다).

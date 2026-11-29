@@ -297,7 +297,7 @@ def ensure_sub_project(workspace_id: str, actor_uid: Optional[str]) -> Optional[
             return None
         ws = _require_registered(conn, workspace_id)
         name = str(ws["name"]).strip()
-        owner = repo_projects._active_name_owner(conn, name)
+        owner = repo_projects.project_name_owner(conn, name)
         if owner:
             name = f"{name} ({workspace_id[:6]})"
     created = repo_projects.create_project(

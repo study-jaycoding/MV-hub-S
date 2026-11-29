@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .asset_io import UPLOAD_MAX_BYTES
 from .media_types import ASSET_CONTENT_TYPES
+from .comfy_public_params import is_comfy_metadata, public_comfy_copy
 
 
 class IncompleteBundle(ValueError):
@@ -46,7 +47,9 @@ def build_bundle(generation, resolve_source, *, allow_incomplete=False):
         "format": "mvhub-generation-bundle", "version": 1,
         "generation": {key: generation.get(key) for key in
                        ("id", "job_id", "model", "prompt", "display_prompt")},
-        "params": _public_params(generation.get("params")),
+        "params": (public_comfy_copy(generation.get("params"), is_comfy=generation.get("generator") == "comfy")[0]
+                   if is_comfy_metadata(generation.get("params"), is_comfy=generation.get("generator") == "comfy")
+                   else _public_params(generation.get("params"))),
         "outputs": [], "references": [], "missing": [],
     }
     with tempfile.NamedTemporaryFile(prefix="mvhub-bundle-", suffix=".zip", delete=False) as handle:

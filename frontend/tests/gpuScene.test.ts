@@ -18,6 +18,16 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "이미지", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
+  const c: SceneCard = { id: "c", kind: "comfy", x: 400, y: 50, w: 180, h: 150,
+    comfyCfg: { inputBindingVersion: version, content: "{}", inputRoles: version === 2 ? {} : undefined } };
+  const gpu = buildGpuScene(input({ cards: [{ card: c, w: 180, h: 150 }], selected: new Set(["c"]), linkedPorts: () => "",
+    boardDraw: { ...boardDraw, kinds: new Set(["comfy"]), sources: () => [], build: () => ({ id: "c", kind: "text", x: 0, y: 0, w: 180, h: 150 }) as never } }));
+  const rings = gpu.rects.filter(rect => rect.x + rect.w / 2 === 376);
+  expect(rings.some(rect => rect.y + rect.h / 2 === 151)).toBe(true);
+  if (version === 1) expect(rings.map(rect => rect.y + rect.h / 2)).toEqual([125, 151]);
+});
+
 describe("모습 열쇠", () => {
   it("위치·고름만 바뀌면 열쇠가 같고(다시 굽지 않음), 글이 바뀌면 달라진다", () => {
     const a = buildGpuScene(input()).requests.find((r) => r.id === "t")!;

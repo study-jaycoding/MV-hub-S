@@ -1,3 +1,5 @@
+import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cacheComfyMetadata, invalidateComfyMetadata, publicComfyConfig, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
 // sceneComfyInputs 순수 이동 계약 — 세부 그래프 로직은 sceneEdges.test 가 커버, 여기선 경계·위임 계약만.
 import { describe, it, expect } from "vitest";
 import {
@@ -7,9 +9,129 @@ import {
   prepareSceneComfyInputs,
   samePreparedSceneComfyInputs,
   comfySceneFingerprints,
+  comfyMediaAssignment,
 } from "../src/lib/sceneComfyInputs";
 import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
+import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+
+it('H5 unconnected hidden public input is checked before stale roles, while manual replacement reaches ordinary validation', () => {
+  const cfg = publicComfyConfig({ content: '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}}}', inputBindingVersion: 2,
+    inputRoles: { '9|missing': 'multimodal' } });
+  const card: SceneCard = { id: 'c', kind: 'comfy', x: 0, y: 0, comfyCfg: cfg };
+  expect(() => prepareSceneComfyInputs('c', {}, [card], [], {}, {})).toThrow('그대로 다시 실행할 수 없는 입력 있음');
+  cfg.content = cfg.content!.replace('"image":""', '"image":"replacement.png"');
+  expect(() => prepareSceneComfyInputs('c', {}, [card], [], {}, {})).toThrow('저장된 역할');
+  cfg.content = cfg.content.replace('replacement.png', '');
+  const ref: SceneCard = { id: 'ref', kind: 'reference', x: 0, y: 0, refs: [{ type: 'image', file_path: '/media/new.png' }] };
+  expect(() => prepareSceneComfyInputs('c', {}, [card, ref], [{ id: 'e', from: 'ref', to: 'c' }], {}, {})).toThrow('저장된 역할');
+});
+
+it.each([100, 101, "control"])("set_tag_snapshots_preserve_invalid_edits_for_current_input_comparison (%s)", count => {
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0,
+    comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    ...Array.from({ length: 4 }, (_, group): SceneCard => ({ id: `s${group}`, kind: "set", x: 0, y: group * 100,
+      setCfg: { tagsText: count === "control" ? "bad\u0001tag" : Array.from({ length: group === 3 ? count - 96 : 32 }, (_, index) => `tag-${group * 32 + index}`).join(",") } }))];
+  const edges = cards.slice(1).map(source => ({ id: source.id, from: source.id, to: "c", role: "set" as const }));
+  const prepare = () => prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
+  // A10 검사는 제출 전에만 한다. 입력 재확인은 잘못된 태그도 보존해 지문 차이로 판정한다.
+  const prepared = prepare();
+  expect(prepared.destination?.tags).toHaveLength(typeof count === "number" ? count : 1);
+  if (count === "control") expect(prepared.destination?.tags).toEqual(["bad\u0001tag"]);
+  cards[1].setCfg!.tagsText = "changed";
+  expect(prepare().inputFingerprint).not.toBe(prepared.inputFingerprint);
+});
+
+it("set_destination_is_frozen_and_fingerprinted", () => {
+  const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+    { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "A, a, B", folder: { projectId: "p", path: " shots\\one// ", projectName: "P" } } }];
+  const edges = [{ id: "e", from: "s", to: "c", role: "set" as const }];
+  const first = prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
+  expect(first.destination).toEqual({ project_id: "p", folder_path: "shots/one", tags: ["A", "B"] });
+  cards[1].setCfg!.tagsText = "changed";
+  const second = prepareSceneComfyInputs("c", {}, cards, edges, {}, {});
+  expect(second.inputFingerprint).not.toBe(first.inputFingerprint);
+  expect(first.destination?.tags).toEqual(["A", "B"]);
+  const scene = { id: "s", name: "s", cards, edges } as Scene;
+  const fp = comfySceneFingerprints(scene, "c");
+  cards[1].setCfg!.tagsText = "again";
+  expect(comfySceneFingerprints(scene, "c")?.inputFp).not.toBe(fp?.inputFp);
+  cards[1].setCfg!.tagsText = "A, a, B";
+  cards.push({ id: "last-folder", kind: "set", x: 0, y: 30, setCfg: { tagsText: "b, C", folder: { projectId: "last", path: "last" } } },
+    { id: "tags-only", kind: "set", x: 0, y: 40, setCfg: { tagsText: "c, D" } });
+  edges.push({ id: "e2", from: "last-folder", to: "c", role: "set" }, { id: "e3", from: "tags-only", to: "c", role: "set" });
+  expect(prepareSceneComfyInputs("c", {}, cards, edges, {}, {}).destination).toEqual({ project_id: "last", folder_path: "last", tags: ["A", "B", "C", "D"] });
+});
+
+it("2D fills cut physical group holes before append and blocks missing cut STRING/media values", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.prompt"];
+  cfg.inputRoles!["7|model.prompt"] = "prompt";
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("7|model.prompt");
+  cfg.paramValues = { "7|model.prompt": "manual" };
+  const result = prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card, f.ref], f.edges, {}, {});
+  expect(result.media.map(item => item.target)).toEqual([
+    { node_id: "7", field: "model.reference_images.image_1" }, { node_id: "7", group: "model.reference_images" },
+  ]);
+  expect(result.drivenParamValues["7|model.prompt"]).toBe("manual");
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("7|model.reference_images.image_1");
+  invalidateComfyMetadata();
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("ComfyUI 노드 정보 필요");
+  expect(cfg.cutLinks).toEqual(["7|model.reference_images.image_1", "7|model.prompt"]);
+});
+
+it("2D review 2 reports a restored wire's manual value before submission and accepts explicit deletion", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.prompt";
+  cfg.inputRoles = {}; cfg.cutLinks = [key]; cfg.paramValues = { [key]: "manual" };
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).drivenParamValues[key]).toBe("manual");
+  delete cfg.cutLinks;
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("적용할 수 없는 저장 값");
+  expect(cfg.paramValues[key]).toBe("manual");
+  delete cfg.paramValues[key];
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).drivenParamValues[key]).toBeUndefined();
+  expect(JSON.parse(cfg.content!)["7"].inputs["model.prompt"]).toEqual(["2", 0]);
+});
+
+it("2D inactive cuts do not block execution and become active again when the option returns", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.prompt"]; cfg.inputRoles = {};
+  cfg.paramValues = { "7|model": "other" };
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).media).toEqual([]);
+  cfg.paramValues = { "7|model": "Seedance 2.0" };
+  expect(() => prepareSceneComfyInputs(f.card.id, cfg.paramValues!, [f.card], [], {}, {})).toThrow("값 입력 필요");
+  cfg.paramValues["7|model.prompt"] = "manual";
+  expect(prepareSceneComfyInputs(f.card.id, cfg.paramValues, [f.card], [], {}, {}).drivenParamValues["7|model.prompt"]).toBe("manual");
+  expect(cfg.cutLinks).toEqual(["7|model.prompt"]);
+});
+
+it.each([null, "bad", ["missing|wire"], ["7|model.prompt", 5]])("2D raw damaged cuts block before assigning inputs (%j)", cutLinks => {
+  const f = cutFixture(); f.card.comfyCfg!.cutLinks = cutLinks;
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow("손상");
+  expect(f.card.comfyCfg!.cutLinks).toEqual(cutLinks);
+});
+
+it("assigns_only_marked_active_destinations_in_stage_order — C1 기존 로더·점 경로 Prompt", () => {
+  const cards: SceneCard[] = [
+    { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { inputBindingVersion: 2,
+      content: JSON.stringify({ "1": { class_type: "LoadImage", inputs: { image: "one.png" } }, "2": { class_type: "LoadImage", inputs: { image: "two.png" } },
+        "7": { class_type: "Seedance", inputs: { "model.prompt": "file", model: "video" } }, "8": { class_type: "Sink", inputs: { ref_0: ["2", 0], ref_1: ["1", 0] } } }),
+      inputRoles: { "1|image": "multimodal", "2|image": "multimodal", "7|model.prompt": "prompt" }, paramExposed: ["7|model"],
+      params: [{ key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }, { key: "7|model", type: "text", label: "model", choices: ["video"] }] } },
+    { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "https://example.invalid/a.png" }, { type: "image", file_path: "https://example.invalid/b.png" }] },
+    { id: "t", kind: "text", x: 0, y: 0, text: "linked" },
+  ];
+  const edges = [{ id: "m", from: "r", to: "c" }, { id: "p", from: "t", to: "c", comfyInput: "7|model.prompt" }];
+  const assigned = comfyMediaAssignment("c", cards, edges, {});
+  expect(assigned.rows.map(row => row.key)).toEqual(["2|image", "1|image"]);
+  expect(assigned.media.map(item => item.target?.node_id)).toEqual(["2", "1"]);
+  const snapshot = prepareSceneComfyInputs("c", { "7|model": "video" }, cards, edges, {}, {});
+  expect(snapshot.textParamKeys).toEqual(["7|model.prompt"]);
+  expect(snapshot.drivenParamValues).toEqual({ "7|model": "video", "7|model.prompt": "linked" });
+  expect(comfyInputPromptTextOf("c", new Map(cards.map(card => [card.id, card])), edges)).toBe("linked");
+  delete cards[0].comfyCfg!.inputRoles!["2|image"];
+  expect(() => prepareSceneComfyInputs("c", {}, cards, edges, {}, {})).toThrow("2/1");
+  expect(comfyMediaAssignment("c", cards, edges, {}).rows.map(row => row.key)).toEqual(["1|image"]);
+});
 
 it("문서 입력 지문은 seed·연결 텍스트·상류 묶음을 구분하고 자기 묶음과 같은 묶음 copy 출력은 제외한다", () => {
   const scene: Scene = { id: "s", name: "s", created_at: 1, cards: [
@@ -116,4 +238,86 @@ describe("sceneComfyInputs", () => {
     expect(samePreparedSceneComfyInputs(initial, moved)).toBe(true);
     expect(samePreparedSceneComfyInputs(initial, edited)).toBe(false);
   });
+});
+
+it("assigns_only_marked_active_destinations_in_stage_order — C3 로더·빈 일반 칸·단일 묶음", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content);
+  raw["1"] = { class_type: "LoadImage", inputs: { image: "one.png" } };
+  raw["2"] = { class_type: "LoadImage", inputs: { image: "two.png" } };
+  raw["5"] = { class_type: "Blank", inputs: { occupied: null } };
+  raw["8"] = { class_type: "Sink", inputs: { ref_0: ["2", 0], ref_1: ["1", 0] } };
+  f.metadata.Blank = { input_types: {}, outputs: [], api_node: true, input_definitions: [
+    { field: "first_frame", type: "IMAGE", required: false, widget: false, forceInput: false },
+    { field: "occupied", type: "IMAGE", required: false, widget: false, forceInput: false },
+    { field: "unmarked", type: "IMAGE", required: false, widget: false, forceInput: false },
+  ] };
+  const cfg = f.card.comfyCfg!;
+  cfg.content = JSON.stringify(raw);
+  cfg.inputRoles = { "1|image": "multimodal", "2|image": "multimodal", "5|first_frame": "multimodal", "7|model.reference_images": "multimodal" };
+  cacheComfyMetadata(cfg.content, f.metadata);
+  f.ref.refs = Array.from({ length: 5 }, (_, i) => ({ type: "image", file_path: `/media/${i}.png` }));
+  const result = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true);
+  expect(result.media.map(item => item.target)).toEqual([
+    { node_id: "2", field: "image" }, { node_id: "1", field: "image" }, { node_id: "5", field: "first_frame" },
+    { node_id: "7", group: "model.reference_images" }, { node_id: "7", group: "model.reference_images" },
+  ]);
+  expect(result.rows.map(row => row.key)).toEqual(["2|image", "1|image", "5|first_frame", "7|model.reference_images.image_1", "7|model.reference_images.image_2"]);
+  expect(result.rows.map(row => row.item?.url)).toEqual(result.media.map(item => item.url));
+  expect(result.counts.image).toBe(5); expect(result.over).toBeNull(); expect(result.extras).toEqual([]);
+  f.ref.refs.push(...Array.from({ length: 2 }, (_, i) => ({ type: "image" as const, file_path: `/media/extra${i}.png` })));
+  expect(() => comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true)).toThrow("7/6");
+});
+
+it("ignores_full_or_inactive_groups_when_selecting_single_group", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content);
+  raw["9"] = { class_type: "Full", inputs: { "frames.last": null } };
+  f.card.comfyCfg!.content = JSON.stringify(raw);
+  f.card.comfyCfg!.inputRoles!["9|frames"] = "multimodal";
+  const definition: ComfyInputDefinition = { field: "frames", type: "COMFY_AUTOGROW_V3", required: false, widget: false, forceInput: false,
+    autogrow: { names: ["first", "last"], min: 0, type: "IMAGE", injectable: true, template_required: true } };
+  f.metadata.Full = { input_types: {}, outputs: [], api_node: true, input_definitions: [definition] };
+  cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
+  const result = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true);
+  expect(result.media.map(item => item.target)).toEqual([{ node_id: "7", group: "model.reference_images" }, { node_id: "7", group: "model.reference_images" }]);
+  expect(result.selectionNeeded).toBe(false);
+  delete raw["9"].inputs["frames.last"];
+  f.card.comfyCfg!.content = JSON.stringify(raw);
+  cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
+  const ambiguous = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {});
+  expect(ambiguous.media).toEqual([]); expect(ambiguous.selectionNeeded).toBe(true);
+  expect(ambiguous.extras.map(item => item.reason)).toEqual(["묶음 선택 필요", "묶음 선택 필요"]);
+  expect(ambiguous.overflowReason).toContain("묶음 선택 필요");
+  expect(() => comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}, undefined, true)).toThrow("묶음 선택 필요");
+  f.card.comfyCfg!.paramValues = { "7|model": "other" };
+  const inactive = comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {});
+  expect(inactive.media).toHaveLength(2);
+  expect(inactive.media.every(item => item.target?.group === "frames")).toBe(true);
+  expect(() => prepareSceneComfyInputs(f.card.id, f.card.comfyCfg!.paramValues!, [f.card, f.ref], f.edges, {}, {})).toThrow("저장된 역할");
+});
+
+it("never_reclassifies_missing_loader_files_or_existing_values_as_blank_destinations", () => {
+  const f = dynamicFixture();
+  const raw = { "1": { class_type: "LoadImage", inputs: {} }, "7": { class_type: "Blank", inputs: { first_frame: null } } };
+  f.card.comfyCfg = { content: JSON.stringify(raw), inputBindingVersion: 2, inputRoles: { "1|image": "multimodal", "7|first_frame": "multimodal" } };
+  const socket: ComfyInputDefinition = { field: "image", type: "IMAGE", required: false, widget: false, forceInput: false };
+  cacheComfyMetadata(f.card.comfyCfg.content!, { LoadImage: { input_types: {}, outputs: [], api_node: false, input_definitions: [socket] },
+    Blank: { input_types: {}, outputs: [], api_node: false, input_definitions: [{ ...socket, field: "first_frame" }] } });
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("저장된 역할");
+  expect(comfyMediaAssignment(f.card.id, [f.card, f.ref], f.edges, {}).media).toEqual([]);
+});
+
+it("prepared_inputs_detect_changed_destinations_even_when_the_document_is_identical", () => {
+  const base = { inputFingerprint: "same-document", drivenParamValues: {}, textParamKeys: [] };
+  const item = { type: "image" as const, name: "one.png", url: "/media/one.png" };
+  expect(samePreparedSceneComfyInputs({ ...base, media: [{ ...item, target: { node_id: "7", field: "first_frame" } }] },
+    { ...base, media: [{ ...item, target: { node_id: "7", field: "last_frame" } }] })).toBe(false);
+});
+
+it("a_marked_full_group_reports_quantity_overflow_instead_of_a_missing_role", () => {
+  const f = dynamicFixture();
+  const raw = JSON.parse(f.content); raw["7"].inputs["model.reference_images.image_3"] = null;
+  f.card.comfyCfg!.content = JSON.stringify(raw); cacheComfyMetadata(f.card.comfyCfg!.content, f.metadata);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow("2/0");
 });

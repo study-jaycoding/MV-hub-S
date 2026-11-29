@@ -421,6 +421,43 @@ describe("다른 창에 밀린 쓰기 — 떠 있음을 안 순간 재생을 멈
     expect(store.sceneStoreConflicts()).toEqual([]);
   });
 
+  it("통째 창의 보류 뒤 내보내기가 보류 효과를 다시 잇지 않고 새 편집과 최신 충돌 기준을 유지한다", async () => {
+    const { store, data, receipt } = await behind("옛 입력");
+    store.setAsidePendingWrites();
+    data.updateScene(null, "a", { name: "새 이름" });
+    const exported = await store.dumpSceneStore();
+    expect(exported.buckets[BUCKET][0].name).toBe("새 이름");
+    expect(textOf(exported.buckets[BUCKET][0])).toBe("저장본");
+    expect(textOf(exported.conflicts[0].theirs as never)).toBe("옛 입력");
+    store.failSceneStoreWritesForTest(false);
+    await store.settleSceneStoreForTest();
+    expect(data.listPersistedScenes(null)[0].name).toBe("새 이름");
+    expect(textOf(store.sceneStoreConflicts()[0].mine as never)).toBe("저장본");
+    await expect(receipt.settled).resolves.toBe(false);
+  });
+
+  it("재생 중 소유권을 잃으면 본문을 되돌리고 보존하며 작업본도 재계산한다", async () => {
+    const { store, data } = await openStore([scene("a", "저장본")]);
+    let armed = false;
+    let owns = true;
+    store.setSceneOwnershipGate(() => owns);
+    const receipt = store.captureSceneOps(() => store.applySceneOp((all) => {
+      if (armed) {
+        armed = false;
+        owns = false;
+        store.setAsidePendingWrites(); // 트랜잭션이 재생하는 그 사이에 창이 떴다
+      }
+      all[BUCKET] = [scene("a", "재생된 편집")] as never;
+      return { write: true, value: null };
+    }));
+    armed = true;
+    await expect(receipt.confirmed).resolves.toBe(false);
+    await store.settleSceneStoreForTest();
+    expect(stored(data)).toBe("저장본");
+    expect(textOf(data.listScenes(null)[0])).toBe("저장본");
+    expect(textOf(store.sceneStoreConflicts()[0].theirs as never)).toBe("재생된 편집");
+  });
+
   it("닫는 창이 넘긴 연산과 confirmedOnly 연산은 표시하지 않는다 · 일반 연산과 합쳐지지 않는다", async () => {
     const { store, data, float } = await behind();
     float(true);
@@ -601,6 +638,20 @@ describe("새로 고침 — 넘겨받은 쓰기가 끝난 뒤에 읽는다", () 
     const settled = vi.fn(async () => false);
     popup.shareCanvasMemory(settled);
     await expect((window as unknown as { __mvhubCanvasMemory: { settled: () => Promise<boolean> } }).__mvhubCanvasMemory.settled()).resolves.toBe(false);
+  });
+
+  it("저장 확정 손잡이는 씬 문맥을 전달하고 통째 창은 10초·씬은 3초를 기다린다", async () => {
+    const popup = await popupWindows();
+    const settled = vi.fn(async () => true);
+    popup.shareCanvasMemory(settled);
+    const port = (window as unknown as { __mvhubCanvasMemory: { settled: (context?: import("../src/lib/popupWindows").SceneWindowContext) => Promise<boolean> } }).__mvhubCanvasMemory;
+    const context = { account: "local", bucket: "local::_none", sceneId: "a", windowId: "w", documentId: "d", handoffId: "h" };
+    expect(await port.settled(context)).toBe(true);
+    expect(settled).toHaveBeenLastCalledWith(context);
+    expect(await port.settled()).toBe(true);
+    expect(settled).toHaveBeenLastCalledWith(undefined);
+    const main = readFileSync(resolve(process.cwd(), "src/main.tsx"), "utf8");
+    expect(main).toMatch(/shareCanvasMemory\(async context => \{\s+if \(!await storeReady\) return false;\s+return settleSceneWrites\(context \? 3000 : 10_000\);/);
   });
 
   it("opener 가 끝낼 때까지 기다리고 그 답을 돌려준다 · 없으면 바로 간다 · 답이 없으면 시간 뒤 간다", async () => {

@@ -21,10 +21,12 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from ..config import MEDIA_DIR
+from .. import repo
 from . import export_names, media_cache, project_folders
 from .atomic_io import atomic_write_text
 from .path_safety import safe_join, path_comparison_key
 from .resolve_transfer_gate import transfer_lease
+from .resolve_bridge import _folder_identity, _folder_name
 
 
 MANIFEST_FORMAT = "mvhub.resolve-transfer"
@@ -87,6 +89,18 @@ def _utc_now() -> str:
 def _new_transfer_id() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"{stamp}-{uuid.uuid4().hex[:8]}"
+
+
+def project_name_fields(project_id: str, fallback: str = "") -> dict[str, Any]:
+    project = repo.get_project(project_id)
+    if project is None:
+        return {"project_name": fallback, "project_former_names": []}
+    former = list(project.get("former_names") or [])
+    if former:
+        # DB의 LOWER(TRIM)으로는 Resolve의 문자 치환·NFC 충돌을 가릴 수 없다.
+        reserved = {_folder_identity(_folder_name(name, "")) for name in repo.other_project_reserved_names(project_id)}
+        former = [name for name in former if _folder_name(name, "") and _folder_identity(_folder_name(name, "")) not in reserved]
+    return {"project_name": project["name"], "project_former_names": former}
 
 
 def resolve_transfer_roots(project_id: str) -> tuple[Path, Path]:
@@ -239,6 +253,7 @@ async def load_manifest(project_id: str, transfer_id: str) -> dict[str, Any]:
         raise ResolveTransferError("전송 기록 경로를 확인할 수 없습니다") from exc
     if recorded_path != path.resolve():
         raise ResolveTransferError("전송 기록 경로가 현재 프로젝트 밖을 가리킵니다")
+    manifest.update(await asyncio.to_thread(project_name_fields, project_id, str(manifest.get("project_name") or "")))
     return manifest
 
 
@@ -333,11 +348,15 @@ def list_pending_manifests(
         # 완료 manifest가 최신 창을 차지해 더 오래된 실제 pending을 가리지 않도록 먼저
         # 상태를 판정한다. 최종 전역 정렬 뒤에만 limit을 적용한다.
         project_pending = 0
+        names = None
         for path in paths:
             manifest = _pending_manifest(
                 project_id, path, manifest_root_resolved, source_root
             )
             if manifest is not None:
+                if names is None:
+                    names = project_name_fields(project_id)
+                manifest.update({**names, "project_name": names["project_name"] or str(manifest.get("project_name") or "")})
                 pending.append(manifest)
                 project_pending += 1
                 # 한 프로젝트가 최종 전역 limit보다 많이 기여할 수는 없으므로 여기서 멈춘다.
@@ -708,7 +727,7 @@ async def transfer_generations(
         "version": MANIFEST_VERSION,
         "transfer_id": transfer_id,
         "project_id": project_id,
-        "project_name": generations[0].get("project_name") or "",
+        **await asyncio.to_thread(project_name_fields, project_id, generations[0].get("project_name") or ""),
         "source_root": str(source_root),
         "manifest_root": str(manifest_root),
         "manifest_path": str(manifest_path),

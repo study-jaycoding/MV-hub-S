@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import active_account, config, repo
+from .. import active_account, config
 from . import export_names, project_folders, resolve_queue, resolve_transfer as transfer
 from .worker_backup import device_identity
 
@@ -248,13 +248,11 @@ def stale(ctx: dict, seq: int, channel: str, window: str = "") -> bool:
     return seq < _sequences.get((*context_key(ctx), window, channel), -1)
 
 
-def project_name(ctx: dict, project_id: str) -> str:
+def project_names(ctx: dict, project_id: str, fallback: str = "") -> dict:
     """빈 이름과 복구 관문의 이름 원천을 맞춘다 — 생성물 카드의 옛 이름이 남을 수 있다."""
-    project = repo.get_project(project_id)
-    if project and project.get("name"):
-        return str(project["name"])
-    return next((ready["project_name"] for key, ready in _prepared.items()
-                 if key[:3] == context_key(ctx) and key[3] == project_id), "")
+    fallback = fallback or next((ready["project_name"] for key, ready in _prepared.items()
+                                if key[:3] == context_key(ctx) and key[3] == project_id), "")
+    return transfer.project_name_fields(project_id, fallback)
 
 
 async def joined(key: tuple, work):
@@ -458,7 +456,8 @@ async def record_adoption(ctx: dict, project_id: str, gen_id: str, ready: dict, 
                          "status": "skipped", "error": None, "error_code": None}
         manifest = {"format": transfer.MANIFEST_FORMAT, "version": transfer.MANIFEST_VERSION,
                     "transfer_id": transfer_id, "origin": "panel", **device, "project_id": project_id,
-                    "project_name": ready["project_name"], "source_root": ready["source_root"],
+                    **await asyncio.to_thread(transfer.project_name_fields, project_id, ready["project_name"]),
+                    "source_root": ready["source_root"],
                     "manifest_root": ready["manifest_root"], "manifest_path": str(manifest_path),
                     "folder_paths": [ready["item"]["folder_path"]], "created_at": ready["created_at"],
                     "status": "complete", "total": 1, "items": [dict(ready["item"])],

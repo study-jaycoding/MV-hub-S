@@ -41,12 +41,16 @@ from .resolve_bridge import (
     _clips_by_path,
     _connect_resolve,
     _folder_at_path,
+    _folder_identity,
     _folder_name,
     _folder_parts,
     _folder_path_from_root,
     _normal_path,
     _project_identity,
     _refresh_folders,
+    _select_project_bin,
+    _find_by_uid,
+    _uid,
 )
 
 PLAN_FORMAT = "mvhub.edit-timeline"
@@ -382,7 +386,7 @@ def _rows(timeline: Any, kind: str, index: int, base: int) -> list[dict[str, Any
     return rows
 
 
-def _build_locked(manifest: dict[str, Any], plan: dict[str, Any], resolve: Any, result: dict[str, Any]) -> None:
+def _build_locked(manifest: dict[str, Any], plan: dict[str, Any], resolve: Any, result: dict[str, Any], project_bin=None) -> None:
     project_manager = resolve.GetProjectManager()
     project = project_manager.GetCurrentProject() if project_manager else None
     if not project:
@@ -421,8 +425,17 @@ def _build_locked(manifest: dict[str, Any], plan: dict[str, Any], resolve: Any, 
 
     # 1) 가져온 클립 찾기 — 타임라인을 만들기 **전에** 다 찾는다(못 찾으면 아무것도 만들지 않는다). 찾기만 한다(Bin 을 만들지 않는다).
     result["step"] = "locate"
-    project_label = _folder_name(str(manifest.get("project_name") or ""), str(manifest.get("project_id") or "프로젝트"))
-    managed = _folder_at_path(root, (MEDIA_POOL_ROOT, project_label))
+    if project_bin is not None:
+        bin_id = str(project_bin.get("project_bin_id") or "")
+        target_root = str(project_bin.get("target_root") or "")
+        managed = _find_by_uid(root, bin_id) if bin_id else None
+        actual = _folder_path_from_root(root, managed) if managed is not None else None
+        if not actual or len(actual) != 2 or _folder_identity(actual[0]) != _folder_identity(MEDIA_POOL_ROOT) or "/".join(actual) != target_root:
+            raise ResolveBridgeError("가져온 프로젝트 빈이 사라졌거나 위치가 바뀌어 타임라인을 만들지 않았습니다", code="project_bin_changed")
+        result["warnings"].extend(project_bin.get("warnings") or [])
+    else:
+        managed, _label, warnings = _select_project_bin(root, manifest)
+        result["warnings"].extend(warnings)
     if managed is None:
         raise ResolveBridgeError("Resolve 에 가져온 원본 폴더(MV Hub)를 찾지 못했습니다", code="clip_missing")
     sources = {
@@ -581,6 +594,8 @@ def _build_locked(manifest: dict[str, Any], plan: dict[str, Any], resolve: Any, 
         )
 
     # 3) 타임라인 만들기 — 여기서부터 Resolve 가 바뀐다.
+    if project_bin is not None and (_folder_path_from_root(root, managed) != actual or _uid(managed) != bin_id):
+        raise ResolveBridgeError("가져온 프로젝트 빈이 바뀌어 타임라인을 만들지 않았습니다", code="project_bin_changed")
     result["step"] = "create"
     guard()
     previous_folder = media_pool.GetCurrentFolder()
@@ -827,7 +842,7 @@ def _build_locked(manifest: dict[str, Any], plan: dict[str, Any], resolve: Any, 
                 pass
 
 
-def build_timeline(manifest: dict[str, Any], plan: dict[str, Any], *, resolve: Any | None = None) -> dict[str, Any]:
+def build_timeline(manifest: dict[str, Any], plan: dict[str, Any], *, resolve: Any | None = None, project_bin=None) -> dict[str, Any]:
     """계획대로 새 타임라인을 짓고 결과를 돌려준다(예외를 던지지 않는다).
 
     실패해도 만들던 타임라인은 **지우지 않는다** — 어디까지 갔는지(step)와 이름을 돌려준다. 자동으로 다시 만들지도 않는다.
@@ -835,7 +850,7 @@ def build_timeline(manifest: dict[str, Any], plan: dict[str, Any], *, resolve: A
     result = new_result()
     try:
         with _IMPORT_LOCK:
-            _build_locked(manifest, plan, resolve or _connect_resolve(), result)
+            _build_locked(manifest, plan, resolve or _connect_resolve(), result, project_bin)
     except ResolveBridgeError as exc:
         _fail(result, str(exc), exc.code)
     except Exception as exc:  # noqa: BLE001 - Resolve 외부 API 오류가 프로세스를 죽이지 않게 한다.

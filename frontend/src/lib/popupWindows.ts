@@ -2,6 +2,9 @@ import { useSyncExternalStore } from "react";
 import { jsonFetch } from "./http";
 import type { SceneModelCfg } from "./scenes";
 import { STORAGE_KEYS } from "./storageKeys";
+import { getAccountNamespace } from "./accountScope";
+import { APP_EVENTS } from "./appEvents";
+import { isNotebookWriteHeld, markSceneWritesHanded, readWorkingBucket, sceneLeaseGeneration, type SceneChanges, type SceneTarget } from "./sceneStore";
 
 export const EMBED_MODES = {
   resolvePanel: "resolve-panel",
@@ -13,6 +16,7 @@ export const EMBED_MODES = {
 
 type EmbedMode = (typeof EMBED_MODES)[keyof typeof EMBED_MODES];
 
+const CANVAS_DEFAULT_RECT = { left: 100, top: 40, width: 1440, height: 900 };
 const WINDOW_OPTIONS: Record<EmbedMode, { name: string; features: string }> = {
   "resolve-panel": { name: "contenthub-resolve-panel", features: "popup=yes,width=540,height=820" },
   assets: {
@@ -25,7 +29,7 @@ const WINDOW_OPTIONS: Record<EmbedMode, { name: string; features: string }> = {
   },
   canvas: {
     name: "contenthub-canvas",
-    features: "popup=yes,width=1440,height=900,left=100,top=40",
+    features: `popup=yes,width=${CANVAS_DEFAULT_RECT.width},height=${CANVAS_DEFAULT_RECT.height},left=${CANVAS_DEFAULT_RECT.left},top=${CANVAS_DEFAULT_RECT.top}`,
   },
   agent: {
     name: "contenthub-agent",
@@ -61,6 +65,10 @@ function savedRect(mode: EmbedMode): WindowRect | null {
   return isWindowRect(rect) ? rect : null;
 }
 
+export function sceneWindowDropRect(screenX: number, screenY: number): WindowRect {
+  return { ...(savedRect(EMBED_MODES.canvas) ?? CANVAS_DEFAULT_RECT), left: screenX - 18, top: screenY - 16 };
+}
+
 const windowFeatures = (mode: EmbedMode, rect: WindowRect | null): string =>
   rect ? `popup=yes,width=${rect.width},height=${rect.height},left=${rect.left},top=${rect.top}` : WINDOW_OPTIONS[mode].features;
 
@@ -93,8 +101,10 @@ export function rememberEmbedWindowRect(): void {
 
 // 캔버스 탭을 휠 클릭해 연 창인가 — 창 이름은 새로 고쳐도 남는다
 export function isCanvasWindow(): boolean {
-  return window.name === WINDOW_OPTIONS.canvas.name;
+  return window.name === WINDOW_OPTIONS.canvas.name || isSceneWindow();
 }
+
+export const isWholeCanvasWindow = (): boolean => typeof window !== "undefined" && window.name === WINDOW_OPTIONS.canvas.name;
 
 // 열어둔 창 참조를 기억 → 같은 버튼을 다시 누르면 그 창을 맨 앞으로 올린다(닫지 않음).
 // 닫기는 창의 X 버튼으로. 사용자가 창을 직접 닫으면 .closed 가 true 라 다음 클릭에서 새로 연다.
@@ -146,6 +156,10 @@ function trackEmbedWindow(mode: EmbedMode, w: Window | null): void {
 // onElsewhere = 캔버스 창이 이미 다른 메인 창에 떠 있어 열지 않았을 때
 export function openEmbedWindow(mode: EmbedMode, onElsewhere?: () => void): void {
   if (mode === EMBED_MODES.canvas && !canFloatCanvas()) return;
+  if (mode === EMBED_MODES.canvas && (isSceneWindow() || !sceneDiscoveryReady || sceneWindowsCollecting)) {
+    onElsewhere?.();
+    return;
+  }
   const existing = openWindows[mode];
   if (existing && !existing.closed) {
     try {
@@ -188,22 +202,25 @@ function noteBlur(): void {
   lastBlurAt = Date.now();
 }
 
-function raiseWindows(windows: Array<Window | null | undefined>): void {
-  const titles = windows.flatMap((w) => {
+function raiseWindows(windows: Array<Window | null | undefined>, knownTitles: string[] = []): void {
+  const titles = [...new Set([...knownTitles, ...windows.flatMap((w) => {
     try {
       return w && !w.closed && w.document.title ? [w.document.title] : [];
     } catch {
       return [];
     }
-  });
+  })])].filter(title => title.length <= 200);
   if (!titles.length) return;
-  void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles }) })
-    .catch(() => {}); // 못 올려도(허브가 옛 판·윈도우가 아님) 지금처럼 그대로
+  for (let start = 0; start < titles.length; start += 8) {
+    void jsonFetch("/api/app-windows/raise", { method: "POST", body: JSON.stringify({ main: document.title, titles: titles.slice(start, start + 8) }) })
+      .catch(() => {});
+  }
 }
 
 function raisePopups(): void {
   if (Date.now() - lastBlurAt < INSIDE_MS) return; // 별도 창 → 이 창(앱 안)
-  raiseWindows(Object.values(openWindows));
+  const scenes = [...sceneWindowStates.values()].filter(state => state.context.account === getAccountNamespace());
+  raiseWindows([...Object.values(openWindows), ...scenes.map(state => state.window)], scenes.flatMap(state => sceneTitleForTarget(state.context) ?? []));
 }
 
 /** 떠 있는 캔버스 창을 앞으로 — 이 창에서 못 하는 일을 그 창에서 하도록 안내할 때. 창 참조가 없으면(이 창을 새로 고친 뒤) 안내만 남는다. */
@@ -295,6 +312,14 @@ const RELOAD_GRACE_MS = 300; // "closed" 뒤 이 창이 연 창이 아직 살아
 // 신호로만 쓴다: 편집 권한을 주고받지 않는다(docs/status/캔버스_분리창_한곳쓰기_2026-10-31.md). 보안 문맥이 아닌 주소에는 API 가 없다 — 그때는 신호로만 안다.
 const CANVAS_LOCK = "mvhub-canvas-window";
 const canvasLocks = (): LockManager | undefined => (typeof navigator === "undefined" ? undefined : navigator.locks);
+const ownLockClients = new Map<string, string>();
+function rememberLockClient(name: string): void {
+  const epoch = canvasTaskEpoch;
+  void canvasLocks()?.query().then(snapshot => {
+    const client = snapshot.held?.find(lock => lock.name === name)?.clientId;
+    if (client && epoch === canvasTaskEpoch && !coordinatorLeaving) ownLockClients.set(name, client);
+  }).catch(() => {});
+}
 
 /** 이 주소에서 캔버스를 별도 창으로 띄울 수 있나 — 잠금이 없으면 창의 끝을 확인할 근거가 없다. 무응답으로 돌려받으면 얼어 있던 창이 깨어나 두 창이 함께 쓴다. */
 export const canFloatCanvas = (): boolean => !!canvasLocks();
@@ -307,6 +332,7 @@ export function retireCanvasWindow(): boolean {
 }
 
 const CLAIM_WAIT_MS = 3000; // 새로 고침이면 옛 문서가 곧 푼다. 메인들의 감시 요청은 받자마자 끝난다
+let wholeCanvasClaimed = false;
 
 /** 캔버스 창 — 저장소를 열기 전에 잠금을 받는다. 시간 안에 못 받으면 다른 캔버스 창이 있거나 확인할 수 없는 것이다: 열지 않고 물러난다(이미 쥔 창이 얼어 있어도 창은 하나로 남는다). */
 export function claimCanvasWindow(): Promise<boolean> {
@@ -317,6 +343,8 @@ export function claimCanvasWindow(): Promise<boolean> {
     const timer = setTimeout(() => giveUp.abort(), CLAIM_WAIT_MS);
     void locks.request(CANVAS_LOCK, { signal: giveUp.signal }, () => {
       clearTimeout(timer);
+      wholeCanvasClaimed = true;
+      rememberLockClient(CANVAS_LOCK);
       resolve(true);
       return new Promise<void>(() => {}); // 평생 쥔다 — 창이 어떻게 끝나든 브라우저가 풀어 준다
     }).catch(() => {
@@ -328,14 +356,28 @@ export function claimCanvasWindow(): Promise<boolean> {
 
 export function announceCanvasWindow(): void {
   adoptOpenerCanvasMemory(); // 메인 창이 살아 있는 켜질 때 받아 둔다 — 각 저장소가 등록할 때 꺼내 간다(아래)
+  const context = currentSceneWindow();
+  if (context) {
+    const channel = ensureSceneChannel();
+    channel?.postMessage({ type: "open", context });
+    window.addEventListener("pagehide", event => {
+      returnCanvasMemory(event.persisted);
+      channel?.postMessage({ type: "closed", context });
+    });
+    return;
+  }
   if (typeof BroadcastChannel === "undefined") return;
   const channel = new BroadcastChannel(CANVAS_CHANNEL);
   channel.onmessage = (event) => {
     if (event.data === "ping") channel.postMessage("open");
-    if (event.data === "writer-collect") {
+    const message = event.data as { type?: string; request?: string; deadline?: number };
+    if (message?.type === "writer-collect" && message.request && message.deadline && Date.now() < message.deadline) {
       const port = (window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT];
-      void port?.prepare?.().then((ok) => { if (ok) window.close(); });
+      void port?.prepare?.(undefined, message.request, message.deadline).then((ok) => {
+        if (ok && activeWholePrepare === message.request && Date.now() < message.deadline!) window.close();
+      });
     }
+    if (message?.type === "writer-collect-cancel" && activeWholePrepare === message.request) activeWholePrepare = null;
   };
   channel.postMessage("open");
   window.addEventListener("pagehide", (event) => {
@@ -374,8 +416,10 @@ function setCanvasFloating(next: boolean): void {
   returnReading = false;
   if (next === canvasFloating) return;
   canvasFloating = next;
+  coordinatorEpoch += 1;
   if (next) canvasFloatStart?.();
   floatingListeners.forEach((listener) => listener());
+  sceneWindowListeners.forEach(listener => listener());
 }
 
 // 읽기에 성공해야 푼다 — 실패한 채 풀면 낡은 보드가 열려 같은 소실이 난다. 낡은 보드를 여는 것보다 '떠 있음'이 남는 쪽이 안전하다.
@@ -386,8 +430,29 @@ async function returnCanvas(): Promise<void> {
   const turn = returnTurn;
   returnReading = true;
   for (let wait = RETURN_RETRY_MS; turn === returnTurn; wait = Math.min(wait * 2, RETURN_RETRY_MAX_MS)) {
-    if (await read().catch(() => false)) {
-      if (turn === returnTurn) setCanvasFloating(false);
+    if (await confirmCanvasReturns() && await findSceneWindows() && await read().catch(() => false)) {
+      if (turn !== returnTurn) return;
+      remoteCoordinator = null;
+      confirmedCoordinatorReturns.clear();
+      temporaryCoordinator = false;
+      coordinatorEpoch += 1;
+      const change = ++coordinatorChangeTurn;
+      coordinatorChanging = true;
+      setCanvasFloating(false);
+      // 일지는 기존 메인 권한에서만 복구한다. 재검증 중 일반 입력은 아직 열지 않는다.
+      const returned = returnTurn;
+      const ready = !profileWriter || !promoteRead || await promoteRead().catch(() => false);
+      if (returned !== returnTurn || change !== coordinatorChangeTurn) {
+        if (change === coordinatorChangeTurn) coordinatorChanging = false;
+        return;
+      }
+      coordinatorChanging = false;
+      if (ready) { notifySceneWindows(); profileWriterListeners.forEach(fn => fn()); return; }
+      temporaryCoordinator = true;
+      setCanvasFloating(true);
+      returnReading = true;
+      const retry = returnTurn;
+      setTimeout(() => { if (retry === returnTurn) void returnCanvas(); }, RETURN_RETRY_MS);
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, wait));
@@ -418,7 +483,14 @@ async function settleCanvasReturn(): Promise<void> {
   if (held) {
     if (openWindows[EMBED_MODES.canvas]?.closed) openWindows[EMBED_MODES.canvas] = null; // 이 창이 연 창은 물러났고 다른 창이 떠 있다 — 다음 휠 클릭이 그 창을 확인하게
     watchCanvasWindow();
-  } else if (!isEmbedWindowOpen(EMBED_MODES.canvas)) void returnCanvas();
+  } else if (!isEmbedWindowOpen(EMBED_MODES.canvas) && !coordinatorChanging) {
+    remoteCoordinator = null;
+    temporaryCoordinator = true;
+    for (const pending of pendingCoordinatorMemory.splice(0)) receiveCanvasMemory(pending.memory, pending.context, pending.info);
+    confirmedCoordinatorReturns.clear();
+    announceSceneCoordinator();
+    void returnCanvas();
+  } else waitCanvasReturn();
 }
 
 function onCanvasMessage(event: MessageEvent): void {
@@ -449,9 +521,14 @@ function watchCanvasWindow(): void {
 
 /** 메인 창 부팅 — 첫 그리기 전에 떠 있는 창을 안다. 모른 채 그리면 그사이 배경 작업이 씬을 쓴다. 찾지 못하면 "open" 이 곧 알린다. */
 export async function findFloatingCanvas(): Promise<void> {
+  const account = getAccountNamespace(), epoch = canvasTaskEpoch;
+  ensureCoordinatorChannel();
+  probeCoordinator();
   try {
     const state = await canvasLocks()?.query();
+    if (account !== getAccountNamespace() || epoch !== canvasTaskEpoch) return;
     if (!state?.held?.some((lock) => lock.name === CANVAS_LOCK)) return;
+    if (!temporaryCoordinator && !remoteCoordinator) { confirmedCoordinatorReturns.clear(); remoteCoordinator = { account, documentId: "unknown" }; }
     setCanvasFloating(true);
     watchCanvasWindow();
   } catch {
@@ -491,13 +568,16 @@ export function isCanvasFloating(): boolean {
 let hubPaused = false;
 let flushingWriter = false;
 /** 새 입력과 배경 쓰기는 막되 이미 화면에 받은 입력을 동기로 확정하는 동안만 통과시킨다. */
-export function flushWriterInput(flush: () => void): void {
+export function flushWriterInput<T>(flush: () => T): T {
   flushingWriter = true;
-  try { flush(); } finally { flushingWriter = false; }
+  try { return flush(); } finally { flushingWriter = false; }
 }
 export function setHubCanvasPaused(paused: boolean): void {
+  const changed = hubPaused !== paused || (!paused && sceneChildPreparing);
   hubPaused = paused;
+  if (!paused) { activeScenePrepare = null; sceneChildPreparing = false; }
   floatingListeners.forEach((listener) => listener());
+  if (changed) sceneWindowListeners.forEach(listener => listener());
 }
 let profileWriter = false;
 const profileWriterListeners = new Set<() => void>();
@@ -514,6 +594,13 @@ const WRITER_WAIT_MS = 500; // 새로 고침의 새 문서가 옛 문서의 해�
 export const CANVAS_OTHER_TAB = "캔버스는 다른 탭에서 열려 있습니다. 그 탭을 닫으면 여기서 이어집니다";
 let canvasFollower = false;
 let promoteRead: (() => Promise<boolean>) | null = null;
+let promotingWriter = false;
+
+/** 실제 프로필 잠금을 얻은 메인 문서만 새로 고침 일지를 재생한다. */
+export function canRecoverSceneUnload(account: string): boolean {
+  return (profileWriter || promotingWriter) && !isCanvasWindow() && !isSceneWindow()
+    && !canvasFloating && sceneDiscoveryReady && account === getAccountNamespace();
+}
 
 /** 메인 창 — 쓰는 탭이 되기 전에 부를 읽기(저장소 다시 읽기). 성공해야 쓰기가 풀린다. */
 export function setSceneWriterRead(read: () => Promise<boolean>): void {
@@ -529,13 +616,21 @@ export function useCanvasFollower(): boolean {
 
 async function promoteToWriter(): Promise<void> {
   for (let wait = RETURN_RETRY_MS; ; wait = Math.min(wait * 2, RETURN_RETRY_MAX_MS)) { // 실패한 채 풀면 낡은 보드가 열려 같은 소실이 난다(returnCanvas 와 같은 규칙)
-    if (!promoteRead || (await promoteRead().catch(() => false))) break;
+    await findFloatingCanvas();
+    if (await findSceneWindows()) {
+      promotingWriter = true;
+      try {
+        if (!promoteRead || (await promoteRead().catch(() => false))) break;
+      } finally { promotingWriter = false; }
+    }
     await new Promise((resolve) => setTimeout(resolve, wait));
   }
   canvasFollower = false;
   profileWriter = true;
   profileWriterListeners.forEach((fn) => fn());
   floatingListeners.forEach((listener) => listener());
+  sceneWindowListeners.forEach(listener => listener());
+  if (canvasRestoring) void restoreCanvasDocument();
 }
 
 /** 메인 창 부팅 — 첫 그리기 전에 쓰는 탭인지 정한다. 평생 쥐는 잠금이라 잠금의 Promise 는 기다리지 않는다(기다리면 첫 화면이 안 뜬다). */
@@ -551,8 +646,10 @@ export function claimSceneWriter(): Promise<void> {
     }, WRITER_WAIT_MS);
     void locks.request(WRITER_LOCK, () => {
       clearTimeout(timer);
+      rememberLockClient(WRITER_LOCK);
       if (waited) void promoteToWriter();
       else {
+        canvasFollower = false;
         profileWriter = true;
         profileWriterListeners.forEach((fn) => fn());
         resolve();
@@ -565,25 +662,872 @@ export function claimSceneWriter(): Promise<void> {
   });
 }
 
+export interface SceneWindowContext extends SceneTarget {
+  windowId: string;
+  documentId: string;
+  handoffId: string;
+  documentSequence?: number;
+}
+export interface SceneWindowState {
+  context: SceneWindowContext;
+  phase: "preparing" | "open" | "returning";
+  window?: Window;
+  turn: number;
+  watch?: AbortController;
+  pendingReady?: SceneWindowContext;
+}
+export type SceneWindowOpenResult = { ok: true; context: SceneWindowContext }
+  | { ok: false; reason: "blocked" | "busy" | "elsewhere" | "save" | "unavailable" };
+const SCENE_LOCK_PREFIX = "mvhub-canvas-scene:";
+const SCENE_CHANNEL = "mvhub-canvas-scenes";
+const SCENE_CONTEXT_KEY = "mvhub.canvasSceneContext";
+export const SCENE_TAB_MIME = "application/x-mvhub-scene-tab";
+export const canvasSceneWindowTitle = (name: string): string => `${name.slice(0, 194)} — 캔버스`;
+function sceneTitleForTarget(target: SceneTarget): string | undefined {
+  const scene = readWorkingBucket(target.bucket).find(scene => scene.id === target.sceneId);
+  return scene && canvasSceneWindowTitle(scene.name);
+}
+export const hasSceneTabDrag = (transfer: DataTransfer): boolean => Array.from(transfer.types).includes(SCENE_TAB_MIME);
+export function sceneTabDragData(sceneId: string): string {
+  const target = canvasSceneTarget(sceneId);
+  const context = currentSceneWindow() ?? sceneWindowStates.get(sceneKey(target))?.context;
+  return JSON.stringify({ origin: window.location.origin, ...target, windowId: context?.windowId ?? "", handoffId: context?.handoffId ?? "" });
+}
+export function readSceneTabDrag(transfer: DataTransfer): SceneWindowContext | null {
+  if (!hasSceneTabDrag(transfer) || !isSceneCoordinator() || !ownsTabList()) return null;
+  try {
+    const value = JSON.parse(transfer.getData(SCENE_TAB_MIME));
+    if (!value || value.origin !== window.location.origin || value.account !== getAccountNamespace()
+      || typeof value.bucket !== "string" || typeof value.sceneId !== "string") return null;
+    const state = sceneWindowStates.get(sceneKey(value));
+    return state?.phase === "open" && state.context.windowId !== "unknown" && state.context.windowId === value.windowId
+      && state.context.handoffId === value.handoffId ? { ...state.context } : null;
+  } catch { return null; }
+}
+const sceneKey = (target: SceneTarget) => JSON.stringify([target.account, target.bucket, target.sceneId]);
+const sceneWindowName = (target: SceneTarget) => `contenthub-scene-${encodeURIComponent(sceneKey(target))}`;
+export const sceneWindowLock = (target: SceneTarget): string => SCENE_LOCK_PREFIX + sceneKey(target);
+const nonce = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const sameTarget = (a: SceneTarget, b: SceneTarget) => sceneKey(a) === sceneKey(b);
+const sameContext = (a: SceneWindowContext, b: SceneWindowContext) => sameTarget(a, b)
+  && a.windowId === b.windowId && a.documentId === b.documentId && a.handoffId === b.handoffId;
+function validSceneContext(value: unknown): value is SceneWindowContext {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return ["account", "bucket", "sceneId", "windowId", "documentId", "handoffId"].every(key => typeof item[key] === "string" && !!item[key])
+    && (item.bucket as string).split("::")[0] === item.account
+    && (item.documentSequence === undefined || Number.isSafeInteger(item.documentSequence) && (item.documentSequence as number) >= 0);
+}
+export const isSceneWindow = (): boolean => typeof window !== "undefined" && typeof window.name === "string" && window.name.startsWith("contenthub-scene-");
+export const canvasSceneTarget = (sceneId: string): SceneTarget => ({ account: getAccountNamespace(), bucket: currentSceneWindow()?.bucket ?? `${getAccountNamespace()}::_none`, sceneId });
+let ownSceneContext: SceneWindowContext | null | undefined;
+export function currentSceneWindow(): SceneWindowContext | null {
+  if (ownSceneContext !== undefined) return ownSceneContext;
+  ownSceneContext = null;
+  if (!isSceneWindow()) return null;
+  try {
+    const query = new URLSearchParams(window.location.search);
+    const target = { account: query.get("account")!, bucket: query.get("bucket")!, sceneId: query.get("scene")! };
+    const stored = JSON.parse(sessionStorage.getItem(SCENE_CONTEXT_KEY) ?? "null") as SceneWindowContext | null;
+    const value = { ...target, windowId: query.get("windowId")!, handoffId: query.get("handoffId")!, documentId: nonce(), documentSequence: (stored?.documentSequence ?? 0) + 1 };
+    if (!validSceneContext(value) || !validSceneContext(stored) || target.account !== getAccountNamespace() || window.name !== sceneWindowName(target)
+      || !sameTarget(stored, value) || stored.windowId !== value.windowId || stored.handoffId !== value.handoffId) return null;
+    sessionStorage.setItem(SCENE_CONTEXT_KEY, JSON.stringify(value));
+    ownSceneContext = value;
+  } catch { /* 일치하는 문맥 없이는 부팅하지 않는다 */ }
+  return ownSceneContext;
+}
+const sceneWindowStates = new Map<string, SceneWindowState>();
+const sceneOwnershipEpochs = new Map<string, number>();
+const sceneWindowListeners = new Set<() => void>();
+let sceneWindowSnapshot: readonly SceneWindowState[] = [];
+let sceneDiscoveryReady = true;
+let sceneChannel: BroadcastChannel | null = null;
+let sceneWindowsCollecting = false;
+let collectionTurn = 0;
+type WriterFreeze = { request: string; account: string; release: () => void; timer?: ReturnType<typeof setTimeout> };
+let writerFreeze: WriterFreeze | null = null;
+type WriterTargets = { identity: CoordinatorIdentity; states: CoordinatorTransfer["states"] };
+const writerRequests = new Map<string, (value: WriterTargets | null) => void>();
+type CoordinatorIdentity = { account: string; documentId: string };
+type CanvasReturn = { id: string; account: string; generation?: string | null; coordinator?: CoordinatorIdentity };
+type ReturnReceipt = { info: CanvasReturn; context?: SceneWindowContext; memory: Record<string, unknown>; taken: string[]; confirmed: boolean; transferred?: boolean };
+type CoordinatorTransfer = {
+  account: string;
+  handoffId?: string | null;
+  states: Array<Pick<SceneWindowState, "context" | "phase" | "pendingReady">>;
+  returns: ReturnReceipt[];
+  parts?: Record<string, unknown>;
+};
+const COORDINATOR_CHANNEL = "mvhub-canvas-coordinator";
+const COORDINATOR_MEMORY = "__sceneCoordinator";
+const coordinatorDocumentId = nonce();
+const coordinatorRole = typeof window === "undefined" ? "main" : isSceneWindow() ? "scene" : isWholeCanvasWindow() ? "whole" : "main";
+let coordinatorEpoch = 0;
+let coordinatorChanging = false;
+let wholeCoordinatorReady = false;
+let wholeCoordinatorAdopting = false;
+let wholeCoordinatorAccount: string | null = null;
+let temporaryCoordinator = false;
+let remoteCoordinator: CoordinatorIdentity | null = null;
+let coordinatorChannel: BroadcastChannel | null = null;
+let coordinatorProbe: string | null = null;
+const coordinatorRequests = new Map<string, (transfer: CoordinatorTransfer | null | undefined) => void>();
+const returnReceipts = new Map<string, ReturnReceipt>();
+const endedCoordinatorDocuments = new Set<string>();
+const pendingCoordinatorMemory: Array<{ memory: Record<string, unknown>; context: SceneWindowContext; info?: CanvasReturn }> = [];
+const confirmedCoordinatorReturns = new Set<string>();
+let settleReceiver: (context?: SceneWindowContext) => Promise<boolean> = () => Promise.resolve(true);
+let coordinatorLeaving = false;
+let discoveryTurn = 0;
+let coordinatorChangeTurn = 0;
+let canvasRestoring = false;
+let restoreTurn = 0;
+let canvasTaskEpoch = 0;
+let recheckCanvasLease: () => Promise<boolean> = async () => true;
+export function setCanvasLeaseRecheck(recheck: () => Promise<boolean>): void { recheckCanvasLease = recheck; }
+
+/** 창을 열기 전 flush 동안 새 씬 이동을 막는다. 실패하면 기존 편집을 그대로 돌려준다. */
+export function beginCanvasCoordinatorHandoff(): () => void {
+  const turn = ++coordinatorChangeTurn;
+  coordinatorChanging = true;
+  notifySceneWindows();
+  return () => { if (turn === coordinatorChangeTurn) { coordinatorChanging = false; notifySceneWindows(); } };
+}
+
+/** 허브 임대와 별개인 수명·반환 담당. 새 통째 문서는 잠금을 얻어도 인수 전에는 담당하지 않는다. */
+export function isSceneCoordinator(): boolean {
+  return coordinatorRole !== "scene" && (coordinatorRole === "whole" ? wholeCoordinatorReady && wholeCoordinatorAccount === getAccountNamespace()
+    : (profileWriter || !canvasLocks()) && (!remoteCoordinator || temporaryCoordinator));
+}
+
+function coordinatorSnapshot(): CoordinatorTransfer {
+  const account = getAccountNamespace();
+  const parts: Record<string, unknown> = Object.fromEntries(coordinatorPartMemory);
+  eachMemoryPart((part, name) => { if (part.saveCoordinator) parts[name] = part.saveCoordinator(); });
+  return structuredClone({ account, handoffId: canvasHandoffId(), states: [...sceneWindowStates.values()].filter(state => state.context.account === account).map(({ context, phase, pendingReady }) => ({ context, phase, pendingReady })),
+    returns: [...returnReceipts.values()].filter(receipt => receipt.info.account === account), parts });
+}
+
+function restoreCoordinator(transfer: CoordinatorTransfer): boolean {
+  if (transfer.account !== getAccountNamespace() || !Array.isArray(transfer.states) || !Array.isArray(transfer.returns)
+    || transfer.states.some(state => !state || !validSceneContext(state.context) || state.context.account !== transfer.account
+      || !["preparing", "open", "returning"].includes(state.phase) || state.pendingReady && !validSceneContext(state.pendingReady))
+    || transfer.returns.some(receipt => !receipt || typeof receipt.info?.id !== "string" || receipt.info.account !== transfer.account
+      || typeof receipt.confirmed !== "boolean" || !Array.isArray(receipt.taken) || receipt.taken.some(name => typeof name !== "string")
+      || !receipt.memory || typeof receipt.memory !== "object" || receipt.context && (!validSceneContext(receipt.context) || receipt.context.account !== transfer.account))) return false;
+  if (transfer.handoffId !== undefined) {
+    if (transfer.handoffId !== null && typeof transfer.handoffId !== "string") return false;
+    try {
+      if (transfer.handoffId === null) sessionStorage.removeItem(HANDOFF_KEY);
+      else sessionStorage.setItem(HANDOFF_KEY, transfer.handoffId);
+    } catch { return false; }
+  }
+  for (const [name, value] of Object.entries(transfer.parts ?? {})) {
+    const part = memoryParts.get(name);
+    if (part?.loadCoordinator) part.loadCoordinator(structuredClone(value));
+    else coordinatorPartMemory.set(name, value);
+  }
+  for (const saved of transfer.states) {
+    const previous = sceneWindowStates.get(sceneKey(saved.context));
+    if (previous && previous.context.windowId !== "unknown" && (previous.context.windowId !== saved.context.windowId
+      || previous.context.handoffId !== saved.context.handoffId || (previous.context.documentSequence ?? 0) > (saved.context.documentSequence ?? 0))) continue;
+    const state = registerSceneWindow(saved.context, previous?.window);
+    state.phase = saved.phase === "preparing" ? "returning" : saved.phase;
+    state.pendingReady = saved.pendingReady;
+    // 옛 문서의 ready 약속은 옮길 수 없어 새 담당자가 저장 확정부터 다시 확인한다.
+    delete state.pendingReady;
+    if (saved.pendingReady) void acceptSceneReady(saved.pendingReady);
+    memoryParts.forEach(part => part.begin?.(state.context));
+  }
+  for (const receipt of transfer.returns) {
+    if (receipt.info.account !== transfer.account || returnReceipts.has(receipt.info.id)) continue;
+    if (!receipt.confirmed) {
+      const taken = receiveCanvasMemory(receipt.memory, receipt.context, receipt.info);
+      if (!receipt.taken.every(name => taken.includes(name))) return false;
+      const adopted = returnReceipts.get(receipt.info.id);
+      if (adopted) adopted.transferred = receipt.transferred;
+    }
+    else returnReceipts.set(receipt.info.id, receipt);
+  }
+  replaySceneMemories();
+  notifySceneWindows();
+  return true;
+}
+
+async function confirmCanvasReturns(context?: SceneWindowContext): Promise<boolean> {
+  const account = getAccountNamespace(), epoch = canvasTaskEpoch;
+  for (;;) {
+    const waiting = [...returnReceipts.values()].filter(receipt => receipt.info.account === getAccountNamespace() && !receipt.confirmed && (!context || !receipt.context || sameContext(receipt.context, context)));
+    if (!await settleReceiver(context).catch(() => false)) return false;
+    if (account !== getAccountNamespace() || epoch !== canvasTaskEpoch) return false;
+    for (const receipt of waiting) {
+      receipt.confirmed = true;
+      for (const [name, part] of memoryParts) if (part.durable) delete receipt.memory[name];
+    }
+    announceConfirmedReturns(waiting.map(receipt => receipt.info.id));
+    if (![...returnReceipts.values()].some(receipt => receipt.info.account === getAccountNamespace() && !receipt.confirmed && (!context || !receipt.context || sameContext(receipt.context, context)))) return true;
+  }
+}
+
+function announceConfirmedReturns(ids: string[]): void {
+  if (ids.length && coordinatorRole === "whole" && isSceneCoordinator()) ensureCoordinatorChannel()?.postMessage({
+    type: "confirmed", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, ids,
+  });
+}
+function trimCoordinatorMemory(ids: string[]): void {
+  if (coordinatorRole !== "main") return;
+  const account = getAccountNamespace();
+  for (const id of ids) confirmedCoordinatorReturns.add(JSON.stringify([account, id]));
+  const paired: string[] = [];
+  for (let at = pendingCoordinatorMemory.length - 1; at >= 0; at--) {
+    const info = pendingCoordinatorMemory[at].info;
+    const key = info && JSON.stringify([info.account, info.id]);
+    if (key && confirmedCoordinatorReturns.has(key)) { pendingCoordinatorMemory.splice(at, 1); paired.push(key); }
+  }
+  for (const key of paired) confirmedCoordinatorReturns.delete(key);
+}
+
+function coordinatorPort(): CanvasMemoryPort | null {
+  if (!remoteCoordinator || temporaryCoordinator) return null;
+  try {
+    const child = openWindows.canvas;
+    return child && !child.closed ? (child as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT] ?? null : null;
+  } catch { return null; }
+}
+
+async function transferCoordinator(identity: CoordinatorIdentity, child?: Window, requestDeadline?: number): Promise<CoordinatorTransfer | null | undefined> {
+  if (isCanvasWindow() || !profileWriter) return undefined;
+  if (coordinatorLeaving || identity.account !== getAccountNamespace() || sceneWindowsCollecting
+    || endedCoordinatorDocuments.has(identity.documentId) || requestDeadline !== undefined && !Number.isFinite(requestDeadline)) return null;
+  const account = getAccountNamespace();
+  // 100ms 재요청보다 긴 250ms를 인수 응답 전달에 남긴다.
+  const deadline = requestDeadline === undefined ? Date.now() + OPENER_SETTLE_WAIT_MS : Math.min(Date.now() + OPENER_SETTLE_WAIT_MS, requestDeadline - 250);
+  if (requestDeadline !== undefined && Date.now() >= deadline) return null;
+  // 새 문서의 요청이 옛 문서의 채널 반환보다 먼저 와도 그 책임을 건너뛰지 않는다.
+  while (remoteCoordinator && !temporaryCoordinator && remoteCoordinator.documentId !== "unknown" && remoteCoordinator.documentId !== identity.documentId) {
+    if (Date.now() >= deadline || child?.closed || coordinatorLeaving || account !== getAccountNamespace()) return null;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const turn = ++coordinatorChangeTurn;
+  coordinatorChanging = true;
+  flushWriterInput(flushCanvasMemoryReturn);
+  try {
+    // 접수 중인 ready와 반환은 원래 문맥에서 끝낸 뒤 넘긴다.
+    while ([...sceneWindowStates.values()].some(state => state.pendingReady)) {
+      if (Date.now() >= deadline || child?.closed) return null;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      if (account !== getAccountNamespace() || turn !== coordinatorChangeTurn || coordinatorLeaving) return null;
+    }
+    if (!await confirmCanvasReturns() || account !== getAccountNamespace() || child?.closed || endedCoordinatorDocuments.has(identity.documentId)) return null;
+    const snapshot = await canvasLocks()?.query();
+    if (!snapshot || !snapshot.held?.some(lock => lock.name === CANVAS_LOCK) || account !== getAccountNamespace()
+      || turn !== coordinatorChangeTurn || coordinatorLeaving) return null;
+    // 마지막 조회를 기다리는 동안 받은 반환은 원래 수신자가 먼저 확정한다.
+    if ([...returnReceipts.values()].some(receipt => receipt.info.account === account && !receipt.confirmed)
+      || [...sceneWindowStates.values()].some(state => state.pendingReady)) return null;
+    if ([...memoryParts.values()].some(part => part.canTransferCoordinator && !part.canTransferCoordinator())) return null;
+    if (endedCoordinatorDocuments.has(identity.documentId) || child?.closed || requestDeadline !== undefined && Date.now() >= deadline) return null;
+    eachMemoryPart(part => part.begin?.());
+    const transfer = coordinatorSnapshot();
+    for (const state of sceneWindowStates.values()) { state.turn += 1; state.watch?.abort(); state.watch = undefined; }
+    if (remoteCoordinator?.documentId !== identity.documentId || remoteCoordinator.account !== identity.account) confirmedCoordinatorReturns.clear();
+    remoteCoordinator = identity;
+    coordinatorProbe = null;
+    temporaryCoordinator = false;
+    if (child) openWindows.canvas = child;
+    setCanvasFloating(true);
+    watchCanvasWindow();
+    coordinatorEpoch += 1;
+    eachMemoryPart(part => part.acceptedCoordinator?.());
+    notifySceneWindows();
+    return transfer;
+  } catch { return null; }
+  finally { if (turn === coordinatorChangeTurn) coordinatorChanging = false; }
+}
+
+function ensureCoordinatorChannel(): BroadcastChannel | null {
+  if (coordinatorChannel || typeof BroadcastChannel === "undefined") return coordinatorChannel;
+  coordinatorChannel = new BroadcastChannel(COORDINATOR_CHANNEL);
+  coordinatorChannel.onmessage = event => {
+    const message = event.data as { type?: string; identity?: CoordinatorIdentity; request?: string; deadline?: number; receiver?: string; ok?: boolean; targets?: WriterTargets | null; transfer?: CoordinatorTransfer; memory?: Record<string, unknown>; info?: CanvasReturn; ids?: string[] };
+    if (message.identity?.account !== getAccountNamespace() || typeof message.identity.documentId !== "string") return;
+    if (message.type === "writer-targets" && message.request && message.receiver === coordinatorDocumentId) {
+      writerRequests.get(message.request)?.(message.targets ?? null);
+    } else if (message.type === "writer-settled" && message.request && message.receiver === coordinatorDocumentId) {
+      wholeSettlements.get(message.request)?.(message.identity, message.ok === true);
+    } else if ((message.type === "writer-settle" || message.type === "writer-collect") && message.request && message.deadline && message.receiver === coordinatorDocumentId && isSceneCoordinator()) {
+      const { request, deadline, identity, type } = message;
+      const port = (window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT];
+      void (type === "writer-collect" ? port.prepare!(undefined, request, deadline) : port.settled()).then(ok => {
+        if (identity.account !== getAccountNamespace() || coordinatorLeaving || Date.now() >= deadline) return;
+        if (type === "writer-collect") { if (ok && activeWholePrepare === request) window.close(); }
+        else coordinatorChannel?.postMessage({ type: "writer-settled", identity: { account: identity.account, documentId: coordinatorDocumentId }, receiver: identity.documentId, request, ok });
+      });
+    } else if (message.type === "writer-freeze" && message.request && message.deadline && message.receiver === coordinatorDocumentId && isSceneCoordinator()) {
+      const { request, deadline, identity } = message;
+      void freezeWriterTargets(request, deadline).then(targets => coordinatorChannel?.postMessage({ type: "writer-targets", identity, receiver: identity.documentId, request, targets }));
+    } else if (message.type === "writer-cancel" && message.request && message.receiver === coordinatorDocumentId) {
+      cancelWriterPrepare(message.request);
+    } else if (message.type === "available" && isSceneWindow()) {
+      const pending = pendingSceneReady;
+      if (pending && Date.now() < pending.deadline) ensureSceneChannel()?.postMessage({ type: "ready", ...pending });
+    } else if (message.type === "take" && message.request && profileWriter && !isCanvasWindow()) {
+      const { identity, request, deadline } = message;
+      void transferCoordinator(identity, undefined, deadline).then(transfer => coordinatorChannel?.postMessage({ type: "grant", identity, request, transfer }));
+    } else if (message.type === "grant" && message.identity.documentId === coordinatorDocumentId && message.request) {
+      coordinatorRequests.get(message.request)?.(message.transfer);
+    } else if (message.type === "confirmed" && remoteCoordinator?.documentId === message.identity.documentId && !temporaryCoordinator
+      && Array.isArray(message.ids) && message.ids.every(id => typeof id === "string" && !!id)) {
+      trimCoordinatorMemory(message.ids);
+    } else if (message.type === "ping" && isWholeCanvasWindow() && isSceneCoordinator()) {
+      coordinatorChannel?.postMessage({ type: "observe", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, request: message.request, transfer: coordinatorSnapshot() });
+    } else if (message.type === "observe" && !isCanvasWindow() && message.transfer && !endedCoordinatorDocuments.has(message.identity.documentId)) {
+      if (!message.request) { probeCoordinator(); return; }
+      if (message.request !== coordinatorProbe) return;
+      coordinatorProbe = null;
+      if (remoteCoordinator?.documentId !== message.identity.documentId || remoteCoordinator.account !== message.identity.account) confirmedCoordinatorReturns.clear();
+      remoteCoordinator = message.identity;
+      setCanvasFloating(true);
+      if (Array.isArray(message.transfer.returns)) trimCoordinatorMemory(message.transfer.returns
+        .filter(receipt => receipt?.confirmed === true && receipt.info?.account === getAccountNamespace() && typeof receipt.info.id === "string")
+        .map(receipt => receipt.info.id));
+      // 관측 창에는 반환·메모리를 접수하지 않는다.
+      for (const saved of message.transfer.states) if (validSceneContext(saved.context) && saved.context.account === getAccountNamespace()) registerSceneWindow(saved.context);
+    } else if (message.type === "return" && message.memory && message.info && !isCanvasWindow() && profileWriter) {
+      receiveWholeReturn(message.memory, message.identity, message.info);
+      waitCanvasReturn();
+    }
+  };
+  probeCoordinator();
+  return coordinatorChannel;
+}
+
+function probeCoordinator(): void {
+  if (!coordinatorChannel) return;
+  coordinatorProbe = nonce();
+  coordinatorChannel.postMessage({ type: "ping", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, request: coordinatorProbe });
+}
+
+function announceSceneCoordinator(): void {
+  if (isSceneCoordinator()) ensureCoordinatorChannel()?.postMessage({ type: "available", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId } });
+}
+
+/** 통째 문서의 부팅 관문. J5 해제와 무관하게 인수·잠금 대조를 먼저 끝낸다. */
+export async function adoptCanvasCoordinator(): Promise<boolean> {
+  if (!isWholeCanvasWindow() || !wholeCanvasClaimed) return false;
+  wholeCoordinatorAdopting = true;
+  const identity = { account: getAccountNamespace(), documentId: coordinatorDocumentId };
+  const task = canvasTaskEpoch;
+  const valid = () => identity.account === getAccountNamespace() && task === canvasTaskEpoch && !coordinatorLeaving;
+  wholeCoordinatorAccount = identity.account;
+  let adopted = false;
+  ensureCoordinatorChannel();
+  try {
+    if (!await findSceneWindows() || !valid()) return false;
+    const deadline = Date.now() + OPENER_SETTLE_WAIT_MS;
+    let transfer: CoordinatorTransfer | null | undefined;
+    while (valid() && Date.now() < deadline) {
+      const direct = await beforeDeadline(Promise.resolve(openerPort()?.takeCoordinator?.(identity, window, deadline)), deadline);
+      if (direct === false || !valid()) return false;
+      transfer = direct;
+      if (transfer === undefined) {
+        const snapshot = await beforeDeadline(Promise.resolve(canvasLocks()?.query()), deadline);
+        if (snapshot === false || !valid()) return false;
+        if (snapshot?.held?.some(lock => lock.name === WRITER_LOCK)) {
+          const request = nonce();
+          transfer = await new Promise<CoordinatorTransfer | null | undefined>(resolve => {
+            const timer = setTimeout(() => { coordinatorRequests.delete(request); resolve(undefined); }, Math.max(0, deadline - Date.now()));
+            coordinatorRequests.set(request, value => { clearTimeout(timer); coordinatorRequests.delete(request); resolve(value); });
+            coordinatorChannel?.postMessage({ type: "take", identity, request, deadline });
+          });
+          if (transfer === undefined) return false; // 무응답은 앞 요청의 인수 여부를 알 수 없어 다시 묻지 않는다.
+        } else transfer = { account: identity.account, states: [], returns: [] };
+      }
+      if (transfer !== null) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
+    }
+    if (!transfer || !valid()) return false;
+    wholeCoordinatorReady = true; // 복구할 반환에만 쓰기 예외를 열고, 일반 쓰기는 adopting 동안 막는다.
+    if (!restoreCoordinator(transfer) || !await findSceneWindows()) return false;
+    for (const pending of pendingCoordinatorMemory.splice(0)) receiveCanvasMemory(pending.memory, pending.context, pending.info);
+    if (!await confirmCanvasReturns() || identity.account !== getAccountNamespace()) return false;
+    if (canvasReturnRead && !await canvasReturnRead()) return false;
+    if (identity.account !== getAccountNamespace() || coordinatorLeaving) return false;
+    coordinatorEpoch += 1;
+    coordinatorChannel?.postMessage({ type: "observe", identity, transfer: coordinatorSnapshot() });
+    announceSceneCoordinator();
+    adopted = true;
+    return true;
+  } catch { return false; }
+  finally {
+    wholeCoordinatorAdopting = wholeCoordinatorReady && !adopted;
+    if (wholeCoordinatorReady) {
+      for (const pending of pendingCoordinatorMemory.splice(0)) receiveCanvasMemory(pending.memory, pending.context, pending.info);
+      notifySceneWindows();
+    }
+  }
+}
+let sceneOwnershipChanged: (() => void) | null = null;
+const sceneBusy = new Map<string, number>();
+function notifySceneWindows(): void {
+  sceneWindowSnapshot = [...sceneWindowStates.values()].map(({ context, phase, window, turn }) => ({ context: { ...context }, phase, window, turn }));
+  sceneOwnershipChanged?.();
+  sceneWindowListeners.forEach(fn => fn());
+}
+export function subscribeSceneWindows(fn: () => void): () => void {
+  sceneWindowListeners.add(fn);
+  return () => { sceneWindowListeners.delete(fn); };
+}
+export const getSceneWindows = (): readonly SceneWindowState[] => sceneWindowSnapshot;
+export const useSceneWindows = (): readonly SceneWindowState[] => useSyncExternalStore(subscribeSceneWindows, getSceneWindows);
+export function setSceneOwnershipChanged(run: () => void): void { sceneOwnershipChanged = run; }
+export function ownsScene(target: SceneTarget): boolean {
+  if (canvasRestoring && !flushingWriter || isCanvasFloating() || !sceneDiscoveryReady || sceneWindowsCollecting && !flushingWriter || target.account !== getAccountNamespace() || coordinatorChanging && !flushingWriter
+    || isWholeCanvasWindow() && (!isSceneCoordinator() || wholeCoordinatorAdopting)) return false;
+  const own = currentSceneWindow();
+  if (isSceneWindow()) return !!own && sameTarget(own, target) && sceneChildReady && !sceneChildPreparing;
+  return !sceneWindowStates.has(sceneKey(target));
+}
+export function ownsTabList(account = getAccountNamespace(), _bucket?: string): boolean {
+  return !isSceneWindow() && !isCanvasFloating() && !isNotebookWriteHeld(account) && sceneDiscoveryReady && account === getAccountNamespace()
+    && !canvasRestoring && !coordinatorChanging && !sceneWindowsCollecting && (!isWholeCanvasWindow() || isSceneCoordinator() && !wholeCoordinatorAdopting);
+}
+export function sceneOwnershipToken(target: SceneTarget): string {
+  const state = sceneWindowStates.get(sceneKey(target));
+  const context = currentSceneWindow() ?? (state?.phase === "preparing" ? null : state?.context);
+  return context ? JSON.stringify([context.windowId, context.documentId, context.handoffId]) : `main:${coordinatorEpoch}:${sceneOwnershipEpochs.get(sceneKey(target)) ?? 0}`;
+}
+export function allowsSceneChanges(changes: SceneChanges, handover = false, replay = false, direct = false, unloadRecovery = false): boolean {
+  const own = currentSceneWindow();
+  const recovery = direct && unloadRecovery && promotingWriter;
+  if (canvasRestoring && !handover && !flushingWriter) return false;
+  const coordinator = isSceneCoordinator();
+  const manages = (account: string) => ownsTabList(account) || (handover && coordinator && account === getAccountNamespace())
+    || ((replay || direct) && !isCanvasWindow() && (!canvasFollower || recovery) && !canvasFloating && sceneDiscoveryReady && account === getAccountNamespace());
+  const owns = (target: SceneTarget) => ownsScene(target) || ((replay || direct) && (!canvasFollower || recovery) && !canvasFloating && sceneDiscoveryReady && target.account === getAccountNamespace()
+    && (!isWholeCanvasWindow() || isSceneCoordinator() && !wholeCoordinatorAdopting)
+    && (own ? replay && sameTarget(own, target) : !sceneWindowStates.has(sceneKey(target)) || (replay && sceneWindowStates.get(sceneKey(target))?.phase === "preparing")))
+    || handover && coordinator && target.account === getAccountNamespace();
+  const administrative = [...changes.created, ...changes.removed];
+  const legacy = (bucket: string) => !bucket.includes("::") && !isCanvasWindow() && !canvasFollower && !canvasFloating && sceneDiscoveryReady;
+  if (administrative.some(target => !legacy(target.bucket) && (!manages(target.account) || !owns(target)))) return false;
+  if ([...changes.orders, ...changes.buckets].some(bucket => !legacy(bucket) && !manages(bucket.split("::")[0]))) return false;
+  return changes.changed.every(({ target, before, after }) => {
+    if (handover && coordinator && target.account === getAccountNamespace()) return true; // 보낸 문맥·세대는 adoptCanvasSceneWrites가 양쪽 재생에서 검사한다.
+    if (!owns(target)) return false;
+    return !isSceneWindow() || (before.name === after.name && JSON.stringify(before.workspace) === JSON.stringify(after.workspace)
+      && JSON.stringify(before.tabFolder) === JSON.stringify(after.tabFolder));
+  });
+}
+export function acceptsSceneHandover(context: SceneWindowContext): boolean {
+  const state = sceneWindowStates.get(sceneKey(context));
+  return isSceneCoordinator() && context.account === getAccountNamespace() && !!state && sameContext(state.context, context);
+}
+/** 한 번 접수한 작업은 완료될 때까지 씬 이동을 막는다. 잘못된 창에서는 접수하지 않는다. */
+export function beginSceneWork(target: SceneTarget): (() => void) | null {
+  if (!ownsScene(target)) { bringSceneForward(target); return null; }
+  const key = sceneKey(target);
+  sceneBusy.set(key, (sceneBusy.get(key) ?? 0) + 1);
+  let done = false;
+  return () => { if (done) return; done = true; const left = (sceneBusy.get(key) ?? 1) - 1; if (left) sceneBusy.set(key, left); else sceneBusy.delete(key); };
+}
+export function bringSceneForward(target: SceneTarget): void {
+  let state = sceneWindowStates.get(sceneKey(target));
+  if (!state || target.account !== getAccountNamespace() || state.phase === "preparing" || !isSceneCoordinator()) return;
+  if (!state.window || state.window.closed) {
+    state.window = undefined;
+    try {
+      const found = window.open("", sceneWindowName(target)); // 빈 URL은 살아 있는 창을 다시 읽지 않는다.
+      if (found?.location.href === "about:blank") found.close();
+      else if (found) {
+        const url = new URL(found.location.href);
+        if (url.origin === window.location.origin && url.searchParams.get("account") === target.account
+          && url.searchParams.get("bucket") === target.bucket && url.searchParams.get("scene") === target.sceneId) {
+          const context: unknown = JSON.parse(found.sessionStorage.getItem(SCENE_CONTEXT_KEY) ?? "null");
+          if (state.context.windowId === "unknown" && validSceneContext(context) && sameTarget(context, target)
+            && url.searchParams.get("windowId") === context.windowId && url.searchParams.get("handoffId") === context.handoffId) state = registerSceneWindow(context, found);
+          else if (url.searchParams.get("windowId") === state.context.windowId && url.searchParams.get("handoffId") === state.context.handoffId) state.window = found;
+        }
+      }
+    } catch { /* 창 참조 복구가 막히면 채널·확인된 제목으로 요청한다. */ }
+  }
+  if (state.context.windowId === "unknown") return;
+  try { if (!state.window?.closed) state.window?.focus(); } catch { /* 닫히는 창 */ }
+  if (state?.window) raiseWindows([state.window]);
+  else {
+    ensureSceneChannel()?.postMessage({ type: "focus", context: state.context });
+    const title = sceneTitleForTarget(target);
+    if (title) raiseWindows([], [title]);
+  }
+}
+let sceneChildReady = false;
+let sceneChildPreparing = false;
+let activeScenePrepare: string | null = null;
+let activeWholePrepare: string | null = null;
+const sceneRequests = new Map<string, (message: SceneWindowMessage) => void>();
+const sceneReadyReplies = new Set<string>();
+let pendingSceneReady: { context: SceneWindowContext; request: string; deadline: number } | null = null;
+interface SceneWindowMessage {
+  type: string;
+  context?: SceneWindowContext;
+  request?: string;
+  deadline?: number;
+  ok?: boolean;
+  memory?: Record<string, unknown>;
+  info?: CanvasReturn;
+}
+function ensureSceneChannel(): BroadcastChannel | null {
+  if (sceneChannel || typeof BroadcastChannel === "undefined") return sceneChannel;
+  sceneChannel = new BroadcastChannel(SCENE_CHANNEL);
+  sceneChannel.onmessage = event => {
+    const message = event.data as SceneWindowMessage;
+    if (!message || typeof message.type !== "string") return;
+    const responseKey = message.request && message.context ? sceneRequestKey(message.request, message.context) : "";
+    if (sceneRequests.has(responseKey)) { sceneRequests.get(responseKey)!(message); return; }
+    const own = currentSceneWindow();
+    if (message.type === "ping") {
+      if (own && sceneChildReady) sceneChannel?.postMessage({ type: "open", context: own });
+      return;
+    }
+    if (!validSceneContext(message.context) || message.context.account !== getAccountNamespace()) return;
+    const context = message.context;
+    if (own) {
+      if (!sameContext(own, context)) return;
+      if (message.type === "focus") window.focus();
+      if (message.type === "settle" && message.request && message.deadline) {
+        const { request, deadline } = message;
+        void confirmCanvasReturns(context).then(ok => {
+          if (context.account === getAccountNamespace() && Date.now() < deadline) sceneChannel?.postMessage({ type: "settled", context, request, ok });
+        });
+      }
+      if (message.type === "prepare" && message.request && message.deadline) {
+        const request = message.request;
+        void prepareSceneChild(context, request, message.deadline).then(ok => {
+          if (activeScenePrepare !== request || Date.now() >= message.deadline!) return;
+          sceneChannel?.postMessage({ type: "prepared", context, request, ok });
+          if (ok) window.close();
+        });
+      }
+      if (message.type === "cancel" && activeScenePrepare === message.request) cancelScenePrepare(message.request!);
+      return;
+    }
+    if (message.type === "ready") {
+      if (isSceneCoordinator() && !coordinatorChanging && !wholeCoordinatorAdopting && message.request && message.deadline && Date.now() < message.deadline && !sceneReadyReplies.has(message.request)) {
+        const request = message.request;
+        sceneReadyReplies.add(request);
+        setTimeout(() => sceneReadyReplies.delete(request), Math.max(0, message.deadline - Date.now()));
+        const epoch = coordinatorEpoch;
+        void acceptSceneReady(context).then(ok => {
+          if (isSceneCoordinator() && epoch === coordinatorEpoch && context.account === getAccountNamespace()) sceneChannel?.postMessage({ type: "ready-result", context, request, ok });
+        });
+      }
+      return;
+    }
+    const state = sceneWindowStates.get(sceneKey(context));
+    if (message.type === "open") {
+      // 문서 교체는 잠금을 얻은 ready 요청에서만 한다. 늦게 온 옛 open은 새 문서를 덮지 않는다.
+      if (!state || state.context.windowId === "unknown") {
+        void canvasLocks()?.query().then(snapshot => {
+          if (context.account === getAccountNamespace() && snapshot.held?.some(lock => lock.name === sceneWindowLock(context)) && (!sceneWindowStates.get(sceneKey(context)) || sceneWindowStates.get(sceneKey(context)) === state)) registerSceneWindow(context);
+        }).catch(() => {});
+      }
+      else if (sameContext(state.context, context)) { state.phase = "open"; notifySceneWindows(); }
+    } else if (message.type === "memory" && message.memory) {
+      const memory = message.memory;
+      if (wholeCoordinatorAdopting && !wholeCoordinatorReady) { pendingCoordinatorMemory.push({ memory, context, info: message.info }); return; }
+      if (!isSceneCoordinator()) {
+        if (profileWriter && !coordinatorLeaving && (!message.info || !confirmedCoordinatorReturns.delete(JSON.stringify([message.info.account, message.info.id]))))
+          pendingCoordinatorMemory.push({ memory, context, info: message.info });
+        return;
+      }
+      if (!state) return;
+      const load = () => receiveCanvasMemory(memory, context, message.info);
+      if (sameContext(state.context, context)) load();
+      else if (state.context.windowId === "unknown") {
+        void canvasLocks()?.query().then(snapshot => {
+          if (sceneWindowStates.get(sceneKey(context)) !== state) return;
+          if (snapshot.held?.some(lock => lock.name === sceneWindowLock(context))) load(); // 문서를 검증할 수 없으면 sceneWrites만 보존 사본으로 받는다.
+          else { const ended = registerSceneWindow(context); load(); waitSceneReturn(ended); }
+        }).catch(() => {});
+      }
+    } else if (message.type === "closed" && state && sameContext(state.context, context)) waitSceneReturn(state);
+  };
+  return sceneChannel;
+}
+function registerSceneWindow(context: SceneWindowContext, child?: Window): SceneWindowState {
+  const key = sceneKey(context), previous = sceneWindowStates.get(key);
+  previous?.watch?.abort();
+  const state: SceneWindowState = { context, phase: "open", window: child ?? previous?.window, turn: (previous?.turn ?? 0) + 1 };
+  sceneWindowStates.set(key, state);
+  if (isSceneCoordinator() && context.windowId !== "unknown" && (!previous || previous.context.windowId === "unknown"
+    || previous.context.handoffId !== context.handoffId)) eachMemoryPart(part => part.begin?.(context));
+  if (context.handoffId !== "unknown") {
+    try { sessionStorage.setItem(`${HANDOFF_KEY}:${key}`, context.handoffId); } catch { /* 기록을 확인할 수 없으면 인계를 채택하지 않는다 */ }
+  }
+  notifySceneWindows();
+  watchSceneWindow(state);
+  return state;
+}
+function watchSceneWindow(state: SceneWindowState): void {
+  const locks = canvasLocks();
+  if (!locks || state.watch) return;
+  const abort = new AbortController();
+  state.watch = abort;
+  void locks.request(sceneWindowLock(state.context), { signal: abort.signal }, () => {
+    if (sceneWindowStates.get(sceneKey(state.context)) === state) { state.watch = undefined; waitSceneReturn(state); }
+  }).catch(() => {});
+}
+function waitSceneReturn(state: SceneWindowState): void {
+  if (state.pendingReady) return;
+  const key = sceneKey(state.context), turn = ++state.turn, epoch = canvasTaskEpoch;
+  const current = () => state.context.account === getAccountNamespace() && epoch === canvasTaskEpoch && sceneWindowStates.get(key) === state && state.turn === turn;
+  state.phase = "returning";
+  notifySceneWindows();
+  void (async () => {
+    await new Promise(resolve => setTimeout(resolve, RELOAD_GRACE_MS));
+    for (let wait = RETURN_RETRY_MS; current(); wait = Math.min(wait * 2, RETURN_RETRY_MAX_MS)) {
+      try {
+        const locks = canvasLocks();
+        if (!locks) return;
+        const held = (await locks.query()).held?.some(lock => lock.name === sceneWindowLock(state.context));
+        if (!current()) return;
+        if (held) { state.phase = "open"; watchSceneWindow(state); notifySceneWindows(); return; }
+        if (isSceneCoordinator() && !await confirmCanvasReturns(state.context)) throw new Error("scene return unsettled");
+        if (canvasReturnRead && !await canvasReturnRead()) throw new Error("scene reread failed");
+        if (!current()) return;
+        state.watch?.abort();
+        sceneWindowStates.delete(key);
+        sceneOwnershipEpochs.set(key, (sceneOwnershipEpochs.get(key) ?? 0) + 1);
+        notifySceneWindows();
+        return;
+      } catch { /* 읽기 성공 뒤에만 소유권을 돌려준다 */ }
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  })();
+}
+export async function findSceneWindows(): Promise<boolean> {
+  if (isSceneWindow()) return true;
+  const account = getAccountNamespace(), turn = ++discoveryTurn, epoch = canvasTaskEpoch;
+  sceneDiscoveryReady = false;
+  for (const [key, state] of sceneWindowStates) if (state.context.account !== getAccountNamespace()) {
+    state.watch?.abort(); state.turn += 1; sceneWindowStates.delete(key);
+  }
+  ensureSceneChannel();
+  try {
+    const locks = canvasLocks();
+    if (!locks) { sceneDiscoveryReady = true; return true; }
+    const held = (await locks.query()).held ?? [];
+    if (account !== getAccountNamespace() || turn !== discoveryTurn || epoch !== canvasTaskEpoch) return false;
+    const keys = new Set<string>();
+    for (const lock of held) {
+      if (!lock.name?.startsWith(SCENE_LOCK_PREFIX)) continue;
+      const [account, bucket, sceneId] = JSON.parse(lock.name.slice(SCENE_LOCK_PREFIX.length)) as string[];
+      if (account !== getAccountNamespace()) continue;
+      const target = { account, bucket, sceneId }, key = sceneKey(target);
+      keys.add(key);
+      if (!sceneWindowStates.has(key)) registerSceneWindow({ ...target, windowId: "unknown", documentId: "unknown", handoffId: "unknown" });
+    }
+    for (const [key, state] of sceneWindowStates) if (!keys.has(key) && state.phase !== "preparing") waitSceneReturn(state);
+    sceneDiscoveryReady = true;
+    ensureSceneChannel()?.postMessage({ type: "ping" });
+    notifySceneWindows();
+    return true;
+  } catch { if (turn === discoveryTurn) notifySceneWindows(); return false; }
+}
+async function acceptSceneReady(context: SceneWindowContext): Promise<boolean> {
+  if (!isSceneCoordinator()) {
+    try { return await coordinatorPort()?.ready?.(context) ?? false; } catch { return false; }
+  }
+  if (context.account !== getAccountNamespace() || coordinatorChanging || wholeCoordinatorAdopting || sceneWindowsCollecting) return false;
+  const state = sceneWindowStates.get(sceneKey(context));
+  const latest = state?.pendingReady ?? state?.context;
+  if (latest && latest.windowId !== "unknown" && (latest.windowId !== context.windowId || latest.handoffId !== context.handoffId)) return false;
+  if (latest && latest.documentId !== context.documentId && (context.documentSequence ?? 0) <= (latest.documentSequence ?? 0)) return false;
+  const generation = sceneLeaseGeneration(context.bucket), epoch = coordinatorEpoch, task = canvasTaskEpoch;
+  // 옛 소유 문맥은 유지하고, 앞서 시작한 복귀 읽기만 무효화한다.
+  if (state) { state.pendingReady = context; state.turn += 1; }
+  try {
+    const saved = await ((window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT]?.settled(context) ?? Promise.resolve(false));
+    if (!saved || sceneWindowStates.get(sceneKey(context)) !== state || (state && state.pendingReady !== context) || generation !== sceneLeaseGeneration(context.bucket)
+      || !isSceneCoordinator() || epoch !== coordinatorEpoch || task !== canvasTaskEpoch || sceneWindowsCollecting || context.account !== getAccountNamespace()) return false;
+    registerSceneWindow(context);
+    return true;
+  } catch { return false; }
+  finally {
+    if (state && sceneWindowStates.get(sceneKey(context)) === state && state.pendingReady === context) {
+      delete state.pendingReady;
+      waitSceneReturn(state);
+    }
+  }
+}
+export async function openSceneWindow(target: SceneTarget, handoff?: (context: SceneWindowContext) => CanvasHandoff, rect?: WindowRect): Promise<SceneWindowOpenResult> {
+  if (isSceneWindow() || isWholeCanvasWindow() && !isSceneCoordinator()) return { ok: false, reason: "unavailable" };
+  if (target.bucket.split("::")[0] !== target.account) return { ok: false, reason: "unavailable" };
+  if (!canFloatCanvas() || !sceneDiscoveryReady || sceneWindowsCollecting || !ownsTabList(target.account, target.bucket)) return { ok: false, reason: "unavailable" };
+  if (sceneWindowStates.has(sceneKey(target))) { bringSceneForward(target); return { ok: false, reason: "elsewhere" }; }
+  if (sceneBusy.has(sceneKey(target))) return { ok: false, reason: "busy" };
+  if (!readWorkingBucket(target.bucket).some(scene => scene.id === target.sceneId)) return { ok: false, reason: "unavailable" };
+  flushCanvasMemoryReturn();
+  if (sceneBusy.has(sceneKey(target))) return { ok: false, reason: "busy" };
+  const generation = sceneLeaseGeneration(target.bucket);
+  const context: SceneWindowContext = { ...target, windowId: nonce(), documentId: nonce(), handoffId: nonce() };
+  const state: SceneWindowState = { context, phase: "preparing", turn: 0 };
+  sceneWindowStates.set(sceneKey(target), state);
+  // 준비 표시는 새 입력을 막되, 이미 접수한 연산의 소유 회차는 바꾸지 않는다.
+  sceneWindowSnapshot = [...sceneWindowStates.values()].map(({ context, phase, window, turn }) => ({ context: { ...context }, phase, window, turn }));
+  sceneWindowListeners.forEach(fn => fn());
+  let child: Window | null = null;
+  let navigated = false;
+  try {
+    const placement = rect && isWindowRect(rect) ? rect : savedRect(EMBED_MODES.canvas);
+    const ask = placement && offThisScreen(placement) ? askScreens() : null;
+    child = window.open("about:blank", sceneWindowName(target), windowFeatures(EMBED_MODES.canvas, placement));
+    const reserved = child;
+    if (ask && placement) void ask.then(() => { if (reserved && !reserved.closed) reserved.moveTo(placement.left, placement.top); }).catch(() => {});
+    if (!child) return { ok: false, reason: "blocked" };
+    const port = (window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT];
+    if (!port || !await port.settled(context) || child.closed) return { ok: false, reason: "save" };
+    if (!ownsTabList(target.account, target.bucket) || generation !== sceneLeaseGeneration(target.bucket)) return { ok: false, reason: "save" };
+    beginCanvasHandoff(context);
+    child.sessionStorage.setItem(SCENE_CONTEXT_KEY, JSON.stringify({ ...context, documentSequence: 0 }));
+    if (generation !== undefined) {
+      if (generation === null) child.sessionStorage.removeItem("mvhub.sceneLeaseGeneration");
+      else child.sessionStorage.setItem("mvhub.sceneLeaseGeneration", generation);
+    }
+    if (handoff) leaveCanvasHandoff(handoff(context), context);
+    const query = new URLSearchParams({ embed: EMBED_MODES.canvas, account: target.account, bucket: target.bucket, scene: target.sceneId, windowId: context.windowId, handoffId: context.handoffId });
+    state.window = child;
+    ensureSceneChannel();
+    child.location.href = `/?${query}`;
+    navigated = true;
+    state.phase = "open";
+    notifySceneWindows();
+    followAppFocus(child);
+    return { ok: true, context: { ...context } };
+  } catch { return { ok: false, reason: "unavailable" }; }
+  finally {
+    if (!navigated) {
+      child?.close();
+      if (sceneWindowStates.get(sceneKey(target)) === state) sceneWindowStates.delete(sceneKey(target));
+      notifySceneWindows();
+    }
+  }
+}
+export async function claimSceneWindow(): Promise<boolean> {
+  const context = currentSceneWindow(), locks = canvasLocks();
+  if (!context || !locks) return false;
+  ensureSceneChannel();
+  const claimed = await new Promise<boolean>(resolve => {
+    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), CLAIM_WAIT_MS);
+    void locks.request(sceneWindowLock(context), { signal: abort.signal }, () => {
+      clearTimeout(timer); rememberLockClient(sceneWindowLock(context)); resolve(true); return new Promise<void>(() => {});
+    }).catch(() => { clearTimeout(timer); resolve(false); });
+  });
+  if (!claimed) return false;
+  let writerPresent: boolean;
+  try { writerPresent = !!(await locks.query()).held?.some(lock => lock.name === WRITER_LOCK || lock.name === CANVAS_LOCK); } catch { return false; }
+  let ok = !writerPresent;
+  if (writerPresent) {
+    const deadline = Date.now() + OPENER_SETTLE_WAIT_MS;
+    const port = openerPort();
+    // 옛 조정 문서의 약속이 끝나지 않아도 현재 담당자에게 채널로 확인할 시간을 남긴다.
+    if (port?.ready) ok = await beforeDeadline(port.ready(context).catch(() => false), Math.min(deadline, Date.now() + CLAIM_WAIT_MS));
+    if (!ok && Date.now() < deadline) ok = await requestSceneMessage("ready", context, deadline - Date.now());
+  }
+  if (!ok) return false;
+  sceneChildReady = true;
+  return true;
+}
+const sceneRequestKey = (request: string, context: SceneWindowContext) => `${request}:${sceneKey(context)}`;
+function requestSceneMessage(type: string, context: SceneWindowContext, timeout: number, request = nonce()): Promise<boolean> {
+  const deadline = Date.now() + timeout;
+  const key = sceneRequestKey(request, context);
+  if (type === "ready") pendingSceneReady = { context, request, deadline };
+  return new Promise(resolve => {
+    const clearReady = () => { if (pendingSceneReady?.request === request) pendingSceneReady = null; };
+    const timer = setTimeout(() => { sceneRequests.delete(key); clearReady(); resolve(false); }, timeout);
+    sceneRequests.set(key, message => {
+      if (context.account !== getAccountNamespace() || !message.context || !sameContext(message.context, context) || Date.now() >= deadline) return;
+      clearTimeout(timer); sceneRequests.delete(key); clearReady(); resolve(message.ok === true);
+    });
+    ensureSceneChannel()?.postMessage({ type, context, request, deadline });
+  });
+}
+async function prepareSceneChild(context: SceneWindowContext, request: string, deadline: number): Promise<boolean> {
+  const own = currentSceneWindow();
+  if (!own || !sameContext(own, context) || Date.now() >= deadline || activeScenePrepare || sceneBusy.has(sceneKey(context))) return false;
+  activeScenePrepare = request;
+  const epoch = canvasTaskEpoch;
+  flushWriterInput(flushCanvasMemoryReturn);
+  sceneChildPreparing = true;
+  const port = (window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT];
+  const ok = await port?.settled(context).catch(() => false);
+  return !!ok && !coordinatorLeaving && epoch === canvasTaskEpoch && context.account === getAccountNamespace() && activeScenePrepare === request && Date.now() < deadline;
+}
+function cancelScenePrepare(request: string): void {
+  if (activeScenePrepare !== request) return;
+  activeScenePrepare = null;
+  sceneChildPreparing = false;
+  notifySceneWindows();
+}
+export async function requestSceneAttach(target: SceneTarget, timeoutMs = 4500): Promise<boolean> {
+  const state = sceneWindowStates.get(sceneKey(target));
+  if (!isSceneCoordinator() || coordinatorChanging || !state || state.phase !== "open" || state.context.windowId === "unknown") return false;
+  return collectSceneWindow(state, nonce(), Date.now() + timeoutMs);
+}
+async function collectSceneWindow(state: SceneWindowState, request: string, deadline: number): Promise<boolean> {
+  const context = state.context, target = context;
+  try {
+    const port = state.window && (state.window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT];
+    const ready = await beforeDeadline(port?.prepare ? port.prepare(context, request, deadline) : requestSceneMessage("prepare", context, Math.max(0, deadline - Date.now()), request), deadline);
+    const current = sceneWindowStates.get(sceneKey(target));
+    if (!ready || context.account !== getAccountNamespace() || Date.now() >= deadline || !current || !sameContext(current.context, context)) return false;
+    if (state.window && (state.window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT] !== port) return false;
+    state.window?.close();
+    waitSceneReturn(sceneWindowStates.get(sceneKey(target))!);
+    while (sceneWindowStates.has(sceneKey(target)) && context.account === getAccountNamespace() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    return context.account === getAccountNamespace() && !sceneWindowStates.has(sceneKey(target));
+  } catch { return false; }
+  finally {
+    try { (state.window as unknown as Record<string, CanvasMemoryPort> | undefined)?.[MEMORY_PORT]?.cancel?.(request); } catch { /* 닫혔다 */ }
+    ensureSceneChannel()?.postMessage({ type: "cancel", context, request });
+  }
+}
+async function beforeDeadline<T>(work: Promise<T>, deadline: number): Promise<T | false> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([work, new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now())); })]); }
+  finally { clearTimeout(timer); }
+}
+
 // 창 메모리에만 있는 캔버스 상태(되돌리기 기록·복사한 노드)를 메인 창 ↔ 캔버스 창이 주고받는다(Jay 2026-10-30 "원래 캔버스처럼",
 // docs/status/캔버스_두창_함께쓰기_2026-10-30.md). 캔버스 창이 켜질 때 자기를 연 창(window.opener)의 손잡이로 받아 오고, 닫히거나 새로 고칠 때
 // 돌려준다 — 여는 창이 하나로 정해져 답이 갈리지 않고, 닫는 순간에도 동기 호출이라 유실이 없다. 각 저장소가 이름을 붙여 등록한다.
 export interface CanvasMemoryPart {
-  save: () => unknown;
-  load: (value: unknown) => boolean | void; // true = 받아서 이제 이 창의 책임이다(durable 칸)
+  canTransferCoordinator?: () => boolean;
+  saveCoordinator?: () => unknown;
+  loadCoordinator?: (value: unknown) => void;
+  acceptedCoordinator?: () => void;
+  save: (context?: SceneWindowContext) => unknown;
+  load: (value: unknown, context?: SceneWindowContext) => boolean | void; // true = 받아서 이제 이 창의 책임이다(durable 칸)
   flush?: () => void; // 내보내기 전에 열린 화면의 값을 저장소에 남긴다(열린 보드의 되돌리기 기록)
-  begin?: () => void; // 이 창이 캔버스 창을 새로 열 때(인계 시작) — 돌려받을 때 견줄 기준을 잡는다
+  begin?: (context?: SceneWindowContext) => void; // 이 창이 캔버스 창을 새로 열 때(인계 시작) — 돌려받을 때 견줄 기준을 잡는다
   durable?: boolean; // 받는 창이 끝까지 써야 하는 칸 — 받는 창이 닫히는 중이거나 보내는 문서가 돌아올 수 있으면 넘기지 않는다
-  accepted?: () => void; // 보낸 쪽 — 받는 창이 true 로 답했다
+  accepted?: (context?: SceneWindowContext) => void; // 보낸 쪽 — 받는 창이 true 로 답했다
 }
 type CanvasMemoryPort = {
-  prepare?: () => Promise<boolean>;
-  save: () => Record<string, unknown>;
-  load: (memory: Record<string, unknown>) => string[] | void;
-  settled: () => Promise<boolean>; // 넘겨받은 쓰기까지 저장소에 확정됐나 — 새로 고친 캔버스 창이 읽기 전에 묻는다
+  freezeWriter?: (request: string, deadline: number) => Promise<WriterTargets | null>;
+  takeCoordinator?: (identity: CoordinatorIdentity, child?: Window, deadline?: number) => Promise<CoordinatorTransfer | null | undefined>;
+  cancel?: (request: string) => void;
+  ready?: (context: SceneWindowContext) => Promise<boolean>;
+  prepare?: (context?: SceneWindowContext, request?: string, deadline?: number) => Promise<boolean>;
+  save: (context?: SceneWindowContext) => Record<string, unknown>;
+  load: (memory: Record<string, unknown>, context?: SceneWindowContext, info?: CanvasReturn) => string[] | void;
+  settled: (context?: SceneWindowContext) => Promise<boolean>;
 };
 const MEMORY_PORT = "__mvhubCanvasMemory";
 const memoryParts = new Map<string, CanvasMemoryPart>();
+const coordinatorPartMemory = new Map<string, unknown>();
 let openerMemory: Record<string, unknown> | null = null;
 const beforeMemoryReturn = new Set<() => void>();
 
@@ -603,32 +1547,40 @@ export function flushCanvasMemoryReturn(): void {
 // 인계 번호 — 메인 창이 캔버스 창을 새로 열 때마다 정한다. sessionStorage 라 메인 창을 새로 고쳐도 남고, 새 창은 열 때 복사본을 받아
 //  같은 번호를 본다. 돌려받은 기록은 이 번호가 맞을 때만 들인다(sceneUndoStore.adoptSceneHistory).
 const HANDOFF_KEY = "mvhub.canvasMemoryHandoff";
-export function canvasHandoffId(): string | null {
+export function canvasHandoffId(context?: SceneWindowContext | SceneTarget): string | null {
+  const own = currentSceneWindow();
+  if (own && (!context || sameTarget(own, context))) return own.handoffId;
   try {
-    return sessionStorage.getItem(HANDOFF_KEY);
+    return sessionStorage.getItem(context ? `${HANDOFF_KEY}:${sceneKey(context)}` : HANDOFF_KEY);
   } catch {
     return null;
   }
 }
-function beginCanvasHandoff(): void {
+function beginCanvasHandoff(context?: SceneWindowContext): void {
   try {
-    sessionStorage.setItem(HANDOFF_KEY, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+    sessionStorage.setItem(context ? `${HANDOFF_KEY}:${sceneKey(context)}` : HANDOFF_KEY, context?.handoffId ?? nonce());
   } catch {
     /* sessionStorage 를 못 쓰면 번호 없이(null) 맞춰 본다 */
   }
-  memoryParts.forEach((part) => part.begin?.());
+  memoryParts.forEach((part) => part.begin?.(context));
 }
 
 function deliverOpenerMemory(name: string, part: CanvasMemoryPart): void {
   if (!openerMemory || !(name in openerMemory)) return;
   const handed = openerMemory[name];
   delete openerMemory[name];
-  part.load(handed);
+  part.load(handed, currentSceneWindow() ?? undefined);
 }
 
 export function registerCanvasMemory(name: string, part: CanvasMemoryPart): void {
   memoryParts.set(name, part);
+  if (isSceneCoordinator()) for (const state of sceneWindowStates.values()) part.begin?.(state.context);
+  if (coordinatorPartMemory.has(name) && part.loadCoordinator) {
+    part.loadCoordinator(structuredClone(coordinatorPartMemory.get(name)));
+    coordinatorPartMemory.delete(name);
+  }
   deliverOpenerMemory(name, part);
+  replaySceneMemories(name);
 }
 
 // 칸마다 따로 — 한 칸이 던져도 나머지(특히 씬 변경)는 넘어가야 한다
@@ -642,50 +1594,319 @@ function eachMemoryPart(run: (part: CanvasMemoryPart, name: string) => void): vo
   });
 }
 
-function saveCanvasMemory(): Record<string, unknown> {
+function saveCanvasMemory(context?: SceneWindowContext): Record<string, unknown> {
   eachMemoryPart((part) => part.flush?.());
   const memory: Record<string, unknown> = {};
   eachMemoryPart((part, name) => {
-    memory[name] = part.save();
+    memory[name] = part.save(context);
   });
+  if (!context && isSceneCoordinator()) memory[COORDINATOR_MEMORY] = coordinatorSnapshot();
   return memory;
 }
 
-/** 메인 창 — 캔버스 창이 window.opener 로 부를 손잡이를 단다. 받은 값은 이 창의 것으로 복제해 둔다(닫히는 창의 객체를 붙들지 않게). */
-export function shareCanvasMemory(settled: () => Promise<boolean> = () => Promise.resolve(true)): void {
-  let leaving = false; // 이 창도 닫히는 중 — durable 칸을 받아도 끝까지 쓰지 못한다
-  window.addEventListener("pagehide", () => {
-    leaving = true;
+function replaySceneMemories(name?: string): void {
+  for (const receipt of returnReceipts.values()) {
+    if (!receipt.context || !acceptsSceneHandover(receipt.context)) continue;
+    eachMemoryPart((part, key) => {
+      if (!part.durable && (!name || key === name) && key in receipt.memory) part.load(structuredClone(receipt.memory[key]), receipt.context);
+    });
+  }
+}
+
+function receiveWholeReturn(memory: Record<string, unknown>, identity: CoordinatorIdentity, info: CanvasReturn, leaving = false): string[] {
+  if (coordinatorRole !== "main" || !profileWriter || identity.account !== getAccountNamespace()
+    || remoteCoordinator && remoteCoordinator.documentId !== "unknown" && remoteCoordinator.documentId !== identity.documentId) return [];
+  if (leaving) return isSceneCoordinator() ? receiveCanvasMemory(memory, undefined, undefined, true) : [];
+  const previous = returnReceipts.get(info.id);
+  if (previous?.transferred) return [...previous.taken, COORDINATOR_MEMORY];
+  endedCoordinatorDocuments.add(identity.documentId);
+  coordinatorProbe = null;
+  remoteCoordinator = null;
+  confirmedCoordinatorReturns.clear();
+  temporaryCoordinator = true;
+  coordinatorChanging = false;
+  coordinatorEpoch += 1;
+  const transfer = memory[COORDINATOR_MEMORY] as CoordinatorTransfer | undefined;
+  if (transfer && !restoreCoordinator(transfer)) return [];
+  const taken = receiveCanvasMemory(memory, undefined, { ...info, coordinator: undefined }, leaving);
+  const hasWrites = Array.isArray(memory.sceneWrites) && memory.sceneWrites.length > 0;
+  if (transfer && (!hasWrites || taken.includes("sceneWrites"))) {
+    const receipt = returnReceipts.get(info.id) ?? { info: { ...info, coordinator: undefined }, memory: {}, taken: [], confirmed: true };
+    receipt.transferred = true;
+    returnReceipts.set(info.id, receipt);
+    taken.push(COORDINATOR_MEMORY);
+  }
+  for (const pending of pendingCoordinatorMemory.splice(0)) receiveCanvasMemory(pending.memory, pending.context, pending.info);
+  replaySceneMemories();
+  announceSceneCoordinator();
+  waitCanvasReturn();
+  return taken;
+}
+
+function receiveCanvasMemory(memory: Record<string, unknown>, context?: SceneWindowContext, info?: CanvasReturn, leaving = false): string[] {
+  if (info && (typeof info.id !== "string" || !info.id || info.account !== getAccountNamespace())) return [];
+  if (context && (!validSceneContext(context) || context.account !== getAccountNamespace())) return [];
+  if (info?.coordinator) return receiveWholeReturn(memory, info.coordinator, info, leaving);
+  if (coordinatorRole === "scene" || canvasFollower) return [];
+  if (!isSceneCoordinator()) {
+    if (wholeCoordinatorAdopting && context) pendingCoordinatorMemory.push({ memory: structuredClone(memory), context, info });
+    // 식별된 창 반환은 담당자에게만 간다. 기존의 화면 메모리 주입은 저장 접수 없이 유지한다.
+    if (!context && !info && !remoteCoordinator && coordinatorRole === "main") {
+      eachMemoryPart((part, name) => { if (!part.durable && name in memory) part.load(structuredClone(memory[name])); });
+      return [];
+    }
+    try { return coordinatorPort()?.load(memory, context, info) ?? []; } catch { return []; }
+  }
+  const previous = info && returnReceipts.get(info.id);
+  if (previous) return [...previous.taken];
+  const taken: string[] = [];
+  const copied = structuredClone(memory);
+  delete copied[COORDINATOR_MEMORY];
+  eachMemoryPart((part, name) => {
+    if (!(name in copied) || leaving && part.durable) return;
+    if (context && !acceptsSceneHandover(context) && name !== "sceneWrites") return;
+    if (part.load(copied[name], context) === true) taken.push(name);
   });
-  window.addEventListener("pageshow", () => {
+  const declined = [...memoryParts].some(([name, part]) => part.durable && name in copied && !taken.includes(name)
+    && !(name === "sceneWrites" && (copied[name] === null || Array.isArray(copied[name]) && copied[name].length === 0)));
+  if (info && !leaving && (taken.length || !declined)) {
+    returnReceipts.set(info.id, { info, context, memory: copied, taken: [...taken], confirmed: taken.length === 0 });
+    if (!taken.length) announceConfirmedReturns([info.id]);
+  }
+  return taken;
+}
+
+/** 메인 창 — 캔버스 창이 window.opener 로 부를 손잡이를 단다. 받은 값은 이 창의 것으로 복제해 둔다(닫히는 창의 객체를 붙들지 않게). */
+export function shareCanvasMemory(settled: (context?: SceneWindowContext) => Promise<boolean> = () => Promise.resolve(true)): void {
+  settleReceiver = settled;
+  ensureCoordinatorChannel();
+  let leaving = false; // 이 창도 닫히는 중 — durable 칸을 받아도 끝까지 쓰지 못한다
+  window.addEventListener(APP_EVENTS.accountUpdated, () => {
+    confirmedCoordinatorReturns.clear();
+    canvasTaskEpoch += 1;
+    discoveryTurn += 1;
+    collectionTurn += 1;
+    restoreTurn += 1;
+    coordinatorEpoch += 1;
+    cancelWriterPrepare(writerFreeze?.request ?? "");
+    sceneWindowsCollecting = false;
+  });
+  window.addEventListener("pagehide", () => {
+    confirmedCoordinatorReturns.clear();
+    leaving = true;
+    coordinatorLeaving = true;
+    canvasTaskEpoch += 1;
+    restoreTurn += 1;
+    collectionTurn += 1;
+    sceneWindowsCollecting = false;
+  });
+  window.addEventListener("pageshow", event => {
     leaving = false;
+    coordinatorLeaving = false;
+    if (event.persisted) void restoreCanvasDocument();
   });
   const port: CanvasMemoryPort = {
-    prepare: async () => {
+    freezeWriter: freezeWriterTargets,
+    takeCoordinator: transferCoordinator,
+    cancel: cancelWriterPrepare,
+    ready: acceptSceneReady,
+    prepare: async (context, request, deadline) => {
+      if (context) return !!request && !!deadline && prepareSceneChild(context, request, deadline);
+      if (isSceneWindow() || coordinatorLeaving) return false;
+      if (request && isWholeCanvasWindow() && (writerFreeze?.request !== request || writerFreeze.account !== getAccountNamespace())) return false;
+      if (sceneBusy.size) return false;
+      if (deadline && Date.now() >= deadline) return false;
+      activeWholePrepare = request ?? nonce();
+      const turn = activeWholePrepare;
+      const account = getAccountNamespace(), epoch = canvasTaskEpoch;
       flushWriterInput(flushCanvasMemoryReturn);
       setHubCanvasPaused(true);
-      return settled();
+      const saved = await confirmCanvasReturns();
+      return saved && !coordinatorLeaving && epoch === canvasTaskEpoch && account === getAccountNamespace() && turn === activeWholePrepare && (!deadline || Date.now() < deadline);
     },
-    save: saveCanvasMemory,
-    settled,
-    load: (memory) => {
-      const taken: string[] = [];
-      if (canvasFollower) return taken; // 쉬는 탭은 아무것도 받지 않는다 — 받으면 인계 예외로 저장소를 써 쓰는 탭의 편집을 덮는다. 그 창이 직접 쓴다
-      const copied = structuredClone(memory);
-      eachMemoryPart((part, name) => {
-        if (!(name in copied) || (leaving && part.durable)) return;
-        if (part.load(copied[name]) === true) taken.push(name);
-      });
-      return taken;
+    save: context => {
+      const own = currentSceneWindow();
+      if (isSceneWindow() && (!own || !context || !sameContext(own, context))) return {};
+      if (context && context.account !== getAccountNamespace()) return {};
+      return saveCanvasMemory(context);
     },
+    settled: context => {
+      const own = currentSceneWindow();
+      if (isSceneWindow() && (!own || !context || !sameContext(own, context))) return Promise.resolve(false);
+      return confirmCanvasReturns(context);
+    },
+    load: (memory, context, info) => receiveCanvasMemory(memory, context, info, leaving),
   };
   (window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT] = port;
 }
 
-/** 허브 인계는 분리 창의 입력·저장을 먼저 거둔다. 창이 응답하지 않으면 정상 인계가 아니다. */
-export async function collectCanvasForWriter(timeoutMs: number): Promise<boolean> {
+async function restoreCanvasDocument(wait = RETURN_RETRY_MS): Promise<void> {
+  const account = getAccountNamespace(), turn = ++restoreTurn;
+  canvasRestoring = true;
+  notifySceneWindows();
+  const valid = () => account === getAccountNamespace() && turn === restoreTurn && !coordinatorLeaving;
+  try {
+    const locks = canvasLocks();
+    if (!locks) return;
+    const held = (await locks.query()).held ?? [];
+    if (!valid()) return;
+    const own = currentSceneWindow();
+    const sameClient = (name: string) => held.find(lock => lock.name === name)?.clientId
+      ? held.find(lock => lock.name === name)?.clientId === ownLockClients.get(name) : !ownLockClients.has(name);
+    if (own) {
+      if (held.some(lock => lock.name === sceneWindowLock(own)) && !sameClient(sceneWindowLock(own))) return;
+      if (!held.some(lock => lock.name === sceneWindowLock(own))) {
+        sceneChildReady = false;
+        if (!await claimSceneWindow()) return;
+      } else {
+        const ready = await (openerPort()?.ready?.(own) ?? requestSceneMessage("ready", own, CLAIM_WAIT_MS));
+        if (!ready) return;
+      }
+    } else if (isWholeCanvasWindow()) {
+      if (held.some(lock => lock.name === CANVAS_LOCK) && !sameClient(CANVAS_LOCK)) return;
+      if (!held.some(lock => lock.name === CANVAS_LOCK) && !await claimCanvasWindow()) return;
+      if (!isSceneCoordinator() && !await adoptCanvasCoordinator()) return;
+      if (!await findSceneWindows()) return;
+    } else {
+      if (profileWriter && (!held.some(lock => lock.name === WRITER_LOCK) || !sameClient(WRITER_LOCK))) {
+        profileWriter = false;
+        canvasFollower = true;
+        profileWriterListeners.forEach(fn => fn());
+        await claimSceneWriter();
+      }
+      await findFloatingCanvas();
+      if (!await findSceneWindows()) return;
+    }
+    if (!valid() || !await recheckCanvasLease() || !valid() || !await confirmCanvasReturns()
+      || canvasReturnRead && !await canvasReturnRead() || !valid()) return;
+    canvasRestoring = false;
+    notifySceneWindows();
+  } catch { /* 확인 실패면 입력을 계속 잠근다. */ }
+  finally {
+    if (valid() && canvasRestoring) setTimeout(() => {
+      if (valid() && canvasRestoring) void restoreCanvasDocument(Math.min(wait * 2, RETURN_RETRY_MAX_MS));
+    }, wait);
+  }
+}
+
+async function freezeWriterTargets(request: string, deadline: number): Promise<WriterTargets | null> {
+  if (!isSceneCoordinator() || coordinatorLeaving || writerFreeze || Date.now() >= deadline) return null;
+  const account = getAccountNamespace();
+  const epoch = canvasTaskEpoch;
+  const freeze: WriterFreeze = { request, account, release: beginCanvasCoordinatorHandoff() };
+  writerFreeze = freeze;
+  freeze.timer = setTimeout(() => cancelWriterPrepare(request), Math.max(0, deadline - Date.now()));
+  flushWriterInput(flushCanvasMemoryReturn);
+  if (!await findSceneWindows() || writerFreeze !== freeze || account !== getAccountNamespace() || epoch !== canvasTaskEpoch || Date.now() >= deadline) return null;
+  return { identity: { account, documentId: coordinatorDocumentId }, states: coordinatorSnapshot().states };
+}
+function cancelWriterPrepare(request: string): void {
+  cancelScenePrepare(request);
+  if (activeWholePrepare === request) {
+    activeWholePrepare = null;
+    const account = getAccountNamespace(), epoch = canvasTaskEpoch, change = coordinatorChangeTurn;
+    void recheckCanvasLease().then(ok => {
+      if (ok && account === getAccountNamespace() && epoch === canvasTaskEpoch && change === coordinatorChangeTurn && !activeWholePrepare && !coordinatorLeaving) setHubCanvasPaused(false);
+    }).catch(() => {});
+  }
+  if (writerFreeze?.request !== request) return;
+  clearTimeout(writerFreeze.timer);
+  writerFreeze.release();
+  writerFreeze = null;
+  // 해제는 입력 허가가 아니다. hubPaused는 현재 임대 신호가 갱신한다.
+}
+async function requestWriterTargets(request: string, deadline: number): Promise<WriterTargets | null> {
+  const port = coordinatorPort();
+  if (port?.freezeWriter) return port.freezeWriter(request, deadline);
+  const identity = remoteCoordinator;
+  if (!identity || identity.documentId === "unknown") return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise(resolve => {
+      writerRequests.set(request, resolve);
+      timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
+      ensureCoordinatorChannel()?.postMessage({ type: "writer-freeze", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, receiver: identity.documentId, request, deadline });
+    });
+  } finally { clearTimeout(timer); writerRequests.delete(request); }
+}
+
+/** 자동 준비는 창을 유지한다. 명시적 회수는 조정 창을 멈춘 뒤 한 집합·요청·마감으로 거둔다. */
+export async function collectCanvasForWriter(timeoutMs: number, collectScenes = true): Promise<boolean> {
+  if (sceneWindowsCollecting || isCanvasWindow() || !profileWriter) return false;
+  sceneWindowsCollecting = true;
+  const deadline = Date.now() + timeoutMs, request = nonce(), account = getAccountNamespace(), turn = ++collectionTurn;
+  const valid = () => account === getAccountNamespace() && turn === collectionTurn && Date.now() < deadline;
+  let coordinator: CoordinatorIdentity | undefined = remoteCoordinator ?? undefined;
+  try {
+    if (await beforeDeadline(findFloatingCanvas(), deadline) === false || !valid()) return false;
+    // 새 메인의 잠금 조회와 조정 창의 방송 응답은 같은 순간에 끝나지 않는다.
+    while (canvasFloating && !temporaryCoordinator && (!remoteCoordinator || remoteCoordinator.documentId === "unknown") && valid()) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    if (!valid()) return false;
+    coordinator = remoteCoordinator ?? undefined;
+    const local = isSceneCoordinator();
+    const snapshot = await beforeDeadline(local ? freezeWriterTargets(request, deadline) : requestWriterTargets(request, deadline), deadline);
+    if (!snapshot || !valid()) return false;
+    if (snapshot.identity.account !== account || snapshot.identity.documentId !== (local ? coordinatorDocumentId : coordinator?.documentId)
+      || !Array.isArray(snapshot.states) || snapshot.states.some(state => !validSceneContext(state.context) || state.context.account !== account)) return false;
+    coordinator = snapshot.identity;
+    for (const saved of snapshot.states) {
+      const previous = sceneWindowStates.get(sceneKey(saved.context));
+      if (!previous || previous.context.windowId === "unknown") registerSceneWindow(saved.context);
+      else if (!sameContext(previous.context, saved.context)) {
+        if (previous.context.windowId !== saved.context.windowId || previous.context.handoffId !== saved.context.handoffId
+          || (previous.context.documentSequence ?? 0) >= (saved.context.documentSequence ?? 0)) return false;
+        registerSceneWindow(saved.context);
+      }
+      if (saved.phase === "preparing" || saved.pendingReady) return false;
+    }
+    if (!await findSceneWindows() || !valid()) return false;
+    const targets = [...sceneWindowStates.values()].filter(state => state.context.account === account);
+    if (targets.some(state => state.context.windowId === "unknown" || state.phase === "preparing" || state.pendingReady)) return false;
+    const results = await Promise.all([
+      collectScenes ? collectWholeCanvasForWriter(deadline, request, account) : settleWholeCanvasForWriter(deadline, request),
+      ...targets.map(state => state.phase === "returning" ? beforeDeadline((async () => {
+          while (sceneWindowStates.has(sceneKey(state.context)) && valid()) await new Promise(resolve => setTimeout(resolve, 20));
+          return !sceneWindowStates.has(sceneKey(state.context));
+        })(), deadline) : collectScenes ? collectSceneWindow(state, request, deadline)
+          : beforeDeadline(state.window ? (state.window as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT].settled(state.context)
+            : requestSceneMessage("settle", state.context, Math.max(0, deadline - Date.now()), request), deadline)),
+    ]);
+    if (!results.every(Boolean) || !valid() || collectScenes && (sceneWindowStates.size || canvasFloating)) return false;
+    return await beforeDeadline(confirmCanvasReturns(), deadline) && valid();
+  } catch { return false; }
+  finally {
+    cancelWriterPrepare(request);
+    if (coordinator && coordinator.documentId !== coordinatorDocumentId) {
+      try { coordinatorPort()?.cancel?.(request); } catch { /* 닫힌 문서 */ }
+      ensureCoordinatorChannel()?.postMessage({ type: "writer-cancel", identity: { account, documentId: coordinatorDocumentId }, receiver: coordinator.documentId, request });
+    }
+    if (turn === collectionTurn) sceneWindowsCollecting = false;
+  }
+}
+async function settleWholeCanvasForWriter(deadline: number, request: string): Promise<boolean> {
   if (!canvasFloating) return true;
-  const deadline = Date.now() + timeoutMs;
+  const port = coordinatorPort();
+  if (port) return beforeDeadline(port.settled(), deadline);
+  // freeze 응답을 준 현재 조정 문서가 자기 저장도 확인한다.
+  return beforeDeadline(requestWholeSettlement(request, deadline), deadline);
+}
+const wholeSettlements = new Map<string, (identity: CoordinatorIdentity, ok: boolean) => void>();
+async function requestWholeSettlement(request: string, deadline: number): Promise<boolean> {
+  const identity = remoteCoordinator;
+  if (!identity || identity.documentId === "unknown") return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise(resolve => {
+      wholeSettlements.set(request, (sender, ok) => { if (sender.account === identity.account && sender.documentId === identity.documentId) resolve(ok); });
+      timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
+      ensureCoordinatorChannel()?.postMessage({ type: "writer-settle", identity: { account: getAccountNamespace(), documentId: coordinatorDocumentId }, receiver: identity.documentId, request, deadline });
+    });
+  } finally { clearTimeout(timer); wholeSettlements.delete(request); }
+}
+async function collectWholeCanvasForWriter(deadline: number, request: string, account: string): Promise<boolean> {
+  if (!canvasFloating) return true;
   const child = openWindows.canvas;
   try {
     const port = child && (child as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT];
@@ -694,17 +1915,19 @@ export async function collectCanvasForWriter(timeoutMs: number): Promise<boolean
       let ready = false;
       try {
         ready = await Promise.race([
-          port.prepare(),
+          port.prepare(undefined, request, deadline),
           new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now())); }),
         ]);
       } finally { clearTimeout(timer); }
-      if (!ready || Date.now() >= deadline) return false;
+      if (!ready || account !== getAccountNamespace() || Date.now() >= deadline || (child as unknown as Record<string, CanvasMemoryPort>)[MEMORY_PORT] !== port) return false;
       child.close();
-    } else if (floatingChannel) floatingChannel.postMessage("writer-collect");
+    } else if (remoteCoordinator && remoteCoordinator.documentId !== "unknown") ensureCoordinatorChannel()?.postMessage({ type: "writer-collect", identity: { account, documentId: coordinatorDocumentId }, receiver: remoteCoordinator.documentId, request, deadline });
+    else if (floatingChannel) floatingChannel.postMessage({ type: "writer-collect", request, deadline });
     else return false;
-    while (canvasFloating && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-    return !canvasFloating;
+    while (canvasFloating && account === getAccountNamespace() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    return account === getAccountNamespace() && !canvasFloating;
   } catch { return false; }
+  finally { floatingChannel?.postMessage({ type: "writer-collect-cancel", request }); }
 }
 
 function openerPort(): CanvasMemoryPort | null {
@@ -742,13 +1965,14 @@ export async function openerSceneWritesSettled(): Promise<boolean> {
 function adoptOpenerCanvasMemory(): void {
   try {
     const port = openerPort();
-    if (port) openerMemory = structuredClone(port.save());
+    if (port) openerMemory = structuredClone(port.save(currentSceneWindow() ?? undefined));
   } catch {
     /* 연 창이 없다 — 빈 기록으로 시작한다 */
   }
   memoryParts.forEach((part, name) => deliverOpenerMemory(name, part)); // 이미 등록한 저장소(부팅 모듈이 먼저 불러온 것)도 받는다
 }
 
+let ownReturnId: string | undefined;
 function returnCanvasMemory(persisted: boolean): void {
   beforeMemoryReturn.forEach((settle) => {
     try {
@@ -757,16 +1981,32 @@ function returnCanvasMemory(persisted: boolean): void {
       /* 확정에 실패해도 나머지는 돌려준다 */
     }
   });
-  const memory = saveCanvasMemory(); // 연 창이 없어도 부른다 — 인계 칸에 다시 남기는 칸이 있다
+  const context = currentSceneWindow() ?? undefined;
+  const memory = saveCanvasMemory(context); // 연 창이 없어도 부른다 — 인계 칸에 다시 남기는 칸이 있다
+  if (persisted) delete memory[COORDINATOR_MEMORY];
   if (persisted) memoryParts.forEach((part, name) => {
     if (part.durable) delete memory[name]; // 문서가 돌아올 수 있다 — 넘기면 메인 창의 늦은 쓰기가 돌아온 문서의 새 편집을 덮는다
   });
-  try {
-    const taken = openerPort()?.load(memory);
-    if (taken) for (const name of taken) memoryParts.get(name)?.accepted?.();
-  } catch {
-    /* 연 창이 이미 닫혔다 */
+  const generation = sceneLeaseGeneration(context?.bucket ?? `${getAccountNamespace()}::_none`);
+  const info: CanvasReturn | undefined = persisted ? undefined : {
+    account: getAccountNamespace(), generation,
+    id: ownReturnId ??= JSON.stringify([getAccountNamespace(), context?.bucket, context?.sceneId, context?.windowId,
+      context?.documentId ?? coordinatorDocumentId, context?.handoffId ?? canvasHandoffId(), generation, nonce()]),
+    ...(!context && isWholeCanvasWindow() ? { coordinator: { account: getAccountNamespace(), documentId: coordinatorDocumentId } } : {}),
+  };
+  let taken: string[] | void = undefined;
+  try { taken = openerPort()?.load(memory, context, info); } catch { /* 직접 호출 실패도 채널 시도는 남긴다. */ }
+  if (taken) for (const name of taken) {
+    if (name === COORDINATOR_MEMORY) {
+      markSceneWritesHanded(undefined, "handover");
+      eachMemoryPart(part => part.acceptedCoordinator?.());
+    }
+    else memoryParts.get(name)?.accepted?.(context);
   }
+  if (context && !taken?.includes("sceneWrites")) ensureSceneChannel()?.postMessage({ type: "memory", context, memory, info });
+  else if (info?.coordinator && (!taken?.includes(COORDINATOR_MEMORY)
+    || Array.isArray(memory.sceneWrites) && memory.sceneWrites.length > 0 && !taken?.includes("sceneWrites"))) ensureCoordinatorChannel()?.postMessage({ type: "return", identity: info.coordinator, memory, info });
+  if (!persisted && isWholeCanvasWindow()) { wholeCoordinatorReady = false; coordinatorEpoch += 1; }
 }
 
 // 창끼리 실시간으로 나누는 작은 상태(Comfy '생성중') — 창마다 자기 몫을 알리고, 닫히면(pagehide) 그 창 몫을 지운다. 새로 등록한 창은 한 번 묻는다.
@@ -876,9 +2116,11 @@ export interface CanvasHandoff {
 const HANDOFF_TTL_MS = 60_000; // 열다 만 창의 값이 나중에 연 창에 붙지 않게
 const PROMPT_TYPES = new Set(["image", "video", "audio"]);
 
-export function leaveCanvasHandoff(handoff: CanvasHandoff): void {
+const handoffStorageKey = (context?: SceneWindowContext) => context
+  ? `${STORAGE_KEYS.canvasHandoff}:${JSON.stringify([context.account, context.bucket, context.sceneId, context.windowId, context.handoffId])}` : STORAGE_KEYS.canvasHandoff;
+export function leaveCanvasHandoff(handoff: CanvasHandoff, context: SceneWindowContext | undefined = currentSceneWindow() ?? undefined): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.canvasHandoff, JSON.stringify({ ...handoff, at: Date.now() }));
+    localStorage.setItem(handoffStorageKey(context), JSON.stringify({ ...handoff, context, at: Date.now() }));
   } catch {
     /* 저장소가 막혔다 — 새 창은 처음 값으로 뜬다 */
   }
@@ -917,9 +2159,13 @@ export function takeCanvasHandoff(): CanvasHandoff | null {
   handoffTaken = null;
   if (!isCanvasWindow()) return null; // 메인 창은 읽지도 지우지도 않는다
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.canvasHandoff);
-    localStorage.removeItem(STORAGE_KEYS.canvasHandoff);
-    const value = raw ? (JSON.parse(raw) as Partial<CanvasHandoff> & { at?: unknown }) : null;
+    const context = currentSceneWindow() ?? undefined;
+    if (isSceneWindow() && !context) return null;
+    const key = handoffStorageKey(context);
+    const raw = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    const value = raw ? (JSON.parse(raw) as Partial<CanvasHandoff> & { at?: unknown; context?: SceneWindowContext }) : null;
+    if (context && (!value?.context || !sameTarget(context, value.context) || context.windowId !== value.context.windowId || context.handoffId !== value.context.handoffId)) return null;
     if (value && typeof value.at === "number" && Math.abs(Date.now() - value.at) < HANDOFF_TTL_MS
       && typeof value.promptVisible === "boolean" && Number.isInteger(value.batchCount) && (value.batchCount as number) >= 1) {
       handoffTaken = {

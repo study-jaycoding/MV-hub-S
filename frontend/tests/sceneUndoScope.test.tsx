@@ -123,7 +123,7 @@ it.each(["Enter", "Escape"] as const)("제목 카드 — %s 로 끝내는 순간
 });
 
 // ── ② 파생 저장이 치던 글의 단계를 삼키지 않는다 ──
-it("치는 중에 파생 저장(Comfy 다시 읽기의 응답)이 끼어도 그 글은 되돌리기 한 단계다", async () => {
+it("Comfy 다시 읽기는 저장하지 않고 치던 글은 되돌리기 한 단계다", async () => {
   const parses: Array<(value: { node_count: number; candidates: never[] }) => void> = [];
   mocks.parse.mockImplementation(() => new Promise((resolve) => { parses.push(resolve); }));
   await show([
@@ -137,22 +137,23 @@ it("치는 중에 파생 저장(Comfy 다시 읽기의 응답)이 끼어도 그 
   await dbl(host.querySelector(".scene-textview-inline")!);
   const area = host.querySelector<HTMLElement>(".scene-textedit")!;
   await type(area, "치던 글"); // 아직 저장 전(400ms 디바운스)
-  parses[0]({ node_count: 7, candidates: [] }); // 응답 — 노드 수를 파생 저장으로 적는다
+  expect(patches).toHaveLength(0);
+  await act(async () => { parses[0]({ node_count: 7, candidates: [] }); });
   await settle();
-  expect(savedCard("c")).toMatchObject({ comfyCfg: { nodeCount: 7 } });
+  expect(patches).toHaveLength(0); // H4 h4-value-invariant: ↻ 응답만으로 씬을 저장하지 않는다.
   await act(async () => { area.blur(); }); // 편집 끝
   await undo();
-  // 전엔 파생 저장이 치던 글까지 '저장된 것'으로 삼아, 그 글의 단계가 없었다 — Ctrl+Z 가 아무것도 되돌리지 못했다(앞에 편집이 있었으면 그것이 되돌려졌다)
   expect(savedCard("t")?.text).toBe("처음");
+  expect(savedCard("c")).toMatchObject({ comfyCfg: { nodeCount: 1 } });
   await redo();
   expect(savedCard("t")?.text).toBe("치던 글");
 });
 
 // 파생 저장의 나머지 두 길도 같다 — 늦게 온 생성 결과가 연결 레퍼런스를 채우는 맞춤 · Comfy 결과를 내 작업에 저장한 뒤의 반영
 // 글 카드 하나 + 연결된 생성 카드 둘(src → dst). src 의 생성 결과(g1)는 나중에 도착한다 — 도착하면 dst 의 연결 레퍼런스가 채워진다(파생 저장).
-const refScene = () => show(
-  [{ id: "t", kind: "text", x: 0, y: 0, text: "처음" }, { id: "src", kind: "generation", x: 110, y: 330, genId: "g1", genIds: ["g1"] }, { id: "dst", kind: "generation", x: 660, y: 330 }],
-  [],
+const refScene = (cards: object[] = [{ id: "t", kind: "text", x: 0, y: 0, text: "처음" }], groups: object[] = []) => show(
+  [...cards, { id: "src", kind: "generation", x: 110, y: 330, genId: "g1", genIds: ["g1"] }, { id: "dst", kind: "generation", x: 660, y: 330 }],
+  groups,
   [{ id: "e1", from: "src", to: "dst" }],
 );
 const refsOf = (id: string) => ((savedCard(id) as { refs?: unknown[] } | undefined)?.refs ?? []);
@@ -269,16 +270,6 @@ const hoverTo = (x: number, y: number) => act(async () => {
   window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, buttons: 0 }));
   frames.splice(0).forEach((cb) => cb(0));
 });
-/** Comfy 다시 읽기를 걸어 두고, 부르면 그 응답(파생 저장)을 끝내는 함수를 돌려준다. */
-async function heldDerivedSave() {
-  const parses: Array<(value: { node_count: number; candidates: never[] }) => void> = [];
-  mocks.parse.mockImplementation(() => new Promise((resolve) => { parses.push(resolve); }));
-  await act(async () => { host.querySelector<HTMLButtonElement>('.scene-comfynode-act[title^="현재 워크플로우 다시 읽기"]')!.click(); });
-  await settle();
-  return async () => { parses[0]({ node_count: 7, candidates: [] }); await settle(); };
-}
-const comfyCard = { id: "c", kind: "comfy", x: 880, y: 0, comfyCfg: { name: "wf", content: '{"wf":1}', nodeCount: 1 } };
-
 it("카드 크기 조절 — 누르고 있는 동안의 Ctrl+Z 는 받지 않는다(끌기와 같다). 놓은 뒤에는 한 번에 한 단계씩 돌아간다", async () => {
   await show(textOnly());
   await press(cardGrip(), 0, 0);
@@ -321,19 +312,20 @@ it("카드 크기 조절이 끝나면 잠금도 묶음도 닫힌다 — mouseup 
 });
 
 it("카드 크기 조절 중에 파생 저장이 끼어도 Ctrl+Z 는 끌기 전 크기로 간다 — 그 저장이 굳힌 중간 크기가 아니다", async () => {
-  await show([...textOnly(), comfyCard]);
+  await refScene(textOnly()); // H4 h4-value-invariant: ↻ 대신 기존 연결 레퍼런스의 파생 저장을 끼운다.
   await settle();
-  const finishDerived = await heldDerivedSave();
   await press(cardGrip(), 0, 0);
   await dragTo(110, 0);
-  await finishDerived(); // 끄는 중의 파생 저장 — 중간 크기가 '저장된 것'이 된다
+  await resultArrives(); // 끄는 중의 파생 저장 — 중간 크기가 '저장된 것'이 된다
+  await settle();
+  expect(refsOf("dst")).toHaveLength(1);
   const middle = cardWidth()!;
   await dragTo(220, 0);
   await release(220, 0);
   expect(cardWidth()).toBeGreaterThan(middle);
   await undo();
   expect(cardWidth()).toBeUndefined(); // 전엔 중간 크기(middle)
-  expect(savedCard("c")).toMatchObject({ comfyCfg: { nodeCount: 7 } }); // 파생 저장이 넣은 값은 남는다
+  expect(refsOf("dst")).toHaveLength(1); // 파생 저장이 넣은 값은 남는다.
 });
 
 it("카드 크기 손잡이를 누르기만 한 뒤 밖에서 크기가 바뀌면, 되돌리기의 시작점도 그 받은 크기다", async () => {
@@ -387,18 +379,20 @@ it("그룹 크기 조절이 끝나면 잠금도 묶음도 닫힌다 — mouseup 
 });
 
 it("그룹 크기 조절 중에 파생 저장이 끼어도 Ctrl+Z 는 끌기 전 네모로 간다", async () => {
-  await show([...groupCards(), comfyCard], grouped());
+  await refScene(groupCards(), grouped()); // H4 h4-value-invariant: ↻ 대신 기존 연결 레퍼런스의 파생 저장을 끼운다.
   await settle();
-  const finishDerived = await heldDerivedSave();
   await press(groupGrip(), 0, 0);
   await dragTo(110, 0);
-  await finishDerived(); // 중간 네모(440)가 '저장된 것'이 된다
+  await resultArrives(); // 중간 네모(440)가 '저장된 것'이 된다
+  await settle();
+  expect(refsOf("dst")).toHaveLength(1);
   expect(groupWidth()).toBe(440);
   await dragTo(220, 0);
   await release(220, 0);
   expect(groupWidth()).toBe(550);
   await undo();
   expect(groupWidth()).toBe(330); // 전엔 440
+  expect(refsOf("dst")).toHaveLength(1);
 });
 
 it("그룹 크기 손잡이를 누르기만 한 뒤 밖에서 네모가 바뀌면, 되돌리기의 시작점도 그 받은 네모다", async () => {

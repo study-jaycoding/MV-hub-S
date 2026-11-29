@@ -2,16 +2,19 @@
 import {
   notebookKey as key, sceneNotebookTransaction, readSceneStoreMeta,
   holdNotebookWrites, newSceneIntentId,
+  takeNotebookOwnershipBlock,
   readSceneStoreForClose, readConfirmedTexts, readConfirmedNotebookJoin, sceneStoreHasPending,
   type SceneBase, type SceneIntent, type SceneOrderBase, type SceneOrderState,
 } from "./sceneStore";
 import { makeLocalNotebookCopy, readStoredScene, type Scene, type ScenesByProject } from "./scenes";
+import { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { flashMsg } from "./flash";
 import type { SceneAbsorbConflict } from "./sceneAbsorb";
 import { jsonFetch } from "./http";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature, EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import { sha256Hex, sha256Js } from "./editShare";
+import { collectCanvasForWriter, getSceneWindows } from "./popupWindows";
 
 export type { SceneBase, SceneIntent, SceneOrderBase, SceneOrderState } from "./sceneStore";
 export interface NotebookSceneState {
@@ -692,7 +695,7 @@ function parseBook(value: HubBook): HubBook {
 function rowScene(row: HubRow): Scene {
   const raw = JSON.parse(row.data) as Scene;
   // 파일 가져오기 관문은 실행 표식을 제거한다. 같은 id 받기에서는 원문 표식을 그대로 보존한다.
-  return { ...raw, ...(typeof raw.name !== "string" || !raw.name ? { name: readStoredScene({ ...raw, edges: raw.edges ?? [] }).name } : {}), ...(!Array.isArray(raw.edges) ? { edges: [] } : {}) };
+  return cleanSceneComfyBindings({ ...raw, ...(typeof raw.name !== "string" || !raw.name ? { name: readStoredScene({ ...raw, edges: raw.edges ?? [] }).name } : {}), ...(!Array.isArray(raw.edges) ? { edges: [] } : {}) });
 }
 function hubBucket(book: HubBook): NotebookHubBucket {
   const rows = new Map(book.items.map((row) => [row.id, row]));
@@ -717,7 +720,10 @@ export function syncSceneNotebook(options: { fresh?: boolean; startApproval?: No
   }
   if (inFlight) return inFlight;
   const account = getAccountNamespace(); // runNotebookSync 가 같은 틱에 잡는 계정과 같다
-  inFlight = runNotebookSync(options.startApproval).then((result) => {
+  takeNotebookOwnershipBlock();
+  inFlight = runNotebookSync(options.startApproval).then(async (result) => {
+    if (takeNotebookOwnershipBlock() && getSceneWindows().length && account === getAccountNamespace()
+      && await collectCanvasForWriter(4500) && account === getAccountNamespace()) result = await runNotebookSync(options.startApproval);
     resultListeners.forEach((fn) => fn(result, account));
     return result;
   }).finally(() => { inFlight = null; });

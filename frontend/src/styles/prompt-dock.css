@@ -458,6 +458,14 @@
 /* 막힌 빈 칸은 글줄 높이를 안 잡아 3px 낮았다 — 한 줄(1.7em + 위아래 4px) 높이를 줘 오디오 안에서 바꿀 때도 안 튀게 */
 .sl-prompt-row.notice .sl-prompt { opacity: 0.55; cursor: default; min-height: calc(1.7em + 8px); }
 .sl-reftray-note { align-self: flex-end; flex: none; padding: 0 10px 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+/* 레퍼런스 개수 넘침 줄(Jay 11-27) — 넘칠 때만 뜬다. 하단 바 레퍼런스 칸(.sl-reftray-note 자리)·캔버스 생성/Comfy 카드 막대 밑 공용(components/common/RefOverLine).
+   문제가 있을 때만 보이니 빨간 테두리, 넘친 종류만 굵은 빨강(글자 수 넘침 .sl-char-count.over 와 같은 계열) */
+.ref-over-line {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 12px; box-sizing: border-box; border-radius: 999px;
+  background: rgba(40, 12, 14, 0.96); border: 1px solid rgba(240, 106, 90, 0.6); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  color: #d9b7b2; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none;
+}
+.ref-over-line b { color: #ff8f84; font-weight: 800; }
 .sl-count-btn {
   width: 24px; height: 24px; border: none; border-radius: 50%;
   background: transparent; color: var(--text); font-size: 16px; line-height: 1;

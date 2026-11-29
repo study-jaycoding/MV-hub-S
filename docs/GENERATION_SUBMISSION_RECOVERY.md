@@ -1,5 +1,5 @@
 ---
-updated: 2026-10-14
+updated: 2026-11-26
 status: active
 ---
 
@@ -120,6 +120,12 @@ submitting
 4. 후보가 **없음**이고 조사 창이 제출 구간을 덮었으면 `no_match` 확정. 이 결과가 **2분 이내**로 fresh 할 때만
    `미제출 확인`(`confirm-not-submitted`)으로 요청을 `pending`에 되돌릴 수 있다. fresh 결과가 없으면
    409 `probe_required`("자동 제출 조사를 요청했습니다"), 후보가 있으면 409 `candidate_found`.
+   - 후보가 없는데 최신 100건 창이 꽉 찼고 그 창이 제출 구간(제출 2분 전부터)을 **지금 덮지 못하면**(제출 시각과
+     받은 잡 전부의 생성 시각을 읽었을 때만) `unreachable` 로 기록한다(2026-11-26). 이 요청은 자동 조사 목록에서 빠지고
+     (매 패스 CLI 목록·보류 줄 반복 중단), `미제출 확인`은 409 로 막혀 재큐하지 않으며, 늦게 온 `no_match` 로도
+     풀리지 않는다 — 정리는 카드 삭제(휴지통). 시각을 비교할 수 없으면 지금처럼 보류(보고 없음). 되돌리는(재조사)
+     경로는 없다 — 회차 번호 없이 결론을 비우면 늦은 옛 `no_match` 가 fresh 로 재큐 근거가 된다. 기록:
+     [모호한제출_자동확인불가_2026-11-26](status/모호한제출_자동확인불가_2026-11-26.md).
 5. 조사 결과는 `gen_request` 의 ledger 컬럼(`backend/schema.sql`)에만 기록된다(이벤트·감사 로그 없음). anchor 와
    재큐잉은 별도 이벤트를 남긴다. 조회 `GET /gen-requests/recovery-probes`; `POST /gen-requests/{rid}/recovery-probe` 는
    **에이전트가 조사 결과를 기록하는 API** 이고, 재조사는 `confirm-not-submitted` 처리 중 `agent_signals` 의

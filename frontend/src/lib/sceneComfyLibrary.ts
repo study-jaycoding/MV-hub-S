@@ -1,10 +1,11 @@
+import { comfyRunContent, cleanComfyPublic, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 import type { MutableRefObject } from "react";
 import { comfyApi, type ComfyOutput, type ComfySaveRef } from "./comfyApi";
 import { assetIdentity } from "../shared/contracts/assets";
-import { comfyTextDriveKeys, incomingTextOf, comfyGenMeta } from "./sceneEdges";
-import { gatherComfyMedia, hasTextConnection } from "./sceneComfyInputs";
+import { comfyTextKeys, incomingTextOf, comfyGenMeta } from "./sceneEdges";
+import { gatherComfyMedia, hasTextConnection, driveTextParams } from "./sceneComfyInputs";
 import { isSceneComfyConfigCurrent, type SceneComfyConfigSnapshot, type SceneComfyRunInputSnapshot } from "./sceneComfyExecutor";
-import type { SceneCard, SceneEdge } from "./scenes";
+import type { SceneCard, SceneEdge, SceneSnapshot } from "./scenes";
 import type { Generation } from "../types";
 import { flashMsg } from "./flash";
 import { seedPending, observeStatus } from "./sceneRecentDoneStore";
@@ -23,6 +24,17 @@ export interface SaveComfyOptions {
 export interface SaveComfyResult {
   saved: number;
   failed: number;
+}
+
+export function buildComfyRunScene(generation: Generation, workflow: string): SceneSnapshot {
+  const name = String(generation.params?.workflow_name || "Comfy 실행 기록");
+  const mark = cleanComfyPublic(generation.params?.comfy_public);
+  return { name, cards: [{ id: crypto.randomUUID(), kind: "comfy", x: 0, y: 0,
+    comfyCfg: { name, content: workflow, inputBindingVersion: 2, inputRoles: {}, params: [], paramValues: {},
+      ...(mark ? { comfyPublic: mark, ...(mark.rerun_blocked ? { status: "failed", error: COMFY_PUBLIC_INPUT_MESSAGE } : {}) } : {}) } }], edges: [],
+    ...(generation.workspace_scope === "team" && generation.workspace_id
+      ? { workspace: { id: generation.workspace_id, name: generation.workspace_name } } : {}),
+  };
 }
 
 interface SceneComfyLibraryOptions {
@@ -50,6 +62,9 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
     (runContent
       ? {
           name: cfg?.name,
+          inputBindingVersion: cfg?.inputBindingVersion,
+          inputRoles: cfg?.inputRoles ? { ...cfg.inputRoles } : undefined,
+          cutLinks: structuredClone(cfg?.cutLinks),
           content: runContent,
           paramValues: { ...(cfg?.paramValues || {}) },
           params: cfg?.params?.map((param) => ({
@@ -93,12 +108,13 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       }));
     } else {
       // 수동 저장은 현재 카드 기준으로 메타를 수집한다.
-      const driveKeys = [...comfyTextDriveKeys(cfg?.params, cfg?.content)];
+      const driveKeys = [...comfyTextKeys(cfg)];
       const connected = hasTextConnection(cardId, map, edgesRef.current, refParents);
       const linked = connected ? incomingTextOf(cardId, map, edgesRef.current) : "";
+      const driven = cfg?.inputBindingVersion === 2 ? driveTextParams(cardId, executedParamValues, cfg.params, cardsRef.current, edgesRef.current, refParents) : undefined;
       promptText =
         driveKeys
-          .map((key) => (connected ? linked : String(executedParamValues[key] ?? "")))
+          .map((key) => driven ? String(driven[key] ?? "") : connected ? linked : String(executedParamValues[key] ?? ""))
           .filter((text) => text.trim())
           .join("\n") || configSnapshot?.name || "Comfy 출력";
       inputs = gatherComfyMedia(cardId, cardsRef.current, edgesRef.current, genDataRef.current).map((item) => ({
@@ -120,10 +136,11 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       // 파라미터값(노드|필드) + 생성 정보용 표준 메타(model·비율·해상도)를 함께 저장.
       params: {
         ...executedParamValues,
-        ...comfyGenMeta(configSnapshot?.content, configSnapshot?.params, executedParamValues),
+        ...comfyGenMeta(configSnapshot ? comfyRunContent(configSnapshot) : undefined, configSnapshot?.params, executedParamValues),
       },
       inputs,
       elapsed_seconds: opts?.elapsedSeconds ?? null,
+      ...(opts?.inputSnapshot?.destination ? structuredClone(opts.inputSnapshot.destination) : {}),
     });
     if (!isOperationCurrent() || sceneIdRef.current !== sid) return { saved: res.saved.length, failed: 0 }; // 원래 요청의 저장 성공은 유지하고 현재 화면에는 적용하지 않는다.
     if (opts?.isInputCurrent && !opts.isInputCurrent()) return { saved: res.saved.length, failed: 0 };

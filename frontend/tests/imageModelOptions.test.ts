@@ -61,6 +61,7 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(r("wan3_0_prime")).toEqual({ min: 2, max: 30 });
     expect(r("minimax_h3")).toEqual({ min: 5, max: 15 }); // 4초는 견적만 통과하고 실제 생성이 실패한다
     expect(r("minimax_h3_max")).toEqual({ min: 5, max: 15 });
+    expect(r("magi_2")).toEqual({ min: 4, max: 30 }); // 2026-11-27 견적: 3·31 거부
   });
 
   it("MiniMax H3 Max 의 기본 길이는 최소 5초(공통 4초는 거부되는 값), 다른 새 모델은 공통 4초", () => {
@@ -129,6 +130,8 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(referenceCountError("seedance_2_5", of("image", 31))).toContain("30개까지");
     expect(referenceCountError("nano_banana_pro", of("image", 15))).toContain("14개까지");
     expect(referenceCountError("seedream_5_5", of("image", 11))).toContain("10개까지");
+    expect(referenceCountError("magi_2", [...of("image", 10), ...of("video", 5), ...of("audio", 5)])).toBeNull();
+    expect(referenceCountError("magi_2", of("audio", 6))).toContain("오디오");
     for (const model of ["seedream_v5_lite", "gpt_image_2_6", "nano_banana_flash", "text2speech_v2"]) expect(referenceCountError(model, of("image", 40))).toBeNull();
     expect(referenceCountError("kling4_0", of("audio", 3))).toBeNull(); // 오디오 규칙은 따로(videoReferenceError)
   });
@@ -145,7 +148,7 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
       expect(videoReferenceError(model, [start, end])).toBeNull();
     }
     expect(videoReferenceError("kling_4_0_flash", [start, end])).toContain("Flash");
-    for (const model of ["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max"]) {
+    for (const model of ["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"]) {
       expect(videoReferenceError(model, [start, ref])).toContain("함께 쓸 수 없습니다");
     }
     for (const model of ["kling4_0", "kling_4_0_flash"]) expect(videoReferenceError(model, [start, ref])).toBeNull(); // Kling 은 프레임+참조 가능

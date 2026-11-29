@@ -2,7 +2,7 @@
 // (예전 Assets 플로팅 패널의 '구성'을 이 정보 팝업에 재사용)
 // 헤더를 잡고 드래그해 옮긴다. Esc/바깥 클릭으로 닫음.
 import { useT } from "../lib/i18n";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { APP_EVENTS } from "../lib/appEvents";
 import {
@@ -20,7 +20,12 @@ import { isVideoVoiceModel } from "../lib/spotlightPromptConfig";
 import { useModalFocus } from "../lib/keyGate";
 import { useEscapeClose } from "../lib/useEscapeClose";
 import { addWindowPointerDrag, keepHeadReachable, removeWindowPointerDrag } from "../lib/windowDrag";
-import type { Generation, InfoTarget, PreviewTarget, Project, Reference } from "../types";
+import type { ComfyRunRecord, Generation, InfoTarget, PreviewTarget, Project, Reference } from "../types";
+import { getAccountNamespace, getConnectionKey } from "../lib/accountScope";
+import { getAuthToken } from "../lib/http";
+import { comfyMultiline, parseComfyWorkflow } from "../lib/comfyWorkflow";
+import { comfyApi } from "../lib/comfyApi";
+import { ComfyRunWorkflowView } from "./ComfyRunWorkflowView";
 import { InlinePromptRefs } from "./common/InlinePromptRefs";
 import { MediaThumbnail } from "./MediaThumbnail";
 
@@ -35,6 +40,7 @@ interface Props {
   projects?: Project[]; // 프로젝트 이름 표시용(목록에서 uuid→이름 매핑)
   onOpenInBoard?: (g: Generation) => void; // 구성탭에서 원본→파생 트리로 보기
   onOpenCanvas?: (g: Generation) => void; // recipe(어떻게 만들었나)를 캔버스 노드로 열기
+  onOpenComfyCanvas?: (g: Generation, workflow: string) => void;
   onRecoveryRequeue?: (g: Generation) => Promise<boolean>; // 외부 미제출 확인 뒤 기존 요청 재큐잉
 }
 
@@ -50,6 +56,15 @@ const TRANSACTION_PENDING_REASONS: Record<string, string> = {
   transaction_pending_ambiguous: "특정 거래를 유일하게 연결할 수 없습니다.",
   transaction_pending_incomplete: "모든 생성물에 연결할 거래가 아직 부족합니다.",
   transaction_pending_limit: "연결 후보가 너무 많아 자동 확정을 보류했습니다.",
+};
+const COMFY_USAGE_REASONS: Record<string, string> = {
+  other_device: "다른 PC 결과", origin_missing: "실행 출처 기록 없음", database_changed: "데이터베이스 변경",
+  account_mismatch: "실행 계정과 다름", key_source_changed: "키 출처 변경", credential_changed: "실행 키와 다름",
+  no_credential: "키 확인 불가", usage_lookup_disabled: "사용 내역 조회 꺼짐", no_events: "사용 내역 아직 없음",
+  auth_rejected: "사용 내역 인증 거절", malformed: "사용 내역 형식 확인 불가", too_many_pages: "사용 내역 페이지 한도 초과",
+  redirect_blocked: "사용 내역 주소 이동 차단", timeout: "사용 내역 조회 시간 초과",
+  http_error: "사용 내역 서버 오류", connection_error: "사용 내역 연결 실패",
+  changed: "조회 중 사용 내역이 바뀌어 이번 금액을 확정하지 못함",
 };
 
 function clampStart(x: number, y: number) {
@@ -75,6 +90,7 @@ export function InfoPopup({
   projects,
   onOpenInBoard,
   onOpenCanvas,
+  onOpenComfyCanvas,
   onRecoveryRequeue,
 }: Props) {
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
@@ -102,8 +118,38 @@ export function InfoPopup({
     credit_source: string | null;
     elapsed_seconds: number | null;
   } | null>(null); // 실제 크레딧·소요시간(있으면 우선)
-  // Comfy 생성물은 Cloud 가 건별 크레딧을 API 로 안 준다(정액 구독제) → 견적 대신 구독 정보를 보여준다.
-  const [comfySub, setComfySub] = useState<{ target: "cloud" | "local"; tier: string | null } | null>(null);
+  const [workflowAction, setWorkflowAction] = useState<"view" | "canvas" | null>(null);
+  const [usageRun, setUsageRun] = useState<ComfyRunRecord | null>(null);
+  const generationId = target.kind === "generation" ? target.gen.id : null;
+  const storedRun = target.kind === "generation" && target.gen.model === "comfy"
+    ? target.gen.params?.comfy_run as ComfyRunRecord | undefined : undefined;
+  useLayoutEffect(() => {
+    setUsageRun(null);
+    if (!generationId || !storedRun?.run_id) return;
+    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
+    const current = () => alive && account === getAccountNamespace() && connection === getConnectionKey() && token === getAuthToken();
+    const refresh = async () => {
+      if (!current()) return;
+      try {
+        const result = await comfyApi.usageRefresh(generationId);
+        if (!current()) return;
+        if (result.comfy_run?.run_id === storedRun.run_id) setUsageRun(result.comfy_run);
+        if (result.next_refresh_in != null && Number.isFinite(result.next_refresh_in))
+          timer = setTimeout(refresh, Math.max(100, result.next_refresh_in * 1000));
+      } catch { /* Keep the stored summary when a read request fails. */ }
+    };
+    void refresh();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [generationId, storedRun?.run_id]);
+  const workflowSnapshot = target.kind === "generation" ? target.gen.params?.comfy_workflow : undefined;
+  const textNodes = useMemo(() => {
+    const workflow = workflowSnapshot && typeof workflowSnapshot === "object" ? JSON.stringify(workflowSnapshot) : "";
+    return parseComfyWorkflow(workflow).nodes.flatMap(node => node.inputs.filter(input =>
+      typeof input.value === "string" && comfyMultiline(input.field, input.value)).map(input => ({
+        key: `${node.id}|${input.field}`, label: `${node.title} · ${input.field}`, text: input.value as string,
+      })));
+  }, [workflowSnapshot]);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   // 지금 이 창이 보이는 생성물(내려가면 null) — 늦게 끝난 '다시 실행'이 그사이 열린 **다른 카드의 창**을 닫지 않게 한다(아래 단추).
   //  창은 App 에 하나뿐이라, 닫고 다른 카드를 열어도 옛 요청의 onClose 는 지금 떠 있는 창을 닫는다(Codex 검토).
@@ -113,7 +159,7 @@ export function InfoPopup({
   const modelName = useModelDisplayName();
   const drag = useRef<{ dx: number; dy: number } | null>(null);
 
-  useEscapeClose(onClose);
+  useEscapeClose(onClose, !workflowAction);
   // 크게 보기 위에서 열었으면(Ctrl 카드 ⓘ) 그 위 겹에 그린다 — 나중에 연 창이 위다. 열 때 한 번만 본다: 이 창에서 연 크게 보기는 이 창 위다(11-09 Jay)
   const [overPreview] = useState(() => !!document.querySelector(".media-preview"));
 
@@ -160,20 +206,19 @@ export function InfoPopup({
   useLayoutEffect(() => {
     if (target.kind !== "generation") return;
     const my = ++infoSeqRef.current;
-    const isLatest = () => my === infoSeqRef.current;
+    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    let alive = true;
+    const isLatest = () => alive && my === infoSeqRef.current && account === getAccountNamespace()
+      && connection === getConnectionKey() && token === getAuthToken();
     setCredits(null);
     setEstimateStatus("loading");
     setMetrics(null);
-    setComfySub(null);
+    setWorkflowAction(null);
     const g = target.gen;
     const costContext = (g.params as { cost_context?: { input_ref?: string } } | null)?.cost_context;
     const videoRef = g.references?.length === 1 ? g.references[0] : null;
     if (g.model === "comfy") {
-      // Comfy: 견적 API 는 단가가 없어 영영 안 끝난다 → 호출하지 않고 구독 정보를 조회한다.
-      api
-        .comfySubscription()
-        .then((r) => isLatest() && setComfySub(r))
-        .catch(() => isLatest() && setComfySub(null));
+      setEstimateStatus("ready");
     } else if (isVideoVoiceModel(g.model || "") && !(costContext?.input_ref && videoRef
       && [videoRef.asset_content_id, videoRef.file_path, videoRef.source_url].includes(costContext.input_ref))) {
       // 보이스 체인지·번역 — 견적 문맥(영상 길이)이 없거나 지금 참조의 것이 아니면 '정보 없음'. 다른 영상 길이로 견적하지 않는다.
@@ -196,6 +241,7 @@ export function InfoPopup({
       .generationMetrics(g.id)
       .then((m) => isLatest() && setMetrics(m))
       .catch(() => isLatest() && setMetrics(null));
+    return () => { alive = false; };
   }, [target]);
 
   const onDragStart = (e: React.PointerEvent) => {
@@ -238,6 +284,7 @@ export function InfoPopup({
     }
     title = g.prompt.slice(0, 60) || "(제목 없음)";
     const params = (g.params || {}) as Record<string, unknown>;
+    const comfyRun = usageRun || params.comfy_run as ComfyRunRecord | undefined;
     const estimate = metrics?.est_credits ?? credits;
     const estimateText = estimate != null
       ? `견적 ${formatCredits(estimate)} credits`
@@ -271,12 +318,14 @@ export function InfoPopup({
             {issueGuidance}
             <span className="info-recovery-text">{t("자동 재실행 안 함 · 제출 확인 필요")}</span>
             <span className="info-recovery-text">
-              {g.recovery_probe_status === "no_match"
-                ? t("자동 조사에서 외부 작업을 찾지 못했습니다. 원인을 해결한 뒤 작업이 없는지 직접 확인하고 다시 실행하세요.")
-                : t("외부 작업이 이미 만들어졌을 수 있어 자동 재생성을 멈췄습니다. 먼저 같은 계정의 Higgsfield 생성 목록에서 해당 작업이 없는지 확인하세요.")}
+              {g.recovery_probe_status === "unreachable"
+                ? t("현재 최신 100건 조회 범위가 제출 확인 구간을 포함하지 않아 자동으로 확인할 수 없습니다. 다시 실행하지 않습니다 — Higgsfield 생성 목록에서 직접 확인하고, 필요 없으면 이 카드를 지우세요.")
+                : g.recovery_probe_status === "no_match"
+                  ? t("자동 조사에서 외부 작업을 찾지 못했습니다. 원인을 해결한 뒤 작업이 없는지 직접 확인하고 다시 실행하세요.")
+                  : t("외부 작업이 이미 만들어졌을 수 있어 자동 재생성을 멈췄습니다. 먼저 같은 계정의 Higgsfield 생성 목록에서 해당 작업이 없는지 확인하세요.")}
             </span>
             {originalError}
-            {onRecoveryRequeue && (
+            {onRecoveryRequeue && g.recovery_probe_status !== "unreachable" && (
               <button
                 type="button"
                 className="info-recovery-btn"
@@ -356,21 +405,32 @@ export function InfoPopup({
               ? g.workspace_name || "팀 워크스페이스"
               : g.workspace_scope === "personal"
                 ? "개인"
-                : "정보 없음 (기존 생성물)"
+                : comfyRun ? "정보 없음" : "정보 없음 (기존 생성물)"
           }
         />
         {g.model === "comfy" ? (
-          // Comfy 는 건별 크레딧이 없다(Cloud=정액 구독제 / 로컬=무과금) → 구독/실행 정보로 대체.
-          <Row
-            label="크레딧"
-            value={
-              !comfySub
-                ? "Comfy 생성물"
-                : comfySub.target === "cloud"
-                  ? `구독제 · Comfy Cloud${comfySub.tier ? ` (${comfySub.tier})` : ""}`
-                  : "로컬 ComfyUI (무과금)"
-            }
-          />
+          <>
+            <Row label="크레딧" value={comfyRun?.credit.amount != null
+              ? `현재 확인된 금액 ${formatCredits(comfyRun.credit.amount)} 크레딧(≈ $${formatCredits(comfyRun.credit.amount / 211)} 참고) · 전체 미확정`
+              : `확인 못 함${COMFY_USAGE_REASONS[comfyRun?.credit.reason || ""] ? ` — ${COMFY_USAGE_REASONS[comfyRun!.credit.reason]}` : ""}`} />
+            {comfyRun?.credit.by_model?.map((row, index) => <Row key={index} label={row.node_id ? `${row.model} · 노드 ${row.node_id}` : row.model}
+              value={`${formatCredits(row.credits)} 크레딧`} />)}
+            {comfyRun?.target === "cloud" && <Row label="비용 범위" value="API 노드 크레딧만 · GPU 확인 못 함" />}
+            <Row label="실행 대상" value={comfyRun ? comfyRun.target === "cloud" ? "Comfy Cloud" : "로컬 ComfyUI" : "확인 못 함"} />
+            <Row label="Comfy 실행 시간" value={comfyRun?.timing.start != null && comfyRun.timing.end != null
+              ? fmtElapsed(comfyRun.timing.end - comfyRun.timing.start) : "확인 못 함"} />
+            <details><summary>Comfy 실행 기록</summary>
+              {comfyRun ? <>
+                <Row label="prompt_id" value={comfyRun.prompt_id || "확인 못 함"} />
+                <Row label="키 출처" value={comfyRun.key_source === "team" ? "팀" : "개인"} />
+                <Row label="캐시 노드" value={comfyRun.cache.state === "confirmed" ? comfyRun.cache.nodes?.join(", ") || "확인됨 · 없음" : "확인 못 함"} />
+                <Row label="변경 키" value={comfyRun.edited_keys.join(", ") || "없음"} />
+              </> : "정보 없음 (기존 생성물)"}
+            </details>
+            {textNodes.map(node => <Row key={node.key} label={node.label} value={node.text} />)}
+            <button onClick={() => setWorkflowAction("view")}>워크플로 보기</button>
+            {onOpenComfyCanvas && <button onClick={() => setWorkflowAction("canvas")}>캔버스에 Comfy 카드로 열기</button>}
+          </>
         ) : (
           <>
             <Row
@@ -388,7 +448,7 @@ export function InfoPopup({
             <Row label="확정 보류 사유" value={pendingReason} />
           </>
         )}
-        {metrics?.elapsed_seconds != null && (
+        {g.model !== "comfy" && metrics?.elapsed_seconds != null && (
           <Row label="생성 시간" value={fmtElapsed(metrics.elapsed_seconds)} />
         )}
         <Row
@@ -531,6 +591,8 @@ export function InfoPopup({
 
   return (
     <>
+      {workflowAction && target.kind === "generation" && <ComfyRunWorkflowView key={`${target.gen.id}:${workflowAction}`}
+        generation={target.gen} action={workflowAction} onClose={() => setWorkflowAction(null)} onOpenCanvas={onOpenComfyCanvas} />}
       <div className={"info-catcher" + (overPreview ? " over-preview" : "")} onMouseDown={onClose} />
       <div className={"info-popup" + (overPreview ? " over-preview" : "")} ref={popRef} style={{ left: pos.x, top: pos.y, width: POP_W }}>
         <header className="info-head info-head-gen" onPointerDown={onDragStart}>
@@ -563,7 +625,7 @@ export function InfoPopup({
                   <HistoryIcon />히스토리
                 </button>
               )}
-              {onOpenCanvas && (
+              {onOpenCanvas && target.gen.model !== "comfy" && (
                 <button
                   className="info-board-btn"
                   title="어떻게 만들었나를 캔버스 노드로 열기"

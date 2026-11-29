@@ -13,8 +13,10 @@ import {
   usesMediaRefTokens,
   type SeedanceTokenRoles,
 } from "../../lib/seedancePrompt";
+import { referenceOverLimit } from "../../lib/spotlightPromptConfig";
 import { addWindowMouseDrag, dragLost, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { MediaThumbnail } from "../MediaThumbnail";
+import { RefOverLine } from "../common/RefOverLine";
 import { EraserIcon } from "../common/ViewIcons";
 
 // from_card: 이 참조가 씬의 연결된 레퍼런스 카드/리스트에서 온 것인지(SceneRef 와 왕복 시 보존해야
@@ -60,6 +62,7 @@ export function SpotlightRefTray({
   const [fromUid, setFromUid] = useState<string | null>(null);
   const refsRef = useRef(trayRefs);
   refsRef.current = trayRefs;
+  const over = referenceOverLimit(model, trayRefs);
   const cleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cleanupRef.current?.(), []); // 드래그 중 언마운트 시 리스너 정리
 
@@ -226,6 +229,8 @@ export function SpotlightRefTray({
       )}
       </div>
       {videoNote && trayRefs.length > 0 && <div className="sl-reftray-note" role="status">{videoNote}</div>}
+      {/* 개수 넘침 — 넘칠 때만(Jay 11-27). 셈은 트레이 기준: 펼친 상태의 레퍼런스는 트레이에 있다. 제출 검사(spotlightSubmit)가 최종이다 */}
+      {over && <div className="sl-reftray-note"><RefOverLine items={over} /></div>}
       {/* 레퍼런스 비우기 — 생성 후에도 트레이는 남으므로(연속 변형용) 한 번에 초기화. 칸 오른쪽 위, 프롬프트의 복사 단추와 같은 세로줄(Jay 2026-10-22) */}
       {trayRefs.length > 0 && (
         <button

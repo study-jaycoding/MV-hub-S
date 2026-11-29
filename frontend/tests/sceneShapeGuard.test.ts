@@ -1,3 +1,4 @@
+import { cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
 // 씬 저장 입구 모양 검사(2026-11-12) — 11-10 한 씬이 (카드, 연결선, 묶음) → (카드, 카드, 연결선)으로 한 칸씩 밀려 저장돼
 //  연결선을 잃었다. 쓴 코드는 못 찾았다 → 이미 있던 씬의 '모양이 틀린 항목'을 늘리는 쓰기는 접수하지 않고, 재생 때 늘면 버린다.
 //  새 씬과 이미 깨진 만큼은 막지 않는다(기록 docs/status/캔버스_저장입구모양검사_2026-11-12.md).
@@ -66,6 +67,35 @@ const fixP2 = (all: Record<string, Scene[]>) => {
 
 let clock = 1_000_000;
 describe("씬 저장 입구 모양 검사", () => {
+  it("2D IDB and received scene cleaning retain cuts, input positions and damaged cut originals", async () => {
+    const { cutFixture } = await import("./comfyDynamicFixture");
+    const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+    const f = cutFixture(), insideLayout = { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -20, y: 10 } } };
+    const cards = [{ ...f.card, comfyCfg: { ...f.card.comfyCfg!, cutLinks: ["7|model.prompt"], insideLayout } }];
+    expect(await confirmSceneWrite(() => updateScene(null, "s1", { cards, edges: [] })).confirmed).toBe(true);
+    expect(listPersistedScenes(null)[0].cards[0].comfyCfg).toMatchObject({ cutLinks: ["7|model.prompt"], insideLayout });
+    const damaged = cleanSceneComfyBindings({ ...healthy(), cards: [{ ...cards[0], comfyCfg: { ...cards[0].comfyCfg, cutLinks: ["bad"] } }] });
+    expect(damaged.cards[0].comfyCfg?.cutLinks).toEqual(["bad"]);
+    expect(damaged.cards[0].comfyCfg?.insideLayout).toEqual(insideLayout);
+    for (const cutLinks of [null, "broken", { raw: ["7|model.prompt"] }, ["7|model.prompt", "unknown|wire"]]) {
+      const received = cleanSceneComfyBindings({ ...healthy(), cards: [{ ...cards[0], comfyCfg: { ...cards[0].comfyCfg, cutLinks } }] });
+      expect(received.cards[0].comfyCfg?.cutLinks).toEqual(cutLinks);
+      expect(await confirmSceneWrite(() => updateScene(null, "s1", { cards: received.cards, edges: [] })).confirmed).toBe(true);
+      expect(listPersistedScenes(null)[0].cards[0].comfyCfg?.cutLinks).toEqual(cutLinks);
+    }
+  });
+  it("dot_role_keys_survive_storage_and_invalid_edge_targets_remain_blocked", async () => {
+    const value = { ...healthy(), cards: healthy().cards.map(card => ({ ...card })) };
+    value.cards[0] = { ...value.cards[0], kind: "comfy", comfyCfg: { inputBindingVersion: 2,
+      inputRoles: { "7|model.reference_images": "multimodal", "7|model.prompt": "prompt", "7|bad|path": "multimodal" } } };
+    value.edges = [{ id: "bad", from: "a", to: "b", comfyInput: "7|bad|path" }];
+    const clean = cleanSceneComfyBindings(value);
+    expect(clean.cards[0].comfyCfg!.inputRoles).toEqual({ "7|model.reference_images": "multimodal", "7|model.prompt": "prompt" });
+    expect(clean.edges[0].comfyInput).toBe("!invalid");
+    const { confirmed } = confirmSceneWrite(() => updateScene(null, "s1", { cards: clean.cards, edges: clean.edges }));
+    expect(await confirmed).toBe(true);
+    expect(listPersistedScenes(null)[0].cards[0].comfyCfg!.inputRoles).toEqual(clean.cards[0].comfyCfg!.inputRoles);
+  });
   let errors: ReturnType<typeof vi.spyOn>;
   let refused: string[];
   let unsubscribe: () => void;

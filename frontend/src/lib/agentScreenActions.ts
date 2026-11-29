@@ -4,6 +4,7 @@
 import type { CanvasInputCommand } from "../features/canvas/api";
 import { disabledGenRev, disabledGenStamp, loadDisabledGen, setDisabledGen } from "./deactivated";
 import { uid, type SceneCard, type SceneEdge, type SceneGroup } from "./scenes";
+import { comfyConnectionReason } from "./sceneEdges";
 
 /** 보드의 지금 문서(캔버스 편집의 스냅샷과 같은 모양 — 기능 내부 타입 대신 씬 타입으로 적는다). */
 export interface ScreenSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
@@ -15,6 +16,7 @@ export interface SceneScreenHandle {
   snapshot: () => ScreenSnapshot;
   viewCenter: () => { x: number; y: number };
   canEdit: () => boolean; // 보기 모드(GPU 판)·씬 전환 중이면 거짓 — '바뀐 것 없음'과 '거절'을 가른다
+  insideComfy?: () => boolean;
   selectCards: (ids: string[]) => void;
   selectedCardIds: () => string[];
 }
@@ -47,6 +49,7 @@ const fail = (summary: string): ScreenReceipt => ({ ok: false, summary, data: {}
 function board(host: ScreenHost, sceneId: unknown, edit: boolean): SceneScreenHandle | ScreenReceipt {
   const scene = host.scene();
   if (!scene || typeof sceneId !== "string" || scene.sceneId !== sceneId) return fail("그 씬을 이 창의 캔버스에서 열어 주세요");
+  if (edit && scene.insideComfy?.()) return fail("Comfy 안쪽을 보고 있어요 — 밖으로 나온 뒤 캔버스를 바꿔 주세요");
   if (edit && !scene.canEdit()) return fail("보기 모드라 바꿀 수 없어요");
   return scene;
 }
@@ -96,13 +99,20 @@ const HANDLERS: Record<string, Handler> = {
     if (isReceipt(scene)) return scene;
     const pairs = (Array.isArray(args.pairs) ? args.pairs : []).slice(0, 10)
       .filter((pair): pair is [string, string] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "string"));
-    const before = new Set(scene.snapshot().edges.map((edge) => edge.id));
+    const snapshot = scene.snapshot();
+    const byId = new Map(snapshot.cards.map(card => [card.id, card]));
+    const reasons = pairs.flatMap(([from, to]) => {
+      const source = byId.get(from), target = byId.get(to);
+      const reason = source && target && comfyConnectionReason(source, target, byId, snapshot.edges);
+      return reason ? [reason] : [];
+    });
+    const before = new Set(snapshot.edges.map((edge) => edge.id));
     if (pairs.length) scene.commit({ type: "connectCards", pairs });
     const after = scene.snapshot();
     const added = after.edges.filter((edge) => !before.has(edge.id));
     const joined = new Set(added.map((edge) => `${edge.from}>${edge.to}`));
     const skipped = pairs.filter(([from, to]) => !joined.has(`${from}>${to}`));
-    if (!added.length) return { ok: false, summary: "이을 수 있는 쌍이 없었어요", data: { skipped } };
+    if (!added.length) return { ok: false, summary: reasons[0] || "이을 수 있는 쌍이 없었어요", data: { skipped, reasons } };
     return {
       ok: true, summary: `${added.length}개 이음${skipped.length ? ` · ${skipped.length}개 건너뜀` : ""}`,
       data: { edge_ids: added.map((edge) => edge.id), skipped },
@@ -159,6 +169,7 @@ export function undoScreenAction(undo: ScreenUndo, host: ScreenHost, later: stri
   }
   const scene = host.scene();
   if (!scene || scene.sceneId !== undo.sceneId) return { ok: false, message: "그 씬을 이 창의 캔버스에서 열어 주세요" };
+  if (scene.insideComfy?.()) return { ok: false, message: "Comfy 안쪽을 보고 있어요 — 밖으로 나온 뒤 되돌려 주세요" };
   if (!scene.canEdit()) return { ok: false, message: "보기 모드라 바꿀 수 없어요" };
   const now = sceneFingerprint(scene.snapshot()); // 확인과 명령 사이에 다른 편집이 끼지 않게 한 처리 안에서
   if (now !== undo.fingerprint) {

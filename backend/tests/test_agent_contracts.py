@@ -2351,7 +2351,9 @@ def test_recovery_probe_retries_only_persisted_unique_job_without_listing():
     )
 
 
-def test_recovery_probe_does_not_confirm_absence_when_latest_window_is_full():
+def test_recovery_probe_reports_unreachable_not_absence_when_latest_window_is_full():
+    """창이 꽉 찼고 그 창이 제출 구간을 못 덮으면 '없음'을 확정하지 않고 'unreachable'(후보 0)을 보고한다(2026-11-26) —
+    종전엔 보고 없이 보류해 매 패스 CLI 목록을 다시 사고 같은 줄을 찍었다."""
     agent = _load_agent()
     fingerprint = agent._submission_fingerprint(
         "nano-banana", "missing prompt", {}, set(), []
@@ -2374,11 +2376,56 @@ def test_recovery_probe_does_not_confirm_absence_when_latest_window_is_full():
     with patch.object(
         agent, "_list_recovery_probes", return_value=(200, {"requests": [request]})
     ), patch.object(agent, "_read_generate_json", return_value=jobs), patch.object(
-        agent, "_report_recovery_probe"
-    ) as report:
+        agent,
+        "_report_recovery_probe",
+        return_value={"applied": True, "outcome": "unreachable", "candidate_count": 0},
+    ) as report, patch.object(agent, "_anchor") as anchor:
         assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
 
-    report.assert_not_called()
+    report.assert_called_once_with(
+        "http://hub", "token-1", "request-1", "unreachable", 0, None
+    )
+    anchor.assert_not_called()
+
+
+def test_recovery_probe_holds_without_reporting_when_times_cannot_be_compared():
+    """시각을 하나라도 못 읽으면 창 밖이라 단정하지 않고 지금처럼 보류한다(보고 없음) — 일부 잡만으로 창 경계를
+    잡으면 실제보다 짧아 덮는데도 unreachable 이 될 수 있다(2026-11-26 합의 검토)."""
+    agent = _load_agent()
+    fingerprint = agent._submission_fingerprint(
+        "nano-banana", "missing prompt", {}, set(), []
+    )
+    jobs = [
+        {
+            "id": f"other-{index}",
+            "job_type": "nano-banana",
+            "created_at": "2026-08-20T00:00:10Z" if index else None,  # 한 건의 시각을 못 읽음
+            "params": {"prompt": f"other prompt {index}"},
+        }
+        for index in range(100)
+    ]
+    # 시각 없는 한 건 + 제출보다 오래된 한 건 — 창이 덮어 보여도 시각 없는 잡은 지문 대조에서 빠지므로 '없음'을
+    # 확정하지 않는다(Codex 독립 리뷰 중간 반례).
+    covering = [dict(jobs[0])] + [dict(job) for job in jobs[1:]]
+    covering[-1]["created_at"] = "2026-08-19T00:00:00Z"
+    for submitted, listed in (
+        ("2026-08-20 00:00:00", jobs),
+        (None, jobs[1:] + [jobs[1]]),
+        ("2026-08-20 00:00:00", covering),
+    ):
+        request = {
+            "id": "request-1",
+            "fingerprint": fingerprint,
+            "submission_started_at": submitted,
+            "recovery_required_at": "2026-08-20 00:05:00",
+        }
+        with patch.object(
+            agent, "_list_recovery_probes", return_value=(200, {"requests": [request]})
+        ), patch.object(agent, "_read_generate_json", return_value=listed), patch.object(
+            agent, "_report_recovery_probe"
+        ) as report:
+            assert agent.recovery_probe_pass("http://hub", "token-1", "higgsfield") == 0
+        report.assert_not_called()
 
 
 def test_suppressed_result_is_still_sent_to_library_ingest():
@@ -2999,6 +3046,13 @@ def test_reference_rule_error_blocks_combinations_the_cli_rejects():
     assert agent._reference_rule_error(gemini, {"mode": "edit", "duration": 15}, [video]) is None
     assert agent._reference_rule_error(gemini, {"mode": "text-to-video", "duration": 15}, []) is None
     assert agent._reference_rule_error("kling4_0", {"mode": "reference-to-video", "duration": 30}, [image]) is None
+    # MAGI-2(2026-11-27 CLI 규칙): 시작 프레임은 다른 참조와 못 섞는다 · 끝 프레임은 시작과 함께
+    start = {"file_path": "s.png", "type": "image", "role": "@Start"}
+    end = {"file_path": "e.png", "type": "image", "role": "@End"}
+    assert agent._reference_rule_error("magi_2", {}, [start, image])
+    assert agent._reference_rule_error("magi_2", {}, [end])
+    assert agent._reference_rule_error("magi_2", {}, [start, end]) is None
+    assert agent._reference_rule_error("magi_2", {}, [image, video, audio]) is None
 
 
 def test_reference_count_error_follows_the_measured_per_model_limits():
@@ -3020,6 +3074,7 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("seedance_2_5", refs(image=30), False), ("seedance_2_5", refs(image=31), True),
         ("nano_banana_pro", refs(image=14), False), ("nano_banana_2_lite", refs(image=15), True),
         ("seedream_5_5", refs(image=11), True), ("seedream_v5_lite", refs(image=16), False), ("gpt_image_2_6", refs(image=16), False),
+        ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
     ]
     for model, items, bad in cases:
         assert bool(agent._reference_count_error(model, items)) is bad, (model, [r["role"] for r in items][:3], len(items))

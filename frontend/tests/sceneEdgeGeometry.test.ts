@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { dynamicFixture } from "./comfyDynamicFixture";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -7,12 +8,43 @@ import { buildEdgeGeometry, buildWireTraceGeometry, edgeBoxOutside, edgeClassNam
 import type { SceneCard, SceneEdge, SceneEdgeRole } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
+import { cacheComfyDisplayMetadata, comfyDisplayMetadataFor } from '../src/lib/comfyDisplayMetadata';
+import { cacheComfyMetadata } from '../src/lib/comfyWorkflow';
+
+it('H5 existing reference geometry is stable through incomplete inspection and recovers', () => {
+  const f = dynamicFixture();
+  f.card.w = 220; f.card.h = 160; f.ref.w = 100; f.ref.h = 100;
+  cacheComfyDisplayMetadata(f.content, { node_metadata: f.metadata });
+  const input = { ...inputFor([f.card, f.ref], f.edges), comfyMetadata: comfyDisplayMetadataFor };
+  const before = buildEdgeGeometry(input);
+  cacheComfyMetadata(f.content, { ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } });
+  expect(buildEdgeGeometry(input)).toEqual(before);
+  expect(buildEdgeGeometry(inputFor([f.card, f.ref], f.edges)).edges[0].invalid).toBe(true);
+  cacheComfyMetadata(f.content, f.metadata);
+  expect(buildEdgeGeometry(input)).toEqual(before);
+  f.card.comfyCfg!.paramValues = { '7|model': 'other' };
+  expect(buildEdgeGeometry(input).edges[0].invalid).toBe(true);
+});
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
 
 const card = (id: string, kind: SceneCard["kind"], x: number, y: number, w = 152, h = 131): SceneCard => ({ id, kind, x, y, w, h });
 const size = (c: SceneCard) => ({ w: c.w!, h: c.h! });
+
+it.each([undefined, 1, 2] as const)("H1 v%s 높이 하한은 좌표 공식을 유지하고 SET 클릭 영역까지 포함한다", version => {
+  const keys = Array.from({ length: 8 }, (_, i) => `1|text${i}`);
+  const target: SceneCard = { ...card("c", "comfy", 0, 0), comfyCfg: { inputBindingVersion: version,
+    content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: Object.fromEntries(keys.map(key => [key.split("|")[1], "file"])) } }),
+    paramExposed: keys, params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })),
+    ...(version === 2 ? { inputRoles: Object.fromEntries(keys.map(key => [key, "prompt" as const])) } : {}) } };
+  target.h = sceneEdges.comfyMinCardHeight(target.comfyCfg);
+  const ports = sceneEdges.comfyInputPorts(target.comfyCfg), count = version === undefined ? 2 : ports.length - 1;
+  const delta = sceneEdges.comfyPortDelta(target, "$set");
+  expect(delta).toBe(version === 2 ? (ports.length - 1) / 2 * 26 : (count - 1) / 2 * 26 + 26);
+  expect(target.h / 2 + delta + 16.5).toBeLessThanOrEqual(target.h);
+});
 const laneDelta = (lane: EdgeLane, c: SceneCard) => {
   const slots: EdgeLane[] = c.kind === "generation" ? ["model", "ref", "text", "set"] : ["ref", "text"];
   const gap = Math.min(26, Math.max(8, (c.h! - 16) / (slots.length - 1)));
@@ -31,6 +63,65 @@ const inputFor = (cards: SceneCard[], edges: SceneEdge[]): EdgeGeometryInput => 
   return { cardsById: new Map(cards.map((c) => [c.id, c])), edges, cardSize: size, laneDelta,
     edgeRoles: new Map(edges.filter((e) => e.role).map((e) => [e.id, e.role!])), inEdges, outEdges, inEdgesLaned };
 };
+
+it("inferred_set_edges_share_bundle_count", () => {
+  const c: SceneCard = { ...card("c", "comfy", 400, 50, 180, 150), comfyCfg: { inputBindingVersion: 2, content: "{}", inputRoles: {} } };
+  const sources = [card("s", "set", 0, 50), card("s2", "set", 0, 100)];
+  const inferred: SceneEdge[] = sources.map(source => ({ id: source.id, from: source.id, to: "c" }));
+  const explicit = inferred.map(edge => ({ ...edge, role: "set" as const }));
+  const input = inputFor([...sources, c], inferred);
+  input.edgeRoles = new Map(inferred.map(edge => [edge.id, "set" as const]));
+  const actual = buildEdgeGeometry(input).edges;
+  expect(actual).toEqual(buildEdgeGeometry(inputFor([...sources, c], explicit)).edges);
+  expect(actual.map(edge => edge.m2)).toEqual([true, true]);
+  expect(actual[0].y2).toBe(151); expect(actual[1].y2).toBe(151);
+});
+
+it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
+  const c: SceneCard = { ...card("c", "comfy", 400, 50, 180, 150), comfyCfg: { inputBindingVersion: version, content: "{}", inputRoles: version === 2 ? {} : undefined } };
+  const sources = [card("r", "reference", 0, 0), card("s", "set", 0, 50), card("s2", "set", 0, 100)];
+  const edges: SceneEdge[] = [{ id: "r", from: "r", to: "c", role: "ref" }, { id: "s", from: "s", to: "c", role: "set" }, { id: "s2", from: "s2", to: "c", role: "set" }];
+  const lines = buildEdgeGeometry({ ...inputFor([...sources, c], edges), laneDelta: () => 0 }).edges;
+  expect(lines[1]).toMatchObject({ y2: 151, m2: true });
+  expect(lines[1].invalid).toBeUndefined();
+  expect(lines[2].y2).toBe(lines[1].y2);
+  expect(lines[0].y2).toBe(version === 2 ? 99 : 125);
+  expect(lines[0].m2).toBe(false);
+});
+
+it.each([0, 1, 3])("C1 Prompt %i개: 점이 생성 카드처럼 카드 가운데 대칭·SVG/GPU 공유 좌표", count => {
+  const fields = Object.fromEntries(Array.from({ length: count }, (_, i) => [`prompt${i}`, `file${i}`]));
+  const keys = Object.keys(fields).map(field => `7|${field}`);
+  const target: SceneCard = { ...card("c", "comfy", 400, 50, 180, 184), comfyCfg: { inputBindingVersion: 2,
+    content: JSON.stringify({ "7": { class_type: "Video", inputs: fields } }),
+    inputRoles: Object.fromEntries(keys.map(key => [key, "prompt" as const])), params: keys.map(key => ({ key, label: key, type: "text", inputType: "STRING" })) } };
+  const ports = sceneEdges.comfyInputPorts(target.comfyCfg);
+  expect(ports.map(port => port.label)).toEqual(["Multimodal", ...Array(Math.max(1, count)).fill("Prompt"), "SET"]);
+  const positions = ports.map(port => target.y + target.h! / 2 + sceneEdges.comfyPortDelta(target, port.key));
+  // Jay 11-27 '카드에 맞춰서 정렬' — 생성 카드 laneDelta 와 같은 식: 가운데(142) 대칭, 간격 26px(16px 고리/클릭 영역보다 넓음)
+  const center = target.y + target.h! / 2;
+  expect(positions).toEqual(ports.map((_, i) => center + (i - (ports.length - 1) / 2) * 26));
+  expect(ports.length === 3 ? positions : null).toEqual(ports.length === 3 ? [116, 142, 168] : null);
+  const source = card("t", "text", 0, 0);
+  const edges = keys.map((key, i) => ({ id: `p${i}`, from: "t", to: "c", comfyInput: key, role: "text" as const }));
+  expect(buildEdgeGeometry(inputFor([source, target], edges)).edges.map(edge => edge.y2)).toEqual(positions.slice(1, 1 + count));
+  expect(ports[0].enabled).toBe(false); expect(ports.at(-1)?.enabled).toBe(true);
+  // Comfy 본문은 현재 GPU 지원 목록 밖이다. 포트 그리기 계약은 가짜 본문만 주고 별도로 확인한다.
+  const gpu = buildGpuScene({ cards: [{ card: target, w: 180, h: 184 }], selected: new Set(["c"]), glow: new Set(), offServer: new Set(),
+    boardDraw: { kinds: new Set(["comfy"]), build: () => ({ id: "c", kind: "text", x: 0, y: 0, w: 180, h: 184 }), sources: () => [], draw: () => {} },
+    build: {}, listKind: () => null, lines: [], dots: [], groups: [], linkedPorts: () => "", variantCount: () => 0,
+    folderChip: () => undefined, refTypeLabel: () => "", portGap: 24 } as unknown as GpuSceneInput);
+  expect(gpu.rects.filter(rect => rect.x + rect.w / 2 === 376).map(rect => rect.y + rect.h / 2)).toEqual(positions);
+  expect(gpu.quads.filter(quad => quad.id.startsWith("comfy-port:c:")).map(quad => quad.y + quad.h / 2)).toEqual(positions);
+});
+
+it("C1 API 교체로 무효인 선도 기하에 남고 붉은 점선 표시 상태를 가진다", () => {
+  const target: SceneCard = { ...card("c", "comfy", 400, 0), comfyCfg: { inputBindingVersion: 2, inputRoles: {}, content: "{}" } };
+  const wire = { id: "old", from: "r", to: "c" };
+  const line = buildEdgeGeometry(inputFor([card("r", "reference", 0, 0), target], [wire])).edges[0];
+  expect(line).toMatchObject({ id: "old", invalid: true });
+  expect(edgeClassName({ active: false, ref: true, refg: false, invalid: line.invalid })).toContain("invalid");
+});
 
 // 추출 전의 끝점·문자열 계산을 독립적으로 고정해 같은 함수를 두 번 부르는 시험이 되지 않게 한다.
 function oldGeometry(input: EdgeGeometryInput) {
@@ -70,9 +161,18 @@ describe("buildEdgeGeometry", () => {
     const edges: SceneEdge[] = ["model", "text", "set", "ref", "lineage"].map((role, i) => ({ id: "e" + i, from: i % 2 ? "a" : "c", to: "b", role: role as SceneEdgeRole }));
     const input = inputFor(cards, edges);
     const geometry = buildEdgeGeometry(input);
-    expect(geometry.edges).toEqual(oldGeometry(input));
+    const expected = oldGeometry(input);
+    if (kind === "comfy") {
+      const edge = expected[2];
+      edge.y2 = 85 + 26; // 계약 set-connect: SET은 마지막 점 아래 26px.
+      const { x1, y1, x2, y2, m1, m2 } = edge;
+      const sx = m1 ? x1 + 28 / 3 : x1, ex = m2 ? x2 - 28 / 3 : x2, mx = (sx + ex) / 2;
+      edge.d = `M ${x1} ${y1}` + (m1 ? ` L ${sx} ${y1}` : "") + ` C ${mx} ${y1}, ${mx} ${y2}, ${ex} ${y2}` + (m2 ? ` L ${x2} ${y2}` : "");
+      edge.box = { l: Math.min(x1, x2), t: Math.min(y1, y2), r: Math.max(x1, x2), b: Math.max(y1, y2) };
+    }
+    expect(geometry.edges).toEqual(expected);
     expect(geometry.edges.map((e) => e.m2)).toEqual([false, false, false, true, true]);
-    expect(geometry.cullEdgeBoxes).toEqual(oldGeometry(input).map((e) => e.box));
+    expect(geometry.cullEdgeBoxes).toEqual(expected.map((e) => e.box));
   });
 
   it("숨긴 우회선·접힌 그룹의 문자열과 일반선만 들어가는 컬링 순서", () => {
@@ -160,4 +260,20 @@ it("실제 SceneBoard는 선택만 바꾸면 일반선 기하를 재계산하지
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("multimodal_role_edges_keep_fixed_geometry_when_option_becomes_inactive", () => {
+  const f = dynamicFixture();
+  f.card.w = 220; f.card.h = 160; f.ref.w = 100; f.ref.h = 100;
+  const initial = sceneEdges.comfyPortDelta(f.card, "");
+  const geometry = buildEdgeGeometry(inputFor([f.card, f.ref], f.edges));
+  expect(geometry).toBeTruthy();
+  f.card.comfyCfg!.paramValues = { "7|model": "other" };
+  expect(sceneEdges.comfyInputPorts(f.card.comfyCfg)[0].enabled).toBe(false);
+  expect(sceneEdges.comfyPortDelta(f.card, "")).toBe(initial);
+  const changed = buildEdgeGeometry(inputFor([f.card, f.ref], f.edges));
+  expect(JSON.stringify(changed)).toContain('"invalid":true');
+  f.card.comfyCfg!.paramValues = {};
+  expect(sceneEdges.comfyInputPorts(f.card.comfyCfg)[0].enabled).toBe(true);
+  expect(sceneEdges.comfyPortDelta(f.card, "")).toBe(initial);
 });

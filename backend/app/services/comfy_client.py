@@ -186,6 +186,29 @@ _object_info_guard = threading.Lock()
 _object_info_waits: dict[tuple, threading.Event] = {}
 
 
+class _ObservedObjectInfo(dict):
+    """Keep the receive time with the response even after its cache entry is replaced."""
+    checked_at: float
+
+
+def object_info_checked_at(target: dict, data: dict) -> float | None:
+    hit = _OBJECT_INFO_CACHE.get(_cache_key(target))
+    return getattr(data, 'checked_at', hit[0] if hit and hit[1] is data else None)
+
+
+def _read_object_info(target: dict, key: tuple) -> dict:
+    raw = _get_json(target, '/object_info', timeout=30)
+    if not isinstance(raw, dict):
+        raise ComfyError('ComfyUI 노드 정보 응답을 해석할 수 없습니다', cause_kind='body_shape')
+    data = _ObservedObjectInfo(raw)
+    data.checked_at = time.time()
+    with _object_info_guard:
+        hit = _OBJECT_INFO_CACHE.get(key)
+        if data and (not hit or data.checked_at >= hit[0]):
+            _OBJECT_INFO_CACHE[key] = (data.checked_at, data)
+    return data
+
+
 def get_object_info(target: dict, *, use_cache: bool = True) -> dict:
     """ComfyUI 전체 /object_info (노드별 입력 위젯 스펙 = COMBO 드롭다운 후보 등).
     ★Comfy Cloud 는 개별 /object_info/{class} 를 지원하지 않고 전체 /object_info 만 지원하므로
@@ -193,10 +216,7 @@ def get_object_info(target: dict, *, use_cache: bool = True) -> dict:
     실패(서버 꺼짐·비2xx)는 ComfyError 로 올린다(호출부가 best-effort 폴백)."""
     key = _cache_key(target)
     if not use_cache:
-        data = _get_json(target, "/object_info", timeout=30)
-        if data:  # 빈 dict 비캐시(코덱스) — 깨진 응답이 5분 굳지 않게
-            _OBJECT_INFO_CACHE[key] = (time.time(), data)
-        return data
+        return _read_object_info(target, key)
     while True:
         hit = _OBJECT_INFO_CACHE.get(key)
         if hit and time.time() - hit[0] < _OBJECT_INFO_TTL:
@@ -212,10 +232,7 @@ def get_object_info(target: dict, *, use_cache: bool = True) -> dict:
                 _object_info_waits[key] = event
         if leader:
             try:
-                data = _get_json(target, "/object_info", timeout=30)
-                if data:
-                    _OBJECT_INFO_CACHE[key] = (time.time(), data)
-                return data
+                return _read_object_info(target, key)
             finally:
                 with _object_info_guard:
                     _object_info_waits.pop(key, None)
@@ -406,6 +423,36 @@ def get_history(target: dict, prompt_id: str) -> dict | None:
     """완료 전이면 None, 완료되면 해당 history 엔트리. (로컬 전용)"""
     data = _get_json(target, f"/history/{prompt_id}", timeout=10, cloud_route=False)
     return (data or {}).get(prompt_id)
+
+
+def execution_details(entry: dict, prompt_id: str, *, cloud: bool = False) -> dict:
+    """Only local history messages belonging to this exact prompt are evidence."""
+    import math
+    import time
+
+    checked = time.time()
+    timing = dict(start=None, end=None, source=None, checked_at=None,
+                  reason="cloud_detail_unverified" if cloud else "history_messages_unavailable")
+    cache = {"state": "unknown", "nodes": None}
+    status = entry.get("status")
+    messages = status.get("messages") if isinstance(status, dict) else None
+    start = end = None
+    for message in messages if isinstance(messages, list) and not cloud else []:
+        if not (isinstance(message, (list, tuple)) and len(message) == 2
+                and isinstance(message[1], dict) and message[1].get("prompt_id") == prompt_id):
+            continue
+        kind, data = message
+        stamp = data.get("timestamp")
+        valid = type(stamp) in (int, float) and math.isfinite(stamp)
+        if kind == "execution_start" and valid:
+            start = stamp / 1000
+        elif kind in ("execution_success", "execution_error", "execution_interrupted") and valid:
+            end = stamp / 1000
+        elif kind == "execution_cached" and isinstance(data.get("nodes"), list) and all(isinstance(node, str) for node in data["nodes"]):
+            cache = {"state": "confirmed", "nodes": list(data["nodes"])}
+    if start is not None and end is not None and start <= end:
+        timing.update(start=start, end=end, source="history.status.messages", checked_at=checked, reason=None)
+    return {"timing": timing, "cache": cache}
 
 
 def finished_at(entry: dict) -> float | None:

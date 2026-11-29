@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
+from test_server_console import isolate_native_console  # noqa: F401 -- isolate binding/native state
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools"

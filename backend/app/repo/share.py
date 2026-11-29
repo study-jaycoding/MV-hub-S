@@ -12,6 +12,7 @@ from .. import config
 from ..config import DEFAULT_WORKER_ID
 from ..db import get_connection
 from ..services.comment_strokes import StrokeError
+from ..services.comfy_public_params import public_comfy_copy
 from ..task_activity import merge_task_activity_location
 from . import comment_drawings, generation_sync, identity, tags
 from .asset_locations import project_generation_locations
@@ -405,7 +406,7 @@ def export_bundle(
             args.extend(gen_ids)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         grows = conn.execute(
-            "SELECT g.id, g.job_id, g.prompt, g.display_prompt, g.model, g.params, "
+            "SELECT g.id, g.job_id, g.prompt, g.display_prompt, g.model, g.params, g.generator, "
             "g.status, g.created_at, g.task_activity_at, g.sort_ts, g.creator_uid, "
             "g.workspace_scope, g.workspace_id, g.workspace_name, g.project_id, g.folder_path "
             f"FROM generation g{clause} ORDER BY g.sort_ts DESC, g.created_at DESC",
@@ -587,6 +588,9 @@ def export_bundle(
 
     items: list[dict[str, Any]] = []
     for g in gens:
+        params, references = public_comfy_copy(
+            json.loads(g["params"]) if g["params"] else {}, g["_references"],
+            is_comfy=g["generator"] == "comfy")
         items.append(
             {
                 "generation": {
@@ -594,7 +598,7 @@ def export_bundle(
                     "prompt": g["prompt"],
                     "display_prompt": g["display_prompt"],
                     "model": g["model"],
-                    "params": json.loads(g["params"]) if g["params"] else {},
+                    "params": params,
                     "status": g["status"],
                     "created_at": g["created_at"],
                     "task_activity_at": g["task_activity_at"],
@@ -610,7 +614,7 @@ def export_bundle(
                     "folder_path": g["folder_path"],
                 },
                 "asset": g["_asset"],
-                "references": g["_references"],
+                "references": references,
                 "tags": g["_tags"],
                 "auto_tags": g["_auto_tags"],
                 "comments": g["_comments"],
@@ -781,7 +785,7 @@ def _import_bundle_item(conn,
         #  확정되는 무음 유실이 났다. 발신 측이 이 값으로 share 표식을 건너뛴다.
         result = "blocked"
     else:
-        result = generation_sync._upsert_synced(conn, parsed, worker_id, author_uids=author_uids, validate_target=validate_target)
+        result = generation_sync._upsert_synced(conn, parsed, worker_id, author_uids=author_uids, validate_target=validate_target, share_import=True)
         fact_blocked = result == "blocked"
     # 오버레이 병합 — display_prompt(레퍼런스 위치)·태그(union)·코멘트(append).
     # ★기존 행의 작성자가 아닌 재공유자는 오버레이도 건드리지 않는다.

@@ -1416,7 +1416,11 @@ class App:
             return
         self.side_jobs.pop(area, None)
         setattr(self, f"{area}_busy", False)
-        self.release_due = self.move_due = self.backup_due = True
+        # 릴리스 작업은 백업·이사 자료를 바꾸지 않는다 — 릴리스 목록만 요청하고 이미 서 있는 다른 요청은 그대로 둔다
+        # (셋 다 세우면 _worker 가 백업·이사 화면을 먼저 읽느라 릴리스 목록이 늦게 바뀐다).
+        self.release_due = True
+        if area != "release":
+            self.move_due = self.backup_due = True
         if state.get("auth_expired"):
             self.logout()
         text, color = area_result_text(state)
@@ -2333,6 +2337,7 @@ class App:
             return False
 
     def _side_job_worker(self) -> None:
+        offsets: dict[tuple[str, int], int] = {}  # 업데이트 작업(보기)마다 읽은 위치 — 이 스레드만 만진다
         while not self.stop.is_set():
             try:
                 for area, side in list(self.side_jobs.items()):
@@ -2341,14 +2346,29 @@ class App:
                     self._put(("side_job", area, side, state, tail[0] if tail else ""))
             except Exception:  # noqa: BLE001
                 _log_ui_error(traceback.format_exc())
+            try:  # 업데이트 진행 읽기가 실패해도 위의 영역 작업 관찰은 다음 차례에 그대로 돈다
+                self._poll_job_view(offsets)
+            except Exception:  # noqa: BLE001
+                _log_ui_error(traceback.format_exc())
             self.stop.wait(0.5)
+
+    def _poll_job_view(self, offsets: dict[tuple[str, int], int]) -> None:
+        """업데이트 화면이 따라가는 작업의 상태·새 출력. 느린 주기 일(_worker — 예약 작업·주소·릴리스 목록)과 따로
+        읽어 끝난 작업이 늦게 보이지 않게 한다."""
+        view = self.job_view
+        if not view[0]:
+            return
+        state = jobs.read_job(self.inst, view[0])  # 상태를 먼저 — 끝났으면 출력도 이미 다 쓰였다
+        new_lines, offset = jobs.read_output(self.inst, view[0], offsets.get(view, 0), JOB_READ_BYTES,
+                                             final=state.get("status") in JOB_TERMINAL)
+        if self._put(("job", view, new_lines, state)):
+            offsets[view] = offset  # 못 넣었으면 다음에 같은 곳부터 다시 읽는다
 
     def _worker(self) -> None:
         last_status = last_tasks = last_addr = last_backup = last_release = last_activity = 0.0
         last_move = last_presence = 0.0
         last_hidden = -1
         server_ok = False
-        offsets: dict[str, int] = {}  # 작업마다 읽은 위치 — 이 스레드만 만진다
         while not self.stop.is_set():
             now = time.time()
             try:
@@ -2371,13 +2391,7 @@ class App:
                 if self.hub.hidden != last_hidden and self._put(("noise", self.hub.hidden)):
                     last_hidden = self.hub.hidden
                 last_activity = self._activity_step(now, last_activity, server_ok)
-                view = self.job_view
-                if view[0]:
-                    state = jobs.read_job(self.inst, view[0])  # 상태를 먼저 — 끝났으면 출력도 이미 다 쓰였다
-                    new_lines, offset = jobs.read_output(self.inst, view[0], offsets.get(view, 0), JOB_READ_BYTES,
-                                                         final=state.get("status") in JOB_TERMINAL)
-                    if self._put(("job", view, new_lines, state)):
-                        offsets[view] = offset  # 못 넣었으면 다음에 같은 곳부터 다시 읽는다
+                # 업데이트 작업 진행은 _side_job_worker 가 읽는다(_poll_job_view) — 이 고리의 느린 일에 묶이지 않게.
                 if self.backup_due or (self.page == "backup" and now - last_backup > 30):
                     self.backup_due, last_backup = False, now
                     self._put(("backup_view", backup.read_view(self.inst, self.runner)))

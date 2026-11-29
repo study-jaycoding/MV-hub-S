@@ -447,6 +447,8 @@ def share_intent_outcome(intent_id: str, seq: int) -> dict[str, str]:
     #  작업 종류로 가린다(Codex 10A 리뷰). 24시간 지켜보다 닫은 것은 모름이다.
     expired = isinstance(observed, dict) and observed.get("unknown_watch_expired") is True
     if row["status"] == "rejected" and row.get("operation_kind") == "composite_finalize" and not expired:
+        if isinstance(observed, dict) and observed.get("share_correction_deferred") is True:
+            return {"state": "failed", "reason": "share_correction_deferred"}
         return {"state": "failed", "reason": "composite_final_refused" if row.get("base_shared") else "composite_reverted"}
     return {"state": "unknown"}
 

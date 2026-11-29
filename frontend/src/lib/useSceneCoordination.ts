@@ -56,7 +56,7 @@ import {
 } from "./sceneCardLinks";
 import { subscribeSceneStoreExternal } from "./sceneStore";
 import type { CanvasSelection } from "./popupWindows";
-import { flushCanvasMemoryReturn } from "./popupWindows";
+import { acceptsSceneHandover, bringSceneForward, canvasSceneTarget, currentSceneWindow, flushCanvasMemoryReturn, isSceneCoordinator, ownsScene, ownsTabList, requestSceneAttach, subscribeSceneWindows, useSceneWindows, type SceneWindowContext } from "./popupWindows";
 import { STORAGE_KEYS } from "./storageKeys";
 import type { Generation } from "../types";
 
@@ -130,10 +130,16 @@ export function useRelinkOnWorkspaceChange(workspaceKey: string, relink: () => v
 // followStore — 캔버스가 다른 창에 떠 있다(lib/popupWindows.useCanvasFloating). 이 창은 그동안 캔버스를 그리지도 고치지도 않으므로
 //  활성 씬도 저장본을 따른다: 지킬 편집이 없고, 지키면 떠 있는 창이 고칠 때마다 '다른 탭에서 변경' 알림이 뜨고 돌아왔을 때 낡은 씬을 그려
 //  다음 편집이 그 창의 작업을 덮는다(2026-10-30, docs/status/캔버스_떠있는창_2026-10-30.md).
-export function useSceneCoordination(flash?: (msg: string) => void, followStore = false) {
+export function useSceneCoordination(flash?: (msg: string) => void, followStore = false, beforeSelect?: () => void) {
   const notebookEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("scene_writer_confirm_v1"));
   const [scenes, setScenes] = useState<Scene[]>(() => listScenes(null));
   const [activeSceneId, setActiveSceneId] = useState<string | null>(() => getActiveSceneId(null));
+  const beforeSelectRef = useRef(beforeSelect); beforeSelectRef.current = beforeSelect;
+  const windows = useSceneWindows();
+  const detachedIds = useMemo(() => new Set(windows.filter(state => state.context.account === getAccountNamespace()
+    && state.context.bucket === canvasSceneTarget(state.context.sceneId).bucket && state.phase !== "preparing").map(state => state.context.sceneId)), [windows]);
+  const sceneAway = !currentSceneWindow() && (!!activeSceneId && detachedIds.has(activeSceneId)
+    || scenes.length > 0 && scenes.every(scene => detachedIds.has(scene.id)));
   const followStoreRef = useRef(followStore);
   followStoreRef.current = followStore;
   const followedRef = useRef(followStore);
@@ -154,7 +160,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   }, [followStore]);
   // DB 백업에만 있고 이 브라우저엔 없는 씬 수 — 0 이면 '가져오기'를 아예 노출하지 않는다.
   const [backupOnly, setBackupOnly] = useState(0);
-  const activeScene = scenes.find((s) => s.id === activeSceneId) || null;
+  const activeScene = (!sceneAway && scenes.find((s) => s.id === activeSceneId)) || null;
   // 멀티탭 보호(C4) — 다른 탭이 씬을 저장하면(storage 이벤트) 마지막 저장이 조용히 덮어써서 이 탭이
   //  스테일해지는 걸 막는다. ★비파괴만: '내가 보고 있는 활성 씬'은 내 in-memory 를 유지(편집 보존)하고,
   //  나머지(비활성) 씬만 최신으로 반영한다. 활성 씬이 외부에서 바뀌거나 삭제되면 알림만 한다(자동 병합
@@ -191,7 +197,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   // 통지가 오고(아래 applyExternal), 앱을 켤 때 이미 보관돼 있던 것은 첫 effect 가 한다.
   const recoveringConflictsRef = useRef(false);
   const recoverConflicts = useCallback(() => {
-    if (followStoreRef.current || recoveringConflictsRef.current || !hasSceneConflicts()) return; // 캔버스가 떠 있으면 그 창이 한다 — 이 창은 씬을 쓰지 않는다
+    if (!ownsTabList() || followStoreRef.current || recoveringConflictsRef.current || !hasSceneConflicts()) return;
     recoveringConflictsRef.current = true;
     void recoverSceneConflicts()
       .then((out) => {
@@ -234,6 +240,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     };
     retryCardLinksRef.current = applyCardLinks;
     const unsubscribeLinks = subscribeCardLinksLoaded(applyCardLinks);
+    const offOwnership = subscribeSceneWindows(() => { applyCardLinks(); void relinkAssets(false); recoverConflicts(); });
     void initSceneBackup()
       .catch(() => false)
       .then(() => initSceneCardLinks())
@@ -260,6 +267,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     });
     return () => {
       retryCardLinksRef.current = null;
+      offOwnership();
       unsubscribe();
       unsubscribeLinks();
       unsubscribeSkipped();
@@ -280,7 +288,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     const applyExternal = () => {
       recoverConflicts(); // 방금 보관된 충돌이 있으면 새 탭으로 살린다(끝나면 통지가 다시 와 목록에 나타난다)
       const latest = listScenes(null);
-      const following = followStoreRef.current; // 받은 때의 값 — 아래 함수는 그릴 때 돌아, 그새 떠 있음이 풀리면 낡은 씬을 지키고 알림을 띄운다
+      const following = followStoreRef.current || !!activeSceneIdRef.current && !ownsScene(canvasSceneTarget(activeSceneIdRef.current));
       setScenes((prev) => mergeExternalSceneList(prev, latest, activeSceneIdRef.current, following, notify));
     };
     const onStorage = (e: StorageEvent) => {
@@ -352,7 +360,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     applyToBoard: (found) => {
       const board = sceneActionRef.current;
       // 캔버스가 **지금 활성 씬**을 보고 있을 때만 — 씬 전환 중 낡은 핸들이 다른 씬에 쓰지 않게(Codex).
-      return board && board.sceneId === activeSceneIdRef.current ? board.applyAssetRelink(found) : null;
+      return board && board.sceneId === activeSceneIdRef.current && ownsScene(canvasSceneTarget(board.sceneId)) ? board.applyAssetRelink(found) : null;
     },
     onSaved: (next, boardApplied) => {
       const activeId = activeSceneIdRef.current;
@@ -386,8 +394,12 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       (summary) => flashRef.current?.(findSummaryText(summary)),
       () => flashRef.current?.("레퍼런스를 찾지 못했습니다 — 서버에 닿지 않습니다. 잠시 뒤 다시 눌러 주세요."),
     );
-  const selectScene = (id: string | null) => {
+  const selectScene = useCallback((id: string | null) => {
+    const own = currentSceneWindow();
+    if (own && id !== own.sceneId) return;
+    if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return; }
     if (followStoreRef.current) return; // 캔버스가 다른 창에 떠 있다 — '마지막 연 씬'은 두 창이 함께 쓴다, 그 창이 정한다
+    beforeSelectRef.current?.();
     // ★씬을 바꾸기 전에 SceneBoard 의 밀린 입력 저장을 확정 — 그때는 activeScene 이 아직 옛 씬이라 정확히
     //  저장된다. add/import/delete 도 모두 이 selectScene 을 거치므로 전환 경로 전체가 여기서 커버된다.
     //  밀린 카메라 기록도 옛 보드가 유효한 지금 옛 씬에 넘긴다(lib/useSceneViewport leaveCamera).
@@ -395,7 +407,21 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     sceneActionRef.current?.flushPending();
     setActiveSceneId(id);
     persistActiveScene(null, id);
-  };
+  }, []);
+  const emptyForWindows = useRef(false);
+  useEffect(() => {
+    if (currentSceneWindow() || followStore) return;
+    if (activeSceneId && detachedIds.has(activeSceneId)) {
+      const index = scenes.findIndex(scene => scene.id === activeSceneId);
+      const editable = (scene: Scene) => ownsScene(canvasSceneTarget(scene.id));
+      const next = scenes.slice(index + 1).find(editable) ?? scenes.slice(0, index).reverse().find(editable);
+      emptyForWindows.current = !next;
+      selectScene(next?.id ?? null);
+    } else if (!activeSceneId && emptyForWindows.current) {
+      const next = scenes.find(scene => ownsScene(canvasSceneTarget(scene.id)));
+      if (next) { emptyForWindows.current = false; selectScene(next.id); }
+    }
+  }, [windows, detachedIds, scenes, activeSceneId, followStore, selectScene]);
   const addScene = () => {
     // 저장 실패면 새 탭으로 옮기지 않는다 — 목록에 없는 씬을 활성으로 잡으면 빈 화면에 갇힌다.
     //  (알림은 저장 관문 구독이 이미 띄웠다.)
@@ -558,6 +584,18 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   };
   const reorderScenes = (move: SceneMove): boolean =>
     applySceneListOp((current) => applySceneMove(current, move), "탭 순서를 저장하지 못했습니다(저장 공간 부족).");
+  const attachScene = async (context: SceneWindowContext, beforeId?: string | null): Promise<boolean> => {
+    if (!isSceneCoordinator() || !ownsTabList() || !acceptsSceneHandover(context)) return false;
+    if (!await requestSceneAttach(context)) return false;
+    if (getAccountNamespace() !== context.account || !isSceneCoordinator() || !ownsTabList() || !ownsScene(context)) return false;
+    if (beforeId !== undefined && (!beforeId || listScenes(null).some(scene => scene.id === beforeId))) {
+      const move = { id: context.sceneId, beforeId };
+      if (applySceneMove(listScenes(null), move) && !reorderScenes(move)) return false;
+    }
+    refreshScenes();
+    selectScene(context.sceneId);
+    return true;
+  };
   // 탭 폴더 넣기·빼기·이름·풀기(Jay 2026-11-11). 활성 씬은 위에서 화면 사본을 지키므로 **폴더 값만** 저장본 것으로 맞춘다 —
   //  안 맞추면 보고 있는 탭을 폴더에 넣어도 줄에는 폴더 밖으로 보인다. 카드·연결 배열은 그대로라 판이 다시 그려지지 않는다.
   const changeTabFolder = (op: TabFolderOp): boolean => {
@@ -595,6 +633,8 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     scenes,
     activeSceneId,
     activeScene,
+    detachedIds,
+    sceneAway,
     sceneBinding,
     setSceneBinding,
     sceneSelGens,
@@ -612,6 +652,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     removeSceneById,
     refreshSceneById,
     reorderScenes,
+    attachScene,
     changeTabFolder,
     setSceneWorkspace,
     backupOnly: notebookEnabled ? 0 : backupOnly,

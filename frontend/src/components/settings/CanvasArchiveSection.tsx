@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { CANVAS_OTHER_TAB, useCanvasFloating, useCanvasFollower } from "../../lib/popupWindows";
+import { CANVAS_OTHER_TAB, isSceneWindow, useCanvasFloating, useCanvasFollower, useSceneWindows } from "../../lib/popupWindows";
 import { downloadSceneArchive, downloadNotebookArchive, importSceneArchiveText, readStorageRecovery, RECOVERY_ACCOUNT_CHANGED, downloadStorageRecovery, redundantMirrorHoldIds, restoreArchiveRows, type StorageRecovery } from "../../lib/sceneArchive";
 import { markSeen, RestorePicker, selectable } from "../scene/CanvasRestoreNotice";
 import { subscribeEditBackup } from "../../lib/editDocBackup";
@@ -144,7 +144,9 @@ function CanvasArchiveContent({ recoveryState }: { recoveryState: ReturnType<typ
   const [msg, setMsg] = useState("");
   const [heldMore, setHeldMore] = useState(false); // 경고 상자의 [자세히] — 긴 설명과 되살리기 단추
   const [failing, setFailing] = useState(isSceneSaveFailing);
-  const floating = useCanvasFloating(); // 캔버스가 다른 창에 떠 있는 동안 씬은 그 창만 쓴다 — 가져오기는 저장 입구를 지나지 않아 여기서 막는다
+  const wholeFloating = useCanvasFloating();
+  const sceneWindows = useSceneWindows();
+  const floating = wholeFloating || isSceneWindow() || sceneWindows.length > 0;
   const otherTab = useCanvasFollower();
   const writer = useSceneWriter();
   const [archive, setArchive] = useState<NotebookArchive | null>(null);

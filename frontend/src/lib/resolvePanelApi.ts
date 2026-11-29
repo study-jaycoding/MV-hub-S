@@ -15,6 +15,7 @@ export type TargetState = "ok" | "missing" | "stale" | "busy" | "rebuild_recover
 export interface TargetResult {
   state: TargetState; resolve_project_id?: string; resolve_project_name?: string;
   bin_path?: string; bin_id?: string; details?: unknown;
+  warnings?: string[];
   cleanup_failed?: boolean; cleanup_details?: string;
   used?: string[]; target_bin_id?: string;
   // 에피소드 target — 컷 경로 → 빈 ID, 에피소드 빈 ID, 못 만든 컷
@@ -88,7 +89,7 @@ export function adoptAction(state: AdoptState): "done" | "retry" | "busy" | "pre
 }
 export function targetView(result: TargetResult): { action: "set" | "ignore" | "reset"; ready: boolean; message: string } {
   switch (result.state) {
-    case "ok": return { action: "set", ready: true, message: `${t("리졸브 빈")}: ${result.bin_path || ""}` };
+    case "ok": return { action: "set", ready: true, message: [`${t("리졸브 빈")}: ${result.bin_path || ""}`, ...(result.warnings || [])].join(" · ") };
     case "stale": return { action: "ignore", ready: false, message: "" };
     case "account_changed": return { action: "reset", ready: false, message: "" };
     case "missing": return { action: "set", ready: false, message: t("리졸브 빈을 먼저 확인해 주세요") };

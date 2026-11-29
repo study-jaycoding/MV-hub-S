@@ -104,6 +104,39 @@ class _DbCase(unittest.TestCase):
 class LocalStoreTests(_DbCase):
     """로그인 끔·중계 안 함 허브 — 비공개·공유 모두 이 DB."""
 
+    def test_rename_replays_original_fingerprint_and_preserves_drawing(self):
+        project = repo.create_project("Before")
+        body = _body(project="Before")
+        self.post(body)
+        with db.get_connection() as conn:
+            original = dict(conn.execute("SELECT * FROM asset_comment_request WHERE id=?", (body["id"],)).fetchone())
+        repo.update_project_identity(project["id"], name="After")
+        repo.edit_asset_comment(body["id"], "u1", "edited after creation")
+        for name in ("Before", "After"):
+            self.assertEqual(self.post({**body, "project": name})["result"], "replayed")
+            with self.assertRaises(HTTPException) as error:
+                self.post({**body, "project": name, "text": "different"})
+            self.assertEqual(error.exception.status_code, 409)
+        with db.get_connection() as conn:
+            self.assertEqual(dict(conn.execute("SELECT * FROM asset_comment_request WHERE id=?", (body["id"],)).fetchone()), original)
+            self.assertEqual(conn.execute("SELECT project FROM asset_comment WHERE id=?", (body["id"],)).fetchone()[0], "After")
+        self.assertEqual(acd.stored_pairs(body["id"])[0][0], body["drawings"][0]["id"])
+        repo.delete_asset_comment(body["id"], "u1")
+        for name in ("Before", "After"):
+            with self.assertRaises(HTTPException) as error:
+                self.post({**body, "project": name})
+            self.assertEqual(error.exception.status_code, 410)
+
+    def test_private_replay_cannot_cross_a_manual_name_after_rename(self):
+        project = repo.create_project("Before")
+        body = _body(project="Before", private=True)
+        self.post(body)
+        repo.update_project_identity(project["id"], name="After")
+        with mock.patch.object(_assets_access, "preserve_asset_name", return_value=True):
+            with self.assertRaises(HTTPException) as error:
+                self.post(body)
+        self.assertEqual(error.exception.status_code, 409)
+
     def test_create_list_fetch_replay_delete(self):
         d_img = _drawing(0)
         body = _body(drawings=[d_img], text="  조개 작게  ")

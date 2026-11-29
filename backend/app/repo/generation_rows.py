@@ -9,12 +9,26 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Optional
 
 from ..config import DEFAULT_WORKER_ID
 from ._common import ALERT_COMMENT_JOINS, ALERT_COMMENT_PREDICATE, GEN_BASE_JOINS
 from .identity import get_my_uid, resolve_display_names
 from .asset_locations import project_generation_locations
+
+_original_metadata = ContextVar("original_generation_metadata", default=False)
+
+
+@contextmanager
+def original_generation_metadata():
+    """Explicit private restore reads; public server queries default to redaction."""
+    token = _original_metadata.set(True)
+    try:
+        yield
+    finally:
+        _original_metadata.reset(token)
 
 
 def _hides_personal_meta(viewer_uid: Optional[str], row: dict[str, Any]) -> bool:
@@ -155,12 +169,13 @@ def _attach_children(
 
     # Grade and CAS revision must describe the same SQLite read, including share membership.
     for r in conn.execute(
-        f"SELECT g.id, g.share_revision, g.is_final, g.is_held, g.final_by, g.final_at, "
+        f"SELECT g.id, g.generator, g.share_revision, g.is_final, g.is_held, g.final_by, g.final_at, "
         f"s.generation_id IS NOT NULL AS shared, s.shared_at FROM generation g "
         f"LEFT JOIN share s ON s.generation_id=g.id WHERE g.id IN ({placeholders})",
         ids,
     ).fetchall():
         g = by_id[r["id"]]
+        g["generator"] = r["generator"]
         g.update({key: r[key] for key in ("share_revision", "final_by", "final_at", "shared_at")})
         g.update({key: bool(r[key]) for key in ("shared", "is_final", "is_held")})
 
@@ -238,6 +253,11 @@ def _attach_children(
             g["tags"] = []
             g["auto_tags"] = []
 
+    from ..services.comfy_public_params import public_comfy_copy, shared_server_metadata
+    if not _original_metadata.get() and shared_server_metadata():
+        for g in gens:
+            g["params"], g["references"] = public_comfy_copy(
+                g.get("params"), g.get("references"), is_comfy=g.get("generator") == "comfy")
     return gens
 
 

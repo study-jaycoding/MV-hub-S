@@ -1,5 +1,6 @@
 import { settleComfyRunning, withoutVariants, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
-import { canConnect } from "./sceneEdges";
+import { canConnect, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "./sceneEdges";
+import { isComfySourceIndex } from "./comfyWorkflow";
 
 export const SCENE_GRID = 22;
 
@@ -39,6 +40,7 @@ export function resizeSceneCard({
 
   const currentWidth = current.w ?? startSize.w;
   const currentHeight = current.h ?? startSize.h;
+  if (current.kind === "comfy") size.h = Math.max(size.h, comfyMinCardHeight(current.comfyCfg));
   if (currentWidth === size.w && currentHeight === size.h) {
     return { cards, size, changed: false };
   }
@@ -309,7 +311,7 @@ export function buildSelectedConnections(
   if (picked.length < 2) return [];
 
   const byId = new Map(cards.map((card) => [card.id, card] as const));
-  const existing = new Set(edges.map((edge) => `${edge.from}>${edge.to}`));
+  const existing = new Set(edges.map(sceneEdgeKey));
   const additions: SceneEdge[] = [];
 
   for (let index = 0; index < picked.length - 1; index++) {
@@ -324,10 +326,15 @@ export function buildSelectedConnections(
       to = left;
     }
 
-    const key = `${from.id}>${to.id}`;
+    const set = to.kind === "comfy" && from.kind === "set";
+    const bound = to.kind === "comfy" && !set && comfyBound(to.comfyCfg);
+    const comfyInput = bound ? selectComfyInput(from, to, byId, [...edges, ...additions]) : undefined;
+    if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to.id && edge.comfyInput === comfyInput)))) continue;
+    const binding = set ? { role: "set" as const } : comfyInput ? { comfyInput } : bound ? { role: "ref" as const } : {};
+    const key = sceneEdgeKey({ from: from.id, to: to.id, ...binding });
     if (existing.has(key)) continue;
     existing.add(key);
-    additions.push({ id: makeId(), from: from.id, to: to.id });
+    additions.push({ id: makeId(), from: from.id, to: to.id, ...binding });
   }
 
   return additions;
@@ -391,6 +398,7 @@ export function pasteSceneClipboard(
   pastedCardIds: Set<string>;
   nextClipboard: SceneClipboard;
   shift: number;
+  reason?: string;
 } {
   // 기준점이 주어지면 복사한 묶음의 상대 배치는 유지한 채, 묶음 전체의 중심이 그 지점에
   // 오도록 평행이동량(dx, dy)을 먼저 정한다. 없으면 기존처럼 원본 자리 기준(이동량 0).
@@ -449,9 +457,23 @@ export function pasteSceneClipboard(
     .filter((edge) => currentIds.has(edge.from) && idMap.has(edge.to))
     .map((edge) => ({ ...edge, id: makeId(), to: idMap.get(edge.to)! }));
 
+  const cards = [...currentCards, ...remappedCards];
+  const byId = new Map(cards.map(card => [card.id, card]));
+  const additions: SceneEdge[] = [];
+  for (const edge of [...internalEdges, ...sharedInputEdges]) {
+    const from = byId.get(edge.from), to = byId.get(edge.to);
+    if (!from || !to) continue;
+    if (to.kind === "comfy" && comfyBound(to.comfyCfg)
+      && (!canConnect(from, to, byId, [...currentEdges, ...additions])
+        || (edge.comfySourceIndex !== undefined && (!isComfySourceIndex(edge.comfySourceIndex) || to.comfyCfg?.inputBindingVersion === 2))
+        || selectComfyInput(from, to, byId, [...currentEdges, ...additions], edge.role === "set" ? "$set" : edge.comfyInput ?? "") === undefined))
+      return { cards: currentCards, edges: currentEdges, pastedCardIds: new Set(), nextClipboard: clipboard, shift: 0,
+        reason: "붙여넣을 Comfy 선의 역할·종류·목적을 확인하세요 — 회색 입력에는 연결할 수 없습니다" };
+    additions.push(edge);
+  }
   return {
-    cards: [...currentCards, ...remappedCards],
-    edges: [...currentEdges, ...internalEdges, ...sharedInputEdges],
+    cards,
+    edges: [...currentEdges, ...additions],
     pastedCardIds: new Set(remappedCards.map((card) => card.id)),
     nextClipboard: {
       edges: clipboard.edges,

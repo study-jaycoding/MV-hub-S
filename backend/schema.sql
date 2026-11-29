@@ -190,6 +190,15 @@ CREATE TABLE IF NOT EXISTS project (
 
 -- 프로젝트 멤버(전방 호환) — 등급·로그인 단계에서 가시성 enforcement 의 근거가 된다.
 -- 현재(로그인 전)는 기록만 하고 차단엔 쓰지 않는다(로드맵: 식별 먼저, 차단은 나중).
+-- 삭제 뒤에도 이름 소유권을 보존하므로 project 외래키를 두지 않는다.
+CREATE TABLE IF NOT EXISTS project_name_alias (
+    name TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_name_alias_name ON project_name_alias(LOWER(TRIM(name)));
+CREATE INDEX IF NOT EXISTS idx_project_name_alias_project ON project_name_alias(project_id);
+
 CREATE TABLE IF NOT EXISTS project_member (
     project_id   TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
     creator_uid  TEXT NOT NULL,

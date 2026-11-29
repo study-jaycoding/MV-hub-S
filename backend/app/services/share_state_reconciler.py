@@ -528,17 +528,25 @@ async def _process_composite_partial(
         return await apply(observed, status="rejected")
 
     if observed.get("shared"):
-        # 정리 직전 재관측: 그 사이 다른 세션이 골드로 만들었다면 unpublish하지 않는다.
+        # 정리 직전 재관측: 그 사이 다른 세션이 골드로 만들었다면 실패로 닫지 않는다.
         observed = await asyncio.to_thread(
             _observe_remote_state, server_origin, token, intent
         )
         if observed.get("is_final"):
             return await apply(observed, status="converged")
         if observed.get("shared"):
-            observed = await asyncio.to_thread(
-                _unpublish_remote, server_origin, token, intent
-            )
-    # 원래 비공유였던 합성 요청은 골드 실패 시 새로 생긴 공유 노출까지 정리하고 거절로 닫는다.
+            from . import share_commands
+            command = json.loads(intent.get("remote_command_json") or "null")
+            receipt = json.loads(intent.get("remote_result_json") or "null")
+            if (isinstance(command, dict) and command.get("command_kind") == "publish_bundle"
+                    and isinstance(receipt, dict) and receipt.get("operation_id") == command.get("operation_id")
+                    and receipt.get("request_hash") == share_commands.request_hash(command)
+                    and receipt.get("state") == "completed" and receipt.get("result_code") == "ok"
+                    and type(receipt.get("share_revision")) is int):
+                return await _process_modern_composite_partial(intent, claim_token, server_origin, token,
+                    observed, receipt["share_revision"], held_anchors)
+            # 현재 revision은 최초 발행 증거가 아니다. 옛 원장은 관측만 반영하고 보정을 보류한다.
+            observed = {**observed, "share_correction_deferred": True}
     return await apply(observed, status="rejected")
 
 
@@ -551,6 +559,10 @@ async def _process_modern_composite_partial(intent, claim_token, server_origin, 
     if intent.get("base_shared") or not observed.get("shared"):
         return await _apply_or_retry(intent, claim_token, observed, status="rejected", held_anchors=held)
     previous = json.loads(intent["remote_command_json"])
+    if (not isinstance(previous.get("db_generation"), str) or not previous["db_generation"]
+            or type(publish_revision) is not int or publish_revision < 0):
+        return await _apply_or_retry(intent, claim_token, {**observed, "share_correction_deferred": True},
+            status="rejected", held_anchors=held)
     command = share_commands.build_command(f"{intent['intent_id']}:{intent['intent_seq']}:cleanup",
         previous["target_id"], "unpublish", previous, expected_revision=publish_revision)
     ref = dict(intent)
@@ -627,6 +639,26 @@ async def _process_claimed_intent(
                 try:
                     response = await asyncio.to_thread(share_commands.replay, _proxy, intent, server_origin, token)
                 except HTTPException as exc:
+                    if exc.detail == "comfy_public_republish_required":
+                        observed = await asyncio.to_thread(_observe_remote_state, server_origin, token, intent)
+                        if composite and command["command_kind"] == "publish_bundle" and observed.get("shared"):
+                            return await _process_composite_partial(intent, claim_token, server_origin, token, observed, held)
+                        if not observed.get("shared") and not observed.get("is_final"):
+                            if _result_unknown(intent) and not _unknown_watch_expired(intent):
+                                kept = await asyncio.to_thread(_keep_watching, intent, claim_token, observed)
+                                return "retry" if kept else repo.SHARE_STATE_APPLY_CAS_LOST
+                            # Mirror first while retaining the claim, then close with the safe republish code.
+                            result = await _apply_or_retry(intent, claim_token, observed, status="pending",
+                                link_job_id=_link_job_id(intent, observed), held_anchors=held)
+                            if result != "pending":
+                                return result
+                            closed = await asyncio.to_thread(functools.partial(
+                                repo.transition_share_state_intent, intent["intent_id"], intent["intent_seq"],
+                                claim_token, "rejected", last_error_code="comfy_public_republish_required"))
+                            return "rejected" if closed else repo.SHARE_STATE_APPLY_CAS_LOST
+                        status = _terminal_status({**intent, "status": "prepared"}, observed)
+                        return await _apply_or_retry(intent, claim_token, observed, status=status,
+                            link_job_id=_link_job_id(intent, observed), held_anchors=held)
                     if exc.status_code == 401:
                         raise _RemoteAuthRequired() from exc
                     if exc.status_code in {403, 404, 409}:

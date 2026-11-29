@@ -17,6 +17,66 @@ from app.services import comfy_client
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_set_destination_survives_all_save_paths(h, monkeypatch, empty):
+    from app import repo
+    from app.repo import comfy_canvas_runs as runs
+    from test_comfy_canvas_runs import descriptor, start, restart, resolve
+    h.successful()
+    attempt = descriptor()
+    folder, names = ("", "[]") if empty else ("shots/recovered", '["recovered"]')
+    # 실행 스냅샷과 출력까지 기록한 뒤 저장만 실패시킨다.
+    create = repo.create_comfy_generation
+    monkeypatch.setattr(repo, "create_comfy_generation", Mock(side_effect=RuntimeError("synthetic save failure")))
+    start(h, attempt, folder_path=folder, tags=names)
+    h.drain()
+    before = runs.get(attempt["attempt_id"])
+    assert before["state"] in ("needs_collect", "partial_saved")
+    assert before["context"]["execution_snapshot"]
+    frozen = before["context"]["set_destination"]
+    assert frozen == {"project_id": None, "folder_path": folder or None, "tags": [] if empty else ["recovered"]}
+    # execution_snapshot이 이미 있어도 빠진 목적지는 저널로 보충한다.
+    context = dict(before["context"])
+    del context["set_destination"]
+    from app import db
+    import json
+    with db.get_connection() as conn:
+        conn.execute("UPDATE comfy_canvas_run SET context_json=? WHERE attempt_id=?", (json.dumps(context), attempt["attempt_id"]))
+    restart(h)
+    resolve(h, attempt)
+    assert runs.get(attempt["attempt_id"])["context"]["set_destination"] == frozen
+    monkeypatch.setattr(repo, "create_comfy_generation", create)
+    output = h.rows()[0]["outputs"][0]
+    saved = comfy.save_to_library(comfy.SaveToLibraryReq(
+        outputs=[comfy.ComfyOutputItem(url="/media/" + output["rel"], kind="image")],
+        folder_path="forged", tags=["forged"]), h.request())["saved"][0]
+    row = repo.get_generation(saved["generation_id"])
+    assert row["folder_path"] == frozen["folder_path"] and row["tags"] == frozen["tags"]
+    assert h.mocks["submit"].call_count == 1
+    assert not h.rows()
+
+
+def test_set_destination_survives_all_save_paths_explicit_empty_context():
+    frozen = {"project_id": None, "folder_path": None, "tags": []}
+    merged = comfy._fill_missing_context({"set_destination": frozen}, {"set_destination": {"project_id": "other", "folder_path": "other", "tags": ["other"]}})
+    assert merged["set_destination"] == frozen
+
+
+def test_nested_autogrow_recovery_keeps_destination_and_never_resubmits(h, monkeypatch):
+    from test_comfy_asset_provenance import start_dynamic_media
+    from app.usecases import comfy_save
+    job_id = start_dynamic_media(h, monkeypatch)
+    h.drain()
+    context = comfy_save.durable_context(h.rows()[0])
+    monkeypatch.setattr(comfy, "_RUN_JOBS", {})
+    comfy.recover_interrupted_run_jobs()
+    restored = comfy_save.durable_context(h.rows()[0])
+    assert restored == context
+    assert restored["input_evidence"][0]["destination"]["field"] == "model.reference_images.image_1"
+    assert "path" not in restored["input_evidence"][0]
+    assert h.mocks["submit"].call_count == 1
+
+
 def test_canvas_restart_after_generation_commit_before_completion_record(h):
     from app import repo
     from app.repo import comfy_canvas_runs as runs

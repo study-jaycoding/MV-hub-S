@@ -7,10 +7,35 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-21
+updated: 2026-11-29
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+- `backend/app/services/comfy_display_metadata.py`: 계정·대상별 불투명 범위의 표시용 노드 정의 기억·정제·원자적 합치기·32MiB 상한.
+- `backend/tests/test_comfy_display_metadata.py`: 표시 기억의 재시작·범위 분리·응답 역전·동시 합치기·비밀값 정제·DB 사본 제외 시험.
+- `frontend/src/lib/comfyDisplayMetadata.ts`: 씬 밖의 표시 캐시·이전 정보 안내·값을 바꾸지 않는 목록 표시(검사용 캐시와 분리).
+- `frontend/tests/comfyDisplayMetadata.test.ts`: 표시/검사 경계·범위와 응답 순서·실행 전 한 번 재확인 시험.
+
+Comfy 묶음 D-3: `backend/app/services/comfy_public_params.py`는 알려진 파일 칸·출처·레퍼런스의 공개 사본 가림과 옛 민감 재전송 차단을 맡는다.
+`backend/tests/test_comfy_publish_metadata.py`는 공개 경계·해석 실패 닫힘·로컬 원본 보호·참조 내용 식별자 보존을 격리 DB에서 확인한다.
+`frontend/tests/comfyPublicWorkflow.test.tsx`는 공개 씬 가림·원문 보관·큰 정수·가림 표시·재실행 입력 보충을 확인한다.
+
+Comfy 묶음 3B: `backend/app/services/comfy_usage.py`는 고정 주소·리다이렉트 차단·페이지/이벤트 검증·공개 모델명 정제를 맡는다(실호출 기본 꺼짐).
+`backend/app/usecases/comfy_usage.py`는 실행 신원 재확인·영속 재조회 회차·동시 조회 합류·잠금 밖 HTTP와 원자 적용을 조립한다.
+`backend/tests/test_comfy_usage.py`는 protocol·identity·lifecycle·display 계약을 가짜 응답과 격리 DB로 확인한다.
+
+Comfy 묶음 3A: `backend/app/repo/comfy_run_records.py`는 공개 실행 기록 허용 목록과 실행별 내부 출처·생성물 연결을 기존 DB 거래에 보존한다.
+`frontend/src/components/ComfyRunWorkflowView.tsx`는 실행 당시 워크플로 문자열을 읽기 전용으로 표시하며 명시적 카드 열기만 호출한다.
+`backend/tests/test_comfy_run_record.py`는 기록·공간·원본·시간/캐시·접근·사본 정제·부분 저장 후 재시작 결합 경로를 격리 시험한다.
+`frontend/tests/infoPopupComfy.test.tsx`는 기록 정보·늦은 응답 폐기·읽기 전용 보기·명시적 카드 열기·같은 FormData 재전송을 확인한다.
+
+프로젝트 이름 변경 1단계: `backend/app/repo/projects.py`가 옛·새 이름 영구 예약과 메타·코멘트·읽음의 원자 이동을 맡고,
+`backend/app/usecases/project_names.py`가 계정별 로컬 반영·수동 등록 보호·같은 경로의 복원 확인을 조립한다.
+로컬 따라잡기는 프로젝트별 저장점으로 충돌을 격리하며 응답의 `local_sync_warning`으로 보류를 알린다. 보류된 옛 이름은 계정 DB의 소유자별 `app_setting`에 남겨 다음 응답에 `former_names`가 없어도 다시 시도한다.
+`frontend/src/lib/assetProjectNames.ts`는 서버가 허용한 별칭의 화면 선택·알림·탭 ID·그림 대상을 연결한다.
+표시용 이름→ID 표는 전체 프로젝트 정의를 유지하며 탭 범위만 자동 연결 폴더에서 ID를 쓴다.
+`backend/tests/test_project_rename_safety.py`·`frontend/tests/projectRename.test.tsx`는 계약 `project-rename-safe-p1-2026-11-25`의 실패·경합·화면 경계를 검증한다. Resolve 이름 변경은 2단계다.
 
 MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행기와 공유하는 요청/결과 표식·원자 저장·파일 잠금·공식 설치 환경을 맡고,
 `backend/app/services/agent_chat_install_service.py`는 허브의 설치 자격·요청·결과 검증과 검증 캐시를 맡는다.
@@ -208,7 +233,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 
 | 하고 싶은 일 | 프런트 진입 파일 | 백엔드 진입 파일 | 비고 |
 |---|---|---|---|
-| 라이브러리 카드 표시 문구·상태 라벨 바꾸기 | `components/GenerationCard.tsx`, `lib/generationDisplay.ts` | — | 상태 라벨은 순수 프런트 판정 |
+| 라이브러리 카드 표시 문구·상태 라벨 바꾸기 | `components/GenerationCard.tsx`, `lib/generationDisplay.ts`, `components/generation/RecoveryMemo.tsx`('제출 확인 필요' 확인 쪽지 — 라이브러리 카드·캔버스 노드·계보 노드 공용, 캔버스 그림판은 `lib/boardCanvasDraw.ts` recovery) | — | 상태 라벨은 순수 프런트 판정 |
 | 카드의 폴더 이름표·목록 탭의 '폴더 보기' 창 | `components/GenerationCard.tsx`(이름표), `App.tsx`(`listPeek`·`renderFolderPeek` — 캔버스 '폴더 보기' 창과 같은 창), `lib/appGenerationQuery.ts`(`folderPeekQuery`), `lib/folderLabel.ts`(표시 규칙) | `routers/library.py`(`GET /api/generations` — 기존 목록 API 그대로) | 캔버스 창과 같은 원리: 창이 떠 있는 동안 **목록 조회가 그 폴더로 바뀌고** 하나뿐인 격자·툴바·선택 막대를 창에 그린다(뒤 목록 자리는 비움). 닫으면 본 목록을 처음부터 다시 받는다 — **그동안의 빈 화면은 '본 목록 첫 쪽 사본'으로 메운다**(2026-10-07): 열 때 본 목록 조회의 키로 첫 쪽을 담고(`beginComposeList({ keep })`), 닫을 때 같은 키면 먼저 그린 뒤(`{ restore }`) 새 첫 쪽이 실제로 적용될 때까지 조작을 막는다(`staleList` → `<main inert>`·격자 `selectLocked`·선택 변경 무시·다빈치 따라가기 끔). **닫은 뒤 초점은 본 목록 격자로 돌려준다**(`refocusGridRef` — 창이 사라지면 초점이 BODY 로 떨어져 격자의 키가 안 먹는다): 닫는 순간 초점이 창 안(또는 없음)일 때만 뜻을 적고, 본 목록이 조작 가능해진 뒤(잠금 해제·받기 끝) 한 번만 `.gen-grid` 에 준다. 기다리는 사이 문맥이 한 번이라도 달라졌거나 초점이 어디로든 옮겨 갔으면(`focusin`) 그만둔다 — 복원 순간의 상태만 보면, 초점을 받았던 요소가 사라져 다시 BODY 가 된 경우(메뉴에서 설정을 연 직후)에 남의 창 뒤로 초점을 보낸다. 창에서 툴바 필터를 바꿨거나(키 다름)·다빈치가 끼워 넣은 화면·실패 화면이면 사본 없이 '불러오는 중…'. 사이드바 필터(`filters`)는 안 건드린다 — `patch()` 는 다음 생성 위치까지 바꾼다. 열고 닫을 때 `beginComposeList()` 로 목록을 비운다. 이름표는 목록 탭의 본 목록에만(캔버스·휴지통 보기·창 안 격자에는 없음). 창 안에서는 이름표를 누른 그 카드에 '방금 누른 카드' 표시가 붙고, 아래쪽에 있으면 그 카드로 내려가서 연다(다빈치 따라가기의 `resolveScrollRequest` 장치) |
 | 공유 & 리뷰 탭의 폴더 묶음 보기(컷 카드)·폴더 대표 | `components/FolderCardGrid.tsx`(컷 카드 격자), `lib/folderCards.ts`(묶어 보일 수 있는 조회인가 — 순수), `lib/useFolderCards.ts`(받기), `App.tsx`(`cutScope`·`cardsScope`·`cutCards`·`openFolderCard`·`pickFolderCover`), `components/LibraryToolbar.tsx`(`folderCards` — [모음 \| 전체]) | `routers/folder_cards.py`(`GET /api/projects/{pid}/folder-cards`·`PUT …/folder-cover`), `repo/folder_cover.py`, 테이블 `folder_cover` | 폴더를 고르면 그 **바로 아래 폴더마다 카드 한 장**(2026-10-08) — 표지·이름·건수(건수는 그 폴더와 하위 전부 = 폴더 창이 보여 주는 것). **묶는 조건**(`folderCardsScope`): 팀 탭 · 프로젝트를 고름(폴더 없이면 맨 위 폴더=에피소드마다, 폴더를 골랐으면 그 바로 아래=컷마다 — 맨 위에서는 폴더 없이 든 것도 '컷 밖'으로 센다) · 무엇을 찾는 조건(검색·작성자·타입·검토·코멘트·최종·색·태그·전역 태그·회색 숨김·휴지통)이 전부 꺼짐 · 공간 필터는 없음 또는 팀 공간 하나 — 서버가 세는 범위와 화면의 조회가 정확히 같을 때만 묶는다(색·태그·회색 숨김은 이 PC 에만 있어 서버가 못 센다). 하위 폴더가 없으면 지금처럼 한 장씩. 고른 폴더에 직접 든 것은 카드에 들지 않고 격자 맨 끝의 점선 칸 '컷 밖 N건'(누르면 [전체])으로 알린다 — 툴바에 두면 도구 줄이 두 줄로 밀린다. **표지 = 팀이 정한 대표, 없으면 가장 최근 것**(카드 위 '대표 미정'). 컷 카드를 누르면 기존 폴더 창이 열리고(`openFolderPath` — 누른 생성물 카드가 없어 `genId` 가 null: '방금 누른 카드'·이동 없음), 창 안 카드 위의 [대표](`ThumbnailGrid.cellHeader`, 모양은 캔버스 '생성 결과' 창의 `.scene-varpop-cur/-rep` 를 그대로 쓴다)로 그 폴더의 대표를 정한다. 뒤의 컷 카드는 창이 떠 있어도 그대로 둔다(body 가 inert). **대표는 팀이 같이 보는 값 — 공유 서버 DB 가 권위**: 로컬 허브는 두 경로를 서버로 넘기고(계정 고정 `pinned_account_scope`), 서버는 '그 폴더(하위 포함) 아래에서 이 계정이 팀 목록으로 볼 수 있는 공유물' 만 받는다. **저장은 먼저 그리지 않는다**: 단추를 잠그고 → PUT → 성공·실패 모두 서버 값을 다시 읽은 뒤 푼다(먼저 그리면 저장 전에 출발한 조회가 늦게 와 방금 고른 대표를 지운다). 낡은 대표(지움·공유 해제·다른 폴더/프로젝트로 이동·공간 필터 밖)는 **읽을 때 무시**하고 최신 것을 표지로 쓴다 — 행은 지우지 않는다(보는 사람마다 가시성이 달라 남의 정상 대표를 지우게 된다. 복원·재공유·제자리 복귀 때 되살아난다). **다시 받는 때** = 목록 훅의 `listRevision`(새 첫 쪽을 적용할 때마다) — 대표만 바뀌면 목록 내용은 그대로라 목록 배열로는 알 수 없다. 변경 통보(`synced`)는 **바꾼 계정의 창에만** 가므로 다른 팀원 화면은 팀 목록 주기 조회(15초) 때 바뀐다. 옛 공유 서버(경로 없음, 404 `Not Found` — `isRouteMissing`)면 묶음 보기·전환 단추·대표 단추를 감춘다(계정·서버 문맥별로 기억, 업무상 404·502 는 해당 없음). 한 장씩 → 묶음으로 바뀌는 순간 **선택을 비운다**(보이지 않는 카드에 삭제·공유가 걸리지 않게 — 묶음 화면에는 격자가 없어 새로 고를 길도 없다). 묶어 보이는 동안에도 본 목록 조회는 그대로 돈다(요청을 줄이려면 목록 훅에 '목록 끄기'가 필요 — 미룸). 컷 카드에는 S 단추·작성자 표시가 없다(생성물 한 장이 아니라 묶음). **컷 카드 고르기·컷 정보·모아보기**(2026-10-08 2차): 한 번 클릭 = 고르기(Ctrl 토글·Shift 범위·빈 곳에서 끌면 마퀴 — `lib/marquee` 공용), **두 번 클릭 = 하위 폴더가 있는 카드(에피소드, 서버의 `subfolders` > 0)면 그 폴더로 들어가기(`enterFolderCard` — 사이드바에서 그 폴더를 누른 것과 같다: 필터·생성 위치), 없는 카드(컷)면 폴더 창**(Jay 2026-10-09 '가. 들어가기' — 표지는 한 장 그대로, 모자이크 기각). 에피소드 단계(parent 없음)에서는 건수 글자가 '에피소드 N · M건', 끝 칸이 '에피소드 밖', 카드 이름표에 '컷 N ·'. 휠 클릭 = 컷 정보(`components/CutInfoPopup.tsx` — 정보 창과 같은 틀, 그 폴더의 목록을 **폴더 창과 같은 조회로 끝까지** 받아(커서, 상한 2000 → '최근 2000건 기준') 경로로 다시 거른 뒤(서버 LIKE 는 대소문자를 안 가린다) `lib/cutSummary.ts` 로 센다: 건수·작업자·크레딧(실제, 건마다 `generationMetrics` — 200건까지만, 넘으면 '건수가 많아 집계하지 않음')·생성일 범위·총 길이·모델·검토. 아래 '이 컷의 생성물' 줄(최근 200장, 그 뒤는 '외 N건')의 ★ = 대표 정하기(`pickFolderCover(g, where)`)). 고르면 선택 막대에 [모아보기](`components/CutReel.tsx`): [개별] 큰 카드 + 정보 / [연결] 대표를 이어서 재생(편집 탭 뷰어의 재생 줄 모양 — 가는 타임바·빨간 자리·처음/이전 컷/재생/다음 컷/끝/반복·↑↓ 컷 이동; 대표가 이미지인 컷·깨진 영상은 3초 멈춘 화면; 길이를 다 알기 전엔 타임바 잠금; 반복을 끄면 끝에서 멈춤 — `lib/cutReel.ts` 순수). 고른 것(`cutSel`)은 묶음 범위가 바뀌면 비우고, 두 창은 폴더 창처럼 연 시점의 문맥(`listPeekCtx`)을 들고 있어 문맥이 바뀌면 닫힌다. 창이 떠 있는 동안 다빈치 따라가기는 쉰다. Esc 는 창이 하나도 없을 때만 고른 것을 비운다. 크게 보기(z 232)보다 아래 층(z 228). 시험 `backend/tests/test_folder_cards.py`, `frontend/tests/folderCards.test.tsx`, `frontend/tests/cutSummary.test.ts`, `frontend/tests/cutWindows.test.tsx`, `frontend/tests/resolveSelectionRender.test.tsx`(App 공유·리뷰) |
 | 공유 & 리뷰 탭의 프로젝트·폴더 선택을 다시 켤 때 되살리기 | `lib/useLibraryFilters.ts`(`sharedView` 시작 키·`restoreViewKey`), `lib/useLibraryPersistence.ts`(`FILTERS_VIEW_KEY`) | — | 저장한 filters JSON 에 **어느 공간의 자동 범위에서 고른 것인지**(`__view` = `[scope, id]`)를 같이 남기고, 다시 켤 때 지금 공간과 같으면 첫 렌더가 지우지 않는다(2026-10-08 — 전엔 `sharedView` 가 `""` 로 시작해 첫 렌더를 늘 '공간이 바뀐 것'으로 보고 공유 탭의 프로젝트·폴더를 지웠다). 다른 공간·전체 보기(키 없음)·옛 저장(키 없음)은 전처럼 지운다. 시험 `frontend/tests/libraryFilterRemember.test.tsx` |
@@ -223,8 +248,8 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 | ComfyUI 실행(로컬/Cloud) | `lib/useSceneComfyExecution.ts`, `components/scene/cards/ComfyCard.tsx` | `routers/comfy.py`, `services/comfy_client.py`, `services/comfy_run_keys.py`(실행 요청표 접수 장부 — 다시 보낸 같은 요청은 처음 작업을 돌려준다, Jay 결정 2A) | |
 | 팀 Comfy 키(관리자가 서버에 한 번 등록) | `components/settings/ComfyConnectionSection.tsx`(키 출처 라디오·'지금 쓰는 키' 줄) | `routers/comfy_team_key.py`, `services/comfy_team_key.py`, `routers/comfy.py _raw_settings`(team 이면 받은 키) · 관리 창 `tools/server_console/comfy_key.py`·`ui.py` 'Comfy 키' | 실행 지문 v2 = 로컬은 종류+전체 주소(키 해시 없음) — 키 교체가 옛 실행 회수를 막지 않게. Cloud 는 v1 그대로 |
 | Slack 코멘트 DM·계정 연결·로컬 열기 | `components/settings/SlackNotificationSection.tsx`, `lib/useSlackSettings.ts`, `lib/slackApi.ts`, `lib/useOpenGeneration.ts`(앱 창이 먼저 받음 — 일반 탭은 0.5초 늦게, 허브가 알려 준 남은 시간 안에서만 연다), `lib/commentHighlight.ts`(열고 온 코멘트 3번 깜빡임) | `routers/slack.py`, `routers/open_generation.py`, `services/open_link.py`, `services/app_windows.py`(`find_marked`·`lift_marked` — 연 창을 찾아 올림, 옛 `raise_marked` 유지), `services/slack_client.py`, `services/slack_link.py`, `services/slack_notify.py`, `repo/slack_notifications.py`, `db_slack.py`, `tools/server_console/slack.py` | [설계·구현 기록](status/Slack알림_2026-11-05.md). 이름표 없는 추가 표, 실제 전송은 서버 또는 제한된 시험 모드만. 복원·사본 정제는 같은 기록 참조. |
-| DaVinci Resolve 전송 | `lib/useResolveTransferActions.ts` | `routers/resolve_integration.py`, `services/resolve_transfer.py` | 편집 탭의 타임라인 보내기도 같은 줄·같은 관문을 지난다(위 '편집 탭' 줄) |
-| Assets의 DaVinci 프로젝트 목록·열기 | `components/assets/ResolveProjectBrowser.tsx` | `routers/assets.py`, `services/resolve_project_library.py`, `services/resolve_project_open_worker.py` | `@davinci` 내부 DB 폴더는 일반 Assets 트리에 펼치지 않는다 |
+| DaVinci Resolve 전송 | `lib/useResolveTransferActions.ts`·`lib/resolveTransfer.ts` | `routers/resolve_integration.py`, `services/resolve_transfer.py`·`services/resolve_bridge.py` | 정의의 이름·별칭 보강, 읽기 전용 프로젝트 빈 선택·복구 검사. 타임라인은 같은 실행에서 고른 빈 ID·경로를 이어받는다. 구현·미완료 범위는 [2단계 기록](status/프로젝트이름변경_리졸브_2026-11-25.md) |
+| Assets의 DaVinci 프로젝트 목록·열기 | `components/assets/ResolveProjectBrowser.tsx` | `routers/assets.py`, `services/resolve_project_library.py`, `services/resolve_project_open_worker.py` | `@davinci` 내부 DB 폴더는 일반 Assets 트리에 펼치지 않는다. 표시 설정은 Assets 유효 별칭으로 상속하고 첫 편집 때 최신 저장값에 내 변경만 병합한다 |
 | 앱 자동 업데이트·릴리스 절차 | `lib/releaseUpdate.ts`, `components/UpdateProgressOverlay.tsx`(진행 덮개), `components/admin/UpdateNoticesSection.tsx`(관리자 창 업데이트 탭 — NAS 모든 판·이 PC에 먼저 설치), `tools/server_console/release.py`(팀 `배포`) | `routers/release_update.py`, `services/release_update.py`, `update_release_worker.bat` | 릴리스는 후보(`candidate.json`)만, 서버 관리 창 [릴리스]의 `배포`가 알림과 팀 표지(`latest.json`) 교체를 수행한다. `공지`/`재공지`는 알림만 — [UPDATE_ANNOUNCEMENTS.md](UPDATE_ANNOUNCEMENTS.md). 배포 스크립트는 §4. 강제 업데이트는 **워커까지** 닿아야 재설치가 된다(`MVHUB_UPDATE_FORCE` → `-ForceReinstall`) |
 | DB 백업·복원 | — | `routers/db_backup.py`, `routers/db_transfer.py`, `services/backup.py` | |
 | 계정 전환·워크스페이스 전환 | `components/AccountMenu.tsx`, `lib/useHubAuth.ts` | `active_account.py`, `routers/auth.py` | |
@@ -726,13 +751,14 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/InputChannelPicker.tsx`(185줄) | Input 의 출력 고르기 목록 — 검색칸·종류별 무리(모델·레퍼런스·텍스트·입력 없음)·이어진 칸에 맞는 것만 | `InputChannelPicker` |
 | `cards/OutputCard.tsx`(53줄) | Output(무선 발신) — 채널 이름 발행 · 색 = 내보내는 것의 무리(outputPickGroup) | `OutputCard` |
 
-#### 캔버스 팝업·모달(`scene/`, 6파일)
+#### 캔버스 팝업·모달(`scene/`, 7파일)
 
 | 파일 | 한 줄 책임 | 주 진입점 |
 |---|---|---|
 | `scene/SceneVariantPopup.tsx`(296줄) | 캔버스 카드의 '생성 결과' 창 — 라이브러리 격자(`ThumbnailGrid`)·툴바·선택 막대를 조립(2026-10-07, 폴더 창과 같은 모양). 대표 표시/지정 단추(`cellHeader`) · 고른 묶음 끌기(`generationList`, 캡처 단계) · 하단 프롬프트 높이 재기(`--dock-gap`). 데이터·선택은 SceneBoard 소유 | `SceneVariantPopup` |
 | `scene/ViewTimeline.tsx`(419줄) | View 연속재생 플레이어 — 클립 이어보기·스크럽·전체화면·병합 다운로드 | `ViewTimeline` |
 | `scene/SceneComfyModal.tsx`(202줄) | Comfy 워크플로 JSON 로드 + 노출 파라미터 체크리스트 | `SceneComfyModal` |
+| `scene/ComfyInsideView.tsx` | Comfy 카드 안쪽 보기 — 끊김·활성 분기 그래프, Y 선 자르기, Tab Ref/Text 노드·끌기·출력 잇기, 초점 점 R/T 역할, 값 앞 점 Option·안쪽 값 편집. 저장은 SceneBoard의 문서 명령으로만. 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md) | `ComfyInsideView` |
 | `scene/SceneWorkspaceMenu.tsx`(177줄) | 씬 탭 우클릭 메뉴 — 이름 변경 + 워크스페이스 지정 | `SceneWorkspaceMenu` |
 | `scene/SceneModelModal.tsx`(136줄) | 모델 노드 설정 모달 — SpotlightOptionsBar 재사용 | `SceneModelModal` |
 | `scene/ViewSequencePreview.tsx`(73줄) | View 카드 안 호버 연속재생 미리보기 | `ViewSequencePreview` |
@@ -745,11 +771,12 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `spotlight/SpotlightOptionsBar.tsx`(447줄) | 모델·타입·파라미터 칩/드롭다운/고급 옵션 | `SpotlightOptionsBar` |
 | `spotlight/useSpotlightSubmit.ts`(293줄) | 제출 1건 — 검증·body 조립·배치 병렬 create·캔버스 링크 정산·히스토리 저장 | `useSpotlightSubmit`·`SPOTLIGHT_MAX_COUNT` |
 | `spotlight/ServerConsolePanel.tsx`(298줄) | 상태줄 + Host 콘솔 창(버전·CLI·로그 꼬리·앱 종료) | `ServerConsolePanel`·`LogTail` |
-| `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 | `SpotlightRefTray` |
+| `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 · 개수가 모델 한도를 넘을 때만 오른쪽 아래 넘침 줄(`referenceOverLimit`) | `SpotlightRefTray` |
+| `common/RefOverLine.tsx` | 레퍼런스 개수 넘침 줄("이미지 11/10 · 영상 0/5 · 오디오 0/5", 넘친 종류만 굵게) — 넘칠 때만 그린다(Jay 11-27). 하단 바 트레이·캔버스 생성 카드·Comfy 카드의 Generate 막대 밑 공용. 계산은 `spotlightPromptConfig.overLimitItems`, Comfy 칸 수는 `comfyWorkflow.comfyMediaSlotCounts`(서버 detect_slots 와 같은 규칙) | `RefOverLine` |
 | `spotlight/SpotlightMentionPicker.tsx`(152줄) | @/# 피커 목록(트레이 항목 + 소스 + 태그) | `SpotlightMentionPicker` |
 | `spotlight/SpotlightPromptRow.tsx`(92줄) | 프롬프트 입력 행(순수 프레젠테이션) | `SpotlightPromptRow` |
 | `spotlight/SpotlightOptionIcon.tsx`(85줄) | 옵션 이름 → SVG 아이콘 매핑 | `SpotlightOptionIcon` |
-| `spotlight/ModelFamilyIcon.tsx`(107줄) | 모델 선택 목록의 계열 판정(`modelFamily`·줄 단위 `rowFamily` — 오디오 Text to Speech 엔진 줄 포함)과 계열 아이콘 11종(Nano Banana·GPT Image·Seedream·Seedance·Kling·Gemini·Wan·MiniMax·Seed·ElevenLabs·Qwen — 힉스필드 이미지·비디오·오디오 아이콘 폴더 SVG) | `ModelFamilyIcon`, `modelFamily` |
+| `spotlight/ModelFamilyIcon.tsx`(107줄) | 모델 선택 목록의 계열 판정(`modelFamily`·줄 단위 `rowFamily` — 오디오 Text to Speech 엔진 줄 포함)과 계열 아이콘 12종(Nano Banana·GPT Image·Seedream·Seedance·Kling·Gemini·Wan·MiniMax·MAGI·Seed·ElevenLabs·Qwen — 힉스필드 이미지·비디오·오디오 아이콘 폴더 SVG). ★목록의 한 줄이라도 계열이 없으면 계열 타일 줄 전체가 사라진다 — 새 모델은 계열부터 | `ModelFamilyIcon`, `modelFamily` |
 | `spotlight/SvgReferenceBand.tsx`(14줄) | GPT 2.6 SVG 와 참조 이미지를 함께 쓸 때 프롬프트 창 위에 붙는 띠(메시지 + [png 로 바꾸기]) — 판정은 `useModels` 의 `isSvgWithReferences` | `SvgReferenceBand` |
 | `spotlight/SpotlightDurationChip.tsx`(74줄) | 길이 칩("4s") + 누르면 위에 뜨는 눈금 슬라이더 창 — 생성창·수정 창 공용 | `SpotlightDurationChip` |
 | `spotlight/SpotlightGenerateControls.tsx`(77줄) | 배치 수·비용·생성 버튼 줄 | `SpotlightGenerateControls` |
@@ -888,12 +915,16 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/AssetSourcePath.tsx` | Assets 목록·표의 공통 원본 경로 버튼. 기존 로컬 reveal API·오류 피드백과 행 이벤트 분리를 재사용 |
 | `assets/useAssetFolderTabs.ts` | 배경 탭·순서·탭별 보기 상태·이탈 보호·계정/공간/프로젝트 범위 초기화 |
 | `assets/AssetFolderTabs.tsx` | 기존 씬 탭 디자인·끌기 계산을 재사용하는 폴더 탭·정렬·닫기·키보드 이동 |
+| `assets/graph/AssetGraphView.tsx` | 어셋 [그래프] 보기(2026-11-25) — 보이는 카드를 카드 모양 노드로 그리고 키워드·태그 점과 잇는다. 휠 확대·가운데 버튼 이동·사각 선택·카드 끌기·두 번 클릭 진입/크게 보기·점 누르면 나머지 흐리게·`#` 태그·조절판(연결·표시·장력)·배치가 바뀌면 0.4초 미끄러지기·파일 카드 S·T·C·컬러 띠·비활성과 R·G·B·D·S·C 키(격자와 같은 함수를 `AssetsView` 가 넘김)·새 레퍼런스(폴더 내용 `treeKey` 가 바뀌며 생긴 카드)는 원래 카드를 그 자리에 두고 빈 곳에 NEW·카드 우클릭 = 목록 메뉴(크게 보기·정보·원본 복사·원본 위치 열기·다운로드, 폴더 = 들어가기·원본 위치 — 2026-11-27)·카드를 판 밖으로 끌면 원본 끌어내기(누를 때 잰 판 사각형 밖 → 끄는 상태를 비우고 `exportDrag.ts` `beginNativeAssetDrag`, 파일 카드만)·Ctrl+A 전부 고르기·조절판 'S·T·C 표시'(`stcOn`) 끔 = 단추 대신 S·T·C 자리 원(`.agv-dots`, 켜진 것만 색)·카드 썸네일 폭 `thumbPx` = 그 자리 격자와 같게(`AssetsView` 가 모음 512·전체 `assetCellThumbPx` 를 넘김 — 같은 주소라 서버 미리 구운 판·브라우저 캐시 공유) |
+| `assets/graph/assetGraphModel.ts` | 그래프 자료(순수) — 카드 목록(폴더 카드+직접 파일 / 파일), 파일 이름 키워드(많이 쓰인 순 N개, 폴더 카드는 깊이 = 폴더 안 몇 단계까지)·태그(폴더 카드 = 폴더 경로 태그)·'없음' 묶음, 고른 점에서 닿는 범위 |
+| `assets/graph/assetGraphLayout.ts` | 그래프 배치(순수·결정적) — 점은 안쪽 타원(크기 = 장력 네 막대), 카드는 이어진 점으로 끌림·사각형 안 겹치기·다른 묶음 밀기, 옮긴 카드·점 고정(기본값 원 기준 — 원을 따라감)·붙잡기(hold), 태그 묶음 상자 |
+| `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |
 | `assets/AssetCell.tsx`(454줄) | 셀 1개(썸네일·호버 오버레이·상태줄) memo |
 | `assets/AssetsCrumbBar.tsx`(216줄) · `AssetsSidebar.tsx`(62줄) · `FolderTree.tsx`(69줄) | 경로 빵부스러기 / 좌측 패널(여닫기 = `AssetsView` 의 `treeOpen` — `ch.assets.treeOpen`, 이 창만의 기억) / 폴더 트리(`common/FolderTreeView.tsx` 와 다른 에셋 전용 트리, §5-b) |
 | `assets/ResolveProjectBrowser.tsx`(571줄) | `@davinci` 루트의 Resolve 프로젝트 카드 목록·라이브러리 연결·프로젝트 열기 |
 | `assets/AssetSortMenu.tsx`(120줄) · `MountManager.tsx`(206줄) | 정렬 드롭다운 / 외부 폴더 등록 창 |
-| `assets/assetsViewModel.ts`(247줄) · `treeUtils.ts`(114줄) · `exportDrag.ts`(27줄) · `assetRefreshPolicy.ts`(26줄) | 순수 계산(필터·정렬·트리·OS 드래그·복귀 갱신 정책) |
+| `assets/assetsViewModel.ts`(247줄) · `treeUtils.ts`(114줄) · `exportDrag.ts`(76줄) · `assetRefreshPolicy.ts`(26줄) | 순수 계산(필터·정렬·트리·OS 드래그·복귀 갱신 정책) — 원본 끌기는 `startNativeAssetDrag`(격자 dragstart) · `beginNativeAssetDrag`(브라우저 끌기 없이, 그래프) |
 | `assets/useAssetViewData.ts`·`useAssetMetaActions.ts`·`useAssetCommentActions.ts`·`useAssetFilterActions.ts`·`useAssetSelectionPersistence.ts`·`useAssetViewPersistence.ts`·`useAssetBroadcastSync.ts`·`useAssetDropImport.ts`·`useAssetProjectData.ts`·`useAssetViewerIdentity.ts`(10개, 806줄) | 컨테이너 훅 — 뷰 데이터·메타 저장·코멘트·필터·선택 영속·뷰 영속·브로드캐스트·드롭임포트·프로젝트 데이터·뷰어 신원(파일명 순서와 1:1) |
 | `sidebar/ProjectSection.tsx`(930줄) | 프로젝트·폴더 사이드바(트리 파생·폴더 컨텍스트 메뉴·보관함) |
 | `sidebar/CanvasFolderSidebar.tsx`(66줄) · `CreatorSection.tsx`(71줄) | 캔버스용 슬림 사이드바 / 생성자 필터 절 |
@@ -1104,6 +1135,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneInteractions.ts` | 순수 | 스냅·리사이즈·복사/붙여넣기·드롭 분류·그룹 재배정 |
 | `sceneViewport.ts` | 순수 | 카메라 줌·팬·프레이밍 계산 · 컬링 문턱·단순화 배율 · 미니맵 보는 영역 상자(정수 px) |
 | `sceneLayout.ts` | 순수 | 선택 노드 자동 정렬(열 분해) |
+| `comfyWorkflow.ts` | 계산·메타 캐시 | 계정·연결·인증 범위의 임시 정의 캐시·옵션별 활성 입력/빈 소켓 계산(`frontend/tests/comfyDynamicFixture.ts` 공용 시험 자료). `comfyRunContent`는 원본을 보존하며 끊긴 받는 키만 뺀 사본, `comfyCutGraph`는 같은 사본의 활성 그래프, `comfyCuttableKeys`는 대체 가능한 활성 선을 검사. `comfyCutStatus`는 손상·활성 대체 불가·옵션 비활성을 구분하며, 저장 정리는 손상 원문을 보존한다. Comfy API 읽기·자동 배치·편집 값·미디어 칸·주황 집계·선 색·씬/IDB/허브 바인딩 및 cutLinks/입력 노드 자리 검사 |
 | `sceneAutoConnect.ts` | 순수 | `c` 자동 연결 계획 |
 | `sceneKeyboard.ts` | 순수 | 캔버스 키 의도(전체 선택 포함)·Escape 우선순위 |
 | `sceneNodeCatalog.ts` | 순수 | 새로 만들 수 있는 노드 단일 카탈로그 |
@@ -1149,8 +1181,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
 | `useSceneComfyExecution.ts` | 훅 | Comfy 단독/배치 실행 오케스트레이션·소유권·결과 저장 | 약 856줄 |
-| `sceneComfyExecutor.ts` | api | 한 번의 Comfy 실행 경계(스냅샷 최신성·superseded) |
-| `sceneComfyInputs.ts` | 순수 | Comfy 노드 입력(미디어·연결텍스트) 수집·지문 |
+| `sceneComfyExecutor.ts` | api | 한 번의 Comfy 실행 경계 — 원본 content와 정렬 cutLinks 스냅샷 최신성·superseded 검사, 제출 직전 끊김 사본 생성 |
+| `sceneComfyInputs.ts` | 순수 | Comfy 입력 수집·v2 역할의 로더→빈 칸→단일 묶음 배정. 끊긴 묶음 물리 칸은 target.field로 먼저, 남는 것은 target.group으로 추가. v1 자동/고정 배정·옛 선 명시 전환·필수값 사전 검사·끊김 포함 지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·저장·Undo·실행 요청 계약 확인 |
 | `sceneComfySeeds.ts` | 순수 | 배치 복사본 seed 무작위화 |
 | `sceneComfyRunningStore.ts` | store | Comfy '생성중' 표시(언마운트 생존, 버전 구독) |
 | `comfyRunState.ts` | 순수 | 배치 실행 판정 상태기계·동시성 리미터 |
@@ -1327,10 +1359,12 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app-shell.css` | 906 | 최상위 앱 셸(`TopBar`·상단 메뉴) |
 | `generations.css` | 954 | 라이브러리 그리드·카드(`ThumbnailGrid`·`GenerationCard`). ★**끝없이 도는 CSS 애니메이션은 합성 가능한 속성(transform·opacity)만** — `background-position`·`box-shadow` 를 무한으로 움직이면 요소 하나만 화면에 있어도 브라우저가 매 프레임 다시 그려 가만히 둔 탭이 CPU 를 계속 쓴다(골드 광택 실측: 0장 1% · 1장 24~38% of one core). 팀 탭 새 항목 글로우(`.card.fresh`)도 같은 이유로 **멈춘 빛**이다(box-shadow 무한: 1장 42~49% · 19장 86~124% → 정지 2~3%. opacity 층으로 바꿔도 절반이 남았다 — 끝없이 도는 한 합성 비용은 남는다). ★**부드러운 무한 애니메이션은 opacity·transform 이어도 비싸다**(화면에 하나만 있어도 페이지를 초당 60번 새로 합친다 — '생성 중' 로고 1장 17%). 그래서 장식은 멈추고 '진행 중' 표시만 계단식 `steps(4)`(17% → 3%)로 남긴다. 계약 시험 = `frontend/tests/idleCssAnimations.test.ts`(모든 CSS 의 `infinite` 는 같은 선언에 `steps(` — 예외는 재서 비용이 없던 11px 알림 스피너 선언 하나). 전수 조사 기록 = `docs/status/브라우저실측_2026-09-19.md` "부하 전수 조사" |
 | `episode-board.css` | 175 | 공유 & 리뷰 탭의 에피소드 화면·컷 화면의 리스트(`EpisodeCardBody`) — 같은 `.cut-card` 의 모양만 덮는다(`.ep-card.ep-list`(+`.leaf` 컷 줄)·`.ep-grid`·`.ep-table` 표와 `.ep-table-head`). 크기는 격자가 주는 `--ep-scale`(크기 슬라이더), 번호 칸은 `--ep-num-w`·`--ep-num-size`. 표의 열 폭은 고정·비율만(`auto` 금지 — 머리줄과 줄이 저마다의 격자) |
+| `comfy-inside.css` | 56 | Comfy 카드 안쪽 보기(`scene/ComfyInsideView`) — `.comfy-inside*`. `styles.css` 에서 `scene.css` 바로 뒤에 불러온다 |
 | `scene.css` | 1574 | 씬 캔버스(`scene/`) — 비슷한 이름의 클래스가 많다(§5-b). ★**카드 안에 스크롤 칸을 새로 만들 때 기본 규칙에 `overflow:auto` 를 쓰지 않는다** — 파일 앞쪽 "카드 안 스크롤 칸" 규칙 한 쌍의 목록에 넣는다(평소 hidden, 호버·포커스한 카드만 auto, 막대 숨김). 넘치는 auto 칸은 합성 레이어가 되고 그 위에 겹친 포트·배지까지 레이어가 되어, 큰 씬에서 화면 이동·확대가 끊겼다(기록 = `docs/status/캔버스_버벅임_2026-09-29.md`) |
 | `prompt-dock.css` | 566 | 스포트라이트 프롬프트 도크(`SpotlightPrompt`·`spotlight/`) |
 | `history.css` | 216 | 히스토리 보드(계보 그래프). 최종 노드는 `content-visibility` 가 풀려 있어 화면 밖에서도 그린다 — 여기에 무한 애니메이션을 두지 않는다 |
 | `assets.css` | 1065 | Assets 분리창(`AssetsView`·`assets/`) |
+| `asset-graph.css` | 135 | 어셋 [그래프] 보기(`assets/graph/`) — 폴더 카드를 작게, 키워드 점·태그 알약·조절판(MV-ch 그래프 모양). `.agv` 아래로 묶어 전역 button 규칙을 이긴다 |
 | `project-sidebar.css` | 318 | 프로젝트 사이드바(`sidebar/ProjectSection`) |
 | `composition-manage.css` | 1098 | 관리(PM)창 구성·대시보드 화면. 옛 합성보드·옛 통계 위젯(도넛·퍼널 등)의 규칙은 2026-09-18 에 걷어냈다. 남은 휴면 규칙은 §5-d |
 | `admin-auth-compare.css` | 682 | 로그인·관리자 창·계정 비교 화면 |

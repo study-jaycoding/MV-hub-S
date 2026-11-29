@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import unittest
+import pytest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,71 @@ from unittest import mock
 
 from app.services import comfy_client
 from app.routers import comfy
+from test_comfy_router import dynamic_object_info
+
+
+@pytest.mark.parametrize('body', [None, [], [['Node', {}]], 42, 'invalid'])
+def test_h5_object_info_rejects_non_object_json_as_comfy_error(monkeypatch, body):
+    target = {'base': 'http://h5-shape.invalid'}
+    monkeypatch.setattr(comfy_client, '_get_json', lambda *args, **kwargs: body)
+    with pytest.raises(comfy_client.ComfyError, match='ComfyUI.*응답') as error:
+        comfy_client.get_object_info(target, use_cache=False)
+    assert error.value.cause_kind == 'body_shape'
+    assert comfy_client._cache_key(target) not in comfy_client._OBJECT_INFO_CACHE
+    with pytest.raises(comfy.HTTPException) as injected:
+        comfy._injection_object_info(target)
+    assert injected.value.status_code == 502
+
+
+def test_h5_observation_time_survives_cache_replacement_and_failure(monkeypatch):
+    target = {'base': 'http://h5-observation.invalid'}
+    clock = iter([100, 200])
+    monkeypatch.setattr(comfy_client.time, 'time', lambda: next(clock))
+    monkeypatch.setattr(comfy_client, '_get_json', lambda *args, **kwargs: {'Node': {}})
+    old = comfy_client.get_object_info(target, use_cache=False)
+    new = comfy_client.get_object_info(target, use_cache=False)
+    assert comfy_client.object_info_checked_at(target, old) == 100
+    assert comfy_client.object_info_checked_at(target, new) == 200
+    comfy_client._OBJECT_INFO_CACHE.pop(comfy_client._cache_key(target))
+    assert comfy_client.object_info_checked_at(target, old) == 100
+    assert comfy_client.object_info_checked_at(target, {}) is None
+
+
+def test_dynamic_media_upload_uses_returned_names_and_target_support(tmp_path):
+    info = dynamic_object_info()
+    original = tmp_path / "source.mov"; original.write_bytes(b"video")
+    converted = tmp_path / "converted.mp4"; converted.write_bytes(b"converted")
+    workflow = {"7": {"class_type": "ByteDance2ReferenceNodeV2", "inputs": {"model": "Seedance 2.0", "model.prompt": "p"}}}
+    metadata = [{"type": "video", "target": {"node_id": "7", "group": "model.reference_videos"}}]
+    with mock.patch.object(comfy_client, "get_object_info", return_value=info), \
+         mock.patch.object(comfy.video_convert, "to_cloud_mp4_path", return_value=converted), \
+         mock.patch.object(comfy_client, "upload_file", return_value="provider/returned.mp4") as upload:
+        comfy._inject_media_files({"cloud": True}, workflow, metadata, [comfy._MediaUpload("source.mov", original, 5)], "", "job-full", 1)
+        node_id = workflow["7"]["inputs"]["model.reference_videos.video_1"][0]
+        assert workflow[node_id]["inputs"]["file"] == "provider/returned.mp4"
+        assert upload.call_args.args[1] == "job-full-0-source.mp4"
+        assert not converted.exists()
+        audio = [{"type": "audio", "target": {"node_id": "7", "group": "model.reference_audios"}}]
+        import pytest
+        with pytest.raises(comfy.HTTPException, match="Cloud"):
+            comfy._inject_media_files({"cloud": True}, workflow, audio, [comfy._MediaUpload("a.wav", original, 5)], "", "job", 1)
+        assert upload.call_count == 1
+        info["LoadVideo"]["output"] = ["IMAGE"]
+        with pytest.raises(comfy.HTTPException, match="로더"):
+            comfy._validate_media_targets(workflow, metadata, 1, {"cloud": True}, "")
+        assert upload.call_count == 1
+
+
+def test_autogrow_uses_cloud_upload_name_and_numeric_string_ids(tmp_path):
+    workflow = {"7": {"class_type": "ByteDance2ReferenceNodeV2", "inputs": {"model": "Seedance 2.0", "model.prompt": "p"}}}
+    source = tmp_path / "a.png"; source.write_bytes(b"image")
+    metadata = [{"type": "image", "target": {"node_id": "7", "group": "model.reference_images"}}]
+    with mock.patch.object(comfy_client, "get_object_info", return_value=dynamic_object_info()), \
+         mock.patch.object(comfy_client, "upload_file", return_value="cloud/chosen-name"):
+        comfy._inject_media_files({"cloud": True}, workflow, metadata, [comfy._MediaUpload("a.png", source, 5)], "", "job", 1)
+    node_id, slot = workflow["7"]["inputs"]["model.reference_images.image_1"]
+    assert node_id.isdecimal() and int(node_id) > 0 and slot == 0
+    assert workflow[node_id]["inputs"]["image"] == "cloud/chosen-name"
 
 
 def _cloud_target(key="k-123"):
@@ -616,3 +682,27 @@ class SchemeGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+def test_h5_object_info_uses_receive_time_instead_of_request_start(monkeypatch):
+    import threading
+    from app.services import comfy_client as client
+    target = {'cloud': False, 'base': 'http://h4.invalid', 'prefix': '', 'headers': {}}
+    started, release = threading.Event(), threading.Event()
+    old = {'Node': {'version': 'old'}}
+    new = {'Node': {'version': 'new'}}
+    def fetch(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert release.wait(3)
+            return old
+        return new
+    monkeypatch.setattr(client, '_get_json', fetch)
+    thread = threading.Thread(target=lambda: client.get_object_info(target))
+    thread.start()
+    try:
+        assert started.wait(3)
+        assert client.get_object_info(target, use_cache=False) == new
+    finally:
+        release.set()
+        thread.join(3)
+    # H5 P3: a response actually received later is a newer observation, regardless of request start.
+    assert client.get_object_info(target) == old

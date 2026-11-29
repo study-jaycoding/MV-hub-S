@@ -28,6 +28,8 @@ export function AssetsCrumbBar({
   folderMode,
   canShowFolders = true,
   onFolderModeChange,
+  graphMode = false,
+  onGraphModeChange,
   onToggleColor,
   grayOn,
   onToggleGray,
@@ -71,6 +73,8 @@ export function AssetsCrumbBar({
   folderMode?: boolean;
   canShowFolders?: boolean;
   onFolderModeChange?: (value: boolean) => void;
+  graphMode?: boolean; // 어셋 [그래프] 보기(Jay 2026-11-25) — 켜져 있으면 [모음]·[전체] 대신 [그래프]가 눌린 상태
+  onGraphModeChange?: (value: boolean) => void;
   onToggleColor: (hex: string) => void;
   grayOn: boolean;
   onToggleGray: () => void;
@@ -162,12 +166,14 @@ export function AssetsCrumbBar({
       </span>
 
       {onFolderModeChange && <span className="lib-cut-seg" role="group" aria-label={t("폴더 묶음 보기")}>
-        <button type="button" className={folderMode ? "on" : ""} aria-pressed={folderMode}
+        <button type="button" className={folderMode && !graphMode ? "on" : ""} aria-pressed={folderMode && !graphMode}
           disabled={!canShowFolders}
           title={t(canShowFolders ? "바로 아래 폴더마다 묶어 보기" : "현재 폴더는 파일을 한 장씩 표시합니다")}
           onClick={() => onFolderModeChange(true)}>{t("모음")}</button>
-        <button type="button" className={folderMode ? "" : "on"} aria-pressed={!folderMode}
+        <button type="button" className={folderMode || graphMode ? "" : "on"} aria-pressed={!folderMode && !graphMode}
           title={t("하위 폴더의 파일까지 한 장씩 보기")} onClick={() => onFolderModeChange(false)}>{t("전체")}</button>
+        {onGraphModeChange && <button type="button" className={graphMode ? "on" : ""} aria-pressed={graphMode}
+          title={t("보이는 카드를 키워드·태그로 이은 그래프로 보기")} onClick={() => onGraphModeChange(true)}>{t("그래프")}</button>}
       </span>}
 
       <div className="assets-tools">
@@ -224,7 +230,8 @@ export function AssetsCrumbBar({
             onToggleGroupByDate={onToggleGroupByDate}
             viewMenu
             masonry={masonry}
-            onSetMasonry={onSetMasonry}
+            onSetMasonry={graphMode ? undefined : onSetMasonry}
+            hideLayout={graphMode}
             t={t}
           />
           <AssetSortMenu

@@ -41,7 +41,8 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: "showHistory", label: "히스토리 (어떻게 만들었나 노드로)", group: "라이브러리", def: "h", scope: "library" },
   { id: "selectAll", label: "전체 선택", group: "라이브러리", def: "mod+a" },
   { id: "boardDisable", label: "노드 비활성화(회색) 토글", group: "구성 보드", def: "d" },
-  { id: "boardArrange", label: "선택 노드 자동 정렬", group: "구성 보드", def: "a", scope: "board" },
+  // 자동 정렬은 H(Jay 11-26) — A 는 '누른 채 끌기 = 줄 맞추기'(캔버스·어셋 그래프, 후디니식)로 비웠다. 어셋 그래프의 H 도 이 지정을 따른다.
+  { id: "boardArrange", label: "선택 노드 자동 정렬", group: "구성 보드", def: "h", scope: "board" },
   { id: "boardConnect", label: "선택 노드 연결(왼→오른쪽)", group: "구성 보드", def: "c", scope: "board" },
 ];
 
@@ -60,6 +61,7 @@ const RESERVED = new Set([
   "escape", "enter", "tab", "space", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown",
   "arrowup", "arrowdown", "arrowleft", "arrowright", "contextmenu", "capslock",
   "f", "y", "s", // 캔버스: 화면 맞춤·가위 / Assets: 소스
+  "a", // 캔버스·어셋 그래프: 누른 채 끌기 = 줄 맞추기(가위 Y 처럼 누르고 있는 키)
   "mod+z", "mod+shift+z", "mod+c", "mod+v", "mod+x", "mod+g", // 캔버스: 실행 취소·복사·붙여넣기·그룹
   "mod+shift+c", "mod+shift+v", "mod+shift+x", "mod+shift+g", // 캔버스의 복사·붙여넣기·그룹은 Shift 를 가리지 않는다
   "mod+w", "mod+t", "mod+n", "mod+r", "mod+l", "mod+shift+t", "mod+shift+n", // 브라우저

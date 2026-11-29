@@ -19,6 +19,11 @@ export function nativeDragBrowserSupported(): boolean {
 
 export function startNativeAssetDrag(event: React.DragEvent, project: string, items: SpotlightAssetDragItem[]): (() => void) | null {
   event.preventDefault(); // Stop browser DownloadURL/img drag before starting the Windows drag.
+  return beginNativeAssetDrag(project, items);
+}
+
+/** 브라우저 끌기 없이 원본 끌기를 연다 — 허브가 왼쪽 버튼이 눌려 있는 동안 Windows 끌기를 띄운다(그래프 카드를 판 밖으로 끌 때, 2026-11-27). */
+export function beginNativeAssetDrag(project: string, items: SpotlightAssetDragItem[]): (() => void) | null {
   if (pausedExport() || nativeDragPending) return null;
   if (items.length > NATIVE_DRAG_MAX_FILES) {
     flashMsg(`한 번에 ${NATIVE_DRAG_MAX_FILES}장까지 끌어낼 수 있습니다(지금 ${items.length}장). 나눠서 끌어주세요.`);

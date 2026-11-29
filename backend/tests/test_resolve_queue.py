@@ -61,6 +61,7 @@ class ResolveQueueTestBase(unittest.IsolatedAsyncioTestCase):
         self.data.mkdir()
         self.manifest_root = self.root / "@davinci"
         self._patches = [
+            mock.patch.object(resolve_transfer.repo, "get_project", return_value=None),
             mock.patch.object(
                 resolve_transfer.project_folders,
                 "render_root_state",
@@ -178,6 +179,19 @@ class AcceptContractTests(ResolveQueueTestBase):
 
 
 class ManifestCoexistenceTests(ResolveQueueTestBase):
+
+    async def test_pending_enriches_each_project_once_without_rewriting_manifests(self):
+        manifests = [await resolve_transfer.transfer_generations("p1", [self._generation(i)], transfer_id=f"pending-{i}") for i in (1, 2)]
+        original = {row["manifest_path"]: Path(row["manifest_path"]).read_bytes() for row in manifests}
+        with mock.patch.object(resolve_transfer.repo, "get_project", return_value={"name": "Current", "former_names": ["Old"]}) as project, \
+                mock.patch.object(resolve_transfer.repo, "other_project_reserved_names", return_value=[]) as names:
+            pending = resolve_transfer.list_pending_manifests(["p1", "p1"])
+        self.assertEqual(len(pending), 2)
+        self.assertTrue(all(row["project_name"] == "Current" and row["project_former_names"] == ["Old"] for row in pending))
+        project.assert_called_once_with("p1")
+        names.assert_called_once_with("p1")
+        for path, before in original.items():
+            self.assertEqual(Path(path).read_bytes(), before)
 
 
     async def test_pending_scanner_ignores_a_preserved_v3_manifest(self):

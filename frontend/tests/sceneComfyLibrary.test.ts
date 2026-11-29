@@ -11,6 +11,25 @@ import { setApiPause, setAuthToken } from "../src/lib/http";
 import { saveCompletedComfyResults } from "../src/lib/useSceneComfyExecution";
 
 const config = { name: "executed workflow", content: "{}", params: [{ key: "1|text", label: "Prompt", type: "text" }], paramValues: { "1|text": "executed prompt" } };
+
+it("2D manual saving derives metadata from the cut copy and does not mark a changed card", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyRunContent } = await import("../src/lib/comfyWorkflow");
+  const f = cutFixture(), state = context();
+  f.card.comfyCfg!.cutLinks = ["7|model.prompt"];
+  f.card.comfyCfg!.inputRoles!["7|model.prompt"] = "prompt";
+  f.card.comfyCfg!.paramValues = { "7|model.prompt": "manual" };
+  f.card.comfyCfg!.outputs = [{ kind: "image", url: "/executed.png" }];
+  state.cardsRef.current = [f.card];
+  const metadata = vi.spyOn(edges, "comfyGenMeta");
+  vi.spyOn(comfyApi, "saveToLibrary").mockImplementation(async () => {
+    f.card.comfyCfg!.cutLinks = ["7|model.prompt", "7|model.reference_images.image_1"];
+    return { saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] };
+  });
+  await saveSceneComfyToLibrary(f.card.id, undefined, state);
+  expect(metadata.mock.calls[0][0]).toBe(comfyRunContent({ content: f.content, cutLinks: ["7|model.prompt"] }));
+  expect(state.commitDocument).not.toHaveBeenCalled(); expect(f.card.comfyCfg!.content).toBe(f.content);
+});
 const options = (): SaveComfyOptions => ({ silent: true, elapsedSeconds: 4, configSnapshot: config,
   outputs: [{ kind: "image", url: "/executed.png" }],
   inputSnapshot: { media: [{ url: "/input.png", type: "image", name: "executed input", source_gen_id: "source" }],
@@ -33,6 +52,38 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => { vi.restoreAllMocks(); setAuthToken(null); setAccountScope(""); });
+
+it("test_set_destination_survives_all_save_paths", async () => {
+  const state = context(), opts = options();
+  opts.inputSnapshot!.destination = { project_id: "start", folder_path: "shots/start", tags: ["start"] };
+  state.cardsRef.current.push({ id: "set", kind: "set", x: 0, y: 0, setCfg: { tagsText: "changed", folder: { projectId: "changed", path: "changed" } } });
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  await saveSceneComfyToLibrary("c", opts, state);
+  expect(save.mock.calls[0][0]).toMatchObject({ project_id: "start", folder_path: "shots/start", tags: ["start"] });
+  opts.inputSnapshot!.destination = { project_id: null, folder_path: null, tags: [] };
+  await saveSceneComfyToLibrary("c", opts, state);
+  expect(save.mock.calls[1][0]).toMatchObject({ project_id: null, folder_path: null, tags: [] });
+  opts.inputSnapshot!.destination = { project_id: "P", folder_path: null, tags: ["start"], project_from_set: false };
+  await saveSceneComfyToLibrary("c", opts, state);
+  expect(save.mock.calls[2][0]).toMatchObject({ project_id: "P", folder_path: null, tags: ["start"] });
+});
+
+it("C1 Option이 아닌 model.prompt의 수동 저장과 실행 스냅샷 프롬프트가 같다", async () => {
+  const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const state = context();
+  state.cardsRef.current = [{ id: "c", kind: "comfy", x: 200, y: 0, comfyCfg: { content: JSON.stringify({ "7": { class_type: "Seedance", inputs: { "model.prompt": "file", model: "video" } } }),
+    name: "wf", inputBindingVersion: 2, inputRoles: { "7|model.prompt": "prompt" }, paramExposed: ["7|model"],
+    paramValues: { "7|model.prompt": "manual", "7|model": "video" },
+    params: [{ key: "7|model.prompt", type: "text", label: "prompt", inputType: "STRING" }, { key: "7|model", type: "text", label: "model", choices: ["video"] }],
+    outputs: [{ kind: "image", url: "/executed.png" }] } }];
+  const input = prepareSceneComfyInputs("c", state.cardsRef.current[0].comfyCfg!.paramValues!, state.cardsRef.current, [], {}, {});
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  await saveSceneComfyToLibrary("c", undefined, state);
+  expect(save.mock.calls[0][0].prompt).toBe("manual");
+  await saveSceneComfyToLibrary("c", { outputs: [{ kind: "image", url: "/executed.png" }], inputSnapshot: { ...input, executedParamValues: input.drivenParamValues } }, state);
+  expect(save.mock.calls[1][0].prompt).toBe("manual");
+  expect(input.textParamKeys).toEqual(["7|model.prompt"]);
+});
 
 it("저장 시작 때 실행한 스냅샷 메타를 보내고 파생 반영·Undo 이력 갱신을 순서대로 한다", async () => {
   const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] });
@@ -59,7 +110,7 @@ it.each(["scene", "workflow", "input"])("저장 응답 중 %s 변경은 원격 �
   expect(state.commitDocument).not.toHaveBeenCalled();
 });
 it("수동 메타 수집이 실패해도 출력 저장은 계속하고 워크플로 이름으로 대체한다", async () => {
-  vi.spyOn(edges, "comfyTextDriveKeys").mockImplementation(() => { throw new Error("metadata collection failed"); });
+  vi.spyOn(edges, "comfyTextKeys").mockImplementation(() => { throw new Error("metadata collection failed"); });
   const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] });
   expect(await saveSceneComfyToLibrary("c", { silent: true }, context())).toEqual({ saved: 1, failed: 0 });
   expect(save.mock.calls[0][0]).toMatchObject({ prompt: "executed workflow", inputs: [], outputs: [{ url: "/executed.png", kind: "image" }] });

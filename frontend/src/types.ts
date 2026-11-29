@@ -20,6 +20,20 @@ export interface WorkspaceContext {
   name: string | null;
 }
 
+export interface ComfyRunRecord {
+  v: number;
+  run_id: string;
+  target: "local" | "cloud";
+  prompt_id: string | null;
+  key_source: "personal" | "team";
+  timing: { start: number | null; end: number | null; source: string | null; checked_at: number | null; reason?: string | null };
+  cache: { state: "unknown" | "confirmed"; nodes: string[] | null };
+  edited_keys: string[];
+  credit: { state: "unknown" | "partial" | "zero"; reason: string; amount: number | null;
+    by_model?: { model: string; credits: number; node_id?: string }[];
+    complete: false; checked_at: number | null; revision: number };
+}
+
 export interface Asset extends AssetReferenceIdentity {
   id: string;
   generation_id: string;
@@ -69,7 +83,7 @@ export interface Generation {
   error: string | null; // 실패 사유(status=failed 일 때)
   execution_phase?: "preparing" | "pending" | "claimed" | "submitting" | "tracking" | "verifying" | "blocked" | "recovery_required" | "done" | "failed" | "canceled" | "running" | null;
   provider_status?: string | null;
-  recovery_probe_status?: "no_match" | "unique" | "multiple" | null; // 모호 제출 자동조사 결론 — 복구 안내 문구용
+  recovery_probe_status?: "no_match" | "unique" | "multiple" | "unreachable" | null; // 모호 제출 자동조사 결론 — 복구 안내 문구용(unreachable = 지금 최신 100건 범위로 자동 확인 불가)
 
   last_checked_at?: string | null;
   next_check_at?: string | null;
@@ -134,6 +148,8 @@ export interface HistoryGraph {
 
 // 프로젝트(작업 묶음) — 공유·이동의 단위. Assets 패널의 폴더(ProjectsInfo)와 별개.
 export interface Project {
+  former_names?: string[];
+  local_sync_warning?: string | null;
   asset_root_path?: string | null;
   asset_root_revision?: string;
   id: string;
@@ -513,6 +529,7 @@ export interface AssetTree {
 }
 
 export interface ProjectsInfo {
+  aliases?: Record<string, string>;
   projects: string[];
   default: string;
   root: string;

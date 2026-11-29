@@ -23,6 +23,7 @@ export const hubHasFeature = (name: string): boolean => features.has(name);
 
 export const REQUEST_RETRY_FEATURE = "request_retry_v1";
 export const COMFY_CANVAS_RUNS_FEATURE = "comfy_canvas_runs_v1";
+export const COMFY_INPUT_BINDING_FEATURE = "comfy_input_binding_v1";
 /** MV Agent 옆 칸 — 로컬 허브가 알린다(기본 켜짐 · `CONTENT_HUB_AGENT_CHAT=0` 이면 꺼짐, 공유 서버는 안 붙음). */
 export const AGENT_CHAT_FEATURE = "agent_chat_v1";
 // MV Agent 칸의 Claude 연결 경로(/api/agent-chat/claude)를 아는 허브 — 없으면 연결 안내 대신 엔진 사유만 보인다.
@@ -31,3 +32,6 @@ export const AGENT_CHAT_CONNECT_FEATURE = "agent_chat_connect_v1";
 export const EXPECT_ACCOUNT_HEADER = "X-MVHub-Expect-Account";
 
 export const EXTERNAL_SCREEN_FEATURE = "external_screen";
+
+export const COMFY_DYNAMIC_INPUTS_FEATURE = "comfy_dynamic_inputs_v1";
+export const COMFY_SET_DESTINATION_FEATURE = "comfy_set_destination_v1";

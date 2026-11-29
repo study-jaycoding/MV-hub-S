@@ -96,7 +96,8 @@ it("레퍼런스 이름표는 카드 위에 뜨는 이름표(이미지·영상·
   const tag = (id: string) => card(id).querySelector(":scope > .scene-card-hd.scene-card-hd-float")?.textContent;
   expect(["ri", "rv", "ra", "rm"].map(tag)).toEqual(["이미지", "영상", "오디오", "영상 2"]);
   expect(card("ri").querySelector(".scene-card-inner .scene-card-hd")).toBeNull(); // 그림 위에는 없다
-  expect(card("c").querySelector(".scene-comfynode-status")?.textContent).toBe("완료");
+  expect(card("c").querySelector(".scene-comfynode-status")).toBeNull(); // 완료 = 결과만, 상태 글 없음(Jay 11-27 '완료되어도 밑에 글씨 나오지 않고')
+  expect(card("c").textContent).not.toContain("●");
   expect(card("o").querySelector(".scene-portnode-valph")?.textContent).toBe("소스 연결"); // 소스 없는 OUTPUT 빈 글(Jay 2026-10-30)
 });
 

@@ -161,12 +161,15 @@ it("서버가 루트를 못 열었으면 로컬로 바꾸라고 알리고, 다�
     ...base,
     projects: [
       { ...row, state: "failed", note: "루트 폴더를 열 수 없음" },
+      { ...row, project_id: "p3", name: "개그로얄", state: "failed", note: "루트 폴더를 열 수 없음: NAS 로그인 실패(1326)" },
       { ...row, project_id: "p2", name: "RnD", state: "failed", note: "시간 초과 — 자식을 끝냄" },
     ],
   });
   await mount();
   const warns = [...host.querySelectorAll(".admin-registry-warn")].map((w) => w.textContent);
-  expect(warns[0]).toContain("서버가 NAS 를 열지 못했습니다(뻘뻘뻘 — 루트 폴더를 열 수 없음)");
+  expect(warns[0]).toContain(
+    "서버가 NAS 를 열지 못했습니다(뻘뻘뻘 · 개그로얄 — 루트 폴더를 열 수 없음 · 루트 폴더를 열 수 없음: NAS 로그인 실패(1326))",
+  );
   expect(warns[0]).toContain("로컬 · 이 PC 로 바꿔");
   expect(warns[1]).toBe("서버 훑기 실패 — RnD(시간 초과 — 자식을 끝냄)");
 

@@ -1,9 +1,13 @@
 import { ApiPausedError, authFormHeaders, getAuthToken, HttpError, jsonBody, jsonFetch, NO_RESPONSE_MESSAGE, throwHttpError } from "./http";
 import { t } from "./i18n";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
-import { COMFY_CANVAS_RUNS_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
+import { COMFY_CANVAS_RUNS_FEATURE, COMFY_INPUT_BINDING_FEATURE, COMFY_DYNAMIC_INPUTS_FEATURE, COMFY_SET_DESTINATION_FEATURE, EXPECT_ACCOUNT_HEADER, hubHasFeature, REQUEST_RETRY_FEATURE } from "./hubFeatures";
+import type { ComfySetDestination } from "./sceneComfyInputs";
 import type { AssetReferenceIdentity } from "../shared/contracts/assets";
+import type { ComfyRunRecord, WorkspaceContext } from "../types";
 import type { ComfyCanvasAck, ComfyCanvasResolution, ComfyCanvasResolveResponse } from "./comfyRunState";
+import { cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, comfyNeedsDynamicInputs, invalidateComfyMetadata, parseComfyWorkflow, type ComfyMetadata } from "./comfyWorkflow";
+import { cacheComfyDisplayMetadata, type ComfyDisplayMetadata } from './comfyDisplayMetadata';
 
 export interface ComfyCanvasSubmission {
   canvas_run: { attempt_id: string; run_group_id: string; group_seq: number; copy_index: number;
@@ -12,13 +16,47 @@ export interface ComfyCanvasSubmission {
   isCurrent: () => boolean;
 }
 
+export interface ComfyRunContext {
+  destination?: ComfySetDestination;
+  workspace: WorkspaceContext;
+  editedKeys: string[];
+  isCurrent?: () => boolean;
+}
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+let parseSequence = 0;
+const parseRequests = new Map<string, { pending: number; classes: Map<string, { checked: number | null; sequence: number; forced: boolean }> }>();
+const runMetadataRequests = new Map<string, Promise<ComfyParseResult>>();
+
+export function ensureComfyRunMetadata(content: string, isCurrent: () => boolean, parse = comfyApi.parse) {
+  const graph = parseComfyWorkflow(content);
+  if (!graph.drawable || !graph.nodes.length) return;
+  const complete = () => {
+    const metadata = Object.values(comfyMetadataFor(content) ?? {});
+    return metadata.length > 0 && metadata.every(meta => !meta.incomplete);
+  };
+  if (complete()) return;
+  const scope = comfyMetadataScope();
+  const key = JSON.stringify([scope, content]);
+  let request = runMetadataRequests.get(key);
+  if (!request) {
+    request = parse(content, [], true).finally(() => { runMetadataRequests.delete(key); });
+    runMetadataRequests.set(key, request);
+  }
+  return request.then(result => {
+    if (!isCurrent() || scope !== comfyMetadataScope()) throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
+    const metadata = Object.values(result.node_metadata ?? {});
+    if (!metadata.length || metadata.some(meta => meta.incomplete)) throw new Error(t('현재 노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 실행하세요'));
+  });
+}
 const RUN_POLL_MS = 1500; // /run_status 폴링 간격
 const RUN_POLL_NET_TOLERANCE = 40; // 상태 폴링의 '일시적' 네트워크 실패 관용 횟수(잡은 서버에서 계속 진행)
 
 // 실행 시 연결된 레퍼런스를 타입별로 실어 보내는 미디어 항목(순서 = 슬롯 채움 순서).
 export interface ComfyRunMedia extends AssetReferenceIdentity {
-  type: "image" | "video";
+  target?: { node_id: string; field: string; group?: never } | { node_id: string; group: string; field?: never };
+  comfySourceIndex?: number;
+  type: "image" | "video" | "audio";
   name: string;
   blob: Blob;
   source_url?: string;
@@ -56,9 +94,13 @@ export interface ComfyParamCandidate {
 }
 
 export interface ComfyParseResult {
+  node_metadata?: ComfyMetadata;
+  metadata_checked_at?: number | null;
+  display_metadata?: ComfyDisplayMetadata;
   slots: {
     image_slots: { node_id: string; title: string; class_type: string; field: string; current: unknown }[];
     video_slots: { node_id: string; title: string; class_type: string; field: string; current: unknown; mode: string }[];
+    audio_slots?: { node_id: string; title: string; class_type: string; field: string; current: unknown }[];
     unknown_video_like: { node_id: string; class_type: string; inputs: string[] }[];
     node_count: number;
     params: { node_id: string; title: string; fields: unknown[] }[];
@@ -81,7 +123,7 @@ export interface ComfyRunResult {
 // Comfy 출력 → '내 작업' 저장 요청/응답.
 export interface ComfySaveRef extends AssetReferenceIdentity {
   url: string;
-  type: "image" | "video";
+  type: "image" | "video" | "audio";
   source_gen_id?: string | null;
   name?: string | null;
   source_url?: string | null;
@@ -95,6 +137,7 @@ export interface ComfySavePayload {
   inputs?: ComfySaveRef[]; // 연결된 입력 레퍼런스(계보)
   project_id?: string | null;
   folder_path?: string | null;
+  tags?: string[];
   elapsed_seconds?: number | null; // 실행 누른→결과 나온 소요시간(초). PM 메트릭용.
 }
 export interface ComfySaveResult {
@@ -161,6 +204,8 @@ async function waitForRun(jobId: string, isCurrent?: () => boolean): Promise<Com
 }
 
 export const comfyApi = {
+  usageRefresh: (generationId: string) => jsonFetch<{ comfy_run: ComfyRunRecord | null; next_refresh_in: number | null }>(
+    `/api/comfy/generations/${encodeURIComponent(generationId)}/usage-refresh`, { method: "POST" }),
   resolveCanvasRuns: (attemptIds: string[]) => jsonFetch<ComfyCanvasResolveResponse>("/api/comfy/canvas-runs/resolve", {
     method: "POST", body: jsonBody({ attempt_ids: attemptIds }), headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
   }),
@@ -175,14 +220,52 @@ export const comfyApi = {
     return origin;
   },
   settings: () => jsonFetch<ComfySettings>("/api/comfy/settings"),
-  setSettings: (patch: Partial<Omit<ComfySettings, "has_api_key" | "team_key">>) =>
-    jsonFetch<ComfySettings>("/api/comfy/settings", { method: "PUT", body: jsonBody(patch) }),
+  setSettings: async (patch: Partial<Omit<ComfySettings, "has_api_key" | "team_key">>) => {
+    const result = await jsonFetch<ComfySettings>("/api/comfy/settings", { method: "PUT", body: jsonBody(patch) });
+    invalidateComfyMetadata(); return result;
+  },
   health: () => jsonFetch<{ alive: boolean; target: string }>("/api/comfy/health"),
-  parse: (content: string, exposed?: string[]) =>
-    jsonFetch<ComfyParseResult>("/api/comfy/parse", {
-      method: "POST",
-      body: jsonBody({ content, exposed: exposed ?? [] }),
-    }),
+  parse: async (content: string, exposed?: string[], forceRefresh = false) => {
+    const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
+    const scope = comfyMetadataScope();
+    const key = JSON.stringify([scope, content]);
+    const sequence = ++parseSequence;
+    const order = parseRequests.get(key) ?? { pending: 0, classes: new Map() };
+    if (!order.pending) for (const stamp of order.classes.values()) stamp.forced = false;
+    order.pending++; parseRequests.set(key, order);
+    try {
+      const result = await jsonFetch<ComfyParseResult>("/api/comfy/parse", {
+        method: "POST", body: jsonBody({ content, exposed: exposed ?? [], force_refresh: forceRefresh }),
+      });
+      if (scope !== comfyMetadataScope() || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken())
+        throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
+      const checked = typeof result.metadata_checked_at === 'number' && Number.isFinite(result.metadata_checked_at) ? result.metadata_checked_at : null;
+      const accepted = new Set<string>();
+      const metadata = { ...comfyMetadataFor(content) };
+      const names = new Set([...parseComfyWorkflow(content).nodes.map(node => node.classType), ...Object.keys(result.node_metadata ?? {}), ...Object.keys(result.display_metadata?.metadata ?? {})]);
+      for (const name of names) {
+        const previous = order.classes.get(name);
+        if (previous) {
+          const comparison = checked !== null && previous.checked !== null ? checked - previous.checked
+            : Number(forceRefresh) - Number(previous.forced);
+          if (comparison < 0 || comparison === 0 && sequence < previous.sequence) continue;
+        }
+        order.classes.set(name, { checked: checked ?? previous?.checked ?? null, sequence, forced: forceRefresh });
+        accepted.add(name);
+        const meta = Object.getOwnPropertyDescriptor(result.node_metadata ?? {}, name)?.value;
+        if (meta) Object.defineProperty(metadata, name, { value: meta, enumerable: true, configurable: true, writable: true });
+        else delete metadata[name];
+      }
+      if (accepted.size) cacheComfyMetadata(content, metadata);
+      cacheComfyDisplayMetadata(content, result, accepted);
+      return result;
+    } finally {
+      order.pending--;
+      if (parseRequests.size > 64) for (const [oldKey, request] of parseRequests) {
+        if (!request.pending) { parseRequests.delete(oldKey); break; }
+      }
+    }
+  },
   // Comfy 출력(이미지/영상)을 라이브러리 generation 으로 저장 → '내 작업'에 편입. 텍스트는 서버가 제외.
   saveToLibrary: (payload: ComfySavePayload) =>
     jsonFetch<ComfySaveResult>("/api/comfy/save-to-library", { method: "POST", body: jsonBody(payload) }),
@@ -207,13 +290,36 @@ export const comfyApi = {
     media?: ComfyRunMedia[],
     projectId?: string,
     canvas?: ComfyCanvasSubmission,
+    inputBindingVersion?: 1 | 2,
+    context?: ComfyRunContext,
   ): Promise<ComfyRunResult> => {
+    if (inputBindingVersion !== undefined && inputBindingVersion !== 1 && inputBindingVersion !== 2)
+      throw new Error("지원하지 않는 Comfy 입력 버전입니다");
+    const bound = (inputBindingVersion === 1 || inputBindingVersion === 2) || !!media?.some(item => item.target);
+    if (bound && !hubHasFeature(COMFY_INPUT_BINDING_FEATURE))
+      throw new Error("이 허브는 Comfy 목적 칸 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
+    if (context?.destination && !hubHasFeature(COMFY_SET_DESTINATION_FEATURE))
+      throw new Error("이 허브는 Comfy SET 목적지를 지원하지 않습니다 — 허브를 업데이트하세요");
+    if (bound && comfyNeedsDynamicInputs(content, paramValues ?? {}, media ?? []) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
+      throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
     const fd = new FormData();
+    if (bound) fd.append("input_binding_version", "1");
     fd.append("content", content);
     fd.append("param_values", JSON.stringify(paramValues ?? {}));
+    if (context) {
+      fd.append("workspace", JSON.stringify(context.workspace));
+      fd.append("comfy_edited_keys", JSON.stringify(context.editedKeys));
+      if (context.destination) {
+        fd.append("folder_path", context.destination.folder_path ?? "");
+        fd.append("tags", JSON.stringify(context.destination.tags));
+        if (context.destination.project_from_set === false) fd.append("project_from_set", "false");
+      }
+    }
     fd.append("media_meta", JSON.stringify((media ?? []).map((m) => ({ type: m.type,
-      source_url: m.source_url, source_gen_id: m.source_gen_id, role: m.role, asset_content_id: m.asset_content_id }))));
-    if (projectId) fd.append("project_id", projectId);
+      source_url: m.source_url, source_gen_id: m.source_gen_id, role: m.role, asset_content_id: m.asset_content_id,
+      ...(m.target ? { target: m.target } : {}), ...(m.comfySourceIndex !== undefined ? { source_index: m.comfySourceIndex } : {}) }))));
+    const pid = context?.destination ? context.destination.project_id : projectId;
+    if (pid) fd.append("project_id", pid);
     if (canvas) {
       fd.append("canvas_run", JSON.stringify(canvas.canvas_run));
       fd.append("save_meta", JSON.stringify(canvas.save_meta));
@@ -224,10 +330,10 @@ export const comfyApi = {
     const retry = !!canvas || (hubHasFeature(REQUEST_RETRY_FEATURE) && typeof crypto?.randomUUID === "function");
     if (retry) fd.append("run_key", canvas?.canvas_run.attempt_id || crypto.randomUUID());
     const account = getAccountNamespace(), connection = getConnectionKey();
-    const isCurrent = () => account === getAccountNamespace() && connection === getConnectionKey() && (!canvas || canvas.isCurrent());
+    const isCurrent = () => account === getAccountNamespace() && connection === getConnectionKey() && (!canvas || canvas.isCurrent()) && (!context?.isCurrent || context.isCurrent());
     const headers = { ...authFormHeaders(), ...(retry ? { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() } : {}) };
     const send = async () => {
-      if (canvas && !isCurrent()) throw new DOMException("실행 대상이 변경되었습니다", "AbortError");
+      if ((canvas || context) && !isCurrent()) throw new DOMException("실행 대상이 변경되었습니다", "AbortError");
       const res = await fetch("/api/comfy/run", { method: "POST", body: fd, headers });
       if (!res.ok) await throwHttpError(res, "/api/comfy/run");
       return (await res.json()) as ComfyRunResult & { job_id?: string };

@@ -7,11 +7,14 @@ import type { SceneCard, SceneEdgeRole, ScenePortLane } from "../../../lib/scene
 import { cardBatch } from "../../../lib/scenes";
 import type { Generation, InfoTarget, PreviewTarget } from "../../../types";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../../lib/workspaceCommand";
-import { generationIssueFor, generationStatusLabelFor, generationStatusTitle } from "../../../lib/generationDisplay";
+import { generationIssueFor, generationStatusLabelFor, generationStatusTitle, isRecoveryRequired } from "../../../lib/generationDisplay";
 import { folderChipLabel } from "../../../lib/folderLabel";
 import { useT } from "../../../lib/i18n";
 import { HistoryBoardNode, type HistoryBoardNodeActions } from "../../history/HistoryBoardNode";
+import { RecoveryMemo } from "../../generation/RecoveryMemo";
 import { ImageOffIcon, StepIcon } from "../../common/ViewIcons";
+import { RefOverLine } from "../../common/RefOverLine";
+import type { RefCountItem } from "../../../lib/spotlightPromptConfig";
 import { LastViewedBadge } from "../LastViewedBadge";
 import { TagEditor } from "../../TagEditor";
 import higgsfieldLogo from "../../../assets/higgsfield-logo.svg";
@@ -86,6 +89,7 @@ type GenerationCardEditProps = GenerationCardView & {
   mode?: "edit";
   sel: boolean;
   selectedOnly: boolean; // 이 카드 '하나만' 선택됨 — Generate 툴바 노출 조건
+  refOver?: readonly RefCountItem[] | null; // 레퍼런스가 이어진 모델 노드의 한도를 넘었을 때만(SceneBoard 가 고른 카드 하나만 센다) — 막대 밑 한 줄
   laneDelta: (lane: ScenePortLane, card: SceneCard) => number; // 카드별 레인 목록·높이로 대칭 배치(SceneBoard 소유)
   hist: HistPass;
   actions: {
@@ -202,6 +206,22 @@ function GenerationCardBody({
               <div className="scene-card-genbody scene-gendeleted" title={t("삭제됨")} role="img" aria-label={t("삭제됨")}>
                 <ImageOffIcon />
               </div>
+            ) : g && isRecoveryRequired(g) ? (
+              // 제출 확인 필요 — 생성 중 로고·실패 ⚠ 대신 확인 쪽지(라이브러리 카드와 같은 조각, Jay 2026-11-26).
+              //  Hide failed 의 뜻은 그대로 — 실패로 끝난 것만 흐린다. 정보는 실패 칸처럼 휠클릭.
+              <div
+                className={"scene-card-genbody scene-genrecovery" + (String(g.status) === "failed" && hist.hideFailed ? " dimmed" : "")}
+                title={generationStatusTitle(g.status, g.error, g.execution_phase, g.provider_status, g.last_checked_at, g.next_check_at)}
+                onMouseDown={(e) => e.button === 1 && e.preventDefault()} // 휠클릭 자동스크롤 방지
+                onAuxClick={(e) => {
+                  if (e.button === 1 && hist.onInfo) {
+                    e.preventDefault();
+                    hist.onInfo({ kind: "generation", gen: g, x: e.clientX, y: e.clientY });
+                  }
+                }}
+              >
+                <RecoveryMemo gen={g} compact />
+              </div>
             ) : String(g?.status) === "failed" || String(g?.status) === "nsfw" || String(g?.status) === "error" ? (
               // 실패·NSFW 차단 — 라이브러리(My Work) 그리드와 동일한 경고 비주얼(빨강+⚠+라벨).
               //  생성 정보는 done 카드와 동일하게 '미들클릭'으로 연다(별도 ⓘ 배지 없음).
@@ -291,7 +311,7 @@ function GenerationCardBody({
 
 // 편집 형태에만 있는 조각 — 입력 단자·출력 포트·크기 손잡이·Generate 막대·태그 편집
 function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel: boolean; g: Generation | null; edit: GenerationCardEditProps }) {
-  const { laneDelta, selectedOnly, actions, tagEdit } = edit;
+  const { laneDelta, selectedOnly, refOver, actions, tagEdit } = edit;
   return (
     <>
       {/* 4 입력 단자 — 위=모델(주황)·중간=레퍼런스(파랑)·아래=텍스트(보라)·맨아래=세트(금색, Set 노드만).
@@ -378,6 +398,9 @@ function GenerationCardEditParts({ card, sel, g, edit }: { card: SceneCard; sel:
             </button>
           )}
         </div>
+      )}
+      {selectedOnly && sel && actions.showGenerateBar && refOver && (
+        <div className="scene-cardgen-over"><RefOverLine items={refOver} /></div>
       )}
       {g && tagEdit.active && (
         <div className="scene-tagpop" onMouseDown={(e) => e.stopPropagation()}>

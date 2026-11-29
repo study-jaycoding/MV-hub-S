@@ -138,7 +138,26 @@ function InfoIcon() {
   );
 }
 
-export function ResolveProjectBrowser({ project, dir }: { project: string; dir: string }) {
+function inheritedSetting<T extends Record<string, string> | string[]>(kind: string, project: string, formerNames: string[], fallback: T): { value: T; conflict: boolean } {
+  const load = (name: string) => {
+    const value = LS.loadJSON<T>(`${kind}.${name}`);
+    return value && (Array.isArray(fallback) ? Array.isArray(value) : typeof value === "object" && !Array.isArray(value)) ? value : null;
+  };
+  if (LS.get(`${kind}.${project}`, "") !== "") return { value: load(project) ?? fallback, conflict: false };
+  const values = formerNames.map(load).filter((value): value is T => value !== null);
+  const signature = (value: T) => JSON.stringify(Array.isArray(value) ? [...new Set(value)].sort()
+    : Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+  const conflict = values.some(value => signature(value) !== signature(values[0]));
+  return { value: conflict ? fallback : values[0] ?? fallback, conflict };
+}
+
+export function ResolveProjectBrowser({ project, dir, aliases }: { project: string; dir: string; aliases?: Readonly<Record<string, string>> }) {
+  const formerNamesKey = JSON.stringify(Object.keys(aliases || {}).filter(name => name !== project && aliases?.[name] === project).sort());
+  const formerNames = useMemo<string[]>(() => JSON.parse(formerNamesKey), [formerNamesKey]);
+  const colorSetting = () => inheritedSetting<Record<string, string>>("colors", project, formerNames, {});
+  const disabledSetting = () => inheritedSetting<string[]>("disabled", project, formerNames, []);
+  const [settingConflict, setSettingConflict] = useState(() => colorSetting().conflict || disabledSetting().conflict);
+  const editedSettings = useRef({ colors: false, disabled: false });
   const target = JSON.stringify([project, dir]);
   const targetRef = useRef(target);
   targetRef.current = target;
@@ -184,9 +203,9 @@ export function ResolveProjectBrowser({ project, dir }: { project: string; dir: 
   // 색은 에셋 카드와 같은 팔레트(ASSET_COLOR_BY_KEY), 저장은 라이브러리(Assets 프로젝트)별로 나눠 같은 이름이 섞이지 않게.
   // 이 컴포넌트는 project·dir 이 바뀌면 다시 붙으므로(AssetsView 의 key) 처음 값만 읽으면 된다.
   const [colorMarks, setColorMarks] = useState<Record<string, string>>(
-    () => LS.loadJSON<Record<string, string>>(`colors.${project}`) ?? {},
+    () => colorSetting().value,
   );
-  const [offKeys, setOffKeys] = useState<Set<string>>(() => LS.loadSet(`disabled.${project}`));
+  const [offKeys, setOffKeys] = useState<Set<string>>(() => new Set(disabledSetting().value));
   // 머리글 d·r·g·b = **거르기**(에셋 탭과 같은 뜻, Jay 2026-09-28) — 색 점은 그 색만 보기, 회색 점은 비활성 숨기기.
   // 색을 **입히는** 것은 고른 카드에 키(r·g·b·d)로 한다. 거르기는 에셋처럼 라이브러리와 무관하게 하나만 기억한다.
   const [activeColors, setActiveColors] = useState<Set<string>>(() => LS.loadSet("filterColors"));
@@ -218,16 +237,23 @@ export function ResolveProjectBrowser({ project, dir }: { project: string; dir: 
   //  이 창의 낡은 사본에 지워졌다(조작 규칙 48). 이 컴포넌트는 project 가 바뀌면 다시 붙는다 — ref 는 그 라이브러리의 것이다.
   const savedMarksRef = useRef(colorMarks);
   useEffect(() => {
-    if (savedMarksRef.current === colorMarks) return;
-    LS.setJSON(`colors.${project}`, mergeOwnChanges(LS.loadJSON<Record<string, string>>(`colors.${project}`) ?? {}, savedMarksRef.current, colorMarks));
+    if (!editedSettings.current.colors || savedMarksRef.current === colorMarks) return;
+    LS.setJSON(`colors.${project}`, mergeOwnChanges(inheritedSetting<Record<string, string>>("colors", project, formerNames, {}).value, savedMarksRef.current, colorMarks));
     savedMarksRef.current = colorMarks;
-  }, [colorMarks, project]);
+  }, [colorMarks, project, formerNames]);
   const savedOffRef = useRef(offKeys);
   useEffect(() => {
-    if (savedOffRef.current === offKeys) return;
-    LS.setSet(`disabled.${project}`, mergeOwnSetChanges(LS.loadSet(`disabled.${project}`), savedOffRef.current, offKeys));
+    if (!editedSettings.current.disabled || savedOffRef.current === offKeys) return;
+    LS.setSet(`disabled.${project}`, mergeOwnSetChanges(new Set(inheritedSetting<string[]>("disabled", project, formerNames, []).value), savedOffRef.current, offKeys));
     savedOffRef.current = offKeys;
-  }, [offKeys, project]);
+  }, [offKeys, project, formerNames]);
+  useEffect(() => {
+    const colors = inheritedSetting<Record<string, string>>("colors", project, formerNames, {});
+    const disabled = inheritedSetting<string[]>("disabled", project, formerNames, []);
+    if (!editedSettings.current.colors) { savedMarksRef.current = colors.value; setColorMarks(colors.value); }
+    if (!editedSettings.current.disabled) { const next = new Set(disabled.value); savedOffRef.current = next; setOffKeys(next); }
+    setSettingConflict(colors.conflict || disabled.conflict);
+  }, [project, formerNames]);
   useEffect(() => LS.setSet("filterColors", activeColors), [activeColors]);
   useEffect(() => LS.set("grayOn", grayOn ? "1" : "0"), [grayOn]);
 
@@ -240,6 +266,7 @@ export function ResolveProjectBrowser({ project, dir }: { project: string; dir: 
   // 색·비활성 적용 — 고른 것이 모두 같은 표시면 끄고(토글), 아니면 모두 켠다(에셋·생성물 카드와 같은 규칙).
   const applyColor = useCallback((keys: string[], hex: string) => {
     if (!keys.length) return;
+    editedSettings.current.colors = true;
     setColorMarks((prev) => {
       const next = { ...prev };
       const allSame = keys.every((key) => prev[key] === hex);
@@ -252,6 +279,7 @@ export function ResolveProjectBrowser({ project, dir }: { project: string; dir: 
   }, []);
   const applyOff = useCallback((keys: string[]) => {
     if (!keys.length) return;
+    editedSettings.current.disabled = true;
     setOffKeys((prev) => {
       const next = new Set(prev);
       const allOn = keys.every((key) => prev.has(key));
@@ -757,6 +785,8 @@ export function ResolveProjectBrowser({ project, dir }: { project: string; dir: 
           </div>
         )}
       </header>
+
+      {settingConflict && <div className="rp-note" role="status">이전 프로젝트의 표시 설정이 서로 달라 기본값을 사용합니다. 이전 설정은 보존됩니다.</div>}
 
       {loading ? (
         <div className="resolve-project-state">프로젝트를 확인하고 있습니다.</div>

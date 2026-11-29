@@ -96,6 +96,31 @@ afterEach(() => {
 });
 
 describe("슬롯에 쓰고 새로 고친 뒤 들인다", () => {
+  it.each(["matching", "mismatch", "missing"])("일지 재생 확정 뒤 기존 Undo 슬롯만 검사한다: %s", async kind => {
+    const first = await pageLoad();
+    if (kind !== "missing") {
+      first.persist.scheduleUndoCheckpoint("s1", history(), 1, OK);
+      await until(() => fake.puts.length === 1);
+    }
+    const second = await pageLoad([card("c1", 0)]);
+    const store = await import("../src/lib/sceneStore");
+    store.setSceneWriteGate(() => false);
+    store.setSceneOwnershipGate(() => true);
+    store.delaySceneStoreWritesForTest(5);
+    store.applySceneOp(all => {
+      all[BUCKET] = [{ ...all[BUCKET][0], cards: (kind === "mismatch" ? [card("c1", 100)] : AFTER) as SceneCard[] }];
+      return { write: true, value: null };
+    });
+    const journal = store.buildUnloadJournal("local")!;
+    await store.reloadSceneStoreForTest();
+    await store.initSceneStore(() => null, null, () => true);
+    expect(second.undo.loadSceneHistory("s1")).toBeUndefined();
+    expect((await store.adoptUnloadJournal(journal, () => true)).ok).toBe(true);
+    await second.boot.restoreUndoHistories();
+    expect(second.undo.loadSceneHistory("s1")).toEqual(kind === "matching" ? history() : undefined);
+    await store.reloadSceneStoreForTest();
+  });
+
   it("그 저장이 확정되면 자기 슬롯에 쓰고 포인터를 옮긴다 → 새로 고친 뒤 부팅 복원이 그 기록을 들인다", async () => {
     const first = await pageLoad();
     first.persist.scheduleUndoCheckpoint("s1", history(), 1, OK);

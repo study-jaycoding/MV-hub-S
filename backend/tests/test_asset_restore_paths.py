@@ -42,6 +42,32 @@ def set_state(conn, restore_id="restore-one", confirmed=()):
                  (asset_mounts.restore_key(), json.dumps({"id": restore_id, "confirmed": list(confirmed)})))
 
 
+def test_rename_inherits_only_same_path_current_restore_generation(restored, monkeypatch):
+    from app import repo
+    conn, base, path = restored
+    root = base / "assets"
+    root.mkdir()
+    set_state(conn, confirmed=[{"name": "Project", "path": str(root)}])
+    repo.update_project_identity("p", name="Renamed")
+    monkeypatch.setattr(assets, "_auto_project_mounts", lambda *a, **k: [
+        {"name": "Renamed", "path": str(root), "project_id": "p"}])
+    for name in ("Project", "Renamed"):
+        assert asset_mounts.normalized_path(assets._safe_project_dir(name, request())) == asset_mounts.normalized_path(root)
+    other = base / "other-path"
+    other.mkdir()
+    monkeypatch.setattr(assets, "_auto_project_mounts", lambda *a, **k: [
+        {"name": "Renamed", "path": str(other), "project_id": "p"}])
+    assert assets._safe_project_dir("Project", request()) is None
+    monkeypatch.setattr(assets, "_auto_project_mounts", lambda *a, **k: [
+        {"name": "Renamed", "path": str(root), "project_id": "p"}])
+    asset_mounts.save(path, [{"name": "Project", "path": str(base / "offline"), "owner": "user_a"}])
+    assert assets._safe_project_dir("Project", request()) is None
+    assert assets._safe_project_dir("Renamed", request()) is None
+    asset_mounts.save(path, [])
+    set_state(conn, restore_id="next-restore")
+    assert assets._safe_project_dir("Project", request()) is None
+
+
 def request():
     return Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": ("127.0.0.1", 5000)})
 
@@ -107,7 +133,8 @@ def test_pm_and_legacy_assets_root_can_be_explicitly_confirmed(restored, monkeyp
     assert asset_mounts.normalized_path(assets._safe_project_dir("PM", request())) == asset_mounts.normalized_path(external)
     assert not path.exists()
     confirm("Project", assets.ASSETS_ROOT / "Project")
-    assert assets._safe_project_dir("Project", request()) == assets.ASSETS_ROOT / "Project"
+    # DB에 알려진 프로젝트는 자동 마운트가 불일치하면 설치 폴더로 우회하지 않는다.
+    assert assets._safe_project_dir("Project", request()) is None
 
 
 @pytest.mark.parametrize("restore_id", [None, "older-restore"])

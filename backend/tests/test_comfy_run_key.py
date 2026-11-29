@@ -68,6 +68,20 @@ def test_same_key_same_content_returns_first_job_without_second_execution(admiss
     assert not any(upload.path.exists() for upload in admission.staged[1])  # 그 임시 파일도 정리
 
 
+def test_set_destination_validation_and_request_conflict(admission):
+    args = dict(request=Request({"type": "http", "headers": []}),
+                content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                param_values="{}", media_meta="[]", media=[], run_key=KEY,
+                folder_path=" shots\\one// ", tags='["A", "a", " B "]')
+    first = comfy.run(**args)
+    assert comfy.run(**{**args, "folder_path": "shots/one", "tags": '["A","B"]'}) == first
+    for change in ({"folder_path": "shots/two"}, {"tags": '["C"]'}, {"project_from_set": "false"}):
+        with pytest.raises(HTTPException) as error:
+            comfy.run(**{**args, **change})
+        assert error.value.status_code == 409
+    assert len(admission.starts) == 1
+
+
 def test_same_key_with_same_size_but_different_bytes_is_rejected(admission):
     run(media=[("a.png", b"AAAA")])
     with pytest.raises(HTTPException) as error:

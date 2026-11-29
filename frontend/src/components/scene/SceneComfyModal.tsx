@@ -6,6 +6,8 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useRef, useState } from "react";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import type { SceneComfyCfg } from "../../lib/scenes";
+import { comfyEditableValue } from "../../lib/comfyWorkflow";
+import { cacheComfyDisplayMetadata, comfyDisplayNotice } from '../../lib/comfyDisplayMetadata';
 
 export function SceneComfyModal({
   initial,
@@ -26,6 +28,7 @@ export function SceneComfyModal({
   const [exposed, setExposed] = useState<Set<string>>(new Set(initial?.paramExposed || []));
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [metadataNotice, setMetadataNotice] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   useEscapeClose(onClose); // 떠 있는 동안 뒤 보드의 단축키도 쉰다(lib/keyGate)
@@ -60,6 +63,8 @@ export function SceneComfyModal({
       const res = await comfyApi.parse(text, exposedList);
       if (seq < loads.applied) return;
       loads.applied = seq;
+      cacheComfyDisplayMetadata(text, res);
+      setMetadataNotice(comfyDisplayNotice(text));
       if (seq === loads.next) setError(null); // 더 나중에 시작한 것이 실패해 띄운 오류는 두고, 앞선 것의 오류만 지운다
       // 내용·후보·노출 선택은 받아들이는 이 자리에서 **같이** 바꾼다 — 실패하면 앞의 묶음이 그대로 남는다. 전엔 파싱 전에 노출 선택을 비우고
       //  실패 때 후보를 비워, 잘못된 파일을 한 번 놓았다가 저장하면 앞 워크플로의 파라미터 설정이 지워진 채 저장됐다(Codex 코드 리뷰).
@@ -114,21 +119,13 @@ export function SceneComfyModal({
   }
 
   function save() {
-    // 노출 선택 순서를 유지. 값의 출처:
-    //  · 같은 워크플로우(내용 동일)면 카드에서 사용자가 바꾼 값(initial.paramValues)을 우선한다.
-    //  · 다른 워크플로우를 새로 불러왔으면 그 워크플로우의 기본값(candidates)에서 새로 채운다(옛 값 잔존 금지).
+    // 같은 워크플로의 비노출 수동값도 보존한다. 명령 입구가 저장 순간의 최신 값과 다시 대조한다.
     const byKey = new Map<string, ComfyParamCandidate>(
       candidates.map((c) => [`${c.node_id}|${c.field}`, c]),
     );
     const paramExposed = [...exposed].filter((key) => { const c = byKey.get(key); return !c || !inexact(c); }); // 전에 노출해 둔 것도 뺀다
     const sameWorkflow = content === (initial?.content || "");
-    const values: Record<string, string | number | boolean> = {};
-    for (const key of paramExposed) {
-      const prior = sameWorkflow ? initial?.paramValues?.[key] : undefined;
-      const c = byKey.get(key);
-      if (prior !== undefined) values[key] = prior;
-      else if (c) values[key] = c.value;
-    }
+    const values = sameWorkflow ? Object.fromEntries(Object.entries(initial?.paramValues ?? {}).filter(([, value]) => comfyEditableValue(value))) : {};
     // 노출 파라미터 메타 스냅샷(카드 인라인 컨트롤 렌더용) — 노출 순서 유지.
     const params = paramExposed
       .map((key) => byKey.get(key))
@@ -209,6 +206,7 @@ export function SceneComfyModal({
 
           {loading && <div className="scene-comfy-msg">불러오는 중…</div>}
           {error && <div className="scene-comfy-msg err">{error}</div>}
+          {metadataNotice && <div className="scene-comfy-msg" role="status">{metadataNotice}</div>}
 
           {/* 파라미터 노출 체크리스트 */}
           {parsed && !loading && (
@@ -224,7 +222,7 @@ export function SceneComfyModal({
                       const key = `${c.node_id}|${c.field}`;
                       const tooBig = inexact(c);
                       return (
-                        <label key={key} className="scene-comfy-item" title={tooBig ? "너무 큰 정수라 조절 칸으로 낼 수 없습니다 — 워크플로에 적힌 값 그대로 실행됩니다" : undefined}>
+                        <label key={key} className="scene-comfy-item" title={tooBig ? "너무 큰 정수라 파라미터 보기에 낼 수 없습니다 — 워크플로에 적힌 값 그대로 실행됩니다" : undefined}>
                           <input type="checkbox" checked={!tooBig && exposed.has(key)} disabled={tooBig} onChange={() => toggle(key)} />
                           <span className="scene-comfy-item-label">{c.label}</span>
                           {c.curated && <span className="scene-comfy-badge">추천</span>}

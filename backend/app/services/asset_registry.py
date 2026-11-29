@@ -400,6 +400,16 @@ def read_result(path: Path) -> tuple[Optional[dict[str, Any]], list[registry.Reg
     return end, files, pending
 
 
+def _crash_reason(err_path: Path) -> str:
+    """죽은 자식의 stderr 마지막 줄 → ' — PermissionError [WinError 5]'. 경로·OS 문구(로캘 인코딩)는 빼고 오류 종류·번호만."""
+    with contextlib.suppress(OSError):
+        lines = err_path.read_bytes()[-4096:].decode("utf-8", "replace").strip().splitlines()
+        m = re.match(r"([A-Za-z_][\w.]*)(?::.*?(\[(?:WinError|Errno) \d+\]))?", lines[-1]) if lines else None
+        if m:
+            return " — " + " ".join(filter(None, m.groups()))
+    return ""
+
+
 async def _kill(proc: subprocess.Popen) -> None:
     """자식을 끝낸다 — taskkill /T /F(worker_backup 과 같은 방식). 실패하면 proc.kill 로 한 번 더."""
     if proc.poll() is not None:
@@ -561,7 +571,7 @@ class AssetRegistryController:
     def _clear_leftovers() -> None:
         """강제 종료가 남긴 작업 파일(경로 목록)을 치운다 — 자식이 없을 때만 부른다. 아직 멈추는 중인 옛 자식이 쥔 것은 다음에."""
         work = DATA_DIR / "asset_registry"
-        for leftover in [*work.glob("job-*.json"), *work.glob("out-*.jsonl")]:
+        for leftover in [*work.glob("job-*.json"), *work.glob("out-*.jsonl"), *work.glob("err-*.txt")]:
             with contextlib.suppress(OSError):
                 leftover.unlink()
 
@@ -818,19 +828,20 @@ class AssetRegistryController:
         work = DATA_DIR / "asset_registry"
         work.mkdir(parents=True, exist_ok=True)
         tag = uuid.uuid4().hex
-        job_path, out_path = work / f"job-{tag}.json", work / f"out-{tag}.jsonl"
+        job_path, out_path, err_path = work / f"job-{tag}.json", work / f"out-{tag}.jsonl", work / f"err-{tag}.txt"
         job = {**job, "out": str(out_path), "parent_pid": os.getpid()}  # 부모가 강제로 꺼지면 자식도 스스로 멈춘다
         note = ""
         try:
             job_path.write_bytes(json.dumps(job, ensure_ascii=False).encode("utf-8"))
             if self._halted():
                 return None, [], [], "stopping"
-            self._proc = subprocess.Popen(
-                [sys.executable, "-m", "app.services.asset_registry_scan", str(job_path)],
-                cwd=str(BACKEND_DIR),
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            with open(err_path, "wb") as err:  # 자식이 죽으면 까닭(마지막 줄)을 화면에 붙인다
+                self._proc = subprocess.Popen(
+                    [sys.executable, "-m", "app.services.asset_registry_scan", str(job_path)],
+                    cwd=str(BACKEND_DIR),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             limit = time.monotonic() + deadline_s + KILL_GRACE_S
             while self._proc.poll() is None:
                 if self._halted() or time.monotonic() > limit:
@@ -841,12 +852,12 @@ class AssetRegistryController:
             if self._halted():  # stop() 이 자식을 먼저 끝냈다 — 비정상 종료가 아니라 서버 종료다
                 return None, [], [], "stopping"
             if self._proc.returncode != 0:
-                return None, [], [], f"자식 비정상 종료({self._proc.returncode})"
+                return None, [], [], f"자식 비정상 종료({self._proc.returncode}){_crash_reason(err_path)}"
             end, files, pending = await asyncio.to_thread(reader, out_path)
             return end, files, pending, "" if end else "결과 없음"
         finally:
             self._proc = None
-            for path in (job_path, out_path):
+            for path in (job_path, out_path, err_path):
                 with contextlib.suppress(OSError):
                     path.unlink()
 

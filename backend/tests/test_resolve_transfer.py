@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app import db
@@ -25,12 +26,61 @@ def dv(base: str, seq: int, worker: str = "noname") -> str:
 
 class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        project = mock.patch.object(resolve_transfer.repo, "get_project", return_value=None)
+        self.project = project.start()
+        self.addCleanup(project.stop)
+        names = mock.patch("app.repo.projects.get_connection")
+        names.start().__enter__.return_value.execute.return_value = []
+        self.addCleanup(names.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.render = self.root / "Render"
         self.render.mkdir()
         self.media = self.root / "media"
         self.media.mkdir()
+
+    async def test_current_definition_enriches_new_load_pending_without_get_rewrite(self):
+        original = await self._transfer([self._generation(1, "ep001/c0010")], "rename")
+        path = Path(original["manifest_path"])
+        before = path.read_bytes()
+        self.project.return_value = {"name": "Current", "former_names": ["테스트 프로젝트"]}
+        with mock.patch.object(resolve_transfer.project_folders, "render_root_state", return_value={"render_path": str(self.render)}):
+            loaded = await resolve_transfer.load_manifest("p1", "rename")
+            pending = resolve_transfer.list_pending_manifests(["p1"])
+        for manifest in (loaded, pending[0]):
+            self.assertEqual((manifest["project_name"], manifest["project_former_names"]), ("Current", ["테스트 프로젝트"]))
+        self.assertEqual(path.read_bytes(), before)
+        await resolve_transfer.save_manifest(loaded)
+        self.assertEqual(json.loads(path.read_text("utf-8"))["project_former_names"], ["테스트 프로젝트"])
+        fresh = await self._transfer([self._generation(2, "ep001/c0010")], "current")
+        self.assertEqual(fresh["project_name"], "Current")
+        self.assertEqual(fresh["project_former_names"], ["테스트 프로젝트"])
+
+    def test_name_lookup_failure_is_not_missing_definition(self):
+        self.assertEqual(resolve_transfer.project_name_fields("p1", "Old"), {"project_name": "Old", "project_former_names": []})
+        self.project.side_effect = RuntimeError("database unavailable")
+        with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+            resolve_transfer.project_name_fields("p1", "Old")
+
+    def test_normalized_alias_collision_checks_archived_and_deleted_projects(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.row_factory = sqlite3.Row
+        conn.executescript("CREATE TABLE project(id TEXT, name TEXT, archived INT); CREATE TABLE project_name_alias(name TEXT, project_id TEXT);")
+        conn.executemany("INSERT INTO project VALUES(?,?,?)", [("p1", "Current", 0), ("archived", "Other_Name", 1)])
+        conn.executemany("INSERT INTO project_name_alias VALUES(?,?)", [("한글", "deleted-project"), ("OLD", "p1")])
+        self.project.return_value = {"name": "Current", "former_names": ["other/name", "한글", "Old", "Unused"]}
+        with mock.patch("app.repo.projects.get_connection", return_value=conn) as opened:
+            fields = resolve_transfer.project_name_fields("p1")
+        self.assertEqual(fields, {"project_name": "Current", "project_former_names": ["Old", "Unused"]})
+        opened.assert_called_once()
+        self.assertEqual(conn.execute("SELECT count(*) FROM project_name_alias").fetchone()[0], 2)
+
+    def test_collision_lookup_failure_does_not_fall_back_to_unchecked_aliases(self):
+        self.project.return_value = {"name": "Current", "former_names": ["Old"]}
+        with mock.patch("app.repo.projects.get_connection", side_effect=RuntimeError("lookup failed")):
+            with self.assertRaisesRegex(RuntimeError, "lookup failed"):
+                resolve_transfer.project_name_fields("p1", "Old")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -333,6 +383,9 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
             skipped=1,
             error_count=1,
             error="one failed",
+            error_code="project_bin_ambiguous",
+            warnings=["old bin remains"],
+            target_root="MV Hub/Old",
         )
         with (
             mock.patch.object(
@@ -349,7 +402,31 @@ class ResolveTransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(manifest["resolve_import"]["method"], "resolve_menu_script")
         self.assertEqual(manifest["resolve_import"]["status"], "partial")
+        self.assertEqual(manifest["resolve_import"]["error_code"], "project_bin_ambiguous")
+        self.assertEqual(manifest["resolve_import"]["warnings"], ["old bin remains"])
+        self.assertEqual(manifest["resolve_import"]["target_root"], "MV Hub/Old")
         save.assert_awaited_once_with(manifest)
+
+    def test_manual_result_warning_limits_reject_oversized_requests_before_saving(self):
+        app = FastAPI()
+        app.include_router(resolve_integration.router)
+        client = TestClient(app)
+        body = {"project_id": "p1", "transfer_id": "t1", "status": "complete",
+                "total": 1, "imported": 1, "skipped": 0, "error_count": 0}
+        for warnings, expected in ((None, 200), (["x" * 1000] * 20, 200), (["x"] * 21, 422), (["x" * 1001], 422)):
+            with self.subTest(count=len(warnings) if warnings else 0, expected=expected), \
+                    mock.patch.object(resolve_integration, "_require_local_resolve"), \
+                    mock.patch.object(resolve_integration, "load_manifest", new=mock.AsyncMock(return_value={})) as load, \
+                    mock.patch.object(resolve_integration, "save_manifest", new=mock.AsyncMock()) as save:
+                response = client.post("/api/resolve/transfers/manual-result", json={**body, **({"warnings": warnings} if warnings is not None else {})})
+                self.assertEqual(response.status_code, expected)
+                if expected == 422:
+                    self.assertEqual(response.json()["detail"][0]["loc"][:2], ["body", "warnings"])
+                    load.assert_not_awaited()
+                    save.assert_not_awaited()
+                else:
+                    self.assertEqual(response.json()["resolve_import"]["warnings"], warnings or [])
+                    save.assert_awaited_once()
 
     async def test_manual_importer_endpoint_works_without_browser_cookie_only_locally(self):
         from app import main as main_module

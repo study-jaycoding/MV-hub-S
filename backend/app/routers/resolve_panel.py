@@ -226,7 +226,7 @@ async def _operate(operation, body, request, ctx):
         if body and body.get("project_id"):
             await _project_read(request, body["project_id"])
             payload.update(body)
-            payload["project_name"] = await asyncio.to_thread(panel.project_name, ctx, body["project_id"])
+            payload.update(await asyncio.to_thread(panel.project_names, ctx, body["project_id"]))
         return await asyncio.to_thread(runner.run_resolve_panel_isolated, payload, before_start=before_read)
 
     ready = None
@@ -389,9 +389,7 @@ async def _operate(operation, body, request, ctx):
         if body.create_paths:
             payload.update(episode_path=body.episode_path, create_paths=body.create_paths, keep_current=body.keep_current)
 
-    payload["project_name"] = await asyncio.to_thread(panel.project_name, ctx, body.project_id)
-    if not payload["project_name"] and ready:
-        payload["project_name"] = ready["project_name"]
+    payload.update(await asyncio.to_thread(panel.project_names, ctx, body.project_id, ready["project_name"] if ready else ""))
     payload.update(_base_payload(operation, ctx))
     if operation in {"target", "stage", "unstage", "prestage", "rename", "save", "settle"} and body.expect_project:
         payload["expect_project"] = body.expect_project

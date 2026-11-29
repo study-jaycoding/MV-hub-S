@@ -113,7 +113,7 @@ function ScheduleRow({ status, onSaved }: { status: AssetRegistryStatus; onSaved
   );
 }
 
-const ROOT_UNREADABLE = "루트 폴더를 열 수 없음"; // 훑기 자식이 루트를 못 열 때 남기는 원인(asset_registry_scan)
+const ROOT_UNREADABLE = "루트 폴더를 열 수 없음"; // 훑기 자식이 루트를 못 열 때 남기는 원인의 머리(asset_registry_scan, 뒤에 ': 까닭(번호)'이 붙기도 한다)
 
 const STATE_LABEL: Record<string, string> = { ok: "완료", partial: "일부 대기", failed: "실패", aborted: "멈춤" };
 const STATE_TONE: Record<string, string> = { ok: " ok", partial: " wait", failed: " bad", aborted: " bad" };
@@ -242,8 +242,8 @@ export function AssetRegistryTab() {
   // 서버 훑기가 실패한 프로젝트 — 루트를 못 열었으면(서버 계정에 NAS 권한이 없을 때) 로컬로 바꾸라고 알린다.
   //  그 밖의 실패는 원인만 보인다(NAS 권한 탓이라고 단정하지 않는다, Codex).
   const failed = mode === "server" ? (status?.projects ?? []).filter((p) => p.state === "failed") : [];
-  const rootFail = failed.filter((p) => p.note === ROOT_UNREADABLE);
-  const otherFail = failed.filter((p) => p.note !== ROOT_UNREADABLE);
+  const rootFail = failed.filter((p) => (p.note ?? "").startsWith(ROOT_UNREADABLE));
+  const otherFail = failed.filter((p) => !(p.note ?? "").startsWith(ROOT_UNREADABLE));
   const names = (rows: AssetRegistryScanRow[], why: boolean) =>
     rows.map((p) => `${p.name || p.project_id}${why && p.note ? `(${p.note})` : ""}`).join(" · ");
   // 로컬인데 이 PC 가 도우미가 될 수 없다 — 이 PC 허브가 없거나(서버 화면을 원격으로 염) 공유 서버에 로그인하지 않은 앱(dev)
@@ -349,7 +349,7 @@ export function AssetRegistryTab() {
           </div>
           {rootFail.length > 0 && (
             <div className="admin-registry-warn">
-              <b>서버가 NAS 를 열지 못했습니다</b>({names(rootFail, false)} — {ROOT_UNREADABLE}). 서버 계정에 NAS 권한이
+              <b>서버가 NAS 를 열지 못했습니다</b>({names(rootFail, false)} — {[...new Set(rootFail.map((p) => p.note))].join(" · ")}). 서버 계정에 NAS 권한이
               없으면 <b>로컬 · 이 PC</b> 로 바꿔 이 PC 가 훑게 합니다.
             </div>
           )}
