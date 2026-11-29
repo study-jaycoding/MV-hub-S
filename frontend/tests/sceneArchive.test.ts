@@ -15,6 +15,9 @@ import {
   SCENE_ARCHIVE_FORMAT,
   exportSceneArchiveText,
   downloadNotebookArchive,
+  downloadStorageRecovery,
+  restoreArchiveText,
+  type RestoreRow,
   importSceneArchiveText,
   parseSceneArchive,
   mergeArchiveBucket,
@@ -28,6 +31,7 @@ import {
   sceneStoreConflicts,
   settleSceneStoreForTest,
   type LegacyMark,
+  dumpSceneStore,
 } from "../src/lib/sceneStore";
 import {
   createScene,
@@ -46,6 +50,83 @@ import {
 import { saveString } from "../src/lib/storage";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import type { ComfyCanvasRun } from "../src/lib/comfyRunState";
+import type { NotebookArchive } from "../src/lib/sceneNotebook";
+import * as sceneStore from "../src/lib/sceneStore";
+
+it.each([false, true])("all_archive_writers_gate_comfy: %s", async comfy => {
+  await initSceneStore(() => null, null, () => true);
+  const value: Scene = { ...mk("version"), cards: [{ id: "c", kind: comfy ? "comfy" : "text", x: 0, y: 0 }] };
+  const buckets = { [BUCKET]: [value] }, conflicts: [] = [];
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets, conflicts });
+  const all = await exportSceneArchiveText();
+  const notebook = { notebookId: "book", scenes: buckets, conflicts };
+  downloadNotebookArchive(notebook);
+  const beforeHub = download.mock.calls.at(-1)![1];
+  downloadStorageRecovery({ account: `acct:${ACCOUNT}`, baseFresh: true, canvases: [{ ...notebook, id: "old", createdAt: "now", fromGeneration: null, toGeneration: "g", controls: {} }], mirror: null, edits: [], cards: null });
+  const recovery = download.mock.calls.at(-1)![1];
+  const restored = restoreArchiveText(`acct:${ACCOUNT}`, [{ scene: value } as RestoreRow]);
+  for (const text of [all, beforeHub, recovery, restored]) {
+    expect(JSON.parse(text).schemaVersion).toBe(comfy ? 2 : 1);
+    expect(parseSceneArchive(text).buckets[BUCKET][0].cards[0].kind).toBe(comfy ? "comfy" : "text");
+  }
+});
+
+it.each(["other account", "mine", "theirs"])("conflict_only_comfy_requires_v2: %s", async where => {
+  await initSceneStore(() => null, null, () => true);
+  const value: Scene = { ...mk("c"), cards: [{ id: "c", kind: "comfy", x: 0, y: 0 }] };
+  const buckets = { [BUCKET]: [mk("plain")], ...(where === "other account" ? { [bucketOf("other")]: [value] } : {}) };
+  const conflicts = where === "other account" ? [] : [{ bucket: BUCKET, sceneId: "c", mine: where === "mine" ? value : null, theirs: where === "theirs" ? value : null }];
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets, conflicts });
+  expect(JSON.parse(await exportSceneArchiveText()).schemaVersion).toBe(2);
+  const notebook = { notebookId: "book", scenes: buckets, conflicts };
+  downloadNotebookArchive(notebook);
+  expect(JSON.parse(download.mock.calls.at(-1)![1]).schemaVersion).toBe(2);
+  downloadStorageRecovery({ account: `acct:${ACCOUNT}`, baseFresh: true, canvases: [{ ...notebook, id: "old", createdAt: "now", fromGeneration: null, toGeneration: "g", controls: {} }], mirror: null, edits: [], cards: null });
+  expect(JSON.parse(download.mock.calls.at(-1)![1]).schemaVersion).toBe(2);
+});
+
+it.each([{}, null, { cards: null }, { cards: [null] }, { cards: [1] }])("damaged_scene_recovery_is_v2: %j", raw => {
+  const notebook = { notebookId: "book", scenes: { [BUCKET]: [raw] }, conflicts: [] } as unknown as NotebookArchive;
+  downloadNotebookArchive(notebook);
+  let text = download.mock.calls.at(-1)![1];
+  expect(JSON.parse(text)).toMatchObject({ schemaVersion: 2, buckets: { [BUCKET]: [raw] } });
+  downloadStorageRecovery({ account: `acct:${ACCOUNT}`, baseFresh: true, canvases: [{ ...notebook, id: "old", createdAt: "now", fromGeneration: null, toGeneration: "g", controls: {} }], mirror: null, edits: [], cards: null });
+  text = download.mock.calls.at(-1)![1];
+  expect(JSON.parse(text)).toMatchObject({ schemaVersion: 2, buckets: { [BUCKET]: [raw] } });
+});
+
+it.each([
+  { scenes: null }, { scenes: [] }, { scenes: 3 }, { scenes: { broken: null } }, { scenes: { broken: {} } },
+  { conflicts: {} }, { conflicts: "broken" }, { conflicts: null }, { conflicts: [null] }, { conflicts: [3] },
+])("damaged_notebook_shape_still_downloads_as_v2: %j", changes => {
+  const notebook = { notebookId: "book", scenes: { [BUCKET]: [mk("plain")] }, conflicts: [], ...changes };
+  downloadNotebookArchive(notebook as unknown as NotebookArchive);
+  const file = JSON.parse(download.mock.calls.at(-1)![1]);
+  expect(file.schemaVersion).toBe(2);
+  expect(file.buckets).toEqual(notebook.scenes);
+  expect(file.conflicts).toEqual(notebook.conflicts ?? []);
+});
+
+it("archive_versions_keep_the_same_body_reader", () => {
+  const value: Scene = { ...mk("c"), cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content: "{}", inputBindingVersion: 2, inputRoles: { "1|text": "prompt" }, cutLinks: ["1|text"] } }],
+    edges: [{ id: "e", from: "c", to: "c", comfyInput: "1|text", comfySourceIndex: 0 }] };
+  const file = { format: SCENE_ARCHIVE_FORMAT, buckets: { [BUCKET]: [value] }, conflicts: [{ bucket: BUCKET, sceneId: "c", mine: value, theirs: value }] };
+  const read = (schemaVersion: number) => parseSceneArchive(JSON.stringify({ ...file, schemaVersion }));
+  for (const version of [-1, 0, 0.5, 1, 1.5, 2]) expect(read(version)).toEqual(read(1));
+  expect(read(2).buckets[BUCKET][0].cards[0].comfyCfg?.inputBindingVersion).toBe(2);
+  expect(read(2).buckets[BUCKET][0].edges).toEqual(value.edges);
+});
+
+it("future_archive_is_rejected_before_write", async () => {
+  await initSceneStore(() => null, null, () => true);
+  const before = await dumpSceneStore();
+  const file = { format: SCENE_ARCHIVE_FORMAT, schemaVersion: 3, buckets: { [BUCKET]: [mk("new")] }, conflicts: [] };
+  revive.mockClear();
+  await expect(importSceneArchiveText(JSON.stringify(file))).rejects.toThrow("업데이트");
+  expect(await dumpSceneStore()).toEqual(before);
+  expect(revive).not.toHaveBeenCalled();
+});
 
 it("가져오기·백업 복원·새 ID 사본은 실행 목록과 묶음 소유를 받지 않는다", async () => {
   const run: ComfyCanvasRun = { version: 1, attemptId: "a", runGroupId: "g", groupSeq: 1, copyIndex: 0, cardId: "c",

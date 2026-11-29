@@ -514,7 +514,7 @@ def test_unreadable_state_blocks_each_admission_gate_with_clear_message(isolated
         elif point == "begin":
             asyncio.run(gen_requests.begin_gen_request_submission("synthetic-rid", None, "synthetic-agent"))
         elif point.startswith("comfy"):
-            comfy.run(request=Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)}),
+            comfy.run(request=Request({"type": "http", "headers": [(b"x-mvhub-comfy-protocol", b"2")], "client": ("127.0.0.1", 1)}),
                       content='{"1":{"class_type":"SaveImage","inputs":{}}}',
                       param_values="{}", media_meta="[]", media=[])
         else:

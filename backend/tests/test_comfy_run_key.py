@@ -54,7 +54,7 @@ def admission(monkeypatch, tmp_path):
 
 
 def run(run_key=KEY, media=(), headers=()):
-    request = Request({"type": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in headers], "client": ("127.0.0.1", 1)})
+    request = Request({"type": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in (("X-MVHub-Comfy-Protocol", "2"), *headers)], "client": ("127.0.0.1", 1)})
     return comfy.run(request=request, content='{"1":{"class_type":"SaveImage","inputs":{}}}', param_values="{}",
                      media_meta="[]" if not media else '[{"type":"image"}]', media=list(media), run_key=run_key)
 
@@ -69,7 +69,7 @@ def test_same_key_same_content_returns_first_job_without_second_execution(admiss
 
 
 def test_set_destination_validation_and_request_conflict(admission):
-    args = dict(request=Request({"type": "http", "headers": []}),
+    args = dict(request=Request({"type": "http", "headers": [(b"x-mvhub-comfy-protocol", b"2")]}),
                 content='{"1":{"class_type":"SaveImage","inputs":{}}}',
                 param_values="{}", media_meta="[]", media=[], run_key=KEY,
                 folder_path=" shots\\one// ", tags='["A", "a", " B "]')

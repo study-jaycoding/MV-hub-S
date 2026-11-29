@@ -21,10 +21,24 @@ import {
   type SceneMigrationInfo,
   type SceneStoreDump,
 } from "./sceneStore";
-import { readStoredScene, listPersistedScenes, listPersistedSceneTexts, uid, variantIds, type Scene, type ScenesByProject } from "./scenes";
+import { readStoredScene, sceneExportVersion, listPersistedScenes, listPersistedSceneTexts, uid, variantIds, type Scene, type ScenesByProject } from "./scenes";
 
 export const SCENE_ARCHIVE_FORMAT = "mvhub-scenes-full";
-export const SCENE_ARCHIVE_VERSION = 1;
+export const SCENE_ARCHIVE_VERSION = 2;
+
+function archiveVersion(buckets: unknown, conflicts: unknown): 1 | 2 {
+  if (!isRecord(buckets) || !Array.isArray(conflicts)) return 2;
+  for (const scenes of Object.values(buckets)) {
+    if (!Array.isArray(scenes) || scenes.some(scene => sceneExportVersion(scene) === 2)) return 2;
+  }
+  for (const conflict of conflicts) {
+    if (!isRecord(conflict)) return 2;
+    for (const side of [conflict.mine, conflict.theirs]) {
+      if (side != null && sceneExportVersion(side) === 2) return 2;
+    }
+  }
+  return 1;
+}
 export interface StorageRecovery {
   account: string; baseFresh: boolean; canvases: RestoreArchive[]; mirror: MirrorRecovery | null;
   edits: ReturnType<typeof readEditRecoveryCandidates>;
@@ -83,16 +97,18 @@ export function downloadStorageRecovery(recovery: StorageRecovery) {
   for (const original of recovery.mirror?.originals ?? []) {
     buckets[own] = [...(buckets[own] ?? []), ...original.scenes.map((scene) => JSON.parse(scene.text) as Scene)];
   }
+  const conflicts = recovery.canvases.flatMap((archive) => archive.conflicts ?? []);
   downloadText("mvhub-storage-recovery.json", JSON.stringify({
-    format: SCENE_ARCHIVE_FORMAT, schemaVersion: SCENE_ARCHIVE_VERSION, exportedAt: new Date().toISOString(), buckets,
-    conflicts: recovery.canvases.flatMap((archive) => archive.conflicts ?? []), recovery,
+    format: SCENE_ARCHIVE_FORMAT, schemaVersion: recovery.canvases.some(archive => archiveVersion(archive.scenes, archive.conflicts === undefined ? [] : archive.conflicts) === 2)
+      ? 2 : archiveVersion(buckets, conflicts), exportedAt: new Date().toISOString(), buckets,
+    conflicts, recovery,
   }), "application/json");
 }
 
 /** 합류 때 한 번 보관한 원본. 현재 버킷을 섞지 않으며 기존 전체 가져오기가 읽는 형식이다. */
 export function downloadNotebookArchive(archive: NotebookArchive): void {
   downloadText("mvhub-canvas-before-hub.json", JSON.stringify({
-    format: SCENE_ARCHIVE_FORMAT, schemaVersion: SCENE_ARCHIVE_VERSION,
+    format: SCENE_ARCHIVE_FORMAT, schemaVersion: archiveVersion(archive.scenes, archive.conflicts === undefined ? [] : archive.conflicts),
     exportedAt: new Date().toISOString(), buckets: archive.scenes, conflicts: archive.conflicts ?? [],
   }), "application/json");
 }
@@ -103,7 +119,7 @@ export async function exportSceneArchiveText(): Promise<string> {
   const dump = await dumpSceneStore();
   return JSON.stringify({
     format: SCENE_ARCHIVE_FORMAT,
-    schemaVersion: SCENE_ARCHIVE_VERSION,
+    schemaVersion: archiveVersion(dump.buckets, dump.conflicts),
     exportedAt: new Date().toISOString(),
     // 옛 저장소에서 옮길 때의 진단 기록 — 파일만 받아도 그 PC 의 상태를 볼 수 있게 싣는다(가져올 때는 읽지 않는다).
     migration: await readSceneMigrationInfo(),
@@ -274,9 +290,10 @@ export function restoreArchiveRows(account: string, archives: RestoreArchive[], 
 
 /** 고른 행을 전체 가져오기 글로 — 지금 캔버스 버킷(`<계정>::_none`)에. 충돌 기록은 싣지 않는다(합류 때 일부러 뺀 충돌을 되살리지 않게). */
 export function restoreArchiveText(account: string, rows: RestoreRow[]): string {
+  const buckets = { [`${account}::_none`]: rows.map((row) => row.scene) };
   return JSON.stringify({
-    format: SCENE_ARCHIVE_FORMAT, schemaVersion: SCENE_ARCHIVE_VERSION, exportedAt: new Date().toISOString(),
-    buckets: { [`${account}::_none`]: rows.map((row) => row.scene) }, conflicts: [],
+    format: SCENE_ARCHIVE_FORMAT, schemaVersion: archiveVersion(buckets, []), exportedAt: new Date().toISOString(),
+    buckets, conflicts: [],
   });
 }
 

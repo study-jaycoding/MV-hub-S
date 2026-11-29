@@ -814,6 +814,12 @@ export const SCENE_EXPORT_FORMAT = "mv-scene";
 export const SCENE_EXPORT_VERSION = 1;
 export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 충분히 큰 상한
 
+// 복구 원문은 검증 때문에 잃지 않되, 판정할 수 없으면 옛 앱에서 열지 못하게 한다.
+export function sceneExportVersion(scene: unknown): 1 | 2 {
+  if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
+  return scene.cards.some(card => !isPlain(card) || card.kind === "comfy") ? 2 : 1;
+}
+
 const SCENE_CARD_KINDS: SceneCardKind[] = [
   "reference", "generation", "text", "set", "model", "list", "view", "output", "input", "head", "render",
   "comfy",
@@ -867,7 +873,7 @@ function serializeSceneText(scene: Scene): string {
     workspace: scene.workspace ?? scene.refWorkspaceHint,
   };
   return JSON.stringify(
-    { format: SCENE_EXPORT_FORMAT, version: SCENE_EXPORT_VERSION, savedAt: Date.now(), name: scene.name, scene: snapshot },
+    { format: SCENE_EXPORT_FORMAT, version: sceneExportVersion(scene), savedAt: Date.now(), name: scene.name, scene: snapshot },
     null,
     2,
   );
@@ -1090,7 +1096,7 @@ export function parseSceneImport(text: string): SceneSnapshot {
   }
   const o = obj as Record<string, unknown>;
   if (!o || o.format !== SCENE_EXPORT_FORMAT) throw new Error("MV 씬 파일이 아닙니다.");
-  if (o.version !== SCENE_EXPORT_VERSION) throw new Error(`지원하지 않는 씬 파일 버전입니다(v${String(o.version)}).`);
+  if (o.version !== 1 && o.version !== 2) throw new Error(`지원하지 않는 씬 파일 버전입니다(v${String(o.version)}).`);
   return readSceneBody(o.scene, typeof o.name === "string" && o.name ? o.name : "불러온 씬");
 }
 

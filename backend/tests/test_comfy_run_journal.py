@@ -56,7 +56,7 @@ def h(monkeypatch, tmp_path):
     repo.ensure_default_worker()
 
     def request(email=None):
-        req = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 10000)})
+        req = Request({"type": "http", "headers": [(b"x-mvhub-comfy-protocol", b"2")], "client": ("127.0.0.1", 10000)})
         req.state.account = {"email": email, "creator_uid": f"acct:{email}"} if email else None
         return req
 
@@ -630,6 +630,8 @@ def test_authenticated_loopback_owner_boundary_and_http_decode_control(h, monkey
 
     def request(method, path, who=None, body=None, content_type="application/json"):
         headers = {"Content-Type": content_type}
+        if method == "POST" and path == "/api/comfy/run":
+            headers["X-MVHub-Comfy-Protocol"] = "2"
         if who:
             headers["Authorization"] = "Bearer " + tokens[who]
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)

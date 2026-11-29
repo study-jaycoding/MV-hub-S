@@ -465,7 +465,7 @@ def test_http_contract_accepts_multipart_and_returns_fixed_receipt_shape(h):
     h.successful()
     attempt = descriptor()
     with TestClient(app) as client:
-        started = client.post("/api/comfy/run", data={"content": '{"1":{"class_type":"SaveImage","inputs":{}}}',
+        started = client.post("/api/comfy/run", headers={"X-MVHub-Comfy-Protocol": "2"}, data={"content": '{"1":{"class_type":"SaveImage","inputs":{}}}',
                               "canvas_run": json.dumps(attempt), "save_meta": '{"name":"HTTP"}'})
         assert started.status_code == 200, started.text
         h.drain()

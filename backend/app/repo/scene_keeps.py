@@ -56,7 +56,7 @@ def read_scene(text):
         raise ValueError('씬이 너무 큽니다')
     try:
         doc = json.loads(text)
-        if not isinstance(doc, dict) or doc.get('format') != 'mv-scene' or type(doc.get('version')) is not int or doc['version'] != 1:
+        if not isinstance(doc, dict) or doc.get('format') != 'mv-scene' or type(doc.get('version')) is not int or doc['version'] not in (1, 2):
             raise ValueError()
         scene = doc['scene']
         if not isinstance(scene, dict) or not isinstance(scene.get('cards'), list):

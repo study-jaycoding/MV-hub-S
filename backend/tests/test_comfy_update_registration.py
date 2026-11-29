@@ -46,7 +46,7 @@ def admission(monkeypatch, tmp_path):
 
 def request_run(**kwargs):
     return comfy.run(
-        request=Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)}),
+        request=Request({"type": "http", "headers": [(b"x-mvhub-comfy-protocol", b"2")], "client": ("127.0.0.1", 1)}),
         content=kwargs.get("content", '{"1":{"class_type":"SaveImage","inputs":{}}}'),
         param_values="{}", media_meta=kwargs.get("media_meta", "[]"), media=kwargs.get("media", []),
     )
