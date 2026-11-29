@@ -26,6 +26,40 @@ OTHER = "other@example.test"
 AUTHOR = "acct:" + OWNER
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_scene_versions_1_and_2(isolated_db, version):
+    data = envelope()
+    document = json.loads(data["scene_text"])
+    document["version"] = version
+    document["scene"]["cards"] = [{"id": "comfy", "kind": "comfy", "comfyCfg": {
+        "content": "{}", "inputBindingVersion": 2, "inputRoles": {"1|text": "prompt"}}}]
+    data["scene_text"] = json.dumps(document)
+    assert keeps.read_scene(data["scene_text"]) == document["scene"]
+    saved = keeps.save_keep(OWNER, body(data))
+    assert keeps.get_keep(OWNER, saved["id"])["scene_text"] == data["scene_text"]
+    assert data["v"] == 1
+
+
+@pytest.mark.parametrize("version", [True, False, 1.0, 2.0, 0, -1, 3, "1", None])
+def test_unknown_scene_version_has_no_write(isolated_db, version):
+    data = envelope()
+    document = json.loads(data["scene_text"])
+    document["version"] = version
+    data["scene_text"] = json.dumps(document)
+    with pytest.raises(ValueError, match="열 수 없는"):
+        keeps.save_keep(OWNER, body(data))
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM scene_keep").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_scene_version_size_limit_is_unchanged(version):
+    text = json.dumps({"format": "mv-scene", "version": version, "scene": {"cards": []}})
+    assert keeps.read_scene(text + " " * (keeps.SCENE_MAX - len(text))) == {"cards": []}
+    with pytest.raises(ValueError, match="너무 큽니다"):
+        keeps.read_scene(text + " " * (keeps.SCENE_MAX + 1 - len(text)))
+
+
 def scene(*ids):
     return json.dumps({"format": "mv-scene", "version": 1, "savedAt": 0,
                        "scene": {"name": "Scene", "cards": [{"id": "card", "genIds": list(ids)}],

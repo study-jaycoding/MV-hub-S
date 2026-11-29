@@ -133,6 +133,39 @@ describe("복원 id 대응", () => {
 });
 
 describe("고정 계정의 열기", () => {
+  it.each([1, 2])("v2_keep_roundtrips (reader v%i)", async version => {
+    const original = scene();
+    original.cards = [{ id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { content: "{}", inputBindingVersion: 2,
+      inputRoles: { "1|text": "prompt" }, cutLinks: ["1|text"] } }];
+    const captured = captureSceneKeep(original, "사본");
+    const file = JSON.parse(captured.scene_text);
+    expect(file.version).toBe(2);
+    vi.mocked(jsonFetch).mockResolvedValueOnce({ ...detail(), scene_text: JSON.stringify({ ...file, version }) })
+      .mockResolvedValueOnce({ id_map: {}, rejected: [], restored: 0 });
+    const importer = vi.fn((snap: SceneSnapshot) => ({ ...original, ...snap }));
+    await openSceneKeep({ id: "keep", scope, canWrite: () => true, importSnapshot: importer });
+    expect(importer.mock.calls[0][0].cards).toEqual(parseSceneImport(captured.scene_text).cards);
+  });
+
+  it("v2_keep_rejection_does_not_retry_as_v1", async () => {
+    const original = scene(); original.cards[0].kind = "comfy";
+    const captured = captureSceneKeep(original, "사본");
+    vi.mocked(jsonFetch).mockRejectedValueOnce(new HttpError(400, "이 앱에서 열 수 없는 보관본입니다"));
+    await expect(sceneKeepApi.save(scope, { ...captured, description: "", project_id: "", project_name: null })).rejects.toThrow();
+    expect(jsonFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(JSON.parse(String(vi.mocked(jsonFetch).mock.calls[0][1]?.body)).scene_text).version).toBe(2);
+  });
+
+  it("unreadable_keep_stops_before_restore", async () => {
+    const file = JSON.parse(detail().scene_text); file.version = 3;
+    vi.mocked(jsonFetch).mockResolvedValueOnce({ ...detail(), scene_text: JSON.stringify(file) });
+    const importer = vi.fn();
+    await expect(openSceneKeep({ id: "keep", scope, canWrite: () => true, importSnapshot: importer })).rejects.toThrow("열 수 없는");
+    expect(jsonFetch).toHaveBeenCalledTimes(1);
+    expect(confirmSceneWrite).not.toHaveBeenCalled();
+    expect(importer).not.toHaveBeenCalled();
+  });
+
   it.each([null, { id: null, name: null }])("표식 없는 상세 응답은 탭 표식 복원을 시도하지 않는다: %j", async workspace => {
     vi.mocked(jsonFetch).mockResolvedValueOnce({ ...detail(), workspace })
       .mockResolvedValueOnce({ id_map: {}, rejected: [], restored: 0 });

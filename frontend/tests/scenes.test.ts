@@ -18,8 +18,54 @@ import {
   readStoredScene, listPersistedScenes, mergeScenesFromBackup,
   SCENE_EXPORT_FORMAT,
   SCENE_EXPORT_VERSION,
+  sceneExportVersion,
   type Scene,
 } from "../src/lib/scenes";
+
+it.each([
+  undefined,
+  { content: "{}", paramValues: { "1|seed": 7 } },
+  { content: "{}", inputBindingVersion: 2 as const, inputRoles: { "1|text": "prompt" as const }, cutLinks: ["1|text"] },
+  { content: "{}", outputs: [{ kind: "text" as const, text: "result" }] },
+])("comfy_scene_exports_v2: %j", comfyCfg => {
+  const scene: Scene = { id: "s", name: "Comfy", created_at: 1, edges: [],
+    cards: [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg }] };
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene, scene.name)]) {
+    expect(JSON.parse(text).version).toBe(2);
+    expect(parseSceneImport(text).cards[0].kind).toBe("comfy");
+  }
+});
+
+it("non_comfy_scene_exports_v1", () => {
+  const scene: Scene = { id: "s", name: "Text", created_at: 1, edges: [], cards: [{ id: "t", kind: "text", x: 0, y: 0 }] };
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene, scene.name)]) {
+    expect(JSON.parse(text).version).toBe(1);
+    expect(parseSceneImport(text).cards[0].kind).toBe("text");
+  }
+  for (const raw of [null, [], {}, { cards: null }, { cards: [null] }, { cards: [1] }]) expect(sceneExportVersion(raw)).toBe(2);
+});
+
+it("accepts_only_versions_1_and_2", () => {
+  const file = { format: SCENE_EXPORT_FORMAT, scene: { name: "S", cards: [], edges: [] } };
+  for (const version of [1, 2]) expect(parseSceneImport(JSON.stringify({ ...file, version })).cards).toEqual([]);
+  for (const version of [null, true, false, "1", "2", 0, -1, 1.5, 3])
+    expect(() => parseSceneImport(JSON.stringify({ ...file, version }))).toThrow("지원하지 않는 씬 파일 버전");
+});
+
+it("legacy_v1_is_not_upgraded", () => {
+  const { card, ref, edges } = dynamicFixture();
+  for (const inputBindingVersion of [undefined, 1, 2] as const) {
+    const scene = { name: "S", cards: [{ ...card, comfyCfg: { ...card.comfyCfg, inputBindingVersion } }, ref], edges };
+    const read = (version: number) => parseSceneImport(JSON.stringify({ format: SCENE_EXPORT_FORMAT, version, scene }));
+    expect(read(1)).toEqual(read(2));
+    expect(read(1).cards[0].comfyCfg).toEqual(readStoredScene({ id: "s", created_at: 1, ...scene }).cards[0].comfyCfg);
+    if (inputBindingVersion !== undefined) expect(read(1).cards[0].comfyCfg?.inputBindingVersion).toBe(inputBindingVersion);
+    expect(read(1).edges).toEqual(edges);
+    expect(read(1).cards[0].comfyCfg?.inputRoles).toEqual(card.comfyCfg?.inputRoles);
+  }
+  const legacy = { name: "S", cards: [{ ...card, comfyCfg: { content: card.comfyCfg!.content } }], edges: [] };
+  expect(parseSceneImport(JSON.stringify({ format: SCENE_EXPORT_FORMAT, version: 1, scene: legacy })).cards[0].comfyCfg?.inputBindingVersion).toBeUndefined();
+});
 import { saveJSON, saveString } from "../src/lib/storage";
 import { settleSceneStoreForTest, writeScenesStore } from "../src/lib/sceneStore";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";

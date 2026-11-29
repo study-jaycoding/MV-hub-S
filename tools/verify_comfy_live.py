@@ -220,12 +220,15 @@ def _request(
     json_body: Any | None = None,
     body: bytes | None = None,
     content_type: str | None = None,
+    headers: dict[str, str] | None = None,
     timeout: float = 10.0,
 ) -> tuple[int, Any, bytes]:
     if json_body is not None:
         body = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
         content_type = "application/json"
     req = urllib.request.Request(url, data=body, method=method)
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
     if content_type:
         req.add_header("Content-Type", content_type)
     try:
@@ -295,6 +298,7 @@ def _start_run(base_url: str, force_fail: bool) -> str:
         f"{base_url}/api/comfy/run",
         body=body,
         content_type=content_type,
+        headers={"X-MVHub-Comfy-Protocol": "2"},
     )
     if status != 200 or not isinstance(payload, dict) or not payload.get("job_id"):
         raise LiveVerifyError(f"Comfy 실행 시작 실패: HTTP {status}, {payload}")

@@ -331,7 +331,7 @@ export const comfyApi = {
     if (retry) fd.append("run_key", canvas?.canvas_run.attempt_id || crypto.randomUUID());
     const account = getAccountNamespace(), connection = getConnectionKey();
     const isCurrent = () => account === getAccountNamespace() && connection === getConnectionKey() && (!canvas || canvas.isCurrent()) && (!context?.isCurrent || context.isCurrent());
-    const headers = { ...authFormHeaders(), ...(retry ? { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() } : {}) };
+    const headers = { ...authFormHeaders(), "X-MVHub-Comfy-Protocol": "2", ...(retry ? { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() } : {}) };
     const send = async () => {
       if ((canvas || context) && !isCurrent()) throw new DOMException("실행 대상이 변경되었습니다", "AbortError");
       const res = await fetch("/api/comfy/run", { method: "POST", body: fd, headers });

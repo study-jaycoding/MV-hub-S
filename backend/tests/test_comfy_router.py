@@ -25,6 +25,38 @@ import copy
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize("protocol", [None, "", "1", "3", "2.0", " 2"])
+def test_old_client_stops_before_run_start(h, monkeypatch, protocol):
+    from fastapi import HTTPException
+    headers = [] if protocol is None else [(b"x-mvhub-comfy-protocol", protocol.encode())]
+    request = Request({"type": "http", "headers": headers})
+    calls = {}
+    for name in ("_start_run", "_stage_media_uploads", "_create_run_job", "_comfy_request_scope"):
+        calls[name] = mock.Mock(side_effect=AssertionError(name))
+        monkeypatch.setattr(comfy, name, calls[name])
+    claim = mock.Mock(side_effect=AssertionError("claim"))
+    monkeypatch.setattr(comfy.canvas_runs, "claim", claim)
+    monkeypatch.setattr(comfy.comfy_run_keys, "claim", claim)
+    before = h.rows()
+    with pytest.raises(HTTPException) as error:
+        comfy.run(request=request, content='{"1":{"class_type":"SaveImage","inputs":{}}}',
+                  param_values="{}", media_meta="[]", media=[], run_key="invalid")
+    assert error.value.status_code == 409
+    assert "모든 MV Hub 앱 창을 새로 고친 뒤" in error.value.detail
+    for call in [*calls.values(), claim, *h.mocks.values()]:
+        call.assert_not_called()
+    assert comfy._RUN_JOBS == {} and h.starts == [] and h.rows() == before
+
+
+def test_current_client_preserves_run_contract(h):
+    h.successful()
+    job = h.start()
+    h.drain()
+    assert comfy.run_status(job, h.request())["outputs"]
+    assert len(h.rows()) == 1
+    h.mocks["submit"].assert_called_once()
+
+
 def test_h4_parse_remembers_display_only_and_refresh_bypasses_cache(h, monkeypatch):
     monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: {'comfy_target': 'local', 'comfy_url': 'http://h4.invalid'})
     info = {'Node': {'input': {'required': {'sampling': [['a', 'b'], {'default': 'PRIVATE_DEFAULT'}]}}, 'output': ['IMAGE'], 'output_name': ['picture']}}
@@ -1147,7 +1179,7 @@ class MediaStagingTests(unittest.TestCase):
                  mock.patch.object(comfy.threading.Thread, "start", side_effect=OSError("no thread")):
                 with self.assertRaises(comfy.HTTPException) as cm:
                     comfy.run(
-                        request=Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)}),
+                        request=Request({"type": "http", "headers": [(b"x-mvhub-comfy-protocol", b"2")], "client": ("127.0.0.1", 1)}),
                         content='{"1":{"class_type":"LoadImage","inputs":{}}}',
                         param_values="{}",
                         media_meta='[{"type":"image"}]',

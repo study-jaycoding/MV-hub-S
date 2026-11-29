@@ -2242,6 +2242,8 @@ def run(
     프론트는 /run_status?job_id= 를 폴링해 완료 시 기존과 동일한 {outputs, prompt_id} 를 받는다.
     멀티파트: content(워크플로우), param_values(JSON 플랫), media_meta(JSON [{type}]), media(파일들)),
     run_key(요청표 UUID — 응답을 잃고 다시 보내도 한 번만 실행, Jay 결정 2A. 없으면 옛 동작)."""
+    if request.headers.get("X-MVHub-Comfy-Protocol") != "2":
+        raise HTTPException(409, "모든 MV Hub 앱 창을 새로 고친 뒤 다시 실행해 주세요")
     if run_key:
         try:
             uuid.UUID(run_key)

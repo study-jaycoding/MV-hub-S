@@ -5,6 +5,39 @@ import { setHubFeatures } from "../src/lib/hubFeatures";
 
 afterEach(() => { vi.unstubAllGlobals(); setHubFeatures([]); });
 
+it("run_and_retry_send_protocol_2", async () => {
+  vi.useFakeTimers();
+  try {
+    setHubFeatures(["comfy_canvas_runs_v1"]);
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError("lost response"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ outputs: [], prompt_id: "p" })));
+    vi.stubGlobal("fetch", fetcher);
+    const canvas_run = { attempt_id: "attempt", run_group_id: "group", group_seq: 1, copy_index: 0,
+      scene_id: "s", card_id: "c", config_fp: "config", input_fp: "input" };
+    const pending = comfyApi.run("{}", { "1|text": "prompt" }, [], "project", { canvas_run, save_meta: {}, isCurrent: () => true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const first = fetcher.mock.calls[0][1], retry = fetcher.mock.calls[1][1];
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["/api/comfy/run", "/api/comfy/run"]);
+    for (const init of [first, retry]) expect(init.headers["X-MVHub-Comfy-Protocol"]).toBe("2");
+    expect(retry.headers).toBe(first.headers); expect(retry.body).toBe(first.body);
+    expect(first.body.get("run_key")).toBe(canvas_run.attempt_id);
+    expect(JSON.parse(first.body.get("canvas_run"))).toEqual(canvas_run);
+    expect(first.body.get("param_values")).toBe('{"1|text":"prompt"}');
+  } finally { vi.useRealTimers(); }
+});
+
+it("legacy_body_is_unchanged", async () => {
+  setHubFeatures([]);
+  const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ outputs: [], prompt_id: "p" })));
+  vi.stubGlobal("fetch", fetcher);
+  await comfyApi.run("{}", { seed: 7 }, [], "project");
+  const init = fetcher.mock.calls[0][1];
+  expect(init.headers["X-MVHub-Comfy-Protocol"]).toBe("2");
+  expect(Object.fromEntries(init.body.entries())).toEqual({ content: "{}", param_values: '{"seed":7}', media_meta: "[]", project_id: "project" });
+});
+
 it("blocks_set_without_destination_capability", async () => {
   const fetcher = vi.fn(async () => new Response(JSON.stringify({ outputs: [], prompt_id: "fake" })));
   vi.stubGlobal("fetch", fetcher);
