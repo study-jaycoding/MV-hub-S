@@ -431,6 +431,25 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain("이전 노드 정보");
 });
 
+it('H4 elapsed display age does not disable current inside cuts', async () => {
+  await mount(); enter();
+  await act(async () => { parses[0].resolve(result('current')); });
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301000);
+  act(() => changeScene({ ...initial, name: 'clock advanced' }));
+  key('y');
+  expect(inside()!.querySelector('.comfy-inside-viewport')!.classList.contains('cutting')).toBe(true);
+  expect(inside()!.textContent).not.toContain('현재 노드 정보가 필요합니다');
+});
+
+it('H4 aborted inside query does not mark the latest display response as memory', async () => {
+  await mount(); enter();
+  await act(async () => { parses[0].resolve(result('current')); });
+  key('u'); enter();
+  await act(async () => { parses[1].reject(new DOMException('superseded', 'AbortError')); });
+  expect(inside()!.textContent).toContain('current');
+  expect(inside()!.querySelector('.comfy-inside-notice')).toBeNull();
+});
+
 it("씬 전환·카드 삭제는 안쪽을 닫고 그 뒤 옛 메타는 새 화면에 나오지 않는다", async () => {
   await mount();
   enter();

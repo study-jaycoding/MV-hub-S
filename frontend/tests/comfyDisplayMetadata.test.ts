@@ -2,13 +2,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { comfyApi, ensureComfyRunMetadata, type ComfyParseResult } from '../src/lib/comfyApi';
 import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayNotice } from '../src/lib/comfyDisplayMetadata';
-import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, type ComfyMetadata } from '../src/lib/comfyWorkflow';
+import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, publicComfyConfig, type ComfyMetadata } from '../src/lib/comfyWorkflow';
+import { comfyMultimodalCandidates } from '../src/lib/sceneEdges';
+import { dynamicFixture } from './comfyDynamicFixture';
 
 const content = '{"1":{"class_type":"Node","inputs":{"sampling":"kept"}}}';
 const metadata: ComfyMetadata = { Node: { input_definitions: [{ field: 'sampling', type: 'COMBO', required: true, forceInput: false, widget: true, choices: ['a', 'b'] }], input_types: { sampling: 'COMBO' }, outputs: [{ index: 0, type: 'IMAGE', name: 'picture' }], api_node: null } };
 const parsed = (node_metadata: ComfyMetadata): ComfyParseResult => ({ node_metadata, node_count: 1, candidates: [],
   slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } });
-afterEach(() => { invalidateComfyMetadata(); vi.unstubAllGlobals(); });
+afterEach(() => { invalidateComfyMetadata(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('memory stays outside validation cache and scope changes hide it', () => {
   cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'memory', checked_at: 1234 } } } });
@@ -36,7 +38,9 @@ it('late parse cannot overwrite forced refresh in either cache', async () => {
     display_metadata: { scope: 'opaque', metadata: { ...metadata, Node: { ...metadata.Node, outputs: [{ index: 0, name, type: 'IMAGE' }] } }, sources: { Node: { source: 'cache', checked_at: Date.now() / 1000 } } },
   }), { headers: { 'Content-Type': 'application/json' } });
   replies[1](answer('new')); await refresh;
-  replies[0](answer('old')); await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+  replies[0](answer('old'));
+  // H4 h4-memory: response order protects caches without failing another same-scope caller.
+  expect((await first).node_metadata?.Node.outputs[0].name).toBe('new');
   expect(comfyMetadataFor(content)?.Node.outputs[0].name).toBe('new');
   expect(comfyDisplayFor(content)?.metadata.Node.outputs[0].name).toBe('new');
   const body = JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[1][1].body);
@@ -44,12 +48,43 @@ it('late parse cannot overwrite forced refresh in either cache', async () => {
 });
 
 it('a failed current query keeps display memory and expired cache is labelled previous', () => {
-  cacheComfyMetadata(content, metadata, Date.now() / 1000 - 301);
-  expect(comfyMetadataFor(content)).toBeUndefined();
+  cacheComfyMetadata(content, metadata);
+  expect(comfyMetadataFor(content)).toEqual(metadata); // H4 does not expire inspection evidence; only display age is labelled.
   cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'cache', checked_at: 1 } } } });
   cacheComfyDisplayMetadata(content, { node_metadata: { Node: { ...metadata.Node, incomplete: true } } });
   expect(comfyDisplayFor(content)?.metadata.Node.outputs[0].name).toBe('picture');
   expect(comfyDisplayNotice(content)).toContain('이전 노드 정보');
+});
+
+it('inspection roles and upload redaction survive 301 seconds without a refresh', () => {
+  const f = dynamicFixture();
+  const content = '{"9":{"class_type":"CustomUpload","inputs":{"file":"PRIVATE_UPLOAD.png"}}}';
+  const current: ComfyMetadata = { CustomUpload: { api_node: false, input_types: { file: 'COMBO' }, outputs: [],
+    input_definitions: [{ field: 'file', type: 'COMBO', upload: true, widget: true, forceInput: false, required: true }] } };
+  cacheComfyMetadata(content, current);
+  const cfg = f.card.comfyCfg!;
+  const candidates = comfyMultimodalCandidates(cfg), safe = publicComfyConfig({ content });
+  expect(candidates.some(item => item.key === '7|model.reference_images')).toBe(true);
+  expect(JSON.stringify(safe)).not.toContain('PRIVATE_UPLOAD');
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301000);
+  expect(comfyMetadataFor(content)).toBe(current);
+  expect(comfyMultimodalCandidates(cfg)).toEqual(candidates);
+  expect(publicComfyConfig({ content })).toEqual(safe);
+  const parse = vi.fn();
+  expect(ensureComfyRunMetadata(content, () => true, parse)).toBeUndefined();
+  expect(parse).not.toHaveBeenCalled();
+});
+
+it('concurrent execution refresh callers share one request and check their own current scope', async () => {
+  cacheComfyMetadata(content, { Node: { ...metadata.Node, incomplete: true } });
+  let finish!: (value: ComfyParseResult) => void;
+  const parse = vi.fn(() => new Promise<ComfyParseResult>(resolve => { finish = resolve; }));
+  const first = ensureComfyRunMetadata(content, () => true, parse);
+  const second = ensureComfyRunMetadata(content, () => false, parse);
+  const stopped = expect(second).rejects.toMatchObject({ name: 'AbortError' });
+  expect(parse).toHaveBeenCalledExactlyOnceWith(content, [], true);
+  cacheComfyMetadata(content, metadata); finish(parsed(metadata));
+  await first; await stopped;
 });
 
 it('a delayed UI callback cannot reapply a response already consumed by the API', () => {
@@ -95,4 +130,15 @@ it('execution discards a refreshed response after the scope has changed', async 
   const parse = vi.fn(async () => { invalidateComfyMetadata(); return parsed(metadata); });
   await expect(ensureComfyRunMetadata(content, () => true, parse)).rejects.toMatchObject({ name: 'AbortError' });
   expect(comfyMetadataFor(content)).toBeUndefined();
+});
+
+it('a parse response after a scope change still aborts without applying metadata', async () => {
+  let finish!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })));
+  const request = comfyApi.parse(content);
+  invalidateComfyMetadata();
+  finish(new Response(JSON.stringify(parsed(metadata)), { headers: { 'Content-Type': 'application/json' } }));
+  await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+  expect(comfyMetadataFor(content)).toBeUndefined();
+  expect(comfyDisplayFor(content)).toBeUndefined();
 });

@@ -1029,25 +1029,36 @@ def parse(req: ParseReq):
     pin = active_account.capture_account_pin()
     with active_account.pinned_account_scope(pin):
         path = get_db_path()
-        settings = _raw_settings(fetch_team=False)
-        target = comfy_client.make_target(settings)
+        scope, target = None, None
         try:
-            scope = comfy_display_metadata.scope_key(path, pin, settings, target, hub_id())
-        except (OSError, ValueError, sqlite3.DatabaseError):
-            scope = None  # 허브 신원을 못 확인하면 영속 기억은 쓰지 않는다.
-        sequence = comfy_display_metadata.begin_request(scope)
+            settings = _raw_settings(fetch_team=False)
+            target = comfy_client.make_target(settings)
+            if not shared_connection.is_shared_team_server():
+                scope = comfy_display_metadata.scope_key(path, pin, settings, target, hub_id())
+        except Exception:  # noqa: BLE001 — 연결 설정·허브 신원 실패는 기존처럼 목록 없이 진행한다.
+            pass
+        sequence = comfy_display_metadata.begin_request(scope) if scope else 0
         observation = {}
         metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()}, target=target,
                                    force_refresh=req.force_refresh, observation=observation)
         if scope:
-            latest_settings = _raw_settings(fetch_team=False)
-            latest_scope = comfy_display_metadata.scope_key(path, pin, latest_settings,
-                            comfy_client.make_target(latest_settings), hub_id())
-            if latest_scope != scope:
-                raise HTTPException(409, '노드 정보 대상이 변경되었습니다 — 다시 받아 주세요')
+            try:
+                latest_settings = _raw_settings(fetch_team=False)
+                latest_scope = comfy_display_metadata.scope_key(path, pin, latest_settings,
+                                comfy_client.make_target(latest_settings), hub_id())
+            except Exception:  # noqa: BLE001 — 기억 범위를 재확인할 수 없으면 기억만 생략한다.
+                scope = None
+            else:
+                if latest_scope != scope:
+                    raise HTTPException(409, '노드 정보 대상이 변경되었습니다 — 다시 받아 주세요')
         checked_at = observation.get('checked_at')
         try:
-            memory = comfy_display_metadata.remember(path, scope, sequence, metadata, checked_at) if scope else {}
+            memory = {}
+            if scope:
+                if any(not meta.get('incomplete') and 'input_definitions' in meta for meta in metadata.values()):
+                    memory = comfy_display_metadata.remember(path, scope, sequence, metadata, checked_at)
+                else:
+                    memory = comfy_display_metadata.recall(path, scope)
         except (OSError, ValueError, sqlite3.DatabaseError):
             memory = {}  # 표시 기억 실패가 파싱·실행 검사를 중단하지 않는다.
     display, sources = {}, {}

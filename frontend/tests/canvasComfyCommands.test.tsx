@@ -308,6 +308,34 @@ it("legacy_batch_workspace_notice_once", async () => {
     expect(settled).toHaveBeenCalledWith(id, copy, expect.objectContaining({ kind: "failed", error: expect.stringContaining("워크스페이스") }));
 });
 
+it('H4 batch 2 with incomplete metadata shares one forced refresh before both runs', async () => {
+  setHubFeatures([]);
+  const content = '{"1":{"class_type":"SaveImage","inputs":{}}}';
+  cacheComfyMetadata(content, { SaveImage: { api_node: false, input_types: {}, outputs: [], incomplete: true } });
+  const replies: ((response: Response) => void)[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(() => new Promise<Response>(resolve => replies.push(resolve)));
+  vi.stubGlobal('fetch', fetch);
+  apiRun.mockResolvedValue({ outputs: [], prompt_id: 'synthetic' });
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [{ id: 'comfy', kind: 'comfy', x: 0, y: 0,
+    batchCount: 2, comfyCfg: { content } }], edges: [] }} />));
+  let pending!: Promise<boolean>;
+  await act(async () => { pending = execution.runComfy('comfy'); });
+  expect(apiRun).not.toHaveBeenCalled();
+  const response = () => new Response(JSON.stringify({ candidates: [], node_count: 1,
+    node_metadata: { SaveImage: { api_node: false, input_types: {}, input_definitions: [], outputs: [] } },
+    slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] },
+  }), { headers: { 'Content-Type': 'application/json' } });
+  await act(async () => {
+    // If a regression sends two requests, release the second first to expose response-order failures.
+    for (const reply of [...replies].reverse()) reply(response());
+    await pending;
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(fetch.mock.calls[0][1].body as string).force_refresh).toBe(true);
+  expect(apiRun).toHaveBeenCalledTimes(2);
+  expect(readCards()[0].comfyCfg?.status).toBe('done');
+});
+
 it("set_connections_preserve_role_and_geometry", () => {
   const card: SceneCard = { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { inputBindingVersion: 2,
     content: '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}', inputRoles: { "1|image": "multimodal" } } };

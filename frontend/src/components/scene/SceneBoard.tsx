@@ -801,7 +801,7 @@ export function SceneBoard({
   const insideRequestRef = useRef(insideRequest);
   insideRequestRef.current = insideRequest;
   const insideSeq = useRef(0);
-  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; checkedAt: number; candidates: ComfyParamCandidate[] } | null>(null);
+  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[] } | null>(null);
   useEffect(() => {
     if (comfyInside && !insideCard) setComfyInside(null);
   }, [comfyInside, insideCard]);
@@ -813,13 +813,14 @@ export function SceneBoard({
     void (metadataRequests.current.get(request.content) ?? comfyApi.parse(request.content)).then((result) => {
       if (insideRequestRef.current === request && insideSeq.current === seq) {
         cacheComfyDisplayMetadata(request.content, result);
-        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, checkedAt: result.metadata_checked_at ?? Date.now() / 1000, candidates: result.candidates });
+        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
       }
-    }).catch(() => {
+    }).catch(error => {
+      if ((error as { name?: string } | null)?.name === 'AbortError') return;
       // 메타 조회가 실패해도 API JSON 그래프는 그대로 보이고, 점은 칸 이름 그대로 켤 수 있다.
       if (insideRequestRef.current === request && insideSeq.current === seq) {
         cacheComfyDisplayMetadata(request.content, { node_metadata: {} });
-        setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, checkedAt: 0, candidates: [] });
+        setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, candidates: [] });
       }
     });
     return () => { insideSeq.current += 1; };
@@ -4670,7 +4671,7 @@ export function SceneBoard({
         fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
         candidates={comfyDisplayFor(insideContent)?.candidates ?? (insideMeta?.request === insideRequest ? insideMeta.candidates : undefined)}
         metadata={comfyDisplayFor(insideContent)?.metadata ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
-        currentMetadata={comfyMetadataFor(insideContent) ?? (insideMeta?.request === insideRequest && Date.now() / 1000 - insideMeta.checkedAt < 300 ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
+        currentMetadata={comfyMetadataFor(insideContent) ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
         metadataNotice={comfyDisplayNotice(insideContent ?? '')}
         nodeMetadataNotice={classType => comfyDisplayNotice(insideContent!, classType)}
         drivenValues={insideDrivenValues}

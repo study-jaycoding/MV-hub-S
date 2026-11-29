@@ -25,7 +25,8 @@ export interface ComfyRunContext {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let parseSequence = 0;
-const parseRequests = new Map<string, { pending: number; applied: number }>();
+const parseRequests = new Map<string, { pending: number; applied: number; result?: ComfyParseResult }>();
+const runMetadataRequests = new Map<string, Promise<ComfyParseResult>>();
 
 export function ensureComfyRunMetadata(content: string, isCurrent: () => boolean, parse = comfyApi.parse) {
   const graph = parseComfyWorkflow(content);
@@ -36,7 +37,13 @@ export function ensureComfyRunMetadata(content: string, isCurrent: () => boolean
   };
   if (complete()) return;
   const scope = comfyMetadataScope();
-  return parse(content, [], true).then(() => {
+  const key = JSON.stringify([scope, content]);
+  let request = runMetadataRequests.get(key);
+  if (!request) {
+    request = parse(content, [], true).finally(() => { runMetadataRequests.delete(key); });
+    runMetadataRequests.set(key, request);
+  }
+  return request.then(() => {
     if (!isCurrent() || scope !== comfyMetadataScope()) throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
     if (!complete()) throw new Error(t('현재 노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 실행하세요'));
   });
@@ -222,16 +229,18 @@ export const comfyApi = {
     const scope = comfyMetadataScope();
     const key = JSON.stringify([scope, content]);
     const sequence = ++parseSequence;
-    const order = parseRequests.get(key) ?? { pending: 0, applied: 0 };
+    const order = parseRequests.get(key) ?? { pending: 0, applied: 0, result: undefined };
     order.pending++; parseRequests.set(key, order);
     try {
       const result = await jsonFetch<ComfyParseResult>("/api/comfy/parse", {
         method: "POST", body: jsonBody({ content, exposed: exposed ?? [], force_refresh: forceRefresh }),
       });
-      if (scope !== comfyMetadataScope() || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken()
-        || sequence < order.applied) throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
+      if (scope !== comfyMetadataScope() || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken())
+        throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
+      if (sequence < order.applied) return order.result!;
       order.applied = sequence;
-      cacheComfyMetadata(content, result.node_metadata ?? {}, result.metadata_checked_at ?? undefined);
+      order.result = result;
+      cacheComfyMetadata(content, result.node_metadata ?? {});
       cacheComfyDisplayMetadata(content, result);
       return result;
     } finally {

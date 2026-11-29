@@ -11,6 +11,7 @@ from ..db import get_connection
 PREFIX = 'comfy_display_metadata:'
 MAX_BYTES = 32 * 1024 * 1024
 _lock = threading.Lock()
+_sequence_lock = threading.Lock()
 _sequence = itertools.count(1)
 _applied: dict[tuple[str, str], int] = {}
 _SECRET = re.compile(r'(^|_)(api_key|token|password|secret|authorization|cookie|credentials?)(_|$)', re.I)
@@ -29,7 +30,7 @@ def scope_key(db_path, pin, settings, target, hub_key):
 
 
 def begin_request(scope):
-    with _lock:
+    with _sequence_lock:
         return next(_sequence)
 
 
@@ -57,8 +58,16 @@ def display_schema(meta):
             'outputs': [{key: output[key] for key in ('index', 'name', 'type')} for output in meta['outputs']]}
 
 
+def recall(db_path, scope):
+    with get_connection(db_path) as conn:
+        row = conn.execute('SELECT value FROM app_setting WHERE key=?', (PREFIX + scope,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+
 def remember(db_path, scope, sequence, metadata, checked_at):
     """One transaction merges classes; unchanged content does not rewrite its timestamp."""
+    if not any(not meta.get('incomplete') and 'input_definitions' in meta for meta in metadata.values()):
+        return recall(db_path, scope)
     with _lock, get_connection(db_path) as conn:
         conn.execute('BEGIN IMMEDIATE')
         row = conn.execute('SELECT value FROM app_setting WHERE key=?', (PREFIX + scope,)).fetchone()

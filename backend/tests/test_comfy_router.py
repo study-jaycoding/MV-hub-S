@@ -11,6 +11,7 @@ import io
 import threading
 import time
 import unittest
+import pytest
 from contextlib import nullcontext
 from fastapi import Request
 from pathlib import Path
@@ -88,6 +89,67 @@ def test_h4_changed_credential_during_query_discards_response(h, monkeypatch):
     with pytest.raises(HTTPException) as error:
         comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
     assert error.value.status_code == 409
+    with comfy.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM app_setting WHERE key GLOB 'comfy_display_metadata:*'").fetchone()[0] == 0
+
+
+def test_h4_offline_parse_recalls_without_a_write_lock(h, monkeypatch):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: {'comfy_target': 'local', 'comfy_url': 'http://h4.invalid'})
+    info = {'Node': {'input': {}, 'output': ['IMAGE']}}
+    get_info = mock.Mock(return_value=info)
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', get_info)
+    req = comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}')
+    expected = comfy.parse(req)['display_metadata']['metadata']
+    remember = mock.Mock(wraps=comfy.comfy_display_metadata.remember)
+    monkeypatch.setattr(comfy.comfy_display_metadata, 'remember', remember)
+    get_info.side_effect = OSError('synthetic offline')
+    assert comfy.parse(req)['display_metadata']['metadata'] == expected
+    remember.assert_not_called()
+
+
+@pytest.mark.parametrize('stage', ['settings', 'target', 'first_scope', 'latest_settings', 'latest_target', 'latest_scope'])
+def test_h4_memory_setup_failure_does_not_fail_workflow_parse(h, monkeypatch, stage):
+    settings = {'comfy_target': 'local', 'comfy_url': 'http://h4.invalid'}
+    raw = mock.Mock(return_value=settings)
+    target = mock.Mock(wraps=comfy.comfy_client.make_target)
+    scope = mock.Mock(wraps=comfy.comfy_display_metadata.scope_key)
+    if stage == 'settings':
+        raw.side_effect = OSError('synthetic settings failure')
+    elif stage == 'target':
+        target.side_effect = ValueError('synthetic target failure')
+    elif stage == 'first_scope':
+        scope.side_effect = OSError('synthetic scope failure')
+    elif stage == 'latest_settings':
+        raw.side_effect = [settings, OSError('synthetic settings failure')]
+    elif stage == 'latest_target':
+        target.side_effect = [comfy.comfy_client.make_target(settings), ValueError('synthetic target failure')]
+    else:
+        scope.side_effect = ['synthetic-scope', ValueError('synthetic scope failure')]
+    monkeypatch.setattr(comfy, '_raw_settings', raw)
+    monkeypatch.setattr(comfy.comfy_client, 'make_target', target)
+    monkeypatch.setattr(comfy.comfy_display_metadata, 'scope_key', scope)
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', lambda *args, **kwargs: {'Node': {'input': {}, 'output': []}})
+    remember = mock.Mock(wraps=comfy.comfy_display_metadata.remember)
+    monkeypatch.setattr(comfy.comfy_display_metadata, 'remember', remember)
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert result['node_count'] == 1
+    assert result['display_metadata']['scope'] == ''
+    remember.assert_not_called()
+
+
+def test_h4_shared_server_parse_never_reads_or_writes_private_memory(h, monkeypatch):
+    monkeypatch.delenv('CONTENT_HUB_NO_PROXY', raising=False)
+    monkeypatch.setattr(comfy.shared_connection, 'AUTH_ENABLED', True)
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: {'comfy_target': 'local', 'comfy_url': 'http://h4.invalid'})
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', lambda *args, **kwargs: {'Node': {'input': {}, 'output': []}})
+    remember, recall = mock.Mock(), mock.Mock()
+    monkeypatch.setattr(comfy.comfy_display_metadata, 'remember', remember)
+    monkeypatch.setattr(comfy.comfy_display_metadata, 'recall', recall)
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert result['node_count'] == 1
+    assert result['display_metadata']['scope'] == ''
+    remember.assert_not_called()
+    recall.assert_not_called()
     with comfy.get_connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM app_setting WHERE key GLOB 'comfy_display_metadata:*'").fetchone()[0] == 0
 

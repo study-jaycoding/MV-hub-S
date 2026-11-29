@@ -2,6 +2,7 @@
 import json
 import importlib
 import sqlite3
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -88,6 +89,32 @@ def test_concurrent_merge_and_capacity(db, monkeypatch):
     monkeypatch.setattr(memory, 'MAX_BYTES', 1)
     assert remember(db, metadata(), 'overflow') == {}
     assert len(remember(db, {}, 'parallel')) == 8
+
+
+def test_begin_request_does_not_wait_for_storage_lock():
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with memory._lock:
+            assert pool.submit(memory.begin_request, 'busy').result(timeout=1) > 0
+
+
+@pytest.mark.parametrize('meta', [{}, {'Node': {'incomplete': True}}])
+def test_no_complete_class_reads_memory_without_a_write_transaction(db, monkeypatch, meta):
+    expected = remember(db, metadata())
+    statements = []
+    get_connection = memory.get_connection
+
+    @contextmanager
+    def traced(path):
+        with get_connection(path) as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(memory, 'get_connection', traced)
+    assert remember(db, meta) == expected
+    assert not any(sql.startswith('BEGIN IMMEDIATE') for sql in statements)
 
 
 @pytest.mark.parametrize('profile', ['transfer', 'test'])
