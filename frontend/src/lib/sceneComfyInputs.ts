@@ -495,9 +495,10 @@ export function driveTextParams(
     const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
     const file = cfg?.inputBindingVersion === 2 ? comfyFileValues(parseComfyWorkflow(cfg.content || "")) : {};
     const out = Object.fromEntries(Object.entries(baseParams).filter(([key]) => !mediaKeys.has(key)));
-    for (const key of comfyTextKeys(cfg, metadata)) if (out[key] === undefined && file[key] !== undefined) out[key] = file[key];
+    const ports = comfyInputPorts(cfg, metadata).filter(item => item.type === "text" && item.enabled !== false);
+    for (const { key } of ports) if (out[key] === undefined && file[key] !== undefined) out[key] = file[key];
     const resolved = resolvePortEdges(map, edges, true, content => content === cfg?.content ? metadata ?? comfyMetadataFor(content) : comfyMetadataFor(content));
-    for (const port of comfyInputPorts(cfg, metadata).filter(item => item.type === "text" && item.enabled !== false)) {
+    for (const port of ports) {
       const link = resolved.find(edge => edge.to === cardId && edge.comfyInput === port.key);
       if (link) out[port.key] = boundTextOf(link.from, map, resolved, overlay) ?? "";
     }

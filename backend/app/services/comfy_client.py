@@ -197,7 +197,10 @@ def object_info_checked_at(target: dict, data: dict) -> float | None:
 
 
 def _read_object_info(target: dict, key: tuple) -> dict:
-    data = _ObservedObjectInfo(_get_json(target, '/object_info', timeout=30))
+    raw = _get_json(target, '/object_info', timeout=30)
+    if not isinstance(raw, dict):
+        raise ComfyError('ComfyUI 노드 정보 응답을 해석할 수 없습니다', cause_kind='body_shape')
+    data = _ObservedObjectInfo(raw)
     data.checked_at = time.time()
     with _object_info_guard:
         hit = _OBJECT_INFO_CACHE.get(key)

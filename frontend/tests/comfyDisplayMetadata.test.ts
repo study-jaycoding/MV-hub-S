@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { comfyApi, ensureComfyRunMetadata, type ComfyParseResult } from '../src/lib/comfyApi';
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayNotice } from '../src/lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice } from '../src/lib/comfyDisplayMetadata';
 import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, publicComfyConfig, type ComfyMetadata } from '../src/lib/comfyWorkflow';
 import { comfyMultimodalCandidates } from '../src/lib/sceneEdges';
 import { dynamicFixture } from './comfyDynamicFixture';
@@ -12,6 +12,23 @@ const metadata: ComfyMetadata = { Node: { input_definitions: [{ field: 'sampling
 const parsed = (node_metadata: ComfyMetadata): ComfyParseResult => ({ node_metadata, node_count: 1, candidates: [],
   slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } });
 afterEach(() => { invalidateComfyMetadata(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('H5 review reuses inspection metadata when display memory supplies no classes', () => {
+  cacheComfyMetadata(content, metadata);
+  cacheComfyDisplayMetadata(content, { node_metadata: metadata });
+  expect(comfyDisplayMetadataFor(content)).toBe(metadata);
+  cacheComfyDisplayMetadata(content, { node_metadata: metadata });
+  expect(comfyDisplayMetadataFor(content)).toBe(metadata);
+});
+
+it('H5 review keeps the combined metadata identity when only display sources change', () => {
+  cacheComfyDisplayMetadata(content, { node_metadata: metadata });
+  const incomplete = { Node: { ...metadata.Node, incomplete: true } };
+  cacheComfyMetadata(content, incomplete);
+  const combined = comfyDisplayMetadataFor(content);
+  cacheComfyDisplayMetadata(content, { node_metadata: incomplete });
+  expect(comfyDisplayMetadataFor(content)).toBe(combined);
+});
 
 it('memory stays outside validation cache and scope changes hide it', () => {
   cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'memory', checked_at: 1234 } } } });

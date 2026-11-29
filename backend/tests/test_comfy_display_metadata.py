@@ -116,6 +116,15 @@ def test_h5_unchanged_observation_still_prevents_older_different_content(db):
     assert result['Node']['metadata']['input_definitions'][0]['choices'][0] == 'new'
 
 
+def test_h5_missing_observation_keeps_last_clock_before_older_content(db):
+    scope = 'missing-observation'
+    memory.remember(db, scope, memory.begin_request(scope), metadata('new'), 300)
+    memory.remember(db, scope, memory.begin_request(scope), metadata('new'), None)
+    result = memory.remember(db, scope, memory.begin_request(scope), metadata('old'), 200)
+    assert result['Node']['metadata']['input_definitions'][0]['choices'][0] == 'new'
+    assert result['Node']['checked_at'] == 300
+
+
 @pytest.mark.parametrize('meta', [{}, {'Node': {'incomplete': True}}])
 def test_no_complete_class_reads_memory_without_a_write_transaction(db, monkeypatch, meta):
     expected = remember(db, metadata())

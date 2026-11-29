@@ -25,11 +25,17 @@ export function comfyDisplayMetadataFor(content = ''): ComfyMetadata {
   const current = comfyMetadataFor(content), remembered = comfyDisplayFor(content)?.metadata;
   if (!remembered) return current ?? emptyMetadata;
   if (!current) return remembered;
+  if (Object.keys(remembered).every(name => ownEntry(current, name) && !ownEntry(current, name)!.incomplete)) return current;
   const selected = selections.get(current);
   if (selected?.remembered === remembered) return selected.metadata;
   const metadata = { ...remembered };
   for (const [name, meta] of Object.entries(current ?? {})) if (!meta.incomplete || !ownEntry(metadata, name))
     Object.defineProperty(metadata, name, { value: meta, enumerable: true, configurable: true, writable: true });
+  if (selected && Object.keys(metadata).length === Object.keys(selected.metadata).length
+    && Object.entries(metadata).every(([name, meta]) => ownEntry(selected.metadata, name) === meta)) {
+    selections.set(current, { remembered, metadata: selected.metadata });
+    return selected.metadata;
+  }
   selections.set(current, { remembered, metadata });
   return metadata;
 }

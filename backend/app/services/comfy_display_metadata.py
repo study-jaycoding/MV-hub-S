@@ -81,7 +81,7 @@ def remember(db_path, scope, sequence, metadata, checked_at):
                     or (checked_at is None or prior_time is None or checked_at == prior_time) and sequence < prior_sequence):
                 continue
             schema = display_schema(meta)
-            _applied[scope, class_type] = (checked_at, sequence)
+            _applied[scope, class_type] = (checked_at if checked_at is not None else prior_time, sequence)
             if previous.get(class_type, {}).get('metadata') != schema:
                 merged[class_type] = {'metadata': schema, 'checked_at': checked_at}
         if merged != previous:

@@ -72,6 +72,8 @@ import {
   buildGenerationExecutionPlan,
   type SceneGenerationRun,
   comfyTextKeys,
+  comfyBound,
+  comfyInputPorts,
   comfyPortDelta,
   comfyConnectionReason,
   buildEdgeGeometry,
@@ -129,7 +131,7 @@ import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, co
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
-import { comfyMediaAssignment, driveTextParams } from "../../lib/sceneComfyInputs";
+import { comfyMediaAssignment, driveTextParams, sameComfyParamValues } from "../../lib/sceneComfyInputs";
 import {
   isRecentlyDone,
   observeStatus,
@@ -779,24 +781,54 @@ export function SceneBoard({
       });
     }
   }, [metadataContentsKey, metadataScope]);
+  const displayCfgs = useRef(new WeakMap<NonNullable<SceneCard['comfyCfg']>, NonNullable<SceneCard['comfyCfg']>>());
+  const displayCardsById = useMemo(() => new Map(cards.map(card => {
+    const id = card.id;
+    const cfg = card.comfyCfg;
+    if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
+    const metadata = comfyDisplayMetadataFor(cfg.content);
+    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, cards, edges, refParents, undefined, metadata);
+    if (sameComfyParamValues(cfg.paramValues, paramValues)) return [id, card] as const;
+    let displayCfg = displayCfgs.current.get(cfg);
+    if (!displayCfg || !sameComfyParamValues(displayCfg.paramValues, paramValues)) {
+      displayCfg = { ...cfg, paramValues };
+      displayCfgs.current.set(cfg, displayCfg);
+    }
+    return [id, { ...card, comfyCfg: displayCfg }] as const;
+  })), [cards, edges, refParents, metadataRevision, displayRevision, metadataScope]);
   const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
   const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
     ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
   const insideContent = insideCard?.comfyCfg?.content;
   const insideDisplayMetadata = useMemo(() => comfyDisplayMetadataFor(insideContent), [insideContent, metadataRevision, displayRevision, metadataScope]);
-  const insideDrivenValues = useMemo(() => insideCard
-    ? driveTextParams(insideCard.id, {}, insideCard.comfyCfg?.params, cards, edges, refParents, undefined, insideDisplayMetadata) : undefined,
-  [insideCard, cards, edges, refParents, insideDisplayMetadata]);
+  const insideDrivenCache = useRef<Record<string, string | number | boolean>>({});
+  const insideDrivenValues = useMemo(() => {
+    if (!insideCard) return undefined;
+    const cfg = insideCard.comfyCfg;
+    const values = displayCardsById.get(insideCard.id)?.comfyCfg?.paramValues ?? {};
+    const ports = comfyInputPorts(cfg, insideDisplayMetadata);
+    const driven = comfyBound(cfg) ? Object.fromEntries(resolvePortEdges(displayCardsById, edges, true, comfyDisplayMetadataFor)
+      .filter(edge => edge.to === insideCard.id && ports.some(port => port.type === 'text' && port.enabled !== false && port.key === edge.comfyInput))
+      .map(edge => [edge.comfyInput!, values[edge.comfyInput!] ?? '']))
+      : driveTextParams(insideCard.id, {}, cfg?.params, cards, edges, refParents, undefined, insideDisplayMetadata);
+    if (sameComfyParamValues(insideDrivenCache.current, driven)) return insideDrivenCache.current;
+    insideDrivenCache.current = driven;
+    return driven;
+  }, [insideCard, cards, edges, refParents, insideDisplayMetadata, displayCardsById]);
   // 안쪽 늘어나는 묶음이 밖에서 이은 만큼 칸을 보이게(Jay 11-27 '컨피처럼') — 실행 배정과 같은 칸 이름 → 들어갈 미디어 이름. 보기 전용.
+  const insideAssignedCache = useRef(new Map<string, string>());
   const insideAssigned = useMemo(() => {
     if (!insideCard) return undefined;
     const assigned = new Map<string, string>();
-    const effectiveCards = cards.map(item => item.id === insideCard.id ? { ...item, comfyCfg: { ...item.comfyCfg, paramValues: { ...item.comfyCfg?.paramValues, ...insideDrivenValues } } } : item);
+    const effectiveCards = cards.map(item => displayCardsById.get(item.id) ?? item);
     for (const row of comfyMediaAssignment(insideCard.id, effectiveCards, edges, genData, undefined, false, insideDisplayMetadata).rows)
       if (row.group && row.mode === "자동" && row.item) assigned.set(row.key, row.item.label || row.item.name);
+    const previous = insideAssignedCache.current;
+    if (assigned.size === previous.size && [...assigned].every(([key, value]) => previous.get(key) === value)) return previous;
+    insideAssignedCache.current = assigned;
     return assigned;
-  }, [insideCard, cards, edges, genData, insideDrivenValues, insideDisplayMetadata]);
+  }, [insideCard, cards, edges, genData, displayCardsById, insideDisplayMetadata]);
   const insideRequest = useMemo(() => insideCard && insideContent
     ? { sceneId: scene.id, cardId: insideCard.id, content: insideContent } : null,
   [scene.id, insideCard?.id, insideContent, metadataScope]);
@@ -3350,13 +3382,6 @@ export function SceneBoard({
         : [],
     [collapsedMemberOf, edges, grayHidden, edgeRoles, refCardEdgeIds, genRefEdgeIds, collapsedBarById, cards, heightTick],
   );
-  const displayCardsById = useMemo(() => new Map([...cardsById].map(([id, card]) => {
-    const cfg = card.comfyCfg;
-    if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
-    const metadata = comfyDisplayMetadataFor(cfg.content);
-    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, cards, edges, refParents, undefined, metadata);
-    return [id, { ...card, comfyCfg: { ...cfg, paramValues } }] as const;
-  })), [cardsById, cards, edges, refParents, metadataRevision, displayRevision, metadataScope]);
   const edgeGeometry = useMemo(
     () => buildEdgeGeometry({
       edges: visibleEdges, cardsById: displayCardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),

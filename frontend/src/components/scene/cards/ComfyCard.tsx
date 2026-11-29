@@ -23,8 +23,9 @@ import {
   incomingTextOf,
   comfyInputPorts,
   comfyPortDelta,
+  resolvePortEdges,
 } from "../../../lib/sceneEdges";
-import { comfyMediaAssignment, driveTextParams, hasTextConnection } from "../../../lib/sceneComfyInputs";
+import { comfyMediaAssignment, driveTextParams, hasTextConnection, sameComfyParamValues } from "../../../lib/sceneComfyInputs";
 import { isComfyRunning } from "../../../lib/sceneComfyRunningStore";
 import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
@@ -210,9 +211,17 @@ export function ComfyCard({
   const metadataScope = comfyMetadataScope();
   const bound = comfyBound(cfg);
   const displayMetadata = useMemo(() => comfyDisplayMetadataFor(cfg?.content), [cfg?.content, metadataRevision, displayRevision, metadataScope]);
-  const boundText = useMemo(() => bound ? driveTextParams(card.id, {}, cfg?.params, cards, edges, refParents, undefined, displayMetadata) : {},
-    [bound, card.id, cfg?.params, cards, edges, refParents, displayMetadata]);
-  const displayCfg = useMemo(() => cfg && ({ ...cfg, paramValues: { ...cfg.paramValues, ...boundText } }), [cfg, boundText]);
+  const boundText = useMemo(() => bound ? driveTextParams(card.id, cfg?.paramValues ?? {}, cfg?.params, cards, edges, refParents, undefined, displayMetadata) : {},
+    [bound, card.id, cfg, cards, edges, refParents, displayMetadata]);
+  const displayCfgRef = useRef<{ source: typeof cfg; cfg: typeof cfg }>({ source: undefined, cfg: undefined });
+  const displayCfg = useMemo(() => {
+    if (!cfg || !bound || sameComfyParamValues(cfg.paramValues, boundText)) return cfg;
+    const previous = displayCfgRef.current;
+    if (previous.source === cfg && sameComfyParamValues(previous.cfg?.paramValues, boundText)) return previous.cfg;
+    const next = { ...cfg, paramValues: boundText };
+    displayCfgRef.current = { source: cfg, cfg: next };
+    return next;
+  }, [cfg, bound, boundText]);
   const inputPorts = useMemo(() => comfyInputPorts(displayCfg, displayMetadata), [displayCfg, displayMetadata]);
   const st = cfg?.status;
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
@@ -289,7 +298,9 @@ export function ComfyCard({
     () => hasTextConnection(card.id, cardsById, edges, refParents),
     [card.id, cardsById, edges, refParents],
   );
-  const drivenKeys = bound ? new Set(Object.keys(boundText)) : textConnected
+  const drivenKeys = bound ? new Set(resolvePortEdges(cardsById, edges, true, content => content === cfg?.content ? displayMetadata : undefined)
+    .filter(edge => edge.to === card.id && inputPorts.some(port => port.type === 'text' && port.enabled !== false && port.key === edge.comfyInput))
+    .map(edge => edge.comfyInput!)) : textConnected
     ? textDriveTargets
     : new Set<string>();
   const textDriven = drivenKeys.size > 0;

@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import unittest
+import pytest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,19 @@ from unittest import mock
 from app.services import comfy_client
 from app.routers import comfy
 from test_comfy_router import dynamic_object_info
+
+
+@pytest.mark.parametrize('body', [None, [], [['Node', {}]], 42, 'invalid'])
+def test_h5_object_info_rejects_non_object_json_as_comfy_error(monkeypatch, body):
+    target = {'base': 'http://h5-shape.invalid'}
+    monkeypatch.setattr(comfy_client, '_get_json', lambda *args, **kwargs: body)
+    with pytest.raises(comfy_client.ComfyError, match='ComfyUI.*응답') as error:
+        comfy_client.get_object_info(target, use_cache=False)
+    assert error.value.cause_kind == 'body_shape'
+    assert comfy_client._cache_key(target) not in comfy_client._OBJECT_INFO_CACHE
+    with pytest.raises(comfy.HTTPException) as injected:
+        comfy._injection_object_info(target)
+    assert injected.value.status_code == 502
 
 
 def test_h5_observation_time_survives_cache_replacement_and_failure(monkeypatch):

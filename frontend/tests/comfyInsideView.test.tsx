@@ -157,7 +157,7 @@ it('H5 complete to incomplete to complete keeps outside count, inside assignment
   expect(displayed()).toEqual(before); expect(saved).not.toHaveBeenCalled();
 });
 
-it('H5 linked selector drives the same branch for graph, Ref wires and displayed assignment', async () => {
+it.each([false, true])('H5 linked or manual selector shows the effective branch for graph, Ref wires and assignment, linked=%s', async linked => {
   const { dynamicFixture } = await import('./comfyDynamicFixture');
   const { cacheComfyMetadata } = await import('../src/lib/comfyWorkflow');
   const f = dynamicFixture(), meta = f.metadata.ByteDance2ReferenceNodeV2;
@@ -165,18 +165,56 @@ it('H5 linked selector drives the same branch for graph, Ref wires and displayed
   model.type = 'STRING'; meta.input_types.model = 'STRING';
   model.options![1].inputs = [{ ...model.options![0].inputs[1], field: 'other_images' }];
   f.card.comfyCfg = { ...f.card.comfyCfg, inputRoles: { '7|model': 'prompt', '7|model.other_images': 'multimodal' },
-    paramValues: { '7|model': 'Seedance 2.0' }, params: [{ key: '7|model', label: 'model', type: 'text', inputType: 'STRING' }] };
+    paramValues: { '7|model': linked ? 'Seedance 2.0' : 'other' }, params: [{ key: '7|model', label: 'model', type: 'text', inputType: 'STRING' }] };
   cacheComfyMetadata(f.content, f.metadata);
   const text: SceneCard = { id: 'selector', kind: 'text', x: 0, y: 0, text: 'other' };
-  await mount({ ...initial, cards: [f.card, f.ref, text], edges: [...f.edges, { id: 'selector-edge', from: text.id, to: f.card.id, comfyInput: '7|model', role: 'text' }] });
+  const scene: Scene = { ...initial, cards: [f.card, f.ref, text], edges: linked ? [...f.edges, { id: 'selector-edge', from: text.id, to: f.card.id, comfyInput: '7|model', role: 'text' }] : f.edges };
+  const { prepareSceneComfyInputs } = await import('../src/lib/sceneComfyInputs');
+  if (!linked) {
+    const prepared = prepareSceneComfyInputs(f.card.id, f.card.comfyCfg.paramValues!, scene.cards, scene.edges, {}, {});
+    expect(prepared.drivenParamValues['7|model']).toBe('other');
+    expect(prepared.media.map(item => item.target)).toEqual(Array(2).fill({ node_id: '7', group: 'model.other_images' }));
+  }
+  await mount(scene);
+  expect(view.container.querySelector('.scene-port.in[data-comfy-input=""]')!.getAttribute('aria-disabled')).toBe('false');
+  expect(view.container.querySelectorAll('.scene-edge.invalid')).toHaveLength(0);
   enter();
   await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); });
   expect(inside()!.querySelector('[data-param-key="7|model.reference_images.image_1"]')).toBeNull();
   expect(row('7|model.other_images.image_1').classList.contains('empty-socket')).toBe(false);
   expect(row('7|model.other_images.image_2').classList.contains('empty-socket')).toBe(false);
   expect(inside()!.querySelector('[data-cut-role="7|model.other_images"]')).not.toBeNull();
-  expect(screen.current!.snapshot().cards.find(card => card.id === f.card.id)!.comfyCfg!.paramValues).toEqual({ '7|model': 'Seedance 2.0' });
+  expect(valueButton('7|model').disabled).toBe(linked);
+  // H5 review 3: display follows effective inputs without overwriting the stored manual selector.
+  expect(screen.current!.snapshot().cards.find(card => card.id === f.card.id)!.comfyCfg!.paramValues).toEqual({ '7|model': linked ? 'Seedance 2.0' : 'other' });
   expect(saved).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('H5 review position-only moves do not recalculate Comfy candidates, linked=%s', async linked => {
+  const workflow = await import('../src/lib/comfyWorkflow');
+  const { dynamicFixture } = await import('./comfyDynamicFixture');
+  const { cacheComfyDisplayMetadata } = await import('../src/lib/comfyDisplayMetadata');
+  const f = dynamicFixture();
+  f.card.comfyCfg = { ...f.card.comfyCfg, inputRoles: { ...f.card.comfyCfg!.inputRoles, '7|model.prompt': 'prompt' },
+    paramValues: { '7|model.prompt': 'manual' }, params: [{ key: '7|model.prompt', type: 'text', label: 'prompt', inputType: 'STRING' }] };
+  cacheComfyDisplayMetadata(f.content, { node_metadata: f.metadata });
+  const text: SceneCard = { id: 'text', kind: 'text', x: -300, y: 0, text: 'linked' };
+  const scene: Scene = { ...initial, cards: [f.card, f.ref, text], edges: linked ? [...f.edges,
+    { id: 'text-wire', from: text.id, to: f.card.id, comfyInput: '7|model.prompt', role: 'text' }] : f.edges };
+  await mount(scene);
+  enter();
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); });
+  await settle();
+  const cutGraph = vi.spyOn(workflow, 'comfyCutGraph');
+  for (const offset of [20, 40, 60]) {
+    act(() => {
+      screen.current!.commit({ type: 'arrangeCards', positions: { [f.card.id]: { x: f.card.x + offset, y: f.card.y } } });
+      actions.current!.flushPending();
+    });
+    await settle();
+    expect(cutGraph).not.toHaveBeenCalled();
+    expect(screen.current!.snapshot().cards.find(card => card.id === f.card.id)!.x).toBe(f.card.x + offset);
+  }
 });
 
 it("H1 카메라 이동·확대·선택은 cutGraph 0회, 수동값·연결값 변경은 다시 계산한다", async () => {
