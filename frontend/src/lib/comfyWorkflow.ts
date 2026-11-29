@@ -487,8 +487,8 @@ export function comfyFileValues(graph: ComfyWorkflowGraph): Record<string, strin
 }
 
 /** v2에서 역할을 고를 때 확인한 STRING 메타를 params에 함께 보관한다. Option 표시와는 별개다. */
-export function comfyPromptKeys(cfg: SceneComfyCfg | undefined): ReadonlySet<string> {
-  const metadata = comfyMetadataFor(cfg?.content), graph = comfyCutGraph(cfg, metadata);
+export function comfyPromptKeys(cfg: SceneComfyCfg | undefined, metadata = comfyMetadataFor(cfg?.content)): ReadonlySet<string> {
+  const graph = comfyCutGraph(cfg, metadata);
   return new Set(Object.entries(cleanComfyInputRoles(cfg?.inputRoles)).flatMap(([key, role]) => {
     const [id, field] = key.split("|");
     const node = graph.nodes.find(item => item.id === id);

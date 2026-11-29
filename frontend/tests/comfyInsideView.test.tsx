@@ -45,7 +45,8 @@ it('H4 remembered widgets keep values editable but cannot add roles or cut wires
   expect(cut).not.toHaveBeenCalled();
   expect(inside()!.textContent).toContain('현재 노드 정보가 필요합니다');
 });
-const result = (name: string): ComfyParseResult => ({ slots: { image_slots: [], video_slots: [], unknown_video_like: [], node_count: 2, params: [] },
+// H5 P3: current fake responses carry an observation time; missing time means unknown, never now.
+const result = (name: string): ComfyParseResult => ({ metadata_checked_at: Date.now() / 1000, slots: { image_slots: [], video_slots: [], unknown_video_like: [], node_count: 2, params: [] },
   candidates: [], node_count: 2, node_metadata: { Source: { input_types: { seed: "INT" }, api_node: true,
     outputs: [{ index: 0, name, type: "IMAGE" }] } } });
 // H4 h4-run-boundary: loader role tests explicitly receive current loader definitions.
@@ -124,6 +125,59 @@ async function mount(scene = initial) {
 const inside = () => view.container.querySelector(".comfy-inside");
 const changesChip = (count: number) => view.container.querySelector<HTMLButtonElement>(`button[aria-label="안에서 고친 값 ${count}개"]`);
 const enter = () => click(button(view.container, "IN"));
+
+it('H5 complete to incomplete to complete keeps outside count, inside assignments and Ref wires without saving', async () => {
+  const { dynamicFixture } = await import('./comfyDynamicFixture');
+  const { cacheComfyMetadata } = await import('../src/lib/comfyWorkflow');
+  const { cacheComfyDisplayMetadata } = await import('../src/lib/comfyDisplayMetadata');
+  const f = dynamicFixture();
+  const scene: Scene = { ...initial, cards: [f.card, f.ref], edges: f.edges };
+  await mount(scene); enter();
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); });
+  await settle(); saved.mockClear();
+  const displayed = () => ({ chip: view.container.querySelector('.scene-comfynode-chip.media')?.textContent,
+    port: view.container.querySelector('.scene-port.in[data-comfy-input=""]')?.getAttribute('aria-disabled'),
+    rows: ['image_1', 'image_2'].map(name => row(`7|model.reference_images.${name}`).textContent),
+    wires: [...inside()!.querySelectorAll('[data-cut-role]')].map(path => path.getAttribute('data-cut-role')) });
+  const before = displayed();
+  expect(before.chip).toBe('2'); expect(before.port).toBe('false');
+  expect(before.wires).toContain('7|model.reference_images');
+  act(() => {
+    const incomplete = { ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } };
+    cacheComfyMetadata(f.content, incomplete);
+    cacheComfyDisplayMetadata(f.content, { node_metadata: incomplete });
+  });
+  expect(displayed()).toEqual(before);
+  expect(inside()!.textContent).toContain('이전 노드 정보');
+  const count = parses.length;
+  act(() => changeScene({ ...scene, cards: scene.cards.map(card => ({ ...card })), edges: scene.edges.map(edge => ({ ...edge })) }));
+  await settle();
+  expect(parses).toHaveLength(count); expect(displayed()).toEqual(before); expect(saved).not.toHaveBeenCalled();
+  act(() => { cacheComfyMetadata(f.content, f.metadata); cacheComfyDisplayMetadata(f.content, { node_metadata: f.metadata }); });
+  expect(displayed()).toEqual(before); expect(saved).not.toHaveBeenCalled();
+});
+
+it('H5 linked selector drives the same branch for graph, Ref wires and displayed assignment', async () => {
+  const { dynamicFixture } = await import('./comfyDynamicFixture');
+  const { cacheComfyMetadata } = await import('../src/lib/comfyWorkflow');
+  const f = dynamicFixture(), meta = f.metadata.ByteDance2ReferenceNodeV2;
+  const model = meta.input_definitions![0];
+  model.type = 'STRING'; meta.input_types.model = 'STRING';
+  model.options![1].inputs = [{ ...model.options![0].inputs[1], field: 'other_images' }];
+  f.card.comfyCfg = { ...f.card.comfyCfg, inputRoles: { '7|model': 'prompt', '7|model.other_images': 'multimodal' },
+    paramValues: { '7|model': 'Seedance 2.0' }, params: [{ key: '7|model', label: 'model', type: 'text', inputType: 'STRING' }] };
+  cacheComfyMetadata(f.content, f.metadata);
+  const text: SceneCard = { id: 'selector', kind: 'text', x: 0, y: 0, text: 'other' };
+  await mount({ ...initial, cards: [f.card, f.ref, text], edges: [...f.edges, { id: 'selector-edge', from: text.id, to: f.card.id, comfyInput: '7|model', role: 'text' }] });
+  enter();
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); });
+  expect(inside()!.querySelector('[data-param-key="7|model.reference_images.image_1"]')).toBeNull();
+  expect(row('7|model.other_images.image_1').classList.contains('empty-socket')).toBe(false);
+  expect(row('7|model.other_images.image_2').classList.contains('empty-socket')).toBe(false);
+  expect(inside()!.querySelector('[data-cut-role="7|model.other_images"]')).not.toBeNull();
+  expect(screen.current!.snapshot().cards.find(card => card.id === f.card.id)!.comfyCfg!.paramValues).toEqual({ '7|model': 'Seedance 2.0' });
+  expect(saved).not.toHaveBeenCalled();
+});
 
 it("H1 카메라 이동·확대·선택은 cutGraph 0회, 수동값·연결값 변경은 다시 계산한다", async () => {
   const workflow = await import("../src/lib/comfyWorkflow");

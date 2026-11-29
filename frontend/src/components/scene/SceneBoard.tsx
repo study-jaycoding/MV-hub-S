@@ -125,7 +125,7 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
@@ -760,7 +760,7 @@ export function SceneBoard({
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
-  useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
+  const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
   const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
   const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
@@ -784,17 +784,19 @@ export function SceneBoard({
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
     ? cards.find((card) => card.id === comfyInside.cardId && card.kind === "comfy" && card.comfyCfg?.content) : undefined;
   const insideContent = insideCard?.comfyCfg?.content;
+  const insideDisplayMetadata = useMemo(() => comfyDisplayMetadataFor(insideContent), [insideContent, metadataRevision, displayRevision, metadataScope]);
   const insideDrivenValues = useMemo(() => insideCard
-    ? driveTextParams(insideCard.id, {}, insideCard.comfyCfg?.params, cards, edges, refParents) : undefined,
-  [insideCard, cards, edges, refParents, metadataRevision, metadataScope]);
+    ? driveTextParams(insideCard.id, {}, insideCard.comfyCfg?.params, cards, edges, refParents, undefined, insideDisplayMetadata) : undefined,
+  [insideCard, cards, edges, refParents, insideDisplayMetadata]);
   // 안쪽 늘어나는 묶음이 밖에서 이은 만큼 칸을 보이게(Jay 11-27 '컨피처럼') — 실행 배정과 같은 칸 이름 → 들어갈 미디어 이름. 보기 전용.
   const insideAssigned = useMemo(() => {
     if (!insideCard) return undefined;
     const assigned = new Map<string, string>();
-    for (const row of comfyMediaAssignment(insideCard.id, cards, edges, genData).rows)
+    const effectiveCards = cards.map(item => item.id === insideCard.id ? { ...item, comfyCfg: { ...item.comfyCfg, paramValues: { ...item.comfyCfg?.paramValues, ...insideDrivenValues } } } : item);
+    for (const row of comfyMediaAssignment(insideCard.id, effectiveCards, edges, genData, undefined, false, insideDisplayMetadata).rows)
       if (row.group && row.mode === "자동" && row.item) assigned.set(row.key, row.item.label || row.item.name);
     return assigned;
-  }, [insideCard, cards, edges, genData, metadataRevision, metadataScope]);
+  }, [insideCard, cards, edges, genData, insideDrivenValues, insideDisplayMetadata]);
   const insideRequest = useMemo(() => insideCard && insideContent
     ? { sceneId: scene.id, cardId: insideCard.id, content: insideContent } : null,
   [scene.id, insideCard?.id, insideContent, metadataScope]);
@@ -3348,13 +3350,21 @@ export function SceneBoard({
         : [],
     [collapsedMemberOf, edges, grayHidden, edgeRoles, refCardEdgeIds, genRefEdgeIds, collapsedBarById, cards, heightTick],
   );
+  const displayCardsById = useMemo(() => new Map([...cardsById].map(([id, card]) => {
+    const cfg = card.comfyCfg;
+    if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
+    const metadata = comfyDisplayMetadataFor(cfg.content);
+    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, cards, edges, refParents, undefined, metadata);
+    return [id, { ...card, comfyCfg: { ...cfg, paramValues } }] as const;
+  })), [cardsById, cards, edges, refParents, metadataRevision, displayRevision, metadataScope]);
   const edgeGeometry = useMemo(
     () => buildEdgeGeometry({
-      edges: visibleEdges, cardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
+      edges: visibleEdges, cardsById: displayCardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
       laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, portGap: PORT_GAP,
+      comfyMetadata: comfyDisplayMetadataFor,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleEdges, cardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, metadataRevision],
+    [visibleEdges, displayCardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges],
   );
   const cullEdgeBoxes = edgeGeometry.cullEdgeBoxes;
   const traceGeometry = useMemo(
@@ -4670,7 +4680,7 @@ export function SceneBoard({
         }}
         fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
         candidates={comfyDisplayFor(insideContent)?.candidates ?? (insideMeta?.request === insideRequest ? insideMeta.candidates : undefined)}
-        metadata={comfyDisplayFor(insideContent)?.metadata ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
+        metadata={insideDisplayMetadata}
         currentMetadata={comfyMetadataFor(insideContent) ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
         metadataNotice={comfyDisplayNotice(insideContent ?? '')}
         nodeMetadataNotice={classType => comfyDisplayNotice(insideContent!, classType)}

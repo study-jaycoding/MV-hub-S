@@ -1,5 +1,5 @@
 import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
-import { cacheComfyMetadata, invalidateComfyMetadata, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, invalidateComfyMetadata, publicComfyConfig, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
 // sceneComfyInputs 순수 이동 계약 — 세부 그래프 로직은 sceneEdges.test 가 커버, 여기선 경계·위임 계약만.
 import { describe, it, expect } from "vitest";
 import {
@@ -14,6 +14,18 @@ import {
 import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+
+it('H5 unconnected hidden public input is checked before stale roles, while manual replacement reaches ordinary validation', () => {
+  const cfg = publicComfyConfig({ content: '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}}}', inputBindingVersion: 2,
+    inputRoles: { '9|missing': 'multimodal' } });
+  const card: SceneCard = { id: 'c', kind: 'comfy', x: 0, y: 0, comfyCfg: cfg };
+  expect(() => prepareSceneComfyInputs('c', {}, [card], [], {}, {})).toThrow('그대로 다시 실행할 수 없는 입력 있음');
+  cfg.content = cfg.content!.replace('"image":""', '"image":"replacement.png"');
+  expect(() => prepareSceneComfyInputs('c', {}, [card], [], {}, {})).toThrow('저장된 역할');
+  cfg.content = cfg.content.replace('replacement.png', '');
+  const ref: SceneCard = { id: 'ref', kind: 'reference', x: 0, y: 0, refs: [{ type: 'image', file_path: '/media/new.png' }] };
+  expect(() => prepareSceneComfyInputs('c', {}, [card, ref], [{ id: 'e', from: 'ref', to: 'c' }], {}, {})).toThrow('저장된 역할');
+});
 
 it.each([100, 101, "control"])("set_tag_snapshots_preserve_invalid_edits_for_current_input_comparison (%s)", count => {
   const cards: SceneCard[] = [{ id: "c", kind: "comfy", x: 300, y: 0,

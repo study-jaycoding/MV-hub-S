@@ -20,6 +20,30 @@ import { clearSceneHistory } from "../src/lib/sceneUndoStore";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { executeSceneComfy, SceneComfyRunSupersededError } from "../src/lib/sceneComfyExecutor";
 import { comfyApi } from "../src/lib/comfyApi";
+import { cacheComfyDisplayMetadata, comfyDisplayMetadataFor } from '../src/lib/comfyDisplayMetadata';
+
+it('H5 explicit display ports and INPUT assignment survive incomplete inspection without authorizing connections', () => {
+  const f = dynamicFixture(), cfg = f.card.comfyCfg!;
+  cacheComfyDisplayMetadata(f.content, { node_metadata: f.metadata });
+  const relay: SceneCard = { id: 'relay', kind: 'input', x: 50, y: 0 };
+  const output: SceneCard = { id: 'out', kind: 'output', x: 20, y: 0 };
+  relay.channel = output.id;
+  const cards = [f.card, f.ref, relay, output];
+  const edges = [{ id: 'to-output', from: f.ref.id, to: output.id }, { id: 'to-comfy', from: relay.id, to: f.card.id }];
+  const before = comfyMediaAssignment(f.card.id, cards, edges, {}, undefined, false, comfyDisplayMetadataFor(f.content));
+  cacheComfyMetadata(f.content, { ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } });
+  cacheComfyDisplayMetadata(f.content, { node_metadata: comfyMetadataFor(f.content) });
+  const display = comfyDisplayMetadataFor(f.content);
+  expect(comfyInputPorts(cfg, display)[0].enabled).toBe(true);
+  expect(comfyInputPorts(cfg)[0].enabled).toBe(false);
+  expect(comfyConnectionReason(f.ref, f.card, new Map(cards.map(card => [card.id, card])), [], '')).toBeTruthy();
+  expect(comfyMediaAssignment(f.card.id, cards, edges, {}, undefined, false, display).rows).toEqual(before.rows);
+  expect(before.rows.filter(row => row.item)).toHaveLength(2);
+  expect(comfyMediaAssignment(f.card.id, cards, edges, {}, undefined, true, display).rows.filter(row => row.item)).toHaveLength(0);
+  cacheComfyMetadata(f.content, f.metadata);
+  cfg.paramValues = { '7|model': 'other' };
+  expect(comfyInputPorts(cfg, comfyDisplayMetadataFor(f.content))[0].enabled).toBe(false);
+});
 
 const content = JSON.stringify({
   "1": { class_type: "LoadImage", inputs: { image: "one.png" } },

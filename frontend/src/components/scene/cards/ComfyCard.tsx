@@ -4,7 +4,7 @@
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
 import { comfyApi } from '../../../lib/comfyApi';
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayChoices, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayChoices, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
@@ -206,11 +206,14 @@ export function ComfyCard({
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
   const cfg = card.comfyCfg;
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
-  useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
+  const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
+  const metadataScope = comfyMetadataScope();
   const bound = comfyBound(cfg);
-  const inputPorts = useMemo(() => comfyInputPorts(cfg), [cfg, metadataRevision]);
-  const boundText = useMemo(() => bound ? driveTextParams(card.id, {}, cfg?.params, cards, edges, refParents) : {},
-    [bound, card.id, cfg?.params, cards, edges, refParents, metadataRevision]);
+  const displayMetadata = useMemo(() => comfyDisplayMetadataFor(cfg?.content), [cfg?.content, metadataRevision, displayRevision, metadataScope]);
+  const boundText = useMemo(() => bound ? driveTextParams(card.id, {}, cfg?.params, cards, edges, refParents, undefined, displayMetadata) : {},
+    [bound, card.id, cfg?.params, cards, edges, refParents, displayMetadata]);
+  const displayCfg = useMemo(() => cfg && ({ ...cfg, paramValues: { ...cfg.paramValues, ...boundText } }), [cfg, boundText]);
+  const inputPorts = useMemo(() => comfyInputPorts(displayCfg, displayMetadata), [displayCfg, displayMetadata]);
   const st = cfg?.status;
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
   //  배치/오케 경로는 status 를 persist 안 하므로 store(#2)·메모리로 유지된다.
@@ -231,7 +234,8 @@ export function ComfyCard({
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
   const miniGraph = useMemo(() => comfyMiniGraph(workflow), [workflow]);
-  const assignment = useMemo(() => comfyMediaAssignment(card.id, cards, edges, genData), [card.id, cards, edges, genData, metadataRevision]);
+  const assignment = useMemo(() => comfyMediaAssignment(card.id, cards.map(item => item.id === card.id ? { ...item, comfyCfg: displayCfg } : item), edges, genData, undefined, false, displayMetadata),
+    [card.id, cards, edges, genData, displayCfg, displayMetadata]);
   const inputCount = assignment.rows.length + (cfg?.inputBindingVersion === 2 ? promptPorts.length : 0);
   const hasControls = params.length > 0 || inputCount > 0 || assignment.extras.length > 0;
   const fileValues = useMemo(() => comfyFileValues(workflow), [workflow]);
@@ -241,7 +245,6 @@ export function ComfyCard({
   // '파라미터 보기' 창(Jay 11-26 시안 · 11-27) — 올리면 잠깐(0.15초 뒤 뜸 · 벗어나면 0.3초 뒤 닫힘 · 창 안에 초점이 있으면
   //  안 닫힘), 머리줄 ⚙ 를 누르면 고정. ⚙ 의 라임 표시는 고정했을 때만(Jay 11-27). 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
   const [paramsPop, setParamsPop] = useState<"closed" | "hover" | "pinned">("closed");
-  const metadataScope = comfyMetadataScope();
   useEffect(() => {
     const content = cfg?.content;
     if (paramsPop === 'closed' || !content || comfyDisplayFor(content)) return;
@@ -778,7 +781,7 @@ export function ComfyCard({
           text 레인에 텍스트 입력 포트(보라)도 추가 — 둘이 카드 세로 중앙에 대칭(-13·+13)으로 놓인다(laneDelta). */}
       {bound ? inputPorts.map(port => <span key={port.key} data-comfy-input={port.key} data-role={port.lane}
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
-        className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta(card, port.key)}px)` }}
+        className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
         title={port.reason ? `${port.label} — ${port.reason}` : `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
@@ -792,7 +795,7 @@ export function ComfyCard({
         />
       )}
       <span className="scene-port in lane-set" data-comfy-input="$set" data-role="set"
-        style={{ top: `calc(50% + ${comfyPortDelta(card, "$set")}px)` }} title="SET 입력" />
+        style={{ top: `calc(50% + ${comfyPortDelta(card, "$set", displayMetadata)}px)` }} title="SET 입력" />
       </>}
       <span
         className={"scene-port out" + (outLane ? " lane-" + outLane : "")}

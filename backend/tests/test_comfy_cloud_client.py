@@ -21,6 +21,20 @@ from app.routers import comfy
 from test_comfy_router import dynamic_object_info
 
 
+def test_h5_observation_time_survives_cache_replacement_and_failure(monkeypatch):
+    target = {'base': 'http://h5-observation.invalid'}
+    clock = iter([100, 200])
+    monkeypatch.setattr(comfy_client.time, 'time', lambda: next(clock))
+    monkeypatch.setattr(comfy_client, '_get_json', lambda *args, **kwargs: {'Node': {}})
+    old = comfy_client.get_object_info(target, use_cache=False)
+    new = comfy_client.get_object_info(target, use_cache=False)
+    assert comfy_client.object_info_checked_at(target, old) == 100
+    assert comfy_client.object_info_checked_at(target, new) == 200
+    comfy_client._OBJECT_INFO_CACHE.pop(comfy_client._cache_key(target))
+    assert comfy_client.object_info_checked_at(target, old) == 100
+    assert comfy_client.object_info_checked_at(target, {}) is None
+
+
 def test_dynamic_media_upload_uses_returned_names_and_target_support(tmp_path):
     info = dynamic_object_info()
     original = tmp_path / "source.mov"; original.write_bytes(b"video")
@@ -654,7 +668,7 @@ class SchemeGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-def test_h4_old_object_info_cannot_overwrite_forced_refresh(monkeypatch):
+def test_h5_object_info_uses_receive_time_instead_of_request_start(monkeypatch):
     import threading
     from app.services import comfy_client as client
     target = {'cloud': False, 'base': 'http://h4.invalid', 'prefix': '', 'headers': {}}
@@ -676,4 +690,5 @@ def test_h4_old_object_info_cannot_overwrite_forced_refresh(monkeypatch):
     finally:
         release.set()
         thread.join(3)
-    assert client.get_object_info(target) == new
+    # H5 P3: a response actually received later is a newer observation, regardless of request start.
+    assert client.get_object_info(target) == old

@@ -92,6 +92,23 @@ it("redacted_inputs_require_replacement_before_run even without node metadata", 
   expect(run).toHaveBeenCalledOnce();
 });
 
+it('H5 certain hidden public input beats simultaneous cut and role metadata errors before any side effect', async () => {
+  setHubFeatures(['comfy_input_binding_v1', 'comfy_canvas_runs_v1']);
+  const raw = '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}},"2":{"class_type":"Sink","inputs":{"image":["1",0]}}}';
+  const cfg = publicComfyConfig({ content: raw, inputBindingVersion: 2, inputRoles: { '2|missing': 'multimodal' }, cutLinks: ['2|image'] });
+  cacheComfyMetadata(cfg.content!, { Sink: { api_node: null, input_types: {}, outputs: [], incomplete: true } });
+  const card: SceneCard = { id: 'c', kind: 'comfy', x: 0, y: 0, comfyCfg: cfg };
+  saveScenes(null, [{ id: 'h5-public', name: 'H5', cards: [card], edges: [], created_at: 1 }]);
+  await settleSceneStoreForTest();
+  const document = createCanvasDocumentPort({ flushPending: () => {} });
+  const reserve = vi.spyOn(document, 'reserveComfyAttempt');
+  const parse = vi.fn(), fetchMedia = vi.fn(), run = vi.fn();
+  await expect(executeSceneComfy({ cardId: 'c', cards: [card], edges: [], genData: {}, refParents: {}, varySeed: false,
+    canvas: { sceneId: 'h5-public', runGroupId: crypto.randomUUID(), copyIndex: 0, document } },
+    { parse, fetchMedia, run })).rejects.toThrow('그대로 다시 실행할 수 없는 입력 있음');
+  for (const effect of [parse, fetchMedia, reserve, run]) expect(effect).not.toHaveBeenCalled();
+});
+
 afterEach(async () => {
   vi.restoreAllMocks();
   failSceneStoreWritesForTest(false); delaySceneStoreWritesForTest(0); await settleSceneStoreForTest();

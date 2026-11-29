@@ -9,6 +9,23 @@ import type { SceneCard, SceneEdge, SceneEdgeRole } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
+import { cacheComfyDisplayMetadata, comfyDisplayMetadataFor } from '../src/lib/comfyDisplayMetadata';
+import { cacheComfyMetadata } from '../src/lib/comfyWorkflow';
+
+it('H5 existing reference geometry is stable through incomplete inspection and recovers', () => {
+  const f = dynamicFixture();
+  f.card.w = 220; f.card.h = 160; f.ref.w = 100; f.ref.h = 100;
+  cacheComfyDisplayMetadata(f.content, { node_metadata: f.metadata });
+  const input = { ...inputFor([f.card, f.ref], f.edges), comfyMetadata: comfyDisplayMetadataFor };
+  const before = buildEdgeGeometry(input);
+  cacheComfyMetadata(f.content, { ByteDance2ReferenceNodeV2: { ...f.metadata.ByteDance2ReferenceNodeV2, incomplete: true } });
+  expect(buildEdgeGeometry(input)).toEqual(before);
+  expect(buildEdgeGeometry(inputFor([f.card, f.ref], f.edges)).edges[0].invalid).toBe(true);
+  cacheComfyMetadata(f.content, f.metadata);
+  expect(buildEdgeGeometry(input)).toEqual(before);
+  f.card.comfyCfg!.paramValues = { '7|model': 'other' };
+  expect(buildEdgeGeometry(input).edges[0].invalid).toBe(true);
+});
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));

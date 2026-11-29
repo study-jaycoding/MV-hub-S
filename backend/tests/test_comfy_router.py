@@ -51,12 +51,16 @@ def test_h4_old_parse_refresh_then_restart_uses_new_display(h, monkeypatch):
     def info(name):
         return {'Node': {'input': {'required': {'sampling': [[name], {}]}}, 'output': ['IMAGE'], 'output_name': [name]}}
     def fetch(*args, **kwargs):
+        return info('old' if not old_started.is_set() else 'new')
+    extract = comfy.comfy_workflow.extract_node_metadata
+    def delayed_extract(full, classes):
+        # H5 P3: delay processing after receipt; the original observation must survive cache replacement.
         if not old_started.is_set():
             old_started.set()
             assert release.wait(3)
-            return info('old')
-        return info('new')
+        return extract(full, classes)
     monkeypatch.setattr(comfy.comfy_client, '_get_json', fetch)
+    monkeypatch.setattr(comfy.comfy_workflow, 'extract_node_metadata', delayed_extract)
     content = json.dumps({'1': {'class_type': 'Node', 'inputs': {'sampling': 'new'}}})
     results = []
     thread = threading.Thread(target=lambda: results.append(comfy.parse(comfy.ParseReq(content=content))))
@@ -69,12 +73,47 @@ def test_h4_old_parse_refresh_then_restart_uses_new_display(h, monkeypatch):
         thread.join(3)
     assert len(results) == 1
     assert refreshed['node_metadata']['Node']['outputs'][0]['name'] == 'new'
+    assert results[0]['metadata_checked_at'] < refreshed['metadata_checked_at']
+    assert results[0]['display_metadata']['sources']['Node']['checked_at'] == results[0]['metadata_checked_at']
     comfy.comfy_client._OBJECT_INFO_CACHE.clear()
     comfy_display_metadata._applied.clear()
     monkeypatch.setattr(comfy.comfy_client, '_get_json', mock.Mock(side_effect=OSError('offline')))
     restarted = comfy.parse(comfy.ParseReq(content=content))
     assert restarted['node_metadata'] == {}
     assert restarted['display_metadata']['metadata']['Node']['outputs'][0]['name'] == 'new'
+    assert restarted['metadata_checked_at'] is None
+    assert restarted['display_metadata']['sources']['Node']['checked_at'] == refreshed['metadata_checked_at']
+
+
+def test_h5_forced_parse_started_first_beats_later_cached_parse_and_keeps_original_times(h, monkeypatch):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: {'comfy_target': 'local', 'comfy_url': 'http://h5-force-first.invalid'})
+    started, release = threading.Event(), threading.Event()
+    info = lambda name: {'Node': {'input': {'required': {}}, 'output': ['IMAGE'], 'output_name': [name]}}
+    monkeypatch.setattr(comfy.comfy_client, '_get_json', lambda *args, **kwargs: info('old'))
+    content = json.dumps({'1': {'class_type': 'Node', 'inputs': {}}})
+    seed = comfy.parse(comfy.ParseReq(content=content))
+    def fresh(*args, **kwargs):
+        started.set()
+        assert release.wait(3)
+        return info('fresh')
+    monkeypatch.setattr(comfy.comfy_client, '_get_json', fresh)
+    results = []
+    thread = threading.Thread(target=lambda: results.append(comfy.parse(comfy.ParseReq(content=content, force_refresh=True))))
+    thread.start()
+    try:
+        assert started.wait(3)
+        cached = comfy.parse(comfy.ParseReq(content=content))
+        assert cached['metadata_checked_at'] == seed['metadata_checked_at']
+    finally:
+        release.set()
+        thread.join(3)
+    assert len(results) == 1
+    assert results[0]['metadata_checked_at'] > cached['metadata_checked_at']
+    assert results[0]['node_metadata']['Node']['outputs'][0]['name'] == 'fresh'
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', mock.Mock(side_effect=OSError('offline')))
+    recalled = comfy.parse(comfy.ParseReq(content=content))
+    assert recalled['display_metadata']['metadata']['Node']['outputs'][0]['name'] == 'fresh'
+    assert recalled['display_metadata']['sources']['Node']['checked_at'] == results[0]['metadata_checked_at']
 
 
 def test_h4_changed_credential_during_query_discards_response(h, monkeypatch):

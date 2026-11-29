@@ -20,7 +20,7 @@ import {
   type ComfyOutputsById,
 } from "./sceneEdges";
 import { refMediaType, refMediaSrc, mediaFileName } from "./sceneMedia";
-import { variantIds, uid, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
+import { variantIds, uid, type SceneCard, type SceneComfyCfg, type SceneEdge, type SceneRef } from "./scenes";
 import type { Generation } from "../types";
 import { assetIdentity, isLiveProjectRef, type AssetReferenceIdentity } from "../shared/contracts/assets";
 import { sha256Js } from "./editShare";
@@ -28,7 +28,7 @@ import type { ComfyCardRuns } from "./comfyRunState";
 import type { Scene } from "./scenes";
 import { overLimitItems } from "./spotlightPromptConfig";
 import { assertComfyPublicWorkflow, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
-import { cleanComfyCutLinks, comfyCutKeys, comfyCutStatus, comfyRunContent, comfyCutGraph, comfyInactiveSources, comfyFileValues, comfyMetadataFor, comfyUnappliedValueKeys, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow } from "./comfyWorkflow";
+import { cleanComfyCutLinks, comfyCutKeys, comfyCutStatus, comfyRunContent, comfyCutGraph, comfyInactiveSources, comfyFileValues, comfyMetadataFor, comfyUnappliedValueKeys, resolveComfyInputs, cleanComfyInputRoles, isComfyInputKey, isComfySourceIndex, parseComfyWorkflow, type ComfyMetadata } from "./comfyWorkflow";
 
 // 화면에 보일 이름 — 파일 경로가 있으면 그 마지막 조각(파일 이름엔 # 이 들어갈 수 있어 그대로), 없으면 주소의 마지막 조각
 //  (주소만 물음표·# 뒤를 뺀다 — 2A-1 합의 지적). 둘 다 없으면 빈 글자.
@@ -311,19 +311,21 @@ export function comfyMediaAssignment(
   genData: Record<string, Generation>,
   overlay?: ComfyOutputsById,
   strict = false,
+  metadata?: ComfyMetadata,
 ) {
+  if (strict) metadata = undefined; // 표시 기억은 실행 검사에 쓰지 않는다.
   const cardsById = new Map(cards.map((c) => [c.id, c] as const));
-  const resolved = resolvePortEdges(cardsById, edges);
+  const cfg = cardsById.get(comfyId)?.comfyCfg;
+  const resolved = resolvePortEdges(cardsById, edges, true, content => content === cfg?.content ? metadata ?? comfyMetadataFor(content) : comfyMetadataFor(content));
   const srcs = resolved
     .filter((e) => e.to === comfyId)
     .map((e) => ({ e, s: cardsById.get(e.from) }))
     .filter((item): item is { e: SceneEdge; s: SceneCard } => !!item.s)
     .sort((a, b) => (a.s.y !== b.s.y ? a.s.y - b.s.y : a.s.x - b.s.x));
-  const cfg = cardsById.get(comfyId)?.comfyCfg;
   const bound = comfyBound(cfg);
   const v2 = cfg?.inputBindingVersion === 2;
-  const ports = bound ? comfyInputPorts(cfg) : [];
-  const slots = bound ? v2 ? comfyMultimodalSlots(cfg) : comfyMediaSlots(cfg).map(slot => ({ ...slot, capacity: 1, group: undefined, fields: undefined, cutFields: undefined })) : [];
+  const ports = bound ? comfyInputPorts(cfg, metadata) : [];
+  const slots = bound ? v2 ? comfyMultimodalSlots(cfg, metadata) : comfyMediaSlots(cfg).map(slot => ({ ...slot, capacity: 1, group: undefined, fields: undefined, cutFields: undefined })) : [];
   const rows = slots.filter(slot => !slot.group || slot.capacity > 0).map(slot => ({ ...slot, roleKey: slot.key, key: slot.group ? `${slot.key.split("|")[0]}|${slot.fields![0]}` : slot.key, mode: "파일 그대로" as "파일 그대로" | "자동" | "고정", item: undefined as ComfyMediaInput | undefined }));
   const automatic: ComfyMediaInput[] = [];
   const extras: (ComfyMediaInput & { reason?: "수량 초과" | "묶음 선택 필요" })[] = [];
@@ -485,6 +487,7 @@ export function driveTextParams(
   edges: SceneEdge[],
   refParents: Record<string, string[]>,
   overlay?: ComfyOutputsById,
+  metadata?: ComfyMetadata,
 ): Record<string, string | number | boolean> {
   const map = new Map(cards.map((c) => [c.id, c] as const));
   const cfg = map.get(cardId)?.comfyCfg;
@@ -492,9 +495,9 @@ export function driveTextParams(
     const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
     const file = cfg?.inputBindingVersion === 2 ? comfyFileValues(parseComfyWorkflow(cfg.content || "")) : {};
     const out = Object.fromEntries(Object.entries(baseParams).filter(([key]) => !mediaKeys.has(key)));
-    for (const key of comfyTextKeys(cfg)) if (out[key] === undefined && file[key] !== undefined) out[key] = file[key];
-    const resolved = resolvePortEdges(map, edges);
-    for (const port of comfyInputPorts(cfg).filter(item => item.type === "text" && item.enabled !== false)) {
+    for (const key of comfyTextKeys(cfg, metadata)) if (out[key] === undefined && file[key] !== undefined) out[key] = file[key];
+    const resolved = resolvePortEdges(map, edges, true, content => content === cfg?.content ? metadata ?? comfyMetadataFor(content) : comfyMetadataFor(content));
+    for (const port of comfyInputPorts(cfg, metadata).filter(item => item.type === "text" && item.enabled !== false)) {
       const link = resolved.find(edge => edge.to === cardId && edge.comfyInput === port.key);
       if (link) out[port.key] = boundTextOf(link.from, map, resolved, overlay) ?? "";
     }
@@ -512,6 +515,21 @@ export function driveTextParams(
 
 // 실제 Comfy API에 영향을 주는 그래프 입력만 정규화한다. 카드 좌표 자체는 제외하되 좌표 변화로
 // 미디어 입력 순서가 달라지면 gatherComfyMedia 결과 순서가 바뀌므로 변경으로 판정된다.
+function assertPublicComfyInputs(cfg: SceneComfyCfg | undefined, values: Record<string, string | number | boolean>, rows: readonly { key: string; item?: { url: string } }[] = []) {
+  if (!cfg?.comfyPublic?.rerun_blocked) return;
+  const graph = parseComfyWorkflow(cfg.content || '');
+  const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === 'input');
+  const missing = needed.filter(slot => {
+    const key = `${slot.node_id}|${slot.field}`;
+    if (rows.some(row => row.key === key && row.item?.url)) return false;
+    const input = graph.nodes.find(node => node.id === slot.node_id)?.inputs.find(input => input.field === slot.field);
+    if (input?.link) return false;
+    const value = ownEntry(values, key) ?? input?.value;
+    return typeof value !== 'string' || !value.trim();
+  });
+  if (!needed.length || missing.length) throw new Error(`${COMFY_PUBLIC_INPUT_MESSAGE} — ${missing.map(slot => `${slot.node_id}|${slot.field}`).join(', ') || '입력을 새로 넣으세요'}`);
+}
+
 export function prepareSceneComfyInputs(
   cardId: string,
   baseParams: Record<string, string | number | boolean>,
@@ -525,6 +543,14 @@ export function prepareSceneComfyInputs(
   const card = cards.find((candidate) => candidate.id === cardId);
   const cfg = card?.comfyCfg;
   assertComfyPublicWorkflow(cfg);
+  if (cfg?.comfyPublic?.rerun_blocked && !edges.some(edge => edge.to === cardId)) {
+    const graph = parseComfyWorkflow(cfg.content || '');
+    const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === 'input');
+    // 분기·배선 해석이 필요한 입력은 기존 메타 재조회 뒤 검사에 맡긴다.
+    if (needed.length && needed.every(slot => !slot.field.includes('.') && graph.nodes.some(node => node.id === slot.node_id
+      && !node.inputs.some(input => input.link || input.field.includes('.')))))
+      assertPublicComfyInputs(cfg, driveTextParams(cardId, baseParams, cfg.params, cards, edges, refParents, overlay));
+  }
   if (cfg) comfyRunContent(cfg);
   if (cfg?.cutLinks !== undefined) {
     const status = comfyCutStatus(cfg);
@@ -594,19 +620,7 @@ export function prepareSceneComfyInputs(
   }
   const effectiveCards = cfg?.inputBindingVersion === 2 ? cards.map(item => item.id === cardId ? { ...item, comfyCfg: { ...cfg, paramValues: copiedParamValues } } : item) : cards;
   const assignment = comfyMediaAssignment(cardId, effectiveCards, edges, genData, overlay, comfyBound(card?.comfyCfg));
-  if (cfg?.comfyPublic?.rerun_blocked) {
-    const graph = parseComfyWorkflow(cfg.content || "");
-    const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === "input");
-    const missing = needed.filter(slot => {
-      const key = `${slot.node_id}|${slot.field}`;
-      if (assignment.rows.some(row => row.key === key && row.item?.url)) return false;
-      const input = graph.nodes.find(node => node.id === slot.node_id)?.inputs.find(input => input.field === slot.field);
-      if (input?.link) return false;
-      const value = ownEntry(copiedParamValues, key) ?? input?.value;
-      return typeof value !== "string" || !value.trim();
-    });
-    if (!needed.length || missing.length) throw new Error(`${COMFY_PUBLIC_INPUT_MESSAGE} — ${missing.map(slot => `${slot.node_id}|${slot.field}`).join(", ") || "입력을 새로 넣으세요"}`);
-  }
+  assertPublicComfyInputs(cfg, copiedParamValues, assignment.rows);
   if (cfg?.inputBindingVersion === 2) {
     const graph = comfyCutGraph(cfg), inactive = comfyInactiveSources(parseComfyWorkflow(cfg.content || ""), graph);
     const filled = new Set(assignment.rows.filter(row => row.item).map(row => row.key));

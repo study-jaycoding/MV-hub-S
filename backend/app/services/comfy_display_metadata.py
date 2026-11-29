@@ -13,7 +13,7 @@ MAX_BYTES = 32 * 1024 * 1024
 _lock = threading.Lock()
 _sequence_lock = threading.Lock()
 _sequence = itertools.count(1)
-_applied: dict[tuple[str, str], int] = {}
+_applied: dict[tuple[str, str], tuple[float | None, int]] = {}
 _SECRET = re.compile(r'(^|_)(api_key|token|password|secret|authorization|cookie|credentials?)(_|$)', re.I)
 
 
@@ -65,7 +65,7 @@ def recall(db_path, scope):
 
 
 def remember(db_path, scope, sequence, metadata, checked_at):
-    """One transaction merges classes; unchanged content does not rewrite its timestamp."""
+    """Merge per-class observations; unchanged schemas still advance the in-process clock."""
     if not any(not meta.get('incomplete') and 'input_definitions' in meta for meta in metadata.values()):
         return recall(db_path, scope)
     with _lock, get_connection(db_path) as conn:
@@ -74,10 +74,14 @@ def remember(db_path, scope, sequence, metadata, checked_at):
         previous = json.loads(row[0]) if row else {}
         merged = dict(previous)
         for class_type, meta in metadata.items():
-            if meta.get('incomplete') or 'input_definitions' not in meta or sequence < _applied.get((scope, class_type), 0):
+            if meta.get('incomplete') or 'input_definitions' not in meta:
+                continue
+            prior_time, prior_sequence = _applied.get((scope, class_type), (previous.get(class_type, {}).get('checked_at'), 0))
+            if (checked_at is not None and prior_time is not None and checked_at < prior_time
+                    or (checked_at is None or prior_time is None or checked_at == prior_time) and sequence < prior_sequence):
                 continue
             schema = display_schema(meta)
-            _applied[scope, class_type] = sequence
+            _applied[scope, class_type] = (checked_at, sequence)
             if previous.get(class_type, {}).get('metadata') != schema:
                 merged[class_type] = {'metadata': schema, 'checked_at': checked_at}
         if merged != previous:

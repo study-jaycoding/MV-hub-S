@@ -25,7 +25,7 @@ export interface ComfyRunContext {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let parseSequence = 0;
-const parseRequests = new Map<string, { pending: number; applied: number; result?: ComfyParseResult }>();
+const parseRequests = new Map<string, { pending: number; classes: Map<string, { checked: number | null; sequence: number; forced: boolean }> }>();
 const runMetadataRequests = new Map<string, Promise<ComfyParseResult>>();
 
 export function ensureComfyRunMetadata(content: string, isCurrent: () => boolean, parse = comfyApi.parse) {
@@ -43,9 +43,10 @@ export function ensureComfyRunMetadata(content: string, isCurrent: () => boolean
     request = parse(content, [], true).finally(() => { runMetadataRequests.delete(key); });
     runMetadataRequests.set(key, request);
   }
-  return request.then(() => {
+  return request.then(result => {
     if (!isCurrent() || scope !== comfyMetadataScope()) throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
-    if (!complete()) throw new Error(t('현재 노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 실행하세요'));
+    const metadata = Object.values(result.node_metadata ?? {});
+    if (!metadata.length || metadata.some(meta => meta.incomplete)) throw new Error(t('현재 노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 실행하세요'));
   });
 }
 const RUN_POLL_MS = 1500; // /run_status 폴링 간격
@@ -229,7 +230,8 @@ export const comfyApi = {
     const scope = comfyMetadataScope();
     const key = JSON.stringify([scope, content]);
     const sequence = ++parseSequence;
-    const order = parseRequests.get(key) ?? { pending: 0, applied: 0, result: undefined };
+    const order = parseRequests.get(key) ?? { pending: 0, classes: new Map() };
+    if (!order.pending) for (const stamp of order.classes.values()) stamp.forced = false;
     order.pending++; parseRequests.set(key, order);
     try {
       const result = await jsonFetch<ComfyParseResult>("/api/comfy/parse", {
@@ -237,15 +239,31 @@ export const comfyApi = {
       });
       if (scope !== comfyMetadataScope() || account !== getAccountNamespace() || connection !== getConnectionKey() || token !== getAuthToken())
         throw new DOMException(t('노드 정보 대상이 변경되었습니다'), 'AbortError');
-      if (sequence < order.applied) return order.result!;
-      order.applied = sequence;
-      order.result = result;
-      cacheComfyMetadata(content, result.node_metadata ?? {});
-      cacheComfyDisplayMetadata(content, result);
+      const checked = typeof result.metadata_checked_at === 'number' && Number.isFinite(result.metadata_checked_at) ? result.metadata_checked_at : null;
+      const accepted = new Set<string>();
+      const metadata = { ...comfyMetadataFor(content) };
+      const names = new Set([...parseComfyWorkflow(content).nodes.map(node => node.classType), ...Object.keys(result.node_metadata ?? {}), ...Object.keys(result.display_metadata?.metadata ?? {})]);
+      for (const name of names) {
+        const previous = order.classes.get(name);
+        if (previous) {
+          const comparison = checked !== null && previous.checked !== null ? checked - previous.checked
+            : Number(forceRefresh) - Number(previous.forced);
+          if (comparison < 0 || comparison === 0 && sequence < previous.sequence) continue;
+        }
+        order.classes.set(name, { checked: checked ?? previous?.checked ?? null, sequence, forced: forceRefresh });
+        accepted.add(name);
+        const meta = Object.getOwnPropertyDescriptor(result.node_metadata ?? {}, name)?.value;
+        if (meta) Object.defineProperty(metadata, name, { value: meta, enumerable: true, configurable: true, writable: true });
+        else delete metadata[name];
+      }
+      if (accepted.size) cacheComfyMetadata(content, metadata);
+      cacheComfyDisplayMetadata(content, result, accepted);
       return result;
     } finally {
       order.pending--;
-      if (!order.pending) parseRequests.delete(key);
+      if (parseRequests.size > 64) for (const [oldKey, request] of parseRequests) {
+        if (!request.pending) { parseRequests.delete(oldKey); break; }
+      }
     }
   },
   // Comfy 출력(이미지/영상)을 라이브러리 generation 으로 저장 → '내 작업'에 편입. 텍스트는 서버가 제외.

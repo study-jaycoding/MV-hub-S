@@ -97,6 +97,25 @@ def test_begin_request_does_not_wait_for_storage_lock():
             assert pool.submit(memory.begin_request, 'busy').result(timeout=1) > 0
 
 
+def test_h5_observation_beats_start_order_and_merges_classes_after_restart(db):
+    first = memory.begin_request('observed')
+    second = memory.begin_request('observed')
+    memory.remember(db, 'observed', second, {'Node': metadata('old')['Node'], 'OnlyOld': metadata()['Node']}, 100)
+    memory.remember(db, 'observed', first, {'Node': metadata('new')['Node'], 'OnlyNew': metadata()['Node']}, 200)
+    importlib.reload(memory)
+    result = memory.remember(db, 'observed', memory.begin_request('observed'), {'Node': metadata('older')['Node']}, 150)
+    assert set(result) == {'Node', 'OnlyOld', 'OnlyNew'}
+    assert result['Node']['metadata']['input_definitions'][0]['choices'][0] == 'new'
+    assert result['Node']['checked_at'] == 200
+
+
+def test_h5_unchanged_observation_still_prevents_older_different_content(db):
+    memory.remember(db, 'unchanged', memory.begin_request('unchanged'), metadata('new'), 100)
+    memory.remember(db, 'unchanged', memory.begin_request('unchanged'), metadata('new'), 300)
+    result = memory.remember(db, 'unchanged', memory.begin_request('unchanged'), metadata('old'), 200)
+    assert result['Node']['metadata']['input_definitions'][0]['choices'][0] == 'new'
+
+
 @pytest.mark.parametrize('meta', [{}, {'Node': {'incomplete': True}}])
 def test_no_complete_class_reads_memory_without_a_write_transaction(db, monkeypatch, meta):
     expected = remember(db, metadata())

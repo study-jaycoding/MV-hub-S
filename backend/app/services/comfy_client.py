@@ -184,27 +184,25 @@ def _cache_key(target: dict) -> tuple:
 # 해제+in-flight 삭제를 finally 로 보장한다(use_cache=False 강제 갱신은 항상 독립 호출).
 _object_info_guard = threading.Lock()
 _object_info_waits: dict[tuple, threading.Event] = {}
-_object_info_sequence = 0
-_object_info_applied: dict[tuple, int] = {}
 
 
-def object_info_checked_at(target: dict, data: dict) -> float:
+class _ObservedObjectInfo(dict):
+    """Keep the receive time with the response even after its cache entry is replaced."""
+    checked_at: float
+
+
+def object_info_checked_at(target: dict, data: dict) -> float | None:
     hit = _OBJECT_INFO_CACHE.get(_cache_key(target))
-    return hit[0] if hit and hit[1] is data else time.time()
+    return getattr(data, 'checked_at', hit[0] if hit and hit[1] is data else None)
 
 
 def _read_object_info(target: dict, key: tuple) -> dict:
-    global _object_info_sequence
+    data = _ObservedObjectInfo(_get_json(target, '/object_info', timeout=30))
+    data.checked_at = time.time()
     with _object_info_guard:
-        _object_info_sequence += 1
-        sequence = _object_info_sequence
-    data = _get_json(target, '/object_info', timeout=30)
-    with _object_info_guard:
-        if data and sequence >= _object_info_applied.get(key, 0):
-            _OBJECT_INFO_CACHE[key] = (time.time(), data)
-            _object_info_applied[key] = sequence
-        elif sequence < _object_info_applied.get(key, 0) and key in _OBJECT_INFO_CACHE:
-            return _OBJECT_INFO_CACHE[key][1]
+        hit = _OBJECT_INFO_CACHE.get(key)
+        if data and (not hit or data.checked_at >= hit[0]):
+            _OBJECT_INFO_CACHE[key] = (data.checked_at, data)
     return data
 
 

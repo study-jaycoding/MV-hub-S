@@ -280,6 +280,34 @@ it("C1 오래 열린 P의 재파싱·저장이 Prompt 역할 메타·선·수동
 });
 const cardButton = (title: string) => host.querySelector<HTMLButtonElement>(`.scene-comfynode-act[title^="${title}"]`)!;
 
+it('H5 refresh receives its own fresh observation and late inside callback cannot restore the older display', async () => {
+  const actual = await vi.importActual<typeof import('../src/lib/comfyApi')>('../src/lib/comfyApi');
+  const { comfyMetadataFor, invalidateComfyMetadata } = await import('../src/lib/comfyWorkflow');
+  const { comfyDisplayFor } = await import('../src/lib/comfyDisplayMetadata');
+  mocks.parse.mockImplementation(actual.comfyApi.parse);
+  const previousFetch = globalThis.fetch;
+  const replies: ((response: Response) => void)[] = [];
+  vi.stubGlobal('fetch', vi.fn((...args: Parameters<typeof fetch>) => String(args[0]) === '/api/comfy/parse'
+    ? new Promise<Response>(resolve => replies.push(resolve)) : previousFetch(...args)));
+  const content = '{"1":{"class_type":"A","inputs":{"seed":7}}}';
+  const scene: Scene = { ...comfyScene(), cards: [{ id: 'comfy', kind: 'comfy', x: 0, y: 0, comfyCfg: { content } }] };
+  try {
+    await board(scene);
+    act(() => cardButton('현재 워크플로우 다시 읽기').click()); await settle();
+    act(() => cardButton('워크플로 안으로').click()); await settle();
+    expect(replies).toHaveLength(2);
+    const answer = (name: string, checked: number) => response({ candidates: [], node_count: 1,
+      slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] }, metadata_checked_at: checked,
+      node_metadata: { A: { api_node: false, input_types: { seed: 'INT' }, input_definitions: [], outputs: [{ index: 0, name, type: 'IMAGE' }] } } });
+    await act(async () => { replies[0](answer('fresh observation', 200)); }); await settle();
+    await act(async () => { replies[1](answer('older cache', 100)); }); await settle();
+    expect(comfyMetadataFor(content)?.A.outputs[0].name).toBe('fresh observation');
+    expect(comfyDisplayFor(content)?.metadata.A.outputs[0].name).toBe('fresh observation');
+    expect(host.querySelector('.comfy-inside')?.textContent).toContain('fresh observation');
+    expect(host.querySelector('.comfy-inside')?.textContent).not.toContain('older cache');
+  } finally { invalidateComfyMetadata(); }
+});
+
 it.each(["unmount", "delete", "server", "credential"])("캔버스 파일 읽기 중 %s되면 새 파싱 API를 시작하지 않는다", async change => {
   const card = await board(); const slow = heldRead();
   await dropFile(card.zone(), "late", slow.read);
