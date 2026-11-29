@@ -14,6 +14,20 @@ import { applyCanvasComfyCommand } from "../src/features/canvas/comfyCommands";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import type { Generation } from "../src/types";
 import { dynamicFixture } from "./comfyDynamicFixture";
+import { cacheComfyDisplayMetadata } from '../src/lib/comfyDisplayMetadata';
+
+it('H4 display memory cannot authorize disclosure of an unclassified input', () => {
+  invalidateComfyMetadata();
+  // H4 h4-public-scrub follows H3: unclassified dynamic dotted fields require current evidence.
+  const content = '{"1":{"class_type":"Unknown","inputs":{"model.file":"private-file"}}}';
+  cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata: { Unknown: {
+    api_node: null, input_types: { 'model.file': 'STRING' }, outputs: [], input_definitions: [{ field: 'model.file', type: 'STRING', required: true, forceInput: false, widget: true, choices: ['MEMORY_ONLY_OPTION'] }],
+  } }, sources: { Unknown: { source: 'memory', checked_at: 1 } } } });
+  const safe = publicComfyConfig({ content });
+  expect(JSON.stringify(safe)).not.toContain('private-file');
+  expect(JSON.stringify(safe)).not.toContain('MEMORY_ONLY_OPTION');
+  expect(safe.comfyPublic?.rerun_blocked).toBe(true);
+});
 
 vi.mock("../src/components/scene/ComfyInsideView", () => ({ ComfyInsideView: ({ content }: { content: string }) => <pre>{content}</pre> }));
 
@@ -231,10 +245,12 @@ it("redacted_inputs_require_replacement_before_run: none, partial, all, and Undo
   const card = privateCard();
   card.comfyCfg = publicComfyConfig(card.comfyCfg!);
   const run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  const parse = vi.spyOn(comfyApi, 'parse');
   const prepare = () => prepareSceneComfyInputs("c", card.comfyCfg!.paramValues || {}, [card], [], {}, {});
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
   await expect(executeSceneComfy({ cardId: "c", cards: [card], edges: [], genData: {}, refParents: {}, varySeed: false }, { run })).rejects.toThrow("그대로 다시 실행할 수 없는 입력 있음");
   expect(run).not.toHaveBeenCalled();
+  expect(parse).not.toHaveBeenCalled();
   const empty = card.comfyCfg.content!;
   expect(prepare).toThrow("입력");
   card.comfyCfg.content = empty.replace('"image":""', '"image":"replacement.png"');

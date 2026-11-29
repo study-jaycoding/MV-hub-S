@@ -24,6 +24,74 @@ import copy
 from test_comfy_run_journal import h  # noqa: F401
 
 
+def test_h4_parse_remembers_display_only_and_refresh_bypasses_cache(h, monkeypatch):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: {'comfy_target': 'local', 'comfy_url': 'http://h4.invalid'})
+    info = {'Node': {'input': {'required': {'sampling': [['a', 'b'], {'default': 'PRIVATE_DEFAULT'}]}}, 'output': ['IMAGE'], 'output_name': ['picture']}}
+    get_info = mock.Mock(return_value=info)
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', get_info)
+    content = json.dumps({'1': {'class_type': 'Node', 'inputs': {'sampling': 'a'}}})
+    result = comfy.parse(comfy.ParseReq(content=content, force_refresh=True))
+    assert get_info.call_args.kwargs['use_cache'] is False
+    assert result['display_metadata']['metadata']['Node']['outputs'][0]['name'] == 'picture'
+    assert result['display_metadata']['sources']['Node']['source'] != 'memory'
+    get_info.side_effect = OSError('offline')
+    offline = comfy.parse(comfy.ParseReq(content=content))
+    assert offline['node_metadata'] == {}
+    assert offline['display_metadata']['metadata'] == result['display_metadata']['metadata']
+    assert offline['display_metadata']['sources']['Node']['source'] == 'memory'
+    assert 'PRIVATE_DEFAULT' not in json.dumps(offline)
+    assert offline['display_metadata']['scope']
+
+
+def test_h4_old_parse_refresh_then_restart_uses_new_display(h, monkeypatch):
+    from app.services import comfy_display_metadata
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: {'comfy_target': 'local', 'comfy_url': 'http://h4-order.invalid'})
+    old_started, release = threading.Event(), threading.Event()
+    def info(name):
+        return {'Node': {'input': {'required': {'sampling': [[name], {}]}}, 'output': ['IMAGE'], 'output_name': [name]}}
+    def fetch(*args, **kwargs):
+        if not old_started.is_set():
+            old_started.set()
+            assert release.wait(3)
+            return info('old')
+        return info('new')
+    monkeypatch.setattr(comfy.comfy_client, '_get_json', fetch)
+    content = json.dumps({'1': {'class_type': 'Node', 'inputs': {'sampling': 'new'}}})
+    results = []
+    thread = threading.Thread(target=lambda: results.append(comfy.parse(comfy.ParseReq(content=content))))
+    thread.start()
+    try:
+        assert old_started.wait(3)
+        refreshed = comfy.parse(comfy.ParseReq(content=content, force_refresh=True))
+    finally:
+        release.set()
+        thread.join(3)
+    assert len(results) == 1
+    assert refreshed['node_metadata']['Node']['outputs'][0]['name'] == 'new'
+    comfy.comfy_client._OBJECT_INFO_CACHE.clear()
+    comfy_display_metadata._applied.clear()
+    monkeypatch.setattr(comfy.comfy_client, '_get_json', mock.Mock(side_effect=OSError('offline')))
+    restarted = comfy.parse(comfy.ParseReq(content=content))
+    assert restarted['node_metadata'] == {}
+    assert restarted['display_metadata']['metadata']['Node']['outputs'][0]['name'] == 'new'
+
+
+def test_h4_changed_credential_during_query_discards_response(h, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    settings = {'comfy_target': 'cloud', 'comfy_key_source': 'personal', 'comfy_api_key': 'SYNTHETIC_OLD'}
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kwargs: dict(settings))
+    def changed(*args, **kwargs):
+        settings['comfy_api_key'] = 'SYNTHETIC_NEW'
+        return {'Node': {'input': {}, 'output': ['IMAGE']}}
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', changed)
+    with pytest.raises(HTTPException) as error:
+        comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert error.value.status_code == 409
+    with comfy.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM app_setting WHERE key GLOB 'comfy_display_metadata:*'").fetchone()[0] == 0
+
+
 def test_set_destination_validation_and_request_conflict(h, monkeypatch):
     import pytest
     from fastapi import HTTPException

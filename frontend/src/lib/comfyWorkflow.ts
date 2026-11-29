@@ -324,18 +324,20 @@ export interface ComfyWorkflowGraph {
 // Transient definitions are scoped to the signed-in hub; never part of scene storage or Undo.
 let metadataEpoch = 0;
 const metadataCache = new Map<string, ComfyMetadata>();
+const metadataCheckedAt = new Map<string, number>();
 const metadataListeners = new Set<() => void>();
 export const comfyMetadataScope = () => JSON.stringify([getConnectionKey(), getAccountNamespace(), getAuthToken(), metadataEpoch]);
 const metadataKey = (content: string) => JSON.stringify([comfyMetadataScope(), content]);
 let metadataRevision = 0;
 export const subscribeComfyMetadata = (listener: () => void) => { metadataListeners.add(listener); return () => { metadataListeners.delete(listener); }; };
 export const comfyMetadataRevision = () => metadataRevision;
-export function invalidateComfyMetadata() { metadataCache.clear(); metadataEpoch++; metadataRevision++; metadataListeners.forEach(listener => listener()); }
-export function cacheComfyMetadata(content: string, metadata: ComfyMetadata) {
-  if (metadataCache.size >= 64) metadataCache.delete(metadataCache.keys().next().value!);
+export function invalidateComfyMetadata() { metadataCache.clear(); metadataCheckedAt.clear(); metadataEpoch++; metadataRevision++; metadataListeners.forEach(listener => listener()); }
+export function cacheComfyMetadata(content: string, metadata: ComfyMetadata, checkedAt = Date.now() / 1000) {
+  if (metadataCache.size >= 64) { const oldest = metadataCache.keys().next().value!; metadataCache.delete(oldest); metadataCheckedAt.delete(oldest); }
+  metadataCheckedAt.set(metadataKey(content), checkedAt);
   metadataCache.set(metadataKey(content), metadata); metadataRevision++; metadataListeners.forEach(listener => listener());
 }
-export const comfyMetadataFor = (content = "") => metadataCache.get(metadataKey(content));
+export const comfyMetadataFor = (content = "") => Date.now() / 1000 - (metadataCheckedAt.get(metadataKey(content)) ?? 0) < 300 ? metadataCache.get(metadataKey(content)) : undefined;
 
 export function resolveComfyInputs(meta: ComfyNodeMetadata | undefined, values: Record<string, unknown>) {
   const active = new Map<string, ComfyInputDefinition>(), all = new Set<string>(), claimed = new Set<string>();

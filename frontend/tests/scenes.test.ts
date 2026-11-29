@@ -24,6 +24,23 @@ import { saveJSON, saveString } from "../src/lib/storage";
 import { settleSceneStoreForTest, writeScenesStore } from "../src/lib/sceneStore";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import { setAccountScope } from "../src/lib/accountScope";
+import { cacheComfyDisplayMetadata } from '../src/lib/comfyDisplayMetadata';
+import { invalidateComfyMetadata } from '../src/lib/comfyWorkflow';
+
+it('H4 scene serialization and both exports exclude display memory', () => {
+  invalidateComfyMetadata();
+  const content = '{"1":{"class_type":"Unknown","inputs":{"seed":7}}}';
+  cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'MEMORY_SCOPE', metadata: { Unknown: {
+    api_node: null, input_types: { seed: 'INT' }, outputs: [{ index: 0, name: 'MEMORY_OUTPUT', type: 'IMAGE' }], input_definitions: [],
+  } }, sources: { Unknown: { source: 'memory', checked_at: 1 } } } });
+  const scene: Scene = { id: 'h4', name: 'H4', created_at: 1, cards: [{ id: 'c', kind: 'comfy', x: 0, y: 0, comfyCfg: { content } }], edges: [] };
+  for (const serialized of [JSON.stringify(scene), exportSceneText(scene), exportSceneKeepText(scene, 'Keep')]) {
+    expect(serialized).not.toContain('MEMORY_SCOPE');
+    expect(serialized).not.toContain('MEMORY_OUTPUT');
+    expect(serialized).not.toContain('display_metadata');
+  }
+  invalidateComfyMetadata();
+});
 
 it("D-3 J1: scene Export is public while the personal keep retains original Comfy inputs", () => {
   const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}},"2":{"class_type":"Sampler","inputs":{"seed":18446744073709551615}}}';

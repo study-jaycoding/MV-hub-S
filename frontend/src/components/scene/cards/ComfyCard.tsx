@@ -3,7 +3,9 @@
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
-import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
+import { comfyApi } from '../../../lib/comfyApi';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayChoices, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
+import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -204,6 +206,7 @@ export function ComfyCard({
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
   const cfg = card.comfyCfg;
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
+  useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const bound = comfyBound(cfg);
   const inputPorts = useMemo(() => comfyInputPorts(cfg), [cfg, metadataRevision]);
   const boundText = useMemo(() => bound ? driveTextParams(card.id, {}, cfg?.params, cards, edges, refParents) : {},
@@ -222,7 +225,9 @@ export function ComfyCard({
     lastFitKey.current = fitKey;
     actions.requestFit(card.id);
   }, [fitKey, card.id, actions]);
-  const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key));
+  const displayChoices = comfyDisplayChoices(cfg?.content ?? '', cfg?.paramValues);
+  const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key))
+    .map(param => ({ ...param, choices: displayChoices.get(param.key) ?? param.choices }));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
   const miniGraph = useMemo(() => comfyMiniGraph(workflow), [workflow]);
@@ -236,6 +241,16 @@ export function ComfyCard({
   // '파라미터 보기' 창(Jay 11-26 시안 · 11-27) — 올리면 잠깐(0.15초 뒤 뜸 · 벗어나면 0.3초 뒤 닫힘 · 창 안에 초점이 있으면
   //  안 닫힘), 머리줄 ⚙ 를 누르면 고정. ⚙ 의 라임 표시는 고정했을 때만(Jay 11-27). 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
   const [paramsPop, setParamsPop] = useState<"closed" | "hover" | "pinned">("closed");
+  const metadataScope = comfyMetadataScope();
+  useEffect(() => {
+    const content = cfg?.content;
+    if (paramsPop === 'closed' || !content || comfyDisplayFor(content)) return;
+    let current = true;
+    void comfyApi.parse(content).then(result => {
+      if (current && metadataScope === comfyMetadataScope()) cacheComfyDisplayMetadata(content, result);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [cfg?.content, paramsPop, metadataScope]);
   const popRef = useRef<HTMLDivElement>(null);
   const popTimer = useRef<number | undefined>(undefined);
   const popHover = useRef(false);
@@ -599,6 +614,7 @@ export function ComfyCard({
         // 카드 밑 묶음(Jay 11-27) — Generate 막대(생성카드처럼 제 크기, 선택 시) 밑에 파라미터 보기 창. 창 넓이 = 막대 넓이.
         //  고르지 않았는데 창이 열려 있으면 보이지 않는 막대(ghost)가 자리·넓이만 잡아, 고를 때 창이 밀리지 않는다.
         <div className="scene-comfynode-below">
+        {comfyDisplayNotice(cfg?.content ?? '') && <small role="status">{comfyDisplayNotice(cfg?.content ?? '')}</small>}
         <div className={"scene-cardgen-bar" + (sel ? "" : " ghost")} aria-hidden={sel ? undefined : true} onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="scene-cardgen-step"
@@ -718,6 +734,7 @@ export function ComfyCard({
                       }}
                       onBlur={() => actions.flushPending()}
                     >
+                      {!p.choices.some(choice => String(choice) === String(v ?? '')) && <option value={String(v ?? '')}>{String(v ?? '')}</option>}
                       {p.choices.map((ch) => (
                         <option key={String(ch)} value={String(ch)}>
                           {String(ch)}

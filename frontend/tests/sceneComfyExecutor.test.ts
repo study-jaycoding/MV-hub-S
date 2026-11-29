@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeSceneComfy,
   isSceneComfyConfigCurrent,
@@ -14,7 +14,49 @@ import { getAccountNamespace, setAccountScope } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
 import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
-import { cacheComfyMetadata, publicComfyConfig } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, invalidateComfyMetadata, parseComfyWorkflow, publicComfyConfig, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { comfyApi } from '../src/lib/comfyApi';
+
+// H4 h4-run-boundary: old execution fixtures now supply a current /parse schema.
+// Dynamic/cut cases already install their full branch definitions via their shared fixture.
+beforeEach(() => {
+  invalidateComfyMetadata();
+  // H4 h4-run-boundary: a current schema preserves the synchronous SET/run boundary.
+  cacheComfyMetadata('{"1":{"class_type":"SaveImage","inputs":{}}}', {
+    SaveImage: { api_node: false, input_types: {}, input_definitions: [], outputs: [] },
+  });
+  vi.spyOn(comfyApi, 'parse').mockImplementation(async content => {
+    const node_metadata: ComfyMetadata = {};
+    for (const node of parseComfyWorkflow(content).nodes) {
+      const definitions = node.inputs.map(input => ({ field: input.field,
+        type: input.link ? 'IMAGE' : typeof input.value === 'number' ? 'INT' : typeof input.value === 'boolean' ? 'BOOLEAN' : 'STRING',
+        required: true, widget: !input.link, forceInput: !!input.link }));
+      node_metadata[node.classType] = { api_node: false, outputs: [], input_types: Object.fromEntries(definitions.map(definition => [definition.field, definition.type])), input_definitions: definitions };
+    }
+    cacheComfyMetadata(content, node_metadata);
+    return { node_metadata, candidates: [], node_count: Object.keys(node_metadata).length, slots: { node_count: Object.keys(node_metadata).length, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } };
+  });
+});
+
+it.each([true, false])('H4 refresh happens once before files and reservation, recovered=%s', async recovered => {
+  setHubFeatures(['comfy_input_binding_v1']);
+  const content = '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}';
+  cacheComfyMetadata(content, { LoadImage: { api_node: null, outputs: [], input_types: {}, incomplete: true } });
+  const card: SceneCard = { id: 'c', kind: 'comfy', x: 0, y: 0, comfyCfg: { content, inputBindingVersion: 2, inputRoles: { '1|image': 'multimodal' }, paramValues: {} } };
+  const ref: SceneCard = { id: 'r', kind: 'reference', x: 0, y: 0, refs: [{ type: 'image', file_path: '/media/fake.png' }] };
+  const parse = vi.fn(async () => {
+    const node_metadata: ComfyMetadata = recovered ? { LoadImage: { api_node: false, outputs: [], input_types: { image: 'COMBO' }, input_definitions: [{ field: 'image', type: 'COMBO', upload: true, required: true, widget: true, forceInput: false }] } } : {};
+    cacheComfyMetadata(content, node_metadata);
+    return { node_metadata, candidates: [], node_count: 1, slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } };
+  });
+  const fetchMedia = vi.fn(async () => { expect(parse).toHaveBeenCalledOnce(); return new Blob(['fake']); });
+  const run = vi.fn(async () => ({ outputs: [], prompt_id: 'synthetic' }));
+  const execute = executeSceneComfy({ cardId: 'c', cards: [card, ref], edges: [{ id: 'e', from: 'r', to: 'c' }], genData: {}, refParents: {}, varySeed: false }, { parse, fetchMedia, run });
+  if (recovered) { await execute; expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).toHaveBeenCalledOnce(); }
+  else { await expect(execute).rejects.toThrow('현재 노드 정보를 확인하지 못했습니다'); expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled(); }
+  expect(parse).toHaveBeenCalledExactlyOnceWith(content, [], true);
+  expect(card.comfyCfg!.paramValues).toEqual({});
+});
 
 it("linked_selector_uses_effective_branch_for_manual_edit_keys", async () => {
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
@@ -51,6 +93,7 @@ it("redacted_inputs_require_replacement_before_run even without node metadata", 
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   failSceneStoreWritesForTest(false); delaySceneStoreWritesForTest(0); await settleSceneStoreForTest();
   setHubFeatures([]); setAccountScope("");
 });

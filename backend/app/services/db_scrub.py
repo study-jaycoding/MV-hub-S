@@ -141,7 +141,7 @@ def scrub_test_snapshot_db(db_path: Path, *, create_test_admin: bool) -> None:
 def scrub_comfy_origins(conn: sqlite3.Connection) -> bool:
     if not _table_exists(conn, "app_setting"):
         return False
-    changed = bool(conn.execute("DELETE FROM app_setting WHERE key GLOB 'comfy_run_origin:*'").rowcount)
+    changed = bool(conn.execute("DELETE FROM app_setting WHERE key GLOB 'comfy_run_origin:*' OR key GLOB 'comfy_display_metadata:*'").rowcount)
     row = conn.execute("SELECT value FROM app_setting WHERE key='comfy_run_journal'").fetchone()
     if row:
         journal = json.loads(row[0])

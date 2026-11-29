@@ -7,6 +7,14 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "이전 노드 정보": "Previous node information",
+  "노드 정보 대상이 변경되었습니다": "The node information target has changed",
+  "노드 정보 대상이 변경되었습니다 — 다시 받아 주세요": "The node information target has changed — refresh it again",
+  "확인 시각": "Checked at",
+  "알 수 없음": "Unknown",
+  "실행 전 다시 확인": "Check again before running",
+  "현재 노드 정보가 필요합니다 — 연결을 확인하고 ↻로 다시 받으세요": "Current node information is required — check the connection and refresh with ↻",
+  "현재 노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 실행하세요": "Could not verify current node information — check the connection and run again",
   "다른 창에 열려 있습니다 — 누르면 그 창으로": "Open in another window — click to go there",
   "다른 창에서 작업 중입니다": "In use in another window",
   "창을 열지 못했습니다": "Could not open the window",

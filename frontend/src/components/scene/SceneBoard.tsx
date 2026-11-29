@@ -125,6 +125,7 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
@@ -759,6 +760,7 @@ export function SceneBoard({
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
+  useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
   const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
   const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
@@ -799,7 +801,7 @@ export function SceneBoard({
   const insideRequestRef = useRef(insideRequest);
   insideRequestRef.current = insideRequest;
   const insideSeq = useRef(0);
-  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[] } | null>(null);
+  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; checkedAt: number; candidates: ComfyParamCandidate[] } | null>(null);
   useEffect(() => {
     if (comfyInside && !insideCard) setComfyInside(null);
   }, [comfyInside, insideCard]);
@@ -809,12 +811,16 @@ export function SceneBoard({
     const seq = ++insideSeq.current;
     if (!request) return;
     void (metadataRequests.current.get(request.content) ?? comfyApi.parse(request.content)).then((result) => {
-      if (insideRequestRef.current === request && insideSeq.current === seq)
-        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
+      if (insideRequestRef.current === request && insideSeq.current === seq) {
+        cacheComfyDisplayMetadata(request.content, result);
+        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, checkedAt: result.metadata_checked_at ?? Date.now() / 1000, candidates: result.candidates });
+      }
     }).catch(() => {
       // 메타 조회가 실패해도 API JSON 그래프는 그대로 보이고, 점은 칸 이름 그대로 켤 수 있다.
-      if (insideRequestRef.current === request && insideSeq.current === seq)
-        setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, candidates: [] });
+      if (insideRequestRef.current === request && insideSeq.current === seq) {
+        cacheComfyDisplayMetadata(request.content, { node_metadata: {} });
+        setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, checkedAt: 0, candidates: [] });
+      }
     });
     return () => { insideSeq.current += 1; };
   }, [insideRequest]);
@@ -1932,6 +1938,7 @@ export function SceneBoard({
       }
       const res = await comfyApi.parse(content, []);
       if (stale()) return false;
+      cacheComfyDisplayMetadata(content, res);
       if (!commit({ type: "replaceComfyWorkflow", cardId, workflow: {
         name: file.name.replace(/\.json$/i, ""), content, nodeCount: res.node_count,
       } })) return false;
@@ -1970,16 +1977,14 @@ export function SceneBoard({
     if (!content) return;
     const sid = sceneIdRef.current;
     const target = canvasTargetRef.current;
-    const commit = commitDocument;
     const key = comfyLoadKey(sid, cardId);
     beginComfyBusy(key);
     try {
-      const res = await comfyApi.parse(content, []);
+      const res = await comfyApi.parse(content, [], true);
       if (canvasTargetRef.current !== target || sceneIdRef.current !== sid || !documentSession.snapshot() || !isOperationContextCurrent(comfyOperation)) return;
       // 다시 읽는 사이에 다른 워크플로로 바뀌었으면 버린다 — 옛 워크플로의 노드 수를 새것에 적고 그 상태를 지웠다(조작 규칙 39)
       if (cardsRef.current.find((c) => c.id === cardId)?.comfyCfg?.content !== content) return;
-      const choices = Object.fromEntries(res.candidates.flatMap((c) => c.choices?.length ? [[`${c.node_id}|${c.field}`, c.choices]] : []));
-      commit({ type: "refreshComfyMetadata", cardId, expectedContent: content, nodeCount: res.node_count, choices });
+      cacheComfyDisplayMetadata(content, res);
     } catch (reason) {
       // 파싱 실패 — 카드는 그대로 둔다. 눌렀는데 아무 일도 없는 것처럼 보이지 않게 알린다(이 씬·이 워크플로를 아직 보고 있을 때만)
       if (canvasTargetRef.current === target && sceneIdRef.current === sid && isOperationContextCurrent(comfyOperation) && documentSession.snapshot()?.cards.find((c) => c.id === cardId)?.comfyCfg?.content === content) {
@@ -4663,8 +4668,11 @@ export function SceneBoard({
           }
         }}
         fitEpoch={insideLayoutFits.get(comfyLoadKey(scene.id, insideCard.id)) ?? 0}
-        candidates={insideMeta?.request === insideRequest ? insideMeta.candidates : undefined}
-        metadata={insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA}
+        candidates={comfyDisplayFor(insideContent)?.candidates ?? (insideMeta?.request === insideRequest ? insideMeta.candidates : undefined)}
+        metadata={comfyDisplayFor(insideContent)?.metadata ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
+        currentMetadata={comfyMetadataFor(insideContent) ?? (insideMeta?.request === insideRequest && Date.now() / 1000 - insideMeta.checkedAt < 300 ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
+        metadataNotice={comfyDisplayNotice(insideContent ?? '')}
+        nodeMetadataNotice={classType => comfyDisplayNotice(insideContent!, classType)}
         drivenValues={insideDrivenValues}
         assignedMedia={insideAssigned}
         readOnly={!gpu.editAllowed || switchingRef.current}

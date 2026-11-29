@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import type { SceneComfyCfg } from "../../lib/scenes";
 import { comfyEditableValue } from "../../lib/comfyWorkflow";
+import { cacheComfyDisplayMetadata, comfyDisplayNotice } from '../../lib/comfyDisplayMetadata';
 
 export function SceneComfyModal({
   initial,
@@ -27,6 +28,7 @@ export function SceneComfyModal({
   const [exposed, setExposed] = useState<Set<string>>(new Set(initial?.paramExposed || []));
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [metadataNotice, setMetadataNotice] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   useEscapeClose(onClose); // 떠 있는 동안 뒤 보드의 단축키도 쉰다(lib/keyGate)
@@ -61,6 +63,8 @@ export function SceneComfyModal({
       const res = await comfyApi.parse(text, exposedList);
       if (seq < loads.applied) return;
       loads.applied = seq;
+      cacheComfyDisplayMetadata(text, res);
+      setMetadataNotice(comfyDisplayNotice(text));
       if (seq === loads.next) setError(null); // 더 나중에 시작한 것이 실패해 띄운 오류는 두고, 앞선 것의 오류만 지운다
       // 내용·후보·노출 선택은 받아들이는 이 자리에서 **같이** 바꾼다 — 실패하면 앞의 묶음이 그대로 남는다. 전엔 파싱 전에 노출 선택을 비우고
       //  실패 때 후보를 비워, 잘못된 파일을 한 번 놓았다가 저장하면 앞 워크플로의 파라미터 설정이 지워진 채 저장됐다(Codex 코드 리뷰).
@@ -202,6 +206,7 @@ export function SceneComfyModal({
 
           {loading && <div className="scene-comfy-msg">불러오는 중…</div>}
           {error && <div className="scene-comfy-msg err">{error}</div>}
+          {metadataNotice && <div className="scene-comfy-msg" role="status">{metadataNotice}</div>}
 
           {/* 파라미터 노출 체크리스트 */}
           {parsed && !loading && (

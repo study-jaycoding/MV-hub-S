@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
-import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, parseComfyWorkflow, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { setAuthToken, getAuthToken } from "../src/lib/http";
 import { setAccountScope, getAccountScope } from "../src/lib/accountScope";
 import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
@@ -122,7 +122,23 @@ it("2D cutting a sparse last group slot appends after that slot once it has been
 });
 
 let root: Root | undefined;
-beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); setHubFeatures(["comfy_input_binding_v1"]); });
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); setHubFeatures(["comfy_input_binding_v1"]);
+  invalidateComfyMetadata();
+  // H4 h4-run-boundary: missing inspection metadata is refreshed through a fake, never the network.
+  vi.spyOn(comfyApi, "parse").mockImplementation(async content => {
+    const node_metadata: ComfyMetadata = {};
+    const nodes = parseComfyWorkflow(content).nodes;
+    for (const node of nodes) {
+      const definitions = node.inputs.map(input => ({ field: input.field,
+        type: input.link ? "IMAGE" : typeof input.value === "number" ? "INT" : typeof input.value === "boolean" ? "BOOLEAN" : "STRING",
+        required: true, widget: !input.link, forceInput: !!input.link }));
+      node_metadata[node.classType] = { api_node: false, outputs: [], input_types: Object.fromEntries(definitions.map(definition => [definition.field, definition.type])), input_definitions: definitions };
+    }
+    cacheComfyMetadata(content, node_metadata);
+    return { node_metadata, candidates: [], node_count: nodes.length, slots: { node_count: nodes.length, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } };
+  });
+});
 afterEach(async () => {
   if (root) act(() => root!.unmount()); root = undefined;
   setHubFeatures([]); vi.unstubAllGlobals(); vi.restoreAllMocks(); await settleSceneStoreForTest();

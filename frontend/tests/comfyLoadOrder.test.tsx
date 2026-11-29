@@ -474,22 +474,25 @@ it("캔버스의 Comfy 카드 — ComfyUI 정보 없이 글 칸으로 저장된 
   await settle();
   const selects = () => host.querySelectorAll(".scene-comfynode-param select").length;
   await act(async () => { host.querySelector<HTMLElement>(".scene-comfynode-gear")!.click(); }); // 조절 칸 창 고정(Jay 11-26 · 단추 = 머리줄 ⚙ 11-27)
+  // H4: opening the display popover reads the hub's remembered schema without saving.
+  await finish(0, 1);
   expect(host.querySelectorAll(".scene-comfynode-param").length).toBe(2);
   expect(selects()).toBe(0); // 목록 없이 저장돼 글 칸
   await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
-  parses[0].resolve({ node_count: 1, candidates: [] }); // ComfyUI 가 아직 꺼져 있다 — 목록 없음
+  parses[1].resolve({ node_count: 1, candidates: [] }); // ComfyUI 가 아직 꺼져 있다 — 목록 없음
   await settle();
   expect(selects()).toBe(0);
   await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); });
-  parses[1].resolve({ node_count: 1, candidates: [{ node_id: "1", field: "sampling", label: "sampling", type: "text", value: "flow",
+  parses[2].resolve({ node_count: 1, candidates: [{ node_id: "1", field: "sampling", label: "sampling", type: "text", value: "flow",
     title: "ModelSamplingAuraFlow", choices: ["flow", "img_to_img_velocity"] }] as never });
   await settle();
   const select = host.querySelector<HTMLSelectElement>(".scene-comfynode-param select")!;
   expect([...select.options].map((option) => option.value)).toEqual(["flow", "img_to_img_velocity"]);
   expect(select.value).toBe("flow");
-  const cfg = saved.at(-1)!.find((item) => item.id === "comfy")!.comfyCfg!;
-  expect(cfg.paramValues).toEqual({ "1|sampling": "flow", "1|shift": 3 });
-  expect(cfg.params).toEqual([{ key: "1|sampling", label: "sampling", type: "text", choices: ["flow", "img_to_img_velocity"] }, { key: "1|shift", label: "shift", type: "number" }]);
+  // H4 h4-value-invariant: ↻ updates display only; no scene write or value selection.
+  expect(saved).toEqual([]);
+  expect(scene.cards[0].comfyCfg?.paramValues).toEqual({ "1|sampling": "flow", "1|shift": 3 });
+  expect(scene.cards[0].comfyCfg?.params).toEqual([{ key: "1|sampling", label: "sampling", type: "text" }, { key: "1|shift", label: "shift", type: "number" }]);
 });
 
 it("캔버스의 Comfy 카드 — JS 가 못 읽는 API 파일(NaN 등)은 예전처럼 서버 /parse 로 넘긴다(1C 독립 리뷰 지적 3)", async () => {

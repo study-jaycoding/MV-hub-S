@@ -7,10 +7,15 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+- `backend/app/services/comfy_display_metadata.py`: 계정·대상별 불투명 범위의 표시용 노드 정의 기억·정제·원자적 합치기·32MiB 상한.
+- `backend/tests/test_comfy_display_metadata.py`: 표시 기억의 재시작·범위 분리·응답 역전·동시 합치기·비밀값 정제·DB 사본 제외 시험.
+- `frontend/src/lib/comfyDisplayMetadata.ts`: 씬 밖의 표시 캐시·이전 정보 안내·값을 바꾸지 않는 목록 표시(검사용 캐시와 분리).
+- `frontend/tests/comfyDisplayMetadata.test.ts`: 표시/검사 경계·범위와 응답 순서·실행 전 한 번 재확인 시험.
 
 Comfy 묶음 D-3: `backend/app/services/comfy_public_params.py`는 알려진 파일 칸·출처·레퍼런스의 공개 사본 가림과 옛 민감 재전송 차단을 맡는다.
 `backend/tests/test_comfy_publish_metadata.py`는 공개 경계·해석 실패 닫힘·로컬 원본 보호·참조 내용 식별자 보존을 격리 DB에서 확인한다.

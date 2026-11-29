@@ -280,6 +280,10 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); sessionStorage.clear(); localStorage.clear();
   clearSceneHistory("comfy-session-a"); clearSceneHistory("comfy-session-b"); vi.clearAllMocks();
   linkState.rows = []; canEdit = true;
+  // H4 h4-run-boundary: SET fixtures already have current inspection metadata.
+  cacheComfyMetadata('{"1":{"class_type":"SaveImage","inputs":{}}}', {
+    SaveImage: { api_node: false, input_types: {}, input_definitions: [], outputs: [] },
+  });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 

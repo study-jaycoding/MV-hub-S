@@ -654,3 +654,26 @@ class SchemeGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+def test_h4_old_object_info_cannot_overwrite_forced_refresh(monkeypatch):
+    import threading
+    from app.services import comfy_client as client
+    target = {'cloud': False, 'base': 'http://h4.invalid', 'prefix': '', 'headers': {}}
+    started, release = threading.Event(), threading.Event()
+    old = {'Node': {'version': 'old'}}
+    new = {'Node': {'version': 'new'}}
+    def fetch(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert release.wait(3)
+            return old
+        return new
+    monkeypatch.setattr(client, '_get_json', fetch)
+    thread = threading.Thread(target=lambda: client.get_object_info(target))
+    thread.start()
+    try:
+        assert started.wait(3)
+        assert client.get_object_info(target, use_cache=False) == new
+    finally:
+        release.set()
+        thread.join(3)
+    assert client.get_object_info(target) == new

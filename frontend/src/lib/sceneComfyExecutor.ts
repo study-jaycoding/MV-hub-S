@@ -1,7 +1,7 @@
 import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, comfyChangedKeys, comfyCutGraph } from "./comfyWorkflow";
 import type { Generation, WorkspaceContext } from "../types";
 import { sameWorkspace, UNKNOWN_WORKSPACE, workspaceMismatch } from "./workspaceContext";
-import { comfyApi, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
+import { comfyApi, ensureComfyRunMetadata, ComfyUnresolvedRunError, type ComfyOutput, type ComfyRunMedia, type ComfyCanvasSubmission } from "./comfyApi";
 import type { CanvasDocumentPort } from "../features/canvas/api";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getApiPause, getAuthToken } from "./http";
@@ -26,7 +26,7 @@ import { comfyBound, resolvePortEdges, type ComfyOutputsById } from "./sceneEdge
 import type { SceneCard, SceneComfyCfg, SceneEdge } from "./scenes";
 import { assetIdentity } from "../shared/contracts/assets";
 import { beginComfyAttempt } from "./sceneComfyRunningStore";
-import { assertComfyPublicWorkflow } from "./comfyWorkflow";
+import { assertComfyPublicWorkflow, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 
 export interface SceneComfyConfigSnapshot {
   destination?: ComfySetDestination;
@@ -86,6 +86,7 @@ export interface SceneComfyExecutorDependencies {
   randomizeParams: typeof randomizeExposedSeedParams;
   origin: typeof comfyApi.canvasOrigin;
   settings: typeof comfyApi.settings;
+  parse: typeof comfyApi.parse;
 }
 
 const defaultDependencies: SceneComfyExecutorDependencies = {
@@ -95,6 +96,7 @@ const defaultDependencies: SceneComfyExecutorDependencies = {
   randomizeParams: randomizeExposedSeedParams,
   origin: () => comfyApi.canvasOrigin(),
   settings: () => comfyApi.settings(),
+  parse: (...args) => comfyApi.parse(...args),
 };
 
 export class SceneComfyRunSupersededError extends Error {
@@ -229,8 +231,7 @@ export async function executeSceneComfy(
   const baseParams = options.configSnapshot?.paramValues ?? card?.comfyCfg?.paramValues ?? {};
   if (!baseContent) throw new Error("워크플로우가 없습니다");
   assertRunCurrent(options);
-
-  const initialInputs = prepareSceneComfyInputs(
+  const prepareInputs = () => prepareSceneComfyInputs(
     options.cardId,
     baseParams,
     options.cards,
@@ -240,6 +241,25 @@ export async function executeSceneComfy(
     options.overlay,
     canvas ? initialScene?.comfyCardRuns || {} : undefined,
   );
+  let initialInputs: ReturnType<typeof prepareInputs> | undefined;
+  let inputError: unknown;
+  try { initialInputs = prepareInputs(); }
+  catch (error) {
+    // 공개 사본의 빈 입력은 메타 재조회보다 먼저 막는다. 불완전한 메타 오류는 회복 뒤 다시 검사한다.
+    if (error instanceof Error && error.message.startsWith(COMFY_PUBLIC_INPUT_MESSAGE)) throw error;
+    inputError = error;
+  }
+  const recheck = ensureComfyRunMetadata(baseContent, () => {
+    assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
+    return current();
+  }, deps.parse);
+  if (recheck) {
+    await recheck;
+    if (!current()) throw new SceneComfyRunSupersededError();
+    assertRunCurrent(options, options.getLiveCards?.() ?? options.cards);
+    initialInputs = prepareInputs();
+  }
+  if (!initialInputs) throw inputError;
   if (bound && comfyNeedsDynamicInputs(comfyRunContent({ content: baseContent, cutLinks: options.configSnapshot?.cutLinks }), initialInputs.drivenParamValues, initialInputs.media) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE))
     throw new Error("이 허브는 늘어나는 칸·빈 미디어 입력을 지원하지 않습니다 — 허브를 업데이트하세요");
   if (bound && initialInputs.media.some(item => item.type === "audio") && (await deps.settings()).comfy_target === "cloud")

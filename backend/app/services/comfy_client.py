@@ -184,6 +184,28 @@ def _cache_key(target: dict) -> tuple:
 # 해제+in-flight 삭제를 finally 로 보장한다(use_cache=False 강제 갱신은 항상 독립 호출).
 _object_info_guard = threading.Lock()
 _object_info_waits: dict[tuple, threading.Event] = {}
+_object_info_sequence = 0
+_object_info_applied: dict[tuple, int] = {}
+
+
+def object_info_checked_at(target: dict, data: dict) -> float:
+    hit = _OBJECT_INFO_CACHE.get(_cache_key(target))
+    return hit[0] if hit and hit[1] is data else time.time()
+
+
+def _read_object_info(target: dict, key: tuple) -> dict:
+    global _object_info_sequence
+    with _object_info_guard:
+        _object_info_sequence += 1
+        sequence = _object_info_sequence
+    data = _get_json(target, '/object_info', timeout=30)
+    with _object_info_guard:
+        if data and sequence >= _object_info_applied.get(key, 0):
+            _OBJECT_INFO_CACHE[key] = (time.time(), data)
+            _object_info_applied[key] = sequence
+        elif sequence < _object_info_applied.get(key, 0) and key in _OBJECT_INFO_CACHE:
+            return _OBJECT_INFO_CACHE[key][1]
+    return data
 
 
 def get_object_info(target: dict, *, use_cache: bool = True) -> dict:
@@ -193,10 +215,7 @@ def get_object_info(target: dict, *, use_cache: bool = True) -> dict:
     실패(서버 꺼짐·비2xx)는 ComfyError 로 올린다(호출부가 best-effort 폴백)."""
     key = _cache_key(target)
     if not use_cache:
-        data = _get_json(target, "/object_info", timeout=30)
-        if data:  # 빈 dict 비캐시(코덱스) — 깨진 응답이 5분 굳지 않게
-            _OBJECT_INFO_CACHE[key] = (time.time(), data)
-        return data
+        return _read_object_info(target, key)
     while True:
         hit = _OBJECT_INFO_CACHE.get(key)
         if hit and time.time() - hit[0] < _OBJECT_INFO_TTL:
@@ -212,10 +231,7 @@ def get_object_info(target: dict, *, use_cache: bool = True) -> dict:
                 _object_info_waits[key] = event
         if leader:
             try:
-                data = _get_json(target, "/object_info", timeout=30)
-                if data:
-                    _OBJECT_INFO_CACHE[key] = (time.time(), data)
-                return data
+                return _read_object_info(target, key)
             finally:
                 with _object_info_guard:
                     _object_info_waits.pop(key, None)

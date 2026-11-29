@@ -16,9 +16,43 @@ const content = JSON.stringify({
 const card: SceneCard = { id: "comfy", kind: "comfy", x: 0, y: 0,
   comfyCfg: { name: "그림 워크플로", content, paramExposed: ["1|seed"] } };
 const initial: Scene = { id: "inside-scene", name: "안쪽 시험", created_at: 1, cards: [card], edges: [] };
+
+it('H4 remembered widgets keep values editable but cannot add roles or cut wires', async () => {
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const edit = vi.fn(), role = vi.fn(), cut = vi.fn();
+  const metadata: ComfyMetadata = {
+    Source: { api_node: null, input_types: { seed: 'INT' }, input_definitions: [{ field: 'seed', type: 'INT', widget: true, forceInput: false, required: true, choices: [7, 9] }], outputs: [{ index: 0, name: 'remembered picture', type: 'IMAGE' }] },
+    Sink: { api_node: null, input_types: { image: 'IMAGE' }, input_definitions: [{ field: 'image', type: 'IMAGE', widget: false, forceInput: false, required: true }], outputs: [] },
+  };
+  act(() => view.root.render(<ComfyInsideView sceneName="H4" workflowName="memory" content={content} metadata={metadata} currentMetadata={{}}
+    metadataNotice="이전 노드 정보 · 확인 시각 2026 · 실행 전 다시 확인" candidates={[]} paramValues={{ '1|seed': 8 }} inputBindingVersion={2}
+    flushRef={{ current: null }} onEdit={edit} onRole={role} onCutLinks={cut} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect(inside()!.textContent).toContain('remembered picture');
+  expect(inside()!.textContent).toContain('이전 노드 정보');
+  expect(edit).not.toHaveBeenCalled();
+  click(valueButton('1|seed'));
+  const select = row('1|seed').querySelector<HTMLSelectElement>('select')!;
+  expect(select.value).toBe('8');
+  key('Enter', {}, select);
+  expect(edit).not.toHaveBeenCalled();
+  click(valueButton('1|seed'));
+  inputValue(row('1|seed').querySelector('select')!, '9');
+  key('Enter', {}, row('1|seed').querySelector('select')!);
+  expect(edit).toHaveBeenCalledExactlyOnceWith('1|seed', 9);
+  chooseRole('1|seed', 'Option');
+  expect(role).not.toHaveBeenCalled();
+  key('y', {}, inside()!);
+  expect(cut).not.toHaveBeenCalled();
+  expect(inside()!.textContent).toContain('현재 노드 정보가 필요합니다');
+});
 const result = (name: string): ComfyParseResult => ({ slots: { image_slots: [], video_slots: [], unknown_video_like: [], node_count: 2, params: [] },
   candidates: [], node_count: 2, node_metadata: { Source: { input_types: { seed: "INT" }, api_node: true,
     outputs: [{ index: 0, name, type: "IMAGE" }] } } });
+// H4 h4-run-boundary: loader role tests explicitly receive current loader definitions.
+const loaderInfo: ComfyMetadata = Object.fromEntries([['LoadImage', 'image'], ['VHS_LoadVideoPath', 'video']].map(([name, field]) => [name, {
+  input_types: { [field]: 'COMBO' }, outputs: [], api_node: false,
+  input_definitions: [{ field, type: 'COMBO', upload: true, widget: true, forceInput: false, required: true }],
+}]));
 let view: ReturnType<typeof createRenderRoot>;
 let parses: { promise: Promise<ComfyParseResult>; resolve: (result: ComfyParseResult) => void; reject: (error: Error) => void }[];
 let saved: ReturnType<typeof vi.fn<BoardProps["onChange"]>>;
@@ -393,8 +427,8 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   expect(inside()?.querySelector(".comfy-inside-notice")).toBeNull(); // 아직 응답 전
   await act(async () => { parses[3].reject(new Error("ComfyUI 꺼짐")); });
   expect(inside()?.querySelectorAll(".comfy-inside-node")).toHaveLength(2);
-  expect(inside()?.textContent).toContain("출력 1");
-  expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain("ComfyUI 노드 정보를 받지 못해");
+  expect(inside()?.textContent).toContain("새 내용"); // H4 h4-memory: 조회 실패는 마지막 완전한 출력 이름을 지우지 않는다.
+  expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain("이전 노드 정보");
 });
 
 it("씬 전환·카드 삭제는 안쪽을 닫고 그 뒤 옛 메타는 새 화면에 나오지 않는다", async () => {
@@ -631,6 +665,7 @@ it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로�
     { id: "ref", kind: "reference", x: -300, y: 0, refs: [{ type: "image", file_path: "/media/photo.png" }] }],
     edges: [{ id: "old-ref", from: "ref", to: "comfy" }] };
   await mount(value); enter();
+  await act(async () => { parses[0].resolve({ ...result(''), node_metadata: loaderInfo }); });
   expect(saved).not.toHaveBeenCalled();
   expect(cfg()).not.toHaveProperty("inputBindingVersion");
   expect(dot("1|image").getAttribute("aria-pressed")).toBe("false");
@@ -657,6 +692,7 @@ it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로�
 it("미디어는 입력점만 켜고 큰 정수·구조 값은 점과 편집이 잠긴다", async () => {
   const blockedContent = '{"1":{"class_type":"LoadImage","inputs":{"image":"source.png","seed":9007199254740993,"object":{}}},"2":{"class_type":"VHS_LoadVideoPath","inputs":{"video":"clip.mp4"}}}';
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: blockedContent } }] }); enter();
+  await act(async () => { parses[0].resolve({ ...result(''), node_metadata: loaderInfo }); });
   for (const key of ["1|seed", "1|object"]) {
     expect(dot(key).disabled).toBe(false); // 2D: 초점·R/T 거절 이유는 읽을 수 있다.
     expect(valueButton(key).disabled).toBe(true);
@@ -1439,7 +1475,7 @@ async function dynamicInside() {
   setHubFeatures([COMFY_DYNAMIC_INPUTS_FEATURE]);
   const grow = (field: string, type: string): ComfyInputDefinition => ({ field, type: "COMFY_AUTOGROW_V3", widget: false, forceInput: false, required: false,
     autogrow: { names: ["item_0", "item_1", "item_2"], min: 0, type, template_required: true, injectable: type === "IMAGE" } });
-  let metadata: ComfyMetadata = { Switch: { input_types: { model: "COMFY_DYNAMICCOMBO_V3" }, outputs: [], api_node: true,
+  let metadata: ComfyMetadata = { ...loaderInfo, Switch: { input_types: { model: "COMFY_DYNAMICCOMBO_V3" }, outputs: [], api_node: true,
     input_definitions: [{ field: "model", type: "COMFY_DYNAMICCOMBO_V3", widget: true, forceInput: false, required: true, options: [
       { key: "A", inputs: [
         { field: "first_frame", type: "IMAGE", widget: false, forceInput: false, required: false },

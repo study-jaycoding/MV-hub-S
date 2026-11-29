@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -58,6 +59,8 @@ from ..repo import comfy_canvas_runs as canvas_runs
 from ..repo import comfy_run_records
 from ..repo.asset_sync import storage_id
 from ..db import get_connection
+from ..db import get_db_path
+from ..services import comfy_display_metadata
 from ..models import WorkspaceContext
 from ..workspace_context import normalize_workspace_context, validated_team_workspace, require_matching_project_workspace
 from ..usecases import comfy_save, comfy_usage
@@ -983,9 +986,10 @@ def subscription():
 class ParseReq(BaseModel):
     content: str                       # API 포맷 워크플로우 JSON 원문
     exposed: Optional[list[str]] = None  # 현재 노출된 "node|field" 목록(체크 표시용)
+    force_refresh: bool = False
 
 
-def _enrich_choices(candidates: list[dict], class_types=()) -> dict:
+def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, force_refresh=False, observation=None) -> dict:
     """ComfyUI /object_info 의 COMBO 위젯 후보를 candidates 에 채워 dropdown 으로 만든다(best-effort).
     이미 CURATED choices 가 있으면 유지. 서버 꺼짐·미지원이면 조용히 넘어간다(텍스트 폴백).
     class_type 당 1회만 조회(같은 노드종류 여러 필드 공유)."""
@@ -993,8 +997,11 @@ def _enrich_choices(candidates: list[dict], class_types=()) -> dict:
     if not need and not class_types:
         return {}
     try:
-        target = comfy_client.make_target(_raw_settings(fetch_team=False))  # 파싱은 서버에 묻지 않는다 — 팀 키 캐시 값만
-        full = comfy_client.get_object_info(target)  # 전체 1회(캐시) — cloud 는 개별 조회 불가
+        if target is None:
+            target = comfy_client.make_target(_raw_settings(fetch_team=False))
+        full = comfy_client.get_object_info(target, use_cache=False) if force_refresh else comfy_client.get_object_info(target)
+        if observation is not None:
+            observation['checked_at'] = comfy_client.object_info_checked_at(target, full)
     except Exception:  # noqa: BLE001 — 서버 꺼짐·설정 미비 등: 선택지 없이(텍스트) 진행
         return {}
     combos: dict[str, dict] = {}
@@ -1019,9 +1026,50 @@ def parse(req: ParseReq):
         candidates = comfy_workflow.param_candidates(wf, exposed)
     except (json.JSONDecodeError, ValueError) as e:
         raise HTTPException(400, f"워크플로우 파싱 실패: {e}")
-    metadata = _enrich_choices(candidates, {node["class_type"] for node in wf.values()})
+    pin = active_account.capture_account_pin()
+    with active_account.pinned_account_scope(pin):
+        path = get_db_path()
+        settings = _raw_settings(fetch_team=False)
+        target = comfy_client.make_target(settings)
+        try:
+            scope = comfy_display_metadata.scope_key(path, pin, settings, target, hub_id())
+        except (OSError, ValueError, sqlite3.DatabaseError):
+            scope = None  # 허브 신원을 못 확인하면 영속 기억은 쓰지 않는다.
+        sequence = comfy_display_metadata.begin_request(scope)
+        observation = {}
+        metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()}, target=target,
+                                   force_refresh=req.force_refresh, observation=observation)
+        if scope:
+            latest_settings = _raw_settings(fetch_team=False)
+            latest_scope = comfy_display_metadata.scope_key(path, pin, latest_settings,
+                            comfy_client.make_target(latest_settings), hub_id())
+            if latest_scope != scope:
+                raise HTTPException(409, '노드 정보 대상이 변경되었습니다 — 다시 받아 주세요')
+        checked_at = observation.get('checked_at')
+        try:
+            memory = comfy_display_metadata.remember(path, scope, sequence, metadata, checked_at) if scope else {}
+        except (OSError, ValueError, sqlite3.DatabaseError):
+            memory = {}  # 표시 기억 실패가 파싱·실행 검사를 중단하지 않는다.
+    display, sources = {}, {}
+    display_bytes = 0
+    for class_type in {node['class_type'] for node in wf.values()}:
+        meta = metadata.get(class_type)
+        if meta and not meta.get('incomplete'):
+            display[class_type] = comfy_display_metadata.display_schema(meta)
+            sources[class_type] = {'source': 'cache', 'checked_at': checked_at}
+        elif class_type in memory:
+            display[class_type] = memory[class_type]['metadata']
+            sources[class_type] = {'source': 'memory', 'checked_at': memory[class_type]['checked_at']}
+        if class_type in display:
+            size = len(json.dumps(display[class_type], ensure_ascii=True).encode())
+            if size > comfy_workflow._CLASS_BYTES or display_bytes + size > comfy_workflow._TOTAL_BYTES:
+                del display[class_type]
+                del sources[class_type]
+            else:
+                display_bytes += size
     return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"],
-            "node_metadata": metadata}
+            "node_metadata": metadata, 'metadata_checked_at': checked_at,
+            'display_metadata': {'scope': scope or '', 'metadata': display, 'sources': sources}}
 
 
 # ── 실행 ─────────────────────────────────────────────────────────────────────
