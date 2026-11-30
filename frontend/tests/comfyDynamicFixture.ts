@@ -36,3 +36,26 @@ export function dynamicFixture() {
   cacheComfyMetadata(content, metadata);
   return { metadata, content, card, ref, edges };
 }
+
+/** v3는 기존 fixture 내보내기를 바꾸지 않고 별도로 만든다. */
+export function v3Fixture() {
+  const f = dynamicFixture(), raw = JSON.parse(f.content);
+  raw["8"] = { class_type: "CLIPTextEncode", inputs: { text: "second file" } };
+  const content = JSON.stringify(raw);
+  const metadata: ComfyMetadata = { ...f.metadata, CLIPTextEncode: { input_types: { text: "STRING" }, api_node: false, outputs: [],
+    input_definitions: [{ field: "text", type: "STRING", required: true, widget: true, forceInput: false }] } };
+  const card: SceneCard = { ...f.card, comfyCfg: { ...f.card.comfyCfg, content, inputBindingVersion: 3,
+    inputNodes: [{ id: "r1", kind: "ref", x: -300, y: 0 }, { id: "r2", kind: "ref", x: -300, y: 112 },
+      { id: "t1", kind: "text", x: -300, y: 224 }, { id: "t2", kind: "text", x: -300, y: 336 }],
+    inputRoles: { "7|model.reference_images": "multimodal", "7|model.reference_videos": "multimodal", "7|model.prompt": "prompt", "8|text": "prompt" },
+    inputNodeOf: { "7|model.reference_images": "r1", "7|model.reference_videos": "r2", "7|model.prompt": "t1", "8|text": "t2" },
+  } };
+  const video: SceneCard = { id: "video", kind: "reference", x: 0, y: 100, refs: [{ type: "video", file_path: "/media/movie.mp4" }] };
+  const text1: SceneCard = { id: "text1", kind: "text", x: 0, y: 200, text: "first linked" };
+  const text2: SceneCard = { id: "text2", kind: "text", x: 0, y: 300, text: "second linked" };
+  const edges: SceneEdge[] = [{ id: "ref1", from: f.ref.id, to: card.id, comfyInput: "$ref|r1" },
+    { id: "ref2", from: video.id, to: card.id, comfyInput: "$ref|r2" },
+    { id: "text1", from: text1.id, to: card.id, comfyInput: "$text|t1" }, { id: "text2", from: text2.id, to: card.id, comfyInput: "$text|t2" }];
+  cacheComfyMetadata(content, metadata);
+  return { ...f, content, metadata, card, video, text1, text2, edges, cards: [card, f.ref, video, text1, text2] };
+}

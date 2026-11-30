@@ -1,3 +1,4 @@
+import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../../lib/comfyWorkflow";
 // Comfy 노드 카드 본문 — SceneBoard 렌더 분할(R2, 최대 분기). 셸은 부모 소유, Fragment 만 반환.
 //  ★파라미터 입력 포커스 주의: 모듈 최상단 선언(타입 안정) — 타이핑 중 리렌더에도 input 이 리마운트
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
@@ -239,18 +240,18 @@ export function ComfyCard({
   }, [fitKey, card.id, actions]);
   const displayChoices = comfyDisplayChoices(cfg?.content ?? '', cfg?.paramValues);
   const metadataNotice = comfyDisplayNoticeText(comfyDisplayNotice(cfg?.content ?? ''));
-  const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key))
+  const params = (cfg?.params || []).filter(param => !comfyRoleBindings(cfg) || cfg.paramExposed?.includes(param.key))
     .map(param => ({ ...param, choices: displayChoices.get(param.key) ?? param.choices }));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
   const miniGraph = useMemo(() => comfyMiniGraph(workflow), [workflow]);
   const assignment = useMemo(() => comfyMediaAssignment(card.id, cards.map(item => item.id === card.id ? { ...item, comfyCfg: displayCfg } : item), edges, genData, undefined, false, displayMetadata),
     [card.id, cards, edges, genData, displayCfg, displayMetadata]);
-  const inputCount = assignment.rows.length + (cfg?.inputBindingVersion === 2 ? promptPorts.length : 0);
+  const inputCount = assignment.rows.length + (comfyRoleBindings(cfg) ? promptPorts.length : 0);
   const hasControls = params.length > 0 || inputCount > 0 || assignment.extras.length > 0;
   const fileValues = useMemo(() => comfyFileValues(workflow), [workflow]);
   const values = { ...fileValues, ...cfg?.paramValues };
-  const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, cfg?.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg?.paramExposed).length;
+  const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, comfyRoleBindings(cfg) ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg?.paramExposed).length;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   // '파라미터 보기' 창(Jay 11-26 시안 · 11-27) — 올리면 잠깐(0.15초 뒤 뜸 · 벗어나면 0.3초 뒤 닫힘 · 창 안에 초점이 있으면
   //  안 닫힘), 머리줄 ⚙ 를 누르면 고정. ⚙ 의 라임 표시는 고정했을 때만(Jay 11-27). 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
@@ -301,7 +302,7 @@ export function ComfyCard({
   );
   const drivenKeys = bound ? new Set(resolvePortEdges(cardsById, edges, true, content => content === cfg?.content ? displayMetadata : undefined)
     .filter(edge => edge.to === card.id && inputPorts.some(port => port.type === 'text' && port.enabled !== false && port.key === edge.comfyInput))
-    .map(edge => edge.comfyInput!)) : textConnected
+    .flatMap(edge => comfyPhysicalInputKeys(cfg!, edge.comfyInput!))) : textConnected
     ? textDriveTargets
     : new Set<string>();
   const textDriven = drivenKeys.size > 0;
@@ -351,7 +352,7 @@ export function ComfyCard({
       >
         📂 API
       </button>
-      <div className="scene-card-inner scene-comfynode" style={cfg?.inputBindingVersion === 2 ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
+      <div className="scene-card-inner scene-comfynode" style={comfyRoleBindings(cfg) ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
         {!cfg?.content ? (
           <div
             className="scene-comfynode-empty"
@@ -711,15 +712,15 @@ export function ComfyCard({
                 return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
                   <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} #{row.key.split("|")[0]}</span>
                   <span title={shown}>{shown}</span>
-                  <small className={"m-" + tone}>{cfg?.inputBindingVersion === 2 ? "Multimodal" : row.mode}</small>
+                  <small className={"m-" + tone}>{comfyRoleBindings(cfg) ? "Multimodal" : row.mode}</small>
                 </div>;
               })}
               {assignment.extras.map((item, index) => <div key={index} className="scene-comfynode-input excess">
                 <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"} {item.reason || "칸 없음"}</span>
                 <span title={item.label || item.name}>{item.label || item.name}</span><small className="m-left">남음</small>
               </div>)}
-              {cfg?.inputBindingVersion === 2 && promptPorts.map(port => {
-                const shown = String(boundText[port.key] ?? values[port.key] ?? "");
+              {comfyRoleBindings(cfg) && promptPorts.map(port => {
+                const shown = comfyPhysicalInputKeys(cfg!, port.key).map(key => String(boundText[key] ?? values[key] ?? "")).join(" · ");
                 return <div key={port.key} className="scene-comfynode-input prompt" data-input-key={port.key}>
                   <span>✎ #{port.key.split("|")[0]}</span><span title={shown}>{shown}</span><small>Prompt</small>
                 </div>;
@@ -794,7 +795,7 @@ export function ComfyCard({
       {bound ? inputPorts.map(port => <span key={port.key} data-comfy-input={port.key} data-role={port.lane}
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
-        title={port.reason ? `${port.label} — ${port.reason}` : `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />) : <><span
+        title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
         title={"레퍼런스 입력\n레퍼런스·생성물·리스트를 이으면 종류별로 LoadImage·LoadVideo 에 자동으로 넣는다"}

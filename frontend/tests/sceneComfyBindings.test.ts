@@ -3,14 +3,14 @@ import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
 import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, parseComfyWorkflow, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { setAuthToken, getAuthToken } from "../src/lib/http";
 import { setAccountScope, getAccountScope } from "../src/lib/accountScope";
-import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
 import { buildEdgeGeometry, comfyInputPorts, comfyMinCardHeight, comfyMediaSlots, comfyPortDelta, comfyVisibleExposed, resolvePortEdges, comfyMultimodalCandidates, comfyInputPromptTextOf, comfyConnectionReason } from "../src/lib/sceneEdges";
-import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
+import { comfyMediaAssignment, comfySceneFingerprints, driveTextParams, prepareSceneComfyInputs, upgradeComfyInputBindings, upgradeComfyInputNodes } from "../src/lib/sceneComfyInputs";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { cleanSceneComfyBindings, exportSceneText, parseSceneImport, readStoredScene, saveScenes, listPersistedScenes, mergeScenesFromBackup, type Scene, type SceneCard, type SceneEdge } from "../src/lib/scenes";
 import { restoreCanvasDocuments } from "../src/features/canvas/api";
@@ -649,12 +649,16 @@ it("옛 카드 실행 요청에는 목적·버전·선택 항목을 새로 붙�
 });
 
 it("C1 역할 해제만 선을 같은 Undo로 지우며 P·메타·API 교체는 무효 선도 보존한다", async () => {
+  await comfyApi.parse(content); // L5: 실제 첫 역할 편집처럼 현재 노드 정보를 준비한다.
   const c = target(true); c.comfyCfg!.paramExposed = ["6|text"];
   const r = { ...ref, refs: [...ref.refs!, { type: "image", file_path: "/media/two.png" }] };
   let current: CanvasSnapshot = { cards: [c, r], edges: [{ id: "old", from: "r", to: "c" }], groups: [] };
   let session!: ReturnType<typeof useCanvasSession>;
   const save = vi.fn(); const error = vi.fn();
   const before = JSON.stringify(current);
+  const baseline = upgradeComfyInputBindings("c", current.cards, current.edges, {});
+  const baselineCards = current.cards.map(card => card.id === "c" ? { ...card, comfyCfg: baseline.cfg } : card);
+  const assignedBefore = prepared(baselineCards, baseline.edges);
   clearSceneHistory("binding-session");
   function Harness() {
     const [cards, setCards] = useState(current.cards), [edges, setEdges] = useState(current.edges);
@@ -674,10 +678,12 @@ it("C1 역할 해제만 선을 같은 Undo로 지우며 P·메타·API 교체는
   act(() => { session.commit({ type: "setComfyInputRole", cardId: "c", expectedContent: content,
     key: "7|text", role: "prompt", param: { key: "7|text", label: "negative", type: "text", inputType: "STRING" } }); });
   expect(error).not.toHaveBeenCalled();
-  expect(current.cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 2, inputRoles: {
+  expect(current.cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 3, inputRoles: {
     "1|image": "multimodal", "2|image": "multimodal", "3|video": "multimodal", "4|file": "multimodal", "6|text": "prompt", "7|text": "prompt",
   } }); // 옛 카드 첫 역할 편집은 모든 로더를 표시한다(K7).
-  expect(current.edges).toEqual([{ id: "old", from: "r", to: "c", role: "ref" }]);
+  expect(current.edges).toEqual([{ id: "old", from: "r", to: "c", role: "ref", comfyInput: `$ref|${current.cards[0].comfyCfg!.inputNodeOf!["1|image"]}` }]);
+  expect(prepared(current.cards, current.edges).media).toEqual(assignedBefore.media);
+  expect(prepared(current.cards, current.edges).drivenParamValues).toEqual(assignedBefore.drivenParamValues);
   const converted = JSON.stringify(current);
   act(() => { session.undo(); }); expect(JSON.stringify(current)).toBe(before);
   act(() => { session.redo(); }); expect(JSON.stringify(current)).toBe(converted);
@@ -899,4 +905,93 @@ it("review B2: v2 ports and candidates reuse cfg caches and invalidate for value
   try { setAuthToken("fake-cache-switch"); expect(comfyInputPorts(cfg)[0].enabled).toBe(false); }
   finally { setAuthToken(token); }
   expect(comfyInputPorts(cfg)[0].enabled).toBe(true);
+});
+
+it("v3 Ref별 묶음과 Text별 실제 칸을 독립 배정한다", () => {
+  const f = v3Fixture(), result = prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {});
+  expect(result.media.map(item => [item.type, item.target])).toEqual([
+    ["image", { node_id: "7", group: "model.reference_images" }], ["image", { node_id: "7", group: "model.reference_images" }],
+    ["video", { node_id: "7", group: "model.reference_videos" }],
+  ]);
+  expect(result.drivenParamValues).toMatchObject({ "7|model.prompt": "first linked", "8|text": "second linked" });
+  expect(Object.keys(result.drivenParamValues).some(key => key.startsWith("$"))).toBe(false);
+  expect(result.textParamKeys).toEqual(["7|model.prompt", "8|text"]);
+  f.card.comfyCfg!.inputNodeOf!["8|text"] = "t1";
+  const shared = prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges.filter(edge => edge.id !== "text2"), {}, {});
+  expect(shared.drivenParamValues).toMatchObject({ "7|model.prompt": "first linked", "8|text": "first linked" });
+});
+
+it("v3 Ref 여러 소스 허용·같은 소스 중복 거절·Text 한 선·목적 없는 연결 거절", () => {
+  const f = v3Fixture(), map = new Map(f.cards.map(card => [card.id, card]));
+  const snapshot = { cards: f.cards, edges: [], groups: [] };
+  expect(applyCanvasEdit(snapshot, { type: "connectCards", pairs: [[f.ref.id, f.card.id]] }, {})).toBeNull();
+  const one = applyCanvasEdit(snapshot, { type: "connectCards", pairs: [[f.ref.id, f.card.id]], comfyInput: "$ref|r1" }, {})!.snapshot;
+  expect(applyCanvasEdit(one, { type: "connectCards", pairs: [[f.ref.id, f.card.id]], comfyInput: "$ref|r1" }, {})).toBeNull();
+  expect(applyCanvasEdit(one, { type: "connectCards", pairs: [[f.ref.id, f.card.id]], comfyInput: "$ref|r2" }, {})!.snapshot.edges).toHaveLength(2);
+  expect(applyCanvasEdit(one, { type: "connectCards", pairs: [[f.video.id, f.card.id]], comfyInput: "$ref|r1" }, {})!.snapshot.edges).toHaveLength(2);
+  expect(comfyConnectionReason(f.ref, f.card, map, [])).toContain("목적");
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, f.cards, [...f.edges, { ...f.edges[0], id: "duplicate" }], {}, {})).toThrow("둘 이상");
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, f.cards, [...f.edges, { id: "duplicate-text", from: f.text2.id, to: f.card.id, comfyInput: "$text|t1" }], {}, {})).toThrow("둘 이상");
+});
+
+it("v3 넘침은 해당 Ref 번호로 안내하고 빈 노드의 선을 실행하지 않는다", () => {
+  const f = v3Fixture();
+  f.ref.refs!.push({ type: "image", file_path: "/media/third.png" }, { type: "image", file_path: "/media/fourth.png" });
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {})).toThrow(/Ref 1/);
+  f.card.comfyCfg!.inputRoles = { "7|model.prompt": "prompt" };
+  f.card.comfyCfg!.inputNodeOf = { "7|model.prompt": "t1" };
+  expect(comfyInputPorts(f.card.comfyCfg)[0]).toMatchObject({ enabled: false, reason: "안쪽 Ref 1 에 이은 칸이 없습니다" });
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {})).toThrow("안쪽 Ref 1");
+});
+
+it("v2→v3 전환은 묶음 목적·같은 묶음 안 순서·글 출처를 보존한다", () => {
+  const f = dynamicFixture();
+  f.card.comfyCfg!.inputRoles!["7|model.prompt"] = "prompt";
+  const text: SceneCard = { id: "text", kind: "text", x: 0, y: 100, text: "linked" };
+  const cards = [f.card, f.ref, text], edges = [...f.edges, { id: "text", from: text.id, to: f.card.id, comfyInput: "7|model.prompt" }];
+  const before = prepareSceneComfyInputs(f.card.id, {}, cards, edges, {}, {});
+  const converted = upgradeComfyInputNodes(f.card.id, cards, edges, {});
+  const nextCards = cards.map(card => card === f.card ? { ...card, comfyCfg: converted.cfg } : card);
+  const after = prepareSceneComfyInputs(f.card.id, {}, nextCards, converted.edges, {}, {});
+  expect(after.media).toEqual(before.media);
+  expect(after.drivenParamValues).toEqual(before.drivenParamValues);
+  expect(converted.edges.find(edge => edge.id === "text")).toMatchObject({ from: text.id, comfyInput: `$text|${converted.cfg.inputNodeOf!["7|model.prompt"]}` });
+  expect(Object.keys(converted.cfg.insideLayout?.inputs ?? {})).toHaveLength(0);
+  invalidateComfyMetadata();
+  expect(() => upgradeComfyInputNodes(f.card.id, cards, edges, {})).toThrow("현재 노드 정보");
+});
+
+it("v3 지문은 노드 소속·kind에 반응하고 자리 이동에는 같으며 포트 캐시는 갱신된다", () => {
+  const f = v3Fixture(), scene: Scene = { id: "v3-fp", name: "v3", created_at: 0, cards: f.cards, edges: f.edges };
+  const before = comfySceneFingerprints(scene, f.card.id);
+  f.card.comfyCfg!.inputNodes![0].x += 20;
+  expect(comfySceneFingerprints(scene, f.card.id)).toEqual(before);
+  const ports = comfyInputPorts(f.card.comfyCfg);
+  f.card.comfyCfg!.inputNodeOf!["7|model.reference_images"] = "r2";
+  expect(comfySceneFingerprints(scene, f.card.id)).not.toEqual(before);
+  expect(comfyInputPorts(f.card.comfyCfg)).not.toEqual(ports);
+});
+
+it("v1 넘침도 배정과 남는 자산을 바꾸지 않고 v3로 옮기며 실행은 막는다", () => {
+  const c = target(), refs = { ...ref, refs: Array.from({ length: 4 }, (_, index) => ({ type: "image" as const, file_path: `/media/${index}.png` })) };
+  cacheComfyMetadata(content, Object.fromEntries(parseComfyWorkflow(content).nodes.map(node => [node.classType, { input_types: {}, outputs: [], api_node: false }])));
+  c.comfyCfg!.paramExposed = []; c.comfyCfg!.params = [];
+  const cards = [c, refs], edges: SceneEdge[] = [{ id: "auto", from: refs.id, to: c.id }];
+  const before = comfyMediaAssignment(c.id, cards, edges, {});
+  const converted = upgradeComfyInputNodes(c.id, cards, edges, {}), next = [{ ...c, comfyCfg: converted.cfg }, refs];
+  const after = comfyMediaAssignment(c.id, next, converted.edges, {});
+  expect(after.media).toEqual(before.media); expect(after.extras).toEqual(before.extras);
+  expect(() => comfyMediaAssignment(c.id, next, converted.edges, {}, undefined, true)).toThrow();
+});
+
+it("묶음 선택 필요도 같은 목적 후보·남는 미디어를 보존한 채 전환한다", () => {
+  const f = dynamicFixture(), raw = JSON.parse(f.content); raw["8"] = structuredClone(raw["7"]);
+  const content = JSON.stringify(raw), cfg = { ...f.card.comfyCfg!, content,
+    inputRoles: { "7|model.reference_images": "multimodal" as const, "8|model.reference_images": "multimodal" as const } };
+  const card = { ...f.card, comfyCfg: cfg }; cacheComfyMetadata(content, f.metadata);
+  const before = comfyMediaAssignment(card.id, [card, f.ref], f.edges, {});
+  const converted = upgradeComfyInputNodes(card.id, [card, f.ref], f.edges, {});
+  const after = comfyMediaAssignment(card.id, [{ ...card, comfyCfg: converted.cfg }, f.ref], converted.edges, {});
+  expect(before.selectionNeeded).toBe(true); expect(after.selectionNeeded).toBe(true); expect(after.extras).toEqual(before.extras);
+  expect(() => comfyMediaAssignment(card.id, [{ ...card, comfyCfg: converted.cfg }, f.ref], converted.edges, {}, undefined, true)).toThrow("묶음 선택 필요");
 });

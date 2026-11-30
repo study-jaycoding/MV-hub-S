@@ -1,3 +1,4 @@
+import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkflow";
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
 import { useSceneCardLibraryActions } from "../../lib/useSceneCardLibraryActions";
@@ -765,7 +766,7 @@ export function SceneBoard({
   const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
   const metadataRequests = useRef(new Map<string, ReturnType<typeof comfyApi.parse>>());
-  const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && card.comfyCfg?.inputBindingVersion === 2 && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
+  const metadataContents = [...new Set(cards.filter(card => card.kind === "comfy" && comfyRoleBindings(card.comfyCfg) && card.comfyCfg.content).map(card => card.comfyCfg!.content!))];
   const metadataContentList = useRef({ contents: [] as string[], revision: 0 });
   if (metadataContents.length !== metadataContentList.current.contents.length
     || metadataContents.some((content, index) => content !== metadataContentList.current.contents[index]))
@@ -810,7 +811,7 @@ export function SceneBoard({
     const ports = comfyInputPorts(cfg, insideDisplayMetadata);
     const driven = comfyBound(cfg) ? Object.fromEntries(resolvePortEdges(displayCardsById, edges, true, comfyDisplayMetadataFor)
       .filter(edge => edge.to === insideCard.id && ports.some(port => port.type === 'text' && port.enabled !== false && port.key === edge.comfyInput))
-      .map(edge => [edge.comfyInput!, values[edge.comfyInput!] ?? '']))
+      .flatMap(edge => comfyPhysicalInputKeys(cfg!, edge.comfyInput!).map(key => [key, values[key] ?? ''])))
       : driveTextParams(insideCard.id, {}, cfg?.params, cards, edges, refParents, undefined, insideDisplayMetadata);
     if (sameComfyParamValues(insideDrivenCache.current, driven)) return insideDrivenCache.current;
     insideDrivenCache.current = driven;
@@ -4686,17 +4687,17 @@ export function SceneBoard({
           commitDocument({ type: "placeComfyInputNode", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kind, position });
           requestFit(insideCard.id);
         }}
-        onDeleteInputs={kinds => {
-          commitDocument({ type: "deleteComfyInputNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kinds });
+        onDeleteInputs={(kinds, nodeIds) => {
+          commitDocument({ type: "deleteComfyInputNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kinds, nodeIds });
           requestFit(insideCard.id);
         }}
-        inputRoles={insideCard.comfyCfg.inputRoles} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
+        inputRoles={insideCard.comfyCfg.inputRoles} inputNodes={insideCard.comfyCfg.inputNodes} inputNodeOf={insideCard.comfyCfg.inputNodeOf} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
         onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
-        onMoveNodes={(positions, inputs) => {
-          if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions, inputs }))
+        onMoveNodes={(positions, inputs, inputPositions) => {
+          if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions, inputs, inputPositions }))
             comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
         }}
         onResetLayout={() => {
@@ -4722,8 +4723,8 @@ export function SceneBoard({
           canvasSession.flush();
           requestFit(insideCard.id);
         }}
-        onRole={(key, role, param, optionOnly) => {
-          const applied = commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param, ...(optionOnly ? { optionOnly } : {}) });
+        onRole={(key, role, param, optionOnly, inputNodeId) => {
+          const applied = commitDocument({ type: "setComfyInputRole", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, key, role, param, inputNodeId, ...(optionOnly ? { optionOnly } : {}) });
           requestFit(insideCard.id);
           return applied;
         }}

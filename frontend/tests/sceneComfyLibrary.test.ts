@@ -150,3 +150,19 @@ it.each(["account", "server", "credential", "document"])("작업 문맥 %s 전�
   expect(save).toHaveBeenCalledTimes(change === "document" ? 2 : 1);
   expect(state.commitDocument).not.toHaveBeenCalled();
 });
+
+it.each([false, true])("v3 글 저장은 실제 칸별 실행값을 쓴다 (자동=%s)", async automatic => {
+  const { v3Fixture } = await import("./comfyDynamicFixture");
+  const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const f = v3Fixture(), state = context();
+  f.card.comfyCfg!.outputs = [{ kind: "image", url: "/executed.png" }];
+  state.cardsRef.current = f.cards;
+  const linkedState = { ...state, edgesRef: { current: f.edges } };
+  const prepared = prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {});
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  await saveSceneComfyToLibrary(f.card.id, automatic ? { outputs: f.card.comfyCfg!.outputs, inputSnapshot: { ...prepared, executedParamValues: prepared.drivenParamValues } } : undefined, linkedState);
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0][0].prompt).toBe("first linked\nsecond linked");
+  expect(save.mock.calls[0][0].params).toMatchObject({ "7|model.prompt": "first linked", "8|text": "second linked" });
+  expect(Object.keys(save.mock.calls[0][0].params ?? {}).some(key => key.startsWith("$text|"))).toBe(false);
+});

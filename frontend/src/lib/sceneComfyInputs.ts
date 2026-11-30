@@ -1,3 +1,4 @@
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys } from "./comfyWorkflow";
 // Comfy 노드 실행 입력(미디어·연결텍스트) 수집 — SceneBoard 에서 분리한 순수 로직(React·ref 무관, 인자만으로 계산).
 //  실행부(runComfyRaw)가 cards/edges/genData/refParents 를 넘기면 그대로 계산한다. 테스트 대상.
 import { ownEntry } from "./ownEntry";
@@ -164,13 +165,14 @@ function inputGraphFingerprint(
           id,
           kind: card.kind,
           content: card.comfyCfg?.content || "",
+          ...(card.comfyCfg?.inputBindingVersion === 3 ? comfyInputNodeIdentity(card.comfyCfg) : {}),
           ...(card.comfyCfg?.cutLinks !== undefined ? { cutLinks: cleanComfyCutLinks(card.comfyCfg.cutLinks, card.comfyCfg.content) } : {}),
           paramValues: stableParamValues(card.comfyCfg?.paramValues || {}),
           executionId: id === cardId ? null : cardRuns ? cardRuns[id]?.groupId || null : card.comfyCfg?.runId || null,
           // 실행할 카드의 점만 — 상류 Comfy 의 점은 이 카드 입력이 아니다(리뷰 재확인 낮음 3).
-          ...(bound && id === cardId ? { exposedMediaInputs: comfyMediaSlots(card.comfyCfg).filter(slot => cfg?.inputBindingVersion === 2
+          ...(bound && id === cardId ? { exposedMediaInputs: comfyMediaSlots(card.comfyCfg).filter(slot => comfyRoleBindings(cfg)
             ? cfg.inputRoles?.[slot.key] === "multimodal" : cfg?.paramExposed?.includes(slot.key)).map(slot => slot.key),
-            ...(cfg?.inputBindingVersion === 2 ? { inputRoles: Object.entries(cleanComfyInputRoles(cfg.inputRoles)).sort(([a], [b]) => a.localeCompare(b)) } : {}) } : {}),
+            ...(comfyRoleBindings(cfg) ? { inputRoles: Object.entries(cleanComfyInputRoles(cfg.inputRoles)).sort(([a], [b]) => a.localeCompare(b)) } : {}) } : {}),
         };
       if (card.kind === "text" || card.kind === "output")
         return { id, kind: card.kind, text: card.text || "" };
@@ -212,7 +214,7 @@ function inputGraphFingerprint(
     drivenParamValues: stableParamValues(drivenParamValues),
     textParamKeys,
     // 수집기는 목적 카드의 미디어를 y→x로 읽는다(edge.order와 무관). 좌표값 대신 그 순서만 담는다.
-    ...(bound ? { mediaOrder: [...resolvePortEdges(byId, relevantEdges, cfg?.inputBindingVersion !== 2)].filter(edge => edge.to === cardId)
+    ...(bound ? { mediaOrder: [...resolvePortEdges(byId, relevantEdges, !comfyRoleBindings(cfg))].filter(edge => edge.to === cardId)
       .sort((a, b) => (byId.get(a.from)?.y || 0) - (byId.get(b.from)?.y || 0)
         || (byId.get(a.from)?.x || 0) - (byId.get(b.from)?.x || 0)).map(sceneEdgeKey), inputBindingVersion: cfg?.inputBindingVersion } : {}),
   });
@@ -230,8 +232,23 @@ export function hasTextConnection(
 }
 
 
+// 목적별로 비교하되 같은 묶음 안의 순서와 자산 개수는 유지한다.
+function comfyAssignmentState(result: ReturnType<typeof comfyMediaAssignmentLegacy>) {
+  const targets = new Map<string, unknown[]>();
+  for (const item of result.media) {
+    const key = JSON.stringify(item.target ?? null), list = targets.get(key) ?? [];
+    list.push([item.type, item.url, item.source_gen_id ?? null, assetIdentity(item)]); targets.set(key, list);
+  }
+  return {
+    media: [...targets].sort(([a], [b]) => a.localeCompare(b)),
+    extras: result.extras.map(item => [item.reason === "묶음 선택 필요" ? "group-selection" : "overflow", item.type, item.url, item.source_gen_id ?? null, assetIdentity(item)]),
+    over: result.over?.map(item => [item.count, item.max]) ?? null, selectionNeeded: result.selectionNeeded, issues: result.issues,
+    selectionTargets: result.selectionNeeded ? result.rows.filter(row => row.group).map(row => [row.roleKey, row.type, row.capacity]) : [],
+  };
+}
+
 /** 명시 편집 때만 부른다. K7: 미디어는 자동 선 유지, 글만 목적 칸으로 전환한다. */
-export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], edges: SceneEdge[], _genData: Record<string, Generation>) {
+export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], edges: SceneEdge[], _genData: Record<string, Generation>, preserveAssignmentErrors = false) {
   const map = new Map(cards.map(card => [card.id, card]));
   const card = map.get(cardId);
   if (!card?.comfyCfg) throw new Error("Comfy 카드를 찾을 수 없습니다");
@@ -291,11 +308,12 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
   const nextEdges = [...edges.filter(edge => edge.to !== cardId), ...converted];
   if (previous.inputBindingVersion === 1) {
     try {
-      const before = comfyMediaAssignment(cardId, cards, edges, _genData, undefined, true);
-      const after = comfyMediaAssignment(cardId, cards.map(item => item.id === cardId ? { ...item, comfyCfg: cfg } : item), nextEdges, _genData, undefined, true);
+      const before = comfyMediaAssignment(cardId, cards, edges, _genData, undefined, !preserveAssignmentErrors);
+      const after = comfyMediaAssignment(cardId, cards.map(item => item.id === cardId ? { ...item, comfyCfg: cfg } : item), nextEdges, _genData, undefined, !preserveAssignmentErrors);
       const assigned = (media: ComfyMediaInput[]) => media.map(item => [item.target?.node_id, item.target?.field, item.url, item.source_gen_id ?? null, assetIdentity(item)])
         .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-      if (JSON.stringify(assigned(before.media)) !== JSON.stringify(assigned(after.media))) throw new Error("입력 배정이 달라집니다");
+      if (preserveAssignmentErrors ? JSON.stringify(comfyAssignmentState(before)) !== JSON.stringify(comfyAssignmentState(after))
+        : JSON.stringify(assigned(before.media)) !== JSON.stringify(assigned(after.media))) throw new Error("입력 배정이 달라집니다");
     } catch {
       throw new Error("v1 입력을 손실 없이 옮길 수 없어 전환하지 않았습니다 — 미디어 선을 끊고 역할을 고른 뒤 다시 연결하세요");
     }
@@ -304,7 +322,84 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
 }
 
 // comfy 노드로 들어오는 레퍼런스/생성물/상류comfy/리스트를 이미지·영상 입력 슬롯 목록으로 수집(y→x 순).
+/** 각 Ref는 자기 칸만 기존 배정기에 전달한다. */
 export function comfyMediaAssignment(
+  comfyId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>,
+  overlay?: ComfyOutputsById, strict = false, metadata?: ComfyMetadata,
+): ReturnType<typeof comfyMediaAssignmentLegacy> {
+  const cfg = cards.find(card => card.id === comfyId)?.comfyCfg;
+  if (cfg?.inputBindingVersion !== 3) return comfyMediaAssignmentLegacy(comfyId, cards, edges, genData, overlay, strict, metadata);
+  const error = comfyInputNodesError(cfg);
+  if (error && strict) throw new Error(error);
+  const empty = comfyMediaAssignmentLegacy(comfyId, cards.map(card => card.id === comfyId ? { ...card, comfyCfg: { ...cfg, inputBindingVersion: 2, inputRoles: {} } } : card), edges.filter(edge => edge.to !== comfyId), genData, overlay, false, metadata);
+  if (error) return { ...empty, error };
+  const refs = cfg.inputNodes!.filter(node => node.kind === "ref");
+  const assignments = refs.map((node, index) => {
+    const inputRoles = Object.fromEntries(Object.entries(cfg.inputRoles!).filter(([key]) => cfg.inputNodeOf![key] === node.id));
+    const local = { ...cfg, inputBindingVersion: 2, inputRoles };
+    delete local.inputNodes; delete local.inputNodeOf;
+    const localCards = cards.map(card => card.id === comfyId ? { ...card, comfyCfg: local } : card);
+    const localEdges = edges.filter(edge => edge.to !== comfyId || edge.comfyInput === comfyInputNodeKey(node)).map(edge => edge.to === comfyId ? { ...edge, comfyInput: undefined, role: "ref" as const } : edge);
+    const assignment = comfyMediaAssignmentLegacy(comfyId, localCards, localEdges, genData, overlay, false, metadata);
+    const reason = assignment.error || assignment.overflowReason;
+    if (strict && reason) throw new Error(`Ref ${index + 1} · ${reason}`);
+    return { ...assignment, error: assignment.error ? `Ref ${index + 1} · ${assignment.error}` : undefined,
+      overflowReason: assignment.overflowReason ? `Ref ${index + 1} · ${assignment.overflowReason}` : undefined };
+  });
+  return { ...empty, media: assignments.flatMap(item => item.media), rows: assignments.flatMap(item => item.rows), extras: assignments.flatMap(item => item.extras),
+    counts: { image: assignments.reduce((sum, item) => sum + item.counts.image, 0), video: assignments.reduce((sum, item) => sum + item.counts.video, 0), audio: assignments.reduce((sum, item) => sum + item.counts.audio, 0) },
+    error: assignments.find(item => item.error)?.error, overflowReason: assignments.find(item => item.overflowReason)?.overflowReason,
+    selectionNeeded: assignments.some(item => item.selectionNeeded), issues: assignments.flatMap(item => item.issues),
+    over: assignments.some(item => item.over) ? assignments.flatMap(item => item.over ?? []) : null };
+}
+
+/** 전환만의 배정을 비교한 뒤 요청한 편집을 적용한다. */
+export function upgradeComfyInputNodes(cardId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>) {
+  const previous = cards.find(card => card.id === cardId)?.comfyCfg;
+  if (!previous) throw new Error("Comfy 카드를 찾을 수 없습니다");
+  const error = comfyInputNodesError(previous);
+  if (error) throw new Error(error);
+  if (previous.inputBindingVersion === 3) return { cfg: previous, edges, nodeIds: new Map<string, string>() };
+  const metadata = comfyMetadataFor(previous.content);
+  const graph = parseComfyWorkflow(previous.content || "");
+  if (!metadata || !Object.keys(metadata).length) throw new Error("현재 노드 정보가 필요합니다");
+  const upgraded = upgradeComfyInputBindings(cardId, cards, edges, genData, true);
+  const roleNodeIds = new Set(Object.keys(upgraded.cfg.inputRoles ?? {}).map(key => key.split("|")[0]));
+  if (graph.nodes.some(node => roleNodeIds.has(node.id) && (!ownEntry(metadata, node.classType) || ownEntry(metadata, node.classType)?.incomplete)))
+    throw new Error("현재 노드 정보가 필요합니다");
+  const derived = comfyDisplayInputNodes(upgraded.cfg);
+  if (!derived.some(node => node.kind === "ref") && upgraded.edges.some(edge => edge.to === cardId && !edge.comfyInput && edge.role !== "set"))
+    derived.unshift({ id: "$ref", kind: "ref", x: -300, y: 0 });
+  const nodeIds = new Map(derived.map(node => [node.id, uid().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)]));
+  const inputNodes = derived.map(node => ({ ...node, id: nodeIds.get(node.id)! }));
+  const prompts = Object.entries(upgraded.cfg.inputRoles || {}).filter(([, role]) => role === "prompt").map(([key]) => key);
+  const inputNodeOf = Object.fromEntries(Object.entries(upgraded.cfg.inputRoles || {}).map(([key, role]) => [key,
+    nodeIds.get(role === "multimodal" ? "$ref" : prompts.indexOf(key) ? `$text${prompts.indexOf(key) + 1}` : "$text")!]));
+  const cfg: SceneComfyCfg = { ...upgraded.cfg, inputBindingVersion: 3, inputNodes, inputNodeOf };
+  if (cfg.insideLayout?.inputs) {
+    cfg.insideLayout = { ...cfg.insideLayout };
+    cfg.insideLayout.inputs = {};
+  }
+  const nextEdges = upgraded.edges.map(edge => edge.to !== cardId || edge.role === "set" || edge.comfyInput === "$set" ? edge
+    : { ...edge, comfyInput: edge.comfyInput ? `$text|${inputNodeOf[edge.comfyInput]}` : `$ref|${nodeIds.get("$ref")}` });
+  const nextCards = cards.map(card => card.id === cardId ? { ...card, comfyCfg: cfg } : card);
+  const baselineCards = cards.map(card => card.id === cardId ? { ...card, comfyCfg: upgraded.cfg } : card);
+  const before = comfyMediaAssignment(cardId, baselineCards, upgraded.edges, genData);
+  const after = comfyMediaAssignment(cardId, nextCards, nextEdges, genData);
+  const text = (cs: SceneCard[], es: SceneEdge[], config: SceneComfyCfg) => {
+    const values = driveTextParams(cardId, config.paramValues || {}, config.params, cs, es, {});
+    const map = new Map(cs.map(card => [card.id, card]));
+    const resolved = resolvePortEdges(map, es);
+    return [...comfyTextKeys(config)].sort().map(key => [key, values[key] ?? comfyFileValues(graph)[key],
+      resolved.find(edge => edge.to === cardId && edge.comfyInput === (config.inputBindingVersion === 3 ? `$text|${config.inputNodeOf?.[key]}` : key))?.from ?? null]);
+  };
+  if (JSON.stringify(comfyAssignmentState(before)) !== JSON.stringify(comfyAssignmentState(after))
+    || JSON.stringify(text(baselineCards, upgraded.edges, upgraded.cfg)) !== JSON.stringify(text(nextCards, nextEdges, cfg)))
+    throw new Error("입력 배정이 달라져 전환하지 않았습니다 — 입력을 확인하세요");
+  return { cfg, edges: nextEdges, nodeIds };
+}
+
+function comfyMediaAssignmentLegacy(
   comfyId: string,
   cards: SceneCard[],
   edges: SceneEdge[],
@@ -323,7 +418,7 @@ export function comfyMediaAssignment(
     .filter((item): item is { e: SceneEdge; s: SceneCard } => !!item.s)
     .sort((a, b) => (a.s.y !== b.s.y ? a.s.y - b.s.y : a.s.x - b.s.x));
   const bound = comfyBound(cfg);
-  const v2 = cfg?.inputBindingVersion === 2;
+  const v2 = comfyRoleBindings(cfg);
   const ports = bound ? comfyInputPorts(cfg, metadata) : [];
   const slots = bound ? v2 ? comfyMultimodalSlots(cfg, metadata) : comfyMediaSlots(cfg).map(slot => ({ ...slot, capacity: 1, group: undefined, fields: undefined, cutFields: undefined })) : [];
   const rows = slots.filter(slot => !slot.group || slot.capacity > 0).map(slot => ({ ...slot, roleKey: slot.key, key: slot.group ? `${slot.key.split("|")[0]}|${slot.fields![0]}` : slot.key, mode: "파일 그대로" as "파일 그대로" | "자동" | "고정", item: undefined as ComfyMediaInput | undefined }));
@@ -333,7 +428,8 @@ export function comfyMediaAssignment(
   const fixedKeys = new Set(slots.filter(slot => !v2 && cfg?.paramExposed?.includes(slot.key)).map(slot => slot.key));
   for (const slot of slots) if (fixedKeys.has(slot.key) && (slot.type === "image" || slot.type === "video" || slot.type === "audio")) counts[slot.type]++;
   let error: string | undefined;
-  const fail = (message: string) => { error ??= message; };
+  const issues: { kind: string; key?: string; source?: string }[] = [];
+  const fail = (message: string, kind: string, key?: string, source?: string) => { error ??= message; issues.push({ kind, key, source }); };
   const out: ComfyMediaInput[] = [];
   const pushRef = (r: SceneRef) => {
     const mt = refMediaType(r);
@@ -389,7 +485,7 @@ export function comfyMediaAssignment(
         if (gc?.kind === "comfy") {
           const before = out.length;
           pushComfy(gc);
-          if (bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다");
+          if (bound && !e.comfyInput && out.length === before) fail("리스트에 연결된 Comfy 미디어를 아직 얻지 못했습니다", "missing-list-comfy", undefined, gc.id);
           if (out.length > before || overlay) return;
         }
         pushGen(gc);
@@ -399,7 +495,7 @@ export function comfyMediaAssignment(
           const item = cardsById.get(cid);
           // 레퍼런스 + 생성물로 섞인 리스트(2026-10-22) — 생성물 항목은 생성물 리스트와 같게
           if (item?.kind === "reference") {
-            if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다");
+            if (bound && !e.comfyInput && !item.refs?.length) fail("리스트에 연결된 미디어를 아직 얻지 못했습니다", "missing-list-media", undefined, item.id);
             (item.refs || []).forEach(pushRef);
           }
           else pushGenItem(item);
@@ -410,25 +506,25 @@ export function comfyMediaAssignment(
     if (bound) {
       const items = out.splice(before);
       if (!e.comfyInput) {
-        if (v2 && !slots.length) fail("Multimodal로 표시한 활성 미디어 칸이 없습니다 — 안쪽에서 역할을 정하세요");
+        if (v2 && !slots.length) fail("Multimodal로 표시한 활성 미디어 칸이 없습니다 — 안쪽에서 역할을 정하세요", "no-media-slots", undefined, s.id);
         if (resolveEdgeRole(e, cardsById, {}, resolved) === "text" && !items.length)
-          fail("글 입력에는 목적 칸이 필요합니다 — 글 입력점에 연결하세요");
-        if (!items.length || items.some(item => !item.url)) fail("연결된 미디어를 아직 얻지 못했습니다");
+          fail("글 입력에는 목적 칸이 필요합니다 — 글 입력점에 연결하세요", "text-needs-target", undefined, s.id);
+        if (!items.length || items.some(item => !item.url)) fail("연결된 미디어를 아직 얻지 못했습니다", "missing-media", undefined, s.id);
         automatic.push(...items);
         continue;
       }
-      if (v2) { fail("v2 미디어는 Multimodal 점에 다시 연결하세요"); continue; }
+      if (v2) { fail("v2 미디어는 Multimodal 점에 다시 연결하세요", "legacy-media-target", e.comfyInput, s.id); continue; }
       const item = e.comfySourceIndex === undefined ? items.length === 1 ? items[0] : undefined : items[e.comfySourceIndex];
       const row = rows.find(row => row.key === e.comfyInput);
       if (row) {
-        if (row.mode !== "파일 그대로") { fail(`입력 칸 ${row.label}에 선이 둘 이상 연결돼 있습니다`); continue; }
+        if (row.mode !== "파일 그대로") { fail(`입력 칸 ${row.label}에 선이 둘 이상 연결돼 있습니다`, "duplicate-target", row.key, s.id); continue; }
         row.mode = "고정";
       }
       if (!port || !item?.url || item.type !== port.type) {
-        fail(`입력을 확인할 수 없습니다: ${e.comfyInput} — 미디어 하나를 연결하세요`);
+        fail(`입력을 확인할 수 없습니다: ${e.comfyInput} — 미디어 하나를 연결하세요`, "invalid-media", e.comfyInput, s.id);
         continue;
       }
-      if (!row) { fail(`입력 칸 ${port.label}을 찾을 수 없습니다`); continue; }
+      if (!row) { fail(`입력 칸 ${port.label}을 찾을 수 없습니다`, "missing-target", port.key, s.id); continue; }
       row.item = item;
       const [node_id, field] = port.key.split("|");
       out.push({ ...item, target: { node_id, field }, ...(e.comfySourceIndex !== undefined ? { comfySourceIndex: e.comfySourceIndex } : {}) });
@@ -470,7 +566,7 @@ export function comfyMediaAssignment(
   const overflowReason = selectionNeeded ? "묶음 선택 필요 — 같은 종류의 Multimodal 묶음을 하나만 표시하세요"
     : over?.map(item => `${item.label} ${item.count}/${item.max}`).join(" · ");
   if (strict && (error || overflowReason)) throw new Error(error || overflowReason);
-  return { media: out, rows, extras, counts, over, error, overflowReason, selectionNeeded };
+  return { media: out, rows, extras, counts, over, error, overflowReason, selectionNeeded, issues };
 }
 
 export function gatherComfyMedia(comfyId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>, overlay?: ComfyOutputsById, strict = false): ComfyMediaInput[] {
@@ -493,14 +589,14 @@ export function driveTextParams(
   const cfg = map.get(cardId)?.comfyCfg;
   if (comfyBound(cfg)) {
     const mediaKeys = new Set(comfyMediaSlots(cfg).map(port => port.key));
-    const file = cfg?.inputBindingVersion === 2 ? comfyFileValues(parseComfyWorkflow(cfg.content || "")) : {};
+    const file = comfyRoleBindings(cfg) ? comfyFileValues(parseComfyWorkflow(cfg.content || "")) : {};
     const out = Object.fromEntries(Object.entries(baseParams).filter(([key]) => !mediaKeys.has(key)));
     const ports = comfyInputPorts(cfg, metadata).filter(item => item.type === "text" && item.enabled !== false);
-    for (const { key } of ports) if (out[key] === undefined && file[key] !== undefined) out[key] = file[key];
+    for (const port of ports) for (const key of comfyPhysicalInputKeys(cfg!, port.key)) if (out[key] === undefined && file[key] !== undefined) out[key] = file[key];
     const resolved = resolvePortEdges(map, edges, true, content => content === cfg?.content ? metadata ?? comfyMetadataFor(content) : comfyMetadataFor(content));
     for (const port of ports) {
       const link = resolved.find(edge => edge.to === cardId && edge.comfyInput === port.key);
-      if (link) out[port.key] = boundTextOf(link.from, map, resolved, overlay) ?? "";
+      if (link) for (const key of comfyPhysicalInputKeys(cfg!, port.key)) out[key] = boundTextOf(link.from, map, resolved, overlay) ?? "";
     }
     return out;
   }
@@ -544,6 +640,7 @@ export function prepareSceneComfyInputs(
   const card = cards.find((candidate) => candidate.id === cardId);
   const cfg = card?.comfyCfg;
   assertComfyPublicWorkflow(cfg);
+  if (cfg) { const error = comfyInputNodesError(cfg); if (error) throw new Error(error); }
   if (cfg?.comfyPublic?.rerun_blocked && !edges.some(edge => edge.to === cardId)) {
     const graph = parseComfyWorkflow(cfg.content || '');
     const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === 'input');
@@ -556,17 +653,17 @@ export function prepareSceneComfyInputs(
   if (cfg?.cutLinks !== undefined) {
     const status = comfyCutStatus(cfg);
     if (status.error) throw new Error(status.error);
-    if (comfyCutKeys(cfg.cutLinks).length && cfg.inputBindingVersion !== 2)
+    if (comfyCutKeys(cfg.cutLinks).length && !comfyRoleBindings(cfg))
       throw new Error("끊긴 선은 Comfy 입력 버전 2가 필요합니다 — API 파일을 다시 넣으세요");
   }
   const unapplied = comfyUnappliedValueKeys(cfg?.content || "", { ...cfg?.paramValues, ...baseParams }, undefined, cfg?.cutLinks);
   if (unapplied.length) throw new Error(`적용할 수 없는 저장 값: ${unapplied.join(", ")} — 안쪽 보기에서 지워 주세요`);
   if (comfyBound(cfg)) {
-    if (cfg?.inputBindingVersion !== 1 && cfg?.inputBindingVersion !== 2) throw new Error("지원하지 않는 Comfy 입력 버전입니다 — 실행하지 않았습니다");
+    if (cfg?.inputBindingVersion !== 1 && !comfyRoleBindings(cfg)) throw new Error("지원하지 않는 Comfy 입력 버전입니다 — 실행하지 않았습니다");
     if (cfg.inputBindingVersion === 1 && cfg.inputRoles !== undefined) throw new Error("v1 카드에 v2 역할이 섞여 있습니다 — 입력 버전을 확인하세요");
     const map = new Map(cards.map(item => [item.id, item]));
     const ports = comfyInputPorts(cfg);
-    if (cfg?.inputBindingVersion === 2) {
+    if (comfyRoleBindings(cfg)) {
       const slots = new Set(comfyMultimodalSlots(cfg).map(slot => slot.key));
       const prompts = comfyTextKeys(cfg);
       if (Object.entries(cleanComfyInputRoles(cfg.inputRoles)).some(([key, role]) => role === "prompt" ? !prompts.has(key) : !slots.has(key)))
@@ -579,10 +676,10 @@ export function prepareSceneComfyInputs(
       const port = ports.find(item => item.key === (edge.comfyInput ?? ""));
       if ((edge.comfyInput !== undefined && !isComfyInputKey(edge.comfyInput)) || (edge.comfySourceIndex !== undefined && !isComfySourceIndex(edge.comfySourceIndex)))
         throw new Error("입력 선의 목적이나 항목 번호가 잘못되었습니다 — 다시 연결하세요");
-      if (cfg.inputBindingVersion === 2 && edge.comfySourceIndex !== undefined) throw new Error("v2 입력은 Multimodal 점에 다시 연결하세요 — 고정 항목 번호를 그대로 실행하지 않습니다");
+      if (comfyRoleBindings(cfg) && edge.comfySourceIndex !== undefined) throw new Error("v2 입력은 Multimodal 점에 다시 연결하세요 — 고정 항목 번호를 그대로 실행하지 않습니다");
       if (!port || port.enabled === false) throw new Error(port?.reason || "이어진 입력의 목적 칸이 없습니다 — 입력점을 다시 연결하세요");
-      if (port.type !== "auto" && seen.has(port.key)) throw new Error(`입력 칸 ${port.label}에 선이 둘 이상 연결돼 있습니다`);
-      if (port.type !== "auto") seen.add(port.key);
+      if ((port.type !== "auto" || cfg.inputBindingVersion === 3) && seen.has(port.type === "auto" ? `${port.key}|${resolveInputSourceId(edge.from, map, edges)}` : port.key)) throw new Error(`입력 칸 ${port.label}에 선이 둘 이상 연결돼 있습니다`);
+      seen.add(port.type === "auto" ? `${port.key}|${resolveInputSourceId(edge.from, map, edges)}` : port.key);
       const sourceId = resolveInputSourceId(edge.from, map, edges);
       const resolved = resolvedEdges.find(item => item.id === edge.id)
         || (port.type === "auto" && sourceId ? resolvedEdges.find(item => sceneEdgeKey(item) === sceneEdgeKey({ ...edge, from: sourceId })) : undefined);
@@ -604,7 +701,7 @@ export function prepareSceneComfyInputs(
   );
   const textParamKeys = [...comfyTextKeys(card?.comfyCfg)];
   const copiedParamValues = { ...drivenParamValues };
-  if (cfg?.inputBindingVersion === 2) {
+  if (comfyRoleBindings(cfg)) {
     const metadata = comfyMetadataFor(cfg.content);
     const graph = comfyCutGraph(cfg, metadata), inactive = comfyInactiveSources(parseComfyWorkflow(cfg.content || ""), graph);
     for (const node of graph.nodes) {
@@ -619,10 +716,10 @@ export function prepareSceneComfyInputs(
         throw new Error(`값 입력 필요: ${node.id}|${field}`);
     }
   }
-  const effectiveCards = cfg?.inputBindingVersion === 2 ? cards.map(item => item.id === cardId ? { ...item, comfyCfg: { ...cfg, paramValues: copiedParamValues } } : item) : cards;
+  const effectiveCards = comfyRoleBindings(cfg) ? cards.map(item => item.id === cardId ? { ...item, comfyCfg: { ...cfg, paramValues: copiedParamValues } } : item) : cards;
   const assignment = comfyMediaAssignment(cardId, effectiveCards, edges, genData, overlay, comfyBound(card?.comfyCfg));
   assertPublicComfyInputs(cfg, copiedParamValues, assignment.rows);
-  if (cfg?.inputBindingVersion === 2) {
+  if (comfyRoleBindings(cfg)) {
     const graph = comfyCutGraph(cfg), inactive = comfyInactiveSources(parseComfyWorkflow(cfg.content || ""), graph);
     const filled = new Set(assignment.rows.filter(row => row.item).map(row => row.key));
     for (const node of graph.nodes) if (!inactive.has(node.id)) for (const input of node.inputs) {
@@ -656,17 +753,17 @@ export function comfySceneFingerprints(scene: Scene, cardId: string): { configFp
   const card = scene.cards.find(item => item.id === cardId && item.kind === "comfy");
   if (!card?.comfyCfg) return null;
   const cfg = card.comfyCfg;
-  const config = { name: cfg.name, content: cfg.content, nodeCount: cfg.nodeCount,
+  const config = { ...(cfg.inputBindingVersion === 3 ? comfyInputNodeIdentity(cfg) : {}), name: cfg.name, content: cfg.content, nodeCount: cfg.nodeCount,
     ...(cfg.cutLinks !== undefined ? { cutLinks: cleanComfyCutLinks(cfg.cutLinks, cfg.content) } : {}),
     paramExposed: cfg.paramExposed, paramValues: stableParamValues(cfg.paramValues || {}), params: cfg.params,
     ...(comfyBound(cfg) ? { inputBindingVersion: cfg.inputBindingVersion,
-      ...(cfg.inputBindingVersion === 2 ? { inputRoles: Object.entries(cleanComfyInputRoles(cfg.inputRoles)).sort(([a], [b]) => a.localeCompare(b)) } : {}) } : {}) };
+      ...(comfyRoleBindings(cfg) ? { inputRoles: Object.entries(cleanComfyInputRoles(cfg.inputRoles)).sort(([a], [b]) => a.localeCompare(b)) } : {}) } : {}) };
   // URL 해소/파일 수집은 여기서 하지 않는다. 저장소 연산과 복구 판정은 문서만 읽는 순수 계산이다.
   // 연결 텍스트는 그래프의 편집 값으로, 상류 Comfy 출력은 묶음 소유로 식별한다.
   // 같은 상류 묶음의 copy/대표 출력이 바뀌어도 후속 실행을 스스로 무효화하지 않는다.
   const values = cfg.paramValues || {};
   // 복구 지문은 임시 메타의 성공/실패와 무관해야 한다. 활성 여부는 실행 준비에서 검사한다.
-  const promptKeys = cfg.inputBindingVersion === 2 ? Object.entries(cleanComfyInputRoles(cfg.inputRoles)).filter(([, role]) => role === "prompt").map(([key]) => key) : [...comfyTextKeys(cfg)];
+  const promptKeys = comfyRoleBindings(cfg) ? Object.entries(cleanComfyInputRoles(cfg.inputRoles)).filter(([, role]) => role === "prompt").map(([key]) => key) : [...comfyTextKeys(cfg)];
   const input = inputGraphFingerprint(cardId, scene.cards, scene.edges, values,
     promptKeys, scene.comfyCardRuns || {});
   const hash = (value: string) => sha256Js(new TextEncoder().encode(value));

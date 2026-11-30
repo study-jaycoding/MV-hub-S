@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, useRef, useState } from "react";
-import { cutFixture } from "./comfyDynamicFixture";
+import { cutFixture, v3Fixture } from "./comfyDynamicFixture";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
@@ -16,8 +16,8 @@ import type { Generation, WorkspaceContext } from "../src/types";
 import * as flash from "../src/lib/flash";
 import * as runState from "../src/lib/comfyRunState";
 import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
-import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindings } from "../src/lib/sceneComfyInputs";
-import { cacheComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
+import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindings, upgradeComfyInputNodes } from "../src/lib/sceneComfyInputs";
+import { cacheComfyMetadata, invalidateComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
 import { setHubFeatures } from "../src/lib/hubFeatures";
@@ -71,6 +71,7 @@ it.each(["same", "replace", "input", "set", "selected-set", "place", "restore"] 
   const set: SceneCard = { id: "set", kind: "set", x: 0, y: 0 };
   expect(CARD_H).toBe(130); expect(comfyMinCardHeight(target.comfyCfg)).toBeLessThanOrEqual(CARD_H);
   act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target, set], edges: [] }} />));
+  if (action === "place") cacheComfyMetadata(content, { CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false } });
   const commands: Record<typeof action, Parameters<typeof session.commit>[0]> = {
     same: { type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "same", content, nodeCount: 1 } },
     replace: { type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "new", content: content.replace("file", "new"), nodeCount: 1 } },
@@ -347,6 +348,7 @@ it("set_connections_preserve_role_and_geometry", () => {
   expect(linked[0].comfyInput).toBeUndefined();
   act(() => { session.undo(); }); expect(session.snapshot()!.edges).toEqual([]);
   act(() => { session.redo(); }); expect(session.snapshot()!.edges).toEqual(linked);
+  cacheComfyMetadata(card.comfyCfg!.content!, { LoadImage: { input_types: { image: "COMBO" }, outputs: [], api_node: false } });
   act(() => { session.commit({ type: "setComfyInputRole", cardId: "c", expectedContent: card.comfyCfg!.content!, key: "1|image" }); });
   expect(session.snapshot()!.edges).toEqual(linked);
   act(() => { session.undo(); }); expect(session.snapshot()!.edges).toEqual(linked);
@@ -691,11 +693,11 @@ it("2D cut upgrades a legacy card; deleting Ref removes its role, outside edges 
   act(() => { session.undo(); }); expect(session.snapshot()).toEqual(before);
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: f.content, params: [] } }); });
   expect(layoutCfg().cutLinks).toEqual([key]);
-  expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
+  expect(layoutCfg().inputNodes?.findLast(node => node.kind === "ref")).toMatchObject({ x: -100, y: 25 });
   act(() => { session.commit({ type: "resetComfyLayout", cardId: "comfy", expectedContent: f.content }); });
-  expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
+  expect(layoutCfg().inputNodes?.findLast(node => node.kind === "ref")).toMatchObject({ x: -100, y: 25 });
   act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: "comfy", workflow: { name: "replacement", content: f.content, nodeCount: 3 } }); });
-  expect(layoutCfg().cutLinks).toEqual([key]); expect(layoutCfg().insideLayout?.inputs?.ref).toEqual({ x: -100, y: 25 });
+  expect(layoutCfg().cutLinks).toEqual([key]); expect(layoutCfg().inputNodes?.findLast(node => node.kind === "ref")).toMatchObject({ x: -100, y: 25 });
   expect(layoutCfg().inputRoles).toEqual({ "1|image": "multimodal", "7|model.reference_images": "multimodal" });
 });
 
@@ -717,7 +719,7 @@ it("2D cutting STRING then connecting Text creates Prompt params; manual values 
   act(() => { session.commit({ type: "saveComfyConfig", cardId: "comfy", cfg: { content: f.content + " " } }); });
   expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().insideLayout).toBeUndefined(); expect(layoutCfg().inputRoles).toEqual({});
   act(() => { session.undo(); });
-  expect(layoutCfg().cutLinks).toEqual([key]); expect(layoutCfg().insideLayout?.inputs?.text).toEqual({ x: -150, y: 10 });
+  expect(layoutCfg().cutLinks).toEqual([key]); expect(layoutCfg().inputNodes?.findLast(node => node.kind === "text")).toMatchObject({ x: -150, y: 10 });
   expect(layoutCfg().inputRoles?.[key]).toBe("prompt");
 });
 
@@ -773,7 +775,8 @@ it("2D review N2 automatic loader role removal preserves the outside wire for Re
   expect(session.snapshot()!.edges).toEqual(edges);
   act(() => { session.redo(); });
   act(() => { expect(session.commit({ type: "setComfyInputRole", cardId: "comfy", expectedContent: content, key: group, role: "multimodal" })).toBe(true); });
-  expect(session.snapshot()!.edges).toEqual(edges);
+  expect(session.snapshot()!.edges).toEqual([{ ...edges[0], comfyInput: `$ref|${layoutCfg().inputNodeOf![group]}` }]);
+  expect(session.snapshot()!.edges[0].from).toBe(edges[0].from);
   expect(prepareSceneComfyInputs("comfy", {}, readCards(), session.snapshot()!.edges, {}, {}).media.map(item => item.target))
     .toEqual(cuts.map(key => ({ node_id: "7", field: key.split("|")[1] })));
   act(() => { session.undo(); });
@@ -799,7 +802,9 @@ it("2D review N2 automatic Prompt removal retains outside text, while explicit r
   expect(layoutCfg().cutLinks).toBeUndefined(); expect(layoutCfg().inputRoles).toEqual({ [key]: "prompt" });
   expect(session.snapshot()!.edges).toEqual(edges);
   act(() => { expect(session.commit({ type: "cutComfyLinks", cardId: "comfy", expectedContent: f.content, keys: [], roleKeys: [key] })).toBe(true); });
-  expect(session.snapshot()!.edges).toEqual([]); expect(layoutCfg().cutLinks).toBeUndefined();
+  expect(session.snapshot()!.edges).toEqual([{ ...edges[0], comfyInput: `$text|${layoutCfg().inputNodes!.find(node => node.kind === "text")!.id}` }]);
+  expect(session.snapshot()!.edges[0].from).toBe(edges[0].from);
+  expect(layoutCfg().cutLinks).toBeUndefined();
   act(() => { session.undo(); });
   expect(layoutCfg().inputRoles).toEqual({ [key]: "prompt" }); expect(session.snapshot()!.edges).toEqual(edges);
 });
@@ -963,4 +968,84 @@ it("파일 읽기 뒤 권한이 바뀌면 시작 때 받은 배치 명령도 거
   canEdit = false; finish();
   await expect(pending).resolves.toBe(false); expect(changed).not.toHaveBeenCalled();
   expect(layoutCfg().insideLayout).toBeUndefined();
+});
+
+it("v3 노드 하나 삭제는 해당 역할·소속·밖 선만 한 Undo로 지우고 번호를 당긴다", () => {
+  const f = v3Fixture();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: f.cards, edges: f.edges }} />));
+  const before = session.snapshot(); changed.mockClear();
+  act(() => expect(session.commit({ type: "deleteComfyInputNodes", cardId: f.card.id, expectedContent: f.content, kinds: ["ref"], nodeIds: ["r1"] })).toBe(true));
+  const cfg = readCards().find(card => card.id === f.card.id)!.comfyCfg!;
+  expect(cfg.inputNodes!.map(node => node.id)).toEqual(["r2", "t1", "t2"]);
+  expect(cfg.inputRoles).not.toHaveProperty("7|model.reference_images"); expect(cfg.inputNodeOf).not.toHaveProperty("7|model.reference_images");
+  expect(session.snapshot()!.edges).toEqual(f.edges.filter(edge => edge.id !== "ref1"));
+  expect(comfyInputPorts(cfg)[0]).toMatchObject({ key: "$ref|r2", label: "Ref 1" });
+  expect(changed).toHaveBeenCalledOnce(); const after = session.snapshot();
+  act(() => session.undo()); expect(session.snapshot()).toEqual(before);
+  act(() => session.redo()); expect(session.snapshot()).toEqual(after);
+});
+
+it("v3 같은 역할의 소유 노드만 옮겨도 저장하며 Y는 밖 선을 남긴다", () => {
+  const f = v3Fixture(), key = "7|model.reference_images";
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: f.cards, edges: f.edges }} />));
+  const before = session.snapshot(); changed.mockClear();
+  act(() => expect(session.commit({ type: "setComfyInputRole", cardId: f.card.id, expectedContent: f.content, key, role: "multimodal", inputNodeId: "r2" })).toBe(true));
+  expect(readCards()[0].comfyCfg!.inputNodeOf![key]).toBe("r2"); expect(session.snapshot()!.edges).toEqual(f.edges); expect(changed).toHaveBeenCalledOnce();
+  act(() => session.undo()); expect(session.snapshot()).toEqual(before);
+  changed.mockClear();
+  act(() => expect(session.commit({ type: "cutComfyLinks", cardId: f.card.id, expectedContent: f.content, keys: [], roleKeys: [key] })).toBe(true));
+  expect(readCards()[0].comfyCfg!.inputRoles).not.toHaveProperty(key); expect(readCards()[0].comfyCfg!.inputNodeOf).not.toHaveProperty(key);
+  expect(session.snapshot()!.edges).toEqual(f.edges); expect(changed).toHaveBeenCalledOnce();
+  act(() => session.undo()); expect(session.snapshot()).toEqual(before);
+});
+
+it("v3 P·배치 가져오기·자동 배치는 소속과 자리를 보존하고 워크플로 교체는 비운다", () => {
+  const f = v3Fixture(), cfg = structuredClone(f.card.comfyCfg!);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: f.cards, edges: f.edges }} />));
+  const current = () => readCards().find(card => card.id === f.card.id)!.comfyCfg!;
+  act(() => expect(session.commit({ type: "saveComfyConfig", cardId: f.card.id, cfg: { params: [], inputBindingVersion: 2, inputRoles: {} } })).toBe(true));
+  expect(current()).toMatchObject({ inputBindingVersion: 3, inputRoles: cfg.inputRoles, inputNodes: cfg.inputNodes, inputNodeOf: cfg.inputNodeOf });
+  act(() => expect(session.commit({ type: "importComfyLayout", cardId: f.card.id, expectedContent: f.content, layout: { v: 1, contentKey: comfyContentKey(f.content), source: "comfyui", nodes: { "7": { x: 1, y: 2 } } } })).toBe(true));
+  act(() => expect(session.commit({ type: "resetComfyLayout", cardId: f.card.id, expectedContent: f.content })).toBe(true));
+  expect(current()).toMatchObject({ inputNodes: cfg.inputNodes, inputNodeOf: cfg.inputNodeOf });
+  act(() => session.commit({ type: "replaceComfyWorkflow", cardId: f.card.id, workflow: { name: "new", content: "{}", nodeCount: 0 } }));
+  expect(current()).toMatchObject({ inputRoles: {}, inputNodes: [], inputNodeOf: {} });
+});
+
+it("v3 넘침을 그대로 전환할 수 있지만 실행 거절은 유지한다", () => {
+  const f = cutFixture();
+  const before = prepareSceneComfyInputs;
+  expect(() => before(f.card.id, {}, [f.card, f.ref], f.edges, {}, {})).toThrow();
+  const converted = upgradeComfyInputNodes(f.card.id, [f.card, f.ref], f.edges, {});
+  const cards = [{ ...f.card, comfyCfg: converted.cfg }, f.ref];
+  expect(converted.cfg.inputBindingVersion).toBe(3);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, cards, converted.edges, {}, {})).toThrow(/Ref 1.*2\/1/);
+});
+
+it("v2 현재 노드 정보 없는 전환은 저장·Undo를 만들지 않는다", () => {
+  const f = cutFixture(); invalidateComfyMetadata();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.card, f.ref], edges: f.edges }} />));
+  const before = session.snapshot(); changed.mockClear();
+  act(() => expect(session.commit({ type: "placeComfyInputNode", cardId: f.card.id, expectedContent: f.content, kind: "ref", position: { x: -10, y: 20 } })).toBe(false));
+  expect(changed).not.toHaveBeenCalled(); expect(session.snapshot()).toEqual(before);
+  act(() => session.undo()); expect(session.snapshot()).toEqual(before);
+});
+
+it("v2 Text 2를 옮기면 변환·밖 선·혼합 자리를 한 번 저장하고 Undo로 v2 전체를 복원한다", () => {
+  const f = v3Fixture(), cfg = { ...f.card.comfyCfg!, inputBindingVersion: 2 };
+  delete cfg.inputNodes; delete cfg.inputNodeOf;
+  const card = { ...f.card, comfyCfg: cfg }, cards = f.cards.map(item => item === f.card ? card : item);
+  const edges = f.edges.map(edge => ({ ...edge, comfyInput: edge.comfyInput === "$ref|r1" || edge.comfyInput === "$ref|r2" ? undefined : edge.comfyInput === "$text|t1" ? "7|model.prompt" : "8|text" }));
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards, edges }} />));
+  const before = session.snapshot(), inputsBefore = prepareSceneComfyInputs(card.id, {}, cards, edges, {}, {}); changed.mockClear();
+  act(() => expect(session.commit({ type: "moveComfyInsideNodes", cardId: card.id, expectedContent: f.content,
+    positions: { "7": { x: 10, y: 20 }, "8": { x: 30, y: 40 } }, inputPositions: { "$text2": { x: -150, y: 360 } } })).toBe(true));
+  const moved = readCards().find(item => item.id === card.id)!.comfyCfg!;
+  expect(moved.inputBindingVersion).toBe(3);
+  expect(moved.inputNodes!.find(node => node.id === moved.inputNodeOf!["8|text"])).toMatchObject({ x: -150, y: 360 });
+  expect(moved.insideLayout?.inputs).toBeUndefined(); expect(changed).toHaveBeenCalledOnce();
+  const inputsAfter = prepareSceneComfyInputs(card.id, {}, readCards(), session.snapshot()!.edges, {}, {});
+  expect(inputsAfter.media).toEqual(inputsBefore.media); expect(inputsAfter.drivenParamValues).toEqual(inputsBefore.drivenParamValues);
+  const after = session.snapshot(); act(() => session.undo()); expect(session.snapshot()).toEqual(before);
+  act(() => session.redo()); expect(session.snapshot()).toEqual(after);
 });

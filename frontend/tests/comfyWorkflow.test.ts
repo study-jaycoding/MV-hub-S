@@ -1,5 +1,5 @@
-import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
-import { cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCutStatus, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
+import { cutFixture, dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
+import { comfyInputNodesError, comfyDisplayInputNodes, cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCutStatus, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
 import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs, comfyUnappliedValueKeys } from "../src/lib/comfyWorkflow";
 import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
@@ -369,4 +369,31 @@ it("STRING_upload_fields_are_never_Prompt_destinations", () => {
   f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs[0].upload = true;
   f.card.comfyCfg!.inputRoles = { "7|model.prompt": "prompt" };
   expect([...comfyPromptKeys(f.card.comfyCfg)]).toEqual([]);
+});
+
+it.each(["duplicate", "bad-id", "kind", "coordinate", "limit", "missing-owner", "unknown-owner", "wrong-kind", "role", "version"])("v3 손상 %s 원문은 보존하고 별도 검사로 거절한다", damage => {
+  const f = v3Fixture(), cfg = f.card.comfyCfg!;
+  if (damage === "duplicate") cfg.inputNodes!.push({ ...cfg.inputNodes![0] });
+  if (damage === "bad-id") cfg.inputNodes![0].id = "bad|id";
+  if (damage === "kind") (cfg.inputNodes![0] as { kind: string }).kind = "unknown";
+  if (damage === "coordinate") cfg.inputNodes![0].x = Infinity;
+  if (damage === "limit") cfg.inputNodes = Array.from({ length: 33 }, (_, index) => ({ id: `r${index}`, kind: "ref", x: 0, y: 0 }));
+  if (damage === "missing-owner") delete cfg.inputNodeOf!["7|model.reference_images"];
+  if (damage === "unknown-owner") cfg.inputNodeOf!["7|model.reference_images"] = "absent";
+  if (damage === "wrong-kind") cfg.inputNodeOf!["7|model.reference_images"] = "t1";
+  if (damage === "role") (cfg.inputRoles as Record<string, string>)["7|model.prompt"] = "damaged";
+  if (damage === "version") cfg.inputBindingVersion = 2;
+  const before = structuredClone(cfg);
+  const scene = { id: "raw-v3", name: "raw", created_at: 0, cards: [f.card], edges: f.edges };
+  expect(cleanSceneComfyBindings(scene).cards[0].comfyCfg).toEqual(before);
+  expect(comfyInputNodesError(cfg)).toContain("손상");
+});
+
+it("v3 불필요 소속 항목도 원문에 남기고 v2 Prompt 순서마다 Text를 파생한다", () => {
+  const f = v3Fixture(); f.card.comfyCfg!.inputNodeOf!["99|unused"] = "r1";
+  const scene = { id: "raw-v3", name: "raw", created_at: 0, cards: [f.card], edges: f.edges };
+  expect(cleanSceneComfyBindings(scene).cards[0].comfyCfg).toEqual(f.card.comfyCfg);
+  const cfg = { ...f.card.comfyCfg, inputBindingVersion: 2, inputNodes: undefined, inputNodeOf: undefined };
+  expect(comfyDisplayInputNodes(cfg).map(node => [node.id, node.kind])).toEqual([["$ref", "ref"], ["$text", "text"], ["$text2", "text"]]);
+  expect(cfg.inputNodes).toBeUndefined();
 });

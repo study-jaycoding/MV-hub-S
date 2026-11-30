@@ -1,3 +1,4 @@
+import { v3Fixture } from "./comfyDynamicFixture";
 // @vitest-environment jsdom
 // MV Agent 화면 동작 실행기(docs/status/MVAgent_화면동작_2026-11-12.md 3-2·3-3·3-3b) — 진짜 캔버스 편집 규칙(applyCanvasEdit)을 쓰는
 //  가짜 보드 손잡이로 명령 전후 비교·되돌리기 조건을 본다. 회색은 진짜 저장(localStorage)으로.
@@ -272,4 +273,14 @@ describe("MV Agent 화면 동작 실행기", () => {
     }
     expect([...loadDisabledGen()]).toContain("g7");
   });
+});
+
+it("v3 MCP 목적 없는 연결은 같은 종류 점이 여러 개면 이유와 함께 거절한다", () => {
+  const f = v3Fixture(), board = fakeBoard("s1", { cards: f.cards, edges: [], groups: [] });
+  const denied = runScreenAction("canvas.connect", { scene_id: "s1", pairs: [[f.ref.id, f.card.id]] }, board.host);
+  expect(denied.ok).toBe(false); expect(denied.summary).toContain("목적"); expect(board.doc().edges).toEqual([]);
+  f.card.comfyCfg!.inputNodes = f.card.comfyCfg!.inputNodes!.filter(node => node.kind !== "ref" || node.id === "r1");
+  delete f.card.comfyCfg!.inputRoles!["7|model.reference_videos"]; delete f.card.comfyCfg!.inputNodeOf!["7|model.reference_videos"];
+  expect(runScreenAction("canvas.connect", { scene_id: "s1", pairs: [[f.ref.id, f.card.id]] }, board.host).ok).toBe(true);
+  expect(board.doc().edges[0].comfyInput).toBe("$ref|r1");
 });

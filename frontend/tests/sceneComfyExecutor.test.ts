@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeSceneComfy,
@@ -914,4 +914,36 @@ it("v1_existing_loader_and_existing_dot_scalar_need_only_binding_v1", async () =
   const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
   expect(args[1]).toEqual({ "7|model.prompt": "edited" });
   expect(args[2]).toMatchObject([{ target: { node_id: "1", field: "image" } }]); expect(args[5]).toBe(1);
+});
+
+it.each(["missing", "unknown"])("v3 소속 %s는 미디어 받기·run 전에 실행을 거절한다", async damage => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const f = v3Fixture();
+  if (damage === "missing") delete f.card.comfyCfg!.inputNodeOf!["7|model.reference_images"];
+  else f.card.comfyCfg!.inputNodeOf!["7|model.reference_images"] = "absent";
+  const fetchMedia = vi.fn(), run = vi.fn();
+  await expect(executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { fetchMedia, run })).rejects.toThrow("손상");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+});
+
+it("v3 스냅샷은 소속 변경을 잡고 자리 변경을 허용한다", () => {
+  const f = v3Fixture(), cfg = f.card.comfyCfg!;
+  const snapshot = { content: cfg.content!, paramValues: { ...cfg.paramValues }, inputBindingVersion: 3,
+    inputRoles: { ...cfg.inputRoles }, inputNodes: structuredClone(cfg.inputNodes), inputNodeOf: { ...cfg.inputNodeOf } };
+  expect(isSceneComfyConfigCurrent(f.cards, f.card.id, snapshot)).toBe(true);
+  cfg.inputNodes![0].y += 20;
+  expect(isSceneComfyConfigCurrent(f.cards, f.card.id, snapshot)).toBe(true);
+  cfg.inputNodeOf!["7|model.reference_images"] = "r2";
+  expect(isSceneComfyConfigCurrent(f.cards, f.card.id, snapshot)).toBe(false);
+});
+
+it("v3도 run 버전 1·실제 글 칸을 보내고 연결된 칸을 editedKeys에서 뺀다", async () => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = v3Fixture(); f.card.comfyCfg!.paramValues = { "7|model.prompt": "manual" };
+  const fetchMedia = vi.fn(async () => new Blob(["fake"])), run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  await executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { fetchMedia, run });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof comfyApi.run>;
+  expect(args[5]).toBe(1);
+  expect(args[1]).toMatchObject({ "7|model.prompt": "first linked", "8|text": "second linked" });
+  expect(args[6]?.editedKeys).not.toContain("7|model.prompt");
 });

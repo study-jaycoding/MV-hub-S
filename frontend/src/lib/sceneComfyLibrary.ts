@@ -1,3 +1,4 @@
+import { comfyRoleBindings } from "./comfyWorkflow";
 import { comfyRunContent, cleanComfyPublic, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 import type { MutableRefObject } from "react";
 import { comfyApi, type ComfyOutput, type ComfySaveRef } from "./comfyApi";
@@ -63,6 +64,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       ? {
           name: cfg?.name,
           inputBindingVersion: cfg?.inputBindingVersion,
+          inputNodes: structuredClone(cfg?.inputNodes), inputNodeOf: structuredClone(cfg?.inputNodeOf),
           inputRoles: cfg?.inputRoles ? { ...cfg.inputRoles } : undefined,
           cutLinks: structuredClone(cfg?.cutLinks),
           content: runContent,
@@ -88,7 +90,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
   //  실패 시 프롬프트=워크플로명, 입력=빈 목록으로 강등한다.
   let promptText = configSnapshot?.name || "Comfy 출력";
   let inputs: ComfySaveRef[] = [];
-  const executedParamValues =
+  let executedParamValues =
     opts?.inputSnapshot?.executedParamValues ?? configSnapshot?.paramValues ?? {};
   try {
     if (opts?.inputSnapshot) {
@@ -111,7 +113,8 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       const driveKeys = [...comfyTextKeys(cfg)];
       const connected = hasTextConnection(cardId, map, edgesRef.current, refParents);
       const linked = connected ? incomingTextOf(cardId, map, edgesRef.current) : "";
-      const driven = cfg?.inputBindingVersion === 2 ? driveTextParams(cardId, executedParamValues, cfg.params, cardsRef.current, edgesRef.current, refParents) : undefined;
+      const driven = comfyRoleBindings(cfg) ? driveTextParams(cardId, executedParamValues, cfg.params, cardsRef.current, edgesRef.current, refParents) : undefined;
+      if (driven) executedParamValues = driven;
       promptText =
         driveKeys
           .map((key) => driven ? String(driven[key] ?? "") : connected ? linked : String(executedParamValues[key] ?? ""))

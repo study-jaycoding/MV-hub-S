@@ -55,6 +55,7 @@ const loaderInfo: ComfyMetadata = Object.fromEntries([['LoadImage', 'image'], ['
   input_definitions: [{ field, type: 'COMBO', upload: true, widget: true, forceInput: false, required: true }],
 }]));
 let view: ReturnType<typeof createRenderRoot>;
+let cacheEditingMetadata = false;
 let parses: { promise: Promise<ComfyParseResult>; resolve: (result: ComfyParseResult) => void; reject: (error: Error) => void }[];
 let saved: ReturnType<typeof vi.fn<BoardProps["onChange"]>>;
 let changeScene: (next: Scene) => void;
@@ -75,12 +76,13 @@ beforeEach(async () => {
   vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} unobserve() {} });
   Object.defineProperty(Element.prototype, "scrollTo", { configurable: true, value: vi.fn() });
   const { comfyApi } = await import("../src/lib/comfyApi");
-  parses = [];
-  vi.spyOn(comfyApi, "parse").mockImplementation(() => {
+  parses = []; cacheEditingMetadata = false;
+  const cache = (await import("../src/lib/comfyWorkflow")).cacheComfyMetadata;
+  vi.spyOn(comfyApi, "parse").mockImplementation((content) => {
     let resolve!: (result: ComfyParseResult) => void;
     let reject!: (error: Error) => void;
     const promise = new Promise<ComfyParseResult>((done, fail) => { resolve = done; reject = fail; });
-    const request = { promise, resolve, reject };
+    const request = { promise, resolve: (result: ComfyParseResult) => { if (cacheEditingMetadata && result.node_metadata) cache(content, result.node_metadata); resolve(result); }, reject };
     parses.push(request);
     return request.promise;
   });
@@ -589,6 +591,7 @@ function chooseRole(keyName: string, role: "Multimodal" | "Prompt" | "Option") {
 }
 
 it("2D dots expose focus, R/T instructions and role state without a context menu", async () => {
+  cacheEditingMetadata = true;
   const api = JSON.stringify({ "1": { class_type: "LoadImage", inputs: { image: "file.png" } },
     "7": { class_type: "Seedance", inputs: { "model.prompt": "file", duration: 5 } } });
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: api, inputBindingVersion: 2, inputRoles: {}, params: [], paramExposed: [] } }] });
@@ -732,6 +735,7 @@ it("편집 중 U는 나가지 않고 Esc는 저장 없이 취소하며 바깥 �
 });
 
 it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 연결 중 수동값을 보존한다", async () => {
+  cacheEditingMetadata = true;
   const textContent = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "파일 글" } } });
   const scene: Scene = { ...initial, cards: [
     { ...card, comfyCfg: { content: textContent, paramExposed: ["1|text"], paramValues: { "1|text": "수동 글" },
@@ -751,7 +755,7 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
   const { driveTextParams } = await import("../src/lib/sceneComfyInputs");
   const connected = screen.current!.snapshot();
   expect(driveTextParams("comfy", cfg().paramValues!, cfg().params, connected.cards, connected.edges, {})).toEqual({ "1|text": "연결 글" });
-  await act(async () => { parses[0].resolve(result("출력")); });
+  await act(async () => { parses[0].resolve({ ...result("출력"), node_metadata: { CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false } } }); });
   chooseRole("1|text", "Prompt"); // 같은 Prompt를 고르면 역할 해제. 왼쪽 클릭은 Option 전환이다.
   expect(screen.current!.snapshot().edges).toEqual([]);
   expect(valueButton("1|text").textContent).toContain("연결 중 보관한 글");
@@ -768,6 +772,7 @@ it("마지막 글 점 끄기와 텍스트 선 제거는 한 번의 Undo이며 �
 });
 
 it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로더 Multimodal·K7·Undo 한 번", async () => {
+  cacheEditingMetadata = true;
   const mediaContent = JSON.stringify({
     "1": { class_type: "LoadImage", inputs: { image: "one.png" } },
     "2": { class_type: "LoadImage", inputs: { image: "two.png" } },
@@ -785,11 +790,12 @@ it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로�
   expect(cfg()).not.toHaveProperty("inputBindingVersion");
   expect(saved).not.toHaveBeenCalled();
   chooseRole("1|image", "Multimodal");
-  expect(cfg().inputBindingVersion).toBe(2);
+  expect(cfg().inputBindingVersion).toBe(3);
   expect(cfg().inputRoles).toEqual({ "1|image": "multimodal", "2|image": "multimodal" });
   expect(cfg().paramExposed).toEqual([]);
   const current = screen.current!.snapshot();
-  expect(current.edges).toEqual([{ ...value.edges[0], role: "ref" }]);
+  expect(current.edges).toEqual([{ ...value.edges[0], role: "ref", comfyInput: `$ref|${cfg().inputNodeOf!["1|image"]}` }]);
+  expect(current.edges[0].from).toBe(value.edges[0].from);
   const { comfyMediaAssignment } = await import("../src/lib/sceneComfyInputs");
   const assignment = comfyMediaAssignment("comfy", current.cards, current.edges, {});
   expect(assignment.media[0].target).toEqual({ node_id: "1", field: "image" });
@@ -801,6 +807,7 @@ it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로�
 });
 
 it("미디어는 입력점만 켜고 큰 정수·구조 값은 점과 편집이 잠긴다", async () => {
+  cacheEditingMetadata = true;
   const blockedContent = '{"1":{"class_type":"LoadImage","inputs":{"image":"source.png","seed":9007199254740993,"object":{}}},"2":{"class_type":"VHS_LoadVideoPath","inputs":{"video":"clip.mp4"}}}';
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { content: blockedContent } }] }); enter();
   await act(async () => { parses[0].resolve({ ...result(''), node_metadata: loaderInfo }); });
@@ -1059,11 +1066,13 @@ it("delete_only_consumes_selected_input_node", async () => {
 });
 
 it.each(["ref", "text"] as const)("delete_only_consumes_selected_input_node restores %s with one Undo", async kind => {
+  cacheEditingMetadata = true;
   capturePointers();
   const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
   const before = { ...card.comfyCfg!, inputBindingVersion: 2,
     insideLayout: { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(content), nodes: {}, inputs: { [kind]: { x: -200, y: 20 } } } };
   await mount({ ...initial, cards: [{ ...card, comfyCfg: before }] }); enter();
+  await act(async () => parses.forEach(parse => parse.resolve(result(""))));
   const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
   pointer(inside()!.querySelector(`[data-input-node="${kind}"]`)!, "pointerdown", 20, 20);
   pointer(viewport, "pointerup", 20, 20);
@@ -1129,15 +1138,17 @@ it("2D Tab creates Ref/Text at the pointer; sockets reject original wires, suppo
   expect(moved).toHaveBeenCalledOnce();
   expect(moved.mock.calls[0][1]).toEqual({ ref: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }) });
   act(() => (inside() as HTMLElement).focus()); key("Delete", {}, inside()!);
-  expect(deleted).toHaveBeenCalledExactlyOnceWith(["ref"]);
+  expect(deleted).toHaveBeenCalledExactlyOnceWith(["ref"], ["$ref"]);
   setHubFeatures([]);
 });
 
 it("2D background R/Tab stay inside the card and Ctrl+Y never enters cutting mode", async () => {
+  cacheEditingMetadata = true;
   await mount(); enter();
+  await act(async () => parses.forEach(parse => parse.resolve(result(""))));
   const count = screen.current!.snapshot().cards.length;
   key("r");
-  expect(cfg().insideLayout?.inputs?.ref).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+  expect(cfg().inputNodes?.find(node => node.kind === "ref")).toMatchObject({ x: expect.any(Number), y: expect.any(Number) });
   expect(screen.current!.snapshot().cards).toHaveLength(count);
   key("y", { ctrlKey: true });
   expect(inside()!.querySelector(".cutting")).toBeNull();
@@ -1148,7 +1159,9 @@ it("2D background R/Tab stay inside the card and Ctrl+Y never enters cutting mod
 });
 
 it("2D uses actual focus for blank R/T and Tab; browser modifiers and focused buttons keep their keys", async () => {
+  cacheEditingMetadata = true;
   await mount(); enter();
+  await act(async () => parses.forEach(parse => parse.resolve(result(""))));
   const root = inside() as HTMLElement, viewport = root.querySelector<HTMLElement>(".comfy-inside-viewport")!;
   const back = button(root, "캔버스 · 안쪽 시험");
   act(() => back.focus()); key("r"); key("Tab", {}, back);
@@ -1157,12 +1170,13 @@ it("2D uses actual focus for blank R/T and Tab; browser modifiers and focused bu
   for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) { key("r", modifier); key("t", modifier); }
   expect(cfg().insideLayout?.inputs).toBeUndefined();
   pointer(viewport, "pointermove", 110, 160); key("r");
-  const first = cfg().insideLayout!.inputs!.ref;
+  const first = cfg().inputNodes!.find(node => node.kind === "ref")!;
   pointer(viewport, "pointermove", 210, 260); key("r");
-  expect(cfg().insideLayout!.inputs!.ref).not.toEqual(first);
+  expect(cfg().inputNodes!.filter(node => node.kind === "ref")).toHaveLength(2);
+  expect(cfg().inputNodes!.filter(node => node.kind === "ref")[1]).not.toEqual(first);
   expect(root.querySelector('[role="menu"]')).toBeNull();
   act(() => viewport.focus()); key("t", {}, viewport);
-  expect(cfg().insideLayout?.inputs?.text).toBeDefined();
+  expect(cfg().inputNodes?.find(node => node.kind === "text")).toBeDefined();
   key("Tab"); const menu = root.querySelector('[role="menu"]'); expect(menu).not.toBeNull();
   key("Tab", { repeat: true }, document.activeElement!); expect(root.querySelector('[role="menu"]')).toBe(menu);
 });
@@ -1253,7 +1267,7 @@ it("2D dragging Text output connects the cut STRING socket; cutting its role wir
   render({});
   const output = inside()!.querySelector('[data-input-output]')!;
   pointer(output, "pointerdown", 10, 10); pointer(dot("7|model.prompt"), "pointerup", 60, 60);
-  expect(onRole).toHaveBeenCalledWith("7|model.prompt", "prompt", expect.objectContaining({ inputType: "STRING" }));
+  expect(onRole).toHaveBeenCalledWith("7|model.prompt", "prompt", expect.objectContaining({ inputType: "STRING" }), undefined, "$text");
   render({ "7|model.prompt": "prompt" });
   expect(dot("7|model.prompt").getAttribute("aria-pressed")).toBe("true");
   expect(dot("7|model.prompt").getAttribute("aria-description")).toContain("prompt");
@@ -1402,8 +1416,11 @@ it('A3 B summary keeps full titles, shortens deep field names and starts wires a
     insideLayout={{ v: 1, source: 'manual', contentKey: comfyContentKey(content), nodes: {}, inputs: { text: { x: -240, y: 112 } } }}
     flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   const summary = inside()!.querySelector<HTMLElement>('.comfy-inside-input-target')!;
-  expect(summary.textContent).toBe('→ reference_images · image_1 외 1');
-  expect(summary.title).toBe('model.reference_images.image_1, model.prompt');
+  expect(summary.textContent).toBe('→ reference_images · image_1');
+  expect(summary.title).toBe('model.reference_images.image_1');
+  const summaries = inside()!.querySelectorAll<HTMLElement>('.comfy-inside-input-target');
+  expect(summaries).toHaveLength(2); expect(summaries[1].title).toBe('model.prompt');
+  expect([...inside()!.querySelectorAll('.comfy-inside-input-number')].map(node => node.textContent)).toEqual(['1', '2']);
   expect(summary.textContent).not.toMatch(/[…]|\.\.\./);
   const roleWire = inside()!.querySelector<SVGPathElement>('[data-cut-role]')!;
   expect(roleWire.getAttribute('d')).toMatch(new RegExp(`^M${-240 + COMFY_INPUT_NODE.width},${112 + COMFY_INPUT_NODE.socketY} `));
@@ -1437,7 +1454,7 @@ it('A3 Ref/Text B geometry, range and modifier selection feed one mixed movement
   expect(move).toHaveBeenCalledOnce();
   expect(Object.keys(move.mock.calls[0][0]).sort()).toEqual(['1', '2']);
   expect(move.mock.calls[0][1]).toEqual({ ref: { x: -180, y: 40 }, text: { x: -180, y: 152 } });
-  key('Delete'); expect(remove).toHaveBeenCalledExactlyOnceWith(['ref', 'text']);
+  key('Delete'); expect(remove).toHaveBeenCalledExactlyOnceWith(['ref', 'text'], ['$ref', '$text']);
 });
 
 it.each(['Escape', 'pointercancel', 'readOnly'] as const)('A3 mixed dragging cancels as a whole on %s', async cancel => {
@@ -1526,7 +1543,7 @@ it.each(['missing', 'empty'] as const)('A3 wiring falls back only to a direct in
   pointer(output, 'pointerdown', 10, 10); pointer(input, 'pointermove', 60, 60);
   expect(inside()!.querySelector('.comfy-inside-wire-pill')!.textContent).toBe('text 에 이음');
   pointer(input, 'pointerup', 60, 60);
-  expect(role).toHaveBeenCalledExactlyOnceWith('1|text', 'prompt', expect.objectContaining({ inputType: 'STRING' }));
+  expect(role).toHaveBeenCalledExactlyOnceWith('1|text', 'prompt', expect.objectContaining({ inputType: 'STRING' }), undefined, '$text');
 });
 
 it('A3 body wiring snaps to the nearest eligible row but never through overlays, outputs or collapsed nodes', async () => {
@@ -2093,4 +2110,27 @@ it.each([false, true])("incomplete_metadata_stale_value_can_be_deleted_and_undon
   key("y", { ctrlKey: true });
   expect(cfg().paramValues).toEqual({ "1|seed": 12 });
   expect(inside()!.querySelector('[data-unapplied-key="1|removed"]')).toBeNull();
+});
+
+it("v3 노드 출력에서 끌면 그 id를 역할 명령에 전달하고 칸 위 R은 선택한 Ref를 쓴다", async () => {
+  capturePointers();
+  const { setHubFeatures } = await import("../src/lib/hubFeatures");
+  setHubFeatures(["comfy_dynamic_inputs_v1"]);
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { v3Fixture } = await import("./comfyDynamicFixture");
+  const f = v3Fixture(), onRole = vi.fn(), remove = vi.fn(), cfg = f.card.comfyCfg!;
+  act(() => view.root.render(<ComfyInsideView sceneName="v3" workflowName="v3" metadata={f.metadata} currentMetadata={f.metadata} candidates={[]}
+    {...cfg} flushRef={{ current: null }} onRole={onRole} onEdit={vi.fn()} onDeleteInputs={remove} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect([...inside()!.querySelectorAll('.comfy-inside-input-number')].map(node => node.textContent)).toEqual(["1", "2", "1", "2"]);
+  const ref2 = inside()!.querySelector<HTMLElement>('[data-input-node-id="r2"]')!;
+  pointer(ref2.querySelector('[data-input-output]')!, "pointerdown", 10, 10);
+  const target = dot("7|model.reference_images.image_1");
+  pointer(target, "pointerup", 60, 60);
+  expect(onRole).toHaveBeenLastCalledWith("7|model.reference_images", "multimodal", undefined, undefined, "r2");
+  onRole.mockClear();
+  const viewport = inside()!.querySelector('.comfy-inside-viewport')!;
+  pointer(ref2, "pointerdown", 10, 10); pointer(viewport, "pointerup", 10, 10);
+  key("r", {}, target);
+  expect(onRole).toHaveBeenLastCalledWith("7|model.reference_images", "multimodal", undefined, undefined, "r2");
+  key("Delete", {}, inside()!); expect(remove).toHaveBeenCalledExactlyOnceWith(["ref"], ["r2"]);
 });

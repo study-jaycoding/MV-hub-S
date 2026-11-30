@@ -8,6 +8,50 @@ import { getAuthToken } from "./http";
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
+export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number }
+export const comfyRoleBindings = (cfg: SceneComfyCfg | undefined): cfg is SceneComfyCfg & { inputBindingVersion: 2 | 3 } => cfg?.inputBindingVersion === 2 || cfg?.inputBindingVersion === 3;
+export const comfyInputNodeKey = (node: Pick<ComfyInputNode, "id" | "kind">) => `$${node.kind}|${node.id}`;
+export const comfyPhysicalInputKeys = (cfg: SceneComfyCfg, key: string): string[] => cfg.inputBindingVersion === 3
+  ? Object.keys(cfg.inputRoles ?? {}).filter(field => cfg.inputNodeOf?.[field] === key.split("|")[1]) : [key];
+export const comfyInputNodeIdentity = (cfg: Pick<SceneComfyCfg, "inputNodes" | "inputNodeOf">) => ({
+  inputNodes: Array.isArray(cfg.inputNodes) ? cfg.inputNodes.map(node => record(node) ? { id: node.id, kind: node.kind } : node) : cfg.inputNodes,
+  inputNodeOf: cfg.inputNodeOf && Object.entries(cfg.inputNodeOf).sort(([a], [b]) => a.localeCompare(b)),
+});
+
+/** 원문은 보존하고 실행·편집 경계에서 손상을 거절한다. */
+export function comfyInputNodesError(cfg: SceneComfyCfg): string | undefined {
+  const bad = "Comfy 입력 노드 정보가 손상되었습니다 — API 파일을 다시 넣으세요";
+  if (cfg.inputBindingVersion !== 3) return cfg.inputNodes !== undefined || cfg.inputNodeOf !== undefined ? bad : undefined;
+  if (!Array.isArray(cfg.inputNodes) || !record(cfg.inputNodeOf) || !record(cfg.inputRoles)) return bad;
+  const ids = new Set<string>();
+  for (const node of cfg.inputNodes) {
+    if (!record(node) || typeof node.id !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(node.id) || ids.has(node.id)
+      || !["ref", "text"].includes(node.kind) || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return bad;
+    ids.add(node.id);
+  }
+  if (["ref", "text"].some(kind => cfg.inputNodes!.filter(node => node.kind === kind).length > 32)) return bad;
+  for (const [key, id] of Object.entries(cfg.inputNodeOf)) if (!isComfyInputKey(key) || typeof id !== "string" || !ids.has(id)) return bad;
+  for (const [key, role] of Object.entries(cfg.inputRoles)) {
+    if (!isComfyInputKey(key) || !["multimodal", "prompt"].includes(role)) return bad;
+    const node = cfg.inputNodes.find(node => node.id === ownEntry(cfg.inputNodeOf!, key));
+    if (!node || node.kind !== (role === "multimodal" ? "ref" : "text")) return bad;
+  }
+  return undefined;
+}
+
+/** 옛 카드는 표시만 파생한다. 명시 편집으로 전환할 때 새 id를 부여한다. */
+export function comfyDisplayInputNodes(cfg: SceneComfyCfg, left = -300): ComfyInputNode[] {
+  if (cfg.inputBindingVersion === 3) return Array.isArray(cfg.inputNodes) ? cfg.inputNodes.filter(node => node && ["ref", "text"].includes(node.kind) && Number.isFinite(node.x) && Number.isFinite(node.y)) : [];
+  const roles = cleanComfyInputRoles(cfg.inputRoles);
+  const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
+  const prompts = Object.entries(roles).filter(([, role]) => role === "prompt");
+  return [
+    ...(Object.values(roles).includes("multimodal") || layout?.inputs?.ref ? [{ id: "$ref", kind: "ref" as const, x: left, y: 0, ...layout?.inputs?.ref }] : []),
+    ...prompts.map((_, index) => ({ id: index ? `$text${index + 1}` : "$text", kind: "text" as const,
+      x: layout?.inputs?.text?.x ?? left, y: (layout?.inputs?.text?.y ?? COMFY_INPUT_NODE.gap) + index * COMFY_INPUT_NODE.gap })),
+    ...(!prompts.length && layout?.inputs?.text ? [{ id: "$text", kind: "text" as const, ...layout.inputs.text }] : []),
+  ];
+}
 export interface ComfyPublic {
   v: 1;
   redacted: true;
@@ -274,12 +318,12 @@ export function cleanSceneComfyBindings(scene: Scene): Scene {
       cfgChanged ||= JSON.stringify(cfg.insideLayout) !== JSON.stringify(card.comfyCfg.insideLayout);
     }
     if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
-    if (cfg.inputRoles !== undefined) {
+    if (cfg.inputRoles !== undefined && cfg.inputBindingVersion !== 3 && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) {
       cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
       cfgChanged ||= JSON.stringify(cfg.inputRoles) !== JSON.stringify(card.comfyCfg.inputRoles);
     }
     if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
-    if (cfg.inputBindingVersion === 2 && Array.isArray(cfg.paramExposed)) {
+    if (comfyRoleBindings(cfg) && Array.isArray(cfg.paramExposed)) {
       cfg.paramExposed = cfg.paramExposed.filter(key => !cfg.inputRoles?.[key]);
       cfgChanged ||= cfg.paramExposed.length !== card.comfyCfg.paramExposed?.length;
     }

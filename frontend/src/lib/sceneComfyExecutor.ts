@@ -1,3 +1,4 @@
+import { comfyRoleBindings, comfyInputNodeIdentity, comfyPhysicalInputKeys } from "./comfyWorkflow";
 import { cleanComfyCutLinks, comfyRunContent, comfyNeedsDynamicInputs, comfyChangedKeys, comfyCutGraph } from "./comfyWorkflow";
 import type { Generation, WorkspaceContext } from "../types";
 import { sameWorkspace, UNKNOWN_WORKSPACE, workspaceMismatch } from "./workspaceContext";
@@ -38,6 +39,8 @@ export interface SceneComfyConfigSnapshot {
   params?: SceneComfyCfg["params"];
   inputBindingVersion?: number;
   inputRoles?: SceneComfyCfg["inputRoles"];
+  inputNodes?: SceneComfyCfg["inputNodes"];
+  inputNodeOf?: SceneComfyCfg["inputNodeOf"];
   cutLinks?: unknown;
 }
 
@@ -135,6 +138,7 @@ export function isSceneComfyConfigCurrent(
     sameComfyParamValues(card.comfyCfg.paramValues, snapshot.paramValues)
     && card.comfyCfg.inputBindingVersion === snapshot.inputBindingVersion
     && sameComfyParamValues(card.comfyCfg.inputRoles, snapshot.inputRoles || {})
+    && JSON.stringify(comfyInputNodeIdentity(card.comfyCfg)) === JSON.stringify(comfyInputNodeIdentity(snapshot))
     && JSON.stringify(cleanComfyCutLinks(card.comfyCfg.cutLinks, snapshot.content)) === JSON.stringify(cleanComfyCutLinks(snapshot.cutLinks, snapshot.content))
   );
 }
@@ -192,6 +196,7 @@ export async function executeSceneComfy(
   if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
     paramExposed: [...(startCfg.paramExposed || [])],
+    inputNodes: structuredClone(startCfg.inputNodes), inputNodeOf: structuredClone(startCfg.inputNodeOf),
     inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
     destination: comfySetDestination(options.cardId, options.cards, options.edges, options.projectId),
   } };
@@ -343,10 +348,11 @@ export async function executeSceneComfy(
     assertRunCurrent(options);
     const content = comfyRunContent({ content: seededContent, cutLinks: options.configSnapshot?.cutLinks });
     const map = new Map(options.cards.map(item => [item.id, item]));
-    const linkedText = bound ? new Set(resolvePortEdges(map, options.edges).filter(edge => edge.to === options.cardId).map(edge => edge.comfyInput))
+    const linkedText = bound ? new Set(resolvePortEdges(map, options.edges).filter(edge => edge.to === options.cardId && edge.comfyInput)
+      .flatMap(edge => comfyPhysicalInputKeys(card!.comfyCfg!, edge.comfyInput!)))
       : new Set(hasTextConnection(options.cardId, map, options.edges, options.refParents) ? prepared.textParamKeys : []);
     const cfg = { ...options.configSnapshot!, paramValues: baseParams };
-    const exposed = cfg.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
+    const exposed = comfyRoleBindings(cfg) ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg.paramExposed;
     const editedKeys = comfyChangedKeys(comfyCutGraph({ ...cfg, paramValues: prepared.drivenParamValues }), baseParams, exposed).filter(key => key in prepared.drivenParamValues && !linkedText.has(key)
       && !(options.varySeed && ["seed", "noise_seed"].includes(key.split("|")[1]) && typeof prepared.drivenParamValues[key] === "number")).sort();
     const context = { workspace: options.workspace!, editedKeys, ...(destination ? { destination: structuredClone(destination) } : {}), isCurrent: () => {

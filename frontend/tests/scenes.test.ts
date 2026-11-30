@@ -1,4 +1,4 @@
-import { dynamicFixture } from "./comfyDynamicFixture";
+import { dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
 // scenes 순수 헬퍼 특성화 — 변형 id·지문(양방향 동기화 안정성 근거).
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
@@ -491,4 +491,18 @@ it("dot_paths_roundtrip_without_view_only_inputs_or_metadata", () => {
   expect(exported).not.toContain("reference_images.image_1");
   const old = { ...value, cards: [{ ...card, comfyCfg: { content: card.comfyCfg!.content } }], edges: [] };
   expect(parseSceneImport(exportSceneText(old)).cards[0].comfyCfg?.inputBindingVersion).toBeUndefined();
+});
+
+it("v3 씬 저장·Export·Keep 왕복은 노드·소속·밖 선을 그대로 보존한다", async () => {
+  const f = v3Fixture(), scene: Scene = { id: "v3-roundtrip", name: "V3", created_at: 1, cards: f.cards, edges: f.edges };
+  const expected = f.card.comfyCfg;
+  expect(readStoredScene(scene).cards[0].comfyCfg).toEqual(expected);
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene, scene.name)]) {
+    const restored = parseSceneImport(text);
+    expect(restored.cards[0].comfyCfg).toEqual(expected);
+    expect(restored.edges).toEqual(f.edges);
+  }
+  saveScenes(null, [scene]);
+  await settleSceneStoreForTest();
+  expect(listPersistedScenes(null).find(item => item.id === scene.id)!.cards[0].comfyCfg).toEqual(expected);
 });
