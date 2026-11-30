@@ -758,7 +758,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `scene/SceneVariantPopup.tsx`(296줄) | 캔버스 카드의 '생성 결과' 창 — 라이브러리 격자(`ThumbnailGrid`)·툴바·선택 막대를 조립(2026-10-07, 폴더 창과 같은 모양). 대표 표시/지정 단추(`cellHeader`) · 고른 묶음 끌기(`generationList`, 캡처 단계) · 하단 프롬프트 높이 재기(`--dock-gap`). 데이터·선택은 SceneBoard 소유 | `SceneVariantPopup` |
 | `scene/ViewTimeline.tsx`(419줄) | View 연속재생 플레이어 — 클립 이어보기·스크럽·전체화면·병합 다운로드 | `ViewTimeline` |
 | `scene/SceneComfyModal.tsx`(202줄) | Comfy 워크플로 JSON 로드 + 노출 파라미터 체크리스트 | `SceneComfyModal` |
-| `scene/ComfyInsideView.tsx` | Comfy 카드 안쪽 보기 — 끊김·활성 분기 그래프, Y 선 자르기, Ref/Text B 모양·혼합 복수 선택/이동·묶음 삭제·연결 미리보기, 이유별 안내와 기억 노드 점, 초점 점 R/T 역할·값 편집. 저장은 SceneBoard의 문서 명령으로만(이동·입력 삭제는 각각 한 후보·Undo 한 번). 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md)·[A 단계 보강](status/Comfy안쪽보기_보강_설계_2026-11-30.md) | `ComfyInsideView` |
+| `scene/ComfyInsideView.tsx` | Comfy 카드 안쪽 보기 — 끊김·활성 분기 그래프, Y 선 자르기, Ref/Text B 모양·혼합 복수 선택/이동·묶음 삭제·연결 미리보기, 이유별 안내와 기억 노드 점, 초점 점 R/T 역할·값 편집. Ref/Text 머리 더블클릭·F2 이름 편집은 `renameComfyInputNode` 세션 명령으로 전환·저장을 한 번에 확정하며, `comfyInputNodeName`을 밖 이름·파라미터 줄·GPU와 공유한다. 저장은 SceneBoard의 문서 명령으로만(이동·입력 삭제는 각각 한 후보·Undo 한 번). 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md)·[A 단계 보강](status/Comfy안쪽보기_보강_설계_2026-11-30.md) | `ComfyInsideView` |
 | `scene/SceneWorkspaceMenu.tsx`(177줄) | 씬 탭 우클릭 메뉴 — 이름 변경 + 워크스페이스 지정 | `SceneWorkspaceMenu` |
 | `scene/SceneModelModal.tsx`(136줄) | 모델 노드 설정 모달 — SpotlightOptionsBar 재사용 | `SceneModelModal` |
 | `scene/ViewSequencePreview.tsx`(73줄) | View 카드 안 호버 연속재생 미리보기 | `ViewSequencePreview` |

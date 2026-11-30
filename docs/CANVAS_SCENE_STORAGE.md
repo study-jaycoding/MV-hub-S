@@ -360,7 +360,7 @@ history가 바뀌었는데 로컬 내용이 기존 판 그대로면, 허브에 �
 
 카드의 `comfyCfg.inputBindingVersion: 3`은 씬 파일 버전과 별개다. 씬 파일 2·아카이브 2·개인 보관 봉투 1은 유지한다.
 
-- `inputNodes: [{id, kind, x, y}]`: `kind`는 `ref` 또는 `text`. id는 `^[A-Za-z0-9_-]{1,32}$`, 종류별 최대 32개이며 중복하지 않는다. 번호는 종류별 배열 순서라 삭제하면 당겨지지만 선은 id를 사용한다.
+- `inputNodes: [{id, kind, x, y, label?}]`: `kind`는 `ref` 또는 `text`. id는 `^[A-Za-z0-9_-]{1,32}$`, 종류별 최대 32개이며 중복하지 않는다. 번호는 종류별 배열 순서라 삭제하면 당겨지지만 선은 id를 사용한다. 선택 칸 `label`은 표시 이름으로, 편집 시 앞뒤 공백을 뺀 1~20 코드 포인트를 저장하고 빈 값이면 칸을 지운다(기본 `Ref N`/`Text N`). 같은 이름을 허용하며 실행 지문·최신성에는 포함하지 않는다. 잘못된 label은 손상 판정 없이 기본 이름으로 표시하고 원문은 보존한다. 옛 카드의 최초 이름 편집은 기존 v3 전환 검사와 함께 한 번에 저장한다.
 - `inputRoles: {"<node>|<field>": "multimodal" | "prompt"}`와 `inputNodeOf: {"<node>|<field>": "<input-node-id>"}`를 함께 저장한다. 모든 역할 칸은 종류가 맞는 입력 노드 하나에 속한다. Ref의 묶음 역할 key는 묶음 전체를 뜻한다.
 - 밖 선의 `comfyInput`은 `$ref|<id>` 또는 `$text|<id>`. Ref는 서로 다른 소스의 여러 선, Text는 한 선을 받는다. SET은 기존 계약을 유지한다.
 - 새 입력 노드의 자리는 `inputNodes`에만 넣으며 `insideLayout.inputs`에 새 key를 추가하지 않는다. P 저장·ComfyUI 배치 가져오기·자동 배치는 소속과 이 자리를 유지한다. 워크플로 내용이 바뀌면 역할·노드·소속을 함께 비운다.
