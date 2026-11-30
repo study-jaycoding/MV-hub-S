@@ -9,11 +9,15 @@ Export 비밀값·입력 이름 보강(2026-11-30): owner: Codex(배정 구현) 
 
 Export 응답은 전용 정리에서 노드의 `class_type`·`inputs`·문자열 `_meta.title`만 남긴다. 입력은 실제 배선·이미 빈 값 보존을 먼저 적용한 뒤 기존 정확 일치 비밀 이름을 가리고, 비밀 별칭 부분 일치는 숫자·불리언·신뢰하는 활성 COMBO 선택지 안 문자열만 제외한다. 경로 계열 이름의 절대 경로는 COMBO 선택지여도 가리며 기존 업로드 파일 가림도 유지한다. 중첩 비밀은 `<redacted>`로 바꾸고 최상위 입력 칸 하나로 보충 표시한다. 바뀐 내용에 응답 노드 정의를 다시 연결한 뒤 기존 `publicComfyConfig`를 적용한다. 기존 표시와 합친 입력 목록은 중복을 없애고 다시 실행을 막으며, 저장 알림은 같은 목록 수를 쓴다. 메타만 지웠거나 빈 중첩 키 정리만 있는 경우 새 가림·보충 안내를 만들지 않는다. 공개 씬 파일의 공용 규칙·백엔드·카드 원문·선·Undo는 바꾸지 않는다.
 
-Ref/Text 이름은 trim 전 원문에 Cc·Cf(ZWJ U+200D 제외)·줄/문단 구분자 금지 규칙 하나를 적용한다. 편집창은 오류 안내와 함께 입력 글을 유지하고, 세션 명령은 저장 대기값을 반영하기 전에 거절한다. 잘못된 Import 이름은 봉투 전체를 버리고 API만 넣는다. 이미 저장된 이름은 원문을 보존하면서 기본 이름으로 표시하고 Export에서 label만 뺀다. id·입력 배정·실행 식별자는 유지한다.
+Ref/Text 이름은 trim 전 원문에 Cc·Cf(ZWJ U+200D 제외)·줄/문단 구분자·빈칸 모양 채움 글자(U+115F·U+1160·U+3164·U+FFA0·U+2800) 금지 규칙 하나를 적용한다. 편집창은 오류 안내와 함께 입력 글을 유지하고, 세션 명령은 저장 대기값을 반영하기 전에 거절한다. 잘못된 Import 이름은 봉투 전체를 버리고 API만 넣는다. 이미 저장된 이름은 원문을 보존하면서 기본 이름으로 표시하고 Export에서 label만 뺀다. id·입력 배정·실행 식별자는 유지한다.
 
 이 보강의 한계: 자유 글·노드 제목 속 비밀/경로/메일, URL 사용자 정보·쿼리 토큰, `folder`·`file`로 끝나는 경로 칸·중첩 경로 키·`~/` 경로는 가림 보장 밖이다. 전체 원문을 hidden `PROMPT`로 읽는 사용자 노드의 동작 동일도 보장하지 않는다. 중첩 구조 입력을 가렸으면 API 파일을 다시 넣어야 하며, 이미 내보낸 파일에는 소급 적용되지 않는다. ZWNJ·태그 문자 기반 깃발 이름은 Cf 금지 정책으로 거절된다. ZWJ 이모지·한글·일반 공백·20자 규칙은 유지한다.
 
 보강 검증: 관련 프런트 7개 파일·627개 통과(Export 99개·이름 469개·공개 사본/씬 140개, 파일 중복 집계 포함), 새 회귀시험 61개(가림 13개·이름 48개), 기존 시험 기대 변경·충돌 0이다. 최초 전체 통과 뒤 빈 중첩 비밀 칸의 불필요한 가림 안내를 추가 재현·수정했고, 최종 전체 재실행은 614개 파일·9,354개 통과·11개 건너뜀·실패 0개다. build·lint:architecture·check_code_map(누락·불일치 0)·gen_inventory --check·git diff --check 통과, touched_paths 밖 변경 0, 전체 실행 후 코드·시험 지문 일치를 확인했다. 원본은 `.tmp-io-test-data/sec-related-final.json`·`sec-full-final.json`이다. graft build는 PowerShell 실행 정책에 막혀 check를 수행하지 못했다. 백엔드는 변경하지 않았고 시험하지 않았다. ComfyUI 실제 열기·브라우저 실측·독립 리뷰는 이 구현 검증에 포함하지 않는다.
+
+독립 리뷰 후속 R1·R2·R3b(2026-11-30): owner: Codex(배정 구현) · reviewer: Claude `13291982` 재확인 대기 · status: 검증 중 · touched_paths: Export·공통 이름/비밀 이름 규칙·관련 시험·이 문서 · updated: 2026-11-30. 총괄 보고로 `d4830db0`의 독립 리뷰 PASS를 전달받았고, 합의 진행 중인 계약 `b44e4b4d`의 세 낮음만 반영한다. R1은 공용 정리 뒤 Export 사본에서 원래 빈 중첩 비밀 값을 null·빈 문자열로 복원한다(실제 비밀·큰 숫자 보존 규칙·가림 표시 불변). R2는 정확 일치 이름 목록 한 벌을 `comfyWorkflow.ts`에서 공유한다. R3b는 위 채움 글자 다섯 종을 공통 이름 검사에 더한다. R3a의 부분 일치 판정은 바꾸지 않았다. 공용 `publicComfyConfig` 결과와 기존 시험 기대는 유지한다.
+
+후속 검증: 새 사례 23개(R1 2·R2 1·R3b 20), 관련 7개 파일 650개 통과, 전체 614개 파일 9,377개 통과·11개 건너뜀·실패 0이다. criteria별 파일 합계는 sec-export 107개·sec-public-same 140개·label-chars 492개로 파일 중복 집계를 포함한다. build·lint:architecture·check_code_map(누락·불일치 0)·gen_inventory --check·git diff --check가 통과했다. 수정 파일은 LF이며 기존 시험 기대 변경·계약 밖 수정·새 제품/시험 파일은 0이다. 전체 실행 후 코드·시험 지문 일치를 확인했다. 원본 결과는 `.tmp-io-test-data/sec-review-related.json`·`sec-review-full.json`이다. graft는 PowerShell 실행 정책에 막혀 갱신·check를 수행하지 못했다. 백엔드·실브라우저/ComfyUI 검증은 수행하지 않았으며 독립 리뷰 재확인은 총괄이 연결한다.
 
 ComfyUI Import·Export 구현(2026-11-30): owner: Codex(배정 구현) · reviewer: Claude 독립 리뷰 `13291982`의 CHANGES 대응 후 재확인 대기 · status: 검증 중 · touched_paths: Comfy 파일 형식·값 수집·카드 명령·화면·Export 라우트와 관련 시험 · updated: 2026-11-30. 설계 정본은 dev의 `docs/status/Comfy안쪽보기_ComfyUI_ImportExport_2026-11-30.md`(합의 5차 `4e7248f6`의 위 줄 정리 포함)다. guard 등록과 커밋은 총괄이 한다.
 
