@@ -61,7 +61,7 @@ PUBLIC_VECTORS = json.loads((Path(__file__).parent / "fixtures" / "comfy_public_
 
 @pytest.mark.parametrize("vector", PUBLIC_VECTORS, ids=lambda vector: vector["id"])
 def test_shared_public_vector(vector):
-    source = {"comfy_workflow": vector["workflow"], **vector["flat"], "params": vector["descriptions"]}
+    source = {**vector.get("metadata", {}), "comfy_workflow": vector["workflow"], **vector["flat"], "params": vector["descriptions"]}
     if vector["previous"]:
         source["comfy_public"] = vector["previous"]
     before = copy.deepcopy(source)
@@ -73,7 +73,8 @@ def test_shared_public_vector(vector):
     if isinstance(expected["workflow"], str):
         expected["workflow"] = json.loads(expected["workflow"])
     assert {"workflow": workflow, "flat": {key: value for key, value in safe.items() if "|" in key},
-            "descriptions": safe.get("params"), "marker": safe.get("comfy_public")} == expected
+            "descriptions": safe.get("params"), "marker": safe.get("comfy_public"),
+            **({"metadata": {key: safe.get(key) for key in vector["metadata"]}} if "metadata" in vector else {})} == expected
     if vector["integer"]:
         assert vector["integer"] in safe["comfy_workflow"]
     assert public(safe)[0] == safe
@@ -87,6 +88,16 @@ def test_non_descriptor_metadata_keeps_exact_match_redaction():
     safe, _ = public(source)
     assert "private-" not in json.dumps(safe)
     assert safe["params"][1]["key"] == "7|count"
+    assert public(safe)[0] == safe
+
+
+def test_l6_generic_metadata_partial_names_and_empty_exact_names():
+    source = {"comfy_workflow": {"7": {"class_type": "Node", "inputs": {}}},
+              "tokenizer": "clip", "api_key": None, "token": "", "password": False}
+    safe, _ = public(source)
+    assert safe["tokenizer"] == safe["password"] == "<redacted>"
+    assert safe["api_key"] is None and safe["token"] == ""
+    assert safe["comfy_public"]["rerun_blocked"] is False
     assert public(safe)[0] == safe
 
 

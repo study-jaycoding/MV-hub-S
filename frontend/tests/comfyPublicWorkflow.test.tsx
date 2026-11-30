@@ -10,7 +10,7 @@ import { ComfyRunWorkflowView } from "../src/components/ComfyRunWorkflowView";
 import { buildComfyRunScene } from "../src/lib/sceneComfyLibrary";
 import { prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import { executeSceneComfy } from "../src/lib/sceneComfyExecutor";
-import { publicComfyConfig, cacheComfyMetadata, invalidateComfyMetadata, type ComfyPublic, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { publicComfyConfig, cacheComfyMetadata, comfyMetadataFor, comfyMetadataRevision, invalidateComfyMetadata, type ComfyPublic, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { exportSceneText, exportSceneKeepText, parseSceneImport, type Scene, type SceneCard, type SceneComfyCfg } from "../src/lib/scenes";
 import { applyCanvasComfyCommand } from "../src/features/canvas/comfyCommands";
 import { setHubFeatures } from "../src/lib/hubFeatures";
@@ -21,16 +21,27 @@ import { cacheComfyDisplayMetadata } from '../src/lib/comfyDisplayMetadata';
 const vectorPath = "../../backend/tests/fixtures/comfy_public_vectors.json";
 const publicVectors = JSON.parse(readFileSync(new URL(vectorPath, import.meta.url), "utf8"));
 it.each(publicVectors)("shared public vector: $id", vector => {
-  const cfg: SceneComfyCfg = { content: typeof vector.workflow === "string" ? vector.workflow : JSON.stringify(vector.workflow),
+  const cfg: SceneComfyCfg = { ...vector.metadata, content: typeof vector.workflow === "string" ? vector.workflow : JSON.stringify(vector.workflow),
     paramValues: vector.flat, params: vector.descriptions, ...(vector.previous ? { comfyPublic: vector.previous } : {}) };
   const before = structuredClone(cfg), safe = publicComfyConfig(cfg);
   const expected = vector.expected;
   expect({ workflow: safe.content ? JSON.parse(safe.content) : null, flat: safe.paramValues,
-    descriptions: safe.params, marker: safe.comfyPublic ?? null }).toEqual({ ...expected,
+    descriptions: safe.params, marker: safe.comfyPublic ?? null,
+    ...(vector.metadata ? { metadata: Object.fromEntries(Object.keys(vector.metadata).map(key => [key, (safe as unknown as Record<string, unknown>)[key]])) } : {}) }).toEqual({ ...expected,
     workflow: typeof expected.workflow === "string" ? JSON.parse(expected.workflow) : expected.workflow });
   if (vector.integer) expect(safe.content).toContain(vector.integer);
   expect(publicComfyConfig(safe)).toEqual(safe);
   expect(cfg).toEqual(before);
+});
+
+it("R2: generic path scrubbing preserves binding maps and free text", () => {
+  const cfg = { content: '{"7":{"class_type":"Node","inputs":{}}}', name: "C:/kept/name",
+    inputRoles: { "7|my_api_key": "prompt" as const }, inputNodeOf: { "7|my_api_key": "text" } };
+  const safe = publicComfyConfig(cfg);
+  expect(safe.inputRoles).toEqual(cfg.inputRoles);
+  expect(safe.inputNodeOf).toEqual(cfg.inputNodeOf);
+  expect(safe.name).toBe(cfg.name);
+  expect(safe.comfyPublic).toBeUndefined();
 });
 
 it("public COMBO copies ignore cached choices; Export alone may trust explicit definitions", () => {
@@ -45,16 +56,38 @@ it("public COMBO copies ignore cached choices; Export alone may trust explicit d
   expect(exported.comfyPublic).toBeUndefined();
 });
 
-it("sanitizing dynamic content retains classification evidence without trusting cached COMBO choices", () => {
+it("public copies do not cache derived dynamic content; explicit definitions keep repeated classification stable", () => {
   const cfg = { content: '{"7":{"class_type":"Node","inputs":{"model.prompt":"keep","tokenizer":"clip"},"extra":"PRIVATE_META"}}' };
-  cacheComfyMetadata(cfg.content, { Node: { api_node: false, input_types: {}, outputs: [], input_definitions: [
+  const metadata: ComfyMetadata = { Node: { api_node: false, input_types: {}, outputs: [], input_definitions: [
     { field: "model.prompt", type: "STRING", required: true, widget: true, forceInput: false },
     { field: "tokenizer", type: "COMBO", required: true, widget: true, forceInput: false, choices: ["clip"] },
-  ] } });
+  ] } };
+  cacheComfyMetadata(cfg.content, metadata);
   const safe = publicComfyConfig(cfg);
   expect(safe.content).toContain('"model.prompt":"keep"');
   expect(safe.content).not.toContain("clip");
-  expect(publicComfyConfig(safe)).toEqual(safe);
+  expect(comfyMetadataFor(safe.content)).toBeUndefined();
+  expect(publicComfyConfig(safe, metadata)).toEqual(safe);
+});
+
+it("L1: saving 65 public Comfy cards does not write or evict live node definitions", () => {
+  invalidateComfyMetadata();
+  const contents = Array.from({ length: 65 }, (_, index) => JSON.stringify({ "7": { class_type: "Node", inputs: { count: index }, extra: "private" } }));
+  const metadata: ComfyMetadata = { Node: { input_types: {}, outputs: [], api_node: false, input_definitions: [] } };
+  contents.slice(0, 64).forEach(content => cacheComfyMetadata(content, metadata));
+  const revision = comfyMetadataRevision();
+  exportSceneText({ id: "many", name: "Many", created_at: 1, edges: [], cards: contents.map((content, index) => ({
+    id: String(index), kind: "comfy", x: 0, y: 0, comfyCfg: { content } })) });
+  expect(comfyMetadataRevision()).toBe(revision);
+  contents.slice(0, 64).forEach(content => expect(comfyMetadataFor(content)).toBe(metadata));
+});
+
+it("L1: rewriting an existing metadata cache entry does not evict the oldest entry", () => {
+  invalidateComfyMetadata();
+  const contents = Array.from({ length: 64 }, (_, index) => `content-${index}`);
+  contents.forEach(content => cacheComfyMetadata(content, {}));
+  cacheComfyMetadata(contents[63], {});
+  expect(comfyMetadataFor(contents[0])).toEqual({});
 });
 
 it('H4 display memory cannot authorize disclosure of an unclassified input', () => {
