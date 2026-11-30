@@ -86,6 +86,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     if (isCanvasComfyCommand(command)) {
       try {
         if (command.type === "importComfyWorkflow" || command.type === "replaceComfyWorkflow") stripComfyEnvelope(command.workflow.content);
+        if (command.type === "setComfyInputRole") stripComfyEnvelope(command.expectedContent);
         if (command.type === "saveComfyConfig") stripComfyEnvelope(command.cfg.content
           ?? options.cardsRef.current.find(card => card.id === command.cardId)?.comfyCfg?.content ?? "");
       } catch {

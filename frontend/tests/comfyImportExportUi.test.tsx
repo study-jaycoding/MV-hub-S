@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -117,11 +119,11 @@ it("io-ui: toolbar order and view mode Import lock; history viewer has no inacti
   act(() => button("ComfyUI Export").click()); expect(exportFile).toHaveBeenCalledOnce();
   render(); expect(button("ComfyUI Export")).toBeUndefined();
 });
-async function board() {
+async function board(initial = scene()) {
   cacheComfyMetadata(content, metadata);
   vi.spyOn(comfyApi, "parse").mockResolvedValue({ candidates: [], node_count: 1, slots: {} as never, node_metadata: metadata });
   const changed = vi.fn();
-  await act(async () => root.render(<SceneBoard scene={scene()} onChange={changed} />)); await settle();
+  await act(async () => root.render(<SceneBoard scene={initial} onChange={changed} />)); await settle();
   return changed;
 }
 
@@ -194,4 +196,41 @@ it("io-review-7: P file input rejects an unreadable envelope and keeps the previ
   expect(parse).toHaveBeenCalledOnce(); expect(save).not.toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
   expect(host.textContent).toContain("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
   expect(host.textContent).toContain("카드 이름");
+});
+
+it("io-review2-1: Export menu shares the outside API row and is interactive only on a selected card", async () => {
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors = [".scene-comfy-topline", ".scene-comfy-file-actions", ".scene-card.sel .scene-comfy-file-actions",
+    ".scene-comfynode-apiout", ".scene-card.sel .scene-comfynode-apiout", ".comfy-export-menu",
+    ".scene-comfy-topline .scene-card-hd.scene-card-hd-float", ".scene-comfy-topline .scene-multi-badge-comfy"];
+  const style = document.createElement("style");
+  style.textContent = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(match => selectors.includes(match[1].trim())).map(match => match[0]).join("\n");
+  document.head.append(style);
+  try {
+    const initial = scene(); initial.cards[0].genIds = ["saved-result"];
+    await board(initial);
+    const card = host.querySelector<HTMLElement>('.scene-card[data-id="c"]')!;
+    const menu = card.querySelector<HTMLElement>(".comfy-export-menu")!, api = card.querySelector<HTMLElement>(".scene-comfynode-apiout")!;
+    const actions = menu.parentElement!, top = actions.parentElement!;
+    expect(actions.className).toBe("scene-comfy-file-actions"); expect([...actions.children]).toEqual([menu, api]);
+    expect(top.className).toBe("scene-comfy-topline"); expect(top.parentElement).toBe(card);
+    expect(top.querySelector(".scene-card-hd-float")).not.toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
+    expect(menu.closest(".scene-comfynode-body, .scene-card-inner")).toBeNull();
+    expect(getComputedStyle(top).bottom).toBe("calc(100% + 8px)"); expect(getComputedStyle(top).overflow).toBe("visible");
+    expect(getComputedStyle(top).display).toBe("flex"); expect(getComputedStyle(top).flexWrap).toBe("wrap");
+    expect(getComputedStyle(actions).display).toBe("flex");
+    for (const item of [menu, api, top.querySelector(".scene-multi-badge-comfy")!]) expect(getComputedStyle(item).position).toBe("relative");
+    card.classList.remove("sel");
+    expect(getComputedStyle(top).pointerEvents).toBe("none");
+    expect(getComputedStyle(top.querySelector(".scene-multi-badge-comfy")!).pointerEvents).toBe("auto");
+    expect(getComputedStyle(actions).visibility).toBe("hidden"); expect(getComputedStyle(actions).pointerEvents).toBe("none");
+    card.classList.add("sel");
+    expect(getComputedStyle(top).pointerEvents).toBe("none");
+    expect(getComputedStyle(top.querySelector(".scene-multi-badge-comfy")!).pointerEvents).toBe("auto");
+    expect(getComputedStyle(actions).visibility).toBe("visible"); expect(getComputedStyle(actions).pointerEvents).toBe("auto");
+    const menuRule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(match => match[1].trim() === ".comfy-export-menu")![2];
+    expect(menuRule).not.toMatch(/top:\s*8px/); expect(menuRule).not.toMatch(/right:\s*8px/);
+    act(() => { menu.querySelector<HTMLButtonElement>("button")!.click(); });
+    expect(menu.querySelector('[role="menu"]')).not.toBeNull();
+  } finally { style.remove(); }
 });

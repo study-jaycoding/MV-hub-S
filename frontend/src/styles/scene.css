@@ -1064,7 +1064,7 @@
 .scene-comfynode-gear[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
 /* API 단추 — 카드 밖 오른쪽 위, 이름표·결과 배지와 같은 줄(Jay 11-27). 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다. */
 .scene-comfynode-apiout {
-  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 12;
+  position: relative; flex: none; z-index: 12;
   display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; border-radius: 8px;
   font-size: 12px; font-weight: 800; line-height: 1.5; cursor: pointer;
   background: #1b1e24; color: var(--text); border: 1px solid var(--border2); box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
@@ -1072,6 +1072,16 @@
 }
 .scene-card.sel .scene-comfynode-apiout { opacity: 1; pointer-events: auto; }
 .scene-comfynode-apiout:hover { border-color: var(--pc); color: var(--pc); }
+.scene-comfy-topline {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 13;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; overflow: visible; pointer-events: none;
+}
+.scene-comfy-topline .scene-card-hd.scene-card-hd-float { position: relative; left: auto; bottom: auto; margin: 0; }
+.scene-comfy-topline .scene-multi-badge-comfy { position: relative; left: auto; bottom: auto; transform: none; margin: 0 auto; flex: none; pointer-events: auto; }
+/* 결과 배지의 클릭 영역이 옆 파일 단추와 겹치지 않게 제한한다. */
+.scene-comfy-topline .scene-multi-badge-comfy::before { inset: 0; }
+.scene-comfy-file-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; visibility: hidden; pointer-events: none; }
+.scene-card.sel .scene-comfy-file-actions { visibility: visible; pointer-events: auto; }
 /* 카드 밑 묶음 = Generate 막대 + 조절 칸 창(Jay 11-27). 막대는 생성 카드처럼 제 크기·카드 가운데(카드가 넓어져도 그대로),
    창은 width 0 + min-width 100% 로 묶음 넓이(= 막대 넓이)를 정확히 따른다. 고르지 않았을 땐 보이지 않는 막대(.ghost)가 자리·넓이만 잡는다. */
 .scene-comfynode-below {
@@ -2259,8 +2269,7 @@
 .comfy-export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .comfy-export-actions button { padding: 6px 12px; border-radius: 6px; }
 .comfy-export-actions button[type="submit"] { background: #c5e935; color: #182000; }
-.comfy-export-menu { position: absolute; top: 8px; right: 8px; z-index: 13; opacity: 0; pointer-events: none; }
-.scene-card.sel .comfy-export-menu { opacity: 1; pointer-events: auto; }
+.comfy-export-menu { position: relative; flex: none; }
 .comfy-export-menu > button { padding: 0 7px; font-size: 20px; line-height: 24px; }
 .comfy-export-menu [role="menu"] { position: absolute; right: 0; min-width: 150px; padding: 5px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel, #1b1d20); }
 .comfy-export-menu [role="menuitem"] { white-space: nowrap; padding: 7px; }

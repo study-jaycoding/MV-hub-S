@@ -347,23 +347,21 @@ export function ComfyCard({
       : comfyOutputMedia(card).length > 0 ? "ref" : cfg?.outputs?.length ? "text" : "";
   return (
     <>
-      <div className="scene-card-hd comfy scene-card-hd-float">Comfy</div>
-      {/* API 는 카드 밖 오른쪽 위(Jay 11-27 시안) — 빈 카드면 불러오기, 불러온 카드면 교체. 늘 보인다. */}
-      <button
-        className="scene-comfynode-apiout"
-        title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
-        onMouseDown={stop}
-        onClick={(e) => {
-          e.stopPropagation();
-          actions.pickComfyFile(card.id);
-        }}
-      >
-        📂 API
-      </button>
-      {cfg?.content && actions.exportComfy && <div className="comfy-export-menu" ref={exportMenuRoot} onMouseDown={stop}>
-        <button ref={exportButton} aria-label={t("Comfy 메뉴")} aria-haspopup="menu" aria-expanded={exportMenu} onClick={e => { e.stopPropagation(); setExportMenu(!exportMenu); }}>⋯</button>
-        {exportMenu && <div role="menu"><button role="menuitem" onClick={e => { e.stopPropagation(); exportButton.current?.focus({ preventScroll: true }); setExportMenu(false); actions.exportComfy?.(card.id); }}>ComfyUI Export</button></div>}
-      </div>}
+      <div className="scene-comfy-topline">
+        <div className="scene-card-hd comfy scene-card-hd-float">Comfy</div>
+        {resultCount > 0 && <button className="scene-multi-badge scene-multi-badge-comfy"
+          title={`이 노드의 생성 결과 ${resultCount}개 모두 보기`} onMouseDown={stop}
+          onClick={e => { e.stopPropagation(); actions.setCardMenu(card.id); }}>▤ {resultCount}</button>}
+        <div className="scene-comfy-file-actions">
+          {cfg?.content && actions.exportComfy && <div className="comfy-export-menu" ref={exportMenuRoot} onMouseDown={stop}>
+            <button ref={exportButton} aria-label={t("Comfy 메뉴")} aria-haspopup="menu" aria-expanded={exportMenu} onClick={e => { e.stopPropagation(); setExportMenu(!exportMenu); }}>⋯</button>
+            {exportMenu && <div role="menu"><button role="menuitem" onClick={e => { e.stopPropagation(); exportButton.current?.focus({ preventScroll: true }); setExportMenu(false); actions.exportComfy?.(card.id); }}>ComfyUI Export</button></div>}
+          </div>}
+          <button className="scene-comfynode-apiout"
+            title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
+            onMouseDown={stop} onClick={e => { e.stopPropagation(); actions.pickComfyFile(card.id); }}>📂 API</button>
+        </div>
+      </div>
       <div className="scene-card-inner scene-comfynode" style={comfyRoleBindings(cfg) ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
         {!cfg?.content ? (
           <div
@@ -625,20 +623,6 @@ export function ComfyCard({
           </div>
         )}
       </div>
-      {/* 결과 배지 — 이 노드가 만든 생성물이 있으면 카드 위에 떠서 표시. 클릭=변형 팝업으로 모아보기. */}
-      {resultCount > 0 && (
-        <button
-          className="scene-multi-badge scene-multi-badge-comfy"
-          title={`이 노드의 생성 결과 ${resultCount}개 모두 보기`}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            actions.setCardMenu(card.id);
-          }}
-        >
-          ▤ {resultCount}
-        </button>
-      )}
       {cfg?.content && (sel || popOpen || failOpen) && (
         // 카드 밑 묶음(Jay 11-27) — Generate 막대(생성카드처럼 제 크기, 선택 시) 밑에 파라미터 보기 창. 창 넓이 = 막대 넓이.
         //  고르지 않았는데 창이 열려 있으면 보이지 않는 막대(ghost)가 자리·넓이만 잡아, 고를 때 창이 밀리지 않는다.

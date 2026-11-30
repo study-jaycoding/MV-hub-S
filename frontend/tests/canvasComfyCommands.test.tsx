@@ -108,6 +108,20 @@ it("io-review-7: a valid replacement can recover a previously stored unreadable 
   expect(readCards()[0].comfyCfg?.content).toBe(f.content); expect(changed).toHaveBeenCalledOnce();
 });
 
+it("io-review2-4: v1 role editing rejects an unreadable stored envelope without changing state", () => {
+  const content = '{"7":{"class_type":"Node","inputs":{"n":NaN},"_meta":{"mvhub":{}}}}';
+  const card: SceneCard = { id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { content, inputBindingVersion: 1,
+    paramExposed: ["7|seed"], params: [{ key: "7|seed", label: "seed", type: "number", inputType: "INT" }] } };
+  const text: SceneCard = { id: "text", kind: "text", x: 0, y: 0, text: "linked" };
+  const edges: SceneEdge[] = [{ id: "in", from: text.id, to: card.id, role: "text" }];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [card, text], edges }} />));
+  const before = structuredClone(session.snapshot());
+  act(() => { expect(session.commit({ type: "setComfyInputRole", cardId: card.id, expectedContent: content, key: "7|seed", optionOnly: true })).toBe(false); });
+  expect(changed).not.toHaveBeenCalled(); expect(session.snapshot()).toEqual(before);
+  expect(layoutErrors).toHaveBeenCalledExactlyOnceWith("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
+  expect(takeSceneHistory("comfy-session-a", session.snapshot()!)?.undo ?? []).toHaveLength(0);
+});
+
 it("B review 1 v2 Option 켬·끔은 메타 없이 버전과 선을 보존하고 한 Undo로 끄기를 되돌린다", () => {
   const content = '{"1":{"class_type":"Sampler","inputs":{"seed":7}}}';
   const target: SceneCard = { id: "comfy", kind: "comfy", x: 0, y: 0,

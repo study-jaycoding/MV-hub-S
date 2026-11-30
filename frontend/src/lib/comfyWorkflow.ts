@@ -175,7 +175,7 @@ export function stripComfyEnvelope(content: string): string {
       }
     });
   } catch {
-    if ((content.match(/"(?:\\.|[^"\\])*"/g) ?? []).some(token => {
+    if ((content.match(/"(?:\\.|[^"\\])*"(?=\s*:)/g) ?? []).some(token => {
       try { return JSON.parse(token) === "mvhub"; } catch { return false; }
     })) throw new Error("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
     return content;

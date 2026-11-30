@@ -370,7 +370,7 @@ it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오�
   const comfy = view.container.querySelector('.scene-card[data-id="comfy"]')!;
   const head = comfy.querySelector(".scene-comfynode-actions")!;
   expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "⚙", "↻"]);
-  const api = comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-apiout")!; // 카드 안쪽 틀 밖
+  const api = comfy.querySelector<HTMLElement>(":scope > .scene-comfy-topline .scene-comfynode-apiout")!; // 카드 안쪽 틀 밖
   expect([api.textContent?.trim(), api.title]).toEqual(["📂 API", "다른 API(.json)로 교체"]);
   expect(comfy.querySelector(".scene-comfynode .scene-comfynode-apiout")).toBeNull();
 });

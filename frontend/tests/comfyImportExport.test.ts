@@ -311,3 +311,41 @@ it.each(['"mvhub"', '"\\u006dvhub"'])("io-review-7: unreadable JSON with encoded
   const source = '{"7":{"class_type":"Node","inputs":{"n":NaN},"_meta":{' + key + ':{}}}}';
   expect(() => stripComfyEnvelope(source)).toThrow("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
 });
+
+it("io-review2-2: unreadable JSON containing mvhub only as a value is left for the existing parser", () => {
+  const source = '{"7":{"class_type":"Node","inputs":{"text":"mvhub","n":NaN}}}';
+  expect(stripComfyEnvelope(source)).toBe(source);
+  expect(() => stripComfyEnvelope(source.replace('"text":"mvhub"', '"mvhub":{}'))).toThrow("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
+});
+
+it.each(["node-fields", "owner-keys", "coordinates"])("io-review2-3: Export cleans %s on a copy", async change => {
+  const target = card(), cfg = target.comfyCfg!;
+  if (change === "node-fields") Object.assign(cfg.inputNodes![0], { unknown: "not exported" });
+  if (change === "owner-keys") cfg.inputNodeOf!["absent|field"] = "missing-owner";
+  if (change === "coordinates") Object.assign(cfg.inputNodes![0], { x: -1000001, y: 1000001 });
+  const before = JSON.stringify(target);
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
+  const result = await exportComfyWorkflow("c", [target], [], {}, {});
+  const exported = JSON.parse(result.content)["2"]._meta.mvhub;
+  expect(Object.keys(exported.inputNodes[0]).sort()).toEqual(["id", "kind", "label", "x", "y"]);
+  expect(Object.keys(exported.inputNodeOf).sort()).toEqual(Object.keys(cfg.inputRoles!).sort());
+  if (change === "coordinates") expect(exported.inputNodes[0]).toMatchObject({ x: -1000000, y: 1000000 });
+  expect(readComfyEnvelope(result.content, { candidates: [], node_metadata: metadata }).cfg).toBeTruthy();
+  expect(JSON.stringify(target)).toBe(before);
+});
+
+it("io-review2-5: input error key 11|seed does not match 1|seed", async () => {
+  const source = JSON.stringify({
+    "1": { class_type: "Node", _meta: { title: "다른 노드" }, inputs: { text: "file", seed: 1 } },
+    "11": { class_type: "Node", _meta: { title: "확인할 노드" }, inputs: { text: "file" } },
+  });
+  const definitions = structuredClone(metadata);
+  definitions.Node.input_definitions!.find(input => input.field === "seed")!.required = true;
+  cacheComfyMetadata(source, definitions);
+  const target: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: source, inputBindingVersion: 3,
+    inputNodes: [], inputNodeOf: {}, inputRoles: {}, paramValues: { "1|seed": 2 },
+    params: [{ key: "1|seed", label: "다른 칸", type: "number" }, { key: "11|seed", label: "시드", type: "number" }] } };
+  const api = vi.spyOn(comfyApi, "export");
+  await expect(exportComfyWorkflow("c", [target], [], {}, {})).rejects.toThrow('"확인할 노드" 노드의 "시드" 입력을 확인하세요');
+  expect(api).not.toHaveBeenCalled();
+});

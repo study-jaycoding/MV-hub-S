@@ -124,7 +124,10 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   refParents: Record<string, string[]>, isCurrent: () => boolean = () => true) {
   const scope = comfyMetadataScope();
   const bound = comfyBound(cards.find(card => card.id === cardId)?.comfyCfg);
-  const upgraded = upgradeComfyInputNodes(cardId, cards, edges, genData);
+  const exportCards = cards.map(card => card.id === cardId && card.comfyCfg?.inputBindingVersion === 3 ? { ...card,
+    comfyCfg: { ...card.comfyCfg, inputNodeOf: Object.fromEntries(Object.entries(card.comfyCfg.inputNodeOf ?? {})
+      .filter(([key]) => Object.prototype.hasOwnProperty.call(card.comfyCfg!.inputRoles ?? {}, key))) } } : card);
+  const upgraded = upgradeComfyInputNodes(cardId, exportCards, edges, genData);
   const cfg = strippedComfyConfig(upgraded.cfg), candidateCards = cards.map(card => card.id === cardId ? { ...card, comfyCfg: cfg } : card);
   const metadata = comfyMetadataFor(upgraded.cfg.content);
   if (cfg.content !== upgraded.cfg.content && metadata) cacheComfyMetadata(cfg.content || "", metadata);
@@ -135,7 +138,8 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   try { ({ drivenParamValues } = collectSceneComfyValues(cardId, cfg.paramValues ?? {}, candidateCards, upgraded.edges, refParents)); }
   catch (reason) {
     const keys = [...Object.keys(cfg.paramValues ?? {}), ...comfyCutGraph(cfg, metadata).nodes.flatMap(node => node.inputs.map(input => `${node.id}|${input.field}`))];
-    throw exportInputError(cfg, keys.find(key => reason instanceof Error && reason.message.includes(key)));
+    const mentioned = reason instanceof Error ? reason.message.split(/[\s,]+/) : [];
+    throw exportInputError(cfg, keys.find(key => mentioned.includes(key)));
   }
   let content = stripComfyEnvelope(comfyRunContent(cfg));
   const response = await comfyApi.export(content, drivenParamValues, bound);
@@ -149,8 +153,8 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
     && !input.link && comfyEditableValue(input.value)).map(input => `${node.id}|${input.field}`)));
   const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
   const inputNodes = cfg.inputNodes?.map(node => {
-    const { label, ...rest } = node;
-    return { ...rest, ...(comfyInputNodeNamed(node) ? { label: label!.trim() } : {}) };
+    return { id: node.id, kind: node.kind, x: Math.max(-1e6, Math.min(1e6, node.x)), y: Math.max(-1e6, Math.min(1e6, node.y)),
+      ...(comfyInputNodeNamed(node) ? { label: node.label!.trim() } : {}) };
   });
   const envelope = { v: 1, inputBindingVersion: 3, inputNodes, inputRoles: cfg.inputRoles,
     inputNodeOf: cfg.inputNodeOf, paramExposed: [...new Set(cfg.paramExposed ?? [])].filter(key => exposed.has(key) && !cfg.inputRoles?.[key]),
