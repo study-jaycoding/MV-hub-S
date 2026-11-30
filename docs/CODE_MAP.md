@@ -7,14 +7,14 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
 
 - `backend/app/services/comfy_display_metadata.py`: 계정·대상별 불투명 범위의 표시용 노드 정의 기억·정제·원자적 합치기·32MiB 상한.
 - `backend/tests/test_comfy_display_metadata.py`: 표시 기억의 재시작·범위 분리·응답 역전·동시 합치기·비밀값 정제·DB 사본 제외 시험.
-- `frontend/src/lib/comfyDisplayMetadata.ts`: 씬 밖의 표시 캐시·이전 정보 안내·값을 바꾸지 않는 목록 표시(검사용 캐시와 분리).
+- `frontend/src/lib/comfyDisplayMetadata.ts`: 씬 밖의 표시 캐시·이유별 노드 정보 문구·memory 출처만의 상태와 공통 툴팁·값을 바꾸지 않는 목록 표시(검사용 캐시와 분리, 나이 타이머 없음).
 - `frontend/tests/comfyDisplayMetadata.test.ts`: 표시/검사 경계·범위와 응답 순서·실행 전 한 번 재확인 시험.
 
 Comfy 묶음 D-3: `backend/app/services/comfy_public_params.py`는 알려진 파일 칸·출처·레퍼런스의 공개 사본 가림과 옛 민감 재전송 차단을 맡는다.
@@ -758,7 +758,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `scene/SceneVariantPopup.tsx`(296줄) | 캔버스 카드의 '생성 결과' 창 — 라이브러리 격자(`ThumbnailGrid`)·툴바·선택 막대를 조립(2026-10-07, 폴더 창과 같은 모양). 대표 표시/지정 단추(`cellHeader`) · 고른 묶음 끌기(`generationList`, 캡처 단계) · 하단 프롬프트 높이 재기(`--dock-gap`). 데이터·선택은 SceneBoard 소유 | `SceneVariantPopup` |
 | `scene/ViewTimeline.tsx`(419줄) | View 연속재생 플레이어 — 클립 이어보기·스크럽·전체화면·병합 다운로드 | `ViewTimeline` |
 | `scene/SceneComfyModal.tsx`(202줄) | Comfy 워크플로 JSON 로드 + 노출 파라미터 체크리스트 | `SceneComfyModal` |
-| `scene/ComfyInsideView.tsx` | Comfy 카드 안쪽 보기 — 끊김·활성 분기 그래프, Y 선 자르기, Tab Ref/Text 노드·끌기·출력 잇기, 초점 점 R/T 역할, 값 앞 점 Option·안쪽 값 편집. 저장은 SceneBoard의 문서 명령으로만. 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md) | `ComfyInsideView` |
+| `scene/ComfyInsideView.tsx` | Comfy 카드 안쪽 보기 — 끊김·활성 분기 그래프, Y 선 자르기, Ref/Text B 모양·혼합 복수 선택/이동·묶음 삭제·연결 미리보기, 이유별 안내와 기억 노드 점, 초점 점 R/T 역할·값 편집. 저장은 SceneBoard의 문서 명령으로만(이동·입력 삭제는 각각 한 후보·Undo 한 번). 설계 [안쪽 보기](status/Comfy카드_안으로들어가기_설계_2026-11-26.md)·[A 단계 보강](status/Comfy안쪽보기_보강_설계_2026-11-30.md) | `ComfyInsideView` |
 | `scene/SceneWorkspaceMenu.tsx`(177줄) | 씬 탭 우클릭 메뉴 — 이름 변경 + 워크스페이스 지정 | `SceneWorkspaceMenu` |
 | `scene/SceneModelModal.tsx`(136줄) | 모델 노드 설정 모달 — SpotlightOptionsBar 재사용 | `SceneModelModal` |
 | `scene/ViewSequencePreview.tsx`(73줄) | View 카드 안 호버 연속재생 미리보기 | `ViewSequencePreview` |
