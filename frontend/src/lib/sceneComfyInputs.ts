@@ -752,7 +752,7 @@ export function prepareSceneComfyInputs(
     for (const [key, plan] of Object.entries(cfg.inputGroupPlan ?? {})) for (const field of plan.required) {
       const id = key.split("|")[0], physical = `${id}|${field}`;
       const occupied = graph.nodes.find(node => node.id === id)?.inputs.some(input => input.field === field && !input.missing);
-      if (!occupied && !filled.has(physical)) throw new Error(`? ?? ??: ${physical} ? Ref? ?????`);
+      if (!occupied && !filled.has(physical)) throw new Error(`값 입력 필요: ${physical} — Ref를 연결하세요`);
     }
     for (const node of graph.nodes) if (!inactive.has(node.id)) for (const input of node.inputs) {
       const key = `${node.id}|${input.field}`, definition = input.definition;

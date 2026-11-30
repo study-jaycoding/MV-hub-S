@@ -2100,6 +2100,23 @@ it("밖 배정이 묶음 이름 끝까지 차면 빈 칸을 더 만들지 않는
     "model.reference_images.image_3 · image_3.png"]);
 });
 
+it.each([{}, { fields: null }, true, 7, { fields: [7] }])("gap plan: corrupt entry %j renders through ComfyCard and inside view without saving", async entry => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyInputNodesError } = await import("../src/lib/comfyWorkflow");
+  const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: 0, y: 0 }];
+  cfg.inputNodeOf = { [key]: "r" }; cfg.inputRoles = { [key]: "multimodal" };
+  cfg.inputGroupPlan = { [key]: entry } as never;
+  const before = structuredClone(cfg);
+  await mount({ ...initial, cards: [f.card], edges: [] });
+  expect(view.container.querySelector(".scene-comfynode-body")).not.toBeNull();
+  enter(); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); }); await settle();
+  expect(inside()).not.toBeNull();
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow(comfyInputNodesError(cfg)!);
+  expect(cfg).toEqual(before); expect(saved).not.toHaveBeenCalled();
+});
+
 it("gap plan: SceneBoard passes the plan to inside view, showing the restored middle gap and assigned physical row", async () => {
   const { cutFixture } = await import("./comfyDynamicFixture");
   const { comfyGroupDefinition, editWorkflowNumbers, cacheComfyMetadata } = await import("../src/lib/comfyWorkflow");

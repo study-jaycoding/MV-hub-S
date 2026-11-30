@@ -34,7 +34,8 @@ it("fixed old reader preserves v4 but rejects execution; records actual edit/imp
   cacheComfyMetadata(content, { Node: { api_node: false, input_types: {}, input_definitions: [{ field: "seed", type: "INT", required: true, widget: true, forceInput: false }], outputs: [] } });
   setHubFeatures(["comfy_input_binding_v1"]);
   const run = vi.fn();
-  await expect(executeSceneComfy({ cardId: "c", cards: scene.cards, edges: [], genData: {}, refParents: {}, varySeed: false }, { run })).rejects.toThrow();
+  const versionGate = sha.startsWith("c9954823") ? "Comfy 입력 노드 정보가 손상되었습니다 — API 파일을 다시 넣으세요" : "지원하지 않는 Comfy 입력 버전입니다 — 실행하지 않았습니다";
+  await expect(executeSceneComfy({ cardId: "c", cards: scene.cards, edges: [], genData: {}, refParents: {}, varySeed: false }, { run })).rejects.toThrow(versionGate);
   expect(run).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);

@@ -172,9 +172,12 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
     const existing = cfg.inputGroupPlan?.[slot.key];
     const end = existing?.end ?? Math.max(-1, ...definition.grow.names.flatMap((name, index) => original.inputs.some(input => input.field === `${field}.${name}`) ? [index] : []));
     const fields = slot.fields ?? [];
+    const required = fields.filter(path => definition.grow.template_required && (existing ? existing.required.includes(path) || slot.cutFields?.includes(path) : slot.cutFields?.includes(path)));
+    const remaining = parseComfyWorkflow(content).nodes.find(node => node.id === id)!;
+    const last = Math.max(-1, ...definition.grow.names.flatMap((name, index) => remaining.inputs.some(input => input.field === `${field}.${name}`) ? [index] : []));
     // A tail alone is representable by v1; only a remaining middle gap needs v2.
-    if (!fields.some(path => definition.grow.names.indexOf(path.slice(field.length + 1)) <= end)) continue;
-    inputGroupPlan[slot.key] = { fields: [...fields], required: fields.filter(path => definition.grow.template_required && (existing ? existing.required.includes(path) || slot.cutFields?.includes(path) : slot.cutFields?.includes(path))),
+    if (!required.length && !fields.some(path => definition.grow.names.indexOf(path.slice(field.length + 1)) < last)) continue;
+    inputGroupPlan[slot.key] = { fields: [...fields], required,
       end, definitionKey: existing?.definitionKey ?? definition.definitionKey };
   }
   const hasPlan = Object.keys(inputGroupPlan).length > 0;

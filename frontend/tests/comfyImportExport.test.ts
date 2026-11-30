@@ -97,6 +97,21 @@ it.each([true, false])("gap plan: multiple holes including the final slot, templ
     fields: [1, 3, 5].map(i => `model.reference_images.image_${i}`), required: required ? [1, 3, 5].map(i => `model.reference_images.image_${i}`) : [] });
 });
 
+it.each([{ cuts: [3] }, { cuts: [2, 3] }])("gap plan: optional tail-only cuts $cuts stay v1", async ({ cuts }) => {
+  const f = gapCard(), cfg = f.card.comfyCfg!;
+  f.grow.template_required = false;
+  cfg.cutLinks = cuts.map(index => `7|model.reference_images.image_${index}`);
+  const original = structuredClone(f.card);
+  const exported = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const envelope = Object.values(JSON.parse(exported.content)).map((node: any) => node._meta?.mvhub).find(Boolean);
+  expect(envelope.v).toBe(1);
+  const imported = readComfyEnvelope(exported.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(imported.inputBindingVersion).toBe(3); expect(imported.inputGroupPlan).toBeUndefined();
+  cacheComfyMetadata(imported.content!, f.metadata);
+  expect(comfyMultimodalSlots(imported)[0].fields).toEqual(comfyMultimodalSlots(cfg)[0].fields);
+  expect(f.card).toEqual(original);
+});
+
 it("gap plan: full groups stay capacity zero, do not create another selectable group", () => {
   const f = gapCard(), cfg = f.card.comfyCfg!;
   cfg.cutLinks = undefined;

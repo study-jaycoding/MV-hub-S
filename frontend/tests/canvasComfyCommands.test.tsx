@@ -17,7 +17,8 @@ import * as flash from "../src/lib/flash";
 import * as runState from "../src/lib/comfyRunState";
 import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
 import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindings, upgradeComfyInputNodes } from "../src/lib/sceneComfyInputs";
-import { cacheComfyMetadata, comfyGroupDefinition, editWorkflowNumbers, invalidateComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, comfyGroupDefinition, comfyInputNodesError, editWorkflowNumbers, invalidateComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
+import { setLang } from "../src/lib/i18n";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
 import { setHubFeatures } from "../src/lib/hubFeatures";
@@ -48,6 +49,31 @@ it.each(["replaceComfyWorkflow", "role", "node"])("gap plan: %s prunes the plan 
   expect(readCards()[0].comfyCfg?.inputBindingVersion).toBe(3);
   act(() => session.undo()); expect(readCards()[0].comfyCfg).toEqual(before.comfyCfg);
   act(() => session.redo()); expect(readCards()[0].comfyCfg?.inputGroupPlan).toBeUndefined();
+});
+
+it.each(["ko", "en"] as const)("gap plan: corrupt-plan edits show the execution remedy (%s) without changing cards or Undo", lang => {
+  setLang(lang);
+  try {
+    const f = plannedFixture(), cfg = f.card.comfyCfg!;
+    cfg.inputGroupPlan!["7|model.reference_images"].fields = null as never;
+    const before = structuredClone(f.card), error = comfyInputNodesError(cfg)!;
+    expect(error).toBe(lang === "ko" ? "Comfy 입력 채움 계획이 손상되었습니다 — API 파일을 다시 넣으세요"
+      : "Comfy input fill plan is damaged — import the API file again");
+    act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.card], edges: [] }} />));
+    const commands = [
+      { type: "editComfyParam" as const, cardId: f.card.id, key: "7|model", value: "other" },
+      { type: "saveComfyConfig" as const, cardId: f.card.id, cfg: { paramExposed: [] } },
+      { type: "moveComfyInsideNodes" as const, cardId: f.card.id, expectedContent: cfg.content!, positions: { "7": { x: 1, y: 2 } } },
+      { type: "importComfyLayout" as const, cardId: f.card.id, expectedContent: cfg.content!, layout: { v: 1 as const, contentKey: comfyContentKey(cfg.content!), source: "comfyui" as const, nodes: { "7": { x: 1, y: 2 } } } },
+      { type: "resetComfyLayout" as const, cardId: f.card.id, expectedContent: cfg.content! },
+    ];
+    for (const command of commands) {
+      layoutErrors.mockClear(); act(() => expect(session.commit(command)).toBe(false));
+      expect(layoutErrors).toHaveBeenCalledExactlyOnceWith(error);
+    }
+    expect(readCards()[0]).toEqual(before); expect(changed).not.toHaveBeenCalled();
+    expect(takeSceneHistory("comfy-session-a", session.snapshot()!)?.undo ?? []).toHaveLength(0);
+  } finally { setLang("ko"); }
 });
 
 it("A11: v1 parameter edit and minimum height share one deferred Undo", () => {

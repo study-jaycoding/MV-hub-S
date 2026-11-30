@@ -558,7 +558,7 @@ export function comfyMultimodalCandidates(cfg: SceneCard["comfyCfg"], metadata =
         const last = Math.max(-1, ...grow.names.flatMap((name, index) => fileNode.inputs.some(input => input.field === `${field}.${name}`) ? [index] : []));
         const cutFields = grow.names.map(name => `${field}.${name}`).filter(path => comfyCutKeys(cfg.cutLinks).includes(`${node.id}|${path}`));
         const plan = cfg.inputGroupPlan?.[port.key];
-        const fields = plan
+        const fields = Array.isArray(plan?.fields) && plan.fields.every(path => typeof path === "string")
           ? [...new Set([...cutFields, ...plan.fields])].filter(path => !source.inputs.some(input => input.field === path))
           : [...cutFields, ...grow.names.slice(last + 1).map(name => `${field}.${name}`).filter(path => !cutFields.includes(path))];
         groups.push({ ...port, group: true, capacity: fields.length, fields, cutFields });

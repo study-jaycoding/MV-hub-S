@@ -34,7 +34,7 @@ it("gap plan: required gaps, active links and cut precedence share the same phys
   cfg.cutLinks = undefined;
   cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1, definitionKey } };
   cacheComfyMetadata(cfg.content!, f.metadata);
-  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow("Ref");
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow("값 입력 필요: 7|model.reference_images.image_1 — Ref를 연결하세요");
   const ref: SceneCard = { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/ref.png" }] };
   const edges = [{ id: "e", from: "r", to: f.card.id, comfyInput: "$ref|r", role: "ref" as const }];
   const prepare = () => prepareSceneComfyInputs(f.card.id, {}, [f.card, ref], edges, {}, {});

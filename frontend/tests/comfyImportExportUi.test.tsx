@@ -11,27 +11,35 @@ import { comfyApi } from "../src/lib/comfyApi";
 import * as download from "../src/lib/download";
 import * as flash from "../src/lib/flash";
 import { configureOperationContext } from "../src/app/operationContext";
-import { attachComfyEnvelope } from "../src/lib/comfyImportExport";
-import { cacheComfyMetadata, comfyContentKey, comfyMetadataFor, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
+import { attachComfyEnvelope, readComfyEnvelope } from "../src/lib/comfyImportExport";
+import { cacheComfyMetadata, comfyContentKey, comfyGroupDefinition, comfyMetadataFor, editWorkflowNumbers, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cutFixture } from "./comfyDynamicFixture";
 import { HttpError, setAuthToken } from "../src/lib/http";
 import { backgroundKeysBlocked } from "../src/lib/keyGate";
 import type { Scene } from "../src/lib/scenes";
 
 it.each(["plan", "label", "coordinate", "roles", "missing-meta"])("gap plan: invalid v2 %s card drop leaves cards, links, saves and Undo untouched", async damage => {
+  const f = cutFixture(), key = "7|model.reference_images";
+  const definitionKey = comfyGroupDefinition(f.card.comfyCfg!, key, f.metadata)!.definitionKey;
+  const importedContent = editWorkflowNumbers(f.content, copy => { delete copy["7"].inputs["model.reference_images.image_1"]; });
   const initial = scene();
   initial.cards.push({ id: "words", kind: "text", x: -200, y: 0, text: "original input" });
   initial.edges = [{ id: "text", from: "words", to: "c", comfyInput: "$text|t", role: "text" }];
   const before = structuredClone(initial), notice = vi.spyOn(flash, "flashMsg");
   const changed = await board(initial), count = changed.mock.calls.length;
   const edgePaths = [...host.querySelectorAll(".scene-edge")].map(path => path.getAttribute("d"));
-  const envelope = { v: 2, ...cfg(), inputBindingVersion: 4, inputGroupPlan: { "1|text": { fields: ["text.image_1"], required: [], end: -1, definitionKey: "0".repeat(64) } } } as any;
-  delete envelope.content; delete envelope.params; delete envelope.paramValues; delete envelope.name;
-  if (damage === "plan") envelope.inputGroupPlan["1|text"].fields.push("text.image_1");
+  const envelope = { v: 2, inputBindingVersion: 4, inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0, label: "Refs" }],
+    inputRoles: { [key]: "multimodal" }, inputNodeOf: { [key]: "r" }, paramExposed: [],
+    inputGroupPlan: { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"],
+      required: ["model.reference_images.image_1"], end: 1, definitionKey } } } as any;
+  expect(readComfyEnvelope(attachComfyEnvelope(importedContent, envelope), { candidates: [], node_metadata: f.metadata }).cfg).toBeDefined();
+  vi.mocked(comfyApi.parse).mockResolvedValue({ candidates: [], node_count: 3, slots: {} as never, node_metadata: f.metadata });
+  if (damage === "plan") envelope.inputGroupPlan[key].fields.push("model.reference_images.image_1");
   if (damage === "label") envelope.inputNodes[0].label = "";
   if (damage === "coordinate") envelope.inputNodes[0].x = 1e9;
   if (damage === "roles") envelope.inputRoles["missing|field"] = "prompt";
   if (damage === "missing-meta") vi.mocked(comfyApi.parse).mockResolvedValue({ candidates: [], node_count: 1, slots: {} as never, node_metadata: {} });
-  const source = attachComfyEnvelope(content, envelope), file = Object.assign(new File([source], "invalid-plan.json"), { text: async () => source });
+  const source = attachComfyEnvelope(importedContent, envelope), file = Object.assign(new File([source], "invalid-plan.json"), { text: async () => source });
   act(() => { host.querySelector(".scene-comfynode-body")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file], types: ["Files"], items: [] } })); });
   await settle();
   expect(notice).toHaveBeenCalled(); expect(changed.mock.calls.length).toBe(count); expect(initial).toEqual(before);

@@ -163,8 +163,10 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
   const cfg = card.comfyCfg || {};
   if ((cfg.inputGroupPlan !== undefined || cfg.inputBindingVersion === 4)
     && ["editComfyParam", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "saveComfyConfig"].includes(command.type)
-    && !(command.type === "saveComfyConfig" && command.cfg.content !== undefined && !sameComfyWorkflow(cfg.content || "", command.cfg.content))
-    && comfyInputNodesError(cfg)) return false;
+    && !(command.type === "saveComfyConfig" && command.cfg.content !== undefined && !sameComfyWorkflow(cfg.content || "", command.cfg.content))) {
+    const error = comfyInputNodesError(cfg);
+    if (error) { onLayoutError?.(error); return false; }
+  }
   let next: SceneCard;
   let mode: Parameters<Context["input"]["applyCards"]>[1] = "persistDerived";
   let removedForward: { cardId: string; genIds: string[] }[] | undefined;
@@ -322,8 +324,10 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
           next.comfyCfg!.inputNodes = []; next.comfyCfg!.inputNodeOf = {}; next.comfyCfg!.inputRoles = {};
         }
       }
-      if (command.type === "saveComfyConfig" && (next.comfyCfg!.inputGroupPlan !== undefined || next.comfyCfg!.inputBindingVersion === 4)
-        && comfyInputNodesError(next.comfyCfg!)) return false;
+      if (command.type === "saveComfyConfig" && (next.comfyCfg!.inputGroupPlan !== undefined || next.comfyCfg!.inputBindingVersion === 4)) {
+        const error = comfyInputNodesError(next.comfyCfg!);
+        if (error) { onLayoutError?.(error); return false; }
+      }
       next.h = Math.max(card.h ?? CARD_H, comfyMinCardHeight(next.comfyCfg));
       if (changed) {
         delete next.comfyCfg!.insideLayout;
