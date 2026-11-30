@@ -1,7 +1,7 @@
 // SceneBoard 의 '순수 엣지 기하/그래프 계산'을 컴포넌트에서 추출(렌더마다 인라인으로 돌던 것).
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
 //  · 등가성 보존이 목적이라 원본의 반복/큐 순서·판정 로직을 그대로 옮긴다.
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName } from "./comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyInputNodeNamed, comfyDisplayInputNodes } from "./comfyWorkflow";
 import { ownEntry } from "./ownEntry";
 import { comfyCutKeys, comfyRunContent, comfyCutGraph, comfyMediaInput, comfyPromptKeys, comfyFileValues, comfyDisplayOrder, comfyInactiveSources, comfyMetadataFor, comfyMetadataRevision, comfyMetadataScope, resolveComfyInputs, parseComfyWorkflow, type ComfyMetadata } from "./comfyWorkflow";
 import { refMediaType } from "./sceneMedia";
@@ -594,7 +594,7 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMeta
     const ports: ComfyInputPort[] = [...(["ref", "text"] as const).flatMap(kind => cfg.inputNodes!.filter(node => node.kind === kind).map((node, index) => {
       const keys = Object.keys(cfg.inputRoles!).filter(key => cfg.inputNodeOf![key] === node.id && cfg.inputRoles![key] === (kind === "ref" ? "multimodal" : "prompt"));
       const base = comfyInputNodeName({ kind }, index), label = comfyInputNodeName(node, index);
-      const named = typeof node.label === "string" && !!node.label.trim() && [...node.label.trim()].length <= 20;
+      const named = comfyInputNodeNamed(node);
       const reason = !keys.length ? `안쪽 ${label} 에 이은 칸이 없습니다` : keys.some(key => kind === "ref" ? !slots.some(slot => slot.key === key) : !prompts.has(key))
         ? "현재 옵션에 없는 입력 — 안쪽에서 역할을 확인하세요" : undefined;
       return { key: comfyInputNodeKey(node), lane: kind, type: kind === "ref" ? "auto" as const : "text" as const,
@@ -616,8 +616,11 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMeta
         : [{ key: COMFY_PROMPT_PLACEHOLDER, lane: "text" as const, type: "text" as const, label: "Prompt", enabled: false, reason: "안쪽에서 글 칸을 Prompt로 표시하세요" }]),
       { key: COMFY_SET_PLACEHOLDER, lane: "set", type: "set", label: "SET", enabled: true },
     ];
+    const nodes = comfyDisplayInputNodes(cfg, -300, metadata);
     for (const port of ports) {
-      port.name = port.lane === "set" ? "SET" : comfyInputNodeName({ kind: port.lane }, port.lane === "text" ? Math.max(0, prompts.indexOf(port.key)) : 0);
+      const index = port.lane === "text" ? Math.max(0, prompts.indexOf(port.key)) : 0;
+      const node = nodes.filter(node => node.kind === port.lane)[index];
+      port.name = port.lane === "set" ? "SET" : node ? comfyInputNodeName(node, index) : undefined;
       port.named = false;
     }
     comfyPortsCache.set(cfg, { content: cfg.content, exposed: cfg.paramExposed, params: cfg.params, version: cfg.inputBindingVersion,

@@ -1799,7 +1799,7 @@ export function SceneBoard({
         const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
         const reason = comfyConnectionReason(source, to, byId, edgesRef.current, key);
         const target = selectComfyInput(source, to, byId, edgesRef.current, key);
-        hint = reason || (comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined);
+        hint = reason || (canConnect(source, to, byId, edgesRef.current) && comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined);
         rejected = !!reason;
       }
       setTempWire({ fromId: cardId, x2: p.x, y2: p.y, hint, rejected });

@@ -724,7 +724,7 @@ export function ComfyCard({
                 return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
                   <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} {comfyRoleBindings(cfg)
                     ? inputPorts.find(port => port.lane === "ref" && (cfg.inputBindingVersion !== 3 || port.key === `$ref|${cfg.inputNodeOf?.[row.roleKey]}`))?.name ?? "Ref 1"
-                    : parseComfyWorkflow(cfg?.content || "").nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
+                    : workflow.nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
                   <span title={shown}>{shown}</span>
                   <small className={"m-" + tone}>{comfyRoleBindings(cfg) ? "Multimodal" : row.mode}</small>
                 </div>;
@@ -810,9 +810,6 @@ export function ComfyCard({
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
         title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />
-        {comfyRoleBindings(cfg) && <span className={`scene-comfy-input-name${port.named ? " named" : ""}`}
-          style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
-          title={port.reason ? `${port.title ?? port.name} — ${port.reason}` : port.title ?? port.name}>{port.name}</span>}
       </Fragment>) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}

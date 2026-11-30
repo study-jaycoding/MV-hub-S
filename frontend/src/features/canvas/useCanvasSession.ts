@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyInputNodeNamed, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
@@ -113,16 +113,22 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         return applied;
       }
       if (command.type === "renameComfyInputNode") {
+        input.flushPending();
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
         const cfg = card?.comfyCfg;
         if (!cfg || cfg.content !== command.expectedContent || typeof command.label !== "string") return false;
-        const label = command.label.trim();
+        let label = command.label.trim();
         if ([...label].length > 20) { options.onComfyLayoutError?.("이름은 20자까지 쓸 수 있습니다"); return false; }
         const nodes = comfyDisplayInputNodes(comfyLegacyRoleConfig(cfg));
         const node = nodes.find(node => node.id === command.nodeId);
-        if (!node) return false;
+        if (!node) { if (cfg.inputBindingVersion !== 3) options.onComfyLayoutError?.("현재 노드 정보가 필요합니다"); return false; }
         const index = nodes.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id);
-        if (label === comfyInputNodeName(node, index) || (!label && !Object.prototype.hasOwnProperty.call(node, "label"))) return false;
+        if (label && label === comfyInputNodeName(node, index)) return false;
+        if (label === comfyInputNodeName({ kind: node.kind }, index)) {
+          if (!comfyInputNodeNamed(node)) return false;
+          label = "";
+        }
+        if (!label && !Object.prototype.hasOwnProperty.call(node, "label")) return false;
         try {
           const upgraded = upgradeComfyInputNodes(card!.id, options.cardsRef.current, options.edgesRef.current, generations());
           const id = upgraded.nodeIds.get(node.id) ?? node.id;
@@ -134,7 +140,6 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg } : item);
           if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards, edges: upgraded.edges })).byteLength > SCENE_IMPORT_MAX_BYTES)
             throw new Error("씬이 5MiB를 넘어 이름을 저장하지 못했습니다");
-          input.flushPending();
           reflect({ ...snapshot(), edges: upgraded.edges }); input.applyCards(cards, "persistUser");
           return true;
         } catch (error) { options.onComfyLayoutError?.(error instanceof Error ? error.message : "이름을 바꾸지 못했습니다"); return false; }
