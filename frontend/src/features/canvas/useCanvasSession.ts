@@ -95,11 +95,12 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         const node = nodes.find(node => node.id === command.nodeId);
         if (!node) { if (cfg.inputBindingVersion !== 3) options.onComfyLayoutError?.("현재 노드 정보가 필요합니다"); return false; }
         const index = nodes.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id);
+        if (label && label === comfyInputNodeName(node, index)) return false;
         if (label === comfyInputNodeName({ kind: node.kind }, index)) {
           if (!comfyInputNodeNamed(node)) return false;
           label = "";
         }
-        if ((label && label === comfyInputNodeName(node, index)) || (!label && !Object.prototype.hasOwnProperty.call(node, "label"))) return false;
+        if (!label && !Object.prototype.hasOwnProperty.call(node, "label")) return false;
         try {
           const upgraded = upgradeComfyInputNodes(card!.id, options.cardsRef.current, options.edgesRef.current, generations());
           const id = upgraded.nodeIds.get(node.id) ?? node.id;

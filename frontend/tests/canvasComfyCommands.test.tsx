@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
 import type { SceneCard, SceneEdge, SceneGroup } from "../src/lib/scenes";
-import { clearSceneHistory } from "../src/lib/sceneUndoStore";
+import { clearSceneHistory, takeSceneHistory } from "../src/lib/sceneUndoStore";
 import { markCardGenerationsRemoved } from "../src/lib/sceneCardLinks";
 import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
 import { comfyApi } from "../src/lib/comfyApi";
@@ -1207,4 +1207,17 @@ it("rename review 11 opening malformed default leaves the original label unchang
   act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
   act(() => { expect(session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: "r1", label: "Ref 1" })).toBe(false); });
   expect(changed).not.toHaveBeenCalled(); expect(readCards()[0].comfyCfg!.inputNodes![0].label).toBe(42);
+});
+
+it.each(['r1', 't1'])("rename N2 same stored default label writes and records nothing (%s)", async nodeId => {
+  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture();
+  const label = nodeId === 'r1' ? 'Ref 1' : 'Text 1';
+  f.card.comfyCfg!.inputNodes!.find(node => node.id === nodeId)!.label = label;
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  const before = structuredClone(session.snapshot()); changed.mockClear();
+  act(() => { expect(session.commit({ type: 'renameComfyInputNode', cardId: f.card.id, expectedContent: f.content, nodeId, label })).toBe(false); });
+  expect(changed).not.toHaveBeenCalled(); expect(session.snapshot()).toEqual(before);
+  expect(takeSceneHistory('comfy-session-a', session.snapshot()!)?.undo ?? []).toHaveLength(0);
+  act(() => session.undo()); expect(changed).not.toHaveBeenCalled(); expect(session.snapshot()).toEqual(before);
+  act(() => session.redo()); expect(changed).not.toHaveBeenCalled(); expect(session.snapshot()).toEqual(before);
 });

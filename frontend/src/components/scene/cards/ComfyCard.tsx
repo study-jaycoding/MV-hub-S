@@ -41,11 +41,18 @@ import type { HistPass } from "./GenerationCard";
 // 안정 참조 no-op — HistoryBoardNode(memo) 무효화 방지(코덱스 P2). GenerationCard 와 동일 원칙.
 const NOOP = () => {};
 
+let inputNameContext: CanvasRenderingContext2D | null | undefined;
+
 function ComfyInputName({ name, named, top, title }: { name: string; named?: boolean; top: string; title?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const element = ref.current!;
-    element.toggleAttribute("data-overflow", element.scrollWidth > element.clientWidth);
+    if (inputNameContext === undefined) inputNameContext = typeof CanvasRenderingContext2D === "undefined" ? null : document.createElement("canvas").getContext("2d");
+    if (inputNameContext) {
+      const style = getComputedStyle(element);
+      inputNameContext.font = style.font;
+      element.toggleAttribute("data-overflow", inputNameContext.measureText(name).width > Number.parseFloat(style.maxWidth));
+    } else element.toggleAttribute("data-overflow", element.scrollWidth > element.clientWidth);
   }, [name]);
   return <span ref={ref} className={`scene-comfy-input-name${named ? " named" : ""}`} style={{ top }} title={title}>{name}</span>;
 }

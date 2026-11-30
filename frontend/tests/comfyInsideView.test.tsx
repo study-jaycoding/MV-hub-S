@@ -2511,6 +2511,43 @@ it.each(["first-drag", "second-drag", "between", "different-node", "shift", "ctr
   expect(state.editor()).toBeNull(); expect(state.rename).not.toHaveBeenCalled();
 });
 
+it.each(['socket', 'widget'])("rename N2 press clears stale name presses before a stopped %s pointerdown", async kind => {
+  const state = await renameReviewInside();
+  for (let i = 0; i < 2; i++) {
+    pointer(state.name(), 'pointerdown', 10, 10); pointer(state.viewport, 'pointerup', 10, 10);
+  }
+  const selection = () => [...inside()!.querySelectorAll('[aria-selected="true"]')];
+  const before = selection(); expect(before).toEqual([state.name().closest('[data-input-node-id]')]);
+  const dot = inside()!.querySelector(`.comfy-inside-${kind === 'socket' ? 'row' : 'widget'} .comfy-inside-dot`)!;
+  expect(dot).not.toBeNull();
+  for (let i = 0; i < 2; i++) { pointer(dot, 'pointerdown', 10, 10); pointer(dot, 'pointerup', 10, 10); }
+  act(() => { dot.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+  expect(state.editor()).toBeNull(); expect(state.rename).not.toHaveBeenCalled(); expect(selection()).toEqual(before);
+});
+
+it.each(['outside', 'inside'])("rename N2 multi first captured double-click on a node %s the selection", async where => {
+  const state = await renameReviewInside();
+  const node = (id: string) => inside()!.querySelector(`[data-input-node-id="${id}"]`)!;
+  pointer(node('r2'), 'pointerdown', 10, 10); pointer(state.viewport, 'pointerup', 10, 10);
+  press(node('t1'), 'pointerdown', 10, 10, { shiftKey: true }); press(state.viewport, 'pointerup', 10, 10);
+  expect([...inside()!.querySelectorAll('[aria-selected="true"]')]).toEqual([node('r2'), node('t1')]);
+  const id = where === 'outside' ? 'r1' : 'r2';
+  for (let i = 0; i < 2; i++) {
+    pointer(state.name(id), 'pointerdown', 10, 10); pointer(state.viewport, 'pointerup', 10, 10);
+    act(() => { state.viewport.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  }
+  act(() => { state.viewport.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+  if (where === 'outside') {
+    expect(inside()!.querySelectorAll('.comfy-inside-name-editor')).toHaveLength(1);
+    expect([...inside()!.querySelectorAll('[aria-selected="true"]')]).toEqual([node('r1')]);
+    inputValue(state.editor()!, '첫 시도'); key('Enter', {}, state.editor()!);
+    expect(state.rename).toHaveBeenCalledExactlyOnceWith('r1', '첫 시도');
+  } else {
+    expect(state.editor()).toBeNull(); expect(state.rename).not.toHaveBeenCalled();
+    expect([...inside()!.querySelectorAll('[aria-selected="true"]')]).toEqual([node('r2'), node('t1')]);
+  }
+});
+
 it("rename review 1 CSS name variables resolve from ancestors or fallbacks and include border offset", () => {
   const css = ['base', 'scene'].map(name => readFileSync(new NodeURL(`../src/styles/${name}.css`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')).join('\n');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
@@ -2542,6 +2579,28 @@ it("rename review 3 measures overflow once per changed name, never for card move
   act(() => changeScene(moved)); await settle(); expect(measures).toHaveBeenCalledTimes(7); expect(names()[0].hasAttribute('data-overflow')).toBe(false);
   const css = readFileSync(new NodeURL('../src/styles/scene.css', import.meta.url), 'utf8');
   expect(css).toContain('.scene-comfy-input-name[data-overflow]::after'); expect(css).not.toMatch(/\.scene-comfy-input-name::after/);
+});
+
+it("rename N2 measure detects long names on the first hidden render without layout and reuses one canvas", async () => {
+  vi.stubGlobal('CanvasRenderingContext2D', class {});
+  const measureText = vi.fn((name: string) => ({ width: name.includes('😀') ? 140 : 110 }));
+  const context = { font: '', measureText };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
+  const computedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, 'getComputedStyle').mockImplementation(element => element.classList.contains('scene-comfy-input-name')
+    ? { font: '11px Arial', maxWidth: '118px' } as CSSStyleDeclaration : computedStyle(element));
+  const scrollWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(0);
+  const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0);
+  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture(), scene: Scene = { ...initial, cards: f.cards, edges: f.edges };
+  view.container.style.display = 'none';
+  await mount(scene); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
+  const names = () => [...view.container.querySelectorAll<HTMLElement>('.scene-comfy-input-name')];
+  expect(names().map(node => node.hasAttribute('data-overflow'))).toEqual([false, false, false, true, false]);
+  expect(context.font).toBe('11px Arial'); expect(getContext).toHaveBeenCalledOnce(); expect(measureText).toHaveBeenCalledTimes(5);
+  expect(scrollWidth).not.toHaveBeenCalled(); expect(clientWidth).not.toHaveBeenCalled();
+  view.container.style.display = '';
+  act(() => changeScene({ ...scene, cards: scene.cards.map(card => ({ ...card, x: card.x + 40 })) })); await settle();
+  expect(names()[3].hasAttribute('data-overflow')).toBe(true); expect(measureText).toHaveBeenCalledTimes(5);
 });
 
 it("rename review 12 unique card-body target names the point actually connected", async () => {

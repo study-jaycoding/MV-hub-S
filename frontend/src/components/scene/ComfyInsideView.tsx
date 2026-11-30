@@ -655,16 +655,18 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
           if (!direct && !press?.previous) return;
           beginRename(id);
         }}
+        onPointerDownCapture={event => {
+          const nameId = (event.target as Element).closest(".comfy-inside-input-name")?.closest<HTMLElement>("[data-input-node-id]")?.dataset.inputNodeId;
+          const previous = namePress.current;
+          namePress.current = nameId ? { id: nameId, x: event.clientX, y: event.clientY, pointerId: event.pointerId, moved: false,
+            blocked: event.button !== 0 || readOnly || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || (selected.size > 1 && selected.has(nameId)),
+            previous: previous ? { id: previous.id, moved: previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) >= 4, blocked: previous.blocked } : undefined } : null;
+        }}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
           // 캔버스처럼(Jay 11-27): 가운데 = 화면 이동(노드 위에서도 — 1C 독립 리뷰 지적 6) · 왼쪽 + 노드 몸통 = 고르기·끌기 ·
           //  왼쪽 + 빈 곳 = 범위 선택. 단추·값 칸·글 칸 위의 왼쪽 누름은 그것의 동작.
           const el = event.target as Element;
-          const nameId = el.closest(".comfy-inside-input-name")?.closest<HTMLElement>("[data-input-node-id]")?.dataset.inputNodeId;
-          const previous = namePress.current;
-          namePress.current = nameId ? { id: nameId, x: event.clientX, y: event.clientY, pointerId: event.pointerId, moved: false,
-            blocked: event.button !== 0 || readOnly || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || selected.size > 1,
-            previous: previous ? { id: previous.id, moved: previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) >= 4, blocked: previous.blocked } : undefined } : null;
           pointer.current.x = event.clientX; pointer.current.y = event.clientY;
           if (cutActive.current && event.button === 0 && !readOnly && !el.closest("input, select, textarea")) {
             event.preventDefault(); event.stopPropagation(); finishDrag(false);
