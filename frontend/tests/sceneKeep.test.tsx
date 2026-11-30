@@ -255,3 +255,11 @@ describe("고정 계정의 열기", () => {
     await expect(sceneKeepApi.detail(scope, "gone")).rejects.toThrow("찾을 수 없습니다");
   });
 });
+
+it("rename r7 Keep capture/open preserves named and malformed labels", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
+  f.card.comfyCfg!.inputNodes!.push({ id: "invalid", kind: "text", x: 0, y: 0, label: false as unknown as string });
+  const source: Scene = { ...scene(), cards: f.cards, edges: f.edges }, captured = captureSceneKeep(source, "이름 사본");
+  const kept = parseSceneImport(captured.scene_text); expect(kept.cards[0].comfyCfg).toEqual(source.cards[0].comfyCfg);
+  expect(kept.edges).toEqual(f.edges);
+});

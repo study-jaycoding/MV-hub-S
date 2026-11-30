@@ -146,6 +146,12 @@
 .comfy-inside-input-node { border: 1px solid var(--input-color); }
 .comfy-inside-input-node > header { height: var(--comfy-input-header); color: #fff; background: color-mix(in srgb, var(--input-color) 26%, #353535); border-radius: 8px 8px 0 0; }
 .comfy-inside-input-number { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 999px; background: #0006; color: var(--input-color); font-size: 10px; }
+.comfy-inside-input-node .comfy-inside-input-name { position: relative; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: clip; cursor: text; }
+.comfy-inside-input-name::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 12px; background: linear-gradient(to right, transparent, color-mix(in srgb, var(--input-color) 26%, #353535)); pointer-events: none; }
+.comfy-inside-input-kind { flex: none; color: var(--input-color); font-size: 10px; }
+.comfy-inside-name-editor { position: relative; flex: 1; min-width: 0; }
+.comfy-inside-name-editor input { width: 100%; min-width: 0; padding: 2px 5px; border: 1px solid var(--accent); border-radius: 4px; background: #111; color: #fff; font: inherit; }
+.comfy-inside-name-editor small { position: absolute; top: 26px; left: 0; z-index: 2; padding: 4px; background: #17191d; color: #f2777c; white-space: nowrap; }
 .comfy-inside-input-target { margin: 8px 10px 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: clip; }
 .comfy-inside-input-node .comfy-inside-row { position: absolute; top: calc(var(--comfy-input-socket-y) - 10px); left: 0; right: 0; justify-content: flex-end; padding: 0 16px; color: var(--input-color); }
 .comfy-inside-input-node .comfy-inside-dot { position: absolute; right: -6px; top: 4px; margin: 0; background: var(--input-color); border-color: var(--input-color); cursor: crosshair; }

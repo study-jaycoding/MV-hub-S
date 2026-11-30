@@ -9,7 +9,7 @@ import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, co
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -710,7 +710,9 @@ export function ComfyCard({
                 const shown = row.item ? row.item.label || row.item.name : row.mode === "고정" ? "입력 준비 필요" : String(fileValues[row.key] ?? "");
                 const tone = row.mode === "자동" ? "auto" : row.mode === "고정" ? "pin" : "file";
                 return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
-                  <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} #{row.key.split("|")[0]}</span>
+                  <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} {comfyRoleBindings(cfg)
+                    ? inputPorts.find(port => port.lane === "ref" && (cfg.inputBindingVersion !== 3 || port.key === `$ref|${cfg.inputNodeOf?.[row.roleKey]}`))?.name ?? "Ref 1"
+                    : parseComfyWorkflow(cfg?.content || "").nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
                   <span title={shown}>{shown}</span>
                   <small className={"m-" + tone}>{comfyRoleBindings(cfg) ? "Multimodal" : row.mode}</small>
                 </div>;
@@ -722,7 +724,7 @@ export function ComfyCard({
               {comfyRoleBindings(cfg) && promptPorts.map(port => {
                 const shown = comfyPhysicalInputKeys(cfg!, port.key).map(key => String(boundText[key] ?? values[key] ?? "")).join(" · ");
                 return <div key={port.key} className="scene-comfynode-input prompt" data-input-key={port.key}>
-                  <span>✎ #{port.key.split("|")[0]}</span><span title={shown}>{shown}</span><small>Prompt</small>
+                  <span>✎ {port.name}</span><span title={shown}>{shown}</span><small>Prompt</small>
                 </div>;
               })}
               <b>파라미터</b>
@@ -792,10 +794,14 @@ export function ComfyCard({
       )}
       {/* 미디어 입력(레퍼런스/생성물 → LoadImage/LoadVideo)=ref 레인. 텍스트 파라미터가 노출돼 있으면
           text 레인에 텍스트 입력 포트(보라)도 추가 — 둘이 카드 세로 중앙에 대칭(-13·+13)으로 놓인다(laneDelta). */}
-      {bound ? inputPorts.map(port => <span key={port.key} data-comfy-input={port.key} data-role={port.lane}
+      {bound ? inputPorts.map(port => <Fragment key={port.key}><span data-comfy-input={port.key} data-role={port.lane}
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
-        title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />) : <><span
+        title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />
+        {comfyRoleBindings(cfg) && <span className={`scene-comfy-input-name${port.named ? " named" : ""}`}
+          style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
+          title={port.reason ? `${port.title ?? port.name} — ${port.reason}` : port.title ?? port.name}>{port.name}</span>}
+      </Fragment>) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
         title={"레퍼런스 입력\n레퍼런스·생성물·리스트를 이으면 종류별로 LoadImage·LoadVideo 에 자동으로 넣는다"}

@@ -1103,3 +1103,71 @@ it("v2 Text 2를 옮기면 변환·밖 선·혼합 자리를 한 번 저장하�
   const after = session.snapshot(); act(() => session.undo()); expect(session.snapshot()).toEqual(before);
   act(() => session.redo()); expect(session.snapshot()).toEqual(after);
 });
+
+it("rename r2 one save and one-step Undo/Redo, no-op and refusals write zero", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const f = namedV3Fixture(), before = structuredClone(f.card.comfyCfg);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  const command = { type: "renameComfyInputNode" as const, cardId: f.card.id, expectedContent: f.content, nodeId: "r1", label: "  캐릭터 시트  " };
+  act(() => { expect(session.commit(command)).toBe(true); }); expect(changed).toHaveBeenCalledTimes(1);
+  expect(readCards()[0].comfyCfg).toEqual({ ...before, inputNodes: before!.inputNodes!.map(node => node.id === "r1" ? { ...node, label: "캐릭터 시트" } : node) });
+  expect(session.snapshot()!.edges).toEqual(f.edges); expect(f.card.comfyCfg).toEqual(before);
+  act(() => { session.undo(); }); expect(readCards()[0].comfyCfg).toEqual(before);
+  act(() => { session.redo(); }); expect(readCards()[0].comfyCfg!.inputNodes![0].label).toBe("캐릭터 시트"); changed.mockClear();
+  for (const patch of [{ label: "x".repeat(21) }, { expectedContent: "replaced" }, { nodeId: "absent" }, { cardId: "absent" }, { label: "  캐릭터 시트 " }])
+    act(() => { expect(session.commit({ ...command, ...patch })).toBe(false); });
+  canEdit = false; act(() => { expect(session.commit({ ...command, label: "locked" })).toBe(false); }); canEdit = true;
+  expect(changed).not.toHaveBeenCalled();
+  act(() => { expect(session.commit({ ...command, label: " " })).toBe(true); }); expect(readCards()[0].comfyCfg!.inputNodes![0]).not.toHaveProperty("label");
+  changed.mockClear(); act(() => { expect(session.commit({ ...command, label: "" })).toBe(false); }); expect(changed).not.toHaveBeenCalled();
+  act(() => { expect(session.commit({ ...command, label: "😀".repeat(20) })).toBe(true); }); expect(readCards()[0].comfyCfg!.inputNodes![0].label).toBe("😀".repeat(20));
+});
+
+it.each([undefined, 1, 2])("rename r3 v%s no-op before conversion then atomic upgrade and rename", async version => {
+  const { v3ImageRefsFixture } = await import("./comfyDynamicFixture");
+  const { prepareSceneComfyInputs, upgradeComfyInputBindings } = await import("../src/lib/sceneComfyInputs");
+  const f = v3ImageRefsFixture(), cfg = f.card.comfyCfg!;
+  cfg.inputBindingVersion = version; delete cfg.inputNodes; delete cfg.inputNodeOf; if (version !== 2) delete cfg.inputRoles;
+  cfg.paramExposed = ["3|text"];
+  cfg.insideLayout = { v: 1, contentKey: comfyContentKey(f.content), source: "manual", nodes: {}, inputs: { ref: { x: -300, y: 0 } } };
+  const edges = [{ id: "auto", from: f.ref.id, to: f.card.id }];
+  const baseline = upgradeComfyInputBindings(f.card.id, f.cards, edges, {}, true);
+  const before = prepareSceneComfyInputs(f.card.id, {}, f.cards.map(card => card === f.card ? { ...card, comfyCfg: baseline.cfg } : card), baseline.edges, {}, {});
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: f.cards, edges }} />));
+  const command = { type: "renameComfyInputNode" as const, cardId: f.card.id, expectedContent: f.content, nodeId: "$ref", label: "Ref 1" };
+  for (const label of ["Ref 1", "", "x".repeat(21)]) act(() => { expect(session.commit({ ...command, label })).toBe(false); });
+  expect(changed).not.toHaveBeenCalled(); expect(readCards()[0].comfyCfg!.inputBindingVersion).toBe(version);
+  act(() => { expect(session.commit({ ...command, label: "옛 그림" })).toBe(true); }); expect(changed).toHaveBeenCalledTimes(1);
+  expect(readCards()[0].comfyCfg!.inputBindingVersion).toBe(3); expect(readCards()[0].comfyCfg!.inputNodes!.find(node => node.kind === "ref")!.label).toBe("옛 그림");
+  const after = prepareSceneComfyInputs(f.card.id, {}, readCards(), session.snapshot()!.edges, {}, {});
+  expect(after.media).toEqual(before.media); expect(after.drivenParamValues).toEqual(before.drivenParamValues);
+  act(() => { session.undo(); }); expect(readCards()[0].comfyCfg).toEqual(cfg); expect(session.snapshot()!.edges).toEqual(edges);
+  act(() => { session.redo(); }); expect(readCards()[0].comfyCfg!.inputBindingVersion).toBe(3);
+});
+
+it("rename r3 no metadata refuses without writing", async () => {
+  const { v3ImageRefsFixture } = await import("./comfyDynamicFixture"); const { invalidateComfyMetadata } = await import("../src/lib/comfyWorkflow");
+  const f = v3ImageRefsFixture(), cfg = f.card.comfyCfg!; cfg.inputBindingVersion = 2; delete cfg.inputNodes; delete cfg.inputNodeOf; invalidateComfyMetadata();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: f.cards, edges: [] }} />));
+  act(() => { expect(session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: "$ref", label: "그림" })).toBe(false); });
+  expect(changed).not.toHaveBeenCalled(); expect(readCards()[0].comfyCfg).toEqual(cfg);
+});
+
+it("rename r7 move/import/reset/P/delete Undo preserve names, different workflow removes them", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture(), nodes = structuredClone(f.card.comfyCfg!.inputNodes);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  const staleP = structuredClone(f.card.comfyCfg!);
+  act(() => { session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: "r1", label: "最新" }); });
+  const expected = nodes!.map(node => node.id === "r1" ? { ...node, label: "最新" } : node);
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: f.card.id, cfg: staleP }); }); expect(readCards()[0].comfyCfg!.inputNodes).toEqual(expected);
+  const layout = { v: 1 as const, contentKey: comfyContentKey(f.content), source: "manual" as const, nodes: { "7": { x: 10, y: 20 }, "8": { x: 30, y: 40 }, "9": { x: 50, y: 60 } } };
+  act(() => { session.commit({ type: "importComfyLayout", cardId: f.card.id, expectedContent: f.content, layout }); }); expect(readCards()[0].comfyCfg!.inputNodes).toEqual(expected);
+  act(() => { session.commit({ type: "resetComfyLayout", cardId: f.card.id, expectedContent: f.content }); }); expect(readCards()[0].comfyCfg!.inputNodes).toEqual(expected);
+  const positions = layout.nodes;
+  act(() => { session.commit({ type: "moveComfyInsideNodes", cardId: f.card.id, expectedContent: f.content, positions, inputPositions: { r1: { x: -400, y: 40 }, t1: { x: -500, y: 80 } } }); });
+  expect(readCards()[0].comfyCfg!.inputNodes).toEqual(expected.map(node => node.id === "r1" ? { ...node, x: -400, y: 40 } : node.id === "t1" ? { ...node, x: -500, y: 80 } : node));
+  const beforeDelete = structuredClone(readCards()[0].comfyCfg);
+  act(() => { session.commit({ type: "deleteComfyInputNodes", cardId: f.card.id, expectedContent: f.content, kinds: ["ref"], nodeIds: ["r1"] }); });
+  expect(readCards()[0].comfyCfg!.inputNodes!.some(node => node.id === "r1")).toBe(false); act(() => { session.undo(); }); expect(readCards()[0].comfyCfg).toEqual(beforeDelete);
+  act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: f.card.id, workflow: { content: "{}", name: "other", nodeCount: 0 } }); }); expect(readCards()[0].comfyCfg!.inputNodes).toEqual([]);
+});

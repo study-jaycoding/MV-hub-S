@@ -83,3 +83,18 @@ export function v3Fixture() {
   cacheComfyMetadata(content, metadata);
   return { ...f, content, metadata, card, video, text1, text2, edges, cards: [card, f.ref, video, text1, text2] };
 }
+
+/** 이름 회귀 전용: 묶음 Ref·여러 칸 Text·같은 이름·기본 이름을 함께 둔다. */
+export function namedV3Fixture() {
+  const f = v3Fixture(), raw = JSON.parse(f.content);
+  raw["9"] = { class_type: "CLIPTextEncode", inputs: { text: "third file" } };
+  const content = JSON.stringify(raw), cfg = f.card.comfyCfg!;
+  const card: SceneCard = { ...f.card, comfyCfg: { ...cfg, content,
+    inputNodes: cfg.inputNodes!.map(node => node.id === "r1" || node.id === "t1" ? { ...node, label: "같은 이름" }
+      : node.id === "t2" ? { ...node, label: "😀".repeat(20) } : { ...node }),
+    inputRoles: { ...cfg.inputRoles, "9|text": "prompt" },
+    inputNodeOf: { ...cfg.inputNodeOf, "8|text": "t1", "9|text": "t2" },
+  } };
+  cacheComfyMetadata(content, f.metadata);
+  return { ...f, content, card, cards: f.cards.map(item => item === f.card ? card : item) };
+}

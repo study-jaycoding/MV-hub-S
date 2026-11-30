@@ -995,3 +995,13 @@ it("묶음 선택 필요도 같은 목적 후보·남는 미디어를 보존한 
   expect(before.selectionNeeded).toBe(true); expect(after.selectionNeeded).toBe(true); expect(after.extras).toEqual(before.extras);
   expect(() => comfyMediaAssignment(card.id, [{ ...card, comfyCfg: converted.cfg }, f.ref], converted.edges, {}, undefined, true)).toThrow("묶음 선택 필요");
 });
+
+it("rename r5/r8 refreshes display cache only, preserving fingerprints and all assignment", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const f = namedV3Fixture(), cfg = f.card.comfyCfg!, scene: Scene = { id: "named", name: "named", created_at: 0, cards: f.cards, edges: f.edges };
+  const ports = comfyInputPorts(cfg), before = comfySceneFingerprints(scene, f.card.id), assigned = prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {});
+  expect(ports.map(port => port.name)).toEqual(["같은 이름", "Ref 2", "같은 이름", "😀".repeat(20), "SET"]);
+  expect(ports[0].title).toBe("같은 이름 · Ref 1 → 7|model.reference_images"); expect(ports[2].title).toBe("같은 이름 · Text 1 → 7|model.prompt 외 1"); expect(ports[1].title).toBe("Ref 2 · 7|model.reference_videos");
+  cfg.inputNodes![0].label = "새 그림"; expect(comfyInputPorts(cfg)).not.toBe(ports); expect(comfyInputPorts(cfg)[0].name).toBe("새 그림");
+  expect(comfySceneFingerprints(scene, f.card.id)).toEqual(before); expect(prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {})).toEqual(assigned);
+});

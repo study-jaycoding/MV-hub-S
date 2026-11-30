@@ -2247,3 +2247,9 @@
 /* v3의 빈 Ref/Text 점은 DOM과 GPU에서 같은 회색이다. */
 .scene-card .scene-port.in[data-comfy-version="3"][aria-disabled="true"] { border-color: #5d636e; }
 .scene-board.wiring .scene-card .scene-port.in[data-comfy-version="3"][aria-disabled="true"] { background: #5d636e; }
+.scene-comfy-input-name { position: absolute; right: calc(100% + var(--port-gap) + 16px); width: max-content; max-width: 118px; margin-top: -8px; height: 16px; overflow: hidden; white-space: nowrap; font-size: 11px; line-height: 16px; color: var(--muted); cursor: default; }
+.scene-comfy-input-name.named { color: var(--text); }
+.scene-comfy-input-name::after { content: ""; position: absolute; left: 102px; top: 0; bottom: 0; width: 16px; background: linear-gradient(to right, transparent, var(--bg)); pointer-events: none; }
+.scene-board[data-lod-low] .scene-comfy-input-name { display: none; }
+.scene-comfy-wire-name { position: absolute; z-index: 30; pointer-events: none; padding: 4px 9px; border: 1px solid var(--border2); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 11px; white-space: nowrap; }
+.scene-comfy-wire-name.rejected { color: #f2777c; }

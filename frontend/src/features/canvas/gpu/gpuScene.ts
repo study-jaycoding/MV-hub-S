@@ -188,8 +188,9 @@ function measure(text: string, size: number, weight: number): number {
   return Math.ceil(w);
 }
 
-function pillQuad(id: string, text: string, x: number, y: number, opts: { size: number; weight: number; padX: number; padY: number; radius: number; bg: string; fg: string; border?: string }): TextQuad {
-  const w = measure(text, opts.size, opts.weight) + opts.padX * 2;
+function pillQuad(id: string, text: string, x: number, y: number, opts: { size: number; weight: number; padX: number; padY: number; radius: number; bg: string; fg: string; border?: string; maxWidth?: number }): TextQuad {
+  const fullWidth = measure(text, opts.size, opts.weight) + opts.padX * 2;
+  const w = Math.min(fullWidth, opts.maxWidth ?? Infinity);
   const h = Math.ceil(opts.size * 1.5) + opts.padY * 2;
   return {
     id, x, y, w, h,
@@ -214,7 +215,14 @@ function pillQuad(id: string, text: string, x: number, y: number, opts: { size: 
       g.fillStyle = opts.fg;
       g.textAlign = "center";
       g.textBaseline = "middle";
-      g.fillText(text, w / 2, h / 2 + 0.5);
+      g.fillText(text, fullWidth / 2, h / 2 + 0.5);
+      if (fullWidth > w) {
+        g.save();
+        const fade = g.createLinearGradient(w - 16, 0, w, 0);
+        fade.addColorStop(0, "transparent"); fade.addColorStop(1, "#000");
+        g.globalCompositeOperation = "destination-out"; g.fillStyle = fade; g.fillRect(w - 16, 0, 16, h);
+        g.restore();
+      }
     },
   };
 }
@@ -359,12 +367,6 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
             const y = cy + comfyPortDelta(card, port.key);
             const color = port.enabled === false ? "#5d636e" : card.comfyCfg?.inputBindingVersion === 1 && port.lane === "ref" && port.type !== "auto" ? pc : LANE_COLOR[port.lane];
             ring(card.x - gap, y, 8, color, 2);
-            if (comfyRoleBindings(card.comfyCfg)) {
-              const label = pillQuad(`comfy-port:${card.id}:${port.key}`, port.label, 0, 0,
-                { size: 10, weight: 700, padX: 4, padY: 1, radius: 3, bg: "#14161b", fg: color });
-              label.x = card.x - gap - 16 - label.w; label.y = y - label.h / 2; label.owner = owner;
-              textQuads.push(label);
-            }
           }
         if (card.kind === "comfy" && !comfyBound(card.comfyCfg))
           ring(card.x - gap, cy + comfyPortDelta(card, "$set"), 8, LANE_COLOR.set, 2);
@@ -373,6 +375,15 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       } else if (card.kind === "generation") {
         const linked = new Set((input.linkedPorts(card.id) ?? "").split(" "));
         if (linked.has("in")) for (const lane of GEN_LANES) if (!linked.has("in-" + lane)) ring(card.x - gap, cy + dy(lane), 5, "#5d636e", 1.5, true);
+      }
+    }
+    if (!isHead && card.kind === "comfy" && comfyRoleBindings(card.comfyCfg)) {
+      for (const port of comfyInputPorts(card.comfyCfg)) {
+        const label = pillQuad(`comfy-port:${card.id}:${port.key}`, port.name!, 0, 0,
+          { size: 11, weight: 400, padX: 0, padY: 0, radius: 0, bg: "transparent", fg: port.named ? "#f3f4f6" : "#8b909c", maxWidth: 118 });
+        label.x = card.x - (input.portGap ?? 24) - 16 - label.w;
+        label.y = card.y + h / 2 + comfyPortDelta(card, port.key) - label.h / 2;
+        label.owner = owner; label.hideLow = true; textQuads.push(label);
       }
     }
     // 카드 밖 조각 — 고른 카드의 이름표(.scene-card-hd-float: 위로 8px, 13px)·결과 수(▤ n, 위 4px 가운데)·폴더 이름표(아래 변 가운데)

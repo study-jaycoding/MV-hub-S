@@ -180,3 +180,17 @@ it.each([false, true])("v3 글 저장은 실제 칸별 실행값을 쓴다 (자�
   expect(save.mock.calls[0][0].params).toMatchObject({ "7|model.prompt": "first linked", "8|text": "second linked" });
   expect(Object.keys(save.mock.calls[0][0].params ?? {}).some(key => key.startsWith("$text|"))).toBe(false);
 });
+
+
+it("rename r8 library save keeps current renamed labels and leaves execution snapshot unchanged", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const f = namedV3Fixture(), state = context(), cfg = f.card.comfyCfg!; cfg.outputs = [{ kind: 'image', url: '/executed.png' }]; state.cardsRef.current = f.cards;
+  const snapshot = { ...structuredClone(cfg), content: cfg.content!, paramValues: { ...cfg.paramValues } }, prepared = prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {});
+  vi.spyOn(comfyApi, 'saveToLibrary').mockImplementation(async () => {
+    state.cardsRef.current = state.cardsRef.current.map(card => card.id === f.card.id ? { ...card, comfyCfg: { ...card.comfyCfg, inputNodes: card.comfyCfg!.inputNodes!.map(node => ({ ...node, label: '今の名前' })) } } : card);
+    return { saved: [{ url: '/executed.png', generation_id: 'saved', existed: false }] };
+  });
+  const result = await saveSceneComfyToLibrary(f.card.id, { configSnapshot: snapshot, inputSnapshot: { ...prepared, executedParamValues: prepared.drivenParamValues } }, { ...state, edgesRef: { current: f.edges } });
+  expect(result).toEqual({ saved: 1, failed: 0 }); expect(state.cardsRef.current[0].comfyCfg!.inputNodes![0].label).toBe('今の名前');
+  expect(snapshot.inputNodes![0].label).toBe('같은 이름'); expect(state.cardsRef.current[0].genIds).toContain('saved');
+});

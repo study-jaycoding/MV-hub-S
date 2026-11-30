@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys, comfyPromptKeys, comfySavedLayout, comfyContentKey, comfyPositionedNodes, layoutComfyWorkflow, comfyLayoutShape, COMFY_INPUT_NODE } from "./comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyInputNodeName, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys, comfyPromptKeys, comfySavedLayout, comfyContentKey, comfyPositionedNodes, layoutComfyWorkflow, comfyLayoutShape, COMFY_INPUT_NODE } from "./comfyWorkflow";
 // Comfy 노드 실행 입력(미디어·연결텍스트) 수집 — SceneBoard 에서 분리한 순수 로직(React·ref 무관, 인자만으로 계산).
 //  실행부(runComfyRaw)가 cards/edges/genData/refParents 를 넘기면 그대로 계산한다. 테스트 대상.
 import { ownEntry } from "./ownEntry";
@@ -341,9 +341,10 @@ export function comfyMediaAssignment(
     const localEdges = edges.filter(edge => edge.to !== comfyId || edge.comfyInput === comfyInputNodeKey(node)).map(edge => edge.to === comfyId ? { ...edge, comfyInput: undefined, role: "ref" as const } : edge);
     const assignment = comfyMediaAssignmentLegacy(comfyId, localCards, localEdges, genData, overlay, false, metadata);
     const reason = assignment.error || assignment.overflowReason;
-    if (strict && reason) throw new Error(`Ref ${index + 1} · ${reason}`);
-    return { ...assignment, error: assignment.error ? `Ref ${index + 1} · ${assignment.error}` : undefined,
-      overflowReason: assignment.overflowReason ? `Ref ${index + 1} · ${assignment.overflowReason}` : undefined };
+    const name = comfyInputNodeName(node, index);
+    if (strict && reason) throw new Error(`${name} · ${reason}`);
+    return { ...assignment, error: assignment.error ? `${name} · ${assignment.error}` : undefined,
+      overflowReason: assignment.overflowReason ? `${name} · ${assignment.overflowReason}` : undefined };
   });
   return { ...empty, media: assignments.flatMap(item => item.media), rows: assignments.flatMap(item => item.rows), extras: assignments.flatMap(item => item.extras),
     counts: { image: assignments.reduce((sum, item) => sum + item.counts.image, 0), video: assignments.reduce((sum, item) => sum + item.counts.video, 0), audio: assignments.reduce((sum, item) => sum + item.counts.audio, 0) },

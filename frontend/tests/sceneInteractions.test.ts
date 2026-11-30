@@ -556,3 +556,12 @@ describe("copySceneSelection / pasteSceneClipboard", () => {
     expect(pasted.edges).toEqual([]);
   });
 });
+
+it("rename r7 clipboard keeps all input node labels and original values", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
+  f.card.comfyCfg!.inputNodes!.push({ id: "invalid", kind: "text", x: 0, y: 0, label: "x".repeat(21) });
+  const expected = structuredClone(f.card.comfyCfg!.inputNodes), clipboard = copySceneSelection(f.cards, f.edges, f.cards.map(card => card.id));
+  let n = 0; const pasted = pasteSceneClipboard(f.cards, f.edges, clipboard, () => `renamed-${++n}`);
+  expect(pasted.cards.find(card => card.kind === "comfy" && card.id !== f.card.id)!.comfyCfg!.inputNodes).toEqual(expected);
+  expect(f.card.comfyCfg!.inputNodes).toEqual(expected);
+});

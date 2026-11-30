@@ -80,6 +80,7 @@ export function applyComfyResolution(scene: Scene, resolution: ComfyCanvasResolu
 }
 export type ComfyRuntimeUpdate = Pick<SceneComfyCfg, "runId" | "status" | "error" | "output" | "outputs">;
 export type CanvasComfyCommand =
+  | { type: "renameComfyInputNode"; cardId: string; expectedContent: string; nodeId: string; label: string }
   | { type: "restoreComfyLinks"; cardId: string; expectedContent: string }
   | { type: "cutComfyLinks"; cardId: string; expectedContent: string; keys: string[]; roleKeys?: string[] }
   | { type: "placeComfyInputNode"; cardId: string; expectedContent: string; kind: "ref" | "text"; position?: { x: number; y: number } }
@@ -108,7 +109,7 @@ interface Context {
 }
 
 export function isCanvasComfyCommand(command: { type: string }): command is CanvasComfyCommand {
-  return ["restoreComfyLinks", "cutComfyLinks", "placeComfyInputNode", "deleteComfyInputNodes", "setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
+  return ["renameComfyInputNode", "restoreComfyLinks", "cutComfyLinks", "placeComfyInputNode", "deleteComfyInputNodes", "setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
     "showComfyRunning", "updateComfyRuntime", "recoverCardGeneration", "saveComfyOutputs"].includes(command.type);
 }
 
@@ -160,6 +161,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
   let mode: Parameters<Context["input"]["applyCards"]>[1] = "persistDerived";
   let removedForward: { cardId: string; genIds: string[] }[] | undefined;
   switch (command.type) {
+    case "renameComfyInputNode": return false; // 전환과 이름 저장은 세션에서 한 번에 확정한다.
     case "moveComfyInsideNodes":
     case "importComfyLayout":
     case "resetComfyLayout": {

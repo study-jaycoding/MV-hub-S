@@ -1,10 +1,10 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyContentKey, comfySavedLayout } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
 import { canvasSceneTarget, onCanvasMemoryReturn, ownsScene } from "../../lib/popupWindows";
 import { comfyRunningIn } from "../../lib/sceneComfyRunningStore";
-import { freezeLegacyCollectorOrder, comfyMultimodalCandidates, comfyMinCardHeight, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
+import { freezeLegacyCollectorOrder, comfyLegacyRoleConfig, comfyMultimodalCandidates, comfyMinCardHeight, comfyTextKeys, comfyTextDriveKeys, resolveEdgeRole } from "../../lib/sceneEdges";
 import { upgradeComfyInputBindings, upgradeComfyInputNodes } from "../../lib/sceneComfyInputs";
 import { comfyCutKeys, comfyCutStatus, comfyCuttableKeys, comfyCutGraph, comfyInactiveSources, parseComfyWorkflow, cleanComfyInputRoles, comfyEditableValue, comfyMediaInput, comfyOptionType } from "../../lib/comfyWorkflow";
 import { appendSceneReferenceCards, pasteSceneClipboard, type SceneClipboard } from "../../lib/sceneInteractions";
@@ -84,6 +84,33 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      if (command.type === "renameComfyInputNode") {
+        const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
+        const cfg = card?.comfyCfg;
+        if (!cfg || cfg.content !== command.expectedContent || typeof command.label !== "string") return false;
+        const label = command.label.trim();
+        if ([...label].length > 20) { options.onComfyLayoutError?.("이름은 20자까지 쓸 수 있습니다"); return false; }
+        const nodes = comfyDisplayInputNodes(comfyLegacyRoleConfig(cfg));
+        const node = nodes.find(node => node.id === command.nodeId);
+        if (!node) return false;
+        const index = nodes.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id);
+        if (label === comfyInputNodeName(node, index) || (!label && !Object.prototype.hasOwnProperty.call(node, "label"))) return false;
+        try {
+          const upgraded = upgradeComfyInputNodes(card!.id, options.cardsRef.current, options.edgesRef.current, generations());
+          const id = upgraded.nodeIds.get(node.id) ?? node.id;
+          const nextCfg = { ...upgraded.cfg, inputNodes: upgraded.cfg.inputNodes!.map(item => {
+            if (item.id !== id) return item;
+            const renamed = { ...item }; if (label) renamed.label = label; else delete renamed.label;
+            return renamed;
+          }) };
+          const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg } : item);
+          if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards, edges: upgraded.edges })).byteLength > SCENE_IMPORT_MAX_BYTES)
+            throw new Error("씬이 5MiB를 넘어 이름을 저장하지 못했습니다");
+          input.flushPending();
+          reflect({ ...snapshot(), edges: upgraded.edges }); input.applyCards(cards, "persistUser");
+          return true;
+        } catch (error) { options.onComfyLayoutError?.(error instanceof Error ? error.message : "이름을 바꾸지 못했습니다"); return false; }
+      }
       if (command.type === "moveComfyInsideNodes" && command.inputPositions) {
         input.flushPending();
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");

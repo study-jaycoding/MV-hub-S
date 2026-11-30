@@ -8,7 +8,11 @@ import { getAuthToken } from "./http";
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
-export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number }
+export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number; label?: string }
+export function comfyInputNodeName(node: Pick<ComfyInputNode, "kind" | "label">, index: number): string {
+  const label = typeof node.label === "string" ? node.label.trim() : "";
+  return label && [...label].length <= 20 ? label : `${node.kind === "ref" ? "Ref" : "Text"} ${index + 1}`;
+}
 export const comfyRoleBindings = (cfg: SceneComfyCfg | undefined): cfg is SceneComfyCfg & { inputBindingVersion: 2 | 3 } => cfg?.inputBindingVersion === 2 || cfg?.inputBindingVersion === 3;
 export const comfyInputNodeKey = (node: Pick<ComfyInputNode, "id" | "kind">) => `$${node.kind}|${node.id}`;
 export const comfyPhysicalInputKeys = (cfg: SceneComfyCfg, key: string): string[] => cfg.inputBindingVersion === 3

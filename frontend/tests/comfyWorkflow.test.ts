@@ -397,3 +397,17 @@ it("v3 불필요 소속 항목도 원문에 남기고 v2 Prompt 순서마다 Tex
   expect(comfyDisplayInputNodes(cfg).map(node => [node.id, node.kind])).toEqual([["$ref", "ref"], ["$text", "text"], ["$text2", "text"]]);
   expect(cfg.inputNodes).toBeUndefined();
 });
+
+it("rename r1 reads trim and 20 code points, ignores malformed labels without mutating identity", async () => {
+  const { comfyInputNodeName, comfyInputNodeIdentity, comfyInputNodesError } = await import("../src/lib/comfyWorkflow");
+  const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const cfg = namedV3Fixture().card.comfyCfg!, before = comfyInputNodeIdentity(cfg);
+  for (const label of [undefined, "", "  ", 123, {}, "x".repeat(21)]) {
+    const node = { ...cfg.inputNodes![0], label } as unknown as NonNullable<typeof cfg.inputNodes>[number], raw = JSON.stringify(label);
+    expect(comfyInputNodeName(node, 1)).toBe("Ref 2"); expect(JSON.stringify(label)).toBe(raw);
+    expect(comfyInputNodesError({ ...cfg, inputNodes: [node, ...cfg.inputNodes!.slice(1)] })).toBeUndefined();
+  }
+  expect(comfyInputNodeName({ kind: "text", label: "  " + "😀".repeat(20) + "  " }, 2)).toBe("😀".repeat(20));
+  expect(comfyInputNodeName({ kind: "text", label: "  같은 이름  " }, 2)).toBe("같은 이름");
+  cfg.inputNodes = cfg.inputNodes!.map(node => ({ ...node, label: "다른 이름" })); expect(comfyInputNodeIdentity(cfg)).toEqual(before);
+});

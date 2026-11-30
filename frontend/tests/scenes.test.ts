@@ -506,3 +506,13 @@ it("v3 씬 저장·Export·Keep 왕복은 노드·소속·밖 선을 그대로 �
   await settleSceneStoreForTest();
   expect(listPersistedScenes(null).find(item => item.id === scene.id)!.cards[0].comfyCfg).toEqual(expected);
 });
+
+it("rename r1/r7 all labels including invalid originals survive storage, Export and Keep", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture(), cfg = f.card.comfyCfg!;
+  cfg.inputNodes!.push({ id: "bad", kind: "ref", x: 0, y: 0, label: 42 as unknown as string }, { id: "empty", kind: "text", x: 0, y: 0, label: "  " });
+  const scene: Scene = { id: "rename-roundtrip", name: "names", created_at: 1, cards: f.cards, edges: f.edges }, expected = structuredClone(cfg);
+  expect(readStoredScene(scene).cards[0].comfyCfg).toEqual(expected);
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene, scene.name)]) expect(parseSceneImport(text).cards[0].comfyCfg).toEqual(expected);
+  saveScenes(null, [scene]); await settleSceneStoreForTest();
+  expect(listPersistedScenes(null).find(item => item.id === scene.id)!.cards[0].comfyCfg).toEqual(expected); expect(cfg).toEqual(expected);
+});

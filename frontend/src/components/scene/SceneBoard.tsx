@@ -75,6 +75,7 @@ import {
   comfyTextKeys,
   comfyBound,
   comfyInputPorts,
+  selectComfyInput,
   comfyPortDelta,
   comfyConnectionReason,
   buildEdgeGeometry,
@@ -716,7 +717,7 @@ export function SceneBoard({
     el.style.width = `${rect.w}px`;
     el.style.height = `${rect.h}px`;
   }, []);
-  const [tempWire, setTempWire] = useState<{ fromId: string; x2: number; y2: number } | null>(null);
+  const [tempWire, setTempWire] = useState<{ fromId: string; x2: number; y2: number; hint?: string; rejected?: boolean } | null>(null);
   // genId→실제 생성물 바인딩·폴링·계보(refParents)·비활성/삭제 상태는 useSceneGenData 훅으로 추출(동작 보존).
   //  각 생성물이 '레퍼런스로 쓴' 부모 gen id(refParents)는 수동 연결선 색(레퍼런스 점선 vs 계보 실선) 판정 근거.
   const { genData, setGenData, genDataRef, missingIds, disabledIds, refParents, answeredIds, colors, refreshGenerationAfter } = useSceneGenData(cards,
@@ -1786,7 +1787,19 @@ export function SceneBoard({
     setTempWire({ fromId: cardId, x2: p0.x, y2: p0.y });
     const move = (ev: MouseEvent) => {
       const p = toCanvas(ev.clientX, ev.clientY);
-      setTempWire({ fromId: cardId, x2: p.x, y2: p.y });
+      const el = document.elementFromPoint?.(ev.clientX, ev.clientY) as HTMLElement | null | undefined;
+      const toId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
+      const byId = new Map(cardsRef.current.map(card => [card.id, card]));
+      const source = byId.get(cardId), to = toId ? byId.get(toId) : undefined;
+      let hint: string | undefined, rejected = false;
+      if (source && to?.kind === "comfy" && source !== to) {
+        const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+        const reason = comfyConnectionReason(source, to, byId, edgesRef.current, key);
+        const target = selectComfyInput(source, to, byId, edgesRef.current, key);
+        hint = reason || (comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined);
+        rejected = !!reason;
+      }
+      setTempWire({ fromId: cardId, x2: p.x, y2: p.y, hint, rejected });
     };
     const up = (ev: MouseEvent) => {
       setTempWire(null);
@@ -1820,7 +1833,7 @@ export function SceneBoard({
       if (reason) { flashMsg(`✕ ${reason}`); return; }
       if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role, comfyInput);
     };
-    beginDrag(move, up, () => setTempWire(null)); // blur: 유효 드롭 좌표 없음 → 연결 안 만들고 임시선만 제거
+    beginDrag(move, up, () => setTempWire(null), undefined, () => setTempWire(null)); // blur·Esc: 연결 없이 임시선·이름을 함께 지운다.
   };
 
   // ── 노드 생성(Tab 피커·단축키 공용) ─────────────────────────────────────────
@@ -4073,6 +4086,8 @@ export function SceneBoard({
             })()}
         </svg>}
 
+        {tempWire?.hint && <div className={`scene-comfy-wire-name${tempWire.rejected ? " rejected" : ""}`} role="status"
+          style={{ left: tempWire.x2 + 14, top: tempWire.y2 + 12 }}>{tempWire.hint}</div>}
         {!gpuView && renderCards.map((card) => {
           const sel = selected.has(card.id);
           const isRef = card.kind === "reference";
@@ -4692,6 +4707,9 @@ export function SceneBoard({
         onDeleteInputs={(kinds, nodeIds) => {
           commitDocument({ type: "deleteComfyInputNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kinds, nodeIds });
           requestFit(insideCard.id);
+        }}
+        onRenameInput={(nodeId, label) => {
+          commitDocument({ type: "renameComfyInputNode", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, nodeId, label });
         }}
         inputRoles={insideCard.comfyCfg.inputRoles} inputNodes={insideCard.comfyCfg.inputNodes} inputNodeOf={insideCard.comfyCfg.inputNodeOf} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}

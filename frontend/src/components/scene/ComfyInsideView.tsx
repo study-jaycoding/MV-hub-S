@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes, comfyPromptKeys } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes, comfyInputNodeName, comfyPromptKeys } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from "react";
 import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from "../../lib/keyGate";
 import { ownEntry } from "../../lib/ownEntry";
@@ -64,13 +64,45 @@ function ComfyValueEditor({ value, choices, integer, multiline, saveInitial = fa
   </div>;
 }
 
-export function ComfyInsideView({ sceneName, workflowName, content, metadata, currentMetadata = metadata, metadataStatus, metadataNotice, nodeMetadataNotice, candidates, params, paramExposed, paramValues, inputRoles, inputNodes, inputNodeOf, inputBindingVersion, cutLinks, onCutLinks, onRestoreCuts, onPlaceInput, onDeleteInputs,
+function ComfyNameEditor({ value, flushRef, onSave, onClose }: {
+  value: string; flushRef: FlushRef; onSave: (label: string) => void; onClose: () => void;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState(value), [error, setError] = useState(false);
+  const current = useRef(value), closed = useRef(false), composing = useRef(false), input = useRef<HTMLInputElement>(null);
+  const finish = (save: boolean) => {
+    if (closed.current || (save && composing.current)) return;
+    if (save && [...current.current.trim()].length > 20) { setError(true); input.current?.focus(); return; }
+    closed.current = true; flushRef.current = null;
+    if (save) onSave(current.current);
+    onClose();
+  };
+  useLayoutEffect(() => {
+    const flush = () => finish(true); flushRef.current = flush;
+    return () => { if (flushRef.current === flush) flushRef.current = null; };
+  });
+  useLayoutEffect(() => { input.current?.focus(); input.current?.select(); }, []);
+  return <span className="comfy-inside-name-editor" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); finish(event.key === "Enter"); }
+    }}>
+    <input ref={input} aria-label={t('입력 노드 이름')} value={draft} aria-invalid={error || undefined}
+      onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+      onChange={event => { current.current = event.target.value; setDraft(event.target.value); setError(false); }} onBlur={() => finish(true)} />
+    {error && <small role="alert">{t('이름은 20자까지 쓸 수 있습니다')}</small>}
+  </span>;
+}
+
+export function ComfyInsideView({ sceneName, workflowName, content, metadata, currentMetadata = metadata, metadataStatus, metadataNotice, nodeMetadataNotice, candidates, params, paramExposed, paramValues, inputRoles, inputNodes, inputNodeOf, inputBindingVersion, cutLinks, onCutLinks, onRestoreCuts, onPlaceInput, onDeleteInputs, onRenameInput,
   drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
   cutLinks?: unknown;
   onCutLinks?: (keys: string[], roleKeys: string[]) => void;
   onRestoreCuts?: () => void;
   onPlaceInput?: (kind: "ref" | "text", position?: { x: number; y: number }) => void;
   onDeleteInputs?: (kinds: ("ref" | "text")[], nodeIds?: string[]) => void;
+  onRenameInput?: (nodeId: string, label: string) => void;
   fitEpoch?: number;
   insideLayout?: SceneComfyCfg["insideLayout"];
   layoutNotice?: string;
@@ -282,6 +314,17 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   const displayPromptKeys = useMemo(() => [...comfyPromptKeys(displayCfg, metadata)], [displayCfg, metadata]);
   const inputPositions = comfyDisplayInputNodes(displayCfg, Math.min(0, ...positioned.map(node => node.x)) - COMFY_INPUT_NODE.offsetX, metadata)
     .map(node => ({ ...node, x: node.x + (preview?.ids.includes(node.id) ? preview.dx : 0), y: node.y + (preview?.ids.includes(node.id) ? preview.dy : 0), w: COMFY_INPUT_NODE.width, h: COMFY_INPUT_NODE.height }));
+  const [renaming, setRenaming] = useState<{ id: string; content: string } | null>(null);
+  const renameLive = useRef({ content, readOnly, inputPositions, onRenameInput });
+  renameLive.current = { content, readOnly, inputPositions, onRenameInput };
+  const beginRename = (id: string) => {
+    if (readOnly || !onRenameInput) return;
+    flushRef.current?.(); resetTools(); finishDrag(false); setEditing(null);
+    setSelected(new Set([id])); setRenaming({ id, content });
+  };
+  useLayoutEffect(() => {
+    if (renaming && (readOnly || content !== renaming.content || !inputPositions.some(node => node.id === renaming.id))) setRenaming(null);
+  }, [readOnly, content, inputNodes, renaming]);
   function preferredInput(kind: "ref" | "text") {
     const chosen = inputPositions.filter(node => node.kind === kind && selected.has(node.id));
     return chosen.length === 1 ? chosen[0] : inputPositions.find(node => node.kind === kind);
@@ -464,6 +507,10 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
         return;
       }
       if (!event.ctrlKey && !event.metaKey && !event.altKey && backgroundBlockCount() <= 1) {
+        if (event.key === "F2" && !event.shiftKey && !event.repeat && selected.size === 1 && !readOnly) {
+          const node = inputPositions.find(node => selected.has(node.id));
+          if (node) { event.preventDefault(); event.stopPropagation(); beginRename(node.id); return; }
+        }
         if (key === "y" && !readOnly) {
           event.preventDefault(); event.stopPropagation();
           if (!graph.nodes.some(node => verified(`${node.id}|`))) { setNotice(needsCurrentInfo); return; }
@@ -746,13 +793,21 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
             {wiring?.hit && <div className={'comfy-inside-wire-pill' + (wiring.hit.reason ? ' rejected' : '')} role="status"
               style={{ left: wiring.x + 14, top: wiring.y + 12 }}>{wiring.hit.reason || t('{field} 에 이음').replace('{field}', () => wiring.hit!.label)}</div>}
             {inputPositions.map(node => {
+              const index = inputPositions.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id);
+              const name = comfyInputNodeName(node, index), named = typeof node.label === "string" && !!node.label.trim() && [...node.label.trim()].length <= 20;
               const fields = roleLinks.filter(link => link.inputNodeId === node.id).map(link => link.field);
               const full = fields.join(', '), parts = fields[0]?.split('.') ?? [];
               const first = parts.length > 2 ? parts.slice(-2).join(' · ') : fields[0];
               return <section key={node.id} data-input-node={node.kind} data-input-node-id={node.id} aria-label={node.kind === "ref" ? "Ref" : "Text"}
               aria-selected={selected.has(node.id)} className={`comfy-inside-node comfy-inside-input-node ${node.kind}${selected.has(node.id) ? " selected" : ""}`}
               style={{ left: node.x, top: node.y, width: node.w, height: node.h }}>
-              <header><b>{node.kind === "ref" ? "Ref" : "Text"}</b><span className="comfy-inside-input-number">{inputPositions.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id) + 1}</span></header>
+              <header>{renaming?.id === node.id && renaming.content === content && !readOnly ? <ComfyNameEditor key={`${content}|${node.id}`}
+                value={name} flushRef={editorFlushRef} onClose={() => { setRenaming(null); rootRef.current?.focus(); }} onSave={label => {
+                  const live = renameLive.current;
+                  if (!live.readOnly && live.content === renaming.content && live.inputPositions.some(item => item.id === node.id)) live.onRenameInput?.(node.id, label);
+                }} /> : <b className="comfy-inside-input-name" title={name} onDoubleClick={event => { event.stopPropagation(); beginRename(node.id); }}>{name}</b>}
+                {named && <small className="comfy-inside-input-kind">{node.kind === "ref" ? "Ref" : "Text"}</small>}
+                <span className="comfy-inside-input-number">{index + 1}</span></header>
               <div className="comfy-inside-input-target" title={full || t('이은 칸 없음')}>{first ? `→ ${fields.length > 1 ? t('{field} 외 {count}').replace('{field}', () => first).replace('{count}', () => String(fields.length - 1)) : first}` : t('이은 칸 없음')}</div>
               <div className="comfy-inside-row"><span>{node.kind === "ref" ? "MEDIA" : "TEXT"}</span>
                 <button data-input-output aria-label={`${node.kind === "ref" ? "Ref MEDIA" : "Text TEXT"} 출력`} className="comfy-inside-dot" /></div>

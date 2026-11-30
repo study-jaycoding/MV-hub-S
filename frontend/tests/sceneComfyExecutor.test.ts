@@ -960,3 +960,35 @@ it("v3도 run 버전 1·실제 글 칸을 보내고 연결된 칸을 editedKeys�
   expect(args[1]).toMatchObject({ "7|model.prompt": "first linked", "8|text": "second linked" });
   expect(args[6]?.editedKeys).not.toContain("7|model.prompt");
 });
+
+
+it.each([false, true])("rename r8 execution body/currentness and in-flight results survive labels (batch seed=%s)", async varySeed => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const { applyComfyResolution } = await import("../src/features/canvas/comfyCommands");
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = namedV3Fixture(), cfg = f.card.comfyCfg!, snapshot = { ...structuredClone(cfg), content: cfg.content!, paramValues: { ...cfg.paramValues } };
+  let scene: Scene = { id: "rename-execution", name: "rename", created_at: 0, cards: f.cards, edges: f.edges };
+  const fp = comfySceneFingerprints(scene, f.card.id)!;
+  scene.comfyCardRuns = { [f.card.id]: { groupId: "g", groupSeq: 1 } };
+  scene.comfyRuns = [{ version: 1, attemptId: "a", runGroupId: "g", groupSeq: 1, copyIndex: 0, cardId: f.card.id, originHubId: "h", originDeviceId: "d", localState: "submitted", ...fp, configSnapshot: snapshot } as never];
+  let rename = false;
+  const fetchMedia = vi.fn(async () => {
+    if (rename) { scene = { ...scene, cards: scene.cards.map(card => card.id === f.card.id ? { ...card, comfyCfg: { ...card.comfyCfg, inputNodes: card.comfyCfg!.inputNodes!.map(node => ({ ...node, label: "新しい名前" })) } } : card) }; }
+    return new Blob(["fake"]);
+  });
+  const run = vi.fn(async () => ({ outputs: [{ kind: "text" as const, text: "ok" }], prompt_id: "fake" }));
+  const execute = () => executeSceneComfy({ cardId: f.card.id, cards: scene.cards, getLiveCards: () => scene.cards, edges: f.edges, getLiveEdges: () => f.edges, genData: {}, refParents: {}, varySeed, configSnapshot: snapshot },
+    { fetchMedia, run, randomizeContent: content => content, randomizeParams: params => params });
+  expect((await execute()).superseded).toBe(false); rename = true;
+  expect((await execute()).superseded).toBe(false);
+  const calls = run.mock.calls as unknown as Parameters<typeof comfyApi.run>[];
+  expect(calls[1].slice(0, 6)).toEqual(calls[0].slice(0, 6));
+  // isCurrent는 요청 본문이 아니라 실행마다 새로 만드는 함수다.
+  expect({ ...calls[1][6], isCurrent: undefined }).toEqual({ ...calls[0][6], isCurrent: undefined });
+  expect(calls[1][6]?.isCurrent?.()).toBe(true); expect(isSceneComfyConfigCurrent(scene.cards, f.card.id, snapshot)).toBe(true);
+  expect(comfySceneFingerprints(scene, f.card.id)).toEqual(fp); expect(snapshot.inputNodes![0].label).toBe("같은 이름");
+  expect((scene.comfyRuns![0] as unknown as { configSnapshot: typeof snapshot }).configSnapshot.inputNodes).toEqual(cfg.inputNodes);
+  const result = applyComfyResolution(scene, { attempt_id: "a", result_revision: 1, origin: { hub_id: "h", device_id: "d" }, state: "saved",
+    outputs: [{ output_key: "text:0", kind: "text", text: "completed", state: "text" }] } as never);
+  expect(result.receipt?.disposition).toBe("attached"); expect(result.scene.cards[0].comfyCfg!.outputs![0].text).toBe("completed");
+  expect(result.scene.cards[0].comfyCfg!.inputNodes![0].label).toBe("新しい名前");
+});
