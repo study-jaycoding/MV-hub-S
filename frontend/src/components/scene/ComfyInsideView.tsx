@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes, comfyInputNodeName, comfyPromptKeys } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes, comfyInputNodeName, comfyInputNodeNamed, comfyPromptKeys } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from "react";
 import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from "../../lib/keyGate";
 import { ownEntry } from "../../lib/ownEntry";
@@ -315,16 +315,21 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   const inputPositions = comfyDisplayInputNodes(displayCfg, Math.min(0, ...positioned.map(node => node.x)) - COMFY_INPUT_NODE.offsetX, metadata)
     .map(node => ({ ...node, x: node.x + (preview?.ids.includes(node.id) ? preview.dx : 0), y: node.y + (preview?.ids.includes(node.id) ? preview.dy : 0), w: COMFY_INPUT_NODE.width, h: COMFY_INPUT_NODE.height }));
   const [renaming, setRenaming] = useState<{ id: string; content: string } | null>(null);
+  // pointer capture가 click·dblclick을 viewport로 보내므로 원래 누른 이름 두 개를 기억한다.
+  const namePress = useRef<{ id: string; x: number; y: number; pointerId: number; moved: boolean; blocked: boolean;
+    previous?: { id: string; moved: boolean; blocked: boolean } } | null>(null);
   const renameLive = useRef({ content, readOnly, inputPositions, onRenameInput });
   renameLive.current = { content, readOnly, inputPositions, onRenameInput };
   const beginRename = (id: string) => {
     if (readOnly || !onRenameInput) return;
+    namePress.current = null;
     flushRef.current?.(); resetTools(); finishDrag(false); setEditing(null);
     setSelected(new Set([id])); setRenaming({ id, content });
   };
   useLayoutEffect(() => {
     if (renaming && (readOnly || content !== renaming.content || !inputPositions.some(node => node.id === renaming.id))) setRenaming(null);
   }, [readOnly, content, inputNodes, renaming]);
+  useLayoutEffect(() => { namePress.current = null; }, [content, readOnly]);
   function preferredInput(kind: "ref" | "text") {
     const chosen = inputPositions.filter(node => node.kind === kind && selected.has(node.id));
     return chosen.length === 1 ? chosen[0] : inputPositions.find(node => node.kind === kind);
@@ -641,11 +646,25 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
       </div>}
       {notice && <p className="comfy-inside-notice" role="status">{notice}</p>}
       <div className={"comfy-inside-viewport" + (cutHeld ? " cutting" : "")} ref={viewportRef} tabIndex={-1}
+        onDoubleClick={event => {
+          event.stopPropagation();
+          const direct = (event.target as Element).closest(".comfy-inside-input-name")?.closest<HTMLElement>("[data-input-node-id]")?.dataset.inputNodeId;
+          const press = namePress.current, id = direct ?? press?.id;
+          if (!id || renaming || readOnly || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || selected.size > 1) return;
+          if (press && (press.id !== id || press.blocked || press.moved || (press.previous && (press.previous.id !== id || press.previous.blocked || press.previous.moved)))) return;
+          if (!direct && !press?.previous) return;
+          beginRename(id);
+        }}
         onPointerDown={(event) => {
           if (event.button !== 0 && event.button !== 1) return;
           // 캔버스처럼(Jay 11-27): 가운데 = 화면 이동(노드 위에서도 — 1C 독립 리뷰 지적 6) · 왼쪽 + 노드 몸통 = 고르기·끌기 ·
           //  왼쪽 + 빈 곳 = 범위 선택. 단추·값 칸·글 칸 위의 왼쪽 누름은 그것의 동작.
           const el = event.target as Element;
+          const nameId = el.closest(".comfy-inside-input-name")?.closest<HTMLElement>("[data-input-node-id]")?.dataset.inputNodeId;
+          const previous = namePress.current;
+          namePress.current = nameId ? { id: nameId, x: event.clientX, y: event.clientY, pointerId: event.pointerId, moved: false,
+            blocked: event.button !== 0 || readOnly || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || selected.size > 1,
+            previous: previous ? { id: previous.id, moved: previous.moved || Math.hypot(event.clientX - previous.x, event.clientY - previous.y) >= 4, blocked: previous.blocked } : undefined } : null;
           pointer.current.x = event.clientX; pointer.current.y = event.clientY;
           if (cutActive.current && event.button === 0 && !readOnly && !el.closest("input, select, textarea")) {
             event.preventDefault(); event.stopPropagation(); finishDrag(false);
@@ -690,6 +709,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
           drag.current = { ...start, box: { sx: event.clientX - rect.left, sy: event.clientY - rect.top, base: add ? new Set(selected) : new Set() } };
         }}
         onPointerMove={(event) => {
+          if (namePress.current?.pointerId === event.pointerId && Math.hypot(event.clientX - namePress.current.x, event.clientY - namePress.current.y) >= 4) namePress.current.moved = true;
           pointer.current.x = event.clientX; pointer.current.y = event.clientY;
           if (cut.current?.id === event.pointerId) { sampleCut(event.clientX, event.clientY); return; }
           if (wiring?.id === event.pointerId) { setWiring(wirePoint(wiring, event.clientX, event.clientY, event.target)); return; }
@@ -711,6 +731,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
           }
         }}
         onPointerUp={(event) => {
+          if (namePress.current?.pointerId === event.pointerId && Math.hypot(event.clientX - namePress.current.x, event.clientY - namePress.current.y) >= 4) namePress.current.moved = true;
           if (cut.current?.id === event.pointerId) {
             sampleCut(event.clientX, event.clientY);
             const active = cut.current, allowed = comfyCuttableKeys({ content, cutLinks, paramValues }, currentMetadata);
@@ -749,7 +770,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
           }
           finishDrag(true);
         }}
-        onPointerCancel={(event) => { resetTools(); if (drag.current?.id === event.pointerId) finishDrag(false); }}
+        onPointerCancel={(event) => { namePress.current = null; resetTools(); if (drag.current?.id === event.pointerId) finishDrag(false); }}
         onLostPointerCapture={(event) => { if (cut.current?.id === event.pointerId || wiring?.id === event.pointerId) resetTools(); if (drag.current?.id === event.pointerId) finishDrag(false); }}>
         {cutHeld && <div className="scene-cut-hint">✂ 연결 자르기 — 드래그로 선을 지나가고 손을 떼면 끊깁니다</div>}
         {menu && <><div className="scene-nodepick-backdrop" onPointerDown={event => { event.stopPropagation(); closeMenu(); }} />
@@ -794,7 +815,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
               style={{ left: wiring.x + 14, top: wiring.y + 12 }}>{wiring.hit.reason || t('{field} 에 이음').replace('{field}', () => wiring.hit!.label)}</div>}
             {inputPositions.map(node => {
               const index = inputPositions.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id);
-              const name = comfyInputNodeName(node, index), named = typeof node.label === "string" && !!node.label.trim() && [...node.label.trim()].length <= 20;
+              const name = comfyInputNodeName(node, index), named = comfyInputNodeNamed(node);
               const fields = roleLinks.filter(link => link.inputNodeId === node.id).map(link => link.field);
               const full = fields.join(', '), parts = fields[0]?.split('.') ?? [];
               const first = parts.length > 2 ? parts.slice(-2).join(' · ') : fields[0];
@@ -805,7 +826,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
                 value={name} flushRef={editorFlushRef} onClose={() => { setRenaming(null); rootRef.current?.focus(); }} onSave={label => {
                   const live = renameLive.current;
                   if (!live.readOnly && live.content === renaming.content && live.inputPositions.some(item => item.id === node.id)) live.onRenameInput?.(node.id, label);
-                }} /> : <b className="comfy-inside-input-name" title={name} onDoubleClick={event => { event.stopPropagation(); beginRename(node.id); }}>{name}</b>}
+                }} /> : <b className="comfy-inside-input-name" title={name}>{name}</b>}
                 {named && <small className="comfy-inside-input-kind">{node.kind === "ref" ? "Ref" : "Text"}</small>}
                 <span className="comfy-inside-input-number">{index + 1}</span></header>
               <div className="comfy-inside-input-target" title={full || t('이은 칸 없음')}>{first ? `→ ${fields.length > 1 ? t('{field} 외 {count}').replace('{field}', () => first).replace('{count}', () => String(fields.length - 1)) : first}` : t('이은 칸 없음')}</div>

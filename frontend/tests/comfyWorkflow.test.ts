@@ -411,3 +411,9 @@ it("rename r1 reads trim and 20 code points, ignores malformed labels without mu
   expect(comfyInputNodeName({ kind: "text", label: "  같은 이름  " }, 2)).toBe("같은 이름");
   cfg.inputNodes = cfg.inputNodes!.map(node => ({ ...node, label: "다른 이름" })); expect(comfyInputNodeIdentity(cfg)).toEqual(before);
 });
+
+it("rename review 12 one label predicate handles valid and malformed names", async () => {
+  const { comfyInputNodeNamed } = await import("../src/lib/comfyWorkflow");
+  for (const label of [undefined, null, 42, "", "  ", "x".repeat(21)]) expect(comfyInputNodeNamed({ label } as { label?: string })).toBe(false);
+  for (const label of ["Ref 1", "  이름  ", "😀".repeat(20)]) expect(comfyInputNodeNamed({ label })).toBe(true);
+});

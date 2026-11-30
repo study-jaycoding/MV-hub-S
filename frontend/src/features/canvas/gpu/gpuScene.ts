@@ -379,6 +379,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     }
     if (!isHead && card.kind === "comfy" && comfyRoleBindings(card.comfyCfg)) {
       for (const port of comfyInputPorts(card.comfyCfg)) {
+        if (!port.name) continue;
         const label = pillQuad(`comfy-port:${card.id}:${port.key}`, port.name!, 0, 0,
           { size: 11, weight: 400, padX: 0, padY: 0, radius: 0, bg: "transparent", fg: port.named ? "#f3f4f6" : "#8b909c", maxWidth: 118 });
         label.x = card.x - (input.portGap ?? 24) - 16 - label.w;

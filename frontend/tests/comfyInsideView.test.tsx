@@ -2472,3 +2472,102 @@ it("rename r6 dragging uses actual selected point or unique body target, clears 
   act(() => { window.dispatchEvent(new Event('blur')); }); expect(view.container.querySelector('.scene-comfy-wire-name')).toBeNull(); expect(view.container.querySelector('.scene-edge.temp')).toBeNull();
   delete (document as unknown as Record<string, unknown>).elementFromPoint;
 });
+
+
+async function renameReviewInside(readOnly = false) {
+  capturePointers();
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView"); const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const f = namedV3Fixture(), rename = vi.fn();
+  act(() => view.root.render(<ComfyInsideView sceneName="review" workflowName="review" {...f.card.comfyCfg!} content={f.content} metadata={f.metadata}
+    readOnly={readOnly} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onRenameInput={rename} onMoveNodes={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  return { rename, name: (id = "r1") => inside()!.querySelector(`[data-input-node-id="${id}"] .comfy-inside-input-name`)!,
+    viewport: inside()!.querySelector('.comfy-inside-viewport')!, editor: () => inside()!.querySelector<HTMLInputElement>('input[aria-label="입력 노드 이름"]') };
+}
+
+it.each(["captured", "direct"])("rename review 2 original pointer sequence opens exactly one editor when dblclick is %s", async route => {
+  const state = await renameReviewInside();
+  for (let i = 0; i < 2; i++) {
+    pointer(state.name(), 'pointerdown', 10, 10); pointer(state.viewport, 'pointerup', 10, 10);
+    act(() => { state.viewport.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  }
+  act(() => { (route === 'captured' ? state.viewport : state.name()).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+  expect(inside()!.querySelectorAll('.comfy-inside-name-editor')).toHaveLength(1);
+  inputValue(state.editor()!, '한 번'); key('Enter', {}, state.editor()!); expect(state.rename).toHaveBeenCalledExactlyOnceWith('r1', '한 번');
+});
+
+it.each(["first-drag", "second-drag", "between", "different-node", "shift", "ctrl", "meta", "alt", "multiple", "readonly"])("rename review 2 captured double-click refuses %s", async reason => {
+  const state = await renameReviewInside(reason === 'readonly');
+  if (reason === 'multiple') key('a', { ctrlKey: true });
+  const modifiers = { shiftKey: reason === 'shift', ctrlKey: reason === 'ctrl', metaKey: reason === 'meta', altKey: reason === 'alt' };
+  const down = (node: Element, x: number) => act(() => { node.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }),
+    { pointerId: 17, button: 0, clientX: x, clientY: 10, ...modifiers })); });
+  down(state.name(), 10);
+  if (reason === 'first-drag') pointer(state.viewport, 'pointermove', 14, 10);
+  pointer(state.viewport, 'pointerup', reason === 'first-drag' ? 14 : 10, 10);
+  down(state.name(reason === 'different-node' ? 'r2' : 'r1'), reason === 'between' ? 14 : 10);
+  if (reason === 'second-drag') pointer(state.viewport, 'pointermove', 14, 10);
+  pointer(state.viewport, 'pointerup', reason === 'second-drag' || reason === 'between' ? 14 : 10, 10);
+  act(() => { state.viewport.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, ...modifiers })); });
+  expect(state.editor()).toBeNull(); expect(state.rename).not.toHaveBeenCalled();
+});
+
+it("rename review 1 CSS name variables resolve from ancestors or fallbacks and include border offset", () => {
+  const css = ['base', 'scene'].map(name => readFileSync(new NodeURL(`../src/styles/${name}.css`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')).join('\n');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const inherited = new Set(rules.filter(([, selector]) => selector.split(',').some(part => [':root', 'html', 'body', '.scene-card', '.scene-board'].includes(part.trim())))
+    .flatMap(([, , body]) => [...body.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1])));
+  const names = rules.filter(([, selector]) => /scene-comfy-input-name/.test(selector)); expect(names.length).toBeGreaterThan(0);
+  for (const [, selector, body] of names) for (const [, variable, fallback] of body.matchAll(/var\((--[\w-]+)(?:,\s*([^)]*))?\)/g))
+    expect(!!fallback?.trim() || inherited.has(variable), `${selector.trim()}: ${variable}`).toBe(true);
+  const gap = css.match(/--port-gap:\s*(\d+)px/)![1], name = rules.find(([, selector]) => selector.trim() === '.scene-comfy-input-name')![2];
+  expect(name).toContain(`right: calc(100% + var(--port-gap, ${gap}px) + 16px + var(--bw, 0px))`);
+  expect(rules.some(([, selector, body]) => selector.trim() === '.scene-board[data-lod-low] .scene-comfy-wire-name' && /display:\s*none/.test(body))).toBe(true);
+});
+
+it("rename review 3 measures overflow once per changed name, never for card movement", async () => {
+  const measures = vi.fn();
+  vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function(this: HTMLElement) {
+    if (!this.classList.contains('scene-comfy-input-name')) return 0;
+    measures(this.textContent); return this.textContent!.includes('😀') || this.textContent!.startsWith('넘침') ? 140 : 110;
+  });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function(this: HTMLElement) { return this.classList.contains('scene-comfy-input-name') ? 118 : 0; });
+  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture(), scene: Scene = { ...initial, cards: f.cards, edges: f.edges };
+  await mount(scene); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
+  const names = () => [...view.container.querySelectorAll<HTMLElement>('.scene-comfy-input-name')];
+  expect(names().map(node => node.hasAttribute('data-overflow'))).toEqual([false, false, false, true, false]); expect(measures).toHaveBeenCalledTimes(5);
+  const moved = { ...scene, cards: scene.cards.map(card => ({ ...card, x: card.x + 40 })) };
+  act(() => changeScene(moved)); await settle(); expect(measures).toHaveBeenCalledTimes(5);
+  const renamed = { ...moved, cards: moved.cards.map(card => card.id !== f.card.id ? card : { ...card, comfyCfg: { ...card.comfyCfg, inputNodes: card.comfyCfg!.inputNodes!.map(node => node.id === 'r1' ? { ...node, label: '넘침 이름' } : node) } }) };
+  act(() => changeScene(renamed)); await settle(); expect(measures).toHaveBeenCalledTimes(6); expect(names()[0].hasAttribute('data-overflow')).toBe(true);
+  act(() => changeScene(moved)); await settle(); expect(measures).toHaveBeenCalledTimes(7); expect(names()[0].hasAttribute('data-overflow')).toBe(false);
+  const css = readFileSync(new NodeURL('../src/styles/scene.css', import.meta.url), 'utf8');
+  expect(css).toContain('.scene-comfy-input-name[data-overflow]::after'); expect(css).not.toMatch(/\.scene-comfy-input-name::after/);
+});
+
+it("rename review 12 unique card-body target names the point actually connected", async () => {
+  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture();
+  f.card.comfyCfg!.inputNodes = f.card.comfyCfg!.inputNodes!.filter(node => node.kind !== 'ref' || node.id === 'r1');
+  delete f.card.comfyCfg!.inputRoles!['7|model.reference_videos']; delete f.card.comfyCfg!.inputNodeOf!['7|model.reference_videos'];
+  await mount({ ...initial, cards: f.cards, edges: [] }); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
+  const body = view.container.querySelector('.scene-card[data-id="dynamic"]')!;
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => body });
+  act(() => { view.container.querySelector('.scene-card[data-id="dynamic-ref"] .scene-port.out')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 5, clientY: 5 })); });
+  await act(async () => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1, clientX: 50, clientY: 50 })); await new Promise(done => requestAnimationFrame(done)); });
+  expect(view.container.querySelector('.scene-comfy-wire-name')!.textContent).toBe('같은 이름');
+  act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 50, clientY: 50 })); });
+  expect(screen.current!.snapshot().edges).toMatchObject([{ from: 'dynamic-ref', to: 'dynamic', comfyInput: '$ref|r1' }]);
+  delete (document as unknown as Record<string, unknown>).elementFromPoint;
+});
+
+it("rename review 8 incompatible source has no name pill and makes no connection", async () => {
+  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture();
+  const render: SceneCard = { id: 'render-source', kind: 'render', x: 0, y: 600 };
+  await mount({ ...initial, cards: [...f.cards, render], edges: [] }); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
+  const point = view.container.querySelector('.scene-card[data-id="dynamic"] .scene-port.in[data-comfy-input="$ref|r1"]')!;
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => point });
+  act(() => { view.container.querySelector('.scene-card[data-id="render-source"] .scene-port.out')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 5, clientY: 5 })); });
+  await act(async () => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, buttons: 1, clientX: 50, clientY: 50 })); await new Promise(done => requestAnimationFrame(done)); });
+  const pill = view.container.querySelector('.scene-comfy-wire-name'); expect(!pill || pill.classList.contains('rejected')).toBe(true);
+  act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 50, clientY: 50 })); }); expect(screen.current!.snapshot().edges).toEqual([]);
+  delete (document as unknown as Record<string, unknown>).elementFromPoint;
+});

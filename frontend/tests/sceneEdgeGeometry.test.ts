@@ -112,7 +112,10 @@ it.each([0, 1, 3])("C1 Prompt %i개: 점이 생성 카드처럼 카드 가운데
     build: {}, listKind: () => null, lines: [], dots: [], groups: [], linkedPorts: () => "", variantCount: () => 0,
     folderChip: () => undefined, refTypeLabel: () => "", portGap: 24 } as unknown as GpuSceneInput);
   expect(gpu.rects.filter(rect => rect.x + rect.w / 2 === 376).map(rect => rect.y + rect.h / 2)).toEqual(positions);
-  expect(gpu.quads.filter(quad => quad.id.startsWith("comfy-port:c:")).map(quad => quad.y + quad.h / 2)).toEqual(positions);
+  // 지적 10: 빈 자리 v2 점은 이름 없음(11-30)
+  const names = gpu.quads.filter(quad => quad.id.startsWith("comfy-port:c:"));
+  expect(names.map(quad => quad.y + quad.h / 2)).toEqual(positions.filter((_, index) => ports[index].name));
+  expect(names).toHaveLength(count === 0 ? 1 : count === 1 ? 2 : 4);
 });
 
 it("C1 API 교체로 무효인 선도 기하에 남고 붉은 점선 표시 상태를 가진다", () => {

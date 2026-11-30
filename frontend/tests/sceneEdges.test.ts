@@ -1289,3 +1289,13 @@ describe("collectListInputs 텍스트 상류 추적(#4)", () => {
     expect(() => collectListInputs("L", byId(cards), [e("T", "L"), e("L", "T")])).not.toThrow();
   });
 });
+
+it("rename review 10 v2 empty ports keep titles but only existing display nodes get names", async () => {
+  const { comfyInputPorts } = await import("../src/lib/sceneEdges"); const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
+  const cfg = { inputBindingVersion: 2, content: "{}", inputRoles: {} };
+  const ports = comfyInputPorts(cfg);
+  expect(ports.map(port => port.name)).toEqual([undefined, undefined, "SET"]);
+  expect(ports[0].title).toBe("Ref 1"); expect(ports[1].label).toBe("Prompt");
+  const placed = { ...cfg, insideLayout: { v: 1 as const, contentKey: comfyContentKey(cfg.content), source: "manual" as const, nodes: {}, inputs: { ref: { x: -300, y: 0 }, text: { x: -300, y: 112 } } } };
+  expect(comfyInputPorts(placed).map(port => port.name)).toEqual(["Ref 1", "Text 1", "SET"]);
+});

@@ -297,6 +297,7 @@ const renderRuns = vi.fn(async () => {});
 const claim = vi.fn(async () => {});
 const setGenData = vi.fn();
 const changed = vi.fn();
+const layoutErrors = vi.fn();
 const initial: SceneCard[] = [{ id: "other", kind: "generation", x: 0, y: 0, prompt: "before" },
   { id: "comfy", kind: "comfy", x: 0, y: 1, genId: "old", genIds: ["old"], comfyCfg: { content: "workflow", paramValues: { seed: 1 }, outputs: [] } }];
 const initialEdges: SceneEdge[] = [{ id: "comfy-other", from: "comfy", to: "other" }];
@@ -313,7 +314,7 @@ function Harness({ sceneId, chain = false, start, projectId, workspace, getScene
   sessionFrozen = useRef(false);
   session = useCanvasSession({ sceneId, initialSnapshot: { ...fixture.current, groups: [] },
     sceneIdRef, cardsRef, edgesRef, groupsRef, setCards, setEdges, setGroups,
-    frozenRef: sessionFrozen, editAllowed: () => canEdit, layerMoveRef: useRef(null), clearSelection: vi.fn(), onChange: changed });
+    frozenRef: sessionFrozen, editAllowed: () => canEdit, layerMoveRef: useRef(null), clearSelection: vi.fn(), onChange: changed, onComfyLayoutError: layoutErrors });
   readCards = () => cardsRef.current;
   liveCardsRef = cardsRef;
   const commitDocument = session.commit;
@@ -1170,4 +1171,40 @@ it("rename r7 move/import/reset/P/delete Undo preserve names, different workflow
   act(() => { session.commit({ type: "deleteComfyInputNodes", cardId: f.card.id, expectedContent: f.content, kinds: ["ref"], nodeIds: ["r1"] }); });
   expect(readCards()[0].comfyCfg!.inputNodes!.some(node => node.id === "r1")).toBe(false); act(() => { session.undo(); }); expect(readCards()[0].comfyCfg).toEqual(beforeDelete);
   act(() => { session.commit({ type: "replaceComfyWorkflow", cardId: f.card.id, workflow: { content: "{}", name: "other", nodeCount: 0 } }); }); expect(readCards()[0].comfyCfg!.inputNodes).toEqual([]);
+});
+
+it.each(["metadata", "missing-node"])("rename review 7 reports unavailable legacy node information (%s) without writing", async reason => {
+  const { v3ImageRefsFixture } = await import("./comfyDynamicFixture"); const { invalidateComfyMetadata } = await import("../src/lib/comfyWorkflow");
+  const f = v3ImageRefsFixture(), cfg = f.card.comfyCfg!;
+  cfg.inputBindingVersion = 2; delete cfg.inputNodes; delete cfg.inputNodeOf;
+  if (reason === "metadata") invalidateComfyMetadata();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: f.cards, edges: [] }} />));
+  act(() => { expect(session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: reason === "metadata" ? "$ref" : "$text2", label: "새 이름" })).toBe(false); });
+  expect(layoutErrors).toHaveBeenCalledExactlyOnceWith("현재 노드 정보가 필요합니다"); expect(changed).not.toHaveBeenCalled(); expect(readCards()[0].comfyCfg).toEqual(cfg);
+});
+
+it.each(["r1", "t1"])("rename review 11 own default removes label with one save and one Undo (%s)", async nodeId => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture(), expected = structuredClone(f.card.comfyCfg);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  const command = { type: "renameComfyInputNode" as const, cardId: f.card.id, expectedContent: f.content, nodeId, label: nodeId === "r1" ? "  Ref 1  " : "  Text 1  " };
+  act(() => { expect(session.commit(command)).toBe(true); }); expect(changed).toHaveBeenCalledTimes(1);
+  expect(readCards()[0].comfyCfg!.inputNodes!.find(node => node.id === nodeId)).not.toHaveProperty("label");
+  act(() => { session.undo(); }); expect(readCards()[0].comfyCfg).toEqual(expected);
+  act(() => { session.redo(); }); changed.mockClear(); act(() => { expect(session.commit(command)).toBe(false); }); expect(changed).not.toHaveBeenCalled();
+});
+
+it("rename review 6 flushes a pending value before rename and gives each edit its own Undo", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  act(() => { session.commit({ type: "editComfyParam", cardId: f.card.id, key: "9|text", value: "pending" });
+    session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: "r1", label: "새 이름" }); });
+  act(() => { session.undo(); }); expect(readCards()[0].comfyCfg!.inputNodes![0].label).toBe("같은 이름"); expect(readCards()[0].comfyCfg!.paramValues!["9|text"]).toBe("pending");
+  act(() => { session.undo(); }); expect(readCards()[0].comfyCfg!.paramValues).toEqual(f.card.comfyCfg!.paramValues);
+});
+
+it("rename review 11 opening malformed default leaves the original label unchanged", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture(); f.card.comfyCfg!.inputNodes![0].label = 42 as unknown as string;
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  act(() => { expect(session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: "r1", label: "Ref 1" })).toBe(false); });
+  expect(changed).not.toHaveBeenCalled(); expect(readCards()[0].comfyCfg!.inputNodes![0].label).toBe(42);
 });

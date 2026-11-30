@@ -9,7 +9,7 @@ import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, co
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -40,6 +40,15 @@ import type { HistPass } from "./GenerationCard";
 
 // 안정 참조 no-op — HistoryBoardNode(memo) 무효화 방지(코덱스 P2). GenerationCard 와 동일 원칙.
 const NOOP = () => {};
+
+function ComfyInputName({ name, named, top, title }: { name: string; named?: boolean; top: string; title?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const element = ref.current!;
+    element.toggleAttribute("data-overflow", element.scrollWidth > element.clientWidth);
+  }, [name]);
+  return <span ref={ref} className={`scene-comfy-input-name${named ? " named" : ""}`} style={{ top }} title={title}>{name}</span>;
+}
 
 // 카드 입력 칩 아이콘(24 격자 선 그림) — 그림·글은 캔버스 노드 아이콘(SceneNodeIcon reference·text)과 같은 모양
 const CHIP_ICON = {
@@ -712,7 +721,7 @@ export function ComfyCard({
                 return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
                   <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} {comfyRoleBindings(cfg)
                     ? inputPorts.find(port => port.lane === "ref" && (cfg.inputBindingVersion !== 3 || port.key === `$ref|${cfg.inputNodeOf?.[row.roleKey]}`))?.name ?? "Ref 1"
-                    : parseComfyWorkflow(cfg?.content || "").nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
+                    : workflow.nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
                   <span title={shown}>{shown}</span>
                   <small className={"m-" + tone}>{comfyRoleBindings(cfg) ? "Multimodal" : row.mode}</small>
                 </div>;
@@ -798,9 +807,9 @@ export function ComfyCard({
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
         title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />
-        {comfyRoleBindings(cfg) && <span className={`scene-comfy-input-name${port.named ? " named" : ""}`}
-          style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
-          title={port.reason ? `${port.title ?? port.name} — ${port.reason}` : port.title ?? port.name}>{port.name}</span>}
+        {comfyRoleBindings(cfg) && port.name && <ComfyInputName name={port.name} named={port.named}
+          top={`calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)`}
+          title={port.reason ? `${port.title ?? port.name} — ${port.reason}` : port.title ?? port.name} />}
       </Fragment>) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
