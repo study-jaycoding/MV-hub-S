@@ -12,6 +12,8 @@ updated: 2026-11-30
 
 # CODE_MAP — 파일 단위 코드 지도
 
+ComfyUI 파일 왕복: `lib/comfyImportExport.ts`는 숫자 원문을 지키는 부가정보 검사·파일 이름·공개 Export를 담당한다. `lib/sceneComfyInputs.ts`의 실행 값 수집과 `routers/comfy.py`의 `POST /api/comfy/export` 값 보정을 재사용하며, `SceneComfyModal.tsx`의 이름 창을 안쪽 보기와 카드 메뉴가 함께 쓴다.
+
 - `backend/app/services/comfy_display_metadata.py`: 계정·대상별 불투명 범위의 표시용 노드 정의 기억·정제·원자적 합치기·32MiB 상한.
 - `backend/tests/test_comfy_display_metadata.py`: 표시 기억의 재시작·범위 분리·응답 역전·동시 합치기·비밀값 정제·DB 사본 제외 시험.
 - `frontend/src/lib/comfyDisplayMetadata.ts`: 씬 밖의 표시 캐시·이유별 노드 정보 문구·memory 출처만의 상태와 공통 툴팁·값을 바꾸지 않는 목록 표시(검사용 캐시와 분리, 나이 타이머 없음).
