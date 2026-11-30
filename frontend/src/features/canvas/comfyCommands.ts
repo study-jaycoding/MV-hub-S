@@ -82,8 +82,9 @@ export type CanvasComfyCommand =
   | { type: "restoreComfyLinks"; cardId: string; expectedContent: string }
   | { type: "cutComfyLinks"; cardId: string; expectedContent: string; keys: string[]; roleKeys?: string[] }
   | { type: "placeComfyInputNode"; cardId: string; expectedContent: string; kind: "ref" | "text"; position?: { x: number; y: number } }
+  | { type: "deleteComfyInputNodes"; cardId: string; expectedContent: string; kinds: ("ref" | "text")[] }
   | { type: "setComfyInputRole"; cardId: string; expectedContent: string; key: string; role?: ComfyInputRole | "option"; optionOnly?: true; param?: NonNullable<SceneComfyCfg["params"]>[number] }
-  | { type: "moveComfyInsideNodes"; cardId: string; expectedContent: string; positions: Record<string, { x: number; y: number }> }
+  | { type: "moveComfyInsideNodes"; cardId: string; expectedContent: string; positions: Record<string, { x: number; y: number }>; inputs?: ComfyInsideLayout['inputs'] }
   | { type: "importComfyLayout"; cardId: string; expectedContent: string; layout: ComfyInsideLayout }
   | { type: "resetComfyLayout"; cardId: string; expectedContent: string }
   | { type: "editComfyParam"; cardId: string; key: string; value?: string | number | boolean }
@@ -106,7 +107,7 @@ interface Context {
 }
 
 export function isCanvasComfyCommand(command: { type: string }): command is CanvasComfyCommand {
-  return ["restoreComfyLinks", "cutComfyLinks", "placeComfyInputNode", "setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
+  return ["restoreComfyLinks", "cutComfyLinks", "placeComfyInputNode", "deleteComfyInputNodes", "setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
     "showComfyRunning", "updateComfyRuntime", "recoverCardGeneration", "saveComfyOutputs"].includes(command.type);
 }
 
@@ -193,7 +194,8 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
             Object.defineProperty(nodes, id, { enumerable: true, configurable: true, writable: true,
               value: { ...ownEntry(nodes, id), x: position.x, y: position.y } });
           }
-          layout = cleanComfyInsideLayout({ ...(saved ?? { v: 1, source: "manual", contentKey }), nodes });
+          layout = cleanComfyInsideLayout({ ...(saved ?? { v: 1, source: "manual", contentKey }), nodes,
+            ...(command.inputs ? { inputs: { ...saved?.inputs, ...command.inputs } } : {}) });
         }
         if (!layout || layout.contentKey !== contentKey) return false;
         if (JSON.stringify(cleanComfyInsideLayout(cfg.insideLayout)) === JSON.stringify(layout)) return false;
@@ -302,6 +304,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
     case "restoreComfyLinks":
     case "cutComfyLinks":
     case "placeComfyInputNode":
+    case "deleteComfyInputNodes":
     case "setComfyInputRole": return false; // 세션에서 카드·선 원자 편집으로 처리한다.
     case "refreshComfyMetadata": {
       if (cfg.content !== command.expectedContent) return false;

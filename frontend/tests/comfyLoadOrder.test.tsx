@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Scene } from "../src/lib/scenes";
 import { configureOperationContext } from "../src/app/operationContext";
 import { setAuthToken } from "../src/lib/http";
+import type { ComfyParseResult } from '../src/lib/comfyApi';
 
 const mocks = vi.hoisted(() => ({ parse: vi.fn() }));
 vi.mock("../src/lib/comfyApi", async (orig) => {
@@ -19,7 +20,7 @@ vi.mock("../src/lib/comfyApi", async (orig) => {
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { SceneComfyModal } from "../src/components/scene/SceneComfyModal";
 
-type Parsed = { node_count: number; candidates: never[] };
+type Parsed = Pick<ComfyParseResult, 'node_count' | 'candidates'> & Partial<ComfyParseResult>;
 let host: HTMLDivElement;
 let root: Root;
 let parses: Array<{ resolve: (value: Parsed) => void; reject: (reason: Error) => void }>;
@@ -549,6 +550,34 @@ const layoutScene = (): Scene => ({ ...comfyScene(), cards: [
   { id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { name: "api", content: insideAPI, nodeCount: 1 } },
 ] });
 const lastCfg = (current: Awaited<ReturnType<typeof board>>) => current.saved.at(-1)?.find((item) => item.id === "comfy")?.comfyCfg;
+
+it.each(['cache', 'memory'] as const)('A6 card refresh and P notice use only the %s source, never age alone', async source => {
+  const { cacheComfyDisplayMetadata, comfyDisplayNoticeText, comfyDisplayNotice } = await import('../src/lib/comfyDisplayMetadata');
+  const metadata = { A: { input_types: {}, outputs: [], api_node: null } };
+  const parsed: Parsed = { node_count: 1, candidates: [], node_metadata: source === 'memory' ? {} : metadata,
+    metadata_status: { reason: 'team_key_unreachable', target: 'cloud' },
+    display_metadata: { scope: 'card', metadata, sources: { A: { source, checked_at: 1 } } } };
+  const current = await board(layoutScene());
+  act(() => cacheComfyDisplayMetadata(insideAPI, parsed));
+  await settle();
+  const refresh = host.querySelector<HTMLButtonElement>('.scene-comfynode-act.comfy-metadata-memory');
+  if (source === 'memory') {
+    expect(refresh).not.toBeNull();
+    expect(refresh!.title).toBe(comfyDisplayNoticeText(comfyDisplayNotice(insideAPI)));
+    expect(refresh!.getAttribute('aria-label')).toBe(refresh!.title);
+  } else {
+    expect(refresh).toBeNull();
+    expect(cardButton('현재 워크플로우 다시 읽기')).not.toBeNull();
+  }
+  expect(host.querySelector('.scene-comfynode-below small[role="status"]')).toBeNull();
+  expect(current.saved).toHaveLength(0);
+  act(() => root.render(<SceneComfyModal initial={layoutScene().cards[0].comfyCfg} onSave={() => {}} onClose={() => {}} />));
+  await settle();
+  parses[parses.length - 1].resolve(parsed); await settle();
+  const notice = host.querySelector('.scene-comfy-msg[role="status"]');
+  if (source === 'memory') expect(notice?.textContent).toContain('서버에 닿지 않음');
+  else expect(notice).toBeNull();
+});
 
 it("바깥 일반 저장 파일은 API를 그대로 두고 배치만 저장하며 API 없으면 안내한다", async () => {
   const flashes: string[] = [];

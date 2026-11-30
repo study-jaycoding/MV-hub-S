@@ -792,7 +792,7 @@ def _team_key_hint(settings: dict) -> str:
 
 
 def _raw_settings(*, fetch_team: bool = True) -> dict:
-    """내부용 — 실제 api_key 포함(실행에 사용). 팀 키 모드면 서버에서 받은 키(fetch_team=False 는 캐시 값만 — 부팅 복구·파싱)."""
+    """내부용 — 실제 api_key 포함. fetch_team=False 는 캐시 값만(부팅 복구·정보 보강)."""
     local_key = repo.get_setting(_K_API_KEY) or ""
     source = _key_source(local_key)
     settings = {
@@ -1000,9 +1000,26 @@ def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, forc
         if target is None:
             target = comfy_client.make_target(_raw_settings(fetch_team=False))
         full = comfy_client.get_object_info(target, use_cache=False) if force_refresh else comfy_client.get_object_info(target)
+        if not isinstance(full, dict):
+            raise comfy_client.ComfyError('노드 정보 모양 오류', cause_kind='body_shape')
         if observation is not None:
             observation['checked_at'] = comfy_client.object_info_checked_at(target, full)
-    except Exception:  # noqa: BLE001 — 서버 꺼짐·설정 미비 등: 선택지 없이(텍스트) 진행
+            observation['reason'] = 'invalid_response' if any(not isinstance(value, dict) for value in full.values()) else 'ok'
+    except Exception as error:  # noqa: BLE001 — 예외 내용·본문·대상은 응답과 로그에 남기지 않는다.
+        if observation is not None:
+            if isinstance(error, comfy_client.ComfyError):
+                if error.cause_kind in ('invalid_json', 'body_shape'):
+                    observation['reason'] = 'invalid_response'
+                elif error.status_code is not None:
+                    observation['reason'] = 'key_rejected' if error.status_code in (401, 403) else 'http_error'
+                elif error.cause_kind in ('transport', 'timeout', 'dns', 'connect_refused', 'tls_cert'):
+                    observation['reason'] = 'unreachable'
+                else:
+                    observation['reason'] = 'error'
+            elif isinstance(error, OSError):
+                observation['reason'] = 'unreachable'
+            else:
+                observation['reason'] = 'error'
         return {}
     combos: dict[str, dict] = {}
     for c in candidates:
@@ -1014,7 +1031,36 @@ def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, forc
         ch = combos[ct].get(c["field"])
         if ch:
             c["choices"] = ch
-    return comfy_workflow.extract_node_metadata(full, class_types)
+    metadata = comfy_workflow.extract_node_metadata(full, class_types)
+    if observation is not None and any(meta.get('incomplete') for meta in metadata.values()):
+        observation['reason'] = 'invalid_response'
+    return metadata
+
+
+def _metadata_status(settings: dict, observation: dict) -> dict:
+    cloud = settings.get('comfy_target') == 'cloud'
+    target = 'cloud' if cloud else 'local'
+    reason = observation.get('reason', 'error')
+    if cloud and not settings.get('comfy_api_key'):
+        state = (settings.get('team_key') or {}).get('state')
+        if settings.get('comfy_key_source') == 'team':
+            reason = 'team_key_' + state if state in ('unreachable', 'none', 'undecryptable', 'off') else 'error'
+        else:
+            reason = 'personal_key_missing'
+    elif reason == 'key_rejected':
+        reason = 'cloud_key_rejected' if cloud else 'local_error'
+    elif reason in ('unreachable', 'http_error'):
+        reason = target + ('_unreachable' if reason == 'unreachable' else '_error')
+    status = {'reason': reason, 'target': target}
+    if not cloud:
+        try:
+            url = urlsplit(settings.get('comfy_url') or '')
+            host, port = url.hostname, url.port
+            if url.scheme in ('http', 'https') and host and not any(char.isspace() for char in host):
+                status['address'] = (f'[{host}]' if ':' in host else host) + (f':{port}' if port is not None else '')
+        except ValueError:
+            pass
+    return status
 
 
 @router.post("/parse")
@@ -1026,12 +1072,19 @@ def parse(req: ParseReq):
         candidates = comfy_workflow.param_candidates(wf, exposed)
     except (json.JSONDecodeError, ValueError) as e:
         raise HTTPException(400, f"워크플로우 파싱 실패: {e}")
-    pin = active_account.capture_account_pin()
+    with active_account.transition_lock:
+        pin = active_account.capture_account_pin()
+        account_epoch = active_account.account_epoch()
     with active_account.pinned_account_scope(pin):
         path = get_db_path()
-        scope, target = None, None
+        scope, target, settings = None, None, {}
+        connection = None
         try:
             settings = _raw_settings(fetch_team=False)
+            if (settings.get('comfy_target') == 'cloud' and settings.get('comfy_key_source') == 'team'
+                    and (settings.get('team_key') or {}).get('state') not in _TEAM_KEY_USABLE):
+                connection = (shared_connection.base_url(), shared_connection.token())
+                settings = _raw_settings(fetch_team=True)
             target = comfy_client.make_target(settings)
             if not shared_connection.is_shared_team_server():
                 scope = comfy_display_metadata.scope_key(path, pin, settings, target, hub_id())
@@ -1041,6 +1094,9 @@ def parse(req: ParseReq):
         observation = {}
         metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()}, target=target,
                                    force_refresh=req.force_refresh, observation=observation)
+        if (account_epoch != active_account.account_epoch()
+                or connection is not None and connection != (shared_connection.base_url(), shared_connection.token())):
+            raise HTTPException(409, '노드 정보 대상이 변경되었습니다 — 다시 받아 주세요')
         if scope:
             try:
                 latest_settings = _raw_settings(fetch_team=False)
@@ -1080,6 +1136,7 @@ def parse(req: ParseReq):
                 display_bytes += size
     return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"],
             "node_metadata": metadata, 'metadata_checked_at': checked_at,
+            'metadata_status': _metadata_status(settings, observation),
             'display_metadata': {'scope': scope or '', 'metadata': display, 'sources': sources}}
 
 

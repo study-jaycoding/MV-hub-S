@@ -4,7 +4,7 @@
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
 import { comfyApi } from '../../../lib/comfyApi';
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayChoices, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayChoices, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
@@ -238,6 +238,7 @@ export function ComfyCard({
     actions.requestFit(card.id);
   }, [fitKey, card.id, actions]);
   const displayChoices = comfyDisplayChoices(cfg?.content ?? '', cfg?.paramValues);
+  const metadataNotice = comfyDisplayNoticeText(comfyDisplayNotice(cfg?.content ?? ''));
   const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key))
     .map(param => ({ ...param, choices: displayChoices.get(param.key) ?? param.choices }));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
@@ -421,8 +422,9 @@ export function ComfyCard({
                   </button>
                 )}
                 <button
-                  className="scene-comfynode-act"
-                  title={loadingWorkflow ? "워크플로 읽는 중" : "현재 워크플로우 다시 읽기\n노드 수 갱신·상태 초기화"}
+                  className={"scene-comfynode-act" + (metadataNotice ? " comfy-metadata-memory" : "")}
+                  title={metadataNotice || (loadingWorkflow ? "워크플로 읽는 중" : "현재 워크플로우 다시 읽기\n노드 수 갱신·상태 초기화")}
+                  aria-label={metadataNotice || undefined}
                   disabled={loadingWorkflow} // 응답 전의 다시 누름(28회차) — 같은 내용을 두 번 읽는다
                   onMouseDown={stop}
                   onClick={(e) => {
@@ -628,7 +630,6 @@ export function ComfyCard({
         // 카드 밑 묶음(Jay 11-27) — Generate 막대(생성카드처럼 제 크기, 선택 시) 밑에 파라미터 보기 창. 창 넓이 = 막대 넓이.
         //  고르지 않았는데 창이 열려 있으면 보이지 않는 막대(ghost)가 자리·넓이만 잡아, 고를 때 창이 밀리지 않는다.
         <div className="scene-comfynode-below">
-        {comfyDisplayNotice(cfg?.content ?? '') && <small role="status">{comfyDisplayNotice(cfg?.content ?? '')}</small>}
         <div className={"scene-cardgen-bar" + (sel ? "" : " ghost")} aria-hidden={sel ? undefined : true} onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="scene-cardgen-step"

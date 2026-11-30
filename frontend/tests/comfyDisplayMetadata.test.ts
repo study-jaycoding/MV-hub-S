@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { comfyApi, ensureComfyRunMetadata, type ComfyParseResult } from '../src/lib/comfyApi';
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice } from '../src/lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, comfyMetadataMessage } from '../src/lib/comfyDisplayMetadata';
 import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, publicComfyConfig, type ComfyMetadata } from '../src/lib/comfyWorkflow';
 import { comfyMultimodalCandidates } from '../src/lib/sceneEdges';
 import { dynamicFixture } from './comfyDynamicFixture';
@@ -12,6 +12,84 @@ const metadata: ComfyMetadata = { Node: { input_definitions: [{ field: 'sampling
 const parsed = (node_metadata: ComfyMetadata): ComfyParseResult => ({ node_metadata, node_count: 1, candidates: [],
   slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } });
 afterEach(() => { invalidateComfyMetadata(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it.each([1, null, Date.now() / 1000])('A6 cache age or missing observation alone never creates a notice (%s)', checked_at => {
+  const timer = vi.spyOn(globalThis, 'setTimeout');
+  cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'cache', checked_at } } } });
+  expect(comfyDisplayNotice(content)).toBeNull();
+  expect(timer.mock.calls.filter(([, delay]) => (delay ?? 0) > 0)).toEqual([]); // jsdom의 0ms storage 이벤트는 표시 타이머가 아니다.
+});
+
+it('A6 memory uses the oldest observation, a short reason and one tooltip formatter', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 10, 30, 20).getTime());
+  const checked_at = new Date(2026, 10, 29, 18, 40).getTime() / 1000;
+  cacheComfyDisplayMetadata(content, { metadata_status: { reason: 'team_key_unreachable', target: 'cloud' },
+    display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'memory', checked_at } } } });
+  const state = comfyDisplayNotice(content);
+  expect(state).toMatchObject({ checkedAt: checked_at, reason: { reason: 'team_key_unreachable' } });
+  const message = comfyDisplayNoticeText(state);
+  expect(message).toContain('11-29 18:40 에 받은 정보로 보여 줍니다');
+  expect(message).toContain('서버에 닿지 않음');
+  expect(message).toContain('↻ 를 누르면 다시 받습니다');
+  expect(comfyDisplayNoticeText(state, true)).toContain('다시 들어오면 다시 받습니다');
+  expect(comfyDisplayNoticeText({ checkedAt: null })).toBe('노드 정보를 새로 받지 못함 · 이전에 받은 정보로 보여 줍니다 · ↻ 를 누르면 다시 받습니다');
+});
+
+it.each(['cloud_error', 'cloud_unreachable', 'cloud_key_rejected', 'team_key_none', 'team_key_off', 'team_key_undecryptable', 'team_key_unreachable', 'personal_key_missing', 'invalid_response'] as const)('A3 %s never tells a Cloud user to turn on ComfyUI', reason => {
+  const message = comfyMetadataMessage({ reason, target: 'cloud' });
+  expect(message.short).not.toBe('');
+  expect(message.long).toContain('칸 종류·목록·선 색이 빠졌습니다');
+  expect(message.long).not.toContain('ComfyUI 를 켠');
+});
+
+it('A3 local address is optional as a whole parenthesized fragment; old hubs keep the fallback', () => {
+  expect(comfyMetadataMessage({ reason: 'local_unreachable', target: 'local' }).short).toBe('이 PC 의 ComfyUI 에 닿지 않음');
+  expect(comfyMetadataMessage({ reason: 'local_error', target: 'local', address: '[::1]:8188' }).long)
+    .toBe('이 PC 의 ComfyUI([::1]:8188)가 오류로 응답했습니다 — 칸 종류·목록·선 색이 빠졌습니다 · ComfyUI 화면에서 상태를 확인한 뒤 다시 들어오세요');
+  expect(comfyMetadataMessage({ reason: 'cloud_error', target: 'cloud' }).long)
+    .toBe('Comfy Cloud 가 오류로 응답했습니다 — 칸 종류·목록·선 색이 빠졌습니다 · 잠시 뒤 다시 들어오세요');
+  expect(comfyMetadataMessage({ reason: 'invalid_response', target: 'cloud' }).long)
+    .toBe('노드 정보 응답을 읽지 못했습니다 — 칸 종류·목록·선 색이 빠졌습니다 · 잠시 뒤 다시 들어오세요');
+  expect(comfyMetadataMessage().long).toContain('ComfyUI 를 켠 뒤');
+  expect(comfyMetadataMessage({ reason: 'error', target: 'cloud' })).toEqual(comfyMetadataMessage());
+});
+
+it('A6 rejected classes and a late callback cannot overwrite the accepted reason or scope', async () => {
+  cacheComfyDisplayMetadata(content, { node_metadata: metadata });
+  const replies: ((response: Response) => void)[] = [];
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => replies.push(resolve))));
+  const old = comfyApi.parse(content), fresh = comfyApi.parse(content, [], true);
+  const answer = (reason: 'team_key_none' | 'cloud_error', scope: string): ComfyParseResult => ({ ...parsed({}),
+    metadata_status: { reason, target: 'cloud' }, display_metadata: { scope, metadata, sources: { Node: { source: 'memory', checked_at: 123 } } } });
+  replies[1](new Response(JSON.stringify(answer('team_key_none', 'new')))); await fresh;
+  replies[0](new Response(JSON.stringify(answer('cloud_error', 'old'))));
+  cacheComfyDisplayMetadata(content, await old);
+  expect(comfyDisplayFor(content)?.scope).toBe('new');
+  expect(comfyDisplayNotice(content)?.reason?.reason).toBe('team_key_none');
+  const message = comfyDisplayNoticeText(comfyDisplayNotice(content));
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 409 })));
+  await expect(comfyApi.parse(content)).rejects.toThrow();
+  expect(comfyDisplayNoticeText(comfyDisplayNotice(content))).toBe(message);
+});
+
+it('A6 an aborted previous scope cannot replace the new target reason', async () => {
+  let reply!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { reply = resolve; })));
+  const pending = comfyApi.parse(content), rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  invalidateComfyMetadata();
+  cacheComfyDisplayMetadata(content, { metadata_status: { reason: 'local_unreachable', target: 'local', address: 'new.invalid:8188' },
+    display_metadata: { scope: 'new', metadata, sources: { Node: { source: 'memory', checked_at: null } } } });
+  reply(new Response(JSON.stringify({ ...parsed({}), metadata_status: { reason: 'team_key_none', target: 'cloud' } })));
+  await rejected;
+  expect(comfyDisplayNoticeText(comfyDisplayNotice(content))).toContain('new.invalid:8188');
+  expect(comfyDisplayNoticeText(comfyDisplayNotice(content))).not.toContain('팀 키');
+});
+
+it('A6 today uses HH:mm and unknown reasons add no fragment', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 10, 30, 20).getTime());
+  expect(comfyDisplayNoticeText({ checkedAt: new Date(2026, 10, 30, 18, 40).getTime() / 1000 }))
+    .toBe('노드 정보를 새로 받지 못함 · 18:40 에 받은 정보로 보여 줍니다 · ↻ 를 누르면 다시 받습니다');
+});
 
 it('H5 review reuses inspection metadata when display memory supplies no classes', () => {
   cacheComfyMetadata(content, metadata);
@@ -34,8 +112,8 @@ it('memory stays outside validation cache and scope changes hide it', () => {
   cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'memory', checked_at: 1234 } } } });
   expect(comfyDisplayFor(content)?.metadata).toEqual(metadata);
   expect(comfyMetadataFor(content)).toBeUndefined();
-  expect(comfyDisplayNotice(content)).toContain('이전 노드 정보');
-  expect(comfyDisplayNotice(content)).toContain('실행 전 다시 확인');
+  expect(comfyDisplayNoticeText(comfyDisplayNotice(content))).toContain('노드 정보를 새로 받지 못함');
+  expect(comfyDisplayNoticeText(comfyDisplayNotice(content))).toContain('↻ 를 누르면 다시 받습니다');
   invalidateComfyMetadata();
   expect(comfyDisplayFor(content)).toBeUndefined();
 });
@@ -146,13 +224,13 @@ it('H5 a failed refresh cannot erase the last observation clock before an older 
   expect(comfyDisplayFor(content)?.metadata.Node.outputs[0].name).toBe('picture');
 });
 
-it('a failed current query keeps display memory and expired cache is labelled previous', () => {
+it('a failed current query keeps the memory mark even when the last cache observation was old', () => {
   cacheComfyMetadata(content, metadata);
   expect(comfyMetadataFor(content)).toEqual(metadata); // H4 does not expire inspection evidence; only display age is labelled.
   cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'opaque', metadata, sources: { Node: { source: 'cache', checked_at: 1 } } } });
   cacheComfyDisplayMetadata(content, { node_metadata: { Node: { ...metadata.Node, incomplete: true } } });
   expect(comfyDisplayFor(content)?.metadata.Node.outputs[0].name).toBe('picture');
-  expect(comfyDisplayNotice(content)).toContain('이전 노드 정보');
+  expect(comfyDisplayNoticeText(comfyDisplayNotice(content))).toContain('노드 정보를 새로 받지 못함');
 });
 
 it('inspection roles and upload redaction survive 301 seconds without a refresh', () => {

@@ -144,7 +144,18 @@
 .comfy-inside-input-node.ref { --input-color: #6ea8ff; }
 .comfy-inside-input-node.text { --input-color: #b48cff; }
 .comfy-inside-input-node { border: 1px solid var(--input-color); }
-.comfy-inside-input-node > header { color: var(--input-color); }
-.comfy-inside-input-node .comfy-inside-row { justify-content: flex-end; padding: 7px 10px; color: var(--input-color); }
-.comfy-inside-input-node .comfy-inside-dot { position: absolute; right: -6px; margin: 0; background: var(--input-color); border-color: var(--input-color); cursor: crosshair; }
+.comfy-inside-input-node > header { height: var(--comfy-input-header); color: #fff; background: color-mix(in srgb, var(--input-color) 26%, #353535); border-radius: 8px 8px 0 0; }
+.comfy-inside-input-number { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 999px; background: #0006; color: var(--input-color); font-size: 10px; }
+.comfy-inside-input-target { margin: 8px 10px 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: clip; }
+.comfy-inside-input-node .comfy-inside-row { position: absolute; top: calc(var(--comfy-input-socket-y) - 10px); left: 0; right: 0; justify-content: flex-end; padding: 0 16px; color: var(--input-color); }
+.comfy-inside-input-node .comfy-inside-dot { position: absolute; right: -6px; top: 4px; margin: 0; background: var(--input-color); border-color: var(--input-color); cursor: crosshair; }
+.comfy-inside-dot:active { transform: none; }
+.comfy-metadata-dot { flex: none; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #fb923c; }
+.comfy-inside-input.wire-compatible .comfy-inside-dot { box-shadow: 0 0 0 2px #fff7; }
+.comfy-inside-input.wire-dimmed { opacity: .3; }
+.comfy-inside-input.wire-attached { outline: 1px solid #b48cff; border-radius: 5px; }
+.comfy-inside-input.wire-attached .comfy-inside-dot { box-shadow: 0 0 0 3px #fff, 0 0 10px 5px #b48cff; }
+.comfy-inside-input.wire-rejected { outline: 1px solid #f2777c; border-radius: 5px; }
+.comfy-inside-wire-pill { position: absolute; z-index: 6; pointer-events: none; white-space: nowrap; border-radius: 999px; padding: 3px 9px; background: #b48cff; color: #17131e; font-size: 11px; }
+.comfy-inside-wire-pill.rejected { background: #341b20; color: #ffacaf; border: 1px solid #f2777c; }
 .comfy-inside-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

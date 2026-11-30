@@ -25,6 +25,76 @@ import copy
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize('target,source,state,key,cause,code,expected', [
+    ('cloud', 'team', state, '', 'http_4xx', 401, 'team_key_' + state)
+    for state in ('unreachable', 'none', 'undecryptable', 'off')
+] + [
+    ('cloud', 'personal', None, '', 'http_4xx', 401, 'personal_key_missing'),
+    ('cloud', 'personal', None, 'PRIVATE_KEY', 'http_4xx', 401, 'cloud_key_rejected'),
+    ('cloud', 'personal', None, 'PRIVATE_KEY', 'http_4xx', 403, 'cloud_key_rejected'),
+    ('cloud', 'personal', None, 'PRIVATE_KEY', 'http_4xx', 402, 'cloud_error'),
+    ('cloud', 'personal', None, 'PRIVATE_KEY', 'http_4xx', 429, 'cloud_error'),
+    ('local', 'personal', None, '', 'http_5xx', 500, 'local_error'),
+    ('local', 'personal', None, '', 'http_4xx', 401, 'local_error'),
+    ('local', 'personal', None, '', 'transport', None, 'local_unreachable'),
+    ('cloud', 'personal', None, 'PRIVATE_KEY', 'timeout', None, 'cloud_unreachable'),
+    ('cloud', 'personal', None, 'PRIVATE_KEY', 'invalid_json', None, 'invalid_response'),
+    ('local', 'personal', None, '', 'body_shape', None, 'invalid_response'),
+    ('local', 'personal', None, '', 'scheme', None, 'error'),
+])
+def test_parse_metadata_status_is_safe_and_missing_key_beats_cloud_401(h, monkeypatch, caplog, target, source, state, key, cause, code, expected):
+    settings = {'comfy_target': target, 'comfy_key_source': source, 'comfy_api_key': key,
+                'team_key': {'state': state}, 'comfy_url': 'http://u:p@host.invalid:8188/PRIVATE_PATH'}
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kw: dict(settings))
+    error = comfy.comfy_client.ComfyError('PRIVATE_EXCEPTION PRIVATE_BODY PRIVATE_KEY', cause_kind=cause, status_code=code)
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', mock.Mock(side_effect=error))
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert result['metadata_status'] == {'reason': expected, 'target': target, **({'address': 'host.invalid:8188'} if target == 'local' else {})}
+    for forbidden in ('PRIVATE_EXCEPTION', 'PRIVATE_BODY', 'PRIVATE_KEY', 'PRIVATE_PATH', 'u:p@', 'settings'):
+        assert forbidden not in json.dumps(result) + caplog.text
+
+
+@pytest.mark.parametrize('url,address', [
+    ('http://u:p@h:1/x', 'h:1'), ('http://u:p@[::1]:8188/x', '[::1]:8188'),
+    ('http://[::1]/x', '[::1]'), ('https://HOST.invalid/path', 'host.invalid'),
+    ('http://h:bad/x', None), ('http://h:65536/x', None), ('http://[bad/x', None),
+    ('not-a-url', None), ('http://h:-1', None),
+])
+def test_parse_metadata_address_uses_only_parsed_host_and_valid_port(h, monkeypatch, url, address):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kw: {'comfy_target': 'local', 'comfy_url': url})
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', lambda *a, **kw: {})
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    status = result['metadata_status']
+    assert status['reason'] == 'ok'
+    assert status.get('address') == address
+    assert ('address' in status) == (address is not None)
+
+
+@pytest.mark.parametrize('info,expected', [
+    ({'Other': {'input': {}, 'output': []}}, 'ok'),
+    ({'Node': {'input': {}, 'output': []}}, 'ok'),
+    ([], 'invalid_response'), ({'Node': []}, 'invalid_response'),
+    ({'Node': [], 'Other': {'input': {}, 'output': []}}, 'invalid_response'),
+    ({'Node': {'input': {'required': {'field': ['UNKNOWN_COMPLEX', {'bad': {}}]}}}}, 'ok'),
+    ({'Node': {'input': {'required': {'field': 'bad'}}}, 'Other': {'input': {}, 'output': []}}, 'invalid_response'),
+])
+def test_parse_missing_classes_and_partial_or_invalid_metadata(h, monkeypatch, info, expected):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kw: {'comfy_target': 'local', 'comfy_url': 'http://shape.invalid'})
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', lambda *a, **kw: info)
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}},"2":{"class_type":"Other","inputs":{}}}'))
+    assert result['metadata_status']['reason'] == expected
+    if expected == 'invalid_response' and isinstance(info, dict) and 'Other' in info:
+        assert result['node_metadata']['Other']['incomplete'] is False
+        assert result['node_metadata'].get('Node', {}).get('incomplete', True) is True
+
+
+def test_parse_unexpected_exception_is_error_without_exception_text(h, monkeypatch, caplog):
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', mock.Mock(side_effect=RuntimeError('PRIVATE_EXCEPTION')))
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert result['metadata_status']['reason'] == 'error'
+    assert 'PRIVATE_EXCEPTION' not in json.dumps(result) + caplog.text
+
+
 @pytest.mark.parametrize("protocol", [None, "", "1", "3", "2.0", " 2"])
 def test_old_client_stops_before_run_start(h, monkeypatch, protocol):
     from fastapi import HTTPException

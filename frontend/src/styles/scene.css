@@ -2241,3 +2241,5 @@
 .canvas-restore-name { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .canvas-restore-name > small { color: var(--muted); font-size: 11px; }
 .canvas-restore-tag { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.scene-comfynode-act.comfy-metadata-memory { position: relative; color: #fb923c; border-color: #fb923c; }
+.scene-comfynode-act.comfy-metadata-memory::after { content: ''; position: absolute; top: -3px; right: -3px; width: 6px; height: 6px; border-radius: 50%; background: #fb923c; }

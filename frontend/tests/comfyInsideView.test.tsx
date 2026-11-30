@@ -148,7 +148,7 @@ it('H5 complete to incomplete to complete keeps outside count, inside assignment
     cacheComfyDisplayMetadata(f.content, { node_metadata: incomplete });
   });
   expect(displayed()).toEqual(before);
-  expect(inside()!.textContent).toContain('이전 노드 정보');
+  expect(inside()!.textContent).toContain('노드 정보를 새로 받지 못함');
   const count = parses.length;
   act(() => changeScene({ ...scene, cards: scene.cards.map(card => ({ ...card })), edges: scene.edges.map(edge => ({ ...edge })) }));
   await settle();
@@ -520,7 +520,7 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   await act(async () => { parses[3].reject(new Error("ComfyUI 꺼짐")); });
   expect(inside()?.querySelectorAll(".comfy-inside-node")).toHaveLength(2);
   expect(inside()?.textContent).toContain("새 내용"); // H4 h4-memory: 조회 실패는 마지막 완전한 출력 이름을 지우지 않는다.
-  expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain("이전 노드 정보");
+  expect(inside()?.querySelector(".comfy-inside-notice")).toBeNull(); // /parse 자체의 실패는 cache 출처를 memory로 바꾸지 않는다.
 });
 
 it('H4 elapsed display age does not disable current inside cuts', async () => {
@@ -1102,11 +1102,11 @@ it("2D Tab creates Ref/Text at the pointer; sockets reject original wires, suppo
   const { comfyContentKey } = await import("../src/lib/comfyWorkflow");
   const { setHubFeatures } = await import("../src/lib/hubFeatures");
   setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
-  const f = cutFixture(), placed = vi.fn(), role = vi.fn();
+  const f = cutFixture(), placed = vi.fn(), moved = vi.fn(), deleted = vi.fn(), role = vi.fn();
   act(() => view.root.render(<ComfyInsideView sceneName="keys" workflowName="keys" content={f.content} metadata={f.metadata}
     candidates={[]} inputBindingVersion={2} inputRoles={{ "7|model.reference_images": "multimodal" }}
     insideLayout={{ v: 1, source: "manual", contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -200, y: 10 } } }}
-    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onPlaceInput={placed} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onPlaceInput={placed} onMoveNodes={moved} onDeleteInputs={deleted} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   const viewport = inside()!.querySelector(".comfy-inside-viewport")!;
   pointer(viewport, "pointermove", 200, 150);
   act(() => (inside() as HTMLElement).focus()); key("Tab", {}, inside()!);
@@ -1126,9 +1126,10 @@ it("2D Tab creates Ref/Text at the pointer; sockets reject original wires, suppo
   expect(dot("7|model.prompt").hasAttribute("aria-haspopup")).toBe(false);
   const ref = inside()!.querySelector('[data-input-node="ref"]')!;
   pointer(ref, "pointerdown", 20, 20); pointer(viewport, "pointermove", 50, 60); pointer(viewport, "pointerup", 50, 60);
-  expect(placed).toHaveBeenLastCalledWith("ref", expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+  expect(moved).toHaveBeenCalledOnce();
+  expect(moved.mock.calls[0][1]).toEqual({ ref: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }) });
   act(() => (inside() as HTMLElement).focus()); key("Delete", {}, inside()!);
-  expect(placed).toHaveBeenLastCalledWith("ref");
+  expect(deleted).toHaveBeenCalledExactlyOnceWith(["ref"]);
   setHubFeatures([]);
 });
 
@@ -1366,6 +1367,199 @@ function press(target: Element, type: string, x: number, y: number, extra: { shi
   act(() => { target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
     { pointerId: 19, button: 0, clientX: x, clientY: y, shiftKey: !!extra.shiftKey, ctrlKey: false, metaKey: false })); });
 }
+
+it('A3 this entry waits for parse even when old display candidates already exist', async () => {
+  const { cacheComfyDisplayMetadata } = await import('../src/lib/comfyDisplayMetadata');
+  cacheComfyDisplayMetadata(content, { node_metadata: {}, candidates: [] });
+  await mount(); enter();
+  expect(inside()!.textContent).not.toContain('칸 종류·목록·선 색이 빠졌습니다');
+  await act(async () => parses[parses.length - 1].resolve({ ...result(''), node_metadata: {}, metadata_status: { reason: 'team_key_none', target: 'cloud' } }));
+  await settle();
+  expect(inside()!.textContent).toContain('서버에 팀 키가 없습니다');
+  expect(inside()!.textContent).not.toContain('ComfyUI 를 켠');
+});
+
+it('A6 remembered headers use a dot with the shared tooltip and cache age does not add text', async () => {
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { cacheComfyDisplayMetadata, comfyDisplayNotice, comfyDisplayNoticeText } = await import('../src/lib/comfyDisplayMetadata');
+  cacheComfyDisplayMetadata(content, { display_metadata: { scope: 'memory', metadata: result('picture').node_metadata!, sources: { Source: { source: 'memory', checked_at: null } } }, metadata_status: { reason: 'cloud_error', target: 'cloud' } });
+  act(() => view.root.render(<ComfyInsideView sceneName="memory" workflowName="memory" content={content} metadata={result('picture').node_metadata!}
+    nodeMetadataNotice={name => comfyDisplayNoticeText(comfyDisplayNotice(content, name), true)}
+    flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const dots = inside()!.querySelectorAll<HTMLElement>('.comfy-metadata-dot');
+  expect(dots).toHaveLength(1);
+  expect(dots[0].title).toContain('Comfy Cloud 오류 응답');
+  expect(dots[0].title).toContain('다시 들어오면 다시 받습니다');
+  expect(inside()!.textContent).not.toContain('이전 노드 정보');
+});
+
+it('A3 B summary keeps full titles, shortens deep field names and starts wires at the shared socket height', async () => {
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { comfyContentKey, COMFY_INPUT_NODE } = await import('../src/lib/comfyWorkflow');
+  const content = '{"1":{"class_type":"Words","inputs":{"model.reference_images.image_1":"a","model.prompt":"b"}}}';
+  act(() => view.root.render(<ComfyInsideView sceneName="shape" workflowName="shape" content={content} metadata={{}}
+    inputBindingVersion={2} inputRoles={{ '1|model.reference_images.image_1': 'prompt', '1|model.prompt': 'prompt' }}
+    insideLayout={{ v: 1, source: 'manual', contentKey: comfyContentKey(content), nodes: {}, inputs: { text: { x: -240, y: 112 } } }}
+    flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const summary = inside()!.querySelector<HTMLElement>('.comfy-inside-input-target')!;
+  expect(summary.textContent).toBe('→ reference_images · image_1 외 1');
+  expect(summary.title).toBe('model.reference_images.image_1, model.prompt');
+  expect(summary.textContent).not.toMatch(/[…]|\.\.\./);
+  const roleWire = inside()!.querySelector<SVGPathElement>('[data-cut-role]')!;
+  expect(roleWire.getAttribute('d')).toMatch(new RegExp(`^M${-240 + COMFY_INPUT_NODE.width},${112 + COMFY_INPUT_NODE.socketY} `));
+});
+
+it('A3 Ref/Text B geometry, range and modifier selection feed one mixed movement and one deletion', async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { COMFY_INPUT_NODE, comfyContentKey } = await import('../src/lib/comfyWorkflow');
+  const move = vi.fn(), remove = vi.fn();
+  const inputs = { ref: { x: -240, y: 0 }, text: { x: -240, y: 112 } };
+  act(() => view.root.render(<ComfyInsideView sceneName="mixed" workflowName="mixed" content={content} metadata={{}} candidates={[]}
+    insideLayout={{ v: 1, source: 'manual', contentKey: comfyContentKey(content), nodes: {}, inputs }}
+    flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onMoveNodes={move} onDeleteInputs={remove} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const viewport = inside()!.querySelector('.comfy-inside-viewport')!;
+  const ref = inside()!.querySelector<HTMLElement>('[data-input-node="ref"]')!;
+  const text = inside()!.querySelector<HTMLElement>('[data-input-node="text"]')!;
+  expect(ref.style.width).toBe(`${COMFY_INPUT_NODE.width}px`);
+  expect(ref.style.height).toBe(`${COMFY_INPUT_NODE.height}px`);
+  expect(ref.querySelector('.comfy-inside-input-number')!.textContent).toBe('1');
+  expect(ref.querySelector('.comfy-inside-input-target')!.textContent).toBe('이은 칸 없음');
+  press(viewport, 'pointerdown', -300, -20); press(viewport, 'pointerup', 1000, 1000);
+  expect([ref, text, nodeBox('1'), nodeBox('2')].every(node => node.getAttribute('aria-selected') === 'true')).toBe(true);
+  press(ref, 'pointerdown', 0, 0, { shiftKey: true });
+  expect(ref.getAttribute('aria-selected')).toBe('false');
+  expect(move).not.toHaveBeenCalled();
+  act(() => ref.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { button: 0, pointerId: 19, clientX: 0, clientY: 0, ctrlKey: true })));
+  expect(ref.getAttribute('aria-selected')).toBe('true');
+  key('a', { ctrlKey: true });
+  press(ref, 'pointerdown', 0, 0); press(viewport, 'pointermove', 60, 40); press(viewport, 'pointerup', 60, 40);
+  expect(move).toHaveBeenCalledOnce();
+  expect(Object.keys(move.mock.calls[0][0]).sort()).toEqual(['1', '2']);
+  expect(move.mock.calls[0][1]).toEqual({ ref: { x: -180, y: 40 }, text: { x: -180, y: 152 } });
+  key('Delete'); expect(remove).toHaveBeenCalledExactlyOnceWith(['ref', 'text']);
+});
+
+it.each(['Escape', 'pointercancel', 'readOnly'] as const)('A3 mixed dragging cancels as a whole on %s', async cancel => {
+  capturePointers();
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { comfyContentKey } = await import('../src/lib/comfyWorkflow');
+  const move = vi.fn(), metadata = {}, layout = { v: 1 as const, source: 'manual' as const, contentKey: comfyContentKey(content), nodes: {}, inputs: { ref: { x: -240, y: 0 } } };
+  const render = (readOnly = false) => act(() => view.root.render(<ComfyInsideView sceneName="cancel" workflowName="cancel" content={content} metadata={metadata}
+    readOnly={readOnly} insideLayout={layout} onMoveNodes={move} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render(); key('a', { ctrlKey: true });
+  const viewport = inside()!.querySelector('.comfy-inside-viewport')!, ref = inside()!.querySelector<HTMLElement>('[data-input-node="ref"]')!;
+  press(ref, 'pointerdown', 0, 0); press(viewport, 'pointermove', 60, 40);
+  expect(ref.style.left).toBe('-180px');
+  if (cancel === 'Escape') key('Escape');
+  else if (cancel === 'readOnly') render(true);
+  else press(viewport, 'pointercancel', 60, 40);
+  press(viewport, 'pointerup', 60, 40);
+  expect(move).not.toHaveBeenCalled(); expect(ref.style.left).toBe('-240px');
+});
+
+it.each(['ref', 'text'] as const)('A3 %s wiring previews compatible rows, rejects other rows and uses physical/logical keys', async kind => {
+  capturePointers();
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { dynamicFixture } = await import('./comfyDynamicFixture');
+  const { comfyContentKey } = await import('../src/lib/comfyWorkflow');
+  const { setHubFeatures } = await import('../src/lib/hubFeatures');
+  setHubFeatures(['comfy_input_binding_v1', 'comfy_dynamic_inputs_v1']);
+  const f = dynamicFixture(), role = vi.fn();
+  const layout = { v: 1 as const, source: 'manual' as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -240, y: 0 }, text: { x: -240, y: 112 } } };
+  const render = (values?: Record<string, string>) => act(() => view.root.render(<ComfyInsideView sceneName="wire" workflowName="wire" content={f.content}
+    metadata={f.metadata} candidates={[]} paramValues={values} inputBindingVersion={2} insideLayout={layout}
+    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render();
+  const viewport = inside()!.querySelector<HTMLElement>('.comfy-inside-viewport')!;
+  const rect = (left: number, top: number, width: number, height: number) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {} });
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 1200, 900));
+  const target = kind === 'ref' ? '7|model.reference_images.image_1' : '7|model.prompt';
+  const inputDot = inside()!.querySelector<HTMLButtonElement>(`[data-physical-key="${target}"]`)!;
+  vi.spyOn(inputDot, 'getBoundingClientRect').mockReturnValue(rect(500, 300, 10, 10));
+  let under: Element = inputDot.closest('.comfy-inside-input')!;
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: vi.fn(() => [under, viewport]) });
+  const output = inside()!.querySelector(`[data-input-node="${kind}"] [data-input-output]`)!;
+  pointer(output, 'pointerdown', 200, 100);
+  expect(inside()!.querySelectorAll('.wire-compatible').length).toBeGreaterThan(0);
+  expect(inside()!.querySelectorAll('.wire-dimmed').length).toBeGreaterThan(0);
+  pointer(viewport, 'pointermove', 505, 305);
+  expect(inputDot.closest('.comfy-inside-input')!.classList.contains('wire-attached')).toBe(true);
+  expect(inside()!.querySelector('.comfy-inside-wire-pill')!.textContent).toBe(`${target.split('|')[1]} 에 이음`);
+  pointer(viewport, 'pointerup', 505, 305);
+  expect(role).toHaveBeenCalledOnce();
+  expect(role.mock.calls[0][0]).toBe(kind === 'ref' ? '7|model.reference_images' : target);
+  expect(role.mock.calls[0][1]).toBe(kind === 'ref' ? 'multimodal' : 'prompt');
+  role.mockClear();
+  pointer(output, 'pointerdown', 200, 100);
+  under = row('7|model');
+  pointer(inputDot, 'pointermove', 505, 305); // 실제 판정이 있으면 이벤트 대상의 맞는 점보다 우선한다.
+  expect(inside()!.querySelector('.comfy-inside-wire-pill.rejected')).not.toBeNull();
+  pointer(inputDot, 'pointerup', 505, 305);
+  expect(role).not.toHaveBeenCalled();
+  pointer(output, 'pointerdown', 200, 100);
+  under = inputDot;
+  pointer(viewport, 'pointermove', 505, 305);
+  render({ '7|model': 'other' }); // 옵션이 달라지면 시작 때 만든 후보는 버린다.
+  expect(inside()!.querySelector('.comfy-inside-wire-pill')).toBeNull();
+  pointer(viewport, 'pointerup', 505, 305);
+  expect(role).not.toHaveBeenCalled();
+  setHubFeatures([]);
+});
+
+it.each(['missing', 'empty'] as const)('A3 wiring falls back only to a direct input dot when hit testing is %s', async hitTesting => {
+  capturePointers();
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { comfyContentKey } = await import('../src/lib/comfyWorkflow');
+  const content = '{"1":{"class_type":"Words","inputs":{"text":"a"}}}';
+  const metadata: ComfyMetadata = { Words: { input_types: { text: 'STRING' }, outputs: [], api_node: false } };
+  const role = vi.fn();
+  act(() => view.root.render(<ComfyInsideView sceneName="fallback" workflowName="fallback" content={content} metadata={metadata} candidates={[]}
+    insideLayout={{ v: 1, source: 'manual', contentKey: comfyContentKey(content), nodes: {}, inputs: { text: { x: -240, y: 0 } } }}
+    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  if (hitTesting === 'empty') Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: vi.fn(() => []) });
+  else delete (document as unknown as Record<string, unknown>).elementsFromPoint;
+  const output = inside()!.querySelector('[data-input-output]')!, input = dot('1|text');
+  const viewport = inside()!.querySelector('.comfy-inside-viewport')!;
+  pointer(output, 'pointerdown', 10, 10); pointer(viewport, 'pointerup', 60, 60);
+  expect(role).not.toHaveBeenCalled();
+  pointer(output, 'pointerdown', 10, 10); pointer(input, 'pointermove', 60, 60);
+  expect(inside()!.querySelector('.comfy-inside-wire-pill')!.textContent).toBe('text 에 이음');
+  pointer(input, 'pointerup', 60, 60);
+  expect(role).toHaveBeenCalledExactlyOnceWith('1|text', 'prompt', expect.objectContaining({ inputType: 'STRING' }));
+});
+
+it('A3 body wiring snaps to the nearest eligible row but never through overlays, outputs or collapsed nodes', async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { comfyContentKey } = await import('../src/lib/comfyWorkflow');
+  const content = '{"1":{"class_type":"Words","inputs":{"first":"a","second":"b"}}}';
+  const metadata: ComfyMetadata = { Words: { input_types: { first: 'STRING', second: 'STRING' }, outputs: [{ index: 0, name: 'out', type: 'STRING' }], api_node: false } };
+  const role = vi.fn();
+  const render = (collapsed = false) => act(() => view.root.render(<ComfyInsideView sceneName="body" workflowName="body" content={content} metadata={metadata} candidates={[]}
+    insideLayout={{ v: 1, source: 'manual', contentKey: comfyContentKey(content), nodes: { '1': { x: 0, y: 0, ...(collapsed ? { collapsed: true } : {}) } }, inputs: { text: { x: -240, y: 0 } } }}
+    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  render();
+  const viewport = inside()!.querySelector<HTMLElement>('.comfy-inside-viewport')!;
+  const rect = (top: number, height = 10) => ({ x: 0, y: top, left: 0, top, width: 1200, height, right: 1200, bottom: top + height, toJSON() {} });
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 900));
+  for (const [index, dot] of [...inside()!.querySelectorAll<HTMLButtonElement>('[data-input-key]')].entries())
+    vi.spyOn(dot, 'getBoundingClientRect').mockReturnValue(rect(100 + index * 100));
+  let under: Element = nodeBox('1').querySelector('header')!;
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: vi.fn(() => [under, viewport]) });
+  const output = inside()!.querySelector('[data-input-output]')!;
+  pointer(output, 'pointerdown', 20, 20); pointer(viewport, 'pointermove', 100, 198);
+  expect(inside()!.querySelector('.comfy-inside-wire-pill')!.textContent).toBe('second 에 이음');
+  pointer(viewport, 'pointerup', 100, 198);
+  expect(role.mock.calls[0][0]).toBe('1|second'); role.mockClear();
+  for (const excluded of [document.body, nodeBox('1').querySelector('.comfy-inside-output')!]) {
+    under = excluded; pointer(output, 'pointerdown', 20, 20); pointer(viewport, 'pointermove', 100, 198); pointer(viewport, 'pointerup', 100, 198);
+    expect(role).not.toHaveBeenCalled();
+  }
+  render(true); under = nodeBox('1').querySelector('header')!;
+  pointer(output, 'pointerdown', 20, 20); pointer(viewport, 'pointermove', 100, 198); pointer(viewport, 'pointerup', 100, 198);
+  expect(role).not.toHaveBeenCalled();
+});
 async function renderInside(props: { readOnly?: boolean; onMoveNodes?: (positions: Record<string, { x: number; y: number }>) => void } = {}) {
   capturePointers();
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");

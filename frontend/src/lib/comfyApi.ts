@@ -93,7 +93,16 @@ export interface ComfyParamCandidate {
   exposed: boolean;
 }
 
+export interface ComfyMetadataStatus {
+  reason: 'ok' | 'team_key_unreachable' | 'team_key_none' | 'team_key_undecryptable' | 'team_key_off'
+    | 'personal_key_missing' | 'cloud_key_rejected' | 'cloud_unreachable' | 'local_unreachable'
+    | 'cloud_error' | 'local_error' | 'invalid_response' | 'error';
+  target: 'cloud' | 'local';
+  address?: string;
+}
+
 export interface ComfyParseResult {
+  metadata_status?: ComfyMetadataStatus;
   node_metadata?: ComfyMetadata;
   metadata_checked_at?: number | null;
   display_metadata?: ComfyDisplayMetadata;

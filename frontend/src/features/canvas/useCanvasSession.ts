@@ -83,7 +83,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
-      if (command.type === "restoreComfyLinks" || command.type === "cutComfyLinks" || command.type === "placeComfyInputNode") {
+      if (command.type === "restoreComfyLinks" || command.type === "cutComfyLinks" || command.type === "placeComfyInputNode" || command.type === "deleteComfyInputNodes") {
         input.flushPending();
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
         if (!card?.comfyCfg || card.comfyCfg.content !== command.expectedContent) return false;
@@ -101,10 +101,12 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             const error = comfyCutStatus(cfg).error;
             if (error) throw new Error(error);
           }
-          const deleting = command.type === "placeComfyInputNode" && command.position === undefined;
-          const deletingRole = deleting && (cfg.inputBindingVersion === 2
-            ? Object.values(cfg.inputRoles ?? {}).includes(command.kind === "ref" ? "multimodal" : "prompt")
-            : (cfg.paramExposed ?? []).some(key => command.kind === "text" ? comfyTextKeys(cfg).has(key) : comfyMultimodalCandidates(cfg).some(slot => slot.key === key)));
+          const deletingKinds = command.type === "deleteComfyInputNodes" ? command.kinds
+            : command.type === "placeComfyInputNode" && command.position === undefined ? [command.kind] : [];
+          if (command.type === "deleteComfyInputNodes" && (!deletingKinds.length || deletingKinds.some(kind => kind !== "ref" && kind !== "text"))) return false;
+          const deletingRole = deletingKinds.some(kind => cfg.inputBindingVersion === 2
+            ? Object.values(cfg.inputRoles ?? {}).includes(kind === "ref" ? "multimodal" : "prompt")
+            : (cfg.paramExposed ?? []).some(key => kind === "text" ? comfyTextKeys(cfg).has(key) : comfyMultimodalCandidates(cfg).some(slot => slot.key === key)));
           const upgraded = command.type === "cutComfyLinks" || deletingRole
             ? upgradeComfyInputBindings(card.id, options.cardsRef.current, options.edgesRef.current, generations())
             : { cfg, edges: options.edgesRef.current };
@@ -129,10 +131,10 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             const contentKey = comfyContentKey(command.expectedContent);
             const saved = comfySavedLayout(cfg.insideLayout, contentKey);
             const positions = { ...saved?.inputs };
-            if (deleting) {
-              delete positions[command.kind];
-              removed = Object.keys(roles).filter(key => roles[key] === (command.kind === "ref" ? "multimodal" : "prompt"));
-            } else positions[command.kind] = command.position;
+            if (deletingKinds.length) {
+              for (const kind of deletingKinds) delete positions[kind];
+              removed = Object.keys(roles).filter(key => deletingKinds.some(kind => roles[key] === (kind === "ref" ? "multimodal" : "prompt")));
+            } else if (command.type === "placeComfyInputNode") positions[command.kind] = command.position;
             const layout = cleanComfyInsideLayout({ ...(saved ?? { v: 1, contentKey, source: "manual", nodes: {} }), inputs: positions });
             if (!layout) return false;
             nextCfg.insideLayout = layout;

@@ -127,10 +127,10 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
-import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
+import { comfyApi, type ComfyMetadataStatus, type ComfyParamCandidate } from "../../lib/comfyApi";
 import { comfyMediaAssignment, driveTextParams, sameComfyParamValues } from "../../lib/sceneComfyInputs";
 import {
   isRecentlyDone,
@@ -835,7 +835,7 @@ export function SceneBoard({
   const insideRequestRef = useRef(insideRequest);
   insideRequestRef.current = insideRequest;
   const insideSeq = useRef(0);
-  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[] } | null>(null);
+  const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[]; status?: ComfyMetadataStatus } | null>(null);
   useEffect(() => {
     if (comfyInside && !insideCard) setComfyInside(null);
   }, [comfyInside, insideCard]);
@@ -847,13 +847,12 @@ export function SceneBoard({
     void (metadataRequests.current.get(request.content) ?? comfyApi.parse(request.content)).then((result) => {
       if (insideRequestRef.current === request && insideSeq.current === seq) {
         cacheComfyDisplayMetadata(request.content, result);
-        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates });
+        setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates, status: result.metadata_status });
       }
     }).catch(error => {
       if ((error as { name?: string } | null)?.name === 'AbortError') return;
       // 메타 조회가 실패해도 API JSON 그래프는 그대로 보이고, 점은 칸 이름 그대로 켤 수 있다.
       if (insideRequestRef.current === request && insideSeq.current === seq) {
-        cacheComfyDisplayMetadata(request.content, { node_metadata: {} });
         setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, candidates: [] });
       }
     });
@@ -4687,13 +4686,17 @@ export function SceneBoard({
           commitDocument({ type: "placeComfyInputNode", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kind, position });
           requestFit(insideCard.id);
         }}
+        onDeleteInputs={kinds => {
+          commitDocument({ type: "deleteComfyInputNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, kinds });
+          requestFit(insideCard.id);
+        }}
         inputRoles={insideCard.comfyCfg.inputRoles} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
         onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
-        onMoveNodes={(positions) => {
-          if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions }))
+        onMoveNodes={(positions, inputs) => {
+          if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions, inputs }))
             comfyLoads.layoutApplied.set(comfyLoadKey(scene.id, insideCard.id), ++comfyLoads.next);
         }}
         onResetLayout={() => {
@@ -4707,8 +4710,9 @@ export function SceneBoard({
         candidates={comfyDisplayFor(insideContent)?.candidates ?? (insideMeta?.request === insideRequest ? insideMeta.candidates : undefined)}
         metadata={insideDisplayMetadata}
         currentMetadata={comfyMetadataFor(insideContent) ?? (insideMeta?.request === insideRequest ? insideMeta.metadata : EMPTY_COMFY_METADATA)}
-        metadataNotice={comfyDisplayNotice(insideContent ?? '')}
-        nodeMetadataNotice={classType => comfyDisplayNotice(insideContent!, classType)}
+        metadataStatus={insideMeta?.request === insideRequest ? insideMeta.status : null}
+        metadataNotice={insideMeta?.request === insideRequest ? comfyDisplayNoticeText(comfyDisplayNotice(insideContent ?? ''), true) : ''}
+        nodeMetadataNotice={classType => comfyDisplayNoticeText(comfyDisplayNotice(insideContent!, classType), true)}
         drivenValues={insideDrivenValues}
         assignedMedia={insideAssigned}
         readOnly={!gpu.editAllowed || switchingRef.current}

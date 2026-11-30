@@ -571,6 +571,88 @@ async function layoutFixture() {
 }
 const layoutCfg = () => readCards().find((item) => item.id === "comfy")!.comfyCfg!;
 
+it('A3 one mixed movement preserves graph ids and stores inputs with one Undo/Redo', async () => {
+  await layoutFixture();
+  const before = layoutCfg();
+  const inputs = { ref: { x: -180, y: 40 }, text: { x: -180, y: 152 } };
+  const positions = { '1': { x: 60, y: 40 }, '2': { x: 460, y: 40 } };
+  act(() => expect(session.commit({ type: 'moveComfyInsideNodes', cardId: 'comfy', expectedContent: insideContent, positions, inputs })).toBe(true));
+  expect(changed).toHaveBeenCalledOnce();
+  expect(layoutCfg().insideLayout).toMatchObject({ nodes: positions, inputs });
+  expect(Object.keys(layoutCfg().insideLayout!.nodes).sort()).toEqual(['1', '2']);
+  const moved = layoutCfg();
+  act(() => session.undo()); expect(layoutCfg()).toEqual(before);
+  act(() => session.redo()); expect(layoutCfg()).toEqual(moved);
+  const count = changed.mock.calls.length;
+  act(() => expect(session.commit({ type: 'moveComfyInsideNodes', cardId: 'comfy', expectedContent: insideContent,
+    positions: { '$ref': { x: 10, y: 20 } }, inputs })).toBe(false));
+  expect(changed).toHaveBeenCalledTimes(count);
+  expect(layoutCfg()).toEqual(moved);
+});
+
+it.each([false, true])('A3 deleting both inputs sends one candidate and uses one Undo/Redo, failed confirmation=%s', async failed => {
+  const f = cutFixture();
+  const cfg = { ...f.card.comfyCfg!, inputRoles: { '7|model.reference_images': 'multimodal' as const, '7|model.prompt': 'prompt' as const },
+    insideLayout: { v: 1 as const, source: 'manual' as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -200, y: 0 }, text: { x: -200, y: 112 } } } };
+  const target = { ...f.card, id: 'comfy', comfyCfg: cfg }, text: SceneCard = { id: 'text', kind: 'text', x: 0, y: 0, text: 'outer' };
+  const edges: SceneEdge[] = [{ id: 'ref', from: f.ref.id, to: 'comfy', role: 'ref' },
+    { id: 'text', from: 'text', to: 'comfy', role: 'text', comfyInput: '7|model.prompt' },
+    { id: 'keep', from: 'text', to: f.ref.id, role: 'text' }];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.ref, text, target], edges }} />));
+  const before = session.snapshot()!;
+  if (failed) changed.mockReturnValueOnce({ confirmed: Promise.resolve(false) });
+  act(() => expect(session.commit({ type: 'deleteComfyInputNodes', cardId: 'comfy', expectedContent: f.content, kinds: ['ref', 'text'] })).toBe(true));
+  await act(async () => { await Promise.resolve(); });
+  expect(changed).toHaveBeenCalledOnce();
+  expect(layoutCfg().inputRoles).toEqual({});
+  expect(layoutCfg().insideLayout?.inputs).toEqual({});
+  expect(layoutCfg().content).toBe(f.content); // ComfyUI 노드는 지우지 않는다.
+  expect(session.snapshot()!.edges).toEqual([edges[2]]);
+  const deleted = session.snapshot()!;
+  act(() => session.undo()); expect(session.snapshot()).toEqual(before);
+  act(() => session.redo()); expect(session.snapshot()).toEqual(deleted);
+});
+
+it('A3 invalid input coordinates and a 5MiB candidate cannot apply the graph half of a mixed move', async () => {
+  const { applyCanvasComfyCommand } = await import('../src/features/canvas/comfyCommands');
+  const cards = [{ id: 'c', kind: 'comfy' as const, x: 0, y: 0, comfyCfg: { content: insideContent } }];
+  const applyCards = vi.fn(), onLayoutError = vi.fn();
+  const context = { sceneId: 's', cardsRef: { current: cards }, input: { applyCards }, history: { propagateGenIdsToHistory: vi.fn() }, onLayoutError };
+  const command = { type: 'moveComfyInsideNodes' as const, cardId: 'c', expectedContent: insideContent,
+    positions: { '1': { x: 60, y: 40 }, '2': { x: 460, y: 40 } }, inputs: { ref: { x: NaN, y: 0 } } };
+  expect(applyCanvasComfyCommand(command, context)).toBe(false);
+  expect(applyCanvasComfyCommand({ ...command, inputs: { ref: { x: 0, y: 0 } } }, {
+    ...context, scene: { id: 's', created_at: 0, name: '한'.repeat(1800000), cards, edges: [] },
+  })).toBe(false);
+  expect(onLayoutError).toHaveBeenCalledWith(expect.stringContaining('5MiB'));
+  expect(applyCards).not.toHaveBeenCalled(); expect(context.cardsRef.current).toBe(cards);
+});
+
+it('A3 a failed save confirmation receives the complete mixed edit once and keeps one Undo', async () => {
+  await layoutFixture();
+  const before = layoutCfg();
+  changed.mockReturnValueOnce({ confirmed: Promise.resolve(false) });
+  const positions = { '1': { x: 60, y: 40 }, '2': { x: 460, y: 40 } }, inputs = { ref: { x: -180, y: 40 }, text: { x: -180, y: 152 } };
+  act(() => expect(session.commit({ type: 'moveComfyInsideNodes', cardId: 'comfy', expectedContent: insideContent, positions, inputs })).toBe(true));
+  await act(async () => { await Promise.resolve(); });
+  expect(changed).toHaveBeenCalledOnce();
+  expect(changed.mock.calls[0][0].cards.find((card: SceneCard) => card.id === 'comfy').comfyCfg.insideLayout).toMatchObject({ nodes: positions, inputs });
+  act(() => session.undo()); expect(layoutCfg()).toEqual(before);
+});
+
+it('A3 an oversized deletion leaves both input positions, roles and all outer wires intact', () => {
+  const f = cutFixture();
+  const cfg = { ...f.card.comfyCfg!, paramValues: { padding: '한'.repeat(1800000) },
+    inputRoles: { '7|model.reference_images': 'multimodal' as const, '7|model.prompt': 'prompt' as const },
+    insideLayout: { v: 1 as const, source: 'manual' as const, contentKey: comfyContentKey(f.content), nodes: {}, inputs: { ref: { x: -200, y: 0 }, text: { x: -200, y: 112 } } } };
+  const target = { ...f.card, id: 'comfy', comfyCfg: cfg };
+  const edges = [{ id: 'ref', from: f.ref.id, to: target.id, role: 'ref' as const }];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.ref, target], edges }} />));
+  const before = session.snapshot();
+  act(() => expect(session.commit({ type: 'deleteComfyInputNodes', cardId: 'comfy', expectedContent: f.content, kinds: ['ref', 'text'] })).toBe(false));
+  expect(session.snapshot()).toEqual(before); expect(changed).not.toHaveBeenCalled();
+});
+
 it.each([undefined, 1, 2])("same_content_replace_preserves_all_input_edits (v%s)", version => {
   const f = cutFixture();
   const cfg = { ...f.card.comfyCfg!, inputBindingVersion: version,

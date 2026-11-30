@@ -645,6 +645,7 @@ export function cleanComfyInsideLayout(raw: unknown): ComfyInsideLayout | undefi
 export const COMFY_NODE_WIDTH = 300;
 export const COMFY_ROW_HEIGHT = 20;
 export const COMFY_HEADER_HEIGHT = 30;
+export const COMFY_INPUT_NODE = { width: 200, height: 84, header: COMFY_HEADER_HEIGHT, socketY: 68, gap: 112, offsetX: 240 } as const;
 export const COMFY_VALUE_HEIGHT = 22;
 export const comfyMultiline = (field: string, value: unknown, type?: string | null) => typeof value === "string"
   && (value.includes("\n") || value.length > 80 || (type !== "COMBO" && /text|prompt|positive|negative|string/i.test(field)));

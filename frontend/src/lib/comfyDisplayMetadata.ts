@@ -1,4 +1,4 @@
-import type { ComfyParamCandidate, ComfyParseResult } from './comfyApi';
+import type { ComfyMetadataStatus, ComfyParamCandidate, ComfyParseResult } from './comfyApi';
 import { comfyMetadataFor, comfyMetadataScope, parseComfyWorkflow, resolveComfyInputs, type ComfyMetadata, type ComfyNodeMetadata } from './comfyWorkflow';
 import { t } from './i18n';
 import { ownEntry } from './ownEntry';
@@ -9,8 +9,7 @@ export interface ComfyDisplayMetadata {
   sources: Record<string, { source: 'memory' | 'cache'; checked_at: number | null }>;
 }
 // Browser memory only. The hub owns persistence; scene/Undo/Export never see this map.
-const cache = new Map<string, ComfyDisplayMetadata & { metadata: ComfyMetadata; candidates: ComfyParamCandidate[] }>();
-const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const cache = new Map<string, ComfyDisplayMetadata & { metadata: ComfyMetadata; candidates: ComfyParamCandidate[]; statuses: Record<string, ComfyMetadataStatus | undefined> }>();
 const appliedResults = new WeakSet<object>();
 const selections = new WeakMap<ComfyMetadata, { remembered: ComfyMetadata; metadata: ComfyMetadata }>();
 const emptyMetadata: ComfyMetadata = {};
@@ -40,15 +39,18 @@ export function comfyDisplayMetadataFor(content = ''): ComfyMetadata {
   return metadata;
 }
 
-export function cacheComfyDisplayMetadata(content: string, result: Pick<ComfyParseResult, 'node_metadata' | 'display_metadata' | 'metadata_checked_at'> & { candidates?: ComfyParamCandidate[] }, accepted?: ReadonlySet<string>) {
+export function cacheComfyDisplayMetadata(content: string, result: Pick<ComfyParseResult, 'node_metadata' | 'display_metadata' | 'metadata_checked_at' | 'metadata_status'> & { candidates?: ComfyParamCandidate[] }, accepted?: ReadonlySet<string>) {
   if (appliedResults.has(result)) return; // API 뒤의 화면 콜백이 이미 반영한 옛 응답을 다시 쓰지 않는다.
   appliedResults.add(result);
+  if (accepted && !accepted.size) return;
   const display = result.display_metadata;
   const cached = comfyDisplayFor(content);
   const previous = display?.scope && cached?.scope && display.scope !== cached.scope ? undefined : cached;
-  const metadata = { ...previous?.metadata }, sources = { ...previous?.sources };
-  for (const name of Object.keys(sources)) if ((!accepted || accepted.has(name)) && (!ownEntry(result.node_metadata ?? {}, name) || ownEntry(result.node_metadata ?? {}, name)?.incomplete))
+  const metadata = { ...previous?.metadata }, sources = { ...previous?.sources }, statuses = { ...previous?.statuses };
+  for (const name of Object.keys(sources)) if ((!accepted || accepted.has(name)) && (!ownEntry(result.node_metadata ?? {}, name) || ownEntry(result.node_metadata ?? {}, name)?.incomplete)) {
     sources[name] = { ...sources[name], source: 'memory' };
+    statuses[name] = result.metadata_status;
+  }
   for (const [name, meta] of Object.entries(display?.metadata ?? result.node_metadata ?? {})) {
     if (meta.incomplete || accepted && !accepted.has(name)) continue;
     const source = ownEntry(display?.sources ?? {}, name) ?? { source: 'cache' as const, checked_at: result.metadata_checked_at ?? null };
@@ -56,28 +58,58 @@ export function cacheComfyDisplayMetadata(content: string, result: Pick<ComfyPar
     if (source.checked_at != null && prior?.checked_at != null && source.checked_at < prior.checked_at) continue;
     Object.defineProperty(metadata, name, { value: { ...meta, api_node: ownEntry(result.node_metadata ?? {}, name)?.api_node ?? meta.api_node ?? null }, enumerable: true, configurable: true, writable: true });
     Object.defineProperty(sources, name, { value: source, enumerable: true, configurable: true, writable: true });
+    Object.defineProperty(statuses, name, { value: result.metadata_status, enumerable: true, configurable: true, writable: true });
   }
   if (cache.size >= 64) {
     const oldest = cache.keys().next().value!;
-    cache.delete(oldest); clearTimeout(expiryTimers.get(oldest)); expiryTimers.delete(oldest);
+    cache.delete(oldest);
   }
   const cacheKey = key(content);
   const candidates = result.candidates === undefined ? previous?.candidates ?? [] : [...(previous?.candidates ?? []).filter(candidate => accepted && !accepted.has(candidate.class_type)),
     ...(result.candidates ?? []).filter(candidate => !accepted || accepted.has(candidate.class_type))];
-  cache.set(cacheKey, { scope: display?.scope ?? previous?.scope ?? '', metadata, sources, candidates });
-  clearTimeout(expiryTimers.get(cacheKey)); expiryTimers.delete(cacheKey);
-  const expiry = Math.min(...Object.values(sources).filter(source => source.source === 'cache' && source.checked_at).map(source => (source.checked_at! + 300) * 1000).filter(expiry => expiry > Date.now()));
-  if (Number.isFinite(expiry)) expiryTimers.set(cacheKey, setTimeout(() => { expiryTimers.delete(cacheKey); revision++; listeners.forEach(listener => listener()); }, expiry - Date.now() + 1));
+  cache.set(cacheKey, { scope: display?.scope ?? previous?.scope ?? '', metadata, sources, candidates, statuses });
   revision++; listeners.forEach(listener => listener());
 }
 
-export function comfyDisplayNotice(content: string, classType?: string): string {
+export function comfyDisplayNotice(content: string, classType?: string): { checkedAt: number | null; reason?: ComfyMetadataStatus } | null {
   const display = comfyDisplayFor(content);
-  const sources = Object.entries(display?.sources ?? {}).filter(([name]) => !classType || name === classType).map(([, source]) => source);
-  const stale = sources.filter(source => source.source === 'memory' || !source.checked_at || Date.now() / 1000 - source.checked_at >= 300);
-  if (!stale.length) return '';
-  const checked = Math.min(...stale.flatMap(source => source.checked_at ? [source.checked_at] : []));
-  return `${t('이전 노드 정보')} · ${t('확인 시각')} ${Number.isFinite(checked) ? new Date(checked * 1000).toLocaleString() : t('알 수 없음')} · ${t('실행 전 다시 확인')}`;
+  const stale = Object.entries(display?.sources ?? {}).filter(([name, source]) => (!classType || name === classType) && source.source === 'memory');
+  if (!stale.length) return null;
+  const checked = Math.min(...stale.flatMap(([, source]) => source.checked_at != null ? [source.checked_at] : []));
+  const oldest = stale.find(([, source]) => source.checked_at === checked) ?? stale[0];
+  return { checkedAt: Number.isFinite(checked) ? checked : null, reason: display?.statuses[oldest[0]] };
+}
+
+export function comfyMetadataMessage(status?: ComfyMetadataStatus): { short: string; long: string } {
+  const local = `이 PC 의 ComfyUI${status?.address ? `(${status.address})` : ''}`;
+  const missing = ' — 칸 종류·목록·선 색이 빠졌습니다 · ';
+  const messages: Partial<Record<ComfyMetadataStatus['reason'], [string, string, string]>> = {
+    ok: ['노드 종류 없음', '노드 정보에 이 워크플로의 노드 종류가 없습니다', '워크플로와 설치된 노드를 확인한 뒤 다시 들어오세요'],
+    team_key_unreachable: ['서버에 닿지 않음', '서버에 닿지 않아 팀 키를 받지 못했습니다', '서버가 돌아오면 다시 들어오세요'],
+    team_key_none: ['서버에 팀 키 없음', '서버에 팀 키가 없습니다', '관리자에게 등록을 요청하거나 설정 › ComfyUI 에서 개인 키를 쓰세요'],
+    team_key_undecryptable: ['팀 키를 풀 수 없음', '서버의 팀 키를 풀 수 없습니다', '관리자가 다시 등록해야 합니다'],
+    team_key_off: ['로그인·권한 문제', '공유 서버에서 팀 키를 받지 않습니다', '로그인과 접근 권한을 확인하거나 설정 › ComfyUI 에서 개인 키를 쓰세요'],
+    personal_key_missing: ['개인 키 없음', '개인 키 없음', '설정 › ComfyUI 에서 키를 넣으세요'],
+    cloud_key_rejected: ['Comfy Cloud 가 키를 받지 않음', 'Comfy Cloud 가 지금 키를 받지 않습니다', '설정 › ComfyUI 에서 키를 확인하세요'],
+    cloud_unreachable: ['Comfy Cloud 에 닿지 않음', 'Comfy Cloud 에 닿지 않습니다', '잠시 뒤 다시 들어오세요'],
+    local_unreachable: [`${local}${status?.address ? '' : ' '}에 닿지 않음`, `${local}${status?.address ? '' : ' '}에 닿지 않습니다`, 'ComfyUI 를 켠 뒤 다시 들어오세요'],
+    cloud_error: ['Comfy Cloud 오류 응답', 'Comfy Cloud 가 오류로 응답했습니다', '잠시 뒤 다시 들어오세요'],
+    local_error: [`${local} 오류 응답`, `${local}가 오류로 응답했습니다`, 'ComfyUI 화면에서 상태를 확인한 뒤 다시 들어오세요'],
+    invalid_response: ['노드 정보 응답을 읽지 못함', '노드 정보 응답을 읽지 못했습니다', '잠시 뒤 다시 들어오세요'],
+  };
+  const message = status && ownEntry(messages, status.reason);
+  return message ? { short: t(message[0]), long: t(message[1] + missing + message[2]) }
+    : { short: '', long: t('ComfyUI 노드 정보를 받지 못해 칸 종류·목록·선 색이 빠졌습니다 · ComfyUI 를 켠 뒤 다시 들어오고, 바깥 카드 칸의 목록은 ↻ 로 다시 받으세요') };
+}
+
+export function comfyDisplayNoticeText(state: ReturnType<typeof comfyDisplayNotice>, inside = false): string {
+  if (!state) return '';
+  const date = state.checkedAt == null ? null : new Date(state.checkedAt * 1000), today = new Date(Date.now());
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const time = date ? `${date.toDateString() === today.toDateString() ? '' : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} `}${pad(date.getHours())}:${pad(date.getMinutes())}` : '';
+  const reason = comfyMetadataMessage(state.reason).short;
+  return [t('노드 정보를 새로 받지 못함'), time ? `${time} ${t('에 받은 정보로 보여 줍니다')}` : t('이전에 받은 정보로 보여 줍니다'), reason,
+    t(inside ? '다시 들어오면 다시 받습니다' : '↻ 를 누르면 다시 받습니다')].filter(Boolean).join(' · ');
 }
 
 export function comfyDisplayChoices(content: string, values: Record<string, string | number | boolean> = {}) {
