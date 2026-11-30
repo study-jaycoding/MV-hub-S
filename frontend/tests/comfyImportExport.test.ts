@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { attachComfyEnvelope, comfyExportFilename, exportComfyWorkflow, readComfyEnvelope, sameComfyWorkflow, strippedComfyConfig } from "../src/lib/comfyImportExport";
-import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, editWorkflowNumbers, invalidateComfyMetadata, stripComfyEnvelope, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, editWorkflowNumbers, invalidateComfyMetadata, publicComfyConfig, stripComfyEnvelope, COMFY_SECRET_NAMES, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from "../src/lib/comfyApi";
 import { collectSceneComfyValues, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import type { SceneCard, SceneComfyCfg } from "../src/lib/scenes";
@@ -70,6 +70,30 @@ it("sec-export: nested exact secrets are marked on their parent while nested wir
 it("sec-export: already empty nested secrets add neither redaction marks nor refill notices", async () => {
   const result = await secureExport('{"1":{"class_type":"Node","inputs":{"settings":{"api_key":null,"token":"","openai_api_key":""}}}}');
   expect(result.inputsNeeded).toBe(0); expect(result.redacted).toBe(false); expect(result.cfg.comfyPublic).toBeUndefined();
+});
+
+it.each([false, true])("sec-export R1: restores empty nested values after public cleanup without restoring real secrets (%s)", async secret => {
+  const settings = { api_key: null, Token: "", rows: [{ password: null, client_secret: "", openai_api_key: "", ordinary: "<redacted>" }],
+    ...(secret ? { auth_token: "REAL_SECRET" } : {}) };
+  const source = JSON.stringify({ "1": { class_type: "Node", inputs: { settings, seed: "RAW_NUMBER" } } }).replace('"RAW_NUMBER"', "18446744073709551615");
+  const result = await secureExport(source);
+  expect(result.raw["1"].inputs.settings).toEqual({ ...settings, ...(secret ? { auth_token: "<redacted>" } : {}) });
+  expect(result.content).toContain("18446744073709551615"); expect(result.content).not.toContain("REAL_SECRET");
+  expect(result.inputsNeeded).toBe(secret ? 1 : 0); expect(result.redacted).toBe(secret);
+  if (secret) expect(result.cfg.comfyPublic).toMatchObject({ rerun_blocked: true, redacted_slots: [{ node_id: "1", field: "settings", kind: "input" }] });
+  else expect(result.cfg.comfyPublic).toBeUndefined();
+  const shared = JSON.parse(publicComfyConfig({ content: source }).content!)["1"].inputs.settings;
+  expect(shared.api_key).toBe("<redacted>"); expect(shared.Token).toBe("<redacted>");
+  expect(shared.rows[0].password).toBe("<redacted>"); expect(shared.rows[0].client_secret).toBe("<redacted>");
+});
+
+it("sec-export R2: shared exact secret names retain normalized matching and numeric redaction", async () => {
+  expect([...COMFY_SECRET_NAMES]).toEqual(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
+  const inputs = Object.fromEntries([...COMFY_SECRET_NAMES].map(name => [name.toUpperCase().split("").join("_"), 5]));
+  const source = JSON.stringify({ "1": { class_type: "Node", inputs } });
+  const result = await secureExport(source), shared = JSON.parse(publicComfyConfig({ content: source }).content!);
+  expect(result.raw["1"].inputs).toEqual(Object.fromEntries(Object.keys(inputs).map(field => [field, ""])));
+  expect(result.raw["1"].inputs).toEqual(shared["1"].inputs); expect(result.inputsNeeded).toBe(COMFY_SECRET_NAMES.size);
 });
 
 it("sec-export: only trusted active COMBO choices exempt suspected secrets, never paths or uploads", async () => {
@@ -157,7 +181,8 @@ it("io-format: a label resembling the number editor token stays a string", () =>
   expect(file).toContain("18446744073709551615");
 });
 
-it.each(["\t이름", "이름\n", "\uFEFF이름", "가\u202E나", "가\u200B나", "가\u2028나", "가\u2029나"])(
+it.each(["\t이름", "이름\n", "\uFEFF이름", "가\u202E나", "가\u200B나", "가\u2028나", "가\u2029나",
+  "\u115F", "\u1160", "\u3164", "\uFFA0", "\u2800"])(
   "label-chars: Import discards an invalid envelope and Export omits its stored label (%#)", async label => {
     const value = envelope(); value.inputNodes[0].label = label;
     const imported = read(value);

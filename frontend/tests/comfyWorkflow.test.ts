@@ -419,7 +419,8 @@ it("rename review 12 one label predicate handles valid and malformed names", asy
 });
 
 it.each([0, 9, 10, 13, 0x7f, 0x85, 0x61c, 0x200b, 0x200c, 0x200e, 0x200f, 0x2028, 0x2029,
-  0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xad, 0xfeff, 0xe0067])(
+  0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xad, 0xfeff, 0xe0067,
+  0x115f, 0x1160, 0x3164, 0xffa0, 0x2800])(
   "label-chars: U+%i is rejected before trimming and stored labels fall back without changing identity", async point => {
     const { comfyInputNameHasInvalidChars, comfyInputNodeNamed, comfyInputNodeName, comfyInputNodeIdentity } = await import("../src/lib/comfyWorkflow");
     const label = String.fromCodePoint(point) + "이름", node = { id: "r", kind: "ref" as const, x: 1, y: 2, label }, cfg = { inputNodes: [node], inputNodeOf: { "1|image": "r" } };

@@ -1300,7 +1300,8 @@ it("rename review 6 flushes a pending value before rename and gives each edit it
   act(() => { session.undo(); }); expect(readCards()[0].comfyCfg!.paramValues).toEqual(f.card.comfyCfg!.paramValues);
 });
 
-it.each(["\t이름", "이름\n", "\uFEFF이름", "가\u202E나", "가\u200B나", "가\u2028나", "가\u2029나"])(
+it.each(["\t이름", "이름\n", "\uFEFF이름", "가\u202E나", "가\u200B나", "가\u2028나", "가\u2029나",
+  "\u115F", "\u1160", "\u3164", "\uFFA0", "\u2800"])(
   "label-chars: rejected rename does not flush a pending value or add history (%#)", async label => {
     const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
     act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));

@@ -9,7 +9,7 @@ export const isComfyInputKey = (value: unknown): value is string => typeof value
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
 export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number; label?: string }
-export const comfyInputNameHasInvalidChars = (label: string): boolean => /[\p{Cc}\u2028\u2029]|(?!\u200D)\p{Cf}/u.test(label);
+export const comfyInputNameHasInvalidChars = (label: string): boolean => /[\p{Cc}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]|(?!\u200D)\p{Cf}/u.test(label);
 export function comfyInputNodeNamed(node: Pick<ComfyInputNode, "label">): boolean {
   return typeof node.label === "string" && !comfyInputNameHasInvalidChars(node.label) && !!node.label.trim() && [...node.label.trim()].length <= 20;
 }
@@ -230,6 +230,8 @@ function publicComfyIp(host: string): boolean {
   return exceptions.some(contains) || !blocked.some(contains);
 }
 
+export const COMFY_SECRET_NAMES: ReadonlySet<string> = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
+
 /** Public scene files share the backend's known-slot rule; private scene keeps skip this. */
 export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   const copy = structuredClone(cfg), previous = cleanComfyPublic(cfg.comfyPublic);
@@ -242,8 +244,7 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
   for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
   const hasContent = !!cfg.content?.trim();
-  const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
-  const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const secret = (field: string) => COMFY_SECRET_NAMES.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
   const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
   const classified = new Set(active.nodes.flatMap(node => node.inputs.filter(input => input.definition
     && (!input.definition.autogrow || (["IMAGE", "VIDEO", "AUDIO", "STRING", "INT", "FLOAT", "BOOLEAN"].includes(input.definition.autogrow.type)

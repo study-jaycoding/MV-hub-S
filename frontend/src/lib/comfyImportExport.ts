@@ -10,7 +10,7 @@ import { HttpError } from "./http";
 import { cacheComfyMetadata, cleanComfyInsideLayout, cleanComfyPublic, comfyContentKey, comfyCutGraph,
   comfyEditableValue, comfyFileValues, comfyInputNodesError, comfyInputNodeNamed, comfyMetadataFor, comfyMetadataScope, comfyPromptKeys, type ComfyMetadata, type ComfyInputDefinition,
   comfyRunContent, comfySavedLayout, editWorkflowNumbers, isComfyApiWorkflow, parseComfyWorkflow,
-  publicComfyConfig, stripComfyEnvelope, strippedComfyConfig } from "./comfyWorkflow";
+  publicComfyConfig, stripComfyEnvelope, strippedComfyConfig, COMFY_SECRET_NAMES } from "./comfyWorkflow";
 
 export { sameComfyWorkflow, strippedComfyConfig } from "./comfyWorkflow";
 
@@ -126,7 +126,6 @@ function exportPublicComfyConfig(cfg: SceneComfyCfg, metadata: ComfyMetadata): S
   const links = new Set(graph.links.map(link => `${link.to}|${link.field}`));
   const definitions = new Map<string, ComfyInputDefinition | undefined>(active.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input.definition] as const)));
   const slots = new Set<string>();
-  const exact = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
   const suspect = /apikey|token|secret|password|passwd|credential|authorization|cookie|privatekey|accesskey|bearer/;
   const normalized = (field: string) => field.toLowerCase().replace(/[^a-z0-9]/g, "");
   const content = editWorkflowNumbers(cfg.content || "", (copy, numberValue) => {
@@ -140,7 +139,7 @@ function exportPublicComfyConfig(cfg: SceneComfyCfg, metadata: ComfyMetadata): S
       else if (plain(value)) for (const [key, item] of Object.entries(value)) {
         if (item === null || item === "" || wire(item)) continue;
         const name = normalized(key), actual = numberValue(item);
-        if (exact.has(name) || (suspect.test(name) && typeof actual !== "number" && typeof actual !== "boolean")) {
+        if (COMFY_SECRET_NAMES.has(name) || (suspect.test(name) && typeof actual !== "number" && typeof actual !== "boolean")) {
           value[key] = "<redacted>"; slots.add(topKey);
         } else scrub(item, topKey);
       }
@@ -153,7 +152,7 @@ function exportPublicComfyConfig(cfg: SceneComfyCfg, metadata: ComfyMetadata): S
         const key = `${id}|${field}`, actual = numberValue(value), name = normalized(field), def = definitions.get(key);
         if (links.has(key) || value === null || value === "") continue;
         const combo = typeof actual === "string" && def?.type === "COMBO" && def.choices?.includes(actual);
-        const secret = exact.has(name) || (suspect.test(name) && typeof actual !== "number" && typeof actual !== "boolean" && !combo);
+        const secret = COMFY_SECRET_NAMES.has(name) || (suspect.test(name) && typeof actual !== "number" && typeof actual !== "boolean" && !combo);
         const path = (/^(path|filepath|filename|directory)$/.test(name) || /(?:path|dir)$/.test(name))
           && typeof actual === "string" && /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(actual);
         if (secret || path) { node.inputs[field] = ""; slots.add(key); }
@@ -163,6 +162,19 @@ function exportPublicComfyConfig(cfg: SceneComfyCfg, metadata: ComfyMetadata): S
   });
   cacheComfyMetadata(content, metadata);
   const result = publicComfyConfig({ ...cfg, content });
+  if (result.content && result.content !== content) {
+    const original = JSON.parse(content);
+    result.content = editWorkflowNumbers(result.content, copy => {
+      const restoreEmpty = (value: unknown, before: unknown): void => {
+        if (Array.isArray(value) && Array.isArray(before)) value.forEach((item, index) => restoreEmpty(item, before[index]));
+        else if (plain(value) && plain(before)) for (const [key, item] of Object.entries(before)) {
+          if ((item === null || item === "") && COMFY_SECRET_NAMES.has(normalized(key)) && value[key] === "<redacted>") value[key] = item;
+          else restoreEmpty(value[key], item);
+        }
+      };
+      for (const [id, node] of Object.entries(copy)) restoreEmpty(node.inputs, original[id]?.inputs);
+    });
+  }
   // 빈 중첩 키의 기존 정리만으로 보충 안내를 만들지 않는다.
   if (!cfg.comfyPublic && result.comfyPublic?.redacted_slots.length === 0 && !result.comfyPublic.reason) delete result.comfyPublic;
   const merged = new Map(result.comfyPublic?.redacted_slots.map(slot => [`${slot.node_id}|${slot.field}|${slot.kind}`, slot]) ?? []);

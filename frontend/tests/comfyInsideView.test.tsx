@@ -2405,6 +2405,23 @@ it.each(["enter", "blur", "flush"])("label-chars: editor keeps invalid text open
   expect(inside()!.querySelector('input[aria-label="입력 노드 이름"]')).toBeNull();
 });
 
+it.each([0x115f, 0x1160, 0x3164, 0xffa0, 0x2800])("label-chars R3b: filler U+%i falls back and stays editable after rejection", async point => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView"); const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const f = namedV3Fixture(), rename = vi.fn(), label = String.fromCodePoint(point);
+  f.card.comfyCfg!.inputNodes![0].label = label;
+  act(() => view.root.render(<ComfyInsideView sceneName="rename" workflowName="rename" {...f.card.comfyCfg!} content={f.content}
+    metadata={f.metadata} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onRenameInput={rename} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const name = inside()!.querySelector('[data-input-node-id="r1"] .comfy-inside-input-name')!;
+  expect(name.textContent).toBe("Ref 1");
+  act(() => { name.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  const input = inside()!.querySelector<HTMLInputElement>('input[aria-label="입력 노드 이름"]')!;
+  inputValue(input, label); key("Enter", {}, input);
+  expect(rename).not.toHaveBeenCalled(); expect(input.value).toBe(label);
+  expect(inside()!.querySelector('input[aria-label="입력 노드 이름"]')).toBe(input);
+  expect(inside()!.querySelector('[role="alert"]')!.textContent).toBe("이름에 쓸 수 없는 글자가 있습니다");
+  inputValue(input, "고친 이름"); key("Enter", {}, input); expect(rename).toHaveBeenCalledExactlyOnceWith("r1", "고친 이름");
+});
+
 it.each(["content", "delete", "readonly"])("rename r4 refuses late save after %s", async change => {
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView"); const { namedV3Fixture } = await import("./comfyDynamicFixture");
   const f = namedV3Fixture(), rename = vi.fn(), flush = { current: null as (() => void) | null };
