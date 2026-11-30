@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { attachComfyEnvelope, comfyExportFilename, exportComfyWorkflow, readComfyEnvelope, sameComfyWorkflow, strippedComfyConfig } from "../src/lib/comfyImportExport";
-import { cacheComfyMetadata, comfyContentKey, editWorkflowNumbers, invalidateComfyMetadata, stripComfyEnvelope, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, editWorkflowNumbers, invalidateComfyMetadata, stripComfyEnvelope, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from "../src/lib/comfyApi";
 import { collectSceneComfyValues, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import type { SceneCard, SceneComfyCfg } from "../src/lib/scenes";
@@ -223,4 +223,91 @@ it("io-cuts: an autogrow middle gap is not restored as a fillable slot after imp
   expect(inputs["model.reference_images.image_3"]).toEqual(["1", 0]);
   expect(comfyMultimodalSlots(restored, f.metadata).find(slot => slot.key === "7|model.reference_images")?.fields)
     .toEqual(["model.reference_images.image_4", "model.reference_images.image_5"]);
+});
+
+it("io-review-3: combo switch exports without inactive exposed fields and leaves the card intact", async () => {
+  const f = v3Fixture(), target: SceneCard = { ...f.card, comfyCfg: { ...f.card.comfyCfg!, inputNodes: [], inputNodeOf: {}, inputRoles: {},
+    paramExposed: ["7|model.prompt"], paramValues: { "7|model": "other" } } };
+  const before = JSON.stringify(target);
+  vi.spyOn(comfyApi, "export").mockImplementation(async (source, values) => ({ content: editWorkflowNumbers(source, copy => {
+    copy["7"].inputs.model = values["7|model"]; delete copy["7"].inputs["model.prompt"];
+  }), node_metadata: f.metadata }));
+  const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+  expect(JSON.parse(result.content)["7"].inputs).not.toHaveProperty("model.prompt");
+  expect(readComfyEnvelope(result.content, { candidates: [], node_metadata: f.metadata }).cfg?.paramExposed).toEqual([]);
+  expect(JSON.stringify(target)).toBe(before);
+});
+
+it("io-review-3: legacy exposed media is omitted from the exported options", async () => {
+  const target = card(); target.comfyCfg!.paramExposed!.push("2|image");
+  const before = JSON.stringify(target);
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
+  const result = await exportComfyWorkflow("c", [target], [], {}, {});
+  expect(readComfyEnvelope(result.content, { candidates: [], node_metadata: metadata }).cfg?.paramExposed).toEqual([`${id}|count`]);
+  expect(JSON.stringify(target)).toBe(before);
+});
+
+it.each(["", "   ", "가".repeat(21), 42])("io-review-3: invalid stored label %s exports with the default name without editing the card", async label => {
+  const target = card(); target.comfyCfg!.inputNodes![0].label = label as string;
+  const before = JSON.stringify(target);
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
+  const result = await exportComfyWorkflow("c", [target], [], {}, {});
+  expect(JSON.parse(result.content)["2"]._meta.mvhub.inputNodes[0]).not.toHaveProperty("label");
+  expect(JSON.stringify(target)).toBe(before);
+});
+
+it.each([false, true])("io-review-6: rejected input names its node and field without internal keys (role=%s)", async role => {
+  const source = '{"7":{"class_type":"Node","_meta":{"title":"장면 설정"},"inputs":{"count":1,"seed":2}}}';
+  const definitions: ComfyMetadata = structuredClone(metadata);
+  definitions.Node.input_definitions!.find(input => input.field === "text")!.required = true;
+  cacheComfyMetadata(source, definitions);
+  const target: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: source, inputBindingVersion: 3,
+    inputNodes: role ? [{ id: "t", kind: "text", x: 0, y: 0 }] : [], inputRoles: role ? { "7|absent": "prompt" } : {},
+    inputNodeOf: role ? { "7|absent": "t" } : {}, params: [{ key: role ? "7|absent" : "7|text", label: "설명", type: "text" }] } };
+  const before = JSON.stringify(target), api = vi.spyOn(comfyApi, "export");
+  await expect(exportComfyWorkflow("c", [target], [], {}, {})).rejects.toThrow('"장면 설정" 노드의 "설명" 입력을 확인하세요');
+  expect(api).not.toHaveBeenCalled(); expect(JSON.stringify(target)).toBe(before);
+});
+
+it("io-review-9: proto key inside layout nodes is rejected independently of envelope allowlists", () => {
+  const value = envelope();
+  value.insideLayout.nodes = JSON.parse('{"__proto__":{"x":0,"y":0}}');
+  expect(cleanComfyInsideLayout(value.insideLayout)).toBeTruthy();
+  expect(read(value).cfg).toBeUndefined();
+});
+
+it("io-review-9: depth nine in ignored layout data rejects the whole envelope", () => {
+  const value = envelope();
+  Object.assign(value.insideLayout.nodes["2"], { extra: { a: { b: { c: { d: { e: "depth nine" } } } } } });
+  expect(cleanComfyInsideLayout(value.insideLayout)).toBeTruthy();
+  expect(read(value).cfg).toBeUndefined();
+});
+
+it("io-review-9: byte size alone rejects otherwise valid names and layout", () => {
+  const value = { ...envelope(), insideLayout: { ...envelope().insideLayout,
+    groups: Array.from({ length: 500 }, () => ({ title: "가".repeat(200), x: 0, y: 0, w: 20, h: 20 })) } };
+  expect(new TextEncoder().encode(JSON.stringify(value)).length).toBeGreaterThan(256 * 1024);
+  expect(cleanComfyInsideLayout(value.insideLayout)).toBeTruthy();
+  expect(read(value).cfg).toBeUndefined();
+});
+
+it("io-review-10: Export uses cleaned saved layout and Import without Ref omits the reconnect notice", async () => {
+  const target = card(), layout = { ...envelope().insideLayout, extra: "not exported" };
+  Object.assign(layout.nodes["2"], { extra: "not exported" });
+  target.comfyCfg!.insideLayout = layout;
+  const before = JSON.stringify(target);
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
+  const result = await exportComfyWorkflow("c", [target], [], {}, {});
+  const exported = JSON.parse(result.content)["2"]._meta.mvhub.insideLayout;
+  expect(exported).not.toHaveProperty("extra"); expect(exported.nodes["2"]).not.toHaveProperty("extra");
+  expect(JSON.stringify(target)).toBe(before);
+  const value = envelope();
+  value.inputNodes = value.inputNodes.filter(node => node.kind !== "ref");
+  delete (value.inputRoles as Record<string, string>)["2|image"]; delete (value.inputNodeOf as Record<string, string>)["2|image"];
+  expect(read(value).message).toBe("ComfyUI 파일을 넣었습니다 · 옵션 1 · 입력 1");
+});
+
+it.each(['"mvhub"', '"\\u006dvhub"'])("io-review-7: unreadable JSON with encoded metadata key %s is rejected", key => {
+  const source = '{"7":{"class_type":"Node","inputs":{"n":NaN},"_meta":{' + key + ':{}}}}';
+  expect(() => stripComfyEnvelope(source)).toThrow("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
 });

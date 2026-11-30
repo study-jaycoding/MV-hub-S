@@ -10,9 +10,8 @@ import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import type { SceneComfyCfg } from "../../lib/scenes";
 import { comfyEditableValue } from "../../lib/comfyWorkflow";
 import { cacheComfyDisplayMetadata, comfyDisplayNotice, comfyDisplayNoticeText } from '../../lib/comfyDisplayMetadata';
-import { comfyExportFilename } from "../../lib/comfyImportExport";
+import { comfyExportFilename, comfyExportErrorMessage } from "../../lib/comfyImportExport";
 import { useT } from "../../lib/i18n";
-import { HttpError } from "../../lib/http";
 
 export function ComfyExportDialog({ name, onSave, onClose }: {
   name: string; onSave: (filename: string, isCurrent: () => boolean) => Promise<void>; onClose: () => void;
@@ -34,8 +33,7 @@ export function ComfyExportDialog({ name, onSave, onClose }: {
       if (active.current) close();
     } catch (reason) {
       if (active.current) {
-        setError(reason instanceof HttpError ? [404, 405].includes(reason.status) ? "허브를 업데이트한 뒤 다시 저장하세요" : reason.detail
-          : reason instanceof Error && reason.name !== "AbortError" ? reason.message : "저장 대상이 변경되었습니다 — 다시 저장하세요");
+        setError(comfyExportErrorMessage(reason));
         setBusy(false); submitting.current = false;
       }
     }
@@ -136,10 +134,11 @@ export function SceneComfyModal({
     const seq = beginLoad();
     let text: string;
     try {
-      text = await file.text();
-    } catch {
+      text = stripComfyEnvelope(await file.text());
+    } catch (reason) {
       endLoad();
-      if (seq > loads.applied) setError("파일을 읽지 못했습니다.");
+      if (seq > loads.applied) setError(reason instanceof Error && reason.message.startsWith("파일을 읽지 못했습니다 —")
+        ? reason.message : "파일을 읽지 못했습니다.");
       return;
     }
     if (seq < loads.applied) {

@@ -266,12 +266,8 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       const rawEditedContent = Object.prototype.hasOwnProperty.call(edit, "content") ? edit.content : cfg.content;
       const editedContent = stripComfyEnvelope(rawEditedContent || "");
       const changed = !sameComfyWorkflow(cfg.content || "", rawEditedContent || "");
-      if (rawEditedContent !== editedContent || cfg.content !== stripComfyEnvelope(cfg.content || "")) {
+      if (rawEditedContent !== editedContent || (!changed && cfg.content !== stripComfyEnvelope(cfg.content || ""))) {
         edit.content = editedContent;
-        if (!changed && command.type === "saveComfyConfig" && !command.inputEdit) {
-          for (const key of ["paramExposed", "paramValues", "params", "inputBindingVersion", "inputRoles", "inputNodes", "inputNodeOf"] as const)
-            Object.assign(edit, { [key]: cfg[key] });
-        }
       }
       if (!changed && comfyRoleBindings(cfg) && (command.type === "replaceComfyWorkflow" || !command.inputEdit)) {
         // [P]는 역할 편집이 아니다. Prompt 메타도 남겨 실행·표시가 같은 목록을 읽는다.
@@ -304,7 +300,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
         }
       }
       edit.paramValues = values;
-      next = { ...card, comfyCfg: { ...strippedComfyConfig(cfg), ...edit } };
+      next = { ...card, comfyCfg: { ...(changed ? cfg : strippedComfyConfig(cfg)), ...edit } };
       if (isComfyApiWorkflow(editedContent || "") && (command.type === "replaceComfyWorkflow"
         || (command.type === "saveComfyConfig" && !command.inputEdit && changed))) {
         delete next.comfyCfg!.comfyPublic;

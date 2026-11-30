@@ -2,11 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ComfyExportDialog } from "../src/components/scene/SceneComfyModal";
+import { ComfyExportDialog, SceneComfyModal } from "../src/components/scene/SceneComfyModal";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { ComfyInsideView } from "../src/components/scene/ComfyInsideView";
 import { comfyApi } from "../src/lib/comfyApi";
 import * as download from "../src/lib/download";
+import * as flash from "../src/lib/flash";
 import { configureOperationContext } from "../src/app/operationContext";
 import { attachComfyEnvelope } from "../src/lib/comfyImportExport";
 import { cacheComfyMetadata, comfyContentKey, comfyMetadataFor, invalidateComfyMetadata } from "../src/lib/comfyWorkflow";
@@ -159,4 +160,38 @@ it("io-trust: invalid base workflow with metadata never changes the card", async
   await settle();
   expect(changed.mock.calls.length).toBe(before);
   expect(vi.mocked(comfyApi.parse).mock.calls.every(([text]) => text === content)).toBe(true);
+});
+
+it.each([new TypeError("Failed to fetch"), new Error("값 입력 필요: 7|field"), new HttpError(502, "Bad Gateway", "SYNTHETIC_PRIVATE_BODY")])(
+  "io-review-6: Export hides raw network and internal error details (%s)", async reason => {
+    const save = vi.fn(async () => { throw reason; });
+    act(() => root.render(<ComfyExportDialog name="name" onSave={save} onClose={vi.fn()} />));
+    submit(); await settle();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("파일을 만들지 못했습니다 — 입력과 연결을 확인하고 다시 저장하세요");
+  },
+);
+
+it("io-review-7: NaN envelope card drop does not parse, save or change the card", async () => {
+  const notice = vi.spyOn(flash, "flashMsg");
+  const changed = await board(), before = changed.mock.calls.length, parseCount = vi.mocked(comfyApi.parse).mock.calls.length;
+  const source = '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":NaN},"_meta":{"mvhub":{"v":1}}}}';
+  const file = Object.assign(new File([source], "bad.json"), { text: async () => source });
+  act(() => { host.querySelector(".scene-comfynode-body")!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file], types: ["Files"], items: [] } })); });
+  await settle();
+  expect(changed.mock.calls.length).toBe(before); expect(vi.mocked(comfyApi.parse)).toHaveBeenCalledTimes(parseCount);
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요"));
+});
+
+it("io-review-7: P file input rejects an unreadable envelope and keeps the previous selection", async () => {
+  const parse = vi.spyOn(comfyApi, "parse").mockResolvedValue({ candidates: [], node_count: 1, slots: {} as never, node_metadata: metadata });
+  const save = vi.fn(), close = vi.fn();
+  act(() => root.render(<SceneComfyModal initial={cfg()} onSave={save} onClose={close} />)); await settle();
+  const source = '{"1":{"class_type":"Node","inputs":{"n":NaN},"_meta":{"mvhub":{}}}}';
+  const file = Object.assign(new File([source], "bad.json"), { text: async () => source });
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  act(() => { input.dispatchEvent(new Event("change", { bubbles: true })); }); await settle();
+  expect(parse).toHaveBeenCalledOnce(); expect(save).not.toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
+  expect(host.textContent).toContain("카드 이름");
 });

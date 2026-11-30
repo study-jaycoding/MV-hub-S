@@ -7,6 +7,12 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "ComfyUI 파일을 넣었습니다 · 옵션 {options} · 입력 {inputs}": "ComfyUI loaded · Options {options} · Inputs {inputs}",
+  "입력 연결과 값을 확인한 뒤 다시 저장하세요": "Check input connections and values",
+  '"{node}" 노드의 "{field}" 입력을 확인하세요': 'Check "{field}" on "{node}"',
+  "이름 없는 노드": "Unnamed node",
+  "파일을 만들지 못했습니다 — 입력과 연결을 확인하고 다시 저장하세요": "Check inputs and connection, then save again",
+  "파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요": "Check the ComfyUI file",
   "자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼": "Reset node layout",
   "파일의 MV Hub 설정을 읽지 못해 워크플로만 넣었습니다": "Workflow loaded; MV Hub settings skipped",
   "새 판 MV Hub 설정입니다 — 업데이트 뒤 다시 넣어 주세요. 워크플로만 넣었습니다": "Workflow loaded; update to restore settings",

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useCanvasSession } from "../src/features/canvas/useCanvasSession";
 import type { SceneCard, SceneEdge, SceneGroup } from "../src/lib/scenes";
 import { clearSceneHistory, takeSceneHistory } from "../src/lib/sceneUndoStore";
-import { markCardGenerationsRemoved } from "../src/lib/sceneCardLinks";
+import { markCardGenerationsRemoved, reviveCardGenerations } from "../src/lib/sceneCardLinks";
 import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
 import { comfyApi } from "../src/lib/comfyApi";
 import { setAccountScope } from "../src/lib/accountScope";
@@ -55,6 +55,57 @@ it.each(["replaceComfyWorkflow", "saveComfyConfig"] as const)("io-format: %s str
   expect(result).toMatchObject({ inputNodes: cfg.inputNodes, inputNodeOf: cfg.inputNodeOf, inputRoles: cfg.inputRoles,
     paramValues: cfg.paramValues, cutLinks: [], comfyPublic: cfg.comfyPublic });
   expect(result.insideLayout).toMatchObject({ nodes: cfg.insideLayout.nodes, contentKey: comfyContentKey(result.content!) });
+});
+
+it("io-review-1: first P save on an old envelope card applies exposure edits and preserves values, roles and layout", () => {
+  const f = v3Fixture(), source = attachComfyEnvelope(f.content, { v: 1 });
+  const cfg = { ...f.card.comfyCfg!, content: source, paramExposed: ["7|model"], paramValues: { "8|text": "manual" },
+    insideLayout: { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(source), nodes: { "8": { x: 123, y: 456 } } } };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [{ ...f.card, comfyCfg: cfg }], edges: [] }} />));
+  act(() => { session.commit({ type: "saveComfyConfig", cardId: f.card.id, cfg: { content: f.content, paramExposed: [], params: [] } }); });
+  const result = readCards()[0].comfyCfg!;
+  expect(result.paramExposed).toEqual([]);
+  expect(result.params).toEqual(cfg.params?.filter(param => cfg.inputRoles?.[param.key] === "prompt") ?? []);
+  expect(result).toMatchObject({ inputNodes: cfg.inputNodes, inputRoles: cfg.inputRoles, inputNodeOf: cfg.inputNodeOf, paramValues: cfg.paramValues });
+  expect(result.content).not.toContain('"mvhub"');
+  expect(result.insideLayout).toEqual({ ...cfg.insideLayout, contentKey: comfyContentKey(result.content!) });
+});
+
+it("io-review-2: different workflow Import carries result removal through one Undo and Redo", () => {
+  const f = v3Fixture(), target = { ...f.card, genId: "saved", genIds: ["saved"] };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target], edges: [] }} />));
+  const content = f.content.replace("second file", "different workflow");
+  act(() => { session.commit({ type: "importComfyWorkflow", cardId: target.id, workflow: { content, name: "new", nodeCount: 2 }, imported: { ...target.comfyCfg!, content } }); });
+  expect(changed).toHaveBeenCalledOnce();
+  expect(readCards()[0].genIds).toEqual([]);
+  expect(markCardGenerationsRemoved).toHaveBeenCalledExactlyOnceWith("comfy-session-a", target.id, ["saved"]);
+  act(() => { session.undo(); });
+  expect(readCards()[0]).toMatchObject({ genId: "saved", genIds: ["saved"], comfyCfg: { content: f.content } });
+  expect(reviveCardGenerations).toHaveBeenCalledExactlyOnceWith("comfy-session-a", target.id, ["saved"]);
+  act(() => { session.redo(); });
+  expect(readCards()[0].genIds).toEqual([]);
+  expect(markCardGenerationsRemoved).toHaveBeenCalledTimes(2);
+  expect(linkState.rows.find(row => row.card_id === target.id && row.generation_id === "saved")?.removed_at).toBe("removed");
+});
+
+it.each(["replaceComfyWorkflow", "saveComfyConfig", "importComfyWorkflow"] as const)("io-review-7: unreadable envelope is rejected before %s can save", type => {
+  const f = v3Fixture();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+  const before = structuredClone(session.snapshot()), content = '{"7":{"class_type":"Node","inputs":{"seed":NaN},"_meta":{"mvhub":{}}}}';
+  const command = type === "saveComfyConfig" ? { type, cardId: f.card.id, cfg: { content } }
+    : type === "importComfyWorkflow" ? { type, cardId: f.card.id, workflow: { content, name: "bad", nodeCount: 1 }, imported: f.card.comfyCfg! }
+      : { type, cardId: f.card.id, workflow: { content, name: "bad", nodeCount: 1 } };
+  act(() => { expect(session.commit(command)).toBe(false); });
+  expect(changed).not.toHaveBeenCalled(); expect(session.snapshot()).toEqual(before);
+  expect(layoutErrors).toHaveBeenCalledExactlyOnceWith("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
+  expect(takeSceneHistory("comfy-session-a", session.snapshot()!)?.undo ?? []).toHaveLength(0);
+});
+
+it("io-review-7: a valid replacement can recover a previously stored unreadable envelope", () => {
+  const f = v3Fixture(), bad = '{"7":{"class_type":"Node","inputs":{"n":NaN},"_meta":{"mvhub":{}}}}';
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [{ ...f.card, comfyCfg: { ...f.card.comfyCfg!, content: bad } }], edges: [] }} />));
+  act(() => { expect(session.commit({ type: "replaceComfyWorkflow", cardId: f.card.id, workflow: { content: f.content, name: "valid", nodeCount: 2 } })).toBe(true); });
+  expect(readCards()[0].comfyCfg?.content).toBe(f.content); expect(changed).toHaveBeenCalledOnce();
 });
 
 it("B review 1 v2 Option 켬·끔은 메타 없이 버전과 선을 보존하고 한 Undo로 끄기를 되돌린다", () => {

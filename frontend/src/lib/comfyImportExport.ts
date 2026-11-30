@@ -6,8 +6,9 @@ import { collectSceneComfyValues, upgradeComfyInputNodes } from "./sceneComfyInp
 import { comfyBound, comfyMultimodalSlots } from "./sceneEdges";
 import { ownEntry } from "./ownEntry";
 import { t } from "./i18n";
+import { HttpError } from "./http";
 import { cacheComfyMetadata, cleanComfyInsideLayout, cleanComfyPublic, comfyContentKey, comfyCutGraph,
-  comfyEditableValue, comfyFileValues, comfyInputNodesError, comfyMetadataFor, comfyMetadataScope, comfyPromptKeys,
+  comfyEditableValue, comfyFileValues, comfyInputNodesError, comfyInputNodeNamed, comfyMetadataFor, comfyMetadataScope, comfyPromptKeys,
   comfyRunContent, comfySavedLayout, editWorkflowNumbers, isComfyApiWorkflow, parseComfyWorkflow,
   publicComfyConfig, stripComfyEnvelope, strippedComfyConfig } from "./comfyWorkflow";
 
@@ -19,6 +20,25 @@ const allowed = (x: Record<string, unknown>, keys: string[]) => Object.keys(x).e
 const coord = (x: unknown) => typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= 1e6;
 const invalidMessage = "파일의 MV Hub 설정을 읽지 못해 워크플로만 넣었습니다";
 const envelopeKeys = ["v", "inputBindingVersion", "inputNodes", "inputNodeOf", "inputRoles", "paramExposed", "insideLayout", "comfyPublic"];
+
+class ComfyExportInputError extends Error {}
+
+export function comfyExportErrorMessage(reason: unknown): string {
+  if (reason instanceof ComfyExportInputError) return reason.message;
+  if (reason instanceof HttpError && [404, 405].includes(reason.status)) return "허브를 업데이트한 뒤 다시 저장하세요";
+  if (reason instanceof Error && reason.name === "AbortError") return "저장 대상이 변경되었습니다 — 다시 저장하세요";
+  const message = reason instanceof HttpError ? reason.detail : reason instanceof Error ? reason.message : "";
+  return /[가-힣]/.test(message) && !/[A-Za-z|]/.test(message.replace(/ComfyUI/g, "")) ? message
+    : "파일을 만들지 못했습니다 — 입력과 연결을 확인하고 다시 저장하세요";
+}
+
+function exportInputError(cfg: SceneComfyCfg, key?: string): Error {
+  if (!key) return new ComfyExportInputError(t("입력 연결과 값을 확인한 뒤 다시 저장하세요"));
+  const [id, field] = key.split("|"), node = parseComfyWorkflow(cfg.content || "").nodes.find(node => node.id === id);
+  const label = cfg.params?.find(param => param.key === key)?.label;
+  return new ComfyExportInputError(t('"{node}" 노드의 "{field}" 입력을 확인하세요')
+    .replace("{node}", node?.title || t("이름 없는 노드")).replace("{field}", label && !label.includes("|") ? label : field));
+}
 
 function safeTree(x: unknown, depth = 0): boolean {
   if (depth > 8) return false;
@@ -93,9 +113,11 @@ export function readComfyEnvelope(source: string, parsed: Pick<ComfyParseResult,
   const file = comfyFileValues(parseComfyWorkflow(content));
   cfg.paramValues = Object.fromEntries([...keys].flatMap(key => ownEntry(file, key) !== undefined ? [[key, file[key]]] : []));
   cfg.inputNodes = cfg.inputNodes!.map(node => ({ ...node, ...(node.label !== undefined ? { label: node.label.trim() } : {}) }));
-  return { content, cfg, message: t("ComfyUI 파일을 넣었습니다 · 옵션 {options} · 입력 {inputs} · Ref 그림 {refs}개를 이어 주세요")
+  const refs = cfg.inputNodes!.filter(node => node.kind === "ref").length;
+  return { content, cfg, message: t(refs ? "ComfyUI 파일을 넣었습니다 · 옵션 {options} · 입력 {inputs} · Ref 그림 {refs}개를 이어 주세요"
+    : "ComfyUI 파일을 넣었습니다 · 옵션 {options} · 입력 {inputs}")
     .replace("{options}", String(cfg.paramExposed!.length)).replace("{inputs}", String(cfg.inputNodes!.length))
-    .replace("{refs}", String(cfg.inputNodes!.filter(node => node.kind === "ref").length)) };
+    .replace("{refs}", String(refs)) };
 }
 
 export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>,
@@ -106,7 +128,15 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   const cfg = strippedComfyConfig(upgraded.cfg), candidateCards = cards.map(card => card.id === cardId ? { ...card, comfyCfg: cfg } : card);
   const metadata = comfyMetadataFor(upgraded.cfg.content);
   if (cfg.content !== upgraded.cfg.content && metadata) cacheComfyMetadata(cfg.content || "", metadata);
-  const { drivenParamValues } = collectSceneComfyValues(cardId, cfg.paramValues ?? {}, candidateCards, upgraded.edges, refParents);
+  const media = new Set(comfyMultimodalSlots(cfg, metadata).map(slot => slot.key)), prompts = comfyPromptKeys(cfg, metadata);
+  const badRole = Object.entries(cfg.inputRoles ?? {}).find(([key, role]) => !(role === "multimodal" ? media : prompts).has(key));
+  if (badRole) throw exportInputError(cfg, badRole[0]);
+  let drivenParamValues: Record<string, string | number | boolean>;
+  try { ({ drivenParamValues } = collectSceneComfyValues(cardId, cfg.paramValues ?? {}, candidateCards, upgraded.edges, refParents)); }
+  catch (reason) {
+    const keys = [...Object.keys(cfg.paramValues ?? {}), ...comfyCutGraph(cfg, metadata).nodes.flatMap(node => node.inputs.map(input => `${node.id}|${input.field}`))];
+    throw exportInputError(cfg, keys.find(key => reason instanceof Error && reason.message.includes(key)));
+  }
   let content = stripComfyEnvelope(comfyRunContent(cfg));
   const response = await comfyApi.export(content, drivenParamValues, bound);
   if (!isCurrent() || scope !== comfyMetadataScope()) throw new DOMException("저장 대상이 변경되었습니다", "AbortError");
@@ -114,9 +144,17 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   const publicCfg = publicComfyConfig({ ...cfg, content: response.content, cutLinks: undefined, paramValues: {}, params: cfg.params });
   content = stripComfyEnvelope(publicCfg.content || "");
   if (!isComfyApiWorkflow(content)) throw new Error("파일 입력을 확인하지 못했습니다 — ComfyUI 연결을 확인하고 다시 저장하세요");
-  const envelope = { v: 1, inputBindingVersion: 3, inputNodes: cfg.inputNodes, inputRoles: cfg.inputRoles,
-    inputNodeOf: cfg.inputNodeOf, paramExposed: cfg.paramExposed ?? [],
-    ...(comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || "")) ? { insideLayout: { ...cfg.insideLayout!, contentKey: comfyContentKey(content) } } : {}),
+  const graph = comfyCutGraph({ ...cfg, content, paramValues: {}, cutLinks: undefined }, response.node_metadata);
+  const exposed = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => input.definition?.widget && !input.definition.upload
+    && !input.link && comfyEditableValue(input.value)).map(input => `${node.id}|${input.field}`)));
+  const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
+  const inputNodes = cfg.inputNodes?.map(node => {
+    const { label, ...rest } = node;
+    return { ...rest, ...(comfyInputNodeNamed(node) ? { label: label!.trim() } : {}) };
+  });
+  const envelope = { v: 1, inputBindingVersion: 3, inputNodes, inputRoles: cfg.inputRoles,
+    inputNodeOf: cfg.inputNodeOf, paramExposed: [...new Set(cfg.paramExposed ?? [])].filter(key => exposed.has(key) && !cfg.inputRoles?.[key]),
+    ...(layout ? { insideLayout: { ...layout, contentKey: comfyContentKey(content) } } : {}),
     ...(publicCfg.comfyPublic ? { comfyPublic: publicCfg.comfyPublic } : {}) };
   const validated = readComfyEnvelope(attachComfyEnvelope(content, envelope), { candidates: [], node_metadata: response.node_metadata });
   if (!validated.cfg) throw new Error("저장할 입력 설정을 확인하지 못했습니다 — 안쪽에서 입력을 확인하세요");

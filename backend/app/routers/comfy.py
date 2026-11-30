@@ -1052,6 +1052,9 @@ def export_workflow(req: ExportReq = Depends(_export_request)):
             if any(not isinstance(node.get("inputs"), dict) for node in wf.values()):
                 raise ValueError("invalid inputs")
             settings = _raw_settings(fetch_team=False)
+            if (settings.get('comfy_target') == 'cloud' and settings.get('comfy_key_source') == 'team'
+                    and (settings.get('team_key') or {}).get('state') not in _TEAM_KEY_USABLE):
+                settings = _raw_settings(fetch_team=True)
             target = comfy_client.make_target(settings)
             if req.bound:
                 _prepare_bound_workflow(wf, req.param_values, [], target)

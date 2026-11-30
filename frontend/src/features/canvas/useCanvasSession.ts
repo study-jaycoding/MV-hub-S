@@ -84,6 +84,13 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      try {
+        if (command.type === "importComfyWorkflow" || command.type === "replaceComfyWorkflow") stripComfyEnvelope(command.workflow.content);
+        if (command.type === "saveComfyConfig") stripComfyEnvelope(command.cfg.content
+          ?? options.cardsRef.current.find(card => card.id === command.cardId)?.comfyCfg?.content ?? "");
+      } catch {
+        options.onComfyLayoutError?.("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요"); return false;
+      }
       if (command.type === "importComfyWorkflow") {
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
         if (!card || comfyInputNodesError(command.imported)) return false;
@@ -100,14 +107,14 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         let applied = false;
         applyCanvasComfyCommand({ ...command, workflow, type: "replaceComfyWorkflow" }, {
           sceneId: options.sceneId, cardsRef: options.cardsRef, history,
-          input: { applyCards: (cards, mode) => {
+          input: { applyCards: (cards, mode, meta) => {
             const next = cards.map(item => {
               if (item.id !== card.id) return item;
               const cfg = { ...item.comfyCfg, ...imported, ...workflow, cutLinks: undefined,
                 insideLayout: imported.insideLayout, comfyPublic: imported.comfyPublic };
               return { ...item, comfyCfg: cfg, h: Math.max(item.h ?? CARD_H, comfyMinCardHeight(cfg)) };
             });
-            reflect({ ...snapshot(), edges }); input.applyCards(next, mode); applied = true;
+            reflect({ ...snapshot(), edges }); input.applyCards(next, mode, meta); applied = true;
           } },
         });
         return applied;

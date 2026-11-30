@@ -174,14 +174,21 @@ export function stripComfyEnvelope(content: string): string {
         if (!Object.keys(node._meta).length) delete node._meta;
       }
     });
-  } catch { return content; }
+  } catch {
+    if ((content.match(/"(?:\\.|[^"\\])*"/g) ?? []).some(token => {
+      try { return JSON.parse(token) === "mvhub"; } catch { return false; }
+    })) throw new Error("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
+    return content;
+  }
 }
 
 export function sameComfyWorkflow(left: string, right: string): boolean {
-  const a = stripComfyEnvelope(left), b = stripComfyEnvelope(right);
-  if (a === b) return true;
-  if (a === left && b === right) return false;
-  try { return editWorkflowNumbers(a, () => {}) === editWorkflowNumbers(b, () => {}); } catch { return false; }
+  try {
+    const a = stripComfyEnvelope(left), b = stripComfyEnvelope(right);
+    if (a === b) return true;
+    if (a === left && b === right) return false;
+    return editWorkflowNumbers(a, () => {}) === editWorkflowNumbers(b, () => {});
+  } catch { return false; }
 }
 
 export function strippedComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {

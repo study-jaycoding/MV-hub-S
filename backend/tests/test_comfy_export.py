@@ -158,3 +158,25 @@ def test_export_baked_cut_keeps_media_socket_absent_and_current_text(export_env,
     result = comfy.export_workflow(comfy.ExportReq(content=source, param_values={"2|text": "current"}, bound=True))
     assert json.loads(result["content"]) == workflow
     assert json.loads(result["content"])["2"]["inputs"] == {"text": "current"}
+
+
+@pytest.mark.parametrize("target,source,state,refresh", [
+    ("cloud", "team", "missing", True), ("cloud", "team", "available", False),
+    ("cloud", "team", "stale", False), ("cloud", "personal", "missing", False),
+    ("local", "team", "missing", False),
+])
+def test_export_refreshes_unusable_cloud_team_key_like_parse(export_env, monkeypatch, target, source, state, refresh):
+    settings = {"comfy_target": target, "comfy_key_source": source, "team_key": {"state": state},
+                "comfy_api_key": "synthetic-key", "comfy_url": "http://synthetic.invalid"}
+    calls = []
+
+    def raw_settings(*, fetch_team=True):
+        calls.append(fetch_team)
+        if fetch_team:
+            settings["team_key"] = {"state": "available"}
+        return copy.deepcopy(settings)
+
+    monkeypatch.setattr(comfy, "_raw_settings", raw_settings)
+    result = comfy.export_workflow(comfy.ExportReq(content='{"1":{"class_type":"Node","inputs":{"text":"file"}}}'))
+    assert json.loads(result["content"])["1"]["inputs"]["text"] == "file"
+    assert calls == ([False, True, False] if refresh else [False, False])

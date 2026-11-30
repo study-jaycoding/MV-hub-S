@@ -2259,7 +2259,8 @@
 .comfy-export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .comfy-export-actions button { padding: 6px 12px; border-radius: 6px; }
 .comfy-export-actions button[type="submit"] { background: #c5e935; color: #182000; }
-.comfy-export-menu { position: absolute; top: -30px; right: 72px; z-index: 5; }
+.comfy-export-menu { position: absolute; top: 8px; right: 8px; z-index: 13; opacity: 0; pointer-events: none; }
+.scene-card.sel .comfy-export-menu { opacity: 1; pointer-events: auto; }
 .comfy-export-menu > button { padding: 0 7px; font-size: 20px; line-height: 24px; }
 .comfy-export-menu [role="menu"] { position: absolute; right: 0; min-width: 150px; padding: 5px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel, #1b1d20); }
 .comfy-export-menu [role="menuitem"] { white-space: nowrap; padding: 7px; }
