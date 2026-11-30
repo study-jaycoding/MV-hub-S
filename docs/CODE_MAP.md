@@ -1182,7 +1182,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `useSceneComfyExecution.ts` | 훅 | Comfy 단독/배치 실행 오케스트레이션·소유권·결과 저장 | 약 856줄 |
 | `sceneComfyExecutor.ts` | api | 한 번의 Comfy 실행 경계 — 원본 content와 정렬 cutLinks 스냅샷 최신성·superseded 검사, 제출 직전 끊김 사본 생성 |
-| `sceneComfyInputs.ts` | 순수 | Comfy 입력 수집·v2 역할의 로더→빈 칸→단일 묶음 배정. 끊긴 묶음 물리 칸은 target.field로 먼저, 남는 것은 target.group으로 추가. v1 자동/고정 배정·옛 선 명시 전환·필수값 사전 검사·끊김 포함 지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·저장·Undo·실행 요청 계약 확인 |
+| `sceneComfyInputs.ts` | 순수 | Comfy 입력 수집·v2 역할 및 v3 Ref별 로더→빈 칸→단일 묶음 배정·Text별 실제 칸 펼침. 끊긴 묶음 물리 칸은 target.field로 먼저, 남는 것은 target.group으로 추가. v1 자동/고정 배정·명시 전환의 배정/남음/구조 오류 동등성·필수값 사전 검사·노드 소속 포함 지문. `frontend/tests/sceneComfyBindings.test.ts`에서 연결·저장·Undo·실행 요청 계약 확인 |
 | `sceneComfySeeds.ts` | 순수 | 배치 복사본 seed 무작위화 |
 | `sceneComfyRunningStore.ts` | store | Comfy '생성중' 표시(언마운트 생존, 버전 구독) |
 | `comfyRunState.ts` | 순수 | 배치 실행 판정 상태기계·동시성 리미터 |
