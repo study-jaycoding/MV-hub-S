@@ -4,11 +4,14 @@ import { sha256Js } from "./editShare";
 import type { Scene, SceneComfyCfg } from "./scenes";
 import { getAccountNamespace, getConnectionKey } from "./accountScope";
 import { getAuthToken } from "./http";
+import { t } from "./i18n";
 
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
 export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number; label?: string }
+export type ComfyInputGroupPlan = Record<string, { fields: string[]; required: string[]; end: number; definitionKey: string }>;
+export const comfyNodeBindings = <T extends { inputBindingVersion?: unknown }>(cfg: T | undefined): cfg is T & { inputBindingVersion: 3 | 4 } => cfg?.inputBindingVersion === 3 || cfg?.inputBindingVersion === 4;
 export const comfyInputNameHasInvalidChars = (label: string): boolean => /[\p{Cc}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]|(?!\u200D)\p{Cf}/u.test(label);
 export function comfyInputNodeNamed(node: Pick<ComfyInputNode, "label">): boolean {
   return typeof node.label === "string" && !comfyInputNameHasInvalidChars(node.label) && !!node.label.trim() && [...node.label.trim()].length <= 20;
@@ -16,9 +19,9 @@ export function comfyInputNodeNamed(node: Pick<ComfyInputNode, "label">): boolea
 export function comfyInputNodeName(node: Pick<ComfyInputNode, "kind" | "label">, index: number): string {
   return comfyInputNodeNamed(node) ? node.label!.trim() : `${node.kind === "ref" ? "Ref" : "Text"} ${index + 1}`;
 }
-export const comfyRoleBindings = (cfg: SceneComfyCfg | undefined): cfg is SceneComfyCfg & { inputBindingVersion: 2 | 3 } => cfg?.inputBindingVersion === 2 || cfg?.inputBindingVersion === 3;
+export const comfyRoleBindings = (cfg: SceneComfyCfg | undefined): cfg is SceneComfyCfg & { inputBindingVersion: 2 | 3 | 4 } => cfg?.inputBindingVersion === 2 || comfyNodeBindings(cfg);
 export const comfyInputNodeKey = (node: Pick<ComfyInputNode, "id" | "kind">) => `$${node.kind}|${node.id}`;
-export const comfyPhysicalInputKeys = (cfg: SceneComfyCfg, key: string): string[] => cfg.inputBindingVersion === 3
+export const comfyPhysicalInputKeys = (cfg: SceneComfyCfg, key: string): string[] => comfyNodeBindings(cfg)
   ? Object.keys(cfg.inputRoles ?? {}).filter(field => cfg.inputNodeOf?.[field] === key.split("|")[1]) : [key];
 export const comfyInputNodeIdentity = (cfg: Pick<SceneComfyCfg, "inputNodes" | "inputNodeOf">) => ({
   inputNodes: Array.isArray(cfg.inputNodes) ? cfg.inputNodes.map(node => record(node) ? { id: node.id, kind: node.kind } : node) : cfg.inputNodes,
@@ -28,7 +31,9 @@ export const comfyInputNodeIdentity = (cfg: Pick<SceneComfyCfg, "inputNodes" | "
 /** 원문은 보존하고 실행·편집 경계에서 손상을 거절한다. */
 export function comfyInputNodesError(cfg: SceneComfyCfg): string | undefined {
   const bad = "Comfy 입력 노드 정보가 손상되었습니다 — API 파일을 다시 넣으세요";
-  if (cfg.inputBindingVersion !== 3) return cfg.inputNodes !== undefined || cfg.inputNodeOf !== undefined ? bad : undefined;
+  const planError = comfyGroupPlanShapeError(cfg);
+  if (planError) return planError;
+  if (!comfyNodeBindings(cfg)) return cfg.inputNodes !== undefined || cfg.inputNodeOf !== undefined ? bad : undefined;
   if (!Array.isArray(cfg.inputNodes) || !record(cfg.inputNodeOf) || !record(cfg.inputRoles)) return bad;
   const ids = new Set<string>();
   for (const node of cfg.inputNodes) {
@@ -48,7 +53,7 @@ export function comfyInputNodesError(cfg: SceneComfyCfg): string | undefined {
 
 /** 옛 카드는 표시만 파생한다. 명시 편집으로 전환할 때 새 id를 부여한다. */
 export function comfyDisplayInputNodes(cfg: SceneComfyCfg, left = -300, metadata = comfyMetadataFor(cfg.content)): ComfyInputNode[] {
-  if (cfg.inputBindingVersion === 3) return Array.isArray(cfg.inputNodes) ? cfg.inputNodes.filter(node => node && ["ref", "text"].includes(node.kind) && Number.isFinite(node.x) && Number.isFinite(node.y)) : [];
+  if (comfyNodeBindings(cfg)) return Array.isArray(cfg.inputNodes) ? cfg.inputNodes.filter(node => node && ["ref", "text"].includes(node.kind) && Number.isFinite(node.x) && Number.isFinite(node.y)) : [];
   const roles = cleanComfyInputRoles(cfg.inputRoles);
   const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
   const prompts = [...comfyPromptKeys(cfg, metadata)];
@@ -342,7 +347,10 @@ export function publicComfyConfig(cfg: SceneComfyCfg, trustedMetadata?: ComfyMet
 export function comfyCutGraph(cfg: SceneComfyCfg | undefined, metadata = comfyMetadataFor(cfg?.content)) {
   let content = cfg?.content || "";
   try { if (cfg) content = comfyRunContent(cfg); } catch { /* 손상 안내와 함께 원본을 보여 주되 실행은 거절한다. */ }
-  return comfyActiveGraph(parseComfyWorkflow(content), metadata ?? {}, cfg?.paramValues, new Set(comfyCutKeys(cfg?.cutLinks)));
+  const planned = Object.entries(cfg?.inputGroupPlan ?? {}).flatMap(([key, plan]) => isComfyInputKey(key) && Array.isArray(plan?.fields)
+    ? plan.fields.filter(field => typeof field === "string").map(field => `${key.split("|")[0]}|${field}`) : []);
+  // Missing planned sockets must also exist in the derived inside view, without editing the workflow.
+  return comfyActiveGraph(parseComfyWorkflow(content), metadata ?? {}, cfg?.paramValues, new Set([...comfyCutKeys(cfg?.cutLinks), ...planned]));
 }
 
 /** 활성 정의에서 실제 Ref/Text로 대신할 수 있는 원래 선만 고른다. */
@@ -383,7 +391,7 @@ export function cleanSceneComfyBindings(scene: Scene): Scene {
       cfgChanged ||= JSON.stringify(cfg.insideLayout) !== JSON.stringify(card.comfyCfg.insideLayout);
     }
     if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
-    if (cfg.inputRoles !== undefined && cfg.inputBindingVersion !== 3 && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) {
+    if (cfg.inputRoles !== undefined && !comfyNodeBindings(cfg) && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) {
       cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
       cfgChanged ||= JSON.stringify(cfg.inputRoles) !== JSON.stringify(card.comfyCfg.inputRoles);
     }
@@ -445,6 +453,63 @@ export function cacheComfyMetadata(content: string, metadata: ComfyMetadata) {
   metadataCache.set(metadataKey(content), metadata); metadataRevision++; metadataListeners.forEach(listener => listener());
 }
 export const comfyMetadataFor = (content = "") => metadataCache.get(metadataKey(content));
+
+const groupPlanBad = "Comfy 입력 채움 계획이 손상되었습니다 — API 파일을 다시 넣으세요";
+export const COMFY_GROUP_DEFINITION_MESSAGE = "ComfyUI 입력 정의가 바뀌었습니다 — 옵션을 되돌리거나 안쪽에서 해당 Ref 역할을 지우거나 API 파일을 다시 넣으세요. 노드 업데이트 뒤에도 이 안내가 나올 수 있습니다";
+
+function comfyGroupPlanShapeError(cfg: SceneComfyCfg): string | undefined {
+  const plan = cfg.inputGroupPlan;
+  if (plan === undefined) return cfg.inputBindingVersion === 4 ? t(groupPlanBad) : undefined;
+  if (cfg.inputBindingVersion !== 4 || !record(plan) || !Object.keys(plan).length
+    || new TextEncoder().encode(JSON.stringify(plan)).length > 256 * 1024) return t(groupPlanBad);
+  for (const [key, entry] of Object.entries(plan)) {
+    if (!isComfyInputKey(key) || key.split(/[|.]/).some(part => ["__proto__", "constructor", "prototype"].includes(part))
+      || !record(entry) || Object.keys(entry).some(key => !["fields", "required", "end", "definitionKey"].includes(key))
+      || !Array.isArray(entry.fields) || !entry.fields.length || entry.fields.length > 10000
+      || entry.fields.some(field => typeof field !== "string" || !field.startsWith(key.split("|")[1] + ".")
+        || field.split(".").some(part => ["__proto__", "constructor", "prototype"].includes(part)))
+      || new Set(entry.fields).size !== entry.fields.length || !Array.isArray(entry.required)
+      || JSON.stringify(entry.required) !== JSON.stringify(entry.fields.filter(field => entry.required.includes(field)))
+      || !Number.isSafeInteger(entry.end) || entry.end < -1 || typeof entry.definitionKey !== "string" || !/^[a-f0-9]{64}$/.test(entry.definitionKey)) return t(groupPlanBad);
+  }
+}
+
+/** Definition identity excludes wiring, titles and metadata cache provenance. */
+export function comfyGroupDefinition(cfg: SceneComfyCfg, key: string, metadata = comfyMetadataFor(cfg.content)) {
+  const [id, field] = key.split("|"), node = parseComfyWorkflow(cfg.content || "").nodes.find(node => node.id === id);
+  if (!node) return undefined;
+  const values = { ...Object.fromEntries(node.inputs.map(input => [input.field, input.value])),
+    ...Object.fromEntries(Object.entries(cfg.paramValues ?? {}).filter(([key]) => key.startsWith(id + "|")).map(([key, value]) => [key.slice(id.length + 1), value])) };
+  const resolved = resolveComfyInputs(ownEntry(metadata ?? {}, node.classType), values);
+  const grow = resolved.active.get(field)?.autogrow;
+  if (resolved.error || !grow?.injectable || !["IMAGE", "VIDEO", "AUDIO"].includes(grow.type)) return undefined;
+  const identity = { class_type: node.classType,
+    options: [...resolved.active].filter(([, definition]) => definition.options).map(([path]) => [path, values[path]]),
+    names: grow.names, type: grow.type, min: grow.min, template_required: grow.template_required, injectable: grow.injectable };
+  return { grow, definitionKey: sha256Js(new TextEncoder().encode(JSON.stringify(identity))) };
+}
+
+export function comfyGroupPlanError(cfg: SceneComfyCfg, metadata = comfyMetadataFor(cfg.content)): string | undefined {
+  const shape = comfyGroupPlanShapeError(cfg);
+  if (shape || cfg.inputGroupPlan === undefined) return shape;
+  for (const [key, entry] of Object.entries(cfg.inputGroupPlan)) {
+    if (ownEntry(cfg.inputRoles ?? {}, key) !== "multimodal" || !ownEntry(cfg.inputNodeOf ?? {}, key)) return t(groupPlanBad);
+    const definition = comfyGroupDefinition(cfg, key, metadata);
+    if (!definition || definition.definitionKey !== entry.definitionKey) return t(COMFY_GROUP_DEFINITION_MESSAGE);
+    const names = definition.grow.names.map(name => `${key.split("|")[1]}.${name}`);
+    if (entry.end >= names.length || entry.fields.some(field => !names.includes(field))
+      || (!definition.grow.template_required && entry.required.length)
+      || (definition.grow.template_required && entry.fields.some(field => names.indexOf(field) <= entry.end && !entry.required.includes(field)))) return t(groupPlanBad);
+  }
+}
+
+/** Explicit role/node deletion is the only edit that drops an owned plan. */
+export function pruneComfyGroupPlan(cfg: SceneComfyCfg): void {
+  if (!cfg.inputGroupPlan) return;
+  const plan = Object.fromEntries(Object.entries(cfg.inputGroupPlan).filter(([key]) => cfg.inputRoles?.[key] === "multimodal" && cfg.inputNodes?.some(node => node.kind === "ref" && node.id === cfg.inputNodeOf?.[key])));
+  if (Object.keys(plan).length) cfg.inputGroupPlan = plan;
+  else { delete cfg.inputGroupPlan; if (cfg.inputBindingVersion === 4) cfg.inputBindingVersion = 3; }
+}
 
 export function resolveComfyInputs(meta: ComfyNodeMetadata | undefined, values: Record<string, unknown>) {
   const active = new Map<string, ComfyInputDefinition>(), all = new Set<string>(), claimed = new Set<string>();

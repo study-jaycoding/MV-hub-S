@@ -41,6 +41,7 @@ export interface SceneComfyConfigSnapshot {
   inputRoles?: SceneComfyCfg["inputRoles"];
   inputNodes?: SceneComfyCfg["inputNodes"];
   inputNodeOf?: SceneComfyCfg["inputNodeOf"];
+  inputGroupPlan: SceneComfyCfg["inputGroupPlan"];
   cutLinks?: unknown;
 }
 
@@ -138,6 +139,7 @@ export function isSceneComfyConfigCurrent(
     sameComfyParamValues(card.comfyCfg.paramValues, snapshot.paramValues)
     && card.comfyCfg.inputBindingVersion === snapshot.inputBindingVersion
     && sameComfyParamValues(card.comfyCfg.inputRoles, snapshot.inputRoles || {})
+    && JSON.stringify(card.comfyCfg.inputGroupPlan) === JSON.stringify(snapshot.inputGroupPlan)
     && JSON.stringify(comfyInputNodeIdentity(card.comfyCfg)) === JSON.stringify(comfyInputNodeIdentity(snapshot))
     && JSON.stringify(cleanComfyCutLinks(card.comfyCfg.cutLinks, snapshot.content)) === JSON.stringify(cleanComfyCutLinks(snapshot.cutLinks, snapshot.content))
   );
@@ -196,6 +198,7 @@ export async function executeSceneComfy(
   if (!options.configSnapshot && startCfg?.content) options = { ...options, configSnapshot: {
     content: startCfg.content, paramValues: { ...startCfg.paramValues }, inputBindingVersion: startCfg.inputBindingVersion,
     paramExposed: [...(startCfg.paramExposed || [])],
+    inputGroupPlan: structuredClone(startCfg.inputGroupPlan),
     inputNodes: structuredClone(startCfg.inputNodes), inputNodeOf: structuredClone(startCfg.inputNodeOf),
     inputRoles: startCfg.inputRoles ? { ...startCfg.inputRoles } : undefined, cutLinks: structuredClone(startCfg.cutLinks),
     destination: comfySetDestination(options.cardId, options.cards, options.edges, options.projectId),

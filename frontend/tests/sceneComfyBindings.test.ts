@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { saveSceneComfyToLibrary } from "../src/lib/sceneComfyLibrary";
-import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, parseComfyWorkflow, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, comfyGroupDefinition, comfyGroupPlanError, comfyMetadataFor, invalidateComfyMetadata, parseComfyWorkflow, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { setAuthToken, getAuthToken } from "../src/lib/http";
 import { setAccountScope, getAccountScope } from "../src/lib/accountScope";
 import { cutFixture, dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
@@ -20,6 +20,28 @@ import { clearSceneHistory } from "../src/lib/sceneUndoStore";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { executeSceneComfy, SceneComfyRunSupersededError } from "../src/lib/sceneComfyExecutor";
 import { comfyApi } from "../src/lib/comfyApi";
+import { setLang } from "../src/lib/i18n";
+
+it("gap plan: stored damaged data is preserved, blocks execution and describes the definition remedy in both languages", () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: 0, y: 0 }];
+  cfg.inputNodeOf = { [key]: "r" }; cfg.inputRoles = { [key]: "multimodal" };
+  cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1,
+    definitionKey: comfyGroupDefinition(cfg, key)!.definitionKey } };
+  const value: Scene = { id: "s", name: "s", created_at: 1, cards: [f.card], edges: [] };
+  const before = comfySceneFingerprints(value, f.card.id)!;
+  cfg.inputGroupPlan[key].definitionKey = "0".repeat(64);
+  const changed = comfySceneFingerprints(value, f.card.id)!;
+  expect(changed.configFp).not.toBe(before.configFp); expect(changed.inputFp).not.toBe(before.inputFp);
+  const stored = structuredClone(cfg);
+  expect(readStoredScene(value)?.cards[0].comfyCfg?.inputGroupPlan).toEqual(stored.inputGroupPlan);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow("API");
+  expect(cfg).toEqual(stored);
+  try {
+    setLang("ko"); expect(comfyGroupPlanError(cfg)).toMatch(/옵션.*Ref.*API.*업데이트/);
+    setLang("en"); expect(comfyGroupPlanError(cfg)).toMatch(/options.*Ref role.*API.*updates/);
+  } finally { setLang("ko"); }
+});
 import { cacheComfyDisplayMetadata, comfyDisplayMetadataFor } from '../src/lib/comfyDisplayMetadata';
 
 it('H5 explicit display ports and INPUT assignment survive incomplete inspection without authorizing connections', () => {

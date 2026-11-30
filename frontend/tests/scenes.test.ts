@@ -22,6 +22,18 @@ import {
   type Scene,
 } from "../src/lib/scenes";
 
+it("gap plan: scene v2, keep and stored-scene readers preserve v4 and damaged plans without downgrade", () => {
+  const plan = { "7|model.reference_images": { fields: ["model.reference_images.image_1"], required: ["model.reference_images.image_1"], end: 2, definitionKey: "0".repeat(64) } };
+  const scene: Scene = { id: "plan", name: "plan", created_at: 0, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content: '{"7":{"class_type":"Node","inputs":{}}}', inputBindingVersion: 4, inputGroupPlan: plan,
+      inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }], inputNodeOf: { "7|model.reference_images": "r" }, inputRoles: { "7|model.reference_images": "multimodal" } } }] };
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene, "keep")]) {
+    expect(JSON.parse(text).version).toBe(2);
+    expect(parseSceneImport(text).cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 4, inputGroupPlan: plan });
+  }
+  expect(readStoredScene(JSON.parse(JSON.stringify(scene)))?.cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 4, inputGroupPlan: plan });
+});
+
 it.each([
   undefined,
   { content: "{}", paramValues: { "1|seed": 7 } },

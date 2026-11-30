@@ -14,8 +14,29 @@ import { getAccountNamespace, setAccountScope } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
 import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
-import { cacheComfyMetadata, invalidateComfyMetadata, parseComfyWorkflow, publicComfyConfig, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, comfyGroupDefinition, editWorkflowNumbers, invalidateComfyMetadata, parseComfyWorkflow, publicComfyConfig, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from '../src/lib/comfyApi';
+
+it("gap plan: executor sends explicit physical fields with wire binding 1 and snapshots plan changes", async () => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: 0, y: 0 }];
+  cfg.inputNodeOf = { [key]: "r" }; cfg.inputRoles = { [key]: "multimodal" };
+  cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1,
+    definitionKey: comfyGroupDefinition(cfg, key)!.definitionKey } };
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { delete copy["7"].inputs["model.reference_images.image_1"]; });
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const ref: SceneCard = { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/one.png" }] };
+  const options = { cardId: f.card.id, cards: [f.card, ref], edges: [{ id: "e", from: "r", to: f.card.id, comfyInput: "$ref|r" }], genData: {}, refParents: {}, varySeed: false };
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const run = vi.fn<typeof comfyApi.run>().mockImplementation(async () => {
+    cfg.inputGroupPlan![key].fields.reverse();
+    return { outputs: [], prompt_id: "synthetic" };
+  });
+  const result = await executeSceneComfy(options, { run, fetchMedia: vi.fn(async () => new Blob(["synthetic"])) });
+  expect(run).toHaveBeenCalledOnce(); expect(run.mock.calls[0][5]).toBe(1);
+  expect(run.mock.calls[0][2][0].target).toEqual({ node_id: "7", field: "model.reference_images.image_1" });
+  expect(result.superseded).toBe(true);
+});
 
 it("B review 2d 같은 종류의 Ref 2 그림은 executeSceneComfy run에서도 두 번째 칸만 가리킨다", async () => {
   const f = v3ImageRefsFixture(); setHubFeatures(["comfy_input_binding_v1"]);

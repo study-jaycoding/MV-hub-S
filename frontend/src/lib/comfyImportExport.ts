@@ -1,3 +1,4 @@
+import { comfyGroupDefinition, comfyGroupPlanError, comfyNodeBindings, type ComfyInputGroupPlan } from "./comfyWorkflow";
 import type { SceneCard, SceneComfyCfg, SceneEdge } from "./scenes";
 import type { Generation } from "../types";
 import type { ComfyParseResult } from "./comfyApi";
@@ -65,20 +66,26 @@ export function readComfyEnvelope(source: string, parsed: Pick<ComfyParseResult,
   if (!plain(raw)) return { content };
   const found = Object.values(raw).flatMap(node => plain(node) && plain(node._meta) && Object.prototype.hasOwnProperty.call(node._meta, "mvhub") ? [node._meta.mvhub] : []);
   if (!found.length) return { content };
-  const fail = (message = invalidMessage) => ({ content, message: t(message) });
   const value = found[0];
+  const v2 = found.some(item => plain(item) && item.v === 2);
+  const fail = (message = invalidMessage) => {
+    if (v2) throw new Error(t("ComfyUI 파일의 입력 설정을 확인하지 못했습니다 — 노드 정보를 확인하거나 API 파일을 다시 넣으세요"));
+    return { content, message: t(message) };
+  };
   if (found.length !== 1 || !plain(value) || !safeTree(value) || new TextEncoder().encode(JSON.stringify(value)).length > 256 * 1024) return fail();
-  if (Number.isInteger(value.v) && (value.v as number) > 1) return fail("새 판 MV Hub 설정입니다 — 업데이트 뒤 다시 넣어 주세요. 워크플로만 넣었습니다");
-  if (!allowed(value, envelopeKeys) || value.v !== 1 || value.inputBindingVersion !== 3 || !Array.isArray(value.inputNodes)
+  if (Number.isInteger(value.v) && (value.v as number) > 2) return fail("새 판 MV Hub 설정입니다 — 업데이트 뒤 다시 넣어 주세요. 워크플로만 넣었습니다");
+  if (!allowed(value, v2 ? [...envelopeKeys, "inputGroupPlan"] : envelopeKeys) || (v2 ? value.v !== 2 || value.inputBindingVersion !== 4 : value.v !== 1 || value.inputBindingVersion !== 3) || !Array.isArray(value.inputNodes)
     || !plain(value.inputRoles) || !plain(value.inputNodeOf) || !Array.isArray(value.paramExposed) || !isComfyApiWorkflow(content)) return fail();
   if (value.inputNodes.some(node => !plain(node) || !allowed(node, ["id", "kind", "x", "y", "label"])
     || !coord(node.x) || !coord(node.y) || (node.label !== undefined && (typeof node.label !== "string" || !comfyInputNodeNamed({ label: node.label }))))) return fail();
-  const cfg: SceneComfyCfg = { content, inputBindingVersion: 3, inputNodes: structuredClone(value.inputNodes) as SceneComfyCfg["inputNodes"],
+  const cfg: SceneComfyCfg = { content, inputBindingVersion: v2 ? 4 : 3,
+    ...(v2 ? { inputGroupPlan: structuredClone(value.inputGroupPlan) as ComfyInputGroupPlan } : {}), inputNodes: structuredClone(value.inputNodes) as SceneComfyCfg["inputNodes"],
     inputRoles: { ...value.inputRoles } as SceneComfyCfg["inputRoles"], inputNodeOf: { ...value.inputNodeOf } as Record<string, string>,
     paramExposed: [...value.paramExposed] as string[] };
   if (comfyInputNodesError(cfg) || Object.keys(value.inputRoles).length !== Object.keys(value.inputNodeOf).length
     || Object.keys(value.inputNodeOf).some(key => !Object.prototype.hasOwnProperty.call(value.inputRoles, key))) return fail();
   const metadata = parsed.node_metadata ?? {}, graph = comfyCutGraph(cfg, metadata);
+  if (comfyGroupPlanError(cfg, metadata)) return fail();
   const inputs = new Map<string, (typeof graph.nodes)[number]["inputs"][number]>(graph.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input] as const)));
   const media = new Set(comfyMultimodalSlots(cfg, metadata).map(slot => slot.key));
   const prompts = comfyPromptKeys(cfg, metadata);
@@ -124,7 +131,7 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   refParents: Record<string, string[]>, isCurrent: () => boolean = () => true) {
   const scope = comfyMetadataScope();
   const bound = comfyBound(cards.find(card => card.id === cardId)?.comfyCfg);
-  const exportCards = cards.map(card => card.id === cardId && card.comfyCfg?.inputBindingVersion === 3 ? { ...card,
+  const exportCards = cards.map(card => card.id === cardId && comfyNodeBindings(card.comfyCfg) ? { ...card,
     comfyCfg: { ...card.comfyCfg, inputNodeOf: Object.fromEntries(Object.entries(card.comfyCfg.inputNodeOf ?? {})
       .filter(([key]) => Object.prototype.hasOwnProperty.call(card.comfyCfg!.inputRoles ?? {}, key))) } } : card);
   const upgraded = upgradeComfyInputNodes(cardId, exportCards, edges, genData);
@@ -155,7 +162,24 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
     return { id: node.id, kind: node.kind, x: Math.max(-1e6, Math.min(1e6, node.x)), y: Math.max(-1e6, Math.min(1e6, node.y)),
       ...(comfyInputNodeNamed(node) ? { label: node.label!.trim() } : {}) };
   });
-  const envelope = { v: 1, inputBindingVersion: 3, inputNodes, inputRoles: cfg.inputRoles,
+  const inputGroupPlan: ComfyInputGroupPlan = {};
+  for (const slot of comfyMultimodalSlots(cfg, metadata)) {
+    if (!slot.group) continue;
+    const definition = comfyGroupDefinition(cfg, slot.key, metadata);
+    if (!definition) throw exportInputError(cfg, slot.key);
+    const [id, field] = slot.key.split("|");
+    const original = parseComfyWorkflow(cfg.content || "").nodes.find(node => node.id === id)!;
+    const existing = cfg.inputGroupPlan?.[slot.key];
+    const end = existing?.end ?? Math.max(-1, ...definition.grow.names.flatMap((name, index) => original.inputs.some(input => input.field === `${field}.${name}`) ? [index] : []));
+    const fields = slot.fields ?? [];
+    // A tail alone is representable by v1; only a remaining middle gap needs v2.
+    if (!fields.some(path => definition.grow.names.indexOf(path.slice(field.length + 1)) <= end)) continue;
+    inputGroupPlan[slot.key] = { fields: [...fields], required: fields.filter(path => definition.grow.template_required && (existing ? existing.required.includes(path) || slot.cutFields?.includes(path) : slot.cutFields?.includes(path))),
+      end, definitionKey: existing?.definitionKey ?? definition.definitionKey };
+  }
+  const hasPlan = Object.keys(inputGroupPlan).length > 0;
+  const envelope = { v: hasPlan ? 2 : 1, inputBindingVersion: hasPlan ? 4 : 3,
+    ...(hasPlan ? { inputGroupPlan } : {}), inputNodes, inputRoles: cfg.inputRoles,
     inputNodeOf: cfg.inputNodeOf, paramExposed: [...new Set(cfg.paramExposed ?? [])].filter(key => exposed.has(key) && !cfg.inputRoles?.[key]),
     ...(layout ? { insideLayout: { ...layout, contentKey: comfyContentKey(content) } } : {}),
     ...(publicCfg.comfyPublic ? { comfyPublic: publicCfg.comfyPublic } : {}) };

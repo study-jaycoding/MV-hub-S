@@ -4735,7 +4735,7 @@ export function SceneBoard({
         onRenameInput={(nodeId, label) => {
           commitDocument({ type: "renameComfyInputNode", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, nodeId, label });
         }}
-        inputRoles={insideCard.comfyCfg.inputRoles} inputNodes={insideCard.comfyCfg.inputNodes} inputNodeOf={insideCard.comfyCfg.inputNodeOf} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
+        inputRoles={insideCard.comfyCfg.inputRoles} inputNodes={insideCard.comfyCfg.inputNodes} inputNodeOf={insideCard.comfyCfg.inputNodeOf} inputGroupPlan={insideCard.comfyCfg.inputGroupPlan} inputBindingVersion={insideCard.comfyCfg.inputBindingVersion}
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}

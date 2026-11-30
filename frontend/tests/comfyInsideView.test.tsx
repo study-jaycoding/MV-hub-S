@@ -2100,6 +2100,25 @@ it("밖 배정이 묶음 이름 끝까지 차면 빈 칸을 더 만들지 않는
     "model.reference_images.image_3 · image_3.png"]);
 });
 
+it("gap plan: SceneBoard passes the plan to inside view, showing the restored middle gap and assigned physical row", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyGroupDefinition, editWorkflowNumbers, cacheComfyMetadata } = await import("../src/lib/comfyWorkflow");
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: -300, y: 0 }];
+  cfg.inputNodeOf = { [key]: "r" }; cfg.inputRoles = { [key]: "multimodal" };
+  cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1,
+    definitionKey: comfyGroupDefinition(cfg, key)!.definitionKey } };
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { delete copy["7"].inputs["model.reference_images.image_1"]; });
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const edge = { id: "r", from: f.ref.id, to: f.card.id, comfyInput: "$ref|r" };
+  await mount({ ...initial, cards: [f.card, { ...f.ref, refs: f.ref.refs!.slice(0, 1) }], edges: [edge] });
+  enter(); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); }); await settle();
+  expect(row("7|model.reference_images.image_1").classList.contains("empty-socket")).toBe(false);
+  expect(row("7|model.reference_images.image_3").classList.contains("empty-socket")).toBe(true);
+  expect(inside()!.querySelector('[data-input-node-id="r"]')).not.toBeNull();
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 남기고 직접 해제할 수 있다", async () => {
   const state = await dynamicInside();
   chooseRole("7|model.first_frame", "Multimodal");

@@ -1,3 +1,4 @@
+import { comfyNodeBindings } from "../../lib/comfyWorkflow";
 import { sameComfyWorkflow, strippedComfyConfig } from "../../lib/comfyWorkflow";
 import { stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { comfyRoleBindings, comfyInputNodesError } from "../../lib/comfyWorkflow";
@@ -160,6 +161,10 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
     return true;
   }
   const cfg = card.comfyCfg || {};
+  if ((cfg.inputGroupPlan !== undefined || cfg.inputBindingVersion === 4)
+    && ["editComfyParam", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "saveComfyConfig"].includes(command.type)
+    && !(command.type === "saveComfyConfig" && command.cfg.content !== undefined && !sameComfyWorkflow(cfg.content || "", command.cfg.content))
+    && comfyInputNodesError(cfg)) return false;
   let next: SceneCard;
   let mode: Parameters<Context["input"]["applyCards"]>[1] = "persistDerived";
   let removedForward: { cardId: string; genIds: string[] }[] | undefined;
@@ -208,7 +213,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       }
       const nextCfg = { ...cfg };
       if (command.type === "moveComfyInsideNodes" && command.inputPositions) {
-        if (cfg.inputBindingVersion !== 3 || comfyInputNodesError(cfg)) return false;
+        if (!comfyNodeBindings(cfg) || comfyInputNodesError(cfg)) return false;
         if (Object.entries(command.inputPositions).some(([id, point]) => !cfg.inputNodes!.some(node => node.id === id) || !Number.isFinite(point.x) || !Number.isFinite(point.y))) return false;
         nextCfg.inputNodes = cfg.inputNodes!.map(node => ({ ...node, ...command.inputPositions![node.id] }));
       }
@@ -233,6 +238,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       if (command.value === undefined) delete paramValues[command.key];
       else paramValues[command.key] = command.value;
       next = { ...card, comfyCfg: { ...cfg, paramValues } };
+      next.h = Math.max(card.h ?? CARD_H, comfyMinCardHeight(next.comfyCfg));
       mode = "deferUser";
       break;
     }
@@ -242,7 +248,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       if (command.type === "replaceComfyWorkflow") {
         const { name, nodeCount } = command.workflow;
         const content = stripComfyEnvelope(command.workflow.content);
-        if (sameComfyWorkflow(cfg.content || "", command.workflow.content)) {
+        if (sameComfyWorkflow(cfg.content || "", command.workflow.content) && cfg.inputGroupPlan === undefined && cfg.inputBindingVersion !== 4) {
           next = { ...card, comfyCfg: { ...strippedComfyConfig(cfg), name, content, nodeCount } };
           const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
           if (layout && content !== cfg.content) next.comfyCfg!.insideLayout = { ...layout, contentKey: comfyContentKey(content) };
@@ -258,8 +264,8 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       } else {
         // 구조적으로 넓은 모달 값이 들어와도 실행상태/출력은 편집 필드가 아니다.
         for (const key of ["name", "content", "nodeCount", "paramExposed", "paramValues", "params", "inputBindingVersion", "inputRoles", "inputNodes", "inputNodeOf"] as const) {
-          if (key === "inputBindingVersion" && command.cfg[key] !== 1 && command.cfg[key] !== 2 && command.cfg[key] !== 3) continue;
-          if (key === "inputRoles" && command.cfg[key] !== undefined && command.cfg.inputBindingVersion !== 3 && cfg.inputBindingVersion !== 3) { edit.inputRoles = cleanComfyInputRoles(command.cfg[key]); continue; }
+          if (key === "inputBindingVersion" && command.cfg[key] !== 1 && command.cfg[key] !== 2 && command.cfg[key] !== 3 && command.cfg[key] !== 4) continue;
+          if (key === "inputRoles" && command.cfg[key] !== undefined && !comfyNodeBindings(command.cfg) && !comfyNodeBindings(cfg)) { edit.inputRoles = cleanComfyInputRoles(command.cfg[key]); continue; }
           if (Object.prototype.hasOwnProperty.call(command.cfg, key)) Object.assign(edit, { [key]: command.cfg[key] });
         }
       }
@@ -273,13 +279,13 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
         // [P]는 역할 편집이 아니다. Prompt 메타도 남겨 실행·표시가 같은 목록을 읽는다.
         edit.inputBindingVersion = cfg.inputBindingVersion;
         edit.inputRoles = cfg.inputRoles;
-        if (cfg.inputBindingVersion === 3) { edit.inputNodes = cfg.inputNodes; edit.inputNodeOf = cfg.inputNodeOf; }
+        if (comfyNodeBindings(cfg)) { edit.inputNodes = cfg.inputNodes; edit.inputNodeOf = cfg.inputNodeOf; }
         if (edit.paramExposed) edit.paramExposed = edit.paramExposed.filter(key => !cfg.inputRoles?.[key]);
         if (edit.params) edit.params = [...edit.params.filter(param => !cfg.inputRoles?.[param.key]),
           ...(cfg.params || []).filter(param => cfg.inputRoles?.[param.key] === "prompt")];
       }
       if (changed && cfg.inputRoles !== undefined) edit.inputRoles = {};
-      if (changed && cfg.inputBindingVersion === 3) { edit.inputNodes = []; edit.inputNodeOf = {}; }
+      if (changed && comfyNodeBindings(cfg)) { edit.inputNodes = []; edit.inputNodeOf = {}; }
       // [P]는 값 편집기가 아니다. 저장 순간의 수동값 전체를 보존해 오래 열린 창의 사본을 받지 않는다.
       const values: Record<string, string | number | boolean> = changed ? {} : Object.fromEntries(Object.entries(cfg.paramValues ?? {}).filter(([, value]) => comfyEditableValue(value)));
       const graph = parseComfyWorkflow(editedContent || "");
@@ -309,6 +315,15 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       if (next.comfyCfg && comfyRoleBindings(next.comfyCfg)) {
         next.comfyCfg.paramExposed = next.comfyCfg.paramExposed?.filter(key => !next.comfyCfg?.inputRoles?.[key]);
       }
+      if (command.type === "replaceComfyWorkflow" || changed) {
+        delete next.comfyCfg!.inputGroupPlan;
+        if (next.comfyCfg!.inputBindingVersion === 4) {
+          next.comfyCfg!.inputBindingVersion = 3;
+          next.comfyCfg!.inputNodes = []; next.comfyCfg!.inputNodeOf = {}; next.comfyCfg!.inputRoles = {};
+        }
+      }
+      if (command.type === "saveComfyConfig" && (next.comfyCfg!.inputGroupPlan !== undefined || next.comfyCfg!.inputBindingVersion === 4)
+        && comfyInputNodesError(next.comfyCfg!)) return false;
       next.h = Math.max(card.h ?? CARD_H, comfyMinCardHeight(next.comfyCfg));
       if (changed) {
         delete next.comfyCfg!.insideLayout;

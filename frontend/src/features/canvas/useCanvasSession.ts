@@ -1,3 +1,4 @@
+import { pruneComfyGroupPlan, comfyNodeBindings } from "../../lib/comfyWorkflow";
 import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyInputNodeNamed, comfyInputNameHasInvalidChars, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
@@ -132,7 +133,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         if ([...label].length > 20) { options.onComfyLayoutError?.("이름은 20자까지 쓸 수 있습니다"); return false; }
         const nodes = comfyDisplayInputNodes(comfyLegacyRoleConfig(cfg));
         const node = nodes.find(node => node.id === command.nodeId);
-        if (!node) { if (cfg.inputBindingVersion !== 3) options.onComfyLayoutError?.("현재 노드 정보가 필요합니다"); return false; }
+        if (!node) { if (!comfyNodeBindings(cfg)) options.onComfyLayoutError?.("현재 노드 정보가 필요합니다"); return false; }
         const index = nodes.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id);
         if (label && label === comfyInputNodeName(node, index)) return false;
         if (label === comfyInputNodeName({ kind: node.kind }, index)) {
@@ -189,7 +190,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             if (error) throw new Error(error);
           }
           // 옛 명령의 자리만 지우기는 입력 역할 편집이 아니다. 새 Delete는 nodeIds를 전달한다.
-          if (command.type === "placeComfyInputNode" && !command.position && cfg.inputBindingVersion !== 3) {
+          if (command.type === "placeComfyInputNode" && !command.position && !comfyNodeBindings(cfg)) {
             const role = command.kind === "ref" ? "multimodal" : "prompt";
             const hasRole = cfg.inputBindingVersion === 2 ? Object.values(cfg.inputRoles ?? {}).includes(role)
               : (cfg.paramExposed ?? []).some(key => command.kind === "text" ? comfyTextKeys(cfg).has(key) : comfyMultimodalCandidates(cfg).some(slot => slot.key === key));
@@ -202,7 +203,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             }
           }
           const nodeEdit = command.type === "placeComfyInputNode" || command.type === "deleteComfyInputNodes"
-            || (command.type === "cutComfyLinks" && (!!command.roleKeys?.length || cfg.inputBindingVersion === 3));
+            || (command.type === "cutComfyLinks" && (!!command.roleKeys?.length || comfyNodeBindings(cfg)));
           if (nodeEdit) {
             const upgraded = upgradeComfyInputNodes(card.id, options.cardsRef.current, options.edgesRef.current, generations());
             const nextCfg = { ...upgraded.cfg, inputNodes: upgraded.cfg.inputNodes!.map(node => ({ ...node })), inputNodeOf: { ...upgraded.cfg.inputNodeOf }, inputRoles: { ...upgraded.cfg.inputRoles } };
@@ -228,6 +229,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
               const original = parseComfyWorkflow(cfg.content || ""), before = comfyInactiveSources(original, comfyCutGraph(cfg)), after = comfyInactiveSources(original, comfyCutGraph(nextCfg));
               removeKeys([...(command.roleKeys ?? []), ...Object.keys(nextCfg.inputRoles).filter(key => after.has(key.split("|")[0]) && !before.has(key.split("|")[0]))]);
             }
+            pruneComfyGroupPlan(nextCfg);
             const error = comfyInputNodesError(nextCfg); if (error) throw new Error(error);
             if (JSON.stringify(nextCfg) === JSON.stringify(cfg)) return false;
             const cards = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg, h: Math.max(card.h ?? CARD_H, comfyMinCardHeight(nextCfg)) } : item);
@@ -299,7 +301,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           const inputNodeOf = { ...upgraded.cfg.inputNodeOf }, inputNodes = upgraded.cfg.inputNodes?.map(node => ({ ...node }));
           const oldOwner = inputNodeOf[edit.key];
           delete inputNodeOf[edit.key];
-          if (upgraded.cfg.inputBindingVersion === 3 && (edit.role === "multimodal" || edit.role === "prompt")) {
+          if (comfyNodeBindings(upgraded.cfg) && (edit.role === "multimodal" || edit.role === "prompt")) {
             const kind = edit.role === "multimodal" ? "ref" : "text";
             let node = edit.inputNodeId ? inputNodes!.find(node => node.id === (upgraded.nodeIds.get(edit.inputNodeId!) ?? edit.inputNodeId) && node.kind === kind) : inputNodes!.find(node => node.kind === kind);
             if (edit.inputNodeId && !node) return false;
@@ -319,14 +321,15 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
           }));
           if (edit.role === "option" && paramValues[edit.key] === undefined && comfyEditableValue(value?.value)) paramValues[edit.key] = value.value;
           const nextCfg = { ...upgraded.cfg, inputRoles: roles, paramExposed: exposed, params, paramValues,
-            ...(upgraded.cfg.inputBindingVersion === 3 ? { inputNodes, inputNodeOf } : {}) };
+            ...(comfyNodeBindings(upgraded.cfg) ? { inputNodes, inputNodeOf } : {}) };
+          pruneComfyGroupPlan(nextCfg);
           const nodeError = comfyInputNodesError(nextCfg); if (nodeError) throw new Error(nodeError);
           if (JSON.stringify(nextCfg) === JSON.stringify(cfg)) return false;
           const lastMedia = oldRole === "multimodal" && !Object.values(roles).includes("multimodal");
           const oldNode = upgraded.cfg.inputNodes?.find(node => node.id === oldOwner);
           const dropOldNode = oldNode && edit.role !== oldRole && !Object.entries(roles).some(([key, role]) => inputNodeOf[key] === oldOwner && role === oldRole);
           const links = upgraded.edges.filter(edge => edge.to !== card.id
-            || (upgraded.cfg.inputBindingVersion === 3 ? !(dropOldNode && edge.comfyInput === comfyInputNodeKey(oldNode!)) : !(oldRole === "prompt" && edit.role !== "prompt" && edge.comfyInput === edit.key)
+            || (comfyNodeBindings(upgraded.cfg) ? !(dropOldNode && edge.comfyInput === comfyInputNodeKey(oldNode!)) : !(oldRole === "prompt" && edit.role !== "prompt" && edge.comfyInput === edit.key)
               && !(lastMedia && !edge.comfyInput && edge.role !== "set")));
           if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards: options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: nextCfg } : item), edges: links })).byteLength > SCENE_IMPORT_MAX_BYTES) throw new Error("씬이 5MiB를 넘어 입력 편집을 저장하지 못했습니다");
           reflect({ ...snapshot(), edges: links });

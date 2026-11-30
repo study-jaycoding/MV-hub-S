@@ -1,3 +1,4 @@
+import { comfyNodeBindings } from "../../../lib/comfyWorkflow";
 import { useEscapeClose } from "../../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../../lib/useOutsideMouseDown";
 import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../../lib/comfyWorkflow";
@@ -707,7 +708,7 @@ export function ComfyCard({
                 const tone = row.mode === "자동" ? "auto" : row.mode === "고정" ? "pin" : "file";
                 return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
                   <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} {comfyRoleBindings(cfg)
-                    ? inputPorts.find(port => port.lane === "ref" && (cfg.inputBindingVersion !== 3 || port.key === `$ref|${cfg.inputNodeOf?.[row.roleKey]}`))?.name ?? "Ref 1"
+                    ? inputPorts.find(port => port.lane === "ref" && (!comfyNodeBindings(cfg) || port.key === `$ref|${cfg.inputNodeOf?.[row.roleKey]}`))?.name ?? "Ref 1"
                     : workflow.nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
                   <span title={shown}>{shown}</span>
                   <small className={"m-" + tone}>{comfyRoleBindings(cfg) ? "Multimodal" : row.mode}</small>

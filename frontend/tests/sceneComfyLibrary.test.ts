@@ -12,6 +12,19 @@ import { saveCompletedComfyResults } from "../src/lib/useSceneComfyExecution";
 
 const config = { name: "executed workflow", content: "{}", params: [{ key: "1|text", label: "Prompt", type: "text" }], paramValues: { "1|text": "executed prompt" } };
 
+it("gap plan: manual library save snapshots the plan, saves the result but does not attach it after a plan edit", async () => {
+  const state = context(), cfg = state.cardsRef.current[0].comfyCfg!;
+  cfg.inputGroupPlan = { "1|images": { fields: ["images.image_1"], required: [], end: 1, definitionKey: "0".repeat(64) } };
+  const before = structuredClone(cfg.inputGroupPlan);
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockImplementation(async () => {
+    cfg.inputGroupPlan!["1|images"].fields.push("images.image_2");
+    return { saved: [{ url: "/executed.png", generation_id: "saved", existed: false }] };
+  });
+  expect(await saveSceneComfyToLibrary("c", { silent: true }, state)).toEqual({ saved: 1, failed: 0 });
+  expect(save).toHaveBeenCalledOnce(); expect(state.commitDocument).not.toHaveBeenCalled();
+  expect(cfg.inputGroupPlan).not.toEqual(before);
+});
+
 it("B review 3 v2 수동 저장 params는 수동값 그대로이고 prompt만 연결 글을 읽는다", async () => {
   const { v3ImageRefsFixture } = await import("./comfyDynamicFixture");
   const f = v3ImageRefsFixture(), state = context(), cfg = f.card.comfyCfg!;

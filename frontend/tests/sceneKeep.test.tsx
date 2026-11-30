@@ -29,6 +29,15 @@ const scene = (): Scene => ({
 const snapshot = (): SceneSnapshot => parseSceneImport(captureSceneKeep(scene(), "사본").scene_text);
 const detail = () => ({ scene_text: captureSceneKeep(scene(), "사본").scene_text, revision: 7, workspace: null });
 
+it("gap plan: keep capture and restore retain the private v4 plan and its owner", () => {
+  const original = scene(), plan = { "7|images": { fields: ["images.image_1"], required: ["images.image_1"], end: 2, definitionKey: "0".repeat(64) } };
+  original.cards = [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"7":{"class_type":"Node","inputs":{}}}',
+    inputBindingVersion: 4, inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }], inputNodeOf: { "7|images": "r" }, inputRoles: { "7|images": "multimodal" }, inputGroupPlan: plan } }];
+  const copy = parseSceneImport(captureSceneKeep(original, "keep").scene_text);
+  const restored = applySceneKeepRestore(copy, { id_map: {}, rejected: [] });
+  expect(restored.cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 4, inputGroupPlan: plan, inputNodeOf: { "7|images": "r" } });
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getAccountNamespace).mockReturnValue(scope);

@@ -7,6 +7,9 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "Comfy 입력 채움 계획이 손상되었습니다 — API 파일을 다시 넣으세요": "Comfy input fill plan is damaged — import the API file again",
+  "ComfyUI 파일의 입력 설정을 확인하지 못했습니다 — 노드 정보를 확인하거나 API 파일을 다시 넣으세요": "Cannot verify ComfyUI input settings — check node metadata or import the API file again",
+  "ComfyUI 입력 정의가 바뀌었습니다 — 옵션을 되돌리거나 안쪽에서 해당 Ref 역할을 지우거나 API 파일을 다시 넣으세요. 노드 업데이트 뒤에도 이 안내가 나올 수 있습니다": "ComfyUI input definitions changed — restore the options, remove the affected Ref role inside, or import the API file again. Node updates can also cause this.",
   "ComfyUI 파일을 넣었습니다 · 옵션 {options} · 입력 {inputs}": "ComfyUI loaded · Options {options} · Inputs {inputs}",
   "입력 연결과 값을 확인한 뒤 다시 저장하세요": "Check input connections and values",
   '"{node}" 노드의 "{field}" 입력을 확인하세요': 'Check "{field}" on "{node}"',
