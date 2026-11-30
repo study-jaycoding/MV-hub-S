@@ -9,7 +9,7 @@ import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, co
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -40,22 +40,6 @@ import type { HistPass } from "./GenerationCard";
 
 // 안정 참조 no-op — HistoryBoardNode(memo) 무효화 방지(코덱스 P2). GenerationCard 와 동일 원칙.
 const NOOP = () => {};
-
-let inputNameContext: CanvasRenderingContext2D | null | undefined;
-
-function ComfyInputName({ name, named, top, title }: { name: string; named?: boolean; top: string; title?: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const element = ref.current!;
-    if (inputNameContext === undefined) inputNameContext = typeof CanvasRenderingContext2D === "undefined" ? null : document.createElement("canvas").getContext("2d");
-    if (inputNameContext) {
-      const style = getComputedStyle(element);
-      inputNameContext.font = style.font;
-      element.toggleAttribute("data-overflow", inputNameContext.measureText(name).width > Number.parseFloat(style.maxWidth));
-    } else element.toggleAttribute("data-overflow", element.scrollWidth > element.clientWidth);
-  }, [name]);
-  return <span ref={ref} className={`scene-comfy-input-name${named ? " named" : ""}`} style={{ top }} title={title}>{name}</span>;
-}
 
 // 카드 입력 칩 아이콘(24 격자 선 그림) — 그림·글은 캔버스 노드 아이콘(SceneNodeIcon reference·text)과 같은 모양
 const CHIP_ICON = {
@@ -814,9 +798,6 @@ export function ComfyCard({
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
         title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />
-        {comfyRoleBindings(cfg) && port.name && <ComfyInputName name={port.name} named={port.named}
-          top={`calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)`}
-          title={port.reason ? `${port.title ?? port.name} — ${port.reason}` : port.title ?? port.name} />}
       </Fragment>) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}

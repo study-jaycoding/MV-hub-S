@@ -2409,48 +2409,66 @@ it("rename r4 F2 requires exactly one input and rejects modifiers, repeats, IME,
   key("Escape", {}, inside()!.querySelector('input')!); expect(rename).not.toHaveBeenCalled();
 });
 
-it("rename r5 outside names and grouped parameter rows agree without internal keys", async () => {
+it("rename r5 port tooltips and grouped parameter rows agree without internal keys", async () => {
   const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
   await mount({ ...initial, cards: f.cards, edges: f.edges });
   await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); }); await settle();
-  const names = [...view.container.querySelectorAll('.scene-comfy-input-name')]; expect(names.map(node => node.textContent)).toEqual(["같은 이름", "Ref 2", "같은 이름", "😀".repeat(20), "SET"]);
-  expect(names[0].getAttribute('title')).toBe('같은 이름 · Ref 1 → 7|model.reference_images'); openParams();
+  expect(view.container.querySelector('.scene-port.in[data-comfy-input="$ref|r1"]')!.getAttribute('title')).toBe('같은 이름 · Ref 1 → 7|model.reference_images'); openParams();
   const rows = [...view.container.querySelectorAll('.scene-comfynode-input[data-input-key]')];
   expect(rows.filter(node => node.getAttribute('data-input-key')!.includes('reference_images.')).map(node => node.firstElementChild!.textContent)).toEqual(['🖼 같은 이름', '🖼 같은 이름']);
   expect(rows.filter(node => node.classList.contains('prompt')).map(node => node.firstElementChild!.textContent)).toEqual(['✎ 같은 이름', '✎ ' + '😀'.repeat(20)]);
   expect(rows.map(node => node.firstElementChild!.textContent).join('')).not.toMatch(/#|\$text|\|/); expect(saved).not.toHaveBeenCalled();
 });
 
-it("rename r5/r6 names avoid compositing layers and hide at existing LOD even during wiring", () => {
+it("rename r5/r6 inside and wire names avoid compositing layers and wire names hide at existing LOD", () => {
   const rules = ['scene', 'comfy-inside'].flatMap(name => [...readFileSync(new NodeURL(`../src/styles/${name}.css`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)])
-    .filter(([, selector]) => /scene-comfy-input-name|comfy-inside-input-name/.test(selector)); expect(rules.length).toBeGreaterThan(0);
+    .filter(([, selector]) => /scene-comfy-wire-name|comfy-inside-input-name/.test(selector)); expect(rules.length).toBeGreaterThan(0);
   for (const [, selector, body] of rules) expect(body, selector.trim()).not.toMatch(/backdrop-filter|mask|will-change|transform|animation|overflow\s*:\s*auto/);
-  expect(rules.some(([, selector, body]) => selector.trim() === '.scene-board[data-lod-low] .scene-comfy-input-name' && /display:\s*none/.test(body))).toBe(true);
+  expect(rules.some(([, selector, body]) => selector.trim() === '.scene-board[data-lod-low] .scene-comfy-wire-name' && /display:\s*none/.test(body))).toBe(true);
 });
 
 
-it("rename r2/r5 board integration saves once and Undo updates inside and outside names", async () => {
+it("rename r2/r5 board integration saves once and Undo updates inside names and port tooltips", async () => {
   const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
   await mount({ ...initial, cards: f.cards, edges: f.edges }); enter();
   await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); }); await settle(); saved.mockClear();
   act(() => { inside()!.querySelector('[data-input-node-id="r1"] .comfy-inside-input-name')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   const input = inside()!.querySelector<HTMLInputElement>('input[aria-label="입력 노드 이름"]')!; inputValue(input, '  キャラクター  '); key('Enter', {}, input);
   expect(saved).toHaveBeenCalledTimes(1); expect(screen.current!.snapshot().cards[0].comfyCfg!.inputNodes![0].label).toBe('キャラクター');
-  expect(view.container.querySelector('.scene-comfy-input-name')!.textContent).toBe('キャラクター');
+  expect(view.container.querySelector('.scene-port.in[data-comfy-input="$ref|r1"]')!.getAttribute('title')).toBe('キャラクター · Ref 1 → 7|model.reference_images');
   key('z', { ctrlKey: true }); expect(inside()!.querySelector('[data-input-node-id="r1"] .comfy-inside-input-name')!.textContent).toBe('같은 이름');
-  expect(view.container.querySelector('.scene-comfy-input-name')!.textContent).toBe('같은 이름');
+  expect(view.container.querySelector('.scene-port.in[data-comfy-input="$ref|r1"]')!.getAttribute('title')).toBe('같은 이름 · Ref 1 → 7|model.reference_images');
 });
 
-it.each([undefined, 1, 2])("rename r5 v%s legacy outside names scope and media row node title", async version => {
+it.each([undefined, 1, 2])("rename r5 v%s legacy ports have no adjacent names and keep media row node title", async version => {
   const { v3ImageRefsFixture } = await import("./comfyDynamicFixture"); const f = v3ImageRefsFixture(), cfg = f.card.comfyCfg!;
   cfg.inputBindingVersion = version; delete cfg.inputNodes; delete cfg.inputNodeOf; if (version !== 2) delete cfg.inputRoles; cfg.paramExposed = ['3|text'];
   await mount({ ...initial, cards: f.cards, edges: [] });
   await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
-  expect(view.container.querySelectorAll('.scene-comfy-input-name')).toHaveLength(version === 2 ? 3 : 0);
-  if (version === 2) expect([...view.container.querySelectorAll('.scene-comfy-input-name')].map(node => node.textContent)).toEqual(['Ref 1', 'Text 1', 'SET']);
+  expect(view.container.querySelectorAll('.scene-comfy-input-name')).toHaveLength(0);
   openParams(); const row = view.container.querySelector('.scene-comfynode-input[data-input-key="1|image"]');
   if (version === undefined) expect(row).toBeNull(); // 버전 없는 카드는 입력 배정 줄 자체가 없다.
   else { expect(row!.firstElementChild!.textContent).toBe(version === 2 ? '🖼 Ref 1' : '🖼 LoadImage'); expect(row!.firstElementChild!.textContent).not.toContain('#'); }
+});
+
+it("rename outside correction v2/v3 have no adjacent names and keep names and destinations in port tooltips", async () => {
+  const { namedV3Fixture } = await import('./comfyDynamicFixture');
+  for (const version of [2, 3]) {
+    const f = namedV3Fixture(), cfg = f.card.comfyCfg!;
+    cfg.inputBindingVersion = version;
+    if (version === 2) { delete cfg.inputNodes; delete cfg.inputNodeOf; }
+    await mount({ ...initial, cards: f.cards, edges: [] });
+    await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
+    expect(view.container.querySelectorAll('.scene-comfy-input-name')).toHaveLength(0);
+    const ports = [...view.container.querySelectorAll<HTMLElement>(`.scene-card[data-id="${f.card.id}"] .scene-port.in[data-comfy-input]`)];
+    expect(ports).toHaveLength(5);
+    const refs = ports.filter(port => port.dataset.role === 'ref'), texts = ports.filter(port => port.dataset.role === 'text');
+    expect(refs[0].title).toBe(version === 2 ? 'Ref 1 · 7|model.reference_images 외 1' : '같은 이름 · Ref 1 → 7|model.reference_images');
+    expect(texts[0].title).toBe(version === 2 ? 'Text 1 · 7|model.prompt' : '같은 이름 · Text 1 → 7|model.prompt 외 1');
+    if (version === 3) expect(refs[1].title).toBe('Ref 2 · 7|model.reference_videos');
+    expect(saved).not.toHaveBeenCalled();
+  }
+  expect(readFileSync(new NodeURL('../src/styles/scene.css', import.meta.url), 'utf8')).not.toContain('.scene-comfy-input-name');
 });
 
 it("rename r6 dragging uses actual selected point or unique body target, clears on blur/up and shows rejection", async () => {
@@ -2546,61 +2564,6 @@ it.each(['outside', 'inside'])("rename N2 multi first captured double-click on a
     expect(state.editor()).toBeNull(); expect(state.rename).not.toHaveBeenCalled();
     expect([...inside()!.querySelectorAll('[aria-selected="true"]')]).toEqual([node('r2'), node('t1')]);
   }
-});
-
-it("rename review 1 CSS name variables resolve from ancestors or fallbacks and include border offset", () => {
-  const css = ['base', 'scene'].map(name => readFileSync(new NodeURL(`../src/styles/${name}.css`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')).join('\n');
-  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-  const inherited = new Set(rules.filter(([, selector]) => selector.split(',').some(part => [':root', 'html', 'body', '.scene-card', '.scene-board'].includes(part.trim())))
-    .flatMap(([, , body]) => [...body.matchAll(/(--[\w-]+)\s*:/g)].map(match => match[1])));
-  const names = rules.filter(([, selector]) => /scene-comfy-input-name/.test(selector)); expect(names.length).toBeGreaterThan(0);
-  for (const [, selector, body] of names) for (const [, variable, fallback] of body.matchAll(/var\((--[\w-]+)(?:,\s*([^)]*))?\)/g))
-    expect(!!fallback?.trim() || inherited.has(variable), `${selector.trim()}: ${variable}`).toBe(true);
-  const gap = css.match(/--port-gap:\s*(\d+)px/)![1], name = rules.find(([, selector]) => selector.trim() === '.scene-comfy-input-name')![2];
-  expect(name).toContain(`right: calc(100% + var(--port-gap, ${gap}px) + 16px + var(--bw, 0px))`);
-  expect(rules.some(([, selector, body]) => selector.trim() === '.scene-board[data-lod-low] .scene-comfy-wire-name' && /display:\s*none/.test(body))).toBe(true);
-});
-
-it("rename review 3 measures overflow once per changed name, never for card movement", async () => {
-  const measures = vi.fn();
-  vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function(this: HTMLElement) {
-    if (!this.classList.contains('scene-comfy-input-name')) return 0;
-    measures(this.textContent); return this.textContent!.includes('😀') || this.textContent!.startsWith('넘침') ? 140 : 110;
-  });
-  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function(this: HTMLElement) { return this.classList.contains('scene-comfy-input-name') ? 118 : 0; });
-  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture(), scene: Scene = { ...initial, cards: f.cards, edges: f.edges };
-  await mount(scene); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
-  const names = () => [...view.container.querySelectorAll<HTMLElement>('.scene-comfy-input-name')];
-  expect(names().map(node => node.hasAttribute('data-overflow'))).toEqual([false, false, false, true, false]); expect(measures).toHaveBeenCalledTimes(5);
-  const moved = { ...scene, cards: scene.cards.map(card => ({ ...card, x: card.x + 40 })) };
-  act(() => changeScene(moved)); await settle(); expect(measures).toHaveBeenCalledTimes(5);
-  const renamed = { ...moved, cards: moved.cards.map(card => card.id !== f.card.id ? card : { ...card, comfyCfg: { ...card.comfyCfg, inputNodes: card.comfyCfg!.inputNodes!.map(node => node.id === 'r1' ? { ...node, label: '넘침 이름' } : node) } }) };
-  act(() => changeScene(renamed)); await settle(); expect(measures).toHaveBeenCalledTimes(6); expect(names()[0].hasAttribute('data-overflow')).toBe(true);
-  act(() => changeScene(moved)); await settle(); expect(measures).toHaveBeenCalledTimes(7); expect(names()[0].hasAttribute('data-overflow')).toBe(false);
-  const css = readFileSync(new NodeURL('../src/styles/scene.css', import.meta.url), 'utf8');
-  expect(css).toContain('.scene-comfy-input-name[data-overflow]::after'); expect(css).not.toMatch(/\.scene-comfy-input-name::after/);
-});
-
-it("rename N2 measure detects long names on the first hidden render without layout and reuses one canvas", async () => {
-  vi.stubGlobal('CanvasRenderingContext2D', class {});
-  const measureText = vi.fn((name: string) => ({ width: name.includes('😀') ? 140 : 110 }));
-  const context = { font: '', measureText };
-  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
-  const computedStyle = window.getComputedStyle.bind(window);
-  vi.spyOn(window, 'getComputedStyle').mockImplementation(element => element.classList.contains('scene-comfy-input-name')
-    ? { font: '11px Arial', maxWidth: '118px' } as CSSStyleDeclaration : computedStyle(element));
-  const scrollWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(0);
-  const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0);
-  const { namedV3Fixture } = await import('./comfyDynamicFixture'); const f = namedV3Fixture(), scene: Scene = { ...initial, cards: f.cards, edges: f.edges };
-  view.container.style.display = 'none';
-  await mount(scene); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(''), node_metadata: f.metadata })); }); await settle();
-  const names = () => [...view.container.querySelectorAll<HTMLElement>('.scene-comfy-input-name')];
-  expect(names().map(node => node.hasAttribute('data-overflow'))).toEqual([false, false, false, true, false]);
-  expect(context.font).toBe('11px Arial'); expect(getContext).toHaveBeenCalledOnce(); expect(measureText).toHaveBeenCalledTimes(5);
-  expect(scrollWidth).not.toHaveBeenCalled(); expect(clientWidth).not.toHaveBeenCalled();
-  view.container.style.display = '';
-  act(() => changeScene({ ...scene, cards: scene.cards.map(card => ({ ...card, x: card.x + 40 })) })); await settle();
-  expect(names()[3].hasAttribute('data-overflow')).toBe(true); expect(measureText).toHaveBeenCalledTimes(5);
 });
 
 it("rename review 12 unique card-body target names the point actually connected", async () => {

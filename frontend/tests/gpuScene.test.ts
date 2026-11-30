@@ -222,25 +222,3 @@ it("v3 GPU 포트 순서·자리·색은 DOM이 읽는 공통 포트와 같다",
   expect(rings.map(rect => rect.y + rect.h / 2)).toEqual(ports.map(port => card.y + card.h / 2 + comfyPortDelta(card, port.key)));
   expect(rings[0].border).toEqual(rings[1].border); expect(rings[2].border).toEqual(rings[3].border); expect(rings[0].border).not.toEqual(rings[2].border);
 });
-
-it("rename r6 GPU names are always modeled, capped, faded and hideLow without enabling Comfy bodies", async () => {
-  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture(), card = { ...f.card, x: 400, y: 50, w: 180, h: 220 };
-  expect(BOARD_KINDS.has("comfy")).toBe(false);
-  const gpu = buildGpuScene(input({ cards: [{ card, w: 180, h: 220 }], selected: new Set(),
-    boardDraw: { ...boardDraw, kinds: new Set(["comfy"]), sources: () => [], build: () => ({ id: card.id, kind: "text", x: 0, y: 0, w: 180, h: 220 }) as never } }));
-  const ports = comfyInputPorts(card.comfyCfg), names = gpu.quads.filter(quad => quad.id.startsWith("comfy-port:"));
-  expect(names).toHaveLength(ports.length);
-  for (const [index, quad] of names.entries()) {
-    expect(quad.hideLow).toBe(true); expect(quad.w).toBeLessThanOrEqual(118);
-    expect(quad.y + quad.h / 2).toBe(card.y + card.h / 2 + comfyPortDelta(card, ports[index].key));
-    expect(quad.x + quad.w).toBe(card.x - 24 - 16);
-  }
-  const fade = { addColorStop: () => {} }, operations: string[] = [], texts: string[] = [];
-  const g = new Proxy({} as Record<string, unknown>, { get: (target, key: string) => key === "createLinearGradient" ? () => fade : key === "fillText" ? (value: string) => texts.push(value) : target[key] ?? (() => {}),
-    set: (target, key: string, value) => { if (key === "globalCompositeOperation") operations.push(value as string); target[key] = value; return true; } });
-  gpu.requests.find(req => req.id === names[3].id)!.draw(g as never, () => null);
-  expect(texts).toEqual(["😀".repeat(20)]); expect(operations).toContain("destination-out");
-  texts.length = 0;
-  for (const quad of names) gpu.requests.find(req => req.id === quad.id)!.draw(g as never, () => null);
-  expect(texts).toEqual(ports.map(port => port.name));
-});
