@@ -260,12 +260,14 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
           : ["INT", "FLOAT"].includes(input.definition?.type ?? "") || typeof input.value === "number" ? "number" : "text"),
         choices: (input.definition?.options?.map(option => option.key) ?? input.definition?.choices ?? candidate?.choices)?.filter(comfyEditableValue), inputType: input.definition?.type ?? ownEntry(metadata, node.classType)?.input_types[input.field] });
     }
-    return { paramByKey, textKeys: comfyRoleBindings({ inputBindingVersion }) ? comfyTextKeys({ content, cutLinks, params, inputRoles, inputBindingVersion, paramValues }) : comfyTextDriveKeys([...paramByKey.values()], content) };
+    return { paramByKey, textKeys: comfyRoleBindings({ inputBindingVersion }) ? comfyTextKeys({ content, cutLinks, params, inputRoles, inputBindingVersion, paramValues }) : comfyTextDriveKeys(params, content) };
   }, [graph, params, candidates, content, cutLinks, metadata, inputRoles, inputBindingVersion, paramValues]);
-  const roleOf = useCallback((key: string, media: boolean): ComfyInputRole | "option" | undefined => comfyRoleBindings({ inputBindingVersion })
-    ? inputRoles?.[key] ?? (paramExposed?.includes(key) ? "option" : undefined)
-    : paramExposed?.includes(key) ? media ? "multimodal" : textKeys.has(key) ? "prompt" : "option" : undefined,
-  [inputBindingVersion, inputRoles, paramExposed, textKeys]);
+  const displayCfg = useMemo(() => comfyLegacyRoleConfig({ content, inputBindingVersion, inputRoles, inputNodes, inputNodeOf, insideLayout,
+    params: comfyRoleBindings({ inputBindingVersion }) ? params ?? [...paramByKey.values()].map(param => param.type === "text" && !param.inputType && inputRoles?.[param.key] === "prompt" ? { ...param, inputType: "STRING" } : param) : params,
+    paramExposed, paramValues, cutLinks }),
+    [content, inputBindingVersion, inputRoles, inputNodes, inputNodeOf, insideLayout, params, paramByKey, paramExposed, paramValues, cutLinks]);
+  const roleOf = useCallback((key: string): ComfyInputRole | "option" | undefined => displayCfg.inputRoles?.[key] ?? (paramExposed?.includes(key) ? "option" : undefined),
+    [displayCfg, paramExposed]);
   const chooseRole = (key: string, role: ComfyInputRole | "option" | undefined, optionOnly?: true, inputNodeId?: string) => {
     if (role && !verified(key)) { setNotice(needsCurrentInfo); return false; }
     flushRef.current?.();
@@ -277,10 +279,6 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   const multimodalKeys = useMemo(() => new Set(comfyMultimodalCandidates({ content, cutLinks, paramValues: { ...paramValues, ...drivenValues } }, metadata).map(slot => slot.key)),
     [content, cutLinks, paramValues, drivenValues, metadata]);
   const inactiveDestinationReason = "현재 활성 입력 목적이 아닙니다";
-  const displayCfg = useMemo(() => comfyLegacyRoleConfig({ content, inputBindingVersion, inputRoles, inputNodes, inputNodeOf, insideLayout,
-    params: params ?? [...paramByKey.values()].map(param => param.type === "text" && !param.inputType && inputRoles?.[param.key] === "prompt" ? { ...param, inputType: "STRING" } : param),
-    paramExposed, paramValues, cutLinks }),
-    [content, inputBindingVersion, inputRoles, inputNodes, inputNodeOf, insideLayout, params, paramByKey, paramExposed, paramValues, cutLinks]);
   const displayPromptKeys = useMemo(() => [...comfyPromptKeys(displayCfg, metadata)], [displayCfg, metadata]);
   const inputPositions = comfyDisplayInputNodes(displayCfg, Math.min(0, ...positioned.map(node => node.x)) - COMFY_INPUT_NODE.offsetX, metadata)
     .map(node => ({ ...node, x: node.x + (preview?.ids.includes(node.id) ? preview.dx : 0), y: node.y + (preview?.ids.includes(node.id) ? preview.dy : 0), w: COMFY_INPUT_NODE.width, h: COMFY_INPUT_NODE.height }));
@@ -298,10 +296,12 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
     const role: ComfyInputRole = kind === "ref" ? "multimodal" : "prompt";
     let reason = readOnly ? "보기 모드" : "";
     const owner = inputNodeId ?? (kind === "ref" ? preferredRefId : preferredTextId);
-    const current = roleOf(key, !!node && comfyMediaInput(node, field)) === role
+    // 옛 자동 파생 역할의 R/T는 기존 노출 상태를 기준으로 명시 전환·해제한다.
+    const current = roleOf(key) === role
+      && (comfyRoleBindings({ inputBindingVersion }) || !!paramExposed?.includes(key))
       && (inputBindingVersion === 3 ? inputNodeOf?.[key] === owner : kind === "ref" ? owner === "$ref" : derivedOwner(key) === owner);
     if (!reason && comfyInputNodesError({ inputBindingVersion, inputNodes, inputNodeOf, inputRoles })) reason = "입력 노드 정보가 손상되었습니다";
-    if (!reason && !verified(key) && (!current || !toggle)) reason = needsCurrentInfo;
+    if (!reason && !verified(key) && (!current || !toggle || !comfyRoleBindings({ inputBindingVersion }))) reason = needsCurrentInfo;
     if (!reason && input?.link && (!current || !toggle)) reason = "먼저 Y 로 선을 끊으세요";
     if (!reason && !current) {
       if (input?.link) reason = "먼저 Y 로 선을 끊으세요";
@@ -317,7 +317,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
       }
     }
     return { reason, current, role };
-  }, [graph, readOnly, roleOf, verified, needsCurrentInfo, multimodalKeys, paramByKey, preferredRefId, preferredTextId, inputBindingVersion, inputNodes, inputNodeOf, inputRoles, derivedOwner]);
+  }, [graph, readOnly, roleOf, verified, needsCurrentInfo, multimodalKeys, paramByKey, preferredRefId, preferredTextId, inputBindingVersion, inputNodes, inputNodeOf, inputRoles, derivedOwner, paramExposed]);
   const connectInput = (kind: "ref" | "text", key: string, physicalKey = key, toggle = true, inputNodeId?: string) => {
     const { reason, current, role } = inputConnection(kind, key, physicalKey, toggle, inputNodeId);
     if (reason) { setNotice(reason); return; }
@@ -777,7 +777,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
                 {Array.from({ length: Math.max(sockets.length, outputs.length) }, (_, index) => {
                   const input = sockets[index], output = outputs[index];
                   const key = input ? `${node.id}|${input.group ?? input.field}` : "";
-                  const role = roleOf(key, false);
+                  const role = roleOf(key);
                   const incoming = input?.group ? assignedMedia?.get(`${node.id}|${input.field}`) : undefined; // 밖에서 실행 때 들어갈 미디어
                   return <div className="comfy-inside-row" key={index}>
                     <div className={"comfy-inside-input" + (input?.missing && !incoming ? " empty-socket" : "") + (role ? ` exposed role-${role}` : "") + (input ? wireClass(`${node.id}|${input.field}`) : '')}
@@ -804,7 +804,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
                   const value = input && (driven ?? ownEntry(paramValues ?? {}, key) ?? input.value ?? input.definition?.default);
                   const candidate = paramByKey.get(key);
                   const missingRequired = input.missing && input.definition?.required && driven === undefined && ownEntry(paramValues ?? {}, key) === undefined;
-                  const role = roleOf(key, media);
+                  const role = roleOf(key);
                   const multiline = comfyMultiline(input.field, input.value, input.definition?.type ?? nodeMeta?.input_types[input.field]);
                   return <div key={key} className={"comfy-inside-widget" + (multiline ? " multiline" : "")}>
                     <div data-param-key={key} className={"comfy-inside-input" + (role ? ` exposed role-${role}` : changed.has(key) ? " changed" : "") + wireClass(key)}>

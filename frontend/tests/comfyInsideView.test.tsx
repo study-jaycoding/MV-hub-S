@@ -687,6 +687,113 @@ function openParams() {
 }
 const cfg = () => screen.current!.snapshot().cards.find((item) => item.id === "comfy")!.comfyCfg!;
 
+function legacyInsideFixture(inputBindingVersion: 1 | undefined, withParams = true) {
+  const content = JSON.stringify({
+    "1": { class_type: "LoadImage", inputs: { image: "file.png" } },
+    "2": { class_type: "CLIPTextEncode", inputs: { text: "old" } },
+    "3": { class_type: "Target", inputs: { text: "new" } },
+  });
+  const metadata: ComfyMetadata = { ...loaderInfo,
+    CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false,
+      input_definitions: [{ field: "text", type: "STRING", widget: true, forceInput: false, required: true }] },
+    Target: { input_types: { image: "IMAGE", text: "STRING" }, outputs: [], api_node: false, input_definitions: [
+      { field: "image", type: "IMAGE", widget: false, forceInput: true, required: true },
+      { field: "text", type: "STRING", widget: true, forceInput: false, required: true },
+    ] },
+  };
+  const legacyCard: SceneCard = { ...card, comfyCfg: { content, inputBindingVersion,
+    paramExposed: inputBindingVersion === 1 ? ["1|image"] : [],
+    ...(withParams ? { params: [{ key: "2|text", label: "text", type: "text" }] } : {}) } };
+  return { content, metadata, card: legacyCard, scene: { ...initial, cards: [legacyCard] } };
+}
+
+it.each([undefined, 1] as const)("N1 버전 %s의 저장 쪽 파생 선과 점은 노출 여부와 무관하게 같은 역할이다", async version => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const f = legacyInsideFixture(version), onRole = vi.fn();
+  f.card.comfyCfg!.paramExposed = [];
+  act(() => view.root.render(<ComfyInsideView sceneName="legacy" workflowName="legacy" {...f.card.comfyCfg} content={f.content}
+    metadata={f.metadata} candidates={[]} flushRef={{ current: null }} onRole={onRole} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const keys = version === undefined ? ["1|image", "2|text"] : ["2|text"];
+  expect([...inside()!.querySelectorAll('[data-cut-role]')].map(path => path.getAttribute('data-cut-role'))).toEqual(keys);
+  for (const key of keys) {
+    expect(dot(key).getAttribute("aria-pressed")).toBe("true");
+    expect(row(key).classList.contains(key === "1|image" ? "role-multimodal" : "role-prompt")).toBe(true);
+  }
+  expect(onRole).not.toHaveBeenCalled();
+});
+
+it.each([undefined, 1] as const)("N1 params 없는 버전 %s 카드는 화면만의 Text 노드·선을 만들지 않는다", async version => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const f = legacyInsideFixture(version, false), onRole = vi.fn();
+  f.card.comfyCfg!.paramExposed!.push("2|text");
+  act(() => view.root.render(<ComfyInsideView sceneName="legacy" workflowName="legacy" {...f.card.comfyCfg} content={f.content}
+    metadata={f.metadata} candidates={[]} flushRef={{ current: null }} onRole={onRole} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  expect(inside()!.querySelector('[data-input-node="text"]')).toBeNull();
+  expect(inside()!.querySelector('[data-cut-role="2|text"]')).toBeNull();
+  expect(row("2|text").classList.contains("role-prompt")).toBe(false);
+  expect(f.card.comfyCfg!.params).toBeUndefined(); expect(onRole).not.toHaveBeenCalled();
+});
+
+it.each([
+  [undefined, "ref", "wire"], [1, "text", "wire"], [1, "ref", "key"], [undefined, "text", "key"],
+] as const)("N1 버전 %s %s %s는 현재 노드 정보가 있으면 보이는 노드로 전환한다", async (version, kind, action) => {
+  capturePointers(); cacheEditingMetadata = true;
+  const { setHubFeatures } = await import("../src/lib/hubFeatures");
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = legacyInsideFixture(version);
+  await mount(f.scene); enter();
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); });
+  const keyName = kind === "ref" ? "3|image" : "3|text", input = dot(keyName);
+  saved.mockClear();
+  if (action === "key") key(kind === "ref" ? "r" : "t", {}, input);
+  else {
+    const output = inside()!.querySelector(`[data-input-node="${kind}"] [data-input-output]`)!;
+    expect(output).not.toBeNull();
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: vi.fn(() => [input]) });
+    pointer(output, "pointerdown", 10, 10); pointer(input, "pointermove", 50, 50); pointer(input, "pointerup", 50, 50);
+  }
+  expect(cfg().inputBindingVersion).toBe(3);
+  expect(cfg().inputRoles?.[keyName]).toBe(kind === "ref" ? "multimodal" : "prompt");
+  expect(cfg().inputNodes!.find(node => node.id === cfg().inputNodeOf?.[keyName])?.kind).toBe(kind);
+  expect(inside()!.textContent).not.toContain("입력 연결을 적용하지 못했습니다");
+  expect(saved).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [undefined, "ref", "wire"], [1, "text", "wire"], [1, "ref", "key"], [undefined, "text", "key"],
+] as const)("N1 버전 %s %s %s는 현재 노드 정보가 없으면 안내하고 저장하지 않는다", async (version, kind, action) => {
+  capturePointers();
+  const { cacheComfyDisplayMetadata } = await import("../src/lib/comfyDisplayMetadata");
+  const f = legacyInsideFixture(version);
+  cacheComfyDisplayMetadata(f.content, { node_metadata: f.metadata });
+  await mount(f.scene); enter();
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: {} })); });
+  const before = structuredClone(cfg()), input = dot(kind === "ref" ? "1|image" : "3|text");
+  saved.mockClear();
+  if (action === "key") key(kind === "ref" ? "r" : "t", {}, input);
+  else {
+    const output = inside()!.querySelector(`[data-input-node="${kind}"] [data-input-output]`)!;
+    expect(output).not.toBeNull();
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: vi.fn(() => [input]) });
+    pointer(output, "pointerdown", 10, 10); pointer(input, "pointermove", 50, 50); pointer(input, "pointerup", 50, 50);
+  }
+  expect(inside()!.textContent).toContain("현재 노드 정보가 필요합니다");
+  expect(inside()!.textContent).not.toContain("입력 연결을 적용하지 못했습니다");
+  expect(cfg()).toEqual(before); expect(saved).not.toHaveBeenCalled();
+});
+
+it("N1 params 없는 v1 카드의 T는 화면 전용 id 없이 새 Text로 전환한다", async () => {
+  cacheEditingMetadata = true;
+  const f = legacyInsideFixture(1, false);
+  await mount(f.scene); enter();
+  await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); });
+  expect(inside()!.querySelector('[data-input-node="text"]')).toBeNull();
+  key("t", {}, dot("3|text"));
+  expect(cfg().inputBindingVersion).toBe(3); expect(cfg().inputRoles?.["3|text"]).toBe("prompt");
+  expect(inside()!.querySelector('[data-input-node="text"]')).not.toBeNull();
+  expect(inside()!.textContent).not.toContain("입력 연결을 적용하지 못했습니다");
+});
+
 it("B review 1 v2 Option 클릭 켬·끔은 메타 실패 뒤에도 v2를 유지하고 Undo 한 번으로 복원한다", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, inputBindingVersion: 2, inputRoles: {}, paramExposed: [] } }] });
   enter();
@@ -877,8 +984,9 @@ it("C1 옛 카드 미디어 왼쪽 클릭은 무변경, R 전환은 모든 로�
   await act(async () => { parses[0].resolve({ ...result(''), node_metadata: loaderInfo }); });
   expect(saved).not.toHaveBeenCalled();
   expect(cfg()).not.toHaveProperty("inputBindingVersion");
-  expect(dot("1|image").getAttribute("aria-pressed")).toBe("false");
-  expect(dot("2|image").getAttribute("aria-pressed")).toBe("false");
+  // 옛 카드 자동 파생 선과 점 기준을 맞춤(N1)
+  expect(dot("1|image").getAttribute("aria-pressed")).toBe("true");
+  expect(dot("2|image").getAttribute("aria-pressed")).toBe("true");
   click(dot("1|image"));
   expect(cfg()).not.toHaveProperty("inputBindingVersion");
   expect(saved).not.toHaveBeenCalled();
@@ -2146,7 +2254,7 @@ it.each(["untouched", "wheel", "pan"])("late_metadata_preserves_user_camera (%s)
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
   const api = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: {} } });
   const render = (metadata: ComfyMetadata, fitEpoch = 0) => act(() => view.root.render(<ComfyInsideView sceneName="씬" workflowName="wf" content={api}
-    metadata={metadata} paramExposed={["1|text"]} fitEpoch={fitEpoch} candidates={[]} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+    metadata={metadata} paramExposed={["1|text"]} params={[{ key: "1|text", label: "text", type: "text" }]} fitEpoch={fitEpoch} candidates={[]} flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
   render({});
   if (interaction === "wheel") act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
   if (interaction === "pan") {
