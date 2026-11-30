@@ -642,28 +642,12 @@ function assertPublicComfyInputs(cfg: SceneComfyCfg | undefined, values: Record<
   if (!needed.length || missing.length) throw new Error(`${COMFY_PUBLIC_INPUT_MESSAGE} — ${missing.map(slot => `${slot.node_id}|${slot.field}`).join(', ') || '입력을 새로 넣으세요'}`);
 }
 
-export function prepareSceneComfyInputs(
-  cardId: string,
-  baseParams: Record<string, string | number | boolean>,
-  cards: SceneCard[],
-  edges: SceneEdge[],
-  genData: Record<string, Generation>,
-  refParents: Record<string, string[]>,
-  overlay?: ComfyOutputsById,
-  cardRuns?: ComfyCardRuns,
-): PreparedSceneComfyInputs {
-  const card = cards.find((candidate) => candidate.id === cardId);
-  const cfg = card?.comfyCfg;
-  assertComfyPublicWorkflow(cfg);
+export function collectSceneComfyValues(
+  cardId: string, baseParams: Record<string, string | number | boolean>, cards: SceneCard[], edges: SceneEdge[],
+  refParents: Record<string, string[]>, overlay?: ComfyOutputsById,
+) {
+  const card = cards.find(item => item.id === cardId), cfg = card?.comfyCfg;
   if (cfg) { const error = comfyInputNodesError(cfg); if (error) throw new Error(error); }
-  if (cfg?.comfyPublic?.rerun_blocked && !edges.some(edge => edge.to === cardId)) {
-    const graph = parseComfyWorkflow(cfg.content || '');
-    const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === 'input');
-    // 분기·배선 해석이 필요한 입력은 기존 메타 재조회 뒤 검사에 맡긴다.
-    if (needed.length && needed.every(slot => !slot.field.includes('.') && graph.nodes.some(node => node.id === slot.node_id
-      && !node.inputs.some(input => input.link || input.field.includes('.')))))
-      assertPublicComfyInputs(cfg, driveTextParams(cardId, baseParams, cfg.params, cards, edges, refParents, overlay));
-  }
   if (cfg) comfyRunContent(cfg);
   if (cfg?.cutLinks !== undefined) {
     const status = comfyCutStatus(cfg);
@@ -731,6 +715,32 @@ export function prepareSceneComfyInputs(
         throw new Error(`값 입력 필요: ${node.id}|${field}`);
     }
   }
+  return { drivenParamValues: copiedParamValues, textParamKeys };
+}
+
+export function prepareSceneComfyInputs(
+  cardId: string,
+  baseParams: Record<string, string | number | boolean>,
+  cards: SceneCard[],
+  edges: SceneEdge[],
+  genData: Record<string, Generation>,
+  refParents: Record<string, string[]>,
+  overlay?: ComfyOutputsById,
+  cardRuns?: ComfyCardRuns,
+): PreparedSceneComfyInputs {
+  const card = cards.find((candidate) => candidate.id === cardId);
+  const cfg = card?.comfyCfg;
+  assertComfyPublicWorkflow(cfg);
+  if (cfg) { const error = comfyInputNodesError(cfg); if (error) throw new Error(error); }
+  if (cfg?.comfyPublic?.rerun_blocked && !edges.some(edge => edge.to === cardId)) {
+    const graph = parseComfyWorkflow(cfg.content || '');
+    const needed = cfg.comfyPublic.redacted_slots.filter(slot => slot.kind === 'input');
+    // 분기·배선 해석이 필요한 입력은 기존 메타 재조회 뒤 검사에 맡긴다.
+    if (needed.length && needed.every(slot => !slot.field.includes('.') && graph.nodes.some(node => node.id === slot.node_id
+      && !node.inputs.some(input => input.link || input.field.includes('.')))))
+      assertPublicComfyInputs(cfg, driveTextParams(cardId, baseParams, cfg.params, cards, edges, refParents, overlay));
+  }
+  const { drivenParamValues: copiedParamValues, textParamKeys } = collectSceneComfyValues(cardId, baseParams, cards, edges, refParents, overlay);
   const effectiveCards = comfyRoleBindings(cfg) ? cards.map(item => item.id === cardId ? { ...item, comfyCfg: { ...cfg, paramValues: copiedParamValues } } : item) : cards;
   const assignment = comfyMediaAssignment(cardId, effectiveCards, edges, genData, overlay, comfyBound(card?.comfyCfg));
   assertPublicComfyInputs(cfg, copiedParamValues, assignment.rows);

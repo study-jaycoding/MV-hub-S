@@ -1,3 +1,5 @@
+import { sameComfyWorkflow } from "../../lib/comfyImportExport";
+import { stripComfyEnvelope } from "../../lib/comfyWorkflow";
 // Comfy 노드 더블클릭 시 뜨는 모달 — ComfyUI API 워크플로우 JSON 을 불러오고(드래그/파일),
 // 조절할 파라미터를 '노출' 체크리스트로 고른다. 저장하면 comfyCfg 스냅샷을 콜백.
 // 실제 파라미터 조절 컨트롤·실행 버튼은 카드 본체(SceneBoard)에 인라인으로 뜬다.
@@ -8,6 +10,51 @@ import { comfyApi, type ComfyParamCandidate } from "../../lib/comfyApi";
 import type { SceneComfyCfg } from "../../lib/scenes";
 import { comfyEditableValue } from "../../lib/comfyWorkflow";
 import { cacheComfyDisplayMetadata, comfyDisplayNotice, comfyDisplayNoticeText } from '../../lib/comfyDisplayMetadata';
+import { comfyExportFilename } from "../../lib/comfyImportExport";
+import { useT } from "../../lib/i18n";
+import { HttpError } from "../../lib/http";
+
+export function ComfyExportDialog({ name, onSave, onClose }: {
+  name: string; onSave: (filename: string, isCurrent: () => boolean) => Promise<void>; onClose: () => void;
+}) {
+  const t = useT();
+  const [value, setValue] = useState(name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const active = useRef(true), submitting = useRef(false), root = useRef<HTMLDivElement>(null);
+  const close = () => { active.current = false; onClose(); };
+  useEscapeClose(close);
+  useModalFocus(root);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const save = async () => {
+    if (submitting.current || !active.current) return;
+    submitting.current = true; setBusy(true); setError("");
+    try {
+      await onSave(comfyExportFilename(value), () => active.current);
+      if (active.current) close();
+    } catch (reason) {
+      if (active.current) {
+        setError(reason instanceof HttpError ? [404, 405].includes(reason.status) ? "허브를 업데이트한 뒤 다시 저장하세요" : reason.detail
+          : reason instanceof Error && reason.name !== "AbortError" ? reason.message : "저장 대상이 변경되었습니다 — 다시 저장하세요");
+        setBusy(false); submitting.current = false;
+      }
+    }
+  };
+  return <div className="scene-modal-backdrop comfy-export-backdrop" onMouseDown={e => e.stopPropagation()}>
+    <div className="comfy-export-dialog" role="dialog" aria-modal="true" aria-labelledby="comfy-export-title" ref={root}>
+      <form onSubmit={e => { e.preventDefault(); void save(); }} onKeyDown={e => {
+        if (e.key === "Enter" && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) e.preventDefault();
+      }}>
+        <h3 id="comfy-export-title">ComfyUI Export — {t("파일 이름")}</h3>
+        <label className="comfy-export-name">
+          <input aria-label={t("파일 이름")} autoFocus value={value} disabled={busy} onChange={e => setValue(e.target.value)} /><span>.json</span></label>
+        {error && <p role="alert">{t(error)}</p>}
+        {busy && <p role="status">{t("파일을 만드는 중입니다")}</p>}
+        <div className="comfy-export-actions"><button type="button" onClick={close}>{t("취소")}</button><button type="submit" disabled={busy}>{t("저장")}</button></div>
+      </form>
+    </div>
+  </div>;
+}
 
 export function SceneComfyModal({
   initial,
@@ -60,6 +107,7 @@ export function SceneComfyModal({
   };
   async function parseContent(text: string, wfName: string, exposedList: string[], seq = beginLoad()) {
     try {
+      text = stripComfyEnvelope(text);
       const res = await comfyApi.parse(text, exposedList);
       if (seq < loads.applied) return;
       loads.applied = seq;
@@ -101,7 +149,7 @@ export function SceneComfyModal({
     const base = file.name.replace(/\.json$/i, "");
     // 다른 워크플로우를 새로 불러오면 노출 선택을 초기화한다. ComfyUI 워크플로는 노드 id("1","2"…)가
     // 겹치기 쉬워, 옛 선택(node|field)을 그대로 두면 엉뚱한 노드에 매핑돼 옛 값이 남는다.
-    const changed = text.trim() !== (content || "").trim();
+    const changed = !sameComfyWorkflow(text.trim(), (content || "").trim());
     await parseContent(text, base, changed ? [] : [...exposed], seq);
   }
 

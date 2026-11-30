@@ -142,10 +142,10 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
   });
 }
 
-function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>, numberValue: (value: unknown) => unknown) => void): string {
+export function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>, numberValue: (value: unknown) => unknown) => void, insertedValues?: unknown): string {
   // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
   const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-  const tokens = content.match(tokenPattern) ?? [];
+  const tokens = [...content.match(tokenPattern) ?? [], ...JSON.stringify(insertedValues)?.match(tokenPattern) ?? []];
   let prefix = "\u0000comfy-number:";
   while (tokens.some(token => token.startsWith('"') && (JSON.parse(token) as string).includes(prefix))) prefix += ":";
   const numbers: string[] = [];
@@ -159,6 +159,34 @@ function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inpu
     const value = JSON.parse(token) as string;
     return value.startsWith(prefix) ? numbers[Number(value.slice(prefix.length))] : token;
   });
+}
+
+/** 옛 판이 보관한 부가정보도 실행 content에는 남기지 않는다. 숫자 원문은 보존한다. */
+export function stripComfyEnvelope(content: string): string {
+  try {
+    const raw = JSON.parse(content);
+    if (!record(raw) || !Object.values(raw).some(node => record(node) && record(node._meta) && Object.prototype.hasOwnProperty.call(node._meta, "mvhub"))) return content;
+    return editWorkflowNumbers(content, copy => {
+      for (const node of Object.values(copy)) if (record(node) && record(node._meta)) {
+        delete node._meta.mvhub;
+        if (!Object.keys(node._meta).length) delete node._meta;
+      }
+    });
+  } catch { return content; }
+}
+
+export function sameComfyWorkflow(left: string, right: string): boolean {
+  const a = stripComfyEnvelope(left), b = stripComfyEnvelope(right);
+  if (a === b) return true;
+  if (a === left && b === right) return false;
+  try { return editWorkflowNumbers(a, () => {}) === editWorkflowNumbers(b, () => {}); } catch { return false; }
+}
+
+export function strippedComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
+  const content = stripComfyEnvelope(cfg.content || "");
+  if (content === (cfg.content || "")) return cfg;
+  const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
+  return { ...cfg, content, ...(layout ? { insideLayout: { ...layout, contentKey: comfyContentKey(content) } } : {}) };
 }
 
 function publicComfyIp(host: string): boolean {

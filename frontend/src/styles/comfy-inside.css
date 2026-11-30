@@ -13,8 +13,9 @@
   background: transparent; color: var(--text); cursor: pointer;
 }
 .comfy-inside-path button:hover { border-color: var(--accent); color: var(--accent); }
-.comfy-inside-path .comfy-inside-exit { margin-left: auto; }
-.comfy-inside-path kbd { color: var(--muted); }
+.comfy-inside-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.comfy-inside-path .comfy-inside-auto { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 5px; }
+.comfy-inside-auto svg { display: block; width: 16px; height: 16px; }
 /* 캔버스처럼(Jay 11-27) — 빈 곳 왼쪽 끌기 = 범위 선택(기본 화살표 커서), 가운데 단추 = 화면 이동 */
 .comfy-inside-viewport {
   flex: 1; min-height: 0; overflow: hidden; position: relative; cursor: default; touch-action: none;
@@ -41,7 +42,6 @@
 .comfy-inside-collapse { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; }
 .comfy-inside-group { position: absolute; box-sizing: border-box; border: 1px solid #3b4a5a; border-radius: 6px; background: #3b4a5a44; color: #9fb3c8; pointer-events: none; }
 .comfy-inside-group > span { display: block; padding: 6px 10px; overflow-wrap: anywhere; }
-.comfy-inside-hint { color: var(--muted); font-size: 11px; }
 .comfy-inside-layout-notice { color: var(--accent); }
 .comfy-inside-node > header b, .comfy-inside-node > header small { display: block; overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .comfy-inside-node > header small { color: var(--muted); font-size: 10px; }

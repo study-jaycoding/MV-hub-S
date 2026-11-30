@@ -96,7 +96,7 @@ function ComfyNameEditor({ value, flushRef, onSave, onClose }: {
 }
 
 export function ComfyInsideView({ sceneName, workflowName, content, metadata, currentMetadata = metadata, metadataStatus, metadataNotice, nodeMetadataNotice, candidates, params, paramExposed, paramValues, inputRoles, inputNodes, inputNodeOf, inputBindingVersion, cutLinks, onCutLinks, onRestoreCuts, onPlaceInput, onDeleteInputs, onRenameInput,
-  drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
+  drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onExport, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
   cutLinks?: unknown;
   onCutLinks?: (keys: string[], roleKeys: string[]) => void;
   onRestoreCuts?: () => void;
@@ -108,6 +108,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   layoutNotice?: string;
   onMoveNodes?: (positions: Record<string, { x: number; y: number }>, inputs?: NonNullable<SceneComfyCfg['insideLayout']>['inputs'], inputPositions?: Record<string, { x: number; y: number }>) => void;
   onImportFile?: (file: File) => void;
+  onExport?: () => void;
   onResetLayout?: () => void;
   sceneName: string;
   workflowName: string;
@@ -607,11 +608,20 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
         <input ref={fileRef} type="file" accept=".json,application/json" hidden aria-label="ComfyUI 배치 파일"
           onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = "";
             if (file && !readOnly) importFile(file); }} />
-        <button disabled={readOnly} onClick={() => fileRef.current?.click()}>ComfyUI 배치 가져오기</button>
-        <button disabled={readOnly || !insideLayout} title={insideLayout ? undefined : "저장된 노드 자리가 없습니다"}
-          onClick={() => { flushRef.current?.(); onResetLayout?.(); }}>자동 배치</button>
-        <span className="comfy-inside-hint">빈 곳을 끌면 범위 선택 · 노드를 끌면 옮기고 자리는 카드에 저장 · 가운데 단추로 화면 이동 · Ctrl+Z 되돌리기</span>
-        <button className="comfy-inside-exit" onClick={exit}>↑ 밖으로</button><kbd>U</kbd>
+        <div className="comfy-inside-actions">
+          <button disabled={readOnly} onClick={() => fileRef.current?.click()}>ComfyUI Import</button>
+          {onExport && <button onClick={onExport}>ComfyUI Export</button>}
+          <button className="comfy-inside-auto" disabled={readOnly || !insideLayout}
+            title={t("자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼")}
+            aria-label={t("자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼")}
+            onClick={() => { flushRef.current?.(); onResetLayout?.(); }}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="1.5" y="2" width="4.5" height="3.5" rx="1" /><rect x="10" y="2" width="4.5" height="3.5" rx="1" />
+              <rect x="5.75" y="10.5" width="4.5" height="3.5" rx="1" />
+              <polyline points="3.75,5.5 3.75,8 12.25,8 12.25,5.5" /><line x1="8" y1="8" x2="8" y2="10.5" />
+            </svg>
+          </button>
+        </div>
       </nav>
       {layoutNotice && <p className="comfy-inside-notice comfy-inside-layout-notice" role="status">{layoutNotice}</p>}
       {metadataNotice && <p className="comfy-inside-notice" role="status">{metadataNotice}</p>}

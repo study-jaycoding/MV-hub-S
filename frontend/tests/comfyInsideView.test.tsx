@@ -458,7 +458,7 @@ it("카드 더블클릭과 IN 버튼으로 들어가고 U·밖으로·경로로 
   key("u");
   expect(inside()).toBeNull();
   enter();
-  click(button(inside()!, "↑ 밖으로"));
+  key("u");
   expect(inside()).toBeNull();
   enter();
   click(button(inside()!, "캔버스 · 안쪽 시험"));
@@ -1093,7 +1093,7 @@ it("읽기 전용은 점·값·되돌리기가 잠기며 나가기는 된다", a
   key("z", { ctrlKey: true });
   expect(undo).not.toHaveBeenCalled();
   expect(edit).not.toHaveBeenCalled(); expect(expose).not.toHaveBeenCalled();
-  click(button(inside()!, "↑ 밖으로")); expect(exit).toHaveBeenCalledOnce();
+  key("u"); expect(exit).toHaveBeenCalledOnce();
 });
 
 it("저장한 씬으로 보드를 다시 열어도 점·수동값과 바깥 칸이 같다", async () => {
@@ -1494,7 +1494,7 @@ it("안쪽 끌기 뒤에도 앞서 바깥 카드에 놓은 API 교체는 반영�
   enter();
   pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 40, 30); pointer(nodeTitle("1"), "pointerup", 40, 30);
   expect(cfg().insideLayout?.source).toBe("manual");
-  click(button(inside()!, "자동 배치")); // 자동 배치도 배치 전용 순번만 올린다
+  click(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!); // 자동 배치도 배치 전용 순번만 올린다
   expect(cfg().insideLayout).toBeUndefined();
   await act(async () => { parses[apiParse].resolve(result("새 출력")); });
   await settle();
@@ -1921,8 +1921,8 @@ it("권한·대상 변경은 끌기를 취소하고 보기 모드의 배치 단�
   pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50); render(true);
   act(() => flushRef.current?.()); expect(move).not.toHaveBeenCalled(); expect(nodeBox("1").style.left).toBe(left);
   pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50); pointer(nodeTitle("1"), "pointerup", 50, 50);
-  expect(move).not.toHaveBeenCalled(); expect(button(inside()!, "ComfyUI 배치 가져오기").disabled).toBe(true);
-  expect(button(inside()!, "자동 배치").disabled).toBe(true);
+  expect(move).not.toHaveBeenCalled(); expect(button(inside()!, "ComfyUI Import").disabled).toBe(true);
+  expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(true);
   render(); pointer(nodeTitle("1"), "pointerdown", 0, 0); pointer(nodeTitle("1"), "pointermove", 50, 50);
   render(false, content.replace('"seed":7', '"seed":8')); act(() => flushRef.current?.()); expect(move).not.toHaveBeenCalled();
 });
@@ -1937,9 +1937,9 @@ function dropInside(text = uiLayoutText) {
 
 it("안쪽 놓기·파일 고르기는 배치만 가져오고 접힌 경계·선 끝점·임시 펼치기·자동 배치를 처리한다", async () => {
   await mount(); enter();
-  expect(button(inside()!, "자동 배치").disabled).toBe(true); // 저장된 자리가 없으면 잠김(Claude 화면 확인 11-26)
+  expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(true); // 저장된 자리가 없으면 잠김(Claude 화면 확인 11-26)
   dropInside(); await settle();
-  expect(button(inside()!, "자동 배치").disabled).toBe(false);
+  expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(false);
   expect(parses).toHaveLength(1); // 진입 메타만, 일반 저장 파일은 /parse에 보내지 않는다
   expect(cfg().content).toBe(content); expect(inside()?.textContent).toContain("메모 1개");
   expect(inside()?.textContent).toContain("배치만 가져왔습니다");
@@ -1950,11 +1950,11 @@ it("안쪽 놓기·파일 고르기는 배치만 가져오고 접힌 경계·선
   click(nodeBox("1").querySelector(".comfy-inside-collapse")!);
   expect(parseFloat(nodeBox("1").style.height)).toBeGreaterThan(30); expect(saved).toHaveBeenCalledTimes(count);
   expect(cfg().insideLayout?.nodes["1"].collapsed).toBe(true);
-  click(button(inside()!, "자동 배치")); expect(cfg().insideLayout).toBeUndefined();
+  click(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!); expect(cfg().insideLayout).toBeUndefined();
   const input = inside()!.querySelector<HTMLInputElement>('input[type="file"]')!;
   const file = Object.assign(new File([uiLayoutText], "layout.json"), { text: async () => uiLayoutText });
   const pick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
-  click(button(inside()!, "ComfyUI 배치 가져오기")); expect(pick).toHaveBeenCalledOnce(); pick.mockRestore();
+  click(button(inside()!, "ComfyUI Import")); expect(pick).toHaveBeenCalledOnce(); pick.mockRestore();
   Object.defineProperty(input, "files", { configurable: true, value: [file] }); act(() => input.dispatchEvent(new Event("change", { bubbles: true })));
   await settle(); expect(cfg().insideLayout?.source).toBe("comfyui"); expect(parses).toHaveLength(1);
 });

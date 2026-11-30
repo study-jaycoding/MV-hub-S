@@ -989,6 +989,93 @@ class ParseReq(BaseModel):
     force_refresh: bool = False
 
 
+class ExportReq(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    content: str
+    param_values: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    bound: bool = False
+
+
+async def _export_request(request: Request) -> ExportReq:
+    try:
+        return ExportReq.model_validate(await request.json())
+    except (ValueError, TypeError):
+        # 기본 422 응답은 잘못된 입력 원문을 그대로 담는다.
+        raise HTTPException(400, "저장할 입력이 올바르지 않습니다 — 다시 저장하세요") from None
+
+
+def _export_content(source: str, workflow: dict) -> str:
+    # 수정하지 않은 숫자는 Python float 왕복 대신 JSON에 적힌 원문을 돌려준다.
+    pattern = r'"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?'
+    prefix = "\x00mvhub-export-number:"
+    strings = [json.loads(token) for token in re.findall(pattern, source + json.dumps(workflow, allow_nan=False)) if token.startswith('"')]
+    while any(value.startswith(prefix) for value in strings):
+        prefix += ":"
+    numbers = []
+
+    def mask(match):
+        token = match.group()
+        if token.startswith('"'):
+            return token
+        numbers.append(token)
+        return json.dumps(prefix + str(len(numbers) - 1))
+
+    original = json.loads(re.sub(pattern, mask, source))
+
+    def keep(old, new):
+        if isinstance(old, str) and old.startswith(prefix):
+            number = json.loads(numbers[int(old[len(prefix):])])
+            if type(new) is type(number) and new == number and (type(new) is not float or math.copysign(1, new) == math.copysign(1, number)):
+                return old
+        if isinstance(old, dict) and isinstance(new, dict):
+            return {key: keep(old.get(key), value) for key, value in new.items()}
+        if isinstance(old, list) and isinstance(new, list):
+            return [keep(old[index] if index < len(old) else None, value) for index, value in enumerate(new)]
+        return new
+
+    result = json.dumps(keep(original, workflow), ensure_ascii=False, allow_nan=False)
+    return re.sub(r'"(?:\\.|[^"\\])*"', lambda match: numbers[int(json.loads(match.group())[len(prefix):])]
+                  if json.loads(match.group()).startswith(prefix) else match.group(), result)
+
+
+@router.post("/export")
+def export_workflow(req: ExportReq = Depends(_export_request)):
+    """실행의 값 보정만 재사용한다. 미디어·실행·DB 쓰기는 하지 않는다."""
+    try:
+        with active_account.transition_lock:
+            pin = active_account.capture_account_pin()
+            epoch = active_account.account_epoch()
+        connection = (shared_connection.base_url(), shared_connection.token())
+        with active_account.pinned_account_scope(pin):
+            wf = json.loads(req.content)
+            comfy_workflow.detect_slots(wf, set())
+            if any(not isinstance(node.get("inputs"), dict) for node in wf.values()):
+                raise ValueError("invalid inputs")
+            settings = _raw_settings(fetch_team=False)
+            target = comfy_client.make_target(settings)
+            if req.bound:
+                _prepare_bound_workflow(wf, req.param_values, [], target)
+            else:
+                _inject_params(wf, req.param_values, lambda: comfy_client.get_object_info(target))
+            candidates = comfy_workflow.param_candidates(wf, set())
+            observation = {}
+            metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()},
+                                       target=target, observation=observation)
+            if observation.get('reason') != 'ok':
+                raise HTTPException(502, "노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 저장하세요")
+            if (epoch != active_account.account_epoch()
+                    or connection != (shared_connection.base_url(), shared_connection.token())
+                    or comfy_client.make_target(_raw_settings(fetch_team=False)) != target):
+                raise HTTPException(409, "저장 대상이 변경되었습니다 — 다시 저장하세요")
+            return {"content": _export_content(req.content, wf), "node_metadata": metadata}
+    except HTTPException as error:
+        message = ("저장 대상이 변경되었습니다 — 다시 저장하세요" if error.status_code == 409
+                   else "파일을 만들지 못했습니다 — 입력 값과 ComfyUI 연결을 확인하세요")
+        raise HTTPException(error.status_code, message) from None
+    except Exception:  # noqa: BLE001 — 예외에 키·경로·응답 본문이 들어갈 수 있다.
+        raise HTTPException(400, "파일을 만들지 못했습니다 — 입력 값과 ComfyUI 연결을 확인하세요") from None
+
+
 def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, force_refresh=False, observation=None) -> dict:
     """ComfyUI /object_info 의 COMBO 위젯 후보를 candidates 에 채워 dropdown 으로 만든다(best-effort).
     이미 CURATED choices 가 있으면 유지. 서버 꺼짐·미지원이면 조용히 넘어간다(텍스트 폴백).

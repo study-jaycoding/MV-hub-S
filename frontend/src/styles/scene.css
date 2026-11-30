@@ -2253,3 +2253,16 @@
 .scene-board[data-lod-low] .scene-comfy-input-name { display: none; }
 .scene-comfy-wire-name { position: absolute; z-index: 30; pointer-events: none; padding: 4px 9px; border: 1px solid var(--border2); border-radius: 999px; background: var(--bg); color: var(--text); font-size: 11px; white-space: nowrap; }
 .scene-comfy-wire-name.rejected { color: #f2777c; }
+.comfy-export-backdrop { position: fixed; inset: 0; z-index: 1400; display: grid; place-items: center; background: #0008; }
+.comfy-export-dialog { width: min(360px, calc(100vw - 32px)); padding: 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel, #1b1d20); color: var(--text); box-shadow: 0 12px 48px #0008; }
+.comfy-export-dialog h3 { margin: 0 0 14px; font-size: 14px; }
+.comfy-export-name { display: flex; align-items: center; gap: 8px; border: 1px solid #c5e935; border-radius: 6px; padding: 6px 10px; }
+.comfy-export-name input { width: 100%; min-width: 0; border: 0; background: transparent; color: inherit; outline: none; }
+.comfy-export-name span { color: var(--muted); font-size: 11px; }
+.comfy-export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.comfy-export-actions button { padding: 6px 12px; border-radius: 6px; }
+.comfy-export-actions button[type="submit"] { background: #c5e935; color: #182000; }
+.comfy-export-menu { position: absolute; top: -30px; right: 72px; z-index: 5; }
+.comfy-export-menu > button { padding: 0 7px; font-size: 20px; line-height: 24px; }
+.comfy-export-menu [role="menu"] { position: absolute; right: 0; min-width: 150px; padding: 5px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel, #1b1d20); }
+.comfy-export-menu [role="menuitem"] { white-space: nowrap; padding: 7px; }

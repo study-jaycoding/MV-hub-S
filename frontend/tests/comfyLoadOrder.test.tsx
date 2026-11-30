@@ -628,7 +628,7 @@ it.each(["reset", "P"])("늦게 읽힌 배치는 먼저 성공한 %s를 덮지 �
   await dropFile(current.zone(), "late", slow.read);
   if (action === "reset") {
     act(() => cardButton("워크플로 안으로").click()); await settle();
-    act(() => [...host.querySelectorAll<HTMLButtonElement>(".comfy-inside-path button")].find((item) => item.textContent === "자동 배치")!.click());
+    act(() => [...host.querySelectorAll<HTMLButtonElement>(".comfy-inside-path button")].find((item) => item.getAttribute("aria-label") === "자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼")!.click());
   } else {
     act(() => cardButton("파라미터 선택").click()); await settle();
     await finish(0, 1); act(() => saveButton().click());

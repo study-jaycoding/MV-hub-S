@@ -1,3 +1,6 @@
+import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
+import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
+import { downloadText } from "../../lib/download";
 import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkflow";
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
@@ -128,7 +131,7 @@ import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
-import { SceneComfyModal } from "./SceneComfyModal";
+import { SceneComfyModal, ComfyExportDialog } from "./SceneComfyModal";
 import { cacheComfyDisplayMetadata, markComfyDisplayMemory, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
@@ -1986,12 +1989,16 @@ export function SceneBoard({
         flashMsg(message); setInsideLayoutNotice(message);
         return true;
       }
-      const res = await comfyApi.parse(content, []);
+      const stripped = stripComfyEnvelope(content);
+      if (stripped !== content && !isComfyApiWorkflow(stripped)) throw new Error("ComfyUI 파일을 읽지 못했습니다 — 올바른 파일인지 확인하세요");
+      const res = await comfyApi.parse(stripped, []);
       if (stale()) return false;
-      cacheComfyDisplayMetadata(content, res);
-      if (!commit({ type: "replaceComfyWorkflow", cardId, workflow: {
-        name: file.name.replace(/\.json$/i, ""), content, nodeCount: res.node_count,
-      } })) return false;
+      const imported = readComfyEnvelope(content, res);
+      cacheComfyDisplayMetadata(imported.content, res);
+      const workflow = { name: file.name.replace(/\.json$/i, ""), content: imported.content, nodeCount: res.node_count };
+      if (!commit(imported.cfg ? { type: "importComfyWorkflow", cardId, workflow, imported: imported.cfg }
+        : { type: "replaceComfyWorkflow", cardId, workflow })) return false;
+      if (imported.message) { flashMsg(imported.message); setInsideLayoutNotice(imported.message); }
       comfyLoads.applied.set(key, seq);
       requestFit(cardId); // 새 워크플로의 줄이 모두 보이게
       return true;
@@ -2008,6 +2015,10 @@ export function SceneBoard({
     }
   };
   // comfy 노드: 파일 선택으로 API 교체(.json). 버튼에서 호출 — 숨은 input 을 즉석 생성.
+  const [comfyExport, setComfyExport] = useState<{ cardId: string; target: typeof canvasTargetRef.current; sceneId: string } | null>(null);
+  const openComfyExport = (cardId: string) => {
+    setComfyExport({ cardId, target: canvasTargetRef.current, sceneId: sceneIdRef.current });
+  };
   const pickComfyFile = (cardId: string) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -4339,6 +4350,7 @@ export function SceneBoard({
                   }}
                   actions={{
                     applyComfyApi,
+                    exportComfy: openComfyExport,
                     pickComfyFile,
                     enterComfy,
                     setComfyModalId,
@@ -4687,6 +4699,18 @@ export function SceneBoard({
         })()}
 
       {/* 안쪽은 보드 세션을 유지하는 덮개, [P] 설정은 별도 모달이다. */}
+      {comfyExport && <ComfyExportDialog key={comfyExport.cardId}
+        name={cards.find(card => card.id === comfyExport.cardId)?.comfyCfg?.name || "ComfyUI"}
+        onClose={() => setComfyExport(null)} onSave={async (filename, alive) => {
+          const current = () => alive() && canvasTargetRef.current === comfyExport.target && sceneIdRef.current === comfyExport.sceneId
+            && isOperationContextCurrent(comfyOperation) && cardsRef.current.some(card => card.id === comfyExport.cardId && card.kind === "comfy");
+          if (!current()) throw new DOMException("저장 대상이 변경되었습니다", "AbortError");
+          const result = await exportComfyWorkflow(comfyExport.cardId, cardsRef.current, edgesRef.current, genDataRef.current, refParents, current);
+          if (!current()) throw new DOMException("저장 대상이 변경되었습니다", "AbortError");
+          downloadText(filename, result.content, "application/json");
+          flashMsg(t("{name} 저장했습니다").replace("{name}", filename) + (result.redacted
+            ? " · " + t("비밀·파일 위치를 가렸습니다 · 입력 {count}개를 다시 넣어 주세요").replace("{count}", String(result.inputsNeeded)) : ""));
+        }} />}
       {insideCard?.comfyCfg?.content && <ComfyInsideView
         key={`${scene.id}|${insideCard.id}`}
         sceneName={scene.name} workflowName={insideCard.comfyCfg.name || "workflow"}
@@ -4715,6 +4739,7 @@ export function SceneBoard({
         paramExposed={insideCard.comfyCfg.paramExposed} paramValues={insideCard.comfyCfg.paramValues}
         params={insideCard.comfyCfg.params}
         insideLayout={insideCard.comfyCfg.insideLayout} layoutNotice={insideLayoutNotice}
+        onExport={() => openComfyExport(insideCard.id)}
         onImportFile={(file) => { void applyComfyApi(insideCard.id, file); }}
         onMoveNodes={(positions, inputs, inputPositions) => {
           if (commitDocument({ type: "moveComfyInsideNodes", cardId: insideCard.id, expectedContent: insideCard.comfyCfg!.content!, positions, inputs, inputPositions }))

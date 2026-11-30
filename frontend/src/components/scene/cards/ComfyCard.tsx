@@ -1,3 +1,5 @@
+import { useEscapeClose } from "../../../lib/useEscapeClose";
+import { useOutsideMouseDown } from "../../../lib/useOutsideMouseDown";
 import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../../lib/comfyWorkflow";
 // Comfy 노드 카드 본문 — SceneBoard 렌더 분할(R2, 최대 분기). 셸은 부모 소유, Fragment 만 반환.
 //  ★파라미터 입력 포커스 주의: 모듈 최상단 선언(타입 안정) — 타이핑 중 리렌더에도 input 이 리마운트
@@ -187,6 +189,7 @@ export function ComfyCard({
   };
   actions: {
     applyComfyApi: (cardId: string, file: File) => Promise<boolean>; // 파일째 넘긴다 — 순번을 읽기 전에 잡는다(SceneBoard)
+    exportComfy?: (cardId: string) => void;
     pickComfyFile: (cardId: string) => void;
     enterComfy: (cardId: string) => void;
     setComfyModalId: (cardId: string | null) => void;
@@ -203,6 +206,11 @@ export function ComfyCard({
 }) {
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
   const t = useT();
+  const [exportMenu, setExportMenu] = useState(false);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const exportMenuRoot = useRef<HTMLDivElement>(null);
+  useOutsideMouseDown(exportMenuRoot, () => setExportMenu(false), exportMenu, undefined, true);
+  useEscapeClose(() => { setExportMenu(false); exportButton.current?.focus({ preventScroll: true }); }, exportMenu);
   const { cards, cardsById, edges, refParents, genData, missingIds } = graph;
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
@@ -352,6 +360,10 @@ export function ComfyCard({
       >
         📂 API
       </button>
+      {cfg?.content && actions.exportComfy && <div className="comfy-export-menu" ref={exportMenuRoot} onMouseDown={stop}>
+        <button ref={exportButton} aria-label={t("Comfy 메뉴")} aria-haspopup="menu" aria-expanded={exportMenu} onClick={e => { e.stopPropagation(); setExportMenu(!exportMenu); }}>⋯</button>
+        {exportMenu && <div role="menu"><button role="menuitem" onClick={e => { e.stopPropagation(); exportButton.current?.focus({ preventScroll: true }); setExportMenu(false); actions.exportComfy?.(card.id); }}>ComfyUI Export</button></div>}
+      </div>}
       <div className="scene-card-inner scene-comfynode" style={comfyRoleBindings(cfg) ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
         {!cfg?.content ? (
           <div

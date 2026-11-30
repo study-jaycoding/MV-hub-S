@@ -234,6 +234,14 @@ export const comfyApi = {
     invalidateComfyMetadata(); return result;
   },
   health: () => jsonFetch<{ alive: boolean; target: string }>("/api/comfy/health"),
+  export: async (content: string, paramValues: Record<string, string | number | boolean>, bound: boolean) => {
+    const scope = comfyMetadataScope();
+    const result = await jsonFetch<{ content: string; node_metadata: ComfyMetadata }>("/api/comfy/export", {
+      method: "POST", body: jsonBody({ content, param_values: paramValues, bound }),
+    });
+    if (scope !== comfyMetadataScope()) throw new DOMException(t("저장 대상이 변경되었습니다"), "AbortError");
+    return result;
+  },
   parse: async (content: string, exposed?: string[], forceRefresh = false) => {
     const account = getAccountNamespace(), connection = getConnectionKey(), token = getAuthToken();
     const scope = comfyMetadataScope();

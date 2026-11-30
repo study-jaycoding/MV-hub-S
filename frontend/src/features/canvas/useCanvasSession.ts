@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
@@ -84,6 +84,34 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
     if (isCanvasComfyCommand(command)) {
+      if (command.type === "importComfyWorkflow") {
+        const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
+        if (!card || comfyInputNodesError(command.imported)) return false;
+        input.flushPending();
+        const edges = options.edgesRef.current.filter(edge => edge.to !== card.id
+          || options.cardsRef.current.find(item => item.id === edge.from)?.kind === "set");
+        const workflow = { ...command.workflow, content: stripComfyEnvelope(command.workflow.content) };
+        const imported = { ...command.imported, content: workflow.content,
+          ...(command.imported.insideLayout ? { insideLayout: { ...command.imported.insideLayout, contentKey: comfyContentKey(workflow.content) } } : {}) };
+        const candidate = options.cardsRef.current.map(item => item === card ? { ...item, comfyCfg: { ...item.comfyCfg, ...imported, ...workflow } } : item);
+        if (new TextEncoder().encode(JSON.stringify({ ...sourceSceneRef.current, ...snapshot(), cards: candidate, edges })).byteLength > SCENE_IMPORT_MAX_BYTES) {
+          options.onComfyLayoutError?.("씬이 5MiB를 넘어 파일을 넣지 못했습니다"); return false;
+        }
+        let applied = false;
+        applyCanvasComfyCommand({ ...command, workflow, type: "replaceComfyWorkflow" }, {
+          sceneId: options.sceneId, cardsRef: options.cardsRef, history,
+          input: { applyCards: (cards, mode) => {
+            const next = cards.map(item => {
+              if (item.id !== card.id) return item;
+              const cfg = { ...item.comfyCfg, ...imported, ...workflow, cutLinks: undefined,
+                insideLayout: imported.insideLayout, comfyPublic: imported.comfyPublic };
+              return { ...item, comfyCfg: cfg, h: Math.max(item.h ?? CARD_H, comfyMinCardHeight(cfg)) };
+            });
+            reflect({ ...snapshot(), edges }); input.applyCards(next, mode); applied = true;
+          } },
+        });
+        return applied;
+      }
       if (command.type === "renameComfyInputNode") {
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
         const cfg = card?.comfyCfg;

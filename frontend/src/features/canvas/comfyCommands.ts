@@ -1,3 +1,5 @@
+import { sameComfyWorkflow, strippedComfyConfig } from "../../lib/comfyWorkflow";
+import { stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { comfyRoleBindings, comfyInputNodesError } from "../../lib/comfyWorkflow";
 import type { MutableRefObject } from "react";
 import { SCENE_IMPORT_MAX_BYTES, updateScenesWith, variantIds, type Scene, type SceneCard, type SceneComfyCfg } from "../../lib/scenes";
@@ -90,6 +92,7 @@ export type CanvasComfyCommand =
   | { type: "importComfyLayout"; cardId: string; expectedContent: string; layout: ComfyInsideLayout }
   | { type: "resetComfyLayout"; cardId: string; expectedContent: string }
   | { type: "editComfyParam"; cardId: string; key: string; value?: string | number | boolean }
+  | { type: "importComfyWorkflow"; cardId: string; workflow: { name: string; content: string; nodeCount: number }; imported: SceneComfyCfg }
   | { type: "replaceComfyWorkflow"; cardId: string; workflow: { name: string; content: string; nodeCount: number } }
   | { type: "saveComfyConfig"; cardId: string; cfg: ComfyConfigEdit; inputEdit?: true }
   | { type: "refreshComfyMetadata"; cardId: string; expectedContent: string; nodeCount: number; choices?: Record<string, (string | number)[]> }
@@ -109,7 +112,7 @@ interface Context {
 }
 
 export function isCanvasComfyCommand(command: { type: string }): command is CanvasComfyCommand {
-  return ["renameComfyInputNode", "restoreComfyLinks", "cutComfyLinks", "placeComfyInputNode", "deleteComfyInputNodes", "setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
+  return ["renameComfyInputNode", "restoreComfyLinks", "cutComfyLinks", "placeComfyInputNode", "deleteComfyInputNodes", "setComfyInputRole", "moveComfyInsideNodes", "importComfyLayout", "resetComfyLayout", "editComfyParam", "importComfyWorkflow", "replaceComfyWorkflow", "saveComfyConfig", "refreshComfyMetadata",
     "showComfyRunning", "updateComfyRuntime", "recoverCardGeneration", "saveComfyOutputs"].includes(command.type);
 }
 
@@ -237,11 +240,14 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
     case "saveComfyConfig": {
       const edit: ComfyConfigEdit = {};
       if (command.type === "replaceComfyWorkflow") {
-        const { name, content, nodeCount } = command.workflow;
-        if (content === (cfg.content || "")) {
-          next = { ...card, comfyCfg: { ...cfg, name, content, nodeCount } };
+        const { name, nodeCount } = command.workflow;
+        const content = stripComfyEnvelope(command.workflow.content);
+        if (sameComfyWorkflow(cfg.content || "", command.workflow.content)) {
+          next = { ...card, comfyCfg: { ...strippedComfyConfig(cfg), name, content, nodeCount } };
+          const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
+          if (layout && content !== cfg.content) next.comfyCfg!.insideLayout = { ...layout, contentKey: comfyContentKey(content) };
           next.h = Math.max(card.h ?? CARD_H, comfyMinCardHeight(next.comfyCfg));
-          if (isComfyApiWorkflow(content)) {
+          if (isComfyApiWorkflow(content) && content === cfg.content) {
             delete next.comfyCfg!.comfyPublic;
             if (cfg.comfyPublic?.reason === "unparsed") { next.comfyCfg!.error = null; next.comfyCfg!.status = "idle"; }
           }
@@ -257,8 +263,16 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
           if (Object.prototype.hasOwnProperty.call(command.cfg, key)) Object.assign(edit, { [key]: command.cfg[key] });
         }
       }
-      const editedContent = Object.prototype.hasOwnProperty.call(edit, "content") ? edit.content : cfg.content;
-      const changed = (cfg.content || "") !== (editedContent || "");
+      const rawEditedContent = Object.prototype.hasOwnProperty.call(edit, "content") ? edit.content : cfg.content;
+      const editedContent = stripComfyEnvelope(rawEditedContent || "");
+      const changed = !sameComfyWorkflow(cfg.content || "", rawEditedContent || "");
+      if (rawEditedContent !== editedContent || cfg.content !== stripComfyEnvelope(cfg.content || "")) {
+        edit.content = editedContent;
+        if (!changed && command.type === "saveComfyConfig" && !command.inputEdit) {
+          for (const key of ["paramExposed", "paramValues", "params", "inputBindingVersion", "inputRoles", "inputNodes", "inputNodeOf"] as const)
+            Object.assign(edit, { [key]: cfg[key] });
+        }
+      }
       if (!changed && comfyRoleBindings(cfg) && (command.type === "replaceComfyWorkflow" || !command.inputEdit)) {
         // [P]는 역할 편집이 아니다. Prompt 메타도 남겨 실행·표시가 같은 목록을 읽는다.
         edit.inputBindingVersion = cfg.inputBindingVersion;
@@ -290,7 +304,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
         }
       }
       edit.paramValues = values;
-      next = { ...card, comfyCfg: { ...cfg, ...edit } };
+      next = { ...card, comfyCfg: { ...strippedComfyConfig(cfg), ...edit } };
       if (isComfyApiWorkflow(editedContent || "") && (command.type === "replaceComfyWorkflow"
         || (command.type === "saveComfyConfig" && !command.inputEdit && changed))) {
         delete next.comfyCfg!.comfyPublic;
@@ -312,6 +326,7 @@ export function applyCanvasComfyCommand(command: CanvasComfyCommand, { sceneId, 
       mode = "persistUser";
       break;
     }
+    case "importComfyWorkflow": return false; // 카드·입력 선을 세션에서 함께 바꾼다.
     case "restoreComfyLinks":
     case "cutComfyLinks":
     case "placeComfyInputNode":

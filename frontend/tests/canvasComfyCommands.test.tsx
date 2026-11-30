@@ -23,6 +23,39 @@ import type { Scene } from "../src/lib/scenes";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfyInputPorts, comfyMinCardHeight, comfyPortDelta } from "../src/lib/sceneEdges";
 import { CARD_H } from "../src/lib/sceneDerive";
+import { attachComfyEnvelope } from "../src/lib/comfyImportExport";
+
+it.each([false, true])("io-atomic: same content=%s restores settings and removes incoming inputs in one Undo/Redo", same => {
+  const f = v3Fixture(), target = f.card;
+  const set: SceneCard = { id: "settings", kind: "set", x: 0, y: 0 };
+  const out: SceneCard = { id: "out", kind: "output", x: 100, y: 0 };
+  const edges: SceneEdge[] = [...f.edges, { id: "set", from: set.id, to: target.id }, { id: "out", from: target.id, to: out.id }];
+  const cards = [...f.cards, set, out];
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards, edges }} />));
+  const content = same ? f.content : f.content.replace("second file", "new file");
+  const imported = { ...target.comfyCfg!, content, paramValues: { "8|text": "new file" }, inputNodes: target.comfyCfg!.inputNodes!.map(node => ({ ...node, label: "새 이름" })) };
+  act(() => expect(session.commit({ type: "importComfyWorkflow", cardId: target.id, workflow: { name: "new", content, nodeCount: 2 }, imported })).toBe(true));
+  expect(changed).toHaveBeenCalledOnce();
+  expect(readCards().find(card => card.id === target.id)?.comfyCfg).toMatchObject({ content, inputNodes: imported.inputNodes, paramValues: imported.paramValues });
+  expect(session.snapshot()!.edges.map(edge => edge.id)).toEqual(["set", "out"]);
+  act(() => session.undo()); expect(readCards()).toMatchObject(cards); expect(session.snapshot()!.edges).toEqual(edges);
+  act(() => session.redo()); expect(session.snapshot()!.edges.map(edge => edge.id)).toEqual(["set", "out"]);
+});
+
+it.each(["replaceComfyWorkflow", "saveComfyConfig"] as const)("io-format: %s strips old envelope without resetting settings/layout", type => {
+  const f = v3Fixture(), source = attachComfyEnvelope(f.content, { v: 1 });
+  const cfg = { ...f.card.comfyCfg!, content: source, cutLinks: [], paramValues: { "8|text": "manual" },
+    insideLayout: { v: 1 as const, source: "manual" as const, contentKey: comfyContentKey(source), nodes: { "8": { x: 123, y: 456 } } },
+    comfyPublic: { v: 1 as const, redacted: true as const, rerun_blocked: true, redacted_slots: [] } };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [{ ...f.card, comfyCfg: cfg }], edges: [] }} />));
+  act(() => session.commit(type === "replaceComfyWorkflow" ? { type, cardId: f.card.id, workflow: { name: "same", content: source, nodeCount: 2 } }
+    : { type, cardId: f.card.id, cfg: { content: source, paramExposed: [], params: [] } }));
+  const result = readCards()[0].comfyCfg!;
+  expect(result.content).not.toContain('"mvhub"');
+  expect(result).toMatchObject({ inputNodes: cfg.inputNodes, inputNodeOf: cfg.inputNodeOf, inputRoles: cfg.inputRoles,
+    paramValues: cfg.paramValues, cutLinks: [], comfyPublic: cfg.comfyPublic });
+  expect(result.insideLayout).toMatchObject({ nodes: cfg.insideLayout.nodes, contentKey: comfyContentKey(result.content!) });
+});
 
 it("B review 1 v2 Option 켬·끔은 메타 없이 버전과 선을 보존하고 한 Undo로 끄기를 되돌린다", () => {
   const content = '{"1":{"class_type":"Sampler","inputs":{"seed":7}}}';
