@@ -2160,6 +2160,21 @@ it("C2 정의에만 있던 글 기본값도 저장하고 메타 실패·불완�
   expect(valueButton("7|model.prompt").querySelector(".comfy-inside-need")?.textContent).toBe("값 입력 필요");
   expect(valueButton("7|model.prompt").querySelector(".comfy-inside-need-default")?.textContent).toBe(" · 기본 글");
   expect(row("7|model").classList.contains("need")).toBe(false);
+  // 내보낸(역할 있는) 칸이어도 비어 있으면 빨강이 역할 색을 이긴다 — 실제 CSS 파일로 계산
+  const css = document.createElement("style");
+  css.textContent = readFileSync(new NodeURL("../src/styles/comfy-inside.css", import.meta.url), "utf8");
+  document.head.append(css);
+  try {
+    const probe = document.createElement("div");
+    probe.className = "comfy-inside-widget";
+    probe.innerHTML = '<div class="comfy-inside-input exposed role-option need"><button class="comfy-inside-dot"></button><span><label>x</label></span></div>';
+    document.body.append(probe);
+    const line = probe.firstElementChild as HTMLElement;
+    expect(getComputedStyle(line).boxShadow).toContain("#ff6b6b");
+    expect(getComputedStyle(line.querySelector("button")!).borderColor).toBe("rgb(255, 107, 107)");
+    expect(getComputedStyle(line.querySelector("label")!).color).toBe("rgb(255, 179, 179)");
+    probe.remove();
+  } finally { css.remove(); }
   click(valueButton("7|model.prompt"));
   key("Enter", {}, row("7|model.prompt").querySelector("input")!);
   expect(state.onEdit).toHaveBeenCalledWith("7|model.prompt", "기본 글");
