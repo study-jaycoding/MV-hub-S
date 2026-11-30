@@ -193,4 +193,6 @@ Jay 말(그대로): "이미지1에서 맨 우측 밖으로 버튼 없앤다. com
 - guard 통합 검사(integrate, major, `--revision a2ca339e`) 통과 → 후보 24파일 add → `merge --ff-only` `e4264701..a2ca339e`.
 - ComfyUI 호환 근거(정적, 이 PC 원본): 서버는 `_meta` 에서 `title` 만 읽음(`ComfyUI\execution.py:1143·1160`), 프런트 API 파일 열기도 `n._meta?.title` 만(`comfyui_frontend_package\static\assets\settingStore-DDHzGrHr.js:196`, 소스맵 `app.ts:2256–2270·2306–2425`) — `mvhub` 는 해석 안 함. **실제 ComfyUI 열기·Cloud 의 낯선 `_meta` 처리·ComfyUI 에서 다시 저장했을 때 mvhub 보존은 미확인**(ComfyUI 꺼져 있음, 유료·라이브 금지).
 - 알려진 한계: Export→Import 뒤 묶음 중간 빈 칸은 다시 채울 칸으로 안 되살아남(ComfyUI 배선은 같음) · 재확인 남은 낮음(배지 위치) = Jay 5173 확인 때.
+- 중간 빈 칸 후속(11-30 밤, Codex `01a22cbb` 합의): 화면 규칙만 바꾸는 A·B 안은 기각(배정이 끊은 칸만 물리 경로·나머지는 묶음 키로 가서 불완전 · ByteDance 노드는 reference_images 순서가 결과에 들어감 · 용량 0 묶음이 살아나 '묶음 선택 필요'로 막힐 위험) → 이번 배포는 지금 동작 그대로, 고친다면 다음 릴리스에 C(봉투에 원래 채움 순서·필수·끝 위치를 그 카드에만 보존, 저장 형식이 바뀌는 큰 일).
+- 배포 검토(후보 `ca4f63cd`, Codex `01a22cb7`) NOT READY 두 지적(Export 비밀값·이름 제어문자)은 [Comfy_Export_비밀가림_이름글자_2026-11-30.md](Comfy_Export_비밀가림_이름글자_2026-11-30.md) 에서 고침(dev `14d4d62a`).
 - 남은 것: Jay 5173 확인(안쪽 위 줄 = 경로 + 오른쪽 Import·Export·자동 배치 아이콘, 밖 카드 고르면 위 줄 ⋯→ComfyUI Export, Export 이름 창, 파일 다시 넣기, 좁은 카드 위 줄 두 단·배지 자리).
