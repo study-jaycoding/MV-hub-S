@@ -150,8 +150,8 @@ def _get_json(target: dict, route: str, *, timeout: int = 15, cloud_route=True) 
         raise _classify(status, body.decode("utf-8", "replace"))
     try:
         return json.loads(body.decode("utf-8") or "null")
-    except json.JSONDecodeError:
-        raise ComfyError(f"ComfyUI 응답 JSON 파싱 실패: {body[:200]!r}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ComfyError("ComfyUI 응답 JSON 파싱 실패", cause_kind="invalid_json") from None
 
 
 def check_alive(target: dict) -> bool:

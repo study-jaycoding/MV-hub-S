@@ -2,6 +2,24 @@ import { afterEach, expect, it, vi } from "vitest";
 import { comfyApi } from "../src/lib/comfyApi";
 import type { ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import { setHubFeatures } from "../src/lib/hubFeatures";
+import { v3ImageRefsFixture } from "./comfyDynamicFixture";
+import { executeSceneComfy } from "../src/lib/sceneComfyExecutor";
+
+it("B review 2d v3 Ref 2의 실제 run 요청은 두 번째 그림 칸과 실행 버전 1을 보낸다", async () => {
+  const f = v3ImageRefsFixture(); setHubFeatures(["comfy_input_binding_v1"]);
+  const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ outputs: [], prompt_id: "synthetic" })));
+  vi.stubGlobal("fetch", fetcher);
+  await executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false },
+    { fetchMedia: async () => new Blob(["synthetic"]) });
+  const request = fetcher.mock.calls.find(([url]) => url === "/api/comfy/run")!;
+  const body = (request[1] as RequestInit).body as FormData;
+  expect(body.get("input_binding_version")).toBe("1");
+  const media = JSON.parse(body.get("media_meta") as string);
+  expect(media).toHaveLength(1);
+  expect(media[0].target).toEqual({ node_id: "2", field: "image" });
+  expect(JSON.parse(body.get("content") as string)["1"].inputs.image).toBe("first.png");
+  expect(JSON.parse(body.get("param_values") as string)["3|text"]).toBe("file text");
+});
 
 afterEach(() => { vi.unstubAllGlobals(); setHubFeatures([]); });
 

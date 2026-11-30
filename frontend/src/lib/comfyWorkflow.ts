@@ -8,6 +8,57 @@ import { getAuthToken } from "./http";
 export const isComfyInputKey = (value: unknown): value is string => typeof value === "string" && /^[^|]+\|[^|]+$/.test(value);
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
+export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number; label?: string }
+export const comfyInputNameHasInvalidChars = (label: string): boolean => /[\p{Cc}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]|(?!\u200D)\p{Cf}/u.test(label);
+export function comfyInputNodeNamed(node: Pick<ComfyInputNode, "label">): boolean {
+  return typeof node.label === "string" && !comfyInputNameHasInvalidChars(node.label) && !!node.label.trim() && [...node.label.trim()].length <= 20;
+}
+export function comfyInputNodeName(node: Pick<ComfyInputNode, "kind" | "label">, index: number): string {
+  return comfyInputNodeNamed(node) ? node.label!.trim() : `${node.kind === "ref" ? "Ref" : "Text"} ${index + 1}`;
+}
+export const comfyRoleBindings = (cfg: SceneComfyCfg | undefined): cfg is SceneComfyCfg & { inputBindingVersion: 2 | 3 } => cfg?.inputBindingVersion === 2 || cfg?.inputBindingVersion === 3;
+export const comfyInputNodeKey = (node: Pick<ComfyInputNode, "id" | "kind">) => `$${node.kind}|${node.id}`;
+export const comfyPhysicalInputKeys = (cfg: SceneComfyCfg, key: string): string[] => cfg.inputBindingVersion === 3
+  ? Object.keys(cfg.inputRoles ?? {}).filter(field => cfg.inputNodeOf?.[field] === key.split("|")[1]) : [key];
+export const comfyInputNodeIdentity = (cfg: Pick<SceneComfyCfg, "inputNodes" | "inputNodeOf">) => ({
+  inputNodes: Array.isArray(cfg.inputNodes) ? cfg.inputNodes.map(node => record(node) ? { id: node.id, kind: node.kind } : node) : cfg.inputNodes,
+  inputNodeOf: cfg.inputNodeOf && Object.entries(cfg.inputNodeOf).sort(([a], [b]) => a.localeCompare(b)),
+});
+
+/** 원문은 보존하고 실행·편집 경계에서 손상을 거절한다. */
+export function comfyInputNodesError(cfg: SceneComfyCfg): string | undefined {
+  const bad = "Comfy 입력 노드 정보가 손상되었습니다 — API 파일을 다시 넣으세요";
+  if (cfg.inputBindingVersion !== 3) return cfg.inputNodes !== undefined || cfg.inputNodeOf !== undefined ? bad : undefined;
+  if (!Array.isArray(cfg.inputNodes) || !record(cfg.inputNodeOf) || !record(cfg.inputRoles)) return bad;
+  const ids = new Set<string>();
+  for (const node of cfg.inputNodes) {
+    if (!record(node) || typeof node.id !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(node.id) || ids.has(node.id)
+      || !["ref", "text"].includes(node.kind) || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return bad;
+    ids.add(node.id);
+  }
+  if (["ref", "text"].some(kind => cfg.inputNodes!.filter(node => node.kind === kind).length > 32)) return bad;
+  for (const [key, id] of Object.entries(cfg.inputNodeOf)) if (!isComfyInputKey(key) || typeof id !== "string" || !ids.has(id)) return bad;
+  for (const [key, role] of Object.entries(cfg.inputRoles)) {
+    if (!isComfyInputKey(key) || !["multimodal", "prompt"].includes(role)) return bad;
+    const node = cfg.inputNodes.find(node => node.id === ownEntry(cfg.inputNodeOf!, key));
+    if (!node || node.kind !== (role === "multimodal" ? "ref" : "text")) return bad;
+  }
+  return undefined;
+}
+
+/** 옛 카드는 표시만 파생한다. 명시 편집으로 전환할 때 새 id를 부여한다. */
+export function comfyDisplayInputNodes(cfg: SceneComfyCfg, left = -300, metadata = comfyMetadataFor(cfg.content)): ComfyInputNode[] {
+  if (cfg.inputBindingVersion === 3) return Array.isArray(cfg.inputNodes) ? cfg.inputNodes.filter(node => node && ["ref", "text"].includes(node.kind) && Number.isFinite(node.x) && Number.isFinite(node.y)) : [];
+  const roles = cleanComfyInputRoles(cfg.inputRoles);
+  const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
+  const prompts = [...comfyPromptKeys(cfg, metadata)];
+  return [
+    ...(Object.values(roles).includes("multimodal") || layout?.inputs?.ref ? [{ id: "$ref", kind: "ref" as const, x: left, y: 0, ...layout?.inputs?.ref }] : []),
+    ...prompts.map((_, index) => ({ id: index ? `$text${index + 1}` : "$text", kind: "text" as const,
+      x: layout?.inputs?.text?.x ?? left, y: (layout?.inputs?.text?.y ?? COMFY_INPUT_NODE.gap) + index * COMFY_INPUT_NODE.gap })),
+    ...(!prompts.length && layout?.inputs?.text ? [{ id: "$text", kind: "text" as const, ...layout.inputs.text }] : []),
+  ];
+}
 export interface ComfyPublic {
   v: 1;
   redacted: true;
@@ -94,10 +145,10 @@ export function comfyRunContent(cfg: SceneComfyCfg): string {
   });
 }
 
-function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>, numberValue: (value: unknown) => unknown) => void): string {
+export function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inputs: Record<string, unknown>; [key: string]: unknown }>, numberValue: (value: unknown) => unknown) => void, insertedValues?: unknown): string {
   // JSON의 숫자 원문을 잠시 문자열로 보관해 큰 정수·정밀한 소수가 반올림되지 않게 한다.
   const tokenPattern = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-  const tokens = content.match(tokenPattern) ?? [];
+  const tokens = [...content.match(tokenPattern) ?? [], ...JSON.stringify(insertedValues)?.match(tokenPattern) ?? []];
   let prefix = "\u0000comfy-number:";
   while (tokens.some(token => token.startsWith('"') && (JSON.parse(token) as string).includes(prefix))) prefix += ":";
   const numbers: string[] = [];
@@ -111,6 +162,41 @@ function editWorkflowNumbers(content: string, edit: (copy: Record<string, { inpu
     const value = JSON.parse(token) as string;
     return value.startsWith(prefix) ? numbers[Number(value.slice(prefix.length))] : token;
   });
+}
+
+/** 옛 판이 보관한 부가정보도 실행 content에는 남기지 않는다. 숫자 원문은 보존한다. */
+export function stripComfyEnvelope(content: string): string {
+  try {
+    const raw = JSON.parse(content);
+    if (!record(raw) || !Object.values(raw).some(node => record(node) && record(node._meta) && Object.prototype.hasOwnProperty.call(node._meta, "mvhub"))) return content;
+    return editWorkflowNumbers(content, copy => {
+      for (const node of Object.values(copy)) if (record(node) && record(node._meta)) {
+        delete node._meta.mvhub;
+        if (!Object.keys(node._meta).length) delete node._meta;
+      }
+    });
+  } catch {
+    if ((content.match(/"(?:\\.|[^"\\])*"(?=\s*:)/g) ?? []).some(token => {
+      try { return JSON.parse(token) === "mvhub"; } catch { return false; }
+    })) throw new Error("파일을 읽지 못했습니다 — 올바른 ComfyUI 파일인지 확인하세요");
+    return content;
+  }
+}
+
+export function sameComfyWorkflow(left: string, right: string): boolean {
+  try {
+    const a = stripComfyEnvelope(left), b = stripComfyEnvelope(right);
+    if (a === b) return true;
+    if (a === left && b === right) return false;
+    return editWorkflowNumbers(a, () => {}) === editWorkflowNumbers(b, () => {});
+  } catch { return false; }
+}
+
+export function strippedComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
+  const content = stripComfyEnvelope(cfg.content || "");
+  if (content === (cfg.content || "")) return cfg;
+  const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
+  return { ...cfg, content, ...(layout ? { insideLayout: { ...layout, contentKey: comfyContentKey(content) } } : {}) };
 }
 
 function publicComfyIp(host: string): boolean {
@@ -144,6 +230,8 @@ function publicComfyIp(host: string): boolean {
   return exceptions.some(contains) || !blocked.some(contains);
 }
 
+export const COMFY_SECRET_NAMES: ReadonlySet<string> = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
+
 /** Public scene files share the backend's known-slot rule; private scene keeps skip this. */
 export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   const copy = structuredClone(cfg), previous = cleanComfyPublic(cfg.comfyPublic);
@@ -156,8 +244,7 @@ export function publicComfyConfig(cfg: SceneComfyCfg): SceneComfyCfg {
   for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
   for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
   const hasContent = !!cfg.content?.trim();
-  const secrets = new Set(["key", "apikey", "token", "accesstoken", "refreshtoken", "authtoken", "password", "secret", "clientsecret", "authorization", "cookie", "credential", "credentials"]);
-  const secret = (field: string) => secrets.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const secret = (field: string) => COMFY_SECRET_NAMES.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""));
   const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
   const classified = new Set(active.nodes.flatMap(node => node.inputs.filter(input => input.definition
     && (!input.definition.autogrow || (["IMAGE", "VIDEO", "AUDIO", "STRING", "INT", "FLOAT", "BOOLEAN"].includes(input.definition.autogrow.type)
@@ -274,12 +361,12 @@ export function cleanSceneComfyBindings(scene: Scene): Scene {
       cfgChanged ||= JSON.stringify(cfg.insideLayout) !== JSON.stringify(card.comfyCfg.insideLayout);
     }
     if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
-    if (cfg.inputRoles !== undefined) {
+    if (cfg.inputRoles !== undefined && cfg.inputBindingVersion !== 3 && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) {
       cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
       cfgChanged ||= JSON.stringify(cfg.inputRoles) !== JSON.stringify(card.comfyCfg.inputRoles);
     }
     if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
-    if (cfg.inputBindingVersion === 2 && Array.isArray(cfg.paramExposed)) {
+    if (comfyRoleBindings(cfg) && Array.isArray(cfg.paramExposed)) {
       cfg.paramExposed = cfg.paramExposed.filter(key => !cfg.inputRoles?.[key]);
       cfgChanged ||= cfg.paramExposed.length !== card.comfyCfg.paramExposed?.length;
     }
@@ -645,6 +732,7 @@ export function cleanComfyInsideLayout(raw: unknown): ComfyInsideLayout | undefi
 export const COMFY_NODE_WIDTH = 300;
 export const COMFY_ROW_HEIGHT = 20;
 export const COMFY_HEADER_HEIGHT = 30;
+export const COMFY_INPUT_NODE = { width: 200, height: 84, header: COMFY_HEADER_HEIGHT, socketY: 68, gap: 112, offsetX: 240 } as const;
 export const COMFY_VALUE_HEIGHT = 22;
 export const comfyMultiline = (field: string, value: unknown, type?: string | null) => typeof value === "string"
   && (value.includes("\n") || value.length > 80 || (type !== "COMBO" && /text|prompt|positive|negative|string/i.test(field)));

@@ -537,3 +537,13 @@ describe("옛 판 창과 엇갈린 씬을 새 탭으로 살린다", () => {
     expect(hasSceneConflicts()).toBe(true);
   });
 });
+
+it("rename r7 archive export/import preserves all label values", async () => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
+  f.card.comfyCfg!.inputNodes!.push({ id: "invalid", kind: "ref", x: 0, y: 0, label: { raw: true } as unknown as string });
+  const source: Scene = { ...mk("rename-archive"), cards: f.cards, edges: f.edges };
+  await initSceneStore(() => null, null, () => true);
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets: { [BUCKET]: [source] }, conflicts: [] });
+  const parsed = parseSceneArchive(await exportSceneArchiveText()).buckets[BUCKET][0];
+  expect(parsed.cards[0].comfyCfg).toEqual(f.card.comfyCfg); expect(parsed.edges).toEqual(f.edges);
+});

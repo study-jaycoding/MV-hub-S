@@ -457,9 +457,9 @@ def test_raw_settings_key_source_defaults_and_modes(hub, memory_store):
     assert svc.SETTING_KEY not in memory_store  # 로컬 DB 에 팀 키를 쓰지 않는다
 
 
-def test_boot_and_parse_use_the_cache_only(hub, memory_store, monkeypatch):
+def test_boot_and_enrich_choices_use_the_cache_only(hub, memory_store, monkeypatch):
     def forbidden(*_a, **_k):
-        raise AssertionError("부팅·파싱이 서버에 물었다")
+        raise AssertionError("부팅·정보 보강이 서버에 물었다")
 
     monkeypatch.setattr(svc, "_http_get", forbidden)
     assert comfy._raw_settings(fetch_team=False)["comfy_api_key"] == ""
@@ -468,6 +468,111 @@ def test_boot_and_parse_use_the_cache_only(hub, memory_store, monkeypatch):
     monkeypatch.setattr(comfy.comfy_client, "get_object_info", lambda target, **kw: {})
     comfy._enrich_choices([{"class_type": "X", "field": "f", "type": "text", "choices": None}])
     assert seen == [{"fetch_team": False}]
+
+
+@pytest.mark.parametrize('answer,reason', [(ok_body(), 'ok'), ((None, b''), 'team_key_unreachable')])
+def test_parse_fetches_missing_team_key_once_and_honors_success_and_failure_ttl(h, hub, memory_store, monkeypatch, answer, reason):
+    memory_store.update(comfy_target='cloud', comfy_key_source='team')
+    monkeypatch.setattr(comfy, '_raw_settings', ORIGINAL_RAW_SETTINGS)
+    hub['answers'] = [answer]
+    seen = []
+    def info(target, **kwargs):
+        seen.append(target['headers']['X-API-Key'])
+        if not seen[-1]:
+            raise comfy_client.ComfyError('PRIVATE_BODY', status_code=401)
+        return {'Node': {'input': {}, 'output': []}}
+    monkeypatch.setattr(comfy_client, 'get_object_info', info)
+    req = comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}')
+    first = comfy.parse(req)
+    assert first['metadata_status'] == {'reason': reason, 'target': 'cloud'}
+    assert len(hub['calls']) == 1
+    hub['clock'] += 14 if reason != 'ok' else 59
+    second = comfy.parse(req)
+    assert second['metadata_status'] == first['metadata_status']
+    assert len(hub['calls']) == 1
+    assert seen == ([KEY, KEY] if reason == 'ok' else ['', ''])
+    assert KEY not in json.dumps(first)
+
+
+def test_concurrent_parse_http_requests_share_the_team_key_fetch(h, hub, memory_store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi import FastAPI
+    memory_store.update(comfy_target='cloud', comfy_key_source='team')
+    started, release, both_fetching = threading.Event(), threading.Event(), threading.Event()
+    fetch_lock, fetch_count = threading.Lock(), 0
+    def settings(*, fetch_team=True):
+        nonlocal fetch_count
+        if fetch_team:
+            with fetch_lock:
+                fetch_count += 1
+                if fetch_count == 2:
+                    both_fetching.set()
+        return ORIGINAL_RAW_SETTINGS(fetch_team=fetch_team)
+    monkeypatch.setattr(comfy, '_raw_settings', settings)
+    def answer(*args):
+        started.set()
+        assert release.wait(5)
+        return ok_body()
+    hub['answers'] = [answer]
+    targets = []
+    def info(target, **kwargs):
+        targets.append(target['headers']['X-API-Key'])
+        return {'Node': {'input': {}, 'output': []}}
+    monkeypatch.setattr(comfy_client, 'get_object_info', info)
+    app = FastAPI()
+    app.include_router(comfy.router)
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        def parse():
+            return client.post('/api/comfy/parse', json={'content': '{"1":{"class_type":"Node","inputs":{}}}'})
+        first = pool.submit(parse)
+        try:
+            assert started.wait(5)
+            second = pool.submit(parse)
+            assert both_fetching.wait(3)
+        finally:
+            release.set()
+        replies = [first.result(timeout=10), second.result(timeout=10)]
+    assert [reply.status_code for reply in replies] == [200, 200]
+    assert all(reply.json()['metadata_status']['reason'] == 'ok' for reply in replies)
+    assert len(hub['calls']) == 1 and targets == [KEY, KEY]
+
+
+@pytest.mark.parametrize('target,source,state', [('local', 'team', 'off'), ('cloud', 'personal', 'off'), ('cloud', 'team', 'available'), ('cloud', 'team', 'stale')])
+def test_parse_skips_team_fetch_when_not_needed(h, hub, monkeypatch, target, source, state):
+    reads = []
+    def settings(*, fetch_team=True):
+        reads.append(fetch_team)
+        return {'comfy_target': target, 'comfy_url': 'http://parse.invalid', 'comfy_key_source': source,
+                'comfy_api_key': KEY, 'team_key': {'state': state}}
+    monkeypatch.setattr(comfy, '_raw_settings', settings)
+    monkeypatch.setattr(comfy_client, 'get_object_info', lambda *a, **kw: {'Node': {'input': {}, 'output': []}})
+    comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert reads and not any(reads) and hub['calls'] == []
+
+
+@pytest.mark.parametrize('change', ['token', 'base', 'target', 'key_source', 'personal_key', 'account'])
+def test_parse_rejects_configuration_changed_while_fetching_team_key(h, hub, memory_store, monkeypatch, change):
+    memory_store.update(comfy_target='cloud', comfy_key_source='team')
+    monkeypatch.setattr(comfy, '_raw_settings', ORIGINAL_RAW_SETTINGS)
+    epoch = [0]
+    monkeypatch.setattr(comfy.active_account, 'account_epoch', lambda: epoch[0])
+    def answer(*args):
+        if change == 'account':
+            epoch[0] += 1
+        elif change in ('token', 'base'):
+            hub[change] = 'changed'
+        elif change == 'target':
+            memory_store['comfy_target'] = 'local'
+        elif change == 'key_source':
+            memory_store['comfy_key_source'] = 'personal'
+        else:
+            memory_store.update(comfy_key_source='personal', comfy_api_key='NEW_PERSONAL_KEY')
+        return ok_body()
+    hub['answers'] = [answer]
+    monkeypatch.setattr(comfy_client, 'get_object_info', lambda *a, **kw: {'Node': {'input': {}, 'output': []}})
+    with pytest.raises(HTTPException) as error:
+        comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert error.value.status_code == 409
 
 
 def test_run_submits_without_a_team_key(h, monkeypatch):  # noqa: F811

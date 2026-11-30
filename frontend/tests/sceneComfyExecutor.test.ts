@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture, v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeSceneComfy,
@@ -16,6 +16,19 @@ import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
 import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
 import { cacheComfyMetadata, invalidateComfyMetadata, parseComfyWorkflow, publicComfyConfig, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from '../src/lib/comfyApi';
+
+it("B review 2d 같은 종류의 Ref 2 그림은 executeSceneComfy run에서도 두 번째 칸만 가리킨다", async () => {
+  const f = v3ImageRefsFixture(); setHubFeatures(["comfy_input_binding_v1"]);
+  const fetchMedia = vi.fn(async () => new Blob(["synthetic"]));
+  const run = vi.fn<typeof comfyApi.run>().mockResolvedValue({ outputs: [], prompt_id: "synthetic" });
+  await executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { fetchMedia, run });
+  expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0][2]).toMatchObject([{ target: { node_id: "2", field: "image" } }]);
+  expect(run.mock.calls[0][2]).toHaveLength(1);
+  expect(JSON.parse(run.mock.calls[0][0])["1"].inputs.image).toBe("first.png");
+  expect(run.mock.calls[0][1]["3|text"]).toBe("file text");
+  expect(run.mock.calls[0][5]).toBe(1);
+});
 
 // H4 h4-run-boundary: old execution fixtures now supply a current /parse schema.
 // Dynamic/cut cases already install their full branch definitions via their shared fixture.
@@ -914,4 +927,68 @@ it("v1_existing_loader_and_existing_dot_scalar_need_only_binding_v1", async () =
   const args = run.mock.calls[0] as unknown as Parameters<typeof import("../src/lib/comfyApi").comfyApi.run>;
   expect(args[1]).toEqual({ "7|model.prompt": "edited" });
   expect(args[2]).toMatchObject([{ target: { node_id: "1", field: "image" } }]); expect(args[5]).toBe(1);
+});
+
+it.each(["missing", "unknown"])("v3 소속 %s는 미디어 받기·run 전에 실행을 거절한다", async damage => {
+  setHubFeatures(["comfy_input_binding_v1"]);
+  const f = v3Fixture();
+  if (damage === "missing") delete f.card.comfyCfg!.inputNodeOf!["7|model.reference_images"];
+  else f.card.comfyCfg!.inputNodeOf!["7|model.reference_images"] = "absent";
+  const fetchMedia = vi.fn(), run = vi.fn();
+  await expect(executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { fetchMedia, run })).rejects.toThrow("손상");
+  expect(fetchMedia).not.toHaveBeenCalled(); expect(run).not.toHaveBeenCalled();
+});
+
+it("v3 스냅샷은 소속 변경을 잡고 자리 변경을 허용한다", () => {
+  const f = v3Fixture(), cfg = f.card.comfyCfg!;
+  const snapshot = { content: cfg.content!, paramValues: { ...cfg.paramValues }, inputBindingVersion: 3,
+    inputRoles: { ...cfg.inputRoles }, inputNodes: structuredClone(cfg.inputNodes), inputNodeOf: { ...cfg.inputNodeOf } };
+  expect(isSceneComfyConfigCurrent(f.cards, f.card.id, snapshot)).toBe(true);
+  cfg.inputNodes![0].y += 20;
+  expect(isSceneComfyConfigCurrent(f.cards, f.card.id, snapshot)).toBe(true);
+  cfg.inputNodeOf!["7|model.reference_images"] = "r2";
+  expect(isSceneComfyConfigCurrent(f.cards, f.card.id, snapshot)).toBe(false);
+});
+
+it("v3도 run 버전 1·실제 글 칸을 보내고 연결된 칸을 editedKeys에서 뺀다", async () => {
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = v3Fixture(); f.card.comfyCfg!.paramValues = { "7|model.prompt": "manual" };
+  const fetchMedia = vi.fn(async () => new Blob(["fake"])), run = vi.fn(async () => ({ outputs: [], prompt_id: "fake" }));
+  await executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { fetchMedia, run });
+  const args = run.mock.calls[0] as unknown as Parameters<typeof comfyApi.run>;
+  expect(args[5]).toBe(1);
+  expect(args[1]).toMatchObject({ "7|model.prompt": "first linked", "8|text": "second linked" });
+  expect(args[6]?.editedKeys).not.toContain("7|model.prompt");
+});
+
+
+it.each([false, true])("rename r8 execution body/currentness and in-flight results survive labels (batch seed=%s)", async varySeed => {
+  const { namedV3Fixture } = await import("./comfyDynamicFixture"); const { applyComfyResolution } = await import("../src/features/canvas/comfyCommands");
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  const f = namedV3Fixture(), cfg = f.card.comfyCfg!, snapshot = { ...structuredClone(cfg), content: cfg.content!, paramValues: { ...cfg.paramValues } };
+  let scene: Scene = { id: "rename-execution", name: "rename", created_at: 0, cards: f.cards, edges: f.edges };
+  const fp = comfySceneFingerprints(scene, f.card.id)!;
+  scene.comfyCardRuns = { [f.card.id]: { groupId: "g", groupSeq: 1 } };
+  scene.comfyRuns = [{ version: 1, attemptId: "a", runGroupId: "g", groupSeq: 1, copyIndex: 0, cardId: f.card.id, originHubId: "h", originDeviceId: "d", localState: "submitted", ...fp, configSnapshot: snapshot } as never];
+  let rename = false;
+  const fetchMedia = vi.fn(async () => {
+    if (rename) { scene = { ...scene, cards: scene.cards.map(card => card.id === f.card.id ? { ...card, comfyCfg: { ...card.comfyCfg, inputNodes: card.comfyCfg!.inputNodes!.map(node => ({ ...node, label: "新しい名前" })) } } : card) }; }
+    return new Blob(["fake"]);
+  });
+  const run = vi.fn(async () => ({ outputs: [{ kind: "text" as const, text: "ok" }], prompt_id: "fake" }));
+  const execute = () => executeSceneComfy({ cardId: f.card.id, cards: scene.cards, getLiveCards: () => scene.cards, edges: f.edges, getLiveEdges: () => f.edges, genData: {}, refParents: {}, varySeed, configSnapshot: snapshot },
+    { fetchMedia, run, randomizeContent: content => content, randomizeParams: params => params });
+  expect((await execute()).superseded).toBe(false); rename = true;
+  expect((await execute()).superseded).toBe(false);
+  const calls = run.mock.calls as unknown as Parameters<typeof comfyApi.run>[];
+  expect(calls[1].slice(0, 6)).toEqual(calls[0].slice(0, 6));
+  // isCurrent는 요청 본문이 아니라 실행마다 새로 만드는 함수다.
+  expect({ ...calls[1][6], isCurrent: undefined }).toEqual({ ...calls[0][6], isCurrent: undefined });
+  expect(calls[1][6]?.isCurrent?.()).toBe(true); expect(isSceneComfyConfigCurrent(scene.cards, f.card.id, snapshot)).toBe(true);
+  expect(comfySceneFingerprints(scene, f.card.id)).toEqual(fp); expect(snapshot.inputNodes![0].label).toBe("같은 이름");
+  expect((scene.comfyRuns![0] as unknown as { configSnapshot: typeof snapshot }).configSnapshot.inputNodes).toEqual(cfg.inputNodes);
+  const result = applyComfyResolution(scene, { attempt_id: "a", result_revision: 1, origin: { hub_id: "h", device_id: "d" }, state: "saved",
+    outputs: [{ output_key: "text:0", kind: "text", text: "completed", state: "text" }] } as never);
+  expect(result.receipt?.disposition).toBe("attached"); expect(result.scene.cards[0].comfyCfg!.outputs![0].text).toBe("completed");
+  expect(result.scene.cards[0].comfyCfg!.inputNodes![0].label).toBe("新しい名前");
 });

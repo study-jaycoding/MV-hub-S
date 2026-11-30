@@ -22,6 +22,15 @@ from app.routers import comfy
 from test_comfy_router import dynamic_object_info
 
 
+@pytest.mark.parametrize('body', [b'PRIVATE_BODY not json', b'\xffPRIVATE_BODY'])
+def test_invalid_json_has_safe_explicit_cause(monkeypatch, body):
+    monkeypatch.setattr(comfy_client, '_request', lambda *a, **kw: (200, body))
+    with pytest.raises(comfy_client.ComfyError) as error:
+        comfy_client.get_object_info({'base': 'http://invalid-json.invalid', 'prefix': '', 'headers': {}}, use_cache=False)
+    assert error.value.cause_kind == 'invalid_json'
+    assert 'PRIVATE_BODY' not in str(error.value)
+
+
 @pytest.mark.parametrize('body', [None, [], [['Node', {}]], 42, 'invalid'])
 def test_h5_object_info_rejects_non_object_json_as_comfy_error(monkeypatch, body):
     target = {'base': 'http://h5-shape.invalid'}

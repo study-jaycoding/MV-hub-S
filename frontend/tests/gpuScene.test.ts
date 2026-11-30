@@ -1,3 +1,5 @@
+import { v3Fixture } from "./comfyDynamicFixture";
+import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
 // GPU 판 그릴 모델(features/canvas/gpu/gpuScene) — 모습 열쇠·지원 판정·선 모양·단순화(docs/status/캔버스_GPU판설계_2026-11-11.md 계약 draw·geometry).
 import { describe, expect, it } from "vitest";
 import { buildGpuScene, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
@@ -209,4 +211,14 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
     expect(m.quads.find((q) => q.id === "group:G")).toMatchObject({ x: 2, y: -38, w: 596, h: 26 });
     expect(m.rects.filter((r) => r.owner === "g")).toHaveLength(2); // 빛 두 겹
   });
+});
+
+it("v3 GPU 포트 순서·자리·색은 DOM이 읽는 공통 포트와 같다", () => {
+  const f = v3Fixture(), card = { ...f.card, x: 400, y: 50, w: 180, h: 220 };
+  const gpu = buildGpuScene(input({ cards: [{ card, w: 180, h: 220 }], selected: new Set([card.id]), linkedPorts: () => "",
+    boardDraw: { ...boardDraw, kinds: new Set(["comfy"]), sources: () => [], build: () => ({ id: card.id, kind: "text", x: 0, y: 0, w: 180, h: 220 }) as never } }));
+  const ports = comfyInputPorts(card.comfyCfg), rings = gpu.rects.filter(rect => rect.x + rect.w / 2 === 376);
+  expect(ports.map(port => port.label)).toEqual(["Ref 1", "Ref 2", "Text 1", "Text 2", "SET"]);
+  expect(rings.map(rect => rect.y + rect.h / 2)).toEqual(ports.map(port => card.y + card.h / 2 + comfyPortDelta(card, port.key)));
+  expect(rings[0].border).toEqual(rings[1].border); expect(rings[2].border).toEqual(rings[3].border); expect(rings[0].border).not.toEqual(rings[2].border);
 });

@@ -1,3 +1,4 @@
+import { comfyRoleBindings } from "./comfyWorkflow";
 import { settleComfyRunning, withoutVariants, type SceneCard, type SceneEdge, type SceneRef } from "./scenes";
 import { canConnect, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "./sceneEdges";
 import { isComfySourceIndex } from "./comfyWorkflow";
@@ -465,7 +466,7 @@ export function pasteSceneClipboard(
     if (!from || !to) continue;
     if (to.kind === "comfy" && comfyBound(to.comfyCfg)
       && (!canConnect(from, to, byId, [...currentEdges, ...additions])
-        || (edge.comfySourceIndex !== undefined && (!isComfySourceIndex(edge.comfySourceIndex) || to.comfyCfg?.inputBindingVersion === 2))
+        || (edge.comfySourceIndex !== undefined && (!isComfySourceIndex(edge.comfySourceIndex) || comfyRoleBindings(to.comfyCfg)))
         || selectComfyInput(from, to, byId, [...currentEdges, ...additions], edge.role === "set" ? "$set" : edge.comfyInput ?? "") === undefined))
       return { cards: currentCards, edges: currentEdges, pastedCardIds: new Set(), nextClipboard: clipboard, shift: 0,
         reason: "붙여넣을 Comfy 선의 역할·종류·목적을 확인하세요 — 회색 입력에는 연결할 수 없습니다" };

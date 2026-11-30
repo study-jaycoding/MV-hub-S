@@ -1,3 +1,4 @@
+import { comfyRoleBindings } from "../../lib/comfyWorkflow";
 import {
   sceneRefFingerprint, uid, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
@@ -134,9 +135,9 @@ export function applyCanvasEdit(
         if (target.kind === "comfy" && command.comfyInput === "$set" && !set) continue;
         if (set && command.comfyInput !== undefined && command.comfyInput !== "$set") continue;
         const bound = target.kind === "comfy" && !set && comfyBound(target.comfyCfg);
-        if (target.comfyCfg?.inputBindingVersion === 2 && command.comfySourceIndex !== undefined) continue;
+        if (comfyRoleBindings(target.comfyCfg) && command.comfySourceIndex !== undefined) continue;
         const comfyInput = bound ? selectComfyInput(source, target, byId, [...edges, ...additions], command.comfyInput) : undefined;
-        if (bound && (comfyInput === undefined || (comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput)))) continue;
+        if (bound && (comfyInput === undefined || (!comfyInput.startsWith("$ref|") && comfyInput !== "" && [...edges, ...additions].some(edge => edge.to === to && edge.comfyInput === comfyInput)))) continue;
         const binding = set ? { role: "set" as const } : bound ? { ...(comfyInput ? { comfyInput } : { role: "ref" as const }), ...(comfyInput && command.comfySourceIndex !== undefined ? { comfySourceIndex: command.comfySourceIndex } : {}) } : {};
         const key = sceneEdgeKey({ from, to, ...binding });
         if (seen.has(key)) continue;

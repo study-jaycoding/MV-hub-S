@@ -1,3 +1,4 @@
+import { comfyRoleBindings } from "../../../lib/comfyWorkflow";
 // GPU 판의 그릴 모델(순수) — SceneBoard 의 자료를 카드 그림 굽기 요청·카드 사각형·선·점·그룹 틀·이름표로 바꾼다
 //  (docs/status/캔버스_GPU판설계_2026-11-11.md 「1단계 구현 설계」). 카드 모습은 boardCanvasDraw 가 그리고, 여기서는
 //  모습 열쇠(위치를 뺀 그릴 것의 JSON)로 다시 구울지만 가른다 — 위치·선택 테두리·카메라는 열쇠 밖이다.
@@ -358,7 +359,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
             const y = cy + comfyPortDelta(card, port.key);
             const color = port.enabled === false ? "#5d636e" : card.comfyCfg?.inputBindingVersion === 1 && port.lane === "ref" && port.type !== "auto" ? pc : LANE_COLOR[port.lane];
             ring(card.x - gap, y, 8, color, 2);
-            if (card.comfyCfg?.inputBindingVersion === 2) {
+            if (comfyRoleBindings(card.comfyCfg)) {
               const label = pillQuad(`comfy-port:${card.id}:${port.key}`, port.label, 0, 0,
                 { size: 10, weight: 700, padX: 4, padY: 1, radius: 3, bg: "#14161b", fg: color });
               label.x = card.x - gap - 16 - label.w; label.y = y - label.h / 2; label.owner = owner;

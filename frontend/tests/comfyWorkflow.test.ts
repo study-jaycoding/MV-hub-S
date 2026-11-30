@@ -1,5 +1,5 @@
-import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
-import { cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCutStatus, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
+import { cutFixture, dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
+import { comfyInputNodesError, comfyDisplayInputNodes, cleanComfyCutLinks, comfyRunContent, comfyCutGraph, comfyCutStatus, comfyCuttableKeys, cleanSceneComfyBindings } from "../src/lib/comfyWorkflow";
 import { comfyActiveGraph, comfyIsSocket, resolveComfyInputs, cacheComfyMetadata, comfyMetadataFor, comfyMetadataScope, invalidateComfyMetadata, comfyPromptKeys, comfyNeedsDynamicInputs, comfyUnappliedValueKeys } from "../src/lib/comfyWorkflow";
 import { getConnectionKey, setConnectionKey } from "../src/lib/accountScope";
 import { expect, it } from "vitest";
@@ -369,4 +369,69 @@ it("STRING_upload_fields_are_never_Prompt_destinations", () => {
   f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs[0].upload = true;
   f.card.comfyCfg!.inputRoles = { "7|model.prompt": "prompt" };
   expect([...comfyPromptKeys(f.card.comfyCfg)]).toEqual([]);
+});
+
+it.each(["duplicate", "bad-id", "kind", "coordinate", "limit", "missing-owner", "unknown-owner", "wrong-kind", "role", "version"])("v3 손상 %s 원문은 보존하고 별도 검사로 거절한다", damage => {
+  const f = v3Fixture(), cfg = f.card.comfyCfg!;
+  if (damage === "duplicate") cfg.inputNodes!.push({ ...cfg.inputNodes![0] });
+  if (damage === "bad-id") cfg.inputNodes![0].id = "bad|id";
+  if (damage === "kind") (cfg.inputNodes![0] as { kind: string }).kind = "unknown";
+  if (damage === "coordinate") cfg.inputNodes![0].x = Infinity;
+  if (damage === "limit") cfg.inputNodes = Array.from({ length: 33 }, (_, index) => ({ id: `r${index}`, kind: "ref", x: 0, y: 0 }));
+  if (damage === "missing-owner") delete cfg.inputNodeOf!["7|model.reference_images"];
+  if (damage === "unknown-owner") cfg.inputNodeOf!["7|model.reference_images"] = "absent";
+  if (damage === "wrong-kind") cfg.inputNodeOf!["7|model.reference_images"] = "t1";
+  if (damage === "role") (cfg.inputRoles as Record<string, string>)["7|model.prompt"] = "damaged";
+  if (damage === "version") cfg.inputBindingVersion = 2;
+  const before = structuredClone(cfg);
+  const scene = { id: "raw-v3", name: "raw", created_at: 0, cards: [f.card], edges: f.edges };
+  expect(cleanSceneComfyBindings(scene).cards[0].comfyCfg).toEqual(before);
+  expect(comfyInputNodesError(cfg)).toContain("손상");
+});
+
+it("v3 불필요 소속 항목도 원문에 남기고 v2 Prompt 순서마다 Text를 파생한다", () => {
+  const f = v3Fixture(); f.card.comfyCfg!.inputNodeOf!["99|unused"] = "r1";
+  const scene = { id: "raw-v3", name: "raw", created_at: 0, cards: [f.card], edges: f.edges };
+  expect(cleanSceneComfyBindings(scene).cards[0].comfyCfg).toEqual(f.card.comfyCfg);
+  const cfg = { ...f.card.comfyCfg, inputBindingVersion: 2, inputNodes: undefined, inputNodeOf: undefined };
+  expect(comfyDisplayInputNodes(cfg).map(node => [node.id, node.kind])).toEqual([["$ref", "ref"], ["$text", "text"], ["$text2", "text"]]);
+  expect(cfg.inputNodes).toBeUndefined();
+});
+
+it("rename r1 reads trim and 20 code points, ignores malformed labels without mutating identity", async () => {
+  const { comfyInputNodeName, comfyInputNodeIdentity, comfyInputNodesError } = await import("../src/lib/comfyWorkflow");
+  const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const cfg = namedV3Fixture().card.comfyCfg!, before = comfyInputNodeIdentity(cfg);
+  for (const label of [undefined, "", "  ", 123, {}, "x".repeat(21)]) {
+    const node = { ...cfg.inputNodes![0], label } as unknown as NonNullable<typeof cfg.inputNodes>[number], raw = JSON.stringify(label);
+    expect(comfyInputNodeName(node, 1)).toBe("Ref 2"); expect(JSON.stringify(label)).toBe(raw);
+    expect(comfyInputNodesError({ ...cfg, inputNodes: [node, ...cfg.inputNodes!.slice(1)] })).toBeUndefined();
+  }
+  expect(comfyInputNodeName({ kind: "text", label: "  " + "😀".repeat(20) + "  " }, 2)).toBe("😀".repeat(20));
+  expect(comfyInputNodeName({ kind: "text", label: "  같은 이름  " }, 2)).toBe("같은 이름");
+  cfg.inputNodes = cfg.inputNodes!.map(node => ({ ...node, label: "다른 이름" })); expect(comfyInputNodeIdentity(cfg)).toEqual(before);
+});
+
+it("rename review 12 one label predicate handles valid and malformed names", async () => {
+  const { comfyInputNodeNamed } = await import("../src/lib/comfyWorkflow");
+  for (const label of [undefined, null, 42, "", "  ", "x".repeat(21)]) expect(comfyInputNodeNamed({ label } as { label?: string })).toBe(false);
+  for (const label of ["Ref 1", "  이름  ", "😀".repeat(20)]) expect(comfyInputNodeNamed({ label })).toBe(true);
+});
+
+it.each([0, 9, 10, 13, 0x7f, 0x85, 0x61c, 0x200b, 0x200c, 0x200e, 0x200f, 0x2028, 0x2029,
+  0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xad, 0xfeff, 0xe0067,
+  0x115f, 0x1160, 0x3164, 0xffa0, 0x2800])(
+  "label-chars: U+%i is rejected before trimming and stored labels fall back without changing identity", async point => {
+    const { comfyInputNameHasInvalidChars, comfyInputNodeNamed, comfyInputNodeName, comfyInputNodeIdentity } = await import("../src/lib/comfyWorkflow");
+    const label = String.fromCodePoint(point) + "이름", node = { id: "r", kind: "ref" as const, x: 1, y: 2, label }, cfg = { inputNodes: [node], inputNodeOf: { "1|image": "r" } };
+    const before = structuredClone(cfg), identity = comfyInputNodeIdentity(cfg);
+    expect(comfyInputNameHasInvalidChars(label)).toBe(true); expect(comfyInputNameHasInvalidChars(label)).toBe(true);
+    expect(comfyInputNodeNamed(node)).toBe(false); expect(comfyInputNodeName(node, 0)).toBe("Ref 1");
+    expect(cfg).toEqual(before); expect(comfyInputNodeIdentity(cfg)).toEqual(identity);
+  });
+
+it.each(["  한글 이름  ", "가운데 공백", "👩‍👩‍👧‍👦", "😀".repeat(20)])("label-chars: normal name %s remains usable", async label => {
+  const { comfyInputNameHasInvalidChars, comfyInputNodeNamed, comfyInputNodeName } = await import("../src/lib/comfyWorkflow");
+  expect(comfyInputNameHasInvalidChars(label)).toBe(false); expect(comfyInputNodeNamed({ label })).toBe(true);
+  expect(comfyInputNodeName({ kind: "text", label }, 0)).toBe(label.trim());
 });

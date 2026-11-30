@@ -81,6 +81,8 @@ export interface SceneComfyCfg {
   comfyPublic?: ComfyPublic;
   inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
   inputRoles?: Record<string, ComfyInputRole>;
+  inputNodes?: import("./comfyWorkflow").ComfyInputNode[];
+  inputNodeOf?: Record<string, string>;
   cutLinks?: unknown; // 손상된 수신 원문도 보존하고 실행·편집 경계에서 거절한다.
   insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
@@ -1005,14 +1007,14 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
   });
   if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
   if (cfg.cutLinks !== undefined) cfg.cutLinks = cleanComfyCutLinks(cfg.cutLinks, typeof cfg.content === "string" ? cfg.content : "");
-  if (cfg.inputRoles !== undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
+  if (cfg.inputRoles !== undefined && cfg.inputBindingVersion !== 3 && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
   if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
   if (Object.prototype.hasOwnProperty.call(cfg, "insideLayout")) {
     const layout = cleanComfyInsideLayout(cfg.insideLayout);
     if (layout) cfg.insideLayout = layout;
     else delete cfg.insideLayout;
   }
-  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed).filter(key => cfg.inputBindingVersion !== 2 || !(cfg.inputRoles as SceneComfyCfg["inputRoles"])?.[key]);
+  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed).filter(key => (cfg.inputBindingVersion !== 2 && cfg.inputBindingVersion !== 3) || !(cfg.inputRoles as SceneComfyCfg["inputRoles"])?.[key]);
   if (isPlain(cfg.paramValues)) cfg.paramValues = primitives(cfg.paramValues);
   if (Array.isArray(cfg.params)) {
     cfg.params = cleanList(cfg.params, (item) => {

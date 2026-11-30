@@ -127,7 +127,7 @@ it("Comfy — 빈 노드 안은 로고만, API 단추는 카드 밖 오른쪽 �
   const empty = cardEl("e").querySelector(".scene-comfynode-empty")!;
   expect(empty.querySelector("img.scene-comfynode-empty-logo")).not.toBeNull();
   expect([empty.textContent, empty.querySelector("button")]).toEqual(["", null]); // 안엔 단추·글 없음
-  const api = cardEl("e").querySelector<HTMLElement>(":scope > .scene-comfynode-apiout")!;
+  const api = cardEl("e").querySelector<HTMLElement>(":scope > .scene-comfy-topline .scene-comfynode-apiout")!;
   expect([api.textContent?.trim(), api.title]).toEqual(["📂 API", "ComfyUI Export(API) .json 불러오기"]); // 단추 이름 = API(Jay 2026-10-30)
   await act(async () => { root.unmount(); });
   root = createRoot(host);

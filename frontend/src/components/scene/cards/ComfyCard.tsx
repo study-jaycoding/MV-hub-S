@@ -1,14 +1,17 @@
+import { useEscapeClose } from "../../../lib/useEscapeClose";
+import { useOutsideMouseDown } from "../../../lib/useOutsideMouseDown";
+import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../../lib/comfyWorkflow";
 // Comfy 노드 카드 본문 — SceneBoard 렌더 분할(R2, 최대 분기). 셸은 부모 소유, Fragment 만 반환.
 //  ★파라미터 입력 포커스 주의: 모듈 최상단 선언(타입 안정) — 타이핑 중 리렌더에도 input 이 리마운트
 //   되지 않아 포커스 유지. 저장은 setComfyParam(defer)→blur 시 flushPending 확정(기존 동작 그대로).
 //  HistoryBoardNode(memo)는 GenerationCard 와 동일하게 hist 번들의 안정 참조를 개별로 풀어 전달.
 import { ownEntry } from "../../../lib/ownEntry";
 import { comfyApi } from '../../../lib/comfyApi';
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayChoices, comfyDisplayNotice, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayChoices, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../../lib/comfyDisplayMetadata';
 import { comfyChangedKeys, comfyFileValues, comfyMediaSlotCounts, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, parseComfyWorkflow, type ComfyWorkflowGraph } from "../../../lib/comfyWorkflow";
 import { overLimitItems } from "../../../lib/spotlightPromptConfig";
 import { useT } from "../../../lib/i18n";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -186,6 +189,7 @@ export function ComfyCard({
   };
   actions: {
     applyComfyApi: (cardId: string, file: File) => Promise<boolean>; // 파일째 넘긴다 — 순번을 읽기 전에 잡는다(SceneBoard)
+    exportComfy?: (cardId: string) => void;
     pickComfyFile: (cardId: string) => void;
     enterComfy: (cardId: string) => void;
     setComfyModalId: (cardId: string | null) => void;
@@ -202,6 +206,11 @@ export function ComfyCard({
 }) {
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
   const t = useT();
+  const [exportMenu, setExportMenu] = useState(false);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const exportMenuRoot = useRef<HTMLDivElement>(null);
+  useOutsideMouseDown(exportMenuRoot, () => setExportMenu(false), exportMenu, undefined, true);
+  useEscapeClose(() => { setExportMenu(false); exportButton.current?.focus({ preventScroll: true }); }, exportMenu);
   const { cards, cardsById, edges, refParents, genData, missingIds } = graph;
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
@@ -238,18 +247,19 @@ export function ComfyCard({
     actions.requestFit(card.id);
   }, [fitKey, card.id, actions]);
   const displayChoices = comfyDisplayChoices(cfg?.content ?? '', cfg?.paramValues);
-  const params = (cfg?.params || []).filter(param => cfg?.inputBindingVersion !== 2 || cfg.paramExposed?.includes(param.key))
+  const metadataNotice = comfyDisplayNoticeText(comfyDisplayNotice(cfg?.content ?? ''));
+  const params = (cfg?.params || []).filter(param => !comfyRoleBindings(cfg) || cfg.paramExposed?.includes(param.key))
     .map(param => ({ ...param, choices: displayChoices.get(param.key) ?? param.choices }));
   const promptPorts = inputPorts.filter(port => port.type === "text" && port.enabled !== false);
   const workflow = useMemo(() => parseComfyWorkflow(cfg?.content || ""), [cfg?.content]);
   const miniGraph = useMemo(() => comfyMiniGraph(workflow), [workflow]);
   const assignment = useMemo(() => comfyMediaAssignment(card.id, cards.map(item => item.id === card.id ? { ...item, comfyCfg: displayCfg } : item), edges, genData, undefined, false, displayMetadata),
     [card.id, cards, edges, genData, displayCfg, displayMetadata]);
-  const inputCount = assignment.rows.length + (cfg?.inputBindingVersion === 2 ? promptPorts.length : 0);
+  const inputCount = assignment.rows.length + (comfyRoleBindings(cfg) ? promptPorts.length : 0);
   const hasControls = params.length > 0 || inputCount > 0 || assignment.extras.length > 0;
   const fileValues = useMemo(() => comfyFileValues(workflow), [workflow]);
   const values = { ...fileValues, ...cfg?.paramValues };
-  const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, cfg?.inputBindingVersion === 2 ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg?.paramExposed).length;
+  const changedCount = comfyChangedKeys(workflow, cfg?.paramValues, comfyRoleBindings(cfg) ? [...(cfg.paramExposed || []), ...Object.keys(cfg.inputRoles || {})] : cfg?.paramExposed).length;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   // '파라미터 보기' 창(Jay 11-26 시안 · 11-27) — 올리면 잠깐(0.15초 뒤 뜸 · 벗어나면 0.3초 뒤 닫힘 · 창 안에 초점이 있으면
   //  안 닫힘), 머리줄 ⚙ 를 누르면 고정. ⚙ 의 라임 표시는 고정했을 때만(Jay 11-27). 열림은 화면 상태라 저장·되돌리기에 안 들어간다.
@@ -300,7 +310,7 @@ export function ComfyCard({
   );
   const drivenKeys = bound ? new Set(resolvePortEdges(cardsById, edges, true, content => content === cfg?.content ? displayMetadata : undefined)
     .filter(edge => edge.to === card.id && inputPorts.some(port => port.type === 'text' && port.enabled !== false && port.key === edge.comfyInput))
-    .map(edge => edge.comfyInput!)) : textConnected
+    .flatMap(edge => comfyPhysicalInputKeys(cfg!, edge.comfyInput!))) : textConnected
     ? textDriveTargets
     : new Set<string>();
   const textDriven = drivenKeys.size > 0;
@@ -337,20 +347,22 @@ export function ComfyCard({
       : comfyOutputMedia(card).length > 0 ? "ref" : cfg?.outputs?.length ? "text" : "";
   return (
     <>
-      <div className="scene-card-hd comfy scene-card-hd-float">Comfy</div>
-      {/* API 는 카드 밖 오른쪽 위(Jay 11-27 시안) — 빈 카드면 불러오기, 불러온 카드면 교체. 늘 보인다. */}
-      <button
-        className="scene-comfynode-apiout"
-        title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
-        onMouseDown={stop}
-        onClick={(e) => {
-          e.stopPropagation();
-          actions.pickComfyFile(card.id);
-        }}
-      >
-        📂 API
-      </button>
-      <div className="scene-card-inner scene-comfynode" style={cfg?.inputBindingVersion === 2 ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
+      <div className="scene-comfy-topline">
+        <div className="scene-card-hd comfy scene-card-hd-float">Comfy</div>
+        {resultCount > 0 && <button className="scene-multi-badge scene-multi-badge-comfy"
+          title={`이 노드의 생성 결과 ${resultCount}개 모두 보기`} onMouseDown={stop}
+          onClick={e => { e.stopPropagation(); actions.setCardMenu(card.id); }}>▤ {resultCount}</button>}
+        <div className="scene-comfy-file-actions">
+          {cfg?.content && actions.exportComfy && <div className="comfy-export-menu" ref={exportMenuRoot} onMouseDown={stop}>
+            <button ref={exportButton} aria-label={t("Comfy 메뉴")} aria-haspopup="menu" aria-expanded={exportMenu} onClick={e => { e.stopPropagation(); setExportMenu(!exportMenu); }}>⋯</button>
+            {exportMenu && <div role="menu"><button role="menuitem" onClick={e => { e.stopPropagation(); exportButton.current?.focus({ preventScroll: true }); setExportMenu(false); actions.exportComfy?.(card.id); }}>ComfyUI Export</button></div>}
+          </div>}
+          <button className="scene-comfynode-apiout"
+            title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
+            onMouseDown={stop} onClick={e => { e.stopPropagation(); actions.pickComfyFile(card.id); }}>📂 API</button>
+        </div>
+      </div>
+      <div className="scene-card-inner scene-comfynode" style={comfyRoleBindings(cfg) ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
         {!cfg?.content ? (
           <div
             className="scene-comfynode-empty"
@@ -421,8 +433,9 @@ export function ComfyCard({
                   </button>
                 )}
                 <button
-                  className="scene-comfynode-act"
-                  title={loadingWorkflow ? "워크플로 읽는 중" : "현재 워크플로우 다시 읽기\n노드 수 갱신·상태 초기화"}
+                  className={"scene-comfynode-act" + (metadataNotice ? " comfy-metadata-memory" : "")}
+                  title={metadataNotice || (loadingWorkflow ? "워크플로 읽는 중" : "현재 워크플로우 다시 읽기\n노드 수 갱신·상태 초기화")}
+                  aria-label={metadataNotice || undefined}
                   disabled={loadingWorkflow} // 응답 전의 다시 누름(28회차) — 같은 내용을 두 번 읽는다
                   onMouseDown={stop}
                   onClick={(e) => {
@@ -610,25 +623,10 @@ export function ComfyCard({
           </div>
         )}
       </div>
-      {/* 결과 배지 — 이 노드가 만든 생성물이 있으면 카드 위에 떠서 표시. 클릭=변형 팝업으로 모아보기. */}
-      {resultCount > 0 && (
-        <button
-          className="scene-multi-badge scene-multi-badge-comfy"
-          title={`이 노드의 생성 결과 ${resultCount}개 모두 보기`}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            actions.setCardMenu(card.id);
-          }}
-        >
-          ▤ {resultCount}
-        </button>
-      )}
       {cfg?.content && (sel || popOpen || failOpen) && (
         // 카드 밑 묶음(Jay 11-27) — Generate 막대(생성카드처럼 제 크기, 선택 시) 밑에 파라미터 보기 창. 창 넓이 = 막대 넓이.
         //  고르지 않았는데 창이 열려 있으면 보이지 않는 막대(ghost)가 자리·넓이만 잡아, 고를 때 창이 밀리지 않는다.
         <div className="scene-comfynode-below">
-        {comfyDisplayNotice(cfg?.content ?? '') && <small role="status">{comfyDisplayNotice(cfg?.content ?? '')}</small>}
         <div className={"scene-cardgen-bar" + (sel ? "" : " ghost")} aria-hidden={sel ? undefined : true} onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="scene-cardgen-step"
@@ -708,19 +706,21 @@ export function ComfyCard({
                 const shown = row.item ? row.item.label || row.item.name : row.mode === "고정" ? "입력 준비 필요" : String(fileValues[row.key] ?? "");
                 const tone = row.mode === "자동" ? "auto" : row.mode === "고정" ? "pin" : "file";
                 return <div key={row.key} className="scene-comfynode-input" data-input-key={row.key}>
-                  <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} #{row.key.split("|")[0]}</span>
+                  <span>{row.type === "audio" ? "🔊" : row.type === "video" ? "🎬" : "🖼"} {comfyRoleBindings(cfg)
+                    ? inputPorts.find(port => port.lane === "ref" && (cfg.inputBindingVersion !== 3 || port.key === `$ref|${cfg.inputNodeOf?.[row.roleKey]}`))?.name ?? "Ref 1"
+                    : workflow.nodes.find(node => node.id === row.key.split("|")[0])?.title ?? "입력"}</span>
                   <span title={shown}>{shown}</span>
-                  <small className={"m-" + tone}>{cfg?.inputBindingVersion === 2 ? "Multimodal" : row.mode}</small>
+                  <small className={"m-" + tone}>{comfyRoleBindings(cfg) ? "Multimodal" : row.mode}</small>
                 </div>;
               })}
               {assignment.extras.map((item, index) => <div key={index} className="scene-comfynode-input excess">
                 <span>{item.type === "audio" ? "🔊" : item.type === "video" ? "🎬" : "🖼"} {item.reason || "칸 없음"}</span>
                 <span title={item.label || item.name}>{item.label || item.name}</span><small className="m-left">남음</small>
               </div>)}
-              {cfg?.inputBindingVersion === 2 && promptPorts.map(port => {
-                const shown = String(boundText[port.key] ?? values[port.key] ?? "");
+              {comfyRoleBindings(cfg) && promptPorts.map(port => {
+                const shown = comfyPhysicalInputKeys(cfg!, port.key).map(key => String(boundText[key] ?? values[key] ?? "")).join(" · ");
                 return <div key={port.key} className="scene-comfynode-input prompt" data-input-key={port.key}>
-                  <span>✎ #{port.key.split("|")[0]}</span><span title={shown}>{shown}</span><small>Prompt</small>
+                  <span>✎ {port.name}</span><span title={shown}>{shown}</span><small>Prompt</small>
                 </div>;
               })}
               <b>파라미터</b>
@@ -790,10 +790,11 @@ export function ComfyCard({
       )}
       {/* 미디어 입력(레퍼런스/생성물 → LoadImage/LoadVideo)=ref 레인. 텍스트 파라미터가 노출돼 있으면
           text 레인에 텍스트 입력 포트(보라)도 추가 — 둘이 카드 세로 중앙에 대칭(-13·+13)으로 놓인다(laneDelta). */}
-      {bound ? inputPorts.map(port => <span key={port.key} data-comfy-input={port.key} data-role={port.lane}
+      {bound ? inputPorts.map(port => <Fragment key={port.key}><span data-comfy-input={port.key} data-role={port.lane}
         data-comfy-version={cfg?.inputBindingVersion} aria-disabled={port.enabled === false}
         className={`scene-port in lane-${port.lane}`} style={{ top: `calc(50% + ${comfyPortDelta({ ...card, comfyCfg: displayCfg }, port.key, displayMetadata)}px)` }}
-        title={port.reason ? `${port.label} — ${port.reason}` : `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />) : <><span
+        title={port.reason ? `${port.title ?? port.label} — ${port.reason}` : port.title ?? `${port.label} 입력${port.key ? ` · ${port.key}` : ""}`} />
+      </Fragment>) : <><span
         className={"scene-port in" + (hasTextParam ? " lane-ref" : "")}
         style={hasTextParam ? { top: `calc(50% + ${laneDelta("ref", card)}px)` } : undefined}
         title={"레퍼런스 입력\n레퍼런스·생성물·리스트를 이으면 종류별로 LoadImage·LoadVideo 에 자동으로 넣는다"}

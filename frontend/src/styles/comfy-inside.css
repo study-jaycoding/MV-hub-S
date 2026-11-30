@@ -13,8 +13,9 @@
   background: transparent; color: var(--text); cursor: pointer;
 }
 .comfy-inside-path button:hover { border-color: var(--accent); color: var(--accent); }
-.comfy-inside-path .comfy-inside-exit { margin-left: auto; }
-.comfy-inside-path kbd { color: var(--muted); }
+.comfy-inside-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.comfy-inside-path .comfy-inside-auto { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 28px; padding: 5px; }
+.comfy-inside-auto svg { display: block; width: 16px; height: 16px; }
 /* 캔버스처럼(Jay 11-27) — 빈 곳 왼쪽 끌기 = 범위 선택(기본 화살표 커서), 가운데 단추 = 화면 이동 */
 .comfy-inside-viewport {
   flex: 1; min-height: 0; overflow: hidden; position: relative; cursor: default; touch-action: none;
@@ -41,7 +42,6 @@
 .comfy-inside-collapse { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; }
 .comfy-inside-group { position: absolute; box-sizing: border-box; border: 1px solid #3b4a5a; border-radius: 6px; background: #3b4a5a44; color: #9fb3c8; pointer-events: none; }
 .comfy-inside-group > span { display: block; padding: 6px 10px; overflow-wrap: anywhere; }
-.comfy-inside-hint { color: var(--muted); font-size: 11px; }
 .comfy-inside-layout-notice { color: var(--accent); }
 .comfy-inside-node > header b, .comfy-inside-node > header small { display: block; overflow: hidden; white-space: nowrap; text-overflow: clip; }
 .comfy-inside-node > header small { color: var(--muted); font-size: 10px; }
@@ -144,7 +144,24 @@
 .comfy-inside-input-node.ref { --input-color: #6ea8ff; }
 .comfy-inside-input-node.text { --input-color: #b48cff; }
 .comfy-inside-input-node { border: 1px solid var(--input-color); }
-.comfy-inside-input-node > header { color: var(--input-color); }
-.comfy-inside-input-node .comfy-inside-row { justify-content: flex-end; padding: 7px 10px; color: var(--input-color); }
-.comfy-inside-input-node .comfy-inside-dot { position: absolute; right: -6px; margin: 0; background: var(--input-color); border-color: var(--input-color); cursor: crosshair; }
+.comfy-inside-input-node > header { height: var(--comfy-input-header); color: #fff; background: color-mix(in srgb, var(--input-color) 26%, #353535); border-radius: 8px 8px 0 0; }
+.comfy-inside-input-number { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 999px; background: #0006; color: var(--input-color); font-size: 10px; }
+.comfy-inside-input-node .comfy-inside-input-name { position: relative; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: clip; cursor: text; }
+.comfy-inside-input-name::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 12px; background: linear-gradient(to right, transparent, color-mix(in srgb, var(--input-color) 26%, #353535)); pointer-events: none; }
+.comfy-inside-input-kind { flex: none; color: var(--input-color); font-size: 10px; }
+.comfy-inside-name-editor { position: relative; flex: 1; min-width: 0; }
+.comfy-inside-name-editor input { width: 100%; min-width: 0; padding: 2px 5px; border: 1px solid var(--accent); border-radius: 4px; background: #111; color: #fff; font: inherit; }
+.comfy-inside-name-editor small { position: absolute; top: 26px; left: 0; z-index: 2; padding: 4px; background: #17191d; color: #f2777c; white-space: nowrap; }
+.comfy-inside-input-target { margin: 8px 10px 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: clip; }
+.comfy-inside-input-node .comfy-inside-row { position: absolute; top: calc(var(--comfy-input-socket-y) - 10px); left: 0; right: 0; justify-content: flex-end; padding: 0 16px; color: var(--input-color); }
+.comfy-inside-input-node .comfy-inside-dot { position: absolute; right: -6px; top: 4px; margin: 0; background: var(--input-color); border-color: var(--input-color); cursor: crosshair; }
+.comfy-inside-dot:active { transform: none; }
+.comfy-metadata-dot { flex: none; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #fb923c; }
+.comfy-inside-input.wire-compatible .comfy-inside-dot { box-shadow: 0 0 0 2px #fff7; }
+.comfy-inside-input.wire-dimmed { opacity: .3; }
+.comfy-inside-input.wire-attached { outline: 1px solid #b48cff; border-radius: 5px; }
+.comfy-inside-input.wire-attached .comfy-inside-dot { box-shadow: 0 0 0 3px #fff, 0 0 10px 5px #b48cff; }
+.comfy-inside-input.wire-rejected { outline: 1px solid #f2777c; border-radius: 5px; }
+.comfy-inside-wire-pill { position: absolute; z-index: 6; pointer-events: none; white-space: nowrap; border-radius: 999px; padding: 3px 9px; background: #b48cff; color: #17131e; font-size: 11px; }
+.comfy-inside-wire-pill.rejected { background: #341b20; color: #ffacaf; border: 1px solid #f2777c; }
 .comfy-inside-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

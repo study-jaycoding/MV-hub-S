@@ -597,7 +597,7 @@ def _retry_result(action, job_id: Optional[str], deadline: float):
         except comfy_client.ComfyError as error:
             status = error.status_code
             transient = (status in (408, 429) or (status is not None and status >= 500)
-                         or (status is None and error.cause_kind in ("transport", "timeout", "dns", "connect_refused")))
+                         or (status is None and error.cause_kind in ("transport", "timeout", "dns", "connect_refused", "invalid_json")))
             if not transient or error.auth_error or attempt == 3:
                 raise
             delay = 2.0 ** (attempt + 1)
@@ -792,7 +792,7 @@ def _team_key_hint(settings: dict) -> str:
 
 
 def _raw_settings(*, fetch_team: bool = True) -> dict:
-    """내부용 — 실제 api_key 포함(실행에 사용). 팀 키 모드면 서버에서 받은 키(fetch_team=False 는 캐시 값만 — 부팅 복구·파싱)."""
+    """내부용 — 실제 api_key 포함. fetch_team=False 는 캐시 값만(부팅 복구·정보 보강)."""
     local_key = repo.get_setting(_K_API_KEY) or ""
     source = _key_source(local_key)
     settings = {
@@ -989,6 +989,96 @@ class ParseReq(BaseModel):
     force_refresh: bool = False
 
 
+class ExportReq(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    content: str
+    param_values: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    bound: bool = False
+
+
+async def _export_request(request: Request) -> ExportReq:
+    try:
+        return ExportReq.model_validate(await request.json())
+    except (ValueError, TypeError):
+        # 기본 422 응답은 잘못된 입력 원문을 그대로 담는다.
+        raise HTTPException(400, "저장할 입력이 올바르지 않습니다 — 다시 저장하세요") from None
+
+
+def _export_content(source: str, workflow: dict) -> str:
+    # 수정하지 않은 숫자는 Python float 왕복 대신 JSON에 적힌 원문을 돌려준다.
+    pattern = r'"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?'
+    prefix = "\x00mvhub-export-number:"
+    strings = [json.loads(token) for token in re.findall(pattern, source + json.dumps(workflow, allow_nan=False)) if token.startswith('"')]
+    while any(value.startswith(prefix) for value in strings):
+        prefix += ":"
+    numbers = []
+
+    def mask(match):
+        token = match.group()
+        if token.startswith('"'):
+            return token
+        numbers.append(token)
+        return json.dumps(prefix + str(len(numbers) - 1))
+
+    original = json.loads(re.sub(pattern, mask, source))
+
+    def keep(old, new):
+        if isinstance(old, str) and old.startswith(prefix):
+            number = json.loads(numbers[int(old[len(prefix):])])
+            if type(new) is type(number) and new == number and (type(new) is not float or math.copysign(1, new) == math.copysign(1, number)):
+                return old
+        if isinstance(old, dict) and isinstance(new, dict):
+            return {key: keep(old.get(key), value) for key, value in new.items()}
+        if isinstance(old, list) and isinstance(new, list):
+            return [keep(old[index] if index < len(old) else None, value) for index, value in enumerate(new)]
+        return new
+
+    result = json.dumps(keep(original, workflow), ensure_ascii=False, allow_nan=False)
+    return re.sub(r'"(?:\\.|[^"\\])*"', lambda match: numbers[int(json.loads(match.group())[len(prefix):])]
+                  if json.loads(match.group()).startswith(prefix) else match.group(), result)
+
+
+@router.post("/export")
+def export_workflow(req: ExportReq = Depends(_export_request)):
+    """실행의 값 보정만 재사용한다. 미디어·실행·DB 쓰기는 하지 않는다."""
+    try:
+        with active_account.transition_lock:
+            pin = active_account.capture_account_pin()
+            epoch = active_account.account_epoch()
+        connection = (shared_connection.base_url(), shared_connection.token())
+        with active_account.pinned_account_scope(pin):
+            wf = json.loads(req.content)
+            comfy_workflow.detect_slots(wf, set())
+            if any(not isinstance(node.get("inputs"), dict) for node in wf.values()):
+                raise ValueError("invalid inputs")
+            settings = _raw_settings(fetch_team=False)
+            if (settings.get('comfy_target') == 'cloud' and settings.get('comfy_key_source') == 'team'
+                    and (settings.get('team_key') or {}).get('state') not in _TEAM_KEY_USABLE):
+                settings = _raw_settings(fetch_team=True)
+            target = comfy_client.make_target(settings)
+            if req.bound:
+                _prepare_bound_workflow(wf, req.param_values, [], target)
+            else:
+                _inject_params(wf, req.param_values, lambda: comfy_client.get_object_info(target))
+            candidates = comfy_workflow.param_candidates(wf, set())
+            observation = {}
+            metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()},
+                                       target=target, observation=observation)
+            if observation.get('reason') != 'ok':
+                raise HTTPException(502, "노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 저장하세요")
+            if (epoch != active_account.account_epoch()
+                    or connection != (shared_connection.base_url(), shared_connection.token())
+                    or comfy_client.make_target(_raw_settings(fetch_team=False)) != target):
+                raise HTTPException(409, "저장 대상이 변경되었습니다 — 다시 저장하세요")
+            return {"content": _export_content(req.content, wf), "node_metadata": metadata}
+    except HTTPException as error:
+        message = ("저장 대상이 변경되었습니다 — 다시 저장하세요" if error.status_code == 409
+                   else "파일을 만들지 못했습니다 — 입력 값과 ComfyUI 연결을 확인하세요")
+        raise HTTPException(error.status_code, message) from None
+    except Exception:  # noqa: BLE001 — 예외에 키·경로·응답 본문이 들어갈 수 있다.
+        raise HTTPException(400, "파일을 만들지 못했습니다 — 입력 값과 ComfyUI 연결을 확인하세요") from None
+
+
 def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, force_refresh=False, observation=None) -> dict:
     """ComfyUI /object_info 의 COMBO 위젯 후보를 candidates 에 채워 dropdown 으로 만든다(best-effort).
     이미 CURATED choices 가 있으면 유지. 서버 꺼짐·미지원이면 조용히 넘어간다(텍스트 폴백).
@@ -1000,9 +1090,26 @@ def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, forc
         if target is None:
             target = comfy_client.make_target(_raw_settings(fetch_team=False))
         full = comfy_client.get_object_info(target, use_cache=False) if force_refresh else comfy_client.get_object_info(target)
+        if not isinstance(full, dict):
+            raise comfy_client.ComfyError('노드 정보 모양 오류', cause_kind='body_shape')
         if observation is not None:
             observation['checked_at'] = comfy_client.object_info_checked_at(target, full)
-    except Exception:  # noqa: BLE001 — 서버 꺼짐·설정 미비 등: 선택지 없이(텍스트) 진행
+            observation['reason'] = 'invalid_response' if any(name in full and not isinstance(full[name], dict) for name in need | set(class_types)) else 'ok'
+    except Exception as error:  # noqa: BLE001 — 예외 내용·본문·대상은 응답과 로그에 남기지 않는다.
+        if observation is not None:
+            if isinstance(error, comfy_client.ComfyError):
+                if error.cause_kind in ('invalid_json', 'body_shape'):
+                    observation['reason'] = 'invalid_response'
+                elif error.status_code is not None:
+                    observation['reason'] = 'key_rejected' if error.status_code in (401, 403) else 'http_error'
+                elif error.cause_kind in ('transport', 'timeout', 'dns', 'connect_refused', 'tls_cert'):
+                    observation['reason'] = 'unreachable'
+                else:
+                    observation['reason'] = 'error'
+            elif isinstance(error, OSError):
+                observation['reason'] = 'unreachable'
+            else:
+                observation['reason'] = 'error'
         return {}
     combos: dict[str, dict] = {}
     for c in candidates:
@@ -1014,7 +1121,43 @@ def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, forc
         ch = combos[ct].get(c["field"])
         if ch:
             c["choices"] = ch
-    return comfy_workflow.extract_node_metadata(full, class_types)
+    metadata = comfy_workflow.extract_node_metadata(full, class_types)
+    if observation is not None:
+        for class_type, meta in metadata.items():
+            if not meta.get('incomplete'):
+                continue
+            try:
+                comfy_workflow._input_definitions(full[class_type], class_type)  # 표시 바이트 상한은 응답 오류가 아니다.
+            except (ValueError, TypeError, RecursionError):
+                observation['reason'] = 'invalid_response'
+                break
+    return metadata
+
+
+def _metadata_status(settings: dict, observation: dict) -> dict:
+    cloud = settings.get('comfy_target') == 'cloud'
+    target = 'cloud' if cloud else 'local'
+    reason = observation.get('reason', 'error')
+    if cloud and not settings.get('comfy_api_key'):
+        state = (settings.get('team_key') or {}).get('state')
+        if settings.get('comfy_key_source') == 'team':
+            reason = 'team_key_' + state if state in ('unreachable', 'none', 'undecryptable', 'off') else 'error'
+        else:
+            reason = 'personal_key_missing'
+    elif reason == 'key_rejected':
+        reason = 'cloud_key_rejected' if cloud else 'local_error'
+    elif reason in ('unreachable', 'http_error'):
+        reason = target + ('_unreachable' if reason == 'unreachable' else '_error')
+    status = {'reason': reason, 'target': target}
+    if not cloud:
+        try:
+            url = urlsplit(settings.get('comfy_url') or '')
+            host, port = url.hostname, url.port
+            if url.scheme in ('http', 'https') and host and not any(char.isspace() for char in host):
+                status['address'] = (f'[{host}]' if ':' in host else host) + (f':{port}' if port is not None else '')
+        except ValueError:
+            pass
+    return status
 
 
 @router.post("/parse")
@@ -1026,12 +1169,19 @@ def parse(req: ParseReq):
         candidates = comfy_workflow.param_candidates(wf, exposed)
     except (json.JSONDecodeError, ValueError) as e:
         raise HTTPException(400, f"워크플로우 파싱 실패: {e}")
-    pin = active_account.capture_account_pin()
+    with active_account.transition_lock:
+        pin = active_account.capture_account_pin()
+        account_epoch = active_account.account_epoch()
     with active_account.pinned_account_scope(pin):
         path = get_db_path()
-        scope, target = None, None
+        scope, target, settings = None, None, {}
+        connection = None
         try:
             settings = _raw_settings(fetch_team=False)
+            if (settings.get('comfy_target') == 'cloud' and settings.get('comfy_key_source') == 'team'
+                    and (settings.get('team_key') or {}).get('state') not in _TEAM_KEY_USABLE):
+                connection = (shared_connection.base_url(), shared_connection.token())
+                settings = _raw_settings(fetch_team=True)
             target = comfy_client.make_target(settings)
             if not shared_connection.is_shared_team_server():
                 scope = comfy_display_metadata.scope_key(path, pin, settings, target, hub_id())
@@ -1041,6 +1191,9 @@ def parse(req: ParseReq):
         observation = {}
         metadata = _enrich_choices(candidates, {node['class_type'] for node in wf.values()}, target=target,
                                    force_refresh=req.force_refresh, observation=observation)
+        if (account_epoch != active_account.account_epoch()
+                or connection is not None and connection != (shared_connection.base_url(), shared_connection.token())):
+            raise HTTPException(409, '노드 정보 대상이 변경되었습니다 — 다시 받아 주세요')
         if scope:
             try:
                 latest_settings = _raw_settings(fetch_team=False)
@@ -1080,6 +1233,7 @@ def parse(req: ParseReq):
                 display_bytes += size
     return {"slots": slots, "candidates": candidates, "node_count": slots["node_count"],
             "node_metadata": metadata, 'metadata_checked_at': checked_at,
+            'metadata_status': _metadata_status(settings, observation),
             'display_metadata': {'scope': scope or '', 'metadata': display, 'sources': sources}}
 
 
