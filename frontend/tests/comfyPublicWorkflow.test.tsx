@@ -21,16 +21,27 @@ import { cacheComfyDisplayMetadata } from '../src/lib/comfyDisplayMetadata';
 const vectorPath = "../../backend/tests/fixtures/comfy_public_vectors.json";
 const publicVectors = JSON.parse(readFileSync(new URL(vectorPath, import.meta.url), "utf8"));
 it.each(publicVectors)("shared public vector: $id", vector => {
-  const cfg: SceneComfyCfg = { content: typeof vector.workflow === "string" ? vector.workflow : JSON.stringify(vector.workflow),
+  const cfg: SceneComfyCfg = { ...vector.metadata, content: typeof vector.workflow === "string" ? vector.workflow : JSON.stringify(vector.workflow),
     paramValues: vector.flat, params: vector.descriptions, ...(vector.previous ? { comfyPublic: vector.previous } : {}) };
   const before = structuredClone(cfg), safe = publicComfyConfig(cfg);
   const expected = vector.expected;
   expect({ workflow: safe.content ? JSON.parse(safe.content) : null, flat: safe.paramValues,
-    descriptions: safe.params, marker: safe.comfyPublic ?? null }).toEqual({ ...expected,
+    descriptions: safe.params, marker: safe.comfyPublic ?? null,
+    ...(vector.metadata ? { metadata: Object.fromEntries(Object.keys(vector.metadata).map(key => [key, (safe as unknown as Record<string, unknown>)[key]])) } : {}) }).toEqual({ ...expected,
     workflow: typeof expected.workflow === "string" ? JSON.parse(expected.workflow) : expected.workflow });
   if (vector.integer) expect(safe.content).toContain(vector.integer);
   expect(publicComfyConfig(safe)).toEqual(safe);
   expect(cfg).toEqual(before);
+});
+
+it("R2: generic path scrubbing preserves binding maps and free text", () => {
+  const cfg = { content: '{"7":{"class_type":"Node","inputs":{}}}', name: "C:/kept/name",
+    inputRoles: { "7|my_api_key": "prompt" as const }, inputNodeOf: { "7|my_api_key": "text" } };
+  const safe = publicComfyConfig(cfg);
+  expect(safe.inputRoles).toEqual(cfg.inputRoles);
+  expect(safe.inputNodeOf).toEqual(cfg.inputNodeOf);
+  expect(safe.name).toBe(cfg.name);
+  expect(safe.comfyPublic).toBeUndefined();
 });
 
 it("public COMBO copies ignore cached choices; Export alone may trust explicit definitions", () => {

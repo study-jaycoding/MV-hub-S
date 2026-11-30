@@ -2054,5 +2054,744 @@
         "reason": "unparsed"
       }
     }
+  },
+  {
+    "id": "R1-flat-string-refill-redacted-body-untouched",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": "client_photo.png",
+      "17|file": "OTHER_NODE",
+      "7|file_x": "OTHER_FIELD"
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": "",
+        "17|file": "OTHER_NODE",
+        "7|file_x": "OTHER_FIELD"
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-dotted-flat-refill-redacted-before-classification",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|model.file": "client_photo.png"
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "model.file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|model.file": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "model.file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-nonstring-or-empty-number",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": 5
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": 5
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-nonstring-or-empty-bool",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": false
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": false
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-nonstring-or-empty-object",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": {
+        "value": "relative.png"
+      }
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": {
+          "value": "relative.png"
+        }
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-nonstring-or-empty-list",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": [
+        "relative.png"
+      ]
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": [
+          "relative.png"
+        ]
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-nonstring-or-empty-null",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": null
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": null
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-nonstring-or-empty-empty",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": ""
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "input"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R1-provenance-only-does-not-redact-refill",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|file": "relative.png"
+    },
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": false,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "file",
+          "kind": "provenance"
+        }
+      ]
+    },
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|file": "relative.png"
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": false,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "file",
+            "kind": "provenance"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "R2-generic-top-level-path-container",
+    "workflow": {
+      "1": {
+        "class_type": "Source",
+        "inputs": {}
+      },
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "metadata": {
+      "output_dir": [
+        "C:/private/x",
+        {
+          "value": "/private/y",
+          "relative": "models/y",
+          "empty": null,
+          "number": 5
+        }
+      ]
+    },
+    "expected": {
+      "workflow": {
+        "1": {
+          "class_type": "Source",
+          "inputs": {}
+        },
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "metadata": {
+        "output_dir": [
+          "<redacted>",
+          {
+            "value": "<redacted>",
+            "relative": "models/y",
+            "empty": null,
+            "number": 5
+          }
+        ]
+      },
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": false,
+        "redacted_slots": []
+      }
+    }
+  },
+  {
+    "id": "R2-generic-nested-path-containers",
+    "workflow": {
+      "1": {
+        "class_type": "Source",
+        "inputs": {}
+      },
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "metadata": {
+      "extra": {
+        "cache_path": {
+          "rows": [
+            "\\\\host\\private",
+            {
+              "value": "/private/z"
+            }
+          ]
+        },
+        "prompt": "C:/kept/free-text"
+      }
+    },
+    "expected": {
+      "workflow": {
+        "1": {
+          "class_type": "Source",
+          "inputs": {}
+        },
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "metadata": {
+        "extra": {
+          "cache_path": {
+            "rows": [
+              "<redacted>",
+              {
+                "value": "<redacted>"
+              }
+            ]
+          },
+          "prompt": "C:/kept/free-text"
+        }
+      },
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": false,
+        "redacted_slots": []
+      }
+    }
+  },
+  {
+    "id": "R2-generic-path-limits-and-wires",
+    "workflow": {
+      "1": {
+        "class_type": "Source",
+        "inputs": {}
+      },
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "file": "BODY"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "metadata": {
+      "output_dir": [
+        [
+          "1",
+          0
+        ],
+        "~/kept",
+        "file:///kept",
+        "models/relative",
+        null,
+        "",
+        false
+      ]
+    },
+    "expected": {
+      "workflow": {
+        "1": {
+          "class_type": "Source",
+          "inputs": {}
+        },
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "file": "BODY"
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "metadata": {
+        "output_dir": [
+          [
+            "1",
+            0
+          ],
+          "~/kept",
+          "file:///kept",
+          "models/relative",
+          null,
+          "",
+          false
+        ]
+      },
+      "marker": null
+    }
+  },
+  {
+    "id": "R1-new-nested-body-slot-also-redacts-flat-string-for-idempotency",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "settings": {
+            "api_key": "PRIVATE"
+          }
+        }
+      }
+    },
+    "flat": {
+      "7|settings": "client_photo.png"
+    },
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "settings": {
+              "api_key": "<redacted>"
+            }
+          }
+        }
+      },
+      "flat": {
+        "7|settings": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "settings",
+            "kind": "input"
+          }
+        ]
+      }
+    }
   }
 ]

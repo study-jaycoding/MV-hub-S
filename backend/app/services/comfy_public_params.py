@@ -65,6 +65,9 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
     previous = result.get("comfy_public")
     previous = previous if public_marker(previous) else {}
     slots = {(s["node_id"], s["field"], s["kind"]) for s in previous.get("redacted_slots", [])}
+    for key, value in list(result.items()):
+        if "|" in key and isinstance(value, str) and value and (*key.split("|", 1), "input") in slots:
+            result[key] = ""
     changed = bool(previous)
     unparsed = previous.get("reason") == "unparsed"
     unparsed |= is_comfy and "comfy_workflow" not in result and "comfy_input_provenance" not in result and not previous
@@ -202,7 +205,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
         for key, value in list(result.items()):
             if "|" in key:
                 node_id, field = key.split("|", 1)
-                result[key] = redact(node_id, field, value)
+                result[key] = "" if isinstance(value, str) and value and (node_id, field, "input") in slots else redact(node_id, field, value)
         if "comfy_workflow" in result:
             result["comfy_workflow"] = workflow
 
@@ -219,6 +222,10 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                 elif item is not None and item != "" and not wire(item) and sensitive(str(key), item):
                     changed |= item != "<redacted>"
                     output[key] = "<redacted>"
+                elif path_name(str(key)) and isinstance(item, (list, dict)):
+                    scrubbed = scrub(item, lambda: None, True)
+                    changed |= scrubbed != item
+                    output[key] = clean(scrubbed, location=location)
                 elif key == "params" and isinstance(item, list):
                     output[key] = []
                     for row in item:
