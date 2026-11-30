@@ -25,6 +25,28 @@ import copy
 from test_comfy_run_journal import h  # noqa: F401
 
 
+@pytest.mark.parametrize('cloud', [False, True])
+@pytest.mark.parametrize('failures', [1, 4])
+def test_result_detail_invalid_json_retries_without_exposing_body(monkeypatch, cloud, failures):
+    target = {'base': 'http://result.invalid', 'prefix': '/api' if cloud else '', 'headers': {}, 'cloud': cloud}
+    expected = {'outputs': {}}
+    body = json.dumps(expected if cloud else {'p': expected}).encode()
+    request = mock.Mock(side_effect=[(200, b'PRIVATE_BODY invalid json')] * failures + [(200, body)])
+    sleep = mock.Mock()
+    monkeypatch.setattr(comfy.comfy_client, '_request', request)
+    monkeypatch.setattr(comfy.time, 'sleep', sleep)
+    action = lambda: (comfy.comfy_client.cloud_job_detail(target, 'p') if cloud else comfy.comfy_client.get_history(target, 'p'))
+    if failures == 4:
+        with pytest.raises(comfy.comfy_client.ComfyError) as error:
+            comfy._retry_result(action, None, time.monotonic() + 60)
+        assert error.value.cause_kind == 'invalid_json'
+        assert 'PRIVATE_BODY' not in str(error.value)
+    else:
+        assert comfy._retry_result(action, None, time.monotonic() + 60) == expected
+    assert request.call_count == min(failures + 1, 4)
+    assert sleep.call_args_list == [mock.call(2.0 ** (attempt + 1)) for attempt in range(min(failures, 3))]
+
+
 @pytest.mark.parametrize('target,source,state,key,cause,code,expected', [
     ('cloud', 'team', state, '', 'http_4xx', 401, 'team_key_' + state)
     for state in ('unreachable', 'none', 'undecryptable', 'off')
@@ -93,6 +115,25 @@ def test_parse_unexpected_exception_is_error_without_exception_text(h, monkeypat
     result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
     assert result['metadata_status']['reason'] == 'error'
     assert 'PRIVATE_EXCEPTION' not in json.dumps(result) + caplog.text
+
+
+def test_parse_ignores_invalid_unused_class(h, monkeypatch):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kw: {'comfy_target': 'local', 'comfy_url': 'http://unused.invalid'})
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', lambda *a, **kw: {'Node': {'input': {}, 'output': []}, 'Unused': []})
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert result['metadata_status']['reason'] == 'ok'
+    assert result['node_metadata']['Node']['incomplete'] is False
+
+
+@pytest.mark.parametrize('limit', ['_CLASS_BYTES', '_TOTAL_BYTES'])
+def test_parse_display_byte_limit_is_not_an_invalid_response(h, monkeypatch, limit):
+    monkeypatch.setattr(comfy, '_raw_settings', lambda **kw: {'comfy_target': 'local', 'comfy_url': 'http://bounded.invalid'})
+    monkeypatch.setattr(comfy_workflow, limit, 200)
+    info = {'Node': {'input': {'required': {'field': [['large' * 100]]}}, 'output': []}}
+    monkeypatch.setattr(comfy.comfy_client, 'get_object_info', lambda *a, **kw: info)
+    result = comfy.parse(comfy.ParseReq(content='{"1":{"class_type":"Node","inputs":{}}}'))
+    assert result['metadata_status']['reason'] == 'ok'
+    assert result['node_metadata']['Node']['incomplete'] is True
 
 
 @pytest.mark.parametrize("protocol", [None, "", "1", "3", "2.0", " 2"])

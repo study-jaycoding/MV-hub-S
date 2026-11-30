@@ -1,17 +1,56 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { comfyApi, ensureComfyRunMetadata, type ComfyParseResult } from '../src/lib/comfyApi';
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, comfyMetadataMessage } from '../src/lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, markComfyDisplayMemory, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, comfyMetadataMessage } from '../src/lib/comfyDisplayMetadata';
 import { cacheComfyMetadata, comfyMetadataFor, invalidateComfyMetadata, publicComfyConfig, type ComfyMetadata } from '../src/lib/comfyWorkflow';
 import { comfyMultimodalCandidates } from '../src/lib/sceneEdges';
 import { dynamicFixture } from './comfyDynamicFixture';
 import { getAccountScope, setAccountScope } from '../src/lib/accountScope';
+import { getLang, setLang } from '../src/lib/i18n';
 
 const content = '{"1":{"class_type":"Node","inputs":{"sampling":"kept"}}}';
 const metadata: ComfyMetadata = { Node: { input_definitions: [{ field: 'sampling', type: 'COMBO', required: true, forceInput: false, widget: true, choices: ['a', 'b'] }], input_types: { sampling: 'COMBO' }, outputs: [{ index: 0, type: 'IMAGE', name: 'picture' }], api_node: null } };
 const parsed = (node_metadata: ComfyMetadata): ComfyParseResult => ({ node_metadata, node_count: 1, candidates: [],
   slots: { node_count: 1, image_slots: [], video_slots: [], unknown_video_like: [], params: [] } });
 afterEach(() => { invalidateComfyMetadata(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('review 2 parse failure marks only the original sources and preserves metadata, reason and timestamp', () => {
+  cacheComfyDisplayMetadata(content, { node_metadata: metadata, metadata_checked_at: 123,
+    metadata_status: { reason: 'cloud_error', target: 'cloud' } });
+  const before = comfyDisplayFor(content)!;
+  markComfyDisplayMemory(content, before);
+  const after = comfyDisplayFor(content)!;
+  expect(after.metadata).toBe(before.metadata); expect(after.statuses).toBe(before.statuses);
+  expect(after.sources.Node).toEqual({ source: 'memory', checked_at: 123 });
+  expect(comfyDisplayNotice(content)?.reason?.reason).toBe('cloud_error');
+  cacheComfyDisplayMetadata(content, { node_metadata: metadata, metadata_checked_at: 456 });
+  const refreshed = comfyDisplayFor(content);
+  markComfyDisplayMemory(content, before);
+  expect(comfyDisplayFor(content)).toBe(refreshed); expect(comfyDisplayNotice(content)).toBeNull();
+  invalidateComfyMetadata();
+  markComfyDisplayMemory(content, refreshed);
+  expect(comfyDisplayFor(content)).toBeUndefined();
+});
+
+it('review 4 every metadata reason and memory tooltip has readable English, including dynamic addresses and times', () => {
+  const previous = getLang();
+  try {
+    setLang('en');
+    for (const reason of ['ok', 'team_key_unreachable', 'team_key_none', 'team_key_undecryptable', 'team_key_off', 'personal_key_missing',
+      'cloud_key_rejected', 'cloud_unreachable', 'local_unreachable', 'cloud_error', 'local_error', 'invalid_response', 'error'] as const) {
+      for (const address of [undefined, '[::1]:8188']) {
+        const status = { reason, target: 'local' as const, address }, message = comfyMetadataMessage(status);
+        expect(message.short + message.long).not.toMatch(/[가-힣]/);
+        expect(message.short + message.long).not.toContain('{address}');
+        const tooltip = comfyDisplayNoticeText({ checkedAt: 123, reason: status });
+        expect(tooltip).not.toMatch(/[가-힣]/); expect(tooltip).not.toContain('{time}');
+      }
+    }
+    expect(comfyMetadataMessage({ reason: 'local_unreachable', target: 'local', address: '[::1]:8188' }).short).toBe('Local ComfyUI([::1]:8188) unreachable');
+    expect(comfyMetadataMessage({ reason: 'local_unreachable', target: 'local' }).short).toBe('Local ComfyUI unreachable');
+    expect(comfyDisplayNoticeText({ checkedAt: null }, true)).toBe('Could not refresh node info · Showing previously received details · Reopen this view to refresh');
+  } finally { setLang(previous); }
+});
 
 it.each([1, null, Date.now() / 1000])('A6 cache age or missing observation alone never creates a notice (%s)', checked_at => {
   const timer = vi.spyOn(globalThis, 'setTimeout');

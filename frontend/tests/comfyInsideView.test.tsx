@@ -520,7 +520,46 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   await act(async () => { parses[3].reject(new Error("ComfyUI 꺼짐")); });
   expect(inside()?.querySelectorAll(".comfy-inside-node")).toHaveLength(2);
   expect(inside()?.textContent).toContain("새 내용"); // H4 h4-memory: 조회 실패는 마지막 완전한 출력 이름을 지우지 않는다.
-  expect(inside()?.querySelector(".comfy-inside-notice")).toBeNull(); // /parse 자체의 실패는 cache 출처를 memory로 바꾸지 않는다.
+  expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain('노드 정보를 새로 받지 못함');
+});
+
+it.each([401, 500, 409, 'AbortError'] as const)('review 2 parse failure %s preserves its reason; conflict and abort leave the cache untouched', async failure => {
+  const { comfyDisplayFor } = await import('../src/lib/comfyDisplayMetadata');
+  await mount(); enter();
+  await act(async () => parses[0].resolve({ ...result('kept'), metadata_status: { reason: 'cloud_error', target: 'cloud' } }));
+  const before = comfyDisplayFor(content)!;
+  key('u'); enter();
+  const error = failure === 'AbortError' ? Object.assign(new Error('aborted'), { name: 'AbortError' }) : Object.assign(new Error('failed'), { status: failure });
+  await act(async () => parses[1].reject(error));
+  expect(inside()!.textContent).toContain('kept');
+  expect(inside()!.querySelectorAll('[data-node-id]')).toHaveLength(2);
+  const after = comfyDisplayFor(content)!;
+  expect(after.statuses).toBe(before.statuses);
+  if (failure === 409 || failure === 'AbortError') {
+    expect(after).toBe(before);
+    expect(inside()!.querySelector('.comfy-inside-notice')).toBeNull();
+  } else {
+    expect(after.sources.Source).toEqual({ ...before.sources.Source, source: 'memory' });
+    expect(inside()!.querySelector('.comfy-inside-notice')!.textContent).toContain('Comfy Cloud 오류 응답');
+  }
+  expect(saved).not.toHaveBeenCalled();
+});
+
+it('review 6 socket descriptions follow the current hub feature without changing graph metadata', async () => {
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const { dynamicFixture } = await import('./comfyDynamicFixture');
+  const { setHubFeatures } = await import('../src/lib/hubFeatures');
+  const f = dynamicFixture(), candidates: never[] = [], roles = {};
+  const render = () => act(() => view.root.render(<ComfyInsideView sceneName="features" workflowName="features" content={f.content} metadata={f.metadata}
+    candidates={candidates} inputBindingVersion={2} inputRoles={roles} flushRef={{ current: null }}
+    onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  setHubFeatures([]); render();
+  for (const supported of [false, true, false]) {
+    act(() => setHubFeatures(supported ? ['comfy_dynamic_inputs_v1'] : []));
+    const description = inside()!.querySelector('[data-physical-key="7|model.reference_images.image_1"]')!.getAttribute('aria-description')!;
+    expect(description.startsWith('R: Ref · 잇기/떼기 가능')).toBe(supported);
+    expect(description.includes('허브의 동적 입력 지원이 필요합니다')).toBe(!supported);
+  }
 });
 
 it('H4 elapsed display age does not disable current inside cuts', async () => {
