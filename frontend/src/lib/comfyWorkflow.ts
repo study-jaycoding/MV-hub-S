@@ -40,11 +40,11 @@ export function comfyInputNodesError(cfg: SceneComfyCfg): string | undefined {
 }
 
 /** 옛 카드는 표시만 파생한다. 명시 편집으로 전환할 때 새 id를 부여한다. */
-export function comfyDisplayInputNodes(cfg: SceneComfyCfg, left = -300): ComfyInputNode[] {
+export function comfyDisplayInputNodes(cfg: SceneComfyCfg, left = -300, metadata = comfyMetadataFor(cfg.content)): ComfyInputNode[] {
   if (cfg.inputBindingVersion === 3) return Array.isArray(cfg.inputNodes) ? cfg.inputNodes.filter(node => node && ["ref", "text"].includes(node.kind) && Number.isFinite(node.x) && Number.isFinite(node.y)) : [];
   const roles = cleanComfyInputRoles(cfg.inputRoles);
   const layout = comfySavedLayout(cfg.insideLayout, comfyContentKey(cfg.content || ""));
-  const prompts = Object.entries(roles).filter(([, role]) => role === "prompt");
+  const prompts = [...comfyPromptKeys(cfg, metadata)];
   return [
     ...(Object.values(roles).includes("multimodal") || layout?.inputs?.ref ? [{ id: "$ref", kind: "ref" as const, x: left, y: 0, ...layout?.inputs?.ref }] : []),
     ...prompts.map((_, index) => ({ id: index ? `$text${index + 1}` : "$text", kind: "text" as const,

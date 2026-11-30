@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cutFixture, dynamicFixture, v3Fixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture, v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeSceneComfy,
@@ -16,6 +16,19 @@ import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
 import { isComfyAttemptActive } from "../src/lib/sceneComfyRunningStore";
 import { cacheComfyMetadata, invalidateComfyMetadata, parseComfyWorkflow, publicComfyConfig, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from '../src/lib/comfyApi';
+
+it("B review 2d 같은 종류의 Ref 2 그림은 executeSceneComfy run에서도 두 번째 칸만 가리킨다", async () => {
+  const f = v3ImageRefsFixture(); setHubFeatures(["comfy_input_binding_v1"]);
+  const fetchMedia = vi.fn(async () => new Blob(["synthetic"]));
+  const run = vi.fn<typeof comfyApi.run>().mockResolvedValue({ outputs: [], prompt_id: "synthetic" });
+  await executeSceneComfy({ cardId: f.card.id, cards: f.cards, edges: f.edges, genData: {}, refParents: {}, varySeed: false }, { fetchMedia, run });
+  expect(fetchMedia).toHaveBeenCalledOnce(); expect(run).toHaveBeenCalledOnce();
+  expect(run.mock.calls[0][2]).toMatchObject([{ target: { node_id: "2", field: "image" } }]);
+  expect(run.mock.calls[0][2]).toHaveLength(1);
+  expect(JSON.parse(run.mock.calls[0][0])["1"].inputs.image).toBe("first.png");
+  expect(run.mock.calls[0][1]["3|text"]).toBe("file text");
+  expect(run.mock.calls[0][5]).toBe(1);
+});
 
 // H4 h4-run-boundary: old execution fixtures now supply a current /parse schema.
 // Dynamic/cut cases already install their full branch definitions via their shared fixture.

@@ -24,6 +24,60 @@ import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfyInputPorts, comfyMinCardHeight, comfyPortDelta } from "../src/lib/sceneEdges";
 import { CARD_H } from "../src/lib/sceneDerive";
 
+it("B review 1 v2 Option 켬·끔은 메타 없이 버전과 선을 보존하고 한 Undo로 끄기를 되돌린다", () => {
+  const content = '{"1":{"class_type":"Sampler","inputs":{"seed":7}}}';
+  const target: SceneCard = { id: "comfy", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, inputBindingVersion: 2, inputRoles: {}, paramExposed: [], params: [] } };
+  invalidateComfyMetadata();
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [target], edges: [] }} />));
+  const command = { type: "setComfyInputRole" as const, cardId: target.id, expectedContent: content, key: "1|seed",
+    param: { key: "1|seed", type: "number" as const, label: "seed", inputType: "INT" } };
+  act(() => expect(session.commit({ ...command, role: "option" })).toBe(true));
+  const enabled = session.snapshot(); changed.mockClear();
+  act(() => expect(session.commit(command)).toBe(true));
+  expect(readCards()[0].comfyCfg).toMatchObject({ inputBindingVersion: 2, paramExposed: [], inputRoles: {} });
+  expect(readCards()[0].comfyCfg).not.toHaveProperty("inputNodes");
+  expect(readCards()[0].comfyCfg).not.toHaveProperty("inputNodeOf");
+  expect(session.snapshot()!.edges).toEqual([]); expect(changed).toHaveBeenCalledOnce();
+  act(() => session.undo()); expect(session.snapshot()).toEqual(enabled);
+});
+
+it.each(["1|image", "9|unknown"])("B review 6 옛 목적 %s는 Prompt 사상 단계에서 명시 거절한다", key => {
+  const f = cutFixture(), cfg = f.card.comfyCfg!;
+  const edges = [{ id: "bad", from: f.ref.id, to: f.card.id, comfyInput: key }];
+  const before = structuredClone({ cfg, edges });
+  expect(() => upgradeComfyInputNodes(f.card.id, [f.card, f.ref], edges, {})).toThrow("목적이 Prompt 칸이 아닙니다");
+  expect({ cfg, edges }).toEqual(before);
+});
+
+it.each([1, 2])("B review 4·10 v%s Text 2 편집은 노출 순서·무효 역할과 무관하게 두 번째 유효 Prompt에 적용한다", version => {
+  const content = '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"first","prompt":"second","seed":7}}}';
+  cacheComfyMetadata(content, { CLIPTextEncode: { input_types: { text: "STRING", prompt: "STRING" }, outputs: [], api_node: false } });
+  const card: SceneCard = { id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { content, inputBindingVersion: version,
+    inputRoles: version === 2 ? { "1|seed": "prompt", "1|prompt": "prompt", "1|text": "prompt" } : undefined,
+    paramExposed: ["1|text", "1|prompt"], params: ["1|prompt", "1|text"].map(key => ({ key, type: "text", label: key, inputType: "STRING" })) } };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [card], edges: [] }} />));
+  act(() => expect(session.commit({ type: "moveComfyInsideNodes", cardId: card.id, expectedContent: content, positions: { "1": { x: 0, y: 0 } },
+    inputPositions: { "$text2": { x: -700, y: 500 } } })).toBe(true));
+  const cfg = readCards()[0].comfyCfg!;
+  expect(cfg.inputNodes!.find(node => node.id === cfg.inputNodeOf!["1|text"])).toMatchObject({ x: -700, y: 500 });
+  expect(cfg.inputNodeOf!["1|prompt"]).not.toBe(cfg.inputNodeOf!["1|text"]);
+});
+
+it("B review 7 음수 그래프의 Text 2 이동은 다른 파생 노드를 화면 자리 그대로 전환한다", () => {
+  const f = v3Fixture(), cfg = { ...f.card.comfyCfg!, inputBindingVersion: 2 };
+  delete cfg.inputNodes; delete cfg.inputNodeOf;
+  cfg.insideLayout = { v: 1, source: "manual", contentKey: comfyContentKey(f.content), nodes: { "7": { x: -600, y: 0 }, "8": { x: -400, y: 100 } } };
+  const card = { ...f.card, comfyCfg: cfg };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [card], edges: [] }} />));
+  act(() => expect(session.commit({ type: "moveComfyInsideNodes", cardId: card.id, expectedContent: f.content,
+    positions: {}, inputPositions: { "$text2": { x: -1000, y: 400 } } })).toBe(true));
+  const next = readCards()[0].comfyCfg!;
+  expect(next.inputNodes!.find(node => node.id === next.inputNodeOf!["7|model.reference_images"])).toMatchObject({ x: -840, y: 0 });
+  expect(next.inputNodes!.find(node => node.id === next.inputNodeOf!["7|model.prompt"])).toMatchObject({ x: -840, y: 112 });
+  expect(next.inputNodes!.find(node => node.id === next.inputNodeOf!["8|text"])).toMatchObject({ x: -1000, y: 400 });
+});
+
 it.each([1, 2] as const)("H1 v%s API 교체·같은 내용 교체·입력 편집은 SET 클릭 영역까지 늘리고 편집 상태를 보존한다", version => {
   const content = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "one", prompt: "two" } } });
   const keys = ["1|text", "1|prompt"];

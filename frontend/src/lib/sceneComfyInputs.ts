@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys } from "./comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeIdentity, comfyDisplayInputNodes, comfyInputNodeKey, comfyPhysicalInputKeys, comfyPromptKeys, comfySavedLayout, comfyContentKey, comfyPositionedNodes, layoutComfyWorkflow, comfyLayoutShape, COMFY_INPUT_NODE } from "./comfyWorkflow";
 // Comfy 노드 실행 입력(미디어·연결텍스트) 수집 — SceneBoard 에서 분리한 순수 로직(React·ref 무관, 인자만으로 계산).
 //  실행부(runComfyRaw)가 cards/edges/genData/refParents 를 넘기면 그대로 계산한다. 테스트 대상.
 import { ownEntry } from "./ownEntry";
@@ -8,6 +8,7 @@ import {
   incomingTextOf,
   comfyTextDriveKeys,
   comfyTextKeys,
+  comfyLegacyRoleConfig,
   comfyBoundTextOf as boundTextOf,
   comfyBound,
   resolveEdgeRole,
@@ -258,16 +259,14 @@ export function upgradeComfyInputBindings(cardId: string, cards: SceneCard[], ed
   const previous = card.comfyCfg;
   const textKeys = [...comfyTextDriveKeys(previous.params, previous.content)];
   const slots = comfyMediaSlots(previous);
-  const inputRoles = Object.fromEntries([
-    ...slots.filter(slot => previous.inputBindingVersion === undefined || previous.paramExposed?.includes(slot.key)).map(slot => [slot.key, "multimodal" as const]),
-    ...textKeys.map(key => [key, "prompt" as const]),
-  ]);
+  const legacy = comfyLegacyRoleConfig(previous);
+  const inputRoles = { ...legacy.inputRoles };
   // v1 자동 입력의 후보도 표시해야 기존 실행 배정을 보존할 수 있다.
   if (previous.inputBindingVersion === 1 && edges.some(edge => edge.to === cardId && edge.role !== "set" && !edge.comfyInput))
     for (const slot of slots) inputRoles[slot.key] = "multimodal";
   const cfg = { ...previous, inputBindingVersion: 2, inputRoles,
     paramExposed: (previous.paramExposed || []).filter(key => !inputRoles[key]),
-    params: previous.params?.map(param => textKeys.includes(param.key) ? { ...param, inputType: "STRING" } : param) };
+    params: legacy.params };
   const resolvedEdges = resolvePortEdges(map, edges);
   if (edges.some(edge => edge.to === cardId && map.get(edge.from)?.kind === "input" && !resolveInputSourceId(edge.from, map, edges)))
     throw new Error("옛 입력의 대응을 아직 알 수 없습니다 — 입력을 준비하거나 선을 끊은 뒤 다시 편집하세요");
@@ -367,21 +366,36 @@ export function upgradeComfyInputNodes(cardId: string, cards: SceneCard[], edges
   const roleNodeIds = new Set(Object.keys(upgraded.cfg.inputRoles ?? {}).map(key => key.split("|")[0]));
   if (graph.nodes.some(node => roleNodeIds.has(node.id) && (!ownEntry(metadata, node.classType) || ownEntry(metadata, node.classType)?.incomplete)))
     throw new Error("현재 노드 정보가 필요합니다");
-  const derived = comfyDisplayInputNodes(upgraded.cfg);
+  const positioned = comfyPositionedNodes(layoutComfyWorkflow(comfyLayoutShape(comfyCutGraph(previous, metadata), metadata)),
+    comfySavedLayout(previous.insideLayout, comfyContentKey(previous.content || "")));
+  const left = Math.min(0, ...positioned.map(node => node.x)) - COMFY_INPUT_NODE.offsetX;
+  const derived = comfyDisplayInputNodes(upgraded.cfg, left, metadata);
   if (!derived.some(node => node.kind === "ref") && upgraded.edges.some(edge => edge.to === cardId && !edge.comfyInput && edge.role !== "set"))
-    derived.unshift({ id: "$ref", kind: "ref", x: -300, y: 0 });
+    derived.unshift({ id: "$ref", kind: "ref", x: left, y: 0 });
   const nodeIds = new Map(derived.map(node => [node.id, uid().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32)]));
   const inputNodes = derived.map(node => ({ ...node, id: nodeIds.get(node.id)! }));
-  const prompts = Object.entries(upgraded.cfg.inputRoles || {}).filter(([, role]) => role === "prompt").map(([key]) => key);
-  const inputNodeOf = Object.fromEntries(Object.entries(upgraded.cfg.inputRoles || {}).map(([key, role]) => [key,
-    nodeIds.get(role === "multimodal" ? "$ref" : prompts.indexOf(key) ? `$text${prompts.indexOf(key) + 1}` : "$text")!]));
+  const prompts = [...comfyPromptKeys(upgraded.cfg, metadata)];
+  const inputNodeOf = Object.fromEntries(Object.entries(upgraded.cfg.inputRoles || {}).map(([key, role]) => {
+    const index = prompts.indexOf(key);
+    let owner = nodeIds.get(role === "multimodal" ? "$ref" : index > 0 ? `$text${index + 1}` : "$text");
+    // 무효 역할도 전환 후보에서 보존해야 메타 복구 뒤 해제할 수 있다. 유효 Text 번호에는 끼우지 않는다.
+    if (role === "prompt" && index < 0) {
+      owner = uid().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+      inputNodes.push({ id: owner, kind: "text", x: left, y: (inputNodes.filter(node => node.kind === "text").length + 1) * COMFY_INPUT_NODE.gap });
+    }
+    return [key, owner!];
+  }));
   const cfg: SceneComfyCfg = { ...upgraded.cfg, inputBindingVersion: 3, inputNodes, inputNodeOf };
   if (cfg.insideLayout?.inputs) {
     cfg.insideLayout = { ...cfg.insideLayout };
     cfg.insideLayout.inputs = {};
   }
-  const nextEdges = upgraded.edges.map(edge => edge.to !== cardId || edge.role === "set" || edge.comfyInput === "$set" ? edge
-    : { ...edge, comfyInput: edge.comfyInput ? `$text|${inputNodeOf[edge.comfyInput]}` : `$ref|${nodeIds.get("$ref")}` });
+  const nextEdges = upgraded.edges.map(edge => {
+    if (edge.to !== cardId || edge.role === "set" || edge.comfyInput === "$set") return edge;
+    if (edge.comfyInput && (upgraded.cfg.inputRoles?.[edge.comfyInput] !== "prompt" || !inputNodeOf[edge.comfyInput]))
+      throw new Error("옛 입력 선의 목적이 Prompt 칸이 아닙니다 — 입력점을 확인하세요");
+    return { ...edge, comfyInput: edge.comfyInput ? `$text|${inputNodeOf[edge.comfyInput]}` : `$ref|${nodeIds.get("$ref")}` };
+  });
   const nextCards = cards.map(card => card.id === cardId ? { ...card, comfyCfg: cfg } : card);
   const baselineCards = cards.map(card => card.id === cardId ? { ...card, comfyCfg: upgraded.cfg } : card);
   const before = comfyMediaAssignment(cardId, baselineCards, upgraded.edges, genData);

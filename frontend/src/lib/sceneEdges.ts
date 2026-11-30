@@ -484,9 +484,20 @@ export const COMFY_SET_PLACEHOLDER = "$set";
 export const comfyBound = (cfg: SceneComfyCfg | undefined) => cfg?.inputBindingVersion !== undefined || cfg?.inputRoles !== undefined;
 export const comfyTextKeys = (cfg: SceneComfyCfg | undefined, metadata = comfyMetadataFor(cfg?.content)): ReadonlySet<string> => comfyRoleBindings(cfg)
   ? comfyPromptKeys(cfg, metadata) : comfyTextDriveKeys(cfg?.params, cfg?.content);
+
+/** 옛 글 칸의 순서는 params 기준이며 화면 파생과 명시 전환이 함께 사용한다. */
+export function comfyLegacyRoleConfig(cfg: SceneComfyCfg): SceneComfyCfg {
+  if (comfyRoleBindings(cfg)) return cfg;
+  const textKeys = comfyTextDriveKeys(cfg.params, cfg.content);
+  return { ...cfg, inputBindingVersion: 2, inputRoles: Object.fromEntries([
+    ...comfyMediaSlots(cfg).filter(slot => cfg.inputBindingVersion === undefined || cfg.paramExposed?.includes(slot.key)).map(slot => [slot.key, "multimodal" as const]),
+    ...[...textKeys].map(key => [key, "prompt" as const]),
+  ]), params: cfg.params?.map(param => textKeys.has(param.key) ? { ...param, inputType: "STRING" } : param) };
+}
 const comfyPortsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; exposed: string[] | undefined;
   params: SceneComfyCfg["params"]; version: SceneComfyCfg["inputBindingVersion"]; ports: ComfyInputPort[];
-  revision?: number; scope?: string; metadata?: ComfyMetadata; roles?: [string, unknown][]; values?: [string, unknown][]; cuts?: string }>();
+  revision?: number; scope?: string; metadata?: ComfyMetadata; roles?: [string, unknown][]; values?: [string, unknown][]; cuts?: string;
+  nodes?: string; owners?: [string, unknown][] }>();
 const sameComfyEntries = (entries: [string, unknown][], values: Record<string, unknown> = {}) =>
   entries.length === Object.keys(values ?? {}).length && entries.every(([key, value]) => ownEntry(values ?? {}, key) === value);
 type ComfyMultimodalCandidate = ComfyInputPort & { capacity: number; group?: true; fields?: string[]; cutFields?: string[] };
@@ -569,11 +580,18 @@ export function comfyVisibleExposed(card: SceneCard, cards: Map<string, SceneCar
 /** 카드의 노출 순서 안에서 파랑 → 보라. 숫자·선택 칸은 입력점이 아니다. */
 export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMetadataFor(cfg?.content)): ComfyInputPort[] {
   if (!cfg) return [];
+  const cached = comfyPortsCache.get(cfg);
+  const revision = comfyRoleBindings(cfg) ? comfyMetadataRevision() : undefined;
+  const scope = comfyRoleBindings(cfg) ? comfyMetadataScope() : undefined;
+  if (cached && cached.content === cfg.content && cached.exposed === cfg.paramExposed && cached.params === cfg.params && cached.version === cfg.inputBindingVersion
+    && cached.revision === revision && cached.scope === scope && (!comfyRoleBindings(cfg) || cached.metadata === metadata) && cached.cuts === JSON.stringify(cfg.cutLinks)
+    && (!comfyRoleBindings(cfg) || sameComfyEntries(cached.roles ?? [], cfg.inputRoles) && sameComfyEntries(cached.values ?? [], cfg.paramValues))
+    && (cfg.inputBindingVersion !== 3 || cached.nodes === JSON.stringify(cfg.inputNodes) && sameComfyEntries(cached.owners ?? [], cfg.inputNodeOf))) return cached.ports;
   if (cfg.inputBindingVersion === 3) {
     const error = comfyInputNodesError(cfg);
     if (error) return [];
     const slots = comfyMultimodalSlots(cfg, metadata), prompts = comfyPromptKeys(cfg, metadata);
-    return [...(["ref", "text"] as const).flatMap(kind => cfg.inputNodes!.filter(node => node.kind === kind).map((node, index) => {
+    const ports: ComfyInputPort[] = [...(["ref", "text"] as const).flatMap(kind => cfg.inputNodes!.filter(node => node.kind === kind).map((node, index) => {
       const keys = Object.keys(cfg.inputRoles!).filter(key => cfg.inputNodeOf![key] === node.id && cfg.inputRoles![key] === (kind === "ref" ? "multimodal" : "prompt"));
       const label = `${kind === "ref" ? "Ref" : "Text"} ${index + 1}`;
       const reason = !keys.length ? `안쪽 ${label} 에 이은 칸이 없습니다` : keys.some(key => kind === "ref" ? !slots.some(slot => slot.key === key) : !prompts.has(key))
@@ -581,13 +599,11 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMeta
       return { key: comfyInputNodeKey(node), lane: kind, type: kind === "ref" ? "auto" as const : "text" as const,
         label, title: `${label}${keys.length ? ` · ${keys[0]}${keys.length > 1 ? ` 외 ${keys.length - 1}` : ""}` : ""}`, enabled: !reason, reason };
     })), { key: COMFY_SET_PLACEHOLDER, lane: "set", type: "set", label: "SET", enabled: true }];
+    comfyPortsCache.set(cfg, { content: cfg.content, exposed: cfg.paramExposed, params: cfg.params, version: cfg.inputBindingVersion,
+      revision, scope, metadata, cuts: JSON.stringify(cfg.cutLinks), roles: Object.entries(cfg.inputRoles ?? {}), values: Object.entries(cfg.paramValues ?? {}),
+      nodes: JSON.stringify(cfg.inputNodes), owners: Object.entries(cfg.inputNodeOf ?? {}), ports });
+    return ports;
   }
-  const cached = comfyPortsCache.get(cfg);
-  const revision = cfg.inputBindingVersion === 2 ? comfyMetadataRevision() : undefined;
-  const scope = cfg.inputBindingVersion === 2 ? comfyMetadataScope() : undefined;
-  if (cached && cached.content === cfg.content && cached.exposed === cfg.paramExposed && cached.params === cfg.params && cached.version === cfg.inputBindingVersion
-    && cached.revision === revision && cached.scope === scope && (cfg.inputBindingVersion !== 2 || cached.metadata === metadata) && cached.cuts === JSON.stringify(cfg.cutLinks)
-    && (cfg.inputBindingVersion !== 2 || sameComfyEntries(cached.roles ?? [], cfg.inputRoles) && sameComfyEntries(cached.values ?? [], cfg.paramValues))) return cached.ports;
   if (cfg.inputBindingVersion === 2) {
     const slots = comfyMultimodalSlots(cfg, metadata);
     const invalidMedia = Object.entries(cfg.inputRoles ?? {}).some(([key, role]) => role === "multimodal" && !slots.some(slot => slot.key === key));

@@ -569,7 +569,7 @@ export function useSceneComfyExecution({
             name: card.comfyCfg.name,
             inputBindingVersion: card.comfyCfg.inputBindingVersion,
             inputNodes: structuredClone(card.comfyCfg.inputNodes), inputNodeOf: structuredClone(card.comfyCfg.inputNodeOf),
-        inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
+            inputRoles: card.comfyCfg.inputRoles ? { ...card.comfyCfg.inputRoles } : undefined,
             cutLinks: structuredClone(card.comfyCfg.cutLinks),
             content: card.comfyCfg.content,
             paramValues: { ...(card.comfyCfg.paramValues || {}) },

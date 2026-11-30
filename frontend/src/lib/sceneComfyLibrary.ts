@@ -114,7 +114,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       const connected = hasTextConnection(cardId, map, edgesRef.current, refParents);
       const linked = connected ? incomingTextOf(cardId, map, edgesRef.current) : "";
       const driven = comfyRoleBindings(cfg) ? driveTextParams(cardId, executedParamValues, cfg.params, cardsRef.current, edgesRef.current, refParents) : undefined;
-      if (driven) executedParamValues = driven;
+      if (driven && cfg?.inputBindingVersion === 3) executedParamValues = driven;
       promptText =
         driveKeys
           .map((key) => driven ? String(driven[key] ?? "") : connected ? linked : String(executedParamValues[key] ?? ""))

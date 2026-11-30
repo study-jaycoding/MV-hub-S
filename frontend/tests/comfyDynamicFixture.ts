@@ -1,6 +1,30 @@
 import { cacheComfyMetadata, invalidateComfyMetadata, type ComfyInputDefinition, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
 
+/** 두 Ref가 같은 종류의 칸을 가져야 종류별 배정 회귀를 가려낼 수 있다. */
+export function v3ImageRefsFixture() {
+  const content = JSON.stringify({
+    "1": { class_type: "LoadImage", inputs: { image: "first.png" } },
+    "2": { class_type: "LoadImage", inputs: { image: "second.png" } },
+    "3": { class_type: "CLIPTextEncode", inputs: { text: "file text" } },
+  });
+  const metadata: ComfyMetadata = {
+    LoadImage: { input_types: { image: "COMBO" }, outputs: [], api_node: false,
+      input_definitions: [{ field: "image", type: "COMBO", required: true, widget: true, forceInput: false, upload: true }] },
+    CLIPTextEncode: { input_types: { text: "STRING" }, outputs: [], api_node: false,
+      input_definitions: [{ field: "text", type: "STRING", required: true, widget: true, forceInput: false }] },
+  };
+  const card: SceneCard = { id: "c", kind: "comfy", x: 300, y: 0, comfyCfg: { content, inputBindingVersion: 3,
+    inputNodes: [{ id: "r1", kind: "ref", x: -300, y: 0 }, { id: "r2", kind: "ref", x: -300, y: 112 }, { id: "t1", kind: "text", x: -300, y: 224 }],
+    inputRoles: { "1|image": "multimodal", "2|image": "multimodal", "3|text": "prompt" },
+    inputNodeOf: { "1|image": "r1", "2|image": "r2", "3|text": "t1" },
+    params: [{ key: "3|text", label: "text", type: "text", inputType: "STRING" }], paramValues: {} } };
+  const ref: SceneCard = { id: "picture", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/ref2.png" }] };
+  const edges: SceneEdge[] = [{ id: "e", from: ref.id, to: card.id, comfyInput: "$ref|r2" }];
+  cacheComfyMetadata(content, metadata);
+  return { content, metadata, card, ref, cards: [card, ref], edges };
+}
+
 export function cutFixture() {
   const f = dynamicFixture(), raw = JSON.parse(f.content);
   raw["1"] = { class_type: "LoadImage", inputs: { image: "old.png" } };

@@ -1,4 +1,4 @@
-import { cutFixture, dynamicFixture } from "./comfyDynamicFixture";
+import { cutFixture, dynamicFixture, v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
 import { cacheComfyMetadata, invalidateComfyMetadata, publicComfyConfig, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
 // sceneComfyInputs 순수 이동 계약 — 세부 그래프 로직은 sceneEdges.test 가 커버, 여기선 경계·위임 계약만.
 import { describe, it, expect } from "vitest";
@@ -14,6 +14,27 @@ import {
 import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+
+it("B review 2a·2c 같은 종류의 Ref도 자기 칸에만 배정하고 선 없는 Text는 파일 값을 유지한다", () => {
+  const f = v3ImageRefsFixture();
+  const assigned = comfyMediaAssignment(f.card.id, f.cards, f.edges, {});
+  expect(assigned.media).toMatchObject([{ url: "/media/ref2.png", target: { node_id: "2", field: "image" } }]);
+  expect(assigned.rows.find(row => row.key === "1|image")).toMatchObject({ mode: "파일 그대로", item: undefined });
+  const prepared = prepareSceneComfyInputs(f.card.id, {}, f.cards, f.edges, {}, {});
+  expect(prepared.media).toEqual(assigned.media);
+  expect(prepared.drivenParamValues["3|text"]).toBe("file text");
+  expect(f.card.comfyCfg!.paramValues).toEqual({});
+});
+
+it("B review 2b 영상 Ref에 이은 그림은 남으며 다른 Ref의 그림 칸으로 새지 않는다", () => {
+  const f = v3Fixture();
+  const edges = [{ ...f.edges[0], comfyInput: "$ref|r2" }];
+  const assigned = comfyMediaAssignment(f.card.id, f.cards, edges, {});
+  expect(assigned.media).toEqual([]);
+  expect(assigned.extras).toHaveLength(f.ref.refs!.length);
+  expect(assigned.rows.filter(row => row.type === "image").every(row => row.mode === "파일 그대로" && !row.item)).toBe(true);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, f.cards, edges, {}, {})).toThrow(/Ref 2/);
+});
 
 it('H5 unconnected hidden public input is checked before stale roles, while manual replacement reaches ordinary validation', () => {
   const cfg = publicComfyConfig({ content: '{"1":{"class_type":"LoadImage","inputs":{"image":"private.png"}}}', inputBindingVersion: 2,

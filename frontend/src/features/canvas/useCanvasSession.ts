@@ -1,4 +1,4 @@
-import { comfyInputNodesError, comfyInputNodeKey, comfyContentKey, comfySavedLayout } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyContentKey, comfySavedLayout } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
@@ -195,7 +195,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         const value = node?.inputs.find(item => item.field === field);
         const media = !!node && comfyMediaInput(node, field);
         const param = edit.param?.key === edit.key ? edit.param : cfg.params?.find(item => item.key === edit.key);
-        // 해제는 메타 실패 뒤에도 가능. 새 미디어 역할은 배정과 같은 활성 목적 목록을 검사한다.
+        // Option 해제는 메타 없이 가능하지만 Ref/Text 해제도 v3 전환에 현재 노드 정보가 필요하다.
         if (edit.role === "multimodal") {
           if (!comfyMultimodalCandidates(cfg).some(slot => slot.key === edit.key)) return false;
         } else if (edit.role && (!value || value.link || (!comfyEditableValue(value.value) && !value.definition?.widget && value.definition?.type !== "STRING")
@@ -219,7 +219,8 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
             { sceneId: options.sceneId, cardsRef: options.cardsRef, input, history });
         }
         try {
-          const upgraded = edit.role === "option" || edit.optionOnly ? { cfg, edges: options.edgesRef.current, nodeIds: new Map<string, string>() }
+          const optionEdit = edit.role === "option" || edit.optionOnly || (edit.role === undefined && comfyRoleBindings(cfg) && !cleanComfyInputRoles(cfg.inputRoles)[edit.key]);
+          const upgraded = optionEdit ? { cfg, edges: options.edgesRef.current, nodeIds: new Map<string, string>() }
             : upgradeComfyInputNodes(card.id, options.cardsRef.current, options.edgesRef.current, generations());
           const damaged = comfyInputNodesError(upgraded.cfg); if (damaged) throw new Error(damaged);
           const roles = { ...cleanComfyInputRoles(upgraded.cfg.inputRoles) };

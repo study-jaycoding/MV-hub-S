@@ -29,6 +29,27 @@ import {
 } from "../src/lib/sceneEdges";
 import type { SceneCard, SceneEdge } from "../src/lib/scenes";
 
+it("B review 8 v3 입력점은 캐시하고 노드·소속·역할·메타 revision 변경 때 무효화한다", async () => {
+  const { comfyInputPorts } = await import("../src/lib/sceneEdges");
+  const { cacheComfyMetadata } = await import("../src/lib/comfyWorkflow");
+  const { v3ImageRefsFixture } = await import("./comfyDynamicFixture");
+  const f = v3ImageRefsFixture(), cfg = f.card.comfyCfg!;
+  let ports = comfyInputPorts(cfg);
+  expect(comfyInputPorts(cfg)).toBe(ports);
+  cfg.inputNodes!.push({ id: "r3", kind: "ref", x: -300, y: 336 });
+  let next = comfyInputPorts(cfg); expect(next).not.toBe(ports); expect(next.some(port => port.key === "$ref|r3")).toBe(true); ports = next;
+  cfg.inputNodes![0].x -= 10;
+  next = comfyInputPorts(cfg); expect(next).not.toBe(ports); expect(next).toEqual(ports); ports = next;
+  cfg.inputNodeOf!["1|image"] = "r2";
+  next = comfyInputPorts(cfg); expect(next).not.toBe(ports); expect(next[0].enabled).toBe(false); ports = next;
+  delete cfg.inputRoles!["2|image"];
+  next = comfyInputPorts(cfg); expect(next).not.toBe(ports); expect(next[1].title).toBe("Ref 2 · 1|image"); ports = next;
+  cacheComfyMetadata(f.content, f.metadata);
+  next = comfyInputPorts(cfg); expect(next).not.toBe(ports); expect(comfyInputPorts(cfg)).toBe(next);
+  cfg.inputNodes![0].id = "invalid|id";
+  expect(comfyInputPorts(cfg)).toEqual([]);
+});
+
 const gen = (id: string, over: Partial<SceneCard> = {}): SceneCard => ({
   id,
   kind: "generation",

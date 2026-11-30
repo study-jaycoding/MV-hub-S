@@ -12,6 +12,20 @@ import { saveCompletedComfyResults } from "../src/lib/useSceneComfyExecution";
 
 const config = { name: "executed workflow", content: "{}", params: [{ key: "1|text", label: "Prompt", type: "text" }], paramValues: { "1|text": "executed prompt" } };
 
+it("B review 3 v2 수동 저장 params는 수동값 그대로이고 prompt만 연결 글을 읽는다", async () => {
+  const { v3ImageRefsFixture } = await import("./comfyDynamicFixture");
+  const f = v3ImageRefsFixture(), state = context(), cfg = f.card.comfyCfg!;
+  cfg.inputBindingVersion = 2; delete cfg.inputNodes; delete cfg.inputNodeOf;
+  cfg.inputRoles = { "3|text": "prompt" }; cfg.paramValues = { "3|text": "manual" };
+  cfg.outputs = [{ kind: "image", url: "/executed.png" }];
+  state.cardsRef.current = [f.card, { id: "words", kind: "text", x: 0, y: 0, text: "linked" }];
+  state.edgesRef.current = [{ id: "text", from: "words", to: f.card.id, comfyInput: "3|text" }];
+  const save = vi.spyOn(comfyApi, "saveToLibrary").mockResolvedValue({ saved: [] });
+  await saveSceneComfyToLibrary(f.card.id, undefined, state);
+  expect(save.mock.calls[0][0]).toMatchObject({ prompt: "linked", params: { "3|text": "manual" } });
+  expect(cfg.paramValues).toEqual({ "3|text": "manual" });
+});
+
 it("2D manual saving derives metadata from the cut copy and does not mark a changed card", async () => {
   const { cutFixture } = await import("./comfyDynamicFixture");
   const { comfyRunContent } = await import("../src/lib/comfyWorkflow");

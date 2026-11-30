@@ -686,6 +686,59 @@ function openParams() {
   if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-gear")!);
 }
 const cfg = () => screen.current!.snapshot().cards.find((item) => item.id === "comfy")!.comfyCfg!;
+
+it("B review 1 v2 Option 클릭 켬·끔은 메타 실패 뒤에도 v2를 유지하고 Undo 한 번으로 복원한다", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, inputBindingVersion: 2, inputRoles: {}, paramExposed: [] } }] });
+  enter();
+  await act(async () => { parses[0].resolve(result("출력")); });
+  click(dot("1|seed"));
+  expect(cfg().paramExposed).toEqual(["1|seed"]);
+  const enabled = structuredClone(cfg());
+  key("u"); enter();
+  await act(async () => { parses.at(-1)!.reject(new Error("synthetic metadata failure")); });
+  saved.mockClear();
+  click(dot("1|seed"));
+  expect(cfg()).toMatchObject({ inputBindingVersion: 2, paramExposed: [], inputRoles: {} });
+  expect(cfg().inputNodes).toBeUndefined(); expect(cfg().inputNodeOf).toBeUndefined();
+  expect(saved).toHaveBeenCalledOnce();
+  key("z", { ctrlKey: true }); expect(cfg()).toEqual(enabled);
+});
+
+it("B review 5 무효 역할 해제는 현재 메타 안내를 보이고 노드 정보를 받으면 해제할 수 있다", async () => {
+  await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, inputBindingVersion: 2,
+    inputRoles: { "1|missing": "prompt" }, params: [{ key: "1|missing", label: "missing", type: "text", inputType: "STRING" }] } }] });
+  enter();
+  await act(async () => { parses[0].resolve({ ...result(""), node_metadata: {} }); });
+  saved.mockClear();
+  click(inside()!.querySelector<HTMLButtonElement>(".comfy-inside-invalid-role")!);
+  expect(inside()!.textContent).toContain("현재 노드 정보가 필요합니다");
+  expect(cfg().inputRoles).toEqual({ "1|missing": "prompt" }); expect(saved).not.toHaveBeenCalled();
+  key("u"); enter();
+  cacheEditingMetadata = true;
+  await act(async () => { parses.at(-1)!.resolve(result("복구")); });
+  click(inside()!.querySelector<HTMLButtonElement>(".comfy-inside-invalid-role")!);
+  expect(cfg().inputRoles).toEqual({}); expect(cfg().inputBindingVersion).toBe(3);
+  expect(saved).toHaveBeenCalledOnce();
+});
+
+it.each([1, 2])("B review 4·9·10 v%s Text 번호는 유효 Prompt 순서이며 각 칸의 $&를 보존한다", async version => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView");
+  const { comfyInputPorts } = await import("../src/lib/sceneEdges");
+  const content = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { "text$&": "a", "prompt$&": "b", seed: 1 } } });
+  const metadata: ComfyMetadata = { CLIPTextEncode: { input_types: { "text$&": "STRING", "prompt$&": "STRING", seed: "INT" }, outputs: [], api_node: false,
+    input_definitions: ["text$&", "prompt$&"].map(field => ({ field, type: "STRING", required: true, widget: true, forceInput: false })) } };
+  const params = ["1|prompt$&", "1|text$&"].map(key => ({ key, label: key, type: "text" as const, inputType: "STRING" }));
+  const config = { content, inputBindingVersion: version, params, paramExposed: ["1|text$&", "1|prompt$&"],
+    inputRoles: version === 2 ? { "1|seed": "prompt" as const, "1|prompt$&": "prompt" as const, "1|text$&": "prompt" as const } : undefined };
+  act(() => view.root.render(<ComfyInsideView sceneName="order" workflowName="order" {...config} metadata={metadata} candidates={[]}
+    flushRef={{ current: null }} onRole={vi.fn()} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const nodes = [...inside()!.querySelectorAll<HTMLElement>('[data-input-node="text"]')];
+  expect(nodes.map(node => node.querySelector(".comfy-inside-input-number")!.textContent)).toEqual(["1", "2"]);
+  expect(nodes.map(node => node.querySelector(".comfy-inside-input-target")!.textContent)).toEqual(["→ prompt$&", "→ text$&"]);
+  expect(nodes.map(node => node.querySelector<HTMLElement>(".comfy-inside-input-target")!.title)).toEqual(["prompt$&", "text$&"]);
+  if (version === 2) expect(comfyInputPorts(config, metadata).filter(port => port.lane === "text").map(port => port.title))
+    .toEqual(["Text 1 · 1|prompt$&", "Text 2 · 1|text$&"]);
+});
 function inputValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
   act(() => {
     const prototype = element.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype
