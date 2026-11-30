@@ -67,6 +67,21 @@ it("sec-export: nested exact secrets are marked on their parent while nested wir
   expect(result.inputsNeeded).toBe(1);
 });
 
+it("nested paths use the same 0545 notation and input count in Export and public copies", async () => {
+  const source = '{"7":{"class_type":"Node","inputs":{"settings":{"cache_path":"C:/PRIVATE_CACHE","directory":"/PRIVATE_DIR","rows":[{"my_api_key":"PRIVATE_ALIAS"}]}}}}';
+  const result = await secureExport(source), shared = publicComfyConfig({ content: source });
+  expect(result.raw["7"].inputs.settings).toEqual({ cache_path: "<redacted>", directory: "<redacted>", rows: [{ my_api_key: "<redacted>" }] });
+  expect(JSON.parse(shared.content!)["7"].inputs).toEqual(result.raw["7"].inputs);
+  expect(shared.comfyPublic).toEqual(result.cfg.comfyPublic);
+  expect(result.inputsNeeded).toBe(1);
+});
+
+it("Export still redacts sensitive dotted inputs before requiring dynamic classification", async () => {
+  const result = await secureExport('{"7":{"class_type":"Node","inputs":{"model.my_api_key":"PRIVATE_KEY","model.cache_path":"C:/PRIVATE_CACHE"}}}');
+  expect(result.raw["7"].inputs).toEqual({ "model.my_api_key": "", "model.cache_path": "" });
+  expect(result.inputsNeeded).toBe(2);
+});
+
 it("sec-export: already empty nested secrets add neither redaction marks nor refill notices", async () => {
   const result = await secureExport('{"1":{"class_type":"Node","inputs":{"settings":{"api_key":null,"token":"","openai_api_key":""}}}}');
   expect(result.inputsNeeded).toBe(0); expect(result.redacted).toBe(false); expect(result.cfg.comfyPublic).toBeUndefined();
@@ -83,8 +98,7 @@ it.each([false, true])("sec-export R1: restores empty nested values after public
   if (secret) expect(result.cfg.comfyPublic).toMatchObject({ rerun_blocked: true, redacted_slots: [{ node_id: "1", field: "settings", kind: "input" }] });
   else expect(result.cfg.comfyPublic).toBeUndefined();
   const shared = JSON.parse(publicComfyConfig({ content: source }).content!)["1"].inputs.settings;
-  expect(shared.api_key).toBe("<redacted>"); expect(shared.Token).toBe("<redacted>");
-  expect(shared.rows[0].password).toBe("<redacted>"); expect(shared.rows[0].client_secret).toBe("<redacted>");
+  expect(shared).toEqual(result.raw["1"].inputs.settings);
 });
 
 it("sec-export R2: shared exact secret names retain normalized matching and numeric redaction", async () => {

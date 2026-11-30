@@ -74,6 +74,7 @@ export async function settleIntents(refs: IntentRef[], pollMs = 5000, limitMs = 
 }
 
 const REASONS: Record<string, string> = {
+  comfy_public_republish_required: "공개 사본 가림 규칙이 바뀌었습니다 — 내용을 확인하고 다시 공유하세요",
   share_correction_deferred: "공유 보정 보류 — 최초 발행을 확인할 수 없어 공유는 그대로 두었습니다",
   composite_reverted: "최종 지정이 들어가지 않아 공유도 되돌렸습니다",
   composite_final_refused: "최종 지정이 들어가지 않았습니다(공유는 그대로)",

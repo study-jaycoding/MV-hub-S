@@ -8,9 +8,9 @@ import { ownEntry } from "./ownEntry";
 import { t } from "./i18n";
 import { HttpError } from "./http";
 import { cacheComfyMetadata, cleanComfyInsideLayout, cleanComfyPublic, comfyContentKey, comfyCutGraph,
-  comfyEditableValue, comfyFileValues, comfyInputNodesError, comfyInputNodeNamed, comfyMetadataFor, comfyMetadataScope, comfyPromptKeys, type ComfyMetadata, type ComfyInputDefinition,
+  comfyEditableValue, comfyFileValues, comfyInputNodesError, comfyInputNodeNamed, comfyMetadataFor, comfyMetadataScope, comfyPromptKeys,
   comfyRunContent, comfySavedLayout, editWorkflowNumbers, isComfyApiWorkflow, parseComfyWorkflow,
-  publicComfyConfig, stripComfyEnvelope, strippedComfyConfig, COMFY_SECRET_NAMES } from "./comfyWorkflow";
+  publicComfyConfig, stripComfyEnvelope, strippedComfyConfig } from "./comfyWorkflow";
 
 export { sameComfyWorkflow, strippedComfyConfig } from "./comfyWorkflow";
 
@@ -120,73 +120,6 @@ export function readComfyEnvelope(source: string, parsed: Pick<ComfyParseResult,
     .replace("{refs}", String(refs)) };
 }
 
-/** Export copies have a stricter boundary than public scene files. */
-function exportPublicComfyConfig(cfg: SceneComfyCfg, metadata: ComfyMetadata): SceneComfyCfg {
-  const graph = parseComfyWorkflow(cfg.content || ""), active = comfyCutGraph(cfg, metadata);
-  const links = new Set(graph.links.map(link => `${link.to}|${link.field}`));
-  const definitions = new Map<string, ComfyInputDefinition | undefined>(active.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input.definition] as const)));
-  const slots = new Set<string>();
-  const suspect = /apikey|token|secret|password|passwd|credential|authorization|cookie|privatekey|accesskey|bearer/;
-  const normalized = (field: string) => field.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const content = editWorkflowNumbers(cfg.content || "", (copy, numberValue) => {
-    const wire = (value: unknown) => Array.isArray(value) && value.length === 2
-      && ["string", "number"].includes(typeof numberValue(value[0]))
-      && graph.nodes.some(node => node.id === String(numberValue(value[0])))
-      && Number.isSafeInteger(numberValue(value[1])) && (numberValue(value[1]) as number) >= 0;
-    const scrub = (value: unknown, topKey: string): void => {
-      if (wire(value)) return;
-      if (Array.isArray(value)) value.forEach(item => scrub(item, topKey));
-      else if (plain(value)) for (const [key, item] of Object.entries(value)) {
-        if (item === null || item === "" || wire(item)) continue;
-        const name = normalized(key), actual = numberValue(item);
-        if (COMFY_SECRET_NAMES.has(name) || (suspect.test(name) && typeof actual !== "number" && typeof actual !== "boolean")) {
-          value[key] = "<redacted>"; slots.add(topKey);
-        } else scrub(item, topKey);
-      }
-    };
-    for (const [id, node] of Object.entries(copy)) {
-      for (const key of Object.keys(node)) if (!["class_type", "inputs", "_meta"].includes(key)) delete node[key];
-      const title = plain(node._meta) ? node._meta.title : undefined;
-      if (typeof numberValue(title) === "string") node._meta = { title }; else delete node._meta;
-      for (const [field, value] of Object.entries(node.inputs || {})) {
-        const key = `${id}|${field}`, actual = numberValue(value), name = normalized(field), def = definitions.get(key);
-        if (links.has(key) || value === null || value === "") continue;
-        const combo = typeof actual === "string" && def?.type === "COMBO" && def.choices?.includes(actual);
-        const secret = COMFY_SECRET_NAMES.has(name) || (suspect.test(name) && typeof actual !== "number" && typeof actual !== "boolean" && !combo);
-        const path = (/^(path|filepath|filename|directory)$/.test(name) || /(?:path|dir)$/.test(name))
-          && typeof actual === "string" && /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(actual);
-        if (secret || path) { node.inputs[field] = ""; slots.add(key); }
-        else scrub(value, key);
-      }
-    }
-  });
-  cacheComfyMetadata(content, metadata);
-  const result = publicComfyConfig({ ...cfg, content });
-  if (result.content && result.content !== content) {
-    const original = JSON.parse(content);
-    result.content = editWorkflowNumbers(result.content, copy => {
-      const restoreEmpty = (value: unknown, before: unknown): void => {
-        if (Array.isArray(value) && Array.isArray(before)) value.forEach((item, index) => restoreEmpty(item, before[index]));
-        else if (plain(value) && plain(before)) for (const [key, item] of Object.entries(before)) {
-          if ((item === null || item === "") && COMFY_SECRET_NAMES.has(normalized(key)) && value[key] === "<redacted>") value[key] = item;
-          else restoreEmpty(value[key], item);
-        }
-      };
-      for (const [id, node] of Object.entries(copy)) restoreEmpty(node.inputs, original[id]?.inputs);
-    });
-  }
-  // 빈 중첩 키의 기존 정리만으로 보충 안내를 만들지 않는다.
-  if (!cfg.comfyPublic && result.comfyPublic?.redacted_slots.length === 0 && !result.comfyPublic.reason) delete result.comfyPublic;
-  const merged = new Map(result.comfyPublic?.redacted_slots.map(slot => [`${slot.node_id}|${slot.field}|${slot.kind}`, slot]) ?? []);
-  for (const key of slots) {
-    const [node_id, field] = key.split("|");
-    merged.set(`${key}|input`, { node_id, field, kind: "input" });
-  }
-  if (slots.size) result.comfyPublic = { v: 1, redacted: true, rerun_blocked: true,
-    redacted_slots: [...merged.values()].sort((a, b) => `${a.node_id}|${a.field}|${a.kind}`.localeCompare(`${b.node_id}|${b.field}|${b.kind}`)) };
-  return result;
-}
-
 export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], edges: SceneEdge[], genData: Record<string, Generation>,
   refParents: Record<string, string[]>, isCurrent: () => boolean = () => true) {
   const scope = comfyMetadataScope();
@@ -211,7 +144,7 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   let content = stripComfyEnvelope(comfyRunContent(cfg));
   const response = await comfyApi.export(content, drivenParamValues, bound);
   if (!isCurrent() || scope !== comfyMetadataScope()) throw new DOMException("저장 대상이 변경되었습니다", "AbortError");
-  const publicCfg = exportPublicComfyConfig({ ...cfg, content: response.content, cutLinks: undefined, paramValues: {}, params: cfg.params }, response.node_metadata);
+  const publicCfg = publicComfyConfig({ ...cfg, content: response.content, cutLinks: undefined, paramValues: {}, params: cfg.params }, response.node_metadata);
   content = stripComfyEnvelope(publicCfg.content || "");
   if (!isComfyApiWorkflow(content)) throw new Error("파일 입력을 확인하지 못했습니다 — ComfyUI 연결을 확인하고 다시 저장하세요");
   const graph = comfyCutGraph({ ...cfg, content, paramValues: {}, cutLinks: undefined }, response.node_metadata);

@@ -45,6 +45,20 @@ it("non_comfy_scene_exports_v1", () => {
   for (const raw of [null, [], {}, { cards: null }, { cards: [null] }, { cards: [1] }]) expect(sceneExportVersion(raw)).toBe(2);
 });
 
+it("public scene export scrubs each Comfy copy while private keeps preserve all originals", () => {
+  const content = JSON.stringify({ "7": { class_type: "Node", inputs: { my_api_key: "PRIVATE_BODY", settings: { cache_path: "C:/PRIVATE_CACHE" } },
+    _meta: { title: "Kept", account_email: "PRIVATE_EMAIL" }, extra: "PRIVATE_EXTRA" } });
+  const scene: Scene = { id: "s", name: "S", created_at: 1, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, paramValues: { "7|x-auth-token": "PRIVATE_FLAT" }, params: [{ key: "7|tokenizer", label: "Tokenizer", type: "text", choices: ["PRIVATE_CHOICE"] }] } }] };
+  const before = structuredClone(scene), exported = exportSceneText(scene);
+  expect(exported).not.toContain("PRIVATE");
+  const cfg = parseSceneImport(exported).cards[0].comfyCfg!;
+  expect(cfg.comfyPublic?.rerun_blocked).toBe(true);
+  expect(cfg.comfyPublic?.redacted_slots).toHaveLength(3);
+  expect(parseSceneImport(exportSceneKeepText(scene, "Keep")).cards[0].comfyCfg).toMatchObject(scene.cards[0].comfyCfg!);
+  expect(scene).toEqual(before);
+});
+
 it("accepts_only_versions_1_and_2", () => {
   const file = { format: SCENE_EXPORT_FORMAT, scene: { name: "S", cards: [], edges: [] } };
   for (const version of [1, 2]) expect(parseSceneImport(JSON.stringify({ ...file, version })).cards).toEqual([]);

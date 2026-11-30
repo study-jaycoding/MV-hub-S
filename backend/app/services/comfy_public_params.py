@@ -86,6 +86,19 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
         evidence = []
     media_slots = set()
     secret = lambda field: re.sub(r"[^a-z0-9]", "", field.lower()) in _SECRETS
+
+    def sensitive(field, value):
+        name = re.sub(r"[^a-z0-9]", "", field.lower())
+        return (secret(field) or (re.search(r"apikey|token|secret|password|passwd|credential|authorization|cookie|privatekey|accesskey|bearer", name)
+                and type(value) not in (int, float, bool))
+                or ((name in {"path", "filepath", "filename", "directory"} or name.endswith(("path", "dir")))
+                    and isinstance(value, str) and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|/)", value)))
+
+    def wire(value):
+        return (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
+                and type(value[0]) in (str, int) and str(value[0]) in workflow
+                and type(value[1]) is int and value[1] >= 0)
+
     secret_slots = set()
     if isinstance(workflow, dict) and not unparsed:
         for node_id, node in workflow.items():
@@ -119,30 +132,65 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
     values += [(key.split("|", 1)[0], key.split("|", 1)[1], value) for key, value in result.items() if "|" in key]
     # 점 경로는 동적 입력이다. 분류 증거가 없는 값은 파일이 아니라고 추측하지 않는다.
     unparsed |= any("." in field and value != "" and type(value) not in (int, float, bool)
+                    and not sensitive(field, value)
                     and not (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
                              and isinstance(value[0], (str, int)) and str(value[0]) in workflow
                              and type(value[1]) is int and value[1] >= 0)
                     and (node_id, field) not in classified_slots for node_id, field, value in values)
+
+    def scrub(value, on_redact):
+        if wire(value):
+            return value
+        if isinstance(value, list):
+            return [scrub(item, on_redact) for item in value]
+        if isinstance(value, dict):
+            output = {}
+            for key, item in value.items():
+                if item is not None and item != "" and not wire(item) and sensitive(str(key), item):
+                    output[key] = "<redacted>"
+                    on_redact()
+                else:
+                    output[key] = scrub(item, on_redact)
+            return output
+        return value
+
     if unparsed:
         result = {key: value for key, value in result.items() if not key.startswith("comfy_") and "|" not in key}
+        if isinstance(result.get("params"), list):
+            result["params"] = []
         changed = True
     else:
-        for node_id, field in sorted(media_slots | secret_slots):
-            inputs = workflow.get(node_id, {}).get("inputs", {}) if isinstance(workflow, dict) else {}
-            for mapping, key in ((inputs, field), (result, f"{node_id}|{field}")):
-                value = mapping.get(key)
-                # Wires and structured values describe binding, not a file location.
-                wire = (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
-                        and isinstance(value[0], (str, int)) and str(value[0]) in workflow
-                        and type(value[1]) is int and value[1] >= 0)
-                if value not in (None, "") and not wire and ((node_id, field) in secret_slots or not isinstance(value, (list, dict))):
-                    mapping[key] = ""
-                    slots.add((node_id, field, "input"))
-                    changed = True
+        def redact(node_id, field, value):
+            def mark():
+                nonlocal changed
+                slots.add((node_id, field, "input"))
+                changed = True
+            if value is None or value == "" or wire(value):
+                return value
+            if sensitive(field, value) or ((node_id, field) in media_slots and not isinstance(value, (list, dict))):
+                mark()
+                return ""
+            return scrub(value, mark)
+
+        if isinstance(workflow, dict):
+            for node_id, node in workflow.items():
+                for key in list(node):
+                    if key not in {"class_type", "inputs", "_meta"}:
+                        del node[key]
+                title = node.get("_meta", {}).get("title") if isinstance(node.get("_meta"), dict) else None
+                if isinstance(title, str):
+                    node["_meta"] = {"title": title}
+                else:
+                    node.pop("_meta", None)
+                node["inputs"] = {field: redact(str(node_id), field, value) for field, value in node["inputs"].items()}
+        for key, value in list(result.items()):
+            if "|" in key:
+                node_id, field = key.split("|", 1)
+                result[key] = redact(node_id, field, value)
         if "comfy_workflow" in result:
             result["comfy_workflow"] = workflow
 
-    def clean(value, *, location=False, node_id=None, inputs=False):
+    def clean(value, *, location=False, root=False):
         nonlocal changed
         if isinstance(value, dict):
             output = {}
@@ -150,16 +198,33 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                 if location and key in _LOCATIONS:
                     changed |= bool(item)
                     continue
-                wire = (isinstance(item, list) and len(item) == 2 and isinstance(workflow, dict)
-                        and isinstance(item[0], (str, int)) and str(item[0]) in workflow
-                        and type(item[1]) is int and item[1] >= 0)
-                if not wire and secret(str(key).split("|", 1)[-1]) and not inputs and "|" not in str(key):
+                if root and (key == "comfy_workflow" or "|" in str(key)):
+                    output[key] = item  # Inputs were scrubbed with their top-level slot above.
+                elif item is not None and item != "" and not wire(item) and sensitive(str(key), item):
                     changed |= item != "<redacted>"
                     output[key] = "<redacted>"
-                elif key == "comfy_workflow" and isinstance(item, dict):
-                    output[key] = {node_id: clean(node, node_id=node_id) for node_id, node in item.items()}
-                elif key == "inputs" and node_id is not None:
-                    output[key] = clean(item, inputs=True)
+                elif key == "params" and isinstance(item, list):
+                    output[key] = []
+                    for row in item:
+                        if isinstance(row, dict) and isinstance(row.get("key"), str) and "|" in row["key"]:
+                            field = row["key"].split("|", 1)[-1]
+                            if (secret(field) or tuple(row["key"].split("|", 1)) in media_slots
+                                    or (*row["key"].split("|", 1), "input") in slots
+                                    or any(sensitive(field, choice) for choice in row.get("choices") or [])):
+                                continue
+                            nested_redaction = False
+
+                            def mark_description():
+                                nonlocal nested_redaction
+                                nested_redaction = True
+
+                            scrub(row.get("choices"), mark_description)
+                            if nested_redaction:
+                                continue
+                            output[key].append({name: val if name == "key" else clean({name: val})[name]
+                                                for name, val in row.items()})
+                        else:
+                            output[key].append(clean(row))
                 else:
                     output[key] = clean(item, location=location or key == "comfy_input_provenance")
             return output
@@ -167,7 +232,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
             return [clean(item, location=location) for item in value]
         return value
 
-    result = clean(result)
+    result = clean(result, root=True)
     if string_workflow and not unparsed:
         result["comfy_workflow"] = (params["comfy_workflow"] if result["comfy_workflow"] == original_workflow
                                     else json.dumps(result["comfy_workflow"], ensure_ascii=False))

@@ -1633,6 +1633,7 @@ const EN: Record<string, string> = {
     "Slow requests checked: applied {confirmed} · failed {failed} · unconfirmed {unknown}",
   "확인하지 못한 것은 카드 상태를 보세요.": "For unconfirmed items, check the card state.",
   "최종 지정이 들어가지 않아 공유도 되돌렸습니다": "Final selection did not go through, so sharing was undone too",
+  "공개 사본 가림 규칙이 바뀌었습니다 — 내용을 확인하고 다시 공유하세요": "Public copy redaction rules have changed — review the content and share it again",
   "공유 보정 보류 — 최초 발행을 확인할 수 없어 공유는 그대로 두었습니다": "Share correction deferred — the original publish could not be verified, so sharing was left unchanged",
   "최종 지정이 들어가지 않았습니다(공유는 그대로)": "Final selection did not go through (still shared)",
   "그사이 계정이 바뀌어 확인하지 못했습니다": "The account changed meanwhile, so it could not be confirmed",

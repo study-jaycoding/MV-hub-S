@@ -1,0 +1,1379 @@
+[
+  {
+    "id": "partial-workflow",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "my_api_key": "PRIVATE_KEY",
+          "x-auth-token": "PRIVATE_TOKEN",
+          "client_secret": "PRIVATE_SECRET",
+          "private_key": "PRIVATE_PRIVATEKEY",
+          "access_key": "PRIVATE_ACCESS",
+          "passwd": "PRIVATE_PASS",
+          "bearer": "PRIVATE_BEARER",
+          "credential_file": [
+            "PRIVATE_LIST"
+          ]
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "my_api_key": "",
+            "x-auth-token": "",
+            "client_secret": "",
+            "private_key": "",
+            "access_key": "",
+            "passwd": "",
+            "bearer": "",
+            "credential_file": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "access_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "bearer",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "client_secret",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "credential_file",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "my_api_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "passwd",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "private_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "x-auth-token",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "partial-flat",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|my_api_key": "PRIVATE_KEY",
+      "7|x-auth-token": "PRIVATE_TOKEN",
+      "7|client_secret": "PRIVATE_SECRET",
+      "7|private_key": "PRIVATE_PRIVATEKEY",
+      "7|access_key": "PRIVATE_ACCESS",
+      "7|passwd": "PRIVATE_PASS",
+      "7|bearer": "PRIVATE_BEARER",
+      "7|credential_file": [
+        "PRIVATE_LIST"
+      ]
+    },
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|my_api_key": "",
+        "7|x-auth-token": "",
+        "7|client_secret": "",
+        "7|private_key": "",
+        "7|access_key": "",
+        "7|passwd": "",
+        "7|bearer": "",
+        "7|credential_file": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "access_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "bearer",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "client_secret",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "credential_file",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "my_api_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "passwd",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "private_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "x-auth-token",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "partial-descriptions",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|my_api_key",
+        "label": "my_api_key",
+        "type": "text",
+        "choices": [
+          "PRIVATE_KEY"
+        ]
+      },
+      {
+        "key": "7|x-auth-token",
+        "label": "x-auth-token",
+        "type": "text",
+        "choices": [
+          "PRIVATE_TOKEN"
+        ]
+      },
+      {
+        "key": "7|client_secret",
+        "label": "client_secret",
+        "type": "text",
+        "choices": [
+          "PRIVATE_SECRET"
+        ]
+      },
+      {
+        "key": "7|private_key",
+        "label": "private_key",
+        "type": "text",
+        "choices": [
+          "PRIVATE_PRIVATEKEY"
+        ]
+      },
+      {
+        "key": "7|access_key",
+        "label": "access_key",
+        "type": "text",
+        "choices": [
+          "PRIVATE_ACCESS"
+        ]
+      },
+      {
+        "key": "7|passwd",
+        "label": "passwd",
+        "type": "text",
+        "choices": [
+          "PRIVATE_PASS"
+        ]
+      },
+      {
+        "key": "7|bearer",
+        "label": "bearer",
+        "type": "text",
+        "choices": [
+          "PRIVATE_BEARER"
+        ]
+      },
+      {
+        "key": "7|credential_file",
+        "label": "credential_file",
+        "type": "text",
+        "choices": [
+          "PRIVATE_LIST"
+        ]
+      }
+    ],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "paths-workflow",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "model_path": "C:\\private\\model",
+          "file_path": "\\\\host\\private\\file",
+          "directory": "/private/dir",
+          "image_dir": "/private/images",
+          "filename": "/private/file"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "model_path": "",
+            "file_path": "",
+            "directory": "",
+            "image_dir": "",
+            "filename": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "directory",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "file_path",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "filename",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "image_dir",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "model_path",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "paths-flat",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|model_path": "C:\\private\\model",
+      "7|file_path": "\\\\host\\private\\file",
+      "7|directory": "/private/dir",
+      "7|image_dir": "/private/images",
+      "7|filename": "/private/file"
+    },
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|model_path": "",
+        "7|file_path": "",
+        "7|directory": "",
+        "7|image_dir": "",
+        "7|filename": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "directory",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "file_path",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "filename",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "image_dir",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "model_path",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "paths-descriptions",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|model_path",
+        "label": "model_path",
+        "type": "text",
+        "choices": [
+          "C:\\private\\model"
+        ]
+      },
+      {
+        "key": "7|file_path",
+        "label": "file_path",
+        "type": "text",
+        "choices": [
+          "\\\\host\\private\\file"
+        ]
+      },
+      {
+        "key": "7|directory",
+        "label": "directory",
+        "type": "text",
+        "choices": [
+          "/private/dir"
+        ]
+      },
+      {
+        "key": "7|image_dir",
+        "label": "image_dir",
+        "type": "text",
+        "choices": [
+          "/private/images"
+        ]
+      },
+      {
+        "key": "7|filename",
+        "label": "filename",
+        "type": "text",
+        "choices": [
+          "/private/file"
+        ]
+      }
+    ],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "nested-0545-notation",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "settings": {
+            "api_key": 5,
+            "my_api_key": "NESTED_ALIAS",
+            "rows": [
+              {
+                "token": true,
+                "cache_path": "/private/cache",
+                "directory": "\\\\host\\dir"
+              }
+            ],
+            "password": null,
+            "auth_token": "",
+            "max_tokens": 512,
+            "token_enabled": false
+          }
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "settings": {
+              "api_key": "<redacted>",
+              "my_api_key": "<redacted>",
+              "rows": [
+                {
+                  "token": "<redacted>",
+                  "cache_path": "<redacted>",
+                  "directory": "<redacted>"
+                }
+              ],
+              "password": null,
+              "auth_token": "",
+              "max_tokens": 512,
+              "token_enabled": false
+            }
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "settings",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "nested-flat-0545-notation",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|settings": {
+        "api_key": 5,
+        "my_api_key": "NESTED_ALIAS",
+        "rows": [
+          {
+            "token": true,
+            "cache_path": "/private/cache",
+            "directory": "\\\\host\\dir"
+          }
+        ],
+        "password": null,
+        "auth_token": "",
+        "max_tokens": 512,
+        "token_enabled": false
+      }
+    },
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|settings": {
+          "api_key": "<redacted>",
+          "my_api_key": "<redacted>",
+          "rows": [
+            {
+              "token": "<redacted>",
+              "cache_path": "<redacted>",
+              "directory": "<redacted>"
+            }
+          ],
+          "password": null,
+          "auth_token": "",
+          "max_tokens": 512,
+          "token_enabled": false
+        }
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "settings",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "combo-false-positive-token_normalization",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "token_normalization": "length"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|token_normalization",
+        "label": "token_normalization",
+        "type": "text",
+        "choices": [
+          "length"
+        ]
+      }
+    ],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "token_normalization": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "token_normalization",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "combo-false-positive-tokenizer",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "tokenizer": "length"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|tokenizer",
+        "label": "tokenizer",
+        "type": "text",
+        "choices": [
+          "length"
+        ]
+      }
+    ],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "tokenizer": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "tokenizer",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "preserve-empty-numeric-path-limits-and-free-text",
+    "workflow": "{\"7\": {\"class_type\": \"Node\", \"inputs\": {\"api_key\": null, \"token\": \"\", \"max_tokens\": 18446744073709551615, \"token_enabled\": false, \"filename_prefix\": \"ComfyUI\", \"relative_path\": \"models/file\", \"working_dir\": \"left\", \"other_path\": \"~/private\", \"model_path\": \"file:///private\", \"prompt\": \"https://example.test/?token=kept\", \"settings\": {\"api_key\": null, \"token\": \"\", \"max_tokens\": 512}}}}",
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": "{\"7\": {\"class_type\": \"Node\", \"inputs\": {\"api_key\": null, \"token\": \"\", \"max_tokens\": 18446744073709551615, \"token_enabled\": false, \"filename_prefix\": \"ComfyUI\", \"relative_path\": \"models/file\", \"working_dir\": \"left\", \"other_path\": \"~/private\", \"model_path\": \"file:///private\", \"prompt\": \"https://example.test/?token=kept\", \"settings\": {\"api_key\": null, \"token\": \"\", \"max_tokens\": 512}}}}",
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": "18446744073709551615"
+  },
+  {
+    "id": "exact-match-precedes-numeric-exemption",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "api_key": 5,
+          "token": false,
+          "my_api_key": 9
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "api_key": "",
+            "token": "",
+            "my_api_key": 9
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "api_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "token",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "wires-before-names-workflow",
+    "workflow": {
+      "1": {
+        "class_type": "Source",
+        "inputs": {}
+      },
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "api_key": [
+            "1",
+            0
+          ],
+          "settings": {
+            "token": [
+              1,
+              0
+            ],
+            "my_api_key": [
+              "1",
+              0
+            ],
+            "cache_path": [
+              "1",
+              0
+            ]
+          }
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "1": {
+          "class_type": "Source",
+          "inputs": {}
+        },
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "api_key": [
+              "1",
+              0
+            ],
+            "settings": {
+              "token": [
+                1,
+                0
+              ],
+              "my_api_key": [
+                "1",
+                0
+              ],
+              "cache_path": [
+                "1",
+                0
+              ]
+            }
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "wires-before-names-flat",
+    "workflow": {
+      "1": {
+        "class_type": "Source",
+        "inputs": {}
+      },
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|api_key": [
+        "1",
+        0
+      ],
+      "7|settings": {
+        "token": [
+          1,
+          0
+        ]
+      }
+    },
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "1": {
+          "class_type": "Source",
+          "inputs": {}
+        },
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|api_key": [
+          "1",
+          0
+        ],
+        "7|settings": {
+          "token": [
+            1,
+            0
+          ]
+        }
+      },
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "node-allowlist-VISIBLE_TITLE",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "prompt": "keep"
+        },
+        "_meta": {
+          "title": "VISIBLE_TITLE",
+          "comfy_api_key": "PRIVATE_META",
+          "account_email": "PRIVATE_MAIL"
+        },
+        "extra": "PRIVATE_EXTRA"
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "prompt": "keep"
+          },
+          "_meta": {
+            "title": "VISIBLE_TITLE"
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "node-allowlist-42",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "prompt": "keep"
+        },
+        "_meta": {
+          "title": 42,
+          "comfy_api_key": "PRIVATE_META",
+          "account_email": "PRIVATE_MAIL"
+        },
+        "extra": "PRIVATE_EXTRA"
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "prompt": "keep"
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "node-allowlist-None",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "prompt": "keep"
+        },
+        "_meta": {
+          "title": null,
+          "comfy_api_key": "PRIVATE_META",
+          "account_email": "PRIVATE_MAIL"
+        },
+        "extra": "PRIVATE_EXTRA"
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "prompt": "keep"
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    },
+    "integer": null
+  },
+  {
+    "id": "marker-is-not-trust",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "my_api_key": "NEW_PRIVATE"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": false,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "old",
+          "kind": "provenance"
+        }
+      ]
+    },
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "my_api_key": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "my_api_key",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "old",
+            "kind": "provenance"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "previous-block-and-deduplicate",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "api_key": "PRIVATE"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": {
+      "v": 1,
+      "redacted": true,
+      "rerun_blocked": true,
+      "redacted_slots": [
+        {
+          "node_id": "7",
+          "field": "api_key",
+          "kind": "input"
+        }
+      ]
+    },
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "api_key": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "api_key",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "unparsed-19",
+    "workflow": "broken {",
+    "flat": {
+      "7|my_api_key": "PRIVATE"
+    },
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": null,
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [],
+        "reason": "unparsed"
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "unparsed-20",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "model.unverified": "PRIVATE_DYNAMIC"
+        }
+      }
+    },
+    "flat": {
+      "7|my_api_key": "PRIVATE"
+    },
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": null,
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [],
+        "reason": "unparsed"
+      }
+    },
+    "integer": null
+  },
+  {
+    "id": "big-integer-raw-json",
+    "workflow": " {\"7\":{\"class_type\":\"Node\",\"inputs\":{\"seed\":18446744073709551615,\"max_tokens\":18446744073709551615,\"my_api_key\":\"PRIVATE\"}}}",
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "expected": {
+      "workflow": "{\"7\": {\"class_type\": \"Node\", \"inputs\": {\"seed\": 18446744073709551615, \"max_tokens\": 18446744073709551615, \"my_api_key\": \"\"}}}",
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "my_api_key",
+            "kind": "input"
+          }
+        ]
+      }
+    },
+    "integer": "18446744073709551615"
+  },
+  {
+    "id": "nested-description-copy",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|settings",
+        "label": "Settings",
+        "type": "text",
+        "choices": [
+          {
+            "my_api_key": "PRIVATE_CHOICE",
+            "cache_path": "/PRIVATE_CACHE"
+          }
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    }
+  },
+  {
+    "id": "safe-description-copy",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "max_tokens": 512
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|max_tokens",
+        "label": "Count",
+        "type": "number",
+        "choices": [
+          256,
+          512
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "max_tokens": 512
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [
+        {
+          "key": "7|max_tokens",
+          "label": "Count",
+          "type": "number",
+          "choices": [
+            256,
+            512
+          ]
+        }
+      ],
+      "marker": null
+    }
+  },
+  {
+    "id": "unparsed-discards-description-copies",
+    "workflow": "broken {",
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|settings",
+        "label": "Settings",
+        "type": "text",
+        "choices": [
+          {
+            "my_api_key": "PRIVATE_CHOICE"
+          }
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": null,
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [],
+        "reason": "unparsed"
+      }
+    }
+  },
+  {
+    "id": "sensitive-dotted-workflow",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "model.my_api_key": "PRIVATE_KEY",
+          "model.cache_path": "C:/PRIVATE_CACHE"
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "model.my_api_key": "",
+            "model.cache_path": ""
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "model.cache_path",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "model.my_api_key",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "sensitive-dotted-flat",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|model.my_api_key": "PRIVATE_KEY",
+      "7|model.cache_path": "C:/PRIVATE_CACHE"
+    },
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|model.my_api_key": "",
+        "7|model.cache_path": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "model.cache_path",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "model.my_api_key",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  }
+]

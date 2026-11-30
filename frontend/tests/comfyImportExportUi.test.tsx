@@ -142,7 +142,7 @@ it("io-ui: card menu exports through filename dialog without writing scene", asy
 it.each([false, true])("sec-export: download notice uses the unique input slot count, metadata-only stays ordinary (%s)", async secret => {
   const changed = await board(), before = changed.mock.calls.length;
   const source = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "file",
-    ...(secret ? { openai_api_key: "UI_SECRET", settings: { auth_token: "NESTED_UI_SECRET" } } : {}) },
+    ...(secret ? { openai_api_key: "UI_SECRET", settings: { auth_token: "NESTED_UI_SECRET", cache_path: "C:/UI_SECRET/cache" } } : {}) },
     _meta: { account_email: "UI_PRIVATE_MAIL", local_path: "UI_PRIVATE_PATH" }, extra: "UI_PRIVATE_EXTRA" } });
   vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: metadata });
   const save = vi.spyOn(download, "downloadText").mockImplementation(() => {}), notice = vi.spyOn(flash, "flashMsg");

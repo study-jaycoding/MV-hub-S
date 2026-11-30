@@ -116,7 +116,28 @@ def test_blocked_legacy_watch_preserves_expiry_known_results_and_claim(isolated_
         assert result == saved["status"] == "rejected"
         assert saved["last_error_code"] == "comfy_public_republish_required"
     assert saved["remote_command_json"] == frozen
+    assert share_commands.request_hash(json.loads(saved["remote_command_json"])) == share_commands.request_hash(json.loads(frozen))
+    if result == "rejected":
+        assert repo.share_intent_outcome(ref["intent_id"], ref["intent_seq"]) == {
+            "state": "failed", "reason": "comfy_public_republish_required"}
     assert replay.call_count == (0 if case == "lost_before" else 1)
+
+
+@pytest.mark.parametrize("status,observed,composite,expected", [
+    ("prepared", False, False, {"state": "pending"}),
+    ("rejected", False, False, {"state": "failed", "reason": "comfy_public_republish_required"}),
+    ("rejected", True, False, {"state": "confirmed"}),
+    ("rejected", False, True, {"state": "failed", "reason": "composite_reverted"}),
+])
+def test_republish_outcome_keeps_observed_success_and_composite_precedence(isolated_content_db, status, observed, composite, expected):
+    gid = _seed_generation("republish-local", "republish-job")
+    ref = repo.prepare_share_state_intent("http://share.example.test", job_anchor="republish-job", local_id=gid,
+        operation_kind="composite_finalize" if composite else "publish", desired_shared=True,
+        desired_final=composite, base_shared=False, base_final=False)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE share_state_intent SET status=?, last_error_code=?, observed_state_json=? WHERE intent_id=?",
+                     (status, "comfy_public_republish_required", json.dumps({"shared": observed, "is_final": False}), ref["intent_id"]))
+    assert repo.share_intent_outcome(ref["intent_id"], ref["intent_seq"]) == expected
 
 
 def test_scheme_login_keeps_target_account_pending_intent(account_hub, monkeypatch):
