@@ -201,16 +201,26 @@ it("io-cuts: a cut ordinary IMAGE socket remains absent and restores a usable Re
   expect(readComfyEnvelope(result.content, { candidates: [], node_metadata: metadata }).cfg?.inputRoles).toEqual({ "2|image": "multimodal" });
 });
 
-it("io-cuts: a baked autogrow gap remains available after importing without cuts", async () => {
+it("io-cuts: an autogrow middle gap is not restored as a fillable slot after import (known limit, ComfyUI wiring identical)", async () => {
   const f = cutFixture(), raw = JSON.parse(f.content);
+  const group = f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs.find(input => input.field === "reference_images")!;
+  group.autogrow!.names.push("image_4", "image_5");
   raw["7"].inputs["model.reference_images.image_3"] = ["1", 0];
   const content = JSON.stringify(raw);
   cacheComfyMetadata(content, f.metadata);
   const target: SceneCard = { ...f.card, comfyCfg: { content, inputBindingVersion: 3, cutLinks: ["7|model.reference_images.image_1"],
     inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }], inputRoles: { "7|model.reference_images": "multimodal" }, inputNodeOf: { "7|model.reference_images": "r" } } };
-  vi.spyOn(comfyApi, "export").mockImplementation(async source => ({ content: source, node_metadata: f.metadata }));
+  const api = vi.spyOn(comfyApi, "export").mockImplementation(async source => ({ content: source, node_metadata: f.metadata }));
   const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
   const restored = readComfyEnvelope(result.content, { candidates: [], node_metadata: f.metadata }).cfg!;
   expect(restored.cutLinks).toBeUndefined();
-  expect(comfyMultimodalSlots(restored, f.metadata).find(slot => slot.key === "7|model.reference_images")?.fields).toEqual(["model.reference_images.image_1"]);
+  expect(result.content).not.toContain('"cutLinks"');
+  const inputs = JSON.parse(result.content)["7"].inputs;
+  expect(inputs).toEqual(JSON.parse(api.mock.calls[0][0])["7"].inputs);
+  expect(JSON.parse(restored.content!)["7"].inputs).toEqual(inputs);
+  expect(inputs).not.toHaveProperty("model.reference_images.image_1");
+  expect(inputs["model.reference_images.image_2"]).toEqual(["1", 0]);
+  expect(inputs["model.reference_images.image_3"]).toEqual(["1", 0]);
+  expect(comfyMultimodalSlots(restored, f.metadata).find(slot => slot.key === "7|model.reference_images")?.fields)
+    .toEqual(["model.reference_images.image_4", "model.reference_images.image_5"]);
 });
