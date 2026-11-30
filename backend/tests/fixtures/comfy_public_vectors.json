@@ -1375,5 +1375,684 @@
         ]
       }
     }
+  },
+  {
+    "id": "L2-flat-nested-secret-does-not-make-body-media",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "settings": "x"
+        }
+      }
+    },
+    "flat": {
+      "7|settings": {
+        "api_key": "PRIVATE"
+      }
+    },
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "settings": "x"
+          }
+        }
+      },
+      "flat": {
+        "7|settings": {
+          "api_key": "<redacted>"
+        }
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "settings",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L3-path-containers-workflow",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "model_path": [
+            "C:\\private\\x",
+            {
+              "value": "/private/y",
+              "relative": "models/z",
+              "empty": null
+            },
+            [
+              "~/kept",
+              "file:///kept"
+            ]
+          ],
+          "working_dir": {
+            "value": "C:/private/dir",
+            "rows": [
+              "/private/deep",
+              5,
+              false
+            ]
+          },
+          "settings": {
+            "cache_path": {
+              "value": "/private/cache"
+            }
+          }
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "model_path": [
+              "<redacted>",
+              {
+                "value": "<redacted>",
+                "relative": "models/z",
+                "empty": null
+              },
+              [
+                "~/kept",
+                "file:///kept"
+              ]
+            ],
+            "working_dir": {
+              "value": "<redacted>",
+              "rows": [
+                "<redacted>",
+                5,
+                false
+              ]
+            },
+            "settings": {
+              "cache_path": {
+                "value": "<redacted>"
+              }
+            }
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "model_path",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "settings",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "working_dir",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L3-path-containers-flat",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|model_path": [
+        "C:\\private\\x",
+        {
+          "value": "/private/y",
+          "relative": "models/z",
+          "empty": null
+        },
+        [
+          "~/kept",
+          "file:///kept"
+        ]
+      ],
+      "7|working_dir": {
+        "value": "C:/private/dir",
+        "rows": [
+          "/private/deep",
+          5,
+          false
+        ]
+      },
+      "7|settings": {
+        "cache_path": {
+          "value": "/private/cache"
+        }
+      }
+    },
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|model_path": [
+          "<redacted>",
+          {
+            "value": "<redacted>",
+            "relative": "models/z",
+            "empty": null
+          },
+          [
+            "~/kept",
+            "file:///kept"
+          ]
+        ],
+        "7|working_dir": {
+          "value": "<redacted>",
+          "rows": [
+            "<redacted>",
+            5,
+            false
+          ]
+        },
+        "7|settings": {
+          "cache_path": {
+            "value": "<redacted>"
+          }
+        }
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "model_path",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "settings",
+            "kind": "input"
+          },
+          {
+            "node_id": "7",
+            "field": "working_dir",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L3-path-containers-descriptions",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|model_path",
+        "label": "model_path",
+        "type": "text",
+        "choices": [
+          [
+            "C:\\private\\x",
+            {
+              "value": "/private/y",
+              "relative": "models/z",
+              "empty": null
+            },
+            [
+              "~/kept",
+              "file:///kept"
+            ]
+          ]
+        ]
+      },
+      {
+        "key": "7|working_dir",
+        "label": "working_dir",
+        "type": "text",
+        "choices": [
+          {
+            "value": "C:/private/dir",
+            "rows": [
+              "/private/deep",
+              5,
+              false
+            ]
+          }
+        ]
+      },
+      {
+        "key": "7|settings",
+        "label": "settings",
+        "type": "text",
+        "choices": [
+          {
+            "cache_path": {
+              "value": "/private/cache"
+            }
+          }
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    }
+  },
+  {
+    "id": "L3-path-container-preserves-wires",
+    "workflow": {
+      "1": {
+        "class_type": "Source",
+        "inputs": {}
+      },
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "model_path": [
+            [
+              "1",
+              0
+            ],
+            {
+              "value": [
+                "1",
+                0
+              ],
+              "relative": "models/x"
+            }
+          ]
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "1": {
+          "class_type": "Source",
+          "inputs": {}
+        },
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "model_path": [
+              [
+                "1",
+                0
+              ],
+              {
+                "value": [
+                  "1",
+                  0
+                ],
+                "relative": "models/x"
+              }
+            ]
+          }
+        }
+      },
+      "flat": {},
+      "descriptions": [],
+      "marker": null
+    }
+  },
+  {
+    "id": "L4-split-7-a-b-once",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "a|b": "BODY"
+        }
+      }
+    },
+    "flat": {
+      "7|a|b": {
+        "api_key": "PRIVATE"
+      }
+    },
+    "descriptions": [],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "a|b": "BODY"
+          }
+        }
+      },
+      "flat": {
+        "7|a|b": {
+          "api_key": "<redacted>"
+        }
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "a|b",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L4-multiple-separators-classify-whole-field",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {}
+      }
+    },
+    "flat": {
+      "7|api_key|a": 5,
+      "7|model|path": "C:/private/model"
+    },
+    "descriptions": [
+      {
+        "key": "7|a|api_key",
+        "label": "Numeric",
+        "type": "number",
+        "choices": [
+          5
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {}
+        }
+      },
+      "flat": {
+        "7|api_key|a": 5,
+        "7|model|path": ""
+      },
+      "descriptions": [
+        {
+          "key": "7|a|api_key",
+          "label": "Numeric",
+          "type": "number",
+          "choices": [
+            5
+          ]
+        }
+      ],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "model|path",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L5-description-inputType-IMAGE",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "reference": "PRIVATE_MEDIA",
+          "prompt": "keep"
+        }
+      }
+    },
+    "flat": {
+      "7|reference": "PRIVATE_OVERRIDE"
+    },
+    "descriptions": [
+      {
+        "key": "7|reference",
+        "label": "Ref",
+        "type": "text",
+        "inputType": "IMAGE",
+        "choices": [
+          "PRIVATE_CHOICE"
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "reference": "",
+            "prompt": "keep"
+          }
+        }
+      },
+      "flat": {
+        "7|reference": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "reference",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L5-description-inputType-video",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "reference": "PRIVATE_MEDIA",
+          "prompt": "keep"
+        }
+      }
+    },
+    "flat": {
+      "7|reference": "PRIVATE_OVERRIDE"
+    },
+    "descriptions": [
+      {
+        "key": "7|reference",
+        "label": "Ref",
+        "type": "text",
+        "inputType": "video",
+        "choices": [
+          "PRIVATE_CHOICE"
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "reference": "",
+            "prompt": "keep"
+          }
+        }
+      },
+      "flat": {
+        "7|reference": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "reference",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L5-description-inputType-AUDIO",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "reference": "PRIVATE_MEDIA",
+          "prompt": "keep"
+        }
+      }
+    },
+    "flat": {
+      "7|reference": "PRIVATE_OVERRIDE"
+    },
+    "descriptions": [
+      {
+        "key": "7|reference",
+        "label": "Ref",
+        "type": "text",
+        "inputType": "AUDIO",
+        "choices": [
+          "PRIVATE_CHOICE"
+        ]
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": {
+        "7": {
+          "class_type": "Node",
+          "inputs": {
+            "reference": "",
+            "prompt": "keep"
+          }
+        }
+      },
+      "flat": {
+        "7|reference": ""
+      },
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [
+          {
+            "node_id": "7",
+            "field": "reference",
+            "kind": "input"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "L5-description-inputType-cannot-authorize-dynamic-value",
+    "workflow": {
+      "7": {
+        "class_type": "Node",
+        "inputs": {
+          "model.reference": {
+            "value": "PRIVATE"
+          }
+        }
+      }
+    },
+    "flat": {},
+    "descriptions": [
+      {
+        "key": "7|model.reference",
+        "label": "Ref",
+        "type": "text",
+        "inputType": "IMAGE"
+      }
+    ],
+    "previous": null,
+    "integer": null,
+    "expected": {
+      "workflow": null,
+      "flat": {},
+      "descriptions": [],
+      "marker": {
+        "v": 1,
+        "redacted": true,
+        "rerun_blocked": true,
+        "redacted_slots": [],
+        "reason": "unparsed"
+      }
+    }
   }
 ]

@@ -90,6 +90,16 @@ def test_non_descriptor_metadata_keeps_exact_match_redaction():
     assert public(safe)[0] == safe
 
 
+def test_l6_generic_metadata_partial_names_and_empty_exact_names():
+    source = {"comfy_workflow": {"7": {"class_type": "Node", "inputs": {}}},
+              "tokenizer": "clip", "api_key": None, "token": "", "password": False}
+    safe, _ = public(source)
+    assert safe["tokenizer"] == safe["password"] == "<redacted>"
+    assert safe["api_key"] is None and safe["token"] == ""
+    assert safe["comfy_public"]["rerun_blocked"] is False
+    assert public(safe)[0] == safe
+
+
 def test_h3_all_video_candidates_and_secret_inputs_block_rerun():
     source = {"comfy_workflow": {
         "1": {"class_type": "LoadVideo", "inputs": {"video": "one.mp4", "file": "two.mp4", "path": "three.mp4"}},

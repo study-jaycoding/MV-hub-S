@@ -243,26 +243,30 @@ export function publicComfyConfig(cfg: SceneComfyCfg, trustedMetadata?: ComfyMet
   for (const node of active.nodes) for (const input of node.inputs)
     if (input.definition && (input.definition.upload || ["IMAGE", "VIDEO", "AUDIO"].includes(input.definition.autogrow?.type ?? input.definition.type))) mediaKeys.add(`${node.id}|${input.field}`);
   for (const param of cfg.params || []) if (["IMAGE", "VIDEO", "AUDIO"].includes(param.inputType?.toUpperCase() || "")) mediaKeys.add(param.key);
-  for (const slot of previous?.redacted_slots || []) if (slot.kind === "input") mediaKeys.add(`${slot.node_id}|${slot.field}`);
   const hasContent = !!cfg.content?.trim();
   const normalized = (field: string) => field.toLowerCase().replace(/[^a-z0-9]/g, "");
   const secret = (field: string) => COMFY_SECRET_NAMES.has(normalized(field));
   const definitions = new Map<string, ComfyInputDefinition | undefined>(active.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input.definition] as const)));
+  const splitKey = (key: string) => {
+    const separator = key.indexOf("|");
+    return separator < 0 ? [key, key] : [key.slice(0, separator), key.slice(separator + 1)];
+  };
+  const pathName = (field: string) => /^(path|filepath|filename|directory)$/.test(normalized(field)) || /(?:path|dir)$/.test(normalized(field));
+  const absolutePath = (value: unknown) => typeof value === "string" && /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(value);
   const sensitive = (field: string, value: unknown, key?: string) => {
     const name = normalized(field), def = trustedMetadata && key ? definitions.get(key) : undefined;
     const combo = typeof value === "string" && def?.type === "COMBO" && def.choices?.includes(value);
     return secret(field) || (/apikey|token|secret|password|passwd|credential|authorization|cookie|privatekey|accesskey|bearer/.test(name)
       && typeof value !== "number" && typeof value !== "boolean" && !combo)
-      || ((/^(path|filepath|filename|directory)$/.test(name) || /(?:path|dir)$/.test(name))
-        && typeof value === "string" && /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(value));
+      || (pathName(field) && absolutePath(value));
   };
   const linkKeys = new Set(graph.links.map(link => `${link.to}|${link.field}`));
   const classified = new Set(active.nodes.flatMap(node => node.inputs.filter(input => input.definition
     && (!input.definition.autogrow || (["IMAGE", "VIDEO", "AUDIO", "STRING", "INT", "FLOAT", "BOOLEAN"].includes(input.definition.autogrow.type)
       && input.definition.autogrow.names.some(name => input.field === `${input.group}.${name}`)))).map(input => `${node.id}|${input.field}`)));
   const values = [...graph.nodes.flatMap(node => node.inputs.map(input => [`${node.id}|${input.field}`, input.value] as const)), ...Object.entries(cfg.paramValues || {})];
-  const noEvidence = values.some(([key, value]) => key.split("|")[1]?.includes(".") && value !== undefined && value !== ""
-    && typeof value !== "number" && typeof value !== "boolean" && !sensitive(key.split("|")[1], value, key)
+  const noEvidence = values.some(([key, value]) => splitKey(key)[1]?.includes(".") && value !== undefined && value !== ""
+    && typeof value !== "number" && typeof value !== "boolean" && !sensitive(splitKey(key)[1], value, key)
     && !(Array.isArray(value) && linkKeys.has(key)) && !classified.has(key));
   const unparsed = previous?.reason === "unparsed" || (hasContent && (!isComfyApiWorkflow(cfg.content!) || noEvidence));
   let changed = !!previous;
@@ -273,14 +277,16 @@ export function publicComfyConfig(cfg: SceneComfyCfg, trustedMetadata?: ComfyMet
     && ["string", "number"].includes(typeof numberValue(value[0]))
     && graph.nodes.some(node => node.id === String(numberValue(value[0])))
     && Number.isSafeInteger(numberValue(value[1])) && (numberValue(value[1]) as number) >= 0;
-  const scrub = (value: unknown, numberValue: (value: unknown) => unknown, onRedact: () => void): void => {
-    if (wire(value, numberValue)) return;
-    if (Array.isArray(value)) value.forEach(item => scrub(item, numberValue, onRedact));
-    else if (record(value)) for (const [key, item] of Object.entries(value)) {
+  const scrub = (value: unknown, numberValue: (value: unknown) => unknown, onRedact: () => void, inPath = false): unknown => {
+    if (wire(value, numberValue)) return value;
+    if (inPath && absolutePath(numberValue(value))) { onRedact(); return "<redacted>"; }
+    if (Array.isArray(value)) return value.map(item => scrub(item, numberValue, onRedact, inPath));
+    if (record(value)) for (const [key, item] of Object.entries(value)) {
       if (item === null || item === "" || wire(item, numberValue)) continue;
       if (sensitive(key, numberValue(item))) { value[key] = "<redacted>"; onRedact(); }
-      else scrub(item, numberValue, onRedact);
+      else value[key] = scrub(item, numberValue, onRedact, inPath || pathName(key));
     }
+    return value;
   };
   const redact = (id: string, field: string, value: unknown, numberValue: (value: unknown) => unknown) => {
     const key = `${id}|${field}`;
@@ -288,8 +294,7 @@ export function publicComfyConfig(cfg: SceneComfyCfg, trustedMetadata?: ComfyMet
     if (sensitive(field, numberValue(value), key) || (mediaKeys.has(key) && !Array.isArray(value) && !record(value))) {
       mark(id, field); return "";
     }
-    scrub(value, numberValue, () => mark(id, field));
-    return value;
+    return scrub(value, numberValue, () => mark(id, field), pathName(field));
   };
   if (unparsed || !hasContent) {
     if (unparsed) { copy.content = ""; changed = true; }
@@ -304,18 +309,17 @@ export function publicComfyConfig(cfg: SceneComfyCfg, trustedMetadata?: ComfyMet
       }
     });
     copy.paramValues = Object.fromEntries(Object.entries(copy.paramValues || {}).map(([key, value]) => {
-      const [id, field] = key.split("|");
+      const [id, field] = splitKey(key);
       return [key, redact(id, field ?? key, value, item => item) as string | number | boolean];
     }));
     if (copy.params) copy.params = copy.params.filter(param => {
-      const field = param.key.split("|").pop() || "";
+      const field = splitKey(param.key)[1];
       if (mediaKeys.has(param.key) || slots.has(`${param.key}|input`) || secret(field)) return false;
       if ((param.choices ?? []).some(value => sensitive(field, value, param.key))) return false;
       let nestedRedaction = false;
-      scrub(param.choices, item => item, () => { nestedRedaction = true; });
+      scrub(param.choices, item => item, () => { nestedRedaction = true; }, pathName(field));
       return !nestedRedaction;
     });
-    if (metadata) cacheComfyMetadata(copy.content!, metadata);
   }
   const publicOutput = (url: string | undefined) => {
     if (url && /^(?:asset-sync:|\/api\/asset-sync\/files\/)[0-9a-f]{32}$/.test(url)) return true;
@@ -441,8 +445,9 @@ export const subscribeComfyMetadata = (listener: () => void) => { metadataListen
 export const comfyMetadataRevision = () => metadataRevision;
 export function invalidateComfyMetadata() { metadataCache.clear(); metadataEpoch++; metadataRevision++; metadataListeners.forEach(listener => listener()); }
 export function cacheComfyMetadata(content: string, metadata: ComfyMetadata) {
-  if (metadataCache.size >= 64) metadataCache.delete(metadataCache.keys().next().value!);
-  metadataCache.set(metadataKey(content), metadata); metadataRevision++; metadataListeners.forEach(listener => listener());
+  const key = metadataKey(content);
+  if (!metadataCache.has(key) && metadataCache.size >= 64) metadataCache.delete(metadataCache.keys().next().value!);
+  metadataCache.set(key, metadata); metadataRevision++; metadataListeners.forEach(listener => listener());
 }
 export const comfyMetadataFor = (content = "") => metadataCache.get(metadataKey(content));
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { attachComfyEnvelope, comfyExportFilename, exportComfyWorkflow, readComfyEnvelope, sameComfyWorkflow, strippedComfyConfig } from "../src/lib/comfyImportExport";
-import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, editWorkflowNumbers, invalidateComfyMetadata, publicComfyConfig, stripComfyEnvelope, COMFY_SECRET_NAMES, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, comfyMetadataFor, editWorkflowNumbers, invalidateComfyMetadata, publicComfyConfig, stripComfyEnvelope, COMFY_SECRET_NAMES, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from "../src/lib/comfyApi";
 import { collectSceneComfyValues, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import type { SceneCard, SceneComfyCfg } from "../src/lib/scenes";
@@ -135,6 +135,7 @@ it("sec-export: sanitized dynamic content retains trusted definitions and import
   cacheComfyMetadata(source, f.metadata);
   vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: f.metadata });
   const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+  expect(comfyMetadataFor(stripComfyEnvelope(result.content))).toBe(f.metadata);
   expect(result.content).not.toContain("DYNAMIC_"); expect(target).toEqual(before);
   const restored = readComfyEnvelope(result.content, { candidates: [], node_metadata: f.metadata });
   expect(restored.cfg?.inputRoles).toEqual(target.comfyCfg.inputRoles);

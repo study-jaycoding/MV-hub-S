@@ -87,12 +87,18 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
     media_slots = set()
     secret = lambda field: re.sub(r"[^a-z0-9]", "", field.lower()) in _SECRETS
 
+    def path_name(field):
+        name = re.sub(r"[^a-z0-9]", "", field.lower())
+        return name in {"path", "filepath", "filename", "directory"} or name.endswith(("path", "dir"))
+
+    def absolute_path(value):
+        return isinstance(value, str) and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|/)", value)
+
     def sensitive(field, value):
         name = re.sub(r"[^a-z0-9]", "", field.lower())
         return (secret(field) or (re.search(r"apikey|token|secret|password|passwd|credential|authorization|cookie|privatekey|accesskey|bearer", name)
                 and type(value) not in (int, float, bool))
-                or ((name in {"path", "filepath", "filename", "directory"} or name.endswith(("path", "dir")))
-                    and isinstance(value, str) and re.match(r"^(?:[A-Za-z]:[\\/]|\\\\|/)", value)))
+                or (path_name(field) and absolute_path(value)))
 
     def wire(value):
         return (isinstance(value, list) and len(value) == 2 and isinstance(workflow, dict)
@@ -118,6 +124,12 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
             media_slots.update((s["node_id"], s["field"]) for s in raw if isinstance(s, dict)
                                and str(s.get("type", "")).lower() in {"image", "video", "audio"}
                                and isinstance(s.get("node_id"), str) and isinstance(s.get("field"), str))
+    description_media_slots = set()
+    descriptions = result.get("params")
+    for row in descriptions if isinstance(descriptions, list) else []:
+        if (isinstance(row, dict) and isinstance(row.get("key"), str) and "|" in row["key"]
+                and str(row.get("inputType", "")).upper() in {"IMAGE", "VIDEO", "AUDIO"}):
+            description_media_slots.add(tuple(row["key"].split("|", 1)))
     for row in evidence:
         slot = row.get("slot")
         if isinstance(slot, dict) and isinstance(slot.get("node_id"), str) and isinstance(slot.get("field"), str):
@@ -127,6 +139,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                 slots.add((slot["node_id"], slot["field"], "provenance"))
     secret_slots.update(tuple(key.split("|", 1)) for key in result if "|" in key and secret(key.split("|", 1)[1]))
     classified_slots = media_slots | secret_slots
+    redaction_media_slots = media_slots | description_media_slots
     values = [(str(node_id), field, value) for node_id, node in (workflow.items() if isinstance(workflow, dict) and not unparsed else [])
               for field, value in node["inputs"].items()]
     values += [(key.split("|", 1)[0], key.split("|", 1)[1], value) for key, value in result.items() if "|" in key]
@@ -138,11 +151,14 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                              and type(value[1]) is int and value[1] >= 0)
                     and (node_id, field) not in classified_slots for node_id, field, value in values)
 
-    def scrub(value, on_redact):
+    def scrub(value, on_redact, in_path=False):
         if wire(value):
             return value
+        if in_path and absolute_path(value):
+            on_redact()
+            return "<redacted>"
         if isinstance(value, list):
-            return [scrub(item, on_redact) for item in value]
+            return [scrub(item, on_redact, in_path) for item in value]
         if isinstance(value, dict):
             output = {}
             for key, item in value.items():
@@ -150,7 +166,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                     output[key] = "<redacted>"
                     on_redact()
                 else:
-                    output[key] = scrub(item, on_redact)
+                    output[key] = scrub(item, on_redact, in_path or path_name(str(key)))
             return output
         return value
 
@@ -167,10 +183,10 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                 changed = True
             if value is None or value == "" or wire(value):
                 return value
-            if sensitive(field, value) or ((node_id, field) in media_slots and not isinstance(value, (list, dict))):
+            if sensitive(field, value) or ((node_id, field) in redaction_media_slots and not isinstance(value, (list, dict))):
                 mark()
                 return ""
-            return scrub(value, mark)
+            return scrub(value, mark, path_name(field))
 
         if isinstance(workflow, dict):
             for node_id, node in workflow.items():
@@ -208,7 +224,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                     for row in item:
                         if isinstance(row, dict) and isinstance(row.get("key"), str) and "|" in row["key"]:
                             field = row["key"].split("|", 1)[-1]
-                            if (secret(field) or tuple(row["key"].split("|", 1)) in media_slots
+                            if (secret(field) or tuple(row["key"].split("|", 1)) in redaction_media_slots
                                     or (*row["key"].split("|", 1), "input") in slots
                                     or any(sensitive(field, choice) for choice in row.get("choices") or [])):
                                 continue
@@ -218,7 +234,7 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                                 nonlocal nested_redaction
                                 nested_redaction = True
 
-                            scrub(row.get("choices"), mark_description)
+                            scrub(row.get("choices"), mark_description, path_name(field))
                             if nested_redaction:
                                 continue
                             output[key].append({name: val if name == "key" else clean({name: val})[name]

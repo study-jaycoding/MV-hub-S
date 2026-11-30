@@ -147,6 +147,7 @@ export async function exportComfyWorkflow(cardId: string, cards: SceneCard[], ed
   const publicCfg = publicComfyConfig({ ...cfg, content: response.content, cutLinks: undefined, paramValues: {}, params: cfg.params }, response.node_metadata);
   content = stripComfyEnvelope(publicCfg.content || "");
   if (!isComfyApiWorkflow(content)) throw new Error("파일 입력을 확인하지 못했습니다 — ComfyUI 연결을 확인하고 다시 저장하세요");
+  cacheComfyMetadata(content, response.node_metadata);
   const graph = comfyCutGraph({ ...cfg, content, paramValues: {}, cutLinks: undefined }, response.node_metadata);
   const exposed = new Set(graph.nodes.flatMap(node => node.inputs.filter(input => input.definition?.widget && !input.definition.upload
     && !input.link && comfyEditableValue(input.value)).map(input => `${node.id}|${input.field}`)));
