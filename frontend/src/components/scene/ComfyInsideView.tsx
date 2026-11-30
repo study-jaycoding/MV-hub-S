@@ -730,7 +730,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
               {cutStroke && <polyline className="scene-cut-stroke" points={cutStroke.map(point => `${point.x},${point.y}`).join(" ")} />}
             </svg>
             {wiring?.hit && <div className={'comfy-inside-wire-pill' + (wiring.hit.reason ? ' rejected' : '')} role="status"
-              style={{ left: wiring.x + 14, top: wiring.y + 12 }}>{wiring.hit.reason || t('{field} 에 이음').replace('{field}', wiring.hit.label)}</div>}
+              style={{ left: wiring.x + 14, top: wiring.y + 12 }}>{wiring.hit.reason || t('{field} 에 이음').replace('{field}', () => wiring.hit!.label)}</div>}
             {inputPositions.map(node => {
               const fields = roleLinks.filter(link => link.role === (node.kind === 'ref' ? 'multimodal' : 'prompt')).map(link => link.field);
               const full = fields.join(', '), parts = fields[0]?.split('.') ?? [];
@@ -739,7 +739,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
               aria-selected={selected.has(node.id)} className={`comfy-inside-node comfy-inside-input-node ${node.kind}${selected.has(node.id) ? " selected" : ""}`}
               style={{ left: node.x, top: node.y, width: node.w, height: node.h }}>
               <header><b>{node.kind === "ref" ? "Ref" : "Text"}</b><span className="comfy-inside-input-number">1</span></header>
-              <div className="comfy-inside-input-target" title={full || t('이은 칸 없음')}>{first ? `→ ${fields.length > 1 ? t('{field} 외 {count}').replace('{field}', first).replace('{count}', String(fields.length - 1)) : first}` : t('이은 칸 없음')}</div>
+              <div className="comfy-inside-input-target" title={full || t('이은 칸 없음')}>{first ? `→ ${fields.length > 1 ? t('{field} 외 {count}').replace('{field}', () => first).replace('{count}', () => String(fields.length - 1)) : first}` : t('이은 칸 없음')}</div>
               <div className="comfy-inside-row"><span>{node.kind === "ref" ? "MEDIA" : "TEXT"}</span>
                 <button data-input-output aria-label={`${node.kind === "ref" ? "Ref MEDIA" : "Text TEXT"} 출력`} className="comfy-inside-dot" /></div>
             </section>; })}

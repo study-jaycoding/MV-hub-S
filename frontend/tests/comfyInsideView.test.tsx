@@ -523,7 +523,7 @@ it("메타 응답은 같은 씬·카드·내용·순번일 때만 반영하고 �
   expect(inside()?.querySelector(".comfy-inside-notice")?.textContent).toContain('노드 정보를 새로 받지 못함');
 });
 
-it.each([401, 500, 409, 'AbortError'] as const)('review 2 parse failure %s preserves its reason; conflict and abort leave the cache untouched', async failure => {
+it.each([401, 500, 409, 'AbortError'] as const)('review 2 parse failure %s clears newly remembered reasons; conflict and abort leave the cache untouched', async failure => {
   const { comfyDisplayFor } = await import('../src/lib/comfyDisplayMetadata');
   await mount(); enter();
   await act(async () => parses[0].resolve({ ...result('kept'), metadata_status: { reason: 'cloud_error', target: 'cloud' } }));
@@ -534,13 +534,14 @@ it.each([401, 500, 409, 'AbortError'] as const)('review 2 parse failure %s prese
   expect(inside()!.textContent).toContain('kept');
   expect(inside()!.querySelectorAll('[data-node-id]')).toHaveLength(2);
   const after = comfyDisplayFor(content)!;
-  expect(after.statuses).toBe(before.statuses);
   if (failure === 409 || failure === 'AbortError') {
     expect(after).toBe(before);
     expect(inside()!.querySelector('.comfy-inside-notice')).toBeNull();
   } else {
     expect(after.sources.Source).toEqual({ ...before.sources.Source, source: 'memory' });
-    expect(inside()!.querySelector('.comfy-inside-notice')!.textContent).toContain('Comfy Cloud 오류 응답');
+    expect(after.statuses.Source).toBeUndefined();
+    expect(inside()!.querySelector('.comfy-inside-notice')!.textContent).toContain('노드 정보를 새로 받지 못함');
+    expect(inside()!.querySelector('.comfy-inside-notice')!.textContent).not.toContain('Comfy Cloud 오류 응답');
   }
   expect(saved).not.toHaveBeenCalled();
 });
@@ -1446,6 +1447,26 @@ it('A3 B summary keeps full titles, shortens deep field names and starts wires a
   expect(summary.textContent).not.toMatch(/[…]|\.\.\./);
   const roleWire = inside()!.querySelector<SVGPathElement>('[data-cut-role]')!;
   expect(roleWire.getAttribute('d')).toMatch(new RegExp(`^M${-240 + COMFY_INPUT_NODE.width},${112 + COMFY_INPUT_NODE.socketY} `));
+});
+
+it('L2 input summaries and connection pills preserve literal dollar patterns in field names', async () => {
+  capturePointers();
+  const { ComfyInsideView } = await import('../src/components/scene/ComfyInsideView');
+  const content = JSON.stringify({ '1': { class_type: 'Words', inputs: { 'first$&': 'a', second: 'b', 'target$&': 'c' } } });
+  const metadata: ComfyMetadata = { Words: { input_types: { 'first$&': 'STRING', second: 'STRING', 'target$&': 'STRING' }, outputs: [], api_node: false } };
+  const role = vi.fn();
+  act(() => view.root.render(<ComfyInsideView sceneName="literal" workflowName="literal" content={content} metadata={metadata}
+    inputBindingVersion={2} inputRoles={{ '1|first$&': 'prompt', '1|second': 'prompt' }} candidates={[]}
+    flushRef={{ current: null }} onRole={role} onEdit={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const summary = inside()!.querySelector<HTMLElement>('.comfy-inside-input-target')!;
+  expect(summary.textContent).toBe('→ first$& 외 1');
+  expect(summary.title).toBe('first$&, second');
+  const input = dot('1|target$&'), output = inside()!.querySelector('[data-input-output]')!;
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: vi.fn(() => [input]) });
+  pointer(output, 'pointerdown', 10, 10); pointer(input, 'pointermove', 60, 60);
+  expect(inside()!.querySelector('.comfy-inside-wire-pill')!.textContent).toBe('target$& 에 이음');
+  pointer(input, 'pointerup', 60, 60);
+  expect(role).toHaveBeenCalledExactlyOnceWith('1|target$&', 'prompt', expect.objectContaining({ inputType: 'STRING' }));
 });
 
 it('A3 Ref/Text B geometry, range and modifier selection feed one mixed movement and one deletion', async () => {

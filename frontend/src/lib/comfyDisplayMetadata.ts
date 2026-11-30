@@ -24,7 +24,8 @@ export function markComfyDisplayMemory(content: string, expected: ReturnType<typ
   const cached = comfyDisplayFor(content);
   if (!cached || cached !== expected || !Object.values(cached.sources).some(source => source.source === 'cache')) return;
   const sources = Object.fromEntries(Object.entries(cached.sources).map(([name, source]) => [name, { ...source, source: 'memory' as const }]));
-  cache.set(key(content), { ...cached, sources });
+  const statuses = Object.fromEntries(Object.entries(cached.statuses).map(([name, status]) => [name, ownEntry(cached.sources, name)?.source === 'cache' ? undefined : status]));
+  cache.set(key(content), { ...cached, sources, statuses });
   revision++; listeners.forEach(listener => listener());
 }
 
@@ -107,7 +108,7 @@ export function comfyMetadataMessage(status?: ComfyMetadataStatus): { short: str
   };
   const message = status && ownEntry(messages, status.reason);
   const address = status?.address ? `(${status.address})` : status?.reason === 'local_unreachable' && getLang() === 'ko' ? ' ' : '';
-  return message ? { short: t(message[0]).replace('{address}', address), long: t(message[1] + missing + message[2]).replace('{address}', address) }
+  return message ? { short: t(message[0]).replace('{address}', () => address), long: t(message[1] + missing + message[2]).replace('{address}', () => address) }
     : { short: '', long: t('ComfyUI 노드 정보를 받지 못해 칸 종류·목록·선 색이 빠졌습니다 · ComfyUI 를 켠 뒤 다시 들어오고, 바깥 카드 칸의 목록은 ↻ 로 다시 받으세요') };
 }
 
@@ -117,7 +118,7 @@ export function comfyDisplayNoticeText(state: ReturnType<typeof comfyDisplayNoti
   const pad = (value: number) => String(value).padStart(2, '0');
   const time = date ? `${date.toDateString() === today.toDateString() ? '' : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} `}${pad(date.getHours())}:${pad(date.getMinutes())}` : '';
   const reason = comfyMetadataMessage(state.reason).short;
-  return [t('노드 정보를 새로 받지 못함'), time ? t('{time} 에 받은 정보로 보여 줍니다').replace('{time}', time) : t('이전에 받은 정보로 보여 줍니다'), reason,
+  return [t('노드 정보를 새로 받지 못함'), time ? t('{time} 에 받은 정보로 보여 줍니다').replace('{time}', () => time) : t('이전에 받은 정보로 보여 줍니다'), reason,
     t(inside ? '다시 들어오면 다시 받습니다' : '↻ 를 누르면 다시 받습니다')].filter(Boolean).join(' · ');
 }
 
