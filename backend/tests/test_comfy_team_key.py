@@ -498,8 +498,17 @@ def test_concurrent_parse_http_requests_share_the_team_key_fetch(h, hub, memory_
     from concurrent.futures import ThreadPoolExecutor
     from fastapi import FastAPI
     memory_store.update(comfy_target='cloud', comfy_key_source='team')
-    monkeypatch.setattr(comfy, '_raw_settings', ORIGINAL_RAW_SETTINGS)
-    started, release = threading.Event(), threading.Event()
+    started, release, both_fetching = threading.Event(), threading.Event(), threading.Event()
+    fetch_lock, fetch_count = threading.Lock(), 0
+    def settings(*, fetch_team=True):
+        nonlocal fetch_count
+        if fetch_team:
+            with fetch_lock:
+                fetch_count += 1
+                if fetch_count == 2:
+                    both_fetching.set()
+        return ORIGINAL_RAW_SETTINGS(fetch_team=fetch_team)
+    monkeypatch.setattr(comfy, '_raw_settings', settings)
     def answer(*args):
         started.set()
         assert release.wait(5)
@@ -516,9 +525,12 @@ def test_concurrent_parse_http_requests_share_the_team_key_fetch(h, hub, memory_
         def parse():
             return client.post('/api/comfy/parse', json={'content': '{"1":{"class_type":"Node","inputs":{}}}'})
         first = pool.submit(parse)
-        assert started.wait(5)
-        second = pool.submit(parse)
-        release.set()
+        try:
+            assert started.wait(5)
+            second = pool.submit(parse)
+            assert both_fetching.wait(3)
+        finally:
+            release.set()
         replies = [first.result(timeout=10), second.result(timeout=10)]
     assert [reply.status_code for reply in replies] == [200, 200]
     assert all(reply.json()['metadata_status']['reason'] == 'ok' for reply in replies)

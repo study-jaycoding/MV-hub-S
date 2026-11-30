@@ -597,7 +597,7 @@ def _retry_result(action, job_id: Optional[str], deadline: float):
         except comfy_client.ComfyError as error:
             status = error.status_code
             transient = (status in (408, 429) or (status is not None and status >= 500)
-                         or (status is None and error.cause_kind in ("transport", "timeout", "dns", "connect_refused")))
+                         or (status is None and error.cause_kind in ("transport", "timeout", "dns", "connect_refused", "invalid_json")))
             if not transient or error.auth_error or attempt == 3:
                 raise
             delay = 2.0 ** (attempt + 1)
@@ -1004,7 +1004,7 @@ def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, forc
             raise comfy_client.ComfyError('노드 정보 모양 오류', cause_kind='body_shape')
         if observation is not None:
             observation['checked_at'] = comfy_client.object_info_checked_at(target, full)
-            observation['reason'] = 'invalid_response' if any(not isinstance(value, dict) for value in full.values()) else 'ok'
+            observation['reason'] = 'invalid_response' if any(name in full and not isinstance(full[name], dict) for name in need | set(class_types)) else 'ok'
     except Exception as error:  # noqa: BLE001 — 예외 내용·본문·대상은 응답과 로그에 남기지 않는다.
         if observation is not None:
             if isinstance(error, comfy_client.ComfyError):
@@ -1032,8 +1032,15 @@ def _enrich_choices(candidates: list[dict], class_types=(), *, target=None, forc
         if ch:
             c["choices"] = ch
     metadata = comfy_workflow.extract_node_metadata(full, class_types)
-    if observation is not None and any(meta.get('incomplete') for meta in metadata.values()):
-        observation['reason'] = 'invalid_response'
+    if observation is not None:
+        for class_type, meta in metadata.items():
+            if not meta.get('incomplete'):
+                continue
+            try:
+                comfy_workflow._input_definitions(full[class_type], class_type)  # 표시 바이트 상한은 응답 오류가 아니다.
+            except (ValueError, TypeError, RecursionError):
+                observation['reason'] = 'invalid_response'
+                break
     return metadata
 
 

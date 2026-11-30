@@ -1,6 +1,6 @@
 import type { ComfyMetadataStatus, ComfyParamCandidate, ComfyParseResult } from './comfyApi';
 import { comfyMetadataFor, comfyMetadataScope, parseComfyWorkflow, resolveComfyInputs, type ComfyMetadata, type ComfyNodeMetadata } from './comfyWorkflow';
-import { t } from './i18n';
+import { getLang, t } from './i18n';
 import { ownEntry } from './ownEntry';
 
 export interface ComfyDisplayMetadata {
@@ -19,6 +19,15 @@ const key = (content: string) => JSON.stringify([comfyMetadataScope(), content])
 export const subscribeComfyDisplay = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const comfyDisplayRevision = () => revision;
 export const comfyDisplayFor = (content = '') => cache.get(key(content));
+
+export function markComfyDisplayMemory(content: string, expected: ReturnType<typeof comfyDisplayFor>) {
+  const cached = comfyDisplayFor(content);
+  if (!cached || cached !== expected || !Object.values(cached.sources).some(source => source.source === 'cache')) return;
+  const sources = Object.fromEntries(Object.entries(cached.sources).map(([name, source]) => [name, { ...source, source: 'memory' as const }]));
+  const statuses = Object.fromEntries(Object.entries(cached.statuses).map(([name, status]) => [name, ownEntry(cached.sources, name)?.source === 'cache' ? undefined : status]));
+  cache.set(key(content), { ...cached, sources, statuses });
+  revision++; listeners.forEach(listener => listener());
+}
 
 export function comfyDisplayMetadataFor(content = ''): ComfyMetadata {
   const current = comfyMetadataFor(content), remembered = comfyDisplayFor(content)?.metadata;
@@ -81,7 +90,7 @@ export function comfyDisplayNotice(content: string, classType?: string): { check
 }
 
 export function comfyMetadataMessage(status?: ComfyMetadataStatus): { short: string; long: string } {
-  const local = `이 PC 의 ComfyUI${status?.address ? `(${status.address})` : ''}`;
+  const local = '이 PC 의 ComfyUI{address}';
   const missing = ' — 칸 종류·목록·선 색이 빠졌습니다 · ';
   const messages: Partial<Record<ComfyMetadataStatus['reason'], [string, string, string]>> = {
     ok: ['노드 종류 없음', '노드 정보에 이 워크플로의 노드 종류가 없습니다', '워크플로와 설치된 노드를 확인한 뒤 다시 들어오세요'],
@@ -92,13 +101,14 @@ export function comfyMetadataMessage(status?: ComfyMetadataStatus): { short: str
     personal_key_missing: ['개인 키 없음', '개인 키 없음', '설정 › ComfyUI 에서 키를 넣으세요'],
     cloud_key_rejected: ['Comfy Cloud 가 키를 받지 않음', 'Comfy Cloud 가 지금 키를 받지 않습니다', '설정 › ComfyUI 에서 키를 확인하세요'],
     cloud_unreachable: ['Comfy Cloud 에 닿지 않음', 'Comfy Cloud 에 닿지 않습니다', '잠시 뒤 다시 들어오세요'],
-    local_unreachable: [`${local}${status?.address ? '' : ' '}에 닿지 않음`, `${local}${status?.address ? '' : ' '}에 닿지 않습니다`, 'ComfyUI 를 켠 뒤 다시 들어오세요'],
+    local_unreachable: [`${local}에 닿지 않음`, `${local}에 닿지 않습니다`, 'ComfyUI 를 켠 뒤 다시 들어오세요'],
     cloud_error: ['Comfy Cloud 오류 응답', 'Comfy Cloud 가 오류로 응답했습니다', '잠시 뒤 다시 들어오세요'],
     local_error: [`${local} 오류 응답`, `${local}가 오류로 응답했습니다`, 'ComfyUI 화면에서 상태를 확인한 뒤 다시 들어오세요'],
     invalid_response: ['노드 정보 응답을 읽지 못함', '노드 정보 응답을 읽지 못했습니다', '잠시 뒤 다시 들어오세요'],
   };
   const message = status && ownEntry(messages, status.reason);
-  return message ? { short: t(message[0]), long: t(message[1] + missing + message[2]) }
+  const address = status?.address ? `(${status.address})` : status?.reason === 'local_unreachable' && getLang() === 'ko' ? ' ' : '';
+  return message ? { short: t(message[0]).replace('{address}', () => address), long: t(message[1] + missing + message[2]).replace('{address}', () => address) }
     : { short: '', long: t('ComfyUI 노드 정보를 받지 못해 칸 종류·목록·선 색이 빠졌습니다 · ComfyUI 를 켠 뒤 다시 들어오고, 바깥 카드 칸의 목록은 ↻ 로 다시 받으세요') };
 }
 
@@ -108,7 +118,7 @@ export function comfyDisplayNoticeText(state: ReturnType<typeof comfyDisplayNoti
   const pad = (value: number) => String(value).padStart(2, '0');
   const time = date ? `${date.toDateString() === today.toDateString() ? '' : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} `}${pad(date.getHours())}:${pad(date.getMinutes())}` : '';
   const reason = comfyMetadataMessage(state.reason).short;
-  return [t('노드 정보를 새로 받지 못함'), time ? `${time} ${t('에 받은 정보로 보여 줍니다')}` : t('이전에 받은 정보로 보여 줍니다'), reason,
+  return [t('노드 정보를 새로 받지 못함'), time ? t('{time} 에 받은 정보로 보여 줍니다').replace('{time}', () => time) : t('이전에 받은 정보로 보여 줍니다'), reason,
     t(inside ? '다시 들어오면 다시 받습니다' : '↻ 를 누르면 다시 받습니다')].filter(Boolean).join(' · ');
 }
 

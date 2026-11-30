@@ -1,12 +1,12 @@
 import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes } from "../../lib/comfyWorkflow";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from "react";
 import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from "../../lib/keyGate";
 import { ownEntry } from "../../lib/ownEntry";
 import {
   COMFY_HEADER_HEIGHT, COMFY_ROW_HEIGHT, COMFY_INPUT_NODE, comfyContentKey, comfySavedLayout, comfyPositionedNodes, comfyMultiline, comfyLayoutShape, comfyOutputs, comfyTypeColor,
   comfyCutStatus, comfyCutGraph, comfyCuttableKeys, comfyInactiveSources, comfyChangedKeys, comfyUnappliedValueKeys, comfyDisplayOrder, comfyIsSocket, comfyEditableValue, comfyMediaInput, comfyOptionType, comfyValueLabel, layoutComfyWorkflow, parseComfyWorkflow, type ComfyMetadata, type ComfyInputRole,
 } from "../../lib/comfyWorkflow";
-import { COMFY_DYNAMIC_INPUTS_FEATURE, hubHasFeature } from "../../lib/hubFeatures";
+import { COMFY_DYNAMIC_INPUTS_FEATURE, hubHasFeature, subscribeHubFeatures } from "../../lib/hubFeatures";
 import { ComfyNumberInput } from "./cards/ComfyCard";
 import type { ComfyMetadataStatus, ComfyParamCandidate } from "../../lib/comfyApi";
 import { comfyMetadataMessage } from '../../lib/comfyDisplayMetadata';
@@ -108,11 +108,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
 }) {
   const t = useT();
   const needsCurrentInfo = t('현재 노드 정보가 필요합니다 — 연결을 확인하고 ↻로 다시 받으세요');
-  const verified = (key: string) => {
-    const node = graph.nodes.find(node => node.id === key.split('|')[0]);
-    const meta = node && ownEntry(currentMetadata, node.classType);
-    return !!meta && !meta.incomplete;
-  };
+  const dynamicInputs = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE));
   const rootRef = useRef<HTMLDivElement>(null);
   const rawNumberLabels = useMemo(() => {
     const labels = new Map<string, string>();
@@ -150,6 +146,11 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
       return rows;
     }) })) };
   }, [content, cutLinks, metadata, paramValues, drivenValues, assignedMedia]);
+  const verified = useCallback((key: string) => {
+    const node = graph.nodes.find(node => node.id === key.split('|')[0]);
+    const meta = node && ownEntry(currentMetadata, node.classType);
+    return !!meta && !meta.incomplete;
+  }, [graph, currentMetadata]);
   const { shape, layoutKey } = useMemo(() => {
     const shape = comfyLayoutShape(graph, metadata);
     return { shape, layoutKey: JSON.stringify(shape) };
@@ -236,7 +237,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
     for (const id of [cut.current?.id, wiring?.id]) if (id !== undefined && viewport?.hasPointerCapture?.(id)) viewport.releasePointerCapture(id);
     cut.current = null; cutActive.current = false; setCutHeld(false); setCutStroke(null); setWiring(null); };
   useEffect(() => { resetTools(); setMenu(null); }, [content, readOnly]);
-  useLayoutEffect(() => { setWiring(null); }, [metadata, currentMetadata, candidates, paramValues, drivenValues, inputRoles, inputNodes, inputNodeOf, inputBindingVersion, paramExposed, cutLinks, readOnly, expanded, savedLayoutKey]);
+  useLayoutEffect(() => { setWiring(null); }, [metadata, currentMetadata, candidates, paramValues, drivenValues, inputRoles, inputNodes, inputNodeOf, inputBindingVersion, paramExposed, cutLinks, readOnly, expanded, savedLayoutKey, dynamicInputs]);
   // 끌기·확대는 매 프레임 다시 그리므로, 그래프에서 나오는 표는 내용이 바뀔 때만 만든다.
   const outputsById = useMemo(() => new Map(graph.nodes.map((node) => [node.id, comfyOutputs(node, graph, metadata)])), [graph, metadata]);
   const shown = useMemo(() => comfyDisplayOrder(graph, metadata), [graph, metadata]); // 그리는 칸 순서만 ComfyUI 처럼
@@ -261,9 +262,10 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
     }
     return { paramByKey, textKeys: comfyRoleBindings({ inputBindingVersion }) ? comfyTextKeys({ content, cutLinks, params, inputRoles, inputBindingVersion, paramValues }) : comfyTextDriveKeys([...paramByKey.values()], content) };
   }, [graph, params, candidates, content, cutLinks, metadata, inputRoles, inputBindingVersion, paramValues]);
-  const roleOf = (key: string, media: boolean): ComfyInputRole | "option" | undefined => comfyRoleBindings({ inputBindingVersion })
-    ? inputRoles?.[key] ?? (exposed.has(key) ? "option" : undefined)
-    : exposed.has(key) ? media ? "multimodal" : textKeys.has(key) ? "prompt" : "option" : undefined;
+  const roleOf = useCallback((key: string, media: boolean): ComfyInputRole | "option" | undefined => comfyRoleBindings({ inputBindingVersion })
+    ? inputRoles?.[key] ?? (paramExposed?.includes(key) ? "option" : undefined)
+    : paramExposed?.includes(key) ? media ? "multimodal" : textKeys.has(key) ? "prompt" : "option" : undefined,
+  [inputBindingVersion, inputRoles, paramExposed, textKeys]);
   const chooseRole = (key: string, role: ComfyInputRole | "option" | undefined, optionOnly?: true, inputNodeId?: string) => {
     if (role && !verified(key)) { setNotice(needsCurrentInfo); return false; }
     flushRef.current?.();
@@ -273,12 +275,29 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   const multimodalKeys = useMemo(() => new Set(comfyMultimodalCandidates({ content, cutLinks, paramValues: { ...paramValues, ...drivenValues } }, metadata).map(slot => slot.key)),
     [content, cutLinks, paramValues, drivenValues, metadata]);
   const inactiveDestinationReason = "현재 활성 입력 목적이 아닙니다";
-  const inputConnection = (kind: "ref" | "text", key: string, physicalKey = key, toggle = true, inputNodeId?: string) => {
+  const derivedRoles = comfyRoleBindings({ inputBindingVersion }) ? inputRoles ?? {} : Object.fromEntries((paramExposed ?? []).flatMap(key => {
+    const [id, field] = key.split("|"), node = graph.nodes.find(node => node.id === id);
+    const role = roleOf(key, !!node && comfyMediaInput(node, field));
+    return role === "multimodal" || role === "prompt" ? [[key, role]] : [];
+  }));
+  const inputPositions = comfyDisplayInputNodes({ content, inputBindingVersion: inputBindingVersion === 3 ? 3 : 2,
+    inputRoles: derivedRoles, inputNodes, inputNodeOf, insideLayout }, Math.min(0, ...positioned.map(node => node.x)) - COMFY_INPUT_NODE.offsetX)
+    .map(node => ({ ...node, x: node.x + (preview?.ids.includes(node.id) ? preview.dx : 0), y: node.y + (preview?.ids.includes(node.id) ? preview.dy : 0), w: COMFY_INPUT_NODE.width, h: COMFY_INPUT_NODE.height }));
+  function preferredInput(kind: "ref" | "text") {
+    const chosen = inputPositions.filter(node => node.kind === kind && selected.has(node.id));
+    return chosen.length === 1 ? chosen[0] : inputPositions.find(node => node.kind === kind);
+  }
+  const preferredRefId = preferredInput("ref")?.id, preferredTextId = preferredInput("text")?.id;
+  const derivedOwner = useCallback((key: string) => {
+    const keys = comfyRoleBindings({ inputBindingVersion }) ? Object.entries(inputRoles ?? {}).filter(([, role]) => role === "prompt").map(([key]) => key) : (paramExposed ?? []).filter(key => textKeys.has(key));
+    const index = keys.indexOf(key); return index > 0 ? `$text${index + 1}` : "$text";
+  }, [inputBindingVersion, inputRoles, paramExposed, textKeys]);
+  const inputConnection = useCallback((kind: "ref" | "text", key: string, physicalKey = key, toggle = true, inputNodeId?: string) => {
     const [id, field] = physicalKey.split("|"), node = graph.nodes.find(node => node.id === id);
     const input = node?.inputs.find(input => input.field === field);
     const role: ComfyInputRole = kind === "ref" ? "multimodal" : "prompt";
     let reason = readOnly ? "보기 모드" : "";
-    const owner = inputNodeId ?? preferredInput(kind)?.id;
+    const owner = inputNodeId ?? (kind === "ref" ? preferredRefId : preferredTextId);
     const current = roleOf(key, !!node && comfyMediaInput(node, field)) === role
       && (inputBindingVersion === 3 ? inputNodeOf?.[key] === owner : kind === "ref" ? owner === "$ref" : derivedOwner(key) === owner);
     if (!reason && comfyInputNodesError({ inputBindingVersion, inputNodes, inputNodeOf, inputRoles })) reason = "입력 노드 정보가 손상되었습니다";
@@ -289,6 +308,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
       else if (id.includes(":")) reason = "서브그래프 입력은 지원하지 않습니다";
       else if (kind === "ref") {
         if (!multimodalKeys.has(key)) reason = "빈 미디어 칸·허용 묶음·기존 로더 파일 칸만 지원";
+        // 기능 변경 직후 React가 다시 그리기 전인 이벤트도 최신 지원 여부로 검사한다.
         else if (!comfyMediaInput(node!, field) && !hubHasFeature(COMFY_DYNAMIC_INPUTS_FEATURE)) reason = "허브의 동적 입력 지원이 필요합니다";
       } else {
         const param = paramByKey.get(key);
@@ -297,7 +317,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
       }
     }
     return { reason, current, role };
-  };
+  }, [graph, readOnly, roleOf, verified, needsCurrentInfo, multimodalKeys, paramByKey, preferredRefId, preferredTextId, inputBindingVersion, inputNodes, inputNodeOf, inputRoles, derivedOwner]);
   const connectInput = (kind: "ref" | "text", key: string, physicalKey = key, toggle = true, inputNodeId?: string) => {
     const { reason, current, role } = inputConnection(kind, key, physicalKey, toggle, inputNodeId);
     if (reason) { setNotice(reason); return; }
@@ -356,26 +376,10 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
     if (kind) { event.preventDefault(); event.stopPropagation(); if (!event.repeat) connectInput(kind, key, physicalKey); }
   };
   const inactive = useMemo(() => comfyInactiveSources(parseComfyWorkflow(content), graph), [content, graph]);
-  const derivedRoles = comfyRoleBindings({ inputBindingVersion }) ? inputRoles ?? {} : Object.fromEntries((paramExposed ?? []).flatMap(key => {
-    const [id, field] = key.split("|"), node = graph.nodes.find(node => node.id === id);
-    const role = roleOf(key, !!node && comfyMediaInput(node, field));
-    return role === "multimodal" || role === "prompt" ? [[key, role]] : [];
-  }));
-  const inputPositions = comfyDisplayInputNodes({ content, inputBindingVersion: inputBindingVersion === 3 ? 3 : 2,
-    inputRoles: derivedRoles, inputNodes, inputNodeOf, insideLayout }, Math.min(0, ...positioned.map(node => node.x)) - COMFY_INPUT_NODE.offsetX)
-    .map(node => ({ ...node, x: node.x + (preview?.ids.includes(node.id) ? preview.dx : 0), y: node.y + (preview?.ids.includes(node.id) ? preview.dy : 0), w: COMFY_INPUT_NODE.width, h: COMFY_INPUT_NODE.height }));
-  function preferredInput(kind: "ref" | "text") {
-    const chosen = inputPositions.filter(node => node.kind === kind && selected.has(node.id));
-    return chosen.length === 1 ? chosen[0] : inputPositions.find(node => node.kind === kind);
-  }
-  function derivedOwner(key: string) {
-    const keys = comfyRoleBindings({ inputBindingVersion }) ? Object.entries(inputRoles ?? {}).filter(([, role]) => role === "prompt").map(([key]) => key) : (paramExposed ?? []).filter(key => textKeys.has(key));
-    const index = keys.indexOf(key); return index > 0 ? `$text${index + 1}` : "$text";
-  }
   const socketDescriptions = useMemo(() => new Map(graph.nodes.flatMap(node => node.inputs.map(input => {
     const physicalKey = `${node.id}|${input.field}`, key = `${node.id}|${input.group ?? input.field}`;
     return [physicalKey, `R: Ref · ${inputConnection("ref", key, physicalKey).reason || "잇기/떼기 가능"} · T: Text · ${inputConnection("text", key, physicalKey).reason || "잇기/떼기 가능"}`];
-  }))), [graph, currentMetadata, metadata, readOnly, inputRoles, inputBindingVersion, paramExposed, paramByKey, textKeys, multimodalKeys, inputNodes, inputNodeOf, selected]);
+  }))), [graph, inputConnection, dynamicInputs]);
   const socketDescription = (_key: string, physicalKey = _key) => socketDescriptions.get(physicalKey);
   const createInput = (kind: "ref" | "text") => {
     if (!readOnly) { flushRef.current?.(); onPlaceInput?.(kind, toGraph(pointer.current.x, pointer.current.y)); }
@@ -743,7 +747,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
               {cutStroke && <polyline className="scene-cut-stroke" points={cutStroke.map(point => `${point.x},${point.y}`).join(" ")} />}
             </svg>
             {wiring?.hit && <div className={'comfy-inside-wire-pill' + (wiring.hit.reason ? ' rejected' : '')} role="status"
-              style={{ left: wiring.x + 14, top: wiring.y + 12 }}>{wiring.hit.reason || `${wiring.hit.label} 에 이음`}</div>}
+              style={{ left: wiring.x + 14, top: wiring.y + 12 }}>{wiring.hit.reason || t('{field} 에 이음').replace('{field}', () => wiring.hit!.label)}</div>}
             {inputPositions.map(node => {
               const fields = roleLinks.filter(link => link.inputNodeId === node.id).map(link => link.field);
               const full = fields.join(', '), parts = fields[0]?.split('.') ?? [];
@@ -752,7 +756,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
               aria-selected={selected.has(node.id)} className={`comfy-inside-node comfy-inside-input-node ${node.kind}${selected.has(node.id) ? " selected" : ""}`}
               style={{ left: node.x, top: node.y, width: node.w, height: node.h }}>
               <header><b>{node.kind === "ref" ? "Ref" : "Text"}</b><span className="comfy-inside-input-number">{inputPositions.filter(item => item.kind === node.kind).findIndex(item => item.id === node.id) + 1}</span></header>
-              <div className="comfy-inside-input-target" title={full || '이은 칸 없음'}>{first ? `→ ${first}${fields.length > 1 ? ` 외 ${fields.length - 1}` : ''}` : '이은 칸 없음'}</div>
+              <div className="comfy-inside-input-target" title={full || t('이은 칸 없음')}>{first ? `→ ${fields.length > 1 ? t('{field} 외 {count}').replace('{field}', () => first).replace('{count}', () => String(fields.length - 1)) : first}` : t('이은 칸 없음')}</div>
               <div className="comfy-inside-row"><span>{node.kind === "ref" ? "MEDIA" : "TEXT"}</span>
                 <button data-input-output aria-label={`${node.kind === "ref" ? "Ref MEDIA" : "Text TEXT"} 출력`} className="comfy-inside-dot" /></div>
             </section>; })}

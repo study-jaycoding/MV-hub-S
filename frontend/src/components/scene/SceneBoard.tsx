@@ -128,7 +128,7 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal } from "./SceneComfyModal";
-import { cacheComfyDisplayMetadata, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, markComfyDisplayMemory, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyMetadataStatus, type ComfyParamCandidate } from "../../lib/comfyApi";
@@ -845,15 +845,17 @@ export function SceneBoard({
     setInsideLayoutNotice("");
     const seq = ++insideSeq.current;
     if (!request) return;
+    const displayBefore = comfyDisplayFor(request.content);
     void (metadataRequests.current.get(request.content) ?? comfyApi.parse(request.content)).then((result) => {
       if (insideRequestRef.current === request && insideSeq.current === seq) {
         cacheComfyDisplayMetadata(request.content, result);
         setInsideMeta({ request, metadata: result.node_metadata ?? EMPTY_COMFY_METADATA, candidates: result.candidates, status: result.metadata_status });
       }
     }).catch(error => {
-      if ((error as { name?: string } | null)?.name === 'AbortError') return;
+      if ((error as { name?: string } | null)?.name === 'AbortError' || (error as { status?: number } | null)?.status === 409) return;
       // 메타 조회가 실패해도 API JSON 그래프는 그대로 보이고, 점은 칸 이름 그대로 켤 수 있다.
       if (insideRequestRef.current === request && insideSeq.current === seq) {
+        markComfyDisplayMemory(request.content, displayBefore);
         setInsideMeta({ request, metadata: EMPTY_COMFY_METADATA, candidates: [] });
       }
     });
