@@ -417,3 +417,20 @@ it("rename review 12 one label predicate handles valid and malformed names", asy
   for (const label of [undefined, null, 42, "", "  ", "x".repeat(21)]) expect(comfyInputNodeNamed({ label } as { label?: string })).toBe(false);
   for (const label of ["Ref 1", "  이름  ", "😀".repeat(20)]) expect(comfyInputNodeNamed({ label })).toBe(true);
 });
+
+it.each([0, 9, 10, 13, 0x7f, 0x85, 0x61c, 0x200b, 0x200c, 0x200e, 0x200f, 0x2028, 0x2029,
+  0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xad, 0xfeff, 0xe0067])(
+  "label-chars: U+%i is rejected before trimming and stored labels fall back without changing identity", async point => {
+    const { comfyInputNameHasInvalidChars, comfyInputNodeNamed, comfyInputNodeName, comfyInputNodeIdentity } = await import("../src/lib/comfyWorkflow");
+    const label = String.fromCodePoint(point) + "이름", node = { id: "r", kind: "ref" as const, x: 1, y: 2, label }, cfg = { inputNodes: [node], inputNodeOf: { "1|image": "r" } };
+    const before = structuredClone(cfg), identity = comfyInputNodeIdentity(cfg);
+    expect(comfyInputNameHasInvalidChars(label)).toBe(true); expect(comfyInputNameHasInvalidChars(label)).toBe(true);
+    expect(comfyInputNodeNamed(node)).toBe(false); expect(comfyInputNodeName(node, 0)).toBe("Ref 1");
+    expect(cfg).toEqual(before); expect(comfyInputNodeIdentity(cfg)).toEqual(identity);
+  });
+
+it.each(["  한글 이름  ", "가운데 공백", "👩‍👩‍👧‍👦", "😀".repeat(20)])("label-chars: normal name %s remains usable", async label => {
+  const { comfyInputNameHasInvalidChars, comfyInputNodeNamed, comfyInputNodeName } = await import("../src/lib/comfyWorkflow");
+  expect(comfyInputNameHasInvalidChars(label)).toBe(false); expect(comfyInputNodeNamed({ label })).toBe(true);
+  expect(comfyInputNodeName({ kind: "text", label }, 0)).toBe(label.trim());
+});

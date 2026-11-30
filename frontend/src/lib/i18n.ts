@@ -34,6 +34,7 @@ const EN: Record<string, string> = {
   "노드 정보를 확인하지 못했습니다 — 연결을 확인하고 다시 저장하세요": "Check connection and save again",
   "입력 노드 이름": "Input name",
   "이름은 20자까지 쓸 수 있습니다": "Use up to 20 characters",
+  "이름에 쓸 수 없는 글자가 있습니다": "Name contains unsupported characters",
   "노드 정보를 새로 받지 못함": "Could not refresh node info",
   "{time} 에 받은 정보로 보여 줍니다": "Showing details received at {time}",
   "이전에 받은 정보로 보여 줍니다": "Showing previously received details",

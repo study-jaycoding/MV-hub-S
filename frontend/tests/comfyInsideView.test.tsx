@@ -2383,6 +2383,28 @@ it("rename r4 editor handles code points, IME, isolated keys and single Enter/bl
   rename.mockClear(); open(); inputValue(editor(), "인계 저장"); act(() => { flush.current?.(); flush.current?.(); }); expect(rename).toHaveBeenCalledExactlyOnceWith("r1", "인계 저장");
 });
 
+it.each(["enter", "blur", "flush"])("label-chars: editor keeps invalid text open on %s and allows correction", async action => {
+  const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView"); const { namedV3Fixture } = await import("./comfyDynamicFixture");
+  const f = namedV3Fixture(), rename = vi.fn(), flush = { current: null as (() => void) | null };
+  f.card.comfyCfg!.inputNodes![0].label = "가\u202E나";
+  act(() => view.root.render(<ComfyInsideView sceneName="rename" workflowName="rename" {...f.card.comfyCfg!} content={f.content}
+    metadata={f.metadata} flushRef={flush} onRole={vi.fn()} onEdit={vi.fn()} onRenameInput={rename} onUndo={vi.fn()} onRedo={vi.fn()} onExit={vi.fn()} />));
+  const name = inside()!.querySelector('[data-input-node-id="r1"] .comfy-inside-input-name')!;
+  expect(name.textContent).toBe("Ref 1");
+  act(() => { name.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  const input = inside()!.querySelector<HTMLInputElement>('input[aria-label="입력 노드 이름"]')!;
+  const invalid = action === "enter" ? "\t이름" : action === "blur" ? "\uFEFF이름" : "가\u202E나";
+  inputValue(input, invalid);
+  if (action === "enter") key("Enter", {}, input);
+  else act(() => { if (action === "blur") input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); else flush.current?.(); });
+  expect(rename).not.toHaveBeenCalled(); expect(inside()!.querySelector('input[aria-label="입력 노드 이름"]')).toBe(input);
+  expect(input.value).toBe(invalid); expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(inside()!.querySelector('[role="alert"]')!.textContent).toBe("이름에 쓸 수 없는 글자가 있습니다");
+  inputValue(input, "가족 👩‍👩‍👧‍👦"); key("Enter", {}, input);
+  expect(rename).toHaveBeenCalledExactlyOnceWith("r1", "가족 👩‍👩‍👧‍👦");
+  expect(inside()!.querySelector('input[aria-label="입력 노드 이름"]')).toBeNull();
+});
+
 it.each(["content", "delete", "readonly"])("rename r4 refuses late save after %s", async change => {
   const { ComfyInsideView } = await import("../src/components/scene/ComfyInsideView"); const { namedV3Fixture } = await import("./comfyDynamicFixture");
   const f = namedV3Fixture(), rename = vi.fn(), flush = { current: null as (() => void) | null };

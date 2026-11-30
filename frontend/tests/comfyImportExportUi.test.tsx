@@ -139,6 +139,25 @@ it("io-ui: card menu exports through filename dialog without writing scene", asy
   expect(document.activeElement).toBe(opener);
 });
 
+it.each([false, true])("sec-export: download notice uses the unique input slot count, metadata-only stays ordinary (%s)", async secret => {
+  const changed = await board(), before = changed.mock.calls.length;
+  const source = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "file",
+    ...(secret ? { openai_api_key: "UI_SECRET", settings: { auth_token: "NESTED_UI_SECRET" } } : {}) },
+    _meta: { account_email: "UI_PRIVATE_MAIL", local_path: "UI_PRIVATE_PATH" }, extra: "UI_PRIVATE_EXTRA" } });
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: metadata });
+  const save = vi.spyOn(download, "downloadText").mockImplementation(() => {}), notice = vi.spyOn(flash, "flashMsg");
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Comfy 메뉴"]')!.click());
+  act(() => button("ComfyUI Export").click()); submit(); await settle();
+  expect(save).toHaveBeenCalledOnce(); expect(changed.mock.calls.length).toBe(before);
+  const file = save.mock.calls[0][1]; expect(file).not.toContain("UI_PRIVATE"); expect(file).not.toContain("UI_SECRET");
+  const message = notice.mock.calls.map(([text]) => text).find(text => text.includes("저장했습니다"))!;
+  expect(message).toBeTruthy();
+  if (secret) {
+    const slots = JSON.parse(file)["1"]._meta.mvhub.comfyPublic.redacted_slots;
+    expect(slots).toHaveLength(2); expect(message).toContain(`입력 ${slots.length}개를 다시 넣어 주세요`);
+  } else { expect(message).not.toContain("가렸습니다"); expect(message).not.toContain("입력 0개"); }
+});
+
 it("io-atomic/trust: card drop restores same workflow settings and strips envelope before parse", async () => {
   const changed = await board();
   const imported = { v: 1, ...cfg(), inputNodes: [{ ...cfg().inputNodes[0], label: "새 이름" }],

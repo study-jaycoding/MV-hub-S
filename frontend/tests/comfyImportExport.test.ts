@@ -10,6 +10,106 @@ import { setLang } from "../src/lib/i18n";
 import { comfyMultimodalSlots } from "../src/lib/sceneEdges";
 
 afterEach(() => { vi.restoreAllMocks(); invalidateComfyMetadata(); setLang("ko"); });
+
+async function secureExport(source: string, definitions: ComfyMetadata = {}) {
+  cacheComfyMetadata(source, definitions);
+  const target: SceneCard = { id: "secure", kind: "comfy", x: 0, y: 0, comfyCfg: { content: source,
+    inputBindingVersion: 3, inputNodes: [], inputNodeOf: {}, inputRoles: {}, paramExposed: [], paramValues: {} } };
+  const before = structuredClone(target);
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: definitions });
+  const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+  expect(target).toEqual(before);
+  const restored = readComfyEnvelope(result.content, { candidates: [], node_metadata: definitions });
+  expect(restored.cfg).toBeDefined();
+  return { ...result, raw: JSON.parse(result.content), cfg: restored.cfg! };
+}
+
+it("sec-export: strips node metadata and aliases, blocks each redacted top-level input after Import", async () => {
+  const aliases = ["openai_api_key", "auth_token", "private_key", "access_key", "passwd", "bearer", "client_credential", "request_authorization", "http_cookie", "client_secret"];
+  const inputs = { ...Object.fromEntries(aliases.map((field, i) => [field, `SENSITIVE_INPUT_${i}`])),
+    image_path: "C:\\private\\picture.png", file_path: "\\\\machine\\private\\file", directory: "/private/output",
+    settings: { openai_api_key: "NESTED_SECRET", rows: [{ auth_token: "ARRAY_SECRET", max_tokens: 512, token_enabled: true }] },
+    api_key: 5, token: true, prompt: "보통 글 https://example.invalid/?page=1", filename_prefix: "ComfyUI", relative_path: "models/model.bin", seed: "RAW_NUMBER" };
+  const source = JSON.stringify({ "1": { class_type: "Node", inputs,
+    _meta: { title: "제목", comfy_api_key: "META_KEY", local_path: "META_PATH", account_email: "META_MAIL", server_address: "META_SERVER" },
+    private_field: "NODE_PRIVATE" } }).replace('"RAW_NUMBER"', "18446744073709551615");
+  const result = await secureExport(source);
+  for (const value of [...aliases.map((_, i) => `SENSITIVE_INPUT_${i}`), "NESTED_SECRET", "ARRAY_SECRET", "picture.png", "machine", "/private/output", "META_", "NODE_PRIVATE"]) expect(result.content).not.toContain(value);
+  expect(Object.keys(result.raw["1"]).sort()).toEqual(["_meta", "class_type", "inputs"]);
+  expect(Object.keys(result.raw["1"]._meta).sort()).toEqual(["mvhub", "title"]);
+  expect(result.raw["1"]._meta.title).toBe("제목");
+  expect(result.content).toContain("18446744073709551615");
+  for (const field of [...aliases, "image_path", "file_path", "directory", "api_key", "token"]) expect(result.raw["1"].inputs[field]).toBe("");
+  expect(result.raw["1"].inputs.settings).toEqual({ openai_api_key: "<redacted>", rows: [{ auth_token: "<redacted>", max_tokens: 512, token_enabled: true }] });
+  expect(result.raw["1"].inputs).toMatchObject({ prompt: inputs.prompt, filename_prefix: "ComfyUI", relative_path: "models/model.bin" });
+  const fields = [...aliases, "image_path", "file_path", "directory", "settings", "api_key", "token"].sort();
+  expect(result.cfg.comfyPublic).toMatchObject({ rerun_blocked: true });
+  expect(result.cfg.comfyPublic!.redacted_slots.map(slot => slot.field).sort()).toEqual(fields);
+  expect(result.cfg.comfyPublic!.redacted_slots.every(slot => slot.kind === "input")).toBe(true);
+  expect(result.inputsNeeded).toBe(fields.length); expect(result.redacted).toBe(true);
+  expect(() => prepareSceneComfyInputs("secure", {}, [{ id: "secure", kind: "comfy", x: 0, y: 0, comfyCfg: result.cfg }], [], {}, {})).toThrow();
+});
+
+it("sec-export: preserves actual wires, empty secrets and numeric aliases before name checks", async () => {
+  const result = await secureExport(JSON.stringify({ "1": { class_type: "Source", inputs: {} }, "7": { class_type: "Node", inputs: {
+    api_key: ["1", 0], auth_token: [1, 0], password: "", token: null, max_tokens: 512, secret_enabled: false,
+    settings: { token: ["1", 0], auth_token: [1, 0], max_tokens: 512, token_enabled: true },
+  } } }));
+  expect(result.raw["7"].inputs).toEqual({ api_key: ["1", 0], auth_token: [1, 0], password: "", token: null,
+    max_tokens: 512, secret_enabled: false, settings: { token: ["1", 0], auth_token: [1, 0], max_tokens: 512, token_enabled: true } });
+  expect(result.inputsNeeded).toBe(0); expect(result.redacted).toBe(false); expect(result.cfg.comfyPublic).toBeUndefined();
+});
+
+it("sec-export: nested exact secrets are marked on their parent while nested wires survive", async () => {
+  const result = await secureExport('{"1":{"class_type":"Source","inputs":{}},"7":{"class_type":"Node","inputs":{"settings":{"token":["1",0],"password":"NESTED_PASSWORD","api_key":5}}}}');
+  expect(result.raw["7"].inputs.settings).toEqual({ token: ["1", 0], password: "<redacted>", api_key: "<redacted>" });
+  expect(result.cfg.comfyPublic!.redacted_slots).toEqual([{ node_id: "7", field: "settings", kind: "input" }]);
+  expect(result.inputsNeeded).toBe(1);
+});
+
+it("sec-export: already empty nested secrets add neither redaction marks nor refill notices", async () => {
+  const result = await secureExport('{"1":{"class_type":"Node","inputs":{"settings":{"api_key":null,"token":"","openai_api_key":""}}}}');
+  expect(result.inputsNeeded).toBe(0); expect(result.redacted).toBe(false); expect(result.cfg.comfyPublic).toBeUndefined();
+});
+
+it("sec-export: only trusted active COMBO choices exempt suspected secrets, never paths or uploads", async () => {
+  const inputs = { token_normalization: "length", auth_token: "NOT_A_CHOICE", working_dir: "left", model_path: "C:\\private\\model.bin", image: "private.png" };
+  const definitions: ComfyMetadata = { LoadImage: { api_node: false, outputs: [], input_types: {}, input_definitions: [
+    ...Object.entries(inputs).map(([field, value]) => ({ field, type: "COMBO", required: false, widget: true, forceInput: false,
+      choices: [field === "auth_token" ? "safe" : value], ...(field === "image" ? { upload: true } : {}) })),
+  ] } };
+  const result = await secureExport(JSON.stringify({ "1": { class_type: "LoadImage", inputs } }), definitions);
+  expect(result.raw["1"].inputs).toEqual({ token_normalization: "length", auth_token: "", working_dir: "left", model_path: "", image: "" });
+  expect(result.cfg.comfyPublic!.redacted_slots.map(slot => slot.field).sort()).toEqual(["auth_token", "image", "model_path"]);
+  expect(result.inputsNeeded).toBe(3);
+});
+
+it.each([{}, { incomplete: true }])("sec-export: missing or incomplete definitions cannot approve a secret COMBO (%j)", async state => {
+  const definitions: ComfyMetadata = Object.keys(state).length ? { Node: { api_node: false, outputs: [], input_types: {}, ...state,
+    input_definitions: [{ field: "token_normalization", type: "COMBO", required: false, widget: true, forceInput: false, choices: ["length"] }] } } : {};
+  const result = await secureExport('{"1":{"class_type":"Node","inputs":{"token_normalization":"length"}}}', definitions);
+  expect(result.raw["1"].inputs.token_normalization).toBe(""); expect(result.inputsNeeded).toBe(1);
+});
+
+it("sec-export: sanitized dynamic content retains trusted definitions and imports its redaction marks", async () => {
+  const f = v3Fixture(), raw = JSON.parse(f.content); raw["7"].inputs.openai_api_key = "DYNAMIC_SECRET"; raw["7"]._meta = { private: "DYNAMIC_META" };
+  const source = JSON.stringify(raw), target = { ...f.card, comfyCfg: { ...f.card.comfyCfg!, content: source } }, before = structuredClone(target);
+  cacheComfyMetadata(source, f.metadata);
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: f.metadata });
+  const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+  expect(result.content).not.toContain("DYNAMIC_"); expect(target).toEqual(before);
+  const restored = readComfyEnvelope(result.content, { candidates: [], node_metadata: f.metadata });
+  expect(restored.cfg?.inputRoles).toEqual(target.comfyCfg.inputRoles);
+  expect(restored.cfg?.comfyPublic?.redacted_slots).toContainEqual({ node_id: "7", field: "openai_api_key", kind: "input" });
+});
+
+it.each(["META_ONLY_TITLE", 42, null])("sec-export: metadata-only removal adds no refill notice and keeps string titles (%s)", async title => {
+  const result = await secureExport(JSON.stringify({ "1": { class_type: "Node", inputs: { prompt: "ordinary" },
+    _meta: { title, local_path: "META_ONLY_PRIVATE" }, extra: "EXTRA_PRIVATE" } }));
+  expect(result.content).not.toContain("PRIVATE"); expect(result.redacted).toBe(false); expect(result.inputsNeeded).toBe(0);
+  expect(result.cfg.comfyPublic).toBeUndefined();
+  expect(result.raw["1"]._meta.title).toBe(typeof title === "string" ? title : undefined);
+});
 const content = '{"9007199254740993":{"class_type":"Node","_meta":{"title":"Title","other":1e-9},"inputs":{"text":"file","count":3,"seed":18446744073709551615,"precise":0.123456789012345678901}},"2":{"class_type":"LoadImage","inputs":{"image":"C:\\\\private\\\\photo.png"}}}';
 const id = "9007199254740993";
 const metadata: ComfyMetadata = {
@@ -55,6 +155,29 @@ it("io-format: a label resembling the number editor token stays a string", () =>
   const file = attachComfyEnvelope(content, value);
   expect(JSON.parse(file)["2"]._meta.mvhub.inputNodes[0].label).toBe(label);
   expect(file).toContain("18446744073709551615");
+});
+
+it.each(["\t이름", "이름\n", "\uFEFF이름", "가\u202E나", "가\u200B나", "가\u2028나", "가\u2029나"])(
+  "label-chars: Import discards an invalid envelope and Export omits its stored label (%#)", async label => {
+    const value = envelope(); value.inputNodes[0].label = label;
+    const imported = read(value);
+    expect(imported.cfg).toBeUndefined(); expect(imported.message).toContain("워크플로만");
+    expect(imported.content).toBe(stripComfyEnvelope(attachComfyEnvelope(content, value))); expect(imported.content).not.toContain('"mvhub"');
+    const target = card(); target.comfyCfg!.inputNodes![0].label = label;
+    const before = structuredClone(target);
+    vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
+    const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+    const restored = readComfyEnvelope(result.content, { candidates: [], node_metadata: metadata }).cfg!;
+    expect(restored.inputNodes![0]).toEqual({ id: "r", kind: "ref", x: -300, y: 0 });
+    expect(restored.inputNodeOf).toEqual(target.comfyCfg!.inputNodeOf); expect(restored.inputRoles).toEqual(target.comfyCfg!.inputRoles);
+    expect(target).toEqual(before);
+  });
+
+it("label-chars: ZWJ emoji and Korean names survive Import and Export", async () => {
+  const target = card(); target.comfyCfg!.inputNodes![0].label = "👩‍👩‍👧‍👦"; target.comfyCfg!.inputNodes![1].label = "한글 이름";
+  vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
+  const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+  expect(readComfyEnvelope(result.content, { candidates: [], node_metadata: metadata }).cfg!.inputNodes).toEqual(target.comfyCfg!.inputNodes);
 });
 
 it.each([

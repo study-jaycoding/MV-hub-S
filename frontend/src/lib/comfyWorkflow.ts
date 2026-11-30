@@ -9,8 +9,9 @@ export const isComfyInputKey = (value: unknown): value is string => typeof value
 export const isComfySourceIndex = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export type ComfyInputRole = "multimodal" | "prompt";
 export interface ComfyInputNode { id: string; kind: "ref" | "text"; x: number; y: number; label?: string }
+export const comfyInputNameHasInvalidChars = (label: string): boolean => /[\p{Cc}\u2028\u2029]|(?!\u200D)\p{Cf}/u.test(label);
 export function comfyInputNodeNamed(node: Pick<ComfyInputNode, "label">): boolean {
-  return typeof node.label === "string" && !!node.label.trim() && [...node.label.trim()].length <= 20;
+  return typeof node.label === "string" && !comfyInputNameHasInvalidChars(node.label) && !!node.label.trim() && [...node.label.trim()].length <= 20;
 }
 export function comfyInputNodeName(node: Pick<ComfyInputNode, "kind" | "label">, index: number): string {
   return comfyInputNodeNamed(node) ? node.label!.trim() : `${node.kind === "ref" ? "Ref" : "Text"} ${index + 1}`;

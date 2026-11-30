@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyInputNodeNamed, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyInputNodeKey, comfyInputNodeName, comfyInputNodeNamed, comfyInputNameHasInvalidChars, comfyDisplayInputNodes, comfyContentKey, comfySavedLayout, stripComfyEnvelope } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import { getAccountNamespace } from "../../lib/accountScope";
 import { SCENE_IMPORT_MAX_BYTES, uid, settleComfyRunning, type Scene, type SceneRef } from "../../lib/scenes";
@@ -121,6 +121,9 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         return applied;
       }
       if (command.type === "renameComfyInputNode") {
+        if (typeof command.label === "string" && comfyInputNameHasInvalidChars(command.label)) {
+          options.onComfyLayoutError?.("이름에 쓸 수 없는 글자가 있습니다"); return false;
+        }
         input.flushPending();
         const card = options.cardsRef.current.find(item => item.id === command.cardId && item.kind === "comfy");
         const cfg = card?.comfyCfg;

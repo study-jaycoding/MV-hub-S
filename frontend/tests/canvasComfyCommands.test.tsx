@@ -1300,6 +1300,22 @@ it("rename review 6 flushes a pending value before rename and gives each edit it
   act(() => { session.undo(); }); expect(readCards()[0].comfyCfg!.paramValues).toEqual(f.card.comfyCfg!.paramValues);
 });
 
+it.each(["\t이름", "이름\n", "\uFEFF이름", "가\u202E나", "가\u200B나", "가\u2028나", "가\u2029나"])(
+  "label-chars: rejected rename does not flush a pending value or add history (%#)", async label => {
+    const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture();
+    act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));
+    act(() => { session.commit({ type: "editComfyParam", cardId: f.card.id, key: "9|text", value: "pending" }); });
+    const before = structuredClone(session.snapshot()), calls = changed.mock.calls.length;
+    const history = takeSceneHistory("comfy-session-a", session.snapshot()!);
+    act(() => { expect(session.commit({ type: "renameComfyInputNode", cardId: f.card.id, expectedContent: f.content, nodeId: "r1", label })).toBe(false); });
+    expect(session.snapshot()).toEqual(before); expect(changed).toHaveBeenCalledTimes(calls);
+    expect(takeSceneHistory("comfy-session-a", session.snapshot()!)).toEqual(history);
+    expect(layoutErrors).toHaveBeenCalledExactlyOnceWith("이름에 쓸 수 없는 글자가 있습니다");
+    act(() => session.flush()); expect(changed).toHaveBeenCalledTimes(calls + 1);
+    act(() => session.undo()); expect(readCards()[0].comfyCfg!.paramValues).toEqual(f.card.comfyCfg!.paramValues);
+    expect(readCards()[0].comfyCfg!.inputNodes).toEqual(f.card.comfyCfg!.inputNodes);
+  });
+
 it("rename review 11 opening malformed default leaves the original label unchanged", async () => {
   const { namedV3Fixture } = await import("./comfyDynamicFixture"); const f = namedV3Fixture(); f.card.comfyCfg!.inputNodes![0].label = 42 as unknown as string;
   act(() => root.render(<Harness sceneId="comfy-session-a" start={f} />));

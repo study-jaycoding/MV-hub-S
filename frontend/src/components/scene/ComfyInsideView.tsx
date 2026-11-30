@@ -1,4 +1,4 @@
-import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes, comfyInputNodeName, comfyInputNodeNamed, comfyPromptKeys } from "../../lib/comfyWorkflow";
+import { comfyRoleBindings, comfyInputNodesError, comfyDisplayInputNodes, comfyInputNodeName, comfyInputNodeNamed, comfyInputNameHasInvalidChars, comfyPromptKeys } from "../../lib/comfyWorkflow";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from "react";
 import { backgroundBlockCount, isTypingTarget, useKeyOwner, useModalFocus } from "../../lib/keyGate";
 import { ownEntry } from "../../lib/ownEntry";
@@ -68,11 +68,12 @@ function ComfyNameEditor({ value, flushRef, onSave, onClose }: {
   value: string; flushRef: FlushRef; onSave: (label: string) => void; onClose: () => void;
 }) {
   const t = useT();
-  const [draft, setDraft] = useState(value), [error, setError] = useState(false);
+  const [draft, setDraft] = useState(value), [error, setError] = useState("");
   const current = useRef(value), closed = useRef(false), composing = useRef(false), input = useRef<HTMLInputElement>(null);
   const finish = (save: boolean) => {
     if (closed.current || (save && composing.current)) return;
-    if (save && [...current.current.trim()].length > 20) { setError(true); input.current?.focus(); return; }
+    if (save && comfyInputNameHasInvalidChars(current.current)) { setError("이름에 쓸 수 없는 글자가 있습니다"); input.current?.focus(); return; }
+    if (save && [...current.current.trim()].length > 20) { setError("이름은 20자까지 쓸 수 있습니다"); input.current?.focus(); return; }
     closed.current = true; flushRef.current = null;
     if (save) onSave(current.current);
     onClose();
@@ -88,10 +89,10 @@ function ComfyNameEditor({ value, flushRef, onSave, onClose }: {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); finish(event.key === "Enter"); }
     }}>
-    <input ref={input} aria-label={t('입력 노드 이름')} value={draft} aria-invalid={error || undefined}
+    <input ref={input} aria-label={t('입력 노드 이름')} value={draft} aria-invalid={!!error || undefined}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-      onChange={event => { current.current = event.target.value; setDraft(event.target.value); setError(false); }} onBlur={() => finish(true)} />
-    {error && <small role="alert">{t('이름은 20자까지 쓸 수 있습니다')}</small>}
+      onChange={event => { current.current = event.target.value; setDraft(event.target.value); setError(""); }} onBlur={() => finish(true)} />
+    {error && <small role="alert">{t(error)}</small>}
   </span>;
 }
 
