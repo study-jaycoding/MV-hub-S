@@ -2155,6 +2155,11 @@ it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 �
 it("C2 정의에만 있던 글 기본값도 저장하고 메타 실패·불완전에서는 역할을 보존한다", async () => {
   const state = await dynamicInside();
   expect(valueButton("7|model.prompt").textContent).toBe("값 입력 필요 · 기본 글");
+  // B안(Jay 12-01): 필수 빈 칸 줄만 .need — '값 입력 필요' 는 빨간 글자, 기본값은 흐린 따로 글자
+  expect(row("7|model.prompt").classList.contains("need")).toBe(true);
+  expect(valueButton("7|model.prompt").querySelector(".comfy-inside-need")?.textContent).toBe("값 입력 필요");
+  expect(valueButton("7|model.prompt").querySelector(".comfy-inside-need-default")?.textContent).toBe(" · 기본 글");
+  expect(row("7|model").classList.contains("need")).toBe(false);
   click(valueButton("7|model.prompt"));
   key("Enter", {}, row("7|model.prompt").querySelector("input")!);
   expect(state.onEdit).toHaveBeenCalledWith("7|model.prompt", "기본 글");

@@ -898,7 +898,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
                   const role = roleOf(key);
                   const multiline = comfyMultiline(input.field, input.value, input.definition?.type ?? nodeMeta?.input_types[input.field]);
                   return <div key={key} className={"comfy-inside-widget" + (multiline ? " multiline" : "")}>
-                    <div data-param-key={key} className={"comfy-inside-input" + (role ? ` exposed role-${role}` : changed.has(key) ? " changed" : "") + wireClass(key)}>
+                    <div data-param-key={key} className={"comfy-inside-input" + (role ? ` exposed role-${role}` : changed.has(key) ? " changed" : "") + (missingRequired ? " need" : "") + wireClass(key)}>
                       {input && <><button className="comfy-inside-dot" aria-label={`${input.field} 밖으로 내보내기`} aria-pressed={!!role}
                           data-input-key={key} data-physical-key={key} aria-description={`${socketDescription(key)} · ${role ?? "역할 없음"}`}
                           aria-disabled={readOnly || undefined}
@@ -914,7 +914,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
                               flushRef={editorFlushRef} onSave={(next) => onEdit(key, next)} onClose={() => setEditing(null)} />
                             : <button className={"comfy-inside-value" + (multiline ? " comfy-inside-multiline" : "")} disabled={readOnly || !scalar || media || driven !== undefined || (input.missing && ownEntry(paramValues ?? {}, key) === undefined && !verified(key))}
                               onClick={() => setEditing(key)} title={driven !== undefined ? "연결된 텍스트 — 연결을 끊으면 수동값을 다시 씁니다" : undefined}>
-                              {driven !== undefined ? "연결된 텍스트 · " : ""}{missingRequired ? `값 입력 필요${value === undefined ? "" : " · " + comfyValueLabel(value)}` : rawNumberLabels.get(`${node.id}|${input.field}`) ?? comfyValueLabel(value)}</button>)}
+                              {driven !== undefined ? "연결된 텍스트 · " : ""}{missingRequired ? <><b className="comfy-inside-need">값 입력 필요</b>{value === undefined ? null : <i className="comfy-inside-need-default">{" · " + comfyValueLabel(value)}</i>}</> : rawNumberLabels.get(`${node.id}|${input.field}`) ?? comfyValueLabel(value)}</button>)}
                         </span></>}
                       {changed.has(key) && <button className="comfy-inside-reset" aria-label={`${input.field} 파일 값으로 되돌리기`}
                         disabled={readOnly} onClick={() => onEdit(key)}>↺</button>}

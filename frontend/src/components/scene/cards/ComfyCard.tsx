@@ -1,6 +1,4 @@
 import { comfyNodeBindings } from "../../../lib/comfyWorkflow";
-import { useEscapeClose } from "../../../lib/useEscapeClose";
-import { useOutsideMouseDown } from "../../../lib/useOutsideMouseDown";
 import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../../lib/comfyWorkflow";
 // Comfy 노드 카드 본문 — SceneBoard 렌더 분할(R2, 최대 분기). 셸은 부모 소유, Fragment 만 반환.
 //  ★파라미터 입력 포커스 주의: 모듈 최상단 선언(타입 안정) — 타이핑 중 리렌더에도 input 이 리마운트
@@ -190,7 +188,6 @@ export function ComfyCard({
   };
   actions: {
     applyComfyApi: (cardId: string, file: File) => Promise<boolean>; // 파일째 넘긴다 — 순번을 읽기 전에 잡는다(SceneBoard)
-    exportComfy?: (cardId: string) => void;
     pickComfyFile: (cardId: string) => void;
     enterComfy: (cardId: string) => void;
     setComfyModalId: (cardId: string | null) => void;
@@ -207,11 +204,6 @@ export function ComfyCard({
 }) {
   // 언어를 바꾼 즉시 상태 문구가 다시 그려지도록 구독한다(번역 자체는 generationDisplay).
   const t = useT();
-  const [exportMenu, setExportMenu] = useState(false);
-  const exportButton = useRef<HTMLButtonElement>(null);
-  const exportMenuRoot = useRef<HTMLDivElement>(null);
-  useOutsideMouseDown(exportMenuRoot, () => setExportMenu(false), exportMenu, undefined, true);
-  useEscapeClose(() => { setExportMenu(false); exportButton.current?.focus({ preventScroll: true }); }, exportMenu);
   const { cards, cardsById, edges, refParents, genData, missingIds } = graph;
   const resultCount = shownVariantCount(card, genData, (id) => missingIds.has(id)); // 휴지통 결과는 뺀다(생성 카드 배지와 같은 수)
   // Comfy 노드 — ComfyUI 워크플로우를 얹어 단독 실행. 더블클릭=안쪽 그래프 보기.
@@ -353,11 +345,8 @@ export function ComfyCard({
         {resultCount > 0 && <button className="scene-multi-badge scene-multi-badge-comfy"
           title={`이 노드의 생성 결과 ${resultCount}개 모두 보기`} onMouseDown={stop}
           onClick={e => { e.stopPropagation(); actions.setCardMenu(card.id); }}>▤ {resultCount}</button>}
+        {/* ComfyUI Export 는 안쪽 화면(IN) 위 줄에서만(Jay 12-01) — 밖 위 줄은 이름표·결과 배지·📂 API */}
         <div className="scene-comfy-file-actions">
-          {cfg?.content && actions.exportComfy && <div className="comfy-export-menu" ref={exportMenuRoot} onMouseDown={stop}>
-            <button ref={exportButton} aria-label={t("Comfy 메뉴")} aria-haspopup="menu" aria-expanded={exportMenu} onClick={e => { e.stopPropagation(); setExportMenu(!exportMenu); }}>⋯</button>
-            {exportMenu && <div role="menu"><button role="menuitem" onClick={e => { e.stopPropagation(); exportButton.current?.focus({ preventScroll: true }); setExportMenu(false); actions.exportComfy?.(card.id); }}>ComfyUI Export</button></div>}
-          </div>}
           <button className="scene-comfynode-apiout"
             title={cfg?.content ? "다른 API(.json)로 교체" : "ComfyUI Export(API) .json 불러오기"}
             onMouseDown={stop} onClick={e => { e.stopPropagation(); actions.pickComfyFile(card.id); }}>📂 API</button>

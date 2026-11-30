@@ -158,26 +158,32 @@ async function board(initial = scene()) {
   return changed;
 }
 
-it("io-ui: card menu exports through filename dialog without writing scene", async () => {
-  const changed = await board(), before = changed.mock.calls.length;
+// ComfyUI Export 는 안쪽 화면(IN) 위 줄에서만(Jay 12-01 — 밖 ⋯ 메뉴 없앰). 같은 openComfyExport 를 부른다.
+async function enterInside() {
+  act(() => host.querySelector<HTMLButtonElement>('[data-id="c"] [data-comfy-enter]')!.click()); await settle();
+}
+
+it("io-ui: inside Export exports through filename dialog without writing scene; no outside menu", async () => {
+  const changed = await board();
+  expect(host.querySelector('[aria-label="Comfy 메뉴"], .comfy-export-menu')).toBeNull();
+  await enterInside();
+  const before = changed.mock.calls.length;
   vi.spyOn(comfyApi, "export").mockResolvedValue({ content, node_metadata: metadata });
   const save = vi.spyOn(download, "downloadText").mockImplementation(() => {});
-  const opener = host.querySelector<HTMLButtonElement>('[aria-label="Comfy 메뉴"]')!;
-  act(() => opener.click());
   act(() => button("ComfyUI Export").click()); submit(); await settle();
   expect(save).toHaveBeenCalledOnce(); expect(save.mock.calls[0][0]).toBe("카드 이름.json");
   expect(save.mock.calls[0][1]).toContain('"mvhub"'); expect(changed.mock.calls.length).toBe(before);
-  expect(document.activeElement).toBe(opener);
 });
 
 it.each([false, true])("sec-export: download notice uses the unique input slot count, metadata-only stays ordinary (%s)", async secret => {
-  const changed = await board(), before = changed.mock.calls.length;
+  const changed = await board();
+  await enterInside();
+  const before = changed.mock.calls.length;
   const source = JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "file",
     ...(secret ? { openai_api_key: "UI_SECRET", settings: { auth_token: "NESTED_UI_SECRET", cache_path: "C:/UI_SECRET/cache" } } : {}) },
     _meta: { account_email: "UI_PRIVATE_MAIL", local_path: "UI_PRIVATE_PATH" }, extra: "UI_PRIVATE_EXTRA" } });
   vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: metadata });
   const save = vi.spyOn(download, "downloadText").mockImplementation(() => {}), notice = vi.spyOn(flash, "flashMsg");
-  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Comfy 메뉴"]')!.click());
   act(() => button("ComfyUI Export").click()); submit(); await settle();
   expect(save).toHaveBeenCalledOnce(); expect(changed.mock.calls.length).toBe(before);
   const file = save.mock.calls[0][1]; expect(file).not.toContain("UI_PRIVATE"); expect(file).not.toContain("UI_SECRET");
@@ -248,10 +254,11 @@ it("io-review-7: P file input rejects an unreadable envelope and keeps the previ
   expect(host.textContent).toContain("카드 이름");
 });
 
-it("io-review2-1: Export menu shares the outside API row and is interactive only on a selected card", async () => {
+it("io-review2-1: outside top row has only the API button (Export lives inside) and is interactive only on a selected card", async () => {
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  expect(css).not.toContain(".comfy-export-menu");
   const selectors = [".scene-comfy-topline", ".scene-comfy-file-actions", ".scene-card.sel .scene-comfy-file-actions",
-    ".scene-comfynode-apiout", ".scene-card.sel .scene-comfynode-apiout", ".comfy-export-menu",
+    ".scene-comfynode-apiout", ".scene-card.sel .scene-comfynode-apiout",
     ".scene-comfy-topline .scene-card-hd.scene-card-hd-float", ".scene-comfy-topline .scene-multi-badge-comfy"];
   const style = document.createElement("style");
   style.textContent = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(match => selectors.includes(match[1].trim())).map(match => match[0]).join("\n");
@@ -260,16 +267,17 @@ it("io-review2-1: Export menu shares the outside API row and is interactive only
     const initial = scene(); initial.cards[0].genIds = ["saved-result"];
     await board(initial);
     const card = host.querySelector<HTMLElement>('.scene-card[data-id="c"]')!;
-    const menu = card.querySelector<HTMLElement>(".comfy-export-menu")!, api = card.querySelector<HTMLElement>(".scene-comfynode-apiout")!;
-    const actions = menu.parentElement!, top = actions.parentElement!;
-    expect(actions.className).toBe("scene-comfy-file-actions"); expect([...actions.children]).toEqual([menu, api]);
+    const api = card.querySelector<HTMLElement>(".scene-comfynode-apiout")!;
+    const actions = api.parentElement!, top = actions.parentElement!;
+    expect(card.querySelector(".comfy-export-menu, [aria-label=\"Comfy 메뉴\"]")).toBeNull();
+    expect(actions.className).toBe("scene-comfy-file-actions"); expect([...actions.children]).toEqual([api]);
     expect(top.className).toBe("scene-comfy-topline"); expect(top.parentElement).toBe(card);
     expect(top.querySelector(".scene-card-hd-float")).not.toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
-    expect(menu.closest(".scene-comfynode-body, .scene-card-inner")).toBeNull();
+    expect(api.closest(".scene-comfynode-body, .scene-card-inner")).toBeNull();
     expect(getComputedStyle(top).bottom).toBe("calc(100% + 8px)"); expect(getComputedStyle(top).overflow).toBe("visible");
     expect(getComputedStyle(top).display).toBe("flex"); expect(getComputedStyle(top).flexWrap).toBe("wrap");
     expect(getComputedStyle(actions).display).toBe("flex");
-    for (const item of [menu, api, top.querySelector(".scene-multi-badge-comfy")!]) expect(getComputedStyle(item).position).toBe("relative");
+    for (const item of [api, top.querySelector(".scene-multi-badge-comfy")!]) expect(getComputedStyle(item).position).toBe("relative");
     card.classList.remove("sel");
     expect(getComputedStyle(top).pointerEvents).toBe("none");
     expect(getComputedStyle(top.querySelector(".scene-multi-badge-comfy")!).pointerEvents).toBe("auto");
@@ -278,9 +286,5 @@ it("io-review2-1: Export menu shares the outside API row and is interactive only
     expect(getComputedStyle(top).pointerEvents).toBe("none");
     expect(getComputedStyle(top.querySelector(".scene-multi-badge-comfy")!).pointerEvents).toBe("auto");
     expect(getComputedStyle(actions).visibility).toBe("visible"); expect(getComputedStyle(actions).pointerEvents).toBe("auto");
-    const menuRule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(match => match[1].trim() === ".comfy-export-menu")![2];
-    expect(menuRule).not.toMatch(/top:\s*8px/); expect(menuRule).not.toMatch(/right:\s*8px/);
-    act(() => { menu.querySelector<HTMLButtonElement>("button")!.click(); });
-    expect(menu.querySelector('[role="menu"]')).not.toBeNull();
   } finally { style.remove(); }
 });

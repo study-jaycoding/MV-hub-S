@@ -4350,7 +4350,6 @@ export function SceneBoard({
                   }}
                   actions={{
                     applyComfyApi,
-                    exportComfy: openComfyExport,
                     pickComfyFile,
                     enterComfy,
                     setComfyModalId,

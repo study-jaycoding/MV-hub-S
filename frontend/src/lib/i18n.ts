@@ -23,7 +23,6 @@ const EN: Record<string, string> = {
   "{name} 저장했습니다": "Saved {name}",
   "비밀·파일 위치를 가렸습니다 · 입력 {count}개를 다시 넣어 주세요": "Private inputs hidden · Reconnect {count} inputs",
   "저장할 워크플로가 없습니다": "No workflow to save",
-  "Comfy 메뉴": "Comfy menu",
   "허브를 업데이트한 뒤 다시 저장하세요": "Update the hub and save again",
   "저장할 입력이 올바르지 않습니다 — 다시 저장하세요": "Check inputs and save again",
   "ComfyUI 파일을 읽지 못했습니다 — 올바른 파일인지 확인하세요": "Check the ComfyUI file",
