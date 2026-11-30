@@ -276,13 +276,15 @@ def update_traces(inst: Installation) -> list[Trace]:
 
 
 class DbBusy(RuntimeError):
-    """DB 를 바꾸는 이사 도구(진짜 OUT·백업 복구)가 DB 잠금을 쥐고 있다 — 이번 차례는 읽지 않는다."""
+    """DB 를 바꾸는 이사 도구(진짜 OUT·백업 복구)가 DB 잠금을 쥐고 있거나 서버 업데이트가 진행 중이다 — 이번 차례는 읽지 않는다."""
 
 
 @contextmanager
 def db_read_lock(inst: Installation):
     """관리 창의 직접 DB 읽기는 이 잠금(logs\\console-db.lock 0번 바이트)을 쥔 동안에만 한다(설계 3판). 이사 감싸개가
-    쥐고 있으면 DbBusy, 잠금 파일 자체를 못 열면 OSError — 둘을 다른 문구로 보인다."""
+    쥐고 있으면 DbBusy, 잠금 파일 자체를 못 열면 OSError — 둘을 다른 문구로 보인다.
+    업데이트 흔적이 있어도 DbBusy — 읽기만 해도 WAL 의 -shm 이 바뀌어, supervisor 가 서버를 멈추고 DB 사본을 뜨는 동안
+    database_changed_while_checkpointing 으로 업데이트를 되돌린다(11-30 서버 3회 실패)."""
     handle = (inst.logs / names.DB_LOCK).open("a+b")
     handle.seek(0)
     try:
@@ -291,6 +293,8 @@ def db_read_lock(inst: Installation):
         handle.close()
         raise DbBusy("서버 이사·복구 중 — DB 를 읽지 않습니다") from exc
     try:
+        if update_traces(inst):  # 잠금을 쥔 뒤 DB 를 열기 바로 앞에서 본다
+            raise DbBusy("서버 업데이트 중 — DB 를 읽지 않습니다")
         yield
     finally:
         try:
