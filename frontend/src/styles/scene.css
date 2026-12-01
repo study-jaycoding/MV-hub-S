@@ -2280,7 +2280,7 @@
 .comfy-export-actions button[type="submit"] { background: #c5e935; color: #182000; }
 
 /* 표의 축 폭은 표 자신에만 두어 팬·줌과 다른 카드의 스타일 계산을 분리한다. */
-.scene-card.scene-card-table { padding: 0; border: 0; background: transparent; box-shadow: none; overflow: visible; }
+.scene-card.scene-card-table { padding: 0; --bw: 0px; border: var(--bw) solid transparent; background: transparent; box-shadow: none; overflow: visible; }
 .scene-card-table.sel { outline: 1px solid var(--accent); outline-offset: 2px; }
 .scene-tablenode { position: relative; width: 100%; border-radius: 6px; box-sizing: border-box; }
 .scene-tablenode[data-outline="true"]::after { content: ""; position: absolute; inset: 0; border-radius: 6px; border: 1px solid rgba(255,255,255,.12); pointer-events: none; }

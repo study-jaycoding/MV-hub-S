@@ -26,6 +26,7 @@ export function useSceneTableResize(options: {
     const tools = Array.from(body.querySelectorAll<HTMLElement>(".scene-table-column-tools"));
     const toolStyles = tools.map(el => el.getAttribute("style"));
     const minima = rows.map(row => row.style.minHeight), actual = rows.map(row => row.offsetHeight);
+    const visualRows = table.rows.map((height, i) => Math.max(height, actual[i] || 0));
     let action: TableAction | null = null, closed = false;
     const valid = () => {
       const card = latest.current.current(cardId);
@@ -53,6 +54,7 @@ export function useSceneTableResize(options: {
       if (!valid()) return;
       const dx = (e.clientX - start.x) / latest.current.zoom(), dy = (e.clientY - start.y) / latest.current.zoom();
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+      if (dx === 0 && dy === 0) return;
       if (drag.type === "move-col" || drag.type === "move-row") {
         const col = drag.type === "move-col", sizes = col ? table.cols : actual.map((h, i) => h || table.rows[i]);
         const distance = col ? dx : dy;
@@ -69,17 +71,18 @@ export function useSceneTableResize(options: {
       if (drag.type === "col") cols[drag.index] = Math.max(40, cols[drag.index] + dx);
       else if (drag.type === "row") heights[drag.index] = Math.max(28, Math.max(heights[drag.index], actual[drag.index] || 0) + dy);
       else if (drag.type === "whole") {
-        const edge = drag.edge, w = safe.w!, h = safe.h!;
+        const edge = drag.edge, w = safe.w!, h = visualRows.reduce((a, b) => a + b, 0);
         const scale = (size: number, delta: number, values: number[], min: number) => Math.max(...values.map(v => min / v), Math.max(min, Math.round((size + delta) / 22) * 22) / size);
         if (edge.includes("e") || edge.includes("w")) {
           const factor = scale(w, edge.includes("w") ? -dx : dx, cols, 40);
-          cols.forEach((v, i) => { cols[i] = v * factor; });
-          if (edge.includes("w")) x += w - w * factor;
+          cols.forEach((v, i) => { cols[i] = Math.max(40, v * factor); });
+          if (edge.includes("w")) x += w - cols.reduce((a, b) => a + b, 0);
         }
         if (edge.includes("s") || edge.includes("n")) {
-          const factor = scale(h, edge.includes("n") ? -dy : dy, heights, 28);
-          heights.forEach((v, i) => { heights[i] = v * factor; });
-          if (edge.includes("n")) y += h - h * factor;
+          // 자동 넘침만으로 저장하지 않고, 사용자가 세로 크기를 끌 때 실제 줄 비율을 시작값으로 쓴다.
+          const factor = scale(h, edge.includes("n") ? -dy : dy, visualRows, 28);
+          visualRows.forEach((v, i) => { heights[i] = Math.max(28, v * factor); });
+          if (edge.includes("n")) y += h - heights.reduce((a, b) => a + b, 0);
         }
       }
       action = { type: "resize", cols, rows: heights, x, y, expected: original.table };

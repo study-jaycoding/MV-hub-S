@@ -59,16 +59,31 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const gestureActiveRef = useRef<CanvasGestureActive | null>(null);
   const initialMemoRef = useRef<string | null>(null);
   const tableCellRef = useRef<string | null>(null);
+  const tableBytesRef = useRef<{ source: Scene | undefined; snapshot: CanvasSnapshot; bytes: number; canonicalCard?: SceneCard } | null>(null);
   const current = () => mounted.current && live.current === target && target.accountNamespace === getAccountNamespace()
     && ownsScene(canvasSceneTarget(target.sceneId)) && options.sceneIdRef.current === target.sceneId && !options.frozenRef.current;
   const snapshot = (): CanvasSnapshot => ({ cards: options.cardsRef.current, edges: options.edgesRef.current, groups: options.groupsRef.current });
-  const tableFits = (next: CanvasSnapshot) => {
-    const scene = sourceSceneRef.current ?? { id: options.sceneId, name: "", created_at: 0 };
-    const encode = (value: CanvasSnapshot) => new TextEncoder().encode(JSON.stringify({ ...scene, ...value })).byteLength;
-    const bytes = encode(next);
-    if (bytes <= SCENE_IMPORT_MAX_BYTES || bytes < encode(snapshot())) return true;
-    options.onTableError?.("캔버스 저장 한도(5MB)를 넘어서 표를 바꿀 수 없습니다. 내용을 줄여 주세요");
-    return false;
+  const tableFits = (next: CanvasSnapshot, command?: Extract<CanvasEditCommand, { type: "editTable" }>) => {
+    const source = sourceSceneRef.current, before = snapshot(), cached = tableBytesRef.current;
+    const same = cached && cached.source === source && cached.snapshot.cards === before.cards
+      && cached.snapshot.edges === before.edges && cached.snapshot.groups === before.groups;
+    const encoder = new TextEncoder();
+    const sceneBytes = (value: CanvasSnapshot) => encoder.encode(JSON.stringify({ ...(source ?? { id: options.sceneId, name: "", created_at: 0 }), ...value })).byteLength;
+    const text = command?.action.type === "text" ? command.action : null;
+    const previousCard = text ? before.cards.find(card => card.id === command!.cardId) : undefined;
+    const nextCard = text ? next.cards.find(card => card.id === command!.cardId) : undefined;
+    let bytes: number;
+    // 같은 불변 스냅샷의 정규화된 카드라면 바뀌는 것은 이 칸의 JSON 문자열뿐이다.
+    if (same && previousCard === cached.canonicalCard && nextCard && text && next.edges === before.edges && next.groups === before.groups) {
+      const cellBytes = (card: SceneCard) => encoder.encode(JSON.stringify(card.table!.cells[text.row][text.col])).byteLength;
+      bytes = cached.bytes + cellBytes(nextCard) - cellBytes(previousCard!);
+    } else bytes = sceneBytes(next);
+    if (bytes > SCENE_IMPORT_MAX_BYTES && bytes >= (same ? cached.bytes : sceneBytes(before))) {
+      options.onTableError?.("캔버스 저장 한도(5MB)를 넘어서 표를 바꿀 수 없습니다. 내용을 줄여 주세요");
+      return false;
+    }
+    tableBytesRef.current = { source, snapshot: next, bytes, canonicalCard: nextCard };
+    return true;
   };
   const generations = () => options.generationDataRef?.current || {};
   const editOk = () => !options.editAllowed || options.editAllowed();
@@ -391,7 +406,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         || ("cardId" in command && options.cardsRef.current.some(card => card.id === command.cardId && card.kind === "table"))) {
         // 큰 옛 씬도 잠금을 풀어 내용을 줄일 수 있어야 한다(false가 true보다 한 바이트 길다).
         const unlocking = command.type === "editTable" && command.action.type === "lock" && !command.action.locked;
-        if (!unlocking && !tableFits(edit.snapshot)) return false;
+        if (!unlocking && !tableFits(edit.snapshot, command.type === "editTable" ? command : undefined)) return false;
         if (cellKey && tableCellRef.current !== cellKey) {
           input.flushPending(); history.beginGesture(); tableCellRef.current = cellKey;
         }
@@ -420,6 +435,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     }
     input.cancelPendingInput();
     gestureActiveRef.current = null;
+    tableBytesRef.current = null;
     mounted.current = false;
   };
   // 캔버스 창이 값을 돌려주기 전에 — 끌기 끝맺음 → 밀린 입력 확정. 그래야 돌려준 되돌리기·다시 실행 기록과 넘긴 씬이 서로 맞다.
@@ -453,6 +469,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     const incoming = { cards, edges: freezeLegacyCollectorOrder(cards, source.edges), groups: liveSceneGroups(source.groups) };
     const switched = options.sceneIdRef.current !== source.id;
     if (switched) {
+      tableBytesRef.current = null;
       tableCellRef.current = null;
       input.cancelPendingInput();
       history.endGesture();

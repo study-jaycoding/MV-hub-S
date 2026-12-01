@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState, type ComponentProps } from "react";
+import { act, createRef, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -13,6 +13,7 @@ import { immovableSceneCardIds } from "../src/lib/sceneGroupSelection";
 import { BOARD_KINDS } from "../src/lib/boardCanvasDraw";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { flushCanvasMemoryReturn } from "../src/lib/popupWindows";
+import { SceneObjectToolbar } from "../src/components/scene/SceneObjectToolbar";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, renders: vi.fn() }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
@@ -20,7 +21,7 @@ vi.mock("../src/components/scene/SceneToolRail", async original => {
   const real = await original<typeof import("../src/components/scene/SceneToolRail")>();
   return { ...real, SceneToolRail: (props: ComponentProps<typeof real.SceneToolRail>) => { fixture.renders(); return <real.SceneToolRail {...props} />; } };
 });
-let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[], measuredHeight: number, observers: Array<() => void>;
+let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[], measuredHeight: number, measuredRows: number[] | null, observers: Array<() => void>;
 const saved = vi.fn();
 const actions: NonNullable<ComponentProps<typeof SceneBoard>["actionRef"]> = { current: null };
 const base = (): Scene => ({ id: "table-tests", name: "캔버스", created_at: 0, cards: [], edges: [], groups: [], camera: { x: 20, y: 30, z: .5 } });
@@ -35,12 +36,13 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { observers.push(callback); } observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("BroadcastChannel", undefined);
   vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("시험 네트워크 금지"))));
-  frames = []; measuredHeight = 108;
+  frames = []; measuredHeight = 108; measuredRows = null;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = () => {}; });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ x: 100, y: 50, left: 100, top: 50, width: 1000, height: 700, right: 1100, bottom: 750, toJSON() {} }));
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return this.matches(".scene-tablenode") ? measuredHeight : this.matches(".scene-table-row") ? Math.max(parseFloat(this.style.minHeight) || 36, measuredHeight / 3) : 0;
+    const index = this.parentElement ? [...this.parentElement.children].indexOf(this) : -1;
+    return this.matches(".scene-tablenode") ? measuredHeight : this.matches(".scene-table-row") ? Math.max(parseFloat(this.style.minHeight) || 36, measuredRows?.[index] ?? measuredHeight / 3) : 0;
   });
   localStorage.clear(); sessionStorage.clear(); saved.mockClear(); fixture.renders.mockClear();
   fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} } as unknown as SceneGenDataApi;
@@ -193,13 +195,90 @@ it("줄·열 잡기는 해당 축 삭제에만 쓰며 마지막 축은 남긴다
   expect(table().cols).toHaveLength(1); expect(latest()).toHaveLength(1);
 });
 
-it("한글 조합 중에는 자르거나 Tab을 처리하지 않고 조합 종료 후 한도를 적용한다", async () => {
+it("리뷰: 한글 조합 중 Tab은 기본 동작도 막고 조합 종료 후 한도를 적용한다", async () => {
   await show(); await create(); await openCell();
   await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
   await type("한".repeat(2001)); expect((q("textarea") as HTMLTextAreaElement).value).toHaveLength(2001);
-  await key("Tab", q("textarea"), { isComposing: true }); expect(q("textarea").getAttribute("aria-label")).toBe("표 1줄 1열 내용");
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true, isComposing: true });
+  await act(async () => { q("textarea").dispatchEvent(tab); });
+  expect(tab.defaultPrevented).toBe(true); expect(q("textarea").getAttribute("aria-label")).toBe("표 1줄 1열 내용");
   await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
   await key("Escape", q("textarea")); expect(table().cells[0][0]).toHaveLength(2000);
+});
+
+it.each([.3, 1, 2.5])("리뷰: 표 막대 바닥은 배율 %s에서도 열 손잡이 위에 있다", async z => {
+  const boardRef = createRef<HTMLDivElement>(), canvasRef = createRef<HTMLDivElement>();
+  const camera = { x: 20, y: 30, z };
+  const source = { subscribe: () => () => {}, getSnapshot: () => camera };
+  await act(async () => root.render(<div ref={boardRef}><div ref={canvasRef} /><SceneObjectToolbar box={{ x: 100, y: 1000, w: 300, h: 108 }} boardRef={boardRef} canvasRef={canvasRef} cameraSource={source} target="table" headerHeight={0}><button>표 도구</button></SceneObjectToolbar></div>));
+  const top = Number(q(".scene-table-toolbar").style.transform.match(/, ([\d.-]+)px\)/)![1]);
+  const css = readFileSync("src/styles/scene.css", "utf8");
+  const gripTop = Number(css.match(/\.scene-table-grip\.col \{[^}]*top: (-?[\d.]+)px/)![1]);
+  const height = Number(css.match(/\.scene-object-toolbar \{[^}]*height: ([\d.]+)px/)![1]);
+  expect(camera.y + (1000 + gripTop) * z - (top + height)).toBeGreaterThanOrEqual(6 - 1e-8);
+});
+
+it("리뷰: 소수 폭 68.2를 최소까지 줄여도 39.999 오차로 거절하지 않는다", async () => {
+  const original = card({ cols: [68.2, 100], rows: [36], cells: [["", ""]] });
+  const almost = 68.2 * (40 / 68.2);
+  expect(almost).toBeLessThan(40);
+  expect(editTable(original, { type: "resize", expected: original.table, cols: [almost, 100], rows: [28 - 1e-14] })?.table!.cols[0]).toBe(40);
+  await show({ ...base(), cards: [original] }); await click(q(".scene-card-table"));
+  await mouse(label("표 크기 조절 e"), "mousedown", { clientX: 300 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: -1000 }); await frame(); await mouse(window, "mouseup");
+  expect(table().cols[0]).toBe(40); expect(table().cols[1]).toBeCloseTo(100 * 40 / 68.2);
+});
+
+it.each(["s", "n"])("리뷰: 넘친 표 전체 세로 크기는 실제 줄 비율에서 시작하고 %s 쪽 반대 변은 유지한다", async edge => {
+  await show(); await create(); measuredHeight = 330; measuredRows = [250, 36, 44]; await act(async () => observers.forEach(callback => callback()));
+  await mouse(label(`표 크기 조절 ${edge}`), "mousedown", { clientY: 200 });
+  await mouse(window, "mousemove", { buttons: 1, clientY: 200 }); await frame();
+  expect(parseFloat(q(".scene-table-row").style.minHeight)).toBe(36);
+  await mouse(window, "mousemove", { buttons: 1, clientY: edge === "s" ? 222 : 178 }); await frame();
+  expect(parseFloat(q(".scene-table-row").style.minHeight)).toBeCloseTo(250 * 374 / 330);
+  await mouse(window, "mouseup"); expect(table().rows[0] / table().rows[1]).toBeCloseTo(250 / 36); expect(latest()[0].h).toBeCloseTo(374);
+  expect(latest()[0].y).toBeCloseTo(edge === "n" ? 196 : 240);
+});
+
+it("리뷰: 연속 칸 입력은 전체 씬을 한 번만 재고 JSON 이스케이프까지 한도에 맞춘다", async () => {
+  const scene = base(), bulk: SceneCard = { id: "bulk", kind: "text", text: "", prompt: "", x: 10000, y: 0 };
+  scene.cards = [card(), bulk];
+  const limit = 5 * 1024 * 1024;
+  bulk.prompt = "a".repeat(limit - 7 - new TextEncoder().encode(JSON.stringify(scene)).byteLength);
+  await show(scene);
+  const stringify = JSON.stringify;
+  let fullScenes = 0;
+  const spy = vi.spyOn(JSON, "stringify").mockImplementation(((value: any, ...args: any[]) => {
+    if (value?.id === scene.id && Array.isArray(value.cards)) fullScenes++;
+    return stringify(value, ...args);
+  }) as typeof JSON.stringify);
+  const results: boolean[] = [];
+  await act(async () => {
+    for (const text of ["가", "가😀", "가😀x", "\\\n\"", "\ud800", "\ud800x", "\ud800xx"])
+      results.push(actions.current!.commitDocument({ type: "editTable", cardId: "table", action: { type: "text", row: 0, col: 0, text } }));
+    results.push(actions.current!.commitDocument({ type: "editTable", cardId: "table", action: { type: "text", row: 0, col: 1, text: "x" } }));
+  });
+  spy.mockRestore();
+  expect(results).toEqual([true, true, false, true, true, true, false, false]);
+  expect(fullScenes).toBe(1);
+  await act(async () => { actions.current!.flushPending(); });
+  expect(table().cells[0][0]).toBe("\ud800x");
+  let accepted = true;
+  await act(async () => {
+    actions.current!.commitDocument({ type: "editCardPrompt", cardId: "bulk", prompt: bulk.prompt + "x" });
+    accepted = actions.current!.commitDocument({ type: "editTable", cardId: "table", action: { type: "text", row: 0, col: 0, text: "가😀" } });
+    actions.current!.flushPending();
+  });
+  expect(accepted).toBe(false); expect(table().cells[0][0]).toBe("\ud800x");
+});
+
+it("리뷰: 정리 전 원문 표의 첫 입력은 칸 차이로 추정하지 않고 늘어난 저장 필드까지 검사한다", async () => {
+  const raw: SceneCard = { id: "raw", kind: "table", x: 0, y: 0, table: { cols: [100], rows: [36], cells: [[""]] } };
+  const scene = { ...base(), cards: [raw, { id: "bulk", kind: "text" as const, x: 10000, y: 0, prompt: "" }] };
+  scene.cards[1].prompt = "a".repeat(5 * 1024 * 1024 - 1 - new TextEncoder().encode(JSON.stringify(scene)).byteLength);
+  await show(scene); saved.mockClear(); let accepted = true;
+  await act(async () => { accepted = actions.current!.commitDocument({ type: "editTable", cardId: "raw", action: { type: "text", row: 0, col: 0, text: "x" } }); actions.current!.flushPending(); });
+  expect(accepted).toBe(false); expect(saved).not.toHaveBeenCalled(); expect(raw.table!.cells[0][0]).toBe("");
 });
 
 it("넘침 실측은 카드 rect와 막대에 반영되지만 저장 rows/h를 덮지 않는다", async () => {

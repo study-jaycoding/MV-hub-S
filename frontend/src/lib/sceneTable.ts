@@ -95,7 +95,7 @@ export function editTable(card: SceneCard, action: TableAction): SceneCard | nul
     }
     case "option": if (!Object.prototype.hasOwnProperty.call(TABLE_OPTIONS, action.key) || typeof action.value !== "boolean") return null; table.opts![action.key] = action.value; break;
     case "resize":
-      if (JSON.stringify(card.table) !== JSON.stringify(action.expected) || !action.cols.every(n => Number.isFinite(n) && n >= 40) || !action.rows.every(n => Number.isFinite(n) && n >= 28) || action.cols.length !== table.cols.length || action.rows.length !== table.rows.length) return null;
+      if (JSON.stringify(card.table) !== JSON.stringify(action.expected) || !action.cols.every(n => Number.isFinite(n) && n > 0) || !action.rows.every(n => Number.isFinite(n) && n > 0) || action.cols.length !== table.cols.length || action.rows.length !== table.rows.length) return null;
       if ((action.x !== undefined && !Number.isFinite(action.x)) || (action.y !== undefined && !Number.isFinite(action.y))) return null;
       table.cols = action.cols.slice(); table.rows = action.rows.slice(); x = action.x ?? x; y = action.y ?? y; break;
     case "axis": {

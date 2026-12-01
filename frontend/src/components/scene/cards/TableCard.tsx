@@ -78,7 +78,7 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
             onChange={event => change(event.currentTarget.value)} onBlur={() => { finishRef.current(); flushPending(); }}
             onKeyDown={event => {
               event.stopPropagation();
-              if (event.nativeEvent.isComposing || composing.current) return;
+              if (event.nativeEvent.isComposing || composing.current) { if (event.key === "Tab") event.preventDefault(); return; }
               if (event.key === "Escape") { event.preventDefault(); event.currentTarget.blur(); }
               if (event.key === "Tab") {
                 event.preventDefault(); finishRef.current(); flushPending();
