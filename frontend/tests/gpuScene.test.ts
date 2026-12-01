@@ -191,6 +191,12 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
     // 결과 수 배지 = 높이 26 · 카드 위 8px(이름표와 같은 줄) — DOM .scene-multi-badge 와 같은 자리(Jay 12-01)
     const badge = m.quads.find((q) => q.id === "multi:g")!;
     expect([badge.h, badge.y]).toEqual([26, 0 - 8 - 26]);
+    // 평소 = 흰색, 고른 카드 = 라임(시안 5) — 모습이 달라 다시 굽는다(모습 열쇠가 다름)
+    const keyOf = (selected: Set<string>) => buildGpuScene(input({
+      cards: [{ card: gen, w: 260, h: 200 }, { card: text("t", 0), w: 260, h: 120 }], selected, glow: new Set(["g"]), variantCount: () => 2,
+      groups: [{ id: "G", x: 0, y: -40, w: 600, h: 300, color: null, name: "묶음", count: 2, collapsed: false, selected: false }],
+    })).requests.find((r) => r.id === "multi:g")!.key;
+    expect(keyOf(new Set(["g"]))).not.toBe(keyOf(new Set(["t"])));
     expect(m.quads.find((q) => q.id === "group:G")).toBeUndefined();
     expect(m.rects.some(rect => rect.x === 0 && rect.y === -40 && rect.w === 600)).toBe(true);
     expect(m.rects.filter((r) => r.owner === "g")).toHaveLength(2); // 빛 두 겹

@@ -147,8 +147,12 @@ it("Jay 12-01 — 배지 = 겹친 장 아이콘 + 숫자(100 이상 99+)·'결�
   expect([variantBadgeText(2), variantBadgeText(99), variantBadgeText(100), variantBadgeText(250)]).toEqual(["2", "99", "99+", "99+"]);
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   const rule = css.match(/\n\.scene-multi-badge \{[^}]*\}/)![0];
-  for (const token of ["bottom: calc(100% + 8px)", "height: 26px", "border-radius: 999px", "background: #1c1e21", "color: var(--accent)", "inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8)"]) expect(rule).toContain(token);
-  expect(css).toContain(".scene-multi-badge:active { background: var(--accent); color: var(--accent-ink); transform: translateX(-50%); }"); // 누를 때 가운데 맞춤 그대로
+  // 평소 = 흰 테두리·흰 글자(시안 5) · 카드에 마우스·고름 = 라임 · 배지 올림·누름은 카드 올림보다 뒤·같은 강도라 이긴다
+  for (const token of ["bottom: calc(100% + 8px)", "height: 26px", "border-radius: 999px", "background: #1c1e21", "color: #e9ecf1", "inset 0 0 0 1.5px rgba(255, 255, 255, 0.42)"]) expect(rule).toContain(token);
+  const lit = css.indexOf(".scene-card:hover .scene-multi-badge, .scene-card.sel .scene-multi-badge {");
+  expect(css.slice(lit, css.indexOf("}", lit))).toContain("color: var(--accent); box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8)");
+  const press = css.indexOf(".scene-multi-badge:active, .scene-card .scene-multi-badge:active { background: var(--accent); color: var(--accent-ink); transform: translateX(-50%); }"); // 누를 때 가운데 맞춤 그대로
+  expect(press).toBeGreaterThan(lit); expect(css.indexOf(".scene-multi-badge:hover, .scene-card .scene-multi-badge:hover {")).toBeGreaterThan(lit);
   expect(css).not.toContain(".scene-multi-badge-comfy { bottom: calc(100% + 8px); }"); // 따로 맞추던 Comfy 규칙은 공통으로 합침
 });
 

@@ -1498,15 +1498,20 @@
   position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 12;
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px 0 9px; border: 0; border-radius: 999px; box-sizing: border-box;
   font-size: 12.5px; font-weight: 800; line-height: 1; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums;
-  background: #1c1e21; color: var(--accent);
-  box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8), 0 4px 10px rgba(0, 0, 0, 0.35);
+  background: #1c1e21; color: #e9ecf1;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.42), 0 4px 10px rgba(0, 0, 0, 0.35);
 }
 .scene-multi-badge > svg { flex: none; width: 14px; height: 14px; stroke-width: 2.1; }
+/* 평소엔 흰 테두리로 조용히, 카드에 마우스를 올리거나 고르면 라임(Jay 12-01 시안 5) — 배지는 카드의 자식이라 배지 위도 카드 올림 */
+.scene-card:hover .scene-multi-badge, .scene-card.sel .scene-multi-badge {
+  color: var(--accent); box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8), 0 4px 10px rgba(0, 0, 0, 0.35);
+}
 /* 보이지 않는 넓은 잡기 영역 — 배지 살짝 옆을 눌러도 팝업이 열리게(코너의 S/정보 버튼과는 안 겹침). */
 .scene-multi-badge::before { content: ""; position: absolute; inset: -6px -12px; }
-.scene-multi-badge:hover { background: color-mix(in srgb, var(--accent) 16%, #1c1e21); box-shadow: inset 0 0 0 1.5px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.4); }
+/* 배지에 마우스·누름 — 위 '카드 올림' 규칙(.scene-card:hover …)보다 뒤·같은 강도로 둬야 이긴다(안 그러면 누를 때 라임 위 라임 글자) */
+.scene-multi-badge:hover, .scene-card .scene-multi-badge:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, #1c1e21); box-shadow: inset 0 0 0 1.5px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.4); }
 /* 누르는 순간 = 라임으로 채움 · 공통 button:active 의 1px 내려감이 가운데 맞춤(translateX)을 덮지 않게 자리 그대로 */
-.scene-multi-badge:active { background: var(--accent); color: var(--accent-ink); transform: translateX(-50%); }
+.scene-multi-badge:active, .scene-card .scene-multi-badge:active { background: var(--accent); color: var(--accent-ink); transform: translateX(-50%); }
 .scene-comfy-topline .scene-multi-badge-comfy:active { transform: none; }
 /* '생성 결과' 창 — 보드 위 막(줌/팬 밖) + 창. 창 안은 라이브러리 부품(툴바·격자·선택 막대)이고, 창의 뼈대 규칙은
    '폴더 보기' 창과 같이 쓴다(app-shell.css 의 .folder-peek 묶음). 막은 보드만 덮는다 — 사이드바(폴더로 끌어 담기)와
