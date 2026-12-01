@@ -632,3 +632,23 @@ it("글쓰기에서 줄을 바로 고르고 스타일을 바꿔도 글과 축 �
   expect(table().cells[0][0]).toBe("마지막 입력"); expect(table().cellStyle).toEqual({});
   await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
 });
+
+
+it("빈 칸 안내는 고른 칸·쓰는 칸 하나에만 보이고 줄·열·표 선택에서는 숨긴다", async () => {
+  await show(); await create();
+  const hints = () => [...host.querySelectorAll(".scene-table-placeholder")];
+  const cells = () => [...host.querySelectorAll<HTMLElement>(".scene-table-cell")];
+  expect(hints()).toHaveLength(0);
+  await click(cells()[4]); expect(hints()).toHaveLength(1); expect(hints()[0].parentElement).toBe(cells()[4]);
+  await openCell(4); expect(hints()).toHaveLength(1); expect(document.activeElement).toBe(q("textarea"));
+  await type("내용"); expect(hints()).toHaveLength(0);
+  await type(""); expect(hints()).toHaveLength(1); expect(hints()[0].parentElement).toBe(cells()[4]);
+  await click(cells()[8]); expect(hints()).toHaveLength(1); expect(hints()[0].parentElement).toBe(cells()[8]);
+  await click(label("2줄 잡기")); expect(hints()).toHaveLength(0);
+  await click(label("2열 잡기")); expect(hints()).toHaveLength(0);
+  await click(q(".scene-card-table")); expect(hints()).toHaveLength(0);
+  await openCell(); await type("채운 칸"); await key("Escape", q("textarea"));
+  expect(hints()).toHaveLength(0);
+  await click(cells()[1]); expect(hints()).toHaveLength(1);
+  await click(button("표 잠그기")); expect(hints()).toHaveLength(0);
+});

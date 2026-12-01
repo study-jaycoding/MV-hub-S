@@ -72,7 +72,7 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
           style={style} onClick={event => { event.stopPropagation(); choose({ row, col }); }}
           onDoubleClick={event => { event.stopPropagation(); choose({ row, col, editing: true }); }}>
           <div className="scene-table-cell-text" style={current ? { visibility: "hidden" } : undefined}>{(current ? draft : table.cells[row][col]) + "\u200b"}</div>
-          {!table.cells[row][col] && !current && <span className="scene-table-placeholder">글 쓰기</span>}
+          {selectedOnly && (chosen || current) && !(current ? draft : table.cells[row][col]) && <span className="scene-table-placeholder">글 쓰기</span>}
           {current && <textarea autoFocus className="scene-table-edit" aria-label={`표 ${row + 1}줄 ${col + 1}열 내용`} value={draft} style={style}
             onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={event => { composing.current = false; change(event.currentTarget.value); }}
