@@ -188,6 +188,9 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
     }));
     expect(m.quads.find((q) => q.id === "label:t")?.owner).toBe("t");
     expect(m.quads.find((q) => q.id === "multi:g")?.owner).toBe("g");
+    // 결과 수 배지 = 높이 26 · 카드 위 8px(이름표와 같은 줄) — DOM .scene-multi-badge 와 같은 자리(Jay 12-01)
+    const badge = m.quads.find((q) => q.id === "multi:g")!;
+    expect([badge.h, badge.y]).toEqual([26, 0 - 8 - 26]);
     expect(m.quads.find((q) => q.id === "group:G")).toBeUndefined();
     expect(m.rects.some(rect => rect.x === 0 && rect.y === -40 && rect.w === 600)).toBe(true);
     expect(m.rects.filter((r) => r.owner === "g")).toHaveLength(2); // 빛 두 겹

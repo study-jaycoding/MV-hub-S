@@ -319,6 +319,9 @@ export function variantBadgeCount(card: Pick<SceneCard, "genIds" | "genId">, gen
   return n === 1 && repGone ? 1 : 0;
 }
 
+/** 결과 수 배지의 글 — 100개 이상은 99+(배지가 카드 위에서 너무 넓어지지 않게, Jay 12-01 시안). DOM·GPU 같이 쓴다. */
+export const variantBadgeText = (n: number) => (n > 99 ? "99+" : String(n));
+
 /** 카드에서 생성물을 뗀다 — 저장 뒤에도 주소가 남는 Comfy 출력도 같이 지운다. 남으면 지운 결과가 표시·입력으로 되살아난다. */
 export function withoutVariants(card: SceneCard, removed: Set<string>): SceneCard {
   const genIds = variantIds(card).filter((id) => !removed.has(id));

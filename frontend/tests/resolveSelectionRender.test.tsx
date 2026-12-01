@@ -85,7 +85,7 @@ const pick = (cell: Element, options: MouseEventInit = {}) => act(() => {
 // 격자는 다빈치가 고른 카드로 다음 프레임에 옮기고, 그 카드를 Shift 범위의 기준으로 삼는다
 const nextFrame = () => act(async () => { await new Promise<void>((done) => requestAnimationFrame(() => done())); });
 const openResults = () => {
-  const button = [...view.container.querySelectorAll("button")].find((el) => el.textContent === "▤ 2");
+  const button = [...view.container.querySelectorAll("button.scene-multi-badge")].find((el) => el.textContent === "2");
   expect(button).toBeTruthy();
   click(button!);
 };

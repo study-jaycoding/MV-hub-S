@@ -66,6 +66,10 @@ export function GroupFoldIcon({ collapsed }: { collapsed: boolean }) {
 export function UngroupIcon() {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /><path d="M11 4h2M11 20h2M4 11v2M20 11v2" strokeDasharray="1 2" /></svg>;
 }
+/** 겹친 장 — 결과가 여러 개인 카드 배지(Jay 12-01). 크기는 CSS 가 정한다. */
+export function ResultStackIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="3" y="7" width="13" height="13" rx="2.5" /><path d="M8 4h10.5A2.5 2.5 0 0 1 21 6.5V17" /></svg>;
+}
 export function GroupFitIcon() {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m4 20 6-6M4 14h6v6M20 4l-6 6M14 4v6h6" /></svg>;
 }

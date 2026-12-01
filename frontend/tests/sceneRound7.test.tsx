@@ -58,7 +58,7 @@ async function mountBoard(scene: Scene, gens: Generation[] = [], props: Partial<
   await settle();
 }
 async function openResults() {
-  const badge = [...view.container.querySelectorAll("button")].find((el) => el.textContent === `▤ ${resultScene.cards[0].genIds!.length}`);
+  const badge = [...view.container.querySelectorAll("button.scene-multi-badge")].find((el) => el.textContent === `${resultScene.cards[0].genIds!.length}`);
   expect(badge, "결과 수 배지").toBeTruthy();
   act(() => { badge!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   await settle();

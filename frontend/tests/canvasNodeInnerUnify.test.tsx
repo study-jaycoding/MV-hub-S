@@ -21,7 +21,7 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: m[1
 const decl = (sel: string) => rules.filter((r) => r.sels.includes(sel)).map((r) => r.body).join(";");
 
 it("노드 안 알약·Comfy 값 칸은 모서리 8px 칩, 위 막대 단추는 10px · 렌더 개수·INPUT/OUTPUT 이름은 높이 20", () => {
-  for (const sel of [".scene-multi-badge", ".scene-listrow-badge", ".scene-portnode-val", ".scene-setnode-pill", ".scene-setnode-tag", ".scene-viewseq-badge", '.scene-comfynode-param input[type="number"]']) {
+  for (const sel of [".scene-listrow-badge", ".scene-portnode-val", ".scene-setnode-pill", ".scene-setnode-tag", ".scene-viewseq-badge", '.scene-comfynode-param input[type="number"]']) {
     expect(decl(sel), sel).toMatch(/border-radius: 8px/);
     expect(decl(sel), sel).not.toMatch(/border-radius: (5|999)px/);
   }
@@ -29,7 +29,8 @@ it("노드 안 알약·Comfy 값 칸은 모서리 8px 칩, 위 막대 단추는 
   // 그대로 두는 것(Jay) — 텍스트 복사 단추·텍스트 노드 @ 번호 칩은 5px
   for (const sel of [".scene-copy-btn", ".scene-inlinetok"]) expect(decl(sel), sel).toMatch(/border-radius: 5px/);
   for (const sel of [".scene-listrow-badge", ".scene-portnode-val"]) expect(decl(sel), sel).toMatch(/height: 20px/);
-  expect(decl(".scene-multi-badge")).toMatch(/padding: 3px 11px/); // 생성 개수 크기는 그대로(Jay)
+  // 결과 개수 배지는 12-01 부터 알약(어두운 바탕 + 라임 테두리 + 겹친 장, 높이 26 — Jay 시안 4) — 전엔 모서리 8px 네모(padding 3px 11px)
+  expect(decl(".scene-multi-badge")).toMatch(/height: 26px/); expect(decl(".scene-multi-badge")).toMatch(/border-radius: 999px/);
 });
 
 it("상태 = 칩 없이 글만(같은 11px 굵게) · 이어보기 = 글 폭 한 줄, 좁으면 단어 사이에서만 꺾음", () => {

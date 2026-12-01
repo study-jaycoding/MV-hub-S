@@ -5,7 +5,7 @@ import { SceneNodeIcon } from "../SceneNodeIcon";
 import type React from "react";
 import { memo } from "react";
 import type { SceneCard, SceneEdgeRole, ScenePortLane } from "../../../lib/scenes";
-import { cardBatch } from "../../../lib/scenes";
+import { cardBatch, variantBadgeText } from "../../../lib/scenes";
 import type { Generation, InfoTarget, PreviewTarget } from "../../../types";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../../lib/workspaceCommand";
 import { generationIssueFor, generationStatusLabelFor, generationStatusTitle, isRecoveryRequired } from "../../../lib/generationDisplay";
@@ -13,7 +13,7 @@ import { folderChipLabel } from "../../../lib/folderLabel";
 import { useT } from "../../../lib/i18n";
 import { HistoryBoardNode, type HistoryBoardNodeActions } from "../../history/HistoryBoardNode";
 import { RecoveryMemo } from "../../generation/RecoveryMemo";
-import { ImageOffIcon, StepIcon } from "../../common/ViewIcons";
+import { ImageOffIcon, ResultStackIcon, StepIcon } from "../../common/ViewIcons";
 import { RefOverLine } from "../../common/RefOverLine";
 import type { RefCountItem } from "../../../lib/spotlightPromptConfig";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -292,18 +292,20 @@ function GenerationCardBody({
           거기 넣으면 안 된다 — 이건 반대로 평소 보이고 호버 때 비켜준다. */}
       {lastViewed && <LastViewedBadge />}
       {/* 다중 결과 배지 — 이 카드에서 만든 결과가 2개 이상이면. 클릭=팝업으로 모아보기 */}
-      {variantCount > 0 && !edit && <span className="scene-multi-badge">▤ {variantCount}</span>}
+      {/* 겹친 장 + 숫자(라임 테두리 알약, Jay 12-01 — 펴지지 않음, 누르면 결과 창) */}
+      {variantCount > 0 && !edit && <span className="scene-multi-badge" aria-label={`결과 ${variantCount}개`}><ResultStackIcon />{variantBadgeText(variantCount)}</span>}
       {variantCount > 0 && edit && (
         <button
           className="scene-multi-badge"
-          title={`이 카드의 생성 결과 ${variantCount}개 모두 보기`}
+          title={`결과 ${variantCount}개 모두 보기`}
+          aria-label={`결과 ${variantCount}개 모두 보기`}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             edit.actions.setCardMenu(card.id);
           }}
         >
-          ▤ {variantCount}
+          <ResultStackIcon />{variantBadgeText(variantCount)}
         </button>
       )}
       {edit && <GenerationCardEditParts card={card} sel={sel} g={g} edit={edit} />}

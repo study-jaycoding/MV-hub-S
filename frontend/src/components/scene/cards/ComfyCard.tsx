@@ -17,7 +17,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyn
 import type React from "react";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { LastViewedBadge } from "../LastViewedBadge";
-import { cardBatch, shownVariantCount } from "../../../lib/scenes";
+import { cardBatch, shownVariantCount, variantBadgeText } from "../../../lib/scenes";
 import type { Generation, PreviewTarget } from "../../../types";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../../lib/workspaceCommand";
 import {
@@ -35,7 +35,7 @@ import { isComfyRunning } from "../../../lib/sceneComfyRunningStore";
 import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
 import { HistoryBoardNode } from "../../history/HistoryBoardNode";
-import { StepIcon } from "../../common/ViewIcons";
+import { ResultStackIcon, StepIcon } from "../../common/ViewIcons";
 import { RefOverLine } from "../../common/RefOverLine";
 import { MediaThumbnail } from "../../MediaThumbnail";
 import { TagEditor } from "../../TagEditor";
@@ -429,8 +429,8 @@ export function ComfyCard({
           {cfg?.name && <span className="scene-comfy-name-tip" role="tooltip">{cfg.name}</span>}
         </div>
         {resultCount > 0 && <button className="scene-multi-badge scene-multi-badge-comfy"
-          title={`이 노드의 생성 결과 ${resultCount}개 모두 보기`} onMouseDown={stop}
-          onClick={e => { e.stopPropagation(); actions.setCardMenu(card.id); }}>▤ {resultCount}</button>}
+          title={`결과 ${resultCount}개 모두 보기`} aria-label={`결과 ${resultCount}개 모두 보기`} onMouseDown={stop}
+          onClick={e => { e.stopPropagation(); actions.setCardMenu(card.id); }}><ResultStackIcon />{variantBadgeText(resultCount)}</button>}
 
       </div>
       <div className="scene-card-inner scene-comfynode" style={comfyRoleBindings(cfg) ? { minHeight: 64 + (inputPorts.length - 1) * 28 } : undefined} onMouseEnter={hasControls ? popIn : undefined} onMouseLeave={hasControls ? popOut : undefined}>
