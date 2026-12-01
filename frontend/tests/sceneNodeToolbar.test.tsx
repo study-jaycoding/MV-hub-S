@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, createRef } from "react";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { SceneObjectToolbar } from "../src/components/scene/SceneObjectToolbar";
 import { HeadCard } from "../src/components/scene/cards/HeadCard";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
 import { readStoredScene, type Scene, type SceneCard } from "../src/lib/scenes";
@@ -197,7 +198,7 @@ it("F: 배경 색 → 글씨 색(힉스필드 순서) · 글씨 색 펼침 = 동
   await key("z", { ctrlKey: true }); expect(currentHead().bg).toBe("#fca5a5");
 });
 
-it("F: 배경 저장 검사 — 문자열 아닌 bg 는 불러오기에서 버리고, #rrggbb 아닌 값은 명령이 거절, 같은 값이면 명령 없음 · 제목 막대만 화면 24px 더 위(Jay 12-01)", async () => {
+it("F: 배경 저장 검사 — 문자열 아닌 bg 는 불러오기에서 버리고, #rrggbb 아닌 값은 명령이 거절, 같은 값이면 명령 없음", () => {
   const value = { id: "shape", name: "캔버스", created_at: 1, cards: [head], edges: [] };
   expect(readStoredScene({ ...value, cards: [{ ...head, bg: 7 }] }).cards[0].bg).toBeUndefined();
   expect(readStoredScene({ ...value, cards: [{ ...head, bg: "#93c5fd" }] }).cards[0].bg).toBe("#93c5fd");
@@ -205,8 +206,17 @@ it("F: 배경 저장 검사 — 문자열 아닌 bg 는 불러오기에서 버�
   expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bg: "red" } }, {})).toBeNull();
   expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bg: undefined } }, {})).toBeNull();
   expect(headTextStyle({ bg: "nope" })).not.toHaveProperty("background");
-  const src = readFileSync(new NodeURL("../src/components/scene/SceneObjectToolbar.tsx", import.meta.url), "utf8");
-  expect(src).toContain('(target === "head" || target === "memo" ? 70 : 46)');
+});
+
+it.each([.3, 1, 2.5])("막대 간격: 배율 %s에서 제목·메모 70px, 그룹·Comfy 46px, 표는 열 손잡이 높이도 띄운다", async z => {
+  const boardRef = createRef<HTMLDivElement>(), canvasRef = createRef<HTMLDivElement>();
+  const camera = { x: 20, y: 30, z }, box = { x: 100, y: 1000, w: 300, h: 108 };
+  const source = { subscribe: () => () => {}, getSnapshot: () => camera };
+  for (const [target, gap] of [["head", 70], ["memo", 70], ["group", 46], ["comfy", 46], ["table", 46 + 21 * z]] as const) {
+    await act(async () => root.render(<div ref={boardRef}><div ref={canvasRef} /><SceneObjectToolbar box={box} boardRef={boardRef} canvasRef={canvasRef} cameraSource={source} target={target} headerHeight={0}><button>도구</button></SceneObjectToolbar></div>));
+    const toolbarY = Number(q(`.scene-${target}-toolbar`).style.transform.match(/,\s*([-\d.]+)px\)/)![1]);
+    expect(camera.y + box.y * z - toolbarY, target).toBeCloseTo(gap);
+  }
 });
 
 it("E: 이름표 글자 색 = 그룹 색 밝기 대비(라임·흰색 위 검정, 진한 파랑·빨강·검정 위 흰색) · 이름표 600·줄 높이 1·아래 여백 2px(Jay 12-01)", () => {
