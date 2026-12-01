@@ -60,12 +60,26 @@ it("막대는 보드 직계·정해진 순서·17px 아이콘이며 선택만 �
   const css = readFileSync("src/styles/scene.css", "utf8"), rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
   for (const token of ["left: 12px", "top: 50%", "width: 42px", "border-radius: 21px", "background: #1c1e21"]) expect(rule(".scene-tool-rail")).toContain(token);
   expect(rule(".scene-tool-rail button.on")).toContain("background: #fff; color: #131416");
+  expect(rule(".scene-tool-rail button")).toContain("color: #e9ecf1"); expect(rule(".scene-tool-rail button:hover")).not.toContain("color:");
   await click(tool("손 — 끌어서 화면 이동")); await click(tool("메모 — 다음 단계")); expect(tool("손 — 끌어서 화면 이동").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("손/T는 보드 덮개 하나로 카드 위·안내와 막대 아래를 덮고 끄는 동안은 grabbing이 우선한다", () => {
+  const css = readFileSync("src/styles/scene.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const declarations = (selector: string) => rules.filter(match => match[1].split(",").some(part => part.trim() === selector)).map(match => match[2]).join(";");
+  for (const tool of ["hand", "head"]) {
+    const overlay = declarations(`.scene-board.tool-${tool}::after`);
+    for (const token of ['content: ""', "position: absolute", "inset: 0", "z-index: 9", `cursor: ${tool === "hand" ? "grab" : "crosshair"}`]) expect(overlay).toContain(token);
+    expect(css.lastIndexOf(".scene-board[data-panning]::after")).toBeGreaterThan(css.lastIndexOf(`.scene-board.tool-${tool}::after`));
+  }
+  expect(declarations(".scene-board[data-panning]::after")).toContain("cursor: grabbing");
+  expect(declarations(".scene-tool-rail")).toContain("z-index: 71"); expect(declarations(".scene-cut-hint")).toContain("z-index: 12");
 });
 
 it("손 도구는 카드·연결점·그룹 위에서 같은 팬으로 이동하고 선택·연결·단추 실행·React 렌더를 늘리지 않는다", async () => {
   await show(); await flush(); await click(tool("손 — 끌어서 화면 이동"));
-  for (const selector of ['.scene-card[data-id="t"]', '.scene-card[data-id="m"] .scene-port.out', ".scene-group-edge"]) {
+  for (const selector of [".scene-board", '.scene-card[data-id="t"]', '.scene-card[data-id="m"] .scene-port.out', ".scene-group-edge"]) {
     const previous = q(".scene-canvas").style.transform; rendered.mockClear();
     await mouse(q(selector), "mousedown", { clientX: 200, clientY: 150 });
     await mouse(window, "mousemove", { clientX: 300, clientY: 250, buttons: 1 }); await flush();

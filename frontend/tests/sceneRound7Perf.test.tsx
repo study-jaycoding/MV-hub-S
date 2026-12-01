@@ -122,16 +122,16 @@ afterEach(() => {
 });
 
 // ── R2-a ──
-it("끄는 동안의 표시(.scene-board.dragging)에 카드나 그 자손을 고르는 스타일 규칙을 달지 않는다 — 붙고 떼일 때마다 수천 요소를 다시 계산한다", () => {
+it("끄는 동안의 표시·손/T 도구에 카드나 그 자손을 고르는 스타일 규칙을 달지 않는다 — 붙고 떼일 때마다 수천 요소를 다시 계산한다", () => {
   const dir = fileURLToPath(new NodeURL("../src/styles/", import.meta.url));
   const offenders: string[] = [];
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".css"))) {
     const css = readFileSync(dir + file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     for (const match of css.matchAll(/([^{}]+)\{/g)) {
       for (const selector of match[1].split(",")) {
-        // `.scene-board.dragging`(끄는 표시 `[data-panning]` 도 — 66회차 ③) 뒤에 무엇이든 이어지면(자손·자식·형제) 그 표시의 변화가 아래 요소들을 다시 계산시킨다
-        if (/\.scene-board[^\s>+~]*(\.dragging|\[data-panning\])[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector) ||
-          /(\.dragging|\[data-panning\])[^\s>+~]*\.scene-board[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector))
+        // 끄는 표시·도구 뒤에 무엇이든 이어지면(자손·자식·형제) 그 표시의 변화가 아래 요소들을 다시 계산시킨다.
+        if (/\.scene-board[^\s>+~]*(\.dragging|\[data-panning\]|\.tool-[\w-]+)[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector) ||
+          /(\.dragging|\[data-panning\]|\.tool-[\w-]+)[^\s>+~]*\.scene-board[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector))
           offenders.push(`${file}: ${selector.trim()}`);
       }
     }
