@@ -214,35 +214,30 @@
 /* 파일 단추(Import·Export)와 레퍼런스 찾기 사이 — 조금 밝은 세로선 + 양옆 여백(Jay 2026-10-30 B) */
 .scene-io-sep { flex: none; width: 1px; align-self: stretch; margin: 1px 6px; background: rgba(255, 255, 255, 0.22); }
 
-/* ── 미니맵(우측 상단 네비게이터) — 화면 밖 카드가 있을 때만 표시(JS 로 display 토글) ── */
+/* ── 미니맵(우측 상단 네비게이터) — 줌 막대의 지도 단추로 켜고 끈다(JS 로 display 토글, 켜면 늘 보임 — Jay 2026-12-01) ── */
 .scene-minimap {
   position: absolute; top: 10px; right: 10px; z-index: 20;
   background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
   border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
   cursor: pointer; overflow: hidden; backdrop-filter: blur(2px);
 }
-/* 미니맵 위에 붙은 줌 막대 [− 비율 +](Jay 2026-10-30 — 툴바에서 옮김 · A안 붙임). 같은 폭, 위 모서리만 둥글게 — 미니맵은 그 아래로 내려
-   위 테두리가 둘 사이 선이 된다. 미니맵과 같이 보이고 숨는다(SceneMinimap update). 비율에 올리면 'Fit'(라임) · 누르면 맞춤 */
-.scene-minimap.has-zoom { top: 36px; border-radius: 0 0 6px 6px; border-top-color: var(--border); }
+/* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
+   떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
+.scene-minimap.has-zoom { top: 48px; }
 .scene-minimap-zoom {
-  position: absolute; top: 10px; right: 10px; z-index: 20; height: 26px; align-items: stretch; overflow: hidden;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2); border-bottom: 0; border-radius: 6px 6px 0 0;
-  backdrop-filter: blur(2px);
+  position: absolute; top: 10px; right: 10px; z-index: 20; height: 32px; display: flex; align-items: center; gap: 1px; padding: 0 3px;
+  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2); border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px);
 }
 .scene-minimap-zoom button {
-  flex: none; width: 30px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
-  color: var(--muted2); display: grid; place-items: center; cursor: pointer; font: inherit;
+  flex: none; width: 28px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 7px; background: transparent;
+  color: var(--muted); display: grid; place-items: center; cursor: pointer; font: inherit;
 }
 .scene-minimap-zoom button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .scene-minimap-zoom button:active { transform: none; }
-.scene-minimap-zoom .scene-minimap-fit {
-  flex: 1; width: auto; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums;
-  border-left: 1px solid var(--border); border-right: 1px solid var(--border);
-}
-.scene-minimap-fitword { display: none; }
-.scene-minimap-zoom .scene-minimap-fit:hover { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
-.scene-minimap-fit:hover .scene-minimap-pct { display: none; }
-.scene-minimap-fit:hover .scene-minimap-fitword { display: inline; }
+.scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
+.scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--border2); }
 /* 미니맵 카드 — 종류별 색(캔버스 노드 색과 맞춰 직관성↑). 선택은 라임으로 덮어쓴다. 글자색 = 칸이 충분히 클 때 들어가는 아이콘 색(SceneMinimap). */
 .scene-minimap-card { position: absolute; display: grid; place-items: center; overflow: hidden; border-radius: 1px; background: #40557d; color: #dfe6f2; }
 .scene-minimap-card.k-reference { background: #7fa9ff; color: #0b0d12; }

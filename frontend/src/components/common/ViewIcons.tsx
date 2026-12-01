@@ -39,6 +39,27 @@ export function FitIcon({ filled }: { filled: boolean }) {
     </svg>
   );
 }
+// 화면 맞춤(네 모서리) — 캔버스 줌 막대(Jay 2026-12-01, 힉스필드식).
+export function FrameCornersIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8" />
+      <path d="M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8" />
+      <path d="M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16" />
+      <path d="M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" />
+    </svg>
+  );
+}
+// 접힌 지도 — 캔버스 미니맵 켜고 끄기(Jay 2026-12-01).
+export function MapIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z" />
+      <path d="M9 4v13.5" />
+      <path d="M15 6.5V20" />
+    </svg>
+  );
+}
 // 정보(ⓘ) — 글자 ⓘ 는 폴백 글꼴 탓에 1px 아래였고, 손으로 넣은 padding 보정도 글꼴 따라 틀어졌다(2026-09-22 실측).
 export function InfoIcon() {
   return (
