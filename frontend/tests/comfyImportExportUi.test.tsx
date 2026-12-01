@@ -275,7 +275,13 @@ it("io-review2-1: outside top row has only the API button (Export lives inside) 
     expect(top.querySelector(".scene-card-hd-float")).not.toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
     expect(api.closest(".scene-comfynode-body, .scene-card-inner")).toBeNull();
     expect(getComputedStyle(top).bottom).toBe("calc(100% + 8px)"); expect(getComputedStyle(top).overflow).toBe("visible");
-    expect(getComputedStyle(top).display).toBe("flex"); expect(getComputedStyle(top).flexWrap).toBe("wrap");
+    // 3칸(양옆 같은 폭) — 배지는 늘 카드 가운데, 이름표 왼쪽·API 오른쪽, 늘 한 줄(Jay 12-01)
+    expect(getComputedStyle(top).display).toBe("grid"); expect(getComputedStyle(top).gridTemplateColumns).toBe("1fr auto 1fr");
+    expect(getComputedStyle(top).flexWrap).not.toBe("wrap");
+    const label = top.querySelector<HTMLElement>(".scene-card-hd-float")!, badge = top.querySelector<HTMLElement>(".scene-multi-badge-comfy")!;
+    expect(getComputedStyle(label).gridColumn).toMatch(/^1/); expect(getComputedStyle(label).justifySelf).toBe("start");
+    expect(getComputedStyle(badge).gridColumn).toMatch(/^2/); expect(getComputedStyle(badge).marginLeft).toBe("0px");
+    expect(getComputedStyle(actions).gridColumn).toMatch(/^3/); expect(getComputedStyle(actions).justifySelf).toBe("end");
     expect(getComputedStyle(actions).display).toBe("flex");
     for (const item of [api, top.querySelector(".scene-multi-badge-comfy")!]) expect(getComputedStyle(item).position).toBe("relative");
     card.classList.remove("sel");
