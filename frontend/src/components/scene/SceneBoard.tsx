@@ -4297,6 +4297,7 @@ export function SceneBoard({
                   toolbar={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
                   fill={fill}
                   width={widthOf(card)}
+                  height={heightOf(card)}
                   runningLocal={runningComfyIds.has(card.id)}
                   loadingWorkflow={comfyBusy.has(comfyLoadKey(scene.id, card.id))}
                   laneDelta={laneDelta}

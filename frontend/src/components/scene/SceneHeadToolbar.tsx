@@ -13,6 +13,8 @@ type Props = Omit<SceneObjectToolbarProps, "target" | "headerHeight" | "children
 const FAMILIES = { sans: "기본", serif: "명조", mono: "고정폭", hand: "손글씨" } as const;
 // 정렬 펼침 = 아이콘 + 영어 이름(힉스필드 막대와 같은 4가지, Jay 12-01)
 const ALIGNS = { left: "Left", center: "Center", right: "Right", justify: "Justify" } as const;
+// 크기 펼침 = 힉스필드 막대와 같은 이름·값(Jay 12-01) — 새 Head 기본 32 는 펼침에 없고 입력 칸에 보인다
+const SIZES = [["Small", 16], ["Medium", 24], ["Large", 40], ["Extra large", 64], ["Huge", 96]] as const;
 
 export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) {
   const [menu, setMenu] = useState<"color" | "family" | "size" | "align" | null>(null);
@@ -34,8 +36,9 @@ export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) 
       </div>
       <div className="scene-toolbar-control">
         <button title="글씨 크기" aria-expanded={menu === "size"} onClick={() => toggle("size")}>{card.fontSize ?? 32}px ▾</button>
-        {menu === "size" && <div className="scene-head-menu">
-          {[16, 24, 32, 48, 64, 96].map((fontSize, index) => <button key={fontSize} onClick={() => change({ fontSize })}>{["작게", "보통", "기본", "크게", "아주 크게", "최대"][index]} {fontSize}</button>)}
+        {menu === "size" && <div className="scene-head-menu scene-head-size">
+          {SIZES.map(([label, fontSize]) => <button key={fontSize} aria-pressed={(card.fontSize ?? 32) === fontSize} onClick={() => change({ fontSize })}>{label}<span>{fontSize}</span></button>)}
+          <i className="scene-head-menu-sep" />
           <input key={card.fontSize ?? 32} aria-label="글씨 크기 직접 입력" type="number" min={12} max={200} defaultValue={card.fontSize ?? 32}
             onBlur={event => { if (event.target.value.trim() && Number.isFinite(event.target.valueAsNumber)) change({ fontSize: event.target.valueAsNumber }); }}
             onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") event.currentTarget.value = String(card.fontSize ?? 32); if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); event.currentTarget.blur(); } }} />
