@@ -65,6 +65,7 @@
 .scene-unsaved:hover { background: #ff6b6b; color: #1a0a0c; }
 .scene-unsaved + .scene-restore { margin-left: 8px; }
 .scene-board {
+  background: #131416;
   flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: default; user-select: none; outline: none;
 }
 /* 점 격자 — 보드 배경 대신 따로 둔 층(2026-09-29). 화면을 옮길 때는 이 층을 transform 으로 한 칸 안에서만 민다
@@ -72,7 +73,7 @@
    22px×2.5=55px)보다 넓게 사방 64px 넘쳐 두어 미는 동안 빈틈이 없고, 무늬 원점은 64px 로 보드 모서리에 맞춘다. */
 .scene-grid {
   position: absolute; inset: -64px; pointer-events: none; will-change: transform;
-  background: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.11) 1px, transparent 0) 64px 64px / 22px 22px;
+  background: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.09) 1px, transparent 0) 64px 64px / 22px 22px;
 }
 .scene-board[data-panning] { cursor: grabbing; }
 /* 화면을 끄는 동안(useSceneViewport — 실제로 움직였을 때만) 보드 위 덮개 하나가 커서를 잡은 손으로 두고 카드의 hover 를 막는다(Jay 66회차 ③).
@@ -122,7 +123,7 @@
 .scene-gpu-mode {
   position: absolute; top: 10px; right: 198px; z-index: 20; height: 26px; display: inline-flex; align-items: center; gap: 6px;
   margin: 0; padding: 0 10px; border-radius: 6px; font: inherit; font-size: 11px; font-weight: 700; color: var(--muted2); cursor: pointer;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05);
 }
 .scene-gpu-mode:hover { color: var(--accent); border-color: rgba(var(--accent-rgb), 0.55); }
 .scene-gpu-mode[data-on] { color: var(--accent); }
@@ -195,7 +196,7 @@
   width: max-content; /* 왼쪽 값이 보드 밖에 남아 있어도 폭이 줄어든 채로 재이지 않게 */
   display: flex; align-items: center; gap: 10px;
   padding: 7px 10px; border-radius: 8px;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px);
   transition: opacity 0.15s ease;
 }
@@ -217,27 +218,32 @@
 /* ── 미니맵(우측 상단 네비게이터) — 줌 막대의 지도 단추로 켜고 끈다(JS 로 display 토글, 켜면 늘 보임 — Jay 2026-12-01) ── */
 .scene-minimap {
   position: absolute; top: 10px; right: 10px; z-index: 20;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
-  border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  cursor: pointer; overflow: hidden; backdrop-filter: blur(2px);
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+  cursor: pointer; overflow: hidden;
 }
 /* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
    떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
-.scene-minimap.has-zoom { top: 48px; }
-.scene-minimap-zoom {
-  position: absolute; top: 10px; right: 10px; z-index: 20; height: 32px; display: flex; align-items: center; gap: 1px; padding: 0 3px;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2); border-radius: 10px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px);
+.scene-minimap.has-zoom { top: 56px; }
+.scene-minimap-zoom, .scene-group-toolbar {
+  box-sizing: border-box; height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
-.scene-minimap-zoom button {
-  flex: none; width: 28px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 7px; background: transparent;
-  color: var(--muted); display: grid; place-items: center; cursor: pointer; font: inherit;
+.scene-minimap-zoom { position: absolute; top: 10px; right: 10px; z-index: 20; }
+.scene-group-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
+.scene-minimap-zoom button, .scene-group-toolbar > button, .scene-group-toolbar .scene-group-color {
+  flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
+  color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
-.scene-minimap-zoom button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
-.scene-minimap-zoom button:active { transform: none; }
-.scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
+.scene-minimap-zoom button:hover, .scene-group-toolbar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.scene-minimap-zoom button:active, .scene-group-toolbar button:active { transform: none; }
+.scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-group-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
+.scene-group-toolbar > .danger { color: #e5484d; }
+.scene-group-toolbar > .scene-group-fit, .scene-group-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
 .scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
-.scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--border2); }
+.scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
 /* 미니맵 카드 — 종류별 색(캔버스 노드 색과 맞춰 직관성↑). 선택은 라임으로 덮어쓴다. 글자색 = 칸이 충분히 클 때 들어가는 아이콘 색(SceneMinimap). */
 .scene-minimap-card { position: absolute; display: grid; place-items: center; overflow: hidden; border-radius: 1px; background: #40557d; color: #dfe6f2; }
 .scene-minimap-card.k-reference { background: #7fa9ff; color: #0b0d12; }
@@ -287,27 +293,18 @@
     --g-lit: oklch(from var(--g-base) calc(l + 0.10) calc(c * 2.2) h);
   }
 }
-.scene-group.selected .scene-group-hd {
-  background: color-mix(in srgb, var(--g-lit) 26%, rgba(20, 22, 26, 0.84));
-}
-.scene-group.collapsed {
-  pointer-events: auto; /* 틀은 펼친 그룹과 같다(평소 없음 · 고르면 밝힌 2px) */
-  background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: hidden;
-}
+.scene-group.collapsed { pointer-events: auto; background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: visible; }
 .scene-group.collapsed.selected { border-color: var(--g-lit); }
 .scene-group-hd {
-  position: absolute; top: 0; left: 0; right: 0; height: 26px; pointer-events: auto;
+  position: absolute; z-index: 11; height: 22px; pointer-events: auto;
   display: flex; align-items: center; gap: 6px; padding: 0 8px; cursor: grab;
-  font-size: 12px; font-weight: 700; color: var(--text);
-  background: color-mix(in srgb, var(--gc, transparent) 36%, rgba(20, 22, 26, 0.72));
-  /* 아래 색 줄은 없앴다(Jay 2026-10-30) */
-  border-radius: 10px 10px 0 0; /* 그룹 모서리 12px − 틀 2px — 안쪽 곡선에 맞춘다 */
-}
-.scene-group.collapsed .scene-group-hd { border-bottom: 0; background: transparent; }
-.scene-group.collapsed.selected .scene-group-hd {
-  background: color-mix(in srgb, var(--g-lit) 26%, rgba(20, 22, 26, 0.84));
+  font-size: 12px; font-weight: 700; color: #131416;
+  background: var(--gc, var(--accent)); border-radius: 7px; box-sizing: border-box;
 }
 .scene-group-hd:active { cursor: grabbing; }
+.scene-group-hd > svg { flex: none; width: 12px; height: 12px; }
+.scene-group-folded { display: flex; align-items: center; height: 100%; padding: 0 10px; font-size: 12px; color: var(--muted); }
+.scene-group-lock-shield { position: absolute; z-index: 10; background: transparent; }
 /* 컨테이너 내부는 카드 클릭을 통과시키고, 실제 테두리 8px 띠만 그룹 선택·이동을 받는다. */
 .scene-group-edge {
   position: absolute; z-index: 1; pointer-events: auto; cursor: grab;
@@ -317,30 +314,18 @@
 .scene-group-edge.edge-right { top: 0; right: -4px; bottom: 0; width: 8px; }
 .scene-group-edge.edge-bottom { left: 0; right: 0; bottom: -4px; height: 8px; }
 .scene-group-edge.edge-left { top: 0; left: -4px; bottom: 0; width: 8px; }
-/* 접기 버튼 = 오른쪽 묶음(접기·색·×)의 첫 요소 → margin-left:auto 로 이름·카운트와 사이를 벌린다 */
-.scene-group-btn {
-  flex: none; margin-left: auto; width: 24px; height: 24px;
-  display: flex; align-items: center; justify-content: center;
-  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
-  font-size: 20px; font-weight: 800; line-height: 1;
-}
-.scene-group-btn:hover { background: var(--accent); color: var(--accent-ink); }
 /* 이름은 늘어나지 않게(flex-grow 0) → 카운트가 텍스트 바로 오른쪽에 붙는다 */
-.scene-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
 .scene-group-name-input {
   flex: 0 1 auto; width: 110px; min-width: 60px; font-size: 12px; font-weight: 700; color: var(--text);
   background: var(--bg2, #14161a); border: 1px solid var(--accent); border-radius: 5px; padding: 1px 5px;
 }
 .scene-group-count {
-  flex: none; font-size: 11px; font-weight: 800; color: var(--accent-ink); background: var(--gc, var(--accent)); /* 그룹 색 */
+  flex: none; font-size: 11px; font-weight: 800; color: #131416; background: rgba(0, 0, 0, 0.12);
   border-radius: 999px; padding: 0 7px; line-height: 16px;
 }
 /* 그룹 색 — 스와치 버튼을 누르면 프리셋 팔레트 팝오버(고정색 + 커스텀 + 없음) */
 .scene-group-colorwrap { flex: none; position: relative; display: inline-flex; }
-.scene-group-color {
-  width: 16px; height: 16px; border-radius: 5px; cursor: pointer; padding: 0;
-  border: 1px solid var(--border2);
-}
 .scene-group-colorpop {
   position: absolute; top: calc(100% + 5px); right: 0; left: auto; z-index: 5;
   display: flex; flex-wrap: wrap; gap: 5px; width: 108px; padding: 7px;
@@ -361,14 +346,6 @@
   background: #14161a; color: var(--muted); font-size: 14px; line-height: 1;
   display: flex; align-items: center; justify-content: center;
 }
-/* × = 그룹 해제(카드는 유지). 오른쪽 묶음의 마지막 요소 */
-.scene-group-x {
-  flex: none; width: 18px; height: 18px;
-  display: flex; align-items: center; justify-content: center;
-  border: 0; border-radius: 5px; background: transparent; color: var(--muted);
-  cursor: pointer; font-size: 15px; line-height: 1;
-}
-.scene-group-x:hover { background: #e5484d; color: #fff; }
 /* 우하단 크기조절 핸들 — 그룹 rect 를 수동 조절.
    ★잡는 영역(28px)과 보이는 삼각형(20px)을 분리했다 — 종전엔 둘이 같은 16px 라 모서리를
    정확히 겨냥해야 잡혔다. 영역만 키우고 그림은 조금만 키운다(그룹 안 카드를 가리지 않게). */
@@ -894,14 +871,16 @@
 /* z-index 는 프롬프트 독(.sl-dockbar z=60)보다 위 — 보드 하단에서 열어도 독에 가려지지 않게. */
 .scene-nodepick-backdrop { position: absolute; inset: 0; z-index: 69; }
 .scene-nodepick {
-  position: absolute; z-index: 70; min-width: 132px; padding: 3px;
-  background: #1b1e24; border: 1px solid #3a3f48; border-radius: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); overflow: hidden;
+  position: absolute; z-index: 70; width: 200px; padding: 8px; box-sizing: border-box;
+  background: rgba(35, 38, 42, 0.75); backdrop-filter: blur(16px); border: 1px solid rgba(217, 217, 217, 0.04); border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); overflow-y: auto;
 }
+.scene-nodepick-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px; color: var(--muted); }
+.scene-nodepick-search input { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text); font-size: 14px; }
 .scene-nodepick-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; background: transparent; border: 0; color: var(--text);
-  cursor: pointer; padding: 6px 9px; border-radius: 6px; font-size: 12px; text-align: left;
+  cursor: pointer; height: 36px; padding: 0 8px; border-radius: 10px; font-size: 14px; font-weight: 500; text-align: left;
 }
 .scene-nodepick-item:hover { background: rgba(255, 255, 255, 0.08); }
 .scene-nodepick-key {
@@ -911,7 +890,7 @@
 .scene-nodepick-lead { display: inline-flex; align-items: center; gap: 8px; }
 /* 종류 색 칸(Jay 2026-11-02 C안) — 색 = 노드 틀 색(아래 --pc 절) · 높이 18 = 단축키 칸이라 메뉴 높이는 그대로 */
 .scene-nodepick-tile {
-  flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px;
+  flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 7px;
   background: var(--accent); color: var(--accent-ink);
 }
 .scene-nodepick-tile.k-model { background: #ffb84d; color: #0b0d12; }

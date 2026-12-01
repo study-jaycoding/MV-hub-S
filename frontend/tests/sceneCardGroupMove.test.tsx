@@ -716,7 +716,7 @@ it("그룹 머리를 잡고 끄는 중에 줌이 바뀌어도 잡은 자리가 �
 //  되돌리기·묶기·정렬 잠금이 다음 mouseup 까지 남았다. 단추를 다 뗀 채 온 첫 움직임에서 끝낸다(창을 떠날 때와 같은 끝맺음).
 const board = () => host.querySelector<HTMLElement>(".scene-board")!;
 const grabHead = (groupId: string, x: number, y: number) => act(async () => {
-  host.querySelector<HTMLElement>(`.scene-group[data-group-id="${groupId}"] .scene-group-hd`)!
+  host.querySelector<HTMLElement>(`.scene-group-hd[data-group-id="${groupId}"]`)!
     .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: x, clientY: y }));
 });
 const redoOnce = () => key({ key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true });
@@ -761,7 +761,7 @@ it("손을 뗀 것을 놓친 끌기의 밀린 걸음이 남은 채 같은 카드
 
 it("그룹 머리를 끌다 놓친 채(밀린 걸음) 같은 머리를 다시 잡아도 같다 — 네모도 카드와 같은 자리에서 출발한다(네모의 ref 가 바로 맞는다)", async () => {
   await show([textCard("a1", 110), textCard("b1", 660)], [{ id: "gA", name: "A", cardIds: ["a1"], rect: { x: 66, y: 44, w: 330, h: 330 } }]);
-  const head = () => host.querySelector<HTMLElement>('.scene-group[data-group-id="gA"] .scene-group-hd')!;
+  const head = () => host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="gA"]')!;
   await grabHead("gA", 100, 50);
   await act(async () => { // +220 — 프레임이 돌기 전(밀린 걸음). mouseup 은 오지 않는다
     clock += 2000;
@@ -926,7 +926,7 @@ it("4px 넘게 끌기 시작하면 그 포인터를 보드가 쥔다 — 누르�
     await release(590, 150);
     expect([pointer.held.length, pointer.let_go.length]).toEqual([1, 1]);
 
-    const head = host.querySelector<HTMLElement>('.scene-group[data-group-id="gB"] .scene-group-hd')!;
+    const head = host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="gB"]')!;
     // 놓는 것과 그 뒤의 click 을 브라우저처럼 한 작업 안에서 보낸다 — 삼켰는지(기본 동작을 막았는지) 돌려준다
     const releaseOnHead = (x: number) => {
       const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }); // detail 1 = 마우스 클릭(키보드 click 은 0 — 삼키지 않는다)
@@ -1873,7 +1873,7 @@ it("그룹 머리를 끌 때 멤버의 일부만 같이 가는 그룹의 네모�
   );
   await marqueeAll();
   await ctrlClick("b2"); // gB 의 멤버 하나를 선택에서 뺀다
-  await act(async () => { host.querySelector<HTMLElement>('.scene-group[data-group-id="gC"] .scene-group-hd')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ctrlKey: true, clientX: 1650, clientY: 50 })); });
+  await act(async () => { host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="gC"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ctrlKey: true, clientX: 1650, clientY: 50 })); });
   await release(1650, 50); // 빈 틀은 Ctrl 로 그룹 선택에서 뺀다 — 같이 갈 카드가 없는 그룹이다
   await grabHead("gA", 100, 50);
   await release(100, 50);

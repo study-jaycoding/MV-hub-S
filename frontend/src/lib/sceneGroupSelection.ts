@@ -1,3 +1,5 @@
+import type { SceneCard, SceneGroup } from "./scenes";
+
 /** 그룹 클릭 결과. 일반 클릭은 단일 선택, Ctrl/Shift 클릭은 현재 선택에서 토글한다. */
 export function sceneGroupClickSelection(
   current: ReadonlySet<string>,
@@ -31,4 +33,16 @@ export function sceneGroupControlTargetIds(
   groupId: string,
 ): string[] {
   return current.has(groupId) ? [...current] : [groupId];
+}
+
+/** 겹친 그룹에서도 어느 잠긴 그룹에라도 속하면 카드 선택·이동 대상에서 뺀다. */
+export function lockedSceneCardIds(groups: readonly SceneGroup[]): Set<string> {
+  return new Set(groups.filter(group => group.locked).flatMap(group => group.cardIds));
+}
+
+export function selectableSceneCards(selected: Set<string>, cards: readonly SceneCard[], groups: readonly SceneGroup[]): Set<string> {
+  const locked = lockedSceneCardIds(groups);
+  const existing = new Set(cards.map(card => card.id));
+  const next = new Set([...selected].filter(id => existing.has(id) && !locked.has(id)));
+  return next.size === selected.size ? selected : next;
 }

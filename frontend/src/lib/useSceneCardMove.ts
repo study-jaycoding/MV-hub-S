@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { lockedSceneCardIds } from "./sceneGroupSelection";
 import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
 import type { CanvasGestures, CanvasMoveHandle } from "../features/canvas/api";
 import { snapSceneGrid, updateSceneEjectedCards } from "./sceneInteractions";
@@ -164,7 +165,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       current.cardsRef.current.map((card) => [card.id, card] as const),
     );
     const clickedCard = cardsById.get(cardId);
-    if (!clickedCard) return;
+    const locked = lockedSceneCardIds(current.groupsRef.current);
+    if (!clickedCard || locked.has(cardId)) return;
     if (clickedCard.kind === "generation" || clickedCard.kind === "comfy") {
       ackDone(variantIds(clickedCard));
     }
@@ -186,7 +188,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const movingRects = new Map<string, { x: number; y: number; w: number; h: number }>();
     if (selected.has(cardId)) {
       for (const group of current.groupsRef.current) {
-        if (group.rect && current.selectedGroupIdsRef.current.has(group.id)) {
+        if (!group.locked && group.rect && current.selectedGroupIdsRef.current.has(group.id)) {
           movingRects.set(group.id, { ...group.rect });
         }
       }
@@ -198,9 +200,9 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
           .filter((group) => movingRects.has(group.id))
           .flatMap((group) => group.cardIds)
       : [];
-    const targetIds = selected.has(cardId)
+    const targetIds = (selected.has(cardId)
       ? [...new Set([...selected, ...movingMemberIds])]
-      : [cardId];
+      : [cardId]).filter(id => !locked.has(id));
     // 통째로 옮기는 그룹 — 위의 '고른 rect 그룹'에 더해, 여러 장을 끌 때 살아 있는 멤버가 **전부** 끄는 대상에 든 그룹.
     //  그런 그룹은 프레임이 카드와 같이 가는 것이 맞다: rect 를 같이 옮기고, 멤버는 '빠른 이탈'과 놓을 때의 재배정에서 뺀다.
     //  안 그러면 Ctrl+A 로 전부 끌어 놓을 때 ① 카드가 같이 옮겨 온 옆 그룹의 **옛 자리**(시작 때 프레임)에 떨어져 그 그룹으로
@@ -211,6 +213,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const liveTargets = new Set(targetIds.filter((id) => cardsById.has(id)));
     if (liveTargets.size > 1) {
       for (const group of current.groupsRef.current) {
+        if (group.locked) continue;
         const live = group.cardIds.filter((id) => cardsById.has(id));
         if (!live.length || !live.every((id) => liveTargets.has(id))) continue;
         wholeGroupIds.add(group.id);

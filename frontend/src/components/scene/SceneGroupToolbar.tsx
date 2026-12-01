@@ -1,0 +1,58 @@
+import { useLayoutEffect, useRef } from "react";
+import type { ReactNode, RefObject } from "react";
+import type { SceneCamera, SceneWorldRect } from "../../lib/sceneViewport";
+
+interface Props {
+  box: SceneWorldRect;
+  boardRef: RefObject<HTMLDivElement>;
+  canvasRef: RefObject<HTMLDivElement>;
+  cameraSource: { subscribe: (listener: (transitionMs: number) => void) => () => void; getSnapshot: () => SceneCamera };
+  children: ReactNode;
+}
+
+/** 액션은 화면 크기로 두고, 맞춤 전환 중에만 실제 캔버스의 보간된 자리를 따라간다. */
+export function SceneGroupToolbar({ box, boardRef, canvasRef, cameraSource, children }: Props) {
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef(box);
+  boxRef.current = box;
+  const placeRef = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    let frame = 0, until = 0;
+    const place = () => {
+      const el = toolbarRef.current;
+      if (!el) return;
+      let { x, y, z } = cameraSource.getSnapshot();
+      if (until > performance.now() && canvasRef.current) {
+        const values = getComputedStyle(canvasRef.current).transform.match(/^matrix\(([^)]+)\)$/)?.[1].split(",").map(Number);
+        if (values?.length === 6 && values.every(Number.isFinite)) [z, , , , x, y] = values;
+      }
+      const at = boxRef.current;
+      el.style.transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - 26) * z - 46)}px) translateX(-50%)`;
+    };
+    const tick = () => {
+      frame = 0;
+      place();
+      if (performance.now() < until) frame = requestAnimationFrame(tick);
+    };
+    const off = cameraSource.subscribe(ms => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      until = ms > 0 ? performance.now() + ms : 0;
+      place();
+      if (ms > 0) frame = requestAnimationFrame(tick);
+    });
+    const observer = new ResizeObserver(place);
+    if (boardRef.current) observer.observe(boardRef.current);
+    placeRef.current = place;
+    place();
+    return () => { off(); observer.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
+  }, [boardRef, canvasRef, cameraSource]);
+  useLayoutEffect(() => { placeRef.current(); });
+  return <div ref={toolbarRef} className="scene-group-toolbar" role="toolbar" aria-label="그룹 도구"
+    onMouseDown={event => {
+      event.stopPropagation();
+      if (!(event.target as HTMLElement).closest("input, label")) event.preventDefault();
+    }} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    {children}
+  </div>;
+}

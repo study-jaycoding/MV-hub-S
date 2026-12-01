@@ -29,6 +29,40 @@ const setEdges = (next: SceneEdge[] | ((edges: SceneEdge[]) => SceneEdge[])) => 
 const setGroups = (next: SceneGroup[] | ((groups: SceneGroup[]) => SceneGroup[])) => {
   groupsRef.current = typeof next === "function" ? next(groupsRef.current) : next;
 };
+
+it("잠긴 멤버·수동 틀은 다른 그룹과 함께 끌어도 멈추고 잠긴 그룹으로 편입하지 않는다", () => {
+  groupsRef.current = [{ id: "locked", name: "잠김", locked: true, cardIds: ["a"], rect },
+    { id: "open", name: "열림", cardIds: ["b"], rect: { ...rect, x: 200 } }];
+  const move = gestures.beginGroupMove(["a", "b"], ["locked", "open"]);
+  move.preview({ positions: { a: { x: 999, y: 0 }, b: { x: 250, y: 0 } }, rects: { locked: { ...rect, x: 999 }, open: { ...rect, x: 250 } } });
+  move.finish();
+  expect(cardsRef.current.map(card => card.x)).toEqual([0, 250]);
+  expect(groupsRef.current.map(group => group.rect?.x)).toEqual([0, 250]);
+  expect(gestures.beginCardResize("a").preview({ w: 99, h: 99 })).toBe(false);
+  expect(gestures.beginGroupResize("locked", rect).preview({ ...rect, w: 999 })).toBe(false);
+  const cardMove = gestures.beginCardMove(["b"], []);
+  cardMove.preview({ positions: { b: { x: 20, y: 20 } } });
+  cardMove.finish({ startFrames: [{ id: "locked", frame: rect }] });
+  expect(groupsRef.current.find(group => group.id === "locked")!.cardIds).toEqual(["a"]);
+});
+
+it("다른 그룹 크기를 늘려도 겹친 잠긴 멤버를 가져가지 않는다", () => {
+  groupsRef.current = [{ id: "locked", name: "잠김", locked: true, cardIds: ["a"], rect },
+    { id: "open", name: "열림", cardIds: ["b"], rect: { ...rect, x: 200 } }];
+  const resize = gestures.beginGroupResize("open", { ...rect, x: 200 });
+  resize.preview({ ...rect, w: 400 }); resize.finish({ containedIds: ["a", "b"] });
+  expect(groupsRef.current.map(group => group.cardIds)).toEqual([["a"], ["b"]]);
+});
+
+it("끌기 도중 받은 잠금은 rebase·다음 걸음·그룹 편입에도 즉시 적용한다", () => {
+  groupsRef.current = [{ id: "g", name: "그룹", cardIds: ["a"], rect }];
+  const move = gestures.beginCardMove(["a"], ["g"]);
+  move.preview({ positions: { a: { x: 40, y: 0 } }, rects: { g: { ...rect, x: 40 } } });
+  cardsRef.current = [card("a", 0), card("b", 200)];
+  groupsRef.current = [{ id: "g", name: "그룹", cardIds: ["a"], rect, locked: true }];
+  move.rebase(); move.preview({ positions: { a: { x: 80, y: 0 } } }); move.finish();
+  expect(cardsRef.current[0].x).toBe(0); expect(groupsRef.current[0].rect).toEqual(rect);
+});
 function port(current = () => alive) {
   return createCanvasGestures({ cardsRef, edgesRef, groupsRef, setCards, setGroups, history, current,
     activeRef, withGenerationRefs: reconcile, cardSize: (item) => ({ w: item.w ?? 20, h: item.h ?? 20 }) });

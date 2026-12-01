@@ -60,6 +60,21 @@ export function MapIcon() {
     </svg>
   );
 }
+export function GroupFoldIcon({ collapsed }: { collapsed: boolean }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={collapsed ? "m8 10 4 4 4-4M4 4h16M4 20h16" : "m8 14 4-4 4 4M4 4h16M4 20h16"} /></svg>;
+}
+export function UngroupIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 3" /></svg>;
+}
+export function GroupDeleteIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" /></svg>;
+}
+export function LockIcon({ locked }: { locked: boolean }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path d={locked ? "M8 10V7a4 4 0 0 1 8 0v3" : "M8 10V7a4 4 0 0 1 8 0"} /><path d="M12 14v3" /></svg>;
+}
+export function SearchIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>;
+}
 // 정보(ⓘ) — 글자 ⓘ 는 폴백 글꼴 탓에 1px 아래였고, 손으로 넣은 padding 보정도 글꼴 따라 틀어졌다(2026-09-22 실측).
 export function InfoIcon() {
   return (

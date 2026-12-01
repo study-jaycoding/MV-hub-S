@@ -20,6 +20,16 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "이미지", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it("그룹 이름 알약은 틀 위에 있고 잠금 표식은 굽기 열쇠에 들어간다", () => {
+  const group = { id: "g", x: 100, y: 200, w: 300, h: 200, name: "그룹", count: 2, color: null, collapsed: false, selected: false };
+  const open = buildGpuScene(input({ groups: [group] })).requests.find(quad => quad.id === "group:g")!;
+  const model = buildGpuScene(input({ groups: [{ ...group, locked: true }] }));
+  const locked = model.quads.find(quad => quad.id === "group:g")!;
+  expect([locked.x, locked.y, locked.h]).toEqual([100, 174, 22]); expect(model.requests.find(quad => quad.id === "group:g")!.key).not.toBe(open.key);
+  const collapsed = buildGpuScene(input({ groups: [{ ...group, collapsed: true }] }));
+  expect(collapsed.quads.some(quad => quad.id === "group-folded:g")).toBe(true);
+});
+
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
   const c: SceneCard = { id: "c", kind: "comfy", x: 400, y: 50, w: 180, h: 150,
     comfyCfg: { inputBindingVersion: version, content: "{}", inputRoles: version === 2 ? {} : undefined } };
@@ -157,7 +167,7 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
     expect(rings(none)).toEqual([]);
   });
 
-  it("그룹 머리줄 바탕 = DOM 처럼 색을 안 정한 그룹은 어두운 반투명(강조색을 섞지 않음), 색을 정한 그룹은 그 색 36%", () => {
+  it("그룹 알약 바탕은 그룹 색·색 없으면 강조색이고 개수 칩은 어두운 면이다", () => {
     const fills = (color: string | null) => {
       const m = buildGpuScene(input({ groups: [{ id: "G", x: 0, y: 0, w: 400, h: 300, color, name: "묶음", count: 1, collapsed: false, selected: false }] }));
       const req = m.requests.find((r) => r.id === "group:G")!;
@@ -169,33 +179,33 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
       req.draw(g as never, () => null);
       return seen;
     };
-    expect(fills(null)[0]).toBe("rgba(20,22,26,0.46)");
-    expect(fills("#ff0000")[0]).not.toBe("rgba(20,22,26,0.46)");
-    // 색 견본(마지막 채움) — DOM 처럼 색을 안 정하면 --border2(어두운 회색), 강조색이 아니다
-    expect(fills(null).at(-1)).toBe("rgba(255,255,255,0.13)");
-    expect(fills("#ff0000").at(-1)).toBe("#ff0000");
-    // 모습 열쇠도 색 지정 여부를 담는다 — 색이 없다가 강조색으로 정해져도(같은 gc) 다시 굽는다
+    expect(fills(null)[0]).toBe("#c4e84a");
+    expect(fills("#ff0000")[0]).toBe("#ff0000");
+    expect(fills(null).at(-1)).toBe("rgba(0,0,0,.12)");
+    expect(fills("#ff0000").at(-1)).toBe("rgba(0,0,0,.12)");
     const key = (color: string | null) => buildGpuScene(input({ groups: [{ id: "G", x: 0, y: 0, w: 400, h: 300, color, name: "묶음", count: 1, collapsed: false, selected: false }] }))
       .requests.find((r) => r.id === "group:G")!.key;
-    expect(key(null)).not.toBe(key("#c4e84a"));
+    expect(key(null)).toBe(key("#c4e84a"));
   });
 
-  it("긴 그룹 이름은 개수 알약·오른쪽 단추와 겹치지 않게 잘린다(DOM flex 처럼 남는 폭만, 알약과 접기 칸 사이 6)", () => {
+  it("긴 그룹 이름은 개수 칩과 6px 간격을 두고 알약 안에서 잘린다", () => {
     for (const count of [1, 123]) {
       const m = buildGpuScene(input({ groups: [{ id: "G", x: 0, y: 0, w: 400, h: 300, color: null, name: "아주긴그룹이름".repeat(10), count, collapsed: false, selected: false }] }));
       const req = m.requests.find((r) => r.id === "group:G")!;
       const texts: Array<[string, number]> = [];
-      const arcs: number[] = [];
+      const boxes: number[][] = [];
       const g = new Proxy({} as Record<string, unknown>, {
         get: (t, k: string) => (k === "measureText" ? (s: string) => ({ width: s.length * 7 })
           : k === "fillText" ? (s: string, x: number) => texts.push([s, x])
-            : k === "arcTo" ? (x1: number) => arcs.push(x1) : k in t ? t[k] : () => {}),
+            : k === "roundRect" ? (...values: number[]) => boxes.push(values) : k in t ? t[k] : () => {}),
         set: (t, k: string, v) => { t[k] = v; return true; },
       });
       req.draw(g as never, () => null);
-      const pillRight = Math.max(...arcs.slice(-4)); // 개수 알약의 arcTo 넷 — 가장 오른쪽 = 알약 끝
-      const foldCenter = texts.find(([s]) => s === "−")![1];
-      expect(pillRight).toBeLessThanOrEqual(foldCenter - 12 - 6);
+      const [label, labelX] = texts[0];
+      const [chipX, , chipW] = boxes[1];
+      expect(labelX + label.length * 7 + 6).toBe(chipX);
+      expect(chipX + chipW).toBeLessThanOrEqual(req.w - 8);
+      expect(texts.map(([text]) => text)).toEqual([label, String(count)]);
     }
   });
 
@@ -207,8 +217,8 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
     expect(m.quads.find((q) => q.id === "label:t")?.owner).toBe("t");
     expect(m.quads.find((q) => q.id === "multi:g")?.owner).toBe("g");
     expect(m.quads.find((q) => q.id === "group:G")?.owner).toBeUndefined();
-    // 머리줄은 DOM 처럼 그룹 틀(2px) 안쪽 — 단추 자리가 DOM 실측과 맞게
-    expect(m.quads.find((q) => q.id === "group:G")).toMatchObject({ x: 2, y: -38, w: 596, h: 26 });
+    // 이름 알약은 그룹 틀 위 4px에 둔다(높이 22px).
+    expect(m.quads.find((q) => q.id === "group:G")).toMatchObject({ x: 0, y: -66, h: 22 });
     expect(m.rects.filter((r) => r.owner === "g")).toHaveLength(2); // 빛 두 겹
   });
 });

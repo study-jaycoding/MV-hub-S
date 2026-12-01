@@ -1,3 +1,5 @@
+import { SceneGroupToolbar } from "./SceneGroupToolbar";
+import { GroupFoldIcon, UngroupIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
 import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
 import { downloadText } from "../../lib/download";
@@ -17,6 +19,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { ownEntry } from "../../lib/ownEntry";
 import { getDevicePixelRatio, subscribeDevicePixelRatio } from "../../lib/devicePixelRatio";
 import {
+  Fragment,
   Suspense,
   useCallback,
   useEffect,
@@ -26,7 +29,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { CSSProperties, MutableRefObject, ReactNode } from "react";
+import type { CSSProperties, MutableRefObject, ReactNode, SetStateAction } from "react";
 import { api } from "../../api";
 import type { CanvasDocumentPort, CanvasTarget } from "../../features/canvas/api";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../lib/workspaceCommand";
@@ -107,7 +110,7 @@ import {
   SCENE_GRID as GRID,
   shouldStartListReorder,
 } from "../../lib/sceneInteractions";
-import { sceneGroupControlTargetIds } from "../../lib/sceneGroupSelection";
+import { lockedSceneCardIds, selectableSceneCards, sceneGroupClickSelection, sceneGroupControlTargetIds } from "../../lib/sceneGroupSelection";
 import { useOutsideDragSelect } from "../../lib/useOutsideDragSelect";
 import { getAccountNamespace } from "../../lib/accountScope";
 import {
@@ -214,7 +217,7 @@ import {
   type ResolveOpenPopup,
   type ResolveSceneSelectionTarget,
 } from "../../lib/resolveSelection";
-import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelLeft, type SceneCullItems, type SceneViewRect } from "../../lib/sceneViewport";
+import { SCENE_MAX_ZOOM, sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelLeft, type SceneCullItems, type SceneViewRect } from "../../lib/sceneViewport";
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
@@ -665,10 +668,25 @@ export function SceneBoard({
   const [ejectedIds, setEjectedIds] = useState<Set<string>>(new Set()); // 드래그 중 속도로 그룹에서 튕겨낸 카드 — 이탈해도 박스 크기 유지
   // 휠 클릭으로 연 캔버스 창은 메인 창에서 고른 카드·그룹으로 시작한다 — 처음 그릴 때 한 번만, 이 씬에 있는 것만(lib/popupWindows).
   //  생성 카드 한 장이면 아래 바인딩 effect 가 프롬프트 창도 그 카드에 잇는다
-  const [selected, setSelected] = useState<Set<string>>(() =>
+  const [selectedNow, setSelectedNow] = useState<Set<string>>(() =>
     new Set(canvasHandoffSelection(scene.id)?.cardIds.filter((id) => scene.cards.some((card) => card.id === id))));
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(() =>
     new Set(canvasHandoffSelection(scene.id)?.groupIds.filter((id) => (scene.groups || []).some((group) => group.id === id))));
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const lockedCardIds = useMemo(() => lockedSceneCardIds(groups), [groups]);
+  const selected = useMemo(() => selectableSceneCards(selectedNow, cards, groups), [selectedNow, cards, groups]);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const setSelected = useCallback((value: SetStateAction<Set<string>>) => {
+    const next = selectableSceneCards(typeof value === "function" ? value(selectedRef.current) : value, cardsRef.current, groupsRef.current);
+    if (next === selectedRef.current) return;
+    selectedRef.current = next;
+    setSelectedNow(next);
+  }, []);
+  useLayoutEffect(() => { if (selectedNow !== selected) setSelectedNow(selected); }, [selectedNow, selected]);
   useEffect(markCanvasHandoffSelectionUsed, []);
   // 방금 생성된 카드 — 라임 glow 로 '방금 만들어짐'을 직관 표시. '방금 완료' 판정은 모듈 store 로 분리해
   //  탭 전환(SceneBoard 언마운트)에도 유지된다(App watcher 가 탭 무관 폴링). glowVer 로 store 변경 시 리렌더.
@@ -760,6 +778,8 @@ export function SceneBoard({
   }, [typeCount, onTypeCount]);
   const [cardMenu, setCardMenu] = useState<string | null>(null); // 변형(결과) 팝업이 열린 카드 id
   // Tab 노드 피커(Houdini식) — 커서 위치에 New/Model/List/Text 메뉴. sx/sy=보드기준 화면좌표(팝업 배치), cx/cy=새 노드 캔버스좌표.
+  const [nodeQuery, setNodeQuery] = useState("");
+  const filteredNodes = SCENE_NODE_CATALOG.filter(item => item.label.toLocaleLowerCase().includes(nodeQuery.trim().toLocaleLowerCase()));
   const [nodePicker, setNodePicker] = useState<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
   const nodePickerRef = useRef<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
   nodePickerRef.current = nodePicker; // 열림여부(truthy) + 생성 좌표(cx/cy) 둘 다 여기서 참조
@@ -1197,14 +1217,8 @@ export function SceneBoard({
   };
   // 캔버스 위 마지막 마우스 좌표(클라이언트) — 선택 없이 n 눌렀을 때 이 위치에 카드 생성.
   const lastMouseRef = useRef<{ x: number; y: number; over: boolean }>({ x: 0, y: 0, over: false });
-  const cardsRef = useRef(cards);
-  cardsRef.current = cards;
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
   const selectedGroupIdsRef = useRef(selectedGroupIds);
   selectedGroupIdsRef.current = selectedGroupIds;
 
@@ -1261,9 +1275,10 @@ export function SceneBoard({
   //  확정 직전에, 씬 전환은 버린 끌기를 지울 때 부른다. 그 뒤 React 는 이전 속성과 비교해 바뀐 카드의 클래스만 다시 쓴다.
   const paintMarqueePreview = useCallback((cards?: ReadonlySet<string> | null, groups?: ReadonlySet<string> | null) => {
     const cardSel = cards ?? selectedRef.current;
+    const locked = lockedSceneCardIds(groupsRef.current);
     for (const [id, el] of Object.entries(cardEls.current)) {
       if (!el) continue;
-      const on = cardSel.has(id);
+      const on = cardSel.has(id) && !locked.has(id);
       el.classList.toggle("sel", on);
       // 완료 생성 카드는 선택 링을 안쪽 노드가 그린다(scene.css .scene-card.has-node.sel) — 함께 켠다.
       if (el.classList.contains("has-node")) el.querySelectorAll(".linb-node").forEach((node) => node.classList.toggle("sel", on));
@@ -1401,7 +1416,12 @@ export function SceneBoard({
     // GPU 보기 모드 — 세션 실행점에서도 사용자 변경을 한 번 더 거절(입력 진입점과 둘 다). 표식이 꺼져 있으면 넘기지 않는다.
     ...(gpuFlag ? { editAllowed: () => gpuEditRef.current, onEditRefused: gpu.refuse } : {}),
   });
-  const { commit: commitDocument, undo, redo } = canvasSession;
+  const { undo, redo } = canvasSession;
+  const commitDocument: typeof canvasSession.commit = useCallback((command) => {
+    const changed = canvasSession.commit(command);
+    if (changed) setSelected(previous => previous);
+    return changed;
+  }, [canvasSession.commit, setSelected]);
   const comfyOperation = captureOperationContext({ scope: "personal", id: null, name: null });
   const flushPending = () => { canvasSession.flush(); };
   const flushPendingRef = useRef(flushPending);
@@ -1786,6 +1806,7 @@ export function SceneBoard({
   const onOutPortDown = (e: React.MouseEvent, cardId: string) => {
     e.stopPropagation();
     e.preventDefault();
+    if (lockedSceneCardIds(groupsRef.current).has(cardId)) return;
     const p0 = toCanvas(e.clientX, e.clientY);
     setTempWire({ fromId: cardId, x2: p0.x, y2: p0.y });
     const move = (ev: MouseEvent) => {
@@ -1793,7 +1814,7 @@ export function SceneBoard({
       const el = document.elementFromPoint?.(ev.clientX, ev.clientY) as HTMLElement | null | undefined;
       const toId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
       const byId = new Map(cardsRef.current.map(card => [card.id, card]));
-      const source = byId.get(cardId), to = toId ? byId.get(toId) : undefined;
+      const source = byId.get(cardId), to = toId && !lockedSceneCardIds(groupsRef.current).has(toId) ? byId.get(toId) : undefined;
       let hint: string | undefined, rejected = false;
       if (source && to?.kind === "comfy" && source !== to) {
         const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
@@ -1812,7 +1833,7 @@ export function SceneBoard({
       // 규칙)은 아래 canConnect 가 이미 거르므로 안전하다.
       const cardEl = el?.closest(".scene-card") as HTMLElement | null;
       const toId = cardEl?.dataset.id;
-      if (!toId) return;
+      if (!toId || lockedSceneCardIds(groupsRef.current).has(toId)) return;
       const toCard = cardsRef.current.find((c) => c.id === toId);
       if (!toCard) return;
       // ① 다중 레퍼런스 일괄 연결 — 드래그한 카드가 선택에 포함돼 있으면, 같은 종류(레퍼런스/생성)로
@@ -2316,6 +2337,19 @@ export function SceneBoard({
       setSelectedGroupIds(new Set([id]));
     }
   };
+  const selectLockedGroup = (event: React.MouseEvent, id: string) => {
+    setSelected(new Set());
+    setSelectedGroupIds(previous => sceneGroupClickSelection(previous, id, event.shiftKey || event.ctrlKey || event.metaKey));
+  };
+  const lockedCardTarget = (target: EventTarget) => {
+    const id = (target as HTMLElement).closest?.<HTMLElement>(".scene-card")?.dataset.id;
+    return id && lockedSceneCardIds(groupsRef.current).has(id) ? id : null;
+  };
+  useLayoutEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && lockedCardTarget(active)) active.blur();
+    if (editTextId && lockedCardIds.has(editTextId)) setEditTextId(null);
+  }, [lockedCardIds, editTextId]);
   const groupControlIds = (id: string) =>
     sceneGroupControlTargetIds(selectedGroupIdsRef.current, id);
   const activateGroupControl = (id: string) => {
@@ -2446,9 +2480,10 @@ export function SceneBoard({
     if (!mouse.over || !rect) return false;
 
     const canvasPoint = toCanvas(mouse.x, mouse.y);
-    const menuWidth = 150;
+    setNodeQuery("");
+    const menuWidth = 200;
     // 피커 높이 = 실제 항목 수 파생 — 9행 하드코딩이 실제 11종과 어긋나 하단에서 넘치던 버그 수정.
-    const menuHeight = SCENE_NODE_CATALOG.length * 29 + 10;
+    const menuHeight = Math.min(SCENE_NODE_CATALOG.length * 36 + 54, rect.height - 8);
     let screenX = mouse.x - rect.left;
     let screenY = mouse.y - rect.top;
     if (screenX + menuWidth > rect.width) {
@@ -2605,6 +2640,7 @@ export function SceneBoard({
     //  (안 넣으면 새 끌기가 옛 좌표에서 출발해 앞의 이동이 사라진다 — Codex 코드 리뷰).
     layerMoveRef.current?.settle();
     const t = e.target as HTMLElement;
+    if (t.closest(".scene-group-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
     if (isSceneTextEntryTarget(t)) return;
     const ae = document.activeElement as HTMLElement | null;
     // 쓰는 중인 칸 안의 '못 고치는 조각'(텍스트 카드 편집칸의 알약 — contentEditable=false 라 위 판정이 놓친다)도 칸 안의 누름이다.
@@ -2723,11 +2759,11 @@ export function SceneBoard({
     surfaceRef: scrollRef,
     hitRootRef: canvasRef,
     // 확정할 때 ref 도 바로 맞춘다 — 확정 직후 같은 입력(Delete·카드 끌기)이 selectedRef 를 읽는다(Codex P1).
-    setSelected: setAndSync(selectedRef, setSelected),
+    setSelected,
     setMarquee,
     beginDrag,
     cellSelector: ".scene-card",
-    keyOf: (element) => element.dataset.id,
+    keyOf: (element) => element.dataset.id && !lockedSceneCardIds(groupsRef.current).has(element.dataset.id) ? element.dataset.id : null,
     // 사각형이 그룹을 통째로 감싸면 그룹도 함께 잡는다 — 그래야 전체를 끌 때 프레임이 남지 않는다.
     secondary: {
       selected: selectedGroupIds,
@@ -2895,6 +2931,11 @@ export function SceneBoard({
     if (e.button !== 0) return;
     // 그룹 헤더/테두리 잡기 → 선택된 그룹 전체 이동 · 제자리 클릭 = 그룹 자체 선택(Shift/Ctrl=토글)
     const grabEl = (e.target as HTMLElement).closest(".scene-group-grab") as HTMLElement | null;
+    if (grabEl?.dataset.groupId && groupsRef.current.find(group => group.id === grabEl.dataset.groupId)?.locked) {
+      e.preventDefault();
+      selectLockedGroup(e, grabEl.dataset.groupId);
+      return;
+    }
     if (grabEl?.dataset.groupId && beginGroupMove(e, grabEl.dataset.groupId)) {
       holdMove();
       return;
@@ -3514,7 +3555,7 @@ export function SceneBoard({
       groups: groupViews.map(({ g, frame, bar }) => {
         const box = g.collapsed ? bar : frame;
         return { id: g.id, x: box.x, y: box.y, w: box.w, h: box.h, color: g.color ?? null, name: g.name, count: g.cardIds.filter((id) => cardById(id)).length,
-          collapsed: !!g.collapsed, selected: selectedGroupIds.has(g.id) };
+          collapsed: !!g.collapsed, locked: !!g.locked, selected: selectedGroupIds.has(g.id) };
       }),
       variantCount: (card) => variantBadgeCount(card, genData, isGenGone), // DOM 배지와 같은 수(휴지통 결과 뺌)
       folderChip: (card) => {
@@ -3690,6 +3731,15 @@ export function SceneBoard({
       // GPU 보기 모드 — 판(배경·카드) 누름은 캡처에서 자식에 닿기 전에 거절하고 안내 한 번(가운데 버튼 화면 이동만 남김). 덧판(읽기 카드)·판 밖
       //  창·단추의 누름은 그대로 둔다 — 아래 onMouseDown 이 보드 동작(고르기·끌기·범위 선택)만 막는다.
       onMouseDownCapture={(e) => {
+        const lockedId = lockedCardTarget(e.target);
+        if (lockedId && e.button !== 1) {
+          e.preventDefault(); e.stopPropagation();
+          if (e.button === 0) {
+            const group = groupsRef.current.find(group => group.locked && group.cardIds.includes(lockedId));
+            if (group) selectLockedGroup(e, group.id);
+          }
+          return;
+        }
         if ((e.target as HTMLElement).closest?.(".comfy-inside, [data-comfy-enter]")) return;
         if (gpuView && (e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuOverlayPopupRef.current = gpuOverlayId; // 덧판에서 연 창이면 덧판을 둔다
         if (gpuFlag && !gpuEditRef.current && e.button !== 1 && onGpuPlate(e)) {
@@ -3715,15 +3765,16 @@ export function SceneBoard({
       onBlur={gpuFlag ? () => setBoardTyping(false) : undefined}
       // 검사(probing) 중엔 DOM 카드가 보이지만 보기 모드다 — 카드의 클릭(Generate·S·↻ 같은 단추 — 키보드 Enter·Space 로 난 클릭 포함)·두 번 누름(리스트 카드 안
       //  펼치기·모델 설정 창 등)이 카드에 닿지 않게 캡처에서 막는다. 누름은 위 onMouseDownCapture 가 막지만 click 은 따로 온다(11-11 리뷰 2차: 보기 모드에서 유료 생성).
-      onClickCapture={gpuFlag ? (e) => { if (!(e.target as HTMLElement).closest?.("[data-comfy-enter]") && !gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } } : undefined}
-      onDoubleClickCapture={gpuFlag ? (e) => {
-        if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) {
+      onClickCapture={(e) => { if (lockedCardTarget(e.target)) { e.preventDefault(); e.stopPropagation(); return; } if (gpuFlag && !(e.target as HTMLElement).closest?.("[data-comfy-enter]") && !gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } }}
+      onDoubleClickCapture={(e) => {
+        if (lockedCardTarget(e.target)) { e.preventDefault(); e.stopPropagation(); return; }
+        if (gpuFlag && !gpuEditRef.current && !gpuView && onGpuPlate(e)) {
           const id = (e.target as HTMLElement).closest<HTMLElement>(".scene-card")?.dataset.id;
           if (!(e.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize")
             && id && cardsById.get(id)?.kind === "comfy" && cardsById.get(id)?.comfyCfg?.content) enterComfy(id);
           e.stopPropagation();
         }
-      } : undefined}
+      }}
       // GPU 보기 모드 — 덧판이 뜨기 전(또는 가려져 덧판이 안 뜨는 카드)의 더블클릭·휠클릭도 읽기 동작으로 받는다(사라지지 않게)
       onDoubleClick={gpuView ? (e) => { if (!(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "preview"); } : undefined}
       onAuxClick={gpuView ? (e) => { if (e.button === 1 && !(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "info"); } : undefined}
@@ -3805,24 +3856,11 @@ export function SceneBoard({
           const memberCount = g.cardIds.filter((id) => cardById(id)).length;
           const editing = editingGroupId === g.id;
           const groupSelected = selectedGroupIds.has(g.id);
-          const controlIds = sceneGroupControlTargetIds(selectedGroupIds, g.id);
-          const controlGroups = groups.filter((group) => controlIds.includes(group.id));
-          const firstControlColor = controlGroups[0]?.color;
-          const sharedControlColor = controlGroups.every(
-            (group) => group.color === firstControlColor,
-          )
-            ? firstControlColor
-            : undefined;
-          const controlCount = controlIds.length;
           const gstyle: CSSProperties = { left: box.x, top: box.y, width: box.w, height: box.h };
           if (g.color) (gstyle as Record<string, string | number>)["--gc"] = g.color;
-          if (colorPopId === g.id) {
-            gstyle.zIndex = 60; // 팔레트 열리면 카드 위로 올려 가려지지 않게
-            gstyle.overflow = "visible"; // 접힌 그룹의 overflow:hidden 이 팝오버를 자르지 않게
-          }
           return (
+            <Fragment key={g.id}>
             <div
-              key={g.id}
               className={
                 "scene-group" +
                 (collapsed ? " collapsed" : "") +
@@ -3840,122 +3878,8 @@ export function SceneBoard({
                   <span className="scene-group-edge edge-left scene-group-grab" data-group-id={g.id} />
                 </>
               )}
-              <div
-                className="scene-group-hd scene-group-grab"
-                data-group-id={g.id}
-                title="끌어서 그룹 이동 · 더블클릭=이름 변경"
-              >
-                {editing ? (
-                  <input
-                    className="scene-group-name-input"
-                    autoFocus
-                    defaultValue={g.name}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Enter") {
-                        renameGroup(g.id, (e.target as HTMLInputElement).value.trim() || g.name);
-                        setEditingGroupId(null);
-                      } else if (e.key === "Escape") setEditingGroupId(null);
-                    }}
-                    onBlur={(e) => {
-                      renameGroup(g.id, e.target.value.trim() || g.name);
-                      setEditingGroupId(null);
-                    }}
-                  />
-                ) : (
-                  <span
-                    className="scene-group-name"
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      setEditingGroupId(g.id);
-                    }}
-                  >
-                    {g.name}
-                  </span>
-                )}
-                <span className="scene-group-count">{memberCount}</span>
-                <button
-                  className="scene-group-btn"
-                  title={
-                    controlCount > 1
-                      ? `선택 그룹 ${controlCount}개 ${collapsed ? "펼치기" : "접기"}`
-                      : collapsed ? "펼치기" : "접기"
-                  }
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    activateGroupControl(g.id);
-                    toggleGroupCollapsed(g.id);
-                  }}
-                >
-                  {collapsed ? "+" : "−"}
-                </button>
-                <div className="scene-group-colorwrap" onMouseDown={(e) => e.stopPropagation()}>
-                  <button
-                    className="scene-group-color"
-                    title={controlCount > 1 ? `선택 그룹 ${controlCount}개 색상` : "그룹 색"}
-                    style={{ background: g.color || "var(--border2)" }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      activateGroupControl(g.id);
-                      setColorPopId((p) => (p === g.id ? null : g.id));
-                    }}
-                  />
-                  {colorPopId === g.id && (
-                    <div className="scene-group-colorpop">
-                      {GROUP_COLORS.map((c) => (
-                        <button
-                          key={c}
-                          className={"scene-group-swatch" + (sharedControlColor === c ? " on" : "")}
-                          style={{ background: c }}
-                          title={c}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setGroupColor(g.id, c);
-                            setColorPopId(null);
-                          }}
-                        />
-                      ))}
-                      <label className="scene-group-swatch custom" title="커스텀 색">
-                        <input
-                          type="color"
-                          value={sharedControlColor || g.color || "#5a6270"}
-                          onChange={(e) => setGroupColor(g.id, e.target.value)}
-                        />
-                      </label>
-                      <button
-                        className="scene-group-swatch none"
-                        title="색 없음"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setGroupColor(g.id, undefined);
-                          setColorPopId(null);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <button
-                  className="scene-group-x"
-                  title={
-                    controlCount > 1
-                      ? `선택 그룹 ${controlCount}개 해제(카드는 유지)`
-                      : "그룹 해제(카드는 유지)"
-                  }
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    activateGroupControl(g.id);
-                    removeGroup(g.id);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-              {!collapsed && (
+              {collapsed && <span className="scene-group-folded">카드 {memberCount}장 접힘</span>}
+              {!collapsed && !g.locked && (
                 <div
                   className="scene-group-resize"
                   title="크기 조절"
@@ -3966,6 +3890,7 @@ export function SceneBoard({
                     //  렌더가 잡은 g.rect·frame 을 쓰면 옛 틀이 수동 네모로 저장된다(Codex 코드 리뷰). 그룹이 그사이 사라졌으면(앞 끌기의
                     //  확정이 마지막 멤버를 빼 그룹을 지웠다) 시작하지 않고 고르지도 않는다 — 없는 그룹이 선택에 남지 않게.
                     const rectNow = () => groupsRef.current.find((x) => x.id === g.id)?.rect ?? currentGroupFrames().find((x) => x.id === g.id)?.frame;
+                    if (groupsRef.current.find(group => group.id === g.id)?.locked) return;
                     const pressed = rectNow();
                     if (!pressed) return;
                     activateGroupControl(g.id);
@@ -3999,6 +3924,51 @@ export function SceneBoard({
                 />
               )}
             </div>
+              <div
+                className="scene-group-hd scene-group-grab"
+                data-group-id={g.id}
+                style={{ left: box.x, top: box.y - 26, maxWidth: box.w, "--gc": g.color || "var(--accent)" } as CSSProperties}
+                onDoubleClick={e => { e.stopPropagation(); setEditingGroupId(g.id); }}
+                title={g.locked ? "잠긴 그룹 · 더블클릭=이름 변경" : "끌어서 그룹 이동 · 더블클릭=이름 변경"}
+              >
+                {g.locked && <LockIcon locked />}
+                {editing ? (
+                  <input
+                    className="scene-group-name-input"
+                    autoFocus
+                    defaultValue={g.name}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        renameGroup(g.id, (e.target as HTMLInputElement).value.trim() || g.name);
+                        setEditingGroupId(null);
+                      } else if (e.key === "Escape") setEditingGroupId(null);
+                    }}
+                    onBlur={(e) => {
+                      renameGroup(g.id, e.target.value.trim() || g.name);
+                      setEditingGroupId(null);
+                    }}
+                  />
+                ) : (
+                  <span
+                    className="scene-group-name"
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setEditingGroupId(g.id);
+                    }}
+                  >
+                    {g.name}
+                  </span>
+                )}
+                <span className="scene-group-count">{memberCount}</span>
+              </div>
+            {g.locked && <div className="scene-group-lock-shield" data-locked-group={g.id}
+              style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+              onMouseDown={e => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); selectLockedGroup(e, g.id); } }}
+              onClick={e => e.stopPropagation()} onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}
+              onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }} />}
+            </Fragment>
           );
         })}
         {!gpuView && <svg
@@ -4152,6 +4122,7 @@ export function SceneBoard({
                 (editTextId === card.id ? " editing" : "") + // 편집 중 — head 이중 외곽선 방지 등
                 (showNode ? " has-node" : "") // 완료 결과가 있으면 히스토리 노드가 카드 뼈대를 대체
               }
+              {...(lockedCardIds.has(card.id) ? { inert: "" } : {})}
               data-id={card.id}
               data-linked={linkedPorts.get(card.id)} // 선이 닿은 포트(scene.css 의 작은 빈 원)
               data-layer-move={origin ? "" : undefined} // 끄는 동안만 — 값 0 애니메이션을 거는 표식(styles/scene.css)
@@ -4587,6 +4558,34 @@ export function SceneBoard({
       )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
+      {!gpuView && (() => {
+        const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
+        if (!anchor) return null;
+        const controlGroups = groups.filter(group => selectedGroupIds.has(group.id));
+        const locked = controlGroups.some(group => group.locked);
+        const g = anchor.g;
+        const title = (action: string) => controlGroups.length > 1 ? `선택 그룹 ${controlGroups.length}개 ${action}` : action;
+        const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
+        return <SceneGroupToolbar key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+          {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
+            <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
+            <div className="scene-group-colorwrap">
+              <button className="scene-group-color" title={title("그룹 색")} onClick={() => setColorPopId(previous => previous === g.id ? null : g.id)}><span style={{ background: g.color || "var(--accent)" }} />▾</button>
+              {colorPopId === g.id && <div className="scene-group-colorpop">
+                {GROUP_COLORS.map(color => <button key={color} className={"scene-group-swatch" + (sharedColor === color ? " on" : "")} style={{ background: color }} title={color} onClick={() => { setGroupColor(g.id, color); setColorPopId(null); }} />)}
+                <label className="scene-group-swatch custom" title="직접 색 고르기"><input type="color" value={sharedColor || "#5a6270"} onChange={e => setGroupColor(g.id, e.target.value)} /></label>
+                <button className="scene-group-swatch none" title="색 없음" onClick={() => { setGroupColor(g.id); setColorPopId(null); }}>×</button>
+              </div>}
+            </div>
+            <span className="scene-minimap-sep" />
+            <button title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon /></button>
+            <button className="scene-group-fit" title={title("화면 맞춤")} onClick={() => frameRects(groupViews.filter(view => selectedGroupIds.has(view.g.id)).map(view => view.g.collapsed ? view.bar : view.frame), SCENE_MAX_ZOOM)}>Fit</button>
+            <span className="scene-minimap-sep" />
+            <button className="danger" title={title("그룹과 카드 삭제")} onClick={() => { commitDocument({ type: "deleteGroups", groupIds: groupControlIds(g.id) }); setSelected(new Set()); setSelectedGroupIds(new Set()); setColorPopId(null); }}><GroupDeleteIcon /></button>
+            <button title={title("잠그기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: true }); setColorPopId(null); }}><LockIcon locked={false} /></button>
+          </>}
+        </SceneGroupToolbar>;
+      })()}
       <div ref={marqueeElRef} className="scene-marquee" hidden />
 
 
@@ -4642,8 +4641,16 @@ export function SceneBoard({
       {nodePicker && (
         <>
           <div className="scene-nodepick-backdrop" onMouseDown={() => setNodePicker(null)} />
-          <div className="scene-nodepick" style={{ left: nodePicker.sx, top: nodePicker.sy }}>
-            {SCENE_NODE_CATALOG.map(({ label, key, kind }) => {
+          <div className="scene-nodepick" style={{ left: nodePicker.sx, top: nodePicker.sy, maxHeight: `calc(100% - ${nodePicker.sy + 4}px)` }}>
+            <label className="scene-nodepick-search"><SearchIcon /><input aria-label="노드 찾기" placeholder="노드 찾기" value={nodeQuery}
+              onChange={e => setNodeQuery(e.target.value)} onMouseDown={e => e.stopPropagation()}
+              onKeyDown={e => {
+                e.stopPropagation();
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape") { e.preventDefault(); setNodePicker(null); }
+                if (e.key === "Enter") { e.preventDefault(); if (filteredNodes[0]) createNodeFromPicker(filteredNodes[0].kind); }
+              }} /></label>
+            {filteredNodes.map(({ label, key, kind }) => {
               const run = () => {
                 const at = { x: nodePicker.cx, y: nodePicker.cy };
                 setNodePicker(null);

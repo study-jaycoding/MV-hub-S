@@ -42,6 +42,8 @@ export type CanvasEditCommand =
   | { type: "removeCardVariants"; cardId: string; removedIds: string[] }
   | { type: "createGroup"; id: string; cardIds: string[]; rect: SceneGroup["rect"] }
   | { type: "removeGroups"; groupIds: string[] }
+  | { type: "deleteGroups"; groupIds: string[] }
+  | { type: "lockGroups"; groupIds: string[]; locked: boolean }
   | { type: "renameGroup"; groupId: string; name: string }
   | { type: "toggleGroupsCollapsed"; groupIds: string[]; anchorId: string }
   | { type: "colorGroups"; groupIds: string[]; color?: string }
@@ -235,6 +237,20 @@ export function applyCanvasEdit(
       if (!ids.length || groups.some(group => group.id === command.id)) return null;
       groups = pruneGroups(groups, new Set(ids), existing);
       groups = [...groups, { id: command.id, name: `그룹 ${groups.length + 1}`, cardIds: ids, rect: command.rect }];
+      break;
+    }
+    case "lockGroups": {
+      const ids = new Set(command.groupIds);
+      if (!groups.some(group => ids.has(group.id) && !!group.locked !== command.locked)) return null;
+      groups = groups.map(group => ids.has(group.id) ? { ...group, locked: command.locked } : group);
+      break;
+    }
+    case "deleteGroups": {
+      const ids = new Set(command.groupIds);
+      const cardIds = groups.filter(group => ids.has(group.id)).flatMap(group => group.cardIds);
+      const removed = applyCanvasEdit(current, { type: "removeCards", cardIds }, generations);
+      if (removed) ({ cards, edges, groups } = removed.snapshot);
+      groups = groups.filter(group => !ids.has(group.id));
       break;
     }
     case "removeGroups": {

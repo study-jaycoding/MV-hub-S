@@ -182,6 +182,7 @@ export interface SceneGroup {
   name: string;
   cardIds: string[];
   collapsed?: boolean;
+  locked?: boolean;
   rect?: { x: number; y: number; w: number; h: number };
   color?: string;
 }
@@ -1149,6 +1150,7 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
       };
       keepShaped(group, {
         collapsed: isBool,
+        locked: isBool,
         color: isStr,
         rect: (r) => isPlain(r) && [r.x, r.y, r.w, r.h].every(isFiniteNum),
       });

@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { rewindSceneMove } from "../../lib/sceneInteractions";
+import { lockedSceneCardIds } from "../../lib/sceneGroupSelection";
 import type { SceneCard, SceneEdge, SceneGroup } from "../../lib/scenes";
 import type { SceneSnap } from "../../lib/sceneUndoStore";
 import type { useSceneHistory } from "../../lib/useSceneHistory";
@@ -97,6 +98,9 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
   };
 
   const beginMove = (cardIds: readonly string[], groupIds: readonly string[], reassign: boolean): CanvasMoveHandle => {
+    const locked = lockedSceneCardIds(groupsRef.current);
+    cardIds = cardIds.filter(id => !locked.has(id));
+    groupIds = groupIds.filter(id => !groupsRef.current.find(group => group.id === id)?.locked);
     if (!options.current() || (!cardsRef.current.some((card) => cardIds.includes(card.id)) &&
       !groupsRef.current.some((group) => groupIds.includes(group.id) && group.rect))) return inactive;
     if (!ready()) return inactive;
@@ -115,15 +119,16 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
     let touched = false;
     const apply = (nextPositions: Readonly<Record<string, Point>>, nextRects: Readonly<Record<string, CanvasGestureRect>>) => {
       let changedCards = false, changedGroups = false;
+      const locked = lockedSceneCardIds(groupsRef.current);
       const cards = cardsRef.current.map((card) => {
         const point = nextPositions[card.id];
-        if (!origins[card.id] || !point || (card.x === point.x && card.y === point.y)) return card;
+        if (locked.has(card.id) || !origins[card.id] || !point || (card.x === point.x && card.y === point.y)) return card;
         changedCards = true;
         return { ...card, x: point.x, y: point.y };
       });
       const groups = groupsRef.current.map((group) => {
         const rect = nextRects[group.id];
-        if (!originalRects.has(group.id) || !rect || sameRect(group.rect, rect)) return group;
+        if (group.locked || !originalRects.has(group.id) || !rect || sameRect(group.rect, rect)) return group;
         changedGroups = true;
         return { ...group, rect };
       });
@@ -132,12 +137,13 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
       return changedCards || changedGroups;
     };
     const reassignGroups = (frames: readonly CanvasGroupFrame[], ejected: ReadonlySet<string>) => {
-      const liveFrames = frames.filter((frame) => !wholeGroups.has(frame.id) && groupsRef.current.some((group) => group.id === frame.id));
+      const liveFrames = frames.filter((frame) => !wholeGroups.has(frame.id) && groupsRef.current.some((group) => group.id === frame.id && !group.locked));
       if (!liveFrames.length) return;
       const next = groupsRef.current.map((group) => ({ ...group, cardIds: [...group.cardIds] }));
+      const locked = lockedSceneCardIds(groupsRef.current);
       let changed = false;
       for (const card of cardsRef.current) {
-        if (!origins[card.id] || wholeMembers.has(card.id)) continue;
+        if (locked.has(card.id) || !origins[card.id] || wholeMembers.has(card.id)) continue;
         const size = options.cardSize(card);
         const cx = card.x + size.w / 2, cy = card.y + size.h / 2;
         let hitId: string | null = null;
@@ -198,7 +204,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
     beginCardMove: (cardIds, wholeGroupIds) => beginMove(cardIds, wholeGroupIds, true),
     beginGroupMove: (cardIds, groupIds) => beginMove(cardIds, groupIds, false),
     beginCardResize(cardId) {
-      if (!options.current() || !cardsRef.current.some((item) => item.id === cardId)) return inactive;
+      if (!options.current() || lockedSceneCardIds(groupsRef.current).has(cardId) || !cardsRef.current.some((item) => item.id === cardId)) return inactive;
       if (!ready()) return inactive;
       const card = cardsRef.current.find((item) => item.id === cardId);
       if (!card) return inactive;
@@ -206,6 +212,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
       let written = { w: card.w, h: card.h };
       let last: { w: number; h: number } | null = null;
       const apply = (size: { w?: number; h?: number }) => {
+        if (lockedSceneCardIds(groupsRef.current).has(cardId)) return false;
         let changed = false;
         const cards = cardsRef.current.map((item) => {
           if (item.id !== cardId || (item.w === size.w && item.h === size.h)) return item;
@@ -248,7 +255,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
         !finitePoint(observedFrame) || !finiteSize(observedFrame)) return inactive;
       if (!ready()) return inactive;
       const group = groupsRef.current.find((item) => item.id === groupId);
-      if (!group || !finitePoint(observedFrame) || !finiteSize(observedFrame)) return inactive;
+      if (!group || group.locked || !finitePoint(observedFrame) || !finiteSize(observedFrame)) return inactive;
       const held = owner();
       let written = group.rect;
       let last = { ...observedFrame };
@@ -256,7 +263,7 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
       const apply = (rect: SceneGroup["rect"]) => {
         let changed = false;
         const groups = groupsRef.current.map((item) => {
-          if (item.id !== groupId || sameRect(item.rect, rect)) return item;
+          if (item.locked || item.id !== groupId || sameRect(item.rect, rect)) return item;
           changed = true;
           return { ...item, rect };
         });
@@ -272,13 +279,14 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
         },
         finish(drop = {}) {
           if (!held.current()) return;
-          if (groupsRef.current.some((item) => item.id === groupId)) {
+          if (groupsRef.current.some((item) => item.id === groupId && !item.locked)) {
             const liveIds = new Set(cardsRef.current.map((card) => card.id));
+            const locked = lockedSceneCardIds(groupsRef.current);
             const contained = new Set((drop.containedIds ?? cardsRef.current.filter((card) => {
               const size = options.cardSize(card);
               const cx = card.x + size.w / 2, cy = card.y + size.h / 2;
               return cx >= last.x && cx <= last.x + last.w && cy >= last.y && cy <= last.y + last.h;
-            }).map((card) => card.id)).filter((id) => liveIds.has(id)));
+            }).map((card) => card.id)).filter((id) => liveIds.has(id) && !locked.has(id)));
             const previous = groupsRef.current;
             const groups = previous.map((item) => {
               if (item.id === groupId) return { ...item, rect: last, cardIds: [...new Set([...item.cardIds.filter((id) => liveIds.has(id)), ...contained])] };

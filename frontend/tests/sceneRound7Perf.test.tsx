@@ -809,12 +809,16 @@ it("그룹 접기·펴기와 끌어 넣기 — 접으면 멤버 카드가 사라
   // 그룹 틀이 카드를 품었는지는 좌표로 본다 — 카드·그룹의 style 좌표를 화면 위치로 쓴다(확대 100%·이동 0)
   await mountBoard();
   const group = () => host.querySelector<HTMLElement>('.scene-group[data-group-id="gA"]')!;
-  const count = () => group().querySelector(".scene-group-count")!.textContent;
+  const count = () => host.querySelector('.scene-group-hd[data-group-id="gA"] .scene-group-count')!.textContent;
   expect(count()).toBe("2");
-  await tap(group().querySelector(".scene-group-btn")!);
+  await act(async () => {
+    host.querySelector('.scene-group-hd[data-group-id="gA"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+  });
+  await tap(host.querySelector(".scene-group-toolbar .scene-group-btn")!);
   expect(group().classList.contains("collapsed")).toBe(true);
   expect([boardCard("r2"), boardCard("h1")]).toEqual([null, null]);
-  await tap(group().querySelector(".scene-group-btn")!);
+  await tap(host.querySelector(".scene-group-toolbar .scene-group-btn")!);
   expect(inCard("r2", ".scene-refthumb")).not.toBeNull();
   expect(inCard("h1", ".scene-headnode-text")!.textContent).toBe("제목");
 

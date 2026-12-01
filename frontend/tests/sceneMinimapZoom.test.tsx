@@ -85,14 +85,14 @@ it("지도 단추 = 미니맵 켜고 끄기 · 이 PC 에 기억해 다시 그�
   expect(zoom.onFit).not.toHaveBeenCalled();
 });
 
-it("미니맵 상자 폭 = 막대 폭(182) · 좁은 씬은 카드·보는 영역을 테두리 안쪽 가운데로 민다 — 막대를 안 주면 막대·지도 단추 없이 늘 보인다", () => {
+it("미니맵 상자 폭 = 막대 폭(205) · 좁은 씬은 카드·보는 영역을 테두리 안쪽 가운데로 민다 — 막대를 안 주면 막대·지도 단추 없이 늘 보인다", () => {
   // 세로로 긴 씬: 폭 = 60+300+60 = 420 · 높이 = 60+3000+60 = 3120 → 높이 130 에 맞춰 축소 → 폭 ≈ 17.5 → 최소 40
   const boxes = [{ id: "a", x: 0, y: 0, w: 300, h: 300, kind: "generation" }];
   const scale = 130 / 3120;
   const mmW = Math.max(40, 420 * scale);
-  const off = (182 - 2 - mmW) / 2; // 테두리 1px×2 안쪽 가운데
+  const off = (205 - 2 - mmW) / 2; // 테두리 1px×2 안쪽 가운데
   draw({ maxX: 300, maxY: 3000, zoom: spies(), boxes });
-  expect([bar()!.style.width, map().style.width, map().classList.contains("has-zoom")]).toEqual(["182px", "182px", true]); // Jay 12-01 "지도 넓이 = 막대 넓이"
+  expect([bar()!.style.width, map().style.width, map().classList.contains("has-zoom")]).toEqual(["205px", "205px", true]); // Jay 12-01 "지도 넓이 = 막대 넓이"
   expect(parseFloat(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left)).toBeCloseTo(60 * scale + off);
   const viewX = parseFloat(host.querySelector<HTMLElement>(".scene-minimap-view")!.style.transform.replace("translate(", ""));
   expect(viewX - off).toBeGreaterThanOrEqual(0); // 보는 영역도 같은 만큼 밀렸다(미니맵 안쪽)
@@ -100,15 +100,15 @@ it("미니맵 상자 폭 = 막대 폭(182) · 좁은 씬은 카드·보는 영�
   // 그려진 카드의 왼쪽 위 모서리를 누르면 그 카드의 월드 자리(0,0)로 간다 — 상자 자리(100,50)·테두리 1px·가운데 밀기를 다 뺀다(Codex 01a22f70 중간)
   const onNavigate = vi.fn();
   draw({ maxX: 300, maxY: 3000, zoom: spies(), boxes, onNavigate });
-  vi.spyOn(map(), "getBoundingClientRect").mockReturnValue({ left: 100, top: 50, right: 282, bottom: 180, width: 182, height: 130, x: 100, y: 50, toJSON: () => ({}) });
+  vi.spyOn(map(), "getBoundingClientRect").mockReturnValue({ left: 100, top: 50, right: 305, bottom: 180, width: 205, height: 130, x: 100, y: 50, toJSON: () => ({}) });
   Object.defineProperty(map(), "clientLeft", { configurable: true, get: () => 1 });
   Object.defineProperty(map(), "clientTop", { configurable: true, get: () => 1 });
   const card = host.querySelector<HTMLElement>(".scene-minimap-card")!;
   act(() => { map().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 100 + 1 + parseFloat(card.style.left), clientY: 50 + 1 + parseFloat(card.style.top) })); });
   expect(onNavigate.mock.calls[0].slice(0, 2).map((v: number) => Math.round(v * 1000) / 1000)).toEqual([0, 0]);
   act(() => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 0, clientY: 0 })); });
-  draw({ maxX: 2400, maxY: 1000, zoom: spies(), boxes }); // 넓은 씬(폭 180 꽉) — 상자 182 = 안쪽 180, 밀지 않는다
-  expect([map().style.width, parseFloat(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left)]).toEqual(["182px", expect.closeTo(60 * (180 / 2520))]);
+  draw({ maxX: 2400, maxY: 1000, zoom: spies(), boxes }); // 넓은 씬(폭 180 꽉) — 상자 205 = 안쪽 203, 가운데로 민다
+  expect([map().style.width, parseFloat(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left)]).toEqual(["205px", expect.closeTo(60 * (180 / 2520) + (205 - 2 - 180) / 2)]);
   localStorage.setItem(STORAGE_KEYS.sceneMinimapOpen, "0"); // 꺼 둔 기억이 있어도 막대가 없으면 끌 단추가 없다
   act(() => root.unmount()); root = createRoot(host);
   draw({ maxX: 300, maxY: 3000, boxes });

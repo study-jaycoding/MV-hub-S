@@ -15,7 +15,6 @@ const ACCENT = "#c4e84a"; // --accent(styles/base.css) — 연결선·끝 점·�
 const BADGE = "#c8ef40"; // 결과 수 배지(history.css .scene-multi-badge)
 const ACCENT_INK = "#111";
 const MUTED = "#8b909c"; // --muted(styles/base.css)
-const BORDER2 = "rgba(255,255,255,0.13)"; // --border2(styles/base.css)
 const FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
 
 /** '#rrggbb'·'#rgb' → 0..1 RGBA. 읽을 수 없는 색은 강조색. */
@@ -105,7 +104,7 @@ export function dotColor(cls: string): Rgba {
 
 // ── 입력·출력 ────────────────────────────────────────────────────────────────────────
 export interface GpuSceneCard { card: SceneCard; w: number; h: number }
-export interface GpuSceneGroup { id: string; x: number; y: number; w: number; h: number; color: string | null; name: string; count: number; collapsed: boolean; selected: boolean }
+export interface GpuSceneGroup { id: string; x: number; y: number; w: number; h: number; color: string | null; name: string; count: number; collapsed: boolean; locked?: boolean; selected: boolean }
 /** 카드 몸통 그리기(lib/boardCanvasDraw) — SceneBoard 가 넘긴다. 여기서 값으로 import 하면 canvas api 를 쓰는 lib 모듈(sceneBackup 등)이
  *  무거운 그리기 모듈까지 불러와 첫 import 가 1.1→1.7초로 늘었다(11-11 실측, 공책 시험이 전체 시험에서 시간 초과) */
 export interface BoardDraw { kinds: ReadonlySet<string>; build: typeof buildBoardItem; sources: typeof boardItemSources; draw: typeof drawBoardItem }
@@ -219,70 +218,29 @@ function pillQuad(id: string, text: string, x: number, y: number, opts: { size: 
   };
 }
 
-/** 그룹 머리줄(.scene-group-hd) — 이름·개수 알약·접기/색/× 자리. 단추는 보기 모드에서 누를 수 없어 모양만. */
+/** 그룹 이름 알약은 틀 위에 두고 잠긴 그룹의 표식을 함께 굽는다. */
 function groupHeaderQuad(gv: GpuSceneGroup): TextQuad {
   const gc = gv.color || ACCENT;
-  // DOM 머리줄은 그룹 틀(테두리 2px, border-box) 안쪽 — 자리·폭도 그 안(실측: 머리줄 x·y = 2, 폭 = 그룹 폭 − 4)
-  const w = Math.max(1, Math.round(gv.w) - 4), h = 26;
+  const name = gv.name, start = gv.locked ? 26 : 8;
+  const w = Math.max(1, Math.min(gv.w, name.length * 12 + start + 40)), h = 22;
   return {
-    id: "group:" + gv.id, x: gv.x + 2, y: gv.y + 2, w, h,
-    key: appearanceKey(["group", gv.name, gv.count, gv.color, gc, gv.collapsed, gv.selected, w]), // 색 지정 여부가 바탕을 바꾼다(지정 없음 = 어둠)
-    draw: (g) => {
-      const [r, gg, b] = hexRgba(gc);
-      const mix = (k: number, base: [number, number, number, number]) =>
-        `rgba(${Math.round((r * k + (base[0] / 255) * (1 - k)) * 255)},${Math.round((gg * k + (base[1] / 255) * (1 - k)) * 255)},${Math.round((b * k + (base[2] / 255) * (1 - k)) * 255)},${base[3] * (1 - k) + k})`;
-      if (!gv.collapsed || gv.selected) {
-        g.beginPath();
-        g.moveTo(10, 0);
-        g.arcTo(w, 0, w, h, 10);
-        g.lineTo(w, h);
-        g.lineTo(0, h);
-        g.arcTo(0, 0, w, 0, 10);
-        g.closePath();
-        // .scene-group-hd 바탕 = color-mix(var(--gc, transparent) 36%, 어둠 0.72) — 색을 안 정한 그룹은 투명과 섞여 어두운 반투명(틀만 강조색 13%)
-        g.fillStyle = gv.selected ? mix(0.26, [20, 22, 26, 0.84]) : gv.color ? mix(0.36, [20, 22, 26, 0.72]) : "rgba(20,22,26,0.46)";
-        g.fill();
+    id: "group:" + gv.id, x: gv.x, y: gv.y - 26, w, h,
+    key: appearanceKey(["group", gv.name, gv.count, gc, gv.locked, w]),
+    draw: g => {
+      g.beginPath(); g.roundRect(0, 0, w, h, 7); g.fillStyle = gc; g.fill();
+      g.font = `700 12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      let label = name;
+      const countWidth = g.measureText(String(gv.count)).width + 14;
+      while (label && g.measureText(label).width > w - countWidth - start - 14) label = label.slice(0, -1);
+      g.fillStyle = "#131416"; g.fillText(label, start, h / 2);
+      if (gv.locked) {
+        g.strokeStyle = "#131416"; g.lineWidth = 1;
+        g.beginPath(); g.roundRect(9, 10, 8, 7, 1); g.stroke();
+        g.beginPath(); g.arc(13, 10, 3, Math.PI, 0); g.stroke();
       }
-      g.textAlign = "left";
-      g.textBaseline = "middle";
-      g.font = `800 11px ${FONT}`;
-      const cw = g.measureText(String(gv.count)).width + 14;
-      // 이름 칸 = DOM flex 처럼 남는 폭 — 좌우 여백 16 · 개수 알약 · 단추 셋(24+16+24) · 간격 6×4 를 뺀다(긴 이름이 알약·단추와 겹치지 않게, Codex 리뷰 9차)
-      const nameMax = Math.max(0, w - 16 - cw - 64 - 24);
-      g.font = `700 12px ${FONT}`;
-      g.fillStyle = "#e6e8ec";
-      let name = gv.name;
-      while (name && g.measureText(name).width > nameMax) name = name.slice(0, -1); // 끝 줄임표 없이 자른다(글자 끝 '...' 금지)
-      g.fillText(name, 8, h / 2);
-      const nx = 8 + g.measureText(name).width + 6;
-      g.font = `800 11px ${FONT}`;
-      g.beginPath();
-      g.moveTo(nx + 8, h / 2 - 8);
-      g.arcTo(nx + cw, h / 2 - 8, nx + cw, h / 2 + 8, 8);
-      g.arcTo(nx + cw, h / 2 + 8, nx, h / 2 + 8, 8);
-      g.arcTo(nx, h / 2 + 8, nx, h / 2 - 8, 8);
-      g.arcTo(nx, h / 2 - 8, nx + cw, h / 2 - 8, 8);
-      g.closePath();
-      g.fillStyle = gc;
-      g.fill();
-      g.fillStyle = ACCENT_INK;
-      g.textAlign = "center";
-      g.fillText(String(gv.count), nx + cw / 2, h / 2 + 0.5);
-      // 오른쪽 단추 자리(scene.css .scene-group-btn·-color·-x, 오른쪽부터 여백 8·간격 6) — 접기 −/+(24px 칸, 20px 800 회색) ·
-      //  색 견본(16px 둥근 5, 테두리 --border2, 색을 안 정하면 바탕도 --border2) · ×(15px 회색, 전역 단추 여백으로 칸 폭 24 — 실측)
-      g.fillStyle = MUTED;
-      g.font = `800 20px ${FONT}`;
-      g.fillText(gv.collapsed ? "+" : "−", w - 8 - 24 - 6 - 16 - 6 - 12, h / 2 + 0.5);
-      g.beginPath();
-      g.roundRect(w - 8 - 24 - 6 - 16 + 0.5, h / 2 - 8 + 0.5, 15, 15, 5);
-      g.fillStyle = gv.color || BORDER2;
-      g.fill();
-      g.strokeStyle = BORDER2;
-      g.lineWidth = 1;
-      g.stroke();
-      g.fillStyle = MUTED;
-      g.font = `700 15px ${FONT}`;
-      g.fillText("×", w - 8 - 12, h / 2 + 0.5);
+      const cx = start + 6 + g.measureText(label).width;
+      g.beginPath(); g.roundRect(cx, 3, countWidth, 16, 7); g.fillStyle = "rgba(0,0,0,.12)"; g.fill();
+      g.fillStyle = "#131416"; g.fillText(String(gv.count), cx + 7, h / 2);
     },
   };
 }
@@ -306,6 +264,11 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       borderWidth: gv.selected ? 2 : 0,
     });
     textQuads.push(groupHeaderQuad(gv));
+    if (gv.collapsed) textQuads.push({
+      id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h,
+      key: appearanceKey(["group-folded", gv.count, gv.w, gv.h]),
+      draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.fillText(`카드 ${gv.count}장 접힘`, 0, gv.h / 2); },
+    });
   }
 
   const bd = input.boardDraw;
