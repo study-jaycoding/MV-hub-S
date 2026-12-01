@@ -8,6 +8,20 @@ import type { Scene } from "../src/lib/scenes";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const scene = (id = "s", name = id): Scene => ({ id, name, cards: [], edges: [], created_at: 1 });
 const bucket = "local::_none";
+it("표가 든 공책은 원문 칸·서식을 받아 보존하고 다시 동기화해도 덮어 정리하지 않는다", async () => {
+  const original: Scene = { ...scene("table-book"), cards: [{ id: "t", kind: "table", x: 1, y: 2,
+    table: { cols: [120], rows: [36], cells: [["공책 원문"]], cellStyle: { "0:0": { bold: true } } } }] };
+  await writeScenesStore({ [bucket]: [original] });
+  await syncSceneNotebook();
+  await syncSceneNotebook({ startApproval: await approveStart() });
+  expect(JSON.parse(fake.rows.get(original.id)!.data)).toEqual(original);
+  const incoming = { ...original, cards: [{ ...original.cards[0], table: { ...original.cards[0].table!, cells: [["받은 글"]] } }] };
+  fake.save(incoming);
+  await syncSceneNotebook();
+  expect(readWorkingBucket(bucket)).toEqual([incoming]);
+  await syncSceneNotebook();
+  expect(JSON.parse(fake.rows.get(original.id)!.data)).toEqual(incoming);
+});
 let token: NotebookToken | null, fake: FakeHub;
 let hook: ((path: string, body: any, reply: any) => void | Promise<void>) | null;
 vi.mock("../src/lib/http", () => ({ jsonFetch: async (path: string, init?: RequestInit) => {

@@ -1,3 +1,6 @@
+import { TableCard } from "./cards/TableCard";
+import { normalizeTableCard, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
+import { useSceneTableResize } from "../../lib/useSceneTableResize";
 import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
 import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
 import { useSceneBadgeScale } from "../../lib/useSceneBadgeScale";
@@ -922,6 +925,10 @@ export function SceneBoard({
   useModalFocus(viewTextRef, !!viewTextModal);
   const [viewTimeline, setViewTimeline] = useState<TimelineClip[] | null>(null); // View 재생 타임라인(연속 재생) 클립들
   const [editTextId, setEditTextId] = useState<string | null>(null); // 편집 중인 텍스트/제목 노드(그 외엔 @토큰 알약 미리보기)
+  const [tableSelection, setTableSelection] = useState<TableSelection | null>(null);
+  const tableSelectionRef = useRef(tableSelection); tableSelectionRef.current = tableSelection;
+  const tableInputRef = useRef<(() => void) | null>(null);
+  const tableDragFinishRef = useRef<(() => void) | null>(null);
   const editTextIdRef = useRef<string | null>(null);
   editTextIdRef.current = editTextId;
   // 편집 중이던 노드가 사라지면(삭제·undo·씬 전환) 편집 상태 해제 — 유령 editTextId 가 남아
@@ -1330,7 +1337,7 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  const measureSig = (c: SceneCard) => (c.kind === "table" ? tableMeasureSig(c) : c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1345,18 +1352,18 @@ export function SceneBoard({
         ? 150
         : c.kind === "head"
           ? widthsRef.current[c.id] || c.w || 160
-          : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
+          : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
   const heightOf = (c: SceneCard) =>
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
       : c.kind === "head"
         ? heightsRef.current[c.id] || c.h || 48
-        : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H;
+        : c.kind === "table" ? Math.max(tableMinimumSize(c.table).h, heightsRef.current[c.id] || 0) : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H;
 
   const onMemoHeight = useCallback((id: string, height: number) => {
     const card = cardsRef.current.find(item => item.id === id);
     if (!card) return;
-    const sig = memoMeasureSig(card);
+    const sig = card.kind === "table" ? tableMeasureSig(card) : memoMeasureSig(card);
     if (height === heightsRef.current[id] && sig === measuredSigRef.current[id]) return;
     heightsRef.current[id] = height;
     measuredSigRef.current[id] = sig;
@@ -1390,7 +1397,7 @@ export function SceneBoard({
         ":" +
         (c.refs?.length || 0) +
         // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
-        (c.kind === "memo" ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
+        ((c.kind === "memo" || c.kind === "table") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
     )
     .join("|");
   useLayoutEffect(() => {
@@ -1420,13 +1427,15 @@ export function SceneBoard({
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
   const canvasSession = useCanvasSession({
     layerMoveRef,
-    beforeFlush: () => insideInputRef.current?.(),
+    beforeFlush: () => { tableDragFinishRef.current?.(); tableInputRef.current?.(); insideInputRef.current?.(); },
+    onTableError: flashMsg,
     onComfyLayoutError: (message) => { flashMsg(message); setInsideLayoutNotice(message); },
     generationDataRef: genDataRef,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     sourceScene: scene,
     onReceiveScene: (sceneId, switched, replaced) => {
       if (switched) {
+        tableInputRef.current = null; setTableSelection(null);
         setCardsSceneId(sceneId);
         setSelected(new Set());
         setSelectedGroupIds(new Set());
@@ -1450,6 +1459,7 @@ export function SceneBoard({
     // 되돌린 화면에는 고른 카드·그룹이 없다 — 카드만 비우면 되돌려 사라진 그룹이 선택에 남아, 그 뒤의 색 키가 없는 그룹에 저장을 냈다
     //  (조작 규칙 44)
     clearSelection: () => {
+      tableInputRef.current = null; setTableSelection(null);
       setSelected(new Set());
       setSelectedGroupIds(new Set());
     },
@@ -1464,6 +1474,33 @@ export function SceneBoard({
     if (changed) setSelected(previous => previous);
     return changed;
   }, [canvasSession.commit, setSelected]);
+  const finishTableEditing = () => {
+    const finish = tableInputRef.current; tableInputRef.current = null; finish?.();
+    setTableSelection(previous => previous?.editing ? { ...previous, editing: false } : previous);
+  };
+  const editSelectedTable = (cardId: string, action: TableAction) => {
+    if (action.type !== "text") finishTableEditing();
+    const changed = commitDocument({ type: "editTable", cardId, action });
+    if (!changed && action.type === "axis" && action.operation !== "move") flashMsg(action.operation === "insert" ? "표는 최대 20열·100줄까지 만들 수 있습니다" : "표의 마지막 줄이나 열은 지울 수 없습니다");
+    if (changed && action.type === "axis") setTableSelection({ cardId });
+    return changed;
+  };
+  const selectTablePart = (next: TableSelection) => {
+    const previous = tableSelectionRef.current;
+    if (previous?.editing && (previous.cardId !== next.cardId || previous.row !== next.row || previous.col !== next.col)) tableInputRef.current?.();
+    tableSelectionRef.current = next; setTableSelection(next);
+    if (!selectedRef.current.has(next.cardId)) setSelected(new Set([next.cardId]));
+    setSelectedGroupIds(previous => previous.size ? new Set() : previous);
+  };
+  useEffect(() => {
+    const target = tableSelectionRef.current;
+    if (!target) return;
+    const card = cards.find(card => card.id === target.cardId), table = card?.kind === "table" ? normalizeTableCard(card).table : null;
+    const valid = scene.id === cardsSceneId && selected.size === 1 && selected.has(target.cardId) && !selectedGroupIds.size
+      && table && card?.locked !== true && !lockedCardIds.has(target.cardId)
+      && (target.row === undefined || (target.row < table.rows.length && target.col! < table.cols.length));
+    if (!valid) { tableInputRef.current = null; tableSelectionRef.current = null; setTableSelection(null); }
+  }, [scene.id, cardsSceneId, selected, selectedGroupIds, cards, lockedCardIds]);
   const comfyOperation = captureOperationContext({ scope: "personal", id: null, name: null });
   const flushPending = () => { canvasSession.flush(); };
   const flushPendingRef = useRef(flushPending);
@@ -1824,6 +1861,11 @@ export function SceneBoard({
     setSConfirm(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene.id]);
+  const onTableDrag = useSceneTableResize({ beginDrag, settle: settleDrag, hold: () => holdMove(), release: () => endMoveGesture(),
+    target: canvasSession.target,
+    registerFinish: finish => { tableDragFinishRef.current = finish; },
+    current: id => !switchingRef.current && cardsSceneId === scene.id && !lockedCardIds.has(id) ? cardsRef.current.find(card => card.id === id) : undefined,
+    zoom: () => zoomRef.current, commit: editSelectedTable, finishText: () => { finishTableEditing(); flushPending(); } });
   const onResizeDown = useSceneCardResize({
     cardsRef, zoomRef, gestures: canvasSession.gestures, beginDrag,
     onEnd: () => endMoveGesture(), hold: () => holdMove(),
@@ -2555,8 +2597,9 @@ export function SceneBoard({
     settleDrag();
     const active = document.activeElement as HTMLElement | null;
     if (active && scrollRef.current?.contains(active) && isSceneTextEntryTarget(active)) active.blur();
+    finishTableEditing();
     setNodePicker(null);
-    setRailTool(tool === "memo" && railTool === "memo" ? "select" : tool);
+    setRailTool((tool === "memo" || tool === "table") && railTool === tool ? "select" : tool);
     scrollRef.current?.focus({ preventScroll: true });
   };
   const finishMemoEditing = () => {
@@ -2566,8 +2609,8 @@ export function SceneBoard({
     editTextIdRef.current = null;
     setEditTextId(null);
   };
-  const undoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishMemoEditing(); undo(); } };
-  const redoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishMemoEditing(); redo(); } };
+  const undoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishTableEditing(); finishMemoEditing(); undo(); } };
+  const redoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishTableEditing(); finishMemoEditing(); redo(); } };
 
   // 'c' 자동 연결 — 규칙은 lib/sceneAutoConnect(순수)에. 텍스트→생성·레퍼런스/리스트→텍스트는 위치와 무관하게 고정.
   const autoConnectSelection = (): boolean => {
@@ -2620,7 +2663,7 @@ export function SceneBoard({
 
   useSceneKeyboardShortcuts({
     isFrozen: () => switchingRef.current, // 씬을 바꾸는 틈 — 아직 보이는 것은 떠난 씬의 카드다(위 switchingRef)
-    isTextEditing: () => !!editTextIdRef.current,
+    isTextEditing: () => !!editTextIdRef.current || !!tableSelectionRef.current?.editing,
     isPopupOpen: () => !!cardMenuRef.current,
     isPickerOpen: () => !!nodePickerRef.current,
     selectionCount: () => selectedRef.current.size,
@@ -2668,6 +2711,7 @@ export function SceneBoard({
     onRedo: redoCanvas,
     onCopy: copySelectedNodes,
     onSelectAll: () => {
+      setTableSelection(null);
       setSelected(new Set(cardsRef.current.filter(card => !isLockedNote(card)).map((c) => c.id)));
       setSelectedGroupIds(new Set());
       setRowSel({ listId: "", cids: new Set() });
@@ -2686,7 +2730,14 @@ export function SceneBoard({
     onTag: editSelectedTag,
     onCutHeldChange: setCutHeld,
     onAlignHeldChange: setAlignHeld,
-    onDelete: () => deleteCards([...selectedRef.current]),
+    onDelete: () => {
+      const part = tableSelectionRef.current;
+      if (part?.axis && part.index !== undefined && selectedRef.current.size === 1 && selectedRef.current.has(part.cardId)) {
+        editSelectedTable(part.cardId, { type: "axis", axis: part.axis, operation: "delete", index: part.index });
+      } else if (part?.row !== undefined && part.col !== undefined) {
+        editSelectedTable(part.cardId, { type: "text", row: part.row, col: part.col, text: "" }); flushPending();
+      } else deleteCards([...selectedRef.current]);
+    },
     onEnter: () => {
       const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
       const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;
@@ -3192,7 +3243,7 @@ export function SceneBoard({
     for (const id of comfyWaitingIds) ids.add(id);
     for (const id of draggingIds) ids.add(id); // 드래그 중 카드는 마진 밖으로 나가도 유지(언마운트 방지)
     for (const c of cards) {
-      if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id) || (c.kind === "memo" && measuredSigRef.current[c.id] !== measureSig(c))) ids.add(c.id);
+      if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id) || ((c.kind === "memo" || c.kind === "table") && measuredSigRef.current[c.id] !== measureSig(c))) ids.add(c.id);
     }
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3813,6 +3864,11 @@ export function SceneBoard({
           if (railTool === "hand") {
             scrollRef.current?.focus({ preventScroll: true });
             beginPan(e, beginDrag, settleDrag, true);
+          } else if (railTool === "table") {
+            const at = toCanvas(e.clientX, e.clientY), id = uid();
+            if (commitDocument({ type: "createTable", id, position: { x: Math.round(at.x), y: Math.round(at.y) } })) {
+              setSelected(new Set([id])); setSelectedGroupIds(new Set()); setTableSelection({ cardId: id }); setRailTool("select");
+            }
           } else if (railTool === "memo") {
             const at = toCanvas(e.clientX, e.clientY), id = uid();
             if (commitDocument({ type: "createMemo", id, position: { x: Math.round(at.x), y: Math.round(at.y) }, bg: memoColor, author: cleanMemoAuthor(memoAuthor) })) {
@@ -4220,6 +4276,7 @@ export function SceneBoard({
               }
               {...(lockedCardIds.has(card.id) ? { inert: "" } : {})}
               data-id={card.id}
+              onClick={card.kind === "table" ? event => { if (event.target === event.currentTarget) selectTablePart({ cardId: card.id }); } : undefined}
               data-linked={linkedPorts.get(card.id)} // 선이 닿은 포트(scene.css 의 작은 빈 원)
               data-layer-move={origin ? "" : undefined} // 끄는 동안만 — 값 0 애니메이션을 거는 표식(styles/scene.css)
               style={{
@@ -4228,7 +4285,7 @@ export function SceneBoard({
                 left: origin ? origin.x : card.x,
                 top: origin ? origin.y : card.y,
                 ...(origin ? { translate: `${card.x - origin.x}px ${card.y - origin.y}px` } : null),
-                ...(autoSize ? {} : { width: widthOf(card), ...(card.kind === "memo" ? { minHeight: normalizeMemoCard(card).h } : autoH ? {} : { height: heightOf(card) }) }),
+                ...(autoSize ? {} : { width: widthOf(card), ...(card.kind === "table" ? { minHeight: tableMinimumSize(card.table).h } : card.kind === "memo" ? { minHeight: normalizeMemoCard(card).h } : autoH ? {} : { height: heightOf(card) }) }),
               }}
               // View=재생, 모델=모달, 리스트=그 자리에서 크게. 레퍼런스는 각 썸네일 더블클릭으로 큰화면(아래). 생성 카드는 각자 처리.
               onDoubleClick={
@@ -4440,6 +4497,10 @@ export function SceneBoard({
                   setNodeText={cardFns.setNodeText}
                   flushPending={cardFns.flushPending}
                 />
+              ) : card.kind === "table" ? (
+                <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
+                  onSelection={selectTablePart} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
+                  onHeight={onMemoHeight} flushPending={flushPending} registerInput={finish => { tableInputRef.current = finish; }} />
               ) : card.kind === "memo" ? (
                 <MemoCard card={inner} editing={editTextId === card.id} setEditTextId={setEditTextId} setNodeText={cardFns.setNodeText}
                   flushPending={cardFns.flushPending} onResizeDown={onResizeDown} onHeight={onMemoHeight} />
@@ -4654,6 +4715,12 @@ export function SceneBoard({
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
       {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
         const card = cardsById.get([...selected][0]);
+        if (card?.kind === "table") {
+          const safe = normalizeTableCard(card), part = tableSelection?.cardId === card.id ? tableSelection : null;
+          return <SceneHeadToolbar key={`${scene.id}:${card.id}:${part?.row}:${part?.col}`} card={safe} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
+            tableTarget={{ style: tableCellStyle(safe.table, part?.row, part?.col), opts: safe.table.opts!, onOption: (key, value) => { editSelectedTable(card.id, { type: "option", key, value }); } }}
+            onStyle={style => { editSelectedTable(card.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: part?.row, col: part?.col }); }} onDelete={() => { finishTableEditing(); deleteCards([card.id]); }} />;
+        }
         return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
           onStyle={style => { commitDocument({ type: card.kind === "memo" ? "styleMemo" : "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
       })()}

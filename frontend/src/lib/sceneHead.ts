@@ -27,4 +27,4 @@ export function headTextStyle(card: HeadStyle) {
   };
 }
 
-export const isLockedNote = (card: SceneCard) => card.kind === "memo" ? card.locked === true : card.kind === "head" && !!card.locked;
+export const isLockedNote = (card: SceneCard) => (card.kind === "memo" || card.kind === "table") ? card.locked === true : card.kind === "head" && !!card.locked;

@@ -53,7 +53,7 @@ import type { ComfyCanvasRun } from "../src/lib/comfyRunState";
 import type { NotebookArchive } from "../src/lib/sceneNotebook";
 import * as sceneStore from "../src/lib/sceneStore";
 
-it.each(["text", "comfy", "memo"] as const)("all_archive_writers_gate_kind: %s", async kind => {
+it.each(["text", "comfy", "memo", "table"] as const)("all_archive_writers_gate_kind: %s", async kind => {
   await initSceneStore(() => null, null, () => true);
   const value: Scene = { ...mk("version"), cards: [{ id: "c", kind, x: 0, y: 0 }] };
   const buckets = { [BUCKET]: [value] }, conflicts: [] = [];
@@ -71,7 +71,7 @@ it.each(["text", "comfy", "memo"] as const)("all_archive_writers_gate_kind: %s",
   }
 });
 
-it.each(["other account", "mine", "theirs"].flatMap(where => (["comfy", "memo"] as const).map(kind => ({ where, kind }))))("conflict_only_kind_requires_v2: %s", async ({ where, kind }) => {
+it.each(["other account", "mine", "theirs"].flatMap(where => (["comfy", "memo", "table"] as const).map(kind => ({ where, kind }))))("conflict_only_kind_requires_v2: %s", async ({ where, kind }) => {
   await initSceneStore(() => null, null, () => true);
   const value: Scene = { ...mk("c"), cards: [{ id: "c", kind, x: 0, y: 0 }] };
   const buckets = { [BUCKET]: [mk("plain")], ...(where === "other account" ? { [bucketOf("other")]: [value] } : {}) };

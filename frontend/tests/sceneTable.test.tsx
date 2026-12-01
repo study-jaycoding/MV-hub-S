@@ -1,0 +1,362 @@
+// @vitest-environment jsdom
+import { act, useState, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { SceneBoard } from "../src/components/scene/SceneBoard";
+import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+import { exportSceneText, exportSceneKeepText, parseSceneImport, readStoredScene, sceneExportVersion, type Scene, type SceneCard } from "../src/lib/scenes";
+import { cleanTableText, editTable, normalizeTableCard, normalizeTable, tableCellStyle, tableMeasureSig, type SceneTable } from "../src/lib/sceneTable";
+import { applyCanvasEdit } from "../src/features/canvas/edits";
+import { canConnect } from "../src/lib/sceneEdges";
+import { immovableSceneCardIds } from "../src/lib/sceneGroupSelection";
+import { BOARD_KINDS } from "../src/lib/boardCanvasDraw";
+import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
+import { flushCanvasMemoryReturn } from "../src/lib/popupWindows";
+
+const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, renders: vi.fn() }));
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+vi.mock("../src/components/scene/SceneToolRail", async original => {
+  const real = await original<typeof import("../src/components/scene/SceneToolRail")>();
+  return { ...real, SceneToolRail: (props: ComponentProps<typeof real.SceneToolRail>) => { fixture.renders(); return <real.SceneToolRail {...props} />; } };
+});
+let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[], measuredHeight: number, observers: Array<() => void>;
+const saved = vi.fn();
+const actions: NonNullable<ComponentProps<typeof SceneBoard>["actionRef"]> = { current: null };
+const base = (): Scene => ({ id: "table-tests", name: "캔버스", created_at: 0, cards: [], edges: [], groups: [], camera: { x: 20, y: 30, z: .5 } });
+const card = (table?: SceneTable): SceneCard => normalizeTableCard({ id: "table", kind: "table", x: 10, y: 20, table });
+function AppLike({ first }: { first: Scene }) {
+  const [scene, setScene] = useState(first);
+  return <SceneBoard actionRef={actions} scene={scene} onChange={snapshot => { saved(snapshot); setScene(old => ({ ...old, ...snapshot })); }} />;
+}
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  observers = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { observers.push(callback); } observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("시험 네트워크 금지"))));
+  frames = []; measuredHeight = 108;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = () => {}; });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ x: 100, y: 50, left: 100, top: 50, width: 1000, height: 700, right: 1100, bottom: 750, toJSON() {} }));
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".scene-tablenode") ? measuredHeight : this.matches(".scene-table-row") ? Math.max(parseFloat(this.style.minHeight) || 36, measuredHeight / 3) : 0;
+  });
+  localStorage.clear(); sessionStorage.clear(); saved.mockClear(); fixture.renders.mockClear();
+  fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} } as unknown as SceneGenDataApi;
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+const q = (selector: string) => host.querySelector<HTMLElement>(selector)!;
+const button = (title: string) => q(`button[title="${title}"]`);
+const label = (name: string) => q(`[aria-label="${name}"]`);
+const mouse = (target: EventTarget, type: string, extra: MouseEventInit = {}) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...extra })); });
+const click = async (target: HTMLElement) => { await mouse(target, "mousedown"); await mouse(window, "mouseup"); await mouse(target, "click"); };
+const key = (key: string, target: EventTarget = q(".scene-board"), extra: KeyboardEventInit = {}) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })); });
+const frame = () => act(async () => { frames.splice(0).forEach(callback => callback(0)); });
+const show = (scene = base()) => act(async () => root.render(<AppLike first={scene} />));
+const latest = () => saved.mock.calls.at(-1)![0].cards as SceneCard[];
+const table = () => latest().find(c => c.kind === "table")!.table!;
+const create = async () => { await click(button("표 놓기")); await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 }); await mouse(window, "mouseup"); };
+const openCell = async (index = 0) => { await mouse(host.querySelectorAll(".scene-table-cell")[index], "dblclick"); };
+const type = (text: string) => act(async () => {
+  const area = q(".scene-table-edit");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it("손상 원문·한도·스타일을 정리해도 입력은 그대로이며 두 번 정리한 결과가 같다", () => {
+  const raw = { cols: [NaN, -1, Infinity, Number.MAX_VALUE], rows: [0, "bad"], cells: [["😀".repeat(2100), 5]], style: { color: "#AABBCC", fontSize: 1, bold: "yes", fontFamily: "bad" },
+    cellStyle: { "0:0": { italic: true }, "00:0": { bold: true }, "200:0": { bold: true }, "__proto__": {} }, opts: { inside: false, outline: "bad" } };
+  const before = JSON.stringify(raw), normalized = normalizeTable(raw);
+  expect(normalized.cols.slice(0, 3)).toEqual([100, 40, 100]); expect(normalized.rows).toEqual([28, 36]);
+  expect(Number.isFinite(normalized.cols.reduce((a, b) => a + b))).toBe(true);
+  expect(Array.from(normalized.cells[0][0])).toHaveLength(2000); expect(normalized.cells[0][1]).toBe("");
+  expect(normalized.style).toEqual({ color: "#aabbcc", fontSize: 12 }); expect(normalized.cellStyle).toEqual({ "0:0": { italic: true } });
+  expect(normalized.opts).toEqual({ inside: false, outline: true, innerFill: true, outerFill: false });
+  expect(normalizeTable(normalized)).toEqual(normalized); expect(JSON.stringify(raw)).toBe(before);
+  expect(normalizeTable({ cols: [], rows: [] }).cells).toHaveLength(3);
+  expect(normalizeTable({ cols: Array(50).fill(100), rows: Array(200).fill(36) }).cells).toHaveLength(100);
+  expect(normalizeTable({ cols: Array(50).fill(100) }).cols).toHaveLength(20);
+  expect(cleanTableText("a" + "\u0301".repeat(10000))).toHaveLength(2000);
+});
+
+it("줄·열 넣기/옮기기/지우기는 내용과 개별 서식을 같은 칸으로 옮긴다", () => {
+  const original = card({ cols: [100, 120], rows: [36, 40], cells: [["가", "나"], ["다", "라"]], cellStyle: { "0:1": { bold: true }, "1:0": { italic: true } } });
+  const moved = editTable(original, { type: "axis", axis: "col", operation: "move", index: 0, to: 1 })!;
+  expect(moved.table!.cols).toEqual([120, 100]); expect(moved.table!.cells).toEqual([["나", "가"], ["라", "다"]]);
+  expect(moved.table!.cellStyle).toEqual({ "0:0": { bold: true }, "1:1": { italic: true } });
+  const inserted = editTable(moved, { type: "axis", axis: "row", operation: "insert", index: 0 })!;
+  expect(inserted.table!.cellStyle).toEqual({ "1:0": { bold: true }, "2:1": { italic: true } });
+  const reordered = editTable(inserted, { type: "axis", axis: "row", operation: "move", index: 2, to: 0 })!;
+  expect(reordered.table!.cells).toEqual([["라", "다"], ["", ""], ["나", "가"]]);
+  const deleted = editTable(reordered, { type: "axis", axis: "col", operation: "delete", index: 0 })!;
+  expect(deleted.table!.cells).toEqual([["다"], [""], ["가"]]); expect(deleted.table!.cellStyle).toEqual({ "0:0": { italic: true } });
+  expect(editTable(deleted, { type: "axis", axis: "col", operation: "delete", index: 0 })).toBeNull();
+  expect(original.table!.cells).toEqual([["가", "나"], ["다", "라"]]);
+});
+
+it("표 전체 스타일은 바꾼 속성의 칸 덮어쓰기만 지우고 복사·Undo 원본은 건드리지 않는다", () => {
+  const original = card({ cols: [100], rows: [36], cells: [["글"]], cellStyle: { "0:0": { bold: false, italic: true } } });
+  const clipboard = copySceneSelection([original], [], [original.id])!;
+  const next = editTable(original, { type: "style", style: { bold: true } })!;
+  expect(tableCellStyle(next.table!, 0, 0)).toMatchObject({ bold: true, italic: true, fontSize: 16 });
+  expect(original.table!.cellStyle!["0:0"].bold).toBe(false);
+  expect(clipboard.cards[0].table!.cellStyle!["0:0"].bold).toBe(false);
+  const pasted = pasteSceneClipboard([], [], clipboard, () => "copy");
+  expect(pasted.cards[0].table).toEqual(original.table);
+});
+
+it("파일·보관·원문 읽기는 표를 정리하며 v2 판정은 표 없는 씬을 바꾸지 않는다", () => {
+  const scene = { ...base(), cards: [card()] };
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene)]) {
+    expect(JSON.parse(text).version).toBe(2); expect(parseSceneImport(text).cards[0]).toEqual(scene.cards[0]);
+  }
+  expect(readStoredScene(scene).cards[0]).toEqual(scene.cards[0]);
+  expect(sceneExportVersion(base())).toBe(1); expect(sceneExportVersion({ cards: [{ kind: "comfy" }] })).toBe(2);
+  expect(tableMeasureSig(scene.cards[0])).toBe(tableMeasureSig({ ...scene.cards[0], x: 300, y: 500 }));
+});
+
+it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결·GPU에서 제외한다", () => {
+  const locked = { ...card(), locked: true }, snapshot = { cards: [locked], edges: [], groups: [] };
+  expect(applyCanvasEdit(snapshot, { type: "editTable", cardId: locked.id, action: { type: "text", row: 0, col: 0, text: "막음" } }, {})).toBeNull();
+  expect(applyCanvasEdit(snapshot, { type: "removeCards", cardIds: [locked.id] }, {})).toBeNull();
+  expect(immovableSceneCardIds([locked], []).has(locked.id)).toBe(true);
+  expect(applyCanvasEdit({ ...snapshot, cards: [card()], groups: [{ id: "g", name: "그룹", cardIds: [locked.id], locked: true }] }, { type: "editTable", cardId: locked.id, action: { type: "lock", locked: false } }, {})).toBeNull();
+  const grouped = { ...snapshot, cards: [card()], groups: [{ id: "g", name: "그룹", cardIds: [locked.id], locked: true }] };
+  expect(applyCanvasEdit(grouped, { type: "removeCards", cardIds: [locked.id] }, {})).toBeNull();
+  expect(applyCanvasEdit(grouped, { type: "setNodeColor", cardId: locked.id, color: "#ffffff" }, {})).toBeNull();
+  expect(applyCanvasEdit(snapshot, { type: "editTable", cardId: locked.id, action: { type: "lock", locked: false } }, {})!.snapshot.cards[0].locked).toBe(false);
+  const other: SceneCard = { id: "gen", kind: "generation", x: 0, y: 0 };
+  expect(canConnect(locked, other)).toBe(false); expect(canConnect(other, locked)).toBe(false); expect(BOARD_KINDS.has("table")).toBe(false);
+});
+
+it("기존 색·크기 명령도 표 전체 스타일을 바꾸고 개별 칸의 다른 속성은 보존한다", () => {
+  const original = card({ cols: [100], rows: [36], cells: [[""]], cellStyle: { "0:0": { color: "#ffffff", italic: true } } });
+  const colored = applyCanvasEdit({ cards: [original], edges: [], groups: [] }, { type: "setNodeColor", cardId: original.id, color: "#22c55e" }, {})!;
+  const sized = applyCanvasEdit(colored.snapshot, { type: "setNodeFontSize", cardId: original.id, fontSize: 40 }, {})!;
+  expect(tableCellStyle(sized.snapshot.cards[0].table!, 0, 0)).toMatchObject({ color: "#22c55e", fontSize: 40, italic: true });
+});
+
+it("막대에서 3×3 표를 놓고 선택 도구로 돌아오며 표 설정·칸 스타일을 같은 위 막대에서 고친다", async () => {
+  await show(); await create();
+  expect(latest()[0]).toMatchObject({ kind: "table", x: 360, y: 240, w: 300, h: 108 });
+  expect(table().cols).toEqual([100, 100, 100]); expect(table().cells).toHaveLength(3);
+  expect(button("선택").getAttribute("aria-pressed")).toBe("true"); expect(host.querySelectorAll(".scene-table-cell")).toHaveLength(9);
+  expect(q(".scene-table-toolbar").parentElement).toBe(q(".scene-board")); expect(host.querySelector('button[title="배경 색"]')).toBeNull();
+  await click(button("표 설정"));
+  expect([...host.querySelectorAll(".scene-table-options button")].map(el => el.textContent)).toEqual(["Inside borders", "Outline borders", "Inner grid", "Outer grid", "Delete table"]);
+  await click(host.querySelectorAll<HTMLElement>(".scene-table-options button")[0]); expect(table().opts!.inside).toBe(false);
+  await click(q(".scene-table-cell")); await click(button("굵게")); expect(table().cellStyle!["0:0"].bold).toBe(true); expect(table().style!.bold).toBeUndefined();
+  await click(label("열 더하기")); expect(table().cols).toHaveLength(4);
+  await click(label("2줄 앞에 넣기")); expect(table().rows).toHaveLength(4);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().rows).toHaveLength(3);
+  await key("Tab"); expect([...host.querySelectorAll(".scene-node-picker button")].some(el => el.textContent === "표")).toBe(false);
+});
+
+it("칸 글쓰기와 Tab 이동은 칸마다 한 걸음이며 마지막 Tab의 줄 추가도 별도 한 걸음이다", async () => {
+  await show(); await create(); await openCell(); await type("첫 칸");
+  await key("Tab", q("textarea")); await type("다음 칸"); await key("Escape", q("textarea"));
+  expect(table().cells[0].slice(0, 2)).toEqual(["첫 칸", "다음 칸"]);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0].slice(0, 2)).toEqual(["첫 칸", ""]);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
+  await key("a", undefined, { ctrlKey: true }); await openCell(8); await type("끝"); await key("Tab", q("textarea"));
+  expect(table().rows).toHaveLength(4); expect(q("textarea").getAttribute("aria-label")).toBe("표 4줄 1열 내용");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().rows).toHaveLength(3); expect(table().cells[2][2]).toBe("끝");
+  expect(host.querySelector("textarea")).toBeNull();
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[2][2]).toBe("");
+});
+
+it("입력 대기 중 스타일은 최신 글을 포함하고 Undo는 스타일→글 순서다", async () => {
+  await show(); await create(); await openCell(); await type("아직 저장 대기"); await click(button("굵게"));
+  expect(table().cells[0][0]).toBe("아직 저장 대기"); expect(table().cellStyle!["0:0"].bold).toBe(true);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("아직 저장 대기"); expect(table().cellStyle!["0:0"]?.bold).not.toBe(true);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
+});
+
+it("글쓰던 표가 열린 채 다른 표를 만들면 앞 칸 묶음부터 끝나고 Undo가 각각 돌아간다", async () => {
+  await show(); await create(); await openCell(); await type("앞 표 글"); await create();
+  expect(latest()).toHaveLength(2); expect(latest()[0].table!.cells[0][0]).toBe("앞 표 글");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toHaveLength(1); expect(table().cells[0][0]).toBe("앞 표 글");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
+});
+
+it("막대 Undo/Redo는 칸 편집을 끝내며 되살려도 입력칸을 다시 열지 않는다", async () => {
+  await show(); await create(); await openCell(); await type("글"); await click(button("되돌리기 (Ctrl+Z)"));
+  expect(table().cells[0][0]).toBe(""); expect(host.querySelector("textarea")).toBeNull();
+  await click(button("다시 (Ctrl+Shift+Z)")); expect(table().cells[0][0]).toBe("글"); expect(host.querySelector("textarea")).toBeNull();
+});
+
+it("줄·열 잡기는 해당 축 삭제에만 쓰며 마지막 축은 남긴다", async () => {
+  await show(); await create();
+  for (let n = 0; n < 3; n++) { await click(label("1열 잡기")); await key("Delete"); }
+  expect(table().cols).toHaveLength(1); expect(latest()).toHaveLength(1);
+});
+
+it("한글 조합 중에는 자르거나 Tab을 처리하지 않고 조합 종료 후 한도를 적용한다", async () => {
+  await show(); await create(); await openCell();
+  await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  await type("한".repeat(2001)); expect((q("textarea") as HTMLTextAreaElement).value).toHaveLength(2001);
+  await key("Tab", q("textarea"), { isComposing: true }); expect(q("textarea").getAttribute("aria-label")).toBe("표 1줄 1열 내용");
+  await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  await key("Escape", q("textarea")); expect(table().cells[0][0]).toHaveLength(2000);
+});
+
+it("넘침 실측은 카드 rect와 막대에 반영되지만 저장 rows/h를 덮지 않는다", async () => {
+  await show(); await create(); const transform = q(".scene-table-toolbar").style.transform;
+  measuredHeight = 420; await act(async () => observers.forEach(callback => callback()));
+  expect(table().rows).toEqual([36, 36, 36]); expect(latest()[0].h).toBe(108);
+  expect(q(".scene-card-table").style.height).toBe(""); expect(q(".scene-card-table").style.minHeight).toBe("108px");
+  expect(q(".scene-table-toolbar").style.transform).toBe(transform);
+});
+
+it("열 선 끌기와 표 전체 크기 조절은 DOM만 바꾸고 놓을 때 한 번 저장하며 Esc는 버린다", async () => {
+  await show(); await create(); await frame(); await frame(); saved.mockClear(); fixture.renders.mockClear();
+  await mouse(label("1열 너비 조절"), "mousedown", { clientX: 200, clientY: 150 });
+  fixture.renders.mockClear();
+  await mouse(window, "mousemove", { buttons: 1, clientX: 230, clientY: 150 }); await frame();
+  await act(async () => observers.forEach(callback => callback()));
+  expect(q(".scene-card-table").style.width).toBe("360px"); expect(saved).not.toHaveBeenCalled(); expect(fixture.renders).not.toHaveBeenCalled();
+  await mouse(window, "mouseup"); expect(saved).toHaveBeenCalledTimes(1); expect(table().cols).toEqual([160, 100, 100]);
+  saved.mockClear();
+  await mouse(label("표 크기 조절 se"), "mousedown", { clientX: 300, clientY: 250 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame();
+  await key("Escape"); expect(q(".scene-card-table").style.width).toBe("360px"); expect(saved).not.toHaveBeenCalled();
+  await mouse(label("표 크기 조절 se"), "mousedown", { clientX: 300, clientY: 250 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: 350, clientY: 280 }); await frame(); await mouse(window, "mouseup");
+  expect(saved).toHaveBeenCalledTimes(1); expect(latest()[0].w! % 22).toBeCloseTo(0); expect(table().cols[0] / table().cols[1]).toBeCloseTo(1.6);
+});
+
+it("그립 옮기기는 이동 중 저장·렌더 없이 놓을 때 내용·서식을 함께 옮긴다", async () => {
+  await show({ ...base(), cards: [card({ cols: [100, 100], rows: [36], cells: [["앞", "뒤"]], cellStyle: { "0:0": { bold: true } } })] });
+  await click(q(".scene-card-table")); await frame(); await frame(); saved.mockClear();
+  await mouse(label("1열 잡기"), "mousedown", { clientX: 200 }); fixture.renders.mockClear();
+  await mouse(window, "mousemove", { buttons: 1, clientX: 260 }); await frame(); expect(fixture.renders).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
+  await mouse(window, "mouseup"); expect(table().cells).toEqual([["뒤", "앞"]]); expect(table().cellStyle!["0:1"].bold).toBe(true);
+});
+
+it("넘친 줄의 선은 실제 줄 높이에서 끌고, 저장값은 사용자가 정한 최소 높이만 바꾼다", async () => {
+  await show(); await create(); measuredHeight = 330; await act(async () => observers.forEach(callback => callback()));
+  await mouse(label("1줄 높이 조절"), "mousedown", { clientY: 200 });
+  await mouse(window, "mousemove", { buttons: 1, clientY: 220 }); await frame(); await mouse(window, "mouseup");
+  expect(table().rows).toEqual([150, 36, 36]);
+  await mouse(label("1열 너비 조절"), "mousedown", { clientX: 200 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: -500 }); await frame(); await mouse(window, "mouseup");
+  expect(table().cols).toEqual([40, 100, 100]);
+});
+
+it("창 인계·목록 이동 전 flush는 조합 대기 글도 먼저 확정하고 묶음을 끝낸다", async () => {
+  await show(); await create(); await openCell(); await type("인계할 글");
+  await act(async () => { flushCanvasMemoryReturn(); });
+  expect(table().cells[0][0]).toBe("인계할 글"); expect(host.querySelector("textarea")).toBeNull();
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
+});
+
+it.each(["Escape", "outside", "pagehide", "hidden", "flush", "dispose"])("칸 글 묶음은 %s에서 끝나고 다음 글과 합쳐지지 않는다", async ending => {
+  await show(); await create(); await openCell(); await type("첫 글");
+  if (ending === "Escape") await key("Escape", q("textarea"));
+  if (ending === "outside") { await mouse(q(".scene-board"), "mousedown", { clientX: 900, clientY: 600 }); await mouse(window, "mouseup"); }
+  if (ending === "pagehide") await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+  if (ending === "hidden") { vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden"); await act(async () => { document.dispatchEvent(new Event("visibilitychange")); }); }
+  if (ending === "flush") await act(async () => { actions.current!.flushPending(); });
+  if (ending === "dispose") { await act(async () => root.unmount()); root = createRoot(host); await show({ ...base(), cards: latest() }); }
+  expect(table().cells[0][0]).toBe("첫 글");
+  await act(async () => { actions.current!.commitDocument({ type: "editTable", cardId: latest()[0].id, action: { type: "text", row: 0, col: 0, text: "다음 글" } }); actions.current!.flushPending(); });
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("첫 글");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toEqual([]);
+});
+
+it("표 글을 쓰다 메모를 만들 때도 두 묶음이 분리되고 메모의 첫 글 묶음은 유지된다", async () => {
+  await show(); await create(); await openCell(); await type("표의 글");
+  await click(button("메모 놓기")); await mouse(q(".scene-board"), "mousedown", { clientX: 600, clientY: 400 }); await mouse(window, "mouseup");
+  expect(latest()).toHaveLength(2); expect(table().cells[0][0]).toBe("표의 글");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toHaveLength(1);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
+});
+
+it("표의 실측 높이로 그룹 Fit을 맞추고 카메라는 그대로 둔다", async () => {
+  await show({ ...base(), cards: [card()], groups: [{ id: "g", name: "그룹", cardIds: ["table"], rect: { x: 0, y: 0, w: 500, h: 500 } }] });
+  await click(q(".scene-group-hd")); const camera = q(".scene-canvas").style.transform;
+  await click(q(".scene-group-fit")); const height = parseFloat(q(".scene-group").style.height);
+  measuredHeight = 330; await act(async () => observers.forEach(callback => callback()));
+  expect(parseFloat(q(".scene-group").style.height) - height).toBe(222);
+  expect(latest()[0].h).toBe(108); expect(q(".scene-canvas").style.transform).toBe(camera);
+});
+
+it("같은 ID가 있는 씬으로 갈아 끼워도 표 끌기의 옛 폭을 새 씬에 저장하지 않는다", async () => {
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table"));
+  await mouse(label("1열 너비 조절"), "mousedown", { clientX: 200 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: 250 }); await frame();
+  const next = { ...first, id: "other", cards: [{ ...card(), x: 600 }] };
+  await render(next); saved.mockClear(); await mouse(window, "mouseup");
+  expect(saved).not.toHaveBeenCalled(); expect(q(".scene-card-table").style.width).toBe("300px"); expect(q(".scene-card-table").hasAttribute("data-table-preview")).toBe(false);
+});
+
+it("끌다 잠기거나 구조가 바뀌면 미리보기만 정리하고 저장하지 않는다", async () => {
+  const first = { ...base(), cards: [card()] };
+  const render = (scene: Scene) => act(async () => root.render(<SceneBoard actionRef={actions} scene={scene} onChange={saved} />));
+  await render(first); await click(q(".scene-card-table"));
+  await mouse(label("1열 너비 조절"), "mousedown", { clientX: 200 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: 250 }); await frame();
+  await render({ ...first, cards: [{ ...first.cards[0], locked: true }] }); saved.mockClear();
+  await mouse(window, "mouseup"); expect(saved).not.toHaveBeenCalled(); expect(q(".scene-card-table").style.width).toBe("300px");
+});
+
+it("Shift+Tab의 첫 칸과 최대 줄의 마지막 Tab은 표 밖으로 나가거나 줄을 더하지 않는다", async () => {
+  await show({ ...base(), cards: [card(normalizeTable({ cols: [100], rows: Array(100).fill(36) }))] });
+  await click(q(".scene-card-table")); await openCell(); await key("Tab", q("textarea"), { shiftKey: true });
+  expect(q("textarea").getAttribute("aria-label")).toBe("표 1줄 1열 내용");
+  await key("Escape", q("textarea")); await openCell(99); const count = saved.mock.calls.length;
+  await key("Tab", q("textarea")); expect(q("textarea").getAttribute("aria-label")).toBe("표 100줄 1열 내용"); expect(saved.mock.calls.length).toBe(count);
+  await act(async () => q("textarea").dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  await type("같은 끝 칸의 조합 글"); await act(async () => { actions.current!.flushPending(); });
+  expect(table().cells[99][0]).toBe("같은 끝 칸의 조합 글");
+});
+
+it("5MiB를 넘는 변경은 내용과 Undo를 함께 보존하고 줄이는 변경은 허용한다", async () => {
+  const big = card(); big.table!.cells[0][0] = "기존";
+  const bulk: SceneCard = { id: "bulk", kind: "text", text: "", prompt: "한".repeat(1800000), x: 10000, y: 0 };
+  await show({ ...base(), cards: [big, bulk] }); await click(q(".scene-card-table")); await openCell();
+  const writes = saved.mock.calls.length;
+  await type("늘어난 글"); await key("Escape", q("textarea"));
+  expect(q(".scene-table-cell-text").textContent).toBe("기존\u200b"); expect(saved.mock.calls.length).toBe(writes);
+  await openCell(); await type(""); await key("Escape", q("textarea")); expect(table().cells[0][0]).toBe("");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("기존");
+});
+
+it("이미 큰 옛 씬도 잠금을 풀어 내용을 줄일 수 있다", async () => {
+  await show({ ...base(), cards: [{ ...card(), locked: true }, { id: "bulk", kind: "text", text: "", prompt: "한".repeat(1800000), x: 10000, y: 0 }] });
+  await click(q(".scene-card-table")); expect(host.querySelectorAll(".scene-table-toolbar button")).toHaveLength(1);
+  expect(host.querySelector(".scene-table-add")).toBeNull();
+  await click(button("표 잠금 풀기")); expect(latest()[0].locked).toBe(false); expect(host.querySelector(".scene-table-add")).not.toBeNull();
+});
+
+it("표 붙여넣기도 5MiB를 넘으면 새 카드와 Undo를 만들지 않는다", async () => {
+  await show({ ...base(), cards: [card(), { id: "bulk", kind: "text", text: "", prompt: "한".repeat(1800000), x: 10000, y: 0 }] });
+  await click(q(".scene-card-table")); await key("c", undefined, { ctrlKey: true }); saved.mockClear();
+  await act(async () => { q(".scene-board").dispatchEvent(new Event("paste", { bubbles: true, cancelable: true })); });
+  expect(host.querySelectorAll(".scene-card-table")).toHaveLength(1); expect(saved).not.toHaveBeenCalled();
+});
+
+it("표 잠금·해제·Ctrl+A와 칸 Delete는 표 삭제와 구분된다", async () => {
+  await show(); await create(); await openCell(); await type("지울 글"); await key("Escape", q("textarea"));
+  await key("Delete"); expect(latest()).toHaveLength(1); expect(table().cells[0][0]).toBe("");
+  await click(button("표 잠그기")); expect(latest()[0].locked).toBe(true);
+  await key("a", undefined, { ctrlKey: true }); expect(host.querySelector(".scene-card-table.sel")).toBeNull();
+  await click(q(".scene-card-table")); await key("Delete"); expect(latest()).toHaveLength(1);
+  await click(button("표 잠금 풀기")); await click(q(".scene-card-table")); await key("Delete"); expect(latest()).toHaveLength(0);
+});
+
+it("배율·팬은 저장과 React 렌더를 만들지 않으며 표 자신 밖에 CSS 변수를 쓰지 않는다", async () => {
+  await show(); await create(); await frame(); await frame(); fixture.renders.mockClear(); saved.mockClear();
+  const board = q(".scene-board");
+  await act(async () => board.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -25, clientX: 350, clientY: 250 })));
+  await frame(); expect(fixture.renders).not.toHaveBeenCalled();
+  await mouse(board, "mousedown", { button: 1, clientX: 200, clientY: 200 });
+  await mouse(window, "mousemove", { buttons: 4, clientX: 210, clientY: 210 }); await frame(); expect(fixture.renders).not.toHaveBeenCalled();
+  expect(board.style.cssText).not.toContain("--table"); expect(q(".scene-canvas").style.cssText).not.toContain("--table");
+  const css = readFileSync("src/styles/scene.css", "utf8"); expect(css).toContain(".scene-board.tool-table::after");
+});

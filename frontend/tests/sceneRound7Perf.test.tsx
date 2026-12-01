@@ -122,7 +122,7 @@ afterEach(() => {
 });
 
 // ── R2-a ──
-it("끄는 동안의 표시·손/T 도구에 카드나 그 자손을 고르는 스타일 규칙을 달지 않는다 — 붙고 떼일 때마다 수천 요소를 다시 계산한다", () => {
+it("끄는 동안의 표시·손/T/메모/표 도구에 카드나 그 자손을 고르는 스타일 규칙을 달지 않는다 — 붙고 떼일 때마다 수천 요소를 다시 계산한다", () => {
   const dir = fileURLToPath(new NodeURL("../src/styles/", import.meta.url));
   const offenders: string[] = [];
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".css"))) {

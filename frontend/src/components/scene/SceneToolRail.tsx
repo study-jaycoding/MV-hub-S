@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { MEMO_COLORS } from "../../lib/sceneMemo";
 
-export type SceneRailTool = "select" | "hand" | "head" | "memo";
+export type SceneRailTool = "select" | "hand" | "head" | "memo" | "table";
 type Props = {
   tool: SceneRailTool;
   memoColor: string;
@@ -42,7 +42,7 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, onTool, onUndo, on
     <button title="그리기 — 다음 단계" aria-label="그리기 — 다음 단계" className="has-subtools" onClick={onSoon}><CanvasToolIcon kind="draw" /></button>
     <button ref={memoRef} title="메모 놓기" aria-label="메모 놓기" aria-pressed={tool === "memo"} className={"has-subtools" + (tool === "memo" ? " on" : "")} onClick={() => onTool("memo")}><CanvasToolIcon kind="note" /></button>
     <button title="제목(Head) 놓기" aria-label="제목(Head) 놓기" aria-pressed={tool === "head"} className={tool === "head" ? "on" : ""} onClick={() => onTool("head")}><CanvasToolIcon kind="head" /></button>
-    <button title="표 — 다음 단계" aria-label="표 — 다음 단계" onClick={onSoon}><CanvasToolIcon kind="table" /></button>
+    <button title="표 놓기" aria-label="표 놓기" aria-pressed={tool === "table"} className={tool === "table" ? "on" : ""} onClick={() => onTool("table")}><CanvasToolIcon kind="table" /></button>
     <button title="페이지 — 다음 단계" aria-label="페이지 — 다음 단계" onClick={onSoon}><CanvasToolIcon kind="page" /></button>
     <span className="scene-tool-rail-sep" />
     <button title="되돌리기 (Ctrl+Z)" aria-label="되돌리기 (Ctrl+Z)" onClick={onUndo}><CanvasToolIcon kind="undo" /></button>
