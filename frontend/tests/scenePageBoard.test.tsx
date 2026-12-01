@@ -13,6 +13,7 @@ import { listScenes, listPersistedScenes, writeSceneSnapshot, deleteScene, updat
 import { writeScenesStore, settleSceneStoreForTest, delaySceneStoreWritesForTest, failSceneStoreWritesForTest } from "../src/lib/sceneStore";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { getAccountNamespace } from "../src/lib/accountScope";
+import * as flash from "../src/lib/flash";
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => ({ genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} }) }));
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
@@ -169,4 +170,16 @@ it.each(["deleted", "reparented", "workspace"])("저장 실패 뒤 재시도 대
   await fixture.place();
   const entry = listPersistedScenes(null).find(scene => scene.id === "root")!.cards[0];
   expect(entry?.kind).toBe("page"); expect(entry?.pageId).not.toBe(stale.id);
+});
+it("하위 씬 확정을 기다리는 동안 삭제되면 떨어진 페이지가 남았다고 안내하지 않는다", async () => {
+  const fixture = await boardFixture();
+  const notice = vi.spyOn(flash, "flashMsg");
+  const remove = vi.fn((id: string) => { deleteScene(null, id); });
+  await act(async () => root.render(<SceneBoard scene={{ ...parent, cards: [] }} pageScenes={listScenes(null)} onChange={fixture.save} onPageScenesChanged={remove} />));
+  await fixture.place();
+  expect(remove).toHaveBeenCalledOnce();
+  expect(listScenes(null).some(scene => scene.pageOf)).toBe(false);
+  expect(fixture.save).not.toHaveBeenCalled();
+  expect(notice).not.toHaveBeenCalledWith("페이지는 떨어진 페이지 목록에 남아 있습니다");
+  expect(notice).toHaveBeenCalledWith("페이지를 찾을 수 없습니다");
 });

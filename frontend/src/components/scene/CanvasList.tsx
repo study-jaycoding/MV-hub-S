@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
-import { ancestors, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, rootOf, topLevelScenes } from "../../lib/scenePages";
+import { ancestors, descendantsOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, rootOf, topLevelScenes } from "../../lib/scenePages";
 import { PageDeleteBlocked } from "./ScenePagePath";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
 import { normalizeSceneWorkspace, normalizeTabFolder, sceneWorkspaceLabel, tabRowItems, type SceneWorkspace } from "../../lib/sceneWorkspace";
@@ -118,7 +118,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const menuScene = scenes.find(scene => scene.id === menu?.id);
   const deleting = scenes.find(scene => scene.id === deleteId);
   const matchesName = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  const matches = (scene: Scene) => matchesName(scene) || scenes.some(page => matchesName(page) && ancestors(scenes, page.id).some(parent => parent.id === scene.id));
+  const matches = (scene: Scene) => matchesName(scene) || descendantsOf(scenes, scene.id).some(matchesName);
   const shown = topLevelScenes(scenes).filter(matches);
   const items = sort === "name"
     ? [...shown].sort((a, b) => a.name.localeCompare(b.name)).map(scene => ({ kind: "tab" as const, key: `t:${scene.id}`, scene }))
@@ -131,6 +131,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   };
   const openMenu = (scene: Scene, x: number, y: number) => setMenu({ id: scene.id, x, y });
   const renderCard = (scene: Scene) => {
+    const pages = descendantsOf(scenes, scene.id);
     const away = detachedIds.has(scene.id);
     const current = scene.id === (activeId ? rootOf(scenes, activeId)?.id : activeId);
     const editingHere = editing?.id === scene.id && !away;
@@ -164,8 +165,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       </CardBody>
       {isOrphan(scenes, scene.id) && <span>{t("부모 없음")}</span>}
       {hasChildren(scenes, scene.id) && <details className="scene-page-list-map" open={mapId === scene.id} onToggle={event => { if (event.currentTarget.open) setMapId(scene.id); else if (mapId === scene.id) setMapId(null); }}>
-        <summary>{t("페이지 {n}").replace("{n}", String(scenes.filter(page => ancestors(scenes, page.id).some(parent => parent.id === scene.id)).length))} ▾</summary>
-        {scenes.filter(page => ancestors(scenes, page.id).some(parent => parent.id === scene.id)).map(page => <button key={page.id} style={{ paddingLeft: ancestors(scenes, page.id).length * 12 }} onClick={() => onOpen(page.id)}>{page.name}</button>)}
+        <summary>{t("페이지 {n}").replace("{n}", String(pages.length))} ▾</summary>
+        {pages.map(page => <button key={page.id} style={{ paddingLeft: Math.max(1, ancestors(scenes, page.id).length) * 12 }} onClick={() => onOpen(page.id)}>{page.name}</button>)}
       </details>}
       <button type="button" className="canvas-list-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu"
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}>⋮</button>

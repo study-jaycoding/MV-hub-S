@@ -166,6 +166,7 @@ it.each(["check", "submit", "cost"].flatMap(stage => ["missing", "workspace", "c
     expect(props.discardCanvasGeneration).toHaveBeenCalledOnce();
   }
   expect(api.prepareCreate).not.toHaveBeenCalled(); expect(events).not.toContain("submit");
+  expect(host.querySelector("[role=alert]")?.textContent).not.toContain("다시 제출하지 말고");
 });
 
 it("MCP 재전송 직전에 부모 관계가 바뀌면 실제 HTTP 두 번째 전송을 막고 페이지 안내를 남긴다", async () => {
@@ -182,7 +183,9 @@ it("MCP 재전송 직전에 부모 관계가 바뀌면 실제 HTTP 두 번째 �
   await command("execute_generation_plan", plan);
   await until(() => record?.items[0].state === "uncertain");
   expect(fetch).toHaveBeenCalledOnce();
-  expect(host.querySelector("[role=alert]")?.textContent).toBe(PAGE_RELATION_MESSAGE);
+  const message = host.querySelector("[role=alert]")?.textContent;
+  expect(message).toContain(PAGE_RELATION_MESSAGE);
+  expect(message).toContain("1장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.");
   expect(props.discardCanvasGeneration).not.toHaveBeenCalled();
 });
 it("앞 항목의 접수 성공·카드 연결 실패 안내는 다음 항목의 페이지 차단 뒤에도 보존한다", async () => {
@@ -201,6 +204,7 @@ it("앞 항목의 접수 성공·카드 연결 실패 안내는 다음 항목의
   expect(api.prepareCreate).toHaveBeenCalledOnce();
   const message = host.querySelector("[role=alert]")?.textContent;
   expect(message).toContain("카드 연결에 실패"); expect(message).toContain(PAGE_RELATION_MESSAGE);
+  expect(message).not.toContain("접수 여부를 확인하지 못했습니다");
 });
 
 it("한 번 연결한 뒤 앱 승인 클릭 없이 카드·연결·제출·상태를 기존 순서로 저장한다", async () => {

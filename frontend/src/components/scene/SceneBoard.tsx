@@ -2679,7 +2679,7 @@ export function SceneBoard({
       if (pageRetry.current?.pageId === pageId && (!latest.some(item => item.id === pageId)
         || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId)) pageRetry.current = null;
       if (!current() || !listPersistedScenes(null).some(item => item.id === pageId) || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId) {
-        flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다")); return;
+        flashMsg(t(latest.some(item => item.id === pageId) ? "페이지는 떨어진 페이지 목록에 남아 있습니다" : "페이지를 찾을 수 없습니다")); return;
       }
       if (entryOf(latest, parentId, pageId) || cardsRef.current.some(card => card.kind === "page" && card.pageId === pageId)) {
         pageRetry.current = null; setRailTool("select"); return;

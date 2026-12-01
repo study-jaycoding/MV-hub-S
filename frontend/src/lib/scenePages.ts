@@ -15,6 +15,7 @@ const cache = new WeakMap<readonly Scene[], ReturnType<typeof buildRelations>>()
 function buildRelations(scenes: readonly Scene[]) {
   const byId = new Map(scenes.map(scene => [scene.id, scene]));
   const paths = new Map<string, Scene[]>();
+  const rawPaths = new Map<string, Scene[]>();
   const broken = new Set<string>();
   const problems = new Map<string, "missing" | "cycle" | "workspace">();
   for (const scene of scenes) {
@@ -29,12 +30,21 @@ function buildRelations(scenes: readonly Scene[]) {
       path.unshift(parent);
       current = parent;
     }
+    rawPaths.set(scene.id, path);
     if (!broken.has(scene.id)) {
       paths.set(scene.id, path);
       if (path.some(parent => workspaceId(parent) !== workspaceId(scene))) problems.set(scene.id, "workspace");
     }
   }
-  return { byId, paths, broken, problems };
+  const children = new Map<string, Scene[]>();
+  for (const scene of scenes) {
+    const parentId = pageParentId(scene);
+    // Keep children of incomplete trees; only discard edges that close a cycle.
+    if (!parentId || parentId === scene.id || rawPaths.get(parentId)?.some(parent => parent.id === scene.id)) continue;
+    const siblings = children.get(parentId) ?? [];
+    siblings.push(scene); children.set(parentId, siblings);
+  }
+  return { byId, paths, broken, problems, children };
 }
 export function pageRelations(scenes: readonly Scene[]) {
   let result = cache.get(scenes);
@@ -46,8 +56,16 @@ export const effectiveParent = (scenes: readonly Scene[], id: string): Scene | n
 export const rootOf = (scenes: readonly Scene[], id: string): Scene | null => ancestors(scenes, id)[0] ?? pageRelations(scenes).byId.get(id) ?? null;
 export const isOrphan = (scenes: readonly Scene[], id: string) => pageRelations(scenes).broken.has(id);
 export const depthOf = (scenes: readonly Scene[], id: string) => ancestors(scenes, id).length;
-export const childrenOf = (scenes: readonly Scene[], id: string) => scenes.filter(scene => pageParentId(scene) === id);
-export const hasChildren = (scenes: readonly Scene[], id: string) => scenes.some(scene => effectiveParent(scenes, scene.id)?.id === id);
+export const childrenOf = (scenes: readonly Scene[], id: string): readonly Scene[] => pageRelations(scenes).children.get(id) ?? [];
+export const hasChildren = (scenes: readonly Scene[], id: string) => childrenOf(scenes, id).length > 0;
+export function descendantsOf(scenes: readonly Scene[], id: string): Scene[] {
+  const pending = [...childrenOf(scenes, id)], ids = new Set<string>();
+  for (const page of pending) {
+    if (ids.has(page.id)) continue;
+    ids.add(page.id); pending.push(...childrenOf(scenes, page.id));
+  }
+  return scenes.filter(page => ids.has(page.id));
+}
 export const topLevelScenes = (scenes: readonly Scene[]) => scenes.filter(scene => !effectiveParent(scenes, scene.id));
 export const relationProblem = (scenes: readonly Scene[], id: string) =>
   pageRelations(scenes).problems.get(id) ?? null;

@@ -118,6 +118,22 @@ it("고리의 두 캔버스는 하위가 있다고 서로 삭제를 막지 않�
   await act(async () => coordination.removeSceneById("page"));
   expect(listPersistedScenes(null)).toEqual([]);
 });
+it.each(["missing", "cycle"])("%s 조상이 있어도 고리 밖 자식이 있는 씬은 삭제할 수 없다", async problem => {
+  const target = { ...base, pageOf: { parentId: problem === "missing" ? "missing" : "cycle" } };
+  const scenes = [target, child, ...(problem === "cycle" ? [{ ...child, id: "cycle" }] : [])];
+  await writeScenesStore({ "local::_none": scenes });
+  setActiveSceneId(null, "root");
+  await act(async () => root.render(<Coordination />));
+  await act(async () => coordination.removeSceneById("root"));
+  expect(listPersistedScenes(null).map(scene => scene.id)).toEqual(scenes.map(scene => scene.id));
+  await act(async () => root.render(<CanvasList scenes={scenes} activeId="root" detachedIds={new Set()} canEdit={() => true} canAdd={() => true}
+    onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
+  const map = host.querySelector('[data-canvas-id="root"] .scene-page-list-map')!;
+  expect(map.querySelector("summary")?.textContent).toBe("페이지 1 ▾");
+  expect([...map.querySelectorAll("button")].map(button => button.textContent)).toEqual([child.name]);
+  await act(async () => root.render(<PageDeleteBlocked scenes={scenes} scene={target} onClose={() => {}} onOpen={() => {}} />));
+  expect([...document.querySelectorAll(".scene-page-blocked-row button")].map(button => button.textContent)).toEqual([child.name]);
+});
 it.each(["root", "page"])("%s 삭제 재생 때 다른 창이 추가한 하위 페이지를 다시 검사한다", async id => {
   await writeScenesStore({ "local::_none": id === "root" ? [base] : [base, child] });
   setActiveSceneId(null, id);

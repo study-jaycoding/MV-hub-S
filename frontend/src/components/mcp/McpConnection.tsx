@@ -418,6 +418,10 @@ export function McpConnection(props: McpConnectionProps) {
             confirm: () => { assertConnection(connection); return current.current.confirmCanvasGeneration?.([item.request.canvas_link]) ?? false; },
             apply: generation => { assertConnection(connection); current.current.settleCanvasGeneration(item.request.canvas_link, generation); },
           });
+          if (pageBlocked && result.outcome.kind === "acceptance_unknown") {
+            observation.error = [observation.error, t("{count}장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.").replace("{count}", "1")].filter(Boolean).join("\n");
+            setError(observation.error);
+          }
           if (result.outcome.kind === "accepted_local_pending" && operationScope.isCurrent!()) {
             observation.error = "생성 요청은 성공했지만 카드 연결에 실패했습니다. 다시 생성하지 말고 기존 요청을 확인하세요.";
             setError(observation.error);

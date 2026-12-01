@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ancestors, childrenOf, depthOf, detachedPages, effectiveParent, entryOf, hasChildren, isOrphan, normalizePageCard, pageRelations, relationProblem, rootOf, topLevelScenes } from "../src/lib/scenePages";
+import { ancestors, childrenOf, descendantsOf, depthOf, detachedPages, effectiveParent, entryOf, hasChildren, isOrphan, normalizePageCard, pageRelations, relationProblem, rootOf, topLevelScenes } from "../src/lib/scenePages";
 import { exportSceneText, readStoredScene, sceneExportVersion, type Scene } from "../src/lib/scenes";
 import { sameSceneContent, sceneBodySum } from "../src/lib/sceneAbsorb";
 import { mergeArchiveBucket } from "../src/lib/sceneArchive";
@@ -16,7 +16,17 @@ describe("page relations I1-I7", () => {
     const list = [scene("a", "b"), ...(problem === "cycle" ? [scene("b", "a")] : [])];
     expect(relationProblem(list, "a")).toBe(problem); expect(isOrphan(list, "a")).toBe(true);
     expect(effectiveParent(list, "a")).toBeNull(); expect(topLevelScenes(list)).toEqual(list); expect(list[0].pageOf?.parentId).toBe("b");
-    expect(hasChildren(list, "a")).toBe(false); expect(hasChildren(list, "b")).toBe(false);
+    expect(hasChildren(list, "a")).toBe(false); expect(hasChildren(list, "b")).toBe(problem === "missing");
+  });
+  it("counts raw children below missing ancestors, excluding only edges within a cycle", () => {
+    const list = [scene("s", "missing"), scene("c", "s"), scene("leaf", "c"), scene("a", "b"), scene("b", "a"), scene("d", "a"), scene("self", "self")];
+    for (const [id, expected] of [["s", ["c"]], ["a", ["d"]], ["b", []], ["self", []]] as const) {
+      expect(childrenOf(list, id).map(item => item.id)).toEqual(expected);
+      expect(hasChildren(list, id)).toBe(expected.length > 0);
+    }
+    expect(descendantsOf(list, "s").map(item => item.id)).toEqual(["c", "leaf"]);
+    expect(descendantsOf(list, "a").map(item => item.id)).toEqual(["d"]);
+    expect(descendantsOf(list, "b")).toEqual([]);
   });
   it.each(["__proto__", "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf", "", 0, null, {}, []])("invalid parent id %j becomes a top-level canvas", parentId => {
     const stored = readStoredScene({ ...scene("root"), pageOf: { parentId } });
@@ -47,6 +57,7 @@ describe("page relations I1-I7", () => {
   it.each(["recoveredFrom", "backupForkOf", "localNotebookCopy"] as const)("normalizes %s copies to independent canvases across file round trips", key => {
     const copy = { ...scene("copy", "missing"), [key]: key === "localNotebookCopy" ? "upload_failed" : { id: "original", sum: "sum" } } as Scene;
     expect(effectiveParent([copy], copy.id)).toBeNull(); expect(relationProblem([copy], copy.id)).toBeNull();
+    expect(childrenOf([copy], "missing")).toEqual([]);
     const read = readStoredScene(copy); expect(read.pageOf).toBeUndefined(); expect(readStoredScene(JSON.parse(JSON.stringify(read))).pageOf).toBeUndefined();
   });
   it("preserves normal parents, versions raw relations, strips standalone exports, and normalizes sizes", () => {
