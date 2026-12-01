@@ -28,6 +28,15 @@ export function AuthorIcon() {
 export function CanvasToolIcon({ kind }: { kind: keyof typeof CANVAS_TOOL_PATHS }) {
   return <svg {...TOGGLE_ICON} width={17} height={17} aria-hidden="true"><path d={CANVAS_TOOL_PATHS[kind]} /></svg>;
 }
+export function PenIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m5 15 10-10 4 4L9 19l-5 1zM13 7l4 4" /></svg>;
+}
+export function DrawEraserIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m4 13 9-9a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-9 9H9l-5-5a2 2 0 0 1 0-3zM9 9l8 8M12 21h9" /></svg>;
+}
+export function StrokeWidthIcon({ width }: { width: 2 | 6 }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 12h16" strokeWidth={width} /></svg>;
+}
 
 export function ListIcon() {
   return (

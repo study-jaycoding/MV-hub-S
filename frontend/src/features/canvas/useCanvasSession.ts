@@ -58,6 +58,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const mounted = useRef(true);
   const gestureActiveRef = useRef<CanvasGestureActive | null>(null);
   const initialMemoRef = useRef<string | null>(null);
+  const strokeStyleRef = useRef<string | null>(null);
   const tableCellRef = useRef<string | null>(null);
   const tableBytesRef = useRef<{ source: Scene | undefined; snapshot: CanvasSnapshot; bytes: number; canonicalCard?: SceneCard } | null>(null);
   const current = () => mounted.current && live.current === target && target.accountNamespace === getAccountNamespace()
@@ -94,10 +95,11 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     return false;
   };
   const finishMemo = () => {
-    if (!initialMemoRef.current && !tableCellRef.current) return;
+    if (!initialMemoRef.current && !tableCellRef.current && !strokeStyleRef.current) return;
     input.flushPending();
     initialMemoRef.current = null;
     tableCellRef.current = null;
+    strokeStyleRef.current = null;
     history.endGesture();
   };
   // 제스처는 보기 모드에서 시작하지 않는다(시작 손잡이가 빈 손잡이를 돌려준다 — current 가 거짓일 때와 같다)
@@ -121,6 +123,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     if (initialMemoRef.current && !(command.type === "editNodeText" && command.cardId === initialMemoRef.current) && !VIEW_MODE_ALLOWED.has(command.type)) finishMemo();
     const cellKey = command.type === "editTable" && command.action.type === "text" ? `${command.cardId}:${command.action.row}:${command.action.col}` : null;
     if (tableCellRef.current && tableCellRef.current !== cellKey && !VIEW_MODE_ALLOWED.has(command.type)) finishMemo();
+    if (strokeStyleRef.current && !(command.type === "styleStroke" && command.cardId === strokeStyleRef.current) && !VIEW_MODE_ALLOWED.has(command.type)) finishMemo();
     if (command.type === "createMemo") {
       input.flushPending();
       history.beginGesture();
@@ -402,10 +405,11 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         }
         return false;
       }
-      if (command.type === "createTable" || command.type === "editTable" || (command.type === "createNode" && command.kind === "table")
+      if (command.type === "createStroke" || command.type === "styleStroke" || command.type === "createTable" || command.type === "editTable" || (command.type === "createNode" && command.kind === "table")
         || ("cardId" in command && options.cardsRef.current.some(card => card.id === command.cardId && card.kind === "table"))) {
         // 큰 옛 씬도 잠금을 풀어 내용을 줄일 수 있어야 한다(false가 true보다 한 바이트 길다).
-        const unlocking = command.type === "editTable" && command.action.type === "lock" && !command.action.locked;
+        const unlocking = (command.type === "editTable" && command.action.type === "lock" && !command.action.locked)
+          || (command.type === "styleStroke" && command.style.locked === false && Object.keys(command.style).length === 1);
         if (!unlocking && !tableFits(edit.snapshot, command.type === "editTable" ? command : undefined)) return false;
         if (cellKey && tableCellRef.current !== cellKey) {
           input.flushPending(); history.beginGesture(); tableCellRef.current = cellKey;
@@ -430,6 +434,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       input.flushPending();
       initialMemoRef.current = null;
       tableCellRef.current = null;
+      strokeStyleRef.current = null;
       history.endGesture();
       history.persistSceneHistory(target.sceneId);
     }
@@ -446,6 +451,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     input.flushPending();
     initialMemoRef.current = null;
     tableCellRef.current = null;
+    strokeStyleRef.current = null;
     history.endGesture();
   };
   const lifecycle = useRef({ flush, dispose, settle }); lifecycle.current = { flush, dispose, settle };
@@ -471,6 +477,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     if (switched) {
       tableBytesRef.current = null;
       tableCellRef.current = null;
+      strokeStyleRef.current = null;
       input.cancelPendingInput();
       history.endGesture();
       gestureActiveRef.current = null;
@@ -484,6 +491,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     if (initialMemoRef.current && (switched || (replaced && !incoming.cards.some(card => card.id === initialMemoRef.current && card.kind === "memo")))) {
       initialMemoRef.current = null;
       tableCellRef.current = null;
+      strokeStyleRef.current = null;
       history.endGesture();
     }
     if (!switched && source.comfyCardRuns) {
@@ -527,7 +535,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     const pasted = pasteSceneClipboard(options.cardsRef.current, options.edgesRef.current, clipboard, uid, undefined, position);
     if (!pasted.pastedCardIds.size) { if (pasted.reason) options.onComfyLayoutError?.(pasted.reason); return null; }
     const cards = withCanvasReferences(pasted.cards.map(card => pasted.pastedCardIds.has(card.id) && card.kind === "table" ? normalizeTableCard(card) : card), pasted.edges, generations());
-    if (clipboard.cards.some(card => card.kind === "table") && !tableFits({ ...snapshot(), cards, edges: pasted.edges })) return null;
+    if (clipboard.cards.some(card => card.kind === "table" || card.kind === "stroke") && !tableFits({ ...snapshot(), cards, edges: pasted.edges })) return null;
     reflect({ ...snapshot(), edges: pasted.edges });
     input.applyCards(cards, "persistUser");
     return { pastedCardIds: pasted.pastedCardIds, nextClipboard: pasted.nextClipboard };
@@ -542,6 +550,11 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   };
   const undo = () => { if (current() && userGate()) { options.beforeFlush?.(); finishMemo(); input.flushPending(); history.undo(); synchronizeReferences(); } };
   const redo = () => { if (current() && userGate()) { options.beforeFlush?.(); finishMemo(); input.flushPending(); history.redo(); synchronizeReferences(); } };
-  return { target, commit, flush, dispose, gestures,
+  const beginStrokeStyle = (id: string) => {
+    if (strokeStyleRef.current === id || !current() || !userGate()) return;
+    finishMemo(); input.flushPending(); history.beginGesture(); strokeStyleRef.current = id;
+  };
+  const endStrokeStyle = () => { if (strokeStyleRef.current) finishMemo(); };
+  return { target, commit, flush, dispose, gestures, beginStrokeStyle, endStrokeStyle,
     snapshot: () => current() ? snapshot() : undefined, addReferences, pasteNodes, relinkAssets, undo, redo };
 }

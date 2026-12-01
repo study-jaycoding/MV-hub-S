@@ -7,7 +7,7 @@ export interface SceneObjectToolbarProps {
   boardRef: RefObject<HTMLDivElement>;
   canvasRef: RefObject<HTMLDivElement>;
   cameraSource: { subscribe: (listener: (transitionMs: number) => void) => () => void; getSnapshot: () => SceneCamera };
-  target: "group" | "comfy" | "head" | "memo" | "table";
+  target: "group" | "comfy" | "head" | "memo" | "table" | "stroke";
   headerHeight: number;
   headerScreenHeight?: number | ((zoom: number) => number); // 함수면 지금 배율로(그룹 이름표가 줌을 따라 커진다)
   children: ReactNode;
@@ -60,7 +60,7 @@ export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, tar
     return () => { off(); observer.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
   }, [boardRef, canvasRef, cameraSource, target]);
   useLayoutEffect(() => { placeRef.current(); });
-  return <div ref={toolbarRef} className={`scene-object-toolbar scene-${target}-toolbar`} role="toolbar" aria-label={target === "group" ? "그룹 도구" : target === "head" ? "제목 도구" : target === "memo" ? "메모 도구" : target === "table" ? "표 도구" : "Comfy 도구"}
+  return <div ref={toolbarRef} className={`scene-object-toolbar scene-${target}-toolbar`} role="toolbar" aria-label={target === "group" ? "그룹 도구" : target === "head" ? "제목 도구" : target === "memo" ? "메모 도구" : target === "table" ? "표 도구" : target === "stroke" ? "선 도구" : "Comfy 도구"}
     onMouseDown={event => {
       event.stopPropagation();
       if (!(event.target as HTMLElement).closest("input, label")) event.preventDefault();

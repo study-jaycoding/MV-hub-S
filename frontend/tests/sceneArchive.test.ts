@@ -53,9 +53,9 @@ import type { ComfyCanvasRun } from "../src/lib/comfyRunState";
 import type { NotebookArchive } from "../src/lib/sceneNotebook";
 import * as sceneStore from "../src/lib/sceneStore";
 
-it.each(["text", "comfy", "memo", "table"] as const)("all_archive_writers_gate_kind: %s", async kind => {
+it.each(["text", "comfy", "memo", "table", "stroke"] as const)("all_archive_writers_gate_kind: %s", async kind => {
   await initSceneStore(() => null, null, () => true);
-  const value: Scene = { ...mk("version"), cards: [{ id: "c", kind, x: 0, y: 0 }] };
+  const value: Scene = { ...mk("version"), cards: [{ id: "c", kind, x: 0, y: 0, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }] };
   const buckets = { [BUCKET]: [value] }, conflicts: [] = [];
   vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets, conflicts });
   const all = await exportSceneArchiveText();
@@ -68,12 +68,13 @@ it.each(["text", "comfy", "memo", "table"] as const)("all_archive_writers_gate_k
   for (const text of [all, beforeHub, recovery, restored]) {
     expect(JSON.parse(text).schemaVersion).toBe(kind === "text" ? 1 : 2);
     expect(parseSceneArchive(text).buckets[BUCKET][0].cards[0].kind).toBe(kind);
+    if (kind === "stroke") expect(parseSceneArchive(text).buckets[BUCKET][0].cards[0].stroke).toEqual(value.cards[0].stroke);
   }
 });
 
-it.each(["other account", "mine", "theirs"].flatMap(where => (["comfy", "memo", "table"] as const).map(kind => ({ where, kind }))))("conflict_only_kind_requires_v2: %s", async ({ where, kind }) => {
+it.each(["other account", "mine", "theirs"].flatMap(where => (["comfy", "memo", "table", "stroke"] as const).map(kind => ({ where, kind }))))("conflict_only_kind_requires_v2: %s", async ({ where, kind }) => {
   await initSceneStore(() => null, null, () => true);
-  const value: Scene = { ...mk("c"), cards: [{ id: "c", kind, x: 0, y: 0 }] };
+  const value: Scene = { ...mk("c"), cards: [{ id: "c", kind, x: 0, y: 0, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }] };
   const buckets = { [BUCKET]: [mk("plain")], ...(where === "other account" ? { [bucketOf("other")]: [value] } : {}) };
   const conflicts = where === "other account" ? [] : [{ bucket: BUCKET, sceneId: "c", mine: where === "mine" ? value : null, theirs: where === "theirs" ? value : null }];
   vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets, conflicts });

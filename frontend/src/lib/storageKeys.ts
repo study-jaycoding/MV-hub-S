@@ -72,6 +72,7 @@ export const STORAGE_KEYS = {
   sceneKeepView: "mvhub.sceneKeepView", // 보관함 이미지/리스트 보기(내용은 저장하지 않는다)
   canvasListView: "mvhub.canvasListView",
   sceneMinimapOpen: "mvhub.sceneMinimapOpen", // 캔버스 미니맵 켜고 끔("0" = 끔, 없으면 켬 — Jay 2026-12-01)
+  sceneDrawSettings: "mvhub.canvas.drawSettings", // 이 PC의 마지막 펜·굵기·색
   sceneMemoColor: "mvhub.sceneMemoColor", // 다음 메모 색은 이 PC에서 이어 쓴다.
   sceneRefVerdicts: "ch.scenes.refVerdicts", // 씬 참조의 서버 판정(계정별 맵) — 한 번 확인한 그림은 다음 실행에 NAS 를 다시 훑지 않는다
   // 탭 폴더마다 마지막으로 연 탭 {폴더 id: 씬 id}(이 브라우저) — 다른 탭을 골라도 폴더 칸 옆에 남긴다(Jay 2026-11-11).

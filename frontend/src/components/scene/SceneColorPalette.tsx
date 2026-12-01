@@ -8,15 +8,17 @@ type Props = {
   customValue: string; // 직접 고르기 칸의 처음 값
   onPick: (color: string | undefined) => void; // 동그라미·없음 — 고르고 닫는다
   onCustom: (color: string) => void; // 직접 고르기 — 끌어 바꾸는 동안 계속 온다(닫지 않음)
+  onCustomEnd?: () => void;
+  colors?: readonly (readonly string[])[];
   noneLabel?: string;
 };
 
-export function SceneColorPalette({ label, value, customValue, onPick, onCustom, noneLabel }: Props) {
+export function SceneColorPalette({ label, value, customValue, onPick, onCustom, onCustomEnd, colors = CANVAS_COLORS, noneLabel }: Props) {
   return <div className="scene-palette">
-    {CANVAS_COLORS.map((row, index) => <div key={index} className="scene-palette-row">
+    {colors.map((row, index) => <div key={index} className="scene-palette-row">
       {row.map(color => <button key={color} className="scene-palette-dot" style={{ background: color }} title={color} aria-label={`${label} ${color}`} aria-pressed={value === color} onClick={() => onPick(color)} />)}
-      {index === CANVAS_COLORS.length - 1 && <>
-        <label className="scene-palette-dot custom" title="직접 고르기"><input type="color" aria-label={`${label} 색 직접 고르기`} value={customValue} onChange={event => onCustom(event.target.value)} /></label>
+      {index === colors.length - 1 && <>
+        <label className="scene-palette-dot custom" title="직접 고르기"><input type="color" aria-label={`${label} 색 직접 고르기`} value={customValue} onChange={event => onCustom(event.target.value)} onBlur={onCustomEnd} /></label>
         {noneLabel && <button className="scene-palette-dot none" title={noneLabel} aria-label={noneLabel} aria-pressed={!value} onClick={() => onPick(undefined)} />}
       </>}
     </div>)}

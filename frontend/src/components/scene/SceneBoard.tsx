@@ -1,4 +1,10 @@
 import { TableCard } from "./cards/TableCard";
+import { StrokeCard } from "./cards/StrokeCard";
+import { DrawOverlay } from "./DrawOverlay";
+import { SceneStrokeToolbar } from "./SceneStrokeToolbar";
+import { useSceneDrawing } from "../../lib/useSceneDrawing";
+import { normalizeStrokeCard } from "../../lib/sceneStroke";
+import type { DrawSettings } from "./SceneToolRail";
 import { normalizeTableCard, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
 import { useSceneTableResize } from "../../lib/useSceneTableResize";
 import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
@@ -806,6 +812,13 @@ export function SceneBoard({
   nodePickerRef.current = nodePicker; // 열림여부(truthy) + 생성 좌표(cx/cy) 둘 다 여기서 참조
   const [railTool, setRailTool] = useState<SceneRailTool>("select");
   const railClickBlocked = useRef(false);
+  const drawingPathRef = useRef<SVGPathElement>(null);
+  const [drawSettings, setDrawSettings] = useState<DrawSettings>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.sceneDrawSettings) || "null");
+      return { tool: raw?.tool === "eraser" ? "eraser" : "pen", width: raw?.width === 6 ? 6 : 2, color: /^#[0-9a-f]{6}$/i.test(raw?.color) ? raw.color : "#ffffff" };
+    } catch { return { tool: "pen", width: 2, color: "#ffffff" }; }
+  });
   const [memoColor, setMemoColor] = useState(() => { try { return memoBackground(localStorage.getItem(STORAGE_KEYS.sceneMemoColor)); } catch { return memoBackground(null); } });
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
@@ -1345,7 +1358,9 @@ export function SceneBoard({
     c.kind === "reference" || c.kind === "output" || c.kind === "input";
   // head = 폭·높이 모두 글씨에 맞춘 자동 크기(측정값). 아직 측정 전이면 fallback.
   const isAutoSize = (c: SceneCard) => c.kind === "head";
+  const strokeSize = (card: SceneCard) => { try { return normalizeStrokeCard(card); } catch { return { w: 1, h: 1 }; } };
   const widthOf = (c: SceneCard) =>
+    c.kind === "stroke" ? strokeSize(c).w :
     c.kind === "reference"
       ? CARD_W
       : c.kind === "output" || c.kind === "input"
@@ -1354,6 +1369,7 @@ export function SceneBoard({
           ? widthsRef.current[c.id] || c.w || 160
           : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
   const heightOf = (c: SceneCard) =>
+    c.kind === "stroke" ? strokeSize(c).h :
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
       : c.kind === "head"
@@ -1405,6 +1421,7 @@ export function SceneBoard({
     const nextH: Record<string, number> = {};
     const nextW: Record<string, number> = {};
     for (const c of cardsRef.current) {
+      if (c.kind === "stroke") continue;
       const el = cardEls.current[c.id];
       if (el?.offsetHeight) measuredSigRef.current[c.id] = measureSig(c);
       const h = el?.offsetHeight || heightsRef.current[c.id];
@@ -1476,7 +1493,7 @@ export function SceneBoard({
   }, [canvasSession.commit, setSelected]);
   const finishTableEditing = () => {
     const finish = tableInputRef.current; tableInputRef.current = null; finish?.();
-    setTableSelection(previous => previous?.editing ? { ...previous, editing: false } : previous);
+    if (tableSelectionRef.current?.editing) setTableSelection(previous => previous?.editing ? { ...previous, editing: false } : previous);
   };
   const editSelectedTable = (cardId: string, action: TableAction) => {
     if (action.type !== "text") finishTableEditing();
@@ -2669,7 +2686,7 @@ export function SceneBoard({
     selectionCount: () => selectedRef.current.size,
     onEscape: () => {
       if (escBlockedRef.current) return; // 위에 뜬 창(정보)의 Esc — 그 창이 닫힌다
-      if (railTool !== "select" && !nodePickerRef.current && !cardMenuRef.current && !colorPopId) { settleDrag(); setRailTool("select"); return; }
+      if (railTool !== "select" && !nodePickerRef.current && !cardMenuRef.current && !colorPopId) { if (!discardDrag()) settleDrag(); setRailTool("select"); return; }
       const target = sceneEscapeTarget({
         colorOpen: !!colorPopId,
         pickerOpen: !!nodePickerRef.current,
@@ -2760,7 +2777,7 @@ export function SceneBoard({
     //  (안 넣으면 새 끌기가 옛 좌표에서 출발해 앞의 이동이 사라진다 — Codex 코드 리뷰).
     layerMoveRef.current?.settle();
     const t = e.target as HTMLElement;
-    if (t.closest(".scene-tool-rail, .scene-memo-palette, .scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
+    if (t.closest(".scene-tool-rail, .scene-memo-palette, .scene-draw-palette, .scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
     if (isSceneTextEntryTarget(t)) return;
     const ae = document.activeElement as HTMLElement | null;
     // 쓰는 중인 칸 안의 '못 고치는 조각'(텍스트 카드 편집칸의 알약 — contentEditable=false 라 위 판정이 놓친다)도 칸 안의 누름이다.
@@ -3231,8 +3248,21 @@ export function SceneBoard({
     () => new Set<string>([...grayHidden, ...collapsedMemberOf.keys()]),
     [grayHidden, collapsedMemberOf],
   );
+  const drawingStrokes = useMemo(() => cards.filter(card => card.kind === "stroke" && !hiddenIds.has(card.id)), [cards, hiddenIds]);
+  const onDrawDown = useSceneDrawing({ target: canvasSession.target, beginDrag, pathRef: drawingPathRef,
+    settings: drawSettings, toCanvas, zoom: () => zoomRef.current, strokes: drawingStrokes,
+    valid: () => !switchingRef.current && sceneIdRef.current === scene.id && cardsSceneId === scene.id && (!gpuFlag || gpuEditRef.current),
+    eligible: id => !hiddenIds.has(id) && !lockedCardIdsRef.current.has(id) && cardsById.get(id)?.kind === "stroke" && !cardsById.get(id)?.locked,
+    element: id => cardEls.current[id] ?? undefined, hold: holdMove, release: endMoveGesture,
+    create: card => { commitDocument({ type: "createStroke", card: { ...card, id: uid() } }); }, remove: deleteCards });
+  const strokeSelectionId = selected.size === 1 ? [...selected][0] : null;
+  useEffect(() => () => canvasSession.endStrokeStyle(), [scene.id, strokeSelectionId]);
   const visibleCards = useMemo(
-    () => (hiddenIds.size ? cards.filter((c) => !hiddenIds.has(c.id)) : cards),
+    () => cards.filter(card => {
+      if (hiddenIds.has(card.id)) return false;
+      if (card.kind === "stroke") { try { normalizeStrokeCard(card); } catch { return false; } }
+      return true;
+    }),
     [cards, hiddenIds],
   );
   // 컬링돼도 반드시 렌더할 카드 — 선택/편집/Comfy 대기/아직 높이 미측정(오프스크린 생성 시 엣지·미니맵
@@ -3243,6 +3273,7 @@ export function SceneBoard({
     for (const id of comfyWaitingIds) ids.add(id);
     for (const id of draggingIds) ids.add(id); // 드래그 중 카드는 마진 밖으로 나가도 유지(언마운트 방지)
     for (const c of cards) {
+      if (c.kind === "stroke") continue;
       if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id) || ((c.kind === "memo" || c.kind === "table") && measuredSigRef.current[c.id] !== measureSig(c))) ids.add(c.id);
     }
     return ids;
@@ -3858,12 +3889,16 @@ export function SceneBoard({
       //  창·단추의 누름은 그대로 둔다 — 아래 onMouseDown 이 보드 동작(고르기·끌기·범위 선택)만 막는다.
       onMouseDownCapture={(e) => {
         railClickBlocked.current = false;
-        if (e.button === 0 && railTool !== "select" && showObjectToolbar && !insideCard && !pressStartedCovered() && onGpuPlate(e)) {
+        if (e.button === 0 && railTool !== "select" && showObjectToolbar && !insideCard && !pressStartedCovered() && !(e.target as HTMLElement).closest?.(".comfy-inside, [data-comfy-enter], .scene-gpu-overlay") && onGpuPlate(e)) {
           e.preventDefault(); e.stopPropagation(); railClickBlocked.current = true;
           settleDrag();
           if (railTool === "hand") {
             scrollRef.current?.focus({ preventScroll: true });
             beginPan(e, beginDrag, settleDrag, true);
+          } else if (railTool === "draw") {
+            finishTableEditing(); flushPending();
+            scrollRef.current?.focus({ preventScroll: true });
+            onDrawDown(e);
           } else if (railTool === "table") {
             const at = toCanvas(e.clientX, e.clientY), id = uid();
             if (commitDocument({ type: "createTable", id, position: { x: Math.round(at.x), y: Math.round(at.y) } })) {
@@ -3874,7 +3909,7 @@ export function SceneBoard({
             if (commitDocument({ type: "createMemo", id, position: { x: Math.round(at.x), y: Math.round(at.y) }, bg: memoColor, author: cleanMemoAuthor(memoAuthor) })) {
               setSelected(new Set([id])); setSelectedGroupIds(new Set()); setEditTextId(id); setRailTool("select");
             }
-          } else {
+          } else if (railTool === "head") {
             const at = toCanvas(e.clientX, e.clientY), id = createNode("head", { x: Math.round(at.x), y: Math.round(at.y) });
             if (id) { setSelectedGroupIds(new Set()); setEditTextId(id); setRailTool("select"); }
           }
@@ -3943,6 +3978,7 @@ export function SceneBoard({
       }}
     >
       <div className="scene-grid" ref={gridRef} />
+      <DrawOverlay key={`draw:${scene.id}`} pathRef={drawingPathRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       {/* 파일을 끄는 동안 놓을 자리(점선)와 '레퍼런스로 넣기' 알약(Jay 2026-11-23 시안) — 자리·크기·글은 useSceneClipboardDrop 이 직접 옮긴다 */}
       <div ref={dropHintRef} className="scene-drop-hint" hidden aria-hidden="true">
@@ -4497,6 +4533,8 @@ export function SceneBoard({
                   setNodeText={cardFns.setNodeText}
                   flushPending={cardFns.flushPending}
                 />
+              ) : card.kind === "stroke" ? (
+                <StrokeCard card={inner} cameraSource={cameraSource} canvasRef={canvasRef} />
               ) : card.kind === "table" ? (
                 <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
                   onSelection={selectTablePart} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
@@ -4715,6 +4753,10 @@ export function SceneBoard({
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
       {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
         const card = cardsById.get([...selected][0]);
+        if (card?.kind === "stroke") return <SceneObjectToolbar key={`${scene.id}:${card.id}`} target="stroke" headerHeight={0} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+          <SceneStrokeToolbar card={card} onStyle={style => { commitDocument({ type: "styleStroke", cardId: card.id, style }); }}
+            onDelete={() => deleteCards([card.id])} onCustomStart={() => canvasSession.beginStrokeStyle(card.id)} onCustomEnd={canvasSession.endStrokeStyle} />
+        </SceneObjectToolbar>;
         if (card?.kind === "table") {
           const safe = normalizeTableCard(card), part = tableSelection?.cardId === card.id ? tableSelection : null;
           return <SceneHeadToolbar key={`${scene.id}:${card.id}:${part?.row}:${part?.col}`} card={safe} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
@@ -4802,7 +4844,7 @@ export function SceneBoard({
       )}
 
       {/* 화면 도구는 캔버스 층 밖에 두어 팬·줌에 다시 배치하지 않는다. */}
-      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
+      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} drawSettings={drawSettings} onDrawSettings={settings => { setDrawSettings(settings); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(settings)); } catch {} }} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
         onSoon={() => flashMsg("다음 단계에서 열려요")}
         onAdd={anchor => { if (!backgroundKeysBlocked() && !cardMenuRef.current) { chooseRailTool("select"); toggleNodePicker(anchor); } }} />}
       {/* Tab은 커서 자리, ＋는 화면 가운데에 생성한다. 배경/Esc 로 닫힘. */}

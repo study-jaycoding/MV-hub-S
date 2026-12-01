@@ -528,9 +528,9 @@ it("카메라 출처 — 휠·화면 맞춤·한 단계 확대가 모두 알리�
   expect(calls.length).toBeGreaterThan(n);
 });
 
-it.each(["comfy", "memo", "table"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
+it.each(["comfy", "memo", "table", "stroke"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200 }]);
+  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
   await flush();
   expect(phase()).toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("미지원");

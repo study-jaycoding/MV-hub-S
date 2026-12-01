@@ -1,4 +1,5 @@
 import { comfyNodeBindings } from "./comfyWorkflow";
+import { normalizeStrokeCard, type SceneStroke } from "./sceneStroke";
 import { normalizeMemoCard } from "./sceneMemo";
 // Canvas 씬(빈 캔버스) 데이터 레이어 — 카드·연결·카메라를 프로젝트별로 보관.
 // 생성 결과물 자체는 실제 generation(서버)이고, 여기 저장하는 건 "캔버스 편집물"(개인 로컬)뿐이다.
@@ -60,7 +61,8 @@ export type SceneCardKind =
   | "render"
   | "comfy"
   | "memo"
-  | "table";
+  | "table"
+  | "stroke";
 
 // 모델 노드 설정 — 하단 프롬프트(SpotlightOptionsBar)에서 고른 값의 스냅샷(표시·조직화용).
 export interface SceneModelCfg {
@@ -138,6 +140,7 @@ export interface CanvasGenerationAttempt {
 }
 
 export interface SceneCard {
+  stroke?: SceneStroke;
   table?: SceneTable;
   author?: string;
   hideAuthor?: boolean;
@@ -840,12 +843,12 @@ export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 �
 // 복구 원문은 검증 때문에 잃지 않되, 판정할 수 없으면 옛 앱에서 열지 못하게 한다.
 export function sceneExportVersion(scene: unknown): 1 | 2 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
-  return scene.cards.some(card => !isPlain(card) || card.kind === "comfy" || card.kind === "memo" || card.kind === "table") ? 2 : 1;
+  return scene.cards.some(card => !isPlain(card) || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke") ? 2 : 1;
 }
 
 const SCENE_CARD_KINDS: SceneCardKind[] = [
   "reference", "generation", "text", "set", "model", "list", "view", "output", "input", "head", "render",
-  "comfy", "memo", "table",
+  "comfy", "memo", "table", "stroke",
 ];
 
 // 불러오기로 새 씬을 만들 때 쓰는 스냅샷(= Scene 에서 id/created_at 만 뺀 것).
@@ -866,6 +869,7 @@ export interface SceneSnapshot {
 //  · 생성 카드: 결과(genId/genIds)가 있으면 status 는 저장 안 함(실제 상태는 서버가 결정), 없으면 empty.
 //  · refs 썸네일이 data:/blob: 이면 제거(무겁고 이식성 없음 — 실제 복원 기준은 file_path/genId).
 function normalizeCardForExport(card: SceneCard): SceneCard {
+  if (card.kind === "stroke") return normalizeStrokeCard(card);
   if (card.kind === "table") return normalizeTableCard(card);
   if (card.kind === "memo") return normalizeMemoCard(card);
   const c: SceneCard = { ...card };
@@ -1111,7 +1115,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
   }
   if (isPlain(out.setCfg)) out.setCfg = cleanSetCfg(out.setCfg as SceneSetCfg);
   if (isPlain(out.comfyCfg)) out.comfyCfg = cleanComfyCfg(out.comfyCfg);
-  return c.kind === "table" ? normalizeTableCard(out as unknown as SceneCard) : c.kind === "memo" ? normalizeMemoCard(out as unknown as SceneCard) : out as unknown as SceneCard;
+  return c.kind === "stroke" ? normalizeStrokeCard(out as unknown as SceneCard) : c.kind === "table" ? normalizeTableCard(out as unknown as SceneCard) : c.kind === "memo" ? normalizeMemoCard(out as unknown as SceneCard) : out as unknown as SceneCard;
 }
 
 // 저장 텍스트 → 검증된 스냅샷. 형식·버전·구조·알 수 없는 카드 종류를 막고, 실패 시 사용자 메시지로 throw.

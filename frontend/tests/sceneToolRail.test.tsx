@@ -62,7 +62,7 @@ it("메모 색 펼침만 열릴 때 재고 보드 크기 변경은 다시 그리
       : { left: 100, top: 50, right: 1100, bottom: 750, width: 1000, height: 700 } as DOMRect;
   });
   const noop = () => {};
-  const draw = (tool: SceneRailTool, memoColor = "#e2e8f0") => act(async () => root.render(<SceneToolRail tool={tool} memoColor={memoColor} onTool={noop} onMemoColor={noop} onUndo={noop} onRedo={noop} onAdd={noop} onSoon={noop} />));
+  const draw = (tool: SceneRailTool, memoColor = "#e2e8f0") => act(async () => root.render(<SceneToolRail tool={tool} drawSettings={{ tool: "pen", width: 2, color: "#ffffff" }} onDrawSettings={noop} memoColor={memoColor} onTool={noop} onMemoColor={noop} onUndo={noop} onRedo={noop} onAdd={noop} onSoon={noop} />));
   await draw("select"); await draw("head"); expect(reads).not.toHaveBeenCalled(); expect(observe).not.toHaveBeenCalled();
   await draw("memo"); const palette = q(".scene-memo-palette");
   expect(palette.style.left).toBe("52px"); expect(palette.style.top).toBe("100px"); expect(reads).toHaveBeenCalledTimes(2); expect(observe).toHaveBeenCalledWith(host);
@@ -75,11 +75,12 @@ it("메모 색 펼침만 열릴 때 재고 보드 크기 변경은 다시 그리
 
 it("막대는 보드 직계·정해진 순서·17px 아이콘이며 선택만 켜지고 다음 단계 칸은 안내만 한다", async () => {
   await show(); const rail = q(".scene-tool-rail"); expect(rail.parentElement).toBe(q(".scene-board"));
-  expect([...rail.querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "그리기 — 다음 단계", "메모 놓기", "제목(Head) 놓기", "표 놓기", "페이지 — 다음 단계", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)", "노드 추가 (Tab)"]);
+  expect([...rail.querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "그리기", "메모 놓기", "제목(Head) 놓기", "표 놓기", "페이지 — 다음 단계", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)", "노드 추가 (Tab)"]);
   expect(rail.querySelectorAll('svg[width="17"]')).toHaveLength(10); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
   expect([...rail.querySelectorAll("button")].every(button => button.getAttribute("aria-label") === button.title)).toBe(true);
-  for (const name of ["그리기", "페이지"]) await click(tool(`${name} — 다음 단계`));
-  expect(notices).toEqual(Array(2).fill("다음 단계에서 열려요")); expect(saved).not.toHaveBeenCalled(); expect(host.querySelector(".scene-marquee:not([hidden])")).toBeNull();
+  await click(tool("그리기")); expect(tool("그리기").getAttribute("aria-pressed")).toBe("true");
+  await click(tool("페이지 — 다음 단계"));
+  expect(notices).toEqual(["다음 단계에서 열려요"]); expect(saved).not.toHaveBeenCalled(); expect(host.querySelector(".scene-marquee:not([hidden])")).toBeNull();
   const css = readFileSync("src/styles/scene.css", "utf8"), rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
   for (const token of ["left: 12px", "top: 50%", "width: 42px", "border-radius: 21px", "background: #1c1e21"]) expect(rule(".scene-tool-rail")).toContain(token);
   expect(rule(".scene-tool-rail button.on")).toContain("background: #fff; color: #131416");
@@ -91,7 +92,7 @@ it("손/T는 보드 덮개 하나로 카드 위·안내와 막대 아래를 덮�
   const css = readFileSync("src/styles/scene.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   const declarations = (selector: string) => rules.filter(match => match[1].split(",").some(part => part.trim() === selector)).map(match => match[2]).join(";");
-  for (const tool of ["hand", "head", "memo", "table"]) {
+  for (const tool of ["hand", "head", "memo", "table", "draw"]) {
     const overlay = declarations(`.scene-board.tool-${tool}::after`);
     for (const token of ['content: ""', "position: absolute", "inset: 0", "z-index: 9", `cursor: ${tool === "hand" ? "grab" : "crosshair"}`]) expect(overlay).toContain(token);
     expect(css.lastIndexOf(".scene-board[data-panning]::after")).toBeGreaterThan(css.lastIndexOf(`.scene-board.tool-${tool}::after`));

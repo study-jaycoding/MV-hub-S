@@ -10,6 +10,7 @@ import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
 import { gatherCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
+import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
 import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
 import { cleanMemoStyle, normalizeMemoCard, type MemoStyle } from "../../lib/sceneMemo";
 
@@ -17,6 +18,8 @@ import { editTable, normalizeTableCard, type TableAction } from "../../lib/scene
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
+  | { type: "createStroke"; card: SceneCard }
+  | { type: "styleStroke"; cardId: string; style: { color?: string; width?: 2 | 6; locked?: boolean } }
   | { type: "createTable"; id: string; position: { x: number; y: number } }
   | { type: "editTable"; cardId: string; action: TableAction }
   | { type: "editCardPrompt"; cardId: string; prompt: string }
@@ -88,7 +91,7 @@ export function applyCanvasEdit(
 ): CanvasEdit | null {
   let { cards, edges, groups } = current;
   let policy: CanvasEdit["policy"] = "user";
-  const inLockedTableGroup = (id: string) => cards.some(card => card.id === id && card.kind === "table") && groups.some(group => group.locked && group.cardIds.includes(id));
+  const inLockedTableGroup = (id: string) => cards.some(card => card.id === id && (card.kind === "table" || card.kind === "stroke")) && groups.some(group => group.locked && group.cardIds.includes(id));
   if ("cardId" in command && inLockedTableGroup(command.cardId)) return null;
   const withRefs = (value: SceneCard[], links = edges) => withCanvasReferences(value, links, generations);
   const references = (cardId: string, value = cards, links = edges) => gatherCanvasReferences(cardId, value, links, generations);
@@ -98,6 +101,19 @@ export function applyCanvasEdit(
     return true;
   };
   switch (command.type) {
+    case "createStroke": {
+      if (command.card.kind !== "stroke" || cards.some(card => card.id === command.card.id)) return null;
+      let card: SceneCard;
+      try { card = normalizeStrokeCard(command.card); } catch { return null; }
+      cards = [...cards, card]; break;
+    }
+    case "styleStroke": {
+      const card = cards.find(card => card.id === command.cardId && card.kind === "stroke");
+      if (!card) return null;
+      const next = restyleStroke(card, command.style);
+      if (!next) return null;
+      cards = cards.map(item => item.id === next.id ? next : item); break;
+    }
     case "createTable": {
       if (cards.some(card => card.id === command.id)) return null;
       cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position })];
@@ -240,7 +256,7 @@ export function applyCanvasEdit(
     }
     case "createNode":
     case "createConnectedGeneration": {
-      if (cards.some(card => card.id === command.id)) return null;
+      if (cards.some(card => card.id === command.id) || (command.type === "createNode" && command.kind === "stroke")) return null;
       const base = newCard(command.id, command.type === "createNode" ? command.kind : "generation", command.position);
       const card = command.type === "createNode" && command.text !== undefined && base.kind === "text" ? { ...base, text: command.text } : base;
       if (command.type === "createConnectedGeneration") {

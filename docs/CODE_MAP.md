@@ -12,13 +12,15 @@ updated: 2026-12-01
 
 # CODE_MAP — 파일 단위 코드 지도
 
-`frontend/src/components/scene/SceneToolRail.tsx`는 왼쪽 세로 도구 막대(선택·손·Head·메모 놓기·Undo/Redo·노드 추가)를 조립한다. 도구 상태는 `SceneBoard.tsx`의 화면 상태이며 저장하지 않는다. 손 도구는 `lib/useSceneViewport.ts`의 기존 `beginPan`에 왼쪽 누름을 허용해 사용하고, Head·노드 추가·Undo/Redo도 기존 생성·문서 명령을 재사용한다. 그리기·페이지는 안내만 하고 표는 3×3으로 놓는다. 메모의 다음 색만 `storageKeys.ts`의 `sceneMemoColor`로 PC에 기억한다.
+`frontend/src/components/scene/SceneToolRail.tsx`는 왼쪽 세로 도구 막대(선택·손·Head·메모 놓기·Undo/Redo·노드 추가)를 조립한다. 도구 상태는 `SceneBoard.tsx`의 화면 상태이며 저장하지 않는다. 손 도구는 `lib/useSceneViewport.ts`의 기존 `beginPan`에 왼쪽 누름을 허용해 사용하고, Head·노드 추가·Undo/Redo도 기존 생성·문서 명령을 재사용한다. 페이지는 안내만 하고 표는 3×3으로 놓는다. 그리기는 펜·지우개·굵기·8색/직접 펼침을 열며 마지막 설정은 `sceneDrawSettings`로 PC에 기억한다. 메모의 다음 색은 `storageKeys.ts`의 `sceneMemoColor`로 PC에 기억한다.
 
 메모: `frontend/src/components/scene/cards/MemoCard.tsx`는 읽기·글쓰기와 실제 높이 측정을, `frontend/src/components/scene/MemoPlacementPreview.tsx`는 DOM 한 장의 포인터·카메라 구독 배치를 맡는다. `frontend/src/lib/sceneMemo.ts`는 8색·기본값·작성자 정리·허용 스타일과 측정 지문을 공유한다. `frontend/tests/sceneMemo.test.tsx`는 놓기·Undo 묶음·잠금·크기·저장·미리보기 성능을 확인한다. 첫 글쓰기의 Undo 묶음 수명은 `features/canvas/useCanvasSession.ts` 안에서 관리한다.
 
+그리기: `frontend/src/lib/sceneStroke.ts`는 선 점·상자·곡선·지우개 선분 거리와 기하 캐시를 관리한다. `frontend/src/lib/useSceneDrawing.ts`는 공통 끌기의 원본 이동을 수집하고 DOM 미리보기 뒤 한 명령으로 확정한다. `frontend/src/components/scene/DrawOverlay.tsx`는 보드 직계 SVG의 카메라만 구독하고, `frontend/src/components/scene/cards/StrokeCard.tsx`는 빈 곳을 통과시키는 SVG·화면 최소 10px 잡는 띠를 그린다. `frontend/src/components/scene/SceneStrokeToolbar.tsx`는 선 색·굵기·잠금·삭제를 조립하며 직접 색 Undo 묶음은 문서 세션이 소유한다. `frontend/tests/sceneStroke.test.ts`·`frontend/tests/sceneDraw.test.tsx`는 저장·기하·잠금·프레임 점 보존·그리기/지우개 중 렌더와 300개 선 비용을 확인한다. 선은 DOM 높이 측정과 미측정 유지 대상에서 제외한다.
+
 표: `frontend/src/lib/sceneTable.ts`는 표 모양·허용 스타일·2,000 코드포인트·축 대응표를 정리한다. `frontend/src/components/scene/cards/TableCard.tsx`는 칸 글쓰기·고른 표의 ＋/잡기/선/전체 크기 손잡이를 조립한다. `frontend/src/lib/useSceneTableResize.ts`는 공통 끌기 수명주기를 사용하되 미리보기는 표 DOM만 갱신하고 놓을 때 편집 명령 하나로 확정한다. `frontend/src/lib/useSceneCardMeasure.ts`는 메모·표의 실제 높이 감시와 해제를 공유한다. `frontend/tests/sceneTable.test.tsx`는 저장·축/서식 이동·잠금·입력/Tab/Undo·용량 원자성·높이·끌기 성능과 씬 전환을 확인한다. 칸 선택은 Board 임시 상태이며 글쓰기 묶음과 5MiB 검사만 문서 세션이 관리한다.
 
-캔버스 위 도구 막대: `frontend/src/components/scene/SceneObjectToolbar.tsx`는 그룹·Comfy·Head·메모·표의 도구 막대를 카메라 구독으로 배치하고, 화면 맞춤 전환 중에만 실제 캔버스 위치를 따라간다. `SceneHeadToolbar.tsx`는 제목·메모·표의 스타일·잠금·삭제를 조립한다. Comfy 막대는 `ComfyCard.tsx`가 보드로 옮겨 그려 파라미터 창 상태를 한 곳에 둔다. 잠금의 선택 정제는 `sceneGroupSelection.ts`, 편집·Undo는 `features/canvas/edits.ts`, 이동·편입 방어는 `features/canvas/gestures.ts`가 맡는다. `frontend/tests/sceneGroupLock.test.tsx`·`frontend/tests/sceneGroupToolbar.test.tsx`·`frontend/tests/sceneNodeToolbar.test.tsx`가 잠금·조작·카메라·디자인 값을 확인한다.
+캔버스 위 도구 막대: `frontend/src/components/scene/SceneObjectToolbar.tsx`는 그룹·Comfy·Head·메모·표·선의 도구 막대를 카메라 구독으로 배치하고, 화면 맞춤 전환 중에만 실제 캔버스 위치를 따라간다. `SceneHeadToolbar.tsx`는 제목·메모·표의 스타일·잠금·삭제를 조립한다. Comfy 막대는 `ComfyCard.tsx`가 보드로 옮겨 그려 파라미터 창 상태를 한 곳에 둔다. 잠금의 선택 정제는 `sceneGroupSelection.ts`, 편집·Undo는 `features/canvas/edits.ts`, 이동·편입 방어는 `features/canvas/gestures.ts`가 맡는다. `frontend/tests/sceneGroupLock.test.tsx`·`frontend/tests/sceneGroupToolbar.test.tsx`·`frontend/tests/sceneNodeToolbar.test.tsx`가 잠금·조작·카메라·디자인 값을 확인한다.
 
 기존 SceneGroupToolbar.tsx는 SceneObjectToolbar.tsx로 이름을 바꿔 세 대상이 함께 사용한다.
 
