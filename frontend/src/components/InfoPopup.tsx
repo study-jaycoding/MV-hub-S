@@ -57,6 +57,7 @@ const TRANSACTION_PENDING_REASONS: Record<string, string> = {
   transaction_pending_incomplete: "모든 생성물에 연결할 거래가 아직 부족합니다.",
   transaction_pending_limit: "연결 후보가 너무 많아 자동 확정을 보류했습니다.",
 };
+const NO_RUN_RECORD = "기록 없음(예전 판 실행)";
 const COMFY_USAGE_REASONS: Record<string, string> = {
   other_device: "다른 PC 결과", origin_missing: "실행 출처 기록 없음", database_changed: "데이터베이스 변경",
   account_mismatch: "실행 계정과 다름", key_source_changed: "키 출처 변경", credential_changed: "실행 키와 다름",
@@ -410,26 +411,30 @@ export function InfoPopup({
         />
         {g.model === "comfy" ? (
           <>
-            <Row label="크레딧" value={comfyRun?.credit.amount != null
+            {/* 실행 기록(params.comfy_run)이 없는 결과 = 기록 기능이 없던 판에서 실행한 것 — '확인 못 함' 대신 뜻을 밝힌다(Jay 12-01) */}
+            <Row label="크레딧" value={!comfyRun ? NO_RUN_RECORD : comfyRun.credit.amount != null
               ? `현재 확인된 금액 ${formatCredits(comfyRun.credit.amount)} 크레딧(≈ $${formatCredits(comfyRun.credit.amount / 211)} 참고) · 전체 미확정`
-              : `확인 못 함${COMFY_USAGE_REASONS[comfyRun?.credit.reason || ""] ? ` — ${COMFY_USAGE_REASONS[comfyRun!.credit.reason]}` : ""}`} />
+              : `확인 못 함${COMFY_USAGE_REASONS[comfyRun.credit.reason || ""] ? ` — ${COMFY_USAGE_REASONS[comfyRun.credit.reason]}` : ""}`} />
             {comfyRun?.credit.by_model?.map((row, index) => <Row key={index} label={row.node_id ? `${row.model} · 노드 ${row.node_id}` : row.model}
               value={`${formatCredits(row.credits)} 크레딧`} />)}
             {comfyRun?.target === "cloud" && <Row label="비용 범위" value="API 노드 크레딧만 · GPU 확인 못 함" />}
-            <Row label="실행 대상" value={comfyRun ? comfyRun.target === "cloud" ? "Comfy Cloud" : "로컬 ComfyUI" : "확인 못 함"} />
-            <Row label="Comfy 실행 시간" value={comfyRun?.timing.start != null && comfyRun.timing.end != null
+            <Row label="실행 대상" value={comfyRun ? comfyRun.target === "cloud" ? "Comfy Cloud" : "로컬 ComfyUI" : NO_RUN_RECORD} />
+            <Row label="Comfy 실행 시간" value={!comfyRun ? NO_RUN_RECORD : comfyRun.timing.start != null && comfyRun.timing.end != null
               ? fmtElapsed(comfyRun.timing.end - comfyRun.timing.start) : "확인 못 함"} />
-            <details><summary>Comfy 실행 기록</summary>
+            <details className="info-details"><summary>Comfy 실행 기록</summary>
               {comfyRun ? <>
                 <Row label="prompt_id" value={comfyRun.prompt_id || "확인 못 함"} />
                 <Row label="키 출처" value={comfyRun.key_source === "team" ? "팀" : "개인"} />
                 <Row label="캐시 노드" value={comfyRun.cache.state === "confirmed" ? comfyRun.cache.nodes?.join(", ") || "확인됨 · 없음" : "확인 못 함"} />
                 <Row label="변경 키" value={comfyRun.edited_keys.join(", ") || "없음"} />
-              </> : "정보 없음 (기존 생성물)"}
+              </> : NO_RUN_RECORD}
             </details>
-            {textNodes.map(node => <Row key={node.key} label={node.label} value={node.text} />)}
-            <button onClick={() => setWorkflowAction("view")}>워크플로 보기</button>
-            {onOpenComfyCanvas && <button onClick={() => setWorkflowAction("canvas")}>캔버스에 Comfy 카드로 열기</button>}
+            {/* 글 노드 = 이름 위·글 아래(전체 폭) — 줄 모양이면 긴 노드 이름이 값 칸을 한 글자 폭으로 눌렀다(Jay 12-01) */}
+            {textNodes.map(node => <div key={node.key} className="info-textnode"><span className="info-label">{node.label}</span><span className="info-value">{node.text}</span></div>)}
+            <div className="info-comfy-actions">
+              <button onClick={() => setWorkflowAction("view")}>워크플로 보기</button>
+              {onOpenComfyCanvas && <button onClick={() => setWorkflowAction("canvas")}>캔버스에서 열기</button>}
+            </div>
           </>
         ) : (
           <>

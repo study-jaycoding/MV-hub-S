@@ -9,7 +9,7 @@ export interface SceneObjectToolbarProps {
   cameraSource: { subscribe: (listener: (transitionMs: number) => void) => () => void; getSnapshot: () => SceneCamera };
   target: "group" | "comfy" | "head";
   headerHeight: number;
-  headerScreenHeight?: number;
+  headerScreenHeight?: number | ((zoom: number) => number); // 함수면 지금 배율로(그룹 이름표가 줌을 따라 커진다)
   children: ReactNode;
 }
 
@@ -34,8 +34,9 @@ export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, tar
         if (values?.length === 6 && values.every(Number.isFinite)) [z, , , , x, y] = values;
       }
       const at = boxRef.current;
+      const screenHeader = typeof screenHeaderRef.current === "function" ? screenHeaderRef.current(z) : screenHeaderRef.current;
       // 제목(head) 막대는 화면 24px 더 띄운다 — 붙어 보였다(Jay 12-01, 힉스필드 간격)
-      const transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - screenHeaderRef.current - (target === "head" ? 70 : 46))}px) translateX(-50%)`;
+      const transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - screenHeader - (target === "head" ? 70 : 46))}px) translateX(-50%)`;
       if (el.style.transform !== transform) el.style.transform = transform;
     };
     const tick = () => {

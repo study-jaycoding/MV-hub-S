@@ -990,6 +990,32 @@
 .info-label { flex: 0 0 80px; color: var(--muted2); white-space: nowrap; }
 .info-value { flex: 1; color: var(--text); word-break: break-word; }
 .info-value a { color: var(--accent); }
+/* Comfy 생성 정보(Jay 12-01) — 글 노드는 이름 위·글 아래(전체 폭: 줄 모양이면 긴 이름이 값을 한 글자 폭으로 눌렀다) ·
+   실행 기록 접기 제목은 다른 줄과 같은 글자 · 두 단추는 한 줄에 반반 */
+.info-textnode { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.info-textnode .info-label { flex: none; white-space: normal; overflow-wrap: anywhere; }
+.info-textnode .info-value { white-space: pre-wrap; line-height: 1.5; }
+.info-details { font-size: 12.5px; }
+.info-details > summary { color: var(--muted2); cursor: pointer; }
+.info-details[open] > summary { margin-bottom: 6px; }
+.info-details .info-row { padding-left: 14px; }
+.info-comfy-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+.info-comfy-actions > button { min-width: 0; white-space: nowrap; }
+/* 실행 당시 워크플로 보기 — 화면 가운데 알맞은 크기 창 + 머리줄 ✕(Jay 12-01, 전엔 사방 16px 전체) */
+.comfy-run-backdrop { position: fixed; inset: 0; z-index: 234; background: rgba(0, 0, 0, 0.45); }
+.comfy-run-window {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 235;
+  width: min(1100px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg, #151820); border: 1px solid var(--border2); border-radius: 14px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+.comfy-run-head { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--border2); }
+.comfy-run-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--text); }
+.comfy-run-close { flex: none; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.comfy-run-close:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.comfy-run-body { position: relative; flex: 1; min-height: 0; }
+.comfy-run-note { position: absolute; top: 48px; left: 14px; z-index: 61; margin: 0; padding: 8px; background: var(--bg, #151820); }
+.comfy-run-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 20px; }
 .info-prompt { white-space: pre-wrap; line-height: 1.5; }
 /* 프롬프트 클릭 복사 — 텍스트 클릭 시 클립보드 복사(칩은 미리보기). 호버 시 '클릭해 복사' 힌트 노출. */
 .info-prompt-copy { position: relative; cursor: copy; border-radius: 6px; padding: 4px 6px; margin: -4px -6px; transition: background 0.12s; }

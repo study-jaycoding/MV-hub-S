@@ -59,7 +59,7 @@ import {
 import { KEY_COLORS } from "./lib/appConstants";
 import { useCanvasGenerationLinks } from "./lib/useCanvasGenerationLinks";
 import { useCanvasComfyRuns } from "./lib/useCanvasComfyRuns";
-import { buildComfyRunScene } from "./lib/sceneComfyLibrary";
+import { buildComfyRunScene, requestComfyInside } from "./lib/sceneComfyLibrary";
 import { canvasTarget, type CanvasWriteReceipt } from "./features/canvas/api";
 import { useSceneGenerationSubmission } from "./lib/useSceneGenerationSubmission";
 import { useMcpCanvasTasks } from "./lib/mcpCanvasTasks";
@@ -3427,7 +3427,10 @@ export default function App() {
         }}
         onInfoOpenComfyCanvas={(g, workflow) => {
           if (canvasIsElsewhere()) throw new Error("캔버스가 다른 창에 열려 있습니다 — 그 창을 닫은 뒤 다시 열어 주세요");
-          if (!importSceneSnapshot(buildComfyRunScene(g, workflow))) throw new Error("Comfy 카드를 가져오지 못했습니다 — 캔버스 저장 상태를 확인하세요");
+          const snapshot = buildComfyRunScene(g, workflow), opened = importSceneSnapshot(snapshot);
+          if (!opened) throw new Error("Comfy 카드를 가져오지 못했습니다 — 캔버스 저장 상태를 확인하세요");
+          // 캔버스로 가자마자 그 Comfy 카드 안(워크플로 보기)으로(Jay 12-01) — 워크플로가 없으면(못 읽은 공개본) 밖에 둔다
+          if (workflow && snapshot.cards[0]) requestComfyInside(opened.id, snapshot.cards[0].id);
           setInfo(null);
           setSceneBinding(null);
           setSceneSelGens([]);

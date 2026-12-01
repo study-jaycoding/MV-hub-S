@@ -1,4 +1,4 @@
-import { useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
+import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
 import { SceneHeadToolbar } from "./SceneHeadToolbar";
 import { isLockedHead } from "../../lib/sceneHead";
 import { SceneObjectToolbar } from "./SceneObjectToolbar";
@@ -10,7 +10,7 @@ import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkfl
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
 import { useSceneCardLibraryActions } from "../../lib/useSceneCardLibraryActions";
-import { saveSceneComfyToLibrary } from "../../lib/sceneComfyLibrary";
+import { saveSceneComfyToLibrary, takeComfyInside } from "../../lib/sceneComfyLibrary";
 import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
 // Canvas 씬 보드 — 계보 탭과 동일한 조작감:
 //   · 좌드래그(배경)=마퀴 복수선택 · 미들버튼 드래그=화면이동(팬) · 휠=줌
@@ -225,6 +225,8 @@ import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelL
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
+// 그룹 막대는 이름표(높이 24 + 간격 4, 줌을 따라 0.75~1.5배) 위에 뜬다
+const groupLabelHeaderHeight = (zoom: number) => 28 * groupLabelFactor(zoom);
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
 // CULL_ENABLED=false 면 완전 무동작(rAF·setState·ResizeObserver 없음, renderCards===visibleCards).
 // Phase 1: 켜되 마진 넉넉(먼 카드만 언마운트) — 문제 시 이 값만 false 로 되돌리면 즉시 원복.
@@ -895,6 +897,11 @@ export function SceneBoard({
     return () => { insideSeq.current += 1; };
   }, [insideRequest]);
   const enterComfy = (cardId: string) => setComfyInside({ sceneId: scene.id, cardId });
+  // 생성 정보의 [캔버스에서 열기] 로 만든 씬 — 처음 그릴 때 그 Comfy 카드 안으로 바로 들어간다(Jay 12-01). 요청은 한 번만 쓴다.
+  useLayoutEffect(() => {
+    const cardId = takeComfyInside(scene.id);
+    if (cardId) setComfyInside({ sceneId: scene.id, cardId });
+  }, [scene.id]);
   // 리스트 더블클릭 → 텍스트 노드처럼 카드 안에서 키워 순서 바꾸기(Jay 2026-11-11, ListCard expanded)
   const [listPop, setListPop] = useState<{ id: string } | null>(null);
   const [viewTextModal, setViewTextModal] = useState<string[] | null>(null); // View 텍스트 보기 모달 내용
@@ -4585,7 +4592,7 @@ export function SceneBoard({
         const g = anchor.g;
         const title = (action: string) => controlGroups.length > 1 ? `선택 그룹 ${controlGroups.length}개 ${action}` : action;
         const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
-        return <SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={28} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+        return <SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={groupLabelHeaderHeight} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
             <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
             <div className="scene-group-colorwrap">

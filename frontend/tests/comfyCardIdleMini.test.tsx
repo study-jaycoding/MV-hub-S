@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import type { Scene, SceneCard } from "../src/lib/scenes";
+import { requestComfyInside, takeComfyInside } from "../src/lib/sceneComfyLibrary";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { Generation } from "../src/types";
 
@@ -177,6 +178,18 @@ it("결과가 대표 생성 하나면 한 겹(Jay 12-01) — 본문 여백 없�
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   expect(css).toContain(".scene-comfynode-body.full { padding: 0; }");
   expect(css).toMatch(/\.scene-comfynode-body\.full \.linb-node,\s*\.scene-comfynode-body\.full \.linb-node\.sel \{ border: 0; box-shadow: none;/);
+});
+
+it("Jay 12-01 — 생성 정보 [캔버스에서 열기] 로 만든 씬은 처음 그릴 때 그 Comfy 카드 안으로 바로 들어간다(요청은 한 번만)", async () => {
+  requestComfyInside("m", "c");
+  await open(comfy());
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  expect(takeComfyInside("m")).toBeNull(); // 한 번 쓰고 지움
+  requestComfyInside("other-scene", "c");
+  act(() => root.unmount()); root = createRoot(host);
+  await open(comfy());
+  expect(host.querySelector(".comfy-inside")).toBeNull(); // 다른 씬의 요청은 쓰지 않는다
+  expect(takeComfyInside("other-scene")).toBe("c");
 });
 
 it("결과가 있어도 실패면 한 겹이 아니다 — 실패 판이 본문 여백 안에 그대로(Jay 12-01 범위)", async () => {
