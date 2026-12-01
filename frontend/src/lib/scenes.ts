@@ -152,7 +152,7 @@ export interface SceneCard {
   color?: string; // head 노드: 글씨 색(HEX).
   fontSize?: number; // head 노드: 글씨 크기(px). 박스는 글씨에 맞춰 자동 크기.
   fontFamily?: "sans" | "serif" | "mono" | "hand";
-  align?: "left" | "center" | "right";
+  align?: "left" | "center" | "right" | "justify";
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
@@ -1070,7 +1070,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     color: isStr,
     fontSize: isFiniteNum,
     fontFamily: oneOf("sans", "serif", "mono", "hand"),
-    align: oneOf("left", "center", "right"),
+    align: oneOf("left", "center", "right", "justify"),
     bold: isBool, italic: isBool, underline: isBool, strike: isBool, locked: isBool,
     unchecked: Array.isArray,
     listOrder: Array.isArray,

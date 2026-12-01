@@ -389,8 +389,12 @@ it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오�
 const sceneCss = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const rule = (sel: string) => [...sceneCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join(";");
 
-it("카드 밖 API 단추는 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다(Jay 11-27)", () => {
-  expect(rule(".scene-comfy-topline .scene-card-hd.scene-card-hd-float")).toMatch(/opacity: 1; pointer-events: auto/);
+it("'Comfy' 이름표는 다른 노드처럼 고를 때만 보이고 그때만 마우스를 받는다(Jay 12-01 — 전엔 늘 보임)", () => {
+  expect(rule(".scene-comfy-topline .scene-card-hd.scene-card-hd-float")).not.toMatch(/opacity|pointer-events/);
+  expect(rule(".scene-card-hd.scene-card-hd-float")).toMatch(/pointer-events: none/);
+  expect(rule(".scene-card-hd.scene-card-hd-float")).toMatch(/opacity: 0/);
+  expect(rule(".scene-card.sel .scene-card-hd.scene-card-hd-float")).toMatch(/opacity: 1/);
+  expect(rule(".scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float")).toMatch(/pointer-events: auto/);
   expect(rule(".scene-card.sel .scene-comfynode-apiout")).toBe("");
   expect(rule(".scene-comfynode-pop.pinned")).toBe(""); // 고정해도 창 테두리는 그대로(고정 표시 = 창 머리 ⚙ 라임)
   expect(rule('.scene-comfynode-pophd button[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/);

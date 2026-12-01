@@ -1,6 +1,8 @@
 // Comfy 카드 '대기' → 워크플로 미니 그림 · 결과 그림 폭(Jay 11-27 '둘 다 넣기') — 실제 SceneBoard 로 본다.
 // @vitest-environment jsdom
 import { act } from "react";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
@@ -162,10 +164,20 @@ it("Jay 11-27 — 결과가 생기는 순간 본문이 넘친 만큼 카드를 �
   expect(changes.at(-1)?.find(card => card.id === "c")?.h).toBe(180 + (300 - 176));
 });
 
-it("결과가 있으면 미니 그림 대신 결과 — 결과 그림 폭 = 카드 폭 − 20(테두리 2×2 + 본문 여백 8×2, 좌우 같은 여백)", async () => {
+it("결과가 대표 생성 하나면 한 겹(Jay 12-01) — 본문 여백 없이 결과 그림 폭 = 카드 폭 − 4(테두리 2×2), 안쪽 테두리는 CSS 가 뺀다", async () => {
   const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
   await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  expect(cardEl().querySelector(".scene-comfynode-body")!.classList.contains("full")).toBe(true);
   const node = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
-  expect(node.style.width).toBe("180px");
+  expect(node.style.width).toBe("196px");
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain(".scene-comfynode-body.full { padding: 0; }");
+  expect(css).toMatch(/\.scene-comfynode-body\.full \.linb-node,\s*\.scene-comfynode-body\.full \.linb-node\.sel \{ border: 0; box-shadow: none;/);
+});
+
+it("결과가 있어도 실패면 한 겹이 아니다 — 실패 판이 본문 여백 안에 그대로(Jay 12-01 범위)", async () => {
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }, { status: "failed", error: "boom" }), { g1: gen });
+  expect(cardEl().querySelector(".scene-comfynode-body")!.classList.contains("full")).toBe(false);
 });

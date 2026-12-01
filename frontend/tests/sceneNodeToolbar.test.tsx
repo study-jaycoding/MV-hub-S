@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
@@ -59,7 +61,7 @@ it("D·E: 카드 안은 결과·상태만, 아이콘 이름표·파일 설명은
   expect(q('.scene-card[data-id="c"]').querySelector(".scene-comfynode-name, .scene-comfynode-inputs, .scene-comfynode-apiout")).toBeNull();
   const label = q('.scene-node-icon-label[aria-label="Comfy"]');
   expect(label.querySelector("svg")!.getAttribute("width")).toBe("16"); expect(label.querySelector('[role="tooltip"]')!.textContent).toBe(comfy.comfyCfg!.name);
-  const newLabel = q('.scene-node-icon-label[aria-label="New"]'); expect(newLabel.textContent).toBe(""); expect(newLabel.querySelector<HTMLElement>(".scene-node-logo")!.style.width).toBe("16px");
+  const newLabel = q('.scene-node-icon-label[aria-label="New"]'); expect(newLabel.textContent).toBe(""); expect(newLabel.querySelector<HTMLElement>(".scene-node-logo")!.style.width).toBe("22px"); // 그림 속 여백 탓에 16 은 작아 보였다(Jay 12-01)
   expect(host.querySelector(".scene-comfy-toolbar")).toBeNull(); await pick("c");
   const toolbar = q(".scene-comfy-toolbar"); expect(toolbar.parentElement).toBe(q(".scene-board"));
   expect([...toolbar.querySelectorAll("button")].map(button => button.textContent)).toEqual(["IN", "P", "⚙", "↻", "📂 API"]);
@@ -105,6 +107,26 @@ it("F: 글꼴·크기·정렬·B/I/U/S는 위 막대에서 바꾸고 본문·편
   const value = currentHead(); await act(async () => root.render(<HeadCard mode="read" card={value} />)); expect(q(".scene-headnode-text").style.cssText).toBe(shown);
 });
 
+it("F: 정렬 단추 = 아이콘 + ▾, 펼침 = 아이콘 + Left·Center·Right·Justify(고른 것 표시) · B/I/U/S 는 아이콘(Jay 12-01 — 힉스필드 막대처럼)", async () => {
+  await show([head]); await pick("h");
+  const alignButton = () => q('.scene-head-toolbar [title="글씨 정렬"]');
+  expect(alignButton().querySelector("svg")).not.toBeNull(); expect(alignButton().textContent!.trim()).toBe("▾"); expect(alignButton().getAttribute("aria-label")).toBe("글씨 정렬 Left");
+  await click('[title="글씨 정렬"]');
+  const items = [...host.querySelectorAll<HTMLButtonElement>(".scene-head-menu button")];
+  expect(items.map(item => item.textContent)).toEqual(["Left", "Center", "Right", "Justify"]);
+  expect(items.every(item => item.querySelector("svg"))).toBe(true);
+  expect(items.map(item => item.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false"]);
+  await click('.scene-head-menu button:nth-child(4)');
+  expect(currentHead().align).toBe("justify"); expect(q(".scene-headnode-text").style.textAlign).toBe("justify");
+  expect(alignButton().getAttribute("aria-label")).toBe("글씨 정렬 Justify");
+  for (const title of ["굵게", "기울임", "밑줄", "취소선"]) {
+    const button = q(`.scene-head-toolbar [title="${title}"]`);
+    expect([button.textContent, !!button.querySelector("svg")]).toEqual(["", true]);
+  }
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain('.scene-head-menu button[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }');
+});
+
 it("F: 스타일·잠금은 Undo 한 걸음이고 잠겨도 직접 선택은 되며 이동·편집·삭제·범위 선택은 막는다", async () => {
   await show([head, { id: "t", kind: "text", x: 500, y: 150 }]); await pick("h"); await click('[title="기울임"]'); await key("z", { ctrlKey: true }); expect(currentHead().italic).toBeUndefined();
   await pick("h"); await click('[title="제목 잠그기"]'); expect(q(".scene-head-toolbar").querySelectorAll("button")).toHaveLength(1);
@@ -123,6 +145,7 @@ it("F: 저장 검사는 옛 씬 기본값과 잘못된 스타일을 다루고 �
   expect(headTextStyle(readStoredScene(value).cards[0]).fontWeight).toBe(900);
   const style = { fontFamily: "hand" as const, align: "right" as const, bold: false, italic: true, underline: true, strike: true, locked: true };
   expect(readStoredScene(JSON.parse(JSON.stringify({ ...value, cards: [{ ...head, ...style }] }))).cards[0]).toMatchObject(style);
+  expect(readStoredScene({ ...value, cards: [{ ...head, align: "justify" }] }).cards[0].align).toBe("justify"); // 양쪽 정렬(Jay 12-01)
   const invalid = readStoredScene({ ...value, cards: [{ ...head, fontFamily: "unknown", align: "bad", italic: "true" }] }).cards[0]; expect(invalid.fontFamily).toBeUndefined(); expect(invalid.align).toBeUndefined(); expect(invalid.italic).toBeUndefined();
   const snapshot: CanvasSnapshot = { cards: [head], edges: [], groups: [] };
   expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bold: true, fontFamily: "sans" } }, {})).toBeNull();

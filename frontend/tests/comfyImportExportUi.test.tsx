@@ -269,5 +269,6 @@ it("io-review2-1: 이름표·결과 배지는 위 줄, API는 한 장 선택 때
   const api = toolbar.querySelector<HTMLButtonElement>(".scene-comfynode-apiout")!;
   expect(api.textContent?.trim()).toBe("📂 API"); expect(api.closest(".scene-card")).toBeNull();
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
-  expect(css).toContain("grid-template-columns: 1fr auto 1fr"); expect(css).toContain("opacity: 1; pointer-events: auto; overflow: visible");
+  // 이름표는 다른 노드처럼 고를 때만 보이고 그때만 마우스를 받는다(Jay 12-01 — 전엔 늘 보임 'opacity: 1; pointer-events: auto')
+  expect(css).toContain("grid-template-columns: 1fr auto 1fr"); expect(css).toContain(".scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float { pointer-events: auto; }");
 });

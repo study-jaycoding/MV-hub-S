@@ -356,6 +356,15 @@ export function ComfyCard({
     observer.observe(top); measure();
     return () => observer.disconnect();
   }, []);
+  // 실행 결과 — 텍스트는 스크롤 박스(+복사). 이미지/영상은 '대표(card.genId)'를
+  // 생성카드(HistoryBoardNode)로 보여준다. 대표는 팝업에서 고르거나(setCardVariant)
+  // 실행 시 최신으로 갱신 → 대표 선택·색상이 카드에 그대로 반영된다.
+  const outs = cfg ? cfg.outputs || (cfg.output?.url ? [{ kind: cfg.output.kind, url: cfg.output.url }] : []) : [];
+  const textOuts = outs.filter((o) => o.kind === "text");
+  const repId = card.genId || card.genIds?.[card.genIds.length - 1] || null;
+  const repGen = repId ? ownEntry(genData, repId) : undefined;
+  // 결과가 대표 생성 하나뿐이면 New 카드처럼 한 겹 — 생성 카드가 카드 안쪽을 꽉 채우고 테두리는 바깥 하나(Jay 12-01).
+  const fullNode = !!cfg?.content && !isRunning && st !== "failed" && !!repGen && !textOuts.length;
   return (
     <>
       {toolbar && toolbarHost && createPortal(<SceneObjectToolbar {...toolbar} target="comfy" headerHeight={headerHeight}>
@@ -442,7 +451,7 @@ export function ComfyCard({
           </div>
         ) : (
           <div
-            className="scene-comfynode-body"
+            className={"scene-comfynode-body" + (fullNode ? " full" : "")}
             // 로드된 노드에도 .json 을 드롭하면 다른 API 로 교체(재파싱 성공 시에만).
             onDragOver={(e) => e.preventDefault()}
             onDrop={async (e) => {
@@ -466,22 +475,14 @@ export function ComfyCard({
                     </div>
                   </div>
                 );
-              // 실행 결과 — 텍스트는 스크롤 박스(+복사). 이미지/영상은 '대표(card.genId)'를
-              // 생성카드(HistoryBoardNode)로 보여준다. 대표는 팝업에서 고르거나(setCardVariant)
-              // 실행 시 최신으로 갱신 → 대표 선택·색상이 카드에 그대로 반영된다.
-              const outs =
-                cfg.outputs ||
-                (cfg.output?.url ? [{ kind: cfg.output.kind, url: cfg.output.url }] : []);
-              const textOuts = outs.filter((o) => o.kind === "text");
-              const repId = card.genId || card.genIds?.[card.genIds.length - 1] || null;
-              const repGen = repId ? ownEntry(genData, repId) : undefined;
               // 대표 gen 미로드(실행 직후 등)면 현재 실행 미디어를 인라인으로 폴백 표시.
               const mediaFallback = repGen
                 ? []
                 : outs.filter((o) => (o.kind === "image" || o.kind === "video") && o.url);
               if (!textOuts.length && !repGen && !mediaFallback.length) return null;
-              // 본문 안쪽 폭 = 카드 − 20(카드 테두리 --bw 2px×2 + 본문 여백 8px×2) — 전엔 − 24 라 4px 좁고 왼쪽에 붙었다(Jay 11-27)
-              const outputNodeW = Math.max(96, width - 20);
+              // 본문 안쪽 폭 = 카드 − 20(카드 테두리 --bw 2px×2 + 본문 여백 8px×2) — 전엔 − 24 라 4px 좁고 왼쪽에 붙었다(Jay 11-27).
+              //  한 겹(fullNode)이면 여백 없이 카드 − 4(테두리만).
+              const outputNodeW = Math.max(96, width - (fullNode ? 4 : 20));
               const outputNodeH = 150;
               return (
                 <div className="scene-comfynode-outputs">

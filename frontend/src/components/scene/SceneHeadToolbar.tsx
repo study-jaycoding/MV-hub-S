@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { HeadStyle } from "../../lib/sceneHead";
 import type { SceneCard } from "../../lib/scenes";
-import { GroupDeleteIcon, LockIcon } from "../common/ViewIcons";
+import { BoldIcon, GroupDeleteIcon, ItalicIcon, LockIcon, StrikeIcon, TextAlignIcon, UnderlineIcon } from "../common/ViewIcons";
 import { SceneObjectToolbar, type SceneObjectToolbarProps } from "./SceneObjectToolbar";
 import { GROUP_COLORS } from "./sceneColors";
 
@@ -11,7 +11,8 @@ type Props = Omit<SceneObjectToolbarProps, "target" | "headerHeight" | "children
   onDelete: () => void;
 };
 const FAMILIES = { sans: "기본", serif: "명조", mono: "고정폭", hand: "손글씨" } as const;
-const ALIGNS = { left: "왼쪽", center: "가운데", right: "오른쪽" } as const;
+// 정렬 펼침 = 아이콘 + 영어 이름(힉스필드 막대와 같은 4가지, Jay 12-01)
+const ALIGNS = { left: "Left", center: "Center", right: "Right", justify: "Justify" } as const;
 
 export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) {
   const [menu, setMenu] = useState<"color" | "family" | "size" | "align" | null>(null);
@@ -41,14 +42,14 @@ export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) 
         </div>}
       </div>
       <div className="scene-toolbar-control">
-        <button title="글씨 정렬" aria-expanded={menu === "align"} onClick={() => toggle("align")}>{ALIGNS[card.align ?? "left"]} ▾</button>
-        {menu === "align" && <div className="scene-head-menu">{(Object.keys(ALIGNS) as Array<keyof typeof ALIGNS>).map(align => <button key={align} aria-pressed={(card.align ?? "left") === align} onClick={() => change({ align })}>{ALIGNS[align]}</button>)}</div>}
+        <button title="글씨 정렬" aria-label={`글씨 정렬 ${ALIGNS[card.align ?? "left"]}`} aria-expanded={menu === "align"} onClick={() => toggle("align")}><TextAlignIcon align={card.align ?? "left"} /> ▾</button>
+        {menu === "align" && <div className="scene-head-menu">{(Object.keys(ALIGNS) as Array<keyof typeof ALIGNS>).map(align => <button key={align} aria-pressed={(card.align ?? "left") === align} onClick={() => change({ align })}><TextAlignIcon align={align} />{ALIGNS[align]}</button>)}</div>}
       </div>
       <span className="scene-minimap-sep" />
-      <button title="굵게" aria-pressed={card.bold !== false} className={card.bold !== false ? "on" : ""} onClick={() => change({ bold: card.bold === false })}>B</button>
-      <button title="기울임" aria-pressed={!!card.italic} className={card.italic ? "on" : ""} onClick={() => change({ italic: !card.italic })}>I</button>
-      <button title="밑줄" aria-pressed={!!card.underline} className={card.underline ? "on" : ""} onClick={() => change({ underline: !card.underline })}>U</button>
-      <button title="취소선" aria-pressed={!!card.strike} className={card.strike ? "on" : ""} onClick={() => change({ strike: !card.strike })}>S</button>
+      <button title="굵게" aria-pressed={card.bold !== false} className={card.bold !== false ? "on" : ""} onClick={() => change({ bold: card.bold === false })}><BoldIcon /></button>
+      <button title="기울임" aria-pressed={!!card.italic} className={card.italic ? "on" : ""} onClick={() => change({ italic: !card.italic })}><ItalicIcon /></button>
+      <button title="밑줄" aria-pressed={!!card.underline} className={card.underline ? "on" : ""} onClick={() => change({ underline: !card.underline })}><UnderlineIcon /></button>
+      <button title="취소선" aria-pressed={!!card.strike} className={card.strike ? "on" : ""} onClick={() => change({ strike: !card.strike })}><StrikeIcon /></button>
       <span className="scene-minimap-sep" />
       <button title="제목 잠그기" onClick={() => change({ locked: true })}><LockIcon locked={false} /></button>
       <button title="제목 삭제" className="danger" onClick={onDelete}><GroupDeleteIcon /></button>

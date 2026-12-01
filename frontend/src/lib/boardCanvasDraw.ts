@@ -820,15 +820,17 @@ function drawHead(g: Ctx2D, item: Extract<BoardItem, { kind: "head" }>): void {
   g.shadowBlur = 10;
   g.shadowOffsetY = 2;
   const style = headTextStyle(item), lh = item.fontSize * 1.2;
+  // shortcut: 캔버스 2D 엔 양쪽 정렬이 없어 justify 는 왼쪽으로 그린다(GPU 보기 = 개발 표식) — 보기 모드를 팀에 켤 때 단어 간격 나누기로 바꿀 것
+  const textAlign = style.textAlign === "justify" ? "left" : style.textAlign;
   g.font = `${style.fontStyle} ${style.fontWeight} ${item.fontSize}px ${style.fontFamily}`;
-  g.fillStyle = style.color; g.textAlign = style.textAlign; g.textBaseline = "alphabetic";
-  const x = style.textAlign === "center" ? item.x + item.w / 2 : style.textAlign === "right" ? item.x + item.w - 6 : item.x + 6;
+  g.fillStyle = style.color; g.textAlign = textAlign; g.textBaseline = "alphabetic";
+  const x = textAlign === "center" ? item.x + item.w / 2 : textAlign === "right" ? item.x + item.w - 6 : item.x + 6;
   item.text.split("\n").forEach((line, i) => {
     const y = item.y + 2 + i * lh + item.fontSize;
     g.fillText(line, x, y);
     if (item.underline || item.strike) {
       const width = g.measureText(line).width;
-      const left = style.textAlign === "center" ? x - width / 2 : style.textAlign === "right" ? x - width : x;
+      const left = textAlign === "center" ? x - width / 2 : textAlign === "right" ? x - width : x;
       if (item.underline) g.fillRect(left, y + item.fontSize * .08, width, Math.max(1, item.fontSize / 16));
       if (item.strike) g.fillRect(left, y - item.fontSize * .3, width, Math.max(1, item.fontSize / 16));
     }

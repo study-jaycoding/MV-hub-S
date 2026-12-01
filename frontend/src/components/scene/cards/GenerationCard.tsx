@@ -126,7 +126,7 @@ function GenerationCardBody({
   const sel = edit?.sel ?? false;
   return (
     <>
-      <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="New"><SceneNodeIcon kind="generation" size={16} /></div>
+      <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="New"><SceneNodeIcon kind="generation" size={22} /></div>
       {waiting ? (
         // 상류 comfy 가 도는 중 — 완료 결과(HistoryBoardNode)보다 '생성중(회색)'을 최우선으로 덮어
         //  이 노드 전체가 생성 진행 중임을 바로 보인다(컨피 완료 → 실제 생성잡 → 아래 Generating).

@@ -72,6 +72,28 @@ export function GroupDeleteIcon() {
 export function LockIcon({ locked }: { locked: boolean }) {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path d={locked ? "M8 10V7a4 4 0 0 1 8 0v3" : "M8 10V7a4 4 0 0 1 8 0"} /><path d="M12 14v3" /></svg>;
 }
+// Head 막대 글자 아이콘 — 정렬(줄 길이로 왼·가운데·오른·양쪽)·굵게·기울임·밑줄·취소선(Jay 12-01, 힉스필드 막대처럼 글자 대신 선 그림)
+const ALIGN_LINES = {
+  left: "M4 6h16M4 12h10M4 18h13",
+  center: "M4 6h16M7 12h10M5.5 18h13",
+  right: "M4 6h16M10 12h10M7 18h13",
+  justify: "M4 6h16M4 12h16M4 18h16",
+} as const;
+export function TextAlignIcon({ align }: { align: keyof typeof ALIGN_LINES }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={ALIGN_LINES[align]} /></svg>;
+}
+export function BoldIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" /></svg>;
+}
+export function ItalicIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M10 5h8M6 19h8M14 5l-4 14" /></svg>;
+}
+export function UnderlineIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14" /></svg>;
+}
+export function StrikeIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 12h16M16 6.5C15.3 5 13.8 4 12 4c-2.5 0-4 1.4-4 3.2 0 1.6 1.2 2.4 3 2.9M8 17.5c.7 1.5 2.2 2.5 4 2.5 2.5 0 4-1.4 4-3.2 0-.9-.4-1.6-1-2.1" /></svg>;
+}
 export function SearchIcon() {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>;
 }
