@@ -84,7 +84,7 @@ it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   for (const token of ["width: 200px", "padding: 8px", "blur(16px)", "border-radius: 16px", "overflow-y: auto"]) expect(picker).toContain(token);
   expect(rule(".scene-nodepick-item")).toContain("height: 36px");
   expect(rule(".scene-group-lock-shield")).toContain("z-index: 10"); expect(rule(".scene-group-hd")).toContain("z-index: 11");
-  for (const token of ["height: 24px", "font-size: 13px", "padding: 0 9px", "border-radius: 7px", "transform-origin: 0 0"]) expect(rule(".scene-group-hd")).toContain(token);
+  for (const token of ["height: 24px", "font-size: 13px", "font-weight: 600", "line-height: 1", "padding: 0 8px 2px", "border-radius: 6px", "transform-origin: 0 0"]) expect(rule(".scene-group-hd")).toContain(token);
   expect(rule(".scene-group-name-input")).toContain("font-size: 13px");
   expect(css).not.toMatch(/\.scene-group-count\s*\{/);
   expect(rule(".scene-group")).toContain("z-index: 0; pointer-events: none");

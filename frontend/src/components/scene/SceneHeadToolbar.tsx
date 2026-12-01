@@ -3,7 +3,8 @@ import { headBackground, type HeadStyle } from "../../lib/sceneHead";
 import type { SceneCard } from "../../lib/scenes";
 import { BoldIcon, GroupDeleteIcon, ItalicIcon, LockIcon, StrikeIcon, TextAlignIcon, UnderlineIcon } from "../common/ViewIcons";
 import { SceneObjectToolbar, type SceneObjectToolbarProps } from "./SceneObjectToolbar";
-import { HEAD_BG_COLORS, HEAD_TEXT_COLORS } from "./sceneColors";
+import { HEAD_BG_COLORS } from "./sceneColors";
+import { SceneColorPalette } from "./SceneColorPalette";
 
 type Props = Omit<SceneObjectToolbarProps, "target" | "headerHeight" | "children"> & {
   card: SceneCard;
@@ -26,23 +27,18 @@ export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) 
       {/* 배경 색 → 글씨 색(힉스필드 막대 순서, Jay 12-01). 단추 동그라미 = 판에 보이는 색, 펼침 동그라미 = 고르는 색 */}
       <div className="scene-toolbar-control">
         <button title="배경 색" aria-label={card.bg ? `배경 색 ${card.bg}` : "배경 색 없음"} aria-expanded={menu === "bg"} onClick={() => toggle("bg")}>
-          <span className={"scene-head-dot" + (headBackground(card.bg) ? "" : " none")} style={headBackground(card.bg) ? { background: headBackground(card.bg) } : undefined} />▾
+          <span className={"scene-palette-dot" + (headBackground(card.bg) ? "" : " none")} style={headBackground(card.bg) ? { background: headBackground(card.bg) } : undefined} />▾
         </button>
-        {menu === "bg" && <div className="scene-head-palette">
-          <div className="scene-head-palette-row">
-            <button className="scene-head-dot none" title="배경 없음" aria-label="배경 없음" aria-pressed={!card.bg} onClick={() => change({ bg: undefined })} />
-            {HEAD_BG_COLORS.map(bg => <button key={bg} className="scene-head-dot" style={{ background: bg }} title={bg} aria-label={`배경 ${bg}`} aria-pressed={card.bg === bg} onClick={() => change({ bg })} />)}
+        {menu === "bg" && <div className="scene-palette">
+          <div className="scene-palette-row">
+            <button className="scene-palette-dot none" title="배경 없음" aria-label="배경 없음" aria-pressed={!card.bg} onClick={() => change({ bg: undefined })} />
+            {HEAD_BG_COLORS.map(bg => <button key={bg} className="scene-palette-dot" style={{ background: bg }} title={bg} aria-label={`배경 ${bg}`} aria-pressed={card.bg === bg} onClick={() => change({ bg })} />)}
           </div>
         </div>}
       </div>
       <div className="scene-toolbar-control">
-        <button title="글씨 색" aria-expanded={menu === "color"} onClick={() => toggle("color")}><span className="scene-head-dot" style={{ background: textColor }} />▾</button>
-        {menu === "color" && <div className="scene-head-palette">
-          {HEAD_TEXT_COLORS.map((row, index) => <div key={index} className="scene-head-palette-row">
-            {row.map(color => <button key={color} className="scene-head-dot" style={{ background: color }} title={color} aria-label={`글씨 ${color}`} aria-pressed={textColor === color} onClick={() => change({ color })} />)}
-            {index === HEAD_TEXT_COLORS.length - 1 && <label className="scene-head-dot custom" title="직접 고르기"><input type="color" aria-label="글씨 색 직접 고르기" value={textColor} onChange={event => onStyle({ color: event.target.value })} /></label>}
-          </div>)}
-        </div>}
+        <button title="글씨 색" aria-expanded={menu === "color"} onClick={() => toggle("color")}><span className="scene-palette-dot" style={{ background: textColor }} />▾</button>
+        {menu === "color" && <SceneColorPalette label="글씨" value={textColor} customValue={textColor} onPick={color => color && change({ color })} onCustom={color => onStyle({ color })} />}
       </div>
       <span className="scene-minimap-sep" />
       <div className="scene-toolbar-control">

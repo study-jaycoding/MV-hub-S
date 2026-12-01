@@ -66,10 +66,12 @@ it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소
   expect(one(".scene-textfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 텍스트 큰 편집 창도 자기 색·노드 틀 두께
   expect(one(".scene-listfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 펼친 리스트 칸도 같다(Jay 2026-11-11 "텍스트 노드처럼")
   expect(one(".scene-card.has-node .linb-node:not(.final)").find(([p]) => p === "border")?.[1]).toMatch(/^2px solid /); // 결과 노드 틀도 같은 두께
-  // 그룹 틀: 평소 선·빛 없음 · 고르면 밝힌 선 2px + 빛 · 이름 알약은 그룹 색, 개수 칩 없음
-  expect(one(".scene-group")).toContainEqual(["border", "2px solid transparent"]);
+  // 그룹 틀: 평소 얇은 테두리 1px(그룹 색 45%)·빛 없음 · 고르면 밝힌 선 + 외곽선 1px(자리 안 움직임) + 빛 · 이름 알약은 그룹 색, 개수 칩 없음(Jay 12-01 힉스필드 틀)
+  expect(one(".scene-group")).toContainEqual(["border", "1px solid color-mix(in srgb, var(--gc, var(--accent)) 45%, transparent)"]);
+  expect(one(".scene-group")).toContainEqual(["background", "color-mix(in srgb, var(--gc, var(--accent)) 10%, transparent)"]);
   expect(one(".scene-group").some(([p]) => p === "box-shadow")).toBe(false);
   expect(one(".scene-group.selected")).toContainEqual(["border-color", "var(--g-lit)"]);
+  expect(one(".scene-group.selected")).toContainEqual(["outline", "1px solid var(--g-lit)"]);
   expect(one(".scene-group.selected").find(([p]) => p === "box-shadow")?.[1]).not.toMatch(/0 0 0 \d/);
   expect([...one(".scene-group-hd"), ...one(".scene-group.selected .scene-group-hd")].filter(([p]) => p.startsWith("border-bottom"))).toEqual([]);
   expect(one(".scene-group-hd")).toContainEqual(["background", "var(--gc, var(--accent))"]);

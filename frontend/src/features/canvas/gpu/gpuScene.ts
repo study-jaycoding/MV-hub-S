@@ -231,10 +231,11 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
   for (const gv of input.groups) {
     const gc = gv.color || ACCENT;
     rects.push({
-      x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 12,
-      fill: gv.collapsed ? [20 / 255, 22 / 255, 26 / 255, 0.92] : hexRgba(gc, gv.selected ? 0.2 : 0.13),
-      border: gv.selected ? lighten(hexRgba(gc), 0.3) : [0, 0, 0, 0],
-      borderWidth: gv.selected ? 2 : 0,
+      // .scene-group — 평소 면 10% + 테두리 1px 45%, 고름 = 밝힌 선 2px(1px + 외곽선 1px) + 면 14%(Jay 12-01)
+      x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 8,
+      fill: gv.collapsed ? [20 / 255, 22 / 255, 26 / 255, 0.92] : hexRgba(gc, gv.selected ? 0.14 : 0.1),
+      border: gv.selected ? lighten(hexRgba(gc), 0.3) : hexRgba(gc, 0.45),
+      borderWidth: gv.selected ? 2 : 1,
     });
     if (gv.collapsed) textQuads.push({
       id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h,

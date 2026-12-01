@@ -10,6 +10,7 @@ import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edi
 import { readStoredScene, type Scene, type SceneCard } from "../src/lib/scenes";
 import { headTextStyle } from "../src/lib/sceneHead";
 import { refTypeLabel } from "../src/lib/sceneMedia";
+import { inkOn } from "../src/components/scene/sceneColors";
 import { comfyApi } from "../src/lib/comfyApi";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 
@@ -176,22 +177,22 @@ it("F: 배경 색 → 글씨 색(힉스필드 순서) · 글씨 색 펼침 = 동
   expect(controls.slice(0, 2)).toEqual(["배경 색", "글씨 색"]);
   expect(q('[title="배경 색"]').getAttribute("aria-label")).toBe("배경 색 없음");
   await click('[title="글씨 색"]');
-  const rows = [...host.querySelectorAll(".scene-head-palette .scene-head-palette-row")];
-  expect(rows.map(row => row.querySelectorAll("button.scene-head-dot").length)).toEqual([11, 10]);
-  expect(rows[1].querySelector("label.scene-head-dot.custom input[type=color]")).not.toBeNull();
-  await click('.scene-head-palette button[title="#ef4444"]'); expect(currentHead().color).toBe("#ef4444");
+  const rows = [...host.querySelectorAll(".scene-palette .scene-palette-row")];
+  expect(rows.map(row => row.querySelectorAll("button.scene-palette-dot").length)).toEqual([11, 10]);
+  expect(rows[1].querySelector("label.scene-palette-dot.custom input[type=color]")).not.toBeNull();
+  await click('.scene-palette button[title="#ef4444"]'); expect(currentHead().color).toBe("#ef4444");
   await click('[title="배경 색"]');
-  const bgDots = [...host.querySelectorAll<HTMLButtonElement>(".scene-head-palette button.scene-head-dot")];
+  const bgDots = [...host.querySelectorAll<HTMLButtonElement>(".scene-palette button.scene-palette-dot")];
   expect(bgDots.map(dot => dot.title)).toEqual(["배경 없음", "#e2e8f0", "#86efac", "#fde68a", "#fca5a5", "#99f6e4", "#93c5fd", "#f9a8d4", "#9ca3af"]);
   expect(bgDots[0].getAttribute("aria-pressed")).toBe("true");
-  await click('.scene-head-palette button[title="#fca5a5"]');
+  await click('.scene-palette button[title="#fca5a5"]');
   expect(currentHead().bg).toBe("#fca5a5");
   const text = q(".scene-headnode-text");
   expect([text.style.background, text.style.padding, text.style.borderRadius, text.style.textShadow]).toEqual(["rgba(252, 165, 165, 0.24)", "0.45em 0.7em", "8px", "none"]);
   const shown = text.style.cssText;
   await mouse(text, "dblclick"); expect(q(".scene-headnode-edit").style.cssText).toBe(shown); // 편집 = 읽기(배경 있을 때도)
   await key("Escape");
-  await pick("h"); await click('[title="배경 색"]'); await click('.scene-head-palette button[title="배경 없음"]');
+  await pick("h"); await click('[title="배경 색"]'); await click('.scene-palette button[title="배경 없음"]');
   expect("bg" in currentHead()).toBe(false); expect(q(".scene-headnode-text").style.background).toBe("");
   await key("z", { ctrlKey: true }); expect(currentHead().bg).toBe("#fca5a5");
 });
@@ -206,6 +207,13 @@ it("F: 배경 저장 검사 — 문자열 아닌 bg 는 불러오기에서 버�
   expect(headTextStyle({ bg: "nope" })).not.toHaveProperty("background");
   const src = readFileSync(new NodeURL("../src/components/scene/SceneObjectToolbar.tsx", import.meta.url), "utf8");
   expect(src).toContain('(target === "head" ? 70 : 46)');
+});
+
+it("E: 이름표 글자 색 = 그룹 색 밝기 대비(라임·흰색 위 검정, 진한 파랑·빨강·검정 위 흰색) · 이름표 600·줄 높이 1·아래 여백 2px(Jay 12-01)", () => {
+  expect(["#c4e84a", "#ffffff", "#facc15", "#fecaca", undefined, "var(--accent)"].map(inkOn)).toEqual(Array(6).fill("#131416"));
+  expect(["#0a84ff", "#ef4444", "#000000", "#bf5af2"].map(inkOn)).toEqual(Array(4).fill("#fff"));
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.scene-group-hd \{[^}]*padding: 0 8px 2px;[^}]*font-weight: 600; line-height: 1;/);
 });
 
 it("F: 직접 크기 입력은 기존 한도로 저장·Undo 되고 삭제 단추도 한 번에 되돌린다", async () => {

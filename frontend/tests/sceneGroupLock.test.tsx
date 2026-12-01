@@ -197,7 +197,11 @@ it("여러 그룹을 고르면 첫 그룹 위 막대 하나로 접기·색·Fit�
   await tap(q('[title="선택 그룹 2개 접기"]')); expect(latest().groups.every(group => group.collapsed)).toBe(true);
   await tap(q('[title="선택 그룹 2개 펼치기"]')); expect(latest().groups.every(group => !group.collapsed)).toBe(true);
   await tap(q('[title="선택 그룹 2개 그룹 색"]'));
-  const color = q(".scene-group-swatch").title; await tap(q(".scene-group-swatch")); expect(latest().groups.every(group => group.color === color)).toBe(true);
+  // 그룹 색 펼침 = 캔버스 색 펼침 한 모양(진한 11 + 옅은 10 + 직접 고르기 + 색 없음, Jay 12-01)
+  expect([...host.querySelectorAll(".scene-palette .scene-palette-row")].map(row => row.querySelectorAll("button.scene-palette-dot").length)).toEqual([11, 11]);
+  expect(q(".scene-palette button.scene-palette-dot.none").getAttribute("aria-label")).toBe("색 없음");
+  const color = q(".scene-palette-dot").title; await tap(q(".scene-palette-dot")); expect(latest().groups.every(group => group.color === color)).toBe(true);
+  expect(q('.scene-group-hd[data-group-id="g"]').style.color).toBe("rgb(19, 20, 22)"); // 흰 바탕 = 검정 글자
   const canvas = q(".scene-canvas"), previous = canvas.style.transform;
   await tap(q(".scene-group-fit")); expect(canvas.style.transform).toBe(previous);
   expect(latest().groups.every(group => !group.rect)).toBe(true);

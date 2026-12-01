@@ -213,7 +213,8 @@ import { ModelCard } from "./cards/ModelCard";
 import { InputCard } from "./cards/InputCard";
 import { HeadCard } from "./cards/HeadCard";
 import { ViewCard } from "./cards/ViewCard";
-import { CARD_H, CARD_W, GROUP_COLORS } from "./sceneColors";
+import { CARD_H, CARD_W, inkOn } from "./sceneColors";
+import { SceneColorPalette } from "./SceneColorPalette";
 import {
   resolveCardForGeneration,
   resolveSelectionGenerationIds,
@@ -3946,7 +3947,7 @@ export function SceneBoard({
                 ref={element => { if (element) groupLabelEls.current.set(g.id, element); else groupLabelEls.current.delete(g.id); }}
                 className="scene-group-hd scene-group-grab"
                 data-group-id={g.id}
-                style={{ left: box.x, top: box.y, "--gc": g.color || "var(--accent)" } as CSSProperties}
+                style={{ left: box.x, top: box.y, "--gc": g.color || "var(--accent)", color: inkOn(g.color) } as CSSProperties}
                 onDoubleClick={e => { e.stopPropagation(); if (showObjectToolbar) setEditingGroupId(g.id); }}
                 title={!showObjectToolbar ? (g.locked ? "잠긴 그룹" : "그룹") : g.locked ? "잠긴 그룹 · 더블클릭=이름 변경" : "끌어서 그룹 이동 · 더블클릭=이름 변경"}
               >
@@ -4589,11 +4590,9 @@ export function SceneBoard({
             <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
             <div className="scene-group-colorwrap">
               <button className="scene-group-color" title={title("그룹 색")} onClick={() => setColorPopId(previous => previous === g.id ? null : g.id)}><span style={{ background: g.color || "var(--accent)" }} />▾</button>
-              {colorPopId === g.id && <div className="scene-group-colorpop">
-                {GROUP_COLORS.map(color => <button key={color} className={"scene-group-swatch" + (sharedColor === color ? " on" : "")} style={{ background: color }} title={color} onClick={() => { setGroupColor(g.id, color); setColorPopId(null); }} />)}
-                <label className="scene-group-swatch custom" title="직접 색 고르기"><input type="color" value={sharedColor || "#5a6270"} onChange={e => setGroupColor(g.id, e.target.value)} /></label>
-                <button className="scene-group-swatch none" title="색 없음" onClick={() => { setGroupColor(g.id); setColorPopId(null); }}>×</button>
-              </div>}
+              {/* 캔버스 색 펼침 한 모양(Jay 12-01) — 끝에 '색 없음' = 강조색 */}
+              {colorPopId === g.id && <SceneColorPalette label="그룹" value={sharedColor} customValue={sharedColor || "#5a6270"} noneLabel="색 없음"
+                onPick={color => { setGroupColor(g.id, color); setColorPopId(null); }} onCustom={color => setGroupColor(g.id, color)} />}
             </div>
             <span className="scene-minimap-sep" />
             <button className="scene-group-ungroup" title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon />Ungroup</button>
