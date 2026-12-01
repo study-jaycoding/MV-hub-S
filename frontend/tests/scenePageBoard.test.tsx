@@ -9,7 +9,7 @@ import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInterac
 import { canConnect } from "../src/lib/sceneEdges";
 import { BOARD_KINDS } from "../src/lib/boardCanvasDraw";
 import type { Scene, SceneCard } from "../src/lib/scenes";
-import { listScenes, listPersistedScenes, writeSceneSnapshot } from "../src/lib/scenes";
+import { listScenes, listPersistedScenes, writeSceneSnapshot, deleteScene, updateScene } from "../src/lib/scenes";
 import { writeScenesStore, settleSceneStoreForTest, delaySceneStoreWritesForTest, failSceneStoreWritesForTest } from "../src/lib/sceneStore";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { getAccountNamespace } from "../src/lib/accountScope";
@@ -150,4 +150,23 @@ it("하위 씬 저장 실패 후 다시 시도하면 같은 하위 씬을 쓴다
   await fixture.place();
   expect(listScenes(null).filter(scene => scene.pageOf)).toHaveLength(1);
   expect(listScenes(null).find(scene => scene.id === "root")!.cards[0]?.pageId).toBe(child.id);
+});
+it.each(["deleted", "reparented", "workspace"])("저장 실패 뒤 재시도 대상이 %s이면 다음 놓기는 새 페이지를 만든다", async change => {
+  const fixture = await boardFixture();
+  const fail = () => { if (listScenes(null).some(scene => scene.pageOf)) failSceneStoreWritesForTest(true); };
+  await act(async () => root.render(<SceneBoard scene={{ ...parent, cards: [] }} pageScenes={listScenes(null)} onChange={fixture.save} onPageScenesChanged={fail} />));
+  await fixture.place();
+  const stale = listScenes(null).find(scene => scene.pageOf)!;
+  failSceneStoreWritesForTest(false);
+  await act(async () => {
+    await settleSceneStoreForTest();
+    if (change === "deleted") deleteScene(null, stale.id);
+    else updateScene(null, stale.id, change === "reparented" ? { pageOf: { parentId: "other" } } : { workspace: { id: "other", name: "other" } });
+    await settleSceneStoreForTest();
+  });
+  await fixture.show();
+  await fixture.click("페이지 놓기");
+  await fixture.place();
+  const entry = listPersistedScenes(null).find(scene => scene.id === "root")!.cards[0];
+  expect(entry?.kind).toBe("page"); expect(entry?.pageId).not.toBe(stale.id);
 });

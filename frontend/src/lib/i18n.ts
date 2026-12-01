@@ -9,7 +9,7 @@ import { type Lang, loadLang, saveLang } from "./theme";
 const EN: Record<string, string> = {
   "Page": "Page",
   "부모 캔버스에서 다시 놓을 수 있습니다": "Place it again in its parent canvas",
-  "Comfy 연결 실행 중에는 페이지를 바꿀 수 없습니다": "Cannot change pages during a connected Comfy run",
+  "Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다": "Cannot change canvases during a connected Comfy run",
   "페이지 카드는 복사하지 않았습니다 — 다른 카드만 복사했어요": "Page cards were not copied — only other cards were copied",
   "페이지 카드는 붙여넣지 않았습니다 — 다른 카드만 붙였어요": "Page cards were not pasted — only other cards were pasted",
   "페이지 놓기": "Place page",

@@ -15,6 +15,7 @@ import { mcpTabId } from "../../lib/mcpTab";
 import { beginSceneWork, canvasSceneTarget, ownsScene, CANVAS_OTHER_TAB, isCanvasFollower } from "../../lib/popupWindows";
 import { sameSceneContent } from "../../lib/sceneAbsorb";
 import { listPersistedScenes, listScenes, type Scene } from "../../lib/scenes";
+import { relationProblem, PAGE_RELATION_MESSAGE } from "../../lib/scenePages";
 import { captureMcpContext, mcpProjects, prepareMcpPlan, sendMcpReply, summarizeMcpContext, versionMcpReferences, type McpContext, type McpReply } from "../../lib/mcpContext";
 import { boundedText, executeMcpPlan, McpPreflightError, mcpFailureMessage, mcpDraftMatches, mcpPlanCards, mcpSceneHash, strictObject, type McpPlanRecord } from "../../lib/mcpPlans";
 import "./mcp.css";
@@ -329,17 +330,29 @@ export function McpConnection(props: McpConnectionProps) {
   }
 
   async function runPlan(initial: McpPlanRecord, connection: Connected, source: "app" | "mcp") {
-    const operationScope = captureSubmissionScope(initial.plan.workspace);
+    const capturedScope = captureSubmissionScope(initial.plan.workspace);
     if (busyRef.current) return;
     const releaseScene = beginSceneWork(canvasSceneTarget(initial.plan.scene_id));
     if (!releaseScene) { setError(t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")); return; }
     busyRef.current = true; setBusy(true); setError("");
     const observation = { plan_id: initial.id, running: true, error: null as string | null };
     execution.current = observation;
+    let pageBlocked = false;
+    const pageIsCurrent = () => {
+      if (!relationProblem(listScenes(null), initial.plan.scene_id)) return true;
+      if (!pageBlocked) {
+        pageBlocked = true;
+        observation.error = [observation.error, t(PAGE_RELATION_MESSAGE)].filter(Boolean).join("\n");
+        setError(observation.error);
+      }
+      return false;
+    };
+    const operationScope = { ...capturedScope, isCurrent: () => capturedScope.isCurrent!() && pageIsCurrent() };
     let submissionAttempted = false;
     try {
       await executeMcpPlan(initial, {
         check: async () => {
+          if (!pageIsCurrent()) throw new McpPreflightError("scene");
           if (!ownsScene(canvasSceneTarget(initial.plan.scene_id))) throw new Error(isCanvasFollower() ? `${CANVAS_OTHER_TAB}. 그 뒤에 다시 실행하세요.` : "캔버스가 별도 창에 떠 있어 실행하지 않았습니다. 창을 닫은 뒤 다시 실행하세요."); // 이 창은 씬을 쓰지 않는다 — 카드만 남기 전에 멈춘다
           await call(connection, "/app/check");
           if (!context.current || context.current.id !== initial.plan.context_id || await mcpSceneHash(await readScene()) !== initial.plan.scene_hash) throw new Error("계획 작성 뒤 캔버스가 바뀌었거나 연결이 새로 시작되었습니다. 새 계획이 필요합니다.");
@@ -350,6 +363,7 @@ export function McpConnection(props: McpConnectionProps) {
             if (JSON.stringify(verified) !== JSON.stringify(item.reference_snapshot)) throw new Error("참고 자료의 버전이 바뀌었습니다. 다시 계획하세요.");
           }
           assertConnection(connection);
+          if (!pageIsCurrent()) throw new McpPreflightError("scene");
         },
         approve: (record) => call(connection, `/plans/${record.id}/approve`, { revision: record.revision, source }),
         persistCards: async (body) => {
@@ -378,6 +392,7 @@ export function McpConnection(props: McpConnectionProps) {
           assertConnection(connection);
           let phase: "scene" | "references" | "cost" | "policy" = "scene";
           try {
+            if (!pageIsCurrent()) throw new McpPreflightError("scene");
             if (current.current.activeSceneId !== initial.plan.scene_id) throw new Error("선택한 캔버스가 바뀌어 제출을 중단했습니다.");
             if (!mcpDraftMatches(initial.plan, await readScene())) throw new Error("승인한 카드가 수정되거나 삭제되어 제출을 중단했습니다.");
             phase = "references";
@@ -397,7 +412,7 @@ export function McpConnection(props: McpConnectionProps) {
           if (!ownsScene(canvasSceneTarget(initial.plan.scene_id)) || current.current.activeSceneId !== initial.plan.scene_id) throw new McpPreflightError("scene");
           current.current.canvasDocument.flush(canvasTarget(initial.plan.scene_id));
           const latest = listScenes(null).find((candidate) => candidate.id === initial.plan.scene_id);
-          if (!latest || !mcpDraftMatches(initial.plan, latest)) throw new McpPreflightError("scene");
+          if (!pageIsCurrent() || !latest || !mcpDraftMatches(initial.plan, latest)) throw new McpPreflightError("scene");
           const prepared = prepareCreateSubmission(item.request.create, item.request.workspace, item.request.canvas_link, operationScope);
           const result = await runSubmission({ ...prepared, send: () => { submissionAttempted = true; return prepared.send(); } }, {
             confirm: () => { assertConnection(connection); return current.current.confirmCanvasGeneration?.([item.request.canvas_link]) ?? false; },
@@ -413,7 +428,7 @@ export function McpConnection(props: McpConnectionProps) {
         changed: (record) => setPlan(record),
       });
     } catch (failure) {
-      if (!operationScope.isCurrent!()) return;
+      if (!capturedScope.isCurrent!() || pageBlocked) return;
       const previousError = observation.error;
       const message = submissionAttempted ? mcpFailureMessage(failure) : "이 실행은 생성 요청 API 호출 전에 중단되었습니다. 앱의 오류와 계획·연결 상태를 확인하세요. 자동 재제출하지 않습니다.";
       observation.error = [previousError, message].filter(Boolean).join("\n");

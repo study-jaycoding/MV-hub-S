@@ -8,9 +8,13 @@ import type { Generation } from "../src/types";
 import type { Scene } from "../src/lib/scenes";
 import type { McpPlanBody, McpPlanRecord } from "../src/lib/mcpPlans";
 
-const io = vi.hoisted(() => ({ http: vi.fn(), scenes: vi.fn(), confirm: vi.fn(), floating: false }));
+const io = vi.hoisted(() => ({ http: vi.fn(), scenes: vi.fn(), confirm: vi.fn(), floating: false, realSubmission: false }));
 vi.mock("../src/lib/popupWindows", async (original) => ({ ...await original<typeof import("../src/lib/popupWindows")>(), isCanvasFloating: () => io.floating, ownsScene: () => !io.floating }));
-vi.mock("../src/lib/http", async (original) => ({ ...await original<typeof import("../src/lib/http")>(), jsonFetch: io.http }));
+vi.mock("../src/lib/http", async original => {
+  const actual = await original<typeof import("../src/lib/http")>();
+  return { ...actual, jsonFetch: (...args: Parameters<typeof actual.jsonFetch>) =>
+    io.realSubmission && args[0] === "/api/gen-requests" ? actual.jsonFetch(...args) : io.http(...args) };
+});
 vi.mock("../src/lib/scenes", async (original) => ({
   ...await original<typeof import("../src/lib/scenes")>(),
   listScenes: io.scenes, listPersistedScenes: io.scenes, confirmSceneWrite: io.confirm,
@@ -23,6 +27,8 @@ vi.mock("../src/api", () => ({ api: {
 import { api } from "../src/api";
 import { HttpError } from "../src/lib/http";
 import { setLang } from "../src/lib/i18n";
+import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
+import { setHubFeatures, REQUEST_RETRY_FEATURE } from "../src/lib/hubFeatures";
 import { McpConnection, mcpSetupConfig, mcpInstallCommand, type McpConnectionProps, type McpSetup } from "../src/components/mcp/McpConnection";
 
 type Command = { id: string; method: string; args: object };
@@ -79,6 +85,7 @@ async function prepare(count = 1) {
 beforeEach(async () => {
   vi.resetAllMocks();
   io.floating = false;
+  io.realSubmission = false;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("crypto", (await vi.importActual<{ webcrypto: Crypto }>("node:crypto")).webcrypto);
   scene = { id: "scene", name: "Scene", created_at: 1, cards: [], edges: [] };
@@ -134,7 +141,66 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => { root.unmount(); });
-  host.remove(); vi.useRealTimers(); vi.unstubAllGlobals();
+  host.remove(); setHubFeatures([]); vi.useRealTimers(); vi.unstubAllGlobals();
+});
+
+it.each(["check", "submit", "cost"].flatMap(stage => ["missing", "workspace", "cycle"].map(problem => [stage, problem])))("페이지 관계 %s 단계의 %s는 유료 제출 전에 막는다", async (stage, problem) => {
+  scene = { ...scene, pageOf: { parentId: "parent" } };
+  let parent: Scene | null = { ...scene, id: "parent", pageOf: undefined };
+  io.scenes.mockImplementation(() => [clone(scene), ...(parent ? [clone(parent)] : [])]);
+  const invalidate = () => {
+    if (problem === "missing") parent = null;
+    else parent = { ...parent!, ...(problem === "workspace" ? { workspace: { id: "other", name: "other" } } : { pageOf: { parentId: "scene" } }) };
+  };
+  await pair(); const plan = await prepare();
+  if (stage === "check") invalidate();
+  else if (stage === "submit") vi.mocked(props.prepareCanvasGenerationBatch).mockImplementation(async (_id, _cards, links = []) => { invalidate(); return links; });
+  else vi.mocked(api.estimateCost).mockImplementation(async () => { invalidate(); return { credits: 3 }; });
+  await command("execute_generation_plan", plan);
+  await until(() => host.querySelector("[role=alert]")?.textContent?.includes(PAGE_RELATION_MESSAGE) === true);
+  if (stage === "check") {
+    expect(record?.status).toBe("proposed"); expect(props.patchSceneById).not.toHaveBeenCalled();
+  } else {
+    await until(() => record?.items[0].state === "rejected");
+    expect(record?.items[0].error).toContain("선택 캔버스 또는 승인 카드");
+    expect(props.discardCanvasGeneration).toHaveBeenCalledOnce();
+  }
+  expect(api.prepareCreate).not.toHaveBeenCalled(); expect(events).not.toContain("submit");
+});
+
+it("MCP 재전송 직전에 부모 관계가 바뀌면 실제 HTTP 두 번째 전송을 막고 페이지 안내를 남긴다", async () => {
+  scene = { ...scene, pageOf: { parentId: "parent" } };
+  let parent: Scene = { ...scene, id: "parent", pageOf: undefined };
+  io.scenes.mockImplementation(() => [clone(scene), clone(parent)]);
+  await pair(); const plan = await prepare();
+  io.realSubmission = true; setHubFeatures([REQUEST_RETRY_FEATURE]);
+  const fetch = vi.fn(async () => {
+    parent = { ...parent, workspace: { id: "changed", name: "changed" } };
+    throw new TypeError("response lost");
+  });
+  vi.stubGlobal("fetch", fetch);
+  await command("execute_generation_plan", plan);
+  await until(() => record?.items[0].state === "uncertain");
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(host.querySelector("[role=alert]")?.textContent).toBe(PAGE_RELATION_MESSAGE);
+  expect(props.discardCanvasGeneration).not.toHaveBeenCalled();
+});
+it("앞 항목의 접수 성공·카드 연결 실패 안내는 다음 항목의 페이지 차단 뒤에도 보존한다", async () => {
+  scene = { ...scene, pageOf: { parentId: "parent" } };
+  let parent: Scene = { ...scene, id: "parent", pageOf: undefined };
+  io.scenes.mockImplementation(() => [clone(scene), clone(parent)]);
+  vi.mocked(props.settleCanvasGeneration).mockImplementationOnce(() => { throw new Error("local card write refused"); });
+  await pair(); const plan = await prepare(2);
+  vi.mocked(api.estimateCost).mockResolvedValueOnce({ credits: 3 }).mockImplementationOnce(async () => {
+    parent = { ...parent, workspace: { id: "changed", name: "changed" } };
+    return { credits: 3 };
+  });
+  await command("execute_generation_plan", plan);
+  await until(() => record?.items[1].state === "rejected");
+  expect(record?.items[0].state).toBe("submitted");
+  expect(api.prepareCreate).toHaveBeenCalledOnce();
+  const message = host.querySelector("[role=alert]")?.textContent;
+  expect(message).toContain("카드 연결에 실패"); expect(message).toContain(PAGE_RELATION_MESSAGE);
 });
 
 it("한 번 연결한 뒤 앱 승인 클릭 없이 카드·연결·제출·상태를 기존 순서로 저장한다", async () => {
@@ -439,8 +505,9 @@ it("영어 화면: 기본·처음 연결 설정·연결·계획까지 창의 글
   }
 });
 
-vi.mock("../src/features/generation/api", async (original) => ({
-  ...await original<typeof import("../src/features/generation/api")>(),
-  prepareCreateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareCreateSubmission>) => preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]),
+vi.mock("../src/features/generation/api", async (original) => {
+  const actual = await original<typeof import("../src/features/generation/api")>();
+  return { ...actual,
+  prepareCreateSubmission: (...args: Parameters<typeof actual.prepareCreateSubmission>) => io.realSubmission ? actual.prepareCreateSubmission(...args) : preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]),
   prepareRegenerateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareRegenerateSubmission>) => preparedFixture(api.prepareRegenerate(args[0], args[1], args[2], args[3]), args[2], args[3], args[4]),
-}));
+}; });

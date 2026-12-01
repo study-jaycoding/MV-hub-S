@@ -386,7 +386,7 @@ export default function App() {
   );
   const sceneViewMemoryRef = useRef(new Map<string, CanvasHandoff>());
   const selectSceneWithWorkspace = (id: string | null): boolean => {
-    if (id !== activeSceneId && sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 페이지를 바꿀 수 없습니다")); return false; }
+    if (id !== activeSceneId && sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다")); return false; }
     if (fixedCanvasScene && id !== fixedCanvasScene.sceneId) return false;
     if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return false; }
     if (!selectScene(id)) return false;
@@ -415,7 +415,7 @@ export default function App() {
     if (!list.some(scene => scene.id === id) || !list.some(scene => scene.id === sourceId)) return false;
     if (!entryOf(list, sourceId, id) && !ancestors(list, sourceId).some(scene => scene.id === id)
       && !(effectiveParent(list, sourceId) && effectiveParent(list, sourceId)?.id === effectiveParent(list, id)?.id)) return false;
-    if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 페이지를 바꿀 수 없습니다")); return false; }
+    if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다")); return false; }
     if (!ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return true; }
     return pageOpenRef.current(id);
   }), [flash, sceneActionRef, t]);

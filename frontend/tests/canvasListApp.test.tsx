@@ -24,6 +24,7 @@ let prompt: PromptProps;
 let covered: readonly string[];
 let refresh: () => void;
 let select: (id: string) => void;
+let receivePageOpen: ((id: string, sourceId: string) => boolean) | undefined;
 const flushes: string[] = [];
 const forwarded = vi.fn();
 const ioRuns = vi.fn();
@@ -49,6 +50,7 @@ beforeEach(async () => {
     isSceneWindow: () => fixed, isCanvasWindow: () => whole || fixed,
     ownsScene: ({ sceneId }: { sceneId: string }) => !away.has(sceneId), ownsTabList: () => !fixed,
     bringSceneForward: forwarded, useCanvasFloating: () => canvasFloating,
+    onPageOpenRequest: (handler: typeof receivePageOpen) => { receivePageOpen = handler; return () => { receivePageOpen = undefined; }; },
   }));
   vi.doMock("../src/lib/scenes", async original => ({ ...await original<typeof import("../src/lib/scenes")>(), listScenes: () => rows }));
   vi.doMock("../src/lib/useSceneCoordination", async () => {
@@ -71,6 +73,7 @@ beforeEach(async () => {
   vi.doMock("../src/components/scene/SceneBoard", () => ({ SceneBoard: (props: BoardProps) => {
     board = props;
     useEffect(() => {
+      board = props;
       if (props.actionRef) props.actionRef.current = { sceneId: props.scene.id, comfyPlanRunning: () => running,
         flushCamera: () => flushes.push("camera"), flushPending: () => flushes.push("pending"), selection: () => null } as never;
       return () => { if (props.actionRef) props.actionRef.current = null; board = null; };
@@ -140,6 +143,44 @@ it("다른 창 안내에서도 목록에 들어가고 떼어낸 카드는 그 �
 it("Comfy 연결 실행 중에는 거절하고 끝난 뒤 같은 전환이 성공한다", async () => {
   await mount(); running = true; list(); expect(view.container.querySelector(".canvas-list")).toBeNull(); expect(document.body.textContent).toContain("연결 생성이 끝난 뒤");
   running = false; list(); expect(view.container.querySelector(".canvas-list")).not.toBeNull();
+});
+it.each(["page", "tab"])("공통 탐색 관문은 Comfy 실행 중 %s 전환을 막고 종료 뒤 허용한다", async via => {
+  await mount(); running = true;
+  const navigate = () => {
+    if (via === "page") return act(() => board!.onOpenScene!("B"));
+    click([...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!);
+  };
+  navigate(); await settle();
+  expect(screen.sceneId).toBe("A");
+  expect(document.body.textContent).toContain("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다");
+  running = false; navigate(); await settle(); expect(screen.sceneId).toBe("B");
+});
+
+function pageTree() {
+  rows = [
+    { ...makeScene("A"), cards: [{ id: "entry", kind: "page", pageId: "C", x: 0, y: 0 }] }, makeScene("B"),
+    { ...makeScene("C"), pageOf: { parentId: "A" } }, { ...makeScene("D"), pageOf: { parentId: "A" } },
+    { ...makeScene("E"), pageOf: { parentId: "C" } },
+  ];
+}
+it.each([
+  ["A", "C", true], ["E", "A", true], ["E", "C", true], ["C", "D", true],
+  ["A", "D", false], ["C", "B", false], ["A", "missing", false], ["missing", "C", false],
+] as const)("App 수신 검사 %s → %s = %s: 실제 입구·조상·형제만 연다", async (source, target, allowed) => {
+  pageTree(); await mount();
+  let result: boolean | undefined;
+  act(() => { result = receivePageOpen!(target, source); }); await settle();
+  expect(result).toBe(allowed); expect(screen.sceneId).toBe(allowed ? target : "A");
+});
+it("App 수신 검사는 Comfy 실행·창 소유권·요청 도착 전 삭제도 확인한다", async () => {
+  pageTree(); await mount(); running = true;
+  let result: boolean | undefined;
+  act(() => { result = receivePageOpen!("C", "A"); }); expect(result).toBe(false);
+  running = false; away.add("C");
+  act(() => { result = receivePageOpen!("C", "A"); }); expect(result).toBe(true);
+  expect(forwarded).toHaveBeenCalledOnce(); expect(screen.sceneId).toBe("A");
+  away.clear(); rows = rows.filter(row => row.id !== "C");
+  act(() => { result = receivePageOpen!("C", "A"); }); expect(result).toBe(false);
 });
 it("빠른 목록 왕복은 이전 화면 명령의 viewKey를 폐기하고 탭 선택도 판으로 돌아온다", async () => {
   await mount(); const before = screen.viewKey;

@@ -47,7 +47,7 @@ export const rootOf = (scenes: readonly Scene[], id: string): Scene | null => an
 export const isOrphan = (scenes: readonly Scene[], id: string) => pageRelations(scenes).broken.has(id);
 export const depthOf = (scenes: readonly Scene[], id: string) => ancestors(scenes, id).length;
 export const childrenOf = (scenes: readonly Scene[], id: string) => scenes.filter(scene => pageParentId(scene) === id);
-export const hasChildren = (scenes: readonly Scene[], id: string) => scenes.some(scene => pageParentId(scene) === id);
+export const hasChildren = (scenes: readonly Scene[], id: string) => scenes.some(scene => effectiveParent(scenes, scene.id)?.id === id);
 export const topLevelScenes = (scenes: readonly Scene[]) => scenes.filter(scene => !effectiveParent(scenes, scene.id));
 export const relationProblem = (scenes: readonly Scene[], id: string) =>
   pageRelations(scenes).problems.get(id) ?? null;

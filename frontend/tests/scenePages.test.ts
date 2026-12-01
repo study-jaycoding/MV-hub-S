@@ -16,6 +16,11 @@ describe("page relations I1-I7", () => {
     const list = [scene("a", "b"), ...(problem === "cycle" ? [scene("b", "a")] : [])];
     expect(relationProblem(list, "a")).toBe(problem); expect(isOrphan(list, "a")).toBe(true);
     expect(effectiveParent(list, "a")).toBeNull(); expect(topLevelScenes(list)).toEqual(list); expect(list[0].pageOf?.parentId).toBe("b");
+    expect(hasChildren(list, "a")).toBe(false); expect(hasChildren(list, "b")).toBe(false);
+  });
+  it.each(["__proto__", "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf", "", 0, null, {}, []])("invalid parent id %j becomes a top-level canvas", parentId => {
+    const stored = readStoredScene({ ...scene("root"), pageOf: { parentId } });
+    expect(stored.pageOf).toBeUndefined();
   });
   it("leaves absent targets and unrelated canvases to existing scene handling", () => {
     expect(relationProblem([], "absent")).toBeNull();

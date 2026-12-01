@@ -57,6 +57,13 @@ def test_common_copy_cases(mark):
     assert store.page_relation({"copy": scene}, "copy") == (None, None)
 
 
+@pytest.mark.parametrize("parent", ["__proto__", "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf", "", 0, None, {}, []])
+def test_invalid_parent_id_is_top_level(parent):
+    scene = {"id": "root", "pageOf": {"parentId": parent}}
+    assert store.page_parent_id(scene) is None
+    assert store.page_relation({"root": scene}, "root") == (None, None)
+
+
 def test_common_depth_and_trim_cases():
     scenes = {str(i): {"id": str(i), "workspace": {"id": " x " if i % 2 else "x"}, **({"pageOf": {"parentId": str(i - 1)}} if i else {})} for i in range(10)}
     assert store.page_relation(scenes, "8") == ("7", None)

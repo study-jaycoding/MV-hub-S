@@ -301,7 +301,11 @@ def page_parent_id(scene):
         return None
     relation = scene.get("pageOf")
     parent = relation.get("parentId") if isinstance(relation, dict) else None
-    return parent if isinstance(parent, str) and parent else None
+    # Match readStoredScene's isSafeId: exclude Object.prototype property names.
+    unsafe = {"__proto__", "constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty",
+              "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable",
+              "toString", "toLocaleString", "valueOf"}
+    return parent if isinstance(parent, str) and parent and parent not in unsafe else None
 
 
 def page_relation(scenes, scene_id):

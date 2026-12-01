@@ -2662,6 +2662,9 @@ export function SceneBoard({
     try {
       const before = canvasSession.flush();
       if (!before.queued || !await before.confirmed || !current()) return;
+      const retry = pageRetry.current, pages = listScenes(null);
+      if (retry && (retry.account !== account || !pages.some(item => item.id === retry.pageId)
+        || relationProblem(pages, retry.pageId) || effectiveParent(pages, retry.pageId)?.id !== retry.parentId)) pageRetry.current = null;
       let pageId = existingId ?? (pageRetry.current?.account === account && pageRetry.current.parentId === parentId ? pageRetry.current.pageId : undefined);
       if (!pageId) {
         const parent = listScenes(null).find(item => item.id === parentId)!;
@@ -2673,6 +2676,8 @@ export function SceneBoard({
         if (!await write.confirmed) { flashMsg(t("페이지 저장을 확인하지 못했습니다. 다시 놓기로 이어서 시도하세요")); return; }
       }
       const latest = listScenes(null);
+      if (pageRetry.current?.pageId === pageId && (!latest.some(item => item.id === pageId)
+        || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId)) pageRetry.current = null;
       if (!current() || !listPersistedScenes(null).some(item => item.id === pageId) || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId) {
         flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다")); return;
       }

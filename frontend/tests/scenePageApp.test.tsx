@@ -20,6 +20,10 @@ import { effectiveParent } from "../src/lib/scenePages";
 import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
 import { useSceneGenerationSubmission } from "../src/lib/useSceneGenerationSubmission";
 import { useSceneComfyExecution } from "../src/lib/useSceneComfyExecution";
+import { recoverCanvasComfyRuns } from "../src/lib/useCanvasComfyRuns";
+import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
+import { createCanvasDocumentPort } from "../src/features/canvas/api";
+import type { ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Generation } from "../src/types";
 const ownership = vi.hoisted(() => ({ denied: new Set<string>(), tabs: true }));
 vi.mock("../src/lib/popupWindows", async original => ({ ...await original<typeof import("../src/lib/popupWindows")>(), ownsScene: (target: { sceneId: string }) => !ownership.denied.has(target.sceneId), ownsTabList: () => ownership.tabs }));
@@ -104,6 +108,15 @@ it("지금 페이지 삭제가 확정된 뒤 부모로 이동하고 부모의 �
   expect(coordination.activeSceneId).toBe("root");
   expect(listPersistedScenes(null).some(scene => scene.id === "page")).toBe(false);
   expect(listPersistedScenes(null).find(scene => scene.id === "root")!.cards).toEqual([]);
+});
+it("고리의 두 캔버스는 하위가 있다고 서로 삭제를 막지 않는다", async () => {
+  await writeScenesStore({ "local::_none": [{ ...base, pageOf: { parentId: "page" } }, child] });
+  setActiveSceneId(null, "root");
+  await act(async () => root.render(<Coordination />));
+  await act(async () => coordination.removeSceneById("root"));
+  expect(listPersistedScenes(null).map(scene => scene.id)).toEqual(["page"]);
+  await act(async () => coordination.removeSceneById("page"));
+  expect(listPersistedScenes(null)).toEqual([]);
 });
 it.each(["root", "page"])("%s 삭제 재생 때 다른 창이 추가한 하위 페이지를 다시 검사한다", async id => {
   await writeScenesStore({ "local::_none": id === "root" ? [base] : [base, child] });
@@ -242,4 +255,24 @@ it("관계가 깨진 페이지는 Comfy 단독 실행도 외부 요청 없이 �
   await act(async () => root.render(<Execute />));
   let result = true; await act(async () => { result = await execution.runComfy("comfy"); });
   expect(result).toBe(false); expect(send).not.toHaveBeenCalled();
+});
+it("페이지 삭제 뒤 도착한 Comfy 결과는 씬을 되살리거나 다른 판에 붙이지 않는다", async () => {
+  const page: Scene = { ...child, cards: [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: "{}" } }], comfyCardRuns: { c: { groupId: "group", groupSeq: 1 } } };
+  page.comfyRuns = [{ version: 1, attemptId: "late", cardId: "c", copyIndex: 0, runGroupId: "group", groupSeq: 1,
+    originHubId: "hub", originDeviceId: "pc", localState: "submitted", ...comfySceneFingerprints(page, "c")! }];
+  await writeScenesStore({ "local::_none": [base, page] });
+  let deliver!: (result: { runs: ComfyCanvasResolution[] }) => void;
+  const origin = { hub_id: "hub", device_id: "pc" };
+  const api = { canvasOrigin: vi.fn(async () => origin),
+    resolveCanvasRuns: vi.fn(() => new Promise<{ runs: ComfyCanvasResolution[] }>(resolve => { deliver = resolve; })),
+    ackCanvasRun: vi.fn() };
+  const options = { canvasDocument: createCanvasDocumentPort({ flushPending: () => {} }), canWrite: () => true, api };
+  const pending = recoverCanvasComfyRuns(options);
+  await Promise.resolve(); expect(api.resolveCanvasRuns).toHaveBeenCalledOnce();
+  expect(deleteScene(null, "page")).toBe(true); await settleSceneStoreForTest();
+  deliver({ runs: [{ attempt_id: "late", state: "saved", result_revision: 1, origin,
+    outputs: [{ output_key: "out", kind: "image", generation_id: "late-generation", state: "saved" }] }] });
+  await pending; await recoverCanvasComfyRuns(options);
+  expect(listPersistedScenes(null)).toEqual([base]);
+  expect(api.ackCanvasRun).not.toHaveBeenCalled(); expect(api.resolveCanvasRuns).toHaveBeenCalledOnce();
 });
