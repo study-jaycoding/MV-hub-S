@@ -101,7 +101,7 @@ it("F: 글꼴·크기·정렬·B/I/U/S는 위 막대에서 바꾸고 본문·편
   await click('[title="글씨 크기"]'); await click('.scene-head-menu button:nth-child(4)');
   await click('[title="글씨 정렬"]'); await click('.scene-head-menu button:nth-child(2)');
   for (const title of ["굵게", "기울임", "밑줄", "취소선"]) await click(`[title="${title}"]`);
-  expect(currentHead()).toMatchObject({ fontFamily: "serif", fontSize: 48, align: "center", bold: false, italic: true, underline: true, strike: true });
+  expect(currentHead()).toMatchObject({ fontFamily: "serif", fontSize: 64, align: "center", bold: false, italic: true, underline: true, strike: true });
   const shown = q(".scene-headnode-text").style.cssText;
   await mouse(q(".scene-headnode-text"), "dblclick"); expect(q(".scene-headnode-edit").style.cssText).toBe(shown);
   const value = currentHead(); await act(async () => root.render(<HeadCard mode="read" card={value} />)); expect(q(".scene-headnode-text").style.cssText).toBe(shown);
@@ -125,6 +125,23 @@ it("F: 정렬 단추 = 아이콘 + ▾, 펼침 = 아이콘 + Left·Center·Right
   }
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   expect(css).toContain('.scene-head-menu button[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }');
+});
+
+it("F: 크기 펼침 = 힉스필드 이름·값(Small 16…Huge 96, 숫자는 오른쪽 칸) · 지금 크기 표시 · 직접 입력 그대로(Jay 12-01)", async () => {
+  await show([{ ...head, fontSize: 40 }]); await pick("h");
+  await click('[title="글씨 크기"]');
+  const items = [...host.querySelectorAll<HTMLButtonElement>(".scene-head-size button")];
+  expect(items.map(item => [item.firstChild?.textContent, item.querySelector("span")?.textContent])).toEqual([["Small", "16"], ["Medium", "24"], ["Large", "40"], ["Extra large", "64"], ["Huge", "96"]]);
+  expect(items.map(item => item.getAttribute("aria-pressed"))).toEqual(["false", "false", "true", "false", "false"]);
+  expect(host.querySelector(".scene-head-size .scene-head-menu-sep + input")).not.toBeNull();
+  await click('.scene-head-size button:nth-child(5)'); expect(currentHead().fontSize).toBe(96);
+});
+
+it("E: 아이콘만 있는 이름표(New·Comfy)는 좌우 여백 6px — 알약이 아이콘에 맞는다(Jay 12-01)", () => {
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain(".scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; padding-left: 6px; padding-right: 6px; }");
+  // 떠 있는 이름표 공통(11px)보다 뒤에 있어야 이긴다
+  expect(css.indexOf(".scene-card-hd.scene-node-icon-label {")).toBeGreaterThan(css.indexOf(".scene-card-hd.scene-card-hd-float {"));
 });
 
 it("F: 스타일·잠금은 Undo 한 걸음이고 잠겨도 직접 선택은 되며 이동·편집·삭제·범위 선택은 막는다", async () => {

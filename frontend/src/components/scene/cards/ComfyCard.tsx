@@ -143,6 +143,7 @@ export function ComfyCard({
   toolbar,
   fill,
   width,
+  height,
   runningLocal,
   runtimeRunning,
   runningScope,
@@ -160,6 +161,7 @@ export function ComfyCard({
   toolbar: Omit<SceneObjectToolbarProps, "children" | "target" | "headerHeight"> | null;
   fill: boolean;
   width: number; // widthOf(card)
+  height: number; // heightOf(card) — 한 겹이면 생성 카드가 이 높이를 꽉 채운다
   runningLocal: boolean; // 부모 메모리 실행 집합(runningComfyIds)에 있는지
   runtimeRunning?: boolean; // 영속 묶음이 있으면 옛 창의 메모리 표식보다 우선한다.
   runningScope: string; // 다른 창의 실행을 맞춰 볼 계정·씬(comfyRunningScope)
@@ -481,9 +483,9 @@ export function ComfyCard({
                 : outs.filter((o) => (o.kind === "image" || o.kind === "video") && o.url);
               if (!textOuts.length && !repGen && !mediaFallback.length) return null;
               // 본문 안쪽 폭 = 카드 − 20(카드 테두리 --bw 2px×2 + 본문 여백 8px×2) — 전엔 − 24 라 4px 좁고 왼쪽에 붙었다(Jay 11-27).
-              //  한 겹(fullNode)이면 여백 없이 카드 − 4(테두리만).
+              //  한 겹(fullNode)이면 여백 없이 카드 − 4(테두리만) — 높이도 카드 − 4 로 꽉 채운다(전엔 150 고정이라 아래가 비었다, Jay 12-01).
               const outputNodeW = Math.max(96, width - (fullNode ? 4 : 20));
-              const outputNodeH = 150;
+              const outputNodeH = fullNode ? Math.max(60, height - 4) : 150;
               return (
                 <div className="scene-comfynode-outputs">
                   {textOuts.map((o, i) => (
@@ -503,7 +505,7 @@ export function ComfyCard({
                     </div>
                   ))}
                   {repGen ? (
-                    <div className="scene-comfynode-genwrap">
+                    <div className="scene-comfynode-genwrap" style={fullNode ? { height: outputNodeH } : undefined}>
                       <HistoryBoardNode
                         generation={repGen}
                         x={0}
@@ -605,7 +607,7 @@ export function ComfyCard({
                 {cfg.error && <button className="more" aria-expanded={failOpen} onMouseDown={stop}
                   onClick={(event) => { event.stopPropagation(); setFailInfo(open => !open); }}>상세 정보{failOpen ? " ▴" : ""}</button>}
               </div>
-            ) : st === "done" ? null : ( // 완료 = 결과만(밑 '완료' 글자 없음, Jay 11-27)
+            ) : st === "done" || fullNode ? null : ( // 완료·한 겹 = 결과만(밑 '완료'·'대기' 글자 없음, Jay 11-27·12-01)
               <div className={"scene-comfynode-status s-" + (st || "idle")}>{t("대기")}</div>
             )}
           </div>

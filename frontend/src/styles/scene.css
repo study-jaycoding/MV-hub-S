@@ -866,7 +866,8 @@
   opacity: 0; transition: opacity 0.12s ease;
 }
 .scene-card.sel .scene-card-hd.scene-card-hd-float { opacity: 1; }
-.scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; }
+/* 아이콘만 있는 이름표(New·Comfy)는 좌우 여백 6px — 알약이 아이콘에 맞게(전엔 글 이름표 11px 이라 New 가 넓었다, Jay 12-01) */
+.scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; padding-left: 6px; padding-right: 6px; }
 /* 힉스필드 로고는 그림 속 여백이 커서 16px 이면 'C' 보다 작아 보인다 — 22px 로 키우고 음수 여백으로 이름표 높이는 그대로(Jay 12-01) */
 .scene-card-hd.scene-node-icon-label > .scene-node-logo { margin: -3px -2px; }
 
@@ -1718,6 +1719,12 @@
 .scene-head-menu button[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
 .scene-object-toolbar .scene-toolbar-control > button { display: inline-flex; align-items: center; gap: 4px; }
 .scene-head-menu input { width: 100%; min-width: 0; box-sizing: border-box; color: var(--text); background: #131416; border: 1px solid var(--border2); border-radius: 6px; padding: 6px; }
+/* 크기 펼침(힉스필드처럼, Jay 12-01) — 이름 왼쪽·숫자 오른쪽 흐리게, 가는 선 아래 직접 입력 */
+.scene-head-size { width: 190px; padding: 8px; border-radius: 14px; }
+.scene-head-size button { justify-content: space-between; padding: 8px 10px; border-radius: 8px; font-size: 14px; font-weight: 600; }
+.scene-head-size button > span { color: var(--muted); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.scene-head-menu-sep { height: 1px; margin: 4px 2px 6px; background: rgba(255, 255, 255, 0.08); }
+.scene-head-size input { padding: 8px 10px; border-radius: 8px; }
 
 /* ── 생성 카드 아래 Generate 툴바 — 이 카드만 선택했을 때. 연결된 설정으로 바로 생성. ── */
 .scene-cardgen-bar {

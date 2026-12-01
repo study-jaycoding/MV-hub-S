@@ -171,6 +171,9 @@ it("결과가 대표 생성 하나면 한 겹(Jay 12-01) — 본문 여백 없�
   expect(cardEl().querySelector(".scene-comfynode-body")!.classList.contains("full")).toBe(true);
   const node = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
   expect(node.style.width).toBe("196px");
+  // 높이도 카드 − 4 로 꽉 채운다 — 전엔 150 고정이라 카드 아래가 검게 비었다(Jay 12-01 5173). 상태 줄('대기')도 없다
+  expect([node.style.height, cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap")!.style.height]).toEqual(["176px", "176px"]);
+  expect(cardEl().querySelector(".scene-comfynode-status")).toBeNull();
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   expect(css).toContain(".scene-comfynode-body.full { padding: 0; }");
   expect(css).toMatch(/\.scene-comfynode-body\.full \.linb-node,\s*\.scene-comfynode-body\.full \.linb-node\.sel \{ border: 0; box-shadow: none;/);
@@ -180,4 +183,6 @@ it("결과가 있어도 실패면 한 겹이 아니다 — 실패 판이 본문 
   const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
   await open(comfy({ genId: "g1", genIds: ["g1"] }, { status: "failed", error: "boom" }), { g1: gen });
   expect(cardEl().querySelector(".scene-comfynode-body")!.classList.contains("full")).toBe(false);
+  expect(cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap")!.style.height).toBe(""); // 한 겹이 아니면 CSS 150 그대로
+  expect(cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!.style.height).toBe("150px");
 });
