@@ -868,8 +868,11 @@ export interface SceneSnapshot {
 // 저장용 정규화 — 임시 상태만 정리하고 '내용'(refs 순서·프롬프트·텍스트)은 그대로 둔다.
 //  · 생성 카드: 결과(genId/genIds)가 있으면 status 는 저장 안 함(실제 상태는 서버가 결정), 없으면 empty.
 //  · refs 썸네일이 data:/blob: 이면 제거(무겁고 이식성 없음 — 실제 복원 기준은 file_path/genId).
-function normalizeCardForExport(card: SceneCard): SceneCard {
-  if (card.kind === "stroke") return normalizeStrokeCard(card);
+function normalizeCardForExport(card: SceneCard, index: number): SceneCard {
+  if (card.kind === "stroke") {
+    try { return normalizeStrokeCard(card); }
+    catch { throw new Error(`캔버스의 ${index + 1}번째 항목에 있는 선이 손상되어 내보내지 못했습니다. 원본은 그대로 보존됩니다`); }
+  }
   if (card.kind === "table") return normalizeTableCard(card);
   if (card.kind === "memo") return normalizeMemoCard(card);
   const c: SceneCard = { ...card };

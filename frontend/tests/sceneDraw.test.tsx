@@ -206,7 +206,9 @@ it("선은 복사·붙여넣기·그룹 만들기·범위 선택의 기존 길�
 
 it.each([.3, 1, 2.5])("배율 %s에서 잡는 띠는 화면 10px 이상이며 선 카드·SVG의 빈 곳은 누름을 받지 않는다", async z => {
   await show({ ...base(), cards: [stroke()], camera: { x: 0, y: 0, z } });
-  const hit = q(".scene-stroke-hit"); expect(Number(hit.getAttribute("stroke-width")) * z).toBeCloseTo(Math.max(10, 2 * z));
+  const hit = q(".scene-stroke-hit");
+  const cssWidth = Number(document.head.querySelector('style[data-scene-stroke-scale]')!.textContent!.match(/,([\d.e+-]+)px/)![1]);
+  expect(Math.max(parseFloat(hit.style.getPropertyValue("--scene-stroke-width")), cssWidth) * z).toBeCloseTo(Math.max(10, 2 * z));
   const css = readFileSync("src/styles/scene.css", "utf8");
   expect(css).toMatch(/\.scene-card\.scene-card-stroke\s*\{[^}]*pointer-events:\s*none/s);
   expect(css).toMatch(/\.scene-stroke-svg\s*\{[^}]*pointer-events:\s*none/s);
@@ -219,17 +221,20 @@ it("카메라 구독은 오버레이·잡는 띠를 React 없이 갱신하고 �
   const listeners = new Set<(ms: number) => void>();
   const cameraSource = { getSnapshot: () => camera, subscribe: (listener: (ms: number) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
   const canvasRef = createRef<HTMLDivElement>(), pathRef = createRef<SVGPathElement>();
-  await act(async () => root.render(<Profiler id="카메라 시험" onRender={commits}><div ref={canvasRef}><StrokeCard card={stroke()} canvasRef={canvasRef} cameraSource={cameraSource} /></div><DrawOverlay pathRef={pathRef} canvasRef={canvasRef} cameraSource={cameraSource} /></Profiler>));
+  await act(async () => root.render(<Profiler id="카메라 시험" onRender={commits}><div ref={canvasRef}><StrokeCard card={stroke()} /></div><DrawOverlay enabled pathRef={pathRef} canvasRef={canvasRef} cameraSource={cameraSource} /></Profiler>));
   const hit = q(".scene-stroke-hit"), write = vi.spyOn(hit, "setAttribute"); commits.mockClear();
+  const scaleStyle = document.head.querySelector('style[data-scene-stroke-scale]')!;
+  const hitWidth = () => Number(scaleStyle.textContent!.match(/,([\d.e+-]+)px/)![1]);
+  const styleWrites = vi.spyOn(scaleStyle, "textContent", "set");
   await act(async () => { camera = { x: 20, y: 30, z: .5 }; for (const listener of listeners) listener(0); });
-  expect(hit.getAttribute("stroke-width")).toBe("20"); expect(q(".scene-draw-overlay g").getAttribute("transform")).toBe("translate(20 30) scale(0.5)");
-  expect(commits).not.toHaveBeenCalled(); write.mockClear();
+  expect(hitWidth()).toBe(20); expect(q(".scene-draw-overlay g").getAttribute("transform")).toBe("translate(20 30) scale(0.5)");
+  expect(commits).not.toHaveBeenCalled(); write.mockClear(); styleWrites.mockClear();
   await act(async () => { camera = { ...camera, x: 60, y: 80 }; for (const listener of listeners) listener(0); });
   expect(q(".scene-draw-overlay g").getAttribute("transform")).toBe("translate(60 80) scale(0.5)");
-  expect(write).not.toHaveBeenCalled(); expect(commits).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled(); expect(styleWrites).not.toHaveBeenCalled(); expect(commits).not.toHaveBeenCalled();
   vi.spyOn(window, "getComputedStyle").mockReturnValue({ transform: "matrix(0.8, 0, 0, 0.8, 30, 40)" } as CSSStyleDeclaration);
   await act(async () => { camera = { x: 100, y: 200, z: 2 }; for (const listener of listeners) listener(250); });
-  expect(Number(hit.getAttribute("stroke-width")) * .8).toBeCloseTo(10);
+  expect(hitWidth() * .8).toBeCloseTo(10);
   expect(q(".scene-draw-overlay g").getAttribute("transform")).toBe("translate(30 40) scale(0.8)");
   expect(commits).not.toHaveBeenCalled();
 });
@@ -272,4 +277,37 @@ it("직접 색 입력 중 씬 전환은 옛 묶음을 끝내고 같은 ID 선의
   await key("z", { ctrlKey: true }); expect(lines()[0].color).toBe("#22c55e");
   await key("z", { ctrlKey: true }); expect(lines()[0].color).toBe("#22c55e");
   await key("z", { ctrlKey: true, shiftKey: true }); expect(lines()[0].color).toBe("#ddeeff");
+});
+
+it("선 없는 판은 구독하지 않고 선/그리기가 켜진 동안만 한 번 듣고 거둔다", async () => {
+  const listeners = new Set<(ms: number) => void>(), off = vi.fn();
+  const cameraSource = { getSnapshot: () => ({ x: 0, y: 0, z: 1 }), subscribe: (listener: (ms: number) => void) => { listeners.add(listener); return () => { off(); listeners.delete(listener); }; } };
+  const canvasRef = createRef<HTMLDivElement>(), pathRef = createRef<SVGPathElement>();
+  const render = (enabled: boolean, count = 0) => act(async () => root.render(<div ref={canvasRef}>{Array.from({ length: count }, (_, index) => <StrokeCard key={index} card={stroke(String(index))} />)}<DrawOverlay enabled={enabled} pathRef={pathRef} canvasRef={canvasRef} cameraSource={cameraSource} /></div>));
+  await render(false); expect(listeners.size).toBe(0); expect(document.head.querySelector('style[data-scene-stroke-scale]')).toBeNull();
+  await render(true, 300); expect(listeners.size).toBe(1);
+  const style = document.head.querySelector('style[data-scene-stroke-scale]')!, writes = vi.spyOn(style, "textContent", "set");
+  const reads = vi.spyOn(window, "getComputedStyle").mockReturnValue({ transform: "matrix(0.8, 0, 0, 0.8, 10, 20)" } as CSSStyleDeclaration);
+  await act(async () => { for (const listener of listeners) listener(250); });
+  expect(reads).toHaveBeenCalledTimes(1); expect(writes).toHaveBeenCalledTimes(1);
+  reads.mockClear(); writes.mockClear(); await frame();
+  expect(reads).toHaveBeenCalledTimes(1); expect(writes).not.toHaveBeenCalled();
+  expect(q('div').style.cssText).not.toContain('--scene-stroke');
+  await render(false); expect(listeners.size).toBe(0); expect(off).toHaveBeenCalledTimes(1);
+  expect(document.head.querySelector('style[data-scene-stroke-scale]')).toBeNull(); expect(canvasRef.current!.dataset.strokeScope).toBeUndefined();
+});
+
+it("공책의 정규화 전 선도 위치·SVG·선택·지우개가 같은 상자를 쓴다", async () => {
+  const raw: SceneCard = { id: "raw", kind: "stroke", x: 0, y: 0, stroke: { points: [100, 100, 200, 100], width: 2 } };
+  const original = JSON.stringify(raw);
+  await show({ ...base(), cards: [raw] });
+  const card = q('[data-id="raw"]');
+  expect([card.style.left, card.style.top, card.style.width, card.style.height]).toEqual(["99px", "99px", "102px", "2px"]);
+  expect(q('.scene-stroke-svg').getAttribute('viewBox')).toBe('0 0 102 2');
+  expect(q('.scene-stroke-hit').getAttribute('d')).toBe('M 1 1 L 101 1');
+  await start(90, 90); await move(210, 110); await up(210, 110); expect(card.classList.contains("sel")).toBe(true);
+  expect(q('.scene-stroke-toolbar').style.transform).toContain('translate(150px, 53px)');
+  expect(JSON.stringify(raw)).toBe(original); expect(saved).not.toHaveBeenCalled();
+  await enable(); await click(button("지우개")); await start(150, 90); await move(150, 110); await up(150, 110);
+  expect(lines()).toHaveLength(0); expect(JSON.stringify(raw)).toBe(original);
 });

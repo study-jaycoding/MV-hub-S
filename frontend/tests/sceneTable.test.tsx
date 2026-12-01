@@ -14,6 +14,7 @@ import { BOARD_KINDS } from "../src/lib/boardCanvasDraw";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { flushCanvasMemoryReturn } from "../src/lib/popupWindows";
 import { SceneObjectToolbar } from "../src/components/scene/SceneObjectToolbar";
+import { normalizeStrokeCard } from "../src/lib/sceneStroke";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, renders: vi.fn() }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
@@ -279,6 +280,54 @@ it("리뷰: 정리 전 원문 표의 첫 입력은 칸 차이로 추정하지 �
   await show(scene); saved.mockClear(); let accepted = true;
   await act(async () => { accepted = actions.current!.commitDocument({ type: "editTable", cardId: "raw", action: { type: "text", row: 0, col: 0, text: "x" } }); actions.current!.flushPending(); });
   expect(accepted).toBe(false); expect(saved).not.toHaveBeenCalled(); expect(raw.table!.cells[0][0]).toBe("");
+});
+
+it("그리기 리뷰: 연속 선 색은 전체 씬 한 번, 굵기·카드·배열·원문이 바뀌면 다시 잰다", async () => {
+  const first = normalizeStrokeCard({ id: "line", kind: "stroke", x: 0, y: 0, stroke: { points: [1, 1, 101, 1], width: 2 } });
+  const scene = { ...base(), cards: [first, { ...first, id: "other" }, { id: "bulk", kind: "text" as const, x: 10000, y: 0, prompt: "" }] };
+  await show(scene);
+  const stringify = JSON.stringify;
+  let fullScenes = 0;
+  const spy = vi.spyOn(JSON, "stringify").mockImplementation(((value: any, ...args: any[]) => {
+    if (value?.id === scene.id && Array.isArray(value.cards)) fullScenes++;
+    return stringify(value, ...args);
+  }) as typeof JSON.stringify);
+  const counts: number[] = [];
+  await act(async () => {
+    for (const command of [
+      { type: "styleStroke", cardId: "line", style: { color: "#22c55e" } },
+      { type: "styleStroke", cardId: "line", style: { color: "#5ac8fa" } },
+      { type: "styleStroke", cardId: "line", style: { width: 6 } },
+      { type: "styleStroke", cardId: "line", style: { color: "#ef4444" } },
+      { type: "styleStroke", cardId: "other", style: { color: "#22c55e" } },
+    ] as const) {
+      expect(actions.current!.commitDocument(command)).toBe(true); counts.push(fullScenes);
+    }
+    expect(actions.current!.commitDocument({ type: "editCardPrompt", cardId: "bulk", prompt: "별도 변경" })).toBe(true);
+    expect(actions.current!.commitDocument({ type: "styleStroke", cardId: "other", style: { color: "#5ac8fa" } })).toBe(true); counts.push(fullScenes);
+  });
+  expect(counts).toEqual([1, 1, 2, 3, 4, 5]);
+  await act(async () => { expect(actions.current!.commitDocument({ type: "styleStroke", cardId: "other", style: { color: "#ef4444" } })).toBe(true); });
+  spy.mockRestore();
+  expect(fullScenes).toBe(6);
+  expect(latest().find(card => card.id === "other")!.color).toBe("#ef4444");
+});
+
+it.each([false, true])("그리기 리뷰: 정리 여부 %s인 선의 한도 초과 색은 저장·Undo 없이 거절한다", async canonical => {
+  const raw: SceneCard = { id: "line", kind: "stroke", x: 0, y: 0, color: "#ffffff", stroke: { points: [100, 100, 200, 100], width: 2 } };
+  const line = canonical ? normalizeStrokeCard(raw) : raw;
+  const bulk: SceneCard = { id: "bulk", kind: "text", x: 10000, y: 0, prompt: "" };
+  const scene = { ...base(), cards: [line, bulk] };
+  bulk.prompt = "a".repeat(5 * 1024 * 1024 + (canonical ? 1 : -1) - new TextEncoder().encode(JSON.stringify(scene)).byteLength);
+  await show(scene); saved.mockClear();
+  await act(async () => {
+    for (const color of ["#22c55e", "#5ac8fa"])
+      expect(actions.current!.commitDocument({ type: "styleStroke", cardId: "line", style: { color } })).toBe(false);
+    actions.current!.flushPending();
+  });
+  expect(saved).not.toHaveBeenCalled(); expect(line.color).toBe("#ffffff");
+  await click(button("되돌리기 (Ctrl+Z)"));
+  expect(saved).not.toHaveBeenCalled(); expect(line.color).toBe("#ffffff");
 });
 
 it("넘침 실측은 카드 rect와 막대에 반영되지만 저장 rows/h를 덮지 않는다", async () => {

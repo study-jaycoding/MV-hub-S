@@ -64,20 +64,21 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const current = () => mounted.current && live.current === target && target.accountNamespace === getAccountNamespace()
     && ownsScene(canvasSceneTarget(target.sceneId)) && options.sceneIdRef.current === target.sceneId && !options.frozenRef.current;
   const snapshot = (): CanvasSnapshot => ({ cards: options.cardsRef.current, edges: options.edgesRef.current, groups: options.groupsRef.current });
-  const tableFits = (next: CanvasSnapshot, command?: Extract<CanvasEditCommand, { type: "editTable" }>) => {
+  const tableFits = (next: CanvasSnapshot, command?: Extract<CanvasEditCommand, { type: "editTable" | "styleStroke" }>) => {
     const source = sourceSceneRef.current, before = snapshot(), cached = tableBytesRef.current;
     const same = cached && cached.source === source && cached.snapshot.cards === before.cards
       && cached.snapshot.edges === before.edges && cached.snapshot.groups === before.groups;
     const encoder = new TextEncoder();
     const sceneBytes = (value: CanvasSnapshot) => encoder.encode(JSON.stringify({ ...(source ?? { id: options.sceneId, name: "", created_at: 0 }), ...value })).byteLength;
-    const text = command?.action.type === "text" ? command.action : null;
-    const previousCard = text ? before.cards.find(card => card.id === command!.cardId) : undefined;
-    const nextCard = text ? next.cards.find(card => card.id === command!.cardId) : undefined;
+    const text = command?.type === "editTable" && command.action.type === "text" ? command.action : null;
+    const colorOnly = command?.type === "styleStroke" && Object.keys(command.style).length === 1 && "color" in command.style;
+    const previousCard = text || colorOnly ? before.cards.find(card => card.id === command!.cardId) : undefined;
+    const nextCard = text || colorOnly ? next.cards.find(card => card.id === command!.cardId) : undefined;
     let bytes: number;
-    // 같은 불변 스냅샷의 정규화된 카드라면 바뀌는 것은 이 칸의 JSON 문자열뿐이다.
-    if (same && previousCard === cached.canonicalCard && nextCard && text && next.edges === before.edges && next.groups === before.groups) {
-      const cellBytes = (card: SceneCard) => encoder.encode(JSON.stringify(card.table!.cells[text.row][text.col])).byteLength;
-      bytes = cached.bytes + cellBytes(nextCard) - cellBytes(previousCard!);
+    // 앞 명령이 정리한 같은 카드면 칸 글·선 색만 달라져 씬 전체를 다시 읽지 않아도 된다.
+    if (same && previousCard === cached.canonicalCard && nextCard && (text || colorOnly) && next.edges === before.edges && next.groups === before.groups) {
+      const fieldBytes = (card: SceneCard) => encoder.encode(JSON.stringify(text ? card.table!.cells[text.row][text.col] : card.color)).byteLength;
+      bytes = cached.bytes + fieldBytes(nextCard) - fieldBytes(previousCard!);
     } else bytes = sceneBytes(next);
     if (bytes > SCENE_IMPORT_MAX_BYTES && bytes >= (same ? cached.bytes : sceneBytes(before))) {
       options.onTableError?.("캔버스 저장 한도(5MB)를 넘어서 표를 바꿀 수 없습니다. 내용을 줄여 주세요");
@@ -410,7 +411,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
         // 큰 옛 씬도 잠금을 풀어 내용을 줄일 수 있어야 한다(false가 true보다 한 바이트 길다).
         const unlocking = (command.type === "editTable" && command.action.type === "lock" && !command.action.locked)
           || (command.type === "styleStroke" && command.style.locked === false && Object.keys(command.style).length === 1);
-        if (!unlocking && !tableFits(edit.snapshot, command.type === "editTable" ? command : undefined)) return false;
+        if (!unlocking && !tableFits(edit.snapshot, command.type === "editTable" || command.type === "styleStroke" ? command : undefined)) return false;
         if (cellKey && tableCellRef.current !== cellKey) {
           input.flushPending(); history.beginGesture(); tableCellRef.current = cellKey;
         }

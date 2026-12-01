@@ -167,3 +167,14 @@ it.each(["select", "delete", "handoff", "account", "list"])("대기 Export가 %s
   act(() => select("B")); await settle();
   if (button("캔버스")) click(button("캔버스")); await settle(); expect(ioRuns).not.toHaveBeenCalled();
 });
+
+it("손상 선의 파일 내보내기는 항목을 알리고 다운로드하지 않는다", async () => {
+  rows[0].cards.push({ id: "bad", kind: "stroke", x: 0, y: 0, stroke: { points: [100, 100, 200], width: 2 } });
+  const original = JSON.stringify(rows[0]);
+  const downloads = await import("../src/lib/download"), download = vi.spyOn(downloads, "downloadText");
+  await mount();
+  act(() => refresh()); await settle();
+  act(() => { board!.onSaveScene!(); });
+  expect(document.body.textContent).toContain("2번째 항목에 있는 선이 손상되어 내보내지 못했습니다");
+  expect(download).not.toHaveBeenCalled(); expect(JSON.stringify(rows[0])).toBe(original);
+});

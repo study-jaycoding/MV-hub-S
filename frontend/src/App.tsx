@@ -1891,7 +1891,9 @@ export default function App() {
   //  camera 인자는 SceneBoard 의 '라이브 카메라'(debounce 로 지연된 activeScene.camera 대신 최신).
   const handleSaveScene = (camera?: { z: number; x: number; y: number }) => {
     if (!activeScene) return;
-    const text = exportSceneText(camera ? { ...activeScene, camera } : activeScene);
+    let text: string;
+    try { text = exportSceneText(camera ? { ...activeScene, camera } : activeScene); }
+    catch (error) { flash(error instanceof Error ? error.message : "캔버스를 내보내지 못했습니다"); return; }
     // 공용 헬퍼로 저장 — 앵커를 문서에 붙였다 떼고(브라우저에 따라 미부착 앵커의 click 은 무시됨),
     // object URL 회수도 클릭 뒤로 미룬다(동기 revoke 는 저장 전에 URL 이 사라질 수 있음).
     downloadText(

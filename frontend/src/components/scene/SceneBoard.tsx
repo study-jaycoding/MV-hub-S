@@ -280,6 +280,11 @@ const laneDelta = (lane: ScenePortLane, card: SceneCard) => {
   const idx = i < 0 ? (n - 1) / 2 : i; // 그 카드에 없는 레인은 중앙
   return (idx - (n - 1) / 2) * gap;
 };
+function displayStrokeCard(card: SceneCard): SceneCard {
+  if (card.kind === "stroke") { try { return normalizeStrokeCard(card); } catch { /* 손상 원문은 표시에서만 건너뛰고 저장하지 않는다. */ } }
+  return card;
+}
+
 // 렌더마다 새로 만들어지는 핸들러 묶음을 '정체성이 안 바뀌는' 묶음으로 바꾼다 — 부르면 늘 **마지막 렌더의 것**이 돈다.
 //  memo 카드에 넘기는 함수에 쓴다: 정체성이 그대로라 카드는 다시 그려지지 않고, 마지막 것을 부르므로 낡은 값을 보지 않는다.
 //  ★이벤트에서 부르는 함수에만 쓴다. 카드가 **그릴 때** 불러 값을 얻는 함수에 쓰면, 그 함수가 읽는 값이 바뀌어도 카드가 다시
@@ -1387,12 +1392,10 @@ export function SceneBoard({
   }, []);
   // ── f 키 프레이밍 · 미니맵 이동 공용 카메라 유틸 ──
   // 카드 한 장의 바깥 사각형(캔버스 좌표). 레퍼런스는 실제 측정 높이, 생성은 고정.
-  const cardRect = (c: SceneCard) => ({
-    x: c.x,
-    y: c.y,
-    w: widthOf(c),
-    h: heightOf(c),
-  });
+  const cardRect = (raw: SceneCard) => {
+    const c = displayStrokeCard(raw);
+    return { x: c.x, y: c.y, w: widthOf(c), h: heightOf(c) };
+  };
   // f 키 — 선택 있으면 그 카드(들) 중심, 없으면 전체 카드. 단일 카드는 과확대 방지로 줌 상한을 낮게.
   const frameView = () => {
     const sel = selectedRef.current;
@@ -2413,7 +2416,7 @@ export function SceneBoard({
   const rectFromCards = (ids: string[]) =>
     groupRectFromCards(
       ids,
-      new Map(cardsRef.current.map((card) => [card.id, card] as const)),
+      new Map(cardsRef.current.map((card) => [card.id, displayStrokeCard(card)] as const)),
       (card) => ({ w: widthOf(card), h: heightOf(card) }),
     );
   // pruneGroups(삭제·유령 카드 정리)는 순수 계산이라 sceneDerive.ts 로 분리(테스트 대상).
@@ -2872,7 +2875,7 @@ export function SceneBoard({
   const currentGroupFrames = () =>
     deriveGroupViews(
       groupsRef.current,
-      new Map(cardsRef.current.map((card) => [card.id, card] as const)),
+      new Map(cardsRef.current.map((card) => [card.id, displayStrokeCard(card)] as const)),
       (card) => ({ w: widthOf(card), h: heightOf(card) }),
     ).map(({ g, frame }) => ({ id: g.id, frame }));
   const beginCardMove = useSceneCardMove({
@@ -3113,7 +3116,7 @@ export function SceneBoard({
   }, [colorPopId]);
   // 엣지 계산·렌더에서 카드를 id 로 매우 자주 조회한다(E×C). 선형 find 대신 Map(O(1))로 —
   // cards 가 바뀔 때만(드래그 등) 1회 재구성. 드래그 중 렌더 비용을 크게 줄인다.
-  const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, c] as const)), [cards]);
+  const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
   const cardById = (id: string) => cardsById.get(id);
   // INPUT·OUTPUT 하나만 골랐을 때 그 무선 짝 — 빨간 화살표·화면 밖 꼬리표(Jay 2026-10-29). 고른 동안만, 그리기만 한다.
   const wireTrace = selected.size === 1 ? wireTracePairs([...selected][0], cards, cardsById) : [];
@@ -3193,10 +3196,7 @@ export function SceneBoard({
     () =>
       cards.map((c) => ({
         id: c.id,
-        x: c.x,
-        y: c.y,
-        w: widthOf(c),
-        h: heightOf(c),
+        ...cardRect(c),
         kind: c.kind,
       })),
     // heightTick: 레퍼런스 카드 높이 측정 후에도 bounds 가 정확하게 갱신되도록.
@@ -3258,10 +3258,10 @@ export function SceneBoard({
   const strokeSelectionId = selected.size === 1 ? [...selected][0] : null;
   useEffect(() => () => canvasSession.endStrokeStyle(), [scene.id, strokeSelectionId]);
   const visibleCards = useMemo(
-    () => cards.filter(card => {
-      if (hiddenIds.has(card.id)) return false;
-      if (card.kind === "stroke") { try { normalizeStrokeCard(card); } catch { return false; } }
-      return true;
+    () => cards.flatMap(card => {
+      if (hiddenIds.has(card.id)) return [];
+      if (card.kind === "stroke") { try { return [normalizeStrokeCard(card)]; } catch { return []; } }
+      return [card];
     }),
     [cards, hiddenIds],
   );
@@ -3978,7 +3978,6 @@ export function SceneBoard({
       }}
     >
       <div className="scene-grid" ref={gridRef} />
-      <DrawOverlay key={`draw:${scene.id}`} pathRef={drawingPathRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       {/* 파일을 끄는 동안 놓을 자리(점선)와 '레퍼런스로 넣기' 알약(Jay 2026-11-23 시안) — 자리·크기·글은 useSceneClipboardDrop 이 직접 옮긴다 */}
       <div ref={dropHintRef} className="scene-drop-hint" hidden aria-hidden="true">
@@ -4534,7 +4533,7 @@ export function SceneBoard({
                   flushPending={cardFns.flushPending}
                 />
               ) : card.kind === "stroke" ? (
-                <StrokeCard card={inner} cameraSource={cameraSource} canvasRef={canvasRef} />
+                <StrokeCard card={inner} />
               ) : card.kind === "table" ? (
                 <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
                   onSelection={selectTablePart} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
@@ -4736,6 +4735,8 @@ export function SceneBoard({
             : "보기 모드 준비 중"}
         </button>
       )}
+      {/* 캔버스 ref가 붙은 뒤 한 곳에서 배율을 듣는다. */}
+      <DrawOverlay key={`draw:${scene.id}`} enabled={railTool === "draw" || cards.some(card => card.kind === "stroke")} pathRef={drawingPathRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       {mmBounds && mmBoxes.length > 0 && (
         <SceneMinimap
           boxes={mmBoxes}

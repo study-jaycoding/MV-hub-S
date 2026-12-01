@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
-import { exportSceneText, parseSceneImport, readStoredScene, type Scene, type SceneCard } from "../src/lib/scenes";
+import { exportSceneKeepText, exportSceneText, parseSceneImport, readStoredScene, type Scene, type SceneCard } from "../src/lib/scenes";
 import { addStrokePoint, normalizeStrokeCard, restyleStroke, STROKE_MAX_POINTS, strokeFromPoints, strokeGeometry, strokeHit } from "../src/lib/sceneStroke";
 
 const card = (points = [0, 0, 100, 0], width: 2 | 6 = 2) => strokeFromPoints("line", points, width, "#FFFFFF")!;
@@ -180,4 +180,14 @@ it("선 명령은 점 없는 일반 생성과 잠긴 그룹의 색·이동·삭�
   expect(applyCanvasEdit(snapshot, { type: "arrangeCards", positions: { [line.id]: { x: 100, y: 200 } } }, {})?.snapshot.cards[0]).toEqual(line);
   expect(applyCanvasEdit(snapshot, { type: "removeCards", cardIds: [line.id] }, {})).toBeNull();
   expect(line).toEqual(card());
+});
+
+it("망가진 선의 파일·보관 내보내기는 순서를 알리고 원본을 보존한다", () => {
+  const bad: SceneCard = { id: "bad", kind: "stroke", x: 0, y: 0, stroke: { points: [100, 100, 200], width: 2 } };
+  const source: Scene = { id: "broken", name: "캔버스", created_at: 1, cards: [card(), bad], edges: [] };
+  const original = JSON.stringify(source);
+  const message = "캔버스의 2번째 항목에 있는 선이 손상되어 내보내지 못했습니다. 원본은 그대로 보존됩니다";
+  expect(() => exportSceneText(source)).toThrow(message);
+  expect(() => exportSceneKeepText(source, "보관 이름")).toThrow(message);
+  expect(JSON.stringify(source)).toBe(original);
 });
