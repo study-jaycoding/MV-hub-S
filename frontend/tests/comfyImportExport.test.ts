@@ -112,6 +112,63 @@ it.each([{ cuts: [3] }, { cuts: [2, 3] }])("gap plan: optional tail-only cuts $c
   expect(f.card).toEqual(original);
 });
 
+it.each([true, false])("gap plan: optional tail export preserves physical order after a new cut (existing plan=%s)", async planned => {
+  const f = gapCard(); f.grow.template_required = false;
+  if (planned) {
+    f.card.comfyCfg!.cutLinks = ["7|model.reference_images.image_2"];
+    const first = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+    f.card.comfyCfg = readComfyEnvelope(first.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+    expect(f.card.comfyCfg.inputGroupPlan![f.key].fields).toEqual([2, 4, 5].map(i => `model.reference_images.image_${i}`));
+  } else {
+    f.card.comfyCfg!.content = editWorkflowNumbers(f.content, copy => { delete copy["7"].inputs["model.reference_images.image_2"]; });
+  }
+  const cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_3"];
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const original = structuredClone(f.card);
+  const ref: SceneCard = { id: "refs", kind: "reference", x: 0, y: 0,
+    refs: ["A", "B"].map(name => ({ type: "image", file_path: `/media/${name}.png` })) };
+  const edges = [{ id: "e", from: ref.id, to: f.card.id, role: "ref" as const, comfyInput: "$ref|r" }];
+  const injected = (config: SceneComfyCfg) => {
+    const assignment = comfyMediaAssignment(f.card.id, [{ ...f.card, comfyCfg: config }, ref], edges, {}, undefined, true);
+    expect(assignment.error).toBeUndefined(); expect(assignment.media).toHaveLength(2);
+    const inputs = { ...JSON.parse(config.content!)["7"].inputs }, fields: string[] = [];
+    for (const cut of config.cutLinks as string[] ?? []) delete inputs[cut.split("|")[1]];
+    for (const item of assignment.media) {
+      const last = Math.max(-1, ...f.grow.names.flatMap((name, index) => `model.reference_images.${name}` in inputs ? [index] : []));
+      const field = item.target!.field ?? `model.reference_images.${f.grow.names[last + 1]}`;
+      expect(field in inputs).toBe(false);
+      inputs[field] = item.url; fields.push(field);
+    }
+    return { fields, refs: f.grow.names.map(name => inputs[`model.reference_images.${name}`]) };
+  };
+  const before = injected(cfg);
+  expect(before.fields).toEqual((planned ? [3, 2] : [3, 4]).map(i => `model.reference_images.image_${i}`));
+  expect(before.refs).toEqual(planned
+    ? [["1", 0], expect.stringContaining("B.png"), expect.stringContaining("A.png"), undefined, undefined]
+    : [["1", 0], undefined, expect.stringContaining("A.png"), expect.stringContaining("B.png"), undefined]);
+  const exported = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const imported = readComfyEnvelope(exported.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(imported.inputBindingVersion).toBe(4);
+  cacheComfyMetadata(imported.content!, f.metadata);
+  expect(comfyMultimodalSlots(imported)[0].fields).toEqual(comfyMultimodalSlots(cfg)[0].fields);
+  expect(injected(imported)).toEqual(before);
+  const second = await exportComfyWorkflow(f.card.id, [{ ...f.card, comfyCfg: imported }], [], {}, {});
+  const again = readComfyEnvelope(second.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(again.inputGroupPlan).toEqual(imported.inputGroupPlan);
+  cacheComfyMetadata(again.content!, f.metadata); expect(injected(again)).toEqual(before);
+  expect(f.card).toEqual(original);
+});
+
+it("gap plan: missing group node in the export response reports an input error", async () => {
+  const f = gapCard(), original = structuredClone(f.card);
+  vi.mocked(comfyApi.export).mockImplementation(async source => ({
+    content: editWorkflowNumbers(source, copy => { delete copy["7"]; }), node_metadata: f.metadata,
+  }));
+  await expect(exportComfyWorkflow(f.card.id, [f.card], [], {}, {})).rejects.toThrow('"ByteDance2ReferenceNodeV2" 노드의 "model.reference_images" 입력을 확인하세요');
+  expect(f.card).toEqual(original);
+});
+
 it("gap plan: full groups stay capacity zero, do not create another selectable group", () => {
   const f = gapCard(), cfg = f.card.comfyCfg!;
   cfg.cutLinks = undefined;
