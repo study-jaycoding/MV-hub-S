@@ -170,6 +170,44 @@ it("F: 저장 검사는 옛 씬 기본값과 잘못된 스타일을 다루고 �
   for (const command of [{ type: "editNodeText", cardId: "h", text: "바꾸기" }, { type: "styleHead", cardId: "h", style: { italic: true } }, { type: "removeCards", cardIds: ["h"] }] as const) expect(applyCanvasEdit(locked, command as never, {})).toBeNull();
 });
 
+it("F: 배경 색 → 글씨 색(힉스필드 순서) · 글씨 색 펼침 = 동그라미 2줄 11+10+직접 고르기 · 배경 = 없음+8, 24% 판·여백 · 없음은 칸 삭제 · Undo 한 걸음(Jay 12-01)", async () => {
+  await show([head]); await pick("h");
+  const controls = [...q(".scene-head-toolbar").querySelectorAll<HTMLElement>(".scene-toolbar-control > button")].map(button => button.title);
+  expect(controls.slice(0, 2)).toEqual(["배경 색", "글씨 색"]);
+  expect(q('[title="배경 색"]').getAttribute("aria-label")).toBe("배경 색 없음");
+  await click('[title="글씨 색"]');
+  const rows = [...host.querySelectorAll(".scene-head-palette .scene-head-palette-row")];
+  expect(rows.map(row => row.querySelectorAll("button.scene-head-dot").length)).toEqual([11, 10]);
+  expect(rows[1].querySelector("label.scene-head-dot.custom input[type=color]")).not.toBeNull();
+  await click('.scene-head-palette button[title="#ef4444"]'); expect(currentHead().color).toBe("#ef4444");
+  await click('[title="배경 색"]');
+  const bgDots = [...host.querySelectorAll<HTMLButtonElement>(".scene-head-palette button.scene-head-dot")];
+  expect(bgDots.map(dot => dot.title)).toEqual(["배경 없음", "#e2e8f0", "#86efac", "#fde68a", "#fca5a5", "#99f6e4", "#93c5fd", "#f9a8d4", "#9ca3af"]);
+  expect(bgDots[0].getAttribute("aria-pressed")).toBe("true");
+  await click('.scene-head-palette button[title="#fca5a5"]');
+  expect(currentHead().bg).toBe("#fca5a5");
+  const text = q(".scene-headnode-text");
+  expect([text.style.background, text.style.padding, text.style.borderRadius, text.style.textShadow]).toEqual(["rgba(252, 165, 165, 0.24)", "0.45em 0.7em", "8px", "none"]);
+  const shown = text.style.cssText;
+  await mouse(text, "dblclick"); expect(q(".scene-headnode-edit").style.cssText).toBe(shown); // 편집 = 읽기(배경 있을 때도)
+  await key("Escape");
+  await pick("h"); await click('[title="배경 색"]'); await click('.scene-head-palette button[title="배경 없음"]');
+  expect("bg" in currentHead()).toBe(false); expect(q(".scene-headnode-text").style.background).toBe("");
+  await key("z", { ctrlKey: true }); expect(currentHead().bg).toBe("#fca5a5");
+});
+
+it("F: 배경 저장 검사 — 문자열 아닌 bg 는 불러오기에서 버리고, #rrggbb 아닌 값은 명령이 거절, 같은 값이면 명령 없음 · 제목 막대만 화면 24px 더 위(Jay 12-01)", async () => {
+  const value = { id: "shape", name: "캔버스", created_at: 1, cards: [head], edges: [] };
+  expect(readStoredScene({ ...value, cards: [{ ...head, bg: 7 }] }).cards[0].bg).toBeUndefined();
+  expect(readStoredScene({ ...value, cards: [{ ...head, bg: "#93c5fd" }] }).cards[0].bg).toBe("#93c5fd");
+  const snapshot: CanvasSnapshot = { cards: [head], edges: [], groups: [] };
+  expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bg: "red" } }, {})).toBeNull();
+  expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bg: undefined } }, {})).toBeNull();
+  expect(headTextStyle({ bg: "nope" })).not.toHaveProperty("background");
+  const src = readFileSync(new NodeURL("../src/components/scene/SceneObjectToolbar.tsx", import.meta.url), "utf8");
+  expect(src).toContain('(target === "head" ? 70 : 46)');
+});
+
 it("F: 직접 크기 입력은 기존 한도로 저장·Undo 되고 삭제 단추도 한 번에 되돌린다", async () => {
   await show([head]); await pick("h"); await click('[title="글씨 크기"]');
   const input = q('input[aria-label="글씨 크기 직접 입력"]') as HTMLInputElement;
