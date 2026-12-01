@@ -2294,6 +2294,8 @@
 .scene-tablenode[data-inside="true"] .scene-table-cell[data-last-col="false"] { box-shadow: inset -1px 0 rgba(255,255,255,.12); }
 .scene-tablenode[data-inside="true"] .scene-table-row[data-last-row="false"]::after { content: ""; position: absolute; bottom: 0; left: 0; right: 0; height: 1px; background: rgba(255,255,255,.12); pointer-events: none; }
 .scene-tablenode[data-inner-fill="true"] .scene-table-cell { background: rgba(255,255,255,.035); }
+.scene-tablenode .scene-table-cell.axis-chosen { background: rgba(var(--accent-rgb), .13); }
+.scene-table-row.axis-chosen::before, .scene-table-axis-outline { content: ""; position: absolute; inset: 0; border: 1px solid var(--accent); border-radius: 4px; box-sizing: border-box; pointer-events: none; z-index: 1; }
 .scene-table-cell.chosen { outline: 1px solid var(--accent); outline-offset: -1px; }
 .scene-table-cell-text { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
 .scene-table-edit { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; padding: 6px 8px; box-sizing: border-box; background: transparent; resize: none; outline: 0; line-height: 1.4; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -2324,7 +2326,11 @@
 .scene-table-resize.ne, .scene-table-resize.sw { cursor: nesw-resize; }
 .scene-table-resize.nw, .scene-table-resize.se { cursor: nwse-resize; }
 .scene-table-lock { position: absolute; right: 4px; top: 4px; pointer-events: none; }
+.scene-table-options { left: auto; right: 0; }
+.scene-table-options-title { padding: 6px 8px; color: var(--muted); }
 .scene-table-options .on { color: var(--accent); }
+.scene-table-options button.danger { color: #ef4444; }
+.scene-table-options button:disabled { opacity: .35; cursor: default; background: transparent; }
 
 /* 선의 빈 상자는 아래 카드·범위 선택에 누름을 넘긴다. */
 .scene-card.scene-card-stroke { --bw: 0px; border: var(--bw) solid transparent; background: none; box-shadow: none; padding: 0; pointer-events: none; overflow: visible; }

@@ -10,7 +10,7 @@ import { SceneColorPalette } from "./SceneColorPalette";
 
 type Props = Omit<SceneObjectToolbarProps, "target" | "headerHeight" | "children"> & {
   card: SceneCard;
-  tableTarget?: { style: TableStyle; opts: NonNullable<SceneTable["opts"]>; onOption: (key: keyof NonNullable<SceneTable["opts"]>, value: boolean) => void };
+  tableTarget?: { style: TableStyle; opts: NonNullable<SceneTable["opts"]>; deleteLabel: "Delete row" | "Delete column" | "Delete table"; deleteDisabled: boolean; onOption: (key: keyof NonNullable<SceneTable["opts"]>, value: boolean) => void };
   onStyle: (style: HeadStyle & Pick<SceneCard, "hideAuthor">) => void;
   onDelete: () => void;
 };
@@ -72,15 +72,17 @@ export function SceneHeadToolbar({ card: rawCard, tableTarget, onStyle, onDelete
       <button title="밑줄" aria-pressed={!!text.underline} className={text.underline ? "on" : ""} onClick={() => change({ underline: !text.underline })}><UnderlineIcon /></button>
       <button title="취소선" aria-pressed={!!text.strike} className={text.strike ? "on" : ""} onClick={() => change({ strike: !text.strike })}><StrikeIcon /></button></>}
       <span className="scene-minimap-sep" />
+      <button title={`${label} 잠그기`} onClick={() => change({ locked: true })}><LockIcon locked={false} /></button>
       {isTable && tableTarget && <div className="scene-toolbar-control">
         <button title="표 설정" aria-label="표 설정" aria-expanded={menu === "table"} onClick={() => toggle("table")}>…</button>
         {menu === "table" && <div className="scene-head-menu scene-table-options">
+          <span className="scene-table-options-title">Table options</span>
           {([["inside", "Inside borders"], ["outline", "Outline borders"], ["innerFill", "Inner grid"], ["outerFill", "Outer grid"]] as const).map(([key, label]) => <button key={key} className={tableTarget.opts[key] ? "on" : ""} aria-pressed={tableTarget.opts[key]} onClick={() => tableTarget.onOption(key, !tableTarget.opts[key])}>{label}</button>)}
-          <button className="danger" onClick={onDelete}>Delete table</button>
+          <i className="scene-head-menu-sep" />
+          <button className="danger" disabled={tableTarget.deleteDisabled} onClick={() => { onDelete(); setMenu(null); }}>{tableTarget.deleteLabel}</button>
         </div>}
       </div>}
-      <button title={`${label} 잠그기`} onClick={() => change({ locked: true })}><LockIcon locked={false} /></button>
-      <button title={`${label} 삭제`} className="danger" onClick={onDelete}><GroupDeleteIcon /></button>
+      {!isTable && <button title={`${label} 삭제`} className="danger" onClick={onDelete}><GroupDeleteIcon /></button>}
     </>}
   </SceneObjectToolbar>;
 }

@@ -1519,7 +1519,7 @@ export function SceneBoard({
     if (action.type !== "text") finishTableEditing();
     const changed = commitDocument({ type: "editTable", cardId, action });
     if (!changed && action.type === "axis" && action.operation !== "move") flashMsg(action.operation === "insert" ? "표는 최대 20열·100줄까지 만들 수 있습니다" : "표의 마지막 줄이나 열은 지울 수 없습니다");
-    if (changed && action.type === "axis") setTableSelection({ cardId });
+    if (changed && action.type === "axis") { tableSelectionRef.current = { cardId }; setTableSelection({ cardId }); }
     return changed;
   };
   const selectTablePart = (next: TableSelection) => {
@@ -1535,7 +1535,8 @@ export function SceneBoard({
     const card = cards.find(card => card.id === target.cardId), table = card?.kind === "table" ? normalizeTableCard(card).table : null;
     const valid = scene.id === cardsSceneId && selected.size === 1 && selected.has(target.cardId) && !selectedGroupIds.size
       && table && card?.locked !== true && !lockedCardIds.has(target.cardId)
-      && (target.row === undefined || (target.row < table.rows.length && target.col! < table.cols.length));
+      && (target.row === undefined || (target.row < table.rows.length && target.col! < table.cols.length))
+      && (!target.axis || (Number.isInteger(target.index) && target.index! >= 0 && target.index! < (target.axis === "row" ? table.rows.length : table.cols.length)));
     if (!valid) { tableInputRef.current = null; tableSelectionRef.current = null; setTableSelection(null); }
   }, [scene.id, cardsSceneId, selected, selectedGroupIds, cards, lockedCardIds]);
   const comfyOperation = captureOperationContext({ scope: "personal", id: null, name: null });
@@ -2790,6 +2791,9 @@ export function SceneBoard({
       //  손잡이의 onDiscard). 위에 뜬 색 창·노드 선택기(끄는 중에도 Tab 으로 열린다)·결과 창이 먼저 닫히고, 그다음이 끌기, 선택 해제는 마지막이다
       //  (Codex 코드 리뷰 P2). 선택은 그대로다 — 끌기를 버린 Esc 가 선택까지 풀지 않는다. 버릴 끌기가 없으면(범위 선택·판 밀기·가위) 평소대로.
       else if (discardDrag()) return;
+      else if (tableSelectionRef.current?.axis) {
+        selectTablePart({ cardId: tableSelectionRef.current.cardId });
+      }
       else if (target === "selection") {
         setSelected(new Set());
         setSelectedGroupIds(new Set());
@@ -4854,9 +4858,15 @@ export function SceneBoard({
         </SceneObjectToolbar>;
         if (card?.kind === "table") {
           const safe = normalizeTableCard(card), part = tableSelection?.cardId === card.id ? tableSelection : null;
-          return <SceneHeadToolbar key={`${scene.id}:${card.id}:${part?.row}:${part?.col}`} card={safe} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
-            tableTarget={{ style: tableCellStyle(safe.table, part?.row, part?.col), opts: safe.table.opts!, onOption: (key, value) => { editSelectedTable(card.id, { type: "option", key, value }); } }}
-            onStyle={style => { editSelectedTable(card.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: part?.row, col: part?.col }); }} onDelete={() => { finishTableEditing(); deleteCards([card.id]); }} />;
+          const axis = part?.axis, index = part?.index;
+          const row = axis === "row" ? index : axis === "col" ? 0 : part?.row;
+          const col = axis === "col" ? index : axis === "row" ? 0 : part?.col;
+          return <SceneHeadToolbar key={`${scene.id}:${card.id}:${part?.row}:${part?.col}:${axis}:${index}`} card={safe} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
+            tableTarget={{ style: tableCellStyle(safe.table, row, col), opts: safe.table.opts!,
+              deleteLabel: axis === "row" ? "Delete row" : axis === "col" ? "Delete column" : "Delete table",
+              deleteDisabled: axis === "row" ? safe.table.rows.length === 1 : axis === "col" ? safe.table.cols.length === 1 : false, onOption: (key, value) => { editSelectedTable(card.id, { type: "option", key, value }); } }}
+            onStyle={style => { editSelectedTable(card.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: part?.row, col: part?.col, axis, index }); }}
+            onDelete={() => { if (axis && index !== undefined) editSelectedTable(card.id, { type: "axis", axis, operation: "delete", index }); else { finishTableEditing(); deleteCards([card.id]); } }} />;
         }
         return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
           onStyle={style => { commitDocument({ type: card.kind === "memo" ? "styleMemo" : "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;

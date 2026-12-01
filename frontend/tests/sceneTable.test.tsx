@@ -479,12 +479,156 @@ it("표 잠금·해제·Ctrl+A와 칸 Delete는 표 삭제와 구분된다", asy
 });
 
 it("배율·팬은 저장과 React 렌더를 만들지 않으며 표 자신 밖에 CSS 변수를 쓰지 않는다", async () => {
-  await show(); await create(); await frame(); await frame(); fixture.renders.mockClear(); saved.mockClear();
+  await show(); await create(); await click(label("2열 잡기")); await frame(); await frame(); fixture.renders.mockClear(); saved.mockClear();
+  const outline = q(".scene-table-axis-outline");
   const board = q(".scene-board");
   await act(async () => board.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -25, clientX: 350, clientY: 250 })));
   await frame(); expect(fixture.renders).not.toHaveBeenCalled();
   await mouse(board, "mousedown", { button: 1, clientX: 200, clientY: 200 });
   await mouse(window, "mousemove", { buttons: 4, clientX: 210, clientY: 210 }); await frame(); expect(fixture.renders).not.toHaveBeenCalled();
   expect(board.style.cssText).not.toContain("--table"); expect(q(".scene-canvas").style.cssText).not.toContain("--table");
+  expect(q(".scene-table-axis-outline")).toBe(outline);
   const css = readFileSync("src/styles/scene.css", "utf8"); expect(css).toContain(".scene-board.tool-table::after");
+});
+
+
+it("줄·열 전체 칠과 한 상자는 고른 표에만 보이고 칸·Esc·바깥 선택에서 풀린다", async () => {
+  await show(); await create();
+  await click(label("2줄 잡기"));
+  expect(host.querySelectorAll('.scene-table-cell.axis-chosen[aria-selected="true"]')).toHaveLength(3);
+  expect(host.querySelectorAll(".scene-table-row.axis-chosen")).toHaveLength(1);
+  expect(q(".scene-table-row.axis-chosen")).toBe(host.querySelectorAll(".scene-table-row")[1]);
+  await click(label("3열 잡기"));
+  expect(host.querySelector(".scene-table-row.axis-chosen")).toBeNull();
+  expect(host.querySelectorAll(".scene-table-axis-outline")).toHaveLength(1);
+  expect([...host.querySelectorAll(".scene-table-cell.axis-chosen")].map(el => el.getAttribute("data-table-col"))).toEqual(["2", "2", "2"]);
+  await click(q(".scene-table-cell"));
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
+  await click(label("1열 잡기")); await key("Escape");
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
+  expect(host.querySelector(".scene-table-toolbar")).not.toBeNull();
+  await click(label("1줄 잡기"));
+  await mouse(q(".scene-board"), "mousedown", { clientX: 1000, clientY: 650 }); await mouse(window, "mouseup");
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
+  const css = readFileSync("src/styles/scene.css", "utf8");
+  expect(css).toContain('.scene-tablenode .scene-table-cell.axis-chosen { background: rgba(var(--accent-rgb), .13); }');
+  expect(css).toMatch(/\.scene-table-row\.axis-chosen::before, \.scene-table-axis-outline[^}]*pointer-events: none/);
+});
+
+it.each(["row", "col"] as const)("%s 스타일은 첫 칸 값을 보이고 모든 대상 칸만 한 걸음으로 고친다", async axis => {
+  const original = card(normalizeTable({ cellStyle: { [axis === "row" ? "1:0" : "0:1"]: { fontSize: 24, bold: true }, "1:1": { italic: true } } }));
+  await show({ ...base(), cards: [original] }); await click(q(".scene-card-table"));
+  await click(label(axis === "row" ? "2줄 잡기" : "2열 잡기"));
+  expect(button("글씨 크기").textContent).toContain("24px");
+  expect(button("굵게").getAttribute("aria-pressed")).toBe("true");
+  await click(button("취소선"));
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++)
+    expect(tableCellStyle(table(), r, c).strike).toBe((axis === "row" ? r : c) === 1);
+  expect(table().style!.strike).toBeUndefined(); expect(table().cellStyle!["1:1"].italic).toBe(true);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table()).toEqual(original.table);
+  await click(button("다시 (Ctrl+Shift+Z)"));
+  expect(tableCellStyle(table(), 1, 1).strike).toBe(true);
+});
+
+it("줄 선택의 색·글꼴·크기·정렬·BIUS는 같은 축 명령을 쓰고 각 Undo가 분리된다", async () => {
+  await show(); await create(); await click(label("2줄 잡기"));
+  const changes = [
+    async () => { await click(button("글씨 색")); await click(q('.scene-palette button')); },
+    async () => { await click(button("글꼴")); await click(host.querySelectorAll<HTMLElement>('.scene-head-menu button')[1]); },
+    async () => { await click(button("글씨 크기")); await click(host.querySelectorAll<HTMLElement>('.scene-head-menu button')[2]); },
+    async () => { await click(button("글씨 정렬")); await click(host.querySelectorAll<HTMLElement>('.scene-head-menu button')[1]); },
+    ...["굵게", "기울임", "밑줄", "취소선"].map(title => async () => { await click(button(title)); }),
+  ];
+  for (const change of changes) {
+    await click(q(".scene-card-table")); await click(label("2줄 잡기"));
+    const before = JSON.parse(JSON.stringify(table())); await change();
+    const after = JSON.parse(JSON.stringify(table()));
+    expect(after).not.toEqual(before);
+    expect(tableCellStyle(table(), 1, 0)).toEqual(tableCellStyle(table(), 1, 2));
+    expect(tableCellStyle(table(), 0, 0)).toEqual(tableCellStyle(normalizeTable({}), 0, 0));
+    await click(button("되돌리기 (Ctrl+Z)")); expect(table()).toEqual(before);
+    await click(button("다시 (Ctrl+Shift+Z)")); expect(table()).toEqual(after);
+  }
+});
+
+it("표 위 막대는 잠금·… 순서이며 표만/칸 선택은 펼침에서 표 전체를 지운다", async () => {
+  await show(); await create();
+  const controls = [...q(".scene-table-toolbar").querySelectorAll("button")];
+  expect(controls.slice(-2).map(el => el.title)).toEqual(["표 잠그기", "표 설정"]);
+  expect(host.querySelector('button[title="표 삭제"]')).toBeNull();
+  await click(button("표 설정"));
+  expect(q(".scene-table-options-title").textContent).toBe("Table options");
+  expect(q(".scene-table-options .scene-head-menu-sep + button").textContent).toBe("Delete table");
+  await click(q(".scene-table-options .danger")); expect(latest()).toHaveLength(0);
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toHaveLength(1);
+  await click(q(".scene-table-cell")); await click(button("표 설정"));
+  expect(q(".scene-table-options .danger").textContent).toBe("Delete table");
+  await click(q(".scene-table-options .danger")); expect(latest()).toHaveLength(0);
+});
+
+it.each(["row", "col"] as const)("…의 Delete %s는 한 걸음이며 삭제·Undo 뒤 축 고름이 남지 않는다", async axis => {
+  await show(); await create(); await click(label(axis === "row" ? "2줄 잡기" : "2열 잡기"));
+  const before = JSON.parse(JSON.stringify(table()));
+  await click(button("표 설정"));
+  expect(q(".scene-table-options .danger").textContent).toBe(axis === "row" ? "Delete row" : "Delete column");
+  await click(q(".scene-table-options .danger"));
+  expect(axis === "row" ? table().rows : table().cols).toHaveLength(2);
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline, .scene-table-options")).toBeNull();
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table()).toEqual(before);
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
+});
+
+it.each(["row", "col"] as const)("마지막 %s는 흐린 삭제 단추·Delete 키 모두 막는다", async axis => {
+  const original = card(normalizeTable({ cols: [100], rows: [36] }));
+  await show({ ...base(), cards: [original] }); await click(q(".scene-card-table"));
+  await click(label(axis === "row" ? "1줄 잡기" : "1열 잡기")); await click(button("표 설정"));
+  const remove = q(".scene-table-options .danger") as HTMLButtonElement;
+  expect(remove.disabled).toBe(true); const writes = saved.mock.calls.length;
+  await click(remove); await key("Delete"); expect(saved.mock.calls.length).toBe(writes);
+  expect(host.querySelector(".scene-table-toolbar")).not.toBeNull();
+});
+
+it("옮기기·잠금·씬 전환 뒤 축 고름을 정리하고 이후 스타일은 표 전체에 적용한다", async () => {
+  let switchScene!: (next: Scene) => void;
+  function Switchable() {
+    const [scene, setScene] = useState({ ...base(), cards: [card(normalizeTable({ cells: [["앞"]] }))] });
+    switchScene = setScene;
+    return <SceneBoard actionRef={actions} scene={scene} onChange={snapshot => { saved(snapshot); setScene(old => ({ ...old, ...snapshot })); }} />;
+  }
+  await act(async () => root.render(<Switchable />)); await click(q(".scene-card-table"));
+  await mouse(label("1열 잡기"), "mousedown", { clientX: 200 });
+  await mouse(window, "mousemove", { buttons: 1, clientX: 280 }); await frame(); await mouse(window, "mouseup");
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
+  await click(button("굵게")); expect(table().style!.bold).toBe(true);
+  await click(label("2줄 잡기")); await click(button("표 잠그기"));
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline")).toBeNull();
+  expect(host.querySelectorAll(".scene-table-toolbar button")).toHaveLength(1);
+  await click(button("표 잠금 풀기")); await click(label("2줄 잡기"));
+  await act(async () => switchScene({ ...base(), id: "next", cards: [card()] }));
+  expect(host.querySelector(".axis-chosen, .scene-table-axis-outline, .scene-table-options")).toBeNull();
+  await click(q(".scene-card-table")); await click(button("굵게"));
+  expect(table().style!.bold).toBe(true); expect(table().cellStyle).toEqual({});
+});
+
+it("축 스타일 명령은 잘못된 번호·잠금을 거절하고 원문을 바꾸지 않는다", () => {
+  const original = card(), before = JSON.stringify(original);
+  for (const axis of ["row", "col"] as const) {
+    for (const index of [-1, 3, NaN, .5]) expect(editTable(original, { type: "style", axis, index, style: { bold: true } })).toBeNull();
+    expect(editTable({ ...original, locked: true }, { type: "style", axis, index: 0, style: { bold: true } })).toBeNull();
+    expect(applyCanvasEdit({ cards: [original], edges: [], groups: [{ id: "g", name: "그룹", cardIds: [original.id], locked: true }] },
+      { type: "editTable", cardId: original.id, action: { type: "style", axis, index: 0, style: { bold: true } } }, {})).toBeNull();
+  }
+  expect(JSON.stringify(original)).toBe(before);
+});
+
+
+it("글쓰기에서 줄을 바로 고르고 스타일을 바꿔도 글과 축 스타일의 Undo가 섞이지 않는다", async () => {
+  await show(); await create(); await openCell(); await type("마지막 입력");
+  await click(label("1줄 잡기")); expect(host.querySelector("textarea")).toBeNull();
+  await click(button("굵게"));
+  expect(table().cells[0][0]).toBe("마지막 입력");
+  expect(table().cellStyle).toEqual({ "0:0": { bold: true }, "0:1": { bold: true }, "0:2": { bold: true } });
+  await click(button("되돌리기 (Ctrl+Z)"));
+  expect(table().cells[0][0]).toBe("마지막 입력"); expect(table().cellStyle).toEqual({});
+  await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
 });

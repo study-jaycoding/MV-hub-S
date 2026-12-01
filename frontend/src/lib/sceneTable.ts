@@ -11,7 +11,7 @@ export interface SceneTable {
 export type TableSelection = { cardId: string; row?: number; col?: number; axis?: "row" | "col"; index?: number; editing?: boolean };
 export type TableAction =
   | { type: "text"; row: number; col: number; text: string }
-  | { type: "style"; style: TableStyle; row?: number; col?: number }
+  | { type: "style"; style: TableStyle; row?: number; col?: number; axis?: "row" | "col"; index?: number }
   | { type: "option"; key: keyof NonNullable<SceneTable["opts"]>; value: boolean }
   | { type: "axis"; axis: "row" | "col"; operation: "insert" | "delete" | "move"; index: number; to?: number }
   | { type: "resize"; cols: number[]; rows: number[]; x?: number; y?: number; expected: SceneTable | undefined }
@@ -83,7 +83,15 @@ export function editTable(card: SceneCard, action: TableAction): SceneCard | nul
       table.cells[action.row][action.col] = cleanTableText(action.text); break;
     case "style": {
       const style = cleanTableStyle(action.style);
-      if (action.row !== undefined || action.col !== undefined) {
+      if (action.axis !== undefined) {
+        if (!Number.isInteger(action.index) || action.index! < 0 || action.index! >= (action.axis === "row" ? table.rows.length : table.cols.length)) return null;
+        // 줄·열의 모든 칸을 한 명령으로 바꿔 Undo도 한 걸음으로 남긴다.
+        const count = action.axis === "row" ? table.cols.length : table.rows.length;
+        for (let i = 0; i < count; i++) {
+          const key = action.axis === "row" ? `${action.index}:${i}` : `${i}:${action.index}`;
+          table.cellStyle![key] = { ...table.cellStyle![key], ...style };
+        }
+      } else if (action.row !== undefined || action.col !== undefined) {
         if (!Number.isInteger(action.row) || !Number.isInteger(action.col) || !table.cells[action.row!] || action.col! < 0 || action.col! >= table.cols.length) return null;
         const key = `${action.row}:${action.col}`;
         table.cellStyle![key] = { ...table.cellStyle![key], ...style };

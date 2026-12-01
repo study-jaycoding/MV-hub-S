@@ -63,11 +63,12 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     onClick={event => { if (event.target === event.currentTarget) choose({}); }}
     data-inside={table.opts!.inside} data-outline={table.opts!.outline} data-inner-fill={table.opts!.innerFill} data-outer-fill={table.opts!.outerFill}
     style={{ "--table-cols": table.cols.map(width => `${width}px`).join(" ") } as CSSProperties}>
-    {table.rows.map((height, row) => <div className="scene-table-row" role="row" data-last-row={row === table.rows.length - 1} key={row} style={{ minHeight: height }}>
+    {table.rows.map((height, row) => <div className={"scene-table-row" + (selectedOnly && active?.axis === "row" && active.index === row ? " axis-chosen" : "")} role="row" data-last-row={row === table.rows.length - 1} key={row} style={{ minHeight: height }}>
       {table.cols.map((_, col) => {
         const current = editing && r === row && c === col, chosen = active?.row === row && active?.col === col;
+        const axisChosen = selectedOnly && ((active?.axis === "row" && active.index === row) || (active?.axis === "col" && active.index === col));
         const style = tableTextStyle(tableCellStyle(table, row, col));
-        return <div key={col} data-table-col={col} data-last-col={col === table.cols.length - 1} className={"scene-table-cell" + (chosen ? " chosen" : "")} role="cell" aria-selected={chosen}
+        return <div key={col} data-table-col={col} data-last-col={col === table.cols.length - 1} className={"scene-table-cell" + (chosen ? " chosen" : "") + (axisChosen ? " axis-chosen" : "")} role="cell" aria-selected={chosen || axisChosen}
           style={style} onClick={event => { event.stopPropagation(); choose({ row, col }); }}
           onDoubleClick={event => { event.stopPropagation(); choose({ row, col, editing: true }); }}>
           <div className="scene-table-cell-text" style={current ? { visibility: "hidden" } : undefined}>{(current ? draft : table.cells[row][col]) + "\u200b"}</div>
@@ -99,6 +100,7 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     </div>)}
     {selectedOnly && <>
       {table.cols.map((_, col) => <div key={col} className="scene-table-column-tools" style={{ left: table.cols.slice(0, col).reduce((a, b) => a + b, 0), width: table.cols[col] }}>
+        {active?.axis === "col" && active.index === col && <span className="scene-table-axis-outline" />}
         <button className={"scene-table-grip col" + (active?.axis === "col" && active.index === col ? " on" : "")} aria-label={`${col + 1}열 잡기`}
           onMouseDown={event => { choose({ axis: "col", index: col }); onDrag(event, card.id, { type: "move-col", index: col }); }} onClick={event => event.stopPropagation()}>⋮⋮</button>
         <button className="scene-table-insert col" aria-label={`${col + 1}열 앞에 넣기`} onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.stopPropagation(); axis("col", col, "insert"); }}>＋</button>
