@@ -1502,6 +1502,10 @@
   box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.42), 0 4px 10px rgba(0, 0, 0, 0.35);
 }
 .scene-multi-badge > svg { flex: none; width: 14px; height: 14px; stroke-width: 2.1; }
+/* 줌에도 화면 크기 0.75~1.5 배로 묶음(Jay 12-01) — 값(f/z)은 useSceneBadgeScale 이 줌이 바뀔 때만 한 줄로 준다.
+   기준점 = 배지 아래 8px(카드 윗변) — 가운데 맞춤 translateX(-50%) 와 합쳐 카드 위 가운데에서 커지고 작아지며 간격도 같은 비율 */
+.scene-multi-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 8px); }
+.scene-comfy-topline .scene-multi-badge-comfy { transform-origin: 50% calc(100% + 8px); }
 /* 평소엔 흰 테두리로 조용히, 카드에 마우스를 올리거나 고르면 라임(Jay 12-01 시안 5) — 배지는 카드의 자식이라 배지 위도 카드 올림 */
 .scene-card:hover .scene-multi-badge, .scene-card.sel .scene-multi-badge {
   color: var(--accent); box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8), 0 4px 10px rgba(0, 0, 0, 0.35);

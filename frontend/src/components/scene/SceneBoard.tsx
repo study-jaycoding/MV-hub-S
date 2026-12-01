@@ -1,4 +1,5 @@
 import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
+import { useSceneBadgeScale } from "../../lib/useSceneBadgeScale";
 import { SceneHeadToolbar } from "./SceneHeadToolbar";
 import { isLockedHead } from "../../lib/sceneHead";
 import { SceneObjectToolbar } from "./SceneObjectToolbar";
@@ -1204,6 +1205,10 @@ export function SceneBoard({
   });
   const gpuView = gpu.mode.phase === "gpu";
   const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0);
+  // 결과 수 배지도 줌과 함께 0.75~1.5 배(Jay 12-01) — 결과가 하나라도 있는 New·Comfy 카드가 있을 때만 카메라를 듣는다.
+  //  배지 조건(variantBadgeCount — 둘 이상, 또는 대표가 휴지통에 가고 하나 남음 = '1')을 모두 덮는 넓은 조건이라 배지를 놓치지 않는다(Codex 리뷰)
+  const hasResultBadges = useMemo(() => cards.some(card => (card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0), [cards]);
+  useSceneBadgeScale(canvasRef, cameraSource, hasResultBadges);
   const showObjectToolbar = !gpuFlag || gpu.editAllowed;
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)

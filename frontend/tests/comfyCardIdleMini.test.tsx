@@ -192,6 +192,15 @@ it("Jay 12-01 — 생성 정보 [캔버스에서 열기] 로 만든 씬은 처�
   expect(takeComfyInside("other-scene")).toBe("c");
 });
 
+it("결과 배지 줌 크기(Jay 12-01) — 결과가 하나라도 있는 카드가 있으면('1' 배지 포함) 배율 줄을 쓰고, 결과가 없는 판은 카메라를 듣지 않는다", async () => {
+  const badgeStyle = () => document.head.querySelector("style[data-scene-badge-scale]");
+  await open(comfy());
+  expect(badgeStyle()).toBeNull(); // 결과 없음 — 듣지 않음
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
+  expect(badgeStyle()?.textContent).toMatch(/^\[data-badge-scope="b\d+"\] \.scene-multi-badge\{--scene-badge-scale:/); // 결과 하나 — 대표가 휴지통에 가면 '1' 배지가 될 수 있다
+});
+
 it("결과가 있어도 실패면 한 겹이 아니다 — 실패 판이 본문 여백 안에 그대로(Jay 12-01 범위)", async () => {
   const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
   await open(comfy({ genId: "g1", genIds: ["g1"] }, { status: "failed", error: "boom" }), { g1: gen });
