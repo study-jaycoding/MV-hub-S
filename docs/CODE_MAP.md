@@ -12,6 +12,8 @@ updated: 2026-12-01
 
 # CODE_MAP — 파일 단위 코드 지도
 
+캔버스 그룹 조작: `frontend/src/components/scene/SceneGroupToolbar.tsx`는 보드 직계 자식의 도구 막대를 카메라 구독으로 배치하고, 화면 맞춤 전환 중에만 실제 캔버스 위치를 따라간다. 잠금의 선택 정제는 `sceneGroupSelection.ts`, 편집·Undo는 `features/canvas/edits.ts`, 이동·편입 방어는 `features/canvas/gestures.ts`가 맡는다. `frontend/tests/sceneGroupLock.test.tsx`·`frontend/tests/sceneGroupToolbar.test.tsx`가 잠금·그룹 조작·카메라·디자인 값을 확인한다.
+
 ComfyUI 파일 왕복: `lib/comfyImportExport.ts`는 숫자 원문을 지키는 부가정보 검사·파일 이름·공개 Export를 담당한다. `lib/sceneComfyInputs.ts`의 실행 값 수집과 `routers/comfy.py`의 `POST /api/comfy/export` 값 보정을 재사용하며, `SceneComfyModal.tsx`의 이름 창을 안쪽 보기와 카드 메뉴가 함께 쓴다.
 
 - `backend/app/services/comfy_display_metadata.py`: 계정·대상별 불투명 범위의 표시용 노드 정의 기억·정제·원자적 합치기·32MiB 상한.
