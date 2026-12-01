@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import type { SceneCardKind } from "../../lib/scenes";
 
 const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNode> = {
+  memo: <path d="M5 3h14v12l-5 6H5zM14 21v-6h5" />,
   model: (
     <>
       <path d="M4 7h9M18 7h2M4 17h2M11 17h9" />

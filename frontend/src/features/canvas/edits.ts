@@ -10,7 +10,8 @@ import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
 import { gatherCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
-import { isLockedHead, type HeadStyle } from "../../lib/sceneHead";
+import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
+import { cleanMemoStyle, normalizeMemoCard, type MemoStyle } from "../../lib/sceneMemo";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
@@ -21,6 +22,8 @@ export type CanvasEditCommand =
   | { type: "setNodeColor"; cardId: string; color: string }
   | { type: "setNodeFontSize"; cardId: string; fontSize: number }
   | { type: "styleHead"; cardId: string; style: HeadStyle }
+  | { type: "styleMemo"; cardId: string; style: MemoStyle }
+  | { type: "createMemo"; id: string; position: { x: number; y: number }; bg: string; author?: string }
   | { type: "setCardBatch"; cardId: string; count: number }
   | { type: "saveModelConfig"; cardId: string; config: SceneModelCfg }
   // 모델 설정 저장 직후 화면이 잰 높이로 카드를 늘린다 — 실행 취소는 설정 저장 한 번으로 함께 돌아간다(파생)
@@ -64,6 +67,7 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     case "text": case "output": return { ...base, text: "" };
     case "set": return { ...base, w: 152, h: 130, setCfg: { tagsText: "" } }; // 모델·리스트 등 기본 노드와 같은 크기(Jay 2026-10-30, 전엔 160×136)
     case "head": return { ...base, text: "제목", color: "#e8c341", fontSize: 32 };
+    case "memo": return normalizeMemoCard({ ...base, text: "" });
     // 새 생성·Comfy 카드의 처음 크기 = 180×150(Jay 2026-10-30 안 B). Comfy 는 파라미터를 고르면 넘친 만큼 저절로 늘어난다(SceneBoard requestFit).
     case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
     case "reference": case "generation": return { ...base, kind: "generation", w: 180, h: 150, status: "empty", refs: [], genId: null };
@@ -91,7 +95,7 @@ export function applyCanvasEdit(
       if (!patchCard(command.cardId, card => ({ ...card, prompt: command.prompt }))) return null;
       policy = "deferred"; break;
     case "editNodeText":
-      if (cards.some(card => card.id === command.cardId && isLockedHead(card))) return null;
+      if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, text: command.text }))) return null;
       policy = "deferred"; break;
     case "editSetTags":
@@ -101,13 +105,21 @@ export function applyCanvasEdit(
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), folder: command.folder } }))) return null;
       break;
     case "setNodeColor":
-      if (cards.some(card => card.id === command.cardId && isLockedHead(card))) return null;
+      if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, color: command.color }))) return null;
       break;
     case "setNodeFontSize":
-      if (cards.some(card => card.id === command.cardId && isLockedHead(card))) return null;
+      if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, fontSize: Math.max(12, Math.min(200, Math.round(command.fontSize))) }))) return null;
       break;
+    case "styleMemo": {
+      const card = cards.find(card => card.id === command.cardId && card.kind === "memo");
+      if (!card || (isLockedNote(card) && Object.keys(command.style).some(key => key !== "locked"))) return null;
+      const style = cleanMemoStyle(command.style);
+      if (!style || !Object.keys(style).some(key => style[key as keyof MemoStyle] !== normalizeMemoCard(card)[key as keyof MemoStyle])) return null;
+      patchCard(card.id, card => normalizeMemoCard({ ...card, ...style }));
+      break;
+    }
     case "styleHead": {
       const card = cards.find(card => card.id === command.cardId && card.kind === "head");
       if (!card || (card.locked && Object.keys(command.style).some(key => key !== "locked"))) return null;
@@ -189,6 +201,11 @@ export function applyCanvasEdit(
       for (const edge of additions.filter(edge => edge.role === "set"))
         patchCard(edge.to, card => card.kind === "comfy" ? { ...card, h: Math.max(card.h ?? CARD_H, comfyMinCardHeight(card.comfyCfg)) } : card);
       cards = withRefs(cards); break;
+    }
+    case "createMemo": {
+      if (cards.some(card => card.id === command.id)) return null;
+      cards = [...cards, normalizeMemoCard({ id: command.id, kind: "memo", ...command.position, bg: command.bg, author: command.author })];
+      break;
     }
     case "createNode":
     case "createConnectedGeneration": {
@@ -305,7 +322,7 @@ export function applyCanvasEdit(
     }
     case "removeCards": {
       if (!command.cardIds.length) return null;
-      const ids = new Set(command.cardIds.filter(id => !cards.some(card => card.id === id && isLockedHead(card))));
+      const ids = new Set(command.cardIds.filter(id => !cards.some(card => card.id === id && isLockedNote(card))));
       if (!ids.size) return null;
       edges = edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to));
       cards = withRefs(cards.filter(card => !ids.has(card.id)).map(card =>
@@ -313,7 +330,7 @@ export function applyCanvasEdit(
       groups = pruneGroups(groups, ids, new Set(cards.map(card => card.id))); break;
     }
     case "arrangeCards":
-      cards = withRefs(cards.map(card => !isLockedHead(card) && command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
+      cards = withRefs(cards.map(card => !isLockedNote(card) && command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
   }
   return { snapshot: { cards, edges, groups }, policy };
 }

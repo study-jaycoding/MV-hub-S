@@ -55,6 +55,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const live = useRef(target); live.current = target;
   const mounted = useRef(true);
   const gestureActiveRef = useRef<CanvasGestureActive | null>(null);
+  const initialMemoRef = useRef<string | null>(null);
   const current = () => mounted.current && live.current === target && target.accountNamespace === getAccountNamespace()
     && ownsScene(canvasSceneTarget(target.sceneId)) && options.sceneIdRef.current === target.sceneId && !options.frozenRef.current;
   const snapshot = (): CanvasSnapshot => ({ cards: options.cardsRef.current, edges: options.edgesRef.current, groups: options.groupsRef.current });
@@ -66,9 +67,15 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     options.onEditRefused?.();
     return false;
   };
+  const finishMemo = () => {
+    if (!initialMemoRef.current) return;
+    input.flushPending();
+    initialMemoRef.current = null;
+    history.endGesture();
+  };
   // 제스처는 보기 모드에서 시작하지 않는다(시작 손잡이가 빈 손잡이를 돌려준다 — current 가 거짓일 때와 같다)
   const gestures = createCanvasGestures({ cardsRef: options.cardsRef, edgesRef: options.edgesRef, groupsRef: options.groupsRef,
-    setCards: options.setCards, setGroups: options.setGroups, history, current: () => current() && editOk(),
+    setCards: options.setCards, setGroups: options.setGroups, history, current: () => { const allowed = current() && editOk(); if (allowed) finishMemo(); return allowed; },
     withGenerationRefs: (cards, edges) => withCanvasReferences(cards, edges, generations()),
     cardSize: options.cardSize || (card => ({ w: card.w ?? CARD_W, h: card.h ?? CARD_H })), activeRef: gestureActiveRef });
   const reflect = (next: CanvasSnapshot) => {
@@ -84,6 +91,12 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     // 실행 결과 반영(승인된 비동기 — Comfy 진행·결과·메타 갱신)·참조 동기화(파생)는 보기 모드에서도 받는다. 그 밖은 사용자 변경이다 —
     //  Comfy 라도 설정 바꾸기·워크플로 교체·결과 되찾기(recoverCardGeneration)는 사용자가 누른 것이라 거절한다(11-11 리뷰: 되찾기 창이 보기 모드에 남았다).
     if (!VIEW_MODE_ALLOWED.has(command.type) && !userGate()) return false;
+    if (initialMemoRef.current && !(command.type === "editNodeText" && command.cardId === initialMemoRef.current) && !VIEW_MODE_ALLOWED.has(command.type)) finishMemo();
+    if (command.type === "createMemo") {
+      input.flushPending();
+      history.beginGesture();
+      initialMemoRef.current = command.id;
+    }
     if (isCanvasComfyCommand(command)) {
       try {
         if (command.type === "importComfyWorkflow" || command.type === "replaceComfyWorkflow") stripComfyEnvelope(command.workflow.content);
@@ -352,6 +365,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       else if (command.type === "synchronizeReferences" || command.type === "removeCardVariants") input.confirmPendingInput();
       const edit = applyCanvasEdit(snapshot(), command, generations());
       if (!edit) {
+        if (command.type === "createMemo") finishMemo();
         if (command.type === "connectCards" || command.type === "connectSelectedCards") {
           const targets = command.type === "connectCards" ? command.pairs.map(([, to]) => to) : command.cardIds;
           if (options.cardsRef.current.some(card => card.kind === "comfy" && targets.includes(card.id)))
@@ -368,6 +382,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const flush = (): CanvasWriteReceipt => {
     if (!current()) return { queued: false, confirmed: Promise.resolve(false) };
     options.beforeFlush?.();
+    finishMemo();
     return createCanvasDocumentPort({ flushPending: () => input.flushPending() }).flush(target);
   };
   const dispose = () => {
@@ -375,6 +390,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     if (target.accountNamespace === getAccountNamespace() && options.sceneIdRef.current === target.sceneId) {
       options.beforeFlush?.();
       input.flushPending();
+      initialMemoRef.current = null;
       history.endGesture();
       history.persistSceneHistory(target.sceneId);
     }
@@ -388,6 +404,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     options.beforeFlush?.();
     gestureActiveRef.current?.finish();
     input.flushPending();
+    initialMemoRef.current = null;
     history.endGesture();
   };
   const lifecycle = useRef({ flush, dispose, settle }); lifecycle.current = { flush, dispose, settle };
@@ -419,6 +436,11 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
       history.restoreSceneHistory(source.id, incoming);
     }
     const replaced = !switched && (incoming.cards !== options.cardsRef.current || incoming.edges !== options.edgesRef.current || incoming.groups !== options.groupsRef.current);
+    // 저장소가 같은 메모를 새 객체로 돌려줘도 첫 글 묶음은 이어 간다.
+    if (initialMemoRef.current && (switched || (replaced && !incoming.cards.some(card => card.id === initialMemoRef.current && card.kind === "memo")))) {
+      initialMemoRef.current = null;
+      history.endGesture();
+    }
     if (!switched && source.comfyCardRuns) {
       for (const card of incoming.cards) {
         const previous = options.cardsRef.current.find(item => item.id === card.id);
@@ -446,6 +468,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   }, [source?.id, source?.cards, source?.edges, source?.groups]);
   const addReferences = (references: SceneRef[], center: { x: number; y: number }, size: { w: number; h: number }, connectToGenerationIds?: string[]) => {
     if (!current() || !userGate()) return null;
+    finishMemo();
     const appended = appendSceneReferenceCards({ ...snapshot(), refs: references, center, cardWidth: size.w, cardHeight: size.h, connectToGenerationIds, makeId: uid });
     if (!appended.createdCards.length) return null;
     reflect({ ...snapshot(), edges: appended.edges });
@@ -455,6 +478,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   };
   const pasteNodes = (clipboard: SceneClipboard, position?: { x: number; y: number; cardWidth: number; cardHeight: number }) => {
     if (!current() || !clipboard.cards.length || !userGate()) return null;
+    finishMemo();
     const pasted = pasteSceneClipboard(options.cardsRef.current, options.edgesRef.current, clipboard, uid, undefined, position);
     if (!pasted.pastedCardIds.size) { if (pasted.reason) options.onComfyLayoutError?.(pasted.reason); return null; }
     reflect({ ...snapshot(), edges: pasted.edges });
@@ -469,8 +493,8 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     history.propagateAssetRelinkToHistory(workspaceId, found);
     return result.changed;
   };
-  const undo = () => { if (current() && userGate()) { options.beforeFlush?.(); input.flushPending(); history.undo(); synchronizeReferences(); } };
-  const redo = () => { if (current() && userGate()) { options.beforeFlush?.(); input.flushPending(); history.redo(); synchronizeReferences(); } };
+  const undo = () => { if (current() && userGate()) { options.beforeFlush?.(); finishMemo(); input.flushPending(); history.undo(); synchronizeReferences(); } };
+  const redo = () => { if (current() && userGate()) { options.beforeFlush?.(); finishMemo(); input.flushPending(); history.redo(); synchronizeReferences(); } };
   return { target, commit, flush, dispose, gestures,
     snapshot: () => current() ? snapshot() : undefined, addReferences, pasteNodes, relinkAssets, undo, redo };
 }

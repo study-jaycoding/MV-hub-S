@@ -1,8 +1,11 @@
 import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
 import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
 import { useSceneBadgeScale } from "../../lib/useSceneBadgeScale";
+import { MemoCard } from "./cards/MemoCard";
+import { MemoPlacementPreview } from "./MemoPlacementPreview";
+import { cleanMemoAuthor, memoBackground, memoMeasureSig, normalizeMemoCard } from "../../lib/sceneMemo";
 import { SceneHeadToolbar } from "./SceneHeadToolbar";
-import { isLockedHead } from "../../lib/sceneHead";
+import { isLockedNote } from "../../lib/sceneHead";
 import { SceneObjectToolbar } from "./SceneObjectToolbar";
 import { GroupFoldIcon, UngroupIcon, GroupFitIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
@@ -419,6 +422,7 @@ type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fa
 
 interface Props {
   scene: Scene;
+  memoAuthor?: string | null;
   workspaceContext?: WorkspaceContext;
   comfyDocument?: CanvasDocumentPort;
   authKey?: string;
@@ -573,6 +577,7 @@ interface Props {
 
 export function SceneBoard({
   scene,
+  memoAuthor,
   workspaceContext,
   comfyDocument,
   authKey = "",
@@ -798,6 +803,7 @@ export function SceneBoard({
   nodePickerRef.current = nodePicker; // 열림여부(truthy) + 생성 좌표(cx/cy) 둘 다 여기서 참조
   const [railTool, setRailTool] = useState<SceneRailTool>("select");
   const railClickBlocked = useRef(false);
+  const [memoColor, setMemoColor] = useState(() => { try { return memoBackground(localStorage.getItem(STORAGE_KEYS.sceneMemoColor)); } catch { return memoBackground(null); } });
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
@@ -1324,7 +1330,7 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  const measureSig = (c: SceneCard) => (c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1339,14 +1345,23 @@ export function SceneBoard({
         ? 150
         : c.kind === "head"
           ? widthsRef.current[c.id] || c.w || 160
-          : c.w ?? CARD_W;
+          : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
   const heightOf = (c: SceneCard) =>
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
       : c.kind === "head"
         ? heightsRef.current[c.id] || c.h || 48
-        : c.h ?? CARD_H;
+        : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H;
 
+  const onMemoHeight = useCallback((id: string, height: number) => {
+    const card = cardsRef.current.find(item => item.id === id);
+    if (!card) return;
+    const sig = memoMeasureSig(card);
+    if (height === heightsRef.current[id] && sig === measuredSigRef.current[id]) return;
+    heightsRef.current[id] = height;
+    measuredSigRef.current[id] = sig;
+    bumpHeights(n => n + 1);
+  }, []);
   // ── f 키 프레이밍 · 미니맵 이동 공용 카메라 유틸 ──
   // 카드 한 장의 바깥 사각형(캔버스 좌표). 레퍼런스는 실제 측정 높이, 생성은 고정.
   const cardRect = (c: SceneCard) => ({
@@ -1375,7 +1390,7 @@ export function SceneBoard({
         ":" +
         (c.refs?.length || 0) +
         // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
-        (c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
+        (c.kind === "memo" ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
     )
     .join("|");
   useLayoutEffect(() => {
@@ -1812,6 +1827,7 @@ export function SceneBoard({
   const onResizeDown = useSceneCardResize({
     cardsRef, zoomRef, gestures: canvasSession.gestures, beginDrag,
     onEnd: () => endMoveGesture(), hold: () => holdMove(),
+    cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     defaultSize: { w: CARD_W, h: CARD_H }, minSize: { w: CARD_MIN_W, h: CARD_MIN_H },
   });
 
@@ -2369,7 +2385,7 @@ export function SceneBoard({
   useLayoutEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     if (active && lockedCardTarget(active)) active.blur();
-    if (editTextId && (lockedCardIds.has(editTextId) || cards.some(card => card.id === editTextId && isLockedHead(card)))) setEditTextId(null);
+    if (editTextId && (lockedCardIds.has(editTextId) || cards.some(card => card.id === editTextId && isLockedNote(card)))) setEditTextId(null);
   }, [lockedCardIds, cards, editTextId]);
   const groupControlIds = (id: string) =>
     sceneGroupControlTargetIds(selectedGroupIdsRef.current, id);
@@ -2400,7 +2416,7 @@ export function SceneBoard({
   };
   // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
   const deleteCards = (ids: string[]) => {
-    ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedHead(card)));
+    ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedNote(card)));
     if (!ids.length || !commitDocument({ type: "removeCards", cardIds: ids })) return;
     clearDeletedCardState(new Set(ids));
   };
@@ -2540,7 +2556,7 @@ export function SceneBoard({
     const active = document.activeElement as HTMLElement | null;
     if (active && scrollRef.current?.contains(active) && isSceneTextEntryTarget(active)) active.blur();
     setNodePicker(null);
-    setRailTool(tool);
+    setRailTool(tool === "memo" && railTool === "memo" ? "select" : tool);
     scrollRef.current?.focus({ preventScroll: true });
   };
   const undoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) undo(); };
@@ -2645,7 +2661,7 @@ export function SceneBoard({
     onRedo: redoCanvas,
     onCopy: copySelectedNodes,
     onSelectAll: () => {
-      setSelected(new Set(cardsRef.current.filter(card => !isLockedHead(card)).map((c) => c.id)));
+      setSelected(new Set(cardsRef.current.filter(card => !isLockedNote(card)).map((c) => c.id)));
       setSelectedGroupIds(new Set());
       setRowSel({ listId: "", cids: new Set() });
     },
@@ -2686,7 +2702,7 @@ export function SceneBoard({
     //  (안 넣으면 새 끌기가 옛 좌표에서 출발해 앞의 이동이 사라진다 — Codex 코드 리뷰).
     layerMoveRef.current?.settle();
     const t = e.target as HTMLElement;
-    if (t.closest(".scene-tool-rail, .scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
+    if (t.closest(".scene-tool-rail, .scene-memo-palette, .scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
     if (isSceneTextEntryTarget(t)) return;
     const ae = document.activeElement as HTMLElement | null;
     // 쓰는 중인 칸 안의 '못 고치는 조각'(텍스트 카드 편집칸의 알약 — contentEditable=false 라 위 판정이 놓친다)도 칸 안의 누름이다.
@@ -2993,7 +3009,7 @@ export function SceneBoard({
       //  (프레임 = rect ∪ 멤버 카드 — sceneDerive.groupFrame).
       //  선택 밖 카드를 새로 누른 것이면 종전대로 그룹 선택을 해제한다.
       if (!selectedRef.current.has(cardEl.dataset.id)) setSelectedGroupIds(new Set());
-      if (cardsRef.current.some(card => card.id === cardEl.dataset.id && isLockedHead(card))) {
+      if (cardsRef.current.some(card => card.id === cardEl.dataset.id && isLockedNote(card))) {
         e.preventDefault();
         setSelected(previous => {
           if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return new Set([cardEl.dataset.id!]);
@@ -3169,7 +3185,7 @@ export function SceneBoard({
     for (const id of comfyWaitingIds) ids.add(id);
     for (const id of draggingIds) ids.add(id); // 드래그 중 카드는 마진 밖으로 나가도 유지(언마운트 방지)
     for (const c of cards) {
-      if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id)) ids.add(c.id);
+      if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id) || (c.kind === "memo" && measuredSigRef.current[c.id] !== measureSig(c))) ids.add(c.id);
     }
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3790,6 +3806,11 @@ export function SceneBoard({
           if (railTool === "hand") {
             scrollRef.current?.focus({ preventScroll: true });
             beginPan(e, beginDrag, settleDrag, true);
+          } else if (railTool === "memo") {
+            const at = toCanvas(e.clientX, e.clientY), id = uid();
+            if (commitDocument({ type: "createMemo", id, position: { x: Math.round(at.x), y: Math.round(at.y) }, bg: memoColor, author: cleanMemoAuthor(memoAuthor) })) {
+              setSelected(new Set([id])); setSelectedGroupIds(new Set()); setEditTextId(id); setRailTool("select");
+            }
           } else {
             const at = toCanvas(e.clientX, e.clientY), id = createNode("head", { x: Math.round(at.x), y: Math.round(at.y) });
             if (id) { setSelectedGroupIds(new Set()); setEditTextId(id); setRailTool("select"); }
@@ -3859,6 +3880,7 @@ export function SceneBoard({
       }}
     >
       <div className="scene-grid" ref={gridRef} />
+      <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       {/* 파일을 끄는 동안 놓을 자리(점선)와 '레퍼런스로 넣기' 알약(Jay 2026-11-23 시안) — 자리·크기·글은 useSceneClipboardDrop 이 직접 옮긴다 */}
       <div ref={dropHintRef} className="scene-drop-hint" hidden aria-hidden="true">
         <b>놓을 자리</b>
@@ -4199,7 +4221,7 @@ export function SceneBoard({
                 left: origin ? origin.x : card.x,
                 top: origin ? origin.y : card.y,
                 ...(origin ? { translate: `${card.x - origin.x}px ${card.y - origin.y}px` } : null),
-                ...(autoSize ? {} : { width: widthOf(card), ...(autoH ? {} : { height: heightOf(card) }) }),
+                ...(autoSize ? {} : { width: widthOf(card), ...(card.kind === "memo" ? { minHeight: normalizeMemoCard(card).h } : autoH ? {} : { height: heightOf(card) }) }),
               }}
               // View=재생, 모델=모달, 리스트=그 자리에서 크게. 레퍼런스는 각 썸네일 더블클릭으로 큰화면(아래). 생성 카드는 각자 처리.
               onDoubleClick={
@@ -4411,6 +4433,9 @@ export function SceneBoard({
                   setNodeText={cardFns.setNodeText}
                   flushPending={cardFns.flushPending}
                 />
+              ) : card.kind === "memo" ? (
+                <MemoCard card={inner} editing={editTextId === card.id} setEditTextId={setEditTextId} setNodeText={cardFns.setNodeText}
+                  flushPending={cardFns.flushPending} onResizeDown={onResizeDown} onHeight={onMemoHeight} />
               ) : (
                 <GenerationCard
                   card={inner}
@@ -4622,8 +4647,8 @@ export function SceneBoard({
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
       {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
         const card = cardsById.get([...selected][0]);
-        return card?.kind === "head" ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
-          onStyle={style => { commitDocument({ type: "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
+        return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
+          onStyle={style => { commitDocument({ type: card.kind === "memo" ? "styleMemo" : "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
       })()}
       {showObjectToolbar && (() => {
         const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
@@ -4703,7 +4728,7 @@ export function SceneBoard({
       )}
 
       {/* 화면 도구는 캔버스 층 밖에 두어 팬·줌에 다시 배치하지 않는다. */}
-      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
+      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
         onSoon={() => flashMsg("다음 단계에서 열려요")}
         onAdd={anchor => { if (!backgroundKeysBlocked() && !cardMenuRef.current) { chooseRailTool("select"); toggleNodePicker(anchor); } }} />}
       {/* Tab은 커서 자리, ＋는 화면 가운데에 생성한다. 배경/Esc 로 닫힘. */}

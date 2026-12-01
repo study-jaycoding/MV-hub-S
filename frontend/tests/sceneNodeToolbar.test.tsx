@@ -206,7 +206,7 @@ it("F: 배경 저장 검사 — 문자열 아닌 bg 는 불러오기에서 버�
   expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bg: undefined } }, {})).toBeNull();
   expect(headTextStyle({ bg: "nope" })).not.toHaveProperty("background");
   const src = readFileSync(new NodeURL("../src/components/scene/SceneObjectToolbar.tsx", import.meta.url), "utf8");
-  expect(src).toContain('(target === "head" ? 70 : 46)');
+  expect(src).toContain('(target === "head" || target === "memo" ? 70 : 46)');
 });
 
 it("E: 이름표 글자 색 = 그룹 색 밝기 대비(라임·흰색 위 검정, 진한 파랑·빨강·검정 위 흰색) · 이름표 600·줄 높이 1·아래 여백 2px(Jay 12-01)", () => {

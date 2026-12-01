@@ -4,6 +4,7 @@ import type { CanvasCardResizeHandle, CanvasGestures } from "../features/canvas/
 import { resizeSceneCard } from "./sceneInteractions";
 import type { SceneCard } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
+import { MEMO_MIN_SIZE, MEMO_SIZE } from "./sceneMemo";
 
 interface UseSceneCardResizeOptions {
   cardsRef: { readonly current: SceneCard[] };
@@ -15,6 +16,7 @@ interface UseSceneCardResizeOptions {
   hold: () => void;
   defaultSize: { w: number; h: number };
   minSize: { w: number; h: number };
+  cardSize?: (card: SceneCard) => { w: number; h: number };
 }
 
 /** 카드 우하단 핸들의 좌표 계산·드래그 수명주기를 관리한다. */
@@ -29,7 +31,7 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
     const card = current.cardsRef.current.find((item) => item.id === cardId);
     if (!card) return;
 
-    const sizeOf = (item: SceneCard) => ({
+    const sizeOf = (item: SceneCard) => item.kind === "memo" ? optionsRef.current.cardSize?.(item) ?? { w: item.w ?? MEMO_SIZE, h: item.h ?? MEMO_SIZE } : ({
       w: item.w ?? optionsRef.current.defaultSize.w,
       h: item.h ?? optionsRef.current.defaultSize.h,
     });
@@ -49,7 +51,7 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
           y: moveEvent.clientY - start.y,
         },
         zoom: latest.zoomRef.current,
-        minSize: latest.minSize,
+        minSize: card.kind === "memo" ? MEMO_MIN_SIZE : latest.minSize,
       });
       if (!result.changed) return;
       resized = true;

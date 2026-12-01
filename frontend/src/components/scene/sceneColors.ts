@@ -13,7 +13,7 @@ export const CANVAS_COLORS = [
   ["#e5e7eb", "#fecaca", "#fed7aa", "#fef08a", "#bbf7d0", "#bae6fd", "#bfdbfe", "#ddd6fe", "#fbcfe8", "#fdf4e3"],
 ];
 // Head 배경 색 — 힉스필드 'Background color' 8색. 판에는 24% 로 깔린다(sceneHead.headBackground)
-export const HEAD_BG_COLORS = ["#e2e8f0", "#86efac", "#fde68a", "#fca5a5", "#99f6e4", "#93c5fd", "#f9a8d4", "#9ca3af"];
+export { MEMO_COLORS as HEAD_BG_COLORS } from "../../lib/sceneMemo";
 
 /** 색 바탕 위 글자 색 — 밝은 바탕(상대 휘도 > 0.3)은 검정, 진한 바탕은 흰색. #rrggbb 가 아니면(강조색 라임 등) 검정. */
 export function inkOn(color: string | undefined): string {

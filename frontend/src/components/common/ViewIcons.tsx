@@ -22,6 +22,9 @@ const CANVAS_TOOL_PATHS = {
   redo: "m15 5 5 5-5 5M20 10h-9a7 7 0 0 0-7 7",
   add: "M12 4v16M4 12h16",
 };
+export function AuthorIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><circle cx="12" cy="7" r="3" /><path d="M5 21v-3a7 7 0 0 1 14 0v3" /></svg>;
+}
 export function CanvasToolIcon({ kind }: { kind: keyof typeof CANVAS_TOOL_PATHS }) {
   return <svg {...TOGGLE_ICON} width={17} height={17} aria-hidden="true"><path d={CANVAS_TOOL_PATHS[kind]} /></svg>;
 }

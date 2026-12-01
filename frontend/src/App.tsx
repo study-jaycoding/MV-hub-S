@@ -3010,6 +3010,7 @@ export default function App() {
                 </div>
               }>
               <SceneBoard
+                memoAuthor={hubAccount?.name}
                 workspaceContext={workspaceContext}
                 comfyDocument={canvasDocument}
                 authKey={libraryAuthKey}

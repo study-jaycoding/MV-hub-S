@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { headBackground, type HeadStyle } from "../../lib/sceneHead";
 import type { SceneCard } from "../../lib/scenes";
-import { BoldIcon, GroupDeleteIcon, ItalicIcon, LockIcon, StrikeIcon, TextAlignIcon, UnderlineIcon } from "../common/ViewIcons";
+import { normalizeMemoCard } from "../../lib/sceneMemo";
+import { AuthorIcon, BoldIcon, GroupDeleteIcon, ItalicIcon, LockIcon, StrikeIcon, TextAlignIcon, UnderlineIcon } from "../common/ViewIcons";
 import { SceneObjectToolbar, type SceneObjectToolbarProps } from "./SceneObjectToolbar";
-import { HEAD_BG_COLORS } from "./sceneColors";
+import { HEAD_BG_COLORS, inkOn } from "./sceneColors";
 import { SceneColorPalette } from "./SceneColorPalette";
 
 type Props = Omit<SceneObjectToolbarProps, "target" | "headerHeight" | "children"> & {
   card: SceneCard;
-  onStyle: (style: HeadStyle) => void;
+  onStyle: (style: HeadStyle & Pick<SceneCard, "hideAuthor">) => void;
   onDelete: () => void;
 };
 const FAMILIES = { sans: "기본", serif: "명조", mono: "고정폭", hand: "손글씨" } as const;
@@ -17,21 +18,24 @@ const ALIGNS = { left: "Left", center: "Center", right: "Right", justify: "Justi
 // 크기 펼침 = 힉스필드 막대와 같은 이름·값(Jay 12-01) — 새 Head 기본 32 는 펼침에 없고 입력 칸에 보인다
 const SIZES = [["Small", 16], ["Medium", 24], ["Large", 40], ["Extra large", 64], ["Huge", 96]] as const;
 
-export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) {
+export function SceneHeadToolbar({ card: rawCard, onStyle, onDelete, ...anchor }: Props) {
+  const isMemo = rawCard.kind === "memo", card = isMemo ? normalizeMemoCard(rawCard) : rawCard;
+  const label = isMemo ? "메모" : "제목", bold = isMemo ? !!card.bold : card.bold !== false;
   const [menu, setMenu] = useState<"bg" | "color" | "family" | "size" | "align" | null>(null);
   const toggle = (next: typeof menu) => setMenu(previous => previous === next ? null : next);
-  const change = (style: HeadStyle) => { onStyle(style); setMenu(null); };
-  const textColor = card.color || "#e8c341";
-  return <SceneObjectToolbar {...anchor} target="head" headerHeight={0}>
-    {card.locked ? <button className="on" title="제목 잠금 풀기" onClick={() => change({ locked: false })}><LockIcon locked /></button> : <>
+  const change = (style: HeadStyle & Pick<SceneCard, "hideAuthor">) => { onStyle(style); setMenu(null); };
+  const textColor = card.color || (isMemo ? inkOn(card.bg) : "#e8c341");
+  const background = isMemo ? card.bg : headBackground(card.bg);
+  return <SceneObjectToolbar {...anchor} target={isMemo ? "memo" : "head"} headerHeight={0}>
+    {card.locked ? <button className="on" title={`${label} 잠금 풀기`} onClick={() => change({ locked: false })}><LockIcon locked /></button> : <>
       {/* 배경 색 → 글씨 색(힉스필드 막대 순서, Jay 12-01). 단추 동그라미 = 판에 보이는 색, 펼침 동그라미 = 고르는 색 */}
       <div className="scene-toolbar-control">
         <button title="배경 색" aria-label={card.bg ? `배경 색 ${card.bg}` : "배경 색 없음"} aria-expanded={menu === "bg"} onClick={() => toggle("bg")}>
-          <span className={"scene-palette-dot" + (headBackground(card.bg) ? "" : " none")} style={headBackground(card.bg) ? { background: headBackground(card.bg) } : undefined} />▾
+          <span className={"scene-palette-dot" + (background ? "" : " none")} style={background ? { background } : undefined} />▾
         </button>
         {menu === "bg" && <div className="scene-palette">
           <div className="scene-palette-row">
-            <button className="scene-palette-dot none" title="배경 없음" aria-label="배경 없음" aria-pressed={!card.bg} onClick={() => change({ bg: undefined })} />
+            {!isMemo && <button className="scene-palette-dot none" title="배경 없음" aria-label="배경 없음" aria-pressed={!card.bg} onClick={() => change({ bg: undefined })} />}
             {HEAD_BG_COLORS.map(bg => <button key={bg} className="scene-palette-dot" style={{ background: bg }} title={bg} aria-label={`배경 ${bg}`} aria-pressed={card.bg === bg} onClick={() => change({ bg })} />)}
           </div>
         </div>}
@@ -60,13 +64,13 @@ export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) 
         {menu === "align" && <div className="scene-head-menu">{(Object.keys(ALIGNS) as Array<keyof typeof ALIGNS>).map(align => <button key={align} aria-pressed={(card.align ?? "left") === align} onClick={() => change({ align })}><TextAlignIcon align={align} />{ALIGNS[align]}</button>)}</div>}
       </div>
       <span className="scene-minimap-sep" />
-      <button title="굵게" aria-pressed={card.bold !== false} className={card.bold !== false ? "on" : ""} onClick={() => change({ bold: card.bold === false })}><BoldIcon /></button>
-      <button title="기울임" aria-pressed={!!card.italic} className={card.italic ? "on" : ""} onClick={() => change({ italic: !card.italic })}><ItalicIcon /></button>
+      <button title="굵게" aria-pressed={bold} className={bold ? "on" : ""} onClick={() => change({ bold: !bold })}><BoldIcon /></button>
+      {isMemo ? <button title="쓴 사람" aria-pressed={!card.hideAuthor} className={!card.hideAuthor ? "on" : ""} onClick={() => change({ hideAuthor: !card.hideAuthor })}><AuthorIcon /></button> : <><button title="기울임" aria-pressed={!!card.italic} className={card.italic ? "on" : ""} onClick={() => change({ italic: !card.italic })}><ItalicIcon /></button>
       <button title="밑줄" aria-pressed={!!card.underline} className={card.underline ? "on" : ""} onClick={() => change({ underline: !card.underline })}><UnderlineIcon /></button>
-      <button title="취소선" aria-pressed={!!card.strike} className={card.strike ? "on" : ""} onClick={() => change({ strike: !card.strike })}><StrikeIcon /></button>
+      <button title="취소선" aria-pressed={!!card.strike} className={card.strike ? "on" : ""} onClick={() => change({ strike: !card.strike })}><StrikeIcon /></button></>}
       <span className="scene-minimap-sep" />
-      <button title="제목 잠그기" onClick={() => change({ locked: true })}><LockIcon locked={false} /></button>
-      <button title="제목 삭제" className="danger" onClick={onDelete}><GroupDeleteIcon /></button>
+      <button title={`${label} 잠그기`} onClick={() => change({ locked: true })}><LockIcon locked={false} /></button>
+      <button title={`${label} 삭제`} className="danger" onClick={onDelete}><GroupDeleteIcon /></button>
     </>}
   </SceneObjectToolbar>;
 }

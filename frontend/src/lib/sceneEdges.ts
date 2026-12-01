@@ -51,7 +51,7 @@ export function canConnect(
   edges?: SceneEdge[],
 ): boolean {
   if (from.id === to.id) return false;
-  if (from.kind === "head" || to.kind === "head") return false; // head 는 포트 없는 주석 노드
+  if (from.kind === "head" || to.kind === "head" || from.kind === "memo" || to.kind === "memo") return false; // 제목·메모는 연결하지 않는 글이다.
   // Set은 프롬프트를 대체하는 텍스트가 아니라 생성 목적지/태그 메타데이터다.
   // 생성 목적지를 받는 카드에만 직접 연결한다.
   if (from.kind === "set") return to.kind === "generation" || to.kind === "comfy";
