@@ -137,8 +137,8 @@ function installAppBoundaries() {
       return {
         scenes: [scene], activeSceneId: scene.id, activeScene: scene,
         sceneBinding: null, setSceneBinding: noop, sceneSelGens: draftSelected ? [draftTarget] : [], setSceneSelGens: noop,
-        sceneActionRef, flushScenePending: noop, canvasDocument: useMemo(() => createCanvasDocumentPort({ flushPending: noop, write: patchSceneById }), [patchSceneById]),
-        selectScene: noop, addScene: noop, importSceneSnapshot: noop, renameScene: noop,
+        sceneActionRef, flushScenePending: noop, flushBeforeSceneLeave: noop, canvasDocument: useMemo(() => createCanvasDocumentPort({ flushPending: noop, write: patchSceneById }), [patchSceneById]),
+        selectScene: () => true, addScene: noop, importSceneSnapshot: noop, renameScene: noop,
         removeSceneById: noop, reorderScenes: noop, setSceneWorkspace: noop,
         backupOnly: 0, importBackupScenes: noop,
       };

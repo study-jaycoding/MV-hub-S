@@ -734,6 +734,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `scene/SceneKeepDialog.tsx` | 워크스페이스 보관 창 — 이름·프로젝트·설명, 같은 이름 보관본의 설명 채우기, 덮어쓰기 확인, 성공 뒤 탭 이름 변경 | 사본·요청은 `sceneKeep.ts` |
 | `scene/SceneKeepWindow.tsx` | 보관함 — 프로젝트 목록·개수·탭 표식, 이미지/리스트 전환, 카드 우클릭 메뉴(열기·삭제), 설명 두 줄·읽기 창 | 보기 선택은 `storageKeys.ts`, 열기는 `sceneKeep.ts` |
 | `scene/SceneBoardBoundary.tsx` | 지연 로딩·렌더 실패를 캔버스 영역 안에 가두고 수동 새로고침 안내 표시 | `App.tsx`가 `lazy`·`Suspense`와 함께 조립. 바깥 탭·도구 막대 유지 |
+| `scene/CanvasList.tsx` | 캔버스 목록 — 탭 순서·폴더 묶음·미니맵, 찾기·정렬·보기, 기존 선택·편집·창 관문 연결 | `CanvasList` · `styles/canvas-list.css` |
 | `scene/SceneBar.tsx`(286줄) | 씬 탭 바 — 전환·추가·이름변경·삭제·드래그 순서변경·우클릭 메뉴 | `SceneBar` |
 | `scene/SceneMinimap.tsx` | 우상단 줌 막대 [− 비율 + \| 맞춤 \| 지도](늘 보임) + 네비게이터 — 카드 축소도·뷰포트 박스, 클릭/드래그 이동 · 지도 단추로 켜고 끔(`mvhub.sceneMinimapOpen`) · 칸이 10px 이상이면 칸 안에 종류 아이콘 | `SceneMinimap` |
 | `scene/SceneNodeIcon.tsx` | 노드 종류 아이콘 — Tab 메뉴 색 칸과 네비게이터 칸이 같이 쓴다. 색은 currentColor, New 로고는 `scene.css` `.scene-node-logo` 마스크 | `SceneNodeIcon` |
@@ -1371,6 +1372,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app-shell.css` | 906 | 최상위 앱 셸(`TopBar`·상단 메뉴) |
 | `generations.css` | 954 | 라이브러리 그리드·카드(`ThumbnailGrid`·`GenerationCard`). ★**끝없이 도는 CSS 애니메이션은 합성 가능한 속성(transform·opacity)만** — `background-position`·`box-shadow` 를 무한으로 움직이면 요소 하나만 화면에 있어도 브라우저가 매 프레임 다시 그려 가만히 둔 탭이 CPU 를 계속 쓴다(골드 광택 실측: 0장 1% · 1장 24~38% of one core). 팀 탭 새 항목 글로우(`.card.fresh`)도 같은 이유로 **멈춘 빛**이다(box-shadow 무한: 1장 42~49% · 19장 86~124% → 정지 2~3%. opacity 층으로 바꿔도 절반이 남았다 — 끝없이 도는 한 합성 비용은 남는다). ★**부드러운 무한 애니메이션은 opacity·transform 이어도 비싸다**(화면에 하나만 있어도 페이지를 초당 60번 새로 합친다 — '생성 중' 로고 1장 17%). 그래서 장식은 멈추고 '진행 중' 표시만 계단식 `steps(4)`(17% → 3%)로 남긴다. 계약 시험 = `frontend/tests/idleCssAnimations.test.ts`(모든 CSS 의 `infinite` 는 같은 선언에 `steps(` — 예외는 재서 비용이 없던 11px 알림 스피너 선언 하나). 전수 조사 기록 = `docs/status/브라우저실측_2026-09-19.md` "부하 전수 조사" |
 | `episode-board.css` | 175 | 공유 & 리뷰 탭의 에피소드 화면·컷 화면의 리스트(`EpisodeCardBody`) — 같은 `.cut-card` 의 모양만 덮는다(`.ep-card.ep-list`(+`.leaf` 컷 줄)·`.ep-grid`·`.ep-table` 표와 `.ep-table-head`). 크기는 격자가 주는 `--ep-scale`(크기 슬라이더), 번호 칸은 `--ep-num-w`·`--ep-num-size`. 표의 열 폭은 고정·비율만(`auto` 금지 — 머리줄과 줄이 저마다의 격자) |
+| `canvas-list.css` | — | 캔버스 목록 전용 `.canvas-list-*` · 기존 미니맵·보기 전환·메뉴 색과 클래스 재사용 |
 | `comfy-inside.css` | 56 | Comfy 카드 안쪽 보기(`scene/ComfyInsideView`) — `.comfy-inside*`. `styles.css` 에서 `scene.css` 바로 뒤에 불러온다 |
 | `scene.css` | 1574 | 씬 캔버스(`scene/`) — 비슷한 이름의 클래스가 많다(§5-b). ★**카드 안에 스크롤 칸을 새로 만들 때 기본 규칙에 `overflow:auto` 를 쓰지 않는다** — 파일 앞쪽 "카드 안 스크롤 칸" 규칙 한 쌍의 목록에 넣는다(평소 hidden, 호버·포커스한 카드만 auto, 막대 숨김). 넘치는 auto 칸은 합성 레이어가 되고 그 위에 겹친 포트·배지까지 레이어가 되어, 큰 씬에서 화면 이동·확대가 끊겼다(기록 = `docs/status/캔버스_버벅임_2026-09-29.md`) |
 | `prompt-dock.css` | 566 | 스포트라이트 프롬프트 도크(`SpotlightPrompt`·`spotlight/`) |

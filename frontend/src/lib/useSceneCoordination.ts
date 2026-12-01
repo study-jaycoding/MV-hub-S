@@ -394,20 +394,24 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       (summary) => flashRef.current?.(findSummaryText(summary)),
       () => flashRef.current?.("레퍼런스를 찾지 못했습니다 — 서버에 닿지 않습니다. 잠시 뒤 다시 눌러 주세요."),
     );
-  const selectScene = useCallback((id: string | null) => {
-    const own = currentSceneWindow();
-    if (own && id !== own.sceneId) return;
-    if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return; }
-    if (followStoreRef.current) return; // 캔버스가 다른 창에 떠 있다 — '마지막 연 씬'은 두 창이 함께 쓴다, 그 창이 정한다
+  const flushBeforeSceneLeave = useCallback(() => {
     beforeSelectRef.current?.();
     // ★씬을 바꾸기 전에 SceneBoard 의 밀린 입력 저장을 확정 — 그때는 activeScene 이 아직 옛 씬이라 정확히
     //  저장된다. add/import/delete 도 모두 이 selectScene 을 거치므로 전환 경로 전체가 여기서 커버된다.
     //  밀린 카메라 기록도 옛 보드가 유효한 지금 옛 씬에 넘긴다(lib/useSceneViewport leaveCamera).
     sceneActionRef.current?.flushCamera();
     sceneActionRef.current?.flushPending();
+  }, []);
+  const selectScene = useCallback((id: string | null): boolean => {
+    const own = currentSceneWindow();
+    if (own && id !== own.sceneId) return false;
+    if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return false; }
+    if (followStoreRef.current || (id && !listScenes(null).some(scene => scene.id === id))) return false;
+    flushBeforeSceneLeave();
     setActiveSceneId(id);
     persistActiveScene(null, id);
-  }, []);
+    return true;
+  }, [flushBeforeSceneLeave]);
   const emptyForWindows = useRef(false);
   useEffect(() => {
     if (currentSceneWindow() || followStore) return;
@@ -423,11 +427,13 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     }
   }, [windows, detachedIds, scenes, activeSceneId, followStore, selectScene]);
   const addScene = () => {
+    if (!ownsTabList() || followStoreRef.current) return null;
     // 저장 실패면 새 탭으로 옮기지 않는다 — 목록에 없는 씬을 활성으로 잡으면 빈 화면에 갇힌다.
     //  (알림은 저장 관문 구독이 이미 띄웠다.)
     const s = createScene(null);
     refreshScenes();
     if (s) selectScene(s.id);
+    return s?.id ?? null;
   };
   // 파일에서 불러온 스냅샷을 새 씬 탭으로 만들고 그 탭으로 전환(현재 캔버스는 보존).
   const importSceneSnapshot = (snap: SceneSnapshot, scope = getAccountNamespace()): Scene | null => {
@@ -448,11 +454,14 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     void relinkAssets(false);
   };
   const renameScene = (id: string, name: string) => {
+    if (!ownsScene(canvasSceneTarget(id))) return false;
     // 저장 실패·대상 없음이면 refreshScenes 가 저장본을 다시 읽어 옛 이름으로 되돌린다(알림은 관문 구독).
-    updateScene(null, id, { name });
+    const result = updateScene(null, id, { name });
     refreshScenes();
+    return result.ok;
   };
   const removeSceneById = (id: string) => {
+    if (!ownsTabList() || !ownsScene(canvasSceneTarget(id))) return;
     // ★저장에 실패하면 씬이 그대로 남아 있다 — undo 히스토리를 지우거나 다른 탭으로 옮기지 않는다.
     //  종전에는 실패해도 히스토리를 버리고 화면을 옮겨, 되살아난 씬의 undo 만 사라졌다(적대 리뷰 r1).
     if (!deleteScene(null, id)) {
@@ -618,6 +627,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   //  저장됐을 때만 — 판정 열쇠의 공간(탭 공간, 없으면 씬 파일의 공간 힌트)이 그대로거나 저장이 실패했거나(옛 값 그대로) 다른
   //  탭이 씬을 지웠으면 묻지 않는다(Codex 코드 리뷰).
   const setSceneWorkspace = (sceneId: string, workspace: SceneWorkspace | null) => {
+    if (!ownsScene(canvasSceneTarget(sceneId))) return;
     const wanted = workspace?.id ?? "";
     const previous = listScenes(null).find((s) => s.id === sceneId);
     patchSceneById(sceneId, { workspace: workspace ?? undefined });
@@ -641,6 +651,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     setSceneSelGens,
     sceneActionRef,
     flushScenePending,
+    flushBeforeSceneLeave,
     canvasDocument,
     writeBoardSnapshot,
     selectScene,

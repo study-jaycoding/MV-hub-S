@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { act, StrictMode, useEffect, useRef, useState, type ComponentProps } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Scene } from "../src/lib/scenes";
+import type { Filters, Generation } from "../src/types";
+import { createRenderRoot, installPromptBoundaryMocks, settle } from "./seedanceRenderHarness";
+
+type BoardProps = ComponentProps<typeof import("../src/components/scene/SceneBoard").SceneBoard>;
+type ScreenArgs = Parameters<typeof import("../src/lib/useMcpScreenActions").useMcpScreenActions>[0];
+type PromptProps = ComponentProps<typeof import("../src/components/SpotlightPrompt").SpotlightPrompt>;
+let view: ReturnType<typeof createRenderRoot>;
+let rows: Scene[];
+let away: Set<string>;
+let whole: boolean;
+let canvasFloating: boolean;
+let fixed: boolean;
+let running: boolean;
+let rejectSelect: boolean;
+let deferIo: boolean;
+let authEmail: string;
+let board: BoardProps | null;
+let screen: ScreenArgs;
+let prompt: PromptProps;
+let covered: readonly string[];
+let refresh: () => void;
+let select: (id: string) => void;
+const flushes: string[] = [];
+const forwarded = vi.fn();
+const ioRuns = vi.fn();
+const makeScene = (id: string): Scene => ({ id, name: id, created_at: 1, cards: [{ id: "g", kind: "generation", x: 0, y: 0, genId: `gen-${id}` }], edges: [] });
+const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === name || el.getAttribute("aria-label") === name)!;
+const list = () => click(button("목록"));
+const menu = (id: string) => click(view.container.querySelector(`[data-canvas-id="${id}"] .canvas-list-more`)!);
+
+beforeEach(async () => {
+  vi.resetModules(); localStorage.clear(); sessionStorage.clear(); window.name = "";
+  rows = [makeScene("A"), { ...makeScene("B"), workspace: { id: "team-b", name: "Team B" } }];
+  away = new Set(); whole = false; canvasFloating = false; fixed = false; running = false; rejectSelect = false; deferIo = false; authEmail = "fixture@example.invalid";
+  board = null; flushes.length = 0; forwarded.mockClear(); ioRuns.mockClear();
+  installPromptBoundaryMocks();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} unobserve() {} });
+  Object.defineProperty(Element.prototype, "scrollTo", { configurable: true, value: vi.fn() });
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  vi.doMock("../src/lib/popupWindows", async original => ({
+    ...await original<typeof import("../src/lib/popupWindows")>(),
+    currentSceneWindow: () => fixed ? { sceneId: "A", account: "", bucket: "::_none" } : null,
+    isSceneWindow: () => fixed, isCanvasWindow: () => whole || fixed,
+    ownsScene: ({ sceneId }: { sceneId: string }) => !away.has(sceneId), ownsTabList: () => !fixed,
+    bringSceneForward: forwarded, useCanvasFloating: () => canvasFloating,
+  }));
+  vi.doMock("../src/lib/scenes", async original => ({ ...await original<typeof import("../src/lib/scenes")>(), listScenes: () => rows }));
+  vi.doMock("../src/lib/useSceneCoordination", async () => {
+    const { createCanvasDocumentPort } = await import("../src/features/canvas/api");
+    const noop = () => {};
+    return { useRelinkOnWorkspaceChange: noop, useSceneCoordination: (_flash: unknown, _floating: unknown, beforeSelect: () => void) => {
+      const [id, setId] = useState<string | null>("A");
+      const [, bump] = useState(0); refresh = () => bump(v => v + 1); select = setId;
+      const actionRef = useRef(null);
+      const flush = () => { beforeSelect(); flushes.push("before", "camera", "pending"); };
+      return { scenes: rows, activeSceneId: id, activeScene: rows.find(row => row.id === id), detachedIds: away, sceneAway: !!id && away.has(id),
+        sceneBinding: null, setSceneBinding: noop, sceneSelGens: [], setSceneSelGens: noop, sceneActionRef: actionRef,
+        flushScenePending: noop, flushBeforeSceneLeave: flush, canvasDocument: createCanvasDocumentPort({ flushPending: noop, write: () => true }),
+        selectScene: (next: string | null) => { if (rejectSelect) return false; flush(); setId(next); return true; },
+        addScene: () => { const row = makeScene("New"); rows = [...rows, row]; setId(row.id); return row.id; },
+        renameScene: () => true, removeSceneById: noop, setSceneWorkspace: noop, importSceneSnapshot: noop,
+        relinkSceneRefsNow: noop, reorderScenes: noop, changeTabFolder: noop, backupOnly: 0, importBackupScenes: noop };
+    } };
+  });
+  vi.doMock("../src/components/scene/SceneBoard", () => ({ SceneBoard: (props: BoardProps) => {
+    board = props;
+    useEffect(() => {
+      if (props.actionRef) props.actionRef.current = { sceneId: props.scene.id, comfyPlanRunning: () => running,
+        flushCamera: () => flushes.push("camera"), flushPending: () => flushes.push("pending"), selection: () => null } as never;
+      return () => { if (props.actionRef) props.actionRef.current = null; board = null; };
+    }, [props.scene.id, props.actionRef]);
+    const done = useRef<BoardProps["ioRequest"]>(null);
+    useEffect(() => {
+      if (!deferIo && props.ioRequest && props.ioRequest.sceneId === props.scene.id && done.current !== props.ioRequest) {
+        done.current = props.ioRequest; ioRuns(props.scene.id, props.ioRequest.action); props.onIoRequestDone?.();
+      }
+    }, [props]);
+    return <div data-board={props.scene.id} />;
+  } }));
+  for (const [path, names] of [
+    ["../src/components/app/SelectionActionBar", ["BoardSelectionActionBar", "LibrarySelectionActionBar"]],
+    ["../src/components/edit/PartialEditHost", ["PartialEditHost"]],
+    ["../src/components/FilterSidebar", ["FilterSidebar"]],
+    ["../src/components/sidebar/CanvasFolderSidebar", ["CanvasFolderSidebar"]],
+    ["../src/components/ThumbnailGrid", ["ThumbnailGrid"]],
+  ] as const) vi.doMock(path, () => Object.fromEntries(names.map(name => [name, () => null])));
+  vi.doMock("../src/components/app/AppOverlays", () => ({ AppOverlays: ({ toast }: { toast: React.ReactNode }) => <div role="status">{toast}</div> }));
+  vi.doMock("../src/components/SpotlightPrompt", () => ({ SpotlightPrompt: (props: PromptProps) => { prompt = props; return null; } }));
+  vi.doMock("../src/components/TopBar", () => ({ TopBar: () => null, CanvasFloatIcon: () => <svg /> }));
+  vi.doMock("../src/lib/useHubAuth", () => ({ useHubAuth: () => ({ authPending: false, authReady: true, authConfig: { auth_enabled: true },
+    account: { email: authEmail }, hubAccount: null, finalizeProjects: new Set(), sharedSrv: null, logout: vi.fn(), setAccount: vi.fn() }) }));
+  for (const name of ["useGenerationProgress", "useCommentBadgePoll", "useGenerationAutoRefresh", "useMcpCanvasTasks", "useCanvasComfyRuns"])
+    vi.doMock(`../src/lib/${name}`, () => ({ [name]: () => {} }));
+  vi.doMock("../src/lib/useSceneCompletionWatcher", () => ({ useSceneCompletionWatcher: (_ids: string[], options: { coveredIds: string[] }) => { covered = options.coveredIds; } }));
+  vi.doMock("../src/lib/useMcpScreenActions", () => ({ useMcpScreenActions: (args: ScreenArgs) => { screen = args; return { notices: [], undo: () => {}, dismiss: () => {} }; } }));
+  vi.doMock("../src/lib/useWorkspaceFilterOptions", () => ({ useWorkspaceFilterOptions: () => ({ options: [], loading: false, failed: false, reload: vi.fn() }) }));
+  vi.doMock("../src/lib/useGenerationLibraryData", () => ({ useGenerationLibraryData: (args: { filters: Filters }) => {
+    const [gens, setGens] = useState<Generation[]>([]); const gensRef = useRef(gens); gensRef.current = gens;
+    const filtersRef = useRef(args.filters); filtersRef.current = args.filters;
+    return { gens, setGens, gensRef, filtersRef, facets: { tags: [], auto_tags: [], models: [] }, setFacets: () => {},
+      projects: [], projectsLoadedRef: useRef(true), stats: { has_unread: false, failed_count: 0, unread_count: 0 },
+      loading: false, loadingMore: false, hasMore: false, archivedCount: 0, unassignedCount: 0, loadMore: () => {},
+      reload: () => {}, reloadIfStale: () => {}, beginComposeList: () => {}, staleList: false, shownStaleCopy: false, listBehind: false, listRevision: 0 };
+  } }));
+  localStorage.setItem("ch.lib.filtersV2", JSON.stringify({ tab: "compose", __v: "2" }));
+  view = createRenderRoot();
+});
+afterEach(() => { view?.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+async function mount() {
+  const { default: App } = await import("../src/App");
+  act(() => view.root.render(<StrictMode><App /></StrictMode>)); await settle();
+}
+
+it.each([false, true])("메인/통째 창 whole=%s: 목록 전환은 판을 내리고 감시·프롬프트·화면 명령 문맥을 바꾼다", async floating => {
+  whole = floating; await mount(); expect(view.container.querySelector("[data-board]")).not.toBeNull();
+  const priorView = screen.viewKey; flushes.length = 0; list();
+  expect(flushes).toEqual(["before", "camera", "pending"]); expect(view.container.querySelector("[data-board]")).toBeNull();
+  expect(covered).toEqual([]); expect(screen.boardVisible).toBe(false); expect(screen.viewKey).not.toBe(priorView); expect(prompt.visible).toBe(false); expect(prompt.topSlot).toBeFalsy();
+  expect(view.container.querySelector(".lib-hist-slider")).toBeNull(); expect(button("목록").getAttribute("aria-pressed")).toBe("true");
+  click(button("캔버스")); await settle(); expect(view.container.querySelector("[data-board]")).not.toBeNull(); expect(covered).toEqual(["gen-A"]);
+});
+it("씬별 창에는 목록 전환을 제공하지 않는다", async () => { fixed = true; await mount(); expect(button("목록")).toBeUndefined(); });
+it.each(["scene", "canvas"])("%s 창의 판이 감시하는 id는 메인 App에서 중복 조회하지 않는다", async kind => {
+  if (kind === "scene") away.add("A");
+  else canvasFloating = true;
+  await mount(); expect(covered).toEqual(["gen-A"]);
+});
+it("다른 창 안내에서도 목록에 들어가고 떼어낸 카드는 그 창만 앞으로 보낸다", async () => {
+  away.add("A"); await mount(); expect(view.container.querySelector(".canvas-away")).not.toBeNull(); list();
+  click(button("A")); expect(forwarded).toHaveBeenCalledTimes(1); expect(view.container.querySelector(".canvas-list")).not.toBeNull();
+  click(button("B")); await settle(); expect(view.container.querySelector("[data-board]")?.getAttribute("data-board")).toBe("B");
+  expect(screen.workspace).toMatchObject({ scope: "team", id: "team-b" });
+});
+it("Comfy 연결 실행 중에는 거절하고 끝난 뒤 같은 전환이 성공한다", async () => {
+  await mount(); running = true; list(); expect(view.container.querySelector(".canvas-list")).toBeNull(); expect(document.body.textContent).toContain("연결 생성이 끝난 뒤");
+  running = false; list(); expect(view.container.querySelector(".canvas-list")).not.toBeNull();
+});
+it("빠른 목록 왕복은 이전 화면 명령의 viewKey를 폐기하고 탭 선택도 판으로 돌아온다", async () => {
+  await mount(); const before = screen.viewKey;
+  list(); const inList = screen.viewKey; expect(inList).not.toBe(before); expect(screen.boardVisible).toBe(false);
+  click(button("캔버스")); await settle(); list();
+  const tab = [...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!;
+  click(tab); await settle(); expect(view.container.querySelector(".canvas-list")).toBeNull(); expect(screen.sceneId).toBe("B");
+});
+it.each(["keep", "export"] as const)("%s는 요청한 판에서 한 번만 실행한다", async action => {
+  const { setHubFeatures } = await import("../src/lib/hubFeatures"); setHubFeatures(["scene_keep_v1"]);
+  await mount(); list(); menu("B"); click(button(action === "keep" ? "보관" : "Export")); await settle();
+  expect(ioRuns).toHaveBeenCalledExactlyOnceWith("B", action);
+  list(); click(button("B")); await settle(); expect(ioRuns).toHaveBeenCalledTimes(1);
+});
+it.each(["select", "delete", "handoff", "account", "list"])("대기 Export가 %s로 무효가 되면 나중에 같은 판을 열어도 실행하지 않는다", async reason => {
+  await mount(); list(); deferIo = true; if (reason === "select") rejectSelect = true;
+  menu("B"); click(button("Export")); await settle();
+  if (reason === "delete") rows = rows.filter(row => row.id !== "B");
+  if (reason === "handoff") away.add("B");
+  if (reason === "account") authEmail = "other@example.invalid";
+  if (reason === "list") list();
+  act(() => refresh()); await settle(); expect(ioRuns).not.toHaveBeenCalled();
+  away.clear(); rows = [makeScene("A"), makeScene("B")]; rejectSelect = false; deferIo = false;
+  act(() => { select("A"); refresh(); }); await settle();
+  act(() => select("B")); await settle();
+  if (button("캔버스")) click(button("캔버스")); await settle(); expect(ioRuns).not.toHaveBeenCalled();
+});

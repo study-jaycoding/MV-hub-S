@@ -19,7 +19,7 @@ let root: Root, container: HTMLDivElement, scene: string | null, epoch: number;
 const workspace = { scope: "personal" as const, id: null, name: null };
 const host = { scene: () => scene && !io.detached ? { sceneId: scene, snapshot: () => ({ cards: [], edges: [], groups: [] }) } : null } as ScreenHost;
 function Consumer({ view = "A", restoreHandle = false }: { view?: string; restoreHandle?: boolean }) {
-  const result = useMcpScreenActions({ ready: true, authKey: "auth", workspace, host, boardVisible: true, sceneId: scene, viewKey: view });
+  const result = useMcpScreenActions({ ready: true, authKey: "auth", workspace, host, boardVisible: view !== "list", sceneId: scene, viewKey: view });
   useLayoutEffect(() => { if (restoreHandle) io.detached = false; });
   return <><McpScreenControl /><McpScreenNotice {...result} /></>;
 }
@@ -113,7 +113,7 @@ it("keeps a receipt before a failed result report, deduplicates wakeups, and sup
   expect(container.textContent).not.toContain("made");
 });
 
-it.each(["off", "scene", "edit", "account", "unmount"])("rejects a late claim after %s", async change => {
+it.each(["off", "scene", "edit", "account", "unmount", "list", "list-roundtrip"])("rejects a late claim after %s", async change => {
   await enabled();
   let resolve!: (value: unknown) => void;
   io.http.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
@@ -121,6 +121,7 @@ it.each(["off", "scene", "edit", "account", "unmount"])("rejects a late claim af
   const oldEpoch = epoch;
   if (change === "off") localStorage.setItem(screenStorageKey("hub", "acct:a"), "false");
   if (change === "scene") { scene = "B"; await render("B"); scene = "scene"; await render("A"); }
+  if (change.startsWith("list")) { await render("list"); if (change === "list-roundtrip") await render("A"); }
   if (change === "edit") io.revision += 1;
   if (change === "account") io.account = "acct:b";
   if (change === "unmount") { await act(async () => root.unmount()); root = createRoot(container); }
