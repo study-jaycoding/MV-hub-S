@@ -12,6 +12,8 @@ updated: 2026-12-01
 
 # CODE_MAP — 파일 단위 코드 지도
 
+`frontend/src/components/scene/SceneToolRail.tsx`는 왼쪽 세로 도구 막대(선택·손·Head 놓기·Undo/Redo·노드 추가)를 조립한다. 도구 상태는 `SceneBoard.tsx`의 화면 상태이며 저장하지 않는다. 손 도구는 `lib/useSceneViewport.ts`의 기존 `beginPan`에 왼쪽 누름을 허용해 사용하고, Head·노드 추가·Undo/Redo도 기존 생성·문서 명령을 재사용한다. 그리기·메모·표·페이지는 안내만 한다.
+
 캔버스 위 도구 막대: `frontend/src/components/scene/SceneObjectToolbar.tsx`는 그룹·Comfy·Head의 도구 막대를 카메라 구독으로 배치하고, 화면 맞춤 전환 중에만 실제 캔버스 위치를 따라간다. `SceneHeadToolbar.tsx`는 제목의 스타일·잠금·삭제를 조립한다. Comfy 막대는 `ComfyCard.tsx`가 보드로 옮겨 그려 파라미터 창 상태를 한 곳에 둔다. 잠금의 선택 정제는 `sceneGroupSelection.ts`, 편집·Undo는 `features/canvas/edits.ts`, 이동·편입 방어는 `features/canvas/gestures.ts`가 맡는다. `frontend/tests/sceneGroupLock.test.tsx`·`frontend/tests/sceneGroupToolbar.test.tsx`·`frontend/tests/sceneNodeToolbar.test.tsx`가 잠금·조작·카메라·디자인 값을 확인한다.
 
 기존 SceneGroupToolbar.tsx는 SceneObjectToolbar.tsx로 이름을 바꿔 세 대상이 함께 사용한다.

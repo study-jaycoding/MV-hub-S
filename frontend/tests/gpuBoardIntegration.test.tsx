@@ -104,6 +104,7 @@ it("표식이 꺼져 있으면(기본) GPU 칸·모드 단추·data-gpu 가 없�
   expect(phase()).toBeNull();
   expect(domCards()).toBe(3);
   expect(fixture.models).toEqual([]);
+  expect(host.querySelector(".scene-tool-rail")).not.toBeNull();
 });
 
 it("표식 켬 — 준비·검사를 거쳐 보기 모드(gpu)가 되면 DOM 카드를 내리고 GPU 판이 그린다, ` 키로 편집 모드로 돌아온다", async () => {
@@ -112,12 +113,14 @@ it("표식 켬 — 준비·검사를 거쳐 보기 모드(gpu)가 되면 DOM 카
   await flush();
   expect(phase()).toBe("gpu");
   expect(domCards()).toBe(0);
+  expect(host.querySelector(".scene-tool-rail")).toBeNull();
   expect(host.querySelector(".scene-gpu-board")?.getAttribute("data-cards")).toBe("3");
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("보기 모드");
   await key("`");
   await flush();
   expect(phase()).toBeNull(); // dom 이면 data-gpu 를 내린다
   expect(domCards()).toBe(3);
+  expect(host.querySelector(".scene-tool-rail")).not.toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toBe("편집 모드");
   await key("`");
   await flush();
@@ -283,6 +286,7 @@ it("검사(probing) 중엔 DOM 판이 그대로 보이고, 카드 누름은 캡�
   await flush();
   expect(phase()).toBe("probing");
   expect(domCards()).toBe(3); // 검사가 끝나야 바꾼다(계약 transition)
+  expect(host.querySelector(".scene-tool-rail")).toBeNull();
   const card = host.querySelector<HTMLElement>('.scene-card[data-id="b"]') ?? host.querySelectorAll<HTMLElement>(".scene-card")[1];
   await act(async () => {
     card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 320, clientY: 20 }));

@@ -10,6 +10,22 @@ const TOGGLE_ICON = {
   strokeLinejoin: "round" as const,
 };
 
+const CANVAS_TOOL_PATHS = {
+  select: "M5 3l14 9-7 1-3 7z",
+  hand: "M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6c0 4-3 7-7 7-3 0-5-2-6-4l-3-5a1.6 1.6 0 0 1 2-2l2 2",
+  draw: "m5 15 10-10 4 4L9 19l-5 1zM13 7l4 4",
+  note: "M5 3h14v12l-5 6H5zM14 21v-6h5",
+  head: "M4 5h16M12 5v15M8 20h8",
+  table: "M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16",
+  page: "M8 3h12v15H8zM4 7v14h12",
+  undo: "M9 5 4 10l5 5M4 10h9a7 7 0 0 1 7 7",
+  redo: "m15 5 5 5-5 5M20 10h-9a7 7 0 0 0-7 7",
+  add: "M12 4v16M4 12h16",
+};
+export function CanvasToolIcon({ kind }: { kind: keyof typeof CANVAS_TOOL_PATHS }) {
+  return <svg {...TOGGLE_ICON} width={17} height={17} aria-hidden="true"><path d={CANVAS_TOOL_PATHS[kind]} /></svg>;
+}
+
 export function ListIcon() {
   return (
     <svg {...TOGGLE_ICON}>

@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { act, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { CARD_W, CARD_H } from "../src/lib/sceneDerive";
+import type { Scene, SceneCard } from "../src/lib/scenes";
+import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+
+const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, rendered: vi.fn() }));
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+vi.mock("../src/components/scene/SceneToolRail", async original => {
+  const real = await original<typeof import("../src/components/scene/SceneToolRail")>();
+  return { ...real, SceneToolRail: (props: ComponentProps<typeof real.SceneToolRail>) => { fixture.rendered(); return <real.SceneToolRail {...props} />; } };
+});
+vi.mock("../src/lib/comfyApi", () => ({ comfyApi: { parse: vi.fn(async () => ({ node_count: 1, candidates: [], node_metadata: {} })) } }));
+let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
+const saved = vi.fn(), rendered = fixture.rendered, notices: string[] = [];
+const onFlash = (event: Event) => notices.push(String((event as CustomEvent).detail));
+const base = (): Scene => ({ id: "rail", name: "캔버스", created_at: 1, camera: { x: 20, y: 30, z: .5 }, edges: [],
+  cards: [{ id: "t", kind: "text", text: "글", x: 100, y: 150 }, { id: "m", kind: "model", x: 400, y: 150 }],
+  groups: [{ id: "g", name: "그룹", cardIds: ["t"], rect: { x: 80, y: 120, w: 250, h: 200 } }] });
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("격리 시험 네트워크 금지"))));
+  vi.stubGlobal("WebSocket", class { constructor() { throw new Error("격리 시험 소켓 금지"); } });
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = () => {}; });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const add = this.title === "노드 추가 (Tab)", left = add ? 112 : 100, top = add ? 550 : 50;
+    const width = add ? 32 : 1000, height = add ? 32 : 700;
+    return { x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {} };
+  });
+  localStorage.clear(); sessionStorage.clear(); saved.mockClear(); rendered.mockClear(); notices.length = 0;
+  fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} } as unknown as SceneGenDataApi;
+  window.addEventListener("ch:flash", onFlash);
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); window.removeEventListener("ch:flash", onFlash); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+const q = (selector: string) => host.querySelector<HTMLElement>(selector)!;
+const show = (scene = base()) => act(async () => root.render(<SceneBoard scene={scene} onChange={saved} />));
+const mouse = (target: EventTarget, type: string, extra: MouseEventInit = {}) => act(async () => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...extra })));
+const tool = (title: string) => q(`.scene-tool-rail button[title="${title}"]`);
+const click = async (target: HTMLElement) => { await mouse(target, "mousedown"); await mouse(window, "mouseup"); await mouse(target, "click"); };
+const key = (key: string, extra: KeyboardEventInit = {}) => act(async () => q(".scene-board").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })));
+const flush = () => act(async () => frames.splice(0).forEach(callback => callback(0)));
+const latest = () => saved.mock.calls.at(-1)![0].cards as SceneCard[];
+
+it("막대는 보드 직계·정해진 순서·17px 아이콘이며 선택만 켜지고 다음 단계 칸은 안내만 한다", async () => {
+  await show(); const rail = q(".scene-tool-rail"); expect(rail.parentElement).toBe(q(".scene-board"));
+  expect([...rail.querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "그리기 — 다음 단계", "메모 — 다음 단계", "제목(Head) 놓기", "표 — 다음 단계", "페이지 — 다음 단계", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)", "노드 추가 (Tab)"]);
+  expect(rail.querySelectorAll('svg[width="17"]')).toHaveLength(10); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+  expect([...rail.querySelectorAll("button")].every(button => button.getAttribute("aria-label") === button.title)).toBe(true);
+  for (const name of ["그리기", "메모", "표", "페이지"]) await click(tool(`${name} — 다음 단계`));
+  expect(notices).toEqual(Array(4).fill("다음 단계에서 열려요")); expect(saved).not.toHaveBeenCalled(); expect(host.querySelector(".scene-marquee:not([hidden])")).toBeNull();
+  const css = readFileSync("src/styles/scene.css", "utf8"), rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
+  for (const token of ["left: 12px", "top: 50%", "width: 42px", "border-radius: 21px", "background: #1c1e21"]) expect(rule(".scene-tool-rail")).toContain(token);
+  expect(rule(".scene-tool-rail button.on")).toContain("background: #fff; color: #131416");
+  await click(tool("손 — 끌어서 화면 이동")); await click(tool("메모 — 다음 단계")); expect(tool("손 — 끌어서 화면 이동").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("손 도구는 카드·연결점·그룹 위에서 같은 팬으로 이동하고 선택·연결·단추 실행·React 렌더를 늘리지 않는다", async () => {
+  await show(); await flush(); await click(tool("손 — 끌어서 화면 이동"));
+  for (const selector of ['.scene-card[data-id="t"]', '.scene-card[data-id="m"] .scene-port.out', ".scene-group-edge"]) {
+    const previous = q(".scene-canvas").style.transform; rendered.mockClear();
+    await mouse(q(selector), "mousedown", { clientX: 200, clientY: 150 });
+    await mouse(window, "mousemove", { clientX: 300, clientY: 250, buttons: 1 }); await flush();
+    expect(rendered).not.toHaveBeenCalled();
+    await mouse(window, "mouseup", { clientX: 300, clientY: 250 }); await mouse(q(selector), "click");
+    expect(q(".scene-canvas").style.transform).not.toBe(previous); expect(host.querySelector(".scene-card.sel, .scene-group.selected, .scene-edge.temp")).toBeNull();
+  }
+  const button = document.createElement("button"), run = vi.fn(); button.addEventListener("click", run); q('.scene-card[data-id="t"]').append(button);
+  await click(button); expect(run).not.toHaveBeenCalled();
+  await mouse(q(".scene-board"), "mousemove", { clientX: 200, clientY: 150 }); await key("Tab"); await key("Escape"); expect(host.querySelector(".scene-nodepick")).toBeNull(); expect(tool("손 — 끌어서 화면 이동").getAttribute("aria-pressed")).toBe("true");
+  await key("Escape"); expect(tool("선택").getAttribute("aria-pressed")).toBe("true"); await click(q('.scene-card[data-id="t"]')); expect(q('.scene-card[data-id="t"]').classList.contains("sel")).toBe(true);
+});
+
+it("손 도구에서도 휠 줌은 유지되고 잠금 덮개 위에서는 그룹 선택 없이 팬한다", async () => {
+  const scene = base(); scene.groups![0].locked = true; await show(scene); await flush(); await click(tool("손 — 끌어서 화면 이동"));
+  const canvas = q(".scene-canvas"), previous = canvas.style.transform;
+  await mouse(q(".scene-group-lock-shield"), "mousedown", { clientX: 200, clientY: 150 }); await mouse(window, "mousemove", { clientX: 300, clientY: 250, buttons: 1 }); await mouse(window, "mouseup");
+  expect(canvas.style.transform).not.toBe(previous); expect(host.querySelector(".scene-group.selected")).toBeNull();
+  const beforeZoom = canvas.style.transform;
+  rendered.mockClear();
+  await act(async () => q(".scene-board").dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -100, clientX: 500, clientY: 300 })));
+  expect(canvas.style.transform).not.toBe(beforeZoom);
+  expect(rendered).not.toHaveBeenCalled();
+});
+
+it("T는 놓은 자리에 Head와 글쓰기만 열고 선택으로 돌아가며 생성 Undo·Redo는 기존 경로 한 걸음이다", async () => {
+  await show(); await click(tool("제목(Head) 놓기")); expect(q(".scene-board").classList.contains("tool-head")).toBe(true);
+  await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 }); await mouse(window, "mouseup");
+  expect(latest().find(card => card.kind === "head")).toMatchObject({ x: 360, y: 240 });
+  expect(q(".scene-headnode-edit")).not.toBeNull(); expect(document.activeElement).toBe(q(".scene-headnode-edit")); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+  await click(tool("되돌리기 (Ctrl+Z)")); expect(host.querySelector(".scene-card-head")).toBeNull();
+  await click(tool("다시 (Ctrl+Shift+Z)")); expect(host.querySelectorAll(".scene-card-head")).toHaveLength(1);
+  await key("z", { ctrlKey: true }); expect(host.querySelector(".scene-card-head")).toBeNull();
+});
+
+it("T 놓기 전 Esc·선택 단추는 생성 없이 취소하고 씬을 바꾸면 도구도 초기화된다", async () => {
+  await show(); await click(tool("제목(Head) 놓기")); await key("Escape"); expect(saved).not.toHaveBeenCalled(); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+  await click(tool("손 — 끌어서 화면 이동")); await click(tool("선택")); expect(q(".scene-board").classList.contains("tool-hand")).toBe(false);
+  await click(tool("손 — 끌어서 화면 이동")); await show({ ...base(), id: "next" }); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("＋는 마우스 위치 없이 막대 옆에서 열고 고른 노드는 화면 가운데에 만들며 다시 누름·Esc·바깥 누름으로 닫힌다", async () => {
+  await show(); await click(tool("노드 추가 (Tab)")); expect(q(".scene-nodepick").style.left).toBe("52px");
+  expect(document.activeElement).not.toBe(q('[aria-label="노드 찾기"]'));
+  await click(tool("노드 추가 (Tab)")); expect(host.querySelector(".scene-nodepick")).toBeNull();
+  await click(tool("노드 추가 (Tab)")); await key("Escape"); expect(host.querySelector(".scene-nodepick")).toBeNull();
+  await click(tool("노드 추가 (Tab)")); await mouse(q(".scene-nodepick-backdrop"), "mousedown"); expect(host.querySelector(".scene-nodepick")).toBeNull();
+  await mouse(q(".scene-board"), "mousemove", { clientX: 120, clientY: 80 }); await click(tool("노드 추가 (Tab)"));
+  await key("l"); expect(latest().find(card => card.kind === "list")).toMatchObject({ x: 960 - CARD_W / 2, y: 640 - CARD_H / 2 });
+});
+
+it("글을 쓰다가 ＋를 누르면 입력을 확정하고 키로 고를 수 있으며 선택 순간의 화면 가운데를 쓴다", async () => {
+  await show(); await flush(); await click(tool("제목(Head) 놓기")); await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 }); await mouse(window, "mouseup");
+  const area = q(".scene-headnode-edit");
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "제목 입력"); area.dispatchEvent(new Event("input", { bubbles: true })); });
+  await click(tool("노드 추가 (Tab)")); expect(document.activeElement).toBe(q(".scene-board")); expect(latest().find(card => card.kind === "head")?.text).toBe("제목 입력");
+  await mouse(q(".scene-board"), "mousedown", { button: 1, clientX: 300, clientY: 200 }); await mouse(window, "mousemove", { clientX: 400, clientY: 300, buttons: 4 }); await mouse(window, "mouseup");
+  await key("l"); expect(latest().find(card => card.kind === "list")).toMatchObject({ x: 760 - CARD_W / 2, y: 440 - CARD_H / 2 });
+});
+
+it("Comfy 안쪽 보기에서는 막대를 숨기고 나가면 같은 막대를 다시 쓴다", async () => {
+  const scene = base(); scene.cards = [{ id: "c", kind: "comfy", x: 100, y: 150, comfyCfg: { content: '{"1":{"class_type":"KSampler","inputs":{"seed":7}}}', name: "시험", params: [] } }]; scene.groups = [];
+  await show(scene); await click(q('.scene-card[data-id="c"]')); await key("i");
+  expect(host.querySelector(".comfy-inside")).not.toBeNull(); expect(host.querySelector(".scene-tool-rail")).toBeNull();
+  await click(q(".comfy-inside-path > button")); expect(host.querySelector(".comfy-inside")).toBeNull(); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+});

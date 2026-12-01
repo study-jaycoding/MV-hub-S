@@ -518,8 +518,8 @@ export function useSceneViewport<O = string>({
   );
 
   const beginPan = useCallback(
-    (event: ScenePanStartEvent, beginDrag: BeginSceneDrag, settleDrag?: () => void) => {
-      if (event.button !== 1) return false;
+    (event: ScenePanStartEvent, beginDrag: BeginSceneDrag, settleDrag?: () => void, leftButton = false) => {
+      if (event.button !== 1 && !(leftButton && event.button === 0)) return false;
       event.preventDefault();
       cancelSettle(); // 누르는 순간 — 휠 줌 뒤의 쉼 정리가 끄는 중에 판을 다시 그리지 않게(손 뗄 때의 정리가 맡는다)
       const startX = event.clientX;
@@ -556,7 +556,7 @@ export function useSceneViewport<O = string>({
       // 놓는 순간(up)에만 삼킨다 — 놓친 끌기를 다음 누름이 정리할 때(onCancel)는 그 놓기의 auxclick 이 이미 지나갔다(Codex 66회차 리뷰)
       beginDrag(move, () => {
         finish();
-        if (moved) swallowPanAuxClick();
+        if (moved && event.button === 1) swallowPanAuxClick();
       }, finish);
       // 끌기를 연 뒤에 표시한다 — beginDrag 가 놓친 앞 끌기를 끝내며 그 finish 가 팬 표시를 지우므로. 새 조작이 걸린 기록 예약을 미룬다.
       panningRef.current = true;
