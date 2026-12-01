@@ -809,8 +809,7 @@ it("그룹 접기·펴기와 끌어 넣기 — 접으면 멤버 카드가 사라
   // 그룹 틀이 카드를 품었는지는 좌표로 본다 — 카드·그룹의 style 좌표를 화면 위치로 쓴다(확대 100%·이동 0)
   await mountBoard();
   const group = () => host.querySelector<HTMLElement>('.scene-group[data-group-id="gA"]')!;
-  const count = () => host.querySelector('.scene-group-hd[data-group-id="gA"] .scene-group-count')!.textContent;
-  expect(count()).toBe("2");
+  expect(host.querySelector(".scene-group-count")).toBeNull();
   await act(async () => {
     host.querySelector('.scene-group-hd[data-group-id="gA"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
@@ -828,7 +827,10 @@ it("그룹 접기·펴기와 끌어 넣기 — 접으면 멤버 카드가 사라
   await act(async () => { dragTo(260, 240); });
   clock += 2000;
   await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 260, clientY: 240 })); });
-  expect(count()).toBe("3");
+  await click(host.querySelector('.scene-group-hd[data-group-id="gA"]')!);
+  await tap(host.querySelector(".scene-group-toolbar .scene-group-btn")!);
+  expect(boardCard("m1")).toBeNull();
+  expect(group().querySelector(".scene-group-folded")!.textContent).toContain("3");
 });
 
 // ── 3·4단계 — 여러 장을 고른 끌기에서 끄는 카드의 속을 다시 그리지 않는다 ──

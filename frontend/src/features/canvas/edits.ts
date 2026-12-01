@@ -46,6 +46,7 @@ export type CanvasEditCommand =
   | { type: "removeGroups"; groupIds: string[] }
   | { type: "deleteGroups"; groupIds: string[] }
   | { type: "lockGroups"; groupIds: string[]; locked: boolean }
+  | { type: "fitGroups"; groupIds: string[] }
   | { type: "renameGroup"; groupId: string; name: string }
   | { type: "toggleGroupsCollapsed"; groupIds: string[]; anchorId: string }
   | { type: "colorGroups"; groupIds: string[]; color?: string }
@@ -261,6 +262,17 @@ export function applyCanvasEdit(
       const ids = new Set(command.groupIds);
       if (!groups.some(group => ids.has(group.id) && !!group.locked !== command.locked)) return null;
       groups = groups.map(group => ids.has(group.id) ? { ...group, locked: command.locked } : group);
+      break;
+    }
+    case "fitGroups": {
+      const ids = new Set(command.groupIds), liveIds = new Set(cards.map(card => card.id));
+      const targets = new Set(groups.filter(group => ids.has(group.id) && !group.locked && group.rect && group.cardIds.some(id => liveIds.has(id))).map(group => group.id));
+      if (!targets.size) return null;
+      groups = groups.map(group => {
+        if (!targets.has(group.id)) return group;
+        const { rect: _rect, ...auto } = group;
+        return auto;
+      });
       break;
     }
     case "deleteGroups": {

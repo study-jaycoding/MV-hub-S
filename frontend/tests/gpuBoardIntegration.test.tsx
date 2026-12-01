@@ -124,6 +124,18 @@ it("표식 켬 — 준비·검사를 거쳐 보기 모드(gpu)가 되면 DOM 카
   expect(phase()).toBe("gpu");
 });
 
+it("GPU 보기에서도 같은 고정 크기 이름표·잠금 표식을 쓰고 개수 칩·편집은 없다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const value = { ...(sceneOf(cards3) as object), groups: [{ id: "G", name: "잠긴 이름", cardIds: ["a"], locked: true }] };
+  await act(async () => root.render(<SceneBoard scene={value as never} onChange={onChange} />)); await flush();
+  expect(phase()).toBe("gpu");
+  const label = host.querySelector<HTMLElement>(".scene-group-hd")!;
+  expect(label.textContent).toBe("잠긴 이름"); expect(label.querySelector("svg")).not.toBeNull();
+  expect(label.style.transform).toBe("translateY(-56px) scale(2)"); expect(host.querySelector(".scene-group-count")).toBeNull();
+  await act(async () => label.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+  expect(host.querySelector(".scene-group-name-input")).toBeNull(); expect(onChange).not.toHaveBeenCalled();
+});
+
 it("켤 때 검사가 느리면(중앙값 > 12ms) 그 세션은 잠기고 DOM 그대로 — 단추로도 못 켠다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
   fixture.probe = 40;

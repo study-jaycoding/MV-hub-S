@@ -184,13 +184,37 @@ it("여러 그룹을 고르면 첫 그룹 위 막대 하나로 접기·색·Fit�
   await tap(q('[title="선택 그룹 2개 그룹 색"]'));
   const color = q(".scene-group-swatch").title; await tap(q(".scene-group-swatch")); expect(latest().groups.every(group => group.color === color)).toBe(true);
   const canvas = q(".scene-canvas"), previous = canvas.style.transform;
-  await tap(q(".scene-group-fit")); expect(canvas.style.transform).not.toBe(previous);
-  expect(parseFloat(canvas.style.transform.match(/scale\(([^)]+)/)![1])).toBeLessThanOrEqual(2.5);
+  await tap(q(".scene-group-fit")); expect(canvas.style.transform).toBe(previous);
+  expect(latest().groups.every(group => !group.rect)).toBe(true);
+  expect(q(".scene-group-fit").textContent).toBe("Fit"); expect(q(".scene-group-fit svg")).not.toBeNull();
+  expect(q(".scene-group-ungroup").textContent).toBe("Ungroup"); expect(q(".scene-group-ungroup svg")).not.toBeNull();
   await tap(q('[title="선택 그룹 2개 잠그기"]')); expect(latest().groups.every(group => group.locked)).toBe(true);
   expect(q(".scene-group-toolbar").querySelectorAll("button")).toHaveLength(1);
   await tap(q('[title="선택 그룹 2개 잠금 풀기"]')); expect(latest().groups.every(group => !group.locked)).toBe(true);
   await tap(q('[title="선택 그룹 2개 그룹 해제(카드는 유지)"]')); expect(latest().groups).toEqual([]);
   expect(host.querySelectorAll(".scene-card")).toHaveLength(2);
+});
+
+it("Fit은 자동 틀로 돌아가고 한 번의 Undo로 수동 틀을 되살리며 이미 자동이면 걸음이 없다", async () => {
+  await show(); await tap(q(".scene-group-hd"));
+  expect(host.querySelector(".scene-group-count")).toBeNull();
+  const canvas = q(".scene-canvas"), camera = canvas.style.transform;
+  await tap(q(".scene-group-fit"));
+  expect(latest().groups[0].rect).toBeUndefined(); expect(q(".scene-group").style.left).toBe("84px");
+  expect(canvas.style.transform).toBe(camera);
+  changed.mockClear(); await tap(q(".scene-group-fit")); expect(changed).not.toHaveBeenCalled();
+  await key("z", { ctrlKey: true }); expect(latest().groups[0].rect).toEqual(rect); expect(canvas.style.transform).toBe(camera);
+});
+
+it("Fit 명령은 잠긴 그룹·빈 그룹·없는 멤버를 건너뛰고 접힌 그룹은 rect만 지운다", () => {
+  const value = scene();
+  const groups = [group(true), { ...group(), id: "fold", collapsed: true }, { ...group(), id: "empty", cardIds: [] }, { ...group(), id: "gone", cardIds: ["missing"] }];
+  const current = { cards: value.cards, edges: [], groups };
+  const result = applyCanvasEdit(current, { type: "fitGroups", groupIds: groups.map(group => group.id) }, {})!;
+  expect(result.snapshot.groups[0]).toEqual(groups[0]);
+  expect(result.snapshot.groups[1]).toMatchObject({ id: "fold", collapsed: true, cardIds: ["a"] }); expect(result.snapshot.groups[1].rect).toBeUndefined();
+  expect(result.snapshot.groups.slice(2)).toEqual(groups.slice(2)); expect(result.snapshot.cards).toBe(current.cards);
+  expect(applyCanvasEdit(result.snapshot, { type: "fitGroups", groupIds: groups.map(group => group.id) }, {})).toBeNull();
 });
 
 it("잠긴 카드의 포트 시작·새 연결 놓기를 거절하고 가운데 누름·휠은 보드로 보낸다", async () => {

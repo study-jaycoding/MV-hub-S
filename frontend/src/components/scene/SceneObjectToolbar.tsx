@@ -9,16 +9,19 @@ export interface SceneObjectToolbarProps {
   cameraSource: { subscribe: (listener: (transitionMs: number) => void) => () => void; getSnapshot: () => SceneCamera };
   target: "group" | "comfy" | "head";
   headerHeight: number;
+  headerScreenHeight?: number;
   children: ReactNode;
 }
 
 /** 액션은 화면 크기로 두고, 맞춤 전환 중에만 실제 캔버스의 보간된 자리를 따라간다. */
-export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, target, headerHeight, children }: SceneObjectToolbarProps) {
+export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, target, headerHeight, headerScreenHeight = 0, children }: SceneObjectToolbarProps) {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef(box);
   boxRef.current = box;
   const headerRef = useRef(headerHeight);
   headerRef.current = headerHeight;
+  const screenHeaderRef = useRef(headerScreenHeight);
+  screenHeaderRef.current = headerScreenHeight;
   const placeRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     let frame = 0, until = 0;
@@ -31,7 +34,8 @@ export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, tar
         if (values?.length === 6 && values.every(Number.isFinite)) [z, , , , x, y] = values;
       }
       const at = boxRef.current;
-      el.style.transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - 46)}px) translateX(-50%)`;
+      const transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - screenHeaderRef.current - 46)}px) translateX(-50%)`;
+      if (el.style.transform !== transform) el.style.transform = transform;
     };
     const tick = () => {
       frame = 0;

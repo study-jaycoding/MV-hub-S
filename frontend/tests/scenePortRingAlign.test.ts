@@ -66,14 +66,14 @@ it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소
   expect(one(".scene-textfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 텍스트 큰 편집 창도 자기 색·노드 틀 두께
   expect(one(".scene-listfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 펼친 리스트 칸도 같다(Jay 2026-11-11 "텍스트 노드처럼")
   expect(one(".scene-card.has-node .linb-node:not(.final)").find(([p]) => p === "border")?.[1]).toMatch(/^2px solid /); // 결과 노드 틀도 같은 두께
-  // 그룹 틀(Jay 2026-10-30): 평소 선·빛 없음(2px 자리만 투명) · 고르면 밝힌 선 2px + 빛(바깥 링 0 0 0 Npx 없음) · 머리줄 아래 줄 없음 · 개수 배지 그룹 색
+  // 그룹 틀: 평소 선·빛 없음 · 고르면 밝힌 선 2px + 빛 · 이름 알약은 그룹 색, 개수 칩 없음
   expect(one(".scene-group")).toContainEqual(["border", "2px solid transparent"]);
   expect(one(".scene-group").some(([p]) => p === "box-shadow")).toBe(false);
   expect(one(".scene-group.selected")).toContainEqual(["border-color", "var(--g-lit)"]);
   expect(one(".scene-group.selected").find(([p]) => p === "box-shadow")?.[1]).not.toMatch(/0 0 0 \d/);
   expect([...one(".scene-group-hd"), ...one(".scene-group.selected .scene-group-hd")].filter(([p]) => p.startsWith("border-bottom"))).toEqual([]);
   expect(one(".scene-group-hd")).toContainEqual(["background", "var(--gc, var(--accent))"]);
-  expect(one(".scene-group-count")).toContainEqual(["background", "rgba(0, 0, 0, 0.12)"]);
+  expect(one(".scene-group-count")).toEqual([]);
   // 노드 안 강조(이름표·끌어 놓기·고른 줄·배지·체크·Comfy 단추 올림)도 자기 색 — 라임(--accent)으로 박지 않는다(Jay 2026-10-30)
   for (const sel of [".scene-card-hd", ".scene-card-hd.setbar", ".scene-setnode-folder.drag-over .scene-setnode-pill.ph", ".scene-listrow.selrow", ".scene-listrow-badge", ".scene-listrow-check", ".scene-comfynode-act:hover"]) {
     expect(one(sel).some(([, v]) => v.includes("var(--pc")), sel).toBe(true);

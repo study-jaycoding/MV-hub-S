@@ -218,33 +218,6 @@ function pillQuad(id: string, text: string, x: number, y: number, opts: { size: 
   };
 }
 
-/** 그룹 이름 알약은 틀 위에 두고 잠긴 그룹의 표식을 함께 굽는다. */
-function groupHeaderQuad(gv: GpuSceneGroup): TextQuad {
-  const gc = gv.color || ACCENT;
-  const name = gv.name, start = gv.locked ? 26 : 8;
-  const w = Math.max(1, Math.min(gv.w, name.length * 12 + start + 40)), h = 22;
-  return {
-    id: "group:" + gv.id, x: gv.x, y: gv.y - 26, w, h,
-    key: appearanceKey(["group", gv.name, gv.count, gc, gv.locked, w]),
-    draw: g => {
-      g.beginPath(); g.roundRect(0, 0, w, h, 7); g.fillStyle = gc; g.fill();
-      g.font = `700 12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
-      let label = name;
-      const countWidth = g.measureText(String(gv.count)).width + 14;
-      while (label && g.measureText(label).width > w - countWidth - start - 14) label = label.slice(0, -1);
-      g.fillStyle = "#131416"; g.fillText(label, start, h / 2);
-      if (gv.locked) {
-        g.strokeStyle = "#131416"; g.lineWidth = 1;
-        g.beginPath(); g.roundRect(9, 10, 8, 7, 1); g.stroke();
-        g.beginPath(); g.arc(13, 10, 3, Math.PI, 0); g.stroke();
-      }
-      const cx = start + 6 + g.measureText(label).width;
-      g.beginPath(); g.roundRect(cx, 3, countWidth, 16, 7); g.fillStyle = "rgba(0,0,0,.12)"; g.fill();
-      g.fillStyle = "#131416"; g.fillText(String(gv.count), cx + 7, h / 2);
-    },
-  };
-}
-
 /** SceneBoard 자료 → GPU 판 모델. 같은 입력이면 같은 출력(시험 가능). */
 export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
   const requests: AtlasRequest[] = [];
@@ -263,7 +236,6 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       border: gv.selected ? lighten(hexRgba(gc), 0.3) : [0, 0, 0, 0],
       borderWidth: gv.selected ? 2 : 0,
     });
-    textQuads.push(groupHeaderQuad(gv));
     if (gv.collapsed) textQuads.push({
       id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h,
       key: appearanceKey(["group-folded", gv.count, gv.w, gv.h]),

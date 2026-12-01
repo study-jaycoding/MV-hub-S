@@ -25,31 +25,31 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); board.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const draw = (box = { x: 100, y: 200, w: 300, h: 200 }) => {
   function Child() { rendered(); return <button>그룹 동작</button>; }
-  act(() => root.render(<SceneObjectToolbar target="group" headerHeight={26} box={box} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><Child /></SceneObjectToolbar>));
+  act(() => root.render(<SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={28} box={box} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><Child /></SceneObjectToolbar>));
 };
 const toolbar = () => host.querySelector<HTMLElement>(".scene-group-toolbar")!;
 
 it("5%·100%·250%의 중심·알약 위 간격·위 8px를 따르고 팬·줌 알림에 자식 렌더가 늘지 않는다", () => {
   draw();
-  expect(toolbar().style.transform).toBe("translate(250px, 128px) translateX(-50%)");
+  expect(toolbar().style.transform).toBe("translate(250px, 126px) translateX(-50%)");
   for (const z of [0.05, 1, 2.5]) {
     camera = { x: 20, y: 30, z }; act(() => listener!(0));
-    expect(toolbar().style.transform).toBe(`translate(${20 + 250 * z}px, ${Math.max(8, 30 + 174 * z - 46)}px) translateX(-50%)`);
+    expect(toolbar().style.transform).toBe(`translate(${20 + 250 * z}px, ${Math.max(8, 30 + 200 * z - 74)}px) translateX(-50%)`);
     expect(toolbar().style.width).toBe(""); expect(toolbar().style.height).toBe("");
   }
   expect(rendered).toHaveBeenCalledTimes(1);
   camera = { x: 0, y: -1000, z: 1 }; act(() => listener!(0)); expect(toolbar().style.transform).toContain(", 8px)");
 });
 
-it("Fit 보간 동안 실제 transform을 따라가고 해제하면 구독·프레임·크기 관측을 닫는다", () => {
+it("화면 맞춤 보간 동안 실제 transform을 따라가고 해제하면 구독·프레임·크기 관측을 닫는다", () => {
   draw(); camera = { x: 900, y: 700, z: 2.5 };
   canvas.style.transform = "matrix(0.5, 0, 0, 0.5, 10, 20)";
-  act(() => listener!(250)); expect(toolbar().style.transform).toBe("translate(135px, 61px) translateX(-50%)");
+  act(() => listener!(250)); expect(toolbar().style.transform).toBe("translate(135px, 46px) translateX(-50%)");
   canvas.style.transform = "matrix(1, 0, 0, 1, 50, 60)";
   time += 100; act(() => frames.splice(0).forEach(callback => callback(time)));
-  expect(toolbar().style.transform).toBe("translate(300px, 188px) translateX(-50%)");
+  expect(toolbar().style.transform).toBe("translate(300px, 186px) translateX(-50%)");
   time += 200; act(() => frames.splice(0).forEach(callback => callback(time)));
-  expect(toolbar().style.transform).toBe("translate(1525px, 1089px) translateX(-50%)");
+  expect(toolbar().style.transform).toBe("translate(1525px, 1126px) translateX(-50%)");
   act(() => root.render(null)); expect(off).toHaveBeenCalledTimes(1); expect(disconnected).toHaveBeenCalledTimes(1);
 });
 
@@ -63,7 +63,7 @@ it("D·F: 같은 막대가 Comfy 위 줄 높이만 배율로 빼고 제목은 �
 });
 
 it("막대 누름은 전파·초점 이동을 막고 색 입력의 기본 동작은 보존한다", () => {
-  act(() => root.render(<SceneObjectToolbar target="group" headerHeight={26} box={{ x: 0, y: 0, w: 100, h: 100 }} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><button>동작</button><input type="color" /></SceneObjectToolbar>));
+  act(() => root.render(<SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={28} box={{ x: 0, y: 0, w: 100, h: 100 }} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><button>동작</button><input type="color" /></SceneObjectToolbar>));
   const bubbled = vi.fn(); document.body.addEventListener("mousedown", bubbled);
   const buttonEvent = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
   act(() => toolbar().querySelector("button")!.dispatchEvent(buttonEvent)); expect(buttonEvent.defaultPrevented).toBe(true);
@@ -84,4 +84,7 @@ it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   for (const token of ["width: 200px", "padding: 8px", "blur(16px)", "border-radius: 16px", "overflow-y: auto"]) expect(picker).toContain(token);
   expect(rule(".scene-nodepick-item")).toContain("height: 36px");
   expect(rule(".scene-group-lock-shield")).toContain("z-index: 10"); expect(rule(".scene-group-hd")).toContain("z-index: 11");
+  for (const token of ["height: 24px", "font-size: 13px", "padding: 0 9px", "border-radius: 7px", "transform-origin: 0 0"]) expect(rule(".scene-group-hd")).toContain(token);
+  expect(rule(".scene-group-name-input")).toContain("font-size: 13px");
+  expect(css).not.toMatch(/\.scene-group-count\s*\{/);
 });

@@ -1,7 +1,8 @@
+import { useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
 import { SceneHeadToolbar } from "./SceneHeadToolbar";
 import { isLockedHead } from "../../lib/sceneHead";
 import { SceneObjectToolbar } from "./SceneObjectToolbar";
-import { GroupFoldIcon, UngroupIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
+import { GroupFoldIcon, UngroupIcon, GroupFitIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
 import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
 import { downloadText } from "../../lib/download";
@@ -219,7 +220,7 @@ import {
   type ResolveOpenPopup,
   type ResolveSceneSelectionTarget,
 } from "../../lib/resolveSelection";
-import { SCENE_MAX_ZOOM, sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelLeft, type SceneCullItems, type SceneViewRect } from "../../lib/sceneViewport";
+import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelLeft, type SceneCullItems, type SceneViewRect } from "../../lib/sceneViewport";
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
@@ -1194,6 +1195,7 @@ export function SceneBoard({
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
   const gpuView = gpu.mode.phase === "gpu";
+  const groupLabelEls = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0);
   const showObjectToolbar = !gpuFlag || gpu.editAllowed;
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)
@@ -3865,7 +3867,7 @@ export function SceneBoard({
           );
         })}
         {/* 그룹 프레임(펼침)·막대(접힘) — 카드 뒤(맨 앞 렌더). 헤더만 잡기/이름변경/접기 가능 */}
-        {!gpuView && groupViews.map(({ g, frame, bar }) => {
+        {groupViews.map(({ g, frame, bar }) => {
           const collapsed = !!g.collapsed;
           const box = collapsed ? bar : frame;
           const memberCount = g.cardIds.filter((id) => cardById(id)).length;
@@ -3875,7 +3877,7 @@ export function SceneBoard({
           if (g.color) (gstyle as Record<string, string | number>)["--gc"] = g.color;
           return (
             <Fragment key={g.id}>
-            <div
+            {!gpuView && <div
               className={
                 "scene-group" +
                 (collapsed ? " collapsed" : "") +
@@ -3938,13 +3940,14 @@ export function SceneBoard({
                   }}
                 />
               )}
-            </div>
+            </div>}
               <div
+                ref={element => { if (element) groupLabelEls.current.set(g.id, element); else groupLabelEls.current.delete(g.id); }}
                 className="scene-group-hd scene-group-grab"
                 data-group-id={g.id}
-                style={{ left: box.x, top: box.y - 26, maxWidth: box.w, "--gc": g.color || "var(--accent)" } as CSSProperties}
-                onDoubleClick={e => { e.stopPropagation(); setEditingGroupId(g.id); }}
-                title={g.locked ? "잠긴 그룹 · 더블클릭=이름 변경" : "끌어서 그룹 이동 · 더블클릭=이름 변경"}
+                style={{ left: box.x, top: box.y, "--gc": g.color || "var(--accent)" } as CSSProperties}
+                onDoubleClick={e => { e.stopPropagation(); if (showObjectToolbar) setEditingGroupId(g.id); }}
+                title={!showObjectToolbar ? (g.locked ? "잠긴 그룹" : "그룹") : g.locked ? "잠긴 그룹 · 더블클릭=이름 변경" : "끌어서 그룹 이동 · 더블클릭=이름 변경"}
               >
                 {g.locked && <LockIcon locked />}
                 {editing ? (
@@ -3970,15 +3973,14 @@ export function SceneBoard({
                     className="scene-group-name"
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      setEditingGroupId(g.id);
+                      if (showObjectToolbar) setEditingGroupId(g.id);
                     }}
                   >
                     {g.name}
                   </span>
                 )}
-                <span className="scene-group-count">{memberCount}</span>
               </div>
-            {g.locked && <div className="scene-group-lock-shield" data-locked-group={g.id}
+            {!gpuView && g.locked && <div className="scene-group-lock-shield" data-locked-group={g.id}
               style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
               onMouseDown={e => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); selectLockedGroup(e, g.id); } }}
               onClick={e => e.stopPropagation()} onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}
@@ -4580,7 +4582,7 @@ export function SceneBoard({
         const g = anchor.g;
         const title = (action: string) => controlGroups.length > 1 ? `선택 그룹 ${controlGroups.length}개 ${action}` : action;
         const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
-        return <SceneObjectToolbar target="group" headerHeight={26} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+        return <SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={28} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
             <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
             <div className="scene-group-colorwrap">
@@ -4592,8 +4594,8 @@ export function SceneBoard({
               </div>}
             </div>
             <span className="scene-minimap-sep" />
-            <button title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon /></button>
-            <button className="scene-group-fit" title={title("화면 맞춤")} onClick={() => frameRects(groupViews.filter(view => selectedGroupIds.has(view.g.id)).map(view => view.g.collapsed ? view.bar : view.frame), SCENE_MAX_ZOOM)}>Fit</button>
+            <button className="scene-group-ungroup" title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon />Ungroup</button>
+            <button className="scene-group-fit" title={title("그룹 틀을 안의 노드에 맞춤")} onClick={() => commitDocument({ type: "fitGroups", groupIds: groupControlIds(g.id) })}><GroupFitIcon />Fit</button>
             <span className="scene-minimap-sep" />
             <button className="danger" title={title("그룹과 카드 삭제")} onClick={() => deleteSelectedGroups(g.id)}><GroupDeleteIcon /></button>
             <button title={title("잠그기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: true }); setColorPopId(null); }}><LockIcon locked={false} /></button>

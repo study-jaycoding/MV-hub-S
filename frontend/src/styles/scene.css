@@ -240,7 +240,7 @@
 .scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
 .scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
 .scene-object-toolbar > .danger { color: #e5484d; }
-.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
 .scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
 .scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
@@ -296,9 +296,9 @@
 .scene-group.collapsed { pointer-events: auto; background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: visible; }
 .scene-group.collapsed.selected { border-color: var(--g-lit); }
 .scene-group-hd {
-  position: absolute; z-index: 11; height: 22px; pointer-events: auto;
-  display: flex; align-items: center; gap: 6px; padding: 0 8px; cursor: grab;
-  font-size: 12px; font-weight: 700; color: #131416;
+  position: absolute; z-index: 11; height: 24px; pointer-events: auto;
+  display: flex; align-items: center; gap: 6px; padding: 0 9px; cursor: grab;
+  font-size: 13px; font-weight: 700; color: #131416; transform-origin: 0 0;
   background: var(--gc, var(--accent)); border-radius: 7px; box-sizing: border-box;
 }
 .scene-group-hd:active { cursor: grabbing; }
@@ -314,15 +314,10 @@
 .scene-group-edge.edge-right { top: 0; right: -4px; bottom: 0; width: 8px; }
 .scene-group-edge.edge-bottom { left: 0; right: 0; bottom: -4px; height: 8px; }
 .scene-group-edge.edge-left { top: 0; left: -4px; bottom: 0; width: 8px; }
-/* 이름은 늘어나지 않게(flex-grow 0) → 카운트가 텍스트 바로 오른쪽에 붙는다 */
 .scene-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
 .scene-group-name-input {
-  flex: 0 1 auto; width: 110px; min-width: 60px; font-size: 12px; font-weight: 700; color: var(--text);
+  flex: 0 1 auto; width: 110px; min-width: 60px; font-size: 13px; font-weight: 700; color: var(--text);
   background: var(--bg2, #14161a); border: 1px solid var(--accent); border-radius: 5px; padding: 1px 5px;
-}
-.scene-group-count {
-  flex: none; font-size: 11px; font-weight: 800; color: #131416; background: rgba(0, 0, 0, 0.12);
-  border-radius: 999px; padding: 0 7px; line-height: 16px;
 }
 /* 그룹 색 — 스와치 버튼을 누르면 프리셋 팔레트 팝오버(고정색 + 커스텀 + 없음) */
 .scene-group-colorwrap { flex: none; position: relative; display: inline-flex; }

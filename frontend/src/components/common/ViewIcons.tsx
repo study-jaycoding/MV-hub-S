@@ -64,7 +64,10 @@ export function GroupFoldIcon({ collapsed }: { collapsed: boolean }) {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={collapsed ? "m8 10 4 4 4-4M4 4h16M4 20h16" : "m8 14 4-4 4 4M4 4h16M4 20h16"} /></svg>;
 }
 export function UngroupIcon() {
-  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 3" /></svg>;
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /><path d="M11 4h2M11 20h2M4 11v2M20 11v2" strokeDasharray="1 2" /></svg>;
+}
+export function GroupFitIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m4 20 6-6M4 14h6v6M20 4l-6 6M14 4v6h6" /></svg>;
 }
 export function GroupDeleteIcon() {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" /></svg>;
