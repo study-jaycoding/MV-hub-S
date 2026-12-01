@@ -1,0 +1,49 @@
+import { useLayoutEffect, type RefObject } from "react";
+import type { SceneCamera } from "./sceneViewport";
+import { groupLabelFactor } from "./useSceneGroupLabelScale";
+
+type CameraSource = { subscribe: (listener: (ms: number) => void) => () => void; getSnapshot: () => SceneCamera };
+
+/** 결과 수 배지(.scene-multi-badge)의 화면 크기를 줌과 함께 0.75~1.5 배로 묶는다(그룹 이름표와 같은 규칙, Jay 12-01).
+ *  배지는 카드 수만큼이라 하나씩 쓰지 않고, 이 캔버스 층의 배지만 고르는 <style> 한 줄(--scene-badge-scale = f/z)을
+ *  줌이 바뀔 때만 다시 쓴다 — 보드 조상에 변수를 두지 않는다(성능 계약). 팬엔 쓰기 없음.
+ *  shortcut: 시트 한 줄 바꾸기가 배지만 다시 계산한다는 것은 브라우저 무효화 동작에 기댄 것 — 카드가 아주 많은 씬에서 줌이 무거우면 실측 후 배지별 쓰기로. */
+let nextScope = 0;
+export function useSceneBadgeScale(canvasRef: RefObject<HTMLDivElement>, cameraSource: CameraSource, enabled: boolean) {
+  useLayoutEffect(() => {
+    // 배지가 없는 판에서는 카메라를 듣지 않는다 — 카메라를 들으면 모니터 배율 감시도 같이 켜진다(useSceneViewport.cameraSource)
+    if (!enabled) return;
+    // 이 캔버스 층만 고른다 — 한 문서에 캔버스가 둘이어도 배율이 섞이지 않고, 다른 창(문서)에 그려도 그 문서 head 에 넣는다(Codex 리뷰)
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const scope = `b${++nextScope}`;
+    canvas.dataset.badgeScope = scope;
+    const style = canvas.ownerDocument.createElement("style");
+    style.dataset.sceneBadgeScale = scope;
+    canvas.ownerDocument.head.append(style);
+    let frame = 0, until = 0, last = "";
+    const place = () => {
+      let { z } = cameraSource.getSnapshot();
+      // 화면 맞춤(250ms) 동안은 목표가 아니라 지금 그려진 배율을 따른다(그룹 이름표 훅과 같다)
+      if (until > performance.now()) {
+        const values = getComputedStyle(canvas).transform.match(/^matrix\(([^)]+)\)$/)?.[1].split(",").map(Number);
+        if (values?.length === 6 && values.every(Number.isFinite)) z = values[0];
+      }
+      if (!(z > 0)) return;
+      const text = `[data-badge-scope="${scope}"] .scene-multi-badge{--scene-badge-scale:${Math.round(groupLabelFactor(z) / z * 1000) / 1000}}`;
+      if (text !== last) { last = text; style.textContent = text; }
+    };
+    const tick = () => {
+      frame = 0; place();
+      if (performance.now() < until) frame = requestAnimationFrame(tick);
+    };
+    const off = cameraSource.subscribe(ms => {
+      cancelAnimationFrame(frame); frame = 0;
+      until = ms > 0 ? performance.now() + ms : 0;
+      place();
+      if (ms > 0) frame = requestAnimationFrame(tick);
+    });
+    place();
+    return () => { off(); cancelAnimationFrame(frame); style.remove(); if (canvas.dataset.badgeScope === scope) delete canvas.dataset.badgeScope; };
+  }, [canvasRef, cameraSource, enabled]);
+}

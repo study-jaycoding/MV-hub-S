@@ -216,23 +216,25 @@ function pillQuad(id: string, text: string, x: number, y: number, opts: { size: 
   };
 }
 
-/** 결과 수 배지(.scene-multi-badge) — 어두운 알약 + 라임 테두리 1.5px + 겹친 장 아이콘 14px + 라임 숫자 · 높이 26(Jay 12-01) */
-function multiBadgeQuad(id: string, text: string): TextQuad {
+/** 결과 수 배지(.scene-multi-badge) — 어두운 알약 + 테두리 1.5px + 겹친 장 아이콘 14px + 숫자 · 높이 26(Jay 12-01).
+ *  평소 = 흰 테두리(42%)·흰 글자, 고른 카드 = 라임(시안 5 — GPU 그림엔 마우스 올림 상태가 없어 고름만). */
+function multiBadgeQuad(id: string, text: string, lit: boolean): TextQuad {
   const h = 26, w = 9 + 14 + 5 + measure(text, 12.5, 800) + 11;
+  const ink = lit ? ACCENT : "#e9ecf1";
   return {
     id, x: 0, y: 0, w, h,
-    key: appearanceKey(["multi-badge", text]),
+    key: appearanceKey(["multi-badge", text, lit]),
     draw: (g) => {
       g.beginPath(); g.roundRect(0.75, 0.75, w - 1.5, h - 1.5, h / 2);
       g.fillStyle = "#1c1e21"; g.fill();
-      g.strokeStyle = "rgba(196,232,74,0.8)"; g.lineWidth = 1.5; g.stroke();
+      g.strokeStyle = lit ? "rgba(196,232,74,0.8)" : "rgba(255,255,255,0.42)"; g.lineWidth = 1.5; g.stroke();
       // ViewIcons.ResultStackIcon 과 같은 그림(24 칸)을 14px 로
       g.save(); g.translate(9, (h - 14) / 2); g.scale(14 / 24, 14 / 24);
-      g.strokeStyle = ACCENT; g.lineWidth = 2.1; g.lineCap = "round"; g.lineJoin = "round";
+      g.strokeStyle = ink; g.lineWidth = 2.1; g.lineCap = "round"; g.lineJoin = "round";
       g.beginPath(); g.roundRect(3, 7, 13, 13, 2.5); g.stroke();
       g.beginPath(); g.moveTo(8, 4); g.lineTo(18.5, 4); g.arcTo(21, 4, 21, 6.5, 2.5); g.lineTo(21, 17); g.stroke();
       g.restore();
-      g.font = `800 12.5px ${FONT}`; g.fillStyle = ACCENT; g.textAlign = "left"; g.textBaseline = "middle";
+      g.font = `800 12.5px ${FONT}`; g.fillStyle = ink; g.textAlign = "left"; g.textBaseline = "middle";
       g.fillText(text, 9 + 14 + 5, h / 2 + 0.5);
     },
   };
@@ -353,7 +355,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     if (card.kind === "generation") {
       const n = input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
       if (n > 0) {
-        const q = multiBadgeQuad("multi:" + card.id, variantBadgeText(n));
+        const q = multiBadgeQuad("multi:" + card.id, variantBadgeText(n), sel);
         q.x = card.x + w / 2 - q.w / 2;
         q.y = card.y - 8 - q.h; // .scene-multi-badge — 이름표와 같은 줄(카드 위 8px)
         q.hideLow = !sel; // 고른 카드는 단순화에서도 보인다(scene.css :not(.sel))
