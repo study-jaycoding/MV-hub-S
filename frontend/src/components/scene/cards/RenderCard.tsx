@@ -65,7 +65,7 @@ export function RenderCard({
   const renderCount = activeGcids.length + renderComfyIds.length;
   return (
     <>
-      <div className="scene-card-hd render scene-card-hd-float">렌더</div>
+      <div className="scene-card-hd render scene-card-hd-float">Render</div>
       <div className="scene-card-inner scene-listnode scene-rendernode">
         <div className="scene-listnode-body">
           {gcids.length ? (

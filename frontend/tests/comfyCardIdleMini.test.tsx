@@ -134,7 +134,7 @@ it("Jay 11-27 — 결과를 더블클릭하면 안으로 들어가지 않고(크
   const result = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
   await act(async () => { result.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).toBeNull();
-  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfynode-nametext")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfy-topline .scene-card-hd")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).not.toBeNull();
 });
 

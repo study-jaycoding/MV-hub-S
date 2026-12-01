@@ -1,0 +1,57 @@
+import { useState } from "react";
+import type { HeadStyle } from "../../lib/sceneHead";
+import type { SceneCard } from "../../lib/scenes";
+import { GroupDeleteIcon, LockIcon } from "../common/ViewIcons";
+import { SceneObjectToolbar, type SceneObjectToolbarProps } from "./SceneObjectToolbar";
+import { GROUP_COLORS } from "./sceneColors";
+
+type Props = Omit<SceneObjectToolbarProps, "target" | "headerHeight" | "children"> & {
+  card: SceneCard;
+  onStyle: (style: HeadStyle) => void;
+  onDelete: () => void;
+};
+const FAMILIES = { sans: "기본", serif: "명조", mono: "고정폭", hand: "손글씨" } as const;
+const ALIGNS = { left: "왼쪽", center: "가운데", right: "오른쪽" } as const;
+
+export function SceneHeadToolbar({ card, onStyle, onDelete, ...anchor }: Props) {
+  const [menu, setMenu] = useState<"color" | "family" | "size" | "align" | null>(null);
+  const toggle = (next: typeof menu) => setMenu(previous => previous === next ? null : next);
+  const change = (style: HeadStyle) => { onStyle(style); setMenu(null); };
+  return <SceneObjectToolbar {...anchor} target="head" headerHeight={0}>
+    {card.locked ? <button className="on" title="제목 잠금 풀기" onClick={() => change({ locked: false })}><LockIcon locked /></button> : <>
+      <div className="scene-group-colorwrap">
+        <button className="scene-group-color" title="글씨 색" aria-expanded={menu === "color"} onClick={() => toggle("color")}><span style={{ background: card.color || "#e8c341" }} />▾</button>
+        {menu === "color" && <div className="scene-group-colorpop">
+          {GROUP_COLORS.map(color => <button key={color} className={"scene-group-swatch" + (card.color === color ? " on" : "")} style={{ background: color }} title={color} onClick={() => change({ color })} />)}
+          <label className="scene-group-swatch custom" title="직접 색 고르기"><input type="color" value={card.color || "#e8c341"} onChange={event => onStyle({ color: event.target.value })} /></label>
+        </div>}
+      </div>
+      <span className="scene-minimap-sep" />
+      <div className="scene-toolbar-control">
+        <button title="글꼴" aria-expanded={menu === "family"} onClick={() => toggle("family")}>Aa ▾</button>
+        {menu === "family" && <div className="scene-head-menu">{(Object.keys(FAMILIES) as Array<keyof typeof FAMILIES>).map(fontFamily => <button key={fontFamily} aria-pressed={(card.fontFamily ?? "sans") === fontFamily} onClick={() => change({ fontFamily })}>{FAMILIES[fontFamily]}</button>)}</div>}
+      </div>
+      <div className="scene-toolbar-control">
+        <button title="글씨 크기" aria-expanded={menu === "size"} onClick={() => toggle("size")}>{card.fontSize ?? 32}px ▾</button>
+        {menu === "size" && <div className="scene-head-menu">
+          {[16, 24, 32, 48, 64, 96].map((fontSize, index) => <button key={fontSize} onClick={() => change({ fontSize })}>{["작게", "보통", "기본", "크게", "아주 크게", "최대"][index]} {fontSize}</button>)}
+          <input key={card.fontSize ?? 32} aria-label="글씨 크기 직접 입력" type="number" min={12} max={200} defaultValue={card.fontSize ?? 32}
+            onBlur={event => { if (event.target.value.trim() && Number.isFinite(event.target.valueAsNumber)) change({ fontSize: event.target.valueAsNumber }); }}
+            onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") event.currentTarget.value = String(card.fontSize ?? 32); if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); event.currentTarget.blur(); } }} />
+        </div>}
+      </div>
+      <div className="scene-toolbar-control">
+        <button title="글씨 정렬" aria-expanded={menu === "align"} onClick={() => toggle("align")}>{ALIGNS[card.align ?? "left"]} ▾</button>
+        {menu === "align" && <div className="scene-head-menu">{(Object.keys(ALIGNS) as Array<keyof typeof ALIGNS>).map(align => <button key={align} aria-pressed={(card.align ?? "left") === align} onClick={() => change({ align })}>{ALIGNS[align]}</button>)}</div>}
+      </div>
+      <span className="scene-minimap-sep" />
+      <button title="굵게" aria-pressed={card.bold !== false} className={card.bold !== false ? "on" : ""} onClick={() => change({ bold: card.bold === false })}>B</button>
+      <button title="기울임" aria-pressed={!!card.italic} className={card.italic ? "on" : ""} onClick={() => change({ italic: !card.italic })}>I</button>
+      <button title="밑줄" aria-pressed={!!card.underline} className={card.underline ? "on" : ""} onClick={() => change({ underline: !card.underline })}>U</button>
+      <button title="취소선" aria-pressed={!!card.strike} className={card.strike ? "on" : ""} onClick={() => change({ strike: !card.strike })}>S</button>
+      <span className="scene-minimap-sep" />
+      <button title="제목 잠그기" onClick={() => change({ locked: true })}><LockIcon locked={false} /></button>
+      <button title="제목 삭제" className="danger" onClick={onDelete}><GroupDeleteIcon /></button>
+    </>}
+  </SceneObjectToolbar>;
+}

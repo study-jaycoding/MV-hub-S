@@ -32,7 +32,7 @@ afterEach(() => {
 
 // 변경 요소 — 이 중 하나라도 읽기 형태에 있으면 실패
 const EDIT_SELECTORS = [
-  ".scene-port", ".scene-resize", ".scene-copy-btn", "textarea", "input", "[contenteditable]", ".scene-headnode-ctrls",
+  ".scene-port", ".scene-resize", ".scene-copy-btn", "textarea", "input", "[contenteditable]", ".scene-object-toolbar",
   ".linb-ov-grip", ".linb-ov-bot", ".s-anchor", ".scene-cardgen-bar", ".scene-tagpop", ".scene-listrow-grip", ".scene-setnode-clear",
   "button.scene-multi-badge", "[draggable='true']",
 ];

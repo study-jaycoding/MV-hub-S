@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SceneGroupToolbar } from "../src/components/scene/SceneGroupToolbar";
+import { SceneObjectToolbar } from "../src/components/scene/SceneObjectToolbar";
 import type { SceneCamera } from "../src/lib/sceneViewport";
 
 let host: HTMLDivElement, root: Root, board: HTMLDivElement, canvas: HTMLDivElement;
@@ -25,7 +25,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); board.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const draw = (box = { x: 100, y: 200, w: 300, h: 200 }) => {
   function Child() { rendered(); return <button>그룹 동작</button>; }
-  act(() => root.render(<SceneGroupToolbar box={box} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><Child /></SceneGroupToolbar>));
+  act(() => root.render(<SceneObjectToolbar target="group" headerHeight={26} box={box} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><Child /></SceneObjectToolbar>));
 };
 const toolbar = () => host.querySelector<HTMLElement>(".scene-group-toolbar")!;
 
@@ -53,8 +53,17 @@ it("Fit 보간 동안 실제 transform을 따라가고 해제하면 구독·프�
   act(() => root.render(null)); expect(off).toHaveBeenCalledTimes(1); expect(disconnected).toHaveBeenCalledTimes(1);
 });
 
+it("D·F: 같은 막대가 Comfy 위 줄 높이만 배율로 빼고 제목은 카드 바로 위에 뜬다", () => {
+  for (const target of ["comfy", "head"] as const) {
+    const headerHeight = target === "comfy" ? 38 : 0;
+    camera = { x: 20, y: 30, z: 2.5 };
+    act(() => root.render(<SceneObjectToolbar target={target} headerHeight={headerHeight} box={{ x: 100, y: 200, w: 300, h: 100 }} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><button>동작</button></SceneObjectToolbar>));
+    expect(host.querySelector<HTMLElement>(`.scene-${target}-toolbar`)!.style.transform).toBe(`translate(645px, ${30 + (200 - headerHeight) * 2.5 - 46}px) translateX(-50%)`);
+  }
+});
+
 it("막대 누름은 전파·초점 이동을 막고 색 입력의 기본 동작은 보존한다", () => {
-  act(() => root.render(<SceneGroupToolbar box={{ x: 0, y: 0, w: 100, h: 100 }} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><button>동작</button><input type="color" /></SceneGroupToolbar>));
+  act(() => root.render(<SceneObjectToolbar target="group" headerHeight={26} box={{ x: 0, y: 0, w: 100, h: 100 }} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><button>동작</button><input type="color" /></SceneObjectToolbar>));
   const bubbled = vi.fn(); document.body.addEventListener("mousedown", bubbled);
   const buttonEvent = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
   act(() => toolbar().querySelector("button")!.dispatchEvent(buttonEvent)); expect(buttonEvent.defaultPrevented).toBe(true);
@@ -68,7 +77,7 @@ it("디자인 토큰·막대 폭·입력층 순서의 CSS 계약을 유지한다
   const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
   expect(rule(".scene-board")).toContain("background: #131416");
   expect(rule(".scene-grid")).toContain("rgba(255, 255, 255, 0.09)"); expect(rule(".scene-grid")).toContain("22px 22px");
-  const bar = rule(".scene-minimap-zoom, .scene-group-toolbar");
+  const bar = rule(".scene-minimap-zoom, .scene-object-toolbar");
   for (const token of ["height: 40px", "gap: 2px", "padding: 4px", "background: #1c1e21", "border-radius: 12px", "0 4px 8px rgba(0, 0, 0, 0.2)"]) expect(bar).toContain(token);
   expect(rule(".scene-minimap.has-zoom")).toContain("top: 56px");
   const picker = rule(".scene-nodepick");

@@ -1,4 +1,9 @@
 import type { SceneCard, SceneGroup } from "./scenes";
+import { isLockedHead } from "./sceneHead";
+
+export function immovableSceneCardIds(cards: readonly SceneCard[], groups: readonly SceneGroup[]): Set<string> {
+  return new Set([...lockedSceneCardIds(groups), ...cards.filter(isLockedHead).map(card => card.id)]);
+}
 
 /** 그룹 클릭 결과. 일반 클릭은 단일 선택, Ctrl/Shift 클릭은 현재 선택에서 토글한다. */
 export function sceneGroupClickSelection(

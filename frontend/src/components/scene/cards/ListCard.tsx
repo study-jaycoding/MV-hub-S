@@ -358,7 +358,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   );
   return (
     <>
-      <div className="scene-card-hd list scene-card-hd-float">리스트</div>
+      <div className="scene-card-hd list scene-card-hd-float">List</div>
       <div className="scene-card-inner scene-listnode">{!expanded && body}</div>
       {expanded && (
         // 텍스트 노드의 큰 편집 창과 같은 자리·폭(scene.css .scene-listfloat). 누름·두 번 누름이 카드 끌기·다시 펼치기로 번지지 않게.

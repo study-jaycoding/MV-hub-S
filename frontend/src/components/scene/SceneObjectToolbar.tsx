@@ -2,19 +2,23 @@ import { useLayoutEffect, useRef } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { SceneCamera, SceneWorldRect } from "../../lib/sceneViewport";
 
-interface Props {
+export interface SceneObjectToolbarProps {
   box: SceneWorldRect;
   boardRef: RefObject<HTMLDivElement>;
   canvasRef: RefObject<HTMLDivElement>;
   cameraSource: { subscribe: (listener: (transitionMs: number) => void) => () => void; getSnapshot: () => SceneCamera };
+  target: "group" | "comfy" | "head";
+  headerHeight: number;
   children: ReactNode;
 }
 
 /** 액션은 화면 크기로 두고, 맞춤 전환 중에만 실제 캔버스의 보간된 자리를 따라간다. */
-export function SceneGroupToolbar({ box, boardRef, canvasRef, cameraSource, children }: Props) {
+export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, target, headerHeight, children }: SceneObjectToolbarProps) {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef(box);
   boxRef.current = box;
+  const headerRef = useRef(headerHeight);
+  headerRef.current = headerHeight;
   const placeRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     let frame = 0, until = 0;
@@ -27,7 +31,7 @@ export function SceneGroupToolbar({ box, boardRef, canvasRef, cameraSource, chil
         if (values?.length === 6 && values.every(Number.isFinite)) [z, , , , x, y] = values;
       }
       const at = boxRef.current;
-      el.style.transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - 26) * z - 46)}px) translateX(-50%)`;
+      el.style.transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - 46)}px) translateX(-50%)`;
     };
     const tick = () => {
       frame = 0;
@@ -48,7 +52,7 @@ export function SceneGroupToolbar({ box, boardRef, canvasRef, cameraSource, chil
     return () => { off(); observer.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
   }, [boardRef, canvasRef, cameraSource]);
   useLayoutEffect(() => { placeRef.current(); });
-  return <div ref={toolbarRef} className="scene-group-toolbar" role="toolbar" aria-label="그룹 도구"
+  return <div ref={toolbarRef} className={`scene-object-toolbar scene-${target}-toolbar`} role="toolbar" aria-label={target === "group" ? "그룹 도구" : target === "head" ? "제목 도구" : "Comfy 도구"}
     onMouseDown={event => {
       event.stopPropagation();
       if (!(event.target as HTMLElement).closest("input, label")) event.preventDefault();

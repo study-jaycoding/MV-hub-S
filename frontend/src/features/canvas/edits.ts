@@ -10,6 +10,7 @@ import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
 import { gatherCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
+import { isLockedHead, type HeadStyle } from "../../lib/sceneHead";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
@@ -19,6 +20,7 @@ export type CanvasEditCommand =
   | { type: "setSetFolder"; cardId: string; folder?: SceneSetFolder }
   | { type: "setNodeColor"; cardId: string; color: string }
   | { type: "setNodeFontSize"; cardId: string; fontSize: number }
+  | { type: "styleHead"; cardId: string; style: HeadStyle }
   | { type: "setCardBatch"; cardId: string; count: number }
   | { type: "saveModelConfig"; cardId: string; config: SceneModelCfg }
   // 모델 설정 저장 직후 화면이 잰 높이로 카드를 늘린다 — 실행 취소는 설정 저장 한 번으로 함께 돌아간다(파생)
@@ -88,6 +90,7 @@ export function applyCanvasEdit(
       if (!patchCard(command.cardId, card => ({ ...card, prompt: command.prompt }))) return null;
       policy = "deferred"; break;
     case "editNodeText":
+      if (cards.some(card => card.id === command.cardId && isLockedHead(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, text: command.text }))) return null;
       policy = "deferred"; break;
     case "editSetTags":
@@ -97,11 +100,26 @@ export function applyCanvasEdit(
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), folder: command.folder } }))) return null;
       break;
     case "setNodeColor":
+      if (cards.some(card => card.id === command.cardId && isLockedHead(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, color: command.color }))) return null;
       break;
     case "setNodeFontSize":
+      if (cards.some(card => card.id === command.cardId && isLockedHead(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, fontSize: Math.max(12, Math.min(200, Math.round(command.fontSize))) }))) return null;
       break;
+    case "styleHead": {
+      const card = cards.find(card => card.id === command.cardId && card.kind === "head");
+      if (!card || (card.locked && Object.keys(command.style).some(key => key !== "locked"))) return null;
+      const style = { ...command.style };
+      if (style.fontSize !== undefined) {
+        if (!Number.isFinite(style.fontSize)) return null;
+        style.fontSize = Math.max(12, Math.min(200, Math.round(style.fontSize)));
+      }
+      const defaults: HeadStyle = { fontFamily: "sans", align: "left", bold: true, italic: false, underline: false, strike: false, locked: false, fontSize: 32, color: "#e8c341" };
+      if (!(Object.keys(style) as Array<keyof HeadStyle>).some(key => style[key] !== (card[key] ?? defaults[key]))) return null;
+      patchCard(card.id, card => ({ ...card, ...style }));
+      break;
+    }
     case "setCardBatch":
       if (!patchCard(command.cardId, card => ({ ...card, batchCount: Math.max(1, Math.min(4, command.count)) }))) return null;
       break;
@@ -269,14 +287,15 @@ export function applyCanvasEdit(
     }
     case "removeCards": {
       if (!command.cardIds.length) return null;
-      const ids = new Set(command.cardIds);
+      const ids = new Set(command.cardIds.filter(id => !cards.some(card => card.id === id && isLockedHead(card))));
+      if (!ids.size) return null;
       edges = edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to));
       cards = withRefs(cards.filter(card => !ids.has(card.id)).map(card =>
         card.kind === "input" && card.channel && ids.has(card.channel) ? { ...card, channel: undefined } : card));
       groups = pruneGroups(groups, ids, new Set(cards.map(card => card.id))); break;
     }
     case "arrangeCards":
-      cards = withRefs(cards.map(card => command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
+      cards = withRefs(cards.map(card => !isLockedHead(card) && command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
   }
   return { snapshot: { cards, edges, groups }, policy };
 }

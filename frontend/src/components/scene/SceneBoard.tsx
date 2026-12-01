@@ -1,4 +1,6 @@
-import { SceneGroupToolbar } from "./SceneGroupToolbar";
+import { SceneHeadToolbar } from "./SceneHeadToolbar";
+import { isLockedHead } from "../../lib/sceneHead";
+import { SceneObjectToolbar } from "./SceneObjectToolbar";
 import { GroupFoldIcon, UngroupIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
 import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
@@ -1278,7 +1280,7 @@ export function SceneBoard({
     const locked = lockedSceneCardIds(groupsRef.current);
     for (const [id, el] of Object.entries(cardEls.current)) {
       if (!el) continue;
-      const on = cardSel.has(id) && !locked.has(id);
+      const on = cardSel.has(id) && !locked.has(id) && !(cards && cardsRef.current.some(card => card.id === id && isLockedHead(card)));
       el.classList.toggle("sel", on);
       // 완료 생성 카드는 선택 링을 안쪽 노드가 그린다(scene.css .scene-card.has-node.sel) — 함께 켠다.
       if (el.classList.contains("has-node")) el.querySelectorAll(".linb-node").forEach((node) => node.classList.toggle("sel", on));
@@ -1297,7 +1299,7 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  const measureSig = (c: SceneCard) => (c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1916,15 +1918,6 @@ export function SceneBoard({
   const setNodeSetTagsText = (cardId: string, tagsText: string) => {
     commitDocument({ type: "editSetTags", cardId, tagsText });
   };
-  // head 노드 글씨 색 저장.
-  const setNodeColor = (cardId: string, color: string) => {
-    commitDocument({ type: "setNodeColor", cardId, color });
-  };
-  // head 노드 글씨 크기 저장(12~200px 클램프). 박스는 측정으로 자동 맞춰진다.
-  const setNodeFontSize = (cardId: string, fontSize: number) => {
-    commitDocument({ type: "setNodeFontSize", cardId, fontSize });
-  };
-
   // 노드별 배치수 설정 — 카드에 저장해 노드마다 각자 관리(1~4). 씬 저장으로 유지.
   const setCardBatch = (cardId: string, n: number) => {
     commitDocument({ type: "setCardBatch", cardId, count: n });
@@ -2348,8 +2341,8 @@ export function SceneBoard({
   useLayoutEffect(() => {
     const active = document.activeElement as HTMLElement | null;
     if (active && lockedCardTarget(active)) active.blur();
-    if (editTextId && lockedCardIds.has(editTextId)) setEditTextId(null);
-  }, [lockedCardIds, editTextId]);
+    if (editTextId && (lockedCardIds.has(editTextId) || cards.some(card => card.id === editTextId && isLockedHead(card)))) setEditTextId(null);
+  }, [lockedCardIds, cards, editTextId]);
   const groupControlIds = (id: string) =>
     sceneGroupControlTargetIds(selectedGroupIdsRef.current, id);
   const activateGroupControl = (id: string) => {
@@ -2367,6 +2360,7 @@ export function SceneBoard({
   };
   // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
   const deleteCards = (ids: string[]) => {
+    ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedHead(card)));
     if (!ids.length) return;
     const idset = new Set(ids);
     commitDocument({ type: "removeCards", cardIds: ids });
@@ -2599,7 +2593,7 @@ export function SceneBoard({
     onRedo: () => { if (!moveHeldRef.current) redo(); },
     onCopy: copySelectedNodes,
     onSelectAll: () => {
-      setSelected(new Set(cardsRef.current.map((c) => c.id)));
+      setSelected(new Set(cardsRef.current.filter(card => !isLockedHead(card)).map((c) => c.id)));
       setSelectedGroupIds(new Set());
       setRowSel({ listId: "", cids: new Set() });
     },
@@ -2640,7 +2634,7 @@ export function SceneBoard({
     //  (안 넣으면 새 끌기가 옛 좌표에서 출발해 앞의 이동이 사라진다 — Codex 코드 리뷰).
     layerMoveRef.current?.settle();
     const t = e.target as HTMLElement;
-    if (t.closest(".scene-group-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
+    if (t.closest(".scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
     if (isSceneTextEntryTarget(t)) return;
     const ae = document.activeElement as HTMLElement | null;
     // 쓰는 중인 칸 안의 '못 고치는 조각'(텍스트 카드 편집칸의 알약 — contentEditable=false 라 위 판정이 놓친다)도 칸 안의 누름이다.
@@ -2755,7 +2749,7 @@ export function SceneBoard({
     settle: settleBoardMarquee,
     forget: forgetBoardMarquee,
   } = useSceneMarqueeSelection<string, string>({
-    selected,
+    selected: new Set([...selected].filter(id => !cards.some(card => card.id === id && isLockedHead(card)))) ,
     surfaceRef: scrollRef,
     hitRootRef: canvasRef,
     // 확정할 때 ref 도 바로 맞춘다 — 확정 직후 같은 입력(Delete·카드 끌기)이 selectedRef 를 읽는다(Codex P1).
@@ -2763,7 +2757,7 @@ export function SceneBoard({
     setMarquee,
     beginDrag,
     cellSelector: ".scene-card",
-    keyOf: (element) => element.dataset.id && !lockedSceneCardIds(groupsRef.current).has(element.dataset.id) ? element.dataset.id : null,
+    keyOf: (element) => element.dataset.id && !lockedSceneCardIds(groupsRef.current).has(element.dataset.id) && !cardsRef.current.some(card => card.id === element.dataset.id && isLockedHead(card)) ? element.dataset.id : null,
     // 사각형이 그룹을 통째로 감싸면 그룹도 함께 잡는다 — 그래야 전체를 끌 때 프레임이 남지 않는다.
     secondary: {
       selected: selectedGroupIds,
@@ -2947,6 +2941,14 @@ export function SceneBoard({
       //  (프레임 = rect ∪ 멤버 카드 — sceneDerive.groupFrame).
       //  선택 밖 카드를 새로 누른 것이면 종전대로 그룹 선택을 해제한다.
       if (!selectedRef.current.has(cardEl.dataset.id)) setSelectedGroupIds(new Set());
+      if (cardsRef.current.some(card => card.id === cardEl.dataset.id && isLockedHead(card))) {
+        e.preventDefault();
+        setSelected(previous => {
+          if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return new Set([cardEl.dataset.id!]);
+          const next = new Set(previous); next.has(cardEl.dataset.id!) ? next.delete(cardEl.dataset.id!) : next.add(cardEl.dataset.id!); return next;
+        });
+        return;
+      }
       beginCardMove(e, cardEl.dataset.id);
       holdMove();
       return;
@@ -3363,8 +3365,6 @@ export function SceneBoard({
     onOutPortDown,
     flushPending,
     setNodeText,
-    setNodeFontSize,
-    setNodeColor,
     setNodeSetFolder,
     setNodeSetTagsText,
     requestFit,
@@ -4228,7 +4228,6 @@ export function SceneBoard({
                   playView={playView}
                   setViewTextModal={setViewTextModal}
                   onResizeDown={onResizeDown}
-                  t={t}
                 />
               ) : card.kind === "output" ? (
                 <OutputCard
@@ -4277,6 +4276,7 @@ export function SceneBoard({
                   runtimeRunning={comfyCardRuntime(scene, card.id)?.status === "running" ? true : scene.comfyCardRuns?.[card.id] ? false : undefined}
                   runningScope={comfyRunningScope(getAccountNamespace(), scene.id)}
                   sel={sel}
+                  toolbar={sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
                   fill={fill}
                   width={widthOf(card)}
                   runningLocal={runningComfyIds.has(card.id)}
@@ -4338,14 +4338,9 @@ export function SceneBoard({
               ) : card.kind === "head" ? (
                 <HeadCard
                   card={inner}
-                  sel={sel}
                   editing={editTextId === card.id}
-                  colorPopId={colorPopId}
                   setEditTextId={setEditTextId}
-                  setColorPopId={setColorPopId}
                   setNodeText={cardFns.setNodeText}
-                  setNodeFontSize={cardFns.setNodeFontSize}
-                  setNodeColor={cardFns.setNodeColor}
                   flushPending={cardFns.flushPending}
                 />
               ) : (
@@ -4471,10 +4466,9 @@ export function SceneBoard({
                   event.stopPropagation();
                   enterComfy(card.id);
                 }}>
-                  <div className="scene-comfynode-name">
-                    <span className="scene-comfynode-nametext">{card.comfyCfg.name || "workflow"}</span>
-                    <button className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로 (I)" onClick={() => enterComfy(card.id)}>IN</button>
-                  </div>
+                  <div className="scene-comfy-topline"><div className="scene-card-hd comfy scene-card-hd-float scene-node-icon-label" role="img" aria-label="Comfy"><SceneNodeIcon kind="comfy" size={16} />
+                    {card.comfyCfg.name && <span className="scene-comfy-name-tip" role="tooltip">{card.comfyCfg.name}</span>}
+                  </div></div>
                 </div>
               ) : null}
             </GpuOverlayCard>
@@ -4558,6 +4552,11 @@ export function SceneBoard({
       )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
+      {!gpuView && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
+        const card = cardsById.get([...selected][0]);
+        return card?.kind === "head" ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
+          onStyle={style => { commitDocument({ type: "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
+      })()}
       {!gpuView && (() => {
         const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
         if (!anchor) return null;
@@ -4566,7 +4565,7 @@ export function SceneBoard({
         const g = anchor.g;
         const title = (action: string) => controlGroups.length > 1 ? `선택 그룹 ${controlGroups.length}개 ${action}` : action;
         const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
-        return <SceneGroupToolbar key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+        return <SceneObjectToolbar target="group" headerHeight={26} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
             <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
             <div className="scene-group-colorwrap">
@@ -4584,7 +4583,7 @@ export function SceneBoard({
             <button className="danger" title={title("그룹과 카드 삭제")} onClick={() => { commitDocument({ type: "deleteGroups", groupIds: groupControlIds(g.id) }); setSelected(new Set()); setSelectedGroupIds(new Set()); setColorPopId(null); }}><GroupDeleteIcon /></button>
             <button title={title("잠그기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: true }); setColorPopId(null); }}><LockIcon locked={false} /></button>
           </>}
-        </SceneGroupToolbar>;
+        </SceneObjectToolbar>;
       })()}
       <div ref={marqueeElRef} className="scene-marquee" hidden />
 

@@ -17,7 +17,7 @@ const text = (id: string, x: number, body = "hello") => ({ id, kind: "text", x, 
 const boardDraw = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   cards: [{ card: text("t", 0), w: 260, h: 120 }], boardDraw, build, selected: new Set(), glow: new Set(), offServer: new Set(), listKind: () => null,
-  lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "이미지", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
+  lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
 it("그룹 이름 알약은 틀 위에 있고 잠금 표식은 굽기 열쇠에 들어간다", () => {
@@ -28,6 +28,20 @@ it("그룹 이름 알약은 틀 위에 있고 잠금 표식은 굽기 열쇠에 
   expect([locked.x, locked.y, locked.h]).toEqual([100, 174, 22]); expect(model.requests.find(quad => quad.id === "group:g")!.key).not.toBe(open.key);
   const collapsed = buildGpuScene(input({ groups: [{ ...group, collapsed: true }] }));
   expect(collapsed.quads.some(quad => quad.id === "group-folded:g")).toBe(true);
+});
+
+it("E: GPU New 이름표도 고를 때만 16px 로고를 굽고 글자는 그리지 않는다", () => {
+  const card: SceneCard = { id: "n", kind: "generation", x: 100, y: 100 };
+  const cards = [{ card, w: 260, h: 200 }];
+  expect(buildGpuScene(input({ cards })).requests.find(request => request.id === "label:n")).toBeUndefined();
+  const model = buildGpuScene(input({ cards, selected: new Set(["n"]) }));
+  const label = model.requests.find(request => request.id === "label:n")!;
+  expect(label.sources).toEqual(["/logo.svg"]);
+  const drawImage = (...args: unknown[]) => calls.push(args), calls: unknown[][] = [];
+  const image = {} as CanvasImageSource;
+  label.draw({ beginPath() {}, roundRect() {}, fill() {}, drawImage } as never, () => image);
+  expect(calls).toEqual([[image, 11, 5, 16, 16]]);
+  expect(model.quads.find(quad => quad.id === "label:n")).toMatchObject({ x: 100, y: 66, w: 38, h: 26 });
 });
 
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {

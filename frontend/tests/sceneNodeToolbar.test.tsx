@@ -1,0 +1,145 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { HeadCard } from "../src/components/scene/cards/HeadCard";
+import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
+import { readStoredScene, type Scene, type SceneCard } from "../src/lib/scenes";
+import { headTextStyle } from "../src/lib/sceneHead";
+import { refTypeLabel } from "../src/lib/sceneMedia";
+import { comfyApi } from "../src/lib/comfyApi";
+import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+
+const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+vi.mock("../src/lib/comfyApi", () => ({ comfyApi: { parse: vi.fn(async () => ({ node_count: 1, candidates: [], node_metadata: {} })) } }));
+let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
+const saved = vi.fn();
+const head: SceneCard = { id: "h", kind: "head", text: "제목\n둘째 줄", x: 100, y: 150 };
+const comfy: SceneCard = { id: "c", kind: "comfy", x: 100, y: 150, comfyCfg: { name: "아주_긴_파일_이름_그대로", content: '{"1":{"class_type":"KSampler","inputs":{"seed":7}}}', paramValues: { "1|seed": 9 }, params: [], paramExposed: [], status: "idle" } };
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("격리 시험 네트워크 금지"))));
+  vi.stubGlobal("WebSocket", class { constructor() { throw new Error("격리 시험 소켓 금지"); } });
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = () => {}; });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const positioned = this.matches(".scene-card, .scene-group");
+    const x = positioned ? parseFloat(this.style.left) || 0 : 0, y = positioned ? parseFloat(this.style.top) || 0 : 0;
+    const width = positioned ? parseFloat(this.style.width) || 180 : 1000, height = positioned ? parseFloat(this.style.height) || 100 : 700;
+    return { x, y, left: x, top: y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}) };
+  });
+  localStorage.clear(); sessionStorage.clear(); saved.mockClear(); vi.mocked(comfyApi.parse).mockClear();
+  fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} } as unknown as SceneGenDataApi;
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+const q = (selector: string) => host.querySelector<HTMLElement>(selector)!;
+const mouse = (target: EventTarget, type: string, options: MouseEventInit = {}) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...options })); });
+const click = async (selector: string) => { await mouse(q(selector), "mousedown"); await mouse(q(selector), "click"); };
+const pick = async (id: string) => { await mouse(q(`.scene-card[data-id="${id}"]`), "mousedown"); await mouse(window, "mouseup"); };
+const show = (cards: SceneCard[], groups: Scene["groups"] = []) => act(async () => { root.render(<SceneBoard scene={{ id: "node-tools", name: "캔버스", created_at: 1, cards, edges: [], groups }} onChange={saved} />); });
+const key = (key: string, extra: KeyboardEventInit = {}) => act(async () => q(".scene-board").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })));
+const currentHead = () => (saved.mock.calls.at(-1)![0] as CanvasSnapshot).cards.find(card => card.id === "h")!;
+
+it("D·E: 카드 안은 결과·상태만, 아이콘 이름표·파일 설명은 위 줄, 한 장 선택의 공통 막대만 보드 직계에 뜬다", async () => {
+  await show([comfy, { id: "n", kind: "generation", x: 500, y: 150 }]);
+  expect(q('.scene-card[data-id="c"]').querySelector(".scene-comfynode-name, .scene-comfynode-inputs, .scene-comfynode-apiout")).toBeNull();
+  const label = q('.scene-node-icon-label[aria-label="Comfy"]');
+  expect(label.querySelector("svg")!.getAttribute("width")).toBe("16"); expect(label.querySelector('[role="tooltip"]')!.textContent).toBe(comfy.comfyCfg!.name);
+  const newLabel = q('.scene-node-icon-label[aria-label="New"]'); expect(newLabel.textContent).toBe(""); expect(newLabel.querySelector<HTMLElement>(".scene-node-logo")!.style.width).toBe("16px");
+  expect(host.querySelector(".scene-comfy-toolbar")).toBeNull(); await pick("c");
+  const toolbar = q(".scene-comfy-toolbar"); expect(toolbar.parentElement).toBe(q(".scene-board"));
+  expect([...toolbar.querySelectorAll("button")].map(button => button.textContent)).toEqual(["IN", "P", "⚙", "↻", "📂 API"]);
+  await key("a", { ctrlKey: true }); expect(host.querySelector(".scene-comfy-toolbar")).toBeNull();
+});
+
+it("D: ⚙ 임시 열림·고정과 카드 올림은 상태 하나를 쓰고 고친 값만 있어도 창 머리의 칩을 누를 수 있다", async () => {
+  await show([comfy]); await pick("c"); vi.useFakeTimers();
+  const gear = () => q(".scene-comfy-toolbar .scene-comfynode-gear");
+  await mouse(gear(), "mouseover", { relatedTarget: document.body }); await act(async () => { await vi.advanceTimersByTimeAsync(160); });
+  expect(gear().getAttribute("aria-pressed")).toBe("false"); expect(q(".scene-comfynode-pop").getAttribute("aria-label")).toBe("파라미터");
+  expect(q(".scene-comfynode-pophd > b").textContent).toBe("파라미터");
+  expect(q(".scene-comfynode-pophd .scene-comfynode-inside-changes").textContent).toBe("1");
+  await click(".scene-comfy-toolbar .scene-comfynode-gear"); expect(gear().getAttribute("aria-pressed")).toBe("true");
+  await mouse(gear(), "mouseout", { relatedTarget: document.body }); await act(async () => { await vi.advanceTimersByTimeAsync(320); });
+  expect(q(".scene-comfynode-pop").classList.contains("pinned")).toBe(true); expect(saved).not.toHaveBeenCalled();
+  await click(".scene-comfynode-pophd .scene-comfynode-inside-changes"); expect(host.querySelector(".comfy-inside")).not.toBeNull();
+});
+
+it("D: 빈 Comfy는 API만, 그룹 선택 때 Comfy 막대는 없고 이름 없는 파일 설명도 없다", async () => {
+  await show([{ ...comfy, comfyCfg: undefined }], [{ id: "g", name: "그룹", cardIds: ["c"] }]); await pick("c");
+  expect(q(".scene-comfy-toolbar").querySelectorAll("button")).toHaveLength(1); expect(host.querySelector(".scene-comfy-name-tip")).toBeNull();
+  await mouse(q(".scene-group-hd"), "mousedown"); await mouse(window, "mouseup");
+  expect(host.querySelector(".scene-comfy-toolbar")).toBeNull(); expect(host.querySelector(".scene-group-toolbar")).not.toBeNull();
+});
+
+it("E: 영어 이름표와 레퍼런스 개수 표시는 같은 함수를 쓴다", async () => {
+  expect([refTypeLabel(), refTypeLabel([{ file_path: "a", type: "image" }]), refTypeLabel([{ file_path: "a", type: "video" }]), refTypeLabel([{ file_path: "a", type: "audio" }])]).toEqual(["Reference", "Image", "Video", "Audio"]);
+  expect(refTypeLabel([{ file_path: "a", type: "image" }, { file_path: "b", type: "image" }])).toBe("Image 2");
+  await show((["model", "text", "list", "view", "render"] as const).map((kind, index) => ({ id: kind, kind, x: index * 200, y: 0 })));
+  expect([...host.querySelectorAll(".scene-card-hd-float")].map(label => label.textContent)).toEqual(["Model", "Text", "List", "View", "Render"]);
+});
+
+it("F: 글꼴·크기·정렬·B/I/U/S는 위 막대에서 바꾸고 본문·편집·읽기가 같은 모양을 쓴다", async () => {
+  await show([head]); await pick("h"); expect(q(".scene-head-toolbar").parentElement).toBe(q(".scene-board")); expect(host.querySelector(".scene-headnode-ctrls")).toBeNull();
+  await click('[title="글꼴"]'); await click('.scene-head-menu button:nth-child(2)');
+  await click('[title="글씨 크기"]'); await click('.scene-head-menu button:nth-child(4)');
+  await click('[title="글씨 정렬"]'); await click('.scene-head-menu button:nth-child(2)');
+  for (const title of ["굵게", "기울임", "밑줄", "취소선"]) await click(`[title="${title}"]`);
+  expect(currentHead()).toMatchObject({ fontFamily: "serif", fontSize: 48, align: "center", bold: false, italic: true, underline: true, strike: true });
+  const shown = q(".scene-headnode-text").style.cssText;
+  await mouse(q(".scene-headnode-text"), "dblclick"); expect(q(".scene-headnode-edit").style.cssText).toBe(shown);
+  const value = currentHead(); await act(async () => root.render(<HeadCard mode="read" card={value} />)); expect(q(".scene-headnode-text").style.cssText).toBe(shown);
+});
+
+it("F: 스타일·잠금은 Undo 한 걸음이고 잠겨도 직접 선택은 되며 이동·편집·삭제·범위 선택은 막는다", async () => {
+  await show([head, { id: "t", kind: "text", x: 500, y: 150 }]); await pick("h"); await click('[title="기울임"]'); await key("z", { ctrlKey: true }); expect(currentHead().italic).toBeUndefined();
+  await pick("h"); await click('[title="제목 잠그기"]'); expect(q(".scene-head-toolbar").querySelectorAll("button")).toHaveLength(1);
+  await key("Delete"); expect(host.querySelector('.scene-card[data-id="h"]')).not.toBeNull();
+  await mouse(q(".scene-headnode-text"), "dblclick"); expect(host.querySelector(".scene-headnode-edit")).toBeNull();
+  await mouse(q('.scene-card[data-id="h"]'), "mousedown", { clientX: 110, clientY: 160 }); await mouse(window, "mousemove", { clientX: 300, clientY: 300, buttons: 1 }); await act(async () => frames.splice(0).forEach(callback => callback(0))); await mouse(window, "mouseup");
+  expect(q('.scene-card[data-id="h"]').style.left).toBe("100px");
+  await key("a", { ctrlKey: true }); expect([...host.querySelectorAll<HTMLElement>(".scene-card.sel")].map(card => card.dataset.id)).toEqual(["t"]);
+  await key("Escape"); await mouse(q(".scene-board"), "mousedown", { clientX: 0, clientY: 0 }); await mouse(window, "mousemove", { clientX: 900, clientY: 600, buttons: 1 }); await act(async () => frames.splice(0).forEach(callback => callback(0))); await mouse(window, "mouseup");
+  expect(q('.scene-card[data-id="h"]').classList.contains("sel")).toBe(false); await pick("h"); expect(q(".scene-head-toolbar").querySelector('[title="제목 잠금 풀기"]')).not.toBeNull();
+  await click('[title="제목 잠금 풀기"]'); await key("z", { ctrlKey: true }); expect(currentHead().locked).toBe(true);
+});
+
+it("F: 저장 검사는 옛 씬 기본값과 잘못된 스타일을 다루고 잠긴 Head의 우회 편집·삭제도 거절한다", () => {
+  const value = { id: "shape", name: "캔버스", created_at: 1, cards: [head], edges: [] };
+  expect(headTextStyle(readStoredScene(value).cards[0]).fontWeight).toBe(900);
+  const style = { fontFamily: "hand" as const, align: "right" as const, bold: false, italic: true, underline: true, strike: true, locked: true };
+  expect(readStoredScene(JSON.parse(JSON.stringify({ ...value, cards: [{ ...head, ...style }] }))).cards[0]).toMatchObject(style);
+  const invalid = readStoredScene({ ...value, cards: [{ ...head, fontFamily: "unknown", align: "bad", italic: "true" }] }).cards[0]; expect(invalid.fontFamily).toBeUndefined(); expect(invalid.align).toBeUndefined(); expect(invalid.italic).toBeUndefined();
+  const snapshot: CanvasSnapshot = { cards: [head], edges: [], groups: [] };
+  expect(applyCanvasEdit(snapshot, { type: "styleHead", cardId: "h", style: { bold: true, fontFamily: "sans" } }, {})).toBeNull();
+  const locked = { ...snapshot, cards: [{ ...head, locked: true }] };
+  for (const command of [{ type: "editNodeText", cardId: "h", text: "바꾸기" }, { type: "styleHead", cardId: "h", style: { italic: true } }, { type: "removeCards", cardIds: ["h"] }] as const) expect(applyCanvasEdit(locked, command as never, {})).toBeNull();
+});
+
+it("F: 직접 크기 입력은 기존 한도로 저장·Undo 되고 삭제 단추도 한 번에 되돌린다", async () => {
+  await show([head]); await pick("h"); await click('[title="글씨 크기"]');
+  const input = q('input[aria-label="글씨 크기 직접 입력"]') as HTMLInputElement;
+  await act(async () => { input.focus(); input.value = "999"; input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(currentHead().fontSize).toBe(200);
+  await key("z", { ctrlKey: true }); expect(currentHead().fontSize).toBeUndefined();
+  await pick("h"); await click('[title="제목 삭제"]'); expect(host.querySelector('.scene-card[data-id="h"]')).toBeNull();
+  await key("z", { ctrlKey: true }); expect(q('.scene-card[data-id="h"]')).not.toBeNull();
+});
+
+it("D: 이름표를 누르고 끌어도 카드 선택·이동을 그대로 시작한다", async () => {
+  await show([comfy]);
+  await mouse(q('[aria-label="Comfy"]'), "mousedown"); await mouse(window, "mouseup");
+  expect(q('.scene-card[data-id="c"]').classList.contains("sel")).toBe(true);
+  await mouse(q('[aria-label="Comfy"]'), "mousedown", { clientX: 110, clientY: 140 });
+  await mouse(window, "mousemove", { clientX: 210, clientY: 240, buttons: 1 });
+  await act(async () => frames.splice(0).forEach(callback => callback(0))); await mouse(window, "mouseup");
+  expect(q('.scene-card[data-id="c"]').classList.contains("sel")).toBe(true);
+  expect(q('.scene-card[data-id="c"]').style.left).not.toBe("100px");
+  expect(q(".scene-comfy-toolbar")).not.toBeNull();
+});

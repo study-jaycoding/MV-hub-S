@@ -26,7 +26,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   return (
     <>
       {/* 모델 노드 — 설정한 모델 정보 표시. (더블클릭 모델피커는 후속 단계) */}
-      <div className="scene-card-hd model scene-card-hd-float">모델</div>
+      <div className="scene-card-hd model scene-card-hd-float">Model</div>
       <div className="scene-card-inner scene-modelnode">
         {card.modelCfg?.model ? (
           <div className="scene-modelnode-body">

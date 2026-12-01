@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 // @vitest-environment jsdom
 // Comfy 워크플로를 잇달아 넣으면 나중 것이 이긴다(조작 규칙 39 — 12회차, Codex 설계 검토·코드 리뷰).
 //  파싱은 드롭다운 후보를 채우느라 Comfy 서버를 조회한다(backend comfy.py `_enrich_choices` → `/object_info`, 캐시가 없으면 최대 30초).
@@ -255,7 +256,7 @@ async function board(scene = comfyScene()) {
   await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
   await settle();
   const names = () => saved.map((cards) => cards.find((card) => card.id === "comfy")?.comfyCfg?.name).filter(Boolean);
-  return { saved, names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => host.querySelector(".scene-comfynode-nametext")!.textContent };
+  return { saved, names, zone: () => host.querySelector(".scene-comfynode-empty, .scene-comfynode-body")!, label: () => host.querySelector(".scene-comfy-name-tip")!.textContent, nodeCount: () => (saved.at(-1) ?? scene.cards).find(card => card.id === "comfy")?.comfyCfg?.nodeCount };
 }
 
 it("C1 오래 열린 P의 재파싱·저장이 Prompt 역할 메타·선·수동값을 지우지 않는다", async () => {
@@ -279,7 +280,11 @@ it("C1 오래 열린 P의 재파싱·저장이 Prompt 역할 메타·선·수동
     params: [{ key: "7|model.prompt", inputType: "STRING" }] });
   expect(last.edges).toEqual(scene.edges);
 });
-const cardButton = (title: string) => host.querySelector<HTMLButtonElement>(`.scene-comfynode-act[title^="${title}"]`)!;
+function pickComfy() {
+  if (host.querySelector(".scene-comfy-toolbar")) return;
+  act(() => flushSync(() => { host.querySelector('.scene-card[data-id="comfy"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); }));
+}
+const cardButton = (title: string) => { pickComfy(); return host.querySelector<HTMLButtonElement>(`.scene-comfy-toolbar .scene-comfynode-act[title^="${title}"]`)!; };
 
 it('H5 refresh receives its own fresh observation and late inside callback cannot restore the older display', async () => {
   const actual = await vi.importActual<typeof import('../src/lib/comfyApi')>('../src/lib/comfyApi');
@@ -332,7 +337,7 @@ it("캔버스의 Comfy 카드 — 같은 카드에 잇달아 넣은 워크플로
   await finish(0, 9); // 늦게 끝난 앞 파싱
   expect(card.names().length).toBeGreaterThan(0);
   expect(new Set(card.names())).toEqual(new Set(["second"])); // 한 번도 first 로 저장되지 않았다
-  expect(card.label()).toContain("second · 2노드");
+  expect(card.label()).toBe("second"); expect(card.nodeCount()).toBe(2);
 });
 
 // 28회차(Jay 결정 — "…중" 표시): JSON 을 놓거나 ↻ 를 누른 뒤 응답(Comfy 서버 조회, 최대 30초)까지 카드가 그대로라 또 눌렀다.
@@ -360,7 +365,7 @@ it("캔버스의 Comfy 카드 — 워크플로를 읽는 동안 본문 위에 '�
   expect(busy()).not.toBeNull(); // second 가 아직 돈다 — 먼저 끝난(실패한) ↻ 가 덮개를 걷지 않는다(돌고 있는 수로 센다)
   await finish(2, 5);
   expect(busy()).toBeNull();
-  expect(card.label()).toContain("second · 5노드");
+  expect(card.label()).toBe("second"); expect(card.nodeCount()).toBe(5);
   expect(host.querySelector<HTMLButtonElement>(".scene-cardgen-go")!.disabled).toBe(false);
 });
 
@@ -370,11 +375,11 @@ it("캔버스의 Comfy 카드 — 순번은 파일을 읽기 전에 잡는다(�
   await dropFile(card.zone(), "slow", slow.read);
   await dropFile(card.zone(), "second");
   await finish(0, 2);
-  expect(card.label()).toContain("second · 2노드");
+  expect(card.label()).toBe("second"); expect(card.nodeCount()).toBe(2);
   slow.finish('{"slow":1}'); // 이제야 읽혔다 — 전엔 이때 더 큰 순번을 받아 second 를 덮었다
   await settle();
   expect(mocks.parse).toHaveBeenCalledTimes(1);
-  expect(card.label()).toContain("second · 2노드");
+  expect(card.label()).toBe("second"); expect(card.nodeCount()).toBe(2);
   expect(new Set(card.names())).toEqual(new Set(["second"]));
 
   // 나중에 넣은 것이 파싱에 실패하면, 아직 돌던 앞의 것은 버리지 않는다
@@ -383,7 +388,7 @@ it("캔버스의 Comfy 카드 — 순번은 파일을 읽기 전에 잡는다(�
   await act(async () => { parses[2].reject(new Error("파싱 실패")); });
   await settle();
   await finish(1, 3);
-  expect(card.label()).toContain("third · 3노드");
+  expect(card.label()).toBe("third"); expect(card.nodeCount()).toBe(3);
 });
 
 it("캔버스의 Comfy 카드 — 반영된 순번은 씬마다 따로다: 카드 id 가 같은 다른 씬에 넣은 것이 이 씬의 불러오기를 버리지 않는다", async () => {
@@ -392,14 +397,14 @@ it("캔버스의 Comfy 카드 — 반영된 순번은 씬마다 따로다: 카�
     await act(async () => { root.render(<SceneBoard scene={{ ...comfyScene(), id, name: id }} onChange={() => {}} />); });
     await settle();
   };
-  const label = () => host.querySelector(".scene-comfynode-nametext")?.textContent ?? "";
+  const label = () => host.querySelector(".scene-comfy-name-tip")?.textContent ?? "";
   await show("x");
   const slow = heldRead();
   await dropFile(host.querySelector(".scene-comfynode-empty")!, "forx", slow.read); // 씬 x 의 카드 — 아직 읽는 중
   await show("y");
   await dropFile(host.querySelector(".scene-comfynode-empty")!, "fory"); // 씬 y 의, id 가 같은 카드
   await finish(0, 2);
-  expect(label()).toContain("fory · 2노드");
+  expect(label()).toBe("fory");
   await show("x");
   slow.finish('{"forx":1}');
   await settle();
@@ -409,7 +414,7 @@ it("캔버스의 Comfy 카드 — 반영된 순번은 씬마다 따로다: 카�
   // 새 세대의 명시적 입력은 y의 같은 카드 id/순번에 막히지 않는다.
   await dropFile(host.querySelector(".scene-comfynode-empty")!, "forx");
   await finish(1, 5);
-  expect(label()).toContain("forx · 5노드"); // 전엔 y 의 순번에 밀려 말없이 버려졌다
+  expect(label()).toBe("forx"); // 전엔 y 의 순번에 밀려 말없이 버려졌다
 });
 
 it("캔버스의 Comfy 카드 — 워크플로 창에서 저장한 것을, 그 전에 카드에 놓아 아직 파싱 중이던 불러오기가 덮지 않는다", async () => {
@@ -464,7 +469,7 @@ it("캔버스의 Comfy 카드 — 불러오기·다시 읽기에 실패하면 �
     await finish(2, 1);
     await failParse(1, "늦은 실패"); // base 가 이미 들어왔다
     expect(flashes).toHaveLength(1);
-    expect(card.label()).toContain("base · 1노드");
+    expect(card.label()).toBe("base"); expect(card.nodeCount()).toBe(1);
     // 다시 읽기(↻)
     await act(async () => { cardButton("현재 워크플로우 다시 읽기").click(); }); // parses[3]
     await settle();
@@ -502,7 +507,8 @@ it("캔버스의 Comfy 카드 — ComfyUI 정보 없이 글 칸으로 저장된 
   await act(async () => { root.render(<SceneBoard scene={scene} onChange={(next) => { if (next.cards) saved.push(next.cards); }} />); });
   await settle();
   const selects = () => host.querySelectorAll(".scene-comfynode-param select").length;
-  await act(async () => { host.querySelector<HTMLElement>(".scene-comfynode-gear")!.click(); }); // 조절 칸 창 고정(Jay 11-26 · 단추 = 머리줄 ⚙ 11-27)
+  pickComfy();
+  await act(async () => { host.querySelector<HTMLElement>(".scene-comfy-toolbar .scene-comfynode-gear")!.click(); }); // 조절 칸 창 고정(Jay 11-26 · 단추 = 머리줄 ⚙ 11-27)
   // H4: opening the display popover reads the hub's remembered schema without saving.
   await finish(0, 1);
   expect(host.querySelectorAll(".scene-comfynode-param").length).toBe(2);
@@ -539,9 +545,9 @@ it("캔버스의 Comfy 카드 — 다시 읽기(↻)가 도는 사이에 다른 
   await settle();
   await dropFile(card.zone(), "next"); // parses[2]
   await finish(2, 3);
-  expect(card.label()).toContain("next · 3노드");
+  expect(card.label()).toBe("next"); expect(card.nodeCount()).toBe(3);
   await finish(1, 9); // base 의 다시 읽기가 늦게 끝났다
-  expect(card.label()).toContain("next · 3노드");
+  expect(card.label()).toBe("next"); expect(card.nodeCount()).toBe(3);
 });
 
 const insideAPI = '{"1":{"class_type":"A","inputs":{"seed":9007199254740993}}}';
@@ -560,7 +566,8 @@ it.each(['cache', 'memory'] as const)('A6 card refresh and P notice use only the
   const current = await board(layoutScene());
   act(() => cacheComfyDisplayMetadata(insideAPI, parsed));
   await settle();
-  const refresh = host.querySelector<HTMLButtonElement>('.scene-comfynode-act.comfy-metadata-memory');
+  pickComfy();
+  const refresh = host.querySelector<HTMLButtonElement>('.scene-comfy-toolbar .scene-comfynode-act.comfy-metadata-memory');
   if (source === 'memory') {
     expect(refresh).not.toBeNull();
     expect(refresh!.title).toBe(comfyDisplayNoticeText(comfyDisplayNotice(insideAPI)));

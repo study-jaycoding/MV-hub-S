@@ -225,22 +225,22 @@
 /* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
    떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
 .scene-minimap.has-zoom { top: 56px; }
-.scene-minimap-zoom, .scene-group-toolbar {
+.scene-minimap-zoom, .scene-object-toolbar {
   box-sizing: border-box; height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px;
   background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
 .scene-minimap-zoom { position: absolute; top: 10px; right: 10px; z-index: 20; }
-.scene-group-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
-.scene-minimap-zoom button, .scene-group-toolbar > button, .scene-group-toolbar .scene-group-color {
+.scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
+.scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
   color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
-.scene-minimap-zoom button:hover, .scene-group-toolbar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
-.scene-minimap-zoom button:active, .scene-group-toolbar button:active { transform: none; }
-.scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-group-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
-.scene-group-toolbar > .danger { color: #e5484d; }
-.scene-group-toolbar > .scene-group-fit, .scene-group-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-minimap-zoom button:hover, .scene-object-toolbar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
+.scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
+.scene-object-toolbar > .danger { color: #e5484d; }
+.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
 .scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
 .scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
@@ -866,6 +866,7 @@
   opacity: 0; transition: opacity 0.12s ease;
 }
 .scene-card.sel .scene-card-hd.scene-card-hd-float { opacity: 1; }
+.scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; }
 
 /* ── Tab 노드 피커(Houdini식) ── */
 /* z-index 는 프롬프트 독(.sl-dockbar z=60)보다 위 — 보드 하단에서 열어도 독에 가려지지 않게. */
@@ -1004,17 +1005,14 @@
   background: rgba(12, 13, 17, 0.84); color: var(--text); font-size: 12px;
 }
 .scene-comfynode-busy small { color: var(--muted); font-size: 10.5px; }
-.scene-comfynode-name {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 11px; color: var(--muted); font-weight: 600;
+.scene-comfynode-actions { display: flex; gap: 2px; flex: none; }
+.scene-object-toolbar .scene-comfynode-act, .scene-object-toolbar .scene-comfynode-apiout {
+  flex: none; width: auto; height: 32px; padding: 0 8px; margin: 0;
+  border: 0; border-radius: 10px; background: transparent; color: var(--muted);
+  display: flex; align-items: center; justify-content: center; font: inherit; cursor: pointer;
 }
-.scene-comfynode-nametext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.scene-comfynode-actions { display: flex; gap: 4px; flex: none; }
-.scene-comfynode-act {
-  background: #1b1e24; border: 1px solid var(--border2); color: var(--text);
-  border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 700; cursor: pointer; line-height: 1.5;
-}
-.scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
+.scene-object-toolbar .scene-comfynode-gear, .scene-object-toolbar .scene-comfynode-refresh { width: 32px; padding: 0; }
+.scene-comfynode-act:hover { color: var(--pc, var(--accent)); }
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
 /* 파라미터 보기 창의 '입력' 줄(2A-1 보강 K6 · 시안 v3) — 파라미터 줄과 같은 크기·선. 이름은 한 줄(넘치면 잘림), 모드는 작은 칩 */
@@ -1029,36 +1027,28 @@
 .scene-comfynode-input small.m-auto { color: #6ea8ff; border-color: rgba(110, 168, 255, 0.4); }
 .scene-comfynode-input small.m-pin { color: var(--pc); border-color: color-mix(in srgb, var(--pc) 40%, transparent); }
 .scene-comfynode-input.excess, .scene-comfynode-input.excess small { color: #ff8f84; border-color: rgba(255, 143, 132, 0.4); }
-/* 창 제목은 보통 한 줄 — 좁은 창(약 181px)에서 머리줄 간격을 4px 로(아래 gap). 두 자리 개수처럼 안 들어가면
-   개수 묶음('12 · 입력 12')만 통째로 다음 줄로 — 글자를 자르지 않는다. */
+/* 좁은 창에서도 제목과 입력 칩이 함께 보이게 칩 줄은 접어 쓴다. */
 .scene-comfynode-pophd b { white-space: normal; min-width: 0; }
-.scene-comfynode-pophd b small { font-size: 9.5px; font-weight: 600; color: var(--muted); white-space: nowrap; display: inline-block; }
+.scene-comfynode-pophd .scene-comfynode-chip { font-size: 9.5px; font-weight: 800; line-height: 15px; }
 /* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). '안에서 고친 값' 은 '입력' 줄 밑 작은 줄(11-27). */
 /* 머리줄 ⚙ 라임 = 고정했을 때만(Jay 11-27) — 올려서 잠깐 보일 때(aria-expanded 만 참)는 그대로 */
-.scene-comfynode-gear[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
-/* API 단추 — 카드 밖 오른쪽 위, 이름표·결과 배지와 같은 줄(Jay 11-27). 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다. */
-.scene-comfynode-apiout {
-  position: relative; flex: none; z-index: 12;
-  display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; border-radius: 8px; /* 양옆 여백 6(Jay 12-01) */
-  font-size: 12px; font-weight: 800; line-height: 1.5; cursor: pointer;
-  background: #1b1e24; color: var(--text); border: 1px solid var(--border2); box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
-  opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
-}
-.scene-card.sel .scene-comfynode-apiout { opacity: 1; pointer-events: auto; }
-.scene-comfynode-apiout:hover { border-color: var(--pc); color: var(--pc); }
-/* 위 줄 = 왼쪽 이름표 · 가운데 결과 배지 · 오른쪽 📂 API 의 3칸(양옆 칸 폭 같음) — 배지가 늘 카드 가운데,
-   늘 한 줄(좁으면 오른쪽 밖으로 넘침). 자동 여백 세 칸이 남는 폭을 3등분해 배지가 왼쪽으로 치우치던 것(Jay 12-01). */
+.scene-object-toolbar .scene-comfynode-gear[aria-pressed="true"] { background: rgba(var(--accent-rgb), 0.1); color: var(--accent); }
+/* 위 줄에는 늘 보이는 이름표와 가운데 결과 배지만 둔다. 조작은 화면 크기 고정 막대가 맡는다. */
 .scene-comfy-topline {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 13;
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 4px; overflow: visible; pointer-events: none;
 }
-.scene-comfy-topline .scene-card-hd.scene-card-hd-float { position: relative; left: auto; bottom: auto; margin: 0; grid-column: 1; justify-self: start; padding-left: 6px; padding-right: 6px; }
+.scene-comfy-topline .scene-card-hd.scene-card-hd-float { position: relative; left: auto; bottom: auto; margin: 0; grid-column: 1; justify-self: start; padding-left: 6px; padding-right: 6px; opacity: 1; pointer-events: auto; overflow: visible; max-width: none; }
+.scene-comfy-name-tip {
+  display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 1;
+  width: max-content; white-space: nowrap; padding: 6px 9px; border-radius: 7px;
+  background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.14); color: var(--text); font-size: 11px; font-weight: 700; pointer-events: none;
+}
+.scene-comfy-topline .scene-card-hd-float:hover .scene-comfy-name-tip { display: block; }
+
 .scene-comfy-topline .scene-multi-badge-comfy { position: relative; left: auto; bottom: auto; transform: none; margin: 0; grid-column: 2; pointer-events: auto; }
 /* 결과 배지의 클릭 영역이 옆 파일 단추와 겹치지 않게 제한한다. */
-.scene-comfy-topline .scene-multi-badge-comfy::before { inset: 0; }
-.scene-comfy-file-actions { display: flex; align-items: center; gap: 4px; grid-column: 3; justify-self: end; visibility: hidden; pointer-events: none; }
-.scene-card.sel .scene-comfy-file-actions { visibility: visible; pointer-events: auto; }
-/* 카드 밑 묶음 = Generate 막대 + 조절 칸 창(Jay 11-27). 막대는 생성 카드처럼 제 크기·카드 가운데(카드가 넓어져도 그대로),
+.scene-comfy-topline .scene-multi-badge-comfy::before { inset: 0; }/* 카드 밑 묶음 = Generate 막대 + 조절 칸 창(Jay 11-27). 막대는 생성 카드처럼 제 크기·카드 가운데(카드가 넓어져도 그대로),
    창은 width 0 + min-width 100% 로 묶음 넓이(= 막대 넓이)를 정확히 따른다. 고르지 않았을 땐 보이지 않는 막대(.ghost)가 자리·넓이만 잡는다. */
 .scene-comfynode-below {
   position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 15;
@@ -1711,28 +1701,12 @@
   display: block; resize: none; overflow: hidden; white-space: pre;
   field-sizing: content; /* 내용에 맞춰 폭·높이 자동(한글 폭도 정확). 미지원 시 rows 폴백. */
 }
-/* 선택 시 컨트롤 바(헤드 위쪽) — 헤드 폭 전체를 차지하고 폰트 스테퍼=가운데, 색=맨 우측. */
-.scene-headnode-ctrls {
-  position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; z-index: 12;
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
-}
-.scene-headnode-colorwrap {
-  grid-column: 3; justify-self: end; position: relative; display: inline-flex;
-}
-.scene-headnode-fs {
-  grid-column: 2; justify-self: center;
-  display: flex; align-items: center; gap: 2px;
-  background: #1b1e24; border: 1px solid var(--border2); border-radius: 8px; padding: 2px;
-}
-/* head 색 팝업은 컨트롤이 헤드 '위'에 있어, 아래로 열면 헤드 글씨와 겹친다 → 위로 열리게. */
-.scene-headnode-colorwrap .scene-group-colorpop { top: auto; bottom: calc(100% + 5px); }
-.scene-headnode-fs button {
-  width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent;
-  color: var(--text); cursor: pointer; font-size: 14px; font-weight: 800; line-height: 1;
-  display: flex; align-items: center; justify-content: center;
-}
-.scene-headnode-fs button:hover { background: var(--accent); color: var(--accent-ink); }
-.scene-headnode-fs span { min-width: 24px; text-align: center; font-size: 11px; color: var(--muted); }
+.scene-toolbar-control { position: relative; flex: none; }
+.scene-object-toolbar .scene-toolbar-control > button { height: 32px; width: auto; padding: 0 8px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.scene-head-menu { position: absolute; top: calc(100% + 8px); left: 0; width: 150px; padding: 6px; border: 1px solid var(--border2); border-radius: 10px; background: #1c1e21; display: flex; flex-direction: column; gap: 2px; }
+.scene-head-menu button { padding: 6px 8px; text-align: left; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.scene-head-menu button[aria-pressed="true"] { color: var(--accent); }
+.scene-head-menu input { width: 100%; min-width: 0; box-sizing: border-box; color: var(--text); background: #131416; border: 1px solid var(--border2); border-radius: 6px; padding: 6px; }
 
 /* ── 생성 카드 아래 Generate 툴바 — 이 카드만 선택했을 때. 연결된 설정으로 바로 생성. ── */
 .scene-cardgen-bar {

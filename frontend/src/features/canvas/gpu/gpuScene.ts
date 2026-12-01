@@ -147,7 +147,7 @@ export interface GpuSceneModel {
   undrawable: string[];
 }
 
-const LABEL: Record<string, string> = { model: "모델", list: "리스트", text: "텍스트" };
+const LABEL: Record<string, string> = { model: "Model", list: "List", text: "Text" };
 
 /** 모습 열쇠 — 정렬된 JSON 을 53비트 해시(cyrb53)+길이로 줄인다. 아틀라스가 조작 중 매 프레임 열쇠를 견주는데, 긴 글 카드는 JSON 이 수천 자라
  *  글자 그대로 견주면 그것만으로 프레임을 먹는다. 같은 값이면 같은 열쇠(충돌 확률은 2^-53 수준 — 생기면 그 카드만 옛 그림). */
@@ -347,6 +347,15 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       q.y = card.y - 8 - q.h;
       q.owner = owner;
       textQuads.push(q);
+    }
+    if (sel && card.kind === "generation") {
+      const logo = input.build.logo;
+      requests.push({ id: "label:" + card.id, key: appearanceKey(["new-icon", pc, logo]), w: 38, h: 26, sources: [logo],
+        draw: (g, image) => {
+          g.fillStyle = mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]); g.beginPath(); g.roundRect(0, 0, 38, 26, 8); g.fill();
+          const source = image(logo); if (source) g.drawImage(source, 11, 5, 16, 16);
+        } });
+      quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 38, h: 26, owner });
     }
     if (card.kind === "generation") {
       const n = input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)

@@ -10,7 +10,7 @@ import { snapSceneGrid } from "./sceneInteractions";
 import {
   sceneGroupClickSelection,
   sceneGroupDragTargetIds,
-  lockedSceneCardIds,
+  immovableSceneCardIds,
 } from "./sceneGroupSelection";
 import type { SceneCard, SceneGroup } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
@@ -49,7 +49,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       current.setSelectedGroupIds(previous => sceneGroupClickSelection(previous, groupId, additive));
       return false;
     }
-    const locked = lockedSceneCardIds(current.groupsRef.current);
+    const locked = immovableSceneCardIds(current.cardsRef.current, current.groupsRef.current);
     const targetGroupIds = sceneGroupDragTargetIds(
       current.selectedGroupIdsRef.current,
       groupId,

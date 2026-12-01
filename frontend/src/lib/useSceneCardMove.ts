@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { lockedSceneCardIds } from "./sceneGroupSelection";
+import { immovableSceneCardIds } from "./sceneGroupSelection";
 import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
 import type { CanvasGestures, CanvasMoveHandle } from "../features/canvas/api";
 import { snapSceneGrid, updateSceneEjectedCards } from "./sceneInteractions";
@@ -165,7 +165,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       current.cardsRef.current.map((card) => [card.id, card] as const),
     );
     const clickedCard = cardsById.get(cardId);
-    const locked = lockedSceneCardIds(current.groupsRef.current);
+    const locked = immovableSceneCardIds(current.cardsRef.current, current.groupsRef.current);
     if (!clickedCard || locked.has(cardId)) return;
     if (clickedCard.kind === "generation" || clickedCard.kind === "comfy") {
       ackDone(variantIds(clickedCard));

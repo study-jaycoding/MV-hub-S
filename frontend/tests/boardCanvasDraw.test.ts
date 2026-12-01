@@ -244,6 +244,15 @@ describe("생성", () => {
     expect(r.texts()).toEqual(["1장", "바다"]);
   });
 
+  it("F: GPU 제목도 글꼴·굵기·기울임·정렬과 두 줄의 밑줄·취소선을 그린다", () => {
+    const item = buildBoardItem({ id: "h", kind: "head", x: 0, y: 0, text: "제목\n두줄", fontSize: 40, fontFamily: "mono", bold: false, italic: true, align: "right", underline: true, strike: true } as SceneCard, box("h"), ctx())!;
+    const r = recorder(); drawBoardItem(r.g, item, () => null);
+    expect((r.g as CanvasRenderingContext2D).font).toBe('italic 500 40px Consolas, "D2Coding", monospace');
+    expect((r.g as CanvasRenderingContext2D).textAlign).toBe("right");
+    expect(r.calls.filter(call => call[0] === "fillText").map(call => call[2])).toEqual([254, 254]);
+    expect(r.count("fillRect")).toBe(4);
+  });
+
   it("실패는 상태 글(실패 숨김이면 흐리게), 생성 중·빈 카드는 로고 주소를 쓴다", () => {
     const fail = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: gen("x", { status: "failed" }) } as never, hideFailed: true }))!;
     const r = recorder();

@@ -538,9 +538,9 @@ const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => a
 it("선택과 '혼자 선택' — 머리글의 조절 단추, 생성 카드의 Generate 막대, 완료 결과의 선택 표시가 선택을 따라온다", async () => {
   await mountBoard({ onGenerateCard: vi.fn() as never });
   await click(boardCard("h1"));
-  expect(inCard("h1", ".scene-headnode-ctrls")).not.toBeNull();
+  expect(host.querySelector(".scene-head-toolbar")).not.toBeNull();
   await click(boardCard("g3")); // 생성 카드 하나만 골랐다
-  expect(inCard("h1", ".scene-headnode-ctrls")).toBeNull();
+  expect(host.querySelector(".scene-head-toolbar")).toBeNull();
   expect(inCard("g3", ".scene-cardgen-bar")).not.toBeNull();
   await click(boardCard("g1"), { ctrlKey: true }); // 둘이 됐다 — Generate 막대는 혼자 골랐을 때만
   expect(inCard("g3", ".scene-cardgen-bar")).toBeNull();

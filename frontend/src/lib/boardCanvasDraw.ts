@@ -1,3 +1,4 @@
+import { headTextStyle, type HeadStyle } from "./sceneHead";
 // 카드 몸통을 Canvas2D 로 그리는 순수 계산·그리기 — GPU 판(features/canvas/gpu)이 카드 그림(텍스처)을 굽는 데 쓴다
 //  (docs/status/캔버스_GPU판설계_2026-11-11.md, 처음엔 25% 그림판 실험 docs/status/캔버스_보드그림판_2026-11-10.md).
 //  buildBoardItem = 카드 하나를 '그릴 것'으로 바꾼다(기존 표시 계산을 그대로 부르고, 바깥 상태는 ctx 로만 받는다). null = 지원하지 않는 종류.
@@ -34,7 +35,7 @@ export type BoardItem = Box & (
       sub?: string; note?: string; // recovery(확인 쪽지)만 — 원인 또는 '자동 재실행 안 함' · 조사 결론 한 줄
       dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
-  | { kind: "head"; text: string; color: string; fontSize: number }
+  | ({ kind: "head"; text: string; color: string; fontSize: number } & HeadStyle)
   | { kind: "set"; project: string | null; steps: string[]; tags: string[] }
 );
 
@@ -124,7 +125,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     return { ...box, kind: "reference", single: refs.length <= 1, fill: ctx.fill, tiles };
   }
   if (card.kind === "text") return { ...box, kind: "text", ...textView(card, ctx) };
-  if (card.kind === "head") return { ...box, kind: "head", text: card.text || "제목", color: card.color || "#e8c341", fontSize: card.fontSize ?? 32 };
+  if (card.kind === "head") return { ...box, kind: "head", text: card.text || "제목", color: card.color || "#e8c341", fontSize: card.fontSize ?? 32, fontFamily: card.fontFamily, align: card.align, bold: card.bold, italic: card.italic, underline: card.underline, strike: card.strike };
   if (card.kind === "set") {
     // SetCard 와 같은 값 — 프로젝트 칩 + 폴더 단계 칩, 태그는 생성 카드로 실제 넘어가는 그대로(lib/sceneSet)
     const folder = card.setCfg?.folder;
@@ -818,10 +819,19 @@ function drawHead(g: Ctx2D, item: Extract<BoardItem, { kind: "head" }>): void {
   g.shadowColor = "rgba(0,0,0,0.5)";
   g.shadowBlur = 10;
   g.shadowOffsetY = 2;
-  const lh = item.fontSize * 1.2;
+  const style = headTextStyle(item), lh = item.fontSize * 1.2;
+  g.font = `${style.fontStyle} ${style.fontWeight} ${item.fontSize}px ${style.fontFamily}`;
+  g.fillStyle = style.color; g.textAlign = style.textAlign; g.textBaseline = "alphabetic";
+  const x = style.textAlign === "center" ? item.x + item.w / 2 : style.textAlign === "right" ? item.x + item.w - 6 : item.x + 6;
   item.text.split("\n").forEach((line, i) => {
-    // 줄 상자(1.2em) 안의 글자 기준선 ≈ 위에서 0.1em(반 여백) + 0.9em(올림)
-    text(g, line, item.x + 6, item.y + 2 + i * lh + item.fontSize * 1.0, item.fontSize, item.color, 900);
+    const y = item.y + 2 + i * lh + item.fontSize;
+    g.fillText(line, x, y);
+    if (item.underline || item.strike) {
+      const width = g.measureText(line).width;
+      const left = style.textAlign === "center" ? x - width / 2 : style.textAlign === "right" ? x - width : x;
+      if (item.underline) g.fillRect(left, y + item.fontSize * .08, width, Math.max(1, item.fontSize / 16));
+      if (item.strike) g.fillRect(left, y - item.fontSize * .3, width, Math.max(1, item.fontSize / 16));
+    }
   });
   g.restore();
 }

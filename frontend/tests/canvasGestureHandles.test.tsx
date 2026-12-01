@@ -54,6 +54,15 @@ it("다른 그룹 크기를 늘려도 겹친 잠긴 멤버를 가져가지 않�
   expect(groupsRef.current.map(group => group.cardIds)).toEqual([["a"], ["b"]]);
 });
 
+it("F: 잠긴 제목은 다른 카드·그룹과 함께 이동하거나 크기를 바꿀 수 없다", () => {
+  cardsRef.current = [{ ...card("a", 0), kind: "head", locked: true }, card("b", 200)];
+  groupsRef.current = [{ id: "g", name: "그룹", cardIds: ["a", "b"], rect }];
+  const move = gestures.beginGroupMove(["a", "b"], ["g"]);
+  move.preview({ positions: { a: { x: 100, y: 100 }, b: { x: 300, y: 100 } } }); move.finish();
+  expect(cardsRef.current.map(card => card.x)).toEqual([0, 300]);
+  expect(gestures.beginCardResize("a").preview({ w: 99, h: 99 })).toBe(false);
+});
+
 it("끌기 도중 받은 잠금은 rebase·다음 걸음·그룹 편입에도 즉시 적용한다", () => {
   groupsRef.current = [{ id: "g", name: "그룹", cardIds: ["a"], rect }];
   const move = gestures.beginCardMove(["a"], ["g"]);

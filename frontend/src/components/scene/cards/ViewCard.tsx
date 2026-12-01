@@ -14,7 +14,6 @@ export function ViewCard({
   playView,
   setViewTextModal,
   onResizeDown,
-  t,
 }: {
   card: SceneCard;
   cardsById: Map<string, SceneCard>;
@@ -23,7 +22,6 @@ export function ViewCard({
   playView: (viewId: string) => void;
   setViewTextModal: (texts: string[]) => void;
   onResizeDown: (e: React.MouseEvent, cardId: string) => void;
-  t: (s: string) => string;
 }) {
   // 뷰어 끝점 — 생성물(직접+generation-list)은 미리보기로 재생, 텍스트(text·text-list)는 표시.
   //  clips 는 buildViewClips 가 비활성(회색) 결과를 제외한 목록 → hasMedia 도 이 기준으로 판정.
@@ -33,7 +31,7 @@ export function ViewCard({
   const hasText = texts.length > 0;
   return (
     <>
-      <div className="scene-card-hd view scene-card-hd-float">{t("미리보기")}</div>
+      <div className="scene-card-hd view scene-card-hd-float">View</div>
       <div className="scene-card-inner scene-viewnode">
         <div className="scene-viewnode-body">
           {hasMedia ? (

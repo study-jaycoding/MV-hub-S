@@ -20,11 +20,12 @@ const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url)
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: m[1].split(",").map((s) => s.trim()), body: m[2] }));
 const decl = (sel: string) => rules.filter((r) => r.sels.includes(sel)).map((r) => r.body).join(";");
 
-it("노드 안 알약은 모서리 8px 칩(Comfy 단추·값 칸도) · 렌더 개수·INPUT/OUTPUT 이름은 높이 20", () => {
-  for (const sel of [".scene-multi-badge", ".scene-listrow-badge", ".scene-portnode-val", ".scene-setnode-pill", ".scene-setnode-tag", ".scene-viewseq-badge", ".scene-comfynode-act", '.scene-comfynode-param input[type="number"]']) {
+it("노드 안 알약·Comfy 값 칸은 모서리 8px 칩, 위 막대 단추는 10px · 렌더 개수·INPUT/OUTPUT 이름은 높이 20", () => {
+  for (const sel of [".scene-multi-badge", ".scene-listrow-badge", ".scene-portnode-val", ".scene-setnode-pill", ".scene-setnode-tag", ".scene-viewseq-badge", '.scene-comfynode-param input[type="number"]']) {
     expect(decl(sel), sel).toMatch(/border-radius: 8px/);
     expect(decl(sel), sel).not.toMatch(/border-radius: (5|999)px/);
   }
+  expect(decl(".scene-object-toolbar .scene-comfynode-act")).toMatch(/border-radius: 10px/);
   // 그대로 두는 것(Jay) — 텍스트 복사 단추·텍스트 노드 @ 번호 칩은 5px
   for (const sel of [".scene-copy-btn", ".scene-inlinetok"]) expect(decl(sel), sel).toMatch(/border-radius: 5px/);
   for (const sel of [".scene-listrow-badge", ".scene-portnode-val"]) expect(decl(sel), sel).toMatch(/height: 20px/);
@@ -94,7 +95,7 @@ it("레퍼런스 이름표는 카드 위에 뜨는 이름표(이미지·영상·
   });
   const card = (id: string) => host.querySelector<HTMLElement>(`.scene-card[data-id="${id}"]`)!;
   const tag = (id: string) => card(id).querySelector(":scope > .scene-card-hd.scene-card-hd-float")?.textContent;
-  expect(["ri", "rv", "ra", "rm"].map(tag)).toEqual(["이미지", "영상", "오디오", "영상 2"]);
+  expect(["ri", "rv", "ra", "rm"].map(tag)).toEqual(["Image", "Video", "Audio", "Video 2"]);
   expect(card("ri").querySelector(".scene-card-inner .scene-card-hd")).toBeNull(); // 그림 위에는 없다
   expect(card("c").querySelector(".scene-comfynode-status")).toBeNull(); // 완료 = 결과만, 상태 글 없음(Jay 11-27 '완료되어도 밑에 글씨 나오지 않고')
   expect(card("c").textContent).not.toContain("●");
