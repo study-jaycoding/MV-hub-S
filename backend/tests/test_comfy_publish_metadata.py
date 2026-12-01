@@ -91,6 +91,20 @@ def test_non_descriptor_metadata_keeps_exact_match_redaction():
     assert public(safe)[0] == safe
 
 
+@pytest.mark.parametrize("choices", [1, True, {"value": "C:/private/x"}, "C:/private/x", 2.5])
+def test_non_list_description_choices_drop_the_row_instead_of_crashing(choices):
+    # Deploy review 01a22cb7: one corrupt/forged description row must not break public reads or bundle receives.
+    source = {"comfy_workflow": {"7": {"class_type": "Node", "inputs": {"count": 3}}},
+              "params": [{"key": "7|count", "choices": choices, "type": "number", "label": "count"},
+                         {"key": "7|steps", "choices": [10, 20], "type": "number", "label": "steps"}]}
+    before = copy.deepcopy(source)
+    safe, _ = public(source)
+    assert [row["key"] for row in safe["params"]] == ["7|steps"]
+    assert "private" not in json.dumps(safe)
+    assert public(safe)[0] == safe
+    assert source == before
+
+
 def test_l6_generic_metadata_partial_names_and_empty_exact_names():
     source = {"comfy_workflow": {"7": {"class_type": "Node", "inputs": {}}},
               "tokenizer": "clip", "api_key": None, "token": "", "password": False}

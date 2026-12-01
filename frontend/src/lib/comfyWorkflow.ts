@@ -323,6 +323,8 @@ export function publicComfyConfig(cfg: SceneComfyCfg, trustedMetadata?: ComfyMet
     if (copy.params) copy.params = copy.params.filter(param => {
       const field = splitKey(param.key)[1];
       if (mediaKeys.has(param.key) || slots.has(`${param.key}|input`) || secret(field)) return false;
+      // 목록이 아닌 choices(숫자·불리언·객체 등 손상·위조)는 그 설명 행을 공개 사본에서 뺀다 — 백엔드와 같은 규칙
+      if (param.choices != null && !Array.isArray(param.choices)) return false;
       if ((param.choices ?? []).some(value => sensitive(field, value, param.key))) return false;
       let nestedRedaction = false;
       scrub(param.choices, item => item, () => { nestedRedaction = true; }, pathName(field));
