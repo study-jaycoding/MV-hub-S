@@ -125,7 +125,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     return { ...box, kind: "reference", single: refs.length <= 1, fill: ctx.fill, tiles };
   }
   if (card.kind === "text") return { ...box, kind: "text", ...textView(card, ctx) };
-  if (card.kind === "head") return { ...box, kind: "head", text: card.text || "제목", color: card.color || "#e8c341", fontSize: card.fontSize ?? 32, fontFamily: card.fontFamily, align: card.align, bold: card.bold, italic: card.italic, underline: card.underline, strike: card.strike };
+  if (card.kind === "head") return { ...box, kind: "head", text: card.text || "제목", color: card.color || "#e8c341", bg: card.bg, fontSize: card.fontSize ?? 32, fontFamily: card.fontFamily, align: card.align, bold: card.bold, italic: card.italic, underline: card.underline, strike: card.strike };
   if (card.kind === "set") {
     // SetCard 와 같은 값 — 프로젝트 칩 + 폴더 단계 칩, 태그는 생성 카드로 실제 넘어가는 그대로(lib/sceneSet)
     const folder = card.setCfg?.folder;
@@ -813,20 +813,25 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
   g.restore();
 }
 
-/** 제목(head) — 틀·바탕 없는 굵은 글씨(.scene-headnode-text: 2px 6px 여백·900·줄높이 1.2·줄바꿈 보존·그림자) */
+/** 제목(head) — 굵은 글씨(.scene-headnode-text: 2px 6px 여백·900·줄높이 1.2·줄바꿈 보존·그림자). 배경이 있으면 상자에 둥근 판 + 0.45em 0.7em 여백·그림자 없음(headTextStyle 과 같은 값) */
 function drawHead(g: Ctx2D, item: Extract<BoardItem, { kind: "head" }>): void {
   g.save();
-  g.shadowColor = "rgba(0,0,0,0.5)";
-  g.shadowBlur = 10;
-  g.shadowOffsetY = 2;
   const style = headTextStyle(item), lh = item.fontSize * 1.2;
+  const padX = style.background ? item.fontSize * 0.7 : 6, padY = style.background ? item.fontSize * 0.45 : 2;
+  if (style.background) {
+    roundRect(g, item.x, item.y, item.w, item.h, 8); g.fillStyle = style.background; g.fill();
+  } else {
+    g.shadowColor = "rgba(0,0,0,0.5)";
+    g.shadowBlur = 10;
+    g.shadowOffsetY = 2;
+  }
   // shortcut: 캔버스 2D 엔 양쪽 정렬이 없어 justify 는 왼쪽으로 그린다(GPU 보기 = 개발 표식) — 보기 모드를 팀에 켤 때 단어 간격 나누기로 바꿀 것
   const textAlign = style.textAlign === "justify" ? "left" : style.textAlign;
   g.font = `${style.fontStyle} ${style.fontWeight} ${item.fontSize}px ${style.fontFamily}`;
   g.fillStyle = style.color; g.textAlign = textAlign; g.textBaseline = "alphabetic";
-  const x = textAlign === "center" ? item.x + item.w / 2 : textAlign === "right" ? item.x + item.w - 6 : item.x + 6;
+  const x = textAlign === "center" ? item.x + item.w / 2 : textAlign === "right" ? item.x + item.w - padX : item.x + padX;
   item.text.split("\n").forEach((line, i) => {
-    const y = item.y + 2 + i * lh + item.fontSize;
+    const y = item.y + padY + i * lh + item.fontSize;
     g.fillText(line, x, y);
     if (item.underline || item.strike) {
       const width = g.measureText(line).width;

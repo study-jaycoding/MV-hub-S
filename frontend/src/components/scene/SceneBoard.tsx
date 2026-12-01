@@ -1307,7 +1307,7 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  const measureSig = (c: SceneCard) => (c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1357,8 +1357,8 @@ export function SceneBoard({
         c.kind +
         ":" +
         (c.refs?.length || 0) +
-        // head 는 글씨 내용·크기가 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
-        (c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) : ""),
+        // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
+        (c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
     )
     .join("|");
   useLayoutEffect(() => {

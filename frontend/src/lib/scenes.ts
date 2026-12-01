@@ -150,6 +150,7 @@ export interface SceneCard {
   modelCfg?: SceneModelCfg; // model 노드: 고른 모델 설정 스냅샷.
   channel?: string; // input 노드: 참조할 output 카드 id(이름 아님 — 이름은 바뀌므로 id 로 고정).
   color?: string; // head 노드: 글씨 색(HEX).
+  bg?: string; // head 노드: 배경 색(#rrggbb, 판에는 24%). 없으면 배경 없음.
   fontSize?: number; // head 노드: 글씨 크기(px). 박스는 글씨에 맞춰 자동 크기.
   fontFamily?: "sans" | "serif" | "mono" | "hand";
   align?: "left" | "center" | "right" | "justify";
@@ -1068,6 +1069,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     modelCfg: isPlain,
     channel: isSafeId,
     color: isStr,
+    bg: isStr,
     fontSize: isFiniteNum,
     fontFamily: oneOf("sans", "serif", "mono", "hand"),
     align: oneOf("left", "center", "right", "justify"),

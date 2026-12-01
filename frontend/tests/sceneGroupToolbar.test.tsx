@@ -53,12 +53,12 @@ it("화면 맞춤 보간 동안 실제 transform을 따라가고 해제하면 �
   act(() => root.render(null)); expect(off).toHaveBeenCalledTimes(1); expect(disconnected).toHaveBeenCalledTimes(1);
 });
 
-it("D·F: 같은 막대가 Comfy 위 줄 높이만 배율로 빼고 제목은 카드 바로 위에 뜬다", () => {
+it("D·F: 같은 막대가 Comfy 위 줄 높이만 배율로 빼고 제목은 카드 위 화면 24px 더 띄워 뜬다(Jay 12-01)", () => {
   for (const target of ["comfy", "head"] as const) {
     const headerHeight = target === "comfy" ? 38 : 0;
     camera = { x: 20, y: 30, z: 2.5 };
     act(() => root.render(<SceneObjectToolbar target={target} headerHeight={headerHeight} box={{ x: 100, y: 200, w: 300, h: 100 }} boardRef={{ current: board }} canvasRef={{ current: canvas }} cameraSource={source}><button>동작</button></SceneObjectToolbar>));
-    expect(host.querySelector<HTMLElement>(`.scene-${target}-toolbar`)!.style.transform).toBe(`translate(645px, ${30 + (200 - headerHeight) * 2.5 - 46}px) translateX(-50%)`);
+    expect(host.querySelector<HTMLElement>(`.scene-${target}-toolbar`)!.style.transform).toBe(`translate(645px, ${30 + (200 - headerHeight) * 2.5 - (target === "head" ? 70 : 46)}px) translateX(-50%)`);
   }
 });
 

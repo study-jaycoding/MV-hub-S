@@ -34,7 +34,8 @@ export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, tar
         if (values?.length === 6 && values.every(Number.isFinite)) [z, , , , x, y] = values;
       }
       const at = boxRef.current;
-      const transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - screenHeaderRef.current - 46)}px) translateX(-50%)`;
+      // 제목(head) 막대는 화면 24px 더 띄운다 — 붙어 보였다(Jay 12-01, 힉스필드 간격)
+      const transform = `translate(${x + (at.x + at.w / 2) * z}px, ${Math.max(8, y + (at.y - headerRef.current) * z - screenHeaderRef.current - (target === "head" ? 70 : 46))}px) translateX(-50%)`;
       if (el.style.transform !== transform) el.style.transform = transform;
     };
     const tick = () => {
@@ -54,7 +55,7 @@ export function SceneObjectToolbar({ box, boardRef, canvasRef, cameraSource, tar
     placeRef.current = place;
     place();
     return () => { off(); observer.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
-  }, [boardRef, canvasRef, cameraSource]);
+  }, [boardRef, canvasRef, cameraSource, target]);
   useLayoutEffect(() => { placeRef.current(); });
   return <div ref={toolbarRef} className={`scene-object-toolbar scene-${target}-toolbar`} role="toolbar" aria-label={target === "group" ? "그룹 도구" : target === "head" ? "제목 도구" : "Comfy 도구"}
     onMouseDown={event => {

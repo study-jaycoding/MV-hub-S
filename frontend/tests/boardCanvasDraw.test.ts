@@ -253,6 +253,18 @@ describe("생성", () => {
     expect(r.count("fillRect")).toBe(4);
   });
 
+  it("F: GPU 제목 배경 = 상자에 24% 둥근 판 + 0.45em·0.7em 여백(편집·읽기 headTextStyle 과 같은 값), 없으면 판 없음(Jay 12-01)", () => {
+    const item = buildBoardItem({ id: "h", kind: "head", x: 0, y: 0, text: "제목", fontSize: 40, bg: "#ff0000" } as SceneCard, box("h"), ctx())!;
+    expect(item).toMatchObject({ bg: "#ff0000" });
+    const r = recorder(); drawBoardItem(r.g, item, () => null);
+    expect(r.count("fill")).toBe(1);
+    expect(r.calls.filter(call => call[0] === "fillText").map(call => [call[2], call[3]])).toEqual([[28, 58]]); // 40×0.7, 40×0.45 + 40
+    const plain = buildBoardItem({ id: "h", kind: "head", x: 0, y: 0, text: "제목", fontSize: 40, bg: "red" } as SceneCard, box("h"), ctx())!;
+    const p = recorder(); drawBoardItem(p.g, plain, () => null);
+    expect(p.count("fill")).toBe(0); // #rrggbb 가 아니면 배경 없음
+    expect(p.calls.filter(call => call[0] === "fillText").map(call => [call[2], call[3]])).toEqual([[6, 42]]);
+  });
+
   it("실패는 상태 글(실패 숨김이면 흐리게), 생성 중·빈 카드는 로고 주소를 쓴다", () => {
     const fail = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: gen("x", { status: "failed" }) } as never, hideFailed: true }))!;
     const r = recorder();

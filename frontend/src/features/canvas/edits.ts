@@ -116,9 +116,14 @@ export function applyCanvasEdit(
         if (!Number.isFinite(style.fontSize)) return null;
         style.fontSize = Math.max(12, Math.min(200, Math.round(style.fontSize)));
       }
-      const defaults: HeadStyle = { fontFamily: "sans", align: "left", bold: true, italic: false, underline: false, strike: false, locked: false, fontSize: 32, color: "#e8c341" };
+      if (style.bg !== undefined && !/^#[0-9a-f]{6}$/i.test(style.bg)) return null;
+      const defaults: HeadStyle = { fontFamily: "sans", align: "left", bold: true, italic: false, underline: false, strike: false, locked: false, fontSize: 32, color: "#e8c341", bg: undefined };
       if (!(Object.keys(style) as Array<keyof HeadStyle>).some(key => style[key] !== (card[key] ?? defaults[key]))) return null;
-      patchCard(card.id, card => ({ ...card, ...style }));
+      patchCard(card.id, card => {
+        const next = { ...card, ...style };
+        if ("bg" in style && !style.bg) delete next.bg; // 배경 없음 = 칸을 지운다(빈 값으로 남기지 않음)
+        return next;
+      });
       break;
     }
     case "setCardBatch":
