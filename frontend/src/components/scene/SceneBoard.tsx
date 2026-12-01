@@ -2559,8 +2559,15 @@ export function SceneBoard({
     setRailTool(tool === "memo" && railTool === "memo" ? "select" : tool);
     scrollRef.current?.focus({ preventScroll: true });
   };
-  const undoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) undo(); };
-  const redoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) redo(); };
+  const finishMemoEditing = () => {
+    if (cardsRef.current.find(card => card.id === editTextIdRef.current)?.kind !== "memo") return;
+    // 막대는 초점을 유지하므로 기록을 바꾸기 전에 메모의 글쓰기를 끝낸다.
+    scrollRef.current?.querySelector<HTMLTextAreaElement>(".scene-memonode-edit")?.blur();
+    editTextIdRef.current = null;
+    setEditTextId(null);
+  };
+  const undoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishMemoEditing(); undo(); } };
+  const redoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishMemoEditing(); redo(); } };
 
   // 'c' 자동 연결 — 규칙은 lib/sceneAutoConnect(순수)에. 텍스트→생성·레퍼런스/리스트→텍스트는 위치와 무관하게 고정.
   const autoConnectSelection = (): boolean => {

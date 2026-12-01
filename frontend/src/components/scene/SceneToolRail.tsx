@@ -1,5 +1,5 @@
 import { CanvasToolIcon } from "../common/ViewIcons";
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { MEMO_COLORS } from "../../lib/sceneMemo";
 
@@ -17,7 +17,22 @@ type Props = {
 
 export function SceneToolRail({ tool, memoColor, onMemoColor, onTool, onUndo, onRedo, onAdd, onSoon }: Props) {
   const railRef = useRef<HTMLDivElement>(null), memoRef = useRef<HTMLButtonElement>(null);
-  const board = railRef.current?.parentElement, buttonBox = memoRef.current?.getBoundingClientRect(), boardBox = board?.getBoundingClientRect();
+  const paletteRef = useRef<HTMLDivElement>(null);
+  const board = railRef.current?.parentElement;
+  useLayoutEffect(() => {
+    const palette = paletteRef.current, button = memoRef.current;
+    if (tool !== "memo" || !board || !palette || !button) return;
+    const place = () => {
+      const buttonBox = button.getBoundingClientRect(), boardBox = board.getBoundingClientRect();
+      const left = `${buttonBox.right - boardBox.left + 8}px`, top = `${buttonBox.top - boardBox.top}px`;
+      if (palette.style.left !== left) palette.style.left = left;
+      if (palette.style.top !== top) palette.style.top = top;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(board);
+    return () => observer.disconnect();
+  }, [tool, board]);
   return <><div ref={railRef} className="scene-tool-rail" role="toolbar" aria-label="캔버스 도구"
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
@@ -34,8 +49,7 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, onTool, onUndo, on
     <button title="다시 (Ctrl+Shift+Z)" aria-label="다시 (Ctrl+Shift+Z)" onClick={onRedo}><CanvasToolIcon kind="redo" /></button>
     <span className="scene-tool-rail-sep" />
     <button title="노드 추가 (Tab)" aria-label="노드 추가 (Tab)" onClick={event => onAdd(event.currentTarget.getBoundingClientRect())}><CanvasToolIcon kind="add" /></button>
-  </div>{tool === "memo" && board && buttonBox && boardBox && createPortal(<div className="scene-palette scene-memo-palette" role="group" aria-label="다음 메모 색"
-    style={{ left: buttonBox.right - boardBox.left + 8, top: buttonBox.top - boardBox.top }}
+  </div>{tool === "memo" && board && createPortal(<div ref={paletteRef} className="scene-palette scene-memo-palette" role="group" aria-label="다음 메모 색"
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => event.stopPropagation()}>
     <div className="scene-palette-row">{MEMO_COLORS.map(color => <button key={color} className="scene-palette-dot" title={color} aria-label={`메모 색 ${color}`} aria-pressed={memoColor === color} style={{ background: color }} onClick={() => onMemoColor(color)} />)}</div>
   </div>, board)}</>;

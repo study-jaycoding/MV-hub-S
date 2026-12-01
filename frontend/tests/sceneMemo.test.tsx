@@ -94,6 +94,49 @@ it("첫 글은 400ms·2초 저장과 부모 반영 뒤에도 만들기와 Undo �
   await click(button("되돌리기 (Ctrl+Z)")); expect(latest()[0]).toMatchObject({ text: "마지막 글", bold: false });
 });
 
+it("첫 메모를 쓰던 중 두 번째 메모를 놓으면 각각의 첫 글이 별도 Undo 묶음이다", async () => {
+  await show(); await create(); await type("첫 메모"); const firstId = latest()[0].id;
+  await create(); expect(latest()).toHaveLength(2); expect(latest()[0]).toMatchObject({ id: firstId, text: "첫 메모" });
+  await type("둘째 메모"); await act(async () => q(".scene-memonode-edit").blur());
+  const secondId = latest()[1].id;
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toHaveLength(1); expect(latest()[0]).toMatchObject({ id: firstId, text: "첫 메모" });
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toEqual([]);
+  await click(button("다시 (Ctrl+Shift+Z)")); expect(latest()).toHaveLength(1); expect(latest()[0].text).toBe("첫 메모");
+  await click(button("다시 (Ctrl+Shift+Z)")); expect(latest()[1]).toMatchObject({ id: secondId, text: "둘째 메모" });
+});
+
+it("막대 되돌리기는 메모 글쓰기를 끝내고 다시 실행해도 입력칸을 열지 않는다", async () => {
+  await show({ ...base(), cards: [normalizeMemoCard({ id: "m", kind: "memo", x: 100, y: 100, text: "처음 글" })] });
+  await mouse(q(".scene-memonode"), "dblclick"); await type("바꾼 글");
+  const area = q(".scene-memonode-edit"); expect(document.activeElement).toBe(area);
+  await click(button("되돌리기 (Ctrl+Z)"));
+  expect(latest()[0].text).toBe("처음 글"); expect(host.querySelector(".scene-memonode-edit")).toBeNull(); expect(document.activeElement).not.toBe(area);
+  await click(button("다시 (Ctrl+Shift+Z)"));
+  expect(latest()[0].text).toBe("바꾼 글"); expect(host.querySelector(".scene-memonode-edit")).toBeNull();
+});
+
+it("입력칸 Ctrl+Z는 브라우저에 맡기고 캔버스 Ctrl+Z·Shift+Z는 글쓰기를 되살리지 않는다", async () => {
+  await show({ ...base(), cards: [normalizeMemoCard({ id: "m", kind: "memo", x: 100, y: 100, text: "처음 글" })] });
+  await mouse(q(".scene-memonode"), "dblclick"); await type("바꾼 글");
+  const event = new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
+  await act(async () => { q(".scene-memonode-edit").dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(false); expect(saved).not.toHaveBeenCalled();
+  await act(async () => q(".scene-memonode-edit").blur());
+  await key("z", { ctrlKey: true }); expect(latest()[0].text).toBe("처음 글");
+  await key("z", { ctrlKey: true, shiftKey: true }); expect(latest()[0].text).toBe("바꾼 글"); expect(host.querySelector(".scene-memonode-edit")).toBeNull();
+});
+
+it("만들며 쓰던 메모를 막대 Undo·Redo로 되살려도 글쓰기는 끝나 있다", async () => {
+  await show(); await create(); await type("새 메모");
+  await click(button("되돌리기 (Ctrl+Z)")); expect(latest()).toEqual([]);
+  await click(button("다시 (Ctrl+Shift+Z)")); expect(latest()[0].text).toBe("새 메모"); expect(host.querySelector(".scene-memonode-edit")).toBeNull();
+});
+
+it("쓰는 중 막대 다시 실행을 눌러도 먼저 글을 확정하고 글쓰기를 끝낸다", async () => {
+  await show(); await create(); await type("확정할 글");
+  await click(button("다시 (Ctrl+Shift+Z)")); expect(latest()[0].text).toBe("확정할 글"); expect(host.querySelector(".scene-memonode-edit")).toBeNull();
+});
+
 it("글·색·쓴 사람·잠금, 잠긴 메모는 직접 선택만 하고 전체 선택·끌기·삭제·편집에서 빠진다", async () => {
   await show(); await create(); await type("내용");
   expect(q(".scene-memo-toolbar").querySelector('[title="기울임"], [title="밑줄"], [title="취소선"]')).toBeNull();
@@ -211,6 +254,28 @@ it("저장 관문은 같은 기본값·이름 정리를 쓰고 v2, 공유 파일
   expect(Array.from(cleanMemoAuthor("😀".repeat(121))!)).toHaveLength(120);
   expect(cleanMemoAuthor({})).toBeUndefined(); expect(normalizeMemoCard({ ...card, author: undefined, hideAuthor: "yes" } as unknown as SceneCard)).toMatchObject({ author: undefined, hideAuthor: false });
   expect(memoMeasureSig(card)).toBe(memoMeasureSig({ ...card, x: 500, y: 400 }));
+});
+
+it.each(["가".repeat(119) + " 나", "  가\t나\u202e ", "😀".repeat(121)])("작성자 정리는 두 번 해도 한 번과 같다: %s", value => {
+  const cleaned = cleanMemoAuthor(value);
+  expect(cleanMemoAuthor(cleaned)).toBe(cleaned); expect(cleaned).toBe(cleaned?.trim());
+});
+
+it("작성자 120글자 경계에서 가족·피부색·국기 이모지 묶음을 자르지 않는다", () => {
+  for (const emoji of ["👨‍👩‍👧‍👦", "👍🏽", "🇰🇷"]) {
+    const expected = "가".repeat(119) + emoji;
+    expect(cleanMemoAuthor(expected + "나")).toBe(expected);
+    expect(cleanMemoAuthor(cleanMemoAuthor(expected + "나"))).toBe(expected);
+  }
+});
+
+it("글자 묶음 분할기가 없는 환경은 코드포인트로 자르고 두 번 정리해도 같다", async () => {
+  vi.resetModules();
+  vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+  const { cleanMemoAuthor: clean } = await import("../src/lib/sceneMemo");
+  expect(clean("😀".repeat(121))).toBe("😀".repeat(120));
+  const name = "가".repeat(119) + " 나";
+  expect(clean(name)).toBe("가".repeat(119)); expect(clean(clean(name))).toBe(clean(name));
 });
 
 it("메모 연결 거절·복사 작성자 보존·잠금 명령 방어·GPU 제외", () => {

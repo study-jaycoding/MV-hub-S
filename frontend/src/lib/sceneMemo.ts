@@ -6,10 +6,21 @@ export const MEMO_MIN_SIZE = { w: 88, h: 44 };
 export const MEMO_COLORS = ["#e2e8f0", "#86efac", "#fde68a", "#fca5a5", "#99f6e4", "#93c5fd", "#f9a8d4", "#9ca3af"];
 export type MemoStyle = Pick<SceneCard, "bg" | "color" | "fontSize" | "fontFamily" | "align" | "bold" | "hideAuthor" | "locked">;
 
+// TS lib에 없는 모양만 적어 이모지를 자르지 않고, 없는 환경은 코드포인트로 센다.
+type AuthorSegmenter = { segment(text: string): Iterable<{ segment: string }> };
+const Segmenter = typeof Intl !== "undefined" ? (Intl as unknown as { Segmenter?: new (locale: undefined, options: { granularity: "grapheme" }) => AuthorSegmenter }).Segmenter : undefined;
+const AUTHOR_SEGMENTS = Segmenter ? new Segmenter(undefined, { granularity: "grapheme" }) : null;
+
 export function cleanMemoAuthor(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const name = value.normalize("NFC").replace(/[\r\n\t\u2028\u2029]/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
-  return Array.from(name).slice(0, 120).join("") || undefined;
+  const letters = AUTHOR_SEGMENTS ? AUTHOR_SEGMENTS.segment(name) : name;
+  let author = "", count = 0;
+  for (const part of letters) {
+    if (count++ === 120) break;
+    author += typeof part === "string" ? part : part.segment;
+  }
+  return author.trim() || undefined;
 }
 const hex = (value: unknown): value is string => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 const finite = (value: unknown, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER) => typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, Math.round(value))) : fallback;

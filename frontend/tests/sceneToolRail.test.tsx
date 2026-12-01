@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { SceneToolRail, type SceneRailTool } from "../src/components/scene/SceneToolRail";
 import { CARD_W, CARD_H } from "../src/lib/sceneDerive";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
@@ -49,6 +50,28 @@ const click = async (target: HTMLElement) => { await mouse(target, "mousedown");
 const key = (key: string, extra: KeyboardEventInit = {}) => act(async () => q(".scene-board").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })));
 const flush = () => act(async () => frames.splice(0).forEach(callback => callback(0)));
 const latest = () => saved.mock.calls.at(-1)![0].cards as SceneCard[];
+
+it("메모 색 펼침만 열릴 때 재고 보드 크기 변경은 다시 그리지 않고 위치만 고친다", async () => {
+  const reads = vi.fn(); let top = 150, right = 144, resized = () => {};
+  const observe = vi.fn(), disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { resized = callback; } observe = observe; disconnect = disconnect; });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    reads(this);
+    return this.title === "메모 놓기"
+      ? { left: right - 32, top, right, bottom: top + 32, width: 32, height: 32 } as DOMRect
+      : { left: 100, top: 50, right: 1100, bottom: 750, width: 1000, height: 700 } as DOMRect;
+  });
+  const noop = () => {};
+  const draw = (tool: SceneRailTool, memoColor = "#e2e8f0") => act(async () => root.render(<SceneToolRail tool={tool} memoColor={memoColor} onTool={noop} onMemoColor={noop} onUndo={noop} onRedo={noop} onAdd={noop} onSoon={noop} />));
+  await draw("select"); await draw("head"); expect(reads).not.toHaveBeenCalled(); expect(observe).not.toHaveBeenCalled();
+  await draw("memo"); const palette = q(".scene-memo-palette");
+  expect(palette.style.left).toBe("52px"); expect(palette.style.top).toBe("100px"); expect(reads).toHaveBeenCalledTimes(2); expect(observe).toHaveBeenCalledWith(host);
+  reads.mockClear(); await draw("memo", "#fde68a"); expect(reads).not.toHaveBeenCalled();
+  rendered.mockClear(); top = 210; right = 164; await act(async () => resized());
+  expect(palette.style.left).toBe("72px"); expect(palette.style.top).toBe("160px"); expect(rendered).not.toHaveBeenCalled();
+  await draw("select"); reads.mockClear(); await act(async () => window.dispatchEvent(new Event("resize")));
+  expect(reads).not.toHaveBeenCalled(); expect(disconnect).toHaveBeenCalledOnce(); expect(host.querySelector(".scene-memo-palette")).toBeNull();
+});
 
 it("막대는 보드 직계·정해진 순서·17px 아이콘이며 선택만 켜지고 다음 단계 칸은 안내만 한다", async () => {
   await show(); const rail = q(".scene-tool-rail"); expect(rail.parentElement).toBe(q(".scene-board"));
