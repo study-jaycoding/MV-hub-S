@@ -87,4 +87,12 @@ it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   for (const token of ["height: 24px", "font-size: 13px", "padding: 0 9px", "border-radius: 7px", "transform-origin: 0 0"]) expect(rule(".scene-group-hd")).toContain(token);
   expect(rule(".scene-group-name-input")).toContain("font-size: 13px");
   expect(css).not.toMatch(/\.scene-group-count\s*\{/);
+  expect(rule(".scene-group")).toContain("z-index: 0; pointer-events: none");
+  expect(rule(".scene-group-edge")).toContain("z-index: 1; pointer-events: auto");
+  expect(rule(".scene-group-resize")).toContain("z-index: 2");
+  for (const side of ["top", "right", "bottom", "left"]) {
+    const edge = rule(`.scene-group-edge.edge-${side}`), dimension = side === "top" || side === "bottom" ? "height" : "width";
+    expect(edge).toContain(`${side}: calc(0px - var(--scene-group-edge-half, 12px))`);
+    expect(edge).toContain(`${dimension}: calc(2 * var(--scene-group-edge-half, 12px))`);
+  }
 });

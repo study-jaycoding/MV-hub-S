@@ -3,9 +3,10 @@ import type { SceneCamera } from "./sceneViewport";
 
 type CameraSource = { subscribe: (listener: (ms: number) => void) => () => void; getSnapshot: () => SceneCamera };
 
-/** 이름표만 역배율로 보정해 팬에는 쓰지 않고, 맞춤 전환 동안 실제 배율을 따른다. */
+/** 이름표와 테두리 적중 띠를 역배율로 보정해 팬에는 쓰지 않고, 맞춤 전환 동안 실제 배율을 따른다. */
 export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, cameraSource: CameraSource, enabled = true) {
   const labels = useRef(new Map<string, HTMLDivElement>());
+  const frames = useRef(new Map<string, HTMLDivElement>());
   const placeRef = useRef<(force?: boolean) => void>(() => {});
   useLayoutEffect(() => {
     if (!enabled) return;
@@ -23,6 +24,10 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
       for (const label of labels.current.values()) {
         if (label.style.transform !== transform) label.style.transform = transform;
       }
+      const edgeHalf = `${12 / z}px`;
+      for (const group of frames.current.values()) {
+        if (group.style.getPropertyValue("--scene-group-edge-half") !== edgeHalf) group.style.setProperty("--scene-group-edge-half", edgeHalf);
+      }
     };
     const tick = () => {
       frame = 0; place();
@@ -38,5 +43,5 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
     return () => { off(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
   }, [canvasRef, cameraSource, enabled]);
   useLayoutEffect(() => { placeRef.current(true); });
-  return labels;
+  return { labels, frames };
 }

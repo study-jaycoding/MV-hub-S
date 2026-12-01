@@ -169,6 +169,21 @@ it("잠긴 알약·테두리는 이동하지 않고 알약 더블클릭 이름 �
   await mouse(q(".scene-group-hd"), "dblclick"); expect(host.querySelector(".scene-group-name-input")).not.toBeNull();
 });
 
+it("테두리 안쪽 끝의 누름은 그룹을 고르고 카드 위 누름은 카드를 고른다", async () => {
+  const value = scene();
+  value.cards[0] = { id: "a", kind: "text", text: "테두리에 걸친 카드", x: 60, y: 85 };
+  await show(value);
+  const group = q(".scene-group"), edge = q(".scene-group-edge.edge-top");
+  expect(group.style.getPropertyValue("--scene-group-edge-half")).toBe("12px");
+  await mouse(edge, "mousedown", { clientX: 200, clientY: 91.9 }); await mouse(window, "mouseup", { clientX: 200, clientY: 91.9 });
+  expect(group.classList.contains("selected")).toBe(true); expect(selectedCards()).toEqual([]);
+  await mouse(q('.scene-card[data-id="a"]'), "mousedown", { clientX: 100, clientY: 90 }); await mouse(window, "mouseup", { clientX: 100, clientY: 90 });
+  expect(selectedCards()).toEqual(["a"]); expect(group.classList.contains("selected")).toBe(false);
+  await key("Escape");
+  await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 250 }); await mouse(window, "mouseup", { clientX: 300, clientY: 250 });
+  expect(group.classList.contains("selected")).toBe(false); expect(selectedCards()).toEqual([]);
+});
+
 it("여러 그룹을 고르면 첫 그룹 위 막대 하나로 접기·색·Fit·잠금·풀기·해제를 함께 적용한다", async () => {
   const value = scene();
   value.groups!.push({ id: "second", name: "둘째", cardIds: ["b"], rect: { ...rect, x: 450 } });

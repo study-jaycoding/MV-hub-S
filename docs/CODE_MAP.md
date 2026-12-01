@@ -16,7 +16,7 @@ updated: 2026-12-01
 
 기존 SceneGroupToolbar.tsx는 SceneObjectToolbar.tsx로 이름을 바꿔 세 대상이 함께 사용한다.
 
-`lib/useSceneGroupLabelScale.ts`는 그룹 이름표만 역배율로 보정한다. 팬에는 쓰지 않고 줌·화면 맞춤 전환에는 바뀐 transform만 쓰며, GPU 보기에서도 같은 DOM 이름표를 사용한다. 그룹 Fit은 `features/canvas/edits.ts`의 `fitGroups`로 수동 rect를 지워 기존 자동 틀로 돌아간다(잠긴 그룹·멤버 없는 그룹 제외, 카메라 유지).
+`lib/useSceneGroupLabelScale.ts`는 그룹 이름표와 테두리 적중 띠를 역배율로 보정한다. 팬에는 쓰지 않고 줌·화면 맞춤 전환에는 이름표 transform과 그룹 자신에 둔 띠 반폭(화면 12px) 중 바뀐 값만 쓴다. GPU 보기에서도 같은 DOM 이름표를 사용하며 그룹 선택·이동은 받지 않는다. 그룹 Fit은 `features/canvas/edits.ts`의 `fitGroups`로 수동 rect를 지워 기존 자동 틀로 돌아간다(잠긴 그룹·멤버 없는 그룹 제외, 카메라 유지).
 
 ComfyUI 파일 왕복: `lib/comfyImportExport.ts`는 숫자 원문을 지키는 부가정보 검사·파일 이름·공개 Export를 담당한다. `lib/sceneComfyInputs.ts`의 실행 값 수집과 `routers/comfy.py`의 `POST /api/comfy/export` 값 보정을 재사용하며, `SceneComfyModal.tsx`의 이름 창을 안쪽 보기와 카드 메뉴가 함께 쓴다.
 

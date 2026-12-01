@@ -1195,7 +1195,7 @@ export function SceneBoard({
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
   const gpuView = gpu.mode.phase === "gpu";
-  const groupLabelEls = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0);
+  const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0);
   const showObjectToolbar = !gpuFlag || gpu.editAllowed;
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)
@@ -3878,6 +3878,7 @@ export function SceneBoard({
           return (
             <Fragment key={g.id}>
             {!gpuView && <div
+              ref={element => { if (element) groupFrameEls.current.set(g.id, element); else groupFrameEls.current.delete(g.id); }}
               className={
                 "scene-group" +
                 (collapsed ? " collapsed" : "") +
