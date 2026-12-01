@@ -265,7 +265,8 @@ export function applyCanvasEdit(
     }
     case "deleteGroups": {
       const ids = new Set(command.groupIds);
-      const cardIds = groups.filter(group => ids.has(group.id)).flatMap(group => group.cardIds);
+      const protectedIds = new Set(groups.filter(group => group.locked && !ids.has(group.id)).flatMap(group => group.cardIds));
+      const cardIds = groups.filter(group => ids.has(group.id)).flatMap(group => group.cardIds).filter(id => !protectedIds.has(id));
       const removed = applyCanvasEdit(current, { type: "removeCards", cardIds }, generations);
       if (removed) ({ cards, edges, groups } = removed.snapshot);
       groups = groups.filter(group => !ids.has(group.id));

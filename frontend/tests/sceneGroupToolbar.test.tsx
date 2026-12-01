@@ -72,7 +72,7 @@ it("막대 누름은 전파·초점 이동을 막고 색 입력의 기본 동작
   expect(bubbled).not.toHaveBeenCalled(); document.body.removeEventListener("mousedown", bubbled);
 });
 
-it("디자인 토큰·막대 폭·입력층 순서의 CSS 계약을 유지한다", () => {
+it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   const css = readFileSync("src/styles/scene.css", "utf8");
   const rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
   expect(rule(".scene-board")).toContain("background: #131416");
@@ -84,5 +84,4 @@ it("디자인 토큰·막대 폭·입력층 순서의 CSS 계약을 유지한다
   for (const token of ["width: 200px", "padding: 8px", "blur(16px)", "border-radius: 16px", "overflow-y: auto"]) expect(picker).toContain(token);
   expect(rule(".scene-nodepick-item")).toContain("height: 36px");
   expect(rule(".scene-group-lock-shield")).toContain("z-index: 10"); expect(rule(".scene-group-hd")).toContain("z-index: 11");
-  expect(4 * 2 + 32 * 4 + 48 + 1 + 4 * 2 + 2 * 5 + 1 * 2).toBe(205);
 });

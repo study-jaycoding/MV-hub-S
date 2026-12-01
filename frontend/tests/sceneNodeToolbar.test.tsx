@@ -11,8 +11,16 @@ import { refTypeLabel } from "../src/lib/sceneMedia";
 import { comfyApi } from "../src/lib/comfyApi";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 
-const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
+const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, probing: false }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+// DOM 카드·포털은 실제로 두고 검사 단계만 고정해, 검사 전 선택이 남은 틈을 확인한다.
+vi.mock("../src/features/canvas/api", async (original) => {
+  const real = await original<typeof import("../src/features/canvas/api")>();
+  return { ...real, GpuBoard: () => null, useGpuBoardMode: (...args: Parameters<typeof real.useGpuBoardMode>) => {
+    const gpu = real.useGpuBoardMode(...args);
+    return fixture.probing ? { ...gpu, mode: { ...gpu.mode, phase: "probing" as const }, editAllowed: false } : gpu;
+  } };
+});
 vi.mock("../src/lib/comfyApi", () => ({ comfyApi: { parse: vi.fn(async () => ({ node_count: 1, candidates: [], node_metadata: {} })) } }));
 let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
 const saved = vi.fn();
@@ -33,7 +41,7 @@ beforeEach(() => {
     const width = positioned ? parseFloat(this.style.width) || 180 : 1000, height = positioned ? parseFloat(this.style.height) || 100 : 700;
     return { x, y, left: x, top: y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}) };
   });
-  localStorage.clear(); sessionStorage.clear(); saved.mockClear(); vi.mocked(comfyApi.parse).mockClear();
+  localStorage.clear(); sessionStorage.clear(); saved.mockClear(); vi.mocked(comfyApi.parse).mockClear(); fixture.probing = false;
   fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} } as unknown as SceneGenDataApi;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -142,4 +150,18 @@ it("D: 이름표를 누르고 끌어도 카드 선택·이동을 그대로 시�
   expect(q('.scene-card[data-id="c"]').classList.contains("sel")).toBe(true);
   expect(q('.scene-card[data-id="c"]').style.left).not.toBe("100px");
   expect(q(".scene-comfy-toolbar")).not.toBeNull();
+});
+
+it.each(["group", "comfy", "head"] as const)("GPU 검사 중 %s 막대는 선택을 유지한 채 숨기고 편집으로 돌아오면 다시 보인다", async target => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const cards = target === "comfy" ? [comfy] : [head];
+  const groups = target === "group" ? [{ id: "g", name: "그룹", cardIds: ["h"] }] : [];
+  await show(cards, groups);
+  if (target === "group") { await mouse(q(".scene-group-hd"), "mousedown"); await mouse(window, "mouseup"); }
+  else await pick(cards[0].id);
+  expect(host.querySelector(`.scene-${target}-toolbar`)).not.toBeNull();
+  fixture.probing = true; await show(cards, groups);
+  expect(q(".scene-board").dataset.gpu).toBe("probing"); expect(host.querySelector(".scene-object-toolbar")).toBeNull();
+  fixture.probing = false; await show(cards, groups);
+  expect(host.querySelector(`.scene-${target}-toolbar`)).not.toBeNull(); expect(saved).not.toHaveBeenCalled();
 });

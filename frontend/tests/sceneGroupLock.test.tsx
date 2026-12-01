@@ -12,7 +12,7 @@ const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }))
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
 let host: HTMLDivElement, root: Root;
 let frames: FrameRequestCallback[];
-const changed = vi.fn(), generate = vi.fn();
+const changed = vi.fn(), generate = vi.fn(), colorBegin = vi.fn(() => null);
 const rect = { x: 60, y: 80, w: 300, h: 240 };
 const group = (locked = false): SceneGroup => ({ id: "g", name: "그룹", cardIds: ["a"], rect, locked });
 const scene = (locked = false): Scene => ({ id: "lock", name: "캔버스", created_at: 1,
@@ -33,8 +33,9 @@ beforeEach(() => {
     const width = positioned ? parseFloat(this.style.width) || 180 : 1000, height = positioned ? parseFloat(this.style.height) || 150 : 700;
     return { x, y, left: x, top: y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}) };
   });
-  localStorage.clear(); sessionStorage.clear(); changed.mockClear(); generate.mockClear();
-  fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} } as unknown as SceneGenDataApi;
+  localStorage.clear(); sessionStorage.clear(); changed.mockClear(); generate.mockClear(); colorBegin.mockClear();
+  fixture.data = { genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {},
+    colors: { begin: colorBegin, end: () => {}, currentIds: () => ["head-result"] } } as unknown as SceneGenDataApi;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -88,6 +89,43 @@ it("잠긴 카드 누름은 그룹 선택·토글만 하고 직접 보낸 실행
   await mouse(button, "click"); expect(generate).not.toHaveBeenCalled();
   await mouse(q('.scene-card[data-id="a"]'), "dblclick");
   expect(selectedCards()).toEqual([]);
+});
+
+it("색 단축키는 잠긴 그룹·Head를 건너뛰고 함께 고른 열린 그룹만 바꾼다", async () => {
+  const value = scene(true);
+  value.groups!.push({ id: "open", name: "열림", cardIds: ["b"], rect: { ...rect, x: 450 } });
+  await show(value); await tap(q('.scene-group-hd[data-group-id="g"]')); await key("r");
+  expect(changed).not.toHaveBeenCalled();
+  await tap(q('.scene-group-hd[data-group-id="open"]'), { ctrlKey: true }); await key("r");
+  expect(latest().groups.find(group => group.id === "g")!.color).toBeUndefined();
+  expect(latest().groups.find(group => group.id === "open")!.color).toBeTruthy();
+  const result = { id: "head-result", color: null };
+  fixture.data.genData = { "head-result": result } as never;
+  fixture.data.genDataRef.current = fixture.data.genData;
+  await show({ ...value, groups: [], cards: [{ id: "h", kind: "head", text: "잠김", locked: true, color: "#e8c341", genId: "head-result", x: 100, y: 120 }] });
+  await tap(q('.scene-card[data-id="h"]')); changed.mockClear(); await key("r");
+  expect(changed).not.toHaveBeenCalled(); expect(colorBegin).not.toHaveBeenCalled();
+  expect(q(".scene-headnode-text").style.color).toBe("rgb(232, 195, 65)");
+});
+
+it("그룹 삭제는 다른 잠긴 그룹과 겹친 카드·연결·채널을 보존한다", () => {
+  const current: CanvasSnapshot = { cards: [...scene().cards, { id: "i", kind: "input", x: 0, y: 0, channel: "a" }],
+    edges: [{ id: "e", from: "a", to: "i" }], groups: [group(), { id: "locked", name: "겹친 잠김", locked: true, cardIds: ["a"] }] };
+  const deleted = applyCanvasEdit(current, { type: "deleteGroups", groupIds: ["g"] }, {})!;
+  expect(deleted.snapshot.cards.map(card => card.id)).toEqual(["a", "b", "i"]);
+  expect(deleted.snapshot.cards[2].channel).toBe("a"); expect(deleted.snapshot.edges).toEqual(current.edges);
+  expect(deleted.snapshot.groups).toEqual([current.groups[1]]);
+});
+
+it("그룹 삭제 뒤 Undo해도 지운 카드의 리스트 행 선택이 되살아나지 않는다", async () => {
+  const value = scene(); value.cards[1] = { id: "b", kind: "generation", x: 500, y: 120 };
+  value.cards.push({ id: "L", kind: "list", x: 100, y: 450 });
+  value.edges = [{ id: "e1", from: "a", to: "L" }, { id: "e2", from: "b", to: "L" }];
+  await show(value);
+  await mouse(q('.scene-listrow[data-reid="a"]'), "click"); expect(host.querySelector(".scene-listrow.selrow")).not.toBeNull();
+  await tap(q(".scene-group-hd")); await tap(q('[title="그룹과 카드 삭제"]'));
+  await key("z", { ctrlKey: true });
+  expect(q('.scene-listrow[data-reid="a"]')).not.toBeNull(); expect(host.querySelector(".scene-listrow.selrow")).toBeNull();
 });
 
 it("Ctrl+A·범위 선택은 잠긴 카드를 빼고 Delete도 바깥 카드만 지운다", async () => {

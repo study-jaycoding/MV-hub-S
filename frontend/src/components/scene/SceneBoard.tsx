@@ -112,7 +112,7 @@ import {
   SCENE_GRID as GRID,
   shouldStartListReorder,
 } from "../../lib/sceneInteractions";
-import { lockedSceneCardIds, selectableSceneCards, sceneGroupClickSelection, sceneGroupControlTargetIds } from "../../lib/sceneGroupSelection";
+import { immovableSceneCardIds, lockedSceneCardIds, selectableSceneCards, sceneGroupClickSelection, sceneGroupControlTargetIds } from "../../lib/sceneGroupSelection";
 import { useOutsideDragSelect } from "../../lib/useOutsideDragSelect";
 import { getAccountNamespace } from "../../lib/accountScope";
 import {
@@ -679,6 +679,11 @@ export function SceneBoard({
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
   const lockedCardIds = useMemo(() => lockedSceneCardIds(groups), [groups]);
+  const immovableCardIds = useMemo(() => immovableSceneCardIds(cards, groups), [cards, groups]);
+  const lockedCardIdsRef = useRef(lockedCardIds);
+  lockedCardIdsRef.current = lockedCardIds;
+  const immovableCardIdsRef = useRef(immovableCardIds);
+  immovableCardIdsRef.current = immovableCardIds;
   const selected = useMemo(() => selectableSceneCards(selectedNow, cards, groups), [selectedNow, cards, groups]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -1189,6 +1194,7 @@ export function SceneBoard({
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
   const gpuView = gpu.mode.phase === "gpu";
+  const showObjectToolbar = !gpuFlag || gpu.editAllowed;
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)
   const gpuWasViewRef = useRef(false);
@@ -1277,10 +1283,10 @@ export function SceneBoard({
   //  확정 직전에, 씬 전환은 버린 끌기를 지울 때 부른다. 그 뒤 React 는 이전 속성과 비교해 바뀐 카드의 클래스만 다시 쓴다.
   const paintMarqueePreview = useCallback((cards?: ReadonlySet<string> | null, groups?: ReadonlySet<string> | null) => {
     const cardSel = cards ?? selectedRef.current;
-    const locked = lockedSceneCardIds(groupsRef.current);
+    const locked = cards ? immovableCardIdsRef.current : lockedCardIdsRef.current;
     for (const [id, el] of Object.entries(cardEls.current)) {
       if (!el) continue;
-      const on = cardSel.has(id) && !locked.has(id) && !(cards && cardsRef.current.some(card => card.id === id && isLockedHead(card)));
+      const on = cardSel.has(id) && !locked.has(id);
       el.classList.toggle("sel", on);
       // 완료 생성 카드는 선택 링을 안쪽 노드가 그린다(scene.css .scene-card.has-node.sel) — 함께 켠다.
       if (el.classList.contains("has-node")) el.querySelectorAll(".linb-node").forEach((node) => node.classList.toggle("sel", on));
@@ -2295,9 +2301,8 @@ export function SceneBoard({
   // ── 색/비활성은 '대상 gid 배열'만 받는 command — 캔버스/팝업 두 레이어가 같은 로직 재사용 ──
   // 레이어별 '선택 → 대상 gid' 변환.
   const canvasSelGids = () =>
-    [...selectedRef.current]
-      .map((id) => cardsRef.current.find((c) => c.id === id)?.genId)
-      .filter((x): x is string => !!x);
+    cardsRef.current.filter(card => selectedRef.current.has(card.id) && !immovableCardIdsRef.current.has(card.id))
+      .flatMap(card => card.genId ? [card.genId] : []);
   const setSelColor = (color: string) => applyColorToGids(canvasSelGids(), color);
 
   // 팝업/재생성에서 특정 변형을 카드의 '대표(현재 표시)'로 바꾼다.
@@ -2356,14 +2361,10 @@ export function SceneBoard({
   const toggleGroupCollapsed = (id: string) => { commitDocument({ type: "toggleGroupsCollapsed", groupIds: groupControlIds(id), anchorId: id }); };
   const setGroupColor = (id: string, color?: string) => { commitDocument({ type: "colorGroups", groupIds: groupControlIds(id), color }); };
   const setSelectedGroupsColor = (color?: string) => {
-    commitDocument({ type: "colorGroups", groupIds: [...selectedGroupIdsRef.current], color });
+    const groupIds = groupsRef.current.filter(group => selectedGroupIdsRef.current.has(group.id) && !group.locked).map(group => group.id);
+    if (groupIds.length) commitDocument({ type: "colorGroups", groupIds, color });
   };
-  // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
-  const deleteCards = (ids: string[]) => {
-    ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedHead(card)));
-    if (!ids.length) return;
-    const idset = new Set(ids);
-    commitDocument({ type: "removeCards", cardIds: ids });
+  const clearDeletedCardState = (idset: ReadonlySet<string>) => {
     setSelected(new Set());
     // 삭제된 카드가 리스트/렌더 행 선택에 있으면 그 항목만 걷어낸다(리스트 노드 자체가 지워지면 통째 해제).
     setRowSel((prev) => {
@@ -2373,6 +2374,20 @@ export function SceneBoard({
       return cids.size === prev.cids.size ? prev : { listId: prev.listId, cids };
     });
     setCardMenu((m) => (m && idset.has(m) ? null : m)); // 삭제된 카드의 팝업은 닫는다
+  };
+  // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
+  const deleteCards = (ids: string[]) => {
+    ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedHead(card)));
+    if (!ids.length || !commitDocument({ type: "removeCards", cardIds: ids })) return;
+    clearDeletedCardState(new Set(ids));
+  };
+  const deleteSelectedGroups = (id: string) => {
+    const before = cardsRef.current;
+    if (!commitDocument({ type: "deleteGroups", groupIds: groupControlIds(id) })) return;
+    const remaining = new Set(cardsRef.current.map(card => card.id));
+    clearDeletedCardState(new Set(before.filter(card => !remaining.has(card.id)).map(card => card.id)));
+    setSelectedGroupIds(new Set());
+    setColorPopId(null);
   };
 
   // ── 캔버스 선택 → App 선택바(프롬프트 위 topSlot)로 결과 카드들 올리기 + 삭제 명령형 핸들 ──
@@ -2749,7 +2764,7 @@ export function SceneBoard({
     settle: settleBoardMarquee,
     forget: forgetBoardMarquee,
   } = useSceneMarqueeSelection<string, string>({
-    selected: new Set([...selected].filter(id => !cards.some(card => card.id === id && isLockedHead(card)))) ,
+    selected: new Set([...selected].filter(id => !immovableCardIds.has(id))),
     surfaceRef: scrollRef,
     hitRootRef: canvasRef,
     // 확정할 때 ref 도 바로 맞춘다 — 확정 직후 같은 입력(Delete·카드 끌기)이 selectedRef 를 읽는다(Codex P1).
@@ -2757,7 +2772,7 @@ export function SceneBoard({
     setMarquee,
     beginDrag,
     cellSelector: ".scene-card",
-    keyOf: (element) => element.dataset.id && !lockedSceneCardIds(groupsRef.current).has(element.dataset.id) && !cardsRef.current.some(card => card.id === element.dataset.id && isLockedHead(card)) ? element.dataset.id : null,
+    keyOf: (element) => element.dataset.id && !immovableCardIdsRef.current.has(element.dataset.id) ? element.dataset.id : null,
     // 사각형이 그룹을 통째로 감싸면 그룹도 함께 잡는다 — 그래야 전체를 끌 때 프레임이 남지 않는다.
     secondary: {
       selected: selectedGroupIds,
@@ -4276,7 +4291,7 @@ export function SceneBoard({
                   runtimeRunning={comfyCardRuntime(scene, card.id)?.status === "running" ? true : scene.comfyCardRuns?.[card.id] ? false : undefined}
                   runningScope={comfyRunningScope(getAccountNamespace(), scene.id)}
                   sel={sel}
-                  toolbar={sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
+                  toolbar={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
                   fill={fill}
                   width={widthOf(card)}
                   runningLocal={runningComfyIds.has(card.id)}
@@ -4552,12 +4567,12 @@ export function SceneBoard({
       )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
-      {!gpuView && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
+      {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
         const card = cardsById.get([...selected][0]);
         return card?.kind === "head" ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
           onStyle={style => { commitDocument({ type: "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
       })()}
-      {!gpuView && (() => {
+      {showObjectToolbar && (() => {
         const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
         if (!anchor) return null;
         const controlGroups = groups.filter(group => selectedGroupIds.has(group.id));
@@ -4580,7 +4595,7 @@ export function SceneBoard({
             <button title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon /></button>
             <button className="scene-group-fit" title={title("화면 맞춤")} onClick={() => frameRects(groupViews.filter(view => selectedGroupIds.has(view.g.id)).map(view => view.g.collapsed ? view.bar : view.frame), SCENE_MAX_ZOOM)}>Fit</button>
             <span className="scene-minimap-sep" />
-            <button className="danger" title={title("그룹과 카드 삭제")} onClick={() => { commitDocument({ type: "deleteGroups", groupIds: groupControlIds(g.id) }); setSelected(new Set()); setSelectedGroupIds(new Set()); setColorPopId(null); }}><GroupDeleteIcon /></button>
+            <button className="danger" title={title("그룹과 카드 삭제")} onClick={() => deleteSelectedGroups(g.id)}><GroupDeleteIcon /></button>
             <button title={title("잠그기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: true }); setColorPopId(null); }}><LockIcon locked={false} /></button>
           </>}
         </SceneObjectToolbar>;
