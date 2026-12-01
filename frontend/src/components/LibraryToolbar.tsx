@@ -20,6 +20,7 @@ import { ViewControls } from "./common/ViewControls";
 const LIB_LS = makeStore("ch.lib.");
 
 interface Props {
+  canvasView?: { list: boolean; away: boolean; count: number; onChange: (list: boolean) => void };
   typeFilter: MediaFilter;
   onTypeFilter: (t: MediaFilter) => void;
   scale: number;
@@ -88,6 +89,7 @@ interface Props {
 }
 
 export function LibraryToolbar({
+  canvasView,
   typeFilter,
   onTypeFilter,
   scale,
@@ -242,6 +244,13 @@ export function LibraryToolbar({
       t={t}
     />
   );
+  const canvasToggle = canvasView && <span className="lib-cut-seg" role="group" aria-label={t("캔버스 보기")}>
+    <button type="button" className={canvasView.list ? "on" : ""} aria-pressed={canvasView.list} onClick={() => canvasView.onChange(true)}>{t("목록")}</button>
+    <button type="button" className={canvasView.list ? "" : "on"} aria-pressed={!canvasView.list} onClick={() => canvasView.onChange(false)}>{t("캔버스")}</button>
+  </span>;
+  if (canvasView && (canvasView.list || canvasView.away)) return <div className="lib-toolbar">
+    <span className="lib-count">{t("캔버스")} · {t("{n}개").replace("{n}", String(canvasView.count))}</span>{canvasToggle}
+  </div>;
   return (
     <div className="lib-toolbar" ref={barRef} data-float-owner={floatId}>
       {/* 필터 사이드바 여닫기 — 줄 흐름 밖, 사이드바 끝선 위의 손잡이(시안 C). 캔버스는 폴더 사이드바가 있어 표시. */}
@@ -285,6 +294,7 @@ export function LibraryToolbar({
           ? `${t(folderCards.pending.top ? "에피소드" : "컷")} · ${t("불러오는 중…")}`
           : <>{t(typeLabel)} · {count}{countMore ? "+" : ""}{t("건")}{loading && ` · ${t("로딩…")}`}</>}
       </span>
+      {canvasToggle}
       {folderCards && (
         <span className="lib-cut-seg" role="group" aria-label={t("폴더 묶음 보기")}>
           <button

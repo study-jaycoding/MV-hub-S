@@ -70,6 +70,7 @@ export const STORAGE_KEYS = {
   scenes: "ch.scenes", // Canvas 씬(빈 캔버스) — 카드·연결·카메라, 프로젝트별
   scenesActive: "ch.scenes.active", // 프로젝트별 마지막으로 연 씬 id
   sceneKeepView: "mvhub.sceneKeepView", // 보관함 이미지/리스트 보기(내용은 저장하지 않는다)
+  canvasListView: "mvhub.canvasListView",
   sceneMinimapOpen: "mvhub.sceneMinimapOpen", // 캔버스 미니맵 켜고 끔("0" = 끔, 없으면 켬 — Jay 2026-12-01)
   sceneMemoColor: "mvhub.sceneMemoColor", // 다음 메모 색은 이 PC에서 이어 쓴다.
   sceneRefVerdicts: "ch.scenes.refVerdicts", // 씬 참조의 서버 판정(계정별 맵) — 한 번 확인한 그림은 다음 실행에 NAS 를 다시 훑지 않는다

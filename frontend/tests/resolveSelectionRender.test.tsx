@@ -477,8 +477,8 @@ function installAppBoundaries(appScenes = [fixture], initialSceneId = fixture.id
       return { scenes: appScenes, activeSceneId, activeScene: appScenes.find((scene) => scene.id === activeSceneId),
       sceneBinding: null, setSceneBinding: noop, sceneSelGens: [], setSceneSelGens: noop,
       // patchSceneById 의 반환은 '저장됐나' 다 — noop(undefined)이면 호출부가 저장 실패로 읽는다.
-      sceneActionRef: useRef(null), flushScenePending: noop, canvasDocument: createCanvasDocumentPort({ flushPending: noop, write: () => true }),
-      selectScene: setActiveSceneId, addScene: noop, importSceneSnapshot: noop, renameScene: noop, removeSceneById: noop,
+      sceneActionRef: useRef(null), flushScenePending: noop, flushBeforeSceneLeave: noop, canvasDocument: createCanvasDocumentPort({ flushPending: noop, write: () => true }),
+      selectScene: (id: string) => { setActiveSceneId(id); return true; }, addScene: noop, importSceneSnapshot: noop, renameScene: noop, removeSceneById: noop,
       reorderScenes: noop, setSceneWorkspace: noop, backupOnly: 0, importBackupScenes: noop };
     },
     };
