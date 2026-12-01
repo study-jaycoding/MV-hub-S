@@ -231,6 +231,10 @@ def public_comfy_copy(params, references=None, *, is_comfy=False):
                     for row in item:
                         if isinstance(row, dict) and isinstance(row.get("key"), str) and "|" in row["key"]:
                             field = row["key"].split("|", 1)[-1]
+                            # choices that are not a list (number/bool/object — corrupt or forged) drop the
+                            # description row instead of crashing public reads/receives; same rule as the front.
+                            if row.get("choices") is not None and not isinstance(row.get("choices"), list):
+                                continue
                             if (secret(field) or tuple(row["key"].split("|", 1)) in redaction_media_slots
                                     or (*row["key"].split("|", 1), "input") in slots
                                     or any(sensitive(field, choice) for choice in row.get("choices") or [])):

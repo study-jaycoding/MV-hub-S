@@ -44,6 +44,18 @@ it("R2: generic path scrubbing preserves binding maps and free text", () => {
   expect(safe.comfyPublic).toBeUndefined();
 });
 
+it.each([1, true, { value: "C:/private/x" }, "C:/private/x", 2.5])("non-list description choices drop the row instead of throwing (%s)", choices => {
+  // 배포 검토 01a22cb7: 손상·위조된 설명 행 하나가 공개 사본 만들기를 멈추게 하면 안 된다 — 백엔드와 같은 규칙
+  const cfg = { content: '{"7":{"class_type":"Node","inputs":{"count":3}}}',
+    params: [{ key: "7|count", label: "count", type: "number", choices }, { key: "7|steps", label: "steps", type: "number", choices: [10, 20] }] } as unknown as SceneComfyCfg;
+  const before = structuredClone(cfg);
+  const safe = publicComfyConfig(cfg);
+  expect(safe.params?.map(param => param.key)).toEqual(["7|steps"]);
+  expect(JSON.stringify(safe)).not.toContain("private");
+  expect(publicComfyConfig(safe)).toEqual(safe);
+  expect(cfg).toEqual(before);
+});
+
 it("public COMBO copies ignore cached choices; Export alone may trust explicit definitions", () => {
   const content = '{"7":{"class_type":"Node","inputs":{"token_normalization":"length","tokenizer":"clip"}}}';
   const metadata: ComfyMetadata = { Node: { api_node: false, input_types: {}, outputs: [], input_definitions:
