@@ -1,3 +1,4 @@
+import { comfyNodeBindings } from "./comfyWorkflow";
 import { comfyRoleBindings } from "./comfyWorkflow";
 import { comfyRunContent, cleanComfyPublic, COMFY_PUBLIC_INPUT_MESSAGE } from "./comfyWorkflow";
 import type { MutableRefObject } from "react";
@@ -64,6 +65,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       ? {
           name: cfg?.name,
           inputBindingVersion: cfg?.inputBindingVersion,
+          inputGroupPlan: structuredClone(cfg?.inputGroupPlan),
           inputNodes: structuredClone(cfg?.inputNodes), inputNodeOf: structuredClone(cfg?.inputNodeOf),
           inputRoles: cfg?.inputRoles ? { ...cfg.inputRoles } : undefined,
           cutLinks: structuredClone(cfg?.cutLinks),
@@ -114,7 +116,7 @@ export async function saveSceneComfyToLibrary(cardId: string, opts: SaveComfyOpt
       const connected = hasTextConnection(cardId, map, edgesRef.current, refParents);
       const linked = connected ? incomingTextOf(cardId, map, edgesRef.current) : "";
       const driven = comfyRoleBindings(cfg) ? driveTextParams(cardId, executedParamValues, cfg.params, cardsRef.current, edgesRef.current, refParents) : undefined;
-      if (driven && cfg?.inputBindingVersion === 3) executedParamValues = driven;
+      if (driven && comfyNodeBindings(cfg)) executedParamValues = driven;
       promptText =
         driveKeys
           .map((key) => driven ? String(driven[key] ?? "") : connected ? linked : String(executedParamValues[key] ?? ""))

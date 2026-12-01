@@ -15,6 +15,22 @@ import type { SceneCard } from "../src/lib/scenes";
 import { preserveRepresentatives } from "../src/lib/scenes";
 import { normalizeForUndo, comfyCardRuntime } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
+import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
+import { comfySceneFingerprints } from "../src/lib/sceneComfyInputs";
+
+it("gap plan: changing only the plan supersedes the old durable result without attaching it", () => {
+  const scene: Scene = { id: "s", name: "s", created_at: 1, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content: "{}", inputBindingVersion: 4, inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }], inputNodeOf: { "7|images": "r" }, inputRoles: { "7|images": "multimodal" },
+      inputGroupPlan: { "7|images": { fields: ["images.image_1", "images.image_3"], required: ["images.image_1"], end: 1, definitionKey: "0".repeat(64) } } } }],
+    comfyCardRuns: { c: { groupId: "g", groupSeq: 1 } } };
+  scene.comfyRuns = [{ version: 1, attemptId: "a", runGroupId: "g", groupSeq: 1, copyIndex: 0, cardId: "c", originHubId: "h", originDeviceId: "d", localState: "submitted",
+    ...comfySceneFingerprints(scene, "c")! }];
+  scene.cards[0].comfyCfg!.inputGroupPlan!["7|images"].fields.reverse();
+  const result = applyComfyResolution(scene, { attempt_id: "a", state: "saved", result_revision: 1, origin: { hub_id: "h", device_id: "d" },
+    outputs: [{ output_key: "image:0", kind: "image", generation_id: "old-result", state: "saved" }] });
+  expect(result.receipt?.disposition).toBe("superseded"); expect(result.scene.cards).toBe(scene.cards);
+  expect(result.scene.cards[0].genId).toBeUndefined();
+});
 
 it("실행 중 Undo 스냅샷은 소유/상태를 되돌리지 않고 결과/대표/전이 정보를 보존한다", () => {
   const old: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, status: "running", genId: "old", genIds: ["old", "new"],

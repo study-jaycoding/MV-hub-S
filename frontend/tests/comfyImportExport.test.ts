@@ -1,15 +1,182 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { attachComfyEnvelope, comfyExportFilename, exportComfyWorkflow, readComfyEnvelope, sameComfyWorkflow, strippedComfyConfig } from "../src/lib/comfyImportExport";
-import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, editWorkflowNumbers, invalidateComfyMetadata, publicComfyConfig, stripComfyEnvelope, COMFY_SECRET_NAMES, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, cleanComfyInsideLayout, comfyContentKey, comfyMetadataFor, editWorkflowNumbers, invalidateComfyMetadata, publicComfyConfig, stripComfyEnvelope, COMFY_SECRET_NAMES, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { comfyApi } from "../src/lib/comfyApi";
-import { collectSceneComfyValues, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
+import { comfyMediaAssignment, collectSceneComfyValues, prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import type { SceneCard, SceneComfyCfg } from "../src/lib/scenes";
 import { v3Fixture, cutFixture } from "./comfyDynamicFixture";
 import { setLang } from "../src/lib/i18n";
 import { comfyMultimodalSlots } from "../src/lib/sceneEdges";
 
 afterEach(() => { vi.restoreAllMocks(); invalidateComfyMetadata(); setLang("ko"); });
+
+function gapCard() {
+  const f = cutFixture(), key = "7|model.reference_images", raw = JSON.parse(f.content);
+  const grow = f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs.find(input => input.field === "reference_images")!.autogrow!;
+  grow.names.push("image_4", "image_5");
+  raw["7"].inputs[`${key.split("|")[1]}.image_3`] = ["1", 0];
+  const content = JSON.stringify(raw);
+  const card: SceneCard = { ...f.card, comfyCfg: { content, inputBindingVersion: 3,
+    cutLinks: [`${key}.image_1`], inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }],
+    inputRoles: { [key]: "multimodal" }, inputNodeOf: { [key]: "r" } } };
+  cacheComfyMetadata(content, f.metadata);
+  vi.spyOn(comfyApi, "export").mockImplementation(async source => ({ content: source, node_metadata: f.metadata }));
+  return { ...f, card, content, key, grow };
+}
+
+it("gap plan: physical targets and final provider order survive repeated export, active wires and cuts", async () => {
+  const f = gapCard(), original = structuredClone(f.card);
+  const first = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const cfg = readComfyEnvelope(first.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const ref: SceneCard = { id: "refs", kind: "reference", x: 0, y: 0,
+    refs: ["A", "B", "C"].map(name => ({ type: "image", file_path: `/media/${name}.png` })) };
+  const edges = [{ id: "e", from: ref.id, to: f.card.id, role: "ref" as const, comfyInput: "$ref|r" }];
+  const prepare = (config: SceneComfyCfg) => comfyMediaAssignment(f.card.id, [{ ...f.card, comfyCfg: config }, ref], edges, {}, undefined, true);
+  const before = prepare(original.comfyCfg!), after = prepare(cfg);
+  expect(after.media.map(item => item.target)).toEqual([1, 4, 5].map(i => ({ node_id: "7", field: `model.reference_images.image_${i}` })));
+  // Fixed dynamic-input names order, including original image_2/image_3 wires.
+  const provider = (config: SceneComfyCfg, items: typeof after.media) => {
+    const inputs = { ...JSON.parse(config.content!)["7"].inputs };
+    for (const cut of config.cutLinks as string[] ?? []) delete inputs[cut.split("|")[1]];
+    for (const item of items) {
+      const field = item.target!.field ?? f.grow.names.map(name => `model.reference_images.${name}`).find(path => !(path in inputs))!;
+      // Legacy group injection starts after the last occupied slot.
+      if (item.target!.group) {
+        const last = Math.max(-1, ...f.grow.names.flatMap((name, i) => `model.reference_images.${name}` in inputs ? [i] : []));
+        inputs[`model.reference_images.${f.grow.names[last + 1]}`] = item.url;
+      } else inputs[field] = item.url;
+    }
+    return f.grow.names.map(name => inputs[`model.reference_images.${name}`]);
+  };
+  expect(provider(cfg, after.media)).toEqual(provider(original.comfyCfg!, before.media));
+  expect(provider(cfg, after.media)).toEqual([expect.stringContaining("A.png"), ["1", 0], ["1", 0], expect.stringContaining("B.png"), expect.stringContaining("C.png")]);
+  const wired = { ...cfg, content: editWorkflowNumbers(cfg.content!, copy => { copy["7"].inputs["model.reference_images.image_1"] = ["1", 0]; }) };
+  cacheComfyMetadata(wired.content!, f.metadata);
+  expect(comfyMultimodalSlots(wired)[0].fields).toEqual(["model.reference_images.image_4", "model.reference_images.image_5"]);
+  const oneRef = { ...ref, refs: ref.refs!.slice(0, 1) };
+  const assigned = comfyMediaAssignment(f.card.id, [{ ...f.card, comfyCfg: wired }, oneRef], edges, {}, undefined, true);
+  expect(assigned.media[0].target).toEqual({ node_id: "7", field: "model.reference_images.image_4" });
+  const recut = { ...wired, cutLinks: ["7|model.reference_images.image_1"] };
+  expect(comfyMultimodalSlots(recut)[0].fields).toEqual(cfg.inputGroupPlan![f.key].fields);
+  const noGap = await exportComfyWorkflow(f.card.id, [{ ...f.card, comfyCfg: wired }], [], {}, {});
+  expect(readComfyEnvelope(noGap.content, { candidates: [], node_metadata: f.metadata }).cfg).toMatchObject({ inputBindingVersion: 3 });
+  expect(wired.inputBindingVersion).toBe(4); expect(wired.inputGroupPlan).toEqual(cfg.inputGroupPlan);
+  expect(f.card).toEqual(original);
+});
+
+it.each(["duplicate", "foreign", "end", "required", "definition", "label", "coordinate", "role", "missing-meta", "missing-plan", "version", "extra", "depth"])("gap plan: v2 %s fails instead of discarding metadata", async damage => {
+  const f = gapCard(), out = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const raw = JSON.parse(out.content), envelope = Object.values(raw).map((node: any) => node._meta?.mvhub).find(Boolean);
+  const plan = envelope.inputGroupPlan[f.key];
+  if (damage === "duplicate") plan.fields.push(plan.fields[0]);
+  if (damage === "foreign") plan.fields[0] = "other.image_1";
+  if (damage === "end") plan.end = 100;
+  if (damage === "required") plan.required = ["model.reference_images.image_5", plan.fields[0]];
+  if (damage === "definition") plan.definitionKey = "0".repeat(64);
+  if (damage === "label") envelope.inputNodes[0].label = "";
+  if (damage === "coordinate") envelope.inputNodes[0].x = 1e9;
+  if (damage === "role") envelope.inputRoles[f.key] = "prompt";
+  if (damage === "missing-plan") delete envelope.inputGroupPlan;
+  if (damage === "version") envelope.inputBindingVersion = 3;
+  if (damage === "extra") envelope.extra = true;
+  if (damage === "depth") envelope.extra = [[[[[[[[[{}]]]]]]]]];
+  expect(() => readComfyEnvelope(JSON.stringify(raw), { candidates: [], node_metadata: damage === "missing-meta" ? {} : f.metadata })).toThrow();
+});
+
+it.each([true, false])("gap plan: multiple holes including the final slot, template required=%s", async required => {
+  const f = gapCard(); f.grow.template_required = required;
+  const cfg = f.card.comfyCfg!;
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { copy["7"].inputs["model.reference_images.image_5"] = ["1", 0]; });
+  cfg.cutLinks = ["7|model.reference_images.image_1", "7|model.reference_images.image_3", "7|model.reference_images.image_5"];
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const out = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const imported = readComfyEnvelope(out.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(imported.inputGroupPlan![f.key]).toMatchObject({ end: 4,
+    fields: [1, 3, 5].map(i => `model.reference_images.image_${i}`), required: required ? [1, 3, 5].map(i => `model.reference_images.image_${i}`) : [] });
+});
+
+it.each([{ cuts: [3] }, { cuts: [2, 3] }])("gap plan: optional tail-only cuts $cuts stay v1", async ({ cuts }) => {
+  const f = gapCard(), cfg = f.card.comfyCfg!;
+  f.grow.template_required = false;
+  cfg.cutLinks = cuts.map(index => `7|model.reference_images.image_${index}`);
+  const original = structuredClone(f.card);
+  const exported = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const envelope = Object.values(JSON.parse(exported.content)).map((node: any) => node._meta?.mvhub).find(Boolean);
+  expect(envelope.v).toBe(1);
+  const imported = readComfyEnvelope(exported.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(imported.inputBindingVersion).toBe(3); expect(imported.inputGroupPlan).toBeUndefined();
+  cacheComfyMetadata(imported.content!, f.metadata);
+  expect(comfyMultimodalSlots(imported)[0].fields).toEqual(comfyMultimodalSlots(cfg)[0].fields);
+  expect(f.card).toEqual(original);
+});
+
+it.each([true, false])("gap plan: optional tail export preserves physical order after a new cut (existing plan=%s)", async planned => {
+  const f = gapCard(); f.grow.template_required = false;
+  if (planned) {
+    f.card.comfyCfg!.cutLinks = ["7|model.reference_images.image_2"];
+    const first = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+    f.card.comfyCfg = readComfyEnvelope(first.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+    expect(f.card.comfyCfg.inputGroupPlan![f.key].fields).toEqual([2, 4, 5].map(i => `model.reference_images.image_${i}`));
+  } else {
+    f.card.comfyCfg!.content = editWorkflowNumbers(f.content, copy => { delete copy["7"].inputs["model.reference_images.image_2"]; });
+  }
+  const cfg = f.card.comfyCfg!;
+  cfg.cutLinks = ["7|model.reference_images.image_3"];
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const original = structuredClone(f.card);
+  const ref: SceneCard = { id: "refs", kind: "reference", x: 0, y: 0,
+    refs: ["A", "B"].map(name => ({ type: "image", file_path: `/media/${name}.png` })) };
+  const edges = [{ id: "e", from: ref.id, to: f.card.id, role: "ref" as const, comfyInput: "$ref|r" }];
+  const injected = (config: SceneComfyCfg) => {
+    const assignment = comfyMediaAssignment(f.card.id, [{ ...f.card, comfyCfg: config }, ref], edges, {}, undefined, true);
+    expect(assignment.error).toBeUndefined(); expect(assignment.media).toHaveLength(2);
+    const inputs = { ...JSON.parse(config.content!)["7"].inputs }, fields: string[] = [];
+    for (const cut of config.cutLinks as string[] ?? []) delete inputs[cut.split("|")[1]];
+    for (const item of assignment.media) {
+      const last = Math.max(-1, ...f.grow.names.flatMap((name, index) => `model.reference_images.${name}` in inputs ? [index] : []));
+      const field = item.target!.field ?? `model.reference_images.${f.grow.names[last + 1]}`;
+      expect(field in inputs).toBe(false);
+      inputs[field] = item.url; fields.push(field);
+    }
+    return { fields, refs: f.grow.names.map(name => inputs[`model.reference_images.${name}`]) };
+  };
+  const before = injected(cfg);
+  expect(before.fields).toEqual((planned ? [3, 2] : [3, 4]).map(i => `model.reference_images.image_${i}`));
+  expect(before.refs).toEqual(planned
+    ? [["1", 0], expect.stringContaining("B.png"), expect.stringContaining("A.png"), undefined, undefined]
+    : [["1", 0], undefined, expect.stringContaining("A.png"), expect.stringContaining("B.png"), undefined]);
+  const exported = await exportComfyWorkflow(f.card.id, [f.card], [], {}, {});
+  const imported = readComfyEnvelope(exported.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(imported.inputBindingVersion).toBe(4);
+  cacheComfyMetadata(imported.content!, f.metadata);
+  expect(comfyMultimodalSlots(imported)[0].fields).toEqual(comfyMultimodalSlots(cfg)[0].fields);
+  expect(injected(imported)).toEqual(before);
+  const second = await exportComfyWorkflow(f.card.id, [{ ...f.card, comfyCfg: imported }], [], {}, {});
+  const again = readComfyEnvelope(second.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(again.inputGroupPlan).toEqual(imported.inputGroupPlan);
+  cacheComfyMetadata(again.content!, f.metadata); expect(injected(again)).toEqual(before);
+  expect(f.card).toEqual(original);
+});
+
+it("gap plan: missing group node in the export response reports an input error", async () => {
+  const f = gapCard(), original = structuredClone(f.card);
+  vi.mocked(comfyApi.export).mockImplementation(async source => ({
+    content: editWorkflowNumbers(source, copy => { delete copy["7"]; }), node_metadata: f.metadata,
+  }));
+  await expect(exportComfyWorkflow(f.card.id, [f.card], [], {}, {})).rejects.toThrow('"ByteDance2ReferenceNodeV2" 노드의 "model.reference_images" 입력을 확인하세요');
+  expect(f.card).toEqual(original);
+});
+
+it("gap plan: full groups stay capacity zero, do not create another selectable group", () => {
+  const f = gapCard(), cfg = f.card.comfyCfg!;
+  cfg.cutLinks = undefined;
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { for (const name of f.grow.names) copy["7"].inputs[`model.reference_images.${name}`] = ["1", 0]; });
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  expect(comfyMultimodalSlots(cfg)[0].capacity).toBe(0);
+  expect(comfyMultimodalSlots(cfg)[0].fields).toEqual([]);
+});
 
 async function secureExport(source: string, definitions: ComfyMetadata = {}) {
   cacheComfyMetadata(source, definitions);
@@ -67,6 +234,21 @@ it("sec-export: nested exact secrets are marked on their parent while nested wir
   expect(result.inputsNeeded).toBe(1);
 });
 
+it("nested paths use the same 0545 notation and input count in Export and public copies", async () => {
+  const source = '{"7":{"class_type":"Node","inputs":{"settings":{"cache_path":"C:/PRIVATE_CACHE","directory":"/PRIVATE_DIR","rows":[{"my_api_key":"PRIVATE_ALIAS"}]}}}}';
+  const result = await secureExport(source), shared = publicComfyConfig({ content: source });
+  expect(result.raw["7"].inputs.settings).toEqual({ cache_path: "<redacted>", directory: "<redacted>", rows: [{ my_api_key: "<redacted>" }] });
+  expect(JSON.parse(shared.content!)["7"].inputs).toEqual(result.raw["7"].inputs);
+  expect(shared.comfyPublic).toEqual(result.cfg.comfyPublic);
+  expect(result.inputsNeeded).toBe(1);
+});
+
+it("Export still redacts sensitive dotted inputs before requiring dynamic classification", async () => {
+  const result = await secureExport('{"7":{"class_type":"Node","inputs":{"model.my_api_key":"PRIVATE_KEY","model.cache_path":"C:/PRIVATE_CACHE"}}}');
+  expect(result.raw["7"].inputs).toEqual({ "model.my_api_key": "", "model.cache_path": "" });
+  expect(result.inputsNeeded).toBe(2);
+});
+
 it("sec-export: already empty nested secrets add neither redaction marks nor refill notices", async () => {
   const result = await secureExport('{"1":{"class_type":"Node","inputs":{"settings":{"api_key":null,"token":"","openai_api_key":""}}}}');
   expect(result.inputsNeeded).toBe(0); expect(result.redacted).toBe(false); expect(result.cfg.comfyPublic).toBeUndefined();
@@ -83,8 +265,7 @@ it.each([false, true])("sec-export R1: restores empty nested values after public
   if (secret) expect(result.cfg.comfyPublic).toMatchObject({ rerun_blocked: true, redacted_slots: [{ node_id: "1", field: "settings", kind: "input" }] });
   else expect(result.cfg.comfyPublic).toBeUndefined();
   const shared = JSON.parse(publicComfyConfig({ content: source }).content!)["1"].inputs.settings;
-  expect(shared.api_key).toBe("<redacted>"); expect(shared.Token).toBe("<redacted>");
-  expect(shared.rows[0].password).toBe("<redacted>"); expect(shared.rows[0].client_secret).toBe("<redacted>");
+  expect(shared).toEqual(result.raw["1"].inputs.settings);
 });
 
 it("sec-export R2: shared exact secret names retain normalized matching and numeric redaction", async () => {
@@ -121,6 +302,7 @@ it("sec-export: sanitized dynamic content retains trusted definitions and import
   cacheComfyMetadata(source, f.metadata);
   vi.spyOn(comfyApi, "export").mockResolvedValue({ content: source, node_metadata: f.metadata });
   const result = await exportComfyWorkflow(target.id, [target], [], {}, {});
+  expect(comfyMetadataFor(stripComfyEnvelope(result.content))).toBe(f.metadata);
   expect(result.content).not.toContain("DYNAMIC_"); expect(target).toEqual(before);
   const restored = readComfyEnvelope(result.content, { candidates: [], node_metadata: f.metadata });
   expect(restored.cfg?.inputRoles).toEqual(target.comfyCfg.inputRoles);
@@ -232,7 +414,7 @@ it("io-trust: reconstructs settings from workflow values and current definitions
 it("io-ui: English import notices stay concise", () => {
   setLang("en");
   expect(read().message).toContain("Options 1 · Inputs 2 · Ref images needed: 1");
-  expect(read({ ...envelope(), v: 2 }).message).toBe("Workflow loaded; update to restore settings");
+  expect(read({ ...envelope(), v: 3 }).message).toBe("Workflow loaded; update to restore settings");
 });
 
 it.each([
@@ -265,7 +447,7 @@ it.each(["__proto__", "constructor", "prototype"])("io-trust: rejects dangerous 
 });
 
 it("io-trust: future version and missing definitions fall back with notice", () => {
-  expect(read({ ...envelope(), v: 2 }).message).toContain("새 판");
+  expect(read({ ...envelope(), v: 3 }).message).toContain("새 판");
   const source = attachComfyEnvelope(content, envelope());
   expect(readComfyEnvelope(source, { candidates: [], node_metadata: {} }).cfg).toBeUndefined();
   expect(readComfyEnvelope("not json", { candidates: [] })).toEqual({ content: "not json" });
@@ -349,7 +531,7 @@ it("io-cuts: a cut ordinary IMAGE socket remains absent and restores a usable Re
   expect(readComfyEnvelope(result.content, { candidates: [], node_metadata: metadata }).cfg?.inputRoles).toEqual({ "2|image": "multimodal" });
 });
 
-it("io-cuts: an autogrow middle gap is not restored as a fillable slot after import (known limit, ComfyUI wiring identical)", async () => {
+it("io-cuts: an autogrow middle gap is restored as a fillable slot after import (ComfyUI wiring identical)", async () => {
   const f = cutFixture(), raw = JSON.parse(f.content);
   const group = f.metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs.find(input => input.field === "reference_images")!;
   group.autogrow!.names.push("image_4", "image_5");
@@ -370,7 +552,16 @@ it("io-cuts: an autogrow middle gap is not restored as a fillable slot after imp
   expect(inputs["model.reference_images.image_2"]).toEqual(["1", 0]);
   expect(inputs["model.reference_images.image_3"]).toEqual(["1", 0]);
   expect(comfyMultimodalSlots(restored, f.metadata).find(slot => slot.key === "7|model.reference_images")?.fields)
-    .toEqual(["model.reference_images.image_4", "model.reference_images.image_5"]);
+    .toEqual(["model.reference_images.image_1", "model.reference_images.image_4", "model.reference_images.image_5"]);
+  expect(restored.inputBindingVersion).toBe(4);
+  expect(restored.inputGroupPlan?.["7|model.reference_images"]).toMatchObject({ end: 2,
+    fields: ["model.reference_images.image_1", "model.reference_images.image_4", "model.reference_images.image_5"],
+    required: ["model.reference_images.image_1"] });
+  cacheComfyMetadata(restored.content!, f.metadata);
+  const again = await exportComfyWorkflow(target.id, [{ ...target, comfyCfg: restored }], [], {}, {});
+  const restoredAgain = readComfyEnvelope(again.content, { candidates: [], node_metadata: f.metadata }).cfg!;
+  expect(restoredAgain.inputGroupPlan).toEqual(restored.inputGroupPlan);
+  expect(JSON.parse(again.content)["1"]._meta.mvhub.v).toBe(2);
 });
 
 it("io-review-3: combo switch exports without inactive exposed fields and leaves the card intact", async () => {

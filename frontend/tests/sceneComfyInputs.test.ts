@@ -1,5 +1,5 @@
 import { cutFixture, dynamicFixture, v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
-import { cacheComfyMetadata, invalidateComfyMetadata, publicComfyConfig, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, comfyGroupDefinition, comfyGroupPlanError, editWorkflowNumbers, invalidateComfyMetadata, publicComfyConfig, type ComfyInputDefinition } from "../src/lib/comfyWorkflow";
 // sceneComfyInputs 순수 이동 계약 — 세부 그래프 로직은 sceneEdges.test 가 커버, 여기선 경계·위임 계약만.
 import { describe, it, expect } from "vitest";
 import {
@@ -14,6 +14,42 @@ import {
 import type { SceneCard, Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { comfyInputPromptTextOf } from "../src/lib/sceneEdges";
+
+it("gap plan: no-plan fingerprints retain the exact 28be1ac4 bytes", () => {
+  const scene: Scene = { id: "fixed", name: "fixed", created_at: 1, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { name: "fixed", content: '{"1":{"class_type":"LoadImage","inputs":{"image":"file.png"}}}', inputBindingVersion: 3,
+      inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }], inputNodeOf: { "1|image": "r" }, inputRoles: { "1|image": "multimodal" }, paramValues: {}, paramExposed: [] } }] };
+  // Captured from git show 28be1ac4:frontend/src/lib/sceneComfyInputs.ts.
+  expect(comfySceneFingerprints(scene, "c")).toEqual({
+    configFp: "966f1c8b3098d66b57c44ad51463ea12244dd75cb0f54bed75bca0c041ecc373",
+    inputFp: "655f1e180291392f55b9c140f340d12777f160007a18d541beae27b5de0e2b8e" });
+});
+
+it("gap plan: required gaps, active links and cut precedence share the same physical slots", () => {
+  const f = cutFixture(), key = "7|model.reference_images", cfg = f.card.comfyCfg!;
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: 0, y: 0 }];
+  cfg.inputRoles = { [key]: "multimodal" }; cfg.inputNodeOf = { [key]: "r" };
+  const definitionKey = comfyGroupDefinition(cfg, key, f.metadata)!.definitionKey;
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { delete copy["7"].inputs["model.reference_images.image_1"]; });
+  cfg.cutLinks = undefined;
+  cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1, definitionKey } };
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow("값 입력 필요: 7|model.reference_images.image_1 — Ref를 연결하세요");
+  const ref: SceneCard = { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "/media/ref.png" }] };
+  const edges = [{ id: "e", from: "r", to: f.card.id, comfyInput: "$ref|r", role: "ref" as const }];
+  const prepare = () => prepareSceneComfyInputs(f.card.id, {}, [f.card, ref], edges, {}, {});
+  expect(prepare().media[0].target).toEqual({ node_id: "7", field: "model.reference_images.image_1" });
+  cfg.cutLinks = ["7|model.reference_images.image_2"];
+  ref.refs!.push({ type: "image", file_path: "/media/second.png" });
+  expect(prepare().media.map(item => item.target?.field)).toEqual(["model.reference_images.image_2", "model.reference_images.image_1"]);
+  cfg.cutLinks = undefined;
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { copy["7"].inputs["model.reference_images.image_1"] = ["1", 0]; });
+  cacheComfyMetadata(cfg.content!, f.metadata); ref.refs = ref.refs!.slice(0, 1);
+  expect(prepare().media[0].target?.field).toBe("model.reference_images.image_3");
+  cfg.inputGroupPlan[key].definitionKey = "0".repeat(64);
+  expect(() => prepare()).toThrow("API");
+  expect(comfyGroupPlanError(cfg)).toContain("Ref");
+});
 
 it("B review 2a·2c 같은 종류의 Ref도 자기 칸에만 배정하고 선 없는 Text는 파일 값을 유지한다", () => {
   const f = v3ImageRefsFixture();

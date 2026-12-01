@@ -51,6 +51,14 @@ describe("늦은 서버의 오류 모양", () => {
 });
 
 describe("원장으로 끝을 묻기", () => {
+  it("reports rejected public copies as failed with a translated republish explanation", async () => {
+    answers.set(key("redacted", 1), [{ state: "failed", reason: "comfy_public_republish_required" }]);
+    const counts = await settleIntents([{ gen_id: "g", intent_id: "redacted", seq: 1 }], 1, 1000);
+    expect(counts).toEqual({ confirmed: 0, failed: 1, unknown: 0, reasons: ["comfy_public_republish_required"] });
+    expect(settledSummary(counts)).toContain("공개 사본 가림 규칙이 바뀌었습니다 — 내용을 확인하고 다시 공유하세요");
+    setLang("en");
+    expect(settledSummary(counts)).toContain("Public copy redaction rules have changed — review the content and share it again");
+  });
   it("H3 deferred legacy correction never claims that sharing was undone", async () => {
     answers.set(key("legacy", 1), [{ state: "failed", reason: "share_correction_deferred" }]);
     const counts = await settleIntents([{ gen_id: "g", intent_id: "legacy", seq: 1 }], 1, 1000);

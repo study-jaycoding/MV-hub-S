@@ -1,3 +1,4 @@
+import { comfyNodeBindings } from "./comfyWorkflow";
 // Canvas 씬(빈 캔버스) 데이터 레이어 — 카드·연결·카메라를 프로젝트별로 보관.
 // 생성 결과물 자체는 실제 generation(서버)이고, 여기 저장하는 건 "캔버스 편집물"(개인 로컬)뿐이다.
 // ★저장 자리는 IndexedDB(sceneStore)다. 옛 localStorage 는 출처당 약 5MB 라 큰 씬 9개면 찼다.
@@ -79,10 +80,11 @@ export interface SceneSetCfg {
 // Comfy 노드 설정 — ComfyUI API 워크플로우 + 노출·조절 파라미터 스냅샷(씬에 저장).
 export interface SceneComfyCfg {
   comfyPublic?: ComfyPublic;
-  inputBindingVersion?: number; // 1·2 지원. 모르는 버전도 보존해 실행 때 거절한다.
+  inputBindingVersion?: number; // 1·2·3 및 계획 카드의 4. 모르는 버전도 보존해 실행 때 거절한다.
   inputRoles?: Record<string, ComfyInputRole>;
   inputNodes?: import("./comfyWorkflow").ComfyInputNode[];
   inputNodeOf?: Record<string, string>;
+  inputGroupPlan?: import("./comfyWorkflow").ComfyInputGroupPlan;
   cutLinks?: unknown; // 손상된 수신 원문도 보존하고 실행·편집 경계에서 거절한다.
   insideLayout?: ComfyInsideLayout;
   name?: string; // 워크플로우 표시 이름(파일명 등)
@@ -1007,14 +1009,14 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
   });
   if (cfg.inputBindingVersion !== undefined) cfg.inputBindingVersion = cleanComfyBindingVersion(cfg.inputBindingVersion);
   if (cfg.cutLinks !== undefined) cfg.cutLinks = cleanComfyCutLinks(cfg.cutLinks, typeof cfg.content === "string" ? cfg.content : "");
-  if (cfg.inputRoles !== undefined && cfg.inputBindingVersion !== 3 && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
+  if (cfg.inputRoles !== undefined && !comfyNodeBindings(cfg) && cfg.inputNodes === undefined && cfg.inputNodeOf === undefined) cfg.inputRoles = cleanComfyInputRoles(cfg.inputRoles);
   if (cfg.inputRoles !== undefined && cfg.inputBindingVersion === undefined) cfg.inputBindingVersion = -1;
   if (Object.prototype.hasOwnProperty.call(cfg, "insideLayout")) {
     const layout = cleanComfyInsideLayout(cfg.insideLayout);
     if (layout) cfg.insideLayout = layout;
     else delete cfg.insideLayout;
   }
-  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed).filter(key => (cfg.inputBindingVersion !== 2 && cfg.inputBindingVersion !== 3) || !(cfg.inputRoles as SceneComfyCfg["inputRoles"])?.[key]);
+  if (Array.isArray(cfg.paramExposed)) cfg.paramExposed = strings(cfg.paramExposed).filter(key => (cfg.inputBindingVersion !== 2 && !comfyNodeBindings(cfg)) || !(cfg.inputRoles as SceneComfyCfg["inputRoles"])?.[key]);
   if (isPlain(cfg.paramValues)) cfg.paramValues = primitives(cfg.paramValues);
   if (Array.isArray(cfg.params)) {
     cfg.params = cleanList(cfg.params, (item) => {

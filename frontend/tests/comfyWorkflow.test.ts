@@ -435,3 +435,24 @@ it.each(["  한글 이름  ", "가운데 공백", "👩‍👩‍👧‍👦", "
   expect(comfyInputNameHasInvalidChars(label)).toBe(false); expect(comfyInputNodeNamed({ label })).toBe(true);
   expect(comfyInputNodeName({ kind: "text", label }, 0)).toBe(label.trim());
 });
+
+it("gap plan: definition identity ignores wiring and titles but detects active options and group schema changes", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyGroupDefinition, editWorkflowNumbers } = await import("../src/lib/comfyWorkflow");
+  const f = cutFixture(), key = "7|model.reference_images", cfg = f.card.comfyCfg!;
+  const before = comfyGroupDefinition(cfg, key)!.definitionKey;
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { copy["7"]._meta = { title: "other title" }; delete copy["7"].inputs["model.reference_images.image_1"]; });
+  expect(comfyGroupDefinition(cfg, key, f.metadata)!.definitionKey).toBe(before);
+  const metadata = structuredClone(f.metadata);
+  const grow = metadata.ByteDance2ReferenceNodeV2.input_definitions![0].options![0].inputs.find(input => input.field === "reference_images")!.autogrow!;
+  grow.names.reverse(); expect(comfyGroupDefinition(cfg, key, metadata)!.definitionKey).not.toBe(before);
+  cfg.paramValues = { "7|model": "other" }; expect(comfyGroupDefinition(cfg, key, f.metadata)).toBeUndefined();
+});
+
+it.each([undefined, 1, 2, 3, 4, 5])("gap plan: version %s cannot silently accept a missing or mixed plan", async version => {
+  const { comfyInputNodesError } = await import("../src/lib/comfyWorkflow");
+  const base = { inputBindingVersion: version, inputNodes: [], inputNodeOf: {}, inputRoles: {} };
+  const plan = { "7|images": { fields: ["images.image_1"], required: [], end: 1, definitionKey: "0".repeat(64) } };
+  expect(!!comfyInputNodesError({ ...base, inputGroupPlan: plan })).toBe(version !== 4);
+  if (version === 4) expect(comfyInputNodesError(base)).toBeTruthy();
+});

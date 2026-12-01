@@ -7,6 +7,9 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "Comfy 입력 채움 계획이 손상되었습니다 — API 파일을 다시 넣으세요": "Comfy input fill plan is damaged — import the API file again",
+  "ComfyUI 파일의 입력 설정을 확인하지 못했습니다 — 노드 정보를 확인하거나 API 파일을 다시 넣으세요": "Cannot verify ComfyUI input settings — check node metadata or import the API file again",
+  "ComfyUI 입력 정의가 바뀌었습니다 — 옵션을 되돌리거나 안쪽에서 해당 Ref 역할을 지우거나 API 파일을 다시 넣으세요. 노드 업데이트 뒤에도 이 안내가 나올 수 있습니다": "ComfyUI input definitions changed — restore the options, remove the affected Ref role inside, or import the API file again. Node updates can also cause this.",
   "ComfyUI 파일을 넣었습니다 · 옵션 {options} · 입력 {inputs}": "ComfyUI loaded · Options {options} · Inputs {inputs}",
   "입력 연결과 값을 확인한 뒤 다시 저장하세요": "Check input connections and values",
   '"{node}" 노드의 "{field}" 입력을 확인하세요': 'Check "{field}" on "{node}"',
@@ -20,7 +23,6 @@ const EN: Record<string, string> = {
   "{name} 저장했습니다": "Saved {name}",
   "비밀·파일 위치를 가렸습니다 · 입력 {count}개를 다시 넣어 주세요": "Private inputs hidden · Reconnect {count} inputs",
   "저장할 워크플로가 없습니다": "No workflow to save",
-  "Comfy 메뉴": "Comfy menu",
   "허브를 업데이트한 뒤 다시 저장하세요": "Update the hub and save again",
   "저장할 입력이 올바르지 않습니다 — 다시 저장하세요": "Check inputs and save again",
   "ComfyUI 파일을 읽지 못했습니다 — 올바른 파일인지 확인하세요": "Check the ComfyUI file",
@@ -1633,6 +1635,7 @@ const EN: Record<string, string> = {
     "Slow requests checked: applied {confirmed} · failed {failed} · unconfirmed {unknown}",
   "확인하지 못한 것은 카드 상태를 보세요.": "For unconfirmed items, check the card state.",
   "최종 지정이 들어가지 않아 공유도 되돌렸습니다": "Final selection did not go through, so sharing was undone too",
+  "공개 사본 가림 규칙이 바뀌었습니다 — 내용을 확인하고 다시 공유하세요": "Public copy redaction rules have changed — review the content and share it again",
   "공유 보정 보류 — 최초 발행을 확인할 수 없어 공유는 그대로 두었습니다": "Share correction deferred — the original publish could not be verified, so sharing was left unchanged",
   "최종 지정이 들어가지 않았습니다(공유는 그대로)": "Final selection did not go through (still shared)",
   "그사이 계정이 바뀌어 확인하지 못했습니다": "The account changed meanwhile, so it could not be confirmed",

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { act } from "react";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
 import { api } from "../src/api";
 import { comfyApi } from "../src/lib/comfyApi";
@@ -8,13 +10,85 @@ import { ComfyRunWorkflowView } from "../src/components/ComfyRunWorkflowView";
 import { buildComfyRunScene } from "../src/lib/sceneComfyLibrary";
 import { prepareSceneComfyInputs } from "../src/lib/sceneComfyInputs";
 import { executeSceneComfy } from "../src/lib/sceneComfyExecutor";
-import { publicComfyConfig, cacheComfyMetadata, invalidateComfyMetadata, type ComfyPublic, type ComfyMetadata } from "../src/lib/comfyWorkflow";
+import { publicComfyConfig, cacheComfyMetadata, comfyMetadataFor, comfyMetadataRevision, invalidateComfyMetadata, type ComfyPublic, type ComfyMetadata } from "../src/lib/comfyWorkflow";
 import { exportSceneText, exportSceneKeepText, parseSceneImport, type Scene, type SceneCard, type SceneComfyCfg } from "../src/lib/scenes";
 import { applyCanvasComfyCommand } from "../src/features/canvas/comfyCommands";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import type { Generation } from "../src/types";
 import { dynamicFixture } from "./comfyDynamicFixture";
 import { cacheComfyDisplayMetadata } from '../src/lib/comfyDisplayMetadata';
+
+const vectorPath = "../../backend/tests/fixtures/comfy_public_vectors.json";
+const publicVectors = JSON.parse(readFileSync(new URL(vectorPath, import.meta.url), "utf8"));
+it.each(publicVectors)("shared public vector: $id", vector => {
+  const cfg: SceneComfyCfg = { ...vector.metadata, content: typeof vector.workflow === "string" ? vector.workflow : JSON.stringify(vector.workflow),
+    paramValues: vector.flat, params: vector.descriptions, ...(vector.previous ? { comfyPublic: vector.previous } : {}) };
+  const before = structuredClone(cfg), safe = publicComfyConfig(cfg);
+  const expected = vector.expected;
+  expect({ workflow: safe.content ? JSON.parse(safe.content) : null, flat: safe.paramValues,
+    descriptions: safe.params, marker: safe.comfyPublic ?? null,
+    ...(vector.metadata ? { metadata: Object.fromEntries(Object.keys(vector.metadata).map(key => [key, (safe as unknown as Record<string, unknown>)[key]])) } : {}) }).toEqual({ ...expected,
+    workflow: typeof expected.workflow === "string" ? JSON.parse(expected.workflow) : expected.workflow });
+  if (vector.integer) expect(safe.content).toContain(vector.integer);
+  expect(publicComfyConfig(safe)).toEqual(safe);
+  expect(cfg).toEqual(before);
+});
+
+it("R2: generic path scrubbing preserves binding maps and free text", () => {
+  const cfg = { content: '{"7":{"class_type":"Node","inputs":{}}}', name: "C:/kept/name",
+    inputRoles: { "7|my_api_key": "prompt" as const }, inputNodeOf: { "7|my_api_key": "text" } };
+  const safe = publicComfyConfig(cfg);
+  expect(safe.inputRoles).toEqual(cfg.inputRoles);
+  expect(safe.inputNodeOf).toEqual(cfg.inputNodeOf);
+  expect(safe.name).toBe(cfg.name);
+  expect(safe.comfyPublic).toBeUndefined();
+});
+
+it("public COMBO copies ignore cached choices; Export alone may trust explicit definitions", () => {
+  const content = '{"7":{"class_type":"Node","inputs":{"token_normalization":"length","tokenizer":"clip"}}}';
+  const metadata: ComfyMetadata = { Node: { api_node: false, input_types: {}, outputs: [], input_definitions:
+    ["token_normalization", "tokenizer"].map(field => ({ field, type: "COMBO", required: false, widget: true, forceInput: false,
+      choices: [field === "tokenizer" ? "clip" : "length"] })) } };
+  cacheComfyMetadata(content, metadata);
+  expect(JSON.parse(publicComfyConfig({ content }).content!)["7"].inputs).toEqual({ token_normalization: "", tokenizer: "" });
+  const exported = publicComfyConfig({ content }, metadata);
+  expect(JSON.parse(exported.content!)["7"].inputs).toEqual({ token_normalization: "length", tokenizer: "clip" });
+  expect(exported.comfyPublic).toBeUndefined();
+});
+
+it("public copies do not cache derived dynamic content; explicit definitions keep repeated classification stable", () => {
+  const cfg = { content: '{"7":{"class_type":"Node","inputs":{"model.prompt":"keep","tokenizer":"clip"},"extra":"PRIVATE_META"}}' };
+  const metadata: ComfyMetadata = { Node: { api_node: false, input_types: {}, outputs: [], input_definitions: [
+    { field: "model.prompt", type: "STRING", required: true, widget: true, forceInput: false },
+    { field: "tokenizer", type: "COMBO", required: true, widget: true, forceInput: false, choices: ["clip"] },
+  ] } };
+  cacheComfyMetadata(cfg.content, metadata);
+  const safe = publicComfyConfig(cfg);
+  expect(safe.content).toContain('"model.prompt":"keep"');
+  expect(safe.content).not.toContain("clip");
+  expect(comfyMetadataFor(safe.content)).toBeUndefined();
+  expect(publicComfyConfig(safe, metadata)).toEqual(safe);
+});
+
+it("L1: saving 65 public Comfy cards does not write or evict live node definitions", () => {
+  invalidateComfyMetadata();
+  const contents = Array.from({ length: 65 }, (_, index) => JSON.stringify({ "7": { class_type: "Node", inputs: { count: index }, extra: "private" } }));
+  const metadata: ComfyMetadata = { Node: { input_types: {}, outputs: [], api_node: false, input_definitions: [] } };
+  contents.slice(0, 64).forEach(content => cacheComfyMetadata(content, metadata));
+  const revision = comfyMetadataRevision();
+  exportSceneText({ id: "many", name: "Many", created_at: 1, edges: [], cards: contents.map((content, index) => ({
+    id: String(index), kind: "comfy", x: 0, y: 0, comfyCfg: { content } })) });
+  expect(comfyMetadataRevision()).toBe(revision);
+  contents.slice(0, 64).forEach(content => expect(comfyMetadataFor(content)).toBe(metadata));
+});
+
+it("L1: rewriting an existing metadata cache entry does not evict the oldest entry", () => {
+  invalidateComfyMetadata();
+  const contents = Array.from({ length: 64 }, (_, index) => `content-${index}`);
+  contents.forEach(content => cacheComfyMetadata(content, {}));
+  cacheComfyMetadata(contents[63], {});
+  expect(comfyMetadataFor(contents[0])).toEqual({});
+});
 
 it('H4 display memory cannot authorize disclosure of an unclassified input', () => {
   invalidateComfyMetadata();
@@ -92,8 +166,8 @@ it("H3 public video copies redact every candidate and secret input but keep exec
   const before = structuredClone(cfg), safe = publicComfyConfig(cfg), raw = JSON.parse(safe.content!);
   expect(raw["1"].inputs).toEqual({ video: "", file: "", path: "" });
   expect(raw["2"].inputs).toEqual({ api_key: "", prompt: "http://internal.corp/story" });
-  expect(raw["2"]._meta.token).toBe("<redacted>");
-  expect(raw["2"].token).toBe("<redacted>");
+  expect(raw["2"]._meta).toBeUndefined();
+  expect(raw["2"].token).toBeUndefined();
   expect(safe.paramValues).toEqual({ "2|api_key": "" });
   expect(safe.comfyPublic?.redacted_slots).toHaveLength(4);
   expect(safe.comfyPublic?.rerun_blocked).toBe(true);
@@ -171,12 +245,12 @@ it.each([{ value: "x" }, { value: ["private.png"] }, { value: { file: "private.p
   expect(safe.comfyPublic).toMatchObject({ reason: "unparsed", rerun_blocked: true });
 });
 
-it("H3 structured input secrets are metadata while numeric secret inputs still block rerun", () => {
+it("nested secrets mark their top-level input while numeric exact secrets still block rerun", () => {
   const cfg = { content: '{"7":{"class_type":"X","inputs":{"settings":{"api_key":"fake","rows":[{"token":"fake"}],"token_count":5},"seed":18446744073709551615}}}' };
   const before = structuredClone(cfg), safe = publicComfyConfig(cfg);
   expect(JSON.parse(safe.content!)["7"].inputs.settings).toEqual({ api_key: "<redacted>", rows: [{ token: "<redacted>" }], token_count: 5 });
   expect(safe.content).toContain("18446744073709551615");
-  expect(safe.comfyPublic?.rerun_blocked).toBe(false);
+  expect(safe.comfyPublic?.rerun_blocked).toBe(true);
   expect(cfg).toEqual(before);
   expect(publicComfyConfig(safe)).toEqual(safe);
   const secrets = publicComfyConfig({ content: '{"7":{"class_type":"X","inputs":{"api_key":5,"token":true,"token_count":5}}}' });
@@ -189,7 +263,7 @@ it("H3 structured secret-named wires keep their binding", () => {
     "7": { class_type: "X", inputs: { settings: { token: ["1", 0], password: "fake" } } } }) };
   const safe = publicComfyConfig(cfg);
   expect(JSON.parse(safe.content!)["7"].inputs.settings).toEqual({ token: ["1", 0], password: "<redacted>" });
-  expect(safe.comfyPublic?.rerun_blocked).toBe(false);
+  expect(safe.comfyPublic?.rerun_blocked).toBe(true);
 });
 
 it("H3 empty public cards discard stale values and parameter descriptions while private keeps preserve them", () => {

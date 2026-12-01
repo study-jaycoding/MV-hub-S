@@ -450,6 +450,8 @@ def share_intent_outcome(intent_id: str, seq: int) -> dict[str, str]:
         if isinstance(observed, dict) and observed.get("share_correction_deferred") is True:
             return {"state": "failed", "reason": "share_correction_deferred"}
         return {"state": "failed", "reason": "composite_final_refused" if row.get("base_shared") else "composite_reverted"}
+    if row["status"] == "rejected" and code == "comfy_public_republish_required":
+        return {"state": "failed", "reason": code}
     return {"state": "unknown"}
 
 

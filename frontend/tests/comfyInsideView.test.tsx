@@ -2100,6 +2100,42 @@ it("밖 배정이 묶음 이름 끝까지 차면 빈 칸을 더 만들지 않는
     "model.reference_images.image_3 · image_3.png"]);
 });
 
+it.each([{}, { fields: null }, true, 7, { fields: [7] }])("gap plan: corrupt entry %j renders through ComfyCard and inside view without saving", async entry => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyInputNodesError } = await import("../src/lib/comfyWorkflow");
+  const { prepareSceneComfyInputs } = await import("../src/lib/sceneComfyInputs");
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: 0, y: 0 }];
+  cfg.inputNodeOf = { [key]: "r" }; cfg.inputRoles = { [key]: "multimodal" };
+  cfg.inputGroupPlan = { [key]: entry } as never;
+  const before = structuredClone(cfg);
+  await mount({ ...initial, cards: [f.card], edges: [] });
+  expect(view.container.querySelector(".scene-comfynode-body")).not.toBeNull();
+  enter(); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); }); await settle();
+  expect(inside()).not.toBeNull();
+  expect(() => prepareSceneComfyInputs(f.card.id, {}, [f.card], [], {}, {})).toThrow(comfyInputNodesError(cfg)!);
+  expect(cfg).toEqual(before); expect(saved).not.toHaveBeenCalled();
+});
+
+it("gap plan: SceneBoard passes the plan to inside view, showing the restored middle gap and assigned physical row", async () => {
+  const { cutFixture } = await import("./comfyDynamicFixture");
+  const { comfyGroupDefinition, editWorkflowNumbers, cacheComfyMetadata } = await import("../src/lib/comfyWorkflow");
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: -300, y: 0 }];
+  cfg.inputNodeOf = { [key]: "r" }; cfg.inputRoles = { [key]: "multimodal" };
+  cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1,
+    definitionKey: comfyGroupDefinition(cfg, key)!.definitionKey } };
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { delete copy["7"].inputs["model.reference_images.image_1"]; });
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const edge = { id: "r", from: f.ref.id, to: f.card.id, comfyInput: "$ref|r" };
+  await mount({ ...initial, cards: [f.card, { ...f.ref, refs: f.ref.refs!.slice(0, 1) }], edges: [edge] });
+  enter(); await act(async () => { parses.forEach(parse => parse.resolve({ ...result(""), node_metadata: f.metadata })); }); await settle();
+  expect(row("7|model.reference_images.image_1").classList.contains("empty-socket")).toBe(false);
+  expect(row("7|model.reference_images.image_3").classList.contains("empty-socket")).toBe(true);
+  expect(inside()!.querySelector('[data-input-node-id="r"]')).not.toBeNull();
+  expect(saved).not.toHaveBeenCalled();
+});
+
 it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 남기고 직접 해제할 수 있다", async () => {
   const state = await dynamicInside();
   chooseRole("7|model.first_frame", "Multimodal");
@@ -2119,6 +2155,26 @@ it("C2 옵션 변경은 활성 빈 칸을 바꾸며 이전 역할은 안내에 �
 it("C2 정의에만 있던 글 기본값도 저장하고 메타 실패·불완전에서는 역할을 보존한다", async () => {
   const state = await dynamicInside();
   expect(valueButton("7|model.prompt").textContent).toBe("값 입력 필요 · 기본 글");
+  // B안(Jay 12-01): 필수 빈 칸 줄만 .need — '값 입력 필요' 는 빨간 글자, 기본값은 흐린 따로 글자
+  expect(row("7|model.prompt").classList.contains("need")).toBe(true);
+  expect(valueButton("7|model.prompt").querySelector(".comfy-inside-need")?.textContent).toBe("값 입력 필요");
+  expect(valueButton("7|model.prompt").querySelector(".comfy-inside-need-default")?.textContent).toBe(" · 기본 글");
+  expect(row("7|model").classList.contains("need")).toBe(false);
+  // 내보낸(역할 있는) 칸이어도 비어 있으면 빨강이 역할 색을 이긴다 — 실제 CSS 파일로 계산
+  const css = document.createElement("style");
+  css.textContent = readFileSync(new NodeURL("../src/styles/comfy-inside.css", import.meta.url), "utf8");
+  document.head.append(css);
+  try {
+    const probe = document.createElement("div");
+    probe.className = "comfy-inside-widget";
+    probe.innerHTML = '<div class="comfy-inside-input exposed role-option need"><button class="comfy-inside-dot"></button><span><label>x</label></span></div>';
+    document.body.append(probe);
+    const line = probe.firstElementChild as HTMLElement;
+    expect(getComputedStyle(line).boxShadow).toContain("#ff6b6b");
+    expect(getComputedStyle(line.querySelector("button")!).borderColor).toBe("rgb(255, 107, 107)");
+    expect(getComputedStyle(line.querySelector("label")!).color).toBe("rgb(255, 179, 179)");
+    probe.remove();
+  } finally { css.remove(); }
   click(valueButton("7|model.prompt"));
   key("Enter", {}, row("7|model.prompt").querySelector("input")!);
   expect(state.onEdit).toHaveBeenCalledWith("7|model.prompt", "기본 글");

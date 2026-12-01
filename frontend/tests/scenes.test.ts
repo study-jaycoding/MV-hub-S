@@ -22,6 +22,18 @@ import {
   type Scene,
 } from "../src/lib/scenes";
 
+it("gap plan: scene v2, keep and stored-scene readers preserve v4 and damaged plans without downgrade", () => {
+  const plan = { "7|model.reference_images": { fields: ["model.reference_images.image_1"], required: ["model.reference_images.image_1"], end: 2, definitionKey: "0".repeat(64) } };
+  const scene: Scene = { id: "plan", name: "plan", created_at: 0, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content: '{"7":{"class_type":"Node","inputs":{}}}', inputBindingVersion: 4, inputGroupPlan: plan,
+      inputNodes: [{ id: "r", kind: "ref", x: 0, y: 0 }], inputNodeOf: { "7|model.reference_images": "r" }, inputRoles: { "7|model.reference_images": "multimodal" } } }] };
+  for (const text of [exportSceneText(scene), exportSceneKeepText(scene, "keep")]) {
+    expect(JSON.parse(text).version).toBe(2);
+    expect(parseSceneImport(text).cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 4, inputGroupPlan: plan });
+  }
+  expect(readStoredScene(JSON.parse(JSON.stringify(scene)))?.cards[0].comfyCfg).toMatchObject({ inputBindingVersion: 4, inputGroupPlan: plan });
+});
+
 it.each([
   undefined,
   { content: "{}", paramValues: { "1|seed": 7 } },
@@ -43,6 +55,20 @@ it("non_comfy_scene_exports_v1", () => {
     expect(parseSceneImport(text).cards[0].kind).toBe("text");
   }
   for (const raw of [null, [], {}, { cards: null }, { cards: [null] }, { cards: [1] }]) expect(sceneExportVersion(raw)).toBe(2);
+});
+
+it("public scene export scrubs each Comfy copy while private keeps preserve all originals", () => {
+  const content = JSON.stringify({ "7": { class_type: "Node", inputs: { my_api_key: "PRIVATE_BODY", settings: { cache_path: "C:/PRIVATE_CACHE" } },
+    _meta: { title: "Kept", account_email: "PRIVATE_EMAIL" }, extra: "PRIVATE_EXTRA" } });
+  const scene: Scene = { id: "s", name: "S", created_at: 1, edges: [], cards: [{ id: "c", kind: "comfy", x: 0, y: 0,
+    comfyCfg: { content, paramValues: { "7|x-auth-token": "PRIVATE_FLAT" }, params: [{ key: "7|tokenizer", label: "Tokenizer", type: "text", choices: ["PRIVATE_CHOICE"] }] } }] };
+  const before = structuredClone(scene), exported = exportSceneText(scene);
+  expect(exported).not.toContain("PRIVATE");
+  const cfg = parseSceneImport(exported).cards[0].comfyCfg!;
+  expect(cfg.comfyPublic?.rerun_blocked).toBe(true);
+  expect(cfg.comfyPublic?.redacted_slots).toHaveLength(3);
+  expect(parseSceneImport(exportSceneKeepText(scene, "Keep")).cards[0].comfyCfg).toMatchObject(scene.cards[0].comfyCfg!);
+  expect(scene).toEqual(before);
 });
 
 it("accepts_only_versions_1_and_2", () => {

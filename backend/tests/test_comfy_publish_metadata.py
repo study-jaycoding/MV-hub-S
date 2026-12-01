@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -31,6 +32,21 @@ def metadata():
     }
 
 
+def counterexample(location):
+    params = metadata()
+    values = {"my_api_key": "private-alias-key", "x-auth-token": "private-alias-token", "model_path": "C:/private/model",
+              "settings": {"api_key": "private-exact", "my_api_key": "private-nested-key", "cache_path": "/private/cache"}}
+    params["comfy_workflow"]["7"] = {"class_type": "Node", "inputs": values if location == "workflow" else {},
+        "_meta": {"title": "Kept", "comfy_api_key": "private-meta-key", "account_email": "private-meta-email"},
+        "extra": "private-node-extra"}
+    if location == "flat":
+        params.update({"7|" + field: value for field, value in values.items()})
+    if location == "descriptions":
+        params["params"] = [{"key": "7|" + field, "choices": [value], "type": "text", "label": field}
+                            for field, value in values.items() if field != "settings"]
+    return params
+
+
 def references():
     return [{"id": "ref", "type": "image", "file_path": "/api/comfy/inputs/private/old.png", "source": "portrait.png", "source_url": "asset:private", "role": "image", "position": 0, "content_sha": "a" * 64, "asset_content_id": "sha256:" + "a" * 64}]
 
@@ -38,6 +54,51 @@ def references():
 def public(params, refs=None, **kwargs):
     from app.services.comfy_public_params import public_comfy_copy
     return public_comfy_copy(params, refs, **kwargs)
+
+
+PUBLIC_VECTORS = json.loads((Path(__file__).parent / "fixtures" / "comfy_public_vectors.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("vector", PUBLIC_VECTORS, ids=lambda vector: vector["id"])
+def test_shared_public_vector(vector):
+    source = {**vector.get("metadata", {}), "comfy_workflow": vector["workflow"], **vector["flat"], "params": vector["descriptions"]}
+    if vector["previous"]:
+        source["comfy_public"] = vector["previous"]
+    before = copy.deepcopy(source)
+    safe, _ = public(source)
+    workflow = safe.get("comfy_workflow")
+    expected = copy.deepcopy(vector["expected"])
+    if isinstance(workflow, str):
+        workflow = json.loads(workflow)
+    if isinstance(expected["workflow"], str):
+        expected["workflow"] = json.loads(expected["workflow"])
+    assert {"workflow": workflow, "flat": {key: value for key, value in safe.items() if "|" in key},
+            "descriptions": safe.get("params"), "marker": safe.get("comfy_public"),
+            **({"metadata": {key: safe.get(key) for key in vector["metadata"]}} if "metadata" in vector else {})} == expected
+    if vector["integer"]:
+        assert vector["integer"] in safe["comfy_workflow"]
+    assert public(safe)[0] == safe
+    assert source == before
+
+
+def test_non_descriptor_metadata_keeps_exact_match_redaction():
+    source = {"comfy_workflow": {"7": {"class_type": "Node", "inputs": {}}},
+              "extra": {"other|field": {"api_key": "private-nested"}},
+              "params": [{"api_key": "private-row"}, {"key": "7|count", "choices": [5], "api_key": "private-description"}]}
+    safe, _ = public(source)
+    assert "private-" not in json.dumps(safe)
+    assert safe["params"][1]["key"] == "7|count"
+    assert public(safe)[0] == safe
+
+
+def test_l6_generic_metadata_partial_names_and_empty_exact_names():
+    source = {"comfy_workflow": {"7": {"class_type": "Node", "inputs": {}}},
+              "tokenizer": "clip", "api_key": None, "token": "", "password": False}
+    safe, _ = public(source)
+    assert safe["tokenizer"] == safe["password"] == "<redacted>"
+    assert safe["api_key"] is None and safe["token"] == ""
+    assert safe["comfy_public"]["rerun_blocked"] is False
+    assert public(safe)[0] == safe
 
 
 def test_h3_all_video_candidates_and_secret_inputs_block_rerun():
@@ -50,7 +111,7 @@ def test_h3_all_video_candidates_and_secret_inputs_block_rerun():
     assert safe["comfy_workflow"]["1"]["inputs"] == dict.fromkeys(("video", "file", "path"), "")
     assert safe["comfy_workflow"]["2"]["inputs"] == {"api_key": "", "prompt": "http://internal.corp/story", "seed": 18446744073709551615}
     assert safe["2|api_key"] == ""
-    assert safe["comfy_workflow"]["2"]["_meta"]["token"] == "<redacted>"
+    assert "_meta" not in safe["comfy_workflow"]["2"]
     assert { (s["node_id"], s["field"]) for s in safe["comfy_public"]["redacted_slots"] } == {
         ("1", "video"), ("1", "file"), ("1", "path"), ("2", "api_key")}
     assert safe["comfy_public"]["rerun_blocked"] is True
@@ -113,7 +174,7 @@ def test_h3_dynamic_scalar_types_are_their_own_classification(location, value):
         assert "comfy_workflow" not in safe and "7|model.duration" not in safe
 
 
-def test_h3_numeric_secrets_still_block_but_structured_secrets_are_metadata():
+def test_numeric_secrets_and_nested_secrets_both_block_the_top_level_input():
     source = {"comfy_workflow": {"7": {"class_type": "X", "inputs": {
         "settings": {"api_key": "fake", "rows": [{"token": "fake"}], "token_count": 5}, "seed": 18446744073709551615}}}}
     before = copy.deepcopy(source)
@@ -121,7 +182,7 @@ def test_h3_numeric_secrets_still_block_but_structured_secrets_are_metadata():
     assert safe["comfy_workflow"]["7"]["inputs"]["settings"] == {
         "api_key": "<redacted>", "rows": [{"token": "<redacted>"}], "token_count": 5}
     assert safe["comfy_workflow"]["7"]["inputs"]["seed"] == 18446744073709551615
-    assert safe["comfy_public"]["rerun_blocked"] is False
+    assert safe["comfy_public"]["rerun_blocked"] is True
     assert source == before and public(safe)[0] == safe
     source["comfy_workflow"]["7"]["inputs"].update(api_key=5, token=True)
     safe, _ = public(source)
@@ -134,7 +195,7 @@ def test_h3_structured_secret_named_wires_keep_their_binding():
         "7": {"class_type": "X", "inputs": {"settings": {"token": ["1", 0], "password": "fake"}}}}}
     safe, _ = public(source)
     assert safe["comfy_workflow"]["7"]["inputs"]["settings"] == {"token": ["1", 0], "password": "<redacted>"}
-    assert safe["comfy_public"]["rerun_blocked"] is False
+    assert safe["comfy_public"]["rerun_blocked"] is True
 
 
 @pytest.mark.parametrize("url", ["http://workstation/a", "http://host.local/a", "https://files.private.corp/a",
@@ -304,8 +365,9 @@ def original(params=None):
     return gid
 
 
-def test_public_boundaries_and_legacy_replay(storage, monkeypatch):
-    gid = original()
+@pytest.mark.parametrize("location", ["workflow", "flat", "descriptions"])
+def test_public_boundaries_and_legacy_replay(storage, monkeypatch, location):
+    gid = original(counterexample(location))
     before = repo.get_generation(gid)
     bundle = repo.export_bundle(gen_ids=[gid])
     item = bundle["generations"][0]
@@ -460,10 +522,11 @@ def test_redacted_roundtrip_non_dict_stored_comfy_params_are_not_protected(stora
     assert repo.get_generation(gid)["params"]["comfy_public"]["redacted"]
 
 
-def test_public_boundaries_and_legacy_replay_all_queries_and_private_keep(storage, monkeypatch):
+@pytest.mark.parametrize("location", ["workflow", "flat", "descriptions"])
+def test_public_boundaries_and_legacy_replay_all_queries_and_private_keep(storage, monkeypatch, location):
     from app.routers import scene_keeps
     from app.repo.generation_rows import original_generation_metadata
-    gid = original()
+    gid = original(counterexample(location))
     before = repo.get_generation(gid)
     with db.get_connection() as conn:
         conn.execute("UPDATE generation SET is_source=1 WHERE id=?", (gid,))
@@ -486,9 +549,10 @@ def test_public_boundaries_and_legacy_replay_all_queries_and_private_keep(storag
     assert "private" not in json.dumps(repo.get_generation(gid)["params"])
 
 
-def test_public_boundaries_and_legacy_replay_old_sender_and_reference_identity(storage, monkeypatch):
+@pytest.mark.parametrize("location", ["workflow", "flat", "descriptions"])
+def test_public_boundaries_and_legacy_replay_old_sender_and_reference_identity(storage, monkeypatch, location):
     from app.routers import publish
-    gid = original()
+    gid = original(counterexample(location))
     before = repo.get_generation(gid)
     item = {"generation": {**before, "id": "legacy-sender", "origin": "local"},
             "asset": {"type": "image", "file_path": "https://example.test/other.png"}, "references": before["references"]}
@@ -585,11 +649,12 @@ def test_redacted_roundtrip_uses_only_this_database_run_link(storage, linked):
     assert ("comfy_public" in saved) is (not linked)
 
 
-def test_public_boundaries_and_legacy_replay_zip(storage):
+@pytest.mark.parametrize("location", ["workflow", "flat", "descriptions"])
+def test_public_boundaries_and_legacy_replay_zip(storage, location):
     path = storage / "submitted.png"
     path.write_bytes(b"submitted")
     cid = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-    params = metadata()
+    params = counterexample(location)
     archive = asset_bundle.build_bundle({"params": params, "assets": [{"type": "image", "asset_content_id": cid}], "references": [{"type": "image", "asset_content_id": cid, "role": "image", "position": 0}]}, lambda row, content_id: path)
     try:
         with zipfile.ZipFile(archive) as bundle:

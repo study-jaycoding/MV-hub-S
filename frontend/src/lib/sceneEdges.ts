@@ -1,3 +1,4 @@
+import { comfyNodeBindings } from "./comfyWorkflow";
 // SceneBoard 의 '순수 엣지 기하/그래프 계산'을 컴포넌트에서 추출(렌더마다 인라인으로 돌던 것).
 //  · DOM/이벤트/상태를 건드리지 않는 순수 함수만 모은다 — 측정 크기는 호출자가 넘긴다.
 //  · 등가성 보존이 목적이라 원본의 반복/큐 순서·판정 로직을 그대로 옮긴다.
@@ -497,12 +498,12 @@ export function comfyLegacyRoleConfig(cfg: SceneComfyCfg): SceneComfyCfg {
 const comfyPortsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; exposed: string[] | undefined;
   params: SceneComfyCfg["params"]; version: SceneComfyCfg["inputBindingVersion"]; ports: ComfyInputPort[];
   revision?: number; scope?: string; metadata?: ComfyMetadata; roles?: [string, unknown][]; values?: [string, unknown][]; cuts?: string;
-  nodes?: string; owners?: [string, unknown][] }>();
+  plan?: string; nodes?: string; owners?: [string, unknown][] }>();
 const sameComfyEntries = (entries: [string, unknown][], values: Record<string, unknown> = {}) =>
   entries.length === Object.keys(values ?? {}).length && entries.every(([key, value]) => ownEntry(values ?? {}, key) === value);
 type ComfyMultimodalCandidate = ComfyInputPort & { capacity: number; group?: true; fields?: string[]; cutFields?: string[] };
 const comfyCandidatesCache = new WeakMap<SceneComfyCfg, { content: string | undefined; metadata: ComfyMetadata | undefined; revision: number;
-  values: [string, unknown][]; cuts: string; candidates: ComfyMultimodalCandidate[] }>();
+  values: [string, unknown][]; cuts: string; plan: string; candidates: ComfyMultimodalCandidate[] }>();
 const comfySlotsCache = new WeakMap<SceneComfyCfg, { content: string | undefined; slots: ComfyInputPort[] }>();
 
 /** 옛 순서 주입과 같은 슬롯 순서. 화면용 자동 점과 명시 전환에서만 사용한다. */
@@ -530,7 +531,7 @@ export function comfyMediaSlots(cfg: SceneCard["comfyCfg"]): ComfyInputPort[] {
 export function comfyMultimodalCandidates(cfg: SceneCard["comfyCfg"], metadata = comfyMetadataFor(cfg?.content)): ComfyMultimodalCandidate[] {
   if (!cfg) return [];
   const cached = comfyCandidatesCache.get(cfg);
-  if (cached && cached.content === cfg.content && cached.metadata === metadata && cached.revision === comfyMetadataRevision() && cached.cuts === JSON.stringify(cfg.cutLinks) && sameComfyEntries(cached.values, cfg.paramValues)) return cached.candidates;
+  if (cached && cached.content === cfg.content && cached.metadata === metadata && cached.revision === comfyMetadataRevision() && cached.cuts === JSON.stringify(cfg.cutLinks) && cached.plan === JSON.stringify(cfg.inputGroupPlan) && sameComfyEntries(cached.values, cfg.paramValues)) return cached.candidates;
   const original = parseComfyWorkflow(cfg.content || ""), sourceMetadata = metadata;
   metadata ??= {};
   const graph = comfyDisplayOrder(comfyCutGraph(cfg, metadata), metadata);
@@ -556,13 +557,16 @@ export function comfyMultimodalCandidates(cfg: SceneCard["comfyCfg"], metadata =
         const fileNode = original.nodes.find(item => item.id === node.id)!;
         const last = Math.max(-1, ...grow.names.flatMap((name, index) => fileNode.inputs.some(input => input.field === `${field}.${name}`) ? [index] : []));
         const cutFields = grow.names.map(name => `${field}.${name}`).filter(path => comfyCutKeys(cfg.cutLinks).includes(`${node.id}|${path}`));
-        const fields = [...cutFields, ...grow.names.slice(last + 1).map(name => `${field}.${name}`).filter(path => !cutFields.includes(path))];
+        const plan = cfg.inputGroupPlan?.[port.key];
+        const fields = Array.isArray(plan?.fields) && plan.fields.every(path => typeof path === "string")
+          ? [...new Set([...cutFields, ...plan.fields])].filter(path => !source.inputs.some(input => input.field === path))
+          : [...cutFields, ...grow.names.slice(last + 1).map(name => `${field}.${name}`).filter(path => !cutFields.includes(path))];
         groups.push({ ...port, group: true, capacity: fields.length, fields, cutFields });
       } else if (!grow && !definition.widget && !source.inputs.some(input => input.field === field)) blank.push({ ...port, capacity: 1 });
     }
   }
   const candidates = [...loaders, ...blank, ...groups];
-  comfyCandidatesCache.set(cfg, { content: cfg.content, metadata: sourceMetadata, revision: comfyMetadataRevision(), values: Object.entries(cfg.paramValues ?? {}), cuts: JSON.stringify(cfg.cutLinks), candidates });
+  comfyCandidatesCache.set(cfg, { content: cfg.content, metadata: sourceMetadata, revision: comfyMetadataRevision(), values: Object.entries(cfg.paramValues ?? {}), cuts: JSON.stringify(cfg.cutLinks), plan: JSON.stringify(cfg.inputGroupPlan), candidates });
   return candidates;
 }
 
@@ -584,10 +588,10 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMeta
   const revision = comfyRoleBindings(cfg) ? comfyMetadataRevision() : undefined;
   const scope = comfyRoleBindings(cfg) ? comfyMetadataScope() : undefined;
   if (cached && cached.content === cfg.content && cached.exposed === cfg.paramExposed && cached.params === cfg.params && cached.version === cfg.inputBindingVersion
-    && cached.revision === revision && cached.scope === scope && (!comfyRoleBindings(cfg) || cached.metadata === metadata) && cached.cuts === JSON.stringify(cfg.cutLinks)
+    && cached.revision === revision && cached.scope === scope && (!comfyRoleBindings(cfg) || cached.metadata === metadata) && cached.cuts === JSON.stringify(cfg.cutLinks) && cached.plan === JSON.stringify(cfg.inputGroupPlan)
     && (!comfyRoleBindings(cfg) || sameComfyEntries(cached.roles ?? [], cfg.inputRoles) && sameComfyEntries(cached.values ?? [], cfg.paramValues))
-    && (cfg.inputBindingVersion !== 3 || cached.nodes === JSON.stringify(cfg.inputNodes) && sameComfyEntries(cached.owners ?? [], cfg.inputNodeOf))) return cached.ports;
-  if (cfg.inputBindingVersion === 3) {
+    && (!comfyNodeBindings(cfg) || cached.nodes === JSON.stringify(cfg.inputNodes) && sameComfyEntries(cached.owners ?? [], cfg.inputNodeOf))) return cached.ports;
+  if (comfyNodeBindings(cfg)) {
     const error = comfyInputNodesError(cfg);
     if (error) return [];
     const slots = comfyMultimodalSlots(cfg, metadata), prompts = comfyPromptKeys(cfg, metadata);
@@ -601,7 +605,7 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMeta
         label, name: label, named, title: `${label}${named ? ` · ${base}` : ""}${keys.length ? `${named ? " → " : " · "}${keys[0]}${keys.length > 1 ? ` 외 ${keys.length - 1}` : ""}` : ""}`, enabled: !reason, reason };
     })), { key: COMFY_SET_PLACEHOLDER, lane: "set", type: "set", label: "SET", name: "SET", named: false, enabled: true }];
     comfyPortsCache.set(cfg, { content: cfg.content, exposed: cfg.paramExposed, params: cfg.params, version: cfg.inputBindingVersion,
-      revision, scope, metadata, cuts: JSON.stringify(cfg.cutLinks), roles: Object.entries(cfg.inputRoles ?? {}), values: Object.entries(cfg.paramValues ?? {}),
+      revision, scope, metadata, cuts: JSON.stringify(cfg.cutLinks), plan: JSON.stringify(cfg.inputGroupPlan), roles: Object.entries(cfg.inputRoles ?? {}), values: Object.entries(cfg.paramValues ?? {}),
       nodes: JSON.stringify(cfg.inputNodes), owners: Object.entries(cfg.inputNodeOf ?? {}), ports });
     return ports;
   }
@@ -624,7 +628,7 @@ export function comfyInputPorts(cfg: SceneCard["comfyCfg"], metadata = comfyMeta
       port.named = false;
     }
     comfyPortsCache.set(cfg, { content: cfg.content, exposed: cfg.paramExposed, params: cfg.params, version: cfg.inputBindingVersion,
-      revision, scope, metadata, cuts: JSON.stringify(cfg.cutLinks), roles: Object.entries(cfg.inputRoles ?? {}), values: Object.entries(cfg.paramValues ?? {}), ports });
+      revision, scope, metadata, cuts: JSON.stringify(cfg.cutLinks), plan: JSON.stringify(cfg.inputGroupPlan), roles: Object.entries(cfg.inputRoles ?? {}), values: Object.entries(cfg.paramValues ?? {}), ports });
     return ports;
   }
   if (cfg.inputBindingVersion !== undefined && cfg.inputBindingVersion !== 1) return [];
@@ -673,7 +677,7 @@ export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<stri
   if (from.kind === "set") return key === undefined || key === COMFY_SET_PLACEHOLDER ? COMFY_SET_PLACEHOLDER : undefined;
   if (to.comfyCfg?.inputBindingVersion !== 1 && !comfyRoleBindings(to.comfyCfg)) return;
   const candidates = comfyInputPorts(to.comfyCfg).filter(port => comfyPortAcceptsSource(port, from, to, cards, edges));
-  if (to.comfyCfg?.inputBindingVersion === 3) {
+  if (comfyNodeBindings(to.comfyCfg)) {
     const lane = candidates.some(port => port.lane === "ref") ? "ref" : "text";
     if (key === undefined && comfyInputPorts(to.comfyCfg).filter(port => port.lane === lane).length !== 1) return;
     const ports = candidates.filter(port => key === undefined ? port.lane === lane : port.key === key);
@@ -696,7 +700,7 @@ export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<stri
 export function comfyConnectionReason(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
   if (to.kind === "comfy" && key === COMFY_SET_PLACEHOLDER && from.kind !== "set") return "SET 입력점에는 SET 카드만 연결할 수 있습니다";
   if (to.kind !== "comfy" || !comfyBound(to.comfyCfg) || selectComfyInput(from, to, cards, edges, key) !== undefined) return;
-  if (key === undefined && to.comfyCfg?.inputBindingVersion === 3) return "입력점이 여러 개이거나 연결할 수 없습니다 — 목적 Ref·Text 점을 고르세요";
+  if (key === undefined && comfyNodeBindings(to.comfyCfg)) return "입력점이 여러 개이거나 연결할 수 없습니다 — 목적 Ref·Text 점을 고르세요";
   const port = comfyInputPorts(to.comfyCfg).find(item => item.key === key);
   return port?.reason || "연결할 수 없습니다 — 역할·입력 종류·중복을 확인하고 Prompt가 여러 개면 목적 점을 고르세요";
 }
@@ -790,7 +794,7 @@ export function comfyInputPromptTextOf(
     const resolved = resolvePortEdges(cardsById, edges);
     const file = comfyFileValues(parseComfyWorkflow(cfg.content || ""));
     return keys.map(key => {
-      const edge = resolved.find(item => item.to === cardId && item.comfyInput === (cfg?.inputBindingVersion === 3 ? `$text|${cfg.inputNodeOf?.[key]}` : key));
+      const edge = resolved.find(item => item.to === cardId && item.comfyInput === (comfyNodeBindings(cfg) ? `$text|${cfg.inputNodeOf?.[key]}` : key));
       return edge ? comfyBoundTextOf(edge.from, cardsById, resolved, overlay, new Set(seen)) ?? "" : String(cfg.paramValues?.[key] ?? file[key] ?? "");
     }).filter(text => text.trim()).join("\n");
   }

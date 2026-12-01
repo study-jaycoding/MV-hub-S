@@ -17,13 +17,105 @@ import * as flash from "../src/lib/flash";
 import * as runState from "../src/lib/comfyRunState";
 import { applyComfyResolution } from "../src/features/canvas/comfyCommands";
 import { comfySceneFingerprints, prepareSceneComfyInputs, upgradeComfyInputBindings, upgradeComfyInputNodes } from "../src/lib/sceneComfyInputs";
-import { cacheComfyMetadata, invalidateComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
+import { cacheComfyMetadata, comfyGroupDefinition, comfyInputNodesError, editWorkflowNumbers, invalidateComfyMetadata, comfyContentKey } from "../src/lib/comfyWorkflow";
+import { setLang } from "../src/lib/i18n";
 import { comfyCardRuntime, type ComfyCanvasResolution } from "../src/lib/comfyRunState";
 import type { Scene } from "../src/lib/scenes";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { comfyInputPorts, comfyMinCardHeight, comfyPortDelta } from "../src/lib/sceneEdges";
 import { CARD_H } from "../src/lib/sceneDerive";
 import { attachComfyEnvelope } from "../src/lib/comfyImportExport";
+
+function plannedFixture() {
+  const f = cutFixture(), cfg = f.card.comfyCfg!, key = "7|model.reference_images";
+  const definitionKey = comfyGroupDefinition(cfg, key, f.metadata)!.definitionKey;
+  cfg.inputBindingVersion = 4; cfg.inputNodes = [{ id: "r", kind: "ref", x: 0, y: 0 }];
+  cfg.inputRoles = { [key]: "multimodal" }; cfg.inputNodeOf = { [key]: "r" };
+  cfg.inputGroupPlan = { [key]: { fields: ["model.reference_images.image_1", "model.reference_images.image_3"], required: ["model.reference_images.image_1"], end: 1, definitionKey } };
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { delete copy["7"].inputs["model.reference_images.image_1"]; });
+  cfg.cutLinks = undefined;
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  return f;
+}
+
+it.each(["replaceComfyWorkflow", "role", "node"])("gap plan: %s prunes the plan and v4 in one Undo/Redo", action => {
+  const f = plannedFixture(), before = structuredClone(f.card);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.card], edges: [] }} />));
+  const command = action === "replaceComfyWorkflow" ? { type: "replaceComfyWorkflow" as const, cardId: f.card.id, workflow: { content: f.card.comfyCfg!.content!, name: "replacement", nodeCount: 2 } }
+    : action === "role" ? { type: "setComfyInputRole" as const, cardId: f.card.id, expectedContent: f.card.comfyCfg!.content!, key: "7|model.reference_images" }
+    : { type: "deleteComfyInputNodes" as const, cardId: f.card.id, expectedContent: f.card.comfyCfg!.content!, kinds: ["ref" as const], nodeIds: ["r"] };
+  act(() => expect(session.commit(command)).toBe(true));
+  expect(readCards()[0].comfyCfg?.inputGroupPlan).toBeUndefined();
+  expect(readCards()[0].comfyCfg?.inputBindingVersion).toBe(3);
+  act(() => session.undo()); expect(readCards()[0].comfyCfg).toEqual(before.comfyCfg);
+  act(() => session.redo()); expect(readCards()[0].comfyCfg?.inputGroupPlan).toBeUndefined();
+});
+
+it.each(["ko", "en"] as const)("gap plan: corrupt-plan edits show the execution remedy (%s) without changing cards or Undo", lang => {
+  setLang(lang);
+  try {
+    const f = plannedFixture(), cfg = f.card.comfyCfg!;
+    cfg.inputGroupPlan!["7|model.reference_images"].fields = null as never;
+    const before = structuredClone(f.card), error = comfyInputNodesError(cfg)!;
+    expect(error).toBe(lang === "ko" ? "Comfy 입력 채움 계획이 손상되었습니다 — API 파일을 다시 넣으세요"
+      : "Comfy input fill plan is damaged — import the API file again");
+    act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.card], edges: [] }} />));
+    const commands = [
+      { type: "editComfyParam" as const, cardId: f.card.id, key: "7|model", value: "other" },
+      { type: "saveComfyConfig" as const, cardId: f.card.id, cfg: { paramExposed: [] } },
+      { type: "moveComfyInsideNodes" as const, cardId: f.card.id, expectedContent: cfg.content!, positions: { "7": { x: 1, y: 2 } } },
+      { type: "importComfyLayout" as const, cardId: f.card.id, expectedContent: cfg.content!, layout: { v: 1 as const, contentKey: comfyContentKey(cfg.content!), source: "comfyui" as const, nodes: { "7": { x: 1, y: 2 } } } },
+      { type: "resetComfyLayout" as const, cardId: f.card.id, expectedContent: cfg.content! },
+    ];
+    for (const command of commands) {
+      layoutErrors.mockClear(); act(() => expect(session.commit(command)).toBe(false));
+      expect(layoutErrors).toHaveBeenCalledExactlyOnceWith(error);
+    }
+    expect(readCards()[0]).toEqual(before); expect(changed).not.toHaveBeenCalled();
+    expect(takeSceneHistory("comfy-session-a", session.snapshot()!)?.undo ?? []).toHaveLength(0);
+  } finally { setLang("ko"); }
+});
+
+it("A11: v1 parameter edit and minimum height share one deferred Undo", () => {
+  const content = '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"old"}}}';
+  const card: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0, h: 40, comfyCfg: { content, inputBindingVersion: 1,
+    paramExposed: ["1|text"], params: [{ key: "1|text", label: "Text", type: "text", inputType: "STRING" }], paramValues: { "1|text": "old" } } };
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [card], edges: [] }} />));
+  expect(changed).not.toHaveBeenCalled();
+  act(() => { expect(session.commit({ type: "editComfyParam", cardId: "c", key: "1|text", value: "new" })).toBe(true); session.flush(); });
+  expect(readCards()[0].h).toBe(comfyMinCardHeight(readCards()[0].comfyCfg));
+  expect(readCards()[0].comfyCfg?.paramValues?.["1|text"]).toBe("new");
+  act(() => session.undo()); expect(readCards()[0]).toEqual(card);
+  act(() => session.redo()); expect(readCards()[0].h).toBeGreaterThan(40);
+});
+
+it.each([false, true])("gap plan: batch execution snapshots accept the plan and reject changes during execution (%s)", async change => {
+  const notices = vi.spyOn(flash, "flashMsg");
+  // No external media is needed: an active workflow wire satisfies the required gap.
+  const f = plannedFixture(), cfg = f.card.comfyCfg!;
+  cfg.content = editWorkflowNumbers(cfg.content!, copy => { copy["7"].inputs["model.reference_images.image_1"] = ["1", 0]; });
+  cacheComfyMetadata(cfg.content!, f.metadata);
+  const out: SceneCard = { id: "other", kind: "generation", x: 900, y: 0 };
+  const second: SceneCard = { id: "second", kind: "comfy", x: 500, y: 0,
+    comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } };
+  cacheComfyMetadata(second.comfyCfg!.content!, { SaveImage: { api_node: false, input_types: {}, input_definitions: [], outputs: [] } });
+  setHubFeatures(["comfy_input_binding_v1", "comfy_dynamic_inputs_v1"]);
+  act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards: [f.card, second, out], edges: [{ id: "chain", from: f.card.id, to: "second" }, { id: "out", from: "second", to: "other" }] }} />));
+  let release!: (result: Awaited<ReturnType<typeof comfyApi.run>>) => void;
+  apiRun.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValue({ outputs: [], prompt_id: "second" });
+  let pending!: Promise<void>;
+  await act(async () => { pending = execution.orchestrateGenerate("other"); });
+  expect(apiRun).toHaveBeenCalledTimes(1);
+  if (change) {
+    const current = liveCardsRef.current.find(card => card.id === f.card.id)!;
+    const plan = structuredClone(current.comfyCfg!.inputGroupPlan!); plan["7|model.reference_images"].fields.reverse();
+    liveCardsRef.current = liveCardsRef.current.map(card => card === current ? { ...card, comfyCfg: { ...card.comfyCfg, inputGroupPlan: plan } } : card);
+  }
+  await act(async () => { release({ outputs: [], prompt_id: "first" }); await pending; });
+  expect(apiRun).toHaveBeenCalledTimes(change ? 1 : 2);
+  if (!change) expect(notices).not.toHaveBeenCalled();
+  setHubFeatures([]);
+});
 
 it.each([false, true])("io-atomic: same content=%s restores settings and removes incoming inputs in one Undo/Redo", same => {
   const f = v3Fixture(), target = f.card;
