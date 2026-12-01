@@ -269,13 +269,27 @@ it("작성자 120글자 경계에서 가족·피부색·국기 이모지 묶음�
   }
 });
 
-it("글자 묶음 분할기가 없는 환경은 코드포인트로 자르고 두 번 정리해도 같다", async () => {
+it("작성자는 코드포인트 480개 안에서 온전한 글자 묶음까지만 남기고 두 번 정리해도 같다", () => {
+  const giant = "a" + "\u0301".repeat(10000), family = "👨‍👩‍👧‍👦";
+  for (const name of [giant, "이름 " + giant, "가".repeat(4) + family.repeat(69), family.repeat(68) + "    나"]) {
+    const cleaned = cleanMemoAuthor(name);
+    expect(Array.from(cleaned ?? "").length).toBeLessThanOrEqual(480);
+    expect(cleanMemoAuthor(cleaned)).toBe(cleaned);
+  }
+  expect(cleanMemoAuthor(giant)).toBeUndefined(); expect(cleanMemoAuthor("이름 " + giant)).toBe("이름");
+  expect(cleanMemoAuthor("가".repeat(4) + family.repeat(69))).toBe("가".repeat(4) + family.repeat(68));
+  expect(cleanMemoAuthor(family.repeat(68) + "    나")).toBe(family.repeat(68));
+});
+
+it("글자 묶음 분할기가 없는 환경도 480코드포인트 이하이고 두 번 정리해도 같다", async () => {
   vi.resetModules();
   vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
   const { cleanMemoAuthor: clean } = await import("../src/lib/sceneMemo");
   expect(clean("😀".repeat(121))).toBe("😀".repeat(120));
   const name = "가".repeat(119) + " 나";
   expect(clean(name)).toBe("가".repeat(119)); expect(clean(clean(name))).toBe(clean(name));
+  const long = clean("a" + "\u0301".repeat(10000));
+  expect(Array.from(long ?? "").length).toBeLessThanOrEqual(480); expect(clean(long)).toBe(long);
 });
 
 it("메모 연결 거절·복사 작성자 보존·잠금 명령 방어·GPU 제외", () => {

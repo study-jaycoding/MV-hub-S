@@ -15,10 +15,14 @@ export function cleanMemoAuthor(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const name = value.normalize("NFC").replace(/[\r\n\t\u2028\u2029]/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   const letters = AUTHOR_SEGMENTS ? AUTHOR_SEGMENTS.segment(name) : name;
-  let author = "", count = 0;
+  let author = "", count = 0, codePoints = 0;
   for (const part of letters) {
     if (count++ === 120) break;
-    author += typeof part === "string" ? part : part.segment;
+    const letter = typeof part === "string" ? part : part.segment;
+    const size = Array.from(letter).length;
+    if (codePoints + size > 480) break;
+    codePoints += size;
+    author += letter;
   }
   return author.trim() || undefined;
 }
