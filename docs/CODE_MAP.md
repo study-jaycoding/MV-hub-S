@@ -12,7 +12,9 @@ updated: 2026-12-01
 
 # CODE_MAP — 파일 단위 코드 지도
 
-`frontend/src/components/scene/SceneToolRail.tsx`는 왼쪽 세로 도구 막대(선택·손·Head·메모 놓기·Undo/Redo·노드 추가)를 조립한다. 도구 상태는 `SceneBoard.tsx`의 화면 상태이며 저장하지 않는다. 손 도구는 `lib/useSceneViewport.ts`의 기존 `beginPan`에 왼쪽 누름을 허용해 사용하고, Head·노드 추가·Undo/Redo도 기존 생성·문서 명령을 재사용한다. 페이지는 안내만 하고 표는 3×3으로 놓는다. 그리기는 펜·지우개·굵기·8색/직접 펼침을 열며 마지막 설정은 `sceneDrawSettings`로 PC에 기억한다. 메모의 다음 색은 `storageKeys.ts`의 `sceneMemoColor`로 PC에 기억한다.
+`frontend/src/components/scene/SceneToolRail.tsx`는 왼쪽 세로 도구 막대(선택·손·Head·메모·표·그리기·페이지 놓기·Undo/Redo·노드 추가)를 조립한다. 도구 상태는 `SceneBoard.tsx`의 화면 상태이며 저장하지 않는다. 손 도구는 `lib/useSceneViewport.ts`의 기존 `beginPan`에 왼쪽 누름을 허용해 사용하고, Head·노드 추가·Undo/Redo도 기존 생성·문서 명령을 재사용한다. 페이지는 하위 씬의 로컬 확정 뒤 입구를 놓고 표는 3×3으로 놓는다. 그리기는 펜·지우개·굵기·8색/직접 펼침을 열며 마지막 설정은 `sceneDrawSettings`로 PC에 기억한다. 메모의 다음 색은 `storageKeys.ts`의 `sceneMemoColor`로 PC에 기억한다.
+
+페이지: `frontend/src/lib/scenePages.ts`는 유효 부모·조상·깊이·고아·사본·첫 입구·떨어진 페이지와 생성 제한의 공통 판정이다. `frontend/src/components/scene/cards/PageCard.tsx`는 하위 씬 미리보기·빈/없는 페이지 및 놓기 미리보기를, `frontend/src/components/scene/ScenePagePath.tsx`는 경로·같은 층 목록·떨어진 페이지·삭제 제한을 담당한다. `frontend/src/styles/canvas-pages.css`는 페이지 화면만 담는다. `frontend/tests/scenePages.test.ts`, `frontend/tests/scenePageBoard.test.tsx`, `frontend/tests/scenePageApp.test.tsx` 및 `backend/tests/test_mcp_page_scenes.py`가 관계·판 명령·저장 실패·탐색·삭제·MCP를 확인한다. 저장과 사본 지문은 [저장 계약](CANVAS_SCENE_STORAGE.md), 합의 설계는 [페이지 구현 설계](status/캔버스_페이지_구현_2026-12-01.md)를 따른다.
 
 메모: `frontend/src/components/scene/cards/MemoCard.tsx`는 읽기·글쓰기와 실제 높이 측정을, `frontend/src/components/scene/MemoPlacementPreview.tsx`는 DOM 한 장의 포인터·카메라 구독 배치를 맡는다. `frontend/src/lib/sceneMemo.ts`는 8색·기본값·작성자 정리·허용 스타일과 측정 지문을 공유한다. `frontend/tests/sceneMemo.test.tsx`는 놓기·Undo 묶음·잠금·크기·저장·미리보기 성능을 확인한다. 첫 글쓰기의 Undo 묶음 수명은 `features/canvas/useCanvasSession.ts` 안에서 관리한다.
 

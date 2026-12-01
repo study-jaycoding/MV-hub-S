@@ -46,6 +46,8 @@ import {
 import { comfyRunningScope, isComfyAttemptActive, isComfyRunning, setComfyRunning as setStoredComfyRunning } from "./sceneComfyRunningStore";
 import { flashMsg } from "./flash";
 import { t } from "./i18n";
+import { relationProblem, PAGE_RELATION_MESSAGE } from "./scenePages";
+import { listScenes } from "./scenes";
 import {
   cardBatch,
   type SceneCard,
@@ -286,6 +288,12 @@ export function useSceneComfyExecution({
     isRunCurrent?: () => boolean,
     group?: { runGroupId: string; copyIndex: number; current: () => boolean },
   ): Promise<SceneComfyExecutionResult> => {
+    const targetId = sceneIdRef.current;
+    const pageCurrent = () => {
+      if (relationProblem(listScenes(null), targetId)) { flashMsg(t(PAGE_RELATION_MESSAGE)); return false; }
+      return true;
+    };
+    if (!pageCurrent()) throw new Error(t(PAGE_RELATION_MESSAGE));
     const execution = await executeSceneComfy({
       workspace: configSnapshot?.workspace ?? { ...workspaceRef.current },
       getLiveWorkspace: () => workspaceRef.current,
@@ -305,7 +313,7 @@ export function useSceneComfyExecution({
       getLiveEdges: () => edgesRef.current,
       getLiveGenData: () => genDataRef.current,
       getLiveRefParents: () => refParentsRef.current,
-      isRunCurrent: () => isDocumentCurrent() && (!group || (group.current() && !isCanvasFloating())) && (isRunCurrent ? isRunCurrent()
+      isRunCurrent: () => pageCurrent() && isDocumentCurrent() && (!group || (group.current() && !isCanvasFloating())) && (isRunCurrent ? isRunCurrent()
         : !configSnapshot || isSceneComfyConfigCurrent(cardsRef.current, cardId, configSnapshot)),
     });
     return execution;

@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import type { SceneCardKind } from "../../lib/scenes";
 
 const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNode> = {
+  page: <><rect x="3" y="6" width="14" height="15" rx="2" /><path d="M7 3h12a2 2 0 0 1 2 2v12" /></>,
   stroke: <path d="M3 18Q8 3 12 12T21 6" />,
   table: <path d="M3 4h18v16H3zM3 10h18M3 15h18M9 4v16M15 4v16" />,
   memo: <path d="M5 3h14v12l-5 6H5zM14 21v-6h5" />,

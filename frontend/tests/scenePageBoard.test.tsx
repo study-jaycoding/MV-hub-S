@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PageCard, PagePlacementPreview } from "../src/components/scene/cards/PageCard";
+import { ScenePagePath } from "../src/components/scene/ScenePagePath";
+import { applyCanvasEdit } from "../src/features/canvas/edits";
+import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
+import { canConnect } from "../src/lib/sceneEdges";
+import { BOARD_KINDS } from "../src/lib/boardCanvasDraw";
+import type { Scene, SceneCard } from "../src/lib/scenes";
+import { listScenes, listPersistedScenes, writeSceneSnapshot } from "../src/lib/scenes";
+import { writeScenesStore, settleSceneStoreForTest, delaySceneStoreWritesForTest, failSceneStoreWritesForTest } from "../src/lib/sceneStore";
+import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { getAccountNamespace } from "../src/lib/accountScope";
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => ({ genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} }) }));
+let host: HTMLDivElement, root: Root;
+beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
+afterEach(async () => { failSceneStoreWritesForTest(false); delaySceneStoreWritesForTest(0); act(() => root.unmount()); await settleSceneStoreForTest(); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+const page: Scene = { id: "page", name: "Scene 1", created_at: 1, pageOf: { parentId: "root" }, cards: [], edges: [] };
+const parent: Scene = { id: "root", name: "base01", created_at: 1, cards: [{ id: "entry", kind: "page", pageId: "page", x: 0, y: 0 }], edges: [] };
+it("renders empty, populated, missing pages without making content", async () => {
+  await act(async () => root.render(<PageCard page={page} />)); expect(host.textContent).toContain("더블클릭해 들어가기");
+  await act(async () => root.render(<PageCard page={{ ...page, cards: [{ id: "t", kind: "text", x: 0, y: 0 }] }} count={1} />));
+  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(1); expect(host.textContent).toContain("카드 1 · 페이지 1");
+  await act(async () => root.render(<PageCard />)); expect(host.textContent).toContain("페이지를 찾을 수 없습니다");
+});
+it("page commands reject duplicate entrances and page connections and keep GPU disabled", () => {
+  const empty = { cards: [], edges: [], groups: [] };
+  const cmd = { type: "createPage" as const, id: "p", pageId: "page", position: { x: 13, y: 17 } };
+  const first = applyCanvasEdit(empty, cmd, {})!;
+  expect(first.snapshot.cards[0]).toMatchObject({ kind: "page", pageId: "page", w: 260, h: 180 });
+  expect(applyCanvasEdit(first.snapshot, { ...cmd, id: "p2" }, {})).toBeNull();
+  const text: SceneCard = { id: "text", kind: "text", x: 0, y: 0 };
+  expect(canConnect(text, first.snapshot.cards[0])).toBe(false); expect(canConnect(first.snapshot.cards[0], text)).toBe(false);
+  expect(BOARD_KINDS.has("page")).toBe(false);
+});
+it("copy and external clipboard paste omit page cards and every edge touching them", () => {
+  const cards: SceneCard[] = [...parent.cards, { id: "t", kind: "text", text: "keep", x: 50, y: 20 }];
+  const edges = [{ id: "edge", from: "entry", to: "t" }];
+  const copied = copySceneSelection(cards, edges, ["entry", "t"]); expect(copied.cards.map(c => c.id)).toEqual(["t"]); expect(copied.edges).toEqual([]);
+  let id = 0; const pasted = pasteSceneClipboard([], [], { cards, edges, inEdges: edges }, () => `new${++id}`);
+  expect(pasted.cards.map(c => c.kind)).toEqual(["text"]); expect(pasted.edges).toEqual([]);
+});
+it("path supports keyboard close and returns focus; detached pages can only be placed in their parent", async () => {
+  const loose = { ...page, id: "loose", name: "Loose" }, open = vi.fn(), place = vi.fn();
+  await act(async () => root.render(<ScenePagePath scenes={[parent, page, loose]} scene={page} canEdit onOpen={open} onPlace={place} />));
+  const trigger = host.querySelector<HTMLButtonElement>("[aria-haspopup]")!;
+  await act(async () => trigger.click());
+  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent?.startsWith("떨어진 페이지"))!.click());
+  expect([...host.querySelectorAll("button")].find(b => b.textContent === "다시 놓기")?.disabled).toBe(true);
+  await act(async () => host.querySelector(".scene-page-path")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(host.querySelector("[role=menu]")).toBeNull(); expect(document.activeElement).toBe(trigger); expect(place).not.toHaveBeenCalled();
+});
+it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단만 삭제한다 (중간 층: %s)", async nested => {
+  const current = nested ? page : parent;
+  const leaf = { ...page, id: "leaf", name: "Leaf", pageOf: { parentId: current.id } };
+  const branch = { ...leaf, id: "branch", name: "Branch" };
+  const grandchild = { ...leaf, id: "grandchild", pageOf: { parentId: branch.id } };
+  const place = vi.fn(), remove = vi.fn();
+  await act(async () => root.render(<ScenePagePath scenes={[parent, page, leaf, branch, grandchild]} scene={current} canEdit onOpen={() => {}} onPlace={place} onDelete={remove} />));
+  const showDetached = async () => {
+    await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
+    const label = nested ? "이 페이지의 떨어진 페이지 2" : "떨어진 페이지 2";
+    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+  };
+  await showDetached();
+  const rows = [...host.querySelectorAll(".scene-page-detached-row")];
+  expect(rows).toHaveLength(2);
+  expect([...rows[1].querySelectorAll("button")].find(button => button.textContent === "삭제")?.disabled).toBe(true);
+  const restore = [...rows[0].querySelectorAll("button")].find(button => button.textContent === "다시 놓기")!;
+  expect(restore.disabled).toBe(false);
+  await act(async () => restore.click());
+  expect(place).toHaveBeenCalledWith("leaf");
+  await showDetached();
+  await act(async () => [...host.querySelector(".scene-page-detached-row")!.querySelectorAll("button")].find(button => button.textContent === "삭제")!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] .host-exit-actions button')!.click());
+  expect(remove).toHaveBeenCalledWith("leaf");
+});
+it("placement does not subscribe to camera while inactive", async () => {
+  const off = vi.fn(), subscribe = vi.fn(() => off), cameraSource = { subscribe, getSnapshot: () => ({ x: 0, y: 0, z: 1 }) };
+  const boardRef = { current: host };
+  await act(async () => root.render(<PagePlacementPreview enabled={false} boardRef={boardRef} cameraSource={cameraSource} />)); expect(subscribe).not.toHaveBeenCalled();
+  await act(async () => root.render(<PagePlacementPreview enabled boardRef={boardRef} cameraSource={cameraSource} />)); expect(subscribe).toHaveBeenCalledOnce();
+  await act(async () => root.render(<PagePlacementPreview enabled={false} boardRef={boardRef} cameraSource={cameraSource} />)); expect(off).toHaveBeenCalledOnce();
+});
+it("같은 층 목록의 새 페이지는 그 목록의 부모를 대상으로 한다", async () => {
+  const create = vi.fn();
+  await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={() => {}} onPlace={() => {}} onCreate={create} />));
+  await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "새 페이지")!.click());
+  expect(create).toHaveBeenCalledWith("root");
+});
+
+async function boardFixture() {
+  localStorage.clear(); sessionStorage.clear();
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("requestAnimationFrame", () => 0); vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.stubGlobal("fetch", vi.fn(async () => { throw Error("network disabled"); }));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1000, height: 700, right: 1000, bottom: 700 } as DOMRect);
+  const original = { ...parent, cards: [] };
+  await writeScenesStore({ [`${getAccountNamespace()}::_none`]: [original, { ...original, id: "other" }] });
+  const open = vi.fn();
+  const save = vi.fn((snapshot: Pick<Scene, "cards" | "edges" | "groups">) => {
+    for (const card of snapshot.cards.filter(card => card.kind === "page")) expect(listPersistedScenes(null).some(scene => scene.id === card.pageId)).toBe(true);
+    return writeSceneSnapshot({ accountNamespace: getAccountNamespace(), sceneId: "root" }, snapshot);
+  });
+  const show = async (scene = original) => act(async () => root.render(<SceneBoard scene={scene} pageScenes={listScenes(null)} onChange={save} onOpenScene={open} />));
+  await show();
+  const click = async (title: string) => act(async () => host.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
+  const place = async () => {
+    await click("페이지 놓기");
+    await act(async () => { host.querySelector(".scene-board")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 300, clientY: 250 })); });
+    await act(async () => { await settleSceneStoreForTest(); await Promise.resolve(); });
+  };
+  return { show, place, click, save, open };
+}
+it("막대에서 놓으면 하위 씬을 먼저 확정하고 판 명령으로 입구를 만든다; Undo는 입구만 지운다", async () => {
+  const fixture = await boardFixture(); await fixture.place();
+  const child = listPersistedScenes(null).find(scene => scene.pageOf?.parentId === "root")!;
+  expect(child).toBeDefined(); expect(fixture.save).toHaveBeenCalled();
+  expect(listScenes(null).find(scene => scene.id === "root")!.cards).toMatchObject([{ kind: "page", pageId: child.id, x: 300, y: 250 }]);
+  await fixture.show(listScenes(null).find(scene => scene.id === "root")!);
+  await act(async () => host.querySelector('.scene-card-page')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(fixture.open).toHaveBeenCalledWith(child.id);
+  await fixture.click("되돌리기 (Ctrl+Z)");
+  expect(listScenes(null).some(scene => scene.id === child.id)).toBe(true);
+  expect(listScenes(null).find(scene => scene.id === "root")!.cards).toEqual([]);
+});
+it("하위 씬 저장을 기다리는 동안 보드가 바뀌면 다른 보드에 입구를 만들지 않는다", async () => {
+  const fixture = await boardFixture(); delaySceneStoreWritesForTest(30);
+  await fixture.click("페이지 놓기");
+  await act(async () => host.querySelector(".scene-board")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 300, clientY: 250 })));
+  await fixture.show({ ...parent, id: "other", cards: [] });
+  await act(async () => { await settleSceneStoreForTest(); });
+  expect(fixture.save).not.toHaveBeenCalled();
+  expect(listScenes(null).find(scene => scene.id === "other")!.cards).toEqual([]);
+});
+it("하위 씬 저장 실패 후 다시 시도하면 같은 하위 씬을 쓴다", async () => {
+  const fixture = await boardFixture();
+  const fail = () => { if (listScenes(null).some(scene => scene.pageOf)) failSceneStoreWritesForTest(true); };
+  // 하위 씬 생성 직후 목록 통지에서 저장 실패를 주입한다.
+  await act(async () => root.render(<SceneBoard scene={{ ...parent, cards: [] }} pageScenes={listScenes(null)} onChange={fixture.save} onPageScenesChanged={fail} />));
+  await fixture.place();
+  const child = listScenes(null).find(scene => scene.pageOf)!; expect(child).toBeDefined();
+  expect(fixture.save).not.toHaveBeenCalled();
+  failSceneStoreWritesForTest(false); await act(async () => { await settleSceneStoreForTest(); });
+  await fixture.click("페이지 놓기");
+  await fixture.place();
+  expect(listScenes(null).filter(scene => scene.pageOf)).toHaveLength(1);
+  expect(listScenes(null).find(scene => scene.id === "root")!.cards[0]?.pageId).toBe(child.id);
+});

@@ -7,6 +7,7 @@
 // ★지정은 개인 씬에 저장한다 — 원본은 브라우저 IndexedDB이며 팀 워크스페이스 설정을 바꾸지 않는다.
 // ★개인 공간은 1차 제외(목록 구조가 달라 id 를 앱이 갖고 있지 않다). 팀 워크스페이스만 지정한다.
 import type { Scene } from "./scenes";
+import { rootOf, topLevelScenes } from "./scenePages";
 import type { WorkspaceContext } from "../types";
 
 /** 씬에 지정된 워크스페이스. 팀 공간만 — 이름은 표시 폴백이고 판정은 언제나 id 로 한다. */
@@ -191,6 +192,8 @@ export function tabRowItems(
   emptyFolders: readonly TabFolder[] = [],
   shownByFolder: Readonly<Record<string, string>> = {},
 ): TabRowItem[] {
+  activeId = activeId ? rootOf(scenes, activeId)?.id ?? activeId : null;
+  scenes = topLevelScenes(scenes);
   const items: TabRowItem[] = [];
   const folders = new Map<string, Extract<TabRowItem, { kind: "folder" }>>();
   for (const scene of scenes) {

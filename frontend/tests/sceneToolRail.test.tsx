@@ -73,14 +73,14 @@ it("메모 색 펼침만 열릴 때 재고 보드 크기 변경은 다시 그리
   expect(reads).not.toHaveBeenCalled(); expect(disconnect).toHaveBeenCalledOnce(); expect(host.querySelector(".scene-memo-palette")).toBeNull();
 });
 
-it("막대는 보드 직계·정해진 순서·17px 아이콘이며 선택만 켜지고 다음 단계 칸은 안내만 한다", async () => {
+it("막대는 보드 직계·정해진 순서·17px 아이콘이며 페이지는 저장된 캔버스에서만 놓는다", async () => {
   await show(); const rail = q(".scene-tool-rail"); expect(rail.parentElement).toBe(q(".scene-board"));
-  expect([...rail.querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "그리기", "메모 놓기", "제목(Head) 놓기", "표 놓기", "페이지 — 다음 단계", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)", "노드 추가 (Tab)"]);
+  expect([...rail.querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "그리기", "메모 놓기", "제목(Head) 놓기", "표 놓기", "페이지 놓기", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)", "노드 추가 (Tab)"]);
   expect(rail.querySelectorAll('svg[width="17"]')).toHaveLength(10); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
   expect([...rail.querySelectorAll("button")].every(button => button.getAttribute("aria-label") === button.title)).toBe(true);
   await click(tool("그리기")); expect(tool("그리기").getAttribute("aria-pressed")).toBe("true");
-  await click(tool("페이지 — 다음 단계"));
-  expect(notices).toEqual(["다음 단계에서 열려요"]); expect(saved).not.toHaveBeenCalled(); expect(host.querySelector(".scene-marquee:not([hidden])")).toBeNull();
+  await click(tool("페이지 놓기"));
+  expect(notices).toEqual(["페이지의 부모 관계나 공간이 달라 생성할 수 없습니다. 페이지 관계를 확인하세요"]); expect(saved).not.toHaveBeenCalled(); expect(host.querySelector(".scene-marquee:not([hidden])")).toBeNull();
   const css = readFileSync("src/styles/scene.css", "utf8"), rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
   for (const token of ["left: 12px", "top: 50%", "width: 42px", "border-radius: 21px", "background: #1c1e21"]) expect(rule(".scene-tool-rail")).toContain(token);
   expect(rule(".scene-tool-rail button.on")).toContain("background: #fff; color: #131416");

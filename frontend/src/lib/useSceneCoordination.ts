@@ -1,4 +1,6 @@
 import { setSceneWriterFlush } from "./sceneWriter";
+import { effectiveParent, hasChildren, pageParentId, topLevelScenes } from "./scenePages";
+import { t } from "./i18n";
 import type { CanvasInputCommand, CanvasTarget } from "../features/canvas/api";
 import { createCanvasDocumentPort, importCanvasSnapshot, restoreCanvasCardLinks } from "../features/canvas/api";
 import { getAccountNamespace } from "./accountScope";
@@ -11,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { Scene, SceneRef, SceneSnapshot, SceneWriteResult } from "./scenes";
 import {
   createScene,
-  deleteScene,
+  confirmSceneWrite,
   getActiveSceneId,
   hasSceneConflicts,
   isSceneSaveFailing,
@@ -417,12 +419,12 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     if (currentSceneWindow() || followStore) return;
     if (activeSceneId && detachedIds.has(activeSceneId)) {
       const index = scenes.findIndex(scene => scene.id === activeSceneId);
-      const editable = (scene: Scene) => ownsScene(canvasSceneTarget(scene.id));
+      const editable = (scene: Scene) => !effectiveParent(scenes, scene.id) && ownsScene(canvasSceneTarget(scene.id));
       const next = scenes.slice(index + 1).find(editable) ?? scenes.slice(0, index).reverse().find(editable);
       emptyForWindows.current = !next;
       selectScene(next?.id ?? null);
     } else if (!activeSceneId && emptyForWindows.current) {
-      const next = scenes.find(scene => ownsScene(canvasSceneTarget(scene.id)));
+      const next = topLevelScenes(scenes).find(scene => ownsScene(canvasSceneTarget(scene.id)));
       if (next) { emptyForWindows.current = false; selectScene(next.id); }
     }
   }, [windows, detachedIds, scenes, activeSceneId, followStore, selectScene]);
@@ -460,11 +462,32 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     refreshScenes();
     return result.ok;
   };
-  const removeSceneById = (id: string) => {
+  const removeSceneById = async (id: string) => {
     if (!ownsTabList() || !ownsScene(canvasSceneTarget(id))) return;
+    const account = getAccountNamespace(), before = listScenes(null);
+    if (hasChildren(before, id)) { flashRef.current?.(t("하위 페이지를 먼저 삭제해 주세요")); return; }
+    const parent = effectiveParent(before, id);
+    if (parent && !ownsScene(canvasSceneTarget(parent.id))) { flashRef.current?.(t("부모 페이지가 다른 창에 열려 있어 삭제할 수 없습니다")); return; }
+    flushBeforeSceneLeave();
+    const board = sceneActionRef.current;
+    const write = confirmSceneWrite(() => {
+      if (parent && board?.sceneId === parent.id) {
+        const cardIds = listScenes(null).find(scene => scene.id === parent.id)?.cards.filter(card => card.kind === "page" && card.pageId === id).map(card => card.id) ?? [];
+        if (cardIds.length && !board.commitDocument({ type: "removeCards", cardIds })) return false;
+        board.flushPending();
+      }
+      return updateScenesWith(null, current => {
+        if (hasChildren(current, id) || effectiveParent(current, id)?.id !== parent?.id) return null;
+        return current.filter(scene => scene.id !== id).map(scene => {
+          if (!parent || scene.id !== parent.id || board?.sceneId === parent.id) return scene;
+          const removed = new Set(scene.cards.filter(card => card.kind === "page" && card.pageId === id).map(card => card.id));
+          return { ...scene, cards: scene.cards.filter(card => !removed.has(card.id)), edges: scene.edges.filter(edge => !removed.has(edge.from) && !removed.has(edge.to)) };
+        });
+      });
+    });
     // ★저장에 실패하면 씬이 그대로 남아 있다 — undo 히스토리를 지우거나 다른 탭으로 옮기지 않는다.
     //  종전에는 실패해도 히스토리를 버리고 화면을 옮겨, 되살아난 씬의 undo 만 사라졌다(적대 리뷰 r1).
-    if (!deleteScene(null, id)) {
+    if (!write.value || !await write.confirmed || account !== getAccountNamespace() || listScenes(null).some(scene => scene.id === id)) {
       refreshScenes();
       return;
     }
@@ -472,8 +495,9 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     refreshScenes();
     // 활성 씬을 지우면 남은 씬으로 이동 — null(계보 뷰)로 떨어뜨리면 '히스토리' 고정 탭이
     // 없어진 지금은 아무 탭도 안 켜진 낯선 화면에 갇힌 느낌을 준다. 씬이 하나도 없을 때만 null.
-    if (activeSceneId === id) {
-      const next = listScenes(null).find((s) => s.id !== id);
+    if (activeSceneIdRef.current === id) {
+      const latest = listScenes(null);
+      const next = (parent && latest.find(scene => scene.id === parent.id && ownsScene(canvasSceneTarget(scene.id)))) || topLevelScenes(latest).find(scene => ownsScene(canvasSceneTarget(scene.id)));
       selectScene(next ? next.id : null);
     }
   };
@@ -628,9 +652,13 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   //  탭이 씬을 지웠으면 묻지 않는다(Codex 코드 리뷰).
   const setSceneWorkspace = (sceneId: string, workspace: SceneWorkspace | null) => {
     if (!ownsScene(canvasSceneTarget(sceneId))) return;
+    const all = listScenes(null);
+    const inTree = (current: Scene[]) => { const scene = current.find(item => item.id === sceneId); return !!scene && (!!pageParentId(scene) || hasChildren(current, sceneId)); };
+    if (inTree(all)) { flashRef.current?.(t("페이지가 연결된 캔버스는 공간을 바꿀 수 없습니다")); return; }
     const wanted = workspace?.id ?? "";
     const previous = listScenes(null).find((s) => s.id === sceneId);
-    patchSceneById(sceneId, { workspace: workspace ?? undefined });
+    if (!updateScenesWith(null, current => inTree(current) ? null : current.map(scene => scene.id === sceneId ? { ...scene, workspace: workspace ?? undefined } : scene))) return;
+    refreshSceneById(sceneId);
     const scene = listScenes(null).find((s) => s.id === sceneId);
     if (!scene || (scene.workspace?.id ?? "") !== wanted) return;
     if (previous && sceneRefWorkspaceId(previous) === sceneRefWorkspaceId(scene)) return;

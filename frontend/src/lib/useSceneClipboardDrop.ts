@@ -4,6 +4,7 @@ import type { Dispatch, DragEvent as ReactDragEvent, MutableRefObject, SetStateA
 import { api } from "../api";
 import { DRAG_TYPES } from "./dragTypes";
 import { flashMsg } from "./flash";
+import { t } from "./i18n";
 import { dataTransferHasFiles, filesFromDataTransfer } from "./media";
 import { SCENE_WINDOW_SELECTOR } from "./useSceneViewport";
 import {
@@ -379,6 +380,7 @@ export function useSceneClipboardDrop(
       new Set(current.selectedRef.current),
     );
     sceneClipboardSnapshot = clipboardRef.current;
+    if (current.cardsRef.current.some(card => card.kind === "page" && current.selectedRef.current.has(card.id))) flashMsg(t("페이지 카드는 복사하지 않았습니다 — 다른 카드만 복사했어요"));
 
     sceneClipboardMarker = null; // 새 복사 시작 — 이전 표식은 즉시 무효(쓰기 완료 전 오판 방지)
     void (async () => {
@@ -425,6 +427,7 @@ export function useSceneClipboardDrop(
         }
       : undefined;
     const pasted = documentAtStart.pasteNodes(clipboard, pasteAt);
+    if (clipboard.cards.some(card => card.kind === "page")) flashMsg(t("페이지 카드는 붙여넣지 않았습니다 — 다른 카드만 붙였어요"));
     if (!pasted) return false;
     current.setSelected(pasted.pastedCardIds);
     clipboardRef.current = pasted.nextClipboard;

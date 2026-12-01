@@ -4,8 +4,9 @@ import { createPortal } from "react-dom";
 import { MEMO_COLORS } from "../../lib/sceneMemo";
 import { STROKE_COLORS } from "../../lib/sceneStroke";
 import { SceneColorPalette } from "./SceneColorPalette";
+import { t } from "../../lib/i18n";
 
-export type SceneRailTool = "select" | "hand" | "head" | "memo" | "table" | "draw";
+export type SceneRailTool = "select" | "hand" | "head" | "memo" | "table" | "draw" | "page";
 export type DrawSettings = { tool: "pen" | "eraser"; width: 2 | 6; color: string };
 type Props = {
   tool: SceneRailTool;
@@ -17,10 +18,11 @@ type Props = {
   onUndo: () => void;
   onRedo: () => void;
   onAdd: (anchor: DOMRect) => void;
-  onSoon: () => void;
+  onSoon?: () => void;
+  pageDisabled?: boolean;
 };
 
-export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDrawSettings, onTool, onUndo, onRedo, onAdd, onSoon }: Props) {
+export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDrawSettings, onTool, onUndo, onRedo, onAdd, pageDisabled }: Props) {
   const railRef = useRef<HTMLDivElement>(null), memoRef = useRef<HTMLButtonElement>(null), drawRef = useRef<HTMLButtonElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
   const board = railRef.current?.parentElement;
@@ -48,7 +50,7 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDr
     <button ref={memoRef} title="메모 놓기" aria-label="메모 놓기" aria-pressed={tool === "memo"} className={"has-subtools" + (tool === "memo" ? " on" : "")} onClick={() => onTool("memo")}><CanvasToolIcon kind="note" /></button>
     <button title="제목(Head) 놓기" aria-label="제목(Head) 놓기" aria-pressed={tool === "head"} className={tool === "head" ? "on" : ""} onClick={() => onTool("head")}><CanvasToolIcon kind="head" /></button>
     <button title="표 놓기" aria-label="표 놓기" aria-pressed={tool === "table"} className={tool === "table" ? "on" : ""} onClick={() => onTool("table")}><CanvasToolIcon kind="table" /></button>
-    <button title="페이지 — 다음 단계" aria-label="페이지 — 다음 단계" onClick={onSoon}><CanvasToolIcon kind="page" /></button>
+    <button title={t("페이지 놓기")} aria-label={t("페이지 놓기")} aria-pressed={tool === "page"} disabled={pageDisabled} className={tool === "page" ? "on" : ""} onClick={() => onTool("page")}><CanvasToolIcon kind="page" /></button>
     <span className="scene-tool-rail-sep" />
     <button title="되돌리기 (Ctrl+Z)" aria-label="되돌리기 (Ctrl+Z)" onClick={onUndo}><CanvasToolIcon kind="undo" /></button>
     <button title="다시 (Ctrl+Shift+Z)" aria-label="다시 (Ctrl+Shift+Z)" onClick={onRedo}><CanvasToolIcon kind="redo" /></button>

@@ -296,6 +296,47 @@ def scene_fits_workspace(data, workspace):
     return assigned is None or (workspace.get("scope") == "team" and assigned == workspace.get("id"))
 
 
+def page_parent_id(scene):
+    if any(isinstance(scene.get(key), (dict, list)) or bool(scene.get(key)) for key in ("recoveredFrom", "backupForkOf", "localNotebookCopy")):
+        return None
+    relation = scene.get("pageOf")
+    parent = relation.get("parentId") if isinstance(relation, dict) else None
+    return parent if isinstance(parent, str) and parent else None
+
+
+def page_relation(scenes, scene_id):
+    """Return effective parent and problem; callers supply one owner/project bucket."""
+    scene = scenes.get(scene_id)
+    if not isinstance(scene, dict):
+        return None, None
+    parent_id = page_parent_id(scene)
+    assigned = scene_workspace_id(scene.get("workspace"))
+    seen, mismatch = {scene_id}, False
+    current = scene
+    while page_parent_id(current):
+        parent = page_parent_id(current)
+        if parent in seen:
+            return None, "cycle"
+        seen.add(parent)
+        current = scenes.get(parent)
+        if not isinstance(current, dict):
+            return None, "missing"
+        mismatch |= assigned != scene_workspace_id(current.get("workspace"))
+    return parent_id, "workspace" if mismatch else None
+
+
+def page_scene_bucket(rows):
+    result = {}
+    for row in rows:
+        try:
+            value = json.loads(row["data"])
+            if isinstance(value, dict):
+                result[row["scene_id"]] = value
+        except (ValueError, TypeError):
+            continue
+    return result
+
+
 def add_canvas_task(client, plan_id, scene_id, generation_ids, workspace=None):
     workspace = workspace if workspace is not None else json.loads(client["workspace"])
     if not _grant_allows(client, workspace):
@@ -310,6 +351,10 @@ def add_canvas_task(client, plan_id, scene_id, generation_ids, workspace=None):
                                  (client["owner_uid"], scene_id)).fetchone()
             if scene is None or not scene_fits_workspace(scene["data"], workspace):
                 raise LookupError("scene is gone or not in this workspace")
+            bucket = page_scene_bucket(conn.execute("SELECT scene_id,data FROM scene_backup WHERE owner_uid=? AND project_id='' AND deleted_at IS NULL",
+                                                    (client["owner_uid"],)).fetchall())
+            if page_relation(bucket, scene_id)[1]:
+                raise LookupError("page relation is invalid")
             conn.execute(
                 "INSERT INTO mcp_canvas_task(id,plan_id,owner_uid,account_email,workspace,scene_id,generation_ids) VALUES(?,?,?,?,?,?,?) "
                 "ON CONFLICT(plan_id,scene_id) DO UPDATE SET id=excluded.id,status='pending',cancel_reason=NULL,generation_ids=excluded.generation_ids "

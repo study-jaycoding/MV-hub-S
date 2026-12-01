@@ -1,4 +1,9 @@
 import { TableCard } from "./cards/TableCard";
+import { PageCard, PagePlacementPreview } from "./cards/PageCard";
+import { ScenePagePath } from "./ScenePagePath";
+import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem } from "../../lib/scenePages";
+import { confirmSceneWrite, createScene, listScenes, listPersistedScenes } from "../../lib/scenes";
+import { ownsTabList, ownsScene, canvasSceneTarget, currentSceneWindow, requestPageOpen } from "../../lib/popupWindows";
 import { StrokeCard } from "./cards/StrokeCard";
 import { DrawOverlay } from "./DrawOverlay";
 import { SceneStrokeToolbar } from "./SceneStrokeToolbar";
@@ -436,6 +441,11 @@ type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fa
 
 interface Props {
   scene: Scene;
+  pageScenes?: Scene[];
+  onOpenScene?: (id: string) => boolean;
+  onPageScenesChanged?: (id: string) => void;
+  onRenamePage?: (id: string, name: string) => void;
+  onDeletePage?: (id: string) => void;
   memoAuthor?: string | null;
   workspaceContext?: WorkspaceContext;
   comfyDocument?: CanvasDocumentPort;
@@ -591,6 +601,11 @@ interface Props {
 
 export function SceneBoard({
   scene,
+  pageScenes,
+  onOpenScene,
+  onPageScenesChanged,
+  onRenamePage,
+  onDeletePage,
   memoAuthor,
   workspaceContext,
   comfyDocument,
@@ -1365,6 +1380,7 @@ export function SceneBoard({
   const isAutoSize = (c: SceneCard) => c.kind === "head";
   const strokeSize = (card: SceneCard) => { try { return normalizeStrokeCard(card); } catch { return { w: 1, h: 1 }; } };
   const widthOf = (c: SceneCard) =>
+    c.kind === "page" ? normalizePageCard(c).w! :
     c.kind === "stroke" ? strokeSize(c).w :
     c.kind === "reference"
       ? CARD_W
@@ -1374,6 +1390,7 @@ export function SceneBoard({
           ? widthsRef.current[c.id] || c.w || 160
           : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
   const heightOf = (c: SceneCard) =>
+    c.kind === "page" ? normalizePageCard(c).h! :
     c.kind === "stroke" ? strokeSize(c).h :
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
@@ -1805,6 +1822,7 @@ export function SceneBoard({
     find: onFindRefs,
   };
   const runIoAction = (action: SceneIoAction) => {
+    if ((action === "keep" || action === "export") && cardsRef.current.some(card => card.kind === "page")) { flashMsg(t(PAGE_EXPORT_MESSAGE)); return; }
     if (action === "keep") onKeepScene?.(getCamera);
     else if (action === "keeps") onOpenSceneKeeps?.();
     else if (action === "import") sceneFileRef.current?.click();
@@ -2612,6 +2630,63 @@ export function SceneBoard({
     return true;
   };
 
+  const pageList = useMemo(() => (pageScenes ?? [scene]).map(item => item.id === scene.id ? { ...item, cards } : item), [pageScenes, scene, cards]);
+  const pageRetry = useRef<{ account: string; parentId: string; pageId: string } | null>(null);
+  const pageToolTarget = useRef<{ account: string; parentId: string } | null>(null);
+  useEffect(() => {
+    const wanted = pageToolTarget.current;
+    if (!wanted) return;
+    pageToolTarget.current = null;
+    if (wanted.account === getAccountNamespace() && wanted.parentId === scene.id) setRailTool("page");
+  }, [scene.id]);
+  const pageBusy = useRef(false);
+  const pageAllowed = () => showObjectToolbar && ownsTabList() && !currentSceneWindow() && ownsScene(canvasSceneTarget(scene.id))
+    && listScenes(null).some(item => item.id === scene.id)
+    && !relationProblem(listScenes(null), scene.id) && depthOf(listScenes(null), scene.id) < PAGE_MAX_DEPTH;
+  const openPage = (id: string) => {
+    if (currentSceneWindow()) {
+      void requestPageOpen(id).then(result => flashMsg(t(result === "opened" ? "페이지를 메인 창에서 열었습니다. 이 창에서는 페이지를 만들 수 없어요" : result === "timeout" ? "페이지 열기 응답이 없습니다. 메인 창을 확인하세요" : "페이지를 열 수 없습니다")));
+      return false;
+    } else return onOpenScene?.(id);
+  };
+  const openPageCard = (card: SceneCard) => {
+    const list = listScenes(null).map(item => item.id === scene.id ? { ...item, cards: cardsRef.current } : item);
+    if (card.pageId && entryOf(list, scene.id, card.pageId)?.id === card.id) openPage(card.pageId);
+    else flashMsg(t("페이지를 찾을 수 없습니다"));
+  };
+  const placePage = async (position: { x: number; y: number }, existingId?: string) => {
+    if (pageBusy.current || !pageAllowed()) { flashMsg(t(PAGE_RELATION_MESSAGE)); return; }
+    pageBusy.current = true;
+    const account = getAccountNamespace(), parentId = scene.id;
+    const current = () => getAccountNamespace() === account && sceneIdRef.current === parentId && canvasSession.snapshot() !== undefined && pageAllowed();
+    try {
+      const before = canvasSession.flush();
+      if (!before.queued || !await before.confirmed || !current()) return;
+      let pageId = existingId ?? (pageRetry.current?.account === account && pageRetry.current.parentId === parentId ? pageRetry.current.pageId : undefined);
+      if (!pageId) {
+        const parent = listScenes(null).find(item => item.id === parentId)!;
+        const write = confirmSceneWrite(() => createScene(null, t("빈 페이지"), { pageOf: { parentId }, workspace: parent.workspace }));
+        if (!write.value) return;
+        pageId = write.value.id;
+        pageRetry.current = { account, parentId, pageId };
+        onPageScenesChanged?.(pageId);
+        if (!await write.confirmed) { flashMsg(t("페이지 저장을 확인하지 못했습니다. 다시 놓기로 이어서 시도하세요")); return; }
+      }
+      const latest = listScenes(null);
+      if (!current() || !listPersistedScenes(null).some(item => item.id === pageId) || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId) {
+        flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다")); return;
+      }
+      if (entryOf(latest, parentId, pageId) || cardsRef.current.some(card => card.kind === "page" && card.pageId === pageId)) {
+        pageRetry.current = null; setRailTool("select"); return;
+      }
+      const id = uid();
+      const write = confirmSceneWrite(() => commitDocument({ type: "createPage", id, pageId: pageId!, position }));
+      if (!write.value || !await write.confirmed) { flashMsg(t("페이지 입구 저장을 확인하지 못했습니다. 페이지 내용은 보존됩니다")); return; }
+      pageRetry.current = null;
+      if (current()) { setSelected(new Set([id])); setSelectedGroupIds(new Set()); setRailTool("select"); }
+    } finally { pageBusy.current = false; }
+  };
+  const pageCenter = () => { const box = scrollRef.current?.getBoundingClientRect(); return box ? toCanvas(box.left + box.width / 2, box.top + box.height / 2) : { x: 0, y: 0 }; };
   const chooseRailTool = (tool: SceneRailTool) => {
     if (backgroundKeysBlocked() || cardMenuRef.current) return;
     settleDrag();
@@ -2619,7 +2694,8 @@ export function SceneBoard({
     if (active && scrollRef.current?.contains(active) && isSceneTextEntryTarget(active)) active.blur();
     finishTableEditing();
     setNodePicker(null);
-    setRailTool((tool === "memo" || tool === "table") && railTool === tool ? "select" : tool);
+    if (tool === "page" && !pageAllowed()) { flashMsg(t(PAGE_RELATION_MESSAGE)); return; }
+    setRailTool((tool === "memo" || tool === "table" || tool === "page") && railTool === tool ? "select" : tool);
     scrollRef.current?.focus({ preventScroll: true });
   };
   const finishMemoEditing = () => {
@@ -2761,6 +2837,7 @@ export function SceneBoard({
     onEnter: () => {
       const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
       const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;
+      if (card?.kind === "page") { openPageCard(card); return true; }
       if (card?.kind !== "comfy" || !card.comfyCfg?.content) return false;
       enterComfy(card.id);
       return true;
@@ -3899,6 +3976,9 @@ export function SceneBoard({
             finishTableEditing(); flushPending();
             scrollRef.current?.focus({ preventScroll: true });
             onDrawDown(e);
+          } else if (railTool === "page") {
+            const at = toCanvas(e.clientX, e.clientY);
+            void placePage({ x: Math.round(at.x), y: Math.round(at.y) });
           } else if (railTool === "table") {
             const at = toCanvas(e.clientX, e.clientY), id = uid();
             if (commitDocument({ type: "createTable", id, position: { x: Math.round(at.x), y: Math.round(at.y) } })) {
@@ -3979,6 +4059,13 @@ export function SceneBoard({
     >
       <div className="scene-grid" ref={gridRef} />
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
+      <PagePlacementPreview enabled={railTool === "page" && showObjectToolbar && !insideCard && !nodePicker} boardRef={scrollRef} cameraSource={cameraSource} />
+      {!insideCard && <ScenePagePath scenes={pageList} scene={scene} canEdit={showObjectToolbar && ownsTabList() && !currentSceneWindow()}
+        onOpen={openPage} onPlace={id => { void placePage(pageCenter(), id); }} onCreate={parentId => {
+          if (parentId === scene.id) { chooseRailTool("page"); return; }
+          pageToolTarget.current = { account: getAccountNamespace(), parentId };
+          if (openPage(parentId) === false) pageToolTarget.current = null;
+        }} onRename={onRenamePage} onDelete={onDeletePage} />}
       {/* 파일을 끄는 동안 놓을 자리(점선)와 '레퍼런스로 넣기' 알약(Jay 2026-11-23 시안) — 자리·크기·글은 useSceneClipboardDrop 이 직접 옮긴다 */}
       <div ref={dropHintRef} className="scene-drop-hint" hidden aria-hidden="true">
         <b>놓을 자리</b>
@@ -4324,7 +4411,7 @@ export function SceneBoard({
               }}
               // View=재생, 모델=모달, 리스트=그 자리에서 크게. 레퍼런스는 각 썸네일 더블클릭으로 큰화면(아래). 생성 카드는 각자 처리.
               onDoubleClick={
-                card.kind === "comfy" && card.comfyCfg?.content
+                card.kind === "page" ? event => { event.stopPropagation(); openPageCard(card); } : card.kind === "comfy" && card.comfyCfg?.content
                   ? (event) => {
                       // 결과(.scene-comfynode-outputs)의 더블클릭은 결과 크게 보기만 — 안으로 들어가지 않는다(Jay 11-27)
                       if ((event.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize, .scene-comfynode-outputs")) return;
@@ -4534,6 +4621,8 @@ export function SceneBoard({
                 />
               ) : card.kind === "stroke" ? (
                 <StrokeCard card={inner} />
+              ) : card.kind === "page" ? (
+                <PageCard page={card.pageId && entryOf(pageList, scene.id, card.pageId)?.id === card.id ? pageList.find(item => item.id === card.pageId) : undefined} count={card.pageId ? childrenOf(pageList, card.pageId).length : 0} />
               ) : card.kind === "table" ? (
                 <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
                   onSelection={selectTablePart} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
@@ -4826,6 +4915,7 @@ export function SceneBoard({
           onMouseDown={(e) => e.stopPropagation()}
         >
           <SceneIoButtons
+            blocked={hasPageCards({ cards }) ? PAGE_EXPORT_MESSAGE : undefined}
             actions={(Object.keys(ioHandlers) as SceneIoAction[]).filter((action) => ioHandlers[action])}
             run={runIoAction}
             finding={finding}
@@ -4846,7 +4936,7 @@ export function SceneBoard({
 
       {/* 화면 도구는 캔버스 층 밖에 두어 팬·줌에 다시 배치하지 않는다. */}
       {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} drawSettings={drawSettings} onDrawSettings={settings => { setDrawSettings(settings); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(settings)); } catch {} }} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
-        onSoon={() => flashMsg("다음 단계에서 열려요")}
+        pageDisabled={!!currentSceneWindow() || !ownsTabList()}
         onAdd={anchor => { if (!backgroundKeysBlocked() && !cardMenuRef.current) { chooseRailTool("select"); toggleNodePicker(anchor); } }} />}
       {/* Tab은 커서 자리, ＋는 화면 가운데에 생성한다. 배경/Esc 로 닫힘. */}
       {nodePicker && (

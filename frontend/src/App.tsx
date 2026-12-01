@@ -123,6 +123,8 @@ import { useDisabledGenerations } from "./lib/useDisabledGenerations";
 import { useLibraryFilters } from "./lib/useLibraryFilters";
 import { useWorkspaceFilterOptions } from "./lib/useWorkspaceFilterOptions";
 import { useRelinkOnWorkspaceChange, useSceneCoordination } from "./lib/useSceneCoordination";
+import { ancestors, effectiveParent, entryOf, hasPageCards, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem } from "./lib/scenePages";
+import { onPageOpenRequest } from "./lib/popupWindows";
 import { useSceneCompletionWatcher } from "./lib/useSceneCompletionWatcher";
 import { seedPending } from "./lib/sceneRecentDoneStore";
 import { useHistoryBoardState } from "./lib/useHistoryBoardState";
@@ -384,6 +386,7 @@ export default function App() {
   );
   const sceneViewMemoryRef = useRef(new Map<string, CanvasHandoff>());
   const selectSceneWithWorkspace = (id: string | null): boolean => {
+    if (id !== activeSceneId && sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 페이지를 바꿀 수 없습니다")); return false; }
     if (fixedCanvasScene && id !== fixedCanvasScene.sceneId) return false;
     if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return false; }
     if (!selectScene(id)) return false;
@@ -406,8 +409,18 @@ export default function App() {
   //  (계정 메뉴로 딴 데 갔거나 지정 공간이 사라졌다). 어긋난 채로 만들면 의도하지 않은 공간에서
   //  크레딧이 빠진다. ★'CLI 전환 실패' 분기는 없앴다 — 허브가 더는 CLI 를 바꾸지 않아 실패할 게 없다.
   const activeSceneWorkspace = activeScene ? normalizeSceneWorkspace(activeScene.workspace) : undefined;
+  const pageOpenRef = useRef(selectSceneWithWorkspace); pageOpenRef.current = selectSceneWithWorkspace;
+  useEffect(() => onPageOpenRequest((id, sourceId) => {
+    const list = listScenes(null);
+    if (!list.some(scene => scene.id === id) || !list.some(scene => scene.id === sourceId)) return false;
+    if (!entryOf(list, sourceId, id) && !ancestors(list, sourceId).some(scene => scene.id === id)
+      && !(effectiveParent(list, sourceId) && effectiveParent(list, sourceId)?.id === effectiveParent(list, id)?.id)) return false;
+    if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 페이지를 바꿀 수 없습니다")); return false; }
+    if (!ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return true; }
+    return pageOpenRef.current(id);
+  }), [flash, sceneActionRef, t]);
   const sceneWorkspaceBlock =
-    activeScene && !sceneMatchesWorkspace(activeScene, workspaceContext)
+    activeScene && relationProblem(scenes, activeScene.id) ? t(PAGE_RELATION_MESSAGE) : activeScene && !sceneMatchesWorkspace(activeScene, workspaceContext)
       ? `이 캔버스는 '${activeSceneWorkspace?.name || "다른"}' 워크스페이스입니다. 탭을 다시 눌러 그 공간으로 바꾼 뒤 생성하세요.`
       : null;
   // 씬 탭 휠 클릭 → SceneBoard 의 씬 패널을 그 탭 밑에 연다(Jay 2026-11-02, 전엔 탭 줄 호버). 같은 탭을 다시 누르면 닫는다.
@@ -427,6 +440,8 @@ export default function App() {
   const clearIoRequest = useCallback(() => setIoRequest(null), []);
   const runTabAction = (sceneId: string, action: SceneIoAction) => {
     setIoRequest(null);
+    const target = listScenes(null).find(scene => scene.id === sceneId);
+    if (target && (action === "keep" || action === "export") && hasPageCards(target)) { flash(t(PAGE_EXPORT_MESSAGE)); return; }
     if (!listScenes(null).some(scene => scene.id === sceneId) || !ownsScene(canvasSceneTarget(sceneId))) return;
     if (action === "keep" && !hubHasFeature("scene_keep_v1")) return;
     if (!selectSceneWithWorkspace(sceneId)) return;
@@ -1891,6 +1906,7 @@ export default function App() {
   //  camera 인자는 SceneBoard 의 '라이브 카메라'(debounce 로 지연된 activeScene.camera 대신 최신).
   const handleSaveScene = (camera?: { z: number; x: number; y: number }) => {
     if (!activeScene) return;
+    if (hasPageCards(activeScene)) { flash(t(PAGE_EXPORT_MESSAGE)); return; }
     let text: string;
     try { text = exportSceneText(camera ? { ...activeScene, camera } : activeScene); }
     catch (error) { flash(error instanceof Error ? error.message : "캔버스를 내보내지 못했습니다"); return; }
@@ -1994,6 +2010,13 @@ export default function App() {
   };
   const finishDraft = async (generation: Generation, resolution: DraftResolution, onCanvas = true) => {
     if (!canFinishDraft(generation)) return;
+    const targetPageId = onCanvas ? activeScene?.id : undefined;
+    let pageBlocked = false;
+    const pageCurrent = () => {
+      if (targetPageId && relationProblem(listScenes(null), targetPageId)) { pageBlocked = true; flash(t(PAGE_RELATION_MESSAGE)); return false; }
+      return true;
+    };
+    if (!pageCurrent()) return;
     if (await draftRequests.recheck(generation.id, generation.job_id!, resolution)) return;
     const scope = captureSubmissionScope(workspaceContext);
     const attempt = draftRequests.begin(generation.id, generation.job_id!, resolution, scope);
@@ -2008,7 +2031,8 @@ export default function App() {
         link = (await prepareCanvasGenerationBatch(scene.id, [card.id]))[0];
         if (!link) throw new Error("캔버스 저장을 확인하지 못했습니다.");
       }
-      const prepared = prepareRegenerateSubmission(generation.id, { finish_draft: true, finish_resolution: resolution }, workspaceContext, link, scope);
+      const prepared = prepareRegenerateSubmission(generation.id, { finish_draft: true, finish_resolution: resolution }, workspaceContext, link,
+        { ...scope, isCurrent: () => scope.isCurrent!() && pageCurrent() });
       let uncertain = false;
       const submit = async () => {
         if (!scope.isCurrent!()) return;
@@ -2031,12 +2055,12 @@ export default function App() {
               if (/\b(?:generation|source_gen_id)\b/i.test(reason)) reason = t("원본 카드를 찾지 못했습니다");
               else if (/\bworkspace(?:_id|_scope)?\b/i.test(reason)) reason = t("선택한 작업 공간을 확인하지 못했습니다");
               else if (/\b(?:idempotency_key|canvas_link|placeholder|request_id)\b/i.test(reason)) reason = t("요청 정보를 확인하지 못했습니다");
-              flash(stillUncertain
+              flash(pageBlocked ? `${t(PAGE_RELATION_MESSAGE)}\n${t("Draft 요청의 접수 여부를 확인하지 못했습니다. 같은 화질을 눌러 기존 요청을 확인하세요.")}` : stillUncertain
                 ? <span style={{ whiteSpace: "pre-line" }}>{`${t("앞선 요청은 계속 확인합니다. 새로 고치기 전에 생성 목록에 같은 화질 결과가 있는지 먼저 보세요.")}${reason ? `\n${reason}` : ""}`}</span>
                 : t("Draft 요청의 접수 여부를 확인하지 못했습니다. 같은 화질을 눌러 기존 요청을 확인하세요."));
               return;
             }
-            throw result.error ?? new Error("Draft 생성 요청을 제출하지 못했습니다.");
+            throw pageBlocked ? new Error(t(PAGE_RELATION_MESSAGE)) : result.error ?? new Error("Draft 생성 요청을 제출하지 못했습니다.");
           }
           draftRequests.accept(attempt, result.generation);
           flash(result.outcome.kind === "accepted_local_pending" && link
@@ -3050,6 +3074,11 @@ export default function App() {
                 authKey={libraryAuthKey}
                 authReady={authReady}
                 scene={activeScene}
+                pageScenes={scenes}
+                onOpenScene={selectSceneWithWorkspace}
+                onPageScenesChanged={refreshSceneById}
+                onRenamePage={renameScene}
+                onDeletePage={id => { void removeSceneById(id); }}
                       onChange={(snapshot): CanvasWriteReceipt => writeBoardSnapshot(canvasTarget(activeScene.id), snapshot)}
                 // Ctrl+K 로 프롬프트 숨김 시 멀티선택 액션바를 캔버스 상단 중앙(씬 패널·미니맵 줄)에 얹는다.
                 topCenterOverlay={!promptVisible ? selectionBar : undefined}
@@ -3057,6 +3086,7 @@ export default function App() {
                 onLoadSceneFile={fixedCanvasScene ? undefined : handleLoadSceneFile}
                 onKeepScene={!fixedCanvasScene && hubHasFeature("scene_keep_v1") ? camera => {
                   if (!activeScene || !canWriteKeepScene()) return;
+                  if (hasPageCards(activeScene)) { flash(t(PAGE_EXPORT_MESSAGE)); return; }
                   setKeepDialog({ scope: getAccountNamespace(), authKey: libraryAuthKey, sceneId: activeScene.id, name: activeScene.name,
                     projectId: defaultSceneKeepProject(activeScene, projects, filters.project_id)?.id ?? "", workspace: activeScene.workspace ?? null, selectedProjectId: filters.project_id, camera });
                 } : undefined}
@@ -3537,10 +3567,18 @@ export default function App() {
             if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
             return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
           },
-          submit: (link, body, ws, scope) => runSubmission(prepareCreateSubmission(body, ws, link, scope), {
-            confirm: () => confirmCanvasGeneration([link]),
-            apply: (generation) => settleCanvasGeneration(link, generation),
-          }),
+          submit: async (link, body, ws, scope) => {
+            let pageBlocked = false;
+            const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
+              if (scope.isCurrent && !scope.isCurrent()) return false;
+              if (relationProblem(listScenes(null), link.scene_id)) { pageBlocked = true; return false; }
+              return true;
+            } }), {
+              confirm: () => confirmCanvasGeneration([link]),
+              apply: (generation) => settleCanvasGeneration(link, generation),
+            });
+            return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
+          },
           discard: discardCanvasGeneration,
         }}
         onQueued={(g) => {

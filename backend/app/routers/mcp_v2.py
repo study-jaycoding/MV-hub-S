@@ -586,7 +586,9 @@ def _folder_exists(tree, path):
 
 def _scenes(ctx, ws):
     result = []
-    for row in repo.list_scene_backups(ctx.owner, "", True):
+    rows = repo.list_scene_backups(ctx.owner, "", True)
+    bucket = store.page_scene_bucket([{"scene_id": row["id"], "data": row["data"]} for row in rows])
+    for row in rows:
         try:
             scene = json.loads(row["data"])
         except (ValueError, TypeError):
@@ -598,7 +600,7 @@ def _scenes(ctx, ws):
         if not store.scene_fits_workspace(row["data"], ws):
             continue
         assigned = store.scene_workspace_id(scene.get("workspace"))
-        entry = {"id": row["id"], "name": row.get("name") or scene.get("name")}
+        entry = {"id": row["id"], "name": row.get("name") or scene.get("name"), "parent_id": store.page_relation(bucket, row["id"])[0]}
         if assigned is None:
             entry.update(workspace_unassigned=True, workspace_note="공간 지정 없는 씬 — 앱 탭 줄에서 어느 공간에서나 보입니다.")
         if scene.get("backupForkOf"):

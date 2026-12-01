@@ -10,6 +10,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { dataTransferHasFiles, filesFromDataTransfer, referenceMediaTypeFromFile } from "../../lib/media";
 import type { Scene } from "../../lib/scenes";
+import { hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, rootOf, topLevelScenes } from "../../lib/scenePages";
+import { PageDeleteBlocked } from "./ScenePagePath";
 import {
   dropIndexAt,
   normalizeSceneWorkspace,
@@ -276,15 +278,16 @@ export function SceneBar({
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   // 폴더마다 마지막으로 연 탭 — 그 폴더 밖 탭을 골라도 폴더 칸 옆에 회색 알약으로 남는다(Jay 2026-11-11)
   const [shownTabs, setShownTabs] = useState(readShownTabs);
-  const activeFolderId = normalizeTabFolder(scenes.find((scene) => scene.id === activeId)?.tabFolder)?.id;
+  const highlightedId = fixedScene || !activeId ? activeId : rootOf(scenes, activeId)?.id;
+  const activeFolderId = normalizeTabFolder(scenes.find((scene) => scene.id === highlightedId)?.tabFolder)?.id;
   useEffect(() => {
-    if (fixedScene || !activeId || !activeFolderId || shownTabs[activeFolderId] === activeId) return;
-    const next = { ...readShownTabs(), [activeFolderId]: activeId }; // 다른 창이 적은 폴더 값을 덮지 않게 저장본 위에 얹는다
+    if (fixedScene || !highlightedId || !activeFolderId || shownTabs[activeFolderId] === highlightedId) return;
+    const next = { ...readShownTabs(), [activeFolderId]: highlightedId }; // 다른 창이 적은 폴더 값을 덮지 않게 저장본 위에 얹는다
     writeShownTabs(next);
     setShownTabs(next);
-  }, [activeId, activeFolderId, shownTabs, fixedScene]);
+  }, [highlightedId, activeFolderId, shownTabs, fixedScene]);
   const items: TabRowItem[] = fixedScene ? scenes.filter(scene => scene.id === activeId).map(scene => ({ kind: "tab", key: `t:${scene.id}`, scene })) : tabRowItems(scenes, activeId, emptyFolders, shownTabs);
-  if (!fixedScene) for (const scene of scenes) {
+  if (!fixedScene) for (const scene of topLevelScenes(scenes)) {
     if (!detachedIds?.has(scene.id) || items.some(item => item.kind === "tab" && item.scene.id === scene.id)) continue;
     const folderId = normalizeTabFolder(scene.tabFolder)?.id;
     let index = items.findIndex(item => item.kind === "folder" && item.folder.id === folderId) + 1;
@@ -643,7 +646,7 @@ export function SceneBar({
         ref={setItemRef(item.key)}
         className={
           "scene-tab-wrap" +
-          (activeId === scene.id ? " on" : "") +
+          (highlightedId === scene.id ? " on" : "") +
           (dimmed ? " off-ws" : "") +
           (away ? " away" : "") +
           (dragging ? " dragging" : "")
@@ -694,6 +697,7 @@ export function SceneBar({
         >
           {away ? <WindowIcon /> : mark}
           <span className="scene-tab-name">{shortSceneName(scene.name)}</span>
+          {isOrphan(scenes, scene.id) && <small>{t("부모 없음")}</small>}
           {backupSkippedIds?.has(scene.id) ? <BackupSkippedBadge name={scene.name} /> : null}
         </button>
         )}
@@ -771,6 +775,7 @@ export function SceneBar({
           if (!sceneId || !tabActions?.length || detachedIds?.has(sceneId)) return null;
           return (
             <SceneIoButtons
+              blocked={scenes.some(scene => scene.id === sceneId && hasPageCards(scene)) ? PAGE_EXPORT_MESSAGE : undefined}
               actions={tabActions}
               run={(action) => {
                 close();
@@ -951,7 +956,7 @@ export function SceneBar({
           onClose={() => setMenu(null)}
         />
       ) : null}
-      {deleting && !detachedIds?.has(deleting.id) && !fixedScene ? (
+      {deleting && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onSelect} /> : deleting && !detachedIds?.has(deleting.id) && !fixedScene ? (
         <SceneDeleteConfirm
           key={deleting.id} // 다른 탭의 × 로 바뀌면 새로 띄운다(초점도 다시 삭제 단추로)
           name={deleting.name}

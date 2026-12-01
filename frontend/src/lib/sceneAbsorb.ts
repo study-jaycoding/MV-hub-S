@@ -63,7 +63,7 @@ export const sameSceneContent = (a: Scene, b: Scene): boolean => sceneText(a) ==
  * 한 벌 더 들고 있지 않고 판정하려고 쓴다(scenes.recoverSceneConflicts).
  */
 export function sceneBodySum(scene: Scene): string {
-  const text = stableText({ ...withoutComfyRuns(scene), id: "", name: "", recoveredFrom: undefined });
+  const text = stableText({ ...withoutComfyRuns(scene), id: "", name: "", recoveredFrom: undefined, pageOf: undefined });
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i += 1) {
     hash ^= text.charCodeAt(i);

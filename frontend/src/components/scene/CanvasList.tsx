@@ -1,6 +1,8 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
+import { ancestors, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, rootOf, topLevelScenes } from "../../lib/scenePages";
+import { PageDeleteBlocked } from "./ScenePagePath";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
 import { normalizeSceneWorkspace, normalizeTabFolder, sceneWorkspaceLabel, tabRowItems, type SceneWorkspace } from "../../lib/sceneWorkspace";
 import { cachedWorkspaceOptions } from "../../lib/workspaceOptionsCache";
@@ -111,11 +113,13 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [workspaceMenu, setWorkspaceMenu] = useState<SceneMenuTarget | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [mapId, setMapId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const menuScene = scenes.find(scene => scene.id === menu?.id);
   const deleting = scenes.find(scene => scene.id === deleteId);
-  const matches = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  const shown = scenes.filter(matches);
+  const matchesName = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+  const matches = (scene: Scene) => matchesName(scene) || scenes.some(page => matchesName(page) && ancestors(scenes, page.id).some(parent => parent.id === scene.id));
+  const shown = topLevelScenes(scenes).filter(matches);
   const items = sort === "name"
     ? [...shown].sort((a, b) => a.name.localeCompare(b.name)).map(scene => ({ kind: "tab" as const, key: `t:${scene.id}`, scene }))
     : tabRowItems(scenes, activeId).filter(item => item.kind === "folder" ? item.members.some(matches) : !item.inFolder && matches(item.scene));
@@ -128,7 +132,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const openMenu = (scene: Scene, x: number, y: number) => setMenu({ id: scene.id, x, y });
   const renderCard = (scene: Scene) => {
     const away = detachedIds.has(scene.id);
-    const current = scene.id === activeId;
+    const current = scene.id === (activeId ? rootOf(scenes, activeId)?.id : activeId);
     const editingHere = editing?.id === scene.id && !away;
     const CardBody = editingHere ? "div" : "button";
     const workspace = normalizeSceneWorkspace(scene.workspace);
@@ -158,12 +162,17 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         <span className="canvas-list-folder">{normalizeTabFolder(scene.tabFolder)?.name}</span>
         <span className="canvas-list-count">{t("카드 {n}개").replace("{n}", String(scene.cards.length))}</span>
       </CardBody>
+      {isOrphan(scenes, scene.id) && <span>{t("부모 없음")}</span>}
+      {hasChildren(scenes, scene.id) && <details className="scene-page-list-map" open={mapId === scene.id} onToggle={event => { if (event.currentTarget.open) setMapId(scene.id); else if (mapId === scene.id) setMapId(null); }}>
+        <summary>{t("페이지 {n}").replace("{n}", String(scenes.filter(page => ancestors(scenes, page.id).some(parent => parent.id === scene.id)).length))} ▾</summary>
+        {scenes.filter(page => ancestors(scenes, page.id).some(parent => parent.id === scene.id)).map(page => <button key={page.id} style={{ paddingLeft: ancestors(scenes, page.id).length * 12 }} onClick={() => onOpen(page.id)}>{page.name}</button>)}
+      </details>}
       <button type="button" className="canvas-list-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu"
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}>⋮</button>
     </article>;
   };
   return <section className={`canvas-list canvas-list-${view}`} aria-label={t("모든 캔버스")}>
-    <header className="canvas-list-header"><h2>{t("모든 캔버스")}</h2><span>{t("{n}개").replace("{n}", String(scenes.length))}</span>
+    <header className="canvas-list-header"><h2>{t("모든 캔버스")}</h2><span>{t("{n}개").replace("{n}", String(topLevelScenes(scenes).length))}</span>
       <input type="search" aria-label={t("캔버스 이름 찾기")} placeholder={t("캔버스 이름 찾기")} value={query} onChange={event => setQuery(event.target.value)} />
       <select aria-label={t("캔버스 정렬")} value={sort} onChange={event => setSort(event.target.value)}>
         <option value="tabs">{t("탭 순서")}</option><option value="name">{t("이름순")}</option>
@@ -201,8 +210,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) setEditing({ id: menuScene.id, created: false }); }}>{t("이름 바꾸기")}</button>
         <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) setWorkspaceMenu({ sceneId: menuScene.id, sceneName: menuScene.name,
           current: normalizeSceneWorkspace(menuScene.workspace), x: menu.x, y: menu.y }); }}>{t("워크스페이스 지정")}</button>
-        {allowKeep && <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "keep"); }}>{t("보관")}</button>}
-        <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "export"); }}>{t("Export")}</button>
+        {allowKeep && <button role="menuitem" disabled={hasPageCards(menuScene)} title={hasPageCards(menuScene) ? t(PAGE_EXPORT_MESSAGE) : undefined} onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "keep"); }}>{t("보관")}</button>}
+        <button role="menuitem" disabled={hasPageCards(menuScene)} title={hasPageCards(menuScene) ? t(PAGE_EXPORT_MESSAGE) : undefined} onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "export"); }}>{t("Export")}</button>
         <hr />
         <button role="menuitem" className="danger" disabled={!canAdd()} onClick={() => { setMenu(null); if (canEdit(menuScene.id) && canAdd()) setDeleteId(menuScene.id); }}>{t("삭제")}</button>
       </>}
@@ -211,7 +220,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       <SceneWorkspaceMenu key={workspaceMenu.sceneId} target={workspaceMenu} onClose={() => setWorkspaceMenu(null)}
         onRename={(id, name) => { if (canEdit(id)) onRename(id, name); }}
         onAssign={(id, workspace) => { if (canEdit(id)) onAssignWorkspace(id, workspace); }} />}
-    {deleting && !detachedIds.has(deleting.id) && <HostConfirm label={t("캔버스 삭제")} title={t("캔버스 삭제")} confirmLabel={t("삭제")} cancelLabel={t("취소")}
+    {deleting && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onOpen} /> : deleting && !detachedIds.has(deleting.id) && <HostConfirm label={t("캔버스 삭제")} title={t("캔버스 삭제")} confirmLabel={t("삭제")} cancelLabel={t("취소")}
       onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); if (canAdd() && canEdit(deleting.id)) onDelete(deleting.id); }}>
       {t("'{name}' 캔버스를 삭제할까요?").replace("{name}", deleting.name)}<br />{t("이 캔버스의 카드·연결이 모두 사라집니다.")}
     </HostConfirm>}

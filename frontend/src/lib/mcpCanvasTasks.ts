@@ -9,6 +9,7 @@ import { listPersistedScenes, listScenes, type Scene, type SceneCard } from "./s
 import { sceneStoreReady } from "./sceneStore";
 import { canvasSceneTarget, isCanvasFloating, ownsScene, subscribeSceneWindows } from "./popupWindows";
 import { sceneMatchesWorkspace } from "./sceneWorkspace";
+import { relationProblem } from "./scenePages";
 import { hubHasFeature } from "./hubFeatures";
 import { completeNotebookMcpTask, SCENE_WRITER_FEATURE } from "./sceneNotebook";
 
@@ -42,7 +43,7 @@ export async function attachMcpCanvasTask(task: McpCanvasTask, workspace: Worksp
   isCurrent = () => originalCurrent() && ownsScene(canvasSceneTarget(task.scene_id));
   if (!isCurrent() || task.status !== "pending" || !sameWorkspace(task.workspace, workspace) || !task.generation_ids.length) return false;
   const existing = listScenes(null).find((scene) => scene.id === task.scene_id);
-  if (!existing || !sceneMatchesWorkspace(existing, workspace)) return false;
+  if (!existing || relationProblem(listScenes(null), task.scene_id) || !sceneMatchesWorkspace(existing, workspace)) return false;
   if (listPersistedScenes(null).find((scene) => scene.id === task.scene_id)?.mcpAttachmentReceipts?.includes(task.id)) return true;
   const generations: Generation[] = [];
   for (const id of [...new Set(task.generation_ids)]) {
@@ -54,7 +55,7 @@ export async function attachMcpCanvasTask(task: McpCanvasTask, workspace: Worksp
   const target = canvasTarget(task.scene_id);
   if (!isCurrent()) return false;
   const latest = document.snapshot(target);
-  if (!latest || !sceneMatchesWorkspace(latest, workspace)) return false;
+  if (!latest || relationProblem(listScenes(null), task.scene_id) || !sceneMatchesWorkspace(latest, workspace)) return false;
   const appended = appendMcpGenerations(latest, task, generations);
   const write = document.commit(target, { type: "appendTaskCards", receiptId: task.id,
     cards: appended.cards.filter(card => !latest.cards.some(existing => existing.id === card.id)) });

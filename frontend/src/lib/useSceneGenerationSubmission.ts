@@ -3,6 +3,7 @@ import { prepareCreateSubmission } from "../features/generation/api";
 import { runSubmission } from "../features/generation/api";
 // 캔버스 제출의 준비·정책 검사·중복 방지·결과 정산을 조정한다. 문서 상태와 저장 확정은 기존 소유자에 둔다.
 import { useRef } from "react";
+import { relationProblem, PAGE_RELATION_MESSAGE } from "./scenePages";
 import { api } from "../api";
 import { t } from "./i18n";
 import type { Generation, ModelParam, WorkspaceContext } from "../types";
@@ -97,6 +98,7 @@ export function useSceneGenerationSubmission({
   const sceneRegenInFlightRef = useRef(new Set<string>());
   const onSceneRegenerate = async (g: Generation) => {
     if (!activeScene) return;
+    if (relationProblem(listScenes(null), activeScene.id)) { flash(t(PAGE_RELATION_MESSAGE)); return; }
     const blocked = modelBlockMessage(g.model); // 못 쓰는 모델은 pending 링크를 만들기 전에 거절
     if (blocked) {
       flash(blocked);
@@ -106,7 +108,12 @@ export function useSceneGenerationSubmission({
       flash("재생성 처리 중입니다 — 완료 후 다시 누르세요.");
       return;
     }
-    const operationScope = captureSubmissionScope(workspaceContext);
+    const capturedScope = captureSubmissionScope(workspaceContext);
+    const operationScope = { ...capturedScope, isCurrent: () => {
+      if (!capturedScope.isCurrent!()) return false;
+      if (relationProblem(listScenes(null), activeScene.id)) { flash(t(PAGE_RELATION_MESSAGE)); return false; }
+      return true;
+    } };
     sceneRegenInFlightRef.current.add(g.id);
     try {
       flushScenePending(activeScene.id);
@@ -213,7 +220,12 @@ export function useSceneGenerationSubmission({
 
     const submittedUi = uiContext.current;
     const operationWorkspace = { ...workspaceContext };
-    const operationScope = captureSubmissionScope(operationWorkspace);
+    const capturedScope = captureSubmissionScope(operationWorkspace);
+    const operationScope = { ...capturedScope, isCurrent: () => {
+      if (!capturedScope.isCurrent!()) return false;
+      if (relationProblem(listScenes(null), scene.id)) { flash(t(PAGE_RELATION_MESSAGE)); return false; }
+      return true;
+    } };
     const canvasLinks = await prepareCanvasGenerationBatch(
       scene.id,
       jobs.map((job) => job.cardId),

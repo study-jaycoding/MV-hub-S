@@ -47,7 +47,10 @@ import {
 
 export { pendingSceneWritesConfirmed } from "./sceneStore";
 
+import { isSceneCopy, normalizePageCard, hasChildren, relationProblem, depthOf, PAGE_MAX_DEPTH } from "./scenePages";
+
 export type SceneCardKind =
+  | "page"
   | "reference"
   | "generation"
   | "text"
@@ -140,6 +143,7 @@ export interface CanvasGenerationAttempt {
 }
 
 export interface SceneCard {
+  pageId?: string;
   stroke?: SceneStroke;
   table?: SceneTable;
   author?: string;
@@ -206,6 +210,7 @@ export interface SceneGroup {
 }
 
 export interface Scene {
+  pageOf?: { parentId: string };
   id: string;
   name: string;
   cards: SceneCard[];
@@ -606,10 +611,11 @@ export function mergeScenesFromBackup(
 
 // ★화면 값에 반영하지 못하면 null — 종전에는 저장 못 한 씬을 그대로 돌려줘, 호출부가 목록에 없는
 //  씬을 활성 탭으로 골라 빈 화면에 갇혔다(적대 리뷰 r3).
-export function createScene(projectId: string | null, name?: string): Scene | null {
+export function createScene(projectId: string | null, name?: string, options?: Pick<Scene, "pageOf" | "workspace">): Scene | null {
   const key = keyOf(projectId); // ★접수 시점의 계정으로 고정
   // id·시각·이름은 여기서 정한다 — 연산 안에서 만들면 재생 때마다 다른 씬이 된다.
   const scene: Scene = {
+    ...options,
     id: uid(),
     name: name || `씬 ${workingBucketLength(key) + 1}`,
     cards: [],
@@ -618,11 +624,13 @@ export function createScene(projectId: string | null, name?: string): Scene | nu
   };
   const out = commit((all) => {
     migrateLegacyBucket(all, projectId, key);
-    all[key] = [...(all[key] || []), scene];
-    return { write: true, value: undefined };
+    const next = [...(all[key] ?? []), scene];
+    if (scene.pageOf && (relationProblem(next, scene.id) || depthOf(next, scene.id) > PAGE_MAX_DEPTH)) return { write: false, value: false };
+    all[key] = next;
+    return { write: true, value: true };
   });
   // 돌려주는 것은 사본이다 — 저장소가 든 객체를 내주면 받은 쪽의 수정이 저장소 값을 바꾼다.
-  return out.ok ? frozen(scene) : null;
+  return out.ok && out.value ? frozen(scene) : null;
 }
 
 // 씬 쓰기 결과. ★'화면 값에 반영 못 함'과 '요청한 대상이 없음'은 다른 실패다(적대 리뷰 r3) —
@@ -731,6 +739,7 @@ export function recoverSceneConflicts(): Promise<{ copied: number; refreshed: nu
   return settleConflictsAsCopies(keyOf(null), (scenes, theirs) => {
     const copy: Scene = {
       ...withoutComfyRuns(theirs),
+      pageOf: undefined,
       id: uid(),
       name: `${CONFLICT_COPY_PREFIX}${theirs.name}`,
       recoveredFrom: { id: theirs.id, sum: sceneBodySum(theirs) },
@@ -749,15 +758,18 @@ export function recoverSceneConflicts(): Promise<{ copied: number; refreshed: nu
 // 반환 = 화면 값에 반영됐나.
 export function deleteScene(projectId: string | null, sceneId: string): boolean {
   const key = keyOf(projectId); // ★접수 시점의 계정으로 고정
-  return commit((all) => {
+  const out = commit((all) => {
+    if (hasChildren(all[key] ?? [], sceneId)) return { write: false, value: false };
     all[key] = (all[key] || []).filter((s) => s.id !== sceneId);
-    return { write: true, value: undefined };
-  }).ok;
+    return { write: true, value: true };
+  });
+  return out.ok && out.value;
 }
 
 /** 새 id에는 능동 실행 연결을 옮기지 않는다. 수동 확인용 원래 표식은 backupForkOf 안에 보관한다. */
 export function makeLocalNotebookCopy(scene: Scene, id: string, reason: "upload_failed" | "stale_handover"): Scene {
   const copy = structuredClone(scene);
+  delete copy.pageOf;
   const attempts = Object.fromEntries(copy.cards.filter((card) => card.pendingGenerationAttempts?.length).map((card) => [card.id, card.pendingGenerationAttempts!]));
   const legacyRuns = Object.fromEntries(copy.cards.filter((card) => card.comfyCfg?.runId).map((card) => [card.id, card.comfyCfg!.runId!]));
   copy.backupForkOf = {
@@ -806,7 +818,7 @@ export function adoptCanvasSceneWrites(writes: SceneHandover[], context?: SceneW
       const invalidMetadata = context && changed.some(scene => {
         const before = all[bucket]?.find(item => item.id === scene.id);
         return before && (before.name !== scene.name || JSON.stringify(before.workspace) !== JSON.stringify(scene.workspace)
-          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder));
+          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder) || JSON.stringify(before.pageOf) !== JSON.stringify(scene.pageOf));
       });
       if (write.preserve || invalidMetadata || (context && !acceptsSceneHandover(context)) || (notebook && (current === null || current !== leaseGeneration))) {
         const originals = [...changed, ...created];
@@ -843,12 +855,12 @@ export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 �
 // 복구 원문은 검증 때문에 잃지 않되, 판정할 수 없으면 옛 앱에서 열지 못하게 한다.
 export function sceneExportVersion(scene: unknown): 1 | 2 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
-  return scene.cards.some(card => !isPlain(card) || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke") ? 2 : 1;
+  return scene.pageOf !== undefined || scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke") ? 2 : 1;
 }
 
 const SCENE_CARD_KINDS: SceneCardKind[] = [
   "reference", "generation", "text", "set", "model", "list", "view", "output", "input", "head", "render",
-  "comfy", "memo", "table", "stroke",
+  "comfy", "memo", "table", "stroke", "page",
 ];
 
 // 불러오기로 새 씬을 만들 때 쓰는 스냅샷(= Scene 에서 id/created_at 만 뺀 것).
@@ -905,7 +917,7 @@ function serializeSceneText(scene: Scene): string {
     workspace: scene.workspace ?? scene.refWorkspaceHint,
   };
   return JSON.stringify(
-    { format: SCENE_EXPORT_FORMAT, version: sceneExportVersion(scene), savedAt: Date.now(), name: scene.name, scene: snapshot },
+    { format: SCENE_EXPORT_FORMAT, version: sceneExportVersion(snapshot), savedAt: Date.now(), name: scene.name, scene: snapshot },
     null,
     2,
   );
@@ -1076,6 +1088,7 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
 function sanitizeImportedCard(c: SceneCard): SceneCard {
   const out: Record<string, unknown> = { ...c, x: isFiniteNum(c.x) ? c.x : 0, y: isFiniteNum(c.y) ? c.y : 0 };
   keepShaped(out, {
+    pageId: isSafeId,
     w: isFiniteNum,
     h: isFiniteNum,
     refs: Array.isArray,
@@ -1118,7 +1131,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
   }
   if (isPlain(out.setCfg)) out.setCfg = cleanSetCfg(out.setCfg as SceneSetCfg);
   if (isPlain(out.comfyCfg)) out.comfyCfg = cleanComfyCfg(out.comfyCfg);
-  return c.kind === "stroke" ? normalizeStrokeCard(out as unknown as SceneCard) : c.kind === "table" ? normalizeTableCard(out as unknown as SceneCard) : c.kind === "memo" ? normalizeMemoCard(out as unknown as SceneCard) : out as unknown as SceneCard;
+  return c.kind === "page" ? normalizePageCard(out as unknown as SceneCard) : c.kind === "stroke" ? normalizeStrokeCard(out as unknown as SceneCard) : c.kind === "table" ? normalizeTableCard(out as unknown as SceneCard) : c.kind === "memo" ? normalizeMemoCard(out as unknown as SceneCard) : out as unknown as SceneCard;
 }
 
 // 저장 텍스트 → 검증된 스냅샷. 형식·버전·구조·알 수 없는 카드 종류를 막고, 실패 시 사용자 메시지로 throw.
@@ -1217,7 +1230,10 @@ export function readStoredScene(raw: unknown): Scene {
   const body = readSceneBody(r, "이름 없는 씬");
   const hint = readImportedWorkspace(r.refWorkspaceHint);
   const from = r.recoveredFrom as { id?: unknown; sum?: unknown } | null | undefined;
+  const parent = r.pageOf as { parentId?: unknown } | null | undefined;
+  const copy = isSceneCopy(r as unknown as Scene);
   return {
+    ...(!copy && parent && isSafeId(parent.parentId) ? { pageOf: { parentId: parent.parentId as string } } : {}),
     id: r.id as string,
     name: body.name,
     cards: body.cards,

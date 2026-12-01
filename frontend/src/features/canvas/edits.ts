@@ -1,4 +1,5 @@
 import { comfyRoleBindings } from "../../lib/comfyWorkflow";
+import { PAGE_SIZE } from "../../lib/scenePages";
 import {
   sceneRefFingerprint, uid, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
@@ -18,6 +19,7 @@ import { editTable, normalizeTableCard, type TableAction } from "../../lib/scene
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
+  | { type: "createPage"; id: string; pageId: string; position: { x: number; y: number } }
   | { type: "createStroke"; card: SceneCard }
   | { type: "styleStroke"; cardId: string; style: { color?: string; width?: 2 | 6; locked?: boolean } }
   | { type: "createTable"; id: string; position: { x: number; y: number } }
@@ -101,6 +103,11 @@ export function applyCanvasEdit(
     return true;
   };
   switch (command.type) {
+    case "createPage": {
+      if (!command.pageId || cards.some(card => card.id === command.id || card.kind === "page" && card.pageId === command.pageId)) return null;
+      cards = [...cards, { id: command.id, kind: "page", pageId: command.pageId, ...command.position, ...PAGE_SIZE }];
+      break;
+    }
     case "createStroke": {
       if (command.card.kind !== "stroke" || cards.some(card => card.id === command.card.id)) return null;
       let card: SceneCard;
