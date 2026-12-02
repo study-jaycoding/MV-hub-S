@@ -1450,9 +1450,6 @@ export function SceneBoard({
   }, [structSig]);
 
   const layerMoveRef = useRef<SceneLayerMove | null>(null);
-  // 그룹 이름표·틀 줌 보정은 화면 안 것만 — 보드의 카드를 전부 끄는 동안은 캔버스 층만 밀어(lib/useSceneCardMove 의 빠른 길) 렌더·카메라 알림 없이
-  //  화면 밖 그룹이 끌려 들어오므로 그동안은 전부 맞춘다(연결선 컬링 edgeCullRect 와 같은 기준 — Codex 리뷰)
-  const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0, draggingIds.length > 0 && layerMoveRef.current !== null);
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
   const canvasSession = useCanvasSession({
     layerMoveRef,
@@ -3488,6 +3485,12 @@ export function SceneBoard({
     () => new Map(groupViews.filter((v) => v.g.collapsed).map((v) => [v.g.id, v.bar] as const)),
     [groupViews],
   );
+  // 그룹 이름표·틀 줌 보정은 화면 안 것만 — 보드의 카드를 전부 끄는 동안은 캔버스 층만 밀어(lib/useSceneCardMove 의 빠른 길) 렌더·카메라 알림 없이
+  //  화면 밖 그룹이 끌려 들어오므로 그동안은 전부 맞춘다(연결선 컬링 edgeCullRect 와 같은 기준 — Codex 리뷰).
+  //  상자·편집 그룹은 렌더 값을 넘긴다 — 휠마다 이름표 DOM 을 읽지 않게(12-02 프로파일: 화면 맞춤 배율에서 휠 한 칸 실제 CPU 2~4ms)
+  const groupLabelBoxes = useMemo(() => new Map(groupViews.map((v) => [v.g.id, v.g.collapsed ? v.bar : v.frame] as const)), [groupViews]);
+  const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0,
+    draggingIds.length > 0 && layerMoveRef.current !== null, groupLabelBoxes, editingGroupId);
   // 접힌 그룹 멤버에 닿는 연결선 → 멤버 대신 그룹 막대의 포트로 재연결(브릿지). 내부(같은 그룹끼리)는 숨김.
   const barOut = (id: string) => {
     const g = collapsedMemberOf.get(id);

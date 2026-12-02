@@ -11,10 +11,11 @@ const off = vi.fn(), rendered = vi.fn();
 const source = { getSnapshot: () => camera, subscribe: (next: typeof listener) => { listener = next; return off; } };
 let canvasRef: { current: HTMLDivElement };
 type Box = { x: number; y: number; w: number; h: number };
-// 이름 입력칸은 편집 중인 이름표에만 든다(SceneBoard 와 같다) — 여기서는 "b" 가 편집 중. pos = 그룹 상자(SceneBoard 처럼 틀·이름표 style left/top)
+// 이름 입력칸은 편집 중인 이름표에만 든다(SceneBoard 와 같다) — 여기서는 "b" 가 편집 중. pos = 그룹 상자(SceneBoard 처럼 틀·이름표 style left/top 이고
+//  훅에도 렌더 값으로 넘긴다 — SceneBoard groupLabelBoxes·editingGroupId)
 function Labels({ ids, enabled = true, editing = ["b"], pos = {}, whole = false }: { ids: string[]; enabled?: boolean; editing?: string[]; pos?: Record<string, Box>; whole?: boolean }) {
   rendered();
-  const { labels, frames } = useSceneGroupLabelScale(canvasRef, source, enabled, whole);
+  const { labels, frames } = useSceneGroupLabelScale(canvasRef, source, enabled, whole, new Map(Object.entries(pos)), editing[0] ?? null);
   return <>{ids.map(id => <div key={id}>
     <div data-frame={id} ref={element => { if (element) frames.current.set(id, element); else frames.current.delete(id); }}
       style={pos[id] && { left: pos[id].x, top: pos[id].y, width: pos[id].w, height: pos[id].h }} />
@@ -165,6 +166,21 @@ it("12-02 — 화면 맞춤 전환 중 범위는 목표가 아니라 지금 그�
   camera = { x: 100 - 5000 * 2, y: 0, z: 2 }; canvas.style.transform = "matrix(2, 0, 0, 2, 0, 0)"; // 목표엔 보이나 아직 그려진 화면엔 없다
   act(() => listener(250)); expect(label("far").style.transform).toBe("translateY(-28px) scale(1)");
   time += 300; act(() => frames.splice(0).forEach(callback => callback(time)));
+  expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)");
+});
+
+it("12-02 — 휠(카메라 알림)마다 이름표 DOM 을 읽지 않는다(querySelector 0) · 상자가 바뀐 렌더에선 새 위치로 판정", () => {
+  const { board } = stubBoard();
+  const pos: Record<string, Box> = { a: { x: 100, y: 100, w: 400, h: 200 }, far: { x: 5000, y: 100, w: 400, h: 200 } };
+  act(() => root.render(<Labels ids={Object.keys(pos)} editing={[]} pos={pos} />)); board(1000, 500);
+  const queries = vi.spyOn(Element.prototype, "querySelector");
+  for (const z of [.1, .2, .3, .5, 1, 2]) { camera = { x: 0, y: 0, z }; act(() => listener(0)); }
+  expect(queries).not.toHaveBeenCalled(); // 이름표 160개 × 휠마다 하던 편집칸 찾기가 4배 2,000장 휠 프레임을 문턱 위로 밀었다(프로파일)
+  queries.mockRestore();
+  expect(label("a").style.transform).toBe("translateY(-21px) scale(0.75)");
+  expect(label("far").style.transform).not.toBe("translateY(-21px) scale(0.75)"); // 200% 에선 화면 밖
+  const moved = { ...pos, far: { x: 200, y: 100, w: 400, h: 200 } }; // 그룹을 화면 안으로 옮긴 렌더
+  act(() => root.render(<Labels ids={Object.keys(moved)} editing={[]} pos={moved} />));
   expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)");
 });
 
