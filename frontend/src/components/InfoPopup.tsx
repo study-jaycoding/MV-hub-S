@@ -432,8 +432,9 @@ export function InfoPopup({
             {/* 글 노드 = 이름 위·글 아래(전체 폭) — 줄 모양이면 긴 노드 이름이 값 칸을 한 글자 폭으로 눌렀다(Jay 12-01) */}
             {textNodes.map(node => <div key={node.key} className="info-textnode"><span className="info-label">{node.label}</span><span className="info-value">{node.text}</span></div>)}
             <div className="info-comfy-actions">
-              <button onClick={() => setWorkflowAction("view")}>워크플로 보기</button>
-              {onOpenComfyCanvas && <button onClick={() => setWorkflowAction("canvas")}>캔버스에서 열기</button>}
+              {/* 늘 영어(Jay 12-02) — 번역 없이 ComfyUI Import/Export 처럼 */}
+              <button onClick={() => setWorkflowAction("view")}>View workflow</button>
+              {onOpenComfyCanvas && <button onClick={() => setWorkflowAction("canvas")}>Open in canvas</button>}
             </div>
           </>
         ) : (
