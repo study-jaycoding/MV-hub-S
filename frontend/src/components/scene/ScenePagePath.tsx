@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
 import { ancestors, childrenOf, detachedPages, effectiveParent, hasChildren } from "../../lib/scenePages";
@@ -51,6 +51,11 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
     document.addEventListener("mousedown", outside);
     return () => document.removeEventListener("mousedown", outside);
   }, [open]);
+  // 넘치는 이름만 끝을 흐리게 한다(글자 끝 '…' 대신) — 짧은 이름 끝 글자까지 흐려지지 않게 그릴 때마다 잰다
+  useLayoutEffect(() => {
+    for (const name of ref.current?.querySelectorAll<HTMLElement>(".scene-page-path-name, .scene-page-path > span > button") ?? [])
+      name.dataset.overflow = String(name.scrollWidth > name.clientWidth);
+  });
   if (!parent && !pages.length) return null;
   return <div ref={ref} className="scene-page-path" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => {
     event.stopPropagation();
@@ -62,8 +67,10 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
       items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
     }
   }}>
-    {parent && <><button aria-label={t("한 층 위로")} onClick={() => onOpen(parent.id)}>↑</button>{path.map(item => <span key={item.id}><button onClick={() => onOpen(item.id)}>{item.name}</button> / </span>)}</>}
-    <button ref={trigger} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>{parent ? scene.name : countLabel} ▾</button>
+    {/* 위 층은 이름을 눌러(또는 U) 간다 — ↑ 단추는 뺐다(Jay 12-02 경로 정돈 시안 v2) */}
+    {parent && path.map(item => <span key={item.id}><button onClick={() => onOpen(item.id)}>{item.name}</button> / </span>)}
+    <button ref={trigger} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>
+      <span className="scene-page-path-name">{parent ? scene.name : countLabel}</span> <span className="scene-page-path-chev">▾</span></button>
     {open && <div className={`scene-page-menu${detached ? " scene-page-menu-detached" : ""}`} role="menu" aria-label={t("페이지 목록")}>
       <strong>{detached ? parent && detached === scene.id ? t("이 페이지의 떨어진 페이지 {n}").replace("{n}", String(ownLoose.length)) : t("떨어진 페이지") : t("{name}의 페이지").replace("{name}", parent?.name ?? scene.name)}</strong>
       {detached ? <>

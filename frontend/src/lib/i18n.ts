@@ -37,7 +37,6 @@ const EN: Record<string, string> = {
   "페이지 이름": "Page name",
   "페이지 삭제": "Delete page",
   "페이지 내용을 삭제할까요?": "Delete this page and its contents?",
-  "한 층 위로": "Go to parent",
   "캔버스 삭제 불가": "Cannot delete canvas",
   "{name}을 지울 수 없습니다": "Cannot delete {name}",
   "안에 페이지가 있습니다. 가장 안쪽 페이지부터 지운 뒤 다시 지워 주세요.": "This canvas contains pages. Delete the innermost pages first.",

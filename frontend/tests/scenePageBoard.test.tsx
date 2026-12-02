@@ -90,6 +90,16 @@ it("경로 ▾ 는 판에 있는 페이지와 떨어진 페이지를 나눠 세�
   expect(await label([bare, page], bare)).toBe("페이지 0 · 떨어진 1 ▾");
   expect(await label([parent, page], parent)).toBe("페이지 1 ▾");
 });
+it("경로는 ↑ 단추 없이 위 층 이름을 눌러 간다 — 이름과 ▾ 는 따로 감싼다(정돈 시안 v2)", async () => {
+  const open = vi.fn();
+  await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={open} onPlace={() => {}} />));
+  expect(host.querySelector('[aria-label="한 층 위로"]')).toBeNull();
+  expect([...host.querySelectorAll(".scene-page-path > button, .scene-page-path > span > button")].map(button => button.textContent)).toEqual(["base01", "Scene 1 ▾"]);
+  expect(host.querySelector(".scene-page-path-chev")?.textContent).toBe("▾");
+  expect(host.querySelector(".scene-page-path-name")?.getAttribute("data-overflow")).toBe("false");
+  await act(async () => host.querySelector<HTMLButtonElement>(".scene-page-path > span > button")!.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith("root");
+});
 it("placement does not subscribe to camera while inactive", async () => {
   const off = vi.fn(), subscribe = vi.fn(() => off), cameraSource = { subscribe, getSnapshot: () => ({ x: 0, y: 0, z: 1 }) };
   const boardRef = { current: host };
