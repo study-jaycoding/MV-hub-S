@@ -151,6 +151,14 @@ const ICON = {
   folder: "M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.6h5.9a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z", canvas: "M2.5 3.5h11v9h-11zM5 7h2.5M5 9.5h4.5",
   grid: "M2.75 2.75h4.5v4.5h-4.5zM8.75 2.75h4.5v4.5h-4.5zM2.75 8.75h4.5v4.5h-4.5zM8.75 8.75h4.5v4.5h-4.5z",
 };
+// 트리 머리 줄·칸 띠 아이콘 = 채운 모양 한 벌(Jay 12-02 'b') — 선 없이 면만, 구멍은 evenodd
+const FILL = {
+  star: ICON.star, folder: ICON.folder,
+  grid: "M2.2 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6a1.3 1.3 0 0 1 1.3 1.3v2.6a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3zM8.6 3.5a1.3 1.3 0 0 1 1.3-1.3h2.6a1.3 1.3 0 0 1 1.3 1.3v2.6a1.3 1.3 0 0 1-1.3 1.3H9.9a1.3 1.3 0 0 1-1.3-1.3zM2.2 9.9a1.3 1.3 0 0 1 1.3-1.3h2.6a1.3 1.3 0 0 1 1.3 1.3v2.6a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3zM8.6 9.9a1.3 1.3 0 0 1 1.3-1.3h2.6a1.3 1.3 0 0 1 1.3 1.3v2.6a1.3 1.3 0 0 1-1.3 1.3H9.9a1.3 1.3 0 0 1-1.3-1.3z",
+  // 캔버스 판 — 노드 둘이 이어진 구멍(All 의 격자와 구분)
+  canvas: "M3.8 2.6h8.4a2.2 2.2 0 0 1 2.2 2.2v6.4a2.2 2.2 0 0 1-2.2 2.2H3.8a2.2 2.2 0 0 1-2.2-2.2V4.8a2.2 2.2 0 0 1 2.2-2.2zM4.2 5.4h2.8v2.2H4.2zM9 8.4h2.8v2.2H9zM7 5.9h3.4v2.5H9.2V7.1H7z", // 이음 선은 아래 노드 위에 1.2px 폭으로 닿게(Codex 리뷰 낮음 — 0.1px 이라 끊겨 보일 수 있었다)
+};
+const FillIcon = ({ d }: { d: string }) => <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fillRule="evenodd" d={d} /></svg>;
 const Icon = ({ d, fill }: { d: string; fill?: boolean }) => <svg width="16" height="16" viewBox="0 0 16 16" fill={fill ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5"
   strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 // ⋮ — 글꼴 '⋮' 은 점이 왼쪽 아래로 쏠려(시안 ②) 점 셋을 그려 단추 정가운데에 둔다
@@ -288,7 +296,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
   // 탭 순서는 오른쪽 목록과 같은 칸(즐겨찾기 → 폴더 → 폴더 없음, 시안 ⑤), 이름순은 칸 없이 · 칸 이름 = 띠 + 색 칸(시안 v2)
   //  칸 이름은 한국어 화면에서도 영어 — Favorites · Folders · Canvases(옛 '폴더 없음', Jay 12-02 시안 모음)
   const section = (kind: "fav" | "folder" | "loose", title: string, nodes: React.ReactNode[]) => nodes.length ? <>
-    <div className="canvas-tree-sec-label"><span className={`canvas-tree-tile ${kind}`}><Icon d={kind === "fav" ? ICON.star : kind === "folder" ? ICON.folder : ICON.grid} fill={kind === "fav"} /></span>
+    <div className="canvas-tree-sec-label"><span className={`canvas-tree-tile ${kind}`}><FillIcon d={kind === "fav" ? FILL.star : kind === "folder" ? FILL.folder : FILL.canvas} /></span>
       <span className="canvas-tree-sec-name">{title}</span></div>{nodes}</> : null;
   const sections = sort === "name" ? null : tabSections(scenes, activeId, favorites);
   const rows = !sections ? ordered(topLevelScenes(scenes)).map(scene => row(scene, 0)) : <>
@@ -300,7 +308,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
   const allOn = !picked && !openFolder;
   return <nav ref={ref} className="canvas-tree" aria-label={t("캔버스 구조")}>
     <div className={`canvas-tree-title${allOn ? " on" : ""}`}>
-      <button type="button" className="canvas-tree-all" aria-current={allOn ? "true" : undefined} onClick={() => onPick(null)}><GridIcon /><span>All</span></button>
+      <button type="button" className="canvas-tree-all" aria-current={allOn ? "true" : undefined} onClick={() => onPick(null)}><FillIcon d={FILL.grid} /><span>All</span></button>
       <button type="button" className={`canvas-tree-tool${toolKind === "treeFilter" ? " on" : ""}`} aria-label={pick("필터", "Filter")} title={pick("필터", "Filter")} {...menuButton("treeFilter")}>
         <Icon d={ICON.sort} />{filtering && <span className="canvas-tree-dot" aria-hidden="true" />}</button>
       <button type="button" className={`canvas-tree-tool${find === null ? "" : " on"}`} aria-label={t("찾기")} title={t("찾기")} aria-pressed={find !== null}

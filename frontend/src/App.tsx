@@ -2424,7 +2424,9 @@ export default function App() {
   const restoreCanvasView = (canvas: { list: boolean; scene: string | null; folder?: string | null }) => {
     if (fixedCanvasScene) return;
     if (canvas.list) { changeCanvasView(true); setCanvasListFolder(canvas.folder ?? null); } // 그 기록의 폴더(없으면 모든 캔버스)
-    else if (!canvas.scene || canvas.scene === activeSceneId) changeCanvasView(false);
+    else if (canvas.scene === activeSceneId) changeCanvasView(false);
+    // 열린 캔버스 없는 기록(히스토리 보기 — '구성에서 보기')으로 — 고른 캔버스를 내려놓는다(같은 관문, Comfy 실행 중이면 거절). 12-02 묶음 리뷰 지적 1
+    else if (!canvas.scene) selectSceneWithWorkspace(null);
     else if (scenes.some((scene) => scene.id === canvas.scene) && ownsScene(canvasSceneTarget(canvas.scene))) selectSceneWithWorkspace(canvas.scene);
     canvasNavPushRef.current = false;
     setCanvasNavTick((n) => n + 1);
