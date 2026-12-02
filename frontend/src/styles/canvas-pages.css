@@ -45,6 +45,4 @@
 .scene-board.tool-page[data-panning]::after { cursor: grabbing; }
 .scene-page-blocked-row { display: block; margin-top: 8px; }
 .scene-minimap-card.k-page { background: var(--accent); }
-.scene-page-list-map { padding: 8px; }
-.scene-page-list-map button { display: block; width: 100%; text-align: left; }
 .scene-page-loose-chip { margin-left: 6px; padding: 0 5px; border: 1px dashed var(--border2); border-radius: 5px; color: var(--muted); font-size: 11px; }
