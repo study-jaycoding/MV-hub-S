@@ -169,8 +169,13 @@ export function createCanvasDocumentPort(adapter: {
   const flush = (target: CanvasTarget): CanvasWriteReceipt => {
     if (!authorized(target)) return stopped();
     const result = confirmSceneWrite(() => { adapter.flushPending(target.sceneId); return !!snapshot(target); });
-    return { queued: result.value, confirmed: result.confirmed.then(ok => result.value && ok && authorized(target)
-      && JSON.stringify(snapshot(target, true)) === JSON.stringify(snapshot(target))) };
+    // 확인용 비교(작업본·확정본 씬 사본 두 벌 + JSON 두 벌)는 confirmed 를 읽을 때만 만든다 — 카메라 저장 전 확정처럼 결과를 버리는 호출이
+    //  2,000장·CPU 4배에서 저장마다 100ms 넘게 붙잡았다(12-02 실측·프로파일). 바로 읽는 쪽(placePage)은 같은 시점·같은 결과.
+    let confirmed: Promise<boolean> | undefined;
+    return { queued: result.value, get confirmed() {
+      return confirmed ??= result.confirmed.then(ok => result.value && ok && authorized(target)
+        && JSON.stringify(snapshot(target, true)) === JSON.stringify(snapshot(target)));
+    } };
   };
   return { snapshot, flush, async reserveComfyAttempt(target, prepared) {
     const result = await reserveComfyAttempt(target, prepared);
