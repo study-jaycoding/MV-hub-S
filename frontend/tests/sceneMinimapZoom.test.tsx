@@ -3,6 +3,8 @@
 //  기록: docs/status/캔버스_줌막대_미니맵켜끄기_2026-12-01.md (전: 캔버스_줌막대_보기단추_2026-10-30.md — 미니맵 위에 붙어 같이 숨음)
 //  · 막대는 늘 보인다 · 맞춤 = ⛶ 단추 · −/+ = 한 단계 · 누름은 미니맵 이동·보드로 새지 않는다
 //  · 지도 켬이면 화면 밖 카드가 없어도 미니맵이 보이고, 끄면 숨는다 · 이 PC 에 기억(처음엔 켬)
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -113,6 +115,35 @@ it("미니맵 상자 폭 = 막대 폭(205) · 좁은 씬은 카드·보는 영�
   act(() => root.unmount()); root = createRoot(host);
   draw({ maxX: 300, maxY: 3000, boxes });
   expect([bar(), map().style.width, map().classList.contains("has-zoom"), map().style.display]).toEqual([null, `${mmW}px`, false, "block"]);
+});
+
+it("원래 크기 90% — 미니맵이 열려 있으면 막대에 open(늘 또렷), 닫으면 빠진다(평소 작게·흐리게) · CSS 값(Jay 12-02 시안 v2)", () => {
+  draw({ maxX: 3000, maxY: 1000, zoom: spies() });
+  expect(bar()!.classList.contains("open")).toBe(true);
+  act(() => bar()!.querySelector<HTMLButtonElement>(".scene-minimap-toggle")!.click());
+  expect(bar()!.classList.contains("open")).toBe(false);
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain("transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;");
+  expect(css).toContain(".scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }");
+  expect(css).toContain(".scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }"); // 10 + (40 + 6) × 0.9
+  expect(css).toMatch(/\.scene-board\[data-switching\] \.scene-minimap-zoom \{ opacity: 0; transition: none;/); // 씬 전환 틈엔 바로 숨김
+});
+
+it("0.9배로 줄여 그린 미니맵에서도 카드 모서리를 누르면 그 카드 월드 자리로 간다 — 화면 폭 ÷ 레이아웃 폭으로 되돌린다", () => {
+  const boxes = [{ id: "a", x: 0, y: 0, w: 300, h: 300, kind: "generation" }];
+  const onNavigate = vi.fn();
+  draw({ maxX: 300, maxY: 3000, zoom: spies(), boxes, onNavigate });
+  const k = 0.9;
+  vi.spyOn(map(), "getBoundingClientRect").mockReturnValue({ left: 100, top: 50, right: 100 + 205 * k, bottom: 50 + 130 * k, width: 205 * k, height: 130 * k, x: 100, y: 50, toJSON: () => ({}) });
+  Object.defineProperty(map(), "offsetWidth", { configurable: true, get: () => 205 });
+  Object.defineProperty(map(), "clientLeft", { configurable: true, get: () => 1 });
+  Object.defineProperty(map(), "clientTop", { configurable: true, get: () => 1 });
+  const card = host.querySelector<HTMLElement>(".scene-minimap-card")!;
+  const clientX = 100 + k * (1 + parseFloat(card.style.left));
+  const clientY = 50 + k * (1 + parseFloat(card.style.top));
+  act(() => { map().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX, clientY })); });
+  expect(onNavigate.mock.calls[0].slice(0, 2).map((v: number) => Math.round(v * 1000) / 1000 + 0)).toEqual([0, 0]); // +0: -0 을 0 으로
+  act(() => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX, clientY })); });
 });
 
 it("칸의 짧은 쪽이 10px 이상이면 칸 안에 아이콘, 작으면 색만 — 칸 크기 계산은 그대로(Jay 2026-11-02)", () => {

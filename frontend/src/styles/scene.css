@@ -136,7 +136,7 @@
    장치·크기 측정에 손대지 않는다(70회차). visibility·pointer-events 가 아니라 opacity·덮개다 — 둘은 자식에게 물려져 켜고 끌 때 캔버스
    아래 전부의 스타일을 다시 계산했다(70회차 재실측: 처음 여는 씬 긴 작업 108 → 145ms). */
 .scene-board[data-switching] .scene-canvas,
-.scene-board[data-switching] .scene-minimap, .scene-board[data-switching] .scene-minimap-zoom { opacity: 0; }
+.scene-board[data-switching] .scene-minimap, .scene-board[data-switching] .scene-minimap-zoom { opacity: 0; transition: none; /* 줌 막대의 흐림 전환(0.14초) 없이 바로 숨김 */ }
 /* 틈 동안 캔버스 아래의 그리기·배치를 건너뛴다 — 새 씬 카메라는 이미 들어와 있어(useSceneViewport 의 sceneId effect) 떠난 씬의 카드가
    다른 자리에 놓이고, 화면 밖 lazy 그림(큰 씬에서 12~40장)이 깨어나 받아졌다. 73회차 격리 실측(n=10): 떠날 때 그 요청 12→0 · 새 씬 카드
    첫 프레임 219→193ms · 누름→그림 80→64ms · 카드 rect·미니맵·썸네일 쥐기는 그대로. 틈에 캔버스 아래 크기를 읽으면 강제 배치가 된다
@@ -228,13 +228,21 @@
 }
 /* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
    떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
-.scene-minimap.has-zoom { top: 56px; }
+/* 원래 크기 = 지금의 90%(Jay 12-02 시안 v2) — 막대와 같은 0.9배·오른쪽 위 기준이라 폭 = 막대 폭. top = 10 + (막대 40 + 사이 6) × 0.9 */
+.scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }
 .scene-minimap-zoom, .scene-object-toolbar {
   box-sizing: border-box; height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px;
   background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
-.scene-minimap-zoom { position: absolute; top: 10px; right: 10px; z-index: 20; }
+/* 원래 크기 = 지금의 90% · 미니맵이 닫혀 있으면 평소 그 80%(= 0.72)·흐리게, 마우스·초점이 들어오면 원래 크기 · 미니맵이 열려 있으면(.open)
+   늘 원래 크기·또렷(Jay 12-02 시안 v2). 기준점 = 오른쪽 위 모서리(줄어도 화면 끝에 붙음) · 왼쪽 세로 막대와 같은 0.14초·0.45 */
+.scene-minimap-zoom {
+  position: absolute; top: 10px; right: 10px; z-index: 20;
+  transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .scene-minimap-zoom { transition: none; } }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;

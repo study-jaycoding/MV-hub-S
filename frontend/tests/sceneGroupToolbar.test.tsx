@@ -79,7 +79,7 @@ it("디자인 토큰·입력층 순서의 CSS 계약을 유지한다", () => {
   expect(rule(".scene-grid")).toContain("rgba(255, 255, 255, 0.09)"); expect(rule(".scene-grid")).toContain("22px 22px");
   const bar = rule(".scene-minimap-zoom, .scene-object-toolbar");
   for (const token of ["height: 40px", "gap: 2px", "padding: 4px", "background: #1c1e21", "border-radius: 12px", "0 4px 8px rgba(0, 0, 0, 0.2)"]) expect(bar).toContain(token);
-  expect(rule(".scene-minimap.has-zoom")).toContain("top: 56px");
+  expect(rule(".scene-minimap.has-zoom")).toContain("top: 51.4px"); // 원래 크기 90%(Jay 12-02) — 10 + (40 + 6) × 0.9
   const picker = rule(".scene-nodepick");
   for (const token of ["width: 200px", "padding: 8px", "blur(16px)", "border-radius: 16px", "overflow-y: auto"]) expect(picker).toContain(token);
   expect(rule(".scene-nodepick-item")).toContain("height: 36px");

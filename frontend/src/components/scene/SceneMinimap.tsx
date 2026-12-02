@@ -186,12 +186,14 @@ export function SceneMinimap({
     // ★rect 를 드래그 시작 시점에 캐시 — 끄는 도중 미니맵이 숨겨져도(getBoundingClientRect=0)
     //   좌표가 튀지 않게. 미니맵은 고정 위치라 드래그 내내 이 rect 로 변환해도 정확하다.
     const rect = wrap.getBoundingClientRect();
+    // CSS 로 줄여 그린 배율(막대 있는 미니맵 0.9, Jay 12-02) — 화면 px 를 미니맵 px 로 되돌린다. 레이아웃 폭을 모르면(0) 1
+    const k = wrap.offsetWidth ? rect.width / wrap.offsetWidth : 1;
     // 카드는 테두리 안쪽 기준으로 그려진다 — rect 는 테두리 바깥이라 테두리 폭도 뺀다(Codex 리뷰 01a22f70 중간: 빼지 않으면 1/scale 어긋남)
-    const left = rect.left + wrap.clientLeft;
-    const top = rect.top + wrap.clientTop;
+    const left = rect.left + wrap.clientLeft * k;
+    const top = rect.top + wrap.clientTop * k;
     const at = (clientX: number, clientY: number) => ({
-      wx: wMinX + (clientX - left - offX) / scale,
-      wy: wMinY + (clientY - top) / scale,
+      wx: wMinX + ((clientX - left) / k - offX) / scale,
+      wy: wMinY + (clientY - top) / k / scale,
     });
     const start = at(e.clientX, e.clientY);
     onNavigate(start.wx, start.wy, false);
@@ -229,7 +231,8 @@ export function SceneMinimap({
     <>
       {zoom && (
         // 누름은 보드(범위 선택·팬)와 미니맵 이동으로 보내지 않고, 초점도 옮기지 않는다(보드 단축키가 그대로 듣게)
-        <div className="scene-minimap-zoom" style={{ width: MM_BAR_W }} onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); }}>
+        // 미니맵이 열려 있으면(.open) 막대는 늘 원래 크기·또렷, 닫혀 있으면 평소 작게·흐리게(scene.css, Jay 12-02)
+        <div className={"scene-minimap-zoom" + (open ? " open" : "")} style={{ width: MM_BAR_W }} onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); }}>
           <button type="button" title="축소" aria-label="축소" onClick={() => zoom.onStep(-1)}>
             <StepIcon size={12} stroke={2.4} />
           </button>
