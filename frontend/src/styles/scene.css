@@ -2275,7 +2275,10 @@
 .scene-tabstrip .scene-tab-folder-join .scene-tab-folder { padding: 0 7px 0 5px; background: none; }
 .scene-tabstrip .scene-tab-folder-join .scene-tab-folder:is(:hover, .open) { background: rgba(255, 255, 255, 0.08); }
 .scene-tabstrip .scene-tab-folder-join.cur .scene-tab-folder { color: var(--accent); }
+.scene-tabstrip .scene-tab-folder-join.cur .scene-tab-icon path { fill: currentColor; } /* 보는 탭이 든 폴더는 아이콘을 채운다(Jay 12-02) */
 .scene-tabstrip .scene-tab-folder-join .scene-tab-wrap:not(.on) { border-radius: 8px; }
+/* 묶음 안 켜진 탭도 테두리 1px 를 둔다 — 휜 모서리 자리(left·right -11px, bottom -1px)가 테두리 기준이라, 없으면 모서리가 1px 떨어지고 1px 내려가 이음매가 보였다(Jay 12-02) */
+.scene-tabstrip .scene-tab-folder-join .scene-tab-wrap.on { border: 1px solid var(--accent); }
 /* 세로선 — 칸 왼쪽 틈에. 켜진 칸·올린 칸과 그 오른쪽 칸에선 없다(크롬과 같다). 묶음 상자는 상자 끝이 경계라 선이 없다 */
 .scene-tabstrip > * + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before {
   content: ""; position: absolute; left: -2px; top: 50%; width: 1px; height: 16px; transform: translateY(-50%); background: var(--border2); pointer-events: none;

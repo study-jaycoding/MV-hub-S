@@ -145,8 +145,8 @@ it("옛 창과 엇갈린 씬은 묻지 않고 새 탭으로 살리고 알린다"
     await absorbLegacyScenes({ [BUCKET]: [mk("s1", "옛 창에서 고침"), mk("s2")] });
   });
   await settle();
-  // 탭은 이름을 12자에서 자른다 — 표식이 앞에 있어 잘려도 어느 탭이 사본인지 보인다.
-  expect(tabNames()).toEqual(["이 창에서 고침", "s2", "[옛 창] 옛 창에서 …"]);
+  // 탭은 이름을 12자에서 자른다(끝 '…' 없이 흐림, 12-02) — 표식이 앞에 있어 잘려도 어느 탭이 사본인지 보인다.
+  expect(tabNames()).toEqual(["이 창에서 고침", "s2", "[옛 창] 옛 창에서 "]);
   expect(coordination!.scenes.map((s) => s.name)).toEqual(["이 창에서 고침", "s2", "[옛 창] 옛 창에서 고침"]);
   expect(flashed().filter((message) => message.includes("새 탭"))).toHaveLength(1);
 });
