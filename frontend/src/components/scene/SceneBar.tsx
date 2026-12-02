@@ -33,7 +33,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { cachedWorkspaceOptions } from "../../lib/workspaceOptionsCache";
 import { HostConfirm } from "../common/HostConfirm";
 import { WorkspaceMark } from "../common/WorkspaceMark";
-import { GridIcon } from "../common/ViewIcons";
+import { GridIcon, StepIcon } from "../common/ViewIcons";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneNameInput, SceneTipName } from "./SceneNameInput";
@@ -863,8 +863,10 @@ export function SceneBar({
             : undefined
         }
         title={onTabFolder ? "씬 추가 · 우클릭 = 폴더 추가" : "씬 추가"}
+        aria-label="씬 추가"
       >
-        +
+        {/* 글자 '+' 는 글꼴 기준선 때문에 아래로 치우친다(Jay 12-02) — SVG 로 가운데 */}
+        <StepIcon plus size={12} stroke={3.5} />
       </button> : null}
       {retry && scenes.some(scene => scene.id === retry.sceneId) && !detachedIds?.has(retry.sceneId) ? (
         <span className="scene-window-retry" role="status">

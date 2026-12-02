@@ -2243,7 +2243,7 @@
 .scene-tabstrip > :is(.scene-add, .scene-list-btn, .scene-tab-dropghost, .scene-restore, .scene-window-retry) { flex: none; margin-bottom: 4px; }
 .scene-tabstrip .scene-list-btn { height: 28px; border-color: transparent; }
 .scene-tabstrip .scene-list-btn:not(.on):hover { border-color: transparent; background: rgba(255, 255, 255, 0.07); }
-.scene-tabstrip .scene-add { height: 28px; margin-left: 4px; padding: 0 9px; border-color: transparent; background: rgba(var(--accent-rgb), 0.08); font-size: 16px; }
+.scene-tabstrip .scene-add { width: 28px; height: 28px; margin-left: 4px; padding: 0; border-color: transparent; background: rgba(var(--accent-rgb), 0.08); }
 .scene-tabstrip .scene-add:hover { border-color: transparent; background: rgba(var(--accent-rgb), 0.16); }
 .scene-tabstrip .scene-tab-wrap { flex: 0 1 auto; min-width: 36px; height: 28px; margin-bottom: 4px; overflow: visible; }
 /* 꺼진 탭은 넘칠 때 같은 비율로 좁아진다(켜진 탭·폴더 칩·＋ 는 안 줄어 ＋ 가 밀려나지 않는다) — 안은 칸에서 자르되 왼쪽 세로선은 그린다 */
