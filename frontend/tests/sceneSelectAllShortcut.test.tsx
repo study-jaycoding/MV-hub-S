@@ -15,11 +15,11 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
-function mount(state: { popup?: boolean; picker?: boolean }) {
+function mount(state: { popup?: boolean; picker?: boolean; tableKey?: Actions["onTableKey"] }) {
   const onSelectAll = vi.fn();
   // 이 시험이 보는 것은 세 상태 판정과 onSelectAll 뿐 — 나머지 액션은 불리면 안 되므로 부르면 실패하는 가짜로 채운다.
   const actions = new Proxy(
-    { isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => !!state.popup, isPickerOpen: () => !!state.picker, selectionCount: () => 0, onSelectAll },
+    { isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => !!state.popup, isPickerOpen: () => !!state.picker, selectionCount: () => 0, onSelectAll, ...(state.tableKey ? { onTableKey: state.tableKey } : {}) },
     { get: (target, name) => (name in target ? target[name as keyof typeof target] : () => { throw new Error(`unexpected action: ${String(name)}`); }) },
   ) as unknown as Actions;
   function Harness() { useSceneKeyboardShortcuts(actions); return <input className="probe-input" />; }
@@ -50,4 +50,19 @@ it("입력칸에서는 손대지 않는다 — 입력한 글자의 전체 선택
   const onSelectAll = mount({});
   expect(pressCtrlA(host.querySelector(".probe-input")!)).toBe(false);
   expect(onSelectAll).not.toHaveBeenCalled();
+});
+
+
+it("표가 쓴 Delete는 판 삭제로 넘기지 않고 입력칸·열린 창·선택기는 표 처리보다 먼저다", () => {
+  const tableKey = vi.fn((event: KeyboardEvent) => event.key === "Delete");
+  const all = mount({ tableKey });
+  const press = (key: string, target: EventTarget = document.body) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    act(() => { target.dispatchEvent(event); }); return event.defaultPrevented;
+  };
+  expect(press("Delete")).toBe(true); expect(tableKey).toHaveBeenCalledTimes(1);
+  expect(pressCtrlA()).toBe(true); expect(all).toHaveBeenCalledTimes(1);
+  tableKey.mockClear(); expect(press("Delete", host.querySelector("input")!)).toBe(false); expect(tableKey).not.toHaveBeenCalled();
+  mount({ popup: true, tableKey }); expect(press("Delete")).toBe(false); expect(tableKey).not.toHaveBeenCalled();
+  mount({ picker: true, tableKey }); expect(press("ArrowDown")).toBe(false); expect(tableKey).not.toHaveBeenCalled();
 });

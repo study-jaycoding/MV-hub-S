@@ -8,10 +8,35 @@ export interface SceneTable {
   style?: TableStyle; cellStyle?: Record<string, TableStyle>;
   opts?: { inside: boolean; outline: boolean; innerFill: boolean; outerFill: boolean };
 }
-export type TableSelection = { cardId: string; row?: number; col?: number; axis?: "row" | "col"; index?: number; editing?: boolean };
+export type TableCell = { row: number; col: number };
+export type TableSelection = { cardId: string; row?: number; col?: number; anchor?: TableCell; cells?: TableCell[]; axis?: "row" | "col"; index?: number; editing?: boolean };
+export const tableSelectionCells = (selection: TableSelection | null): TableCell[] => selection?.cells ??
+  (selection && !selection.axis && selection.row !== undefined && selection.col !== undefined ? [{ row: selection.row, col: selection.col }] : []);
+function tableCellRange(anchor: TableCell, end: TableCell): TableCell[] {
+  const cells: TableCell[] = [];
+  for (let row = Math.min(anchor.row, end.row); row <= Math.max(anchor.row, end.row); row++)
+    for (let col = Math.min(anchor.col, end.col); col <= Math.max(anchor.col, end.col); col++) cells.push({ row, col });
+  return cells;
+}
+export function selectTableCell(previous: TableSelection | null, cardId: string, cell: TableCell, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {}): TableSelection {
+  const prior = previous?.cardId === cardId && !previous.axis ? previous : null;
+  const anchor = prior?.anchor ?? (prior?.row !== undefined && prior.col !== undefined ? { row: prior.row, col: prior.col } : cell);
+  if (modifiers.shiftKey) return { cardId, ...cell, anchor, cells: tableCellRange(anchor, cell) };
+  if (modifiers.ctrlKey || modifiers.metaKey) {
+    const cells = tableSelectionCells(prior), contains = cells.some(c => c.row === cell.row && c.col === cell.col);
+    return { cardId, ...cell, anchor: cell, cells: contains ? cells.filter(c => c.row !== cell.row || c.col !== cell.col) : [...cells, cell] };
+  }
+  return { cardId, ...cell, anchor: cell, cells: [cell] };
+}
+export function moveTableCell(selection: TableSelection, table: SceneTable, key: string, extend: boolean): TableSelection {
+  const row = Math.max(0, Math.min(table.rows.length - 1, selection.row! + (key === "ArrowDown" ? 1 : key === "ArrowUp" ? -1 : 0)));
+  const col = Math.max(0, Math.min(table.cols.length - 1, selection.col! + (key === "ArrowRight" ? 1 : key === "ArrowLeft" ? -1 : 0)));
+  return selectTableCell(selection, selection.cardId, { row, col }, { shiftKey: extend });
+}
 export type TableAction =
   | { type: "text"; row: number; col: number; text: string }
-  | { type: "style"; style: TableStyle; row?: number; col?: number; axis?: "row" | "col"; index?: number }
+  | { type: "clear"; cells: TableCell[] }
+  | { type: "style"; style: TableStyle; row?: number; col?: number; axis?: "row" | "col"; index?: number; cells?: TableCell[] }
   | { type: "option"; key: keyof NonNullable<SceneTable["opts"]>; value: boolean }
   | { type: "axis"; axis: "row" | "col"; operation: "insert" | "delete" | "move"; index: number; to?: number }
   | { type: "resize"; cols: number[]; rows: number[]; x?: number; y?: number; expected: SceneTable | undefined }
@@ -76,14 +101,26 @@ export function editTable(card: SceneCard, action: TableAction): SceneCard | nul
   const table = normalizeTable(card.table);
   const before = JSON.stringify(table);
   let x = card.x, y = card.y;
+  const validCells = (cells: TableCell[]) => cells.length > 0 && cells.length <= 2000 && cells.every(cell =>
+    Number.isInteger(cell.row) && Number.isInteger(cell.col) && cell.row >= 0 && cell.row < table.rows.length && cell.col >= 0 && cell.col < table.cols.length);
   switch (action.type) {
     case "lock": return card.locked === action.locked ? null : { ...card, locked: action.locked };
     case "text":
       if (!Number.isInteger(action.row) || !Number.isInteger(action.col) || !table.cells[action.row] || action.col < 0 || action.col >= table.cols.length) return null;
       table.cells[action.row][action.col] = cleanTableText(action.text); break;
+    case "clear":
+      if (!validCells(action.cells)) return null;
+      for (const { row, col } of action.cells) table.cells[row][col] = "";
+      break;
     case "style": {
       const style = cleanTableStyle(action.style);
-      if (action.axis !== undefined) {
+      if (action.cells !== undefined) {
+        if (!validCells(action.cells)) return null;
+        for (const { row, col } of action.cells) {
+          const key = `${row}:${col}`;
+          table.cellStyle![key] = { ...table.cellStyle![key], ...style };
+        }
+      } else if (action.axis !== undefined) {
         if (!Number.isInteger(action.index) || action.index! < 0 || action.index! >= (action.axis === "row" ? table.rows.length : table.cols.length)) return null;
         // 줄·열의 모든 칸을 한 명령으로 바꿔 Undo도 한 걸음으로 남긴다.
         const count = action.axis === "row" ? table.cols.length : table.rows.length;

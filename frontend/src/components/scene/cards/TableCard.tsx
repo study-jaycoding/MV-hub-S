@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import type { SceneCard } from "../../../lib/scenes";
-import { cleanTableText, normalizeTableCard, tableCellStyle, tableMeasureSig, tableTextStyle, type TableAction, type TableSelection } from "../../../lib/sceneTable";
+import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneCardMeasure } from "../../../lib/useSceneCardMeasure";
 import type { TableDrag } from "../../../lib/useSceneTableResize";
 import { LockIcon } from "../../common/ViewIcons";
@@ -16,6 +16,7 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
   const root = useRef<HTMLDivElement>(null), composing = useRef(false), draftRef = useRef("");
   const [draft, setDraft] = useState("");
   const active = selection?.cardId === card.id ? selection : null;
+  const chosenCells = useMemo(() => new Set(tableSelectionCells(active).map(cell => `${cell.row}:${cell.col}`)), [active]);
   const editing = !!active?.editing && !safe.locked && active.row !== undefined && active.col !== undefined;
   const r = active?.row ?? 0, c = active?.col ?? 0;
   const selectedOnly = selected && !safe.locked;
@@ -65,14 +66,17 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     style={{ "--table-cols": table.cols.map(width => `${width}px`).join(" ") } as CSSProperties}>
     {table.rows.map((height, row) => <div className={"scene-table-row" + (selectedOnly && active?.axis === "row" && active.index === row ? " axis-chosen" : "")} role="row" data-last-row={row === table.rows.length - 1} key={row} style={{ minHeight: height }}>
       {table.cols.map((_, col) => {
-        const current = editing && r === row && c === col, chosen = active?.row === row && active?.col === col;
+        const current = editing && r === row && c === col, chosen = selectedOnly && chosenCells.has(`${row}:${col}`);
         const axisChosen = selectedOnly && ((active?.axis === "row" && active.index === row) || (active?.axis === "col" && active.index === col));
         const style = tableTextStyle(tableCellStyle(table, row, col));
-        return <div key={col} data-table-col={col} data-last-col={col === table.cols.length - 1} className={"scene-table-cell" + (chosen ? " chosen" : "") + (axisChosen ? " axis-chosen" : "")} role="cell" aria-selected={chosen || axisChosen}
-          style={style} onClick={event => { event.stopPropagation(); choose({ row, col }); }}
+        return <div key={col} data-table-col={col} data-last-col={col === table.cols.length - 1} className={"scene-table-cell" + (chosen || current ? " chosen" : "") + (current ? " editing" : "") + (axisChosen ? " axis-chosen" : "")} role="cell" aria-selected={chosen || axisChosen}
+          style={style} onMouseDown={event => {
+            // 칸의 범위·토글 누름은 판의 체인·카드 선택으로 넘기지 않는다.
+            if (event.button === 0 && (event.shiftKey || event.ctrlKey || event.metaKey)) { event.preventDefault(); event.stopPropagation(); }
+          }} onClick={event => { event.stopPropagation(); if (!safe.locked) onSelection(selectTableCell(active, card.id, { row, col }, event)); }}
           onDoubleClick={event => { event.stopPropagation(); choose({ row, col, editing: true }); }}>
           <div className="scene-table-cell-text" style={current ? { visibility: "hidden" } : undefined}>{(current ? draft : table.cells[row][col]) + "\u200b"}</div>
-          {selectedOnly && (chosen || current) && !(current ? draft : table.cells[row][col]) && <span className="scene-table-placeholder">글 쓰기</span>}
+          {current && !draft && <span className="scene-table-placeholder">Add text</span>}
           {current && <textarea autoFocus className="scene-table-edit" aria-label={`표 ${row + 1}줄 ${col + 1}열 내용`} value={draft} style={style}
             onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={event => { composing.current = false; change(event.currentTarget.value); }}

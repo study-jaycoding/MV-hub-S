@@ -10,7 +10,7 @@ import { SceneStrokeToolbar } from "./SceneStrokeToolbar";
 import { useSceneDrawing } from "../../lib/useSceneDrawing";
 import { normalizeStrokeCard } from "../../lib/sceneStroke";
 import type { DrawSettings } from "./SceneToolRail";
-import { normalizeTableCard, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
+import { normalizeTableCard, tableSelectionCells, moveTableCell, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
 import { useSceneTableResize } from "../../lib/useSceneTableResize";
 import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
 import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
@@ -1526,7 +1526,7 @@ export function SceneBoard({
     const previous = tableSelectionRef.current;
     if (previous?.editing && (previous.cardId !== next.cardId || previous.row !== next.row || previous.col !== next.col)) tableInputRef.current?.();
     tableSelectionRef.current = next; setTableSelection(next);
-    if (!selectedRef.current.has(next.cardId)) setSelected(new Set([next.cardId]));
+    if (selectedRef.current.size !== 1 || !selectedRef.current.has(next.cardId)) setSelected(new Set([next.cardId]));
     setSelectedGroupIds(previous => previous.size ? new Set() : previous);
   };
   useEffect(() => {
@@ -1536,7 +1536,8 @@ export function SceneBoard({
     const valid = scene.id === cardsSceneId && selected.size === 1 && selected.has(target.cardId) && !selectedGroupIds.size
       && table && card?.locked !== true && !lockedCardIds.has(target.cardId)
       && (target.row === undefined || (target.row < table.rows.length && target.col! < table.cols.length))
-      && (!target.axis || (Number.isInteger(target.index) && target.index! >= 0 && target.index! < (target.axis === "row" ? table.rows.length : table.cols.length)));
+      && (!target.axis || (Number.isInteger(target.index) && target.index! >= 0 && target.index! < (target.axis === "row" ? table.rows.length : table.cols.length)))
+      && tableSelectionCells(target).every(cell => cell.row >= 0 && cell.row < table.rows.length && cell.col >= 0 && cell.col < table.cols.length);
     if (!valid) { tableInputRef.current = null; tableSelectionRef.current = null; setTableSelection(null); }
   }, [scene.id, cardsSceneId, selected, selectedGroupIds, cards, lockedCardIds]);
   const comfyOperation = captureOperationContext({ scope: "personal", id: null, name: null });
@@ -2791,7 +2792,7 @@ export function SceneBoard({
       //  손잡이의 onDiscard). 위에 뜬 색 창·노드 선택기(끄는 중에도 Tab 으로 열린다)·결과 창이 먼저 닫히고, 그다음이 끌기, 선택 해제는 마지막이다
       //  (Codex 코드 리뷰 P2). 선택은 그대로다 — 끌기를 버린 Esc 가 선택까지 풀지 않는다. 버릴 끌기가 없으면(범위 선택·판 밀기·가위) 평소대로.
       else if (discardDrag()) return;
-      else if (tableSelectionRef.current?.axis) {
+      else if (tableSelectionRef.current && (tableSelectionRef.current.axis || tableSelectionRef.current.row !== undefined || tableSelectionRef.current.cells !== undefined)) {
         selectTablePart({ cardId: tableSelectionRef.current.cardId });
       }
       else if (target === "selection") {
@@ -2835,12 +2836,29 @@ export function SceneBoard({
     onTag: editSelectedTag,
     onCutHeldChange: setCutHeld,
     onAlignHeldChange: setAlignHeld,
+    onTableKey: event => {
+      const part = tableSelectionRef.current;
+      if (!part || part.axis || part.row === undefined || part.col === undefined || part.editing || moveHeldRef.current
+        || selectedRef.current.size !== 1 || !selectedRef.current.has(part.cardId)) return false;
+      const card = cardsRef.current.find(card => card.id === part.cardId);
+      if (card?.kind !== "table" || card.locked || lockedCardIds.has(card.id)) return false;
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        selectTablePart(moveTableCell(part, normalizeTableCard(card).table, event.key, event.shiftKey));
+        return true;
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        // 0칸도 칸 선택 상태다 — Ctrl로 뺀 직후 표 전체를 지우지 않는다.
+        editSelectedTable(card.id, { type: "clear", cells: tableSelectionCells(part) });
+        return true;
+      }
+      return false;
+    },
     onDelete: () => {
       const part = tableSelectionRef.current;
       if (part?.axis && part.index !== undefined && selectedRef.current.size === 1 && selectedRef.current.has(part.cardId)) {
         editSelectedTable(part.cardId, { type: "axis", axis: part.axis, operation: "delete", index: part.index });
       } else if (part?.row !== undefined && part.col !== undefined) {
-        editSelectedTable(part.cardId, { type: "text", row: part.row, col: part.col, text: "" }); flushPending();
+        editSelectedTable(part.cardId, { type: "clear", cells: tableSelectionCells(part) });
       } else deleteCards([...selectedRef.current]);
     },
     onEnter: () => {
@@ -4859,13 +4877,14 @@ export function SceneBoard({
         if (card?.kind === "table") {
           const safe = normalizeTableCard(card), part = tableSelection?.cardId === card.id ? tableSelection : null;
           const axis = part?.axis, index = part?.index;
-          const row = axis === "row" ? index : axis === "col" ? 0 : part?.row;
-          const col = axis === "col" ? index : axis === "row" ? 0 : part?.col;
+          const row = axis === "row" ? index : axis === "col" ? 0 : part?.anchor?.row ?? part?.row;
+          const col = axis === "col" ? index : axis === "row" ? 0 : part?.anchor?.col ?? part?.col;
+          const cells = part && !axis && part.row !== undefined ? tableSelectionCells(part) : undefined;
           return <SceneHeadToolbar key={`${scene.id}:${card.id}:${part?.row}:${part?.col}:${axis}:${index}`} card={safe} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
             tableTarget={{ style: tableCellStyle(safe.table, row, col), opts: safe.table.opts!,
               deleteLabel: axis === "row" ? "Delete row" : axis === "col" ? "Delete column" : "Delete table",
               deleteDisabled: axis === "row" ? safe.table.rows.length === 1 : axis === "col" ? safe.table.cols.length === 1 : false, onOption: (key, value) => { editSelectedTable(card.id, { type: "option", key, value }); } }}
-            onStyle={style => { editSelectedTable(card.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: part?.row, col: part?.col, axis, index }); }}
+            onStyle={style => { editSelectedTable(card.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: part?.row, col: part?.col, axis, index, cells }); }}
             onDelete={() => { if (axis && index !== undefined) editSelectedTable(card.id, { type: "axis", axis, operation: "delete", index }); else { finishTableEditing(); deleteCards([card.id]); } }} />;
         }
         return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}

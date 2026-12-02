@@ -39,6 +39,8 @@ interface SceneKeyboardActions {
   /** A 를 누르고 있나 — 누른 채 왼쪽 끌기 = 고른 카드 줄 맞추기(가위 Y 와 같은 방식) */
   onAlignHeldChange: (held: boolean) => void;
   onDelete: () => void;
+  /** 표의 칸 선택 키를 판 단축키보다 먼저 받는다(입력칸·창·보기 모드는 기존 관문을 지난다). */
+  onTableKey?: (event: KeyboardEvent) => boolean;
   /** I — 고른 카드 한 장이 들어갈 수 있는 카드(워크플로 있는 Comfy)면 안으로 들어가고 참 */
   onEnter?: () => boolean;
   /** GPU 보기 모드(features/canvas/gpu) — 참이면 보는 키(Esc·F 화면 맞춤·모드 바꾸기)만 받고 나머지 보드 키는 거절 안내 */
@@ -148,6 +150,7 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
         return;
       }
 
+      if ("onTableKey" in current && !current.isPickerOpen() && current.onTableKey?.(event)) { event.preventDefault(); return; }
       const intent = sceneKeyIntent(
         event,
         {
