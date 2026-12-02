@@ -157,10 +157,10 @@ it("폴더 카드로 들어갔다가 뒤로가기 = 폴더 카드(모든 캔버�
   const folderEntry = window.history.state;
   expect(title()).toBe("Folder"); expect(folderEntry.chv.cv).toEqual({ list: true, scene: "A", folder: "f" }); expect(folderEntry).not.toBe(listEntry);
   act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: listEntry })); }); await settle(); // 뒤로가기
-  expect(title()).toBe("모든 캔버스"); expect(view.container.querySelector("[data-board]")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true");
+  expect(title()).toBe("Canvas"); expect(view.container.querySelector("[data-board]")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true"); // 모든 캔버스 제목 = 'Canvas'(시안 모음)
   act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: folderEntry })); }); await settle(); // 앞으로가기
   expect(title()).toBe("Folder");
-  backToCanvas(); await settle(); list(); await settle(); expect(title()).toBe("모든 캔버스"); // ⊞ 로 새로 열면 모든 캔버스부터
+  backToCanvas(); await settle(); list(); await settle(); expect(title()).toBe("Canvas"); // ⊞ 로 새로 열면 모든 캔버스부터
 });
 it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보다 앞에 있다", async () => {
   await mount();
@@ -205,8 +205,9 @@ it("캔버스 안 이동은 뒤로가기 기록에 한 칸씩 쌓이고 뒤로·
   pageTree(); await mount();
   const atA = window.history.state; expect(atA.chv).toMatchObject({ tab: "compose", cv: { list: false, scene: "A" } });
   list(); await settle(); const atList = window.history.state; expect(atList.chv.cv).toEqual({ list: true, scene: "A" });
-  // 목록의 페이지(빈 페이지 칩과 같은 관문 = onOpen) — 윗줄 툴바에 코멘트 'C' 단추가 있어 페이지 그림을 직접 집는다
-  click(view.container.querySelector('.canvas-list-thumb[title="C"]')!); await settle(); const atPage = window.history.state;
+  // 목록의 페이지(빈 페이지 칩과 같은 관문 = onOpen) — 카드의 페이지 칩 → Pages 목록의 'C' 줄(작은 그림 줄은 시안 모음에서 없앰)
+  click(view.container.querySelector('[data-canvas-id="A"] .canvas-list-pages-btn')!);
+  click([...document.querySelectorAll('[role="menuitem"]')].find(el => el.querySelector("span")?.textContent === "C")!); await settle(); const atPage = window.history.state;
   expect(atPage.chv.cv).toEqual({ list: false, scene: "C" }); expect(boardId()).toBe("C");
   act(() => { board!.onOpenScene!("E"); }); await settle(); const inner = window.history.state; // 판 안에서 하위 페이지로(경로·페이지 이동 = 같은 관문)
   expect(inner.chv.cv).toEqual({ list: false, scene: "E" }); expect(boardId()).toBe("E");

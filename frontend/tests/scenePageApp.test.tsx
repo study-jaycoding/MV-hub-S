@@ -154,8 +154,10 @@ it.each(["missing", "cycle"])("%s 조상이 있어도 고리 밖 자식이 있�
     onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
   const pagesButton = host.querySelector<HTMLButtonElement>('[data-canvas-id="root"] .canvas-list-pages-btn')!;
   // 조상이 끊긴 트리에선 입구 카드가 있어도 경로 메뉴처럼 떨어진 쪽으로 센다(detachedPages 와 같은 기준)
-  expect(pagesButton.textContent).toBe("페이지 0 1 ▾"); // 수는 배지 — 떨어진 수는 주황 배지(12-02)
+  expect(pagesButton.textContent).toBe("01▾"); // 페이지 칩 = 판에 있는 수 + 떨어진 수 주황 배지 + ▾(12-02 시안 모음)
   await act(async () => pagesButton.click());
+  // 떨어진 페이지만 있어도 'Pages in {이름}'·'Nodes' 머리는 늘 보인다(Codex 리뷰 중간 2)
+  expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual([expect.stringMatching(/^Pages in .+Nodes$/), "Detached"]);
   expect([...document.querySelectorAll('[role="menuitem"]')].map(button => [button.querySelector("span")!.textContent, button.classList.contains("loose")])).toEqual([[child.name, true]]);
   await act(async () => root.render(<PageDeleteBlocked scenes={scenes} scene={target} onClose={() => {}} onOpen={() => {}} />));
   expect([...document.querySelectorAll(".scene-page-blocked-row button")].map(button => button.textContent)).toEqual([child.name]);
@@ -323,9 +325,10 @@ it("목록 페이지 판은 떨어진 페이지를 따로 세고 '떨어진 페�
   await act(async () => root.render(<CanvasList scenes={[base, child, loose]} activeId="root" detachedIds={new Set()} canEdit={() => true} canAdd={() => true}
     onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
   const pagesButton = host.querySelector<HTMLButtonElement>('[data-canvas-id="root"] .canvas-list-pages-btn')!;
-  expect(pagesButton.textContent).toBe("페이지 1 1 ▾"); // 수는 배지 — 떨어진 수는 주황 배지(12-02)
+  expect(pagesButton.textContent).toBe("11▾"); // 페이지 칩 = 판에 있는 수 + 떨어진 수 주황 배지 + ▾(12-02 시안 모음)
   await act(async () => pagesButton.click());
   expect([...document.querySelectorAll('[role="menuitem"]')].map(button => [button.querySelector("span")!.textContent, button.classList.contains("loose")]))
     .toEqual([[child.name, false], ["Loose", true]]);
-  expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual(["페이지노드", "떨어진 페이지"]);
+  // 메뉴 글자는 한국어 화면에서도 영어 — 'Pages in {이름}' · 'Nodes' · 'Detached'
+  expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual([`Pages in ${base.name}Nodes`, "Detached"]);
 });
