@@ -99,6 +99,8 @@ it("자기 칸 '__proto__' 가 든 씬도 왕복과 같은 글자·자기 칸으
   const first = listScenes(null)[0];
   updateSceneCamera(null, "s", { z: 2, x: 0, y: 0 });
   const after = listScenes(null)[0];
-  expect(Object.prototype.hasOwnProperty.call(after, "__proto__")).toBe(Object.prototype.hasOwnProperty.call(first, "__proto__"));
+  const own = (scene: Scene) => Object.getOwnPropertyDescriptor(scene, "__proto__")?.value as unknown;
+  expect([own(first), own(after)]).toEqual([{ k: 1 }, { k: 1 }]); // 저장·사본 모두 자기 칸으로 남는다(Codex 리뷰 — 빠지면 양쪽 false 로 통과하던 단언)
+  expect(after.cards).toBe(first.cards); // 재사용 길을 탔다
   expect(JSON.stringify(after)).toBe(JSON.stringify(first).replace('"camera":{"z":1,', '"camera":{"z":2,'));
 });
