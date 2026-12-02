@@ -239,8 +239,13 @@ it("열린 캔버스 없는 기록(히스토리 보기)으로 뒤로 가면 고�
   expect(boardId()).toBe("A"); expect(push).toHaveBeenCalledTimes(1); const atA = window.history.state;
   popState(atHistory); await settle(); expect(boardId()).toBeUndefined(); expect(screen.sceneId).toBeNull(); expect(push).toHaveBeenCalledTimes(1);
   popState(atA); await settle(); expect(boardId()).toBe("A");
-  running = true; popState(atHistory); await settle();
-  expect(boardId()).toBe("A"); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "A" }); expect(push).toHaveBeenCalledTimes(1);
+  // Comfy 실행 중엔 거절하고 그 기록을 지금 화면(A)으로 고쳐 적는다 — 브라우저처럼 기록 위치를 히스토리 보기로 옮긴 뒤 보내야
+  //  고쳐 적기가 없을 때 이미 남은 A 상태로 통과하지 않는다(묶음 리뷰 2 낮음 3)
+  running = true; window.history.replaceState(atHistory, "");
+  const replace = vi.spyOn(window.history, "replaceState");
+  popState(atHistory); await settle();
+  expect(boardId()).toBe("A"); expect(replace).toHaveBeenCalled(); expect(replace.mock.calls.at(-1)![0]).toMatchObject({ chv: { cv: { list: false, scene: "A" } } });
+  expect(window.history.state.chv.cv).toEqual({ list: false, scene: "A" }); expect(push).toHaveBeenCalledTimes(1);
 });
 
 // 탭 휠 클릭 = 그 캔버스를 별도 창으로(Jay 12-02 — 11-02 의 '탭 밑 씬 패널'을 바꿈)
