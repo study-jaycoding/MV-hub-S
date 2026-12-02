@@ -2966,7 +2966,7 @@ export default function App() {
             {/* 구성탭에도 라이브러리 툴바 — 타입/컬러/태그/공유/코멘트 필터(노드 dim) +
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
             {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
-              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length, onChange: changeCanvasView }}
+              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length }}
               typeFilter={typeFilter}
               onTypeFilter={setTypeFilter}
               scale={scale}
@@ -3019,6 +3019,7 @@ export default function App() {
             <SceneBar
               scenes={fixedCanvasScene ? scenes.filter(scene => scene.id === fixedCanvasScene.sceneId) : scenes}
               fixedScene={!!fixedCanvasScene}
+              listView={fixedCanvasScene ? undefined : { on: atCanvasList, onChange: changeCanvasView }}
               detachedIds={detachedIds}
               onFocusScene={sceneId => bringSceneForward(canvasSceneTarget(sceneId))}
               onDetachScene={isSceneWindow() ? undefined : detachCanvasScene}

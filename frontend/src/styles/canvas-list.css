@@ -52,6 +52,10 @@
 .canvas-list .canvas-list-items.canvas-list-empty { align-items: center; flex-direction: column; }
 .canvas-list .canvas-list-empty .canvas-list-new { flex-direction: column; align-items: stretch; }
 .canvas-list .canvas-list-empty .canvas-list-new > span { width: 100%; height: auto; }
+/* 탭 줄 맨 앞 목록 단추(SceneBar listView) — 탭과 같은 높이·모서리, 목록을 보는 동안 라임 */
+.scene-list-btn { flex: none; width: 30px; height: 26px; padding: 0; margin-right: 2px; border-radius: 8px; border: 1px solid var(--border2); background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
+.scene-list-btn:hover { color: var(--text); border-color: var(--accent); }
+.scene-list-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 @media (max-width: 700px) {
   .canvas-list { padding: 14px; }
   .canvas-list-header input { margin-left: 0; width: 100%; }

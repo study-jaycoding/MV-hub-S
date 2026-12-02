@@ -33,6 +33,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { cachedWorkspaceOptions } from "../../lib/workspaceOptionsCache";
 import { HostConfirm } from "../common/HostConfirm";
 import { WorkspaceMark } from "../common/WorkspaceMark";
+import { GridIcon } from "../common/ViewIcons";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneNameInput, SceneTipName } from "./SceneNameInput";
@@ -72,6 +73,8 @@ interface Props {
   onFocusScene?: (sceneId: string) => void;
   onDetachScene?: (sceneId: string, screenX: number, screenY: number) => Promise<SceneWindowOpenResult>;
   onAttachScene?: (context: SceneWindowContext, beforeId?: string | null) => Promise<boolean>;
+  // 탭 줄 맨 앞 목록 단추 — 누르면 목록, 목록에서 누르면 보던 캔버스로(Jay 12-02 'B 탭 줄만'). 씬별 창엔 주지 않는다.
+  listView?: { on: boolean; onChange: (list: boolean) => void };
 }
 
 type FolderItem = Extract<TabRowItem, { kind: "folder" }>;
@@ -236,6 +239,7 @@ export function SceneBar({
   onFocusScene,
   onDetachScene,
   onAttachScene,
+  listView,
 }: Props) {
   // 파일을 탭 줄 위로 끄는 중 — 줄이 받는 자리로 빛나고 끝에 새 탭 자리가 보인다(Jay 2026-11-23 시안). dragover 는 멈춰 있어도 계속 오므로
   //  끊기고 잠깐 지나면 끈다(dragleave 는 탭 사이를 지날 때마다 와서 믿을 수 없다).
@@ -790,6 +794,9 @@ export function SceneBar({
           return <SceneTipName name={element.dataset.tipHead ?? ""} onRename={(next) => onRename(sceneId, next)} pin={pin} close={close} />;
         }}
       />
+      {listView && <button type="button" className={"scene-list-btn" + (listView.on ? " on" : "")} aria-pressed={listView.on}
+        aria-label={t("모든 캔버스 목록")} title={listView.on ? t("보던 캔버스로 돌아가기") : t("모든 캔버스 목록")}
+        onClick={() => listView.onChange(!listView.on)}><GridIcon /></button>}
       {items.map((item, index) => {
         if (item.kind === "tab" && item.inFolder) return null; // 보는 탭이 폴더 안이면 아래에서 그 폴더 칸과 한 덩어리로 그린다
         const next = items[index + 1];

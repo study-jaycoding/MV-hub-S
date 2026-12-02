@@ -54,6 +54,8 @@ const EN: Record<string, string> = {
   "페이지 입구 저장을 확인하지 못했습니다. 페이지 내용은 보존됩니다": "The page entry save was not confirmed. Page contents are preserved",
   "캔버스 보기": "Canvas view",
   "모든 캔버스": "All canvases",
+  "모든 캔버스 목록": "All canvases",
+  "보던 캔버스로 돌아가기": "Back to canvas",
   "캔버스 이름": "Canvas name",
   "캔버스 이름 찾기": "Find canvas by name",
   "캔버스 정렬": "Sort canvases",

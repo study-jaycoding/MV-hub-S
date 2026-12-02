@@ -20,7 +20,7 @@ import { ViewControls } from "./common/ViewControls";
 const LIB_LS = makeStore("ch.lib.");
 
 interface Props {
-  canvasView?: { list: boolean; away: boolean; count: number; onChange: (list: boolean) => void };
+  canvasView?: { list: boolean; away: boolean; count: number }; // 목록 전환 단추는 탭 줄 맨 앞(SceneBar listView, Jay 12-02)
   typeFilter: MediaFilter;
   onTypeFilter: (t: MediaFilter) => void;
   scale: number;
@@ -244,12 +244,8 @@ export function LibraryToolbar({
       t={t}
     />
   );
-  const canvasToggle = canvasView && <span className="lib-cut-seg" role="group" aria-label={t("캔버스 보기")}>
-    <button type="button" className={canvasView.list ? "on" : ""} aria-pressed={canvasView.list} onClick={() => canvasView.onChange(true)}>{t("목록")}</button>
-    <button type="button" className={canvasView.list ? "" : "on"} aria-pressed={!canvasView.list} onClick={() => canvasView.onChange(false)}>{t("캔버스")}</button>
-  </span>;
   if (canvasView && (canvasView.list || canvasView.away)) return <div className="lib-toolbar">
-    <span className="lib-count">{t("캔버스")} · {t("{n}개").replace("{n}", String(canvasView.count))}</span>{canvasToggle}
+    <span className="lib-count">{t("캔버스")} · {t("{n}개").replace("{n}", String(canvasView.count))}</span>
   </div>;
   return (
     <div className="lib-toolbar" ref={barRef} data-float-owner={floatId}>
@@ -294,7 +290,6 @@ export function LibraryToolbar({
           ? `${t(folderCards.pending.top ? "에피소드" : "컷")} · ${t("불러오는 중…")}`
           : <>{t(typeLabel)} · {count}{countMore ? "+" : ""}{t("건")}{loading && ` · ${t("로딩…")}`}</>}
       </span>
-      {canvasToggle}
       {folderCards && (
         <span className="lib-cut-seg" role="group" aria-label={t("폴더 묶음 보기")}>
           <button

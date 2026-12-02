@@ -31,7 +31,10 @@ const ioRuns = vi.fn();
 const makeScene = (id: string): Scene => ({ id, name: id, created_at: 1, cards: [{ id: "g", kind: "generation", x: 0, y: 0, genId: `gen-${id}` }], edges: [] });
 const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === name || el.getAttribute("aria-label") === name)!;
-const list = () => click(button("목록"));
+// 목록 전환 = 탭 줄 맨 앞 단추 하나(누르면 목록, 목록에서 누르면 보던 캔버스로 — Jay 12-02 'B 탭 줄만')
+const listButton = () => button("모든 캔버스 목록");
+const list = () => click(listButton());
+const backToCanvas = () => click(listButton());
 const menu = (id: string) => click(view.container.querySelector(`[data-canvas-id="${id}"] .canvas-list-more`)!);
 
 beforeEach(async () => {
@@ -125,10 +128,20 @@ it.each([false, true])("메인/통째 창 whole=%s: 목록 전환은 판을 내�
   const priorView = screen.viewKey; flushes.length = 0; list();
   expect(flushes).toEqual(["before", "camera", "pending"]); expect(view.container.querySelector("[data-board]")).toBeNull();
   expect(covered).toEqual([]); expect(screen.boardVisible).toBe(false); expect(screen.viewKey).not.toBe(priorView); expect(prompt.visible).toBe(false); expect(prompt.topSlot).toBeFalsy();
-  expect(view.container.querySelector(".lib-hist-slider")).toBeNull(); expect(button("목록").getAttribute("aria-pressed")).toBe("true");
-  click(button("캔버스")); await settle(); expect(view.container.querySelector("[data-board]")).not.toBeNull(); expect(covered).toEqual(["gen-A"]);
+  expect(view.container.querySelector(".lib-hist-slider")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true");
+  expect(view.container.querySelector(".lib-toolbar .lib-count")?.textContent).toBe("캔버스 · 2개");
+  backToCanvas(); await settle(); expect(view.container.querySelector("[data-board]")).not.toBeNull(); expect(covered).toEqual(["gen-A"]);
+  expect(listButton().getAttribute("aria-pressed")).toBe("false");
 });
-it("씬별 창에는 목록 전환을 제공하지 않는다", async () => { fixed = true; await mount(); expect(button("목록")).toBeUndefined(); });
+it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보다 앞에 있다", async () => {
+  await mount();
+  expect(view.container.querySelector('.lib-toolbar [aria-label="캔버스 보기"]')).toBeNull();
+  expect(button("목록")).toBeUndefined(); expect(button("캔버스")).toBeUndefined();
+  const bar = listButton().closest(".scene-bar")!;
+  const firstTab = bar.querySelector(".scene-tab-wrap, .scene-tab-folder")!;
+  expect(listButton().compareDocumentPosition(firstTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+it("씬별 창에는 목록 전환을 제공하지 않는다", async () => { fixed = true; await mount(); expect(listButton()).toBeUndefined(); });
 it.each(["scene", "canvas"])("%s 창의 판이 감시하는 id는 메인 App에서 중복 조회하지 않는다", async kind => {
   if (kind === "scene") away.add("A");
   else canvasFloating = true;
@@ -185,8 +198,8 @@ it("App 수신 검사는 Comfy 실행·창 소유권·요청 도착 전 삭제�
 it("빠른 목록 왕복은 이전 화면 명령의 viewKey를 폐기하고 탭 선택도 판으로 돌아온다", async () => {
   await mount(); const before = screen.viewKey;
   list(); const inList = screen.viewKey; expect(inList).not.toBe(before); expect(screen.boardVisible).toBe(false);
-  click(button("캔버스")); await settle(); list();
-  const tab = [...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!;
+  backToCanvas(); await settle(); list();
+  const tab =[...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!;
   click(tab); await settle(); expect(view.container.querySelector(".canvas-list")).toBeNull(); expect(screen.sceneId).toBe("B");
 });
 it.each(["keep", "export"] as const)("%s는 요청한 판에서 한 번만 실행한다", async action => {
@@ -206,7 +219,7 @@ it.each(["select", "delete", "handoff", "account", "list"])("대기 Export가 %s
   away.clear(); rows = [makeScene("A"), makeScene("B")]; rejectSelect = false; deferIo = false;
   act(() => { select("A"); refresh(); }); await settle();
   act(() => select("B")); await settle();
-  if (button("캔버스")) click(button("캔버스")); await settle(); expect(ioRuns).not.toHaveBeenCalled();
+  if (listButton()?.getAttribute("aria-pressed") === "true") backToCanvas(); await settle(); expect(ioRuns).not.toHaveBeenCalled();
 });
 
 it("손상 선의 파일 내보내기는 항목을 알리고 다운로드하지 않는다", async () => {
