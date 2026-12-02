@@ -88,3 +88,92 @@ it("영어 화면의 트리와 고른 캔버스 보기에 한국어가 남지 �
   setLang("en"); draw(); unfold("A"); pick("A");
   expect(host.textContent).not.toMatch(/[가-힣]/);
 });
+
+// ── 시안 A·메뉴(Jay 12-02 '구현해') — › 펼침·층·'페이지 N' · 머리 정렬·찾기·새 캔버스 · 줄마다 ⋮
+const type = (element: HTMLInputElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const key = (element: Element, value: string) => act(() => { element.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true })); });
+const tool = (label: string) => host.querySelector<HTMLButtonElement>(`.canvas-tree-tool[aria-label="${label}"]`)!;
+const more = (label: string) => fire(row(label).querySelector(".canvas-tree-more")!, "click");
+const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+const item = (label: string) => items().find(el => el.querySelector("span")?.textContent === label)!;
+const treeInput = () => host.querySelector<HTMLInputElement>(".canvas-tree .canvas-list-name-input");
+
+it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 바로 아래 페이지 수를 보인다", () => {
+  draw();
+  expect(row("A").querySelector("button.canvas-tree-fold svg")).not.toBeNull(); expect(row("A").style.getPropertyValue("--depth")).toBe("0");
+  expect(row("A").querySelector(".canvas-tree-pages")?.textContent).toBe("페이지 3");
+  unfold("A"); expect(row("A").querySelector(".canvas-tree-pages")).toBeNull();
+  expect(row("P2").querySelector(".canvas-tree-pages")?.textContent).toBe("페이지 1"); expect(row("P1").querySelector(".canvas-tree-pages")).toBeNull();
+  unfold("P2"); expect(["A", "P2", "P3"].map(label => row(label).style.getPropertyValue("--depth"))).toEqual(["0", "1", "2"]);
+  expect(row("B").style.getPropertyValue("--depth")).toBe("1"); // 폴더 안
+});
+
+it("정렬은 트리와 오른쪽 목록이 같은 상태 하나를 쓴다", () => {
+  props.scenes = scenes().map(scene => scene.id === "C" ? { ...scene, name: "AA" } : scene); draw();
+  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "AA"]);
+  fire(tool("정렬"), "click");
+  const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  expect(radios.map(el => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["Tab order", "true"], ["Name", "false"]]);
+  fire(radios[1], "click");
+  expect(labels()).toEqual(["모든 캔버스", "A", "AA", "B"]); // 이름순엔 폴더 없이
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="캔버스 정렬"]')!; expect(select.value).toBe("name");
+  act(() => { select.value = "tabs"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "AA"]);
+});
+
+it("찾기는 맞는 것과 그 위 층만 남겨 펼치고 맞는 글자를 칠하며, Esc 로 닫고 비운다", () => {
+  draw(); expect(host.querySelector(".canvas-tree-search")).toBeNull();
+  fire(tool("찾기"), "click");
+  const box = host.querySelector<HTMLInputElement>('.canvas-tree-search input')!; expect(document.activeElement).toBe(box);
+  type(box, "p3"); expect(labels()).toEqual(["모든 캔버스", "A", "P2", "P3"]);
+  expect(row("P3").querySelector("mark")?.textContent).toBe("P3"); expect(row("A").querySelector("mark")).toBeNull();
+  type(box, "f"); expect(labels()).toEqual(["모든 캔버스"]); expect(host.querySelector(".canvas-tree-empty")?.textContent).toBe("찾는 캔버스가 없습니다");
+  type(box, "b"); expect(labels()).toEqual(["모든 캔버스", "f", "B"]);
+  key(box, "Escape"); expect(host.querySelector(".canvas-tree-search")).toBeNull();
+  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "C"]);
+  fire(tool("찾기"), "click"); expect(host.querySelector<HTMLInputElement>('.canvas-tree-search input')!.value).toBe("");
+});
+
+it("머리의 새 캔버스는 목록의 새 캔버스와 같이 만들고 모든 캔버스 보기에서 이름 칸을 연다", () => {
+  props.onAdd = vi.fn(() => { props = { ...props, scenes: [...props.scenes, make("New")] }; return "New"; });
+  draw(); pick("A"); fire(tool("새 캔버스"), "click"); draw();
+  expect(props.onAdd).toHaveBeenCalledOnce(); expect(row("모든 캔버스").classList.contains("on")).toBe(true);
+  expect(host.querySelector('[data-canvas-id="New"] .canvas-list-name-input')).not.toBeNull();
+  props.canAdd = vi.fn(() => false); draw(); expect(tool("새 캔버스").disabled).toBe(true);
+});
+
+it("캔버스 ⋮ 은 카드 메뉴와 같은 항목·관문이고, 다른 창에 열린 캔버스는 Open 만", () => {
+  props.detachedIds = new Set(["C"]); draw();
+  more("A"); expect(row("A").classList.contains("menu")).toBe(true);
+  expect(items().map(el => el.textContent)).toEqual(["Open", "Open in new window", "Rename", "Assign workspace", "Keep", "Export", "Delete"]);
+  expect(items().every(el => el.querySelector("svg"))).toBe(true);
+  fire(item("Open in new window"), "click"); expect(props.onDetach).toHaveBeenCalledWith("A", expect.any(Number), expect.any(Number));
+  more("A"); fire(item("Open"), "click"); expect(props.onOpen).toHaveBeenLastCalledWith("A");
+  more("C"); expect(items().map(el => el.textContent)).toEqual(["Open"]);
+});
+
+it("페이지 ⋮ 은 Open·Rename·Delete 만 — 안에 페이지가 있으면 Delete 를 흐리고 까닭을 보인다", () => {
+  draw(); unfold("A");
+  more("P2"); expect(items().map(el => el.querySelector("span")?.textContent)).toEqual(["Open", "Rename", "Delete"]);
+  expect(item("Delete").disabled).toBe(true); expect(item("Delete").querySelector("kbd")?.textContent).toBe("안에 페이지 1");
+  fire(item("Open"), "click"); expect(props.onOpen).toHaveBeenLastCalledWith("P2");
+  more("P4"); expect(item("Delete").disabled).toBe(false); fire(item("Delete"), "click"); expect(props.onDelete).not.toHaveBeenCalled();
+  const dialog = document.querySelector('[role="alertdialog"]')!; expect(dialog.textContent).toContain("페이지 내용을 삭제할까요?");
+  fire([...dialog.querySelectorAll("button")].find(el => el.textContent === "삭제")!, "click"); expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("P4");
+});
+
+it("우클릭도 ⋮ 메뉴를 열고, 트리에서 고른 Rename 은 트리 줄 안 이름 칸에서 바꾼다", () => {
+  draw(); unfold("A");
+  act(() => { row("P1").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
+  expect(items().map(el => el.textContent)).toEqual(["Open", "Rename", "Delete"]);
+  fire(item("Rename"), "click"); expect(document.activeElement).toBe(treeInput());
+  type(treeInput()!, "새 이름"); key(treeInput()!, "Enter");
+  expect(props.onRename).toHaveBeenCalledExactlyOnceWith("P1", "새 이름"); expect(treeInput()).toBeNull();
+  more("A"); fire(item("Rename"), "click");
+  expect(treeInput()).not.toBeNull(); expect(host.querySelector(".canvas-list-main .canvas-list-name-input")).toBeNull();
+  key(treeInput()!, "Escape"); expect(treeInput()).toBeNull(); expect(props.onRename).toHaveBeenCalledOnce();
+  vi.mocked(props.canEdit).mockReturnValue(false); draw(); more("A"); expect(items().map(el => el.textContent)).toEqual(["Open"]);
+});
