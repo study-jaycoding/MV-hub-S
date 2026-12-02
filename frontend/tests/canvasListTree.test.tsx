@@ -38,7 +38,8 @@ it("트리는 탭 순서대로 캔버스·폴더를 보이고 페이지는 펼�
   props.detachedIds = new Set(["C"]); draw();
   expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "C"]); // 폴더는 기본 펼침, 캔버스는 기본 접힘 · 칸 = 폴더 → 폴더 없음(시안 ⑤)
   expect([...host.querySelectorAll(".canvas-tree-sec-label .canvas-tree-sec-name")].map(el => el.textContent)).toEqual(["폴더", "폴더 없음"]);
-  expect([...host.querySelectorAll(".canvas-tree-sec-label em")].map(el => el.textContent)).toEqual(["1", "2"]); // 칸 이름 = 띠 + 개수(시안 v2)
+  // 트리엔 숫자를 쓰지 않는다 — 칸 이름·캔버스·폴더·'모든 캔버스' 줄 모두(Jay 12-02)
+  expect(host.querySelector(".canvas-tree")!.textContent).not.toMatch(/\d/);
   expect(row("모든 캔버스").classList.contains("on")).toBe(true);
   unfold("A"); expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "P1", "P2", "P4", "C"]);
   unfold("P2"); expect(labels()).toContain("P3");
@@ -103,12 +104,13 @@ const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="men
 const item = (label: string) => items().find(el => el.querySelector("span")?.textContent === label)!;
 const treeInput = () => host.querySelector<HTMLInputElement>(".canvas-tree .canvas-list-name-input");
 
-it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 바로 아래 페이지 수를 보인다", () => {
+it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 숫자 없이 페이지 아이콘만 보인다", () => {
   draw();
   expect(row("A").querySelector("button.canvas-tree-fold svg")).not.toBeNull(); expect(row("A").style.getPropertyValue("--depth")).toBe("0");
-  expect(row("A").querySelector(".canvas-tree-pages")?.textContent).toBe("페이지 3");
-  unfold("A"); expect(row("A").querySelector(".canvas-tree-pages")).toBeNull();
-  expect(row("P2").querySelector(".canvas-tree-pages")?.textContent).toBe("페이지 1"); expect(row("P1").querySelector(".canvas-tree-pages")).toBeNull();
+  const pages = (label: string) => row(label).querySelector(".canvas-tree-pages");
+  expect(pages("A")?.querySelector("svg")).not.toBeNull(); expect(pages("A")?.textContent).toBe(""); expect(pages("A")?.getAttribute("title")).toBe("페이지");
+  unfold("A"); expect(pages("A")).toBeNull();
+  expect(pages("P2")?.querySelector("svg")).not.toBeNull(); expect(pages("P1")).toBeNull();
   unfold("P2"); expect(["A", "P2", "P3"].map(label => row(label).style.getPropertyValue("--depth"))).toEqual(["0", "1", "2"]);
   expect(row("B").style.getPropertyValue("--depth")).toBe("1"); // 폴더 안
 });
@@ -205,4 +207,15 @@ it("트리 ⋮ 의 즐겨찾기는 트리에도 맨 위 '즐겨찾기' 칸(★)�
   expect(labels()).toEqual(["모든 캔버스", "A", "B", "C"]);
   expect(row("A").querySelector(".canvas-tree-fav")).not.toBeNull(); expect(row("C").querySelector(".canvas-tree-fav")).toBeNull();
   more("B"); fire(item("Remove from favorites"), "click"); expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "C"]);
+});
+
+it("사이드바 칸을 주면 트리를 그 칸에 그리고(목록은 한 칸) 고르기는 목록에 닿으며, null 이면 트리를 안 그린다", () => {
+  const slot = document.createElement("div"); document.body.appendChild(slot);
+  props.treeSlot = slot; draw();
+  expect(slot.querySelector(".canvas-tree")).not.toBeNull(); expect(host.querySelector(".canvas-tree")).toBeNull();
+  expect(host.querySelector(".canvas-list.side-tree")).not.toBeNull();
+  const a = [...slot.querySelectorAll<HTMLElement>(".canvas-tree-row")].find(el => el.querySelector(".canvas-tree-label")?.textContent === "A")!;
+  fire(a.querySelector(".canvas-tree-name")!, "click"); expect(host.querySelector(".canvas-tree-head h2")?.textContent).toBe("A");
+  props.treeSlot = null; draw(); expect(slot.querySelector(".canvas-tree")).toBeNull(); expect(host.querySelector(".canvas-tree")).toBeNull();
+  slot.remove();
 });

@@ -31,7 +31,8 @@ const ioRuns = vi.fn();
 const sceneWindowOpen = vi.fn(async (..._args: unknown[]) => ({ ok: true }) as { ok: boolean; reason?: string });
 const makeScene = (id: string): Scene => ({ id, name: id, created_at: 1, cards: [{ id: "g", kind: "generation", x: 0, y: 0, genId: `gen-${id}` }], edges: [] });
 const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === name || el.getAttribute("aria-label") === name)!;
+// 트리 줄 단추는 뺀다 — 트리엔 숫자가 없어 이름만으로 카드와 겹친다
+const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button:not(.canvas-tree-name)")].find(el => el.textContent === name || el.getAttribute("aria-label") === name)!;
 // 목록 전환 = 탭 줄 맨 앞 단추 하나(누르면 목록, 목록에서 누르면 보던 캔버스로 — Jay 12-02 'B 탭 줄만')
 const listButton = () => button("모든 캔버스 목록");
 const list = () => click(listButton());
@@ -129,12 +130,23 @@ it.each([false, true])("메인/통째 창 whole=%s: 목록 전환은 판을 내�
   const priorView = screen.viewKey; flushes.length = 0; list();
   expect(flushes).toEqual(["before", "camera", "pending"]); expect(view.container.querySelector("[data-board]")).toBeNull();
   expect(covered).toEqual([]); expect(screen.boardVisible).toBe(false); expect(screen.viewKey).not.toBe(priorView); expect(prompt.visible).toBe(false); expect(prompt.topSlot).toBeFalsy();
-  expect(view.container.querySelector(".lib-hist-slider")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true");
-  // 목록을 볼 때는 '캔버스 · N개' 윗줄이 없고 탭 줄은 ⊞ 만(listing — 탭·＋ 는 CSS 로 숨김, Jay 12-02 A안)
-  expect(view.container.querySelector(".lib-toolbar")).toBeNull(); expect(listButton().closest(".scene-tabstrip")!.classList.contains("listing")).toBe(true);
+  expect(listButton().getAttribute("aria-pressed")).toBe("true");
+  // 목록을 볼 때도 윗줄은 캔버스 화면 그대로, 탭 줄은 ⊞ 만(listing — 탭·＋ 는 CSS 로 숨김) · 트리는 앱 왼쪽 사이드바에 하나만(Jay 12-02 '그대로 두기'·'목록 볼 때만')
+  expect(view.container.querySelector(".lib-toolbar .lib-hist-slider")).not.toBeNull(); expect(listButton().closest(".scene-tabstrip")!.classList.contains("listing")).toBe(true);
+  expect(view.container.querySelectorAll(".canvas-tree")).toHaveLength(1);
+  expect(view.container.querySelector(".canvas-tree")!.closest(".sidebar.canvas-list-side")).not.toBeNull();
+  expect(view.container.querySelector(".canvas-list.side-tree > .canvas-tree")).toBeNull();
   backToCanvas(); await settle(); expect(view.container.querySelector("[data-board]")).not.toBeNull(); expect(covered).toEqual(["gen-A"]);
   expect(listButton().getAttribute("aria-pressed")).toBe("false"); expect(listButton().closest(".scene-tabstrip")!.classList.contains("listing")).toBe(false);
-  expect(view.container.querySelector(".lib-toolbar")).not.toBeNull();
+  expect(view.container.querySelector(".lib-toolbar")).not.toBeNull(); expect(view.container.querySelector(".canvas-list-side, .canvas-tree")).toBeNull();
+});
+it("목록에서 윗줄 끝 손잡이로 사이드바를 접으면 트리도 숨고, 펴면 돌아온다", async () => {
+  await mount(); list();
+  const edge = () => view.container.querySelector<HTMLButtonElement>(".lib-toolbar > .side-edge-toggle")!;
+  click(edge()); await settle();
+  expect(view.container.querySelector(".canvas-list-side, .canvas-tree")).toBeNull(); expect(view.container.querySelector(".canvas-list.side-tree")).not.toBeNull();
+  click(edge()); await settle();
+  expect(view.container.querySelector(".canvas-list-side .canvas-tree")).not.toBeNull();
 });
 it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보다 앞에 있다", async () => {
   await mount();
@@ -179,7 +191,8 @@ it("캔버스 안 이동은 뒤로가기 기록에 한 칸씩 쌓이고 뒤로·
   pageTree(); await mount();
   const atA = window.history.state; expect(atA.chv).toMatchObject({ tab: "compose", cv: { list: false, scene: "A" } });
   list(); await settle(); const atList = window.history.state; expect(atList.chv.cv).toEqual({ list: true, scene: "A" });
-  click(button("C")); await settle(); const atPage = window.history.state; // 목록의 페이지(빈 페이지 칩과 같은 관문 = onOpen)
+  // 목록의 페이지(빈 페이지 칩과 같은 관문 = onOpen) — 윗줄 툴바에 코멘트 'C' 단추가 있어 페이지 그림을 직접 집는다
+  click(view.container.querySelector('.canvas-list-thumb[title="C"]')!); await settle(); const atPage = window.history.state;
   expect(atPage.chv.cv).toEqual({ list: false, scene: "C" }); expect(boardId()).toBe("C");
   act(() => { board!.onOpenScene!("E"); }); await settle(); const inner = window.history.state; // 판 안에서 하위 페이지로(경로·페이지 이동 = 같은 관문)
   expect(inner.chv.cv).toEqual({ list: false, scene: "E" }); expect(boardId()).toBe("E");

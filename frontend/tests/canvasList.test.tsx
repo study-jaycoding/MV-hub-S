@@ -18,7 +18,8 @@ let root: Root;
 let props: ComponentProps<typeof CanvasList>;
 const draw = () => act(() => root.render(<CanvasList {...props} />));
 const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-const button = (label: string, within: ParentNode = document) => [...within.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === label || el.getAttribute("aria-label") === label)!;
+// 트리 줄 단추는 뺀다 — 트리엔 숫자가 없어 이름만으로 카드와 겹친다(트리는 canvasListTree 에서)
+const button = (label: string, within: ParentNode = document) => [...within.querySelectorAll<HTMLButtonElement>("button:not(.canvas-tree-name)")].find(el => el.textContent === label || el.getAttribute("aria-label") === label)!;
 const input = (element: HTMLInputElement, value: string) => act(() => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
   element.dispatchEvent(new Event("input", { bubbles: true }));

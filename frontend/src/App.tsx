@@ -21,6 +21,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { ServerLoginScreen } from "./components/ServerLoginScreen";
 import { FilterSidebar } from "./components/FilterSidebar";
 import { CanvasFolderSidebar } from "./components/sidebar/CanvasFolderSidebar";
+import { ResizableSidebar } from "./components/common/ResizableSidebar";
 import { LibraryToolbar } from "./components/LibraryToolbar";
 import {
   SpotlightPrompt,
@@ -296,6 +297,7 @@ export default function App() {
   const fixedCanvasScene = currentSceneWindow();
   const [canvasListOpen, setCanvasListOpen] = useState(false);
   const atCanvasList = canvasListOpen && !fixedCanvasScene && !editOpen && filters.tab === "compose";
+  const [canvasTreeSlot, setCanvasTreeSlot] = useState<HTMLDivElement | null>(null); // 목록을 볼 때 왼쪽 사이드바 칸 — 목록이 트리를 여기에 그린다
   const canvasTitle = fixedCanvasScene && activeScene ? canvasSceneWindowTitle(activeScene.name) : null;
   useEffect(() => { if (canvasTitle) document.title = canvasTitle; }, [canvasTitle]);
   // 위에서 고른 워크스페이스가 바뀌면 탭에 공간이 없는 씬의 참조를 새 공간으로 한 번 묻는다(2026-10-01 점검 R2-2).
@@ -427,10 +429,6 @@ export default function App() {
     activeScene && relationProblem(scenes, activeScene.id) ? t(PAGE_RELATION_MESSAGE) : activeScene && !sceneMatchesWorkspace(activeScene, workspaceContext)
       ? `이 캔버스는 '${activeSceneWorkspace?.name || "다른"}' 워크스페이스입니다. 탭을 다시 눌러 그 공간으로 바꾼 뒤 생성하세요.`
       : null;
-  // SceneBoard 의 씬 패널(그 탭 밑) — 2026-11-02 부터 탭 휠 클릭으로 열었는데 12-02 Jay 가 휠 클릭을 '별도 창'으로 바꿨다(아래 wheelTabToWindow).
-  //  같은 단추는 탭 설명 창·우클릭 메뉴에 그대로 있다. 패널 배선 정리는 따로(기록 docs/status/캔버스_탭_휠클릭_별도창_2026-12-02.md).
-  const [ioPanelScene, setIoPanelScene] = useState<string | null>(null);
-  const closeIoPanel = useCallback(() => setIoPanelScene(null), []);
   // 탭 설명 창의 단추(Jay 2026-11-02) — 같은 이유로 다른 탭이면 그 씬부터 열고, SceneBoard 가 그 씬이 열린 뒤 실행한다.
   const [ioRequest, setIoRequest] = useState<{ sceneId: string; action: SceneIoAction; scope: string; authKey: string } | null>(null);
   const clearIoRequest = useCallback(() => setIoRequest(null), []);
@@ -2388,7 +2386,6 @@ export default function App() {
       if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("연결 생성이 끝난 뒤 목록으로 전환해 주세요")); return; }
       flushBeforeSceneLeave();
       setFolderPeek(false);
-      closeIoPanel();
       clearIoRequest();
     }
     canvasNavPushRef.current = true;
@@ -2981,6 +2978,10 @@ export default function App() {
                 onFolderAction={onFolderAction}
               />
             )}
+            {/* 모든 캔버스 목록을 볼 때만 같은 자리에 캔버스 트리(Jay 12-02 '목록 볼 때만') — 칸만 두고 트리는 CanvasList 가 그린다 */}
+            {showFilters && atCanvasList && (
+              <ResizableSidebar className="sidebar canvas-list-side"><div ref={setCanvasTreeSlot} className="canvas-list-side-slot" /></ResizableSidebar>
+            )}
           <main className="main"
             onDragOverCapture={event => {
               if ((event.target as Element).closest(".scene-bar") || !hasSceneTabDrag(event.dataTransfer)) return;
@@ -3084,7 +3085,7 @@ export default function App() {
               canAdd={ownsTabList} onOpen={selectSceneWithWorkspace} onAdd={addScene} onRename={renameScene}
               onDelete={removeSceneById} onAssignWorkspace={setSceneWorkspace} onDetach={detachCanvasScene}
               onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
-              onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} /> : sceneCanvasAway ? (
+              onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>
@@ -3126,10 +3127,8 @@ export default function App() {
                 onOpenSceneKeeps={!fixedCanvasScene && hubHasFeature("scene_keep_v1") ? () => setKeepWindow({ scope: getAccountNamespace(), authKey: libraryAuthKey }) : undefined}
                 onLocalRefsAdded={relinkSceneRefsNow}
                 onFindRefs={findSceneRefs}
-                ioPanelScene={ioPanelScene}
                 ioRequest={validIoRequest}
                 onIoRequestDone={clearIoRequest}
-                onCloseIoPanel={closeIoPanel}
                 onBindingChange={setSceneBinding}
                 // 세션 중 씬 전환했다 돌아와도 복원되게 카메라도 저장.
                 onCameraChange={(camera, target) => canvasDocument.commit(target, { type: "recordCamera", camera }).queued}

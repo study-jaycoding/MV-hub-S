@@ -2,6 +2,11 @@
 /* 시안 v2(Jay 12-02 ②-1) — 트리 폭 260 · 큰 제목 22px · 폴더 탭 상자 바탕(--canvas-list-box, 목록 화면 안에서만 쓰는 값) */
 .canvas-list { --canvas-list-box: color-mix(in srgb, var(--panel2) 70%, var(--panel)); flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); overflow: hidden; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px, var(--bg); }
 .canvas-list-main { min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
+/* 트리가 앱 왼쪽 사이드바에 있을 때(Jay 12-02 '목록 볼 때만') — 목록은 본문 한 칸, 트리는 사이드바 높이를 채운다 */
+.canvas-list.side-tree { grid-template-columns: minmax(0, 1fr); }
+.sidebar.canvas-list-side { padding: 0; }
+.canvas-list-side-slot { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.canvas-list-side .canvas-tree { flex: 1; padding-top: 14px; border-right: 0; background: transparent; }
 .canvas-list-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; color: var(--muted); }
 .canvas-list-header h2 { margin: 0; font-size: 22px; font-weight: 800; color: var(--text); }
 /* 머리 막대(시안 ⑥) — 오른쪽에 [추가하기]·[레이아웃]·[필터]·🔍, 찾기 칸은 🔍 로 펼친다 */
@@ -218,14 +223,14 @@ span.canvas-tree-fold { cursor: default; }
 /* 이름은 한 줄 — 넘칠 때만 끝을 흐린다(data-overflow 는 그릴 때 잰다) */
 .canvas-tree-label { min-width: 0; white-space: nowrap; overflow: hidden; }
 .canvas-tree-label[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
-.canvas-tree-pages { flex: none; padding: 0 6px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 6px; color: var(--accent); font-size: 10.5px; font-weight: 700; line-height: 16px; }
-.canvas-tree-count { flex: none; margin-left: auto; padding-left: 6px; color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
-/* ⋮ — 얹거나 고르거나 초점이 들어오면 카드 수 대신 */
+/* 트리엔 숫자 없음(Jay 12-02) — 접힌 캔버스에 페이지가 있으면 라임 페이지 아이콘만 */
+.canvas-tree-pages { flex: none; display: inline-grid; place-items: center; }
+.canvas-tree-name .canvas-tree-pages svg { color: var(--accent); }
+/* ⋮ — 얹거나 고르거나 초점이 들어오면 줄 끝에 */
 .canvas-tree-more { flex: none; width: 24px; height: 24px; margin-right: 4px; display: none; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
 .canvas-tree-more svg { width: 14px; height: 14px; }
 /* 탭 순서의 칸 이름표(시안 ⑤ — 오른쪽 목록과 같은 칸) · 즐겨찾기 줄은 아이콘 자리에 ★ */
 .canvas-tree-sec-label { flex: none; display: flex; align-items: center; gap: 8px; height: 28px; margin: 12px 2px 4px; padding: 0 8px 0 4px; border-radius: 7px; background: color-mix(in srgb, var(--text) 4%, transparent); color: color-mix(in srgb, var(--text) 80%, var(--muted)); font-size: 12.5px; font-weight: 800; }
-.canvas-tree-sec-label em { margin-left: auto; font-style: normal; color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .canvas-tree-tile { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); }
 .canvas-tree-tile svg { width: 12px; height: 12px; }
 .canvas-tree-tile.fav { background: rgba(245, 197, 66, .16); color: #f5c542; }
@@ -234,7 +239,6 @@ span.canvas-tree-fold { cursor: default; }
 .canvas-tree-name .canvas-tree-fav svg { color: #f5c542; }
 .canvas-tree-more:hover, .canvas-tree-row.menu .canvas-tree-more { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
 .canvas-tree-row.has-more:is(.on, :hover, :focus-within, .menu) .canvas-tree-more { display: grid; }
-.canvas-tree-row.has-more:is(.on, :hover, :focus-within, .menu) .canvas-tree-count { display: none; }
 @media (prefers-reduced-motion: reduce) { .canvas-tree-fold svg { transition: none; } }
 /* 트리에서 고른 캔버스·페이지 보기 */
 .canvas-tree-head h2 { display: flex; align-items: center; gap: 8px; }
@@ -255,7 +259,7 @@ span.canvas-tree-fold { cursor: default; }
 .canvas-tree-why { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
 @media (max-width: 700px) {
   .canvas-list { grid-template-columns: minmax(0, 1fr); }
-  .canvas-tree { display: none; }
+  .canvas-list > .canvas-tree { display: none; }
   .canvas-list-main { padding: 14px; }
   .canvas-list-tools { margin-left: 0; width: 100%; }
   .canvas-list-tools input { flex: 1 1 100%; width: auto; }

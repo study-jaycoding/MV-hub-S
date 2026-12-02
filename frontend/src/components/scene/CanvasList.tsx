@@ -33,6 +33,8 @@ interface Props {
   allowKeep: boolean;
   // 탭 폴더 연산(탭 줄과 같은 것) — 카드를 폴더 상자에 끌어 넣기. 없으면(고정 캔버스 창) 새 폴더·끌어 넣기를 안 보인다
   onTabFolder?: (op: TabFolderOp) => boolean | void;
+  // 트리를 그릴 앱 왼쪽 사이드바 칸(Jay 12-02 '목록 볼 때만') — 안 주면 목록 안 왼쪽 칸, null 이면(사이드바 접힘·칸 아직 없음) 안 그린다
+  treeSlot?: Element | null;
 }
 
 // 새 폴더 id — 탭 줄(SceneBar newFolderId)과 같은 방식
@@ -249,10 +251,10 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
             }}>
             {icon}
             <span className="canvas-tree-label">{marked(scene.name)}</span>
-            {!expanded && !!kids.length && <span className="canvas-tree-pages">{t("페이지 {n}").replace("{n}", String(kids.length))}</span>}
+            {/* 트리엔 숫자를 쓰지 않는다 — 접혀서 안이 안 보일 때 페이지가 있다는 표시만(Jay 12-02) */}
+            {!expanded && !!kids.length && <span className="canvas-tree-pages" title={t("페이지")}><CanvasToolIcon kind="page" /></span>}
             {loose && <small className="scene-page-loose-chip">{t("떨어짐")}</small>}
             {detachedIds.has(scene.id) && <CanvasFloatIcon />}
-            <span className="canvas-tree-count">{scene.cards.length}</span>
           </button>
           <button type="button" className="canvas-tree-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu" aria-expanded={menuId === scene.id}
             onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); onMenu(scene, rect.left, rect.bottom); }}><Dots /></button>
@@ -265,7 +267,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
     <div className="canvas-tree-row top folder">
       {fold(!!q || !closedFolders.has(item.folder.id), () => flip(setClosedFolders, item.folder.id))}
       <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
-        <FolderGlyph /><span className="canvas-tree-label">{item.folder.name}</span><span className="canvas-tree-count">{item.members.length}</span>
+        <FolderGlyph /><span className="canvas-tree-label">{item.folder.name}</span>
       </button>
     </div>
     {(!!q || !closedFolders.has(item.folder.id)) && item.members.map(member => row(member, 1))}
@@ -273,7 +275,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
   // 탭 순서는 오른쪽 목록과 같은 칸(즐겨찾기 → 폴더 → 폴더 없음, 시안 ⑤), 이름순은 칸 없이 · 칸 이름 = 띠 + 색 칸 + 개수(시안 v2)
   const section = (kind: "fav" | "folder" | "loose", title: string, nodes: React.ReactNode[]) => nodes.length ? <>
     <div className="canvas-tree-sec-label"><span className={`canvas-tree-tile ${kind}`}><Icon d={kind === "fav" ? ICON.star : kind === "folder" ? ICON.folder : ICON.grid} fill={kind === "fav"} /></span>
-      <span className="canvas-tree-sec-name">{title}</span><em>{nodes.length}</em></div>{nodes}</> : null;
+      <span className="canvas-tree-sec-name">{title}</span></div>{nodes}</> : null;
   const sections = sort === "name" ? null : tabSections(scenes, activeId, favorites);
   const rows = !sections ? ordered(topLevelScenes(scenes)).map(scene => row(scene, 0)) : <>
     {section("fav", t("즐겨찾기"), sections.favs.filter(showsTop).map(scene => row(scene, 0, true)))}
@@ -300,7 +302,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
     <div className={`canvas-tree-row top${picked ? "" : " on"}`}>
       <span className="canvas-tree-fold" aria-hidden="true" />
       <button type="button" className="canvas-tree-name" aria-current={picked ? undefined : "true"} onClick={() => onPick(null)}>
-        <GridIcon /><span className="canvas-tree-label">{t("모든 캔버스")}</span><span className="canvas-tree-count">{topLevelScenes(scenes).length}</span>
+        <GridIcon /><span className="canvas-tree-label">{t("모든 캔버스")}</span>
       </button>
     </div>
     <hr />
@@ -309,7 +311,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
   </nav>;
 }
 
-export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep, onTabFolder }: Props) {
+export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep, onTabFolder, treeSlot }: Props) {
   const t = useT();
   const options = cachedWorkspaceOptions();
   const [query, setQuery] = useState("");
@@ -608,12 +610,13 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       </div> : <p className="canvas-list-message">{t("이 캔버스에는 페이지가 없습니다")}</p>}
     </>;
   };
-  return <section className={`canvas-list canvas-list-${view}`} aria-label={t("모든 캔버스")}>
-    <CanvasTree scenes={scenes} activeId={activeId} detachedIds={detachedIds} favorites={favorites} picked={pickedScene?.id ?? null} onPick={setPicked} onOpen={onOpen}
-      sort={sort} canAdd={canAdd} filtering={filtering} visible={visible} wsLabel={wsLabel} toolKind={toolMenu?.kind ?? null} onToolMenu={openTool}
-      menuId={menu?.tree ? menu.id : null} onMenu={(scene, x, y) => setMenu({ id: scene.id, x, y, tree: true })}
-      renaming={treeRenaming} renameInput={scene => <NameInput key={scene.id} scene={scene} created={false}
-        canEdit={canEdit} onSave={onRename} onOpen={onOpen} onDone={() => setTreeRenaming(null)} />} />
+  const tree = <CanvasTree scenes={scenes} activeId={activeId} detachedIds={detachedIds} favorites={favorites} picked={pickedScene?.id ?? null} onPick={setPicked} onOpen={onOpen}
+    sort={sort} canAdd={canAdd} filtering={filtering} visible={visible} wsLabel={wsLabel} toolKind={toolMenu?.kind ?? null} onToolMenu={openTool}
+    menuId={menu?.tree ? menu.id : null} onMenu={(scene, x, y) => setMenu({ id: scene.id, x, y, tree: true })}
+    renaming={treeRenaming} renameInput={scene => <NameInput key={scene.id} scene={scene} created={false}
+      canEdit={canEdit} onSave={onRename} onOpen={onOpen} onDone={() => setTreeRenaming(null)} />} />;
+  return <section className={`canvas-list canvas-list-${view}${treeSlot === undefined ? "" : " side-tree"}`} aria-label={t("모든 캔버스")}>
+    {treeSlot === undefined ? tree : treeSlot && createPortal(tree, treeSlot)}
     <div className="canvas-list-main">{pickedScene ? renderPicked(pickedScene) : <>
     {/* 머리 막대(시안 ⑥) — [추가하기] · [레이아웃 ▾] · [필터 ▾] · 🔍(누르면 찾기 칸) */}
     <header className="canvas-list-header"><h2>{t("모든 캔버스")}</h2><span>{t("{n}개").replace("{n}", String(topLevelScenes(scenes).length))}</span>
