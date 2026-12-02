@@ -792,7 +792,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `spotlight/useSpotlightSubmit.ts`(293줄) | 제출 1건 — 검증·body 조립·배치 병렬 create·캔버스 링크 정산·히스토리 저장 | `useSpotlightSubmit`·`SPOTLIGHT_MAX_COUNT` |
 | `spotlight/ServerConsolePanel.tsx`(298줄) | 상태줄 + Host 콘솔 창(버전·CLI·로그 꼬리·앱 종료) | `ServerConsolePanel`·`LogTail` |
 | `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 · 개수가 모델 한도를 넘을 때만 오른쪽 아래 넘침 줄(`referenceOverLimit`) | `SpotlightRefTray` |
-| `common/QuickmarkToast.tsx` | 퀵마크 알림(보드 안 위쪽 가운데·아이콘 원 + 영어 한 줄·1.4초 한 번 도는 애니메이션) — 캔버스 보드가 그린다 | `QuickmarkToast` · `styles/quickmark.css` |
+| `common/QuickmarkToast.tsx` | 퀵마크 알림(보드 안 위쪽 가운데·아이콘 원 + 영어 한 줄·1.4초 한 번 도는 애니메이션) — 캔버스 보드·어셋 그래프 판이 그린다 | `QuickmarkToast` · `styles/quickmark.css` |
 | `common/RefOverLine.tsx` | 레퍼런스 개수 넘침 줄("이미지 11/10 · 영상 0/5 · 오디오 0/5", 넘친 종류만 굵게) — 넘칠 때만 그린다(Jay 11-27). 하단 바 트레이·캔버스 생성 카드·Comfy 카드의 Generate 막대 밑 공용. 계산은 `spotlightPromptConfig.overLimitItems`, Comfy 칸 수는 `comfyWorkflow.comfyMediaSlotCounts`(서버 detect_slots 와 같은 규칙) | `RefOverLine` |
 | `spotlight/SpotlightMentionPicker.tsx`(152줄) | @/# 피커 목록(트레이 항목 + 소스 + 태그) | `SpotlightMentionPicker` |
 | `spotlight/SpotlightPromptRow.tsx`(92줄) | 프롬프트 입력 행(순수 프레젠테이션) | `SpotlightPromptRow` |
@@ -1183,7 +1183,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneComfyLibrary.ts` | 비동기 업무 | Comfy 실행 스냅샷 메타·출력 라이브러리 저장·현재 카드 연결·Undo 기록 결과 ID 보존. React 상태 소유 없음 |
 | `useSceneGenData.ts` | 훅 | genId→생성물 바인딩·폴링·계보·색 원장 · 일반 알림은 0.3초 모아 전체 재조회, 유효한 태그 알림은 교집합 ID·해당 필드만 갱신. 진행 중 일반/공유 단건 조회 뒤 태그 확인, 새 일반 조회에 밀린 태그 대상 재큐잉 |
 | `useSceneViewport.ts` | 훅 | 카메라 상태·휠/드래그 배선·저장 지연 · 맞춤(F)과 퀵마크가 같이 쓰는 미끄러짐(`glideTo`)·도크 뺀 영역 · 다른 페이지 퀵마크 요청(`pageJumpRef`)을 씬 바뀔 때 설치 |
-| `quickmarks.ts` | 순수 계산 + 훅 | 퀵마크(Alt+1~5 저장·1~5 이동, Jay 12-02) — 키 판정·번호마다 localStorage 저장(계정·범위)·화면 ↔ 가운데 좌표·window 잡는 단계 키 받기(`useQuickmarkKeys`). 캔버스 = 맨 위 캔버스마다(SceneBoard) |
+| `quickmarks.ts` | 순수 계산 + 훅 | 퀵마크(Alt+1~5 저장·1~5 이동, Jay 12-02) — 키 판정·번호마다 localStorage 저장(계정·범위)·화면 ↔ 가운데 좌표·window 잡는 단계 키 받기(`useQuickmarkKeys`). 캔버스 = 맨 위 캔버스마다(SceneBoard), 어셋 그래프 = 프로젝트마다(AssetGraphView 키·이동, 다른 폴더는 AssetsView 의 일회성 요청) |
 | `useSceneCardMove.ts` | 훅 | 카드 드래그 이동·그룹 재배정·이탈. 끄는 동안 보드가 포인터를 쥔다(`holdSceneDragPointer`·`endSceneDragPointer` — 그룹 끌기도 같이 쓴다) |
 | `useSceneGroupMove.ts` | 훅 | 그룹 드래그 이동 |
 | `useSceneCardResize.ts` | 훅 | 카드 리사이즈 드래그 |

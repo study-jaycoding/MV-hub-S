@@ -36,6 +36,11 @@ import { AssetsSidebar } from "./assets/AssetsSidebar";
 import { AssetFolderGrid } from "./assets/AssetFolderGrid";
 import { AssetFolderTabs } from "./assets/AssetFolderTabs";
 import { AssetGraphView } from "./assets/graph/AssetGraphView";
+import type { Quickmark, QuickmarkCenter } from "../lib/quickmarks";
+
+// 퀵마크가 가리키는 폴더가 지금 트리에 있나(빈 폴더도 있는 것) — 없는 폴더로 들어가 빈 화면을 보이지 않게
+const folderExists = (nodes: AssetNode[], path: string): boolean =>
+  !path || nodes.some((n) => n.type === "dir" && (n.path === path || (path.startsWith(n.path + "/") && !!n.children && folderExists(n.children, path))));
 import { graphCards } from "./assets/graph/assetGraphModel";
 import { assetFolderGroups, FOLDER_SORT_FIELDS } from "./assets/assetFolderGroups";
 import { useAssetFolderTabs, type AssetFolderLayout } from "./assets/useAssetFolderTabs";
@@ -170,8 +175,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
       return n;
     });
   }, []);
-  const place = JSON.stringify([myId, workspaceId ?? "", project,
-    dir.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "")]);
+  const placeDir = dir.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+  const place = JSON.stringify([myId, workspaceId ?? "", project, placeDir]);
   const fileView = usePlaceView(LS, place, {
     layout: LS.get("layout", "grid") === "list" ? "list" : "grid",
     group: LS.get("groupByDate", "0") === "1",
@@ -911,6 +916,34 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     return true;
   }, []);
 
+  // 어셋 그래프 퀵마크(Jay 12-02, docs/status/캔버스_퀵마크_2026-12-02.md) — 프로젝트마다 번호 5개. 다른 폴더 번호면 그 폴더로 들어가고 새 그래프가 그 화면으로
+  //  시작한다. 미리 그 폴더의 기록을 고쳐 쓰지 않고 일회성 요청으로 들고 있다가 실제로 들어갔을 때만 쓴다(못 떠나면 버림 — Codex 3차).
+  const quickmarkScope = `graph:${JSON.stringify([myId, workspaceId ?? "", project])}`;
+  const [graphQuickmark, setGraphQuickmark] = useState<{ seq: number; from: string; place: string; folders: boolean; n: number; center: QuickmarkCenter; sub?: string } | null>(null);
+  const graphQuickmarkSeq = useRef(0);
+  const onGraphQuickmarkFolder = (n: number, mark: Quickmark): "moved" | "missing" | "refused" => {
+    if (!folderExists(displayTree, mark.at)) return "missing";
+    const request = { seq: ++graphQuickmarkSeq.current, from: place, place: JSON.stringify([myId, workspaceId ?? "", project, mark.at]),
+      folders: showFolders, n, center: mark, sub: mark.at.split("/").pop() || project };
+    setGraphQuickmark(request);
+    if (!enterFolder(mark.at)) { setGraphQuickmark(null); return "refused"; }
+    return "moved";
+  };
+  // 들어간 자리에서 그래프를 켜고 모음/전체는 떠날 때 값으로 — 그 자리에 적힌 보기가 앞서면 격자로 열리거나 카드 종류가 바뀐다(Codex 3차).
+  //  칠하기 전에 맞춘다(격자가 한 번 번쩍이지 않게). 다른 자리로 또 옮겨 가면 요청은 끝난 것이다.
+  useLayoutEffect(() => {
+    const request = graphQuickmark;
+    if (!request) return;
+    if (request.place !== place) {
+      if (place !== request.from) setGraphQuickmark(null);
+      return;
+    }
+    if (!graphView) setGraphView(true);
+    setFolderMode(request.folders);
+    setFolderModePath(`${project}|${dir}`);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [place, graphQuickmark]);
+
   useEffect(() => {
     const onBackspace = (e: KeyboardEvent) => {
       if (e.key !== "Backspace" || e.defaultPrevented || isKeyHandled(e)
@@ -1309,6 +1342,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
           ) : graphMode ? (
             <AssetGraphView key={place} project={project} place={place} store={LS}
+              quickmark={{ scope: quickmarkScope, at: placeDir }} onQuickmarkFolder={onGraphQuickmarkFolder}
+              quickmarkStart={graphQuickmark?.place === place ? graphQuickmark : null}
+              onQuickmarkStarted={(seq) => setGraphQuickmark((request) => (request?.seq === seq ? null : request))}
               centerLabel={dirSegments[dirSegments.length - 1] || project} dirSegments={dirSegments}
               cards={graphCardList} meta={meta} scale={graphScale} fit={showFolders ? folderFit : fit}
               tagResetSignal={restoreEpoch} onEnter={enterFolder} onPreview={openPreview}

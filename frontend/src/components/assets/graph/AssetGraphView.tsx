@@ -18,6 +18,8 @@ import { useEscapeClose } from "../../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../../lib/useOutsideMouseDown";
 import { backgroundKeysBlocked, dropFocusAfterPress, isTypingTarget, useLooseKeys } from "../../../lib/keyGate";
 import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
+import { boardShown, cameraAt, centerOf, readQuickmark, sameCamera, useQuickmarkKeys, writeQuickmark, type Quickmark, type QuickmarkArea, type QuickmarkCenter, type QuickmarkNotice } from "../../../lib/quickmarks";
+import { QuickmarkToast } from "../../common/QuickmarkToast";
 import { alignNodes, alignWayOf, type AlignWay } from "../../../lib/sceneLayout";
 import { minimapViewBox } from "../../../lib/sceneViewport";
 import { FrameCornersIcon, MapIcon, StepIcon } from "../../common/ViewIcons";
@@ -70,6 +72,13 @@ export interface AssetGraphViewProps {
   /** 카드 썸네일 폭 = 그 자리 격자가 같은 파일에 쓰는 폭(Jay 11-27 A안) — 전엔 320 고정이라 격자(256/512)와 주소가 달라 서버가 새로 줄이고 캐시도 따로였다.
    *  없으면 256(서버가 미리 굽는 폭 — backend thumbs.THUMB_WIDTHS) */
   thumbPx?: number;
+  /** 퀵마크(lib/quickmarks, Jay 12-02) — 프로젝트마다 번호 5개. scope = 저장 범위(계정 안에서 프로젝트), at = 지금 폴더(정규화). 없으면 끈다. */
+  quickmark?: { scope: string; at: string };
+  /** 다른 폴더의 퀵마크 — 부모가 그 폴더로 들어가며 새 그래프에 시작 화면을 준다. missing = 폴더 없음, refused = 못 떠남(까닭은 부모 쪽 알림) */
+  onQuickmarkFolder?: (n: number, mark: Quickmark) => "moved" | "missing" | "refused";
+  /** 다른 폴더 퀵마크로 들어왔을 때의 시작 화면 — 판 크기를 잰 뒤 쓰고 onQuickmarkStarted 로 알린다(부모가 그때 지운다 — 미리 영구로 적지 않는다) */
+  quickmarkStart?: { seq: number; n: number; center: QuickmarkCenter; sub?: string } | null;
+  onQuickmarkStarted?: (seq: number) => void;
 }
 
 const CARD_BASE_W = 170;
@@ -77,6 +86,8 @@ const PANEL_W = 258;
 const LAYOUT_ASPECT = 1.45; // 창 크기와 상관없이 같은 모양 — 다시 열 때 그대로여야 한다
 const DRAG_PX = 4;
 const ZOOM_MIN = 0.12, ZOOM_MAX = 2.6;
+const clampGraphZoom = (z: number) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+const QUICKMARK_GLIDE_MS = 260; // 같은 폴더 퀵마크 이동 — 캔버스 맞춤(250ms)과 같은 느낌
 // 줌 막대·지도·점 격자(Jay 12-02 — 캔버스와 같은 모양·규칙). 지도 폭 = 막대 폭(캔버스 SceneMinimap MM_BAR_W 와 같은 칸 합)
 const ZOOM_STEP = 1.2;
 const MAP_W = 205, MAP_MAX_H = 130, MAP_PAD = 60;
@@ -882,9 +893,86 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       ? [{ project, path: c.file.path, name: c.file.name, type: c.file.type }] : []));
   };
 
+  // ── 퀵마크(Jay 12-02, docs/status/캔버스_퀵마크_2026-12-02.md) — Alt+1~5 = 지금 화면 저장 · 1~5 = 그 화면으로. 프로젝트마다 번호 5개, 번호에 폴더도 적는다.
+  //  저장·복원은 조절판이 가린 오른쪽을 뺀 영역의 가운데(화면 맞춤과 같은 영역). 같은 폴더는 미끄러지고, 다른 폴더는 부모가 들어가며 시작 화면을 준다.
+  const [quickmarkNotice, setQuickmarkNotice] = useState<QuickmarkNotice | null>(null);
+  const quickmarkSeq = useRef(0);
+  const notifyQuickmark = (kind: QuickmarkNotice["kind"], n: number, sub?: string, text?: string) =>
+    setQuickmarkNotice({ kind, n, sub, text, seq: ++quickmarkSeq.current });
+  const quickmarkArea = (): QuickmarkArea | null => {
+    if (!size.w || !size.h) return null;
+    return { width: size.w - (settings.panelOpen ? Math.min(PANEL_W, size.w * 0.35) : 0), height: size.h };
+  };
+  // 같은 폴더 이동 — 프레임마다 setView(휠·팬과 같은 길이라 좌표 계산이 늘 실제 화면을 본다). 다른 조작(휠·끌기·맞춤·줌 막대)이 화면을 바꾸면 그쪽이 이긴다.
+  const quickmarkGlide = useRef<number | null>(null);
+  const stopQuickmarkGlide = () => {
+    if (quickmarkGlide.current === null) return;
+    cancelAnimationFrame(quickmarkGlide.current);
+    quickmarkGlide.current = null;
+  };
+  useEffect(() => () => { if (quickmarkGlide.current !== null) cancelAnimationFrame(quickmarkGlide.current); }, []); // 폴더를 떠나면(새로 그림) 멈춘다
+  const glideViewTo = (to: GraphView) => {
+    stopQuickmarkGlide();
+    const from = shownRef.current;
+    if (!from) { setView(to); return; }
+    shownRef.current = from;
+    setView(from); // 맞춤 상태(view 없음)여도 지금 화면에서 출발 — 맞춘 화면은 그릴 때마다 새 값이라 아래 '누가 바꿨나' 비교가 틀린다
+    let last: GraphView = from;
+    const start = performance.now();
+    const step = (now: number) => {
+      if (shownRef.current !== last) { quickmarkGlide.current = null; return; }
+      const k = Math.min(1, (now - start) / QUICKMARK_GLIDE_MS), e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+      last = k < 1 ? mixView(from, to, e) : to;
+      shownRef.current = last;
+      setView(last);
+      quickmarkGlide.current = k < 1 ? requestAnimationFrame(step) : null;
+    };
+    quickmarkGlide.current = requestAnimationFrame(step);
+  };
+  // 다른 폴더 퀵마크로 들어왔다 — 판 크기를 잰 뒤 칠하기 전에 그 화면으로(한 번 알림). StrictMode 의 두 번 실행에도 같은 화면이다.
+  const startNoticed = useRef<number | null>(null);
+  const quickmarkStart = props.quickmarkStart;
+  useLayoutEffect(() => {
+    const area = quickmarkStart ? quickmarkArea() : null;
+    if (!quickmarkStart || !area) return;
+    setView(cameraAt(quickmarkStart.center, area, clampGraphZoom));
+    if (startNoticed.current !== quickmarkStart.seq) {
+      startNoticed.current = quickmarkStart.seq;
+      notifyQuickmark("jump", quickmarkStart.n, quickmarkStart.sub);
+    }
+    props.onQuickmarkStarted?.(quickmarkStart.seq);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickmarkStart?.seq, size.w, size.h]);
+  useQuickmarkKeys(
+    () => !!props.quickmark && !tagging && boardShown(boxRef.current),
+    ({ n, save }) => {
+      const qm = props.quickmark;
+      if (!qm || press.current || glideRef.current) return; // 끄는 중·배치가 미끄러지는 중 — 키만 먹고 쉰다(Codex 3차)
+      const area = quickmarkArea(), current = shownRef.current;
+      if (save) {
+        if (!area || !current) return;
+        if (!writeQuickmark(qm.scope, n, { at: qm.at, ...centerOf(current, area) })) { notifyQuickmark("warn", n, undefined, `Quickmark ${n} not saved`); return; }
+        notifyQuickmark("set", n, dirSegments.length ? centerLabel : undefined);
+        return;
+      }
+      const mark = readQuickmark(qm.scope, n);
+      if (!mark) { notifyQuickmark("empty", n); return; }
+      if (mark.at === qm.at) {
+        if (area && current) {
+          const to = cameraAt(mark, area, clampGraphZoom);
+          if (!sameCamera(to, current)) glideViewTo(to);
+        }
+        notifyQuickmark("jump", n);
+        return;
+      }
+      if (props.onQuickmarkFolder?.(n, mark) === "missing") notifyQuickmark("warn", n, undefined, `Quickmark ${n}: folder not found`);
+    },
+  );
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open")) return;
+    stopQuickmarkGlide();
     boxRef.current?.focus({ preventScroll: true });
     if (e.button === 1) {
       e.preventDefault();
@@ -1213,6 +1301,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           ? t("카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.").replace("{n}", String(cards.length)).replace("{max}", String(GRAPH_MAX_CARDS))
           : t("이 폴더에 보이는 카드가 없습니다.")}
       </div>
+      <QuickmarkToast notice={quickmarkNotice} />
     </div>;
   }
 
@@ -1249,6 +1338,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {shown && (
         <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}</div>
       )}
+      <QuickmarkToast notice={quickmarkNotice} />
       {marquee && <div className="agv-marquee" style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1),
         width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }} />}
       {hint && <div className="agv-restore">⟲ {t("마지막으로 본 그대로 열림")}{liveSelected.length || centerOn ? <> · <b>{[...(centerOn ? [centerLabel] : []), ...liveSelected.map((id) => anchorById.get(id)!.label)].join(", ")}</b></> : null}</div>}
