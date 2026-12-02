@@ -119,6 +119,7 @@ it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 숫자 없
   expect(row("A").querySelector(".canvas-tree-name")!.nextElementSibling!.classList.contains("canvas-tree-fold")).toBe(true);
   expect(row("A").firstElementChild!.classList.contains("canvas-tree-name")).toBe(true);
   expect(row("f").querySelector(".canvas-tree-name")!.nextElementSibling!.classList.contains("canvas-tree-fold")).toBe(true);
+  expect(row("f").querySelector(".canvas-tree-name")!.firstElementChild!.classList.contains("canvas-tree-label")).toBe(true); // 폴더 줄 앞 폴더 아이콘 없음(Jay 12-02)
   expect(row("C").querySelector(".canvas-tree-fold")).toBeNull();
   // 워크스페이스 안 정한 캔버스 = 아이콘 없이 자리만(이름 줄 맞춤) · 정한 캔버스 = 공간 표
   expect(row("C").querySelector(".canvas-tree-name > .canvas-tree-noicon")).not.toBeNull(); expect(row("C").querySelector(".canvas-tree-name > svg")).toBeNull();
@@ -220,7 +221,8 @@ it("트리 ⋮ 의 즐겨찾기는 트리에도 맨 위 '즐겨찾기' 칸(★)�
   draw(); more("A"); fire(item("Add to favorites"), "click"); more("B"); fire(item("Add to favorites"), "click");
   expect([...host.querySelectorAll(".canvas-tree-sec-label .canvas-tree-sec-name")].map(el => el.textContent)).toEqual(["Favorites", "Canvases"]); // 폴더 f 는 비어 사라짐
   expect(labels()).toEqual(["A", "B", "C"]);
-  expect(row("A").querySelector(".canvas-tree-fav")).not.toBeNull(); expect(row("C").querySelector(".canvas-tree-fav")).toBeNull();
+  // 칸 제목 밑 줄엔 ★ 를 다시 달지 않는다 — 워크스페이스 없는 캔버스는 빈 자리만(Jay 12-02)
+  expect(row("A").querySelector(".canvas-tree-name > svg")).toBeNull(); expect(row("A").querySelector(".canvas-tree-name > .canvas-tree-noicon")).not.toBeNull();
   more("B"); fire(item("Remove from favorites"), "click"); expect(labels()).toEqual(["A", "f", "B", "C"]);
 });
 

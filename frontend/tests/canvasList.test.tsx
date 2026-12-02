@@ -202,20 +202,39 @@ it("같은 씬 객체의 미니맵은 찾기·보기 변경 때 다시 계산하
 });
 // ── 목록 화면 다듬기(Jay 12-02 시안 ①~⑥, ④=B) ──
 const favKey = () => `${STORAGE_KEYS.canvasFavorites}:${getAccountNamespace()}`;
+// ⋮ 메뉴 항목 — 카드 별 단추도 같은 이름('Add to favorites')이라 메뉴 안에서만 찾는다
+const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el => el.textContent === label)!;
+const favStars = () => [...host.querySelectorAll<HTMLElement>('.canvas-list-star-btn[aria-pressed="true"]')].map(el => el.closest<HTMLElement>("[data-canvas-id]")!.dataset.canvasId);
 it("즐겨찾기는 ⋮ 메뉴로 넣고 빼며 맨 위 칸·★ 로 보이고, 폴더 칸에 겹치지 않으며 계정별로 기억한다", () => {
   localStorage.setItem(`${STORAGE_KEYS.canvasFavorites}:다른계정`, JSON.stringify(["C"])); draw();
-  expect(host.querySelector(".canvas-list-fav")).toBeNull(); // 다른 계정의 즐겨찾기는 섞이지 않는다
-  more("A"); click(button("Add to favorites")); openFolderCard("folder"); more("B"); click(button("Add to favorites"));
+  expect(favStars()).toEqual([]); // 다른 계정의 즐겨찾기는 섞이지 않는다
+  more("A"); click(menuItem("Add to favorites")); openFolderCard("folder"); more("B"); click(menuItem("Add to favorites"));
   click(host.querySelector(".canvas-tree-crumb button")!);
   expect(cards()).toEqual(["A", "B", "C"]);
   expect([...host.querySelectorAll(".canvas-list-section b")].map(el => el.textContent)).toEqual(["Favorites", "Folders", "Canvases"]);
   expect([...host.querySelectorAll(".canvas-list-section .canvas-list-section-count")].map(el => el.textContent)).toEqual(["(2)", "(2)", "(1)"]);
   expect(folderCards()).toEqual([["folder", "캔버스 2개"], ["other", "캔버스 1개"]]); // 폴더 수엔 즐겨찾기한 B 도 센다(즐겨찾기 칸은 지름길)
-  expect([...host.querySelectorAll(".canvas-list-fav")].map(el => el.closest<HTMLElement>("[data-canvas-id]")!.dataset.canvasId)).toEqual(["A", "B"]);
+  expect(favStars()).toEqual(["A", "B"]);
   expect(JSON.parse(localStorage.getItem(favKey())!)).toEqual(["A", "B"]);
   act(() => root.unmount()); root = createRoot(host); draw(); expect(cards().slice(0, 2)).toEqual(["A", "B"]); // 다시 열어도 남는다
-  more("A"); click(button("Remove from favorites")); expect(JSON.parse(localStorage.getItem(favKey())!)).toEqual(["B"]);
+  more("A"); click(menuItem("Remove from favorites")); expect(JSON.parse(localStorage.getItem(favKey())!)).toEqual(["B"]);
   expect(cards()).toEqual(["B", "A", "C"]);
+});
+
+it("카드 별 단추로 바로 즐겨찾기 — 누르면 체크(꽉 찬 별·Favorites 칸·기억), 다시 누르면 풀림, 캔버스는 열지 않는다(Jay 12-02)", () => {
+  draw();
+  const star = (id: string) => host.querySelector<HTMLButtonElement>(`[data-canvas-id="${id}"] .canvas-list-star-btn`)!;
+  // 여는 단추 밖 단추 · 즐겨찾기 아님 = 빈 별 + 'Add to favorites'(말풍선 글자 = data-tip)
+  expect(star("A").closest(".canvas-list-open")).toBeNull();
+  expect([star("A").getAttribute("aria-pressed"), star("A").getAttribute("aria-label"), star("A").dataset.tip]).toEqual(["false", "Add to favorites", "Add to favorites"]);
+  expect(star("A").querySelector("svg")!.getAttribute("fill")).toBe("none");
+  click(star("A"));
+  expect(props.onOpen).not.toHaveBeenCalled(); expect(JSON.parse(localStorage.getItem(favKey())!)).toEqual(["A"]);
+  expect([...host.querySelectorAll(".canvas-list-section b")].map(el => el.textContent)).toEqual(["Favorites", "Folders", "Canvases"]);
+  expect([star("A").getAttribute("aria-pressed"), star("A").dataset.tip, star("A").classList.contains("on")]).toEqual(["true", "Remove from favorites", true]);
+  expect(star("A").querySelector("svg")!.getAttribute("fill")).toBe("currentColor");
+  click(star("A")); expect(JSON.parse(localStorage.getItem(favKey())!)).toEqual([]); expect(star("A").getAttribute("aria-pressed")).toBe("false");
+  expect(props.onOpen).not.toHaveBeenCalled();
 });
 
 it("페이지 칩(아이콘·수·떨어진 수 주황·▾)이 Pages 목록을 열어 페이지·떨어진 페이지를 나눠 보이고, 기본 이름 페이지는 Empty, 줄을 누르면 그 페이지를 연다", () => {

@@ -136,9 +136,6 @@ function Menu({ x, y, label, onClose, children }: { x: number; y: number; label?
     }}>{children}</div>, document.body);
 }
 
-const FolderGlyph = () => <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-  <path d="M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.6h5.9a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-</svg>;
 // 폴더 카드의 채운 폴더(Jay 12-02 폴더 카드 시안)
 const FolderFill = () => <svg viewBox="0 0 24 24" aria-hidden="true">
   <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" fill="currentColor" />
@@ -236,7 +233,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
     setter(prev => { const next = new Set(prev); if (!next.delete(id)) next.add(id); return next; });
   const fold = (expanded: boolean, toggle: () => void) => <button type="button" className="canvas-tree-fold" aria-expanded={expanded}
     aria-label={t(expanded ? "하위 접기" : "하위 펼치기")} onClick={toggle}><Icon d={ICON.chev} /></button>;
-  const row = (scene: Scene, depth: number, fav = false): React.ReactNode => {
+  const row = (scene: Scene, depth: number): React.ReactNode => {
     if (!shows(scene) || (!pageParentId(scene) && !visible(scene))) return null;
     const kids = ordered(childrenOf(scenes, scene.id)).filter(shows);
     const parentId = pageParentId(scene);
@@ -244,8 +241,8 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
     const loose = !!parentId && !entryOf(scenes, parentId, scene.id);
     const expanded = !!q || open.has(scene.id);
     const workspace = parentId ? undefined : normalizeSceneWorkspace(scene.workspace);
-    // 워크스페이스를 안 정한 캔버스는 아이콘 없이 자리만(이름 줄 맞춤, Jay 12-02 시안 모음)
-    const icon = parentId ? <CanvasToolIcon kind="page" /> : fav ? <span className="canvas-tree-fav"><Icon d={ICON.star} fill /></span>
+    // 워크스페이스를 안 정한 캔버스는 아이콘 없이 자리만(이름 줄 맞춤, Jay 12-02 시안 모음) · 칸 제목 밑 줄엔 ★ 같은 칸 아이콘을 다시 달지 않는다(Jay 12-02)
+    const icon = parentId ? <CanvasToolIcon kind="page" />
       : workspace ? <WorkspaceMark id={workspace.id} label={sceneWorkspaceLabel(scene, options ?? []) || workspace.name || workspace.id} className="sm" />
       : <span className="canvas-tree-noicon" aria-hidden="true" />;
     const editingHere = renaming === scene.id;
@@ -279,8 +276,9 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
   };
   const folderRows = (item: Extract<TabRowItem, { kind: "folder" }>) => <Fragment key={item.key}>
     <div className={`canvas-tree-row top folder${openFolder === item.folder.id ? " on" : ""}`}>
+      {/* 폴더 줄 앞 폴더 아이콘은 없앴다 — 'Folders' 칸 제목 아이콘과 겹침(Jay 12-02) */}
       <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
-        <FolderGlyph /><span className="canvas-tree-label">{item.folder.name}</span>
+        <span className="canvas-tree-label">{item.folder.name}</span>
       </button>
       {fold(!!q || !closedFolders.has(item.folder.id), () => flip(setClosedFolders, item.folder.id))}
       <span className="canvas-tree-gap" aria-hidden="true" onClick={() => flip(setClosedFolders, item.folder.id)} />
@@ -294,7 +292,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
       <span className="canvas-tree-sec-name">{title}</span></div>{nodes}</> : null;
   const sections = sort === "name" ? null : tabSections(scenes, activeId, favorites);
   const rows = !sections ? ordered(topLevelScenes(scenes)).map(scene => row(scene, 0)) : <>
-    {section("fav", "Favorites", sections.favs.filter(showsTop).map(scene => row(scene, 0, true)))}
+    {section("fav", "Favorites", sections.favs.filter(showsTop).map(scene => row(scene, 0)))}
     {section("folder", "Folders", sections.folders.filter(item => item.members.some(showsTop)).map(folderRows))}
     {section("loose", "Canvases", sections.loose.filter(showsTop).map(scene => row(scene, 0)))}
   </>;
@@ -454,6 +452,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const workspace = normalizeSceneWorkspace(scene.workspace);
     const label = sceneWorkspaceLabel(scene, options ?? []) || workspace?.name || workspace?.id;
     const placedPages = pages.filter(page => !loose.has(page.id));
+    const fav = favorites.has(scene.id);
     const draggable = !editingHere && canFolder && !pageParentId(scene);
     // 카드 휠 클릭 = 그 캔버스를 별도 창으로(Jay 12-02 — 탭 휠 클릭·메뉴 'Open in new window' 와 같은 관문, 창 자리 = 카드 밑). 떠 있는 캔버스면 관문이
     //  그 창을 앞으로. 크롬은 휠 클릭 처리 안의 창 열기를 같은 창의 새 탭으로 열어 한 박자 미룬다. 페이지(부모 잃어 카드로 보이는 것)·이름 편집 중은 빼고,
@@ -483,7 +482,6 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         <span className="canvas-list-preview"><Preview scene={scene} />
           {!scene.cards.length && <span className="canvas-list-empty-preview">{t("빈 캔버스")}</span>}
           {current && <span className="canvas-list-current-badge">Current</span>}
-          {favorites.has(scene.id) && <span className="canvas-list-fav" title={t("즐겨찾기")}><Icon d={ICON.star} fill /></span>}
         </span>
         <span className="canvas-list-name">
           {editingHere ? <NameInput key={scene.id} scene={scene} created={editing.created}
@@ -505,6 +503,11 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         </span>
       </CardBody>
       {isOrphan(scenes, scene.id) && <span>{t("부모 없음")}</span>}
+      {/* 별(Jay 12-02) — 미리보기 왼쪽 아래, 여는 단추 밖 단추. 즐겨찾기면 늘 꽉 찬 노란 별, 아니면 카드에 마우스·초점일 때 빈 별.
+          별에 마우스 = 노란 별 + 말풍선(Add/Remove from favorites) · 누르면 ⋮ 메뉴의 즐겨찾기와 같은 토글(캔버스는 열지 않는다) */}
+      {!pageParentId(scene) && <button type="button" className={`canvas-list-star-btn${fav ? " on" : ""}`} aria-pressed={fav}
+        aria-label={fav ? "Remove from favorites" : "Add to favorites"} data-tip={fav ? "Remove from favorites" : "Add to favorites"}
+        onClick={() => toggleFavorite(scene.id)}><Icon d={ICON.star} fill={fav} /></button>}
       {/* 페이지 칩(시안 모음) — 라임 아이콘 + 판에 있는 수(떨어진 수는 주황 배지) + ▾, 누르면 Pages 목록. 여는 단추 밖이라(단추 안 단추 불가)
           격자 보기에선 정보 줄 오른쪽 끝에 얹는다 */}
       {!!pages.length && <button type="button" className="canvas-list-pages-btn" aria-haspopup="menu" aria-expanded={pagesMenu?.id === scene.id}
