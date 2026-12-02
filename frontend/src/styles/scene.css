@@ -31,9 +31,9 @@
 .scene-tab:focus-visible + .scene-del,
 .scene-del:focus-visible { opacity: 1; }
 .scene-del:disabled { cursor: default; }
-.scene-del:hover { color: var(--danger, #f2777c); }
+.scene-del:hover { color: var(--accent); }
 .scene-tab-wrap.on .scene-del { color: var(--accent-ink); opacity: 1; }
-.scene-tab-wrap.on .scene-del:hover { color: #7a1f22; opacity: 1; }
+.scene-tab-wrap.on .scene-del:hover { color: var(--accent-ink); opacity: 1; background: rgba(19, 24, 6, 0.14); }
 /* 선택하지 않은 탭은 한 걸음 물러나 보이게 — 회색으로 낮추고 한 치수 작게(Jay 2026-09-15).
    활성 탭만 라임으로 도드라져, 지금 보고 있는 씬이 한눈에 들어온다. */
 .scene-tab-wrap:not(.on) { border-color: var(--border); opacity: 0.62; }
@@ -43,10 +43,19 @@
 .scene-tab-wrap:not(.on) .scene-del { font-size: 12.5px; padding: 3px 0; color: var(--muted2); }
 /* 공간 표식도 같이 줄인다 — 탭만 작아지면 표식이 상대적으로 커 보인다. */
 .scene-tab-wrap:not(.on) .ws-mark-box { width: 13px; height: 13px; border-radius: 4px; font-size: 8px; }
-/* 얹으면 한 단계만 밝아진다 — --text 까지 올리면 비활성 탭이 활성 탭보다 튄다(Jay 지적).
-   ×는 자기 hover 규칙(빨강)을 유지. */
+/* 얹으면 한 단계만 밝아진다 — --text 까지 올리면 비활성 탭이 활성 탭보다 튄다(Jay 지적). */
 .scene-tab-wrap:not(.on):hover .scene-tab { color: var(--muted); }
-.scene-tab-wrap:not(.on) .scene-del:hover { color: var(--danger, #f2777c); }
+/* × = 닫기(초록) · Ctrl 을 누르는 동안 = 삭제(빨강, 캔버스 탭 줄 뿌리의 .ctrl-del) — Jay 12-02. 켜진 라임 탭에선 × 를 어둡게,
+   Ctrl 이면 원 없이 빨간 글자만(라임 위는 진한 빨강 — Jay 12-02 시안 B) */
+.scene-tab-wrap:not(.on):hover .scene-del { color: var(--accent); }
+.scene-tab-wrap:not(.on) .scene-del:hover { color: var(--accent); background: rgba(var(--accent-rgb), 0.16); }
+.scene-tabstrip .scene-tab-wrap .scene-del { flex: 0 0 20px; width: 20px; height: 20px; margin-right: 4px; padding: 0; border-radius: 50%; }
+.ctrl-del .scene-tab-wrap:not(.on):hover .scene-del { color: var(--danger, #f2777c); }
+.ctrl-del .scene-tab-wrap:not(.on) .scene-del:hover { color: var(--danger, #f2777c); background: transparent; }
+.ctrl-del .scene-tab-wrap.on .scene-del, .ctrl-del .scene-tab-wrap.on .scene-del:hover { color: #b3161c; background: transparent; }
+/* 캔버스 닫기 확인 창 — 머리 아이콘(라임)·'다음부터 묻지 않기' */
+.scene-close-icon { width: 15px; height: 15px; margin-right: 6px; vertical-align: -3px; color: var(--accent); }
+.scene-close-noask { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
 .scene-add {
   font-size: 12px; font-weight: 700; padding: 4px 11px; border-radius: 8px;
   border: 1px dashed var(--border2); background: transparent; color: var(--accent); cursor: pointer;

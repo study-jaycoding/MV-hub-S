@@ -104,6 +104,24 @@ function writeShownTabs(value: Record<string, string>) {
   }
 }
 
+// 탭 줄에서 닫은 캔버스(Jay 12-02) — 지우지 않고 이 PC 의 탭 줄에서만 뺀다. 목록 화면에서 열면 다시 탭으로.
+function readClosedTabs(): Set<string> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(STORAGE_KEYS.closedTabs) || "[]");
+    return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+const readCloseNoAsk = () => { try { return localStorage.getItem(STORAGE_KEYS.tabCloseNoAsk) === "1"; } catch { return false; } };
+function writeStored(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // 저장이 막혀도 이 창에선 그대로 — 새로 고치면 닫은 탭이 다시 보이거나 다시 물을 뿐이다
+  }
+}
+
 const newFolderId = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
@@ -132,7 +150,7 @@ function CanvasIcon() {
 
 // 탭 줄의 작은 떠 있는 메뉴('+' 우클릭 · 폴더 우클릭 · 폴더 안 목록) — 바깥 누름·Esc 로 닫히고, 화면 밖으로 나가지 않게 자리를 맞춘다.
 //  ignore = 바깥 누름으로 치지 않을 요소(폴더 목록의 그 폴더 칸 — 닫았다 바로 다시 여는 것을 막는다).
-function FloatingMenu({ x, y, label, ignore, onClose, children }: { x: number; y: number; label: string; ignore?: string; onClose: () => void; children: ReactNode }) {
+function FloatingMenu({ x, y, label, ignore, onClose, onHover, children }: { x: number; y: number; label: string; ignore?: string; onClose: () => void; onHover?: (inside: boolean) => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   useLayoutEffect(() => {
@@ -154,7 +172,8 @@ function FloatingMenu({ x, y, label, ignore, onClose, children }: { x: number; y
   }, [ignore, onClose]);
   useEscapeClose(onClose, true, true, true);
   return (
-    <div ref={ref} className="scene-tab-menu" role="menu" aria-label={label} style={pos}>
+    <div ref={ref} className="scene-tab-menu" role="menu" aria-label={label} style={pos}
+      onMouseEnter={onHover && (() => onHover(true))} onMouseLeave={onHover && (() => onHover(false))}>
       {children}
     </div>
   );
@@ -178,15 +197,38 @@ function BackupSkippedBadge({ name }: { name: string }) {
   );
 }
 
-// 씬 삭제 확인 — 앱 확인창(common/HostConfirm). × 는 탭 닫기가 아니라 저장된 카드·연결까지 지우는 삭제라 문구도 삭제로 쓴다.
+// 캔버스 삭제 확인(Ctrl+× ) — 앱 확인창(common/HostConfirm). 저장된 카드·연결까지 지운다. 화면 글자는 '캔버스'(Jay 12-02 — 씬은 내부 이름).
 function SceneDeleteConfirm({ name, onConfirm, onCancel }: { name: string; onConfirm: () => void; onCancel: () => void }) {
   return (
-    <HostConfirm label="씬 삭제" title="🗑 씬 삭제" confirmLabel="삭제" onConfirm={onConfirm} onCancel={onCancel}>
-      '{name}' 씬을 삭제할까요?
+    <HostConfirm label="캔버스 삭제" title="🗑 캔버스 삭제" confirmLabel="삭제" onConfirm={onConfirm} onCancel={onCancel}>
+      '{name}' 캔버스를 삭제할까요?
       <br />
-      이 씬의 카드·연결이 모두 사라집니다.
+      이 캔버스의 카드·연결이 모두 사라집니다.
     </HostConfirm>
   );
+}
+
+// 캔버스 닫기 확인(× ) — 지우지 않고 탭 줄에서만 뺀다는 것을 본문에 쓰고, 단추는 빨강이 아닌 라임(Jay 12-02 시안).
+function SceneCloseConfirm({ name, onConfirm, onCancel }: { name: string; onConfirm: (noAsk: boolean) => void; onCancel: () => void }) {
+  const [noAsk, setNoAsk] = useState(false);
+  return (
+    <HostConfirm label="캔버스 닫기" title={<><CloseTabIcon />캔버스 닫기</>} confirmLabel="닫기" danger={false} accent
+      onConfirm={() => onConfirm(noAsk)} onCancel={onCancel}>
+      '{name}' 캔버스를 탭에서 닫을까요?
+      <br />
+      지우지 않습니다. 목록에서 다시 엽니다.
+      <label className="scene-close-noask">
+        <input type="checkbox" checked={noAsk} onChange={(event) => setNoAsk(event.target.checked)} />
+        다음부터 묻지 않기
+      </label>
+    </HostConfirm>
+  );
+}
+
+function CloseTabIcon() {
+  return <svg className="scene-close-icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <rect x="2" y="2" width="12" height="12" rx="2.5" /><path d="m6 6 4 4m0-4-4 4" />
+  </svg>;
 }
 
 interface DragState {
@@ -274,10 +316,42 @@ export function SceneBar({
   const [menu, setMenu] = useState<SceneMenuTarget | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null); // 삭제 확인창의 씬
   const deleting = deleteId ? scenes.find((scene) => scene.id === deleteId) : undefined; // 그사이 다른 창이 지웠으면 닫는다
+  const [closeId, setCloseId] = useState<string | null>(null); // 닫기 확인창의 캔버스
+  const closing = closeId ? scenes.find((scene) => scene.id === closeId) : undefined;
+  const [closedTabs, setClosedTabs] = useState(readClosedTabs);
+  const setTabClosed = (id: string, closed: boolean) => {
+    const next = readClosedTabs(); // 다른 창이 적은 값 위에 얹는다
+    if (closed) next.add(id);
+    else next.delete(id);
+    writeStored(STORAGE_KEYS.closedTabs, JSON.stringify([...next]));
+    setClosedTabs(next);
+  };
+  // Ctrl 을 누르는 동안 × = 삭제(빨강), 평소 = 닫기(초록) — Jay 12-02
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  useEffect(() => {
+    if (fixedScene) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Control") setCtrlHeld(event.type === "keydown"); };
+    const onBlur = () => setCtrlHeld(false); // 창을 떠나면 keyup 이 안 온다
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKey, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [fixedScene]);
   const [editingId, setEditingId] = useState<string | null>(null); // 더블클릭으로 이름을 고치는 탭
   // 탭 폴더 — 빈 폴더는 씬에 담을 곳이 없어 이 창의 화면 상태에만 둔다(새로 고치면 사라진다, 탭을 넣으면 씬에 남는다).
   const [emptyFolders, setEmptyFolders] = useState<TabFolder[]>([]);
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
+  // '+' 에 마우스를 올리면 메뉴(Jay 2026-12-02) — 나가면 잠깐 뒤 닫는다: '+' 와 메뉴 사이 틈을 지나 메뉴로 옮겨 갈 수 있게
+  const addLeaveTimer = useRef<number | null>(null);
+  const hoverAdd = (inside: boolean) => {
+    if (addLeaveTimer.current !== null) window.clearTimeout(addLeaveTimer.current);
+    addLeaveTimer.current = inside ? null : window.setTimeout(() => setAddMenu(null), 250);
+  };
+  useEffect(() => () => { if (addLeaveTimer.current !== null) window.clearTimeout(addLeaveTimer.current); }, []);
   const [folderMenu, setFolderMenu] = useState<{ folder: TabFolder; x: number; y: number } | null>(null);
   const [openFolder, setOpenFolder] = useState<{ id: string; x: number; y: number } | null>(null);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
@@ -291,7 +365,15 @@ export function SceneBar({
     writeShownTabs(next);
     setShownTabs(next);
   }, [highlightedId, activeFolderId, shownTabs, fixedScene]);
-  const items: TabRowItem[] = fixedScene ? scenes.filter(scene => scene.id === activeId).map(scene => ({ kind: "tab", key: `t:${scene.id}`, scene })) : tabRowItems(scenes, activeId, emptyFolders, shownTabs);
+  // 닫은 캔버스를 다시 보게 되면 탭으로 — 보는 캔버스가 닫힌 것으로 바뀌었거나 목록 화면에서 돌아왔을 때만 본다.
+  //  열기 길(목록·페이지·검색 등)을 하나하나 고치지 않으려고 여기 한 곳에서. 보던 탭을 닫는 순간엔 둘 다 그대로라 되살아나지 않는다.
+  const listing = !!listView?.on;
+  useEffect(() => {
+    if (!fixedScene && !listing && highlightedId && readClosedTabs().has(highlightedId)) setTabClosed(highlightedId, false);
+  }, [highlightedId, listing, fixedScene]); // eslint-disable-line react-hooks/exhaustive-deps -- setTabClosed 는 저장본을 읽어 쓴다
+  // 닫은 캔버스와 그 페이지(하위)는 탭 줄에 없다
+  const openScenes = closedTabs.size ? scenes.filter(scene => !closedTabs.has(rootOf(scenes, scene.id)?.id ?? scene.id)) : scenes;
+  const items: TabRowItem[] = fixedScene ? scenes.filter(scene => scene.id === activeId).map(scene => ({ kind: "tab", key: `t:${scene.id}`, scene })) : tabRowItems(openScenes, activeId, emptyFolders, shownTabs);
   if (!fixedScene) for (const scene of topLevelScenes(scenes)) {
     if (!detachedIds?.has(scene.id) || items.some(item => item.kind === "tab" && item.scene.id === scene.id)) continue;
     const folderId = normalizeTabFolder(scene.tabFolder)?.id;
@@ -639,6 +721,21 @@ export function SceneBar({
     return <WorkspaceMark label={label || assigned.name || assigned.id} id={assigned.id} className={"sm" + (missing ? " missing" : "")} />;
   };
 
+  // 보던 캔버스를 닫으면 줄에서 오른쪽(없으면 왼쪽) 탭으로, 남은 탭이 없으면 목록 화면으로
+  const closeTab = (id: string) => {
+    if (id === highlightedId) {
+      const order: string[] = [];
+      for (const item of items) for (const scene of item.kind === "tab" ? [item.scene] : item.members) {
+        if (!order.includes(scene.id) && (scene.id === id || !detachedIds?.has(scene.id))) order.push(scene.id);
+      }
+      const at = order.indexOf(id);
+      const next = order[at + 1] ?? order[at - 1];
+      if (next) onSelect(next);
+      else listView?.onChange(true);
+    }
+    setTabClosed(id, true);
+  };
+
   const renderTab = (item: Extract<TabRowItem, { kind: "tab" }>) => {
     const { scene } = item;
     const away = !!detachedIds?.has(scene.id);
@@ -711,14 +808,21 @@ export function SceneBar({
           {backupSkippedIds?.has(scene.id) ? <BackupSkippedBadge name={scene.name} /> : null}
         </button>
         )}
-        {!fixedScene ? <button className="scene-del" title={away ? t("다른 창에서 작업 중입니다") : "씬 삭제"} disabled={away} onClick={() => setDeleteId(scene.id)}>
+        {!fixedScene ? <button className="scene-del" title={away ? t("다른 창에서 작업 중입니다") : ctrlHeld ? "캔버스 삭제" : "캔버스 닫기 · Ctrl+클릭 = 삭제"} disabled={away}
+          // 누름으로 초점을 받지 않는다 — 받으면 확인 창을 Esc 로 닫을 때 초점이 × 로 돌아와 키보드 초점 테두리가 남았다(Jay 12-02). Tab 으로는 그대로 간다
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            if (event.ctrlKey) setDeleteId(scene.id);
+            else if (readCloseNoAsk()) closeTab(scene.id);
+            else setCloseId(scene.id);
+          }}>
           ×
         </button> : null}
       </span>
     );
   };
 
-  // 폴더 칸 — 누름 = 안의 탭 목록, 더블클릭 = 이름, 우클릭 = 이름·풀기, 끌기 = 폴더째 옮기기. × 는 없다(탭 × 는 씬 삭제라 헷갈리지 않게).
+  // 폴더 칸 — 누름 = 안의 탭 목록, 더블클릭 = 이름, 우클릭 = 이름·풀기, 끌기 = 폴더째 옮기기. × 는 없다(탭 × 와 헷갈리지 않게).
   const renderFolder = (item: FolderItem) => {
     const { folder, members } = item;
     if (editingFolderId === folder.id && !members.some(scene => detachedIds?.has(scene.id))) {
@@ -769,7 +873,7 @@ export function SceneBar({
   };
 
   return (
-    <div className={"scene-bar scene-tabstrip" + (strip.narrow ? " narrow" : "") + (fileOver ? " file-over" : "") + (listView?.on ? " listing" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
+    <div className={"scene-bar scene-tabstrip" + (strip.narrow ? " narrow" : "") + (fileOver ? " file-over" : "") + (listView?.on ? " listing" : "") + (ctrlHeld ? " ctrl-del" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
       onMouseDownCapture={event => {
         if ((event.target as Element).closest("[data-scene-retry]")) return;
         if (event.target instanceof HTMLImageElement) event.target.draggable = false;
@@ -848,6 +952,12 @@ export function SceneBar({
       {!fixedScene ? <button
         className="scene-add"
         onClick={onAdd}
+        onMouseEnter={onTabFolder ? (event) => {
+          hoverAdd(true);
+          const box = event.currentTarget.getBoundingClientRect();
+          setAddMenu({ x: box.left, y: box.bottom + 4 });
+        } : undefined}
+        onMouseLeave={onTabFolder ? () => hoverAdd(false) : undefined}
         onContextMenu={
           onTabFolder
             ? (event) => {
@@ -856,7 +966,7 @@ export function SceneBar({
               }
             : undefined
         }
-        title={onTabFolder ? "씬 추가 · 우클릭 = 폴더 추가" : "씬 추가"}
+        title={onTabFolder ? undefined : "씬 추가"} // 메뉴가 바로 뜨니 설명 상자는 메뉴에 겹치기만 한다
         aria-label="씬 추가"
       >
         {/* 글자 '+' 는 글꼴 기준선 때문에 아래로 치우친다(Jay 12-02) — SVG 로 가운데 */}
@@ -889,7 +999,7 @@ export function SceneBar({
         </button>
       ) : null}
       {addMenu ? (
-        <FloatingMenu x={addMenu.x} y={addMenu.y} label="추가" onClose={() => setAddMenu(null)}>
+        <FloatingMenu x={addMenu.x} y={addMenu.y} label="추가" onClose={() => setAddMenu(null)} onHover={hoverAdd}>
           <button type="button" role="menuitem" className="scene-tab-menu-item" onClick={() => { setAddMenu(null); onAdd(); }}>
             <CanvasIcon />
             씬 추가
@@ -987,6 +1097,18 @@ export function SceneBar({
             onDelete(deleting.id);
           }}
           onCancel={() => setDeleteId(null)}
+        />
+      ) : null}
+      {closing && !detachedIds?.has(closing.id) && !fixedScene ? (
+        <SceneCloseConfirm
+          key={closing.id}
+          name={closing.name}
+          onConfirm={(noAsk) => {
+            if (noAsk) writeStored(STORAGE_KEYS.tabCloseNoAsk, "1");
+            setCloseId(null);
+            closeTab(closing.id);
+          }}
+          onCancel={() => setCloseId(null)}
         />
       ) : null}
     </div>

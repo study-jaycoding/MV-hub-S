@@ -92,6 +92,39 @@ it("'+' 우클릭 = [씬 추가 · 폴더 추가] · 씬 추가는 지금 '+' �
   expect(menuItems()).toEqual([]);
 });
 
+// React 의 마우스 들어감·나감은 mouseover/mouseout 쌍에서 relatedTarget 으로 만든다
+const pointerMove = (from: Element | null, to: Element) => act(() => {
+  if (from) from.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: to }));
+  else to.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null }));
+});
+
+it("'+' 에 마우스를 올리면 '+' 밑에 메뉴(Jay 12-02) · 메뉴로 옮겨 가도 그대로 · 둘 다 벗어나면 잠깐 뒤 닫힘 · 폴더 기능이 없으면 없음", () => {
+  vi.useFakeTimers();
+  mount([scene("s1")], "s1");
+  const add = host.querySelector<HTMLElement>(".scene-add")!;
+  vi.spyOn(add, "getBoundingClientRect").mockReturnValue(rect(300, 4, 28, 28));
+  pointerMove(null, add);
+  expect(menuItems().map((el) => el.textContent)).toEqual(["씬 추가", "폴더 추가"]);
+  const menu = document.querySelector<HTMLElement>(".scene-tab-menu")!;
+  expect([menu.style.left, menu.style.top]).toEqual(["300px", "36px"]);
+  expect(onAdd).not.toHaveBeenCalled();
+
+  pointerMove(add, menu); // '+' → 메뉴: 틈을 지나는 사이 닫히지 않는다
+  act(() => { vi.advanceTimersByTime(1000); });
+  expect(menuItems()).toHaveLength(2);
+
+  pointerMove(menu, document.body); // 메뉴 밖으로
+  act(() => { vi.advanceTimersByTime(200); });
+  expect(menuItems()).toHaveLength(2);
+  act(() => { vi.advanceTimersByTime(100); });
+  expect(menuItems()).toEqual([]);
+
+  mount([scene("s1")], "s1", false);
+  pointerMove(null, host.querySelector(".scene-add")!);
+  expect(menuItems()).toEqual([]);
+  vi.useRealTimers();
+});
+
 it("폴더 추가 = 줄 맨 끝에 빈 폴더, 이름이 골라진 채 열린다 · Enter 로 이름 · 빈 폴더는 저장 연산을 보내지 않는다", () => {
   mount([scene("s1")], "s1");
   contextMenu(host.querySelector(".scene-add")!);

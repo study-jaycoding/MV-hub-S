@@ -79,6 +79,8 @@ export const STORAGE_KEYS = {
   // 탭 폴더마다 마지막으로 연 탭 {폴더 id: 씬 id}(이 브라우저) — 다른 탭을 골라도 폴더 칸 옆에 남긴다(Jay 2026-11-11).
   //  `ch.` 로 시작하지 않는다 — 계정 전환 정리가 지우지 않게(폴더 id 는 계정끼리 겹치지 않는다).
   tabFolderShown: "mvhub.tabFolderShown",
+  closedTabs: "mvhub.closedTabs", // 탭 줄에서 닫은 캔버스 id(지우지 않음 — 목록 화면에서 열면 다시 탭으로, Jay 12-02)
+  tabCloseNoAsk: "mvhub.tabCloseNoAsk", // 캔버스 닫기 확인 창 '다음부터 묻지 않기'
   shortcuts: "ch.shortcuts",
   stateGlow: "ch.lib.stateGlow", // 내가 방금 공유·보류·최종으로 바꾼 카드(계정별 맵) — 선택 전까지 상태색 빛
   teamSeen: "ch.lib.teamSeen", // 공유&리뷰 탭 마지막 방문 시각(계정별 맵) — 신규 글로우·배지 기준선
