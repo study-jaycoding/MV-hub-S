@@ -300,6 +300,24 @@ export function SceneBar({
   }
   const openItem = openFolder ? items.find((item): item is FolderItem => item.kind === "folder" && item.folder.id === openFolder.id) : undefined;
   const barRef = useRef<HTMLDivElement>(null);
+  // 넘치는 이름만 끝을 흐린다('…' 대신 — ScenePagePath·CanvasList 와 같은 data-overflow). 탭 줄은 줄을 바꾸지 않고 탭이 좁아지므로(Jay 12-02 B안)
+  //  이름 칸 크기가 바뀔 때도 다시 잰다. 탭 구성·이름이 바뀔 때만 다시 건다 — 카드를 고칠 때마다 크기를 읽지 않게.
+  const nameKey = [highlightedId, editingId, editingFolderId, detachedIds?.size,
+    ...items.map(item => `${item.key}:${item.kind === "tab" ? item.scene.name : item.folder.name}`)].join("\n");
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const names = bar.querySelectorAll<HTMLElement>(".scene-tab-name, .scene-tab-folder-name");
+    const mark = () => names.forEach(name => {
+      const overflow = String(name.scrollWidth > name.clientWidth);
+      if (name.dataset.overflow !== overflow) name.dataset.overflow = overflow;
+    });
+    mark();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(mark);
+    names.forEach(name => observer.observe(name));
+    return () => observer.disconnect();
+  }, [nameKey]);
   const itemRefs = useRef(new Map<string, HTMLElement>()); // 줄 칸 열쇠 → 요소(탭은 .scene-tab-wrap, 폴더는 칸 단추)
   const listRowRefs = useRef(new Map<string, HTMLElement>()); // 열린 폴더 목록의 씬 id → 줄
   const suppressClickRef = useRef(false); // 드래그 직후의 합성 클릭 한 번을 삼킨다
@@ -645,6 +663,7 @@ export function SceneBar({
     // 어느 공간인지 **점이 아니라 표식으로** 보여 준다(Jay 2026-09-14) — 라임 점은 '지정됨' 만 말할 뿐 어느 공간인지는 못 알려 줬다.
     //  메뉴·툴바와 같은 표식이다.
     const mark = workspaceMarkOf(scene);
+    const shortName = shortSceneName(scene.name);
     return (
       <span
         ref={setItemRef(item.key)}
@@ -691,7 +710,7 @@ export function SceneBar({
               y: event.clientY,
             });
           }}
-          // 탭은 190px 에서 이름을 … 로 줄인다(scene.css) — 전체 이름은 여기 첫 줄로 본다. 앱 설명 창은 위 NodeTip(Jay 2026-11-02).
+          // 탭은 이름을 12자에서 자르고 끝을 흐린다(data-cut·data-overflow, scene.css) — 전체 이름은 여기 첫 줄로 본다. 앱 설명 창은 위 NodeTip(Jay 2026-11-02).
           title={away ? `${scene.name}\n${t("다른 창에 열려 있습니다 — 누르면 그 창으로")}` : [scene.name, sceneTabTitle(scene, workspaceContext, label, missing)].filter(Boolean).join("\n")}
           data-tip-head={scene.name}
           data-tip-tone={missing ? "bad" : dimmed ? "warn" : undefined}
@@ -700,7 +719,7 @@ export function SceneBar({
           data-tip-ws-missing={missing ? "" : undefined}
         >
           {away ? <WindowIcon /> : mark}
-          <span className="scene-tab-name">{shortSceneName(scene.name)}</span>
+          <span className="scene-tab-name" data-cut={shortName !== scene.name || undefined}>{shortName}</span>
           {isOrphan(scenes, scene.id) && <small>{t("부모 없음")}</small>}
           {backupSkippedIds?.has(scene.id) ? <BackupSkippedBadge name={scene.name} /> : null}
         </button>
@@ -763,7 +782,7 @@ export function SceneBar({
   };
 
   return (
-    <div className={"scene-bar" + (fileOver ? " file-over" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
+    <div className={"scene-bar scene-tabstrip" + (fileOver ? " file-over" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
       onMouseDownCapture={event => {
         if ((event.target as Element).closest("[data-scene-retry]")) return;
         if (event.target instanceof HTMLImageElement) event.target.draggable = false;

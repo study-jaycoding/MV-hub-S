@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +9,7 @@ import { SceneBar } from "../src/components/scene/SceneBar";
 import type { Scene } from "../src/lib/scenes";
 import type { WorkspaceContext } from "../src/types";
 
-// 씬 탭은 **긴 이름을 12자에서 자른다**(Jay 2026-09-14).
+// 씬 탭은 **긴 이름을 12자에서 자른다**(Jay 2026-09-14). 끝에 … 는 붙이지 않고 흐린다(Jay 2026-12-02 탭 줄 B안).
 //
 // ★왜 폭(px)이 아니라 글자 수인가: 같은 max-width 190px 에 한글은 13자, 숫자는 22자가 들어간다
 //  (실측 — 한글 12.0px/자, 숫자 6.9px/자). 그래서 `test111111111111111111…` 처럼 숫자 이름은
@@ -42,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
 });
 
 /** 탭의 **이름 부분** — 표식(워크스페이스 첫 글자)이 같은 버튼 안에 있어 textContent 로는 섞인다. */
@@ -66,11 +69,12 @@ function render(scenes: Scene[]) {
   return Array.from(host.querySelectorAll<HTMLElement>(".scene-tab"));
 }
 
-describe("씬 탭 — 긴 이름은 12자에서 자른다", () => {
-  it("12자를 넘으면 잘라서 보여준다", () => {
+describe("씬 탭 — 긴 이름은 12자에서 자르고 끝을 흐린다", () => {
+  it("12자를 넘으면 잘라서 보여준다 — 끝에 … 없이 data-cut 으로 흐린다", () => {
     const [tab] = render([scene("s1", LONG)]);
-    expect(nameOf(tab)).toBe("test11111111…");
+    expect(nameOf(tab)).toBe("test11111111");
     expect(nameOf(tab)).not.toContain("dfdf");
+    expect(tab.querySelector(".scene-tab-name")!.hasAttribute("data-cut")).toBe(true);
   });
 
   it("자른 뒤에도 전체 이름을 title 로 볼 수 있다", () => {
@@ -78,8 +82,19 @@ describe("씬 탭 — 긴 이름은 12자에서 자른다", () => {
     expect(tab.title.split("\n")[0]).toBe(LONG);
   });
 
-  it("짧은 이름은 그대로 둔다", () => {
+  it("짧은 이름은 그대로 두고 흐리지 않는다", () => {
     const [tab] = render([scene("s1", SHORT)]);
     expect(nameOf(tab)).toBe(SHORT);
+    expect(tab.querySelector(".scene-tab-name")!.hasAttribute("data-cut")).toBe(false);
+  });
+
+  it("칸이 좁아 넘치는 이름만 data-overflow=true · 흐림 규칙은 캔버스 탭 줄(scene-tabstrip)에만", () => {
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) { return this.textContent === SHORT ? 40 : 200; });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(100);
+    render([scene("s1", SHORT), scene("s2", "가나다라마바사아자")]);
+    expect([...host.querySelectorAll<HTMLElement>(".scene-tab-name")].map((name) => name.dataset.overflow)).toEqual(["false", "true"]);
+    expect(host.querySelector(".scene-bar")!.classList.contains("scene-tabstrip")).toBe(true);
+    const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.scene-tabstrip \.scene-tab-name:is\(\[data-cut\], \[data-overflow="true"\]\)[^{]*\{[^}]*mask-image/);
   });
 });
