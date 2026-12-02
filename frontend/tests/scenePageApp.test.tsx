@@ -129,8 +129,9 @@ it.each(["missing", "cycle"])("%s 조상이 있어도 고리 밖 자식이 있�
   await act(async () => root.render(<CanvasList scenes={scenes} activeId="root" detachedIds={new Set()} canEdit={() => true} canAdd={() => true}
     onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
   const map = host.querySelector('[data-canvas-id="root"] .scene-page-list-map')!;
-  expect(map.querySelector("summary")?.textContent).toBe("페이지 1 ▾");
-  expect([...map.querySelectorAll("button")].map(button => button.textContent)).toEqual([child.name]);
+  // 조상이 끊긴 트리에선 입구 카드가 있어도 경로 메뉴처럼 떨어진 쪽으로 센다(detachedPages 와 같은 기준)
+  expect(map.querySelector("summary")?.textContent).toBe("페이지 0 · 떨어진 1 ▾");
+  expect([...map.querySelectorAll("button")].map(button => button.textContent)).toEqual([child.name + "떨어짐"]);
   await act(async () => root.render(<PageDeleteBlocked scenes={scenes} scene={target} onClose={() => {}} onOpen={() => {}} />));
   expect([...document.querySelectorAll(".scene-page-blocked-row button")].map(button => button.textContent)).toEqual([child.name]);
 });
@@ -291,4 +292,13 @@ it("페이지 삭제 뒤 도착한 Comfy 결과는 씬을 되살리거나 다른
   await pending; await recoverCanvasComfyRuns(options);
   expect(listPersistedScenes(null)).toEqual([base]);
   expect(api.ackCanvasRun).not.toHaveBeenCalled(); expect(api.resolveCanvasRuns).toHaveBeenCalledOnce();
+});
+it("목록 펼침은 떨어진 페이지를 따로 세고 그 줄에 '떨어짐'을 붙인다", async () => {
+  const loose = { ...child, id: "loose", name: "Loose" };
+  await act(async () => root.render(<CanvasList scenes={[base, child, loose]} activeId="root" detachedIds={new Set()} canEdit={() => true} canAdd={() => true}
+    onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
+  const map = host.querySelector('[data-canvas-id="root"] .scene-page-list-map')!;
+  expect(map.querySelector("summary")?.textContent).toBe("페이지 1 · 떨어진 1 ▾");
+  expect([...map.querySelectorAll("button")].map(button => button.textContent)).toEqual([child.name, "Loose떨어짐"]);
+  expect(map.querySelectorAll(".scene-page-loose-chip")).toHaveLength(1);
 });
