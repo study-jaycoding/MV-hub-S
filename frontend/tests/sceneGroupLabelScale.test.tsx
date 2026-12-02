@@ -184,6 +184,21 @@ it("12-02 — 휠(카메라 알림)마다 이름표 DOM 을 읽지 않는다(que
   expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)");
 });
 
+it("12-02 — 팬(카메라 알림)에선 이름표·틀의 스타일 값을 읽지 않고 기억과 견준다(Codex 리뷰 — querySelector 만 보던 단언 보강)", () => {
+  const { board } = stubBoard();
+  const pos: Record<string, Box> = { a: { x: 100, y: 100, w: 400, h: 200 }, b: { x: 900, y: 300, w: 400, h: 200 } };
+  act(() => root.render(<Labels ids={Object.keys(pos)} editing={[]} pos={pos} />)); board(10000, 10000); // 모두 늘 범위 안
+  camera = { x: 0, y: 0, z: 2 }; act(() => listener(0)); // 여기서 맞춘다(쓰기)
+  const proto = Object.getPrototypeOf(label().style) as object;
+  const getters = ["transform", "opacity", "visibility"].filter(key => typeof Object.getOwnPropertyDescriptor(proto, key)?.get === "function")
+    .map(key => vi.spyOn(proto as Record<string, string>, key, "get"));
+  expect(getters.length).toBeGreaterThan(0); // 이 환경에서 엿볼 수 있음을 먼저 확인(헛통과 막기)
+  const values = vi.spyOn(proto as CSSStyleDeclaration, "getPropertyValue");
+  for (const x of [10, 50, 120]) { camera = { x, y: 5, z: 2 }; act(() => listener(0)); }
+  for (const spy of getters) expect(spy).not.toHaveBeenCalled();
+  expect(values).not.toHaveBeenCalled();
+});
+
 it("12-02 — whole(보드 전부 끌기: 층만 밀려 렌더·카메라 알림 없이 화면 밖 그룹이 들어옴) 동안은 범위를 따지지 않고 전부 맞춘다", () => {
   const { board } = stubBoard();
   const pos: Record<string, Box> = { a: { x: 100, y: 100, w: 400, h: 200 }, far: { x: 5000, y: 100, w: 400, h: 200 } };
