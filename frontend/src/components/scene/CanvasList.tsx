@@ -302,7 +302,8 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
     <div className="canvas-tree-sec-label"><span className={`canvas-tree-tile ${kind}`}><FillIcon d={kind === "fav" ? FILL.star : kind === "folder" ? FILL.folder : FILL.canvas} /></span>
       <span className="canvas-tree-sec-name">{title}</span></div>{nodes}</> : null;
   const sections = sort === "name" ? null : tabSections(scenes, activeId, favorites);
-  const rows = !sections ? ordered(topLevelScenes(scenes)).map(scene => row(scene, 0)) : <>
+  // 이름순 맨 위 줄도 칸과 같은 showsTop — 부모가 없어진 페이지는 맨 위로 세지만 row 는 '페이지 = 필터 건너뜀'이라 필터를 뚫었다(묶음 리뷰 3 B2)
+  const rows = !sections ? ordered(topLevelScenes(scenes)).filter(showsTop).map(scene => row(scene, 0)) : <>
     {section("fav", "Favorites", sections.favs.filter(showsTop).map(scene => row(scene, 0)))}
     {section("folder", "Folders", sections.folders.filter(item => item.members.some(showsTop)).map(folderRows))}
     {section("loose", "Canvases", sections.loose.filter(showsTop).map(scene => row(scene, 0)))}
@@ -379,6 +380,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const openFolderInfo = openFolder ? normalizeTabFolder(folderMembers(openFolder)[0]?.tabFolder) : undefined;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 폴더가 사라져 저절로 닫힘 = 기록을 쌓지 않는다(replace)
   useEffect(() => { if (openFolder && !openFolderInfo) setOpenFolder(null, true); }, [openFolder, openFolderInfo]);
+  // 폴더가 열리면(폴더 카드·메뉴 Open·뒤로가기 되살림) 트리에서 고른 캔버스를 내려놓는다 — 남으면 그 화면이 폴더를 가렸다(묶음 리뷰 3 B1)
+  useEffect(() => { if (openFolder) setPicked(null); }, [openFolder]);
   const menuScene = scenes.find(scene => scene.id === menu?.id);
   const deleting = scenes.find(scene => scene.id === deleteId);
   const matchesName = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
@@ -720,7 +723,9 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           폴더 연산이 되면 'Folders (0)' 줄을 둔다. 캔버스가 하나도 없으면 큰 새 캔버스 카드(처음 만들기) */}
       {/* 폴더 안에도 맨 앞 둥근 ＋(새 캔버스) — 트리를 접으면(사이드바) 만들 길이 없었다(Codex 리뷰 중간 1). 만들면 옛 [추가하기]처럼 모든 캔버스로 */}
       {openFolderInfo ? lane("inside", roundAdd(t("새 캔버스"), add, !canAdd()), folderShown.map(renderCard)) : !scenes.length ? newCard
-        : !sections ? lane("flat", roundAdd(t("새 캔버스"), add, !canAdd()), [...shown].sort((a, b) => a.name.localeCompare(b.name)).map(renderCard)) : <>
+        // 평평한 목록엔 Folders 줄이 없다 — 폴더 연산이 되면 맨 앞 ＋ = 트리 ＋ 와 같은 [추가하기] 메뉴(새 캔버스/새 폴더). 사이드바를 접으면 새 폴더 길이 없었다(묶음 리뷰 3 B3)
+        : !sections ? lane("flat", canFolder ? <button type="button" className="canvas-list-plus" aria-label={t("추가하기")} title={t("추가하기")} {...tool("add")}><Icon d={ICON.plus} /></button>
+          : roundAdd(t("새 캔버스"), add, !canAdd()), [...shown].sort((a, b) => a.name.localeCompare(b.name)).map(renderCard)) : <>
         {!!favShown.length && <>{sectionHead("@fav", "Favorites", favShown.length)}{!closedFolders.has("@fav") && lane("favs", null, favShown.map(renderCard))}</>}
         {(!!folderCards.length || canFolder) && <>{sectionHead("@folders", "Folders", folderCards.length)}
           {!closedFolders.has("@folders") && lane("folders", canFolder ? roundAdd(t("새 폴더"), newFolder, !topLevelScenes(scenes).length) : null,

@@ -30,7 +30,7 @@ it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막�
   expect(collapsed.quads.some(quad => quad.id === "group-folded:g")).toBe(true);
 });
 
-it("E: GPU New 이름표도 고를 때만 16px 로고를 굽고 글자는 그리지 않는다", () => {
+it("E: GPU New 이름표도 고를 때만 22px 로고를 굽고 글자는 그리지 않는다 — DOM 알약과 같은 30×26(묶음 리뷰 3 A3)", () => {
   const card: SceneCard = { id: "n", kind: "generation", x: 100, y: 100 };
   const cards = [{ card, w: 260, h: 200 }];
   expect(buildGpuScene(input({ cards })).requests.find(request => request.id === "label:n")).toBeUndefined();
@@ -40,8 +40,9 @@ it("E: GPU New 이름표도 고를 때만 16px 로고를 굽고 글자는 그리
   const drawImage = (...args: unknown[]) => calls.push(args), calls: unknown[][] = [];
   const image = {} as CanvasImageSource;
   label.draw({ beginPath() {}, roundRect() {}, fill() {}, drawImage } as never, () => image);
-  expect(calls).toEqual([[image, 11, 5, 16, 16]]);
-  expect(model.quads.find(quad => quad.id === "label:n")).toMatchObject({ x: 100, y: 66, w: 38, h: 26 });
+  expect(calls).toEqual([[image, 4, 2, 22, 22]]);
+  expect(label).toMatchObject({ w: 30, h: 26 });
+  expect(model.quads.find(quad => quad.id === "label:n")).toMatchObject({ x: 100, y: 66, w: 30, h: 26 });
 });
 
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {

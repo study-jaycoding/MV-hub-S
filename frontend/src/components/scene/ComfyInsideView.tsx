@@ -98,7 +98,7 @@ function ComfyNameEditor({ value, flushRef, onSave, onClose }: {
 }
 
 export function ComfyInsideView({ sceneName, workflowName, content, metadata, currentMetadata = metadata, metadataStatus, metadataNotice, nodeMetadataNotice, candidates, params, paramExposed, paramValues, inputRoles, inputNodes, inputNodeOf, inputGroupPlan, inputBindingVersion, cutLinks, onCutLinks, onRestoreCuts, onPlaceInput, onDeleteInputs, onRenameInput,
-  drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onExport, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
+  drivenValues = EMPTY_DRIVEN_VALUES, assignedMedia, readOnly = false, focusRegion = true, flushRef, insideLayout, layoutNotice, fitEpoch = 0, onMoveNodes, onImportFile, onExport, onResetLayout, onEdit, onRole, onUndo, onRedo, onExit }: {
   cutLinks?: unknown;
   onCutLinks?: (keys: string[], roleKeys: string[]) => void;
   onRestoreCuts?: () => void;
@@ -136,6 +136,8 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   /** 밖에서 Multimodal 로 이어 실행 때 묶음에 들어갈 칸("<노드>|<전체 경로>") → 미디어 이름 — 실행 배정(comfyMediaAssignment)과 같은 칸. 보기 전용. */
   assignedMedia?: ReadonlyMap<string, string>;
   readOnly?: boolean;
+  /** false = 감싼 창(실행 기록 창)이 초점 영역 — 안쪽이 따로 올리면 Tab 이 안쪽에서만 돌아 창 머리줄 ✕ 에 못 갔다(묶음 리뷰 3 A2). */
+  focusRegion?: boolean;
   flushRef: FlushRef;
   onEdit: (key: string, value?: Value) => void;
   onUndo: () => void;
@@ -164,7 +166,7 @@ export function ComfyInsideView({ sceneName, workflowName, content, metadata, cu
   }, [content, readOnly]);
   const viewportRef = useRef<HTMLDivElement>(null);
   useKeyOwner();
-  useModalFocus(rootRef);
+  useModalFocus(rootRef, focusRegion);
   const graph = useMemo(() => {
     const active = comfyCutGraph({ content, cutLinks, inputGroupPlan, paramValues: { ...paramValues, ...drivenValues } }, metadata);
     if (!assignedMedia?.size) return active;

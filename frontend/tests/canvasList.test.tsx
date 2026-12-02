@@ -370,6 +370,19 @@ it("트리를 숨긴(사이드바 접힘) 폴더 안에서도 맨 앞 둥근 ＋
   expect(props.onAdd).toHaveBeenCalledOnce(); expect(cards()).toContain("New"); expect(document.activeElement).toBe(renameInput());
 });
 
+it("사이드바를 접은 평평한 목록(이름순)도 폴더 연산이 되면 맨 앞 ＋ = [추가하기] 메뉴 — 새 폴더 길이 남는다(묶음 리뷰 3 B3)", () => {
+  props.treeSlot = null; props.onTabFolder = vi.fn(() => true); draw();
+  tool("layout"); click(radio("Name"));
+  const plus = host.querySelector<HTMLButtonElement>(".canvas-list-lane.flat .canvas-list-plus")!;
+  expect([plus.getAttribute("aria-label"), plus.getAttribute("aria-haspopup")]).toEqual(["추가하기", "menu"]);
+  click(plus);
+  const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  expect(items.map(el => el.querySelector("span")!.firstChild!.textContent)).toEqual(["새 캔버스", "새 폴더"]);
+  click(items[1]);
+  expect(host.querySelector(".canvas-list-lane.flat")).toBeNull(); // 새 폴더는 탭 순서로 돌아가 폴더 칸을 보인다
+  expect(document.activeElement).toBe(host.querySelector(".canvas-list-folder-card.empty .canvas-list-folder-input"));
+});
+
 it("폴더가 없어도 폴더 연산이 되면 'Folders (0)' 줄에 둥근 ＋(새 폴더)를 둔다 — 머리 [추가하기]가 없어도 새 폴더 길이 남는다(시안 모음)", () => {
   props.scenes = [scene("A"), scene("C")]; draw();
   expect([...host.querySelectorAll(".canvas-list-section")].map(el => el.textContent)).toEqual(["Canvases(2)"]); // 폴더 연산이 없으면 폴더 줄도 없다

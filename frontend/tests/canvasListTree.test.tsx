@@ -150,6 +150,17 @@ it("정렬은 트리와 오른쪽 목록이 같은 상태 하나를 쓴다", () 
   expect(labels()).toEqual(["f", "B", "A", "AA"]);
 });
 
+it("이름순 트리도 필터대로 — 부모가 없어진 페이지(맨 위로 셈)가 필터를 뚫지 않는다(묶음 리뷰 3 B2)", () => {
+  props.scenes = [...scenes().map(scene => scene.id === "C" ? { ...scene, workspace: { id: "w", name: "Team" } } : scene), make("P9", { pageOf: { parentId: "GONE" } })];
+  draw(); fire(tool("필터"), "click");
+  const radios = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  fire(radios().find(el => el.textContent === "Name")!, "click");
+  expect(labels()).toContain("P9"); // 필터 전엔 맨 위 줄로 보인다
+  fire(radios().find(el => el.querySelector(".canvas-ws-name")?.textContent === "Team")!, "click");
+  expect(labels()).toEqual(["C"]);
+  expect([...host.querySelectorAll<HTMLElement>("[data-canvas-id]")].map(el => el.dataset.canvasId)).toEqual(["C"]); // 오른쪽 목록과 같다
+});
+
 it("필터 단추 = Sort·Workspace·Folder·With pages(오른쪽과 같은 값) · 걸리면 라임 점 · 트리도 필터대로 · Workspace 칸도 같은 값(시안 v2)", () => {
   props.scenes = scenes().map(scene => scene.id === "C" ? { ...scene, workspace: { id: "w", name: "Team" } } : scene); draw();
   expect(host.querySelector(".canvas-tree-ws b")!.textContent).toBe("All"); expect(tool("필터").querySelector(".canvas-tree-dot")).toBeNull();

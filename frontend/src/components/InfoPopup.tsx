@@ -597,8 +597,6 @@ export function InfoPopup({
 
   return (
     <>
-      {workflowAction && target.kind === "generation" && <ComfyRunWorkflowView key={`${target.gen.id}:${workflowAction}`}
-        generation={target.gen} action={workflowAction} onClose={() => setWorkflowAction(null)} onOpenCanvas={onOpenComfyCanvas} />}
       <div className={"info-catcher" + (overPreview ? " over-preview" : "")} onMouseDown={onClose} />
       <div className={"info-popup" + (overPreview ? " over-preview" : "")} ref={popRef} style={{ left: pos.x, top: pos.y, width: POP_W }}>
         <header className="info-head info-head-gen" onPointerDown={onDragStart}>
@@ -668,6 +666,10 @@ export function InfoPopup({
           {sources}
         </div>
       </div>
+      {/* 실행 기록 창은 정보 창 뒤에 그린다 — 크게 보기 위 정보 창(z 234)과 덮개(z 234)가 같아 나중 것이 위다. 앞에 두면 정보 창이 덮개 위에 남아
+          눌렸고 그 ✕ 가 실행 기록 창까지 닫았다(묶음 리뷰 3 A1) */}
+      {workflowAction && target.kind === "generation" && <ComfyRunWorkflowView key={`${target.gen.id}:${workflowAction}`}
+        generation={target.gen} action={workflowAction} onClose={() => setWorkflowAction(null)} onOpenCanvas={onOpenComfyCanvas} />}
     </>
   );
 }

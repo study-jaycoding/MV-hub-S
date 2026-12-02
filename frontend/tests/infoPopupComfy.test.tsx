@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react";
+import { act, useRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InfoPopup } from "../src/components/InfoPopup";
@@ -9,6 +9,7 @@ import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { buildComfyRunScene } from "../src/lib/sceneComfyLibrary";
 import * as comfyWorkflow from "../src/lib/comfyWorkflow";
+import { useModalFocus } from "../src/lib/keyGate";
 import type { Generation } from "../src/types";
 
 vi.mock("../src/api", () => ({ api: {
@@ -17,8 +18,13 @@ vi.mock("../src/api", () => ({ api: {
 } }));
 vi.mock("../src/lib/modelCatalog", () => ({ useModelDisplayName: () => (name: string) => name,
   modelMediaType: () => "image" }));
-vi.mock("../src/components/scene/ComfyInsideView", () => ({ ComfyInsideView: (props: { readOnly: boolean; content: string; onExit: () => void }) =>
-  <div data-readonly={String(props.readOnly)}><pre>{props.content}</pre><button onClick={props.onExit}>보기 닫기</button></div> }));
+// 안쪽 화면 모형도 실제처럼 자기 초점 영역을 올린다(focusRegion 기본 켬) — 실행 기록 창과 두 겹이 되면 Tab 이 안쪽에 갇힌다(묶음 리뷰 3 A2)
+function InsideMock(props: { readOnly: boolean; content: string; onExit: () => void; focusRegion?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useModalFocus(ref, props.focusRegion ?? true);
+  return <div ref={ref} data-readonly={String(props.readOnly)}><pre>{props.content}</pre><button onClick={props.onExit}>보기 닫기</button></div>;
+}
+vi.mock("../src/components/scene/ComfyInsideView", () => ({ ComfyInsideView: (props: Parameters<typeof InsideMock>[0]) => <InsideMock {...props} /> }));
 
 let root: Root, container: HTMLDivElement;
 const workflow = '{"1":{"class_type":"CLIPTextEncode","_meta":{"title":"Positive"},"inputs":{"text":"Executed prompt","seed":9007199254740993}}}';
@@ -105,6 +111,27 @@ it("Jay 12-01 — 워크플로 보기는 가운데 창(머리줄 ✕·뒤 누르
   await click("View workflow");
   await act(async () => container.querySelector(".comfy-run-backdrop")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
   expect(container.querySelector(".comfy-run-window")).toBeFalsy();
+});
+
+it("크게 보기 위 정보 창에서 연 실행 기록 창은 정보 창보다 뒤에 그려 덮개가 정보 창을 덮는다(같은 z 234 — 묶음 리뷰 3 A1)", async () => {
+  const preview = document.createElement("div"); preview.className = "media-preview"; document.body.append(preview);
+  try {
+    show(gen(), { onOpenComfyCanvas: vi.fn() });
+    await click("View workflow");
+    const info = container.querySelector(".info-popup.over-preview")!, backdrop = container.querySelector(".comfy-run-backdrop")!;
+    expect(info).toBeTruthy();
+    expect(info.compareDocumentPosition(backdrop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } finally { preview.remove(); }
+});
+
+it("실행 기록 창 안쪽 마지막 자리에서 Tab = 머리줄 ✕ — 안쪽 화면은 초점 영역을 따로 올리지 않는다(묶음 리뷰 3 A2)", async () => {
+  show(gen(), { onOpenComfyCanvas: vi.fn() });
+  await click("View workflow");
+  const last = [...container.querySelectorAll<HTMLButtonElement>(".comfy-run-body button")].at(-1)!;
+  expect(last.textContent).toBe("보기 닫기");
+  act(() => last.focus());
+  act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
+  expect(document.activeElement).toBe(container.querySelector(".comfy-run-head .comfy-run-close"));
 });
 
 it("only the explicit Comfy canvas action opens a card, hidden without a canvas callback", async () => {

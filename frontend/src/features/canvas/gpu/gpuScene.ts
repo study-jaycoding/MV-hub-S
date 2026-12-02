@@ -345,12 +345,13 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     }
     if (sel && card.kind === "generation") {
       const logo = input.build.logo;
-      requests.push({ id: "label:" + card.id, key: appearanceKey(["new-icon", pc, logo]), w: 38, h: 26, sources: [logo],
+      // DOM .scene-node-icon-label 과 같은 수치 — 좌우 6px·로고 22px·여백 −3/−2 = 알약 30×26, 로고 (4,2)(Jay 12-01, 묶음 리뷰 3 A3)
+      requests.push({ id: "label:" + card.id, key: appearanceKey(["new-icon", pc, logo]), w: 30, h: 26, sources: [logo],
         draw: (g, image) => {
-          g.fillStyle = mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]); g.beginPath(); g.roundRect(0, 0, 38, 26, 8); g.fill();
-          const source = image(logo); if (source) g.drawImage(source, 11, 5, 16, 16);
+          g.fillStyle = mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]); g.beginPath(); g.roundRect(0, 0, 30, 26, 8); g.fill();
+          const source = image(logo); if (source) g.drawImage(source, 4, 2, 22, 22);
         } });
-      quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 38, h: 26, owner });
+      quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 30, h: 26, owner });
     }
     if (card.kind === "generation") {
       const n = input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)

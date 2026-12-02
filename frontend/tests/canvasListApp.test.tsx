@@ -163,6 +163,18 @@ it("폴더 카드로 들어갔다가 뒤로가기 = 폴더 카드(모든 캔버�
   expect(title()).toBe("Folder");
   backToCanvas(); await settle(); list(); await settle(); expect(title()).toBe("Canvas"); // ⊞ 로 새로 열면 모든 캔버스부터
 });
+it("폴더 안에서 트리로 캔버스를 고른 뒤 뒤로가기 = 다시 그 폴더 화면 — 고른 캔버스 화면이 남지 않는다(묶음 리뷰 3 B1)", async () => {
+  rows = [{ ...makeScene("A"), tabFolder: { id: "f", name: "Folder" } }, { ...makeScene("B"), tabFolder: { id: "f", name: "Folder" } }, makeScene("C")];
+  await mount(); list(); await settle();
+  click(view.container.querySelector(".canvas-list-folder-open")!); await settle();
+  const folderEntry = window.history.state; expect(folderEntry.chv.cv.folder).toBe("f");
+  const treeRow = [...view.container.querySelectorAll<HTMLElement>(".canvas-tree-row")].find(el => el.querySelector(".canvas-tree-label")?.textContent === "C")!;
+  click(treeRow.querySelector(".canvas-tree-name")!); await settle();
+  expect(view.container.querySelector(".canvas-tree-head h2")?.textContent).toBe("C"); expect(window.history.state).not.toBe(folderEntry); // 폴더를 닫으며 한 칸 쌓음
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: folderEntry })); }); await settle(); // 뒤로가기
+  expect(view.container.querySelector(".canvas-tree-head")).toBeNull();
+  expect(view.container.querySelector(".canvas-list-header h2")?.textContent).toBe("Folder");
+});
 it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보다 앞에 있다", async () => {
   await mount();
   expect(view.container.querySelector('.lib-toolbar [aria-label="캔버스 보기"]')).toBeNull();

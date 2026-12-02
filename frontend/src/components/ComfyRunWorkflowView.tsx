@@ -64,7 +64,7 @@ export function ComfyRunWorkflowView({ generation, action, onClose, onOpenCanvas
       <div className="comfy-run-body">
         {publicMark?.rerun_blocked && <p role="status" className="comfy-run-note">{COMFY_PUBLIC_INPUT_MESSAGE}</p>}
         {workflow ? <ComfyInsideView sceneName="실행 기록" workflowName={name}
-          content={workflow} metadata={metadata} readOnly flushRef={flushRef}
+          content={workflow} metadata={metadata} readOnly focusRegion={false} flushRef={flushRef}
           onEdit={noop} onRole={noop} onUndo={noop} onRedo={noop} onExit={onClose} />
           : <div className="comfy-run-empty"><p role="status">{message}</p><button onClick={onClose}>닫기</button></div>}
       </div>
