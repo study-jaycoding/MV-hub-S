@@ -919,8 +919,9 @@ export function SceneBoard({
   const insideSeq = useRef(0);
   const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[]; status?: ComfyMetadataStatus } | null>(null);
   useEffect(() => {
-    if (comfyInside && !insideCard) setComfyInside(null);
-  }, [comfyInside, insideCard]);
+    // 씬을 바꾸는 틈(카드가 아직 떠난 씬의 것)에는 지우지 않는다 — [Open in canvas] 의 요청이 새 씬 카드가 들어오기 전에 지워졌다(Jay 12-02)
+    if (comfyInside && !insideCard && cardsSceneId === scene.id) setComfyInside(null);
+  }, [comfyInside, insideCard, cardsSceneId, scene.id]);
   useEffect(() => {
     const request = insideRequest;
     setInsideLayoutNotice("");

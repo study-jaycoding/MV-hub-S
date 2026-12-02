@@ -3497,6 +3497,7 @@ export default function App() {
           if (!opened) throw new Error("Comfy 카드를 가져오지 못했습니다 — 캔버스 저장 상태를 확인하세요");
           // 캔버스로 가자마자 그 Comfy 카드 안(워크플로 보기)으로(Jay 12-01) — 워크플로가 없으면(못 읽은 공개본) 밖에 둔다
           if (workflow && snapshot.cards[0]) requestComfyInside(opened.id, snapshot.cards[0].id);
+          setCanvasListOpen(false); // 목록 화면이 열려 있었으면 판으로(탭 고르기와 같게 — 안 닫으면 목록이 그대로 보였다)
           setInfo(null);
           setSceneBinding(null);
           setSceneSelGens([]);

@@ -192,6 +192,19 @@ it("Jay 12-01 — 생성 정보 [캔버스에서 열기] 로 만든 씬은 처�
   expect(takeComfyInside("other-scene")).toBe("c");
 });
 
+it("Jay 12-02 — 판이 다른 씬으로 떠 있다가 [Open in canvas] 의 새 씬으로 바뀌어도 그 카드 안으로 들어간다(씬 전환 틈에 요청을 지우지 않음)", async () => {
+  fixture.data = genData();
+  const board = (scene: Partial<Scene>) => act(async () => { root.render(<SceneBoard scene={{ name: "S", created_at: 0, edges: [], ...scene } as Scene} onChange={noop} />); });
+  await board({ id: "a", cards: [] });
+  requestComfyInside("m", "c");
+  await board({ id: "m", cards: [comfy()] });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  // 요청한 카드가 새 씬에 없으면(지워짐 등) 들어가지 않고 판에 남는다
+  requestComfyInside("n", "gone");
+  await board({ id: "n", cards: [comfy()] });
+  expect(host.querySelector(".comfy-inside")).toBeNull();
+});
+
 it("결과 배지 줌 크기(Jay 12-01) — 결과가 하나라도 있는 카드가 있으면('1' 배지 포함) 배율 줄을 쓰고, 결과가 없는 판은 카메라를 듣지 않는다", async () => {
   const badgeStyle = () => document.head.querySelector("style[data-scene-badge-scale]");
   await open(comfy());
