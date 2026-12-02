@@ -464,11 +464,8 @@ interface Props {
   // '레퍼런스 찾기' 단추(Jay 2026-09-29) — 이 씬의 참조를 저장된 판정과 무관하게 render 폴더까지 다시 찾는다.
   //  signal = '대기 중단'(기다리기만 멈춘다). 끝나면 부르는 쪽이 결과를 알린다.
   onFindRefs?: (sceneId: string, signal: AbortSignal) => Promise<void>;
-  // 씬 패널을 연 씬 id — 탭 휠 클릭으로 정해진다(평소엔 숨김). 닫기는 onCloseIoPanel.
-  ioPanelScene?: string | null;
   ioRequest?: { sceneId: string; action: SceneIoAction } | null; // 탭 설명 창에서 누른 단추 — 그 씬이 열리면 한 번 실행한다
   onIoRequestDone?: () => void;
-  onCloseIoPanel?: () => void;
   // 씬의 생성 카드 1개만 선택되면 그 카드(id+연결된 레퍼런스)를 하단 프롬프트에 바인딩하도록 App 에 알림.
   //  sceneId = 그 카드가 속한 씬(이 보드가 지금 **그리고 있는** 씬 — 씬을 바꾸는 틈에는 prop 의 씬과 다르다). 받는 쪽이 활성 씬과 견준다.
   onBindingChange?: (binding: { sceneId: string; cardId: string; refs: SceneRef[] } | null) => void;
@@ -619,10 +616,8 @@ export function SceneBoard({
   onOpenSceneKeeps,
   onLocalRefsAdded,
   onFindRefs,
-  ioPanelScene,
   ioRequest,
   onIoRequestDone,
-  onCloseIoPanel,
   onBindingChange,
   onCameraChange,
   resolveSelection,
@@ -988,18 +983,18 @@ export function SceneBoard({
   // 다빈치가 고른 결과로 창의 격자를 한 번 옮긴다(격자의 이동 장치). focus = 그 카드가 방향키·Shift 범위 선택의 기준이 된다.
   const [variantScroll, setVariantScroll] = useState<{ generationId: string; nonce: number; focus: true } | null>(null);
   const sceneFileRef = useRef<HTMLInputElement>(null); // 씬 불러오기 파일 인풋(숨김)
-  // 씬 패널(Import·Export·레퍼런스 찾기) — 탭을 휠 클릭하면 그 탭 밑에 뜬다(Jay 2026-11-02, 전엔 탭 줄 호버). 숨김은 CSS(opacity)로 —
+  // 씬 패널(Import·Export·레퍼런스 찾기) — 평소 숨김, '레퍼런스 찾기'가 도는 동안만 그 탭 밑에 진행을 보인다. 단추는 탭 설명 창·우클릭 메뉴가 부른다
+  //  (휠 클릭으로 열던 길은 12-02 Jay 가 휠 클릭을 '별도 창'으로 바꾸며 지웠다). 숨김은 CSS(opacity)로 —
   // 언마운트하면 'Import' 파일 선택창이 열린 사이 hidden input 이 사라져 선택이 무시된다.
-  const ioPanelOpen = ioPanelScene === scene.id;
   const ioPanelRef = useRef<HTMLDivElement>(null);
   const [ioPanelLeft, setIoPanelLeft] = useState<number | null>(null);
   // '레퍼런스 찾기' 도는 중 — 이 씬에서 누른 것만 표시한다(씬을 바꾸면 그 씬은 평소 단추). 도는 동안 패널을 숨기지 않는다.
   const [findRun, setFindRun] = useState<{ sceneId: string; count: number; ctrl: AbortController } | null>(null);
   const finding = findRun?.sceneId === scene.id ? findRun : null;
-  const ioPanelVisible = ioPanelOpen || !!finding;
-  // 탭 자리는 그린 뒤에 잰다 — 다른 탭을 휠 클릭하면 그 탭이 켜지며 커져서 누른 순간의 자리와 달라진다. 열린 동안 보드가 좁아지면 다시 잰다.
+  const ioPanelVisible = !!finding;
+  // 탭 자리는 그린 뒤에 잰다 — 다른 탭에서 누르면 그 탭이 켜지며 커져서 누른 순간의 자리와 달라진다. 열린 동안 보드가 좁아지면 다시 잰다.
   useLayoutEffect(() => {
-    if (!ioPanelVisible) return; // 탭 설명 창에서 누른 '레퍼런스 찾기'도 패널이 탭 밑에 뜬다
+    if (!ioPanelVisible) return; // 탭 설명 창에서 누른 '레퍼런스 찾기'가 도는 동안 패널이 탭 밑에 뜬다
     const place = () => {
       const board = scrollRef.current?.getBoundingClientRect();
       const tabs = [...document.querySelectorAll<HTMLElement>("[data-scene-tab]")];
@@ -1013,19 +1008,6 @@ export function SceneBoard({
     observer.observe(scrollRef.current);
     return () => observer.disconnect();
   }, [ioPanelVisible, scene.id, finding?.count]);
-  useEscapeClose(() => onCloseIoPanel?.(), ioPanelOpen, true, true);
-  // 공용 바깥 누름 훅은 어느 단추인지 넘기지 않는다 — 탭 위 휠 누름에 닫으면 뒤이은 휠 클릭(App)이 같은 탭을 다시 연다.
-  useEffect(() => {
-    if (!ioPanelOpen) return;
-    const onDown = (event: PointerEvent) => {
-      const target = event.target as Element;
-      if (ioPanelRef.current?.contains(target)) return;
-      if (event.button === 1 && target.closest?.("[data-scene-tab]")) return;
-      onCloseIoPanel?.();
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [ioPanelOpen, onCloseIoPanel]);
   // 팝업이 '모달 레이어'인지·그 선택을 전역 keydown 에서 읽기 위한 ref(빈-deps 핸들러용).
   const cardMenuRef = useRef(cardMenu);
   cardMenuRef.current = cardMenu;
@@ -4969,7 +4951,7 @@ export function SceneBoard({
         <SceneTraceChips liveView={liveView} wireTrace={wireTrace} cardById={cardById} cardRect={cardRect} navigateTo={navigateTo} />
       )}
 
-      {/* 씬 패널 — 탭 휠 클릭으로 그 탭 밑에 뜬다. Import(새 탭)·Export(파일로)·레퍼런스 찾기. 미디어 없이 참조만 저장(ComfyUI식 가벼운 텍스트). */}
+      {/* 씬 패널 — 평소 숨김, 레퍼런스 찾기가 도는 동안 그 탭 밑에 뜬다. Import(새 탭)·Export(파일로)·레퍼런스 찾기. 미디어 없이 참조만 저장(ComfyUI식 가벼운 텍스트). */}
       {(onSaveScene || onLoadSceneFile || onFindRefs || onKeepScene || onOpenSceneKeeps) && (
         <div
           ref={ioPanelRef}
