@@ -111,6 +111,29 @@ it("지금 페이지 삭제가 확정된 뒤 부모로 이동하고 부모의 �
   expect(listPersistedScenes(null).some(scene => scene.id === "page")).toBe(false);
   expect(listPersistedScenes(null).find(scene => scene.id === "root")!.cards).toEqual([]);
 });
+it("Jay 12-02 — [Open in canvas] 로 연 탭을 닫으면 맨 앞이 아니라 열 때 보던 캔버스로, 그 캔버스가 없어졌거나 돌아가기를 안 켠 가져오기는 맨 앞", async () => {
+  await coordinate("other");
+  const open = async (returnOnClose: boolean) => {
+    let opened: Scene | null = null;
+    await act(async () => { opened = coordination.importSceneSnapshot({ name: "test", cards: [], edges: [] }, undefined, returnOnClose); });
+    // 이 시험 틀에선 가져오기 뒤 훅이 다시 그려지지 않는다(앱에선 새 탭이 뜬다 — 원인 미확인) → 새로 띄워 이어 본다. 돌아갈 곳 기억은 창(모듈) 단위라 남는다
+    act(() => root.unmount()); root = createRoot(host);
+    await act(async () => root.render(<Coordination />));
+    expect(coordination.activeSceneId).toBe(opened!.id);
+    return opened!.id;
+  };
+  let opened = await open(true);
+  await act(async () => coordination.removeSceneById(opened));
+  expect(coordination.activeSceneId).toBe("other");
+  opened = await open(false); // 파일 가져오기 등 — 지금처럼 맨 앞
+  await act(async () => coordination.removeSceneById(opened));
+  expect(coordination.activeSceneId).toBe("root");
+  await act(async () => { coordination.selectScene("other"); });
+  opened = await open(true);
+  await act(async () => coordination.removeSceneById("other")); // 보던 캔버스가 먼저 지워짐
+  await act(async () => coordination.removeSceneById(opened));
+  expect(coordination.activeSceneId).toBe("root");
+});
 it("고리의 두 캔버스는 하위가 있다고 서로 삭제를 막지 않는다", async () => {
   await writeScenesStore({ "local::_none": [{ ...base, pageOf: { parentId: "page" } }, child] });
   setActiveSceneId(null, "root");

@@ -129,6 +129,9 @@ export function useRelinkOnWorkspaceChange(workspaceKey: string, relink: () => v
   }, [workspaceKey]);
 }
 
+// [Open in canvas] 로 연 탭 → 열 때 보던 캔버스. 그 탭을 닫으면 맨 앞 대신 거기로 돌아간다(Jay 12-02). 이 창 메모리만(새로 고침하면 잊음).
+const closeReturnTo = new Map<string, string>();
+
 // followStore — 캔버스가 다른 창에 떠 있다(lib/popupWindows.useCanvasFloating). 이 창은 그동안 캔버스를 그리지도 고치지도 않으므로
 //  활성 씬도 저장본을 따른다: 지킬 편집이 없고, 지키면 떠 있는 창이 고칠 때마다 '다른 탭에서 변경' 알림이 뜨고 돌아왔을 때 낡은 씬을 그려
 //  다음 편집이 그 창의 작업을 덮는다(2026-10-30, docs/status/캔버스_떠있는창_2026-10-30.md).
@@ -438,11 +441,12 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     return s?.id ?? null;
   };
   // 파일에서 불러온 스냅샷을 새 씬 탭으로 만들고 그 탭으로 전환(현재 캔버스는 보존).
-  const importSceneSnapshot = (snap: SceneSnapshot, scope = getAccountNamespace()): Scene | null => {
+  const importSceneSnapshot = (snap: SceneSnapshot, scope = getAccountNamespace(), returnOnClose = false): Scene | null => {
+    const from = activeSceneIdRef.current;
     const s = importCanvasSnapshot(scope, snap);
     if (!s || scope !== getAccountNamespace()) return null;
     refreshScenes();
-    selectScene(s.id);
+    if (selectScene(s.id) && returnOnClose && from) closeReturnTo.set(s.id, from);
     // 남이 준 씬 파일에 '그 사람 PC 안 사본'을 가리키는 그림이 있으면, 내 프로젝트 폴더의
     // 같은 파일로 조용히 이어 준다(2026-09-28). 못 찾으면 지금처럼 빈칸이다. 이 씬의 참조는 저장된
     // 판정과 무관하게 한 번 묻는다 — 우연히 같은 토큰의 옛 판정으로 건너뛰지 않게(2026-09-29).
@@ -492,12 +496,16 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
       return;
     }
     clearSceneHistory(id); // 삭제된 씬의 undo 히스토리(모듈 store)도 정리 — 메모리 누적 방지
+    const back = closeReturnTo.get(id);
+    closeReturnTo.delete(id);
     refreshScenes();
     // 활성 씬을 지우면 남은 씬으로 이동 — null(계보 뷰)로 떨어뜨리면 '히스토리' 고정 탭이
     // 없어진 지금은 아무 탭도 안 켜진 낯선 화면에 갇힌 느낌을 준다. 씬이 하나도 없을 때만 null.
     if (activeSceneIdRef.current === id) {
       const latest = listScenes(null);
-      const next = (parent && latest.find(scene => scene.id === parent.id && ownsScene(canvasSceneTarget(scene.id)))) || topLevelScenes(latest).find(scene => ownsScene(canvasSceneTarget(scene.id)));
+      const next = (parent && latest.find(scene => scene.id === parent.id && ownsScene(canvasSceneTarget(scene.id))))
+        || (back && latest.find(scene => scene.id === back && ownsScene(canvasSceneTarget(scene.id)))) // 연 때 보던 캔버스(Jay 12-02)
+        || topLevelScenes(latest).find(scene => ownsScene(canvasSceneTarget(scene.id)));
       selectScene(next ? next.id : null);
     }
   };
