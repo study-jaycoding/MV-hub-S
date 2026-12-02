@@ -25,6 +25,7 @@ let covered: readonly string[];
 let refresh: () => void;
 let select: (id: string) => void;
 let receivePageOpen: ((id: string, sourceId: string) => boolean) | undefined;
+let topBarProps: { onOpenCanvas?: () => void } | null = null;
 const flushes: string[] = [];
 const forwarded = vi.fn();
 const ioRuns = vi.fn();
@@ -100,7 +101,7 @@ beforeEach(async () => {
   ] as const) vi.doMock(path, () => Object.fromEntries(names.map(name => [name, () => null])));
   vi.doMock("../src/components/app/AppOverlays", () => ({ AppOverlays: ({ toast }: { toast: React.ReactNode }) => <div role="status">{toast}</div> }));
   vi.doMock("../src/components/SpotlightPrompt", () => ({ SpotlightPrompt: (props: PromptProps) => { prompt = props; return null; } }));
-  vi.doMock("../src/components/TopBar", () => ({ TopBar: () => null, CanvasFloatIcon: () => <svg /> }));
+  vi.doMock("../src/components/TopBar", () => ({ TopBar: (props: { onOpenCanvas?: () => void }) => { topBarProps = props; return null; }, CanvasFloatIcon: () => <svg /> }));
   vi.doMock("../src/lib/useHubAuth", () => ({ useHubAuth: () => ({ authPending: false, authReady: true, authConfig: { auth_enabled: true },
     account: { email: authEmail }, hubAccount: null, finalizeProjects: new Set(), sharedSrv: null, logout: vi.fn(), setAccount: vi.fn() }) }));
   for (const name of ["useGenerationProgress", "useCommentBadgePoll", "useGenerationAutoRefresh", "useMcpCanvasTasks", "useCanvasComfyRuns"])
@@ -246,6 +247,25 @@ it("탭 휠 클릭은 한 박자 뒤 그 캔버스를 별도 창으로 열고(�
 it("씬별 창에서는 탭 휠 클릭으로 창을 열지 않는다", async () => {
   fixed = true; await mount(); wheelTab("A"); await nextTick(); await settle(); expect(sceneWindowOpen).not.toHaveBeenCalled();
 });
+// 머리줄 '캔버스' 휠 클릭의 통째 창은 막아 둔다(Jay 12-02) — TopBar 는 여는 함수가 없으면 휠 클릭에 아무것도 안 한다(TopBar 의 `onOpenCanvas &&`)
+it("App 은 머리줄에 통째 창을 여는 함수를 넘기지 않는다", async () => {
+  topBarProps = null; await mount(); expect(topBarProps).not.toBeNull(); expect(topBarProps!.onOpenCanvas).toBeUndefined();
+});
+const wheelOn = (selector: string, type = "auxclick") => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 1 });
+  act(() => { view.container.querySelector(selector)!.dispatchEvent(event); }); return event;
+};
+it("목록 카드 휠 클릭은 한 박자 뒤 그 캔버스를 별도 창으로 열고 목록은 그대로, 페이지 칩은 열지 않는다(Jay 12-02)", async () => {
+  pageTree(); await mount(); list(); await settle();
+  expect(wheelOn('[data-canvas-id="B"] .canvas-list-open', "mousedown").defaultPrevented).toBe(true); // 자동 스크롤 막기
+  wheelOn('[data-canvas-id="B"] .canvas-list-open'); expect(sceneWindowOpen).not.toHaveBeenCalled(); // 같은 처리 안에서는 열지 않는다
+  await nextTick(); await settle();
+  expect(sceneWindowOpen).toHaveBeenCalledTimes(1); expect(sceneWindowOpen.mock.calls[0][0]).toMatchObject({ sceneId: "B" });
+  expect(view.container.querySelector(".canvas-list")).not.toBeNull(); expect(boardId()).toBeUndefined();
+  wheelOn('[data-canvas-id="A"] .canvas-list-pages-btn'); await nextTick(); await settle(); expect(sceneWindowOpen).toHaveBeenCalledTimes(1);
+  sceneWindowOpen.mockResolvedValueOnce({ ok: false, reason: "blocked" });
+  wheelOn('[data-canvas-id="A"] .canvas-list-open'); await nextTick(); await settle(); expect(document.body.textContent).toContain("창을 열지 못했습니다");
+});
 
 function pageTree() {
   rows = [
@@ -272,6 +292,19 @@ it("App 수신 검사는 Comfy 실행·창 소유권·요청 도착 전 삭제�
   expect(forwarded).toHaveBeenCalledOnce(); expect(screen.sceneId).toBe("A");
   away.clear(); rows = rows.filter(row => row.id !== "C");
   act(() => { result = receivePageOpen!("C", "A"); }); expect(result).toBe(false);
+});
+it("씬 창이 보낸 페이지 열기를 라이브러리에서 받으면 캔버스 탭으로 넘어가 그 페이지를 보이고, 뒤로가기는 라이브러리로(Jay 12-02)", async () => {
+  localStorage.setItem("ch.lib.filtersV2", JSON.stringify({ tab: "my", __v: "2" }));
+  pageTree(); await mount(); expect(boardId()).toBeUndefined(); const atLibrary = window.history.state;
+  let result: boolean | undefined;
+  act(() => { result = receivePageOpen!("C", "A"); }); await settle();
+  expect(result).toBe(true); expect(boardId()).toBe("C");
+  const atC = window.history.state; expect(atC).not.toBe(atLibrary);
+  expect(atC.chv).toMatchObject({ tab: "compose", cv: { list: false, scene: "C" } }); // 탭 넘김 한 칸 = 그 페이지 보기
+  act(() => { result = receivePageOpen!("D", "C"); }); await settle(); // 형제 페이지 — 이미 캔버스 탭이면 페이지만 한 칸
+  expect(result).toBe(true); expect(boardId()).toBe("D"); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "D" });
+  popState(atC); await settle(); expect(boardId()).toBe("C");
+  popState(atLibrary); await settle(); expect(boardId()).toBeUndefined();
 });
 it("빠른 목록 왕복은 이전 화면 명령의 viewKey를 폐기하고 탭 선택도 판으로 돌아온다", async () => {
   await mount(); const before = screen.viewKey;

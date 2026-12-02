@@ -28,7 +28,7 @@ interface Props {
   onRename: (id: string, name: string) => boolean;
   onDelete: (id: string) => void;
   onAssignWorkspace: (id: string, workspace: SceneWorkspace | null) => void;
-  onDetach: (id: string, x: number, y: number) => Promise<{ ok: boolean }>;
+  onDetach: (id: string, x: number, y: number) => Promise<{ ok: boolean; reason?: string }>;
   onAction: (id: string, action: "keep" | "export") => void;
   allowKeep: boolean;
   // 탭 폴더 연산(탭 줄과 같은 것) — 카드를 폴더 상자에 끌어 넣기. 없으면(고정 캔버스 창) 새 폴더·끌어 넣기를 안 보인다
@@ -455,13 +455,27 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const label = sceneWorkspaceLabel(scene, options ?? []) || workspace?.name || workspace?.id;
     const placedPages = pages.filter(page => !loose.has(page.id));
     const draggable = !editingHere && canFolder && !pageParentId(scene);
+    // 카드 휠 클릭 = 그 캔버스를 별도 창으로(Jay 12-02 — 탭 휠 클릭·메뉴 'Open in new window' 와 같은 관문, 창 자리 = 카드 밑). 떠 있는 캔버스면 관문이
+    //  그 창을 앞으로. 크롬은 휠 클릭 처리 안의 창 열기를 같은 창의 새 탭으로 열어 한 박자 미룬다. 페이지(부모 잃어 카드로 보이는 것)·이름 편집 중은 빼고,
+    //  페이지 칩은 이 단추 밖이라 휠 클릭이 닿지 않는다
+    const wheelOpens = !editingHere && !pageParentId(scene) && (away || canEdit(scene.id));
+    const openByWheel = (event: React.MouseEvent<HTMLElement>) => {
+      if (event.button !== 1 || editing) return;
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect(), x = window.screenX + rect.left, y = window.screenY + rect.bottom;
+      window.setTimeout(() => void onDetach(scene.id, x, y).then(result => {
+        if (!result.ok && result.reason !== "busy" && result.reason !== "elsewhere") setError(t("창을 열지 못했습니다")); // busy = App 이 안내 · elsewhere = 떠 있는 창을 앞으로
+      }, () => setError(t("창을 열지 못했습니다"))), 0);
+    };
     return <article key={scene.id} className={`canvas-list-card${current ? " canvas-list-current" : ""}${pages.length ? " has-pages" : ""}`} data-canvas-id={scene.id}
       onContextMenu={event => { event.preventDefault(); openMenu(scene, event.clientX, event.clientY); }}>
       <CardBody type={editingHere ? undefined : "button"} className="canvas-list-open" aria-label={scene.name} aria-current={current ? "page" : undefined}
         title={away ? t("다른 창에 열려 있습니다 — 누르면 그 창으로") : scene.name}
         draggable={draggable || undefined} onDragEnd={draggable ? () => setDropTarget(null) : undefined}
         onDragStart={draggable ? (event: React.DragEvent) => { event.dataTransfer.setData(CANVAS_DRAG, scene.id); event.dataTransfer.effectAllowed = "move"; } : undefined}
-        onClick={() => { if (!editing) onOpen(scene.id); }} onKeyDown={event => {
+        onClick={() => { if (!editing) onOpen(scene.id); }}
+        onMouseDown={wheelOpens ? (event: React.MouseEvent) => { if (event.button === 1) event.preventDefault(); } : undefined} // 휠 누름의 자동 스크롤 막기
+        onAuxClick={wheelOpens ? openByWheel : undefined} onKeyDown={event => {
           if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
             event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom);
           }
