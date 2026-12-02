@@ -195,7 +195,11 @@ it("페이지는 카드 밑 단추로 떠 있는 판을 열어 페이지·떨어
     page("P1", "A", { cards: [{ id: "t1", kind: "text", x: 0, y: 0 }, { id: "t2", kind: "text", x: 0, y: 0 }] }), page("P2", "A"), scene("B")];
   draw();
   const toggle = host.querySelector<HTMLButtonElement>('[data-canvas-id="A"] .canvas-list-pages-btn')!;
-  expect(toggle.textContent).toBe("페이지 1 · 떨어진 1 ▾"); expect(host.querySelector('[data-canvas-id="B"] .canvas-list-pages-btn')).toBeNull();
+  expect(toggle.textContent).toBe("페이지 1 1 ▾"); expect(host.querySelector('[data-canvas-id="B"] .canvas-list-pages-btn')).toBeNull();
+  // 수는 배지(떨어진 수 주황) · 카드 아래 줄에도 페이지 수와 떨어진 +N — 페이지 없는 카드는 노드·생성만(Jay 12-02 A안 + 아이콘·숫자 줄)
+  expect([...toggle.querySelectorAll(".canvas-list-count-badge")].map(el => `${el.className}:${el.textContent}`)).toEqual(["canvas-list-count-badge:1", "canvas-list-count-badge loose:1"]);
+  expect(host.querySelector('[data-canvas-id="A"] .canvas-list-stat.pages')?.textContent).toBe("페이지1+1");
+  expect(host.querySelector('[data-canvas-id="B"] .canvas-list-stat.pages')).toBeNull();
   expect(host.querySelector("details")).toBeNull(); // 펼쳐서 격자를 밀던 방식은 없다
   click(toggle); expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual(["페이지노드", "떨어진 페이지"]);

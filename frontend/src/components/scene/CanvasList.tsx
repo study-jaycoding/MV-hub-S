@@ -442,11 +442,14 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         </span>
         <span className="canvas-list-workspace">{label || t("지정 없음")}</span>
         <span className="canvas-list-folder">{normalizeTabFolder(scene.tabFolder)?.name}</span>
-        {/* 카드 정보(시안 ③) — 노드 = 카드 전체 수 · 생성 = New + Comfy 카드 수. 목록 보기에선 노드·생성·페이지가 각 열 */}
+        {/* 카드 정보(시안 ③) — 노드 = 카드 전체 수 · 생성 = New + Comfy 카드 수 · 페이지 = 판에 있는 수(+떨어진 수 주황). 격자는 아이콘 + 숫자만(이름은
+            마우스를 올리면, Jay 12-02 A안 + 아이콘·숫자 줄). 목록 보기에선 노드·생성이 각 열, 페이지 열은 단추가 맡는다 */}
         <span className="canvas-list-stats">
-          <span className="canvas-list-stat"><NodeCountIcon /><span className="canvas-list-stat-label">{t("노드")}</span><b>{scene.cards.length}</b></span>
+          <span className="canvas-list-stat" title={t("노드")}><NodeCountIcon /><span className="canvas-list-stat-label">{t("노드")}</span><b>{scene.cards.length}</b></span>
           <span className="canvas-list-stat" title={t("생성 = New {a} + Comfy {b}").replace("{a}", String(news)).replace("{b}", String(comfy))}>
             <GenCountIcon /><span className="canvas-list-stat-label">{pick("생성", "Generations")}</span><b>{news + comfy}</b></span>
+          {!!pages.length && <span className="canvas-list-stat pages" title={t("페이지")}><CanvasToolIcon kind="page" /><span className="canvas-list-stat-label">{t("페이지")}</span><b>{placedPages.length}</b>
+            {!!loose.size && <span className="canvas-list-stat-loose" title={t("떨어진 페이지")}>+<b>{loose.size}</b></span>}</span>}
           <span className="canvas-list-stat-pages" aria-hidden="true" />
         </span>
       </CardBody>
@@ -461,9 +464,9 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       {/* 페이지 목록(시안 ④ B) — 단추를 누르면 떠 있는 판. 격자 보기에선 미리보기 오른쪽 아래(겹친 종이 위, 시안 v2) */}
       {!!pages.length && <button type="button" className="canvas-list-pages-btn" aria-haspopup="menu" aria-expanded={pagesMenu?.id === scene.id}
         onClick={event => openPagesMenu(scene, event.currentTarget)}>
-        <CanvasToolIcon kind="page" /><span>{(loose.size
-          ? t("페이지 {n} · 떨어진 {m}").replace("{n}", String(pages.length - loose.size)).replace("{m}", String(loose.size))
-          : t("페이지 {n}").replace("{n}", String(pages.length)))} ▾</span></button>}
+        {/* 숫자는 둥근 배지(캔버스 안 페이지 단추와 같게, Jay 12-02) · 떨어진 수는 주황 배지 */}
+        <CanvasToolIcon kind="page" /><span>{t("페이지")} <span className="canvas-list-count-badge">{placedPages.length}</span>
+          {!!loose.size && <> <span className="canvas-list-count-badge loose" title={t("떨어진 페이지")}>{loose.size}</span></>} ▾</span></button>}
       <button type="button" className="canvas-list-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu"
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}><Dots /></button>
     </article>;

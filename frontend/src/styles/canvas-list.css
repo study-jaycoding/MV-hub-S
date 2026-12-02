@@ -43,6 +43,17 @@
 .canvas-list-stat svg { flex: none; width: 13px; height: 13px; }
 .canvas-list-stat b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .canvas-list-stat-pages { display: none; }
+/* 격자 카드 수는 아이콘 + 숫자만 — 이름은 마우스를 올리면(title) · 떨어진 페이지는 주황 +N (Jay 12-02 A안 + 아이콘·숫자 줄) */
+.canvas-list-grid .canvas-list-stat-label { display: none; }
+.canvas-list-stat-loose { margin-left: 2px; }
+.canvas-list-stat-loose, .canvas-list-stat .canvas-list-stat-loose b { color: #f3a93c; }
+.canvas-list-list .canvas-list-stat.pages { display: none; } /* 목록 보기의 페이지 열은 단추가 맡는다 */
+/* 페이지 단추의 수 = 둥근 배지(캔버스 안 페이지 단추와 같게) · 떨어진 수는 주황 */
+.canvas-list-count-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.18); color: var(--accent); font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; vertical-align: 1px;
+}
+.canvas-list-count-badge.loose { background: rgba(243, 169, 60, 0.2); color: #f3a93c; }
 .canvas-list-fav, .canvas-list-star { display: inline-grid; place-items: center; color: #f5c542; }
 .canvas-list-fav { position: absolute; left: 8px; bottom: 8px; }
 .canvas-list-fav svg, .canvas-list-star svg { width: 14px; height: 14px; }
