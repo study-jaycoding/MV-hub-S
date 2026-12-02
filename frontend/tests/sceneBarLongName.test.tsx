@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FolderTabs } from "../src/components/common/FolderTabs";
 import { SceneBar } from "../src/components/scene/SceneBar";
 import type { Scene } from "../src/lib/scenes";
 import type { WorkspaceContext } from "../src/types";
@@ -96,5 +97,14 @@ describe("씬 탭 — 긴 이름은 12자에서 자르고 끝을 흐린다", () 
     expect(host.querySelector(".scene-bar")!.classList.contains("scene-tabstrip")).toBe(true);
     const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.scene-tabstrip \.scene-tab-name:is\(\[data-cut\], \[data-overflow="true"\]\)[^{]*\{[^}]*mask-image/);
+  });
+
+  it("어셋·라이브러리 폴더 탭도 같은 탭 줄 모양(scene-tabstrip) — 넘치는 이름만 data-overflow=true (Jay 12-02)", () => {
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) { return this.textContent === "BG" ? 20 : 300; });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(100);
+    const tabs = [{ id: 1, view: { project: "MUD", dir: "MUD/BG" } }, { id: 2, view: { project: "MUD", dir: "MUD/storyboard_v2_final_검수본_1202" } }];
+    act(() => root.render(<FolderTabs tabs={tabs} active={1} onSelect={() => true} onClose={vi.fn()} onReorder={vi.fn()} />));
+    expect(host.querySelector('[role="tablist"]')!.classList.contains("scene-tabstrip")).toBe(true);
+    expect([...host.querySelectorAll<HTMLElement>(".scene-tab-name")].map((name) => name.dataset.overflow)).toEqual(["false", "true"]);
   });
 });

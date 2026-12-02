@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceMark } from "../common/WorkspaceMark";
 import { useT } from "../../lib/i18n";
 import { useDragKeyHold, useKeyOwner } from "../../lib/keyGate";
@@ -75,7 +75,24 @@ export function FolderTabs({ tabs, active, project = "", label = "에셋 폴더 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drag?.active]);
   useEffect(() => () => window.clearTimeout(suppressTimer.current), []);
-  return <div className="scene-bar assets-folder-tabs" role="tablist" aria-label={t(label)}>
+  // 캔버스 탭 줄과 같은 크롬 탭 모양(scene-tabstrip, Jay 12-02) — 넘치는 이름만 끝을 흐린다('…' 대신). 탭이 좁아지면 다시 잰다(SceneBar 와 같은 방식).
+  const barRef = useRef<HTMLDivElement>(null);
+  const nameKey = [active, ...tabs.map((tab) => `${tab.id}:${tab.view.name ?? ""}:${tab.view.dir}`)].join("\n");
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const names = bar.querySelectorAll<HTMLElement>(".scene-tab-name");
+    const mark = () => names.forEach((name) => {
+      const overflow = String(name.scrollWidth > name.clientWidth);
+      if (name.dataset.overflow !== overflow) name.dataset.overflow = overflow;
+    });
+    mark();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(mark);
+    names.forEach((name) => observer.observe(name));
+    return () => observer.disconnect();
+  }, [nameKey]);
+  return <div ref={barRef} className="scene-bar assets-folder-tabs scene-tabstrip" role="tablist" aria-label={t(label)}>
     {tabs.map((tab, index) => {
       const tabProject = tab.view.project ?? project;
       const name = tab.view.name || tab.view.dir.split("/").pop() || tabProject || t("전체");

@@ -2235,9 +2235,10 @@
 /* 캔버스 탭 줄 = 크롬 탭 모양(Jay 2026-12-02 시안 B '만들어', docs/status/캔버스_씬탭줄_크롬식B_2026-12-02.md).
    켜진 라임 탭이 줄 바닥선을 덮고 아래 양 모서리가 바깥으로 휜다 · 꺼진 탭은 글자만(테두리·흐림 없음 — 9-15 '한 치수 작게'는 위 규칙 그대로) + 짧은 세로선
    (켜진·올린 칸 옆에선 사라짐) · 묶음 = 줄 바닥에 붙은 옅은 상자(보는 탭이면 라임 빛) · 이름은 '…' 대신 끝을 흐린다 · 넘치면 줄을 바꾸지 않고 탭이 좁아진다.
-   Assets 폴더 탭(FolderTabs)도 .scene-bar 틀이라 캔버스 탭 줄 뿌리의 .scene-tabstrip 에만 건다. */
+   .scene-bar 틀을 쓰는 줄 중 캔버스 탭 줄(SceneBar)과 어셋·라이브러리 폴더 탭(FolderTabs, Jay 12-02)이 뿌리에 .scene-tabstrip 을 얹는다.
+   높이는 옛 줄과 같은 39px(Jay 12-02) — 켜진 탭 35px(아래 1px 은 바닥선을 덮음) + 위 여백 4px. */
 .scene-tabstrip {
-  flex-wrap: nowrap; align-items: flex-end; gap: 2px; min-height: 42px; padding: 7px 12px 0;
+  flex-wrap: nowrap; align-items: flex-end; gap: 2px; min-height: 39px; padding: 4px 12px 0;
   overflow-x: clip; /* shortcut: 탭이 아주 많아 가장 좁게 줄여도 넘치면 오른쪽(＋ 포함)이 잘린다 — 그만큼 쓰게 되면 탭 줄 스크롤을 단다 */
 }
 .scene-tabstrip > :is(.scene-add, .scene-list-btn, .scene-tab-dropghost, .scene-restore, .scene-window-retry) { flex: none; margin-bottom: 4px; }
