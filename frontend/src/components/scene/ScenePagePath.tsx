@@ -107,7 +107,9 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
         </div>)}
       </> : <>
         {menuPlaced.map(page => <button role="menuitem" className={page.id === scene.id ? "on" : ""} key={page.id} onClick={() => { close(); onOpen(page.id); }}>
-          <CanvasToolIcon kind="page" /><span className="scene-page-menu-name">{page.name}</span><PageStats scenes={scenes} page={page} /></button>)}
+          <CanvasToolIcon kind="page" /><span className="scene-page-menu-name">{page.name}</span>
+          {/* 안에 하위 페이지가 생기면 노드·생성 다음에 페이지 아이콘 + 수(Jay 12-02) */}
+          <PageStats scenes={scenes} page={page} withPages={hasChildren(scenes, page.id)} /></button>)}
         {!!menuPlaced.length && <hr />}
         {canEdit && onCreate && <button role="menuitem" onClick={() => { close(); onCreate(menuFor); }}><StepIcon plus size={15} stroke={2} /><span className="scene-page-menu-name">New page</span></button>}
         <button role="menuitem" onClick={() => setDetached(menuFor)}><LinkOffIcon /><span className="scene-page-menu-name">Detached pages</span><span className="scene-page-pill">{menuLoose.length}</span></button>

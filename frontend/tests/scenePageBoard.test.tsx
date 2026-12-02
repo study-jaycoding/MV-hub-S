@@ -143,6 +143,18 @@ it("같은 층 목록의 새 페이지는 그 목록의 부모를 대상으로 �
   await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "New page")!.click());
   expect(create).toHaveBeenCalledWith("root");
 });
+it("페이지 줄은 안에 하위 페이지가 생기면 노드·생성 다음에 페이지 아이콘 + 하위 수를 보인다 — 없으면 노드·생성만(Jay 12-02)", async () => {
+  const withKid = { ...page, cards: [{ id: "e3", kind: "page" as const, pageId: "kid", x: 0, y: 0, w: 260, h: 180 }] };
+  const kid = { ...page, id: "kid", name: "Kid", pageOf: { parentId: "page" } }, kid2 = { ...kid, id: "kid2", name: "Kid 2" };
+  const other = { ...page, id: "other", name: "Other" };
+  const root2 = { ...parent, cards: [...parent.cards, { id: "e4", kind: "page" as const, pageId: "other", x: 0, y: 0, w: 260, h: 180 }] };
+  await act(async () => root.render(<ScenePagePath scenes={[root2, withKid, kid, kid2, other]} scene={root2} canEdit onOpen={() => {}} onPlace={() => {}} />));
+  await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
+  const stats = (name: string) => [...host.querySelectorAll<HTMLButtonElement>(".scene-page-menu > button")]
+    .find(button => button.querySelector(".scene-page-menu-name")?.textContent === name)!.querySelectorAll(".scene-page-stats > span");
+  expect([...stats("Scene 1")].map(el => [el.getAttribute("title"), el.querySelector("b")!.textContent])).toEqual([["Nodes", "1"], ["Generations", "0"], ["Pages", "2"]]);
+  expect([...stats("Other")].map(el => el.getAttribute("title"))).toEqual(["Nodes", "Generations"]);
+});
 it("메뉴는 영어 · 페이지 줄은 이름 + 노드·생성 수(아이콘) · 지금 페이지는 on · 앞에 라임 페이지 아이콘(Jay 12-02 페이지 메뉴 시안)", async () => {
   const shot = { ...page, id: "shot", name: "Shot 1", cards: [{ id: "g", kind: "generation" as const, x: 0, y: 0 }, { id: "c", kind: "comfy" as const, x: 0, y: 0 }, { id: "x", kind: "text" as const, x: 0, y: 0 }] };
   const withShot = { ...parent, cards: [...parent.cards, { id: "e2", kind: "page" as const, pageId: "shot", x: 0, y: 0, w: 260, h: 180 }] };
