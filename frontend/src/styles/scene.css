@@ -74,7 +74,7 @@
 .scene-unsaved:hover { background: #ff6b6b; color: #1a0a0c; }
 .scene-unsaved + .scene-restore { margin-left: 8px; }
 .scene-board {
-  background: #131416;
+  background: #17181d; /* 어셋 그래프(.agv)와 같은 바탕(Jay 12-03) */
   flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: default; user-select: none; outline: none;
 }
 /* 점 격자 — 보드 배경 대신 따로 둔 층(2026-09-29). 화면을 옮길 때는 이 층을 transform 으로 한 칸 안에서만 민다
