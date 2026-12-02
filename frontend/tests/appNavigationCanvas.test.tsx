@@ -63,6 +63,19 @@ it("사람이 고른 이동만 한 칸 쌓고 그 밖은 지금 기록을 고쳐
   expect(push).toHaveBeenCalledTimes(2); expect(replace.mock.calls.length).toBe(replaced + 1);
 });
 
+it("목록끼리도 들어간 폴더가 다르면 한 칸 쌓고(폴더 카드 → 폴더 안), 그 기록으로 돌아오면 폴더를 되살린다(Jay 12-02)", () => {
+  const push = vi.spyOn(window.history, "pushState");
+  act(() => nav.syncCanvas({ list: true, scene: "A" }, false));
+  act(() => nav.syncCanvas({ list: true, scene: "A", folder: "f" }, true)); // 폴더 카드로 들어감 = 한 칸
+  expect(push).toHaveBeenCalledTimes(1); expect(window.history.state.chv.cv).toEqual({ list: true, scene: "A", folder: "f" });
+  act(() => nav.syncCanvas({ list: true, scene: "B", folder: "f" }, true)); // 같은 폴더면 뒤의 캔버스가 달라도 같은 보기
+  expect(push).toHaveBeenCalledTimes(1);
+  act(() => nav.syncCanvas({ list: true, scene: "A" }, true)); // 폴더에서 나옴 = 한 칸
+  expect(push).toHaveBeenCalledTimes(2);
+  pop(entry({ cv: { list: true, scene: "A", folder: "f" } }));
+  expect(restored).toEqual([{ list: true, scene: "A", folder: "f" }]);
+});
+
 it("뒤로·앞으로 가기로 캔버스 탭 기록에 오면 그 보기를 되살리고, 다른 탭·캔버스 보기 없는 옛 기록은 건드리지 않는다", () => {
   act(() => nav.syncCanvas({ list: false, scene: "P" }, false));
   pop(entry({ cv: { list: true, scene: "A" } }));

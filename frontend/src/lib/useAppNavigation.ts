@@ -15,14 +15,17 @@ export type NavLocation = {
   ctx: string;
 };
 /** 캔버스 탭 안에서 보는 것 — 목록 화면인가, 어느 캔버스·페이지인가(Jay 2026-12-02 — 페이지에 들어갔다가 뒤로 가면 보던 목록으로). */
-export type NavCanvas = { list: boolean; scene: string | null };
+//  folder = 목록에서 폴더 카드로 들어간 폴더(없으면 모든 캔버스, Jay 12-02 — 폴더 안에서 뒤로 가면 폴더 카드 화면으로)
+export type NavCanvas = { list: boolean; scene: string | null; folder?: string | null };
 // edit = 편집 탭(오버레이가 아니라 '보기'). Filters["tab"] 의 값이 아니다 — 밑의 탭 상태는 그대로 둔 채 본문만 바꾼다.
 type NavView = { tab: Filters["tab"]; focusId: string | null; ov: NavOverlay | null; key: number; edit?: boolean; sid?: string; loc?: NavLocation; cv?: NavCanvas };
 const sameLocation = (a: NavLocation | undefined, b: NavLocation) =>
   !!a && a.project_id === b.project_id && a.folder_path === b.folder_path &&
   !!a.deleted_only === !!b.deleted_only && !!a.include_deleted === !!b.include_deleted && a.ctx === b.ctx;
-// 목록 화면끼리는 뒤에 열린 캔버스가 달라도 같은 보기다 — 페이지에서 목록으로 되돌아온 뒤 그 목록 기록을 고쳐 적지 않게(목록을 되살릴 땐 캔버스를 안 바꾼다)
-const sameCanvas = (a: NavCanvas | undefined, b: NavCanvas) => !!a && a.list === b.list && (b.list || a.scene === b.scene);
+// 목록 화면끼리는 뒤에 열린 캔버스가 달라도 같은 보기다 — 페이지에서 목록으로 되돌아온 뒤 그 목록 기록을 고쳐 적지 않게(목록을 되살릴 땐 캔버스를 안 바꾼다).
+//  다만 들어간 폴더가 다르면 다른 보기다(폴더 카드 → 폴더 안이 한 칸)
+const sameCanvas = (a: NavCanvas | undefined, b: NavCanvas) => !!a && a.list === b.list
+  && (b.list ? (a.folder ?? null) === (b.folder ?? null) : a.scene === b.scene);
 // 이 페이지를 연 때의 표식 — payload 번호(key)는 페이지를 열 때마다 1 부터 다시 세므로, 새로 고침 전의 기록(브라우저가 state 를
 //  보존한다)과 번호가 겹친다. 표식이 다른 기록은 payload 가 없는 것으로 본다(미리보기는 닫힌 채로 — 다른 것이 뜨는 것보다 낫다).
 const NAV_SESSION = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

@@ -148,6 +148,20 @@ it("목록에서 윗줄 끝 손잡이로 사이드바를 접으면 트리도 숨
   click(edge()); await settle();
   expect(view.container.querySelector(".canvas-list-side .canvas-tree")).not.toBeNull();
 });
+it("폴더 카드로 들어갔다가 뒤로가기 = 폴더 카드(모든 캔버스) 화면 — 다른 탭으로 가지 않고, 앞으로가기 = 다시 그 폴더(Jay 12-02)", async () => {
+  rows = [{ ...makeScene("A"), tabFolder: { id: "f", name: "Folder" } }, { ...makeScene("B"), tabFolder: { id: "f", name: "Folder" } }, makeScene("C")];
+  await mount(); list(); await settle();
+  const title = () => view.container.querySelector(".canvas-list-header h2")?.textContent;
+  const listEntry = window.history.state; expect(listEntry.chv.cv).toEqual({ list: true, scene: "A" });
+  click(view.container.querySelector(".canvas-list-folder-open")!); await settle();
+  const folderEntry = window.history.state;
+  expect(title()).toBe("Folder"); expect(folderEntry.chv.cv).toEqual({ list: true, scene: "A", folder: "f" }); expect(folderEntry).not.toBe(listEntry);
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: listEntry })); }); await settle(); // 뒤로가기
+  expect(title()).toBe("모든 캔버스"); expect(view.container.querySelector("[data-board]")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true");
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: folderEntry })); }); await settle(); // 앞으로가기
+  expect(title()).toBe("Folder");
+  backToCanvas(); await settle(); list(); await settle(); expect(title()).toBe("모든 캔버스"); // ⊞ 로 새로 열면 모든 캔버스부터
+});
 it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보다 앞에 있다", async () => {
   await mount();
   expect(view.container.querySelector('.lib-toolbar [aria-label="캔버스 보기"]')).toBeNull();

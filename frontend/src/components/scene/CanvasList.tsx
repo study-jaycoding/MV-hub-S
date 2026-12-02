@@ -35,6 +35,9 @@ interface Props {
   onTabFolder?: (op: TabFolderOp) => boolean | void;
   // 트리를 그릴 앱 왼쪽 사이드바 칸(Jay 12-02 '목록 볼 때만') — 안 주면 목록 안 왼쪽 칸, null 이면(사이드바 접힘·칸 아직 없음) 안 그린다
   treeSlot?: Element | null;
+  // 들어간 폴더를 App 이 들 때(뒤로가기 기록, Jay 12-02) — 주지 않으면 이 화면 안 상태. replace = 폴더가 사라져 저절로 닫힘(기록을 쌓지 않음)
+  openFolder?: string | null;
+  onOpenFolder?: (id: string | null, replace?: boolean) => void;
 }
 
 // 새 폴더 id — 탭 줄(SceneBar newFolderId)과 같은 방식
@@ -316,7 +319,8 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
   </nav>;
 }
 
-export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep, onTabFolder, treeSlot }: Props) {
+export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep, onTabFolder, treeSlot,
+  openFolder: openFolderProp, onOpenFolder }: Props) {
   const t = useT();
   const options = cachedWorkspaceOptions();
   const [query, setQuery] = useState("");
@@ -354,11 +358,15 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const pickedScene = picked ? scenes.find(scene => scene.id === picked) : undefined;
   useEffect(() => { if (picked && !pickedScene) setPicked(null); }, [picked, pickedScene]);
   // 폴더 카드로 들어간 폴더(Jay 12-02 폴더 카드) — 그 폴더 캔버스만 보인다. 폴더가 사라지면(풀기·다 빼기) 모든 캔버스로.
-  const [openFolder, setOpenFolder] = useState<string | null>(null);
+  //  App 이 넘기면(뒤로가기 기록에 실림) 그 값을 쓰고, 아니면 이 화면 안 상태
+  const [localFolder, setLocalFolder] = useState<string | null>(null);
+  const openFolder = openFolderProp !== undefined ? openFolderProp : localFolder;
+  const setOpenFolder = (id: string | null, replace = false) => { if (onOpenFolder) onOpenFolder(id, replace); else setLocalFolder(id); };
   const [folderMenu, setFolderMenu] = useState<{ folder: TabFolder; x: number; y: number } | null>(null);
   const folderMembers = (id: string) => topLevelScenes(scenes).filter(scene => normalizeTabFolder(scene.tabFolder)?.id === id);
   const openFolderInfo = openFolder ? normalizeTabFolder(folderMembers(openFolder)[0]?.tabFolder) : undefined;
-  useEffect(() => { if (openFolder && !openFolderInfo) setOpenFolder(null); }, [openFolder, openFolderInfo]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 폴더가 사라져 저절로 닫힘 = 기록을 쌓지 않는다(replace)
+  useEffect(() => { if (openFolder && !openFolderInfo) setOpenFolder(null, true); }, [openFolder, openFolderInfo]);
   const menuScene = scenes.find(scene => scene.id === menu?.id);
   const deleting = scenes.find(scene => scene.id === deleteId);
   const matchesName = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());

@@ -296,6 +296,8 @@ export default function App() {
   } = useSceneCoordination(flash, canvasFloating, () => captureCanvasViewRef.current());
   const fixedCanvasScene = currentSceneWindow();
   const [canvasListOpen, setCanvasListOpen] = useState(false);
+  // 목록에서 폴더 카드로 들어간 폴더 — 뒤로가기 기록에 싣느라 App 이 든다(Jay 12-02 — 폴더 안에서 뒤로 가면 폴더 카드 화면으로)
+  const [canvasListFolder, setCanvasListFolder] = useState<string | null>(null);
   const atCanvasList = canvasListOpen && !fixedCanvasScene && !editOpen && filters.tab === "compose";
   const [canvasTreeSlot, setCanvasTreeSlot] = useState<HTMLDivElement | null>(null); // 목록을 볼 때 왼쪽 사이드바 칸 — 목록이 트리를 여기에 그린다
   const canvasTitle = fixedCanvasScene && activeScene ? canvasSceneWindowTitle(activeScene.name) : null;
@@ -2387,9 +2389,16 @@ export default function App() {
       flushBeforeSceneLeave();
       setFolderPeek(false);
       clearIoRequest();
+      setCanvasListFolder(null); // ⊞ 로 새로 열면 모든 캔버스부터(전처럼) — 뒤로가기 되살림은 이 뒤에 폴더를 다시 넣는다
     }
     canvasNavPushRef.current = true;
     setCanvasListOpen(list);
+  };
+  // 사람이 폴더를 열고 닫으면 한 칸 쌓고, 폴더가 사라져 저절로 닫히면(replace) 고쳐 적는다. 같은 값이면 아무 일도 없다(쌓을 표시가 남지 않게)
+  const openCanvasListFolder = (id: string | null, replace = false) => {
+    if (id === canvasListFolder) return;
+    if (!replace) canvasNavPushRef.current = true;
+    setCanvasListFolder(id);
   };
   // 캔버스 탭 안의 보는 것을 뒤로가기 기록에 싣는다(Jay 12-02 — 페이지에 들어갔다 뒤로 가면 보던 목록으로). 사람이 고른 이동이고 이미 캔버스 탭에
   //  있었으면 한 칸 쌓고, 그 밖(지워져 바뀜·넘겨받음·탭을 막 바꾼 순간·되살림)은 지금 기록을 고쳐 적는다. 기록 = docs/status/캔버스_뒤로가기_기록_2026-12-02.md
@@ -2401,13 +2410,13 @@ export default function App() {
     const push = canvasNavPushRef.current && wasCanvas;
     canvasNavPushRef.current = false;
     if (filters.tab !== "compose" || fixedCanvasScene) return;
-    syncCanvas({ list: canvasListOpen, scene: activeSceneId }, push);
-  }, [filters.tab, canvasListOpen, activeSceneId, fixedCanvasScene, syncCanvas, canvasNavTick]);
+    syncCanvas({ list: canvasListOpen, scene: activeSceneId, ...(canvasListOpen && canvasListFolder ? { folder: canvasListFolder } : {}) }, push);
+  }, [filters.tab, canvasListOpen, canvasListFolder, activeSceneId, fixedCanvasScene, syncCanvas, canvasNavTick]);
   // 뒤로·앞으로 가기로 온 캔버스 탭 기록의 보기를 기존 관문으로 되살린다. 지워졌거나 다른 창에 열린 캔버스(다른 창을 끌어오지 않는다)·Comfy 실행
   //  중이면 지금 화면을 둔다 — 틱을 올려 위 effect 가 그 기록을 지금 화면으로 고쳐 적게 한다. 되살림 자체는 기록을 쌓지 않는다.
-  const restoreCanvasView = (canvas: { list: boolean; scene: string | null }) => {
+  const restoreCanvasView = (canvas: { list: boolean; scene: string | null; folder?: string | null }) => {
     if (fixedCanvasScene) return;
-    if (canvas.list) changeCanvasView(true);
+    if (canvas.list) { changeCanvasView(true); setCanvasListFolder(canvas.folder ?? null); } // 그 기록의 폴더(없으면 모든 캔버스)
     else if (!canvas.scene || canvas.scene === activeSceneId) changeCanvasView(false);
     else if (scenes.some((scene) => scene.id === canvas.scene) && ownsScene(canvasSceneTarget(canvas.scene))) selectSceneWithWorkspace(canvas.scene);
     canvasNavPushRef.current = false;
@@ -3085,7 +3094,8 @@ export default function App() {
               canAdd={ownsTabList} onOpen={selectSceneWithWorkspace} onAdd={addScene} onRename={renameScene}
               onDelete={removeSceneById} onAssignWorkspace={setSceneWorkspace} onDetach={detachCanvasScene}
               onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
-              onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null} /> : sceneCanvasAway ? (
+              onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null}
+              openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>
