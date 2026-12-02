@@ -2234,7 +2234,7 @@
 .scene-tab-folder-join.cur .scene-tab-folder-count { color: rgba(var(--accent-rgb), 0.7); }
 /* 캔버스 탭 줄 = 크롬 탭 모양(Jay 2026-12-02 시안 B '만들어', docs/status/캔버스_씬탭줄_크롬식B_2026-12-02.md).
    켜진 라임 탭이 줄 바닥선을 덮고 아래 양 모서리가 바깥으로 휜다 · 꺼진 탭은 글자만(테두리·흐림 없음 — 9-15 '한 치수 작게'는 위 규칙 그대로) + 짧은 세로선
-   (켜진·올린 칸 옆에선 사라짐) · 묶음 = 폴더 칩 + 밑줄(보는 탭이면 라임) · 이름은 '…' 대신 끝을 흐린다 · 넘치면 줄을 바꾸지 않고 탭이 좁아진다.
+   (켜진·올린 칸 옆에선 사라짐) · 묶음 = 줄 바닥에 붙은 옅은 상자(보는 탭이면 라임 빛) · 이름은 '…' 대신 끝을 흐린다 · 넘치면 줄을 바꾸지 않고 탭이 좁아진다.
    Assets 폴더 탭(FolderTabs)도 .scene-bar 틀이라 캔버스 탭 줄 뿌리의 .scene-tabstrip 에만 건다. */
 .scene-tabstrip {
   flex-wrap: nowrap; align-items: flex-end; gap: 2px; min-height: 42px; padding: 7px 12px 0;
@@ -2265,17 +2265,23 @@
 .scene-tabstrip .scene-tab-folder { position: relative; height: 24px; margin-bottom: 6px; border-color: transparent; border-radius: 8px; background: rgba(255, 255, 255, 0.07); }
 .scene-tabstrip .scene-tab-folder:hover { border-color: transparent; background: rgba(255, 255, 255, 0.11); }
 .scene-tabstrip .scene-tab-folder.open { background: rgba(255, 255, 255, 0.14); }
-.scene-tabstrip .scene-tab-folder-join { position: relative; flex: 0 1 auto; min-width: 0; align-items: flex-end; border: 0; padding: 0 2px; }
-.scene-tabstrip .scene-tab-folder-join::after { content: ""; position: absolute; left: 5px; right: 5px; bottom: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--muted2); pointer-events: none; }
-.scene-tabstrip .scene-tab-folder-join.cur::after { background: var(--accent); }
+/* 묶음 = 폴더와 옆에 붙은 탭을 줄 바닥에 붙은 옅은 상자가 감싼다(Jay 12-02 묶음 시안 ③ — 칩 + 밑줄은 따로 떠 보여 뺐다).
+   보는 탭이 그 안이면 상자가 라임 빛, 폴더 글자 라임. 폴더 칸은 상자 안에서 바탕 없이 글자만(올리면·열면 옅은 바탕) */
+.scene-tabstrip .scene-tab-folder-join {
+  position: relative; flex: 0 1 auto; min-width: 0; align-items: flex-end; gap: 2px; height: 34px; padding: 0 3px;
+  border: 0; border-radius: 10px 10px 0 0; background: rgba(255, 255, 255, 0.05);
+}
+.scene-tabstrip .scene-tab-folder-join.cur { background: rgba(var(--accent-rgb), 0.07); }
+.scene-tabstrip .scene-tab-folder-join .scene-tab-folder { padding: 0 7px 0 5px; background: none; }
+.scene-tabstrip .scene-tab-folder-join .scene-tab-folder:is(:hover, .open) { background: rgba(255, 255, 255, 0.08); }
+.scene-tabstrip .scene-tab-folder-join.cur .scene-tab-folder { color: var(--accent); }
 .scene-tabstrip .scene-tab-folder-join .scene-tab-wrap:not(.on) { border-radius: 8px; }
-/* 세로선 — 칸 왼쪽 틈에. 켜진 칸·올린 칸과 그 오른쪽 칸에선 없다(크롬과 같다) */
-.scene-tabstrip > * + :is(.scene-tab-wrap, .scene-tab-folder, .scene-tab-folder-join):not(.on)::before {
+/* 세로선 — 칸 왼쪽 틈에. 켜진 칸·올린 칸과 그 오른쪽 칸에선 없다(크롬과 같다). 묶음 상자는 상자 끝이 경계라 선이 없다 */
+.scene-tabstrip > * + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before {
   content: ""; position: absolute; left: -2px; top: 50%; width: 1px; height: 16px; transform: translateY(-50%); background: var(--border2); pointer-events: none;
 }
-.scene-tabstrip > * + .scene-tab-folder-join:not(.on)::before { left: -1px; top: auto; bottom: 10px; transform: none; }
-.scene-tabstrip > :is(.scene-tab-wrap, .scene-tab-folder, .scene-tab-folder-join):not(.on):hover::before,
-.scene-tabstrip > :is(.on, .cur, :hover) + :is(.scene-tab-wrap, .scene-tab-folder, .scene-tab-folder-join):not(.on)::before { display: none; }
+.scene-tabstrip > :is(.scene-tab-wrap, .scene-tab-folder):not(.on):hover::before,
+.scene-tabstrip > :is(.on, .cur, :hover) + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before { display: none; }
 /* 이름 끝 흐림 — 12자에서 잘렸거나(data-cut) 칸이 좁아 넘칠 때만(data-overflow, SceneBar 가 잰다) */
 .scene-tabstrip :is(.scene-tab-name, .scene-tab-folder-name) { text-overflow: clip; }
 .scene-tabstrip .scene-tab-name:is([data-cut], [data-overflow="true"]), .scene-tabstrip .scene-tab-folder-name[data-overflow="true"] {
