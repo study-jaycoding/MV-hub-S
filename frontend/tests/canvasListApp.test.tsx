@@ -28,6 +28,7 @@ let receivePageOpen: ((id: string, sourceId: string) => boolean) | undefined;
 const flushes: string[] = [];
 const forwarded = vi.fn();
 const ioRuns = vi.fn();
+const sceneWindowOpen = vi.fn(async (..._args: unknown[]) => ({ ok: true }) as { ok: boolean; reason?: string });
 const makeScene = (id: string): Scene => ({ id, name: id, created_at: 1, cards: [{ id: "g", kind: "generation", x: 0, y: 0, genId: `gen-${id}` }], edges: [] });
 const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(el => el.textContent === name || el.getAttribute("aria-label") === name)!;
@@ -41,7 +42,7 @@ beforeEach(async () => {
   vi.resetModules(); localStorage.clear(); sessionStorage.clear(); window.name = "";
   rows = [makeScene("A"), { ...makeScene("B"), workspace: { id: "team-b", name: "Team B" } }];
   away = new Set(); whole = false; canvasFloating = false; fixed = false; running = false; rejectSelect = false; deferIo = false; authEmail = "fixture@example.invalid";
-  board = null; flushes.length = 0; forwarded.mockClear(); ioRuns.mockClear();
+  board = null; flushes.length = 0; forwarded.mockClear(); ioRuns.mockClear(); sceneWindowOpen.mockClear();
   installPromptBoundaryMocks();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} unobserve() {} });
@@ -52,7 +53,7 @@ beforeEach(async () => {
     currentSceneWindow: () => fixed ? { sceneId: "A", account: "", bucket: "::_none" } : null,
     isSceneWindow: () => fixed, isCanvasWindow: () => whole || fixed,
     ownsScene: ({ sceneId }: { sceneId: string }) => !away.has(sceneId), ownsTabList: () => !fixed,
-    bringSceneForward: forwarded, useCanvasFloating: () => canvasFloating,
+    bringSceneForward: forwarded, useCanvasFloating: () => canvasFloating, openSceneWindow: sceneWindowOpen,
     onPageOpenRequest: (handler: typeof receivePageOpen) => { receivePageOpen = handler; return () => { receivePageOpen = undefined; }; },
   }));
   vi.doMock("../src/lib/scenes", async original => ({ ...await original<typeof import("../src/lib/scenes")>(), listScenes: () => rows }));
@@ -197,6 +198,25 @@ it("탭 줄의 다른 캔버스 고르기도 쌓이고, 되살릴 캔버스가 �
   away.add("A"); act(() => refresh()); await settle(); forwarded.mockClear();
   popState(atA); await settle();
   expect(boardId()).toBe("B"); expect(forwarded).not.toHaveBeenCalled(); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "B" });
+});
+
+// 탭 휠 클릭 = 그 캔버스를 별도 창으로(Jay 12-02 — 11-02 의 '탭 밑 씬 패널'을 바꿈)
+const wheelTab = (name: string) => act(() => {
+  [...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes(name))!
+    .dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+});
+const nextTick = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+it("탭 휠 클릭은 한 박자 뒤 그 캔버스를 별도 창으로 열고(크롬이 auxclick 안의 창을 탭으로 열어서) 씬 패널·탭 바꾸기는 하지 않는다", async () => {
+  await mount();
+  wheelTab("B"); expect(sceneWindowOpen).not.toHaveBeenCalled(); // 같은 처리 안에서는 열지 않는다
+  await nextTick(); await settle();
+  expect(sceneWindowOpen).toHaveBeenCalledTimes(1); expect(sceneWindowOpen.mock.calls[0][0]).toMatchObject({ sceneId: "B" });
+  expect(boardId()).toBe("A"); expect(board?.ioPanelScene ?? null).toBeNull();
+  sceneWindowOpen.mockResolvedValueOnce({ ok: false, reason: "blocked" });
+  wheelTab("A"); await nextTick(); await settle(); expect(document.body.textContent).toContain("창을 열지 못했습니다");
+});
+it("씬별 창에서는 탭 휠 클릭으로 창을 열지 않는다", async () => {
+  fixed = true; await mount(); wheelTab("A"); await nextTick(); await settle(); expect(sceneWindowOpen).not.toHaveBeenCalled();
 });
 
 function pageTree() {

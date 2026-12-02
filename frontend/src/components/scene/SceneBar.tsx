@@ -59,7 +59,7 @@ interface Props {
   onReorder: (move: SceneMove) => void;
   onTabFolder?: (op: TabFolderOp) => boolean | void; // false면 저장 거절 — 목록을 닫거나 빈 폴더 표시를 바꾸지 않는다
   onAssignWorkspace: (sceneId: string, workspace: SceneWorkspace | null) => void;
-  onWheelTab?: (sceneId: string) => void; // 탭 휠 클릭 → 그 탭 밑에 씬 패널(Import·Export·레퍼런스 찾기)
+  onWheelTab?: (sceneId: string) => void; // 탭 휠 클릭 → App 이 그 캔버스를 별도 창으로(Jay 12-02, 전엔 탭 밑 씬 패널)
   tabActions?: SceneIoAction[]; // 탭 설명 창의 단추(Jay 2026-11-02)
   onTabAction?: (sceneId: string, action: SceneIoAction) => void;
   backupOnly?: number; // DB 백업에만 있는 씬 수(0 이면 '가져오기'를 숨긴다)

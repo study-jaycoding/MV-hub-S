@@ -427,18 +427,10 @@ export default function App() {
     activeScene && relationProblem(scenes, activeScene.id) ? t(PAGE_RELATION_MESSAGE) : activeScene && !sceneMatchesWorkspace(activeScene, workspaceContext)
       ? `이 캔버스는 '${activeSceneWorkspace?.name || "다른"}' 워크스페이스입니다. 탭을 다시 눌러 그 공간으로 바꾼 뒤 생성하세요.`
       : null;
-  // 씬 탭 휠 클릭 → SceneBoard 의 씬 패널을 그 탭 밑에 연다(Jay 2026-11-02, 전엔 탭 줄 호버). 같은 탭을 다시 누르면 닫는다.
-  //  단추는 보고 있는 씬에 작동하므로 다른 탭이면 그 씬부터 연다.
+  // SceneBoard 의 씬 패널(그 탭 밑) — 2026-11-02 부터 탭 휠 클릭으로 열었는데 12-02 Jay 가 휠 클릭을 '별도 창'으로 바꿨다(아래 wheelTabToWindow).
+  //  같은 단추는 탭 설명 창·우클릭 메뉴에 그대로 있다. 패널 배선 정리는 따로(기록 docs/status/캔버스_탭_휠클릭_별도창_2026-12-02.md).
   const [ioPanelScene, setIoPanelScene] = useState<string | null>(null);
   const closeIoPanel = useCallback(() => setIoPanelScene(null), []);
-  const toggleIoPanel = (sceneId: string) => {
-    if (ioPanelScene === sceneId) {
-      closeIoPanel();
-      return;
-    }
-    if (!selectSceneWithWorkspace(sceneId)) return;
-    setIoPanelScene(sceneId);
-  };
   // 탭 설명 창의 단추(Jay 2026-11-02) — 같은 이유로 다른 탭이면 그 씬부터 열고, SceneBoard 가 그 씬이 열린 뒤 실행한다.
   const [ioRequest, setIoRequest] = useState<{ sceneId: string; action: SceneIoAction; scope: string; authKey: string } | null>(null);
   const clearIoRequest = useCallback(() => setIoRequest(null), []);
@@ -2137,6 +2129,16 @@ export default function App() {
       return result;
     });
   };
+  // 캔버스 탭 휠 클릭 = 그 캔버스를 별도 창으로(Jay 2026-12-02 — 목록 'Open in new window' 와 같은 관문, 창 자리 = 그 탭 밑).
+  //  크롬은 휠 클릭(auxclick) 처리 안의 window.open 을 같은 창의 새 탭으로 연다 — 한 박자 미룬다(2026-10-30 실측, openSceneWindow 는 동기로 연다).
+  const wheelTabToWindow = (sceneId: string) => {
+    if (fixedCanvasScene) return;
+    const tab = [...document.querySelectorAll<HTMLElement>("[data-scene-tab]")].find(el => el.dataset.sceneTab === sceneId)?.getBoundingClientRect();
+    const x = window.screenX + (tab?.left ?? 0), y = window.screenY + (tab?.bottom ?? 0);
+    window.setTimeout(() => void detachCanvasScene(sceneId, x, y).then(result => {
+      if (!result.ok && result.reason !== "busy" && result.reason !== "elsewhere") flash(t("창을 열지 못했습니다")); // busy = 위에서 안내 · elsewhere = 떠 있는 창을 앞으로
+    }, () => flash(t("창을 열지 못했습니다"))), 0);
+  };
   const attachCanvasScene = async (context: SceneWindowContext, beforeId?: string | null) => {
     try {
       if (await attachScene(context, beforeId)) return true;
@@ -3066,7 +3068,7 @@ export default function App() {
               onAdd={addScene}
               onRename={renameScene}
               onDelete={removeSceneById}
-              onWheelTab={toggleIoPanel}
+              onWheelTab={wheelTabToWindow}
               tabActions={fixedCanvasScene ? ["export", "find"] : hubHasFeature("scene_keep_v1") ? ["keep", "keeps", "import", "export", "find"] : ["import", "export", "find"]}
               onTabAction={runTabAction}
               backupOnly={fixedCanvasScene ? 0 : backupOnly}
