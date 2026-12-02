@@ -1,7 +1,7 @@
 import { TableCard } from "./cards/TableCard";
 import { PageCard, PagePlacementPreview } from "./cards/PageCard";
 import { ScenePagePath } from "./ScenePagePath";
-import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem } from "../../lib/scenePages";
+import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem, rootOf } from "../../lib/scenePages";
 import { confirmSceneWrite, createScene, listScenes, listPersistedScenes } from "../../lib/scenes";
 import { ownsTabList, ownsScene, canvasSceneTarget, currentSceneWindow, requestPageOpen } from "../../lib/popupWindows";
 import { StrokeCard } from "./cards/StrokeCard";
@@ -201,7 +201,9 @@ import { SCENE_NODE_CATALOG } from "../../lib/sceneNodeCatalog";
 import { SceneNodeIcon } from "./SceneNodeIcon";
 import { useSceneDragSession } from "../../lib/useSceneDragSession";
 import type { SceneLayerMove } from "../../lib/useSceneCardMove";
-import { useSceneViewport } from "../../lib/useSceneViewport";
+import { useSceneViewport, type ScenePageJump } from "../../lib/useSceneViewport";
+import { boardShown, readQuickmark, useQuickmarkKeys, writeQuickmark, type QuickmarkNotice } from "../../lib/quickmarks";
+import { QuickmarkToast } from "../common/QuickmarkToast";
 import { getSceneZoomPct, subscribeSceneZoomPct } from "../../lib/sceneZoomStore";
 import { useSceneClipboardDrop } from "../../lib/useSceneClipboardDrop";
 import { useSceneCardResize } from "../../lib/useSceneCardResize";
@@ -1163,6 +1165,9 @@ export function SceneBoard({
   const cullItemsRef = useRef<SceneCullItems>({ cards: [], edges: [] });
   // 카드·그룹을 쥐고 있나 — 줌 뒤의 쉼 정리가 끄는 중에 판을 다시 그리지 않게 미룬다(아래 moveHeldRef 를 선언 뒤에 이어 준다)
   const interactingRef = useRef<() => boolean>(() => false);
+  // 다른 페이지 퀵마크 요청(lib/quickmarks) — 그 씬이 열려 카메라를 설치할 때 그 화면으로. 설치 직전 확인(pageJumpOkRef)은 아래 pageList 뒤에서 채운다.
+  const pageJumpRef = useRef<(ScenePageJump & { account: string; rootId: string }) | null>(null);
+  const pageJumpOkRef = useRef<(jump: ScenePageJump) => boolean>(() => false);
   // GPU 판이 그리는 동안(gpu 단계) — DOM 카드를 안 그리므로 컬링 범위를 다시 확정하지 않는다(판을 다시 그리지 않게). 돌아올 때 한 번 확정.
   const gpuViewRef = useRef(false);
   // 카메라 기록 대상 — 아래 canvasSession 뒤 렌더에서 채운다. viewport 는 씬이 바뀔 때만 읽어 설치한다(lib/useSceneViewport).
@@ -1186,6 +1191,9 @@ export function SceneBoard({
     leaveCamera,
     cancelSettle: cancelViewSettle,
     cameraSource,
+    getQuickmarkCenter,
+    jumpToCenter,
+    isPanning,
   } = useSceneViewport<CanvasTarget>({
     sceneId: scene.id,
     camera: scene.camera,
@@ -1208,6 +1216,8 @@ export function SceneBoard({
     cullSetChanged: (committed: SceneViewRect | null, next: SceneViewRect) =>
       !committed || switchingRef.current || (!gpuViewRef.current && sceneCullSetChanged(sceneCullRect(committed), sceneCullRect(next), cullItemsRef.current)),
     isInteracting: () => interactingRef.current(),
+    pageJumpRef,
+    pageJumpValid: (jump) => pageJumpOkRef.current(jump),
   });
   // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 개발 표식 mvhub.canvas.gpuBoard="1" 일 때만. 꺼져 있으면 아래 훅은
   //  이벤트를 보내지 않아 상태가 그대로이고(phase dom), 그릴 모델도 만들지 않는다. 씬은 카드가 속한 씬(cardsSceneId) — 바꾸는 틈에 옛 씬의
@@ -2880,6 +2890,48 @@ export function SceneBoard({
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
   });
 
+  // ── 퀵마크(Jay 12-02, docs/status/캔버스_퀵마크_2026-12-02.md) — Alt+1~5 = 지금 화면 저장 · 1~5 = 그 화면으로. 탭(맨 위 캔버스)마다 번호 5개,
+  //  번호에 페이지(씬 id)도 적어 다른 페이지에서 눌러도 그 페이지의 그 화면으로 간다. 보기 모드(GPU)에서도 된다 — 보는 동작이다.
+  const [quickmarkNotice, setQuickmarkNotice] = useState<QuickmarkNotice | null>(null);
+  const quickmarkSeq = useRef(0);
+  const notifyQuickmark = (kind: QuickmarkNotice["kind"], n: number, sub?: string, text?: string) =>
+    setQuickmarkNotice({ kind, n, sub, text, seq: ++quickmarkSeq.current });
+  // 설치 직전·이동 전 확인 — 같은 계정, 대상이 있고 관계가 정상이며 같은 맨 위 캔버스(관계 오류면 다른 탭으로 옮기지 않고 알림만, Codex 4차 C)
+  const quickmarkPageOk = (jump: { account: string; rootId: string; sceneId: string }) =>
+    jump.account === getAccountNamespace() && pageList.some((item) => item.id === jump.sceneId)
+    && !relationProblem(pageList, jump.sceneId) && rootOf(pageList, jump.sceneId)?.id === jump.rootId;
+  pageJumpOkRef.current = (jump) => { const full = pageJumpRef.current; return !!full && full.seq === jump.seq && quickmarkPageOk(full); };
+  useQuickmarkKeys(
+    () => !switchingRef.current && !editTextIdRef.current && !tableSelectionRef.current?.editing && !cardMenuRef.current && !nodePickerRef.current
+      && !document.querySelector(".folder-peek") && boardShown(scrollRef.current),
+    ({ n, save }) => {
+      if (moveHeldRef.current || isPanning()) return; // 카드를 쥐었거나 가운데 버튼으로 미는 중 — 키만 먹고 쉰다
+      const rootId = rootOf(pageList, scene.id)?.id ?? scene.id;
+      const scope = `canvas:${rootId}`;
+      const pageName = (id: string) => (id === rootId ? undefined : pageList.find((item) => item.id === id)?.name);
+      if (save) {
+        const center = getQuickmarkCenter();
+        if (!center) return;
+        if (!writeQuickmark(scope, n, { at: scene.id, ...center })) { notifyQuickmark("warn", n, undefined, `Quickmark ${n} not saved`); return; }
+        notifyQuickmark("set", n, pageName(scene.id));
+        return;
+      }
+      const mark = readQuickmark(scope, n);
+      if (!mark) { notifyQuickmark("empty", n); return; }
+      if (mark.at === scene.id) {
+        jumpToCenter(mark);
+        notifyQuickmark("jump", n);
+        return;
+      }
+      const jump = { seq: ++quickmarkSeq.current, account: getAccountNamespace(), rootId, sceneId: mark.at, center: mark };
+      if (!quickmarkPageOk(jump)) { notifyQuickmark("warn", n, undefined, `Quickmark ${n}: page not found`); return; }
+      if (currentSceneWindow()) { notifyQuickmark("warn", n, undefined, `Quickmark ${n}: open in main window`); return; } // 페이지는 메인 창에서 열린다
+      pageJumpRef.current = jump;
+      if (!openPage(mark.at)) { if (pageJumpRef.current === jump) pageJumpRef.current = null; return; } // 거절 — 까닭은 페이지 열기가 알린다
+      notifyQuickmark("jump", n, pageName(mark.at));
+    },
+  );
+
   // ── 마우스: 미들=팬 · 카드=이동/선택 · 배경=마퀴 복수선택 ──
   // 캔버스(카드/배경)를 클릭하면 열려 있던 프롬프트 입력창의 포커스를 해제한다 → 카드 선택 후
   // r/g/b(색)·n·c·a 등 캔버스 단축키가 프롬프트에 글자로 새지 않게. 프롬프트는 직접 클릭해야 타이핑.
@@ -4099,6 +4151,7 @@ export function SceneBoard({
       }}
     >
       <div className="scene-grid" ref={gridRef} />
+      <QuickmarkToast notice={quickmarkNotice} />
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       <PagePlacementPreview enabled={railTool === "page" && showObjectToolbar && !insideCard && !nodePicker} boardRef={scrollRef} cameraSource={cameraSource} />
       {!insideCard && <ScenePagePath scenes={pageList} scene={scene} canEdit={showObjectToolbar && ownsTabList() && !currentSceneWindow()}

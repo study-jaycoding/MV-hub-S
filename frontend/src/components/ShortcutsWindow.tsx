@@ -105,6 +105,9 @@ export function ShortcutsWindow({ onClose }: { onClose: () => void }) {
           <p className="settings-hint">
             각 행의 <b>변경</b>을 누르고 새 키를 누르면 재지정됩니다. (Esc로 취소 · ↺ 기본값)
           </p>
+          <p className="settings-hint">
+            캔버스 퀵마크: <b>Alt+1~5</b> = 지금 화면 저장 · <b>1~5</b> = 그 화면으로. 이 키를 아래 단축키에 지정해도 캔버스에서는 퀵마크가 먼저입니다.
+          </p>
           <div className="sc-list">
             {SHORTCUTS.map((s, i) => {
               const cur = getBinding(s.id);
