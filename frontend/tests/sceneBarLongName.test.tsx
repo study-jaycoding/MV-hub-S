@@ -102,6 +102,48 @@ describe("씬 탭 — 긴 이름은 12자에서 자르고 끝을 흐린다", () 
     expect(css).toMatch(/\.scene-tabstrip \.scene-tab-name:is\(\[data-cut\], \[data-overflow="true"\]\)[^{]*\{[^}]*mask-image/);
   });
 
+  it("좁아져 폴더 이름을 접은 뒤 넓히면 이름이 돌아온다 — 접힌 채도 '다 펴면 넘치나'로 잰다(묶음 리뷰 4 C1)", () => {
+    let room = 250;
+    const bar = () => host.querySelector(".scene-bar")!;
+    const content = () => (bar().classList.contains("narrow") ? 200 : 300); // 폴더 이름을 접으면 100px 줄어든다
+    // 탭 칸은 내용만큼만 넓다(flex 0 1 auto) — 보이는 폭 = 내용과 남는 자리 중 작은 쪽
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) { return this.classList.contains("scene-tabscroll") ? content() : 10; });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) { return this.classList.contains("scene-tabscroll") ? Math.min(content(), room) : 100; });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("scene-tab-folder") ? (bar().classList.contains("narrow") ? 30 : 130) : 0;
+    });
+    render([scene("s1", SHORT), { ...scene("s2", "B"), tabFolder: { id: "F", name: "Act_01" } }]);
+    expect(bar().classList.contains("narrow")).toBe(true); // 다 펴면 300 > 250
+    room = 400;
+    act(() => { host.querySelector(".scene-tabscroll")!.dispatchEvent(new Event("scroll")); }); // 크기가 바뀐 뒤의 재기
+    expect(bar().classList.contains("narrow")).toBe(false);
+  });
+
+  it("탭 줄 폭이 줄면 켜진 탭을 다시 보이게 돌린다 — ‹ › 가 생겨 칸만 좁아질 때는 사람이 넘긴 자리를 둔다(묶음 리뷰 4 C3)", () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { observers.push(callback); } observe() {} unobserve() {} disconnect() {} });
+    let inner = 600, outer = 700; // 탭 칸 · 탭 줄 전체
+    const box = (left: number, right: number) => ({ left, right, top: 0, bottom: 30, width: right - left, height: 30, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+      return this.classList.contains("scene-tabscroll") ? inner : this.classList.contains("scene-tabstrip") ? outer : 100;
+    });
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) { return this.classList.contains("scene-tabscroll") ? 600 : 10; });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.classList.contains("scene-tabscroll") ? box(0, inner) : this.matches(".scene-tab-wrap.on") ? box(500, 600) : box(0, 0);
+    });
+    const scrolled = vi.spyOn(Element.prototype, "scrollLeft", "set").mockImplementation(() => {});
+    try {
+      render([scene("s1", SHORT), scene("s2", "B")]);
+      scrolled.mockClear();
+      inner = 574; // ‹ 단추가 생겨 칸만 26px 좁아짐 — 켜진 탭이 조금 가려져도 되돌리지 않는다
+      act(() => observers.forEach((callback) => callback()));
+      expect(scrolled).not.toHaveBeenCalled();
+      inner = 300; outer = 400; // 창을 줄임 — 켜진 탭(500~600)이 칸(0~300) 밖
+      act(() => observers.forEach((callback) => callback()));
+      expect(scrolled).toHaveBeenCalledWith(600 - (300 - 40)); // 끝 흐림 여유 40px 안쪽까지
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("어셋·라이브러리 폴더 탭도 같은 탭 줄 모양(scene-tabstrip) — 넘치는 이름만 data-overflow=true (Jay 12-02)", () => {
     vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(function (this: Element) { return this.textContent === "BG" ? 20 : 300; });
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(100);

@@ -2389,10 +2389,12 @@ export default function App() {
   const agentWindowOpen = useEmbedWindowOpen(EMBED_MODES.agent);
   // MV Agent 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md) — 이 창의 보드가 붙어 있는 동안만 채워지는 손잡이(SceneBoard 가 채움)
   const sceneScreenRef = useRef<SceneScreenHandle | null>(null);
-  const changeCanvasView = (list: boolean) => {
-    if (fixedCanvasScene || list === canvasListOpen) return;
+  // 돌려주는 값 = 그 보기가 됐는가(false = 거절 — 탭 × 닫기가 이 값을 보고 멈춘다, 묶음 리뷰 4 D2)
+  const changeCanvasView = (list: boolean): boolean => {
+    if (fixedCanvasScene) return false;
+    if (list === canvasListOpen) return true;
     if (list) {
-      if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("연결 생성이 끝난 뒤 목록으로 전환해 주세요")); return; }
+      if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("연결 생성이 끝난 뒤 목록으로 전환해 주세요")); return false; }
       flushBeforeSceneLeave();
       setFolderPeek(false);
       clearIoRequest();
@@ -2400,6 +2402,7 @@ export default function App() {
     }
     canvasNavPushRef.current = true;
     setCanvasListOpen(list);
+    return true;
   };
   // 사람이 폴더를 열고 닫으면 한 칸 쌓고, 폴더가 사라져 저절로 닫히면(replace) 고쳐 적는다. 같은 값이면 아무 일도 없다(쌓을 표시가 남지 않게)
   const openCanvasListFolder = (id: string | null, replace = false) => {

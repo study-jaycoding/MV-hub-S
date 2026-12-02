@@ -44,6 +44,11 @@ describe("저장", () => {
     expect(readQuickmark("canvas:A", 3)).toBeNull();
   });
 
+  it("그래프 프로젝트 맨 위 폴더(자리 = 빈 글자)도 저장한 대로 읽는다(묶음 리뷰 4 D1)", () => {
+    expect(writeQuickmark("graph:P", 1, { at: "", cx: 3, cy: 4, z: 2 })).toBe(true);
+    expect(readQuickmark("graph:P", 1)).toEqual({ at: "", cx: 3, cy: 4, z: 2 });
+  });
+
   it("계정마다 따로", () => {
     sessionStorage.setItem("ch.accountScope", "a@team");
     writeQuickmark("canvas:A", 1, { at: "A", cx: 0, cy: 0, z: 1 });

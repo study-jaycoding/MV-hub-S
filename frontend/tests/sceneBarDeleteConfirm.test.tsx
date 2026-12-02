@@ -172,6 +172,20 @@ it("보던 캔버스를 닫으면 오른쪽 탭으로 · 끝이면 왼쪽 · 남
   expect(tabIds()).toEqual([]);
 });
 
+it("옆 탭·목록으로 못 가면(Comfy 연결 실행 중 등 거절) 보던 탭을 닫지 않는다(묶음 리뷰 4 D2)", () => {
+  localStorage.setItem("mvhub.tabCloseNoAsk", "1");
+  const onSelect = vi.fn(() => false), onList = vi.fn(() => false);
+  const extra = { activeId: "b", onSelect, listView: { on: false, onChange: onList } };
+  mount([scene("a", "A"), scene("b", "B")], vi.fn(), extra);
+  clickX("b");
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith("a");
+  expect([tabIds(), closedStored()]).toEqual([["a", "b"], []]);
+  mount([scene("b", "B")], vi.fn(), extra); // 남은 탭이 없으면 목록으로 — 그것도 거절
+  clickX("b");
+  expect(onList).toHaveBeenCalledExactlyOnceWith(true);
+  expect([tabIds(), closedStored()]).toEqual([["b"], []]);
+});
+
 it("'다음부터 묻지 않기'를 고르고 닫으면 다음 × 는 묻지 않고 닫는다", () => {
   mount([scene("a", "A"), scene("b", "B"), scene("c", "C")]);
   clickX("c");

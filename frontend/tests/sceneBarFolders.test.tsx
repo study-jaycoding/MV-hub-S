@@ -156,6 +156,21 @@ it("탭을 폴더 가운데에 놓으면 그 폴더 마지막 탭 뒤로 넣는�
   expect(onTabFolder).toHaveBeenCalledTimes(1);
 });
 
+it("끄는 동안 탭 줄이 옆으로 돌면 지금 자리로 다시 잰다 — 옛 자리의 폴더에 넣지 않는다(묶음 리뷰 4 C2)", () => {
+  mount([scene("s1"), scene("s2", F), scene("s3"), scene("s4")], "s1"); // 줄: s1 | 폴더(s2) | s3 | s4
+  sendDrag("dragstart", tab("s4")!, { clientX: 350, clientY: 15 });
+  sendDrag("dragover", tab("s4")!, { clientX: 140, clientY: 15, buttons: 1 });
+  expect(folderChip()!.classList.contains("drop")).toBe(true); // 140 = 폴더 가운데
+  // 휠로 줄이 100px 돌아 140 자리에 s3 가 온다
+  [...host.querySelectorAll<HTMLElement>(".scene-bar .scene-tab-wrap, .scene-bar .scene-tab-folder")].forEach((el, index) => {
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect(index * 100 - 100, 0, 100, 30));
+  });
+  act(() => { host.querySelector(".scene-tabscroll")!.dispatchEvent(new Event("scroll")); });
+  sendDrag("drop", tab("s4")!, { clientX: 140, clientY: 15 });
+  expect(onTabFolder).not.toHaveBeenCalled();
+  expect(onReorder).toHaveBeenCalledExactlyOnceWith({ id: "s4", beforeId: "s3" });
+});
+
 it("폴더를 누르면 안의 탭 목록 · 줄을 누르면 그 탭이 열리고 목록은 닫힌다", () => {
   mount([scene("s1"), scene("s2", F), scene("s3", F)], "s1");
   expect(host.querySelectorAll(".scene-tabscroll > .scene-tab-wrap")).toHaveLength(1); // 폴더 안 탭은 줄에 없다

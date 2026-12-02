@@ -52,7 +52,8 @@ interface Props {
   scenes: Scene[];
   activeId: string | null; // null = 계보(히스토리) 뷰
   workspaceContext: WorkspaceContext;
-  onSelect: (id: string | null) => void;
+  /** false = 이동 거절(Comfy 연결 실행 중·다른 창 소유 등) */
+  onSelect: (id: string | null) => boolean | void;
   onAdd: () => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
@@ -75,7 +76,7 @@ interface Props {
   onDetachScene?: (sceneId: string, screenX: number, screenY: number) => Promise<SceneWindowOpenResult>;
   onAttachScene?: (context: SceneWindowContext, beforeId?: string | null) => Promise<boolean>;
   // 탭 줄 맨 앞 목록 단추 — 누르면 목록, 목록에서 누르면 보던 캔버스로(Jay 12-02 'B 탭 줄만'). 씬별 창엔 주지 않는다.
-  listView?: { on: boolean; onChange: (list: boolean) => void };
+  listView?: { on: boolean; onChange: (list: boolean) => boolean | void };
 }
 
 type FolderItem = Extract<TabRowItem, { kind: "folder" }>;
@@ -730,8 +731,8 @@ export function SceneBar({
       }
       const at = order.indexOf(id);
       const next = order[at + 1] ?? order[at - 1];
-      if (next) onSelect(next);
-      else listView?.onChange(true);
+      // 이동이 거절되면(Comfy 연결 실행 중 등) 닫지 않는다 — 판은 그대로인데 탭만 사라졌다(묶음 리뷰 4 D2)
+      if ((next ? onSelect(next) : listView?.onChange(true)) === false) return;
     }
     setTabClosed(id, true);
   };
@@ -909,7 +910,8 @@ export function SceneBar({
         onClick={() => listView.onChange(!listView.on)}><GridIcon /></button>}
       {strip.left ? <button type="button" className="scene-tabnav" aria-label={t("이전")} title={t("이전")}
         onClick={() => strip.page(-1)}><ChevronIcon dir="left" /></button> : null}
-      <div ref={scrollRef} className={"scene-tabscroll" + (strip.left ? " cut-l" : "") + (strip.right ? " cut-r" : "")}>
+      {/* 끄는 동안 줄이 돌면(휠) 잰 칸 자리를 버린다 — 옛 자리로 폴더 판정·놓기를 해 화면과 다른 곳에 놓였다(묶음 리뷰 4 C2) */}
+      <div ref={scrollRef} className={"scene-tabscroll" + (strip.left ? " cut-l" : "") + (strip.right ? " cut-r" : "")} onScroll={() => { dragRectsRef.current = null; }}>
       {items.map((item, index) => {
         if (item.kind === "tab" && item.inFolder) return null; // 보는 탭이 폴더 안이면 아래에서 그 폴더 칸과 한 덩어리로 그린다
         const next = items[index + 1];

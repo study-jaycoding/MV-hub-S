@@ -29,7 +29,8 @@ const slotKey = (scope: string, n: number) => `mvhub.quickmark:${getAccountNames
 /** 저장된 값은 손상·옛 형식일 수 있는 외부 입력 — 모양이 맞지 않으면 없는 것으로 본다. */
 export function readQuickmark(scope: string, n: number): Quickmark | null {
   const raw = loadJSON<Record<string, unknown>>(slotKey(scope, n));
-  if (!raw || typeof raw !== "object" || typeof raw.at !== "string" || !raw.at) return null;
+  // at 은 빈 글자도 된다 — 그래프 프로젝트 맨 위 폴더의 경로가 ""(저장은 되는데 읽기가 버렸다, 묶음 리뷰 4 D1)
+  if (!raw || typeof raw !== "object" || typeof raw.at !== "string") return null;
   const { cx, cy, z } = raw;
   if (![cx, cy, z].every((v) => typeof v === "number" && Number.isFinite(v)) || (z as number) <= 0) return null;
   return { at: raw.at, cx: cx as number, cy: cy as number, z: z as number };
