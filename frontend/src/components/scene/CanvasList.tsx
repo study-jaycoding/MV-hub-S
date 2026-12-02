@@ -320,7 +320,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     if (!canAdd()) return;
     const id = onAdd();
     if (!id) return;
-    setQuery(""); setEditing({ id, created: true });
+    // 새 캔버스(폴더·공간·페이지 없음)를 가리는 찾기·필터를 푼다 — 가려지면 이름 칸이 안 뜨고 editing 이 남아 다른 카드 열기까지 막혔다(12-02 묶음 리뷰 지적 1)
+    setQuery(""); setFilter({ ws: null, folder: null, pages: false }); setEditing({ id, created: true });
   };
   const openMenu = (scene: Scene, x: number, y: number) => setMenu({ id: scene.id, x, y });
   const renderCard = (scene: Scene) => {

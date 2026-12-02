@@ -232,6 +232,17 @@ it("필터는 공간·폴더·페이지 있는 것으로 거르고, 🔍 찾기 
   openSearch(); expect(search().value).toBe("");
 });
 
+it("필터를 켠 채 새 캔버스를 만들면 필터를 풀어 새 카드·이름 칸을 보이고 다른 카드 열기를 막지 않는다(묶음 리뷰 지적 1)", () => {
+  props.onAdd = vi.fn(() => { props = { ...props, scenes: [...props.scenes, scene("New")] }; return "New"; });
+  draw(); tool("filter"); click(radio("folder")); click(radio("With pages")); key(document.querySelector('[role="menu"]')!, "Escape");
+  expect(cards()).toEqual([]);
+  click(host.querySelector(".canvas-list-add")!); draw();
+  expect(cards()).toContain("New"); expect(document.activeElement).toBe(renameInput());
+  expect(host.querySelectorAll(".canvas-list-tool")[1].classList.contains("on")).toBe(false);
+  key(renameInput(), "Escape"); vi.mocked(props.onOpen).mockClear();
+  click(button("A")); expect(props.onOpen).toHaveBeenCalledExactlyOnceWith("A");
+});
+
 it("폴더 판은 접고 펼친다", () => {
   draw(); const fold = host.querySelector<HTMLButtonElement>(".canvas-list-folder-box .canvas-list-fold")!;
   expect(fold.textContent).toBe("접기 ▴"); click(fold);

@@ -87,12 +87,13 @@
 .canvas-list-list .canvas-list-items { display: flex; flex-direction: column; gap: 8px; }
 .canvas-list-list .canvas-list-card { width: 100%; border: 1px solid var(--border2); border-radius: 10px; background: var(--panel2); }
 .canvas-list-list .canvas-list-current { border-color: var(--accent); }
-/* 목록 보기 열 — 미리보기 · 이름 · 공간 · 폴더 · 노드 · 생성 · 페이지(마지막 120px 열 자리에 페이지 단추를 얹는다) */
-.canvas-list-list .canvas-list-open, .canvas-list-columns { display: grid; grid-template-columns: 80px minmax(120px, 2fr) minmax(90px, 1fr) minmax(60px, 1fr) 56px 56px 120px; align-items: center; gap: 16px; padding: 7px 42px 7px 10px; }
+/* 목록 보기 열 — 미리보기 · 이름 · 공간 · 폴더 · 노드 · 생성 · 페이지(마지막 140px 열 자리에 페이지 단추를 얹는다) */
+.canvas-list-list .canvas-list-open, .canvas-list-columns { display: grid; grid-template-columns: 80px minmax(120px, 2fr) minmax(90px, 1fr) minmax(60px, 1fr) 56px 56px 140px; align-items: center; gap: 16px; padding: 7px 42px 7px 10px; }
 .canvas-list-list .canvas-list-stats { display: contents; }
 .canvas-list-list .canvas-list-stat-label { display: none; }
 .canvas-list-list .canvas-list-stat-pages { display: block; }
-.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 50%; left: calc(100% - 42px - 120px); margin: 0; transform: translateY(-50%); }
+/* 단추는 그 열 폭 안에서 줄을 바꾼다 — 'Pages 12 · Detached 12' 처럼 길면 ⋮ 자리·카드 밖으로 넘쳤다(12-02 묶음 리뷰 지적 3) */
+.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 50%; left: calc(100% - 42px - 140px); max-width: 140px; margin: 0; box-sizing: border-box; white-space: normal; text-align: left; line-height: 1.3; transform: translateY(-50%); }
 .canvas-list-list .canvas-list-folder-items { display: flex; flex-direction: column; gap: 8px; }
 .canvas-list-list .canvas-list-section, .canvas-list-list .canvas-list-folder-box { align-self: stretch; } /* 목록 판은 align-items: start 라 칸 제목 줄·폴더 판이 줄어들었다 */
 /* 목록 보기의 폴더 = 테두리 판 대신 다른 칸과 같은 제목 줄 — 판 안쪽 여백만큼 줄이 좁아져 열이 머리 줄보다 왼쪽으로 어긋났다 */
@@ -188,6 +189,6 @@ span.canvas-tree-fold { cursor: default; }
   .canvas-list-tools { margin-left: 0; width: 100%; }
   .canvas-list-tools input { flex: 1 1 100%; width: auto; }
   .canvas-list-items, .canvas-list-folder-items { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-  .canvas-list-list .canvas-list-open, .canvas-list-columns { grid-template-columns: 60px minmax(90px, 1fr) 48px 48px 120px; gap: 8px; }
+  .canvas-list-list .canvas-list-open, .canvas-list-columns { grid-template-columns: 60px minmax(90px, 1fr) 48px 48px 140px; gap: 8px; }
   .canvas-list-list .canvas-list-workspace, .canvas-list-list .canvas-list-folder, .canvas-list-columns > span:nth-child(3), .canvas-list-columns > span:nth-child(4) { display: none; }
 }
