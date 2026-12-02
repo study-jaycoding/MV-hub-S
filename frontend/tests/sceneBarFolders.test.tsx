@@ -102,7 +102,8 @@ it("폴더 추가 = 줄 맨 끝에 빈 폴더, 이름이 골라진 채 열린다
   enter();
   expect(nameInput()).toBeNull();
   expect(folderChip()?.textContent).toBe("Act_09");
-  const order = [...host.querySelectorAll(".scene-bar > *")].map((el) => el.className.split(" ")[0]).filter((c) => c.startsWith("scene-tab") || c === "scene-add");
+  // 탭·폴더는 도는 칸(.scene-tabscroll, 12-02 넘김) 안, ＋ 는 칸 밖
+  const order = [...host.querySelectorAll(".scene-tabscroll > *, .scene-bar > .scene-add")].map((el) => el.className.split(" ")[0]).filter((c) => c.startsWith("scene-tab") || c === "scene-add");
   expect(order).toEqual(["scene-tab-wrap", "scene-tab-folder", "scene-add"]);
   expect(onTabFolder).not.toHaveBeenCalled();
 });
@@ -124,7 +125,7 @@ it("탭을 폴더 가운데에 놓으면 그 폴더 마지막 탭 뒤로 넣는�
 
 it("폴더를 누르면 안의 탭 목록 · 줄을 누르면 그 탭이 열리고 목록은 닫힌다", () => {
   mount([scene("s1"), scene("s2", F), scene("s3", F)], "s1");
-  expect(host.querySelectorAll(".scene-bar > .scene-tab-wrap")).toHaveLength(1); // 폴더 안 탭은 줄에 없다
+  expect(host.querySelectorAll(".scene-tabscroll > .scene-tab-wrap")).toHaveLength(1); // 폴더 안 탭은 줄에 없다
   expect(folderChip()!.textContent).toBe("Act_012");
   act(() => { folderChip()!.click(); });
   expect(menuItems().map((el) => el.textContent)).toEqual(["s2", "s3"]);

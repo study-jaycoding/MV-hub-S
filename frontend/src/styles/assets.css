@@ -1232,7 +1232,7 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 *::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.18); background-clip: padding-box; }
 *::-webkit-scrollbar-track { background: transparent; }
 
-/* 폴더 카드와 탭은 라이브러리/씬의 기존 모양을 재사용한다. 폴더 탭 줄은 캔버스 탭 줄과 같은 .scene-tabstrip(넘치면 탭이 좁아짐 — 옛 가로 스크롤 대신, Jay 12-02). */
+/* 폴더 카드와 탭은 라이브러리/씬의 기존 모양을 재사용한다. 폴더 탭 줄은 캔버스 탭 줄과 같은 .scene-tabstrip(넘치면 ‹ › 로 줄을 돌림 — lib/useTabStrip.ts, Jay 12-02). */
 .assets-folder-tabs { flex: none; min-width: 0; }
 .assets-folder-grid {
   flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; display: grid; grid-auto-rows: max-content; align-content: start;

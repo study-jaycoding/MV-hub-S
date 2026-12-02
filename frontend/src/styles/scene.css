@@ -2234,31 +2234,47 @@
 .scene-tab-folder-join.cur .scene-tab-folder-count { color: rgba(var(--accent-rgb), 0.7); }
 /* 캔버스 탭 줄 = 크롬 탭 모양(Jay 2026-12-02 시안 B '만들어', docs/status/캔버스_씬탭줄_크롬식B_2026-12-02.md).
    켜진 라임 탭이 줄 바닥선을 덮고 아래 양 모서리가 바깥으로 휜다 · 꺼진 탭은 글자만(테두리·흐림 없음 — 9-15 '한 치수 작게'는 위 규칙 그대로) + 짧은 세로선
-   (켜진·올린 칸 옆에선 사라짐) · 묶음 = 줄 바닥에 붙은 옅은 상자(보는 탭이면 라임 빛) · 이름은 '…' 대신 끝을 흐린다 · 넘치면 줄을 바꾸지 않고 탭이 좁아진다.
+   (켜진·올린 칸 옆에선 사라짐) · 묶음 = 줄 바닥에 붙은 옅은 상자(보는 탭이면 라임 빛) · 이름은 '…' 대신 끝을 흐린다.
+   넘치면 탭은 그 폭 그대로, 탭이 든 칸(.scene-tabscroll)이 옆으로 돌고 가려진 쪽에 ‹(목록 단추 오른쪽)·›(＋ 왼쪽), 폴더는 아이콘만(.narrow) — lib/useTabStrip.ts(Jay 12-02 넘김 시안).
    .scene-bar 틀을 쓰는 줄 중 캔버스 탭 줄(SceneBar)과 어셋·라이브러리 폴더 탭(FolderTabs, Jay 12-02)이 뿌리에 .scene-tabstrip 을 얹는다.
    높이는 옛 줄과 같은 39px(Jay 12-02) — 켜진 탭 35px(아래 1px 은 바닥선을 덮음) + 위 여백 4px. */
-.scene-tabstrip {
-  flex-wrap: nowrap; align-items: flex-end; gap: 2px; min-height: 39px; padding: 4px 12px 0;
-  overflow-x: clip; /* shortcut: 탭이 아주 많아 가장 좁게 줄여도 넘치면 오른쪽(＋ 포함)이 잘린다 — 그만큼 쓰게 되면 탭 줄 스크롤을 단다 */
+.scene-tabstrip { flex-wrap: nowrap; align-items: flex-end; gap: 2px; min-height: 39px; padding: 4px 12px 0; }
+.scene-tabstrip > :is(.scene-add, .scene-list-btn, .scene-tabnav, .scene-tab-dropghost, .scene-restore, .scene-window-retry) { flex: none; margin-bottom: 4px; }
+/* 탭이 도는 칸 — 스크롤 막대는 숨기고 ‹ ›·휠·가로 스크롤로 돌린다. 켜진 탭이 줄 바닥선을 덮도록 칸이 1px 아래까지(그 1px 은 칸 안쪽 여백) */
+.scene-tabscroll {
+  position: relative; display: flex; align-items: flex-end; gap: 2px; flex: 0 1 auto; min-width: 0; align-self: stretch;
+  margin-bottom: -1px; padding: 0 2px 1px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
-.scene-tabstrip > :is(.scene-add, .scene-list-btn, .scene-tab-dropghost, .scene-restore, .scene-window-retry) { flex: none; margin-bottom: 4px; }
-.scene-tabstrip .scene-list-btn { height: 28px; border-color: transparent; }
+.scene-tabscroll::-webkit-scrollbar { display: none; }
+.scene-tabscroll.cut-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px); mask-image: linear-gradient(90deg, transparent, #000 28px); }
+.scene-tabscroll.cut-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.scene-tabscroll.cut-l.cut-r {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+/* 넘김 ‹ › — 가려진 쪽에만 생긴다. 14px 아이콘 · 26px 칸(짝수끼리 가운데) */
+.scene-tabnav {
+  display: grid; place-items: center; width: 26px; height: 28px; padding: 0; border: 0; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07); color: #d3d6dc; cursor: pointer;
+}
+.scene-tabnav:hover { background: rgba(255, 255, 255, 0.13); color: var(--text); }
+.scene-tabnav svg { display: block; }
+.scene-tabstrip.narrow .scene-tab-folder-name { display: none; } /* 좁을 땐 폴더는 아이콘(+개수)만(Jay 12-02) */
+.scene-tabstrip .scene-list-btn { position: relative; height: 28px; margin-right: 6px; border-color: transparent; }
+.scene-tabstrip .scene-list-btn::after { content: ""; position: absolute; right: -5px; top: 6px; width: 1px; height: 16px; background: var(--border2); pointer-events: none; }
 .scene-tabstrip .scene-list-btn:not(.on):hover { border-color: transparent; background: rgba(255, 255, 255, 0.07); }
 .scene-tabstrip .scene-add { width: 28px; height: 28px; margin-left: 4px; padding: 0; border-color: transparent; background: rgba(var(--accent-rgb), 0.08); }
 .scene-tabstrip .scene-add:hover { border-color: transparent; background: rgba(var(--accent-rgb), 0.16); }
-.scene-tabstrip .scene-tab-wrap { flex: 0 1 auto; min-width: 36px; height: 28px; margin-bottom: 4px; overflow: visible; }
-/* 꺼진 탭은 넘칠 때 같은 비율로 좁아진다(켜진 탭·폴더 칩·＋ 는 안 줄어 ＋ 가 밀려나지 않는다) — 안은 칸에서 자르되 왼쪽 세로선은 그린다 */
-.scene-tabstrip .scene-tab-wrap:not(.on) { opacity: 1; border-color: transparent; overflow: clip; overflow-clip-margin: 4px; }
+.scene-tabstrip .scene-tab-wrap { flex: none; height: 28px; margin-bottom: 4px; overflow: visible; }
+.scene-tabstrip .scene-tab-wrap:not(.on) { opacity: 1; border-color: transparent; }
 .scene-tabstrip .scene-tab-wrap:not(.on):hover { background: rgba(255, 255, 255, 0.07); }
 .scene-tabstrip .scene-tab-wrap.away { border-color: var(--muted2); }
 .scene-tabstrip .scene-tab-wrap.dragging { opacity: 0.45; }
-.scene-tabstrip .scene-tab { flex: 0 1 auto; min-width: 0; height: 100%; text-overflow: clip; }
+.scene-tabstrip .scene-tab { height: 100%; text-overflow: clip; }
 .scene-tabstrip .scene-tab-wrap:not(.on) .scene-tab { padding: 0 2px 0 10px; color: var(--muted); }
-/* 좁아질 땐 × 자리가 먼저 줄어 이름 앞 글자가 남는다(크롬도 좁은 탭엔 × 를 안 보인다) */
-.scene-tabstrip .scene-tab-wrap:not(.on) .scene-del { flex: 0 100 24px; min-width: 0; overflow: hidden; }
 .scene-tabstrip .scene-tab-wrap:not(.on):hover .scene-tab { color: #c9ccd3; }
 .scene-tabstrip .scene-tab-wrap.away .scene-tab { color: var(--muted2); }
-.scene-tabstrip .scene-tab-wrap.on { z-index: 1; flex-shrink: 0; height: 35px; margin: 0 9px -1px; padding-bottom: 3px; border-radius: 10px 10px 0 0; }
+.scene-tabstrip .scene-tab-wrap.on { z-index: 1; height: 35px; margin: 0 9px -1px; padding-bottom: 3px; border-radius: 10px 10px 0 0; }
 .scene-tabstrip .scene-tab-wrap.on .scene-tab { background: transparent; padding: 0 2px 0 13px; }
 .scene-tabstrip .scene-tab-wrap.on::before, .scene-tabstrip .scene-tab-wrap.on::after { content: ""; position: absolute; bottom: -1px; width: 10px; height: 10px; pointer-events: none; }
 .scene-tabstrip .scene-tab-wrap.on::before { left: -11px; background: radial-gradient(circle at 0 0, transparent 9.5px, var(--accent) 10px); }
@@ -2269,7 +2285,7 @@
 /* 묶음 = 폴더와 옆에 붙은 탭을 줄 바닥에 붙은 옅은 상자가 감싼다(Jay 12-02 묶음 시안 ③ — 칩 + 밑줄은 따로 떠 보여 뺐다).
    보는 탭이 그 안이면 상자가 라임 빛, 폴더 글자 라임. 폴더 칸은 상자 안에서 바탕 없이 글자만(올리면·열면 옅은 바탕) */
 .scene-tabstrip .scene-tab-folder-join {
-  position: relative; flex: 0 1 auto; min-width: 0; align-items: flex-end; gap: 2px; height: 34px; padding: 0 3px;
+  position: relative; flex: none; align-items: flex-end; gap: 2px; height: 34px; padding: 0 3px;
   border: 0; border-radius: 10px 10px 0 0; background: rgba(255, 255, 255, 0.05);
 }
 .scene-tabstrip .scene-tab-folder-join.cur { background: rgba(var(--accent-rgb), 0.07); }
@@ -2281,16 +2297,15 @@
 /* 묶음 안 켜진 탭도 테두리 1px 를 둔다 — 휜 모서리 자리(left·right -11px, bottom -1px)가 테두리 기준이라, 없으면 모서리가 1px 떨어지고 1px 내려가 이음매가 보였다(Jay 12-02) */
 .scene-tabstrip .scene-tab-folder-join .scene-tab-wrap.on { border: 1px solid var(--accent); }
 /* 세로선 — 칸 왼쪽 틈에. 켜진 칸·올린 칸과 그 오른쪽 칸에선 없다(크롬과 같다). 묶음 상자는 상자 끝이 경계라 선이 없다 */
-.scene-tabstrip > * + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before {
+.scene-tabscroll > * + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before {
   content: ""; position: absolute; left: -2px; top: 50%; width: 1px; height: 16px; transform: translateY(-50%); background: var(--border2); pointer-events: none;
 }
-.scene-tabstrip > :is(.scene-tab-wrap, .scene-tab-folder):not(.on):hover::before,
-.scene-tabstrip > :is(.on, .cur, :hover) + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before { display: none; }
-/* 이름 끝 흐림 — 12자에서 잘렸거나(data-cut) 칸이 좁아 넘칠 때만(data-overflow, SceneBar 가 잰다) */
+.scene-tabscroll > :is(.scene-tab-wrap, .scene-tab-folder):not(.on):hover::before,
+.scene-tabscroll > :is(.on, .cur, :hover) + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before { display: none; }
+/* 이름 끝 흐림 — 12자에서 잘렸거나(data-cut) 칸 폭을 넘칠 때만(data-overflow, useTabStrip 이 잰다) */
 .scene-tabstrip :is(.scene-tab-name, .scene-tab-folder-name) { text-overflow: clip; }
 .scene-tabstrip .scene-tab-name:is([data-cut], [data-overflow="true"]), .scene-tabstrip .scene-tab-folder-name[data-overflow="true"] {
-  /* 아주 좁아진 칸에서도 앞 절반은 또렷하게 */
-  -webkit-mask-image: linear-gradient(90deg, #000 max(50%, 100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 max(50%, 100% - 22px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
 }
 /* 떠 있는 작은 메뉴('+' 우클릭 · 폴더 우클릭 · 폴더 안 목록) */
 .scene-tab-menu {

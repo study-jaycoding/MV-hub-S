@@ -95,6 +95,9 @@ describe("씬 탭 — 긴 이름은 12자에서 자르고 끝을 흐린다", () 
     render([scene("s1", SHORT), scene("s2", "가나다라마바사아자")]);
     expect([...host.querySelectorAll<HTMLElement>(".scene-tab-name")].map((name) => name.dataset.overflow)).toEqual(["false", "true"]);
     expect(host.querySelector(".scene-bar")!.classList.contains("scene-tabstrip")).toBe(true);
+    // 줄이 넘치면(칸 200 > 보이는 100) 탭은 그대로 두고 오른쪽 넘김 › 만 생긴다(처음엔 왼쪽이 안 가려져 ‹ 없음) · 폴더는 아이콘만(narrow) — 12-02 넘김
+    expect([...host.querySelectorAll(".scene-tabnav")].map((button) => button.getAttribute("aria-label"))).toEqual(["다음"]);
+    expect(host.querySelector(".scene-bar")!.classList.contains("narrow")).toBe(true);
     const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.scene-tabstrip \.scene-tab-name:is\(\[data-cut\], \[data-overflow="true"\]\)[^{]*\{[^}]*mask-image/);
   });

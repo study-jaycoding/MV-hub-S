@@ -33,7 +33,8 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { cachedWorkspaceOptions } from "../../lib/workspaceOptionsCache";
 import { HostConfirm } from "../common/HostConfirm";
 import { WorkspaceMark } from "../common/WorkspaceMark";
-import { GridIcon, StepIcon } from "../common/ViewIcons";
+import { ChevronIcon, GridIcon, StepIcon } from "../common/ViewIcons";
+import { useTabStrip } from "../../lib/useTabStrip";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneNameInput, SceneTipName } from "./SceneNameInput";
@@ -300,24 +301,10 @@ export function SceneBar({
   }
   const openItem = openFolder ? items.find((item): item is FolderItem => item.kind === "folder" && item.folder.id === openFolder.id) : undefined;
   const barRef = useRef<HTMLDivElement>(null);
-  // 넘치는 이름만 끝을 흐린다('…' 대신 — ScenePagePath·CanvasList 와 같은 data-overflow). 탭 줄은 줄을 바꾸지 않고 탭이 좁아지므로(Jay 12-02 B안)
-  //  이름 칸 크기가 바뀔 때도 다시 잰다. 탭 구성·이름이 바뀔 때만 다시 건다 — 카드를 고칠 때마다 크기를 읽지 않게.
-  const nameKey = [highlightedId, editingId, editingFolderId, detachedIds?.size,
-    ...items.map(item => `${item.key}:${item.kind === "tab" ? item.scene.name : item.folder.name}`)].join("\n");
-  useLayoutEffect(() => {
-    const bar = barRef.current;
-    if (!bar) return;
-    const names = bar.querySelectorAll<HTMLElement>(".scene-tab-name, .scene-tab-folder-name");
-    const mark = () => names.forEach(name => {
-      const overflow = String(name.scrollWidth > name.clientWidth);
-      if (name.dataset.overflow !== overflow) name.dataset.overflow = overflow;
-    });
-    mark();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(mark);
-    names.forEach(name => observer.observe(name));
-    return () => observer.disconnect();
-  }, [nameKey]);
+  // 탭 줄 넘김(Jay 12-02) — 탭은 가로로 도는 칸에, 가려진 쪽에 ‹ ›, 좁을 땐 폴더 아이콘만, 넘치는 이름만 끝 흐림('…' 대신)
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const strip = useTabStrip(scrollRef, [highlightedId, editingId, editingFolderId, detachedIds?.size, fileOver,
+    ...items.map(item => `${item.key}:${item.kind === "tab" ? item.scene.name : item.folder.name}`)].join("\n"), highlightedId);
   const itemRefs = useRef(new Map<string, HTMLElement>()); // 줄 칸 열쇠 → 요소(탭은 .scene-tab-wrap, 폴더는 칸 단추)
   const listRowRefs = useRef(new Map<string, HTMLElement>()); // 열린 폴더 목록의 씬 id → 줄
   const suppressClickRef = useRef(false); // 드래그 직후의 합성 클릭 한 번을 삼킨다
@@ -782,7 +769,7 @@ export function SceneBar({
   };
 
   return (
-    <div className={"scene-bar scene-tabstrip" + (fileOver ? " file-over" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
+    <div className={"scene-bar scene-tabstrip" + (strip.narrow ? " narrow" : "") + (fileOver ? " file-over" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
       onMouseDownCapture={event => {
         if ((event.target as Element).closest("[data-scene-retry]")) return;
         if (event.target instanceof HTMLImageElement) event.target.draggable = false;
@@ -816,6 +803,9 @@ export function SceneBar({
       {listView && <button type="button" className={"scene-list-btn" + (listView.on ? " on" : "")} aria-pressed={listView.on}
         aria-label={t("모든 캔버스 목록")} title={listView.on ? t("보던 캔버스로 돌아가기") : t("모든 캔버스 목록")}
         onClick={() => listView.onChange(!listView.on)}><GridIcon /></button>}
+      {strip.left ? <button type="button" className="scene-tabnav" aria-label={t("이전")} title={t("이전")}
+        onClick={() => strip.page(-1)}><ChevronIcon dir="left" /></button> : null}
+      <div ref={scrollRef} className={"scene-tabscroll" + (strip.left ? " cut-l" : "") + (strip.right ? " cut-r" : "")}>
       {items.map((item, index) => {
         if (item.kind === "tab" && item.inFolder) return null; // 보는 탭이 폴더 안이면 아래에서 그 폴더 칸과 한 덩어리로 그린다
         const next = items[index + 1];
@@ -841,6 +831,8 @@ export function SceneBar({
       })}
       {/* 맨 뒤에 놓을 때의 삽입선 */}
       {dropLineKey === null ? <span className="scene-drop-line" /> : null}
+      </div>
+      {/* 새 탭 자리는 도는 칸 밖 — 줄이 넘쳐도 늘 보이고, 아래로 내려오는 안내 알약이 칸에 잘리지 않는다 */}
       {fileOver ? (
         // 파일을 끄는 동안의 새 탭 자리 — 히스토리 탭은 맨 뒤에 생긴다
         <>
@@ -851,6 +843,8 @@ export function SceneBar({
           </span>
         </>
       ) : null}
+      {strip.right ? <button type="button" className="scene-tabnav" aria-label={t("다음")} title={t("다음")}
+        onClick={() => strip.page(1)}><ChevronIcon dir="right" /></button> : null}
       {!fixedScene ? <button
         className="scene-add"
         onClick={onAdd}

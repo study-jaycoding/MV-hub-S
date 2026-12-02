@@ -142,6 +142,10 @@ export function InfoIcon() {
     </svg>
   );
 }
+// 탭 줄 넘김 ‹ › (Jay 2026-12-02) — 상자 가운데가 x=12 라 짝수 칸(26px 단추) 가운데에 선다
+export function ChevronIcon({ dir }: { dir: "left" | "right" }) {
+  return <svg {...TOGGLE_ICON} width={14} height={14} strokeWidth={2.4} aria-hidden="true"><path d={dir === "left" ? "M15 6 9 12l6 6" : "M9 6l6 6-6 6"} /></svg>;
+}
 // 빼기·더하기 — 글자 −/+ 는 1.5~2.4px 아래였다(2026-09-22 실측). 기본은 캔버스 카드 배치(굵게), 줌은 8px·선 2.
 export function StepIcon({ plus, size = 12, stroke = 3 }: { plus?: boolean; size?: number; stroke?: number }) {
   return (
