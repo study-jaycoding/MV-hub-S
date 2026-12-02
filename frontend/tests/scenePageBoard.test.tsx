@@ -14,6 +14,7 @@ import { writeScenesStore, settleSceneStoreForTest, delaySceneStoreWritesForTest
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { getAccountNamespace } from "../src/lib/accountScope";
 import * as flash from "../src/lib/flash";
+import * as popup from "../src/lib/popupWindows";
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => ({ genData: {}, genDataRef: { current: {} }, setGenData: () => {}, missingIds: new Set(), disabledIds: new Set(), refParents: {} }) }));
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
@@ -215,6 +216,41 @@ it.each([["page", "root"], ["root", null]] as const)("%s 판에서 U 를 누르�
   await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true, cancelable: true })); });
   if (expected) expect(open).toHaveBeenCalledExactlyOnceWith(expected);
   else expect(open).not.toHaveBeenCalled();
+});
+it("노드 메뉴의 Page(P)는 Comfy 바로 위에 있고, 고르면 막대와 같은 관문으로 커서 자리에 페이지를 놓는다(Jay 12-02 시안 2)", async () => {
+  const fixture = await boardFixture();
+  const board = host.querySelector<HTMLElement>(".scene-board")!;
+  await act(async () => board.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 300, clientY: 250 })));
+  await act(async () => board.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+  const names = [...host.querySelectorAll(".scene-nodepick-name")].map(el => el.textContent);
+  expect(names.slice(names.indexOf("Head"), names.indexOf("Head") + 3)).toEqual(["Head", "Page", "Comfy"]);
+  expect(host.querySelector(".scene-nodepick-item.dim")).toBeNull();
+  await act(async () => board.dispatchEvent(new KeyboardEvent("keydown", { key: "p", bubbles: true, cancelable: true })));
+  await act(async () => { await settleSceneStoreForTest(); await Promise.resolve(); });
+  expect(host.querySelector(".scene-nodepick")).toBeNull();
+  const child = listPersistedScenes(null).find(scene => scene.pageOf?.parentId === "root")!;
+  expect(child).toBeDefined(); expect(fixture.save).toHaveBeenCalled();
+  const cards = listScenes(null).find(scene => scene.id === "root")!.cards;
+  expect(cards).toMatchObject([{ kind: "page", pageId: child.id }]);
+  // 자리 = 다른 노드와 같은 피커 자리(커서를 기준으로 카드 가운데를 맞춤) — 커서 왼쪽 위로 당겨진다
+  expect(cards[0].x).toBeGreaterThan(150); expect(cards[0].x).toBeLessThan(300);
+  expect(cards[0].y).toBeGreaterThan(100); expect(cards[0].y).toBeLessThan(250);
+});
+it("막대 페이지 칸이 막히는 창(탭 주인 아님)이면 노드 메뉴 Page 도 흐리고, 누르면 안내만 하고 페이지를 만들지 않는다", async () => {
+  const fixture = await boardFixture();
+  vi.spyOn(popup, "ownsTabList").mockReturnValue(false);
+  const notice = vi.spyOn(flash, "flashMsg");
+  await fixture.show();
+  const board = host.querySelector<HTMLElement>(".scene-board")!;
+  await act(async () => board.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 300, clientY: 250 })));
+  await act(async () => board.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+  const pageItem = [...host.querySelectorAll<HTMLElement>(".scene-nodepick-item")].find(el => el.textContent?.includes("Page"))!;
+  expect(pageItem.classList.contains("dim")).toBe(true); expect(pageItem.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => pageItem.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+  await act(async () => { await settleSceneStoreForTest(); await Promise.resolve(); });
+  expect(notice).toHaveBeenCalledWith("페이지는 메인 창에서만 만들 수 있어요");
+  expect(listPersistedScenes(null).some(scene => scene.pageOf)).toBe(false);
+  expect(fixture.save).not.toHaveBeenCalled();
 });
 it("하위 씬 확정을 기다리는 동안 삭제되면 떨어진 페이지가 남았다고 안내하지 않는다", async () => {
   const fixture = await boardFixture();

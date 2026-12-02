@@ -2601,7 +2601,11 @@ export function SceneBoard({
     if (!picker) return;
     const at = picker.center ? centerSpawn() : { x: picker.cx, y: picker.cy };
     setNodePicker(null);
-    if (kind === "generation") createGenerationConnected(at);
+    // 페이지는 막대 페이지 칸과 같은 관문(placePage)으로만 만든다 — 막대가 막히는 창이면 안내만
+    if (kind === "page") {
+      if (pageBlockedHere()) flashMsg(t("페이지는 메인 창에서만 만들 수 있어요"));
+      else void placePage({ x: Math.round(at.x), y: Math.round(at.y) });
+    } else if (kind === "generation") createGenerationConnected(at);
     else createNode(kind, at);
   };
 
@@ -2647,6 +2651,8 @@ export function SceneBoard({
     if (wanted.account === getAccountNamespace() && wanted.parentId === scene.id) setRailTool("page");
   }, [scene.id]);
   const pageBusy = useRef(false);
+  // 막대 페이지 칸·노드 메뉴 Page 가 함께 막히는 창(씬별 창이거나 탭 주인이 아님)
+  const pageBlockedHere = () => !!currentSceneWindow() || !ownsTabList();
   const pageAllowed = () => showObjectToolbar && ownsTabList() && !currentSceneWindow() && ownsScene(canvasSceneTarget(scene.id))
     && listScenes(null).some(item => item.id === scene.id)
     && !relationProblem(listScenes(null), scene.id) && depthOf(listScenes(null), scene.id) < PAGE_MAX_DEPTH;
@@ -4982,7 +4988,7 @@ export function SceneBoard({
 
       {/* 화면 도구는 캔버스 층 밖에 두어 팬·줌에 다시 배치하지 않는다. */}
       {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} drawSettings={drawSettings} onDrawSettings={settings => { setDrawSettings(settings); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(settings)); } catch {} }} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
-        pageDisabled={!!currentSceneWindow() || !ownsTabList()}
+        pageDisabled={pageBlockedHere()}
         onAdd={anchor => { if (!backgroundKeysBlocked() && !cardMenuRef.current) { chooseRailTool("select"); toggleNodePicker(anchor); } }} />}
       {/* Tab은 커서 자리, ＋는 화면 가운데에 생성한다. 배경/Esc 로 닫힘. */}
       {nodePicker && (
@@ -4999,10 +5005,12 @@ export function SceneBoard({
               }} /></label>
             {filteredNodes.map(({ label, key, kind }) => {
               const run = () => createNodeFromPicker(kind);
+              const blocked = kind === "page" && pageBlockedHere();
               return (
               <button
                 key={kind}
-                className="scene-nodepick-item"
+                className={"scene-nodepick-item" + (blocked ? " dim" : "")}
+                aria-disabled={blocked || undefined}
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   run();
