@@ -1,7 +1,7 @@
 import { getAccountNamespace } from "../../lib/accountScope";
 import { canvasSceneTarget, ownsScene } from "../../lib/popupWindows";
 import {
-  confirmSceneWrite, listScenes, listPersistedScenes, updateScenesWith,
+  confirmSceneWrite, listScenes, listPersistedScenes, readSceneCamera, updateScenesWith,
   variantIds, importScene, mergeScenesFromBackup, type SceneSnapshot,
   type Scene, type SceneCard, type SceneEdge,
 } from "../../lib/scenes";
@@ -168,9 +168,11 @@ export function createCanvasDocumentPort(adapter: {
     ? (persisted ? listPersistedScenes(null) : listScenes(null)).find(scene => scene.id === target.sceneId) : undefined;
   const flush = (target: CanvasTarget): CanvasWriteReceipt => {
     if (!authorized(target)) return stopped();
-    const result = confirmSceneWrite(() => { adapter.flushPending(target.sceneId); return !!snapshot(target); });
+    // 존재 확인은 사본 없이(readSceneCamera) — 읽기 사본은 바뀐 씬마다 새로 만들어, 카메라를 막 쓴 큰 씬이면 여기서 씬 전체를 글자로 바꿨다(Codex 리뷰)
+    const result = confirmSceneWrite(() => { adapter.flushPending(target.sceneId);
+      return target.accountNamespace === getAccountNamespace() && readSceneCamera(null, target.sceneId).exists; });
     // 확인용 비교(작업본·확정본 씬 사본 두 벌 + JSON 두 벌)는 confirmed 를 읽을 때만 만든다 — 카메라 저장 전 확정처럼 결과를 버리는 호출이
-    //  2,000장·CPU 4배에서 저장마다 100ms 넘게 붙잡았다(12-02 실측·프로파일). 바로 읽는 쪽(placePage)은 같은 시점·같은 결과.
+    //  2,000장·CPU 4배에서 저장마다 100ms 넘게 붙잡았다(12-02 실측·프로파일). 바로 읽는 쪽(placePage·McpConnection)은 같은 틱에 읽어 같은 시점·결과.
     let confirmed: Promise<boolean> | undefined;
     return { queued: result.value, get confirmed() {
       return confirmed ??= result.confirmed.then(ok => result.value && ok && authorized(target)

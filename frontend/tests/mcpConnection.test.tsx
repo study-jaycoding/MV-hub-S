@@ -18,6 +18,11 @@ vi.mock("../src/lib/http", async original => {
 vi.mock("../src/lib/scenes", async (original) => ({
   ...await original<typeof import("../src/lib/scenes")>(),
   listScenes: io.scenes, listPersistedScenes: io.scenes, confirmSceneWrite: io.confirm,
+  // 작업본의 존재·카메라만 읽기(사본 없음 — canvas flush 의 존재 확인) — 가짜 작업본(io.scenes)과 같은 씬을 본다
+  readSceneCamera: (_projectId: string | null, sceneId: string) => {
+    const scene = ((io.scenes() ?? []) as Scene[]).find(item => item.id === sceneId);
+    return scene ? { exists: true, ...(scene.camera ? { camera: scene.camera } : {}) } : { exists: false };
+  },
 }));
 vi.mock("../src/api", () => ({ api: {
   projects: vi.fn(), models: vi.fn(), projectFolder: vi.fn(), modelParams: vi.fn(),
