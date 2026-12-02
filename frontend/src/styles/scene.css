@@ -854,13 +854,17 @@
 .scene-card-hd.scene-node-icon-label > .scene-node-logo { margin: -3px -2px; }
 
 /* 캔버스 층 밖의 도구는 팬·줌과 함께 커지지 않는다. 메뉴 바탕보다 위라 ＋로 다시 닫을 수 있다. */
+/* 평소엔 왼쪽 가장자리 기준 70% 크기·흐리게, 마우스를 올리거나 초점이 들어오거나 메모·그리기 칸이 열려 있으면(.open) 지금 크기(Jay 12-02) */
 .scene-tool-rail {
-  position: absolute; z-index: 71; left: 12px; top: 50%; transform: translateY(-50%);
+  position: absolute; z-index: 71; left: 12px; top: 50%; transform: translateY(-50%) scale(0.7); transform-origin: left center; opacity: 0.45;
+  transition: transform 0.14s ease, opacity 0.14s ease;
   box-sizing: border-box; width: 42px; max-height: calc(100% - 24px); overflow-y: auto;
   display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px;
   background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 21px;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
+.scene-tool-rail:hover, .scene-tool-rail:focus-within, .scene-tool-rail.open { transform: translateY(-50%); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .scene-tool-rail { transition: none; } }
 .scene-tool-rail button { position: relative; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: transparent; color: #e9ecf1; cursor: pointer; }
 .scene-tool-rail button:hover { background: rgba(255, 255, 255, 0.06); }
 .scene-tool-rail button.on { background: #fff; color: #131416; }

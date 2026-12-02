@@ -24,6 +24,8 @@ it("renders empty, populated, missing pages without making content", async () =>
   await act(async () => root.render(<PageCard page={page} />)); expect(host.textContent).toContain("더블클릭해 들어가기");
   await act(async () => root.render(<PageCard page={{ ...page, cards: [{ id: "t", kind: "text", x: 0, y: 0 }] }} count={1} />));
   expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(1); expect(host.textContent).toContain("카드 1 · 페이지 1");
+  // 이름표·이름 줄 앞은 막대의 '페이지 놓기' 아이콘(겹친 장) — 글자 네모 ▢ 가 아니다(Jay 12-02 시안 A)
+  expect(host.querySelectorAll(".scene-page-badge svg, .scene-page-card footer strong svg")).toHaveLength(2); expect(host.textContent).not.toContain("▢");
   await act(async () => root.render(<PageCard />)); expect(host.textContent).toContain("페이지를 찾을 수 없습니다");
 });
 it("page commands reject duplicate entrances and page connections and keep GPU disabled", () => {

@@ -40,7 +40,8 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDr
     observer.observe(board);
     return () => observer.disconnect();
   }, [tool, board]);
-  return <><div ref={railRef} className="scene-tool-rail" role="toolbar" aria-label="캔버스 도구"
+  // 메모·그리기 색 칸은 막대 단추 위치를 재서 붙는다 — 칸이 열린 동안은 막대를 줄이지 않는다(scene.css .open)
+  return <><div ref={railRef} className={"scene-tool-rail" + (tool === "memo" || tool === "draw" ? " open" : "")} role="toolbar" aria-label="캔버스 도구"
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     <button title="선택" aria-label="선택" aria-pressed={tool === "select"} className={tool === "select" ? "on" : ""} onClick={() => onTool("select")}><CanvasToolIcon kind="select" /></button>

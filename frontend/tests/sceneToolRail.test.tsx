@@ -88,6 +88,18 @@ it("막대는 보드 직계·정해진 순서·17px 아이콘이며 페이지는
   await click(tool("손 — 끌어서 화면 이동")); await click(tool("메모 놓기")); expect(tool("메모 놓기").getAttribute("aria-pressed")).toBe("true");
 });
 
+it("막대는 평소 70%·흐리게, 마우스·초점·메모/그리기 칸이 열려 있으면 지금 크기(Jay 12-02)", async () => {
+  const css = readFileSync("src/styles/scene.css", "utf8"), rule = (selector: string) => css.slice(css.indexOf(`\n${selector} {`) + 1).split("}")[0];
+  for (const token of ["transform: translateY(-50%) scale(0.7)", "transform-origin: left center", "opacity: 0.45"]) expect(rule(".scene-tool-rail")).toContain(token);
+  const full = rule(".scene-tool-rail:hover, .scene-tool-rail:focus-within, .scene-tool-rail.open");
+  expect(full).toContain("transform: translateY(-50%);"); expect(full).toContain("opacity: 1");
+  const noop = () => {};
+  const draw = (tool: SceneRailTool) => act(async () => root.render(<SceneToolRail tool={tool} drawSettings={{ tool: "pen", width: 2, color: "#ffffff" }} onDrawSettings={noop} memoColor="#e2e8f0" onTool={noop} onMemoColor={noop} onUndo={noop} onRedo={noop} onAdd={noop} />));
+  for (const [kind, open] of [["select", false], ["hand", false], ["head", false], ["table", false], ["page", false], ["memo", true], ["draw", true]] as const) {
+    await draw(kind); expect(q(".scene-tool-rail").classList.contains("open")).toBe(open);
+  }
+});
+
 it("손/T는 보드 덮개 하나로 카드 위·안내와 막대 아래를 덮고 끄는 동안은 grabbing이 우선한다", () => {
   const css = readFileSync("src/styles/scene.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
