@@ -198,7 +198,14 @@ it("결과 배지 줌 크기(Jay 12-01) — 결과가 하나라도 있는 카드
   expect(badgeStyle()).toBeNull(); // 결과 없음 — 듣지 않음
   const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
   await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
-  expect(badgeStyle()?.textContent).toMatch(/^\[data-badge-scope="b\d+"\] \.scene-multi-badge\{--scene-badge-scale:/); // 결과 하나 — 대표가 휴지통에 가면 '1' 배지가 될 수 있다
+  expect(badgeStyle()?.textContent).toMatch(/^\[data-badge-scope="b\d+"\] :is\(\.scene-multi-badge, \.scene-page-badge\)\{--scene-badge-scale:/); // 결과 하나 — 대표가 휴지통에 가면 '1' 배지가 될 수 있다
+});
+
+it("페이지 카드만 있어도 배율 줄을 쓴다 — 페이지 이름표도 같은 배율(Jay 12-02)", async () => {
+  const badgeStyle = () => document.head.querySelector("style[data-scene-badge-scale]");
+  await open({ id: "p", kind: "page", pageId: "child", x: 0, y: 0 } as SceneCard);
+  expect(host.querySelector(".scene-page-badge")).not.toBeNull();
+  expect(badgeStyle()?.textContent).toMatch(/^\[data-badge-scope="b\d+"\] :is\(\.scene-multi-badge, \.scene-page-badge\)\{--scene-badge-scale:/);
 });
 
 it("결과가 있어도 실패면 한 겹이 아니다 — 실패 판이 본문 여백 안에 그대로(Jay 12-01 범위)", async () => {

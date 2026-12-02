@@ -1,6 +1,8 @@
 .scene-card.scene-card-page { --bw: 2px; background: var(--panel); border-radius: 16px; }
 .scene-page-card { height: 100%; display: flex; flex-direction: column; padding: 10px; box-sizing: border-box; position: relative; }
 .scene-page-badge { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 8px; color: var(--accent); background: rgba(var(--accent-rgb), .16); font-weight: 700; white-space: nowrap; }
+/* 결과 배지처럼 줌과 함께 0.75~1.5 배 화면 크기(useSceneBadgeScale) · 기준점 = 카드 윗변 가운데 · 멀어져도 숨기지 않음(LOD 숨김 목록에 없음, Jay 12-02) */
+.scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 4px); }
 .scene-page-preview { position: relative; flex: 1; margin: 2px 0 10px; background: var(--panel2); border-radius: 10px; overflow: hidden; }
 .scene-page-card footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px; }
 .scene-page-card footer span { color: var(--muted); font-size: 12px; }

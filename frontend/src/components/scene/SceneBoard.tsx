@@ -1256,7 +1256,8 @@ export function SceneBoard({
   const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0);
   // 결과 수 배지도 줌과 함께 0.75~1.5 배(Jay 12-01) — 결과가 하나라도 있는 New·Comfy 카드가 있을 때만 카메라를 듣는다.
   //  배지 조건(variantBadgeCount — 둘 이상, 또는 대표가 휴지통에 가고 하나 남음 = '1')을 모두 덮는 넓은 조건이라 배지를 놓치지 않는다(Codex 리뷰)
-  const hasResultBadges = useMemo(() => cards.some(card => (card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0), [cards]);
+  //  페이지 카드 이름표도 같은 배율로 묶는다(Jay 12-02) — 페이지 카드가 있으면 켠다
+  const hasResultBadges = useMemo(() => cards.some(card => card.kind === "page" || ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0)), [cards]);
   useSceneBadgeScale(canvasRef, cameraSource, hasResultBadges);
   const showObjectToolbar = !gpuFlag || gpu.editAllowed;
   useEffect(() => { if (insideCard || !showObjectToolbar) setRailTool("select"); }, [insideCard?.id, showObjectToolbar]);

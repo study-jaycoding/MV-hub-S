@@ -30,7 +30,8 @@ export function useSceneBadgeScale(canvasRef: RefObject<HTMLDivElement>, cameraS
         if (values?.length === 6 && values.every(Number.isFinite)) z = values[0];
       }
       if (!(z > 0)) return;
-      const text = `[data-badge-scope="${scope}"] .scene-multi-badge{--scene-badge-scale:${Math.round(groupLabelFactor(z) / z * 1000) / 1000}}`;
+      // 결과 수 배지와 페이지 카드 이름표(Jay 12-02)가 같은 배율을 쓴다
+      const text = `[data-badge-scope="${scope}"] :is(.scene-multi-badge, .scene-page-badge){--scene-badge-scale:${Math.round(groupLabelFactor(z) / z * 1000) / 1000}}`;
       if (text !== last) { last = text; style.textContent = text; }
     };
     const tick = () => {
