@@ -113,13 +113,45 @@
   position: absolute; z-index: 30; width: 230px; padding: 8px; border-radius: 10px; background: #1d2027;
   border: 1px solid var(--accent); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
 }
-.agv .agv-fit, .agv .agv-open {
+.agv .agv-open {
   position: absolute; z-index: 15; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
   border-radius: 8px; background: var(--agv-pane2); border: 1px solid var(--agv-line); color: var(--agv-ink2); cursor: pointer;
 }
-.agv .agv-fit:hover, .agv .agv-open:hover { color: var(--accent); border-color: var(--accent); }
-.agv .agv-fit { right: 12px; bottom: 12px; }
+.agv .agv-open:hover { color: var(--accent); border-color: var(--accent); }
 .agv .agv-open { right: 12px; top: 12px; }
+/* 점 격자(Jay 12-02) — 바탕색 그대로 그 위에 따로 둔 층. 간격·밀기는 AssetGraphView 가 inline 으로(22px × 배율, 한 칸 안에서 translate).
+   사방 64px 넘쳐 둬 미는 동안 빈틈이 없다(최대 한 칸 22 × 2.6 = 57px) · 무늬 원점 64px = 판 모서리 — 캔버스 .scene-grid 와 같다 */
+.agv-grid {
+  position: absolute; inset: -64px; pointer-events: none; will-change: transform;
+  background: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.09) 1px, transparent 0) 64px 64px / 22px 22px;
+}
+/* 줌 막대 + 지도(Jay 12-02 — 캔버스 .scene-minimap-zoom 과 같은 모양·크기). 지도는 막대와 같은 넓이로 바로 위에 붙는다(한 덩어리 .agv-zoom).
+   지도가 닫혀 있으면 평소 0.72배·흐리게, 마우스·초점이 오거나 지도가 열려 있으면(.open) 0.9배·또렷 · 기준점 = 오른쪽 아래(줄어도 판 모서리에 붙음) */
+.agv-zoom {
+  position: absolute; right: 12px; bottom: 12px; z-index: 15; width: 205px; display: flex; flex-direction: column; gap: 6px;
+  transform: scale(0.72); transform-origin: right bottom; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.agv-zoom:hover, .agv-zoom:focus-within, .agv-zoom.open { transform: scale(0.9); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .agv-zoom { transition: none; } }
+.agv-zoombar, .agv-map { box-sizing: border-box; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }
+.agv-zoombar { height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px; }
+.agv .agv-zoombar button {
+  flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
+  color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
+}
+.agv .agv-zoombar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.agv .agv-zoombar button:active { transform: none; }
+.agv .agv-zoombar .agv-maptoggle[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
+.agv-zoompct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.agv-zoomsep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
+/* 지도 — 카드 = 작은 네모(고른 카드 라임) · 키워드·태그 = 점 · 가운데 폴더 = 라임 · 라임 테두리 상자 = 지금 보이는 곳 */
+.agv-map { position: relative; width: 100%; overflow: hidden; cursor: pointer; }
+.agv-map > i { position: absolute; pointer-events: none; }
+.agv-map-card { border-radius: 1px; background: #7a8494; }
+.agv-map-card.sel { background: var(--accent); }
+.agv-map-dot { width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: #c2c5cf; }
+.agv-map-center { border-radius: 2px; background: rgba(var(--accent-rgb), 0.75); }
+.agv-map-view { position: absolute; left: 0; top: 0; pointer-events: none; border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12); border-radius: 1px; box-sizing: border-box; }
 .agv-empty { display: flex; align-items: center; justify-content: center; }
 .agv-empty-card { max-width: 440px; padding: 20px 24px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.03); color: var(--agv-ink2); line-height: 1.7; font-size: 13px; }
 

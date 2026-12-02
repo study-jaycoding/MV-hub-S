@@ -21,12 +21,13 @@ export interface GraphSettings {
   linkDistance: number; // 30~500
   forceOn: boolean; // 장력 켜기/끄기(11-26) — 끄면 힘 계산 없이 처음 자리 + 겹침 풀기만, 막대는 잠긴다
   panelOpen: boolean;
+  mapOpen: boolean; // 오른쪽 아래 줌 막대의 지도 켜고 끔(Jay 12-02 — 캔버스와 같은 지도, 기본 끔)
   sections: { connect: boolean; display: boolean; force: boolean };
 }
 
 export const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
   depth: 2, linkKeywords: true, keywordCount: 6, groupBy: "keyword", stcOn: true, nameOn: true, textOn: true, textSize: 1, linkWidth: 1,
-  center: 0.5, repel: 10, linkStrength: 1, linkDistance: 250, forceOn: true, panelOpen: true,
+  center: 0.5, repel: 10, linkStrength: 1, linkDistance: 250, forceOn: true, panelOpen: true, mapOpen: false,
   sections: { connect: true, display: true, force: true },
 };
 export const KEYWORD_COUNT_MAX = 40;
@@ -73,6 +74,7 @@ export function parseGraphSettings(raw: unknown): GraphSettings {
     linkDistance: num(raw.linkDistance, 30, 500, d.linkDistance),
     forceOn: bool(raw.forceOn, d.forceOn),
     panelOpen: bool(raw.panelOpen, d.panelOpen),
+    mapOpen: bool(raw.mapOpen, d.mapOpen),
     sections: {
       connect: bool(sections.connect, d.sections.connect),
       display: bool(sections.display, d.sections.display),

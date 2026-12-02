@@ -391,6 +391,66 @@ describe("그래프 화면", () => {
     expect(vi.mocked(layoutGraph).mock.calls.length).toBe(layouts);
   });
 
+  it("줌 막대 = − 배율 + · 맞춤 · 지도(캔버스와 같음) — −/+ 는 판 가운데 기준 1.2배, 지도는 켜고 끔을 기억하고 누른 자리를 가운데로, 점 격자는 22px × 배율로 따라간다(Jay 12-02)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const btn = (label: string) => host.querySelector<HTMLButtonElement>(`.agv-zoombar button[aria-label="${label}"]`)!;
+    const worldEl = () => host.querySelector<HTMLElement>(".agv-world")!;
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(worldEl().style.transform)!; return m.slice(1).map(Number); };
+    const grid = () => host.querySelector<HTMLElement>(".agv-grid")!;
+    // 판 가운데 = 조절판(258px)이 가린 오른쪽을 뺀 가운데 — 1200·800 판에서 (471, 400)
+    const center = [(1200 - 258) / 2, 400];
+    const [x0, y0, z0] = cam();
+    expect(host.querySelector(".agv-zoompct")!.textContent).toBe(`${Math.round(z0 * 100)}%`);
+    expect(grid().style.backgroundSize).toBe(`${22 * z0}px ${22 * z0}px`);
+    tap(btn("확대"));
+    const [x1, y1, z1] = cam();
+    expect(z1).toBeCloseTo(z0 * 1.2, 6);
+    // 가운데 아래의 그림 자리는 그대로
+    expect((center[0] - x1) / z1).toBeCloseTo((center[0] - x0) / z0, 6); expect((center[1] - y1) / z1).toBeCloseTo((center[1] - y0) / z0, 6);
+    expect(grid().style.backgroundSize).toBe(`${22 * z1}px ${22 * z1}px`); // 점 간격도 같이
+    expect(host.querySelector(".agv-zoompct")!.textContent).toBe(`${Math.round(z1 * 100)}%`);
+    for (let i = 0; i < 30; i++) tap(btn("축소"));
+    expect(cam()[2]).toBeCloseTo(0.12, 6); // 최소 배율에서 멈춘다
+    tap(btn("화면에 맞추기")); expect(cam()).toEqual([x0, y0, z0]);
+    // 지도 — 기본 끔, 켜면 막대와 한 덩어리(.open)로 열리고 이 브라우저에 기억
+    expect(host.querySelector(".agv-map")).toBeNull(); expect(btn("지도 열기").getAttribute("aria-pressed")).toBe("false");
+    tap(btn("지도 열기"));
+    expect(host.querySelector(".agv-zoom")!.classList.contains("open")).toBe(true);
+    expect(host.querySelectorAll(".agv-map-card")).toHaveLength(matthew.length);
+    expect(host.querySelector(".agv-map-view")).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem("ch.assets.graph.settings")!).mapOpen).toBe(true);
+    // 지도를 누르면 그 자리가 판 가운데로 — 지도 위 가운데 폴더(그림 자리 0,0)를 누르면 화면 이동 = 판 가운데
+    const map = host.querySelector<HTMLElement>(".agv-map")!;
+    map.getBoundingClientRect = () => ({ left: 900, top: 500, right: 1105, bottom: 640, width: 205, height: 140, x: 900, y: 500, toJSON: () => ({}) });
+    const mark = host.querySelector<HTMLElement>(".agv-map-center")!;
+    const at = { clientX: 900 + parseFloat(mark.style.left) + parseFloat(mark.style.width) / 2, clientY: 500 + parseFloat(mark.style.top) + parseFloat(mark.style.height) / 2 };
+    press(map, "pointerdown", at); press(map, "pointerup", at);
+    const [tx, ty] = cam();
+    expect(tx).toBeCloseTo(center[0], 3); expect(ty).toBeCloseTo(center[1], 3);
+    expect(host.querySelector(".agv-marquee")).toBeNull(); // 지도 누름은 판의 사각 선택을 시작하지 않는다
+    // 지도 밖에서 놓은 누름은 끝난다 — 단추를 뗀 채 지도에 들어와도 화면이 안 움직인다(Codex 리뷰 중간 1)
+    const moved = worldEl().style.transform;
+    press(map, "pointerdown", { clientX: 905, clientY: 505 }); const pressed = worldEl().style.transform;
+    act(() => { document.body.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })); }); // 창에서 놓음
+    press(map, "pointermove", { clientX: 1000, clientY: 600, buttons: 1 });
+    expect(worldEl().style.transform).toBe(pressed);
+    // 놓은 소식을 못 받아도(포인터 캡처 없는 곳) 단추를 뗀 채 들어온 움직임에서 끝난다
+    press(map, "pointerdown", { clientX: 905, clientY: 505 });
+    press(map, "pointermove", { clientX: 1000, clientY: 600, buttons: 0 });
+    press(map, "pointermove", { clientX: 1010, clientY: 610, buttons: 1 });
+    expect(worldEl().style.transform).toBe(pressed); expect(pressed).not.toBe(moved);
+    // 막대·지도 위 두 번 클릭·우클릭은 카드 동작(들어가기·크게 보기·카드 메뉴)을 하지 않는다
+    const props = render();
+    act(() => { host.querySelector(".agv-zoombar")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    act(() => { host.querySelector(".agv-map")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    expect(props.onEnter).not.toHaveBeenCalled(); expect(props.onPreview).not.toHaveBeenCalled(); expect(document.querySelector(".agv-card-menu")).toBeNull();
+    // 다시 열어도 지도는 열린 채 · 끄면 사라진다
+    act(() => root.unmount()); root = createRoot(host); render();
+    expect(host.querySelector(".agv-map")).not.toBeNull();
+    tap(btn("지도 닫기")); expect(host.querySelector(".agv-map")).toBeNull();
+  });
+
   const combo = (name: string, init: KeyboardEventInit = {}) => act(() => {
     (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: name, ctrlKey: true, bubbles: true, cancelable: true, ...init }));
   });
