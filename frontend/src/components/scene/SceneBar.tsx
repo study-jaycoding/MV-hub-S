@@ -769,7 +769,7 @@ export function SceneBar({
   };
 
   return (
-    <div className={"scene-bar scene-tabstrip" + (strip.narrow ? " narrow" : "") + (fileOver ? " file-over" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
+    <div className={"scene-bar scene-tabstrip" + (strip.narrow ? " narrow" : "") + (fileOver ? " file-over" : "") + (listView?.on ? " listing" : "")} ref={barRef} onDragOver={onDragOver} onDrop={onDrop}
       onMouseDownCapture={event => {
         if ((event.target as Element).closest("[data-scene-retry]")) return;
         if (event.target instanceof HTMLImageElement) event.target.draggable = false;

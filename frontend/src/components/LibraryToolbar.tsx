@@ -244,7 +244,9 @@ export function LibraryToolbar({
       t={t}
     />
   );
-  if (canvasView && (canvasView.list || canvasView.away)) return <div className="lib-toolbar">
+  // 모든 캔버스 목록을 볼 때는 윗줄을 그리지 않는다 — 목록 머리에 이미 '모든 캔버스 N개'(Jay 12-02 A안). 다른 창에 떠 있을 때(away)만 개수 줄
+  if (canvasView?.list) return null;
+  if (canvasView?.away) return <div className="lib-toolbar">
     <span className="lib-count">{t("캔버스")} · {t("{n}개").replace("{n}", String(canvasView.count))}</span>
   </div>;
   return (

@@ -129,9 +129,11 @@ it.each([false, true])("메인/통째 창 whole=%s: 목록 전환은 판을 내�
   expect(flushes).toEqual(["before", "camera", "pending"]); expect(view.container.querySelector("[data-board]")).toBeNull();
   expect(covered).toEqual([]); expect(screen.boardVisible).toBe(false); expect(screen.viewKey).not.toBe(priorView); expect(prompt.visible).toBe(false); expect(prompt.topSlot).toBeFalsy();
   expect(view.container.querySelector(".lib-hist-slider")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true");
-  expect(view.container.querySelector(".lib-toolbar .lib-count")?.textContent).toBe("캔버스 · 2개");
+  // 목록을 볼 때는 '캔버스 · N개' 윗줄이 없고 탭 줄은 ⊞ 만(listing — 탭·＋ 는 CSS 로 숨김, Jay 12-02 A안)
+  expect(view.container.querySelector(".lib-toolbar")).toBeNull(); expect(listButton().closest(".scene-tabstrip")!.classList.contains("listing")).toBe(true);
   backToCanvas(); await settle(); expect(view.container.querySelector("[data-board]")).not.toBeNull(); expect(covered).toEqual(["gen-A"]);
-  expect(listButton().getAttribute("aria-pressed")).toBe("false");
+  expect(listButton().getAttribute("aria-pressed")).toBe("false"); expect(listButton().closest(".scene-tabstrip")!.classList.contains("listing")).toBe(false);
+  expect(view.container.querySelector(".lib-toolbar")).not.toBeNull();
 });
 it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보다 앞에 있다", async () => {
   await mount();

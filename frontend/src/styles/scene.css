@@ -2263,6 +2263,10 @@
 .scene-tabstrip .scene-list-btn { position: relative; height: 28px; margin-right: 6px; border-color: transparent; }
 .scene-tabstrip .scene-list-btn::after { content: ""; position: absolute; right: -5px; top: 6px; width: 1px; height: 16px; background: var(--border2); pointer-events: none; }
 .scene-tabstrip .scene-list-btn:not(.on):hover { border-color: transparent; background: rgba(255, 255, 255, 0.07); }
+/* 모든 캔버스 목록을 보는 동안(listing) — ⊞ 단추만 남긴다(Jay 12-02 A안, 안내 글 없음). 칸은 지우지 않고 숨겨 넘김 재기·끌기 계산은 그대로.
+   저장 실패·창 다시 열기 안내(.scene-restore·.scene-window-retry)는 그대로 보인다 */
+.scene-tabstrip.listing > :is(.scene-tabnav, .scene-tabscroll, .scene-add, .scene-tab-dropghost, .scene-drop-line) { display: none; }
+.scene-tabstrip.listing .scene-list-btn::after { display: none; }
 .scene-tabstrip .scene-add { width: 28px; height: 28px; margin-left: 4px; padding: 0; border-color: transparent; background: rgba(var(--accent-rgb), 0.08); }
 .scene-tabstrip .scene-add:hover { border-color: transparent; background: rgba(var(--accent-rgb), 0.16); }
 .scene-tabstrip .scene-tab-wrap { flex: none; height: 28px; margin-bottom: 4px; overflow: visible; }
