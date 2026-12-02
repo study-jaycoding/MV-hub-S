@@ -814,3 +814,11 @@ it("글쓰기 뒤 여러 칸 글 지우기의 Undo는 최신 입력과 섞이지
   await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("최신 입력");
   await click(button("되돌리기 (Ctrl+Z)")); expect(table().cells[0][0]).toBe("");
 });
+
+it("고름 선은 표 가장자리에 딱 붙는다 — 표와 같은 6px 모서리, 안쪽 1.5px, 손잡이 가운데가 선 위(Jay 12-02 시안 ②)", () => {
+  const css = readFileSync("src/styles/scene.css", "utf8");
+  expect(css).toMatch(/\.scene-card\.scene-card-table \{[^}]*border-radius: 6px;/);
+  expect(css).toContain(".scene-card-table.sel { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }");
+  for (const edge of ["top", "bottom", "left", "right"]) expect(css).toMatch(new RegExp(`\\.scene-table-resize\\.[nsew]{1,2}[^{]*\\{ ${edge}: -4px; \\}`));
+  expect(css).not.toMatch(/\.scene-table-resize[^{]*\{ (top|bottom|left|right): -5px; \}/);
+});

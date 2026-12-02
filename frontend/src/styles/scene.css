@@ -2280,8 +2280,9 @@
 .comfy-export-actions button[type="submit"] { background: #c5e935; color: #182000; }
 
 /* 표의 축 폭은 표 자신에만 두어 팬·줌과 다른 카드의 스타일 계산을 분리한다. */
-.scene-card.scene-card-table { padding: 0; --bw: 0px; border: var(--bw) solid transparent; background: transparent; box-shadow: none; overflow: visible; }
-.scene-card-table.sel { outline: 1px solid var(--accent); outline-offset: 2px; }
+.scene-card.scene-card-table { padding: 0; --bw: 0px; border: var(--bw) solid transparent; border-radius: 6px; background: transparent; box-shadow: none; overflow: visible; }
+/* 고름 선은 표 가장자리 안쪽에 딱 붙인다 — 표와 같은 6px 모서리, 회색 바깥 선 자리를 덮어 한 줄로(Jay 12-02 시안 ②) */
+.scene-card-table.sel { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
 .scene-tablenode { position: relative; width: 100%; border-radius: 6px; box-sizing: border-box; }
 .scene-tablenode[data-outline="true"]::after { content: ""; position: absolute; inset: 0; border-radius: 6px; border: 1px solid rgba(255,255,255,.12); pointer-events: none; }
 .scene-tablenode[data-outer-fill="true"] { background: rgba(255,255,255,.035); }
@@ -2319,10 +2320,10 @@
 .scene-table-line.col { right: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; }
 .scene-table-line.row { bottom: -4px; height: 8px; left: 0; right: 0; cursor: row-resize; }
 .scene-table-resize { position: absolute; width: 8px; height: 8px; border: 1px solid var(--accent); background: #131416; z-index: 5; box-sizing: border-box; }
-.scene-table-resize.n, .scene-table-resize.ne, .scene-table-resize.nw { top: -5px; }
-.scene-table-resize.s, .scene-table-resize.se, .scene-table-resize.sw { bottom: -5px; }
-.scene-table-resize.w, .scene-table-resize.nw, .scene-table-resize.sw { left: -5px; }
-.scene-table-resize.e, .scene-table-resize.ne, .scene-table-resize.se { right: -5px; }
+.scene-table-resize.n, .scene-table-resize.ne, .scene-table-resize.nw { top: -4px; }
+.scene-table-resize.s, .scene-table-resize.se, .scene-table-resize.sw { bottom: -4px; }
+.scene-table-resize.w, .scene-table-resize.nw, .scene-table-resize.sw { left: -4px; }
+.scene-table-resize.e, .scene-table-resize.ne, .scene-table-resize.se { right: -4px; }
 .scene-table-resize.n, .scene-table-resize.s { left: calc(50% - 4px); cursor: ns-resize; }
 .scene-table-resize.e, .scene-table-resize.w { top: calc(50% - 4px); cursor: ew-resize; }
 .scene-table-resize.ne, .scene-table-resize.sw { cursor: nesw-resize; }
