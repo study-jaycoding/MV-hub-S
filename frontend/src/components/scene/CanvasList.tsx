@@ -136,6 +136,10 @@ function Menu({ x, y, label, onClose, children }: { x: number; y: number; label?
 const FolderGlyph = () => <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
   <path d="M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.6h5.9a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
 </svg>;
+// 폴더 카드의 채운 폴더(Jay 12-02 폴더 카드 시안)
+const FolderFill = () => <svg viewBox="0 0 24 24" aria-hidden="true">
+  <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" fill="currentColor" />
+</svg>;
 
 // 메뉴·트리 머리 아이콘(16px 선 그림, Jay 12-02 시안)
 const ICON = {
@@ -183,11 +187,12 @@ function pagesOf(scenes: Scene[], id: string) {
 }
 
 // 왼쪽 구조 트리(Jay 12-02 시안 v3 C1 → 시안 A·메뉴) — 탭 줄 순서의 캔버스·폴더와 그 밑의 페이지. 누르면 고르고(오른쪽에 보임), 두 번 누르면 연다.
-//  트리 줄 단추 글자에는 카드 수가 붙어 캔버스 이름과 같지 않다 — 이름으로 찾는 카드 단추(접근 이름 = 이름)와 겹치지 않게.
+//  트리엔 숫자가 없어(Jay 12-02) 줄 단추 글자 = 캔버스 이름 — 이름으로 카드 단추를 찾는 시험은 .canvas-tree-name 을 뺀다.
+//  폴더 카드로 들어간 폴더(openFolder)는 그 폴더 줄을 켠다.
 //  시안 v2(Jay 12-02 '②-1로 만들어') — ＋ = 새 캔버스/새 폴더 메뉴 · 정렬 단추 → 필터 단추(오른쪽 목록과 같은 값) · 제목 밑 Workspace 칸 · 필터대로만 보임.
 //   메뉴는 오른쪽 목록(CanvasList)이 그린다 — 필터·정렬 상태가 하나라서.
-function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, onOpen, sort, canAdd, filtering, visible, wsLabel, toolKind, onToolMenu, menuId, onMenu, renaming, renameInput }: {
-  scenes: Scene[]; activeId: string | null; detachedIds: ReadonlySet<string>; favorites: ReadonlySet<string>; picked: string | null;
+function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFolder, onPick, onOpen, sort, canAdd, filtering, visible, wsLabel, toolKind, onToolMenu, menuId, onMenu, renaming, renameInput }: {
+  scenes: Scene[]; activeId: string | null; detachedIds: ReadonlySet<string>; favorites: ReadonlySet<string>; picked: string | null; openFolder: string | null;
   onPick: (id: string | null) => void; onOpen: (id: string) => boolean;
   sort: string; canAdd: () => boolean; filtering: boolean; visible: (scene: Scene) => boolean; wsLabel: string;
   toolKind: ToolKind | null; onToolMenu: (kind: ToolKind, x: number, y: number) => void;
@@ -264,7 +269,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
     </Fragment>;
   };
   const folderRows = (item: Extract<TabRowItem, { kind: "folder" }>) => <Fragment key={item.key}>
-    <div className="canvas-tree-row top folder">
+    <div className={`canvas-tree-row top folder${openFolder === item.folder.id ? " on" : ""}`}>
       {fold(!!q || !closedFolders.has(item.folder.id), () => flip(setClosedFolders, item.folder.id))}
       <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
         <FolderGlyph /><span className="canvas-tree-label">{item.folder.name}</span>
@@ -299,9 +304,9 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, onPick, 
     {/* 작업 공간 고르기 — 필터의 Workspace 와 같은 값(시안 v2) */}
     <button type="button" className={`canvas-tree-ws${toolKind === "workspace" ? " on" : ""}`} {...menuButton("workspace")}>
       <span>Workspace</span><b>{wsLabel}</b><span aria-hidden="true">▾</span></button>
-    <div className={`canvas-tree-row top${picked ? "" : " on"}`}>
+    <div className={`canvas-tree-row top${picked || openFolder ? "" : " on"}`}>
       <span className="canvas-tree-fold" aria-hidden="true" />
-      <button type="button" className="canvas-tree-name" aria-current={picked ? undefined : "true"} onClick={() => onPick(null)}>
+      <button type="button" className="canvas-tree-name" aria-current={picked || openFolder ? undefined : "true"} onClick={() => onPick(null)}>
         <GridIcon /><span className="canvas-tree-label">{t("모든 캔버스")}</span>
       </button>
     </div>
@@ -348,6 +353,12 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const [picked, setPicked] = useState<string | null>(null);
   const pickedScene = picked ? scenes.find(scene => scene.id === picked) : undefined;
   useEffect(() => { if (picked && !pickedScene) setPicked(null); }, [picked, pickedScene]);
+  // 폴더 카드로 들어간 폴더(Jay 12-02 폴더 카드) — 그 폴더 캔버스만 보인다. 폴더가 사라지면(풀기·다 빼기) 모든 캔버스로.
+  const [openFolder, setOpenFolder] = useState<string | null>(null);
+  const [folderMenu, setFolderMenu] = useState<{ folder: TabFolder; x: number; y: number } | null>(null);
+  const folderMembers = (id: string) => topLevelScenes(scenes).filter(scene => normalizeTabFolder(scene.tabFolder)?.id === id);
+  const openFolderInfo = openFolder ? normalizeTabFolder(folderMembers(openFolder)[0]?.tabFolder) : undefined;
+  useEffect(() => { if (openFolder && !openFolderInfo) setOpenFolder(null); }, [openFolder, openFolderInfo]);
   const menuScene = scenes.find(scene => scene.id === menu?.id);
   const deleting = scenes.find(scene => scene.id === deleteId);
   const matchesName = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
@@ -366,8 +377,16 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     if (!onTabFolder || !canAdd() || !topLevelScenes(scenes).length) return;
     const folder = { id: newFolderId(), name: "새 폴더" }; // 저장되는 이름 — 탭 줄 새 폴더와 같은 글자
     // 폴더 칸은 탭 순서에서만 보인다 — 새 폴더가 가려지지 않게 정렬·찾기·필터를 푼다
-    setPicked(null); setSort("tabs"); setQuery(""); setFilter({ ws: null, folder: null, pages: false });
+    setPicked(null); setOpenFolder(null); setSort("tabs"); setQuery(""); setFilter({ ws: null, folder: null, pages: false });
+    setClosedFolders(prev => { if (!prev.has("@folders")) return prev; const next = new Set(prev); next.delete("@folders"); return next; });
     setEmptyFolders(prev => [folder, ...prev]); setFolderEditing(folder.id);
+  };
+  // 폴더 카드 이름 칸 — 빈 새 폴더는 이 화면 안에서만, 진짜 폴더는 탭 줄과 같은 rename
+  const renameFolder = (folder: TabFolder, name: string | null) => {
+    setFolderEditing(null);
+    if (!name || name === folder.name) return;
+    if (emptyFolders.some(item => item.id === folder.id)) setEmptyFolders(prev => prev.map(item => item.id === folder.id ? { ...item, name } : item));
+    else onTabFolder?.({ type: "rename", folderId: folder.id, name });
   };
   // 카드를 폴더 상자에 놓으면 그 폴더로 — 탭 줄과 같은 put, beforeId = 자기 id 라 탭 순서는 그대로
   const putIntoFolder = (id: string, folder: TabFolder) => {
@@ -393,14 +412,22 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     },
   } : {};
   const shown = topLevelScenes(scenes).filter(passes);
-  const sections = sort === "name" ? null : tabSections(scenes, activeId, favorites);
+  // 찾기·특정 폴더 필터 중에는 폴더 카드 대신 맞는 캔버스를 이름순으로 바로(폴더 안 결과가 카드 뒤에 숨지 않게)
+  const flat = sort === "name" || !!query.trim() || (filter.folder !== null && filter.folder !== "");
+  const sections = flat ? null : tabSections(scenes, activeId, favorites);
   const favShown = sections?.favs.filter(passes) ?? [], looseShown = sections?.loose.filter(passes) ?? [];
+  // 폴더 카드 = 막 만든 빈 폴더(맨 앞) + 거른 뒤 캔버스가 남는 폴더. 수·폴더 안은 즐겨찾기한 캔버스도 센다(즐겨찾기 칸은 지름길)
+  const folderCards = sections ? [
+    ...emptyFolders.filter(folder => !sections.folders.some(item => item.folder.id === folder.id)).map(folder => ({ folder, members: [] as Scene[] })),
+    ...sections.folders.map(item => ({ folder: item.folder, members: folderMembers(item.folder.id).filter(passes) })).filter(item => item.members.length),
+  ] : [];
+  const folderShown = openFolderInfo ? folderMembers(openFolderInfo.id).filter(passes) : [];
   const add = () => {
     if (!canAdd()) return;
     const id = onAdd();
     if (!id) return;
     // 새 캔버스(폴더·공간·페이지 없음)를 가리는 찾기·필터를 푼다 — 가려지면 이름 칸이 안 뜨고 editing 이 남아 다른 카드 열기까지 막혔다(12-02 묶음 리뷰 지적 1)
-    setQuery(""); setFilter({ ws: null, folder: null, pages: false }); setEditing({ id, created: true });
+    setQuery(""); setFilter({ ws: null, folder: null, pages: false }); setOpenFolder(null); setEditing({ id, created: true });
     // 새 카드가 들어가는 '폴더 없음' 칸을 접어 뒀으면 펼친다 — 접힌 채면 이름 칸이 안 보였다(시안 v2 Codex 리뷰 중간 2)
     setClosedFolders(prev => { if (!prev.has("@loose")) return prev; const next = new Set(prev); next.delete("@loose"); return next; });
   };
@@ -485,7 +512,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       {!!detached.length && <>{!!placed.length && <hr />}<div className="canvas-list-menu-head"><span>{t("떨어진 페이지")}</span></div>{detached.map(item)}</>}
     </Menu>;
   };
-  // 칸 제목(시안 v2 ②-1) — 즐겨찾기·폴더 없음 = 띠(색 칸 + 이름 + 개수 + 접기) · 폴더 = 탭 달린 상자. 목록 보기는 CSS 로 지금 제목 줄 그대로
+  // 칸 제목(시안 v2 ②-1) — 즐겨찾기·폴더 없음 = 띠(색 칸 + 이름 + 개수 + 접기) · 폴더 = '폴더 (N)' 글자 + 폴더 카드(Jay 12-02). 목록 보기는 CSS 로 지금 제목 줄 그대로
   const foldButton = (key: string) => {
     const closed = closedFolders.has(key);
     const label = closed ? pick("펼치기", "Expand") : pick("접기", "Collapse");
@@ -497,19 +524,20 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const sectionHead = (kind: "fav" | "loose", title: string, count: number) =>
     <h3 className="canvas-list-section band"><span className={`canvas-list-tile ${kind}`}><Icon d={kind === "fav" ? ICON.star : ICON.grid} fill={kind === "fav"} /></span>
       <b>{title}</b><span className="canvas-list-pill">{count}</span>{foldButton(`@${kind}`)}</h3>;
-  const folderBox = (folder: TabFolder, members: Scene[], pending = false) => {
-    const closed = !pending && closedFolders.has(folder.id);
-    return <section key={folder.id} className={`canvas-list-folder-box${closed ? " closed" : ""}${pending ? " pending" : ""}${dropTarget === folder.id ? " drop" : ""}`}
+  // 폴더 카드(Jay 12-02 '만들어') — 채운 폴더 · 이름 · 캔버스 수. 누르면 그 폴더 안, 캔버스 카드를 끌어 놓으면 그 폴더로(put).
+  //  막 만든 빈 폴더 = '비어 있음'(누를 수 없음, 끌어 넣으면 진짜 폴더) · 지금 연 캔버스가 든 폴더는 라임 아이콘(탭 줄 폴더와 같은 규칙)
+  const currentRoot = activeId ? rootOf(scenes, activeId)?.id : null;
+  const folderCard = (folder: TabFolder, members: Scene[]) => {
+    const empty = !members.length;
+    return <article key={folder.id} className={`canvas-list-folder-card${empty ? " empty" : ""}${members.some(scene => scene.id === currentRoot) ? " current" : ""}${dropTarget === folder.id ? " drop" : ""}`}
       data-folder-id={folder.id} {...dropProps(folder)}>
-      <h3 className="canvas-list-section folder"><span className="canvas-list-tab"><span className="canvas-list-tile folder"><Icon d={ICON.folder} /></span>
-        {folderEditing === folder.id ? <FolderNameInput name={folder.name} onDone={name => {
-          setFolderEditing(null);
-          if (name) setEmptyFolders(prev => prev.map(item => item.id === folder.id ? { ...item, name } : item));
-        }} /> : <b>{folder.name}</b>}
-        <span className="canvas-list-pill">{members.length}</span>{!pending && foldButton(folder.id)}</span></h3>
-      {pending ? <p className="canvas-list-drop">{t("캔버스 카드를 여기로 끌어다 놓으세요")}</p>
-        : !closed && <div className="canvas-list-folder-items">{members.map(renderCard)}</div>}
-    </section>;
+      {folderEditing === folder.id ? <div className="canvas-list-folder-open editing"><FolderFill /><FolderNameInput name={folder.name} onDone={name => renameFolder(folder, name)} /></div>
+        : <button type="button" className="canvas-list-folder-open" disabled={empty} onClick={() => { setOpenFolder(folder.id); setPicked(null); }}>
+          <FolderFill /><span><b>{folder.name}</b><small>{empty ? t("비어 있음") : t("캔버스 {n}개").replace("{n}", String(members.length))}</small></span></button>}
+      {!empty && canFolder && folderEditing !== folder.id && <button type="button" className="canvas-list-more" aria-label={t("폴더 메뉴")} aria-haspopup="menu"
+        aria-expanded={folderMenu?.folder.id === folder.id}
+        onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); setFolderMenu({ folder, x: rect.left, y: rect.bottom }); }}><Dots /></button>}
+    </article>;
   };
   const newCard = <button type="button" className="canvas-list-new" aria-label={t("새 캔버스")} onClick={add} disabled={!canAdd()}>
     <span aria-hidden="true"><i><Icon d={ICON.plus} /></i></span><strong>{t("새 캔버스")}</strong></button>;
@@ -611,7 +639,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       </div> : <p className="canvas-list-message">{t("이 캔버스에는 페이지가 없습니다")}</p>}
     </>;
   };
-  const tree = <CanvasTree scenes={scenes} activeId={activeId} detachedIds={detachedIds} favorites={favorites} picked={pickedScene?.id ?? null} onPick={setPicked} onOpen={onOpen}
+  const tree = <CanvasTree scenes={scenes} activeId={activeId} detachedIds={detachedIds} favorites={favorites} picked={pickedScene?.id ?? null}
+    openFolder={pickedScene ? null : openFolderInfo?.id ?? null} onPick={id => { setPicked(id); setOpenFolder(null); }} onOpen={onOpen}
     sort={sort} canAdd={canAdd} filtering={filtering} visible={visible} wsLabel={wsLabel} toolKind={toolMenu?.kind ?? null} onToolMenu={openTool}
     menuId={menu?.tree ? menu.id : null} onMenu={(scene, x, y) => setMenu({ id: scene.id, x, y, tree: true })}
     renaming={treeRenaming} renameInput={scene => <NameInput key={scene.id} scene={scene} created={false}
@@ -620,7 +649,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     {treeSlot === undefined ? tree : treeSlot && createPortal(tree, treeSlot)}
     <div className="canvas-list-main">{pickedScene ? renderPicked(pickedScene) : <>
     {/* 머리 막대(시안 ⑥) — [추가하기] · [레이아웃 ▾] · [필터 ▾] · 🔍(누르면 찾기 칸) */}
-    <header className="canvas-list-header"><h2>{t("모든 캔버스")}</h2><span>{t("{n}개").replace("{n}", String(topLevelScenes(scenes).length))}</span>
+    <header className="canvas-list-header"><h2>{openFolderInfo ? openFolderInfo.name : t("모든 캔버스")}</h2>
+      <span>{t("{n}개").replace("{n}", String(openFolderInfo ? folderShown.length : topLevelScenes(scenes).length))}</span>
       <div className="canvas-list-tools">
         {searchOpen && <input type="search" autoFocus aria-label={t("캔버스 이름 찾기")} placeholder={t("캔버스 이름 찾기")} value={query}
           onChange={event => setQuery(event.target.value)}
@@ -635,29 +665,42 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           onClick={() => { if (searchOpen) setQuery(""); setSearchOpen(!searchOpen); }}><Icon d={ICON.search} /></button>
       </div>
     </header>
+    {/* 폴더 안 — 경로로 모든 캔버스에 돌아간다(트리에서 고른 캔버스 보기와 같은 경로 줄) */}
+    {openFolderInfo && <nav className="canvas-tree-crumb" aria-label={t("캔버스 경로")}>
+      <button type="button" onClick={() => setOpenFolder(null)}>{t("모든 캔버스")}</button><span aria-hidden="true">›</span><b>{openFolderInfo.name}</b></nav>}
     {error && <p role="status">{error}</p>}
     <div className={`canvas-list-items${!scenes.length ? " canvas-list-empty" : ""}`}>
-      {view === "list" && !!shown.length && <div className="canvas-list-columns" aria-hidden="true"><span />
+      {view === "list" && !!(openFolderInfo ? folderShown : shown).length && <div className="canvas-list-columns" aria-hidden="true"><span />
         <span>{t("이름")}</span><span>{t("워크스페이스")}</span><span>{t("폴더")}</span><span>{t("노드")}</span><span>{pick("생성", "Generations")}</span><span>{t("페이지")}</span></div>}
-      {/* 이름순 = 칸 없이 평평 · 탭 순서 = 즐겨찾기 → 폴더(테두리 판·접기) → 폴더 없음(새 캔버스가 첫 자리) — 시안 ⑤ */}
-      {!scenes.length || !sections ? <>{newCard}{[...shown].sort((a, b) => a.name.localeCompare(b.name)).map(renderCard)}</> : <>
+      {/* 이름순·찾기·특정 폴더 필터 = 칸 없이 평평 · 탭 순서 = 즐겨찾기 → 폴더 (N) 카드 → 폴더 없음(새 캔버스가 첫 자리) — 시안 ⑤·폴더 카드 */}
+      {openFolderInfo ? folderShown.map(renderCard) : !scenes.length || !sections ? <>{newCard}{[...shown].sort((a, b) => a.name.localeCompare(b.name)).map(renderCard)}</> : <>
         {!!favShown.length && <>{sectionHead("fav", t("즐겨찾기"), favShown.length)}{!closedFolders.has("@fav") && favShown.map(renderCard)}</>}
-        {/* 막 만든 빈 폴더 — 폴더 칸 맨 위(캔버스를 끌어 넣으면 아래 진짜 폴더가 된다) */}
-        {emptyFolders.filter(folder => !sections.folders.some(item => item.folder.id === folder.id)).map(folder => folderBox(folder, [], true))}
-        {sections.folders.map(item => {
-          const members = item.members.filter(passes);
-          return !!members.length && folderBox(item.folder, members);
-        })}
+        {!!folderCards.length && <><h3 className="canvas-list-section folders"><b>{t("폴더")}</b><span className="canvas-list-section-count">({folderCards.length})</span>{foldButton("@folders")}</h3>
+          {!closedFolders.has("@folders") && folderCards.map(item => folderCard(item.folder, item.members))}</>}
         {sectionHead("loose", t("폴더 없음"), looseShown.length)}{!closedFolders.has("@loose") && <>{newCard}{looseShown.map(renderCard)}</>}
       </>}
     </div>
     {!scenes.length ? <p className="canvas-list-message">{t("캔버스가 없습니다 — 새 캔버스를 만들면 탭 줄에도 생깁니다")}</p>
-      : !shown.length && <p className="canvas-list-message">{t("찾는 캔버스가 없습니다")}</p>}
+      : !(openFolderInfo ? folderShown : shown).length && <p className="canvas-list-message">{t("찾는 캔버스가 없습니다")}</p>}
     </>}</div>
     {/* 메뉴 글자는 한국어 화면에서도 영어(Jay 12-02 '영어로 변경') — 영어 화면 번역과 같은 낱말.
         페이지(트리에서만 열림)는 Open · Rename · Delete 만 — 새 창·공간 지정·보관/Export 는 페이지에 아직 없다 */}
     {toolMenu && renderToolMenu(toolMenu.kind, toolMenu.x, toolMenu.y)}
     {pagesMenu && (() => { const scene = scenes.find(item => item.id === pagesMenu.id); return scene && renderPagesMenu(scene, pagesMenu.x, pagesMenu.y); })()}
+    {/* 폴더 카드 ⋮ — 탭 줄 폴더 메뉴와 같은 연산(rename·ungroup). 안의 캔버스가 다른 창에 떠 있으면 탭 줄처럼 막는다 */}
+    {folderMenu && (() => {
+      const { folder } = folderMenu;
+      const busy = folderMembers(folder.id).some(scene => detachedIds.has(scene.id));
+      return <Menu x={folderMenu.x} y={folderMenu.y} label={t("폴더 메뉴")} onClose={() => setFolderMenu(null)}>
+        <button type="button" role="menuitem" onClick={() => { setFolderMenu(null); setOpenFolder(folder.id); setPicked(null); }}><Icon d={ICON.open} /><span>Open</span></button>
+        <button type="button" role="menuitem" disabled={busy} onClick={() => { setFolderMenu(null); setFolderEditing(folder.id); }}><Icon d={ICON.rename} /><span>Rename</span></button>
+        <hr />
+        <button type="button" role="menuitem" disabled={busy} onClick={() => {
+          setFolderMenu(null); if (openFolder === folder.id) setOpenFolder(null);
+          onTabFolder?.({ type: "ungroup", folderId: folder.id });
+        }}><Icon d={ICON.folder} /><span>Ungroup</span></button>
+      </Menu>;
+    })()}
     {menu && menuScene && <Menu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
       <button role="menuitem" onClick={() => { setMenu(null); onOpen(menuScene.id); }}><Icon d={ICON.open} /><span>Open</span></button>
       {!detachedIds.has(menuScene.id) && canEdit(menuScene.id) && (pageParentId(menuScene) ? <>
