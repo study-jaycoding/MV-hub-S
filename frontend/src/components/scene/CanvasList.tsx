@@ -590,14 +590,20 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     },
   });
   const filtering = filter.ws !== null || filter.folder !== null || filter.pages;
+  // Workspace 줄 = 체크 · 표 · 이름 · 흐린 캔버스 수(Jay 12-02) — 트리 Workspace 메뉴(고르면 닫힘)와 필터 메뉴(열린 채)가 같이 쓴다.
+  //  수 = 맨 위 캔버스 중 그 공간(null = 전체, "" = 공간 없음)
+  const wsCount = (id: string | null) => topLevelScenes(scenes).filter(scene => id === null || (normalizeSceneWorkspace(scene.workspace)?.id ?? "") === id).length;
+  const wsItem = (id: string | null, name: string, key: string, close: boolean) => <button key={key} type="button" role="menuitemradio" aria-checked={filter.ws === id} className="ws"
+    onClick={() => { if (close) setToolMenu(null); setFilter({ ...filter, ws: id }); }}>
+    <Icon d={filter.ws === id ? ICON.check : ""} />{wsMarkOf(id, name)}<span className="canvas-ws-name">{name}</span><kbd>{wsCount(id)}</kbd></button>;
   // 필터 항목 — 오른쪽 [필터 ▾] 와 트리 필터 단추가 같은 값을 쓴다. 고를 때마다 닫지 않는다(공간·폴더·페이지를 한 번에 고르게)
   const filterItems = () => {
     const folders = new Map(topLevelScenes(scenes).flatMap(scene => { const folder = normalizeTabFolder(scene.tabFolder); return folder ? [[folder.id, folder.name] as const] : []; }));
     return <>
       <div className="canvas-list-menu-head"><span>Workspace</span></div>
-      {radio(filter.ws === null, "All", () => setFilter({ ...filter, ws: null }), "ws:all")}
-      {[...spaces].map(([id, name]) => radio(filter.ws === id, name, () => setFilter({ ...filter, ws: id }), `ws:${id}`))}
-      {radio(filter.ws === "", "Unassigned", () => setFilter({ ...filter, ws: "" }), "ws:none")}
+      {wsItem(null, "All", "ws:all", false)}
+      {[...spaces].map(([id, name]) => wsItem(id, name, `ws:${id}`, false))}
+      {wsItem("", "Unassigned", "ws:none", false)}
       <hr /><div className="canvas-list-menu-head"><span>Folder</span></div>
       {radio(filter.folder === null, "All", () => setFilter({ ...filter, folder: null }), "f:all")}
       {[...folders].map(([id, name]) => radio(filter.folder === id, name, () => setFilter({ ...filter, folder: id }), `f:${id}`))}
@@ -622,18 +628,12 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       {(["tabs", "name"] as const).map(key => radio(sort === key, key === "tabs" ? "Tab order" : "Name", () => setSort(key)))}
       <hr />{filterItems()}
     </Menu>;
-    // 트리 제목 밑 Workspace 칸 — 필터의 Workspace 와 같은 값, 고르면 닫힘. 줄 = 체크 · 표 · 이름 · 흐린 캔버스 수(Jay 12-02 — 탭·카드와 같은 표)
-    if (kind === "workspace") {
-      const count = (id: string | null) => topLevelScenes(scenes).filter(scene => id === null || (normalizeSceneWorkspace(scene.workspace)?.id ?? "") === id).length;
-      const item = (id: string | null, name: string, key: string) => <button key={key} type="button" role="menuitemradio" aria-checked={filter.ws === id} className="ws"
-        onClick={() => { setToolMenu(null); setFilter({ ...filter, ws: id }); }}>
-        <Icon d={filter.ws === id ? ICON.check : ""} />{wsMarkOf(id, name)}<span className="canvas-ws-name">{name}</span><kbd>{count(id)}</kbd></button>;
-      return <Menu x={x} y={y} label="Workspace" onClose={() => setToolMenu(null)}>
-        {item(null, "All workspaces", "ws:all")}<hr />
-        {[...spaces].map(([id, name]) => item(id, name, `ws:${id}`))}{!!spaces.size && <hr />}
-        {item("", "Unassigned", "ws:none")}
-      </Menu>;
-    }
+    // 트리 제목 밑 Workspace 칸 — 필터의 Workspace 와 같은 값·같은 줄(wsItem), 고르면 닫힘
+    if (kind === "workspace") return <Menu x={x} y={y} label="Workspace" onClose={() => setToolMenu(null)}>
+      {wsItem(null, "All workspaces", "ws:all", true)}<hr />
+      {[...spaces].map(([id, name]) => wsItem(id, name, `ws:${id}`, true))}{!!spaces.size && <hr />}
+      {wsItem("", "Unassigned", "ws:none", true)}
+    </Menu>;
     if (kind === "layout") return <Menu x={x} y={y} label={t("레이아웃")} onClose={() => setToolMenu(null)}>
       {(["grid", "list"] as const).map(mode => radio(view === mode, mode === "grid" ? "Grid" : "List", () => {
         setToolMenu(null); setView(mode); try { localStorage.setItem(STORAGE_KEYS.canvasListView, mode); } catch { /* 보기만 기억한다. */ }

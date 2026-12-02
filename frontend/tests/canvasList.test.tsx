@@ -32,7 +32,9 @@ const renameInput = () => host.querySelector<HTMLInputElement>(".canvas-list-nam
 const openSearch = () => click(host.querySelector('.canvas-list-tools button[aria-label="찾기"]')!);
 const search = () => host.querySelector<HTMLInputElement>('.canvas-list-tools input[type="search"]')!;
 const tool = (kind: "layout" | "filter") => click(host.querySelectorAll(".canvas-list-tool")[kind === "layout" ? 0 : 1]);
-const radio = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitemcheckbox"]')].find(el => el.textContent === label)!;
+// Workspace 줄은 이름 뒤에 캔버스 수(kbd)가 붙어 이름 칸(.canvas-ws-name)으로 찾는다(Jay 12-02)
+const itemName = (el: Element) => el.querySelector(".canvas-ws-name")?.textContent ?? el.textContent;
+const radio = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitemcheckbox"]')].find(el => itemName(el) === label)!;
 // 폴더 카드(Jay 12-02) — [이름, 수] · 누르면 그 폴더 안
 const folderCards = () => [...host.querySelectorAll<HTMLElement>(".canvas-list-folder-card")].map(el => [el.querySelector("b")?.textContent, el.querySelector("small")?.textContent]);
 const openFolderCard = (id: string) => click(host.querySelector(`[data-folder-id="${id}"] .canvas-list-folder-open`)!);
@@ -270,13 +272,18 @@ it("카드 정보는 노드·생성(New+Comfy) 수와 풀이를 보이고, 목�
 
 it("필터는 공간·폴더·페이지 있는 것으로 거르고, 🔍 찾기 칸은 Esc 로 닫고 비운다", () => {
   props.scenes[0].workspace = { id: "w", name: "Team" }; draw();
-  tool("filter"); click(radio("Team")); expect(cards()).toEqual(["A"]);
+  tool("filter");
+  // Workspace 줄 = 표 · 이름 · 캔버스 수 — 트리 Workspace 메뉴와 같은 줄(맨 위 캔버스 5개 중 A 만 Team)
+  const wsRows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"].ws')];
+  expect(wsRows().map(el => [itemName(el), el.querySelector("kbd")!.textContent])).toEqual([["All", "5"], ["Team", "1"], ["Unassigned", "4"]]);
+  expect([wsRows()[0].querySelector(".canvas-ws-all"), wsRows()[1].querySelector(".ws-mark-box"), wsRows()[2].querySelector(".canvas-ws-none")].every(Boolean)).toBe(true);
+  click(radio("Team")); expect(cards()).toEqual(["A"]); expect(document.querySelector('[role="menu"]')).not.toBeNull(); // 필터 메뉴는 고른 뒤에도 열린 채
   expect(host.querySelectorAll(".canvas-list-tool")[1].classList.contains("on")).toBe(true);
   click(radio("All")); click(radio("folder")); expect(cards()).toEqual(["B", "D"]);
   click(radio("No folder")); expect(cards()).toEqual(["A", "C"]);
   click(radio("With pages")); expect(cards()).toEqual([]); expect(host.textContent).toContain("찾는 캔버스가 없습니다");
   key(document.querySelector('[role="menu"]')!, "Escape"); expect(document.querySelector('[role="menu"]')).toBeNull();
-  const all = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].filter(el => el.textContent === "All");
+  const all = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].filter(el => itemName(el) === "All");
   tool("filter"); click(radio("With pages")); click(all()[1]); key(document.querySelector('[role="menu"]')!, "Escape"); // 폴더도 전체로
   expect(host.querySelectorAll(".canvas-list-tool")[1].classList.contains("on")).toBe(false);
   expect(search()).toBeNull(); openSearch(); expect(document.activeElement).toBe(search());
