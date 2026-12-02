@@ -247,9 +247,9 @@ it("탭 휠 클릭은 한 박자 뒤 그 캔버스를 별도 창으로 열고(�
 it("씬별 창에서는 탭 휠 클릭으로 창을 열지 않는다", async () => {
   fixed = true; await mount(); wheelTab("A"); await nextTick(); await settle(); expect(sceneWindowOpen).not.toHaveBeenCalled();
 });
-// 머리줄 '캔버스' 휠 클릭의 통째 창은 막아 둔다(Jay 12-02) — TopBar 는 여는 함수가 없으면 휠 클릭에 아무것도 안 한다(TopBar 의 `onOpenCanvas &&`)
-it("App 은 머리줄에 통째 창을 여는 함수를 넘기지 않는다", async () => {
-  topBarProps = null; await mount(); expect(topBarProps).not.toBeNull(); expect(topBarProps!.onOpenCanvas).toBeUndefined();
+// 머리줄 '캔버스' 휠 클릭 = 캔버스 통째 창(Jay 12-02 한때 막았다가 '다시 살리자') — TopBar 는 여는 함수가 있어야 휠 클릭에 창을 띄운다(TopBar 의 `onOpenCanvas &&`)
+it("App 은 머리줄에 통째 창을 여는 함수를 넘긴다", async () => {
+  topBarProps = null; await mount(); expect(topBarProps).not.toBeNull(); expect(topBarProps!.onOpenCanvas).toBeTypeOf("function");
 });
 const wheelOn = (selector: string, type = "auxclick") => {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 1 });

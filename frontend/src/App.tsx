@@ -198,9 +198,6 @@ const LS = makeStore("ch.lib.");
 // 폴더를 옮긴 뒤 격자 자리를 비우거나 잠가 두는 최대 시간 — 응답이 매달려도 이 뒤엔 전처럼 화면의 목록을 보이고 누르게 둔다(아래 waitExpired).
 const LIST_WAIT_MAX_MS = 4000;
 const NO_GENERATIONS: Generation[] = []; // 자동 조회가 보는 행이 없을 때 — 렌더마다 새 배열이면 그 훅의 판정이 매번 다시 돈다
-// 머리줄 '캔버스' 휠 클릭 = 캔버스 통째 창 — 일단 막는다(Jay 12-02: 탭·목록 카드 휠 클릭의 캔버스 하나 창과 별반 다르지 않다). openCanvasWindow 와
-//  통째 창 수명(F5·닫기·되찾기·씬 창과 함께 쓰는 조정)은 그대로 둔다 — 이미 떠 있는 통째 창이 정상으로 돌아오게. 기록 = docs/status/캔버스_통째창막기_카드휠_페이지보이기_2026-12-02.md
-const WHOLE_CANVAS_WINDOW = false;
 
 // 3색(빨강·초록·파랑) 필터 도트 — 툴바 여러 곳에 같은 값이라 모듈 상수로(매 렌더 배열 재생성 제거).
 const COLOR_DOTS = [
@@ -2118,7 +2115,7 @@ export default function App() {
     enterBoard(genId);
   };
 
-  // 캔버스 탭 휠 클릭 → 캔버스를 새 창으로(지금은 막아 둠 — 위 WHOLE_CANVAS_WINDOW). 새 창은 저장소에서 씬을 읽으므로 밀린 입력과 저장 중인 쓰기가 모두 확정된 뒤에 연다
+  // 캔버스 탭 휠 클릭 → 캔버스를 새 창으로. 새 창은 저장소에서 씬을 읽으므로 밀린 입력과 저장 중인 쓰기가 모두 확정된 뒤에 연다
   //  (평소에는 밀린 것이 없어 곧바로 열린다). 끝나지 않으면 열지 않는다 — 저장이 막힌 채 띄우면 창마다 카드가 달라진다.
   const openingCanvasRef = useRef(false);
   const canvasViewRef = useRef({ promptVisible, batchCount, sceneId: activeScene?.id ?? null }); // 저장을 기다리는 동안 바뀐 값도 넘기게
@@ -2898,7 +2895,7 @@ export default function App() {
           flash(msg);
         }}
         onOpenAssets={openAssetsWindow}
-        onOpenCanvas={WHOLE_CANVAS_WINDOW ? () => void openCanvasWindow() : undefined}
+        onOpenCanvas={() => void openCanvasWindow()}
         canvasFloating={canvasFloating}
         canvasOtherTab={canvasOtherTab}
         onOpenMcp={() => { setMcpLoaded(true); setMcpOpen(true); }}
