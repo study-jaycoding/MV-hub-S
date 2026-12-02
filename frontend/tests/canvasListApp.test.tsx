@@ -204,29 +204,43 @@ const popState = (state: unknown) => act(() => { window.dispatchEvent(new PopSta
 const boardId = () => view.container.querySelector("[data-board]")?.getAttribute("data-board");
 it("캔버스 안 이동은 뒤로가기 기록에 한 칸씩 쌓이고 뒤로·앞으로 가면 그 보기로 돌아간다", async () => {
   pageTree(); await mount();
+  // 쌓기는 pushState 횟수로 직접 센다 — 저장한 상태로 되살리기만 보면 이동마다 고쳐 적기(replace)만 해도 통과한다(12-02 묶음 리뷰 지적 2)
+  const push = vi.spyOn(window.history, "pushState");
   const atA = window.history.state; expect(atA.chv).toMatchObject({ tab: "compose", cv: { list: false, scene: "A" } });
-  list(); await settle(); const atList = window.history.state; expect(atList.chv.cv).toEqual({ list: true, scene: "A" });
+  list(); await settle(); const atList = window.history.state; expect(atList.chv.cv).toEqual({ list: true, scene: "A" }); expect(push).toHaveBeenCalledTimes(1);
   // 목록의 페이지(빈 페이지 칩과 같은 관문 = onOpen) — 카드의 페이지 칩 → Pages 목록의 'C' 줄(작은 그림 줄은 시안 모음에서 없앰)
   click(view.container.querySelector('[data-canvas-id="A"] .canvas-list-pages-btn')!);
   click([...document.querySelectorAll('[role="menuitem"]')].find(el => el.querySelector("span")?.textContent === "C")!); await settle(); const atPage = window.history.state;
-  expect(atPage.chv.cv).toEqual({ list: false, scene: "C" }); expect(boardId()).toBe("C");
+  expect(atPage.chv.cv).toEqual({ list: false, scene: "C" }); expect(boardId()).toBe("C"); expect(push).toHaveBeenCalledTimes(2);
   act(() => { board!.onOpenScene!("E"); }); await settle(); const inner = window.history.state; // 판 안에서 하위 페이지로(경로·페이지 이동 = 같은 관문)
-  expect(inner.chv.cv).toEqual({ list: false, scene: "E" }); expect(boardId()).toBe("E");
+  expect(inner.chv.cv).toEqual({ list: false, scene: "E" }); expect(boardId()).toBe("E"); expect(push).toHaveBeenCalledTimes(3);
   popState(atPage); await settle(); expect(boardId()).toBe("C");
   popState(atList); await settle(); expect(view.container.querySelector(".canvas-list")).not.toBeNull(); expect(boardId()).toBeUndefined();
   popState(atA); await settle(); expect(boardId()).toBe("A");
   popState(atPage); await settle(); expect(boardId()).toBe("C"); // 앞으로
   expect(window.history.state).toBe(inner); // 되살림은 기록을 쌓지도 고쳐 적지도 않는다(같은 보기)
+  expect(push).toHaveBeenCalledTimes(3);
 });
 it("탭 줄의 다른 캔버스 고르기도 쌓이고, 되살릴 캔버스가 다른 창에 있으면 끌어오지 않고 그 기록을 지금 화면으로 고쳐 적는다", async () => {
-  await mount(); const atA = window.history.state;
+  await mount(); const atA = window.history.state; const push = vi.spyOn(window.history, "pushState");
   click([...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!); await settle();
-  expect(window.history.state).not.toBe(atA); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "B" });
-  popState(atA); await settle(); expect(boardId()).toBe("A");
+  expect(push).toHaveBeenCalledTimes(1); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "B" });
+  popState(atA); await settle(); expect(boardId()).toBe("A"); expect(push).toHaveBeenCalledTimes(1);
   click([...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!); await settle();
   away.add("A"); act(() => refresh()); await settle(); forwarded.mockClear();
   popState(atA); await settle();
   expect(boardId()).toBe("B"); expect(forwarded).not.toHaveBeenCalled(); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "B" });
+});
+it("열린 캔버스 없는 기록(히스토리 보기)으로 뒤로 가면 고른 캔버스를 내려놓고, Comfy 실행 중이면 지금 화면으로 고쳐 적는다(12-02 묶음 리뷰 지적 1)", async () => {
+  await mount(); act(() => select(null as unknown as string)); await settle(); // '구성에서 보기'처럼 열린 캔버스 없이
+  const atHistory = window.history.state; expect(atHistory.chv.cv).toEqual({ list: false, scene: null }); expect(boardId()).toBeUndefined();
+  const push = vi.spyOn(window.history, "pushState");
+  click([...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("A"))!); await settle();
+  expect(boardId()).toBe("A"); expect(push).toHaveBeenCalledTimes(1); const atA = window.history.state;
+  popState(atHistory); await settle(); expect(boardId()).toBeUndefined(); expect(screen.sceneId).toBeNull(); expect(push).toHaveBeenCalledTimes(1);
+  popState(atA); await settle(); expect(boardId()).toBe("A");
+  running = true; popState(atHistory); await settle();
+  expect(boardId()).toBe("A"); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "A" }); expect(push).toHaveBeenCalledTimes(1);
 });
 
 // 탭 휠 클릭 = 그 캔버스를 별도 창으로(Jay 12-02 — 11-02 의 '탭 밑 씬 패널'을 바꿈)
@@ -296,15 +310,31 @@ it("App 수신 검사는 Comfy 실행·창 소유권·요청 도착 전 삭제�
 it("씬 창이 보낸 페이지 열기를 라이브러리에서 받으면 캔버스 탭으로 넘어가 그 페이지를 보이고, 뒤로가기는 라이브러리로(Jay 12-02)", async () => {
   localStorage.setItem("ch.lib.filtersV2", JSON.stringify({ tab: "my", __v: "2" }));
   pageTree(); await mount(); expect(boardId()).toBeUndefined(); const atLibrary = window.history.state;
+  const push = vi.spyOn(window.history, "pushState");
   let result: boolean | undefined;
+  act(() => { result = receivePageOpen!("B", "A"); }); await settle(); // 거절(입구·조상·형제 아님) — 탭·기록 그대로
+  expect(result).toBe(false); expect(boardId()).toBeUndefined(); expect(push).not.toHaveBeenCalled();
   act(() => { result = receivePageOpen!("C", "A"); }); await settle();
-  expect(result).toBe(true); expect(boardId()).toBe("C");
+  expect(result).toBe(true); expect(boardId()).toBe("C"); expect(push).toHaveBeenCalledTimes(1);
   const atC = window.history.state; expect(atC).not.toBe(atLibrary);
   expect(atC.chv).toMatchObject({ tab: "compose", cv: { list: false, scene: "C" } }); // 탭 넘김 한 칸 = 그 페이지 보기
   act(() => { result = receivePageOpen!("D", "C"); }); await settle(); // 형제 페이지 — 이미 캔버스 탭이면 페이지만 한 칸
-  expect(result).toBe(true); expect(boardId()).toBe("D"); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "D" });
+  expect(result).toBe(true); expect(boardId()).toBe("D"); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "D" }); expect(push).toHaveBeenCalledTimes(2);
   popState(atC); await settle(); expect(boardId()).toBe("C");
-  popState(atLibrary); await settle(); expect(boardId()).toBeUndefined();
+  popState(atLibrary); await settle(); expect(boardId()).toBeUndefined(); expect(push).toHaveBeenCalledTimes(2);
+});
+it("씬 창이 보낸 페이지 열기를 편집 화면에서 받으면 편집을 닫고 그 페이지를 한 칸으로 보이고, 거절이면 편집 그대로(12-02 묶음 리뷰 지적 2)", async () => {
+  vi.doMock("../src/components/timeline/EditTab", () => ({ EditTab: () => <div data-edit-tab /> }));
+  window.history.replaceState({ chv: { tab: "compose", focusId: null, ov: null, key: 0, edit: true } }, "");
+  pageTree(); await mount(); expect(view.container.querySelector("[data-edit-tab]")).not.toBeNull();
+  const push = vi.spyOn(window.history, "pushState");
+  let result: boolean | undefined;
+  act(() => { result = receivePageOpen!("B", "A"); }); await settle();
+  expect(result).toBe(false); expect(view.container.querySelector("[data-edit-tab]")).not.toBeNull(); expect(push).not.toHaveBeenCalled();
+  act(() => { result = receivePageOpen!("C", "A"); }); await settle();
+  expect(result).toBe(true); expect(view.container.querySelector("[data-edit-tab]")).toBeNull(); expect(boardId()).toBe("C");
+  expect(push).toHaveBeenCalledTimes(1); expect(window.history.state.chv.edit).toBeFalsy();
+  expect(window.history.state.chv.cv).toEqual({ list: false, scene: "C" });
 });
 it("빠른 목록 왕복은 이전 화면 명령의 viewKey를 폐기하고 탭 선택도 판으로 돌아온다", async () => {
   await mount(); const before = screen.viewKey;
