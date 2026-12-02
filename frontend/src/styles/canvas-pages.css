@@ -12,35 +12,52 @@
 .scene-page-missing { outline: var(--bw) dashed var(--muted); border-radius: inherit; background: var(--panel); }
 .scene-page-missing strong { color: var(--text); }
 .scene-page-placement { position: absolute; z-index: 8; top: 0; left: 0; width: 260px; height: 180px; border: 1px dashed var(--border2); border-radius: 16px; pointer-events: none; transform-origin: 0 0; color: var(--muted); background: rgba(var(--accent-rgb), .08); text-align: center; padding-top: 75px; box-sizing: border-box; }
-/* 경로 = 둥근 판 하나(Jay 12-02 정돈 시안 v2) — 위 층은 흐린 글자, 지금 페이지만 밝게 + 흐린 ▾, 사이는 흐린 '/'. 메뉴 안 단추는 아래 기본 규칙 그대로 */
-.scene-page-path { position: absolute; top: 12px; left: 72px; z-index: 20; display: flex; align-items: center; gap: 2px; padding: 4px; box-sizing: border-box; background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, .2); }
-/* 경로 판은 보드 안에서만(왼쪽 자리 72px + 오른쪽 12px) — 깊은 층·긴 이름이면 지금 페이지·▾ 가 보드 밖으로 밀려 잘렸다(12-02 묶음 리뷰 지적 2).
-   위 층 이름이 먼저 줄고(끝 흐림 = data-overflow), 지금 페이지 단추는 줄지 않는다. 아래로 뜨는 메뉴가 잘리지 않게 overflow 는 걸지 않는다 */
-.scene-page-path { max-width: calc(100% - 84px); }
-.scene-page-path > span { min-width: 0; }
+/* 경로 = 둥근 판 하나(Jay 12-02 정돈 시안 v2) — 위 층은 흐린 글자, 지금 페이지만 밝게 + 흐린 ▾, 사이는 흐린 '/'. 메뉴 안 단추는 아래 기본 규칙 그대로.
+   자리 = 왼쪽 위 모서리 10·10px, 높이 36·모서리 11·바탕은 오른쪽 위 줌 막대와 같다(Jay 12-02 페이지 메뉴 시안) · 맨 앞 라임 페이지 아이콘 */
+.scene-page-path { position: absolute; top: 10px; left: 10px; z-index: 20; display: flex; align-items: center; gap: 2px; height: 36px; padding: 3px; box-sizing: border-box; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 11px; box-shadow: 0 4px 8px rgba(0, 0, 0, .2); }
+.scene-page-path > .scene-page-path-icon { flex: none; display: inline-flex; padding: 0 2px 0 5px; color: var(--accent); }
+.scene-page-path-icon svg { width: 16px; height: 16px; }
+/* 경로 판은 보드 안에서만 — 깊은 층·긴 이름이면 지금 페이지·▾ 가 보드 밖으로 밀려 잘렸다(12-02 묶음 리뷰 지적 2). 오른쪽 위 줌 막대(최대 약 185px)와도 안 겹치게
+   왼쪽 10 + 줌 막대 + 여백 = 215px 를 뺀다. 위 층 이름이 먼저(20배 빨리) 줄고, 지금 페이지 이름도 마지막엔 준다(끝 흐림 = data-overflow) —
+   줄지 않으면 좁은 보드·긴 이름에서 판을 넘어 줌 막대를 덮었다(페이지 메뉴 시안 Codex 리뷰 중간). 아래로 뜨는 메뉴가 잘리지 않게 overflow 는 걸지 않는다 */
+.scene-page-path { max-width: calc(100% - 215px); }
+.scene-page-path > span { min-width: 0; flex-shrink: 20; overflow: hidden; } /* 다 줄면 위 층 글자가 칸 밖으로 비쳐 지금 이름과 겹쳤다 */
 .scene-page-path > span > button { min-width: 0; }
-.scene-page-path > button[aria-haspopup] { flex-shrink: 0; }
+.scene-page-path > button[aria-haspopup] { flex-shrink: 1; min-width: 0; }
 .scene-page-path button { color: var(--text); background: var(--panel2); border: 1px solid var(--border2); border-radius: 9px; padding: 8px 12px; cursor: pointer; }
 .scene-page-path button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .scene-page-path button:disabled { opacity: .4; cursor: default; }
-.scene-page-path > button, .scene-page-path > span > button { max-width: 220px; overflow: hidden; white-space: nowrap; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; }
+.scene-page-path > button, .scene-page-path > span > button { max-width: 220px; overflow: hidden; white-space: nowrap; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; }
 .scene-page-path > button:hover, .scene-page-path > span > button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
 .scene-page-path > button[aria-haspopup] { display: inline-flex; align-items: center; gap: 8px; max-width: 320px; color: var(--text); }
 .scene-page-path > span { display: inline-flex; align-items: center; gap: 2px; color: var(--muted2); font-weight: 700; }
-.scene-page-path > span > button { padding: 6px 8px; }
+.scene-page-path > span > button { padding: 4px 8px; }
 .scene-page-path-name { min-width: 0; overflow: hidden; white-space: nowrap; }
 /* 넘치는 이름만(ScenePagePath 가 그릴 때 잼) 끝을 흐리게 — 글자 끝 '…' 금지 */
 .scene-page-path-name[data-overflow="true"], .scene-page-path > span > button[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
 .scene-page-path-chev { flex: none; color: var(--muted2); font-size: 10px; }
-.scene-page-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: min(280px, calc(100vw - 96px)); max-width: min(520px, calc(100vw - 96px)); max-height: min(520px, 70vh); overflow: auto; background: var(--panel2); border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 12px 30px color-mix(in srgb, var(--panel) 80%, transparent); padding: 8px; }
+.scene-page-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: min(280px, calc(100vw - 96px)); max-width: min(520px, calc(100vw - 96px)); max-height: min(520px, 70vh); overflow: auto; background: #1d1f23; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 12px 30px color-mix(in srgb, var(--panel) 80%, transparent); padding: 6px; }
 .scene-page-menu-detached { min-width: min(400px, calc(100vw - 96px)); }
-.scene-page-menu > strong, .scene-page-menu p { display: block; padding: 8px; color: var(--muted); }
-.scene-page-menu > button { display: flex; width: 100%; justify-content: space-between; border: 0; text-align: left; }
-.scene-page-menu > button.on { background: var(--accent); color: var(--accent-ink); }
-.scene-page-menu hr { border: 0; border-top: 1px solid var(--border); }
-.scene-page-menu > .scene-page-delete { flex-direction: column; align-items: flex-start; gap: 4px; }
-.scene-page-delete > span { white-space: nowrap; }
-.scene-page-delete small { color: var(--muted); }
+/* 메뉴(Jay 12-02 페이지 메뉴 시안) — 영어 · 페이지 줄 = 아이콘 + 이름 + 노드·생성 수 · 지금 페이지 = 라임 막대 · 할 일은 아이콘 + 글 */
+.scene-page-menu > strong { display: block; padding: 6px 10px 4px; color: var(--muted); font-size: 11.5px; font-weight: 700; }
+.scene-page-menu > strong b { color: color-mix(in srgb, var(--text) 80%, var(--muted)); }
+.scene-page-menu p { display: block; margin: 0; padding: 2px 10px 6px; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+.scene-page-menu > button { position: relative; display: flex; width: 100%; align-items: center; gap: 9px; justify-content: flex-start; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; font-size: 13px; text-align: left; }
+.scene-page-menu > button > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.scene-page-menu > button:not(:disabled):hover, .scene-page-menu > button:focus-visible { background: var(--accent); color: var(--accent-ink); outline: none; }
+.scene-page-menu > button:not(:disabled):hover :is(svg, .scene-page-stats, .scene-page-stats b, .scene-page-pill), .scene-page-menu > button:focus-visible :is(svg, .scene-page-stats, .scene-page-stats b, .scene-page-pill) { color: inherit; }
+.scene-page-menu > button.on { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
+.scene-page-menu > button.on::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--accent); }
+.scene-page-menu > button.on > svg { color: var(--accent); }
+.scene-page-menu-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.scene-page-stats { flex: none; display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.scene-page-stats > span { display: inline-flex; align-items: center; gap: 3px; }
+.scene-page-stats svg { width: 13px; height: 13px; }
+.scene-page-stats b { color: var(--text); font-weight: 700; }
+.scene-page-pill { flex: none; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--muted); font-size: 11px; font-weight: 700; line-height: 18px; }
+.scene-page-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.scene-page-menu > .scene-page-delete, .scene-page-menu > .scene-page-delete > svg { color: var(--danger, #ff8f88); }
+.scene-page-delete small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; font-weight: 500; white-space: normal; }
 .scene-page-detached-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 0; }
 .scene-page-detached-why { flex-basis: 100%; padding-left: 64px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .scene-page-detached-row button { flex: none; white-space: nowrap; }

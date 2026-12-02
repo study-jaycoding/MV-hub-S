@@ -28,6 +28,13 @@ export function AuthorIcon() {
 export function CanvasToolIcon({ kind }: { kind: keyof typeof CANVAS_TOOL_PATHS }) {
   return <svg {...TOGGLE_ICON} width={17} height={17} aria-hidden="true"><path d={CANVAS_TOOL_PATHS[kind]} /></svg>;
 }
+// 노드 수 = 양옆에 연결점이 있는 캔버스 카드(Jay 12-02 시안 B) · 생성 수 = 반짝이 — 목록 카드 정보와 페이지 메뉴가 같이 쓴다
+export function NodeCountIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="5" y="6" width="14" height="12" rx="2.7" /><circle cx="5" cy="12" r="2" fill="currentColor" /><circle cx="19" cy="12" r="2" fill="currentColor" /></svg>;
+}
+export function GenCountIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M12 3.75l2.1 6.15 6.15 2.1-6.15 2.1L12 20.25l-2.1-6.15L3.75 12l6.15-2.1z" /></svg>;
+}
 export function PenIcon() {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m5 15 10-10 4 4L9 19l-5 1zM13 7l4 4" /></svg>;
 }

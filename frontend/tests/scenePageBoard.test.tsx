@@ -51,8 +51,8 @@ it("path supports keyboard close and returns focus; detached pages can only be p
   await act(async () => root.render(<ScenePagePath scenes={[parent, page, loose]} scene={page} canEdit onOpen={open} onPlace={place} />));
   const trigger = host.querySelector<HTMLButtonElement>("[aria-haspopup]")!;
   await act(async () => trigger.click());
-  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent?.startsWith("떨어진 페이지"))!.click());
-  expect([...host.querySelectorAll("button")].find(b => b.textContent === "다시 놓기")?.disabled).toBe(true);
+  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent?.startsWith("Detached pages"))!.click()); // 메뉴 글자 = 영어(Jay 12-02 페이지 메뉴 시안)
+  expect([...host.querySelectorAll("button")].find(b => b.textContent === "Place again")?.disabled).toBe(true);
   await act(async () => host.querySelector(".scene-page-path")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(host.querySelector("[role=menu]")).toBeNull(); expect(document.activeElement).toBe(trigger); expect(place).not.toHaveBeenCalled();
 });
@@ -65,21 +65,23 @@ it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단�
   await act(async () => root.render(<ScenePagePath scenes={[parent, page, leaf, branch, grandchild]} scene={current} canEdit onOpen={() => {}} onPlace={place} onDelete={remove} />));
   const showDetached = async () => {
     await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
-    const label = nested ? "이 페이지의 떨어진 페이지 2" : "떨어진 페이지 2";
-    await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+    const label = nested ? "Detached in this page" : "Detached pages";
+    const button = [...host.querySelectorAll("button")].find(item => item.querySelector(".scene-page-menu-name")?.textContent === label)!;
+    expect(button.querySelector(".scene-page-pill")?.textContent).toBe("2");
+    await act(async () => button.click());
   };
   await showDetached();
   const rows = [...host.querySelectorAll(".scene-page-detached-row")];
   expect(rows).toHaveLength(2);
   expect(rows[0].querySelector(".scene-page-detached-why")).toBeNull();
-  expect(rows[1].querySelector(".scene-page-detached-why")?.textContent).toBe("안에 있는 페이지(Leaf)를 먼저 지워 주세요");
-  expect([...rows[1].querySelectorAll("button")].find(button => button.textContent === "삭제")?.disabled).toBe(true);
-  const restore = [...rows[0].querySelectorAll("button")].find(button => button.textContent === "다시 놓기")!;
+  expect(rows[1].querySelector(".scene-page-detached-why")?.textContent).toBe("Delete the pages inside (Leaf) first");
+  expect([...rows[1].querySelectorAll("button")].find(button => button.textContent === "Delete")?.disabled).toBe(true);
+  const restore = [...rows[0].querySelectorAll("button")].find(button => button.textContent === "Place again")!;
   expect(restore.disabled).toBe(false);
   await act(async () => restore.click());
   expect(place).toHaveBeenCalledWith("leaf");
   await showDetached();
-  await act(async () => [...host.querySelector(".scene-page-detached-row")!.querySelectorAll("button")].find(button => button.textContent === "삭제")!.click());
+  await act(async () => [...host.querySelector(".scene-page-detached-row")!.querySelectorAll("button")].find(button => button.textContent === "Delete")!.click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] .host-exit-actions button')!.click());
   expect(remove).toHaveBeenCalledWith("leaf");
 });
@@ -89,9 +91,9 @@ it("경로 ▾ 는 판에 있는 페이지와 떨어진 페이지를 나눠 세�
     await act(async () => root.render(<ScenePagePath scenes={scenes} scene={scene} canEdit onOpen={() => {}} onPlace={() => {}} />));
     return host.querySelector("[aria-haspopup]")?.textContent;
   };
-  expect(await label([parent, page, loose], parent)).toBe("페이지 1 · 떨어진 1 ▾");
-  expect(await label([bare, page], bare)).toBe("페이지 0 · 떨어진 1 ▾");
-  expect(await label([parent, page], parent)).toBe("페이지 1 ▾");
+  expect(await label([parent, page, loose], parent)).toBe("Pages 1 · Detached 1 ▾");
+  expect(await label([bare, page], bare)).toBe("Pages 0 · Detached 1 ▾");
+  expect(await label([parent, page], parent)).toBe("Pages 1 ▾");
 });
 it("경로는 ↑ 단추 없이 위 층 이름을 눌러 간다 — 이름과 ▾ 는 따로 감싼다(정돈 시안 v2)", async () => {
   const open = vi.fn();
@@ -114,8 +116,22 @@ it("같은 층 목록의 새 페이지는 그 목록의 부모를 대상으로 �
   const create = vi.fn();
   await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={() => {}} onPlace={() => {}} onCreate={create} />));
   await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
-  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "새 페이지")!.click());
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "New page")!.click());
   expect(create).toHaveBeenCalledWith("root");
+});
+it("메뉴는 영어 · 페이지 줄은 이름 + 노드·생성 수(아이콘) · 지금 페이지는 on · 앞에 라임 페이지 아이콘(Jay 12-02 페이지 메뉴 시안)", async () => {
+  const shot = { ...page, id: "shot", name: "Shot 1", cards: [{ id: "g", kind: "generation" as const, x: 0, y: 0 }, { id: "c", kind: "comfy" as const, x: 0, y: 0 }, { id: "x", kind: "text" as const, x: 0, y: 0 }] };
+  const withShot = { ...parent, cards: [...parent.cards, { id: "e2", kind: "page" as const, pageId: "shot", x: 0, y: 0, w: 260, h: 180 }] };
+  await act(async () => root.render(<ScenePagePath scenes={[withShot, page, shot]} scene={shot} canEdit onOpen={() => {}} onPlace={() => {}} onCreate={() => {}} />));
+  expect(host.querySelector(".scene-page-path > .scene-page-path-icon svg")).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
+  expect(host.querySelector("[role=menu]")!.getAttribute("aria-label")).toBe("Pages");
+  expect(host.querySelector(".scene-page-menu > strong")!.textContent).toBe("Pages in base01");
+  const rows = [...host.querySelectorAll<HTMLButtonElement>(".scene-page-menu > button")].filter(button => button.querySelector(".scene-page-stats"));
+  expect(rows.map(row => [row.querySelector(".scene-page-menu-name")!.textContent, [...row.querySelectorAll(".scene-page-stats b")].map(b => b.textContent), row.classList.contains("on")]))
+    .toEqual([["Scene 1", [String(page.cards.length), "0"], false], ["Shot 1", ["3", "2"], true]]);
+  expect([...host.querySelectorAll(".scene-page-menu-name")].map(el => el.textContent).slice(2)).toEqual(["New page", "Detached pages", "Detached in this page", "Rename this page", "Delete this page"]);
+  expect(host.querySelector(".scene-page-menu")!.textContent).not.toMatch(/[가-힣]/);
 });
 
 async function boardFixture() {

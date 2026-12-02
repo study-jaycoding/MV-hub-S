@@ -12,7 +12,7 @@ import { getLang, useT } from "../../lib/i18n";
 import { useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { WorkspaceMark } from "../common/WorkspaceMark";
-import { CanvasIcon, CanvasToolIcon, GridIcon, ListIcon } from "../common/ViewIcons";
+import { CanvasIcon, CanvasToolIcon, GenCountIcon, GridIcon, ListIcon, NodeCountIcon } from "../common/ViewIcons";
 import { CanvasFloatIcon } from "../TopBar";
 import { HostConfirm } from "../common/HostConfirm";
 import { SceneWorkspaceMenu, type SceneMenuTarget } from "./SceneWorkspaceMenu";
@@ -141,7 +141,6 @@ const ICON = {
   ws: "M2.5 4.5h11v7h-11zM5 8h6", keep: "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3", export: "M8 2.5v7.5M4.5 6.5 8 10l3.5-3.5M3 13.5h10",
   trash: "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 9h5.6l.7-9", sort: "M2.5 4.5h11M4.5 8h7M6.5 11.5h3",
   search: "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.4 10.4 14 14", plus: "M8 3v10M3 8h10", check: "M3.5 8.5l3 3 6-7", chev: "M6 4l4 4-4 4",
-  node: "M4 3.5h8a.5.5 0 0 1 .5.5v8a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5z", spark: "M8 2.5l1.4 4.1 4.1 1.4-4.1 1.4L8 13.5l-1.4-4.1L2.5 8l4.1-1.4z",
   star: "M8 2.4l1.7 3.5 3.9.6-2.8 2.7.7 3.9L8 11.3l-3.5 1.8.7-3.9-2.8-2.7 3.9-.6z",
   folder: "M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.6h5.9a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z", canvas: "M2.5 3.5h11v9h-11zM5 7h2.5M5 9.5h4.5",
   grid: "M2.75 2.75h4.5v4.5h-4.5zM8.75 2.75h4.5v4.5h-4.5zM2.75 8.75h4.5v4.5h-4.5zM8.75 8.75h4.5v4.5h-4.5z",
@@ -445,9 +444,9 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         <span className="canvas-list-folder">{normalizeTabFolder(scene.tabFolder)?.name}</span>
         {/* 카드 정보(시안 ③) — 노드 = 카드 전체 수 · 생성 = New + Comfy 카드 수. 목록 보기에선 노드·생성·페이지가 각 열 */}
         <span className="canvas-list-stats">
-          <span className="canvas-list-stat"><Icon d={ICON.node} /><span className="canvas-list-stat-label">{t("노드")}</span><b>{scene.cards.length}</b></span>
+          <span className="canvas-list-stat"><NodeCountIcon /><span className="canvas-list-stat-label">{t("노드")}</span><b>{scene.cards.length}</b></span>
           <span className="canvas-list-stat" title={t("생성 = New {a} + Comfy {b}").replace("{a}", String(news)).replace("{b}", String(comfy))}>
-            <Icon d={ICON.spark} /><span className="canvas-list-stat-label">{pick("생성", "Generations")}</span><b>{news + comfy}</b></span>
+            <GenCountIcon /><span className="canvas-list-stat-label">{pick("생성", "Generations")}</span><b>{news + comfy}</b></span>
           <span className="canvas-list-stat-pages" aria-hidden="true" />
         </span>
       </CardBody>
