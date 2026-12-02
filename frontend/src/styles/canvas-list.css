@@ -9,6 +9,9 @@
 .canvas-list-side .canvas-tree { flex: 1; padding-top: 14px; border-right: 0; background: transparent; }
 .canvas-list-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; color: var(--muted); }
 .canvas-list-header h2 { margin: 0; font-size: 22px; font-weight: 800; color: var(--text); }
+/* 모든 캔버스 머리 줄은 내려도 위에 붙어 있다(Jay 12-02) — 목록 칸 끝까지 닿는 띠(본문 여백만큼 당기고 다시 채움), 처음 자리·아래 간격 18px 은 그대로.
+   트리에서 고른 캔버스의 머리(밑에 경로 줄)는 붙이지 않는다 · top 은 칸 안쪽 여백(18)에서 잰다 — -26 = 띠 위 8px 를 칸 밖으로(실측: -8 이면 10px 틈) */
+.canvas-list-main > .canvas-list-header:not(.canvas-tree-head) { position: sticky; top: -26px; z-index: 3; margin: -18px -22px 8px; padding: 18px 22px 10px; background: color-mix(in srgb, var(--bg) 94%, transparent); }
 /* 머리 막대(시안 ⑥) — 오른쪽에 [추가하기]·[레이아웃]·[필터]·🔍, 찾기 칸은 🔍 로 펼친다 */
 .canvas-list-tools { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .canvas-list-tools input { width: 220px; }
@@ -261,6 +264,7 @@ span.canvas-tree-fold { cursor: default; }
   .canvas-list { grid-template-columns: minmax(0, 1fr); }
   .canvas-list > .canvas-tree { display: none; }
   .canvas-list-main { padding: 14px; }
+  .canvas-list-main > .canvas-list-header:not(.canvas-tree-head) { top: -18px; margin: -14px -14px 4px; padding: 14px 14px 10px; }
   .canvas-list-tools { margin-left: 0; width: 100%; }
   .canvas-list-tools input { flex: 1 1 100%; width: auto; }
   .canvas-list-items, .canvas-list-folder-items { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
