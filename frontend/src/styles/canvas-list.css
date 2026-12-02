@@ -264,6 +264,7 @@
 .canvas-tree-tile svg { width: 16px; height: 16px; }
 .canvas-tree-tile.fav { color: #f5c542; }
 .canvas-tree-tile.folder { color: var(--accent); }
+.canvas-tree-tile.loose { color: #8fb0ff; } /* 채운 아이콘 한 벌(Jay 12-02 'b') — Canvases = 하늘색 캔버스 판 */
 .canvas-tree-more:hover, .canvas-tree-row.menu .canvas-tree-more { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
 .canvas-tree-row.has-more:is(.on, :hover, :focus-within, .menu) .canvas-tree-more { display: grid; }
 @media (prefers-reduced-motion: reduce) { .canvas-tree-fold svg, .canvas-list-fold svg { transition: none; } }

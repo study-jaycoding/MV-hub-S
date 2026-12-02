@@ -45,6 +45,10 @@ it("트리는 탭 순서대로 캔버스·폴더를 보이고 페이지는 펼�
   // 트리엔 숫자를 쓰지 않는다 — 칸 이름·캔버스·폴더·머리 줄 모두(Jay 12-02)
   expect(host.querySelector(".canvas-tree")!.textContent).not.toMatch(/\d/);
   expect(allOn()).toBe(true); expect(host.querySelector(".canvas-tree-all")!.textContent).toBe("All");
+  // 머리 줄·띠 아이콘 = 채운 모양 한 벌(선 없음), Canvases 띠 그림은 All 격자와 다르다(Jay 12-02 'b')
+  const icons = [host.querySelector(".canvas-tree-all svg")!, ...host.querySelectorAll(".canvas-tree-sec-label svg")];
+  expect(icons.map(svg => [svg.getAttribute("fill"), svg.getAttribute("stroke")])).toEqual(icons.map(() => ["currentColor", null]));
+  expect(host.querySelector(".canvas-tree-tile.loose path")!.getAttribute("d")).not.toBe(host.querySelector(".canvas-tree-all path")!.getAttribute("d"));
   expect(host.querySelector(".canvas-tree hr")).toBeNull();
   unfold("A"); expect(labels()).toEqual(["f", "B", "A", "P1", "P2", "P4", "C"]);
   unfold("P2"); expect(labels()).toContain("P3");
