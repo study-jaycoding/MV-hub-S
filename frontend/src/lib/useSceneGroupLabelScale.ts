@@ -75,8 +75,9 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
     });
     const board = canvasRef.current?.parentElement;
     const observer = board && typeof ResizeObserver === "function" ? new ResizeObserver(entries => {
-      const size = entries[entries.length - 1].contentRect;
-      boardW = size.width; boardH = size.height;
+      // 알림 시점엔 배치가 끝나 있어 clientWidth 를 읽어도 강제 배치가 아니다 — 인자 없이 부르는 시험 모형도 견딘다(sceneMemo·sceneTable)
+      const size = entries?.[entries.length - 1]?.contentRect;
+      boardW = size ? size.width : board.clientWidth; boardH = size ? size.height : board.clientHeight;
       place();
     }) : null;
     if (board) observer?.observe(board);
