@@ -160,10 +160,16 @@ it("필터 단추 = Sort·Workspace·Folder·With pages(오른쪽과 같은 값)
   expect([...host.querySelectorAll<HTMLElement>("[data-canvas-id]")].map(el => el.dataset.canvasId)).toEqual(["B"]); // 오른쪽 목록도 같은 값
   key(document.querySelector('[role="menu"]')!, "Escape");
   act(() => root.unmount()); root = createRoot(host); draw(); // 필터는 화면 상태 — 다시 열면 전체
+  expect(host.querySelector(".canvas-tree-ws .canvas-ws-all")).not.toBeNull(); // 위 칸에도 고른 것의 표(All = 네 칸)
   fire(host.querySelector(".canvas-tree-ws")!, "click");
-  expect([...document.querySelectorAll('[role="menuitemradio"]')].map(el => el.textContent)).toEqual(["All workspaces", "Team", "Unassigned"]);
-  fire([...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(el => el.textContent === "Team")!, "click");
+  // 줄 = 표 · 이름 · 캔버스 수(맨 위 캔버스 A·B·C 중 C 만 Team) — Jay 12-02
+  const wsItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  expect(wsItems().map(el => [el.querySelector(".canvas-ws-name")!.textContent, el.querySelector("kbd")!.textContent])).toEqual([["All workspaces", "3"], ["Team", "1"], ["Unassigned", "2"]]);
+  expect([wsItems()[0].querySelector(".canvas-ws-all"), wsItems()[2].querySelector(".canvas-ws-none")].every(Boolean)).toBe(true);
+  expect(wsItems()[1].querySelector(".ws-mark-box")!.textContent).toBe("T");
+  fire(wsItems().find(el => el.querySelector(".canvas-ws-name")!.textContent === "Team")!, "click");
   expect(document.querySelector('[role="menu"]')).toBeNull(); expect(host.querySelector(".canvas-tree-ws b")!.textContent).toBe("Team");
+  expect(host.querySelector(".canvas-tree-ws .ws-mark-box")!.textContent).toBe("T");
   expect(labels()).toEqual(["C"]);
 });
 

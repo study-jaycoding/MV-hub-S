@@ -159,6 +159,9 @@ const FILL = {
   canvas: "M3.8 2.6h8.4a2.2 2.2 0 0 1 2.2 2.2v6.4a2.2 2.2 0 0 1-2.2 2.2H3.8a2.2 2.2 0 0 1-2.2-2.2V4.8a2.2 2.2 0 0 1 2.2-2.2zM4.2 5.4h2.8v2.2H4.2zM9 8.4h2.8v2.2H9zM7 5.9h3.4v2.5H9.2V7.1H7z", // 이음 선은 아래 노드 위에 1.2px 폭으로 닿게(Codex 리뷰 낮음 — 0.1px 이라 끊겨 보일 수 있었다)
 };
 const FillIcon = ({ d }: { d: string }) => <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fillRule="evenodd" d={d} /></svg>;
+// 트리 Workspace 칸·메뉴의 표(Jay 12-02) — null = 모든 공간(채운 네 칸) · "" = 공간 없음(점선 빈 칸) · 그 밖 = 공용 WorkspaceMark
+const wsMarkOf = (id: string | null, name: string) => id === null ? <span className="canvas-ws-all" aria-hidden="true"><FillIcon d={FILL.grid} /></span>
+  : id === "" ? <span className="canvas-ws-none" aria-hidden="true" /> : <WorkspaceMark id={id} label={name} />;
 const Icon = ({ d, fill }: { d: string; fill?: boolean }) => <svg width="16" height="16" viewBox="0 0 16 16" fill={fill ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5"
   strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 // ⋮ — 글꼴 '⋮' 은 점이 왼쪽 아래로 쏠려(시안 ②) 점 셋을 그려 단추 정가운데에 둔다
@@ -201,10 +204,10 @@ function pagesOf(scenes: Scene[], id: string) {
 //  폴더 카드로 들어간 폴더(openFolder)는 그 폴더 줄을 켠다.
 //  시안 v2(Jay 12-02 '②-1로 만들어') — ＋ = 새 캔버스/새 폴더 메뉴 · 정렬 단추 → 필터 단추(오른쪽 목록과 같은 값) · 제목 밑 Workspace 칸 · 필터대로만 보임.
 //   메뉴는 오른쪽 목록(CanvasList)이 그린다 — 필터·정렬 상태가 하나라서.
-function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFolder, onPick, onOpen, sort, canAdd, filtering, visible, wsLabel, toolKind, onToolMenu, menuId, onMenu, renaming, renameInput }: {
+function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFolder, onPick, onOpen, sort, canAdd, filtering, visible, wsLabel, wsMark, toolKind, onToolMenu, menuId, onMenu, renaming, renameInput }: {
   scenes: Scene[]; activeId: string | null; detachedIds: ReadonlySet<string>; favorites: ReadonlySet<string>; picked: string | null; openFolder: string | null;
   onPick: (id: string | null) => void; onOpen: (id: string) => boolean;
-  sort: string; canAdd: () => boolean; filtering: boolean; visible: (scene: Scene) => boolean; wsLabel: string;
+  sort: string; canAdd: () => boolean; filtering: boolean; visible: (scene: Scene) => boolean; wsLabel: string; wsMark: React.ReactNode;
   toolKind: ToolKind | null; onToolMenu: (kind: ToolKind, x: number, y: number) => void;
   menuId: string | null; onMenu: (scene: Scene, x: number, y: number) => void;
   renaming: string | null; renameInput: (scene: Scene) => React.ReactNode;
@@ -322,7 +325,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setFind(null); } }} /></label>}
     {/* 작업 공간 고르기 — 필터의 Workspace 와 같은 값(시안 v2) */}
     <button type="button" className={`canvas-tree-ws${toolKind === "workspace" ? " on" : ""}`} {...menuButton("workspace")}>
-      <span>Workspace</span><b>{wsLabel}</b><span aria-hidden="true">▾</span></button>
+      <span>Workspace</span>{wsMark}<b>{wsLabel}</b><span aria-hidden="true">{toolKind === "workspace" ? "▴" : "▾"}</span></button>
     {rows}
     {(!!q || filtering) && !topLevelScenes(scenes).some(showsTop) && <p className="canvas-tree-empty">{t("찾는 캔버스가 없습니다")}</p>}
   </nav>;
@@ -619,12 +622,18 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       {(["tabs", "name"] as const).map(key => radio(sort === key, key === "tabs" ? "Tab order" : "Name", () => setSort(key)))}
       <hr />{filterItems()}
     </Menu>;
-    // 트리 제목 밑 Workspace 칸 — 필터의 Workspace 와 같은 값, 고르면 닫힘
-    if (kind === "workspace") return <Menu x={x} y={y} label="Workspace" onClose={() => setToolMenu(null)}>
-      {radio(filter.ws === null, "All workspaces", () => { setToolMenu(null); setFilter({ ...filter, ws: null }); }, "ws:all")}
-      {[...spaces].map(([id, name]) => radio(filter.ws === id, name, () => { setToolMenu(null); setFilter({ ...filter, ws: id }); }, `ws:${id}`))}
-      {radio(filter.ws === "", "Unassigned", () => { setToolMenu(null); setFilter({ ...filter, ws: "" }); }, "ws:none")}
-    </Menu>;
+    // 트리 제목 밑 Workspace 칸 — 필터의 Workspace 와 같은 값, 고르면 닫힘. 줄 = 체크 · 표 · 이름 · 흐린 캔버스 수(Jay 12-02 — 탭·카드와 같은 표)
+    if (kind === "workspace") {
+      const count = (id: string | null) => topLevelScenes(scenes).filter(scene => id === null || (normalizeSceneWorkspace(scene.workspace)?.id ?? "") === id).length;
+      const item = (id: string | null, name: string, key: string) => <button key={key} type="button" role="menuitemradio" aria-checked={filter.ws === id} className="ws"
+        onClick={() => { setToolMenu(null); setFilter({ ...filter, ws: id }); }}>
+        <Icon d={filter.ws === id ? ICON.check : ""} />{wsMarkOf(id, name)}<span className="canvas-ws-name">{name}</span><kbd>{count(id)}</kbd></button>;
+      return <Menu x={x} y={y} label="Workspace" onClose={() => setToolMenu(null)}>
+        {item(null, "All workspaces", "ws:all")}<hr />
+        {[...spaces].map(([id, name]) => item(id, name, `ws:${id}`))}{!!spaces.size && <hr />}
+        {item("", "Unassigned", "ws:none")}
+      </Menu>;
+    }
     if (kind === "layout") return <Menu x={x} y={y} label={t("레이아웃")} onClose={() => setToolMenu(null)}>
       {(["grid", "list"] as const).map(mode => radio(view === mode, mode === "grid" ? "Grid" : "List", () => {
         setToolMenu(null); setView(mode); try { localStorage.setItem(STORAGE_KEYS.canvasListView, mode); } catch { /* 보기만 기억한다. */ }
@@ -676,7 +685,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   };
   const tree = <CanvasTree scenes={scenes} activeId={activeId} detachedIds={detachedIds} favorites={favorites} picked={pickedScene?.id ?? null}
     openFolder={pickedScene ? null : openFolderInfo?.id ?? null} onPick={id => { setPicked(id); setOpenFolder(null); }} onOpen={onOpen}
-    sort={sort} canAdd={canAdd} filtering={filtering} visible={visible} wsLabel={wsLabel} toolKind={toolMenu?.kind ?? null} onToolMenu={openTool}
+    sort={sort} canAdd={canAdd} filtering={filtering} visible={visible} wsLabel={wsLabel} wsMark={wsMarkOf(filter.ws, wsLabel)} toolKind={toolMenu?.kind ?? null} onToolMenu={openTool}
     menuId={menu?.tree ? menu.id : null} onMenu={(scene, x, y) => setMenu({ id: scene.id, x, y, tree: true })}
     renaming={treeRenaming} renameInput={scene => <NameInput key={scene.id} scene={scene} created={false}
       canEdit={canEdit} onSave={onRename} onOpen={onOpen} onDone={() => setTreeRenaming(null)} />} />;

@@ -209,6 +209,17 @@
 .canvas-tree-ws b { min-width: 0; white-space: nowrap; overflow: hidden; font-weight: 600; }
 .canvas-tree-ws > span:last-child { margin-left: auto; color: var(--muted); font-size: 10px; }
 .canvas-tree-ws:hover, .canvas-tree-ws.on { border-color: color-mix(in srgb, var(--text) 35%, transparent); }
+/* Workspace 칸·메뉴의 표(Jay 12-02) — 공간 = WorkspaceMark(18px, 탭·카드와 같은 색) · All = 채운 네 칸 · Unassigned = 점선 빈 칸. 칸 안은 16px */
+.canvas-ws-all, .canvas-ws-none { flex: none; width: 18px; height: 18px; border-radius: 5px; }
+.canvas-ws-all { display: grid; place-items: center; background: color-mix(in srgb, var(--text) 12%, transparent); color: color-mix(in srgb, var(--text) 85%, var(--muted)); }
+.canvas-list-menu > button .canvas-ws-all svg, .canvas-ws-all svg { width: 11px; height: 11px; color: inherit; }
+.canvas-ws-none { border: 1.5px dashed color-mix(in srgb, var(--text) 40%, transparent); }
+.canvas-tree-ws :is(.canvas-ws-all, .canvas-ws-none, .ws-mark-box) { width: 16px; height: 16px; border-radius: 4px; font-size: 9.5px; }
+.canvas-tree-ws .canvas-ws-all svg { width: 10px; height: 10px; }
+/* 메뉴에서 마우스·초점이 간 줄(라임 바탕)의 표 — 탭(.scene-tab-wrap.on)처럼 어두운 바탕으로 대비를 다시 잡는다 */
+.canvas-list-menu > button.ws:not(:disabled):is(:hover, :focus-visible) .ws-mark-box { background: rgba(0, 0, 0, .74); color: hsl(var(--ws-h) 75% 64%); }
+.canvas-list-menu > button.ws:not(:disabled):is(:hover, :focus-visible) .canvas-ws-all { background: rgba(0, 0, 0, .74); color: var(--text); }
+.canvas-list-menu > button.ws:not(:disabled):is(:hover, :focus-visible) .canvas-ws-none { border-color: rgba(0, 0, 0, .6); }
 .canvas-tree-ws:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .canvas-tree-tool:not(:disabled):hover, .canvas-tree-tool.on { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .canvas-tree-tool:disabled { opacity: .4; cursor: default; }
