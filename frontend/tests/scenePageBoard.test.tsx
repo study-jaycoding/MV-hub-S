@@ -68,6 +68,8 @@ it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단�
   await showDetached();
   const rows = [...host.querySelectorAll(".scene-page-detached-row")];
   expect(rows).toHaveLength(2);
+  expect(rows[0].querySelector(".scene-page-detached-why")).toBeNull();
+  expect(rows[1].querySelector(".scene-page-detached-why")?.textContent).toBe("안에 있는 페이지(Leaf)를 먼저 지워 주세요");
   expect([...rows[1].querySelectorAll("button")].find(button => button.textContent === "삭제")?.disabled).toBe(true);
   const restore = [...rows[0].querySelectorAll("button")].find(button => button.textContent === "다시 놓기")!;
   expect(restore.disabled).toBe(false);
@@ -77,6 +79,16 @@ it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단�
   await act(async () => [...host.querySelector(".scene-page-detached-row")!.querySelectorAll("button")].find(button => button.textContent === "삭제")!.click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] .host-exit-actions button')!.click());
   expect(remove).toHaveBeenCalledWith("leaf");
+});
+it("경로 ▾ 는 판에 있는 페이지와 떨어진 페이지를 나눠 세고, 떨어진 것만 있어도 보인다", async () => {
+  const loose = { ...page, id: "loose", name: "Loose" }, bare = { ...parent, cards: [] };
+  const label = async (scenes: Scene[], scene: Scene) => {
+    await act(async () => root.render(<ScenePagePath scenes={scenes} scene={scene} canEdit onOpen={() => {}} onPlace={() => {}} />));
+    return host.querySelector("[aria-haspopup]")?.textContent;
+  };
+  expect(await label([parent, page, loose], parent)).toBe("페이지 1 · 떨어진 1 ▾");
+  expect(await label([bare, page], bare)).toBe("페이지 0 · 떨어진 1 ▾");
+  expect(await label([parent, page], parent)).toBe("페이지 1 ▾");
 });
 it("placement does not subscribe to camera while inactive", async () => {
   const off = vi.fn(), subscribe = vi.fn(() => off), cameraSource = { subscribe, getSnapshot: () => ({ x: 0, y: 0, z: 1 }) };
@@ -170,6 +182,19 @@ it.each(["deleted", "reparented", "workspace"])("저장 실패 뒤 재시도 대
   await fixture.place();
   const entry = listPersistedScenes(null).find(scene => scene.id === "root")!.cards[0];
   expect(entry?.kind).toBe("page"); expect(entry?.pageId).not.toBe(stale.id);
+});
+it.each([["entry", true], ["t", false]] as const)("%s 카드를 지우면 페이지 카드일 때만 떨어진 페이지에 남는다고 안내한다", async (id, notified) => {
+  const fixture = await boardFixture();
+  const scene: Scene = { ...parent, cards: [{ ...parent.cards[0], w: 260, h: 180 }, { id: "t", kind: "text", text: "memo", x: 600, y: 400 }] };
+  await act(async () => root.render(<></>));
+  await writeScenesStore({ [`${getAccountNamespace()}::_none`]: [scene, page] });
+  await act(async () => root.render(<SceneBoard scene={scene} pageScenes={listScenes(null)} onChange={fixture.save} />));
+  const notice = vi.spyOn(flash, "flashMsg");
+  await act(async () => { host.querySelector(`.scene-card[data-id="${id}"]`)!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); });
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", code: "Delete", bubbles: true, cancelable: true })); });
+  expect(fixture.save.mock.calls.at(-1)?.[0].cards.map(card => card.id)).toEqual(id === "entry" ? ["t"] : ["entry"]);
+  if (notified) expect(notice).toHaveBeenCalledWith("페이지는 떨어진 페이지 목록에 남아 있습니다");
+  else expect(notice).not.toHaveBeenCalledWith("페이지는 떨어진 페이지 목록에 남아 있습니다");
 });
 it("하위 씬 확정을 기다리는 동안 삭제되면 떨어진 페이지가 남았다고 안내하지 않는다", async () => {
   const fixture = await boardFixture();

@@ -38,6 +38,10 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
   const menuParent = parent?.id ?? scene.id;
   const pages = childrenOf(scenes, menuParent), loose = detachedPages(scenes, menuParent);
   const ownLoose = parent ? detachedPages(scenes, scene.id) : loose;
+  // 판에 있는 것과 떨어진 것을 나눠 센다 — 섞어 세면 카드를 지운 페이지가 그대로 있는 것처럼 보인다(Jay 12-02)
+  const countLabel = loose.length
+    ? t("페이지 {n} · 떨어진 {m}").replace("{n}", String(pages.length - loose.length)).replace("{m}", String(loose.length))
+    : t("페이지 {n}").replace("{n}", String(pages.length));
   const close = () => { setOpen(false); setDetached(null); setRenaming(false); trigger.current?.focus(); };
   useEffect(() => { setOpen(false); setDetached(null); setRenaming(false); setName(scene.name); }, [scene.id, scene.name]);
   useEffect(() => {
@@ -59,7 +63,7 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
     }
   }}>
     {parent && <><button aria-label={t("한 층 위로")} onClick={() => onOpen(parent.id)}>↑</button>{path.map(item => <span key={item.id}><button onClick={() => onOpen(item.id)}>{item.name}</button> / </span>)}</>}
-    <button ref={trigger} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>{parent ? scene.name : t("페이지 {n}").replace("{n}", String(pages.length))} ▾</button>
+    <button ref={trigger} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>{parent ? scene.name : countLabel} ▾</button>
     {open && <div className={`scene-page-menu${detached ? " scene-page-menu-detached" : ""}`} role="menu" aria-label={t("페이지 목록")}>
       <strong>{detached ? parent && detached === scene.id ? t("이 페이지의 떨어진 페이지 {n}").replace("{n}", String(ownLoose.length)) : t("떨어진 페이지") : t("{name}의 페이지").replace("{name}", parent?.name ?? scene.name)}</strong>
       {detached ? <>
@@ -68,7 +72,8 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
           <span className="scene-page-detached-preview" aria-hidden="true">{buildSceneKeepPreview(page.cards).map(([kind, x, y, w, h], i) => <span key={i} className={`scene-minimap-card k-${kind}`} style={{ position: "absolute", left: `${x / 10}%`, top: `${y / 10}%`, width: `${w / 10}%`, height: `${h / 10}%` }} />)}</span>
           <button role="menuitem" onClick={() => { close(); onOpen(page.id); }}>{page.name}<small>{t("카드 {n}").replace("{n}", String(page.cards.length))} · {t("페이지 {n}").replace("{n}", String(childrenOf(scenes, page.id).length))}</small></button>
           {canEdit && <><button disabled={detached !== scene.id} title={detached !== scene.id ? t("부모 캔버스에서 다시 놓을 수 있습니다") : undefined} onClick={() => { close(); onPlace(page.id); }}>{t("다시 놓기")}</button>
-            <button disabled={hasChildren(scenes, page.id)} title={hasChildren(scenes, page.id) ? t("하위 페이지를 먼저 삭제해 주세요") : undefined} onClick={() => setDeleting(page)}>{t("삭제")}</button></>}
+            <button disabled={hasChildren(scenes, page.id)} title={hasChildren(scenes, page.id) ? t("하위 페이지를 먼저 삭제해 주세요") : undefined} onClick={() => setDeleting(page)}>{t("삭제")}</button>
+            {hasChildren(scenes, page.id) && <span className="scene-page-detached-why">{t("안에 있는 페이지({names})를 먼저 지워 주세요").replace("{names}", childrenOf(scenes, page.id).map(child => child.name).join(", "))}</span>}</>}
         </div>)}
       </> : <>
         {pages.filter(page => !loose.some(item => item.id === page.id)).map(page => <button role="menuitem" className={page.id === scene.id ? "on" : ""} key={page.id} onClick={() => { close(); onOpen(page.id); }}><span>▢ {page.name}</span><small>{t("카드 {n}").replace("{n}", String(page.cards.length))}</small></button>)}

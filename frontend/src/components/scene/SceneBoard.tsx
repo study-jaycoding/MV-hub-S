@@ -2498,14 +2498,19 @@ export function SceneBoard({
   // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
   const deleteCards = (ids: string[]) => {
     ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedNote(card)));
+    const pageGone = cardsRef.current.some(card => card.kind === "page" && ids.includes(card.id));
     if (!ids.length || !commitDocument({ type: "removeCards", cardIds: ids })) return;
     clearDeletedCardState(new Set(ids));
+    // 페이지 카드는 입구일 뿐 — 페이지는 남는다는 걸 바로 알린다(Jay 12-02, 지운 페이지가 남은 줄 알았다)
+    if (pageGone) flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다"));
   };
   const deleteSelectedGroups = (id: string) => {
     const before = cardsRef.current;
     if (!commitDocument({ type: "deleteGroups", groupIds: groupControlIds(id) })) return;
     const remaining = new Set(cardsRef.current.map(card => card.id));
-    clearDeletedCardState(new Set(before.filter(card => !remaining.has(card.id)).map(card => card.id)));
+    const removed = before.filter(card => !remaining.has(card.id));
+    clearDeletedCardState(new Set(removed.map(card => card.id)));
+    if (removed.some(card => card.kind === "page")) flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다"));
     setSelectedGroupIds(new Set());
     setColorPopId(null);
   };

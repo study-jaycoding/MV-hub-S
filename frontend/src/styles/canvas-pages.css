@@ -23,7 +23,8 @@
 .scene-page-menu > .scene-page-delete { flex-direction: column; align-items: flex-start; gap: 4px; }
 .scene-page-delete > span { white-space: nowrap; }
 .scene-page-delete small { color: var(--muted); }
-.scene-page-detached-row { display: flex; gap: 4px; align-items: center; padding: 6px 0; }
+.scene-page-detached-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 0; }
+.scene-page-detached-why { flex-basis: 100%; padding-left: 64px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .scene-page-detached-row button { flex: none; white-space: nowrap; }
 .scene-page-detached-row button[role="menuitem"] { flex: 1; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; overflow: hidden; }
 .scene-page-detached-row small { display: block; color: var(--muted); margin-top: 4px; white-space: nowrap; }
@@ -34,3 +35,4 @@
 .scene-minimap-card.k-page { background: var(--accent); }
 .scene-page-list-map { padding: 8px; }
 .scene-page-list-map button { display: block; width: 100%; text-align: left; }
+.scene-page-loose-chip { margin-left: 6px; padding: 0 5px; border: 1px dashed var(--border2); border-radius: 5px; color: var(--muted); font-size: 11px; }

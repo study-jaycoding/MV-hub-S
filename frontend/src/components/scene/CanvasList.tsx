@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
-import { ancestors, descendantsOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, rootOf, topLevelScenes } from "../../lib/scenePages";
+import { ancestors, descendantsOf, entryOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, pageParentId, rootOf, topLevelScenes } from "../../lib/scenePages";
 import { PageDeleteBlocked } from "./ScenePagePath";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
 import { normalizeSceneWorkspace, normalizeTabFolder, sceneWorkspaceLabel, tabRowItems, type SceneWorkspace } from "../../lib/sceneWorkspace";
@@ -132,6 +132,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const openMenu = (scene: Scene, x: number, y: number) => setMenu({ id: scene.id, x, y });
   const renderCard = (scene: Scene) => {
     const pages = descendantsOf(scenes, scene.id);
+    // 경로 메뉴의 '떨어진 페이지'(detachedPages)와 같은 기준 — entryOf 가 입구를 못 찾는 페이지
+    const loose = new Set(pages.filter(page => !entryOf(scenes, pageParentId(page) ?? "", page.id)).map(page => page.id));
     const away = detachedIds.has(scene.id);
     const current = scene.id === (activeId ? rootOf(scenes, activeId)?.id : activeId);
     const editingHere = editing?.id === scene.id && !away;
@@ -165,8 +167,11 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       </CardBody>
       {isOrphan(scenes, scene.id) && <span>{t("부모 없음")}</span>}
       {hasChildren(scenes, scene.id) && <details className="scene-page-list-map" open={mapId === scene.id} onToggle={event => { if (event.currentTarget.open) setMapId(scene.id); else if (mapId === scene.id) setMapId(null); }}>
-        <summary>{t("페이지 {n}").replace("{n}", String(pages.length))} ▾</summary>
-        {pages.map(page => <button key={page.id} style={{ paddingLeft: Math.max(1, ancestors(scenes, page.id).length) * 12 }} onClick={() => onOpen(page.id)}>{page.name}</button>)}
+        <summary>{(loose.size
+          ? t("페이지 {n} · 떨어진 {m}").replace("{n}", String(pages.length - loose.size)).replace("{m}", String(loose.size))
+          : t("페이지 {n}").replace("{n}", String(pages.length)))} ▾</summary>
+        {pages.map(page => <button key={page.id} style={{ paddingLeft: Math.max(1, ancestors(scenes, page.id).length) * 12 }} onClick={() => onOpen(page.id)}>
+          {page.name}{loose.has(page.id) && <small className="scene-page-loose-chip">{t("떨어짐")}</small>}</button>)}
       </details>}
       <button type="button" className="canvas-list-more" aria-label={t("캔버스 메뉴")} aria-haspopup="menu"
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}>⋮</button>
