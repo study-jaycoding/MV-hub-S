@@ -1,4 +1,6 @@
-.canvas-list { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 28px; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px, var(--bg); }
+/* 목록 화면 = 왼쪽 구조 트리 + 오른쪽 본문(Jay 12-02) — 스크롤은 칸마다 따로 */
+.canvas-list { flex: 1; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr); overflow: hidden; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px, var(--bg); }
+.canvas-list-main { min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
 .canvas-list-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; color: var(--muted); }
 .canvas-list-header h2 { margin: 0; font-size: 16px; color: var(--text); }
 .canvas-list-header input { margin-left: auto; width: 230px; }
@@ -56,8 +58,43 @@
 .scene-list-btn { flex: none; width: 30px; height: 26px; padding: 0; margin-right: 2px; border-radius: 8px; border: 1px solid var(--border2); background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
 .scene-list-btn:hover { color: var(--text); border-color: var(--accent); }
 .scene-list-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+/* 왼쪽 구조 트리 — 줄을 누르면 고르고 두 번 누르면 연다. 긴 이름은 줄을 바꿔 다 보인다 */
+.canvas-tree { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; padding: 12px 8px 20px; border-right: 1px solid var(--border); background: var(--panel); }
+.canvas-tree-title { padding: 2px 8px 8px; color: var(--muted2); font-size: 11.5px; font-weight: 700; }
+.canvas-tree hr { border: 0; border-top: 1px solid var(--border); margin: 6px 4px; }
+.canvas-tree-row { display: flex; align-items: flex-start; min-width: 0; border-radius: 7px; }
+.canvas-tree-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.canvas-tree-row.on { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.canvas-tree-fold { flex: none; width: 18px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; }
+span.canvas-tree-fold { display: inline-block; cursor: default; }
+.canvas-tree-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 2px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
+.canvas-tree-name:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.canvas-tree-row.top > .canvas-tree-name { font-weight: 700; }
+.canvas-tree-row.loose .canvas-tree-label { color: var(--muted); font-style: italic; }
+.canvas-tree-name svg { flex: none; width: 14px; height: 14px; color: var(--muted); }
+.canvas-tree-label { min-width: 0; overflow-wrap: anywhere; }
+.canvas-tree-count { flex: none; margin-left: auto; padding-left: 6px; color: var(--muted2); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+/* 트리에서 고른 캔버스·페이지 보기 */
+.canvas-tree-head h2 { display: flex; align-items: center; gap: 8px; }
+.canvas-tree-open { margin-left: auto; padding: 6px 12px; border: 1px solid var(--border2); border-radius: 8px; background: var(--panel); color: var(--text); font-weight: 700; cursor: pointer; }
+.canvas-tree-open:hover { border-color: var(--accent); }
+.canvas-tree-crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: -8px 0 14px; color: var(--muted2); font-size: 12px; }
+.canvas-tree-crumb button { padding: 2px 4px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.canvas-tree-crumb button:hover { color: var(--text); }
+.canvas-tree-crumb b { color: var(--text); font-weight: 700; }
+.canvas-tree-sec { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 6px 0 0; font-size: 13.5px; }
+.canvas-tree-sec span { color: var(--muted2); font-size: 12px; }
+.canvas-tree-sec small { color: var(--muted); font-size: 12px; font-weight: 500; }
+.canvas-tree-page .canvas-list-name svg { flex: none; width: 14px; height: 14px; color: var(--muted); }
+.canvas-tree-page.loose .canvas-list-preview { border-style: dashed; background: transparent; }
+.canvas-tree-page-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.canvas-tree-page-acts button { padding: 4px 10px; border: 1px solid var(--border2); border-radius: 7px; background: transparent; color: var(--text); font-size: 12px; cursor: pointer; }
+.canvas-tree-page-acts button:disabled { opacity: .45; cursor: default; }
+.canvas-tree-why { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
 @media (max-width: 700px) {
-  .canvas-list { padding: 14px; }
+  .canvas-list { grid-template-columns: minmax(0, 1fr); }
+  .canvas-tree { display: none; }
+  .canvas-list-main { padding: 14px; }
   .canvas-list-header input { margin-left: 0; width: 100%; }
   .canvas-list-items { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .canvas-list-list .canvas-list-open, .canvas-list-columns { grid-template-columns: 60px minmax(90px, 1fr) 65px; gap: 8px; }

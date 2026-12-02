@@ -1,7 +1,7 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
-import { ancestors, descendantsOf, entryOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, pageParentId, rootOf, topLevelScenes } from "../../lib/scenePages";
+import { ancestors, childrenOf, descendantsOf, detachedPages, entryOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, pageParentId, rootOf, topLevelScenes } from "../../lib/scenePages";
 import { PageDeleteBlocked } from "./ScenePagePath";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
 import { normalizeSceneWorkspace, normalizeTabFolder, sceneWorkspaceLabel, tabRowItems, type SceneWorkspace } from "../../lib/sceneWorkspace";
@@ -11,7 +11,7 @@ import { useT } from "../../lib/i18n";
 import { useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { WorkspaceMark } from "../common/WorkspaceMark";
-import { GridIcon, ListIcon } from "../common/ViewIcons";
+import { CanvasIcon, CanvasToolIcon, GridIcon, ListIcon } from "../common/ViewIcons";
 import { CanvasFloatIcon } from "../TopBar";
 import { HostConfirm } from "../common/HostConfirm";
 import { SceneWorkspaceMenu, type SceneMenuTarget } from "./SceneWorkspaceMenu";
@@ -101,6 +101,69 @@ function Menu({ x, y, onClose, children }: { x: number; y: number; onClose: () =
     }}>{children}</div>, document.body);
 }
 
+const FolderGlyph = () => <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+  <path d="M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.6h5.9a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+</svg>;
+
+// 왼쪽 구조 트리(Jay 12-02 시안 v3 C1) — 탭 줄 순서의 캔버스·폴더와 그 밑의 페이지. 누르면 고르고(오른쪽에 보임), 두 번 누르면 연다.
+//  트리 줄 단추 글자에는 카드 수가 붙어 캔버스 이름과 같지 않다 — 이름으로 찾는 카드 단추(접근 이름 = 이름)와 겹치지 않게.
+function CanvasTree({ scenes, activeId, detachedIds, picked, onPick, onOpen }: {
+  scenes: Scene[]; activeId: string | null; detachedIds: ReadonlySet<string>; picked: string | null;
+  onPick: (id: string | null) => void; onOpen: (id: string) => boolean;
+}) {
+  const t = useT();
+  const options = cachedWorkspaceOptions();
+  // 캔버스·페이지는 기본 접힘(지금 연 캔버스의 조상만 펼침), 폴더는 기본 펼침
+  const [open, setOpen] = useState(() => new Set(activeId ? ancestors(scenes, activeId).map(scene => scene.id) : []));
+  const [closedFolders, setClosedFolders] = useState(() => new Set<string>());
+  const flip = (setter: Dispatch<SetStateAction<Set<string>>>, id: string) =>
+    setter(prev => { const next = new Set(prev); if (!next.delete(id)) next.add(id); return next; });
+  const fold = (expanded: boolean, toggle: () => void) => <button type="button" className="canvas-tree-fold" aria-expanded={expanded}
+    aria-label={t(expanded ? "하위 접기" : "하위 펼치기")} onClick={toggle}>{expanded ? "▾" : "▸"}</button>;
+  const row = (scene: Scene, depth: number): React.ReactNode => {
+    const kids = childrenOf(scenes, scene.id);
+    const parentId = pageParentId(scene);
+    // 경로 메뉴의 '떨어진 페이지'(detachedPages)와 같은 기준
+    const loose = !!parentId && !entryOf(scenes, parentId, scene.id);
+    const expanded = open.has(scene.id);
+    const workspace = parentId ? undefined : normalizeSceneWorkspace(scene.workspace);
+    return <Fragment key={scene.id}>
+      <div className={`canvas-tree-row${parentId ? "" : " top"}${loose ? " loose" : ""}${picked === scene.id ? " on" : ""}`} style={{ paddingLeft: depth * 16 }}>
+        {kids.length ? fold(expanded, () => flip(setOpen, scene.id)) : <span className="canvas-tree-fold" aria-hidden="true" />}
+        <button type="button" className="canvas-tree-name" aria-current={picked === scene.id ? "true" : undefined}
+          title={t("누르면 고르기 · 두 번 누르면 열기")} onClick={() => onPick(scene.id)} onDoubleClick={() => onOpen(scene.id)}>
+          {parentId ? <CanvasToolIcon kind="page" />
+            : workspace ? <WorkspaceMark id={workspace.id} label={sceneWorkspaceLabel(scene, options ?? []) || workspace.name || workspace.id} className="sm" /> : <CanvasIcon />}
+          <span className="canvas-tree-label">{scene.name}</span>
+          {loose && <small className="scene-page-loose-chip">{t("떨어짐")}</small>}
+          {detachedIds.has(scene.id) && <CanvasFloatIcon />}
+          <span className="canvas-tree-count">{scene.cards.length}</span>
+        </button>
+      </div>
+      {expanded && kids.map(kid => row(kid, depth + 1))}
+    </Fragment>;
+  };
+  return <nav className="canvas-tree" aria-label={t("캔버스 구조")}>
+    <div className="canvas-tree-title">{t("캔버스")}</div>
+    <div className={`canvas-tree-row top${picked ? "" : " on"}`}>
+      <span className="canvas-tree-fold" aria-hidden="true" />
+      <button type="button" className="canvas-tree-name" aria-current={picked ? undefined : "true"} onClick={() => onPick(null)}>
+        <GridIcon /><span className="canvas-tree-label">{t("모든 캔버스")}</span><span className="canvas-tree-count">{topLevelScenes(scenes).length}</span>
+      </button>
+    </div>
+    <hr />
+    {tabRowItems(scenes, activeId).map(item => item.kind === "folder" ? <Fragment key={item.key}>
+      <div className="canvas-tree-row top folder">
+        {fold(!closedFolders.has(item.folder.id), () => flip(setClosedFolders, item.folder.id))}
+        <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
+          <FolderGlyph /><span className="canvas-tree-label">{item.folder.name}</span><span className="canvas-tree-count">{item.members.length}</span>
+        </button>
+      </div>
+      {!closedFolders.has(item.folder.id) && item.members.map(member => row(member, 1))}
+    </Fragment> : item.inFolder ? null : row(item.scene, 0))}
+  </nav>;
+}
+
 export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep }: Props) {
   const t = useT();
   const options = cachedWorkspaceOptions();
@@ -115,6 +178,10 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [mapId, setMapId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  // 트리에서 고른 캔버스·페이지(null = 모든 캔버스). 지워지면 모든 캔버스로 돌아간다.
+  const [picked, setPicked] = useState<string | null>(null);
+  const pickedScene = picked ? scenes.find(scene => scene.id === picked) : undefined;
+  useEffect(() => { if (picked && !pickedScene) setPicked(null); }, [picked, pickedScene]);
   const menuScene = scenes.find(scene => scene.id === menu?.id);
   const deleting = scenes.find(scene => scene.id === deleteId);
   const matchesName = (scene: Scene) => scene.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
@@ -177,7 +244,48 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
         onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom); }}>⋮</button>
     </article>;
   };
+  // 트리에서 고른 캔버스·페이지 — 판에 카드가 있는 하위('페이지')와 카드를 지워 빠진 하위('떨어진 페이지')를 나눠 보인다(시안 v3 C2)
+  const renderPicked = (scene: Scene) => {
+    const kids = childrenOf(scenes, scene.id);
+    const loose = new Set(detachedPages(scenes, scene.id).map(page => page.id));
+    const placed = kids.filter(page => !loose.has(page.id)), detached = kids.filter(page => loose.has(page.id));
+    const workspace = normalizeSceneWorkspace(scene.workspace);
+    const pageCard = (page: Scene, isLoose: boolean) => {
+      const inner = childrenOf(scenes, page.id);
+      return <article key={page.id} className={`canvas-list-card canvas-tree-page${isLoose ? " loose" : ""}`} data-page-id={page.id}>
+        <button type="button" className="canvas-list-open" title={page.name} onClick={() => onOpen(page.id)}>
+          <span className="canvas-list-preview"><Preview scene={page} />{!page.cards.length && <span className="canvas-list-empty-preview">{t("빈 페이지")}</span>}</span>
+          <span className="canvas-list-name"><CanvasToolIcon kind="page" /><span>{page.name}</span></span>
+          <span className="canvas-list-count">{t("카드 {n}개").replace("{n}", String(page.cards.length))}{inner.length ? ` · ${t("페이지 {n}").replace("{n}", String(inner.length))}` : ""}</span>
+        </button>
+        {isLoose && canEdit(page.id) && <div className="canvas-tree-page-acts">
+          <button type="button" disabled={!!inner.length || !canAdd()} onClick={() => { if (canEdit(page.id) && canAdd()) setDeleteId(page.id); }}>{t("삭제")}</button>
+          {!!inner.length && <span className="canvas-tree-why">{t("안에 있는 페이지({names})를 먼저 지워 주세요").replace("{names}", inner.map(child => child.name).join(", "))}</span>}
+        </div>}
+      </article>;
+    };
+    return <>
+      <header className="canvas-list-header canvas-tree-head">
+        <h2>{workspace && <WorkspaceMark id={workspace.id} label={sceneWorkspaceLabel(scene, options ?? []) || workspace.name || workspace.id} className="sm" />}{scene.name}</h2>
+        <span>{t("카드 {n}개").replace("{n}", String(scene.cards.length))}</span>
+        <button type="button" className="canvas-tree-open" onClick={() => onOpen(scene.id)}>{t("캔버스 열기")}</button>
+      </header>
+      <nav className="canvas-tree-crumb" aria-label={t("캔버스 경로")}>
+        <button type="button" onClick={() => setPicked(null)}>{t("모든 캔버스")}</button>
+        {ancestors(scenes, scene.id).map(item => <Fragment key={item.id}><span aria-hidden="true">›</span><button type="button" onClick={() => setPicked(item.id)}>{item.name}</button></Fragment>)}
+        <span aria-hidden="true">›</span><b>{scene.name}</b>
+      </nav>
+      {kids.length ? <div className="canvas-list-items">
+        <h3 className="canvas-tree-sec">{t("페이지")}<span>{placed.length}</span><small>{t("판에 카드가 있는 페이지")}</small></h3>
+        {placed.map(page => pageCard(page, false))}
+        {!!detached.length && <h3 className="canvas-tree-sec">{t("떨어진 페이지")}<span>{detached.length}</span><small>{t("카드를 지워 판에서 빠진 페이지 — 내용은 남아 있어요")}</small></h3>}
+        {detached.map(page => pageCard(page, true))}
+      </div> : <p className="canvas-list-message">{t("이 캔버스에는 페이지가 없습니다")}</p>}
+    </>;
+  };
   return <section className={`canvas-list canvas-list-${view}`} aria-label={t("모든 캔버스")}>
+    <CanvasTree scenes={scenes} activeId={activeId} detachedIds={detachedIds} picked={pickedScene?.id ?? null} onPick={setPicked} onOpen={onOpen} />
+    <div className="canvas-list-main">{pickedScene ? renderPicked(pickedScene) : <>
     <header className="canvas-list-header"><h2>{t("모든 캔버스")}</h2><span>{t("{n}개").replace("{n}", String(topLevelScenes(scenes).length))}</span>
       <input type="search" aria-label={t("캔버스 이름 찾기")} placeholder={t("캔버스 이름 찾기")} value={query} onChange={event => setQuery(event.target.value)} />
       <select aria-label={t("캔버스 정렬")} value={sort} onChange={event => setSort(event.target.value)}>
@@ -194,15 +302,14 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       {view === "list" && !!shown.length && <div className="canvas-list-columns" aria-hidden="true"><span />
         <span>{t("이름")}</span><span>{t("워크스페이스")}</span><span>{t("폴더")}</span><span>{t("카드")}</span></div>}
       {items.map(item => item.kind === "tab" ? renderCard(item.scene) : <Fragment key={item.key}>
-        <h3 className="canvas-list-section"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M1.75 4.25a1 1 0 0 1 1-1h3.1l1.5 1.6h5.9a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-        </svg>{item.folder.name}<span>{item.members.length}</span></h3>
+        <h3 className="canvas-list-section"><FolderGlyph />{item.folder.name}<span>{item.members.length}</span></h3>
         {item.members.filter(matches).map(renderCard)}
         <div className="canvas-list-section-end" />
       </Fragment>)}
     </div>
     {!scenes.length ? <p className="canvas-list-message">{t("캔버스가 없습니다 — 새 캔버스를 만들면 탭 줄에도 생깁니다")}</p>
       : !shown.length && <p className="canvas-list-message">{t("찾는 캔버스가 없습니다")}</p>}
+    </>}</div>
     {menu && menuScene && <Menu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
       <button role="menuitem" onClick={() => { setMenu(null); onOpen(menuScene.id); }}>{t("열기")}</button>
       {!detachedIds.has(menuScene.id) && canEdit(menuScene.id) && <>
@@ -226,7 +333,10 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       <SceneWorkspaceMenu key={workspaceMenu.sceneId} target={workspaceMenu} onClose={() => setWorkspaceMenu(null)}
         onRename={(id, name) => { if (canEdit(id)) onRename(id, name); }}
         onAssign={(id, workspace) => { if (canEdit(id)) onAssignWorkspace(id, workspace); }} />}
-    {deleting && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onOpen} /> : deleting && !detachedIds.has(deleting.id) && <HostConfirm label={t("캔버스 삭제")} title={t("캔버스 삭제")} confirmLabel={t("삭제")} cancelLabel={t("취소")}
+    {deleting && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onOpen} />
+      : deleting && !detachedIds.has(deleting.id) && pageParentId(deleting) ? <HostConfirm label={t("페이지 삭제")} title={deleting.name} confirmLabel={t("삭제")} cancelLabel={t("취소")}
+        onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); if (canAdd() && canEdit(deleting.id)) onDelete(deleting.id); }}>{t("페이지 내용을 삭제할까요?")}</HostConfirm>
+      : deleting && !detachedIds.has(deleting.id) && <HostConfirm label={t("캔버스 삭제")} title={t("캔버스 삭제")} confirmLabel={t("삭제")} cancelLabel={t("취소")}
       onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); if (canAdd() && canEdit(deleting.id)) onDelete(deleting.id); }}>
       {t("'{name}' 캔버스를 삭제할까요?").replace("{name}", deleting.name)}<br />{t("이 캔버스의 카드·연결이 모두 사라집니다.")}
     </HostConfirm>}
