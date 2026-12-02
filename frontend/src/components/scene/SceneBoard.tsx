@@ -2866,6 +2866,13 @@ export function SceneBoard({
         editSelectedTable(part.cardId, { type: "clear", cells: tableSelectionCells(part) });
       } else deleteCards([...selectedRef.current]);
     },
+    // U — 경로의 위 층 이름을 누른 것과 같은 이동(openPage: Comfy 연결 중 거절·씬 창이면 메인에 요청). 맨 위 캔버스면 키를 쓰지 않는다.
+    onUp: () => {
+      const parent = effectiveParent(pageList, scene.id);
+      if (!parent) return false;
+      openPage(parent.id);
+      return true;
+    },
     onEnter: () => {
       const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
       const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;

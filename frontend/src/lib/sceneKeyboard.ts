@@ -34,6 +34,7 @@ export type SceneKeyIntent =
   | { type: "cut-start" }
   | { type: "align-start" }
   | { type: "enter" }
+  | { type: "up" }
   | { type: "delete" };
 
 export type SceneEscapeTarget = "color" | "picker" | "popup" | "selection" | null;
@@ -165,6 +166,8 @@ export function sceneKeyIntent(
   if (plain && lower === "a") return { type: "align-start" };
   // I = 고른 Comfy 카드 안으로(어셋 그래프의 I 와 같다, Jay 11-26 — 나오기 U 는 안쪽 화면이 받는다). 노드 고르기 메뉴의 I(Input)·지정 단축키가 먼저다.
   if (plain && lower === "i" && context.selectionCount === 1) return { type: "enter" };
+  // U = 하위 페이지에서 한 층 위로(I 의 짝, Jay 12-02). Comfy 안쪽 화면이 열려 있으면 그 화면이 뒤쪽 키를 막고 자기 U 로 나온다.
+  if (plain && lower === "u") return { type: "up" };
   if (key === "Delete" && context.selectionCount > 0) return { type: "delete" };
   return null;
 }

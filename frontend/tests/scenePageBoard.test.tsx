@@ -196,6 +196,14 @@ it.each([["entry", true], ["t", false]] as const)("%s 카드를 지우면 페이
   if (notified) expect(notice).toHaveBeenCalledWith("페이지는 떨어진 페이지 목록에 남아 있습니다");
   else expect(notice).not.toHaveBeenCalledWith("페이지는 떨어진 페이지 목록에 남아 있습니다");
 });
+it.each([["page", "root"], ["root", null]] as const)("%s 판에서 U 를 누르면 한 층 위로 간다(맨 위면 그대로)", async (id, expected) => {
+  const fixture = await boardFixture();
+  const open = vi.fn(() => true);
+  await act(async () => root.render(<SceneBoard scene={id === "page" ? page : parent} pageScenes={[parent, page]} onChange={fixture.save} onOpenScene={open} />));
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true, cancelable: true })); });
+  if (expected) expect(open).toHaveBeenCalledExactlyOnceWith(expected);
+  else expect(open).not.toHaveBeenCalled();
+});
 it("하위 씬 확정을 기다리는 동안 삭제되면 떨어진 페이지가 남았다고 안내하지 않는다", async () => {
   const fixture = await boardFixture();
   const notice = vi.spyOn(flash, "flashMsg");

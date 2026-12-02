@@ -98,6 +98,14 @@ describe("scene keyboard intent", () => {
     expect(sceneKeyIntent(key("y", { altKey: true }), { pickerOpen: false, selectionCount: 0 })).toBeNull();
   });
 
+  it("한 층 위로는 수식키 없는 U — 고른 것과 상관없다(Jay 12-02, I 의 짝)", () => {
+    expect(sceneKeyIntent(key("u"), { pickerOpen: false, selectionCount: 0 })).toEqual({ type: "up" });
+    expect(sceneKeyIntent(key("U", { shiftKey: true }), { pickerOpen: false, selectionCount: 3 })).toEqual({ type: "up" });
+    expect(sceneKeyIntent(key("u", { ctrlKey: true }), { pickerOpen: false, selectionCount: 0 })).toBeNull();
+    expect(sceneKeyIntent(key("u", { altKey: true }), { pickerOpen: false, selectionCount: 0 })).toBeNull();
+    expect(sceneKeyIntent(key("u", { metaKey: true }), { pickerOpen: false, selectionCount: 0 })).toBeNull();
+  });
+
   it("줄 맞추기는 수식키 없는 A(누르고 있기) — 자동 정렬은 H(boardArrange)로 옮겼다(Jay 11-26)", () => {
     const ctx = { pickerOpen: false, selectionCount: 2 };
     expect(sceneKeyIntent(key("a"), ctx)).toEqual({ type: "align-start" });

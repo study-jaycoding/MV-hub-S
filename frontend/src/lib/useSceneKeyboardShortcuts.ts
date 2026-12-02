@@ -43,6 +43,8 @@ interface SceneKeyboardActions {
   onTableKey?: (event: KeyboardEvent) => boolean;
   /** I — 고른 카드 한 장이 들어갈 수 있는 카드(워크플로 있는 Comfy)면 안으로 들어가고 참 */
   onEnter?: () => boolean;
+  /** U — 하위 페이지면 한 층 위로 가고 참, 맨 위 캔버스면 거짓(키를 쓰지 않음) */
+  onUp?: () => boolean;
   /** GPU 보기 모드(features/canvas/gpu) — 참이면 보는 키(Esc·F 화면 맞춤·모드 바꾸기)만 받고 나머지 보드 키는 거절 안내 */
   isViewMode?: () => boolean;
   onViewRefuse?: () => void;
@@ -98,8 +100,8 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           return;
         }
         const intent = sceneKeyIntent(event, { pickerOpen: false, selectionCount: current.selectionCount() }, matchShortcut);
-        if (intent?.type === "enter") { // 들어가 보기는 보는 동작이다(안은 보기 전용)
-          if (!event.repeat && current.onEnter?.()) event.preventDefault();
+        if (intent?.type === "enter" || intent?.type === "up") { // 들어가 보기·한 층 위로는 보는 동작이다(안은 보기 전용)
+          if (!event.repeat && (intent.type === "enter" ? current.onEnter?.() : current.onUp?.())) event.preventDefault();
           return;
         }
         const copy = sceneCopyShortcut(event, current.selectionCount());
@@ -229,6 +231,9 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           return;
         case "enter":
           if (!event.repeat && current.onEnter?.()) event.preventDefault();
+          return;
+        case "up":
+          if (!event.repeat && current.onUp?.()) event.preventDefault();
           return;
         case "escape":
           return;
