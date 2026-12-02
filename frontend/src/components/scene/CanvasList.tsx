@@ -488,9 +488,11 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   // 칸 제목(시안 v2 ②-1) — 즐겨찾기·폴더 없음 = 띠(색 칸 + 이름 + 개수 + 접기) · 폴더 = 탭 달린 상자. 목록 보기는 CSS 로 지금 제목 줄 그대로
   const foldButton = (key: string) => {
     const closed = closedFolders.has(key);
-    return <button type="button" className="canvas-list-fold" aria-expanded={!closed} onClick={() => setClosedFolders(prev => {
+    const label = closed ? pick("펼치기", "Expand") : pick("접기", "Collapse");
+    // 개수 옆 작은 ⌄(펼침)/›(접힘) — 에셋 화면과 같은 모양(Jay 12-02)
+    return <button type="button" className="canvas-list-fold" aria-expanded={!closed} aria-label={label} title={label} onClick={() => setClosedFolders(prev => {
       const next = new Set(prev); if (!next.delete(key)) next.add(key); return next;
-    })}>{closed ? pick("펼치기", "Expand") : pick("접기", "Collapse")} <span aria-hidden="true">{closed ? "▾" : "▴"}</span></button>;
+    })}><Icon d={ICON.chev} /></button>;
   };
   const sectionHead = (kind: "fav" | "loose", title: string, count: number) =>
     <h3 className="canvas-list-section band"><span className={`canvas-list-tile ${kind}`}><Icon d={kind === "fav" ? ICON.star : ICON.grid} fill={kind === "fav"} /></span>
@@ -504,8 +506,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           setFolderEditing(null);
           if (name) setEmptyFolders(prev => prev.map(item => item.id === folder.id ? { ...item, name } : item));
         }} /> : <b>{folder.name}</b>}
-        <span className="canvas-list-pill">{members.length}</span></span>
-        {!pending && foldButton(folder.id)}</h3>
+        <span className="canvas-list-pill">{members.length}</span>{!pending && foldButton(folder.id)}</span></h3>
       {pending ? <p className="canvas-list-drop">{t("캔버스 카드를 여기로 끌어다 놓으세요")}</p>
         : !closed && <div className="canvas-list-folder-items">{members.map(renderCard)}</div>}
     </section>;

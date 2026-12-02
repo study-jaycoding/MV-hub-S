@@ -107,8 +107,11 @@
 .canvas-list-folder-box.closed { padding-bottom: 12px; }
 .canvas-list-folder-box .canvas-list-section { margin: 0; }
 .canvas-list-section.folder::after { display: none; }
-.canvas-list-fold { margin-left: auto; padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
-.canvas-list-fold:hover { color: var(--text); }
+/* 접기 단추 = 개수 옆 작은 네모 — 펼침 ⌄ · 접힘 ›(에셋 화면 '에셋 (171) ⌄' 와 같게, Jay 12-02) */
+.canvas-list-fold { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--muted); cursor: pointer; }
+.canvas-list-fold:hover { background: color-mix(in srgb, var(--text) 16%, transparent); color: var(--text); }
+.canvas-list-fold svg { width: 13px; height: 13px; transition: transform .12s; }
+.canvas-list-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 .canvas-list-folder-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px 16px; align-items: start; }
 /* 칸 제목 시안 v2 ②-1(격자 보기) — 즐겨찾기·폴더 없음 = 16px 띠 + 색 칸, 폴더 = 크롬식 탭(위 둥글고 오른쪽 아래가 휘어 상자와 이어짐) 달린 상자 */
 .canvas-list-tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); }
@@ -121,7 +124,6 @@
 .canvas-list-grid .canvas-list-folder-box { position: relative; margin-top: 40px; padding: 14px 14px 16px; border: 0; border-radius: 0 14px 14px 14px; background: var(--canvas-list-box); }
 .canvas-list-grid .canvas-list-folder-box.closed { min-height: 10px; padding: 0; }
 .canvas-list-grid .canvas-list-folder-box > .canvas-list-section { position: absolute; left: 0; right: 0; top: -40px; height: 40px; margin: 0; align-items: stretch; }
-.canvas-list-grid .canvas-list-folder-box > .canvas-list-section .canvas-list-fold { align-self: center; }
 .canvas-list-tab { position: relative; display: inline-flex; align-items: center; gap: 9px; min-width: 0; max-width: calc(100% - 96px); padding: 0 14px 0 8px; border-radius: 12px 12px 0 0; background: var(--canvas-list-box); font-size: 15.5px; }
 .canvas-list-tab b { min-width: 0; white-space: nowrap; overflow: hidden; }
 .canvas-list-tab::after { content: ""; position: absolute; right: -12px; bottom: 0; width: 12px; height: 12px; background: radial-gradient(circle at 100% 0, transparent 11.5px, var(--canvas-list-box) 12px); }
@@ -164,7 +166,6 @@
 /* 목록 보기의 폴더 = 테두리 판 대신 다른 칸과 같은 제목 줄 — 판 안쪽 여백만큼 줄이 좁아져 열이 머리 줄보다 왼쪽으로 어긋났다 */
 .canvas-list-list .canvas-list-folder-box { gap: 8px; padding: 0; border: 0; border-radius: 0; background: none; }
 .canvas-list-list .canvas-list-section.folder::after { display: block; }
-.canvas-list-list .canvas-list-fold { order: 1; margin-left: 0; } /* 가는 줄 다음, 줄 끝에 [접기] */
 .canvas-list-columns { width: 100%; color: var(--muted); font-size: 12px; box-sizing: border-box; }
 .canvas-list-list .canvas-list-preview { border: 0; border-radius: 6px; box-shadow: none; background: var(--panel); }
 .canvas-list-list .canvas-list-current-badge { display: none; }
@@ -242,7 +243,7 @@ span.canvas-tree-fold { cursor: default; }
 .canvas-tree-name .canvas-tree-fav svg { color: #f5c542; }
 .canvas-tree-more:hover, .canvas-tree-row.menu .canvas-tree-more { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
 .canvas-tree-row.has-more:is(.on, :hover, :focus-within, .menu) .canvas-tree-more { display: grid; }
-@media (prefers-reduced-motion: reduce) { .canvas-tree-fold svg { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .canvas-tree-fold svg, .canvas-list-fold svg { transition: none; } }
 /* 트리에서 고른 캔버스·페이지 보기 */
 .canvas-tree-head h2 { display: flex; align-items: center; gap: 8px; }
 .canvas-tree-open { margin-left: auto; padding: 6px 12px; border: 1px solid var(--border2); border-radius: 8px; background: var(--panel); color: var(--text); font-weight: 700; cursor: pointer; }

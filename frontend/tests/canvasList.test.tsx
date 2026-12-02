@@ -316,10 +316,12 @@ it("페이지 있는 카드 = 겹친 종이 표식 · 작은 그림은 판에 �
   click(thumbs[3]); expect([...document.querySelectorAll('[role="menuitem"]')].map(el => el.querySelector("span")!.textContent)).toEqual(["P1", "P2", "P3", "P4", "P5"]);
 });
 
-it("폴더 판은 접고 펼친다", () => {
-  draw(); const fold = host.querySelector<HTMLButtonElement>(".canvas-list-folder-box .canvas-list-fold")!;
-  expect(fold.textContent).toBe("접기 ▴"); click(fold);
-  expect(fold.textContent).toBe("펼치기 ▾"); expect(fold.getAttribute("aria-expanded")).toBe("false"); expect(cards()).toEqual(["E", "A", "C"]);
+it("폴더 판은 탭 안 개수 옆 ⌄/› 단추로 접고 펼친다", () => {
+  draw(); const fold = host.querySelector<HTMLButtonElement>(".canvas-list-folder-box .canvas-list-tab .canvas-list-fold")!;
+  // 글자 없이 아이콘만 — 이름은 aria-label·title(Jay 12-02 에셋 화면 모양)
+  expect([fold.textContent, fold.getAttribute("aria-label"), fold.title, fold.getAttribute("aria-expanded")]).toEqual(["", "접기", "접기", "true"]);
+  expect(fold.querySelector("svg")).not.toBeNull(); click(fold);
+  expect([fold.getAttribute("aria-label"), fold.getAttribute("aria-expanded")]).toEqual(["펼치기", "false"]); expect(cards()).toEqual(["E", "A", "C"]);
   click(fold); expect(cards()).toEqual(["B", "D", "E", "A", "C"]);
 });
 
