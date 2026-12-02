@@ -238,6 +238,41 @@ it("보드의 카드를 전부 끌면 끄는 동안 좌표는 그대로 두고 �
   expect([rectX("gA"), rectX("gB")]).toEqual([616, 1166]);
 });
 
+it("12-02 — 보드를 통째로 끄는 동안 화면 밖에 있던 그룹 이름표·띠도 손을 놓기 전에 지금 배율로 맞춘다(층만 밀려 렌더·카메라 알림이 없다 — Codex 리뷰)", async () => {
+  // 보드 크기 알림을 실제로 보낸다 — 그래야 이름표 줌 보정이 화면 밖 그룹을 건너뛴다(useSceneGroupLabelScale)
+  const observed: Array<[ResizeObserverCallback, Element]> = [];
+  vi.stubGlobal("ResizeObserver", class {
+    callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+    observe(el: Element) { observed.push([this.callback, el]); }
+    unobserve() {} disconnect() {}
+  });
+  await act(async () => {
+    const scene = { id: "S", name: "S", created_at: 0, edges: [], camera: { z: 2, x: 0, y: 0 }, cards: [textCard("a1", 110), textCard("b1", 660)],
+      groups: [{ id: "gA", name: "A", cardIds: ["a1"], rect: { x: 66, y: 44, w: 330, h: 330 } }, { id: "gB", name: "B", cardIds: ["b1"], rect: { x: 616, y: 44, w: 330, h: 330 } }] } as never;
+    root.render(<SceneBoard scene={scene} onChange={(patch) => patches.push(patch as Record<string, unknown>)} />);
+  });
+  const board = host.querySelector<HTMLElement>(".scene-board")!;
+  // 300×300 보드·200% — 보이는 세계 x 0~150(여유 포함 ~225): gA(66) 는 안, gB(616) 는 밖
+  await act(async () => { for (const [callback, el] of observed) if (el === board) callback([{ target: board, contentRect: { width: 300, height: 300 } } as unknown as ResizeObserverEntry], {} as ResizeObserver); });
+  const label = (id: string) => host.querySelector<HTMLElement>(`.scene-group-hd[data-group-id="${id}"]`)!;
+  const band = (id: string) => host.querySelector<HTMLElement>(`.scene-group[data-group-id="${id}"]`)!.style.getPropertyValue("--scene-group-edge-half");
+  await act(async () => {
+    board.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 300, clientX: 10, clientY: 10 }));
+    frames.splice(0).forEach((cb) => cb(0));
+  });
+  expect(canvas().style.transform).not.toContain("scale(2)"); // 줌이 바뀌었다
+  expect(label("gB").style.transform).not.toBe(label("gA").style.transform); // 화면 밖 gB 는 옛 배율 그대로
+  expect(band("gB")).not.toBe(band("gA"));
+  await selectAll();
+  await grab("a1", 150, 150);
+  await dragTo(400, 150, 2000);
+  expect(canvas().style.translate).not.toBe(""); // 층만 밀리는 중(손 놓기 전)
+  expect(label("gB").style.transform).toBe(label("gA").style.transform);
+  expect(band("gB")).toBe(band("gA"));
+  await release(400, 150);
+});
+
 it("보드의 일부만 끌 때는 층을 밀지 않는다 — 통째로 고른 그룹을 빠르게 끌어도 이탈하지 않고 틀이 걸음마다 따라온다", async () => {
   await show(
     [textCard("a1", 110), textCard("a2", 110, 264), textCard("c1", 1100)],

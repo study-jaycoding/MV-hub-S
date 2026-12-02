@@ -10,11 +10,13 @@ export const groupLabelOpacity = (z: number) => Math.min(1, Math.max(0, (z - 0.2
 
 /** 이름표와 테두리 적중 띠를 역배율로 보정하고, 맞춤 전환 동안 실제 배율을 따른다.
  *  화면(사방 반 화면 여유) 안의 것만 쓴다 — 휠마다 이름표 전부를 쓰면 2,000장·CPU 4배에서 휠 한 칸이 GPU 판 느림 문턱을 넘겼다(12-02 실측).
- *  범위 밖 것은 옛 값으로 두고, 팬·보드 크기·다시 그리기로 범위에 들어오는 그 알림 안에서 맞춘다. */
-export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, cameraSource: CameraSource, enabled = true) {
+ *  범위 밖 것은 옛 값으로 두고, 팬·보드 크기·다시 그리기로 범위에 들어오는 그 알림 안에서 맞춘다.
+ *  whole = 렌더·카메라 알림 없이 캔버스 층이 밀리는 동안(보드 전부 끌기) — 범위를 따지지 않고 전부 맞춘다. */
+export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, cameraSource: CameraSource, enabled = true, whole = false) {
   const labels = useRef(new Map<string, HTMLDivElement>());
   const frames = useRef(new Map<string, HTMLDivElement>());
   const placeRef = useRef<(force?: boolean) => void>(() => {});
+  const wholeRef = useRef(whole);
   useLayoutEffect(() => {
     if (!enabled) return;
     let frame = 0, until = 0, last = "";
@@ -33,7 +35,7 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
       if (!force && key === last) return;
       last = key;
       // 보이는 세계 범위 + 사방 반 화면(캔버스 층은 transform-origin 0 0 — 화면 = 세계·z + 팬)
-      const known = boardW > 0 && boardH > 0;
+      const known = !wholeRef.current && boardW > 0 && boardH > 0;
       const mx = boardW / 2 / z, my = boardH / 2 / z;
       const left = -x / z - mx, top = -y / z - my, right = (boardW - x) / z + mx, bottom = (boardH - y) / z + my;
       // 높이 24px와 틀 위 간격 4px를 같은 배율로 — 이름표 아래가 틀에 붙는다.
@@ -81,6 +83,6 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
     placeRef.current = place; place(true);
     return () => { off(); observer?.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
   }, [canvasRef, cameraSource, enabled]);
-  useLayoutEffect(() => { placeRef.current(true); });
+  useLayoutEffect(() => { wholeRef.current = whole; placeRef.current(true); });
   return { labels, frames };
 }

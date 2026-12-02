@@ -12,9 +12,9 @@ const source = { getSnapshot: () => camera, subscribe: (next: typeof listener) =
 let canvasRef: { current: HTMLDivElement };
 type Box = { x: number; y: number; w: number; h: number };
 // 이름 입력칸은 편집 중인 이름표에만 든다(SceneBoard 와 같다) — 여기서는 "b" 가 편집 중. pos = 그룹 상자(SceneBoard 처럼 틀·이름표 style left/top)
-function Labels({ ids, enabled = true, editing = ["b"], pos = {} }: { ids: string[]; enabled?: boolean; editing?: string[]; pos?: Record<string, Box> }) {
+function Labels({ ids, enabled = true, editing = ["b"], pos = {}, whole = false }: { ids: string[]; enabled?: boolean; editing?: string[]; pos?: Record<string, Box>; whole?: boolean }) {
   rendered();
-  const { labels, frames } = useSceneGroupLabelScale(canvasRef, source, enabled);
+  const { labels, frames } = useSceneGroupLabelScale(canvasRef, source, enabled, whole);
   return <>{ids.map(id => <div key={id}>
     <div data-frame={id} ref={element => { if (element) frames.current.set(id, element); else frames.current.delete(id); }}
       style={pos[id] && { left: pos[id].x, top: pos[id].y, width: pos[id].w, height: pos[id].h }} />
@@ -157,4 +157,31 @@ it("12-02 — 위아래 범위는 지금 크기와 마지막으로 쓴 크기 �
   camera = { x: 0, y: 0, z: 4 }; act(() => listener(0));
   expect(label("near").style.transform).toBe("translateY(-10.5px) scale(0.375)");
   expect(label("away").style.transform).toBe("translateY(-56px) scale(2)");
+});
+
+it("12-02 — 화면 맞춤 전환 중 범위는 목표가 아니라 지금 그려진 x·y·z(CSS 행렬)로 보고, 끝나면 목표로 맞춘다", () => {
+  const { board } = stubBoard();
+  act(() => root.render(<Labels ids={["far"]} editing={[]} pos={{ far: { x: 5000, y: 100, w: 400, h: 200 } }} />)); board(1000, 500);
+  camera = { x: 100 - 5000 * 2, y: 0, z: 2 }; canvas.style.transform = "matrix(2, 0, 0, 2, 0, 0)"; // 목표엔 보이나 아직 그려진 화면엔 없다
+  act(() => listener(250)); expect(label("far").style.transform).toBe("translateY(-28px) scale(1)");
+  time += 300; act(() => frames.splice(0).forEach(callback => callback(time)));
+  expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)");
+});
+
+it("12-02 — whole(보드 전부 끌기: 층만 밀려 렌더·카메라 알림 없이 화면 밖 그룹이 들어옴) 동안은 범위를 따지지 않고 전부 맞춘다", () => {
+  const { board } = stubBoard();
+  const pos: Record<string, Box> = { a: { x: 100, y: 100, w: 400, h: 200 }, far: { x: 5000, y: 100, w: 400, h: 200 } };
+  const show = (whole: boolean) => act(() => root.render(<Labels ids={Object.keys(pos)} editing={[]} pos={pos} whole={whole} />));
+  show(false); board(1000, 500);
+  camera = { x: 0, y: 0, z: 2 }; act(() => listener(0));
+  expect(label("far").style.transform).toBe("translateY(-28px) scale(1)"); expect(edgeHalf("far")).toBe(12);
+  // 끌기가 시작되는 렌더에서 전부 맞춘다
+  show(true);
+  expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)"); expect(edgeHalf("far")).toBe(6);
+  // 끄는 중 줌(카메라 알림)도 전부
+  camera = { x: 0, y: 0, z: 4 }; act(() => listener(0));
+  expect(label("far").style.transform).toBe("translateY(-10.5px) scale(0.375)"); expect(edgeHalf("far")).toBe(3);
+  // 놓으면 다시 화면 안 것만
+  show(false); camera = { x: 0, y: 0, z: 1 }; act(() => listener(0));
+  expect(label("far").style.transform).toBe("translateY(-10.5px) scale(0.375)"); expect(label("a").style.transform).toBe("translateY(-28px) scale(1)");
 });
