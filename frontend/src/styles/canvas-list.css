@@ -3,7 +3,18 @@
 .canvas-list-main { min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
 .canvas-list-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; color: var(--muted); }
 .canvas-list-header h2 { margin: 0; font-size: 16px; color: var(--text); }
-.canvas-list-header input { margin-left: auto; width: 230px; }
+/* 머리 막대(시안 ⑥) — 오른쪽에 [추가하기]·[레이아웃]·[필터]·🔍, 찾기 칸은 🔍 로 펼친다 */
+.canvas-list-tools { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.canvas-list-tools input { width: 220px; }
+.canvas-list-add, .canvas-list-tool { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px; border-radius: 9px; font-size: 13px; font-weight: 700; cursor: pointer; }
+.canvas-list-add { border: 0; background: var(--text); color: var(--bg); }
+.canvas-list-add:disabled { opacity: .5; cursor: default; }
+.canvas-list-tool { border: 1px solid var(--border2); background: var(--panel); color: var(--text); }
+.canvas-list-tool:hover, .canvas-list-tool.on { border-color: color-mix(in srgb, var(--text) 35%, transparent); background: color-mix(in srgb, var(--text) 8%, var(--panel)); }
+.canvas-list-tool.icon { width: 32px; padding: 0; justify-content: center; }
+.canvas-list-add svg, .canvas-list-tool svg { flex: none; width: 15px; height: 15px; }
+.canvas-list-tool > span[aria-hidden] { color: var(--muted); font-size: 10px; }
+.canvas-list-add:focus-visible, .canvas-list-tool:focus-visible, .canvas-list-pages-btn:focus-visible, .canvas-list-fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .canvas-list-header input, .canvas-list-header select, .canvas-list-name-input { min-height: 30px; border: 1px solid var(--border2); border-radius: 8px; padding: 5px 10px; background: var(--panel); color: var(--text); }
 .canvas-list-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px 16px; align-items: start; }
 .canvas-list-card { position: relative; min-width: 0; }
@@ -17,17 +28,45 @@
 .canvas-list-name svg { width: 16px; height: 16px; flex: none; }
 .canvas-list-count, .canvas-list-workspace, .canvas-list-folder { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .canvas-list-grid .canvas-list-workspace, .canvas-list-grid .canvas-list-folder { display: none; }
-.canvas-list-more { position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; border: 0; border-radius: 8px; background: var(--bg); color: var(--text); font-size: 21px; cursor: pointer; opacity: 0; }
+/* 카드 정보(시안 ③) — 노드·생성, 숫자만 밝게 */
+.canvas-list-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; color: var(--muted); font-size: 12px; }
+.canvas-list-stat { display: inline-flex; align-items: center; gap: 4px; }
+.canvas-list-stat svg { flex: none; width: 13px; height: 13px; }
+.canvas-list-stat b { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+.canvas-list-stat-pages { display: none; }
+.canvas-list-fav, .canvas-list-star { display: inline-grid; place-items: center; color: #f5c542; }
+.canvas-list-fav { position: absolute; left: 8px; bottom: 8px; }
+.canvas-list-fav svg, .canvas-list-star svg { width: 14px; height: 14px; }
+/* 페이지 목록(시안 ④ B) — 단추 + 떠 있는 판 */
+.canvas-list-pages-btn { display: inline-flex; align-items: center; gap: 6px; margin-top: 7px; padding: 3px 9px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 7px; background: transparent; color: var(--accent); font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.canvas-list-pages-btn:hover, .canvas-list-pages-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.canvas-list-pages-btn svg { flex: none; width: 13px; height: 13px; }
+.canvas-list-menu-head { display: flex; justify-content: space-between; gap: 16px; padding: 4px 10px 2px; color: var(--muted2); font-size: 11.5px; font-weight: 700; }
+.canvas-list-menu > button.loose > span { color: var(--muted); font-style: italic; }
+/* ⋮(시안 ②) — 점 셋 그림을 28px 단추 정가운데, 미리보기 모서리에서 위·오른쪽 8px */
+.canvas-list-more { position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: var(--bg); color: var(--text); cursor: pointer; opacity: 0; }
+.canvas-list-more svg { width: 16px; height: 16px; }
 .canvas-list-card:hover .canvas-list-more, .canvas-list-card:focus-within .canvas-list-more { opacity: 1; }
 .canvas-list-open:focus-visible, .canvas-list-new:focus-visible, .canvas-list-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
 .canvas-list-new { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .canvas-list-new > span { display: grid; place-content: center; aspect-ratio: 1.6; border: 1px solid var(--border2); border-radius: 13px; background: var(--panel); font-size: 26px; }
-.canvas-list-new i { display: grid; place-content: center; width: 42px; height: 42px; border-radius: 50%; background: var(--border2); font-style: normal; }
+.canvas-list-new i { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--border2); font-style: normal; }
+.canvas-list-new i svg { display: block; width: 20px; height: 20px; } /* ＋ 는 글자 대신 그림 — 글꼴 높이로 아래·오른쪽에 쏠리던 것(시안 ①) */
 .canvas-list-new strong { font-size: 14px; }
 .canvas-list-new:disabled { opacity: .5; cursor: default; }
-.canvas-list-section { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; }
-.canvas-list-section > span:last-child { color: var(--muted); font-size: 12px; }
-.canvas-list-section-end { grid-column: 1 / -1; height: 0; margin-top: -18px; }
+/* 칸 제목(시안 ⑤) — 굵게 + 개수 알약 + 가는 줄 · 폴더는 테두리 판으로 묶고 접기 */
+.canvas-list-section { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 4px 0 -4px; font-size: 14px; }
+.canvas-list-section b { font-weight: 800; }
+.canvas-list-section::after { content: ""; flex: 1; height: 1px; margin-left: 4px; background: var(--border); }
+.canvas-list-section > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.canvas-list-pill { padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--muted); font-size: 11px; font-weight: 700; line-height: 18px; }
+.canvas-list-folder-box { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 16px; border: 1px solid var(--border2); border-radius: 14px; background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.canvas-list-folder-box.closed { padding-bottom: 12px; }
+.canvas-list-folder-box .canvas-list-section { margin: 0; }
+.canvas-list-section.folder::after { display: none; }
+.canvas-list-fold { margin-left: auto; padding: 2px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+.canvas-list-fold:hover { color: var(--text); }
+.canvas-list-folder-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px 16px; align-items: start; }
 .canvas-list-message { color: var(--muted); text-align: center; margin: 24px 0; }
 .canvas-list-empty { display: flex; justify-content: center; margin-top: 80px; }
 .canvas-list-empty .canvas-list-new { width: min(300px, 100%); text-align: center; }
@@ -48,7 +87,14 @@
 .canvas-list-list .canvas-list-items { display: flex; flex-direction: column; gap: 8px; }
 .canvas-list-list .canvas-list-card { width: 100%; border: 1px solid var(--border2); border-radius: 10px; background: var(--panel2); }
 .canvas-list-list .canvas-list-current { border-color: var(--accent); }
-.canvas-list-list .canvas-list-open, .canvas-list-columns { display: grid; grid-template-columns: 80px minmax(120px, 2fr) minmax(90px, 1fr) minmax(60px, 1fr) 80px; align-items: center; gap: 16px; padding: 7px 42px 7px 10px; }
+/* 목록 보기 열 — 미리보기 · 이름 · 공간 · 폴더 · 노드 · 생성 · 페이지(마지막 120px 열 자리에 페이지 단추를 얹는다) */
+.canvas-list-list .canvas-list-open, .canvas-list-columns { display: grid; grid-template-columns: 80px minmax(120px, 2fr) minmax(90px, 1fr) minmax(60px, 1fr) 56px 56px 120px; align-items: center; gap: 16px; padding: 7px 42px 7px 10px; }
+.canvas-list-list .canvas-list-stats { display: contents; }
+.canvas-list-list .canvas-list-stat-label { display: none; }
+.canvas-list-list .canvas-list-stat-pages { display: block; }
+.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 50%; left: calc(100% - 42px - 120px); margin: 0; transform: translateY(-50%); }
+.canvas-list-list .canvas-list-folder-items { display: flex; flex-direction: column; gap: 8px; }
+.canvas-list-list .canvas-list-section, .canvas-list-list .canvas-list-folder-box { align-self: stretch; } /* 목록 판은 align-items: start 라 칸 제목 줄·폴더 판이 줄어들었다 */
 .canvas-list-columns { width: 100%; color: var(--muted); font-size: 12px; box-sizing: border-box; }
 .canvas-list-list .canvas-list-preview { border: 0; border-radius: 6px; box-shadow: none; background: var(--panel); }
 .canvas-list-list .canvas-list-current-badge { display: none; }
@@ -105,6 +151,11 @@ span.canvas-tree-fold { cursor: default; }
 .canvas-tree-count { flex: none; margin-left: auto; padding-left: 6px; color: var(--muted2); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 /* ⋮ — 얹거나 고르거나 초점이 들어오면 카드 수 대신 */
 .canvas-tree-more { flex: none; width: 24px; height: 24px; margin-right: 4px; display: none; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.canvas-tree-more svg { width: 14px; height: 14px; }
+/* 탭 순서의 칸 이름표(시안 ⑤ — 오른쪽 목록과 같은 칸) · 즐겨찾기 줄은 아이콘 자리에 ★ */
+.canvas-tree-sec-label { padding: 10px 8px 4px; color: var(--muted2); font-size: 11px; font-weight: 700; }
+.canvas-tree-fav { flex: none; display: inline-grid; place-items: center; }
+.canvas-tree-name .canvas-tree-fav svg { color: #f5c542; }
 .canvas-tree-more:hover, .canvas-tree-row.menu .canvas-tree-more { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
 .canvas-tree-row.has-more:is(.on, :hover, :focus-within, .menu) .canvas-tree-more { display: grid; }
 .canvas-tree-row.has-more:is(.on, :hover, :focus-within, .menu) .canvas-tree-count { display: none; }
@@ -130,8 +181,9 @@ span.canvas-tree-fold { cursor: default; }
   .canvas-list { grid-template-columns: minmax(0, 1fr); }
   .canvas-tree { display: none; }
   .canvas-list-main { padding: 14px; }
-  .canvas-list-header input { margin-left: 0; width: 100%; }
-  .canvas-list-items { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-  .canvas-list-list .canvas-list-open, .canvas-list-columns { grid-template-columns: 60px minmax(90px, 1fr) 65px; gap: 8px; }
+  .canvas-list-tools { margin-left: 0; width: 100%; }
+  .canvas-list-tools input { flex: 1 1 100%; width: auto; }
+  .canvas-list-items, .canvas-list-folder-items { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  .canvas-list-list .canvas-list-open, .canvas-list-columns { grid-template-columns: 60px minmax(90px, 1fr) 48px 48px 120px; gap: 8px; }
   .canvas-list-list .canvas-list-workspace, .canvas-list-list .canvas-list-folder, .canvas-list-columns > span:nth-child(3), .canvas-list-columns > span:nth-child(4) { display: none; }
 }

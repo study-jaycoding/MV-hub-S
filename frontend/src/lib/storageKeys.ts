@@ -71,6 +71,7 @@ export const STORAGE_KEYS = {
   scenesActive: "ch.scenes.active", // 프로젝트별 마지막으로 연 씬 id
   sceneKeepView: "mvhub.sceneKeepView", // 보관함 이미지/리스트 보기(내용은 저장하지 않는다)
   canvasListView: "mvhub.canvasListView",
+  canvasFavorites: "mvhub.canvasFavorites", // 목록 화면 즐겨찾기 캔버스 id 목록 — `:<계정>` 을 붙인다(이 브라우저만, 캔버스에는 싣지 않음)
   sceneMinimapOpen: "mvhub.sceneMinimapOpen", // 캔버스 미니맵 켜고 끔("0" = 끔, 없으면 켬 — Jay 2026-12-01)
   sceneDrawSettings: "mvhub.canvas.drawSettings", // 이 PC의 마지막 펜·굵기·색
   sceneMemoColor: "mvhub.sceneMemoColor", // 다음 메모 색은 이 PC에서 이어 쓴다.

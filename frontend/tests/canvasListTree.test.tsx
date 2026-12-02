@@ -36,9 +36,10 @@ afterEach(() => { act(() => root.unmount()); host.remove(); setLang("ko"); vi.re
 
 it("트리는 탭 순서대로 캔버스·폴더를 보이고 페이지는 펼쳐야 보이며 떨어진 페이지와 다른 창을 표시한다", () => {
   props.detachedIds = new Set(["C"]); draw();
-  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "C"]); // 폴더는 기본 펼침, 캔버스는 기본 접힘
+  expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "C"]); // 폴더는 기본 펼침, 캔버스는 기본 접힘 · 칸 = 폴더 → 폴더 없음(시안 ⑤)
+  expect([...host.querySelectorAll(".canvas-tree-sec-label")].map(el => el.textContent)).toEqual(["폴더", "폴더 없음"]);
   expect(row("모든 캔버스").classList.contains("on")).toBe(true);
-  unfold("A"); expect(labels()).toEqual(["모든 캔버스", "A", "P1", "P2", "P4", "f", "B", "C"]);
+  unfold("A"); expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "P1", "P2", "P4", "C"]);
   unfold("P2"); expect(labels()).toContain("P3");
   expect(["P1", "P2", "P3", "P4"].map(label => row(label).classList.contains("loose"))).toEqual([false, true, false, true]);
   expect(row("P2").textContent).toContain("떨어짐"); expect(row("P1").textContent).not.toContain("떨어짐");
@@ -48,7 +49,7 @@ it("트리는 탭 순서대로 캔버스·폴더를 보이고 페이지는 펼�
 
 it("지금 연 캔버스의 조상은 펼쳐 둔다", () => {
   props.activeId = "P3"; draw();
-  expect(labels()).toEqual(["모든 캔버스", "A", "P1", "P2", "P3", "P4", "f", "B", "C"]);
+  expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "P1", "P2", "P3", "P4", "C"]);
 });
 
 it("줄을 누르면 고르고(오른쪽에 페이지·떨어진 페이지를 나눔) 두 번 누르면 연다", () => {
@@ -113,15 +114,17 @@ it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 바로 아
 
 it("정렬은 트리와 오른쪽 목록이 같은 상태 하나를 쓴다", () => {
   props.scenes = scenes().map(scene => scene.id === "C" ? { ...scene, name: "AA" } : scene); draw();
-  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "AA"]);
+  expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "AA"]);
   fire(tool("정렬"), "click");
   const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
   expect(radios.map(el => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["Tab order", "true"], ["Name", "false"]]);
   fire(radios[1], "click");
-  expect(labels()).toEqual(["모든 캔버스", "A", "AA", "B"]); // 이름순엔 폴더 없이
-  const select = host.querySelector<HTMLSelectElement>('select[aria-label="캔버스 정렬"]')!; expect(select.value).toBe("name");
-  act(() => { select.value = "tabs"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "AA"]);
+  expect(labels()).toEqual(["모든 캔버스", "A", "AA", "B"]); // 이름순엔 폴더·칸 없이
+  expect(host.querySelector(".canvas-tree-sec-label")).toBeNull();
+  expect([...host.querySelectorAll<HTMLElement>("[data-canvas-id]")].map(el => el.dataset.canvasId)).toEqual(["A", "C", "B"]); // 오른쪽 목록도 이름순
+  fire(host.querySelectorAll(".canvas-list-tool")[0], "click"); // 오른쪽 [레이아웃] 메뉴의 정렬 = 같은 상태
+  fire([...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(el => el.textContent === "Tab order")!, "click");
+  expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "AA"]);
 });
 
 it("찾기는 맞는 것과 그 위 층만 남겨 펼치고 맞는 글자를 칠하며, Esc 로 닫고 비운다", () => {
@@ -133,7 +136,7 @@ it("찾기는 맞는 것과 그 위 층만 남겨 펼치고 맞는 글자를 칠
   type(box, "f"); expect(labels()).toEqual(["모든 캔버스"]); expect(host.querySelector(".canvas-tree-empty")?.textContent).toBe("찾는 캔버스가 없습니다");
   type(box, "b"); expect(labels()).toEqual(["모든 캔버스", "f", "B"]);
   key(box, "Escape"); expect(host.querySelector(".canvas-tree-search")).toBeNull();
-  expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "C"]);
+  expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "C"]);
   fire(tool("찾기"), "click"); expect(host.querySelector<HTMLInputElement>('.canvas-tree-search input')!.value).toBe("");
 });
 
@@ -148,7 +151,7 @@ it("머리의 새 캔버스는 목록의 새 캔버스와 같이 만들고 모�
 it("캔버스 ⋮ 은 카드 메뉴와 같은 항목·관문이고, 다른 창에 열린 캔버스는 Open 만", () => {
   props.detachedIds = new Set(["C"]); draw();
   more("A"); expect(row("A").classList.contains("menu")).toBe(true);
-  expect(items().map(el => el.textContent)).toEqual(["Open", "Open in new window", "Rename", "Assign workspace", "Keep", "Export", "Delete"]);
+  expect(items().map(el => el.textContent)).toEqual(["Open", "Open in new window", "Rename", "Assign workspace", "Add to favorites", "Keep", "Export", "Delete"]);
   expect(items().every(el => el.querySelector("svg"))).toBe(true);
   fire(item("Open in new window"), "click"); expect(props.onDetach).toHaveBeenCalledWith("A", expect.any(Number), expect.any(Number));
   more("A"); fire(item("Open"), "click"); expect(props.onOpen).toHaveBeenLastCalledWith("A");
@@ -176,4 +179,12 @@ it("우클릭도 ⋮ 메뉴를 열고, 트리에서 고른 Rename 은 트리 줄
   expect(treeInput()).not.toBeNull(); expect(host.querySelector(".canvas-list-main .canvas-list-name-input")).toBeNull();
   key(treeInput()!, "Escape"); expect(treeInput()).toBeNull(); expect(props.onRename).toHaveBeenCalledOnce();
   vi.mocked(props.canEdit).mockReturnValue(false); draw(); more("A"); expect(items().map(el => el.textContent)).toEqual(["Open"]);
+});
+
+it("트리 ⋮ 의 즐겨찾기는 트리에도 맨 위 '즐겨찾기' 칸(★)으로 보이고, 폴더 안 캔버스는 폴더에서 빠진다", () => {
+  draw(); more("A"); fire(item("Add to favorites"), "click"); more("B"); fire(item("Add to favorites"), "click");
+  expect([...host.querySelectorAll(".canvas-tree-sec-label")].map(el => el.textContent)).toEqual(["즐겨찾기", "폴더 없음"]); // 폴더 f 는 비어 사라짐
+  expect(labels()).toEqual(["모든 캔버스", "A", "B", "C"]);
+  expect(row("A").querySelector(".canvas-tree-fav")).not.toBeNull(); expect(row("C").querySelector(".canvas-tree-fav")).toBeNull();
+  more("B"); fire(item("Remove from favorites"), "click"); expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "C"]);
 });

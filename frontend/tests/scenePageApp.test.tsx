@@ -46,10 +46,12 @@ it("list hides child cards but exposes a navigable page map and matches child na
     onOpen={open} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
   expect([...host.querySelectorAll("[data-canvas-id]")].map(el => el.getAttribute("data-canvas-id"))).toEqual(["root", "orphan", "copy"]);
   expect(host.querySelector(".canvas-list-current")?.getAttribute("data-canvas-id")).toBe("root");
-  const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => host.querySelector<HTMLButtonElement>('.canvas-list-tools button[aria-label="찾기"]')!.click()); // 🔍 로 찾기 칸을 연다
+  const input = host.querySelector<HTMLInputElement>('.canvas-list-tools input[type="search"]')!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Scene One"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   expect(host.querySelectorAll("[data-canvas-id]")).toHaveLength(1);
-  await act(async () => host.querySelector<HTMLButtonElement>(".scene-page-list-map button")!.click()); expect(open).toHaveBeenCalledWith("page");
+  await act(async () => host.querySelector<HTMLButtonElement>(".canvas-list-pages-btn")!.click()); // 페이지 판(시안 ④ B)
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click()); expect(open).toHaveBeenCalledWith("page");
 });
 it("blocked delete shows child navigation, never a destructive confirmation", async () => {
   const open = vi.fn();
@@ -128,10 +130,11 @@ it.each(["missing", "cycle"])("%s 조상이 있어도 고리 밖 자식이 있�
   expect(listPersistedScenes(null).map(scene => scene.id)).toEqual(scenes.map(scene => scene.id));
   await act(async () => root.render(<CanvasList scenes={scenes} activeId="root" detachedIds={new Set()} canEdit={() => true} canAdd={() => true}
     onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
-  const map = host.querySelector('[data-canvas-id="root"] .scene-page-list-map')!;
+  const pagesButton = host.querySelector<HTMLButtonElement>('[data-canvas-id="root"] .canvas-list-pages-btn')!;
   // 조상이 끊긴 트리에선 입구 카드가 있어도 경로 메뉴처럼 떨어진 쪽으로 센다(detachedPages 와 같은 기준)
-  expect(map.querySelector("summary")?.textContent).toBe("페이지 0 · 떨어진 1 ▾");
-  expect([...map.querySelectorAll("button")].map(button => button.textContent)).toEqual([child.name + "떨어짐"]);
+  expect(pagesButton.textContent).toBe("페이지 0 · 떨어진 1 ▾");
+  await act(async () => pagesButton.click());
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(button => [button.querySelector("span")!.textContent, button.classList.contains("loose")])).toEqual([[child.name, true]]);
   await act(async () => root.render(<PageDeleteBlocked scenes={scenes} scene={target} onClose={() => {}} onOpen={() => {}} />));
   expect([...document.querySelectorAll(".scene-page-blocked-row button")].map(button => button.textContent)).toEqual([child.name]);
 });
@@ -293,12 +296,14 @@ it("페이지 삭제 뒤 도착한 Comfy 결과는 씬을 되살리거나 다른
   expect(listPersistedScenes(null)).toEqual([base]);
   expect(api.ackCanvasRun).not.toHaveBeenCalled(); expect(api.resolveCanvasRuns).toHaveBeenCalledOnce();
 });
-it("목록 펼침은 떨어진 페이지를 따로 세고 그 줄에 '떨어짐'을 붙인다", async () => {
+it("목록 페이지 판은 떨어진 페이지를 따로 세고 '떨어진 페이지' 칸에 둔다", async () => {
   const loose = { ...child, id: "loose", name: "Loose" };
   await act(async () => root.render(<CanvasList scenes={[base, child, loose]} activeId="root" detachedIds={new Set()} canEdit={() => true} canAdd={() => true}
     onOpen={() => {}} onAdd={() => null} onRename={() => true} onDelete={() => {}} onAssignWorkspace={() => {}} onDetach={async () => ({ ok: true })} onAction={() => {}} allowKeep />));
-  const map = host.querySelector('[data-canvas-id="root"] .scene-page-list-map')!;
-  expect(map.querySelector("summary")?.textContent).toBe("페이지 1 · 떨어진 1 ▾");
-  expect([...map.querySelectorAll("button")].map(button => button.textContent)).toEqual([child.name, "Loose떨어짐"]);
-  expect(map.querySelectorAll(".scene-page-loose-chip")).toHaveLength(1);
+  const pagesButton = host.querySelector<HTMLButtonElement>('[data-canvas-id="root"] .canvas-list-pages-btn')!;
+  expect(pagesButton.textContent).toBe("페이지 1 · 떨어진 1 ▾");
+  await act(async () => pagesButton.click());
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(button => [button.querySelector("span")!.textContent, button.classList.contains("loose")]))
+    .toEqual([[child.name, false], ["Loose", true]]);
+  expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual(["페이지노드", "떨어진 페이지"]);
 });
