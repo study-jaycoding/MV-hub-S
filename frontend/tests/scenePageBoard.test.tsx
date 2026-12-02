@@ -91,9 +91,12 @@ it("경로 ▾ 는 판에 있는 페이지와 떨어진 페이지를 나눠 세�
     await act(async () => root.render(<ScenePagePath scenes={scenes} scene={scene} canEdit onOpen={() => {}} onPlace={() => {}} />));
     return host.querySelector("[aria-haspopup]")?.textContent;
   };
-  expect(await label([parent, page, loose], parent)).toBe("Pages 1 · Detached 1 ▾");
-  expect(await label([bare, page], bare)).toBe("Pages 0 · Detached 1 ▾");
+  expect(await label([parent, page, loose], parent)).toBe("Pages 1 Detached 1 ▾");
+  expect([...host.querySelectorAll(".scene-page-count")].map(badge => `${badge.className}:${badge.textContent}`)).toEqual(["scene-page-count:1", "scene-page-count loose:1"]);
+  expect(await label([bare, page], bare)).toBe("Pages 0 Detached 1 ▾");
   expect(await label([parent, page], parent)).toBe("Pages 1 ▾");
+  // 숫자는 둥근 배지로 — 글자에 붙어 '페이지2' 라는 이름처럼 읽히지 않게(Jay 12-02 A안), 떨어진 것이 없으면 주황 배지도 없다
+  expect([...host.querySelectorAll(".scene-page-count")].map(badge => badge.className)).toEqual(["scene-page-count"]);
 });
 it("경로는 ↑ 단추 없이 위 층 이름을 눌러 간다 — 이름과 ▾ 는 따로 감싼다(정돈 시안 v2)", async () => {
   const open = vi.fn();

@@ -52,7 +52,9 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
   // 판에 있는 것과 떨어진 것을 나눠 센다 — 섞어 세면 카드를 지운 페이지가 그대로 있는 것처럼 보인다(Jay 12-02)
   //  이 단추·메뉴 글자는 한국어 화면에서도 영어(Jay 12-02 페이지 메뉴 시안 — 목록 카드 ⋮ 메뉴와 같은 방식)
   const placed = pages.filter(page => !loose.some(item => item.id === page.id));
-  const countLabel = loose.length ? `Pages ${placed.length} · Detached ${loose.length}` : `Pages ${pages.length}`;
+  //  숫자는 둥근 배지로(Jay 12-02 A안 — 'Pages 2' 가 '페이지2' 라는 이름처럼 읽혔다) · 떨어진 수는 주황 배지
+  const countLabel = <>Pages <span className="scene-page-count">{placed.length}</span>
+    {loose.length ? <> <span className="scene-page-path-detached">Detached</span> <span className="scene-page-count loose">{loose.length}</span></> : null}</>;
   const close = () => { setOpen(false); setDetached(null); setRenaming(false); trigger.current?.focus(); };
   useEffect(() => { setOpen(false); setDetached(null); setRenaming(false); setName(scene.name); }, [scene.id, scene.name]);
   useEffect(() => {

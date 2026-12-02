@@ -36,6 +36,13 @@
 /* 넘치는 이름만(ScenePagePath 가 그릴 때 잼) 끝을 흐리게 — 글자 끝 '…' 금지 */
 .scene-page-path-name[data-overflow="true"], .scene-page-path > span > button[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
 .scene-page-path-chev { flex: none; color: var(--muted2); font-size: 10px; }
+/* 페이지 수 = 숫자 배지(Jay 12-02 A안 — 'Pages 2' 가 이름처럼 읽혔다) · 떨어진 수는 주황(백업 안 됨 표식과 같은 색) */
+.scene-page-count {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12); color: var(--text); font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; vertical-align: 1px;
+}
+.scene-page-count.loose { background: rgba(243, 169, 60, 0.18); color: #f3a93c; }
+.scene-page-path-detached { color: var(--muted); }
 .scene-page-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: min(280px, calc(100vw - 96px)); max-width: min(520px, calc(100vw - 96px)); max-height: min(520px, 70vh); overflow: auto; background: #1d1f23; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 12px 30px color-mix(in srgb, var(--panel) 80%, transparent); padding: 6px; }
 .scene-page-menu-detached { min-width: min(400px, calc(100vw - 96px)); }
 /* 메뉴(Jay 12-02 페이지 메뉴 시안) — 영어 · 페이지 줄 = 아이콘 + 이름 + 노드·생성 수 · 지금 페이지 = 라임 막대 · 할 일은 아이콘 + 글 */
