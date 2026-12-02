@@ -205,6 +205,27 @@ it("Jay 12-02 — 판이 다른 씬으로 떠 있다가 [Open in canvas] 의 새
   expect(host.querySelector(".comfy-inside")).toBeNull();
 });
 
+it("Jay 12-02 — [Open in canvas] 로 들어간 카드는 U 로 나오면 판 가운데(배율 1)에 둔다 · 평소 들어갔다 나오면 카메라 그대로", async () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const [width, height] = this.matches(".scene-board") ? [1000, 800] : [0, 0];
+    return { x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) } as DOMRect;
+  });
+  const camera = () => host.querySelector<HTMLElement>(".scene-canvas")!.style.transform;
+  const pressU = () => act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true })); });
+  requestComfyInside("m", "c");
+  await open(comfy());
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  await pressU();
+  expect(host.querySelector(".comfy-inside")).toBeNull();
+  const [x, y, zoom] = /translate[(]([-0-9.]+)px, ([-0-9.]+)px[)] scale[(]([-0-9.]+)[)]/.exec(camera())!.slice(1).map(Number);
+  expect([x + 100 * zoom, y + 90 * zoom, zoom]).toEqual([500, 400, 1]); // 카드(200×180) 가운데 = 판 가운데
+  const centered = camera();
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfy-topline .scene-card-hd")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  await pressU();
+  expect(camera()).toBe(centered); // 평소 나오기 — 한 번만 맞추고 그 뒤로는 보던 자리 그대로
+});
+
 it("결과 배지 줌 크기(Jay 12-01) — 결과가 하나라도 있는 카드가 있으면('1' 배지 포함) 배율 줄을 쓰고, 결과가 없는 판은 카메라를 듣지 않는다", async () => {
   const badgeStyle = () => document.head.querySelector("style[data-scene-badge-scale]");
   await open(comfy());

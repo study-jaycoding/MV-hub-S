@@ -945,8 +945,11 @@ export function SceneBoard({
   }, [insideRequest]);
   const enterComfy = (cardId: string) => setComfyInside({ sceneId: scene.id, cardId });
   // 생성 정보의 [캔버스에서 열기] 로 만든 씬 — 처음 그릴 때 그 Comfy 카드 안으로 바로 들어간다(Jay 12-01). 요청은 한 번만 쓴다.
+  //  그 카드에서 나오면 한 번 판 가운데로(Jay 12-02 — 새 씬 기본 카메라에선 왼쪽 위 끝에 걸렸다). 씬이 바뀌면 잊는다.
+  const centerOnExitRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     const cardId = takeComfyInside(scene.id);
+    centerOnExitRef.current = cardId;
     if (cardId) setComfyInside({ sceneId: scene.id, cardId });
   }, [scene.id]);
   // 리스트 더블클릭 → 텍스트 노드처럼 카드 안에서 키워 순서 바꾸기(Jay 2026-11-11, ListCard expanded)
@@ -5135,7 +5138,12 @@ export function SceneBoard({
           return applied;
         }}
         onUndo={undo} onRedo={redo}
-        onExit={() => setComfyInside(null)}
+        onExit={() => {
+          setComfyInside(null);
+          if (centerOnExitRef.current !== insideCard.id) return;
+          centerOnExitRef.current = null;
+          frameRects([cardRect(insideCard)], 1.0); // F 키 맞춤과 같은 길(상한 100%)
+        }}
       />}
       {comfyModalId &&
         (() => {
