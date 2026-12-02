@@ -98,6 +98,27 @@ it("경로 ▾ 는 판에 있는 페이지와 떨어진 페이지를 나눠 세�
   // 숫자는 둥근 배지로 — 글자에 붙어 '페이지2' 라는 이름처럼 읽히지 않게(Jay 12-02 A안), 떨어진 것이 없으면 주황 배지도 없다
   expect([...host.querySelectorAll(".scene-page-count")].map(badge => badge.className)).toEqual(["scene-page-count"]);
 });
+it("페이지 안에 페이지가 있으면 경로 옆에 같은 'Pages [n]' 단추 — 그 ▾ 는 이 페이지 안 목록·새 페이지, 경로 ▾ 는 그대로 같은 층(Jay 12-02 N2)", async () => {
+  const inside = { ...page, cards: [{ id: "e-sub", kind: "page" as const, pageId: "sub", x: 0, y: 0 }] };
+  const sub: Scene = { id: "sub", name: "표정 모음", created_at: 1, pageOf: { parentId: "page" }, cards: [], edges: [] };
+  const create = vi.fn();
+  await act(async () => root.render(<ScenePagePath scenes={[parent, inside, sub]} scene={inside} canEdit onOpen={() => {}} onPlace={() => {}} onCreate={create} />));
+  const triggers = () => [...host.querySelectorAll<HTMLButtonElement>("[aria-haspopup]")];
+  expect(triggers().map(button => button.textContent)).toEqual(["Scene 1 ▾", "Pages 1 ▾"]);
+  await act(async () => triggers()[1].click());
+  const menu = () => host.querySelector(".scene-page-menu")!;
+  expect(menu().classList.contains("scene-page-menu-inner")).toBe(true);
+  expect(menu().querySelector("strong")?.textContent).toBe("Pages in Scene 1");
+  expect([...menu().querySelectorAll(".scene-page-menu-name")].map(name => name.textContent)).toEqual(["표정 모음", "New page", "Detached pages"]);
+  await act(async () => [...menu().querySelectorAll("button")].find(button => button.textContent?.includes("New page"))!.click());
+  expect(create).toHaveBeenCalledExactlyOnceWith("page");
+  await act(async () => triggers()[0].click()); // 경로 ▾ = 같은 층(base01 의 페이지)과 이 페이지 고치기
+  expect(menu().querySelector("strong")?.textContent).toBe("Pages in base01");
+  expect([...menu().querySelectorAll(".scene-page-menu-name")].map(name => name.textContent)).toContain("Rename this page");
+  // 안에 페이지가 없으면 그 칸은 없다
+  await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={() => {}} onPlace={() => {}} />));
+  expect(triggers()).toHaveLength(1);
+});
 it("경로는 ↑ 단추 없이 위 층 이름을 눌러 간다 — 이름과 ▾ 는 따로 감싼다(정돈 시안 v2)", async () => {
   const open = vi.fn();
   await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={open} onPlace={() => {}} />));

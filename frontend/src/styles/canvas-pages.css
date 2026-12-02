@@ -43,6 +43,10 @@
 }
 .scene-page-count.loose { background: rgba(243, 169, 60, 0.18); color: #f3a93c; }
 .scene-page-path-detached { color: var(--muted); }
+/* 페이지 안의 페이지 — 경로 옆 'Pages [n]' 칸(Jay 12-02 N2). 짧은 세로선으로 경로와 나누고, 메뉴는 이 칸 쪽(오른쪽)에 붙는다 */
+.scene-page-path > .scene-page-inner { position: relative; margin-left: 4px; padding-left: 13px; }
+.scene-page-path > .scene-page-inner::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--border2); pointer-events: none; } /* 단추가 overflow:hidden 이라 선은 칸 안쪽 왼쪽 끝에 */
+.scene-page-menu.scene-page-menu-inner { left: auto; right: 0; }
 .scene-page-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: min(280px, calc(100vw - 96px)); max-width: min(520px, calc(100vw - 96px)); max-height: min(520px, 70vh); overflow: auto; background: #1d1f23; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 12px 30px color-mix(in srgb, var(--panel) 80%, transparent); padding: 6px; }
 .scene-page-menu-detached { min-width: min(400px, calc(100vw - 96px)); }
 /* 메뉴(Jay 12-02 페이지 메뉴 시안) — 영어 · 페이지 줄 = 아이콘 + 이름 + 노드·생성 수 · 지금 페이지 = 라임 막대 · 할 일은 아이콘 + 글 */
