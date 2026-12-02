@@ -385,11 +385,15 @@ export default function App() {
     [flash],
   );
   const sceneViewMemoryRef = useRef(new Map<string, CanvasHandoff>());
+  // 사람이 고른 캔버스 이동(목록↔캔버스·캔버스/페이지 열기) — 다음 캔버스 보기 동기화가 뒤로가기 기록을 한 칸 쌓는다(Jay 12-02, 아래 syncCanvas effect)
+  const canvasNavPushRef = useRef(false);
   const selectSceneWithWorkspace = (id: string | null): boolean => {
     if (id !== activeSceneId && sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다")); return false; }
     if (fixedCanvasScene && id !== fixedCanvasScene.sceneId) return false;
     if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return false; }
+    const moving = id !== activeSceneId || canvasListOpen; // 보는 것이 실제로 바뀔 때만 — 남은 표시가 뒤의 자동 변화를 기록으로 쌓지 않게
     if (!selectScene(id)) return false;
+    if (moving) canvasNavPushRef.current = true;
     setCanvasListOpen(false);
     if (!id) return true;
     const scene = scenes.find((item) => item.id === id);
@@ -1548,6 +1552,7 @@ export default function App() {
     openComment,
     openAdmin,
     syncLocation,
+    syncCanvas,
   } = useAppNavigation({
     currentTab: storedTab, // 저장된 탭 — 편집 탭이 연 폴더 창의 임시 '공유 & 리뷰'가 뒤로가기 기록에 남지 않게
     previewScopeKey: JSON.stringify([workspaceContext.scope, workspaceContext.id, workspaceFollow?.mode ?? "auto", libraryAuthKey]),
@@ -1566,6 +1571,7 @@ export default function App() {
     },
     locationCtxFor,
     setEditOpen,
+    restoreCanvas: (canvas) => restoreCanvasView(canvas), // 아래(changeCanvasView 옆)에 둔다 — 뒤로·앞으로 가기 때만 불린다
   });
   useOpenGeneration(openComment);
   const libraryTabs = useLibraryFolderTabs({
@@ -2383,7 +2389,30 @@ export default function App() {
       closeIoPanel();
       clearIoRequest();
     }
+    canvasNavPushRef.current = true;
     setCanvasListOpen(list);
+  };
+  // 캔버스 탭 안의 보는 것을 뒤로가기 기록에 싣는다(Jay 12-02 — 페이지에 들어갔다 뒤로 가면 보던 목록으로). 사람이 고른 이동이고 이미 캔버스 탭에
+  //  있었으면 한 칸 쌓고, 그 밖(지워져 바뀜·넘겨받음·탭을 막 바꾼 순간·되살림)은 지금 기록을 고쳐 적는다. 기록 = docs/status/캔버스_뒤로가기_기록_2026-12-02.md
+  const [canvasNavTick, setCanvasNavTick] = useState(0);
+  const canvasNavTabRef = useRef(filters.tab);
+  useEffect(() => {
+    const wasCanvas = canvasNavTabRef.current === "compose";
+    canvasNavTabRef.current = filters.tab;
+    const push = canvasNavPushRef.current && wasCanvas;
+    canvasNavPushRef.current = false;
+    if (filters.tab !== "compose" || fixedCanvasScene) return;
+    syncCanvas({ list: canvasListOpen, scene: activeSceneId }, push);
+  }, [filters.tab, canvasListOpen, activeSceneId, fixedCanvasScene, syncCanvas, canvasNavTick]);
+  // 뒤로·앞으로 가기로 온 캔버스 탭 기록의 보기를 기존 관문으로 되살린다. 지워졌거나 다른 창에 열린 캔버스(다른 창을 끌어오지 않는다)·Comfy 실행
+  //  중이면 지금 화면을 둔다 — 틱을 올려 위 effect 가 그 기록을 지금 화면으로 고쳐 적게 한다. 되살림 자체는 기록을 쌓지 않는다.
+  const restoreCanvasView = (canvas: { list: boolean; scene: string | null }) => {
+    if (fixedCanvasScene) return;
+    if (canvas.list) changeCanvasView(true);
+    else if (!canvas.scene || canvas.scene === activeSceneId) changeCanvasView(false);
+    else if (scenes.some((scene) => scene.id === canvas.scene) && ownsScene(canvasSceneTarget(canvas.scene))) selectSceneWithWorkspace(canvas.scene);
+    canvasNavPushRef.current = false;
+    setCanvasNavTick((n) => n + 1);
   };
   const agentScreenHost = useRef<ScreenHost>({ scene: () => {
     const board = sceneScreenRef.current;

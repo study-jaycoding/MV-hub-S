@@ -169,6 +169,34 @@ it.each(["page", "tab"])("공통 탐색 관문은 Comfy 실행 중 %s 전환을 
   running = false; navigate(); await settle(); expect(screen.sceneId).toBe("B");
 });
 
+// 캔버스 안 이동의 뒤로가기(Jay 12-02 — 목록에서 페이지에 들어갔다 뒤로 가면 보던 목록으로, 라이브러리로 건너뛰지 않게)
+const popState = (state: unknown) => act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state })); });
+const boardId = () => view.container.querySelector("[data-board]")?.getAttribute("data-board");
+it("캔버스 안 이동은 뒤로가기 기록에 한 칸씩 쌓이고 뒤로·앞으로 가면 그 보기로 돌아간다", async () => {
+  pageTree(); await mount();
+  const atA = window.history.state; expect(atA.chv).toMatchObject({ tab: "compose", cv: { list: false, scene: "A" } });
+  list(); await settle(); const atList = window.history.state; expect(atList.chv.cv).toEqual({ list: true, scene: "A" });
+  click(button("C")); await settle(); const atPage = window.history.state; // 목록의 페이지(빈 페이지 칩과 같은 관문 = onOpen)
+  expect(atPage.chv.cv).toEqual({ list: false, scene: "C" }); expect(boardId()).toBe("C");
+  act(() => { board!.onOpenScene!("E"); }); await settle(); const inner = window.history.state; // 판 안에서 하위 페이지로(경로·페이지 이동 = 같은 관문)
+  expect(inner.chv.cv).toEqual({ list: false, scene: "E" }); expect(boardId()).toBe("E");
+  popState(atPage); await settle(); expect(boardId()).toBe("C");
+  popState(atList); await settle(); expect(view.container.querySelector(".canvas-list")).not.toBeNull(); expect(boardId()).toBeUndefined();
+  popState(atA); await settle(); expect(boardId()).toBe("A");
+  popState(atPage); await settle(); expect(boardId()).toBe("C"); // 앞으로
+  expect(window.history.state).toBe(inner); // 되살림은 기록을 쌓지도 고쳐 적지도 않는다(같은 보기)
+});
+it("탭 줄의 다른 캔버스 고르기도 쌓이고, 되살릴 캔버스가 다른 창에 있으면 끌어오지 않고 그 기록을 지금 화면으로 고쳐 적는다", async () => {
+  await mount(); const atA = window.history.state;
+  click([...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!); await settle();
+  expect(window.history.state).not.toBe(atA); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "B" });
+  popState(atA); await settle(); expect(boardId()).toBe("A");
+  click([...view.container.querySelectorAll<HTMLButtonElement>(".scene-tab")].find(el => el.textContent?.includes("B"))!); await settle();
+  away.add("A"); act(() => refresh()); await settle(); forwarded.mockClear();
+  popState(atA); await settle();
+  expect(boardId()).toBe("B"); expect(forwarded).not.toHaveBeenCalled(); expect(window.history.state.chv.cv).toEqual({ list: false, scene: "B" });
+});
+
 function pageTree() {
   rows = [
     { ...makeScene("A"), cards: [{ id: "entry", kind: "page", pageId: "C", x: 0, y: 0 }] }, makeScene("B"),
