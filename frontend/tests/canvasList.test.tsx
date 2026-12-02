@@ -159,7 +159,7 @@ it.each(["delete", "handoff"])("이름 입력 중 %s이면 성공한 것처럼 �
 });
 it("영어 화면에도 새 문구와 접근성 이름을 번역한다", () => {
   setLang("en"); props.scenes = []; draw(); expect(host.textContent).toContain("All canvases");
-  expect(host.querySelector(".canvas-list-add")!.textContent).toBe("Add"); expect(button("New canvas")).toBeTruthy(); expect(host.textContent).not.toMatch(/[가-힣]/);
+  expect(host.querySelector(".canvas-list-add > span")!.textContent).toBe("Add"); expect(button("New canvas")).toBeTruthy(); expect(host.textContent).not.toMatch(/[가-힣]/);
   props.scenes = [scene("A"), scene("B", "folder")]; draw(); expect(host.textContent).toContain("Nodes"); expect(host.textContent).not.toMatch(/[가-힣]/);
   more("A"); expect(document.querySelector('[role="menu"]')!.textContent).not.toMatch(/[가-힣]/); key(document.querySelector('[role="menu"]')!, "Escape");
   for (const kind of ["layout", "filter"] as const) {
@@ -236,11 +236,79 @@ it("필터를 켠 채 새 캔버스를 만들면 필터를 풀어 새 카드·�
   props.onAdd = vi.fn(() => { props = { ...props, scenes: [...props.scenes, scene("New")] }; return "New"; });
   draw(); tool("filter"); click(radio("folder")); click(radio("With pages")); key(document.querySelector('[role="menu"]')!, "Escape");
   expect(cards()).toEqual([]);
-  click(host.querySelector(".canvas-list-add")!); draw();
+  click(host.querySelector(".canvas-list-add")!); click(document.querySelector('[role="menuitem"].desc')!); draw(); // [추가하기 ▾] → 새 캔버스(시안 v2)
   expect(cards()).toContain("New"); expect(document.activeElement).toBe(renameInput());
   expect(host.querySelectorAll(".canvas-list-tool")[1].classList.contains("on")).toBe(false);
   key(renameInput(), "Escape"); vi.mocked(props.onOpen).mockClear();
   click(button("A")); expect(props.onOpen).toHaveBeenCalledExactlyOnceWith("A");
+});
+
+// ── 시안 v2(Jay 12-02 '②-1로 만들어') — [추가하기 ▾] 새 캔버스/새 폴더 · 카드를 폴더 상자에 끌어 넣기 · 띠 제목·폴더 탭 · 페이지 겹친 종이·작은 그림
+const drag = (target: Element, id: string, type: "dragover" | "drop") => act(() => {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types: ["application/x-mvhub-canvas-id"], getData: () => id, dropEffect: "" } });
+  target.dispatchEvent(event);
+});
+const dragOn = (id: string) => host.querySelector(`[data-canvas-id="${id}"] .canvas-list-open`)!.getAttribute("draggable");
+
+it("[추가하기 ▾] = 새 캔버스 / 새 폴더 · 새 폴더는 이름 칸이 열린 빈 폴더 상자, 카드를 끌어 놓으면 탭 줄과 같은 put(자기 자리) 한 번", () => {
+  const onTabFolder = vi.fn(() => true); props.onTabFolder = onTabFolder; draw();
+  click(host.querySelector(".canvas-list-add")!);
+  const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  expect(menuItems().map(el => el.querySelector("span")!.firstChild!.textContent)).toEqual(["새 캔버스", "새 폴더"]);
+  click(menuItems()[1]);
+  const box = host.querySelector<HTMLElement>(".canvas-list-folder-box.pending")!;
+  expect(box.querySelector(".canvas-list-drop")!.textContent).toBe("캔버스 카드를 여기로 끌어다 놓으세요");
+  const name = box.querySelector<HTMLInputElement>(".canvas-list-folder-input")!; expect(document.activeElement).toBe(name);
+  input(name, "내 폴더"); key(name, "Enter");
+  expect(box.querySelector(".canvas-list-section b")!.textContent).toBe("내 폴더");
+  expect(dragOn("A")).toBe("true");
+  drag(box, "A", "dragover"); expect(box.classList.contains("drop")).toBe(true);
+  drag(box, "A", "drop");
+  expect(onTabFolder).toHaveBeenCalledExactlyOnceWith({ type: "put", id: "A", folder: { id: box.dataset.folderId, name: "내 폴더" }, beforeId: "A" });
+  expect(host.querySelector(".canvas-list-folder-box.pending")).toBeNull(); // 진짜 폴더가 되면 빈 상자는 사라진다
+  drag(host.querySelector('[data-folder-id="folder"]')!, "B", "drop"); expect(onTabFolder).toHaveBeenCalledOnce(); // 이미 그 폴더면 그대로
+});
+
+it("폴더 연산이 없거나(고정 캔버스 창) 탭 목록을 못 다루면 새 폴더·끌기를 안 보인다", () => {
+  draw(); click(host.querySelector(".canvas-list-add")!);
+  expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1); expect(dragOn("A")).toBeNull();
+  key(document.querySelector('[role="menu"]')!, "Escape");
+  props.onTabFolder = vi.fn(() => true); props.canAdd = vi.fn(() => false); draw(); expect(dragOn("A")).toBeNull();
+});
+
+it("새 캔버스는 접어 둔 '폴더 없음' 칸을 펼쳐 이름 칸을 보이고, 캔버스가 없으면 새 폴더는 누를 수 없다(시안 v2 Codex 리뷰 중간 1·2)", () => {
+  props.onTabFolder = vi.fn(() => true);
+  props.onAdd = vi.fn(() => { props = { ...props, scenes: [...props.scenes, scene("New")] }; return "New"; });
+  draw(); click(host.querySelector(".canvas-list-section.band .canvas-list-fold")!); expect(cards()).not.toContain("A");
+  click(host.querySelector(".canvas-list-add")!); click(document.querySelector('[role="menuitem"].desc')!); draw();
+  expect(cards()).toContain("New"); expect(document.activeElement).toBe(renameInput());
+  key(renameInput(), "Escape");
+  props.scenes = []; draw(); click(host.querySelector(".canvas-list-add")!);
+  expect([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map(el => el.disabled)).toEqual([false, true]);
+});
+
+it("칸 제목 ②-1 — 즐겨찾기·폴더 없음 = 띠(색 칸·개수·접기), 폴더 = 탭 상자 · 띠를 접으면 그 칸 카드가 숨는다", () => {
+  draw();
+  expect([...host.querySelectorAll(".canvas-list-section.band b")].map(el => el.textContent)).toEqual(["폴더 없음"]);
+  expect(host.querySelector(".canvas-list-section.band .canvas-list-tile.loose")).not.toBeNull();
+  expect(host.querySelectorAll(".canvas-list-folder-box .canvas-list-tab .canvas-list-tile.folder")).toHaveLength(2);
+  click(host.querySelector(".canvas-list-section.band .canvas-list-fold")!);
+  expect(cards()).toEqual(["B", "D", "E"]); expect(host.querySelector(".canvas-list-new")).toBeNull();
+});
+
+it("페이지 있는 카드 = 겹친 종이 표식 · 작은 그림은 판에 있는 페이지 3개까지 + 나머지 '+N' · 작은 그림은 그 페이지를 연다", () => {
+  const page = (id: string, extra: Partial<Scene> = {}): Scene => ({ id, name: id, created_at: 1, cards: [], edges: [], pageOf: { parentId: "A" }, ...extra });
+  const entries = ["P1", "P2", "P3", "P4"].map(id => ({ id: `e-${id}`, kind: "page" as const, pageId: id, x: 0, y: 0, w: 260, h: 180 }));
+  props.scenes = [{ ...scene("A"), cards: entries }, page("P1", { cards: [{ id: "t", kind: "text", x: 0, y: 0 }] }), page("P2"), page("P3"), page("P4"), page("P5"), scene("B")];
+  draw();
+  expect(host.querySelector('[data-canvas-id="A"]')!.classList.contains("has-pages")).toBe(true);
+  expect(host.querySelector('[data-canvas-id="B"]')!.classList.contains("has-pages")).toBe(false);
+  const thumbs = [...host.querySelectorAll<HTMLButtonElement>('[data-canvas-id="A"] .canvas-list-thumb')];
+  expect(thumbs.map(el => el.textContent)).toEqual(["P1", "P2", "P3", "+2"]); // P4(판에 있음) + P5(떨어짐) = +2
+  expect(thumbs[0].querySelector(".canvas-list-minimap")).not.toBeNull(); // 카드가 있는 페이지 = 미니맵 + 이름
+  click(thumbs[1]); expect(props.onOpen).toHaveBeenCalledExactlyOnceWith("P2");
+  click(thumbs[3]); expect([...document.querySelectorAll('[role="menuitem"]')].map(el => el.querySelector("span")!.textContent)).toEqual(["P1", "P2", "P3", "P4", "P5"]);
 });
 
 it("폴더 판은 접고 펼친다", () => {

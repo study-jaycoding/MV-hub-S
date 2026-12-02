@@ -37,7 +37,8 @@ afterEach(() => { act(() => root.unmount()); host.remove(); setLang("ko"); vi.re
 it("트리는 탭 순서대로 캔버스·폴더를 보이고 페이지는 펼쳐야 보이며 떨어진 페이지와 다른 창을 표시한다", () => {
   props.detachedIds = new Set(["C"]); draw();
   expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "C"]); // 폴더는 기본 펼침, 캔버스는 기본 접힘 · 칸 = 폴더 → 폴더 없음(시안 ⑤)
-  expect([...host.querySelectorAll(".canvas-tree-sec-label")].map(el => el.textContent)).toEqual(["폴더", "폴더 없음"]);
+  expect([...host.querySelectorAll(".canvas-tree-sec-label .canvas-tree-sec-name")].map(el => el.textContent)).toEqual(["폴더", "폴더 없음"]);
+  expect([...host.querySelectorAll(".canvas-tree-sec-label em")].map(el => el.textContent)).toEqual(["1", "2"]); // 칸 이름 = 띠 + 개수(시안 v2)
   expect(row("모든 캔버스").classList.contains("on")).toBe(true);
   unfold("A"); expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "P1", "P2", "P4", "C"]);
   unfold("P2"); expect(labels()).toContain("P3");
@@ -115,8 +116,8 @@ it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 바로 아
 it("정렬은 트리와 오른쪽 목록이 같은 상태 하나를 쓴다", () => {
   props.scenes = scenes().map(scene => scene.id === "C" ? { ...scene, name: "AA" } : scene); draw();
   expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "AA"]);
-  fire(tool("정렬"), "click");
-  const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  fire(tool("필터"), "click"); // 시안 v2 — 정렬 단추 → 필터 단추, 메뉴 맨 위가 Sort
+  const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].slice(0, 2);
   expect(radios.map(el => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["Tab order", "true"], ["Name", "false"]]);
   fire(radios[1], "click");
   expect(labels()).toEqual(["모든 캔버스", "A", "AA", "B"]); // 이름순엔 폴더·칸 없이
@@ -125,6 +126,23 @@ it("정렬은 트리와 오른쪽 목록이 같은 상태 하나를 쓴다", () 
   fire(host.querySelectorAll(".canvas-list-tool")[0], "click"); // 오른쪽 [레이아웃] 메뉴의 정렬 = 같은 상태
   fire([...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(el => el.textContent === "Tab order")!, "click");
   expect(labels()).toEqual(["모든 캔버스", "f", "B", "A", "AA"]);
+});
+
+it("필터 단추 = Sort·Workspace·Folder·With pages(오른쪽과 같은 값) · 걸리면 라임 점 · 트리도 필터대로 · Workspace 칸도 같은 값(시안 v2)", () => {
+  props.scenes = scenes().map(scene => scene.id === "C" ? { ...scene, workspace: { id: "w", name: "Team" } } : scene); draw();
+  expect(host.querySelector(".canvas-tree-ws b")!.textContent).toBe("All"); expect(tool("필터").querySelector(".canvas-tree-dot")).toBeNull();
+  fire(tool("필터"), "click");
+  expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual(["Sort", "Workspace", "Folder"]);
+  fire([...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(el => el.textContent === "f")!, "click");
+  expect(labels()).toEqual(["모든 캔버스", "f", "B"]); expect(tool("필터").querySelector(".canvas-tree-dot")).not.toBeNull();
+  expect([...host.querySelectorAll<HTMLElement>("[data-canvas-id]")].map(el => el.dataset.canvasId)).toEqual(["B"]); // 오른쪽 목록도 같은 값
+  key(document.querySelector('[role="menu"]')!, "Escape");
+  act(() => root.unmount()); root = createRoot(host); draw(); // 필터는 화면 상태 — 다시 열면 전체
+  fire(host.querySelector(".canvas-tree-ws")!, "click");
+  expect([...document.querySelectorAll('[role="menuitemradio"]')].map(el => el.textContent)).toEqual(["All workspaces", "Team", "Unassigned"]);
+  fire([...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(el => el.textContent === "Team")!, "click");
+  expect(document.querySelector('[role="menu"]')).toBeNull(); expect(host.querySelector(".canvas-tree-ws b")!.textContent).toBe("Team");
+  expect(labels()).toEqual(["모든 캔버스", "C"]);
 });
 
 it("찾기는 맞는 것과 그 위 층만 남겨 펼치고 맞는 글자를 칠하며, Esc 로 닫고 비운다", () => {
@@ -142,10 +160,10 @@ it("찾기는 맞는 것과 그 위 층만 남겨 펼치고 맞는 글자를 칠
 
 it("머리의 새 캔버스는 목록의 새 캔버스와 같이 만들고 모든 캔버스 보기에서 이름 칸을 연다", () => {
   props.onAdd = vi.fn(() => { props = { ...props, scenes: [...props.scenes, make("New")] }; return "New"; });
-  draw(); pick("A"); fire(tool("새 캔버스"), "click"); draw();
+  draw(); pick("A"); fire(tool("추가하기"), "click"); fire(document.querySelector('[role="menuitem"].desc')!, "click"); draw(); // ＋ → 새 캔버스(시안 v2)
   expect(props.onAdd).toHaveBeenCalledOnce(); expect(row("모든 캔버스").classList.contains("on")).toBe(true);
   expect(host.querySelector('[data-canvas-id="New"] .canvas-list-name-input')).not.toBeNull();
-  props.canAdd = vi.fn(() => false); draw(); expect(tool("새 캔버스").disabled).toBe(true);
+  props.canAdd = vi.fn(() => false); draw(); expect(tool("추가하기").disabled).toBe(true);
 });
 
 it("캔버스 ⋮ 은 카드 메뉴와 같은 항목·관문이고, 다른 창에 열린 캔버스는 Open 만", () => {
@@ -183,7 +201,7 @@ it("우클릭도 ⋮ 메뉴를 열고, 트리에서 고른 Rename 은 트리 줄
 
 it("트리 ⋮ 의 즐겨찾기는 트리에도 맨 위 '즐겨찾기' 칸(★)으로 보이고, 폴더 안 캔버스는 폴더에서 빠진다", () => {
   draw(); more("A"); fire(item("Add to favorites"), "click"); more("B"); fire(item("Add to favorites"), "click");
-  expect([...host.querySelectorAll(".canvas-tree-sec-label")].map(el => el.textContent)).toEqual(["즐겨찾기", "폴더 없음"]); // 폴더 f 는 비어 사라짐
+  expect([...host.querySelectorAll(".canvas-tree-sec-label .canvas-tree-sec-name")].map(el => el.textContent)).toEqual(["즐겨찾기", "폴더 없음"]); // 폴더 f 는 비어 사라짐
   expect(labels()).toEqual(["모든 캔버스", "A", "B", "C"]);
   expect(row("A").querySelector(".canvas-tree-fav")).not.toBeNull(); expect(row("C").querySelector(".canvas-tree-fav")).toBeNull();
   more("B"); fire(item("Remove from favorites"), "click"); expect(labels()).toEqual(["모든 캔버스", "A", "f", "B", "C"]);

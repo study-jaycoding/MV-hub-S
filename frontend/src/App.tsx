@@ -3052,7 +3052,8 @@ export default function App() {
               canEdit={id => ownsScene(canvasSceneTarget(id)) && scenes.some(scene => scene.id === id)}
               canAdd={ownsTabList} onOpen={selectSceneWithWorkspace} onAdd={addScene} onRename={renameScene}
               onDelete={removeSceneById} onAssignWorkspace={setSceneWorkspace} onDetach={detachCanvasScene}
-              onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")} /> : sceneCanvasAway ? (
+              onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
+              onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>
