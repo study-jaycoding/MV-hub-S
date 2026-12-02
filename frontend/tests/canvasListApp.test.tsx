@@ -204,7 +204,7 @@ it("빠른 목록 왕복은 이전 화면 명령의 viewKey를 폐기하고 탭 
 });
 it.each(["keep", "export"] as const)("%s는 요청한 판에서 한 번만 실행한다", async action => {
   const { setHubFeatures } = await import("../src/lib/hubFeatures"); setHubFeatures(["scene_keep_v1"]);
-  await mount(); list(); menu("B"); click(button(action === "keep" ? "보관" : "Export")); await settle();
+  await mount(); list(); menu("B"); click(button(action === "keep" ? "Keep" : "Export")); await settle();
   expect(ioRuns).toHaveBeenCalledExactlyOnceWith("B", action);
   list(); click(button("B")); await settle(); expect(ioRuns).toHaveBeenCalledTimes(1);
 });

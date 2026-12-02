@@ -310,23 +310,24 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     {!scenes.length ? <p className="canvas-list-message">{t("캔버스가 없습니다 — 새 캔버스를 만들면 탭 줄에도 생깁니다")}</p>
       : !shown.length && <p className="canvas-list-message">{t("찾는 캔버스가 없습니다")}</p>}
     </>}</div>
+    {/* 메뉴 글자는 한국어 화면에서도 영어(Jay 12-02 '영어로 변경') — 영어 화면 번역과 같은 낱말 */}
     {menu && menuScene && <Menu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-      <button role="menuitem" onClick={() => { setMenu(null); onOpen(menuScene.id); }}>{t("열기")}</button>
+      <button role="menuitem" onClick={() => { setMenu(null); onOpen(menuScene.id); }}>Open</button>
       {!detachedIds.has(menuScene.id) && canEdit(menuScene.id) && <>
         <button role="menuitem" onClick={() => {
           setMenu(null); if (!canEdit(menuScene.id)) return;
           void onDetach(menuScene.id, window.screenX + menu.x, window.screenY + menu.y).then(result => {
             if (!result.ok) setError(t("창을 열지 못했습니다"));
           }, () => setError(t("창을 열지 못했습니다")));
-        }}>{t("새 창으로 열기")}</button>
+        }}>Open in new window</button>
         <hr />
-        <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) setEditing({ id: menuScene.id, created: false }); }}>{t("이름 바꾸기")}</button>
+        <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) setEditing({ id: menuScene.id, created: false }); }}>Rename</button>
         <button role="menuitem" onClick={() => { setMenu(null); if (canEdit(menuScene.id)) setWorkspaceMenu({ sceneId: menuScene.id, sceneName: menuScene.name,
-          current: normalizeSceneWorkspace(menuScene.workspace), x: menu.x, y: menu.y }); }}>{t("워크스페이스 지정")}</button>
-        {allowKeep && <button role="menuitem" disabled={hasPageCards(menuScene)} title={hasPageCards(menuScene) ? t(PAGE_EXPORT_MESSAGE) : undefined} onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "keep"); }}>{t("보관")}</button>}
-        <button role="menuitem" disabled={hasPageCards(menuScene)} title={hasPageCards(menuScene) ? t(PAGE_EXPORT_MESSAGE) : undefined} onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "export"); }}>{t("Export")}</button>
+          current: normalizeSceneWorkspace(menuScene.workspace), x: menu.x, y: menu.y }); }}>Assign workspace</button>
+        {allowKeep && <button role="menuitem" disabled={hasPageCards(menuScene)} title={hasPageCards(menuScene) ? t(PAGE_EXPORT_MESSAGE) : undefined} onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "keep"); }}>Keep</button>}
+        <button role="menuitem" disabled={hasPageCards(menuScene)} title={hasPageCards(menuScene) ? t(PAGE_EXPORT_MESSAGE) : undefined} onClick={() => { setMenu(null); if (canEdit(menuScene.id)) onAction(menuScene.id, "export"); }}>Export</button>
         <hr />
-        <button role="menuitem" className="danger" disabled={!canAdd()} onClick={() => { setMenu(null); if (canEdit(menuScene.id) && canAdd()) setDeleteId(menuScene.id); }}>{t("삭제")}</button>
+        <button role="menuitem" className="danger" disabled={!canAdd()} onClick={() => { setMenu(null); if (canEdit(menuScene.id) && canAdd()) setDeleteId(menuScene.id); }}>Delete</button>
       </>}
     </Menu>}
     {workspaceMenu && scenes.some(scene => scene.id === workspaceMenu.sceneId) && !detachedIds.has(workspaceMenu.sceneId) && canEdit(workspaceMenu.sceneId) &&

@@ -71,26 +71,28 @@ it("빈 상태에도 새 캔버스를 만들 수 있고 이미지/리스트 보�
 
 it("떼어낸 캔버스는 열기만 있고 기존 앞으로 가져오기 관문으로 보낸다", () => {
   props.detachedIds = new Set(["B"]); props.onOpen = vi.fn(() => false); draw();
-  more("B"); expect([...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(["열기"]);
-  click(button("열기")); expect(props.onOpen).toHaveBeenCalledWith("B"); expect(host.querySelector(".canvas-list")).not.toBeNull();
+  more("B"); expect([...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(["Open"]);
+  click(button("Open")); expect(props.onOpen).toHaveBeenCalledWith("B"); expect(host.querySelector(".canvas-list")).not.toBeNull();
 });
 
 it("메뉴 키보드·방향키·Esc와 기존 보관/Export/새 창 관문", async () => {
   draw(); key(button("A"), "F10", { shiftKey: true });
   const menu = document.querySelector('[role="menu"]')!; expect(menu).not.toBeNull();
-  button("열기").focus(); key(menu, "ArrowDown"); expect(document.activeElement).toBe(button("새 창으로 열기"));
+  // 메뉴 글자는 한국어 화면에서도 영어(Jay 12-02 '영어로 변경')
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(el => el.textContent)).toEqual(["Open", "Open in new window", "Rename", "Assign workspace", "Keep", "Export", "Delete"]);
+  button("Open").focus(); key(menu, "ArrowDown"); expect(document.activeElement).toBe(button("Open in new window"));
   key(menu, "Escape"); expect(document.querySelector('[role="menu"]')).toBeNull();
-  more("A"); click(button("보관")); expect(props.onAction).toHaveBeenLastCalledWith("A", "keep");
+  more("A"); click(button("Keep")); expect(props.onAction).toHaveBeenLastCalledWith("A", "keep");
   more("C"); click(button("Export")); expect(props.onAction).toHaveBeenLastCalledWith("C", "export");
-  more("A"); await act(async () => { button("새 창으로 열기").click(); }); expect(props.onDetach).toHaveBeenCalledTimes(1);
-  props.allowKeep = false; draw(); more("A"); expect(button("보관")).toBeUndefined();
+  more("A"); await act(async () => { button("Open in new window").click(); }); expect(props.onDetach).toHaveBeenCalledTimes(1);
+  props.allowKeep = false; draw(); more("A"); expect(button("Keep")).toBeUndefined();
 });
 
 it("삭제는 HostConfirm 뒤 실행하고 확인 직전 소유권을 다시 검사한다", () => {
-  draw(); more("A"); click(button("삭제")); expect(props.onDelete).not.toHaveBeenCalled();
+  draw(); more("A"); click(button("Delete")); expect(props.onDelete).not.toHaveBeenCalled();
   const dialog = document.querySelector('[role="alertdialog"]')!; expect(dialog.textContent).toContain("카드·연결이 모두 사라집니다");
   vi.mocked(props.canEdit).mockReturnValue(false); click(button("삭제", dialog)); expect(props.onDelete).not.toHaveBeenCalled();
-  vi.mocked(props.canEdit).mockReturnValue(true); more("A"); click(button("삭제")); click(button("삭제", document.querySelector('[role="alertdialog"]')!));
+  vi.mocked(props.canEdit).mockReturnValue(true); more("A"); click(button("Delete")); click(button("삭제", document.querySelector('[role="alertdialog"]')!));
   expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("A");
 });
 
@@ -111,7 +113,7 @@ it.each([
 ] as const)("%s 보기의 이름 편집 created=%s는 이름 줄을 입력칸 하나로 대체한다", (view, created) => {
   localStorage.setItem(STORAGE_KEYS.canvasListView, view);
   if (created) addNew();
-  else { draw(); more("A"); click(button("이름 바꾸기")); }
+  else { draw(); more("A"); click(button("Rename")); }
   const id = created ? "New" : "A";
   const name = host.querySelector(`[data-canvas-id="${id}"] .canvas-list-name`)!;
   expect(name.children).toHaveLength(1);
@@ -131,7 +133,7 @@ it("만든 id에만 초점을 주고 Enter 뒤 blur는 저장을 중복하지 �
 });
 it("Esc는 기본 이름으로 열고 바깥 누름은 이름만 저장하며 목록에 남는다", () => {
   addNew(); input(renameInput(), "버림"); key(renameInput(), "Escape"); expect(props.onRename).not.toHaveBeenCalled(); expect(props.onOpen).toHaveBeenCalledWith("New");
-  vi.mocked(props.onOpen).mockClear(); more("A"); click(button("이름 바꾸기")); input(renameInput(), "바깥 저장");
+  vi.mocked(props.onOpen).mockClear(); more("A"); click(button("Rename")); input(renameInput(), "바깥 저장");
   act(() => renameInput().blur()); expect(props.onRename).toHaveBeenCalledExactlyOnceWith("A", "바깥 저장"); expect(props.onOpen).not.toHaveBeenCalled();
 });
 it("한글 조합 중 Enter는 확정하지 않으며 저장 실패 때 화면을 옮기지 않는다", () => {
