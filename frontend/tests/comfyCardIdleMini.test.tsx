@@ -1,6 +1,6 @@
 // Comfy 카드 '대기' → 워크플로 미니 그림 · 결과 그림 폭(Jay 11-27 '둘 다 넣기') — 실제 SceneBoard 로 본다.
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
@@ -213,7 +213,9 @@ it("Jay 12-02 — [Open in canvas] 로 들어간 카드는 U 로 나오면 판 �
   const camera = () => host.querySelector<HTMLElement>(".scene-canvas")!.style.transform;
   const pressU = () => act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true })); });
   requestComfyInside("m", "c");
-  await open(comfy());
+  fixture.data = genData();
+  // 개발 화면(5173)과 같은 StrictMode — 처음 띄울 때 effect 가 두 번 돌아도 '나오면 가운데' 기억이 남아야 한다(묶음 리뷰 12-02 높음)
+  await act(async () => { root.render(<StrictMode><SceneBoard scene={{ id: "m", name: "S", created_at: 0, edges: [], cards: [comfy()] } as Scene} onChange={noop} /></StrictMode>); });
   expect(host.querySelector(".comfy-inside")).not.toBeNull();
   await pressU();
   expect(host.querySelector(".comfy-inside")).toBeNull();
