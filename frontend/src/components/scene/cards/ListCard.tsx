@@ -3,15 +3,14 @@
 import { ownEntry } from "../../../lib/ownEntry";
 import type React from "react";
 import type { CSSProperties } from "react";
-import { memo, useEffect, useRef, useSyncExternalStore } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/assetVersions";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { shownVariantCount, variantIds } from "../../../lib/scenes";
 import type { Generation, PreviewTarget } from "../../../types";
 import { collectListInputs, collectRenderGenCardIds, effectiveTextOf } from "../../../lib/sceneEdges";
 import { refThumbSrc } from "../../../lib/sceneMedia";
-import { backgroundKeysBlocked } from "../../../lib/keyGate";
-import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
+import { useExpandedFloat } from "./useExpandedFloat";
 import { getRefServerStatusVersion, refServerStatus, subscribeRefServerStatus } from "../../../lib/sceneAssetRelink";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
@@ -62,37 +61,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   const { card, cardsById, resolvedEdges, genData, disabledIds, missingIds, cardWidth, workspaceId, getNodePreview } = props;
   const { rowSel, reorderFrom, toggleRowSel, startReorder, setCardMenu, addListAsReference, onOutPortDown, onResizeDown, expanded = false, onCollapse } = read ? LIST_READ_ONLY : props;
   const reorderable = expanded;
-  const floatRef = useRef<HTMLDivElement>(null);
-  const collapseRef = useRef(onCollapse);
-  collapseRef.current = onCollapse;
-  // 펼친 동안: 카드를 다른 카드 위로(data-pop-open — 텍스트 노드·입력 고르기와 같은 표식) + 노드 테두리를 숨겨 커진 것처럼(data-list-expanded).
-  //  바깥을 누르거나 Esc 면 접는다(텍스트 노드의 편집 끝과 같다). 위에 창(칸에서 연 크게 보기·결과 창)이 떠 있으면 그 누름·키는 그 창의 것이다.
-  useEffect(() => {
-    const float = floatRef.current;
-    const cardEl = float?.closest(".scene-card");
-    if (!expanded || !float || !cardEl) return;
-    cardEl.setAttribute("data-pop-open", "");
-    cardEl.setAttribute("data-list-expanded", "");
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Element;
-      // 칸의 ▤ 로 연 '생성 결과' 창은 keyGate 겹이 아니라(격자를 품은 창) 따로 본다 — 그 창을 만지는 동안 펼친 채로 둔다
-      if (backgroundKeysBlocked() || float.contains(t) || t.closest?.(".scene-varpop-backdrop")) return;
-      collapseRef.current?.();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || backgroundKeysBlocked() || isKeyHandled(e)) return;
-      markKeyHandled(e); // 같은 Esc 가 보드의 선택 풀기까지 하지 않게(텍스트 노드의 Esc 와 같다)
-      collapseRef.current?.();
-    };
-    document.addEventListener("mousedown", onDown, true);
-    window.addEventListener("keydown", onKey, true); // 보드의 window 키 처리보다 먼저
-    return () => {
-      document.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-      cardEl.removeAttribute("data-pop-open");
-      cardEl.removeAttribute("data-list-expanded");
-    };
-  }, [expanded]);
+  const floatRef = useExpandedFloat(expanded, onCollapse); // 펼침 표식·바깥 누름·Esc 접기(Render 노드와 같은 규칙)
   // 그릴 때 읽는 두 저장소(서버 판정 = 빨간 빗금·마크, 어셋 버전 = 썸네일 주소) — memo 뒤로 보드가 대신 그려 주지 않으니 직접 듣는다
   useSyncExternalStore(subscribeRefServerStatus, getRefServerStatusVersion, getRefServerStatusVersion);
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);

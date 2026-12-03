@@ -4530,7 +4530,15 @@ export function SceneBoard({
                           setSelected(new Set([card.id])); // 순서 끌기는 리스트만 선택됐을 때만 된다(텍스트 노드의 두 번 누름과 같다)
                           setListPop({ id: card.id });
                         }
-                      : undefined
+                      : card.kind === "render"
+                        ? (e) => {
+                            // 렌더도 리스트처럼 그 자리에서 크게 펼쳐 순서를 바꾼다(Jay 2026-12-03 시안 A) — 줄의 단추·체크·막대를 두 번 누른 것은 그것의 일
+                            if ((e.target as HTMLElement).closest(".scene-listrow-view, .scene-listrow-count, .scene-listrow-check, .scene-cardgen-bar, .scene-port, .scene-resize")) return;
+                            if (!collectRenderGenCardIds(card.id, cardsById, resolvedEdges).length) return;
+                            setSelected(new Set([card.id]));
+                            setListPop({ id: card.id });
+                          }
+                        : undefined
               }
             >
               {isRef ? (
@@ -4643,6 +4651,8 @@ export function SceneBoard({
                   orchestrateRender={orchestrateRender}
                   onOutPortDown={onOutPortDown}
                   onResizeDown={onResizeDown}
+                  expanded={listPop?.id === card.id}
+                  onCollapse={cardFns.closeListPop}
                 />
               ) : card.kind === "comfy" ? (
                 <ComfyCard
