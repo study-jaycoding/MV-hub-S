@@ -997,8 +997,8 @@
    자리·폭(노드 폭 1.6배, 가운데)으로 카드 안에 떠서 가려졌던 항목까지 보이고, 거기서 끌어 순서를 바꾼다. 높이는 내용만큼(노드보다 작지 않게,
    화면 높이 60% 를 넘으면 안에서 스크롤). 카드 안에 그려 캔버스 확대·이동을 따른다. 노드 테두리·바탕은 숨겨 노드가 커진 것처럼. 여닫기 = ListCard. */
 /* Render 노드도 같은 방식으로 펼친다(Jay 2026-12-03 시안 A — 여닫기 = RenderCard, 펼친 동안 Render 막대는 떠 있는 칸 안·밑에) */
-.scene-card:is(.scene-card-list, .scene-card-render)[data-list-expanded] { border-color: transparent; box-shadow: none; background: transparent; }
-.scene-card:is(.scene-card-list, .scene-card-render)[data-list-expanded] .scene-card-hd-float { left: -30%; }
+.scene-card.scene-card-list[data-list-expanded], .scene-card.scene-card-render[data-list-expanded] { border-color: transparent; box-shadow: none; background: transparent; }
+.scene-card.scene-card-list[data-list-expanded] .scene-card-hd-float, .scene-card.scene-card-render[data-list-expanded] .scene-card-hd-float { left: -30%; }
 .scene-listfloat {
   position: absolute; z-index: 20; left: -30%; top: calc(0px - var(--bw)); width: 160%; min-height: calc(100% + 20px);
   display: flex; flex-direction: column; border-radius: 12px; background: #0c0d11; cursor: default;
