@@ -9,6 +9,7 @@ export const isSceneCopy = (scene: Pick<Scene, "recoveredFrom" | "backupForkOf" 
   !!(scene.recoveredFrom || scene.backupForkOf || scene.localNotebookCopy);
 export const pageParentId = (scene: Scene): string | null => isSceneCopy(scene) ? null : scene.pageOf?.parentId || null;
 export const hasPageCards = (scene: Pick<Scene, "cards">) => scene.cards.some(card => card.kind === "page");
+export const hasTrashMark = (scene: Scene) => "trashedAt" in scene || "trashBatch" in scene || "trashRoot" in scene;
 const workspaceId = (scene: Scene) => typeof scene.workspace?.id === "string" ? scene.workspace.id.trim() : "";
 
 const cache = new WeakMap<readonly Scene[], ReturnType<typeof buildRelations>>();
@@ -17,7 +18,8 @@ function buildRelations(scenes: readonly Scene[]) {
   const paths = new Map<string, Scene[]>();
   const rawPaths = new Map<string, Scene[]>();
   const broken = new Set<string>();
-  const problems = new Map<string, "missing" | "cycle" | "workspace">();
+  const trashed = new Set<string>();
+  const problems = new Map<string, "missing" | "cycle" | "workspace" | "trash">();
   for (const scene of scenes) {
     const path: Scene[] = [], seen = new Set([scene.id]);
     let current = scene;
@@ -31,6 +33,7 @@ function buildRelations(scenes: readonly Scene[]) {
       current = parent;
     }
     rawPaths.set(scene.id, path);
+    if ([scene, ...path].some(hasTrashMark)) trashed.add(scene.id);
     if (!broken.has(scene.id)) {
       paths.set(scene.id, path);
       if (path.some(parent => workspaceId(parent) !== workspaceId(scene))) problems.set(scene.id, "workspace");
@@ -44,7 +47,7 @@ function buildRelations(scenes: readonly Scene[]) {
     const siblings = children.get(parentId) ?? [];
     siblings.push(scene); children.set(parentId, siblings);
   }
-  return { byId, paths, broken, problems, children };
+  return { byId, paths, rawPaths, broken, problems, children, trashed };
 }
 export function pageRelations(scenes: readonly Scene[]) {
   let result = cache.get(scenes);
@@ -58,7 +61,7 @@ export const isOrphan = (scenes: readonly Scene[], id: string) => pageRelations(
 export const depthOf = (scenes: readonly Scene[], id: string) => ancestors(scenes, id).length;
 export const childrenOf = (scenes: readonly Scene[], id: string): readonly Scene[] => pageRelations(scenes).children.get(id) ?? [];
 export const hasChildren = (scenes: readonly Scene[], id: string) => childrenOf(scenes, id).length > 0;
-// 새 페이지 기본 이름(Jay 12-03) — 같은 부모 안 'Page 숫자' 의 가장 큰 수 + 1. 지운 번호는 다시 쓰지 않는다 · 화면 언어와 상관없이 영어
+// 새 페이지 기본 이름(Jay 12-03) — 같은 부모 안 'Page 숫자' 의 가장 큰 수 + 1. 휴지통도 포함해 센다. 영영 지운 최대 번호는 다시 쓸 수 있다 · 화면 언어와 상관없이 영어
 export function nextPageName(scenes: readonly Scene[], parentId: string): string {
   let max = 0;
   for (const scene of scenes) {
@@ -77,7 +80,7 @@ export function descendantsOf(scenes: readonly Scene[], id: string): Scene[] {
 }
 export const topLevelScenes = (scenes: readonly Scene[]) => scenes.filter(scene => !effectiveParent(scenes, scene.id));
 export const relationProblem = (scenes: readonly Scene[], id: string) =>
-  pageRelations(scenes).problems.get(id) ?? null;
+  (pageRelations(scenes).trashed.has(id) ? "trash" : pageRelations(scenes).problems.get(id)) ?? null;
 export function entryOf(scenes: readonly Scene[], parentId: string, pageId: string): SceneCard | null {
   if (effectiveParent(scenes, pageId)?.id !== parentId) return null;
   return pageRelations(scenes).byId.get(parentId)?.cards.find(card => card.kind === "page" && card.pageId === pageId) ?? null;

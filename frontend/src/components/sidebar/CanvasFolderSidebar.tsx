@@ -8,6 +8,7 @@ import { ProjectSection } from "./ProjectSection";
 import { ResizableSidebar } from "../common/ResizableSidebar";
 
 export function CanvasFolderSidebar({
+  pageTrash,
   filters,
   onChange,
   projects,
@@ -20,6 +21,7 @@ export function CanvasFolderSidebar({
   onDropToUnassigned,
   onFolderAction,
 }: {
+  pageTrash?: { open: boolean; count: number; onToggle: () => void };
   filters: Filters;
   onChange: (patch: Partial<Filters>) => void;
   projects: Project[];
@@ -38,6 +40,7 @@ export function CanvasFolderSidebar({
     <ResizableSidebar>
       <div className="sidebar-main">
         <ProjectSection
+          pageTrash={pageTrash}
           projects={projects}
           unassignedCount={unassignedCount}
           archivedCount={archivedCount}

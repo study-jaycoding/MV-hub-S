@@ -225,3 +225,14 @@ it("닫은 캔버스를 다시 보게 되면 탭으로 — 목록 화면에 있�
   expect(tabIds()).toEqual(["a", "b"]);
   expect(closedStored()).toEqual([]);
 });
+
+it("orphan page tabs use the shared Move to Trash confirmation, including children", () => {
+  const page = { ...scene("page", "Page 1"), pageOf: { parentId: "missing" } };
+  const child = { ...scene("child", "Child"), pageOf: { parentId: "page" } };
+  const remove = mount([page, child]); pressX(0);
+  const trash = document.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Move to Trash"]')!;
+  expect(trash.textContent).toContain("'Page 1' and the 1 pages inside go to Trash. You can restore them from Trash.");
+  expect(remove).not.toHaveBeenCalled();
+  act(() => trash.querySelector<HTMLButtonElement>(".host-exit-actions button")!.click());
+  expect(remove).toHaveBeenCalledExactlyOnceWith("page");
+});

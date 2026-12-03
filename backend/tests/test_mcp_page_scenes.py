@@ -9,7 +9,7 @@ from app.routers import mcp_v2 as api
 from test_mcp_persistent import local, configure, prepare
 
 
-def put(client, scene_id, parent=None, *, workspace=None, copy=False, deleted=False, project="", owner=None):
+def put(client, scene_id, parent=None, *, workspace=None, copy=False, deleted=False, project="", owner=None, trash=None):
     data = {"id": scene_id, "name": scene_id, "cards": [], "edges": []}
     if parent:
         data["pageOf"] = {"parentId": parent}
@@ -17,6 +17,8 @@ def put(client, scene_id, parent=None, *, workspace=None, copy=False, deleted=Fa
         data["workspace"] = {"id": workspace}
     if copy:
         data["backupForkOf"] = {"id": "original"}
+    if trash is not None:
+        data.update(trash)
     text = json.dumps(data)
     with db.get_connection() as conn:
         conn.execute("INSERT OR REPLACE INTO scene_backup(owner_uid,project_id,scene_id,name,data,data_hash,deleted_at) VALUES(?,?,?,?,?,?,?)",
@@ -80,3 +82,30 @@ def test_imported_deep_page_can_submit_task(local):
     for i in range(10):
         put(client, str(i), str(i - 1) if i else None)
     assert store.add_canvas_task(client, plan["id"], "9", ["generation"])["status"] == "pending"
+
+
+@pytest.mark.parametrize("target", ["child", "parent"])
+@pytest.mark.parametrize("trash", [{"trashedAt": 1, "trashBatch": "batch", "trashRoot": "parent"}, {"trashBatch": None}])
+def test_trash_is_hidden_and_cannot_receive_mcp_tasks(local, target, trash):
+    configure(local)
+    plan = prepare(local)
+    client = store.client_for_secret(api.mcp.digest(local[1]["codex"]["secret"]))
+    put(client, "parent", trash=trash if target == "parent" else None)
+    put(client, "child", "parent", trash=trash if target == "child" else None)
+    put(client, "live")
+    rows = api._scenes(SimpleNamespace(owner=client["owner_uid"]), {"scope": "personal"})
+    assert "child" not in [row["id"] for row in rows]
+    assert "live" in [row["id"] for row in rows]
+    if target == "parent":
+        assert "parent" not in [row["id"] for row in rows]
+    with pytest.raises(LookupError, match="scene is gone"):
+        store.add_canvas_task(client, plan["id"], "child", ["generation"])
+    assert store.canvas_tasks(client["owner_uid"], client["account_email"], {"scope": "personal"}) == []
+
+
+def test_copy_does_not_inherit_parent_trash_but_keeps_its_own_mark():
+    parent = {"id": "parent", "trashBatch": "batch"}
+    copy = {"id": "copy", "pageOf": {"parentId": "parent"}, "backupForkOf": {"id": "original"}}
+    assert not store.scene_is_trashed({"parent": parent, "copy": copy}, "copy")
+    copy["trashedAt"] = 1
+    assert store.scene_is_trashed({"parent": parent, "copy": copy}, "copy")

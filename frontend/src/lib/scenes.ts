@@ -1,3 +1,4 @@
+import { hasTrashMark, trashMark } from "./sceneTrash";
 import { comfyNodeBindings } from "./comfyWorkflow";
 import { normalizeStrokeCard, type SceneStroke } from "./sceneStroke";
 import { normalizeMemoCard } from "./sceneMemo";
@@ -210,6 +211,9 @@ export interface SceneGroup {
 }
 
 export interface Scene {
+  trashedAt?: number;
+  trashBatch?: string;
+  trashRoot?: string;
   pageOf?: { parentId: string };
   id: string;
   name: string;
@@ -818,7 +822,8 @@ export function adoptCanvasSceneWrites(writes: SceneHandover[], context?: SceneW
       const invalidMetadata = context && changed.some(scene => {
         const before = all[bucket]?.find(item => item.id === scene.id);
         return before && (before.name !== scene.name || JSON.stringify(before.workspace) !== JSON.stringify(scene.workspace)
-          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder) || JSON.stringify(before.pageOf) !== JSON.stringify(scene.pageOf));
+          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder) || JSON.stringify(before.pageOf) !== JSON.stringify(scene.pageOf)
+          || before.trashedAt !== scene.trashedAt || before.trashBatch !== scene.trashBatch || before.trashRoot !== scene.trashRoot);
       });
       if (write.preserve || invalidMetadata || (context && !acceptsSceneHandover(context)) || (notebook && (current === null || current !== leaseGeneration))) {
         const originals = [...changed, ...created];
@@ -1227,12 +1232,18 @@ export function readStoredScene(raw: unknown): Scene {
   if (!r || typeof r !== "object" || Array.isArray(r) || !isSafeId(r.id)) {
     throw new Error("씬 데이터가 손상됐습니다.");
   }
+  if (hasTrashMark(r as unknown as Scene) && (!isFiniteNum(r.trashedAt) || r.trashedAt < 0
+    || typeof r.trashBatch !== "string" || !r.trashBatch.trim() || !isSafeId(r.trashRoot))) {
+    throw new Error("Invalid page Trash metadata.");
+  }
+  const trash = trashMark(r as unknown as Scene);
   const body = readSceneBody(r, "이름 없는 씬");
   const hint = readImportedWorkspace(r.refWorkspaceHint);
   const from = r.recoveredFrom as { id?: unknown; sum?: unknown } | null | undefined;
   const parent = r.pageOf as { parentId?: unknown } | null | undefined;
   const copy = isSceneCopy(r as unknown as Scene);
   return {
+    ...(trash ?? {}),
     ...(!copy && parent && isSafeId(parent.parentId) ? { pageOf: { parentId: parent.parentId as string } } : {}),
     id: r.id as string,
     name: body.name,

@@ -1152,7 +1152,8 @@ export function allowsSceneChanges(changes: SceneChanges, handover = false, repl
     if (handover && coordinator && target.account === getAccountNamespace()) return true; // 보낸 문맥·세대는 adoptCanvasSceneWrites가 양쪽 재생에서 검사한다.
     if (!owns(target)) return false;
     return !isSceneWindow() || (before.name === after.name && JSON.stringify(before.workspace) === JSON.stringify(after.workspace)
-      && JSON.stringify(before.tabFolder) === JSON.stringify(after.tabFolder) && JSON.stringify(before.pageOf) === JSON.stringify(after.pageOf));
+      && JSON.stringify(before.tabFolder) === JSON.stringify(after.tabFolder) && JSON.stringify(before.pageOf) === JSON.stringify(after.pageOf)
+      && before.trashedAt === after.trashedAt && before.trashBatch === after.trashBatch && before.trashRoot === after.trashRoot);
   });
 }
 export function acceptsSceneHandover(context: SceneWindowContext): boolean {

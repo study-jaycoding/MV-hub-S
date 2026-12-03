@@ -1,5 +1,8 @@
+import { pruneGroups } from "./sceneDerive";
+import { deleteTrashGroups, hasTrashMark, isSceneTrashed, liveScenes, matchesTrashSelection, movePagesToTrash, restoreTrashGroup, trashGroups, trashMoveMembers, incompleteTrashMessage, type TrashSelection } from "./sceneTrash";
+import { subscribeNotebookSyncResult } from "./sceneNotebook";
 import { setSceneWriterFlush } from "./sceneWriter";
-import { effectiveParent, hasChildren, pageParentId, topLevelScenes } from "./scenePages";
+import { effectiveParent, hasChildren, pageParentId, pageRelations, topLevelScenes } from "./scenePages";
 import { t } from "./i18n";
 import type { CanvasInputCommand, CanvasTarget } from "../features/canvas/api";
 import { createCanvasDocumentPort, importCanvasSnapshot, restoreCanvasCardLinks } from "../features/canvas/api";
@@ -13,11 +16,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { Scene, SceneRef, SceneSnapshot, SceneWriteResult } from "./scenes";
 import {
   createScene,
+  uid,
   confirmSceneWrite,
   getActiveSceneId,
   hasSceneConflicts,
   isSceneSaveFailing,
   listScenes,
+  listPersistedScenes,
   readSceneCamera,
   recoverSceneConflicts,
   setActiveSceneId as persistActiveScene,
@@ -63,8 +68,12 @@ import { STORAGE_KEYS } from "./storageKeys";
 import type { Generation } from "../types";
 
 function withComfyState(memory: Scene, latest: Scene): Scene {
-  return memory.comfyRuns === latest.comfyRuns && memory.comfyCardRuns === latest.comfyCardRuns
-    ? memory : { ...memory, comfyRuns: latest.comfyRuns, comfyCardRuns: latest.comfyCardRuns };
+  const sameTrash = memory.trashedAt === latest.trashedAt && memory.trashBatch === latest.trashBatch && memory.trashRoot === latest.trashRoot;
+  if (sameTrash && memory.comfyRuns === latest.comfyRuns && memory.comfyCardRuns === latest.comfyCardRuns) return memory;
+  const next = { ...memory, comfyRuns: latest.comfyRuns, comfyCardRuns: latest.comfyCardRuns };
+  delete next.trashedAt; delete next.trashBatch; delete next.trashRoot;
+  if (hasTrashMark(latest)) Object.assign(next, { trashedAt: latest.trashedAt, trashBatch: latest.trashBatch, trashRoot: latest.trashRoot });
+  return next;
 }
 
 const sameSceneList = (a: Scene[], b: Scene[]) => a.length === b.length && a.every((s, i) => s === b[i]);
@@ -137,7 +146,9 @@ const closeReturnTo = new Map<string, string>();
 //  다음 편집이 그 창의 작업을 덮는다(2026-10-30, docs/status/캔버스_떠있는창_2026-10-30.md).
 export function useSceneCoordination(flash?: (msg: string) => void, followStore = false, beforeSelect?: () => void) {
   const notebookEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("scene_writer_confirm_v1"));
-  const [scenes, setScenes] = useState<Scene[]>(() => listScenes(null));
+  const [allScenes, setScenes] = useState<Scene[]>(() => listScenes(null));
+  const scenes = useMemo(() => liveScenes(allScenes), [allScenes]);
+  const trashedScenes = useMemo(() => allScenes.filter(scene => isSceneTrashed(allScenes, scene.id)), [allScenes]);
   const [activeSceneId, setActiveSceneId] = useState<string | null>(() => getActiveSceneId(null));
   const beforeSelectRef = useRef(beforeSelect); beforeSelectRef.current = beforeSelect;
   const windows = useSceneWindows();
@@ -172,8 +183,18 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   //  금지 — 자동 병합은 삭제한 카드가 되살아나는 위험이 있어 배제).
   const activeSceneIdRef = useRef(activeSceneId);
   activeSceneIdRef.current = activeSceneId;
+  const recentTrashIds = useRef(new Set<string>());
+  const trashAccount = useRef(getAccountNamespace());
+  if (trashAccount.current !== getAccountNamespace()) { recentTrashIds.current.clear(); trashAccount.current = getAccountNamespace(); }
+  trashedScenes.forEach(scene => recentTrashIds.current.add(scene.id));
   const flashRef = useRef(flash);
   flashRef.current = flash;
+  useEffect(() => subscribeNotebookSyncResult((result, account) => {
+    if (account !== getAccountNamespace()) return;
+    const latest = listScenes(null);
+    const ids = result.unmatchedSceneIds?.filter(id => recentTrashIds.current.has(id) || isSceneTrashed(latest, id)) ?? [];
+    if (ids.length) flashRef.current?.(`Trash changes for ${ids.length} pages did not reach the hub. Other PCs may still show them.`);
+  }), []);
   // '대상 씬 없음'을 알린 씬 id — 같은 씬에 연달아 쓸 때 알림이 폭주하지 않게.
   const missingNotifiedRef = useRef<string | null>(null);
   // '받지 못한 편집' 알림을 마지막으로 띄운 시각 — 연달아 거절될 때 폭주하지 않게.
@@ -411,12 +432,21 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     const own = currentSceneWindow();
     if (own && id !== own.sceneId) return false;
     if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return false; }
-    if (followStoreRef.current || (id && !listScenes(null).some(scene => scene.id === id))) return false;
+    if (followStoreRef.current || (id && (!listScenes(null).some(scene => scene.id === id) || isSceneTrashed(listScenes(null), id)))) return false;
     flushBeforeSceneLeave();
     setActiveSceneId(id);
     persistActiveScene(null, id);
     return true;
   }, [flushBeforeSceneLeave]);
+  useEffect(() => {
+    if (!activeSceneId || currentSceneWindow() || followStore) return;
+    const stored = listPersistedScenes(null);
+    if (!isSceneTrashed(stored, activeSceneId)) return;
+    const live = liveScenes(stored), parent = effectiveParent(stored, activeSceneId);
+    const next = (parent && live.find(scene => scene.id === parent.id && ownsScene(canvasSceneTarget(scene.id))))
+      || topLevelScenes(live).find(scene => ownsScene(canvasSceneTarget(scene.id)));
+    selectScene(next?.id ?? null);
+  }, [allScenes, activeSceneId, followStore, selectScene]);
   const emptyForWindows = useRef(false);
   useEffect(() => {
     if (currentSceneWindow() || followStore) return;
@@ -468,46 +498,111 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   };
   const removeSceneById = async (id: string) => {
     if (!ownsTabList() || !ownsScene(canvasSceneTarget(id))) return;
-    const account = getAccountNamespace(), before = listScenes(null);
-    if (hasChildren(before, id)) { flashRef.current?.(t("하위 페이지를 먼저 삭제해 주세요")); return; }
-    const parent = effectiveParent(before, id);
-    if (parent && !ownsScene(canvasSceneTarget(parent.id))) { flashRef.current?.(t("부모 페이지가 다른 창에 열려 있어 삭제할 수 없습니다")); return; }
     flushBeforeSceneLeave();
-    const board = sceneActionRef.current;
+    const account = getAccountNamespace(), before = listScenes(null), target = before.find(scene => scene.id === id);
+    if (!target || isSceneTrashed(before, id)) return;
+    const isPage = !!pageParentId(target), parent = effectiveParent(before, id);
+    if (!isPage && hasChildren(liveScenes(before), id)) { flashRef.current?.(t("하위 페이지를 먼저 삭제해 주세요")); return; }
+    const members = isPage ? trashMoveMembers(before, id) : [target], ids = members.map(scene => scene.id);
+    if (members.some(scene => !ownsScene(canvasSceneTarget(scene.id))) || parent && !ownsScene(canvasSceneTarget(parent.id))) {
+      flashRef.current?.("A page in this group is open in another window."); return;
+    }
+    const batch = uid(), time = Date.now(), board = sceneActionRef.current;
+    const openParent = parent && board?.sceneId === parent.id;
+    let cardRemoved = false;
     const write = confirmSceneWrite(() => {
-      if (parent && board?.sceneId === parent.id) {
+      if (openParent) {
         const cardIds = listScenes(null).find(scene => scene.id === parent.id)?.cards.filter(card => card.kind === "page" && card.pageId === id).map(card => card.id) ?? [];
-        if (cardIds.length && !board.commitDocument({ type: "removeCards", cardIds })) return false;
-        board.flushPending();
+        if (cardIds.length) {
+          if (!board.commitDocument({ type: "removeCards", cardIds })) return false;
+          board.flushPending();
+          if (listScenes(null).find(scene => scene.id === parent.id)?.cards.some(card => cardIds.includes(card.id))) return false;
+          cardRemoved = true;
+        }
       }
       return updateScenesWith(null, current => {
-        if (hasChildren(current, id) || effectiveParent(current, id)?.id !== parent?.id) return null;
-        return current.filter(scene => scene.id !== id).map(scene => {
-          if (!parent || scene.id !== parent.id || board?.sceneId === parent.id) return scene;
-          const removed = new Set(scene.cards.filter(card => card.kind === "page" && card.pageId === id).map(card => card.id));
-          return { ...scene, cards: scene.cards.filter(card => !removed.has(card.id)), edges: scene.edges.filter(edge => !removed.has(edge.from) && !removed.has(edge.to)) };
-        });
+        if (isSceneTrashed(current, id) || effectiveParent(current, id)?.id !== parent?.id) return null;
+        const nowMembers = isPage ? trashMoveMembers(current, id) : current.filter(scene => scene.id === id);
+        if (nowMembers.length !== ids.length || nowMembers.some(scene => !ids.includes(scene.id) || !ownsScene(canvasSceneTarget(scene.id)))) return null;
+        if (!isPage && hasChildren(liveScenes(current), id)) return null;
+        let next = isPage ? movePagesToTrash(current, id, batch, time) : current.filter(scene => scene.id !== id);
+        if (!next) return null;
+        if (parent && !openParent) {
+          const storedParent = current.find(scene => scene.id === parent.id)!;
+          const cardIds = storedParent.cards.filter(card => card.kind === "page" && card.pageId === id).map(card => card.id);
+          if (cardIds.length) {
+            const removed = new Set(cardIds);
+            const cards = storedParent.cards.filter(card => !removed.has(card.id)).map(card =>
+              card.kind === "input" && card.channel && removed.has(card.channel) ? { ...card, channel: undefined } : card);
+            const edges = storedParent.edges.filter(edge => !removed.has(edge.from) && !removed.has(edge.to));
+            const groups = pruneGroups(storedParent.groups ?? [], removed, new Set(cards.map(card => card.id)));
+            next = next.map(scene => scene.id === parent.id ? { ...scene, cards, edges, groups } : scene);
+          }
+        }
+        return next;
       });
     });
-    // ★저장에 실패하면 씬이 그대로 남아 있다 — undo 히스토리를 지우거나 다른 탭으로 옮기지 않는다.
-    //  종전에는 실패해도 히스토리를 버리고 화면을 옮겨, 되살아난 씬의 undo 만 사라졌다(적대 리뷰 r1).
-    if (!write.value || !await write.confirmed || account !== getAccountNamespace() || listScenes(null).some(scene => scene.id === id)) {
-      refreshScenes();
+    ids.forEach(member => recentTrashIds.current.add(member));
+    const confirmed = write.value && await write.confirmed;
+    if (account !== getAccountNamespace()) return;
+    const latest = listScenes(null);
+    const saved = isPage ? ids.every(member => latest.find(scene => scene.id === member)?.trashBatch === batch) : !latest.some(scene => scene.id === id);
+    refreshScenes();
+    if (!confirmed || !saved) {
+      flashRef.current?.(cardRemoved ? "The page card was removed, but the page could not be moved to Trash. It is in Detached pages." : "The Trash change could not be saved. Please try again.");
       return;
     }
-    clearSceneHistory(id); // 삭제된 씬의 undo 히스토리(모듈 store)도 정리 — 메모리 누적 방지
     const back = closeReturnTo.get(id);
-    closeReturnTo.delete(id);
-    refreshScenes();
-    // 활성 씬을 지우면 남은 씬으로 이동 — null(계보 뷰)로 떨어뜨리면 '히스토리' 고정 탭이
-    // 없어진 지금은 아무 탭도 안 켜진 낯선 화면에 갇힌 느낌을 준다. 씬이 하나도 없을 때만 null.
-    if (activeSceneIdRef.current === id) {
-      const latest = listScenes(null);
-      const next = (parent && latest.find(scene => scene.id === parent.id && ownsScene(canvasSceneTarget(scene.id))))
-        || (back && latest.find(scene => scene.id === back && ownsScene(canvasSceneTarget(scene.id)))) // 연 때 보던 캔버스(Jay 12-02)
-        || topLevelScenes(latest).find(scene => ownsScene(canvasSceneTarget(scene.id)));
+    if (!isPage) { clearSceneHistory(id); closeReturnTo.delete(id); }
+    else flashRef.current?.(`Moved ${ids.length} pages to Trash`);
+    if (activeSceneIdRef.current && ids.includes(activeSceneIdRef.current)) {
+      const live = liveScenes(latest), editable = (scene: Scene) => ownsScene(canvasSceneTarget(scene.id));
+      const next = (parent && live.find(scene => scene.id === parent.id && editable(scene)))
+        || (back && live.find(scene => scene.id === back && editable(scene))) || topLevelScenes(live).find(editable);
       selectScene(next ? next.id : null);
     }
+  };
+  const restorePages = async (selection: TrashSelection) => {
+    if (!ownsTabList()) return;
+    flushBeforeSceneLeave();
+    const account = getAccountNamespace();
+    let error = "", promoted = 0;
+    const write = confirmSceneWrite(() => updateScenesWith(null, current => {
+      if (selection.ids.some(id => !ownsScene(canvasSceneTarget(id)))) { error = "A page in this group is open in another window."; return null; }
+      const result = restoreTrashGroup(current, selection);
+      if ("error" in result) { error = result.error; return null; }
+      promoted = result.promoted;
+      return result.scenes;
+    }));
+    selection.ids.forEach(id => recentTrashIds.current.add(id));
+    const confirmed = write.value && await write.confirmed;
+    if (account !== getAccountNamespace()) return;
+    refreshScenes();
+    const latest = listScenes(null);
+    if (!confirmed || !selection.ids.every(id => { const scene = latest.find(item => item.id === id); return scene && !hasTrashMark(scene); })) {
+      flashRef.current?.(error || "The Trash change could not be saved. Please try again."); return;
+    }
+    flashRef.current?.(promoted ? `Restored ${selection.ids.length} pages. Pages without a parent are now top-level canvases.` : `Restored ${selection.ids.length} pages`);
+  };
+  const deletePagesForever = async (selections: TrashSelection[], empty = false) => {
+    if (!ownsTabList()) return;
+    flushBeforeSceneLeave();
+    const account = getAccountNamespace(), before = listScenes(null);
+    if (!selections.every(selection => matchesTrashSelection(before, selection))) { flashRef.current?.("Trash has changed. Please try again."); return; }
+    const groups = trashGroups(before), complete = selections.filter(selection => !groups.find(group => group.batch === selection.batch)?.incomplete.length);
+    if (!empty && complete.length !== selections.length) { flashRef.current?.(incompleteTrashMessage(groups.find(group => group.batch === selections[0]?.batch)?.incomplete.length ?? 0)); return; }
+    const ids = complete.flatMap(selection => selection.ids), skipped = selections.length - complete.length;
+    const write = confirmSceneWrite(() => updateScenesWith(null, current => {
+      if (!selections.every(selection => matchesTrashSelection(current, selection)) || ids.some(id => !ownsScene(canvasSceneTarget(id)))) return null;
+      return deleteTrashGroups(current, complete);
+    }));
+    ids.forEach(id => recentTrashIds.current.add(id));
+    const confirmed = write.value && await write.confirmed;
+    if (account !== getAccountNamespace()) return;
+    refreshScenes();
+    if (!confirmed || listScenes(null).some(scene => ids.includes(scene.id))) { flashRef.current?.("Trash has changed or could not be saved. Please try again."); return; }
+    ids.forEach(id => { clearSceneHistory(id); closeReturnTo.delete(id); });
+    flashRef.current?.(`Deleted ${ids.length} pages forever${skipped ? `. ${skipped} incomplete groups were kept in Trash.` : ""}`);
   };
   // DB 백업에만 있는 씬을 이 브라우저로 가져온다(로컬은 덮지 않는다 — 같은 id 는 로컬 유지).
   const importBackupScenes = async () => {
@@ -662,7 +757,10 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
     if (!ownsScene(canvasSceneTarget(sceneId))) return;
     const all = listScenes(null);
     const inTree = (current: Scene[]) => { const scene = current.find(item => item.id === sceneId); return !!scene && (!!pageParentId(scene) || hasChildren(current, sceneId)); };
-    if (inTree(all)) { flashRef.current?.(t("페이지가 연결된 캔버스는 공간을 바꿀 수 없습니다")); return; }
+    if (inTree(all)) {
+      const trashInside = all.some(scene => isSceneTrashed(all, scene.id) && pageRelations(all).rawPaths.get(scene.id)?.some(parent => parent.id === sceneId));
+      flashRef.current?.(trashInside ? "There are pages from this canvas in Trash." : t("페이지가 연결된 캔버스는 공간을 바꿀 수 없습니다")); return;
+    }
     const wanted = workspace?.id ?? "";
     const previous = listScenes(null).find((s) => s.id === sceneId);
     if (!updateScenesWith(null, current => inTree(current) ? null : current.map(scene => scene.id === sceneId ? { ...scene, workspace: workspace ?? undefined } : scene))) return;
@@ -677,6 +775,10 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
   // setScenes/refreshScenes 는 내부 전용(반환 안 함) — 외부는 CRUD·두 patch 관문으로만 씬을 바꾼다.
   return {
     scenes,
+    allScenes,
+    trashedScenes,
+    restorePages,
+    deletePagesForever,
     activeSceneId,
     activeScene,
     detachedIds,

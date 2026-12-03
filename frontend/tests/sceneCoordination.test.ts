@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergePatchedSceneList } from "../src/lib/useSceneCoordination";
+import { mergeExternalSceneList, mergePatchedSceneList } from "../src/lib/useSceneCoordination";
 import type { Scene } from "../src/lib/scenes";
 
 const scene = (id: string, name: string): Scene => ({
@@ -40,4 +40,13 @@ describe("mergePatchedSceneList", () => {
     expect(merged.map((item) => item.id)).toEqual(["active", "background"]);
     expect(merged[0]).toBe(editing);
   });
+});
+
+it("active in-memory edits keep the latest Trash marks on external and background merges", () => {
+  const memory = scene("page", "unsaved"), saved = { ...scene("page", "saved"), trashedAt: 123, trashBatch: "batch", trashRoot: "page" };
+  for (const merged of [mergeExternalSceneList([memory], [saved], "page", false, () => {}), mergePatchedSceneList([memory], [saved], "page", "other")]) {
+    expect(merged[0]).toMatchObject({ name: "unsaved", trashBatch: "batch" });
+    const restored = mergeExternalSceneList(merged, [scene("page", "saved")], "page", false, () => {});
+    expect("trashBatch" in restored[0]).toBe(false); expect(restored[0].name).toBe("unsaved");
+  }
 });

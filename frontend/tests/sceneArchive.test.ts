@@ -548,3 +548,21 @@ it("rename r7 archive export/import preserves all label values", async () => {
   const parsed = parseSceneArchive(await exportSceneArchiveText()).buckets[BUCKET][0];
   expect(parsed.cards[0].comfyCfg).toEqual(f.card.comfyCfg); expect(parsed.edges).toEqual(f.edges);
 });
+
+
+it.each(["backupForkOf", "localNotebookCopy", "recoveredFrom"])("Trash archive roundtrip preserves fields and isolates %s copies", async mark => {
+  await initSceneStore(() => null, null, () => true);
+  const original: Scene = { ...mk("original"), pageOf: { parentId: "parent" }, trashedAt: 123, trashBatch: "batch", trashRoot: "original" };
+  const copy: Scene = { ...original, id: "copy", [mark]: mark === "localNotebookCopy" ? "stale_handover" : { id: "original", sum: "sum" } };
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets: { [BUCKET]: [original, copy] }, conflicts: [] });
+  const parsed = parseSceneArchive(await exportSceneArchiveText());
+  expect(parsed.buckets[BUCKET][0]).toMatchObject({ trashedAt: 123, trashBatch: "batch", trashRoot: "original" });
+  expect(parsed.buckets[BUCKET][1]).toMatchObject({ trashedAt: 123, trashBatch: "copy:copy", trashRoot: "copy" });
+  expect(parsed.buckets[BUCKET][1].pageOf).toBeUndefined();
+});
+it("rejects the whole archive when a scene has partial Trash metadata", async () => {
+  await initSceneStore(() => null, null, () => true);
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets: { [BUCKET]: [{ ...mk("bad"), trashBatch: "batch" }, mk("good")] }, conflicts: [] });
+  const text = await exportSceneArchiveText();
+  expect(() => parseSceneArchive(text)).toThrow();
+});

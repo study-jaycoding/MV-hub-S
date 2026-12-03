@@ -308,6 +308,18 @@ def page_parent_id(scene):
     return parent if isinstance(parent, str) and parent and parent not in unsafe else None
 
 
+def scene_is_trashed(scenes, scene_id):
+    seen = set()
+    current = scenes.get(scene_id)
+    while isinstance(current, dict) and scene_id not in seen:
+        if any(key in current for key in ("trashedAt", "trashBatch", "trashRoot")):
+            return True
+        seen.add(scene_id)
+        scene_id = page_parent_id(current)
+        current = scenes.get(scene_id)
+    return False
+
+
 def page_relation(scenes, scene_id):
     """Return effective parent and problem; callers supply one owner/project bucket."""
     scene = scenes.get(scene_id)
@@ -357,6 +369,8 @@ def add_canvas_task(client, plan_id, scene_id, generation_ids, workspace=None):
                 raise LookupError("scene is gone or not in this workspace")
             bucket = page_scene_bucket(conn.execute("SELECT scene_id,data FROM scene_backup WHERE owner_uid=? AND project_id='' AND deleted_at IS NULL",
                                                     (client["owner_uid"],)).fetchall())
+            if scene_is_trashed(bucket, scene_id):
+                raise LookupError("scene is gone or not in this workspace")
             if page_relation(bucket, scene_id)[1]:
                 raise LookupError("page relation is invalid")
             conn.execute(

@@ -1,3 +1,4 @@
+import { isSceneTrashed } from "../../lib/sceneTrash";
 import { canvasTarget, type CanvasDocumentPort } from "../../features/canvas/api";
 import { captureSubmissionScope } from "../../app/operationContext";
 import { prepareCreateSubmission } from "../../features/generation/api";
@@ -339,7 +340,7 @@ export function McpConnection(props: McpConnectionProps) {
     execution.current = observation;
     let pageBlocked = false;
     const pageIsCurrent = () => {
-      if (!relationProblem(listScenes(null), initial.plan.scene_id)) return true;
+      if (listScenes(null).some(scene => scene.id === initial.plan.scene_id) && !isSceneTrashed(listScenes(null), initial.plan.scene_id) && !relationProblem(listScenes(null), initial.plan.scene_id)) return true;
       if (!pageBlocked) {
         pageBlocked = true;
         observation.error = [observation.error, t(PAGE_RELATION_MESSAGE)].filter(Boolean).join("\n");

@@ -1,3 +1,4 @@
+import { trashMoveMembers } from "../../lib/sceneTrash";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
@@ -15,7 +16,7 @@ function PageStats({ scenes, page, withPages = false }: { scenes: Scene[]; page:
   return <span className="scene-page-stats">
     <span title="Nodes"><NodeCountIcon /><b>{page.cards.length}</b></span>
     <span title="Generations"><GenCountIcon /><b>{gens}</b></span>
-    {withPages && <span title="Pages"><CanvasToolIcon kind="page" /><b>{childrenOf(scenes, page.id).length}</b></span>}
+    {withPages && <span title="Pages inside" className="scene-page-inside"><CanvasToolIcon kind="page" /><b>{childrenOf(scenes, page.id).length}</b> inside</span>}
   </span>;
 }
 
@@ -36,6 +37,15 @@ export function PageDeleteBlocked({ scenes, scene, onClose, onOpen }: { scenes: 
       </div>
     </div>
   </>, document.body);
+}
+
+export function PageTrashConfirm({ scenes, scene, onConfirm, onCancel }: { scenes: Scene[]; scene: Scene; onConfirm: () => void; onCancel: () => void }) {
+  const [members] = useState(() => trashMoveMembers(scenes, scene.id));
+  const inside = Math.max(0, members.length - 1);
+  return <HostConfirm label="Move to Trash" title="Move to Trash" confirmLabel="Move to Trash" cancelLabel="Cancel" danger={false} accent onConfirm={onConfirm} onCancel={onCancel}>
+    {inside ? `'${scene.name}' and the ${inside} pages inside go to Trash. You can restore them from Trash.` : `'${scene.name}' goes to Trash. You can restore it from Trash.`}
+    {inside > 0 && <span className="page-trash-confirm-list">{members.map(member => <span key={member.id} style={{ paddingLeft: Math.max(0, ancestors(scenes, member.id).length - ancestors(scenes, scene.id).length) * 16 }}>{member.name}</span>)}</span>}
+  </HostConfirm>;
 }
 
 export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRename, onDelete, onCreate }: {
@@ -93,9 +103,8 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
         {detachedPages(scenes, detached).map(page => <div className="scene-page-detached-row" key={page.id}>
           <span className="scene-page-detached-preview" aria-hidden="true">{buildSceneKeepPreview(page.cards).map(([kind, x, y, w, h], i) => <span key={i} className={`scene-minimap-card k-${kind}`} style={{ position: "absolute", left: `${x / 10}%`, top: `${y / 10}%`, width: `${w / 10}%`, height: `${h / 10}%` }} />)}</span>
           <button role="menuitem" onClick={() => { close(); onOpen(page.id); }}>{page.name}<small><PageStats scenes={scenes} page={page} withPages /></small></button>
-          {canEdit && <><button disabled={detached !== scene.id} title={detached !== scene.id ? "You can place it again from its parent canvas" : undefined} onClick={() => { close(); onPlace(page.id); }}>Place again</button>
-            <button disabled={hasChildren(scenes, page.id)} title={hasChildren(scenes, page.id) ? "Delete the pages inside first" : undefined} onClick={() => setDeleting(page)}>Delete</button>
-            {hasChildren(scenes, page.id) && <span className="scene-page-detached-why">{`Delete the pages inside (${childrenOf(scenes, page.id).map(child => child.name).join(", ")}) first`}</span>}</>}
+          {canEdit && <><button className="scene-page-detached-action" aria-label="Place again" disabled={detached !== scene.id} title={detached !== scene.id ? "You can place it again from its parent canvas" : "Place again"} onClick={() => { close(); onPlace(page.id); }}><StepIcon plus size={15} stroke={2} /></button>
+            <button className="scene-page-detached-action" aria-label={`Move to Trash: ${page.name}`} title="Move to Trash" onClick={() => setDeleting(page)}><TrashIcon /></button></>}
         </div>)}
       </> : <>
         {menuPlaced.map(page => <button role="menuitem" className={page.id === scene.id ? "on" : ""} key={page.id} onClick={() => { close(); onOpen(page.id); }}>
@@ -108,8 +117,8 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
         {parent && open === "path" && <button role="menuitem" onClick={() => setDetached(scene.id)}><LinkOffIcon /><span className="scene-page-menu-name">Detached in this page</span><span className="scene-page-pill">{ownLoose.length}</span></button>}
         {canEdit && parent && open === "path" && <><hr /><button role="menuitem" onClick={() => setRenaming(true)}><PenIcon /><span className="scene-page-menu-name">Rename this page</span></button>
           {renaming && <form onSubmit={event => { event.preventDefault(); if (name.trim()) { onRename?.(scene.id, name.trim()); close(); } }}><input autoFocus aria-label="Page name" value={name} onChange={event => setName(event.target.value)} /><button>Save</button></form>}
-          <button role="menuitem" className="scene-page-delete" disabled={hasChildren(scenes, scene.id)} title={hasChildren(scenes, scene.id) ? "Delete the pages inside first" : undefined} onClick={() => setDeleting(scene)}>
-            <TrashIcon /><span className="scene-page-menu-name">Delete this page{hasChildren(scenes, scene.id) && <small>Delete the pages inside first</small>}</span></button></>}
+          <button role="menuitem" className="scene-page-delete" onClick={() => setDeleting(scene)}>
+            <TrashIcon /><span className="scene-page-menu-name">Delete this page</span></button></>}
       </>}
     </div>;
   return <div ref={ref} className="scene-page-path" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => {
@@ -134,6 +143,6 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
       {parent ? countButton("inner", innerPlaced.length, ownLoose.length) : countButton("path", placed.length, loose.length)}
       {open === (parent ? "inner" : "path") && menu}
     </div>}
-    {deleting && <HostConfirm label="Delete page" title={deleting.name} confirmLabel="Delete" onCancel={() => setDeleting(null)} onConfirm={() => { onDelete?.(deleting.id); setDeleting(null); close(); }}>Delete this page and its content?</HostConfirm>}
+    {deleting && <PageTrashConfirm scenes={scenes} scene={deleting} onCancel={() => setDeleting(null)} onConfirm={() => { onDelete?.(deleting.id); setDeleting(null); close(); }} />}
   </div>;
 }

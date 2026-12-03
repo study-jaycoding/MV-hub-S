@@ -79,14 +79,14 @@ it("줄을 누르면 고르고(오른쪽에 페이지·떨어진 페이지를 �
   fire(row("A").querySelector(".canvas-tree-gap")!, "dblclick"); expect(props.onOpen).toHaveBeenLastCalledWith("A");
 });
 
-it("떨어진 페이지 삭제는 안에 페이지가 있으면 막고 까닭을 보이며, 없으면 확인 뒤 지운다", () => {
+it("떨어진 페이지는 하위가 있어도 휴지통으로 옮길 수 있고 확인을 받는다", () => {
   draw(); pick("A");
   const blocked = host.querySelector('[data-page-id="P2"] .canvas-tree-page-acts')!;
-  expect(blocked.querySelector("button")!.disabled).toBe(true); expect(blocked.textContent).toContain("안에 있는 페이지(P3)를 먼저 지워 주세요");
+  expect(blocked.querySelector("button")!.disabled).toBe(false); expect(blocked.querySelector(".canvas-tree-why")).toBeNull();
   expect(host.querySelector('[data-page-id="P1"] .canvas-tree-page-acts')).toBeNull(); // 판에 카드가 있는 페이지는 경로 ▾ 에서
   fire(host.querySelector('[data-page-id="P4"] .canvas-tree-page-acts button')!, "click"); expect(props.onDelete).not.toHaveBeenCalled();
-  const dialog = document.querySelector('[role="alertdialog"]')!; expect(dialog.textContent).toContain("페이지 내용을 삭제할까요?");
-  fire([...dialog.querySelectorAll("button")].find(el => el.textContent === "삭제")!, "click"); expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("P4");
+  const dialog = document.querySelector('[role="alertdialog"]')!; expect(dialog.textContent).toContain("goes to Trash. You can restore it from Trash.");
+  fire([...dialog.querySelectorAll("button")].find(el => el.textContent === "Move to Trash")!, "click"); expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("P4");
 });
 
 it("경로를 누르면 위 층을 고르고, 고른 것이 사라지면 모든 캔버스로 돌아간다", () => {
@@ -229,14 +229,14 @@ it("캔버스 ⋮ 은 카드 메뉴와 같은 항목·관문이고, 다른 창�
   more("C"); expect(items().map(el => el.textContent)).toEqual(["Open"]);
 });
 
-it("페이지 ⋮ 은 Open·Rename·Delete 만 — 안에 페이지가 있으면 Delete 를 흐리고 까닭을 보인다", () => {
+it("페이지 ⋮ 은 Open·Rename·Delete 만 — 하위가 있어도 휴지통 확인창을 연다", () => {
   draw(); unfold("A");
   more("P2"); expect(items().map(el => el.querySelector("span")?.textContent)).toEqual(["Open", "Rename", "Delete"]);
-  expect(item("Delete").disabled).toBe(true); expect(item("Delete").querySelector("kbd")?.textContent).toBe("안에 페이지 1");
+  expect(item("Delete").disabled).toBe(false); expect(item("Delete").querySelector("kbd")).toBeNull();
   fire(item("Open"), "click"); expect(props.onOpen).toHaveBeenLastCalledWith("P2");
   more("P4"); expect(item("Delete").disabled).toBe(false); fire(item("Delete"), "click"); expect(props.onDelete).not.toHaveBeenCalled();
-  const dialog = document.querySelector('[role="alertdialog"]')!; expect(dialog.textContent).toContain("페이지 내용을 삭제할까요?");
-  fire([...dialog.querySelectorAll("button")].find(el => el.textContent === "삭제")!, "click"); expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("P4");
+  const dialog = document.querySelector('[role="alertdialog"]')!; expect(dialog.textContent).toContain("goes to Trash. You can restore it from Trash.");
+  fire([...dialog.querySelectorAll("button")].find(el => el.textContent === "Move to Trash")!, "click"); expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("P4");
 });
 
 it("우클릭도 ⋮ 메뉴를 열고, 트리에서 고른 Rename 은 트리 줄 안 이름 칸에서 바꾼다", () => {

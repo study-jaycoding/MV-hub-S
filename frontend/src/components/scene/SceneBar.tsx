@@ -1,3 +1,4 @@
+import { pageParentId } from "../../lib/scenePages";
 // 씬 선택/추가 바 — 구성 탭 상단. 씬을 전환/추가/이름변경/삭제하고, **끌어서 순서를 바꾸고**,
 // **우클릭으로 그 캔버스의 워크스페이스를 지정**한다(Jay 2026-09-11).
 // 계보(히스토리) 뷰는 고정 탭이 아니라 정보팝업 '⧉ 히스토리'·미리보기 '구성에서 보기'로만 진입
@@ -11,7 +12,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type DragEvent,
 import { dataTransferHasFiles, filesFromDataTransfer, referenceMediaTypeFromFile } from "../../lib/media";
 import type { Scene } from "../../lib/scenes";
 import { hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, rootOf, topLevelScenes } from "../../lib/scenePages";
-import { PageDeleteBlocked } from "./ScenePagePath";
+import { PageDeleteBlocked, PageTrashConfirm } from "./ScenePagePath";
 import {
   dropIndexAt,
   normalizeSceneWorkspace,
@@ -1090,7 +1091,7 @@ export function SceneBar({
           onClose={() => setMenu(null)}
         />
       ) : null}
-      {deleting && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onSelect} /> : deleting && !detachedIds?.has(deleting.id) && !fixedScene ? (
+      {deleting && !pageParentId(deleting) && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onSelect} /> : deleting && pageParentId(deleting) && !detachedIds?.has(deleting.id) && !fixedScene ? <PageTrashConfirm scenes={scenes} scene={deleting} onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); onDelete(deleting.id); }} /> : deleting && !detachedIds?.has(deleting.id) && !fixedScene ? (
         <SceneDeleteConfirm
           key={deleting.id} // 다른 탭의 × 로 바뀌면 새로 띄운다(초점도 다시 삭제 단추로)
           name={deleting.name}

@@ -520,3 +520,14 @@ vi.mock("../src/features/generation/api", async (original) => {
   prepareCreateSubmission: (...args: Parameters<typeof actual.prepareCreateSubmission>) => io.realSubmission ? actual.prepareCreateSubmission(...args) : preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]),
   prepareRegenerateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareRegenerateSubmission>) => preparedFixture(api.prepareRegenerate(args[0], args[1], args[2], args[3]), args[2], args[3], args[4]),
 }; });
+
+it("MCP plan execution refuses a trashed ancestor before any submission", async () => {
+  scene = { ...scene, pageOf: { parentId: "parent" } };
+  let parent: Scene = { ...scene, id: "parent", pageOf: undefined };
+  io.scenes.mockImplementation(() => [clone(scene), clone(parent)]);
+  await pair(); const plan = await prepare();
+  parent = { ...parent, trashedAt: 123, trashBatch: "batch", trashRoot: "parent" };
+  await command("execute_generation_plan", plan);
+  await until(() => !!host.querySelector("[role=alert]")?.textContent?.includes(PAGE_RELATION_MESSAGE));
+  expect(api.prepareCreate).not.toHaveBeenCalled(); expect(events).not.toContain("submit");
+});

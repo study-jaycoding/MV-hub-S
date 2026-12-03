@@ -1,3 +1,5 @@
+import { trashGroups, freezeTrashGroup, hasTrashMark, isSceneTrashed } from "../src/lib/sceneTrash";
+import { loadSceneHistory, saveSceneHistory } from "../src/lib/sceneUndoStore";
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -108,7 +110,8 @@ it("지금 페이지 삭제가 확정된 뒤 부모로 이동하고 부모의 �
   await coordinate();
   await act(async () => coordination.removeSceneById("page"));
   expect(coordination.activeSceneId).toBe("root");
-  expect(listPersistedScenes(null).some(scene => scene.id === "page")).toBe(false);
+  expect(listPersistedScenes(null).find(scene => scene.id === "page")?.trashBatch).toBeTruthy();
+  expect(coordination.scenes.some(scene => scene.id === "page")).toBe(false);
   expect(listPersistedScenes(null).find(scene => scene.id === "root")!.cards).toEqual([]);
 });
 it("Jay 12-02 — [Open in canvas] 로 연 탭을 닫으면 맨 앞이 아니라 열 때 보던 캔버스로, 그 캔버스가 없어졌거나 돌아가기를 안 켠 가져오기는 맨 앞", async () => {
@@ -138,8 +141,9 @@ it("고리의 두 캔버스는 하위가 있다고 서로 삭제를 막지 않�
   setActiveSceneId(null, "root");
   await act(async () => root.render(<Coordination />));
   await act(async () => coordination.removeSceneById("root"));
-  expect(listPersistedScenes(null).map(scene => scene.id)).toEqual(["page"]);
-  await act(async () => coordination.removeSceneById("page"));
+  expect(listPersistedScenes(null).every(hasTrashMark)).toBe(true);
+  expect(coordination.scenes).toEqual([]);
+  await act(async () => coordination.deletePagesForever(trashGroups(listScenes(null)).map(freezeTrashGroup)));
   expect(listPersistedScenes(null)).toEqual([]);
 });
 it.each(["missing", "cycle"])("%s 조상이 있어도 고리 밖 자식이 있는 씬은 삭제할 수 없다", async problem => {
@@ -331,4 +335,161 @@ it("목록 페이지 판은 떨어진 페이지를 따로 세고 '떨어진 페�
     .toEqual([[child.name, false], ["Loose", true]]);
   // 메뉴 글자는 한국어 화면에서도 영어 — 'Pages in {이름}' · 'Nodes' · 'Detached'
   expect([...document.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual([`Pages in ${base.name}Nodes`, "Detached"]);
+});
+
+
+it("Trash moves a live subtree, prunes the parent groups and keeps undo until permanent deletion", async () => {
+  const grandchild = { ...child, id: "grandchild", pageOf: { parentId: "page" } };
+  await writeScenesStore({ "local::_none": [{ ...base, groups: [{ id: "group", name: "group", cardIds: ["entry"] }], edges: [{ id: "edge", from: "entry", to: "other" }] }, child, grandchild] });
+  setActiveSceneId(null, "grandchild"); await act(async () => root.render(<Coordination />));
+  const history = { undo: [], redo: [], lastCommit: { cards: [], edges: [], groups: [] } };
+  saveSceneHistory("grandchild", history);
+  await act(async () => coordination.removeSceneById("page"));
+  expect(coordination.activeSceneId).toBe("root");
+  expect(coordination.trashedScenes.map(s => s.id)).toEqual(["page", "grandchild"]);
+  expect(listPersistedScenes(null)[0]).toMatchObject({ cards: [], edges: [], groups: [] });
+  expect(loadSceneHistory("grandchild")).toBeDefined();
+  await act(async () => coordination.deletePagesForever(trashGroups(listScenes(null)).map(freezeTrashGroup), true));
+  expect(listPersistedScenes(null).map(s => s.id)).toEqual(["root"]);
+  expect(loadSceneHistory("grandchild")).toBeUndefined();
+});
+it("a detached descendant owned by another window blocks the whole move", async () => {
+  await coordinate();
+  updateScene(null, "other", { pageOf: { parentId: "page" } }); await settleSceneStoreForTest();
+  ownership.denied.add("other");
+  await act(async () => coordination.removeSceneById("page"));
+  expect(listPersistedScenes(null).some(hasTrashMark)).toBe(false);
+  expect(listPersistedScenes(null)[0].cards).toHaveLength(1);
+});
+it.each([false, true])("open parent removes its entry before marking; failed marking keeps a detached page (%s)", fail => {
+  return (async () => {
+    await coordinate("root");
+    const commit = vi.fn(() => {
+      updateScene(null, "root", { cards: [] });
+      if (fail) ownership.denied.add("page");
+      return true;
+    });
+    coordination.sceneActionRef.current = { sceneId: "root", commitDocument: commit, flushPending: () => {}, flushCamera: () => {} } as any;
+    await act(async () => coordination.removeSceneById("page"));
+    expect(commit).toHaveBeenCalledWith({ type: "removeCards", cardIds: ["entry"] });
+    expect(listScenes(null)[0].cards).toEqual([]);
+    expect(hasTrashMark(listScenes(null).find(s => s.id === "page")!)).toBe(!fail);
+    if (fail) expect(notice).toHaveBeenCalledWith(expect.stringContaining("Detached pages"));
+    coordination.sceneActionRef.current = null;
+  })();
+});
+it.each([false, true])("restores a detached or undo-placed page without changing the parent's card (%s)", placed => {
+  return (async () => {
+    await coordinate(); await act(async () => coordination.removeSceneById("page"));
+    const selected = freezeTrashGroup(trashGroups(listScenes(null))[0]);
+    if (placed) { updateScene(null, "root", { cards: base.cards }); await settleSceneStoreForTest(); }
+    await act(async () => coordination.restorePages(selected));
+    expect(coordination.scenes.some(s => s.id === "page")).toBe(true);
+    expect(listPersistedScenes(null)[0].cards).toHaveLength(placed ? 1 : 0);
+    await act(async () => coordination.removeSceneById("page"));
+    const newer = listPersistedScenes(null).find(s => s.id === "page")!.trashBatch;
+    await act(async () => { await coordination.restorePages(selected); await coordination.deletePagesForever([selected]); });
+    expect(listPersistedScenes(null).find(s => s.id === "page")?.trashBatch).toBe(newer);
+  })();
+});
+it("empty keeps incomplete groups, removes complete groups only, and reports the count", async () => {
+  await coordinate(); await act(async () => coordination.removeSceneById("page"));
+  updateScene(null, "other", { pageOf: { parentId: "page" } });
+  const complete = createScene(null, "Complete", { pageOf: { parentId: "root" } })!; await settleSceneStoreForTest();
+  await act(async () => coordination.removeSceneById(complete.id));
+  await act(async () => coordination.deletePagesForever(trashGroups(listScenes(null)).map(freezeTrashGroup), true));
+  expect(listPersistedScenes(null).some(s => s.id === "page")).toBe(true);
+  expect(listPersistedScenes(null).some(s => s.id === complete.id)).toBe(false);
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining("1 incomplete groups were kept"));
+  await act(async () => coordination.restorePages(freezeTrashGroup(trashGroups(listScenes(null))[0])));
+  expect(coordination.scenes.map(s => s.id)).toContain("other");
+});
+it("a canvas with only trashed children can be deleted, but cannot change workspace", async () => {
+  await coordinate(); await act(async () => coordination.removeSceneById("page"));
+  await act(async () => coordination.setSceneWorkspace("root", { id: "new", name: "new" }));
+  expect(listScenes(null)[0].workspace).toBeUndefined();
+  await act(async () => coordination.removeSceneById("root"));
+  expect(listPersistedScenes(null).map(s => s.id)).toEqual(["page", "other"]);
+  await act(async () => coordination.restorePages(freezeTrashGroup(trashGroups(listScenes(null))[0])));
+  expect(listPersistedScenes(null).find(s => s.id === "page")?.pageOf).toBeUndefined();
+});
+it.each(["copied", "too_big"])("Trash %s disagreement identifies the original id and shows the separate hub warning", async status => {
+  const book = await notebookFixture(); setActiveSceneId(null, "page");
+  await act(async () => root.render(<Coordination />));
+  await act(async () => coordination.removeSceneById("page"));
+  book.result = { id: "page", status }; notice.mockClear();
+  let result: Awaited<ReturnType<typeof syncSceneNotebook>>;
+  await act(async () => { result = await syncSceneNotebook(); });
+  expect(result!.unmatchedSceneIds).toContain("page");
+  expect(notice).toHaveBeenCalledWith("Trash changes for 1 pages did not reach the hub. Other PCs may still show them.");
+});
+it("permanent deletion kept by the hub warns even though the scene is already absent locally", async () => {
+  const book = await notebookFixture(); setActiveSceneId(null, "page");
+  await act(async () => root.render(<Coordination />));
+  await act(async () => coordination.removeSceneById("page"));
+  await act(async () => { await syncSceneNotebook(); });
+  await act(async () => coordination.deletePagesForever(trashGroups(listScenes(null)).map(freezeTrashGroup)));
+  book.keep = true; notice.mockClear();
+  await act(async () => { const result = await syncSceneNotebook(); expect(result.unmatchedSceneIds).toContain("page"); });
+  expect(notice).toHaveBeenCalledWith("Trash changes for 1 pages did not reach the hub. Other PCs may still show them.");
+});
+
+it.each([false, true])("재생성은 휴지통을 준비 전·최종 제출 전에 검사한다(준비 중 변경=%s)", async late => {
+  const scene: Scene = { ...child, cards: [{ id: "g", kind: "generation", genId: "generation", x: 0, y: 0 }] };
+  await writeScenesStore({ "local::_none": late ? [base, scene] : [{ ...base, trashedAt: 123, trashBatch: "batch", trashRoot: "root" }, scene] });
+  const submitted = vi.fn(), flash = vi.fn(), prepare = vi.fn(async () => {
+    updateScene(null, "root", { trashedAt: 123, trashBatch: "batch", trashRoot: "root" });
+    return [{ attempt_id: "attempt", generation_id: "next", scene_id: "page", card_id: "g" }];
+  });
+  let submission!: ReturnType<typeof useSceneGenerationSubmission>;
+  function Submit() {
+    submission = useSceneGenerationSubmission({ activeScene: scene, workspaceContext: { scope: "personal", id: null, name: null }, sceneWorkspaceBlock: null,
+      batchCount: 1, armedFolder: null, armedAutoTags: new Set(), flushScenePending: () => {}, prepareCanvasGenerationBatch: prepare, confirmCanvasGeneration: async () => true,
+      settleCanvasGeneration: () => true, discardCanvasGeneration: () => {}, onRegenerate: submitted, flash, reportPromptError: () => {}, mergeFacetTags: () => {}, reload: () => {}, bumpBoard: () => {} });
+    return null;
+  }
+  await act(async () => root.render(<Submit />));
+  await act(async () => submission.onSceneRegenerate({ id: "generation", model: "test" } as Generation));
+  expect(prepare).toHaveBeenCalledTimes(late ? 1 : 0); expect(submitted).not.toHaveBeenCalled(); expect(flash).toHaveBeenCalledWith(PAGE_RELATION_MESSAGE);
+});
+it("휴지통 뒤 도착한 Comfy 결과는 숨긴 씬에 연결하고 표시를 보존한다", async () => {
+  const page: Scene = { ...child, cards: [{ id: "c", kind: "comfy", x: 0, y: 0, comfyCfg: { content: "{}" } }], comfyCardRuns: { c: { groupId: "group", groupSeq: 1 } } };
+  page.comfyRuns = [{ version: 1, attemptId: "late", cardId: "c", copyIndex: 0, runGroupId: "group", groupSeq: 1,
+    originHubId: "hub", originDeviceId: "pc", localState: "submitted", ...comfySceneFingerprints(page, "c")! }];
+  await writeScenesStore({ "local::_none": [base, page] });
+  let deliver!: (result: { runs: ComfyCanvasResolution[] }) => void;
+  const origin = { hub_id: "hub", device_id: "pc" };
+  const api = { canvasOrigin: vi.fn(async () => origin),
+    resolveCanvasRuns: vi.fn(() => new Promise<{ runs: ComfyCanvasResolution[] }>(resolve => { deliver = resolve; })),
+    ackCanvasRun: vi.fn() };
+  const options = { canvasDocument: createCanvasDocumentPort({ flushPending: () => {} }), canWrite: () => true, api };
+  const pending = recoverCanvasComfyRuns(options);
+  await Promise.resolve(); expect(api.resolveCanvasRuns).toHaveBeenCalledOnce();
+  updateScene(null, "page", { trashedAt: 123, trashBatch: "batch", trashRoot: "page" }); await settleSceneStoreForTest();
+  deliver({ runs: [{ attempt_id: "late", state: "saved", result_revision: 1, origin,
+    outputs: [{ output_key: "out", kind: "image", generation_id: "late-generation", state: "saved" }] }] });
+  await pending;
+  expect(listPersistedScenes(null).find(s => s.id === "page")).toMatchObject({ trashBatch: "batch" });
+  expect(isSceneTrashed(listPersistedScenes(null), "page")).toBe(true);
+  expect(api.ackCanvasRun).toHaveBeenCalled();
+});
+it.each(["restore", "delete"])("T3 cancels %s during storage replay after a different batch arrives", async action => {
+  await coordinate(); await act(async () => coordination.removeSceneById("page"));
+  const selected = freezeTrashGroup(trashGroups(listScenes(null))[0]);
+  delaySceneStoreWritesForTest(20);
+  await act(async () => {
+    const pending = action === "restore" ? coordination.restorePages(selected) : coordination.deletePagesForever([selected]);
+    writeSceneStoreAsOtherWindowForTest(all => { all["local::_none"] = all["local::_none"].map(s => s.id === "page" ? { ...s, trashBatch: "newer" } : s); });
+    await pending;
+  });
+  expect(listPersistedScenes(null).find(s => s.id === "page")?.trashBatch).toBe("newer");
+});
+it("failed permanent deletion keeps the stored scene and its undo", async () => {
+  await coordinate(); await act(async () => coordination.removeSceneById("page"));
+  const history = { undo: [], redo: [], lastCommit: { cards: [], edges: [], groups: [] } };
+  saveSceneHistory("page", history); saveSceneHistory("page", history);
+  failSceneStoreWritesForTest(true);
+  await act(async () => coordination.deletePagesForever(trashGroups(listScenes(null)).map(freezeTrashGroup)));
+  expect(listPersistedScenes(null).some(s => s.id === "page")).toBe(true);
+  expect(loadSceneHistory("page")).toBeDefined();
 });

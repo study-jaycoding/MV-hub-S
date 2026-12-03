@@ -597,7 +597,7 @@ def _scenes(ctx, ws):
             continue
         # 지정 없는 씬은 앱 탭 줄처럼 어느 공간에서나 보인다(Jay 11-10 '앱과 같게' — docs/status/MVAgent_화면읽기_2026-11-10.md 3-2).
         #  지정된 씬은 그 팀 공간에서만. add_to_canvas 의 쓰기 잠금 안 확인(store.add_canvas_task)과 같은 규칙.
-        if not store.scene_fits_workspace(row["data"], ws):
+        if store.scene_is_trashed(bucket, row["id"]) or not store.scene_fits_workspace(row["data"], ws):
             continue
         assigned = store.scene_workspace_id(scene.get("workspace"))
         entry = {"id": row["id"], "name": row.get("name") or scene.get("name"), "parent_id": store.page_relation(bucket, row["id"])[0]}

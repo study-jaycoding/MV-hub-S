@@ -139,3 +139,11 @@ describe("씬·창·인계 번호별 화면 값과 메모리", () => {
     } finally { await act(async () => root.unmount()); host.remove(); store.resetSceneStoreForTest(); }
   });
 });
+
+it.each(["trashedAt", "trashBatch", "trashRoot"])("detached scene windows cannot directly change Trash metadata: %s", async field => {
+  const { popup } = await documentFor(context("a"));
+  const before = { id: "a", name: "a", cards: [], edges: [], created_at: 1 };
+  const after = { ...before, [field]: field === "trashedAt" ? 123 : "a" };
+  const changes = { created: [], removed: [], orders: [], buckets: [], changed: [{ target: { account: "local", bucket, sceneId: "a" }, before, after }] };
+  expect(popup.allowsSceneChanges(changes, false, false, true)).toBe(false);
+});

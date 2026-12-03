@@ -1,3 +1,5 @@
+import { PageTrashPanel } from "./components/scene/PageTrashPanel";
+import { isSceneTrashed } from "./lib/sceneTrash";
 import { useMcpScreenActions } from "./lib/useMcpScreenActions";
 import { McpScreenNotice } from "./components/mcp/McpScreenNotice";
 import { CanvasWriterStatus } from "./components/CanvasWriterStatus";
@@ -287,13 +289,14 @@ export default function App() {
   //  flash 전달 — 다른 탭이 이 씬을 바꾸면(멀티탭) 비파괴 알림용.
   const captureCanvasViewRef = useRef<() => void>(() => {});
   const {
-    scenes, activeSceneId, activeScene, detachedIds, sceneAway, attachScene,
+    scenes, allScenes = scenes, trashedScenes = [], restorePages, deletePagesForever, activeSceneId, activeScene, detachedIds, sceneAway, attachScene,
     sceneBinding, setSceneBinding, sceneSelGens, setSceneSelGens, sceneActionRef,
     flushScenePending, flushBeforeSceneLeave, selectScene, addScene, importSceneSnapshot, relinkSceneRefsNow, findSceneRefs, renameScene,
     removeSceneById,
     canvasDocument, writeBoardSnapshot, refreshSceneById, reorderScenes, changeTabFolder, setSceneWorkspace, backupOnly, importBackupScenes,
     sceneSaveFailing, sceneBackupSkippedIds,
   } = useSceneCoordination(flash, canvasFloating, () => captureCanvasViewRef.current());
+  const [pageTrashOpen, setPageTrashOpen] = useState(false);
   const fixedCanvasScene = currentSceneWindow();
   // 새로 고침해도 목록 화면·들어간 폴더에 남는다(Jay 12-03, 편집 탭과 같이 지금 기록에서) — 캔버스 창엔 목록이 없다
   const [canvasListOpen, setCanvasListOpen] = useState(() => !fixedCanvasScene && !!reloadedCanvasView()?.list);
@@ -436,7 +439,7 @@ export default function App() {
   };
   useEffect(() => onPageOpenRequest((id, sourceId) => {
     const list = listScenes(null);
-    if (!list.some(scene => scene.id === id) || !list.some(scene => scene.id === sourceId)) return false;
+    if (isSceneTrashed(list, id) || isSceneTrashed(list, sourceId) || !list.some(scene => scene.id === id) || !list.some(scene => scene.id === sourceId)) return false;
     if (!entryOf(list, sourceId, id) && !ancestors(list, sourceId).some(scene => scene.id === id)
       && !(effectiveParent(list, sourceId) && effectiveParent(list, sourceId)?.id === effectiveParent(list, id)?.id)) return false;
     if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다")); return false; }
@@ -973,7 +976,7 @@ export default function App() {
     [setFacets],
   );
   const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration } =
-    useCanvasGenerationLinks({ authReady, scenes, canvasDocument, setGens });
+    useCanvasGenerationLinks({ authReady, scenes: allScenes, canvasDocument, setGens });
   useCanvasComfyRuns({ authReady, authKey: libraryAuthKey, canvasDocument });
   const selectedGenerations = useMemo(() => generationsByIds(gens, selected), [gens, selected]);
   // MV Agent 계획 카드의 썸네일·상태 — 앱이 이미 읽은 카드에서 찾는다(새 조회 없음, 진행 소켓이 갱신)
@@ -2027,7 +2030,7 @@ export default function App() {
     const targetPageId = onCanvas ? activeScene?.id : undefined;
     let pageBlocked = false;
     const pageCurrent = () => {
-      if (targetPageId && relationProblem(listScenes(null), targetPageId)) { pageBlocked = true; flash(t(PAGE_RELATION_MESSAGE)); return false; }
+      if (targetPageId && (isSceneTrashed(listScenes(null), targetPageId) || relationProblem(listScenes(null), targetPageId))) { pageBlocked = true; flash(t(PAGE_RELATION_MESSAGE)); return false; }
       return true;
     };
     if (!pageCurrent()) return;
@@ -2989,6 +2992,7 @@ export default function App() {
           <>
             {showFilters && !sceneCanvasAway && !atCanvasList && (
               <CanvasFolderSidebar
+                pageTrash={{ open: pageTrashOpen, count: trashedScenes.length, onToggle: () => setPageTrashOpen(open => !open) }}
                 filters={filters}
                 onChange={patch}
                 projects={projects}
@@ -3012,7 +3016,7 @@ export default function App() {
             {showFilters && atCanvasList && (
               <ResizableSidebar className="sidebar canvas-list-side"><div ref={setCanvasTreeSlot} className="canvas-list-side-slot" /></ResizableSidebar>
             )}
-          <main className="main"
+          <main className="main page-trash-host"
             onDragOverCapture={event => {
               if ((event.target as Element).closest(".scene-bar") || !hasSceneTabDrag(event.dataTransfer)) return;
               if (ownsTabList()) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move"; }
@@ -3025,6 +3029,7 @@ export default function App() {
             }}>
             {/* 첫 공책 전환 복구 알림 — 공책 켬·본 창에서만 스스로 그린다(components/scene/CanvasRestoreNotice) */}
             <CanvasRestoreNotice />
+            {pageTrashOpen && !atCanvasList && <PageTrashPanel scenes={allScenes} onClose={() => setPageTrashOpen(false)} onRestore={restorePages} onDelete={deletePagesForever} />}
             {/* 구성탭에도 라이브러리 툴바 — 타입/컬러/태그/공유/코멘트 필터(노드 dim) +
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
             {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
@@ -3636,7 +3641,7 @@ export default function App() {
             let pageBlocked = false;
             const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
               if (scope.isCurrent && !scope.isCurrent()) return false;
-              if (relationProblem(listScenes(null), link.scene_id)) { pageBlocked = true; return false; }
+              if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
               return true;
             } }), {
               confirm: () => confirmCanvasGeneration([link]),

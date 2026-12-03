@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSP
 import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
 import { ancestors, childrenOf, descendantsOf, detachedPages, entryOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, pageParentId, rootOf, topLevelScenes } from "../../lib/scenePages";
-import { PageDeleteBlocked } from "./ScenePagePath";
+import { PageDeleteBlocked, PageTrashConfirm } from "./ScenePagePath";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
 import { normalizeSceneWorkspace, normalizeTabFolder, sceneWorkspaceLabel, tabRowItems, type SceneWorkspace, type TabFolder, type TabFolderOp, type TabRowItem } from "../../lib/sceneWorkspace";
 import { cachedWorkspaceOptions } from "../../lib/workspaceOptionsCache";
@@ -753,8 +753,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           <span className="canvas-list-count">{t("카드 {n}개").replace("{n}", String(page.cards.length))}{inner.length ? ` · ${t("페이지 {n}").replace("{n}", String(inner.length))}` : ""}</span>
         </button>
         {isLoose && canEdit(page.id) && <div className="canvas-tree-page-acts">
-          <button type="button" disabled={!!inner.length || !canAdd()} onClick={() => { if (canEdit(page.id) && canAdd()) setDeleteId(page.id); }}>{t("삭제")}</button>
-          {!!inner.length && <span className="canvas-tree-why">{t("안에 있는 페이지({names})를 먼저 지워 주세요").replace("{names}", inner.map(child => child.name).join(", "))}</span>}
+          <button type="button" disabled={!canAdd()} onClick={() => { if (canEdit(page.id) && canAdd()) setDeleteId(page.id); }}>Move to Trash</button>
         </div>}
       </article>;
     };
@@ -852,9 +851,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
           if (menu.tree) setTreeRenaming(menuScene.id); else setEditing({ id: menuScene.id, created: false }); // 부모 잃은 페이지는 카드로도 보인다
         }}><Icon d={ICON.rename} /><span>Rename</span></button>
         <hr />
-        <button role="menuitem" className="danger" disabled={hasChildren(scenes, menuScene.id) || !canAdd()}
-          onClick={() => { setMenu(null); if (canEdit(menuScene.id) && canAdd()) setDeleteId(menuScene.id); }}><Icon d={ICON.trash} /><span>Delete</span>
-          {hasChildren(scenes, menuScene.id) && <kbd>{t("안에 페이지 {n}").replace("{n}", String(childrenOf(scenes, menuScene.id).length))}</kbd>}</button>
+        <button role="menuitem" className="danger" disabled={!canAdd()}
+          onClick={() => { setMenu(null); if (canEdit(menuScene.id) && canAdd()) setDeleteId(menuScene.id); }}><Icon d={ICON.trash} /><span>Delete</span></button>
       </> : <>
         <button role="menuitem" onClick={() => {
           setMenu(null); if (!canEdit(menuScene.id)) return;
@@ -882,9 +880,9 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       <SceneWorkspaceMenu key={workspaceMenu.sceneId} target={workspaceMenu} onClose={() => setWorkspaceMenu(null)}
         onRename={(id, name) => { if (canEdit(id)) onRename(id, name); }}
         onAssign={(id, workspace) => { if (canEdit(id)) onAssignWorkspace(id, workspace); }} />}
-    {deleting && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onOpen} />
-      : deleting && !detachedIds.has(deleting.id) && pageParentId(deleting) ? <HostConfirm label={t("페이지 삭제")} title={deleting.name} confirmLabel={t("삭제")} cancelLabel={t("취소")}
-        onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); if (canAdd() && canEdit(deleting.id)) onDelete(deleting.id); }}>{t("페이지 내용을 삭제할까요?")}</HostConfirm>
+    {deleting && !pageParentId(deleting) && hasChildren(scenes, deleting.id) ? <PageDeleteBlocked scenes={scenes} scene={deleting} onClose={() => setDeleteId(null)} onOpen={onOpen} />
+      : deleting && !detachedIds.has(deleting.id) && pageParentId(deleting) ? <PageTrashConfirm scenes={scenes} scene={deleting}
+        onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); if (canAdd() && canEdit(deleting.id)) onDelete(deleting.id); }} />
       : deleting && !detachedIds.has(deleting.id) && <HostConfirm label={t("캔버스 삭제")} title={t("캔버스 삭제")} confirmLabel={t("삭제")} cancelLabel={t("취소")}
       onCancel={() => setDeleteId(null)} onConfirm={() => { setDeleteId(null); if (canAdd() && canEdit(deleting.id)) onDelete(deleting.id); }}>
       {t("'{name}' 캔버스를 삭제할까요?").replace("{name}", deleting.name)}<br />{t("이 캔버스의 카드·연결이 모두 사라집니다.")}

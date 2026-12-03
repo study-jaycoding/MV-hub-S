@@ -1,3 +1,4 @@
+import { isSceneTrashed } from "./sceneTrash";
 import { createCanvasDocumentPort, canvasTarget } from "../features/canvas/api";
 import { useEffect, useRef } from "react";
 import { api } from "../api";
@@ -43,7 +44,7 @@ export async function attachMcpCanvasTask(task: McpCanvasTask, workspace: Worksp
   isCurrent = () => originalCurrent() && ownsScene(canvasSceneTarget(task.scene_id));
   if (!isCurrent() || task.status !== "pending" || !sameWorkspace(task.workspace, workspace) || !task.generation_ids.length) return false;
   const existing = listScenes(null).find((scene) => scene.id === task.scene_id);
-  if (!existing || relationProblem(listScenes(null), task.scene_id) || !sceneMatchesWorkspace(existing, workspace)) return false;
+  if (!existing || (isSceneTrashed(listScenes(null), task.scene_id) || relationProblem(listScenes(null), task.scene_id)) || !sceneMatchesWorkspace(existing, workspace)) return false;
   if (listPersistedScenes(null).find((scene) => scene.id === task.scene_id)?.mcpAttachmentReceipts?.includes(task.id)) return true;
   const generations: Generation[] = [];
   for (const id of [...new Set(task.generation_ids)]) {
@@ -55,7 +56,7 @@ export async function attachMcpCanvasTask(task: McpCanvasTask, workspace: Worksp
   const target = canvasTarget(task.scene_id);
   if (!isCurrent()) return false;
   const latest = document.snapshot(target);
-  if (!latest || relationProblem(listScenes(null), task.scene_id) || !sceneMatchesWorkspace(latest, workspace)) return false;
+  if (!latest || (isSceneTrashed(listScenes(null), task.scene_id) || relationProblem(listScenes(null), task.scene_id)) || !sceneMatchesWorkspace(latest, workspace)) return false;
   const appended = appendMcpGenerations(latest, task, generations);
   const write = document.commit(target, { type: "appendTaskCards", receiptId: task.id,
     cards: appended.cards.filter(card => !latest.cards.some(existing => existing.id === card.id)) });

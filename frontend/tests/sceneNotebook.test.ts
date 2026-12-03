@@ -1365,3 +1365,14 @@ it("visibleChanged: 동기화가 안 도는 경우(꺼짐·토큰 없음)는 fal
   setHubFeatures(["scene_writer_confirm_v1"]); token = null;
   expect(await syncSceneNotebook()).toEqual({ status: "waiting_token", changed: false, visibleChanged: false });
 });
+
+it("partial Trash fields are skipped with original id feedback, never silently revived", async () => {
+  fake.book = "book";
+  const broken: Scene = { ...scene("broken-trash"), trashBatch: "batch" };
+  const original = fake.save(broken).data; fake.save(scene("good-trash"));
+  await writeScenesStore({ [bucket]: [scene("old")] });
+  const result = await syncSceneNotebook();
+  expect(result.status).toBe("ready"); expect(result.unmatchedSceneIds).toContain("broken-trash");
+  expect(readWorkingBucket(bucket).map(s => s.id)).toEqual(["good-trash"]);
+  expect(fake.rows.get("broken-trash")?.data).toBe(original);
+});

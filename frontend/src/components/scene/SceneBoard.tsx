@@ -1,3 +1,4 @@
+import { isSceneTrashed } from "../../lib/sceneTrash";
 import { TableCard } from "./cards/TableCard";
 import { PageCard, PagePlacementPreview } from "./cards/PageCard";
 import { ScenePagePath } from "./ScenePagePath";
@@ -2654,8 +2655,9 @@ export function SceneBoard({
   const pageBlockedHere = () => !!currentSceneWindow() || !ownsTabList();
   const pageAllowed = () => showObjectToolbar && ownsTabList() && !currentSceneWindow() && ownsScene(canvasSceneTarget(scene.id))
     && listScenes(null).some(item => item.id === scene.id)
-    && !relationProblem(listScenes(null), scene.id) && depthOf(listScenes(null), scene.id) < PAGE_MAX_DEPTH;
+    && !isSceneTrashed(listScenes(null), scene.id) && !relationProblem(listScenes(null), scene.id) && depthOf(listScenes(null), scene.id) < PAGE_MAX_DEPTH;
   const openPage = (id: string) => {
+    if (isSceneTrashed(listScenes(null), id)) return false;
     if (currentSceneWindow()) {
       void requestPageOpen(id).then(result => flashMsg(t(result === "opened" ? "페이지를 메인 창에서 열었습니다. 이 창에서는 페이지를 만들 수 없어요" : result === "timeout" ? "페이지 열기 응답이 없습니다. 메인 창을 확인하세요" : "페이지를 열 수 없습니다")));
       return false;
@@ -2676,7 +2678,7 @@ export function SceneBoard({
       if (!before.queued || !await before.confirmed || !current()) return;
       const retry = pageRetry.current, pages = listScenes(null);
       if (retry && (retry.account !== account || !pages.some(item => item.id === retry.pageId)
-        || relationProblem(pages, retry.pageId) || effectiveParent(pages, retry.pageId)?.id !== retry.parentId)) pageRetry.current = null;
+        || (isSceneTrashed(pages, retry.pageId) || relationProblem(pages, retry.pageId)) || effectiveParent(pages, retry.pageId)?.id !== retry.parentId)) pageRetry.current = null;
       let pageId = existingId ?? (pageRetry.current?.account === account && pageRetry.current.parentId === parentId ? pageRetry.current.pageId : undefined);
       if (!pageId) {
         const all = listScenes(null), parent = all.find(item => item.id === parentId)!;
@@ -2689,8 +2691,8 @@ export function SceneBoard({
       }
       const latest = listScenes(null);
       if (pageRetry.current?.pageId === pageId && (!latest.some(item => item.id === pageId)
-        || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId)) pageRetry.current = null;
-      if (!current() || !listPersistedScenes(null).some(item => item.id === pageId) || relationProblem(latest, pageId) || effectiveParent(latest, pageId)?.id !== parentId) {
+        || (isSceneTrashed(latest, pageId) || relationProblem(latest, pageId)) || effectiveParent(latest, pageId)?.id !== parentId)) pageRetry.current = null;
+      if (!current() || !listPersistedScenes(null).some(item => item.id === pageId) || (isSceneTrashed(latest, pageId) || relationProblem(latest, pageId)) || effectiveParent(latest, pageId)?.id !== parentId) {
         flashMsg(t(latest.some(item => item.id === pageId) ? "페이지는 떨어진 페이지 목록에 남아 있습니다" : "페이지를 찾을 수 없습니다")); return;
       }
       if (entryOf(latest, parentId, pageId) || cardsRef.current.some(card => card.kind === "page" && card.pageId === pageId)) {

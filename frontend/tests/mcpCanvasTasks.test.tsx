@@ -222,3 +222,12 @@ it("notebook completion: saved response lost, same retry, deleted card never rea
   expect(io.get).toHaveBeenCalledTimes(1);
   expect(io.http.mock.calls.some(([url]) => String(url).endsWith("/complete"))).toBe(false);
 });
+
+it.each([false, true])("rejects Trash and a trashed ancestor, including after generation lookup (%s)", async late => {
+  const parent = { ...clone(io.working[0]), id: "parent" };
+  const mark = () => { io.working = io.working.map(scene => scene.id === "parent" ? { ...scene, trashedAt: 123, trashBatch: "batch", trashRoot: "parent" } : scene); };
+  io.working = [{ ...io.working[0], pageOf: { parentId: "parent" } }, parent]; io.saved = clone(io.working);
+  if (late) io.get.mockImplementation(async () => { mark(); return generation; }); else mark();
+  expect(await attachMcpCanvasTask(task, workspace, ports, () => true)).toBe(false);
+  expect(io.write).not.toHaveBeenCalled();
+});

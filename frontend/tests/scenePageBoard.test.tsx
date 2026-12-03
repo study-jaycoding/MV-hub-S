@@ -69,7 +69,7 @@ it("path supports keyboard close and returns focus; detached pages can only be p
   const trigger = host.querySelector<HTMLButtonElement>("[aria-haspopup]")!;
   await act(async () => trigger.click());
   await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent?.startsWith("Detached pages"))!.click()); // 메뉴 글자 = 영어(Jay 12-02 페이지 메뉴 시안)
-  expect([...host.querySelectorAll("button")].find(b => b.textContent === "Place again")?.disabled).toBe(true);
+  expect([...host.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === "Place again")?.disabled).toBe(true);
   await act(async () => host.querySelector(".scene-page-path")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(host.querySelector("[role=menu]")).toBeNull(); expect(document.activeElement).toBe(trigger); expect(place).not.toHaveBeenCalled();
 });
@@ -91,14 +91,14 @@ it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단�
   const rows = [...host.querySelectorAll(".scene-page-detached-row")];
   expect(rows).toHaveLength(2);
   expect(rows[0].querySelector(".scene-page-detached-why")).toBeNull();
-  expect(rows[1].querySelector(".scene-page-detached-why")?.textContent).toBe("Delete the pages inside (Leaf) first");
-  expect([...rows[1].querySelectorAll("button")].find(button => button.textContent === "Delete")?.disabled).toBe(true);
-  const restore = [...rows[0].querySelectorAll("button")].find(button => button.textContent === "Place again")!;
+  expect(rows[1].querySelector(".scene-page-detached-why")).toBeNull();
+  expect([...rows[1].querySelectorAll("button")].find(button => button.getAttribute("aria-label")?.startsWith("Move to Trash:"))?.disabled).toBe(false);
+  const restore = [...rows[0].querySelectorAll("button")].find(button => button.getAttribute("aria-label") === "Place again")!;
   expect(restore.disabled).toBe(false);
   await act(async () => restore.click());
   expect(place).toHaveBeenCalledWith("leaf");
   await showDetached();
-  await act(async () => [...host.querySelector(".scene-page-detached-row")!.querySelectorAll("button")].find(button => button.textContent === "Delete")!.click());
+  await act(async () => [...host.querySelector(".scene-page-detached-row")!.querySelectorAll("button")].find(button => button.getAttribute("aria-label")?.startsWith("Move to Trash:"))!.click());
   await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] .host-exit-actions button')!.click());
   expect(remove).toHaveBeenCalledWith("leaf");
 });
@@ -177,7 +177,7 @@ it("페이지 줄은 안에 하위 페이지가 생기면 노드·생성 다음�
   await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
   const stats = (name: string) => [...host.querySelectorAll<HTMLButtonElement>(".scene-page-menu > button")]
     .find(button => button.querySelector(".scene-page-menu-name")?.textContent === name)!.querySelectorAll(".scene-page-stats > span");
-  expect([...stats("Scene 1")].map(el => [el.getAttribute("title"), el.querySelector("b")!.textContent])).toEqual([["Nodes", "1"], ["Generations", "0"], ["Pages", "2"]]);
+  expect([...stats("Scene 1")].map(el => [el.getAttribute("title"), el.querySelector("b")!.textContent])).toEqual([["Nodes", "1"], ["Generations", "0"], ["Pages inside", "2"]]);
   expect([...stats("Other")].map(el => el.getAttribute("title"))).toEqual(["Nodes", "Generations"]);
 });
 it("메뉴는 영어 · 페이지 줄은 이름 + 노드·생성 수(아이콘) · 지금 페이지는 on · 앞에 라임 페이지 아이콘(Jay 12-02 페이지 메뉴 시안)", async () => {
