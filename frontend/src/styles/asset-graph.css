@@ -4,7 +4,7 @@
 .agv {
   --agv-pane2: #24262d; --agv-line: #31343d; --agv-ink: #e6e6ea; --agv-ink2: #a3a6b0; --agv-ink3: #6f727c;
   position: relative; flex: 1; min-height: 0; overflow: hidden; outline: none; cursor: default;
-  background: #17181d; user-select: none; -webkit-user-select: none; touch-action: none;
+  background: #131416; user-select: none; /* 바탕 = 캔버스 .scene-board 와 같은 힉스필드 색(Jay 12-03) */ -webkit-user-select: none; touch-action: none;
 }
 .agv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .agv-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }

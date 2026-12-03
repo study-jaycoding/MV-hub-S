@@ -74,7 +74,7 @@
 .scene-unsaved:hover { background: #ff6b6b; color: #1a0a0c; }
 .scene-unsaved + .scene-restore { margin-left: 8px; }
 .scene-board {
-  background: #17181d; /* 어셋 그래프(.agv)와 같은 바탕(Jay 12-03) */
+  background: #131416; /* 힉스필드 바탕색 · 어셋 그래프(.agv)와 같은 값(Jay 12-03) */
   flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: default; user-select: none; outline: none;
 }
 /* 점 격자 — 보드 배경 대신 따로 둔 층(2026-09-29). 화면을 옮길 때는 이 층을 transform 으로 한 칸 안에서만 민다
@@ -2421,7 +2421,7 @@
 .scene-table-line { position: absolute; z-index: 2; pointer-events: auto; }
 .scene-table-line.col { right: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; }
 .scene-table-line.row { bottom: -4px; height: 8px; left: 0; right: 0; cursor: row-resize; }
-.scene-table-resize { position: absolute; width: 8px; height: 8px; border: 1px solid var(--accent); background: #17181d; z-index: 5; box-sizing: border-box; }
+.scene-table-resize { position: absolute; width: 8px; height: 8px; border: 1px solid var(--accent); background: #131416; z-index: 5; box-sizing: border-box; }
 .scene-table-resize.n, .scene-table-resize.ne, .scene-table-resize.nw { top: -4px; }
 .scene-table-resize.s, .scene-table-resize.se, .scene-table-resize.sw { bottom: -4px; }
 .scene-table-resize.w, .scene-table-resize.nw, .scene-table-resize.sw { left: -4px; }
