@@ -373,8 +373,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const [workspaceMenu, setWorkspaceMenu] = useState<SceneMenuTarget | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   // 고른 카드(한 번 누름·Tab 초점) = 라임 테두리. 아무것도 안 골랐으면 지금 캔버스(Jay 12-03 — 테두리가 고른 카드로 넘어가야) · 폴더는 "folder:" + id
-  //  고른 자리(들어가 있는 폴더)를 함께 적어, 폴더를 드나들면 다시 지금 캔버스가 밝다(아래 selected)
-  const [selectedAt, setSelectedAt] = useState<{ id: string; folder: string | null } | null>(null);
+  //  고른 자리(들어가 있는 폴더·트리에서 고른 캔버스)를 함께 적어, 폴더나 페이지 화면을 드나들면 다시 지금 캔버스가 밝다(아래 selected · 묶음 리뷰 6 재확인 R1)
+  const [selectedAt, setSelectedAt] = useState<{ id: string; folder: string | null; picked: string | null } | null>(null);
   const [error, setError] = useState("");
   // 머리 막대(시안 ⑥) — 🔍 로 펼치는 찾기 칸 · [레이아웃]·[필터] 메뉴 · 필터(null = 전체, "" = 지정 없음/폴더 없음)
   const [searchOpen, setSearchOpen] = useState(false);
@@ -411,8 +411,9 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const [localFolder, setLocalFolder] = useState<string | null>(null);
   const openFolder = openFolderProp !== undefined ? openFolderProp : localFolder;
   const setOpenFolder = (id: string | null, replace = false) => { if (onOpenFolder) onOpenFolder(id, replace); else setLocalFolder(id); };
-  const selected = selectedAt && selectedAt.folder === openFolder ? selectedAt.id : null;
-  const setSelected = (id: string) => setSelectedAt({ id, folder: openFolder });
+  const pickedId = pickedScene?.id ?? null;
+  const selected = selectedAt && selectedAt.folder === openFolder && selectedAt.picked === pickedId ? selectedAt.id : null;
+  const setSelected = (id: string) => setSelectedAt({ id, folder: openFolder, picked: pickedId });
   const [folderMenu, setFolderMenu] = useState<{ folder: TabFolder; x: number; y: number } | null>(null);
   const folderMembers = (id: string) => topLevelScenes(scenes).filter(scene => normalizeTabFolder(scene.tabFolder)?.id === id);
   const openFolderInfo = openFolder ? normalizeTabFolder(folderMembers(openFolder)[0]?.tabFolder) : undefined;

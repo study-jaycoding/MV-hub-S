@@ -80,6 +80,8 @@ it("줄을 누르면 고르고(오른쪽에 페이지·떨어진 페이지를 �
   fire([...host.querySelectorAll("button")].find(el => el.textContent === "캔버스 열기")!, "click"); expect(props.onOpen).toHaveBeenLastCalledWith("A");
   fire(row("C").querySelector(".canvas-tree-name")!, "dblclick"); expect(props.onOpen).toHaveBeenLastCalledWith("C");
   pickAll(); expect(host.querySelector("[data-canvas-id]")).not.toBeNull(); expect(allOn()).toBe(true);
+  // 페이지 화면에서 고른 것은 All 로 오면 내려놓는다 — 지금 캔버스(C)가 다시 밝다(묶음 리뷰 6 재확인 R1)
+  expect([...host.querySelectorAll<HTMLElement>(".canvas-list-sel")].map(el => el.dataset.canvasId)).toEqual(["C"]);
   // 이름 뒤 남은 자리(gap)도 누르면 고르고 두 번 누르면 연다 — 이름 단추가 줄을 다 채우지 않는다(시안 모음)
   fire(row("C").querySelector(".canvas-tree-gap")!, "click"); expect(host.querySelector(".canvas-tree-head h2")?.textContent).toBe("C"); expect(allOn()).toBe(false);
   fire(row("A").querySelector(".canvas-tree-gap")!, "dblclick"); expect(props.onOpen).toHaveBeenLastCalledWith("A");
