@@ -419,6 +419,13 @@ describe("그래프 화면", () => {
     expect(host.querySelector(".agv-zoom")!.classList.contains("open")).toBe(true);
     expect(host.querySelectorAll(".agv-map-card")).toHaveLength(matthew.length);
     expect(host.querySelector(".agv-map-view")).not.toBeNull();
+    // 캔버스 미니맵처럼(Jay 12-04) — 높이는 내용과 상관없이 130 고정, 칸은 테두리 안쪽(205-2 × 130-2) 안, 카드 ↔ 점 이음선
+    expect(host.querySelector<HTMLElement>(".agv-map")!.style.height).toBe("130px");
+    for (const el of host.querySelectorAll<HTMLElement>(".agv-map-card")) {
+      expect(parseFloat(el.style.left)).toBeGreaterThanOrEqual(0); expect(parseFloat(el.style.top)).toBeGreaterThanOrEqual(0);
+      expect(parseFloat(el.style.left) + parseFloat(el.style.width)).toBeLessThanOrEqual(203); expect(parseFloat(el.style.top) + parseFloat(el.style.height)).toBeLessThanOrEqual(128);
+    }
+    expect(host.querySelector(".agv-map-lines path")!.getAttribute("d")).toMatch(/^M[\d.-]+ [\d.-]+L/);
     expect(JSON.parse(localStorage.getItem("ch.assets.graph.settings")!).mapOpen).toBe(true);
     // 지도를 누르면 그 자리가 판 가운데로 — 지도 위 가운데 폴더(그림 자리 0,0)를 누르면 화면 이동 = 판 가운데
     const map = host.querySelector<HTMLElement>(".agv-map")!;

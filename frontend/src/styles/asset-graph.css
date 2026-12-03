@@ -144,14 +144,20 @@
 .agv .agv-zoombar .agv-maptoggle[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
 .agv-zoompct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .agv-zoomsep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
-/* 지도 — 카드 = 작은 네모(고른 카드 라임) · 키워드·태그 = 점 · 가운데 폴더 = 라임 · 라임 테두리 상자 = 지금 보이는 곳 */
+/* 지도 — 캔버스 미니맵(scene.css .scene-minimap, 12-03 ⑫ C · C-3)과 같은 모양(Jay 12-04): 카드 = 회색 상자 + 파랑 테두리(캔버스 '참고' 칸 색 75%),
+   아주 작은 칸(.tiny)은 채움, 고른 카드 라임 · 키워드·태그 = 점 · 이음선 = 회색 · 가운데 폴더 = 회색 상자 + 흰 테두리(판에서 고르면 라임) ·
+   보는 곳 = 옅은 흰 선 + 바깥 50% 어둡게(그림자 퍼짐 240px 은 지도 폭보다 넓게 — 바깥은 지도의 overflow 가 자른다) */
 .agv-map { position: relative; width: 100%; overflow: hidden; cursor: pointer; }
 .agv-map > i { position: absolute; pointer-events: none; }
-.agv-map-card { border-radius: 1px; background: #7a8494; }
-.agv-map-card.sel { background: var(--accent); }
+.agv-map-card { border-radius: 2px; background: #262a31; box-shadow: inset 0 0 0 1px color-mix(in srgb, #7fa9ff 75%, transparent); }
+.agv-map-card.tiny { background: color-mix(in srgb, #7fa9ff 75%, transparent); box-shadow: none; }
+.agv-map-card.sel { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .agv-map-dot { width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: #c2c5cf; }
-.agv-map-center { border-radius: 2px; background: rgba(var(--accent-rgb), 0.75); }
-.agv-map-view { position: absolute; left: 0; top: 0; pointer-events: none; border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12); border-radius: 1px; box-sizing: border-box; }
+.agv-map-center { border-radius: 2px; background: #262a31; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6); }
+.agv-map-center.sel { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.agv-map-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.agv-map-lines path { fill: none; stroke: #3f4652; stroke-width: 1.1; }
+.agv-map-view { position: absolute; left: 0; top: 0; pointer-events: none; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 1px; box-sizing: border-box; box-shadow: 0 0 0 240px rgba(8, 9, 10, 0.5); }
 .agv-empty { display: flex; align-items: center; justify-content: center; }
 .agv-empty-card { max-width: 440px; padding: 20px 24px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.03); color: var(--agv-ink2); line-height: 1.7; font-size: 13px; }
 

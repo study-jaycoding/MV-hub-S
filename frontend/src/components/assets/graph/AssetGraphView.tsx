@@ -88,9 +88,10 @@ const DRAG_PX = 4;
 const ZOOM_MIN = 0.12, ZOOM_MAX = 2.6;
 const clampGraphZoom = (z: number) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
 const QUICKMARK_GLIDE_MS = 260; // 같은 폴더 퀵마크 이동 — 캔버스 맞춤(250ms)과 같은 느낌
-// 줌 막대·지도·점 격자(Jay 12-02 — 캔버스와 같은 모양·규칙). 지도 폭 = 막대 폭(캔버스 SceneMinimap MM_BAR_W 와 같은 칸 합)
+// 줌 막대·지도·점 격자(Jay 12-02 — 캔버스와 같은 모양·규칙). 지도 = 막대 폭 × 130 고정, 내용은 안쪽 여백 안 가로·세로 가운데
+//  (캔버스 SceneMinimap 의 MM_BAR_W·MM_BOX_H·MM_INSET·MM_TINY 와 같은 값 — 캔버스 12-03 ⑫ C, 어셋 지도는 Jay 12-04 맞춤)
 const ZOOM_STEP = 1.2;
-const MAP_W = 205, MAP_MAX_H = 130, MAP_PAD = 60;
+const MAP_W = 205, MAP_H = 130, MAP_INSET = 4, MAP_PAD = 60, MAP_TINY = 5;
 const GRID_PX = 22;
 // 점 격자 층은 한 칸 안에서만 민다 — 바탕 위치를 화면 이동마다 바꾸면 판 전체를 다시 칠한다(캔버스 useSceneViewport 와 같은 방식)
 const gridShift = (v: number, cell: number) => {
@@ -768,7 +769,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const cx = (size.w - hiddenW) / 2, cy = size.h / 2;
     setView({ z, x: cx - (cx - shown.x) * (z / shown.z), y: cy - (cy - shown.y) * (z / shown.z) });
   };
-  // 지도 — 열려 있을 때만 잰다. 카드·점·묶음 상자·가운데를 넣고, 막대 폭(테두리 안쪽)에 맞춰 가운데로(캔버스 SceneMinimap 의 offX).
+  // 지도 — 열려 있을 때만 잰다. 카드·점·묶음 상자·가운데를 넣고, 테두리 안쪽 여백 안에 가로·세로 가운데로(캔버스 SceneMinimap 의 offX·offY).
   const mapGeo = useMemo(() => {
     if (!settings.mapOpen) return null;
     const xs: number[] = [-centerSize.w / 2, centerSize.w / 2], ys: number[] = [-centerSize.h / 2, centerSize.h / 2];
@@ -777,23 +778,35 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     for (const box of shownLayout.boxes) { xs.push(box.x0, box.x1); ys.push(box.y0, box.y1); }
     const x0 = Math.min(...xs) - MAP_PAD, y0 = Math.min(...ys) - MAP_PAD;
     const worldW = Math.max(...xs) + MAP_PAD - x0, worldH = Math.max(...ys) + MAP_PAD - y0;
-    const inner = MAP_W - 2, scale = Math.min(inner / worldW, MAP_MAX_H / worldH);
-    const w = worldW * scale, h = Math.max(30, worldH * scale);
-    return { x0, y0, scale, w, h, off: (inner - w) / 2 };
+    const innerW = MAP_W - 2 - MAP_INSET * 2, innerH = MAP_H - 2 - MAP_INSET * 2, scale = Math.min(innerW / worldW, innerH / worldH);
+    return { x0, y0, scale, offX: MAP_INSET + (innerW - worldW * scale) / 2, offY: MAP_INSET + (innerH - worldH * scale) / 2 };
   }, [settings.mapOpen, shownLayout, cardW, cardH, centerSize.w, centerSize.h]);
   // 지도 안 그림은 배치가 바뀔 때만 다시 만든다 — 화면 이동·확대로 바뀌는 것은 보는 영역 상자뿐
-  const mapItems = useMemo(() => mapGeo && <>
-    {[...shownLayout.cards].map(([id, p]) => <i key={"c" + id} className={"agv-map-card" + (picked.has(id) ? " sel" : "")} style={{
-      left: (p.x - cardW / 2 - mapGeo.x0) * mapGeo.scale + mapGeo.off, top: (p.y - cardH / 2 - mapGeo.y0) * mapGeo.scale,
-      width: Math.max(2, cardW * mapGeo.scale), height: Math.max(2, cardH * mapGeo.scale) }} />)}
-    {[...shownLayout.anchors].map(([id, p]) => <i key={"a" + id} className="agv-map-dot" style={{
-      left: (p.x - mapGeo.x0) * mapGeo.scale + mapGeo.off, top: (p.y - mapGeo.y0) * mapGeo.scale }} />)}
-    <i className="agv-map-center" style={{ left: (-centerSize.w / 2 - mapGeo.x0) * mapGeo.scale + mapGeo.off, top: (-centerSize.h / 2 - mapGeo.y0) * mapGeo.scale,
-      width: Math.max(3, centerSize.w * mapGeo.scale), height: Math.max(2, centerSize.h * mapGeo.scale) }} />
-  </>, [mapGeo, shownLayout, picked, cardW, cardH, centerSize.w, centerSize.h]);
+  //  이음선(카드 ↔ 키워드·태그 점, 판처럼 곧은 선)은 path 하나로 칸 밑에 — 캔버스 미니맵의 연결선과 같은 회색
+  const mapItems = useMemo(() => {
+    if (!mapGeo) return null;
+    const { x0, y0, scale, offX, offY } = mapGeo;
+    const mx = (x: number) => (x - x0) * scale + offX, my = (y: number) => (y - y0) * scale + offY;
+    const r = (v: number) => Math.round(v * 10) / 10;
+    let links = "";
+    for (const link of model.links) {
+      const c = shownLayout.cards.get(link.card), a = shownLayout.anchors.get(link.anchor);
+      if (c && a) links += `M${r(mx(c.x))} ${r(my(c.y))}L${r(mx(a.x))} ${r(my(a.y))}`;
+    }
+    const w = Math.max(2, cardW * scale), h = Math.max(2, cardH * scale), tiny = Math.min(w, h) < MAP_TINY ? " tiny" : "";
+    return <>
+      {links && <svg className="agv-map-lines" width={MAP_W - 2} height={MAP_H - 2} aria-hidden="true"><path d={links} /></svg>}
+      {[...shownLayout.cards].map(([id, p]) => <i key={"c" + id} className={"agv-map-card" + tiny + (picked.has(id) ? " sel" : "")}
+        style={{ left: mx(p.x - cardW / 2), top: my(p.y - cardH / 2), width: w, height: h }} />)}
+      {[...shownLayout.anchors].map(([id, p]) => <i key={"a" + id} className="agv-map-dot" style={{ left: mx(p.x), top: my(p.y) }} />)}
+      <i className={"agv-map-center" + (centerOn ? " sel" : "")} style={{ left: mx(-centerSize.w / 2), top: my(-centerSize.h / 2),
+        width: Math.max(3, centerSize.w * scale), height: Math.max(2, centerSize.h * scale) }} />
+    </>;
+  }, [mapGeo, model.links, shownLayout, picked, centerOn, cardW, cardH, centerSize.w, centerSize.h]);
   const mapView = mapGeo && shown ? minimapViewBox(
-    (-shown.x / shown.z - mapGeo.x0) * mapGeo.scale, (-shown.y / shown.z - mapGeo.y0) * mapGeo.scale,
-    ((size.w - shown.x) / shown.z - mapGeo.x0) * mapGeo.scale, ((size.h - shown.y) / shown.z - mapGeo.y0) * mapGeo.scale, mapGeo.w, mapGeo.h) : null;
+    (-shown.x / shown.z - mapGeo.x0) * mapGeo.scale + mapGeo.offX, (-shown.y / shown.z - mapGeo.y0) * mapGeo.scale + mapGeo.offY,
+    ((size.w - shown.x) / shown.z - mapGeo.x0) * mapGeo.scale + mapGeo.offX, ((size.h - shown.y) / shown.z - mapGeo.y0) * mapGeo.scale + mapGeo.offY,
+    MAP_W - 2, MAP_H - 2) : null;
   // 지도 누르기·끌기 = 그 자리를 판 가운데로. 누를 때 지도 사각형을 잰다(CSS 로 줄인 배율 k·테두리 폭까지 — 캔버스 SceneMinimap 과 같은 환산)
   const mapPress = useRef<{ left: number; top: number; k: number } | null>(null);
   // 누름 끝 — 지도 밖에서 놓아도(창의 pointerup·cancel) 끝낸다. 남으면 단추를 안 누른 채 지도에 들어와도 화면이 움직였다(Codex 리뷰 중간 1)
@@ -810,7 +823,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const mapGo = (clientX: number, clientY: number) => {
     const p = mapPress.current, cur = shownRef.current;
     if (!p || !mapGeo || !cur) return;
-    const wx = mapGeo.x0 + ((clientX - p.left) / p.k - mapGeo.off) / mapGeo.scale, wy = mapGeo.y0 + (clientY - p.top) / p.k / mapGeo.scale;
+    const wx = mapGeo.x0 + ((clientX - p.left) / p.k - mapGeo.offX) / mapGeo.scale, wy = mapGeo.y0 + ((clientY - p.top) / p.k - mapGeo.offY) / mapGeo.scale;
     const next = { z: cur.z, x: (size.w - hiddenW) / 2 - wx * cur.z, y: size.h / 2 - wy * cur.z };
     shownRef.current = next;
     setView(next);
@@ -1368,7 +1381,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {/* 줌 막대 [− 배율 + | 맞춤 지도] + 같은 넓이의 지도(바로 위) — 캔버스 줌 막대와 같은 모양·규칙(Jay 12-02). 누름은 판(고르기·이동)으로 보내지 않고
           초점도 옮기지 않는다(판 단축키가 그대로 듣게). 지도가 닫혀 있으면 평소 작게·흐리게, 마우스·초점·지도 열림이면 또렷(CSS) */}
       <div className={"agv-zoom" + (settings.mapOpen ? " open" : "")} onMouseDown={(e) => e.preventDefault()}>
-        {mapGeo && <div className="agv-map" style={{ height: mapGeo.h + 2 }} title={t("지도 — 누르거나 끌어 이동")}
+        {mapGeo && <div className="agv-map" style={{ height: MAP_H }} title={t("지도 — 누르거나 끌어 이동")}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
             e.stopPropagation();
@@ -1385,7 +1398,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           onPointerUp={(e) => { e.stopPropagation(); endMapPress.current(); }}
           onPointerCancel={() => endMapPress.current()}>
           {mapItems}
-          {mapView && <span className="agv-map-view" style={{ transform: `translate(${mapView.x + mapGeo.off}px, ${mapView.y}px)`, width: mapView.w, height: mapView.h }} />}
+          {mapView && <span className="agv-map-view" style={{ transform: `translate(${mapView.x}px, ${mapView.y}px)`, width: mapView.w, height: mapView.h }} />}
         </div>}
         <div className="agv-zoombar">
           <button type="button" title={t("축소")} aria-label={t("축소")} onClick={() => zoomStep(-1)}><StepIcon size={12} stroke={2.4} /></button>
