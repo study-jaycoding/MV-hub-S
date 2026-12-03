@@ -5,6 +5,7 @@ import { groupLabelFactor } from "./useSceneGroupLabelScale";
 type CameraSource = { subscribe: (listener: (ms: number) => void) => () => void; getSnapshot: () => SceneCamera };
 
 /** 결과 수 배지(.scene-multi-badge)의 화면 크기를 줌과 함께 0.75~1.5 배로 묶는다(그룹 이름표와 같은 규칙, Jay 12-01).
+ *  페이지 카드 이름표(.scene-page-badge)는 같은 줄에 따로 — 축소 때 화면 0.75 배 하한만(확대는 카드 따라, Jay 12-03).
  *  배지는 카드 수만큼이라 하나씩 쓰지 않고, 이 캔버스 층의 배지만 고르는 <style> 한 줄(--scene-badge-scale = f/z)을
  *  줌이 바뀔 때만 다시 쓴다 — 보드 조상에 변수를 두지 않는다(성능 계약). 팬엔 쓰기 없음.
  *  active = DOM 배지가 그려져 있음. GPU 판(덧판 없음)에선 쓰지도 실제 배율을 읽지도 않고, 다시 켜지는 그리기에서 한 번 맞춘다(12-02 실측: 휠 비용).
@@ -35,8 +36,9 @@ export function useSceneBadgeScale(canvasRef: RefObject<HTMLDivElement>, cameraS
         if (values?.length === 6 && values.every(Number.isFinite)) z = values[0];
       }
       if (!(z > 0)) return;
-      // 결과 수 배지와 페이지 카드 이름표(Jay 12-02)가 같은 배율을 쓴다
-      const text = `[data-badge-scope="${scope}"] :is(.scene-multi-badge, .scene-page-badge){--scene-badge-scale:${Math.round(groupLabelFactor(z) / z * 1000) / 1000}}`;
+      // 결과 수 배지 = 화면 0.75~1.5 배 · 페이지 카드 이름표 = 확대는 카드 따라(노드 이름표처럼), 축소만 화면 0.75 배 하한(Jay 12-03 ⑮-3 B)
+      const round = (value: number) => Math.round(value * 1000) / 1000, sel = `[data-badge-scope="${scope}"]`;
+      const text = `${sel} .scene-multi-badge{--scene-badge-scale:${round(groupLabelFactor(z) / z)}}${sel} .scene-page-badge{--scene-badge-scale:${round(Math.max(z, 0.75) / z)}}`;
       if (text !== last) { last = text; style.textContent = text; }
     };
     // 꺼진 동안엔 전환 끝 시각만 기억한다 — 전환 중에 켜지면 실제 배율로 맞추고 남은 틱을 잇는다

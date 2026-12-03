@@ -14,8 +14,9 @@ const off = vi.fn();
 const source = { getSnapshot: () => camera, subscribe: (next: typeof listener) => { listener = next; return off; } };
 function Board({ enabled = true }: { enabled?: boolean }) { useSceneBadgeScale({ current: canvas }, source, enabled); return null; }
 const style = () => document.head.querySelector<HTMLStyleElement>("style[data-scene-badge-scale]");
-const SEL = ":is(.scene-multi-badge, .scene-page-badge)"; // 결과 배지 + 페이지 이름표(Jay 12-02)
-const rule = (scale: string) => `[data-badge-scope="${canvas.dataset.badgeScope}"] ${SEL}{--scene-badge-scale:${scale}}`;
+// 결과 배지 + 페이지 이름표(Jay 12-02) — 이름표는 따로 축소 하한만(Jay 12-03 ⑮-3 B)
+const ruleFor = (scope: string | undefined, badge: string, page: string) => `[data-badge-scope="${scope}"] .scene-multi-badge{--scene-badge-scale:${badge}}[data-badge-scope="${scope}"] .scene-page-badge{--scene-badge-scale:${page}}`;
+const rule = (badge: string, page: string) => ruleFor(canvas.dataset.badgeScope, badge, page);
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   camera = { x: 0, y: 0, z: 1 }; frames = []; time = 1000; off.mockClear();
@@ -27,12 +28,12 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it("줌마다 배지 배율 = clamp(z,0.75,1.5)/z — 35%·50% 는 화면 20px, 100% 그대로, 200%·300% 는 39px", () => {
+it("줌마다 배지 배율 = clamp(z,0.75,1.5)/z — 35%·50% 는 화면 20px, 100% 그대로, 200%·300% 는 39px · 페이지 이름표 = max(z,0.75)/z(확대는 카드 따라, 축소만 하한)", () => {
   act(() => root.render(<Board />));
-  const cases: Array<[number, string]> = [[.35, "2.143"], [.5, "1.5"], [1, "1"], [1.25, "1"], [2, "0.75"], [3, "0.5"]];
-  for (const [z, scale] of cases) {
+  const cases: Array<[number, string, string]> = [[.35, "2.143", "2.143"], [.5, "1.5", "1.5"], [.75, "1", "1"], [1, "1", "1"], [1.25, "1", "1"], [2, "0.75", "1"], [3, "0.5", "1"]];
+  for (const [z, badge, page] of cases) {
     camera = { x: 0, y: 0, z }; act(() => listener(0));
-    expect(style()!.textContent, String(z)).toBe(rule(scale));
+    expect(style()!.textContent, String(z)).toBe(rule(badge, page));
   }
 });
 
@@ -45,7 +46,7 @@ it("이 캔버스 층의 배지만 고른다 — 한 문서에 캔버스가 둘�
   const [a, b] = [canvas.dataset.badgeScope, other.dataset.badgeScope];
   expect(a).toBeTruthy(); expect(b).toBeTruthy(); expect(a).not.toBe(b);
   const texts = [...document.head.querySelectorAll("style[data-scene-badge-scale]")].map(el => el.textContent);
-  expect(texts).toEqual([`[data-badge-scope="${a}"] ${SEL}{--scene-badge-scale:1.5}`, `[data-badge-scope="${b}"] ${SEL}{--scene-badge-scale:0.75}`]);
+  expect(texts).toEqual([ruleFor(a, "1.5", "1.5"), ruleFor(b, "0.75", "1")]);
   otherZ = 3;
   act(() => root.unmount()); root = createRoot(host);
   expect(canvas.dataset.badgeScope).toBeUndefined(); expect(document.head.querySelectorAll("style[data-scene-badge-scale]")).toHaveLength(0);
@@ -72,10 +73,10 @@ it("팬·같은 줌에는 쓰지 않고, 해제하면 style 을 지우고 구독
 it("화면 맞춤 250ms 동안은 목표가 아니라 지금 그려진 배율을 따른다", () => {
   act(() => root.render(<Board />));
   camera = { x: 0, y: 0, z: 3 }; canvas.style.transform = "matrix(0.5, 0, 0, 0.5, 0, 0)";
-  act(() => listener(250)); expect(style()!.textContent).toBe(rule("1.5"));
+  act(() => listener(250)); expect(style()!.textContent).toBe(rule("1.5", "1.5"));
   time += 300; canvas.style.transform = "matrix(3, 0, 0, 3, 0, 0)";
   act(() => frames.splice(0).forEach(callback => callback(time)));
-  expect(style()!.textContent).toBe(rule("0.5"));
+  expect(style()!.textContent).toBe(rule("0.5", "1"));
 });
 
 it("CSS — 배지는 scale 변수로, 기준점은 카드 윗변(배지 아래 8px) · Comfy 위 줄은 가운데 기준", () => {
