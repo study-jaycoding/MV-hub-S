@@ -175,7 +175,8 @@ MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행�
 | 자료 내용 ID·로컬 우선 자동 보관 | `backend/app/db_asset_sync.py`(추가 스키마), `backend/app/repo/asset_sync.py`(내용·위치·영속 대기열), `backend/app/services/asset_sync.py`(바이트 검증·전송), `backend/app/routers/asset_sync.py`(권한·스트리밍 API), `frontend/src/shared/contracts/assets.ts`(공유 자료 계약). 기존 캡처·반입 입구와 캔버스 공개 포트를 재사용 |
 | 전송 줄 보충·이동 입구 | `backend/app/services/asset_backfill.py`(옛 결과·입력·서버에서 옮겨진 공유물의 줄을 일꾼이 잇는다, 건너뛴 수·보낼 파일 없는 수), `backend/app/routers/_delivery.py`(허브가 서버·로컬을 바꾸기 전에 보는 입구와 이동 응답의 알림 칸), `backend/app/repo/asset_sync.py`(줄 만들기·전달 판정·전송 상태). 줄은 `queue_moved_outputs` 로만 만든다 |
 | 자료 위치 읽기·타 PC 캐시 | `backend/app/repo/asset_locations.py`(owner/project/CID에 맞는 ready 위치의 배치 읽기 투영), `backend/app/shared_server_config.py`(순환 없는 서버 기본값), `backend/app/services/asset_sync_cache.py`(권한 확인 후 계정·서버별 검증 캐시와 동시 다운로드 합치기). 실행 payload와 DB 원출처는 바꾸지 않음 |
-| 폴더 드롭의 로컬 우선 보관 | `backend/app/db_asset_destination.py`(지정 폴더용 별도 대기열), `backend/app/services/asset_destination.py`(등록 루트·권한 재확인 후 비덮어쓰기 전송), `frontend/src/components/assets/useAssetDropImport.ts`(로컬 저장 응답·보관 완료 목록 갱신), `frontend/src/components/assets/LocalImportCards.tsx`(실제 imports 원본으로 즉시 미리보기·참조 사용). 캡처의 imp_cap 목적지와 구분 |
+| 폴더 드롭의 로컬 우선 보관 | `backend/app/db_asset_destination.py`(지정 폴더용 대기열·`upload_requested` 추가 초기화), `backend/app/services/asset_destination.py`(업로드 요청과 생성 전용 요청 구분·등록 루트·권한 재확인 후 비덮어쓰기 전송), `frontend/src/components/assets/useAssetDropImport.ts`(로컬 저장 응답·보관 완료 목록 갱신), `frontend/src/components/assets/LocalImportCards.tsx`(실제 imports 원본으로 즉시 미리보기·참조 사용). 캡처의 imp_cap 목적지와 구분 |
+| SET·List의 생성 결과 폴더 배정 | `backend/app/repo/generation_asset_destinations.py`(placeholder와 같은 트랜잭션의 목적지 표·구조 검사), `backend/app/services/asset_destination_admission.py`(상대경로·존재 검사), `backend/app/services/generation_asset_destinations.py`(실제 완료 결과 확보·기존 복사 outbox 연결·단계별 재시도). 기존 `asset_sync.py` 워커에서 실행하며 목적지 수는 생성 횟수를 늘리지 않는다. `sceneGenerationInputs.ts`는 라이브러리 한 곳·어셋 여러 곳을 배정하고 충돌을 자료로 반환한다 |
 | 생성 결과와 실제 참조 원본 묶음 | `backend/app/services/asset_bundle.py`(내용 ID·해시 확인 후 ZIP/manifest), `frontend/src/lib/generationBundle.ts`(계정 문맥을 고정한 다운로드), `frontend/src/components/GenerationBundleButton.tsx`(누락 경고·명시적인 부분 다운로드), `backend/app/routers/asset_sync.py`(기존 조회 권한 적용) |
 | Seedance 2.5 Draft 생성·원본 완성 | `backend/app/services/seedance_draft.py`(새 생성과 원격 작업 완성의 순수 규칙), `frontend/src/lib/seedanceDraft.ts`(실제 Draft 판별·완성 요청), `frontend/src/lib/useDraftRequests.ts`(중복 제출 잠금과 확정 실패 해제). 기존 생성 요청·견적·MCP 계획·worker ACK 경계를 재사용 |
 | Comfy 실제 입력 보존 | `backend/app/services/comfy_asset_provenance.py`(입력 바이트 스냅샷·내용 ID·자격증명 제외), `backend/app/routers/comfy.py`(제출 직전 기록·보호된 입력 조회·결과 연결). 실행 장부를 재사용하고 StaticFiles 밖에 입력 보관 |
@@ -657,7 +658,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `backup_verify.py` | 백업 복원 훈련(별도 파일 복원 후 무결성·FK·행수). `allow_index_drift`+`rebuild_drifted_indexes` — 다른 SQLite 엔진이 만든 **계산식 색인 어긋남만** 쓰기 가능한 사본(복원·설치 staged)에서 다시 만들고 엄격 재검사(2026-10-01, 옛 서버 3.45 → 새 PC 3.49) | `restore_runtime_verify`·tools |
 | `restore_runtime_verify.py` | 복원 사본으로 격리 서버 기동·로그인·행수 검증(읽기 전용·대장 끔·로그는 사본 안). 명시 v3 manifest는 고정 5경로·present/absent·부팅 전 검증과 Agent/JSON 부팅 후 해시를 대조한다. Agent 대화 접근·폴더 연결 기능검사는 아니다 | tools 전용(`server_move`·`verify_backup_restore`) |
 | `worker_backup.py` | 작업자 개인 DB 백업 세트의 공유 서버 자동 전달(별도 프로세스, §2.6). v3 전체 staging·능력 협상·present 파일 ACK 검증·미전송 역할 표시 준비(기본 생성판 2 유지). `share.py`는 능력을 알리고 `db_transfer.py`는 요청판/실제 처리판을 함께 검사해 수동 하향을 차단. 회귀: `backend/tests/test_worker_backup_v3_delivery.py`, 계약: [WORKER_OFFDISK_BACKUP_CONTRACT.md](WORKER_OFFDISK_BACKUP_CONTRACT.md) §6-B | `main`·`comfy`·`db_transfer` |
-| `db_scrub.py` | 전송/테스트 스냅샷용 비밀값 정제 프로파일 2종 | `db_transfer`·`test_snapshot`·`worker_backup` |
+| `db_scrub.py` | 전송/테스트 스냅샷용 비밀값 정제 프로파일 2종. 생성 목적지·연결된 복사 대기열·요청 계약의 목적지도 제거하고 잔존 시 실패시킨다 | `db_transfer`·`test_snapshot`·`worker_backup` |
 | `test_snapshot.py` | 서버형 테스트용 다중 SQLite 스냅샷 ZIP 생성·검증·설치 | `main`·`db_transfer`·tools |
 
 **공유 서버 · 발행 · 텔레메트리**
@@ -1166,7 +1167,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneMedia.ts` | 순수 | 씬 레퍼런스 썸네일·미디어 종류 |
 | `textNodeTokens.ts` | 순수+DOM | 텍스트 노드 @토큰 판정(보기·편집 공용) · 편집칸 알약 감싸기(이어진 번호만, 원래 글자 유지 — 생성창 promptEditor 와 달리 정규화 없음) · 캐럿 글자 위치 · @ 감지 |
 | `textEditHistory.ts` | 순수 | 텍스트 노드 편집칸의 되돌리기 기록(글자·캐럿) — 알약 교체가 브라우저 기록과 어긋나 따로 둔다 |
-| `sceneSet.ts` | 순수 | Set 노드 태그 파싱·폴더 드래그 페이로드 |
+| `sceneSet.ts` | 순수 | SET 태그·라이브러리/어셋 폴더 정규화·드래그 페이로드·SET List 표시 자료 |
+| `useSceneAssetFolderCounts.ts` | 훅 | 프로젝트별 어셋 트리 한 번 조회·필터 없는 재귀 파일 수. 실패·불완전 탐색은 확인 불가, 문서에 저장하지 않음 |
 | `sceneGroupSelection.ts` | 순수 | 그룹 클릭/드래그 대상·잠긴 그룹과 제목의 이동 제외 계산 |
 | `sceneHead.ts` | 순수 | 제목의 저장 스타일을 본문·편집·읽기·GPU에 같은 글꼴·정렬·꾸밈으로 적용 |
 | `sceneDragSession.ts` | 순수 | 전역 드래그 리스너 + rAF 합치기(환경 주입). 이동 이벤트의 `buttons` 가 0 이면 놓친 mouseup 으로 보고 취소의 길로 끝낸다 — 끌기를 흉내 내는 시험은 `buttons: 1`. `settle()` = 남은 끌기를 지금 끝낸다(보드 위의 새 누름이 첫머리에서 부른다). `rebase()` = 도는 끌기의 `onRebase` 를 부른다 — 끄는 중에 밖에서 씬이 갱신돼 값이 갈렸을 때 끌기가 쥔 좌표·크기를 받은 값 위에 다시 얹는다(값을 끄는 중에 바꾸는 끌기만 건다) |
