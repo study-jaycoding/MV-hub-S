@@ -11,6 +11,8 @@ import { SideMark } from "../common/FolderTreeView";
 import { WorkspaceMark } from "../common/WorkspaceMark";
 import { FolderIcon } from "../FolderIcon";
 import { assetFileCount, FolderTree } from "./FolderTree";
+import { DRAG_TYPES } from "../../lib/dragTypes";
+import { encodeSceneFolderDrag } from "../../lib/sceneSet";
 import { FOLDER_KIND_TONE, type AssetFolderKind, type AssetTypeFilter } from "./assetsViewModel";
 
 export function AssetsSidebar({
@@ -78,6 +80,13 @@ export function AssetsSidebar({
           type="button"
           className={"proj-row open assets-root-row" + (missing ? " missing" : atRoot ? " state st-see" : "")}
           title={project}
+          draggable={!missing && !!project && project !== "imp/cap"}
+          onDragStart={(e) => {
+            const payload = encodeSceneFolderDrag({ kind: "asset", project, projectId, path: "" });
+            if (!payload) { e.preventDefault(); return; }
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setData(DRAG_TYPES.assetFolder, payload);
+          }}
           onClick={onRoot}
           onMouseDown={(e) => { if (e.button === 1 && onOpenTab) e.preventDefault(); }}
           onAuxClick={(e) => { if (e.button === 1 && onOpenTab) { e.preventDefault(); onOpenTab(""); } }}
@@ -103,6 +112,7 @@ export function AssetsSidebar({
             meta={meta}
             sourceOnly={sourceOnly}
             project={project}
+            projectId={projectId}
             onContextMenu={openFolderMenu}
           />
         )}

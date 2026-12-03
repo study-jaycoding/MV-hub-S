@@ -319,12 +319,13 @@ def location_info(location_id: str,request: Request):
 @local_router.get('/receipts')
 @local_router.get('/status')
 def local_status(request: Request,project_id: str | None=None):
-    from ..services import asset_destination
+    from ..services import asset_destination, generation_asset_destinations
     owner=_local_owner(request)
     account_key=active_account.account_key() or ''
     with db.get_connection() as conn:
         return {'items':ledger.status_rows(conn,owner,project_id),
                 'destinations': asset_destination.status(conn, owner),
+                'generation_destinations': generation_asset_destinations.status(conn, owner),
                 'summary': {**ledger.transfer_summary(conn,owner,account_key,_proxy.base_url()),
                             'unsendable': asset_backfill.skipped_count(owner,account_key,_proxy.base_url()),
                             'rescanning': asset_backfill.rescanning(owner,account_key,_proxy.base_url())}}
@@ -476,7 +477,9 @@ async def _local_ingest(request,file,original_file_path,target_project_id,target
 
 @local_router.post('/retry')
 def retry(request: Request):
+    from ..services import generation_asset_destinations
     with db.get_connection() as conn:
         ledger.retry_failed(conn,_local_owner(request),active_account.account_key() or '',_proxy.base_url())
+        generation_asset_destinations.retry(conn, _local_owner(request))
     asset_backfill.request_rescan()
     return local_status(request)

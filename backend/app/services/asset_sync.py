@@ -433,7 +433,7 @@ async def run_backfill():
 
 
 async def run_worker():
-    from . import asset_destination
+    from . import asset_destination, generation_asset_destinations
     while True:
         try:
             more = False
@@ -441,6 +441,7 @@ async def run_worker():
                 more = await to_thread_non_abandon(process_one)
                 await to_thread_non_abandon(verify_one)
             more = await to_thread_non_abandon(asset_destination.process_one) or more
+            more = await generation_asset_destinations.process_one() or more
         except Exception:
             more = False
         await asyncio.sleep(0.1 if more else 5)

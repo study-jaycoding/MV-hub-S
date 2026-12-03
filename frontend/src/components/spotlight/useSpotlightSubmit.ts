@@ -205,6 +205,8 @@ export function useSpotlightSubmit({
         model,
         optionValues,
         tags: targetTags,
+        assetDestinations: effectiveAssignment?.assetDestinations,
+        assignmentError: effectiveAssignment?.error,
         armedAutoTags,
         activeProjectId: targetProjectId,
         folderPath: targetFolderPath,

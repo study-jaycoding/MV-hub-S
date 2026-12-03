@@ -31,7 +31,7 @@ export function cardColor(card: SceneCard, listKind: string | null): string {
     case "text": return "#b57aff";
     case "set": return "#e8c341";
     case "list":
-      return listKind === "reference" ? "#7fa9ff" : listKind === "text" ? "#b57aff" : listKind === "empty" ? "#8a909a"
+      return listKind === "set" ? "#e8c341" : listKind === "reference" ? "#7fa9ff" : listKind === "text" ? "#b57aff" : listKind === "empty" ? "#8a909a"
         : listKind === "mixed" || listKind === "invalid" ? "#ff6b6b" : ACCENT;
     default: return ACCENT;
   }

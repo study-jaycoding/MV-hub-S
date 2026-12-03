@@ -678,6 +678,7 @@
 .scene-setnode-pill.edit::placeholder { color: var(--muted); }
 /* 아이콘 자리 = 같은 폭 — 📁 가 # 보다 넓어 태그 칸 글이 9px 왼쪽에서 시작했다(Jay 2026-10-30) */
 .scene-setnode-icon { flex: none; width: 14px; display: inline-flex; justify-content: center; opacity: 0.85; }
+.scene-setnode-asset { color: #7fd48c; font-size: 10px; font-weight: 700; margin-top: 4px; }
 /* 폴더 = 프로젝트 칩(자기 색 채움 · 크게) + 그 아래 폴더 단계마다 칩 하나(Jay 2026-11-02 C안 1안) — 넘치면 줄을 바꿔 글이 잘리지 않고,
    폴더를 끌어 놓으면 SceneBoard 가 넘친 만큼 카드를 늘린다. 프로젝트 이름은 낱말 사이에서만 꺾는다 */
 .scene-setnode-project {
@@ -738,6 +739,11 @@
 .scene-card-list { --lc: var(--accent); }
 .scene-card-list.lk-reference { --lc: #7fa9ff; }
 .scene-card-list.lk-text { --lc: #b57aff; }
+.scene-card-list.lk-set { --lc: #e8c341; }
+.scene-setlist-name { min-width: 0; overflow-wrap: anywhere; }
+.scene-setlist-name small { display: block; color: var(--muted); font-size: 10px; }
+.scene-setlist-summary { font-size: 10px; color: #e8c341; padding: 5px; }
+.scene-setlist-error { font-size: 11px; color: #ff6b6b; padding: 5px; }
 .scene-card-list.lk-empty { --lc: #8a909a; }
 .scene-card-list.lk-mixed,
 .scene-card-list.lk-invalid { --lc: #ff6b6b; }

@@ -1,6 +1,7 @@
 // 허브가 GET /api/auth/config 의 정상 응답으로 알린 기능 표식. 미확인과 확인된 빈 목록은 구분한다.
 //  request_retry_v1 = 생성·Comfy 요청을 답이 없을 때 같은 요청표로 한 번 더 보내도 되는 허브(계정 확인 + run_key 장부, Jay 결정 2A).
 let features = new Set<string>();
+export const ASSET_DESTINATIONS_FEATURE = "generation_asset_destinations_v1";
 let known = false;
 let resolveKnown!: () => void;
 const ready = new Promise<void>((resolve) => { resolveKnown = resolve; });

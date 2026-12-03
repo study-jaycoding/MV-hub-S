@@ -494,7 +494,7 @@ class AssetTreeCacheTests(unittest.TestCase):
         expected = [{"name": "captures", "type": "dir", "children": []}]
         with (
             patch("app.services.asset_watcher.watch_combined") as watch_combined,
-            patch.object(asset_tree, "read_combined_tree", return_value=expected),
+            patch.object(asset_tree, "read_combined_tree_snapshot", return_value=asset_tree.AssetTreeSnapshot(expected, False)),
         ):
             result = assets.project_tree(
                 SimpleNamespace(),
@@ -504,11 +504,28 @@ class AssetTreeCacheTests(unittest.TestCase):
             )
 
         self.assertEqual(result["children"], expected)
+        self.assertTrue(result["complete"])
         watch_combined.assert_called_once_with(
             assets.ASSETS_ROOT,
             assets._COMBINED_INTERNAL,
             tuple(assets._INTERNAL_FOLDERS),
         )
+
+    def test_router_preserves_incomplete_tree_status_for_folder_counts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for snapshot in (asset_tree.AssetTreeSnapshot([], False, truncated=True),
+                             asset_tree.AssetTreeSnapshot([], False, failures=1)):
+                with (
+                    patch.object(assets, "_project_dir_info", return_value=(root, False, None)),
+                    patch("app.services.asset_watcher.watch"),
+                    patch.object(asset_tree, "read_project_tree_snapshot", return_value=snapshot),
+                    patch("app.services.asset_watcher.watch_combined"),
+                    patch.object(asset_tree, "read_combined_tree_snapshot", return_value=snapshot),
+                ):
+                    for project in ("temporary", assets._COMBINED_INTERNAL):
+                        result = assets.project_tree(SimpleNamespace(), BackgroundTasks(), project=project, fresh=False)
+                        self.assertFalse(result["complete"])
 
 
 if __name__ == "__main__":

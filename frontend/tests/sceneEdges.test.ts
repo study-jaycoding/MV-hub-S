@@ -155,7 +155,7 @@ describe("resolveEdgeRole", () => {
     const cards = [node("S", "set"), node("G", "generation")];
     const e: SceneEdge = { id: "e", from: "S", to: "G" };
     expect(canConnect(cards[0], cards[1])).toBe(true);
-    expect(canConnect(cards[0], node("L", "list"))).toBe(false);
+    expect(canConnect(cards[0], node("L", "list"))).toBe(true);
     expect(resolveEdgeRole(e, byId(cards), {})).toBe("set");
   });
   it("reference 카드 소스 → 'ref'", () => {

@@ -56,6 +56,20 @@ it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", ver
 });
 
 describe("모습 열쇠", () => {
+  it("어셋 SET 파일 수와 SET List 순서·폴더·태그는 GPU 텍스처 열쇠에 반영된다", () => {
+    const a: SceneCard = { id: "a", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "A", path: "shots/one" }, tagsText: "hero" } };
+    const b: SceneCard = { id: "b", kind: "set", x: 0, y: 0, setCfg: { folder: { projectId: "P", path: "render/two" } } };
+    const list: SceneCard = { id: "list", kind: "list", x: 0, y: 0 };
+    const options = input({ cards: [a, list].map(card => ({ card, w: 260, h: 250 })), listKind: () => "set",
+      build: { ...build, cardsById: new Map([a, b, list].map(c => [c.id, c])), resolvedEdges: [a, b].map(c => ({ id: c.id, from: c.id, to: "list" })), assetFolderCounts: { a: 1 } } });
+    const first = buildGpuScene(options);
+    options.build.assetFolderCounts = { a: 2 }; list.listOrder = ["b", "a"];
+    const changed = buildGpuScene(options);
+    for (const id of ["a", "list"]) expect(changed.requests.find(r => r.id === id)?.key).not.toBe(first.requests.find(r => r.id === id)?.key);
+    const item = buildBoardItem(list, { id: "list", x: 0, y: 0, w: 260, h: 250 }, options.build);
+    expect(item).toMatchObject({ kind: "list", mode: "rows", color: "#e8c341", label: "폴더 2곳 · 어셋 1 · 라이브러리 1",
+      rows: [{ text: "two", setRow: { asset: false, number: 1, parent: "render" } }, { text: "one", setRow: { asset: true, number: 2, parent: "shots", tags: "#hero" } }, { text: "폴더 2곳 · 어셋 1 · 라이브러리 1" }] });
+  });
   it("위치·고름만 바뀌면 열쇠가 같고(다시 굽지 않음), 글이 바뀌면 달라진다", () => {
     const a = buildGpuScene(input()).requests.find((r) => r.id === "t")!;
     const moved = buildGpuScene(input({ cards: [{ card: text("t", 500), w: 260, h: 120 }], selected: new Set(["t"]) })).requests.find((r) => r.id === "t")!;

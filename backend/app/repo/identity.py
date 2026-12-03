@@ -574,6 +574,7 @@ _REMAP_PLAN: tuple[tuple[str, str, str], ...] = (
     ("asset_location", "owner_uid", "assetsync"),
     ("asset_sync_outbox", "owner_uid", "assetsync"),
     ("asset_destination_outbox", "owner_uid", "assetsync"),
+    ("generation_asset_destination", "owner_uid", "plain"),
     ("asset_owner_folder", "owner_uid", "assetsync"),
     ("asset_upload_token", "owner_uid", "assetsync"),
     ("asset_comment", "author", "plain"),

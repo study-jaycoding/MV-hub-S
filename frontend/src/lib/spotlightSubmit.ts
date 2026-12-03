@@ -1,3 +1,5 @@
+import { ASSET_DESTINATIONS_FEATURE, hubHasFeature } from "./hubFeatures";
+import type { GenerationAssetDestination } from "../shared/contracts/generation";
 import { tagsProblem } from "./nameGuard";
 import { measureImageSize } from "./aspectAuto";
 import { refSrc } from "./promptParts";
@@ -46,6 +48,7 @@ export interface SpotlightCreateBody {
   })[];
   project_id?: string;
   folder_path?: string;
+  asset_destinations?: GenerationAssetDestination[];
 }
 
 // 내레이션(text2speech_v2) 엔진별 대본 글자 한도 — 제출 검증과 대본 칸의 글자 수 표시가 같은 값을 쓴다.
@@ -55,6 +58,8 @@ export const SPEECH_TEXT_LIMITS: Record<string, number> = {
 };
 
 interface Params {
+  assetDestinations?: GenerationAssetDestination[];
+  assignmentError?: string;
   text: string;
   inlineRefs: ChipRef[];
   trayRefs: ChipRef[];
@@ -110,6 +115,8 @@ function validateMediaRefTokenPresence(text: string, refs: { type: string }[]): 
 
 // 직접 재생성은 useGenerationCardActions에서 같은 capability 게이트를 적용한다.
 export function buildSpotlightCreateBody({
+  assetDestinations,
+  assignmentError,
   text,
   inlineRefs,
   trayRefs,
@@ -123,6 +130,9 @@ export function buildSpotlightCreateBody({
   folderPath,
   costContext,
 }: Params): { body: SpotlightCreateBody | null; error: string | null } {
+  if (assignmentError) return { body: null, error: assignmentError };
+  if (assetDestinations?.length && !hubHasFeature(ASSET_DESTINATIONS_FEATURE))
+    return { body: null, error: "이 허브는 어셋 폴더 저장을 지원하지 않습니다. 허브를 업데이트하세요." };
   // Set 카드의 태그는 검사 없이 여기로 온다 — 주소 한 칸에 못 들어가는 이름(/ · . ..)은 생성 전에 막는다(조작 규칙 53 — lib/nameGuard). 조용히 빼지 않는다.
   const tagProblem = tagsProblem(tags ?? []);
   if (tagProblem) return { body: null, error: `${tagProblem} — Set 카드의 태그를 고친 뒤 생성하세요.` };
@@ -151,6 +161,7 @@ export function buildSpotlightCreateBody({
       references: [{ ...assetIdentity(ref), file_path: ref.file_path, type: "video", role: "input_video",
         name: ref.name, thumbnail: ref.thumb, source_gen_id: ref.source_gen_id }],
       tags: tags?.length ? tags : undefined, auto_tags: armedAutoTags, project_id: activeProjectId, folder_path: folderPath || undefined,
+      ...(assetDestinations?.length ? { asset_destinations: assetDestinations } : {}),
     } };
   }
   if (isTtsModel(model) && model !== "text2speech_v2") {
@@ -164,7 +175,9 @@ export function buildSpotlightCreateBody({
     const error = audioParamsError(model, params) || audioReferenceError(model, params, references);
     if (error) return { body: null, error };
     return { error: null, body: { prompt: text, display_prompt: displayPrompt || undefined, model, params, references,
-      tags: tags?.length ? tags : undefined, auto_tags: armedAutoTags, project_id: activeProjectId, folder_path: folderPath || undefined } };
+      tags: tags?.length ? tags : undefined, auto_tags: armedAutoTags, project_id: activeProjectId, folder_path: folderPath || undefined,
+      ...(assetDestinations?.length ? { asset_destinations: assetDestinations } : {}),
+    } };
   }
   if (model === "text2speech_v2") {
     if (!text.trim()) return { body: null, error: "내레이션 텍스트를 입력하세요." };
@@ -180,6 +193,7 @@ export function buildSpotlightCreateBody({
       params: { variant, voice_id: optionValues.voice_id, voice_type: "preset" }, references: [],
       tags: tags?.length ? tags : undefined, auto_tags: armedAutoTags,
       project_id: activeProjectId, folder_path: folderPath || undefined,
+      ...(assetDestinations?.length ? { asset_destinations: assetDestinations } : {}),
     } };
   }
   // 시작·끝 프레임(@simage·@eimage)·번호 매김·역할 배지는 Seedance 와 시작·끝 프레임을 받는 영상 모델(Kling·Gemini·Wan·MiniMax)이 같이 쓴다.
@@ -276,6 +290,7 @@ export function buildSpotlightCreateBody({
       })),
       project_id: activeProjectId,
       folder_path: folderPath || undefined,
+      ...(assetDestinations?.length ? { asset_destinations: assetDestinations } : {}),
     },
   };
 }

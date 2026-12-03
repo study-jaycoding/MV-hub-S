@@ -245,6 +245,20 @@ async def create_gen_request(body: GenRequestIn, request: Request):
         if not body.create:
             raise HTTPException(status_code=400, detail="create 본문이 필요합니다")
         data = body.create.model_dump()
+        destinations = []
+        destination_context = None
+        if data.get("asset_destinations"):
+            from .assets import generation_destinations
+            from ..services import shared_connection
+            owner = creator_uid or active_account.active_uid() or actor_id(request)
+            destinations = await asyncio.to_thread(generation_destinations, request,
+                data["asset_destinations"], workspace.model_dump(), owner)
+            data["asset_destinations"] = [{"project": item["project_name"], "dir": item["relative_dir"],
+                **({"project_id": item["project_id"]} if item.get("project_id") else {})} for item in destinations]
+            destination_context = {"owner_uid": owner, "account_key": active_account.account_key() or "",
+                "server_origin": await asyncio.to_thread(shared_connection.base_url), "workspace": workspace.model_dump()}
+        else:
+            data.pop("asset_destinations", None)  # An old contract without the field means an empty list.
         data["params"] = fresh_params(data["model"], data.get("params"))
         try:
             await cli_bridge.validate_media_submission(data["model"], data["prompt"], data["params"], data["references"])
@@ -277,6 +291,8 @@ async def create_gen_request(body: GenRequestIn, request: Request):
             source_gen_id=body.source_gen_id,
             workspace=workspace.model_dump(),
             data=data,
+            asset_destinations=destinations,
+            asset_destination_context=destination_context,
             canvas_link=canvas_link,
             idempotency_key=body.idempotency_key if not canvas_link else None,
             request_contract=(

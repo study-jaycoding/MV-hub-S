@@ -56,7 +56,7 @@ export function canConnect(
   if (from.kind === "head" || to.kind === "head" || from.kind === "memo" || to.kind === "memo") return false; // 제목·메모는 연결하지 않는 글이다.
   // Set은 프롬프트를 대체하는 텍스트가 아니라 생성 목적지/태그 메타데이터다.
   // 생성 목적지를 받는 카드에만 직접 연결한다.
-  if (from.kind === "set") return to.kind === "generation" || to.kind === "comfy";
+  if (from.kind === "set") return to.kind === "generation" || to.kind === "comfy" || to.kind === "list";
   if (from.kind === "output") return false; // output 은 출력 포트가 없다 — 소스가 될 수 없음
   if (from.kind === "render")
     // render 안 생성물을 View 재생 · 생성카드 레퍼런스 · 리스트로 다시 수집(중첩).
@@ -69,7 +69,11 @@ export function canConnect(
     // 출력을 아직 못 푸는 INPUT 은 생성 카드에만 미리 이어 둘 수 있다(놓은 칸을 선에 기억 — Jay 2026-10-29).
     //  출력을 고르기 전엔 resolvePortEdges 가 이 선을 빼므로 아무것도 전하지 않는다.
     if (!real) return to.kind === "generation";
-    return canConnect(real, to);
+    return canConnect(real, to, cardsById, edges);
+  }
+  if (from.kind === "list" && cardsById && edges) {
+    const kind = collectListInputs(from.id, cardsById, resolvePortEdges(cardsById, edges)).kind;
+    if (kind === "set") return ["generation", "comfy", "list", "output"].includes(to.kind);
   }
   // 여기 오면 from 은 output/input 이 아니다(위에서 처리) — output 은 출력 포트 있는 소스만(view 제외).
   if (to.kind === "output") return from.kind !== "view";
@@ -188,7 +192,8 @@ export function resolvePortEdges(
 // text 만 들어오면 그 텍스트를 order/연결 순으로 합친다. 레퍼런스(+ 생성물)는 reference. 텍스트가 섞이거나
 // model 등이 섞이면 사용 불가로 표시.
 export interface ListInputs {
-  kind: "empty" | "generation" | "text" | "reference" | "mixed" | "invalid";
+  kind: "empty" | "generation" | "text" | "reference" | "set" | "mixed" | "invalid";
+  setCardIds: string[];
   sourceIds: string[]; // 정렬된 직접 입력 소스 카드 id(행 표시·순서 변경 기준)
   generationCardIds: string[]; // generation 수집일 때 그 카드들
   // reference 수집일 때 레퍼런스를 내는 카드들(중첩 list 까지 펼침) — 레퍼런스 카드, 섞였으면 생성 카드·생성 Comfy 도.
@@ -675,8 +680,14 @@ export function comfyPortDelta(card: SceneCard, key: string, metadata = comfyMet
 }
 
 /** 목적 없는 미디어는 자동 점, 글은 맞는 후보가 하나일 때만 연결한다. */
+function isSetSource(from: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[]): boolean {
+  const source = from.kind === "input" ? cards.get(resolveInputSourceId(from.id, cards, edges) || "") : from;
+  return source?.kind === "set" || (source?.kind === "list" &&
+    collectListInputs(source.id, cards, resolvePortEdges(cards, edges, false)).kind === "set");
+}
+
 export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
-  if (from.kind === "set") return key === undefined || key === COMFY_SET_PLACEHOLDER ? COMFY_SET_PLACEHOLDER : undefined;
+  if (isSetSource(from, cards, edges)) return key === undefined || key === COMFY_SET_PLACEHOLDER ? COMFY_SET_PLACEHOLDER : undefined;
   if (to.comfyCfg?.inputBindingVersion !== 1 && !comfyRoleBindings(to.comfyCfg)) return;
   const candidates = comfyInputPorts(to.comfyCfg).filter(port => comfyPortAcceptsSource(port, from, to, cards, edges));
   if (comfyNodeBindings(to.comfyCfg)) {
@@ -700,7 +711,7 @@ export function selectComfyInput(from: SceneCard, to: SceneCard, cards: Map<stri
 }
 
 export function comfyConnectionReason(from: SceneCard, to: SceneCard, cards: Map<string, SceneCard>, edges: SceneEdge[], key?: string): string | undefined {
-  if (to.kind === "comfy" && key === COMFY_SET_PLACEHOLDER && from.kind !== "set") return "SET 입력점에는 SET 카드만 연결할 수 있습니다";
+  if (to.kind === "comfy" && key === COMFY_SET_PLACEHOLDER && !isSetSource(from, cards, edges)) return "SET 입력점에는 SET 또는 SET List만 연결할 수 있습니다";
   if (to.kind !== "comfy" || !comfyBound(to.comfyCfg) || selectComfyInput(from, to, cards, edges, key) !== undefined) return;
   if (key === undefined && comfyNodeBindings(to.comfyCfg)) return "입력점이 여러 개이거나 연결할 수 없습니다 — 목적 Ref·Text 점을 고르세요";
   const port = comfyInputPorts(to.comfyCfg).find(item => item.key === key);
@@ -711,7 +722,8 @@ function comfyPortAcceptsSource(port: ComfyInputPort, from: SceneCard, to: Scene
   if (port.enabled === false) return false;
   const source = from.kind === "input" ? cards.get(resolveInputSourceId(from.id, cards, edges) || "") : from;
   if (!source) return false;
-  if (port.type === "set" || source.kind === "set") return port.type === "set" && source.kind === "set";
+  const setSource = isSetSource(source, cards, edges);
+  if (port.type === "set" || setSource) return port.type === "set" && setSource;
   if (port.type === "auto") {
     if (source.kind === "comfy") {
       const declared = comfyDeclaredKinds(source.comfyCfg?.content);
@@ -894,7 +906,7 @@ function collectListInputsIndexed(
     .map((e) => ({ e, c: cardsById.get(e.from) }))
     .filter((x): x is { e: SceneEdge; c: SceneCard } => !!x.c);
   if (!sources.length)
-    return { kind: "empty", sourceIds: [], generationCardIds: [], referenceCardIds: [], text: "" };
+    return { kind: "empty", sourceIds: [], generationCardIds: [], referenceCardIds: [], setCardIds: [], text: "" };
   const sorted = sortByConnectionOrder(sources);
   const sourceIds = sorted.map((s) => s.c.id); // 직접 소스(행표시·reorder용) — 중첩이어도 그대로.
 
@@ -924,21 +936,33 @@ function collectListInputsIndexed(
     return nestedLists.get(c.id) ?? null;
   };
 
-  type SourceKind = "generation" | "text" | "reference" | "other";
+  type SourceKind = "generation" | "text" | "reference" | "set" | "other";
   const sourceKindOf = (c: SceneCard): SourceKind => {
     if (c.kind === "generation" || c.kind === "render") return "generation";
     if (c.kind === "text") return "text";
+    if (c.kind === "set") return "set";
     if (c.kind === "reference") return "reference";
     const comfyKind = listComfyKindOf(c);
     if (comfyKind) return comfyKind;
     if (c.kind === "list") {
       const li = nestedListInputsOf(c);
-      if (li?.kind === "generation" || li?.kind === "text" || li?.kind === "reference") return li.kind;
+      if (li?.kind === "generation" || li?.kind === "text" || li?.kind === "reference" || li?.kind === "set") return li.kind;
       return "other";
     }
     return "other";
   };
   const classified = sorted.map((s) => ({ ...s, sourceKind: sourceKindOf(s.c) }));
+
+  if (classified.every((s) => s.sourceKind === "set")) {
+    const ids = [...new Set(classified.flatMap(({ c }) => c.kind === "set" ? [c.id] : nestedListInputsOf(c)?.setCardIds || []))];
+    const current = new Set(ids);
+    const setCardIds: string[] = [];
+    for (const id of [...(cardsById.get(listId)?.listOrder || []), ...ids])
+      if (current.delete(id)) setCardIds.push(id);
+    return { kind: "set", sourceIds, setCardIds, generationCardIds: [], referenceCardIds: [], text: "" };
+  }
+  if (classified.some((s) => s.sourceKind === "set"))
+    return { kind: "mixed", sourceIds, setCardIds: [], generationCardIds: [], referenceCardIds: [], text: "" };
 
   // generation kind: 중첩 list/render 를 그 안 생성물 id 로 펼친다(순서보존·중복제거).
   const generationIdsFrom = (c: SceneCard): string[] => {
@@ -961,14 +985,14 @@ function collectListInputsIndexed(
           seenGen.add(id);
           generationCardIds.push(id);
         }
-    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], text: "" };
+    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "" };
   }
   if (classified.every((s) => s.sourceKind === "text"))
     return {
       kind: "text",
       sourceIds,
       generationCardIds: [],
-      referenceCardIds: [],
+      referenceCardIds: [], setCardIds: [],
       // 텍스트 소스는 상류(comfy 등)까지 따라 읽는다. 중첩 list 는 그 리스트의 합친 텍스트를 쓴다.
       text: classified
         .map((s) =>
@@ -1011,7 +1035,7 @@ function collectListInputsIndexed(
       kind: "reference",
       sourceIds,
       generationCardIds: [],
-      referenceCardIds: ordered,
+      referenceCardIds: ordered, setCardIds: [],
       text: "",
     };
   }
@@ -1023,7 +1047,7 @@ function collectListInputsIndexed(
     kind: hasNonGenText ? "invalid" : "mixed",
     sourceIds,
     generationCardIds: [],
-    referenceCardIds: [],
+    referenceCardIds: [], setCardIds: [],
     text: "",
   };
 }
@@ -1531,12 +1555,6 @@ function resolveEdgeRoleWithContext(
   const rawFrom = cardsById.get(edge.from);
   // Set 노드는 명시 role 이 있어도(예전 저장분 "text") 세트 전용 레인으로 — 'Set 은 전용 포트로만'(2026-09-09).
   if (rawFrom?.kind === "set") return "set";
-  const target = cardsById.get(edge.to);
-  if (target?.kind === "comfy" && comfyBound(target.comfyCfg) && edge.comfyInput) {
-    const port = comfyInputPorts(target.comfyCfg).find(item => item.key === edge.comfyInput);
-    if (port) return port.lane;
-  }
-  if (edge.role) return edge.role;
   // 소스가 input(무선)이면 실제 소스 종류로 색을 맞춘다 — 못 풀면 그대로(중립 폴백).
   const fromId =
     rawFrom?.kind === "input" && edges
@@ -1545,6 +1563,14 @@ function resolveEdgeRoleWithContext(
           : resolveInputSourceId(edge.from, cardsById, edges)) ?? edge.from
       : edge.from;
   const from = cardsById.get(fromId);
+  if (from?.kind === "set" || (from?.kind === "list" && edges &&
+      collectListInputs(from.id, cardsById, resolvePortEdges(cardsById, edges, false)).kind === "set")) return "set";
+  const target = cardsById.get(edge.to);
+  if (target?.kind === "comfy" && comfyBound(target.comfyCfg) && edge.comfyInput) {
+    const port = comfyInputPorts(target.comfyCfg).find(item => item.key === edge.comfyInput);
+    if (port) return port.lane;
+  }
+  if (edge.role) return edge.role;
   const to = cardsById.get(edge.to);
   // 소스 종류를 먼저 본다 — 텍스트→리스트여도 '텍스트'(보라)로. 모델/텍스트/레퍼런스는 소스색 우선.
   // 텍스트 노드 입력: 텍스트를 주는 소스(comfy 텍스트·텍스트 노드·텍스트 리스트)면 텍스트색(보라),
@@ -1560,7 +1586,6 @@ function resolveEdgeRoleWithContext(
         : "ref";
     return "ref"; // reference·generation → 레퍼런스(파랑)
   }
-  if (from?.kind === "set") return "set"; // Set 노드 전용 레인(생성 카드의 텍스트 입력 아래)
   if (from?.kind === "model") return "model";
   if (from?.kind === "text") return "text";
   if (from?.kind === "comfy") {

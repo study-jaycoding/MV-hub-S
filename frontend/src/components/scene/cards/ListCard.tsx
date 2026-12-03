@@ -16,6 +16,8 @@ import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
 import { CloudOffIcon, LinkOffIcon } from "../../common/ViewIcons";
 import { CARD_W } from "../sceneColors";
+import { sceneSetListRows } from "../../../lib/sceneSet";
+import { FolderIcon } from "../../FolderIcon";
 
 // 격자 칸 번호 알약 색 = 종류(이미지 파랑·영상 라임·오디오 보라 — 레퍼런스 줄과 같은 규칙, Jay 2026-10-29)
 const kindOf = (type?: string) => (type === "video" ? "video" : type === "audio" ? "audio" : "image");
@@ -68,6 +70,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   const moveTip = reorderable ? "\n드래그 = 순서 바꾸기" : "\n더블클릭 = 크게 보고 순서 바꾸기";
   // 동종 수집기 — 생성카드들(→View 재생) 또는 텍스트들(→합친 텍스트). input(무선)은 실제 소스로 해석.
   const li = collectListInputs(card.id, cardsById, resolvedEdges);
+  const sets = li.kind === "set" ? sceneSetListRows(li.setCardIds.map((id) => cardsById.get(id)!).filter(Boolean)) : null;
   const label =
     li.kind === "generation"
       ? `생성물 ${li.generationCardIds.length}개`
@@ -101,7 +104,21 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   // 속은 한 벌만 그린다 — 접힌 노드에서는 카드 칸에, 펼치면 떠 있는 칸에(같은 항목 칸이 두 곳에 있지 않게: 순서 끌기가 칸 자리를 잰다)
   const body = (
         <div className="scene-listnode-body">
-          {li.kind === "generation" ? (
+          {sets ? (
+            <div className="scene-listrows" data-reorder>
+              {sets.rows.map((row, index) => (
+                <div key={row.id} className="scene-listrow scene-setlist-row" data-reid={row.id}>
+                  {reorderable && <span className="scene-listrow-grip" title="드래그 = 순서 바꾸기"
+                    onMouseDown={(e) => startReorder(e, card.id, row.id, "v")}>⠿</span>}
+                  <span>{index + 1}</span>
+                  {row.asset ? <FolderIcon width={16} height={14} /> : <span>📁</span>}
+                  <span className="scene-setlist-name">{row.name}<small>{row.parent}</small><small>{row.tags}</small></span>
+                </div>
+              ))}
+              <div className="scene-setlist-summary">{sets.label}</div>
+              {sets.error && <div role="alert" className="scene-setlist-error">{sets.error}</div>}
+            </div>
+          ) : li.kind === "generation" ? (
             // 생성물 — 텍스트처럼 한 행씩(그립+작은 썸네일+라벨), 왼쪽 그립(⠿)을 잡아 드래그로 순서 변경.
             <div className="scene-listrows" data-reorder>
               {li.sourceIds.map((cid) => {
@@ -365,7 +382,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
         <>
           <span className="scene-port in" title={"리스트 입력\n생성·텍스트·레퍼런스 카드를 이어 모은다"} />
           <span
-            className="scene-port out"
+            className={"scene-port out" + (li.kind === "set" ? " lane-set" : "")}
             onMouseDown={(e) => onOutPortDown(e, card.id)}
             title={"리스트 출력\n드래그 = View(재생)·생성 카드에 연결"}
           />

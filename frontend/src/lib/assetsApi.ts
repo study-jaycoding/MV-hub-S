@@ -45,6 +45,7 @@ export interface AssetTransferSummary {
 export interface AssetSyncStatus {
   items: AssetSyncReceipt[];
   destinations?: { sync_id: string; state: string; project_name: string; last_error_code?: string | null }[];
+  generation_destinations?: { id: string; generation_id: string; project_name: string; relative_dir: string; state: string; ready: number; total: number; last_error?: string | null }[];
   summary?: AssetTransferSummary; // 옛 허브에는 없다
 }
 

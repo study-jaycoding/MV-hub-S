@@ -1,3 +1,4 @@
+import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
 import { isSceneTrashed } from "../../lib/sceneTrash";
 import { TableCard } from "./cards/TableCard";
 import { PageCard, PagePlacementPreview } from "./cards/PageCard";
@@ -1298,6 +1299,7 @@ export function SceneBoard({
 
   // 전역 어셋 버전 표 구독 — 어셋 원본이 바뀌어 버전이 갱신되면 리렌더돼 카드 썸네일 URL 을 다시 만든다.
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);
+  const assetFolderCounts = useSceneAssetFolderCounts(cards);
   // Comfy '생성중' 모듈 store 구독 — 탭 전환(언마운트·재마운트)에도 실행중 표시가 살아있게(#2).
   useSyncExternalStore(subscribeComfyRunning, getComfyRunningVersion, getComfyRunningVersion);
   // 서버에 없는 레퍼런스 판정(assets.locate) 구독 — 판정이 오면 레퍼런스 카드를 빨간 테두리로 다시 그린다.
@@ -2261,7 +2263,7 @@ export function SceneBoard({
   const reorderListToIndex = (listId: string, fromCardId: string, insertIndex: number) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const li = collectListInputs(listId, byId, resolvePortEdges(byId, edgesRef.current));
-    const order = [...(li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
+    const order = [...(li.kind === "set" ? li.setCardIds : li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
     const fi = order.indexOf(fromCardId);
     if (fi < 0) return;
     let ti = insertIndex;
@@ -2277,7 +2279,7 @@ export function SceneBoard({
   const reorderListMultiToIndex = (listId: string, movingCids: string[], insertIndex: number) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const li = collectListInputs(listId, byId, resolvePortEdges(byId, edgesRef.current));
-    const order = [...(li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
+    const order = [...(li.kind === "set" ? li.setCardIds : li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
     const movingSet = new Set(movingCids.filter((c) => order.includes(c)));
     if (!movingSet.size) return;
     if (movingSet.size === 1) return reorderListToIndex(listId, [...movingSet][0], insertIndex);
@@ -3893,7 +3895,7 @@ export function SceneBoard({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: {
-        workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData,
+        workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts,
         filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
         folderSel: nodeFilters.folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
         waiting: (id) => comfyWaitingIds.has(id) || genWaitingFromComfy.has(id),
@@ -3928,7 +3930,7 @@ export function SceneBoard({
   }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang]);
+    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang, assetFolderCounts]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
     if (!gpuView) return [];
@@ -4557,7 +4559,7 @@ export function SceneBoard({
                           // 행 미리보기·결과 수·복사 단추·연결점·손잡이를 두 번 누른 것은 그 단추의 일이다
                           if ((e.target as HTMLElement).closest(".scene-listrow-view, .scene-listrow-count, .scene-copy-btn, .scene-port, .scene-resize")) return;
                           const k = collectListInputs(card.id, cardsById, resolvedEdges).kind;
-                          if (k !== "reference" && k !== "generation" && k !== "text") return;
+                          if (k !== "reference" && k !== "generation" && k !== "text" && k !== "set") return;
                           setSelected(new Set([card.id])); // 순서 끌기는 리스트만 선택됐을 때만 된다(텍스트 노드의 두 번 누름과 같다)
                           setListPop({ id: card.id });
                         }
@@ -4599,7 +4601,7 @@ export function SceneBoard({
                   onResizeDown={onResizeDown}
                 />
               ) : card.kind === "set" ? (
-                <SetCard
+                <SetCard assetCount={assetFolderCounts[card.id]}
                   card={inner}
                   setFolder={cardFns.setNodeSetFolder}
                   setTagsText={cardFns.setNodeSetTagsText}
@@ -4867,7 +4869,7 @@ export function SceneBoard({
               ) : card.kind === "head" ? (
                 <HeadCard mode="read" card={card} />
               ) : card.kind === "set" ? (
-                <SetCard mode="read" card={card} />
+                <SetCard mode="read" card={card} assetCount={assetFolderCounts[card.id]} />
               ) : card.kind === "list" ? (
                 <ListCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} disabledIds={disabledIds}
                   missingIds={missingIds} cardWidth={widthOf(card)} workspaceId={refWorkspaceId} getNodePreview={getNodePreview} />

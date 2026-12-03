@@ -262,6 +262,8 @@ export function useSceneGenerationSubmission({
             model: j.model,
             optionValues: j.params,
             tags: assignmentTags,
+            assetDestinations: j.assignment?.assetDestinations,
+            assignmentError: j.assignment?.error,
             armedAutoTags: [...armedAutoTags],
             activeProjectId: assignmentProjectId,
             folderPath: assignmentFolderPath,

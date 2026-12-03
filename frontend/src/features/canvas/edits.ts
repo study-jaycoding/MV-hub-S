@@ -285,8 +285,9 @@ export function applyCanvasEdit(
       cards = withRefs(cards); break;
     case "orderListItems": {
       const byId = new Map(cards.map(card => [card.id, card]));
-      const referenceList = collectListInputs(command.listId, byId, resolvePortEdges(byId, edges)).kind === "reference";
-      if (referenceList) patchCard(command.listId, card => ({ ...card, listOrder: command.orderedIds }));
+      const kind = collectListInputs(command.listId, byId, resolvePortEdges(byId, edges)).kind;
+      const referenceList = kind === "reference";
+      if (referenceList || kind === "set") patchCard(command.listId, card => ({ ...card, listOrder: command.orderedIds }));
       else edges = edges.map(edge => {
         const index = command.orderedIds.indexOf(edge.from);
         return edge.to === command.listId && index >= 0 ? { ...edge, order: index } : edge;

@@ -6,7 +6,7 @@ import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { fsaSupported } from "../../lib/downloadDir";
 import { fmtBackupWhen } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import type { AssetTransferSummary, ServerBackupVersion } from "../../lib/assetsApi";
+import type { AssetSyncStatus, AssetTransferSummary, ServerBackupVersion } from "../../lib/assetsApi";
 import {
   startResolvePythonInstall,
   type ResolveConnectionStatus,
@@ -30,6 +30,7 @@ const RESCAN_REFRESH_MS = 5000;
 export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | null) => void } = {}) {
   const t = useT();
   const [summary, setSummary] = useState<AssetTransferSummary | null>(null);
+  const [destinations, setDestinations] = useState<NonNullable<AssetSyncStatus['generation_destinations']>>([]);
   const [busy, setBusy] = useState(false);
   const aliveRef = useRef(true);
   // 자료 관리 맨 위 '전송 대기' 숫자(시안 v3) — 모르면 null
@@ -38,7 +39,10 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
   useEffect(() => { onCountRef.current?.(summary ? summary.waiting : null); }, [summary]);
   const load = useCallback(() => {
     api.assetSyncStatus().then((status) => {
-      if (aliveRef.current) setSummary(status.summary ?? null);
+      if (aliveRef.current) {
+        setSummary(status.summary ?? null);
+        setDestinations(status.generation_destinations ?? []);
+      }
     }).catch(() => { // 옛 허브·허브 없음 — 줄을 그리지 않는다. 재검사 중이면 한 번 실패해도 다음 조회를 건다
       if (aliveRef.current) setSummary((last) => (last?.rescanning ? { ...last } : last));
     });
@@ -51,18 +55,20 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
     };
   }, [load]);
   useEffect(() => {
-    if (!summary?.rescanning) return undefined; // 보충이 다시 보는 동안만 다음 수를 받는다 — 끝나면 표식이 꺼져 멈춘다
+    if (!summary?.rescanning && !destinations.some(item => ['waiting_result', 'preparing', 'copying', 'retrying'].includes(item.state))) return undefined;
     const timer = window.setTimeout(load, RESCAN_REFRESH_MS);
     return () => window.clearTimeout(timer);
-  }, [summary, load]);
+  }, [summary, destinations, load]);
   const unsendable = summary?.unsendable ?? 0;
-  if (!summary || !(summary.waiting || summary.failed || summary.needs_check || unsendable)) return null;
+  if (!summary || !(summary.waiting || summary.failed || summary.needs_check || unsendable || destinations.length)) return null;
   // 대기 수를 위(숫자 칸)에 넘기는 자리에서는 대기만 있을 때 줄을 또 그리지 않는다 — 손볼 것(실패·확인 필요·파일 없음)이 있을 때만
-  if (onCount && !(summary.failed || summary.needs_check || unsendable)) return null;
+  if (onCount && !(summary.failed || summary.needs_check || unsendable || destinations.length)) return null;
   const retry = async () => {
     setBusy(true);
     try {
-      setSummary((await api.retryAssetSync()).summary ?? null);
+      const status = await api.retryAssetSync();
+      setSummary(status.summary ?? null);
+      setDestinations(status.generation_destinations ?? []);
     } catch {
       flashMsg(t("다시 시도하지 못했습니다."));
     } finally {
@@ -83,7 +89,14 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
       ].filter(Boolean).join(" ") || undefined}>
         {t("자료 전송")} · {parts.join(" · ")}
       </span>
-      {(summary.failed > 0 || unsendable > 0) && (
+      {destinations.length > 0 && <ul aria-label="생성 결과 폴더 복사">
+        {destinations.map(item => <li key={item.id}>
+          {item.generation_id} · {item.project_name}/{item.relative_dir} · {item.ready}/{item.total} · {
+            ({ waiting_result: '생성 대기', preparing: '결과 준비', copying: '복사 중', ready: '완료', retrying: '재시도 대기', failed: '복사 실패', skipped: '중단' } as Record<string, string>)[item.state] ?? item.state}
+          {item.ready > 0 && item.ready < item.total ? ' · 부분 완료' : ''}
+        </li>)}
+      </ul>}
+      {(summary.failed > 0 || unsendable > 0 || destinations.some(item => ['failed', 'retrying'].includes(item.state))) && (
         <button className="settings-action ghost" onClick={retry} disabled={busy}>
           {t("다시 시도")}
         </button>

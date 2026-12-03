@@ -13,7 +13,7 @@ import { collectListInputs, collectRenderGenCardIds, effectiveTextOf } from "./s
 import { refMediaType, refThumbSrc } from "./sceneMedia";
 import { shownVariantCount, variantIds, type SceneCard, type SceneEdge } from "./scenes";
 import { isDraftGeneration, normalizeSeedanceDraftParams } from "./seedanceDraft";
-import { parseSceneSetTags } from "./sceneSet";
+import { parseSceneSetTags, sceneSetListRows } from "./sceneSet";
 import { spotlightParamLabel, spotlightValueLabel } from "./spotlightPromptConfig";
 import { TEXT_TOKEN_SRC, textTokenInfo, textViewBudget, cutTextForView, type TextTokenKind } from "./textNodeTokens";
 import type { Generation } from "../types";
@@ -30,16 +30,17 @@ export type BoardItem = Box & (
   | { kind: "text"; text: string; thumbs: Record<string, string | null> }
   | { kind: "model"; name: string | null; type: string; blocked: boolean; params: Array<[string, string, boolean]> }
   | { kind: "list"; mode: "thumbs" | "rows" | "label"; label: string; thumbPx: number; tiles: Tile[]; color: string;
-      rows: Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean }> }
+      rows: Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; setRow?: { asset: boolean; number: number; parent: string; tags: string } }> }
   | { kind: "generation"; state: "empty" | "blank" | "loading" | "fail" | "deleted" | "done" | "recovery"; label: string; src: string | null; fill: boolean;
       sub?: string; note?: string; // recovery(확인 쪽지)만 — 원인 또는 '자동 재실행 안 함' · 조사 결론 한 줄
       dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; logo: string;
       media: Media; disabled: boolean; unshared: boolean; lastViewed: boolean; sel: boolean }
   | ({ kind: "head"; text: string; color: string; fontSize: number } & HeadStyle)
-  | { kind: "set"; project: string | null; steps: string[]; tags: string[] }
+  | { kind: "set"; project: string | null; steps: string[]; tags: string[]; asset?: boolean; assetCount?: number | null }
 );
 
 export interface BoardBuildContext {
+  assetFolderCounts?: Record<string, number | null>;
   workspaceId: string;
   fill: boolean;
   cardsById: Map<string, SceneCard>;
@@ -129,7 +130,9 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
   if (card.kind === "set") {
     // SetCard 와 같은 값 — 프로젝트 칩 + 폴더 단계 칩, 태그는 생성 카드로 실제 넘어가는 그대로(lib/sceneSet)
     const folder = card.setCfg?.folder;
-    return { ...box, kind: "set", project: folder ? folder.projectName || folder.projectId : null, steps: folder ? folder.path.split("/") : [],
+    return { ...box, kind: "set", project: folder ? folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId) : null,
+      ...(folder?.kind === "asset" ? { asset: true, assetCount: ctx.assetFolderCounts?.[card.id] ?? null } : {}),
+      steps: folder ? (folder.path || "루트").split("/") : [],
       tags: parseSceneSetTags(card.setCfg?.tagsText || "") };
   }
   if (card.kind === "model") {
@@ -148,9 +151,16 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
       : li.kind === "reference" ? `레퍼런스 ${li.referenceCardIds.length}개` : li.kind === "mixed" ? "⚠ 혼합 입력(사용 불가)"
         : li.kind === "invalid" ? "⚠ 잘못된 입력" : "생성/텍스트/레퍼런스\n노드 연결";
     // 노드 자기 색(--lc) — 결과 수 배지 바탕
-    const color = li.kind === "reference" ? "#7fa9ff" : li.kind === "text" ? "#b57aff" : li.kind === "empty" ? "#8a909a"
+    const color = li.kind === "set" ? "#e8c341" : li.kind === "reference" ? "#7fa9ff" : li.kind === "text" ? "#b57aff" : li.kind === "empty" ? "#8a909a"
       : li.kind === "mixed" || li.kind === "invalid" ? "#ff6b6b" : ACCENT;
-    const base = { ...box, kind: "list" as const, label, thumbPx, color, tiles: [] as Tile[], rows: [] as Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean }> };
+    const base = { ...box, kind: "list" as const, label, thumbPx, color, tiles: [] as Tile[], rows: [] as Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; setRow?: { asset: boolean; number: number; parent: string; tags: string } }> };
+    if (li.kind === "set") {
+      const sets = sceneSetListRows(li.setCardIds.map((id) => ctx.cardsById.get(id)!).filter(Boolean));
+      return { ...base, mode: "rows", label: sets.label, rows: [
+        ...sets.rows.map((row, i) => ({ src: null, text: row.name, setRow: { asset: row.asset, number: i + 1, parent: row.parent, tags: row.tags } })),
+        { src: null, text: sets.label }, ...(sets.error ? [{ src: null, text: sets.error }] : []),
+      ] };
+    }
     if (li.kind === "reference") {
       const tiles: Tile[] = [];
       for (const cid of li.referenceCardIds) {
@@ -565,13 +575,23 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
         if (cy > py + ph) break; // 넘친 줄은 카드 안 스크롤 몫(DOM 도 overflow hidden)
         g.save();
         if (row.off) g.globalAlpha = 0.5;
-        roundRect(g, px, cy, pw, 30, 6);
+        roundRect(g, px, cy, pw, row.setRow ? 43 : 30, 6);
         g.fillStyle = "rgba(255,255,255,0.04)";
         g.fill();
         g.strokeStyle = "rgba(255,255,255,0.08)";
         g.lineWidth = 1;
         g.stroke();
-        if (row.text) {
+        if (row.setRow) {
+          const info = row.setRow;
+          text(g, String(info.number), px + 5, cy + 17, 10, MUTED);
+          g.fillStyle = info.asset ? "#4c9260" : "#c99d24"; g.fillRect(px + 21, cy + 7, 7, 4);
+          g.fillStyle = info.asset ? "#53a667" : "#e8c341"; g.fillRect(px + 21, cy + 10, 16, 10);
+          g.save(); g.beginPath(); g.rect(px + 43, cy, pw - 47, 43); g.clip();
+          text(g, row.text, px + 43, cy + 13, 11, TEXT, 700);
+          text(g, info.parent, px + 43, cy + 26, 9, MUTED);
+          text(g, info.tags, px + 43, cy + 38, 9, MUTED);
+          g.restore();
+        } else if (row.text) {
           g.save();
           g.beginPath();
           g.rect(px + 6, cy, pw - 12, 30);
@@ -604,7 +624,7 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
           }
         }
         g.restore();
-        cy += 33;
+        cy += row.setRow ? 46 : 33;
       }
     }
   } else if (item.kind === "generation") {
@@ -795,7 +815,10 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
     roundRect(g, px, cy, pw, 28, 8);
     g.fillStyle = SET_PC;
     g.fill();
-    text(g, "📁", px + 8 + 7, cy + 18, 12, "#06101f", 800, "center");
+    if (item.asset) {
+      g.fillStyle = "#4c9260"; g.fillRect(px + 8, cy + 8, 7, 4);
+      g.fillStyle = "#53a667"; g.fillRect(px + 8, cy + 11, 16, 10);
+    } else text(g, "📁", px + 8 + 7, cy + 18, 12, "#06101f", 800, "center");
     g.save();
     g.beginPath();
     g.rect(px + 8 + 14 + 5, cy, pw - 8 - 14 - 5 - 20, 28);
@@ -804,6 +827,10 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
     g.restore();
     text(g, "×", px + pw - 12, cy + 18, 12, "#4a3d10", 400, "center");
     cy += 28 + 5;
+    if (item.asset) {
+      text(g, `ASSET · ${item.assetCount == null ? "확인 불가" : `파일 ${item.assetCount}개`}`, px, cy + 10, 10, "#7fd48c", 700);
+      cy += 18;
+    }
     chips(item.steps.map((s, i) => ({ s, sep: i > 0 })), 3);
   } else placeholder("📁", "폴더 끌어 놓기");
   cy += 7;

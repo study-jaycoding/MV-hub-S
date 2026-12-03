@@ -59,6 +59,7 @@ EMAIL_HISTORY = (
     ("scene_keep", "owner"),
     ("asset_sync_outbox", "account_key"),
     ("asset_destination_outbox", "account_key"),
+    ("generation_asset_destination", "account_key"),
 )
 # _REMAP_PLAN 밖의 이력 칸 — uid 모양으로 저장한다(그대로 비교).
 UID_HISTORY = (
@@ -74,7 +75,7 @@ _KINDS = {
     "워크스페이스": ("workspace_member",),
     "프로젝트": ("project", "project_member_removed", "project_task", "task_planned_creator",
               "task_assignment", "folder_cover"),
-    "에셋": ("asset_meta", "asset_location", "asset_sync_outbox", "asset_destination_outbox",
+    "에셋": ("asset_meta", "asset_location", "asset_sync_outbox", "asset_destination_outbox", "generation_asset_destination",
            "asset_owner_folder", "asset_upload_token"),
     "캔버스": ("scene_backup", "scene_card_generation", "scene_keep", "comfy_canvas_run"),
     "편집": ("edit_doc_head", "edit_doc_copy", "edit_share"),

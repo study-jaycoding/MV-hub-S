@@ -13,6 +13,7 @@ import { setLang } from "../src/lib/i18n";
 import type { Generation } from "../src/types";
 import type { Scene } from "../src/lib/scenes";
 import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
+import { setHubFeatures, ASSET_DESTINATIONS_FEATURE } from "../src/lib/hubFeatures";
 
 const pageFixture = vi.hoisted(() => ({ scenes: [] as Scene[], current: undefined as (() => boolean) | undefined }));
 vi.mock("../src/lib/scenes", async original => ({ ...await original<typeof import("../src/lib/scenes")>(), listScenes: () => pageFixture.scenes }));
@@ -157,12 +158,31 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setHubFeatures([]);
   setLang("ko");
   await act(async () => { root.unmount(); });
   host.remove();
   editor.remove();
   expect(fetchGuard).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
+});
+
+it("연결된 하단 프롬프트의 목적지 여럿도 배치 N은 N회이고 같은 목적지를 매번 보낸다", async () => {
+  setHubFeatures([ASSET_DESTINATIONS_FEATURE]);
+  const assetDestinations = [{ project: "A", project_id: "a", dir: "shots" }, { project: "manual", dir: "" }];
+  await mount({ count: 3, generationAssignment: { tags: ["tag"], projectId: "p", folderPath: "render", assetDestinations } });
+  await run();
+  expect(prepareCreate).toHaveBeenCalledTimes(3);
+  for (const call of prepareCreate.mock.calls) expect(call[0]).toMatchObject({ asset_destinations: assetDestinations, project_id: "p", folder_path: "render", tags: ["tag"] });
+});
+
+it.each(["conflict", "old-hub"])("하단 프롬프트 %s는 생성 호출 전에 안내하고 막는다", async (reason) => {
+  if (reason === "conflict") setHubFeatures([ASSET_DESTINATIONS_FEATURE]);
+  await mount({ generationAssignment: { tags: [], assetDestinations: [{ project: "A", dir: "" }],
+    ...(reason === "conflict" ? { error: "라이브러리 폴더 충돌: p/a, p/b" } : {}) } });
+  await run();
+  expect(prepareCreate).not.toHaveBeenCalled();
+  expect(errors.at(-1)).toContain(reason === "conflict" ? "p/a, p/b" : "업데이트");
 });
 
 describe("실제 프롬프트 제출: 캔버스 연속 생성과 응답 후 편집 보존", () => {

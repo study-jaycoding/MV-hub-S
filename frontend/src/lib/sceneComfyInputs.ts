@@ -67,8 +67,10 @@ export interface ComfySetDestination {
 export function comfySetDestination(cardId: string, cards: SceneCard[], edges: SceneEdge[], projectId?: string): ComfySetDestination | undefined {
   const map = new Map(cards.map(card => [card.id, card]));
   const resolved = resolvePortEdges(map, edges);
-  if (!resolved.some(edge => edge.to === cardId && map.get(edge.from)?.kind === "set")) return;
   const assignment = collectSceneGenerationAssignment(cardId, map, resolved);
+  if (!assignment && !resolved.some(edge => edge.to === cardId &&
+      (map.get(edge.from)?.kind === "set" || (map.get(edge.from)?.kind === "list" &&
+        collectListInputs(edge.from, map, resolved).kind === "set")))) return;
   return { project_id: assignment?.projectId || projectId || null,
     ...(!assignment?.projectId && projectId ? { project_from_set: false } : {}),
     folder_path: assignment?.folderPath?.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "") || null,
@@ -720,6 +722,8 @@ export function collectSceneComfyValues(
   return { drivenParamValues: copiedParamValues, textParamKeys };
 }
 
+export class SceneComfySetError extends Error {}
+
 export function prepareSceneComfyInputs(
   cardId: string,
   baseParams: Record<string, string | number | boolean>,
@@ -730,6 +734,10 @@ export function prepareSceneComfyInputs(
   overlay?: ComfyOutputsById,
   cardRuns?: ComfyCardRuns,
 ): PreparedSceneComfyInputs {
+  const map = new Map(cards.map(card => [card.id, card]));
+  const setAssignment = collectSceneGenerationAssignment(cardId, map, resolvePortEdges(map, edges));
+  if (setAssignment?.error) throw new SceneComfySetError(setAssignment.error);
+  if (setAssignment?.assetDestinations?.length) throw new SceneComfySetError("Comfy는 아직 어셋 SET 저장을 지원하지 않습니다. 어셋 SET 연결을 해제하세요.");
   const card = cards.find((candidate) => candidate.id === cardId);
   const cfg = card?.comfyCfg;
   assertComfyPublicWorkflow(cfg);

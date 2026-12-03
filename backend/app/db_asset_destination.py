@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS asset_destination_outbox (
  state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
  next_retry_at REAL NOT NULL DEFAULT 0, lease_token TEXT, lease_until REAL,
  last_error_code TEXT, updated_at REAL NOT NULL,
+ upload_requested INTEGER NOT NULL DEFAULT 1,
  UNIQUE(account_key,owner_uid,server_origin,project_name,project_id,destination_kind,root_path,relative_dir,asset_content_id,original_name));
 CREATE INDEX IF NOT EXISTS idx_asset_destination_due
  ON asset_destination_outbox(state,next_retry_at);
@@ -22,3 +23,5 @@ def migrate(conn):
     for statement in DDL.split(";"):
         if statement.strip():
             conn.execute(statement)
+    if 'upload_requested' not in {row[1] for row in conn.execute('PRAGMA table_info(asset_destination_outbox)')}:
+        conn.execute('ALTER TABLE asset_destination_outbox ADD COLUMN upload_requested INTEGER NOT NULL DEFAULT 1')

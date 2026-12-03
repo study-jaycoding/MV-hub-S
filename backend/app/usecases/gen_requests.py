@@ -239,6 +239,8 @@ class GenRequestCommand:
     canvas_link: dict[str, str] | None = None
     idempotency_key: str | None = None  # 일반(비캔버스) 제출 의도 UUID
     request_contract: dict | None = None  # 파생 기본값을 제외한 정규화 HTTP payload
+    asset_destinations: list[dict] | None = None
+    asset_destination_context: dict | None = None
 
 
 class CanvasGenerationConflict(RuntimeError):
@@ -1403,6 +1405,8 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
 
     생성 연결에 필요한 저장과 signal까지 마친 뒤 즉시 응답한다. PM 견적은 백그라운드에서 기록한다.
     """
+    if cmd.data is not None and not cmd.data.get("asset_destinations"):
+        cmd.data = {key: value for key, value in cmd.data.items() if key != "asset_destinations"}
     canvas_contract = _canvas_command_contract(cmd) if cmd.canvas_link else None
     idempotency_contract = (
         _idempotency_command_contract(cmd)
@@ -1485,6 +1489,9 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
                 return completed
         elif cmd.kind == "create":
             create_kwargs = {"creator_uid": cmd.creator_uid}
+            if cmd.asset_destinations:
+                create_kwargs["asset_destinations"] = cmd.asset_destinations
+                create_kwargs["asset_destination_context"] = cmd.asset_destination_context
             if cmd.workspace is not None:
                 create_kwargs["workspace"] = cmd.workspace
             if reservation:
@@ -1503,6 +1510,7 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
                 )
                 if completed:
                     return completed
+                existing_placeholder = True
                 gen_id = reservation["gen_id"]
         else:  # regenerate
             import_kwargs = {"creator_uid": cmd.creator_uid}
@@ -1540,6 +1548,16 @@ async def submit_gen_request(cmd: GenRequestCommand) -> dict | None:
             if reg.auto_tags:
                 await _sync_io(repo.add_auto_tags, gen_id, reg.auto_tags)
 
+        if cmd.kind == "create" and existing_placeholder:
+            def check_destinations():
+                from ..db import get_connection
+                from ..repo import generation_asset_destinations
+                with get_connection() as conn:
+                    return generation_asset_destinations.matches(conn, gen_id,
+                        cmd.asset_destinations or [], cmd.asset_destination_context)
+            if not await _sync_io(check_destinations):
+                conflict_type = CanvasGenerationConflict if cmd.canvas_link else GenerationIdempotencyConflict
+                raise conflict_type("기존 placeholder의 어셋 목적지가 달라 실행하지 않았습니다")
         payload = await _sync_io(repo.gen_recipe, gen_id)
         if not payload:
             raise RuntimeError("placeholder 레시피를 만들 수 없습니다")

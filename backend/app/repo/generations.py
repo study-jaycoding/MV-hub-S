@@ -33,6 +33,8 @@ def create_local_generation(
     data: dict[str, Any], worker_id: str, creator_uid: Optional[str] = None,
     workspace: Optional[dict[str, Any]] = None,
     generation_id: Optional[str] = None,
+    asset_destinations: Optional[list[dict]] = None,
+    asset_destination_context: Optional[dict] = None,
 ) -> str:
     """status=pending 인 로컬 generation 레코드 생성. gen_id 반환.
 
@@ -74,6 +76,11 @@ def create_local_generation(
                 ),
             )
             tags._set_tags(conn, gen_id, data.get("tags") or [])
+            if data.get("asset_destinations") or asset_destinations:
+                from . import generation_asset_destinations
+                if not asset_destinations or not asset_destination_context:
+                    raise ValueError("generation_asset_destination_admission_required")
+                generation_asset_destinations.store(conn, gen_id, asset_destinations, asset_destination_context)
             tags._set_auto_tags(conn, gen_id, data.get("auto_tags") or [])
             src_gen_ids: set[str] = set()
             for position, ref in enumerate(data.get("references") or []):

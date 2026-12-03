@@ -6,6 +6,7 @@ import type { ChipRef } from "./promptEditor";
 import { assetIdentity, isLiveProjectRef } from "../shared/contracts/assets";
 import {
   collectGenModel,
+  collectListInputs,
   collectGenRefs,
   collectGenText,
   comfyDeclaredKinds,
@@ -13,7 +14,7 @@ import {
   type ComfyOutputsById,
 } from "./sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneModelCfg } from "./scenes";
-import { parseSceneSetTags } from "./sceneSet";
+import { normalizeFolder, parseSceneSetTags } from "./sceneSet";
 import { isSvgWithReferences } from "./svgReference";
 import { durationForReferences, NO_REFS, type RefSummary } from "./spotlightPromptConfig";
 import { seedanceTokenRoles } from "./seedancePrompt";
@@ -22,6 +23,8 @@ export interface SceneGenerationAssignment {
   projectId?: string;
   folderPath?: string;
   tags: string[];
+  assetDestinations?: import("../shared/contracts/generation").GenerationAssetDestination[];
+  error?: string;
 }
 
 // 모델 출처 — node: 연결 모델 노드(정확히 1개) / fallback: 하단 프롬프트에 보이던 모델(모델 노드 없는 카드).
@@ -93,32 +96,43 @@ export function collectSceneGenerationAssignment(
   cardsById: Map<string, SceneCard>,
   resolvedEdges: SceneEdge[],
 ): SceneGenerationAssignment | undefined {
-  const sources = resolvedEdges
-    .filter((edge) => edge.to === cardId)
-    .map((edge) => cardsById.get(edge.from))
-    .filter((card): card is SceneCard => card?.kind === "set")
-    .sort((left, right) => (left.y !== right.y ? left.y - right.y : left.x - right.x));
-  if (!sources.length) return undefined;
-
-  const tags: string[] = [];
-  const seenTags = new Set<string>();
-  let projectId: string | undefined;
-  let folderPath: string | undefined;
-  for (const source of sources) {
-    const folder = source.setCfg?.folder;
-    if (folder?.projectId && folder.path) {
-      projectId = folder.projectId;
-      folderPath = folder.path;
+  const inputs = resolvedEdges.filter((edge) => edge.to === cardId)
+    .map((edge) => ({ edge, card: cardsById.get(edge.from) }))
+    .filter((item): item is { edge: SceneEdge; card: SceneCard } => !!item.card)
+    .sort((a, b) => (a.edge.order ?? Infinity) - (b.edge.order ?? Infinity) || a.card.y - b.card.y || a.card.x - b.card.x);
+  const ids = new Set<string>();
+  let error: string | undefined;
+  for (const { card } of inputs) {
+    if (card.kind === "set") ids.add(card.id);
+    if (card.kind === "list") {
+      const list = collectListInputs(card.id, cardsById, resolvedEdges);
+      if (list.kind === "set") list.setCardIds.forEach((id) => ids.add(id));
+      else if (list.kind === "mixed" || list.kind === "invalid") error = "List의 입력 종류가 섞였거나 순환합니다. SET만 연결하세요.";
+    }
+  }
+  const tags: string[] = [], seenTags = new Set<string>();
+  const libraries = new Map<string, { projectId: string; folderPath: string }>();
+  const assets = new Map<string, import("../shared/contracts/generation").GenerationAssetDestination>();
+  for (const id of ids) {
+    const source = cardsById.get(id)!;
+    const folder = normalizeFolder(source.setCfg?.folder);
+    if (folder?.kind === "asset") {
+      const destination = { project: folder.project, dir: folder.path, ...(folder.projectId ? { project_id: folder.projectId } : {}) };
+      assets.set(JSON.stringify([folder.projectId || folder.project, folder.path]), destination);
+    } else if (folder?.projectId && folder.path) {
+      libraries.set(JSON.stringify([folder.projectId, folder.path]), { projectId: folder.projectId, folderPath: folder.path });
     }
     for (const tag of parseSceneSetTags(source.setCfg?.tagsText)) {
       const key = tag.toLocaleLowerCase();
-      if (seenTags.has(key)) continue;
-      seenTags.add(key);
-      tags.push(tag);
+      if (!seenTags.has(key)) { seenTags.add(key); tags.push(tag); }
     }
   }
-  if (!projectId && !folderPath && !tags.length) return undefined;
-  return { projectId, folderPath, tags };
+  if (libraries.size > 1) error = `라이브러리 폴더는 한 곳만 지정할 수 있습니다: ${[...libraries.values()].map((f) => `${f.projectId}/${f.folderPath}`).join(", ")}`;
+  if (!libraries.size && !assets.size && !tags.length && !error) return undefined;
+  const library = libraries.size === 1 ? [...libraries.values()][0] : undefined;
+  return { projectId: library?.projectId, folderPath: library?.folderPath, tags,
+    ...(assets.size ? { assetDestinations: [...assets.values()] } : {}), ...(error ? { error } : {}) };
+
 }
 
 // 생성카드 1개의 모델과 무관한 요청 재료 — 제출(buildSceneGenerationJobInput)과 실행 중 변경 감지 지문
@@ -351,7 +365,8 @@ function cardFingerprint(
         name: ref.name,
         source_gen_id: ref.source_gen_id ?? null,
       })),
-      assignment: input.assignment ?? null,
+      assignment: input.assignment ? { ...input.assignment,
+        assetDestinations: input.assignment.assetDestinations?.map((d) => ({ identity: d.project_id || d.project, dir: d.dir })) } : null,
     }),
   );
 }

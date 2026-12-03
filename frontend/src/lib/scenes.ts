@@ -1,3 +1,4 @@
+import { normalizeFolder } from "./sceneSet";
 import { hasTrashMark, trashMark } from "./sceneTrash";
 import { comfyNodeBindings } from "./comfyWorkflow";
 import { normalizeStrokeCard, type SceneStroke } from "./sceneStroke";
@@ -76,11 +77,18 @@ export interface SceneModelCfg {
   params?: Record<string, string | number | boolean>; // 주요 파라미터(표시·복원용)
 }
 
-export interface SceneSetFolder {
+export type SceneSetFolder = {
+  kind?: undefined;
   projectId: string;
   projectName?: string;
   path: string;
-}
+} | {
+  kind: "asset";
+  project: string;
+  projectId?: string;
+  projectName?: string;
+  path: string;
+};
 
 export interface SceneSetCfg {
   folder?: SceneSetFolder;
@@ -1008,26 +1016,9 @@ function cleanRef(raw: unknown): SceneRef | null {
 }
 
 function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
-  const folder = isPlain(raw.folder) ? raw.folder : undefined;
-  const folderProjectId = typeof folder?.projectId === "string" ? folder.projectId.trim() : "";
-  const folderProjectName = typeof folder?.projectName === "string" ? folder.projectName.trim() : "";
-  const folderPath =
-    typeof folder?.path === "string" ? folder.path.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") : "";
-  const folderSegments = folderPath.split("/").filter(Boolean);
-  const validFolder =
-    !!folderProjectId &&
-    folderSegments.length > 0 &&
-    !folderSegments.some((segment) => segment === "." || segment === "..");
+  const folder = normalizeFolder(raw.folder);
   return {
-    ...(validFolder
-      ? {
-          folder: {
-            projectId: folderProjectId,
-            ...(folderProjectName ? { projectName: folderProjectName } : {}),
-            path: folderSegments.join("/"),
-          },
-        }
-      : {}),
+    ...(folder ? { folder } : {}),
     ...(typeof raw.tagsText === "string" ? { tagsText: raw.tagsText } : {}),
   };
 }

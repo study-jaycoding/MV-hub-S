@@ -25,6 +25,7 @@ import { notifyCanvasComfyRuns } from "./useCanvasComfyRuns";
 import {
   prepareSceneComfyInputs,
   comfySetDestination,
+  SceneComfySetError,
   samePreparedSceneComfyInputs,
 } from "./sceneComfyInputs";
 import {
@@ -644,6 +645,7 @@ export function useSceneComfyExecution({
         aborted: boolean;
       };
       let workspaceNoticeShown = false;
+      const setRejected = new Set<string>();
       const runOneCopy = async (copyIndex: number): Promise<CopyResult> => {
         const overlay: ComfyOutputsById = {};
         const elapsed: Record<string, number> = {};
@@ -712,6 +714,7 @@ export function useSceneComfyExecution({
                 elapsed: elapsed[step.id],
               });
             } catch (error) {
+              if (error instanceof SceneComfySetError) setRejected.add(step.id);
               if (
                 !(error instanceof SceneComfyWorkspaceError) && (
                   !executionStillCurrent() || !isConfigCurrent(step.id) || error instanceof SceneComfyRunSupersededError
@@ -834,6 +837,7 @@ export function useSceneComfyExecution({
           copies.every((copy) => {
             const snapshot = copy.inputSnapshots[id];
             const configSnapshot = configSnapshots.get(id);
+            if (setRejected.has(id) && !snapshot) return true;
             return (
               !!snapshot &&
               !!configSnapshot &&

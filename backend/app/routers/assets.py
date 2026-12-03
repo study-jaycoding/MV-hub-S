@@ -960,15 +960,8 @@ def project_tree(
             )
         except Exception:  # noqa: BLE001 — 감시 등록 실패가 트리 조회를 막지 않게
             pass
-        return {
-            "project": project,
-            "name": project,
-            "children": asset_tree.read_combined_tree(
-                ASSETS_ROOT,
-                _INTERNAL_FOLDERS,
-                fresh=fresh,
-            ),
-        }
+        tree_read = asset_tree.read_combined_tree_snapshot(ASSETS_ROOT, _INTERNAL_FOLDERS, fresh=fresh)
+        return {"project": project, "name": project, "children": tree_read.children, "complete": tree_read.complete}
     info = _project_dir_info(project, request)
     if not info:
         raise HTTPException(status_code=404, detail=f"프로젝트 없음: {project}")
@@ -984,7 +977,7 @@ def project_tree(
         )
     except Exception:  # noqa: BLE001 — 감시 등록 실패가 트리 조회를 막지 않게
         pass
-    tree_read = asset_tree.read_project_tree(
+    tree_read = asset_tree.read_project_tree_snapshot(
         proj_dir,
         fresh=fresh,
         hidden_names=_tree_hidden_names(project, auto_project=auto_project),
@@ -997,7 +990,7 @@ def project_tree(
         media = asset_tree.collect_media(children, proj_dir)
         if media and not thumbs.prewarm_recently(str(proj_dir)):
             background.add_task(thumbs.prewarm_asset_thumbs, media)  # 두 버킷(256/512) 파일 단위 워밍
-    return {"project": project, "name": proj_dir.name, "children": children}
+    return {"project": project, "name": proj_dir.name, "children": children, "complete": tree_read.complete}
 
 
 def project_tree_snapshot(request: Request, project: str):
@@ -1224,6 +1217,80 @@ async def _upload_assets(request, project, dir, files):
     return {"saved": saved, "skipped": skipped, "registered": registered}
 
 
+def generation_destinations(request: Request, items: list[dict], workspace: dict, owner: str) -> list[dict]:
+    from ..services import asset_destination_admission as admission
+    destinations = []
+    seen = set()
+    try:
+        _assets_access.require_local_assets(request)
+        for item in items:
+            normalized = admission.normalize_request(item["project"], item["dir"], item.get("project_id"))
+            destination = folder_destination(request, normalized["project"], normalized["dir"], owner,
+                project_id=normalized.get("project_id"), workspace=workspace, strict=True)
+            key = (destination["kind"], destination.get("project_id") or destination["project_name"], destination["relative_dir"])
+            if key not in seen:
+                seen.add(key)
+                destinations.append(destination)
+    except admission.DestinationError as exc:
+        raise HTTPException(exc.status, str(exc), headers={"X-MVHub-Submission": "not-started"}) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "X-MVHub-Submission": "not-started"}
+        raise
+    return destinations
+
+
+def folder_destination(request, project, relative_dir, owner, *, project_id=None, workspace=None, strict=False):
+    from ..services import asset_destination
+    from ..deps import require_project_role
+    from ..services import asset_destination_admission as admission
+    state = _restore_state()
+    if project in _INTERNAL_FOLDERS:
+        if project_id:
+            raise HTTPException(409, "asset_destination_project_identity_changed")
+        return admission.admit({"kind": "internal", "root_path": str(ASSETS_ROOT / project),
+            "project_name": project, "relative_dir": relative_dir}, require_directory=strict)
+    registered = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
+    manual = registered if registered and _allowed_mount(state, registered, owner) else None
+    with get_connection() as conn:
+        identity = repo.resolve_project_name(conn, project)
+        known = repo.known_project_name(conn, project)
+    if strict:
+        if project_id and (not identity or identity["id"] != project_id):
+            raise HTTPException(409, "asset_destination_project_identity_changed")
+        if registered and identity:
+            raise HTTPException(409, "asset_destination_project_name_collision")
+        if identity:
+            row = repo.get_project(identity["id"])
+            if not row or row.get("archived"):
+                raise HTTPException(404, "asset_destination_project_not_found")
+            require_project_role(request, identity["id"], *rbac.PROJECT_ROLES)
+            from ..workspace_context import require_matching_project_workspace
+            require_matching_project_workspace(identity["id"], workspace, get_project=repo.get_project)
+    auto = None if registered else next((m for m in _auto_project_mounts(request)
+        if identity and m["project_id"] == identity["id"]
+        and _allowed_mount(state, m, owner)), None)
+    mount = manual or auto
+    if mount:
+        if auto:
+            require_project_role(request, auto["project_id"], *rbac.PROJECT_ROLES)
+        root = Path(mount["path"]).expanduser()
+        if not root.is_absolute():
+            raise HTTPException(status_code=400, detail="대상 폴더 절대 경로가 필요합니다")
+        if state is not None:
+            root = Path(str(path_comparison_key(_resolve_mount_path(str(root)) or root)))
+        return admission.admit({"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
+                "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir}, require_directory=strict)
+    if registered or known:
+        raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
+    if not project or asset_destination.validate_relative(project) != project or "/" in project:
+        raise HTTPException(status_code=404, detail="프로젝트 없음")
+    local_root = safe_join(ASSETS_ROOT, project)
+    if local_root is None or not asset_mounts.allowed(state, project, local_root) or not local_root.is_dir():
+        raise HTTPException(status_code=404, detail="프로젝트 없음")
+    return admission.admit({"kind": "internal", "root_path": os.path.normpath(str(local_root)),
+            "project_name": project, "relative_dir": relative_dir}, require_directory=strict)
+
+
 async def _queue_folder_upload(request, project, relative_dir, files):
     from .. import active_account
     from ..services import asset_destination
@@ -1234,38 +1301,7 @@ async def _queue_folder_upload(request, project, relative_dir, files):
         relative_dir = asset_destination.validate_relative(relative_dir)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    def admission():
-        from ..deps import require_project_role
-        state = _restore_state()
-        registered = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
-        manual = registered if registered and _allowed_mount(state, registered, owner) else None
-        with get_connection() as conn:
-            identity = repo.resolve_project_name(conn, project)
-            known = repo.known_project_name(conn, project)
-        auto = None if registered else next((m for m in _auto_project_mounts(request)
-            if identity and m["project_id"] == identity["id"]
-            and _allowed_mount(state, m, owner)), None)
-        mount = manual or auto
-        if mount:
-            if auto:
-                require_project_role(request, auto["project_id"], *rbac.PROJECT_ROLES)
-            root = Path(mount["path"]).expanduser()
-            if not root.is_absolute():
-                raise HTTPException(status_code=400, detail="대상 폴더 절대 경로가 필요합니다")
-            if state is not None:
-                root = Path(str(path_comparison_key(_resolve_mount_path(str(root)) or root)))
-            return {"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
-                    "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir}
-        if registered or known:
-            raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
-        if not project or asset_destination.validate_relative(project) != project or "/" in project:
-            raise HTTPException(status_code=404, detail="프로젝트 없음")
-        local_root = safe_join(ASSETS_ROOT, project)
-        if local_root is None or not asset_mounts.allowed(state, project, local_root) or not local_root.is_dir():
-            raise HTTPException(status_code=404, detail="프로젝트 없음")
-        return {"kind": "internal", "root_path": os.path.normpath(str(local_root)),
-                "project_name": project, "relative_dir": relative_dir}
-    destination = await to_thread_non_abandon(admission)
+    destination = await to_thread_non_abandon(folder_destination, request, project, relative_dir, owner)
     local = ASSETS_ROOT / _PROMPT_IMPORT_PROJECT
     await to_thread_non_abandon(local.mkdir, parents=True, exist_ok=True)
     queued, skipped = [], []

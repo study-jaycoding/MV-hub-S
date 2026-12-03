@@ -445,6 +445,13 @@ class ReferenceIn(BaseModel):
     asset_content_id: Optional[str] = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
 
+class GenerationAssetDestination(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project: str = Field(min_length=1, max_length=255)
+    dir: str = Field(default="", max_length=2048)
+    project_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+
+
 class GenerationCreate(BaseModel):
     prompt: str  # 1자 이상 — 프롬프트 없는 워크플로(VIDEO_VOICE_MODELS)만 빈 값(validate_media)
     display_prompt: Optional[str] = None  # UI 표시용(칩 자리에 @소스명)
@@ -457,6 +464,7 @@ class GenerationCreate(BaseModel):
     worker_id: Optional[str] = None  # 없으면 기본 작업자
     project_id: Optional[str] = None  # 생성 시 보던 프로젝트로 자동 귀속(없으면 미분류)
     folder_path: Optional[str] = None  # 생성 시 무장된 폴더(렌더 루트 기준 상대 경로). 없으면 미지정
+    asset_destinations: list[GenerationAssetDestination] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_media(self):

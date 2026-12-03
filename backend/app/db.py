@@ -558,6 +558,8 @@ def init_db(db_path: Path | None = None, *, scene_restore: bool = False) -> Path
             trash_transfer.reconcile(lambda: open_transfer_connections(path))
         db_migrations._pre_migrate(conn)  # ★ executescript 이전 — 테이블 리네임(빈 테이블 충돌 회피)
         conn.executescript(schema_sql)
+        from .repo.generation_asset_destinations import validate_schema as validate_generation_destinations
+        validate_generation_destinations(conn)
         db_migrations._migrate(conn, schema_path=SCHEMA_PATH)
         if _init_hooks:
             conn.execute('BEGIN IMMEDIATE')
