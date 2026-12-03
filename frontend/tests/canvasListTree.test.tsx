@@ -125,14 +125,28 @@ it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 숫자 없
   expect(row("f").querySelector(".canvas-tree-name")!.nextElementSibling!.classList.contains("canvas-tree-fold")).toBe(true);
   expect(row("f").querySelector(".canvas-tree-name")!.firstElementChild!.classList.contains("canvas-tree-label")).toBe(true); // 폴더 줄 앞 폴더 아이콘 없음(Jay 12-02)
   expect(row("C").querySelector(".canvas-tree-fold")).toBeNull();
-  // 워크스페이스 안 정한 캔버스 = 아이콘 없이 자리만(이름 줄 맞춤) · 정한 캔버스 = 공간 표
-  expect(row("C").querySelector(".canvas-tree-name > .canvas-tree-noicon")).not.toBeNull(); expect(row("C").querySelector(".canvas-tree-name > svg")).toBeNull();
+  // 워크스페이스 안 정한 캔버스 = 아이콘 없음 · 같은 묶음에 표 있는 캔버스가 없으면 빈 자리도 없다(Jay 12-03 ⑦-3, 아래 시험)
+  expect(row("C").querySelector(".canvas-tree-noicon")).toBeNull(); expect(row("C").querySelector(".canvas-tree-name > svg")).toBeNull();
   const pages = (label: string) => row(label).querySelector(".canvas-tree-pages");
   expect(pages("A")?.querySelector("svg")).not.toBeNull(); expect(pages("A")?.textContent).toBe(""); expect(pages("A")?.getAttribute("title")).toBe("페이지");
   unfold("A"); expect(pages("A")).toBeNull();
   expect(pages("P2")?.querySelector("svg")).not.toBeNull(); expect(pages("P1")).toBeNull();
   unfold("P2"); expect(["A", "P2", "P3"].map(label => row(label).style.getPropertyValue("--depth"))).toEqual(["0", "1", "2"]);
   expect(row("B").style.getPropertyValue("--depth")).toBe("1"); // 폴더 안
+});
+
+it("공간 표 빈 자리는 같은 묶음(칸·폴더·이름순 전체)에 표 있는 캔버스가 보일 때만 둔다(Jay 12-03 시안 ⑦-3)", () => {
+  props.scenes = scenes().map(scene => scene.id === "A" ? { ...scene, workspace: { id: "w", name: "Team" } } : scene); draw();
+  const slot = (label: string) => !!row(label).querySelector(".canvas-tree-name > .canvas-tree-noicon");
+  // Canvases 칸엔 표 있는 A 가 있어 C 에 자리 · 폴더 f 엔 표가 없어 B 는 자리 없이 폴더 이름과 같은 줄
+  expect(slot("A")).toBe(false); expect(slot("C")).toBe(true); expect(slot("B")).toBe(false);
+  unfold("A"); expect(row("P1").querySelector(".canvas-tree-noicon")).toBeNull(); // 페이지 줄은 페이지 아이콘 그대로
+  fire(tool("필터"), "click");
+  fire([...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(el => el.textContent === "Name")!, "click");
+  expect(slot("B")).toBe(true); expect(slot("C")).toBe(true); // 이름순 = 트리 전체가 한 묶음
+  const menu = document.querySelector('[role="menu"]'); if (menu) key(menu, "Escape");
+  fire(tool("찾기"), "click"); type(host.querySelector<HTMLInputElement>(".canvas-tree-search input")!, "c");
+  expect(labels()).toEqual(["C"]); expect(slot("C")).toBe(false); // 찾기로 A 가 숨으면 표 있는 캔버스가 안 보여 자리도 없다
 });
 
 it("정렬은 트리와 오른쪽 목록이 같은 상태 하나를 쓴다", () => {
@@ -242,8 +256,8 @@ it("트리 ⋮ 의 즐겨찾기는 트리에도 맨 위 '즐겨찾기' 칸(★)�
   draw(); more("A"); fire(item("Add to favorites"), "click"); more("B"); fire(item("Add to favorites"), "click");
   expect([...host.querySelectorAll(".canvas-tree-sec-label .canvas-tree-sec-name")].map(el => el.textContent)).toEqual(["Favorites", "Canvases"]); // 폴더 f 는 비어 사라짐
   expect(labels()).toEqual(["A", "B", "C"]);
-  // 칸 제목 밑 줄엔 ★ 를 다시 달지 않는다 — 워크스페이스 없는 캔버스는 빈 자리만(Jay 12-02)
-  expect(row("A").querySelector(".canvas-tree-name > svg")).toBeNull(); expect(row("A").querySelector(".canvas-tree-name > .canvas-tree-noicon")).not.toBeNull();
+  // 칸 제목 밑 줄엔 ★ 를 다시 달지 않는다(Jay 12-02) — 칸에 표 있는 캔버스가 없으니 빈 자리도 없다(Jay 12-03 ⑦-3)
+  expect(row("A").querySelector(".canvas-tree-name > svg")).toBeNull(); expect(row("A").querySelector(".canvas-tree-noicon")).toBeNull();
   more("B"); fire(item("Remove from favorites"), "click"); expect(labels()).toEqual(["A", "f", "B", "C"]);
 });
 

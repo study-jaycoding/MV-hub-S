@@ -257,7 +257,9 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
     setter(prev => { const next = new Set(prev); if (!next.delete(id)) next.add(id); return next; });
   const fold = (expanded: boolean, toggle: () => void) => <button type="button" className="canvas-tree-fold" aria-expanded={expanded}
     aria-label={t(expanded ? "하위 접기" : "하위 펼치기")} onClick={toggle}><Icon d={ICON.chev} /></button>;
-  const row = (scene: Scene, depth: number): React.ReactNode => {
+  // 공간 표 빈 자리는 같은 묶음(칸·폴더·이름순 전체)에 표 있는 캔버스가 보일 때만(Jay 12-03 시안 ⑦-3) — 없으면 이름이 폴더 이름과 같은 줄
+  const hasWs = (list: readonly Scene[]) => list.some(scene => !pageParentId(scene) && !!normalizeSceneWorkspace(scene.workspace));
+  const row = (scene: Scene, depth: number, slot = false): React.ReactNode => {
     if (!shows(scene) || (!pageParentId(scene) && !visible(scene))) return null;
     const kids = ordered(childrenOf(scenes, scene.id)).filter(shows);
     const parentId = pageParentId(scene);
@@ -265,10 +267,10 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
     const loose = !!parentId && !entryOf(scenes, parentId, scene.id);
     const expanded = !!q || open.has(scene.id);
     const workspace = parentId ? undefined : normalizeSceneWorkspace(scene.workspace);
-    // 워크스페이스를 안 정한 캔버스는 아이콘 없이 자리만(이름 줄 맞춤, Jay 12-02 시안 모음) · 칸 제목 밑 줄엔 ★ 같은 칸 아이콘을 다시 달지 않는다(Jay 12-02)
+    // 워크스페이스를 안 정한 캔버스는 묶음에 표가 있을 때만 아이콘 없이 자리(이름 줄 맞춤) · 칸 제목 밑 줄엔 ★ 같은 칸 아이콘을 다시 달지 않는다(Jay 12-02)
     const icon = parentId ? <CanvasToolIcon kind="page" />
       : workspace ? <WorkspaceMark id={workspace.id} label={sceneWorkspaceLabel(scene, options ?? []) || workspace.name || workspace.id} className="sm" />
-      : <span className="canvas-tree-noicon" aria-hidden="true" />;
+      : slot ? <span className="canvas-tree-noicon" aria-hidden="true" /> : null;
     const editingHere = renaming === scene.id;
     const menuAt = (event: { preventDefault(): void }, x: number, y: number) => { event.preventDefault(); onMenu(scene, x, y); };
     return <Fragment key={scene.id}>
@@ -307,7 +309,7 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
       {fold(!!q || !closedFolders.has(item.folder.id), () => flip(setClosedFolders, item.folder.id))}
       <span className="canvas-tree-gap" aria-hidden="true" onClick={() => flip(setClosedFolders, item.folder.id)} />
     </div>
-    {(!!q || !closedFolders.has(item.folder.id)) && item.members.map(member => row(member, 1))}
+    {(!!q || !closedFolders.has(item.folder.id)) && item.members.map(member => row(member, 1, hasWs(item.members.filter(showsTop))))}
   </Fragment>;
   // 탭 순서는 오른쪽 목록과 같은 칸(즐겨찾기 → 폴더 → 폴더 없음, 시안 ⑤), 이름순은 칸 없이 · 칸 이름 = 띠 + 색 칸(시안 v2)
   //  칸 이름은 한국어 화면에서도 영어 — Favorites · Folders · Canvases(옛 '폴더 없음', Jay 12-02 시안 모음)
@@ -316,10 +318,11 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
       <span className="canvas-tree-sec-name">{title}</span></div>{nodes}</> : null;
   const sections = sort === "name" ? null : tabSections(scenes, activeId, favorites);
   // 이름순 맨 위 줄도 칸과 같은 showsTop — 부모가 없어진 페이지는 맨 위로 세지만 row 는 '페이지 = 필터 건너뜀'이라 필터를 뚫었다(묶음 리뷰 3 B2)
-  const rows = !sections ? ordered(topLevelScenes(scenes)).filter(showsTop).map(scene => row(scene, 0)) : <>
-    {section("fav", "Favorites", sections.favs.filter(showsTop).map(scene => row(scene, 0)))}
+  const group = (list: readonly Scene[]) => { const shown = list.filter(showsTop), slot = hasWs(shown); return shown.map(scene => row(scene, 0, slot)); };
+  const rows = !sections ? group(ordered(topLevelScenes(scenes))) : <>
+    {section("fav", "Favorites", group(sections.favs))}
     {section("folder", "Folders", sections.folders.filter(item => item.members.some(showsTop)).map(folderRows))}
-    {section("loose", "Canvases", sections.loose.filter(showsTop).map(scene => row(scene, 0)))}
+    {section("loose", "Canvases", group(sections.loose))}
   </>;
   // 머리 줄 = '⊞ All'(모든 캔버스 고르기, 고르면 라임 바탕) + 찾기·필터·＋(찾기·필터 자리 바꿈, Jay 12-03) — 따로 있던 '모든 캔버스' 줄은 없앴다(시안 모음)
   // 위아래 = Workspace 칸이 맨 위, 그 밑 All 줄(Jay 12-03 — '순서 위아래 바꾸기')
