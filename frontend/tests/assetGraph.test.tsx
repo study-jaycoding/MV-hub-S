@@ -513,6 +513,45 @@ describe("그래프 화면", () => {
     expect([slider.value, seg()]).toEqual(["2", ["true", "false"]]);
   });
 
+  it("조절판 접기 = 연결·표시·장력 아이콘 막대 — 아이콘은 그 칸만, 마지막은 모두 펼침 · 기억 · 되돌리기 밖 · 판 가운데는 판 전체 기준(Jay 12-04 시안 B)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const fold = () => tap(host.querySelector('.agv-sec > header button[aria-label="조절판 접기"]')!);
+    const mini = () => host.querySelector(".agv-mini");
+    const item = (label: string) => mini()!.querySelector(`button[aria-label="${label}"]`)!;
+    const opened = () => [...host.querySelectorAll(".agv-sec")].map((s) => s.classList.contains("open"));
+    const saved = () => JSON.parse(localStorage.getItem("ch.assets.graph.settings")!);
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(host.querySelector<HTMLElement>(".agv-world")!.style.transform)!; return m.slice(1).map(Number); };
+    expect(mini()).toBeNull();
+    act(() => (host.querySelectorAll(".agv-seg button")[1] as HTMLElement).click()); // 묶기 = 태그(되돌리기 한 칸)
+    fold();
+    expect(host.querySelector(".agv-panel")).toBeNull();
+    expect([...mini()!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["연결 칸 열기", "표시 칸 열기", "장력 칸 열기", "모두 펼치기"]);
+    expect(item("장력 칸 열기").classList.contains("on")).toBe(true); // 장력 켬 = 라임
+    expect(host.querySelectorAll(".agv-zoombar")).toHaveLength(1); // 줌 막대와 다른 이름 — 줌 막대를 찾는 곳이 헷갈리지 않는다
+    expect(saved().panelMini).toBe(true);
+    // 접힌 막대는 판을 거의 안 가린다 — 확대 가운데 = 판 전체 가운데(600, 400). 펼친 조절판일 땐 그 폭(258)을 뺀 가운데였다
+    const [x0, y0, z0] = cam();
+    tap(host.querySelector('.agv-zoombar button[aria-label="확대"]')!);
+    const [x1, y1, z1] = cam();
+    expect((600 - x1) / z1).toBeCloseTo((600 - x0) / z0, 6); expect((400 - y1) / z1).toBeCloseTo((400 - y0) / z0, 6);
+    // 누름이 판 초점을 가져가지 않는다(줌 막대처럼) · 접기는 되돌리기 칸이 아니다 — Ctrl+Z 는 묶기만 되돌리고 접힌 채
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    act(() => { mini()!.dispatchEvent(down); });
+    expect(down.defaultPrevented).toBe(true);
+    combo("z");
+    expect(saved().groupBy).toBe("keyword"); expect(mini()).not.toBeNull();
+    // 아이콘 = 그 칸만 펼친 조절판
+    tap(item("표시 칸 열기"));
+    expect(mini()).toBeNull(); expect(opened()).toEqual([false, true, false]);
+    fold(); tap(item("모두 펼치기"));
+    expect(opened()).toEqual([true, true, true]);
+    // 다시 열어도 접힌 채(이 브라우저에 기억)
+    fold();
+    act(() => root.unmount()); root = createRoot(host); render();
+    expect(mini()).not.toBeNull(); expect(host.querySelector(".agv-panel")).toBeNull();
+  });
+
   it("A 를 누른 채 끌면 끄는 방향으로 한 줄 정리 — 누른 키워드의 카드·고른 카드, 기준 카드는 그 자리, 놓으면 남고 Ctrl+Z(후디니식, Jay 11-26)", () => {
     render();
     const card = (index: number) => host.querySelector(`[data-graph-card="${matthew[index].path}"]`)!;

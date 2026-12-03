@@ -383,7 +383,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const setSettings = useCallback((patch: Partial<GraphSettings>, chain?: string) => {
     const now = latest.current.settings;
     if ((Object.keys(patch) as (keyof GraphSettings)[]).every((key) => now[key] === patch[key])) return;
-    if (!("panelOpen" in patch) && !("sections" in patch) && !("mapOpen" in patch)) remember(chain ?? null); // 지도 켜고 끔도 열기·접기처럼 되돌리기 밖
+    if (!("panelOpen" in patch) && !("panelMini" in patch) && !("sections" in patch) && !("mapOpen" in patch)) remember(chain ?? null); // 지도 켜고 끔도 열기·접기처럼 되돌리기 밖
     applySettings((prev) => ({ ...prev, ...patch }));
   }, [remember, applySettings]);
   /** from 의 마지막 칸을 되살리고 지금 상태를 to 에 쌓는다 — 되돌리기·다시 하기가 같은 길. 되살릴 것이 없으면 false. */
@@ -392,7 +392,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (!snap) return false;
     to.push(latest.current);
     history.current.chain = null;
-    applySettings((prev) => ({ ...snap.settings, panelOpen: prev.panelOpen, sections: prev.sections, mapOpen: prev.mapOpen }));
+    applySettings((prev) => ({ ...snap.settings, panelOpen: prev.panelOpen, panelMini: prev.panelMini, sections: prev.sections, mapOpen: prev.mapOpen }));
     setPins(snap.pins);
     setAnchorPins(snap.anchors);
     return true;
@@ -518,6 +518,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       : {},
   ), [previewOf, groupMoves, layout, alignDrag, groupDrag, anchorDrag, alignDots]);
 
+  const panelShown = settings.panelOpen && !settings.panelMini; // 접힌 아이콘 막대(12-04)는 판을 거의 안 가린다 — 닫힌 것과 같이 판 전체 기준
   // 화면 맞추기 — 카드·점·묶음 상자를 모두 넣는다(조절판이 가리는 오른쪽은 뺀다)
   const fitView = useCallback((): GraphView | null => {
     if (!size.w || !size.h) return null;
@@ -525,12 +526,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     for (const point of layout.cards.values()) { xs.push(point.x - cardW / 2, point.x + cardW / 2); ys.push(point.y - cardH / 2, point.y + cardH / 2); }
     for (const [id, point] of layout.anchors) { const a = anchorById.get(id); const s = a ? anchorSize(a.label, a.kind, a.count, textSize) : { w: 40, h: 30 }; xs.push(point.x - s.w / 2, point.x + s.w / 2); ys.push(point.y - s.h / 2, point.y + s.h / 2); }
     for (const box of layout.boxes) { xs.push(box.x0, box.x1); ys.push(box.y0, box.y1); }
-    const hidden = settings.panelOpen ? Math.min(PANEL_W, size.w * 0.35) : 0;
+    const hidden = panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0;
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
     const z = Math.max(ZOOM_MIN, Math.min(1.2, (size.w - hidden - 60) / Math.max(1, maxX - minX), (size.h - 60) / Math.max(1, maxY - minY)));
     return { z, x: (size.w - hidden) / 2 - ((minX + maxX) / 2) * z, y: size.h / 2 - ((minY + maxY) / 2) * z };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, layout, cardW, cardH, anchorById, settings.panelOpen, centerLabel, textSize]);
+  }, [size.w, size.h, layout, cardW, cardH, anchorById, panelShown, centerLabel, textSize]);
   const shown = view ?? fitView();
 
   // 기억 — 고른 점·카드·화면·옮긴 자리가 바뀌면 조금 뒤에 적는다(끄는 동안 매번 쓰지 않게). 고른 카드는 누른 차례, 마지막 = I 가 들어갈 카드.
@@ -762,7 +763,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const holdView = () => { if (!view && shown) setView(shown); };
 
   // 줌 막대·지도(Jay 12-02 — 캔버스와 같은 모양·규칙). 판 가운데 = 조절판이 가린 오른쪽을 뺀 가운데(화면 맞추기와 같은 기준).
-  const hiddenW = settings.panelOpen ? Math.min(PANEL_W, size.w * 0.35) : 0;
+  const hiddenW = panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0;
   const zoomStep = (dir: 1 | -1) => {
     if (!shown) return;
     const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, shown.z * (dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
@@ -914,7 +915,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     setQuickmarkNotice({ kind, n, sub, text, seq: ++quickmarkSeq.current });
   const quickmarkArea = (): QuickmarkArea | null => {
     if (!size.w || !size.h) return null;
-    return { width: size.w - (settings.panelOpen ? Math.min(PANEL_W, size.w * 0.35) : 0), height: size.h };
+    return { width: size.w - (panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0), height: size.h };
   };
   // 같은 폴더 이동 — 프레임마다 setView(휠·팬과 같은 길이라 좌표 계산이 늘 실제 화면을 본다). 다른 조작(휠·끌기·맞춤·줌 막대)이 화면을 바꾸면 그쪽이 이긴다.
   const quickmarkGlide = useRef<number | null>(null);
@@ -984,7 +985,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open")) return;
+    if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open, .agv-mini")) return;
     stopQuickmarkGlide();
     boxRef.current?.focus({ preventScroll: true });
     if (e.button === 1) {
@@ -1411,8 +1412,11 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         </div>
       </div>
       {settings.panelOpen
-        ? <GraphPanel settings={settings} setSettings={setSettings} onReset={resetAll} onSliderPress={breakChain} hasFolders={hasFolders} t={t} />
-        : <button type="button" className="agv-open" title={t("그래프 조절판")} onClick={() => setSettings({ panelOpen: true })}>
+        ? (settings.panelMini
+          ? <GraphMiniBar forceOn={settings.forceOn} t={t}
+              onOpen={(only) => setSettings({ panelMini: false, sections: { connect: !only || only === "connect", display: !only || only === "display", force: !only || only === "force" } })} />
+          : <GraphPanel settings={settings} setSettings={setSettings} onReset={resetAll} onSliderPress={breakChain} hasFolders={hasFolders} t={t} />)
+        : <button type="button" className="agv-open" title={t("그래프 조절판")} onClick={() => setSettings({ panelOpen: true, panelMini: false })}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.5v2.2M12 19.3v2.2M21.5 12h-2.2M4.7 12H2.5M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9L5.3 5.3" /></svg>
           </button>}
       {cardMenu && createPortal(
@@ -1456,6 +1460,10 @@ const GraphPanel = memo(function GraphPanel({ settings, setSettings, onReset, on
       {tools && <>
         <button type="button" title={t("기본값으로 되돌리기 — 이 폴더에서 옮긴 카드 자리도")} onClick={(e) => { e.stopPropagation(); onReset(); }}>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M3 12a9 9 0 1 0 2.6-6.3" /><path d="M3 4v5h5" /></svg>
+        </button>
+        {/* 접기(Jay 12-04 시안 B) — 연결·표시·장력 아이콘 막대로. 닫기(✕ = 톱니 하나)와 다르다 */}
+        <button type="button" title={t("조절판 접기")} aria-label={t("조절판 접기")} onClick={(e) => { e.stopPropagation(); setSettings({ panelMini: true }); }}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 12h12" /></svg>
         </button>
         <button type="button" title={t("조절판 닫기")} onClick={(e) => { e.stopPropagation(); setSettings({ panelOpen: false }); }}>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
@@ -1549,3 +1557,25 @@ const GraphPanel = memo(function GraphPanel({ settings, setSettings, onReset, on
     </div>
   );
 });
+
+// ---------- 접힌 조절판 — 연결·표시·장력 아이콘 막대(Jay 12-04 시안 B). 모양·작아짐·흐림 = 줌 막대와 같음(CSS .agv-mini) ----------
+// 아이콘 = 그 칸만 펼친 조절판, 마지막 = 세 칸 다 펼침. 누름이 판 초점을 가져가지 않게(판 단축키가 그대로 듣게) 줌 막대처럼 mousedown 기본 동작을 막는다.
+function GraphMiniBar({ forceOn, onOpen, t }: { forceOn: boolean; onOpen: (only: SectionKey | null) => void; t: (text: string) => string }) {
+  const item = (only: SectionKey | null, label: string, icon: ReactNode, on = false) => (
+    <button type="button" title={t(label)} aria-label={t(label)} className={on ? "on" : undefined} onClick={() => onOpen(only)}>{icon}</button>
+  );
+  const svg = (body: ReactNode, join = false) => (
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin={join ? "round" : undefined}>{body}</svg>
+  );
+  return (
+    <div className="agv-mini" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.preventDefault()}>
+      <div className="agv-minibar">
+        {item("connect", "연결 칸 열기", svg(<><circle cx="6" cy="6" r="2.4" /><circle cx="18" cy="8" r="2.4" /><circle cx="10" cy="18" r="2.4" /><path d="M8.2 7l7.5.8M7 8.2l2.2 7.6M16.6 10l-4.9 6.3" /></>))}
+        {item("display", "표시 칸 열기", svg(<><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z" /><circle cx="12" cy="12" r="2.8" /></>, true))}
+        {item("force", "장력 칸 열기", svg(<><circle cx="12" cy="12" r="2.6" /><path d="M12 3v3.5M12 17.5V21M3 12h3.5M17.5 12H21" /><path d="M9.8 4.8L12 3l2.2 1.8M9.8 19.2L12 21l2.2-1.8M4.8 9.8L3 12l1.8 2.2M19.2 9.8L21 12l-1.8 2.2" /></>), forceOn)}
+        <span className="agv-zoomsep" />
+        {item(null, "모두 펼치기", svg(<rect x="5" y="5" width="14" height="14" rx="2.5" />, true))}
+      </div>
+    </div>
+  );
+}

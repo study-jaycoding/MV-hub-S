@@ -133,14 +133,22 @@
 }
 .agv-zoom:hover, .agv-zoom:focus-within, .agv-zoom.open { transform: scale(0.9); opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .agv-zoom { transition: none; } }
-.agv-zoombar, .agv-map { box-sizing: border-box; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }
-.agv-zoombar { height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px; }
-.agv .agv-zoombar button {
+.agv-zoombar, .agv-minibar, .agv-map { box-sizing: border-box; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }
+.agv-zoombar, .agv-minibar { height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px; }
+.agv .agv-zoombar button, .agv .agv-minibar button {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
   color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
-.agv .agv-zoombar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
-.agv .agv-zoombar button:active { transform: none; }
+.agv .agv-zoombar button:hover, .agv .agv-minibar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.agv .agv-zoombar button:active, .agv .agv-minibar button:active { transform: none; }
+/* 접힌 조절판(Jay 12-04 시안 B) — 연결·표시·장력 아이콘 막대. 모양 = 줌 막대 값, 작아짐·흐림도 줌 막대 규칙 그대로(기준점만 오른쪽 위) · 장력 켬 = 장력 아이콘 라임 */
+.agv-mini {
+  position: absolute; right: 12px; top: 12px; z-index: 15;
+  transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.agv-mini:hover, .agv-mini:focus-within { transform: scale(0.9); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .agv-mini { transition: none; } }
+.agv .agv-minibar button.on, .agv .agv-minibar button.on:hover { color: var(--accent); }
 .agv .agv-zoombar .agv-maptoggle[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
 .agv-zoompct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .agv-zoomsep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
