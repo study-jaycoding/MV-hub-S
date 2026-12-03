@@ -100,6 +100,21 @@ it("막대는 평소 70%·흐리게, 마우스·초점·메모/그리기 칸이 
   }
 });
 
+it("어셋 그래프용 4단추 — 노드 도구·페이지·＋ 없이 선택·손·되돌리기·다시, 이름은 받은 대로(설계 v3 §5)", async () => {
+  const onTool = vi.fn(), onUndo = vi.fn(), onRedo = vi.fn();
+  await act(async () => root.render(<SceneToolRail tool="hand" notes={false} page={false} label="그래프 도구" onTool={onTool} onUndo={onUndo} onRedo={onRedo} />));
+  const rail = q(".scene-tool-rail");
+  expect(rail.getAttribute("aria-label")).toBe("그래프 도구");
+  expect([...rail.querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)"]);
+  expect(rail.querySelectorAll(".scene-tool-rail-sep")).toHaveLength(1); expect(tool("손 — 끌어서 화면 이동").getAttribute("aria-pressed")).toBe("true");
+  await click(tool("선택")); await click(tool("되돌리기 (Ctrl+Z)")); await click(tool("다시 (Ctrl+Shift+Z)"));
+  expect(onTool).toHaveBeenCalledWith("select"); expect(onUndo).toHaveBeenCalledOnce(); expect(onRedo).toHaveBeenCalledOnce();
+  await act(async () => root.render(<SceneToolRail tool="memo" page={false} onTool={onTool} onUndo={onUndo} onRedo={onRedo} />));
+  expect([...q(".scene-tool-rail").querySelectorAll("button")].map(button => button.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "그리기", "메모 놓기", "제목(Head) 놓기", "표 놓기", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)"]);
+  expect(q(".scene-tool-rail").querySelectorAll(".scene-tool-rail-sep")).toHaveLength(2); expect(q(".scene-tool-rail").getAttribute("aria-label")).toBe("캔버스 도구");
+  expect(host.querySelector(".scene-memo-palette")).toBeNull(); // 색 콜백이 없으면 칸을 열지 않는다
+});
+
 it("손/T는 보드 덮개 하나로 카드 위·안내와 막대 아래를 덮고 끄는 동안은 grabbing이 우선한다", () => {
   const css = readFileSync("src/styles/scene.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
