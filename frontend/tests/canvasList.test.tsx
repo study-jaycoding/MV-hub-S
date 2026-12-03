@@ -62,7 +62,7 @@ it("탭 순서는 '폴더 (N)' 폴더 카드 → 폴더 없음 칸, 폴더 카�
   // 새 캔버스 = Canvases 줄 맨 앞 둥근 ＋ · 폴더 연산이 없으면 Folders 줄 맨 앞은 빈 칸(줄만 맞춤)
   expect(host.querySelector(".canvas-list-lane.loose .canvas-list-slot .canvas-list-plus")!.getAttribute("aria-label")).toBe("새 캔버스");
   expect(host.querySelector(".canvas-list-lane.folders .canvas-list-slot")!.childElementCount).toBe(0); expect(host.querySelector(".canvas-list-new")).toBeNull();
-  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(2);
+  expect(host.querySelectorAll(".canvas-list-minimap > svg.scene-node-preview")).toHaveLength(2); // 미리보기 그림(시안 ⑪ B)
   expect(host.querySelector(".ws-mark-box.sm")).not.toBeNull();
   expect([...host.querySelectorAll('[data-canvas-id="A"] .canvas-list-stat b')].map(el => el.textContent)).toEqual(["1", "0"]);
   expect(host.querySelector("time")).toBeNull();
@@ -198,7 +198,7 @@ it("영어 화면에도 새 문구와 접근성 이름을 번역한다", () => {
 });
 it("같은 씬 객체의 미니맵은 찾기·보기 변경 때 다시 계산하지 않는다", () => {
   // 모든 캔버스 보기는 폴더 없는 A·C 만 카드(폴더 안은 폴더 카드 뒤에)
-  const preview = vi.spyOn(sceneKeep, "buildSceneKeepPreview"); draw(); expect(preview).toHaveBeenCalledTimes(2);
+  const preview = vi.spyOn(sceneKeep, "buildSceneNodePreview"); draw(); expect(preview).toHaveBeenCalledTimes(2);
   openSearch(); input(search(), "A"); expect(preview).toHaveBeenCalledTimes(2);
   tool("layout"); click(radio("List")); expect(preview).toHaveBeenCalledTimes(2);
   input(search(), ""); expect(preview).toHaveBeenCalledTimes(2);

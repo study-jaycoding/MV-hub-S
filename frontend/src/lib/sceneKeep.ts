@@ -4,7 +4,7 @@ import { EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import { HttpError, isRouteMissing, jsonFetch } from "./http";
 import {
   confirmSceneWrite, exportSceneKeepText, parseSceneImport,
-  type Scene, type SceneCard, type SceneCardKind, type SceneSnapshot,
+  type Scene, type SceneCard, type SceneCardKind, type SceneEdge, type SceneSnapshot,
 } from "./scenes";
 
 export type SceneKeepPreview = [SceneCardKind, number, number, number, number][];
@@ -70,19 +70,58 @@ export function defaultSceneKeepProject(scene: Pick<Scene, "workspace">, project
   return matches.find(project => project.id === selectedProjectId) ?? matches[0] ?? null;
 }
 
-export function buildSceneKeepPreview(cards: SceneCard[]): SceneKeepPreview {
-  if (!cards.length) return [];
+// 미리보기용 카드 상자(앞 200개) — 보관 미리보기와 화면 미리보기가 같이 쓴다
+function previewRects(cards: SceneCard[]) {
   // 손상된 파일의 극단적인 유한 좌표도 합산할 때 Infinity가 되지 않게 제한한다.
   const finite = (value: number | undefined, fallback: number) => Number.isFinite(value)
     ? Math.max(-1e9, Math.min(1e9, value as number)) : fallback;
   const rects = cards.slice(0, 200).map(card => ({
-    kind: card.kind, x: finite(card.x, 0), y: finite(card.y, 0),
+    id: card.id, kind: card.kind, x: finite(card.x, 0), y: finite(card.y, 0),
     w: Math.max(1, finite(card.w, 240)), h: Math.max(1, finite(card.h, 160)),
   }));
   const left = Math.min(...rects.map(r => r.x));
   const top = Math.min(...rects.map(r => r.y));
   const width = Math.max(1, Math.max(...rects.map(r => r.x + r.w)) - left);
   const height = Math.max(1, Math.max(...rects.map(r => r.y + r.h)) - top);
+  return { rects, left, top, width, height };
+}
+
+export interface SceneNodePreview { viewBox: string; links: string; boxes: [SceneCardKind, string][] }
+/** 목록·페이지 카드의 미리보기 그림(Jay 12-03 시안 ⑪ B) — 실제 비율 그대로, 같은 종류 상자는 path 하나·선 전부도 path 하나.
+ *  상자·선을 하나씩 그리면 카드 60장 × 노드 200 에서 지금(span)보다 2.6배 느렸고 묶으면 같거나 빨랐다(12-03 실측). */
+export function buildSceneNodePreview(cards: SceneCard[], edges: readonly SceneEdge[] = []): SceneNodePreview | null {
+  if (!cards.length) return null;
+  const { rects, left, top, width, height } = previewRects(cards);
+  const span = Math.max(width, height), pad = Math.round(span * 0.03);
+  const n = (v: number) => Math.round(v);
+  const byKind = new Map<SceneCardKind, string[]>();
+  const byId = new Map<string, { x: number; y: number; w: number; h: number }>();
+  for (const r of rects) {
+    const x = n(r.x - left), y = n(r.y - top), w = Math.max(1, n(r.w)), h = Math.max(1, n(r.h));
+    byId.set(r.id, { x, y, w, h });
+    // 둥근 모서리 — 판 카드 모서리(14)보다 작아지지 않게, 큰 캔버스에서도 보이게 크기에 맞춰 키움
+    const c = Math.min(w / 2, h / 2, Math.max(14, n(span / 120)));
+    const d = `M${x + c} ${y}h${w - 2 * c}a${c} ${c} 0 0 1 ${c} ${c}v${h - 2 * c}a${c} ${c} 0 0 1 ${-c} ${c}h${2 * c - w}a${c} ${c} 0 0 1 ${-c} ${-c}v${2 * c - h}a${c} ${c} 0 0 1 ${c} ${-c}z`;
+    const list = byKind.get(r.kind); if (list) list.push(d); else byKind.set(r.kind, [d]);
+  }
+  // 선 = 보낸 카드 오른쪽 가운데 → 받는 카드 왼쪽 가운데 곡선(Comfy 카드 미니 그림과 같은 모양). 보이는 카드끼리만
+  const links: string[] = [];
+  for (const edge of edges) {
+    const a = byId.get(edge.from), b = byId.get(edge.to);
+    if (!a || !b) continue;
+    const x1 = a.x + a.w, y1 = n(a.y + a.h / 2), x2 = b.x, y2 = n(b.y + b.h / 2), bend = n(Math.max(span * 0.02, Math.abs(x2 - x1) / 2));
+    links.push(`M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`);
+  }
+  return {
+    viewBox: `${-pad} ${-pad} ${n(width) + pad * 2} ${n(height) + pad * 2}`,
+    links: links.join(""),
+    boxes: [...byKind].map(([kind, list]) => [kind, list.join("")]),
+  };
+}
+
+export function buildSceneKeepPreview(cards: SceneCard[]): SceneKeepPreview {
+  if (!cards.length) return [];
+  const { rects, left, top, width, height } = previewRects(cards);
   const coord = (n: number) => Math.max(0, Math.min(1000, Math.round(n)));
   const preview: SceneKeepPreview = [];
   for (const r of rects) {

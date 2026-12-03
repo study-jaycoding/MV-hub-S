@@ -9,6 +9,7 @@ import type { MutableRefObject, RefObject } from "react";
 import { useSceneZoomPct } from "../../lib/sceneZoomStore";
 import { minimapViewBox } from "../../lib/sceneViewport";
 import type { SceneCardKind } from "../../lib/scenes";
+import type { SceneNodePreview as SceneNodePreviewData } from "../../lib/sceneKeep";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { addWindowMouseDrag, dragLost, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { FrameCornersIcon, MapIcon, StepIcon } from "../common/ViewIcons";
@@ -37,6 +38,14 @@ const MM_PAD = 60; // 콘텐츠 주변 여백(캔버스 좌표)
 const MM_BAR_W = 205;
 const MM_ICON_MIN = 10; // 칸의 짧은 쪽이 이보다 작으면 아이콘 없이 색만(px, 더 작으면 100% 화면에서 읽히지 않는다)
 const MM_ICON_MAX = 14; // 칸이 커져도 아이콘은 이 크기까지
+
+/** 캔버스 목록 카드·판 위 페이지 카드의 미리보기 그림(Jay 12-03 시안 ⑪ B) — 회색 둥근 상자 + 회색 선, 종류는 테두리 색(scene.css) */
+export function SceneNodePreview({ preview }: { preview: SceneNodePreviewData }) {
+  return <svg className="scene-node-preview" viewBox={preview.viewBox} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    {preview.links && <path className="link" d={preview.links} vectorEffect="non-scaling-stroke" />}
+    {preview.boxes.map(([kind, d]) => <path key={kind} className={`k-${kind}`} d={d} vectorEffect="non-scaling-stroke" />)}
+  </svg>;
+}
 
 // 줌 막대의 비율 — 휠 확대 때 이 글자만 다시 그린다(미니맵·보드는 그대로)
 function ZoomPct() {

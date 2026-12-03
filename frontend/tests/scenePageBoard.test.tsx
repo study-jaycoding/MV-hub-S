@@ -28,7 +28,9 @@ it("renders empty, populated, missing pages without making content", async () =>
   const stats = () => [...host.querySelectorAll(".scene-page-card-stats > span")].map(s => [s.getAttribute("title"), s.textContent]);
   expect(host.querySelector(".scene-page-card footer strong")?.textContent).toBe("Scene 1"); expect(stats()).toEqual([["노드", "0"], ["Generations", "0"]]);
   await act(async () => root.render(<PageCard page={{ ...page, cards: [{ id: "t", kind: "text", x: 0, y: 0 }, { id: "g", kind: "generation", x: 0, y: 0 }] }} count={1} />));
-  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(2); expect(stats()).toEqual([["노드", "2"], ["Generations", "1"], ["Pages", "1"]]);
+  // 미리보기 = 회색 상자 그림, 종류마다 한 줄(테두리 색) · 선이 없으면 선 줄도 없음(시안 ⑪ B)
+  expect([...host.querySelectorAll(".scene-page-preview > svg.scene-node-preview path")].map(p => p.getAttribute("class"))).toEqual(["k-text", "k-generation"]);
+  expect(stats()).toEqual([["노드", "2"], ["Generations", "1"], ["Pages", "1"]]);
   // 위 이름표는 막대의 '페이지 놓기' 아이콘(겹친 장) · 이름 줄 앞엔 아이콘 없음(Jay 12-03 — 이름만)
   expect(host.querySelectorAll(".scene-page-badge svg")).toHaveLength(1); expect(host.querySelector(".scene-page-card footer strong svg")).toBeNull(); expect(host.textContent).not.toContain("▢");
   await act(async () => root.render(<PageCard />)); expect(host.textContent).toContain("페이지를 찾을 수 없습니다");
