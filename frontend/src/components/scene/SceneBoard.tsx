@@ -9,7 +9,7 @@ import { StrokeCard } from "./cards/StrokeCard";
 import { DrawOverlay } from "./DrawOverlay";
 import { SceneStrokeToolbar } from "./SceneStrokeToolbar";
 import { useSceneDrawing } from "../../lib/useSceneDrawing";
-import { normalizeStrokeCard } from "../../lib/sceneStroke";
+import { normalizeStrokeCard, strokeGeometry } from "../../lib/sceneStroke";
 import type { DrawSettings } from "./SceneToolRail";
 import { normalizeTableCard, tableSelectionCells, moveTableCell, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
 import { useSceneTableResize } from "../../lib/useSceneTableResize";
@@ -152,7 +152,7 @@ import {
 import { getLang, useT } from "../../lib/i18n";
 import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
 import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
-import { SceneMinimap } from "./SceneMinimap";
+import { SceneMinimap, type MinimapBox } from "./SceneMinimap";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
@@ -3359,11 +3359,14 @@ export function SceneBoard({
   // ── 미니맵(네비게이터)용 박스·바운즈 — 카드가 바뀔 때만 재계산 ──
   const mmBoxes = useMemo(
     () =>
-      cards.map((c) => ({
-        id: c.id,
-        ...cardRect(c),
-        kind: c.kind,
-      })),
+      cards.map((c): MinimapBox => {
+        const box: MinimapBox = { id: c.id, ...cardRect(c), kind: c.kind };
+        // 그리기는 실제 선으로(Jay 12-03 ⑫ C — 전엔 선이 차지하는 네모 전체를 칠했다). 손상된 선은 칸으로 남긴다
+        if (c.kind === "stroke") {
+          try { box.stroke = { path: strokeGeometry(c).path, color: normalizeStrokeCard(c).color }; } catch { /* 칸으로 */ }
+        }
+        return box;
+      }),
     // heightTick: 레퍼런스 카드 높이 측정 후에도 bounds 가 정확하게 갱신되도록.
     [cards, heightTick],
   );
@@ -4926,6 +4929,7 @@ export function SceneBoard({
       {mmBounds && mmBoxes.length > 0 && (
         <SceneMinimap
           boxes={mmBoxes}
+          edges={edges}
           bounds={mmBounds}
           selected={selected}
           scrollRef={scrollRef}

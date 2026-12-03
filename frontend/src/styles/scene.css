@@ -279,6 +279,27 @@
 .scene-minimap-card.k-head { background: #e8c341; color: #0b0d12; }
 .scene-minimap-card.k-render { background: #4dd6c4; color: #0b0d12; } /* 렌더 노드 자기 색과 같게(Jay 2026-10-30) */
 .scene-minimap-card.sel { background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 1px var(--accent); }
+/* 판 미니맵 안에서만(Jay 12-03 ⑫ C) — ⑪ B 처럼 회색 상자 + 종류 색 테두리(75%), 아이콘도 종류 색, 아주 작은 칸(.tiny)은 종류 색 채움.
+   위 색 채움은 보관 창·휴지통·떨어진 페이지 작은 그림이 그대로 쓴다. :not(.sel) 로 한 단계 강하게 — canvas-pages.css(뒤에 읽힘)의 k-page 채움을 이긴다 */
+.scene-minimap .scene-minimap-card:not(.sel) {
+  background: #262a31; color: var(--mk, #40557d); border-radius: 2px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mk, #40557d) 75%, transparent);
+}
+.scene-minimap .scene-minimap-card.tiny:not(.sel) { background: color-mix(in srgb, var(--mk, #40557d) 75%, transparent); box-shadow: none; }
+.scene-minimap .k-reference { --mk: #7fa9ff; }
+.scene-minimap .k-model { --mk: #ffb84d; }
+.scene-minimap .k-text { --mk: #b57aff; }
+.scene-minimap .k-list, .scene-minimap .k-page { --mk: var(--accent); }
+.scene-minimap .k-view { --mk: #61eaff; }
+.scene-minimap .k-output, .scene-minimap .k-input { --mk: #7f8a9c; }
+.scene-minimap .k-set, .scene-minimap .k-head { --mk: #e8c341; }
+.scene-minimap .k-render { --mk: #4dd6c4; }
+.scene-minimap .k-table, .scene-minimap .k-memo { --mk: #8b95a8; }
+/* 카드끼리 이은 선(회색)·그리기 선(카드 색, 고르면 라임) — 칸 밑 */
+.scene-minimap-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.scene-minimap-lines path { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.9; }
+.scene-minimap-lines path.link { stroke: #3f4652; stroke-width: 1.1; opacity: 1; }
+.scene-minimap-lines path.sel { stroke: var(--accent); }
 /* 목록·페이지 카드 미리보기 그림(Jay 12-03 시안 ⑪ B, SceneNodePreview) — 채움·선은 Comfy 카드 미니 그림(.scene-comfynode-mini)과 같은 회색,
    종류는 테두리 색만(위 .scene-minimap-card.k-* 와 같은 값, 60%) */
 .scene-node-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -292,11 +313,12 @@
 .scene-node-preview .k-output, .scene-node-preview .k-input { stroke: #7f8a9c; }
 .scene-node-preview .k-set, .scene-node-preview .k-head { stroke: #e8c341; }
 .scene-node-preview .k-render { stroke: #4dd6c4; }
-/* 현재 보는 영역 박스 */
+/* 현재 보는 영역 박스 — 보는 곳은 그대로 밝고 바깥을 50% 어둡게 + 옅은 흰 선(Jay 12-03 시안 ⑫-2 C-3, 전엔 라임 테두리·면).
+   어둡게 = 그림자 퍼짐 240px(상자 폭 205 보다 넓게 — 상자가 한쪽 끝에 붙어도 반대쪽 끝까지), 바깥은 미니맵의 overflow 가 자른다 */
 .scene-minimap-view {
   /* 위치는 SceneMinimap 이 transform 으로 옮긴다(팬마다 left/top 을 쓰면 다시 칠한다). */
   position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform;
-  border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12); border-radius: 1px;
+  border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 1px; box-shadow: 0 0 0 240px rgba(8, 9, 10, 0.5);
 }
 
 /* ── 카드 그룹(Ctrl+G) — 멤버 바운딩박스 테두리 + 헤더(이름·접기). 컨테이너는 클릭 통과, 헤더만 잡힘 ── */

@@ -10,7 +10,7 @@ const TOGGLE_ICON = {
   strokeLinejoin: "round" as const,
 };
 
-const CANVAS_TOOL_PATHS = {
+export const CANVAS_TOOL_PATHS = {
   select: "M5 3l14 9-7 1-3 7z",
   hand: "M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6c0 4-3 7-7 7-3 0-5-2-6-4l-3-5a1.6 1.6 0 0 1 2-2l2 2",
   draw: "m5 15 10-10 4 4L9 19l-5 1zM13 7l4 4",

@@ -87,18 +87,18 @@ it("지도 단추 = 미니맵 켜고 끄기 · 이 PC 에 기억해 다시 그�
   expect(zoom.onFit).not.toHaveBeenCalled();
 });
 
-it("미니맵 상자 폭 = 막대 폭(205) · 좁은 씬은 카드·보는 영역을 테두리 안쪽 가운데로 민다 — 막대를 안 주면 막대·지도 단추 없이 늘 보인다", () => {
-  // 세로로 긴 씬: 폭 = 60+300+60 = 420 · 높이 = 60+3000+60 = 3120 → 높이 130 에 맞춰 축소 → 폭 ≈ 17.5 → 최소 40
+it("미니맵 상자 = 막대 폭(205) × 130 고정 · 내용은 안쪽 여백 4 안에 가로·세로 가운데 — 막대를 안 주면 막대·지도 단추 없이 늘 보인다", () => {
+  // 세로로 긴 씬: 폭 = 60+300+60 = 420 · 높이 = 60+3000+60 = 3120 → 안쪽(195×120) 높이에 맞춰 축소 → 폭 ≈ 16, 가로 가운데
   const boxes = [{ id: "a", x: 0, y: 0, w: 300, h: 300, kind: "generation" }];
-  const scale = 130 / 3120;
-  const mmW = Math.max(40, 420 * scale);
-  const off = (205 - 2 - mmW) / 2; // 테두리 1px×2 안쪽 가운데
+  const scale = 120 / 3120;
+  const off = 4 + (195 - 420 * scale) / 2; // 테두리 1px 안쪽 + 여백 4 + 가운데
   draw({ maxX: 300, maxY: 3000, zoom: spies(), boxes });
-  expect([bar()!.style.width, map().style.width, map().classList.contains("has-zoom")]).toEqual(["205px", "205px", true]); // Jay 12-01 "지도 넓이 = 막대 넓이"
-  expect(parseFloat(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left)).toBeCloseTo(60 * scale + off);
+  expect([bar()!.style.width, map().style.width, map().style.height, map().classList.contains("has-zoom")]).toEqual(["205px", "205px", "130px", true]); // Jay 12-01 "지도 넓이 = 막대 넓이" · 12-03 높이도 고정
+  const card0 = host.querySelector<HTMLElement>(".scene-minimap-card")!;
+  expect([parseFloat(card0.style.left), parseFloat(card0.style.top)]).toEqual([expect.closeTo(60 * scale + off), expect.closeTo(60 * scale + 4)]);
   const viewX = parseFloat(host.querySelector<HTMLElement>(".scene-minimap-view")!.style.transform.replace("translate(", ""));
-  expect(viewX - off).toBeGreaterThanOrEqual(0); // 보는 영역도 같은 만큼 밀렸다(미니맵 안쪽)
-  expect(viewX - off).toBeLessThanOrEqual(mmW);
+  expect(viewX).toBeGreaterThanOrEqual(off); // 보는 영역도 같은 만큼 밀렸다(미니맵 안쪽)
+  expect(viewX).toBeLessThanOrEqual(203);
   // 그려진 카드의 왼쪽 위 모서리를 누르면 그 카드의 월드 자리(0,0)로 간다 — 상자 자리(100,50)·테두리 1px·가운데 밀기를 다 뺀다(Codex 01a22f70 중간)
   const onNavigate = vi.fn();
   draw({ maxX: 300, maxY: 3000, zoom: spies(), boxes, onNavigate });
@@ -107,14 +107,18 @@ it("미니맵 상자 폭 = 막대 폭(205) · 좁은 씬은 카드·보는 영�
   Object.defineProperty(map(), "clientTop", { configurable: true, get: () => 1 });
   const card = host.querySelector<HTMLElement>(".scene-minimap-card")!;
   act(() => { map().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 100 + 1 + parseFloat(card.style.left), clientY: 50 + 1 + parseFloat(card.style.top) })); });
-  expect(onNavigate.mock.calls[0].slice(0, 2).map((v: number) => Math.round(v * 1000) / 1000)).toEqual([0, 0]);
+  expect(onNavigate.mock.calls[0].slice(0, 2).map((v: number) => Math.round(v * 1000) / 1000 + 0)).toEqual([0, 0]); // +0: -0 을 0 으로
   act(() => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 0, clientY: 0 })); });
-  draw({ maxX: 2400, maxY: 1000, zoom: spies(), boxes }); // 넓은 씬(폭 180 꽉) — 상자 205 = 안쪽 203, 가운데로 민다
-  expect([map().style.width, parseFloat(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left)]).toEqual(["205px", expect.closeTo(60 * (180 / 2520) + (205 - 2 - 180) / 2)]);
+  // 가로로 긴 씬(Jay 12-03 이미지 1 — 전엔 높이가 줄어 납작했다): 폭 꽉(195), 세로 가운데 · 상자 크기는 그대로
+  draw({ maxX: 2400, maxY: 1000, zoom: spies(), boxes });
+  const wide = 195 / 2520;
+  const card1 = host.querySelector<HTMLElement>(".scene-minimap-card")!;
+  expect([map().style.width, map().style.height, parseFloat(card1.style.left), parseFloat(card1.style.top)])
+    .toEqual(["205px", "130px", expect.closeTo(60 * wide + 4), expect.closeTo(60 * wide + 4 + (120 - 1120 * wide) / 2)]);
   localStorage.setItem(STORAGE_KEYS.sceneMinimapOpen, "0"); // 꺼 둔 기억이 있어도 막대가 없으면 끌 단추가 없다
   act(() => root.unmount()); root = createRoot(host);
   draw({ maxX: 300, maxY: 3000, boxes });
-  expect([bar(), map().style.width, map().classList.contains("has-zoom"), map().style.display]).toEqual([null, `${mmW}px`, false, "block"]);
+  expect([bar(), map().style.width, map().classList.contains("has-zoom"), map().style.display]).toEqual([null, "40px", false, "block"]); // 막대 없으면 전처럼 내용 크기(최소 40)
 });
 
 it("원래 크기 90% — 미니맵이 열려 있으면 막대에 open(늘 또렷), 닫으면 빠진다(평소 작게·흐리게) · CSS 값(Jay 12-02 시안 v2)", () => {
@@ -146,18 +150,54 @@ it("0.9배로 줄여 그린 미니맵에서도 카드 모서리를 누르면 그
   act(() => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX, clientY })); });
 });
 
-it("칸의 짧은 쪽이 10px 이상이면 칸 안에 아이콘, 작으면 색만 — 칸 크기 계산은 그대로(Jay 2026-11-02)", () => {
-  // 폭 = 60+2400+60 = 2520 → 배율 = 180/2520 = 1/14 : 154 → 11px · 126 → 9px
+it("칸의 짧은 쪽이 12px 이상이면 칸 안에 아이콘, 작으면 테두리만, 5px 미만은 채움(tiny) — Jay 2026-11-02 · 12-03 ⑫ C", () => {
+  // 폭 = 60+2400+60 = 2520 → 배율 = 195/2520 : 160 → 12.4px · 150 → 11.6px · 60 → 4.6px
   const boxes = [
-    { id: "text", x: 0, y: 0, w: 280, h: 154, kind: "text" },
-    { id: "new", x: 400, y: 0, w: 280, h: 154, kind: "generation" },
-    { id: "comfy", x: 800, y: 0, w: 280, h: 154, kind: "comfy" },
-    { id: "small", x: 1200, y: 0, w: 280, h: 126, kind: "text" },
+    { id: "text", x: 0, y: 0, w: 280, h: 160, kind: "text" },
+    { id: "new", x: 400, y: 0, w: 280, h: 160, kind: "generation" },
+    { id: "comfy", x: 800, y: 0, w: 280, h: 160, kind: "comfy" },
+    { id: "small", x: 1200, y: 0, w: 280, h: 150, kind: "text" },
+    { id: "tiny", x: 1600, y: 0, w: 280, h: 60, kind: "model" },
   ];
-  draw({ maxX: 2400, maxY: 1000, boxes });
+  draw({ maxX: 2400, maxY: 1000, zoom: spies(), boxes });
   const cells = [...host.querySelectorAll<HTMLElement>(".scene-minimap-card")];
-  expect(cells.map((cell) => cell.childElementCount)).toEqual([1, 1, 1, 0]);
-  expect(cells.map((cell) => parseFloat(cell.style.height))).toEqual([11, 11, 11, 9].map((px) => expect.closeTo(px)));
-  expect(cells[0].querySelector("svg")!.getAttribute("width")).toBe("10"); // 칸 11px 에는 짝수 10px
-  expect(cells[1].querySelector<HTMLElement>(".scene-node-logo")!.style.width).toBe("10px"); // New = 로고
+  expect(cells.map((cell) => cell.childElementCount)).toEqual([1, 1, 1, 0, 0]);
+  expect(cells.map((cell) => parseFloat(cell.style.height))).toEqual([12.38, 12.38, 12.38, 11.61, 4.64].map((px) => expect.closeTo(px, 1)));
+  expect(cells.map((cell) => cell.classList.contains("tiny"))).toEqual([false, false, false, false, true]);
+  expect(cells[0].querySelector("svg")!.getAttribute("width")).toBe("12"); // 칸 12.4px 에는 짝수 12px
+  expect(cells[1].querySelector<HTMLElement>(".scene-node-logo")!.style.width).toBe("12px"); // New = 로고
+});
+
+it("그리기는 칸 대신 실제 선(카드 색, 고르면 라임) · 카드끼리 이은 선은 곡선 하나 — Jay 12-03 ⑫ C(전엔 그리기 네모 전체를 칠했다)", () => {
+  const boxes = [
+    { id: "a", x: 0, y: 0, w: 280, h: 160, kind: "reference" },
+    { id: "b", x: 1000, y: 400, w: 280, h: 160, kind: "generation" },
+    { id: "s", x: 200, y: 600, w: 2000, h: 400, kind: "stroke", stroke: { path: "M 0 0 L 2000 400", color: "#22c55e" } },
+  ];
+  const at = (id: string) => host.querySelector<SVGPathElement>(`.scene-minimap-lines path[d="M 0 0 L 2000 400"]${id}`);
+  act(() => root.render(
+    <SceneMinimap boxes={boxes} edges={[{ from: "a", to: "b" }, { from: "a", to: "gone" }]} bounds={{ minX: 0, minY: 0, maxX: 2400, maxY: 1000 }}
+      selected={new Set()} scrollRef={ref(board())} panRef={ref({ x: 0, y: 0 })} zoomRef={ref(1)} updateRef={ref<(() => void) | null>(null)}
+      onNavigate={() => {}} zoom={spies()} />,
+  ));
+  expect([...host.querySelectorAll(".scene-minimap-card")].map((cell) => cell.className)).toEqual(["scene-minimap-card k-reference", "scene-minimap-card k-generation"]); // 그리기 칸 없음
+  const scale = 195 / 2520, offY = 4 + (120 - 1120 * scale) / 2, r = (v: number) => Math.round(v * 10) / 10;
+  expect(at("")!.getAttribute("transform")).toBe(`translate(${r(260 * scale + 4)} ${r(660 * scale + offY)}) scale(${scale})`);
+  expect([at("")!.style.stroke, at("")!.classList.contains("sel")]).toEqual(["#22c55e", false]);
+  const links = host.querySelectorAll(".scene-minimap-lines path.link");
+  expect(links).toHaveLength(1); // 없는 카드로 가는 선은 뺀다
+  expect(links[0].getAttribute("d")!.startsWith(`M${r(340 * scale + 4)} ${r(140 * scale + offY)}C`)).toBe(true); // a 오른쪽 가운데에서
+  act(() => root.render(
+    <SceneMinimap boxes={boxes} bounds={{ minX: 0, minY: 0, maxX: 2400, maxY: 1000 }} selected={new Set(["s"])} scrollRef={ref(board())}
+      panRef={ref({ x: 0, y: 0 })} zoomRef={ref(1)} updateRef={ref<(() => void) | null>(null)} onNavigate={() => {}} zoom={spies()} />,
+  ));
+  expect([at(".sel")!.style.stroke, host.querySelectorAll(".scene-minimap-lines path.link").length]).toEqual(["", 0]); // 고르면 라임(CSS) · 선이 없으면 선 그림도 없음
+});
+
+it("판 미니맵 칸·보는 영역 CSS — 회색 상자 + 종류 색 테두리, 바깥 어둡게(Jay 12-03 ⑫ C · C-3)", () => {
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain(".scene-minimap .scene-minimap-card:not(.sel) {"); // canvas-pages.css 의 k-page 채움보다 강하게
+  expect(css).toContain(".scene-minimap .k-table, .scene-minimap .k-memo { --mk: #8b95a8; }");
+  expect(css).toContain("border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 1px; box-shadow: 0 0 0 240px rgba(8, 9, 10, 0.5);");
+  expect(css).not.toContain("border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12)"); // 라임 상자는 없앴다
 });

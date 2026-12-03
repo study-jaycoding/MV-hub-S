@@ -3,12 +3,14 @@
 //  New 는 빈 노드에 보이는 힉스필드 로고(그림 파일을 마스크로 칠한다), Comfy 는 로고의 C 한 글자(파일은 글자가 이어진 워드마크).
 import type { ReactNode } from "react";
 import type { SceneCardKind } from "../../lib/scenes";
+import { CANVAS_TOOL_PATHS } from "../common/ViewIcons";
 
+// 페이지·그리기·표·메모·머리글은 왼쪽 도구 막대와 같은 그림(Jay 12-03 ⑫ — 미니맵·노드 메뉴에 옛 그림이 나왔다)
 const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNode> = {
-  page: <><rect x="3" y="6" width="14" height="15" rx="2" /><path d="M7 3h12a2 2 0 0 1 2 2v12" /></>,
-  stroke: <path d="M3 18Q8 3 12 12T21 6" />,
-  table: <path d="M3 4h18v16H3zM3 10h18M3 15h18M9 4v16M15 4v16" />,
-  memo: <path d="M5 3h14v12l-5 6H5zM14 21v-6h5" />,
+  page: <path d={CANVAS_TOOL_PATHS.page} />,
+  stroke: <path d={CANVAS_TOOL_PATHS.draw} />,
+  table: <path d={CANVAS_TOOL_PATHS.table} />,
+  memo: <path d={CANVAS_TOOL_PATHS.note} />,
   model: (
     <>
       <path d="M4 7h9M18 7h2M4 17h2M11 17h9" />
@@ -28,7 +30,7 @@ const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNo
   ),
   input: <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M3 12h12M11 8l4 4-4 4" />,
   output: <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M9 12h12M17 8l4 4-4 4" />,
-  head: <path d="M6 4.5v15M18 4.5v15M6 12h12" />,
+  head: <path d={CANVAS_TOOL_PATHS.head} />,
   reference: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2.5" />
