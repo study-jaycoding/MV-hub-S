@@ -250,12 +250,12 @@ async def create_gen_request(body: GenRequestIn, request: Request):
         if data.get("asset_destinations"):
             from .assets import generation_destinations
             from ..services import shared_connection
-            owner = creator_uid or active_account.active_uid() or actor_id(request)
+            owner = actor_id(request) if getattr(request.state, 'account', None) else (active_account.active_uid() or actor_id(request))
             destinations = await asyncio.to_thread(generation_destinations, request,
                 data["asset_destinations"], workspace.model_dump(), owner)
             data["asset_destinations"] = [{"project": item["project_name"], "dir": item["relative_dir"],
                 **({"project_id": item["project_id"]} if item.get("project_id") else {})} for item in destinations]
-            destination_context = {"owner_uid": owner, "account_key": active_account.account_key() or "",
+            destination_context = {"request_account_email": acc["email"], "owner_uid": owner, "account_key": active_account.account_key() or "",
                 "server_origin": await asyncio.to_thread(shared_connection.base_url), "workspace": workspace.model_dump()}
         else:
             data.pop("asset_destinations", None)  # An old contract without the field means an empty list.

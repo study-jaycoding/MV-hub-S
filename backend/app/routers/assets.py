@@ -1230,6 +1230,10 @@ def generation_destinations(request: Request, items: list[dict], workspace: dict
             key = (destination["kind"], destination.get("project_id") or destination["project_name"], destination["relative_dir"])
             if key not in seen:
                 seen.add(key)
+                root = destination.pop("root_path")
+                if _restore_state() is not None:
+                    root = asset_mounts.canonical_path(root)
+                destination["root_fingerprint"] = admission.root_fingerprint(root)
                 destinations.append(destination)
     except admission.DestinationError as exc:
         raise HTTPException(exc.status, str(exc), headers={"X-MVHub-Submission": "not-started"}) from None

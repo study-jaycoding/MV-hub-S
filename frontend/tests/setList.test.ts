@@ -21,6 +21,20 @@ function fixture() {
 }
 
 describe("SET List 완료 조건", () => {
+  it.each([false, true])("SET 없는 혼합·순환 List는 생성과 Comfy 배정을 막지 않는다 (순환=%s)", cycle => {
+    const list = card("list", "list"), inner = card("inner", "list");
+    const media = card("media", "generation"), text = card("text", "text", { text: "prompt" });
+    const gen = card("g", "generation"), comfy = card("c", "comfy", { comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } });
+    const cards = [list, inner, media, text, gen, comfy], map = new Map(cards.map(c => [c.id, c]));
+    const edges = [edge("media", "inner"), edge("text", "inner"), edge("inner", "list"), edge("list", "g"), edge("list", "c")];
+    if (cycle) edges.push(edge("list", "inner"));
+    expect(["mixed", "invalid"]).toContain(collectListInputs("list", map, edges).kind);
+    expect(collectSceneGenerationAssignment("g", map, edges)).toBeUndefined();
+    expect(() => prepareSceneComfyInputs("c", {}, cards, edges, {}, {})).not.toThrow();
+    const set = card("set", "set"); cards.push(set); map.set(set.id, set); edges.push(edge("set", "inner"));
+    expect(collectSceneGenerationAssignment("g", map, edges)?.error).toBeTruthy();
+    expect(() => prepareSceneComfyInputs("c", {}, cards, edges, {}, {})).toThrow("SET");
+  });
   it("어셋·라이브러리 SET 중첩은 순서 보존·중복 제거하고 listOrder로 펼친 줄을 바꾼다", () => {
     const f = fixture();
     expect(collectListInputs("list", f.map, f.edges)).toMatchObject({ kind: "set", setCardIds: ["b", "a", "library"], generationCardIds: [], referenceCardIds: [], text: "" });

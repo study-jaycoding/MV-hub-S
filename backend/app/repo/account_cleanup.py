@@ -60,6 +60,7 @@ EMAIL_HISTORY = (
     ("asset_sync_outbox", "account_key"),
     ("asset_destination_outbox", "account_key"),
     ("generation_asset_destination", "account_key"),
+    ("generation_asset_destination", "request_account_email"),
 )
 # _REMAP_PLAN 밖의 이력 칸 — uid 모양으로 저장한다(그대로 비교).
 UID_HISTORY = (

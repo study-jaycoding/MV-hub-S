@@ -1,4 +1,4 @@
-"""Await result bytes on the existing event loop, then use the folder copy outbox."""
+"""Await result bytes on the existing event loop, then copy with independent per-result receipts."""
 from __future__ import annotations
 
 import hashlib
@@ -9,8 +9,8 @@ from pathlib import Path
 
 from .. import active_account, config, db
 from ..repo import generation_asset_destinations as ledger
-from . import asset_destination, asset_io, media_cache, shared_connection
-from .asset_destination_admission import DestinationError, admit
+from . import asset_destination, asset_io, asset_mounts, media_cache, shared_connection
+from .asset_destination_admission import DestinationError, admit, root_fingerprint
 from .async_tools import to_thread_non_abandon
 from .path_safety import safe_join
 
@@ -21,27 +21,51 @@ def _check(row):
     db.require_share_operation_epoch()
     if ((active_account.account_key() or '') != row['account_key']
             or shared_connection.base_url() != row['server_origin']
+            or active_account.account_epoch() != row['_account_epoch']
             or (not config.AUTH_ENABLED and (active_account.active_uid() or config.DEFAULT_WORKER_ID) != row['owner_uid'])):
         raise DestinationError('asset_context_changed', 409)
     with db.get_connection() as conn:
         current = conn.execute('SELECT state,lease_token FROM generation_asset_destination WHERE id=?', (row['id'],)).fetchone()
         source = conn.execute('SELECT creator_uid,status,workspace_scope,workspace_id FROM generation WHERE id=?', (row['generation_id'],)).fetchone()
-        project = conn.execute('SELECT workspace_scope,workspace_id FROM project WHERE id=?', (row['project_id'],)).fetchone() if row['project_id'] else None
-        account = conn.execute('SELECT status FROM account WHERE email=?', (row['account_key'],)).fetchone()
-    if config.AUTH_ENABLED and (not account or account['status'] != 'approved'):
+        request = conn.execute("SELECT r.creator_uid,a.creator_uid AS account_uid,a.status FROM gen_request r "
+            "LEFT JOIN account a ON a.email=r.account_email WHERE r.gen_id=? AND r.account_email=? ORDER BY r.created_at DESC LIMIT 1",
+            (row['generation_id'], row['request_account_email'])).fetchone()
+        learned = conn.execute("SELECT value FROM app_setting WHERE key='my_creator_uid'").fetchone()
+        project = conn.execute('SELECT * FROM project WHERE id=?', (row['project_id'],)).fetchone() if row['project_id'] else None
+        restored = asset_mounts.restore_state(conn) is not None
+        if project:
+            root = project['asset_root_path'] or project['render_root_path']
+            if not root:
+                link = conn.execute('SELECT root_path FROM project_folder_link WHERE project_id=?', (row['project_id'],)).fetchone()
+                root = link[0] if link else None
+        elif row['destination_kind'] == 'internal':
+            root = str(config.ASSETS_ROOT / row['project_name'])
+        elif row['destination_kind'] == 'manual':
+            root = next((m['path'] for m in asset_mounts.load(asset_mounts.mounts_file()) if m['name'] == row['project_name']
+                and (restored or m.get('owner', '') in (row['owner_uid'], config.DEFAULT_WORKER_ID, ''))), None)
+        else:
+            root = None
+    if config.AUTH_ENABLED and (not request or request['status'] != 'approved'):
         raise DestinationError('asset_account_unavailable', 403)
     if not current or current['state'] == 'skipped' or current['lease_token'] != row['lease_token']:
         raise DestinationError('generation_destination_changed', 409)
-    workspace = json.loads(row['workspace_json'])
-    if not source or source['creator_uid'] != row['owner_uid'] or source['status'] != 'done':
+    expected_uid = (request['creator_uid'] or request['account_uid'] or (learned[0] if learned else None)) if request else None
+    if (not request or not source or (source['creator_uid'] or None) != (expected_uid or None)
+            or source['status'] != 'done'
+            or (row['account_key'] and row['account_key'] != row['request_account_email'])):
         raise DestinationError('generation_unavailable', 404)
+    workspace = json.loads(row['workspace_json'])
     if (source['workspace_scope'], source['workspace_id']) != (workspace.get('scope'), workspace.get('id')):
         raise DestinationError('asset_workspace_changed', 409)
     if project and project['workspace_scope'] == 'team' and (workspace.get('scope'), workspace.get('id')) != ('team', project['workspace_id']):
         raise DestinationError('asset_workspace_changed', 409)
-    if not asset_destination._root_matches(row):
+    if root and restored:
+        root = asset_mounts.canonical_path(root)
+    if (not root or root_fingerprint(root) != row['root_fingerprint']
+            or not asset_destination._root_matches({**row, 'root_path': root})):
         raise DestinationError('asset_destination_changed', 409)
-    admit({'kind': row['destination_kind'], 'root_path': row['root_path'], 'relative_dir': row['relative_dir']}, require_directory=True)
+    admit({'kind': row['destination_kind'], 'root_path': root, 'relative_dir': row['relative_dir']}, require_directory=True)
+    return root
 
 
 def _claim():
@@ -62,6 +86,7 @@ def _claim():
         if row is None:
             return None
         row = dict(row)
+        row['_account_epoch'] = active_account.account_epoch()
         row['lease_token'] = uuid.uuid4().hex
         conn.execute('UPDATE generation_asset_destination SET lease_token=?,lease_until=?,state=?,updated_at=? WHERE id=?',
             (row['lease_token'], now + 600, 'copying' if row['state'] == 'copying' else 'preparing', now, row['id']))
@@ -86,7 +111,7 @@ def _results(row):
             'SELECT type,file_path,source_url FROM asset WHERE generation_id=? ORDER BY rowid', (row['generation_id'],))]
 
 
-def _register(row, cached_path, source_key):
+def _copy_result(row, cached_path, source_key):
     _check(row)
     if not cached_path.startswith('/media/'):
         raise DestinationError('generation_media_unavailable', 404)
@@ -120,75 +145,81 @@ def _register(row, cached_path, source_key):
                 raise DestinationError('generation_destination_changed', 409)
             results = json.loads(current['results_json'])
             existing = next((item for item in results if item['source_key'] == source_key), None)
-            if existing:
-                return existing
-            receipt = asset_destination.register(conn, path=path, file_path=f'asset:imports|{path.name}',
-                digest=digest.hexdigest(), size=size, media_type=kind, owner=row['owner_uid'], name=name, source='generation',
-                destination={'kind': row['destination_kind'], 'project_name': row['project_name'],
-                    'project_id': row['project_id'], 'root_path': row['root_path'], 'relative_dir': row['relative_dir']})
-            saved = {'source_key': source_key, 'sha256': digest.hexdigest(), 'sync_id': receipt['sync_id']}
-            results.append(saved)
-            conn.execute('UPDATE generation_asset_destination SET results_json=? WHERE id=? AND lease_token=?',
+            if existing and existing['sha256'] != digest.hexdigest():
+                raise DestinationError('asset_content_changed', 409)
+            saved = existing or {'source_key': source_key, 'sha256': digest.hexdigest(), 'target_name': None, 'ready': False}
+            if not existing:
+                results.append(saved)
+            conn.execute("UPDATE generation_asset_destination SET state='copying',results_json=? WHERE id=? AND lease_token=?",
                          (json.dumps(results), row['id'], row['lease_token']))
-            return saved
+        def remember_name(name):
+            saved['target_name'] = name
+            with db.get_connection() as conn:
+                changed = conn.execute('UPDATE generation_asset_destination SET results_json=? WHERE id=? AND lease_token=?',
+                    (json.dumps(results), row['id'], row['lease_token'])).rowcount
+            if not changed:
+                raise DestinationError('generation_destination_changed', 409)
+        asset_destination.copy_one(root=_check(row), relative_dir=row['relative_dir'], source=path,
+            expected_size=size, expected_digest=saved['sha256'], original_name=name, target_name=saved['target_name'],
+            recheck=lambda: _check(row), remember_name=remember_name)
+        saved['ready'] = True
+        remember_name(saved['target_name'])
+        return saved
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def _copy_status(row):
-    _check(row)
-    with db.get_connection() as conn:
-        results = json.loads(conn.execute('SELECT results_json FROM generation_asset_destination WHERE id=?', (row['id'],)).fetchone()[0])
-        states = [conn.execute('SELECT state FROM asset_destination_outbox WHERE sync_id=?', (item['sync_id'],)).fetchone() for item in results]
-    if results and all(state and state[0] == 'ready' for state in states):
-        return 'ready'
-    if any(not state or state[0] in ('failed', 'skipped') for state in states):
-        return 'failed'
-    return 'copying'
+def _run_pinned(operation, fn, *args, **kwargs):
+    with db.pinned_share_operation(operation):
+        return fn(*args, **kwargs)
 
 
 async def process_one():
     if config.READ_ONLY:
         return False
-    with db.pinned_share_operation():
-        row = await to_thread_non_abandon(_claim)
-        if row is None:
-            return False
-        try:
-            if row['state'] == 'copying':
-                state = await to_thread_non_abandon(_copy_status, row)
-                await to_thread_non_abandon(_settle, row, state, error='asset_copy_failed' if state == 'failed' else None)
-                return True
-            if row['attempts'] >= 5:
-                await to_thread_non_abandon(_settle, row, 'failed', error='asset_retry_limit')
-                return True
-            results = await to_thread_non_abandon(_results, row)
-            if not results:
-                raise RuntimeError('result_pending')
-            seen = set()
-            saved = json.loads(row['results_json'])
-            for result in results:
-                original = result['source_url'] or result['file_path']
-                source_key = hashlib.sha256(json.dumps([result['type'], original]).encode()).hexdigest()
-                if source_key in seen:
-                    continue
-                seen.add(source_key)
-                if any(item['source_key'] == source_key for item in saved):
-                    continue
-                await to_thread_non_abandon(_check, row)
-                cached = await media_cache.cache_url_result(result['file_path'])
-                if not cached.path:
-                    if cached.status in ('permanent', 'skipped'):
-                        raise DestinationError('generation_media_unavailable', 404)
-                    raise RuntimeError('generation_media_capacity' if cached.status == 'capacity' else 'generation_media_retry')
-                saved.append(await to_thread_non_abandon(_register, row, cached.path, source_key))
-            await to_thread_non_abandon(_settle, row, 'copying', results=saved)
-        except DestinationError as exc:
-            await to_thread_non_abandon(_settle, row, 'skipped' if str(exc) == 'generation_unavailable' else 'failed', error=str(exc))
-        except (OSError, RuntimeError) as exc:
-            code = 'generation_media_capacity' if str(exc) == 'generation_media_capacity' else 'generation_copy_retry'
-            await to_thread_non_abandon(_settle, row, 'failed' if row['attempts'] + 1 >= 5 else 'retrying', error=code)
-        return True
+    operation = await to_thread_non_abandon(db.capture_share_operation)
+    row = await to_thread_non_abandon(_run_pinned, operation, _claim)
+    if row is None:
+        return False
+    async def run(fn, *args, **kwargs):
+        return await to_thread_non_abandon(_run_pinned, operation, fn, *args, **kwargs)
+    try:
+        if row['attempts'] >= 5:
+            await run(_settle, row, 'failed', error='asset_retry_limit')
+            return True
+        results = await run(_results, row)
+        if not results:
+            raise RuntimeError('result_pending')
+        seen = set()
+        saved = json.loads(row['results_json'])
+        for result in results:
+            original = result['source_url'] or result['file_path']
+            source_key = hashlib.sha256(json.dumps([result['type'], original]).encode()).hexdigest()
+            if source_key in seen:
+                continue
+            seen.add(source_key)
+            if any(item['source_key'] == source_key and item.get('ready') for item in saved):
+                continue
+            await run(_check, row)
+            cached = await media_cache.cache_url_result(result['file_path'])
+            if not cached.path:
+                if cached.status in ('permanent', 'skipped'):
+                    raise DestinationError('generation_media_unavailable', 404)
+                raise RuntimeError('generation_media_capacity' if cached.status == 'capacity' else 'generation_media_retry')
+            # Capture the live context before re-entering the saved account pin after download.
+            if await to_thread_non_abandon(db.capture_share_operation) != operation:
+                raise DestinationError('asset_context_changed', 409)
+            await run(_copy_result, row, cached.path, source_key)
+        await run(_check, row)
+        await run(_settle, row, 'ready')
+    except ValueError as exc:
+        code = str(exc) if isinstance(exc, DestinationError) or str(exc) in (
+            'asset_destination_changed', 'unsafe_asset_destination', 'asset_content_changed', 'asset_destination_unavailable') else 'generation_copy_failed'
+        await run(_settle, row, 'skipped' if code == 'generation_unavailable' else 'failed', error=code)
+    except (OSError, RuntimeError) as exc:
+        code = 'generation_media_capacity' if str(exc) == 'generation_media_capacity' else 'generation_copy_retry'
+        await run(_settle, row, 'failed' if row['attempts'] + 1 >= 5 else 'retrying', error=code)
+    return True
 
 
 def status(conn, owner):
@@ -200,7 +231,7 @@ def status(conn, owner):
         item = dict(row)
         results = json.loads(item.pop('results_json'))
         item['total'] = len(results)
-        item['ready'] = sum(bool(conn.execute("SELECT 1 FROM asset_destination_outbox WHERE sync_id=? AND state='ready'", (r['sync_id'],)).fetchone()) for r in results)
+        item['ready'] = sum(bool(r.get('ready')) for r in results)
         items.append(item)
     return items
 
@@ -214,8 +245,5 @@ def retry(conn, owner):
         stored = conn.execute('SELECT results_json FROM generation_asset_destination WHERE id=? AND (lease_until IS NULL OR lease_until<?)', (row['id'], time.time())).fetchone()
         if not stored:
             continue
-        for result in json.loads(stored[0]):
-            conn.execute("UPDATE asset_destination_outbox SET state='queued',attempts=0,next_retry_at=0,lease_token=NULL,lease_until=NULL "
-                         "WHERE sync_id=? AND state IN ('failed','retrying')", (result['sync_id'],))
         conn.execute("UPDATE generation_asset_destination SET state='waiting_result',attempts=0,next_attempt_at=0,last_error=NULL "
                      "WHERE id=? AND (lease_until IS NULL OR lease_until<?)", (row['id'], time.time()))

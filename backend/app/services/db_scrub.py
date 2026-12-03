@@ -145,13 +145,6 @@ def scrub_generation_asset_destinations(conn: sqlite3.Connection) -> bool:
     conn.execute('PRAGMA secure_delete=ON')
     if not _table_exists(conn, 'generation_asset_destination'):
         return False
-    columns = {row[1] for row in conn.execute('PRAGMA table_info(generation_asset_destination)')}
-    if 'results_json' in columns and _table_exists(conn, 'asset_destination_outbox'):
-        for raw, owner in conn.execute('SELECT results_json,owner_uid FROM generation_asset_destination').fetchall():
-            for result in json.loads(raw):
-                conn.execute('DELETE FROM asset_destination_outbox WHERE sync_id=? AND owner_uid=?', (result['sync_id'], owner))
-                if conn.execute('SELECT 1 FROM asset_destination_outbox WHERE sync_id=? AND owner_uid=?', (result['sync_id'], owner)).fetchone():
-                    raise RuntimeError('Generation copy job remains in copy')
     if _table_exists(conn, 'gen_request'):
         for request_id, raw in conn.execute('SELECT id,payload FROM gen_request').fetchall():
             payload = json.loads(raw)
@@ -163,6 +156,10 @@ def scrub_generation_asset_destinations(conn: sqlite3.Connection) -> bool:
                     changed = True
             if changed:
                 conn.execute('UPDATE gen_request SET payload=? WHERE id=?', (json.dumps(payload, ensure_ascii=False), request_id))
+            stored = json.loads(conn.execute('SELECT payload FROM gen_request WHERE id=?', (request_id,)).fetchone()[0])
+            for key in ('_canvas_contract', '_idempotency_contract'):
+                if 'asset_destinations' in ((stored.get(key) or {}).get('create') or {}):
+                    raise RuntimeError('Generation asset destination contract remains in copy')
     conn.execute('DELETE FROM generation_asset_destination')
     if conn.execute('SELECT COUNT(*) FROM generation_asset_destination').fetchone()[0]:
         raise RuntimeError('Generation asset destinations remain in copy')

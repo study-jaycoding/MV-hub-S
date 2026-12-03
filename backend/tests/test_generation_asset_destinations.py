@@ -208,8 +208,8 @@ def test_all_results_copy_to_all_folders_without_extra_generation_or_overwrite(w
     (base / 'assets/first/one.png').write_bytes(b'user original')
     assert tick(worker)
     assert tick(worker)
-    for _ in range(4):
-        assert asset_destination.process_one()
+    assert not asset_destination.process_one()
+    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 0
     for _ in range(4):
         tick(worker)
     assert {row[0] for row in conn.execute('SELECT state FROM generation_asset_destination')} == {'ready'}
@@ -230,7 +230,9 @@ def test_restart_reclaims_expired_lease_and_deduplicates_result_identity(worker)
     conn.execute("UPDATE generation_asset_destination SET state='preparing',lease_token=NULL,lease_until=NULL")
     for _ in range(2):
         tick(worker)
-    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 4
+    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 0
+    assert all(len(json.loads(r[0])) == 2 for r in conn.execute('SELECT results_json FROM generation_asset_destination'))
+    assert len(list((base / 'assets/first').iterdir())) == 2
 
 
 def test_new_generation_with_same_results_reaches_ready_independently(worker, setup):
@@ -262,15 +264,9 @@ def test_explicit_upload_is_not_blocked_by_deleted_generation_with_same_content(
     from app.services import asset_destination
     _, gid, conn, base = worker
     finish(worker)
-    tick(worker)
-    queued = dict(conn.execute("SELECT o.*,l.path,l.original_file_path,b.sha256,b.bytes,b.media_type "
-        "FROM asset_destination_outbox o JOIN asset_location l ON l.location_id=o.local_location_id "
-        "JOIN asset_blob b ON b.asset_content_id=o.asset_content_id WHERE o.original_name='one.png'").fetchone())
     repo.delete_generation(gid)
-    asset_destination.register(conn, path=Path(queued['path']), file_path=queued['original_file_path'],
-        digest=queued['sha256'], size=queued['bytes'], media_type=queued['media_type'], owner='artist', name='one.png',
-        destination={'kind': queued['destination_kind'], 'project_name': queued['project_name'], 'project_id': queued['project_id'],
-            'root_path': queued['root_path'], 'relative_dir': queued['relative_dir']})
+    queue_uploaded_result(worker)
+    assert not tick(worker)
     assert asset_destination.process_one()
     assert (base / 'assets/first/one.png').read_bytes() == (base / 'media/one.png').read_bytes()
 
@@ -281,7 +277,6 @@ def test_rechecks_before_copy_and_never_writes_revoked_destinations(worker, monk
     from app.services import asset_destination
     service, gid, conn, base = worker
     finish(worker)
-    tick(worker)
     if change == 'delete':
         repo.delete_generation(gid)
         assert repo.restore_generation(gid)
@@ -299,7 +294,7 @@ def test_rechecks_before_copy_and_never_writes_revoked_destinations(worker, monk
         conn.execute("UPDATE project SET workspace_scope='team',workspace_id='other' WHERE id='p'")
     else:
         conn.execute("UPDATE generation SET workspace_scope='team',workspace_id='other' WHERE id=?", (gid,))
-    assert asset_destination.process_one()
+    tick(worker)
     assert not list((base / 'assets/first').iterdir())
     assert (base / 'media/one.png').is_file()
     if change == 'delete':
@@ -344,25 +339,21 @@ def test_copy_retry_is_bounded_reports_partial_and_never_recreates_generation(wo
     from app.services import asset_destination
     service, gid, conn, base = worker
     finish(worker)
-    tick(worker)
-    tick(worker)
-    assert asset_destination.process_one()
-    first = service.status(conn, 'artist')
-    assert any(item['ready'] == 1 and item['total'] == 2 for item in first)
     original_open = type(base).open
     def fail_stage(path, *args, **kwargs):
-        if path.name.startswith('.asset-destination-'):
+        if path.name.startswith('.asset-destination-') and (base / 'assets/first/one.png').exists():
             raise OSError('synthetic disk full')
         return original_open(path, *args, **kwargs)
     with monkeypatch.context() as patcher:
         patcher.setattr(type(base), 'open', fail_stage)
-        for _ in range(20):
-            conn.execute('UPDATE asset_destination_outbox SET next_retry_at=0')
-            asset_destination.process_one()
-    failed = conn.execute("SELECT attempts FROM asset_destination_outbox WHERE state='failed'").fetchall()
-    assert len(failed) == 3 and all(row[0] == 5 for row in failed)
-    for _ in range(2):
         tick(worker)
+        first = service.status(conn, 'artist')
+        assert any(item['ready'] == 1 and item['total'] == 2 for item in first)
+        for _ in range(12):
+            tick(worker)
+    failed = conn.execute("SELECT attempts FROM generation_asset_destination WHERE state='failed'").fetchall()
+    assert len(failed) == 2 and all(row[0] == 5 for row in failed)
+    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 0
     service.retry(conn, 'artist')
     for _ in range(2):
         tick(worker)
@@ -375,10 +366,11 @@ def test_copy_retry_is_bounded_reports_partial_and_never_recreates_generation(wo
 
 
 @pytest.mark.parametrize('profile', ['transfer', 'snapshot'])
-def test_backup_strips_linked_copy_jobs_and_request_destination_contracts(worker, profile):
+def test_backup_strips_intents_and_contracts_but_preserves_uploads(worker, profile):
     service, gid, conn, base = worker
     finish(worker)
     tick(worker)
+    queue_uploaded_result(worker)
     copied = base / 'export.db'
     with closing(sqlite3.connect(copied)) as output:
         conn.backup(output)
@@ -388,20 +380,20 @@ def test_backup_strips_linked_copy_jobs_and_request_destination_contracts(worker
         db_scrub.scrub_test_snapshot_db(copied, create_test_admin=False)
     with closing(sqlite3.connect(copied)) as exported:
         assert exported.execute('SELECT COUNT(*) FROM generation_asset_destination').fetchone()[0] == 0
-        assert exported.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 0
+        assert exported.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 1
         payload = exported.execute('SELECT payload FROM gen_request').fetchone()[0]
         assert 'asset_destinations' not in payload
 
 
 
-def queue_uploaded_result(worker, source='upload'):
+def queue_uploaded_result(worker):
     import hashlib
     from app.services import asset_destination
     _, _, _, base = worker
     path = base / 'media/one.png'
     return asset_destination.register(worker[2], path=path, file_path='asset:imports|one.png',
         digest=hashlib.sha256(path.read_bytes()).hexdigest(), size=path.stat().st_size,
-        media_type='image', owner='artist', name='one.png', source=source,
+        media_type='image', owner='artist', name='one.png',
         destination={'kind': 'project', 'project_name': 'Project', 'project_id': 'p',
                      'root_path': str(base / 'assets'), 'relative_dir': 'first'})
 
@@ -410,45 +402,40 @@ def queue_uploaded_result(worker, source='upload'):
 def test_waiting_upload_survives_preparing_or_deleted_generation(worker, deleted):
     from app.services import asset_destination
     service, gid, conn, base = worker
-    upload = queue_uploaded_result(worker)
+    queue_uploaded_result(worker)
     finish(worker)
-    tick(worker)
-    conn.execute("UPDATE generation_asset_destination SET state='preparing' WHERE relative_dir='first'")
-    assert conn.execute('SELECT upload_requested FROM asset_destination_outbox WHERE sync_id=?',
-                        (upload['sync_id'],)).fetchone()[0] == 1
     if deleted:
         repo.delete_generation(gid)
     assert asset_destination.process_one()
+    tick(worker)
     assert (base / 'assets/first/one.png').read_bytes() == (base / 'media/one.png').read_bytes()
+    assert not list((base / 'assets/first').glob('one_*.png'))
+    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 1
     if deleted:
         assert {row['state'] for row in service.status(conn, 'artist')} == {'skipped'}
+        assert not (base / 'assets/first/two.png').exists()
+    else:
+        assert conn.execute("SELECT state FROM generation_asset_destination WHERE relative_dir='first'").fetchone()[0] == 'ready'
 
 
 def test_generation_only_copy_requires_a_current_requester(worker):
     from app.services import asset_destination
     _, gid, conn, base = worker
     finish(worker)
-    tick(worker)
-    assert {row[0] for row in conn.execute('SELECT upload_requested FROM asset_destination_outbox')} == {0}
     repo.delete_generation(gid)
-    assert asset_destination.process_one()
+    assert not tick(worker)
+    assert not asset_destination.process_one()
     assert not list((base / 'assets/first').iterdir())
-    assert conn.execute("SELECT state FROM asset_destination_outbox WHERE original_name='one.png'").fetchone()[0] == 'failed'
+    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 0
 
 
 def test_one_current_generation_can_copy_but_revoked_requester_is_not_ready(worker, setup):
-    from app.services import asset_destination
     service, gid, conn, base = worker
     finish(worker)
     second = submit(setup, [{'project': 'Project', 'dir': 'first'}], key='33333333-3333-4333-8333-333333333333')
     conn.execute("UPDATE asset SET id='first-second-result' WHERE id='second-result'")
     finish((service, second['id'], conn, base))
-    for _ in range(6):
-        tick(worker)
-    assert {row[0] for row in conn.execute('SELECT state FROM generation_asset_destination')} == {'copying'}
     conn.execute("UPDATE generation SET workspace_scope='team',workspace_id='revoked' WHERE id=?", (gid,))
-    for _ in range(4):
-        asset_destination.process_one()
     for _ in range(6):
         tick(worker)
     assert conn.execute('SELECT state FROM generation_asset_destination WHERE generation_id=?', (second['id'],)).fetchone()[0] == 'ready'
@@ -457,72 +444,192 @@ def test_one_current_generation_can_copy_but_revoked_requester_is_not_ready(work
     assert not list((base / 'assets/second').iterdir())
 
 
-@pytest.mark.parametrize('state', ['ready', 'failed'])
-@pytest.mark.parametrize('source', ['upload', 'generation'])
-def test_new_request_resets_completed_or_failed_copy_and_its_source(worker, state, source):
-    conn = worker[2]
-    receipt = queue_uploaded_result(worker)
-    conn.execute("UPDATE asset_destination_outbox SET state=?,attempts=5,last_error_code='old',next_retry_at=9999999999,upload_requested=?",
-                 (state, int(source != 'upload')))
-    again = queue_uploaded_result(worker, source)
-    row = conn.execute('SELECT state,attempts,last_error_code,next_retry_at,upload_requested FROM asset_destination_outbox').fetchone()
-    assert again['sync_id'] == receipt['sync_id']
-    assert tuple(row) == ('queued', 0, None, 0, int(source == 'upload'))
-
-
-@pytest.mark.parametrize('state', ['queued', 'copying', 'retrying'])
-@pytest.mark.parametrize('upload_requested,source', [(0, 'upload'), (1, 'generation')])
-def test_pending_upload_intent_is_promoted_and_never_lowered(worker, state, upload_requested, source):
+@pytest.mark.parametrize('state', ['queued', 'copying', 'retrying', 'ready'])
+def test_generation_does_not_change_existing_upload_state_or_attempts(worker, state):
     conn = worker[2]
     queue_uploaded_result(worker)
-    conn.execute('UPDATE asset_destination_outbox SET state=?,upload_requested=?,attempts=3', (state, upload_requested))
-    queue_uploaded_result(worker, source)
-    assert tuple(conn.execute('SELECT state,upload_requested,attempts FROM asset_destination_outbox').fetchone()) == (state, 1, 3)
-
-
-def test_upload_promotion_during_copy_keeps_the_upload_retry_policy(worker, monkeypatch):
-    from app.services import asset_destination
-    _, gid, conn, base = worker
+    conn.execute('UPDATE asset_destination_outbox SET state=?,attempts=3', (state,))
+    before = [tuple(row) for row in conn.execute('SELECT * FROM asset_destination_outbox')]
     finish(worker)
     tick(worker)
-    conn.execute("UPDATE asset_destination_outbox SET attempts=4 WHERE original_name='one.png'")
-    original_open = type(base).open
-    def fail_stage(path, *args, **kwargs):
-        if path.name.startswith('.asset-destination-'):
-            queue_uploaded_result(worker)
-            raise OSError('synthetic disk full')
-        return original_open(path, *args, **kwargs)
-    monkeypatch.setattr(type(base), 'open', fail_stage)
-    assert asset_destination.process_one()
-    row = conn.execute("SELECT state,attempts,upload_requested FROM asset_destination_outbox WHERE original_name='one.png'").fetchone()
-    assert tuple(row) == ('retrying', 5, 1)
-    repo.delete_generation(gid)
-    conn.execute('UPDATE asset_destination_outbox SET next_retry_at=0')
-    for _ in range(2):
-        assert asset_destination.process_one()
-    assert tuple(conn.execute("SELECT state,attempts FROM asset_destination_outbox WHERE original_name='one.png'").fetchone()) == ('retrying', 6)
+    assert [tuple(row) for row in conn.execute('SELECT * FROM asset_destination_outbox')] == before
 
 
-def test_old_outbox_gains_upload_flag_without_changing_rows_or_v1_baseline(worker):
-    from app import db_asset_destination, schema_compat
-    conn = worker[2]
-    queue_uploaded_result(worker)
-    conn.execute('ALTER TABLE asset_destination_outbox DROP COLUMN upload_requested')
-    before = [tuple(row) for row in conn.execute('SELECT * FROM asset_destination_outbox')]
-    migrations = [tuple(row) for row in conn.execute('SELECT * FROM schema_migrations')]
-    indexes = [tuple(row) for row in conn.execute('PRAGMA index_list(asset_destination_outbox)')]
-    db_asset_destination.migrate(conn)
-    db_asset_destination.migrate(conn)
-    columns = [row[1] for row in conn.execute('PRAGMA table_info(asset_destination_outbox)')]
-    assert columns[-1] == 'upload_requested'
-    assert [tuple(row)[:-1] for row in conn.execute('SELECT * FROM asset_destination_outbox')] == before
-    assert conn.execute('SELECT upload_requested FROM asset_destination_outbox').fetchone()[0] == 1
-    assert [tuple(row) for row in conn.execute('PRAGMA index_list(asset_destination_outbox)')] == indexes
-    assert [tuple(row) for row in conn.execute('SELECT * FROM schema_migrations')] == migrations
+def test_old_upload_worker_cannot_process_generation_intents_and_schema_is_v1(worker):
+    from app import schema_compat
+    from app.services import asset_destination
+    conn, base = worker[2:]
+    finish(worker)
+    assert not asset_destination.process_one()
+    assert not list((base / 'assets/first').iterdir())
+    assert 'upload_requested' not in {row[1] for row in conn.execute('PRAGMA table_info(asset_destination_outbox)')}
     assert schema_compat.BASELINES['content_asset_destination'].migration_id == 'content_asset_destination.v1'
     assert schema_compat.inspect_schema(conn, 'content').status == 'compatible'
-    old_insert = dict(conn.execute('SELECT * FROM asset_destination_outbox').fetchone())
-    old_insert.pop('upload_requested')
-    old_insert.update(sync_id='old-code-insert', original_name='other.png')
-    conn.execute('INSERT INTO asset_destination_outbox (' + ','.join(old_insert) + ') VALUES (' + ','.join('?' for _ in old_insert) + ')', tuple(old_insert.values()))
-    assert conn.execute("SELECT upload_requested FROM asset_destination_outbox WHERE sync_id='old-code-insert'").fetchone()[0] == 1
+    tick(worker)
+    assert (base / 'assets/first/one.png').is_file()
+    assert conn.execute('SELECT COUNT(*) FROM asset_destination_outbox').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('active_uid,late_uid', [(None, False), ('local-owner', False), (None, True)])
+def test_copy_owner_is_independent_of_creator_and_late_sync_identity(worker, setup, monkeypatch, active_uid, late_uid):
+    from app import active_account, config
+    from app.repo import identity
+    service, _, conn, base = worker
+    conn.execute('DELETE FROM generation_asset_destination')
+    monkeypatch.setattr(active_account, 'active_uid', lambda: active_uid)
+    monkeypatch.setattr(gen_requests, '_require_account', lambda request: {
+        'email': 'artist@example.com', 'creator_uid': None if late_uid else 'user_x'})
+    monkeypatch.setattr(identity, 'get_my_uid', lambda: None)
+    conn.execute("INSERT INTO account(email,password_hash,status,creator_uid) VALUES('artist@example.com','fake','approved',NULL)")
+    gen = submit(setup, [{'project': 'Project', 'dir': 'first'}], key='44444444-4444-4444-8444-444444444444')
+    current = (service, gen['id'], conn, base)
+    assert conn.execute('SELECT owner_uid FROM generation_asset_destination').fetchone()[0] == (active_uid or config.DEFAULT_WORKER_ID)
+    if late_uid:
+        assert not conn.execute('SELECT creator_uid FROM generation WHERE id=?', (gen['id'],)).fetchone()[0]
+        conn.execute("UPDATE account SET creator_uid='artist' WHERE email='artist@example.com'")
+        finish(current, 'sync')
+    else:
+        finish(current)
+    tick(current)
+    assert service.status(conn, active_uid or config.DEFAULT_WORKER_ID)[0]['state'] == 'ready'
+    assert (base / 'assets/first/one.png').is_file()
+
+
+@pytest.mark.parametrize('change', ['creator', 'request_account'])
+def test_unrelated_generation_is_rejected_independently_of_copy_owner(worker, change):
+    service, gid, conn, base = worker
+    finish(worker)
+    if change == 'creator':
+        conn.execute("UPDATE generation SET creator_uid='someone-else' WHERE id=?", (gid,))
+    else:
+        conn.execute("UPDATE gen_request SET account_email='someone-else@example.com' WHERE gen_id=?", (gid,))
+    tick(worker)
+    assert not list((base / 'assets/first').iterdir())
+    assert service.status(conn, 'artist')[0]['ready'] == 0
+
+
+@pytest.mark.parametrize('change', ['account', 'owner', 'server'])
+def test_download_rechecks_live_context_before_any_copy(worker, monkeypatch, change):
+    from app import active_account
+    from app.services import media_cache, shared_connection
+    service, gid, conn, base = worker
+    finish(worker)
+    async def download(*args, **kwargs):
+        if change == 'account':
+            monkeypatch.setattr(active_account, 'account_key', lambda: 'changed@example.com')
+        elif change == 'owner':
+            monkeypatch.setattr(active_account, 'active_uid', lambda: 'changed-owner')
+        else:
+            monkeypatch.setattr(shared_connection, 'base_url', lambda: 'http://changed.invalid')
+        return media_cache.MediaCacheResult('/media/one.png', 'cached')
+    monkeypatch.setattr(media_cache, 'cache_url_result', download)
+    tick(worker)
+    assert not list((base / 'assets/first').iterdir())
+    assert conn.execute("SELECT last_error FROM generation_asset_destination WHERE relative_dir='first'").fetchone()[0] == 'asset_context_changed'
+
+
+def test_maintenance_wait_does_not_block_the_event_loop(worker):
+    import threading
+    service = worker[0]
+    entered, release = threading.Event(), threading.Event()
+    def maintenance():
+        with db.maintenance_gate():
+            entered.set()
+            release.wait(3)
+    thread = threading.Thread(target=maintenance)
+    thread.start()
+    assert entered.wait(2)
+    async def exercise():
+        task = asyncio.create_task(service.process_one())
+        await asyncio.sleep(0.05)
+        responsive = not release.is_set() and not task.done()
+        release.set()
+        await task
+        return responsive
+    try:
+        assert asyncio.run(exercise())
+    finally:
+        release.set()
+        thread.join(4)
+    assert not thread.is_alive()
+
+
+def test_shared_copy_recheck_failure_leaves_no_target_or_part(worker):
+    import hashlib
+    from app.services import asset_destination
+    base = worker[3]
+    path = base / 'media/one.png'
+    remembered = []
+    def reject():
+        raise admission.DestinationError('generation_unavailable', 404)
+    with pytest.raises(admission.DestinationError):
+        asset_destination.copy_one(root=base / 'assets', relative_dir='first', source=path,
+            expected_size=path.stat().st_size, expected_digest=hashlib.sha256(path.read_bytes()).hexdigest(),
+            original_name='one.png', target_name=None, recheck=reject, remember_name=remembered.append)
+    assert remembered == []
+    assert not list((base / 'assets/first').iterdir())
+
+
+@pytest.mark.parametrize('kind', ['generation', 'upload'])
+def test_share_write_lock_contains_only_file_commit_not_db_access(worker, monkeypatch, kind):
+    from contextlib import contextmanager
+    from app.services import asset_destination
+    inside = [False]
+    commits = []
+    original_write, original_connection, original_link = db.share_operation_write, db.get_connection, asset_destination.os.link
+    @contextmanager
+    def locked():
+        with original_write():
+            inside[0] = True
+            try:
+                yield
+            finally:
+                inside[0] = False
+    def connection(*args, **kwargs):
+        assert not inside[0]
+        return original_connection(*args, **kwargs)
+    def link(*args, **kwargs):
+        if args[0].name.startswith('.asset-destination-'):
+            assert inside[0]
+            commits.append(True)
+        return original_link(*args, **kwargs)
+    monkeypatch.setattr(db, 'share_operation_write', locked)
+    monkeypatch.setattr(db, 'get_connection', connection)
+    monkeypatch.setattr(asset_destination.os, 'link', link)
+    if kind == 'upload':
+        queue_uploaded_result(worker)
+        assert asset_destination.process_one()
+    else:
+        finish(worker)
+        tick(worker)
+    assert commits
+
+
+@pytest.mark.parametrize('profile', ['transfer', 'snapshot'])
+def test_old_backup_without_new_scrubber_contains_no_absolute_paths(worker, monkeypatch, profile):
+    service, gid, conn, base = worker
+    finish(worker)
+    tick(worker)
+    copied = base / 'old-export.db'
+    with closing(sqlite3.connect(copied)) as output:
+        conn.backup(output)
+    monkeypatch.setattr(db_scrub, 'scrub_generation_asset_destinations', lambda conn: False)
+    if profile == 'transfer':
+        db_scrub.strip_transfer_secrets(copied)
+    else:
+        db_scrub.scrub_test_snapshot_db(copied, create_test_admin=False)
+    with closing(sqlite3.connect(copied)) as exported:
+        rows = exported.execute('SELECT * FROM generation_asset_destination').fetchall()
+        assert len(rows) == 2
+        for row in rows:
+            text = ' '.join(str(value) for value in row)
+            assert str(base) not in text and base.as_posix() not in text
+            assert str(base).replace('\\', '\\\\') not in text
+            assert ':\\' not in text and ':/' not in text.replace('http://test.invalid', '')
+    other = base / 'restored-assets'
+    (other / 'first').mkdir(parents=True)
+    (other / 'second').mkdir()
+    conn.execute('UPDATE project SET asset_root_path=? WHERE id=?', (str(other), 'p'))
+    tick(worker)
+    assert not list((other / 'second').iterdir())
+    assert conn.execute("SELECT state,last_error FROM generation_asset_destination WHERE relative_dir='second'").fetchone()[:] == ('failed', 'asset_destination_changed')

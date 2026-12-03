@@ -101,13 +101,20 @@ export function collectSceneGenerationAssignment(
     .filter((item): item is { edge: SceneEdge; card: SceneCard } => !!item.card)
     .sort((a, b) => (a.edge.order ?? Infinity) - (b.edge.order ?? Infinity) || a.card.y - b.card.y || a.card.x - b.card.x);
   const ids = new Set<string>();
+  const containsSet = (id: string, visited = new Set<string>()): boolean => {
+    if (visited.has(id)) return false;
+    visited.add(id);
+    const card = cardsById.get(id);
+    return card?.kind === "set" || (card?.kind === "list" && resolvedEdges.some(
+      (edge) => edge.to === id && containsSet(edge.from, visited)));
+  };
   let error: string | undefined;
   for (const { card } of inputs) {
     if (card.kind === "set") ids.add(card.id);
     if (card.kind === "list") {
       const list = collectListInputs(card.id, cardsById, resolvedEdges);
       if (list.kind === "set") list.setCardIds.forEach((id) => ids.add(id));
-      else if (list.kind === "mixed" || list.kind === "invalid") error = "List의 입력 종류가 섞였거나 순환합니다. SET만 연결하세요.";
+      else if ((list.kind === "mixed" || list.kind === "invalid") && containsSet(card.id)) error = "List의 입력 종류가 섞였거나 순환합니다. SET만 연결하세요.";
     }
   }
   const tags: string[] = [], seenTags = new Set<string>();

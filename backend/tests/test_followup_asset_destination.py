@@ -6,6 +6,7 @@ import pytest
 from app import db, schema_compat
 from app.services import asset_destination as destination
 from test_asset_sync import PNG, storage
+from test_generation_asset_destinations import setup, worker
 
 
 def register(conn, base, monkeypatch, *, folder="selected", owner="user_a"):
@@ -220,3 +221,29 @@ def test_authenticated_server_does_not_claim_another_account_queue(storage, monk
     monkeypatch.setattr(destination.active_account, "account_key", lambda: "other")
     assert not destination.process_one()
     assert not (base / "assets/selected/original.png").exists()
+def test_upload_and_generation_commit_same_bytes_concurrently_without_overwrite(worker, monkeypatch):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from test_generation_asset_destinations import finish, queue_uploaded_result
+    service, _, conn, base = worker
+    finish(worker)
+    queue_uploaded_result(worker)
+    barrier = threading.Barrier(2)
+    original_link = destination.os.link
+
+    def link(source, target):
+        if source.name.startswith('.asset-destination-') and target == base / 'assets/first/one.png':
+            barrier.wait(timeout=5)
+        return original_link(source, target)
+
+    monkeypatch.setattr(destination.os, 'link', link)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        upload = pool.submit(destination.process_one)
+        assert asyncio.run(service.process_one())
+        assert upload.result(timeout=5)
+    assert conn.execute('SELECT state FROM asset_destination_outbox').fetchone()[0] == 'ready'
+    assert conn.execute("SELECT state FROM generation_asset_destination WHERE relative_dir='first'").fetchone()[0] == 'ready'
+    assert (base / 'assets/first/one.png').read_bytes() == (base / 'media/one.png').read_bytes()
+    assert not list((base / 'assets/first').glob('one_*.png'))
+    assert not list((base / 'assets/first').glob('*.part'))

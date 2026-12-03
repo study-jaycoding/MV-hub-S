@@ -1,6 +1,7 @@
 """File destination checks shared by HTTP admission and the copy worker."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -51,3 +52,8 @@ def admit(candidate: dict, *, require_directory: bool) -> dict:
         if not target.is_dir():
             raise DestinationError("asset_destination_not_found", 404)
     return {**candidate, "root_path": os.path.normpath(str(root)), "relative_dir": relative}
+
+
+def root_fingerprint(root: str) -> str:
+    from .asset_mounts import normalized_path
+    return hashlib.sha256(normalized_path(root).encode()).hexdigest()
