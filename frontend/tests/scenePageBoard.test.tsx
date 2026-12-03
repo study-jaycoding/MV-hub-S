@@ -112,13 +112,15 @@ it("맨 위 캔버스 = 숫자 배지 아이콘 단추 하나 — 놓인 수(라
   const dim = () => host.querySelector(".scene-page-pages-ico")!.classList.contains("dim");
   expect(await label([parent, page, loose], parent)).toBe("Pages 1 · Detached 1");
   expect(nums()).toEqual(["scene-page-num:1", "scene-page-num loose:1"]); expect(dim()).toBe(false);
-  // ⑥-5 ① — 두 수는 아이콘 밖 한 덩어리 배지(라임·주황 차례), 단추엔 아이콘만이라 ▾ 가 없다
-  expect([...host.querySelectorAll(".scene-page-pages-btn > .scene-page-cap > .scene-page-num")].map(badge => badge.textContent)).toEqual(["1", "1"]);
+  // ⑥-9 ③-a — 두 수는 아이콘 옆 같은 줄 한 덩어리(라임 / 주황 차례, 사이에 빗금), 단추엔 ▾ 가 없다
+  expect(host.querySelector(".scene-page-pages-btn > .scene-page-pages-in > .scene-page-cap")?.textContent).toBe("1/1");
   expect(host.querySelector(".scene-page-pages-btn .scene-page-path-chev")).toBeNull();
   expect(host.querySelector(".scene-page-path-bar")).toBeNull(); // 경로가 없으니 경로 판도 없다
   // 놓인 것이 0이면 아이콘을 흐리게 + 주황 배지만
   expect(await label([bare, page], bare)).toBe("Pages 0 · Detached 1"); expect(nums()).toEqual(["scene-page-num loose:1"]); expect(dim()).toBe(true);
+  expect(host.querySelector(".scene-page-sep")).toBeNull(); // 수가 하나면 빗금 없음
   expect(await label([parent, page], parent)).toBe("Pages 1"); expect(nums()).toEqual(["scene-page-num:1"]);
+  expect(host.querySelector(".scene-page-sep")).toBeNull();
   expect(host.querySelector(".scene-page-pages-btn")?.getAttribute("title")).toBe("Pages 1");
 });
 it("페이지 안에 페이지가 있으면 경로 판 밑 줄에 배지 단추 — 그 ▾ 는 이 페이지 안 목록·새 페이지, 경로 ▾ 는 그대로 같은 층(Jay 12-02 N2 → 12-03 ⑥-3)", async () => {

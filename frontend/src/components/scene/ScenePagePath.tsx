@@ -53,16 +53,19 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
   // 판에 있는 것과 떨어진 것을 나눠 센다 — 섞어 세면 카드를 지운 페이지가 그대로 있는 것처럼 보인다(Jay 12-02)
   //  이 단추·메뉴 글자는 한국어 화면에서도 영어(Jay 12-02 페이지 메뉴 시안 — 목록 카드 ⋮ 메뉴와 같은 방식)
   const placed = pages.filter(page => !loose.some(item => item.id === page.id));
-  // 숫자 배지 아이콘 단추(Jay 12-03 시안 ⑥-5 ①) — 경로 판 밑 줄. 네모 아이콘만(▾ 없음) + 오른쪽 위 두 칸 배지: 라임 = 놓인 페이지 수, 주황 = 떨어진 수(0인 칸은 없음), 놓인 것이 0이면 아이콘 흐리게.
+  // 페이지 숫자 단추(Jay 12-03 시안 ⑥-9 ③-a) — 경로 판 밑 줄. 아이콘(▾ 없음) 옆 같은 줄에 숫자: 라임 = 놓인 페이지 수, 주황 = 떨어진 수(0이면 없음, 둘이면 사이에 /),
+  //  놓인 것이 0이면 아이콘 흐리게. 평소엔 작고 흐리게, 마우스를 올리거나 열리면 또렷하게(CSS).
   //  맨 위 캔버스에선 이 단추가 같은 층 메뉴("path"), 페이지 안에선 이 페이지 안 메뉴("inner") · 뜻은 마우스를 올리면(title)
   const countButton = (kind: "path" | "inner", placedCount: number, looseCount: number) => {
     const label = `Pages ${placedCount}${looseCount ? ` · Detached ${looseCount}` : ""}`;
     return <button ref={kind === "path" ? trigger : innerTrigger} className="scene-page-pages-btn" aria-label={label} title={label}
       aria-expanded={open === kind} aria-haspopup="menu" onClick={() => { setDetached(null); setOpen(open === kind ? false : kind); }}>
-      <span className={`scene-page-pages-ico${placedCount ? "" : " dim"}`}><CanvasToolIcon kind="page" /></span>
-      {placedCount || looseCount ? <span className="scene-page-cap" aria-hidden="true">
-        {placedCount ? <span className="scene-page-num">{placedCount}</span> : null}
-        {looseCount ? <span className="scene-page-num loose">{looseCount}</span> : null}</span> : null}</button>;
+      <span className="scene-page-pages-in">
+        <span className={`scene-page-pages-ico${placedCount ? "" : " dim"}`}><CanvasToolIcon kind="page" /></span>
+        {placedCount || looseCount ? <span className="scene-page-cap" aria-hidden="true">
+          {placedCount ? <span className="scene-page-num">{placedCount}</span> : null}
+          {placedCount && looseCount ? <span className="scene-page-sep">/</span> : null}
+          {looseCount ? <span className="scene-page-num loose">{looseCount}</span> : null}</span> : null}</span></button>;
   };
   // 페이지 안의 페이지 — 있으면 경로 판 밑에 배지 단추(Jay 12-02 N2 → 12-03 ⑥-3)
   const inner = parent ? childrenOf(scenes, scene.id) : [];
