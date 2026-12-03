@@ -112,10 +112,11 @@
   background: rgba(var(--accent-rgb), 0.14); color: var(--accent); border: 1px solid var(--accent);
   white-space: nowrap;
 }
-/* 마퀴(배경 좌드래그 복수선택) */
+/* 마퀴(배경 좌드래그 복수선택) — 흰 선 + 옅은 흰 면, 라임은 고른 노드에만(Jay 12-03 ⑭ A, 앱의 끌어 고르기 상자 다섯 곳 같음) */
 .scene-marquee {
   position: absolute; z-index: 10; pointer-events: none;
-  background: rgba(var(--accent-rgb), 0.16); border: 1px solid var(--accent); border-radius: 2px;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4); /* 밝은 그림 위에서도 흰 선이 보이게 바깥 검은 한 줄(어두운 판에선 안 보임) */
 }
 /* filter: blur(0px) — 보이는 것은 그대로이고(픽셀을 옮기는 필터라) 크롬이 이 층 아래의 그릴 범위(cull rect)를 무한으로 둔다. 범위가 배율에 따라 바뀌면
    축소할 때마다 화면 근처 카드 수백 장을 다시 기록했다(2026-11-11 격리 실측: 4배 느린 CPU 중간 배율 축소의 칠하기 약 −50%). position: fixed 자손의 기준과

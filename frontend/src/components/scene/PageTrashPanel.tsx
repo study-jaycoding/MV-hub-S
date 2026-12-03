@@ -1,10 +1,8 @@
-import { useRef, useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import type { Scene } from "../../lib/scenes";
 import { ancestors, pageParentId } from "../../lib/scenePages";
 import { freezeTrashGroup, incompleteTrashMessage, trashGroups, trashMark, type TrashSelection } from "../../lib/sceneTrash";
 import { buildSceneKeepPreview } from "../../lib/sceneKeep";
-import { useEscapeClose } from "../../lib/useEscapeClose";
-import { useModalFocus } from "../../lib/keyGate";
 import { HostConfirm } from "../common/HostConfirm";
 import { TrashIcon } from "../common/ViewIcons";
 
@@ -15,12 +13,16 @@ export function PageTrashPanel({ scenes, onClose, onRestore, onDelete }: {
 }) {
   const groups = trashGroups(scenes), members = groups.flatMap(group => group.members);
   const [confirm, setConfirm] = useState<{ selections: TrashSelection[]; action: "restore" | "delete" | "empty" } | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  useEscapeClose(() => { if (confirm) setConfirm(null); else onClose(); });
-  useModalFocus(ref);
   const count = confirm?.selections.reduce((sum, selection) => sum + selection.ids.length, 0) ?? 0;
   const label = confirm?.action === "restore" ? "Restore" : confirm?.action === "empty" ? "Empty trash" : "Delete forever";
-  return <div ref={ref} className="page-trash-panel" role="dialog" aria-label="Trash · Pages" onMouseDown={event => event.stopPropagation()}>
+  // 비모달(Jay 12-03 ⑬ ③A) — 겹·모달로 올리면 판 누름·단축키가 전부 쉰다(lib/keyGate backgroundKeysBlocked). 안에서 난 키는 여기서 멈춰
+  //  판 단축키(window)로 가지 않게 하고, Esc 는 초점이 안에 있을 때만 닫는다. 확인 창이 떠 있으면 그 창이 키를 맡는다.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (confirm) return;
+    event.stopPropagation();
+    if (event.key === "Escape") { event.preventDefault(); onClose(); }
+  };
+  return <div className="page-trash-panel" role="dialog" aria-label="Trash · Pages" tabIndex={-1} onKeyDown={onKeyDown} onMouseDown={event => event.stopPropagation()}>
     <header><TrashIcon /><strong>Trash · Pages {members.length}</strong><button aria-label="Close Trash" onClick={onClose}>×</button></header>
     <p>Deleted pages stay here until you empty the trash. Restore puts a page back where it was.</p>
     <div className="page-trash-list">
@@ -36,7 +38,7 @@ export function PageTrashPanel({ scenes, onClose, onRestore, onDelete }: {
             <small>{path} · {new Date(trashMark(group.root)!.trashedAt).toLocaleString()} · {group.members.reduce((sum, scene) => sum + scene.cards.length, 0)} nodes</small>
             {group.members.length > 1 && <ul>{group.members.filter(scene => scene.id !== group.root.id).map(scene => <li key={scene.id}>{scene.name} · {scene.cards.length} nodes</li>)}</ul>}
             <div className="page-trash-actions"><button className="page-trash-restore" onClick={() => setConfirm({ selections: [freezeTrashGroup(group)], action: "restore" })}>{group.ids.length > 1 ? `Restore all ${group.ids.length}` : "Restore"}</button>
-              <button aria-label={`Delete forever: ${group.root.name}`} title={reason ?? "Delete forever"} disabled={!!reason} onClick={() => setConfirm({ selections: [freezeTrashGroup(group)], action: "delete" })}><TrashIcon /></button></div>
+              <button className="page-trash-delete" aria-label={`Delete forever: ${group.root.name}`} title={reason ?? "Delete forever"} disabled={!!reason} onClick={() => setConfirm({ selections: [freezeTrashGroup(group)], action: "delete" })}><TrashIcon /></button></div>
             {reason && <small className="page-trash-warning">{reason}</small>}
           </div>
         </section>;

@@ -106,8 +106,8 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
         {detachedPages(scenes, detached).map(page => <div className="scene-page-detached-row" key={page.id}>
           <span className="scene-page-detached-preview" aria-hidden="true">{buildSceneKeepPreview(page.cards).map(([kind, x, y, w, h], i) => <span key={i} className={`scene-minimap-card k-${kind}`} style={{ position: "absolute", left: `${x / 10}%`, top: `${y / 10}%`, width: `${w / 10}%`, height: `${h / 10}%` }} />)}</span>
           <button role="menuitem" onClick={() => { close(); onOpen(page.id); }}>{page.name}<small><PageStats scenes={scenes} page={page} withPages /></small></button>
-          {canEdit && <><button className="scene-page-detached-action" aria-label="Place again" disabled={detached !== scene.id} title={detached !== scene.id ? "You can place it again from its parent canvas" : "Place again"} onClick={() => { close(); onPlace(page.id); }}><StepIcon plus size={15} stroke={2} /></button>
-            <button className="scene-page-detached-action" aria-label={`Move to Trash: ${page.name}`} title="Move to Trash" onClick={() => setDeleting(page)}><TrashIcon /></button></>}
+          {canEdit && <><button className="scene-page-detached-action" aria-label="Place again" disabled={detached !== scene.id} title={detached !== scene.id ? "You can place it again from its parent canvas" : "Place again"} onClick={() => { close(); onPlace(page.id); }}><CanvasToolIcon kind="undo" /></button>
+            <button className="scene-page-detached-action trash" aria-label={`Move to Trash: ${page.name}`} title="Move to Trash" onClick={() => setDeleting(page)}><TrashIcon /></button></>}
         </div>)}
       </> : <>
         {menuPlaced.map(page => <button role="menuitem" className={page.id === scene.id ? "on" : ""} key={page.id} onClick={() => { close(); onOpen(page.id); }}>

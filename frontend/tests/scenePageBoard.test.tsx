@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PageCard, PagePlacementPreview } from "../src/components/scene/cards/PageCard";
 import { ScenePagePath } from "../src/components/scene/ScenePagePath";
+import { CANVAS_TOOL_PATHS } from "../src/components/common/ViewIcons";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { copySceneSelection, pasteSceneClipboard } from "../src/lib/sceneInteractions";
 import { canConnect } from "../src/lib/sceneEdges";
@@ -97,6 +98,9 @@ it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단�
   expect([...rows[1].querySelectorAll("button")].find(button => button.getAttribute("aria-label")?.startsWith("Move to Trash:"))?.disabled).toBe(false);
   const restore = [...rows[0].querySelectorAll("button")].find(button => button.getAttribute("aria-label") === "Place again")!;
   expect(restore.disabled).toBe(false);
+  // 다시 놓기 = 굽은 화살표(왼쪽 막대의 실행 취소와 같은 그림), 옆 휴지통 = 마우스 올리면 빨강(.trash)(Jay 12-03 ⑬ ②A·①)
+  expect(restore.querySelector("svg path")?.getAttribute("d")).toBe(CANVAS_TOOL_PATHS.undo);
+  expect([...rows[0].querySelectorAll("button")].find(button => button.getAttribute("aria-label")?.startsWith("Move to Trash:"))?.classList.contains("trash")).toBe(true);
   await act(async () => restore.click());
   expect(place).toHaveBeenCalledWith("leaf");
   await showDetached();

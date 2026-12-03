@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { backgroundKeysBlocked } from "../src/lib/keyGate";
 import { PageTrashPanel } from "../src/components/scene/PageTrashPanel";
 import { PageTrashConfirm } from "../src/components/scene/ScenePagePath";
 import { CanvasFolderSidebar } from "../src/components/sidebar/CanvasFolderSidebar";
@@ -53,8 +56,39 @@ it.each(["escape", "close"])("closes using %s", async method => {
   await act(async () => root.render(<PageTrashPanel scenes={[]} onClose={close} onRestore={() => {}} onDelete={() => {}} />));
   expect(host.textContent).toContain("Trash is empty.");
   if (method === "close") await click("Close Trash");
-  else await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  else {
+    // 비모달 — 초점이 휴지통 밖이면 Esc 는 판의 것(고른 것 풀기)이라 닫지 않는다. 안을 누르면(뿌리 tabIndex -1) 초점이 들어와 Esc 로 닫힌다.
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(close).not.toHaveBeenCalled();
+    const panel = host.querySelector<HTMLElement>(".page-trash-panel")!;
+    expect(panel.tabIndex).toBe(-1);
+    await act(async () => panel.focus());
+    await act(async () => panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  }
   expect(close).toHaveBeenCalledOnce();
+});
+it("열린 채 판을 막지 않고, 안에서 난 키는 판(window)으로 가지 않으며, 확인 창의 Esc 는 확인 창만 닫는다(Jay 12-03 ⑬ ③A)", async () => {
+  const close = vi.fn(), seen = vi.fn();
+  window.addEventListener("keydown", seen);
+  try {
+    await act(async () => root.render(<PageTrashPanel scenes={trashed()} onClose={close} onRestore={() => {}} onDelete={() => {}} />));
+    expect(backgroundKeysBlocked()).toBe(false); // 판 누름(pressStartedCovered)·판 단축키가 쉬지 않는다 — 전엔 열려 있는 동안 참이었다
+    const restore = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Restore all 2")!;
+    await act(async () => restore.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })));
+    expect(seen).not.toHaveBeenCalled(); // 휴지통 단추에 초점을 둔 Delete 가 판의 고른 카드 지우기로 가지 않는다
+    await click("Restore all 2");
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(dialog).not.toBeNull();
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+  } finally { window.removeEventListener("keydown", seen); }
+});
+it("지우는 단추는 마우스를 올리면 빨강 — 휴지통 창 칸·떨어진 줄 둘 다(Jay 12-03 ⑬ ①)", async () => {
+  const css = readFileSync(new NodeURL("../src/styles/canvas-pages.css", import.meta.url), "utf8");
+  expect(css).toContain(".scene-page-detached-action.trash:not(:disabled):hover, .page-trash-actions .page-trash-delete:not(:disabled):hover { background: rgba(255, 107, 107, 0.16); color: #ff6b6b; }");
+  await act(async () => root.render(<PageTrashPanel scenes={trashed()} onClose={() => {}} onRestore={() => {}} onDelete={() => {}} />));
+  expect(host.querySelector('[aria-label="Delete forever: page"]')?.classList.contains("page-trash-delete")).toBe(true);
 });
 it.each([false, true])("uses exact Move to Trash copy (children: %s)", async children => {
   await act(async () => root.render(<PageTrashConfirm scenes={children ? all : all.slice(0, 2)} scene={all[1]} onConfirm={() => {}} onCancel={() => {}} />));

@@ -820,11 +820,12 @@
 .asset-cell.focused::after { border-width: 2px; }
 .asset-cell.selected.focused::after { border-width: 5px; }
 
-/* 드래그 마퀴(선택 사각형) */
+/* 드래그 마퀴(선택 사각형) — 캔버스 .scene-marquee 와 같은 모양(Jay 12-03 ⑭ A) */
 .assets-marquee {
   position: absolute; z-index: 5; pointer-events: none;
-  background: rgba(var(--accent-rgb), 0.16);
-  border: 1px solid var(--accent);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
   border-radius: 2px;
 }
 .asset-media {

@@ -23,7 +23,8 @@
 }
 .comfy-inside-marquee {
   position: absolute; z-index: 5; pointer-events: none;
-  background: rgba(var(--accent-rgb), 0.16); border: 1px solid var(--accent); border-radius: 2px; /* 바깥 캔버스 .scene-marquee 와 같은 모양 */
+  background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 2px; /* 바깥 캔버스 .scene-marquee 와 같은 모양 */
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
 }
 .comfy-inside-node.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
 .comfy-inside-graph { position: absolute; transform-origin: 0 0; }

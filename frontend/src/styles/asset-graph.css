@@ -94,7 +94,7 @@
 /* A 를 누르고 있는 동안 — 끌면 줄 맞추기 */
 .agv.agv-align, .agv.agv-align .cut-card.ep-card.agv-card, .agv.agv-align .agv-kw, .agv.agv-align .agv-tag { cursor: crosshair; }
 
-.agv-marquee { position: absolute; z-index: 20; border: 1px solid var(--accent); background: rgba(var(--accent-rgb), 0.08); pointer-events: none; }
+.agv-marquee { position: absolute; z-index: 20; border: 1px solid rgba(255, 255, 255, 0.45); background: rgba(255, 255, 255, 0.05); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4); pointer-events: none; } /* 캔버스 .scene-marquee 와 같은 모양(Jay 12-03 ⑭ A) */
 .agv-restore {
   position: absolute; left: 14px; top: 12px; z-index: 6; padding: 5px 11px; border-radius: 8px; pointer-events: none;
   background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); color: #b9bdc7; font-size: 12px;
