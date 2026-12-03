@@ -93,6 +93,7 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
         {destinations.map(item => <li key={item.id}>
           {item.generation_id} · {item.project_name}/{item.relative_dir} · {item.ready}/{item.total} · {
             ({ waiting_result: '생성 대기', preparing: '결과 준비', copying: '복사 중', ready: '완료', retrying: '재시도 대기', failed: '복사 실패', skipped: '중단' } as Record<string, string>)[item.state] ?? item.state}
+          {item.state === 'retrying' && ['asset_root_unreachable', 'asset_root_check_busy'].includes(item.last_error ?? '') ? ' · 폴더 연결 확인 중' : ''}
           {item.ready > 0 && item.ready < item.total ? ' · 부분 완료' : ''}
         </li>)}
       </ul>}

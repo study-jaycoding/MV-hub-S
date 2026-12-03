@@ -15,7 +15,7 @@ from app.repo import generation_asset_destinations as ledger
 from app.routers import assets, gen_requests
 from app.services import asset_destination_admission as admission, db_scrub
 from app.usecases import gen_requests as flow
-from test_asset_sync import storage
+from test_asset_sync import storage, root_probe
 
 
 @pytest.fixture
@@ -772,6 +772,7 @@ def test_s2_restored_missing_root_precedes_canonical_and_visible_changed_root_fa
     state = {'id': 'restored', 'confirmed': [{'name': 'Project', 'path': str(root)}]}
     monkeypatch.setattr(service.asset_mounts, 'restore_state', lambda *args: state)
     monkeypatch.setattr(service.asset_mounts, 'canonical_path', canonical)
+    monkeypatch.setattr(service.asset_destination, '_root_clock', lambda: clock[0])
     if changed_root:
         other = base / 'other'
         (other / 'first').mkdir(parents=True)
@@ -780,14 +781,14 @@ def test_s2_restored_missing_root_precedes_canonical_and_visible_changed_root_fa
         root.rename(base / 'offline')
     assert asyncio.run(service.process_one())
     row = s2_row(conn)
-    assert row['attempts'] == 1
+    assert row['attempts'] == (1 if changed_root else 0)
     assert not list((base / 'other' if changed_root else base / 'offline').rglob('*.png'))
     if changed_root:
         assert calls
         assert (row['state'], row['last_error']) == ('failed', 'asset_destination_changed')
     else:
         assert calls == []
-        assert (row['state'], row['last_error'], row['next_attempt_at']) == ('retrying', 'asset_destination_not_found', clock[0] + 60)
+        assert (row['state'], row['last_error'], row['next_attempt_at']) == ('retrying', 'asset_root_unreachable', clock[0] + 300)
         (base / 'offline').rename(root)
         clock[0] = row['next_attempt_at'] + 0.01
         assert asyncio.run(service.process_one())
@@ -838,3 +839,213 @@ def test_s2_folder_delay_uses_attempts_already_spent_on_other_errors(s2_worker, 
         assert row['state'] == ('failed' if attempts == 5 else 'retrying')
         assert row['last_error'] == 'asset_destination_not_found'
         assert row['next_attempt_at'] == clock[0] + delay
+
+
+
+def test_root_unreachable_repeats_without_consuming_attempts_and_recovers(s2_worker, monkeypatch):
+    service, conn, base, clock = s2_worker
+    conn.execute("UPDATE generation_asset_destination SET attempts=4 WHERE relative_dir='first'")
+    monkeypatch.setattr(service.asset_destination, 'root_reachable', lambda root: False)
+    for _ in range(7):
+        assert asyncio.run(service.process_one())
+        row = s2_row(conn)
+        assert (row['state'], row['attempts'], row['last_error'], row['next_attempt_at']) == (
+            'retrying', 4, 'asset_root_unreachable', clock[0] + 300)
+        assert not list((base / 'assets/first').iterdir())
+        clock[0] = row['next_attempt_at'] - 0.01
+        assert not asyncio.run(service.process_one())
+        clock[0] += 0.02
+    monkeypatch.setattr(service.asset_destination, 'root_reachable', lambda root: True)
+    assert asyncio.run(service.process_one())
+    assert (s2_row(conn)['state'], s2_row(conn)['attempts']) == ('ready', 4)
+    assert len(list((base / 'assets/first').iterdir())) == 2
+
+
+@pytest.mark.parametrize('release_slot', [False, True])
+def test_generation_probe_busy_then_released_slot(s2_worker, root_probe, release_slot):
+    service, conn, base, clock = s2_worker
+    destination, probe_clock, block, calls = root_probe
+    roots = [base / f'blocked-{i}' for i in range(4)]
+    releases = [block(root, False)[0] for root in roots]
+    for root in roots:
+        assert destination.root_reachable(root) is False
+    assert destination.root_reachable(roots[0]) is False
+    conn.execute("UPDATE generation_asset_destination SET attempts=2 WHERE relative_dir='first'")
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert (row['state'], row['attempts'], row['last_error'], row['next_attempt_at']) == (
+        'retrying', 2, 'asset_root_check_busy', clock[0] + 30)
+    assert not list((base / 'assets/first').iterdir())
+    assert destination.asset_mounts.normalized_path(base / 'assets') not in destination._root_unreachable
+    if release_slot:
+        thread = destination._root_checks[destination.asset_mounts.normalized_path(roots[0])]
+        releases[0].set(); thread.join(2)
+        clock[0] = row['next_attempt_at'] + 0.01
+        assert asyncio.run(service.process_one())
+        assert (s2_row(conn)['state'], s2_row(conn)['attempts']) == ('ready', 2)
+        assert len(list((base / 'assets/first').iterdir())) == 2
+
+
+def test_generation_always_four_seconds_late_true_eventually_copies(s2_worker, root_probe):
+    service, conn, base, clock = s2_worker
+    destination, probe_clock, block, calls = root_probe
+    release, _ = block(base / 'assets')
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert (row['state'], row['attempts'], row['last_error']) == ('retrying', 0, 'asset_root_unreachable')
+    thread = next(iter(destination._root_checks.values()))
+    probe_clock[0] += 4
+    release.set(); thread.join(2)
+    clock[0] = row['next_attempt_at'] + 0.01
+    probe_clock[0] += 300
+    assert asyncio.run(service.process_one())
+    assert s2_row(conn)['state'] == 'ready'
+    assert len(calls) == 1
+    assert len(list((base / 'assets/first').iterdir())) == 2
+
+
+@pytest.mark.parametrize('restored,reason', [
+    (False, 'permission'), (True, 'permission'),
+    (False, 'archived'), (True, 'archived'),
+    (True, 'unapproved'), (True, 'invalid_restore'),
+    (False, 'manual_removed'), (True, 'manual_removed'),
+    (False, 'fingerprint'),
+])
+def test_definitive_rejection_precedes_unreachable_probe(s2_worker, monkeypatch, restored, reason):
+    service, conn, base, clock = s2_worker
+    state = {'id': 'restored', 'confirmed': [{'name': 'Project', 'path': str(base / 'assets')}]}
+    if reason == 'permission':
+        monkeypatch.setattr(service.config, 'AUTH_ENABLED', True)
+        conn.execute("INSERT INTO account(email,password_hash,status) VALUES('artist@example.com','fake','approved')")
+    elif reason == 'archived':
+        conn.execute("UPDATE project SET archived=1 WHERE id='p'")
+    elif reason in ('unapproved', 'invalid_restore'):
+        state = {'id': '', 'confirmed': [], 'invalid': reason == 'invalid_restore'}
+    elif reason == 'manual_removed':
+        conn.execute("UPDATE generation_asset_destination SET destination_kind='manual',project_id='',project_name='Manual' WHERE relative_dir='first'")
+        monkeypatch.setattr(service.asset_mounts, 'load', lambda *args: [])
+    else:
+        conn.execute("UPDATE generation_asset_destination SET root_fingerprint='changed' WHERE relative_dir='first'")
+    monkeypatch.setattr(service.asset_mounts, 'restore_state', lambda *args: state if restored else None)
+    def forbidden(*args):
+        pytest.fail('definitive rejection must precede probe and physical resolution')
+    monkeypatch.setattr(service.asset_destination, 'root_reachable', forbidden)
+    monkeypatch.setattr(service.asset_mounts, 'canonical_path', forbidden)
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert (row['state'], row['last_error']) == ('failed', 'asset_destination_changed')
+    assert not list((base / 'assets/first').iterdir())
+
+
+@pytest.mark.parametrize('renamed', [False, True])
+def test_restored_alias_checks_approval_before_probe_and_resolves_after(s2_worker, monkeypatch, renamed):
+    from app import repo
+    service, conn, base, clock = s2_worker
+    root, alias = base / 'assets', base / 'mapped-alias'
+    state = {'id': 'restored', 'confirmed': [{'name': 'Project', 'path': str(root)}]}
+    monkeypatch.setattr(service.asset_mounts, 'restore_state', lambda *args: state)
+    if renamed:
+        repo.update_project_identity('p', name='Renamed')
+    conn.execute("UPDATE project SET asset_root_path=? WHERE id='p'", (str(alias),))
+    calls = []
+    def probe(path):
+        assert str(path) == str(alias)
+        calls.append('probe')
+        return True
+    canonical = service.asset_mounts.canonical_path
+    def resolve(path):
+        assert calls and calls[0] == 'probe'
+        return canonical(root if str(path) == str(alias) else path)
+    monkeypatch.setattr(service.asset_destination, 'root_reachable', probe)
+    monkeypatch.setattr(service.asset_mounts, 'canonical_path', resolve)
+    assert asyncio.run(service.process_one())
+    assert s2_row(conn)['state'] == 'ready'
+    assert len(list((root / 'first').iterdir())) == 2
+    assert not alias.exists()
+
+
+@pytest.mark.parametrize('code', ['asset_destination_changed', 'unsafe_asset_destination'])
+def test_post_probe_failure_keeps_original_permanent_classification(s2_worker, monkeypatch, code):
+    service, conn, base, clock = s2_worker
+    checked = []
+    monkeypatch.setattr(service.asset_destination, 'root_reachable', lambda root: checked.append(root) or True)
+    def fail(*args, **kwargs):
+        raise admission.DestinationError(code, 409)
+    if code == 'asset_destination_changed':
+        monkeypatch.setattr(service.asset_mounts, 'restore_state', lambda *args: {
+            'id': 'restored', 'confirmed': [{'name': 'Project', 'path': str(base / 'assets')}]})
+        monkeypatch.setattr(service.asset_mounts, 'canonical_path', fail)
+    else:
+        monkeypatch.setattr(service, 'admit', fail)
+    assert asyncio.run(service.process_one())
+    assert checked
+    assert (s2_row(conn)['state'], s2_row(conn)['last_error']) == ('failed', code)
+    assert not list((base / 'assets/first').iterdir())
+
+
+def test_root_wait_preserves_partial_results_live_lease_and_manual_retry(s2_worker, monkeypatch):
+    service, conn, base, clock = s2_worker
+    original_cache = service.media_cache.cache_url_result
+    offline = [False]
+    async def cache(url, **kwargs):
+        offline[0] = url.endswith('two.png')
+        return await original_cache(url, **kwargs)
+    monkeypatch.setattr(service.media_cache, 'cache_url_result', cache)
+    monkeypatch.setattr(service.asset_destination, 'root_reachable', lambda root: not offline[0])
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert (row['state'], row['attempts'], row['last_error']) == ('retrying', 0, 'asset_root_unreachable')
+    saved = row['results_json']
+    assert len(json.loads(saved)) == 1 and json.loads(saved)[0]['ready']
+    stamp = (base / 'assets/first/one.png').stat().st_mtime_ns
+    conn.execute("UPDATE generation_asset_destination SET lease_token='live',lease_until=? WHERE relative_dir='first'", (clock[0] + 600,))
+    live = s2_row(conn)
+    service.retry(conn, 'artist')
+    assert s2_row(conn) == live
+    clock[0] += 601
+    service.retry(conn, 'artist')
+    assert s2_row(conn)['results_json'] == saved and s2_row(conn)['attempts'] == 0
+    monkeypatch.setattr(service.media_cache, 'cache_url_result', original_cache)
+    offline[0] = False
+    assert asyncio.run(service.process_one())
+    assert s2_row(conn)['state'] == 'ready'
+    assert (base / 'assets/first/one.png').stat().st_mtime_ns == stamp
+    assert len(list((base / 'assets/first').iterdir())) == 2
+
+
+@pytest.mark.parametrize('outcome', ['learned', 'unknown', 'different', 'workspace'])
+def test_generation_identity_pending_is_bounded_and_requires_workspace(s2_worker, monkeypatch, outcome):
+    service, conn, base, clock = s2_worker
+    conn.execute('UPDATE gen_request SET creator_uid=NULL')
+    conn.execute("DELETE FROM app_setting WHERE key='my_creator_uid'")
+    if outcome == 'different':
+        conn.execute("INSERT INTO app_setting(key,value) VALUES('my_creator_uid','other')")
+    if outcome == 'workspace':
+        conn.execute("UPDATE generation SET workspace_scope='team',workspace_id='other'")
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    if outcome in ('different', 'workspace'):
+        assert (row['state'], row['last_error']) == (
+            ('skipped', 'generation_unavailable') if outcome == 'different' else ('failed', 'asset_workspace_changed'))
+    else:
+        assert (row['state'], row['attempts'], row['last_error'], row['next_attempt_at']) == (
+            'retrying', 1, 'generation_identity_pending', clock[0] + 2)
+        assert not list((base / 'assets/first').iterdir())
+        if outcome == 'learned':
+            conn.execute("INSERT INTO app_setting(key,value) VALUES('my_creator_uid','artist')")
+            clock[0] = row['next_attempt_at'] + 0.01
+            assert asyncio.run(service.process_one())
+            assert s2_row(conn)['state'] == 'ready'
+            assert len(list((base / 'assets/first').iterdir())) == 2
+            return
+        for attempt in range(2, 6):
+            clock[0] = row['next_attempt_at'] + 0.01
+            assert asyncio.run(service.process_one())
+            row = s2_row(conn)
+            assert (row['state'], row['attempts'], row['last_error']) == (
+                'skipped' if attempt == 5 else 'retrying', attempt, 'generation_identity_pending')
+            assert row['next_attempt_at'] == clock[0] + 2 ** attempt
+        clock[0] += 100
+        assert not asyncio.run(service.process_one())
+        assert s2_row(conn) == row
+    assert not list((base / 'assets/first').iterdir())

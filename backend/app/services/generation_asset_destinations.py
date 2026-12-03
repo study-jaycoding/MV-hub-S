@@ -5,7 +5,6 @@ import hashlib
 import json
 import time
 import uuid
-from pathlib import Path
 
 from .. import active_account, config, db
 from ..repo import generation_asset_destinations as ledger
@@ -16,6 +15,7 @@ from .path_safety import safe_join
 
 
 _FOLDER_UNAVAILABLE_ERRORS = frozenset({'asset_destination_not_found', 'asset_destination_unavailable'})
+_ROOT_WAIT_DELAYS = {'asset_root_unreachable': 300, 'asset_root_check_busy': 30}
 
 
 def _check(row):
@@ -35,7 +35,8 @@ def _check(row):
             (row['generation_id'], row['request_account_email'])).fetchone()
         learned = conn.execute("SELECT value FROM app_setting WHERE key='my_creator_uid'").fetchone()
         project = conn.execute('SELECT * FROM project WHERE id=?', (row['project_id'],)).fetchone() if row['project_id'] else None
-        restored = asset_mounts.restore_state(conn) is not None
+        restore = asset_mounts.restore_state(conn)
+        restored = restore is not None
         if project:
             root = project['asset_root_path'] or project['render_root_path']
             if not root:
@@ -53,7 +54,7 @@ def _check(row):
     if not current or current['state'] == 'skipped' or current['lease_token'] != row['lease_token']:
         raise DestinationError('generation_destination_changed', 409)
     expected_uid = (request['creator_uid'] or request['account_uid'] or (learned[0] if learned else None)) if request else None
-    if (not request or not source or (source['creator_uid'] or None) != (expected_uid or None)
+    if (not request or not source
             or source['status'] != 'done'
             or (row['account_key'] and row['account_key'] != row['request_account_email'])):
         raise DestinationError('generation_unavailable', 404)
@@ -62,13 +63,26 @@ def _check(row):
         raise DestinationError('asset_workspace_changed', 409)
     if project and project['workspace_scope'] == 'team' and (workspace.get('scope'), workspace.get('id')) != ('team', project['workspace_id']):
         raise DestinationError('asset_workspace_changed', 409)
-    if root and restored:
-        if not Path(root).is_dir():
-            raise DestinationError('asset_destination_not_found', 404)
-        root = asset_mounts.canonical_path(root)
-    if (not root or root_fingerprint(root) != row['root_fingerprint']
+    if not expected_uid and source['creator_uid']:
+        raise DestinationError('generation_identity_pending', 409)
+    if (source['creator_uid'] or None) != (expected_uid or None):
+        raise DestinationError('generation_unavailable', 404)
+    proof_root = next((pair['path'] for pair in restore.get('confirmed', [])
+        if root_fingerprint(pair['path']) == row['root_fingerprint']), root) if restored else root
+    with db.get_connection() as conn:
+        if not root or asset_destination._current_root(conn, {**row, 'root_path': proof_root}) is None:
+            raise DestinationError('asset_destination_changed', 409)
+    if not restored and (root_fingerprint(root) != row['root_fingerprint']
             or not asset_destination._root_matches({**row, 'root_path': root})):
         raise DestinationError('asset_destination_changed', 409)
+    reachable = asset_destination.root_reachable(root)
+    if reachable is not True:
+        raise DestinationError('asset_root_check_busy' if reachable is None else 'asset_root_unreachable', 503)
+    if restored:
+        root = asset_mounts.canonical_path(root)
+        if (root_fingerprint(root) != row['root_fingerprint']
+                or not asset_destination._root_matches({**row, 'root_path': root})):
+            raise DestinationError('asset_destination_changed', 409)
     admit({'kind': row['destination_kind'], 'root_path': root, 'relative_dir': row['relative_dir']}, require_directory=True)
     return root
 
@@ -102,11 +116,11 @@ def _settle(row, state, *, error=None, results=None):
     if config.READ_ONLY:
         return
     base = 60 if error in _FOLDER_UNAVAILABLE_ERRORS else 2
-    delay = min(300, base * 2 ** row['attempts']) if error else 5
+    delay = _ROOT_WAIT_DELAYS.get(error, min(300, base * 2 ** row['attempts']) if error else 5)
     with db.get_connection() as conn:
         conn.execute("UPDATE generation_asset_destination SET state=?,last_error=?,results_json=COALESCE(?,results_json),"
             "attempts=attempts+?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_token=?",
-            (state, error, json.dumps(results) if results is not None else None, int(bool(error)),
+            (state, error, json.dumps(results) if results is not None else None, int(bool(error) and error not in _ROOT_WAIT_DELAYS),
              time.time() + delay,
              time.time(), row['id'], row['lease_token']))
 
@@ -225,6 +239,10 @@ async def process_one():
         state = 'skipped' if code == 'generation_unavailable' else 'failed'
         if code in _FOLDER_UNAVAILABLE_ERRORS and row['attempts'] + 1 < 5:
             state = 'retrying'
+        if code in _ROOT_WAIT_DELAYS:
+            state = 'retrying'
+        if code == 'generation_identity_pending':
+            state = 'skipped' if row['attempts'] + 1 >= 5 else 'retrying'
         await run(_settle, row, state, error=code)
     except (OSError, RuntimeError) as exc:
         code = 'generation_media_capacity' if str(exc) == 'generation_media_capacity' else 'generation_copy_retry'

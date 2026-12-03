@@ -827,3 +827,181 @@ def test_archived_project_keeps_authorized_history_reads_and_blocks_new_writes(s
         assert client.post('/api/asset-sync/resolve',json=body).status_code==403
     key=('user_a','p',result['asset_content_id'])
     assert verified_locations(conn,[key])[key]['location']['location_id']==result['location_id']
+
+
+@pytest.fixture
+def root_probe(monkeypatch):
+    from app.services import asset_destination as destination
+    clock = [1000.0]
+    blocks, calls, threads = {}, [], set()
+    monkeypatch.setattr(destination, '_ROOT_CHECK_TIMEOUT', 0.02)
+    monkeypatch.setattr(destination, '_root_clock', lambda: clock[0])
+    for name in ('_root_checks', '_root_unreachable', '_root_late_success'):
+        monkeypatch.setattr(destination, name, {})
+    def isdir(root):
+        threads.add(threading.current_thread())
+        calls.append(str(root))
+        block = blocks.get(str(root))
+        if block:
+            release, started, result = block
+            started.set()
+            release.wait()
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return True
+    monkeypatch.setattr(destination, '_root_isdir', isdir)
+    def block(root, result=True):
+        release, started = threading.Event(), threading.Event()
+        blocks[str(root)] = release, started, result
+        return release, started
+    try:
+        yield destination, clock, block, calls
+    finally:
+        for release, _, _ in blocks.values():
+            release.set()
+        with destination._root_lock:
+            pending = list(destination._root_checks.values())
+        for thread in threads | set(pending):
+            thread.join(2)
+            assert not thread.is_alive()
+        assert not destination._root_checks
+
+
+def test_root_probe_timeout_same_root_and_negative_cache_expiry(root_probe, tmp_path):
+    destination, clock, block, calls = root_probe
+    root = tmp_path / 'offline'
+    release, started = block(root, False)
+    start = time.monotonic()
+    assert destination.root_reachable(root) is False
+    assert time.monotonic() - start < 1
+    assert started.is_set()
+    assert all(t.daemon for t in destination._root_checks.values())
+    clock[0] += 31
+    assert destination.root_reachable(str(root / '.')) is False
+    assert len(calls) == 1
+    thread = next(iter(destination._root_checks.values()))
+    release.set(); thread.join(2)
+    assert not destination._root_checks and not destination._root_late_success
+    assert destination.root_reachable(root) is False
+    assert len(calls) == 2
+    clock[0] += 29
+    assert destination.root_reachable(root) is False
+    assert len(calls) == 2
+    clock[0] += 1
+    assert destination.root_reachable(root) is False
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize('result', [False, OSError('synthetic offline')])
+def test_root_probe_false_and_oserror_cached_for_thirty_seconds(root_probe, tmp_path, result):
+    destination, clock, block, calls = root_probe
+    root = tmp_path / 'offline'
+    release, _ = block(root, result)
+    release.set()
+    assert destination.root_reachable(root) is False
+    clock[0] += 29.99
+    assert destination.root_reachable(root) is False and len(calls) == 1
+    clock[0] += 0.01
+    assert destination.root_reachable(root) is False and len(calls) == 2
+
+
+def test_root_probe_four_slots_busy_does_not_cache_and_release_allows_new_root(root_probe, tmp_path):
+    destination, clock, block, calls = root_probe
+    roots = [tmp_path / str(i) for i in range(5)]
+    releases = [block(root, False)[0] for root in roots[:4]]
+    for root in roots[:4]:
+        assert destination.root_reachable(root) is False
+    assert len(destination._root_checks) == 4
+    assert destination.root_reachable(roots[4]) is None
+    key = destination.asset_mounts.normalized_path(roots[4])
+    assert key not in destination._root_unreachable and len(calls) == 4
+    thread = destination._root_checks[destination.asset_mounts.normalized_path(roots[0])]
+    releases[0].set(); thread.join(2)
+    assert destination.root_reachable(roots[4]) is True
+    assert len(calls) == 5
+
+
+def test_root_probe_late_true_precedes_negative_cache_lasts_600_seconds_and_expires(root_probe, tmp_path):
+    destination, clock, block, calls = root_probe
+    root = tmp_path / 'slow'
+    release, _ = block(root)
+    assert destination.root_reachable(root) is False
+    thread = next(iter(destination._root_checks.values()))
+    clock[0] += 4
+    release.set(); thread.join(2)
+    key = destination.asset_mounts.normalized_path(root)
+    assert key in destination._root_unreachable
+    for advance in (0, 1, 300, 298.99):
+        clock[0] += advance
+        assert destination.root_reachable(root) is True and len(calls) == 1
+    clock[0] += 0.01
+    assert destination.root_reachable(root) is True and len(calls) == 2
+    assert not destination._root_late_success and not destination._root_unreachable
+
+
+def test_root_probe_late_success_cache_bounded_to_64(root_probe, tmp_path):
+    destination, clock, block, calls = root_probe
+    for index in range(65):
+        root = tmp_path / str(index)
+        release, _ = block(root)
+        assert destination.root_reachable(root) is False
+        thread = next(iter(destination._root_checks.values()))
+        clock[0] += 1
+        release.set(); thread.join(2)
+    assert len(destination._root_late_success) == 64
+    assert destination.asset_mounts.normalized_path(tmp_path / '0') not in destination._root_late_success
+    clock[0] += 601
+    assert destination.root_reachable(tmp_path / 'fresh') is True
+    assert not destination._root_late_success and not destination._root_unreachable
+
+
+def test_root_probe_concurrent_same_root_reserves_one_slot(root_probe, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    destination, clock, block, calls = root_probe
+    root = tmp_path / 'same'
+    release, started = block(root, False)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(destination.root_reachable, root) for _ in range(8)]
+        assert started.wait(1)
+        assert all(future.result(timeout=1) is False for future in futures)
+    assert len(calls) == len(destination._root_checks) == 1
+
+
+@pytest.mark.parametrize('busy', [False, True])
+def test_upload_root_wait_preserves_unbounded_retry_policy_and_skips_copy(storage, monkeypatch, busy):
+    from test_followup_asset_destination import register
+    from app.services import asset_destination as destination
+    conn, base = storage
+    register(conn, base, monkeypatch)
+    conn.execute('UPDATE asset_destination_outbox SET attempts=8')
+    monkeypatch.setattr(destination, 'root_reachable', lambda root: None if busy else False)
+    def forbidden(*args, **kwargs):
+        pytest.fail('unreachable upload must not check physical paths or copy')
+    monkeypatch.setattr(destination, '_root_matches', forbidden)
+    monkeypatch.setattr(destination, 'copy_one', forbidden)
+    start = time.time()
+    assert destination.process_one()
+    row = conn.execute('SELECT * FROM asset_destination_outbox').fetchone()
+    assert (row['state'], row['attempts'], row['last_error_code']) == (
+        'retrying', 9, 'asset_root_check_busy' if busy else 'asset_root_unreachable')
+    assert start + 256 <= row['next_retry_at'] <= time.time() + 256
+    assert not list((base / 'assets/selected').iterdir())
+
+
+def test_upload_always_four_seconds_late_true_eventually_copies(storage, monkeypatch, root_probe):
+    from test_followup_asset_destination import register
+    destination, clock, block, calls = root_probe
+    conn, base = storage
+    register(conn, base, monkeypatch)
+    release, _ = block(base / 'assets')
+    assert destination.process_one()
+    assert conn.execute('SELECT state FROM asset_destination_outbox').fetchone()[0] == 'retrying'
+    thread = next(iter(destination._root_checks.values()))
+    clock[0] += 4
+    release.set(); thread.join(2)
+    conn.execute('UPDATE asset_destination_outbox SET next_retry_at=0')
+    assert destination.process_one()
+    assert conn.execute('SELECT state FROM asset_destination_outbox').fetchone()[0] == 'ready'
+    assert len(calls) == 1
+    assert (base / 'assets/selected/original.png').read_bytes() == PNG

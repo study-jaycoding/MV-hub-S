@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -15,6 +16,67 @@ from .path_safety import safe_join
 
 
 from .asset_destination_admission import validate_relative
+
+
+_ROOT_CHECK_TIMEOUT = 3.0
+_root_clock = time.monotonic
+_root_isdir = os.path.isdir
+_root_lock = threading.Lock()
+_root_checks = {}
+_root_unreachable = {}
+_root_late_success = {}
+
+
+def root_reachable(root):
+    """True: reachable, False: unavailable, None: all four probe slots occupied."""
+    key = asset_mounts.normalized_path(root)
+    with _root_lock:
+        now = _root_clock()
+        for cache in (_root_unreachable, _root_late_success):
+            for expired in [key for key, until in cache.items() if until <= now]:
+                del cache[expired]
+        if key in _root_late_success:
+            return True
+        if key in _root_unreachable or key in _root_checks:
+            return False
+        if len(_root_checks) >= 4:
+            return None
+        deadline = now + _ROOT_CHECK_TIMEOUT
+        done = threading.Event()
+        result = [False, None]
+
+        def probe():
+            reachable = False
+            try:
+                reachable = bool(_root_isdir(root))
+            except OSError:
+                pass
+            finally:
+                with _root_lock:
+                    finished = _root_clock()
+                    result[:] = [reachable, finished]
+                    if reachable and finished > deadline:
+                        _root_late_success[key] = finished + 600
+                        if len(_root_late_success) > 64:
+                            del _root_late_success[min(_root_late_success, key=_root_late_success.get)]
+                    _root_checks.pop(key, None)
+                    done.set()
+
+        thread = threading.Thread(target=probe, daemon=True, name='asset-root-check')
+        _root_checks[key] = thread
+    try:
+        thread.start()
+    except RuntimeError:
+        with _root_lock:
+            _root_checks.pop(key, None)
+            _root_unreachable[key] = _root_clock() + 30
+        return False
+    done.wait(max(0, deadline - _root_clock()))
+    with _root_lock:
+        if result[0] and result[1] is not None and result[1] <= deadline:
+            return True
+        _root_unreachable[key] = _root_clock() + 30
+        return False
 
 
 def register(conn, *, path, file_path, digest, size, media_type, owner, destination, name):
@@ -183,6 +245,9 @@ def process_one():
                          (token, now + 600, row["sync_id"]))
         error = None
         try:
+            reachable = root_reachable(row['root_path'])
+            if reachable is not True:
+                raise ValueError('asset_root_check_busy' if reachable is None else 'asset_root_unreachable')
             if not _root_matches(row):
                 raise ValueError("asset_destination_changed")
             def recheck():
