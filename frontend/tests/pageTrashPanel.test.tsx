@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { backgroundKeysBlocked } from "../src/lib/keyGate";
+import { useQuickmarkKeys } from "../src/lib/quickmarks";
 import { PageTrashPanel } from "../src/components/scene/PageTrashPanel";
 import { PageTrashConfirm } from "../src/components/scene/ScenePagePath";
 import { CanvasFolderSidebar } from "../src/components/sidebar/CanvasFolderSidebar";
@@ -84,9 +85,21 @@ it("열린 채 판을 막지 않고, 안에서 난 키는 판(window)으로 가�
     expect(close).not.toHaveBeenCalled();
   } finally { window.removeEventListener("keydown", seen); }
 });
-it("지우는 단추는 마우스를 올리면 빨강 — 휴지통 창 칸·떨어진 줄 둘 다(Jay 12-03 ⑬ ①)", async () => {
+it("휴지통 단추에 초점을 둔 1~5·Alt+1~5 는 판 퀵마크(window 잡는 단계)로 가지 않는다 — 창 밖 키는 그대로(묶음 리뷰 6 B1)", async () => {
+  const onKey = vi.fn();
+  function Board() { useQuickmarkKeys(() => true, onKey); return <PageTrashPanel scenes={trashed()} onClose={() => {}} onRestore={() => {}} onDelete={() => {}} />; }
+  await act(async () => root.render(<Board />));
+  const restore = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Restore all 2")!;
+  const press = (target: Element, init: KeyboardEventInit) => act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
+  press(restore, { code: "Digit2", key: "2" }); press(restore, { code: "Digit2", key: "2", altKey: true });
+  expect(onKey).not.toHaveBeenCalled();
+  press(document.body, { code: "Digit2", key: "2" }); expect(onKey).toHaveBeenCalledExactlyOnceWith({ n: 2, save: false });
+});
+it("영구 삭제 단추만 마우스를 올리면 빨강 — 떨어진 줄 휴지통(옮기기)은 다른 단추처럼 라임(Jay 12-03 ⑬ ① · '여기서는 라임 휴지통이 맞다')", async () => {
   const css = readFileSync(new NodeURL("../src/styles/canvas-pages.css", import.meta.url), "utf8");
-  expect(css).toContain(".scene-page-detached-action.trash:not(:disabled):hover, .page-trash-actions .page-trash-delete:not(:disabled):hover { background: rgba(255, 107, 107, 0.16); color: #ff6b6b; }");
+  expect(css).toContain("\n.page-trash-actions .page-trash-delete:not(:disabled):hover { background: rgba(255, 107, 107, 0.16); color: #ff6b6b; }");
+  expect(css).not.toContain(".scene-page-detached-action.trash:not(:disabled):hover");
+  expect(css).toContain(".scene-page-detached-action:not(:disabled):hover { background: var(--panel2); color: var(--accent); }");
   await act(async () => root.render(<PageTrashPanel scenes={trashed()} onClose={() => {}} onRestore={() => {}} onDelete={() => {}} />));
   expect(host.querySelector('[aria-label="Delete forever: page"]')?.classList.contains("page-trash-delete")).toBe(true);
 });

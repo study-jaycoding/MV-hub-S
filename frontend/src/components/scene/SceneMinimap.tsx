@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MutableRefObject, RefObject } from "react";
 import { useSceneZoomPct } from "../../lib/sceneZoomStore";
-import { minimapViewBox } from "../../lib/sceneViewport";
+import { linkCurveXRange, minimapViewBox } from "../../lib/sceneViewport";
 import type { SceneCardKind } from "../../lib/scenes";
 import type { SceneNodePreview as SceneNodePreviewData } from "../../lib/sceneKeep";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
@@ -103,10 +103,21 @@ export function SceneMinimap({
   // 드래그 중 언마운트(씬 전환·카드 삭제로 미니맵 사라짐)돼도 window 리스너가 남지 않게 정리.
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
+  // 거꾸로 이은 선이 카드 밖으로 굽은 만큼 가로 범위를 넓힌다(묶음 리뷰 6 B2). 곡선 모양은 배율과 무관 — 굽힘 = 가로 거리의 반(아래 4px 하한은 여백이 덮음)
+  let spanMinX = bounds.minX, spanMaxX = bounds.maxX;
+  if (edges.length) {
+    const boxOf = new Map(boxes.map((b) => [b.id, b] as const));
+    for (const edge of edges) {
+      const a = boxOf.get(edge.from), c = boxOf.get(edge.to);
+      if (!a || !c) continue;
+      const [from, to] = linkCurveXRange(a.x + a.w, c.x, Math.abs(c.x - a.x - a.w) / 2);
+      spanMinX = Math.min(spanMinX, from); spanMaxX = Math.max(spanMaxX, to);
+    }
+  }
   // 여백 포함 월드 → 미니맵 스케일. 콘텐츠가 미니맵 박스 안에 다 들어가도록 축소만.
-  const wMinX = bounds.minX - MM_PAD;
+  const wMinX = spanMinX - MM_PAD;
   const wMinY = bounds.minY - MM_PAD;
-  const worldW = bounds.maxX - bounds.minX + MM_PAD * 2;
+  const worldW = spanMaxX - spanMinX + MM_PAD * 2;
   const worldH = bounds.maxY - bounds.minY + MM_PAD * 2;
   // 막대가 있으면 상자 = 막대 폭 × MM_BOX_H 고정(테두리 포함), 내용은 안쪽 여백 안에 가로·세로 가운데(Jay 12-03 ⑫ C).
   //  카드·보는 영역·누른 자리 환산을 같은 만큼 민다(offX·offY). 카드는 테두리(1px) 안쪽 기준. 막대가 없으면 전처럼 내용 크기.

@@ -340,6 +340,30 @@ it("리스트 줄의 공간 이름을 누르면 Assign workspace 창 — 다른 
   click(ws("B")); expect(document.querySelector(".scene-ws-menu")).not.toBeNull(); expect(props.onOpen).not.toHaveBeenCalled();
 });
 
+it("연필·공간 이름에서 시작한 휠 클릭은 새 창을 안 열고 끌기도 시작하지 않는다 — 카드 몸통에서는 그대로(묶음 리뷰 6 A3)", async () => {
+  localStorage.setItem(STORAGE_KEYS.canvasListView, "list");
+  props.onTabFolder = vi.fn(() => true); // 카드 끌기 = 폴더 연산이 될 때
+  props.scenes = [{ ...scene("A"), workspace: { id: "w", name: "Team" } }, scene("B")]; draw();
+  const open = host.querySelector<HTMLElement>('[data-canvas-id="A"] .canvas-list-open')!;
+  const pen = open.querySelector(".canvas-list-name > .canvas-list-rename")!, ws = open.querySelector(".canvas-list-workspace.can-pick")!;
+  const body = open.querySelector(".canvas-list-preview")!;
+  const wheel = async (el: Element) => {
+    await act(async () => { el.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })); await new Promise(resolve => setTimeout(resolve, 0)); });
+  };
+  // 실제 순서 = 누름(mousedown) 뒤 카드 단추에서 dragstart — 대상은 늘 카드 단추라 누른 자리로 가린다
+  const drag = (from: Element) => {
+    act(() => { from.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); });
+    const setData = vi.fn(), event = new Event("dragstart", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { setData, effectAllowed: "" } });
+    act(() => { open.dispatchEvent(event); });
+    return [event.defaultPrevented, setData.mock.calls.length];
+  };
+  await wheel(pen); await wheel(ws); expect(props.onDetach).not.toHaveBeenCalled();
+  expect([drag(pen), drag(ws)]).toEqual([[true, 0], [true, 0]]);
+  expect(drag(body)).toEqual([false, 1]);
+  await wheel(body); expect(props.onDetach).toHaveBeenCalledTimes(1);
+});
+
 it("카드 정보는 노드·생성(New+Comfy) 수와 풀이를 보이고, 리스트 보기(A4)는 머리 줄 없이 줄마다 공간·폴더 줄과 큰 숫자 칸 셋을 둔다", () => {
   props.scenes = [{ ...scene("A"), workspace: { id: "w", name: "Team" }, cards: [{ id: "g1", kind: "generation", x: 0, y: 0 }, { id: "g2", kind: "generation", x: 0, y: 0 },
     { id: "c1", kind: "comfy", x: 0, y: 0 }, { id: "t1", kind: "text", x: 0, y: 0 }] }, { ...scene("B"), cards: [] }, scene("C", "mv")];

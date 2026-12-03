@@ -132,6 +132,18 @@ describe("보관 사본", () => {
     const huge = buildSceneNodePreview([{ ...card, x: 1e308, y: -1e308, w: 1e308 }])!;
     expect([...huge.viewBox.split(" "), ...huge.boxes[0][1].match(/-?\d+(\.\d+)?/g)!].map(Number).every(Number.isFinite)).toBe(true);
   });
+
+  it("거꾸로(오른쪽→왼쪽) 이은 선이 카드 밖으로 굽어도 그림 안에 다 든다 — 곡선을 촘촘히 따라가 확인(묶음 리뷰 6 B2)", () => {
+    const card = scene().cards[0];
+    const cards = [{ ...card, id: "left", x: 0, y: 0, w: 240, h: 160 }, { ...card, id: "right", x: 2000, y: 0, w: 240, h: 160 }];
+    const preview = buildSceneNodePreview(cards, [{ id: "e", from: "right", to: "left" }])!;
+    const [vx, , vw] = preview.viewBox.split(" ").map(Number);
+    const [x1, , c1, , c2, , x2] = preview.links.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    const xs = Array.from({ length: 1001 }, (_, i) => { const t = i / 1000; return (1 - t) ** 3 * x1 + 3 * (1 - t) ** 2 * t * c1 + 3 * (1 - t) * t * t * c2 + t ** 3 * x2; });
+    expect(Math.max(...xs)).toBeGreaterThan(2240); // 정말 카드 밖으로 굽는 경우다(전엔 viewBox 오른쪽 2307 밖 ≈2420)
+    expect([Math.min(...xs) >= vx, Math.max(...xs) <= vx + vw]).toEqual([true, true]);
+    expect(vw).toBeLessThan(2240 * 1.4); // 조절점(-1120~3360)까지 넣어 그림을 쓸데없이 줄이지 않는다
+  });
 });
 
 describe("복원 id 대응", () => {

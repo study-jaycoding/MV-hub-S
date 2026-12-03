@@ -201,6 +201,7 @@ export function ViewControls(props: Props) {
     viewMenu = false,
     canvas,
     hideSize = false,
+    sizeOff = false,
     t = (text) => text,
   } = props;
   if (canvas) return <CanvasMenu {...props} canvas={canvas} />;
@@ -229,6 +230,7 @@ export function ViewControls(props: Props) {
             max={scaleMax}
             step={0.05}
             value={scale}
+            disabled={sizeOff} // 활성 캔버스 없이 목록을 리스트로 볼 때도 막는다(묶음 리뷰 6 A1 — 캔버스 메뉴만 막았었다)
             onChange={(e) => onScale(Number(e.target.value))}
             onPointerDown={(e) => dropFocusAfterPress(e.currentTarget)} // 마우스 조작이 끝나면 초점을 내려놓는다(lib/keyGate)
           />

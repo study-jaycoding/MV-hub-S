@@ -266,6 +266,15 @@ describe("캔버스 툴바 단추 창 · 어셋 [보기][정렬] (Jay 2026-10-30
     expect(one(".vp-size")!.getAttribute("title")).toBe("리스트 보기에서는 카드 크기를 바꿀 수 없습니다");
   });
 
+  it("활성 캔버스가 없어도(캔버스 메뉴 없이 옛 슬라이더) 리스트 보기면 크기 칸이 막힌다 — 움직여 저장되지 않음(묶음 리뷰 6 A1)", () => {
+    const canvasView = { list: true, away: false, count: 3, scale: 1.2, onScale: vi.fn(), sizeOff: true };
+    draw({ boardMode: true, sceneCanvas: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView });
+    const range = one<HTMLInputElement>('.size-slider input[type="range"]')!;
+    expect([range.disabled, one(".size-slider")!.getAttribute("title"), range.value]).toEqual([true, "리스트 보기에서는 카드 크기를 바꿀 수 없습니다", "1.2"]);
+    draw({ boardMode: true, sceneCanvas: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView: { ...canvasView, sizeOff: false } });
+    expect(one<HTMLInputElement>('.size-slider input[type="range"]')!.disabled).toBe(false); // 격자면 그대로 움직인다
+  });
+
   it("히스토리 보기(씬 없음) 툴바는 그대로 — □ + 크기 · 빨간 단추", () => {
     draw({ boardMode: true, onToggleHideFailed: noop });
     expect([!!one(".lib-tools > .fit-toggle"), !!one(".size-slider"), !!one(".lib-clear-failed"), one(".vp-wrap")]).toEqual([true, true, true, null]);

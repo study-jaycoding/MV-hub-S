@@ -62,6 +62,18 @@ export function minimapViewBox(
   return { x: place(cl, w, mapW), y: place(ct, h, mapH), w, h };
 }
 
+/** 카드끼리 이은 선 곡선(x1 → x1+bend … x2-bend → x2)의 실제 가로 끝 — 거꾸로(오른쪽→왼쪽) 이은 선은 카드 밖으로 굽는다(묶음 리뷰 6 B2).
+ *  조절점까지 넣으면 그림이 쓸데없이 작아져, 곡선 x(t) 의 극값(미분 = 2차식의 근)만 더한다. 목록·페이지 미리보기(sceneKeep)와 판 미니맵이 같이 쓴다 */
+export function linkCurveXRange(x1: number, x2: number, bend: number): [number, number] {
+  const p1 = x1 + bend, p2 = x2 - bend;
+  const at = (t: number) => (1 - t) ** 3 * x1 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t * t * p2 + t ** 3 * x2;
+  const a = -x1 + 3 * p1 - 3 * p2 + x2, b = 2 * (x1 - 2 * p1 + p2), c = p1 - x1; // x'(t)/3 = a t² + b t + c
+  const disc = b * b - 4 * a * c;
+  const roots = Math.abs(a) < 1e-9 ? (b ? [-c / b] : []) : disc < 0 ? [] : [(-b + Math.sqrt(disc)) / (2 * a), (-b - Math.sqrt(disc)) / (2 * a)];
+  const xs = [x1, x2, ...roots.filter(t => t > 0 && t < 1).map(at)];
+  return [Math.min(...xs), Math.max(...xs)];
+}
+
 /** 씬 파일·저장본에서 온 확대값을 화면이 만들 수 있는 범위로 맞춘다 — 범위 밖(z:3·z:0·NaN)이면 점 격자 층의 64px 여백
  *  가정(최대 22px×2.5)이 깨지고, 0 이면 격자 계산이 NaN 이 된다(Codex 2026-09-29). */
 export function clampSceneZoom(z: number | undefined): number {

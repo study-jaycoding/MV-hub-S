@@ -179,6 +179,9 @@ const Dots = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="current
 // 이름 옆 연필(Jay 12-03 — 이름에 마우스를 올리면). 여는 단추 안의 표시라(단추 안에 단추 불가) 누름·두 번 누름을 위로 보내지 않는다 — 키보드는 F2·메뉴 Rename
 const RenamePen = ({ onRename }: { onRename: () => void }) => <span className="canvas-list-rename" title="Rename" aria-hidden="true"
   onClick={event => { event.stopPropagation(); onRename(); }} onDoubleClick={event => event.stopPropagation()}><Icon d={ICON.rename} /></span>;
+// 카드 단추 안의 조작 칸(연필·공간 이름) — 거기서 시작한 휠 클릭(새 창)·끌기(폴더로)는 카드 동작이 아니다(묶음 리뷰 6 A3).
+//  끌기는 dragstart 의 대상이 늘 카드 단추라 누른 자리(mousedown)로 가린다
+const fromCardControl = (target: EventTarget | null) => target instanceof Element && !!target.closest(".canvas-list-rename, .canvas-list-workspace.can-pick");
 // 공용 사전에 같은 한국어가 다른 뜻으로 이미 있는 낱말('필터'·'생성'·'접기')만 이 화면의 한·영 짝으로(기록 문서 결정)
 const pick = (ko: string, en: string) => getLang() === "en" ? en : ko;
 // 옛 새 페이지 기본 이름(12-03 전 SceneBoard 가 t("빈 페이지") 로 지었다 — 화면 언어에 따라 둘 중 하나로 저장됨). 지금 새 페이지는 'Page N'(scenePages.nextPageName)
@@ -385,6 +388,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const list = view === "list"; // 리스트 보기(A4)에만 그리는 칩·공간 줄·큰 숫자 칸 글자
   // 리스트 보기(A4) 이름은 한 줄 — 넘치는 이름만 끝을 흐린다('…' 금지). 트리 이름처럼 그릴 때마다 잰다
   const mainRef = useRef<HTMLDivElement>(null);
+  const pressAt = useRef<EventTarget | null>(null); // 카드 단추를 누른 자리(fromCardControl)
   useLayoutEffect(() => {
     if (!list) return;
     mainRef.current?.querySelectorAll<HTMLElement>(".canvas-list-name-text").forEach(el => { el.dataset.overflow = String(el.scrollWidth > el.clientWidth); });
@@ -510,7 +514,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     //  페이지 칩은 이 단추 밖이라 휠 클릭이 닿지 않는다
     const wheelOpens = !editingHere && !pageParentId(scene) && (away || canEdit(scene.id));
     const openByWheel = (event: React.MouseEvent<HTMLElement>) => {
-      if (event.button !== 1 || editing) return;
+      if (event.button !== 1 || editing || fromCardControl(event.target)) return;
       event.preventDefault();
       const rect = event.currentTarget.getBoundingClientRect(), x = window.screenX + rect.left, y = window.screenY + rect.bottom;
       window.setTimeout(() => void onDetach(scene.id, x, y).then(result => {
@@ -526,7 +530,11 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       <CardBody type={editingHere ? undefined : "button"} className="canvas-list-open" aria-label={scene.name} aria-current={current ? "page" : undefined}
         title={away ? pick("다른 창에 열려 있습니다 — 두 번 누르면 그 창으로", "Open in another window — double-click to go there") : scene.name}
         draggable={draggable || undefined} onDragEnd={draggable ? () => setDropTarget(null) : undefined}
-        onDragStart={draggable ? (event: React.DragEvent) => { event.dataTransfer.setData(CANVAS_DRAG, scene.id); event.dataTransfer.effectAllowed = "move"; } : undefined}
+        onMouseDownCapture={(event: React.MouseEvent) => { pressAt.current = event.target; }}
+        onDragStart={draggable ? (event: React.DragEvent) => {
+          if (fromCardControl(pressAt.current)) { event.preventDefault(); return; }
+          event.dataTransfer.setData(CANVAS_DRAG, scene.id); event.dataTransfer.effectAllowed = "move";
+        } : undefined}
         onDoubleClick={() => { if (!editing) onOpen(scene.id); }}
         onMouseDown={wheelOpens ? (event: React.MouseEvent) => { if (event.button === 1) event.preventDefault(); } : undefined} // 휠 누름의 자동 스크롤 막기
         onAuxClick={wheelOpens ? openByWheel : undefined} onKeyDown={event => {
@@ -745,8 +753,11 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const workspace = normalizeSceneWorkspace(scene.workspace);
     const pageCard = (page: Scene, isLoose: boolean) => {
       const inner = childrenOf(scenes, page.id);
-      return <article key={page.id} className={`canvas-list-card canvas-tree-page${isLoose ? " loose" : ""}`} data-page-id={page.id}>
-        <button type="button" className="canvas-list-open" title={page.name} onClick={() => onOpen(page.id)}>
+      // 캔버스 카드처럼 두 번 눌러 연다 — 한 번 누름 = 고르기(라임 테두리) · Enter = 열기(묶음 리뷰 6 A2)
+      return <article key={page.id} className={`canvas-list-card canvas-tree-page${isLoose ? " loose" : ""}${selected === page.id ? " canvas-list-sel" : ""}`} data-page-id={page.id}
+        onFocus={() => setSelected(page.id)}>
+        <button type="button" className="canvas-list-open" title={page.name} onDoubleClick={() => onOpen(page.id)}
+          onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onOpen(page.id); } }}>
           <span className="canvas-list-preview"><Preview scene={page} />{!page.cards.length && <span className="canvas-list-empty-preview">{t("빈 페이지")}</span>}</span>
           <span className="canvas-list-name"><CanvasToolIcon kind="page" /><span>{page.name}</span></span>
           <span className="canvas-list-count">{t("카드 {n}개").replace("{n}", String(page.cards.length))}{inner.length ? ` · ${t("페이지 {n}").replace("{n}", String(inner.length))}` : ""}</span>

@@ -17,12 +17,13 @@ export function PageTrashPanel({ scenes, onClose, onRestore, onDelete }: {
   const label = confirm?.action === "restore" ? "Restore" : confirm?.action === "empty" ? "Empty trash" : "Delete forever";
   // 비모달(Jay 12-03 ⑬ ③A) — 겹·모달로 올리면 판 누름·단축키가 전부 쉰다(lib/keyGate backgroundKeysBlocked). 안에서 난 키는 여기서 멈춰
   //  판 단축키(window)로 가지 않게 하고, Esc 는 초점이 안에 있을 때만 닫는다. 확인 창이 떠 있으면 그 창이 키를 맡는다.
+  //  window 잡는 단계의 판 키(퀵마크)는 이 멈춤보다 먼저 돌아 data-own-keys 로 따로 거른다(lib/quickmarks)
   const onKeyDown = (event: KeyboardEvent) => {
     if (confirm) return;
     event.stopPropagation();
     if (event.key === "Escape") { event.preventDefault(); onClose(); }
   };
-  return <div className="page-trash-panel" role="dialog" aria-label="Trash · Pages" tabIndex={-1} onKeyDown={onKeyDown} onMouseDown={event => event.stopPropagation()}>
+  return <div className="page-trash-panel" role="dialog" aria-label="Trash · Pages" tabIndex={-1} data-own-keys onKeyDown={onKeyDown} onMouseDown={event => event.stopPropagation()}>
     <header><TrashIcon /><strong>Trash · Pages {members.length}</strong><button aria-label="Close Trash" onClick={onClose}>×</button></header>
     <p>Deleted pages stay here until you empty the trash. Restore puts a page back where it was.</p>
     <div className="page-trash-list">

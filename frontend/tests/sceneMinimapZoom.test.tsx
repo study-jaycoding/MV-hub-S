@@ -194,6 +194,22 @@ it("그리기는 칸 대신 실제 선(카드 색, 고르면 라임) · 카드�
   expect([at(".sel")!.style.stroke, host.querySelectorAll(".scene-minimap-lines path.link").length]).toEqual(["", 0]); // 고르면 라임(CSS) · 선이 없으면 선 그림도 없음
 });
 
+it("거꾸로(오른쪽→왼쪽) 이은 선이 카드 밖으로 굽어도 미니맵 칸 안에 다 든다(넘치면 잘림) — 묶음 리뷰 6 B2", () => {
+  const boxes = [{ id: "left", x: 0, y: 0, w: 240, h: 160, kind: "reference" }, { id: "right", x: 2000, y: 0, w: 240, h: 160, kind: "generation" }];
+  act(() => root.render(
+    <SceneMinimap boxes={boxes} edges={[{ from: "right", to: "left" }]} bounds={{ minX: 0, minY: 0, maxX: 2240, maxY: 160 }}
+      selected={new Set()} scrollRef={ref(board())} panRef={ref({ x: 0, y: 0 })} zoomRef={ref(1)} updateRef={ref<(() => void) | null>(null)}
+      onNavigate={() => {}} zoom={spies()} />,
+  ));
+  const svg = host.querySelector<SVGSVGElement>(".scene-minimap-lines")!;
+  const width = Number(svg.getAttribute("width"));
+  const [x1, , c1, , c2, , x2] = host.querySelector(".scene-minimap-lines path.link")!.getAttribute("d")!.match(/-?\d+(\.\d+)?/g)!.map(Number);
+  const xs = Array.from({ length: 1001 }, (_, i) => { const t = i / 1000; return (1 - t) ** 3 * x1 + 3 * (1 - t) ** 2 * t * c1 + 3 * (1 - t) * t * t * c2 + t ** 3 * x2; });
+  const right = host.querySelectorAll<HTMLElement>(".scene-minimap-card")[1];
+  expect(Math.max(...xs)).toBeGreaterThan(parseFloat(right.style.left) + parseFloat(right.style.width)); // 정말 카드 밖으로 굽는다
+  expect([Math.min(...xs) >= 0, Math.max(...xs) <= width]).toEqual([true, true]);
+});
+
 it("판 미니맵 칸·보는 영역 CSS — 회색 상자 + 종류 색 테두리, 바깥 어둡게(Jay 12-03 ⑫ C · C-3)", () => {
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   expect(css).toContain(".scene-minimap .scene-minimap-card:not(.sel) {"); // canvas-pages.css 의 k-page 채움보다 강하게

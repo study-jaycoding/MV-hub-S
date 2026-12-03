@@ -70,7 +70,13 @@ it("줄을 누르면 고르고(오른쪽에 페이지·떨어진 페이지를 �
   expect([...host.querySelectorAll(".canvas-tree-sec")].map(el => el.firstChild?.textContent)).toEqual(["페이지", "떨어진 페이지"]);
   const pages = [...host.querySelectorAll<HTMLElement>("[data-page-id]")];
   expect(pages.map(el => [el.dataset.pageId, el.classList.contains("loose")])).toEqual([["P1", false], ["P2", true], ["P4", true]]);
-  fire(host.querySelector('[data-page-id="P1"] .canvas-list-open')!, "click"); expect(props.onOpen).toHaveBeenLastCalledWith("P1");
+  // 페이지 카드도 캔버스 카드처럼 — 한 번 누름(초점) = 고르기(라임 테두리)만, 두 번 누름·Enter = 열기(묶음 리뷰 6 A2)
+  const p1 = host.querySelector<HTMLElement>('[data-page-id="P1"] .canvas-list-open')!;
+  fire(p1, "click"); act(() => p1.focus()); expect(props.onOpen).not.toHaveBeenCalled();
+  expect([...host.querySelectorAll<HTMLElement>(".canvas-list-sel")].map(el => el.dataset.pageId)).toEqual(["P1"]);
+  fire(p1, "dblclick"); expect(props.onOpen).toHaveBeenLastCalledWith("P1");
+  act(() => { host.querySelector('[data-page-id="P4"] .canvas-list-open')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(props.onOpen).toHaveBeenLastCalledWith("P4");
   fire([...host.querySelectorAll("button")].find(el => el.textContent === "캔버스 열기")!, "click"); expect(props.onOpen).toHaveBeenLastCalledWith("A");
   fire(row("C").querySelector(".canvas-tree-name")!, "dblclick"); expect(props.onOpen).toHaveBeenLastCalledWith("C");
   pickAll(); expect(host.querySelector("[data-canvas-id]")).not.toBeNull(); expect(allOn()).toBe(true);

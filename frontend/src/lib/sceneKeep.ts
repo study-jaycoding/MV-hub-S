@@ -2,6 +2,7 @@ import type { Project } from "../types";
 import { getAccountNamespace } from "./accountScope";
 import { EXPECT_ACCOUNT_HEADER } from "./hubFeatures";
 import { HttpError, isRouteMissing, jsonFetch } from "./http";
+import { linkCurveXRange } from "./sceneViewport";
 import {
   confirmSceneWrite, exportSceneKeepText, parseSceneImport,
   type Scene, type SceneCard, type SceneCardKind, type SceneEdge, type SceneSnapshot,
@@ -106,14 +107,17 @@ export function buildSceneNodePreview(cards: SceneCard[], edges: readonly SceneE
   }
   // 선 = 보낸 카드 오른쪽 가운데 → 받는 카드 왼쪽 가운데 곡선(Comfy 카드 미니 그림과 같은 모양). 보이는 카드끼리만
   const links: string[] = [];
+  let lo = 0, hi = n(width); // 그림 가로 범위 — 카드 상자 + 카드 밖으로 굽은 선
   for (const edge of edges) {
     const a = byId.get(edge.from), b = byId.get(edge.to);
     if (!a || !b) continue;
     const x1 = a.x + a.w, y1 = n(a.y + a.h / 2), x2 = b.x, y2 = n(b.y + b.h / 2), bend = n(Math.max(span * 0.02, Math.abs(x2 - x1) / 2));
     links.push(`M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`);
+    const [from, to] = linkCurveXRange(x1, x2, bend);
+    lo = Math.min(lo, Math.floor(from)); hi = Math.max(hi, Math.ceil(to));
   }
   return {
-    viewBox: `${-pad} ${-pad} ${n(width) + pad * 2} ${n(height) + pad * 2}`,
+    viewBox: `${lo - pad} ${-pad} ${hi - lo + pad * 2} ${n(height) + pad * 2}`,
     links: links.join(""),
     boxes: [...byKind].map(([kind, list]) => [kind, list.join("")]),
   };

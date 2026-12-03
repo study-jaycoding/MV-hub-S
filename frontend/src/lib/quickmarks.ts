@@ -74,6 +74,8 @@ export function useQuickmarkKeys(owns: () => boolean, onKey: (key: QuickmarkKey)
       const key = quickmarkKeyOf(e);
       if (!key || e.isComposing || e.defaultPrevented || isKeyHandled(e)) return;
       if (backgroundKeysBlocked() || isTypingTarget(e.target) || !ref.current.owns()) return;
+      // 키를 스스로 맡는 비모달 창(휴지통, data-own-keys) 안의 키 — 그 창의 전파 멈춤은 이 잡는 단계보다 늦다(묶음 리뷰 6 B1)
+      if (e.target instanceof Element && e.target.closest("[data-own-keys]")) return;
       markKeyHandled(e);
       e.preventDefault();
       e.stopPropagation();

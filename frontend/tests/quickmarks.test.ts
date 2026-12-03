@@ -126,6 +126,18 @@ describe("키 받기(window 잡는 단계)", () => {
     } finally { window.removeEventListener("keydown", later); }
   });
 
+  it("키를 스스로 맡는 비모달 창(휴지통, data-own-keys) 안의 1~5·Alt+1~5 는 건드리지 않는다 — 창 밖에서는 그대로(묶음 리뷰 6 B1)", () => {
+    const panel = document.createElement("div"), button = document.createElement("button");
+    panel.setAttribute("data-own-keys", ""); panel.appendChild(button); document.body.appendChild(panel);
+    try {
+      expect(press(button, { code: "Digit1", key: "1" }).defaultPrevented).toBe(false);
+      expect(press(button, { code: "Digit3", key: "3", altKey: true }).defaultPrevented).toBe(false);
+      expect(onKey).not.toHaveBeenCalled();
+      press(document.body, { code: "Digit1", key: "1" });
+      expect(onKey).toHaveBeenCalledExactlyOnceWith({ n: 1, save: false });
+    } finally { panel.remove(); }
+  });
+
   it("누르고 있는 반복은 먹기만 한다", () => {
     const event = press(document.body, { code: "Digit1", key: "1", repeat: true });
     expect(onKey).not.toHaveBeenCalled();

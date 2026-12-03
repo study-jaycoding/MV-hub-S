@@ -116,8 +116,9 @@
 .scene-page-detached-row .scene-page-detached-action { display: grid; place-items: center; width: 28px; height: 28px; color: var(--muted); }
 .scene-page-detached-action svg { width: 15px; height: 15px; }
 .scene-page-detached-action:not(:disabled):hover { background: var(--panel2); color: var(--accent); }
-/* 지우는 단추는 마우스를 올리면 빨강 — 앱의 지우기 단추와 같은 색(Jay 12-03 ⑬ ①) */
-.scene-page-detached-action.trash:not(:disabled):hover, .page-trash-actions .page-trash-delete:not(:disabled):hover { background: rgba(255, 107, 107, 0.16); color: #ff6b6b; }
+/* 영구 삭제 단추는 마우스를 올리면 빨강 — 앱의 지우기 단추와 같은 색(Jay 12-03 ⑬ ①). 떨어진 페이지 줄의 휴지통(휴지통으로 옮기기 — 되돌릴 수 있음)은
+   다른 단추처럼 라임(Jay 12-03 '여기서는 라임 휴지통이 맞다') */
+.page-trash-actions .page-trash-delete:not(:disabled):hover { background: rgba(255, 107, 107, 0.16); color: #ff6b6b; }
 .scene-page-stats .scene-page-inside, .scene-page-inside b { color: var(--accent); }
 .page-trash-confirm-list, .page-trash-confirm-list > span { display: block; margin-top: 6px; }
 .page-trash-panel { position: absolute; z-index: 45; top: 100px; right: 10px; bottom: 10px; width: min(360px, calc(100% - 20px)); display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--border2); border-radius: 12px; box-shadow: -8px 12px 30px #0008; color: var(--text); }
