@@ -32,7 +32,8 @@ export function SceneNameInput({ name, onRename, onDone, label = "씬 이름" }:
   );
 }
 
-// 탭 설명 창의 제목 — 평소엔 글, 더블클릭하면 글칸. 고치는 동안은 창을 붙들어 두고(pin), 끝나면 닫는다.
+// 탭 설명 창의 제목 — 평소엔 글, 더블클릭하거나 옆 연필을 누르면 글칸(연필 = Jay 12-03, 이름 바꾸기가 눈에 보이게).
+//  고치는 동안은 창을 붙들어 두고(pin), 끝나면 닫는다.
 export function SceneTipName({
   name,
   onRename,
@@ -46,15 +47,16 @@ export function SceneTipName({
 }) {
   const [editing, setEditing] = useState(false);
   if (editing) return <SceneNameInput name={name} onRename={onRename} onDone={close} />;
+  const start = () => {
+    pin(true);
+    setEditing(true);
+  };
   return (
-    <div
-      className="node-tip-head"
-      onDoubleClick={() => {
-        pin(true);
-        setEditing(true);
-      }}
-    >
+    <div className="node-tip-head" onDoubleClick={start}>
       {name}
+      <button type="button" className="node-tip-rename" title="이름 바꾸기" aria-label="이름 바꾸기" onClick={start}>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13h3l7-7-3-3-7 7zM9 4l3 3" /></svg>
+      </button>
     </div>
   );
 }

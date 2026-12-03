@@ -32,6 +32,7 @@ const ioRuns = vi.fn();
 const sceneWindowOpen = vi.fn(async (..._args: unknown[]) => ({ ok: true }) as { ok: boolean; reason?: string });
 const makeScene = (id: string): Scene => ({ id, name: id, created_at: 1, cards: [{ id: "g", kind: "generation", x: 0, y: 0, genId: `gen-${id}` }], edges: [] });
 const click = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+const dbl = (element: Element) => act(() => { element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
 // 트리 줄 단추는 뺀다 — 트리엔 숫자가 없어 이름만으로 카드와 겹친다
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button:not(.canvas-tree-name)")].find(el => el.textContent === name || el.getAttribute("aria-label") === name)!;
 // 목록 전환 = 탭 줄 맨 앞 단추 하나(누르면 목록, 목록에서 누르면 보던 캔버스로 — Jay 12-02 'B 탭 줄만')
@@ -155,7 +156,7 @@ it("폴더 카드로 들어갔다가 뒤로가기 = 폴더 카드(모든 캔버�
   await mount(); list(); await settle();
   const title = () => view.container.querySelector(".canvas-list-header h2")?.textContent;
   const listEntry = window.history.state; expect(listEntry.chv.cv).toEqual({ list: true, scene: "A" });
-  click(view.container.querySelector(".canvas-list-folder-open")!); await settle();
+  dbl(view.container.querySelector(".canvas-list-folder-open")!); await settle();
   const folderEntry = window.history.state;
   expect(title()).toBe("Folder"); expect(folderEntry.chv.cv).toEqual({ list: true, scene: "A", folder: "f" }); expect(folderEntry).not.toBe(listEntry);
   act(() => { window.dispatchEvent(new PopStateEvent("popstate", { state: listEntry })); }); await settle(); // 뒤로가기
@@ -167,7 +168,7 @@ it("폴더 카드로 들어갔다가 뒤로가기 = 폴더 카드(모든 캔버�
 it("폴더 안에서 트리로 캔버스를 고른 뒤 뒤로가기 = 다시 그 폴더 화면 — 고른 캔버스 화면이 남지 않는다(묶음 리뷰 3 B1)", async () => {
   rows = [{ ...makeScene("A"), tabFolder: { id: "f", name: "Folder" } }, { ...makeScene("B"), tabFolder: { id: "f", name: "Folder" } }, makeScene("C")];
   await mount(); list(); await settle();
-  click(view.container.querySelector(".canvas-list-folder-open")!); await settle();
+  dbl(view.container.querySelector(".canvas-list-folder-open")!); await settle();
   const folderEntry = window.history.state; expect(folderEntry.chv.cv.folder).toBe("f");
   const treeRow = [...view.container.querySelectorAll<HTMLElement>(".canvas-tree-row")].find(el => el.querySelector(".canvas-tree-label")?.textContent === "C")!;
   click(treeRow.querySelector(".canvas-tree-name")!); await settle();
@@ -207,7 +208,7 @@ it.each(["scene", "canvas"])("%s 창의 판이 감시하는 id는 메인 App에�
 it("다른 창 안내에서도 목록에 들어가고 떼어낸 카드는 그 창만 앞으로 보낸다", async () => {
   away.add("A"); await mount(); expect(view.container.querySelector(".canvas-away")).not.toBeNull(); list();
   click(button("A")); expect(forwarded).toHaveBeenCalledTimes(1); expect(view.container.querySelector(".canvas-list")).not.toBeNull();
-  click(button("B")); await settle(); expect(view.container.querySelector("[data-board]")?.getAttribute("data-board")).toBe("B");
+  dbl(button("B")); await settle(); expect(view.container.querySelector("[data-board]")?.getAttribute("data-board")).toBe("B"); // B = 목록 카드(두 번 눌러 열기, Jay 12-03) · 위 A = 떠 있는 탭
   expect(screen.workspace).toMatchObject({ scope: "team", id: "team-b" });
 });
 it("Comfy 연결 실행 중에는 거절하고 끝난 뒤 같은 전환이 성공한다", async () => {
@@ -379,7 +380,8 @@ it.each(["keep", "export"] as const)("%s는 요청한 판에서 한 번만 실�
   const { setHubFeatures } = await import("../src/lib/hubFeatures"); setHubFeatures(["scene_keep_v1"]);
   await mount(); list(); menu("B"); click(button(action === "keep" ? "Keep" : "Export")); await settle();
   expect(ioRuns).toHaveBeenCalledExactlyOnceWith("B", action);
-  list(); click(button("B")); await settle(); expect(ioRuns).toHaveBeenCalledTimes(1);
+  list(); dbl(button("B")); await settle(); expect(ioRuns).toHaveBeenCalledTimes(1);
+  expect(view.container.querySelector("[data-board]")?.getAttribute("data-board")).toBe("B"); // 정말 열었는지(두 번 눌러 열기)
 });
 it.each(["select", "delete", "handoff", "account", "list"])("대기 Export가 %s로 무효가 되면 나중에 같은 판을 열어도 실행하지 않는다", async reason => {
   await mount(); list(); deferIo = true; if (reason === "select") rejectSelect = true;

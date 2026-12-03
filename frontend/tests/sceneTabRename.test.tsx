@@ -103,6 +103,17 @@ it("창의 이름을 더블클릭해 고치는 동안은 글을 쳐도, 마우�
   expect(button(1)!.getAttribute("title")).toBe("s2");
 });
 
+it("창의 이름 옆 연필을 눌러도 같은 글칸이 열린다(Jay 12-03) — 이름 글자는 그대로", async () => {
+  await openTip();
+  expect(tip()?.querySelector(".node-tip-head")?.textContent).toBe("s2");
+  await act(async () => { tip()!.querySelector<HTMLButtonElement>(".node-tip-rename")!.click(); });
+  expect(input()?.value).toBe("s2");
+  await type("연필로 바꿈");
+  await key("Enter");
+  expect(onRename.mock.calls).toEqual([["s2", "연필로 바꿈"]]);
+  expect(tip()).toBeNull();
+});
+
 it("창의 글칸에서 Esc 는 취소하고 창을 닫는다 · 다음 호버는 평소대로다", async () => {
   await openTip();
   await dbl(tip()!.querySelector(".node-tip-head")!);

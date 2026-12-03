@@ -139,7 +139,22 @@
 .canvas-list-folder-open > svg { flex: none; width: 34px; height: 34px; color: #6c717b; }
 .canvas-list-folder-card.current .canvas-list-folder-open > svg { color: var(--accent); }
 .canvas-list-folder-open > span { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.canvas-list-folder-open b { font-size: 14px; font-weight: 800; white-space: nowrap; overflow: hidden; }
+.canvas-list-folder-open b { display: flex; align-items: center; gap: 2px; min-width: 0; font-size: 14px; font-weight: 800; white-space: nowrap; }
+.canvas-list-folder-name { min-width: 0; overflow: hidden; }
+/* 이름 옆 연필(Jay 12-03) — 이름(폴더 이름·페이지 메뉴 줄)에 마우스를 올리면 보인다. 누르면 이름 칸 */
+.canvas-list-rename { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--muted); cursor: pointer; opacity: 0; }
+.canvas-list-rename svg, .canvas-list-name .canvas-list-rename svg, .canvas-list-menu > button > .canvas-list-rename svg { width: 13px; height: 13px; }
+.canvas-list-name:hover > .canvas-list-rename, .canvas-list-folder-open b:hover > .canvas-list-rename,
+.canvas-list-menu > button:is(:hover, :focus-visible) > .canvas-list-rename { opacity: 1; }
+.canvas-list-rename:hover { background: rgba(255, 255, 255, .12); color: var(--text); }
+.canvas-list-menu > button > .canvas-list-rename { width: 20px; height: 20px; margin-left: -4px; font-style: normal; }
+.canvas-list-menu > button:not(:disabled):hover > .canvas-list-rename:hover { background: rgba(0, 0, 0, .16); color: var(--accent-ink); }
+.canvas-list-page-rename { display: flex; align-items: center; gap: 9px; padding: 4px 10px; }
+.canvas-list-page-rename > svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.canvas-list-page-rename .canvas-list-name-input { min-height: 26px; padding: 2px 8px; font-size: 13px; }
+/* 두 번 눌러 여는 화면 — 한 번 누른 카드(초점)는 테두리를 밝힌다(Jay 12-03) */
+.canvas-list-grid .canvas-list-card:not(.canvas-list-current):focus-within, .canvas-list-list .canvas-list-card:not(.canvas-list-current):focus-within,
+.canvas-list-folder-card:not(.drop):focus-within { border-color: rgba(255, 255, 255, .42); }
 .canvas-list-folder-open small { color: var(--muted); font-size: 12px; }
 .canvas-list-folder-card.empty small { font-style: italic; }
 .canvas-list-folder-open.editing { cursor: default; }
@@ -199,6 +214,11 @@
 .canvas-list-list .canvas-list-meta { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
 .canvas-list-list .canvas-list-workspace { display: inline-flex; align-items: center; gap: 6px; color: var(--muted2); font-size: inherit; font-weight: 700; overflow-wrap: normal; }
 .canvas-list-list .has-ws .canvas-list-workspace { color: #d9dbe0; } /* 글자 표가 색을 맡고 이름은 흰색(워크스페이스 고르기 목록과 같게) */
+/* 공간 바꾸기(Jay 12-03) — 마우스를 올리면 옅은 상자 + ▾, 누르면 Assign workspace 창 */
+.canvas-list-list .canvas-list-workspace.can-pick { margin: -2px 0 -2px -5px; padding: 2px 5px; border-radius: 6px; cursor: pointer; }
+.canvas-list-list .canvas-list-workspace.can-pick > svg { flex: none; width: 12px; height: 12px; margin-left: -2px; transform: rotate(90deg); opacity: 0; }
+.canvas-list-list .canvas-list-workspace.can-pick:hover { background: rgba(255, 255, 255, .09); color: var(--text); }
+.canvas-list-list .canvas-list-workspace.can-pick:hover > svg { opacity: 1; }
 .canvas-list-list .canvas-list-folder { display: inline-flex; align-items: center; gap: 4px; font-size: inherit; overflow-wrap: normal; }
 .canvas-list-list .canvas-list-folder::before { content: "·"; margin-right: 4px; color: var(--muted2); }
 .canvas-list-list .canvas-list-folder svg { flex: none; width: 13px; height: 13px; color: #6c717b; }

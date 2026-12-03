@@ -40,6 +40,9 @@ interface Props {
   onOpenFolder?: (id: string | null, replace?: boolean) => void;
   // 격자 카드 크기 배율(보기 창 Card size 0.7~1.7, Jay 12-03) — 리스트 보기는 안 듣는다
   cardScale?: number;
+  // 격자/리스트 보기를 App 이 들 때(리스트면 보기 창 Card size 를 막는다, Jay 12-03) — 주지 않으면 이 화면 안 상태. 저장은 늘 이 화면이
+  view?: "grid" | "list";
+  onViewChange?: (view: "grid" | "list") => void;
 }
 
 // 새 폴더 id — 탭 줄(SceneBar newFolderId)과 같은 방식
@@ -108,12 +111,13 @@ function FolderNameInput({ name, onDone }: { name: string; onDone: (name: string
     }} />;
 }
 
-function Menu({ x, y, label, onClose, children }: { x: number; y: number; label?: string; onClose: () => void; children: React.ReactNode }) {
+// hold = 메뉴 안 이름 칸을 쓰는 동안 — Esc·바깥 누름은 이름 칸이 먼저 받는다(Esc = 이름 칸만 닫기, 바깥 = 저장, Jay 12-03 페이지 이름)
+function Menu({ x, y, label, onClose, children, hold = false }: { x: number; y: number; label?: string; onClose: () => void; children: React.ReactNode; hold?: boolean }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   useModalFocus(ref);
-  useEscapeClose(onClose, true, true, true);
+  useEscapeClose(onClose, !hold, true, true);
   useLayoutEffect(() => {
     const place = () => {
       const rect = ref.current?.getBoundingClientRect();
@@ -124,10 +128,11 @@ function Menu({ x, y, label, onClose, children }: { x: number; y: number; label?
     return () => window.removeEventListener("resize", place);
   }, [x, y]);
   useEffect(() => {
+    if (hold) return;
     const outside = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) onClose(); };
     document.addEventListener("mousedown", outside);
     return () => document.removeEventListener("mousedown", outside);
-  }, [onClose]);
+  }, [onClose, hold]);
   return createPortal(<div ref={ref} className="preview-menu canvas-list-menu" style={pos} role="menu" aria-label={label ?? t("캔버스 메뉴")}
     onKeyDown={event => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -169,6 +174,9 @@ const Icon = ({ d, fill }: { d: string; fill?: boolean }) => <svg width="16" hei
 // ⋮ — 글꼴 '⋮' 은 점이 왼쪽 아래로 쏠려(시안 ②) 점 셋을 그려 단추 정가운데에 둔다
 const Dots = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
   <circle cx="8" cy="3.5" r="1.5" /><circle cx="8" cy="8" r="1.5" /><circle cx="8" cy="12.5" r="1.5" /></svg>;
+// 이름 옆 연필(Jay 12-03 — 이름에 마우스를 올리면). 여는 단추 안의 표시라(단추 안에 단추 불가) 누름·두 번 누름을 위로 보내지 않는다 — 키보드는 F2·메뉴 Rename
+const RenamePen = ({ onRename }: { onRename: () => void }) => <span className="canvas-list-rename" title="Rename" aria-hidden="true"
+  onClick={event => { event.stopPropagation(); onRename(); }} onDoubleClick={event => event.stopPropagation()}><Icon d={ICON.rename} /></span>;
 // 공용 사전에 같은 한국어가 다른 뜻으로 이미 있는 낱말('필터'·'생성'·'접기')만 이 화면의 한·영 짝으로(기록 문서 결정)
 const pick = (ko: string, en: string) => getLang() === "en" ? en : ko;
 // 새 페이지의 기본 이름(SceneBoard 가 t("빈 페이지") 로 짓는다 — 만든 화면 언어에 따라 둘 중 하나로 저장된다)
@@ -310,15 +318,15 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
     {section("folder", "Folders", sections.folders.filter(item => item.members.some(showsTop)).map(folderRows))}
     {section("loose", "Canvases", sections.loose.filter(showsTop).map(scene => row(scene, 0)))}
   </>;
-  // 머리 줄 = '⊞ All'(모든 캔버스 고르기, 고르면 라임 바탕) + 필터·찾기·＋ — 따로 있던 '모든 캔버스' 줄은 없앴다(시안 모음)
+  // 머리 줄 = '⊞ All'(모든 캔버스 고르기, 고르면 라임 바탕) + 찾기·필터·＋(찾기·필터 자리 바꿈, Jay 12-03) — 따로 있던 '모든 캔버스' 줄은 없앴다(시안 모음)
   const allOn = !picked && !openFolder;
   return <nav ref={ref} className="canvas-tree" aria-label={t("캔버스 구조")}>
     <div className={`canvas-tree-title${allOn ? " on" : ""}`}>
       <button type="button" className="canvas-tree-all" aria-current={allOn ? "true" : undefined} onClick={() => onPick(null)}><FillIcon d={FILL.grid} /><span>All</span></button>
-      <button type="button" className={`canvas-tree-tool${toolKind === "treeFilter" ? " on" : ""}`} aria-label={pick("필터", "Filter")} title={pick("필터", "Filter")} {...menuButton("treeFilter")}>
-        <Icon d={ICON.sort} />{filtering && <span className="canvas-tree-dot" aria-hidden="true" />}</button>
       <button type="button" className={`canvas-tree-tool${find === null ? "" : " on"}`} aria-label={t("찾기")} title={t("찾기")} aria-pressed={find !== null}
         onClick={() => setFind(find === null ? "" : null)}><Icon d={ICON.search} /></button>
+      <button type="button" className={`canvas-tree-tool${toolKind === "treeFilter" ? " on" : ""}`} aria-label={pick("필터", "Filter")} title={pick("필터", "Filter")} {...menuButton("treeFilter")}>
+        <Icon d={ICON.sort} />{filtering && <span className="canvas-tree-dot" aria-hidden="true" />}</button>
       <button type="button" className={`canvas-tree-tool${toolKind === "add" ? " on" : ""}`} aria-label={t("추가하기")} title={t("추가하기")} disabled={!canAdd()}
         {...menuButton("add")}><Icon d={ICON.plus} /></button>
     </div>
@@ -335,14 +343,20 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
 }
 
 export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onOpen, onAdd, onRename, onDelete, onAssignWorkspace, onDetach, onAction, allowKeep, onTabFolder, treeSlot,
-  openFolder: openFolderProp, onOpenFolder, cardScale = 1 }: Props) {
+  openFolder: openFolderProp, onOpenFolder, cardScale = 1, view: viewProp, onViewChange }: Props) {
   const t = useT();
   const options = cachedWorkspaceOptions();
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("tabs");
-  const [view, setView] = useState<"grid" | "list">(() => {
+  const [localView, setLocalView] = useState<"grid" | "list">(() => {
     try { return localStorage.getItem(STORAGE_KEYS.canvasListView) === "list" ? "list" : "grid"; } catch { return "grid"; }
   });
+  const view = viewProp ?? localView;
+  const changeView = (mode: "grid" | "list") => {
+    if (onViewChange) onViewChange(mode); else setLocalView(mode);
+    try { localStorage.setItem(STORAGE_KEYS.canvasListView, mode); } catch { /* 보기만 기억한다. */ }
+  };
+  const [pageRenaming, setPageRenaming] = useState<string | null>(null); // 페이지 메뉴 안에서 이름을 바꾸는 페이지(Jay 12-03)
   const [editing, setEditing] = useState<{ id: string; created: boolean } | null>(null);
   // tree = 트리 줄의 ⋮·우클릭에서 연 메뉴(Rename 을 트리 줄 안 이름 칸으로)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number; tree?: boolean } | null>(null);
@@ -477,6 +491,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const placedPages = pages.filter(page => !loose.has(page.id));
     const folderName = normalizeTabFolder(scene.tabFolder)?.name;
     const fav = favorites.has(scene.id);
+    // 이름 연필·공간 바꾸기 = 메뉴 Rename·Assign workspace 와 같은 조건(Jay 12-03)
+    const canRename = !away && canEdit(scene.id), canAssign = canRename && !pageParentId(scene);
     const draggable = !editingHere && canFolder && !pageParentId(scene);
     // 카드 휠 클릭 = 그 캔버스를 별도 창으로(Jay 12-02 — 탭 휠 클릭·메뉴 'Open in new window' 와 같은 관문, 창 자리 = 카드 밑). 떠 있는 캔버스면 관문이
     //  그 창을 앞으로. 크롬은 휠 클릭 처리 안의 창 열기를 같은 창의 새 탭으로 열어 한 박자 미룬다. 페이지(부모 잃어 카드로 보이는 것)·이름 편집 중은 빼고,
@@ -494,16 +510,19 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     return <article key={scene.id} className={`canvas-list-card${current ? " canvas-list-current" : ""}${pages.length ? " has-pages" : ""}${workspace ? " has-ws" : ""}`}
       data-canvas-id={scene.id} style={workspace ? { "--ws-h": workspaceMarkHue(workspace.id) } as CSSProperties : undefined}
       onContextMenu={event => { event.preventDefault(); openMenu(scene, event.clientX, event.clientY); }}>
+      {/* 두 번 눌러 연다(Jay 12-03 — 한 번 누름 = 카드에 초점·테두리만) · 키보드 Enter = 열기 · F2 = 이름 바꾸기 */}
       <CardBody type={editingHere ? undefined : "button"} className="canvas-list-open" aria-label={scene.name} aria-current={current ? "page" : undefined}
-        title={away ? t("다른 창에 열려 있습니다 — 누르면 그 창으로") : scene.name}
+        title={away ? pick("다른 창에 열려 있습니다 — 두 번 누르면 그 창으로", "Open in another window — double-click to go there") : scene.name}
         draggable={draggable || undefined} onDragEnd={draggable ? () => setDropTarget(null) : undefined}
         onDragStart={draggable ? (event: React.DragEvent) => { event.dataTransfer.setData(CANVAS_DRAG, scene.id); event.dataTransfer.effectAllowed = "move"; } : undefined}
-        onClick={() => { if (!editing) onOpen(scene.id); }}
+        onDoubleClick={() => { if (!editing) onOpen(scene.id); }}
         onMouseDown={wheelOpens ? (event: React.MouseEvent) => { if (event.button === 1) event.preventDefault(); } : undefined} // 휠 누름의 자동 스크롤 막기
         onAuxClick={wheelOpens ? openByWheel : undefined} onKeyDown={event => {
           if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
             event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openMenu(scene, rect.left, rect.bottom);
-          }
+          } else if (editingHere || editing) return;
+          else if (event.key === "Enter") { event.preventDefault(); onOpen(scene.id); }
+          else if (event.key === "F2" && canRename) { event.preventDefault(); setEditing({ id: scene.id, created: false }); }
         }}>
         <span className="canvas-list-preview"><Preview scene={scene} />
           {!scene.cards.length && <span className="canvas-list-empty-preview">{t("빈 캔버스")}</span>}
@@ -517,13 +536,21 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
               {away && <CanvasFloatIcon />}
               {workspace && <WorkspaceMark id={workspace.id} label={label ?? workspace.id} className="sm" />}
               <span className="canvas-list-name-text">{scene.name}</span>
+              {canRename && <RenamePen onRename={() => setEditing({ id: scene.id, created: false })} />}
               {list && current && <span className="canvas-list-chip current">Current</span>}
               {list && away && <span className="canvas-list-chip away"><CanvasFloatIcon />{pick("다른 창에 열림", "Open in another window")}</span>}
             </>}
           </span>
           {list && <span className="canvas-list-meta">
-            {/* 공간 = 글자 표 + 이름(Jay 12-03 — 워크스페이스 고르기 목록과 같은 모양) */}
-            <span className="canvas-list-workspace">{workspace && <WorkspaceMark id={workspace.id} label={label ?? workspace.id} className="sm" />}{label || pick("워크스페이스 없음", "No workspace")}</span>
+            {/* 공간 = 글자 표 + 이름(Jay 12-03 — 워크스페이스 고르기 목록과 같은 모양). 마우스를 올리면 ▾, 누르면 Assign workspace 와 같은 창(Jay 12-03) */}
+            <span className={`canvas-list-workspace${canAssign ? " can-pick" : ""}`} title={canAssign ? pick("워크스페이스 바꾸기", "Change workspace") : undefined}
+              onDoubleClick={canAssign ? event => event.stopPropagation() : undefined}
+              onClick={canAssign ? event => {
+                event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect();
+                setWorkspaceMenu({ sceneId: scene.id, sceneName: scene.name, current: workspace, x: rect.left, y: rect.bottom + 4 });
+              } : undefined}>
+              {workspace && <WorkspaceMark id={workspace.id} label={label ?? workspace.id} className="sm" />}{label || pick("워크스페이스 없음", "No workspace")}
+              {canAssign && <Icon d={ICON.chev} />}</span>
             {folderName && <span className="canvas-list-folder"><FolderFill />{folderName}</span>}
           </span>}
         </span>
@@ -557,12 +584,19 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const { pages, loose } = pagesOf(scenes, scene.id);
     const placed = pages.filter(page => !loose.has(page.id)), detached = pages.filter(page => loose.has(page.id));
     // 기본 이름 그대로인 페이지('빈 페이지' — 영어 화면에서 만들었으면 'Empty page')는 흐린 'Empty'(Jay 12-02 시안 모음)
+    // 줄의 연필(마우스를 올리면)·F2 = 그 줄이 이름 칸으로(Jay 12-03 — 페이지 편집 가능 + 부모 캔버스가 다른 창에 없을 때)
     const item = (page: Scene) => { const blank = DEFAULT_PAGE_NAMES.has(page.name);
+      const indent = { paddingLeft: 10 + Math.max(0, ancestors(scenes, page.id).length - 1) * 14 };
+      if (pageRenaming === page.id) return <div key={page.id} className="canvas-list-page-rename" style={indent}><CanvasToolIcon kind="page" />
+        <NameInput scene={page} created={false} canEdit={canEdit} onSave={onRename} onOpen={onOpen} onDone={() => setPageRenaming(null)} /></div>;
+      const renamable = !detachedIds.has(scene.id) && !detachedIds.has(page.id) && canEdit(page.id);
       return <button key={page.id} role="menuitem" className={loose.has(page.id) ? "loose" : undefined}
-        style={{ paddingLeft: 10 + Math.max(0, ancestors(scenes, page.id).length - 1) * 14 }} onClick={() => { setPagesMenu(null); onOpen(page.id); }}>
-        <CanvasToolIcon kind="page" /><span className={blank ? "blank" : undefined}>{blank ? "Empty" : page.name}</span><kbd>{page.cards.length}</kbd></button>; };
+        style={indent} onClick={() => { setPagesMenu(null); onOpen(page.id); }}
+        onKeyDown={renamable ? event => { if (event.key === "F2") { event.preventDefault(); setPageRenaming(page.id); } } : undefined}>
+        <CanvasToolIcon kind="page" /><span className={blank ? "blank" : undefined}>{blank ? "Empty" : page.name}</span>
+        {renamable && <RenamePen onRename={() => setPageRenaming(page.id)} />}<kbd>{page.cards.length}</kbd></button>; };
     // 메뉴 글자는 한국어 화면에서도 영어(다른 메뉴와 같게) — 'Pages in {이름}' · 'Nodes' 는 늘(떨어진 페이지만 있어도, Codex 리뷰 중간 2) · 'Detached'
-    return <Menu x={x} y={y} label={t("페이지")} onClose={() => setPagesMenu(null)}>
+    return <Menu x={x} y={y} label={t("페이지")} hold={!!pageRenaming} onClose={() => { setPagesMenu(null); setPageRenaming(null); }}>
       <div className="canvas-list-menu-head"><span>Pages in <b>{scene.name}</b></span><span>Nodes</span></div>
       {placed.map(item)}
       {!!detached.length && <>{!!placed.length && <hr />}<div className="canvas-list-menu-head"><span>Detached</span></div>{detached.map(item)}</>}
@@ -592,11 +626,19 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
   const currentRoot = activeId ? rootOf(scenes, activeId)?.id : null;
   const folderCard = (folder: TabFolder, members: Scene[]) => {
     const empty = !members.length;
+    const enter = () => { setOpenFolder(folder.id); setPicked(null); };
+    // 폴더 이름 연필·F2 = 폴더 메뉴 Rename 과 같은 조건(안의 캔버스가 다른 창에 떠 있으면 막음)
+    const renamable = canFolder && !folderMembers(folder.id).some(scene => detachedIds.has(scene.id));
     return <article key={folder.id} className={`canvas-list-folder-card${empty ? " empty" : ""}${members.some(scene => scene.id === currentRoot) ? " current" : ""}${dropTarget === folder.id ? " drop" : ""}`}
       data-folder-id={folder.id} {...dropProps(folder)}>
+      {/* 두 번 눌러 들어간다(Jay 12-03) · Enter = 들어가기 · F2 = 이름 바꾸기 */}
       {folderEditing === folder.id ? <div className="canvas-list-folder-open editing"><FolderFill /><FolderNameInput name={folder.name} onDone={name => renameFolder(folder, name)} /></div>
-        : <button type="button" className="canvas-list-folder-open" disabled={empty} onClick={() => { setOpenFolder(folder.id); setPicked(null); }}>
-          <FolderFill /><span><b>{folder.name}</b><small>{empty ? t("비어 있음") : t("캔버스 {n}개").replace("{n}", String(members.length))}</small></span>
+        : <button type="button" className="canvas-list-folder-open" disabled={empty} onDoubleClick={enter} onKeyDown={event => {
+          if (event.key === "Enter") { event.preventDefault(); enter(); }
+          else if (event.key === "F2" && renamable) { event.preventDefault(); setFolderEditing(folder.id); }
+        }}>
+          <FolderFill /><span><b><span className="canvas-list-folder-name">{folder.name}</span>{renamable && <RenamePen onRename={() => setFolderEditing(folder.id)} />}</b>
+            <small>{empty ? t("비어 있음") : t("캔버스 {n}개").replace("{n}", String(members.length))}</small></span>
           {/* 리스트 보기(A4) — 끌어 놓는 중 안내 · 큰 수 + '캔버스' · › */}
           {list && <>
             {dropTarget === folder.id && <span className="canvas-list-chip drop">{pick("놓으면 이 폴더로 옮김", "Drop to move into this folder")}</span>}
@@ -668,9 +710,7 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
       {wsItem("", "Unassigned", "ws:none", true)}
     </Menu>;
     if (kind === "layout") return <Menu x={x} y={y} label={t("레이아웃")} onClose={() => setToolMenu(null)}>
-      {(["grid", "list"] as const).map(mode => radio(view === mode, mode === "grid" ? "Grid" : "List", () => {
-        setToolMenu(null); setView(mode); try { localStorage.setItem(STORAGE_KEYS.canvasListView, mode); } catch { /* 보기만 기억한다. */ }
-      }))}
+      {(["grid", "list"] as const).map(mode => radio(view === mode, mode === "grid" ? "Grid" : "List", () => { setToolMenu(null); changeView(mode); }))}
       <hr />
       {/* 정렬은 왼쪽 트리와 같은 상태 하나 */}
       {(["tabs", "name"] as const).map(key => radio(sort === key, key === "tabs" ? "Tab order" : "Name", () => { setToolMenu(null); setSort(key); }))}

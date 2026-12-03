@@ -306,6 +306,8 @@ export default function App() {
     return value >= 0.7 && value <= 1.7 ? value : 1;
   });
   useEffect(() => saveString(STORAGE_KEYS.canvasListScale, String(canvasListScale)), [canvasListScale]);
+  // 목록 격자/리스트 보기 — 리스트면 Card size 를 막는다(Jay 12-03). 저장은 CanvasList 가 한다
+  const [canvasListView, setCanvasListView] = useState<"grid" | "list">(() => loadString(STORAGE_KEYS.canvasListView) === "list" ? "list" : "grid");
   const [canvasTreeSlot, setCanvasTreeSlot] = useState<HTMLDivElement | null>(null); // 목록을 볼 때 왼쪽 사이드바 칸 — 목록이 트리를 여기에 그린다
   const canvasTitle = fixedCanvasScene && activeScene ? canvasSceneWindowTitle(activeScene.name) : null;
   useEffect(() => { if (canvasTitle) document.title = canvasTitle; }, [canvasTitle]);
@@ -3026,7 +3028,7 @@ export default function App() {
             {/* 구성탭에도 라이브러리 툴바 — 타입/컬러/태그/공유/코멘트 필터(노드 dim) +
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
             {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
-              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length, scale: canvasListScale, onScale: setCanvasListScale }}
+              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length, scale: canvasListScale, onScale: setCanvasListScale, sizeOff: canvasListView === "list" }}
               typeFilter={typeFilter}
               onTypeFilter={setTypeFilter}
               scale={scale}
@@ -3114,7 +3116,8 @@ export default function App() {
               onDelete={removeSceneById} onAssignWorkspace={setSceneWorkspace} onDetach={detachCanvasScene}
               onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
               onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null}
-              openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} cardScale={canvasListScale} /> : sceneCanvasAway ? (
+              openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} cardScale={canvasListScale}
+              view={canvasListView} onViewChange={setCanvasListView} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>

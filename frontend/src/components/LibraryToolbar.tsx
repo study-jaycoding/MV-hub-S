@@ -21,7 +21,8 @@ const LIB_LS = makeStore("ch.lib.");
 
 interface Props {
   // 목록 전환 단추는 탭 줄 맨 앞(SceneBar listView, Jay 12-02) · scale = 목록을 볼 때 보기 창 Card size 가 움직이는 목록 카드 크기(Jay 12-03)
-  canvasView?: { list: boolean; away: boolean; count: number; scale: number; onScale: (v: number) => void };
+  // sizeOff = 목록이 리스트 보기 — Card size 를 보이되 막는다(Jay 12-03)
+  canvasView?: { list: boolean; away: boolean; count: number; scale: number; onScale: (v: number) => void; sizeOff?: boolean };
   typeFilter: MediaFilter;
   onTypeFilter: (t: MediaFilter) => void;
   scale: number;
@@ -235,7 +236,8 @@ export function LibraryToolbar({
       onScale={(v) => (listSize ? listSize.onScale(v) : zoom ? zoom(v) : onScale(v))}
       scaleMin={zoom ? 0.3 : 0.7}
       scaleMax={zoom ? 2.5 : 1.7}
-      sizeTitle={zoom ? "화면 확대/축소" : "카드 크기"}
+      sizeTitle={zoom ? "화면 확대/축소" : listSize?.sizeOff ? "리스트 보기에서는 카드 크기를 바꿀 수 없습니다" : "카드 크기"}
+      sizeOff={!!listSize?.sizeOff}
       layout={layout}
       groupByDate={groupByDate}
       onSelectLayout={onLayout}

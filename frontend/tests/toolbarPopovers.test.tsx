@@ -257,6 +257,15 @@ describe("캔버스 툴바 단추 창 · 어셋 [보기][정렬] (Jay 2026-10-30
     expect(one(".vp-size")).toBeNull(); // 캔버스 판으로 돌아가면 다시 없음
   });
 
+  it("캔버스 목록이 리스트 보기면 Card size 는 보이되 흐리게 막힌다(리스트는 크기가 안 먹음, Jay 12-03)", () => {
+    const canvasView = { list: true, away: false, count: 3, scale: 1.2, onScale: vi.fn(), sizeOff: true };
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView });
+    click(one(".vp-btn"));
+    expect([one(".vp-head.off")!.textContent!.startsWith("Card size"), one(".vp-size")!.classList.contains("off")]).toEqual([true, true]);
+    expect(one<HTMLInputElement>('.vp-size input[type="range"]')!.disabled).toBe(true);
+    expect(one(".vp-size")!.getAttribute("title")).toBe("리스트 보기에서는 카드 크기를 바꿀 수 없습니다");
+  });
+
   it("히스토리 보기(씬 없음) 툴바는 그대로 — □ + 크기 · 빨간 단추", () => {
     draw({ boardMode: true, onToggleHideFailed: noop });
     expect([!!one(".lib-tools > .fit-toggle"), !!one(".size-slider"), !!one(".lib-clear-failed"), one(".vp-wrap")]).toEqual([true, true, true, null]);

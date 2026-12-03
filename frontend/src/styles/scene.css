@@ -1238,6 +1238,14 @@
 /* 씬 탭 설명 창(Jay 2026-11-02) — 탭 밑에 붙어 누를 수 있다. 이름 옆에 워크스페이스 표식·이름(길면 다음 줄로), 그 아래 씬 단추. 이름은 낱말 사이에서만 꺾는다 */
 .node-tip.tab { pointer-events: auto; }
 .node-tip.tab .node-tip-head { word-break: keep-all; cursor: text; }
+/* 이름 옆 연필(Jay 12-03) — 늘 옅게 보이고 마우스를 올리면 밝게. 전역 button 패딩·눌림 이동을 덮는다 */
+.node-tip-rename {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: 4px; vertical-align: -4px;
+  padding: 0; border: 0; border-radius: 5px; background: transparent; color: #8a909a; cursor: pointer;
+}
+.node-tip-rename:hover, .node-tip-rename:focus-visible { background: rgba(255, 255, 255, 0.1); color: #eef0f3; }
+.node-tip-rename:active { transform: none; }
+.node-tip-rename svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .node-tip-actions { margin-top: 8px; padding-top: 8px; border-top: 1px solid #23262e; }
 .node-tip-actions .scene-io-btn { white-space: nowrap; }
 /* 씬 이름 글칸(Jay 2026-11-02 A안) — 탭·설명 창의 이름을 더블클릭하면 그 자리에 뜬다. 어두운 칸 · 폭은 글에 맞고, 탭 높이가 들썩이지 않게 줄 높이 안에 든다 */
