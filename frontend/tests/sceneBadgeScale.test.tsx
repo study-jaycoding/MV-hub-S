@@ -89,6 +89,13 @@ it("페이지 이름표 — 같은 scale 변수·카드 왼쪽 끝 8px 위(View 
   expect(pages).toContain(".scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 8px); }");
   expect(pages).toContain(".scene-page-badge { position: absolute; bottom: calc(100% + 8px); left: 0; ");
   expect(pages).not.toMatch(/\.scene-page-badge[^}]*translateX/); // 가운데로 옮기는 규칙이 남으면 왼쪽 끝이 아니다
+  // 모양 = 노드 이름표(.scene-card-hd-float)와 같은 값(Jay 12-03 '똑같이 맞춰') — 노드 이름표를 바꾸면 이 시험이 알린다
+  const node = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").match(/\.scene-card-hd\.scene-card-hd-float \{[^}]*\}/)![0];
+  const badge = pages.match(/\.scene-page-badge \{ position: absolute;[^}]*\}/)![0];
+  for (const decl of ["border-radius: 8px", "padding: 5px 11px", "font-size: 13px", "letter-spacing: 0.02em", "text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9)"]) { expect(node).toContain(decl); expect(badge).toContain(decl); }
+  expect(node).toContain("12%, rgba(12, 14, 18, 0.94))"); expect(badge).toContain("background: color-mix(in srgb, var(--accent) 12%, rgba(12, 14, 18, 0.94))");
+  expect(badge).toContain("font-weight: 800"); expect(badge).toContain("display: inline-flex; align-items: center;");
+  expect(pages).not.toMatch(/\.scene-page-badge svg \{[^}]*vertical-align/); // 아이콘 처짐(1.6px) 되살아남 방지
   const scene = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   const lod = scene.match(/\.scene-board\[data-lod-low\][^{]*\{\s*display: none;/)![0];
   expect(lod).toContain(".scene-multi-badge"); expect(lod).not.toContain(".scene-page-badge");
