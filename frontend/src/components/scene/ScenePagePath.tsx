@@ -53,10 +53,18 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
   // 판에 있는 것과 떨어진 것을 나눠 센다 — 섞어 세면 카드를 지운 페이지가 그대로 있는 것처럼 보인다(Jay 12-02)
   //  이 단추·메뉴 글자는 한국어 화면에서도 영어(Jay 12-02 페이지 메뉴 시안 — 목록 카드 ⋮ 메뉴와 같은 방식)
   const placed = pages.filter(page => !loose.some(item => item.id === page.id));
-  //  숫자는 둥근 배지로(Jay 12-02 A안 — 'Pages 2' 가 '페이지2' 라는 이름처럼 읽혔다) · 떨어진 수는 주황 배지
-  const countLabel = (placedCount: number, looseCount: number) => <>Pages <span className="scene-page-count">{placedCount}</span>
-    {looseCount ? <> <span className="scene-page-path-detached">Detached</span> <span className="scene-page-count loose">{looseCount}</span></> : null}</>;
-  // 페이지 안의 페이지 — 있으면 경로 옆에 맨 위와 같은 'Pages [n]' 단추(Jay 12-02 N2)
+  // 숫자 배지 아이콘 단추(Jay 12-03 시안 ⑥-3) — 경로 판 밑 줄. 라임 = 놓인 페이지 수(위 모서리), 주황 = 떨어진 수(아래 모서리), 놓인 것이 0이면 아이콘 흐리게.
+  //  맨 위 캔버스에선 이 단추가 같은 층 메뉴("path"), 페이지 안에선 이 페이지 안 메뉴("inner") · 뜻은 마우스를 올리면(title)
+  const countButton = (kind: "path" | "inner", placedCount: number, looseCount: number) => {
+    const label = `Pages ${placedCount}${looseCount ? ` · Detached ${looseCount}` : ""}`;
+    return <button ref={kind === "path" ? trigger : innerTrigger} className="scene-page-pages-btn" aria-label={label} title={label}
+      aria-expanded={open === kind} aria-haspopup="menu" onClick={() => { setDetached(null); setOpen(open === kind ? false : kind); }}>
+      <span className={`scene-page-pages-ico${placedCount ? "" : " dim"}`}><CanvasToolIcon kind="page" />
+        {placedCount ? <span className="scene-page-num">{placedCount}</span> : null}
+        {looseCount ? <span className="scene-page-num loose">{looseCount}</span> : null}</span>
+      <span className="scene-page-path-chev">▾</span></button>;
+  };
+  // 페이지 안의 페이지 — 있으면 경로 판 밑에 배지 단추(Jay 12-02 N2 → 12-03 ⑥-3)
   const inner = parent ? childrenOf(scenes, scene.id) : [];
   const innerPlaced = inner.filter(page => !ownLoose.some(item => item.id === page.id));
   // 메뉴가 보이는 층 — 경로 ▾ 는 같은 층(menuParent), 'Pages' ▾ 는 이 페이지 안
@@ -73,28 +81,12 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
   }, [open]);
   // 넘치는 이름만 끝을 흐리게 한다(글자 끝 '…' 대신) — 짧은 이름 끝 글자까지 흐려지지 않게 그릴 때마다 잰다
   useLayoutEffect(() => {
-    for (const name of ref.current?.querySelectorAll<HTMLElement>(".scene-page-path-name, .scene-page-path > span > button") ?? [])
+    for (const name of ref.current?.querySelectorAll<HTMLElement>(".scene-page-path-name, .scene-page-path-bar > span > button") ?? [])
       name.dataset.overflow = String(name.scrollWidth > name.clientWidth);
   });
   if (!parent && !pages.length) return null;
-  return <div ref={ref} className="scene-page-path" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => {
-    event.stopPropagation();
-    if (event.key === "Escape") { event.preventDefault(); close(); }
-    if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-      event.preventDefault();
-      const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menu] button:not(:disabled)")];
-      const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
-    }
-  }}>
-    {/* 왼쪽 위 모서리 판의 맨 앞 라임 페이지 아이콘(Jay 12-02 시안) · 위 층은 이름을 눌러(또는 U) 간다 — ↑ 단추는 뺐다(경로 정돈 시안 v2) */}
-    <span className="scene-page-path-icon" aria-hidden="true"><CanvasToolIcon kind="page" /></span>
-    {parent && path.map(item => <span key={item.id}><button onClick={() => onOpen(item.id)}>{item.name}</button> / </span>)}
-    <button ref={trigger} aria-expanded={open === "path"} aria-haspopup="menu" onClick={() => { setDetached(null); setOpen(open === "path" ? false : "path"); }}>
-      <span className="scene-page-path-name">{parent ? scene.name : countLabel(placed.length, loose.length)}</span> <span className="scene-page-path-chev">▾</span></button>
-    {inner.length ? <button ref={innerTrigger} className="scene-page-inner" aria-expanded={open === "inner"} aria-haspopup="menu" onClick={() => { setDetached(null); setOpen(open === "inner" ? false : "inner"); }}>
-      <span className="scene-page-path-name">{countLabel(innerPlaced.length, ownLoose.length)}</span> <span className="scene-page-path-chev">▾</span></button> : null}
-    {open && <div className={`scene-page-menu${open === "inner" ? " scene-page-menu-inner" : ""}${detached ? " scene-page-menu-detached" : ""}`} role="menu" aria-label="Pages">
+  // 경로 ▾·배지 단추 ▾ 가 함께 쓰는 메뉴 — 연 단추가 든 줄 바로 밑에 붙는다
+  const menu = open && <div className={`scene-page-menu${detached ? " scene-page-menu-detached" : ""}`} role="menu" aria-label="Pages">
       <strong>{detached ? parent && detached === scene.id ? "Detached in this page" : "Detached pages" : <>Pages in <b>{open === "inner" ? scene.name : parent?.name ?? scene.name}</b></>}</strong>
       {detached ? <>
         <p>Removed from the board when its card was deleted. The content is kept.</p>
@@ -119,6 +111,28 @@ export function ScenePagePath({ scenes, scene, canEdit, onOpen, onPlace, onRenam
           <button role="menuitem" className="scene-page-delete" disabled={hasChildren(scenes, scene.id)} title={hasChildren(scenes, scene.id) ? "Delete the pages inside first" : undefined} onClick={() => setDeleting(scene)}>
             <TrashIcon /><span className="scene-page-menu-name">Delete this page{hasChildren(scenes, scene.id) && <small>Delete the pages inside first</small>}</span></button></>}
       </>}
+    </div>;
+  return <div ref={ref} className="scene-page-path" onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => {
+    event.stopPropagation();
+    if (event.key === "Escape") { event.preventDefault(); close(); }
+    if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menu] button:not(:disabled)")];
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    }
+  }}>
+    {/* 위 줄 = 경로 판(페이지 안일 때만). 경로 맨 앞 아이콘은 뺐다 — 밑 배지 단추와 같은 아이콘이 두 번이면 다시 경로처럼 읽힌다(⑥-2 공통) · 위 층은 이름을 눌러(또는 U) 간다 */}
+    {parent && <div className="scene-page-path-bar">
+      {path.map(item => <span key={item.id}><button onClick={() => onOpen(item.id)}>{item.name}</button> / </span>)}
+      <button ref={trigger} aria-expanded={open === "path"} aria-haspopup="menu" onClick={() => { setDetached(null); setOpen(open === "path" ? false : "path"); }}>
+        <span className="scene-page-path-name">{scene.name}</span> <span className="scene-page-path-chev">▾</span></button>
+      {open === "path" && menu}
+    </div>}
+    {/* 밑 줄 = 숫자 배지 단추 — 맨 위 캔버스는 이것만, 페이지 안은 안에 든 페이지가 있을 때만 */}
+    {(!parent || inner.length > 0) && <div className="scene-page-pages">
+      {parent ? countButton("inner", innerPlaced.length, ownLoose.length) : countButton("path", placed.length, loose.length)}
+      {open === (parent ? "inner" : "path") && menu}
     </div>}
     {deleting && <HostConfirm label="Delete page" title={deleting.name} confirmLabel="Delete" onCancel={() => setDeleting(null)} onConfirm={() => { onDelete?.(deleting.id); setDeleting(null); close(); }}>Delete this page and its content?</HostConfirm>}
   </div>;

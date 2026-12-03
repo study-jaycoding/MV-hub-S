@@ -271,6 +271,16 @@ it("페이지 칩(아이콘·수·떨어진 수 주황·▾)이 Pages 목록을 
   expect(document.querySelector('[role="menu"] .canvas-list-rename')).toBeNull();
 });
 
+it("레이아웃 메뉴 = View 그림 칸 두 개 + Sort 아이콘 줄, 고른 정렬 줄만 오른쪽 ✓(시안 ④ B, Jay 12-03)", () => {
+  draw(); tool("layout");
+  const menu = document.querySelector('[role="menu"]')!;
+  expect([...menu.querySelectorAll(".canvas-list-menu-head")].map(el => el.textContent)).toEqual(["View", "Sort"]);
+  expect([...menu.querySelectorAll(".canvas-list-view-tiles > button")].map(el => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["Grid", "true"], ["List", "false"]]);
+  const sorts = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button.sort')].map(el => [el.textContent, el.getAttribute("aria-checked"), el.querySelectorAll("svg").length]);
+  expect(sorts()).toEqual([["Tab order", "true", 2], ["Name", "false", 1]]); // 아이콘 + 고른 줄만 ✓
+  click(radio("Name")); tool("layout"); expect(sorts()).toEqual([["Tab order", "false", 1], ["Name", "true", 2]]);
+});
+
 it("격자/리스트 보기를 App 이 들면 그 값을 쓰고, 고르면 알린다(저장은 그대로 — 리스트면 App 이 Card size 를 막는다, Jay 12-03)", () => {
   props.view = "list"; props.onViewChange = vi.fn(); draw();
   expect(host.querySelector(".canvas-list-list")).not.toBeNull();
@@ -293,6 +303,20 @@ it("두 번 눌러 연다 — 한 번 누름은 열지 않고, Enter = 열기 ·
   input(renameInput(), "새 A"); key(renameInput(), "Enter"); expect(props.onRename).toHaveBeenCalledExactlyOnceWith("A", "새 A"); expect(props.onOpen).toHaveBeenCalledTimes(2);
   key(open("A"), "F2"); expect(renameInput()).not.toBeNull(); key(renameInput(), "Escape");
   vi.mocked(props.canEdit).mockReturnValue(false); draw(); expect(pen("A")).toBeNull();
+});
+
+it("라임 테두리는 누른(초점) 카드로 옮겨 간다 — 고른 게 없으면 지금 캔버스, 폴더를 드나들면 다시 지금 캔버스(Jay 12-03)", () => {
+  props.scenes = [scene("A"), scene("B"), scene("C", "folder"), scene("D", "folder")]; draw();
+  const lit = () => [...host.querySelectorAll<HTMLElement>(".canvas-list-sel")].map(el => el.dataset.canvasId ?? el.dataset.folderId);
+  const focus = (selector: string) => act(() => host.querySelector<HTMLElement>(selector)!.focus());
+  expect(lit()).toEqual(["B"]); // 지금 캔버스(B)
+  focus('[data-canvas-id="A"] .canvas-list-open'); expect(lit()).toEqual(["A"]);
+  expect(host.querySelector('[data-canvas-id="B"]')!.classList.contains("canvas-list-current")).toBe(true); // Current 표는 그대로
+  focus('[data-folder-id="folder"] .canvas-list-folder-open'); expect(lit()).toEqual([]);
+  expect(host.querySelector('[data-folder-id="folder"]')!.classList.contains("sel")).toBe(true);
+  openFolderCard("folder"); expect(cards()).toEqual(["C", "D"]); expect(lit()).toEqual([]); // B 는 이 폴더에 없다
+  focus('[data-canvas-id="D"] .canvas-list-open'); expect(lit()).toEqual(["D"]);
+  click(button("All")); expect(lit()).toEqual(["B"]); // 밖으로 나오면 다시 지금 캔버스
 });
 
 it("폴더 카드도 두 번 눌러(Enter) 들어가고, 폴더 이름 옆 연필 = 폴더 이름 칸 — 안의 캔버스가 다른 창에 떠 있으면 연필 없음(Jay 12-03)", () => {

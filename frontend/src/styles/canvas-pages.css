@@ -1,52 +1,70 @@
-.scene-card.scene-card-page { --bw: 2px; background: var(--panel); border-radius: 16px; }
-.scene-page-card { height: 100%; display: flex; flex-direction: column; padding: 10px; box-sizing: border-box; position: relative; }
+/* 목록 카드와 같은 모양(Jay 12-03 시안 ⑤ A) — 위 그림 칸은 꽉 차게, 아래 이름 + 아이콘 숫자. 위 Page 표가 카드 밖에 있어 카드는 넘침을 자르지 않는다 */
+.scene-card.scene-card-page { --bw: 2px; background: #202123; border-radius: 16px; }
+.scene-page-card { height: 100%; display: flex; flex-direction: column; box-sizing: border-box; position: relative; }
 .scene-page-badge { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 8px; color: var(--accent); background: rgba(var(--accent-rgb), .16); font-weight: 700; white-space: nowrap; }
 /* 결과 배지처럼 줌과 함께 0.75~1.5 배 화면 크기(useSceneBadgeScale) · 기준점 = 카드 윗변 가운데 · 멀어져도 숨기지 않음(LOD 숨김 목록에 없음, Jay 12-02) */
 .scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 4px); }
-.scene-page-preview { position: relative; flex: 1; margin: 2px 0 10px; background: var(--panel2); border-radius: 10px; overflow: hidden; }
-.scene-page-card footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px; }
-.scene-page-card footer span { color: var(--muted); font-size: 12px; }
-.scene-page-badge svg, .scene-page-card footer strong svg { width: 14px; height: 14px; vertical-align: -2px; }
-.scene-page-empty { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; color: var(--muted); }
+.scene-page-preview { position: relative; flex: 1; min-height: 0; background: #131416; border-radius: 14px 14px 0 0; border-bottom: 1px solid var(--border2); overflow: hidden; }
+.scene-page-preview.empty { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
+.scene-page-card footer { display: flex; flex-direction: column; gap: 5px; padding: 9px 12px 10px; min-width: 0; }
+/* 긴 이름은 끝을 흐리게(글자 끝 '…' 금지) */
+.scene-page-card footer strong { display: flex; align-items: center; gap: 4px; min-width: 0; height: 22px; font-size: 14px; font-weight: 700; color: var(--text); }
+/* 연필은 이름 바로 뒤(이름 길이 따라 자리, Jay 12-03) — 이름은 넘칠 때만 줄고 끝을 흐린다(data-overflow = PageCard 가 잼) */
+.scene-page-card footer strong > span { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; }
+.scene-page-card footer strong > span[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+/* 이름 연필 — 이름 줄에 올리면 보임(목록 카드의 연필과 같은 그림) */
+.scene-page-rename { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: 0; }
+.scene-page-rename svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.scene-page-card footer strong:hover .scene-page-rename, .scene-page-rename:focus-visible { opacity: 1; }
+.scene-page-rename:hover { color: var(--text); background: rgba(255, 255, 255, .08); }
+.scene-page-rename:active { transform: none; }
+.scene-page-card-rename { display: flex; height: 22px; }
+.scene-page-card-rename .scene-name-input { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; }
+.scene-page-card-stats { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+.scene-page-card-stats > span { display: inline-flex; align-items: center; gap: 4px; }
+.scene-page-card-stats svg { width: 13px; height: 13px; }
+.scene-page-card-stats b { color: var(--text); font-weight: 600; }
+.scene-page-badge svg { width: 14px; height: 14px; vertical-align: -2px; }
+.scene-page-empty { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; padding: 10px; color: var(--muted); }
 .scene-page-empty span { font-size: 12px; color: var(--muted); }
 .scene-page-missing { outline: var(--bw) dashed var(--muted); border-radius: inherit; background: var(--panel); }
 .scene-page-missing strong { color: var(--text); }
 .scene-page-placement { position: absolute; z-index: 8; top: 0; left: 0; width: 260px; height: 180px; border: 1px dashed var(--border2); border-radius: 16px; pointer-events: none; transform-origin: 0 0; color: var(--muted); background: rgba(var(--accent-rgb), .08); text-align: center; padding-top: 75px; box-sizing: border-box; }
-/* 경로 = 둥근 판 하나(Jay 12-02 정돈 시안 v2) — 위 층은 흐린 글자, 지금 페이지만 밝게 + 흐린 ▾, 사이는 흐린 '/'. 메뉴 안 단추는 아래 기본 규칙 그대로.
-   자리 = 왼쪽 위 모서리 10·10px, 높이 36·모서리 11·바탕은 오른쪽 위 줌 막대와 같다(Jay 12-02 페이지 메뉴 시안) · 맨 앞 라임 페이지 아이콘 */
-.scene-page-path { position: absolute; top: 10px; left: 10px; z-index: 20; display: flex; align-items: center; gap: 2px; height: 36px; padding: 3px; box-sizing: border-box; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 11px; box-shadow: 0 4px 8px rgba(0, 0, 0, .2); }
-.scene-page-path > .scene-page-path-icon { flex: none; display: inline-flex; padding: 0 2px 0 5px; color: var(--accent); }
-.scene-page-path-icon svg { width: 16px; height: 16px; }
+/* 왼쪽 위 모서리 10·10px 에 두 줄(Jay 12-03 시안 ⑥-3) — 위 = 경로 판(페이지 안일 때만), 밑 = 숫자 배지 페이지 아이콘 단추. 옆에 붙이면 경로의 다음 칸처럼 읽혔다.
+   경로 판 = 둥근 판 하나(Jay 12-02 정돈 시안 v2) — 위 층은 흐린 글자, 지금 페이지만 밝게 + 흐린 ▾, 사이는 흐린 '/'. 메뉴 안 단추는 아래 기본 규칙 그대로.
+   높이 36·모서리 11·바탕은 오른쪽 위 줌 막대와 같다(Jay 12-02 페이지 메뉴 시안). 두 줄 사이 빈 곳은 캔버스 누름을 막지 않는다(pointer-events) */
+.scene-page-path { position: absolute; top: 10px; left: 10px; z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+.scene-page-path-bar, .scene-page-pages { position: relative; pointer-events: auto; }
+.scene-page-path-bar, .scene-page-path .scene-page-pages-btn { box-sizing: border-box; height: 36px; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 11px; box-shadow: 0 4px 8px rgba(0, 0, 0, .2); }
+.scene-page-path-bar { display: flex; align-items: center; gap: 2px; max-width: 100%; padding: 3px; }
+/* 숫자 배지 단추 — 라임 = 판에 놓인 페이지 수(위 모서리), 주황 = 떨어진 수(아래 모서리, 백업 안 됨 표식과 같은 색) · 놓인 것이 0이면 아이콘을 흐리게 */
+.scene-page-path .scene-page-pages-btn { display: inline-flex; align-items: center; gap: 10px; padding: 0 10px 0 9px; color: var(--text); }
+.scene-page-path .scene-page-pages-btn:hover, .scene-page-path .scene-page-pages-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--text) 25%, transparent); }
+.scene-page-pages-ico { position: relative; display: inline-grid; place-items: center; width: 24px; height: 24px; color: var(--accent); }
+.scene-page-pages-ico.dim { color: var(--muted); }
+.scene-page-pages-ico svg { width: 18px; height: 18px; }
+.scene-page-num { position: absolute; top: -4px; right: -6px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px #1c1e21; }
+.scene-page-num.loose { top: auto; bottom: -5px; background: #f3a93c; color: #0b0c10; }
 /* 경로 판은 보드 안에서만 — 깊은 층·긴 이름이면 지금 페이지·▾ 가 보드 밖으로 밀려 잘렸다(12-02 묶음 리뷰 지적 2). 오른쪽 위 줌 막대(최대 약 185px)와도 안 겹치게
    왼쪽 10 + 줌 막대 + 여백 = 215px 를 뺀다. 위 층 이름이 먼저(20배 빨리) 줄고, 지금 페이지 이름도 마지막엔 준다(끝 흐림 = data-overflow) —
    줄지 않으면 좁은 보드·긴 이름에서 판을 넘어 줌 막대를 덮었다(페이지 메뉴 시안 Codex 리뷰 중간). 아래로 뜨는 메뉴가 잘리지 않게 overflow 는 걸지 않는다 */
 .scene-page-path { max-width: calc(100% - 215px); }
-.scene-page-path > span { min-width: 0; flex-shrink: 20; overflow: hidden; } /* 다 줄면 위 층 글자가 칸 밖으로 비쳐 지금 이름과 겹쳤다 */
-.scene-page-path > span > button { min-width: 0; }
-.scene-page-path > button[aria-haspopup] { flex-shrink: 1; min-width: 0; }
+.scene-page-path-bar > span { min-width: 0; flex-shrink: 20; overflow: hidden; } /* 다 줄면 위 층 글자가 칸 밖으로 비쳐 지금 이름과 겹쳤다 */
+.scene-page-path-bar > span > button { min-width: 0; }
+.scene-page-path-bar > button[aria-haspopup] { flex-shrink: 1; min-width: 0; }
 .scene-page-path button { color: var(--text); background: var(--panel2); border: 1px solid var(--border2); border-radius: 9px; padding: 8px 12px; cursor: pointer; }
 .scene-page-path button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .scene-page-path button:disabled { opacity: .4; cursor: default; }
-.scene-page-path > button, .scene-page-path > span > button { max-width: 220px; overflow: hidden; white-space: nowrap; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; }
-.scene-page-path > button:hover, .scene-page-path > span > button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
-.scene-page-path > button[aria-haspopup] { display: inline-flex; align-items: center; gap: 8px; max-width: 320px; color: var(--text); }
-.scene-page-path > span { display: inline-flex; align-items: center; gap: 2px; color: var(--muted2); font-weight: 700; }
-.scene-page-path > span > button { padding: 4px 8px; }
+.scene-page-path-bar > button, .scene-page-path-bar > span > button { max-width: 220px; overflow: hidden; white-space: nowrap; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; }
+.scene-page-path-bar > button:hover, .scene-page-path-bar > span > button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+.scene-page-path-bar > button[aria-haspopup] { display: inline-flex; align-items: center; gap: 8px; max-width: 320px; color: var(--text); }
+.scene-page-path-bar > span { display: inline-flex; align-items: center; gap: 2px; color: var(--muted2); font-weight: 700; }
+.scene-page-path-bar > span > button { padding: 4px 8px; }
 .scene-page-path-name { min-width: 0; overflow: hidden; white-space: nowrap; }
 /* 넘치는 이름만(ScenePagePath 가 그릴 때 잼) 끝을 흐리게 — 글자 끝 '…' 금지 */
-.scene-page-path-name[data-overflow="true"], .scene-page-path > span > button[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.scene-page-path-name[data-overflow="true"], .scene-page-path-bar > span > button[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
 .scene-page-path-chev { flex: none; color: var(--muted2); font-size: 10px; }
-/* 페이지 수 = 숫자 배지(Jay 12-02 A안 — 'Pages 2' 가 이름처럼 읽혔다) · 떨어진 수는 주황(백업 안 됨 표식과 같은 색) */
-.scene-page-count {
-  display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12); color: var(--text); font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; vertical-align: 1px;
-}
-.scene-page-count.loose { background: rgba(243, 169, 60, 0.18); color: #f3a93c; }
-.scene-page-path-detached { color: var(--muted); }
-/* 페이지 안의 페이지 — 경로 옆 'Pages [n]' 칸(Jay 12-02 N2). 짧은 세로선으로 경로와 나누고, 메뉴는 이 칸 쪽(오른쪽)에 붙는다 */
-.scene-page-path > .scene-page-inner { position: relative; margin-left: 4px; padding-left: 13px; }
-.scene-page-path > .scene-page-inner::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--border2); pointer-events: none; } /* 단추가 overflow:hidden 이라 선은 칸 안쪽 왼쪽 끝에 */
-.scene-page-menu.scene-page-menu-inner { left: auto; right: 0; }
+/* 메뉴는 연 단추가 든 줄(경로 판 또는 배지 단추) 바로 밑에 */
 .scene-page-menu { position: absolute; top: calc(100% + 6px); left: 0; min-width: min(280px, calc(100vw - 96px)); max-width: min(520px, calc(100vw - 96px)); max-height: min(520px, 70vh); overflow: auto; background: #1d1f23; border: 1px solid var(--border2); border-radius: 12px; box-shadow: 0 12px 30px color-mix(in srgb, var(--panel) 80%, transparent); padding: 6px; }
 .scene-page-menu-detached { min-width: min(400px, calc(100vw - 96px)); }
 /* 메뉴(Jay 12-02 페이지 메뉴 시안) — 영어 · 페이지 줄 = 아이콘 + 이름 + 노드·생성 수 · 지금 페이지 = 라임 막대 · 할 일은 아이콘 + 글 */

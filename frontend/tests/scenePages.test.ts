@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ancestors, childrenOf, descendantsOf, depthOf, detachedPages, effectiveParent, entryOf, hasChildren, isOrphan, normalizePageCard, pageRelations, relationProblem, rootOf, topLevelScenes } from "../src/lib/scenePages";
+import { ancestors, childrenOf, descendantsOf, depthOf, detachedPages, effectiveParent, entryOf, hasChildren, isOrphan, nextPageName, normalizePageCard, pageRelations, relationProblem, rootOf, topLevelScenes } from "../src/lib/scenePages";
 import { exportSceneText, readStoredScene, sceneExportVersion, type Scene } from "../src/lib/scenes";
 import { sameSceneContent, sceneBodySum } from "../src/lib/sceneAbsorb";
 import { mergeArchiveBucket } from "../src/lib/sceneArchive";
@@ -11,6 +11,13 @@ describe("page relations I1-I7", () => {
     expect(ancestors(list, "leaf").map(s => s.id)).toEqual(["root", "child"]); expect(depthOf(list, "leaf")).toBe(2);
     expect(childrenOf(list, "child").map(s => s.id)).toEqual(["leaf"]); expect(hasChildren(list, "child")).toBe(true);
     expect(topLevelScenes(list).map(s => s.id)).toEqual(["root"]); expect(pageRelations(list)).toBe(pageRelations(list));
+  });
+  it("names a new page 'Page N' after the largest sibling number (Jay 12-03)", () => {
+    const named = (id: string, name: string, parentId?: string): Scene => ({ ...scene(id, parentId), name });
+    expect(nextPageName([scene("root")], "root")).toBe("Page 1");
+    // 옛 '빈 페이지'·다른 부모의 'Page 9'·부모 캔버스 이름은 세지 않는다 · 지운 번호(Page 1)는 다시 쓰지 않는다
+    const list = [named("root", "Page 7"), named("a", "빈 페이지", "root"), named("b", "Page 2", "root"), named("c", "Page 9", "other"), named("d", "Page 2 copy", "root")];
+    expect(nextPageName(list, "root")).toBe("Page 3");
   });
   it.each(["missing", "cycle"])("shows %s ancestry at the top without changing stored parents", problem => {
     const list = [scene("a", "b"), ...(problem === "cycle" ? [scene("b", "a")] : [])];

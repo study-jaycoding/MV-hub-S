@@ -22,12 +22,29 @@ afterEach(async () => { failSceneStoreWritesForTest(false); delaySceneStoreWrite
 const page: Scene = { id: "page", name: "Scene 1", created_at: 1, pageOf: { parentId: "root" }, cards: [], edges: [] };
 const parent: Scene = { id: "root", name: "base01", created_at: 1, cards: [{ id: "entry", kind: "page", pageId: "page", x: 0, y: 0 }], edges: [] };
 it("renders empty, populated, missing pages without making content", async () => {
-  await act(async () => root.render(<PageCard page={page} />)); expect(host.textContent).toContain("더블클릭해 들어가기");
-  await act(async () => root.render(<PageCard page={{ ...page, cards: [{ id: "t", kind: "text", x: 0, y: 0 }] }} count={1} />));
-  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(1); expect(host.textContent).toContain("카드 1 · 페이지 1");
-  // 이름표·이름 줄 앞은 막대의 '페이지 놓기' 아이콘(겹친 장) — 글자 네모 ▢ 가 아니다(Jay 12-02 시안 A)
-  expect(host.querySelectorAll(".scene-page-badge svg, .scene-page-card footer strong svg")).toHaveLength(2); expect(host.textContent).not.toContain("▢");
+  // 빈 페이지 = 그림 칸 안 안내 + 아래 이름 + 노드 0·생성 0, 하위 페이지 숫자는 없을 때 숨김(Jay 12-03 시안 ⑤ A)
+  await act(async () => root.render(<PageCard page={page} />));
+  expect(host.querySelector(".scene-page-preview.empty")?.textContent).toBe("더블클릭해 들어가기");
+  const stats = () => [...host.querySelectorAll(".scene-page-card-stats > span")].map(s => [s.getAttribute("title"), s.textContent]);
+  expect(host.querySelector(".scene-page-card footer strong")?.textContent).toBe("Scene 1"); expect(stats()).toEqual([["노드", "0"], ["Generations", "0"]]);
+  await act(async () => root.render(<PageCard page={{ ...page, cards: [{ id: "t", kind: "text", x: 0, y: 0 }, { id: "g", kind: "generation", x: 0, y: 0 }] }} count={1} />));
+  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(2); expect(stats()).toEqual([["노드", "2"], ["Generations", "1"], ["Pages", "1"]]);
+  // 위 이름표는 막대의 '페이지 놓기' 아이콘(겹친 장) · 이름 줄 앞엔 아이콘 없음(Jay 12-03 — 이름만)
+  expect(host.querySelectorAll(".scene-page-badge svg")).toHaveLength(1); expect(host.querySelector(".scene-page-card footer strong svg")).toBeNull(); expect(host.textContent).not.toContain("▢");
   await act(async () => root.render(<PageCard />)); expect(host.textContent).toContain("페이지를 찾을 수 없습니다");
+});
+it("페이지 카드 이름 옆 연필 → 그 자리 이름 칸 · Enter 로 저장 · 못 고치는 창엔 연필 없음(Jay 12-03)", async () => {
+  const rename = vi.fn();
+  await act(async () => root.render(<PageCard page={page} />)); expect(host.querySelector(".scene-page-rename")).toBeNull();
+  await act(async () => root.render(<PageCard page={page} onRename={rename} />));
+  const pen = host.querySelector<HTMLButtonElement>(".scene-page-card footer strong > .scene-page-rename")!;
+  expect(pen.previousElementSibling?.textContent).toBe("Scene 1"); // 연필은 이름 바로 뒤
+  await act(async () => pen.click());
+  const input = host.querySelector<HTMLInputElement>(".scene-page-card-rename input")!;
+  expect(input.value).toBe("Scene 1");
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Shot A"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(rename).toHaveBeenCalledExactlyOnceWith("page", "Shot A"); expect(host.querySelector(".scene-page-card-rename")).toBeNull();
 });
 it("page commands reject duplicate entrances and page connections and keep GPU disabled", () => {
   const empty = { cards: [], edges: [], groups: [] };
@@ -85,35 +102,40 @@ it.each([false, true])("현재 판의 떨어진 하위를 다시 놓고 말단�
   await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] .host-exit-actions button')!.click());
   expect(remove).toHaveBeenCalledWith("leaf");
 });
-it("경로 ▾ 는 판에 있는 페이지와 떨어진 페이지를 나눠 세고, 떨어진 것만 있어도 보인다", async () => {
+it("맨 위 캔버스 = 숫자 배지 아이콘 단추 하나 — 놓인 수(라임)와 떨어진 수(주황)를 나눠 세고, 떨어진 것만 있어도 보인다(Jay 12-03 시안 ⑥-3)", async () => {
   const loose = { ...page, id: "loose", name: "Loose" }, bare = { ...parent, cards: [] };
   const label = async (scenes: Scene[], scene: Scene) => {
     await act(async () => root.render(<ScenePagePath scenes={scenes} scene={scene} canEdit onOpen={() => {}} onPlace={() => {}} />));
-    return host.querySelector("[aria-haspopup]")?.textContent;
+    return host.querySelector("[aria-haspopup]")?.getAttribute("aria-label");
   };
-  expect(await label([parent, page, loose], parent)).toBe("Pages 1 Detached 1 ▾");
-  expect([...host.querySelectorAll(".scene-page-count")].map(badge => `${badge.className}:${badge.textContent}`)).toEqual(["scene-page-count:1", "scene-page-count loose:1"]);
-  expect(await label([bare, page], bare)).toBe("Pages 0 Detached 1 ▾");
-  expect(await label([parent, page], parent)).toBe("Pages 1 ▾");
-  // 숫자는 둥근 배지로 — 글자에 붙어 '페이지2' 라는 이름처럼 읽히지 않게(Jay 12-02 A안), 떨어진 것이 없으면 주황 배지도 없다
-  expect([...host.querySelectorAll(".scene-page-count")].map(badge => badge.className)).toEqual(["scene-page-count"]);
+  const nums = () => [...host.querySelectorAll(".scene-page-num")].map(badge => `${badge.className}:${badge.textContent}`);
+  const dim = () => host.querySelector(".scene-page-pages-ico")!.classList.contains("dim");
+  expect(await label([parent, page, loose], parent)).toBe("Pages 1 · Detached 1");
+  expect(nums()).toEqual(["scene-page-num:1", "scene-page-num loose:1"]); expect(dim()).toBe(false);
+  expect(host.querySelector(".scene-page-path-bar")).toBeNull(); // 경로가 없으니 경로 판도 없다
+  // 놓인 것이 0이면 아이콘을 흐리게 + 주황 배지만
+  expect(await label([bare, page], bare)).toBe("Pages 0 · Detached 1"); expect(nums()).toEqual(["scene-page-num loose:1"]); expect(dim()).toBe(true);
+  expect(await label([parent, page], parent)).toBe("Pages 1"); expect(nums()).toEqual(["scene-page-num:1"]);
+  expect(host.querySelector(".scene-page-pages-btn")?.getAttribute("title")).toBe("Pages 1");
 });
-it("페이지 안에 페이지가 있으면 경로 옆에 같은 'Pages [n]' 단추 — 그 ▾ 는 이 페이지 안 목록·새 페이지, 경로 ▾ 는 그대로 같은 층(Jay 12-02 N2)", async () => {
+it("페이지 안에 페이지가 있으면 경로 판 밑 줄에 배지 단추 — 그 ▾ 는 이 페이지 안 목록·새 페이지, 경로 ▾ 는 그대로 같은 층(Jay 12-02 N2 → 12-03 ⑥-3)", async () => {
   const inside = { ...page, cards: [{ id: "e-sub", kind: "page" as const, pageId: "sub", x: 0, y: 0 }] };
   const sub: Scene = { id: "sub", name: "표정 모음", created_at: 1, pageOf: { parentId: "page" }, cards: [], edges: [] };
   const create = vi.fn();
   await act(async () => root.render(<ScenePagePath scenes={[parent, inside, sub]} scene={inside} canEdit onOpen={() => {}} onPlace={() => {}} onCreate={create} />));
   const triggers = () => [...host.querySelectorAll<HTMLButtonElement>("[aria-haspopup]")];
-  expect(triggers().map(button => button.textContent)).toEqual(["Scene 1 ▾", "Pages 1 ▾"]);
+  expect(triggers().map(button => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["Scene 1 ▾", "Pages 1"]);
+  // 경로 판(위)과 배지 단추(밑)는 다른 줄 — 배지 단추는 경로 판 안에 없다
+  expect(triggers()[0].closest(".scene-page-path-bar")).not.toBeNull(); expect(triggers()[1].closest(".scene-page-path-bar")).toBeNull();
   await act(async () => triggers()[1].click());
   const menu = () => host.querySelector(".scene-page-menu")!;
-  expect(menu().classList.contains("scene-page-menu-inner")).toBe(true);
+  expect(menu().closest(".scene-page-pages")).not.toBeNull(); // 메뉴는 연 단추가 든 줄 밑
   expect(menu().querySelector("strong")?.textContent).toBe("Pages in Scene 1");
   expect([...menu().querySelectorAll(".scene-page-menu-name")].map(name => name.textContent)).toEqual(["표정 모음", "New page", "Detached pages"]);
   await act(async () => [...menu().querySelectorAll("button")].find(button => button.textContent?.includes("New page"))!.click());
   expect(create).toHaveBeenCalledExactlyOnceWith("page");
   await act(async () => triggers()[0].click()); // 경로 ▾ = 같은 층(base01 의 페이지)과 이 페이지 고치기
-  expect(menu().querySelector("strong")?.textContent).toBe("Pages in base01");
+  expect(menu().querySelector("strong")?.textContent).toBe("Pages in base01"); expect(menu().closest(".scene-page-path-bar")).not.toBeNull();
   expect([...menu().querySelectorAll(".scene-page-menu-name")].map(name => name.textContent)).toContain("Rename this page");
   // 안에 페이지가 없으면 그 칸은 없다
   await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={() => {}} onPlace={() => {}} />));
@@ -123,10 +145,10 @@ it("경로는 ↑ 단추 없이 위 층 이름을 눌러 간다 — 이름과 �
   const open = vi.fn();
   await act(async () => root.render(<ScenePagePath scenes={[parent, page]} scene={page} canEdit onOpen={open} onPlace={() => {}} />));
   expect(host.querySelector('[aria-label="한 층 위로"]')).toBeNull();
-  expect([...host.querySelectorAll(".scene-page-path > button, .scene-page-path > span > button")].map(button => button.textContent)).toEqual(["base01", "Scene 1 ▾"]);
+  expect([...host.querySelectorAll(".scene-page-path-bar > button, .scene-page-path-bar > span > button")].map(button => button.textContent)).toEqual(["base01", "Scene 1 ▾"]);
   expect(host.querySelector(".scene-page-path-chev")?.textContent).toBe("▾");
   expect(host.querySelector(".scene-page-path-name")?.getAttribute("data-overflow")).toBe("false");
-  await act(async () => host.querySelector<HTMLButtonElement>(".scene-page-path > span > button")!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>(".scene-page-path-bar > span > button")!.click());
   expect(open).toHaveBeenCalledExactlyOnceWith("root");
 });
 it("placement does not subscribe to camera while inactive", async () => {
@@ -159,7 +181,8 @@ it("메뉴는 영어 · 페이지 줄은 이름 + 노드·생성 수(아이콘) 
   const shot = { ...page, id: "shot", name: "Shot 1", cards: [{ id: "g", kind: "generation" as const, x: 0, y: 0 }, { id: "c", kind: "comfy" as const, x: 0, y: 0 }, { id: "x", kind: "text" as const, x: 0, y: 0 }] };
   const withShot = { ...parent, cards: [...parent.cards, { id: "e2", kind: "page" as const, pageId: "shot", x: 0, y: 0, w: 260, h: 180 }] };
   await act(async () => root.render(<ScenePagePath scenes={[withShot, page, shot]} scene={shot} canEdit onOpen={() => {}} onPlace={() => {}} onCreate={() => {}} />));
-  expect(host.querySelector(".scene-page-path > .scene-page-path-icon svg")).not.toBeNull();
+  // 경로 판 맨 앞 아이콘은 뺐다 — 밑 배지 단추와 같은 아이콘이 두 번이면 경로처럼 읽힌다(Jay 12-03 ⑥-2 공통·⑥-3)
+  expect(host.querySelector(".scene-page-path-bar > svg, .scene-page-path-icon")).toBeNull();
   await act(async () => host.querySelector<HTMLButtonElement>("[aria-haspopup]")!.click());
   expect(host.querySelector("[role=menu]")!.getAttribute("aria-label")).toBe("Pages");
   expect(host.querySelector(".scene-page-menu > strong")!.textContent).toBe("Pages in base01");

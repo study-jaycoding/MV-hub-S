@@ -1,7 +1,7 @@
 import { TableCard } from "./cards/TableCard";
 import { PageCard, PagePlacementPreview } from "./cards/PageCard";
 import { ScenePagePath } from "./ScenePagePath";
-import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem, rootOf } from "../../lib/scenePages";
+import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, nextPageName, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem, rootOf } from "../../lib/scenePages";
 import { confirmSceneWrite, createScene, listScenes, listPersistedScenes } from "../../lib/scenes";
 import { ownsTabList, ownsScene, canvasSceneTarget, currentSceneWindow, requestPageOpen } from "../../lib/popupWindows";
 import { StrokeCard } from "./cards/StrokeCard";
@@ -2679,8 +2679,8 @@ export function SceneBoard({
         || relationProblem(pages, retry.pageId) || effectiveParent(pages, retry.pageId)?.id !== retry.parentId)) pageRetry.current = null;
       let pageId = existingId ?? (pageRetry.current?.account === account && pageRetry.current.parentId === parentId ? pageRetry.current.pageId : undefined);
       if (!pageId) {
-        const parent = listScenes(null).find(item => item.id === parentId)!;
-        const write = confirmSceneWrite(() => createScene(null, t("빈 페이지"), { pageOf: { parentId }, workspace: parent.workspace }));
+        const all = listScenes(null), parent = all.find(item => item.id === parentId)!;
+        const write = confirmSceneWrite(() => createScene(null, nextPageName(all, parentId), { pageOf: { parentId }, workspace: parent.workspace }));
         if (!write.value) return;
         pageId = write.value.id;
         pageRetry.current = { account, parentId, pageId };
@@ -4716,7 +4716,8 @@ export function SceneBoard({
               ) : card.kind === "stroke" ? (
                 <StrokeCard card={inner} />
               ) : card.kind === "page" ? (
-                <PageCard page={card.pageId && entryOf(pageList, scene.id, card.pageId)?.id === card.id ? pageList.find(item => item.id === card.pageId) : undefined} count={card.pageId ? childrenOf(pageList, card.pageId).length : 0} />
+                <PageCard page={card.pageId && entryOf(pageList, scene.id, card.pageId)?.id === card.id ? pageList.find(item => item.id === card.pageId) : undefined} count={card.pageId ? childrenOf(pageList, card.pageId).length : 0}
+                  onRename={showObjectToolbar && ownsTabList() && !currentSceneWindow() ? onRenamePage : undefined} />
               ) : card.kind === "table" ? (
                 <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
                   onSelection={selectTablePart} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}

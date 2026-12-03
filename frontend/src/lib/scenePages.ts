@@ -58,6 +58,15 @@ export const isOrphan = (scenes: readonly Scene[], id: string) => pageRelations(
 export const depthOf = (scenes: readonly Scene[], id: string) => ancestors(scenes, id).length;
 export const childrenOf = (scenes: readonly Scene[], id: string): readonly Scene[] => pageRelations(scenes).children.get(id) ?? [];
 export const hasChildren = (scenes: readonly Scene[], id: string) => childrenOf(scenes, id).length > 0;
+// 새 페이지 기본 이름(Jay 12-03) — 같은 부모 안 'Page 숫자' 의 가장 큰 수 + 1. 지운 번호는 다시 쓰지 않는다 · 화면 언어와 상관없이 영어
+export function nextPageName(scenes: readonly Scene[], parentId: string): string {
+  let max = 0;
+  for (const scene of scenes) {
+    const n = pageParentId(scene) === parentId ? /^Page (\d+)$/.exec(scene.name.trim())?.[1] : undefined;
+    if (n) max = Math.max(max, Number(n));
+  }
+  return `Page ${max + 1}`;
+}
 export function descendantsOf(scenes: readonly Scene[], id: string): Scene[] {
   const pending = [...childrenOf(scenes, id)], ids = new Set<string>();
   for (const page of pending) {
