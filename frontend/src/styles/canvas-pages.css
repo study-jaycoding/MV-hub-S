@@ -37,14 +37,17 @@
 .scene-page-path-bar, .scene-page-pages { position: relative; pointer-events: auto; }
 .scene-page-path-bar, .scene-page-path .scene-page-pages-btn { box-sizing: border-box; height: 36px; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 11px; box-shadow: 0 4px 8px rgba(0, 0, 0, .2); }
 .scene-page-path-bar { display: flex; align-items: center; gap: 2px; max-width: 100%; padding: 3px; }
-/* 숫자 배지 단추 — 라임 = 판에 놓인 페이지 수(위 모서리), 주황 = 떨어진 수(아래 모서리, 백업 안 됨 표식과 같은 색) · 놓인 것이 0이면 아이콘을 흐리게 */
-.scene-page-path .scene-page-pages-btn { display: inline-flex; align-items: center; gap: 10px; padding: 0 10px 0 9px; color: var(--text); }
-.scene-page-path .scene-page-pages-btn:hover, .scene-page-path .scene-page-pages-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--text) 25%, transparent); }
-.scene-page-pages-ico { position: relative; display: inline-grid; place-items: center; width: 24px; height: 24px; color: var(--accent); }
+/* 숫자 배지 단추(Jay 12-03 시안 ⑥-5 ①) — 네모 36 아이콘만. 오른쪽 위 두 칸 배지: 라임 = 판에 놓인 페이지 수, 주황 = 떨어진 수(백업 안 됨 표식과 같은 색) ·
+   놓인 것이 0이면 아이콘을 흐리게 · 마우스 올림 = 옅은 바탕, 열린 동안 = 옅은 라임 테두리 · 배지 테두리 = 판 바탕색(.scene-board #131416, 변수가 없어 같은 값) */
+.scene-page-path .scene-page-pages-btn { position: relative; display: inline-grid; place-items: center; width: 36px; padding: 0; color: var(--text); }
+.scene-page-path .scene-page-pages-btn:hover { background: #26282c; }
+.scene-page-path .scene-page-pages-btn[aria-expanded="true"] { background: #26282c; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 4px 8px rgba(0, 0, 0, .2); }
+.scene-page-pages-ico { display: inline-grid; place-items: center; color: var(--accent); }
 .scene-page-pages-ico.dim { color: var(--muted); }
 .scene-page-pages-ico svg { width: 18px; height: 18px; }
-.scene-page-num { position: absolute; top: -4px; right: -6px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px #1c1e21; }
-.scene-page-num.loose { top: auto; bottom: -5px; background: #f3a93c; color: #0b0c10; }
+.scene-page-cap { position: absolute; top: -6px; left: 22px; z-index: 1; display: inline-flex; height: 16px; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 2px #131416; pointer-events: none; }
+.scene-page-num { display: grid; place-items: center; min-width: 15px; padding: 0 4px; box-sizing: border-box; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; font-weight: 800; line-height: 16px; font-variant-numeric: tabular-nums; }
+.scene-page-num.loose { background: #f3a93c; color: #0b0c10; }
 /* 경로 판은 보드 안에서만 — 깊은 층·긴 이름이면 지금 페이지·▾ 가 보드 밖으로 밀려 잘렸다(12-02 묶음 리뷰 지적 2). 오른쪽 위 줌 막대(최대 약 185px)와도 안 겹치게
    왼쪽 10 + 줌 막대 + 여백 = 215px 를 뺀다. 위 층 이름이 먼저(20배 빨리) 줄고, 지금 페이지 이름도 마지막엔 준다(끝 흐림 = data-overflow) —
    줄지 않으면 좁은 보드·긴 이름에서 판을 넘어 줌 막대를 덮었다(페이지 메뉴 시안 Codex 리뷰 중간). 아래로 뜨는 메뉴가 잘리지 않게 overflow 는 걸지 않는다 */
