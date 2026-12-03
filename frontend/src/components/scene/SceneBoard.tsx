@@ -4230,7 +4230,7 @@ export function SceneBoard({
               style={{ left: p.x - width / 2, top: p.y - CARD_H / 2, width, height: CARD_H }}
             >
               {!p.error && <i className="busy-ring lg" aria-hidden="true" />}
-              <b>{p.error ? p.error : p.count > 1 ? `가져오는 중… ${p.count}개` : "가져오는 중…"}</b>
+              <b>{p.error ? p.error : p.count > 1 ? `가져오는 중 ${p.count}개` : "가져오는 중"}</b>
               <small>{p.names[0]}{p.names.length > 1 ? ` 외 ${p.names.length - 1}` : ""}</small>
               {p.error && (
                 <button

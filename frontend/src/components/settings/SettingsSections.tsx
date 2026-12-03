@@ -331,7 +331,7 @@ export function MetadataContinuitySection({
         <p>{t("자동 백업은 서버로 올리기만 하며 로컬 작업을 자동으로 덮어쓰지 않습니다.")}</p>
         <p>{t("가져오기 전 백업 날짜와 PC를 확인하며, 적용 전 현재 DB를 안전하게 보관합니다.")}</p>
         <button className="settings-action ghost" onClick={onLoadServerBackups} disabled={dbBusy || serverBackupsLoading}>
-          {serverBackupsLoading ? "확인 중…" : serverBackups === null ? "백업 버전 선택" : "백업 목록 닫기"}
+          {serverBackupsLoading ? "확인 중" : serverBackups === null ? "백업 버전 선택" : "백업 목록 닫기"}
         </button>
         {serverBackups !== null && (
           <div className="metadata-backup-list" aria-label="서버 메타데이터 백업 목록">
@@ -517,7 +517,7 @@ export function ResolveScriptSettingsSection({
   const [pythonInstallMsg, setPythonInstallMsg] = useState("");
   const handlePythonInstall = async () => {
     setPythonInstallBusy(true);
-    setPythonInstallMsg("공식 설치 파일을 준비하는 중… (최초 1회 약 25MB 다운로드)");
+    setPythonInstallMsg("공식 설치 파일을 준비하는 중 (최초 1회 약 25MB 다운로드)");
     try {
       const result = await startResolvePythonInstall();
       setPythonInstallMsg(result.message);

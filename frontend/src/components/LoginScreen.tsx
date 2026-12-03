@@ -89,7 +89,7 @@ export function LoginScreen({
         {info && <div className="login-info">{info}</div>}
 
         <button type="submit" className="login-submit" disabled={busy}>
-          {busy ? "처리 중…" : first ? "관리자 계정 만들기" : "로그인 / 가입"}
+          {busy ? "처리 중" : first ? "관리자 계정 만들기" : "로그인 / 가입"}
         </button>
       </form>
     </div>

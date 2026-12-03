@@ -118,7 +118,7 @@ export function SceneRecoveryPanel({ canvasRecovery, setCanvasRecovery, loadMore
             <span className="scene-recovery-date">
               {formatGenerationDateTime(generation.created_at)}
             </span>
-            {canvasRecovery?.claimingId === generation.id && <i>붙이는 중…</i>}
+            {canvasRecovery?.claimingId === generation.id && <i>붙이는 중</i>}
           </span>
         </span>
       </div>
@@ -162,7 +162,7 @@ export function SceneRecoveryPanel({ canvasRecovery, setCanvasRecovery, loadMore
                       어느 카드에 있었는지가 기록에 남아 있습니다. 가까운 순 — 이 카드 → 이 캔버스 → 다른 캔버스.
                     </p>
                     {canvasRecovery.loadingDetached ? (
-                      <div className="scene-recovery-empty">이 캔버스 기록을 확인하는 중입니다…</div>
+                      <div className="scene-recovery-empty">이 캔버스 기록을 확인하는 중입니다</div>
                     ) : canvasRecovery.detachedStatus === "unreadable" ? (
                       // ★로컬을 못 읽었으면 목록을 만들지 않는다 — 읽기 실패를 '전부 떨어짐'으로
                       //  바꾸면 멀쩡한 생성물이 전부 미아로 보인다(코덱스 P1).
@@ -213,9 +213,9 @@ export function SceneRecoveryPanel({ canvasRecovery, setCanvasRecovery, loadMore
                             <i className="busy-ring" aria-hidden="true" />
                           )}
                           {canvasRecovery.otherScenes === "loading"
-                            ? "찾는 중…"
+                            ? "찾는 중"
                             : canvasRecovery.detachedExpanding
-                              ? `불러오는 중… (${canvasRecovery.detachedShown} / ${canvasRecovery.detachedTotal})`
+                              ? `불러오는 중 (${canvasRecovery.detachedShown} / ${canvasRecovery.detachedTotal})`
                             : canvasRecovery.detachedTotal > canvasRecovery.detachedShown
                               ? `더 보기 (${canvasRecovery.detachedTotal - canvasRecovery.detachedShown}개 남음)`
                               : canvasRecovery.detachedNext
@@ -255,7 +255,7 @@ export function SceneRecoveryPanel({ canvasRecovery, setCanvasRecovery, loadMore
                       힉스필드 웹·다른 PC·카드 없이 만든 생성물입니다. 어느 카드에서 나왔는지는 기록이 없어 최신순입니다.
                     </p>
                     {canvasRecovery.loadingItems ? (
-                      <div className="scene-recovery-empty">내 생성물을 확인하는 중입니다…</div>
+                      <div className="scene-recovery-empty">내 생성물을 확인하는 중입니다</div>
                     ) : recoveryVisible.length ? (
                       <>
                         {recoveryVisible.map((generation) =>

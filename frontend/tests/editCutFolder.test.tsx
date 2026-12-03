@@ -2105,7 +2105,7 @@ it("막대의 [타임라인 Resolve 보내기] — 확인 창이 무엇이 어�
   expect(modal()!.querySelector(".ed-export-rows")!.textContent).toContain("끈 클립 1");
   expect(modal()!.querySelector(".ed-export-tail")!.textContent).toContain("끝의 빈 컷(00:00:05:00)"); // 빈 컷 c3 — Resolve 에 남지 않는다고 미리 말한다
   expect(backgroundKeysBlocked()).toBe(true); // 떠 있는 동안 편집 키는 쉰다
-  expect(to().textContent).toBe("Resolve 연결을 확인하는 중…");
+  expect(to().textContent).toBe("Resolve 연결을 확인하는 중");
   expect(confirm().disabled).toBe(true);
   await act(async () => {});
   expect(to().textContent).toContain("DaVinci Resolve가 실행 중이지 않습니다"); // 꺼져 있다 — 까닭을 보여 주고 보내지 않는다
@@ -2132,7 +2132,7 @@ it("막대의 [타임라인 Resolve 보내기] — 확인 창이 무엇이 어�
 
   Object.assign(resolveState, { busy: true, pendingCount: 1, timelineBusy: true }); // 앱의 줄에 섰다 — 다시 누를 수 없다
   mount();
-  expect(button().textContent).toBe("보내는 중…");
+  expect(button().textContent).toBe("보내는 중");
   expect(button().disabled).toBe(true);
   Object.assign(resolveState, { busy: false, pendingCount: 0, timelineBusy: false });
   await act(async () => { finishTimeline({ timeline: { status: "complete" } }); });

@@ -485,7 +485,7 @@ export function EditPool({
         )}
       </div>
       {!notice && listState === "loading" && !items.length && (
-        <div className="ed-pool-note" role="status">{t("공유 목록을 받는 중...")}</div>
+        <div className="ed-pool-note" role="status">{t("공유 목록을 받는 중")}</div>
       )}
       {!notice && listState !== "loading" && listState !== "error" && !items.length && (
         <div className="ed-pool-note">{t("이 컷 폴더에 공유된 생성물이 없습니다.")}</div>

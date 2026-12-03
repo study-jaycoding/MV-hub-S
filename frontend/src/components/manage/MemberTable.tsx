@@ -1064,7 +1064,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
   });
 
   if (error) return <div className="usage-error">{error}</div>;
-  if (!data) return <div className="usage-loading">관리 표를 불러오는 중…</div>;
+  if (!data) return <div className="usage-loading">관리 표를 불러오는 중</div>;
 
   const groupById = new Map(data.groups.map((group) => [group.id, group]));
   // 그룹 배정 칸 — 그룹 시트·크레딧 시트가 같은 칸(같은 `groupAssignBody` 저장, §16)
@@ -1214,7 +1214,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
       <td><input aria-label="추가 크레딧 메모" disabled={creditBusy} value={draft.note} placeholder="메모 (선택)" onChange={(event) => setTopup({ ...draft, note: event.target.value })} /></td>
       <td>
         <div className="mtable-topup-actions">
-          <button type="button" className="mtable-add" disabled={creditBusy} onClick={saveTopup}>{creditBusy ? "저장 중…" : "저장"}</button>
+          <button type="button" className="mtable-add" disabled={creditBusy} onClick={saveTopup}>{creditBusy ? "저장 중" : "저장"}</button>
           <button type="button" className="mtable-cancel" disabled={creditBusy} onClick={() => { setTopup(null); setCreditError(""); }}>취소</button>
         </div>
       </td>
@@ -1433,7 +1433,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
               <tr className="mtable-member-add-row" aria-label="프로젝트 멤버 추가">
                 <td colSpan={2} className="mtable-member-add-cell">
                   <select aria-label="추가할 가입 계정" value={memberAdd.uid} disabled={memberAdd.loading || memberAdd.saving} onChange={(event) => pickMember(event.target.value)}>
-                    <option value="">{memberAdd.loading ? "계정 불러오는 중…" : memberCandidates.length ? "계정 선택" : "추가할 계정 없음"}</option>
+                    <option value="">{memberAdd.loading ? "계정 불러오는 중" : memberCandidates.length ? "계정 선택" : "추가할 계정 없음"}</option>
                     {memberCandidates.map((member) => <option key={member.uid} value={member.uid}>{member.name || member.email} · {member.email}</option>)}
                   </select>
                 </td>
@@ -1451,7 +1451,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
                       })}
                     </div>
                     <div className="mtable-member-add-actions">
-                      <button type="button" className="mtable-add mtable-member-add-action" disabled={!memberAdd.uid || !memberAdd.roles.length || memberAdd.loading || memberAdd.saving} onClick={saveMemberAdd}>{memberAdd.saving ? "추가 중…" : "추가"}</button>
+                      <button type="button" className="mtable-add mtable-member-add-action" disabled={!memberAdd.uid || !memberAdd.roles.length || memberAdd.loading || memberAdd.saving} onClick={saveMemberAdd}>{memberAdd.saving ? "추가 중" : "추가"}</button>
                       <button type="button" className="mtable-cancel mtable-member-add-action" disabled={memberAdd.saving} onClick={() => setMemberAdd(null)}>취소</button>
                     </div>
                     {memberAdd.error ? <span className="mtable-inline-error" role="alert">{memberAdd.error}</span> : null}
@@ -1558,13 +1558,13 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
                                 type="text"
                                 aria-label={`${project.name} 렌더 폴더`}
                                 value={folder?.root ?? ""}
-                                placeholder={!folder || folder.state === "loading" ? "불러오는 중…" : "예: Z:\\Project\\render"}
+                                placeholder={!folder || folder.state === "loading" ? "불러오는 중" : "예: Z:\\Project\\render"}
                                 disabled={!canPlan || !folder || folder.state === "loading" || folder.state === "saving"}
                                 onChange={(event) => { const root = event.target.value; setFolders((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id], root, state: "ready" } } : current); }}
                                 onKeyDown={blurOnEnter}
                                 onBlur={() => void saveFolder(project.id)}
                               />
-                              {folder?.state === "saving" ? <span className="mtable-muted">저장 중…</span> : folder?.state === "saved" ? <span className="mtable-muted">저장됨</span> : null}
+                              {folder?.state === "saving" ? <span className="mtable-muted">저장 중</span> : folder?.state === "saved" ? <span className="mtable-muted">저장됨</span> : null}
                               {folder?.state === "error" ? <span className="mtable-inline-error" role="alert">{folder.error}</span> : null}
                             </div>
                           )}
@@ -1618,7 +1618,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
                   {failedSubs.map((sub) => (
                     <tr key={`error:${sub.id}`}><td className="mtable-off" colSpan={6}>{subName(sub)} — 불러오지 못했습니다{sub.error ? ` (${sub.error})` : ""}</td></tr>
                   ))}
-                  {!subTables ? <tr><td className="mtable-empty" colSpan={6}>서브 그룹을 불러오는 중…</td></tr>
+                  {!subTables ? <tr><td className="mtable-empty" colSpan={6}>서브 그룹을 불러오는 중</td></tr>
                     : !shownSubs.some((sub) => sub.table?.groups.length) ? <tr><td className="mtable-empty" colSpan={6}>설정된 크레딧 그룹이 없습니다.</td></tr> : null}
                 </tbody>
               </table>
@@ -1654,7 +1654,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
                       </tr>
                     );
                   })}
-                  {!subTables ? <tr><td className="mtable-empty" colSpan={4}>서브 그룹을 불러오는 중…</td></tr>
+                  {!subTables ? <tr><td className="mtable-empty" colSpan={4}>서브 그룹을 불러오는 중</td></tr>
                     : !mainPersons.length ? <tr><td className="mtable-empty" colSpan={4}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 참가자가 없습니다."}</td></tr> : null}
                 </tbody>
               </table>
@@ -1833,7 +1833,7 @@ export function MemberTable({ workspaceId = "", reloadSignal = 0 }: { workspaceI
                 {failedSubs.map((sub) => (
                   <tr key={`error:${sub.id}`}><td className="mtable-off" colSpan={8}>{subName(sub)} — 크레딧을 불러오지 못했습니다{sub.error ? ` (${sub.error})` : ""}</td></tr>
                 ))}
-                {!subTables ? <tr><td className="mtable-empty" colSpan={8}>서브 크레딧을 불러오는 중…</td></tr>
+                {!subTables ? <tr><td className="mtable-empty" colSpan={8}>서브 크레딧을 불러오는 중</td></tr>
                   : !mainPersons.length ? <tr><td className="mtable-empty" colSpan={8}>{query || filtersActive ? "검색 결과가 없습니다." : "표시할 크레딧 사용량이 없습니다."}</td></tr> : null}
               </tbody>
             </table>

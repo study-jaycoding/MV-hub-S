@@ -134,7 +134,7 @@ it("H 단추 — 옛 －·＋ 자리 · 창이 열린 동안 편집 키는 쉬�
   expect(timecode()).toBe("00:00:00:00");
 
   act(() => slotPick("끝", 1).click());
-  expect(slotPick("끝", 1).textContent).toBe("키를 누르세요…");
+  expect(slotPick("끝", 1).textContent).toBe("키를 누르세요");
   press({ key: "Backspace", code: "Backspace" }); // 받는 중의 Backspace 는 보통 키 — '고른 클립 빼기'와 겹쳐 쓰지 않는다
   expect(document.querySelector(".ed-sc-float .sc-warn")?.textContent).toContain("고른 클립 빼기");
   press({ key: "e", code: "KeyE" });

@@ -90,7 +90,7 @@ export function AssetsSidebar({
           {!loading && !missing && <span className="proj-count">{count}</span>}
         </button>
         {loading ? (
-          <div className="assets-loading">로딩…</div>
+          <div className="assets-loading">로딩</div>
         ) : (
           <FolderTree
             nodes={tree}

@@ -184,9 +184,9 @@ def _start_history_task(
         "state": "running",
         "automatic": automatic,
         "message": (
-            "누락 가능성을 감지해 과거 이력을 자동 확인하는 중…"
+            "누락 가능성을 감지해 과거 이력을 자동 확인하는 중"
             if automatic
-            else "Higgsfield 과거 이력을 확인하는 중…"
+            else "Higgsfield 과거 이력을 확인하는 중"
         ),
         "started_at": datetime.now(timezone.utc).isoformat(),
     }

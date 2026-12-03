@@ -1495,7 +1495,7 @@ function EditTabInner({
   };
   const slot = layout.cuts.find((item) => item.path === cut);
   const empty = !target ? t("왼쪽에서 컷 폴더가 들어 있는 폴더를 고르세요.")
-    : !layout.cuts.length ? (treePaths === null && list.state === "loading" ? t("불러오는 중...") : t("이 폴더 안에 컷 폴더가 없습니다."))
+    : !layout.cuts.length ? (treePaths === null && list.state === "loading" ? t("불러오는 중") : t("이 폴더 안에 컷 폴더가 없습니다."))
       : null;
   const needWorkspace = !!target && !allWorkspaces && !editWorkspaceReady(workspace);
   const poolNotice = !target ? t("폴더를 고르면 그 컷에 공유된 생성물이 여기에 보입니다.")
@@ -1527,7 +1527,7 @@ function EditTabInner({
   // 다른 편집 보기의 V0(편집 공유) — 줄·판·메뉴. 못 쓰면 안내 글(판은 타임라인으로 바꾸지 않는다 — 설계 §6)
   const [v0Menu, setV0Menu] = useState<{ x: number; y: number } | null>(null);
   const v0Notice = !share.ui.others ? t("다른 편집 보기가 꺼져 있습니다") : !share.ui.owner ? t("V0 — 작업자 선택")
-    : share.readError ? t(SHARE_ERROR_TEXT[share.readError]) : share.v0 ? (share.v0.share ? null : t("V0 을 읽지 못했습니다")) : t("V0 을 받는 중…");
+    : share.readError ? t(SHARE_ERROR_TEXT[share.readError]) : share.v0 ? (share.v0.share ? null : t("V0 을 읽지 못했습니다")) : t("V0 을 받는 중");
   const v0Lane: V0Lane | null = share.ui.others ? {
     name: share.ownerName ?? "", color: share.ui.color, share: v0Share, links: v0Links, capped: list.state === "capped", notice: v0Notice,
     viewing: slots.includes("other"), onMenu: (x, y) => setV0Menu({ x, y }),
@@ -1785,7 +1785,7 @@ function EditTabInner({
                   {!resolve.timelineBusy && !exportDone && (
                     <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><path d="M6.5 8.5v-7M3.8 3.8 6.5 1.2l2.7 2.6M1.5 8.5v3h10v-3" /></svg>
                   )}
-                  {resolve.timelineBusy ? t("보내는 중…") : exportDone ? t("✓ Resolve 에 보냄") : t("타임라인 Resolve 보내기")}
+                  {resolve.timelineBusy ? t("보내는 중") : exportDone ? t("✓ Resolve 에 보냄") : t("타임라인 Resolve 보내기")}
                 </button>
                 <i className="ed-msep" aria-hidden="true" />
                 <button type="button" className={"ed-mbtn ed-mbtn-range" + (rangeOn ? " ed-on" : "")} aria-pressed={rangeOn}

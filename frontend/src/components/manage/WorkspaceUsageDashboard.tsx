@@ -771,7 +771,7 @@ export function WorkspaceUsageDashboard({
               className={"usage-icon-button" + (exportMenuOpen ? " on" : "")}
               onClick={() => setExportMenuOpen((open) => !open)}
               disabled={!overview || Boolean(exporting)}
-              title={exporting ? "내려받는 중…" : "보고서 내려받기"}
+              title={exporting ? "내려받는 중" : "보고서 내려받기"}
               aria-label="보고서 내려받기"
               aria-haspopup="menu"
               aria-expanded={exportMenuOpen}
@@ -809,7 +809,7 @@ export function WorkspaceUsageDashboard({
       {showTable ? tableSlot : null}
 
       {error && <div className="usage-error">{error}</div>}
-      {!showTable && loading && !overview ? <div className="usage-loading">사용량 계산 중…</div> : null}
+      {!showTable && loading && !overview ? <div className="usage-loading">사용량 계산 중</div> : null}
       {!showTable && mine && overview && totals && !totals.count ? (
         <div className="usage-scope-note">아직 보고된 내 기록이 없습니다. 에이전트가 연결·동기화되면 표시됩니다.</div>
       ) : null}
@@ -912,7 +912,7 @@ export function WorkspaceUsageDashboard({
                 <div><h3>모델 크레딧</h3><DrillLabel project={selectedProject} worker={selectedWorker} onClear={clearDrill} /></div>
               </div>
               <div className="usage-model-list">
-                {drillPending && <div className="usage-inline-state">선택한 사용량 계산 중…</div>}
+                {drillPending && <div className="usage-inline-state">선택한 사용량 계산 중</div>}
                 {drillFailed && <div className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</div>}
                 {!drillPending && !drillFailed && modelPage.items.map((row) => (
                   <div key={row.model} title={`${row.model} · ${n(row.count)}개 · ${credits(row.credits)} 크레딧`}>
@@ -971,7 +971,7 @@ export function WorkspaceUsageDashboard({
                 <table className="usage-table usage-folder-table">
                   <thead><tr><th>프로젝트</th><th>에피소드</th><th>씬</th><th>생성/최종</th><th>Yield</th></tr></thead>
                   <tbody>
-                    {drillPending && <tr><td colSpan={5} className="usage-inline-state">선택한 사용량 계산 중…</td></tr>}
+                    {drillPending && <tr><td colSpan={5} className="usage-inline-state">선택한 사용량 계산 중</td></tr>}
                     {drillFailed && <tr><td colSpan={5} className="usage-inline-state error">선택한 사용량을 불러오지 못했습니다.</td></tr>}
                     {!drillPending && !drillFailed && folderPage.items.map((row) => {
                       const levels = splitUsageFolderPath(row.folder_path);

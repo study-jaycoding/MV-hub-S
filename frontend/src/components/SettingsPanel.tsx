@@ -309,7 +309,7 @@ export function SettingsPanel({
         ) {
           // 완료가 정해졌다 — 새로고침을 예약한 0.5초 사이에 감시가 전체 상한에 닿아 성공을 시간 초과로 덮지 않게(Codex 재확인 중간)
           window.clearInterval(watch);
-          setReleaseUpdateMsg("업데이트 완료 · 새 화면을 여는 중…");
+          setReleaseUpdateMsg("업데이트 완료 · 새 화면을 여는 중");
           try {
             window.sessionStorage.removeItem(UPDATE_WAIT_VERSION_KEY);
           } catch {
@@ -331,7 +331,7 @@ export function SettingsPanel({
         if (!cancelled) {
           clock.failed();
           setReleaseUpdateMsg(
-            pollFailureMessage(clock.failedSince(), Date.now()) ?? "프로그램을 교체하고 다시 시작하는 중…",
+            pollFailureMessage(clock.failedSince(), Date.now()) ?? "프로그램을 교체하고 다시 시작하는 중",
           );
         }
       }
@@ -347,7 +347,7 @@ export function SettingsPanel({
 
   const refreshReleaseUpdate = async () => {
     setReleaseUpdateBusy(true);
-    setReleaseUpdateMsg("최신 릴리스를 확인하는 중…");
+    setReleaseUpdateMsg("최신 릴리스를 확인하는 중");
     try {
       const status = await getReleaseUpdateStatus(true);
       setReleaseUpdateStatus(status);
@@ -369,7 +369,7 @@ export function SettingsPanel({
       : `MV Hub를 ${status?.latest_version} 버전으로 업데이트합니다.\n프로그램이 자동으로 다시 시작됩니다.\n계속할까요?`;
     if (!window.confirm(confirmText)) return;
     setReleaseUpdateBusy(true);
-    setReleaseUpdateMsg("업데이트를 준비하는 중…");
+    setReleaseUpdateMsg("업데이트를 준비하는 중");
     try {
       // 강제 경로는 버전 확인이 실패한 상태일 수도 있다 — 알 때만 대기 버전을 기록.
       if (status?.latest_version) {
@@ -422,7 +422,7 @@ export function SettingsPanel({
 
   const installResolveExporter = async () => {
     setResolveScriptBusy(true);
-    setResolveScriptMsg("Resolve 설치 중…");
+    setResolveScriptMsg("Resolve 설치 중");
     try {
       const result = await installResolveScript();
       setResolveScriptStatus(result);
@@ -463,7 +463,7 @@ export function SettingsPanel({
 
   // 'HF 생성물 체크' — 내 에이전트를 깨워 허브 밖(HF 웹·CLI)에서 만든 결과물을 push.
   const syncMine = async () => {
-    setSyncMsg("요청 보냄…");
+    setSyncMsg("요청 보냄");
     try {
       const r = await api.agentSync();
       setSyncMsg(r.connected ? "✓ 에이전트에 전달됨" : "에이전트가 꺼져 있어요");
@@ -476,7 +476,7 @@ export function SettingsPanel({
   // '생성물 재점검' — 내 에이전트를 깨워 최신 N개를 known-필터 없이 재전송 → 서버가 힉스필드 상태와
   //  대조해 어긋난 것(로컬만 실패 등)을 정정. 눌렀을 때만 작동(자동 아님).
   const reinspectGenerations = async () => {
-    setReinspectMsg("요청 보냄…");
+    setReinspectMsg("요청 보냄");
     try {
       const r = await api.agentReinspect();
       setReinspectMsg(r.connected ? "✓ 에이전트가 재점검 중" : "에이전트가 꺼져 있어요");
@@ -488,7 +488,7 @@ export function SettingsPanel({
 
   // 'HF 삭제물 체크' — 내 생성물 중 힉스필드에서 삭제된 것을 찾아 휴지통으로 보낸다.
   const reviewHfDeleted = async () => {
-    setHfMsg("힉스필드 점검 중…");
+    setHfMsg("힉스필드 점검 중");
     try {
       const r = await api.trashHfMissing();
       const total = r.trashed + (r.server_trashed || 0); // 로컬 + 서버 공유본 삭제물 합
@@ -507,10 +507,10 @@ export function SettingsPanel({
       return;
     }
     setDbBusy(true);
-    setDbMsg("가져오는 중…");
+    setDbMsg("가져오는 중");
     try {
       await api.importDb(file);
-      setDbMsg("가져오기 완료 — 라이브러리를 새로고침합니다…");
+      setDbMsg("가져오기 완료 — 라이브러리를 새로고침합니다");
       setTimeout(() => reloadNow(), 800);
     } catch (e) {
       setDbMsg("가져오기 실패: " + String(e).replace(/^Error:\s*\d+:\s*/, ""));
@@ -571,10 +571,10 @@ export function SettingsPanel({
       return false;
     }
     setDbBusy(true);
-    setDbMsg("서버에서 가져오는 중…");
+    setDbMsg("서버에서 가져오는 중");
     try {
       await api.serverRestore(backupSetId);
-      setDbMsg("복원 완료 — 다시 로그인해 주세요…");
+      setDbMsg("복원 완료 — 다시 로그인해 주세요");
       setTimeout(() => reloadNow(), 900);
       return true;
     } catch (e) {

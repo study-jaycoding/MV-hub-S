@@ -209,7 +209,7 @@ function WorkFilterPopup({
         <input
           className="work-pop-search"
           value={q}
-          placeholder="값 검색…"
+          placeholder="값 검색"
           onChange={(e) => setQ(e.target.value)}
           autoFocus
         />

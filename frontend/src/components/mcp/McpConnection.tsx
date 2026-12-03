@@ -453,7 +453,7 @@ export function McpConnection(props: McpConnectionProps) {
       <p>{t("현재 공간:")} <strong>{props.workspace.name || t(props.workspace.scope === "personal" ? "개인 공간" : "선택 확인 필요")}</strong> · {connected ? `${t("LLM 연결됨")} · ${t(connected.canExecute ? "생성 실행 허용" : "조회·수동 생성만 허용")}` : t("LLM 연결 안 됨")}</p>
       <div className="mcp-actions">
         <button disabled={busy || checking || !props.authReady} onClick={() => void checkConnection(true)} aria-expanded={setupOpen} aria-controls="mcp-setup-guide">{t("처음 연결 설정")}</button>
-        <button disabled={busy || checking || !props.authReady} onClick={() => void checkConnection()}>{t(checking ? "확인 중…" : "연결 상태 확인")}</button>
+        <button disabled={busy || checking || !props.authReady} onClick={() => void checkConnection()}>{t(checking ? "확인 중" : "연결 상태 확인")}</button>
       </div>
       {connectionNote && <p role="status">{t(connectionNote)}</p>}
       {setupOpen && <section id="mcp-setup-guide" className="mcp-setup">
@@ -493,7 +493,7 @@ export function McpConnection(props: McpConnectionProps) {
           <p>{t("요청 상태:")} {plan.items[index] ? t(ITEM_STATE_LABEL[plan.items[index].state] ?? plan.items[index].state) : ""} · {t("결과 ID:")} {item.request.canvas_link.generation_id}</p>
           {plan.items[index]?.error && <p className="mcp-error">{t(plan.items[index].error)}</p>}
         </li>)}</ol>
-        <button className="mcp-approve" disabled={busy || !connected || plan.status !== "proposed"} onClick={() => { if (connected) void runPlan(plan, connected, "app"); }}>{t(busy ? "처리 중…" : "앱에서 직접 생성")}</button>
+        <button className="mcp-approve" disabled={busy || !connected || plan.status !== "proposed"} onClick={() => { if (connected) void runPlan(plan, connected, "app"); }}>{t(busy ? "처리 중" : "앱에서 직접 생성")}</button>
         {plan.status !== "proposed" && <p>{t("승인한 계획은 다시 실행하지 않습니다. 저장 실패·문맥 변경으로 제출하지 못한 항목도 자동 재시도하지 않습니다. 생성 카드와 작업 상태에서 기존 요청을 먼저 확인하고, 미제출이 확인된 항목만 새 계획으로 요청하세요.")}</p>}
       </section>}
       </details>

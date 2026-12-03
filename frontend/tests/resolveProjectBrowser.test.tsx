@@ -663,7 +663,7 @@ it("Resolve 를 켜는 동안 화면을 떠나면 늦게라도 열기를 보내�
 
   await act(async () => openCard(host.querySelector<HTMLButtonElement>(".resolve-project-card")!));
   await settle();
-  expect(host.querySelector(".rp-busy")?.textContent).toBe("Resolve 켜는 중…");
+  expect(host.querySelector(".rp-busy")?.textContent).toBe("Resolve 켜는 중");
 
   act(() => root.unmount());
   await act(async () => windowUp!({ running: true, window: true }));
@@ -729,7 +729,7 @@ it("서버가 켜는 중(starting)이라고 하면 칩이 '켜는 중'을 보여
 
   const chip = host.querySelector(".rp-status");
   expect(chip?.classList.contains("warn")).toBe(true);
-  expect(chip?.getAttribute("aria-label")).toBe("Resolve 켜는 중…");
+  expect(chip?.getAttribute("aria-label")).toBe("Resolve 켜는 중");
 });
 
 // ── 크기 막대 · 정렬 5항목 · ⓘ 정보 (Resolve Project Manager 와 같게, Jay 2026-09-22) ──
@@ -843,7 +843,7 @@ it("이미 켜진 Resolve 가 다른 작업 중이라 기다리면 '켜는 중'�
 
   await act(async () => openCard(host.querySelector<HTMLButtonElement>(".resolve-project-card")!));
   await settle();
-  expect(host.querySelector(".rp-busy")?.textContent).toBe("기다리는 중…");
+  expect(host.querySelector(".rp-busy")?.textContent).toBe("기다리는 중");
 
   await act(async () => windowUp!({ running: true, window: true }));
   await settle();

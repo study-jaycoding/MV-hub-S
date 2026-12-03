@@ -280,7 +280,7 @@ export function TagEditor({
       )}
       {/* 처리 중 안내 — 리스트 밖(버튼 위치 불변)에 표시. 프록시(위임) 모드는 서버 왕복이라 수 초. */}
       {showInput && workspaceBusy && (
-        <span className="te-empty">적용 중… 완료 알림이 뜰 때까지 잠시 기다려 주세요</span>
+        <span className="te-empty">적용 중 · 완료 알림이 뜰 때까지 잠시 기다려 주세요</span>
       )}
       {workspacePickerOpen && workspacePicker ? (
         <div
@@ -289,7 +289,7 @@ export function TagEditor({
           aria-label={workspacePicker.operation === "assign" ? "적용할 워크스페이스" : "제거할 워크스페이스"}
         >
           {workspaceOptionsLoading ? (
-            <span className="te-empty">워크스페이스 불러오는 중…</span>
+            <span className="te-empty">워크스페이스 불러오는 중</span>
           ) : workspaceOptions.length === 0 ? (
             <span className="te-empty">등록된 워크스페이스가 없습니다</span>
           ) : (

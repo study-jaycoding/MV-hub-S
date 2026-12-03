@@ -126,7 +126,7 @@ function SidebarFolderTree({
     </div>
   ) : null;
   if (!state?.root_path) return viewedFallback;
-  if (loading && !state.tree) return <>{viewedFallback}<div className="side-folder-note">폴더 로딩...</div></>;
+  if (loading && !state.tree) return <>{viewedFallback}<div className="side-folder-note">폴더 로딩</div></>;
   if (state.error) return <>{viewedFallback}<div className="side-folder-note error">{state.error}</div></>;
   if (!state.tree || !roots.length) return viewedFallback;
   // 폴더가 15개를 넘을 때만 스크롤(max-height) 적용 — 적을 땐 스크롤바가 깜빡이지 않게.

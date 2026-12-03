@@ -83,7 +83,7 @@ export function EditExportConfirm({ exported, onSend, onClose }: {
             </dd>
             <dt>{t("받는 곳")}</dt>
             <dd className={"ed-export-to" + (asked && !asked.ready ? " ed-export-bad" : "")} role="status">
-              {asked === null ? t("Resolve 연결을 확인하는 중…")
+              {asked === null ? t("Resolve 연결을 확인하는 중")
                 : asked.ready ? asked.target.project_name
                   : (
                     <>

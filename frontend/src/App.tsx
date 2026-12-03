@@ -2677,7 +2677,7 @@ export default function App() {
                 items: cutCards.folders.reduce((sum, folder) => sum + folder.count, cutCards.own_count),
                 // 걸러 보는 중 — 답을 받는 동안(앞 결과·안 거른 카드를 보이는 중) '거르는 중…', 상한에서 잘렸으면 '최근 N건 기준'
                 //  받지 못했으면 그렇다고 알린다 — 화면의 카드는 앞 조건의 것이거나 안 거른 것이다(완료처럼 보이면 안 된다, Codex 코드 리뷰)
-                note: cutFiltering ? t("거르는 중…")
+                note: cutFiltering ? t("거르는 중")
                   : cutFiltered && local.failed ? t("걸러 보기 실패")
                   : cutFiltered && local.fresh && local.truncated ? `${t("최근")} ${FETCH_ALL_MAX}${t("건 기준")}` : undefined,
               }
@@ -3135,7 +3135,7 @@ export default function App() {
               }>
               <Suspense fallback={
                 <div role="status" style={{ flex: 1, display: "grid", placeContent: "center" }}>
-                  {t("캔버스를 불러오는 중…")}
+                  {t("캔버스를 불러오는 중")}
                 </div>
               }>
               <SceneBoard
@@ -3390,7 +3390,7 @@ export default function App() {
                 />
               ) : listPeek ? null : cutPending ? (
                 // 묶음 응답 전 — 낱장을 잠깐 보이지 않는다(③). 안내는 오래 걸릴 때만(0.3초 뒤 — 빨리 오면 글자가 번쩍이지 않게, 70회차)
-                <div className="grid-wrap" aria-busy="true"><div className="empty grid-wait" role="status">{t("불러오는 중…")}</div></div>
+                <div className="grid-wrap" aria-busy="true"><div className="empty grid-wait" role="status">{t("불러오는 중")}</div></div>
               ) : !workspaceQueryReady ? (
                 <div className="grid-wrap"><div className="empty" role="status">
                   <p>{t("워크스페이스를 확인한 뒤 공유물을 표시합니다.")}</p>

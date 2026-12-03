@@ -290,7 +290,7 @@ export function InfoPopup({
     const estimateText = estimate != null
       ? `견적 ${formatCredits(estimate)} credits`
       : estimateStatus === "loading"
-        ? "견적 조회 중…"
+        ? "견적 조회 중"
         : estimateStatus === "error"
           ? "견적 조회 실패"
           : "견적 정보 없음";
@@ -341,7 +341,7 @@ export function InfoPopup({
                 }}
               >
                 {recoveryBusy
-                  ? t("처리 중…")
+                  ? t("처리 중")
                   : g.recovery_probe_status === "no_match"
                     ? t("다시 실행")
                     : t("미제출 확인 후 다시 실행")}

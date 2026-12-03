@@ -200,7 +200,7 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
                           <span className="scene-refthumb-ph" />
                           <span className="scene-ref-checkmsg">
                             <PendingIcon />
-                            <b>확인 중…</b>
+                            <b>확인 중</b>
                             <small>{refFileName(r)}</small>
                           </span>
                         </>

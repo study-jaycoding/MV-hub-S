@@ -165,7 +165,7 @@ export function SceneWorkspaceMenu({
         >
           <span className="scene-ws-item-name">None</span>
         </button>
-        {loading && !options.length ? <div className="scene-ws-empty">불러오는 중…</div> : null}
+        {loading && !options.length ? <div className="scene-ws-empty">불러오는 중</div> : null}
         {!loading && !options.length ? (
           <div className="scene-ws-empty">고를 수 있는 워크스페이스가 없습니다.</div>
         ) : null}

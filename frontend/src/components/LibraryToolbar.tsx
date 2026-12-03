@@ -294,8 +294,8 @@ export function LibraryToolbar({
           ? `${t(folderCards.summary.top ? "에피소드" : "컷")} ${folderCards.summary.folders} · ${folderCards.summary.items}${t("건")}`
             + (folderCards.summary.note ? ` · ${folderCards.summary.note}` : "")
           : folderCards?.pending
-          ? `${t(folderCards.pending.top ? "에피소드" : "컷")} · ${t("불러오는 중…")}`
-          : <>{t(typeLabel)} · {count}{countMore ? "+" : ""}{t("건")}{loading && ` · ${t("로딩…")}`}</>}
+          ? `${t(folderCards.pending.top ? "에피소드" : "컷")} · ${t("불러오는 중")}`
+          : <>{t(typeLabel)} · {count}{countMore ? "+" : ""}{t("건")}{loading && ` · ${t("로딩")}`}</>}
       </span>
       {folderCards && (
         <span className="lib-cut-seg" role="group" aria-label={t("폴더 묶음 보기")}>

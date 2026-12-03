@@ -347,7 +347,7 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
                 <code className="export-target-path">{renderPath}</code>
               ) : pid && !status && !err ? (
                 // 아직 받지 못한 것은 '연결되지 않았다'가 아니다 — 프로젝트를 바꿀 때마다 아래 안내가 번쩍이지 않게(조작 규칙 46)
-                <span className="export-target-label">불러오는 중…</span>
+                <span className="export-target-label">불러오는 중</span>
               ) : (
                 <span className="export-target-err">
                   렌더 폴더가 연결되지 않았습니다. 관리자 창에서 프로젝트 폴더를 먼저 연결하세요.
@@ -458,19 +458,19 @@ export function ExportView({ reloadSignal = 0 }: { reloadSignal?: number }) {
                 <b>
                   {progress.done} / {progress.total}
                 </b>{" "}
-                처리 중{progress.cancelled ? " — 멈추는 중(받던 파일 하나는 마칩니다)" : "…"}
+                처리 중{progress.cancelled ? " — 멈추는 중(받던 파일 하나는 마칩니다)" : ""}
                 {progress.running && !progress.cancelled && (
                   <button type="button" className="export-ghost-btn export-cancel" disabled={cancelling} onClick={onCancel}>
-                    {cancelling ? "멈추는 중…" : "취소"}
+                    {cancelling ? "멈추는 중" : "취소"}
                   </button>
                 )}
               </>
             ) : working ? (
-              "저장 중…"
+              "저장 중"
             ) : progress && !progress.running && progress.done > 0 ? (
               `지난 저장: ${progress.done}건 처리${progress.cancelled ? "하고 멈춤" : " 완료"}`
             ) : comparing ? (
-              "비교하는 중…"
+              "비교하는 중"
             ) : (
               "이미 저장된 파일은 건너뜁니다."
             )}

@@ -226,7 +226,7 @@ export function useSceneClipboardDrop(
       const left = files.filter((file) => !accepted.includes(file)).map((file) => file.name);
       // 안내는 **한 번에** 낸다 — 토스트는 마지막 문구만 남긴다(lib/useAppToast). 둘로 내면 앞의 것이 곧바로 덮인다(Codex 코드 리뷰).
       const tell = (first = "") => {
-        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? " …" : "");
+        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? ` 외 ${left.length - 3}개` : "");
         const leftNote = left.length
           ? `${left.length}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — ${names}`
           : "";

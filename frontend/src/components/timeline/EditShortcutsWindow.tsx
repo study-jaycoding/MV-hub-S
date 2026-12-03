@@ -119,7 +119,7 @@ export function EditShortcutsWindow({ onClose }: { onClose: () => void }) {
             setMsg("");
             setCapturing(active ? null : { id, index });
           }}>
-          {active ? t("키를 누르세요…") : slot ? slotText(slot, true) : "＋"}
+          {active ? t("키를 누르세요") : slot ? slotText(slot, true) : "＋"}
         </button>
         {slot && !active && (
           <button type="button" className="ed-sc-x" title={t("이 칸 비우기")} aria-label={t("이 칸 비우기")}

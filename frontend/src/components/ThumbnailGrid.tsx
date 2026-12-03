@@ -872,7 +872,7 @@ export function ThumbnailGrid(props: Props) {
     if (props.loading) {
       return (
         <div className="grid-wrap">
-          <div className="empty" role="status">{t("불러오는 중…")}</div>
+          <div className="empty" role="status">{t("불러오는 중")}</div>
         </div>
       );
     }
@@ -883,7 +883,7 @@ export function ThumbnailGrid(props: Props) {
             <>
               <div>{t("뒤쪽 페이지에 조건에 맞는 항목이 있을 수 있습니다.")}</div>
               <button className="settings-action" disabled={props.loadingMore} onClick={props.onLoadMore}>
-                {props.loadingMore ? t("불러오는 중…") : t("더 보기")}
+                {props.loadingMore ? t("불러오는 중") : t("더 보기")}
               </button>
             </>
           ) : <>{t("항목이 없습니다.")} <b>{t("+ 새 생성")}</b></>}
@@ -985,7 +985,7 @@ export function ThumbnailGrid(props: Props) {
           </button>
         )}
         <div className="gen-grid-tail" />
-        {props.loadingMore && <div className="grid-sentinel">더 불러오는 중…</div>}
+        {props.loadingMore && <div className="grid-sentinel">더 불러오는 중</div>}
         {marquee && (
           <div
             className="assets-marquee"

@@ -95,7 +95,7 @@ function ScheduleRow({ status, onSaved }: { status: AssetRegistryStatus; onSaved
             </>
           )}
           <button className="admin-mini-btn" disabled={!dirty || busy} onClick={() => void save()}>
-            {busy ? "저장 중…" : "저장"}
+            {busy ? "저장 중" : "저장"}
           </button>
         </div>
         <div className="admin-note-sub">
@@ -279,7 +279,7 @@ export function AssetRegistryTab() {
         )}
       </AdminPageHead>
       {!status ? (
-        <div className="admin-empty">읽는 중…</div>
+        <div className="admin-empty">읽는 중</div>
       ) : !status.enabled ? (
         <div className="admin-empty">
           꺼져 있습니다 — 공유 서버에서 CONTENT_HUB_ASSET_REGISTRY=1 로 켭니다. 누가 훑을지(서버 / 로컬)는 켠 뒤 여기서 고릅니다.

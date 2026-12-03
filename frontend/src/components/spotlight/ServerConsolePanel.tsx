@@ -145,7 +145,7 @@ export function ServerConsolePanel({
       ]
         .filter(Boolean)
         .join(" · ")
-    : "불러오는 중…";
+    : "불러오는 중";
   const cliLabel = data
     ? data.cli.available
       ? `${data.cli.pinned ? `${data.cli.pinned} 고정 · ` : ""}${data.cli.path}`
@@ -176,7 +176,7 @@ export function ServerConsolePanel({
                     <span title={data?.cli.path || undefined}>{cliLabel}</span>
                     <span>에이전트</span>
                     <span>
-                      {agentOn == null ? "확인 중…" : agentOn ? "● 대기 중 (생성 가능)" : "꺼짐"}
+                      {agentOn == null ? "확인 중" : agentOn ? "● 대기 중 (생성 가능)" : "꺼짐"}
                     </span>
                   </div>
                   {data && <LogTail title="에이전트 로그" tail={data.agent_log} />}
@@ -216,7 +216,7 @@ export function ServerConsolePanel({
                 onClick={requestExit}
                 disabled={exiting}
               >
-                {exiting ? "종료 중…" : "종료"}
+                {exiting ? "종료 중" : "종료"}
               </button>
               <button
                 type="button"
@@ -277,7 +277,7 @@ export function ServerConsolePanel({
           onClick={onCheckAccount}
         >
           {hubOk == null
-            ? "확인 중…"
+            ? "확인 중"
             : !hubOk
               ? "연결 안 됨"
               : agentOn

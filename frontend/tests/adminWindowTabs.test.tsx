@@ -435,7 +435,7 @@ it("프로젝트 설정 창 — ✎ 의 조회가 도는 동안 그 줄의 ✎ �
   await act(async () => { settings()[0].click(); });
   expect(settings()[0].disabled).toBe(true);
   expect(settings()[0].querySelector(".busy-ring")).not.toBeNull();
-  expect(hint()).toBe("설정 불러오는 중…");
+  expect(hint()).toBe("설정 불러오는 중");
   expect(settings()[1].disabled).toBe(false); // 다른 줄은 그대로
   await act(async () => { settings()[0].click(); }); // 잠긴 단추 — 조회가 또 나가지 않는다
   expect(mocks.getPlanning).toHaveBeenCalledTimes(1);
@@ -445,7 +445,7 @@ it("프로젝트 설정 창 — ✎ 의 조회가 도는 동안 그 줄의 ✎ �
   expect(settings()[0].disabled).toBe(false);
   expect(settings()[0].querySelector(".busy-ring")).toBeNull();
   await act(async () => { settings()[0].click(); });
-  expect(hint()).toBe("설정 불러오는 중…");
+  expect(hint()).toBe("설정 불러오는 중");
   await act(async () => { waiting.p({}); });
   await settle();
   expect(host.querySelector('.admin-project-dialog input[placeholder="프로젝트 이름"]')).not.toBeNull();
@@ -454,7 +454,7 @@ it("프로젝트 설정 창 — ✎ 의 조회가 도는 동안 그 줄의 ✎ �
   // ✎ 를 누르고 응답 전에 '+ 새 프로젝트' — 순번이 넘어가므로 돌던 조회의 표시는 그 자리에서 걷힌다(그 조회의 finally 는 순번이 달라 안 걷는다)
   await pressEscape();
   await act(async () => { settings()[0].click(); });
-  expect(hint()).toBe("설정 불러오는 중…");
+  expect(hint()).toBe("설정 불러오는 중");
   await act(async () => { host.querySelector<HTMLButtonElement>(".admin-add")!.click(); });
   expect(hint()).toBeNull();
   expect(settings()[0].disabled).toBe(false);
@@ -468,7 +468,7 @@ it("프로젝트 설정 창 — ✎ 의 조회가 도는 동안 그 줄의 ✎ �
   expect(settings()[1].disabled).toBe(true);
   await act(async () => { failing.p(new Error("500: 서버 오류")); });
   await settle();
-  expect(hint()).toBe("설정 불러오는 중…");
+  expect(hint()).toBe("설정 불러오는 중");
   expect(settings()[1].disabled).toBe(true);
   await act(async () => { waiting.q({}); });
   await settle();

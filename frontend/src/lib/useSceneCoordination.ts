@@ -230,7 +230,7 @@ export function useSceneCoordination(flash?: (msg: string) => void, followStore 
         if (!out) return; // 저장소가 막혔다 — 충돌은 그대로 남아 있고, 다음 통지·다음 실행 때 다시 한다
         // 있던 사본 탭을 최신으로 갈아 끼운 것(refreshed)은 알리지 않는다 — 옛 창이 그 씬을 고칠 때마다 온다.
         const parts: string[] = [];
-        if (out.copied) parts.push(`옛 창에서 따로 고친 캔버스 ${out.copied}개를 새 탭("[옛 창] …")으로 살려 두었습니다`);
+        if (out.copied) parts.push(`옛 창에서 따로 고친 캔버스 ${out.copied}개를 새 탭("[옛 창] 이름")으로 살려 두었습니다`);
         if (out.keptMine) parts.push(`옛 창에서 지운 캔버스 ${out.keptMine}개는 이 창에서 고친 내용이 있어 그대로 두었습니다`);
         if (parts.length) flashRef.current?.(`${parts.join(" · ")}.`);
       })

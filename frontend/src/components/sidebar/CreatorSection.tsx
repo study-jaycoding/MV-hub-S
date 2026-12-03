@@ -43,7 +43,7 @@ export function CreatorSection({
   return (
     <section aria-busy={loading}>
       <h4>{tr("생성자")}</h4>
-      {loading && !creators.length && <div className="creator-status" role="status">{tr("불러오는 중…")}</div>}
+      {loading && !creators.length && <div className="creator-status" role="status">{tr("불러오는 중")}</div>}
       {error && <div role="status">
         {error === "update" && <p className="creator-status">{tr(tab === "my"
           ? "워크스페이스 탭의 생성자 표시에는 로컬 앱 업데이트가 필요합니다."

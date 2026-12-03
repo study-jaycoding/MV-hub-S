@@ -141,7 +141,7 @@ export function ProjectMembersPanel({
       </button>
 
       <div className="project-member-list">
-        {projectMembers === undefined && <div className="admin-empty">멤버 불러오는 중…</div>}
+        {projectMembers === undefined && <div className="admin-empty">멤버 불러오는 중</div>}
         {projectMembers !== undefined && visibleProjectMembers.length === 0 && (
           <div className="project-member-empty">아직 프로젝트 멤버가 없습니다.</div>
         )}
@@ -208,7 +208,7 @@ export function ProjectMembersPanel({
               />
             </label>
             <div className="project-member-candidate-list">
-              {availableMembers === undefined && <div className="admin-empty">멤버 불러오는 중…</div>}
+              {availableMembers === undefined && <div className="admin-empty">멤버 불러오는 중</div>}
               {availableMembers?.length === 0 && (
                 <div className="admin-empty">{query ? "검색 결과가 없습니다." : "추가할 멤버가 없습니다."}</div>
               )}
@@ -241,7 +241,7 @@ export function ProjectMembersPanel({
               onClick={() => void addSelectedMembers()}
               disabled={adding || selected.size === 0}
             >
-              {adding ? "추가 중…" : `선택 ${selected.size}명 추가`}
+              {adding ? "추가 중" : `선택 ${selected.size}명 추가`}
             </button>
           </div>
         </div>

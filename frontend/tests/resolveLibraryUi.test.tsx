@@ -426,7 +426,7 @@ it("다른 생성 워크스페이스의 프로젝트도 등록·전환 없이 �
 
 it("받는 중인 빈 목록은 '항목이 없습니다'가 아니라 '불러오는 중…' — 실패 안내가 그보다 먼저다", () => {
   renderGrid(gridProps({ generations: [], loading: true }));
-  expect(host.textContent).toContain("불러오는 중…");
+  expect(host.textContent).toContain("불러오는 중");
   expect(host.textContent).not.toContain("항목이 없습니다");
   expect(host.querySelector('[role="status"]')).toBeTruthy();
   renderGrid(gridProps({ generations: [], loading: true, loadError: "down", onRetryLoad: noop }));

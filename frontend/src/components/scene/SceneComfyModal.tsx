@@ -251,7 +251,7 @@ export function SceneComfyModal({
             )}
           </div>
 
-          {loading && <div className="scene-comfy-msg">불러오는 중…</div>}
+          {loading && <div className="scene-comfy-msg">불러오는 중</div>}
           {error && <div className="scene-comfy-msg err">{error}</div>}
           {metadataNotice && <div className="scene-comfy-msg" role="status">{metadataNotice}</div>}
 

@@ -113,7 +113,7 @@ export function SpotlightMentionPicker({
           <>
             {/* 트레이 항목(앞) — 고르면 @image1 텍스트 토큰 삽입. 통합 인덱스 = 목록 내 위치 i. */}
             {trayList.length > 0 && (
-              <div className="sl-mention-sub">트레이 항목 (@image1 …)</div>
+              <div className="sl-mention-sub">트레이 항목 (@image1부터)</div>
             )}
             {trayList.map((item, i) => (
               <button

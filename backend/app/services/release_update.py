@@ -1394,7 +1394,7 @@ def start_update(
         needs_recovery = bool(carry) or force or _unfinished_install(root)
         reinstall = force  # 워커에 '같은 버전이어도 다시 설치'를 알릴지
         try:
-            write_state("checking", "최신 릴리스를 다시 확인하는 중…", root=root, current_version=current, recovery=carry)
+            write_state("checking", "최신 릴리스를 다시 확인하는 중", root=root, current_version=current, recovery=carry)
         except OSError as exc:
             # 접수 기록 전 실패: 다운로드/실행도, 같은 파일에 failed 재기록도 하지 않는다.
             raise ReleaseUpdateError(_STATE_WRITE_FAILED_MESSAGE) from exc

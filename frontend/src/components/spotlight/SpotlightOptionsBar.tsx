@@ -283,7 +283,7 @@ function VoicePicker({
   };
   const picked = voices.find((voice) => voice.id === value);
   const label = picked?.name
-    ?? (value ? (voicesDone || voicesError ? `${value} (확인 필요)` : "목소리 확인 중…") : voicesError ? "목소리 조회 실패" : "Voice");
+    ?? (value ? (voicesDone || voicesError ? `${value} (확인 필요)` : "목소리 확인 중") : voicesError ? "목소리 조회 실패" : "Voice");
   const q = query.trim().toLowerCase();
   const matched = voices.filter((voice) =>
     VOICE_FILTERS.every((filter, i) => filters[i] === "all" || VOICE_CATALOG[voice.id]?.[filter.slot] === filters[i])
@@ -357,7 +357,7 @@ function VoicePicker({
             })}
             {!shown.length && (
               <div className="sl-dd-empty">
-                {voicesError ? "목소리 목록을 불러오지 못했습니다." : voices.length ? "맞는 목소리가 없습니다." : voicesDone ? "불러온 목소리가 없습니다." : "불러오는 중…"}
+                {voicesError ? "목소리 목록을 불러오지 못했습니다." : voices.length ? "맞는 목소리가 없습니다." : voicesDone ? "불러온 목소리가 없습니다." : "불러오는 중"}
               </div>
             )}
           </div>

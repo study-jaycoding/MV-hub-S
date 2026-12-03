@@ -119,7 +119,7 @@ export function ShortcutsWindow({ onClose }: { onClose: () => void }) {
                   <div className={"sc-row" + (capturing === s.id ? " capturing" : "")}>
                     <span className="sc-label">{s.label}</span>
                     <kbd className="sc-key">
-                      {capturing === s.id ? "키를 누르세요…" : prettyBinding(cur)}
+                      {capturing === s.id ? "키를 누르세요" : prettyBinding(cur)}
                     </kbd>
                     <button
                       className="sc-edit"

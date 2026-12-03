@@ -1766,7 +1766,7 @@ export const SpotlightPrompt = forwardRef<SpotlightPromptHandle, Props>(function
               videoNote={!isVideoVoiceModel(model) ? null
                 : videoVoiceReferenceError(trayRefs) ? "영상 1개를 넣으세요 — 에셋 창·탐색기·카드에서 끌어 놓기"
                 : costContext ? `영상 ${costContext.duration.toFixed(1)}초`
-                : videoLengthFailed ? "영상 길이를 읽지 못했습니다 — 다른 영상을 넣으세요" : "영상 길이를 읽는 중…"}
+                : videoLengthFailed ? "영상 길이를 읽지 못했습니다 — 다른 영상을 넣으세요" : "영상 길이를 읽는 중"}
               liveSeedanceRoles={liveSeedanceRoles}
               onDragOver={onTrayDragOver}
               onDrop={onTrayDrop}

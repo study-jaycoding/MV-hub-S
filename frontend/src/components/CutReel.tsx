@@ -550,7 +550,7 @@ export function ReelPlayer({ clips, keys = true }: { clips: ReelClip[]; keys?: b
         )}
       </div>
       <div className="reel-vbot">
-        <div className={"reel-scrub" + (ready ? "" : " wait")} onMouseDown={onTrackDown} title={ready ? undefined : t("길이를 재는 중…")}>
+        <div className={"reel-scrub" + (ready ? "" : " wait")} onMouseDown={onTrackDown} title={ready ? undefined : t("길이를 재는 중")}>
           <div className="reel-track" ref={trackRef}>
             <div className="reel-fill" style={{ width: `${pct}%` }} />
             {clips.map((clip, i) => (i > 0 ? <i key={clip.path} style={{ left: `${startPct(i)}%` }} /> : null))}

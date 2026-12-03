@@ -1225,7 +1225,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               </div>
             </div>
           )}
-          {!isResolveLibraryRoot && importing && <div className="assets-importing">가져오는 중…</div>}
+          {!isResolveLibraryRoot && importing && <div className="assets-importing">가져오는 중</div>}
           {!isResolveLibraryRoot && <AssetsCrumbBar
             tagPanelOpen={tagPanelOpen}
             allTags={allTags}

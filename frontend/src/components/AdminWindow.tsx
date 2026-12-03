@@ -363,7 +363,7 @@ export function AdminWindow({
               {elevMsg && <div className="login-error">{elevMsg}</div>}
               <div className="admin-confirm-actions">
                 <button className="admin-confirm-yes" onClick={doElevate} disabled={elevBusy}>
-                  {elevBusy ? "확인 중…" : "권한 획득"}
+                  {elevBusy ? "확인 중" : "권한 획득"}
                 </button>
                 <button className="admin-confirm-no" onClick={() => setElevOpen(false)}>
                   취소
@@ -397,7 +397,7 @@ export function AdminWindow({
 
         <div className="admin-body">
           {loading ? (
-            <div className="admin-loading">불러오는 중…</div>
+            <div className="admin-loading">불러오는 중</div>
           ) : visibleTabs.length === 0 ? (
             <div className="admin-note">
               ⓘ 관리 권한이 없습니다. 전역 역할 Admin 을 가진 사람만 관리 메뉴가 보입니다.

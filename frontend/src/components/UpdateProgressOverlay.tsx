@@ -206,7 +206,7 @@ export function UpdateProgressOverlay() {
   const failed = state === "failed";
   const at = updateStageIndex(state);
   const percent = typeof status?.percent === "number" ? Math.min(100, Math.max(0, status.percent)) : null;
-  const stepText = note || releaseUpdateMessage(status) || "업데이트 실행기를 준비하는 중…";
+  const stepText = note || releaseUpdateMessage(status) || "업데이트 실행기를 준비하는 중";
   const blockers = updateBlockersText(status); // 강제로 끊기게 될 작업을 확인 화면에 그대로 보여준다
 
   // 새 판은 깔렸고, 이 화면만 옛 것이다 — 저장하지 못한 편집이 있어 새로고침을 사용자에게 맡긴다.
@@ -297,7 +297,7 @@ export function UpdateProgressOverlay() {
             </p>
             <div className="upd-actions">
               <button type="button" className="upd-force" onClick={() => void force()} disabled={forcing}>
-                {forcing ? "시작하는 중…" : "예, 강제로 진행"}
+                {forcing ? "시작하는 중" : "예, 강제로 진행"}
               </button>
               <button
                 type="button"

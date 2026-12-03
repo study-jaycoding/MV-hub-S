@@ -663,7 +663,7 @@ export function EditCleanFeedButton({ screen: current, onPick, onOpen }: {
             <b>{!current ? "✓" : ""}</b>{t("사용 안 함")}
           </button>
           <div className="ed-pop-sep" />
-          {list.state === "loading" && !list.screens.length && <div className="ed-pop-note">{t("모니터를 찾는 중…")}</div>}
+          {list.state === "loading" && !list.screens.length && <div className="ed-pop-note">{t("모니터를 찾는 중")}</div>}
           {list.state === "unsupported" && <div className="ed-pop-note">{t("이 브라우저는 모니터 고르기를 지원하지 않습니다(크롬에서 됩니다).")}</div>}
           {list.state === "denied" && (
             <div className="ed-pop-note">{t("크롬의 '창 관리' 허용이 필요합니다 — 주소창 왼쪽 표시에서 허용한 뒤 다시 눌러 주세요.")}</div>

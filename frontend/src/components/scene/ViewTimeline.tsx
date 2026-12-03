@@ -331,7 +331,7 @@ export function ViewTimeline({
                 disabled={downloading}
                 onClick={download}
               >
-                {downloading ? "병합 중…" : "⬇ 다운로드"}
+                {downloading ? "병합 중" : "⬇ 다운로드"}
               </button>
             )}
             <button className="vtl-close" title="닫기 (Esc)" onClick={onClose}>

@@ -29,7 +29,7 @@ it("카드 다운로드 — 허브가 정한 이름으로 받고, 이름을 묻�
   mocks.jsonFetch.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
   const first = downloadGeneration("/media/a.mp4", "g1", "vid-g1.mp4");
   const second = downloadGeneration("/media/a.mp4", "g1", "vid-g1.mp4"); // 연타 — 이름도 아직 못 받았다
-  expect(flashes()).toEqual(["1개 다운로드 시작…", "이미 받는 중입니다…"]); // 누르자마자 알린다(이름을 기다리지 않는다)
+  expect(flashes()).toEqual(["1개 다운로드 시작", "이미 받는 중입니다"]); // 누르자마자 알린다(이름을 기다리지 않는다)
   expect(asked()).toEqual([["/api/download/names", ["g1"]]]); // 생성물 id 만 보낸다 — 이름·종류는 허브가 정한다
   answer({ names: { g1: { name: NAME, numbered: true } } });
   expect(await Promise.all([first, second])).toEqual([true, true]);
@@ -90,7 +90,7 @@ it("옛 이름으로 받는 중에 같은 생성물을 다시 누르면 — 그�
   const bulk = downloadMany([{ url: "/media/a.mp4", name: "vid-g1.mp4", genId: "g1" }]); // 이름 요청이 시간을 넘겨 옛 이름으로 받는 중
   mocks.jsonFetch.mockResolvedValue({ names: { g1: { name: NAME, numbered: true } } }); // 그사이 허브는 번호를 줬다
   const single = downloadGeneration("/media/a.mp4", "g1", "vid-g1.mp4");
-  await vi.waitFor(() => expect(flashes()).toContain("이미 받는 중입니다…")); // 번호 이름을 받고도 받던 것에 붙었다
+  await vi.waitFor(() => expect(flashes()).toContain("이미 받는 중입니다")); // 번호 이름을 받고도 받던 것에 붙었다
   finish();
   expect([await single, (await bulk).ok]).toEqual([true, 1]);
   expect(saved()).toEqual(["vid-g1.mp4"]); // 받던 것을 같이 기다렸다
