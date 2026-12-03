@@ -15,6 +15,9 @@ from .async_tools import to_thread_non_abandon
 from .path_safety import safe_join
 
 
+_FOLDER_UNAVAILABLE_ERRORS = frozenset({'asset_destination_not_found', 'asset_destination_unavailable'})
+
+
 def _check(row):
     if config.READ_ONLY:
         raise DestinationError('read_only', 403)
@@ -60,6 +63,8 @@ def _check(row):
     if project and project['workspace_scope'] == 'team' and (workspace.get('scope'), workspace.get('id')) != ('team', project['workspace_id']):
         raise DestinationError('asset_workspace_changed', 409)
     if root and restored:
+        if not Path(root).is_dir():
+            raise DestinationError('asset_destination_not_found', 404)
         root = asset_mounts.canonical_path(root)
     if (not root or root_fingerprint(root) != row['root_fingerprint']
             or not asset_destination._root_matches({**row, 'root_path': root})):
@@ -96,11 +101,13 @@ def _claim():
 def _settle(row, state, *, error=None, results=None):
     if config.READ_ONLY:
         return
+    base = 60 if error in _FOLDER_UNAVAILABLE_ERRORS else 2
+    delay = min(300, base * 2 ** row['attempts']) if error else 5
     with db.get_connection() as conn:
         conn.execute("UPDATE generation_asset_destination SET state=?,last_error=?,results_json=COALESCE(?,results_json),"
             "attempts=attempts+?,next_attempt_at=?,lease_token=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_token=?",
             (state, error, json.dumps(results) if results is not None else None, int(bool(error)),
-             time.time() + (min(300, 2 ** min(row['attempts'] + 1, 9)) if error else 5),
+             time.time() + delay,
              time.time(), row['id'], row['lease_token']))
 
 
@@ -213,9 +220,12 @@ async def process_one():
         await run(_check, row)
         await run(_settle, row, 'ready')
     except ValueError as exc:
-        code = str(exc) if isinstance(exc, DestinationError) or str(exc) in (
-            'asset_destination_changed', 'unsafe_asset_destination', 'asset_content_changed', 'asset_destination_unavailable') else 'generation_copy_failed'
-        await run(_settle, row, 'skipped' if code == 'generation_unavailable' else 'failed', error=code)
+        code = str(exc) if isinstance(exc, DestinationError) or str(exc) in _FOLDER_UNAVAILABLE_ERRORS or str(exc) in (
+            'asset_destination_changed', 'unsafe_asset_destination', 'asset_content_changed') else 'generation_copy_failed'
+        state = 'skipped' if code == 'generation_unavailable' else 'failed'
+        if code in _FOLDER_UNAVAILABLE_ERRORS and row['attempts'] + 1 < 5:
+            state = 'retrying'
+        await run(_settle, row, state, error=code)
     except (OSError, RuntimeError) as exc:
         code = 'generation_media_capacity' if str(exc) == 'generation_media_capacity' else 'generation_copy_retry'
         await run(_settle, row, 'failed' if row['attempts'] + 1 >= 5 else 'retrying', error=code)

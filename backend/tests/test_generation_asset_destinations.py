@@ -633,3 +633,208 @@ def test_old_backup_without_new_scrubber_contains_no_absolute_paths(worker, monk
     tick(worker)
     assert not list((other / 'second').iterdir())
     assert conn.execute("SELECT state,last_error FROM generation_asset_destination WHERE relative_dir='second'").fetchone()[:] == ('failed', 'asset_destination_changed')
+
+
+@pytest.fixture
+def s2_worker(worker, monkeypatch):
+    from types import SimpleNamespace
+    service, _, conn, base = worker
+    finish(worker)
+    conn.execute("UPDATE generation_asset_destination SET state='ready' WHERE relative_dir='second'")
+    clock = [1000.0]
+    monkeypatch.setattr(service, 'time', SimpleNamespace(time=lambda: clock[0]))
+    return service, conn, base, clock
+
+
+def s2_row(conn):
+    return dict(conn.execute("SELECT * FROM generation_asset_destination WHERE relative_dir='first'").fetchone())
+
+
+@pytest.mark.parametrize('code', ['asset_destination_not_found', 'asset_destination_unavailable'])
+@pytest.mark.parametrize('failures', [1, 5])
+def test_s2_folder_retry_deadlines_limit_and_recovery(s2_worker, monkeypatch, code, failures):
+    service, conn, base, clock = s2_worker
+    folder = base / 'assets/first'
+    offline = [True]
+    original_copy = service.asset_destination.copy_one
+    def copy(**kwargs):
+        if offline[0]:
+            folder.rmdir()
+        return original_copy(**kwargs)
+    if code == 'asset_destination_not_found':
+        folder.rmdir()
+    else:
+        monkeypatch.setattr(service.asset_destination, 'copy_one', copy)
+    for attempt, delay in enumerate([60, 120, 240, 300, 300][:failures], 1):
+        if code == 'asset_destination_unavailable':
+            folder.mkdir(exist_ok=True)
+        assert asyncio.run(service.process_one())
+        row = s2_row(conn)
+        assert (row['state'], row['attempts'], row['last_error']) == (
+            'failed' if attempt == 5 else 'retrying', attempt, code)
+        assert row['next_attempt_at'] == clock[0] + delay
+        assert row['lease_token'] is None and row['lease_until'] is None
+        assert not list((base / 'assets').rglob('*.png'))
+        assert not list(base.rglob('*.part'))
+        if attempt < failures:
+            clock[0] = row['next_attempt_at'] - 0.01
+            assert not asyncio.run(service.process_one())
+            assert s2_row(conn) == row
+            clock[0] += 0.02
+    offline[0] = False
+    folder.mkdir(exist_ok=True)
+    if failures == 5:
+        clock[0] += 1000
+        assert not asyncio.run(service.process_one())
+        assert s2_row(conn) == row
+        service.retry(conn, 'artist')
+        assert (s2_row(conn)['state'], s2_row(conn)['attempts'], s2_row(conn)['next_attempt_at']) == ('waiting_result', 0, 0)
+    else:
+        clock[0] = row['next_attempt_at'] - 0.01
+        assert not asyncio.run(service.process_one())
+        clock[0] += 0.02
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert (row['state'], row['attempts'], row['last_error']) == ('ready', 0 if failures == 5 else 1, None)
+    assert row['next_attempt_at'] == clock[0] + 5
+    assert len(json.loads(row['results_json'])) == 2
+    assert all(item['ready'] for item in json.loads(row['results_json']))
+    assert {p.name for p in folder.iterdir()} == {'one.png', 'two.png'}
+    for name in ('one.png', 'two.png'):
+        assert (folder / name).read_bytes() == (base / 'media' / name).read_bytes()
+
+
+def test_s2_partial_results_survive_folder_error_and_manual_retry(s2_worker, monkeypatch):
+    service, conn, base, clock = s2_worker
+    original_copy = service.asset_destination.copy_one
+    original_cache = service.media_cache.cache_url_result
+    downloads = []
+    offline = [True]
+    def copy(**kwargs):
+        if offline[0] and kwargs['original_name'] == 'two.png':
+            raise ValueError('asset_destination_unavailable')
+        return original_copy(**kwargs)
+    async def cache(url, **kwargs):
+        downloads.append(url)
+        return await original_cache(url, **kwargs)
+    monkeypatch.setattr(service.asset_destination, 'copy_one', copy)
+    monkeypatch.setattr(service.media_cache, 'cache_url_result', cache)
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    saved = json.loads(row['results_json'])
+    assert row['state'] == 'retrying' and row['attempts'] == 1
+    assert [item['ready'] for item in saved] == [True, False]
+    first = base / 'assets/first/one.png'
+    stamp = first.stat().st_mtime_ns
+    assert service.status(conn, 'artist')[0]['ready'] == 1
+    service.retry(conn, 'artist')
+    assert s2_row(conn)['results_json'] == row['results_json']
+    assert s2_row(conn)['attempts'] == 0
+    offline[0] = False
+    assert asyncio.run(service.process_one())
+    final = s2_row(conn)
+    assert final['state'] == 'ready'
+    assert json.loads(final['results_json'])[0] == saved[0]
+    assert first.stat().st_mtime_ns == stamp
+    assert len(list(first.parent.iterdir())) == 2
+    assert sum(url.endswith('one.png') for url in downloads) == 1
+    assert sum(url.endswith('two.png') for url in downloads) == 2
+
+
+def test_s2_valid_lease_blocks_manual_retry_and_expired_lease_is_reclaimed(s2_worker):
+    service, conn, base, clock = s2_worker
+    folder = base / 'assets/first'
+    folder.rmdir()
+    assert asyncio.run(service.process_one())
+    conn.execute("UPDATE generation_asset_destination SET lease_token='busy',lease_until=? WHERE relative_dir='first'", (clock[0] + 600,))
+    row = s2_row(conn)
+    service.retry(conn, 'artist')
+    assert s2_row(conn) == row
+    folder.mkdir()
+    clock[0] = row['lease_until']
+    assert not asyncio.run(service.process_one())
+    clock[0] += 0.01
+    assert asyncio.run(service.process_one())
+    final = s2_row(conn)
+    assert (final['state'], final['attempts'], final['lease_token'], final['lease_until']) == ('ready', 1, None, None)
+    assert len(list(folder.iterdir())) == 2
+
+
+@pytest.mark.parametrize('changed_root', [False, True])
+def test_s2_restored_missing_root_precedes_canonical_and_visible_changed_root_fails(s2_worker, monkeypatch, changed_root):
+    service, conn, base, clock = s2_worker
+    root = base / 'assets'
+    original_canonical = service.asset_mounts.canonical_path
+    calls = []
+    def canonical(path):
+        calls.append(path)
+        return original_canonical(path)
+    state = {'id': 'restored', 'confirmed': [{'name': 'Project', 'path': str(root)}]}
+    monkeypatch.setattr(service.asset_mounts, 'restore_state', lambda *args: state)
+    monkeypatch.setattr(service.asset_mounts, 'canonical_path', canonical)
+    if changed_root:
+        other = base / 'other'
+        (other / 'first').mkdir(parents=True)
+        conn.execute("UPDATE project SET asset_root_path=? WHERE id='p'", (str(other),))
+    else:
+        root.rename(base / 'offline')
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert row['attempts'] == 1
+    assert not list((base / 'other' if changed_root else base / 'offline').rglob('*.png'))
+    if changed_root:
+        assert calls
+        assert (row['state'], row['last_error']) == ('failed', 'asset_destination_changed')
+    else:
+        assert calls == []
+        assert (row['state'], row['last_error'], row['next_attempt_at']) == ('retrying', 'asset_destination_not_found', clock[0] + 60)
+        (base / 'offline').rename(root)
+        clock[0] = row['next_attempt_at'] + 0.01
+        assert asyncio.run(service.process_one())
+        assert calls and s2_row(conn)['state'] == 'ready'
+        assert len(list((root / 'first').iterdir())) == 2
+
+
+@pytest.mark.parametrize('error,state,code', [
+    (ValueError('unsafe_asset_destination'), 'failed', 'unsafe_asset_destination'),
+    (ValueError('asset_destination_changed'), 'failed', 'asset_destination_changed'),
+    (ValueError('asset_content_changed'), 'failed', 'asset_content_changed'),
+    (ValueError('unrecognized'), 'failed', 'generation_copy_failed'),
+    (admission.DestinationError('asset_context_changed', 409), 'failed', 'asset_context_changed'),
+    (admission.DestinationError('generation_unavailable', 404), 'skipped', 'generation_unavailable'),
+    (OSError('synthetic disk failure'), 'retrying', 'generation_copy_retry'),
+    (RuntimeError('generation_media_capacity'), 'retrying', 'generation_media_capacity'),
+])
+def test_s2_other_errors_keep_classification_and_fast_delay(s2_worker, monkeypatch, error, state, code):
+    service, conn, base, clock = s2_worker
+    def fail(row):
+        raise error
+    monkeypatch.setattr(service, '_results', fail)
+    for attempts in range(5 if state == 'retrying' else 1):
+        assert asyncio.run(service.process_one())
+        row = s2_row(conn)
+        assert (row['state'], row['attempts'], row['last_error']) == ('failed' if attempts == 4 else state, attempts + 1, code)
+        assert row['next_attempt_at'] == clock[0] + 2 * 2 ** attempts
+        clock[0] = row['next_attempt_at'] + 0.01
+    assert not list((base / 'assets').rglob('*.png'))
+
+
+def test_s2_folder_delay_uses_attempts_already_spent_on_other_errors(s2_worker, monkeypatch):
+    service, conn, base, clock = s2_worker
+    original = service._results
+    def fail(row):
+        raise OSError('synthetic')
+    monkeypatch.setattr(service, '_results', fail)
+    assert asyncio.run(service.process_one())
+    row = s2_row(conn)
+    assert (row['attempts'], row['next_attempt_at']) == (1, clock[0] + 2)
+    monkeypatch.setattr(service, '_results', original)
+    (base / 'assets/first').rmdir()
+    for attempts, delay in [(2, 120), (3, 240), (4, 300), (5, 300)]:
+        clock[0] = row['next_attempt_at'] + 0.01
+        assert asyncio.run(service.process_one())
+        row = s2_row(conn)
+        assert row['attempts'] == attempts
+        assert row['state'] == ('failed' if attempts == 5 else 'retrying')
+        assert row['last_error'] == 'asset_destination_not_found'
+        assert row['next_attempt_at'] == clock[0] + delay
