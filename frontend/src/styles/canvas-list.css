@@ -1,6 +1,6 @@
 /* 목록 화면 = 왼쪽 구조 트리 + 오른쪽 본문(Jay 12-02) — 스크롤은 칸마다 따로 */
 /* 시안 v2(Jay 12-02 ②-1) — 트리 폭 260 · 큰 제목 22px */
-.canvas-list { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); overflow: hidden; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px, #131416; /* 바탕 = 캔버스 판·어셋 그래프와 같은 힉스필드 색(Jay 12-03) */ }
+.canvas-list { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); overflow: hidden; background: #131416; /* 바탕 = 캔버스 판·어셋 그래프와 같은 힉스필드 색 · 점 격자 없음(Jay 12-03) */ }
 .canvas-list-main { min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
 /* 트리가 앱 왼쪽 사이드바에 있을 때(Jay 12-02 '목록 볼 때만') — 목록은 본문 한 칸, 트리는 사이드바 높이를 채운다 */
 .canvas-list.side-tree { grid-template-columns: minmax(0, 1fr); }
@@ -27,7 +27,8 @@
 .canvas-list-menu > button.desc:not(:disabled):hover small, .canvas-list-menu > button.desc:focus-visible small { color: inherit; opacity: .75; }
 .canvas-list-tool:focus-visible, .canvas-list-pages-btn:focus-visible, .canvas-list-fold:focus-visible, .canvas-list-plus:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .canvas-list-header input, .canvas-list-header select, .canvas-list-name-input { min-height: 30px; border: 1px solid var(--border2); border-radius: 8px; padding: 5px 10px; background: var(--panel); color: var(--text); }
-.canvas-list-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px 16px; align-items: start; }
+/* 격자 카드 최소 폭 230px × 보기 창 Card size(--canvas-card-scale, 0.7~1.7 — Jay 12-03). 리스트 보기는 줄 모양이 정해져 있어 안 듣는다 */
+.canvas-list-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(230px * var(--canvas-card-scale, 1)), 1fr)); gap: 18px 16px; align-items: start; }
 .canvas-list-card { position: relative; min-width: 0; }
 .canvas-list-open { display: flex; flex-direction: column; gap: 5px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .canvas-list-preview { display: block; position: relative; width: 100%; aspect-ratio: 1.6; border: 1px solid var(--border2); border-radius: 13px; background: var(--panel2); overflow: hidden; }
@@ -38,7 +39,8 @@
 .canvas-list-name { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
 .canvas-list-name svg { width: 16px; height: 16px; flex: none; }
 .canvas-list-count, .canvas-list-workspace, .canvas-list-folder { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.canvas-list-grid .canvas-list-workspace, .canvas-list-grid .canvas-list-folder { display: none; }
+/* 이름 칸(.canvas-list-info) — 격자는 풀어서 이름만(공간·폴더 줄·칩·폴더 큰 수·›·'페이지' 글자는 리스트 A4 에서만 그린다) */
+.canvas-list-grid .canvas-list-info { display: contents; }
 /* 격자 카드 이름은 칸 제목보다 한 단계 낮게(시안 v2 ②-1 — 크기 차이) */
 .canvas-list-grid .canvas-list-name { font-size: 13px; font-weight: 600; }
 /* 카드 정보(시안 ③) — 노드·생성, 숫자만 밝게 */
@@ -65,13 +67,16 @@
 .canvas-list-star-btn:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .canvas-list-star-btn::after { content: attr(data-tip); position: absolute; left: -4px; bottom: calc(100% + 6px); padding: 4px 8px; border: 1px solid var(--border2); border-radius: 7px; background: #26282d; color: var(--text); font-size: 11px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; }
 .canvas-list-star-btn:hover::after, .canvas-list-star-btn:focus-visible::after { opacity: 1; }
-.canvas-list-list .canvas-list-star-btn { top: auto; bottom: 7px; left: 10px; } /* 목록 보기도 같은 크기(28px·별 18px, Codex 리뷰 중간 1) */
+/* 리스트(A4) — 미리보기 왼쪽 아래(별 16px, 미리보기 모서리에서 6px) */
+.canvas-list-list .canvas-list-star-btn { top: auto; bottom: calc(50% - var(--row-thumb-h) / 2); left: var(--row-pad-l); }
+.canvas-list-list .canvas-list-star-btn svg { width: 16px; height: 16px; }
 /* 페이지 칩(시안 모음) — 라임 아이콘 + 수 + ▾, 누르면 Pages 목록(떠 있는 판). 격자 보기는 정보 줄 오른쪽 끝, 목록 보기는 페이지 열 */
 .canvas-list-pages-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid rgba(var(--accent-rgb), .6); border-radius: 6px; background: rgba(var(--accent-rgb), .14); color: var(--accent); font-size: 11.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .canvas-list-pages-btn:hover, .canvas-list-pages-btn[aria-expanded="true"] { background: rgba(var(--accent-rgb), .26); }
 .canvas-list-pages-btn svg { flex: none; width: 12px; height: 12px; }
 .canvas-list-pages-btn b { font-variant-numeric: tabular-nums; }
-.canvas-list-pages-btn > span[aria-hidden] { font-size: 9px; opacity: .8; }
+.canvas-list-pages-num, .canvas-list-pages-label { display: inline-flex; align-items: center; gap: 4px; }
+.canvas-list-pages-label > span[aria-hidden] { font-size: 9px; opacity: .8; }
 /* 한 판 카드(시안 모음, 격자 보기) — 미리보기 + 정보를 둥근 상자 하나에 · 지금 연 캔버스 = 카드 테두리 라임. 작은 그림 줄·겹친 종이 표식은 없앴다 */
 /* 제목·정보 칸 = 폴더 카드와 같은 색(미리보기와 갈리게) · 미리보기 = 캔버스 판 바탕(scene.css .scene-board #131416 — 변수가 없어 같은 값) 한 가지,
    점 격자 없음 · 노드(미니맵)만 아래로 갈수록 투명 — 미니맵 상자 22%(미리보기 약 35%)부터 맨 아래 완전 투명(Jay 12-02 시안 A) */
@@ -103,17 +108,18 @@
 .canvas-list-new i svg { display: block; width: 20px; height: 20px; } /* ＋ 는 글자 대신 그림 — 글꼴 높이로 아래·오른쪽에 쏠리던 것(시안 ①) */
 .canvas-list-new strong { font-size: 14px; }
 .canvas-list-new:disabled { opacity: .5; cursor: default; }
-/* 칸 제목 = 'Favorites (N) ⌄' · 'Folders (N) ⌄' · 'Canvases (N) ⌄' — 세 칸 같은 모양(시안 모음). 격자 보기는 가는 줄 없이, 목록 보기는 끝까지 가는 줄 */
+/* 칸 제목 = 'Favorites (N) ⌄' · 'Folders (N) ⌄' · 'Canvases (N) ⌄' — 세 칸 같은 모양(시안 모음). 가는 줄 없음(리스트 A4 도, Jay 12-03) */
 .canvas-list-section { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 8px 0 -4px; font-size: 15px; }
 .canvas-list-section b { font-weight: 800; }
-.canvas-list-section::after { content: ""; flex: 1; height: 1px; margin-left: 4px; background: var(--border); }
 .canvas-list-section-count { color: var(--muted); font-weight: 600; }
-.canvas-list-grid .canvas-list-section::after { display: none; }
+/* 리스트(A4)의 제목 옆 작은 ＋(새 폴더·새 캔버스) — 뒤의 .canvas-list-list .canvas-list-plus(32px)보다 세게 */
+.canvas-list .canvas-list-section .canvas-list-plus { width: 24px; height: 24px; }
+.canvas-list .canvas-list-section .canvas-list-plus svg { width: 14px; height: 14px; }
 /* 칸 줄 — 맨 앞 46px 칸(둥근 ＋ 또는 빈 칸, 세 칸이 같은 세로줄) + 카드 격자. ＋ 는 첫 줄 카드의 가운데 높이(폴더 카드 78px · 캔버스 미리보기 최소 144px) */
 .canvas-list-lane { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
-.canvas-list-slot { flex: none; width: 46px; height: 144px; display: grid; place-items: center; }
+.canvas-list-slot { flex: none; width: 46px; height: calc(144px * var(--canvas-card-scale, 1)); display: grid; place-items: center; }
 .canvas-list-lane.folders .canvas-list-slot { height: 78px; }
-.canvas-list-cells { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px 16px; align-items: start; }
+.canvas-list-cells { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(230px * var(--canvas-card-scale, 1)), 1fr)); gap: 18px 16px; align-items: start; }
 .canvas-list-plus { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--text) 13%, transparent); color: var(--text); cursor: pointer; }
 .canvas-list-plus:not(:disabled):hover { background: color-mix(in srgb, var(--text) 20%, transparent); }
 .canvas-list-plus:disabled { opacity: .45; cursor: default; }
@@ -162,25 +168,75 @@
 .canvas-list-menu > button:not(:disabled):hover svg, .canvas-list-menu > button:focus-visible svg, .canvas-list-menu > button.danger svg { color: inherit; }
 .canvas-list-menu > button kbd { margin-left: auto; padding-left: 14px; color: var(--muted2); font: inherit; font-size: 11.5px; }
 .canvas-list-menu > hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
-.canvas-list-list .canvas-list-items { display: flex; flex-direction: column; gap: 8px; }
-.canvas-list-list .canvas-list-card { width: 100%; border: 1px solid var(--border2); border-radius: 10px; background: var(--panel2); }
-.canvas-list-list .canvas-list-current { border-color: var(--accent); }
-/* 목록 보기 열 — 미리보기 · 이름 · 공간 · 폴더 · 노드 · 생성 · 페이지(마지막 140px 열 자리에 페이지 단추를 얹는다) */
-.canvas-list-list .canvas-list-open, .canvas-list-columns { display: grid; grid-template-columns: 80px minmax(120px, 2fr) minmax(90px, 1fr) minmax(60px, 1fr) 56px 56px 140px; align-items: center; gap: 16px; padding: 7px 42px 7px 10px; }
-.canvas-list-list .canvas-list-stats { display: contents; }
-.canvas-list-list .canvas-list-stat-label { display: none; }
-.canvas-list-list .canvas-list-stat-pages { display: block; }
-/* 페이지 칩은 그 열(140px) 자리에 — 칩은 짧아(아이콘·수·▾) 줄을 바꾸지 않는다 */
-.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 50%; left: calc(100% - 42px - 140px); max-width: 140px; margin: 0; box-sizing: border-box; transform: translateY(-50%); }
-.canvas-list-list .canvas-list-section, .canvas-list-list .canvas-list-folder-card { align-self: stretch; } /* 목록 판은 align-items: start 라 칸 제목 줄·카드가 줄어들었다 */
-/* 목록 보기의 폴더 카드 = 한 줄(아이콘 · 이름 · 수) */
-.canvas-list-list .canvas-list-folder-open { height: 50px; gap: 12px; padding-left: 14px; }
-.canvas-list-list .canvas-list-folder-open > svg { width: 24px; height: 24px; }
-.canvas-list-list .canvas-list-folder-open > span { flex-direction: row; align-items: baseline; gap: 10px; }
-.canvas-list-columns { width: 100%; color: var(--muted); font-size: 12px; box-sizing: border-box; }
-.canvas-list-list .canvas-list-preview { border: 0; border-radius: 6px; box-shadow: none; background: var(--panel); }
+/* 리스트 보기 A4(Jay 12-03 시안 — 큰 줄) — 왼쪽 워크스페이스 색 띠 · 136×85 미리보기 · 이름 + 공간·폴더 줄 · 노드·생성·페이지 큰 숫자 칸 · ⋯.
+   칸 머리 줄 없음. 치수는 변수 하나로 — 좁은 창은 아래 @media 가 변수만 바꾼다. 페이지 칩·⋯·별은 여는 단추 밖 단추라 같은 변수로 자리를 맞춘다 */
+.canvas-list.canvas-list-list { --row-thumb-w: 136px; --row-thumb-h: 85px; --row-cell: 90px; --row-num: 20px; --row-name: 16px; --row-gap: 18px; --row-pad-l: 18px; --row-end: 14px; }
+.canvas-list-list .canvas-list-items { display: flex; flex-direction: column; gap: 8px; max-width: 1240px; }
+.canvas-list-list .canvas-list-card { width: 100%; border: 1px solid rgba(255, 255, 255, .1); border-radius: 11px; background: #1b1c1f; }
+.canvas-list-list .canvas-list-card::before { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; z-index: 1; width: 6px; border-radius: 11px 0 0 11px; background: #3a3d44; pointer-events: none; }
+.canvas-list-list .canvas-list-card.has-ws::before { background: hsl(var(--ws-h) 60% 55%); }
+.canvas-list-list .canvas-list-card:hover { border-color: rgba(255, 255, 255, .2); background: #222327; }
+.canvas-list-list .canvas-list-card.canvas-list-current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.canvas-list-list .canvas-list-open { flex-direction: row; align-items: center; gap: var(--row-gap); box-sizing: border-box; min-height: calc(var(--row-thumb-h) + 16px);
+  padding: 8px calc(var(--row-end) + 44px) 8px var(--row-pad-l); border-radius: 10px; }
+.canvas-list-list .canvas-list-open:focus-visible { border-radius: 11px; }
+.canvas-list-list .canvas-list-preview { flex: none; width: var(--row-thumb-w); height: var(--row-thumb-h); aspect-ratio: auto; border: 1px solid var(--border); border-radius: 8px; box-shadow: none; background: #131416; }
+.canvas-list-list .canvas-list-current .canvas-list-preview { border-color: var(--border); box-shadow: none; }
+.canvas-list-list .canvas-list-empty-preview { color: var(--muted2); font-size: 11.5px; }
 .canvas-list-list .canvas-list-current-badge { display: none; }
+.canvas-list-list .canvas-list-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.canvas-list-list .canvas-list-name { min-width: 0; margin: 0; gap: 8px; font-size: var(--row-name); font-weight: 800; overflow-wrap: normal; }
 .canvas-list-list .canvas-list-current .canvas-list-name { color: var(--accent); }
+.canvas-list-list .canvas-list-name > svg, .canvas-list-list .canvas-list-name > .ws-mark-box { display: none; } /* 띠·칩이 대신 */
+.canvas-list-list .canvas-list-name-text { min-width: 0; white-space: nowrap; overflow: hidden; }
+.canvas-list-list .canvas-list-name-text[data-overflow="true"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.canvas-list-list .canvas-list-name-input { max-width: 360px; font-size: 15px; font-weight: 700; }
+.canvas-list-list :is(.canvas-list-name, .canvas-list-folder-open) > .canvas-list-chip { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 800; }
+.canvas-list-chip.current { background: var(--accent); color: var(--accent-ink); }
+.canvas-list-chip.away { background: rgba(111, 134, 234, .18); color: #9fb0f5; }
+.canvas-list-chip.away svg { width: 12px; height: 12px; }
+.canvas-list-list .canvas-list-folder-open > .canvas-list-chip.drop { padding: 3px 9px; border-radius: 6px; background: rgba(var(--accent-rgb), .16); color: var(--accent); font-size: 12px; font-weight: 700; }
+.canvas-list-list .canvas-list-meta { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.canvas-list-list .canvas-list-workspace { display: inline-flex; align-items: center; gap: 6px; color: var(--muted2); font-size: inherit; font-weight: 700; overflow-wrap: normal; }
+.canvas-list-list .has-ws .canvas-list-workspace { color: #d9dbe0; } /* 글자 표가 색을 맡고 이름은 흰색(워크스페이스 고르기 목록과 같게) */
+.canvas-list-list .canvas-list-folder { display: inline-flex; align-items: center; gap: 4px; font-size: inherit; overflow-wrap: normal; }
+.canvas-list-list .canvas-list-folder::before { content: "·"; margin-right: 4px; color: var(--muted2); }
+.canvas-list-list .canvas-list-folder svg { flex: none; width: 13px; height: 13px; color: #6c717b; }
+/* 큰 숫자 칸 셋 — 숫자 위·이름 밑(아이콘 없음), 0 은 흐리게. 페이지가 있으면 그 칸 자리에 페이지 칩이 얹힌다 */
+.canvas-list-list .canvas-list-stats { flex: none; align-self: stretch; display: flex; flex-wrap: nowrap; align-items: stretch; gap: 0; margin: 6px 0; }
+.canvas-list-list :is(.canvas-list-stat, .canvas-list-stat-pages) { width: var(--row-cell); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-left: 1px solid rgba(255, 255, 255, .07); color: var(--muted); font-size: 11px; }
+.canvas-list-list .canvas-list-stat svg { display: none; }
+.canvas-list-list :is(.canvas-list-stat, .canvas-list-stat-pages) b { order: -1; color: var(--text); font-size: var(--row-num); font-weight: 800; font-variant-numeric: tabular-nums; }
+.canvas-list-list .canvas-list-stat b.zero, .canvas-list-list .canvas-list-stat-pages b { color: var(--muted2); }
+/* 페이지 칸(페이지가 있을 때) = 라임 큰 수 + 떨어진 수 '+N' 주황 배지 + '페이지 ▾' — 여는 단추 밖이라 숫자 칸 셋째 자리에 얹는다(여는 단추 위아래 8 + 칸 6 = 14) */
+.canvas-list-list .canvas-list-pages-btn { position: absolute; top: 14px; bottom: 14px; right: calc(var(--row-end) + 44px); width: var(--row-cell); height: auto; flex-direction: column; justify-content: center; gap: 2px; padding: 0;
+  border: 0; border-left: 1px solid rgba(255, 255, 255, .07); border-radius: 0 8px 8px 0; background: transparent; }
+.canvas-list-list .canvas-list-pages-btn:hover, .canvas-list-list .canvas-list-pages-btn[aria-expanded="true"] { background: rgba(var(--accent-rgb), .08); }
+.canvas-list-list .canvas-list-pages-btn > svg { display: none; }
+.canvas-list-list .canvas-list-pages-num b { font-size: var(--row-num); font-weight: 800; }
+.canvas-list-list .canvas-list-pages-label { font-size: 11px; font-weight: 700; }
+.canvas-list-list .canvas-list-pages-btn .canvas-list-count-badge.loose::before { content: "+"; }
+.canvas-list-list .canvas-list-card > .canvas-list-more { top: 50%; right: var(--row-end); width: 26px; height: 26px; border-radius: 7px; background: rgba(255, 255, 255, .08); transform: translateY(-50%); }
+.canvas-list-list .canvas-list-section, .canvas-list-list .canvas-list-folder-card { align-self: stretch; } /* 목록 판은 align-items: start 라 칸 제목 줄·카드가 줄어들었다 */
+/* 폴더 줄(A4) — 같은 상자, 폴더 그림은 미리보기 칸 가운데 · 큰 수 + '캔버스' 는 페이지 칸 자리 · › 는 ⋯ 자리(⋯ 가 뜨면 숨김) · 끌어 놓는 중 = 라임 */
+.canvas-list-list .canvas-list-folder-card { border-color: rgba(255, 255, 255, .06); border-radius: 11px; background: #1b1c1f; }
+.canvas-list-list .canvas-list-folder-card:is(:hover, :focus-within) { background: #222327; }
+.canvas-list-list .canvas-list-folder-card.drop { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: rgba(var(--accent-rgb), .08); }
+.canvas-list-list .canvas-list-folder-open { height: auto; min-height: 62px; gap: var(--row-gap); padding: 8px var(--row-end) 8px var(--row-pad-l); border-radius: 10px; }
+.canvas-list-list .canvas-list-folder-open > svg { width: var(--row-thumb-w); height: 30px; }
+.canvas-list-list .canvas-list-folder-open b { font-size: var(--row-name); }
+.canvas-list-list .canvas-list-folder-open small { display: none; }
+.canvas-list-list .canvas-list-folder-open > .canvas-list-folder-count { flex: none; width: var(--row-cell); margin-left: auto; display: flex; flex-direction: column; align-items: center; gap: 0; color: var(--muted); font-size: 11px; }
+.canvas-list-list .canvas-list-folder-count b { color: var(--text); font-size: var(--row-num); font-variant-numeric: tabular-nums; }
+.canvas-list-list .canvas-list-folder-open > .canvas-list-folder-chev { flex: none; width: 26px; display: grid; place-items: center; color: var(--muted); }
+.canvas-list-list .canvas-list-folder-chev svg { width: 14px; height: 14px; }
+.canvas-list-list .canvas-list-folder-card:not(.empty):is(:hover, :focus-within) .canvas-list-folder-chev { visibility: hidden; }
+.canvas-list-list .canvas-list-folder-card .canvas-list-more { right: var(--row-end); }
+/* 트리에서 고른 캔버스의 페이지 카드도 같은 줄 — 이름이 남은 폭 */
+.canvas-list-list .canvas-tree-page .canvas-list-name { flex: 1; }
+@media (max-width: 1100px) {
+  .canvas-list.canvas-list-list { --row-thumb-w: 112px; --row-thumb-h: 70px; --row-cell: 66px; --row-num: 17px; --row-name: 15px; --row-gap: 14px; --row-pad-l: 16px; --row-end: 12px; }
+}
 .canvas-list-list .canvas-list-new { flex-direction: row; align-items: center; margin-bottom: 10px; }
 .canvas-list-list .canvas-list-new > span { width: 48px; height: 40px; }
 .canvas-list-list .canvas-list-section { margin-top: 10px; }
@@ -303,8 +359,7 @@
   .canvas-list-main > .canvas-list-header:not(.canvas-tree-head) { top: -18px; margin: -14px -14px 4px; padding: 14px 14px 10px; }
   .canvas-list-tools { margin-left: 0; width: 100%; }
   .canvas-list-tools input { flex: 1 1 100%; width: auto; }
-  .canvas-list-items, .canvas-list-cells { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-  .canvas-list-slot { height: 112px; }
-  .canvas-list-list .canvas-list-open, .canvas-list-columns { grid-template-columns: 60px minmax(90px, 1fr) 48px 48px 140px; gap: 8px; }
-  .canvas-list-list .canvas-list-workspace, .canvas-list-list .canvas-list-folder, .canvas-list-columns > span:nth-child(3), .canvas-list-columns > span:nth-child(4) { display: none; }
+  .canvas-list-items, .canvas-list-cells { grid-template-columns: repeat(auto-fill, minmax(calc(180px * var(--canvas-card-scale, 1)), 1fr)); }
+  .canvas-list-slot { height: calc(112px * var(--canvas-card-scale, 1)); }
+  .canvas-list.canvas-list-list { --row-thumb-w: 88px; --row-thumb-h: 55px; --row-cell: 52px; --row-num: 16px; --row-name: 14px; --row-gap: 10px; --row-pad-l: 14px; --row-end: 10px; }
 }

@@ -42,6 +42,7 @@ const menu = (id: string) => click(view.container.querySelector(`[data-canvas-id
 
 beforeEach(async () => {
   vi.resetModules(); localStorage.clear(); sessionStorage.clear(); window.name = "";
+  window.history.replaceState(null, ""); // 앞 시험의 기록이 새로 고침처럼 이어지지 않게(App 이 처음에 지금 기록의 캔버스 보기를 읽는다)
   rows = [makeScene("A"), { ...makeScene("B"), workspace: { id: "team-b", name: "Team B" } }];
   away = new Set(); whole = false; canvasFloating = false; fixed = false; running = false; rejectSelect = false; deferIo = false; authEmail = "fixture@example.invalid";
   board = null; flushes.length = 0; forwarded.mockClear(); ioRuns.mockClear(); sceneWindowOpen.mockClear();
@@ -184,6 +185,20 @@ it("툴바에는 [목록 | 캔버스]가 없고 단추는 탭 줄의 첫 탭보�
   expect(listButton().compareDocumentPosition(firstTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 it("씬별 창에는 목록 전환을 제공하지 않는다", async () => { fixed = true; await mount(); expect(listButton()).toBeUndefined(); });
+// 새로 고침(F5) — 브라우저는 지금 기록의 state 를 지킨다. 목록에서 F5 하면 열려 있던 캔버스로 가 버렸다(Jay 12-03)
+const reloadFrom = (cv: object) => window.history.replaceState({ chv: { tab: "compose", focusId: null, ov: null, key: 0, cv } }, "");
+it("목록 화면에서 새로 고침 = 목록·들어간 폴더 그대로 — 판으로 가지 않는다(Jay 12-03)", async () => {
+  rows = [{ ...makeScene("A"), tabFolder: { id: "f", name: "Folder" } }, makeScene("C")];
+  reloadFrom({ list: true, scene: "A", folder: "f" }); await mount();
+  expect(view.container.querySelector("[data-board]")).toBeNull(); expect(listButton().getAttribute("aria-pressed")).toBe("true");
+  expect(view.container.querySelector(".canvas-list-header h2")?.textContent).toBe("Folder");
+  expect(window.history.state.chv.cv).toEqual({ list: true, scene: "A", folder: "f" });
+  backToCanvas(); await settle(); expect(view.container.querySelector("[data-board]")).not.toBeNull(); // 판으로 가는 길은 그대로
+});
+it.each([[false, false], [true, true]])("새로 고침 전 목록=%s · 캔버스 창=%s — 판으로 시작한다(캔버스 창엔 목록이 없다)", async (wasList, isFixed) => {
+  fixed = isFixed; reloadFrom({ list: wasList, scene: "A" }); await mount();
+  expect(view.container.querySelector("[data-board]")).not.toBeNull(); expect(view.container.querySelector(".canvas-list")).toBeNull();
+});
 it.each(["scene", "canvas"])("%s 창의 판이 감시하는 id는 메인 App에서 중복 조회하지 않는다", async kind => {
   if (kind === "scene") away.add("A");
   else canvasFloating = true;

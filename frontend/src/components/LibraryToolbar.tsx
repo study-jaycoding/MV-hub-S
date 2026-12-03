@@ -20,7 +20,8 @@ import { ViewControls } from "./common/ViewControls";
 const LIB_LS = makeStore("ch.lib.");
 
 interface Props {
-  canvasView?: { list: boolean; away: boolean; count: number }; // 목록 전환 단추는 탭 줄 맨 앞(SceneBar listView, Jay 12-02)
+  // 목록 전환 단추는 탭 줄 맨 앞(SceneBar listView, Jay 12-02) · scale = 목록을 볼 때 보기 창 Card size 가 움직이는 목록 카드 크기(Jay 12-03)
+  canvasView?: { list: boolean; away: boolean; count: number; scale: number; onScale: (v: number) => void };
   typeFilter: MediaFilter;
   onTypeFilter: (t: MediaFilter) => void;
   scale: number;
@@ -223,15 +224,18 @@ export function LibraryToolbar({
   const menuInFilters = (!boardMode && !!onSetMasonry) || !!canvasMenu;
   // 실패·차단 정리를 단추 창의 Activity 로 옮긴 툴바(필터 창 · 씬 캔버스 창)는 빨간 단추가 없다
   const clearInMenu = (!!workspaceFilter && !!onToggleHideFailed) || !!canvasMenu;
+  // 캔버스 목록을 볼 때는 크기 조절이 보드 줌 대신 목록 카드 크기(Jay 12-03)
+  const listSize = canvasView?.list ? canvasView : null;
+  const zoom = listSize ? undefined : onZoomValue;
   const viewControls = (
     <ViewControls
       fitContain={!fill}
       onToggleFit={onToggleFill}
-      scale={onZoomValue ? (zoomValue ?? 1) : scale}
-      onScale={(v) => (onZoomValue ? onZoomValue(v) : onScale(v))}
-      scaleMin={onZoomValue ? 0.3 : 0.7}
-      scaleMax={onZoomValue ? 2.5 : 1.7}
-      sizeTitle={onZoomValue ? "화면 확대/축소" : "카드 크기"}
+      scale={listSize ? listSize.scale : zoom ? (zoomValue ?? 1) : scale}
+      onScale={(v) => (listSize ? listSize.onScale(v) : zoom ? zoom(v) : onScale(v))}
+      scaleMin={zoom ? 0.3 : 0.7}
+      scaleMax={zoom ? 2.5 : 1.7}
+      sizeTitle={zoom ? "화면 확대/축소" : "카드 크기"}
       layout={layout}
       groupByDate={groupByDate}
       onSelectLayout={onLayout}
@@ -239,7 +243,7 @@ export function LibraryToolbar({
       showLayout={!boardMode}
       masonry={masonry}
       onSetMasonry={boardMode ? undefined : onSetMasonry}
-      hideSize={sceneCanvas}
+      hideSize={sceneCanvas && !listSize}
       canvas={canvasMenu}
       t={t}
     />

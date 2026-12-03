@@ -68,7 +68,7 @@ import { useMcpCanvasTasks } from "./lib/mcpCanvasTasks";
 import { folderPeekQuery, generationQueryKey } from "./lib/appGenerationQuery";
 import { useResolveLibraryFollow } from "./lib/useResolveLibraryFollow";
 import { generationsByIds, uniqueTagNames } from "./lib/generationTags";
-import { reloadedIntoEdit, useAppNavigation } from "./lib/useAppNavigation";
+import { reloadedCanvasView, reloadedIntoEdit, useAppNavigation } from "./lib/useAppNavigation";
 import { useOpenGeneration } from "./lib/useOpenGeneration";
 import {
   exportSceneText,
@@ -295,10 +295,17 @@ export default function App() {
     sceneSaveFailing, sceneBackupSkippedIds,
   } = useSceneCoordination(flash, canvasFloating, () => captureCanvasViewRef.current());
   const fixedCanvasScene = currentSceneWindow();
-  const [canvasListOpen, setCanvasListOpen] = useState(false);
+  // 새로 고침해도 목록 화면·들어간 폴더에 남는다(Jay 12-03, 편집 탭과 같이 지금 기록에서) — 캔버스 창엔 목록이 없다
+  const [canvasListOpen, setCanvasListOpen] = useState(() => !fixedCanvasScene && !!reloadedCanvasView()?.list);
   // 목록에서 폴더 카드로 들어간 폴더 — 뒤로가기 기록에 싣느라 App 이 든다(Jay 12-02 — 폴더 안에서 뒤로 가면 폴더 카드 화면으로)
-  const [canvasListFolder, setCanvasListFolder] = useState<string | null>(null);
+  const [canvasListFolder, setCanvasListFolder] = useState<string | null>(() => (canvasListOpen && reloadedCanvasView()?.folder) || null);
   const atCanvasList = canvasListOpen && !fixedCanvasScene && !editOpen && filters.tab === "compose";
+  // 목록 격자 카드 크기 — 보기 창 Card size(0.7~1.7, 이 브라우저에 저장, Jay 12-03)
+  const [canvasListScale, setCanvasListScale] = useState(() => {
+    const value = Number(loadString(STORAGE_KEYS.canvasListScale));
+    return value >= 0.7 && value <= 1.7 ? value : 1;
+  });
+  useEffect(() => saveString(STORAGE_KEYS.canvasListScale, String(canvasListScale)), [canvasListScale]);
   const [canvasTreeSlot, setCanvasTreeSlot] = useState<HTMLDivElement | null>(null); // 목록을 볼 때 왼쪽 사이드바 칸 — 목록이 트리를 여기에 그린다
   const canvasTitle = fixedCanvasScene && activeScene ? canvasSceneWindowTitle(activeScene.name) : null;
   useEffect(() => { if (canvasTitle) document.title = canvasTitle; }, [canvasTitle]);
@@ -3019,7 +3026,7 @@ export default function App() {
             {/* 구성탭에도 라이브러리 툴바 — 타입/컬러/태그/공유/코멘트 필터(노드 dim) +
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
             {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
-              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length }}
+              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length, scale: canvasListScale, onScale: setCanvasListScale }}
               typeFilter={typeFilter}
               onTypeFilter={setTypeFilter}
               scale={scale}
@@ -3107,7 +3114,7 @@ export default function App() {
               onDelete={removeSceneById} onAssignWorkspace={setSceneWorkspace} onDetach={detachCanvasScene}
               onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
               onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null}
-              openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} /> : sceneCanvasAway ? (
+              openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} cardScale={canvasListScale} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>

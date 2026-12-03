@@ -32,6 +32,8 @@ const NAV_SESSION = `${Date.now().toString(36)}-${Math.random().toString(36).sli
 /** 새로 고침 전에 편집 탭이었나(Jay 2026-10-14 — 새로 고침해도 편집 탭에 남는다). 브라우저가 새로 고침에도 지금 기록의 state 를
  *  보존하므로 그것을 읽는다 — 앱을 새로 열면(기록 없음) 평소처럼 시작한다. App 의 처음 값과 아래 viewRef 가 같이 쓴다. */
 export const reloadedIntoEdit = () => !!(window.history.state as { chv?: NavView } | null)?.chv?.edit;
+/** 새로 고침 전의 캔버스 탭 보기(Jay 12-03 — 목록에서 F5 하면 열려 있던 캔버스로 가 버렸다). 위와 같이 지금 기록의 state 를 읽는다. */
+export const reloadedCanvasView = (): NavCanvas | undefined => (window.history.state as { chv?: NavView } | null)?.chv?.cv;
 
 export function useAppNavigation({
   currentTab,
@@ -89,9 +91,10 @@ export function useAppNavigation({
     navPayloadsRef.current.clear();
   }
   const navSeqRef = useRef(0);
-  // 편집 칸도 싣는다 — 아래 마운트의 replaceState 가 새로 고침 전의 편집 표시를 지우지 않게
+  // 편집 칸·캔버스 보기도 싣는다 — 아래 마운트의 replaceState 가 새로 고침 전의 표시를 지우지 않게
   const viewRef = useRef<NavView>({
     tab: currentTab, focusId: null, ov: null, key: 0, ...(reloadedIntoEdit() ? { edit: true } : {}), ...(currentLocation ? { loc: currentLocation } : {}),
+    ...(reloadedCanvasView() ? { cv: reloadedCanvasView() } : {}),
   });
 
   useEffect(() => {
