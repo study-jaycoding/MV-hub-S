@@ -1,6 +1,6 @@
 /* 목록 화면 = 왼쪽 구조 트리 + 오른쪽 본문(Jay 12-02) — 스크롤은 칸마다 따로 */
 /* 시안 v2(Jay 12-02 ②-1) — 트리 폭 260 · 큰 제목 22px */
-.canvas-list { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); overflow: hidden; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px, var(--bg); }
+.canvas-list { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); overflow: hidden; background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px, #131416; /* 바탕 = 캔버스 판·어셋 그래프와 같은 힉스필드 색(Jay 12-03) */ }
 .canvas-list-main { min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 28px; }
 /* 트리가 앱 왼쪽 사이드바에 있을 때(Jay 12-02 '목록 볼 때만') — 목록은 본문 한 칸, 트리는 사이드바 높이를 채운다 */
 .canvas-list.side-tree { grid-template-columns: minmax(0, 1fr); }
@@ -11,7 +11,7 @@
 .canvas-list-header h2 { margin: 0; font-size: 22px; font-weight: 800; color: var(--text); }
 /* 모든 캔버스 머리 줄은 내려도 위에 붙어 있다(Jay 12-02) — 목록 칸 끝까지 닿는 띠(본문 여백만큼 당기고 다시 채움), 처음 자리·아래 간격 18px 은 그대로.
    트리에서 고른 캔버스의 머리(밑에 경로 줄)는 붙이지 않는다 · top 은 칸 안쪽 여백(18)에서 잰다 — -26 = 띠 위 8px 를 칸 밖으로(실측: -8 이면 10px 틈) */
-.canvas-list-main > .canvas-list-header:not(.canvas-tree-head) { position: sticky; top: -26px; z-index: 3; margin: -18px -22px 8px; padding: 18px 22px 10px; background: color-mix(in srgb, var(--bg) 94%, transparent); }
+.canvas-list-main > .canvas-list-header:not(.canvas-tree-head) { position: sticky; top: -26px; z-index: 3; margin: -18px -22px 8px; padding: 18px 22px 10px; background: color-mix(in srgb, #131416 94%, transparent); }
 /* 머리 막대(시안 ⑥) — 오른쪽에 [레이아웃]·[필터]·🔍, 찾기 칸은 🔍 로 펼친다([추가하기]는 시안 모음에서 없앰) */
 .canvas-list-tools { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .canvas-list-tools input { width: 220px; }
