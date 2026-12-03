@@ -694,6 +694,36 @@ it("툴바 필터 — 조건에 안 맞는 결과 노드가 흐려지고, 풀면
   expect(node().classList.contains("dimmed")).toBe(false);
 });
 
+it("필터 스포트라이트(Jay 12-03 시안 A) — 레드를 켜면 맞는 생성 카드만 떠오르고 나머지 카드·그룹 틀·선은 흐려지며 칩에 개수, 결과 노드는 겹쳐 흐리지 않고, 끄면 원래대로", async () => {
+  await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") });
+  const board = host.querySelector<HTMLElement>(".scene-board")!;
+  expect(board.hasAttribute("data-spot")).toBe(false);
+  await act(async () => { setBoardProps({ colorFilter: new Set(["#ff453a"]) }); });
+  expect(board.hasAttribute("data-spot")).toBe(true);
+  expect(board.style.getPropertyValue("--spot")).toBe("#ff453a");
+  expect(boardCard("g1").classList.contains("spot-hit")).toBe(true);
+  for (const id of ["g2", "g3", "r1", "r2", "t1", "h1", "m1", "s1"]) expect(boardCard(id).classList.contains("spot-rest"), id).toBe(true);
+  expect(inCard("g1", ".linb-node")!.classList.contains("dimmed")).toBe(false); // 카드째 흐리니 노드는 따로 흐리지 않는다
+  expect(host.querySelector(".scene-group")!.classList.contains("spot-rest")).toBe(true); // 맞는 카드를 품지 않은 그룹
+  expect([...host.querySelectorAll(".scene-edges .scene-edge")].every((path) => path.classList.contains("spot-rest"))).toBe(true);
+  expect(host.querySelector(".scene-spot-chip")!.textContent).toBe("레드 1");
+  await act(async () => { setBoardProps({ colorFilter: new Set() }); });
+  expect(board.hasAttribute("data-spot")).toBe(false);
+  expect(host.querySelector(".spot-hit, .spot-rest, .scene-spot-chip")).toBeNull();
+});
+
+it("회색 점(비활성 숨김)은 스포트라이트를 켜지 않고 칩 '비활성 N 숨김' 만", async () => {
+  await mountBoard({}, { gen1: gen("gen1"), gen2: gen("gen2") });
+  await disable("gen1");
+  await hideGray(true);
+  expect(host.querySelector(".scene-board")!.hasAttribute("data-spot")).toBe(false);
+  expect(boardCard("g1")).toBeNull();
+  expect(host.querySelector(".spot-rest")).toBeNull();
+  expect(host.querySelector(".scene-spot-chip.off")!.textContent).toBe("비활성 1 숨김");
+  await hideGray(false);
+  expect(host.querySelector(".scene-spot-chip")).toBeNull();
+});
+
 it("공유 선택 창 — S 를 누르면 그 결과 노드 옆에 창이 뜨고, S 를 다시 누르면 닫힌다", async () => {
   await mountBoard();
   const share = [...boardCard("g1").querySelectorAll<HTMLElement>(".linb-ov-top .linb-ov-btn")].find((button) => button.textContent?.trim() === "S")!;

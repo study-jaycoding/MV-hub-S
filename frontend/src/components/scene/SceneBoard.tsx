@@ -56,7 +56,7 @@ import type { CSSProperties, MutableRefObject, ReactNode, SetStateAction } from 
 import { api } from "../../api";
 import type { CanvasDocumentPort, CanvasTarget } from "../../features/canvas/api";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../lib/workspaceCommand";
-import { inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
+import { boardSpot, inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
 import type { ReviewAction } from "../../lib/generationReview";
 import type { SceneScreenHandle } from "../../lib/agentScreenActions";
 import type { GradeMode } from "../../lib/gradeStep";
@@ -247,6 +247,7 @@ import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelL
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
+const NO_FILTER: Set<string> = new Set(); // 스포트라이트가 켜진 동안 결과 노드에 넘기는 빈 필터(같은 값이라 노드를 다시 그리지 않는다)
 // 그룹 막대는 이름표(높이 24 + 간격 4, 줌을 따라 0.75~1.5배) 위에 뜬다
 const groupLabelHeaderHeight = (zoom: number) => 28 * groupLabelFactor(zoom);
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
@@ -3433,6 +3434,26 @@ export function SceneBoard({
     }),
     [cards, hiddenIds],
   );
+  // 필터 스포트라이트(Jay 2026-12-03 시안 A) — 색 점·골드·S·T·C 를 켜면 맞는 생성 카드(hit)만 필터 색 테두리·빛·1.35배로 띄우고 나머지 카드·선·그룹 틀은
+  //  흐린다(scene.css .spot-hit/.spot-rest). DOM 카드와 GPU 판이 이 한 판정을 같이 쓴다. 켜진 동안 결과 노드 자체의 흐림(.linb-node.dimmed)은 끈다(겹쳐 흐려지지 않게).
+  const spot = useMemo(() => {
+    const look = boardSpot({ colorFilter, tagFilter, sharedOnly, commentOnly, finalOnly });
+    if (!look) return null;
+    const filters = { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed };
+    const hit = new Set<string>();
+    for (const card of visibleCards) {
+      const g = card.genId ? ownEntry(genData, card.genId) : undefined;
+      if (g && !g.deleted && matchesBoardFilters(g, filters) && inBoardFolder(g, folderSel)) hit.add(card.id);
+    }
+    return { ...look, hit };
+  }, [visibleCards, genData, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
+  const spotOn = !!spot;
+  const spotCls = (id: string) => (!spot ? "" : spot.hit.has(id) ? " spot-hit" : " spot-rest");
+  const spotGroupRest = (g: SceneGroup) => !!spot && !g.cardIds.some((id) => spot.hit.has(id)); // 맞는 카드를 품은 그룹 틀은 그대로
+  const nodeFilters = useMemo(() => spotOn
+    ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
+    : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel },
+  [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
   // 컬링돼도 반드시 렌더할 카드 — 선택/편집/Comfy 대기/아직 높이 미측정(오프스크린 생성 시 엣지·미니맵
   // 오배치 방지). heightsRef 는 언마운트에도 안 지워져 한 번 측정되면 컬링 대상이 됨.
   const keepIds = useMemo(() => {
@@ -3837,8 +3858,8 @@ export function SceneBoard({
       }
       if ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone)) glow.add(card.id);
     }
-    // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)은 위로(scene.css)
-    const rank = (c: SceneCard) => (selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
+    // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)·스포트라이트로 떠오른 카드(z 6)는 위로(scene.css)
+    const rank = (c: SceneCard) => (spot?.hit.has(c.id) ? 3 : selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
     const ordered = [...visibleCards].sort((a, b) => rank(a) - rank(b));
     const lines: { d: string; cls: string }[] = [];
     const dots = new Map<string, { x: number; y: number; cls: string; on: boolean }>();
@@ -3848,34 +3869,38 @@ export function SceneBoard({
       if (!had || (on && !had.on)) dots.set(key, { x, y, cls, on });
       else if (on && had.cls !== cls) had.cls = "scene-dot mix";
     };
+    const litDots = new Set<string>(); // 스포트라이트 — 양 끝이 다 맞는 카드인 선이 닿은 끝 점만 그대로
     for (const e of edgeGeometry.edges) {
       const role = edgeRoles.get(e.id);
       const active = selected.has(e.from) || selected.has(e.to);
-      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) });
+      const rest = !!spot && !(spot.hit.has(e.from) && spot.hit.has(e.to));
+      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) + (rest ? " spot-rest" : "") });
       const dotCls = "scene-dot" + (active
         ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
           : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
         : " idle");
       putDot(e.x1, e.y1, dotCls, active);
       putDot(e.x2, e.y2, dotCls, active);
+      if (!rest) { litDots.add(e.x1 + "," + e.y1); litDots.add(e.x2 + "," + e.y2); }
     }
+    if (spot) for (const [key, dot] of dots) if (!litDots.has(key)) dot.cls += " spot-rest";
     for (const t of traceGeometry) lines.push({ d: t.d, cls: "scene-edge trace" });
-    for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" });
+    for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
     for (const gb of edgeGeometry.groupBridges)
-      lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) });
+      lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") });
     const policy = currentModelPolicy();
     return buildGpuScene({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: {
         workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData,
-        filters: { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly },
-        folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
+        filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
+        folderSel: nodeFilters.folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
         waiting: (id) => comfyWaitingIds.has(id) || genWaitingFromComfy.has(id),
         genMissing: (gid) => missingIds.has(gid),
         genKnown: (gid) => !answeredIds || answeredIds.has(gid),
         disabled: (gid) => disabledIds.has(gid),
-        hideFailed, lastViewedCardId: genViews.lastCardId ?? null, logo: higgsfieldLogo,
+        hideFailed: nodeFilters.hideFailed, lastViewedCardId: genViews.lastCardId ?? null, logo: higgsfieldLogo,
         isSelected: (id) => selected.has(id),
         refStatus: refServerStatus,
         refHeldTitle: (ws, r) => { const h = refHeldInfo(ws, r); return h ? heldText(h).title : undefined; },
@@ -3886,8 +3911,9 @@ export function SceneBoard({
       groups: groupViews.map(({ g, frame, bar }) => {
         const box = g.collapsed ? bar : frame;
         return { id: g.id, x: box.x, y: box.y, w: box.w, h: box.h, color: g.color ?? null, name: g.name, count: g.cardIds.filter((id) => cardById(id)).length,
-          collapsed: !!g.collapsed, locked: !!g.locked, selected: selectedGroupIds.has(g.id) };
+          collapsed: !!g.collapsed, locked: !!g.locked, selected: selectedGroupIds.has(g.id), dim: spotGroupRest(g) };
       }),
+      spot: spot && { color: spot.color, hit: spot.hit },
       variantCount: (card) => variantBadgeCount(card, genData, isGenGone), // DOM 배지와 같은 수(휴지통 결과 뺌)
       folderChip: (card) => {
         const g = card.genId ? ownEntry(genData, card.genId) : undefined;
@@ -3900,8 +3926,8 @@ export function SceneBoard({
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
-    fill, refWorkspaceId, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, folderSel, comfyWaitingIds, genWaitingFromComfy,
-    missingIds, answeredIds, disabledIds, hideFailed, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
+    fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
+    missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
     refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
@@ -4060,6 +4086,9 @@ export function SceneBoard({
       //  타입에 inert 가 없어 spread 로 넘긴다). 키는 아래 useSceneKeyboardShortcuts 의 isFrozen 이 막는다.
       {...(cardsSceneId !== scene.id ? { inert: "" } : {})}
       data-gpu={gpuActive ? gpu.mode.phase : undefined}
+      // 필터 스포트라이트 — 바탕을 어둡게 하고 떠오른 카드의 테두리·빛 색(--spot)을 준다(scene.css)
+      data-spot={spot ? "" : undefined}
+      style={spot ? ({ "--spot": spot.color ?? "var(--accent)" } as CSSProperties) : undefined}
       // GPU 보기 모드 — 판(배경·카드) 누름은 캡처에서 자식에 닿기 전에 거절하고 안내 한 번(가운데 버튼 화면 이동만 남김). 덧판(읽기 카드)·판 밖
       //  창·단추의 누름은 그대로 둔다 — 아래 onMouseDown 이 보드 동작(고르기·끌기·범위 선택)만 막는다.
       onMouseDownCapture={(e) => {
@@ -4237,7 +4266,8 @@ export function SceneBoard({
               className={
                 "scene-group" +
                 (collapsed ? " collapsed" : "") +
-                (groupSelected ? " selected" : "")
+                (groupSelected ? " selected" : "") +
+                (spotGroupRest(g) ? " spot-rest" : "")
               }
               style={gstyle}
               data-group-id={g.id}
@@ -4299,7 +4329,7 @@ export function SceneBoard({
             </div>}
               <div
                 ref={element => { if (element) groupLabelEls.current.set(g.id, element); else groupLabelEls.current.delete(g.id); }}
-                className="scene-group-hd scene-group-grab"
+                className={"scene-group-hd scene-group-grab" + (spotGroupRest(g) ? " spot-rest" : "")}
                 data-group-id={g.id}
                 style={{ left: box.x, top: box.y, "--gc": g.color || "var(--accent)", color: inkOn(g.color) } as CSSProperties}
                 onDoubleClick={e => { e.stopPropagation(); if (showObjectToolbar) setEditingGroupId(g.id); }}
@@ -4354,7 +4384,7 @@ export function SceneBoard({
               role: edgeRoles.get(e.id), ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id),
               invalid: e.invalid,
               active: selected.has(e.from) || selected.has(e.to), pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id),
-            });
+            }) + (spot && !(spot.hit.has(e.from) && spot.hit.has(e.to)) ? " spot-rest" : "");
             const { d } = e;
             return (
               <g key={e.id}>
@@ -4381,7 +4411,7 @@ export function SceneBoard({
           ))}
           {/* 숨긴 중간 카드 우회선 — 회색 점선. 연결은 유지되지만 중간에 숨겨진 게 있다는 표시 */}
           {edgeGeometry.bridges.map((be) => (
-            <path key={be.id} className="scene-edge bridge" d={be.d} />
+            <path key={be.id} className={"scene-edge bridge" + (spot ? " spot-rest" : "")} d={be.d} />
           ))}
           {/* 접힌 그룹 브릿지 — 멤버 대신 그룹 막대 포트로 이어 그린다(연결 유지 표시).
               일반 엣지와 동일하게 hit-path(클릭 삭제) + data-edge(가위 절단) + cut 예고 스타일을 태운다. */}
@@ -4390,7 +4420,7 @@ export function SceneBoard({
             const cls = edgeClassName({
               role: gb.role, ref: gb.ref, refg: gb.refg,
               active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id),
-            });
+            }) + (spot ? " spot-rest" : "");
             return (
               <g key={gb.id}>
                 <path
@@ -4493,7 +4523,8 @@ export function SceneBoard({
                 (sel ? " sel" : "") +
                 ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone) ? " glow" : "") + // 방금 생성됨 — 라임 glow(클릭 시 해제, comfy 완료도 포함 #1b)
                 (editTextId === card.id ? " editing" : "") + // 편집 중 — head 이중 외곽선 방지 등
-                (showNode ? " has-node" : "") // 완료 결과가 있으면 히스토리 노드가 카드 뼈대를 대체
+                (showNode ? " has-node" : "") + // 완료 결과가 있으면 히스토리 노드가 카드 뼈대를 대체
+                spotCls(card.id) // 필터 스포트라이트 — 맞는 생성 카드는 떠오르고 나머지는 흐림
               }
               {...(lockedCardIds.has(card.id) ? { inert: "" } : {})}
               data-id={card.id}
@@ -4672,14 +4703,14 @@ export function SceneBoard({
                   graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
                   hist={{
                     disabledIds,
-                    typeFilter,
-                    colorFilter,
-                    tagFilter,
-                    sharedOnly,
+                    typeFilter: nodeFilters.typeFilter,
+                    colorFilter: nodeFilters.colorFilter,
+                    tagFilter: nodeFilters.tagFilter,
+                    sharedOnly: nodeFilters.sharedOnly,
                     reviewFilter,
-                    commentOnly,
-                    finalOnly,
-                    folderSel,
+                    commentOnly: nodeFilters.commentOnly,
+                    finalOnly: nodeFilters.finalOnly,
+                    folderSel: nodeFilters.folderSel,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -4760,15 +4791,15 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{
                     disabledIds,
-                    typeFilter,
-                    colorFilter,
-                    tagFilter,
-                    sharedOnly,
+                    typeFilter: nodeFilters.typeFilter,
+                    colorFilter: nodeFilters.colorFilter,
+                    tagFilter: nodeFilters.tagFilter,
+                    sharedOnly: nodeFilters.sharedOnly,
                     reviewFilter,
-                    commentOnly,
-                    finalOnly,
-                    hideFailed,
-                    folderSel,
+                    commentOnly: nodeFilters.commentOnly,
+                    finalOnly: nodeFilters.finalOnly,
+                    hideFailed: nodeFilters.hideFailed,
+                    folderSel: nodeFilters.folderSel,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -4824,7 +4855,7 @@ export function SceneBoard({
               y={card.y}
               w={widthOf(card)}
               h={heightOf(card)}
-              className={kindCls + (selected.has(card.id) ? " sel" : "") + (showNode ? " has-node" : "")}
+              className={kindCls + (selected.has(card.id) ? " sel" : "") + (showNode ? " has-node" : "") + spotCls(card.id)}
               onPinChange={setGpuOverlayPinned}
             >
               {card.kind === "reference" ? (
@@ -4855,7 +4886,7 @@ export function SceneBoard({
                   fill={fill}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
-                  hist={{ disabledIds, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel, onInfo }}
+                  hist={{ disabledIds, ...nodeFilters, onInfo }}
                 />
               ) : card.kind === "comfy" && card.comfyCfg?.content ? (
                 <div className="scene-card-inner scene-comfynode" onDoubleClick={(event) => {
@@ -4883,6 +4914,7 @@ export function SceneBoard({
               if (!had || (on && !had.on)) dots.set(key, { x, y, cls, on });
               else if (on && had.cls !== cls) had.cls = "scene-dot mix"; // 켜진 선끼리 색이 섞이면 흰 점(Jay 2026-10-29)
             };
+            const lit = new Set<string>(); // 스포트라이트 — 양 끝이 다 맞는 카드인 선의 끝 점만 그대로(꺼져 있으면 모두)
             for (const e of edgeGeometry.edges) {
               const dotRole = edgeRoles.get(e.id);
               const active = selected.has(e.from) || selected.has(e.to);
@@ -4903,8 +4935,9 @@ export function SceneBoard({
               if (edgeBoxOutside(e.box, edgeCullRect)) continue;
               put(x1, y1, cls, active);
               put(x2, y2, cls, active);
+              if (!spot || (spot.hit.has(e.from) && spot.hit.has(e.to))) { lit.add(x1 + "," + y1); lit.add(x2 + "," + y2); }
             }
-            return [...dots].map(([key, p]) => <circle key={key} className={p.cls} cx={p.x} cy={p.y} r={5} />);
+            return [...dots].map(([key, p]) => <circle key={key} className={p.cls + (lit.has(key) ? "" : " spot-rest")} cx={p.x} cy={p.y} r={5} />);
           })()}
         </svg>}
       </div>
@@ -4949,6 +4982,13 @@ export function SceneBoard({
           onNavigate={navigateTo}
           zoom={guardedZoom}
         />
+      )}
+      {/* 필터 칩 — 판 왼쪽 아래(Jay 2026-12-03 시안 A): 켠 필터 이름 + 맞는 카드 수 · 회색 점(비활성 숨김)은 숨긴 수 */}
+      {(spot || grayOn) && (
+        <div className="scene-spot-chips" role="status">
+          {spot && <span className="scene-spot-chip"><i style={{ background: spot.color ?? "var(--accent)" }} />{spot.label} {spot.hit.size}</span>}
+          {grayOn && <span className="scene-spot-chip off"><i />비활성 {grayHidden.size} 숨김</span>}
+        </div>
       )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}

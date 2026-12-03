@@ -29,6 +29,28 @@ export function matchesBoardFilters(generation: Generation, filters: BoardFilter
   return true;
 }
 
+// 캔버스 스포트라이트(Jay 2026-12-03 시안 A) — 색 점·골드·S·T·C 를 켜면 맞는 생성 카드만 필터 색으로 띄우고 나머지 카드·선·그룹 틀은 흐린다.
+//  영상·이미지 종류·Hide failed·폴더 고름만으로는 켜지 않는다(Hide failed 는 늘 켜 두는 설정이라 캔버스가 늘 흐려진다).
+const SPOT_COLOR_NAMES: Record<string, string> = { "#ff453a": "레드", "#34c759": "그린", "#0a84ff": "블루" };
+export const SPOT_GOLD = "#ffcf33";
+export const SPOT_COMMENT = "#ffb054";
+/** color = 테두리·빛·칩 점 색. null = 강조색(라임 — S·T) */
+export interface BoardSpot { color: string | null; label: string }
+
+export function boardSpot(filters: Pick<BoardFilters, "colorFilter" | "tagFilter" | "sharedOnly" | "commentOnly" | "finalOnly">): BoardSpot | null {
+  const colors = [...(filters.colorFilter ?? [])];
+  const names = [
+    ...(filters.finalOnly ? ["골드"] : []),
+    ...colors.map((hex) => SPOT_COLOR_NAMES[hex.toLowerCase()] ?? "컬러"),
+    ...(filters.sharedOnly ? ["S"] : []),
+    ...(filters.tagFilter?.size ? ["T"] : []),
+    ...(filters.commentOnly ? ["C"] : []),
+  ];
+  if (!names.length) return null;
+  const color = colors[0] ?? (filters.finalOnly ? SPOT_GOLD : filters.sharedOnly || filters.tagFilter?.size ? null : SPOT_COMMENT);
+  return { color, label: names.join(" · ") };
+}
+
 export type BoardFolderSelection = { projectId: string; path: string } | null | undefined;
 
 // 사이드바에서 고른 폴더(하위 포함) 안인가. path==="" 는 프로젝트 루트 선택 — 프로젝트만 맞으면 된다. 고른 폴더가 없으면 모두 '안'.

@@ -2,14 +2,16 @@ import type { AtlasRegion, AtlasUploader, CardAtlas } from "./cardAtlas";
 
 export type GpuColor = [number, number, number, number];
 export interface GpuCamera { z: number; x: number; y: number; dpr: number; width: number; height: number }
-export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number }
+// dim = 스포트라이트에서 안 맞는 조각 — 흑백·7% 로 그린다(셰이더 표식이라 카드 그림을 다시 굽지 않는다)
+export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean }
 // 굵기·대시·점 반지름은 월드 단위다 — DOM 의 연결선 SVG·끝 점이 카메라 층 안에 있어 배율에 따라 같이 굵어지고 가늘어진다.
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
 export interface GpuLine { points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
-export interface GpuRect { x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean }
+// under = 딸린 카드보다 먼저(밑에) 그린다 — 떠오른 카드의 그림자
+export interface GpuRect { x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean }
 // hideLow = 25% 이하 단순화에서 숨기는 조각(GpuBoard 가 setScene 전에 거른다)
-export interface GpuDot { x: number; y: number; r: number; fill: GpuColor; border: GpuColor; hideLow?: boolean }
-export interface GpuQuad { id: string; x: number; y: number; w: number; h: number; hideLow?: boolean; owner?: string }
+export interface GpuDot { x: number; y: number; r: number; fill: GpuColor; border: GpuColor; hideLow?: boolean; dim?: boolean }
+export interface GpuQuad { id: string; x: number; y: number; w: number; h: number; hideLow?: boolean; owner?: string; dim?: boolean }
 export interface GpuScene {
   cards: GpuCardInstance[];
   lines: GpuLine[];
@@ -51,7 +53,7 @@ void main() {
   float a = color.a * (1.0 - smoothstep(0.65, 1.15, length(q)));
   outColor = vec4(color.rgb * a, a);
 }`;
-// style.z = 25% 이하 단순화에서 숨길 조각(hideLow) — lowLod 유니폼이 켜지면 그 조각을 화면 밖으로 보낸다(버퍼를 다시 채우지 않는다)
+// style.z = 표식 합(1 = 25% 이하 단순화에서 숨길 조각 hideLow, 2 = 흐림 dim) — lowLod 유니폼이 켜지면 hideLow 조각을 화면 밖으로 보낸다(버퍼를 다시 채우지 않는다)
 const shapeVertex = `#version 300 es
 precision highp float;
 layout(location=0) in vec2 unit;
@@ -67,12 +69,14 @@ out vec2 local; out vec2 texCoord;
 flat out vec2 extent; flat out vec2 edge;
 flat out vec4 fillColor; flat out vec4 borderColor;
 flat out highp int textureSlot;
+flat out float dimmed;
 void main() {
   extent = box.zw * camera.x;
   local = unit * extent;
   edge = style.xy * camera.x;
   vec2 p = box.xy * camera.x + camera.yz + local;
-  gl_Position = lowLod && style.z > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
+  dimmed = style.z > 1.5 ? 1.0 : 0.0;
+  gl_Position = lowLod && mod(style.z, 2.0) > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
   texCoord = mix(uv.xy, uv.zw, unit);
   fillColor = fill; borderColor = border;
   textureSlot = int(textureIndex);
@@ -84,6 +88,7 @@ in vec2 local; in vec2 texCoord;
 flat in vec2 extent; flat in vec2 edge;
 flat in vec4 fillColor; flat in vec4 borderColor;
 flat in highp int textureSlot;
+flat in float dimmed;
 out vec4 outColor;
 void main() {
   float r = min(edge.x, min(extent.x, extent.y) * 0.5);
@@ -96,6 +101,7 @@ void main() {
   c = vec4(c.rgb * c.a, c.a);
   float b = edge.y > 0.0 ? smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a : 0.0;
   c = vec4(borderColor.rgb * b, b) + c * (1.0 - b);
+  if (dimmed > 0.5) c = vec4(vec3(dot(c.rgb, vec3(0.299, 0.587, 0.114))), c.a) * 0.07; // scene.css .spot-rest — grayscale + opacity .07
   outColor = c * coverage;
 }`;
 const lineVertex = `#version 300 es
@@ -310,8 +316,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         if (dead || contextLost) return;
         const data: number[] = [];
         shapes = [];
-        function add(r: GpuRect, id?: string, hideLow = false) {
-          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(hideLow), ...r.fill, ...r.border);
+        function add(r: GpuRect, id?: string, hideLow = false, dim = false) {
+          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(hideLow) + (dim ? 2 : 0), ...r.fill, ...r.border);
           shapes.push({ id, page: -1, region: null });
         }
         function range(build: () => void): Range {
@@ -321,11 +327,11 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         }
         const ownedRects = new Map<string, GpuRect[]>(), ownedQuads = new Map<string, GpuQuad[]>();
         function addQuad(q: GpuQuad) {
-          add({ ...q, radius: 0, borderWidth: 0, fill: transparent, border: transparent }, q.id, !!q.hideLow);
+          add({ ...q, radius: 0, borderWidth: 0, fill: transparent, border: transparent }, q.id, !!q.hideLow, !!q.dim);
         }
         rects = range(() => {
           for (const r of [...s.rects, ...(s.selection ?? [])]) {
-            if (r.owner === undefined) add(r, undefined, !!r.hideLow);
+            if (r.owner === undefined) add(r, undefined, !!r.hideLow, !!r.dim);
             else { const list = ownedRects.get(r.owner) ?? []; list.push(r); ownedRects.set(r.owner, list); }
           }
           for (const q of s.quads) {
@@ -336,13 +342,15 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         cardRanges.clear();
         cards = range(() => s.cards.filter((c) => !c.hidden).sort((a, b) => a.z - b.z).forEach((c) => {
           cardRanges.set(c.id, range(() => {
-            add({ ...c, fill: [0.08, 0.09, 0.11, 1] }, c.id);
-            ownedRects.get(c.id)?.forEach((r) => add(r, undefined, !!r.hideLow));
+            const owned = ownedRects.get(c.id) ?? [];
+            owned.forEach((r) => { if (r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
+            add({ ...c, fill: [0.08, 0.09, 0.11, 1] }, c.id, false, !!c.dim);
+            owned.forEach((r) => { if (!r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
             ownedQuads.get(c.id)?.forEach(addQuad);
           }));
         }));
         // 끝 점(.scene-dot r=5, 테두리 2 가운데 걸침) — 월드 크기라 바깥 반지름 r+1·테두리 2
-        dots = range(() => s.dots.forEach((d) => add({ x: d.x - d.r - 1, y: d.y - d.r - 1, w: d.r * 2 + 2, h: d.r * 2 + 2, radius: d.r + 1, borderWidth: 2, fill: d.fill, border: d.border }, undefined, !!d.hideLow)));
+        dots = range(() => s.dots.forEach((d) => add({ x: d.x - d.r - 1, y: d.y - d.r - 1, w: d.r * 2 + 2, h: d.r * 2 + 2, radius: d.r + 1, borderWidth: 2, fill: d.fill, border: d.border }, undefined, !!d.hideLow, !!d.dim)));
         uvs = new Float32Array(shapes.length * 5);
         shapeData = new Float32Array(data);
         hiddenId = null;

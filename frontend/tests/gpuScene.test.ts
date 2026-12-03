@@ -204,6 +204,56 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
   });
 });
 
+describe("필터 스포트라이트(Jay 12-03 시안 A · 1.35배+떠오름)", () => {
+  const gen = { id: "g", kind: "generation", x: 100, y: 100, genId: "x" } as unknown as SceneCard;
+  const cards = [{ card: gen, w: 200, h: 100 }, { card: text("t", 400), w: 260, h: 120 }];
+  const base = input({ cards, variantCount: () => 2, selected: new Set(["t"]),
+    lines: [{ d: "M 0 0 L 10 0", cls: "scene-edge idle spot-rest" }, { d: "M 0 0 L 10 0", cls: "scene-edge idle" }],
+    dots: [{ x: 1, y: 1, cls: "scene-dot idle spot-rest" }, { x: 2, y: 2, cls: "scene-dot idle" }],
+    groups: [{ id: "G", x: 0, y: 0, w: 50, h: 50, color: null, name: "", count: 0, collapsed: false, selected: false, dim: true }] });
+
+  it("꺼져 있으면 아무것도 흐리지 않고 크기도 그대로", () => {
+    const m = buildGpuScene({ ...base, lines: [], dots: [], groups: [] });
+    expect(m.cards.map((c) => [c.x, c.y, c.w, c.h, !!c.dim])).toEqual([[100, 100, 200, 100, false], [400, 0, 260, 120, false]]);
+    expect([...m.rects, ...m.quads].some((r) => r.dim)).toBe(false);
+  });
+
+  it("안 맞는 카드는 몸통·딸린 조각(이름표)까지 흐림 · 그룹 틀·선·끝 점은 받은 표시대로", () => {
+    const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
+    const t = m.cards.find((c) => c.id === "t")!;
+    expect([t.dim, t.x, t.w]).toEqual([true, 400, 260]);
+    expect(m.quads.find((q) => q.id === "label:t")?.dim).toBe(true);
+    expect(m.rects[0].dim).toBe(true); // 그룹 틀
+    expect(m.lines[0].color[3]).toBeCloseTo(0.5 * 0.07);
+    expect(m.lines[0].color[0]).toBe(m.lines[0].color[1]); // 흑백
+    expect(m.lines[1].color[3]).toBe(0.5);
+    expect(m.dots.map((d) => !!d.dim)).toEqual([true, false]);
+  });
+
+  it("맞는 카드는 필터 색 테두리 + 빛·그림자 + 가운데 기준 1.35배·위로 3px — 결과 수 배지도 같이 커지고 구운 크기는 그대로", () => {
+    const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
+    const g = m.cards.find((c) => c.id === "g")!;
+    expect(g.dim).toBeFalsy();
+    expect(g.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x45, 0x3a]);
+    // 가운데 (200,150) 기준 — 폭 270·높이 135, 위로 3
+    [200 - 135, 150 - 67.5 - 3, 270, 135].forEach((v, i) => expect([g.x, g.y, g.w, g.h][i]).toBeCloseTo(v));
+    expect(g.borderWidth).toBeCloseTo(2 * 1.35);
+    const owned = m.rects.filter((r) => r.owner === "g");
+    expect(owned.filter((r) => r.under)).toHaveLength(3); // 그림자 = 카드 밑
+    expect(owned.filter((r) => !r.under && r.border[0] === g.border[0])).toHaveLength(2); // 빛 두 겹(필터 색)
+    const badge = m.quads.find((q) => q.id === "multi:g")!;
+    const baked = m.requests.find((r) => r.id === "multi:g")!;
+    expect(badge.h).toBeCloseTo(26 * 1.35);
+    expect(baked.h).toBe(26);
+    expect(badge.y).toBeCloseTo(150 + (100 - 8 - 26 - 150) * 1.35 - 3);
+  });
+
+  it("색이 없으면(S·T) 강조색 테두리", () => {
+    const m = buildGpuScene({ ...base, spot: { color: null, hit: new Set(["g"]) } });
+    expect(m.cards.find((c) => c.id === "g")!.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xc4, 0xe8, 0x4a]);
+  });
+});
+
 it("v3 GPU 포트 순서·자리·색은 DOM이 읽는 공통 포트와 같다", () => {
   const f = v3Fixture(), card = { ...f.card, x: 400, y: 50, w: 180, h: 220 };
   const gpu = buildGpuScene(input({ cards: [{ card, w: 180, h: 220 }], selected: new Set([card.id]), linkedPorts: () => "",

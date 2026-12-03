@@ -2498,3 +2498,22 @@
 .scene-draw-tools > button:hover { background: rgba(255,255,255,.06); }
 .scene-draw-tools > button.on { color: var(--accent); background: rgba(var(--accent-rgb),.1); }
 .scene-draw-tools .scene-palette { position: static; transform: none; border: 0; padding: 0 4px; background: transparent; box-shadow: none; }
+/* 필터 스포트라이트(Jay 2026-12-03 시안 A · 1.35배+떠오름) — 색 점·골드·S·T·C 를 켜면(SceneBoard data-spot) 안 맞는 카드·그룹 틀·이름표·선·끝 점은
+   흑백·7%, 바탕은 더 어둡게. 맞는 생성 카드는 필터 색(--spot) 테두리 + 빛 + 그 자리에서 1.35배·위로 3px + 아래 그림자 — 모습만 바뀐다(transform 이라
+   카드 자리·크기·선 끝은 그대로). GPU 판은 features/canvas/gpu/gpuScene.ts(SPOT_SCALE·SPOT_LIFT)·gpuRenderer.ts(dim 표식)가 같은 값으로 그린다 — 바꾸면 같이. */
+.scene-board[data-spot] { background: #0b0c0d; }
+.scene-board[data-spot] .scene-grid { opacity: 0.4; }
+.scene-board[data-spot] :is(.scene-card, .scene-group, .scene-group-hd, .scene-edge, .scene-dot).spot-rest { opacity: 0.07; filter: grayscale(1); }
+.scene-board[data-spot] .scene-card.spot-hit {
+  z-index: 6; transform: translateY(-3px) scale(1.35); border-color: var(--spot);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--spot) 70%, transparent), 0 10px 24px rgba(0, 0, 0, 0.6);
+}
+.scene-board[data-spot] .scene-card.spot-hit.has-node .linb-node:not(.final) { border-color: var(--spot); }
+/* 필터 칩 — 판 왼쪽 아래. 누름을 가로채지 않는다 */
+.scene-spot-chips { position: absolute; left: 14px; bottom: 14px; z-index: 20; display: flex; gap: 6px; pointer-events: none; }
+.scene-spot-chip {
+  display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 9px; border-radius: 999px;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.08); color: #e9ecf1; font-size: 12px; font-weight: 700; white-space: nowrap;
+}
+.scene-spot-chip > i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.scene-spot-chip.off > i { background: #5d636e; }
