@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import type { Scene } from "../../lib/scenes";
 import { ancestors, childrenOf, descendantsOf, detachedPages, entryOf, hasChildren, hasPageCards, isOrphan, PAGE_EXPORT_MESSAGE, pageParentId, rootOf, topLevelScenes } from "../../lib/scenePages";
 import { PageDeleteBlocked, PageTrashConfirm } from "./ScenePagePath";
-import { buildSceneKeepPreview } from "../../lib/sceneKeep";
+import { buildSceneNodePreview } from "../../lib/sceneKeep";
+import { SceneNodePreview } from "./SceneMinimap";
 import { normalizeSceneWorkspace, normalizeTabFolder, sceneWorkspaceLabel, tabRowItems, type SceneWorkspace, type TabFolder, type TabFolderOp, type TabRowItem } from "../../lib/sceneWorkspace";
 import { cachedWorkspaceOptions } from "../../lib/workspaceOptionsCache";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
@@ -52,13 +53,11 @@ const newFolderId = () => typeof crypto !== "undefined" && typeof crypto.randomU
 const CANVAS_DRAG = "application/x-mvhub-canvas-id";
 type ToolKind = "layout" | "filter" | "add" | "treeFilter" | "workspace";
 
-const previews = new WeakMap<Scene, ReturnType<typeof buildSceneKeepPreview>>();
+const previews = new WeakMap<Scene, ReturnType<typeof buildSceneNodePreview>>();
 const Preview = memo(function Preview({ scene }: { scene: Scene }) {
-  const preview = previews.get(scene) ?? buildSceneKeepPreview(scene.cards);
-  previews.set(scene, preview);
-  return <span className="canvas-list-minimap" aria-hidden="true">{preview.map(([kind, x, y, w, h], i) =>
-    <span key={i} className={`scene-minimap-card k-${kind}`} style={{ left: `${x / 10}%`, top: `${y / 10}%`, width: `${w / 10}%`, height: `${h / 10}%` }} />
-  )}</span>;
+  let preview = previews.get(scene);
+  if (preview === undefined) { preview = buildSceneNodePreview(scene.cards, scene.edges); previews.set(scene, preview); }
+  return <span className="canvas-list-minimap" aria-hidden="true">{preview && <SceneNodePreview preview={preview} />}</span>;
 });
 
 function NameInput({ scene, created, onSave, onOpen, onDone, canEdit }: {

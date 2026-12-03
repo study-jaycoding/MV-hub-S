@@ -4,7 +4,7 @@ import { HttpError, jsonFetch } from "../src/lib/http";
 import { confirmSceneWrite, exportSceneText, parseSceneImport, type Scene, type SceneSnapshot } from "../src/lib/scenes";
 import { importCanvasSnapshot } from "../src/features/canvas/session";
 import {
-  applySceneKeepRestore, buildSceneKeepPreview, captureSceneKeep, defaultSceneKeepProject,
+  applySceneKeepRestore, buildSceneKeepPreview, buildSceneNodePreview, captureSceneKeep, defaultSceneKeepProject,
   openSceneKeep, sceneKeepApi,
 } from "../src/lib/sceneKeep";
 import type { Project } from "../src/types";
@@ -114,6 +114,23 @@ describe("보관 사본", () => {
     expect(new TextEncoder().encode(JSON.stringify(preview)).length).toBeLessThanOrEqual(8192);
     expect(preview.flatMap(item => item.slice(1)).every(n => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1000)).toBe(true);
     expect(buildSceneKeepPreview([{ ...cards[0], x: 1e308, y: -1e308, w: 1e308 }])[0].slice(1).every(Number.isFinite)).toBe(true);
+  });
+
+  it("화면 미리보기 = 실제 비율 · 같은 종류 상자는 한 줄로 묶음 · 보이는 카드끼리만 선(Jay 12-03 시안 ⑪ B)", () => {
+    expect(buildSceneNodePreview([])).toBeNull();
+    const card = scene().cards[0];
+    const cards = [
+      { ...card, id: "a", kind: "reference" as const, x: 100, y: 50, w: 200, h: 100 },
+      { ...card, id: "b", kind: "reference" as const, x: 100, y: 250, w: 200, h: 100 },
+      { ...card, id: "c", kind: "model" as const, x: 500, y: 150, w: 300, h: 200 },
+    ];
+    const preview = buildSceneNodePreview(cards, [{ id: "e1", from: "a", to: "c" }, { id: "e2", from: "b", to: "c" }, { id: "e3", from: "c", to: "gone" }])!;
+    expect(preview.boxes.map(([kind, d]) => [kind, d.split("M").length - 1])).toEqual([["reference", 2], ["model", 1]]);
+    expect(preview.links.split("M").length - 1).toBe(2); // 없는 카드로 가는 선은 뺀다
+    expect(preview.viewBox).toBe("-21 -21 742 342"); // 가로 700 · 세로 300 그대로 + 둘레 여백 3%
+    expect(preview.links.startsWith("M200 50C")).toBe(true); // a 오른쪽 가운데에서 나간다
+    const huge = buildSceneNodePreview([{ ...card, x: 1e308, y: -1e308, w: 1e308 }])!;
+    expect([...huge.viewBox.split(" "), ...huge.boxes[0][1].match(/-?\d+(\.\d+)?/g)!].map(Number).every(Number.isFinite)).toBe(true);
   });
 });
 

@@ -1,7 +1,8 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SceneNameInput } from "../SceneNameInput";
 import type { Scene } from "../../../lib/scenes";
-import { buildSceneKeepPreview } from "../../../lib/sceneKeep";
+import { buildSceneNodePreview } from "../../../lib/sceneKeep";
+import { SceneNodePreview } from "../SceneMinimap";
 import { useT } from "../../../lib/i18n";
 import type { SceneObjectToolbarProps } from "../SceneObjectToolbar";
 import { CanvasToolIcon, GenCountIcon, NodeCountIcon } from "../../common/ViewIcons";
@@ -15,7 +16,7 @@ export const PageCard = memo(function PageCard({ page, count = 0, onRename }: { 
   const nameRef = useRef<HTMLSpanElement>(null);
   // 넘치는 이름만 끝을 흐리게(글자 끝 '…' 금지) — 짧은 이름 끝 글자까지 흐려지지 않게 그릴 때마다 잰다
   useLayoutEffect(() => { const el = nameRef.current; if (el) el.dataset.overflow = String(el.scrollWidth > el.clientWidth); });
-  const preview = useMemo(() => page ? buildSceneKeepPreview(page.cards) : [], [page]);
+  const preview = useMemo(() => page ? buildSceneNodePreview(page.cards, page.edges) : null, [page]);
   const gens = page ? page.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length : 0;
   return <div className={`scene-page-card${page ? "" : " scene-page-missing"}`}>
     {/* 막대의 '페이지 놓기' 아이콘과 같은 겹친 장(Jay 12-02 시안 A) */}
@@ -23,9 +24,7 @@ export const PageCard = memo(function PageCard({ page, count = 0, onRename }: { 
     {!page ? <div className="scene-page-empty"><strong>{t("페이지를 찾을 수 없습니다")}</strong><span>{t("지워졌거나 아직 받지 못했어요")}</span><span>{t("이 카드는 지워도 됩니다")}</span></div>
       : <>
         <div className={`scene-page-preview${page.cards.length ? "" : " empty"}`} aria-hidden={page.cards.length ? true : undefined}>
-          {page.cards.length ? preview.map(([kind, x, y, w, h], i) =>
-            <span key={i} className={`scene-minimap-card k-${kind}`} style={{ position: "absolute", left: `${x / 10}%`, top: `${y / 10}%`, width: `${w / 10}%`, height: `${h / 10}%` }} />)
-            : t("더블클릭해 들어가기")}</div>
+          {preview ? <SceneNodePreview preview={preview} /> : t("더블클릭해 들어가기")}</div>
         <footer>{renaming && onRename
           ? <span className="scene-page-card-rename" onMouseDown={keep} onDoubleClick={keep}>
             <SceneNameInput name={page.name} label="Page name" onRename={name => onRename(page.id, name)} onDone={() => setRenaming(false)} /></span>
