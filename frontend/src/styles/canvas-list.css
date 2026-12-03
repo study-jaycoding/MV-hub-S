@@ -360,8 +360,9 @@
 /* Jay 12-02 — 네모 상자 없이 아이콘만(★ 노랑·폴더 라임·격자 회색, 16px) · 글자 14.5px · 키 32px · 위 14px·밑 4px(Workspace 칸 바로 밑은 2px) */
 .canvas-tree-sec-label { flex: none; display: flex; align-items: center; gap: 8px; height: 32px; margin: 14px 1px 4px; padding: 0 8px 0 6px; border-radius: 7px; background: color-mix(in srgb, var(--text) 11%, transparent); color: var(--text); font-size: 14.5px; font-weight: 800; }
 .canvas-tree-title + .canvas-tree-sec-label, .canvas-tree-search + .canvas-tree-sec-label { margin-top: 2px; }
-.canvas-tree-tile { display: grid; place-items: center; width: 18px; height: 18px; color: color-mix(in srgb, var(--text) 75%, var(--muted)); }
-.canvas-tree-tile svg { width: 16px; height: 16px; }
+/* 아이콘 20px(Jay 12-03 시안 D — 16px 은 캔버스 아이콘이 잘 안 보였다) */
+.canvas-tree-tile { display: grid; place-items: center; width: 22px; height: 22px; color: color-mix(in srgb, var(--text) 75%, var(--muted)); }
+.canvas-tree-tile svg { width: 20px; height: 20px; }
 .canvas-tree-tile.fav { color: #f5c542; }
 .canvas-tree-tile.folder { color: var(--accent); }
 .canvas-tree-tile.loose { color: #8fb0ff; } /* 채운 아이콘 한 벌(Jay 12-02 'b') — Canvases = 하늘색 캔버스 판 */
