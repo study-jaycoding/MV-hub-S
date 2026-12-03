@@ -84,9 +84,11 @@ it("CSS — 배지는 scale 변수로, 기준점은 카드 윗변(배지 아래 
   expect(css).toContain(".scene-comfy-topline .scene-multi-badge-comfy { transform-origin: 50% calc(100% + 8px); }");
 });
 
-it("페이지 이름표 — 같은 scale 변수·카드 윗변 가운데 기준, 25% 이하 단순화 숨김 목록에는 없다(멀어져도 보임, Jay 12-02)", () => {
+it("페이지 이름표 — 같은 scale 변수·카드 왼쪽 끝 8px 위(View 이름표와 같은 자리, Jay 12-03 ⑮ B)·기준점 카드 왼쪽 위, 25% 이하 단순화 숨김 목록에는 없다(멀어져도 보임, Jay 12-02)", () => {
   const pages = readFileSync(new NodeURL("../src/styles/canvas-pages.css", import.meta.url), "utf8");
-  expect(pages).toContain(".scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 4px); }");
+  expect(pages).toContain(".scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 8px); }");
+  expect(pages).toContain(".scene-page-badge { position: absolute; bottom: calc(100% + 8px); left: 0; ");
+  expect(pages).not.toMatch(/\.scene-page-badge[^}]*translateX/); // 가운데로 옮기는 규칙이 남으면 왼쪽 끝이 아니다
   const scene = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   const lod = scene.match(/\.scene-board\[data-lod-low\][^{]*\{\s*display: none;/)![0];
   expect(lod).toContain(".scene-multi-badge"); expect(lod).not.toContain(".scene-page-badge");

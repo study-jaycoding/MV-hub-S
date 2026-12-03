@@ -1,9 +1,10 @@
 /* 목록 카드와 같은 모양(Jay 12-03 시안 ⑤ A) — 위 그림 칸은 꽉 차게, 아래 이름 + 아이콘 숫자. 위 Page 표가 카드 밖에 있어 카드는 넘침을 자르지 않는다 */
 .scene-card.scene-card-page { --bw: 2px; background: #202123; border-radius: 16px; }
 .scene-page-card { height: 100%; display: flex; flex-direction: column; box-sizing: border-box; position: relative; }
-.scene-page-badge { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 8px; color: var(--accent); background: rgba(var(--accent-rgb), .16); font-weight: 700; white-space: nowrap; }
-/* 결과 배지처럼 줌과 함께 0.75~1.5 배 화면 크기(useSceneBadgeScale) · 기준점 = 카드 윗변 가운데 · 멀어져도 숨기지 않음(LOD 숨김 목록에 없음, Jay 12-02) */
-.scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 4px); }
+/* 자리 = 다른 노드 이름표(.scene-card-hd-float)처럼 카드 왼쪽 끝·8px 위(Jay 12-03 ⑮ B) */
+.scene-page-badge { position: absolute; bottom: calc(100% + 8px); left: 0; padding: 3px 10px; border-radius: 8px; color: var(--accent); background: rgba(var(--accent-rgb), .16); font-weight: 700; white-space: nowrap; }
+/* 결과 배지처럼 줌과 함께 0.75~1.5 배 화면 크기(useSceneBadgeScale) · 기준점 = 카드 왼쪽 위 모서리 · 멀어져도 숨기지 않음(LOD 숨김 목록에 없음, Jay 12-02) */
+.scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 8px); }
 .scene-page-preview { position: relative; flex: 1; min-height: 0; background: #131416; border-radius: 14px 14px 0 0; border-bottom: 1px solid var(--border2); overflow: hidden; }
 .scene-page-preview.empty { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
 /* 미리보기 그림은 가장자리 여백을 두어 둥근 모서리·선이 잘리지 않게(시안 ⑪ B) */
