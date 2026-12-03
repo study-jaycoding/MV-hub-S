@@ -73,6 +73,7 @@
 | `backend/app/services/agent_chat_codex.py` | `plan_name` | Timer | `job.terminate` |
 | `backend/app/services/agent_chat_process.py` | `JobProcess.feed` | Thread | `write` |
 | `backend/app/services/agent_chat_process.py` | `JobProcess.start` | Thread | `self._drain_stderr` |
+| `backend/app/services/asset_destination.py` | `root_reachable` | Thread | `probe (name=asset-root-check)` |
 | `backend/app/services/asset_registry.py` | `AssetRegistryController.request_scan` | create_task | `self._run(project_ids, mode)` |
 | `backend/app/services/asset_registry.py` | `AssetRegistryController.start` | create_task | `self._loop() (name=asset-registry-loop)` |
 | `backend/app/services/asset_registry_helper.py` | `HelperController._project_run` | create_task | `self._renew_loop(lease_id)` |
