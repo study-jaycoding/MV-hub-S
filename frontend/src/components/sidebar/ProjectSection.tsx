@@ -696,7 +696,7 @@ export function ProjectSection({
             title={pageTrash ? "Deleted pages stay here until you empty the trash." : "지운 것만 보기 — 힉스필드 원본엔 영향 없음(우리 카탈로그 휴지통)"}
           >
             <span className="proj-ico"><TrashIcon /></span>
-            <span className="proj-name">{pageTrash ? "Trash" : tr("휴지통")}</span>
+            <span className="proj-name">{tr("휴지통")}</span>
             {pageTrash && <span className="proj-count">{pageTrash.count}</span>}
           </button>
         </div>

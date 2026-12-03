@@ -5,6 +5,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProjectSection } from "../src/components/sidebar/ProjectSection";
+import { setLang } from "../src/lib/i18n";
 import type { Project } from "../src/types";
 
 const mocks = vi.hoisted(() => ({ links: vi.fn(), folder: vi.fn(), counts: vi.fn(), fresh: vi.fn(), creators: vi.fn(), projects: vi.fn() }));
@@ -118,4 +119,20 @@ it("폴더가 없는 프로젝트 — 접을 것이 없어 마크를 누르면 �
 it("위쪽 세 줄 앞에는 아이콘이 있다", async () => {
   await draw(undefined, noop);
   expect(["라이브러리", "미분류", "휴지통"].map((name) => !!row(name).querySelector(".proj-ico svg"))).toEqual([true, true, true]);
+});
+
+// Jay 12-03: 캔버스 탭의 페이지 휴지통 줄도 한글 화면에선 '휴지통'(전엔 늘 "Trash"), 영어 화면에선 'Trash'
+it("캔버스 탭 휴지통 줄 이름은 화면 언어를 따른다", async () => {
+  const props: ComponentProps<typeof ProjectSection> = {
+    projects: [], unassignedCount: 0, archivedCount: 0, activeId: undefined, tab: "team", deletedOnly: false,
+    onFilter: noop, onViewDeleted: noop, onDropToUnassigned: noop, pageTrash: { open: false, count: 3, onToggle: noop },
+  };
+  await act(async () => { root.render(<ProjectSection {...props} />); });
+  expect(host.querySelector(".proj-trash .proj-name")?.textContent).toBe("휴지통");
+  expect(host.querySelector(".proj-trash .proj-count")?.textContent).toBe("3");
+  setLang("en");
+  try {
+    await act(async () => { root.render(<ProjectSection {...props} />); });
+    expect(host.querySelector(".proj-trash .proj-name")?.textContent).toBe("Trash");
+  } finally { setLang("ko"); }
 });
