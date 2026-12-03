@@ -49,6 +49,8 @@ it("트리는 탭 순서대로 캔버스·폴더를 보이고 페이지는 펼�
   const icons = [host.querySelector(".canvas-tree-all svg")!, ...host.querySelectorAll(".canvas-tree-sec-label svg")];
   expect(icons.map(svg => [svg.getAttribute("fill"), svg.getAttribute("stroke")])).toEqual(icons.map(() => ["currentColor", null]));
   expect(host.querySelector(".canvas-tree-tile.loose path")!.getAttribute("d")).not.toBe(host.querySelector(".canvas-tree-all path")!.getAttribute("d"));
+  // 띠 아이콘은 evenodd 로 칠한다 — 조각을 겹치면 구멍이 나서 외곽선 하나(M 하나)로 그린다(노드 셋 E · 묶음 리뷰 7 A2, 20px·모양은 기록의 실제 CSS 그림)
+  expect([...host.querySelectorAll(".canvas-tree-sec-label path")].map(path => path.getAttribute("d")!.match(/[Mm]/g)!.length)).toEqual([1, 1]);
   expect(host.querySelector(".canvas-tree hr")).toBeNull();
   unfold("A"); expect(labels()).toEqual(["f", "B", "A", "P1", "P2", "P4", "C"]);
   unfold("P2"); expect(labels()).toContain("P3");
@@ -74,6 +76,17 @@ it("폴더 줄 앞 사이드바 폴더 아이콘 — 펼치면 열린 모양, �
   pickAll(); expect(lit()).toBe(false);
   fire(host.querySelector('[data-folder-id="f"] .canvas-list-folder-open')!, "dblclick"); expect(lit()).toBe(true); // 폴더 카드로 들어간 폴더
   unfold("f"); expect(ic().classList.contains("open")).toBe(false);
+});
+
+it("즐겨찾기한 폴더 캔버스(와 그 페이지)를 골라도 그 폴더 아이콘이 라임이다(묶음 리뷰 7 A1)", () => {
+  // 폴더 줄 members 는 즐겨찾기를 뺀 표시 목록 — 소속은 캔버스의 폴더로 본다
+  props.scenes = [...scenes(), make("D", { tabFolder: { id: "f", name: "f" } }), make("Q1", { pageOf: { parentId: "B" } })]; draw();
+  more("B"); fire(item("Add to favorites"), "click");
+  const lit = () => row("f").querySelector(".canvas-tree-folder-ic")!.classList.contains("lit");
+  expect(labels().slice(0, 3)).toEqual(["B", "f", "D"]); expect(lit()).toBe(false);
+  pick("B"); expect(lit()).toBe(true);
+  unfold("B"); pick("Q1"); expect(lit()).toBe(true);
+  pick("C"); expect(lit()).toBe(false);
 });
 
 it("줄을 누르면 고르고(오른쪽에 페이지·떨어진 페이지를 나눔) 두 번 누르면 연다", () => {

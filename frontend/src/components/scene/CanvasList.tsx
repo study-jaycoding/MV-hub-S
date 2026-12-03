@@ -303,12 +303,13 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
       {expanded && kids.map(kid => row(kid, depth + 1))}
     </Fragment>;
   };
-  // 트리에서 고른 것(페이지면 그 맨 위 캔버스) — 그 캔버스가 든 폴더 줄 아이콘만 라임
-  const pickedRoot = picked ? rootOf(scenes, picked)?.id : undefined;
+  // 트리에서 고른 것(페이지면 그 맨 위 캔버스)이 든 폴더 — 그 폴더 줄 아이콘만 라임
+  //  폴더 줄 members 는 즐겨찾기를 뺀 표시 목록이라 캔버스의 폴더로 본다(묶음 리뷰 7 A1)
+  const pickedFolder = picked ? normalizeTabFolder(rootOf(scenes, picked)?.tabFolder)?.id : undefined;
   const folderRows = (item: Extract<TabRowItem, { kind: "folder" }>) => {
     const folderOpen = !!q || !closedFolders.has(item.folder.id);
     // 왼쪽 사이드바 폴더 아이콘 모양 — 펼침 = 열린 폴더 · 고른 캔버스가 든 폴더(또는 들어간 폴더)만 라임, 나머지 회색(Jay 12-03 시안 B)
-    const lit = openFolder === item.folder.id || (!!pickedRoot && item.members.some(member => member.id === pickedRoot));
+    const lit = openFolder === item.folder.id || pickedFolder === item.folder.id;
     return <Fragment key={item.key}>
       <div className={`canvas-tree-row top folder${openFolder === item.folder.id ? " on" : ""}`}>
         <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
