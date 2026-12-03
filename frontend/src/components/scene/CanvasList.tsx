@@ -303,17 +303,24 @@ function CanvasTree({ scenes, activeId, detachedIds, favorites, picked, openFold
       {expanded && kids.map(kid => row(kid, depth + 1))}
     </Fragment>;
   };
-  const folderRows = (item: Extract<TabRowItem, { kind: "folder" }>) => <Fragment key={item.key}>
-    <div className={`canvas-tree-row top folder${openFolder === item.folder.id ? " on" : ""}`}>
-      {/* 폴더 줄 앞 폴더 아이콘은 없앴다 — 'Folders' 칸 제목 아이콘과 겹침(Jay 12-02) */}
-      <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
-        <span className="canvas-tree-label">{item.folder.name}</span>
-      </button>
-      {fold(!!q || !closedFolders.has(item.folder.id), () => flip(setClosedFolders, item.folder.id))}
-      <span className="canvas-tree-gap" aria-hidden="true" onClick={() => flip(setClosedFolders, item.folder.id)} />
-    </div>
-    {(!!q || !closedFolders.has(item.folder.id)) && item.members.map(member => row(member, 1, hasWs(item.members.filter(showsTop))))}
-  </Fragment>;
+  // 트리에서 고른 것(페이지면 그 맨 위 캔버스) — 그 캔버스가 든 폴더 줄 아이콘만 라임
+  const pickedRoot = picked ? rootOf(scenes, picked)?.id : undefined;
+  const folderRows = (item: Extract<TabRowItem, { kind: "folder" }>) => {
+    const folderOpen = !!q || !closedFolders.has(item.folder.id);
+    // 왼쪽 사이드바 폴더 아이콘 모양 — 펼침 = 열린 폴더 · 고른 캔버스가 든 폴더(또는 들어간 폴더)만 라임, 나머지 회색(Jay 12-03 시안 B)
+    const lit = openFolder === item.folder.id || (!!pickedRoot && item.members.some(member => member.id === pickedRoot));
+    return <Fragment key={item.key}>
+      <div className={`canvas-tree-row top folder${openFolder === item.folder.id ? " on" : ""}`}>
+        <button type="button" className="canvas-tree-name" onClick={() => flip(setClosedFolders, item.folder.id)}>
+          <span className={`canvas-tree-folder-ic${folderOpen ? " open" : ""}${lit ? " lit" : ""}`} aria-hidden="true" />
+          <span className="canvas-tree-label">{item.folder.name}</span>
+        </button>
+        {fold(folderOpen, () => flip(setClosedFolders, item.folder.id))}
+        <span className="canvas-tree-gap" aria-hidden="true" onClick={() => flip(setClosedFolders, item.folder.id)} />
+      </div>
+      {folderOpen && item.members.map(member => row(member, 1, hasWs(item.members.filter(showsTop))))}
+    </Fragment>;
+  };
   // 탭 순서는 오른쪽 목록과 같은 칸(즐겨찾기 → 폴더 → 폴더 없음, 시안 ⑤), 이름순은 칸 없이 · 칸 이름 = 띠 + 색 칸(시안 v2)
   //  칸 이름은 한국어 화면에서도 영어 — Favorites · Folders · Canvases(옛 '폴더 없음', Jay 12-02 시안 모음)
   const section = (kind: "fav" | "folder" | "loose", title: string, nodes: React.ReactNode[]) => nodes.length ? <>

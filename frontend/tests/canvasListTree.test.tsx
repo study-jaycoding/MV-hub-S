@@ -63,6 +63,19 @@ it("지금 연 캔버스의 조상은 펼쳐 둔다", () => {
   expect(labels()).toEqual(["f", "B", "A", "P1", "P2", "P3", "P4", "C"]);
 });
 
+it("폴더 줄 앞 사이드바 폴더 아이콘 — 펼치면 열린 모양, 고른 캔버스가 든 폴더만 라임(Jay 12-03 시안 B)", () => {
+  props.scenes = [...scenes(), make("Q1", { pageOf: { parentId: "B" } })]; draw();
+  const ic = () => row("f").querySelector(".canvas-tree-folder-ic")!;
+  const lit = () => ic().classList.contains("lit");
+  expect(ic().classList.contains("open")).toBe(true); expect(lit()).toBe(false); // 지금 연 C 는 폴더 밖 · 아무것도 안 고름
+  pick("B"); expect(lit()).toBe(true);
+  pick("A"); expect(lit()).toBe(false);
+  unfold("B"); pick("Q1"); expect(lit()).toBe(true); // 페이지를 고르면 그 맨 위 캔버스(B)의 폴더
+  pickAll(); expect(lit()).toBe(false);
+  fire(host.querySelector('[data-folder-id="f"] .canvas-list-folder-open')!, "dblclick"); expect(lit()).toBe(true); // 폴더 카드로 들어간 폴더
+  unfold("f"); expect(ic().classList.contains("open")).toBe(false);
+});
+
 it("줄을 누르면 고르고(오른쪽에 페이지·떨어진 페이지를 나눔) 두 번 누르면 연다", () => {
   draw(); pick("A");
   expect(row("A").querySelector("[aria-current]")).not.toBeNull(); expect(props.onOpen).not.toHaveBeenCalled();
@@ -131,7 +144,7 @@ it("펼침은 › 이고 층마다 깊이를 주며, 접힌 줄에는 숫자 없
   expect(row("A").querySelector(".canvas-tree-name")!.nextElementSibling!.classList.contains("canvas-tree-fold")).toBe(true);
   expect(row("A").firstElementChild!.classList.contains("canvas-tree-name")).toBe(true);
   expect(row("f").querySelector(".canvas-tree-name")!.nextElementSibling!.classList.contains("canvas-tree-fold")).toBe(true);
-  expect(row("f").querySelector(".canvas-tree-name")!.firstElementChild!.classList.contains("canvas-tree-label")).toBe(true); // 폴더 줄 앞 폴더 아이콘 없음(Jay 12-02)
+  expect(row("f").querySelector(".canvas-tree-name")!.firstElementChild!.classList.contains("canvas-tree-folder-ic")).toBe(true); // 폴더 줄 앞 = 사이드바 폴더 아이콘(Jay 12-03 시안 B — 12-02 '없음'을 바꿈)
   expect(row("C").querySelector(".canvas-tree-fold")).toBeNull();
   // 워크스페이스 안 정한 캔버스 = 아이콘 없음 · 같은 묶음에 표 있는 캔버스가 없으면 빈 자리도 없다(Jay 12-03 ⑦-3, 아래 시험)
   expect(row("C").querySelector(".canvas-tree-noicon")).toBeNull(); expect(row("C").querySelector(".canvas-tree-name > svg")).toBeNull();
