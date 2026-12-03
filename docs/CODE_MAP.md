@@ -762,7 +762,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/GenerationCard.tsx`(337줄) | 생성 카드 본문 — HistoryBoardNode 위임 + 배치바·태그편집·복구버튼 | `GenerationCard` |
 | `cards/ComfyCard.tsx`(557줄) | Comfy 노드 본문 — 워크플로 로드·파라미터 인라인 컨트롤·실행바·출력 썸네일 | `ComfyCard` |
 | `cards/ListCard.tsx`(272줄) | 리스트(동종 수집기) — 생성물 행 / 텍스트 행 / 레퍼런스 썸네일 3분기 | `ListCard` |
-| `cards/RenderCard.tsx`(196줄) | 렌더(배치 생성) — 체크박스 달린 생성물 행 + Render 실행바 | `RenderCard` |
+| `cards/RenderCard.tsx`(196줄) | 렌더(배치 생성) — 체크박스 달린 생성물 행 + Render 실행바 · 두 번 눌러 펼쳐야 그립으로 순서 변경(List 와 같다) | `RenderCard` |
+| `cards/useExpandedFloat.ts` | List·Render 의 두 번 누름 펼침 칸 여닫기 — 펼침 표식(`data-list-expanded`·`data-pop-open`)·바깥 누름·Esc 접기 | `useExpandedFloat` |
 | `cards/TextCard.tsx`(432줄) | 텍스트 노드 — 편집칸(contentEditable — 쓰는 중에도 알약, 캐럿 복원) + @ 고르기 목록(친 자리 바로 위) + @토큰 인라인 미리보기 | `TextCard` |
 | `cards/ReferenceCard.tsx`(126줄) | 레퍼런스 카드 — 썸네일 격자·정보/미리보기 | `ReferenceCard` |
 | `cards/HeadCard.tsx` | 제목(Head) 본문·편집·읽기 — 스타일은 `lib/sceneHead.ts`, 조절은 `SceneHeadToolbar.tsx` | `HeadCard` |
