@@ -11,8 +11,8 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from app import active_account, config, db, repo
-from app.routers import assets, asset_sync, _proxy
-from app.services import media_cache, shared_connection, windows_drag
+from app.routers import assets, _proxy
+from app.services import asset_sync, media_cache, shared_connection, windows_drag
 from app.mutation_notify import _ASSET_NO_CHANGE_PATHS
 
 
@@ -94,7 +94,7 @@ def test_cache_only_does_not_download_lock_capture_or_expire(env, monkeypatch, p
         {'type': 'image', 'file_path': 'asset-sync:' + 'a' * 32}]}
     download = AsyncMock(); monkeypatch.setattr(media_cache, 'cache_url', download)
     monkeypatch.setattr(media_cache, 'cached_rel_for', lambda url: None)
-    cached = Mock(return_value=(None, None)); monkeypatch.setattr(asset_sync, '_remote_cached_file', cached)
+    cached = Mock(return_value=(None, None)); monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
     capture = Mock(); monkeypatch.setattr(windows_drag, 'capture_source', capture)
     assets._native_drag_lock.acquire()
     try:
@@ -215,11 +215,12 @@ def test_asset_sync_uses_verified_cache_for_both_stages(env, monkeypatch):
     cache.write_bytes(b"verified")
     rows["g"] = {"id": "g", "creator_uid": "mine", "assets": [{"type": "image", "file_path": "asset-sync:" + "a" * 32}]}
     calls = []
-    def cached(location, req, *, prepare, check_operation):
+    def cached(location, req, *, proxy, owner_for, prepare, check_operation):
+        assert proxy is _proxy
         check_operation()
         calls.append((location, prepare))
         return cache, "original.png"
-    monkeypatch.setattr(asset_sync, "_remote_cached_file", cached)
+    monkeypatch.setattr(asset_sync, "remote_cached_file", cached)
     assert run(body(prepare=True))["ready"]
     assert run()["dropped"]
     assert calls == [("a" * 32, True), ("a" * 32, False)]

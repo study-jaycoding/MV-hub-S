@@ -2599,8 +2599,8 @@ async def _generation_drag_files(body, request, check_context):
     from urllib.parse import quote
     from .. import active_account, config
     from ..deps import account_author_uids
-    from ..services import media_cache
-    from . import _proxy, asset_sync
+    from ..services import media_cache, asset_sync
+    from . import _proxy
 
     paths, generation_ids, states, seen = [], [], [], set()
     library = body.grabbed_id is not None
@@ -2643,7 +2643,8 @@ async def _generation_drag_files(body, request, check_context):
                         if not re.fullmatch("[a-f0-9]{32}", location_id):
                             continue
                         target, _ = await to_thread_non_abandon(
-                            asset_sync._remote_cached_file, location_id, request,
+                            asset_sync.remote_cached_file, location_id, request,
+                            proxy=_proxy, owner_for=lambda req: asset_sync.local_owner(req, actor_id),
                             prepare=prepare, check_operation=check_context)
                     else:
                         if own and source.startswith("/media/"):
@@ -2686,8 +2687,8 @@ async def _generation_drag_files(body, request, check_context):
 @contextlib.asynccontextmanager
 async def _generation_request(request):
     from .. import active_account, db
-    from ..services import shared_connection
-    from . import _proxy, asset_sync
+    from ..services import shared_connection, asset_sync
+    from . import _proxy
 
     require_loopback_browser_request(request, "원본 파일 가져오기는 이 PC의 로컬 허브에서만 가능합니다")
     if shared_connection.is_shared_team_server():

@@ -49,7 +49,7 @@ def test_copies_original_and_uses_upload_destination_contract(imports, monkeypat
         original = base / 'verified-cache.png'
         original.write_bytes(b'verified-original')
         gen['assets'][0]['file_path'] = 'asset-sync:' + 'a'*32
-        monkeypatch.setattr('app.routers.asset_sync._remote_cached_file', lambda *a, **kw: (original, 'original.png'))
+        monkeypatch.setattr('app.services.asset_sync.remote_cached_file', lambda *a, **kw: (original, 'original.png'))
     before = original.read_bytes()
     result = run(body(project,directory))
     assert original.is_file() and original.read_bytes() == before

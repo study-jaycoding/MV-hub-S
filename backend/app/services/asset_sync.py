@@ -41,6 +41,36 @@ def capture_local_operation(request):
     return operation
 
 
+def local_owner(request, actor):
+    account=getattr(getattr(request,'state',None),'account',None)
+    return actor(request) if account else (active_account.active_uid() or actor(request))
+
+
+def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, check_operation=None):
+    from fastapi import HTTPException
+    connection=(proxy.base_url(),proxy.token())
+    owner=owner_for(request)
+    account_key=active_account.account_key() or ''
+    def check_context():
+        if check_operation is not None:
+            check_operation()
+        db.require_share_operation_epoch()
+        if ((shared_connection.base_url(),shared_connection.token()) != connection
+                or owner_for(request) != owner or (active_account.account_key() or '') != account_key):
+            raise HTTPException(status_code=409,detail='asset_connection_changed')
+    check_context()
+    # The server repeats its project ACL check even when this PC already has the bytes.
+    info=proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
+    def download(*args, **kwargs):
+        check_context()
+        if not prepare:
+            raise HTTPException(status_code=409,detail='asset_bytes_not_prepared')
+        return proxy.stream_download(*args, **kwargs)
+    path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
+        server_origin=connection[0],download=download,check_context=check_context)
+    return path,info['name']
+
+
 def root_context(conn, project_id, *, allow_archived=False):
     row = conn.execute('SELECT asset_root_path,archived FROM project WHERE id=?', (project_id,)).fetchone()
     if not row or (row['archived'] and not allow_archived):

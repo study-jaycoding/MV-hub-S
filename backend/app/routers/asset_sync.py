@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .. import active_account, config, db, rbac
 from ..deps import account_author_uids, actor_id, require_project_role
 from ..repo import asset_sync as ledger
-from ..services import asset_backfill, asset_io, asset_sync as sync, asset_sync_cache
+from ..services import asset_backfill, asset_io, asset_sync as sync
 from ..services import shared_connection
 from ..services.async_tools import to_thread_non_abandon
 from ..services.media_types import asset_content_type
@@ -66,8 +66,7 @@ class RegisterIn(BaseModel):
 
 
 def _local_owner(request):
-    account=getattr(getattr(request,'state',None),'account',None)
-    return actor_id(request) if account else (active_account.active_uid() or actor_id(request))
+    return sync.local_owner(request,actor_id)
 
 
 @local_router.get('/generations/{gen_id}/bundle')
@@ -253,27 +252,8 @@ def _response(path, name=None):
 
 
 def _remote_cached_file(location_id,request, *, prepare=True, check_operation=None):
-    connection=(_proxy.base_url(),_proxy.token())
-    owner=_local_owner(request)
-    account_key=active_account.account_key() or ''
-    def check_context():
-        if check_operation is not None:
-            check_operation()
-        db.require_share_operation_epoch()
-        if ((shared_connection.base_url(),shared_connection.token()) != connection
-                or _local_owner(request) != owner or (active_account.account_key() or '') != account_key):
-            raise HTTPException(status_code=409,detail='asset_connection_changed')
-    check_context()
-    # The server repeats its project ACL check even when this PC already has the bytes.
-    info=_proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
-    def download(*args, **kwargs):
-        check_context()
-        if not prepare:
-            raise HTTPException(status_code=409,detail='asset_bytes_not_prepared')
-        return _proxy.stream_download(*args, **kwargs)
-    path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
-        server_origin=connection[0],download=download,check_context=check_context)
-    return path,info['name']
+    return sync.remote_cached_file(location_id,request,proxy=_proxy,owner_for=lambda req: _local_owner(req),
+        prepare=prepare,check_operation=check_operation)
 
 
 @router.get('/files/{location_id}')
