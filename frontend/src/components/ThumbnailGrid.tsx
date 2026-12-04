@@ -32,6 +32,9 @@ import type { GradeMode } from "../lib/gradeStep";
 import type { ReviewAction } from "../lib/generationReview";
 import { GenerationCard } from "./GenerationCard";
 import { DRAG_TYPES } from "../lib/dragTypes";
+import { api } from "../api";
+import { nativeDragBrowserSupported, prepareNativeGenerationDrag } from "./assets/exportDrag";
+import { notifyGenerationDragEnd } from "../lib/peekDragOut";
 import { useGenerationViewsSynced } from "../lib/useGenerationViewsSynced";
 import { TEAM_SCOPE } from "../lib/generationViews";
 import { ackStateGlow, getStateGlowVersion, observeReviewStates, stateGlowOf, subscribeStateGlow } from "../lib/stateGlow";
@@ -39,6 +42,7 @@ import { getTeamSeenVersion, isFreshGen, subscribeTeamSeen } from "../lib/teamSe
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../lib/workspaceCommand";
 
 interface Props {
+  allowNativeDrag?: boolean;
   generations: Generation[];
   disabledIds?: Set<string>; // 비활성(회색)으로 표시된 gen id — 카드를 회색 처리(크기는 유지)
   tab: "my" | "team";
@@ -119,6 +123,23 @@ const masonryRatioOf = (g: Generation) =>
 
 export function ThumbnailGrid(props: Props) {
   const { generations, scale, layout, groupByDate, selectedIds } = props;
+  const [nativeDragAvailable, setNativeDragAvailable] = useState(false);
+  const nativeDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
+  const browserDragRef = useRef<ReturnType<typeof prepareNativeGenerationDrag> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setNativeDragAvailable(false);
+    if (props.allowNativeDrag && nativeDragBrowserSupported()) {
+      void api.nativeAssetDragCapabilities().then(result => { if (alive) setNativeDragAvailable(result.supported); }).catch(() => {});
+    }
+    return () => { alive = false; nativeDragRef.current?.drag.cancel(); nativeDragRef.current = null; };
+  }, [props.allowNativeDrag]);
+  useEffect(() => {
+    const released = () => nativeDragRef.current?.drag.cancelCheck();
+    window.addEventListener("pointerup", released);
+    window.addEventListener("pointercancel", released);
+    return () => { window.removeEventListener("pointerup", released); window.removeEventListener("pointercancel", released); };
+  }, []);
   const resolveScrollGuardRef = useRef(false);
   const handledResolveScrollRef = useRef<string | null>(null);
   const handledResolveSettleRef = useRef<number | undefined>(undefined); // 마지막으로 맞춘 때의 목록 적용 신호(settle)
@@ -846,16 +867,97 @@ export function ThumbnailGrid(props: Props) {
   };
 
   // 카드 네이티브 드래그(프롬프트 재사용) 시작 → 진행 중이던 마퀴 추적 취소.
-  const onGridDragStart = (event: React.DragEvent) => {
-    const id = (event.target as HTMLElement).closest<HTMLElement>(".gen-cell")?.dataset.id;
-    if (id && selectedIds.size > 1 && selectedIds.has(id)) {
-      const visible = generations.filter(generation => selectedIds.has(generation.id)).map(generation => generation.id);
-      const shown = new Set(visible);
-      event.dataTransfer.setData(DRAG_TYPES.generationList, [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))].join(","));
+  const dragIds = (id: string) => {
+    if (!selectedIds.has(id) || selectedIds.size <= 1) return [id];
+    const visible = generations.filter(generation => selectedIds.has(generation.id)).map(generation => generation.id);
+    const shown = new Set(visible);
+    return [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))];
+  };
+  const onGridPointerDown = (event: React.PointerEvent) => {
+    browserDragRef.current = null;
+    if (!props.allowNativeDrag || !nativeDragAvailable || event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (!target.closest(".card") || target.closest(".card-drag-grip")) {
+      nativeDragRef.current?.drag.cancel(); nativeDragRef.current = null; return;
     }
+    const id = target.closest<HTMLElement>(".gen-cell")?.dataset.id;
+    if (!id) return;
+    const ids = dragIds(id), key = JSON.stringify([ids, id]);
+    if (nativeDragRef.current?.key === key && !nativeDragRef.current.drag.cancelled) return;
+    nativeDragRef.current?.drag.cancel();
+    nativeDragRef.current = { key, drag: prepareNativeGenerationDrag(ids, undefined, { cacheOnly: true, grabbedId: id }) };
+  };
+  const onGridDragStart = (event: React.DragEvent) => {
+    const cell = (event.target as HTMLElement).closest<HTMLElement>(".gen-cell");
+    const id = cell?.dataset.id;
     dragRef.current = null;
     removeWindowMouseDrag(onDragMove, onDragUp);
     setMarquee(null);
+    const ids = id ? dragIds(id) : [], key = JSON.stringify([ids, id]);
+    if (id && props.allowNativeDrag && nativeDragAvailable) {
+      let checked = nativeDragRef.current;
+      if (checked?.key === key && !checked.drag.cancelled && checked.drag.status === "ready") {
+        event.preventDefault();
+        void checked.drag.start().finally(notifyGenerationDragEnd);
+        return;
+      }
+      if (checked?.key !== key || checked.drag.cancelled) {
+        checked?.drag.cancel();
+        checked = { key, drag: prepareNativeGenerationDrag(ids, undefined, { grabbedId: id }) };
+        nativeDragRef.current = checked;
+      } else checked.drag.prepare();
+      browserDragRef.current = checked.drag;
+    }
+    if (id && selectedIds.size > 1 && selectedIds.has(id)) {
+      event.dataTransfer.setData(DRAG_TYPES.generationList, ids.join(","));
+      let dragImage: HTMLCanvasElement | undefined;
+      try {
+        if (typeof event.dataTransfer.setDragImage === "function") {
+          const canvas = document.createElement("canvas"), context = canvas.getContext("2d");
+          if (context) {
+            dragImage = canvas;
+            const layers = Math.min(2, ids.length - 1), ratio = getDevicePixelRatio() || 1;
+            canvas.width = canvas.height = Math.round(120 * ratio);
+            Object.assign(canvas.style, { width: "120px", height: "120px",
+              position: "fixed", left: "-10000px", top: "-10000px", pointerEvents: "none" });
+            context.scale(ratio, ratio);
+            const gradient = context.createLinearGradient(0, 0, 0, 120);
+            gradient.addColorStop(0, "rgba(112,116,118,.92)"); gradient.addColorStop(1, "rgba(86,100,110,.92)");
+            context.beginPath(); context.roundRect(0, 0, 120, 120, 6); context.fillStyle = gradient; context.fill();
+            const rendered = new Map(Array.from(event.currentTarget.querySelectorAll<HTMLElement>(".gen-cell"), item => [item.dataset.id, item]));
+            const behind = ids.filter(other => other !== id).slice(0, layers).map(other => rendered.get(other));
+            for (let layer = layers; layer >= 0; layer--) {
+              const source = layer === 0 ? cell : behind[layer - 1];
+              if (generations.find(generation => generation.id === source?.dataset.id)?.assets?.[0]?.type === "audio") continue;
+              const media = Array.from(source?.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
+                ".card-thumb img:not(.gen-comfy-logo), .card-thumb video") ?? []).find(item => item instanceof HTMLImageElement
+                  ? item.complete && item.naturalWidth > 0 : item.readyState >= 2);
+              if (!media) continue;
+              const mw = media instanceof HTMLImageElement ? media.naturalWidth : media.videoWidth;
+              const mh = media instanceof HTMLImageElement ? media.naturalHeight : media.videoHeight;
+              const scale = Math.min((100 - layers * 8) / mw, (100 - layers * 3) / mh);
+              const width = mw * scale, height = mh * scale, x = (120 - width) / 2 - layer * 4, y = 110 - height - layer * 3;
+              context.save(); context.shadowColor = "rgba(0,0,0,.2)"; context.shadowBlur = 3; context.shadowOffsetY = 1;
+              context.drawImage(media, x, y, width, height); context.restore();
+              context.strokeStyle = "rgba(255,255,255,.45)"; context.lineWidth = 1; context.strokeRect(x, y, width, height);
+            }
+            const count = String(ids.length);
+            context.font = "bold 14px system-ui";
+            const width = Math.max(20, context.measureText(count).width + 10), x = (120 - width) / 2;
+            context.fillStyle = "#0078d7"; context.fillRect(x, 49, width, 22);
+            context.strokeStyle = "#fff"; context.lineWidth = 1.5; context.strokeRect(x, 49, width, 22);
+            context.fillStyle = "#fff"; context.textAlign = "center"; context.textBaseline = "middle"; context.fillText(count, 60, 60);
+            document.body.appendChild(canvas);
+            event.dataTransfer.setDragImage(canvas, 60, 110);
+          }
+        }
+      } catch { /* Keep the browser's default image if drawing is unavailable. */ }
+      finally { if (dragImage?.isConnected) setTimeout(() => dragImage?.remove(), 0); }
+    }
+  };
+  const onGridDragEnd = (event: React.DragEvent) => {
+    if (browserDragRef.current && event.dataTransfer?.dropEffect === "none") browserDragRef.current.notifyUnavailable();
+    browserDragRef.current = null;
   };
 
   if (generations.length === 0) {
@@ -965,11 +1067,12 @@ export function ThumbnailGrid(props: Props) {
         // onCardMenu 를 준 화면(편집 탭이 연 폴더 창)은 메뉴 키만 그 메뉴 · 그 밖은 우클릭 = 폴더 창. 두 속성은 겹치지 않는다(그 창에는 onOpenFolder 가 없다)
         onContextMenu={props.onCardMenu ? onGridCardMenu : onGridContextMenu}
         onDragStart={onGridDragStart}
+        onDragEnd={onGridDragEnd}
         onKeyDown={(e) => onGridKey(e.nativeEvent)}
         onScroll={onGridScroll}
         onWheelCapture={releaseResolveScrollGuard}
         onTouchStartCapture={releaseResolveScrollGuard}
-        onPointerDownCapture={releaseResolveScrollGuard}
+        onPointerDownCapture={event => { releaseResolveScrollGuard(); onGridPointerDown(event); }}
       >
         <div className="gen-grid-head" />
         {/* itemSize = 아직 재지 않은 줄의 높이 예상(카드 한 줄) — 없으면 virtua 가 작은 값으로 짐작해, 새로 붙을 때 화면에 들 줄보다 훨씬

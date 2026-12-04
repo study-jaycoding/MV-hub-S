@@ -106,7 +106,7 @@ import { useGenerationSelection, withoutHidden } from "./lib/useGenerationSelect
 import { useGenerationShareActions } from "./lib/useGenerationShareActions";
 import { useBackgroundEscape } from "./lib/useEscapeClose";
 import { backgroundKeysBlocked, floatHost, isTypingTarget, usePageSelectAllGuard } from "./lib/keyGate";
-import { onPeekDropAdded, onPeekGenerationDragStart } from "./lib/peekDragOut";
+import { onPeekDropAdded, onPeekGenerationDragStart, onPeekGenerationDragEnd } from "./lib/peekDragOut";
 import { isKeyHandled, markKeyHandled } from "./lib/keyHandled";
 import { manageApi } from "./lib/manageApi";
 import { folderMenuLabel, type FolderMenuKind } from "./lib/folderContextMenu";
@@ -2359,6 +2359,7 @@ export default function App() {
       if (addedDuringDrag) setFolderPeek(false);
       addedDuringDrag = false;
     };
+    const offEnd = onPeekGenerationDragEnd(end);
     const offStart = onPeekGenerationDragStart(() => {
       dragging = true;
       cancelAnimationFrame(frame);
@@ -2379,6 +2380,7 @@ export default function App() {
     window.addEventListener("pointerdown", end, true); // dragend 를 놓쳤을 때(끌던 카드가 사라짐)의 마지막 정리
     return () => {
       offStart();
+      offEnd();
       offAdded();
       window.removeEventListener("dragend", end, true);
       window.removeEventListener("drop", endSoon, true);
@@ -2736,6 +2738,7 @@ export default function App() {
   // 라이브러리 격자 — 라이브러리 탭 본문과 캔버스 '폴더 보기' 창이 같은 요소를 쓴다(동시에 마운트되지 않음).
   const thumbnailGrid = (
     <ThumbnailGrid
+          allowNativeDrag
           resolveHighlightedIds={resolveLibrary.highlightedIds}
           // 폴더 창에서는 이름표를 누른 그 카드로 한 번 내려간다(다빈치 따라가기와 같은 장치 — 창이 떠 있는 동안 따라가기는 꺼져 있다)
           resolveScrollRequest={listPeekScroll ?? resolveLibrary.scrollRequest}

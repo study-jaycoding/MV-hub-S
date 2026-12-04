@@ -1274,10 +1274,10 @@ describe("그래프 화면", () => {
     expect(props.onEnter).toHaveBeenLastCalledWith("assets");
   });
 
-  const fileDrag = (target: Element, type: string, asset = false) => act(() => {
+  const fileDrag = (target: Element, type: string, asset = false, generation = false) => act(() => {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 340, clientY: 260 });
-    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files", "application/x-ch-genlist", "application/x-ch-gen", ...(asset ? ["application/x-ch-asset"] : [])],
-      files: [new File(["image"], "same.png")], items: [], dropEffect: "none" } });
+    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files", ...(generation ? ["application/x-ch-genlist", "application/x-ch-gen"] : []), ...(asset ? ["application/x-ch-asset"] : [])],
+      getData: () => "g1,g2", files: [new File(["image"], "same.png")], items: [], dropEffect: "none" } });
     target.dispatchEvent(event);
   });
 
@@ -1289,6 +1289,15 @@ describe("그래프 화면", () => {
     expect(host.querySelector(".agv-file-drop-hint")?.textContent).toContain("매튜");
     fileDrag(target, "drop"); expect(imported).toHaveBeenCalledExactlyOnceWith(expect.any(Array), "assets/CH/매튜", undefined);
     fileDrag(target, "dragover", true); fileDrag(target, "drop", true); expect(imported).toHaveBeenCalledTimes(1);
+  });
+
+  it("그래프 폴더의 생성 형식+Files는 생성물 가져오기로 한 번만 받는다", () => {
+    const generations = vi.fn(async () => {}), files = vi.fn(async () => {});
+    render({ cards: graphCards(true, [group("assets/CH/매튜", matthew)], [], []), onImportFiles: files, onImportGenerations: generations });
+    const target = host.querySelector('[data-graph-card="assets/CH/매튜"]')!;
+    fileDrag(target,"dragover",false,true); expect(host.querySelector(".agv-file-drop-hint")?.textContent).not.toContain("개");
+    fileDrag(target,"drop",false,true); expect(generations).toHaveBeenCalledExactlyOnceWith(["g1","g2"],"assets/CH/매튜",undefined);
+    expect(files).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("빈 그래프·필터로 가려진 카드도 최종 경로가 확인되면 놓은 자리를 고정한다 (hidden=%s)", async hidden => {

@@ -15,6 +15,8 @@ const EN: Record<string, string> = {
   "원본을 준비하지 못했습니다. 다시 끌어주세요.": "Could not prepare originals. Please drag again.",
   "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요.": "Preparing originals took too long. Please drag again.",
   "이 PC에 꺼낼 수 있는 원본이 없습니다": "No available originals on this PC",
+  "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.": "Files are already being dragged. Drop them or press Esc first.",
+  "생성 카드로 넣기": "Add generation cards",
   "이 PC에 원본이 없는 결과 {n}장은 빼고 끕니다": "Skipping {n} results without originals on this PC",
   "한 번에 100개까지 끌어낼 수 있습니다": "You can drag up to 100 files at a time",
   "{folder}에 넣기 · {n}개": "Add to {folder} · {n} files",

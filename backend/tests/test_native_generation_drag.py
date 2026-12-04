@@ -83,6 +83,46 @@ def test_prepare_and_export_originals_with_two_result_formats(env):
     assert "/api/assets/native-drag-generations" in _ASSET_NO_CHANGE_PATHS
 
 
+@pytest.mark.parametrize('prepare', [False, True])
+def test_cache_only_does_not_download_lock_capture_or_expire(env, monkeypatch, prepare):
+    from unittest.mock import AsyncMock
+    media, rows, remote, drag = env
+    generation(env)
+    rows['external'] = {'id': 'external', 'creator_uid': 'mine', 'assets': [
+        {'type': 'video', 'file_path': 'https://example.invalid/video.mp4'}]}
+    rows['sync'] = {'id': 'sync', 'creator_uid': 'mine', 'assets': [
+        {'type': 'image', 'file_path': 'asset-sync:' + 'a' * 32}]}
+    download = AsyncMock(); monkeypatch.setattr(media_cache, 'cache_url', download)
+    monkeypatch.setattr(media_cache, 'cached_rel_for', lambda url: None)
+    cached = Mock(return_value=(None, None)); monkeypatch.setattr(asset_sync, '_remote_cached_file', cached)
+    capture = Mock(); monkeypatch.setattr(windows_drag, 'capture_source', capture)
+    assets._native_drag_lock.acquire()
+    try:
+        result = run(assets.NativeGenerationDragIn(generation_ids=['g', 'external', 'sync', 'private'],
+            grabbed_id='g', cache_only=True, prepare=prepare, started_at_ms=0))
+        assert assets._native_drag_lock.locked()
+    finally:
+        assets._native_drag_lock.release()
+    assert result['ready'] and result['files'] == 1
+    assert result['generation_ids'] == ['g', 'external', 'sync']
+    assert [item['generation_id'] for item in result['items']] == ['g', 'external', 'sync']
+    download.assert_not_called(); capture.assert_not_called(); drag.assert_not_called()
+    assert cached.call_args.kwargs['prepare'] is False
+
+
+@pytest.mark.parametrize('grabbed,representative', [('second','second'), ('private','empty')])
+def test_library_ids_keep_authorized_selection_without_files_or_with_duplicate_files(env, grabbed, representative):
+    generation(env, gid='first'); generation(env, gid='second')
+    generation(env, gid='empty', paths=())
+    generation(env, gid='deleted')['deleted'] = True
+    value = assets.NativeGenerationDragIn(generation_ids=['empty','first','second','private','deleted'],
+        grabbed_id=grabbed, started_at_ms=int(time.time()*1000))
+    assert run(value) == {'dropped': True}
+    paths, formats = env[3].call_args.args[:2]
+    assert len(paths) == 1
+    assert formats == [('application/x-ch-genlist','empty,first,second'), ('application/x-ch-gen',representative)]
+
+
 @pytest.mark.parametrize("args,status", [({"client": "192.0.2.3"}, 403),
     ({"origin": "https://evil.invalid"}, 403), ({"expected": ""}, 409),
     ({"expected": "acct:other@invalid"}, 409)])

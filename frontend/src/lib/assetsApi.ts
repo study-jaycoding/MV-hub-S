@@ -505,11 +505,13 @@ export const assetsApi = {
 
   nativeAssetDragCapabilities: () =>
     jsonFetch<{ supported: boolean }>("/api/assets/native-drag-capabilities"),
-  nativeGenerationDrag: (generationIds: string[], prepare: boolean, startedAtMs: number, signal: AbortSignal) =>
+  nativeGenerationDrag: (generationIds: string[], prepare: boolean, startedAtMs: number, signal: AbortSignal,
+    options?: { cacheOnly?: boolean; grabbedId?: string }) =>
     jsonFetch<{ ready?: boolean; files?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string }>("/api/assets/native-drag-generations", {
       method: "POST",
       headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
-      body: jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs }),
+      body: jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs,
+        ...(options ? { cache_only: !!options.cacheOnly, grabbed_id: options.grabbedId } : {}) }),
       signal,
     }),
   nativeAssetDrag: (project: string, paths: string[], startedAtMs: number, signal: AbortSignal) =>

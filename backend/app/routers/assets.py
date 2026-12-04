@@ -2492,6 +2492,8 @@ class NativeGenerationDragIn(BaseModel):
     generation_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=100)
     started_at_ms: int = Field(ge=0)
     prepare: bool = False
+    cache_only: bool = False
+    grabbed_id: Optional[Annotated[str, Field(min_length=1, max_length=200)]] = None
 
 
 _native_drag_lock = threading.Lock()
@@ -2601,6 +2603,8 @@ async def _generation_drag_files(body, request, check_context):
     from . import _proxy, asset_sync
 
     paths, generation_ids, states, seen = [], [], [], set()
+    library = body.grabbed_id is not None
+    prepare = body.prepare and not body.cache_only
     account = getattr(request.state, "account", None) or {}
     owners = set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
     owners.discard(None)
@@ -2624,7 +2628,8 @@ async def _generation_drag_files(body, request, check_context):
                 generation = None
         check_context()
         count = 0
-        if generation and not generation.get("deleted") and not generation.get("deleted_at"):
+        allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
+        if allowed:
             for asset in generation.get("assets") or []:
                 check_context()
                 if asset.get("type") not in ("image", "video", "audio"):
@@ -2639,7 +2644,7 @@ async def _generation_drag_files(body, request, check_context):
                             continue
                         target, _ = await to_thread_non_abandon(
                             asset_sync._remote_cached_file, location_id, request,
-                            prepare=body.prepare, check_operation=check_context)
+                            prepare=prepare, check_operation=check_context)
                     else:
                         if own and source.startswith("/media/"):
                             target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
@@ -2647,7 +2652,7 @@ async def _generation_drag_files(body, request, check_context):
                             url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
                             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                                 continue
-                            relative = (await media_cache.cache_url(url, before_download=check_context) if body.prepare
+                            relative = (await media_cache.cache_url(url, before_download=check_context) if prepare
                                         else await to_thread_non_abandon(media_cache.cached_rel_for, url))
                             check_context()
                             target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
@@ -2656,11 +2661,14 @@ async def _generation_drag_files(body, request, check_context):
                             or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
                         continue
                     key = str(path_comparison_key(target))
+                    if library:
+                        count += 1
                     if key.casefold() in seen:
                         continue
                     seen.add(key.casefold())
                     paths.append(key)
-                    count += 1
+                    if not library:
+                        count += 1
                     if len(paths) > 100:
                         raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
                 except (OSError, HTTPException) as exc:
@@ -2668,9 +2676,10 @@ async def _generation_drag_files(body, request, check_context):
                     if isinstance(exc, HTTPException) and exc.status_code == 422:
                         raise
                     continue
-        if count:
+        if count or (library and allowed):
             generation_ids.append(generation_id)
-        states.append({"generation_id": generation_id, "files": count, "state": "ready" if count else "unavailable"})
+        if allowed or not (library or body.cache_only):
+            states.append({"generation_id": generation_id, "files": count, "state": "ready" if count else "unavailable"})
     return paths, generation_ids, states
 
 
@@ -2738,26 +2747,28 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
     locked = False
     try:
         async with _generation_request(request) as (cancelled, check_context):
-            if not windows_drag.available():
+            if not body.cache_only and not windows_drag.available():
                 raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
-            if not body.prepare:
+            planning = body.prepare or body.cache_only
+            if not planning:
                 locked = _native_drag_lock.acquire(blocking=False)
                 if not locked:
                     raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
                 if not windows_drag.start_is_current(body.started_at_ms):
                     return {"dropped": False, "reason": "expired"}
-            source_window = None if body.prepare else windows_drag.capture_source()
-            if not body.prepare and source_window is None:
+            source_window = None if planning else windows_drag.capture_source()
+            if not planning and source_window is None:
                 return {"dropped": False}
             paths, ids, states = await _generation_drag_files(body, request, check_context)
             check_context()
-            if body.prepare:
+            if planning:
                 return {"ready": bool(paths), "items": states, "generation_ids": ids, "files": len(paths)}
             if not windows_drag.start_is_current(body.started_at_ms):
                 return {"dropped": False, "reason": "expired"}
             if not paths:
                 return {"dropped": False, "reason": "unavailable"}
-            payload = [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", ids[0])]
+            representative = body.grabbed_id if body.grabbed_id in ids else ids[0]
+            payload = [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", representative)]
             dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, payload,
                                                    body.started_at_ms, cancelled, source_window)
             check_context()

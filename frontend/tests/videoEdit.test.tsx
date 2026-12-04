@@ -428,13 +428,14 @@ describe("video edit reuses annotation UI", () => {
     ]);
     expect(body.prompt).toContain("첫 번째 참고 이미지는 원본 영상");
   });
-  it("a late upload counts room by the model at that time and never cuts refs already in the tray (Codex D-①)", async () => {
+  it.each([false,true])("a late upload counts room by the model and accepts mixed generation+Files (%s)", async mixed => {
     await render(); await prompt(); // Kling 3.0 Omni Edit — 4장
     let finishUpload!: (value: unknown) => void;
     mocks.uploadRefs.mockReturnValue(new Promise((resolve) => { finishUpload = resolve; }));
     const drop = (dataTransfer: object) => container.querySelector(".sl-reftray")!.dispatchEvent(
       Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer }));
-    await act(async () => { drop({ types: ["Files"], getData: () => "", files: [new File(["x"], "up.png", { type: "image/png" })], items: [] }); });
+    await act(async () => { drop({ types: ["Files", ...(mixed ? [DRAG_TYPES.generationList,DRAG_TYPES.generation] : [])], getData: () => mixed ? "g1,g2" : "", files: [new File(["x"], "up.png", { type: "image/png" })], items: [] }); });
+    expect(mocks.uploadRefs).toHaveBeenCalledTimes(1);
     mocks.model = "seedance_2_5"; // 올리는 동안 Seedance 2.5(30장)로 바꾼다
     await render();
     const items = ["a", "b", "c", "d", "e"].map((name) => ({ project: "project", path: `${name}.png`, name: `${name}.png`, type: "image" }));

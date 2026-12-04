@@ -134,6 +134,18 @@ it("같은 창 판은 genlist·gen·Files 모두를 거절하고 다른 받는 �
   expect(isResultNativeDragActive()).toBe(false);
 });
 
+it("라이브러리 Windows 입력의 생성 형식+Files는 생성 카드 안내와 생성 카드로 받는다", async () => {
+  await show([]);
+  const board=host.querySelector(".scene-board")!;
+  const transfer={types:[DRAG_TYPES.generationList,DRAG_TYPES.generation,"Files"],
+    getData:(type:string)=>type===DRAG_TYPES.generationList?"g,h":"g",dropEffect:"none",
+    files:[new File(["image"],"original.png",{type:"image/png"})],items:[{kind:"file",type:"image/png"}]};
+  const send=(type:string)=>board.dispatchEvent(Object.assign(new MouseEvent(type,{bubbles:true,cancelable:true,clientX:300,clientY:200}),{dataTransfer:transfer}));
+  await act(async()=>{send("dragover");});
+  expect(host.querySelector(".scene-drop-hint-pill")?.textContent).toBe("생성 카드로 넣기");
+  await act(async()=>{send("drop");}); expect(host.querySelectorAll(".scene-card")).toHaveLength(2);
+});
+
 it.each(["pending", "failed", "busy", "expired"])("%s일 때 한 번만 요청하고 카드는 원위치", async mode => {
   if (mode === "pending") vi.mocked(api.nativeGenerationDrag).mockImplementation(() => new Promise(() => {}));
   if (mode === "failed") vi.mocked(api.nativeGenerationDrag).mockRejectedValue(new Error("prepare failed"));

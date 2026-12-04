@@ -20,15 +20,18 @@ export function nativeDragBrowserSupported(): boolean {
     /Windows/.test(navigator.userAgent) && /(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent);
 }
 
-/** Prepare while the mouse is still inside the canvas; never wait at the boundary. */
-export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?: (files: number) => void) {
-  const controller = new AbortController();
+/** Resolve originals before Windows drag; library clicks only check cached files. */
+export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?: (files: number) => void,
+  options?: { cacheOnly?: boolean; grabbedId?: string }) {
+  let controller = new AbortController();
   const account = getAccountNamespace();
   let prepared: Awaited<ReturnType<typeof api.nativeGenerationDrag>> | null = null;
   let failed = false;
   let overLimit = false;
   let finished = false;
-  const cancel = () => { controller.abort(); cleanup(); };
+  let disposed = false;
+  let receiving = !options?.cacheOnly;
+  const cancel = () => { disposed = true; controller.abort(); cleanup(); };
   const accountChanged = () => { if (account !== getAccountNamespace()) cancel(); };
   const unsubscribe = subscribeApiPause(() => { if (getApiPause()) cancel(); });
   const cleanup = () => {
@@ -38,13 +41,35 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
   };
   window.addEventListener(APP_EVENTS.accountUpdated, accountChanged);
   window.addEventListener("storage", accountChanged);
-  if (generationIds.length <= NATIVE_DRAG_MAX_FILES) {
-    void api.nativeGenerationDrag(generationIds, true, Date.now(), controller.signal)
-      .then(result => { prepared = result; if (!controller.signal.aborted) onPrepared?.(result.files ?? 0); })
-      .catch(error => { failed = true; overLimit = error instanceof HttpError && error.status === 422; });
-  }
+  const request = (prepare: boolean, cacheOnly = false) => options
+    ? api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal, { grabbedId: options.grabbedId, cacheOnly })
+    : api.nativeGenerationDrag(generationIds, prepare, Date.now(), controller.signal);
+  const prepare = (cacheOnly: boolean) => {
+    if (generationIds.length > NATIVE_DRAG_MAX_FILES) return;
+    const signal = controller.signal;
+    void request(!cacheOnly, cacheOnly)
+      .then(result => { if (!signal.aborted) { prepared = result; onPrepared?.(result.files ?? 0); } })
+      .catch(error => { if (!signal.aborted) { failed = true; overLimit = error instanceof HttpError && error.status === 422; } });
+  };
+  prepare(!!options?.cacheOnly);
+  const status = () => generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit ? "overLimit"
+    : failed ? "failed" : prepared ? prepared.ready ? "ready" : "unavailable" : "preparing";
+  const notifyUnavailable = () => flashMsg(t(status() === "overLimit" ? "한 번에 100개까지 끌어낼 수 있습니다"
+    : status() === "unavailable" ? "이 PC에 꺼낼 수 있는 원본이 없습니다"
+    : status() === "failed" ? "원본을 준비하지 못했습니다. 다시 끌어주세요."
+    : status() === "ready" ? "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요."
+    : "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요"));
   return {
     cancel,
+    cancelCheck() { if (!receiving && !prepared) cancel(); },
+    prepare() {
+      if (disposed || receiving || prepared?.ready) return;
+      receiving = true;
+      controller.abort(); controller = new AbortController(); prepared = null; failed = false; overLimit = false;
+      prepare(false);
+    },
+    get status() { return status(); },
+    notifyUnavailable,
     get cancelled() { return controller.signal.aborted; },
     get files() { return prepared?.files; },
     async start() {
@@ -52,7 +77,11 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
       finished = true;
       let keepPreparing = false;
       try {
-        if (controller.signal.aborted || pausedExport() || nativeDragPending) return;
+        if (controller.signal.aborted || pausedExport()) return;
+        if (nativeDragPending) {
+          if (options) flashMsg(t("이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요."));
+          return;
+        }
         if (generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit) {
           flashMsg(t("한 번에 100개까지 끌어낼 수 있습니다")); return;
         }
@@ -67,7 +96,7 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
         if (missing) flashMsg(t("이 PC에 원본이 없는 결과 {n}장은 빼고 끕니다").replace("{n}", String(missing)));
         nativeDragPending = true;
         try {
-          const result = await api.nativeGenerationDrag(generationIds, false, Date.now(), controller.signal);
+          const result = await request(false);
           if (!controller.signal.aborted && result.reason) flashMsg(t(result.reason === "expired"
             ? "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요."
             : "이 PC에 꺼낼 수 있는 원본이 없습니다"));

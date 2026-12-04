@@ -290,10 +290,11 @@ export function useSceneClipboardDrop(
     const board = event.currentTarget as HTMLElement | null;
     if (!hint || !board?.getBoundingClientRect) return;
     const files = Array.from(event.dataTransfer.items || []).filter((item) => item.kind === "file");
-    if (files.length && files.every((item) => item.type === "application/json")) return hideDropHint(); // 씬 파일 — 새 탭으로 열린다
+    const generation = hasGenerationDrag(event.dataTransfer) && !!current.onDropGenerations;
+    if (!generation && files.length && files.every((item) => item.type === "application/json")) return hideDropHint(); // 씬 파일 — 새 탭으로 열린다
     const count = Math.max(1, files.length);
     const kind = files[0]?.type.split("/")[0];
-    const label = count > 1 ? `레퍼런스 ${count}개로 넣기`
+    const label = generation ? t("생성 카드로 넣기") : count > 1 ? `레퍼런스 ${count}개로 넣기`
       : `${kind === "image" ? "이미지 " : kind === "video" ? "영상 " : kind === "audio" ? "오디오 " : ""}레퍼런스로 넣기`;
     // 놓으면 카드가 생길 크기 — 올리는 중 자리(SceneBoard pendingImports)와 같은 폭을 지금 배율로
     const from = current.toCanvas(event.clientX, event.clientY), to = current.toCanvas(event.clientX + 100, event.clientY);

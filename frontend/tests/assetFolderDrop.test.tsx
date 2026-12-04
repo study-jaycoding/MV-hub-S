@@ -9,9 +9,9 @@ import { useAssetDropImport } from "../src/components/assets/useAssetDropImport"
 import { DRAG_TYPES } from "../src/lib/dragTypes";
 import type { AssetFolderGroup } from "../src/components/assets/assetFolderGroups";
 
-const mocks = vi.hoisted(() => ({ upload: vi.fn(), outer: vi.fn() }));
+const mocks = vi.hoisted(() => ({ upload: vi.fn(), generations: vi.fn(), outer: vi.fn() }));
 vi.mock("../src/api", () => ({ api: {
-  uploadAssets: mocks.upload, assetSyncStatus: async () => ({ destinations: [] }),
+  uploadAssets: mocks.upload, importAssetGenerations: mocks.generations, assetSyncStatus: async () => ({ destinations: [] }),
   assetThumbUrl: () => "/thumb.png",
 } }));
 vi.mock("../src/components/MediaThumbnail", () => ({ MediaThumbnail: () => null }));
@@ -24,6 +24,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("alert", vi.fn());
   localStorage.clear(); mocks.upload.mockReset(); mocks.outer.mockReset();
   mocks.upload.mockResolvedValue({ saved: ["parent/target/file.png"], skipped: [] });
+  mocks.generations.mockReset().mockResolvedValue({ saved: ["parent/target/file.png"], skipped: [] });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
@@ -31,17 +32,18 @@ function Host({ tree = false }: { tree?: boolean }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const importer = useAssetDropImport({ project: "P", dir: "current", onImported: () => {} });
   const onDropFiles = (files: File[], dir: string) => { void importer.importFiles(files, dir); };
+  const onDropGenerations = (ids: string[], dir: string) => { void importer.importGenerations(ids, dir); };
   return <main onDrop={event => { mocks.outer(); importer.onZoneDrop(event); }} onDragOver={importer.onZoneDragOver}>
     {tree ? <AssetsSidebar project="P" folderKind="manual" typeFilter={null} dir="current" meta={{}} sourceOnly={false}
       onRoot={() => {}} loading={false} expanded={new Set(["parent"])} onToggleDir={() => {}} onSelectDir={() => {}}
-      tree={[{ name: "Parent", path: "parent", type: "dir", children: [group.folder] }]} onDropFiles={onDropFiles} />
+      tree={[{ name: "Parent", path: "parent", type: "dir", children: [group.folder] }]} onDropFiles={onDropFiles} onDropGenerations={onDropGenerations} />
       : <AssetFolderGrid project="P" groups={[group]} directFiles={[]} scale={1} fit="cover" layout="grid"
         scrollRef={scrollRef} onScroll={() => {}} onEnter={() => {}} onOpenTab={() => {}} onPreview={() => {}}
-        onDropFiles={onDropFiles} />}
+        onDropFiles={onDropFiles} onDropGenerations={onDropGenerations} />}
   </main>;
 }
 const incoming = () => new File(["pixels"], "file.png", { lastModified: 1 });
-async function drag(target: Element, type: string, types = ["Files", DRAG_TYPES.generationList, DRAG_TYPES.generation]) {
+async function drag(target: Element, type: string, types = ["Files"]) {
   const transfer = { types, files: [incoming()], items: [], getData: () => "g", dropEffect: "none" };
   const event = new Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(event, "dataTransfer", { value: transfer });
   await act(async () => { target.dispatchEvent(event); });
@@ -50,10 +52,12 @@ async function drag(target: Element, type: string, types = ["Files", DRAG_TYPES.
 
 it("폴더 격자는 결과 형식 둘+Files를 그 폴더로 한 번만 가져온다", async () => {
   act(() => root.render(<Host />)); const target = host.querySelector("[data-folder-path]")!;
-  const over = await drag(target, "dragover"); expect(over.transfer.dropEffect).toBe("copy");
+  const types = ["Files", DRAG_TYPES.generationList, DRAG_TYPES.generation];
+  const over = await drag(target, "dragover", types); expect(over.transfer.dropEffect).toBe("copy");
   expect(target.getAttribute("data-file-drop-hint")).toContain("Target");
-  await drag(target, "drop");
-  expect(mocks.upload).toHaveBeenCalledExactlyOnceWith("P", "parent/target", expect.arrayContaining([expect.any(File)]));
+  await drag(target, "drop", types);
+  expect(mocks.generations).toHaveBeenCalledExactlyOnceWith("P", "parent/target", ["g"]);
+  expect(mocks.upload).not.toHaveBeenCalled();
   expect(mocks.outer).not.toHaveBeenCalled(); expect(target.hasAttribute("data-file-drop-hint")).toBe(false);
 });
 

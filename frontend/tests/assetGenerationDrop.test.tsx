@@ -57,8 +57,8 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function show(mode: Mode = "zone") { await act(async () => { root.render(<Host mode={mode} />); }); }
 function target(mode: Mode) { return host.querySelector(mode === "grid" ? "[data-folder-path]" : mode === "tree" ? ".folder-tree-row" : mode === "graph-folder" ? "[data-graph-card]" : mode === "graph-empty" ? ".agv" : "main")!; }
-async function drag(el: Element, type: string, files = false, asset = false, single = false) {
-  const transfer = { types: [...(single ? [] : [DRAG_TYPES.generationList]), DRAG_TYPES.generation, ...(files ? ["Files"] : []), ...(asset ? [DRAG_TYPES.asset] : [])],
+async function drag(el: Element, type: string, files = false, asset = false, single = false, generation = true) {
+  const transfer = { types: [...(generation ? [...(single ? [] : [DRAG_TYPES.generationList]), DRAG_TYPES.generation] : []), ...(files ? ["Files"] : []), ...(asset ? [DRAG_TYPES.asset] : [])],
     getData: (kind: string) => kind === DRAG_TYPES.generationList && !single ? "g1,g2" : kind === DRAG_TYPES.generation ? "g2" : "",
     files: files ? [new File(["image"], "file.png")] : [], items: [], dropEffect: "none" };
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 340, clientY: 260 }); Object.defineProperty(event, "dataTransfer", { value: transfer });
@@ -71,10 +71,13 @@ it.each<Mode>(["zone","grid","tree","graph-folder","graph-empty"])("%s는 생성
   await drag(el,"drop"); expect(mocks.generations).toHaveBeenCalledExactlyOnceWith("P", mode === "tree" ? "parent" : mode === "grid" || mode === "graph-folder" ? "parent/target" : "current", ["g1","g2"]);
   expect(mocks.upload).not.toHaveBeenCalled();
 });
-it.each<Mode>(["zone","grid","tree","graph-folder","graph-empty"])("%s는 Files가 있으면 파일 길만 쓰고 어셋은 거절한다", async mode => {
+it.each<Mode>(["zone","grid","tree","graph-folder","graph-empty"])("%s는 Files가 함께 있어도 생성물 먼저, 파일만이면 업로드하고 어셋은 거절한다", async mode => {
   await show(mode); const el = target(mode);
-  await drag(el,"drop",true); expect(mocks.upload).toHaveBeenCalledTimes(1); expect(mocks.generations).not.toHaveBeenCalled();
-  await drag(el,"drop",false,true); expect(mocks.generations).not.toHaveBeenCalled();
+  await drag(el,"dragover",true);
+  if (mode.startsWith("graph")) expect(host.querySelector(".agv-file-drop-ghost, .agv-file-drop-hint")?.textContent).not.toContain("개");
+  await drag(el,"drop",true); expect(mocks.upload).not.toHaveBeenCalled(); expect(mocks.generations).toHaveBeenCalledTimes(1);
+  await drag(el,"drop",true,false,false,false); expect(mocks.upload).toHaveBeenCalledTimes(1);
+  await drag(el,"drop",false,true); expect(mocks.generations).toHaveBeenCalledTimes(1);
 });
 it("단건 형식과 제외 수를 처리하고 보관 대기 알림은 띄우지 않는다", async () => {
   mocks.generations.mockResolvedValue({ ...queued(), excluded_generations: 2 }); await show();

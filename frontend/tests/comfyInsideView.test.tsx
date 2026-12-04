@@ -1949,15 +1949,15 @@ it("권한·대상 변경은 끌기를 취소하고 보기 모드의 배치 단�
 const uiLayoutText = JSON.stringify({ nodes: [{ id: 1, type: "Source", pos: [100, 200], size: [400, 200], flags: { collapsed: true } },
   { id: 2, type: "Sink", pos: [700, 200], size: [300, 100] }, { id: 9, type: "Note", pos: [0, 0], size: [100, 100] }],
   groups: [{ title: "그룹", color: "#3f789e", bounding: [20, 50, 1200, 700] }] });
-function dropInside(text = uiLayoutText) {
+function dropInside(text = uiLayoutText, mixed = false) {
   const file = Object.assign(new File([text], "layout.json"), { text: async () => text });
-  act(() => inside()!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file] } })));
+  act(() => inside()!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file], types: ["Files", ...(mixed ? ["application/x-ch-genlist","application/x-ch-gen"] : [])], getData: () => "g1,g2" } })));
 }
 
-it("안쪽 놓기·파일 고르기는 배치만 가져오고 접힌 경계·선 끝점·임시 펼치기·자동 배치를 처리한다", async () => {
+it.each([false,true])("안쪽 놓기·파일 고르기는 생성 형식이 함께 와도 배치만 가져온다 (mixed=%s)", async mixed => {
   await mount(); enter();
   expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(true); // 저장된 자리가 없으면 잠김(Claude 화면 확인 11-26)
-  dropInside(); await settle();
+  dropInside(uiLayoutText,mixed); await settle();
   expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(false);
   expect(parses).toHaveLength(1); // 진입 메타만, 일반 저장 파일은 /parse에 보내지 않는다
   expect(cfg().content).toBe(content); expect(inside()?.textContent).toContain("메모 1개");

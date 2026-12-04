@@ -11,9 +11,9 @@ import { useDragEndReset } from "../../lib/useDragEndReset";
 import type { AssetUploadResult } from "../../lib/assetsApi";
 
 export const acceptsAssetFiles = (transfer: DataTransfer) =>
-  !Array.from(transfer.types).includes(DRAG_TYPES.asset) && dataTransferHasFiles(transfer);
+  !Array.from(transfer.types).some(type => type === DRAG_TYPES.asset || type === DRAG_TYPES.generationList || type === DRAG_TYPES.generation) && dataTransferHasFiles(transfer);
 export const acceptsAssetGenerations = (transfer: DataTransfer) =>
-  !Array.from(transfer.types).includes(DRAG_TYPES.asset) && !dataTransferHasFiles(transfer)
+  !Array.from(transfer.types).includes(DRAG_TYPES.asset)
   && Array.from(transfer.types).some(type => type === DRAG_TYPES.generationList || type === DRAG_TYPES.generation);
 export const assetDroppedGenerationIds = (transfer: DataTransfer) => [...new Set(
   (transfer.getData(DRAG_TYPES.generationList) || transfer.getData(DRAG_TYPES.generation)).split(",").map(id => id.trim()).filter(Boolean))];

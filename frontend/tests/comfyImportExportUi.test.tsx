@@ -255,6 +255,17 @@ it("io-review-7: P file input rejects an unreadable envelope and keeps the previ
   expect(host.textContent).toContain("카드 이름");
 });
 
+it("Comfy 불러오기 창은 생성 형식+Files도 기존 파일 가져오기로 받는다", async () => {
+  const parse = vi.spyOn(comfyApi,"parse").mockResolvedValue({ candidates:[], node_count:1, slots:{} as never, node_metadata:metadata });
+  act(() => root.render(<SceneComfyModal initial={cfg()} onSave={vi.fn()} onClose={vi.fn()} />)); await settle();
+  parse.mockClear();
+  const file = Object.assign(new File([content],"workflow.json"),{ text:async()=>content });
+  act(() => { host.querySelector(".scene-comfy-drop")!.dispatchEvent(Object.assign(new Event("drop",{bubbles:true,cancelable:true}),{
+    dataTransfer:{ files:[file], types:["Files","application/x-ch-genlist","application/x-ch-gen"], getData:()=>"g1,g2", items:[] },
+  })); });
+  await settle(); expect(parse).toHaveBeenCalledTimes(1); expect(parse.mock.calls[0][0]).toBe(content);
+});
+
 it("io-review2-1: 이름표·결과 배지는 위 줄, API는 한 장 선택 때 보드 직계 막대에만 있다", async () => {
   const initial = scene(); initial.cards[0].genIds = ["saved-result"];
   await board(initial);
