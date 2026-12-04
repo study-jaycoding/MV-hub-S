@@ -120,10 +120,13 @@ export function groupModel(cards: GraphCard[], groups: GraphNoteGroup[] = [], me
     pairs.set(card.id, [`grp:${id}`]);
     used.set(id, (used.get(id) ?? 0) + 1);
   }
-  const anchors = groups.filter(group => used.has(group.id)).map((group): GraphAnchor => ({
-    id: `grp:${group.id}`, kind: "group", label: group.name, color: group.color, count: used.get(group.id)!,
+  // 빈 그룹·'그룹 없음'(0장)도 알약으로 둔다 — 카드를 끌어 넣고 빼는 자리다(Jay 12-04 ⑯-2)
+  const anchors = groups.map((group): GraphAnchor => ({
+    id: `grp:${group.id}`, kind: "group", label: group.name, color: group.color, count: used.get(group.id) ?? 0,
   })).sort(byCountThenLabel);
-  return finish(cards, anchors, pairs, "그룹 없음");
+  const model = finish(cards, anchors, pairs, "그룹 없음");
+  if (!model.anchors.some((anchor) => anchor.id === NONE_ANCHOR_ID)) model.anchors.push({ id: NONE_ANCHOR_ID, kind: "none", label: "그룹 없음", count: 0, color: NONE_COLOR });
+  return model;
 }
 
 /**

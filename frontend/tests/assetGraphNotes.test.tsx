@@ -461,11 +461,194 @@ describe("그래프 노트 화면", () => {
     await mouse(cell, "mousedown"); await mouse(window, "mouseup"); await click(cell);
     expect(cell.classList.contains("chosen")).toBe(true);
   });
+  // 실제 크롬의 한 번 누르기 순서 — pointerdown·mousedown·pointerup·mouseup·click
+  const tap = async (element: HTMLElement, extra: MouseEventInit = {}) => {
+    await mouse(element, "pointerdown", extra); await mouse(element, "mousedown", extra);
+    await mouse(element, "pointerup", extra); await mouse(window, "mouseup", extra); await mouse(element, "click", extra);
+  };
+  const chosenCells = () => host.querySelectorAll(".scene-table-cell.chosen").length;
+  it("안 골라진 표 첫 누름 = 표 통째(칸 안 고름) → 다시 누르면 그 칸 → 두 번 누르면 글쓰기 (Jay 12-04)", async () => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 })] }, 1)); await show(p);
+    const cell = () => host.querySelectorAll<HTMLElement>('[role="cell"]')[3];
+    await tap(cell());
+    expect(q('[data-graph-note="t"]').classList.contains("sel")).toBe(true); expect(chosenCells()).toBe(0);
+    q(".agv > .agv-note-toolbar .scene-table-toolbar"); q('[aria-label="1줄 잡기"]');
+    await tap(cell()); expect(cell().classList.contains("chosen")).toBe(true); expect(chosenCells()).toBe(1);
+    await mouse(cell(), "dblclick"); expect(cell().classList.contains("editing")).toBe(true); expect(q("textarea")).toBe(cell().querySelector("textarea"));
+  });
+  it("다른 표 칸을 고른 채 새 표를 누르면 칸 고름이 비고 Delete = 새 표 삭제", async () => {
+    const p = place(), a = normalizeTableCard({ id: "a", kind: "table", x: 0, y: 0 }), b = normalizeTableCard({ id: "b", kind: "table", x: 0, y: 400 });
+    b.table.cells[0][0] = "남김"; remote.set(remoteKey(p, "local"), read({ v: 1, items: [a, b] }, 1)); await show(p);
+    const cellOf = (id: string) => q(`[data-graph-note="${id}"] [role="cell"]`);
+    await tap(cellOf("a")); await tap(cellOf("a")); expect(chosenCells()).toBe(1);
+    await tap(cellOf("b")); expect(chosenCells()).toBe(0); expect(q('[data-graph-note="b"]').classList.contains("sel")).toBe(true);
+    expect((await key(document.body, "Delete")).defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-graph-note="b"]')).toBeNull(); expect(q('[data-graph-note="a"]')).toBeTruthy();
+  });
+  it("여러 개와 함께 골라 둔 표는 첫 누름 아님 — 칸 누름 = 그 칸, Ctrl 칸 = 그 표로 좁혀 칸 (캔버스와 같은 기준)", async () => {
+    const p = place(), memo = data().items[0];
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [memo, normalizeTableCard({ id: "t", kind: "table", x: 0, y: 400 })] }, 1)); await show(p);
+    const sweep = async () => { const board = q(".agv"); await mouse(board, "pointerdown", { clientX: -5000, clientY: -5000 }); await mouse(board, "pointermove", { clientX: 5000, clientY: 5000 }); await mouse(board, "pointerup", { clientX: 5000, clientY: 5000 }); };
+    const cells = () => host.querySelectorAll<HTMLElement>('[role="cell"]'), sel = (id: string) => q(`[data-graph-note="${id}"]`).classList.contains("sel");
+    await sweep(); expect(sel("m") && sel("t")).toBe(true);
+    await tap(cells()[4]); expect(sel("t")).toBe(true); expect(sel("m")).toBe(false); expect(chosenCells()).toBe(1);
+    await sweep(); await tap(cells()[2], { ctrlKey: true });
+    expect(sel("t")).toBe(true); expect(sel("m")).toBe(false); expect(cells()[2].classList.contains("chosen")).toBe(true);
+  });
+  it("혼자 고른 표의 Ctrl 칸 누르기 = 표 고름 유지·칸 더하기", async () => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 })] }, 1)); await show(p);
+    const cells = () => host.querySelectorAll<HTMLElement>('[role="cell"]');
+    await tap(cells()[0]); await tap(cells()[0]); expect(chosenCells()).toBe(1);
+    await tap(cells()[4], { ctrlKey: true });
+    expect(q('[data-graph-note="t"]').classList.contains("sel")).toBe(true); expect(chosenCells()).toBe(2);
+  });
+  // 묶음 리뷰 8 D1 — 지우기 전에 글쓰기를 확정한다(지운 뒤엔 확정할 표가 없어 되살린 표에 마지막 글이 빠졌다)
+  it("표 칸 글쓰기(조합 중) → 표 설정 Delete table → 되돌리기면 마지막 글까지 살아난다", async () => {
+    await show(); await add("표 놓기");
+    await mouse(q('[role="cell"]'), "dblclick"); const input = q("textarea") as HTMLTextAreaElement;
+    await act(async () => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); await type(input, "지우기 전 글");
+    await click(q('.scene-table-toolbar [aria-label="표 설정"]'));
+    await click([...host.querySelectorAll<HTMLElement>(".scene-table-toolbar button.danger")].find(button => button.textContent === "Delete table")!);
+    expect(host.querySelector('[role="table"]')).toBeNull();
+    await click(tool("되돌리기 (Ctrl+Z)"));
+    expect(q('[role="table"]').textContent).toContain("지우기 전 글");
+  });
+  // 묶음 리뷰 8 D2 — 서식 막대 입력칸에 초점이 남으면 값이 확정 안 되고 Delete·Ctrl+Z 가 그 칸으로 갔다
+  it("서식 막대 크기 입력칸에 쓴 채 노트를 누르면 판으로 초점이 와 크기가 확정된다", async () => {
+    const p = place(); await show(p); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    await click(q('.scene-memo-toolbar [title="글씨 크기"]'));
+    const size = q('[aria-label="글씨 크기 직접 입력"]') as HTMLInputElement;
+    await act(async () => {
+      size.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(size, "40");
+      size.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(size);
+    const note = q("[data-graph-note]");
+    await mouse(note, "pointerdown"); await mouse(note, "mousedown"); await mouse(window, "mouseup");
+    expect(document.activeElement).toBe(q(".agv"));
+    await tick(); expect(saved(p)).toMatchObject({ fontSize: 40 });
+  });
+  // 묶음 리뷰 8 D3 — 사용자 색 고르기는 고르기가 끝날 때까지 한 칸(1초 제한 없음)
+  it("펜 선 색 직접 고르기 — 고르기 창을 연 채 1초 넘게 멈춰도 되돌리기 한 칸", async () => {
+    const p = place(), line = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } };
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [line] }, 1)); await show(p);
+    const hit = q('[data-graph-note="s"] .scene-stroke-hit');
+    await mouse(hit, "pointerdown"); await mouse(hit, "mousedown"); await mouse(window, "mouseup");
+    await click(q('.scene-stroke-toolbar [title="선 색"]'));
+    const color = () => q('.scene-stroke-toolbar input[type="color"]') as HTMLInputElement;
+    for (const value of ["#111111", "#222222"]) {
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color(), value); color().dispatchEvent(new Event("input", { bubbles: true })); });
+      await tick(1500);
+    }
+    await act(async () => color().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    const item = () => remote.get(remoteKey(p, "local"))?.data?.items[0];
+    await tick(); expect(item()?.color).toBe("#222222");
+    await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#ff0000");
+  });
+  // 재확인 DR1 — 초점이 남은 채 고르기 창을 닫고(브라우저 change) 1초 넘게 뒤 다시 열어 고른 것은 다른 칸
+  it("펜 선 색 직접 고르기 — 창을 닫았다 다시 열면 되돌리기 두 칸", async () => {
+    const p = place(), line = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } };
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [line] }, 1)); await show(p);
+    const hit = q('[data-graph-note="s"] .scene-stroke-hit');
+    await mouse(hit, "pointerdown"); await mouse(hit, "mousedown"); await mouse(window, "mouseup");
+    await click(q('.scene-stroke-toolbar [title="선 색"]'));
+    const color = () => q('.scene-stroke-toolbar input[type="color"]') as HTMLInputElement;
+    for (const value of ["#111111", "#222222"]) {
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color(), value); color().dispatchEvent(new Event("input", { bubbles: true })); });
+      await act(async () => color().dispatchEvent(new Event("change", { bubbles: true })));
+      await tick(1500);
+    }
+    const item = () => remote.get(remoteKey(p, "local"))?.data?.items[0];
+    expect(item()?.color).toBe("#222222");
+    await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#111111");
+    await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#ff0000");
+  });
   it("지도에 노트 상자(종류 색)·그린 선", async () => {
     const p = place(), stroke = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 3 } };
     remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], { id: "h", kind: "head", x: -300, y: -200, text: "제목" }, stroke] }, 1));
     await show(p); await click(q('[aria-label="지도 열기"]'));
     expect(host.querySelectorAll(".agv-map .agv-map-card.k-memo")).toHaveLength(1); expect(host.querySelectorAll(".agv-map .agv-map-card.k-head")).toHaveLength(1);
     const line = q(".agv-map path.stroke"); expect(line.getAttribute("d")).toMatch(/^M [\d.]+ [\d.]+ L/); expect(line.style.stroke).toBe("#ff0000");
+  });
+});
+
+describe("노트 여러 개 고르기·같이 옮기기 (Jay 12-04)", () => {
+  beforeEach(() => setHubFeatures(["asset_graph_notes_v1"]));
+  const line = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } };
+  const lock = { ...data().items[0], id: "k", x: -300, y: -200, locked: true };
+  const open = async (withLock = false) => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], line, ...(withLock ? [lock] : [])] }, 1)); await show(p); return p;
+  };
+  const items = (p: GraphNotesPlace) => remote.get(remoteKey(p, "local"))?.data?.items ?? [];
+  const note = (id: string) => q(`[data-graph-note="${id}"]`), card = () => q("[data-graph-card]");
+  const left = (element: HTMLElement) => parseFloat(element.style.left);
+  const sel = (element: HTMLElement) => element.classList.contains("sel");
+  const sweep = async (extra: MouseEventInit = {}) => {
+    const board = q(".agv"); await mouse(board, "pointerdown", { clientX: -5000, clientY: -5000, ...extra });
+    await mouse(board, "pointermove", { clientX: 5000, clientY: 5000 }); await mouse(board, "pointerup", { clientX: 5000, clientY: 5000 });
+  };
+  // 실제 크롬 순서 — pointerdown·mousedown·pointermove·mousemove·pointerup·mouseup (노트층 혼자 끌기가 같이 돌면 두 번 움직인다)
+  const drag = async (element: HTMLElement, dx: number) => {
+    const to = { clientX: 350 + dx, clientY: 250 };
+    await mouse(element, "pointerdown"); await mouse(element, "mousedown");
+    await mouse(q(".agv"), "pointermove", to); await mouse(window, "mousemove", to);
+    await mouse(q(".agv"), "pointerup", to); await mouse(window, "mouseup", to);
+  };
+  const press = async (element: HTMLElement, extra: MouseEventInit = {}) => {
+    await mouse(element, "pointerdown", extra); await mouse(element, "mousedown", extra); await mouse(q(".agv"), "pointerup", extra); await mouse(window, "mouseup", extra);
+  };
+
+  it("범위 선택이 메모·펜 선·카드를 함께 고르고, 둘 이상이면 서식 막대가 없음", async () => {
+    await open(); await sweep();
+    expect(sel(note("m"))).toBe(true); expect(sel(note("s"))).toBe(true); expect(sel(card())).toBe(true);
+    expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+    // 빈 곳 범위가 아무것도 안 잡으면 노트 고름도 풀린다
+    await mouse(q(".agv"), "pointerdown", { clientX: 5000, clientY: 5000 }); await mouse(q(".agv"), "pointermove", { clientX: 5100, clientY: 5100 });
+    await mouse(q(".agv"), "pointerup", { clientX: 5100, clientY: 5100 });
+    expect(sel(note("m"))).toBe(false); expect(sel(note("s"))).toBe(false);
+  });
+  it("고른 노트를 끌면 다른 고른 노트·카드도 같은 만큼 — 잠긴 노트는 제자리, 저장, Ctrl+Z 한 번에 모두 제자리", async () => {
+    const p = await open(true); await sweep();
+    expect(sel(note("k"))).toBe(true);
+    const start = { m: left(note("m")), s: left(note("s")), k: left(note("k")), card: left(card()) };
+    await drag(note("m"), 120);
+    const moved = left(note("m")) - start.m; expect(moved).toBeGreaterThan(0);
+    expect(left(note("s")) - start.s).toBeCloseTo(moved); expect(left(card()) - start.card).toBeCloseTo(moved); expect(left(note("k"))).toBe(start.k);
+    await tick();
+    const after = Object.fromEntries(items(p).map(item => [item.id, item.x]));
+    expect(after.m - 20).toBeCloseTo(moved); expect(after.s - 400).toBeCloseTo(moved); expect(after.k).toBe(-300);
+    const board = q(".agv"); board.focus(); await key(board, "z", { ctrlKey: true });
+    expect(left(note("m"))).toBe(start.m); expect(left(note("s"))).toBe(start.s); expect(left(card())).toBe(start.card);
+  });
+  it("고른 카드를 끌면 고른 노트도 같이", async () => {
+    const p = await open(); await sweep();
+    const start = { m: left(note("m")), s: left(note("s")), card: left(card()) };
+    await drag(card(), 120);
+    const moved = left(card()) - start.card; expect(moved).toBeGreaterThan(0);
+    expect(left(note("m")) - start.m).toBeCloseTo(moved); expect(left(note("s")) - start.s).toBeCloseTo(moved);
+    await tick(); expect(items(p).find(item => item.id === "s")!.x - 400).toBeCloseTo(moved);
+  });
+  it("끌지 않은 누르기 = 그것 하나만(노트면 막대가 뜸, 카드면 노트 고름이 풀림)", async () => {
+    await open(); await sweep(); await press(note("m"));
+    expect(sel(note("m"))).toBe(true); expect(sel(note("s"))).toBe(false); expect(sel(card())).toBe(false);
+    q(".agv > .agv-note-toolbar .scene-memo-toolbar");
+    await sweep(); await press(card());
+    expect(sel(card())).toBe(true); expect(sel(note("m"))).toBe(false); expect(sel(note("s"))).toBe(false);
+  });
+  it("Ctrl 누르기 = 노트 넣고 빼기(카드 고름 유지)", async () => {
+    await open(); await press(card()); expect(sel(card())).toBe(true);
+    await press(note("m"), { ctrlKey: true }); await press(q('[data-graph-note="s"] .scene-stroke-hit'), { ctrlKey: true });
+    expect(sel(note("m"))).toBe(true); expect(sel(note("s"))).toBe(true); expect(sel(card())).toBe(true);
+    expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+    await press(note("m"), { ctrlKey: true });
+    expect(sel(note("m"))).toBe(false); expect(sel(note("s"))).toBe(true); expect(sel(card())).toBe(true);
+  });
+  it("Delete = 고른 노트 전부(잠긴 노트·카드는 남음), 되돌리기 한 번에 복구", async () => {
+    const p = await open(true); await sweep();
+    expect((await key(document.body, "Delete")).defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-graph-note="m"]')).toBeNull(); expect(host.querySelector('[data-graph-note="s"]')).toBeNull();
+    expect(note("k")).toBeTruthy(); expect(card()).toBeTruthy();
+    await tick(); expect(items(p).map(item => item.id)).toEqual(["k"]);
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(note("m")).toBeTruthy(); expect(note("s")).toBeTruthy();
   });
 });

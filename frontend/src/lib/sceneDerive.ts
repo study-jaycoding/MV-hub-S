@@ -121,23 +121,36 @@ export function deriveGroupViews(
 //   레퍼런스 카드/리스트가 제공한 참조(from_card:true)는 그 소스가 바뀌면(target 에서 빠지면) 함께 사라진다 —
 //   안 그러면 옛 레퍼런스 카드(비디오 등)를 끊고 다른 걸 연결해도 옛 참조가 유령으로 남아 생성에 섞였다.
 //   (from_card 는 gatherTarget 이 연결로 모은 참조에만 붙는다. 없으면 사용자가 손으로 넣은 것이라 보존.)
-export function reconcileRefs(existing: SceneRef[], target: SceneRef[]): SceneRef[] {
+// listed = target 중 List 로 온 참조(같은 객체). 그 새 참조는 List 차례 자리에 끼운다 — 결과가 늦게 온 List 항목도 List 번호 = @image 번호
+//  (묶음 리뷰 8 A1). 이미 있는 연결 참조가 target 차례 그대로일 때만 — 손으로 순서를 바꿨으면 옛 규칙대로 뒤에 붙인다.
+export function reconcileRefs(existing: SceneRef[], target: SceneRef[], listed?: ReadonlySet<SceneRef>): SceneRef[] {
   const key = (r: SceneRef) => r.file_path + "#" + (r.source_gen_id || "");
   const pool = [...target];
   const result: SceneRef[] = [];
+  const at = new Map<SceneRef, number>(); // result 항목 → target 자리
   for (const r of existing) {
     const i = pool.findIndex((t) => key(t) === key(r));
     if (i >= 0) {
       const linked = pool.splice(i, 1)[0];
       // ★수동으로 넣은 참조(!from_card)는 연결이 같은 파일을 제공해도 수동 표식을 유지한다 —
       //  안 그러면 연결 해제 때 수동 참조까지 사라진다. from_card 참조만 연결본으로 갱신.
-      result.push(r.from_card ? linked : r);
+      const kept = r.from_card ? linked : r;
+      result.push(kept);
+      at.set(kept, target.indexOf(linked));
     } else if (!r.from_card) {
       result.push(r); // 연결에서 온 게 아닌 수동 참조(@생성물·드래그 asset)는 보존
     }
     // 그 외(연결이 끊긴 레퍼런스 카드/리스트 참조)는 제거
   }
-  result.push(...pool);
+  const placed = [...at.values()];
+  const inOrder = placed.every((value, i) => i === 0 || placed[i - 1] < value);
+  for (const ref of pool) {
+    const index = target.indexOf(ref);
+    const before = inOrder && listed?.has(ref) ? result.findIndex((r) => (at.get(r) ?? -1) > index) : -1;
+    if (before < 0) result.push(ref);
+    else result.splice(before, 0, ref);
+    at.set(ref, index);
+  }
   return result;
 }
 

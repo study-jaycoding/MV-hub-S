@@ -501,7 +501,7 @@ it("부모가 내용이 다른 씬을 내려 주면(생성 결과 바인딩 등 
 // ── R1-a ③ 보드 — memo 가 과해 낡은 값을 보이지 않는다 ──
 // 카드가 '받은 값이 그대로면 안 그린다'가 된 뒤로는, 보드의 변화가 그 카드가 받는 값에 실려 와야 화면이 따라온다. 길마다 본다.
 //  색 칠하기(r/g/b)와 비활성(d)의 실제 키 → 저장 → 표시 길은 sceneColorBoard.test.tsx 가 실제 자료 훅으로 본다.
-async function mountBoard(initial: Partial<BoardProps> = {}, gens: Record<string, unknown> = { gen1: gen("gen1") }) {
+async function mountBoard(initial: Partial<BoardProps> = {}, gens: Record<string, unknown> = { gen1: gen("gen1") }, scenePatch: Record<string, unknown> = {}) {
   setGens(gens);
   const first = {
     id: "S", name: "S", created_at: 0,
@@ -514,6 +514,7 @@ async function mountBoard(initial: Partial<BoardProps> = {}, gens: Record<string
     ],
     edges: [{ id: "e1", from: "r1", to: "g3" }, { id: "e2", from: "t1", to: "g3" }],
     groups: [{ id: "gA", name: "A", cardIds: ["r2", "h1"], rect: { x: 176, y: -44, w: 330, h: 500 } }],
+    ...scenePatch,
   };
   await act(async () => { root.render(<AppLike first={first} initial={initial} />); });
   await act(async () => { frames.splice(0).forEach((cb) => cb(0)); });
@@ -710,6 +711,32 @@ it("필터 스포트라이트(Jay 12-03 시안 A) — 레드를 켜면 맞는 �
   await act(async () => { setBoardProps({ colorFilter: new Set() }); });
   expect(board.hasAttribute("data-spot")).toBe(false);
   expect(host.querySelector(".spot-hit, .spot-rest, .scene-spot-chip")).toBeNull();
+});
+
+// 묶음 리뷰 8 C1 — 접힌 그룹 안의 맞는 카드도 판정에 든다(그리지는 않아도)
+it("필터 스포트라이트 — 접힌 그룹 안의 맞는 카드도 세어 그 그룹은 흐리지 않고 칩도 실제 수", async () => {
+  await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") },
+    { groups: [{ id: "gR", name: "R", cardIds: ["g1"], collapsed: true }] });
+  expect(boardCard("g1")).toBeNull(); // 접힌 그룹의 카드는 그리지 않는다
+  await act(async () => { setBoardProps({ colorFilter: new Set(["#ff453a"]) }); });
+  expect(host.querySelector('.scene-group[data-group-id="gR"]')!.classList.contains("spot-rest")).toBe(false);
+  expect(host.querySelector(".scene-spot-chip")!.textContent).toBe("레드 1");
+});
+
+// 묶음 리뷰 8 C2 — 스포트라이트 카드는 가운데 기준 1.35배라 오른쪽 아래 손잡이가 크기 1 에 (1+1.35)/2 움직인다. 손잡이가 마우스를 따라가게
+it("필터 스포트라이트 카드의 크기 조절은 보이는 배율만큼 덜 늘어 손잡이가 마우스를 따라간다", async () => {
+  await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") });
+  await act(async () => { setBoardProps({ colorFilter: new Set(["#ff453a"]) }); });
+  const w0 = parseFloat(boardCard("g1").style.width);
+  expect(w0).toBeGreaterThan(0);
+  await act(async () => {
+    inCard("g1", ".scene-resize")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 600, clientY: 800 }));
+  });
+  await act(async () => { dragTo(835, 800); });
+  await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 835, clientY: 800 })); });
+  const snap = (value: number) => Math.round(value / 22) * 22;
+  expect(snap(w0 + 235 / 1.175)).not.toBe(snap(w0 + 235)); // 배율을 안 넣었을 때와 결과가 갈린다
+  expect(parseFloat(boardCard("g1").style.width)).toBe(snap(w0 + 235 / 1.175));
 });
 
 it("회색 점(비활성 숨김)은 스포트라이트를 켜지 않고 칩 '비활성 N 숨김' 만", async () => {

@@ -210,6 +210,33 @@ it("거꾸로(오른쪽→왼쪽) 이은 선이 카드 밖으로 굽어도 미�
   expect([Math.min(...xs) >= 0, Math.max(...xs) <= width]).toEqual([true, true]);
 });
 
+it("그룹 상자 — 판의 자리를 칸과 같은 환산으로, 그룹 색(--gc)·접힘 = 막대, 칸·선 밑 · 카드 밖으로 넓은 상자는 범위를 넓혀 잘리지 않는다(Jay 12-04 ⑰ A)", () => {
+  const boxes = [{ id: "a", x: 0, y: 0, w: 280, h: 160, kind: "reference" }, { id: "b", x: 1000, y: 400, w: 280, h: 160, kind: "generation" }];
+  const groups = [{ id: "g", x: -40, y: -80, w: 360, h: 280, color: "#ef4444" }, { id: "c", x: 900, y: 1000, w: 220, h: 32, collapsed: true }];
+  act(() => root.render(
+    <SceneMinimap boxes={boxes} edges={[{ from: "a", to: "b" }]} groups={groups} bounds={{ minX: 0, minY: 0, maxX: 1280, maxY: 560 }}
+      selected={new Set()} scrollRef={ref(board())} panRef={ref({ x: 0, y: 0 })} zoomRef={ref(1)} updateRef={ref<(() => void) | null>(null)}
+      onNavigate={() => {}} zoom={spies()} />,
+  ));
+  // 범위 = 카드 + 그룹: x -40..1280, y -80..1032 → 월드 1440 × 1232 → 안쪽(195×120)에 맞춘 배율
+  const scale = Math.min(195 / 1440, 120 / 1232), offX = 4 + (195 - 1440 * scale) / 2, offY = 4 + (120 - 1232 * scale) / 2;
+  const cells = [...host.querySelectorAll<HTMLElement>(".scene-minimap-group")];
+  expect(cells.map(cell => [cell.className, cell.style.getPropertyValue("--gc")])).toEqual([["scene-minimap-group", "#ef4444"], ["scene-minimap-group bar", ""]]); // 색 없으면 CSS 라임
+  // 왼쪽 위 = 그룹 자리 - (범위 시작 - 여백 60): (-40 - -100, -80 - -140) = (60, 60)
+  expect([parseFloat(cells[0].style.left), parseFloat(cells[0].style.top), parseFloat(cells[0].style.width)])
+    .toEqual([expect.closeTo(60 * scale + offX), expect.closeTo(60 * scale + offY), expect.closeTo(360 * scale)]);
+  const card = host.querySelector<HTMLElement>(".scene-minimap-card")!;
+  expect(parseFloat(card.style.left) - parseFloat(cells[0].style.left)).toBeCloseTo(40 * scale); // 칸과 같은 환산
+  const bottom = parseFloat(cells[1].style.top) + parseFloat(cells[1].style.height);
+  expect(bottom).toBeLessThanOrEqual(128); // 카드 밑 접힌 막대도 상자 안(전엔 범위가 카드만이라 잘렸을 것)
+  const order = [...map().children].map(el => el.classList[0]);
+  expect(order.indexOf("scene-minimap-group")).toBeLessThan(order.indexOf("scene-minimap-lines"));
+  expect(order.lastIndexOf("scene-minimap-group")).toBeLessThan(order.indexOf("scene-minimap-card"));
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain("background: color-mix(in srgb, var(--gc, var(--accent)) 16%, transparent);");
+  expect(css).toContain(".scene-minimap-group.bar { background: color-mix(in srgb, var(--gc, var(--accent)) 55%, transparent);");
+});
+
 it("판 미니맵 칸·보는 영역 CSS — 회색 상자 + 종류 색 테두리, 바깥 어둡게(Jay 12-03 ⑫ C · C-3)", () => {
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   expect(css).toContain(".scene-minimap .scene-minimap-card:not(.sel) {"); // canvas-pages.css 의 k-page 채움보다 강하게

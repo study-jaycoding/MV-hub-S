@@ -18,6 +18,8 @@ interface UseSceneCardResizeOptions {
   defaultSize: { w: number; h: number };
   minSize: { w: number; h: number };
   cardSize?: (card: SceneCard) => { w: number; h: number };
+  /** 카드가 줌 말고도 더 커 보이는 배율(스포트라이트 등) — 손잡이가 마우스를 따라가게 크기 계산에 곱한다. */
+  visualScale?: (cardId: string) => number;
 }
 
 /** 카드 우하단 핸들의 좌표 계산·드래그 수명주기를 관리한다. */
@@ -51,7 +53,7 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
           x: moveEvent.clientX - start.x,
           y: moveEvent.clientY - start.y,
         },
-        zoom: latest.zoomRef.current,
+        zoom: latest.zoomRef.current * (latest.visualScale?.(cardId) ?? 1),
         minSize: card.kind === "page" ? PAGE_MIN_SIZE : card.kind === "memo" ? MEMO_MIN_SIZE : latest.minSize,
       });
       if (!result.changed) return;

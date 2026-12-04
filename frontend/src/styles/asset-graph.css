@@ -116,31 +116,50 @@
   position: absolute; z-index: 30; width: 230px; padding: 8px; border-radius: 10px; background: #1d2027;
   border: 1px solid var(--accent); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
 }
-.agv-grouppop, .agv-groupmenu {
-  box-sizing: border-box; z-index: 1001; width: 250px; padding: 12px; border: 1px solid #41454e; border-radius: 12px;
-  background: #1d2027; color: #e2e8f0; box-shadow: 0 12px 30px #0008; font-size: 12px;
-  display: flex; flex-direction: column; gap: 10px; overflow: auto; overscroll-behavior: contain;
+/* ── 그룹(Jay 12-04 ⑯-2) — 고른 그룹 알약 위 막대(캔버스 그룹 막대 .scene-object-toolbar 모양), 색 펼침은 막대 위로 ── */
+.agv-groupbar { z-index: 16; transform: translate(-50%, -100%); }
+.agv-groupbar .scene-palette { top: auto; bottom: calc(100% + 8px); }
+/* 알약·줄 안 이름 칸 — 겹쳐 둔 안 보이는 같은 글자(data-value)가 칸 폭을 정한다(글자만큼 넓어짐) */
+.agv-name-edit { display: inline-grid; vertical-align: top; }
+.agv-name-edit::after { content: attr(data-value) " "; grid-area: 1 / 1; visibility: hidden; white-space: pre; font: inherit; }
+.agv-name-edit input { grid-area: 1 / 1; width: 100%; min-width: 2ch; box-sizing: border-box; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
+.agv-name-edit input::selection { background: #1b1e24; color: #fff; }
+.agv-name-edit input[aria-invalid="true"] { text-decoration: underline wavy #e5484d; }
+/* 텍스트 표시를 꺼도 고르고 이름을 고치는 칸의 글자는 보인다(알약 글자의 투명을 물려받지 않게) — 켰을 때와 같은 색: 평소 밝은 글자, 고른 알약(그룹 색 바탕)은 #111 */
+.agv.agv-nolabel .agv-tag .agv-name-edit input { color: #f0f2f5; }
+.agv.agv-nolabel .agv-tag.sel .agv-name-edit input { color: #111; }
+/* 카드를 끌어 알약 위에 올렸다 — 놓으면 넣기·빼기(알약이 커지고 빛남) + 커서 옆 안내 */
+.agv-tag.drop { z-index: 6; transform: translate(-50%, -50%) scale(1.08); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 35%, transparent), 0 0 22px color-mix(in srgb, var(--c) 60%, transparent); }
+.agv-droptip {
+  position: absolute; z-index: 30; pointer-events: none; white-space: nowrap; padding: 5px 9px; border-radius: 8px;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.12); color: #eef0f3; font-size: 11.5px; font-weight: 700; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
-.agv-grouppop { position: absolute; max-height: min(440px, calc(100% - 16px)); }
-.agv-groupmenu { position: fixed; width: 240px; max-height: calc(100vh - 8px); }
-.agv-grouppop header { font-weight: 600; }
-.agv-group-list { max-height: 180px; overflow-y: auto; flex-shrink: 0; }
-.agv-grouppop button, .agv-groupmenu button { color: inherit; background: transparent; border: 0; border-radius: 6px; padding: 7px; cursor: pointer; text-align: left; }
-.agv-grouppop button:hover, .agv-groupmenu button:hover { background: #ffffff12; }
-.agv-grouppop button:disabled, .agv-grouppop button[aria-disabled="true"], .agv-groupmenu button:disabled { opacity: .45; cursor: default; }
-.agv-grouppop form, .agv-groupmenu form { display: flex; flex-direction: column; gap: 10px; }
-.agv-grouppop form { border-block: 1px solid #ffffff16; padding-block: 10px; }
-.agv-grouppop input, .agv-groupmenu input { width: 100%; box-sizing: border-box; background: #121419; color: #e2e8f0; border: 1px solid #41454e; border-radius: 6px; padding: 8px; }
-.agv-grouppop button:focus-visible, .agv-groupmenu button:focus-visible, .agv-grouppop input:focus-visible, .agv-groupmenu input:focus-visible { outline: 2px solid var(--accent, #c8f04a); outline-offset: 2px; }
-.agv-group-row { display: flex; align-items: center; gap: 8px; width: 100%; }
-.agv-group-row i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-.agv-group-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agv-group-row em { margin-left: auto; font-style: normal; color: #9aa0ab; }
-.agv-group-colors { display: flex; gap: 7px; }
-.agv-group-colors button { padding: 0; width: 20px; height: 20px; border: 2px solid transparent; border-radius: 50%; }
-.agv-group-colors button[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 2px; }
-.agv-groupmenu .danger { color: #fca5a5; }
-.agv-grouppop p { margin: 0; color: #fde68a; }
+.agv-group-notice { left: 50%; top: 52px; transform: translateX(-50%); white-space: nowrap; color: #fde68a; }
+/* 조절판 [그룹] 칸 — 만들기 줄 + 그룹 줄([● 색][이름][✎] … [수][🗑], ✎·🗑 는 마우스·초점이 있는 줄만) */
+.agv-groups { display: flex; flex-direction: column; gap: 6px; padding-top: 9px; border-top: 1px solid #31343d; }
+.agv-groups-head { font-size: 11px; color: #6f727c; font-weight: 600; }
+.agv-groups-make { display: flex; gap: 6px; align-items: center; margin: 0; }
+.agv .agv-groups-make input { flex: 1; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 8px; border-radius: 7px; background: #1b1d22; border: 1px solid #31343d; color: #e6e6ea; font: inherit; font-size: 12px; }
+.agv .agv-groups-make input:focus { outline: 0; border-color: var(--accent); }
+.agv .agv-groups-make button { flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--accent); color: var(--accent-ink, #111); font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; }
+.agv .agv-groups-make button:disabled { opacity: 0.35; cursor: default; }
+.agv-groups-list { display: flex; flex-direction: column; gap: 2px; }
+.agv-grow { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 6px; border-radius: 7px; color: #e6e6ea; cursor: pointer; }
+.agv-grow:hover, .agv-grow:focus-within { background: rgba(255, 255, 255, 0.06); }
+.agv .agv-grow .gd { flex: none; width: 12px; height: 12px; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); cursor: pointer; }
+.agv .agv-grow .gd[aria-expanded="true"] { outline: 2px solid #fff; outline-offset: 2px; }
+.agv-grow .nm { flex: 0 1 auto; min-width: 0; max-width: 120px; overflow: hidden; white-space: nowrap; }
+.agv-grow .agv-name-edit { min-width: 0; max-width: 120px; height: 24px; align-items: center; padding: 0 6px; border-radius: 6px; background: #1b1d22; box-shadow: inset 0 0 0 1px var(--accent); }
+.agv-grow .sp { flex: 1; }
+.agv-grow em { font-style: normal; color: #6f727c; font-variant-numeric: tabular-nums; min-width: 14px; text-align: right; }
+.agv .agv-grow .ga { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #a3a6b0; cursor: pointer; visibility: hidden; }
+.agv .agv-grow:hover .ga, .agv .agv-grow:focus-within .ga { visibility: visible; }
+.agv .agv-grow .ga:hover { background: rgba(255, 255, 255, 0.08); color: #e6e6ea; }
+.agv .agv-grow .ga.dn { color: #e5484d; }
+.agv-grow .ga svg { width: 13px; height: 13px; }
+/* 줄 색 펼침 — 조절판(246px)보다 넓어 화면 고정으로 줄 밑에(오른쪽 끝을 줄에 맞춤) */
+.agv-group-palette { position: fixed; z-index: 1001; }
+.agv-group-palette .scene-palette { position: static; }
 .agv .agv-open {
   position: absolute; z-index: 15; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
   border-radius: 8px; background: var(--agv-pane2); border: 1px solid var(--agv-line); color: var(--agv-ink2); cursor: pointer;
@@ -193,6 +212,9 @@
 .agv-map-lines path.stroke { stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.9; }
 .agv-map-card.sel { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .agv-map-dot { width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: #c2c5cf; }
+/* 묶음 상자·태그/그룹 점(Jay 12-04 ⑰ A) — 판의 상자를 줄인 모양: 점 색 옅은 면 + 테두리, 점은 점 색으로 조금 크게 */
+.agv-map-box { border-radius: 3px; background: color-mix(in srgb, var(--gc) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gc) 60%, transparent); }
+.agv-map-dot.c { width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; background: var(--gc); }
 .agv-map-center { border-radius: 2px; background: #262a31; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6); }
 .agv-map-center.sel { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .agv-map-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }

@@ -954,7 +954,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/graph/assetGraphModel.ts` | 그래프 자료(순수) — 카드 목록(폴더 카드+직접 파일 / 파일), 파일 이름 키워드(많이 쓰인 순 N개, 폴더 카드는 깊이 = 폴더 안 몇 단계까지)·태그(폴더 카드 = 폴더 경로 태그)·'없음' 묶음, 고른 점에서 닿는 범위 |
 | `assets/graph/assetGraphLayout.ts` | 그래프 배치(순수·결정적) — 점은 안쪽 타원(크기 = 장력 네 막대), 카드는 이어진 점으로 끌림·사각형 안 겹치기·다른 묶음 밀기, 옮긴 카드·점 고정(기본값 원 기준 — 원을 따라감)·붙잡기(hold), 태그 묶음 상자 |
 | `assets/graph/assetGraphNotes.ts` | 판별 캔버스 노트 저장 세션 — 계정·공간·프로젝트·폴더·보기, 초안·revision·복구 세대, 충돌·재시도·닫기 보호 |
-| `assets/graph/GraphGroupControls.tsx` | 캔버스 그룹 칸·알약 메뉴 — 그룹 지정·이름·색·삭제, 노트 자료 보존 |
+| `assets/graph/GraphGroupControls.tsx` | 어셋 그래프 그룹 — 자료 계산(넣기·만들기·지우기·이름 검사·새 색 무작위) · 고른 그룹 알약 위 막대(색·이름·지우기) · 알약/줄 이름 칸 · 조절판 [그룹] 칸. 카드 넣기·빼기(알약에 끌어 놓기)는 `AssetGraphView` 가 맡는다 |
 | `assets/graph/GraphNotesLayer.tsx` | 그래프 노트 층 — 캔버스 부품 재사용, 입력 확정·그리기·이동·표 조작·키 경계 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |

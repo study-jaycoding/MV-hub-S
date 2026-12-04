@@ -664,6 +664,21 @@ const chosen = () => cells().flatMap((el, i) => el.getAttribute("aria-selected")
 const clickCell = async (index: number, extra: MouseEventInit = {}) => {
   await mouse(cells()[index], "mousedown", extra); await mouse(window, "mouseup"); await mouse(cells()[index], "click", extra);
 };
+// 안 골라진 표의 첫 누름 = 표 통째(Jay 12-04) — 칸부터 고르는 시험은 같은 칸을 한 번 더 누른다
+const pickCell = async (index: number) => { await clickCell(index); await clickCell(index); };
+
+it("안 골라진 표 첫 누름 = 표 통째(칸 안 고름) → 다시 누르면 그 칸 → 두 번 누르기 = 글쓰기 (Jay 12-04)", async () => {
+  await show({ ...base(), cards: [card(), { ...card(), id: "second", x: 800 }] });
+  await clickCell(4);
+  expect(chosen()).toEqual([]); expect(host.querySelectorAll(".scene-card-table.sel")).toHaveLength(1);
+  expect(host.querySelector(".scene-table-toolbar")).not.toBeNull(); expect(label("1줄 잡기")).not.toBeNull();
+  await clickCell(4); expect(chosen()).toEqual([4]);
+  await clickCell(4); await openCell(4); expect(cells()[4].classList.contains("editing")).toBe(true); expect(document.activeElement).toBe(q("textarea"));
+  await key("Escape", q("textarea"));
+  // 다른 표의 첫 누름도 통째 — 앞 표의 칸 고름을 가져가지 않고 Delete = 그 표 삭제
+  await clickCell(13); expect(chosen()).toEqual([]);
+  await key("Delete"); expect(latest().map(c => c.id)).toEqual(["table"]);
+});
 
 it("범위 계산은 역방향도 같은 네모이며 Ctrl/Cmd 토글과 빈 고름을 보존한다", () => {
   const first = selectTableCell(null, "table", { row: 2, col: 2 });
@@ -713,7 +728,7 @@ it("방향키는 한 칸으로 옮기고 Shift 방향키는 기준을 고정해 
 
 it.each(["Delete", "Backspace"])("여러 칸 %s는 고른 글만 한 번에 지우고 한 Undo로 모두 되살린다", async remove => {
   const original = card(normalizeTable({ cells: [["가", "나", "다"], ["라", "마", "바"], ["사", "아", "자"]], cellStyle: { "1:1": { italic: true } } }));
-  await show({ ...base(), cards: [original] }); await clickCell(0); await clickCell(4, { shiftKey: true }); await clickCell(1, { ctrlKey: true });
+  await show({ ...base(), cards: [original] }); await pickCell(0); await clickCell(4, { shiftKey: true }); await clickCell(1, { ctrlKey: true });
   const writes = saved.mock.calls.length;
   await key(remove); expect(table().cells).toEqual([["", "나", "다"], ["", "", "바"], ["사", "아", "자"]]);
   expect(table().cellStyle).toEqual(original.table!.cellStyle); expect(latest()).toHaveLength(1); expect(saved.mock.calls.length).toBe(writes + 1);
@@ -723,7 +738,7 @@ it.each(["Delete", "Backspace"])("여러 칸 %s는 고른 글만 한 번에 지�
 
 it("여러 칸 막대는 기준 칸 값을 보이고 빠진 칸을 제외해 한 명령으로 스타일을 바꾼다", async () => {
   const original = card(normalizeTable({ cellStyle: { "0:0": { fontSize: 24 }, "1:1": { fontSize: 40, italic: true } } }));
-  await show({ ...base(), cards: [original] }); await clickCell(0); await clickCell(4, { shiftKey: true });
+  await show({ ...base(), cards: [original] }); await pickCell(0); await clickCell(4, { shiftKey: true });
   expect(button("글씨 크기").textContent).toContain("24px");
   await clickCell(4, { ctrlKey: true }); expect(button("글씨 크기").textContent).toContain("40px");
   await click(button("굵게"));
@@ -777,8 +792,11 @@ it("다른 표·같은 카드 id의 다른 씬으로 갈 때 칸 범위를 가�
     return <SceneBoard actionRef={actions} scene={scene} onChange={snapshot => { saved(snapshot); setScene(old => ({ ...old, ...snapshot })); }} />;
   }
   await act(async () => root.render(<Switchable />));
-  await clickCell(0); await clickCell(4, { shiftKey: true }); expect(chosen()).toEqual([0, 1, 3, 4]);
+  await pickCell(0); await clickCell(4, { shiftKey: true }); expect(chosen()).toEqual([0, 1, 3, 4]);
+  // 다른 표 = 첫 누름은 그 표 통째(범위를 가져가지 않음), 다음 누름부터 칸
+  await clickCell(9, { shiftKey: true }); expect(chosen()).toEqual([]); expect(host.querySelector('.scene-card-table.sel[data-id="second"]')).not.toBeNull();
   await clickCell(9, { shiftKey: true }); expect(chosen()).toEqual([9]);
+  await clickCell(0, { ctrlKey: true }); expect(chosen()).toEqual([]);
   await clickCell(0, { ctrlKey: true }); expect(chosen()).toEqual([0]);
   await clickCell(8, { shiftKey: true }); expect(chosen()).toHaveLength(9);
   await act(async () => switchScene({ ...base(), id: "next-multi", cards: [card()] }));
@@ -790,7 +808,7 @@ it("다른 표·같은 카드 id의 다른 씬으로 갈 때 칸 범위를 가�
 it("큰 씬의 여러 칸 스타일은 반영 전 통째로 거절하고 글 지우기는 줄어들면 한 번에 허용한다", async () => {
   const original = card(normalizeTable({ cells: [["가", "나"], ["다", "라"]] }));
   await show({ ...base(), cards: [original, { id: "bulk", kind: "text", x: 10000, y: 0, text: "", prompt: "한".repeat(1800000) }] });
-  await clickCell(0); await clickCell(4, { shiftKey: true }); const writes = saved.mock.calls.length;
+  await pickCell(0); await clickCell(4, { shiftKey: true }); const writes = saved.mock.calls.length;
   await click(button("굵게")); expect(saved.mock.calls.length).toBe(writes); expect(chosen()).toEqual([0, 1, 3, 4]);
   expect(cells()[0].style.fontWeight).toBe("500");
   await key("Delete"); expect(table().cells[0].slice(0, 2)).toEqual(["", ""]); expect(table().cells[1].slice(0, 2)).toEqual(["", ""]);
