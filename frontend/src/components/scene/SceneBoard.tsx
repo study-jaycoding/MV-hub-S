@@ -743,7 +743,7 @@ export function SceneBoard({
   const [draggingIds, setDraggingIds] = useState<readonly string[]>([]);
   const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean; count: number }>({ ids: [], active: false, count: 0 });
   const [nativeResultAvailable, setNativeResultAvailable] = useState(false);
-  const resultDragCancel = useRef<(() => void) | null>(null);
+  const resultDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
   useEffect(() => {
     if (!nativeDragBrowserSupported()) return;
     let alive = true;
@@ -752,7 +752,7 @@ export function SceneBoard({
   }, []);
   useEffect(() => {
     setResultDragHint({ ids: [], active: false, count: 0 });
-    return () => { resultDragCancel.current?.(); resultDragCancel.current = null; };
+    return () => { resultDragRef.current?.drag.cancel(); resultDragRef.current = null; };
   }, [scene.id]);
   useEffect(() => {
     const nodes = scrollRef.current?.querySelectorAll<HTMLElement>(".scene-card[data-id]") ?? [];
@@ -3138,12 +3138,17 @@ export function SceneBoard({
         const eligible = targets.filter(card => (card.kind === "generation" || card.kind === "comfy") && card.genId
           && ownEntry(genDataRef.current, card.genId)?.assets?.some(asset => ["image", "video", "audio"].includes(asset.type)));
         if (!eligible.length) return null;
-        const drag = prepareNativeGenerationDrag([...new Set(eligible.map(card => card.genId!))], count => {
-          setResultDragHint(previous => ({ ...previous, count }));
-        });
-        resultDragCancel.current = drag.cancel;
+        const generationIds = [...new Set(eligible.map(card => card.genId!))], key = JSON.stringify(generationIds);
+        let drag = resultDragRef.current?.key === key && !resultDragRef.current.drag.cancelled ? resultDragRef.current.drag : null;
+        if (!drag) {
+          resultDragRef.current?.drag.cancel();
+          drag = prepareNativeGenerationDrag(generationIds, count => {
+            setResultDragHint(previous => ({ ...previous, count }));
+          });
+          resultDragRef.current = { key, drag };
+        }
         setResultDragHint({ ids: eligible.map(card => card.id), active: false,
-          count: eligible.reduce((sum, card) => sum + (ownEntry(genDataRef.current, card.genId!)?.assets?.filter(asset => ["image", "video", "audio"].includes(asset.type)).length ?? 0), 0) });
+          count: drag.files ?? eligible.reduce((sum, card) => sum + (ownEntry(genDataRef.current, card.genId!)?.assets?.filter(asset => ["image", "video", "audio"].includes(asset.type)).length ?? 0), 0) });
         return drag;
       },
       hint: (ids, active) => setResultDragHint(previous => ({ ...previous, ids: ids.length ? previous.ids : [], active })),
@@ -4184,7 +4189,7 @@ export function SceneBoard({
       //  타입에 inert 가 없어 spread 로 넘긴다). 키는 아래 useSceneKeyboardShortcuts 의 isFrozen 이 막는다.
       {...(cardsSceneId !== scene.id ? { inert: "" } : {})}
       data-gpu={gpuActive ? gpu.mode.phase : undefined}
-      data-result-drag={resultDragHint.ids.length ? "" : undefined}
+      data-result-drag={resultDragHint.ids.length && resultDragHint.count > 0 ? "" : undefined}
       // 필터 스포트라이트 — 바탕을 어둡게 하고 떠오른 카드의 테두리·빛 색(--spot)을 준다(scene.css)
       data-spot={spot ? "" : undefined}
       style={spot ? ({ "--spot": spot.color ?? "var(--accent)" } as CSSProperties) : undefined}

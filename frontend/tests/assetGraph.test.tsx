@@ -1310,10 +1310,21 @@ describe("그래프 화면", () => {
     expect(parseFloat(item.style.left) + 85).toBeCloseTo(point.x);
     expect(parseFloat(item.style.top) + 49).toBeCloseTo(point.y);
     expect(item.classList.contains("fresh")).toBe(true);
+    if (!hidden) expect(host.querySelector('[data-graph-card="same_2.png"]')?.classList.contains("fresh")).toBe(false);
     // Save on unmount; the final path alone is pinned, including the empty-graph case.
     act(() => root.unmount()); root = createRoot(host);
     expect(Object.keys(readGraphPlace(props.store, props.place).pins)).toContain(finalPath);
     expect(readGraphPlace(props.store, props.place).pins["same_2.png"]).toBeUndefined();
+  });
+
+  it("빈 트리에서 처음 로딩되거나 프로젝트를 바꿔 채운 카드는 NEW가 아니다", () => {
+    const props = render({ cards: [], treeKey: "loading" });
+    const filled = graphCards(false, [], [], matthew);
+    act(() => root.render(<AssetGraphView {...props} cards={filled} treeKey="loaded" />));
+    expect(host.querySelectorAll(".agv-card.fresh")).toHaveLength(0);
+    act(() => root.render(<AssetGraphView {...props} project="Q" place="Q" cards={[]} treeKey="switching" />));
+    act(() => root.render(<AssetGraphView {...props} project="Q" place="Q" cards={graphCards(false, [], [], [file("Q/one.png")])} treeKey="Q-loaded" />));
+    expect(host.querySelectorAll(".agv-card.fresh")).toHaveLength(0);
   });
 
   it("화면을 떠난 뒤 도착한 보관 응답은 다른 그래프에 자리를 붙이지 않는다", async () => {

@@ -78,6 +78,18 @@ it("폴더를 떠나면 안내가 사라진다", async () => {
   await drag(target, "dragover"); await drag(target, "dragleave"); expect(target.hasAttribute("data-file-drop-hint")).toBe(false);
 });
 
+it("찾을 수 없는 프로젝트의 루트 줄은 파일 놓기와 안내를 받지 않는다", async () => {
+  const dropped = vi.fn();
+  act(() => root.render(<AssetsSidebar project="Missing" folderKind="missing" typeFilter={null} dir="" meta={{}} sourceOnly={false}
+    onRoot={() => {}} loading={false} expanded={new Set()} onToggleDir={() => {}} onSelectDir={() => {}}
+    tree={[]} onDropFiles={dropped} />));
+  const target = host.querySelector(".assets-root-row")!;
+  const over = await drag(target, "dragover");
+  expect(over.event.defaultPrevented).toBe(false); expect(over.transfer.dropEffect).toBe("none");
+  expect(target.hasAttribute("data-file-drop-hint")).toBe(false);
+  await drag(target, "drop"); expect(dropped).not.toHaveBeenCalled(); expect(mocks.upload).not.toHaveBeenCalled();
+});
+
 it("라이브러리 트리는 지금처럼 말단 폴더만 생성물을 받는다", async () => {
   const dropped = vi.fn();
   act(() => root.render(<FolderTreeView nodes={[{ name: "Parent", path: "parent", children: [{ name: "Leaf", path: "parent/leaf" }] }]}

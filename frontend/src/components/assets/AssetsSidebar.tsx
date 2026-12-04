@@ -55,7 +55,7 @@ export function AssetsSidebar({
   const missing = folderKind === "missing";
   const atRoot = dir === "" && !missing;
   const t = useT();
-  const folderDrop = useAssetFolderDrop(onDropFiles);
+  const folderDrop = useAssetFolderDrop(missing ? undefined : onDropFiles);
   // 폴더 줄 우클릭 → '원본 위치 열기'. 모양은 워크스페이스·공유 탭의 폴더 메뉴와 같다(Jay 2026-11-20 맞춤 2) — 이름 + 깊이별 색 알약.
   //  원격 접속에서는 서버 PC 의 탐색기를 열지 않으므로 메뉴 없이 브라우저 기본 메뉴 그대로 둔다(같은 기준 — 최종 판정은 백엔드 로컬 가드).
   //  닫기: Esc(초점은 연 줄로 — 안 그러면 body 로 빠져 전역 단축키로 샌다), 바깥 누름, Tab 으로 빠져나감.

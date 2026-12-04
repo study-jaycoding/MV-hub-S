@@ -1,7 +1,7 @@
 // Windows 원본 파일 드래그와 구형 허브의 단건 URL 폴백. ZIP 드래그는 사용하지 않는다.
 import { assetFileUrl } from "../../lib/assetUrls";
 import { mimeOf } from "../../lib/media";
-import { API_PAUSED_MESSAGE, getApiPause, subscribeApiPause } from "../../lib/http";
+import { API_PAUSED_MESSAGE, getApiPause, HttpError, subscribeApiPause } from "../../lib/http";
 import { flashMsg } from "../../lib/flash";
 import { api } from "../../api";
 import { loadString, saveString } from "../../lib/storage";
@@ -41,19 +41,23 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
   if (generationIds.length <= NATIVE_DRAG_MAX_FILES) {
     void api.nativeGenerationDrag(generationIds, true, Date.now(), controller.signal)
       .then(result => { prepared = result; if (!controller.signal.aborted) onPrepared?.(result.files ?? 0); })
-      .catch(error => { failed = true; overLimit = String(error).includes("100"); });
+      .catch(error => { failed = true; overLimit = error instanceof HttpError && error.status === 422; });
   }
   return {
     cancel,
+    get cancelled() { return controller.signal.aborted; },
+    get files() { return prepared?.files; },
     async start() {
       if (finished) return;
       finished = true;
+      let keepPreparing = false;
       try {
         if (controller.signal.aborted || pausedExport() || nativeDragPending) return;
         if (generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit) {
           flashMsg(t("한 번에 100개까지 끌어낼 수 있습니다")); return;
         }
         if (!prepared?.ready) {
+          keepPreparing = !prepared && !failed;
           flashMsg(t(failed ? "원본을 준비하지 못했습니다. 다시 끌어주세요."
             : prepared ? "이 PC에 꺼낼 수 있는 원본이 없습니다"
             : "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요"));
@@ -70,7 +74,11 @@ export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?
         } finally { nativeDragPending = false; }
       } catch (error) {
         if (!controller.signal.aborted) flashMsg(String(error));
-      } finally { cancel(); }
+      } finally {
+        // The retry hint keeps this one preparation alive; explicit cancel and scene/account changes still abort it.
+        if (keepPreparing) finished = false;
+        else cancel();
+      }
     },
   };
 }

@@ -99,6 +99,28 @@ it("직접 저장의 saved 경로를 그대로 넘기고 올리는 중 같은 �
   expect(placed).toHaveBeenCalledExactlyOnceWith([{ path: "other/same_4.png", index: 0 }]);
 });
 
+it.each(["failed", "cancelled", "registration_failed"])("%s 보관 항목은 대기하던 그래프 자리를 지운다", async state => {
+  const placed = vi.fn();
+  mocks.upload.mockResolvedValue(queued("one"));
+  await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
+  mocks.status.mockResolvedValue({ destinations: [{ ...row("one", state), relative_dir: "other", target_name: "same_7.png" }] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  mocks.status.mockResolvedValue({ destinations: [{ ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" }] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(placed).toHaveBeenCalledExactlyOnceWith([]);
+});
+
+it("처음부터 예약에 실패한 항목은 그래프 위치 대기로 등록하지 않는다", async () => {
+  const placed = vi.fn();
+  mocks.upload.mockResolvedValue({ saved: [], skipped: [], queued: [
+    { ...queued("one").queued[0], sync_state: "registration_failed" }, queued("two").queued[0],
+  ] });
+  await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
+  mocks.status.mockResolvedValue({ destinations: [{ ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" }] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(placed).toHaveBeenCalledExactlyOnceWith([]);
+});
+
 it("이전 완료 갱신과 새 반입이 겹쳐도 새 대기 ID를 보존한다", async () => {
   const firstStatus = deferred<{ destinations: ReturnType<typeof row>[] }>();
   const secondUpload = deferred<ReturnType<typeof queued>>();

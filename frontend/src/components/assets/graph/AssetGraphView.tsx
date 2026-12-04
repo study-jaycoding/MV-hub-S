@@ -516,7 +516,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const ids = new Set(cards.map((c) => c.id)), last = lastLayoutRef.current;
     const arrived = seen.tree !== props.treeKey ? cards.filter((c) => !seen.ids.has(c.id)).map((c) => c.id) : [];
     setSeen({ tree: props.treeKey, cards, ids });
-    if (arrived.length) setFresh((prev) => new Set([...prev, ...arrived]));
+    const freshArrivals = last && seen.ids.size ? arrived : arrived.filter(id => Object.prototype.hasOwnProperty.call(importPlaces, id));
+    if (freshArrivals.length) setFresh((prev) => new Set([...prev, ...freshArrivals]));
     if (arrived.length && last && seen.ids.size) {
       setHold({ cards: Object.fromEntries([...last.cards].filter(([id]) => ids.has(id))), anchors: Object.fromEntries(last.anchors) });
     }

@@ -99,7 +99,9 @@ export function useAssetDropImport({
         for (const row of rows) {
           const placement = placements.current.get(row.sync_id);
           if (!placement) continue;
-          if (!placement.current()) { placements.current.delete(row.sync_id); continue; }
+          if (!placement.current() || ["failed", "cancelled", "registration_failed"].includes(row.state)) {
+            placements.current.delete(row.sync_id); continue;
+          }
           if (row.state === "ready" && row.project_name === placement.project && row.relative_dir === placement.dir && row.target_name) {
             placement.place([row.relative_dir, row.target_name].filter(Boolean).join("/"));
             placements.current.delete(row.sync_id);
@@ -173,7 +175,7 @@ export function useAssetDropImport({
       const queued = result.queued ?? [];
       onPlaced?.(result.saved.map((path, index) => ({ path, index })));
       queued.forEach((item, index) => {
-        if (item.sync_id && onPlaced) placements.current.set(item.sync_id, { project, dir: targetDir, current: scope.isCurrent!,
+        if (item.sync_id && item.sync_state !== "registration_failed" && onPlaced) placements.current.set(item.sync_id, { project, dir: targetDir, current: scope.isCurrent!,
           place: path => onPlaced([{ path, index: result.saved.length + index }]) });
       });
       const local = queued.flatMap((item): LocalAssetImport[] => {
