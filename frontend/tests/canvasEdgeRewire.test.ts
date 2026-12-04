@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -181,5 +183,20 @@ describe("캔버스 연결선 잡아 옮기기", () => {
     await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true })); });
     expect(listItems(latest())).toEqual(["g1", "g2", "g3"]);
     expect(latest().edges.map(edge => edge.id)).toEqual(["e1", "e2", "e3"]);
+  });
+  // 점을 누르면 새 연결선(Jay 2026-12-04) — 점 자리를 선 잡기 영역이 덮어 선 옮기기만 되던 것. 눌림 판정은 CSS(아래 시험)라
+  //  jsdom 은 출력점 누름의 동작만 본다. 실제 크롬 판정은 기록 「덧붙임 2」.
+  it("선이 닿은 출력점을 눌러 끌면 새 연결선이 더해지고 옛 선은 그대로", async () => {
+    await show(); const g1 = q('.scene-card[data-id="g1"]')!, { x1, y1 } = ends();
+    expect(g1.dataset.linked?.split(" ")).toContain("out");
+    await fire(g1.querySelector(".scene-port.out")!, "mousedown", x1, y1);
+    await fire(window, "mousemove", x1 + 100, y1 + 200);
+    expect(q(".scene-edge.rw-ghost")).toBeNull();
+    await dropOn(q('.scene-card[data-id="L2"]'), x1 + 400, y1 + 300);
+    expect(pairs(latest().edges)).toEqual(["g1>L1", "g1>L2"]);
+  });
+  it("선이 닿은 출력점은 카드에 올리지 않아도 눌린다 — 선 없는 출력점·가위 모드는 그대로(scene.css)", () => {
+    const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+    expect(css).toContain('.scene-board:not(.cutting) .scene-card[data-linked~="out"] .scene-port.out { pointer-events: auto; }');
   });
 });
