@@ -45,7 +45,7 @@ it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소
   const own = "var(--pc, var(--accent))";
   expect(one(".scene-card")).toEqual(expect.arrayContaining([
     ["--bw", "2px"],
-    ["border", "var(--bw) solid transparent"], // 안 B(Jay 2026-10-30): 평소 테두리는 안 보인다 — 올림 65% · 고름 불투명
+    ["border", "var(--bw) solid rgba(255, 255, 255, 0.1)"], // 평소 = 옅은 흰색 10%(Jay 12-04 시안 C, 전엔 투명) — 올림 65% · 고름 불투명
   ]));
   expect(one(".scene-card:hover")).toContainEqual(["border-color", `color-mix(in srgb, ${own} 65%, transparent)`]);
   // 서버에 없는 레퍼런스·리스트(빨강)도 같은 규칙 — 평소 빨강을 칠하는 규칙이 없고, 올림 65% · 고름 불투명만(Jay 2026-10-30)
@@ -65,7 +65,7 @@ it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소
   expect(one(".scene-card.glow")).toContainEqual(["border-color", own]);
   expect(one(".scene-textfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 텍스트 큰 편집 창도 자기 색·노드 틀 두께
   expect(one(".scene-listfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 펼친 리스트 칸도 같다(Jay 2026-11-11 "텍스트 노드처럼")
-  expect(one(".scene-card.has-node .linb-node:not(.final)").find(([p]) => p === "border")?.[1]).toMatch(/^2px solid /); // 결과 노드 틀도 같은 두께
+  expect(one(".scene-card.has-node .linb-node:not(.final)").find(([p]) => p === "border")?.[1]).toBe("2px solid rgba(255, 255, 255, 0.1)"); // 결과 노드 틀도 같은 두께·같은 평소 색
   // 그룹 틀: 평소 얇은 테두리 1px(그룹 색 45%)·빛 없음 · 고르면 밝힌 선 + 외곽선 1px(자리 안 움직임) + 빛 · 이름 알약은 그룹 색, 개수 칩 없음(Jay 12-01 힉스필드 틀)
   expect(one(".scene-group")).toContainEqual(["border", "1px solid color-mix(in srgb, var(--gc, var(--accent)) 45%, transparent)"]);
   expect(one(".scene-group")).toContainEqual(["background", "color-mix(in srgb, var(--gc, var(--accent)) 10%, transparent)"]);
