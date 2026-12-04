@@ -145,6 +145,8 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   const removeNote = (id: string) => { change(state.current.data.items.filter(item => item.id !== id)); clear(); };
   // 판이 끄는 여러 개 옮기기 — 고른 노트 중 잠기지 않은 것만(캔버스와 같음). 끄는 동안은 자리만 직접 바꾸고 놓을 때 한 번 저장한다.
   const moving = useRef<Map<string, string | null> | null>(null), skipMove = useRef(false);
+  // 이번 누름 전에 혼자 골라져 있지 않던 표 — 그 누름의 칸 고르기는 버린다(첫 누름 = 표 통째, 다음 누름부터 칸 — Jay 12-04)
+  const freshTable = useRef<string | null>(null);
   const movable = () => state.current.disabled ? [] : state.current.selected.filter(id => state.current.data.items.some(item => item.id === id && !item.locked));
   const paintMove = (dx: number, dy: number) => {
     const saved = (moving.current ??= new Map(movable().flatMap(id => { const element = elements.current.get(id); return element ? [[id, element.getAttribute("style")] as const] : []; })));
@@ -311,8 +313,12 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       onPointerDown={event => {
         if (tool === "hand" || tool === "draw") return;
         skipMove.current = false;
+        const alone = state.current.selected.length === 1 && state.current.selected[0] === card.id;
+        freshTable.current = card.kind === "table" && !alone ? card.id : null;
         const free = !disabled && event.button === 0 && !(event.target as HTMLElement).closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line");
         if (free && tool === "select") {
+          // 혼자 고른 표의 칸 위 Ctrl/Shift = 칸 넣고 빼기·범위(표가 받는다) — 노트 넣고 빼기가 먼저 가로채면 표 고름이 빠졌다
+          if (alone && (event.target as HTMLElement).closest(".scene-table-cell") && (event.ctrlKey || event.metaKey || event.shiftKey)) { event.stopPropagation(); return; }
           if (event.ctrlKey || event.metaKey || event.shiftKey) {
             event.stopPropagation(); skipMove.current = true;
             const ids = state.current.selected;
@@ -323,6 +329,8 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
           if (ids.includes(card.id) && !card.locked && (ids.length > 1 || grouped())) { skipMove.current = true; return; }
         }
         event.stopPropagation();
+        // 다른 표의 칸 고름이 남으면 Delete 가 새 표의 그 자리 칸을 지운다 — 글쓰던 칸은 확정하고 비운다
+        if (free && freshTable.current) { tableFinish.current?.(); setPart(null); state.current.part = null; }
         if (free) choose(card.id);
       }}
       onMouseDown={event => {
@@ -338,7 +346,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       {card.kind === "head" && <HeadCard card={card} editing={!disabled && editing === card.id} setEditTextId={editText} setNodeText={text} flushPending={noop} />}
       {card.kind === "stroke" && <StrokeCard card={card} />}
       {card.kind === "table" && <TableCard card={card} selected={!disabled && one === card.id} selection={disabled ? null : part}
-        onSelection={selectPart} onEdit={action => commitTable(card.id, action)}
+        onSelection={value => { if (freshTable.current !== card.id) selectPart(value); }} onEdit={action => commitTable(card.id, action)}
         onDrag={resizeTable} onHeight={noop} flushPending={noop} registerInput={fn => { tableFinish.current = fn; }} />}
     </div>)}
     <svg className="agv-note-drawing"><path ref={path} fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>

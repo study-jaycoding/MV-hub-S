@@ -461,6 +461,37 @@ describe("그래프 노트 화면", () => {
     await mouse(cell, "mousedown"); await mouse(window, "mouseup"); await click(cell);
     expect(cell.classList.contains("chosen")).toBe(true);
   });
+  // 실제 크롬의 한 번 누르기 순서 — pointerdown·mousedown·pointerup·mouseup·click
+  const tap = async (element: HTMLElement, extra: MouseEventInit = {}) => {
+    await mouse(element, "pointerdown", extra); await mouse(element, "mousedown", extra);
+    await mouse(element, "pointerup", extra); await mouse(window, "mouseup", extra); await mouse(element, "click", extra);
+  };
+  const chosenCells = () => host.querySelectorAll(".scene-table-cell.chosen").length;
+  it("안 골라진 표 첫 누름 = 표 통째(칸 안 고름) → 다시 누르면 그 칸 → 두 번 누르면 글쓰기 (Jay 12-04)", async () => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 })] }, 1)); await show(p);
+    const cell = () => host.querySelectorAll<HTMLElement>('[role="cell"]')[3];
+    await tap(cell());
+    expect(q('[data-graph-note="t"]').classList.contains("sel")).toBe(true); expect(chosenCells()).toBe(0);
+    q(".agv > .agv-note-toolbar .scene-table-toolbar"); q('[aria-label="1줄 잡기"]');
+    await tap(cell()); expect(cell().classList.contains("chosen")).toBe(true); expect(chosenCells()).toBe(1);
+    await mouse(cell(), "dblclick"); expect(cell().classList.contains("editing")).toBe(true); expect(q("textarea")).toBe(cell().querySelector("textarea"));
+  });
+  it("다른 표 칸을 고른 채 새 표를 누르면 칸 고름이 비고 Delete = 새 표 삭제", async () => {
+    const p = place(), a = normalizeTableCard({ id: "a", kind: "table", x: 0, y: 0 }), b = normalizeTableCard({ id: "b", kind: "table", x: 0, y: 400 });
+    b.table.cells[0][0] = "남김"; remote.set(remoteKey(p, "local"), read({ v: 1, items: [a, b] }, 1)); await show(p);
+    const cellOf = (id: string) => q(`[data-graph-note="${id}"] [role="cell"]`);
+    await tap(cellOf("a")); await tap(cellOf("a")); expect(chosenCells()).toBe(1);
+    await tap(cellOf("b")); expect(chosenCells()).toBe(0); expect(q('[data-graph-note="b"]').classList.contains("sel")).toBe(true);
+    expect((await key(document.body, "Delete")).defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-graph-note="b"]')).toBeNull(); expect(q('[data-graph-note="a"]')).toBeTruthy();
+  });
+  it("혼자 고른 표의 Ctrl 칸 누르기 = 표 고름 유지·칸 더하기", async () => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 })] }, 1)); await show(p);
+    const cells = () => host.querySelectorAll<HTMLElement>('[role="cell"]');
+    await tap(cells()[0]); await tap(cells()[0]); expect(chosenCells()).toBe(1);
+    await tap(cells()[4], { ctrlKey: true });
+    expect(q('[data-graph-note="t"]').classList.contains("sel")).toBe(true); expect(chosenCells()).toBe(2);
+  });
   it("지도에 노트 상자(종류 색)·그린 선", async () => {
     const p = place(), stroke = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 3 } };
     remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], { id: "h", kind: "head", x: -300, y: -200, text: "제목" }, stroke] }, 1));
