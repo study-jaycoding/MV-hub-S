@@ -469,3 +469,84 @@ describe("그래프 노트 화면", () => {
     const line = q(".agv-map path.stroke"); expect(line.getAttribute("d")).toMatch(/^M [\d.]+ [\d.]+ L/); expect(line.style.stroke).toBe("#ff0000");
   });
 });
+
+describe("노트 여러 개 고르기·같이 옮기기 (Jay 12-04)", () => {
+  beforeEach(() => setHubFeatures(["asset_graph_notes_v1"]));
+  const line = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } };
+  const lock = { ...data().items[0], id: "k", x: -300, y: -200, locked: true };
+  const open = async (withLock = false) => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], line, ...(withLock ? [lock] : [])] }, 1)); await show(p); return p;
+  };
+  const items = (p: GraphNotesPlace) => remote.get(remoteKey(p, "local"))?.data?.items ?? [];
+  const note = (id: string) => q(`[data-graph-note="${id}"]`), card = () => q("[data-graph-card]");
+  const left = (element: HTMLElement) => parseFloat(element.style.left);
+  const sel = (element: HTMLElement) => element.classList.contains("sel");
+  const sweep = async (extra: MouseEventInit = {}) => {
+    const board = q(".agv"); await mouse(board, "pointerdown", { clientX: -5000, clientY: -5000, ...extra });
+    await mouse(board, "pointermove", { clientX: 5000, clientY: 5000 }); await mouse(board, "pointerup", { clientX: 5000, clientY: 5000 });
+  };
+  // 실제 크롬 순서 — pointerdown·mousedown·pointermove·mousemove·pointerup·mouseup (노트층 혼자 끌기가 같이 돌면 두 번 움직인다)
+  const drag = async (element: HTMLElement, dx: number) => {
+    const to = { clientX: 350 + dx, clientY: 250 };
+    await mouse(element, "pointerdown"); await mouse(element, "mousedown");
+    await mouse(q(".agv"), "pointermove", to); await mouse(window, "mousemove", to);
+    await mouse(q(".agv"), "pointerup", to); await mouse(window, "mouseup", to);
+  };
+  const press = async (element: HTMLElement, extra: MouseEventInit = {}) => {
+    await mouse(element, "pointerdown", extra); await mouse(element, "mousedown", extra); await mouse(q(".agv"), "pointerup", extra); await mouse(window, "mouseup", extra);
+  };
+
+  it("범위 선택이 메모·펜 선·카드를 함께 고르고, 둘 이상이면 서식 막대가 없음", async () => {
+    await open(); await sweep();
+    expect(sel(note("m"))).toBe(true); expect(sel(note("s"))).toBe(true); expect(sel(card())).toBe(true);
+    expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+    // 빈 곳 범위가 아무것도 안 잡으면 노트 고름도 풀린다
+    await mouse(q(".agv"), "pointerdown", { clientX: 5000, clientY: 5000 }); await mouse(q(".agv"), "pointermove", { clientX: 5100, clientY: 5100 });
+    await mouse(q(".agv"), "pointerup", { clientX: 5100, clientY: 5100 });
+    expect(sel(note("m"))).toBe(false); expect(sel(note("s"))).toBe(false);
+  });
+  it("고른 노트를 끌면 다른 고른 노트·카드도 같은 만큼 — 잠긴 노트는 제자리, 저장, Ctrl+Z 한 번에 모두 제자리", async () => {
+    const p = await open(true); await sweep();
+    expect(sel(note("k"))).toBe(true);
+    const start = { m: left(note("m")), s: left(note("s")), k: left(note("k")), card: left(card()) };
+    await drag(note("m"), 120);
+    const moved = left(note("m")) - start.m; expect(moved).toBeGreaterThan(0);
+    expect(left(note("s")) - start.s).toBeCloseTo(moved); expect(left(card()) - start.card).toBeCloseTo(moved); expect(left(note("k"))).toBe(start.k);
+    await tick();
+    const after = Object.fromEntries(items(p).map(item => [item.id, item.x]));
+    expect(after.m - 20).toBeCloseTo(moved); expect(after.s - 400).toBeCloseTo(moved); expect(after.k).toBe(-300);
+    const board = q(".agv"); board.focus(); await key(board, "z", { ctrlKey: true });
+    expect(left(note("m"))).toBe(start.m); expect(left(note("s"))).toBe(start.s); expect(left(card())).toBe(start.card);
+  });
+  it("고른 카드를 끌면 고른 노트도 같이", async () => {
+    const p = await open(); await sweep();
+    const start = { m: left(note("m")), s: left(note("s")), card: left(card()) };
+    await drag(card(), 120);
+    const moved = left(card()) - start.card; expect(moved).toBeGreaterThan(0);
+    expect(left(note("m")) - start.m).toBeCloseTo(moved); expect(left(note("s")) - start.s).toBeCloseTo(moved);
+    await tick(); expect(items(p).find(item => item.id === "s")!.x - 400).toBeCloseTo(moved);
+  });
+  it("끌지 않은 누르기 = 그것 하나만(노트면 막대가 뜸, 카드면 노트 고름이 풀림)", async () => {
+    await open(); await sweep(); await press(note("m"));
+    expect(sel(note("m"))).toBe(true); expect(sel(note("s"))).toBe(false); expect(sel(card())).toBe(false);
+    q(".agv > .agv-note-toolbar .scene-memo-toolbar");
+    await sweep(); await press(card());
+    expect(sel(card())).toBe(true); expect(sel(note("m"))).toBe(false); expect(sel(note("s"))).toBe(false);
+  });
+  it("Ctrl 누르기 = 노트 넣고 빼기(카드 고름 유지)", async () => {
+    await open(); await press(card()); expect(sel(card())).toBe(true);
+    await press(note("m"), { ctrlKey: true }); await press(q('[data-graph-note="s"] .scene-stroke-hit'), { ctrlKey: true });
+    expect(sel(note("m"))).toBe(true); expect(sel(note("s"))).toBe(true); expect(sel(card())).toBe(true);
+    expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+    await press(note("m"), { ctrlKey: true });
+    expect(sel(note("m"))).toBe(false); expect(sel(note("s"))).toBe(true); expect(sel(card())).toBe(true);
+  });
+  it("Delete = 고른 노트 전부(잠긴 노트·카드는 남음), 되돌리기 한 번에 복구", async () => {
+    const p = await open(true); await sweep();
+    expect((await key(document.body, "Delete")).defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-graph-note="m"]')).toBeNull(); expect(host.querySelector('[data-graph-note="s"]')).toBeNull();
+    expect(note("k")).toBeTruthy(); expect(card()).toBeTruthy();
+    await tick(); expect(items(p).map(item => item.id)).toEqual(["k"]);
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(note("m")).toBeTruthy(); expect(note("s")).toBeTruthy();
+  });
+});

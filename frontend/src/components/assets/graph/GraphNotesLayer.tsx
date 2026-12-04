@@ -26,6 +26,13 @@ export interface GraphNotesHandle {
   clear: () => void;
   finish: () => void;
   blocksKeys: () => boolean;
+  /** 여러 개 고르기·같이 옮기기(Jay 12-04) — 고른 노트, 판 범위(월드 좌표)로 고르기, 하나만 고르기, 판이 끄는 동안 직접 칠하기·확정·취소 */
+  selection: () => string[];
+  pick: (rect: { x0: number; y0: number; x1: number; y1: number }, additive: boolean) => void;
+  only: (id: string) => void;
+  paintMove: (dx: number, dy: number) => void;
+  commitMove: (dx: number, dy: number, chain: string) => void;
+  cancelMove: () => void;
 }
 type Bounds = { id: string; w: number; h: number }[];
 interface Props {
@@ -38,13 +45,16 @@ interface Props {
   toWorld: (x: number, y: number) => { x: number; y: number }; zoom: () => number;
   /** 서식 막대 자리 — board = 그래프 판(.agv, 막대를 여기에 띄운다), camera = 판 화면 값(바뀔 때 알림) */
   board: RefObject<HTMLDivElement>; camera: SceneObjectToolbarProps["cameraSource"];
+  /** 판에 고른 카드가 있나 — 있으면 고른 노트를 잡는 누름은 판이 카드와 같이 끈다 */
+  grouped: () => boolean;
 }
 const noop = () => {};
 
 export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function GraphNotesLayer(props, ref) {
-  const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom, onBreakChain, isGraphKey, board, camera } = props;
+  const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom, onBreakChain, isGraphKey, board, camera, grouped } = props;
   const root = useRef<HTMLDivElement>(null), path = useRef<SVGPathElement>(null);
-  const [selected, setSelected] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null);
+  // 고름 = 여러 개(누른 차례). 서식 막대·표 칸은 하나만 골랐을 때만(캔버스와 같음)
+  const [selected, setSelected] = useState<string[]>([]), [editing, setEditing] = useState<string | null>(null);
   const [part, setPart] = useState<TableSelection | null>(null);
   const state = useRef({ data, selected, editing, part, disabled }); state.current = { data, selected, editing, part, disabled };
   const tableFinish = useRef<(() => void) | null>(null), resizeFinish = useRef<(() => void) | null>(null);
@@ -71,8 +81,16 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   };
   const finishRef = useRef(finish); finishRef.current = finish;
   useLayoutEffect(() => session.registerFinish(() => finishRef.current()), [session]);
-  useLayoutEffect(() => { setSelected(null); setEditing(null); setPart(null); drag.discard(); drag.abort(); }, [session, reset, disabled, drag.discard, drag.abort]);
-  const choose = (id: string) => { if (state.current.selected !== id) onBreakChain(); setSelected(id); state.current.selected = id; onSelect(); };
+  useLayoutEffect(() => { setSelected([]); setEditing(null); setPart(null); drag.discard(); drag.abort(); }, [session, reset, disabled, drag.discard, drag.abort]);
+  // 같은 목록이면 다시 그리지 않는다 — 판을 누를 때마다 빈 고름을 다시 비운다(노트층은 카드 끌기에 다시 그리지 않음)
+  const select = (ids: string[]) => { state.current.selected = ids; setSelected(prev => prev.length === ids.length && prev.every((id, i) => id === ids[i]) ? prev : ids); };
+  const choose = (id: string) => {
+    const previous = state.current.selected;
+    if (previous.length !== 1 || previous[0] !== id) onBreakChain();
+    select([id]); onSelect();
+  };
+  // Ctrl/Shift 누르기·범위 = 판의 카드 고름은 그대로 두고 노트만 넣고 뺀다
+  const selectMany = (ids: string[]) => { finish(); setEditing(null); state.current.editing = null; setPart(null); state.current.part = null; select(ids); };
   const editText = (id: string | null) => {
     if (state.current.editing !== id) onBreakChain();
     setEditing(id); state.current.editing = id;
@@ -84,7 +102,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     if (previous?.cardId !== value.cardId || previous.row !== value.row || previous.col !== value.col || !!previous.editing !== !!value.editing) onBreakChain();
     choose(value.cardId); setPart(value); state.current.part = value;
   };
-  const clear = () => { finish(); setSelected(null); setEditing(null); setPart(null); };
+  const clear = () => { finish(); select([]); setEditing(null); setPart(null); };
   const commitTable = (id: string, action: TableAction) => {
     const items = state.current.data.items, card = items.find(item => item.id === id);
     const next = card && editTable(card, action);
@@ -125,6 +143,22 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   };
   const endCustomStroke = () => { if (customStroke.current) { customStroke.current = false; onBreakChain(); } };
   const removeNote = (id: string) => { change(state.current.data.items.filter(item => item.id !== id)); clear(); };
+  // 판이 끄는 여러 개 옮기기 — 고른 노트 중 잠기지 않은 것만(캔버스와 같음). 끄는 동안은 자리만 직접 바꾸고 놓을 때 한 번 저장한다.
+  const moving = useRef<Map<string, string | null> | null>(null), skipMove = useRef(false);
+  const movable = () => state.current.disabled ? [] : state.current.selected.filter(id => state.current.data.items.some(item => item.id === id && !item.locked));
+  const paintMove = (dx: number, dy: number) => {
+    const saved = (moving.current ??= new Map(movable().flatMap(id => { const element = elements.current.get(id); return element ? [[id, element.getAttribute("style")] as const] : []; })));
+    for (const id of saved.keys()) {
+      const element = elements.current.get(id), card = state.current.data.items.find(item => item.id === id);
+      if (element && card) { element.style.left = `${card.x + dx}px`; element.style.top = `${card.y + dy}px`; }
+    }
+  };
+  const endMove = (save: boolean, dx = 0, dy = 0, chain?: string) => {
+    const saved = moving.current; moving.current = null;
+    for (const [id, style] of saved ?? []) { const element = elements.current.get(id); if (element && style !== null) element.setAttribute("style", style); }
+    const ids = new Set(saved ? saved.keys() : movable());
+    if (save && ids.size && (dx || dy)) change(state.current.data.items.map(item => ids.has(item.id) ? { ...item, x: item.x + dx, y: item.y + dy } : item), chain);
+  };
   const resizeTable = useSceneTableResize({ beginDrag: drag.begin, settle: drag.settle, hold: noop, release: noop,
     current: id => state.current.data.items.find(item => item.id === id), zoom, commit: commitTable,
     finishText: () => tableFinish.current?.(), target: session, registerFinish: fn => { resizeFinish.current = fn; } });
@@ -147,6 +181,18 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   }, []);
   useImperativeHandle(ref, () => ({
     finish, clear, blocksKeys: () => !!state.current.editing || !!state.current.part,
+    selection: () => state.current.selected.filter(id => state.current.data.items.some(item => item.id === id)),
+    pick: (rect, additive) => {
+      if (state.current.disabled) return;
+      // 판 카드와 같은 규칙 — 잰 상자가 범위와 겹치면
+      const hit = state.current.data.items.filter(card => {
+        const element = elements.current.get(card.id), w = element?.offsetWidth ?? card.w ?? 0, h = element?.offsetHeight ?? card.h ?? 0;
+        return card.x + w >= rect.x0 && card.x <= rect.x1 && card.y + h >= rect.y0 && card.y <= rect.y1;
+      }).map(card => card.id);
+      if (hit.length || !additive) selectMany(additive ? [...new Set([...state.current.selected, ...hit])] : hit);
+    },
+    only: choose,
+    paintMove, commitMove: (dx, dy, chain) => endMove(true, dx, dy, chain), cancelMove: () => endMove(false),
     press: event => {
       if (disabled || event.button !== 0 || tool === "select" || tool === "hand") return false;
       finish();
@@ -169,15 +215,20 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     if (disabled || isKeyHandled(event) || backgroundKeysBlocked() || isTypingTarget(event.target) || event.isComposing) return;
     const active = document.activeElement;
     if (active && active !== document.body && !root.current?.closest(".agv")?.contains(active)) return;
-    if (event.key === "Escape" && (tool !== "select" || selected)) {
+    if (event.key === "Escape" && (tool !== "select" || selected.length)) {
       if (tool !== "select") onTool("select"); else clear();
       event.preventDefault(); markKeyHandled(event); return;
     }
-    if ((event.key === "Delete" || event.key === "Backspace") && selected) {
+    if ((event.key === "Delete" || event.key === "Backspace") && selected.length) {
       event.preventDefault(); markKeyHandled(event);
-      if (part?.axis && part.index !== undefined) commitTable(selected, { type: "axis", axis: part.axis, operation: "delete", index: part.index });
-      else if (part?.row !== undefined && part.col !== undefined) commitTable(selected, { type: "clear", cells: tableSelectionCells(part) });
-      else { change(state.current.data.items.filter(item => item.id !== selected)); clear(); }
+      const one = selected.length === 1 ? selected[0] : null;
+      if (one && part?.axis && part.index !== undefined) commitTable(one, { type: "axis", axis: part.axis, operation: "delete", index: part.index });
+      else if (one && part?.row !== undefined && part.col !== undefined) commitTable(one, { type: "clear", cells: tableSelectionCells(part) });
+      else {
+        // 고른 노트 전부 — 잠긴 것은 남긴다(캔버스 deleteCards 와 같음). 판의 카드(파일)는 여기서 지우지 않는다.
+        const gone = new Set(state.current.data.items.filter(item => selected.includes(item.id) && !item.locked).map(item => item.id));
+        if (gone.size) { change(state.current.data.items.filter(item => !gone.has(item.id))); clear(); }
+      }
       return;
     }
     if ((part || editing) && isGraphKey(event)) { markKeyHandled(event); event.preventDefault(); }
@@ -226,7 +277,8 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   };
   // 고른 메모·제목·표·펜 선 하나 = 캔버스와 같은 서식 막대. 판(.agv)에 띄운다 — 노트층은 판 배율로 커지고 작아져서.
   //  막대 누름이 판의 선택 풀기·범위 선택으로 번지지 않게 pointerdown 을 여기서 멈춘다(mousedown 은 막대가 멈춘다).
-  const chosen = selected && !disabled ? data.items.find(item => item.id === selected) : undefined;
+  const one = selected.length === 1 ? selected[0] : null;
+  const chosen = one && !disabled ? data.items.find(item => item.id === one) : undefined;
   let toolbar = null;
   if (chosen && board.current && (chosen.kind === "memo" || chosen.kind === "head" || chosen.kind === "table" || chosen.kind === "stroke")) {
     const size = sizes.find(item => item.id === chosen.id);
@@ -254,14 +306,27 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   return <div ref={root} className="agv-notes" data-notes-layer="" onDoubleClick={event => event.stopPropagation()}>
     {data.items.map(card => <div key={card.id} ref={element => { if (element) elements.current.set(card.id, element); else elements.current.delete(card.id); }}
       data-graph-note={card.id} data-card-id={card.id}
-      className={`scene-card scene-card-${card.kind} agv-note${selected === card.id ? " sel" : ""}${editing === card.id ? " editing" : ""}`}
+      className={`scene-card scene-card-${card.kind} agv-note${selected.includes(card.id) ? " sel" : ""}${editing === card.id ? " editing" : ""}`}
       style={{ left: card.x, top: card.y, width: card.kind === "head" ? undefined : card.w, minHeight: card.h }}
       onPointerDown={event => {
         if (tool === "hand" || tool === "draw") return;
+        skipMove.current = false;
+        const free = !disabled && event.button === 0 && !(event.target as HTMLElement).closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line");
+        if (free && tool === "select") {
+          if (event.ctrlKey || event.metaKey || event.shiftKey) {
+            event.stopPropagation(); skipMove.current = true;
+            const ids = state.current.selected;
+            selectMany(ids.includes(card.id) ? ids.filter(id => id !== card.id) : [...ids, card.id]); return;
+          }
+          // 여럿 고른 것(노트 둘 이상이나 판 카드와 함께) 중 하나를 잡으면 판이 고른 것 전부를 같이 끈다 — 판으로 보낸다
+          const ids = state.current.selected;
+          if (ids.includes(card.id) && !card.locked && (ids.length > 1 || grouped())) { skipMove.current = true; return; }
+        }
         event.stopPropagation();
-        if (!disabled && event.button === 0 && !(event.target as HTMLElement).closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line")) choose(card.id);
+        if (free) choose(card.id);
       }}
       onMouseDown={event => {
+        if (skipMove.current) { skipMove.current = false; event.preventDefault(); return; }
         const target = event.target as HTMLElement;
         if (target.closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line")) return;
         // A table cell press still moves the table (like the canvas); a click without movement keeps the cell TableCard selected.
@@ -272,7 +337,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
         flushPending={noop} onResizeDown={(event) => move(event, card, true)} onHeight={noop} />}
       {card.kind === "head" && <HeadCard card={card} editing={!disabled && editing === card.id} setEditTextId={editText} setNodeText={text} flushPending={noop} />}
       {card.kind === "stroke" && <StrokeCard card={card} />}
-      {card.kind === "table" && <TableCard card={card} selected={!disabled && selected === card.id} selection={disabled ? null : part}
+      {card.kind === "table" && <TableCard card={card} selected={!disabled && one === card.id} selection={disabled ? null : part}
         onSelection={selectPart} onEdit={action => commitTable(card.id, action)}
         onDrag={resizeTable} onHeight={noop} flushPending={noop} registerInput={fn => { tableFinish.current = fn; }} />}
     </div>)}
