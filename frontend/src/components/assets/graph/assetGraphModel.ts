@@ -2,6 +2,7 @@
 //  · 카드 = 모음 화면이면 폴더 카드 + 직접 파일, 아니면 전체 화면의 파일 그대로 — 이미 걸러진 목록을 받으므로 ③ 필터·검색이 그대로 먹는다.
 //  · 키워드 = 파일 이름 조각(두 카드 이상이 함께 쓰는 것만, 많이 쓰인 순 N개). 태그 = 그 경로의 내 태그(폴더 카드는 폴더 경로에 단 태그).
 //  · 어느 점에도 안 이어진 카드는 '없음' 점 하나에 모은다(그래프에서 회색 점선 알약).
+import type { GraphNoteGroup } from "../../../api";
 import type { AssetMeta, AssetNode } from "../../../types";
 import type { AssetFolderGroup } from "../assetFolderGroups";
 
@@ -9,12 +10,12 @@ export type GraphCard =
   | { id: string; kind: "folder"; name: string; group: AssetFolderGroup }
   | { id: string; kind: "file"; name: string; file: AssetNode };
 
-export type GraphAnchorKind = "keyword" | "tag" | "none";
+export type GraphAnchorKind = "keyword" | "tag" | "group" | "none";
 export interface GraphAnchor { id: string; kind: GraphAnchorKind; label: string; count: number; color: string }
 /** primary = 그 카드의 자리(묶음)를 정하는 이음. 태그가 여럿인 카드는 카드가 많은 태그 하나만 primary 다. */
 export interface GraphLink { card: string; anchor: string; primary: boolean }
 export interface GraphModel { cards: GraphCard[]; anchors: GraphAnchor[]; links: GraphLink[] }
-export type GraphGroupBy = "keyword" | "tag";
+export type GraphGroupBy = "keyword" | "tag" | "group";
 
 /** 이보다 많으면 그리지 않고 안내한다 — 배치 계산이 카드 수의 제곱이라(400장 ≈ 한 번 계산에 수십 ms). */
 export const GRAPH_MAX_CARDS = 400;
@@ -108,6 +109,21 @@ export function tagModel(cards: GraphCard[], meta: Record<string, AssetMeta | un
   const anchors = [...used].map(([tag, n]): GraphAnchor => ({ id: `tag:${tag}`, kind: "tag", label: `#${tag}`, count: n, color: tagColor(tag) }))
     .sort(byCountThenLabel);
   return finish(cards, anchors, pairs, "태그 없음");
+}
+
+export function groupModel(cards: GraphCard[], groups: GraphNoteGroup[] = [], members: Record<string, string> = {}): GraphModel {
+  const pairs = new Map<string, string[]>();
+  const used = new Map<string, number>();
+  for (const card of cards) {
+    const id = Object.prototype.hasOwnProperty.call(members, card.id) ? members[card.id] : undefined;
+    if (!id) continue;
+    pairs.set(card.id, [`grp:${id}`]);
+    used.set(id, (used.get(id) ?? 0) + 1);
+  }
+  const anchors = groups.filter(group => used.has(group.id)).map((group): GraphAnchor => ({
+    id: `grp:${group.id}`, kind: "group", label: group.name, color: group.color, count: used.get(group.id)!,
+  })).sort(byCountThenLabel);
+  return finish(cards, anchors, pairs, "그룹 없음");
 }
 
 /**

@@ -18,6 +18,9 @@ type Props = {
   onUndo: () => void;
   onRedo: () => void;
   onAdd?: (anchor: DOMRect) => void; // 없으면 ＋ 없음(어셋 그래프)
+  onGroup?: (anchor: DOMRect) => void;
+  groupDisabled?: boolean;
+  groupOpen?: boolean;
   onSoon?: () => void;
   pageDisabled?: boolean;
   notesDisabled?: boolean;
@@ -26,7 +29,7 @@ type Props = {
   label?: string;
 };
 
-export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDrawSettings, onTool, onUndo, onRedo, onAdd, pageDisabled, notes = true, notesDisabled = false, page = true, label = "캔버스 도구" }: Props) {
+export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDrawSettings, onTool, onUndo, onRedo, onAdd, onGroup, groupDisabled, groupOpen, pageDisabled, notes = true, notesDisabled = false, page = true, label = "캔버스 도구" }: Props) {
   const railRef = useRef<HTMLDivElement>(null), memoRef = useRef<HTMLButtonElement>(null), drawRef = useRef<HTMLButtonElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
   const board = railRef.current?.parentElement;
@@ -45,7 +48,7 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDr
     return () => observer.disconnect();
   }, [tool, board]);
   // 메모·그리기 색 칸은 막대 단추 위치를 재서 붙는다 — 칸이 열린 동안은 막대를 줄이지 않는다(scene.css .open)
-  return <><div ref={railRef} className={"scene-tool-rail" + (tool === "memo" || tool === "draw" ? " open" : "")} role="toolbar" aria-label={label}
+  return <><div ref={railRef} className={"scene-tool-rail" + (tool === "memo" || tool === "draw" || groupOpen ? " open" : "")} role="toolbar" aria-label={label}
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     <button title="선택" aria-label="선택" aria-pressed={tool === "select"} className={tool === "select" ? "on" : ""} onClick={() => onTool("select")}><CanvasToolIcon kind="select" /></button>
@@ -57,8 +60,11 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDr
     <button disabled={notesDisabled} title="제목(Head) 놓기" aria-label="제목(Head) 놓기" aria-pressed={tool === "head"} className={tool === "head" ? "on" : ""} onClick={() => onTool("head")}><CanvasToolIcon kind="head" /></button>
     <button disabled={notesDisabled} title="표 놓기" aria-label="표 놓기" aria-pressed={tool === "table"} className={tool === "table" ? "on" : ""} onClick={() => onTool("table")}><CanvasToolIcon kind="table" /></button>
     </>}
+    {onGroup && <><span className="scene-tool-rail-sep" />
+      <button data-graph-group-toggle title={t("그룹")} aria-label={t("그룹")} disabled={groupDisabled} aria-pressed={!!groupOpen} className={groupOpen ? "on" : ""} onClick={event => onGroup(event.currentTarget.getBoundingClientRect())}><CanvasToolIcon kind="group" /></button>
+    </>}
     {page && <button title={t("페이지 놓기")} aria-label={t("페이지 놓기")} aria-pressed={tool === "page"} disabled={pageDisabled} className={tool === "page" ? "on" : ""} onClick={() => onTool("page")}><CanvasToolIcon kind="page" /></button>}
-    {(notes || page) && <span className="scene-tool-rail-sep" />}
+    {(notes || page || onGroup) && <span className="scene-tool-rail-sep" />}
     <button title="되돌리기 (Ctrl+Z)" aria-label="되돌리기 (Ctrl+Z)" onClick={onUndo}><CanvasToolIcon kind="undo" /></button>
     <button title="다시 (Ctrl+Shift+Z)" aria-label="다시 (Ctrl+Shift+Z)" onClick={onRedo}><CanvasToolIcon kind="redo" /></button>
     {onAdd && <><span className="scene-tool-rail-sep" />

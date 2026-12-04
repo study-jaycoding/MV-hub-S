@@ -19,7 +19,7 @@ vi.mock("../src/components/assets/graph/assetGraphLayout", async (importOriginal
 
 import { api } from "../src/api";
 import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
-import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagModel } from "../src/components/assets/graph/assetGraphModel";
+import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagModel, groupModel } from "../src/components/assets/graph/assetGraphModel";
 import { layoutGraph } from "../src/components/assets/graph/assetGraphLayout";
 import { DEFAULT_GRAPH_SETTINGS, GRAPH_PLACES_MAX, parseGraphSettings, readGraphPlace, writeGraphPlace } from "../src/components/assets/graph/assetGraphStore";
 import { makeStore } from "../src/lib/storage";
@@ -37,6 +37,21 @@ const matthew = ["매튜_바디(모자O).png", "매튜_바디(모자X).png", "�
   "mtw_aa_001.png", "mtw_aa_002.png", "e090_집크기.png"].map((name) => file(`assets/CH/매튜/${name}`));
 
 describe("자료", () => {
+  it("그룹은 보이는 카드만 세고 한 이음과 그룹 없음 점을 만들며 태그와 같은 배치를 쓴다", () => {
+    const cards = graphCards(false, [], [], [file("a"), file("b"), file("c")]);
+    const groups = [{ id: "a", name: "주인공", color: "#abcdef" }, { id: "hidden", name: "숨음", color: "#112233" }];
+    const model = groupModel(cards, groups, { a: "a", b: "a", gone: "hidden" });
+    expect(model.anchors).toEqual([{ id: "grp:a", kind: "group", label: "주인공", color: "#abcdef", count: 2 },
+      { id: NONE_ANCHOR_ID, kind: "none", label: "그룹 없음", color: "#8a8f9a", count: 1 }]);
+    expect(model.links).toEqual([{ card: "a", anchor: "grp:a", primary: true }, { card: "b", anchor: "grp:a", primary: true },
+      { card: "c", anchor: NONE_ANCHOR_ID, primary: true }]);
+    const opts = { card: { w: 170, h: 100 }, center: { w: 70, h: 34 }, anchor: () => ({ w: 100, h: 36 }),
+      aspect: 1.45, forces: { center: .5, repel: 10, linkStrength: 1, linkDistance: 250 } };
+    expect(layoutGraph(model, "group", opts)).toEqual(layoutGraph(model, "tag", opts));
+    expect(layoutGraph(model, "group", opts).boxes.map(box => box.anchor).sort()).toEqual([NONE_ANCHOR_ID, "grp:a"].sort());
+    expect(parseGraphSettings({ groupBy: "group" }).groupBy).toBe("group");
+    expect(groupModel(cards).anchors[0].count).toBe(3);
+  });
   it("파일 이름 조각 — 확장자·숫자만·지금 폴더 이름을 뺀다", () => {
     expect(keywordParts("매튜_바디(모자O_e060).png", new Set(["매튜"]))).toEqual(["바디", "모자O", "e060"]);
     expect(keywordParts("mtw_aa_001.png", new Set())).toEqual(["mtw", "aa"]);

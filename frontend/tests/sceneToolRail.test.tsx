@@ -23,6 +23,20 @@ const base = (): Scene => ({ id: "rail", name: "캔버스", created_at: 1, camer
   cards: [{ id: "t", kind: "text", text: "글", x: 100, y: 150 }, { id: "m", kind: "model", x: 400, y: 150 }],
   groups: [{ id: "g", name: "그룹", cardIds: ["t"], rect: { x: 80, y: 120, w: 250, h: 200 } }] });
 
+it("그룹 선택 prop은 표 뒤·되돌리기 앞에 단추를 더하고 잠금·열림을 반영한다", async () => {
+  const onGroup = vi.fn();
+  const renderRail = (disabled = false) => act(async () => root.render(<SceneToolRail tool="select" page={false}
+    onTool={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onGroup={onGroup} groupOpen groupDisabled={disabled} />));
+  await renderRail();
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>(".scene-tool-rail button")];
+  expect(buttons).toHaveLength(9);
+  expect(buttons.slice(5, 8).map(button => button.title)).toEqual(["표 놓기", "그룹", "되돌리기 (Ctrl+Z)"]);
+  expect(buttons[6].getAttribute("aria-pressed")).toBe("true");
+  await act(async () => buttons[6].click()); expect(onGroup).toHaveBeenCalledWith(expect.objectContaining({ left: 100 }));
+  await renderRail(true); expect(buttons[6].disabled).toBe(true);
+  await act(async () => buttons[6].click()); expect(onGroup).toHaveBeenCalledOnce();
+});
+
 it("notesDisabled는 노트 네 도구만 잠그며 기본값은 캔버스 열 단추 동작 그대로", async () => {
   const choose = vi.fn(), undo = vi.fn(), redo = vi.fn(), add = vi.fn();
   const renderRail = (notesDisabled?: boolean, page = true) => act(async () => root.render(<SceneToolRail tool="memo" notesDisabled={notesDisabled}

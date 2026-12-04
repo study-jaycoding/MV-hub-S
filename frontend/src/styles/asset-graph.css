@@ -116,6 +116,31 @@
   position: absolute; z-index: 30; width: 230px; padding: 8px; border-radius: 10px; background: #1d2027;
   border: 1px solid var(--accent); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
 }
+.agv-grouppop, .agv-groupmenu {
+  box-sizing: border-box; z-index: 1001; width: 250px; padding: 12px; border: 1px solid #41454e; border-radius: 12px;
+  background: #1d2027; color: #e2e8f0; box-shadow: 0 12px 30px #0008; font-size: 12px;
+  display: flex; flex-direction: column; gap: 10px; overflow: auto; overscroll-behavior: contain;
+}
+.agv-grouppop { position: absolute; max-height: min(440px, calc(100% - 16px)); }
+.agv-groupmenu { position: fixed; width: 240px; max-height: calc(100vh - 8px); }
+.agv-grouppop header { font-weight: 600; }
+.agv-group-list { max-height: 180px; overflow-y: auto; flex-shrink: 0; }
+.agv-grouppop button, .agv-groupmenu button { color: inherit; background: transparent; border: 0; border-radius: 6px; padding: 7px; cursor: pointer; text-align: left; }
+.agv-grouppop button:hover, .agv-groupmenu button:hover { background: #ffffff12; }
+.agv-grouppop button:disabled, .agv-grouppop button[aria-disabled="true"], .agv-groupmenu button:disabled { opacity: .45; cursor: default; }
+.agv-grouppop form, .agv-groupmenu form { display: flex; flex-direction: column; gap: 10px; }
+.agv-grouppop form { border-block: 1px solid #ffffff16; padding-block: 10px; }
+.agv-grouppop input, .agv-groupmenu input { width: 100%; box-sizing: border-box; background: #121419; color: #e2e8f0; border: 1px solid #41454e; border-radius: 6px; padding: 8px; }
+.agv-grouppop button:focus-visible, .agv-groupmenu button:focus-visible, .agv-grouppop input:focus-visible, .agv-groupmenu input:focus-visible { outline: 2px solid var(--accent, #c8f04a); outline-offset: 2px; }
+.agv-group-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+.agv-group-row i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.agv-group-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agv-group-row em { margin-left: auto; font-style: normal; color: #9aa0ab; }
+.agv-group-colors { display: flex; gap: 7px; }
+.agv-group-colors button { padding: 0; width: 20px; height: 20px; border: 2px solid transparent; border-radius: 50%; }
+.agv-group-colors button[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 2px; }
+.agv-groupmenu .danger { color: #fca5a5; }
+.agv-grouppop p { margin: 0; color: #fde68a; }
 .agv .agv-open {
   position: absolute; z-index: 15; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
   border-radius: 8px; background: var(--agv-pane2); border: 1px solid var(--agv-line); color: var(--agv-ink2); cursor: pointer;

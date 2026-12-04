@@ -40,7 +40,8 @@ import { EXPECT_ACCOUNT_HEADER } from "./lib/hubFeatures";
 import type { SceneCard } from "./lib/scenes";
 
 export interface GraphNotesPlace { workspace_id: string; project: string; dir: string; view: "folders" | "files" }
-export interface GraphNotesData { v: 1; items: SceneCard[] }
+export interface GraphNoteGroup { id: string; name: string; color: string }
+export interface GraphNotesData { v: 1; items: SceneCard[]; groups?: GraphNoteGroup[]; members?: Record<string, string> }
 export interface GraphNotesRead { data?: GraphNotesData; revision: number | null; restore_generation: string; corrupt?: boolean; over_limit?: boolean }
 export interface GraphNotesWrite extends GraphNotesPlace { data: GraphNotesData; base_revision: number | null; restore_generation: string }
 

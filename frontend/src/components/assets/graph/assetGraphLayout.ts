@@ -169,7 +169,7 @@ export function layoutGraph(model: GraphModel, groupBy: GraphGroupBy, opts: {
   for (const link of model.links) {
     const body = byId.get(link.card), to = anchors.get(link.anchor);
     if (!body || !to || body.fixed) continue;
-    const weight = groupBy === "tag"
+    const weight = groupBy !== "keyword"
       ? (link.primary ? 1 : 0.07)
       : 1 / Math.sqrt(linkCount.get(link.card) ?? 1);
     // 카드가 많이 몰린 묶음은 끌림을 줄인다 — 다 같이 한 점으로 당기면 서로 짓눌려 겹침이 남는다
@@ -285,7 +285,7 @@ export function layoutGraph(model: GraphModel, groupBy: GraphGroupBy, opts: {
 
   const cards = new Map<string, Point>(cardBodies.map((b) => [b.id, { x: b.x, y: b.y }]));
   const boxes: GraphGroupBox[] = [];
-  if (groupBy === "tag") {
+  if (groupBy !== "keyword") {
     for (const anchor of order) {
       const list = (members.get(anchor.id) ?? []).map((c) => byId.get(c.id)!).filter(Boolean);
       if (!list.length) continue;
