@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { applyCanvasEdit, type CanvasSnapshot } from "../src/features/canvas/edits";
+import { withCanvasReferences } from "../src/features/canvas/references";
+import { collectListInputs } from "../src/lib/sceneEdges";
 import type { Scene, SceneCard, SceneEdge } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 
@@ -48,6 +50,40 @@ describe("reconnectEdge", () => {
   });
 });
 
+// 보내는 쪽만 바꾸면 그 연결이 있던 자리(List 파란 번호)를 그대로 — 들어온 이미지만 바뀐다(Jay 2026-12-04).
+const ref = (id: string): SceneCard => ({ id, kind: "reference", x: 0, y: 0, refs: [{ file_path: `${id}.png`, type: "image", name: id }] } as SceneCard);
+const listItems = (snapshot: CanvasSnapshot, listId = "L") => {
+  const byId = new Map(snapshot.cards.map(item => [item.id, item]));
+  const inputs = collectListInputs(listId, byId, snapshot.edges);
+  return inputs.kind === "reference" ? inputs.referenceCardIds : inputs.generationCardIds;
+};
+const intoList = (from: string[]): SceneEdge[] => from.map((id, order) => ({ id: `e${order + 1}`, from: id, to: "L", order }));
+
+describe("보내는 쪽 바꾸기 = 옛 자리 그대로", () => {
+  it("생성물 List: 2번 자리 선을 다른 카드로 옮기면 새 카드가 2번, 1·3번 그대로", () => {
+    const snapshot = { cards: [gen("g1"), gen("g2"), gen("g3"), gen("g4"), card("L", "list")], edges: intoList(["g1", "g2", "g3"]), groups: [] };
+    expect(listItems(snapshot)).toEqual(["g1", "g2", "g3"]);
+    const edit = applyCanvasEdit(snapshot, { type: "reconnectEdge", edgeId: "e2", from: "g4", to: "L" }, {})!;
+    expect(listItems(edit.snapshot)).toEqual(["g1", "g4", "g3"]);
+  });
+  it("손으로 순서를 바꾼 레퍼런스 List(listOrder)도 옮긴 자리에 새 카드가 들어간다", () => {
+    const list = { ...card("L", "list"), listOrder: ["r3", "r1", "r2"] } as SceneCard;
+    const snapshot = { cards: [ref("r1"), ref("r2"), ref("r3"), ref("r4"), list], edges: intoList(["r1", "r2", "r3"]), groups: [] };
+    expect(listItems(snapshot)).toEqual(["r3", "r1", "r2"]);
+    const edit = applyCanvasEdit(snapshot, { type: "reconnectEdge", edgeId: "e1", from: "r4", to: "L" }, {})!;
+    expect(listItems(edit.snapshot)).toEqual(["r3", "r4", "r2"]);
+  });
+  it("List 를 받는 생성 카드의 @image 순서도 같은 자리에서 바뀐다", () => {
+    const edges = [...intoList(["r1", "r2", "r3"]), { id: "eG", from: "L", to: "G" }];
+    const snapshot = { cards: withCanvasReferences([ref("r1"), ref("r2"), ref("r3"), ref("r4"), card("L", "list"), gen("G")], edges, {}), edges, groups: [] };
+    const files = (value: CanvasSnapshot) => value.cards.find(item => item.id === "G")!.refs!.map(item => item.file_path);
+    expect(files(snapshot)).toEqual(["r1.png", "r2.png", "r3.png"]);
+    const edit = applyCanvasEdit(snapshot, { type: "reconnectEdge", edgeId: "e2", from: "r4", to: "L" }, {})!;
+    expect(listItems(edit.snapshot)).toEqual(["r1", "r4", "r3"]);
+    expect(files(edit.snapshot)).toEqual(["r1.png", "r4.png", "r3.png"]);
+  });
+});
+
 // 화면 — 캔버스 보드에서 선을 잡아 끄는 흐름(확대 100%·이동 0 이라 화면 좌표 = 캔버스 좌표).
 describe("캔버스 연결선 잡아 옮기기", () => {
   let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
@@ -77,7 +113,7 @@ describe("캔버스 연결선 잡아 옮기기", () => {
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   });
   afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-  const show = () => act(async () => { root.render(createElement(SceneBoard, { scene: board, onChange: changed, onGenerateCard: vi.fn() })); });
+  const show = (scene = board) => act(async () => { root.render(createElement(SceneBoard, { scene, onChange: changed, onGenerateCard: vi.fn() })); });
   const q = (selector: string) => host.querySelector<HTMLElement>(selector);
   const fire = (el: EventTarget, type: string, x: number, y: number) => act(async () => {
     el.dispatchEvent(new MouseEvent(type, { button: 0, buttons: type === "mousemove" ? 1 : 0, bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -88,8 +124,8 @@ describe("캔버스 연결선 잡아 옮기기", () => {
     try { await fire(window, "mouseup", x, y); } finally { delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint; }
   };
   // 선의 두 끝 = 잡기 선 d 의 첫 점(보내는 쪽)·끝 점(받는 쪽)
-  const ends = () => {
-    const n = q('.scene-edge-hit[data-edge="e1"]')!.getAttribute("d")!.match(/-?\d+(\.\d+)?/g)!.map(Number);
+  const ends = (id = "e1") => {
+    const n = q(`.scene-edge-hit[data-edge="${id}"]`)!.getAttribute("d")!.match(/-?\d+(\.\d+)?/g)!.map(Number);
     return { x1: n[0], y1: n[1], x2: n[n.length - 2], y2: n[n.length - 1] };
   };
   const latest = () => changed.mock.calls.at(-1)?.[0] as CanvasSnapshot;
@@ -132,5 +168,18 @@ describe("캔버스 연결선 잡아 옮기기", () => {
     await fire(window, "mousemove", x2 - 60, y2 + 200);
     await dropOn(q(".scene-board"), x2 - 60, y2 + 200);
     expect(latest().edges).toEqual([]);
+  });
+  it("2번 자리 선의 보내는 쪽을 다른 카드에 놓으면 그 카드가 2번, Ctrl+Z 한 번 = 원래 순서", async () => {
+    const at = (id: string, y: number): SceneCard => ({ id, kind: "generation", x: 100, y } as SceneCard);
+    await show({ ...board, cards: [at("g1", 120), at("g2", 420), at("g3", 720), at("g4", 1020), { id: "L", kind: "list", x: 600, y: 420 }],
+      edges: intoList(["g1", "g2", "g3"]) });
+    const { x1, y1 } = ends("e2");
+    await fire(q('.scene-edge-hit[data-edge="e2"]')!, "mousedown", x1 + 20, y1);
+    await fire(window, "mousemove", x1 + 20, y1 + 120);
+    await dropOn(q('.scene-card[data-id="g4"]'), x1, y1 + 600);
+    expect(listItems(latest())).toEqual(["g1", "g4", "g3"]);
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true })); });
+    expect(listItems(latest())).toEqual(["g1", "g2", "g3"]);
+    expect(latest().edges.map(edge => edge.id)).toEqual(["e1", "e2", "e3"]);
   });
 });
