@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 // 어셋 그래프 그룹(Jay 12-04 ⑯-2) — 고른 그룹 위 막대·알약 이름 칸·조절판 [그룹] 칸·카드 끌어 넣기/빼기
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -104,9 +106,9 @@ it("그룹 알약 누르기·우클릭 = 위 막대, 알약을 끄는 동안 숨
   await click(q('.agv-groupbar [aria-label="그룹 #0a84ff"]')); expect(document.querySelector(".agv-groupbar .scene-palette")).toBeNull();
   await tick(); expect(remote.data?.groups?.[0].color).toBe("#0a84ff");
   await undo(); expect(remote.data?.groups).toEqual(original.groups);
-  // 직접 고르기 — 끄는 동안 여러 번 바뀌어도 되돌리기 한 칸
+  // 직접 고르기 — 끄는 동안 여러 번 바뀌어도, 고르기 창을 연 채 1초 넘게 멈춰도(묶음 리뷰 8 B2) 되돌리기 한 칸
   await click(q('.agv-groupbar [aria-label="색 바꾸기"]'));
-  for (const color of ["#111111", "#222222"]) await input('.agv-groupbar input[type="color"]', color);
+  for (const color of ["#111111", "#222222"]) { await input('.agv-groupbar input[type="color"]', color); await tick(1500); }
   await act(async () => q('.agv-groupbar input[type="color"]').dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
   await tick(); expect(remote.data?.groups?.[0].color).toBe("#222222");
   await undo(); expect(remote.data?.groups).toEqual(original.groups); expect(remote.data?.items).toEqual(original.items);
@@ -212,6 +214,22 @@ it("카드를 그룹 알약에 놓으면 넣고(옮기고) '그룹 없음'에 �
   await drag("a.png", none); expect(q(".agv-droptip").textContent).toBe("놓으면 그룹에서 빼기");
   await drop(none); await tick();
   expect(remote.data?.members).toEqual({ gone: "g" }); expect(remote.data?.items).toEqual(original.items); expect(pins()["b.png"]).toBeUndefined();
+});
+
+// 묶음 리뷰 8 B1 — 마지막 이동 때 올라섰던 알약을 벗어나 놓았으면(놓기 직전 이동이 안 왔어도) 그 그룹에 넣지 않는다
+it("넣을 그룹은 놓는 순간의 자리로 다시 잰다 — 알약 위를 지나 먼 곳에 놓으면 그룹은 그대로, 카드는 옮겨 고정", async () => {
+  const original = board(); await showGroups();
+  const at = clientOf("grp:other"), far = { x: -3000, y: -3000 };
+  await drag("b.png", at); expect(pill("grp:other").classList.contains("drop")).toBe(true);
+  await drop(far); await tick();
+  expect(graphNotesApi.put).not.toHaveBeenCalled(); expect(remote.data?.members).toEqual(original.members);
+  expect(readGraphPlace(props.store, props.place).pins["b.png"]).toBeTruthy();
+});
+
+// 묶음 리뷰 8 B3 — 텍스트 표시 끔은 알약 글자를 투명하게 한다. 이름 칸 글자는 물려받지 않고 보여야 한다(jsdom 은 바깥 CSS 를 계산하지 않아 규칙으로 본다)
+it("텍스트 표시를 꺼도 알약 안 이름 칸의 글자는 보인다", () => {
+  const css = readFileSync(new NodeURL("../src/styles/asset-graph.css", import.meta.url), "utf8");
+  expect(css).toContain(".agv.agv-nolabel .agv-tag .agv-name-edit input { color: #f0f2f5; }");
 });
 
 it("경로가 1000자를 넘는 카드는 넣지 않고 알리며 나머지만 넣는다", async () => {

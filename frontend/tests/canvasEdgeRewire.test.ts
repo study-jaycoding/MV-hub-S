@@ -10,6 +10,7 @@ import { withCanvasReferences } from "../src/features/canvas/references";
 import { collectListInputs } from "../src/lib/sceneEdges";
 import type { Scene, SceneCard, SceneEdge } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+import type { Generation } from "../src/types";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
@@ -83,6 +84,35 @@ describe("보내는 쪽 바꾸기 = 옛 자리 그대로", () => {
     const edit = applyCanvasEdit(snapshot, { type: "reconnectEdge", edgeId: "e2", from: "r4", to: "L" }, {})!;
     expect(listItems(edit.snapshot)).toEqual(["r1", "r4", "r3"]);
     expect(files(edit.snapshot)).toEqual(["r1.png", "r4.png", "r3.png"]);
+  });
+  // 묶음 리뷰 8 A1 — 바꾼 순간엔 새 카드에 결과가 없어 자리 바꾸기를 못 한다. 결과가 나중에 와도(지연 맞추기) List 자리로 들어가야 한다
+  it("결과 없는 카드로 바꾼 뒤 결과가 나중에 와도 @image 는 List 자리", () => {
+    const made = (id: string) => ({ id, assets: [{ type: "image", file_path: `${id}.png` }] }) as unknown as Generation;
+    const done = (id: string): SceneCard => ({ ...gen(id), genId: `x${id}`, status: "done" } as SceneCard);
+    const generations: Record<string, Generation> = { xg1: made("xg1"), xg2: made("xg2"), xg3: made("xg3") };
+    const edges = [...intoList(["g1", "g2", "g3"]), { id: "eG", from: "L", to: "G" }];
+    const snapshot = { cards: withCanvasReferences([done("g1"), done("g2"), done("g3"), gen("g4"), card("L", "list"), gen("G")], edges, generations), edges, groups: [] };
+    const files = (value: CanvasSnapshot) => value.cards.find(item => item.id === "G")!.refs!.map(item => item.file_path);
+    expect(files(snapshot)).toEqual(["xg1.png", "xg2.png", "xg3.png"]);
+    const moved = applyCanvasEdit(snapshot, { type: "reconnectEdge", edgeId: "e2", from: "g4", to: "L" }, generations)!.snapshot;
+    expect(listItems(moved)).toEqual(["g1", "g4", "g3"]);
+    expect(files(moved)).toEqual(["xg1.png", "xg3.png"]);
+    const later = { ...moved, cards: moved.cards.map(item => item.id === "g4" ? done("g4") : item) };
+    const synced = applyCanvasEdit(later, { type: "synchronizeReferences" }, { ...generations, xg4: made("xg4") })!.snapshot;
+    expect(files(synced)).toEqual(["xg1.png", "xg4.png", "xg3.png"]);
+  });
+  // 묶음 리뷰 8 A2 — 손 순서는 받는 List(L1) 말고 그 List 를 받는 아래 단계 List(L2)에도 있다
+  it("아래 단계 List(L1 → L2)의 손 순서도 옮긴 자리에 새 카드가 들어간다", () => {
+    const L2 = { ...card("L2", "list"), listOrder: ["r3", "r1", "r2"] } as SceneCard;
+    const edges = [...intoList(["r1", "r2", "r3"]).map(edge => ({ ...edge, to: "L1" })), { id: "eL", from: "L1", to: "L2" }, { id: "eG", from: "L2", to: "G" }];
+    const snapshot = { cards: withCanvasReferences([ref("r1"), ref("r2"), ref("r3"), ref("r4"), card("L1", "list"), L2, gen("G")], edges, {}), edges, groups: [] };
+    const files = (value: CanvasSnapshot) => value.cards.find(item => item.id === "G")!.refs!.map(item => item.file_path);
+    expect(listItems(snapshot, "L2")).toEqual(["r3", "r1", "r2"]);
+    expect(files(snapshot)).toEqual(["r3.png", "r1.png", "r2.png"]);
+    const edit = applyCanvasEdit(snapshot, { type: "reconnectEdge", edgeId: "e1", from: "r4", to: "L1" }, {})!;
+    expect(listItems(edit.snapshot, "L1")).toEqual(["r4", "r2", "r3"]);
+    expect(listItems(edit.snapshot, "L2")).toEqual(["r3", "r4", "r2"]);
+    expect(files(edit.snapshot)).toEqual(["r3.png", "r4.png", "r2.png"]);
   });
 });
 
@@ -169,6 +199,22 @@ describe("캔버스 연결선 잡아 옮기기", () => {
     await fire(q('.scene-edge-hit[data-edge="e1"]')!, "mousedown", x2 - 20, y2);
     await fire(window, "mousemove", x2 - 60, y2 + 200);
     await dropOn(q(".scene-board"), x2 - 60, y2 + 200);
+    expect(latest().edges).toEqual([]);
+  });
+  // 묶음 리뷰 8 A3 — '빈 곳' = 판 바탕. 접힌 그룹 막대·단추 위에 놓으면 아무 일 없음, 판(.scene-canvas) 위는 끊기
+  it("접힌 그룹 막대·단추 위에 놓으면 선은 그대로, 판 바탕에 놓으면 끊긴다", async () => {
+    await show({ ...board, groups: [{ id: "gB", name: "묶음", cardIds: ["g2"], collapsed: true }] });
+    const { x2, y2 } = ends(), grab = async () => {
+      await fire(q('.scene-edge-hit[data-edge="e1"]')!, "mousedown", x2 - 20, y2);
+      await fire(window, "mousemove", x2 - 60, y2 + 200);
+    };
+    expect(q(".scene-group.collapsed")).not.toBeNull();
+    await grab(); await dropOn(q(".scene-group.collapsed"), x2 - 60, y2 + 200);
+    await grab(); await dropOn(q(".scene-group-folded"), x2 - 60, y2 + 200);
+    const button = document.createElement("button"); q(".scene-canvas")!.append(button);
+    await grab(); await dropOn(button, x2 - 60, y2 + 200);
+    expect(changed).not.toHaveBeenCalled();
+    await grab(); await dropOn(q(".scene-canvas"), x2 - 60, y2 + 200);
     expect(latest().edges).toEqual([]);
   });
   it("2번 자리 선의 보내는 쪽을 다른 카드에 놓으면 그 카드가 2번, Ctrl+Z 한 번 = 원래 순서", async () => {

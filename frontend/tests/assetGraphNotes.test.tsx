@@ -502,6 +502,49 @@ describe("그래프 노트 화면", () => {
     await tap(cells()[4], { ctrlKey: true });
     expect(q('[data-graph-note="t"]').classList.contains("sel")).toBe(true); expect(chosenCells()).toBe(2);
   });
+  // 묶음 리뷰 8 D1 — 지우기 전에 글쓰기를 확정한다(지운 뒤엔 확정할 표가 없어 되살린 표에 마지막 글이 빠졌다)
+  it("표 칸 글쓰기(조합 중) → 표 설정 Delete table → 되돌리기면 마지막 글까지 살아난다", async () => {
+    await show(); await add("표 놓기");
+    await mouse(q('[role="cell"]'), "dblclick"); const input = q("textarea") as HTMLTextAreaElement;
+    await act(async () => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); await type(input, "지우기 전 글");
+    await click(q('.scene-table-toolbar [aria-label="표 설정"]'));
+    await click([...host.querySelectorAll<HTMLElement>(".scene-table-toolbar button.danger")].find(button => button.textContent === "Delete table")!);
+    expect(host.querySelector('[role="table"]')).toBeNull();
+    await click(tool("되돌리기 (Ctrl+Z)"));
+    expect(q('[role="table"]').textContent).toContain("지우기 전 글");
+  });
+  // 묶음 리뷰 8 D2 — 서식 막대 입력칸에 초점이 남으면 값이 확정 안 되고 Delete·Ctrl+Z 가 그 칸으로 갔다
+  it("서식 막대 크기 입력칸에 쓴 채 노트를 누르면 판으로 초점이 와 크기가 확정된다", async () => {
+    const p = place(); await show(p); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    await click(q('.scene-memo-toolbar [title="글씨 크기"]'));
+    const size = q('[aria-label="글씨 크기 직접 입력"]') as HTMLInputElement;
+    await act(async () => {
+      size.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(size, "40");
+      size.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(size);
+    const note = q("[data-graph-note]");
+    await mouse(note, "pointerdown"); await mouse(note, "mousedown"); await mouse(window, "mouseup");
+    expect(document.activeElement).toBe(q(".agv"));
+    await tick(); expect(saved(p)).toMatchObject({ fontSize: 40 });
+  });
+  // 묶음 리뷰 8 D3 — 사용자 색 고르기는 고르기가 끝날 때까지 한 칸(1초 제한 없음)
+  it("펜 선 색 직접 고르기 — 고르기 창을 연 채 1초 넘게 멈춰도 되돌리기 한 칸", async () => {
+    const p = place(), line = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } };
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [line] }, 1)); await show(p);
+    const hit = q('[data-graph-note="s"] .scene-stroke-hit');
+    await mouse(hit, "pointerdown"); await mouse(hit, "mousedown"); await mouse(window, "mouseup");
+    await click(q('.scene-stroke-toolbar [title="선 색"]'));
+    const color = () => q('.scene-stroke-toolbar input[type="color"]') as HTMLInputElement;
+    for (const value of ["#111111", "#222222"]) {
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color(), value); color().dispatchEvent(new Event("input", { bubbles: true })); });
+      await tick(1500);
+    }
+    await act(async () => color().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    const item = () => remote.get(remoteKey(p, "local"))?.data?.items[0];
+    await tick(); expect(item()?.color).toBe("#222222");
+    await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#ff0000");
+  });
   it("지도에 노트 상자(종류 색)·그린 선", async () => {
     const p = place(), stroke = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 3 } };
     remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], { id: "h", kind: "head", x: -300, y: -200, text: "제목" }, stroke] }, 1));

@@ -125,6 +125,8 @@
 .agv-name-edit input { grid-area: 1 / 1; width: 100%; min-width: 2ch; box-sizing: border-box; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
 .agv-name-edit input::selection { background: #1b1e24; color: #fff; }
 .agv-name-edit input[aria-invalid="true"] { text-decoration: underline wavy #e5484d; }
+/* 텍스트 표시를 꺼도 고르고 이름을 고치는 칸의 글자는 보인다(알약 글자의 투명을 물려받지 않게) */
+.agv.agv-nolabel .agv-tag .agv-name-edit input { color: #f0f2f5; }
 /* 카드를 끌어 알약 위에 올렸다 — 놓으면 넣기·빼기(알약이 커지고 빛남) + 커서 옆 안내 */
 .agv-tag.drop { z-index: 6; transform: translate(-50%, -50%) scale(1.08); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 35%, transparent), 0 0 22px color-mix(in srgb, var(--c) 60%, transparent); }
 .agv-droptip {

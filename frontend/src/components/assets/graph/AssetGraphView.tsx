@@ -416,7 +416,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const history = useRef({ undo: [] as GraphSnap[], redo: [] as GraphSnap[], chain: null as string | null, at: 0 });
   const remember = useCallback((chain: string | null = null) => {
     const h = history.current, now = Date.now();
-    if (chain && h.chain === chain && (chain.startsWith("note-text:") || now - h.at < CHAIN_MS)) { h.at = now; return; }
+    // 글쓰기·사용자 색 고르기는 끝날 때(chainEnd)까지 한 칸 — 고르기 창을 연 채 1초 넘게 생각해도 갈라지지 않게
+    if (chain && h.chain === chain && (/^(note-text|group-color|note-stroke):/.test(chain) || now - h.at < CHAIN_MS)) { h.at = now; return; }
     h.undo.push(latest.current);
     if (h.undo.length > HISTORY_MAX) h.undo.shift();
     h.redo = []; h.chain = chain; h.at = now;
@@ -1321,7 +1322,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       //  놓기가 먼저 와서 덜 간 자리에 고정되거나, 상태가 비어 '누르기'로 처리돼 고정 없이 끄는 자리만 남았다(Jay 11-27). 끌기 여부는 누르기 기록으로.
       const world = toWorld(e.clientX, e.clientY);
       if (p.dropOn) setDropOn(null);
-      if (p.moved && p.dropOn && groupMode) {
+      // 넣을 그룹도 놓는 순간의 자리로 다시 잰다 — 마지막 이동 때 올라섰던 알약을 벗어나 놓았는데 그 그룹으로 들어가지 않게
+      const dropTo = p.moved && groupMode ? dropAnchorAt(world.x, world.y)?.id : undefined;
+      if (dropTo) {
         // 그룹 알약에 놓았다 = 넣기('그룹 없음'이면 빼기, Jay 12-04 ⑯-2) — 놓은 자리에서 새 송이로 미끄러진다. 같이 끈 노트는 제자리
         const ids = p.group ?? [p.cardId], dx = world.x - p.ox - p.bx, dy = world.y - p.oy - p.by;
         seenRef.current = previewOf(groupMoves(ids, dx, dy), {});
@@ -1329,7 +1332,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         setDrag(null);
         setGroupDrag(null);
         if (p.notes) notesRef.current?.cancelMove();
-        dropIntoGroup(ids, p.dropOn === NONE_ANCHOR_ID ? null : p.dropOn.slice(4));
+        dropIntoGroup(ids, dropTo === NONE_ANCHOR_ID ? null : dropTo.slice(4));
         return;
       }
       if (p.moved && p.group) {

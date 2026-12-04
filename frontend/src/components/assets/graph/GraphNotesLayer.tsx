@@ -142,7 +142,8 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     if (next) change(items.map(item => item.id === id ? next : item), customStroke.current ? `note-stroke:${id}` : undefined);
   };
   const endCustomStroke = () => { if (customStroke.current) { customStroke.current = false; onBreakChain(); } };
-  const removeNote = (id: string) => { change(state.current.data.items.filter(item => item.id !== id)); clear(); };
+  // 글쓰기(조합 중 포함)를 먼저 확정한다 — 지운 뒤엔 확정할 표가 없어 되돌리기로 살린 표에 마지막 글이 빠졌다
+  const removeNote = (id: string) => { finish(); change(state.current.data.items.filter(item => item.id !== id)); clear(); };
   // 판이 끄는 여러 개 옮기기 — 고른 노트 중 잠기지 않은 것만(캔버스와 같음). 끄는 동안은 자리만 직접 바꾸고 놓을 때 한 번 저장한다.
   const moving = useRef<Map<string, string | null> | null>(null), skipMove = useRef(false);
   // 이번 누름 전에 혼자 골라져 있지 않던 표 — 그 누름의 칸 고르기는 버린다(첫 누름 = 표 통째, 다음 누름부터 칸 — Jay 12-04)
@@ -317,6 +318,9 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
         const wasSelected = state.current.selected.includes(card.id);
         freshTable.current = card.kind === "table" && !wasSelected ? card.id : null;
         const free = !disabled && event.button === 0 && !(event.target as HTMLElement).closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line");
+        // 서식 막대 크기 입력칸 같은 바깥 입력칸에 초점이 남으면 값이 확정 안 되고 Delete·Ctrl+Z 도 그 칸으로 간다 — 판으로 옮겨 확정(blur)
+        const active = document.activeElement;
+        if (free && active instanceof HTMLElement && active.matches("input, textarea, select") && !event.currentTarget.contains(active)) board.current?.focus({ preventScroll: true });
         if (free && tool === "select") {
           // 고른 표의 칸 위 Ctrl/Shift = 칸 넣고 빼기·범위(표가 받아 그 표로 좁힌다 — 캔버스와 같음). 노트 넣고 빼기가 먼저 가로채면 표 고름이 빠졌다
           if (wasSelected && (event.target as HTMLElement).closest(".scene-table-cell") && (event.ctrlKey || event.metaKey || event.shiftKey)) { event.stopPropagation(); return; }

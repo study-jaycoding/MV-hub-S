@@ -6,10 +6,10 @@ import {
   type SceneModelCfg, type SceneRef, type SceneSetFolder,
 } from "../../lib/scenes";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
-import { CARD_H, pruneGroups, reconcileRefs } from "../../lib/sceneDerive";
+import { CARD_H, pruneGroups } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
-import { gatherCanvasReferences, withCanvasReferences } from "./references";
+import { gatherCanvasReferences, reconcileCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
 import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
 import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
@@ -218,7 +218,7 @@ export function applyCanvasEdit(
     case "setCardReferences": {
       const card = cards.find(item => item.id === command.cardId);
       if (!card || card.kind !== "generation") return null;
-      const refs = reconcileRefs(command.references, references(card.id));
+      const refs = reconcileCanvasReferences(command.references, card.id, cards, edges, generations);
       if (sceneRefFingerprint(card.refs || []) !== sceneRefFingerprint(refs))
         patchCard(card.id, item => ({ ...item, refs }));
       break;
@@ -275,17 +275,20 @@ export function applyCanvasEdit(
         { type: "connectCards", pairs: [[command.from, command.to]], role: command.role, comfyInput: command.comfyInput, comfySourceIndex,
           ...(sameTarget && old.order != null ? { order: old.order } : {}) }, generations);
       if (moved && sameTarget) {
-        // 순번(order)만으로 못 지키는 두 곳도 새 것이 옛 것 자리로: 손으로 바꾼 List 안 순서(listOrder)·받는 생성 카드의 @image 순서(refs)
-        const items = (links: SceneEdge[]) => {
+        // 순번(order)만으로 못 지키는 두 곳도 새 것이 옛 것 자리로: 손으로 바꾼 List 안 순서(listOrder)·받는 생성 카드의 @image 순서(refs).
+        //  손 순서는 받는 List 뿐 아니라 그 List 를 받는 아래 단계 List(L1 → L2)에도 있다 — 손 순서가 있는 List 전부(묶음 리뷰 8 A2)
+        const items = (listId: string, links: SceneEdge[]) => {
           const byId = new Map(cards.map(card => [card.id, card]));
-          const inputs = collectListInputs(old.to, byId, resolvePortEdges(byId, links));
+          const inputs = collectListInputs(listId, byId, resolvePortEdges(byId, links));
           return inputs.kind === "reference" ? inputs.referenceCardIds : inputs.kind === "set" ? inputs.setCardIds : null;
         };
-        const was = target?.listOrder ? items(edges) : null;
+        const was = new Map(cards.flatMap(card => { const ids = card.listOrder ? items(card.id, edges) : null; return ids ? [[card.id, ids] as const] : []; }));
         const before = new Map(cards.map(card => [card.id, card.refs || []]));
         cards = moved.snapshot.cards; edges = moved.snapshot.edges;
-        const now = was && items(edges);
-        if (was && now) patchCard(old.to, card => ({ ...card, listOrder: swapInPlace(was, now, id => id) }));
+        for (const [listId, ids] of was) {
+          const now = items(listId, edges), next = now && swapInPlace(ids, now, id => id);
+          if (next && next !== now) patchCard(listId, card => ({ ...card, listOrder: next }));
+        }
         cards = cards.map(card => {
           const refs = card.kind === "generation" && card.refs ? swapInPlace(before.get(card.id) || [], card.refs, refKey) : card.refs;
           return refs === card.refs ? card : { ...card, refs };
