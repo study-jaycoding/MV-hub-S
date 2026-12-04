@@ -290,3 +290,16 @@ it("노트 만들기·고침·되돌리기도 그룹과 members를 보존한다"
   await undo(); expect(remote.data?.groups).toEqual(original.groups); expect(remote.data?.members).toEqual(original.members);
   expect(vi.mocked(graphNotesApi.put).mock.calls.every(([body]) => JSON.stringify(body.data.groups) === JSON.stringify(original.groups))).toBe(true);
 });
+
+it("지도 = 그룹 상자(그룹 색 옅은 면·테두리)와 그룹 점 색 · '그룹 없음'은 상자 없이 회색 점 · 키워드 모드는 상자 없음(Jay 12-04 ⑰ A)", async () => {
+  const showMap = async (groupBy: string) => { const store = makeStore("groups-test."); store.setJSON("graph.settings", { groupBy, mapOpen: true }); await show({ store }); };
+  await showMap("group");
+  const boxes = [...host.querySelectorAll<HTMLElement>(".agv-map .agv-map-box")];
+  expect(boxes.map(box => box.style.getPropertyValue("--gc"))).toEqual(["#ABCDEF"]); // 카드 든 그룹만(빈 그룹은 판에도 상자 없음), '그룹 없음' 상자 없음
+  expect([parseFloat(boxes[0].style.width) > 2, parseFloat(boxes[0].style.height) > 2]).toEqual([true, true]);
+  expect(host.querySelectorAll(".agv-map .agv-map-dot.c")).toHaveLength(3); // 그룹 점 셋(빈 그룹 포함) = 그룹 색
+  expect(host.querySelectorAll(".agv-map .agv-map-dot:not(.c)")).toHaveLength(1); // 그룹 없음 = 회색 그대로
+  expect(q(".agv-map").firstElementChild!.classList.contains("agv-map-box")).toBe(true); // 이음선·카드 밑
+  await showMap("keyword");
+  expect([host.querySelectorAll(".agv-map .agv-map-box").length, host.querySelectorAll(".agv-map .agv-map-dot.c").length]).toEqual([0, 0]);
+});

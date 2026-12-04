@@ -958,11 +958,19 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       if (c && a) links += `M${r(mx(c.x))} ${r(my(c.y))}L${r(mx(a.x))} ${r(my(a.y))}`;
     }
     const w = Math.max(2, cardW * scale), h = Math.max(2, cardH * scale), tiny = Math.min(w, h) < MAP_TINY ? " tiny" : "";
+    // 묶음 상자·점 색(Jay 12-04 ⑰ A) — 판이 상자를 그리는 점(태그·그룹)만, '없음' 점은 상자 없이 회색 점 그대로
+    const boxed = (id: string) => id !== NONE_ANCHOR_ID && anchorById.has(id);
     return <>
+      {shownLayout.boxes.map((box) => boxed(box.anchor) && <i key={"b" + box.anchor} className="agv-map-box"
+        style={{ left: mx(box.x0), top: my(box.y0), width: Math.max(2, (box.x1 - box.x0) * scale), height: Math.max(2, (box.y1 - box.y0) * scale), "--gc": anchorById.get(box.anchor)!.color } as CSSProperties} />)}
       {links && <svg className="agv-map-lines" width={MAP_W - 2} height={MAP_H - 2} aria-hidden="true"><path d={links} /></svg>}
       {[...shownLayout.cards].map(([id, p]) => <i key={"c" + id} className={"agv-map-card" + tiny + (picked.has(id) ? " sel" : "")}
         style={{ left: mx(p.x - cardW / 2), top: my(p.y - cardH / 2), width: w, height: h }} />)}
-      {[...shownLayout.anchors].map(([id, p]) => <i key={"a" + id} className="agv-map-dot" style={{ left: mx(p.x), top: my(p.y) }} />)}
+      {[...shownLayout.anchors].map(([id, p]) => {
+        const kind = anchorById.get(id)?.kind, colored = kind === "group" || kind === "tag";
+        return <i key={"a" + id} className={"agv-map-dot" + (colored ? " c" : "")}
+          style={{ left: mx(p.x), top: my(p.y), ...(colored ? { "--gc": anchorById.get(id)!.color } : null) } as CSSProperties} />;
+      })}
       {mapGeo.noteBoxes.map(({ note, w: nw, h: nh }) => note.kind === "stroke" ? null : <i key={"n" + note.id}
         className={`agv-map-card k-${note.kind}` + (Math.min(nw * scale, nh * scale) < MAP_TINY ? " tiny" : "")}
         style={{ left: mx(note.x), top: my(note.y), width: Math.max(2, nw * scale), height: Math.max(2, nh * scale) }} />)}
@@ -973,7 +981,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       <i className={"agv-map-center" + (centerOn ? " sel" : "")} style={{ left: mx(-centerSize.w / 2), top: my(-centerSize.h / 2),
         width: Math.max(3, centerSize.w * scale), height: Math.max(2, centerSize.h * scale) }} />
     </>;
-  }, [mapGeo, model.links, shownLayout, picked, centerOn, cardW, cardH, centerSize.w, centerSize.h]);
+  }, [mapGeo, model.links, shownLayout, picked, centerOn, cardW, cardH, centerSize.w, centerSize.h, anchorById]);
   const mapView = mapGeo && shown ? minimapViewBox(
     (-shown.x / shown.z - mapGeo.x0) * mapGeo.scale + mapGeo.offX, (-shown.y / shown.z - mapGeo.y0) * mapGeo.scale + mapGeo.offY,
     ((size.w - shown.x) / shown.z - mapGeo.x0) * mapGeo.scale + mapGeo.offX, ((size.h - shown.y) / shown.z - mapGeo.y0) * mapGeo.scale + mapGeo.offY,

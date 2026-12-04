@@ -6,7 +6,7 @@
 // 성능: 팬/줌은 부모가 리렌더 없이 처리하므로, 뷰포트 박스·표시여부는 update() 로 DOM 을 직접 갱신하고
 //       부모의 applyTransform 이 매 팬/줌마다 이 update() 를 호출한다(updateRef 로 연결).
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { MutableRefObject, RefObject } from "react";
+import type { CSSProperties, MutableRefObject, RefObject } from "react";
 import { useSceneZoomPct } from "../../lib/sceneZoomStore";
 import { linkCurveXRange, minimapViewBox } from "../../lib/sceneViewport";
 import type { SceneCardKind } from "../../lib/scenes";
@@ -25,6 +25,16 @@ export interface MinimapBox {
   kind: SceneCardKind;
   // 그리기 카드 — 선 모양(카드 x·y 기준 좌표)과 색. 있으면 칸 대신 선으로 그린다
   stroke?: { path: string; color: string };
+}
+// 그룹 상자 — 판의 그룹 자리(펼침 = 테두리, 접힘 = 막대)와 색(없으면 라임, Jay 12-04 ⑰ A)
+export interface MinimapGroup {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color?: string;
+  collapsed?: boolean;
 }
 export interface MinimapBounds {
   minX: number;
@@ -62,6 +72,8 @@ interface Props {
   boxes: MinimapBox[];
   // 카드끼리 이은 선(보낸 카드 오른쪽 가운데 → 받는 카드 왼쪽 가운데 곡선, ⑪ B 와 같은 모양)
   edges?: readonly { from: string; to: string }[];
+  // 그룹 상자 — 칸·선 밑에 그룹 색 옅은 면 + 테두리
+  groups?: readonly MinimapGroup[];
   bounds: MinimapBounds;
   selected: Set<string>;
   scrollRef: RefObject<HTMLDivElement>;
@@ -78,6 +90,7 @@ interface Props {
 export function SceneMinimap({
   boxes,
   edges = [],
+  groups = [],
   bounds,
   selected,
   scrollRef,
@@ -104,7 +117,12 @@ export function SceneMinimap({
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
   // 거꾸로 이은 선이 카드 밖으로 굽은 만큼 가로 범위를 넓힌다(묶음 리뷰 6 B2). 곡선 모양은 배율과 무관 — 굽힘 = 가로 거리의 반(아래 4px 하한은 여백이 덮음)
-  let spanMinX = bounds.minX, spanMaxX = bounds.maxX;
+  let spanMinX = bounds.minX, spanMaxX = bounds.maxX, spanMinY = bounds.minY, spanMaxY = bounds.maxY;
+  // 그룹 상자(머리·여백·수동 크기)가 카드보다 넓으면 그만큼 넓힌다 — 잘리지 않게
+  for (const g of groups) {
+    spanMinX = Math.min(spanMinX, g.x); spanMaxX = Math.max(spanMaxX, g.x + g.w);
+    spanMinY = Math.min(spanMinY, g.y); spanMaxY = Math.max(spanMaxY, g.y + g.h);
+  }
   if (edges.length) {
     const boxOf = new Map(boxes.map((b) => [b.id, b] as const));
     for (const edge of edges) {
@@ -116,9 +134,9 @@ export function SceneMinimap({
   }
   // 여백 포함 월드 → 미니맵 스케일. 콘텐츠가 미니맵 박스 안에 다 들어가도록 축소만.
   const wMinX = spanMinX - MM_PAD;
-  const wMinY = bounds.minY - MM_PAD;
+  const wMinY = spanMinY - MM_PAD;
   const worldW = spanMaxX - spanMinX + MM_PAD * 2;
-  const worldH = bounds.maxY - bounds.minY + MM_PAD * 2;
+  const worldH = spanMaxY - spanMinY + MM_PAD * 2;
   // 막대가 있으면 상자 = 막대 폭 × MM_BOX_H 고정(테두리 포함), 내용은 안쪽 여백 안에 가로·세로 가운데(Jay 12-03 ⑫ C).
   //  카드·보는 영역·누른 자리 환산을 같은 만큼 민다(offX·offY). 카드는 테두리(1px) 안쪽 기준. 막대가 없으면 전처럼 내용 크기.
   const innerW = MM_BAR_W - 2 - MM_INSET * 2;
@@ -261,8 +279,8 @@ export function SceneMinimap({
     addWindowMouseDrag(move, up);
   };
 
-  // 카드 → 미니맵 칸(테두리 안쪽 px)
-  const place = (b: MinimapBox) => ({
+  // 카드·그룹 → 미니맵 칸(테두리 안쪽 px)
+  const place = (b: { x: number; y: number; w: number; h: number }) => ({
     left: (b.x - wMinX) * scale + offX,
     top: (b.y - wMinY) * scale + offY,
     width: Math.max(2, b.w * scale),
@@ -322,6 +340,10 @@ export function SceneMinimap({
         onMouseDown={onDown}
         title="네비게이터 — 클릭·드래그로 이동"
       >
+        {groups.map((g) => (
+          <div key={"g" + g.id} className={"scene-minimap-group" + (g.collapsed ? " bar" : "")}
+            style={{ ...place(g), ...(g.color ? { "--gc": g.color } : null) } as CSSProperties} />
+        ))}
         {lines}
         {boxes.map((b) => {
           if (b.stroke) return null; // 그리기는 위 선 그림에
