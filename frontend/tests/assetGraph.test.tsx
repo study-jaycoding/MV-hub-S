@@ -41,7 +41,9 @@ describe("자료", () => {
     const cards = graphCards(false, [], [], [file("a"), file("b"), file("c")]);
     const groups = [{ id: "a", name: "주인공", color: "#abcdef" }, { id: "hidden", name: "숨음", color: "#112233" }];
     const model = groupModel(cards, groups, { a: "a", b: "a", gone: "hidden" });
+    // 빈 그룹(카드 0장)도 알약으로 둔다 — 끌어 넣는 자리(Jay 12-04 ⑯-2)
     expect(model.anchors).toEqual([{ id: "grp:a", kind: "group", label: "주인공", color: "#abcdef", count: 2 },
+      { id: "grp:hidden", kind: "group", label: "숨음", color: "#112233", count: 0 },
       { id: NONE_ANCHOR_ID, kind: "none", label: "그룹 없음", color: "#8a8f9a", count: 1 }]);
     expect(model.links).toEqual([{ card: "a", anchor: "grp:a", primary: true }, { card: "b", anchor: "grp:a", primary: true },
       { card: "c", anchor: NONE_ANCHOR_ID, primary: true }]);
@@ -51,6 +53,8 @@ describe("자료", () => {
     expect(layoutGraph(model, "group", opts).boxes.map(box => box.anchor).sort()).toEqual([NONE_ANCHOR_ID, "grp:a"].sort());
     expect(parseGraphSettings({ groupBy: "group" }).groupBy).toBe("group");
     expect(groupModel(cards).anchors[0].count).toBe(3);
+    // 모든 카드가 그룹에 있어도 '그룹 없음'(0장)은 빼기 자리로 남는다
+    expect(groupModel(cards, groups, { a: "a", b: "a", c: "a" }).anchors.at(-1)).toEqual({ id: NONE_ANCHOR_ID, kind: "none", label: "그룹 없음", color: "#8a8f9a", count: 0 });
   });
   it("파일 이름 조각 — 확장자·숫자만·지금 폴더 이름을 뺀다", () => {
     expect(keywordParts("매튜_바디(모자O_e060).png", new Set(["매튜"]))).toEqual(["바디", "모자O", "e060"]);

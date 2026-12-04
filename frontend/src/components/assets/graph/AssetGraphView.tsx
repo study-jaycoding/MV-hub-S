@@ -8,14 +8,14 @@
 //   카드를 판 밖으로 끌기 = 원본 끌어내기(캔버스·프롬프트·바탕화면) · 카드 우클릭 = 크게 보기·정보·원본 복사·원본 위치·다운로드 · Ctrl+A = 전부 고르기(Jay 11-27).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { api, type GraphNotesData, type GraphNotesPlace } from "../../../api";
+import { api, type GraphNoteGroup, type GraphNotesData, type GraphNotesPlace } from "../../../api";
 import { getAccountNamespace } from "../../../lib/accountScope";
 import { hubHasFeature, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import { memoBackground } from "../../../lib/sceneMemo";
 import { strokeGeometry } from "../../../lib/sceneStroke";
 import { STORAGE_KEYS } from "../../../lib/storageKeys";
 import { EMPTY_NOTES, openGraphNotes } from "./assetGraphNotes";
-import { GraphGroupControls, type GroupMenu } from "./GraphGroupControls";
+import { GROUP_MAX, GROUP_PATH_MAX, GraphGroupBar, GraphGroupPanel, GroupNameInput, assignCards, createGroup, deleteGroup, sameMembership, updateGroup, type GroupOps } from "./GraphGroupControls";
 import { GraphNotesLayer, type GraphNotesHandle } from "./GraphNotesLayer";
 import { downloadOne } from "../../../lib/download";
 import { clampMenuPosition } from "../../../lib/folderContextMenu";
@@ -120,12 +120,14 @@ const CHAIN_MS = 1000; // 같은 막대를 이어 움직인 것은 되돌리기 
 const ALIGN_PX = 12; // A 끌기 — 이만큼 움직여야 방향을 정한다
 const CENTER_ID = "@center"; // 고른 목록(selected)에서 '가운데(폴더 이름)를 눌렀다'는 표 — 점 id 와 겹치지 않는다(kw:·tag:·@none)
 const ALIGN_GAP = 16;
+const NO_GROUPS: GraphNoteGroup[] = [];
 
 type Press =
   | { kind: "pan"; id: number; sx: number; sy: number; vx: number; vy: number }
   // box = 누를 때 잰 판의 화면 사각형 — 끄는 커서가 그 밖으로 나가면 끌어내기(이동마다 재지 않는다)
   // notes = 고른 노트도 같이 끈다(Jay 12-04 '같이 옮기기')
-  | { kind: "card"; id: number; cardId: string; sx: number; sy: number; ox: number; oy: number; bx: number; by: number; moved: boolean; additive: boolean; group: string[] | null; notes: boolean; box: Box; paint?: DragPaint }
+  // dropOn = 끄는 동안 올라선 그룹 알약(묶기 = 그룹일 때만, 놓으면 넣기·빼기)
+  | { kind: "card"; id: number; cardId: string; sx: number; sy: number; ox: number; oy: number; bx: number; by: number; moved: boolean; additive: boolean; group: string[] | null; notes: boolean; box: Box; paint?: DragPaint; dropOn?: string }
   // 고른 노트(여럿이거나 카드와 함께)를 잡은 끌기 — 고른 카드(cards)와 노트를 같이 민다. 누르기만 하면 그 노트 하나만
   | { kind: "notes"; id: number; noteId: string; sx: number; sy: number; wx: number; wy: number; cards: string[]; moved: boolean; paint?: DragPaint }
   | { kind: "anchor"; id: number; anchorId: string; sx: number; sy: number; wx: number; wy: number; moved: boolean; additive: boolean; paint?: DragPaint }
@@ -367,8 +369,11 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const notesEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("asset_graph_notes_v1"));
   const groupsEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("asset_graph_groups_v1"));
   const settings = savedSettings.groupBy === "group" && !groupsEnabled ? { ...savedSettings, groupBy: "keyword" as const } : savedSettings;
-  const [groupPosition, setGroupPosition] = useState<{ left: number; top: number } | null>(null);
-  const [groupMenu, setGroupMenu] = useState<GroupMenu | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null); // 이름을 고치는 그룹 알약(점 id `grp:…`)
+  // 카드를 끄는 동안 올라선 그룹 알약(놓으면 넣기·빼기) — 들어가고 나올 때만 바꾼다(안내 자리는 tipRef 로 직접 옮긴다)
+  const [dropOn, setDropOn] = useState<{ id: string; text: string; x: number; y: number } | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [groupNotice, setGroupNotice] = useState<{ text: string; seq: number } | null>(null);
   const account = getAccountNamespace();
   const notesKey = JSON.stringify(props.notesPlace ?? { workspace_id: "", project, dir: dirSegments.join("/"), view: "files" });
   const notesSession = useMemo(() => openGraphNotes(account, JSON.parse(notesKey) as GraphNotesPlace), [account, notesKey]);
@@ -392,8 +397,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const [memoColor, setMemoColor] = useState(() => {
     try { return memoBackground(localStorage.getItem(STORAGE_KEYS.sceneMemoColor)); } catch { return memoBackground(null); }
   });
-  const chooseTool = useCallback((tool: SceneRailTool) => { notesRef.current?.finish(); setRailTool(tool); setGroupPosition(null); setGroupMenu(null); }, []);
-  const selectNote = useCallback(() => { setPicked(new Set()); setSelected([]); setTagging(null); setGroupPosition(null); setGroupMenu(null); }, []);
+  const chooseTool = useCallback((tool: SceneRailTool) => { notesRef.current?.finish(); setRailTool(tool); }, []);
+  const selectNote = useCallback(() => { setPicked(new Set()); setSelected([]); setTagging(null); }, []);
   useEffect(() => { if (notesEnabled) void notesSession.load(); }, [notesEnabled, notesSession]);
   useLayoutEffect(() => { if (notesDisabled) setRailTool(tool => tool === "hand" ? tool : "select"); }, [notesDisabled, notesSession]);
   useLayoutEffect(() => { setRailTool("select"); setNoteSizes([]); }, [notesSession]);
@@ -676,14 +681,65 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       const group = picked.has(id) ? [...picked].filter((other) => model.cards.some((c) => c.id === other)) : [id];
       if (!picked.has(id)) setPicked(new Set([id]));
       setFocusCard(id);
-      setGroupPosition(null); setGroupMenu(null);
       setTagging({ focus: id, others: group.filter((other) => other !== id) });
     },
   };
+  // 그룹 일(조절판 [그룹] 칸·고른 그룹 막대·알약 이름 칸) — 칸·막대에는 늘 같은 함수를 주고, 할 일은 지금 자료로 한다(cardOps 와 같은 방식)
+  const groupMode = groupsEnabled && !notesDisabled && settings.groupBy === "group";
+  const noticeLongPath = () => setGroupNotice({ text: t("경로가 1000자를 넘는 카드는 그룹에 넣지 않았습니다"), seq: Date.now() });
+  const unpin = (ids: readonly string[]) => setPins((prev) => { const drop = new Set(ids); return Object.fromEntries(Object.entries(prev).filter(([id]) => !drop.has(id))); });
+  const groupOps = useRef<GroupOps>(null!);
+  groupOps.current = {
+    // 만들기 = 고른(보이는) 카드를 새 그룹에, 없으면 빈 그룹 — 넣은 카드는 고정을 풀어 새 송이로 간다. 카드 자리와 자료가 되돌리기 한 칸
+    create: (name) => {
+      if ((notes.groups ?? []).length >= GROUP_MAX) return;
+      const chosen = [...picked].filter((id) => layout.cards.has(id)), ids = chosen.filter((id) => [...id].length <= GROUP_PATH_MAX);
+      if (ids.length !== chosen.length) noticeLongPath();
+      const made = createGroup(notes, name, ids), chain = `group-make:${Date.now()}`;
+      remember(chain);
+      if (ids.length) unpin(ids);
+      changeNotes(made.data, chain);
+      setSelected([`grp:${made.id}`]);
+    },
+    recolor: (id, color, chain) => {
+      const group = (notes.groups ?? []).find((item) => item.id === id);
+      if (group && group.color.toLowerCase() !== color) changeNotes(updateGroup(notes, { ...group, color }), chain);
+    },
+    chainEnd: breakChain,
+    rename: (id, name) => {
+      const group = (notes.groups ?? []).find((item) => item.id === id);
+      if (group && group.name !== name) changeNotes(updateGroup(notes, { ...group, name }));
+    },
+    remove: (id) => {
+      changeNotes(deleteGroup(notes, id));
+      setSelected((prev) => prev.filter((key) => key !== `grp:${id}`));
+      setRenaming((prev) => (prev === `grp:${id}` ? null : prev));
+    },
+    select: (id) => setSelected([`grp:${id}`]),
+    startRename: (id) => { setSelected([`grp:${id}`]); setRenaming(`grp:${id}`); },
+  };
+  const groupCalls = useMemo<GroupOps>(() => ({
+    create: (name) => groupOps.current.create(name), recolor: (id, color, chain) => groupOps.current.recolor(id, color, chain),
+    chainEnd: () => groupOps.current.chainEnd(), rename: (id, name) => groupOps.current.rename(id, name), remove: (id) => groupOps.current.remove(id),
+    select: (id) => groupOps.current.select(id), startRename: (id) => groupOps.current.startRename(id),
+  }), []);
+  // 알약 안 이름 칸 — 저장·취소 뒤 초점은 판으로(판 단축키가 다시 듣게)
+  const endRename = useCallback(() => { setRenaming(null); boxRef.current?.focus({ preventScroll: true }); }, []);
+  const renameLive = groupMode && renaming && anchorById.has(renaming) ? renaming : null;
   const onCardS = useCallback((id: string) => cardOps.current.s(id), []);
   const onCardT = useCallback((id: string) => cardOps.current.t(id), []);
   const onCardC = useCallback((id: string) => cardOps.current.c(id), []);
   const disabled = props.disabled;
+  const groups = notes.groups ?? NO_GROUPS;
+  // 조절판 [그룹] 칸 — 조절판은 memo 라 칸도 바뀐 것이 있을 때만 새로 만든다(끄는 중·확대 중에 조절판을 다시 그리지 않게)
+  const groupCounts = useMemo(() => new Map(model.anchors.map((a) => [a.id, a.count])), [model]);
+  const groupBlock = useMemo(() => (groupsEnabled && !notesDisabled ? <GraphGroupPanel groups={groups} counts={groupCounts} ops={groupCalls} /> : null),
+    [groupsEnabled, notesDisabled, groups, groupCounts, groupCalls]);
+  useEffect(() => {
+    if (!groupNotice) return;
+    const timer = window.setTimeout(() => setGroupNotice(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [groupNotice]);
   const world = useMemo(() => {
     const unit = t("건"), openHint = t("더블클릭: 폴더 열기");
     const center = centerSizeOf(centerLabel, textSize);
@@ -723,9 +779,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
             <span>{a.label} <b>{a.count}</b></span>
           </div>;
         }
-        return <div key={a.id} className={"agv-tag" + (a.kind === "none" ? " none" : "") + state} data-graph-anchor={a.id}
+        const editing = renameLive === a.id ? groups.find((group) => `grp:${group.id}` === a.id) : undefined;
+        return <div key={a.id} className={"agv-tag" + (a.kind === "none" ? " none" : "") + state + (dropOn?.id === a.id ? " drop" : "")} data-graph-anchor={a.id}
           style={{ left: p.x, top: p.y, "--c": a.color } as CSSProperties}>
-          {a.kind === "none" ? t(a.label) : a.label} <b>{a.count}</b>
+          {editing
+            ? <GroupNameInput group={editing} groups={groups} onSave={(name) => { groupCalls.rename(editing.id, name); endRename(); }} onCancel={endRename} />
+            : a.kind === "none" ? t(a.label) : a.label} <b>{a.count}</b>
         </div>;
       })}
       <div className={"agv-center" + (centerOn ? " sel" : "")} data-graph-center="" title={t("누르면 키워드·태그만 또렷하게")}
@@ -744,7 +803,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       })}
     </>;
   }, [model, shownLayout, anchorById, lit, liveSelected, centerOn, textSize, picked, drag, anchorDrag, groupDrag, staticLinks, home, isTag, settings.linkWidth, cardW, cardH, centerLabel, cards.length, project, t,
-    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx]);
+    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx, renameLive, groups, groupCalls, endRename, dropOn?.id]);
 
   // 장력·정렬(H·A)·놓기·되돌리기로 배치가 바뀌면 지금 보이는 자리 → 새 자리로 미끄러진다. 끄는 중(미리 보기)엔 곧장 따라가고,
   //  미끄러지는 중에 끌기를 시작하거나 배치가 또 바뀌면 그 자리에서 이어 간다.
@@ -818,7 +877,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const onWheel = (e: WheelEvent) => {
       const current = shownRef.current;
       if (!current) return;
-      if ((e.target as Element).closest?.(".agv-panel, .agv-tagpop, .agv-grouppop, .agv-groupmenu")) return; // 조절판·태그 칸 위 휠은 그 칸의 스크롤(Codex 리뷰 11-26)
+      if ((e.target as Element).closest?.(".agv-panel, .agv-tagpop, .agv-groupbar")) return; // 조절판·태그 칸 위 휠은 그 칸의 스크롤(Codex 리뷰 11-26)
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
@@ -838,6 +897,24 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     return { x: (clientX - rect.left - current.x) / current.z, y: (clientY - rect.top - current.y) / current.z };
   };
   const cardPos = (id: string) => (drag && drag.id === id ? drag : shownLayout.cards.get(id));
+  /** 판 좌표 (x, y) 아래의 그룹 알약·'그룹 없음' 알약 — 크기는 배치와 같은 계산 */
+  const dropAnchorAt = (x: number, y: number) => model.anchors.find((a) => {
+    const at = layout.anchors.get(a.id);
+    if ((a.kind !== "group" && a.kind !== "none") || !at) return false;
+    const s = anchorSize(a.label, a.kind, a.count, textSize);
+    return Math.abs(x - at.x) <= s.w / 2 && Math.abs(y - at.y) <= s.h / 2;
+  });
+  /** 끈 카드를 그룹에 넣기(groupId) · 빼기(null) — 놓은 카드는 고정을 풀어 새 송이로 간다. 자료와 카드 자리가 되돌리기 한 칸. 경로가 긴 카드는 건너뛰고 알린다. */
+  const dropIntoGroup = (ids: readonly string[], groupId: string | null) => {
+    const ok = ids.filter((id) => [...id].length <= GROUP_PATH_MAX);
+    if (ok.length !== ids.length) noticeLongPath();
+    const same = sameMembership(notes, ok, groupId);
+    if (!ok.length || (same && !ok.some((id) => Object.prototype.hasOwnProperty.call(pins, id)))) return;
+    const chain = `group-drop:${Date.now()}`;
+    remember(chain);
+    unpin(ok);
+    if (!same) changeNotes(assignCards(notes, ok, groupId), chain);
+  };
   // 끌기를 시작하면 화면을 그 자리에 세운다 — '화면에 맞추기' 상태로 두면 놓은 뒤 다시 맞추느라 화면 전체가 확대·축소된다
   const holdView = () => { if (!view && shown) setView(shown); };
 
@@ -1091,7 +1168,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest(".agv-panel, .agv-tagpop, .agv-grouppop, .agv-groupmenu, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail, .scene-palette, .scene-draw-palette, .agv-notes-status")) return;
+    if (target.closest(".agv-panel, .agv-tagpop, .agv-groupbar, .agv-name-edit, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail, .scene-palette, .scene-draw-palette, .agv-notes-status")) return;
     stopQuickmarkGlide();
     if (notesRef.current?.press(e)) return;
     // 고른 노트는 남긴다 — Ctrl/Shift 누르기·범위(더하기), 고른 노트를 잡은 누름(노트층이 넘김), 고른 카드를 잡은 누름(같이 끌 수 있다, 누르기만이면 놓을 때 푼다)
@@ -1168,6 +1245,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           if (p.notes) notesRef.current?.cancelMove(); // 노트는 판 밖으로 나가지 않는다 — 제자리
           setDrag(null);
           setGroupDrag(null);
+          setDropOn(null);
           e.currentTarget.releasePointerCapture?.(e.pointerId);
           props.onExportDrag(items);
           return;
@@ -1176,6 +1254,14 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       // 끄는 상태는 시작할 때 한 번만(끄는 표시·판 밖 안내) — 자리는 바꾸지 않은 채로 세워 React 가 그린 자리와 직접 옮긴 자리가 다투지 않게.
       //  그 뒤 이동은 움직이는 것만 직접 옮긴다(이동마다 판 전체를 다시 그리던 것 — Jay 11-27 '끄는 중 끊김').
       const world = toWorld(e.clientX, e.clientY), paint = (p.paint ??= { saved: new Map(), dom: null });
+      if (p.kind === "card" && groupMode) {
+        // 그룹 알약 위에 올라섰나(놓으면 넣기·'그룹 없음'이면 빼기) — 끄는 카드가 알약을 덮으니 판 좌표로 잰다. 바뀔 때만 다시 그리고, 안내는 커서를 따라 직접 옮긴다
+        const hit = dropAnchorAt(world.x, world.y), tipX = e.clientX - p.box.left + 16, tipY = e.clientY - p.box.top + 18;
+        if (hit?.id !== p.dropOn) {
+          p.dropOn = hit?.id;
+          setDropOn(hit ? { id: hit.id, x: tipX, y: tipY, text: hit.kind === "none" ? t("놓으면 그룹에서 빼기") : t("놓으면 '{name}'에 넣기").replace("{name}", hit.label) } : null);
+        } else if (hit && tipRef.current) { tipRef.current.style.left = `${tipX}px`; tipRef.current.style.top = `${tipY}px`; }
+      }
       if (p.kind === "card" && p.group) {
         if (starting) setGroupDrag({ ids: p.group, dx: 0, dy: 0 });
         paintDrag(paint, previewOf(groupMoves(p.group, world.x - p.ox - p.bx, world.y - p.oy - p.by), {}), p.group, []);
@@ -1226,6 +1312,18 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       // 자리는 놓는 순간의 마우스로 정한다 — 끄는 상태(drag·groupDrag)는 마지막 이동을 아직 안 그렸을 수 있다. 빠르게 끌면 그 그림보다
       //  놓기가 먼저 와서 덜 간 자리에 고정되거나, 상태가 비어 '누르기'로 처리돼 고정 없이 끄는 자리만 남았다(Jay 11-27). 끌기 여부는 누르기 기록으로.
       const world = toWorld(e.clientX, e.clientY);
+      if (p.dropOn) setDropOn(null);
+      if (p.moved && p.dropOn && groupMode) {
+        // 그룹 알약에 놓았다 = 넣기('그룹 없음'이면 빼기, Jay 12-04 ⑯-2) — 놓은 자리에서 새 송이로 미끄러진다. 같이 끈 노트는 제자리
+        const ids = p.group ?? [p.cardId], dx = world.x - p.ox - p.bx, dy = world.y - p.oy - p.by;
+        seenRef.current = previewOf(groupMoves(ids, dx, dy), {});
+        restorePaint(p.paint);
+        setDrag(null);
+        setGroupDrag(null);
+        if (p.notes) notesRef.current?.cancelMove();
+        dropIntoGroup(ids, p.dropOn === NONE_ANCHOR_ID ? null : p.dropOn.slice(4));
+        return;
+      }
       if (p.moved && p.group) {
         // 같이 끈 카드는 모두 그 자리에 고정 — 되돌리기 한 칸
         const ids = p.group, dx = world.x - p.ox - p.bx, dy = world.y - p.oy - p.by;
@@ -1334,6 +1432,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   };
 
   const onDoubleClick = (e: React.MouseEvent) => {
+    const anchor = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-anchor]")?.dataset.graphAnchor;
+    if (groupMode && anchor?.startsWith("grp:")) { groupCalls.startRename(anchor.slice(4)); return; } // 그룹 알약 두 번 클릭 = 이름 고치기
     const cardEl = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-card]");
     const card = cardEl && model.cards.find((c) => c.id === cardEl.dataset.graphCard);
     if (!card) return;
@@ -1353,9 +1453,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   useOutsideMouseDown(cardMenuRef, () => closeCardMenu(false), !!cardMenu, undefined, true);
   const onContextMenu = (e: React.MouseEvent) => {
     const anchor = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-anchor]")?.dataset.graphAnchor;
-    if (groupsEnabled && !notesDisabled && settings.groupBy === "group" && anchor?.startsWith("grp:")) {
+    if (groupMode && anchor?.startsWith("grp:")) { // 그룹 알약 우클릭 = 그 그룹을 고르고 위 막대(누르기와 같다)
       e.preventDefault(); notesRef.current?.finish(); setTagging(null); setCardMenu(null);
-      setGroupMenu({ id: anchor.slice(4), x: e.clientX, y: e.clientY }); return;
+      setSelected([anchor]); return;
     }
     const cardEl = (e.target as HTMLElement).closest<HTMLElement>("[data-graph-card]");
     const card = cardEl && model.cards.find((c) => c.id === cardEl.dataset.graphCard);
@@ -1425,7 +1525,6 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       e.preventDefault();
       markKeyHandled(e);
       const focus = focusCard && ids.includes(focusCard) ? focusCard : ids[ids.length - 1];
-      setGroupPosition(null); setGroupMenu(null);
       setTagging({ focus, others: ids.filter((id) => id !== focus) });
     } else if (isMarkKey(e)) {
       // 격자와 같다 — 고른 파일 카드에 바로 저장되고 카드에 바로 보인다. 폴더 카드는 격자처럼 뺀다. 누르고 있어도 한 번만(D 가 껐다 켰다 하지 않게)
@@ -1476,6 +1575,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const movingIds = groupDrag?.ids ?? (drag ? [drag.id] : null);
   const exportCount = movingIds ? exportItems(movingIds).length : 0;
   const exportable = !!props.onExportDrag && exportCount > 0;
+  // 고른 그룹 알약(하나만) 위 막대 — 알약을 끄는 동안은 숨긴다
+  const barId = groupMode && liveSelected.length === 1 && liveSelected[0].startsWith("grp:") && anchorDrag?.id !== liveSelected[0] ? liveSelected[0] : null;
+  const barGroup = barId ? groups.find((group) => `grp:${group.id}` === barId) : undefined;
+  const barAt = barId ? shownLayout.anchors.get(barId) : undefined, barAnchor = barId ? anchorById.get(barId) : undefined;
   const menuRows: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void }[] = [];
   if (cardMenu) {
     const { card, copy, x, y } = cardMenu;
@@ -1493,7 +1596,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   return (
     <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "") + (railTool === "hand" ? " agv-hand" : "")} ref={boxRef} tabIndex={0}
       style={{ "--agv-text": textSize } as CSSProperties}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor" || p?.kind === "notes") restorePaint(p.paint); notesRef.current?.cancelMove(); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor" || p?.kind === "notes") restorePaint(p.paint); notesRef.current?.cancelMove(); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setDropOn(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
       aria-label={t("어셋 그래프")}>
       {/* 점 격자 — 바탕색 그대로 그 위에, 간격 22px × 배율·화면 이동만큼 한 칸 안에서 민다(Jay 12-02 — 캔버스와 같음) */}
@@ -1509,22 +1612,14 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       )}
       {/* 캔버스와 같은 왼쪽 도구 막대 — 노트(그리기·메모·제목·표)·페이지·노드 추가는 숨김, 선택·손·되돌리기·다시 4단추(설계 v3 §5) */}
       <SceneToolRail tool={railTool} notes={notesEnabled} notesDisabled={notesDisabled} page={false} label={t("그래프 도구")}
-        onGroup={groupsEnabled ? anchor => {
-          notesRef.current?.finish(); setRailTool("select"); setTagging(null); setGroupMenu(null); setCardMenu(null);
-          const box = boxRef.current?.getBoundingClientRect();
-          setGroupPosition(previous => previous ? null : clampMenuPosition(anchor.right - (box?.left ?? 0) + 8,
-            anchor.top - (box?.top ?? 0), size.w, size.h, 250, Math.min(440, size.h - 16)));
-        } : undefined} groupDisabled={notesDisabled} groupOpen={!!groupPosition && !notesDisabled}
         onTool={chooseTool} drawSettings={drawSettings} onDrawSettings={value => { setDrawSettings(value); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(value)); } catch { /* optional preference */ } }}
         memoColor={memoColor} onMemoColor={value => { setMemoColor(value); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, value); } catch { /* optional preference */ } }}
         onUndo={() => { if (!press.current) travel(); }}
         onRedo={() => { if (!press.current) travel(true); }} />
-      {groupsEnabled && !notesDisabled && (groupPosition || groupMenu) && <GraphGroupControls data={notes} visible={cards.map(card => card.id)} picked={[...picked]}
-        position={groupPosition} menu={groupMenu} onMenu={setGroupMenu} onClose={() => setGroupPosition(null)}
-        onChange={(data, assigned) => {
-          changeNotes(data);
-          if (assigned && settings.groupBy !== "group") applySettings(previous => ({ ...previous, groupBy: "group" }));
-        }} />}
+      {barGroup && barAt && barAnchor && shown && <GraphGroupBar key={barGroup.id} group={barGroup} renaming={renameLive === barAnchor.id} ops={groupCalls}
+        left={shown.x + barAt.x * shown.z} top={shown.y + (barAt.y - anchorSize(barAnchor.label, barAnchor.kind, barAnchor.count, textSize).h / 2) * shown.z - 8} />}
+      {dropOn && <div ref={tipRef} className="agv-droptip" style={{ left: dropOn.x, top: dropOn.y }}>{dropOn.text}</div>}
+      {groupNotice && <div key={groupNotice.seq} className="agv-restore agv-group-notice" role="status">{groupNotice.text}</div>}
       {notesEnabled && (notesState.error || notesState.corrupt || notesState.overLimit) && <div className="agv-notes-status" role="status" onPointerDown={event => event.stopPropagation()}>
         {t(notesState.corrupt ? "캔버스 노트를 읽을 수 없어 편집을 잠갔습니다" : notesState.error === "revision" ? "다른 창에서 이 판이 바뀌었습니다"
           : notesState.error === "account" ? "계정이 바뀌어 캔버스 노트 저장을 멈췄습니다" : notesState.error === "restore" ? "복원된 자료와 달라 캔버스 노트 저장을 멈췄습니다"
@@ -1598,7 +1693,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         ? (settings.panelMini
           ? <GraphMiniBar forceOn={settings.forceOn} t={t}
               onOpen={(only) => setSettings({ panelMini: false, sections: { connect: !only || only === "connect", display: !only || only === "display", force: !only || only === "force" } })} />
-          : <GraphPanel settings={settings} setSettings={setSettings} onReset={resetAll} onSliderPress={breakChain} hasFolders={hasFolders} groupsEnabled={groupsEnabled} t={t} />)
+          : <GraphPanel settings={settings} setSettings={setSettings} onReset={resetAll} onSliderPress={breakChain} hasFolders={hasFolders} groupsEnabled={groupsEnabled} groupBlock={groupBlock} t={t} />)
         : <button type="button" className="agv-open" title={t("그래프 조절판")} onClick={() => setSettings({ panelOpen: true, panelMini: false })}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.5v2.2M12 19.3v2.2M21.5 12h-2.2M4.7 12H2.5M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9L5.3 5.3" /></svg>
           </button>}
@@ -1629,11 +1724,12 @@ export function AssetGraphView(props: AssetGraphViewProps) {
 type SectionKey = keyof GraphSettings["sections"];
 const caret = <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9 6l6 6-6 6" /></svg>;
 
-const GraphPanel = memo(function GraphPanel({ settings, setSettings, onReset, onSliderPress, hasFolders, groupsEnabled, t }: {
+const GraphPanel = memo(function GraphPanel({ settings, setSettings, onReset, onSliderPress, hasFolders, groupsEnabled, groupBlock, t }: {
   settings: GraphSettings; setSettings: (patch: Partial<GraphSettings>, chain?: string) => void; onReset: () => void; onSliderPress: () => void;
   hasFolders: boolean; // 폴더 카드가 없으면(전체 보기·파일만) 깊이는 뜻이 없어 흐리게
   t: (text: string) => string;
   groupsEnabled: boolean;
+  groupBlock: ReactNode; // [그룹] 칸 — 묶기 = 그룹일 때 묶기 밑에(Jay 12-04 ⑯-2)
 }) {
   // 막대를 새로 누르면 되돌리기 칸을 새로 연다 — 한 번 끈 것 = 한 칸(키보드 방향키는 1초 안이면 이어 붙인다)
   const pressSlider = (el: HTMLElement) => { onSliderPress(); dropFocusAfterPress(el); };
@@ -1700,6 +1796,7 @@ const GraphPanel = memo(function GraphPanel({ settings, setSettings, onReset, on
                 className={settings.groupBy === key ? "on" : ""} onClick={() => setSettings({ groupBy: key })}>{t(key === "keyword" ? "키워드" : key === "tag" ? "태그" : "그룹")}</button>)}
             </div>
           </div>
+          {settings.groupBy === "group" && groupBlock}
         </div>
       </section>
       <section className={"agv-sec" + (settings.sections.display ? " open" : "")}>
