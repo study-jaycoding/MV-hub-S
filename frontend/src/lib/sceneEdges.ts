@@ -1478,10 +1478,12 @@ export function collectGenModel(
 
 // View 노드가 표시할 텍스트 블록들(순서 보존) — text 노드 직접 연결 + text-list 를 통해 들어온 것.
 // 미디어(생성물)와 별개로 수집한다. View 는 생성물이 있으면 재생, 텍스트가 있으면 텍스트를 보여준다.
+// comfyPrompt=false — Comfy 는 실제 텍스트 출력만(입력 프롬프트로 대신하지 않음). 입력 개수가 영상을 낸 Comfy 를 텍스트로 또 세지 않게(Jay 2026-12-04).
 export function collectViewTexts(
   viewId: string,
   cardsById: Map<string, SceneCard>,
   edges: SceneEdge[],
+  comfyPrompt = true,
 ): string[] {
   const srcs = edges
     .filter((e) => e.to === viewId)
@@ -1491,7 +1493,7 @@ export function collectViewTexts(
   const out: string[] = [];
   for (const c of srcs) {
     // 텍스트 노드·comfy 텍스트 출력·텍스트 리스트 모두 표시(comfy→텍스트 체인 포함).
-    const t = effectiveTextOf(c.id, cardsById, edges);
+    const t = !comfyPrompt && c.kind === "comfy" ? comfyOutputTexts(c).join("\n") : effectiveTextOf(c.id, cardsById, edges);
     if (t.trim()) out.push(t);
   }
   return out;

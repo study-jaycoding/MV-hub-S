@@ -70,8 +70,8 @@ export function ViewCard({
           </button>
         ) : null}
       </div>
-      {/* 입력 개수 — 'N개 이어보기' 와 같은 목록 + 텍스트. shortcut: buildViewClips 가 오디오 결과를 image 로 넣어 이미지로 셈, View 에 오디오를 쓰게 되면 종류를 따로 넘길 것 */}
-      <InputCount kinds={[...clips.map((c) => c.type), ...texts.map(() => "text" as const)]} />
+      {/* 입력 개수 — 'N개 이어보기' 와 같은 목록 + 텍스트(Comfy 는 텍스트 출력만 — 입력 프롬프트는 안 셈). shortcut: buildViewClips 가 오디오 결과를 image 로 넣어 이미지로 셈, View 에 오디오를 쓰게 되면 종류를 따로 넘길 것 */}
+      <InputCount kinds={[...clips.map((c) => c.type), ...collectViewTexts(card.id, cardsById, resolvedEdges, false).map(() => "text" as const)]} />
       <span className="scene-port in" title={"미리보기 입력\n생성 카드·텍스트·리스트·Comfy 결과를 잇는다"} />
       <span
         className="scene-resize"
