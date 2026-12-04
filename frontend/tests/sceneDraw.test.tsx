@@ -53,11 +53,13 @@ const draw = async () => { await start(); await move(150, 120); await up(200, 14
 const enable = async () => { await click(button("그리기")); await frame(); };
 const lines = () => current.cards.filter(card => card.kind === "stroke");
 const selectLine = async (id = "line") => { await click(button("선택")); await click(q(`[data-id="${id}"] .scene-stroke-hit`)); };
+// 고르기 창에서 끄는 한 걸음 = input 만(브라우저는 change 를 창을 닫을 때 한 번 보낸다 — closePicker)
 const custom = (color: string) => act(async () => {
   const input = q('.scene-stroke-toolbar input[type="color"]');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, color);
-  input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true }));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 });
+const closePicker = () => act(async () => { q('.scene-stroke-toolbar input[type="color"]').dispatchEvent(new Event("change", { bubbles: true })); });
 
 it("그리기 펼침은 펜·지우개·굵기 두 가지와 8색·직접을 보이고 마지막 설정을 이 PC에 기억한다", async () => {
   await show(); await enable();
@@ -253,6 +255,17 @@ it("5MiB를 넘는 선 생성·같은 크기 색 변경은 내용과 Undo를 보
   expect(lines()[0]).toEqual(before); expect(saved).not.toHaveBeenCalled();
   await key("z", { ctrlKey: true }); expect(lines()[0].locked).toBe(true);
   await selectLine(); await click(button("선 잠금 풀기")); await click(button("선 삭제")); expect(lines()).toEqual([]);
+});
+
+// 묶음 리뷰 8 재확인 DR1 — 초점이 남은 채 고르기 창을 닫았다 다시 열어 고른 것은 다른 고르기
+it("직접 색 고르기 창을 닫았다 다시 열면(초점 그대로) Undo 두 걸음", async () => {
+  await show({ ...base(), cards: [stroke()] }); await selectLine();
+  await click(q('.scene-stroke-toolbar button[title="선 색"]'));
+  await custom("#123456"); await custom("#abcdef"); await closePicker();
+  await custom("#aabbcc"); await closePicker();
+  expect(lines()[0].color).toBe("#aabbcc");
+  await key("z", { ctrlKey: true }); expect(lines()[0].color).toBe("#abcdef");
+  await key("z", { ctrlKey: true }); expect(lines()[0].color).toBe("#ffffff");
 });
 
 it("직접 색 입력 중 Esc·선택 해제는 묶음을 끝내고 다음 굵기 변경과 Undo를 나눈다", async () => {

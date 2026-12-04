@@ -545,6 +545,24 @@ describe("그래프 노트 화면", () => {
     await tick(); expect(item()?.color).toBe("#222222");
     await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#ff0000");
   });
+  // 재확인 DR1 — 초점이 남은 채 고르기 창을 닫고(브라우저 change) 1초 넘게 뒤 다시 열어 고른 것은 다른 칸
+  it("펜 선 색 직접 고르기 — 창을 닫았다 다시 열면 되돌리기 두 칸", async () => {
+    const p = place(), line = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } };
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [line] }, 1)); await show(p);
+    const hit = q('[data-graph-note="s"] .scene-stroke-hit');
+    await mouse(hit, "pointerdown"); await mouse(hit, "mousedown"); await mouse(window, "mouseup");
+    await click(q('.scene-stroke-toolbar [title="선 색"]'));
+    const color = () => q('.scene-stroke-toolbar input[type="color"]') as HTMLInputElement;
+    for (const value of ["#111111", "#222222"]) {
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color(), value); color().dispatchEvent(new Event("input", { bubbles: true })); });
+      await act(async () => color().dispatchEvent(new Event("change", { bubbles: true })));
+      await tick(1500);
+    }
+    const item = () => remote.get(remoteKey(p, "local"))?.data?.items[0];
+    expect(item()?.color).toBe("#222222");
+    await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#111111");
+    await click(tool("되돌리기 (Ctrl+Z)")); await tick(); expect(item()?.color).toBe("#ff0000");
+  });
   it("지도에 노트 상자(종류 색)·그린 선", async () => {
     const p = place(), stroke = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 3 } };
     remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], { id: "h", kind: "head", x: -300, y: -200, text: "제목" }, stroke] }, 1));

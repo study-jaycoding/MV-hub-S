@@ -18,7 +18,8 @@ export function SceneColorPalette({ label, value, customValue, onPick, onCustom,
     {colors.map((row, index) => <div key={index} className="scene-palette-row">
       {row.map(color => <button key={color} className="scene-palette-dot" style={{ background: color }} title={color} aria-label={`${label} ${color}`} aria-pressed={value === color} onClick={() => onPick(color)} />)}
       {index === colors.length - 1 && <>
-        <label className="scene-palette-dot custom" title="직접 고르기"><input type="color" aria-label={`${label} 색 직접 고르기`} value={customValue} onChange={event => onCustom(event.target.value)} onBlur={onCustomEnd} /></label>
+        <label className="scene-palette-dot custom" title="직접 고르기"><input type="color" aria-label={`${label} 색 직접 고르기`} value={customValue} onChange={event => onCustom(event.target.value)} onBlur={onCustomEnd}
+          ref={el => { if (el) el.onchange = () => onCustomEnd?.(); }} /></label>{/* 고르기 창 닫힘(브라우저 change)도 끝 — React onChange 는 input 마다 와서 닫힘을 모른다. 초점이 남은 채 다시 연 고르기는 새 칸(묶음 리뷰 8 DR1) */}
         {noneLabel && <button className="scene-palette-dot none" title={noneLabel} aria-label={noneLabel} aria-pressed={!value} onClick={() => onPick(undefined)} />}
       </>}
     </div>)}

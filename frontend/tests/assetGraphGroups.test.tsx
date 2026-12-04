@@ -230,6 +230,8 @@ it("넣을 그룹은 놓는 순간의 자리로 다시 잰다 — 알약 위를 
 it("텍스트 표시를 꺼도 알약 안 이름 칸의 글자는 보인다", () => {
   const css = readFileSync(new NodeURL("../src/styles/asset-graph.css", import.meta.url), "utf8");
   expect(css).toContain(".agv.agv-nolabel .agv-tag .agv-name-edit input { color: #f0f2f5; }");
+  // 재확인 BR1 — 고른 알약은 바탕이 그룹 색이라 켰을 때(.agv-tag.sel)처럼 #111(흰색 그룹이면 흰 글자가 안 보임)
+  expect(css).toContain(".agv.agv-nolabel .agv-tag.sel .agv-name-edit input { color: #111; }");
 });
 
 it("경로가 1000자를 넘는 카드는 넣지 않고 알리며 나머지만 넣는다", async () => {
