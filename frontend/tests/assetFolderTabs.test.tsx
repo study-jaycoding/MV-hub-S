@@ -469,7 +469,10 @@ it("직접 파일과 하위 폴더가 섞이면 추가 클릭 없이 모두 펼�
   await search("face.png");
   expect(host.querySelectorAll(".asset-cell")).toHaveLength(1);
   expect(host.querySelectorAll(".assets-folder-card")).toHaveLength(0);
-  await backspace();
+  await backspace(); // 위 폴더로 옮겨도 검색어는 남아 같은 값을 찾는다(Jay 12-04)
+  expect(host.querySelector<HTMLInputElement>('[placeholder="Search · Tag"]')!.value).toBe("face.png");
+  expect(host.querySelectorAll(".asset-cell")).toHaveLength(1);
+  await click(host.querySelector(".assets-search .as-clear")!); // ✕ 로 지워야 비로소 폴더 전부
   expect(host.querySelectorAll(".asset-cell")).toHaveLength(4);
 });
 
@@ -854,8 +857,8 @@ it("미들클릭은 새 탭만 추가하며 현재 검색·보기·스크롤과 
   expect(host.querySelector(".assets-folder-grid")).toBe(grid);
   expect(grid.scrollTop).toBe(155);
   await click(tab("BG"));
-  expect(host.querySelector<HTMLInputElement>('[placeholder="Search · Tag"]')!.value).toBe("");
-  expect(host.querySelectorAll(".asset-cell")).toHaveLength(1);
+  expect(host.querySelector<HTMLInputElement>('[placeholder="Search · Tag"]')!.value).toBe("a.png"); // 검색어는 탭마다가 아니라 한 값(Jay 12-04)
+  expect(host.querySelectorAll(".asset-cell")).toHaveLength(0);
   await click(host.querySelectorAll('.lib-cut-seg button')[1]);
   await click(tab("CH"));
   expect(host.querySelector<HTMLInputElement>('[placeholder="Search · Tag"]')!.value).toBe("a.png");

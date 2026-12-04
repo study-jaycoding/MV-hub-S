@@ -74,22 +74,34 @@ it("폴더 탭 추가는 현재 화면을 유지하고 직접 탭을 선택할 �
   expect(navigate).toHaveBeenCalledTimes(1);
 });
 
-it("탭마다 검색·필터·크기와 폴더/전체 보기를 기억하며 다른 프로젝트의 같은 폴더도 연다", () => {
+it("탭마다 필터·크기와 폴더/전체 보기를 기억하고 검색어는 모든 탭이 한 값을 쓰며 다른 프로젝트의 같은 폴더도 연다", () => {
   path("e001");
   act(() => { library.patch({ search: "original" }); library.setScale(0.8); library.setTypeFilter("image"); });
   act(() => tabs.openFolder("p", "e020"));
   choose("e020");
-  expect(library.filters.search).toBeUndefined();
+  expect(library.filters.search).toBe("original"); // 새 탭도 지금 검색어 그대로(Jay 12-04 — 지우기 전까지 남김)
   act(() => { library.patch({ search: "second" }); library.setScale(1.4); library.setTypeFilter("video"); });
   act(() => tabs.openFolder("other", "e020"));
   expect(tabs.tabs).toHaveLength(3);
   choose("e001");
-  expect(library.filters.search).toBe("original");
+  expect(library.filters.search).toBe("second");
   expect(library.scale).toBe(0.8);
   expect(library.typeFilter).toBe("image");
   choose("e020");
   expect(library.filters.search).toBe("second");
   expect(library.scale).toBe(1.4);
+});
+
+it("검색어는 워크스페이스·공유 탭을 오가도 한 값으로 남는다(각 탭의 자리는 그대로)", () => {
+  path("my-folder");
+  main("team");
+  path("team-folder");
+  main("my");
+  act(() => library.patch({ search: "keep" }));
+  main("team");
+  expect(library.filters).toMatchObject({ tab: "team", folder_path: "team-folder", search: "keep" });
+  main("my");
+  expect(library.filters).toMatchObject({ tab: "my", folder_path: "my-folder", search: "keep" });
 });
 
 it("미들클릭으로 다시 연 폴더는 탭을 만든 부모의 값 대신 그 폴더의 보기·크기·맞춤을 복원한다", () => {
@@ -248,7 +260,7 @@ it("배경 탭 추가는 입력 중인 검색과 현재 활성 탭을 바꾸지 
   act(() => vi.advanceTimersByTime(350));
   expect(library.filters).toMatchObject({ folder_path: "first", search: "pending search" });
   choose("second");
-  expect(library.filters.search).toBeUndefined();
+  expect(library.filters.search).toBe("pending search");
 });
 
 it("보관함 프로젝트 루트도 받은 이름을 유지해 전체 탭과 구분한다", () => {

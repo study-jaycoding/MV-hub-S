@@ -9,7 +9,7 @@ import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { shownVariantCount, variantIds } from "../../../lib/scenes";
 import type { Generation, PreviewTarget } from "../../../types";
 import { collectListInputs, collectRenderGenCardIds, effectiveTextOf } from "../../../lib/sceneEdges";
-import { refThumbSrc } from "../../../lib/sceneMedia";
+import { generationInputKind, inputCountParts, refMediaType, refThumbSrc, type InputCountKind } from "../../../lib/sceneMedia";
 import { useExpandedFloat } from "./useExpandedFloat";
 import { getRefServerStatusVersion, refServerStatus, subscribeRefServerStatus } from "../../../lib/sceneAssetRelink";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
@@ -23,6 +23,24 @@ import { FolderIcon } from "../../FolderIcon";
 const kindOf = (type?: string) => (type === "video" ? "video" : type === "audio" ? "audio" : "image");
 // 오디오는 썸네일이 없다 — 에셋 창 오디오 카드와 같은 음표 타일
 const audioTile = <div className="audio-tile"><span className="audio-glyph">🎵</span></div>;
+
+// 입력 개수(List·Render·View 공용, Jay 2026-12-04 확정 4차) — 노드 오른쪽 위 바깥에 종류 색 숫자를 회색 / 로 나눠,
+//  올림·고름 때만 보인다(scene.css .scene-input-count). 합 2 미만이면 그리지 않는다.
+const INPUT_COUNT_WORD: Record<InputCountKind, string> = { image: "이미지", video: "영상", audio: "오디오", text: "텍스트" };
+export function InputCount({ kinds }: { kinds: ReadonlyArray<InputCountKind | null | undefined> }) {
+  const parts = inputCountParts(kinds);
+  if (!parts.length) return null;
+  return (
+    <span className="scene-input-count" role="img" aria-label={"입력 " + parts.map(([k, n]) => `${INPUT_COUNT_WORD[k]} ${n}`).join(", ")}>
+      {parts.map(([k, n], i) => (
+        <span key={k}>
+          {i > 0 && <span className="sep">/</span>}
+          <span className={`k-${k}`}>{n}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
 
 // memo — 받은 값이 그대로면 판이 다시 그려져도(줌 확정·이동·선택) 다시 그리지 않는다. 다른 카드가 움직이면 cardsById 가 새 객체라
 //  그대로 다시 그린다(모은 것의 순서를 자리로 정한다). 넘어오는 함수의 정체성을 안 바꾸는 것은 보드의 몫이다.
@@ -71,6 +89,18 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   // 동종 수집기 — 생성카드들(→View 재생) 또는 텍스트들(→합친 텍스트). input(무선)은 실제 소스로 해석.
   const li = collectListInputs(card.id, cardsById, resolvedEdges);
   const sets = li.kind === "set" ? sceneSetListRows(li.setCardIds.map((id) => cardsById.get(id)!).filter(Boolean)) : null;
+  // 입력 개수 — 장수로(생성물 = 중첩 list·render 를 펼친 목록, 레퍼런스 카드 = 장마다, 텍스트 = 줄마다). SET·혼합·빈 리스트는 안 셈.
+  const inputKinds: (InputCountKind | null)[] =
+    li.kind === "generation"
+      ? li.generationCardIds.map((id) => generationInputKind(cardsById.get(id), genData))
+      : li.kind === "reference"
+        ? li.referenceCardIds.flatMap((id) => {
+            const rc = cardsById.get(id);
+            return rc?.kind === "reference" ? (rc.refs || []).map(refMediaType) : [generationInputKind(rc, genData)];
+          })
+        : li.kind === "text"
+          ? li.sourceIds.map(() => "text" as const)
+          : [];
   const label =
     li.kind === "generation"
       ? `생성물 ${li.generationCardIds.length}개`
@@ -380,6 +410,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
       )}
       {!read && (
         <>
+          <InputCount kinds={inputKinds} />
           <span className="scene-port in" title={"리스트 입력\n생성·텍스트·레퍼런스 카드를 이어 모은다"} />
           <span
             className={"scene-port out" + (li.kind === "set" ? " lane-set" : "")}

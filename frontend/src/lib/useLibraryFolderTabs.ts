@@ -22,7 +22,9 @@ export function useLibraryFolderTabs({
     commentOnly: library.commentOnly, finalOnly: library.finalOnly, grayOn: library.grayOn,
   });
   const apply = (view: ReturnType<typeof read>) => {
-    library.setFilters(view.filters);
+    // 검색어는 탭이 기억한 값이 아니라 지금 값 — 모든 탭이 한 값을 쓴다(지우기 전까지 남김, Jay 12-04)
+    const search = library.filters.search;
+    library.setFilters(view.filters.search === search ? view.filters : { ...view.filters, search });
     library.adoptShownLocation();
     library.restoredLocationRef.current = true;
     library.setTypeFilter(view.typeFilter);
@@ -56,7 +58,7 @@ export function useLibraryFolderTabs({
       return current.open({
       ...read(), projectName: projectName ?? names.current.values.get(projectId),
       filters: { ...library.filters, project_id: projectId, folder_path: path || undefined,
-        search: undefined, deleted_only: undefined, include_deleted: undefined },
+        deleted_only: undefined, include_deleted: undefined },
       });
     },
     resume: (tab: "my" | "team") => (tab === "my" ? my : team).resume(),
