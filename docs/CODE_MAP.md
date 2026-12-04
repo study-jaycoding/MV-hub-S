@@ -7,7 +7,7 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
@@ -943,6 +943,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/graph/AssetGraphView.tsx` | 어셋 [그래프] 보기(2026-11-25) — 보이는 카드를 카드 모양 노드로 그리고 키워드·태그 점과 잇는다. 휠 확대·가운데 버튼 이동·사각 선택·카드 끌기·두 번 클릭 진입/크게 보기·점 누르면 나머지 흐리게·`#` 태그·조절판(연결·표시·장력)·배치가 바뀌면 0.4초 미끄러지기·파일 카드 S·T·C·컬러 띠·비활성과 R·G·B·D·S·C 키(격자와 같은 함수를 `AssetsView` 가 넘김)·새 레퍼런스(폴더 내용 `treeKey` 가 바뀌며 생긴 카드)는 원래 카드를 그 자리에 두고 빈 곳에 NEW·카드 우클릭 = 목록 메뉴(크게 보기·정보·원본 복사·원본 위치 열기·다운로드, 폴더 = 들어가기·원본 위치 — 2026-11-27)·카드를 판 밖으로 끌면 원본 끌어내기(누를 때 잰 판 사각형 밖 → 끄는 상태를 비우고 `exportDrag.ts` `beginNativeAssetDrag`, 파일 카드만)·Ctrl+A 전부 고르기·조절판 'S·T·C 표시'(`stcOn`) 끔 = 단추 대신 S·T·C 자리 원(`.agv-dots`, 켜진 것만 색)·카드 썸네일 폭 `thumbPx` = 그 자리 격자와 같게(`AssetsView` 가 모음 512·전체 `assetCellThumbPx` 를 넘김 — 같은 주소라 서버 미리 구운 판·브라우저 캐시 공유) |
 | `assets/graph/assetGraphModel.ts` | 그래프 자료(순수) — 카드 목록(폴더 카드+직접 파일 / 파일), 파일 이름 키워드(많이 쓰인 순 N개, 폴더 카드는 깊이 = 폴더 안 몇 단계까지)·태그(폴더 카드 = 폴더 경로 태그)·'없음' 묶음, 고른 점에서 닿는 범위 |
 | `assets/graph/assetGraphLayout.ts` | 그래프 배치(순수·결정적) — 점은 안쪽 타원(크기 = 장력 네 막대), 카드는 이어진 점으로 끌림·사각형 안 겹치기·다른 묶음 밀기, 옮긴 카드·점 고정(기본값 원 기준 — 원을 따라감)·붙잡기(hold), 태그 묶음 상자 |
+| `assets/graph/assetGraphNotes.ts` | 판별 캔버스 노트 저장 세션 — 계정·공간·프로젝트·폴더·보기, 초안·revision·복구 세대, 충돌·재시도·닫기 보호 |
+| `assets/graph/GraphNotesLayer.tsx` | 그래프 노트 층 — 캔버스 부품 재사용, 입력 확정·그리기·이동·표 조작·키 경계 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |
 | `assets/AssetCell.tsx`(454줄) | 셀 1개(썸네일·호버 오버레이·상태줄) memo |

@@ -1341,7 +1341,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           {isResolveLibraryRoot && !loading ? (
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
           ) : graphMode ? (
-            <AssetGraphView key={place} project={project} place={place} store={LS}
+            <AssetGraphView key={`${place}:${showFolders ? "folders" : "files"}`} project={project} place={place} store={LS}
+              notesPlace={{ workspace_id: workspaceId ?? "", project, dir: placeDir, view: showFolders ? "folders" : "files" }}
               quickmark={{ scope: quickmarkScope, at: placeDir }} onQuickmarkFolder={onGraphQuickmarkFolder}
               quickmarkStart={graphQuickmark?.place === place ? graphQuickmark : null}
               onQuickmarkStarted={(seq) => setGraphQuickmark((request) => (request?.seq === seq ? null : request))}

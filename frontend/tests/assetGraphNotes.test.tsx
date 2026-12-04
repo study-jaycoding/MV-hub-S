@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { graphNotesApi, type GraphNotesData, type GraphNotesPlace, type GraphNotesRead } from "../src/api";
+import { HttpError } from "../src/lib/http";
+import { setHubFeatures } from "../src/lib/hubFeatures";
+import { getAccountNamespace, setAccountScope } from "../src/lib/accountScope";
+import { holdUnload, unloadHeld } from "../src/lib/unloadGuard";
+import { makeStore } from "../src/lib/storage";
+import { normalizeTableCard } from "../src/lib/sceneTable";
+import { GraphNotesSession, openGraphNotes } from "../src/components/assets/graph/assetGraphNotes";
+import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
+import { graphCards } from "../src/components/assets/graph/assetGraphModel";
+import { isKeyHandled } from "../src/lib/keyHandled";
+
+const renders = vi.hoisted(() => ({ notes: 0 }));
+vi.mock("../src/components/scene/cards/MemoCard", async original => {
+  const real = await original<typeof import("../src/components/scene/cards/MemoCard")>();
+  return { MemoCard: (props: React.ComponentProps<typeof real.MemoCard>) => { renders.notes++; return <real.MemoCard {...props} />; } };
+});
+vi.mock("../src/components/MediaThumbnail", () => ({ MediaThumbnail: () => null }));
+
+let serial = 0;
+const place = (): GraphNotesPlace => ({ workspace_id: "w", project: "P", dir: `folder-${++serial}`, view: "files" });
+const data = (text = "초안"): GraphNotesData => ({ v: 1, items: [{ id: "m", kind: "memo", x: 20, y: 30, text, w: 176, h: 176 }] });
+const read = (value: GraphNotesData = { v: 1, items: [] }, revision: number | null = null): GraphNotesRead => ({ data: value, revision, restore_generation: "generation-1" });
+const deferred = <T,>() => { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+const conflict = (remote: GraphNotesRead) => new HttpError(409, "conflict", JSON.stringify({ code: "revision_conflict", ...remote }));
+const unitSessions: string[] = [];
+const unit = () => { const key = `unit-${++serial}`; unitSessions.push(key); return new GraphNotesSession(key, "acct:original", place()); };
+let host: HTMLDivElement, root: Root, mounted = false;
+let remote: Map<string, GraphNotesRead>;
+const remoteKey = (p: GraphNotesPlace, account: string) => JSON.stringify([account, p]);
+
+beforeEach(() => {
+  vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => setTimeout(() => fn(performance.now()), 16));
+  vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function(this: HTMLElement) { return parseFloat(this.style.width) || 100; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function(this: HTMLElement) { return parseFloat(this.style.minHeight) || 44; });
+  localStorage.clear(); setAccountScope(null); setHubFeatures([]); remote = new Map(); renders.notes = 0;
+  vi.spyOn(graphNotesApi, "get").mockImplementation(async (p, account) => structuredClone(remote.get(remoteKey(p, account)) ?? read()));
+  vi.spyOn(graphNotesApi, "put").mockImplementation(async (body, account) => {
+    const { workspace_id, project, dir, view } = body, p = { workspace_id, project, dir, view };
+    const old = remote.get(remoteKey(p, account)) ?? read();
+    if (old.revision !== body.base_revision) throw conflict(old);
+    const revision = (old.revision ?? 0) + 1;
+    remote.set(remoteKey(p, account), read(structuredClone(body.data), revision)); return { revision };
+  });
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host); mounted = true;
+});
+afterEach(async () => {
+  if (mounted) await act(async () => root.unmount());
+  await act(async () => vi.advanceTimersByTimeAsync(600));
+  host.remove(); for (const key of unitSessions.splice(0)) holdUnload(`캔버스:${key}`, false);
+  vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); setHubFeatures([]);
+});
+const tick = async (ms = 500) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const q = (selector: string) => { const element = host.querySelector<HTMLElement>(selector); expect(element, selector).not.toBeNull(); return element!; };
+const mouse = async (element: EventTarget, type: string, init: MouseEventInit = {}) => act(async () => {
+  element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 350, clientY: 250, ...init }));
+});
+const click = async (element: HTMLElement) => act(async () => element.click());
+const tool = (title: string) => q(`.scene-tool-rail [title="${title}"]`);
+const type = async (element: HTMLTextAreaElement, text: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(element, text);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const key = async (target: EventTarget, key: string, extra: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
+  await act(async () => { target.dispatchEvent(event); }); return event;
+};
+const show = async (p = place(), patch: Partial<AssetGraphViewProps> = {}) => {
+  const props: AssetGraphViewProps = { project: p.project, place: JSON.stringify(p), notesPlace: p, store: makeStore("notes-test."),
+    centerLabel: "P", dirSegments: [p.dir], cards: graphCards(false, [], [], [{ path: "a.png", name: "a.png", type: "image" }]),
+    meta: {}, scale: 1, fit: "cover", tagResetSignal: 0, onEnter: vi.fn(), onPreview: vi.fn(), onSetTags: vi.fn(), onAddTags: vi.fn(), onRemoveTags: vi.fn(), ...patch };
+  await act(async () => root.render(<AssetGraphView key={`${getAccountNamespace()}:${JSON.stringify(p)}`} {...props} />)); return props;
+};
+const add = async (title: string) => { await click(tool(title)); await mouse(q(".agv"), "pointerdown"); };
+
+describe("저장 세션", () => {
+  it("GET·PUT·keepalive 헤더는 세션을 연 계정이며 복구 세대도 초안 값", async () => {
+    vi.mocked(graphNotesApi.get).mockRestore(); vi.mocked(graphNotesApi.put).mockRestore();
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(read()), { status: 200 }))
+      .mockImplementation(async () => new Response(JSON.stringify({ revision: 1 }), { status: 200 })); vi.stubGlobal("fetch", fetcher);
+    const session = unit(); await session.load(); setAccountScope("other"); session.edit(data()); await session.flush(); session.edit(data("close")); session.close(); await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetcher.mock.calls) expect(init.headers["X-MVHub-Expect-Account"]).toBe("acct:original");
+    expect(fetcher.mock.calls[1][1].keepalive).toBe(false);
+    const init = fetcher.mock.calls[2][1]; expect(init.keepalive).toBe(true); expect(JSON.parse(init.body).restore_generation).toBe("generation-1");
+  });
+  it("500ms 대기·한 번에 하나·저장 중 바뀐 초안을 다음 revision으로 이어 보냄", async () => {
+    const session = unit(), pending = deferred<{ revision: number }>(); await session.load();
+    vi.mocked(graphNotesApi.put).mockImplementationOnce(() => pending.promise).mockResolvedValue({ revision: 2 });
+    session.edit(data("one")); await tick(499); expect(graphNotesApi.put).not.toHaveBeenCalled(); await tick(1);
+    session.edit(data("two")); await tick(); expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
+    pending.resolve({ revision: 1 }); await tick(0);
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(2); expect(vi.mocked(graphNotesApi.put).mock.calls[1][0]).toMatchObject({ base_revision: 1, data: data("two") });
+    expect(session.snapshot().dirty).toBe(false);
+  });
+  it("A→B→A는 같은 초안을 잇고 계정·공간·프로젝트·폴더·보기는 분리", async () => {
+    const p = place(), session = openGraphNotes("local", p); await session.load(); session.edit(data());
+    const before = vi.mocked(graphNotesApi.get).mock.calls.length;
+    for (const field of ["workspace_id", "project", "dir", "view"] as const) expect(openGraphNotes("local", { ...p, [field]: field === "view" ? "folders" : "different" })).not.toBe(session);
+    expect(openGraphNotes("acct:other", p)).not.toBe(session);
+    const back = openGraphNotes("local", p); await back.load(); expect(back).toBe(session); expect(back.snapshot().data).toEqual(data());
+    expect(graphNotesApi.get).toHaveBeenCalledTimes(before); await tick();
+  });
+  it("늦은 GET은 새 초안을 덮지 않으며 깨끗한 재진입은 서버 판을 읽음", async () => {
+    const session = unit(); await session.load(); const pending = deferred<GraphNotesRead>();
+    vi.mocked(graphNotesApi.get).mockReturnValueOnce(pending.promise); const loading = session.load();
+    session.edit(data()); pending.resolve(read(data("old"), 7)); await loading; expect(session.snapshot().data).toEqual(data()); await tick();
+    vi.mocked(graphNotesApi.get).mockResolvedValueOnce(read(data("remote"), 9)); await session.load(); expect(session.snapshot().data).toEqual(data("remote"));
+  });
+  it("편집·저장까지 끝난 뒤 도착한 이전 GET도 저장된 새 판을 덮지 않음", async () => {
+    const session = unit(); await session.load(); const pending = deferred<GraphNotesRead>();
+    vi.mocked(graphNotesApi.get).mockReturnValueOnce(pending.promise); const loading = session.load();
+    session.edit(data("saved")); await tick(); expect(session.snapshot().dirty).toBe(false);
+    pending.resolve(read(data("old"), null)); await loading; expect(session.snapshot().data).toEqual(data("saved"));
+    session.edit(data("next")); await tick(); expect(vi.mocked(graphNotesApi.put).mock.calls[1][0].base_revision).toBe(1);
+  });
+  it("서로 다른 판·계정의 늦은 PUT은 원래 세션에만 적용", async () => {
+    const a = unit(), b = unit(), pending = deferred<{ revision: number }>(); await a.load(); await b.load();
+    vi.mocked(graphNotesApi.put).mockImplementationOnce(() => pending.promise); a.edit(data("a")); await tick();
+    b.edit(data("b")); await tick(); pending.resolve({ revision: 11 }); await tick(0);
+    expect(a.snapshot().data).toEqual(data("a")); expect(b.snapshot().data).toEqual(data("b"));
+    a.edit(data("a2")); vi.mocked(graphNotesApi.put).mockResolvedValueOnce({ revision: 12 }); await tick();
+    expect(vi.mocked(graphNotesApi.put).mock.calls.at(-1)?.[0].base_revision).toBe(11);
+  });
+  it("실패 후 추가 편집도 [다시]에 함께 저장", async () => {
+    const session = unit(); await session.load(); vi.mocked(graphNotesApi.put).mockRejectedValueOnce(new Error("offline"));
+    session.edit(data("first")); await tick(); expect(session.snapshot().error).toBe("network"); session.edit(data("last")); await tick();
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(1); session.retry(); await tick(0);
+    expect(vi.mocked(graphNotesApi.put).mock.calls[1][0].data).toEqual(data("last")); expect(session.snapshot().dirty).toBe(false);
+  });
+  it.each(["overwrite", "reload"] as const)("409는 초안 보존 후 사용자 선택 %s", async action => {
+    const session = unit(); await session.load(); const remote = read(data("other"), 4);
+    vi.mocked(graphNotesApi.put).mockRejectedValueOnce(conflict(remote)).mockResolvedValue({ revision: 5 });
+    session.edit(data("mine")); await tick(); expect(session.snapshot()).toMatchObject({ data: data("mine"), error: "revision", dirty: true });
+    await tick(2000); expect(graphNotesApi.put).toHaveBeenCalledTimes(1); const reset = session.snapshot().reset;
+    session[action](); await tick(0);
+    if (action === "overwrite") expect(vi.mocked(graphNotesApi.put).mock.calls[1][0]).toMatchObject({ base_revision: 4, data: data("mine") });
+    else { expect(session.snapshot().data).toEqual(data("other")); expect(session.snapshot().reset).toBe(reset + 1); }
+    expect(session.snapshot().dirty).toBe(false);
+  });
+  it.each(["account_changed", "restore_generation_changed", "restore_generation_missing"])("%s 자동 재전송 없음", async code => {
+    const session = unit(); await session.load(); vi.mocked(graphNotesApi.put).mockRejectedValueOnce(new HttpError(409, code, code));
+    session.edit(data()); await tick(); session.retry(); session.close(); await tick(2000);
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(1); expect(session.snapshot().dirty).toBe(true);
+  });
+  it("손상 판은 빈 판으로 저장하지 않고 상한 초과 판은 전부 보존", async () => {
+    const session = unit(); vi.mocked(graphNotesApi.get).mockResolvedValueOnce({ revision: 3, restore_generation: "generation-1", corrupt: true });
+    await session.load(); session.edit(data()); await tick(); expect(graphNotesApi.put).not.toHaveBeenCalled();
+    const big = { v: 1 as const, items: Array.from({ length: 501 }, (_, i) => ({ ...data().items[0], id: String(i) })) };
+    const other = unit(); vi.mocked(graphNotesApi.get).mockResolvedValueOnce({ ...read(big, 3), over_limit: true }); await other.load();
+    expect(other.snapshot().data.items).toHaveLength(501); expect(other.snapshot().overLimit).toBe(true);
+  });
+  it("못 보냄·보내는 중은 닫기 경고, 진행 중 keepalive 없음", async () => {
+    const session = unit(), pending = deferred<{ revision: number }>(); await session.load();
+    vi.mocked(graphNotesApi.put).mockReturnValueOnce(pending.promise); session.edit(data());
+    expect(unloadHeld()).toBe(true); await tick();
+    const event = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent; session.close(event);
+    expect(event.defaultPrevented).toBe(true); expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
+    pending.resolve({ revision: 1 }); await tick(0); expect(session.snapshot().saving).toBe(false);
+  });
+  it("64KiB 초과도 경고하며 keepalive는 작은 본문만 한 번", async () => {
+    const large = unit(); await large.load(); large.edit(data("한".repeat(30000)));
+    const event = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent; large.close(event);
+    expect(event.defaultPrevented).toBe(true); expect(graphNotesApi.put).not.toHaveBeenCalled();
+    const small = unit(); await small.load(); small.edit(data()); small.close(); small.close(); await tick(0);
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(1); expect(vi.mocked(graphNotesApi.put).mock.calls[0][2]).toBe(true);
+  });
+});
+
+describe("그래프 노트 화면", () => {
+  beforeEach(() => setHubFeatures(["asset_graph_notes_v1"]));
+  it("표식 없으면 네 단추, 첫 수신까지 여덟 단추 중 노트만 잠금", async () => {
+    setHubFeatures([]); await show(); expect(q(".scene-tool-rail").querySelectorAll("button")).toHaveLength(4); expect(graphNotesApi.get).not.toHaveBeenCalled();
+    const pending = deferred<GraphNotesRead>(); vi.mocked(graphNotesApi.get).mockReturnValueOnce(pending.promise);
+    await act(async () => setHubFeatures(["asset_graph_notes_v1"]));
+    expect(q(".scene-tool-rail").querySelectorAll("button")).toHaveLength(8); expect((tool("메모 놓기") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => pending.resolve(read())); expect((tool("메모 놓기") as HTMLButtonElement).disabled).toBe(false);
+  });
+  it.each(["메모 놓기", "제목(Head) 놓기"])("%s 만들기·한글 초안·떠나기·왕복·글 편집 한 칸 되돌리기", async title => {
+    const p = place(); await show(p); await add(title);
+    const input = q("textarea") as HTMLTextAreaElement; await type(input, "첫"); await tick(1500); await type(input, "마지막 한글");
+    await act(async () => input.blur()); await click(tool("되돌리기 (Ctrl+Z)")); expect(q("[data-graph-note]").textContent).not.toContain("마지막 한글");
+    await click(tool("다시 (Ctrl+Shift+Z)")); expect(q("[data-graph-note]").textContent).toContain("마지막 한글");
+    await show(place()); await tick(); await show(p); expect(q("[data-graph-note]").textContent).toContain("마지막 한글");
+  });
+  it("첫 GET은 수신 전 조절판의 되돌리기 기록을 비움", async () => {
+    const pending = deferred<GraphNotesRead>(); vi.mocked(graphNotesApi.get).mockReturnValueOnce(pending.promise); await show();
+    await click(q('[aria-label="파일명 표시"]')); await act(async () => pending.resolve(read(data(), 2)));
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(q("[data-graph-note]").textContent).toContain("초안"); expect(graphNotesApi.put).not.toHaveBeenCalled();
+  });
+  it.each(["Delete", "Backspace"])("선택한 노트 %s는 BODY에서도 처리 표시·상위 폴더 차단", async letter => {
+    await show(); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    const event = await key(document.body, letter); expect(event.defaultPrevented).toBe(true); expect(isKeyHandled(event)).toBe(true);
+    expect(host.querySelector("[data-graph-note]")).toBeNull();
+    const next = await key(document.body, "Backspace"); expect(next.defaultPrevented).toBe(false); expect(isKeyHandled(next)).toBe(false);
+  });
+  it("입력·크기 손잡이 pointerdown은 판 선택·초점 이동을 시작하지 않음", async () => {
+    await show(); await add("메모 놓기"); const input = q("textarea");
+    await mouse(input, "pointerdown"); expect(document.activeElement).toBe(input); expect(host.querySelector(".agv-marquee")).toBeNull();
+    await mouse(q(".scene-resize"), "pointerdown"); expect(document.activeElement).toBe(input); expect(host.querySelector(".agv-marquee")).toBeNull();
+  });
+  it("글쓰기·한글 조합 중 그래프 글자 키·Ctrl+A가 안 먹음", async () => {
+    const props = await show(); await add("메모 놓기");
+    for (const letter of ["A", "H", "I", "U", "R", "G", "B", "D", "S", "C", "#"]) await key(q("textarea"), letter, { isComposing: true });
+    await key(q("textarea"), "a", { ctrlKey: true }); expect(props.onEnter).not.toHaveBeenCalled(); expect(props.onPreview).not.toHaveBeenCalled();
+    expect(q("textarea")).toBe(document.activeElement);
+  });
+  it("메모 이동·크기 변경·저장·맞추기 범위", async () => {
+    const p = place(); await show(p); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    const note = q("[data-graph-note]"), startX = parseFloat(note.style.left);
+    await mouse(note, "mousedown"); await mouse(window, "mousemove", { clientX: 850, clientY: 350 }); await mouse(window, "mouseup", { clientX: 850, clientY: 350 });
+    expect(parseFloat(note.style.left)).toBeGreaterThan(startX);
+    await mouse(q(".scene-resize"), "mousedown"); await mouse(window, "mouseup", { clientX: 450, clientY: 350 }); expect(parseFloat(note.style.width)).toBeGreaterThan(176);
+    await click(q('[title="화면에 맞추기"]')); const transform = q(".agv-world").style.transform;
+    expect(transform).not.toContain("NaN"); await tick(); await show(place()); await show(p);
+    expect(parseFloat(q("[data-graph-note]").style.width)).toBeGreaterThan(176);
+  });
+  it("펜 굵기·색과 지우개는 캔버스 그리기 경로 사용", async () => {
+    await show(); await click(tool("그리기")); await click(q('[aria-label="굵게"]'));
+    await mouse(q(".agv"), "pointerdown"); await mouse(window, "mousemove", { clientX: 420, clientY: 290 }); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
+    expect(q(".scene-stroke-svg path").getAttribute("stroke-width")).toBe("6"); expect(q(".scene-stroke-svg path").getAttribute("stroke")).toBe("#ffffff");
+    await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown"); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
+    expect(host.querySelector(".scene-stroke-svg")).toBeNull();
+  });
+  it("노트 층은 카드 끌기·휠에 다시 그리지 않음", async () => {
+    await show(); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    await mouse(q(".agv"), "pointerdown"); await mouse(q(".agv"), "pointerup"); const count = renders.notes;
+    const notePosition = q("[data-graph-note]").getAttribute("style");
+    await act(async () => q(".agv").dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -50, clientX: 450, clientY: 300 })));
+    await mouse(q("[data-graph-card]"), "pointerdown"); await mouse(q(".agv"), "pointermove", { clientX: 440, clientY: 300 });
+    expect(renders.notes).toBe(count); expect(q("[data-graph-note]").getAttribute("style")).toBe(notePosition);
+    await mouse(q(".agv"), "pointerup", { clientX: 440, clientY: 300 }); expect(renders.notes).toBe(count);
+  });
+  it("손상 응답은 선택 도구로 복귀하고 펜·메모 색 칸을 닫음", async () => {
+    const p = place(); await show(p); await add("메모 놓기"); await type(q("textarea") as HTMLTextAreaElement, "mine");
+    vi.mocked(graphNotesApi.put).mockRejectedValueOnce(conflict({ revision: 7, restore_generation: "generation-1", corrupt: true }));
+    await click(tool("그리기")); expect(host.querySelector(".scene-draw-palette")).not.toBeNull(); await tick();
+    expect(tool("선택").getAttribute("aria-pressed")).toBe("true"); expect(host.querySelector(".scene-draw-palette")).toBeNull();
+    expect((tool("표 놓기") as HTMLButtonElement).disabled).toBe(true);
+    await tick(2000); expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
+  });
+  it("표 칸 편집·한글 조합 중 떠나기·줄열 더하기가 저장됨", async () => {
+    const p = place(); await show(p); await add("표 놓기"); await click(q('[aria-label="줄 더하기"]')); await click(q('[aria-label="열 더하기"]'));
+    expect(host.querySelectorAll('[role="row"]')).toHaveLength(4); expect(host.querySelectorAll('[role="cell"]')).toHaveLength(16);
+    await mouse(q('[role="cell"]'), "dblclick"); const input = q("textarea") as HTMLTextAreaElement;
+    await act(async () => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); await type(input, "조합 중 한글");
+    await show(place()); await tick(); await show(p); expect(q('[role="table"]').textContent).toContain("조합 중 한글");
+    expect(host.querySelectorAll('[role="cell"]')).toHaveLength(16);
+  });
+  it.each(["줄", "열"])("표 %s 잡기 + Delete/Backspace는 그 축만 삭제·마지막 축 보존", async axis => {
+    await show(); await add("표 놓기");
+    for (let n = 0; n < 3; n++) {
+      await mouse(q(`[aria-label="1${axis} 잡기"]`), "mousedown"); await mouse(window, "mouseup");
+      const event = await key(document.body, n % 2 ? "Delete" : "Backspace"); expect(event.defaultPrevented).toBe(true); expect(isKeyHandled(event)).toBe(true);
+    }
+    expect(host.querySelectorAll(axis === "줄" ? '[role="row"]' : '.scene-table-column-tools')).toHaveLength(1);
+    expect(host.querySelectorAll('[role="table"]')).toHaveLength(1); await tick(); expect(graphNotesApi.put).toHaveBeenCalled();
+  });
+  it("표 칸 선택·0칸 Delete는 표를 남기고 글만 비우며 그래프 키 차단", async () => {
+    const p = place(), table = normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 }); table.table.cells[0][0] = "글";
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [table] }, 1)); const props = await show(p);
+    await click(q('[role="cell"]')); const event = await key(document.body, "Delete"); expect(event.defaultPrevented).toBe(true);
+    expect(q('[role="cell"]').textContent).not.toContain("글"); expect(q('[role="table"]')).toBeTruthy();
+    await mouse(q('[role="cell"]'), "click", { ctrlKey: true }); await key(document.body, "Backspace"); expect(q('[role="table"]')).toBeTruthy();
+    for (const letter of ["A", "H", "I", "U", "R", "G", "B", "D", "S", "C", "#"]) expect((await key(q(".agv"), letter)).defaultPrevented).toBe(true);
+    await key(q(".agv"), "a", { ctrlKey: true }); expect(props.onEnter).not.toHaveBeenCalled(); await tick(); expect(graphNotesApi.put).toHaveBeenCalled();
+  });
+  it("창 닫기 전에 표 조합 중 초안을 확정하여 keepalive에 포함", async () => {
+    await show(); await add("표 놓기"); await mouse(q('[role="cell"]'), "dblclick"); const input = q("textarea") as HTMLTextAreaElement;
+    await act(async () => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))); await type(input, "닫기 직전");
+    await act(async () => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    const body = vi.mocked(graphNotesApi.put).mock.calls.find(([body]) => body.data.items.some(item => item.table?.cells[0][0] === "닫기 직전"));
+    expect(body).toBeDefined(); expect(body![2]).toBe(true);
+  });
+  it("통신 실패 안내의 [다시]는 추가로 쓴 글까지 저장", async () => {
+    const p = place(); await show(p); await add("메모 놓기"); await type(q("textarea") as HTMLTextAreaElement, "처음");
+    vi.mocked(graphNotesApi.put).mockRejectedValueOnce(new Error("offline")); await tick();
+    expect(q('[role="status"]').textContent).toContain("초안"); await type(q("textarea") as HTMLTextAreaElement, "다시 전 추가");
+    await click(q('[role="status"] button')); await tick(0);
+    expect(remote.get(remoteKey(p, "local"))?.data?.items[0].text).toBe("다시 전 추가"); expect(host.querySelector('[role="status"]')).toBeNull();
+  });
+  it("다른 창 것 불러오기 뒤에는 이전 노트·조절판 기록을 되돌리지 않음", async () => {
+    await show(); await add("메모 놓기"); await type(q("textarea") as HTMLTextAreaElement, "mine"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    vi.mocked(graphNotesApi.put).mockRejectedValueOnce(conflict(read(data("other"), 9))); await tick();
+    await click([...q('[role="status"]').querySelectorAll("button")].find(button => button.textContent === "다른 창 것 불러오기")!);
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(q("[data-graph-note]").textContent).toContain("other");
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
+  });
+  it("노트·조절판·카드 이동은 같은 Ctrl+Z/Shift+Z 기록", async () => {
+    await show(); const board = q(".agv"), card = q("[data-graph-card]");
+    const original = card.style.left; await mouse(card, "pointerdown"); await mouse(board, "pointermove", { clientX: 400, clientY: 280 }); await mouse(board, "pointerup", { clientX: 400, clientY: 280 });
+    const moved = card.style.left; expect(moved).not.toBe(original);
+    await click(q('[aria-label="파일명 표시"]')); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur()); board.focus();
+    await key(board, "z", { ctrlKey: true }); expect(host.querySelector("[data-graph-note]")).toBeNull();
+    await key(board, "z", { ctrlKey: true }); expect(board.classList.contains("agv-noname")).toBe(false);
+    await key(board, "z", { ctrlKey: true }); expect(card.style.left).toBe(original);
+    for (let i = 0; i < 3; i++) await key(board, "z", { ctrlKey: true, shiftKey: true });
+    expect(card.style.left).toBe(moved); expect(board.classList.contains("agv-noname")).toBe(true); expect(q("[data-graph-note]")).toBeTruthy(); await tick();
+  });
+  it("맞추기는 노트의 실제 폭·높이를 화면 안에 포함", async () => {
+    const p = place(), note = { ...data().items[0], x: 1200, y: 700, w: 240, h: 300 };
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [note] }, 1)); await show(p); await click(q('[title="화면에 맞추기"]'));
+    const [x, y, z] = q(".agv-world").style.transform.match(/-?[\d.]+/g)!.map(Number);
+    expect(x + note.x * z).toBeGreaterThanOrEqual(54); expect(x + (note.x + note.w) * z).toBeLessThanOrEqual(1200 - 258);
+    expect(y + note.y * z).toBeGreaterThanOrEqual(0); expect(y + (note.y + note.h) * z).toBeLessThanOrEqual(800);
+  });
+  it("표를 통째 고르면 Delete로 표 삭제, 표 칸 pointerdown은 판 초점을 뺏지 않음", async () => {
+    await show(); await add("표 놓기");
+    expect((await key(q(".agv"), "Delete")).defaultPrevented).toBe(true); expect(host.querySelector('[role="table"]')).toBeNull();
+    await add("표 놓기"); await mouse(q('[role="cell"]'), "dblclick"); const input = q("textarea");
+    await mouse(q('[role="cell"]'), "pointerdown"); expect(document.activeElement).toBe(input); expect(host.querySelector(".agv-marquee")).toBeNull();
+  });
+  it("상한 초과 판도 전체 노트를 그리고 안내", async () => {
+    const p = place(), big = { v: 1 as const, items: Array.from({ length: 501 }, (_, i) => ({ ...data().items[0], id: String(i) })) };
+    remote.set(remoteKey(p, "local"), { ...read(big, 1), over_limit: true }); await show(p);
+    expect(host.querySelectorAll('[data-graph-note]')).toHaveLength(501); expect(q('[role="status"]').textContent).toContain("저장 한도");
+    expect((tool("메모 놓기") as HTMLButtonElement).disabled).toBe(false); expect(graphNotesApi.put).not.toHaveBeenCalled();
+  });
+  it.each(["메모 놓기", "제목(Head) 놓기"])("%s 조합 중 DOM의 마지막 글을 떠나기 전에 확정", async title => {
+    const p = place(); await show(p); await add(title); const input = q("textarea") as HTMLTextAreaElement;
+    await act(async () => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "아직 조합 중");
+    await show({ ...p, view: "folders" }); await tick();
+    expect(remote.get(remoteKey(p, "local"))?.data?.items[0].text).toBe("아직 조합 중");
+    expect(host.querySelector('[data-graph-note]')).toBeNull(); await show(p); expect(q('[data-graph-note]').textContent).toContain("아직 조합 중");
+  });
+});

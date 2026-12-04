@@ -22,6 +22,25 @@ const onFlash = (event: Event) => notices.push(String((event as CustomEvent).det
 const base = (): Scene => ({ id: "rail", name: "캔버스", created_at: 1, camera: { x: 20, y: 30, z: .5 }, edges: [],
   cards: [{ id: "t", kind: "text", text: "글", x: 100, y: 150 }, { id: "m", kind: "model", x: 400, y: 150 }],
   groups: [{ id: "g", name: "그룹", cardIds: ["t"], rect: { x: 80, y: 120, w: 250, h: 200 } }] });
+
+it("notesDisabled는 노트 네 도구만 잠그며 기본값은 캔버스 열 단추 동작 그대로", async () => {
+  const choose = vi.fn(), undo = vi.fn(), redo = vi.fn(), add = vi.fn();
+  const renderRail = (notesDisabled?: boolean, page = true) => act(async () => root.render(<SceneToolRail tool="memo" notesDisabled={notesDisabled}
+    page={page} onAdd={page ? add : undefined} onTool={choose} onUndo={undo} onRedo={redo} memoColor="#e2e8f0" onMemoColor={vi.fn()} />));
+  await renderRail(true, false);
+  expect(host.querySelectorAll(".scene-tool-rail button")).toHaveLength(8);
+  for (const name of ["그리기", "메모 놓기", "제목(Head) 놓기", "표 놓기"]) {
+    const button = host.querySelector<HTMLButtonElement>(`[title="${name}"]`)!;
+    expect(button.disabled).toBe(true); await act(async () => button.click());
+  }
+  expect(choose).not.toHaveBeenCalled(); expect(host.querySelector(".scene-memo-palette")).toBeNull();
+  await renderRail();
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>(".scene-tool-rail button")];
+  expect(buttons).toHaveLength(10); expect(buttons.every(button => !button.disabled)).toBe(true);
+  for (const button of buttons) await act(async () => button.click());
+  expect(choose.mock.calls.map(([tool]) => tool)).toEqual(["select", "hand", "draw", "memo", "head", "table", "page"]);
+  expect(undo).toHaveBeenCalledOnce(); expect(redo).toHaveBeenCalledOnce(); expect(add).toHaveBeenCalledOnce();
+});
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });

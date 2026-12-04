@@ -7,6 +7,14 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "캔버스 노트를 읽을 수 없어 편집을 잠갔습니다": "Canvas notes could not be read. Editing is locked",
+  "다른 창에서 이 판이 바뀌었습니다": "This board changed in another window",
+  "계정이 바뀌어 캔버스 노트 저장을 멈췄습니다": "Canvas note saving stopped because the account changed",
+  "복원된 자료와 달라 캔버스 노트 저장을 멈췄습니다": "Canvas note saving stopped because the data was restored",
+  "캔버스 노트를 저장하지 못했습니다. 이 창에 초안을 보관하고 있습니다": "Canvas notes could not be saved. Your draft is kept in this window",
+  "캔버스 노트가 저장 한도를 넘었습니다. 내용을 줄여 주세요": "Canvas notes exceed the save limit. Please reduce their size",
+  "이 창 것으로 덮기": "Overwrite with this window",
+  "다른 창 것 불러오기": "Load the other window's version",
   "Page": "Page",
   "부모 캔버스에서 다시 놓을 수 있습니다": "Place it again in its parent canvas",
   "Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다": "Cannot change canvases during a connected Comfy run",

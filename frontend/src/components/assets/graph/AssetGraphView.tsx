@@ -6,9 +6,15 @@
 //   A 누른 채 왼쪽 끌기 = 고른 카드(없으면 누른 키워드·태그의 카드)를 끄는 방향으로 한 줄 정리(후디니식) ·
 //   H(자동 정렬, 캔버스와 같은 지정) = 고른 것 둘레로 정렬 · I = 고른 카드 안으로 · U = 한 단계 밖으로 · 가운데 누르기 = 키워드·태그만 또렷하게(Jay 11-26) ·
 //   카드를 판 밖으로 끌기 = 원본 끌어내기(캔버스·프롬프트·바탕화면) · 카드 우클릭 = 크게 보기·정보·원본 복사·원본 위치·다운로드 · Ctrl+A = 전부 고르기(Jay 11-27).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../../../api";
+import { api, type GraphNotesData, type GraphNotesPlace } from "../../../api";
+import { getAccountNamespace } from "../../../lib/accountScope";
+import { hubHasFeature, subscribeHubFeatures } from "../../../lib/hubFeatures";
+import { memoBackground } from "../../../lib/sceneMemo";
+import { STORAGE_KEYS } from "../../../lib/storageKeys";
+import { EMPTY_NOTES, openGraphNotes } from "./assetGraphNotes";
+import { GraphNotesLayer, type GraphNotesHandle } from "./GraphNotesLayer";
 import { downloadOne } from "../../../lib/download";
 import { clampMenuPosition } from "../../../lib/folderContextMenu";
 import type { SpotlightAssetDragItem } from "../../../lib/spotlightAssetRefs";
@@ -20,7 +26,7 @@ import { backgroundKeysBlocked, dropFocusAfterPress, isTypingTarget, useLooseKey
 import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
 import { boardShown, cameraAt, centerOf, readQuickmark, sameCamera, useQuickmarkKeys, writeQuickmark, type Quickmark, type QuickmarkArea, type QuickmarkCenter, type QuickmarkNotice } from "../../../lib/quickmarks";
 import { QuickmarkToast } from "../../common/QuickmarkToast";
-import { SceneToolRail } from "../../scene/SceneToolRail";
+import { SceneToolRail, type DrawSettings, type SceneRailTool } from "../../scene/SceneToolRail";
 import { alignNodes, alignWayOf, type AlignWay } from "../../../lib/sceneLayout";
 import { minimapViewBox } from "../../../lib/sceneViewport";
 import { FrameCornersIcon, MapIcon, StepIcon } from "../../common/ViewIcons";
@@ -41,6 +47,7 @@ import {
 } from "./assetGraphStore";
 
 export interface AssetGraphViewProps {
+  notesPlace?: GraphNotesPlace;
   project: string;
   place: string; // 기억의 열쇠 — 바뀌면 부모가 key 로 새로 그린다
   store: Store;
@@ -121,7 +128,7 @@ type Press =
   | { kind: "align"; id: number; sx: number; sy: number; ref: string; targets: string[]; way: string; dots: boolean } // dots = 점(키워드·태그)을 줄 세운다
   | { kind: "center"; id: number; sx: number; sy: number; additive: boolean };
 /** 되돌리기 한 칸 — 조절판 값(열림·접힘은 빼고 되살린다)과 옮긴 카드·점 자리. 확대·화면 이동·고른 점은 넣지 않는다(보는 것이지 바꾼 것이 아니다). */
-interface GraphSnap { settings: GraphSettings; pins: Record<string, Point>; anchors: Record<string, Point> }
+interface GraphSnap { settings: GraphSettings; pins: Record<string, Point>; anchors: Record<string, Point>; notes: GraphNotesData }
 
 /** 점이 차지하는 자리 — 글자 크기(text, 조절판 '텍스트 크기')만큼 이름 부분을 키운다(배치·맞추기가 커진 글자를 피하게). */
 const anchorSize = (label: string, kind: string, count: number, text = 1) =>
@@ -349,7 +356,33 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const [groupDrag, setGroupDrag] = useState<{ ids: string[]; dx: number; dy: number } | null>(null); // 고른 카드 여러 장을 같이 끄는 중
   const [anchorDrag, setAnchorDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const [alignHeld, setAlignHeld] = useState(false); // A 를 누르고 있나
-  const [railTool, setRailTool] = useState<"select" | "hand">("select"); // 왼쪽 도구 막대 — 손이면 왼쪽 끌기 = 화면 이동
+  const [railTool, setRailTool] = useState<SceneRailTool>("select");
+  const notesEnabled = useSyncExternalStore(subscribeHubFeatures, () => hubHasFeature("asset_graph_notes_v1"));
+  const account = getAccountNamespace();
+  const notesKey = JSON.stringify(props.notesPlace ?? { workspace_id: "", project, dir: dirSegments.join("/"), view: "files" });
+  const notesSession = useMemo(() => openGraphNotes(account, JSON.parse(notesKey) as GraphNotesPlace), [account, notesKey]);
+  const notesState = useSyncExternalStore(notesSession.subscribe, notesSession.snapshot);
+  const notes = notesEnabled ? notesState.data : EMPTY_NOTES;
+  const notesDisabled = !notesEnabled || !notesState.ready || notesState.corrupt;
+  const notesRef = useRef<GraphNotesHandle>(null);
+  const [noteSizes, setNoteSizes] = useState<{ id: string; w: number; h: number }[]>([]);
+  const onNoteBounds = useCallback((bounds: { id: string; w: number; h: number }[]) => {
+    setNoteSizes(previous => JSON.stringify(previous) === JSON.stringify(bounds) ? previous : bounds);
+  }, []);
+  const [drawSettings, setDrawSettings] = useState<DrawSettings>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.sceneDrawSettings) || "null");
+      return { tool: raw?.tool === "eraser" ? "eraser" : "pen", width: raw?.width === 6 ? 6 : 2, color: /^#[0-9a-f]{6}$/i.test(raw?.color) ? raw.color : "#ffffff" };
+    } catch { return { tool: "pen", width: 2, color: "#ffffff" }; }
+  });
+  const [memoColor, setMemoColor] = useState(() => {
+    try { return memoBackground(localStorage.getItem(STORAGE_KEYS.sceneMemoColor)); } catch { return memoBackground(null); }
+  });
+  const chooseTool = useCallback((tool: SceneRailTool) => { notesRef.current?.finish(); setRailTool(tool); }, []);
+  const selectNote = useCallback(() => { setPicked(new Set()); setSelected([]); setTagging(null); }, []);
+  useEffect(() => { if (notesEnabled) void notesSession.load(); }, [notesEnabled, notesSession]);
+  useLayoutEffect(() => { if (notesDisabled) setRailTool(tool => tool === "hand" ? tool : "select"); }, [notesDisabled, notesSession]);
+  useLayoutEffect(() => { setRailTool("select"); setNoteSizes([]); }, [notesSession]);
   const [alignDrag, setAlignDrag] = useState<Record<string, Point> | null>(null); // A 끌기 중 줄 세운 자리(미리 보기)
   const [alignDots, setAlignDots] = useState<Record<string, Point> | null>(null); // 가운데를 고른 A 끌기 — 줄 세운 점 자리(미리 보기)
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -359,20 +392,30 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const press = useRef<Press | null>(null);
 
   // 되돌리기 — 이 폴더의 그래프를 여는 동안만(폴더를 옮기면 새로 시작). 바꾸기 직전의 상태를 쌓는다.
-  const latest = useRef<GraphSnap>({ settings, pins, anchors: anchorPins });
-  latest.current = { settings, pins, anchors: anchorPins };
+  const latest = useRef<GraphSnap>({ settings, pins, anchors: anchorPins, notes });
+  latest.current = { settings, pins, anchors: anchorPins, notes };
   const history = useRef({ undo: [] as GraphSnap[], redo: [] as GraphSnap[], chain: null as string | null, at: 0 });
   const remember = useCallback((chain: string | null = null) => {
     const h = history.current, now = Date.now();
-    if (chain && h.chain === chain && now - h.at < CHAIN_MS) { h.at = now; return; }
+    if (chain && h.chain === chain && (chain.startsWith("note-text:") || now - h.at < CHAIN_MS)) { h.at = now; return; }
     h.undo.push(latest.current);
     if (h.undo.length > HISTORY_MAX) h.undo.shift();
     h.redo = []; h.chain = chain; h.at = now;
   }, []);
   const breakChain = useCallback(() => { history.current.chain = null; }, []);
+  useLayoutEffect(() => { history.current = { undo: [], redo: [], chain: null, at: 0 }; }, [notesSession, notesState.reset]);
+  const changeNotes = useCallback((data: GraphNotesData, chain?: string) => {
+    remember(chain); latest.current = { ...latest.current, notes: data }; notesSession.edit(data);
+    setView(previous => previous ?? lastShownRef.current);
+  }, [remember, notesSession]);
   // 미끄러지는 중(아래 '미끄러지기')에 조절판 값이 바뀌면 카드를 그 자리에 잠깐 세운다 — 400장은 다시 배치하는 동안(약 60ms) 화면 일이 멈추는데
   //  카드는 합성기에서 혼자 가고 선은 멈춰 110px 까지 벌어졌다(실측 11-26). 새 배치가 오면 선 자리에서 이어 가고, 배치가 안 바뀌었으면 다음 프레임에 다시 간다.
   const seenRef = useRef<GraphLayout | null>(null), lastShownRef = useRef<GraphView | null>(null);
+  const noteZoom = useCallback(() => lastShownRef.current?.z ?? 1, []);
+  const noteToWorld = useCallback((x: number, y: number) => {
+    const box = boxRef.current?.getBoundingClientRect(), camera = lastShownRef.current;
+    return { x: (x - (box?.left ?? 0) - (camera?.x ?? 0)) / (camera?.z ?? 1), y: (y - (box?.top ?? 0) - (camera?.y ?? 0)) / (camera?.z ?? 1) };
+  }, []);
   const glideRef = useRef<{ raf: number; from: GraphLayout; to: GraphLayout; anims: Animation[]; fromView: GraphView | null; toView: GraphView | null } | null>(null);
   const applySettings = useCallback((make: (prev: GraphSettings) => GraphSettings) => {
     const glide = glideRef.current;
@@ -391,6 +434,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   }, [remember, applySettings]);
   /** from 의 마지막 칸을 되살리고 지금 상태를 to 에 쌓는다 — 되돌리기·다시 하기가 같은 길. 되살릴 것이 없으면 false. */
   const travel = (from: GraphSnap[], to: GraphSnap[]) => {
+    notesRef.current?.finish();
     const snap = from.pop();
     if (!snap) return false;
     to.push(latest.current);
@@ -398,6 +442,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     applySettings((prev) => ({ ...snap.settings, panelOpen: prev.panelOpen, panelMini: prev.panelMini, sections: prev.sections, mapOpen: prev.mapOpen }));
     setPins(snap.pins);
     setAnchorPins(snap.anchors);
+    if (!notesDisabled && snap.notes !== notesSession.snapshot().data) notesSession.edit(snap.notes);
+    latest.current = snap;
     return true;
   };
 
@@ -529,12 +575,16 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     for (const point of layout.cards.values()) { xs.push(point.x - cardW / 2, point.x + cardW / 2); ys.push(point.y - cardH / 2, point.y + cardH / 2); }
     for (const [id, point] of layout.anchors) { const a = anchorById.get(id); const s = a ? anchorSize(a.label, a.kind, a.count, textSize) : { w: 40, h: 30 }; xs.push(point.x - s.w / 2, point.x + s.w / 2); ys.push(point.y - s.h / 2, point.y + s.h / 2); }
     for (const box of layout.boxes) { xs.push(box.x0, box.x1); ys.push(box.y0, box.y1); }
+    for (const note of notes.items) {
+      const measured = noteSizes.find(size => size.id === note.id);
+      xs.push(note.x, note.x + (measured?.w || note.w || 176)); ys.push(note.y, note.y + (measured?.h || note.h || 44));
+    }
     const hidden = (panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0) + RAIL_W;
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
     const z = Math.max(ZOOM_MIN, Math.min(1.2, (size.w - hidden - 60) / Math.max(1, maxX - minX), (size.h - 60) / Math.max(1, maxY - minY)));
     return { z, x: RAIL_W + (size.w - hidden) / 2 - ((minX + maxX) / 2) * z, y: size.h / 2 - ((minY + maxY) / 2) * z };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size.w, size.h, layout, cardW, cardH, anchorById, panelShown, centerLabel, textSize]);
+  }, [size.w, size.h, layout, cardW, cardH, anchorById, panelShown, centerLabel, textSize, notes, noteSizes]);
   const shown = view ?? fitView();
 
   // 기억 — 고른 점·카드·화면·옮긴 자리가 바뀌면 조금 뒤에 적는다(끄는 동안 매번 쓰지 않게). 고른 카드는 누른 차례, 마지막 = I 가 들어갈 카드.
@@ -995,8 +1045,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail")) return;
+    if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail, .scene-palette, .scene-draw-palette, .agv-notes-status")) return;
     stopQuickmarkGlide();
+    if (notesRef.current?.press(e)) return;
+    if (railTool === "select") { notesRef.current?.clear(); breakChain(); }
     boxRef.current?.focus({ preventScroll: true });
     if (e.button === 1 || (e.button === 0 && railTool === "hand")) {
       e.preventDefault();
@@ -1232,6 +1284,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // 키 — Esc = 태그 입력 닫기 → 고른 점 풀기 → 고른 카드 풀기 · # = 고른 카드에 태그 · Ctrl+Z = 되돌리기 · Ctrl+Shift+Z·Ctrl+Y = 다시 하기 ·
   //  A 누르고 있기 = 끌어서 줄 맞추기(뗄 때는 아래 keyup)
   const onKey = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || notesRef.current?.blocksKeys()) return;
     if (isTypingTarget(e.target) || e.isComposing || backgroundKeysBlocked()) return;
     if (isAlignKey(e)) {
       if (!alignHeld) setAlignHeld(true);
@@ -1319,7 +1372,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     writeGraphPlace(store, place, EMPTY_GRAPH_PLACE);
   }, [store, place, remember, applySettings]);
 
-  if (tooMany || !cards.length) {
+  if (tooMany || (!cards.length && !notesEnabled)) {
     return <div className="agv agv-empty" ref={boxRef}>
       <div className="agv-empty-card">
         {tooMany
@@ -1361,13 +1414,28 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       <div className="agv-grid" aria-hidden="true" style={shown ? { backgroundSize: `${GRID_PX * shown.z}px ${GRID_PX * shown.z}px`,
         transform: `translate(${gridShift(shown.x, GRID_PX * shown.z)}px, ${gridShift(shown.y, GRID_PX * shown.z)}px)` } : undefined} />
       {shown && (
-        <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}</div>
+        <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}
+          {notesEnabled && <GraphNotesLayer key={`${account}:${notesKey}`} ref={notesRef} data={notes} session={notesSession} disabled={notesDisabled} reset={notesState.reset}
+            tool={railTool} drawSettings={drawSettings} memoColor={memoColor} onTool={chooseTool} onChange={changeNotes}
+            onSelect={selectNote} onBounds={onNoteBounds} toWorld={noteToWorld} zoom={noteZoom} />}
+        </div>
       )}
       {/* 캔버스와 같은 왼쪽 도구 막대 — 노트(그리기·메모·제목·표)·페이지·노드 추가는 숨김, 선택·손·되돌리기·다시 4단추(설계 v3 §5) */}
-      <SceneToolRail tool={railTool} notes={false} page={false} label={t("그래프 도구")}
-        onTool={(tool) => setRailTool(tool === "hand" ? "hand" : "select")}
+      <SceneToolRail tool={railTool} notes={notesEnabled} notesDisabled={notesDisabled} page={false} label={t("그래프 도구")}
+        onTool={chooseTool} drawSettings={drawSettings} onDrawSettings={value => { setDrawSettings(value); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(value)); } catch { /* optional preference */ } }}
+        memoColor={memoColor} onMemoColor={value => { setMemoColor(value); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, value); } catch { /* optional preference */ } }}
         onUndo={() => { const h = history.current; if (!press.current) travel(h.undo, h.redo); }}
         onRedo={() => { const h = history.current; if (!press.current) travel(h.redo, h.undo); }} />
+      {notesEnabled && (notesState.error || notesState.corrupt || notesState.overLimit) && <div className="agv-notes-status" role="status" onPointerDown={event => event.stopPropagation()}>
+        {t(notesState.corrupt ? "캔버스 노트를 읽을 수 없어 편집을 잠갔습니다" : notesState.error === "revision" ? "다른 창에서 이 판이 바뀌었습니다"
+          : notesState.error === "account" ? "계정이 바뀌어 캔버스 노트 저장을 멈췄습니다" : notesState.error === "restore" ? "복원된 자료와 달라 캔버스 노트 저장을 멈췄습니다"
+          : notesState.error ? "캔버스 노트를 저장하지 못했습니다. 이 창에 초안을 보관하고 있습니다" : "캔버스 노트가 저장 한도를 넘었습니다. 내용을 줄여 주세요")}
+        {notesState.error === "network" && <button onClick={notesSession.retry}>{t("다시")}</button>}
+        {notesState.error === "revision" && <>
+          <button disabled={notesState.corrupt} onClick={notesSession.overwrite}>{t("이 창 것으로 덮기")}</button>
+          <button onClick={notesSession.reload}>{t("다른 창 것 불러오기")}</button>
+        </>}
+      </div>}
       <QuickmarkToast notice={quickmarkNotice} />
       {marquee && <div className="agv-marquee" style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1),
         width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }} />}
