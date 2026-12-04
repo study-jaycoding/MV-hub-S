@@ -19,7 +19,66 @@ from app import db, repo
 from app.repo import identity, manage, trash
 from app.repo import asset_graph_notes as graphnotes
 from test_scene_notebook import notebook_db, restore_generation
-from test_asset_graph_notes import PLACE, board, memo, insert_raw, stored
+from test_asset_graph_notes import PLACE, board, memo, group, insert_raw, stored
+
+
+@pytest.mark.parametrize('target_present', [False, True])
+def test_graph_groups_remap_collision_and_target_members_win(notebook_db, target_present):
+    source = {**board(memo('s')), 'groups': [group('same'), group('clash', name='old'), group('source')],
+              'members': {'same-card': 'same', 'clash-card': 'clash', 'both': 'clash'}}
+    target = {**board(memo('t')), 'groups': [group('same'), group('clash', name='new')], 'members': {'both': 'same'}}
+    insert_raw(graphnotes.encode(source), owner='old')
+    if target_present:
+        insert_raw(graphnotes.encode(target), owner='new')
+    with db.get_connection() as conn:
+        identity.remap_creator_uid(conn, 'old', 'new')
+    result = graphnotes.get_notes('new', **PLACE)['data']
+    if not target_present:
+        assert result == source
+    else:
+        assert result['groups'][:2] == target['groups']
+        assert len(result['groups']) == 4
+        new_id = next(g['id'] for g in result['groups'] if g['name'] == 'old')
+        assert new_id not in {'same', 'clash', 'source'}
+        assert result['members'] == {'same-card': 'same', 'clash-card': new_id, 'both': 'same'}
+        assert result['items'] == target['items'] + source['items']
+    graphnotes.validate_shape(result)
+    before = stored()
+    assert len(before) == 1
+    with db.get_connection() as conn:
+        assert identity.remap_creator_uid(conn, 'old', 'new') == 0
+    assert stored() == before
+
+
+@pytest.mark.parametrize('owner', ['old', 'new'])
+def test_graph_groups_on_only_one_side_survive(notebook_db, owner):
+    extra = {'groups': [group()], 'members': {'p': 'g'}}
+    for uid in ('old', 'new'):
+        insert_raw(graphnotes.encode({**board(), **(extra if uid == owner else {})}), owner=uid)
+    with db.get_connection() as conn:
+        identity.remap_creator_uid(conn, 'old', 'new')
+    assert graphnotes.get_notes('new', **PLACE)['data'] == {**board(), **extra}
+
+
+def test_graph_groups_merge_over_limit_stays_readable(notebook_db):
+    for uid, start, end in [('old', 0, 26), ('new', 26, 51)]:
+        insert_raw(graphnotes.encode({**board(), 'groups': [group(str(i)) for i in range(start, end)]}), owner=uid)
+    with db.get_connection() as conn:
+        identity.remap_creator_uid(conn, 'old', 'new')
+    result = graphnotes.get_notes('new', **PLACE)
+    assert result['over_limit'] and not result.get('corrupt')
+    assert len(result['data']['groups']) == 51 and len(stored()) == 1
+
+
+@pytest.mark.parametrize('owner', ['old', 'new'])
+def test_graph_groups_corrupt_collision_preserves_both_raw_rows(notebook_db, owner):
+    for uid in ('old', 'new'):
+        insert_raw(graphnotes.encode({**board(), 'groups': [group(name='' if uid == owner else 'ok')]}), owner=uid)
+    before = stored()
+    for _ in range(2):
+        with db.get_connection() as conn:
+            identity.remap_creator_uid(conn, 'old', 'new')
+        assert stored() == before
 
 
 @pytest.mark.parametrize('same', [False, True])

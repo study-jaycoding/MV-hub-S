@@ -9,6 +9,8 @@ import { collectRenderGenCardIds } from "../../../lib/sceneEdges";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { StepIcon } from "../../common/ViewIcons";
 import { useExpandedFloat } from "./useExpandedFloat";
+import { InputCount } from "./ListCard";
+import { generationInputKind } from "../../../lib/sceneMedia";
 
 export function RenderCard({
   card,
@@ -203,6 +205,8 @@ export function RenderCard({
       ) : (
         bar
       )}
+      {/* 입력 개수 — 이어진 생성물 전부(체크 해제 포함), 결과 없는 카드는 안 셈 */}
+      <InputCount kinds={gcids.map((cid) => generationInputKind(cardsById.get(cid), genData))} />
       <span className="scene-port in" title={"렌더 입력\n생성 카드를 이어 모은다"} />
       <span
         className="scene-port out"

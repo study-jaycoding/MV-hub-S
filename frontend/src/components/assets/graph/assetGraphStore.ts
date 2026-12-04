@@ -63,7 +63,7 @@ export function parseGraphSettings(raw: unknown): GraphSettings {
     depth: Math.round(num(raw.depth, 1, 3, d.depth)),
     linkKeywords: bool(raw.linkKeywords, d.linkKeywords),
     keywordCount: Math.round(count),
-    groupBy: raw.groupBy === "tag" ? "tag" : "keyword",
+    groupBy: raw.groupBy === "tag" || raw.groupBy === "group" ? raw.groupBy : "keyword",
     stcOn: bool(raw.stcOn, d.stcOn),
     nameOn: bool(raw.nameOn, d.nameOn),
     textOn: bool(raw.textOn, d.textOn),

@@ -17,6 +17,7 @@ export const CANVAS_TOOL_PATHS = {
   note: "M5 3h14v12l-5 6H5zM14 21v-6h5",
   head: "M4 5h16M12 5v15M8 20h8",
   table: "M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16",
+  group: "M8 3H7a4 4 0 0 0-4 4v1M12 3h3M19 3.5A4 4 0 0 1 21 7v1M21 12v3M20.5 19A4 4 0 0 1 17 21h-1M12 21H9M5 20.5A4 4 0 0 1 3 17v-1M3 12v-1M7 7h4v4H7zM13 7h4v4h-4zM7 13h4v4H7z",
   page: "M8 3h12v15H8zM4 7v14h12",
   undo: "M9 5 4 10l5 5M4 10h9a7 7 0 0 1 7 7",
   redo: "m15 5 5 5-5 5M20 10h-9a7 7 0 0 0-7 7",

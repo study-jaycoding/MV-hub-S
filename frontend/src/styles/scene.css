@@ -909,6 +909,22 @@
   opacity: 0; transition: opacity 0.12s ease;
 }
 .scene-card.sel .scene-card-hd.scene-card-hd-float { opacity: 1; }
+/* 입력 개수(List·Render·View, Jay 2026-12-04 확정 4차 시안) — 이름표 줄 오른쪽 끝(노드 오른쪽 위 바깥)에 바탕 없는 종류 색 숫자를
+   회색 / 로 나눈다(캔버스 경로 판 페이지 숫자 .scene-page-cap 과 같은 글씨). 평소 숨김 → 노드 올림·고름 때만. 멀리 볼 때는 숨김. */
+.scene-input-count {
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 4; height: 26px;
+  display: inline-flex; align-items: center; pointer-events: none; white-space: nowrap;
+  font-size: 13px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  opacity: 0; transform: scale(0.9); transform-origin: 100% 50%; transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.scene-card:hover > .scene-input-count, .scene-card.sel > .scene-input-count { opacity: 1; transform: none; }
+.scene-input-count .sep { margin: 0 3px; color: #6c717b; font-weight: 600; }
+.scene-input-count .k-image { color: #7fa9ff; }
+.scene-input-count .k-video { color: var(--accent); }
+.scene-input-count .k-audio { color: #d8b4fe; }
+.scene-input-count .k-text { color: #f3f4f6; }
+.scene-card.scene-card-list[data-list-expanded] > .scene-input-count, .scene-card.scene-card-render[data-list-expanded] > .scene-input-count { right: -30%; }
+.scene-board[data-lod-low] .scene-input-count { display: none; }
 /* 아이콘만 있는 이름표(New·Comfy)는 좌우 여백 6px — 알약이 아이콘에 맞게(전엔 글 이름표 11px 이라 New 가 넓었다, Jay 12-01) */
 .scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; padding-left: 6px; padding-right: 6px; }
 /* 힉스필드 로고는 그림 속 여백이 커서 16px 이면 'C' 보다 작아 보인다 — 22px 로 키우고 음수 여백으로 이름표 높이는 그대로(Jay 12-01) */

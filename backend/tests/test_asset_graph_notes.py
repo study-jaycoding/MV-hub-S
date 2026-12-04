@@ -39,6 +39,60 @@ def stored():
         return [tuple(row) for row in conn.execute('SELECT * FROM asset_graph_note ORDER BY owner_uid,dir')]
 
 
+def group(gid='g', **extra):
+    return {'id': gid, 'name': '그룹', 'color': '#AaBbcC', **extra}
+
+
+def test_groups_optional_roundtrip_and_exact_bounds(client):
+    data = {**board(memo()), 'groups': [group('g' * 200, name=' ' + '가' * 40 + ' ')], 'members': {'p' * 1000: 'g' * 200}}
+    assert put(client, data).status_code == 200
+    assert client.get(PATH, params=PLACE).json()['data'] == data
+    for data in ({**board(), 'groups': []}, {**board(), 'members': {}}, board()):
+        store.validate_shape(data)
+    fifty = {**board(), 'groups': [group(str(i)) for i in range(50)]}
+    assert put(client, fifty, 1).status_code == 200
+
+
+@pytest.mark.parametrize('change', [
+    {'groups': None}, {'groups': {}}, {'groups': [None]},
+    {'groups': [group('')]}, {'groups': [group('x' * 201)]}, {'groups': [group(3)]},
+    {'groups': [group(), group()]}, {'groups': [group(name='   ')]},
+    {'groups': [group(name='a' * 41)]}, {'groups': [group(name=3)]},
+    {'groups': [group(color='#abc')]}, {'groups': [group(color='#abcdef\n')]},
+    {'groups': [group(color='abcdef')]}, {'groups': [group(color='#gg1234')]},
+    {'members': []}, {'members': None}, {'members': {'': 'g'}},
+    {'members': {'p' * 1001: 'g'}}, {'members': {'p': 'missing'}}, {'members': {'p': []}},
+])
+def test_invalid_groups_reject_write_and_mark_saved_row_corrupt(client, change):
+    data = {**board(memo()), 'groups': [group()], 'members': {'p': 'g'}, **change}
+    response = put(client, data)
+    assert response.status_code == 400
+    assert response.json()['detail'] == 'invalid_graph_note_group'
+    assert stored() == []
+    insert_raw(store.encode(data))
+    before = stored()
+    assert client.get(PATH, params=PLACE).json()['corrupt'] is True
+    assert stored() == before
+
+
+def test_non_string_member_key_rejected_before_json_conversion():
+    with pytest.raises(ValueError, match='^invalid_graph_note_group$'):
+        store.validate_shape({**board(), 'groups': [group()], 'members': {1: 'g'}})
+
+
+def test_51_groups_are_over_limit_not_corrupt_and_reducible(client):
+    data = {**board(), 'groups': [group(str(i)) for i in range(51)]}
+    response = put(client, data)
+    assert response.status_code == 400
+    assert response.json()['detail'] == 'graph_notes_limit_exceeded'
+    insert_raw(store.encode(data))
+    result = client.get(PATH, params=PLACE).json()
+    assert result['over_limit'] is True and not result.get('corrupt')
+    assert result['data'] == data
+    data['groups'].pop()
+    assert put(client, data, 3).status_code == 200
+
+
 @pytest.fixture
 def client(notebook_db, monkeypatch):
     monkeypatch.setattr(routes.repo, 'get_my_uid', lambda: 'u')

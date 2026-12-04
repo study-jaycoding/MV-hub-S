@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import uuid
 
 from ..db import get_connection
@@ -9,6 +10,7 @@ from .restore_generation import database_generation, require_restore_generation
 
 MAX_BYTES = 512 * 1024
 MAX_ITEMS = 500
+MAX_GROUPS = 50
 _WHERE = 'owner_uid=? AND workspace_id=? AND project=? AND dir=? AND view=?'
 
 
@@ -23,6 +25,23 @@ def validate_shape(data):
     """SceneCard essentials only; optional/future fields survive unchanged."""
     if not isinstance(data, dict) or type(data.get('v')) is not int or data['v'] != 1 or not isinstance(data.get('items'), list):
         raise ValueError('invalid_graph_notes')
+    groups = data.get('groups', [])
+    members = data.get('members', {})
+    if not isinstance(groups, list) or not isinstance(members, dict):
+        raise ValueError('invalid_graph_note_group')
+    group_ids = set()
+    for group in groups:
+        if not isinstance(group, dict):
+            raise ValueError('invalid_graph_note_group')
+        gid, name, color = (group.get(k) for k in ('id', 'name', 'color'))
+        if (not isinstance(gid, str) or not 1 <= len(gid) <= 200 or gid in group_ids
+                or not isinstance(name, str) or not 1 <= len(name.strip()) <= 40
+                or not isinstance(color, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', color)):
+            raise ValueError('invalid_graph_note_group')
+        group_ids.add(gid)
+    if any(not isinstance(key, str) or not 1 <= len(key) <= 1000
+           or not isinstance(gid, str) or gid not in group_ids for key, gid in members.items()):
+        raise ValueError('invalid_graph_note_group')
     ids = set()
     for item in data['items']:
         if not isinstance(item, dict):
@@ -67,7 +86,7 @@ def decode(raw):
 
 
 def exceeds_limits(data, raw):
-    return len(data['items']) > MAX_ITEMS or len(raw.encode('utf-8')) > MAX_BYTES
+    return len(data['items']) > MAX_ITEMS or len(data.get('groups', [])) > MAX_GROUPS or len(raw.encode('utf-8')) > MAX_BYTES
 
 
 def _snapshot(row):
@@ -143,6 +162,30 @@ def remap(conn, old, new):
                         reserved.add(sid)
                         item = {**item, 'id': sid}
                     target['items'].append(item)
+                if 'groups' in source or 'groups' in target:
+                    groups = target.setdefault('groups', [])
+                    by_group = {group['id']: group for group in groups}
+                    reserved_groups = set(by_group) | {group['id'] for group in source.get('groups', [])}
+                    remapped = {}
+                    for group in source.get('groups', []):
+                        gid = group['id']
+                        existing = by_group.get(gid)
+                        if existing == group:
+                            continue
+                        if existing is not None:
+                            new_id = uuid.uuid4().hex
+                            while new_id in reserved_groups:
+                                new_id = uuid.uuid4().hex
+                            reserved_groups.add(new_id)
+                            remapped[gid] = new_id
+                            group = {**group, 'id': new_id}
+                        groups.append(group)
+                    if 'members' in source or 'members' in target:
+                        target['members'] = {**{key: remapped.get(gid, gid) for key, gid in source.get('members', {}).items()},
+                                             **target.get('members', {})}
+                elif 'members' in source:
+                    target.setdefault('members', source['members'])
+                validate_shape(target)
                 raw = encode(target)
             except (ValueError, TypeError, OverflowError, RecursionError):
                 continue
