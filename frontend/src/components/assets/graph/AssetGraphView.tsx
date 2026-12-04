@@ -1436,12 +1436,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     writeGraphPlace(store, place, EMPTY_GRAPH_PLACE);
   }, [store, place, remember, applySettings]);
 
-  if (tooMany || (!cards.length && !notesEnabled)) {
+  if (tooMany) {
     return <div className="agv agv-empty" ref={boxRef}>
       <div className="agv-empty-card">
-        {tooMany
-          ? t("카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.").replace("{n}", String(cards.length)).replace("{max}", String(GRAPH_MAX_CARDS))
-          : t("이 폴더에 보이는 카드가 없습니다.")}
+        {t("카드 {n}장 — 그래프는 {max}장까지 그립니다. 폴더로 들어가거나 필터·검색으로 줄이세요.").replace("{n}", String(cards.length)).replace("{max}", String(GRAPH_MAX_CARDS))}
       </div>
       <QuickmarkToast notice={quickmarkNotice} />
     </div>;
@@ -1469,7 +1467,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (card.kind === "file") menuRows.push({ key: "download", label: t("다운로드"), icon: MENU_ICON.download, run: () => { void downloadOne(api.assetFileUrl(project, card.file.path), card.file.name); } });
   }
   return (
-    <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "") + (railTool === "hand" ? " agv-hand" : "")} ref={boxRef} tabIndex={0}
+    <div className={"agv" + (!cards.length && !notesEnabled ? " agv-empty" : "") + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "") + (railTool === "hand" ? " agv-hand" : "")} ref={boxRef} tabIndex={0}
       style={{ "--agv-text": textSize } as CSSProperties}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor") restorePaint(p.paint); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
@@ -1479,6 +1477,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {/* 점 격자 — 바탕색 그대로 그 위에, 간격 22px × 배율·화면 이동만큼 한 칸 안에서 민다(Jay 12-02 — 캔버스와 같음) */}
       <div className="agv-grid" aria-hidden="true" style={shown ? { backgroundSize: `${GRID_PX * shown.z}px ${GRID_PX * shown.z}px`,
         transform: `translate(${gridShift(shown.x, GRID_PX * shown.z)}px, ${gridShift(shown.y, GRID_PX * shown.z)}px)` } : undefined} />
+      {!cards.length && !notesEnabled && <div className="agv-empty-card">{t("이 폴더에 보이는 카드가 없습니다.")}</div>}
       {fileDrop && <div className={fileDrop.folder === undefined ? "agv-file-drop-ghost" : "agv-file-drop-hint"}
         style={{ left: fileDrop.x + 12, top: fileDrop.y + 12 }} role="status">
         {fileDrop.folder === undefined
@@ -1486,7 +1485,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
           : t("{folder}에 넣기 · {n}개").replace("{folder}", fileDrop.name).replace("{n}", String(fileDrop.count))}
       </div>}
       {shown && (
-        <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}
+        <div className="agv-world" style={{ transform: viewTransform(shown) }}>{cards.length || notesEnabled ? world : null}
           {notesEnabled && <GraphNotesLayer key={`${account}:${notesKey}`} ref={notesRef} data={notes} session={notesSession} disabled={notesDisabled} reset={notesState.reset}
             tool={railTool} drawSettings={drawSettings} memoColor={memoColor} onTool={chooseTool} onChange={changeNotes}
             onSelect={selectNote} onBounds={onNoteBounds} toWorld={noteToWorld} zoom={noteZoom} onBreakChain={breakChain} isGraphKey={isGraphActionKey} />}
