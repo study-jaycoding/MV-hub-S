@@ -14,6 +14,7 @@ export type Rgba = [number, number, number, number];
 const ACCENT = "#c4e84a"; // --accent(styles/base.css) — 연결선·끝 점·틀·그룹 기본색
 const MUTED = "#8b909c"; // --muted(styles/base.css)
 const REST_RIM: Rgba = [1, 1, 1, 0.1]; // 노드 평소 틀 = scene.css .scene-card 의 rgba(255, 255, 255, 0.1)(Jay 12-04 시안 C)
+const SEL_RIM_ALPHA = 0.5; // 고름·방금 생성 틀 = scene.css .scene-card.sel·.glow 의 자기 색 50%(Jay 12-04 투명도 시안 ③)
 const FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
 
 /** '#rrggbb'·'#rgb' → 0..1 RGBA. 읽을 수 없는 색은 강조색. */
@@ -303,7 +304,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const isHead = card.kind === "head";
     // 평소 틀: 제목은 틀이 없고, 최종(★) 결과는 그림 안 금색 틀이 그 자리라(DOM 도 .final 은 금색) 흰 틀을 얹지 않는다
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
-    const border: Rgba = isHead ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b") : sel || glow ? hexRgba(pc) : rest;
+    const border: Rgba = isHead ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
     cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: isHead ? 0 : card.kind === "set" ? 14 : 12, border, borderWidth: isHead ? 0 : 2, hidden: false, z });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;

@@ -407,7 +407,8 @@
 /* --bw = 카드 테두리 두께. 카드 테두리는 늘 이 값으로 정한다 — 연결점 고리(.scene-port)가 같은 값으로 자리를 잡아
    점과 어긋나지 않는다(Jay 2026-10-29 '원 안의 점은 항상 정렬'). 시험 scenePortRingAlign 이 지킨다.
    노드 틀(Jay 2026-10-29 통일, 10-30 3→2px · 안 B): 모든 노드 2px · 평소 = 옅은 흰색 10%(Jay 12-04 시안 C, 전엔 투명) ·
-   올리면 자기 색(--pc) 65% · 고르면 같은 2px 불투명(아래 .sel — 바깥 링 없음) · 방금 생성 = 불투명 + 자기 색 빛(.glow).
+   올리면 자기 색(--pc) 30% · 고르면 같은 2px 자기 색 50%(아래 .sel — 바깥 링 없음) · 방금 생성 = 50% + 자기 색 빛(.glow)
+   (Jay 12-04 투명도 시안 ③, 전엔 올림 65%·고름 불투명 — 올림은 고름보다 늘 옅게).
    종류별로는 --pc 만 정한다(포트 색 절). 서버에 없는 레퍼런스·리스트는 같은 규칙을 빨강으로(아래 off-server).
    평소 색은 결과 노드(.has-node .linb-node)와 GPU 판(features/canvas/gpu/gpuScene.ts REST_RIM)도 같은 값이다. */
 .scene-card {
@@ -416,7 +417,7 @@
   border: var(--bw) solid rgba(255, 255, 255, 0.1);
   background: #0c0d11; box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4); cursor: grab;
 }
-.scene-card:hover { border-color: color-mix(in srgb, var(--pc, var(--accent)) 65%, transparent); }
+.scene-card:hover { border-color: color-mix(in srgb, var(--pc, var(--accent)) 30%, transparent); }
 /* 가져오는 중인 파일의 자리 표시(28회차, Jay 결정) — 놓은(붙인) 자리의 점선 상자. 올라가면 그 자리가 진짜 카드가 된다. 보드의 끌기·범위
    선택을 가로채지 않는다(pointer-events:none, 실패 뒤의 ✕ 만 받는다). lib/useSceneClipboardDrop 의 pendingImports. */
 .scene-import-ghost {
@@ -476,13 +477,13 @@
 }
 .scene-board[data-lod-low]:not(.wiring):not(.cutting) .scene-dot.idle { display: none; }
 .scene-card:active { cursor: grabbing; }
-/* 서버에 없는 레퍼런스(Jay 2026-09-29) — 빨간 테두리(앱 오류색). 2026-10-30 부터 다른 노드처럼 평소엔 안 보이고, 올리면 빨강 65% ·
-   고르면 빨강 불투명(고리·선 색은 노드 자기 색 그대로). 안의 빨간 빗금·글자가 평소의 표시다.
+/* 서버에 없는 레퍼런스(Jay 2026-09-29) — 빨간 테두리(앱 오류색). 2026-10-30 부터 다른 노드처럼 평소엔 안 보이고, 올리면 빨강 30% ·
+   고르면 빨강 50%(12-04 다른 노드와 같이 낮춤, 고리·선 색은 노드 자기 색 그대로). 안의 빨간 빗금·글자가 평소의 표시다.
    판정은 서버(assets.locate). 테두리는 받은 사람(서버 어디에도 없음)만 — 가진 사람(이 PC 설치 폴더 안 사본에만
    있음)은 그림 그대로 + 오른쪽 위 마크만 둔다(Jay 2026-09-29 뒤 결정, 붙는 곳은 SceneBoard 의 missingHere). */
 .scene-card-ref.off-server:hover,
-.scene-card-list.off-server:hover { border-color: color-mix(in srgb, #ff6b6b 65%, transparent); }
-.scene-card.sel.off-server { border-color: #ff6b6b; }
+.scene-card-list.off-server:hover { border-color: color-mix(in srgb, #ff6b6b 30%, transparent); }
+.scene-card.sel.off-server { border-color: color-mix(in srgb, #ff6b6b 50%, transparent); }
 /* 레퍼런스 이름표(이미지/영상/오디오)는 2026-10-30 부터 다른 노드처럼 카드 위에 뜨는 이름표(.scene-card-hd-float, 고를 때만)다
    — 전엔 그림 위에 글씨만 얹어 그림에 묻혔다(Jay). 미디어는 그대로 카드를 꽉 채운다. */
 .scene-card-ref .scene-card-inner { position: relative; }
@@ -598,7 +599,7 @@
 .scene-textfloat {
   position: absolute; z-index: 20; left: -30%; top: calc(0px - var(--bw)); width: 160%; min-height: calc(100% + 20px);
   display: flex; flex-direction: column; border-radius: 12px; background: #000; cursor: default;
-  box-shadow: 0 0 0 2px var(--pc, var(--accent)), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 텍스트 노드 자기 색·노드 틀 두께(보라 2px — 고른 노드처럼, Jay 2026-10-30) */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 텍스트 노드 자기 색·노드 틀 두께(보라 2px — 고른 노드처럼 50%, Jay 2026-10-30·12-04) */
 }
 .scene-textfloat .scene-textedit {
   flex: 1; max-height: 60vh; border-radius: 12px; padding: 12px 12px 30px; font-size: 13px;
@@ -748,7 +749,7 @@
 .scene-card-list.lk-empty { --lc: #8a909a; }
 .scene-card-list.lk-mixed,
 .scene-card-list.lk-invalid { --lc: #ff6b6b; }
-/* 서버 어디에도 없는 레퍼런스가 든 리스트(Jay 2026-09-29) — 레퍼런스 카드와 같은 빨간 테두리 규칙(위 off-server 절 — 평소 숨김·올림 65%·고름 불투명,
+/* 서버 어디에도 없는 레퍼런스가 든 리스트(Jay 2026-09-29) — 레퍼런스 카드와 같은 빨간 테두리 규칙(위 off-server 절 — 평소 숨김·올림 30%·고름 50%,
    '이 PC 에만'은 칸의 마크만) */
 .scene-card-hd.list { color: var(--lc); background: color-mix(in srgb, var(--lc) 10%, transparent); }
 .scene-listnode-body {
@@ -1009,7 +1010,7 @@
 .scene-listfloat {
   position: absolute; z-index: 20; left: -30%; top: calc(0px - var(--bw)); width: 160%; min-height: calc(100% + 20px);
   display: flex; flex-direction: column; border-radius: 12px; background: #0c0d11; cursor: default;
-  box-shadow: 0 0 0 2px var(--pc, var(--accent)), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 노드 자기 색·노드 틀 두께(텍스트 노드와 같다) */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 노드 자기 색 50%·노드 틀 두께(텍스트 노드와 같다) */
 }
 .scene-listfloat :is(.scene-card-inner, .scene-listnode-body) { flex: 1 0 auto; }
 .scene-listfloat .scene-listnode-body { justify-content: flex-start; }
@@ -1391,17 +1392,17 @@
 .scene-card-genbody.scene-genfail::before {
   content: "⚠"; font-size: 46px; line-height: 1; color: #ff5b5b; margin-bottom: 2px;
 }
-/* 선택 카드 — 같은 노드 틀(2px)을 자기 색 불투명으로(Jay 2026-10-29 통일 — 전엔 라임 테두리 + 바깥 링 3px) */
-.scene-card.sel { border-color: var(--pc, var(--accent)); z-index: 5; }
+/* 선택 카드 — 같은 노드 틀(2px)을 자기 색 50%로(Jay 2026-10-29 통일 — 전엔 라임 테두리 + 바깥 링 3px · 12-04 불투명 → 50%) */
+.scene-card.sel { border-color: color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent); z-index: 5; }
 /* 방금 생성됨 — 라임 glow(맥동)로 '방금 만들어졌다'를 직관 표시. 카드 클릭 시 JS 가 해제.
    ★맥동은 카드의 box-shadow 가 아니라 덧댄 층의 opacity 로 낸다. box-shadow 는 합성만으로
    끝나지 않아 매 프레임 카드를 다시 그리고, 캔버스가 소수 배율일 때 그 안 글자가 프레임마다
    다르게 래스터되어 '글씨가 떨린다'. 2026-09-15 실측(Jay 신고): DPR 1.5 에서 글자 채널 차이
    98/255(눈에 보이는 크기), 이 애니메이션만 끄면 모든 배율에서 0. opacity 는 합성으로 끝난다. */
-/* 빛 색 = 자기 색(Jay 2026-10-29 통일 — 테두리는 고른 것처럼 불투명, 전엔 라임 링 2px + 라임 빛). */
+/* 빛 색 = 자기 색(Jay 2026-10-29 통일 — 테두리는 고른 것과 같은 50%, 전엔 라임 링 2px + 라임 빛). */
 .scene-card.glow {
   z-index: 4;
-  border-color: var(--pc, var(--accent));
+  border-color: color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent);
 }
 /* z-index:-1 — 카드 내용과 포트(연결 원) 위로 덮이지 않게, 종전 box-shadow 와 같은 순서로 그린다.
    ★'방금 생성' 글로우는 **멈춰 있다**(2026-09-20 — 팀 탭 새 항목 글로우와 같은 결정). 종전에는 opacity 를 1.4초 주기로 끝없이 움직였고,
@@ -1413,17 +1414,17 @@
   box-shadow: 0 0 26px 7px color-mix(in srgb, var(--pc, var(--accent)) 78%, transparent);
 }
 /* 결과가 든 생성 카드 = 히스토리 노드(.linb-node)가 뼈대를 대체 → 카드 자체 테두리/배경 제거하고, 노드 틀 규칙(2px · 평소 옅은 흰색 10% ·
-   올림 65% · 고름/방금 생성 불투명)을 그 노드에 준다. 계보 뷰의 선택 링·올림 라임은 캔버스에서 쓰지 않는다. 최종(골드)은 상태색이라 그대로. */
+   올림 30% · 고름/방금 생성 50%)을 그 노드에 준다. 계보 뷰의 선택 링·올림 라임은 캔버스에서 쓰지 않는다. 최종(골드)은 상태색이라 그대로. */
 .scene-card.has-node,
 .scene-card.has-node.sel { --bw: 0px; border: var(--bw) solid transparent; background: transparent; box-shadow: none; }
 .scene-card.has-node .linb-node:not(.final) {
   border: 2px solid rgba(255, 255, 255, 0.1); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
 }
-.scene-card.has-node:hover .linb-node:not(.final) { border-color: color-mix(in srgb, var(--pc, var(--accent)) 65%, transparent); }
+.scene-card.has-node:hover .linb-node:not(.final) { border-color: color-mix(in srgb, var(--pc, var(--accent)) 30%, transparent); }
 .scene-card.has-node.sel .linb-node:not(.final),
-.scene-card.has-node.glow .linb-node:not(.final) { border-color: var(--pc, var(--accent)); }
+.scene-card.has-node.glow .linb-node:not(.final) { border-color: color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent); }
 /* ★캔버스에선 결과 노드 선택 시 확대(scale 1.14)를 끈다 — 끝점·Generate 바는 카드 rect 기준 위치라,
-   노드가 rect 밖으로 커지면 그것들과 겹친다. 선택 강조는 위의 불투명 테두리로 충분(계보 뷰만 확대 유지). */
+   노드가 rect 밖으로 커지면 그것들과 겹친다. 선택 강조는 위의 자기 색 테두리로 충분(계보 뷰만 확대 유지). */
 .scene-card .linb-node.sel { transform: none; }
 /* 연결선 — 이어진 선은 모두 실선(Jay 2026-10-29: 점선은 끄는 중의 임시선·미리 이은 선·우회선·짝 화살표만).
    계보 = 라임 · 레퍼런스 카드에서 = 파랑 · 생성물을 레퍼런스로 쓴 연결도 레퍼런스 색(파랑, 전엔 초록 점선). */
@@ -1494,7 +1495,7 @@
 .scene-port.in::before { right: -20px; }
 .scene-port.out { right: calc(0px - var(--port-gap) - var(--ring) / 2 - var(--bw, 0px)); cursor: crosshair; }
 .scene-port.in { left: calc(0px - var(--port-gap) - var(--ring) / 2 - var(--bw, 0px)); }
-/* 노드 종류별 고유색(--pc) — 포트 고리와 노드 틀(평소 35% · 고르면 불투명, 위 .scene-card 절)이 이 색이다. */
+/* 노드 종류별 고유색(--pc) — 포트 고리와 노드 틀(올림 30% · 고르면 50%, 위 .scene-card 절)이 이 색이다. */
 .scene-card-gen { --pc: var(--accent); }
 .scene-card-comfy { --pc: var(--accent); } /* 생성(New) 노드와 같은 라임(Jay 2026-10-30, 전엔 청록 #4dd6c4) */
 .scene-card-render { --pc: #4dd6c4; } /* 전의 Comfy 청록을 물려받는다(Jay 2026-10-30, 전엔 주황 #ffb454) */
