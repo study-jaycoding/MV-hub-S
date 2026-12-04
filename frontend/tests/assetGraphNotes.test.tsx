@@ -485,6 +485,16 @@ describe("그래프 노트 화면", () => {
     expect((await key(document.body, "Delete")).defaultPrevented).toBe(true);
     expect(host.querySelector('[data-graph-note="b"]')).toBeNull(); expect(q('[data-graph-note="a"]')).toBeTruthy();
   });
+  it("여러 개와 함께 골라 둔 표는 첫 누름 아님 — 칸 누름 = 그 칸, Ctrl 칸 = 그 표로 좁혀 칸 (캔버스와 같은 기준)", async () => {
+    const p = place(), memo = data().items[0];
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [memo, normalizeTableCard({ id: "t", kind: "table", x: 0, y: 400 })] }, 1)); await show(p);
+    const sweep = async () => { const board = q(".agv"); await mouse(board, "pointerdown", { clientX: -5000, clientY: -5000 }); await mouse(board, "pointermove", { clientX: 5000, clientY: 5000 }); await mouse(board, "pointerup", { clientX: 5000, clientY: 5000 }); };
+    const cells = () => host.querySelectorAll<HTMLElement>('[role="cell"]'), sel = (id: string) => q(`[data-graph-note="${id}"]`).classList.contains("sel");
+    await sweep(); expect(sel("m") && sel("t")).toBe(true);
+    await tap(cells()[4]); expect(sel("t")).toBe(true); expect(sel("m")).toBe(false); expect(chosenCells()).toBe(1);
+    await sweep(); await tap(cells()[2], { ctrlKey: true });
+    expect(sel("t")).toBe(true); expect(sel("m")).toBe(false); expect(cells()[2].classList.contains("chosen")).toBe(true);
+  });
   it("혼자 고른 표의 Ctrl 칸 누르기 = 표 고름 유지·칸 더하기", async () => {
     const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 })] }, 1)); await show(p);
     const cells = () => host.querySelectorAll<HTMLElement>('[role="cell"]');

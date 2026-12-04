@@ -313,12 +313,13 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       onPointerDown={event => {
         if (tool === "hand" || tool === "draw") return;
         skipMove.current = false;
-        const alone = state.current.selected.length === 1 && state.current.selected[0] === card.id;
-        freshTable.current = card.kind === "table" && !alone ? card.id : null;
+        // 기준 = 누르기 전에 골라져 있었나(캔버스와 같음 — 여럿 중 하나로 골라져 있으면 첫 누름 아님)
+        const wasSelected = state.current.selected.includes(card.id);
+        freshTable.current = card.kind === "table" && !wasSelected ? card.id : null;
         const free = !disabled && event.button === 0 && !(event.target as HTMLElement).closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line");
         if (free && tool === "select") {
-          // 혼자 고른 표의 칸 위 Ctrl/Shift = 칸 넣고 빼기·범위(표가 받는다) — 노트 넣고 빼기가 먼저 가로채면 표 고름이 빠졌다
-          if (alone && (event.target as HTMLElement).closest(".scene-table-cell") && (event.ctrlKey || event.metaKey || event.shiftKey)) { event.stopPropagation(); return; }
+          // 고른 표의 칸 위 Ctrl/Shift = 칸 넣고 빼기·범위(표가 받아 그 표로 좁힌다 — 캔버스와 같음). 노트 넣고 빼기가 먼저 가로채면 표 고름이 빠졌다
+          if (wasSelected && (event.target as HTMLElement).closest(".scene-table-cell") && (event.ctrlKey || event.metaKey || event.shiftKey)) { event.stopPropagation(); return; }
           if (event.ctrlKey || event.metaKey || event.shiftKey) {
             event.stopPropagation(); skipMove.current = true;
             const ids = state.current.selected;

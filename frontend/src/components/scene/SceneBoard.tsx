@@ -1527,7 +1527,10 @@ export function SceneBoard({
     if (changed && action.type === "axis") { tableSelectionRef.current = { cardId }; setTableSelection({ cardId }); }
     return changed;
   };
+  // 이번 누름 전에 골라져 있지 않던 표 — 그 누름의 칸 고르기는 표 통째로 바꾼다(첫 누름 = 표, 다음 누름부터 칸 — Jay 12-04)
+  const freshTableRef = useRef<string | null>(null);
   const selectTablePart = (next: TableSelection) => {
+    if (freshTableRef.current === next.cardId) freshTableRef.current = null; // 그 표를 골랐으면 '첫 누름'은 끝 — 이어 오는 두 번 누르기는 칸으로
     const previous = tableSelectionRef.current;
     if (previous?.editing && (previous.cardId !== next.cardId || previous.row !== next.row || previous.col !== next.col)) tableInputRef.current?.();
     tableSelectionRef.current = next; setTableSelection(next);
@@ -3009,6 +3012,9 @@ export function SceneBoard({
     //  (안 넣으면 새 끌기가 옛 좌표에서 출발해 앞의 이동이 사라진다 — Codex 코드 리뷰).
     layerMoveRef.current?.settle();
     const t = e.target as HTMLElement;
+    // capture 라 칸의 Shift/Ctrl 누름(칸이 mousedown 을 막는다)도 여기서 본다 — 카드 누름 처리가 표를 고르기 전의 고름으로
+    const pressedTable = t.closest<HTMLElement>(".scene-card-table")?.dataset.id ?? null;
+    freshTableRef.current = pressedTable && !selectedRef.current.has(pressedTable) ? pressedTable : null;
     if (t.closest(".scene-tool-rail, .scene-memo-palette, .scene-draw-palette, .scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
     if (isSceneTextEntryTarget(t)) return;
     const ae = document.activeElement as HTMLElement | null;
@@ -4839,7 +4845,7 @@ export function SceneBoard({
                   onRename={showObjectToolbar && ownsTabList() && !currentSceneWindow() ? onRenamePage : undefined} />
               ) : card.kind === "table" ? (
                 <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
-                  onSelection={selectTablePart} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
+                  onSelection={next => selectTablePart(freshTableRef.current === card.id ? { cardId: card.id } : next)} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
                   onHeight={onMemoHeight} flushPending={flushPending} registerInput={finish => { tableInputRef.current = finish; }} />
               ) : card.kind === "memo" ? (
                 <MemoCard card={inner} editing={editTextId === card.id} setEditTextId={setEditTextId} setNodeText={cardFns.setNodeText}
