@@ -157,3 +157,9 @@ def test_transaction_match_keeps_library_change_signal(monkeypatch):
 
 def test_unknown_transaction_result_keeps_library_change_signal(monkeypatch):
     assert DOMAIN_LIBRARY in _balance_report_domains(monkeypatch,None)
+
+
+def test_graph_notes_save_does_not_notify_library_or_assets():
+    from app.mutation_notify import notification_domains
+    assert notification_domains('PUT', '/api/assets/graph-notes', 200) == ()
+    assert notification_domains('PUT', '/api/assets/graph-notes', 409) == ()

@@ -125,6 +125,7 @@ def _reserve_name(conn: sqlite3.Connection, name: str, pid: str) -> None:
 def _asset_name_scopes(owner_uid: Optional[str]) -> dict:
     return {
         "asset_meta": (" AND owner_uid=?", [owner_uid]) if owner_uid is not None else ("", []),
+        "asset_graph_note": (" AND owner_uid=?", [owner_uid]) if owner_uid is not None else ("", []),
         "asset_comment": (" AND is_private=1 AND author=?", [owner_uid]) if owner_uid is not None else ("", []),
         "asset_comment_read": (" AND worker_id=?", [owner_uid]) if owner_uid is not None else ("", []),
     }
@@ -165,6 +166,19 @@ def _move_asset_names(conn: sqlite3.Connection, pid: str, old_names: list[str], 
             else:
                 conn.execute("UPDATE asset_meta SET project=? WHERE project=? AND path=? AND owner_uid=?",
                              (new_name, old_name, row["path"], row["owner_uid"]))
+        scope, args = scopes["asset_graph_note"]
+        for row in conn.execute(f"SELECT * FROM asset_graph_note WHERE project=?{scope}", [old_name, *args]).fetchall():
+            key = tuple(row[k] for k in ("owner_uid", "workspace_id", "dir", "view"))
+            where = "owner_uid=? AND workspace_id=? AND dir=? AND view=? AND project=?"
+            existing = conn.execute(f"SELECT * FROM asset_graph_note WHERE {where}", (*key, new_name)).fetchone()
+            if existing:
+                if row["data"] != existing["data"]:
+                    raise ProjectNameConflictError("그 이름 아래 서로 다른 그래프 노트가 있어 바꿀 수 없습니다")
+                conn.execute(f"UPDATE asset_graph_note SET revision=?,updated_at=datetime('now') WHERE {where}",
+                             (max(row["revision"], existing["revision"]) + 1, *key, new_name))
+                conn.execute(f"DELETE FROM asset_graph_note WHERE {where}", (*key, old_name))
+            else:
+                conn.execute(f"UPDATE asset_graph_note SET project=? WHERE {where}", (new_name, *key, old_name))
         scope, args = scopes["asset_comment"]
         conn.execute(f"UPDATE asset_comment SET project=? WHERE project=?{scope}", [new_name, old_name, *args])
         scope, args = scopes["asset_comment_read"]

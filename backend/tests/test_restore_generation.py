@@ -12,7 +12,9 @@ from app.routers import scenes as scene_router, edit_docs as edit_router, db_tra
 from app.services.scene_writer import SceneWriter
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from app.repo import edit_docs, scene_cards, scene_notebook, scenes_backup
+from app.repo import edit_docs, scene_cards, scene_notebook, scenes_backup, asset_graph_notes
+from app.routers import asset_graph_notes as graph_router
+from test_asset_graph_notes import PLACE, board, memo
 from app.repo.share_commands import RestoreGenerationConflict
 from test_scene_notebook import notebook_db, scene
 
@@ -22,12 +24,38 @@ def generation():
         return conn.execute("SELECT value FROM app_setting WHERE key='share_db_generation'").fetchone()[0]
 
 
+def test_graph_notes_restored_body_and_stale_generation_fence(client, notebook_db, monkeypatch):
+    monkeypatch.setattr(graph_router.repo, 'get_my_uid', lambda: 'u')
+    monkeypatch.setattr(db_transfer, 'AUTH_ENABLED', True)
+    monkeypatch.setattr(db_transfer, 'DATA_DIR', notebook_db)
+    monkeypatch.setattr(config, 'DATA_DIR', notebook_db)
+    path = '/api/assets/graph-notes'
+    old_generation = generation()
+    body = {**PLACE, 'data': board(memo(text='current')), 'restore_generation': old_generation}
+    assert client.put(path, json=body).status_code == 200
+    incoming = notebook_db / 'graph-incoming.db'
+    db.init_db(incoming)
+    backed_up = board(memo(text='backed up note'))
+    with closing(sqlite3.connect(incoming)) as conn:
+        conn.execute('INSERT INTO asset_graph_note(owner_uid,workspace_id,project,dir,view,data,revision) VALUES(?,?,?,?,?,?,?)',
+                     ('u', *PLACE.values(), json.dumps(backed_up), 4))
+        conn.commit()
+    assert db_transfer._install_db(incoming)['ok']
+    read = client.get(path, params=PLACE).json()
+    assert read['data'] == backed_up and read['revision'] == 4
+    assert read['restore_generation'] != old_generation
+    refused = client.put(path, json={**body, 'base_revision': 4})
+    assert refused.status_code == 409
+    assert refused.json()['detail'] == 'restore_generation_changed'
+    assert client.get(path, params=PLACE).json() == read
+
+
 def snapshot():
     with db.get_connection() as conn:
         return list(conn.iterdump())
 
 
-@pytest.mark.parametrize('kind', ['start', 'sync', 'close', 'mirror', 'cards', 'edit', 'edit_restore'])
+@pytest.mark.parametrize('kind', ['start', 'sync', 'close', 'mirror', 'cards', 'edit', 'edit_restore', 'graph'])
 @pytest.mark.parametrize('supplied', [None, 'old-generation'])
 def test_gate_rejects_before_any_write(notebook_db, kind, supplied):
     current = generation()
@@ -48,6 +76,8 @@ def test_gate_rejects_before_any_write(notebook_db, kind, supplied):
             scenes_backup.sync_scene_backups('u', '', [scene()], [], restore_generation=supplied)
         elif kind == 'cards':
             scene_cards.sync_scene_card_links('u', [{'scene_id': 's', 'card_id': 'c', 'generation_id': 'g'}], [], restore_generation=supplied)
+        elif kind == 'graph':
+            asset_graph_notes.put_notes('u', **PLACE, data=board(memo()), base_revision=None, restore_generation=supplied)
         elif kind == 'edit':
             edit_docs.save_edit_backup('u', 'p:s', edit, None, restore_generation=supplied)
         else:
@@ -63,11 +93,12 @@ def client(notebook_db, monkeypatch):
     app = FastAPI()
     app.include_router(scene_router.router)
     app.include_router(edit_router.router)
+    app.include_router(graph_router.router)
     with TestClient(app, headers={'X-MVHub-Expect-Account': 'local', 'X-MVHub-Canvas-Protocol': 'confirm-v1'}) as client:
         yield client
 
 
-@pytest.mark.parametrize('kind', ['start', 'sync', 'close', 'mirror', 'cards', 'edit', 'edit_restore'])
+@pytest.mark.parametrize('kind', ['start', 'sync', 'close', 'mirror', 'cards', 'edit', 'edit_restore', 'graph'])
 @pytest.mark.parametrize('supplied,code', [(None, 409), ('old', 409), ('', 422), ('x' * 201, 422), (1, 422)])
 def test_gate_http(client, monkeypatch, kind, supplied, code):
     if kind in ('start', 'sync', 'close'):
@@ -82,6 +113,8 @@ def test_gate_http(client, monkeypatch, kind, supplied, code):
         method = 'POST' if kind == 'close' else 'PUT'
         path = '/api/scenes/notebook/close' if kind == 'close' else '/api/scenes/backup'
         body = {'token': token, 'request_id': 'a', 'upserts': [scene()]}
+    elif kind == 'graph':
+        method, path, body = 'PUT', '/api/assets/graph-notes', {**PLACE, 'data': board(memo()), 'base_revision': None}
     elif kind == 'cards':
         method, path, body = 'PUT', '/api/scenes/cards', {'removed': [{'scene_id': 's', 'card_id': 'c', 'generation_id': 'g'}]}
     else:

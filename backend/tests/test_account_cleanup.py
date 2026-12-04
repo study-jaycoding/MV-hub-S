@@ -43,6 +43,19 @@ def ghost(status="rejected", hidden=False, email=GHOST):
     return repo.get_account(email)
 
 
+def test_graph_notes_block_account_cleanup_as_assets(world):
+    account = ghost()
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO asset_graph_note(owner_uid,workspace_id,project,dir,view,data,revision) "
+                     "VALUES(?,'w','P','','files','{\"v\":1,\"items\":[]}',1)", (account['creator_uid'],))
+    item = rows()[GHOST]
+    assert item['verdict'] == 'blocked'
+    assert {'kind': '에셋', 'count': 1} in item['reasons']
+    with pytest.raises(cleanup.CleanupRefused):
+        delete()
+    assert repo.get_account(GHOST) is not None
+
+
 def rows():
     return {row["email"]: row for row in cleanup.list_cleanup_accounts(ADMIN)}
 

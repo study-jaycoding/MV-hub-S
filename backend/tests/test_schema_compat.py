@@ -349,6 +349,7 @@ def test_runtime_init_registers_core_without_enabling_pm(tmp_path):
     assert compat.inspect_database(path, "content") == first
     with connect(path) as conn:
         assert conn.execute("SELECT name FROM sqlite_master WHERE name='project_task'").fetchone() is None
+        assert conn.execute("SELECT * FROM asset_graph_note").fetchall() == []
 
 
 def test_destination_migration_rolls_back_ddl_and_ledger_together(tmp_path, monkeypatch):

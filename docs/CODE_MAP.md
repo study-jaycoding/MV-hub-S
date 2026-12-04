@@ -316,6 +316,10 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 
 ## 2. 백엔드
 
+어셋 그래프 노트는 `backend/app/routers/asset_graph_notes.py`(계정 고정·로컬 전용 GET/PUT)와
+`backend/app/repo/asset_graph_notes.py`(본문 검사·revision/복구 세대·손상 보존·신원 통합)가 담당한다.
+읽기는 저장 상한과 분리해 상한 초과 판도 전체를 반환하고, 저장 시에만 500개·512 KiB를 제한한다.
+
 ### 2.1 최상위 (`backend/app/*.py`)
 
 `__init__.py`는 표에서 뺀다.

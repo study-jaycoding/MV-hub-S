@@ -226,7 +226,8 @@ def auth_config():
                      "comment_drawings_v1", "asset_comment_drawings_v1", "external_screen"]
                     + (["agent_chat_v1", "agent_chat_connect_v1"] if agent_chat.enabled() else [])
                     + ([] if AUTH_ENABLED else ["scene_keep_v1"])  # 로컬 전용은 맨 뒤 — '서버 표식 + 로컬 추가' 모양 유지(test_scene_keeps)
-                    + (["scene_writer_confirm_v1"] if not AUTH_ENABLED and scene_writer_enabled() else []),
+                    + (["scene_writer_confirm_v1"] if not AUTH_ENABLED and scene_writer_enabled() else [])
+                    + ([] if AUTH_ENABLED else ["asset_graph_notes_v1"]),
         # 공유 팀 서버 본체인가 — 화면이 auth_enabled 와 함께 허브·서버 직결·격리 로컬(로그인 켬 + 중계 끔)을 나눈다(어셋 그림 §3.2).
         "shared_team_server": is_shared_team_server(),
     }
