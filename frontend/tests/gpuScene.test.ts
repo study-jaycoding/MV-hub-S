@@ -80,9 +80,17 @@ describe("모습 열쇠", () => {
     expect(resized.key).not.toBe(a.key);
   });
 
-  it("고름은 테두리(셰이더 값)로만 — 노드 색 2px, 서버에 없는 레퍼런스면 빨강", () => {
+  it("고름은 테두리(셰이더 값)로만 — 노드 색 2px, 서버에 없는 레퍼런스면 빨강 · 평소는 옅은 흰색 10%(Jay 12-04 시안 C)", () => {
     const off = buildGpuScene(input()).cards[0];
-    expect(off.border[3]).toBe(0);
+    expect(off.border).toEqual([1, 1, 1, 0.1]); // scene.css .scene-card 평소 rgba(255, 255, 255, 0.1)
+    expect(off.borderWidth).toBe(2);
+    // 최종(★) 결과는 그림 안 금색 틀이 그 자리 — 흰 틀을 얹지 않는다(DOM 도 .linb-node.final 은 금색)
+    const gen = { id: "g", kind: "generation", x: 0, y: 0, genId: "x" } as unknown as SceneCard;
+    const finalGen = { x: { id: "x", status: "done", is_final: true, shared: false, is_mine: true, assets: [] } } as never;
+    const fin = buildGpuScene(input({ cards: [{ card: gen, w: 260, h: 200 }], build: { ...build, genData: finalGen } })).cards[0];
+    expect(fin.border[3]).toBe(0);
+    const plain = buildGpuScene(input({ cards: [{ card: gen, w: 260, h: 200 }] })).cards[0];
+    expect(plain.border).toEqual([1, 1, 1, 0.1]);
     const on = buildGpuScene(input({ selected: new Set(["t"]) })).cards[0];
     expect(on.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xb5, 0x7a, 0xff]);
     const ref = { id: "r", kind: "reference", x: 0, y: 0, refs: [] } as unknown as SceneCard;
