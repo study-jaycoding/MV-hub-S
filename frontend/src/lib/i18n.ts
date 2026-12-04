@@ -7,6 +7,15 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "밖으로 끌어 놓으면 어셋·탐색기로 · 원본 복사 {n}장": "Drag outside to Assets or Explorer · Copy {n} originals",
+  "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요": "Downloading originals — drag again shortly",
+  "원본을 준비하지 못했습니다. 다시 끌어주세요.": "Could not prepare originals. Please drag again.",
+  "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요.": "Preparing originals took too long. Please drag again.",
+  "이 PC에 꺼낼 수 있는 원본이 없습니다": "No available originals on this PC",
+  "이 PC에 원본이 없는 결과 {n}장은 빼고 끕니다": "Skipping {n} results without originals on this PC",
+  "한 번에 100개까지 끌어낼 수 있습니다": "You can drag up to 100 files at a time",
+  "{folder}에 넣기 · {n}개": "Add to {folder} · {n} files",
+  "여기에 {n}개 / 지금 폴더 {folder}": "Place {n} files here / Current folder: {folder}",
   "캔버스 노트를 읽을 수 없어 편집을 잠갔습니다": "Canvas notes could not be read. Editing is locked",
   "다른 창에서 이 판이 바뀌었습니다": "This board changed in another window",
   "계정이 바뀌어 캔버스 노트 저장을 멈췄습니다": "Canvas note saving stopped because the account changed",

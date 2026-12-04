@@ -14,8 +14,10 @@ import type { AssetFolderGroup } from "./assetFolderGroups";
 import type { AssetFolderLayout } from "./useAssetFolderTabs";
 import { AssetFolderTable } from "./AssetFolderTable";
 import { AssetSourcePath } from "./AssetSourcePath";
+import { useAssetFolderDrop } from "./useAssetDropImport";
 
 export interface AssetFolderGridProps {
+  onDropFiles?: (files: File[], dir: string) => void;
   project: string;
   groups: AssetFolderGroup[];
   directFiles: AssetNode[];
@@ -135,6 +137,7 @@ function columnsOf(grid: HTMLElement): number {
 export function AssetFolderGrid(props: AssetFolderGridProps) {
   const { project, groups, directFiles, scale, fit, layout, lastViewedPath, initialSelected, scrollRef, onScroll, onEnter, onOpenTab, onPreview } = props;
   const t = useT();
+  const folderDrop = useAssetFolderDrop(props.onDropFiles);
   const [selected, setSelected] = useState<string | null>(initialSelected ?? null);
   // 키보드(Jay 10-22 — 워크스페이스·공유처럼): 방향키 = 옆·위아래 카드를 고르고 초점도 옮긴다 · Enter = 고른 폴더로 들어가기/파일 크게 보기 ·
   //  Esc = 고른 것 풀기. 초점이 BODY·툴바에 있어도 받는다(useLooseKeys). 카드 안 단추에 초점이 있으면 Enter·Space 는 그 단추의 키다.
@@ -226,6 +229,7 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
         audioCount ? `${t("오디오")} ${audioCount}` : ""].filter(Boolean).join(" · ");
       const more = Math.max(0, (children.length || files.length) - STRIP_SHOWN.grid);
       return <article key={folder.path}
+      {...folderDrop(folder.path, folder.name)}
       className={"cut-card ep-card ep-grid assets-folder-card" + (selected === folder.path ? " sel" : "") + (folder.path === measurePath ? " measure-card" : "")} data-folder-path={folder.path}
       onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
       onAuxClick={(event) => {

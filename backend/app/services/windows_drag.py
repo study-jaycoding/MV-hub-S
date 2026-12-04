@@ -40,12 +40,14 @@ class StorageMedium(ct.Structure):
     _fields_ = [("medium", DWORD), ("handle", PTR), ("release", PTR)]
 
 
-def custom_data(payload: str) -> bytes:
+def custom_data(payload: str | list[tuple[str, str]]) -> bytes:
     # Chromium custom_data_helper.cc: Pickle header, count, UTF-16 string pairs.
-    body = struct.pack("<I", 1)
-    for text in (ASSET_MIME, payload):
-        raw = text.encode("utf-16-le")
-        body += struct.pack("<i", len(raw) // 2) + raw + b"\0" * (-len(raw) % 4)
+    pairs = [(ASSET_MIME, payload)] if isinstance(payload, str) else payload
+    body = struct.pack("<I", len(pairs))
+    for pair in pairs:
+        for text in pair:
+            raw = text.encode("utf-16-le")
+            body += struct.pack("<i", len(raw) // 2) + raw + b"\0" * (-len(raw) % 4)
     return struct.pack("<I", len(body)) + body
 
 
@@ -193,7 +195,7 @@ def _set_data(api, obj, format_id: int, data: bytes) -> None:
 
 
 @contextmanager
-def data_object(paths: list[str], payload: str, cancelled: threading.Event | None = None):
+def data_object(paths: list[str], payload: str | list[tuple[str, str]], cancelled: threading.Event | None = None):
     api = _api()
     _check(api.ole.OleInitialize(None))
     obj, pidls = PTR(), []
@@ -314,7 +316,7 @@ def _drag_files_on_thread(paths, payload, started_at_ms, cancelled, source_windo
         return False
 
 
-def drag_files(paths: list[str], payload: str, started_at_ms: int, cancelled: threading.Event, source=None) -> bool:
+def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_at_ms: int, cancelled: threading.Event, source=None) -> bool:
     if cancelled.is_set():
         return False
     if not start_is_current(started_at_ms):

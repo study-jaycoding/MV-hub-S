@@ -2470,6 +2470,13 @@ class NativeDragIn(BaseModel):
     started_at_ms: int = Field(ge=0)
 
 
+class NativeGenerationDragIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    generation_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=100)
+    started_at_ms: int = Field(ge=0)
+    prepare: bool = False
+
+
 _native_drag_lock = threading.Lock()
 
 
@@ -2567,6 +2574,173 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
         raise HTTPException(503, "Windows 파일 드래그 결과를 확인하지 못했습니다. 놓은 폴더를 먼저 확인해주세요. 원본 파일은 이동하지 않았습니다.") from None
     finally:
         _native_drag_lock.release()
+
+
+async def _generation_drag_files(body, request, check_context):
+    from urllib.parse import quote
+    from .. import active_account, config
+    from ..deps import account_author_uids
+    from ..services import media_cache
+    from . import _proxy, asset_sync
+
+    paths, generation_ids, states, seen = [], [], [], set()
+    account = getattr(request.state, "account", None) or {}
+    owners = set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
+    owners.discard(None)
+    for generation_id in dict.fromkeys(body.generation_ids):
+        check_context()
+        generation = await to_thread_non_abandon(repo.get_generation, generation_id)
+        own = bool(generation and generation.get("creator_uid") in owners)
+        # Unattributed, private legacy rows belong only to this account's local DB.
+        own = own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
+        if not own:
+            try:
+                if not _proxy.proxying():
+                    generation = None
+                else:
+                    generation = await to_thread_non_abandon(
+                        _proxy.proxy_json, "GET", "/api/generations/" + quote(generation_id, safe=""))
+                    if not isinstance(generation, dict) or generation.get("id") != generation_id or not generation.get("shared"):
+                        generation = None
+            except HTTPException:
+                check_context()
+                generation = None
+        check_context()
+        count = 0
+        if generation and not generation.get("deleted") and not generation.get("deleted_at"):
+            for asset in generation.get("assets") or []:
+                check_context()
+                if asset.get("type") not in ("image", "video", "audio"):
+                    continue
+                source = asset.get("file_path") or ""
+                target = None
+                try:
+                    if source.startswith("asset-sync:"):
+                        location_id = source[len("asset-sync:"):]
+                        import re
+                        if not re.fullmatch("[a-f0-9]{32}", location_id):
+                            continue
+                        target, _ = await to_thread_non_abandon(
+                            asset_sync._remote_cached_file, location_id, request,
+                            prepare=body.prepare, check_operation=check_context)
+                    else:
+                        if own and source.startswith("/media/"):
+                            target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
+                        if target is None or not target.is_file() or target.stat().st_size == 0:
+                            url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
+                            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                                continue
+                            relative = (await media_cache.cache_url(url, before_download=check_context) if body.prepare
+                                        else await to_thread_non_abandon(media_cache.cached_rel_for, url))
+                            check_context()
+                            target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
+                    check_context()
+                    if (target is None or not target.is_file() or target.stat().st_size <= 0
+                            or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
+                        continue
+                    key = str(path_comparison_key(target))
+                    if key.casefold() in seen:
+                        continue
+                    seen.add(key.casefold())
+                    paths.append(key)
+                    count += 1
+                    if len(paths) > 100:
+                        raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+                except (OSError, HTTPException) as exc:
+                    check_context()
+                    if isinstance(exc, HTTPException) and exc.status_code == 422:
+                        raise
+                    continue
+        if count:
+            generation_ids.append(generation_id)
+        states.append({"generation_id": generation_id, "files": count, "state": "ready" if count else "unavailable"})
+    return paths, generation_ids, states
+
+
+@router.post("/native-drag-generations", dependencies=[Depends(_require_local_assets)])
+async def native_drag_generations(body: NativeGenerationDragIn, request: Request):
+    from .. import active_account, db
+    from ..services import shared_connection
+    from . import _proxy, asset_sync
+
+    require_loopback_browser_request(request, "원본 파일 드래그는 이 PC의 로컬 허브에서만 가능합니다")
+    if shared_connection.is_shared_team_server():
+        raise HTTPException(403, "원본 파일 드래그는 이 PC의 로컬 허브에서만 가능합니다")
+    if not request.headers.get(EXPECT_ACCOUNT_HEADER):
+        raise HTTPException(409, "계정이 바뀌었습니다. 새로고침 후 다시 끌어주세요.")
+    if AUTH_ENABLED and not getattr(request.state, "account", None):
+        raise HTTPException(401, "로그인이 필요합니다")
+    def capture_context():
+        with active_account.transition_lock:
+            operation = asset_sync.capture_local_operation(request)
+            with db.pinned_share_operation(operation):
+                return operation, active_account.account_epoch(), (shared_connection.base_url(), shared_connection.token())
+    operation, epoch, connection = await to_thread_non_abandon(capture_context)
+    cancelled = threading.Event()
+    owner_task = asyncio.current_task()
+
+    def check_context():
+        db.require_share_operation_epoch()
+        if (cancelled.is_set() or active_account.account_epoch() != epoch
+                or (shared_connection.base_url(), shared_connection.token()) != connection):
+            raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 끌어주세요.")
+
+    async def watch_context():
+        while not cancelled.is_set():
+            try:
+                check_context()
+                if owner_task.cancelling() or await request.is_disconnected():
+                    cancelled.set()
+                    return
+            except (HTTPException, db.DatabaseEpochChanged):
+                cancelled.set()
+                return
+            await asyncio.sleep(0.02)
+
+    locked = False
+    try:
+        with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
+            check_context()
+            if not windows_drag.available():
+                raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
+            if not body.prepare:
+                locked = _native_drag_lock.acquire(blocking=False)
+                if not locked:
+                    raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
+                if not windows_drag.start_is_current(body.started_at_ms):
+                    return {"dropped": False, "reason": "expired"}
+            source_window = None if body.prepare else windows_drag.capture_source()
+            if not body.prepare and source_window is None:
+                return {"dropped": False}
+            watcher = asyncio.create_task(watch_context())
+            try:
+                paths, ids, states = await _generation_drag_files(body, request, check_context)
+                check_context()
+                if body.prepare:
+                    return {"ready": bool(paths), "items": states, "generation_ids": ids, "files": len(paths)}
+                if not windows_drag.start_is_current(body.started_at_ms):
+                    return {"dropped": False, "reason": "expired"}
+                if not paths:
+                    return {"dropped": False, "reason": "unavailable"}
+                payload = [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", ids[0])]
+                dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, payload,
+                                                       body.started_at_ms, cancelled, source_window)
+                check_context()
+                return {"dropped": dropped}
+            finally:
+                cancelled.set()
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, "자료가 바뀌었습니다. 다시 끌어주세요.") from None
+    except TimeoutError:
+        return {"dropped": False, "reason": "expired"}
+    except OSError:
+        raise HTTPException(503, "원본 파일을 준비하지 못했습니다. 다시 끌어주세요.") from None
+    finally:
+        if locked:
+            _native_drag_lock.release()
 
 
 class ResolveLibraryDialogIn(BaseModel):

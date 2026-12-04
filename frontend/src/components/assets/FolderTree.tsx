@@ -1,7 +1,7 @@
 // 좌측 폴더 트리(재귀) — 폴더만 표시, 펼침 상태 + 재귀 카운트 배지(미디어 수 또는 소스 수).
 import { useMemo, type MouseEvent } from "react";
 import type { AssetMeta, AssetNode } from "../../types";
-import { FolderTreeView, type FolderTreeItem } from "../common/FolderTreeView";
+import { FolderTreeView, type FolderTreeItem, type FolderFileDropProps } from "../common/FolderTreeView";
 import { flattenFiles, orderAssetFolders } from "./treeUtils";
 import { DRAG_TYPES } from "../../lib/dragTypes";
 import { encodeSceneFolderDrag } from "../../lib/sceneSet";
@@ -51,6 +51,7 @@ export function FolderTree({
   project,
   projectId,
   onContextMenu,
+  fileDropProps,
 }: {
   nodes: AssetNode[];
   current: string;
@@ -63,6 +64,7 @@ export function FolderTree({
   sourceOnly?: boolean;
   project?: string; // 프로젝트별 표시 순서 규칙(예: assets 는 CLIP 맨 아래)
   projectId?: string;
+  fileDropProps?: FolderFileDropProps;
   onContextMenu?: (path: string, name: string, depth: number, e: MouseEvent) => void; // 폴더 줄 우클릭 메뉴(AssetsSidebar)
 }) {
   // 배지 카운트(재귀 flatten)는 tree/meta/필터에만 의존 — 폴더 전환(current 변경)으로는 재계산 안 되게
@@ -82,6 +84,7 @@ export function FolderTree({
       onSelect={onSelect}
       onOpenTab={onOpenTab}
       onContextMenu={onContextMenu}
+      fileDropProps={fileDropProps}
       onDragFolder={project ? (path, e) => {
         const payload = encodeSceneFolderDrag({ kind: "asset", project, projectId, path });
         if (!payload) { e.preventDefault(); return; }

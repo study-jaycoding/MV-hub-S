@@ -699,6 +699,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     dropActive,
     importing,
     localImports,
+    importFiles,
     onZoneDragEnter,
     onZoneDragLeave,
     onZoneDragOver,
@@ -1204,6 +1205,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           expanded={expanded}
           onToggleDir={toggleDir}
           onSelectDir={enterFolder}
+          onDropFiles={(files, folder) => { void importFiles(files, folder); }}
           onOpenTab={folderTabs.open}
         />}
 
@@ -1355,10 +1357,12 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               disabled={disabledAssets} onColor={colorAssets} onToggleDisabled={toggleDisabledAssets} onSource={sourceAssets}
               onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree}
               onExportDrag={nativeDragAvailable ? exportGraphDrag : undefined} onInfo={graphInfo} onCopyFiles={copyGraphFiles}
+              onImportFiles={importFiles} importDir={dir}
               // 썸네일 폭 = 그 자리 격자와 같게(Jay 11-27 A안) — 모음 = AssetFolderGrid 표지·직접 파일의 512, 전체 = 격자 칸(AssetCell)과 같은 계산
               thumbPx={showFolders ? 512 : assetCellThumbPx(scale, isList, masonryOn)} />
           ) : showFolders ? (
             <AssetFolderGrid key={folderGridKey} project={project} groups={visibleGroups}
+              onDropFiles={(files, folder) => { void importFiles(files, folder); }}
               directFiles={folderGroups.directFiles} initialSelected={backTo?.key === folderGridKey ? backTo.path : null}
               scale={folderScale} fit={folderFit} layout={folderLayout} lastViewedPath={lastViewed.startsWith(`${project}|`) ? lastViewed.slice(project.length + 1) : undefined} scrollRef={gridRef} onScroll={onContentScroll}
               onEnter={enterFolder} onOpenTab={folderTabs.open} onPreview={openPreview} />

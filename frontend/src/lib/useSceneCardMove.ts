@@ -11,6 +11,9 @@ import {
 } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
 
+let resultNativeDragActive = false;
+export const isResultNativeDragActive = () => resultNativeDragActive;
+
 interface GroupFrame {
   id: string;
   frame: { x: number; y: number; w: number; h: number };
@@ -117,6 +120,11 @@ export interface SceneLayerMove {
 }
 
 interface UseSceneCardMoveOptions {
+  nativeResultDrag?: {
+    prepare: (cards: SceneCard[]) => { start: () => Promise<void>; cancel: () => void } | null;
+    discard: () => boolean;
+    hint: (ids: string[], active: boolean) => void;
+  };
   canvasRef: { readonly current: HTMLDivElement | null };
   layerMoveRef: MutableRefObject<SceneLayerMove | null>;
   cardsRef: { readonly current: SceneCard[] };
@@ -332,6 +340,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       speed: 0,
     };
     let relocated = false;
+    let resultDrag: ReturnType<NonNullable<UseSceneCardMoveOptions["nativeResultDrag"]>["prepare"]> = null;
+    let exporting = false;
 
     const move = (moveEvent: MouseEvent) => {
       if (!moved && Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4) {
@@ -339,6 +349,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
       const latest = optionsRef.current;
       if (!moved) {
+        resultDrag = latest.nativeResultDrag?.prepare(targetIds.flatMap(id => cardsById.has(id) ? [cardsById.get(id)!] : [])) ?? null;
         latest.setDraggingIds(targetIds);
         // 좌표를 넣기 **전에** 올린다 — 보드가 이 순간 손에 든 카드(카드 속이 쥐고 있는 객체)를 기억해 둔다
         if (!wholeBoard) latest.setMoveOrigins(origins);
@@ -346,6 +357,21 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
       moved = true;
       latest.scrollRef.current?.classList.add("dragging");
+      const box = latest.scrollRef.current?.getBoundingClientRect();
+      if (resultDrag && box && (moveEvent.clientX < box.left - 12 || moveEvent.clientX > box.right + 12
+        || moveEvent.clientY < box.top - 12 || moveEvent.clientY > box.bottom + 12)) {
+        exporting = true;
+        if (latest.nativeResultDrag?.discard()) {
+          resultNativeDragActive = true;
+          latest.nativeResultDrag.hint(targetIds, true);
+          void resultDrag.start().finally(() => {
+            resultNativeDragActive = false;
+            latest.nativeResultDrag?.hint([], false);
+          });
+          return;
+        }
+        exporting = false;
+      }
 
       const now = performance.now();
       const elapsed = now - velocityWindow.time;
@@ -412,6 +438,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     };
 
     const cleanupDrag = (dropped: boolean, discarded = false) => {
+      if (!exporting) { resultDrag?.cancel(); optionsRef.current.nativeResultDrag?.hint([], false); }
       const latest = optionsRef.current;
       latest.scrollRef.current?.classList.remove("dragging");
       endSceneDragPointer((dropped || discarded) && moved, discarded);

@@ -7,6 +7,9 @@ import { api } from "../../api";
 import { loadString, saveString } from "../../lib/storage";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
 import type { SpotlightAssetDragItem } from "../../lib/spotlightAssetRefs";
+import { t } from "../../lib/i18n";
+import { getAccountNamespace } from "../../lib/accountScope";
+import { APP_EVENTS } from "../../lib/appEvents";
 
 let nativeDragPending = false;
 // 서버 NativeDragIn.paths 상한과 같게 — 끌기 한 번이라 나눠 보낼 수 없다(넘으면 서버가 422 원문을 돌려줬다).
@@ -15,6 +18,61 @@ const NATIVE_DRAG_MAX_FILES = 100;
 export function nativeDragBrowserSupported(): boolean {
   return ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) &&
     /Windows/.test(navigator.userAgent) && /(?:Chrome|Chromium|Edg)\//.test(navigator.userAgent);
+}
+
+/** Prepare while the mouse is still inside the canvas; never wait at the boundary. */
+export function prepareNativeGenerationDrag(generationIds: string[], onPrepared?: (files: number) => void) {
+  const controller = new AbortController();
+  const account = getAccountNamespace();
+  let prepared: Awaited<ReturnType<typeof api.nativeGenerationDrag>> | null = null;
+  let failed = false;
+  let overLimit = false;
+  let finished = false;
+  const cancel = () => { controller.abort(); cleanup(); };
+  const accountChanged = () => { if (account !== getAccountNamespace()) cancel(); };
+  const unsubscribe = subscribeApiPause(() => { if (getApiPause()) cancel(); });
+  const cleanup = () => {
+    unsubscribe();
+    window.removeEventListener(APP_EVENTS.accountUpdated, accountChanged);
+    window.removeEventListener("storage", accountChanged);
+  };
+  window.addEventListener(APP_EVENTS.accountUpdated, accountChanged);
+  window.addEventListener("storage", accountChanged);
+  if (generationIds.length <= NATIVE_DRAG_MAX_FILES) {
+    void api.nativeGenerationDrag(generationIds, true, Date.now(), controller.signal)
+      .then(result => { prepared = result; if (!controller.signal.aborted) onPrepared?.(result.files ?? 0); })
+      .catch(error => { failed = true; overLimit = String(error).includes("100"); });
+  }
+  return {
+    cancel,
+    async start() {
+      if (finished) return;
+      finished = true;
+      try {
+        if (controller.signal.aborted || pausedExport() || nativeDragPending) return;
+        if (generationIds.length > NATIVE_DRAG_MAX_FILES || overLimit) {
+          flashMsg(t("한 번에 100개까지 끌어낼 수 있습니다")); return;
+        }
+        if (!prepared?.ready) {
+          flashMsg(t(failed ? "원본을 준비하지 못했습니다. 다시 끌어주세요."
+            : prepared ? "이 PC에 꺼낼 수 있는 원본이 없습니다"
+            : "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요"));
+          return;
+        }
+        const missing = prepared.items?.filter(item => !item.files).length ?? 0;
+        if (missing) flashMsg(t("이 PC에 원본이 없는 결과 {n}장은 빼고 끕니다").replace("{n}", String(missing)));
+        nativeDragPending = true;
+        try {
+          const result = await api.nativeGenerationDrag(generationIds, false, Date.now(), controller.signal);
+          if (!controller.signal.aborted && result.reason) flashMsg(t(result.reason === "expired"
+            ? "원본 준비에 시간이 걸려 시작하지 않았습니다. 다시 끌어주세요."
+            : "이 PC에 꺼낼 수 있는 원본이 없습니다"));
+        } finally { nativeDragPending = false; }
+      } catch (error) {
+        if (!controller.signal.aborted) flashMsg(String(error));
+      } finally { cancel(); }
+    },
+  };
 }
 
 export function startNativeAssetDrag(event: React.DragEvent, project: string, items: SpotlightAssetDragItem[]): (() => void) | null {

@@ -236,3 +236,10 @@
 .agv-note-drawing { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .agv-notes-status { position: absolute; top: 12px; left: 70px; right: 280px; z-index: 12; padding: 10px 12px; border: 1px solid #947646; border-radius: 8px; background: #29241b; color: #fff0d2; font-size: 12px; }
 .agv-notes-status button { margin-left: 8px; }
+.agv-card[data-file-drop] { outline: 2px solid var(--accent, #c8f04a); outline-offset: 2px; }
+.agv-file-drop-hint, .agv-file-drop-ghost {
+  position: absolute; z-index: 100; pointer-events: none; padding: 8px 12px;
+  border: 1px solid var(--accent, #c8f04a); border-radius: 18px;
+  background: #222; color: var(--accent, #c8f04a); font-size: 12px;
+}
+.agv-file-drop-ghost { border-style: dashed; border-radius: 8px; min-width: 150px; min-height: 72px; }

@@ -252,11 +252,13 @@ def _response(path, name=None):
         headers={'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Cache-Control':'private, no-cache'})
 
 
-def _remote_cached_file(location_id,request):
+def _remote_cached_file(location_id,request, *, prepare=True, check_operation=None):
     connection=(_proxy.base_url(),_proxy.token())
     owner=_local_owner(request)
     account_key=active_account.account_key() or ''
     def check_context():
+        if check_operation is not None:
+            check_operation()
         db.require_share_operation_epoch()
         if ((shared_connection.base_url(),shared_connection.token()) != connection
                 or _local_owner(request) != owner or (active_account.account_key() or '') != account_key):
@@ -264,8 +266,13 @@ def _remote_cached_file(location_id,request):
     check_context()
     # The server repeats its project ACL check even when this PC already has the bytes.
     info=_proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
+    def download(*args, **kwargs):
+        check_context()
+        if not prepare:
+            raise HTTPException(status_code=409,detail='asset_bytes_not_prepared')
+        return _proxy.stream_download(*args, **kwargs)
     path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
-        server_origin=connection[0],download=_proxy.stream_download,check_context=check_context)
+        server_origin=connection[0],download=download,check_context=check_context)
     return path,info['name']
 
 

@@ -34,7 +34,7 @@ const queued = (id: string) => ({ saved: [], skipped: [], queued: [{ sync_id: id
 const row = (id: string, state: string) => ({ sync_id: id, state, project_name: "P" });
 let root: Root;
 let zone: ReturnType<typeof useAssetDropImport>;
-let imported: ReturnType<typeof vi.fn>;
+let imported: ReturnType<typeof vi.fn<(project: string) => boolean | void | Promise<boolean | void>>>;
 let host: HTMLDivElement;
 function Host({ project = "P" }: { project?: string }) { zone = useAssetDropImport({ project, dir: "refs", onImported: imported }); return null; }
 async function flush() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
@@ -51,7 +51,7 @@ beforeEach(() => {
   mocks.upload.mockReset(); mocks.status.mockReset(); mocks.flash.mockReset(); mocks.epoch = 0;
   mocks.download.mockReset(); mocks.download.mockResolvedValue(true); mocks.projects.mockReset(); mocks.tree.mockReset(); mocks.meta.mockReset(); localStorage.clear();
   mocks.status.mockResolvedValue({ destinations: [] });
-  imported = vi.fn(); host = document.createElement("div"); root = createRoot(host);
+  imported = vi.fn<(project: string) => boolean | void | Promise<boolean | void>>(); host = document.createElement("div"); root = createRoot(host);
   act(() => root.render(<Host />));
 });
 afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -69,6 +69,34 @@ it("queued는 완료로 알리지 않고 ready 확인 뒤 한 번 새로고침�
   const count = mocks.status.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
   expect(mocks.status).toHaveBeenCalledTimes(count);
+});
+
+it("대상 폴더와 sync_id의 최종 target_name으로 자리를 알린다 — 비슷한 이름은 추측하지 않는다", async () => {
+  const placed = vi.fn();
+  mocks.upload.mockResolvedValue(queued("one"));
+  await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
+  expect(mocks.upload).toHaveBeenCalledWith("P", "other", expect.any(Array));
+  expect(placed).toHaveBeenCalledWith([]);
+  mocks.status.mockResolvedValue({ destinations: [
+    { ...row("unrelated", "ready"), relative_dir: "other", target_name: "same_2.png" },
+    { ...row("one", "ready"), relative_dir: "other", target_name: "same_7.png" },
+  ] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(placed).toHaveBeenLastCalledWith([{ path: "other/same_7.png", index: 0 }]);
+});
+
+it("직접 저장의 saved 경로를 그대로 넘기고 올리는 중 같은 파일은 막는다", async () => {
+  const upload = deferred<{ saved: string[]; skipped: string[] }>(), placed = vi.fn();
+  mocks.upload.mockReturnValue(upload.promise);
+  const file = new File(["one"], "same.png", { lastModified: 1 });
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = zone.importFiles([file], "other", placed);
+    await zone.importFiles([file], "other", placed);
+  });
+  expect(mocks.upload).toHaveBeenCalledTimes(1);
+  await act(async () => { upload.resolve({ saved: ["other/same_4.png"], skipped: [] }); await pending; });
+  expect(placed).toHaveBeenCalledExactlyOnceWith([{ path: "other/same_4.png", index: 0 }]);
 });
 
 it("이전 완료 갱신과 새 반입이 겹쳐도 새 대기 ID를 보존한다", async () => {

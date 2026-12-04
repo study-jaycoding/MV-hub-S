@@ -7,6 +7,10 @@
 //   H(자동 정렬, 캔버스와 같은 지정) = 고른 것 둘레로 정렬 · I = 고른 카드 안으로 · U = 한 단계 밖으로 · 가운데 누르기 = 키워드·태그만 또렷하게(Jay 11-26) ·
 //   카드를 판 밖으로 끌기 = 원본 끌어내기(캔버스·프롬프트·바탕화면) · 카드 우클릭 = 크게 보기·정보·원본 복사·원본 위치·다운로드 · Ctrl+A = 전부 고르기(Jay 11-27).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import type { DragEvent } from "react";
+import { filesFromDataTransfer } from "../../../lib/media";
+import { useDragEndReset } from "../../../lib/useDragEndReset";
+import { acceptsAssetFiles, type AssetImportPlaced } from "../useAssetDropImport";
 import { createPortal } from "react-dom";
 import { api, type GraphNotesData, type GraphNotesPlace } from "../../../api";
 import { getAccountNamespace } from "../../../lib/accountScope";
@@ -47,6 +51,8 @@ import {
 } from "./assetGraphStore";
 
 export interface AssetGraphViewProps {
+  importDir?: string;
+  onImportFiles?: (files: File[], dir: string, onPlaced?: AssetImportPlaced) => Promise<void>;
   notesPlace?: GraphNotesPlace;
   project: string;
   place: string; // 기억의 열쇠 — 바뀌면 부모가 key 로 새로 그린다
@@ -497,23 +503,24 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   //  필터·검색으로 다시 보이는 카드는 폴더 내용이 그대로라 새것이 아니다. 렌더 중 상태 고치기 = React 의 '앞 값과 다르면 맞추기' 방식.
   const [seen, setSeen] = useState(() => ({ tree: props.treeKey, cards, ids: new Set(cards.map((c) => c.id)) }));
   const [hold, setHold] = useState<{ cards: Record<string, Point>; anchors: Record<string, Point> } | null>(null);
+  const [importPlaces, setImportPlaces] = useState<Record<string, Point>>({});
   const [fresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
   const lastLayoutRef = useRef<GraphLayout | null>(null);
   if (seen.tree !== props.treeKey || seen.cards !== cards) {
     const ids = new Set(cards.map((c) => c.id)), last = lastLayoutRef.current;
     const arrived = seen.tree !== props.treeKey ? cards.filter((c) => !seen.ids.has(c.id)).map((c) => c.id) : [];
     setSeen({ tree: props.treeKey, cards, ids });
+    if (arrived.length) setFresh((prev) => new Set([...prev, ...arrived]));
     if (arrived.length && last && seen.ids.size) {
       setHold({ cards: Object.fromEntries([...last.cards].filter(([id]) => ids.has(id))), anchors: Object.fromEntries(last.anchors) });
-      setFresh((prev) => new Set([...prev, ...arrived]));
     }
   }
   const layout = useMemo(() => layoutGraph(model, settings.groupBy, {
     card: { w: cardW, h: cardH }, center: centerSize, aspect: LAYOUT_ASPECT, forces, pins, anchorPins: modeAnchorPins, still: !settings.forceOn,
     anchor: (id) => { const a = anchorById.get(id); return a ? anchorSize(a.label, a.kind, a.count, textSize) : { w: 40, h: 30 }; },
-    ...(hold ? { hold } : {}),
+    ...((hold || Object.keys(importPlaces).length) ? { hold: { cards: { ...hold?.cards, ...importPlaces }, anchors: hold?.anchors ?? {} } } : {}),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [layoutKey, settings.groupBy, cardW, cardH, centerLabel, forcesKey, pins, modeAnchorPins, textSize, settings.forceOn, hold]);
+  }), [layoutKey, settings.groupBy, cardW, cardH, centerLabel, forcesKey, pins, modeAnchorPins, textSize, settings.forceOn, hold, importPlaces]);
   useEffect(() => { lastLayoutRef.current = layout; }, [layout]);
   const home = useMemo(() => homeAnchors(model), [model]);
   // 고른 점이 지금 자료에 없으면(키워드 수를 줄였다·태그를 아직 못 읽었다) 없는 것처럼 그린다 — 지우지는 않는다.
@@ -815,6 +822,40 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const rect = el.getBoundingClientRect();
     return { x: (clientX - rect.left - current.x) / current.z, y: (clientY - rect.top - current.y) / current.z };
   };
+  const [fileDrop, setFileDrop] = useState<{ folder?: string; name: string; x: number; y: number; count: number } | null>(null);
+  useDragEndReset(!!fileDrop, () => setFileDrop(null));
+  const importAlive = useRef(true);
+  useEffect(() => { importAlive.current = true; return () => { importAlive.current = false; }; }, []);
+  useLayoutEffect(() => {
+    const nodes = boxRef.current?.querySelectorAll<HTMLElement>("[data-graph-card]") ?? [];
+    for (const node of nodes) node.toggleAttribute("data-file-drop", node.dataset.graphCard === fileDrop?.folder);
+    return () => { for (const node of nodes) node.removeAttribute("data-file-drop"); };
+  }, [fileDrop]);
+  const fileDropTarget = (event: DragEvent) => {
+    const id = (event.target as Element).closest<HTMLElement>("[data-graph-card]")?.dataset.graphCard;
+    const card = cards.find(card => card.id === id);
+    return card?.kind === "folder" ? { folder: card.group.folder.path, name: card.name } : { name: centerLabel };
+  };
+  const onFileOver = (event: DragEvent) => {
+    if (!props.onImportFiles || !acceptsAssetFiles(event.dataTransfer)) return;
+    event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy";
+    const rect = event.currentTarget.getBoundingClientRect();
+    setFileDrop({ ...fileDropTarget(event), x: event.clientX - rect.left, y: event.clientY - rect.top,
+      count: Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length });
+  };
+  const onFileDrop = (event: DragEvent) => {
+    if (!props.onImportFiles || !acceptsAssetFiles(event.dataTransfer)) return;
+    event.preventDefault(); event.stopPropagation(); setFileDrop(null);
+    const files = filesFromDataTransfer(event.dataTransfer);
+    if (!files.length) return;
+    const target = fileDropTarget(event), point = toWorld(event.clientX, event.clientY);
+    const accountAtDrop = getAccountNamespace(), step = cardW + ALIGN_GAP;
+    if (target.folder === undefined) holdView();
+    void props.onImportFiles(files, target.folder ?? props.importDir ?? "", target.folder === undefined ? items => {
+      if (!importAlive.current || accountAtDrop !== getAccountNamespace()) return;
+      setImportPlaces(previous => ({ ...previous, ...Object.fromEntries(items.map(item => [item.path, { x: point.x + item.index * step, y: point.y }])) }));
+    } : undefined);
+  };
   const cardPos = (id: string) => (drag && drag.id === id ? drag : shownLayout.cards.get(id));
   // 끌기를 시작하면 화면을 그 자리에 세운다 — '화면에 맞추기' 상태로 두면 놓은 뒤 다시 맞추느라 화면 전체가 확대·축소된다
   const holdView = () => { if (!view && shown) setView(shown); };
@@ -921,6 +962,13 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     setHold(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hold, layout]);
+  useEffect(() => {
+    const visible = Object.entries(importPlaces).filter(([id]) => layout.cards.has(id));
+    if (!visible.length) return;
+    setPins(previous => ({ ...previous, ...Object.fromEntries(visible.map(([id, point]) => [id, cardRef(id, point)])) }));
+    setImportPlaces(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !layout.cards.has(id))));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importPlaces, layout]);
   // NEW 는 그 카드를 누르면(골라지면) 지운다
   useEffect(() => {
     if ([...picked].some((id) => fresh.has(id))) setFresh((prev) => new Set([...prev].filter((id) => !picked.has(id))));
@@ -1412,10 +1460,18 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       style={{ "--agv-text": textSize } as CSSProperties}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor") restorePaint(p.paint); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
+      onDragEnter={onFileOver} onDragOver={onFileOver} onDrop={onFileDrop}
+      onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFileDrop(null); }}
       aria-label={t("어셋 그래프")}>
       {/* 점 격자 — 바탕색 그대로 그 위에, 간격 22px × 배율·화면 이동만큼 한 칸 안에서 민다(Jay 12-02 — 캔버스와 같음) */}
       <div className="agv-grid" aria-hidden="true" style={shown ? { backgroundSize: `${GRID_PX * shown.z}px ${GRID_PX * shown.z}px`,
         transform: `translate(${gridShift(shown.x, GRID_PX * shown.z)}px, ${gridShift(shown.y, GRID_PX * shown.z)}px)` } : undefined} />
+      {fileDrop && <div className={fileDrop.folder === undefined ? "agv-file-drop-ghost" : "agv-file-drop-hint"}
+        style={{ left: fileDrop.x + 12, top: fileDrop.y + 12 }} role="status">
+        {fileDrop.folder === undefined
+          ? t("여기에 {n}개 / 지금 폴더 {folder}").replace("{n}", String(fileDrop.count)).replace("{folder}", fileDrop.name)
+          : t("{folder}에 넣기 · {n}개").replace("{folder}", fileDrop.name).replace("{n}", String(fileDrop.count))}
+      </div>}
       {shown && (
         <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}
           {notesEnabled && <GraphNotesLayer key={`${account}:${notesKey}`} ref={notesRef} data={notes} session={notesSession} disabled={notesDisabled} reset={notesState.reset}

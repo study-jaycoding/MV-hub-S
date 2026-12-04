@@ -44,7 +44,7 @@ export interface AssetTransferSummary {
 }
 export interface AssetSyncStatus {
   items: AssetSyncReceipt[];
-  destinations?: { sync_id: string; state: string; project_name: string; last_error_code?: string | null }[];
+  destinations?: { sync_id: string; state: string; project_name: string; relative_dir?: string; target_name?: string; last_error_code?: string | null }[];
   generation_destinations?: { id: string; generation_id: string; project_name: string; relative_dir: string; state: string; ready: number; total: number; last_error?: string | null }[];
   summary?: AssetTransferSummary; // 옛 허브에는 없다
 }
@@ -495,6 +495,13 @@ export const assetsApi = {
 
   nativeAssetDragCapabilities: () =>
     jsonFetch<{ supported: boolean }>("/api/assets/native-drag-capabilities"),
+  nativeGenerationDrag: (generationIds: string[], prepare: boolean, startedAtMs: number, signal: AbortSignal) =>
+    jsonFetch<{ ready?: boolean; files?: number; generation_ids?: string[]; items?: { generation_id: string; files: number; state: string }[]; dropped?: boolean; reason?: string }>("/api/assets/native-drag-generations", {
+      method: "POST",
+      headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
+      body: jsonBody({ generation_ids: generationIds, prepare, started_at_ms: startedAtMs }),
+      signal,
+    }),
   nativeAssetDrag: (project: string, paths: string[], startedAtMs: number, signal: AbortSignal) =>
     jsonFetch<{ dropped: boolean; reason?: "expired" }>("/api/assets/native-drag", {
       method: "POST",

@@ -28,6 +28,7 @@ import { assetIdentityForProject, type AssetImportTarget } from "../shared/contr
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
 import { beginSceneWork, bringSceneForward, canvasSceneTarget, ownsScene, registerCanvasMemory } from "./popupWindows";
 import { getAccountNamespace } from "./accountScope";
+import { isResultNativeDragActive } from "./useSceneCardMove";
 
 type ClipboardDocument = Pick<ReturnType<typeof useCanvasSession>, "target" | "addReferences" | "pasteNodes">;
 
@@ -316,6 +317,7 @@ export function useSceneClipboardDrop(
     if (overSceneWindow(event)) return hideDropHint();
     event.preventDefault();
     event.stopPropagation();
+    if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; hideDropHint(); return; }
     if (optionsRef.current.isViewMode?.()) {
       event.dataTransfer.dropEffect = "none";
       return;
@@ -333,6 +335,7 @@ export function useSceneClipboardDrop(
       if (overSceneWindow(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; return; }
       const current = optionsRef.current;
       if (current.frozenRef.current) return;
       if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 씬의 창에서 넣어 주세요."); return; }

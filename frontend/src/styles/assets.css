@@ -1307,3 +1307,9 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 .asset-local-actions { display: flex; justify-content: space-between; gap: 5px; margin-top: 6px; align-items: center; font-size: 10px; }
 .asset-local-actions button { padding: 3px 5px; font-size: inherit; }
 .asset-local-ref { color: var(--accent); cursor: grab; }
+[data-file-drop-hint] { position: relative; outline: 2px solid var(--accent, #c8f04a); outline-offset: -2px; }
+[data-file-drop-hint]::after {
+  content: attr(data-file-drop-hint); position: absolute; z-index: 30; left: 8px; bottom: 4px;
+  pointer-events: none; padding: 3px 8px; border-radius: 12px; background: #222;
+  color: var(--accent, #c8f04a); font-size: 11px; white-space: nowrap;
+}

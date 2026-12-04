@@ -1259,6 +1259,58 @@ describe("그래프 화면", () => {
     expect(props.onEnter).toHaveBeenLastCalledWith("assets");
   });
 
+  const fileDrag = (target: Element, type: string, asset = false) => act(() => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 340, clientY: 260 });
+    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files", "application/x-ch-genlist", "application/x-ch-gen", ...(asset ? ["application/x-ch-asset"] : [])],
+      files: [new File(["image"], "same.png")], items: [], dropEffect: "none" } });
+    target.dispatchEvent(event);
+  });
+
+  it("그래프 폴더는 그 폴더로 한 번만 받고 x-ch-asset은 거절한다", () => {
+    const imported = vi.fn(async () => {});
+    render({ cards: graphCards(true, [group("assets/CH/매튜", matthew)], [], []), onImportFiles: imported, importDir: "current" });
+    const target = host.querySelector('[data-graph-card="assets/CH/매튜"]')!;
+    fileDrag(target, "dragover"); expect(target.hasAttribute("data-file-drop")).toBe(true);
+    expect(host.querySelector(".agv-file-drop-hint")?.textContent).toContain("매튜");
+    fileDrag(target, "drop"); expect(imported).toHaveBeenCalledExactlyOnceWith(expect.any(Array), "assets/CH/매튜", undefined);
+    fileDrag(target, "dragover", true); fileDrag(target, "drop", true); expect(imported).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("빈 그래프·필터로 가려진 카드도 최종 경로가 확인되면 놓은 자리를 고정한다 (hidden=%s)", async hidden => {
+    let placed!: NonNullable<Parameters<NonNullable<AssetGraphViewProps["onImportFiles"]>>[2]>;
+    const imported = vi.fn(async (_files, _dir, callback) => { placed = callback; });
+    const props = render({ cards: hidden ? graphCards(false, [], [], [file("other.png")]) : [], treeKey: "before",
+      onImportFiles: imported, importDir: "assets/CH/매튜" });
+    const board = host.querySelector(".agv")!;
+    fileDrag(board, "dragover"); expect(host.querySelector(".agv-file-drop-ghost")).not.toBeNull();
+    const world = host.querySelector<HTMLElement>(".agv-world")!.style.transform;
+    const numbers = world.match(/-?[\d.]+/g)!.map(Number);
+    const point = { x: (340 - numbers[0]) / numbers[2], y: (260 - numbers[1]) / numbers[2] };
+    fileDrag(board, "drop"); expect(imported).toHaveBeenCalledTimes(1);
+    const finalPath = "assets/CH/매튜/same_7.png";
+    await act(async () => { placed([{ path: finalPath, index: 0 }]); });
+    const updated = { ...props, cards: graphCards(false, [], [], [file(finalPath), file("same_2.png")]), treeKey: "after" };
+    act(() => root.render(<AssetGraphView {...updated} />));
+    const item = host.querySelector<HTMLElement>(`[data-graph-card="${finalPath}"]`)!;
+    expect(parseFloat(item.style.left) + 85).toBeCloseTo(point.x);
+    expect(parseFloat(item.style.top) + 49).toBeCloseTo(point.y);
+    expect(item.classList.contains("fresh")).toBe(true);
+    // Save on unmount; the final path alone is pinned, including the empty-graph case.
+    act(() => root.unmount()); root = createRoot(host);
+    expect(Object.keys(readGraphPlace(props.store, props.place).pins)).toContain(finalPath);
+    expect(readGraphPlace(props.store, props.place).pins["same_2.png"]).toBeUndefined();
+  });
+
+  it("화면을 떠난 뒤 도착한 보관 응답은 다른 그래프에 자리를 붙이지 않는다", async () => {
+    let placed!: NonNullable<Parameters<NonNullable<AssetGraphViewProps["onImportFiles"]>>[2]>;
+    const props = render({ onImportFiles: async (_files, _dir, callback) => { placed = callback!; } });
+    fileDrag(host.querySelector(".agv")!, "drop");
+    act(() => root.render(<AssetGraphView key="other" {...props} place="other-place" />));
+    await act(async () => { placed([{ path: "late.png", index: 0 }]); });
+    act(() => root.unmount()); root = createRoot(host);
+    expect(readGraphPlace(props.store, "other-place").pins["late.png"]).toBeUndefined();
+  });
+
   it("400장 넘으면 그리지 않고 안내", () => {
     const many = Array.from({ length: 401 }, (_, index) => file(`assets/CLIP/c${index}.png`));
     render({ cards: graphCards(false, [], [], many) });

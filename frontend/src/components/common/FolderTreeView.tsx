@@ -12,6 +12,7 @@ const GENERATION_DRAG_TYPES: string[] = [DRAG_TYPES.generationList, DRAG_TYPES.g
 
 /** 줄 표시 세 가지 — 생성 라임·보기 파랑·다빈치 빨강(Jay 2026-10-31). 보기는 생성 위치와 갈렸을 때만 따로 뜬다(판정은 ProjectSection). */
 type RowTone = "see" | "gen" | "dv";
+export type FolderFileDropProps = (path: string, name: string) => React.HTMLAttributes<HTMLElement> & { "data-file-drop-hint"?: string };
 // '생성'은 새 생성의 기본 위치다 — 재생성은 원본 폴더로, 씬 Set 에 이어 만든 것은 그 Set 의 폴더로 간다(Codex 8A 리뷰)
 const SIDE_MARK_TITLE = {
   see: "지금 목록이 보는 폴더",
@@ -87,6 +88,7 @@ export function FolderTreeView({
   onSelect,
   onOpenTab,
   onDropFolder,
+  fileDropProps,
   onDragFolder,
   isDisabled,
   onRowKeyDown,
@@ -109,6 +111,7 @@ export function FolderTreeView({
   onOpenTab?: (path: string) => void;
   // 카드를 이 폴더로 드래그해 놓으면 호출(드롭). 지정 시 폴더 행이 드롭 타깃이 된다.
   onDropFolder?: (path: string, e: DragEvent) => void;
+  fileDropProps?: FolderFileDropProps;
   // 이 폴더를 캔버스 Set 노드로 끌기 시작할 때 호출.
   onDragFolder?: (path: string, e: DragEvent) => void;
   // 이 폴더가 비활성(생략)인가 — true 면 회색 표시.
@@ -142,6 +145,7 @@ export function FolderTreeView({
           onSelect={onSelect}
           onOpenTab={onOpenTab}
           onDropFolder={onDropFolder}
+          fileDropProps={fileDropProps}
           onDragFolder={onDragFolder}
           isDisabled={isDisabled}
           onRowKeyDown={onRowKeyDown}
@@ -167,6 +171,7 @@ function FolderTreeRow({
   onSelect,
   onOpenTab,
   onDropFolder,
+  fileDropProps,
   onDragFolder,
   isDisabled,
   onRowKeyDown,
@@ -187,6 +192,7 @@ function FolderTreeRow({
   onSelect: (path: string) => void;
   onOpenTab?: (path: string) => void;
   onDropFolder?: (path: string, e: DragEvent) => void;
+  fileDropProps?: FolderFileDropProps;
   onDragFolder?: (path: string, e: DragEvent) => void;
   isDisabled?: (path: string) => boolean;
   onRowKeyDown?: (path: string, e: KeyboardEvent) => void;
@@ -348,6 +354,7 @@ function FolderTreeRow({
             : undefined
         }
         {...dropProps}
+        {...fileDropProps?.(node.path, node.name)}
       >
         {base ? (
           // 폴더 아이콘이 펴고 접기 자리다(옛 ▸/▾). 펼 것이 없는 줄·펴고 접기가 없는 트리는 누름을 줄에 넘겨 그 폴더를 고른다.
@@ -413,6 +420,7 @@ function FolderTreeRow({
               onSelect={onSelect}
               onOpenTab={onOpenTab}
               onDropFolder={onDropFolder}
+              fileDropProps={fileDropProps}
               onDragFolder={onDragFolder}
               isDisabled={isDisabled}
               onRowKeyDown={onRowKeyDown}
