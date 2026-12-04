@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -304,6 +306,28 @@ describe("그래프 노트 화면", () => {
     expect(q(".scene-stroke-svg path").getAttribute("stroke-width")).toBe("6"); expect(q(".scene-stroke-svg path").getAttribute("stroke")).toBe("#ffffff");
     await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown"); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
     expect(host.querySelector(".scene-stroke-svg")).toBeNull();
+  });
+  it("펜 선 = 화면 10px 잡는 띠로 고름·캔버스 선 막대(굵게·잠금·삭제)·Delete 로 지움", async () => {
+    const p = place(), line = (id: string, x: number) => ({ id, kind: "stroke" as const, x, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 2 as const } });
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [line("s", 400), line("t", 500)] }, 1));
+    await show(p);
+    // 잡는 띠 굵기 = 10 / 배율(캔버스 DrawOverlay 와 같음) — 없으면 SVG 기본 1px 이라 못 잡았다
+    const z = Number(q(".agv-world").style.transform.match(/scale\(([^)]+)\)/)![1]);
+    expect(q(".agv-notes").style.getPropertyValue("--agv-stroke-hit")).toBe(`${10 / z}px`);
+    const css = readFileSync(new NodeURL("../src/styles/asset-graph.css", import.meta.url), "utf8");
+    expect(css).toContain(".agv-notes .scene-stroke-hit { stroke-width: max(var(--scene-stroke-width), var(--agv-stroke-hit, 10px)); }");
+    const hit = (id: string) => q(`[data-graph-note="${id}"] .scene-stroke-hit`);
+    const press = async (id: string) => { await mouse(hit(id), "pointerdown"); await mouse(hit(id), "mousedown"); await mouse(window, "mouseup"); };
+    await press("s");
+    expect(q('[data-graph-note="s"]').classList.contains("sel")).toBe(true); q(".agv > .agv-note-toolbar .scene-stroke-toolbar");
+    const item = (id: string) => remote.get(remoteKey(p, "local"))?.data?.items.find(note => note.id === id);
+    await click(q('.scene-stroke-toolbar [aria-label="굵게"]')); await tick(); expect(item("s")?.stroke?.width).toBe(6);
+    await click(q('.scene-stroke-toolbar [title="선 잠그기"]')); await tick(); expect(item("s")?.locked).toBe(true);
+    expect(host.querySelectorAll(".scene-stroke-toolbar button")).toHaveLength(1); q('.scene-stroke-toolbar [title="선 잠금 풀기"]');
+    await click(tool("되돌리기 (Ctrl+Z)")); q('.scene-stroke-toolbar [title="선 잠그기"]');
+    await click(q('.scene-stroke-toolbar [title="선 삭제"]')); expect(host.querySelector('[data-graph-note="s"]')).toBeNull(); expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+    await press("t"); expect((await key(document.body, "Delete")).defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-graph-note="t"]')).toBeNull(); await tick(); expect(remote.get(remoteKey(p, "local"))?.data?.items).toEqual([]);
   });
   it("노트 층은 카드 끌기·휠에 다시 그리지 않음", async () => {
     await show(); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());

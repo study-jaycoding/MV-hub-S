@@ -15,7 +15,9 @@ import { HeadCard } from "../../scene/cards/HeadCard";
 import { StrokeCard } from "../../scene/cards/StrokeCard";
 import { TableCard } from "../../scene/cards/TableCard";
 import { SceneHeadToolbar } from "../../scene/SceneHeadToolbar";
-import type { SceneObjectToolbarProps } from "../../scene/SceneObjectToolbar";
+import { SceneObjectToolbar, type SceneObjectToolbarProps } from "../../scene/SceneObjectToolbar";
+import { SceneStrokeToolbar } from "../../scene/SceneStrokeToolbar";
+import { restyleStroke } from "../../../lib/sceneStroke";
 import type { DrawSettings, SceneRailTool } from "../../scene/SceneToolRail";
 import type { GraphNotesSession } from "./assetGraphNotes";
 
@@ -115,6 +117,13 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     if (action.type !== "text") tableFinish.current?.();
     if (commitTable(id, action) && action.type === "axis") { const value = { cardId: id }; setPart(value); state.current.part = value; }
   };
+  // 펜 선 막대 — 캔버스 styleStroke 와 같은 검사(restyleStroke). 사용자 색을 끄는 동안은 되돌리기 한 칸으로 잇는다.
+  const customStroke = useRef(false);
+  const styleStroke = (id: string, style: Parameters<typeof restyleStroke>[1]) => {
+    const items = state.current.data.items, card = items.find(item => item.id === id), next = card && restyleStroke(card, style);
+    if (next) change(items.map(item => item.id === id ? next : item), customStroke.current ? `note-stroke:${id}` : undefined);
+  };
+  const endCustomStroke = () => { if (customStroke.current) { customStroke.current = false; onBreakChain(); } };
   const removeNote = (id: string) => { change(state.current.data.items.filter(item => item.id !== id)); clear(); };
   const resizeTable = useSceneTableResize({ beginDrag: drag.begin, settle: drag.settle, hold: noop, release: noop,
     current: id => state.current.data.items.find(item => item.id === id), zoom, commit: commitTable,
@@ -178,6 +187,14 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, []);
+  // 펜 선을 잡는 띠 = 화면 10px(캔버스 DrawOverlay 와 같은 값). 없으면 SVG 기본 굵기 1px 이라 선이 거의 안 잡힌다(Jay 12-04).
+  useLayoutEffect(() => {
+    const place = () => {
+      const z = camera.getSnapshot().z, value = `${10 / z}px`, style = root.current?.style;
+      if (z > 0 && style && style.getPropertyValue("--agv-stroke-hit") !== value) style.setProperty("--agv-stroke-hit", value);
+    };
+    place(); return camera.subscribe(place);
+  }, [camera]);
   // 잰 크기 — 판(맞춤 보기·지도)에 알리고, 서식 막대 자리에도 쓴다(바뀔 때만 다시 그림)
   const [sizes, setSizes] = useState<Bounds>([]);
   const measure = useCallback(() => {
@@ -207,15 +224,19 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     const end = (save: boolean) => { if (before !== null) element.setAttribute("style", before); if (save && patch) update(card.id, patch); };
     drag.begin(paint, e => { paint(e); end(true); }, () => end(true), undefined, () => end(false));
   };
-  // 고른 메모·제목·표 하나 = 캔버스와 같은 서식 막대. 판(.agv)에 띄운다 — 노트층은 판 배율로 커지고 작아져서.
+  // 고른 메모·제목·표·펜 선 하나 = 캔버스와 같은 서식 막대. 판(.agv)에 띄운다 — 노트층은 판 배율로 커지고 작아져서.
   //  막대 누름이 판의 선택 풀기·범위 선택으로 번지지 않게 pointerdown 을 여기서 멈춘다(mousedown 은 막대가 멈춘다).
   const chosen = selected && !disabled ? data.items.find(item => item.id === selected) : undefined;
   let toolbar = null;
-  if (chosen && board.current && (chosen.kind === "memo" || chosen.kind === "head" || chosen.kind === "table")) {
+  if (chosen && board.current && (chosen.kind === "memo" || chosen.kind === "head" || chosen.kind === "table" || chosen.kind === "stroke")) {
     const size = sizes.find(item => item.id === chosen.id);
     const anchor = { box: { x: chosen.x, y: chosen.y, w: size?.w ?? chosen.w ?? 0, h: size?.h ?? chosen.h ?? 0 }, boardRef: board, canvasRef: root, cameraSource: camera };
     let bar;
-    if (chosen.kind === "table") {
+    if (chosen.kind === "stroke") bar = <SceneObjectToolbar key={chosen.id} target="stroke" headerHeight={0} {...anchor}>
+      <SceneStrokeToolbar card={chosen} onStyle={style => styleStroke(chosen.id, style)} onDelete={() => removeNote(chosen.id)}
+        onCustomStart={() => { customStroke.current = true; }} onCustomEnd={endCustomStroke} />
+    </SceneObjectToolbar>;
+    else if (chosen.kind === "table") {
       const safe = normalizeTableCard(chosen), own = part?.cardId === chosen.id ? part : null, axis = own?.axis, index = own?.index;
       const row = axis === "row" ? index : axis === "col" ? 0 : own?.anchor?.row ?? own?.row;
       const col = axis === "col" ? index : axis === "row" ? 0 : own?.anchor?.col ?? own?.col;
