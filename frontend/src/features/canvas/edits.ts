@@ -40,7 +40,8 @@ export type CanvasEditCommand =
   | { type: "setCardReferences"; cardId: string; references: SceneRef[] }
   | { type: "synchronizeReferences" }
   // role: 출력을 못 푸는 INPUT 을 생성 카드에 미리 이을 때 놓은 칸(그 선에만 붙인다 — 풀린 INPUT 은 소스 종류로 칸이 정해진다)
-  | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole; comfyInput?: string; comfySourceIndex?: number }
+  // order: 새 선의 순번을 정해 둔다(다시 잇기가 옛 선의 자리를 이어받을 때만 — 없으면 List·Render 끝 순번)
+  | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole; comfyInput?: string; comfySourceIndex?: number; order?: number }
   | { type: "disconnectEdges"; edgeIds: string[] }
   | { type: "reconnectEdge"; edgeId: string; from: string; to: string; role?: SceneEdgeRole; comfyInput?: string }
   | { type: "connectSelectedCards"; cardIds: string[] }
@@ -85,6 +86,18 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     default: return base;
   }
 };
+
+// 빠진 것 자리에 새로 들어온 것을 끼우고 나머지 순서는 그대로 둔다(빠진 것·새 것이 둘 다 있을 때만) — 연결선 보내는 쪽 바꾸기용.
+function swapInPlace<T>(before: readonly T[], after: T[], key: (item: T) => string): T[] {
+  const was = new Set(before.map(key)), now = new Set(after.map(key));
+  const gone = before.findIndex(item => !now.has(key(item)));
+  const added = after.filter(item => !was.has(key(item)));
+  if (gone < 0 || !added.length) return after;
+  const kept = after.filter(item => was.has(key(item)));
+  kept.splice(before.slice(0, gone).filter(item => now.has(key(item))).length, 0, ...added);
+  return kept;
+}
+const refKey = (ref: SceneRef) => `${ref.file_path}#${ref.source_gen_id || ""}`; // reconcileRefs 와 같은 열쇠
 
 // 현재 문서에 명령의 필드만 적용한다. 저장/Undo 정책은 화면에서 선택할 수 없다.
 export function applyCanvasEdit(
@@ -235,7 +248,7 @@ export function applyCanvasEdit(
         const key = sceneEdgeKey({ from, to, ...binding });
         if (seen.has(key)) continue;
         const role = command.role && source.kind === "input" && !resolveInputSourceId(from, byId, edges) ? command.role : undefined;
-        seen.add(key); additions.push({ id: uid(), from, to, ...binding, ...(role ? { role } : {}) });
+        seen.add(key); additions.push({ id: uid(), from, to, ...binding, ...(role ? { role } : {}), ...(command.order != null ? { order: command.order } : {}) });
       }
       if (!additions.length) return null;
       edges = [...edges, ...withCollectorOrder(edges, additions, byId)];
@@ -256,8 +269,29 @@ export function applyCanvasEdit(
       const rest = edges.filter(edge => edge.id !== old.id);
       const target = cards.find(card => card.id === command.to);
       const comfySourceIndex = old.from === command.from && !comfyRoleBindings(target?.comfyCfg) ? old.comfySourceIndex : undefined;
+      // 받는 쪽은 그대로 두고 보내는 쪽만 바꾸면 새 선이 옛 선의 자리를 이어받는다(Jay 2026-12-04) — List 번호가 끝으로 밀리지 않게.
+      const sameTarget = old.to === command.to;
       const moved = applyCanvasEdit({ cards, edges: rest, groups },
-        { type: "connectCards", pairs: [[command.from, command.to]], role: command.role, comfyInput: command.comfyInput, comfySourceIndex }, generations);
+        { type: "connectCards", pairs: [[command.from, command.to]], role: command.role, comfyInput: command.comfyInput, comfySourceIndex,
+          ...(sameTarget && old.order != null ? { order: old.order } : {}) }, generations);
+      if (moved && sameTarget) {
+        // 순번(order)만으로 못 지키는 두 곳도 새 것이 옛 것 자리로: 손으로 바꾼 List 안 순서(listOrder)·받는 생성 카드의 @image 순서(refs)
+        const items = (links: SceneEdge[]) => {
+          const byId = new Map(cards.map(card => [card.id, card]));
+          const inputs = collectListInputs(old.to, byId, resolvePortEdges(byId, links));
+          return inputs.kind === "reference" ? inputs.referenceCardIds : inputs.kind === "set" ? inputs.setCardIds : null;
+        };
+        const was = target?.listOrder ? items(edges) : null;
+        const before = new Map(cards.map(card => [card.id, card.refs || []]));
+        cards = moved.snapshot.cards; edges = moved.snapshot.edges;
+        const now = was && items(edges);
+        if (was && now) patchCard(old.to, card => ({ ...card, listOrder: swapInPlace(was, now, id => id) }));
+        cards = cards.map(card => {
+          const refs = card.kind === "generation" && card.refs ? swapInPlace(before.get(card.id) || [], card.refs, refKey) : card.refs;
+          return refs === card.refs ? card : { ...card, refs };
+        });
+        break;
+      }
       if (moved) return moved;
       // 같은 두 노드 사이 선이 이미 있으면 옮긴 선은 그 선과 합쳐진다(옛 선만 빠짐). Comfy 는 입력점마다 달라 합치지 않는다.
       if (!target || target.kind === "comfy" || !rest.some(edge => edge.from === command.from && edge.to === command.to)) return null;

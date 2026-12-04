@@ -1591,6 +1591,10 @@
   background: var(--pc, #7fa9ff); border-color: #14161a;
   box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.5), 0 0 8px 2px color-mix(in srgb, var(--pc, #7fa9ff) 55%, transparent);
 }
+/* 선이 닿은 출력점은 카드에 올리지 않아도 눌린다(Jay 2026-12-04: 점을 누르면 새 연결선) — 점 자리는 선 잡기 영역(.scene-edge-hit)이 덮어,
+   바깥에서 점으로 바로 가면 새 선 대신 선 옮기기가 됐다. 모양은 그대로(올리면 위 규칙이 고리를 띄운다). 선 없는 출력점은 카드 밖 빈 곳
+   누름을 가로채지 않게 그대로, 가위 모드는 점에서 시작해도 자르기. */
+.scene-board:not(.cutting) .scene-card[data-linked~="out"] .scene-port.out { pointer-events: auto; }
 /* ★연결 드래그 중에는 카드 몸통 어디에 놔도 연결된다 — 마우스가 얹힌 카드를 은은히 강조해
    '여기 놓으면 연결됨'을 알려준다(작은 포트에 정확히 맞출 필요 없음). */
 .scene-board.wiring .scene-card:hover {

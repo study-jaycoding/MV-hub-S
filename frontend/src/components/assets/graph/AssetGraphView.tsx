@@ -16,6 +16,7 @@ import { api, type GraphNotesData, type GraphNotesPlace } from "../../../api";
 import { getAccountNamespace } from "../../../lib/accountScope";
 import { hubHasFeature, subscribeHubFeatures } from "../../../lib/hubFeatures";
 import { memoBackground } from "../../../lib/sceneMemo";
+import { strokeGeometry } from "../../../lib/sceneStroke";
 import { STORAGE_KEYS } from "../../../lib/storageKeys";
 import { EMPTY_NOTES, openGraphNotes } from "./assetGraphNotes";
 import { GraphGroupControls, type GroupMenu } from "./GraphGroupControls";
@@ -795,6 +796,14 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   }, [shownLayout, layout, drag]);
   // 바로 앞 그림의 화면(lastShownRef) — 위 미끄러지기가 먼저 읽고 여기서 지금 값으로 바꾼다(효과는 적힌 차례대로 돈다)
   useLayoutEffect(() => { lastShownRef.current = shown; });
+  // 노트 서식 막대가 따라갈 판 화면 — 노트층은 화면 이동·확대에 다시 그리지 않으므로 값 대신 알림으로 넘긴다
+  //  shortcut: 배치 미끄러지기(paintView)가 직접 바꾸는 판 움직임은 알리지 않음 — 막대가 끝에서 한 번 옮겨 간다, 거슬리면 paintView 에서도 알릴 것
+  const cameraListeners = useRef(new Set<(ms: number) => void>());
+  const noteCamera = useMemo(() => ({
+    subscribe: (listener: (ms: number) => void) => { cameraListeners.current.add(listener); return () => { cameraListeners.current.delete(listener); }; },
+    getSnapshot: () => lastShownRef.current ?? { x: 0, y: 0, z: 1 },
+  }), []);
+  useLayoutEffect(() => { cameraListeners.current.forEach(listener => listener(0)); }, [shown?.x, shown?.y, shown?.z]);
   useEffect(() => () => {
     const glide = glideRef.current;
     if (glide) { cancelAnimationFrame(glide.raf); glide.anims.forEach((a) => a.cancel()); }
@@ -884,11 +893,17 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     for (const p of shownLayout.cards.values()) { xs.push(p.x - cardW / 2, p.x + cardW / 2); ys.push(p.y - cardH / 2, p.y + cardH / 2); }
     for (const p of shownLayout.anchors.values()) { xs.push(p.x); ys.push(p.y); }
     for (const box of shownLayout.boxes) { xs.push(box.x0, box.x1); ys.push(box.y0, box.y1); }
+    // 노트(메모·제목·표·그린 선)도 — 크기는 판에서 잰 값(맞춤 보기와 같은 기본값)
+    const noteBoxes = notes.items.map(note => {
+      const measured = noteSizes.find(item => item.id === note.id), w = measured?.w || note.w || 176, h = measured?.h || note.h || 44;
+      xs.push(note.x, note.x + w); ys.push(note.y, note.y + h);
+      return { note, w, h };
+    });
     const x0 = Math.min(...xs) - MAP_PAD, y0 = Math.min(...ys) - MAP_PAD;
     const worldW = Math.max(...xs) + MAP_PAD - x0, worldH = Math.max(...ys) + MAP_PAD - y0;
     const innerW = MAP_W - 2 - MAP_INSET * 2, innerH = MAP_H - 2 - MAP_INSET * 2, scale = Math.min(innerW / worldW, innerH / worldH);
-    return { x0, y0, scale, offX: MAP_INSET + (innerW - worldW * scale) / 2, offY: MAP_INSET + (innerH - worldH * scale) / 2 };
-  }, [settings.mapOpen, shownLayout, cardW, cardH, centerSize.w, centerSize.h]);
+    return { x0, y0, scale, offX: MAP_INSET + (innerW - worldW * scale) / 2, offY: MAP_INSET + (innerH - worldH * scale) / 2, noteBoxes };
+  }, [settings.mapOpen, shownLayout, cardW, cardH, centerSize.w, centerSize.h, notes, noteSizes]);
   // 지도 안 그림은 배치가 바뀔 때만 다시 만든다 — 화면 이동·확대로 바뀌는 것은 보는 영역 상자뿐
   //  이음선(카드 ↔ 키워드·태그 점, 판처럼 곧은 선)은 path 하나로 칸 밑에 — 캔버스 미니맵의 연결선과 같은 회색
   const mapItems = useMemo(() => {
@@ -907,6 +922,13 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {[...shownLayout.cards].map(([id, p]) => <i key={"c" + id} className={"agv-map-card" + tiny + (picked.has(id) ? " sel" : "")}
         style={{ left: mx(p.x - cardW / 2), top: my(p.y - cardH / 2), width: w, height: h }} />)}
       {[...shownLayout.anchors].map(([id, p]) => <i key={"a" + id} className="agv-map-dot" style={{ left: mx(p.x), top: my(p.y) }} />)}
+      {mapGeo.noteBoxes.map(({ note, w: nw, h: nh }) => note.kind === "stroke" ? null : <i key={"n" + note.id}
+        className={`agv-map-card k-${note.kind}` + (Math.min(nw * scale, nh * scale) < MAP_TINY ? " tiny" : "")}
+        style={{ left: mx(note.x), top: my(note.y), width: Math.max(2, nw * scale), height: Math.max(2, nh * scale) }} />)}
+      {mapGeo.noteBoxes.some(({ note }) => note.kind === "stroke") && <svg className="agv-map-lines" width={MAP_W - 2} height={MAP_H - 2} aria-hidden="true">
+        {mapGeo.noteBoxes.map(({ note }) => note.kind === "stroke" && <path key={note.id} className="stroke" d={strokeGeometry(note).path} style={{ stroke: note.color }}
+          transform={`translate(${r(mx(note.x))} ${r(my(note.y))}) scale(${scale})`} vectorEffect="non-scaling-stroke" />)}
+      </svg>}
       <i className={"agv-map-center" + (centerOn ? " sel" : "")} style={{ left: mx(-centerSize.w / 2), top: my(-centerSize.h / 2),
         width: Math.max(3, centerSize.w * scale), height: Math.max(2, centerSize.h * scale) }} />
     </>;
@@ -1489,7 +1511,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         <div className="agv-world" style={{ transform: viewTransform(shown) }}>{cards.length || notesEnabled ? world : null}
           {notesEnabled && <GraphNotesLayer key={`${account}:${notesKey}`} ref={notesRef} data={notes} session={notesSession} disabled={notesDisabled} reset={notesState.reset}
             tool={railTool} drawSettings={drawSettings} memoColor={memoColor} onTool={chooseTool} onChange={changeNotes}
-            onSelect={selectNote} onBounds={onNoteBounds} toWorld={noteToWorld} zoom={noteZoom} onBreakChain={breakChain} isGraphKey={isGraphActionKey} />}
+            onSelect={selectNote} onBounds={onNoteBounds} toWorld={noteToWorld} zoom={noteZoom} onBreakChain={breakChain} isGraphKey={isGraphActionKey}
+            board={boxRef} camera={noteCamera} />}
         </div>
       )}
       {/* 캔버스와 같은 왼쪽 도구 막대 — 노트(그리기·메모·제목·표)·페이지·노드 추가는 숨김, 선택·손·되돌리기·다시 4단추(설계 v3 §5) */}

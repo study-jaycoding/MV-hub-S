@@ -185,8 +185,12 @@
    보는 곳 = 옅은 흰 선 + 바깥 50% 어둡게(그림자 퍼짐 240px 은 지도 폭보다 넓게 — 바깥은 지도의 overflow 가 자른다) */
 .agv-map { position: relative; width: 100%; overflow: hidden; cursor: pointer; }
 .agv-map > i { position: absolute; pointer-events: none; }
-.agv-map-card { border-radius: 2px; background: #262a31; box-shadow: inset 0 0 0 1px color-mix(in srgb, #7fa9ff 75%, transparent); }
-.agv-map-card.tiny { background: color-mix(in srgb, #7fa9ff 75%, transparent); box-shadow: none; }
+.agv-map-card { border-radius: 2px; background: #262a31; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mk, #7fa9ff) 75%, transparent); }
+.agv-map-card.tiny { background: color-mix(in srgb, var(--mk, #7fa9ff) 75%, transparent); box-shadow: none; }
+/* 노트 — 캔버스 미니맵과 같은 종류 색(scene.css .scene-minimap .k-head·k-memo·k-table), 그린 선은 자기 색 */
+.agv-map-card.k-head { --mk: #e8c341; }
+.agv-map-card.k-memo, .agv-map-card.k-table { --mk: #8b95a8; }
+.agv-map-lines path.stroke { stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.9; }
 .agv-map-card.sel { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .agv-map-dot { width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: #c2c5cf; }
 .agv-map-center { border-radius: 2px; background: #262a31; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6); }

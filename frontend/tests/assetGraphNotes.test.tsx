@@ -62,9 +62,10 @@ afterEach(async () => {
 });
 const tick = async (ms = 500) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const q = (selector: string) => { const element = host.querySelector<HTMLElement>(selector); expect(element, selector).not.toBeNull(); return element!; };
-const mouse = async (element: EventTarget, type: string, init: MouseEventInit = {}) => act(async () => {
-  element.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 350, clientY: 250, ...init }));
-});
+const mouse = async (element: EventTarget, type: string, init: MouseEventInit = {}) => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 350, clientY: 250, ...init });
+  await act(async () => { element.dispatchEvent(event); }); return event;
+};
 const click = async (element: HTMLElement) => act(async () => element.click());
 const tool = (title: string) => q(`.scene-tool-rail [title="${title}"]`);
 const type = async (element: HTMLTextAreaElement, text: string) => act(async () => {
@@ -295,7 +296,11 @@ describe("그래프 노트 화면", () => {
   });
   it("펜 굵기·색과 지우개는 캔버스 그리기 경로 사용", async () => {
     await show(); await click(tool("그리기")); await click(q('[aria-label="굵게"]'));
-    await mouse(q(".agv"), "pointerdown"); await mouse(window, "mousemove", { clientX: 420, clientY: 290 }); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
+    // 실제 크롬은 pointerdown 을 막으면 mousemove·mouseup 을 안 보낸다(12-04 실측) — 막는 것은 같은 누름의 mousedown
+    expect((await mouse(q(".agv"), "pointerdown")).defaultPrevented).toBe(false);
+    expect((await mouse(q(".agv"), "mousedown")).defaultPrevented).toBe(true);
+    await mouse(window, "mousemove", { clientX: 420, clientY: 290 }); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
+    await mouse(window, "pointerup"); expect((await mouse(q(".agv"), "mousedown")).defaultPrevented).toBe(false);
     expect(q(".scene-stroke-svg path").getAttribute("stroke-width")).toBe("6"); expect(q(".scene-stroke-svg path").getAttribute("stroke")).toBe("#ffffff");
     await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown"); await mouse(window, "mouseup", { clientX: 440, clientY: 300 });
     expect(host.querySelector(".scene-stroke-svg")).toBeNull();
@@ -401,5 +406,42 @@ describe("그래프 노트 화면", () => {
     await show({ ...p, view: "folders" }); await tick();
     expect(remote.get(remoteKey(p, "local"))?.data?.items[0].text).toBe("아직 조합 중");
     expect(host.querySelector('[data-graph-note]')).toBeNull(); await show(p); expect(q('[data-graph-note]').textContent).toContain("아직 조합 중");
+  });
+  const saved = (p: GraphNotesPlace) => remote.get(remoteKey(p, "local"))?.data?.items[0];
+  it("고른 메모 = 캔버스 서식 막대 — 굵게·글씨 크기·잠금이 저장, 막대 누름은 고름을 유지", async () => {
+    const p = place(); await show(p); await add("메모 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    const bar = q(".agv > .agv-note-toolbar .scene-memo-toolbar");
+    await mouse(bar, "pointerdown"); expect(q("[data-graph-note]").classList.contains("sel")).toBe(true); expect(host.querySelector(".agv-marquee")).toBeNull();
+    await click(q('.scene-memo-toolbar [title="굵게"]')); await click(q('.scene-memo-toolbar [title="글씨 크기"]'));
+    await click([...host.querySelectorAll<HTMLElement>(".scene-head-size button")].find(button => button.textContent === "Large40")!);
+    await click(q('.scene-memo-toolbar [title="메모 잠그기"]')); await tick();
+    expect(saved(p)).toMatchObject({ bold: true, fontSize: 40, locked: true });
+    expect(host.querySelectorAll(".scene-memo-toolbar button")).toHaveLength(1); expect(q('.scene-memo-toolbar [title="메모 잠금 풀기"]')).toBeTruthy();
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(q('.scene-memo-toolbar [title="메모 잠그기"]')).toBeTruthy();
+    await key(document.body, "Escape"); expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+  });
+  it("고른 제목 막대 = 기울임·지우기, 고른 표 칸 막대 = 그 칸 서식", async () => {
+    const p = place(); await show(p); await add("제목(Head) 놓기"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    await click(q('.scene-head-toolbar [title="기울임"]')); await tick(); expect(saved(p)).toMatchObject({ kind: "head", italic: true });
+    await click(q('.scene-head-toolbar [title="제목 삭제"]')); expect(host.querySelector("[data-graph-note]")).toBeNull(); expect(host.querySelector(".agv-note-toolbar")).toBeNull();
+    await add("표 놓기"); expect(q(".scene-table-toolbar")).toBeTruthy();
+    await click(q('[role="cell"]')); await click(q('.scene-table-toolbar [title="굵게"]'));
+    const cells = host.querySelectorAll<HTMLElement>('[role="cell"]');
+    expect(cells[0].style.fontWeight).toBe("700"); expect(cells[1].style.fontWeight).toBe("500");
+  });
+  it("표는 칸 위에서 끌어도 옮겨지고, 움직이지 않은 칸 누름은 그 칸을 고름", async () => {
+    await show(); await add("표 놓기"); const note = q("[data-graph-note]"), startX = parseFloat(note.style.left);
+    await mouse(q('[role="cell"]'), "mousedown"); await mouse(window, "mousemove", { clientX: 650, clientY: 350 }); await mouse(window, "mouseup", { clientX: 650, clientY: 350 });
+    expect(parseFloat(note.style.left)).toBeGreaterThan(startX);
+    const cell = host.querySelectorAll<HTMLElement>('[role="cell"]')[1];
+    await mouse(cell, "mousedown"); await mouse(window, "mouseup"); await click(cell);
+    expect(cell.classList.contains("chosen")).toBe(true);
+  });
+  it("지도에 노트 상자(종류 색)·그린 선", async () => {
+    const p = place(), stroke = { id: "s", kind: "stroke" as const, x: 400, y: 300, w: 40, h: 20, color: "#ff0000", stroke: { points: [0, 0, 40, 20], width: 3 } };
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0], { id: "h", kind: "head", x: -300, y: -200, text: "제목" }, stroke] }, 1));
+    await show(p); await click(q('[aria-label="지도 열기"]'));
+    expect(host.querySelectorAll(".agv-map .agv-map-card.k-memo")).toHaveLength(1); expect(host.querySelectorAll(".agv-map .agv-map-card.k-head")).toHaveLength(1);
+    const line = q(".agv-map path.stroke"); expect(line.getAttribute("d")).toMatch(/^M [\d.]+ [\d.]+ L/); expect(line.style.stroke).toBe("#ff0000");
   });
 });
