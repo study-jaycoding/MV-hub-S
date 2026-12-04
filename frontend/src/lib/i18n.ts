@@ -1431,6 +1431,7 @@ const EN: Record<string, string> = {
   "그래프": "Graph",
   "보이는 카드를 키워드·태그로 이은 그래프로 보기": "Show the visible cards as a graph linked by keywords and tags",
   "어셋 그래프": "Asset graph",
+  "그래프 도구": "Graph tools",
   "키워드": "Keywords",
   "태그": "Tags",
   "카드": "Cards",

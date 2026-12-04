@@ -7,6 +7,9 @@
   background: #131416; user-select: none; /* 바탕 = 캔버스 .scene-board 와 같은 힉스필드 색(Jay 12-03) */ -webkit-user-select: none; touch-action: none;
 }
 .agv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+/* 막대의 손 도구 — 카드·점 위를 덮어 왼쪽 끌기가 화면 이동만 되게(캔버스 .scene-board 덮개와 같은 방식). 조절판·줌·막대(z 15 이상)는 위에 남는다 */
+.agv.agv-hand::after { content: ""; position: absolute; inset: 0; z-index: 9; cursor: grab; }
+.agv.agv-hand:active::after { cursor: grabbing; }
 .agv-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 
 /* 카드 — 폴더 카드 그대로, 크기만 작게 */

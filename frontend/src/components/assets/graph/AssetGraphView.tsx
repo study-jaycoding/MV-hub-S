@@ -20,6 +20,7 @@ import { backgroundKeysBlocked, dropFocusAfterPress, isTypingTarget, useLooseKey
 import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
 import { boardShown, cameraAt, centerOf, readQuickmark, sameCamera, useQuickmarkKeys, writeQuickmark, type Quickmark, type QuickmarkArea, type QuickmarkCenter, type QuickmarkNotice } from "../../../lib/quickmarks";
 import { QuickmarkToast } from "../../common/QuickmarkToast";
+import { SceneToolRail } from "../../scene/SceneToolRail";
 import { alignNodes, alignWayOf, type AlignWay } from "../../../lib/sceneLayout";
 import { minimapViewBox } from "../../../lib/sceneViewport";
 import { FrameCornersIcon, MapIcon, StepIcon } from "../../common/ViewIcons";
@@ -83,6 +84,7 @@ export interface AssetGraphViewProps {
 
 const CARD_BASE_W = 170;
 const PANEL_W = 258;
+const RAIL_W = 54; // 왼쪽 도구 막대 자리(scene.css .scene-tool-rail left 12 + 폭 42) — 판 가운데 기준 넷(맞추기·줌·지도·퀵마크)에서 뺀다
 const LAYOUT_ASPECT = 1.45; // 창 크기와 상관없이 같은 모양 — 다시 열 때 그대로여야 한다
 const DRAG_PX = 4;
 const ZOOM_MIN = 0.12, ZOOM_MAX = 2.6;
@@ -347,6 +349,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   const [groupDrag, setGroupDrag] = useState<{ ids: string[]; dx: number; dy: number } | null>(null); // 고른 카드 여러 장을 같이 끄는 중
   const [anchorDrag, setAnchorDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const [alignHeld, setAlignHeld] = useState(false); // A 를 누르고 있나
+  const [railTool, setRailTool] = useState<"select" | "hand">("select"); // 왼쪽 도구 막대 — 손이면 왼쪽 끌기 = 화면 이동
   const [alignDrag, setAlignDrag] = useState<Record<string, Point> | null>(null); // A 끌기 중 줄 세운 자리(미리 보기)
   const [alignDots, setAlignDots] = useState<Record<string, Point> | null>(null); // 가운데를 고른 A 끌기 — 줄 세운 점 자리(미리 보기)
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -526,10 +529,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     for (const point of layout.cards.values()) { xs.push(point.x - cardW / 2, point.x + cardW / 2); ys.push(point.y - cardH / 2, point.y + cardH / 2); }
     for (const [id, point] of layout.anchors) { const a = anchorById.get(id); const s = a ? anchorSize(a.label, a.kind, a.count, textSize) : { w: 40, h: 30 }; xs.push(point.x - s.w / 2, point.x + s.w / 2); ys.push(point.y - s.h / 2, point.y + s.h / 2); }
     for (const box of layout.boxes) { xs.push(box.x0, box.x1); ys.push(box.y0, box.y1); }
-    const hidden = panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0;
+    const hidden = (panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0) + RAIL_W;
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
     const z = Math.max(ZOOM_MIN, Math.min(1.2, (size.w - hidden - 60) / Math.max(1, maxX - minX), (size.h - 60) / Math.max(1, maxY - minY)));
-    return { z, x: (size.w - hidden) / 2 - ((minX + maxX) / 2) * z, y: size.h / 2 - ((minY + maxY) / 2) * z };
+    return { z, x: RAIL_W + (size.w - hidden) / 2 - ((minX + maxX) / 2) * z, y: size.h / 2 - ((minY + maxY) / 2) * z };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.w, size.h, layout, cardW, cardH, anchorById, panelShown, centerLabel, textSize]);
   const shown = view ?? fitView();
@@ -764,10 +767,11 @@ export function AssetGraphView(props: AssetGraphViewProps) {
 
   // 줌 막대·지도(Jay 12-02 — 캔버스와 같은 모양·규칙). 판 가운데 = 조절판이 가린 오른쪽을 뺀 가운데(화면 맞추기와 같은 기준).
   const hiddenW = panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0;
+  const boardMidX = RAIL_W + (size.w - hiddenW - RAIL_W) / 2; // 왼쪽 막대·오른쪽 조절판을 뺀 가운데
   const zoomStep = (dir: 1 | -1) => {
     if (!shown) return;
     const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, shown.z * (dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP)));
-    const cx = (size.w - hiddenW) / 2, cy = size.h / 2;
+    const cx = boardMidX, cy = size.h / 2;
     setView({ z, x: cx - (cx - shown.x) * (z / shown.z), y: cy - (cy - shown.y) * (z / shown.z) });
   };
   // 지도 — 열려 있을 때만 잰다. 카드·점·묶음 상자·가운데를 넣고, 테두리 안쪽 여백 안에 가로·세로 가운데로(캔버스 SceneMinimap 의 offX·offY).
@@ -825,7 +829,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const p = mapPress.current, cur = shownRef.current;
     if (!p || !mapGeo || !cur) return;
     const wx = mapGeo.x0 + ((clientX - p.left) / p.k - mapGeo.offX) / mapGeo.scale, wy = mapGeo.y0 + ((clientY - p.top) / p.k - mapGeo.offY) / mapGeo.scale;
-    const next = { z: cur.z, x: (size.w - hiddenW) / 2 - wx * cur.z, y: size.h / 2 - wy * cur.z };
+    const next = { z: cur.z, x: boardMidX - wx * cur.z, y: size.h / 2 - wy * cur.z };
     shownRef.current = next;
     setView(next);
   };
@@ -915,7 +919,13 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     setQuickmarkNotice({ kind, n, sub, text, seq: ++quickmarkSeq.current });
   const quickmarkArea = (): QuickmarkArea | null => {
     if (!size.w || !size.h) return null;
-    return { width: size.w - (panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0), height: size.h };
+    return { width: size.w - RAIL_W - (panelShown ? Math.min(PANEL_W, size.w * 0.35) : 0), height: size.h };
+  };
+  // 공용 계산(quickmarks)은 영역이 0 에서 시작한다 — 왼쪽 막대 자리만큼 카메라를 옮겨 넘기고 받는다
+  const quickmarkCenter = (camera: GraphView, area: QuickmarkArea) => centerOf({ ...camera, x: camera.x - RAIL_W }, area);
+  const quickmarkCamera = (center: QuickmarkCenter, area: QuickmarkArea): GraphView => {
+    const camera = cameraAt(center, area, clampGraphZoom);
+    return { ...camera, x: camera.x + RAIL_W };
   };
   // 같은 폴더 이동 — 프레임마다 setView(휠·팬과 같은 길이라 좌표 계산이 늘 실제 화면을 본다). 다른 조작(휠·끌기·맞춤·줌 막대)이 화면을 바꾸면 그쪽이 이긴다.
   const quickmarkGlide = useRef<number | null>(null);
@@ -949,7 +959,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   useLayoutEffect(() => {
     const area = quickmarkStart ? quickmarkArea() : null;
     if (!quickmarkStart || !area) return;
-    setView(cameraAt(quickmarkStart.center, area, clampGraphZoom));
+    setView(quickmarkCamera(quickmarkStart.center, area));
     if (startNoticed.current !== quickmarkStart.seq) {
       startNoticed.current = quickmarkStart.seq;
       notifyQuickmark("jump", quickmarkStart.n, quickmarkStart.sub);
@@ -965,7 +975,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       const area = quickmarkArea(), current = shownRef.current;
       if (save) {
         if (!area || !current) return;
-        if (!writeQuickmark(qm.scope, n, { at: qm.at, ...centerOf(current, area) })) { notifyQuickmark("warn", n, undefined, `Quickmark ${n} not saved`); return; }
+        if (!writeQuickmark(qm.scope, n, { at: qm.at, ...quickmarkCenter(current, area) })) { notifyQuickmark("warn", n, undefined, `Quickmark ${n} not saved`); return; }
         notifyQuickmark("set", n, dirSegments.length ? centerLabel : undefined);
         return;
       }
@@ -973,7 +983,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       if (!mark) { notifyQuickmark("empty", n); return; }
       if (mark.at === qm.at) {
         if (area && current) {
-          const to = cameraAt(mark, area, clampGraphZoom);
+          const to = quickmarkCamera(mark, area);
           if (!sameCamera(to, current)) glideViewTo(to);
         }
         notifyQuickmark("jump", n);
@@ -985,10 +995,10 @@ export function AssetGraphView(props: AssetGraphViewProps) {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open, .agv-mini")) return;
+    if (target.closest(".agv-panel, .agv-tagpop, .agv-zoom, .agv-open, .agv-mini, .scene-tool-rail")) return;
     stopQuickmarkGlide();
     boxRef.current?.focus({ preventScroll: true });
-    if (e.button === 1) {
+    if (e.button === 1 || (e.button === 0 && railTool === "hand")) {
       e.preventDefault();
       const current = shown;
       if (!current) return;
@@ -1263,7 +1273,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       markKeyHandled(e);
     } else if (e.key === "Escape") {
       if (isKeyHandled(e)) return;
-      if (tagging) setTagging(null);
+      if (railTool !== "select") setRailTool("select"); // 캔버스처럼 Esc 는 먼저 손 → 선택
+      else if (tagging) setTagging(null);
       else if (liveSelected.length || centerOn) setSelected([]);
       else if (picked.size) setPicked(new Set());
       else return;
@@ -1341,7 +1352,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     if (card.kind === "file") menuRows.push({ key: "download", label: t("다운로드"), icon: MENU_ICON.download, run: () => { void downloadOne(api.assetFileUrl(project, card.file.path), card.file.name); } });
   }
   return (
-    <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "")} ref={boxRef} tabIndex={0}
+    <div className={"agv" + (labelsOn ? "" : " agv-nolabel") + (settings.nameOn ? "" : " agv-noname") + (fit === "contain" ? " agv-contain" : "") + (alignHeld ? " agv-align" : "") + (movingIds && exportable ? " agv-export" : "") + (railTool === "hand" ? " agv-hand" : "")} ref={boxRef} tabIndex={0}
       style={{ "--agv-text": textSize } as CSSProperties}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { const p = press.current; if (p?.kind === "card" || p?.kind === "anchor") restorePaint(p.paint); press.current = null; setDrag(null); setGroupDrag(null); setAnchorDrag(null); setAlignDrag(null); setAlignDots(null); setMarquee(null); }}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu} onKeyDown={(e) => onKey(e.nativeEvent)} onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
@@ -1352,6 +1363,11 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {shown && (
         <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}</div>
       )}
+      {/* 캔버스와 같은 왼쪽 도구 막대 — 노트(그리기·메모·제목·표)·페이지·노드 추가는 숨김, 선택·손·되돌리기·다시 4단추(설계 v3 §5) */}
+      <SceneToolRail tool={railTool} notes={false} page={false} label={t("그래프 도구")}
+        onTool={(tool) => setRailTool(tool === "hand" ? "hand" : "select")}
+        onUndo={() => { const h = history.current; if (!press.current) travel(h.undo, h.redo); }}
+        onRedo={() => { const h = history.current; if (!press.current) travel(h.redo, h.undo); }} />
       <QuickmarkToast notice={quickmarkNotice} />
       {marquee && <div className="agv-marquee" style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1),
         width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }} />}
