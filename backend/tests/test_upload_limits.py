@@ -16,6 +16,27 @@ from app.routers import assets, comfy, db_transfer
 from app.services import upload_limits
 
 
+@pytest.mark.parametrize('content_lengths', [(), ('1',), (str(4 * 1024 * 1024 + 1),)])
+def test_graph_notes_put_limits_actual_bytes_before_parsing(content_lengths):
+    path = '/api/assets/graph-notes'
+    limit = upload_limits.UPLOAD_REQUEST_LIMITS[path]
+    sent, consumed = asyncio.run(_call_middleware(path=path, limited_path=path, method='PUT', limit=limit,
+                                body_chunks=(b'x' * limit, b'x'), content_lengths=content_lengths))
+    assert next(m['status'] for m in sent if m['type'] == 'http.response.start') == 413
+    assert consumed == []
+
+
+def test_graph_notes_headerless_normal_put_and_unrelated_puts_unchanged():
+    path = '/api/assets/graph-notes'
+    sent, consumed = asyncio.run(_call_middleware(path=path, limited_path=path, method='PUT', body_chunks=(b'{}',)))
+    assert next(m['status'] for m in sent if m['type'] == 'http.response.start') == 200
+    assert consumed == [2]
+    for path, method in [('/api/assets/upload', 'PUT'), ('/api/scenes/backup', 'PUT'), ('/api/assets/graph-notes', 'POST')]:
+        sent, consumed = asyncio.run(_call_middleware(path=path, limited_path=path, method=method, body_chunks=(b'x' * 11,)))
+        assert next(m['status'] for m in sent if m['type'] == 'http.response.start') == 200
+        assert consumed == [11]
+
+
 @pytest.mark.parametrize('content_lengths',[(),('1',),('262145',)])
 def test_balance_observations_body_limit_before_json_parse(content_lengths):
     path='/api/ingest/balance-observations'
@@ -257,6 +278,7 @@ def test_byte_limit_display_never_rounds_small_values_to_zero(value: int, displa
 
 def test_every_upload_route_has_a_positive_request_limit() -> None:
     assert set(upload_limits.UPLOAD_REQUEST_LIMITS) == {
+        "/api/assets/graph-notes",
         "/api/ingest/balance-observations",
         "/api/mcp/v2/client/references/import",
         "/api/assets/upload",

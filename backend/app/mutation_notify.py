@@ -78,6 +78,7 @@ _NOTIFY_NO_LIBRARY_CHANGE_PREFIXES = (
 )
 _ASSET_NO_CHANGE_PATHS = frozenset(
     {
+        "/api/assets/graph-notes",
         "/api/assets/reveal",
         "/api/assets/clipboard-copy",
         "/api/assets/native-drag",

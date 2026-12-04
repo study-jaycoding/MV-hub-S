@@ -921,7 +921,8 @@ def test_feature_flag_is_only_on_local_hub_and_existing_flags_are_preserved(monk
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     local_flags = auth.auth_config()["features"]
     assert "scene_keep_v1" not in server_flags
-    assert local_flags == server_flags + ["scene_keep_v1"]
+    assert "asset_graph_notes_v1" not in server_flags
+    assert local_flags == server_flags + ["scene_keep_v1", "asset_graph_notes_v1"]
 
 
 def test_only_successful_restore_notifies_library():

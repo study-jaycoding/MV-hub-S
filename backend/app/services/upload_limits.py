@@ -82,6 +82,8 @@ UPLOAD_REQUEST_LIMITS: dict[str, int] = {
     "/api/share/publish-bundle-v2": 32 * MIB,
     # 어셋 코멘트 그림(설계 docs/status/어셋코멘트그림_설계_2026-11-05.md §3.2) — 생성물 comments-v2 와 같은 상한.
     "/api/assets/comments-v2": 5 * MIB,
+    # UTF-8 data plus JSON escaping and board envelope; repo enforces the data limit.
+    "/api/assets/graph-notes": 4 * MIB,
 }
 # 경로 안에 id 가 있는 입구 — (앞, 끝) 조각으로 고른다. comments-v2 = 그림 12장(획 256KiB + thumb base64 ≈ 86KiB) + 글.
 UPLOAD_REQUEST_SUFFIX_LIMITS: dict[tuple[str, str], int] = {
@@ -244,10 +246,12 @@ class UploadBodyLimitMiddleware:
         self.limits = dict(UPLOAD_REQUEST_LIMITS if limits is None else limits)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("method", "").upper() != "POST":
+        path = _normalise_path(str(scope.get("path") or ""))
+        method = scope.get("method", "").upper()
+        limited_method = method == ("PUT" if path == "/api/assets/graph-notes" else "POST")
+        if scope["type"] != "http" or not limited_method:
             await self.app(scope, receive, send)
             return
-        path = _normalise_path(str(scope.get("path") or ""))
         limit = self.limits.get(path)
         if limit is None:
             limit = _suffix_limit(path)

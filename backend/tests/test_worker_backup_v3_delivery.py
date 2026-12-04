@@ -133,6 +133,22 @@ def test_personal_backup_scrubs_balance_history(delivery_store):
     assert delivery_store[0].read_bytes()==original
 
 
+def test_graph_notes_survive_prepared_backup_copy(delivery_store):
+    from app import db
+    raw = json.dumps({'v': 1, 'items': [{'id': 'm', 'kind': 'memo', 'x': 1, 'y': 2, 'text': '백업 노트'}]})
+    with closing(sqlite3.connect(delivery_store[0])) as conn:
+        # This fixture deliberately has only generation + app_setting.
+        prefix = 'CREATE TABLE IF NOT EXISTS asset_graph_note ('
+        conn.execute(prefix + db.SCHEMA_PATH.read_text('utf-8').split(prefix, 1)[1].split(';', 1)[0])
+        conn.execute("INSERT INTO asset_graph_note(owner_uid,workspace_id,project,dir,view,data,revision) "
+                     "VALUES('u','w','P','folder','files',?,9)", (raw,))
+        conn.commit()
+    content, stage, _ = queued(delivery_store)
+    for path in (content, stage / 'content.db'):
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute('SELECT data,revision FROM asset_graph_note').fetchone() == (raw, 9)
+
+
 @pytest.mark.parametrize("role", ["agent_chat", "asset_mounts"])
 @pytest.mark.parametrize("fault", ["corrupt", "missing"])
 def test_queue_v3_rechecks_extra_files_before_duplicate_return(delivery_store, role, fault):

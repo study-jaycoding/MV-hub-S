@@ -1043,6 +1043,19 @@ AFTER DELETE ON generation BEGIN
         lease_token=NULL, lease_until=NULL WHERE generation_id=OLD.id AND state!='ready';
 END;
 
+-- Local asset graph notes: additive, no compatibility baseline.
+CREATE TABLE IF NOT EXISTS asset_graph_note (
+    owner_uid TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    dir TEXT NOT NULL,
+    view TEXT NOT NULL CHECK(view IN ('folders', 'files')),
+    data TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(owner_uid, workspace_id, project, dir, view)
+);
+
 -- Canvas notebook: additive schema, deliberately no new compatibility baseline.
 CREATE TABLE IF NOT EXISTS scene_notebook (
     owner_uid TEXT PRIMARY KEY,

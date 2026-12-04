@@ -15,6 +15,59 @@ from app.models import ProjectUpdate
 from app.routers import _assets_access, assets, assets_metadata, generation, mcp_v2, projects
 from app.services import asset_mounts
 from app.usecases import project_names
+from test_asset_graph_notes import insert_raw, board, memo
+
+
+def test_graphnotes_project_move_and_owner_scoped_local_catchup(isolated):
+    p = repo.create_project('Old')
+    for owner in ('u1', 'u2'):
+        insert_raw(json.dumps(board(memo(text=owner))), owner=owner, project='Old')
+    update = {**p, 'name': 'New', 'former_names': ['Old']}
+    assert repo.cache_projects([update], owner_uid='u1') == {}
+    assert {(r['owner_uid'], r['project']) for r in rows('asset_graph_note')} == {('u1', 'New'), ('u2', 'Old')}
+    # The definition is already current: the second owner's rows must still catch up.
+    assert repo.cache_projects([update], owner_uid='u2') == {}
+    assert {r['project'] for r in rows('asset_graph_note')} == {'New'}
+    repo.update_project_identity(p['id'], name='Third')
+    assert {r['project'] for r in rows('asset_graph_note')} == {'Third'}
+    assert {r['owner_uid']: json.loads(r['data']) for r in rows('asset_graph_note')} == {
+        owner: board(memo(text=owner)) for owner in ('u1', 'u2')}
+
+
+@pytest.mark.parametrize('known_target', [False, True])
+def test_graphnotes_rename_conflict_rolls_back_every_table(isolated, known_target):
+    p = repo.create_project('Old')
+    repo.set_asset_tags('Old', 'x.png', ['keep'], 'u1')
+    insert_raw(json.dumps(board(memo(text='old'))), owner='u1', project='Old')
+    insert_raw(json.dumps(board(memo(text='new'))), owner='u1', project='New')
+    if known_target:
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO project_name_alias(name,project_id) VALUES('New',?)", (p['id'],))
+    before = {t: rows(t) for t in ('project', 'project_name_alias', 'asset_meta', 'asset_graph_note')}
+    with pytest.raises(repo.ProjectNameConflictError):
+        repo.update_project_identity(p['id'], name='New')
+    assert {t: rows(t) for t in before} == before
+    assert p['id'] in repo.cache_projects([{**p, 'name': 'New', 'former_names': ['Old']}], owner_uid='u1')
+    assert {t: rows(t) for t in before} == before
+
+
+def test_graphnotes_equal_target_advances_revision_and_late_failure_rolls_back(isolated):
+    p = repo.create_project('Old')
+    raw = json.dumps(board(memo()))
+    insert_raw(raw, owner='u1', project='Old', revision=2)
+    insert_raw(raw, owner='u1', project='New', revision=7)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO project_name_alias(name,project_id) VALUES('New',?)", (p['id'],))
+        conn.execute("CREATE TRIGGER fail_graph_rename BEFORE UPDATE OF name ON project BEGIN SELECT RAISE(ABORT,'injected'); END")
+    before = rows('asset_graph_note')
+    with pytest.raises(repo.ProjectNameConflictError):
+        repo.update_project_identity(p['id'], name='New')
+    assert rows('asset_graph_note') == before
+    with db.get_connection() as conn:
+        conn.execute('DROP TRIGGER fail_graph_rename')
+    repo.update_project_identity(p['id'], name='New')
+    assert len(rows('asset_graph_note')) == 1
+    assert rows('asset_graph_note')[0]['revision'] == 8
 
 
 @pytest.fixture

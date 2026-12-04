@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import unittest
+import pytest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
@@ -16,6 +17,95 @@ from fastapi import HTTPException
 
 from app import db, repo
 from app.repo import identity, manage, trash
+from app.repo import asset_graph_notes as graphnotes
+from test_scene_notebook import notebook_db, restore_generation
+from test_asset_graph_notes import PLACE, board, memo, insert_raw, stored
+
+
+@pytest.mark.parametrize('same', [False, True])
+def test_graphnotes_merge_keeps_contents_and_invalidates_both_revisions(notebook_db, same):
+    source = board(memo('a', 'old'), memo('shared', 'same'))
+    target = source if same else board(memo('a', 'new'), memo('shared', 'same'))
+    insert_raw(json.dumps(source), revision=2, owner='acct:a@x.test')
+    insert_raw(json.dumps(target), revision=7, owner='user_a')
+    with db.get_connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        identity.remap_creator_uid(conn, 'acct:a@x.test', 'user_a')
+    result = graphnotes.get_notes('user_a', **PLACE)
+    assert result['revision'] == 8 and len(stored()) == 1
+    assert result['data']['items'][:len(target['items'])] == target['items']
+    if not same:
+        appended = result['data']['items'][-1]
+        assert appended['id'] not in {'a', 'shared'}
+        assert {**appended, 'id': 'a'} == source['items'][0]
+    assert len(result['data']['items']) == (2 if same else 3)
+    for revision in (2, 7):
+        with pytest.raises(graphnotes.RevisionConflict):
+            graphnotes.put_notes('user_a', **PLACE, data=board(), base_revision=revision, restore_generation=restore_generation())
+    before = stored()
+    with db.get_connection() as conn:
+        assert identity.remap_creator_uid(conn, 'acct:a@x.test', 'user_a') == 0
+    assert stored() == before
+
+
+@pytest.mark.parametrize('large_text', [False, True])
+def test_graphnotes_merge_keeps_over_limit_board_readable(notebook_db, large_text):
+    source = board(memo('a', '가' * 100000)) if large_text else board(*(memo(str(i)) for i in range(300)))
+    target = board(memo('b', '나' * 100000)) if large_text else board(*(memo(str(i)) for i in range(300, 600)))
+    insert_raw(graphnotes.encode(source), owner='old')
+    insert_raw(graphnotes.encode(target), owner='new')
+    with db.get_connection() as conn:
+        identity.remap_creator_uid(conn, 'old', 'new')
+    result = graphnotes.get_notes('new', **PLACE)
+    assert result['over_limit'] is True
+    assert result['data']['items'] == target['items'] + source['items']
+    assert len(stored()) == 1
+
+
+@pytest.mark.parametrize('source,target', [('{broken', None), ('{broken', '{broken'), ('{broken', '{}'),
+                                           ('{broken', json.dumps(board(memo()))), (json.dumps(board(memo())), '{broken')])
+def test_graphnotes_corruption_preserves_raw_rows_idempotently(notebook_db, source, target):
+    insert_raw(source, owner='old')
+    if target is not None:
+        insert_raw(target, owner='new')
+    before = stored()
+    for _ in range(2):
+        with db.get_connection() as conn:
+            identity.remap_creator_uid(conn, 'old', 'new')
+    if target is None:
+        assert stored() == [('new', *before[0][1:])]
+    else:
+        assert stored() == before
+
+
+def test_graphnotes_boot_reconciliation_continues_past_corrupt_boards(notebook_db):
+    with db.get_connection() as conn:
+        _seed_account(conn, 'a@x.test', 'user_a')
+        _seed_account(conn, 'b@x.test', 'user_b')
+    insert_raw('{broken', owner='acct:a@x.test')
+    insert_raw(json.dumps(board(memo())), owner='user_a')
+    insert_raw(json.dumps(board(memo(text='old'))), owner='acct:a@x.test', dir='second')
+    insert_raw(json.dumps(board(memo(text='new'))), owner='user_a', dir='second')
+    insert_raw('{broken but movable', owner='acct:b@x.test')
+    identity.migrate_all_acct_to_creator_uid()
+    result = stored()
+    assert len(result) == 4
+    assert graphnotes.get_notes('user_a', **{**PLACE, 'dir': 'second'})['revision'] == 4
+    assert graphnotes.get_notes('user_b', **PLACE)['corrupt'] is True
+    identity.migrate_all_acct_to_creator_uid()
+    assert stored() == result
+
+
+def test_graphnotes_remap_stays_in_callers_transaction(notebook_db):
+    insert_raw(json.dumps(board(memo(text='old'))), owner='old')
+    insert_raw(json.dumps(board(memo(text='new'))), owner='new')
+    before = stored()
+    with pytest.raises(RuntimeError, match='later failure'):
+        with db.get_connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            identity.remap_creator_uid(conn, 'old', 'new')
+            raise RuntimeError('later failure')
+    assert stored() == before
 
 
 def _seed_account(conn, email, creator_uid):
