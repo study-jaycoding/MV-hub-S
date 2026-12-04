@@ -18,7 +18,9 @@ export type NavLocation = {
 //  folder = 목록에서 폴더 카드로 들어간 폴더(없으면 모든 캔버스, Jay 12-02 — 폴더 안에서 뒤로 가면 폴더 카드 화면으로)
 export type NavCanvas = { list: boolean; scene: string | null; folder?: string | null };
 // edit = 편집 탭(오버레이가 아니라 '보기'). Filters["tab"] 의 값이 아니다 — 밑의 탭 상태는 그대로 둔 채 본문만 바꾼다.
-type NavView = { tab: Filters["tab"]; focusId: string | null; ov: NavOverlay | null; key: number; edit?: boolean; sid?: string; loc?: NavLocation; cv?: NavCanvas };
+// eid = 기록 칸 이름(쌓을 때 새로, 고쳐 적기는 그대로) · peid = 쌓을 때 바로 아래 칸의 이름 — 뒤로 가면 어느 칸에 닿는지(useLibraryInOut 의 U 가
+//  본다). 번호가 아니라 이름인 까닭: 이름 없는 옛 기록을 거쳐 쌓으면 번호는 겹친다(Codex 리뷰 12-05 [1]). 옛 기록·그 위에 쌓은 칸엔 없다.
+type NavView = { tab: Filters["tab"]; focusId: string | null; ov: NavOverlay | null; key: number; edit?: boolean; sid?: string; loc?: NavLocation; cv?: NavCanvas; eid?: string; peid?: string };
 const sameLocation = (a: NavLocation | undefined, b: NavLocation) =>
   !!a && a.project_id === b.project_id && a.folder_path === b.folder_path &&
   !!a.deleted_only === !!b.deleted_only && !!a.include_deleted === !!b.include_deleted && a.ctx === b.ctx;
@@ -34,6 +36,15 @@ const NAV_SESSION = `${Date.now().toString(36)}-${Math.random().toString(36).sli
 export const reloadedIntoEdit = () => !!(window.history.state as { chv?: NavView } | null)?.chv?.edit;
 /** 새로 고침 전의 캔버스 탭 보기(Jay 12-03 — 목록에서 F5 하면 열려 있던 캔버스로 가 버렸다). 위와 같이 지금 기록의 state 를 읽는다. */
 export const reloadedCanvasView = (): NavCanvas | undefined => (window.history.state as { chv?: NavView } | null)?.chv?.cv;
+/** 지금 기록 칸의 이름과 바로 아래 칸의 이름(없으면 null — 앱이 쌓지 않은 기록·옛 판의 기록·그 위에 쌓은 칸). */
+export const navEntry = (): { id: string | null; below: string | null } => {
+  const chv = (window.history.state as { chv?: NavView } | null)?.chv;
+  return { id: typeof chv?.eid === "string" ? chv.eid : null, below: typeof chv?.peid === "string" ? chv.peid : null };
+};
+let navEntrySeq = 0;
+const newEntryId = () => `${NAV_SESSION}:${(navEntrySeq += 1)}`; // 페이지를 열 때마다 표식이 달라 새로 고침 전의 이름과 안 겹친다
+/** 쌓을 새 칸 — 새 이름, 아래 칸 = 지금 칸(이름 없는 칸 위면 아래 칸도 없음). */
+const stackedOn = (cur: NavView) => ({ eid: newEntryId(), peid: cur.eid });
 
 export function useAppNavigation({
   currentTab,
@@ -95,6 +106,7 @@ export function useAppNavigation({
   const viewRef = useRef<NavView>({
     tab: currentTab, focusId: null, ov: null, key: 0, ...(reloadedIntoEdit() ? { edit: true } : {}), ...(currentLocation ? { loc: currentLocation } : {}),
     ...(reloadedCanvasView() ? { cv: reloadedCanvasView() } : {}),
+    eid: navEntry().id ?? newEntryId(), peid: navEntry().below ?? undefined, // 새로 고침이면 그 칸 이름을 그대로
   });
 
   useEffect(() => {
@@ -139,8 +151,9 @@ export function useAppNavigation({
 
   const navigate = useCallback(
     (next: NavView) => {
-      window.history.pushState({ chv: next }, "");
-      applyView(next);
+      const entry = { ...next, ...stackedOn(viewRef.current) };
+      window.history.pushState({ chv: entry }, "");
+      applyView(entry);
     },
     [applyView],
   );
@@ -204,7 +217,7 @@ export function useAppNavigation({
   const syncLocation = useCallback((location: NavLocation, push: boolean) => {
     const cur = viewRef.current;
     if (sameLocation(cur.loc, location)) return;
-    const next = { ...cur, loc: location };
+    const next = { ...cur, loc: location, ...(push ? stackedOn(cur) : {}) };
     if (push) window.history.pushState({ chv: next }, "");
     else window.history.replaceState({ chv: next }, "");
     viewRef.current = next;
@@ -216,8 +229,9 @@ export function useAppNavigation({
   const syncCanvas = useCallback((canvas: NavCanvas, push: boolean) => {
     const cur = viewRef.current;
     if (sameCanvas(cur.cv, canvas)) return;
-    const next = { ...cur, cv: canvas };
-    if (push && cur.cv) window.history.pushState({ chv: next }, "");
+    const stack = push && !!cur.cv;
+    const next = { ...cur, cv: canvas, ...(stack ? stackedOn(cur) : {}) };
+    if (stack) window.history.pushState({ chv: next }, "");
     else window.history.replaceState({ chv: next }, "");
     viewRef.current = next;
   }, []);

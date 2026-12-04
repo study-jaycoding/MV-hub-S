@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // I(안으로)·U(밖으로) — 라이브러리(공유·워크스페이스) 자리 옮기기(Jay 12-04 시안 ⑱ 추천 기본값).
 //  App 의 자리(프로젝트·폴더)·선택·뒤로 가기를 작은 하네스로 흉내 낸다: 자리를 옮기면 선택이 비워지고(useGenerationSelection resetKey),
-//  브라우저 뒤로 가기는 직전 자리로 되돌린다.
+//  브라우저 뒤로 가기는 직전 칸으로 되돌린다. 기록은 칸마다 이름·아래 칸 이름(useAppNavigation 의 chv.eid·peid)을 가진 목록으로 흉내 낸다.
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,8 +15,12 @@ const cut = (path: string, projectId: string) => ({ path, cover: { project_id: p
 let host: HTMLDivElement, root: Root;
 let calls: unknown[][];
 let latest: { place: Place; selected: Set<string>; scroll: unknown; setSelected: (ids: Set<string>) => void; setCutSel: (paths: Set<string>) => void;
-  setEnabled: (on: boolean) => void; go: (next: Place) => void };
-let history: Place[];
+  setEnabled: (on: boolean) => void; go: (next: Place) => void; stack: () => void; jumpTo: (index: number) => void };
+// 브라우저 기록 흉내 — 칸마다 자리와 칸 이름(eid)·아래 칸 이름(peid). 이름 없는 칸 = 옛 판의 기록(useAppNavigation 의 chv 와 같은 모양)
+type Entry = { place: Place; eid?: string; peid?: string };
+let entries: Entry[], at = 0, seq = 0;
+const showEntry = () => window.history.replaceState({ chv: { eid: entries[at].eid, peid: entries[at].peid } }, "");
+const pushEntry = (place: Place) => { entries = [...entries.slice(0, at + 1), { place, eid: `e${++seq}`, peid: entries[at].eid }]; at += 1; showEntry(); };
 
 function Harness({ start, gensAt, cutsAt }: { start: Place; gensAt: (place: Place) => Generation[]; cutsAt?: (place: Place) => FolderCard[] | null }) {
   const [place, setPlaceRaw] = useState<Place>(start);
@@ -24,8 +28,10 @@ function Harness({ start, gensAt, cutsAt }: { start: Place; gensAt: (place: Plac
   const [cutSel, setCutSel] = useState<Set<string>>(new Set());
   const [enabled, setEnabled] = useState(true);
   const setPlace = (next: Place) => { setPlaceRaw(next); setSelected(new Set()); setCutSel(new Set()); }; // 자리를 옮기면 선택을 비운다
-  const go = (next: Place) => { history.push(place); setPlace(next); };
-  backTo = () => { const prev = history.pop(); if (prev) setPlace(prev); };
+  const go = (next: Place) => { pushEntry(next); setPlace(next); };
+  const stack = () => pushEntry(place); // 자리는 그대로 기록만 한 칸(편집 탭·탭 누름)
+  const jumpTo = (index: number) => { at = index; showEntry(); setPlace(entries[at].place); }; // 뒤로 단추의 기록 메뉴로 건너뜀
+  backTo = () => { if (at > 0) jumpTo(at - 1); };
   const { scroll } = useLibraryInOut({
     enabled, tab: "team", place, cutFolders: cutsAt?.(place) ?? null, cutSel, gens: gensAt(place), selected, listReady: true,
     enterFolder: (folder) => { calls.push(["enterFolder", folder.path]); go({ projectId: folder.cover.project_id, folder: folder.path }); },
@@ -33,14 +39,14 @@ function Harness({ start, gensAt, cutsAt }: { start: Place; gensAt: (place: Plac
     goUp: () => { calls.push(["goUp"]); setPlace({ projectId: place.projectId, folder: (place.folder ?? "").split("/").slice(0, -1).join("/") || null }); },
     select: (id) => { calls.push(["select", id]); setSelected(new Set([id])); },
   });
-  latest = { place, selected, scroll, setSelected, setCutSel, setEnabled, go };
+  latest = { place, selected, scroll, setSelected, setCutSel, setEnabled, go, stack, jumpTo };
   return null;
 }
 let backTo = () => {};
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  calls = []; history = [];
+  calls = [];
   vi.spyOn(window.history, "back").mockImplementation(() => { calls.push(["back"]); backTo(); });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -51,7 +57,11 @@ const press = (key: string, init: KeyboardEventInit = {}, target: EventTarget = 
   act(() => { target.dispatchEvent(event); });
   return event;
 };
-const mount = (props: Parameters<typeof Harness>[0]) => act(() => root.render(<Harness {...props} />));
+// old = 시작 칸 아래의 옛 판 기록(이름 없음)
+const mount = (props: Parameters<typeof Harness>[0], old: Place[] = []) => {
+  entries = [...old.map((place) => ({ place })), { place: props.start, eid: "e0" }]; at = entries.length - 1; seq = 0; showEntry();
+  act(() => root.render(<Harness {...props} />));
+};
 
 // 워크스페이스 '전체' — 여러 폴더의 결과가 한 목록에 있다. 결과 카드의 폴더로 가면 그 폴더의 결과만 보인다.
 const all = [gen("a", "p1", "ep1/c1"), gen("b", "p1", "ep1/c2")];
@@ -116,10 +126,46 @@ it("I 뒤 편집 탭을 다녀오면(그 사이 기록이 낀다) U 는 뒤로 �
   mount({ start: { projectId: null, folder: null }, gensAt });
   act(() => latest.setSelected(new Set(["b"])));
   press("i");
-  act(() => latest.setEnabled(false)); // 편집 탭이 열려 목록이 키를 쉰다(그 사이 기록이 쌓인다)
+  act(() => { latest.setEnabled(false); latest.stack(); }); // 편집 탭이 열려 목록이 키를 쉰다(기록 한 칸)
+  act(() => { latest.stack(); latest.setEnabled(true); }); // 상단 탭을 눌러 나왔다(기록 한 칸 더 — 뒤로 가면 편집 탭)
+  calls = [];
+  expect(press("u").defaultPrevented).toBe(true);
+  expect(calls).toEqual([["goUp"]]);
+  expect(latest.place).toEqual({ projectId: "p1", folder: "ep1" });
+});
+
+it("I 뒤 목록이 잠깐 키를 쉬어도(폴더 창·잠금 — 기록 그대로) U 는 직전 화면으로 돌아간다(Jay 12-05 남은 한계)", () => {
+  mount({ start: { projectId: null, folder: null }, gensAt });
+  act(() => latest.setSelected(new Set(["b"])));
+  press("i");
+  act(() => latest.setEnabled(false));
   act(() => latest.setEnabled(true));
   calls = [];
   expect(press("u").defaultPrevented).toBe(true);
+  expect(calls).toEqual([["back"], ["select", "b"]]);
+  expect(latest.place).toEqual({ projectId: null, folder: null });
+});
+
+it("I 뒤 편집 탭을 브라우저 뒤로 닫았으면(I 로 온 기록에 다시 섬) U 는 직전 화면으로 돌아간다", () => {
+  mount({ start: { projectId: null, folder: null }, gensAt });
+  act(() => latest.setSelected(new Set(["b"])));
+  press("i");
+  act(() => { latest.setEnabled(false); latest.stack(); });
+  act(() => { backTo(); latest.setEnabled(true); });
+  calls = [];
+  press("u");
+  expect(calls).toEqual([["back"], ["select", "b"]]);
+  expect(latest.place).toEqual({ projectId: null, folder: null });
+});
+
+it("I 뒤 기록 메뉴로 같은 폴더의 옛 판 기록(이름 없음)에 건너뛰고 탭을 눌러 쌓았으면 U 는 뒤로 가지 않고 위 폴더로 간다(Codex 리뷰 12-05 [1])", () => {
+  mount({ start: { projectId: null, folder: null }, gensAt }, [{ projectId: "p1", folder: "ep1/c2" }]); // 옛 판에서 본 B 의 편집 기록
+  act(() => latest.setSelected(new Set(["b"])));
+  press("i");
+  act(() => latest.jumpTo(0)); // 자리는 그대로 B — 쌓아 둔 I 가 남는다
+  act(() => latest.stack()); // 상단 탭 — 이름 없는 칸 위에 쌓였다(번호였다면 I 로 온 칸과 같은 번호)
+  calls = [];
+  press("u");
   expect(calls).toEqual([["goUp"]]);
   expect(latest.place).toEqual({ projectId: "p1", folder: "ep1" });
 });
