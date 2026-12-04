@@ -22,6 +22,7 @@ export class GraphNotesSession {
   private revision: number | null = null;
   private generation = "";
   private remote: GraphNotesRead | null = null;
+  private limitRejected: GraphNotesData | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private loading = false;
   private closeSent = false;
@@ -65,12 +66,15 @@ export class GraphNotesSession {
   private payload(): GraphNotesWrite {
     return { ...this.place, data: this.state.data, base_revision: this.revision, restore_generation: this.generation };
   }
-  private failed(error: unknown) {
+  private failed(error: unknown, sent?: GraphNotesData) {
     const e = error as { status?: number; detail?: string; info?: Record<string, unknown> };
     let detail: unknown = e.info ?? e.detail;
     if (typeof detail === "string") { try { detail = JSON.parse(detail); } catch { /* plain error code */ } }
     const code = typeof detail === "object" && detail ? (detail as { code?: string }).code : detail;
-    if (e.status === 409 && code === "revision_conflict") {
+    if ((e.status === 400 && code === "graph_notes_limit_exceeded") || e.status === 413) {
+      this.limitRejected = sent ?? this.state.data;
+      this.publish({ overLimit: true, error: null });
+    } else if (e.status === 409 && code === "revision_conflict") {
       this.finishers.forEach(finish => finish());
       this.remote = detail as GraphNotesRead;
       if (this.remote.restore_generation !== this.generation) { this.publish({ error: "restore" }); return; }
@@ -79,7 +83,7 @@ export class GraphNotesSession {
   }
   async flush(keepalive = false) {
     clearTimeout(this.timer);
-    if (!this.state.dirty || this.state.saving || this.state.error || this.state.corrupt || !this.state.ready) return;
+    if (!this.state.dirty || this.state.saving || this.state.error || this.state.corrupt || !this.state.ready || this.state.data === this.limitRejected) return;
     const body = this.payload();
     if (keepalive) {
       if (this.closeSent || new TextEncoder().encode(JSON.stringify(body)).byteLength > 64 * 1024) return;
@@ -89,10 +93,11 @@ export class GraphNotesSession {
     try {
       const result = await graphNotesApi.put(body, this.account, keepalive);
       this.revision = result.revision;
+      this.limitRejected = null;
       this.publish({ dirty: this.state.data !== body.data, overLimit: false });
-    } catch (error) { this.failed(error); }
+    } catch (error) { this.failed(error, body.data); }
     finally { this.publish({ saving: false }); }
-    if (this.state.dirty && !this.state.error) {
+    if (this.state.dirty && !this.state.error && this.state.data !== this.limitRejected) {
       if (keepalive) this.timer = setTimeout(() => { void this.flush(); }, 500);
       else void this.flush();
     }

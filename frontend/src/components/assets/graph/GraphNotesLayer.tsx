@@ -28,12 +28,13 @@ interface Props {
   onTool: (tool: SceneRailTool) => void;
   onChange: (data: GraphNotesData, chain?: string) => void;
   onSelect: () => void; onBounds: (bounds: Bounds) => void;
+  onBreakChain: () => void; isGraphKey: (event: KeyboardEvent) => boolean;
   toWorld: (x: number, y: number) => { x: number; y: number }; zoom: () => number;
 }
 const noop = () => {};
 
 export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function GraphNotesLayer(props, ref) {
-  const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom } = props;
+  const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom, onBreakChain, isGraphKey } = props;
   const root = useRef<HTMLDivElement>(null), path = useRef<SVGPathElement>(null);
   const [selected, setSelected] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null);
   const [part, setPart] = useState<TableSelection | null>(null);
@@ -58,15 +59,21 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     const input = root.current?.querySelector<HTMLTextAreaElement>(".scene-memonode-edit, .scene-headnode-edit");
     if (input && state.current.editing) text(state.current.editing, input.value);
     drag.settle();
+    onBreakChain();
   };
   const finishRef = useRef(finish); finishRef.current = finish;
   useLayoutEffect(() => session.registerFinish(() => finishRef.current()), [session]);
   useLayoutEffect(() => { setSelected(null); setEditing(null); setPart(null); drag.discard(); drag.abort(); }, [session, reset, disabled, drag.discard, drag.abort]);
-  const choose = (id: string) => { setSelected(id); state.current.selected = id; onSelect(); };
+  const choose = (id: string) => { if (state.current.selected !== id) onBreakChain(); setSelected(id); state.current.selected = id; onSelect(); };
+  const editText = (id: string | null) => {
+    if (state.current.editing !== id) onBreakChain();
+    setEditing(id); state.current.editing = id;
+  };
   const selectPart = (value: TableSelection) => {
     if (state.current.disabled) return;
     const previous = state.current.part;
     if (previous?.editing && (previous.cardId !== value.cardId || previous.row !== value.row || previous.col !== value.col || value.axis)) tableFinish.current?.();
+    if (previous?.cardId !== value.cardId || previous.row !== value.row || previous.col !== value.col || !!previous.editing !== !!value.editing) onBreakChain();
     choose(value.cardId); setPart(value); state.current.part = value;
   };
   const clear = () => { finish(); setSelected(null); setEditing(null); setPart(null); };
@@ -123,7 +130,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       else { change(state.current.data.items.filter(item => item.id !== selected)); clear(); }
       return;
     }
-    if (part || editing) { markKeyHandled(event); if (!isTypingTarget(event.target)) event.preventDefault(); }
+    if ((part || editing) && isGraphKey(event)) { markKeyHandled(event); event.preventDefault(); }
   };
   useLayoutEffect(() => {
     const key = (event: KeyboardEvent) => keyRef.current(event);
@@ -169,9 +176,9 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       onMouseDown={event => {
         if (!(event.target as HTMLElement).closest("textarea, button, .scene-table-cell, .scene-resize, .scene-table-resize, .scene-table-line")) { setPart(null); move(event, card); }
       }}>
-      {card.kind === "memo" && <MemoCard card={card} editing={!disabled && editing === card.id} setEditTextId={setEditing} setNodeText={text}
+      {card.kind === "memo" && <MemoCard card={card} editing={!disabled && editing === card.id} setEditTextId={editText} setNodeText={text}
         flushPending={noop} onResizeDown={(event) => move(event, card, true)} onHeight={noop} />}
-      {card.kind === "head" && <HeadCard card={card} editing={!disabled && editing === card.id} setEditTextId={setEditing} setNodeText={text} flushPending={noop} />}
+      {card.kind === "head" && <HeadCard card={card} editing={!disabled && editing === card.id} setEditTextId={editText} setNodeText={text} flushPending={noop} />}
       {card.kind === "stroke" && <StrokeCard card={card} />}
       {card.kind === "table" && <TableCard card={card} selected={!disabled && selected === card.id} selection={disabled ? null : part}
         onSelection={selectPart} onEdit={action => commitTable(card.id, action)}

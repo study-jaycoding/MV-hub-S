@@ -179,6 +179,74 @@ describe("저장 세션", () => {
 
 describe("그래프 노트 화면", () => {
   beforeEach(() => setHubFeatures(["asset_graph_notes_v1"]));
+  it("표 칸·줄 삭제 뒤 Undo/Redo는 복원·저장하고 기본 키는 통과", async () => {
+    const p = place(), table = normalizeTableCard({ id: "t", kind: "table", x: 0, y: 0 }); table.table.cells[0][0] = "글";
+    remote.set(remoteKey(p, "local"), read({ v: 1, items: [table] }, 1)); await show(p);
+    await click(q('[role="cell"]')); await key(document.body, "Delete");
+    await key(document.body, "z", { ctrlKey: true }); expect(q('[role="cell"]').textContent).toContain("글"); await tick();
+    expect(remote.get(remoteKey(p, "local"))?.data?.items[0].table?.cells[0][0]).toBe("글");
+    await key(q(".agv"), "z", { ctrlKey: true, shiftKey: true }); expect(q('[role="cell"]').textContent).not.toContain("글");
+    await key(q(".agv"), "z", { ctrlKey: true }); await key(q(".agv"), "y", { ctrlKey: true }); expect(q('[role="cell"]').textContent).not.toContain("글");
+    await mouse(q('[aria-label="1줄 잡기"]'), "mousedown"); await mouse(window, "mouseup"); await key(document.body, "Delete");
+    expect(host.querySelectorAll('[role="row"]')).toHaveLength(2); await key(q(".agv"), "z", { ctrlKey: true });
+    expect(host.querySelectorAll('[role="row"]')).toHaveLength(3); await tick();
+    expect(remote.get(remoteKey(p, "local"))?.data?.items[0].table?.rows).toHaveLength(3);
+    for (const letter of ["F5", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Tab"]) {
+      const event = await key(q(".agv"), letter); expect(event.defaultPrevented, letter).toBe(false); expect(isKeyHandled(event), letter).toBe(false);
+    }
+    for (const letter of ["H", "A"]) { const event = await key(q(".agv"), letter); expect(event.defaultPrevented).toBe(true); }
+    expect(q(".agv").classList.contains("agv-align")).toBe(false);
+  });
+  it.each(["메모 놓기", "제목(Head) 놓기"])("%s 편집을 끝내고 다시 쓰면 되돌리기 두 칸", async title => {
+    await show(); await add(title); await type(q("textarea") as HTMLTextAreaElement, "첫 편집");
+    await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    await mouse(q(title === "메모 놓기" ? ".scene-memonode" : ".scene-headnode-text"), "dblclick");
+    await type(q("textarea") as HTMLTextAreaElement, "둘째 편집"); await act(async () => (q("textarea") as HTMLTextAreaElement).blur());
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(q('[data-graph-note]').textContent).toContain("첫 편집");
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(q('[data-graph-note]').textContent).not.toContain("첫 편집");
+  });
+  it("되돌린 뒤 같은 노트에 새 글을 쓰면 옛 redo를 비움", async () => {
+    await show(); await add("메모 놓기"); await type(q("textarea") as HTMLTextAreaElement, "옛 글");
+    await click(tool("되돌리기 (Ctrl+Z)")); await type(q("textarea") as HTMLTextAreaElement, "새 글");
+    await click(tool("다시 (Ctrl+Shift+Z)")); expect((q("textarea") as HTMLTextAreaElement).value).toBe("새 글");
+    await click(tool("되돌리기 (Ctrl+Z)")); expect((q("textarea") as HTMLTextAreaElement).value).toBe("");
+    // A still-composing value is committed by the redo button before history is read.
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(q("textarea"), "조합 새 글");
+    await click(tool("다시 (Ctrl+Shift+Z)")); expect((q("textarea") as HTMLTextAreaElement).value).toBe("조합 새 글");
+  });
+  it.each([
+    [400, "graph_notes_limit_exceeded"],
+    [400, JSON.stringify({ code: "graph_notes_limit_exceeded" })],
+    [413, "업로드 요청 전체가 너무 큽니다"],
+  ])("저장 한도 %s/%s는 초안·안내만 남기고 줄인 편집을 저장", async (status, detail) => {
+    const p = place(); await show(p); await add("메모 놓기"); await type(q("textarea") as HTMLTextAreaElement, "큰 초안");
+    vi.mocked(graphNotesApi.put).mockRejectedValueOnce(new HttpError(Number(status), String(detail), String(detail)));
+    await tick(); expect(q('[role="status"]').textContent).toContain("저장 한도"); expect(host.querySelector('[role="status"] button')).toBeNull();
+    expect((q("textarea") as HTMLTextAreaElement).value).toBe("큰 초안");
+    await tick(2000); await act(async () => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    expect(graphNotesApi.put).toHaveBeenCalledTimes(1);
+    await type(q("textarea") as HTMLTextAreaElement, "작음"); await tick();
+    expect(remote.get(remoteKey(p, "local"))?.data?.items[0].text).toBe("작음"); expect(host.querySelector('[role="status"]')).toBeNull();
+  });
+  it.each(["메모 놓기", "그리기"])("%s 막대·색 설정 pointerdown은 카드 고름을 유지", async title => {
+    await show(); await mouse(q('[data-graph-card]'), "pointerdown"); await mouse(q('.agv'), "pointerup");
+    const card = q('[data-graph-card]'); expect(card.classList.contains("sel")).toBe(true);
+    await mouse(tool(title), "pointerdown"); await click(tool(title)); expect(card.classList.contains("sel")).toBe(true);
+    const palette = q(title === "메모 놓기" ? ".scene-memo-palette" : ".scene-draw-palette");
+    await mouse(palette, "pointerdown"); await mouse(palette.querySelector("button")!, "pointerdown");
+    expect(card.classList.contains("sel")).toBe(true); expect(host.querySelector(".agv-marquee")).toBeNull();
+  });
+  it.each(["network", "revision"])("판을 떠난 동안의 %s 실패는 돌아오면 안내", async kind => {
+    const p = place(), pending = deferred<{ revision: number }>(); await show(p); await add("메모 놓기"); await type(q("textarea") as HTMLTextAreaElement, "보관 초안");
+    vi.mocked(graphNotesApi.put).mockReturnValueOnce(pending.promise); await tick(); await show(place());
+    await act(async () => pending.reject(kind === "network" ? new Error("offline") : conflict(read(data("other"), 5))));
+    expect(host.querySelector('[role="status"]')).toBeNull(); await show(p);
+    expect(q('[data-graph-note]').textContent).toContain("보관 초안");
+    expect(q('[role="status"]').textContent).toContain(kind === "network" ? "저장하지 못했습니다" : "다른 창에서");
+    if (kind === "network") await click(q('[role="status"] button'));
+    else await click([...q('[role="status"]').querySelectorAll("button")].find(button => button.textContent === "다른 창 것 불러오기")!);
+    await tick();
+  });
   it("표식 없으면 네 단추, 첫 수신까지 여덟 단추 중 노트만 잠금", async () => {
     setHubFeatures([]); await show(); expect(q(".scene-tool-rail").querySelectorAll("button")).toHaveLength(4); expect(graphNotesApi.get).not.toHaveBeenCalled();
     const pending = deferred<GraphNotesRead>(); vi.mocked(graphNotesApi.get).mockReturnValueOnce(pending.promise);

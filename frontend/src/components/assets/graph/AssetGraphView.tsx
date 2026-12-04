@@ -149,6 +149,8 @@ const canOpenFolder = () => ["localhost", "127.0.0.1", "[::1]"].includes(window.
 const isMarkKey = (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.toLowerCase() in ASSET_COLOR_BY_KEY || /^[dsc]$/i.test(e.key));
 /** Ctrl+A = 보이는 카드 전부 고르기(격자와 같다, Jay 11-27) — 한글 입력 상태도 물리 키로 */
 const isSelectAllKey = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "a" || e.code === "KeyA");
+const isGraphActionKey = (e: KeyboardEvent) => e.key === "#" || isAlignKey(e) || isDiveKey(e, "i") || isDiveKey(e, "u")
+  || matchShortcut(e, "boardArrange") || isMarkKey(e) || isSelectAllKey(e);
 type Box = { left: number; top: number; right: number; bottom: number };
 const outsideBox = (box: Box, x: number, y: number) => x < box.left || x > box.right || y < box.top || y > box.bottom;
 const CARD_MENU_W = 240;
@@ -433,12 +435,14 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     applySettings((prev) => ({ ...prev, ...patch }));
   }, [remember, applySettings]);
   /** from 의 마지막 칸을 되살리고 지금 상태를 to 에 쌓는다 — 되돌리기·다시 하기가 같은 길. 되살릴 것이 없으면 false. */
-  const travel = (from: GraphSnap[], to: GraphSnap[]) => {
+  const travel = (redo = false) => {
     notesRef.current?.finish();
+    breakChain();
+    // Finishing an IME draft can replace redo; read the stacks only afterwards.
+    const h = history.current, from = redo ? h.redo : h.undo, to = redo ? h.undo : h.redo;
     const snap = from.pop();
     if (!snap) return false;
     to.push(latest.current);
-    history.current.chain = null;
     applySettings((prev) => ({ ...snap.settings, panelOpen: prev.panelOpen, panelMini: prev.panelMini, sections: prev.sections, mapOpen: prev.mapOpen }));
     setPins(snap.pins);
     setAnchorPins(snap.anchors);
@@ -1284,7 +1288,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // 키 — Esc = 태그 입력 닫기 → 고른 점 풀기 → 고른 카드 풀기 · # = 고른 카드에 태그 · Ctrl+Z = 되돌리기 · Ctrl+Shift+Z·Ctrl+Y = 다시 하기 ·
   //  A 누르고 있기 = 끌어서 줄 맞추기(뗄 때는 아래 keyup)
   const onKey = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || notesRef.current?.blocksKeys()) return;
+    if (e.defaultPrevented || (notesRef.current?.blocksKeys() && !isUndoKey(e))) return;
     if (isTypingTarget(e.target) || e.isComposing || backgroundKeysBlocked()) return;
     if (isAlignKey(e)) {
       if (!alignHeld) setAlignHeld(true);
@@ -1320,8 +1324,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       remember();
       setPins((prev) => ({ ...prev, ...cardsRef(placed!) }));
     } else if (isUndoKey(e)) {
-      const h = history.current, redo = e.key.toLowerCase() === "y" || e.shiftKey;
-      if (press.current || !(redo ? travel(h.redo, h.undo) : travel(h.undo, h.redo))) return; // 끄는 중이거나 되살릴 것이 없으면 둔다
+      const redo = e.key.toLowerCase() === "y" || e.shiftKey;
+      if (press.current || !travel(redo)) return; // 끄는 중이거나 되살릴 것이 없으면 둔다
       e.preventDefault();
       markKeyHandled(e);
     } else if (e.key === "Escape") {
@@ -1354,8 +1358,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       else props.onColor?.(files, ASSET_COLOR_BY_KEY[k]);
     }
   };
-  useLooseKeys(boxRef, onKey, (e) => e.key === "Escape" || e.key === "#" || isUndoKey(e) || isAlignKey(e) || isDiveKey(e, "i") || isDiveKey(e, "u")
-    || matchShortcut(e, "boardArrange") || isMarkKey(e) || isSelectAllKey(e));
+  useLooseKeys(boxRef, onKey, (e) => e.key === "Escape" || isUndoKey(e) || isGraphActionKey(e));
   // A 를 뗐다·창을 떠났다(떠난 사이에 뗀 키는 keyup 이 오지 않는다) — 초점이 어디에 있든 window 에서 받는다
   useEffect(() => {
     const up = (e: KeyboardEvent) => { if (e.key === "a" || e.key === "A" || e.code === "KeyA") setAlignHeld(false); };
@@ -1417,15 +1420,15 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         <div className="agv-world" style={{ transform: viewTransform(shown) }}>{world}
           {notesEnabled && <GraphNotesLayer key={`${account}:${notesKey}`} ref={notesRef} data={notes} session={notesSession} disabled={notesDisabled} reset={notesState.reset}
             tool={railTool} drawSettings={drawSettings} memoColor={memoColor} onTool={chooseTool} onChange={changeNotes}
-            onSelect={selectNote} onBounds={onNoteBounds} toWorld={noteToWorld} zoom={noteZoom} />}
+            onSelect={selectNote} onBounds={onNoteBounds} toWorld={noteToWorld} zoom={noteZoom} onBreakChain={breakChain} isGraphKey={isGraphActionKey} />}
         </div>
       )}
       {/* 캔버스와 같은 왼쪽 도구 막대 — 노트(그리기·메모·제목·표)·페이지·노드 추가는 숨김, 선택·손·되돌리기·다시 4단추(설계 v3 §5) */}
       <SceneToolRail tool={railTool} notes={notesEnabled} notesDisabled={notesDisabled} page={false} label={t("그래프 도구")}
         onTool={chooseTool} drawSettings={drawSettings} onDrawSettings={value => { setDrawSettings(value); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(value)); } catch { /* optional preference */ } }}
         memoColor={memoColor} onMemoColor={value => { setMemoColor(value); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, value); } catch { /* optional preference */ } }}
-        onUndo={() => { const h = history.current; if (!press.current) travel(h.undo, h.redo); }}
-        onRedo={() => { const h = history.current; if (!press.current) travel(h.redo, h.undo); }} />
+        onUndo={() => { if (!press.current) travel(); }}
+        onRedo={() => { if (!press.current) travel(true); }} />
       {notesEnabled && (notesState.error || notesState.corrupt || notesState.overLimit) && <div className="agv-notes-status" role="status" onPointerDown={event => event.stopPropagation()}>
         {t(notesState.corrupt ? "캔버스 노트를 읽을 수 없어 편집을 잠갔습니다" : notesState.error === "revision" ? "다른 창에서 이 판이 바뀌었습니다"
           : notesState.error === "account" ? "계정이 바뀌어 캔버스 노트 저장을 멈췄습니다" : notesState.error === "restore" ? "복원된 자료와 달라 캔버스 노트 저장을 멈췄습니다"
