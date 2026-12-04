@@ -723,6 +723,16 @@ it("필터 스포트라이트 — 접힌 그룹 안의 맞는 카드도 세어 �
   expect(host.querySelector(".scene-spot-chip")!.textContent).toBe("레드 1");
 });
 
+// 묶음 리뷰 9 M1 — 접힌 그룹 멤버는 미니맵에 안 그리니 범위에도 안 든다(멀리 떨어진 멤버 때문에 막대가 2px 로 줄지 않게)
+it("미니맵 — 멀리 떨어진 두 카드를 묶어 접으면 범위는 막대만 담아 막대가 줄지 않는다", async () => {
+  const text = (id: string, x: number) => ({ id, kind: "text", x, y: 0, text: id });
+  await mountBoard({}, {}, { cards: [text("a", 0), text("far", 20000)], edges: [], groups: [{ id: "gF", name: "F", cardIds: ["a", "far"], collapsed: true }] });
+  const bar = host.querySelector<HTMLElement>(".scene-minimap-group.bar");
+  expect(bar).not.toBeNull();
+  expect(host.querySelector(".scene-minimap-card")).toBeNull(); // 멤버 칸은 안 그린다
+  expect(parseFloat(bar!.style.width)).toBeGreaterThan(50);
+});
+
 // 묶음 리뷰 8 C2 — 스포트라이트 카드는 가운데 기준 1.35배라 오른쪽 아래 손잡이가 크기 1 에 (1+1.35)/2 움직인다. 손잡이가 마우스를 따라가게
 it("필터 스포트라이트 카드의 크기 조절은 보이는 배율만큼 덜 늘어 손잡이가 마우스를 따라간다", async () => {
   await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") });

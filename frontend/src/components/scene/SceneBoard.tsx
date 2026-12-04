@@ -3444,17 +3444,6 @@ export function SceneBoard({
     // heightTick: 레퍼런스 카드 높이 측정 후에도 bounds 가 정확하게 갱신되도록.
     [cards, heightTick],
   );
-  const mmBounds = useMemo(() => {
-    if (!mmBoxes.length) return null;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const b of mmBoxes) {
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.x + b.w);
-      maxY = Math.max(maxY, b.y + b.h);
-    }
-    return { minX, minY, maxX, maxY };
-  }, [mmBoxes]);
   // ★그래프 파생값 memo — 셀렉션/마퀴 드래그(selected 만 변경) 중엔 cards/edges/groups 가
   //  안 바뀌므로 아래 Set/Map·분류·정렬을 매 프레임 재계산하지 않는다(드래그 렌더 비용 절감).
   // grayOn: 비활성(회색) 카드 숨김 — 그 카드와 연결선을 렌더에서 제외(상태는 유지).
@@ -3648,6 +3637,19 @@ export function SceneBoard({
     () => (collapsedMemberOf.size ? mmBoxes.filter((b) => !collapsedMemberOf.has(b.id)) : mmBoxes),
     [mmBoxes, collapsedMemberOf],
   );
+  // 미니맵 범위 = 실제로 그리는 칸 + 그룹 상자 — 숨은 멤버 자리까지 담으면 접힌 막대가 2px 로 준다(묶음 리뷰 9 M1). 카드가 모두 접힌 그룹 안이어도 막대로 범위가 생긴다
+  const mmBounds = useMemo(() => {
+    const rects = [...mmShown, ...mmGroups];
+    if (!rects.length) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const b of rects) {
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
+    }
+    return { minX, minY, maxX, maxY };
+  }, [mmShown, mmGroups]);
   // 그룹 이름표·틀 줌 보정은 화면 안 것만 — 보드의 카드를 전부 끄는 동안은 캔버스 층만 밀어(lib/useSceneCardMove 의 빠른 길) 렌더·카메라 알림 없이
   //  화면 밖 그룹이 끌려 들어오므로 그동안은 전부 맞춘다(연결선 컬링 edgeCullRect 와 같은 기준 — Codex 리뷰).
   //  상자·편집 그룹은 렌더 값을 넘긴다 — 휠마다 이름표 DOM 을 읽지 않게(12-02 프로파일: 화면 맞춤 배율에서 휠 한 칸 실제 CPU 2~4ms)
