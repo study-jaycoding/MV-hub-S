@@ -292,7 +292,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     canLeave: () => canLeaveCommentRef.current(),
     apply: (view) => {
       pendingTabScroll.current = view.scrollTop;
-      setDir(view.dir); setQuery(view.query); setTypeFilter(view.typeFilter);
+      setDir(view.dir); setTypeFilter(view.typeFilter); // 검색어는 탭마다가 아니라 한 값(지우기 전까지 남김, Jay 12-04)
       setActiveColors(view.activeColors); setActiveTags(view.activeTags);
       setSourceOnly(view.sourceOnly); setCommentOnly(view.commentOnly); setGrayOn(view.grayOn);
       setSortField(view.sortField); setSortDir(view.sortDir);
@@ -912,7 +912,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
 
   const enterFolder = useCallback((path: string) => {
     if (!canLeaveCommentRef.current()) return false;
-    setCommentPath(null); setTagEditPath(null); setQuery(""); setDir(path);
+    setCommentPath(null); setTagEditPath(null); setDir(path); // 검색어는 남긴다 — 옮긴 폴더 안에서 같은 값을 찾는다(Jay 12-04)
     return true;
   }, []);
 

@@ -33,5 +33,5 @@ export function useAssetFolderTabs({ scope, read, apply, canLeave }: {
   canLeave: () => boolean;
 }) {
   const tabs = useViewTabs({ scope, read, apply, canLeave, keyOf: (view) => view.dir });
-  return { ...tabs, open: (dir: string) => tabs.open({ ...read(), dir, query: "", scrollTop: 0 }) };
+  return { ...tabs, open: (dir: string) => tabs.open({ ...read(), dir, scrollTop: 0 }) };
 }

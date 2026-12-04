@@ -1621,7 +1621,7 @@ export default function App() {
       const path = filters.folder_path ? parentFolder(filters.folder_path.replace(/\\/g, "/")) : "";
       pushLocationRef.current = true;
       noteCutBack(path);
-      patch({ project_id: filters.folder_path ? filters.project_id : undefined, folder_path: path || undefined, search: undefined });
+      patch({ project_id: filters.folder_path ? filters.project_id : undefined, folder_path: path || undefined });
       adoptShownLocation();
       clearSelect();
       setCutSel(new Set());
@@ -2881,8 +2881,8 @@ export default function App() {
         onTab={(tab) => {
           navTab(tab); // 브라우저 히스토리 엔트리 추가(뒤로/앞으로 연동)
           if ((tab === "my" || tab === "team") && libraryTabs.resume(tab)) return;
-          // 직접 탭 클릭은 다른 필터를 초기화하되 무장된 워크스페이스 침 필터는 유지
-          setFilters((previous) => ({ tab, workspace_ids: previous.workspace_ids }));
+          // 직접 탭 클릭은 다른 필터를 초기화하되 무장된 워크스페이스 침 필터와 검색어는 유지(검색어 = 지우기 전까지 한 값, Jay 12-04)
+          setFilters((previous) => ({ tab, workspace_ids: previous.workspace_ids, search: previous.search }));
           // 공유 탭을 **직접 눌러** 들어오면 같은 문맥의 마지막 자리로(2026-10-13 ①). **사이드바의 표시(= 다음 생성 위치·무장 폴더)도 그 자리로
           //  옮긴다**(2026-10-14 Jay: "이미지1처럼 선택되어있으면 이미지2처럼 나와야하고 만약 전에 눌러서 저 화면이 나왔다면 이미지3번처럼" —
           //  전에는 보는 자리만 되살려 사이드바는 프로젝트, 카드는 e035 였다. 뒤로·앞으로 가기와 같게(adopt)). 기억이 없거나 다른 문맥이면 프로젝트
