@@ -1449,9 +1449,15 @@
 .scene-edge.temp { stroke: #7fa9ff; stroke-width: 2.2; stroke-dasharray: 4 4; opacity: 0.9; }
 /* 출력을 아직 안 고른 INPUT 의 '미리 이은 선' — 고르기 전엔 아무것도 전하지 않는다(Jay 2026-10-29). 칸 색 대신 회색 점선. */
 .scene-edge.pending { stroke: #8a8f98; stroke-dasharray: 6 5; opacity: 0.85; }
-/* 연결선 클릭 판정(넓은 투명선) — 클릭=해제, 호버 시 다음 실선을 빨갛게(삭제 예고) */
-.scene-edge-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
-.scene-edge-hit:hover + path { stroke: #f2777c; opacity: 1; stroke-dasharray: none; }
+/* 연결선 잡기 판정(넓은 투명선) — 잡아 끌면 다시 잇기(Jay 2026-12-04: 그냥 클릭은 아무 일 없음 · 끊기는 빈 곳에 놓기·가위).
+   올리면 선이 흰색(옮길 수 있음)이 되고 떨어질 끝에 고리(.scene-edge-grab)가 뜬다. 끄는 중엔 다른 선이 놓기 판정을 가리지 않게 끈다. */
+.scene-edge-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: grab; }
+.scene-edge-hit:hover + path { stroke: #fff; stroke-width: 2; opacity: 1; stroke-dasharray: none; }
+.scene-board.wiring .scene-edge-hit { pointer-events: none; }
+.scene-edge-grab circle { fill: #14161a; stroke: #fff; stroke-width: 2.5; }
+.scene-edge-grab circle.in { fill: #fff; stroke: none; }
+/* 다시 잇는 중 원래 자리 — 흐린 점선으로 남긴다(Esc 면 그대로 돌아온다) */
+.scene-edge.rw-ghost { stroke: #8a8f98; stroke-width: 1.4; stroke-dasharray: 3 5; opacity: 0.35; }
 /* 가위가 지나간 선 — 끊기 직전 빨간 예고 */
 .scene-edge.cut { stroke: #f2777c; opacity: 1; stroke-dasharray: none; stroke-width: 3; }
 /* 숨긴(회색) 중간 카드 우회선 — 연결은 유지, 중간에 숨겨진 게 있다는 회색 점선 표시 */
@@ -1562,6 +1568,13 @@
 .scene-board.wiring .scene-card .scene-port.in.lane-ref { background: #7fa9ff; }
 .scene-board.wiring .scene-card .scene-port.in.lane-text { background: #b57aff; }
 .scene-board.wiring .scene-card .scene-port.in.lane-set { background: #e8c341; }
+/* 선의 보내는 쪽 끝을 떼어 끄는 중(wiring-src) — 입력점 대신 출력점을 같은 모양으로 빛낸다(놓을 곳 = 보낼 노드). */
+.scene-board.wiring.wiring-src .scene-card .scene-port.in { opacity: 0; pointer-events: none; box-shadow: none; }
+.scene-board.wiring-src .scene-card .scene-port.out {
+  opacity: 1; pointer-events: auto; z-index: 15; /* 점 위에 놓아도 그 카드로 잡히게(카드 밖 자리라 꺼 두면 빈 곳 = 끊기가 된다) */
+  background: var(--pc, #7fa9ff); border-color: #14161a;
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.5), 0 0 8px 2px color-mix(in srgb, var(--pc, #7fa9ff) 55%, transparent);
+}
 /* ★연결 드래그 중에는 카드 몸통 어디에 놔도 연결된다 — 마우스가 얹힌 카드를 은은히 강조해
    '여기 놓으면 연결됨'을 알려준다(작은 포트에 정확히 맞출 필요 없음). */
 .scene-board.wiring .scene-card:hover {
