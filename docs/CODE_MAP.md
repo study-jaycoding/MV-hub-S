@@ -947,6 +947,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/assetFolderGroups.ts` | 현재 폴더 직계 구조 판정·하위 묶음/직접 미디어 분리·분류/미디어 수와 직계 하위폴더 미리보기 집계 |
 | `assets/AssetFolderGrid.tsx` | 공유 FolderCardVisuals·340px 배율 규격을 재사용하는 폴더 카드. 선택·더블클릭/Enter 진입·미들클릭 배경 탭·분류/통계·접근성 이름과 직계 하위폴더 띠(5개/+N) |
 | `assets/AssetFolderTable.tsx` | Assets 폴더·직접 파일 표 보기. 실제 파일 집계·미리보기와 폴더 진입, 경로 원본 열기를 같은 Grid props 계약으로 표시 |
+| `assets/AssetFolderPeek.tsx` | 어셋 우클릭 폴더 창(메인 폴더 창과 같은 `folder-peek` 틀) — 그 폴더 아래 파일 전부를 AssetFolderGrid 로, 파일로 열면 '방금 누른 카드'. 보기·크게 보기만, Esc·바깥 누름 닫기 |
 | `assets/AssetSourcePath.tsx` | Assets 목록·표의 공통 원본 경로 버튼. 기존 로컬 reveal API·오류 피드백과 행 이벤트 분리를 재사용 |
 | `assets/useAssetFolderTabs.ts` | 배경 탭·순서·탭별 보기 상태·이탈 보호·계정/공간/프로젝트 범위 초기화 |
 | `assets/AssetFolderTabs.tsx` | 기존 씬 탭 디자인·끌기 계산을 재사용하는 폴더 탭·정렬·닫기·키보드 이동 |
@@ -1137,6 +1138,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `useGenerationKeyboardActions.ts` | 훅 | 그리드 단축키(색·비활성·Esc 선택 해제) — 위에 겹이 떠 있으면 쉰다, 글자 입력칸만 양보, 색을 칠할 때·저장이 끝날 때 색 편집 장부에 알린다 |
 | `useGenerationUtilityActions.ts` | 훅 | 일괄 다운로드·히스토리·창 열기 |
 | `useGenerationSelection.ts` | 훅 | 그리드 선택 집합·바깥 클릭 해제(누르는 순간 위에 창·메뉴가 떠 있었으면 풀지 않는다 — `pressStartedCovered`) |
+| `useLibraryInOut.ts` | 훅 | 공유·워크스페이스 목록의 I(안으로)·U(밖으로) — 컷 카드·다른 폴더 결과 카드로 들어가 고른 채 보이게, U = I 로 온 자리면 브라우저 뒤로·아니면 위 폴더(Backspace 와 같은 길). `inOutKey` 는 어셋도 쓴다 |
 | `usePromptCreatedActions.ts` | 훅 | 프롬프트로 생성 직후 후처리. 목록이 공유 & 리뷰의 것이면 방금 만든 로컬 카드를 끼워 넣지 않는다(다시 받기에 맡긴다) |
 | `bulkGenerationActions.ts` | 순수 | 일괄 실행기(`runGenerationBulk` — 주입받은 비동기 작업을 돌려 실패 수 집계, `runGenerationTrash` — 휴지통 전용: 공유 중 409 를 '건너뜀'으로 따로 센다) + 결과·확인 문구 |
 | `shareMirrorPending.ts` | 순수 | 공유 미러 대기 안내 래핑 |
