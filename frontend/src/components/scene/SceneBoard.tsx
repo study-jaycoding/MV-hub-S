@@ -1050,6 +1050,17 @@ export function SceneBoard({
     setResolveHighlightedIds(new Set());
     setVariantScroll(null);
   }, [cardMenu, scene.id]);
+  // I 로 연 '생성 결과' 창(Jay 12-04 시안 ⑱ ⑤) — 노드에 보이던 결과를 고르고 보이게. 위 초기화 뒤에 돈다(같은 커밋의 초기화가 지우지 않게).
+  //  nonce 는 음수 — 다빈치 고르기의 nonce 와 겹치지 않게(격자는 nonce 가 바뀌어야 다시 옮긴다).
+  const [variantPick, setVariantPick] = useState<{ cardId: string; generationId: string } | null>(null);
+  const variantPickSeq = useRef(0);
+  useEffect(() => {
+    if (!variantPick) return;
+    setVariantPick(null);
+    if (variantPick.cardId !== cardMenu) return;
+    setPopupSel(new Set([variantPick.generationId]));
+    setVariantScroll({ generationId: variantPick.generationId, nonce: -++variantPickSeq.current, focus: true });
+  }, [variantPick, cardMenu]);
   // 반드시 초기화 effect 뒤에서 실행: 팝업이 열린 커밋에서 초기화 → 선택 순서를 보장한다.
   useEffect(() => {
     if (!resolveSelection || resolveSelection.sceneId !== scene.id) return;
@@ -2974,8 +2985,20 @@ export function SceneBoard({
       const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
       const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;
       if (card?.kind === "page") { openPageCard(card); return true; }
-      if (card?.kind !== "comfy" || !card.comfyCfg?.content) return false;
-      enterComfy(card.id);
+      if (card?.kind === "comfy" && card.comfyCfg?.content) {
+        enterComfy(card.id);
+        return true;
+      }
+      // 결과가 있는 노드 = '생성 결과' 창, 노드에 보이던 결과를 고른 채(시안 ⑱ ⑤)
+      const ids = card && (card.kind === "generation" || card.kind === "comfy") ? variantIds(card) : [];
+      if (!card || !ids.length) return false;
+      setCardMenu(card.id);
+      setVariantPick({ cardId: card.id, generationId: card.genId && ids.includes(card.genId) ? card.genId : ids[0] });
+      return true;
+    },
+    onPopupUp: () => {
+      if (!cardMenuRef.current) return false;
+      setCardMenu(null); // 노드 선택은 그대로
       return true;
     },
     // GPU 보기 모드 — 보는 키만(표식이 꺼져 있으면 넘기지 않아 지금과 같다)

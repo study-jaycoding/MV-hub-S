@@ -45,6 +45,8 @@ interface SceneKeyboardActions {
   onEnter?: () => boolean;
   /** U — 하위 페이지면 한 층 위로 가고 참, 맨 위 캔버스면 거짓(키를 쓰지 않음) */
   onUp?: () => boolean;
+  /** U — '생성 결과' 창이 떠 있으면 창을 닫고 참(노드는 고른 채 — Jay 12-04 시안 ⑱ 추천 5) */
+  onPopupUp?: () => boolean;
   /** GPU 보기 모드(features/canvas/gpu) — 참이면 보는 키(Esc·F 화면 맞춤·모드 바꾸기)만 받고 나머지 보드 키는 거절 안내 */
   isViewMode?: () => boolean;
   onViewRefuse?: () => void;
@@ -148,6 +150,8 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           if (current.onPopupTag()) event.preventDefault();
         } else if (matchShortcut(event, "selectAll")) {
           event.preventDefault(); // 결과 팝업이 떠 있을 때는 선택을 바꾸지 않되, 브라우저의 글자 전체 선택은 막는다
+        } else if (sceneKeyIntent(event, { pickerOpen: false, selectionCount: 0 }, matchShortcut)?.type === "up") {
+          if (current.onPopupUp?.()) event.preventDefault();
         }
         return;
       }

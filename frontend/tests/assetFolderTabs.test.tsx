@@ -792,6 +792,93 @@ it("취소한 Backspace 는 표식을 남기지 않고, 트리로 위 폴더에 
   } finally { confirm.mockRestore(); }
 });
 
+// ── I(안으로)·U(밖으로)·우클릭 폴더 창(Jay 12-04 시안 ⑱ 추천 기본값) ──
+const inOut = async (key: "i" | "u", target: EventTarget = document.body) => {
+  const event = new KeyboardEvent("keydown", { key, code: key === "i" ? "KeyI" : "KeyU", bubbles: true, cancelable: true });
+  await act(async () => target.dispatchEvent(event)); await settle();
+  return event;
+};
+const cellName = (el: Element) => el.querySelector<HTMLElement>(".asset-media")?.title.split("\n")[0]; // '전체'는 둘째 줄에 폴더 이름표
+const fileCell = (name: string) => [...host.querySelectorAll<HTMLElement>(".asset-cell")].find((el) => cellName(el) === name)!;
+const pickedFiles = () => [...host.querySelectorAll<HTMLElement>(".asset-cell.selected")].map(cellName);
+const pickFile = async (name: string) => {
+  await act(async () => {
+    fileCell(name).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 5, clientY: 5 }));
+  }); await settle();
+};
+const showAll = () => click(host.querySelectorAll(".lib-cut-seg button")[1]); // [전체]
+const peek = () => document.querySelector<HTMLElement>(".assets-folder-peek");
+
+it("I·U — 폴더 보기에서 고른 폴더 카드 안으로 한 단계씩, U 는 직전 폴더로 나와 나온 카드를 고른다 · 맨 위 assets 에서 U 는 아무 일 없다", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  try {
+    await mount();
+    expect((await inOut("i")).defaultPrevented).toBe(false); // 고른 카드가 없다
+    await click(card("assets/CH"));
+    expect((await inOut("i")).defaultPrevented).toBe(true);
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH");
+    await click(card("assets/CH/매튜"));
+    await inOut("i");
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH/매튜");
+    expect((await inOut("u")).defaultPrevented).toBe(true);
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH");
+    expect(chosenFolders()).toEqual(["assets/CH/매튜"]);
+    await inOut("u");
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets");
+    expect(chosenFolders()).toEqual(["assets/CH"]);
+    expect((await inOut("u")).defaultPrevented).toBe(false); // 어셋의 가장 바깥 = assets
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets");
+    expect((await inOut("i", host.querySelector('input[placeholder="Search · Tag"]')!)).defaultPrevented).toBe(false); // 글 쓰는 칸은 글자
+  } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
+it("I·U — '전체'에서 고른 파일이 하위 폴더 것이면 I 로 그 폴더로 가서 그 파일을 고르고(그 안의 I 는 아무 일 없음), U 로 돌아오면 다시 고른다", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  try {
+    await mount();
+    await doubleClick(card("assets/CH"));
+    await showAll();
+    expect(host.querySelectorAll(".asset-cell")).toHaveLength(3);
+    await pickFile("b.png");
+    expect((await inOut("i")).defaultPrevented).toBe(true);
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH/매튜");
+    expect(pickedFiles()).toEqual(["b.png"]);
+    expect((await inOut("i")).defaultPrevented).toBe(false); // 맨 안쪽
+    expect((await inOut("u")).defaultPrevented).toBe(true);
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH");
+    expect(pickedFiles()).toEqual(["b.png"]);
+  } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
+it("우클릭 = 폴더 창 — 폴더 카드는 그 폴더 아래 파일 전부, 파일은 그 파일의 폴더 창에 '방금 누른 카드' · 뒤 화면은 막히고 Esc 로 닫는다", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  try {
+    await mount();
+    await act(async () => card("assets/CH").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
+    expect(peek()?.querySelector(".folder-peek-title")?.textContent).toBe("CH");
+    expect([...peek()!.querySelectorAll("[data-file-path]")].map((el) => el.getAttribute("data-file-path")).sort())
+      .toEqual(["assets/CH/매튜/a.png", "assets/CH/매튜/b.png", "assets/CH/미아/c.png"]);
+    expect(peek()!.querySelector(".asset-here")).toBeNull();
+    expect(host.querySelector(".assets-view")!.hasAttribute("inert")).toBe(true);
+    expect((await backspace()).defaultPrevented).toBe(false); // 창이 떠 있는 동안 뒤 화면은 폴더를 옮기지 않는다
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))); await settle();
+    expect(peek()).toBeNull();
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets");
+
+    await doubleClick(card("assets/CH"));
+    await showAll();
+    await act(async () => fileCell("c.png").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))); await settle();
+    expect(peek()?.querySelector(".folder-peek-title")?.textContent).toBe("미아");
+    expect([...peek()!.querySelectorAll("[data-file-path]")].map((el) => el.getAttribute("data-file-path"))).toEqual(["assets/CH/미아/c.png"]);
+    expect(peek()!.querySelector('[data-file-path="assets/CH/미아/c.png"] .asset-here')?.textContent).toBe("방금 누른 카드");
+    expect(peek()!.querySelector('[data-file-path="assets/CH/미아/c.png"]')!.classList.contains("sel")).toBe(true);
+    await act(async () => peek()!.previousElementSibling!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); await settle(); // 바깥 누름
+    expect(peek()).toBeNull();
+    expect(host.querySelector(".assets-view")!.hasAttribute("inert")).toBe(false);
+  } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
 it("직계 폴더에 하위 파일을 모으되 경로 경계·직접 파일·필터 결과를 보존한다", () => {
   const mixedTree = [folder("assets", [...tree[0].children!, file("assets/direct.png")]), tree[1]];
   const grouped = assetFolderGroups(mixedTree, "assets", flattenFiles(mixedTree), "P");

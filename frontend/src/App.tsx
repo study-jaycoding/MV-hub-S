@@ -71,6 +71,7 @@ import { folderPeekQuery, generationQueryKey } from "./lib/appGenerationQuery";
 import { useResolveLibraryFollow } from "./lib/useResolveLibraryFollow";
 import { generationsByIds, uniqueTagNames } from "./lib/generationTags";
 import { reloadedCanvasView, reloadedIntoEdit, useAppNavigation } from "./lib/useAppNavigation";
+import { useLibraryInOut } from "./lib/useLibraryInOut";
 import { useOpenGeneration } from "./lib/useOpenGeneration";
 import {
   exportSceneText,
@@ -1609,26 +1610,49 @@ export default function App() {
     if (id === libraryTabs.active && libraryTabs.tabs.length > 1 && !listLocked) pushLocationRef.current = true;
     libraryTabs.close(id);
   };
+  // 목록이 자리 옮기는 키(Backspace·I·U)를 받는가 — 편집 탭·창·잠금·휴지통이면 쉰다
+  const libraryKeysOn = storedTab !== "compose" && !editOpen && !listPeek && !listLocked && authReady && !filters.deleted_only;
+  // 위 폴더로(Backspace·U 같은 길) — 기록을 한 칸 쌓고 지나온 카드를 고른다
+  const goUpFolder = () => {
+    const path = filters.folder_path ? parentFolder(filters.folder_path.replace(/\\/g, "/")) : "";
+    pushLocationRef.current = true;
+    noteCutBack(path);
+    patch({ project_id: filters.folder_path ? filters.project_id : undefined, folder_path: path || undefined });
+    adoptShownLocation();
+    clearSelect();
+    setCutSel(new Set());
+    setTagPanelOpen(false);
+  };
   useEffect(() => {
     const onBackspace = (event: KeyboardEvent) => {
-      if (storedTab === "compose" || editOpen || listPeek || listLocked || !authReady || filters.deleted_only
+      if (!libraryKeysOn
         || event.key !== "Backspace" || event.defaultPrevented || isKeyHandled(event)
         || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat || event.isComposing
         || isTypingTarget(event.target) || backgroundKeysBlocked()
         || (!filters.folder_path && !filters.project_id)) return;
       event.preventDefault();
       markKeyHandled(event);
-      const path = filters.folder_path ? parentFolder(filters.folder_path.replace(/\\/g, "/")) : "";
-      pushLocationRef.current = true;
-      noteCutBack(path);
-      patch({ project_id: filters.folder_path ? filters.project_id : undefined, folder_path: path || undefined });
-      adoptShownLocation();
-      clearSelect();
-      setCutSel(new Set());
-      setTagPanelOpen(false);
+      goUpFolder();
     };
     window.addEventListener("keydown", onBackspace, true);
     return () => window.removeEventListener("keydown", onBackspace, true);
+  });
+  // I(안으로)·U(밖으로)(Jay 12-04 시안 ⑱) — I 는 두 번 클릭(enterFolderCard)·사이드바와 같은 길로 들어가 기록을 한 칸 쌓는다. U 는 그 기록으로 뒤로.
+  const libraryInOut = useLibraryInOut({
+    enabled: libraryKeysOn, tab: filters.tab, place: { projectId: filters.project_id, folder: filters.folder_path },
+    cutFolders: cutCards?.folders ?? null, cutSel, gens: gridGens, selected, listReady: !listBehind && !staleList,
+    enterFolder: enterFolderCard,
+    enterPlace: (projectId, path) => {
+      pushLocationRef.current = true;
+      refocusGridRef.current = "*"; // 격자가 새 목록으로 바뀐다 — 초점을 새 격자로
+      patch({ project_id: projectId, folder_path: path || undefined });
+      adoptShownLocation();
+    },
+    goUp: goUpFolder,
+    select: (id) => {
+      selectedRef.current = new Set([id]);
+      setSelected(new Set([id]));
+    },
   });
   // 편집 탭에 들어오는 모든 길(단추·뒤로/앞으로)에서 밑의 목록 선택을 비운다 — 안 보이는 카드에 단축키·일괄 작업이 걸리지 않게.
   useEffect(() => {
@@ -2741,7 +2765,7 @@ export default function App() {
           allowNativeDrag
           resolveHighlightedIds={resolveLibrary.highlightedIds}
           // 폴더 창에서는 이름표를 누른 그 카드로 한 번 내려간다(다빈치 따라가기와 같은 장치 — 창이 떠 있는 동안 따라가기는 꺼져 있다)
-          resolveScrollRequest={listPeekScroll ?? resolveLibrary.scrollRequest}
+          resolveScrollRequest={listPeekScroll ?? resolveLibrary.scrollRequest ?? libraryInOut.scroll}
           openedFromId={listPeek && !listPeek.edit ? listPeek.genId : undefined}
           cardMarks={listPeek?.edit ? editMarks : undefined}
           onCardMenu={listPeek?.edit ? openEditCardMenu : undefined}

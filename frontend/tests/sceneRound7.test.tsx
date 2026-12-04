@@ -127,6 +127,22 @@ it("창 없이 '결과 창 열림' 상태만 남은 경우에는 Ctrl+C 가 막�
   expect(onCopy).toHaveBeenCalledTimes(1);
 });
 
+// ── 시안 ⑱ ⑤(Jay 12-04 I·U 넓히기) ──
+it("I — 결과 있는 노드 하나를 고르고 누르면 '생성 결과' 창이 노드에 보이던 결과를 고른 채 뜨고, U 는 창만 닫는다(노드는 고른 채)", async () => {
+  await mountBoard({ ...resultScene, cards: [{ ...resultScene.cards[0], genId: "b" }] }, [gen("a", 0), gen("b", 1)]);
+  pickBoardCard("results");
+  expect(key(document.body, { key: "i", code: "KeyI" }).defaultPrevented).toBe(true);
+  await settle();
+  expect(windowEl(), "결과 창").toBeTruthy();
+  const chosen = [...view.container.querySelectorAll<HTMLElement>(".scene-varwin .gen-cell")]
+    .filter((one) => one.querySelector(".card.selected")).map((one) => one.dataset.id);
+  expect(chosen).toEqual(["b"]);
+  expect(key(document.body, { key: "u", code: "KeyU" }).defaultPrevented).toBe(true);
+  await settle();
+  expect(windowEl()).toBeNull();
+  expect(boardCard("results").classList.contains("sel")).toBe(true);
+});
+
 // ── R27 ──
 it("'생성 결과' 창에서 카드를 휠(가운데 단추)로 눌러도 초점이 보드로 가지 않는다 — 보드를 누르면 전처럼 보드가 초점을 받는다", async () => {
   await mountBoard(resultScene, [gen("a", 0), gen("b", 1)]);
