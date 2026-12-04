@@ -398,8 +398,8 @@ describe("그래프 화면", () => {
     const worldEl = () => host.querySelector<HTMLElement>(".agv-world")!;
     const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(worldEl().style.transform)!; return m.slice(1).map(Number); };
     const grid = () => host.querySelector<HTMLElement>(".agv-grid")!;
-    // 판 가운데 = 조절판(258px)이 가린 오른쪽을 뺀 가운데 — 1200·800 판에서 (471, 400)
-    const center = [(1200 - 258) / 2, 400];
+    // 판 가운데 = 왼쪽 도구 막대 자리(54px)와 조절판(258px)이 가린 오른쪽을 뺀 가운데 — 1200·800 판에서 (498, 400)
+    const center = [54 + (1200 - 54 - 258) / 2, 400];
     const [x0, y0, z0] = cam();
     expect(host.querySelector(".agv-zoompct")!.textContent).toBe(`${Math.round(z0 * 100)}%`);
     expect(grid().style.backgroundSize).toBe(`${22 * z0}px ${22 * z0}px`);
@@ -458,6 +458,52 @@ describe("그래프 화면", () => {
     tap(btn("지도 닫기")); expect(host.querySelector(".agv-map")).toBeNull();
   });
 
+  it("왼쪽 도구 막대 = 캔버스 막대의 4단추(선택·손·되돌리기·다시) — 손이면 카드 위에서도 왼쪽 끌기 = 화면 이동, Esc = 손 → 선택, 막대 누름은 고른 카드를 안 풂, 맞추기는 막대 자리를 비운다(설계 v3 §5)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const rail = () => host.querySelector<HTMLElement>(".scene-tool-rail")!;
+    const tool = (title: string) => rail().querySelector<HTMLButtonElement>(`button[title="${title}"]`)!;
+    const card = (index: number) => host.querySelector<HTMLElement>(`[data-graph-card="${matthew[index].path}"]`)!;
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(host.querySelector<HTMLElement>(".agv-world")!.style.transform)!; return m.slice(1).map(Number); };
+    expect(rail().getAttribute("aria-label")).toBe("그래프 도구");
+    expect([...rail().querySelectorAll("button")].map((b) => b.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)"]);
+    expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+    // 맞추기 — 카드가 왼쪽 막대(54px) 밑에 깔리지 않는다: 여백 30 을 막대 오른쪽부터 센다, 오른쪽은 조절판(258) 앞까지
+    const [fx, , fz] = cam();
+    for (const el of host.querySelectorAll<HTMLElement>("[data-graph-card]")) {
+      expect(fx + parseFloat(el.style.left) * fz).toBeGreaterThanOrEqual(54 + 30 - 0.5);
+      expect(fx + (parseFloat(el.style.left) + parseFloat(el.style.width)) * fz).toBeLessThanOrEqual(1200 - 258 - 30 + 0.5);
+    }
+    // 카드를 고른 채 막대를 눌러도(손 고르기) 고른 카드는 그대로
+    click(card(0));
+    expect(card(0).classList.contains("sel")).toBe(true);
+    press(tool("손 — 끌어서 화면 이동"), "pointerdown"); tap(tool("손 — 끌어서 화면 이동")); press(tool("손 — 끌어서 화면 이동"), "pointerup");
+    expect(card(0).classList.contains("sel")).toBe(true);
+    expect(tool("손 — 끌어서 화면 이동").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(".agv")!.classList.contains("agv-hand")).toBe(true); // 판 덮개(asset-graph.css .agv.agv-hand::after)
+    // 손 — 카드 위에서 왼쪽 끌기 = 화면만 움직인다(카드 자리·고름 그대로, 사각 선택 없음)
+    const [x0, y0, z0] = cam(), before = [card(1).style.left, card(1).style.top];
+    press(card(1), "pointerdown", { clientX: 100, clientY: 100 });
+    press(card(1), "pointermove", { clientX: 160, clientY: 130 });
+    expect(host.querySelector(".agv-marquee")).toBeNull();
+    press(card(1), "pointerup", { clientX: 160, clientY: 130 });
+    near(cam(), [x0 + 60, y0 + 30, z0]);
+    expect([card(1).style.left, card(1).style.top]).toEqual(before);
+    expect([card(0).classList.contains("sel"), card(1).classList.contains("sel")]).toEqual([true, false]);
+    // Esc — 먼저 손 → 선택(고른 카드는 그대로), 한 번 더 = 고른 카드 풀기
+    key("Escape");
+    expect(tool("선택").getAttribute("aria-pressed")).toBe("true"); expect(host.querySelector(".agv")!.classList.contains("agv-hand")).toBe(false);
+    expect(card(0).classList.contains("sel")).toBe(true);
+    key("Escape");
+    expect(card(0).classList.contains("sel")).toBe(false);
+    // 되돌리기·다시 단추 = Ctrl+Z·Ctrl+Shift+Z 와 같다(조절판 묶기 바꿈)
+    const seg = () => [...host.querySelectorAll(".agv-seg button")].map((b) => b.getAttribute("aria-pressed"));
+    act(() => (host.querySelectorAll(".agv-seg button")[1] as HTMLElement).click());
+    expect(seg()).toEqual(["false", "true"]);
+    tap(tool("되돌리기 (Ctrl+Z)")); expect(seg()).toEqual(["true", "false"]);
+    tap(tool("다시 (Ctrl+Shift+Z)")); expect(seg()).toEqual(["false", "true"]);
+  });
+
   const combo = (name: string, init: KeyboardEventInit = {}) => act(() => {
     (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: name, ctrlKey: true, bubbles: true, cancelable: true, ...init }));
   });
@@ -511,6 +557,45 @@ describe("그래프 화면", () => {
     expect(host.querySelectorAll(".agv-sec")[1].classList.contains("open")).toBe(false); // 접은 것은 그대로
     combo("y");
     expect([slider.value, seg()]).toEqual(["2", ["true", "false"]]);
+  });
+
+  it("조절판 접기 = 연결·표시·장력 아이콘 막대 — 아이콘은 그 칸만, 마지막은 모두 펼침 · 기억 · 되돌리기 밖 · 판 가운데는 판 전체 기준(Jay 12-04 시안 B)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const fold = () => tap(host.querySelector('.agv-sec > header button[aria-label="조절판 접기"]')!);
+    const mini = () => host.querySelector(".agv-mini");
+    const item = (label: string) => mini()!.querySelector(`button[aria-label="${label}"]`)!;
+    const opened = () => [...host.querySelectorAll(".agv-sec")].map((s) => s.classList.contains("open"));
+    const saved = () => JSON.parse(localStorage.getItem("ch.assets.graph.settings")!);
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(host.querySelector<HTMLElement>(".agv-world")!.style.transform)!; return m.slice(1).map(Number); };
+    expect(mini()).toBeNull();
+    act(() => (host.querySelectorAll(".agv-seg button")[1] as HTMLElement).click()); // 묶기 = 태그(되돌리기 한 칸)
+    fold();
+    expect(host.querySelector(".agv-panel")).toBeNull();
+    expect([...mini()!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["연결 칸 열기", "표시 칸 열기", "장력 칸 열기", "모두 펼치기"]);
+    expect(item("장력 칸 열기").classList.contains("on")).toBe(true); // 장력 켬 = 라임
+    expect(host.querySelectorAll(".agv-zoombar")).toHaveLength(1); // 줌 막대와 다른 이름 — 줌 막대를 찾는 곳이 헷갈리지 않는다
+    expect(saved().panelMini).toBe(true);
+    // 접힌 막대는 판을 거의 안 가린다 — 확대 가운데 = 왼쪽 도구 막대(54)만 뺀 가운데(627, 400). 펼친 조절판일 땐 그 폭(258)도 뺐다
+    const [x0, y0, z0] = cam();
+    tap(host.querySelector('.agv-zoombar button[aria-label="확대"]')!);
+    const [x1, y1, z1] = cam();
+    expect((627 - x1) / z1).toBeCloseTo((627 - x0) / z0, 6); expect((400 - y1) / z1).toBeCloseTo((400 - y0) / z0, 6);
+    // 누름이 판 초점을 가져가지 않는다(줌 막대처럼) · 접기는 되돌리기 칸이 아니다 — Ctrl+Z 는 묶기만 되돌리고 접힌 채
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    act(() => { mini()!.dispatchEvent(down); });
+    expect(down.defaultPrevented).toBe(true);
+    combo("z");
+    expect(saved().groupBy).toBe("keyword"); expect(mini()).not.toBeNull();
+    // 아이콘 = 그 칸만 펼친 조절판
+    tap(item("표시 칸 열기"));
+    expect(mini()).toBeNull(); expect(opened()).toEqual([false, true, false]);
+    fold(); tap(item("모두 펼치기"));
+    expect(opened()).toEqual([true, true, true]);
+    // 다시 열어도 접힌 채(이 브라우저에 기억)
+    fold();
+    act(() => root.unmount()); root = createRoot(host); render();
+    expect(mini()).not.toBeNull(); expect(host.querySelector(".agv-panel")).toBeNull();
   });
 
   it("A 를 누른 채 끌면 끄는 방향으로 한 줄 정리 — 누른 키워드의 카드·고른 카드, 기준 카드는 그 자리, 놓으면 남고 Ctrl+Z(후디니식, Jay 11-26)", () => {
