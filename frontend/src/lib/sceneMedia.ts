@@ -1,7 +1,9 @@
 // 씬 레퍼런스/미디어 순수 헬퍼 — SceneBoard 에서 분리(React·ref 무관, 인자만으로 계산). 테스트 대상.
 import { assetFileUrl } from "./assetUrls";
 import { displayRefThumb } from "./media";
-import type { SceneRef } from "./scenes";
+import type { SceneCard, SceneRef } from "./scenes";
+import type { Generation } from "../types";
+import { ownEntry } from "./ownEntry";
 import { managedAssetUrl } from "../shared/contracts/assets";
 
 // 레퍼런스 카드 썸네일 src — 프롬프트 계열(트레이·칩·토큰)과 동일한 공통 헬퍼(displayRefThumb)로 통일.
@@ -37,6 +39,24 @@ export function refMediaSrc(r: SceneRef): string | undefined {
 // SceneRef.type 을 PreviewTarget 의 좁은 유니온으로 정규화.
 export function refMediaType(r: SceneRef): "image" | "video" | "audio" {
   return r.type === "video" ? "video" : r.type === "audio" ? "audio" : "image";
+}
+
+// 캔버스 입력 개수 표시(List·Render·View, Jay 2026-12-04) — 들어온 것의 종류별 장수.
+//  순서 = 이미지→영상→오디오→텍스트, 합이 2 미만이면 빈 목록(표시 안 함). null = 결과 없는 생성 카드(안 셈).
+export type InputCountKind = "image" | "video" | "audio" | "text";
+export function inputCountParts(kinds: ReadonlyArray<InputCountKind | null | undefined>): [InputCountKind, number][] {
+  const n: Record<InputCountKind, number> = { image: 0, video: 0, audio: 0, text: 0 };
+  for (const k of kinds) if (k) n[k]++;
+  const parts = (["image", "video", "audio", "text"] as const).filter((k) => n[k] > 0).map((k): [InputCountKind, number] => [k, n[k]]);
+  return n.image + n.video + n.audio + n.text >= 2 ? parts : [];
+}
+
+// 생성 카드(·출력 저장한 Comfy) 한 장의 종류 = 대표 결과의 첫 자산 type(ListCard 줄과 같은 결과 id). 결과가 아직 없으면 null.
+export function generationInputKind(card: Pick<SceneCard, "genId" | "genIds"> | undefined, genData: Record<string, Generation>): InputCountKind | null {
+  const gid = card ? card.genId || card.genIds?.find(Boolean) : undefined;
+  const a = ownEntry(genData, gid)?.assets?.[0];
+  if (!a) return null;
+  return a.type === "video" ? "video" : a.type === "audio" ? "audio" : "image";
 }
 
 // URL/이름에서 확장자를 뽑고, 없으면 타입 기본값(png/mp4). ComfyUI 가 파일종류를 알도록 이름에 확장자를 붙인다.
