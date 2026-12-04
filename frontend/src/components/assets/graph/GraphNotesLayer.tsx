@@ -1,8 +1,10 @@
-import { forwardRef, memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import { forwardRef, memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { GraphNotesData } from "../../../api";
 import type { SceneCard } from "../../../lib/scenes";
-import { MEMO_SIZE, MEMO_MIN_SIZE, normalizeMemoCard } from "../../../lib/sceneMemo";
-import { editTable, normalizeTableCard, tableSelectionCells, type TableAction, type TableSelection } from "../../../lib/sceneTable";
+import type { HeadStyle } from "../../../lib/sceneHead";
+import { MEMO_SIZE, MEMO_MIN_SIZE, cleanMemoStyle, normalizeMemoCard } from "../../../lib/sceneMemo";
+import { editTable, normalizeTableCard, tableCellStyle, tableSelectionCells, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneDrawing } from "../../../lib/useSceneDrawing";
 import { useSceneDragSession } from "../../../lib/useSceneDragSession";
 import { useSceneTableResize } from "../../../lib/useSceneTableResize";
@@ -12,6 +14,8 @@ import { MemoCard } from "../../scene/cards/MemoCard";
 import { HeadCard } from "../../scene/cards/HeadCard";
 import { StrokeCard } from "../../scene/cards/StrokeCard";
 import { TableCard } from "../../scene/cards/TableCard";
+import { SceneHeadToolbar } from "../../scene/SceneHeadToolbar";
+import type { SceneObjectToolbarProps } from "../../scene/SceneObjectToolbar";
 import type { DrawSettings, SceneRailTool } from "../../scene/SceneToolRail";
 import type { GraphNotesSession } from "./assetGraphNotes";
 
@@ -30,11 +34,13 @@ interface Props {
   onSelect: () => void; onBounds: (bounds: Bounds) => void;
   onBreakChain: () => void; isGraphKey: (event: KeyboardEvent) => boolean;
   toWorld: (x: number, y: number) => { x: number; y: number }; zoom: () => number;
+  /** 서식 막대 자리 — board = 그래프 판(.agv, 막대를 여기에 띄운다), camera = 판 화면 값(바뀔 때 알림) */
+  board: RefObject<HTMLDivElement>; camera: SceneObjectToolbarProps["cameraSource"];
 }
 const noop = () => {};
 
 export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function GraphNotesLayer(props, ref) {
-  const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom, onBreakChain, isGraphKey } = props;
+  const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom, onBreakChain, isGraphKey, board, camera } = props;
   const root = useRef<HTMLDivElement>(null), path = useRef<SVGPathElement>(null);
   const [selected, setSelected] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null);
   const [part, setPart] = useState<TableSelection | null>(null);
@@ -84,6 +90,32 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     change(items.map(item => item.id === id ? next : item), action.type === "text" ? `note-text:${id}` : undefined);
     return true;
   };
+  // 서식 막대 — 캔버스 styleMemo·styleHead·editSelectedTable 과 같은 검사(features/canvas/edits.ts)
+  const styleNote = (id: string, style: HeadStyle & Pick<SceneCard, "hideAuthor">) => {
+    const items = state.current.data.items, card = items.find(item => item.id === id);
+    if (!card || (card.locked && Object.keys(style).some(key => key !== "locked"))) return;
+    let next: SceneCard;
+    if (card.kind === "memo") {
+      const clean = cleanMemoStyle(style);
+      if (!clean) return;
+      next = normalizeMemoCard({ ...card, ...clean });
+    } else {
+      const patch = { ...style };
+      if (patch.fontSize !== undefined) {
+        if (!Number.isFinite(patch.fontSize)) return;
+        patch.fontSize = Math.max(12, Math.min(200, Math.round(patch.fontSize)));
+      }
+      if (patch.bg !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.bg)) return;
+      next = { ...card, ...patch };
+      if ("bg" in patch && !patch.bg) delete next.bg; // 배경 없음 = 칸을 지운다
+    }
+    if (JSON.stringify(next) !== JSON.stringify(card)) change(items.map(item => item.id === id ? next : item));
+  };
+  const editTableNote = (id: string, action: TableAction) => {
+    if (action.type !== "text") tableFinish.current?.();
+    if (commitTable(id, action) && action.type === "axis") { const value = { cardId: id }; setPart(value); state.current.part = value; }
+  };
+  const removeNote = (id: string) => { change(state.current.data.items.filter(item => item.id !== id)); clear(); };
   const resizeTable = useSceneTableResize({ beginDrag: drag.begin, settle: drag.settle, hold: noop, release: noop,
     current: id => state.current.data.items.find(item => item.id === id), zoom, commit: commitTable,
     finishText: () => tableFinish.current?.(), target: session, registerFinish: fn => { resizeFinish.current = fn; } });
@@ -97,13 +129,22 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     eligible: id => !state.current.disabled && !state.current.data.items.find(item => item.id === id)?.locked,
     valid: () => !state.current.disabled, element: id => elements.current.get(id), hold: noop, release: noop,
     create, remove: ids => change(state.current.data.items.filter(item => !ids.includes(item.id))) });
+  const drawPress = useRef(false);
+  useLayoutEffect(() => {
+    const down = (event: globalThis.MouseEvent) => { if (drawPress.current) { drawPress.current = false; event.preventDefault(); } };
+    const up = () => { drawPress.current = false; };
+    window.addEventListener("mousedown", down, true); window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
+    return () => { window.removeEventListener("mousedown", down, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); };
+  }, []);
   useImperativeHandle(ref, () => ({
     finish, clear, blocksKeys: () => !!state.current.editing || !!state.current.part,
     press: event => {
       if (disabled || event.button !== 0 || tool === "select" || tool === "hand") return false;
-      event.preventDefault(); finish();
-      if (tool === "draw") draw(event);
+      finish();
+      // pointerdown preventDefault stops Chrome's compat mousemove/mouseup, which drawing listens to — block this press's mousedown instead.
+      if (tool === "draw") { drawPress.current = true; draw(event); }
       else {
+        event.preventDefault();
         const point = toWorld(event.clientX, event.clientY);
         if (tool === "memo") create(normalizeMemoCard({ id: "", kind: "memo", ...point, text: "", w: MEMO_SIZE, h: MEMO_SIZE, bg: memoColor }));
         if (tool === "head") create({ id: "", kind: "head", ...point, text: "", fontSize: 32 });
@@ -137,8 +178,11 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, []);
+  // 잰 크기 — 판(맞춤 보기·지도)에 알리고, 서식 막대 자리에도 쓴다(바뀔 때만 다시 그림)
+  const [sizes, setSizes] = useState<Bounds>([]);
   const measure = useCallback(() => {
-    onBounds([...elements.current].map(([id, element]) => ({ id, w: element.offsetWidth, h: element.offsetHeight })));
+    const bounds = [...elements.current].map(([id, element]) => ({ id, w: element.offsetWidth, h: element.offsetHeight }));
+    onBounds(bounds); setSizes(previous => JSON.stringify(previous) === JSON.stringify(bounds) ? previous : bounds);
   }, [onBounds]);
   useLayoutEffect(() => {
     measure();
@@ -163,6 +207,29 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     const end = (save: boolean) => { if (before !== null) element.setAttribute("style", before); if (save && patch) update(card.id, patch); };
     drag.begin(paint, e => { paint(e); end(true); }, () => end(true), undefined, () => end(false));
   };
+  // 고른 메모·제목·표 하나 = 캔버스와 같은 서식 막대. 판(.agv)에 띄운다 — 노트층은 판 배율로 커지고 작아져서.
+  //  막대 누름이 판의 선택 풀기·범위 선택으로 번지지 않게 pointerdown 을 여기서 멈춘다(mousedown 은 막대가 멈춘다).
+  const chosen = selected && !disabled ? data.items.find(item => item.id === selected) : undefined;
+  let toolbar = null;
+  if (chosen && board.current && (chosen.kind === "memo" || chosen.kind === "head" || chosen.kind === "table")) {
+    const size = sizes.find(item => item.id === chosen.id);
+    const anchor = { box: { x: chosen.x, y: chosen.y, w: size?.w ?? chosen.w ?? 0, h: size?.h ?? chosen.h ?? 0 }, boardRef: board, canvasRef: root, cameraSource: camera };
+    let bar;
+    if (chosen.kind === "table") {
+      const safe = normalizeTableCard(chosen), own = part?.cardId === chosen.id ? part : null, axis = own?.axis, index = own?.index;
+      const row = axis === "row" ? index : axis === "col" ? 0 : own?.anchor?.row ?? own?.row;
+      const col = axis === "col" ? index : axis === "row" ? 0 : own?.anchor?.col ?? own?.col;
+      const cells = own && !axis && own.row !== undefined ? tableSelectionCells(own) : undefined;
+      bar = <SceneHeadToolbar key={`${chosen.id}:${own?.row}:${own?.col}:${axis}:${index}`} card={safe} {...anchor}
+        tableTarget={{ style: tableCellStyle(safe.table, row, col), opts: safe.table.opts!,
+          deleteLabel: axis === "row" ? "Delete row" : axis === "col" ? "Delete column" : "Delete table",
+          deleteDisabled: axis === "row" ? safe.table.rows.length === 1 : axis === "col" ? safe.table.cols.length === 1 : false,
+          onOption: (key, value) => editTableNote(chosen.id, { type: "option", key, value }) }}
+        onStyle={style => editTableNote(chosen.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: own?.row, col: own?.col, axis, index, cells })}
+        onDelete={() => { if (axis && index !== undefined) editTableNote(chosen.id, { type: "axis", axis, operation: "delete", index }); else removeNote(chosen.id); }} />;
+    } else bar = <SceneHeadToolbar key={chosen.id} card={chosen} {...anchor} onStyle={style => styleNote(chosen.id, style)} onDelete={() => removeNote(chosen.id)} />;
+    toolbar = createPortal(<div className="agv-note-toolbar" onPointerDown={event => event.stopPropagation()}>{bar}</div>, board.current);
+  }
   return <div ref={root} className="agv-notes" data-notes-layer="" onDoubleClick={event => event.stopPropagation()}>
     {data.items.map(card => <div key={card.id} ref={element => { if (element) elements.current.set(card.id, element); else elements.current.delete(card.id); }}
       data-graph-note={card.id} data-card-id={card.id}
@@ -174,7 +241,11 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
         if (!disabled && event.button === 0 && !(event.target as HTMLElement).closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line")) choose(card.id);
       }}
       onMouseDown={event => {
-        if (!(event.target as HTMLElement).closest("textarea, button, .scene-table-cell, .scene-resize, .scene-table-resize, .scene-table-line")) { setPart(null); move(event, card); }
+        const target = event.target as HTMLElement;
+        if (target.closest("textarea, button, .scene-resize, .scene-table-resize, .scene-table-line")) return;
+        // A table cell press still moves the table (like the canvas); a click without movement keeps the cell TableCard selected.
+        if (!target.closest(".scene-table-cell")) setPart(null);
+        move(event, card);
       }}>
       {card.kind === "memo" && <MemoCard card={card} editing={!disabled && editing === card.id} setEditTextId={editText} setNodeText={text}
         flushPending={noop} onResizeDown={(event) => move(event, card, true)} onHeight={noop} />}
@@ -185,5 +256,6 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
         onDrag={resizeTable} onHeight={noop} flushPending={noop} registerInput={fn => { tableFinish.current = fn; }} />}
     </div>)}
     <svg className="agv-note-drawing"><path ref={path} fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    {toolbar}
   </div>;
 }));
