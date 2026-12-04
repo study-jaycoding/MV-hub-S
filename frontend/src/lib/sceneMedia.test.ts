@@ -26,6 +26,10 @@ describe("inputCountParts", () => {
     expect(inputCountParts([])).toEqual([]);
     expect(inputCountParts(["image", "image"])).toEqual([["image", 2]]);
   });
+  it("SET List 는 어셋→라이브러리→태그만 순", () => {
+    expect(inputCountParts(["tagset", "library", "asset", "asset"])).toEqual([["asset", 2], ["library", 1], ["tagset", 1]]);
+    expect(inputCountParts(["asset"])).toEqual([]);
+  });
 });
 
 describe("generationInputKind", () => {

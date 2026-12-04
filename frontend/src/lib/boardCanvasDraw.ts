@@ -762,6 +762,20 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
     g.fillText(ch, lx, y + 2 + 14);
     lx += g.measureText(ch).width + 1.1; // letter-spacing 0.1em
   }
+  if (item.asset) {
+    // 어셋 폴더 알약 — SET 옆 어두운 알약·초록 ASSET·파일 수는 흰 숫자만, 못 읽으면 ASSET 만(DOM .scene-setnode-asset, Jay 2026-12-04 시안 A)
+    const n = item.assetCount == null ? "" : String(item.assetCount);
+    g.font = `900 9px ${FONT}`;
+    const aw = g.measureText("ASSET").width;
+    g.font = `900 10px ${FONT}`;
+    const nw = n ? g.measureText(n).width + 4 : 0;
+    const bx = lx - 1.1 + 6;
+    roundRect(g, bx, y + 2 + 2.5, aw + nw + 12, 14, 7);
+    g.fillStyle = "rgba(6,16,31,0.88)";
+    g.fill();
+    text(g, "ASSET", bx + 6, y + 2 + 13, 9, "#7fd48c", 900);
+    if (n) text(g, n, bx + 6 + aw + 4, y + 2 + 13, 10, "#fff", 900);
+  }
   const px = ix + 9, pw = iw - 18;
   let cy = y + 2 + 19 + 8;
   const label = (s: string) => {
@@ -827,10 +841,6 @@ function drawSet(g: Ctx2D, item: Extract<BoardItem, { kind: "set" }>): void {
     g.restore();
     text(g, "×", px + pw - 12, cy + 18, 12, "#4a3d10", 400, "center");
     cy += 28 + 5;
-    if (item.asset) {
-      text(g, `ASSET · ${item.assetCount == null ? "확인 불가" : `파일 ${item.assetCount}개`}`, px, cy + 10, 10, "#7fd48c", 700);
-      cy += 18;
-    }
     chips(item.steps.map((s, i) => ({ s, sep: i > 0 })), 3);
   } else placeholder("📁", "폴더 끌어 놓기");
   cy += 7;
