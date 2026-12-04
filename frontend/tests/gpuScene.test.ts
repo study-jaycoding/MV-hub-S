@@ -80,7 +80,7 @@ describe("모습 열쇠", () => {
     expect(resized.key).not.toBe(a.key);
   });
 
-  it("고름은 테두리(셰이더 값)로만 — 노드 색 2px, 서버에 없는 레퍼런스면 빨강 · 평소는 옅은 흰색 10%(Jay 12-04 시안 C)", () => {
+  it("고름은 테두리(셰이더 값)로만 — 노드 색 50% 2px, 서버에 없는 레퍼런스면 빨강 50% · 평소는 옅은 흰색 10%(Jay 12-04 시안 C·투명도 ③)", () => {
     const off = buildGpuScene(input()).cards[0];
     expect(off.border).toEqual([1, 1, 1, 0.1]); // scene.css .scene-card 평소 rgba(255, 255, 255, 0.1)
     expect(off.borderWidth).toBe(2);
@@ -93,9 +93,11 @@ describe("모습 열쇠", () => {
     expect(plain.border).toEqual([1, 1, 1, 0.1]);
     const on = buildGpuScene(input({ selected: new Set(["t"]) })).cards[0];
     expect(on.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xb5, 0x7a, 0xff]);
+    expect(on.border[3]).toBe(0.5); // scene.css .scene-card.sel 자기 색 50%
     const ref = { id: "r", kind: "reference", x: 0, y: 0, refs: [] } as unknown as SceneCard;
     const red = buildGpuScene(input({ cards: [{ card: ref, w: 260, h: 195 }], selected: new Set(["r"]), offServer: new Set(["r"]) })).cards[0];
     expect(red.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x6b, 0x6b]);
+    expect(red.border[3]).toBe(0.5); // .scene-card.sel.off-server 빨강 50%
   });
 
   it("stableKey 는 키 순서와 무관", () => {

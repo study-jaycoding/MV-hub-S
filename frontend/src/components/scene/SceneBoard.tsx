@@ -785,7 +785,9 @@ export function SceneBoard({
     el.style.width = `${rect.w}px`;
     el.style.height = `${rect.h}px`;
   }, []);
-  const [tempWire, setTempWire] = useState<{ fromId: string; x2: number; y2: number; hint?: string; rejected?: boolean } | null>(null);
+  // 끄는 임시선. 다시 잇기(edgeId)는 남는 끝(anchor)에서 그리고, rev = 보내는 쪽 끝을 뗀 것(커서 → 받는 쪽).
+  const [tempWire, setTempWire] = useState<{ fromId: string; x2: number; y2: number; hint?: string; rejected?: boolean;
+    edgeId?: string; anchor?: { x: number; y: number }; rev?: boolean } | null>(null);
   // genId→실제 생성물 바인딩·폴링·계보(refParents)·비활성/삭제 상태는 useSceneGenData 훅으로 추출(동작 보존).
   //  각 생성물이 '레퍼런스로 쓴' 부모 gen id(refParents)는 수동 연결선 색(레퍼런스 점선 vs 계보 실선) 판정 근거.
   const { genData, setGenData, genDataRef, missingIds, disabledIds, refParents, answeredIds, colors, refreshGenerationAfter } = useSceneGenData(cards,
@@ -1916,7 +1918,7 @@ export function SceneBoard({
     defaultSize: { w: CARD_W, h: CARD_H }, minSize: { w: CARD_MIN_W, h: CARD_MIN_H },
   });
 
-  // ── S4: 출력 포트 드래그 → 입력 포트에 놓으면 연결 · 엣지 클릭으로 해제 ──
+  // ── S4: 출력 포트 드래그 → 입력 포트에 놓으면 연결 · 연결선을 잡아 끌면 다시 잇기(아래 onEdgeDown) ──
   // 여러 연결을 한 번에 추가(중복·자기연결 제외). 다중 레퍼런스 일괄 연결·c 자동연결에서 재사용.
   const addEdges = (pairs: Array<[string, string]>, role?: SceneEdgeRole, comfyInput?: string) => { commitDocument({ type: "connectCards", pairs, role, comfyInput }); };
   // 생성 카드에 놓은 칸 — 칸 점 위면 그 점, 아니면 놓은 높이에 가장 가까운 모델·레퍼런스·텍스트 점(세트 칸은 Set 노드 전용).
@@ -1931,6 +1933,17 @@ export function SceneBoard({
   const removeEdge = (id: string) => removeEdges([id]);
   // 여러 연결을 한 번에 끊기(가위 드래그) — 실제로 사라지는 게 있을 때만 반영/저장.
   const removeEdges = (ids: string[]) => { commitDocument({ type: "disconnectEdges", edgeIds: ids }); };
+  // 끄는 선 끝이 Comfy 카드 위일 때 놓일 입력 이름·거절 사유(새 연결·다시 잇기 공용). links = 판정에 쓸 선(다시 잇기는 옮기는 선을 뺀다).
+  const comfyWireHint = (sourceId: string, el: HTMLElement | null | undefined, links: SceneEdge[]) => {
+    const toId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
+    const byId = new Map(cardsRef.current.map(card => [card.id, card]));
+    const source = byId.get(sourceId), to = toId && !lockedSceneCardIds(groupsRef.current).has(toId) ? byId.get(toId) : undefined;
+    if (!source || to?.kind !== "comfy" || source === to) return { hint: undefined, rejected: false };
+    const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+    const reason = comfyConnectionReason(source, to, byId, links, key);
+    const target = selectComfyInput(source, to, byId, links, key);
+    return { hint: reason || (canConnect(source, to, byId, links) && comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined), rejected: !!reason };
+  };
 
   const onOutPortDown = (e: React.MouseEvent, cardId: string) => {
     e.stopPropagation();
@@ -1941,18 +1954,7 @@ export function SceneBoard({
     const move = (ev: MouseEvent) => {
       const p = toCanvas(ev.clientX, ev.clientY);
       const el = document.elementFromPoint?.(ev.clientX, ev.clientY) as HTMLElement | null | undefined;
-      const toId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
-      const byId = new Map(cardsRef.current.map(card => [card.id, card]));
-      const source = byId.get(cardId), to = toId && !lockedSceneCardIds(groupsRef.current).has(toId) ? byId.get(toId) : undefined;
-      let hint: string | undefined, rejected = false;
-      if (source && to?.kind === "comfy" && source !== to) {
-        const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
-        const reason = comfyConnectionReason(source, to, byId, edgesRef.current, key);
-        const target = selectComfyInput(source, to, byId, edgesRef.current, key);
-        hint = reason || (canConnect(source, to, byId, edgesRef.current) && comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined);
-        rejected = !!reason;
-      }
-      setTempWire({ fromId: cardId, x2: p.x, y2: p.y, hint, rejected });
+      setTempWire({ fromId: cardId, x2: p.x, y2: p.y, ...comfyWireHint(cardId, el, edgesRef.current) });
     };
     const up = (ev: MouseEvent) => {
       setTempWire(null);
@@ -1987,6 +1989,65 @@ export function SceneBoard({
       if (froms.length) addEdges(froms.map((f) => [f, toId] as [string, string]), role, comfyInput);
     };
     beginDrag(move, up, () => setTempWire(null), undefined, () => setTempWire(null)); // blur·Esc: 연결 없이 임시선·이름을 함께 지운다.
+  };
+
+  // ── 연결선 다시 잇기(Jay 2026-12-04) — 회색 선 어디든 잡아 끌면 잡은 점에서 더 가까운 쪽 끝이 떨어져 따라온다.
+  //  카드에 놓기 = 그 카드로 옮김(reconnectEdge, 되돌리기 한 번) · 빈 곳 = 끊기 · Esc = 원래대로 · 끌지 않고 뗌 = 아무 일 없음.
+  //  곡선은 가운데 점 대칭이라 두 끝까지의 거리만 비교하면 된다. GPU 판(줌·이동 중)은 SVG 선이 없어 잡히지 않는다.
+  type EdgeEnds = { id: string; from: string; to: string; x1: number; y1: number; x2: number; y2: number };
+  const grabRingRef = useRef<SVGGElement>(null);
+  const nearEndIsTo = (line: EdgeEnds, p: { x: number; y: number }) =>
+    (p.x - line.x2) ** 2 + (p.y - line.y2) ** 2 < (p.x - line.x1) ** 2 + (p.y - line.y1) ** 2;
+  // 올린 선의 떨어질 끝에 잡는 고리 — 마우스가 움직일 때마다 보드를 다시 그리지 않게 DOM 에 바로 쓴다.
+  const showGrabRing = (ev: React.MouseEvent, line: EdgeEnds) => {
+    const ring = grabRingRef.current;
+    if (!ring || tempWire) return;
+    const to = nearEndIsTo(line, toCanvas(ev.clientX, ev.clientY));
+    ring.setAttribute("transform", `translate(${to ? line.x2 : line.x1} ${to ? line.y2 : line.y1})`);
+    ring.style.display = "inline";
+  };
+  const hideGrabRing = () => { if (grabRingRef.current) grabRingRef.current.style.display = "none"; };
+  const onEdgeDown = (e: React.MouseEvent, line: EdgeEnds) => {
+    if (e.button !== 0 || cutHeld || railTool !== "select") return; // 가위·도구 막대·가운데 단추 화면 이동은 보드 몫
+    e.stopPropagation();
+    e.preventDefault();
+    const locked = lockedSceneCardIds(groupsRef.current);
+    if (locked.has(line.from) || locked.has(line.to)) return;
+    const rev = !nearEndIsTo(line, toCanvas(e.clientX, e.clientY)); // 보내는 쪽 끝이 떨어짐
+    const keep = rev ? line.to : line.from;
+    const anchor = rev ? { x: line.x2, y: line.y2 } : { x: line.x1, y: line.y1 };
+    const others = () => edgesRef.current.filter(edge => edge.id !== line.id);
+    const sx = e.clientX, sy = e.clientY;
+    let started = false;
+    const far = (ev: MouseEvent) => started || (started = Math.hypot(ev.clientX - sx, ev.clientY - sy) >= 4);
+    const move = (ev: MouseEvent) => {
+      if (!far(ev)) return;
+      hideGrabRing();
+      const p = toCanvas(ev.clientX, ev.clientY);
+      const el = document.elementFromPoint?.(ev.clientX, ev.clientY) as HTMLElement | null | undefined;
+      setTempWire({ fromId: keep, x2: p.x, y2: p.y, edgeId: line.id, anchor, rev, ...(rev ? {} : comfyWireHint(line.from, el, others())) });
+    };
+    const up = (ev: MouseEvent) => {
+      setTempWire(null);
+      const old = edgesRef.current.find(edge => edge.id === line.id);
+      if (!far(ev) || !old) return;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const dropId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
+      if (!dropId) { removeEdge(line.id); return; }
+      if (dropId === keep || lockedSceneCardIds(groupsRef.current).has(dropId)) return;
+      const byId = new Map(cardsRef.current.map(card => [card.id, card] as const));
+      const drop = byId.get(dropId), source = rev ? drop : byId.get(old.from), target = rev ? byId.get(old.to) : drop;
+      if (!source || !target) return;
+      const comfyInput = rev ? old.comfyInput : el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+      if (rev ? dropId === old.from : dropId === old.to && (comfyInput ?? old.comfyInput) === old.comfyInput) return; // 제자리
+      const reason = comfyConnectionReason(source, target, byId, others(), comfyInput);
+      if (reason) { flashMsg(`✕ ${reason}`); return; }
+      const role = rev ? old.role : source.kind === "input" && target.kind === "generation"
+        ? laneFromDrop(target, el, toCanvas(ev.clientX, ev.clientY).y) : undefined;
+      if (!commitDocument({ type: "reconnectEdge", edgeId: old.id, from: source.id, to: target.id, role, comfyInput }))
+        flashMsg("✕ 여기로는 옮길 수 없습니다");
+    };
+    beginDrag(move, up, () => setTempWire(null), undefined, () => setTempWire(null)); // blur·Esc: 선은 그대로 두고 임시선만 지운다.
   };
 
   // ── 노드 생성(Tab 피커·단축키 공용) ─────────────────────────────────────────
@@ -4078,7 +4139,7 @@ export function SceneBoard({
 
   return (
     <div
-      className={"scene-board" + (cutHeld ? " cutting" : "") + (tempWire ? " wiring" : "") + (railTool === "select" ? "" : ` tool-${railTool}`)}
+      className={"scene-board" + (cutHeld ? " cutting" : "") + (tempWire ? (tempWire.rev ? " wiring wiring-src" : " wiring") : "") + (railTool === "select" ? "" : ` tool-${railTool}`)}
       // 씬을 바꾸는 틈 — 그려진 카드는 떠난 씬의 것이다. 칠하지 않는다(scene.css): 칠하면 새 탭 아래 이전 씬이 한 번 보였다(70회차 격리 실측 3/3)
       data-switching={cardsSceneId !== scene.id ? "" : undefined}
       ref={scrollRef}
@@ -4386,7 +4447,7 @@ export function SceneBoard({
               role: edgeRoles.get(e.id), ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id),
               invalid: e.invalid,
               active: selected.has(e.from) || selected.has(e.to), pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id),
-            }) + (spot && !(spot.hit.has(e.from) && spot.hit.has(e.to)) ? " spot-rest" : "");
+            }) + (spot && !(spot.hit.has(e.from) && spot.hit.has(e.to)) ? " spot-rest" : "") + (tempWire?.edgeId === e.id ? " rw-ghost" : "");
             const { d } = e;
             return (
               <g key={e.id}>
@@ -4394,7 +4455,9 @@ export function SceneBoard({
                   className="scene-edge-hit"
                   data-edge={e.id}
                   d={d}
-                  onClick={() => removeEdge(e.id)}
+                  onMouseDown={(ev) => onEdgeDown(ev, e)}
+                  onMouseMove={(ev) => showGrabRing(ev, e)}
+                  onMouseLeave={hideGrabRing}
                 />
                 <path className={cls} d={d}>{e.invalid && <title>Comfy 입력 역할을 확인하세요 — 실행할 수 없는 선입니다</title>}</path>
               </g>
@@ -4416,20 +4479,23 @@ export function SceneBoard({
             <path key={be.id} className={"scene-edge bridge" + (spot ? " spot-rest" : "")} d={be.d} />
           ))}
           {/* 접힌 그룹 브릿지 — 멤버 대신 그룹 막대 포트로 이어 그린다(연결 유지 표시).
-              일반 엣지와 동일하게 hit-path(클릭 삭제) + data-edge(가위 절단) + cut 예고 스타일을 태운다. */}
+              일반 엣지와 동일하게 hit-path(잡아 다시 잇기) + data-edge(가위 절단) + cut 예고 스타일을 태운다. */}
           {edgeGeometry.groupBridges.map((gb) => {
             const { d } = gb;
             const cls = edgeClassName({
               role: gb.role, ref: gb.ref, refg: gb.refg,
               active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id),
-            }) + (spot ? " spot-rest" : "");
+            }) + (spot ? " spot-rest" : "") + (tempWire?.edgeId === gb.id ? " rw-ghost" : "");
+            const ends = { id: gb.id, from: gb.from, to: gb.to, x1: gb.a.x, y1: gb.a.y, x2: gb.b.x, y2: gb.b.y };
             return (
               <g key={gb.id}>
                 <path
                   className="scene-edge-hit"
                   data-edge={gb.id}
                   d={d}
-                  onClick={() => removeEdge(gb.id)}
+                  onMouseDown={(ev) => onEdgeDown(ev, ends)}
+                  onMouseMove={(ev) => showGrabRing(ev, ends)}
+                  onMouseLeave={hideGrabRing}
                 />
                 <path className={cls} d={d} />
               </g>
@@ -4455,17 +4521,22 @@ export function SceneBoard({
               style={{ fill: "rgba(var(--accent-rgb), 0.08)", stroke: "var(--accent)", strokeWidth: 2, strokeDasharray: "6 5", pointerEvents: "none" }}
             />
           ))}
+          {/* 올린 선의 떨어질 끝 고리 — 위치·보이기는 showGrabRing 이 DOM 에 바로 쓴다 */}
+          <g ref={grabRingRef} className="scene-edge-grab" style={{ display: "none" }}>
+            <circle r={8} /><circle className="in" r={3} />
+          </g>
           {tempWire &&
             (() => {
               const a = cardById(tempWire.fromId);
               if (!a) return null;
-              const x1 = Math.round(a.x + widthOf(a) + PORT_GAP); // 출력 포트 위치(카드 밖)에서 시작
-              const y1 = Math.round(a.y + heightOf(a) / 2);
-              const mx = (x1 + tempWire.x2) / 2;
-              const d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${tempWire.y2}, ${tempWire.x2} ${tempWire.y2}`;
+              // 출력 포트 위치(카드 밖)에서 시작 · 다시 잇기는 남는 끝에서, 보내는 쪽을 뗐으면 커서에서 받는 쪽으로
+              const at = tempWire.anchor ?? { x: Math.round(a.x + widthOf(a) + PORT_GAP), y: Math.round(a.y + heightOf(a) / 2) };
+              const [x1, y1, x2, y2] = tempWire.rev ? [tempWire.x2, tempWire.y2, at.x, at.y] : [at.x, at.y, tempWire.x2, tempWire.y2];
+              const mx = (x1 + x2) / 2;
+              const d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
               return (
                 <path
-                  className={"scene-edge temp" + (a.kind === "generation" ? " temp-gen" : "")}
+                  className={"scene-edge temp" + (!tempWire.rev && a.kind === "generation" ? " temp-gen" : "")}
                   d={d}
                 />
               );

@@ -42,6 +42,7 @@ export type CanvasEditCommand =
   // role: 출력을 못 푸는 INPUT 을 생성 카드에 미리 이을 때 놓은 칸(그 선에만 붙인다 — 풀린 INPUT 은 소스 종류로 칸이 정해진다)
   | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole; comfyInput?: string; comfySourceIndex?: number }
   | { type: "disconnectEdges"; edgeIds: string[] }
+  | { type: "reconnectEdge"; edgeId: string; from: string; to: string; role?: SceneEdgeRole; comfyInput?: string }
   | { type: "connectSelectedCards"; cardIds: string[] }
   // text: 글 카드의 처음 글 — 만들기와 한 명령(되돌리기 한 칸, MV Agent 화면 동작 docs/status/MVAgent_화면동작_2026-11-12.md 3-3b)
   | { type: "createNode"; id: string; kind: SceneCardKind; position: { x: number; y: number }; text?: string }
@@ -247,6 +248,20 @@ export function applyCanvasEdit(
       const next = edges.filter(edge => !removed.has(edge.id));
       if (next.length === edges.length) return null;
       edges = next; cards = withRefs(cards); break;
+    }
+    case "reconnectEdge": {
+      // 선 끝을 옮긴다 = 옛 선을 빼고 connectCards 규칙으로 새 선을 넣는 한 명령(되돌리기 한 번). 새 선이 안 되면 아무것도 안 바꾼다.
+      const old = edges.find(edge => edge.id === command.edgeId);
+      if (!old || (old.from === command.from && old.to === command.to && (command.comfyInput ?? old.comfyInput) === old.comfyInput)) return null;
+      const rest = edges.filter(edge => edge.id !== old.id);
+      const target = cards.find(card => card.id === command.to);
+      const comfySourceIndex = old.from === command.from && !comfyRoleBindings(target?.comfyCfg) ? old.comfySourceIndex : undefined;
+      const moved = applyCanvasEdit({ cards, edges: rest, groups },
+        { type: "connectCards", pairs: [[command.from, command.to]], role: command.role, comfyInput: command.comfyInput, comfySourceIndex }, generations);
+      if (moved) return moved;
+      // 같은 두 노드 사이 선이 이미 있으면 옮긴 선은 그 선과 합쳐진다(옛 선만 빠짐). Comfy 는 입력점마다 달라 합치지 않는다.
+      if (!target || target.kind === "comfy" || !rest.some(edge => edge.from === command.from && edge.to === command.to)) return null;
+      edges = rest; cards = withRefs(cards); break;
     }
     case "connectSelectedCards": {
       const additions = buildSelectedConnections(cards, edges, new Set(command.cardIds), uid);
