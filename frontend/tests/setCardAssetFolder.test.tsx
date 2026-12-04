@@ -46,13 +46,19 @@ it("자동 프로젝트 ID·수동 마운트·루트·imp/cap을 저장하고 �
   expect(normalizeFolder({ projectId: "p", path: "legacy" })).toEqual({ projectId: "p", path: "legacy" });
 });
 
-it.each(["read", "edit"] as const)("%s에서도 초록 어셋 아이콘·ASSET·파일 수 또는 확인 불가를 표시한다", (mode) => {
+it.each(["read", "edit"] as const)("%s에서도 초록 어셋 아이콘·머리띠 SET 옆 ASSET 알약(파일 수는 숫자만, 못 읽으면 ASSET 만)을 표시한다", (mode) => {
   const props = { card, setFolder: noop, setTagsText: noop, flushPending: noop, requestFit: noop, onOutPortDown: noop, onResizeDown: noop };
+  const pill = () => host.querySelector(".scene-card-hd.setbar .scene-setnode-asset");
   act(() => root.render(<SetCard {...props} mode={mode} assetCount={3} />));
-  expect(host.textContent).toContain("ASSET · 파일 3개");
+  expect(pill()?.textContent).toBe("ASSET3");
+  expect(pill()?.querySelector("b")?.textContent).toBe("3");
+  expect(host.querySelector(".scene-setnode-body")?.textContent).not.toContain("ASSET"); // 몸통의 옛 'ASSET · 파일 N개' 줄은 없다
   expect(host.querySelector(".scene-setnode-icon svg path")?.getAttribute("fill")).toBe("#4c9260");
   act(() => root.render(<SetCard {...props} mode={mode} assetCount={null} />));
-  expect(host.textContent).toContain("확인 불가");
+  expect(pill()?.textContent).toBe("ASSET");
+  expect(pill()?.getAttribute("title")).toContain("파일 수 확인 불가");
+  act(() => root.render(<SetCard {...props} card={{ ...card, setCfg: { folder: { projectId: "p1", path: "e001/c0010" } } }} mode={mode} assetCount={3} />));
+  expect(pill()).toBeNull(); // 라이브러리 SET 은 알약 없음
 });
 
 it("파일 수는 하위 이미지·영상·오디오 전체이고 실패·불완전·없는 폴더는 0이 아니다", () => {

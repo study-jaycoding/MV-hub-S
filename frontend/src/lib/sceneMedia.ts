@@ -43,12 +43,14 @@ export function refMediaType(r: SceneRef): "image" | "video" | "audio" {
 
 // 캔버스 입력 개수 표시(List·Render·View, Jay 2026-12-04) — 들어온 것의 종류별 장수.
 //  순서 = 이미지→영상→오디오→텍스트, 합이 2 미만이면 빈 목록(표시 안 함). null = 결과 없는 생성 카드(안 셈).
-export type InputCountKind = "image" | "video" | "audio" | "text";
+// 순서 = 화면 순서. 뒤의 셋은 SET List 의 SET 종류(어셋 폴더 · 라이브러리 폴더 · 폴더 없이 태그만, Jay 2026-12-04 시안 가)
+const INPUT_COUNT_ORDER = ["image", "video", "audio", "text", "asset", "library", "tagset"] as const;
+export type InputCountKind = (typeof INPUT_COUNT_ORDER)[number];
 export function inputCountParts(kinds: ReadonlyArray<InputCountKind | null | undefined>): [InputCountKind, number][] {
-  const n: Record<InputCountKind, number> = { image: 0, video: 0, audio: 0, text: 0 };
-  for (const k of kinds) if (k) n[k]++;
-  const parts = (["image", "video", "audio", "text"] as const).filter((k) => n[k] > 0).map((k): [InputCountKind, number] => [k, n[k]]);
-  return n.image + n.video + n.audio + n.text >= 2 ? parts : [];
+  const n = new Map<InputCountKind, number>();
+  for (const k of kinds) if (k) n.set(k, (n.get(k) ?? 0) + 1);
+  const parts = INPUT_COUNT_ORDER.filter((k) => n.has(k)).map((k): [InputCountKind, number] => [k, n.get(k)!]);
+  return parts.reduce((sum, [, c]) => sum + c, 0) >= 2 ? parts : [];
 }
 
 // 생성 카드(·출력 저장한 Comfy) 한 장의 종류 = 대표 결과의 첫 자산 type(ListCard 줄과 같은 결과 id). 결과가 아직 없으면 null.

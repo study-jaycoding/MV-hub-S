@@ -16,7 +16,7 @@ import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
 import { CloudOffIcon, LinkOffIcon } from "../../common/ViewIcons";
 import { CARD_W } from "../sceneColors";
-import { sceneSetListRows } from "../../../lib/sceneSet";
+import { normalizeFolder, sceneSetListRows } from "../../../lib/sceneSet";
 import { FolderIcon } from "../../FolderIcon";
 
 // 격자 칸 번호 알약 색 = 종류(이미지 파랑·영상 라임·오디오 보라 — 레퍼런스 줄과 같은 규칙, Jay 2026-10-29)
@@ -26,7 +26,15 @@ const audioTile = <div className="audio-tile"><span className="audio-glyph">🎵
 
 // 입력 개수(List·Render·View 공용, Jay 2026-12-04 확정 4차) — 노드 오른쪽 위 바깥에 종류 색 숫자를 회색 / 로 나눠,
 //  올림·고름 때만 보인다(scene.css .scene-input-count). 합 2 미만이면 그리지 않는다.
-const INPUT_COUNT_WORD: Record<InputCountKind, string> = { image: "이미지", video: "영상", audio: "오디오", text: "텍스트" };
+const INPUT_COUNT_WORD: Record<InputCountKind, string> = {
+  image: "이미지", video: "영상", audio: "오디오", text: "텍스트", asset: "어셋 SET", library: "라이브러리 SET", tagset: "태그만 SET",
+};
+// SET 한 장의 종류 — sceneSetListRows 와 같은 판정(normalizeFolder): 어셋 폴더 · 라이브러리 폴더 · 폴더 없이 태그만
+const setInputKind = (c?: SceneCard): InputCountKind | null => {
+  if (c?.kind !== "set") return null;
+  const folder = normalizeFolder(c.setCfg?.folder);
+  return folder?.kind === "asset" ? "asset" : folder ? "library" : "tagset";
+};
 export function InputCount({ kinds }: { kinds: ReadonlyArray<InputCountKind | null | undefined> }) {
   const parts = inputCountParts(kinds);
   if (!parts.length) return null;
@@ -89,9 +97,11 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   // 동종 수집기 — 생성카드들(→View 재생) 또는 텍스트들(→합친 텍스트). input(무선)은 실제 소스로 해석.
   const li = collectListInputs(card.id, cardsById, resolvedEdges);
   const sets = li.kind === "set" ? sceneSetListRows(li.setCardIds.map((id) => cardsById.get(id)!).filter(Boolean)) : null;
-  // 입력 개수 — 장수로(생성물 = 중첩 list·render 를 펼친 목록, 레퍼런스 카드 = 장마다, 텍스트 = 줄마다). SET·혼합·빈 리스트는 안 셈.
+  // 입력 개수 — 장수로(생성물 = 중첩 list·render 를 펼친 목록, 레퍼런스 카드 = 장마다, 텍스트 = 줄마다), SET = SET 종류별. 혼합·빈 리스트는 안 셈.
   const inputKinds: (InputCountKind | null)[] =
-    li.kind === "generation"
+    li.kind === "set"
+      ? li.setCardIds.map((id) => setInputKind(cardsById.get(id)))
+      : li.kind === "generation"
       ? li.generationCardIds.map((id) => generationInputKind(cardsById.get(id), genData))
       : li.kind === "reference"
         ? li.referenceCardIds.flatMap((id) => {

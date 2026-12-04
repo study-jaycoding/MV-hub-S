@@ -41,16 +41,18 @@ beforeEach(() => {
   statuses.map = {};
 });
 
-it("어셋 SET의 GPU 그림도 ASSET·재귀 파일 수를 그리고 수가 바뀌면 자료가 달라진다", () => {
+it("어셋 SET의 GPU 그림도 머리띠 ASSET 알약·재귀 파일 수(숫자만)를 그리고 수가 바뀌면 자료가 달라진다", () => {
   const card = { id: "s", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "manual", path: "" } } } as SceneCard;
   const item = buildBoardItem(card, box("s"), ctx({ assetFolderCounts: { s: 3 } }))!;
   expect(item).toMatchObject({ kind: "set", project: "manual", steps: ["루트"], asset: true, assetCount: 3 });
   const draw = recorder(); drawBoardItem(draw.g, item, () => null);
-  expect(draw.texts()).toContain("ASSET · 파일 3개");
+  expect(draw.texts()).toEqual(expect.arrayContaining(["ASSET", "3"]));
+  expect(draw.texts().some((s) => s.includes("파일"))).toBe(false);
   const unknown = buildBoardItem(card, box("s"), ctx())!;
   expect(unknown).not.toEqual(item);
   const missing = recorder(); drawBoardItem(missing.g, unknown, () => null);
-  expect(missing.texts()).toContain("ASSET · 확인 불가");
+  expect(missing.texts()).toContain("ASSET");
+  expect(missing.texts()).not.toContain("3");
 });
 
 describe("레퍼런스", () => {

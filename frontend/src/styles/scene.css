@@ -652,6 +652,7 @@
 .scene-card-set .scene-card-inner { border-radius: 12px; } /* 틀 2px 안쪽 = 14 − 2 — 막대 모서리가 틀에 붙는다 */
 .scene-card-hd.setbar {
   color: #06101f; background: var(--pc); font-weight: 900; font-size: 11px; letter-spacing: 0.1em; border-bottom: 0;
+  display: flex; align-items: center; gap: 6px; /* 어셋 폴더면 SET 옆에 알약(.scene-setnode-asset) */
 }
 .scene-setnode-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; }
 .scene-setnode-label {
@@ -680,7 +681,12 @@
 .scene-setnode-pill.edit::placeholder { color: var(--muted); }
 /* 아이콘 자리 = 같은 폭 — 📁 가 # 보다 넓어 태그 칸 글이 9px 왼쪽에서 시작했다(Jay 2026-10-30) */
 .scene-setnode-icon { flex: none; width: 14px; display: inline-flex; justify-content: center; opacity: 0.85; }
-.scene-setnode-asset { color: #7fd48c; font-size: 10px; font-weight: 700; margin-top: 4px; }
+/* 어셋 폴더 알약 — 머리띠 SET 옆, 어두운 바탕(× 단추처럼 금색 위 어둡게)·초록 ASSET·파일 수는 흰 숫자만(Jay 2026-12-04 시안 A) */
+.scene-setnode-asset {
+  display: inline-flex; align-items: center; gap: 4px; height: 14px; padding: 0 6px; border-radius: 999px;
+  background: rgba(6, 16, 31, 0.88); color: #7fd48c; font-size: 9px; font-weight: 900; letter-spacing: 0.06em; line-height: 1;
+}
+.scene-setnode-asset b { color: #fff; font-size: 10px; font-weight: 900; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 /* 폴더 = 프로젝트 칩(자기 색 채움 · 크게) + 그 아래 폴더 단계마다 칩 하나(Jay 2026-11-02 C안 1안) — 넘치면 줄을 바꿔 글이 잘리지 않고,
    폴더를 끌어 놓으면 SceneBoard 가 넘친 만큼 카드를 늘린다. 프로젝트 이름은 낱말 사이에서만 꺾는다 */
 .scene-setnode-project {
@@ -923,6 +929,10 @@
 .scene-input-count .k-video { color: var(--accent); }
 .scene-input-count .k-audio { color: #d8b4fe; }
 .scene-input-count .k-text { color: #f3f4f6; }
+/* SET List — 어셋 SET 초록(어셋 폴더 색) · 라이브러리 SET 금색(SET 색) · 폴더 없는 태그만 SET 회색(Jay 2026-12-04 시안 가) */
+.scene-input-count .k-asset { color: #7fd48c; }
+.scene-input-count .k-library { color: #e8c341; }
+.scene-input-count .k-tagset { color: var(--muted); }
 .scene-card.scene-card-list[data-list-expanded] > .scene-input-count, .scene-card.scene-card-render[data-list-expanded] > .scene-input-count { right: -30%; }
 .scene-board[data-lod-low] .scene-input-count { display: none; }
 /* 아이콘만 있는 이름표(New·Comfy)는 좌우 여백 6px — 알약이 아이콘에 맞게(전엔 글 이름표 11px 이라 New 가 넓었다, Jay 12-01) */
