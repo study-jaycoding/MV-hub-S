@@ -999,9 +999,12 @@ export function SceneBoard({
   const caretPosRef = useRef<Map<string, number>>(new Map()); // 텍스트 노드별 마지막 캐럿 위치 — 재편집 시 그곳으로 복원
   const [popupSel, setPopupSel] = useState<Set<string>>(new Set()); // 팝업 내 다중선택(gid)
   const [resolveHighlightedIds, setResolveHighlightedIds] = useState<Set<string>>(new Set());
+  // I 로 연 창에서 고른 노드의 결과 — 다빈치가 고른 것처럼 필터와 무관하게 보인다(안 보이면 고를 수 없다, Codex 묶음 리뷰 10 [3]). 직접 고르면 풀린다.
+  const [pickShownId, setPickShownId] = useState<string | null>(null);
   // 직접 선택(클릭·범위·마퀴)은 기존 라임 표시로 돌아간다. Resolve 신호만 별도 강조한다.
   const setUserPopupSel = useCallback((next: React.SetStateAction<Set<string>>) => {
     setResolveHighlightedIds(new Set());
+    setPickShownId(null);
     setPopupSel(next);
   }, []);
   const [gripDragging, setGripDragging] = useState(false); // 결과 창의 카드를 끄는 중 — 백드롭 클릭통과(프롬프트로 드롭)
@@ -1048,6 +1051,7 @@ export function SceneBoard({
     // 창이 바뀌면 먼저 초기화한다. Resolve 신호는 아래에서 열린 창을 확인한 뒤 적용·소비한다.
     setPopupSel(new Set());
     setResolveHighlightedIds(new Set());
+    setPickShownId(null);
     setVariantScroll(null);
   }, [cardMenu, scene.id]);
   // I 로 연 '생성 결과' 창(Jay 12-04 시안 ⑱ ⑤) — 노드에 보이던 결과를 고르고 보이게. 위 초기화 뒤에 돈다(같은 커밋의 초기화가 지우지 않게).
@@ -1058,6 +1062,7 @@ export function SceneBoard({
     if (!variantPick) return;
     setVariantPick(null);
     if (variantPick.cardId !== cardMenu) return;
+    setPickShownId(variantPick.generationId);
     setPopupSel(new Set([variantPick.generationId]));
     setVariantScroll({ generationId: variantPick.generationId, nonce: -++variantPickSeq.current, focus: true });
   }, [variantPick, cardMenu]);
@@ -1131,7 +1136,7 @@ export function SceneBoard({
     const shown = ids
       .map((id) => ownEntry(genData, id))
       .filter((g): g is Generation => !!g && !g.deleted)
-      .filter((g) => resolveHighlightedIds.has(g.id) || (matchesBoardFilters(g, filters) && !(grayOn && disabledIds.has(g.id))))
+      .filter((g) => resolveHighlightedIds.has(g.id) || g.id === pickShownId || (matchesBoardFilters(g, filters) && !(grayOn && disabledIds.has(g.id))))
       .sort((a, b) => ts(b) - ts(a));
     // 선택에 남겨 둘 수 있는 것 = 보이는 것 + 데이터가 아직 안 온 것(곧 보일 것 — 다빈치가 방금 고른 결과를 선택에서 떨구지
     //  않는다). **조작 대상은 보이는 것(shownIds)뿐이다** — 안 불러온(또는 서버에서 사라진) id 에 비활성·색이 걸리면 안 된다.
@@ -1140,7 +1145,7 @@ export function SceneBoard({
     for (const id of ids) if (!ownEntry(genData, id)) selectable.add(id);
     const dimIds = new Set(shown.filter((g) => !inBoardFolder(g, folderSel)).map((g) => g.id));
     return { card, total: shownVariantCount(card, genData, isGenGone), shown, shownIds, selectable, dimIds }; // 휴지통 결과는 수에서도 뺀다(격자처럼)
-  }, [cardMenu, cards, genData, isGenGone, resolveHighlightedIds, disabledIds, grayOn, folderSel,
+  }, [cardMenu, cards, genData, isGenGone, resolveHighlightedIds, pickShownId, disabledIds, grayOn, folderSel,
     typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed]);
   const variantViewRef = useRef(variantView);
   variantViewRef.current = variantView;

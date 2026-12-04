@@ -192,7 +192,7 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
     }
   };
   const onCardMenu = (event: ReactMouseEvent) => {
-    const card = props.onOpenWindow ? (event.target as Element).closest?.<HTMLElement>("[data-folder-path], [data-file-path]") : null;
+    const card = props.onOpenWindow && !isTypingTarget(event.target) ? (event.target as Element).closest?.<HTMLElement>("[data-folder-path], [data-file-path]") : null;
     if (!card || !event.currentTarget.contains(card)) return;
     event.preventDefault();
     const folder = card.getAttribute("data-folder-path");

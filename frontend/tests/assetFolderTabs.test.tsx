@@ -851,6 +851,23 @@ it("I·U — '전체'에서 고른 파일이 하위 폴더 것이면 I 로 그 �
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });
 
+it("I·U — I 로 온 폴더를 다른 길(Backspace·카드 두 번 클릭)로 떠났다 다시 와도 U 는 옛 출발지가 아니라 위 폴더다(Codex 묶음 리뷰 10 [2])", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  try {
+    await mount();
+    await showAll(); // assets 의 '전체'
+    await pickFile("b.png");
+    await inOut("i");
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH/매튜");
+    await backspace(); // 다른 길로 떠남
+    await click(host.querySelectorAll(".lib-cut-seg button")[0]); // [모음] — 폴더 카드로
+    await doubleClick(card("assets/CH/매튜")); // 다른 길로 다시 옴
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH/매튜");
+    await inOut("u");
+    expect(localStorage.getItem("ch.assets.dir")).toBe("assets/CH"); // 옛 출발지(assets)로 건너뛰지 않는다
+  } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
+});
+
 it("우클릭 = 폴더 창 — 폴더 카드는 그 폴더 아래 파일 전부, 파일은 그 파일의 폴더 창에 '방금 누른 카드' · 뒤 화면은 막히고 Esc 로 닫는다", async () => {
   Element.prototype.scrollIntoView = () => {};
   try {
@@ -876,6 +893,14 @@ it("우클릭 = 폴더 창 — 폴더 카드는 그 폴더 아래 파일 전부,
     await act(async () => peek()!.previousElementSibling!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); await settle(); // 바깥 누름
     expect(peek()).toBeNull();
     expect(host.querySelector(".assets-view")!.hasAttribute("inert")).toBe(false);
+
+    const typing = document.createElement("input"); // 셀 안 글 쓰는 칸(태그·코멘트)의 우클릭 = 기본 메뉴(붙여넣기) 그대로(Codex 묶음 리뷰 10 [5])
+    fileCell("c.png").append(typing);
+    const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    await act(async () => typing.dispatchEvent(menu)); await settle();
+    expect(menu.defaultPrevented).toBe(false);
+    expect(peek()).toBeNull();
+    typing.remove();
   } finally { delete (Element.prototype as Partial<Element>).scrollIntoView; }
 });
 

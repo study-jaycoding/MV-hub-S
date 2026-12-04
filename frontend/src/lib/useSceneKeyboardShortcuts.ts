@@ -103,7 +103,9 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
         }
         const intent = sceneKeyIntent(event, { pickerOpen: false, selectionCount: current.selectionCount() }, matchShortcut);
         if (intent?.type === "enter" || intent?.type === "up") { // 들어가 보기·한 층 위로는 보는 동작이다(안은 보기 전용)
-          if (!event.repeat && (intent.type === "enter" ? current.onEnter?.() : current.onUp?.())) event.preventDefault();
+          // '생성 결과' 창이 떠 있으면 편집 모드의 창 분기와 같다 — U = 창 닫기, I = 쉼(Codex 묶음 리뷰 10 [4])
+          if (!event.repeat && (current.isPopupOpen() ? intent.type === "up" && current.onPopupUp?.()
+            : intent.type === "enter" ? current.onEnter?.() : current.onUp?.())) event.preventDefault();
           return;
         }
         const copy = sceneCopyShortcut(event, current.selectionCount());

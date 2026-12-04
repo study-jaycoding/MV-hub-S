@@ -979,6 +979,16 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   //  아무 일 없음. 쌓아 둔 I 는 자리 열쇠로 맞춰 보고, 다른 길(트리·Backspace·탭)로 옮겨 온 자리에서 U 를 누르면 버린다.
   //  고르기: 폴더 보기면 backTo(새 격자가 고른 채 선다), 파일 격자면 filePick(아래 효과가 번호로 고르고 보이게).
   const inOutStack = useRef<{ to: string; back: string; pick: string }[]>([]);
+  const inOutPend = useRef<{ from: string; to: string } | null>(null); // I·U 로 옮기는 중(아직 그 자리에 닿지 않음)
+  // 쌓아 둔 I 는 I·U 로 닿은 자리에 머무는 동안만 산다 — 다른 길(트리·Backspace·탭·그래프)로 자리가 바뀌면 버린다. 트리로 다른 데 갔다가 I 로
+  //  왔던 폴더에 다시 와도 U 는 위 폴더다(Codex 묶음 리뷰 10 [2] — 전엔 옛 출발지로 건너뛰었다).
+  useEffect(() => {
+    const pend = inOutPend.current;
+    inOutPend.current = null;
+    if (pend?.to === folderGridKey) return;
+    const top = inOutStack.current[inOutStack.current.length - 1];
+    if (top && top.to !== folderGridKey) inOutStack.current = [];
+  }, [folderGridKey]);
   const [filePick, setFilePick] = useState<{ key: string; from: string; path: string } | null>(null);
   const moveTo = (path: string, pick: string | null) => {
     if (!enterFolder(path)) return false;
@@ -991,7 +1001,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   };
   const enterFolderIn = (path: string) => {
     const back = dir;
-    if (moveTo(path, null)) inOutStack.current.push({ to: `${project}|${path}`, back, pick: path });
+    if (!moveTo(path, null)) return;
+    inOutStack.current.push({ to: `${project}|${path}`, back, pick: path });
+    inOutPend.current = { from: folderGridKey, to: `${project}|${path}` };
   };
   const inOutKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   inOutKeyRef.current = (e) => {
@@ -1008,14 +1020,18 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
       if (parent === cur) return; // 맨 안쪽(추천 2)
       e.preventDefault();
       markKeyHandled(e);
-      if (moveTo(parent, file.path)) inOutStack.current.push({ to: `${project}|${parent}`, back: dir, pick: file.path });
+      if (!moveTo(parent, file.path)) return;
+      inOutStack.current.push({ to: `${project}|${parent}`, back: dir, pick: file.path });
+      inOutPend.current = { from: here, to: `${project}|${parent}` };
       return;
     }
     const top = inOutStack.current[inOutStack.current.length - 1];
     if (top && top.to === here) {
       e.preventDefault();
       markKeyHandled(e);
-      if (moveTo(top.back, top.pick)) inOutStack.current.pop();
+      if (!moveTo(top.back, top.pick)) return;
+      inOutStack.current.pop();
+      inOutPend.current = { from: here, to: `${project}|${top.back}` };
       return;
     }
     inOutStack.current = [];
@@ -1060,6 +1076,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     onDoubleClick: onGridDblClick,
     onKeyDown: (e: React.KeyboardEvent) => onGridKey(e.nativeEvent),
     onContextMenu: (e: React.MouseEvent) => { // 우클릭 = 그 파일의 폴더 창 + '방금 누른 카드'(시안 ⑱ ④)
+      if (isTypingTarget(e.target)) return; // 셀 안 글 쓰는 칸(태그·코멘트)은 기본 메뉴(붙여넣기) 그대로(Codex 묶음 리뷰 10 [5])
       const cellEl = (e.target as HTMLElement).closest(".asset-cell") as HTMLElement | null;
       const f = cellEl ? filesRef.current[Number(cellEl.dataset.idx)] : undefined;
       if (!f) return;

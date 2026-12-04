@@ -38,6 +38,7 @@ export function useLibraryInOut(args: {
   const argsRef = useRef(args);
   argsRef.current = args;
   const stackRef = useRef<{ from: string; to: string; genId: string | null }[]>([]);
+  const pendRef = useRef<{ from: string; to: string } | null>(null); // I·U 를 누르고 아직 그 자리에 닿지 않음
   const pickRef = useRef<{ from: string; at: string; genId: string } | null>(null);
   const seqRef = useRef(0);
   // at = 이동을 요청한 자리 — 자리를 떠나면 버린다(격자의 이동 요청은 앞의 요청(폴더 창·다빈치)이 비면 다시 보이므로 낡은 것을 남기지 않는다)
@@ -60,7 +61,9 @@ export function useLibraryInOut(args: {
           const projectId = folder?.cover.project_id;
           if (!folder || !projectId) return;
           take();
-          stackRef.current.push({ from: here, to: placeKey(a.tab, { projectId, folder: folder.path }), genId: null });
+          const to = placeKey(a.tab, { projectId, folder: folder.path });
+          stackRef.current.push({ from: here, to, genId: null });
+          pendRef.current = { from: here, to };
           a.enterFolder(folder);
           return;
         }
@@ -71,6 +74,7 @@ export function useLibraryInOut(args: {
         if (to === here) return; // 맨 안쪽 — 그 카드가 든 폴더를 이미 보고 있다
         take();
         stackRef.current.push({ from: here, to, genId: gen.id });
+        pendRef.current = { from: here, to };
         pickRef.current = { from: here, at: to, genId: gen.id };
         a.enterPlace(gen.project_id, norm(gen.folder_path));
         return;
@@ -79,11 +83,13 @@ export function useLibraryInOut(args: {
       if (top && top.to === here) {
         take();
         stackRef.current.pop();
+        pendRef.current = { from: here, to: top.from };
         pickRef.current = top.genId ? { from: here, at: top.from, genId: top.genId } : null;
         window.history.back();
         return;
       }
       stackRef.current = []; // 다른 길(사이드바·뒤로 가기)로 옮겨 온 자리 — 쌓아 둔 I 는 낡았다
+      pendRef.current = null;
       if (!norm(a.place.folder)) return;
       take();
       a.goUp();
@@ -95,6 +101,15 @@ export function useLibraryInOut(args: {
   // 들어간·돌아온 자리의 목록이 오면 그 카드를 고르고 보이게 한다(자리를 옮기면 선택이 비워진 뒤다). 다른 자리로 가 버리면 버린다.
   useEffect(() => {
     const here = placeKey(args.tab, args.place);
+    // 쌓아 둔 I 는 I·U 로 닿은 자리에 머무는 동안만 산다 — 다른 길(왼쪽 목록·탭·뒤로 가기)로 떠났거나 그 사이 키를 쉬었으면(편집 탭·창 —
+    //  그 사이 기록이 끼어 뒤로 가기가 직전 화면이 아니다, Codex 묶음 리뷰 10 [1]) 버리고 U 는 위 폴더로 간다. 떠나는 중(아직 출발 자리)은 기다린다.
+    const pend = pendRef.current;
+    if (pend && here !== pend.from) {
+      pendRef.current = null;
+      if (here !== pend.to) stackRef.current = [];
+    }
+    const top = stackRef.current[stackRef.current.length - 1];
+    if (!pendRef.current && top && (!args.enabled || top.to !== here)) stackRef.current = [];
     if (scroll && scroll.at !== here) setScroll(null);
     const pick = pickRef.current;
     if (!pick) return;

@@ -143,6 +143,37 @@ it("I — 결과 있는 노드 하나를 고르고 누르면 '생성 결과' 창
   expect(boardCard("results").classList.contains("sel")).toBe(true);
 });
 
+it("I — 노드에 보이던 결과가 툴바 필터에 안 맞아도 창에 보이고 골라진다(Codex 묶음 리뷰 10 [3])", async () => {
+  const red = { ...gen("a", 0), color: "#ff453a" }, blue = { ...gen("b", 1), color: "#0a84ff" };
+  await mountBoard({ ...resultScene, cards: [{ ...resultScene.cards[0], genId: "b" }] }, [red, blue], { colorFilter: new Set(["#ff453a"]) });
+  pickBoardCard("results");
+  key(document.body, { key: "i", code: "KeyI" });
+  await settle();
+  const chosen = [...view.container.querySelectorAll<HTMLElement>(".scene-varwin .gen-cell")]
+    .filter((one) => one.querySelector(".card.selected")).map((one) => one.dataset.id);
+  expect(chosen).toEqual(["b"]);
+});
+
+it("GPU 보기 모드에서도 '생성 결과' 창이 떠 있으면 U 는 창만 닫고(위 페이지로 가지 않음) I 는 쉰다(Codex 묶음 리뷰 10 [4])", async () => {
+  const { useSceneKeyboardShortcuts } = await import("../src/lib/useSceneKeyboardShortcuts");
+  type Actions = Parameters<typeof useSceneKeyboardShortcuts>[0];
+  let popup = true;
+  const onPopupUp = vi.fn(() => true), onUp = vi.fn(() => true), onEnter = vi.fn(() => true);
+  const actions = new Proxy({ isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => popup, isPickerOpen: () => false,
+    selectionCount: () => 1, isViewMode: () => true, onPopupUp, onUp, onEnter },
+  { get: (target, name) => (name in target ? target[name as keyof typeof target] : () => { throw new Error(`unexpected action: ${String(name)}`); }) }) as unknown as Actions;
+  function Harness() { useSceneKeyboardShortcuts(actions); return null; }
+  act(() => view.root.render(<Harness />));
+  expect(key(document.body, { key: "u", code: "KeyU" }).defaultPrevented).toBe(true);
+  expect(onPopupUp).toHaveBeenCalledTimes(1);
+  expect(onUp).not.toHaveBeenCalled();
+  expect(key(document.body, { key: "i", code: "KeyI" }).defaultPrevented).toBe(false);
+  expect(onEnter).not.toHaveBeenCalled();
+  popup = false;
+  expect(key(document.body, { key: "u", code: "KeyU" }).defaultPrevented).toBe(true); // 창이 없으면 전처럼 위 페이지로
+  expect(onUp).toHaveBeenCalledTimes(1);
+});
+
 // ── R27 ──
 it("'생성 결과' 창에서 카드를 휠(가운데 단추)로 눌러도 초점이 보드로 가지 않는다 — 보드를 누르면 전처럼 보드가 초점을 받는다", async () => {
   await mountBoard(resultScene, [gen("a", 0), gen("b", 1)]);

@@ -14,24 +14,26 @@ const cut = (path: string, projectId: string) => ({ path, cover: { project_id: p
 
 let host: HTMLDivElement, root: Root;
 let calls: unknown[][];
-let latest: { place: Place; selected: Set<string>; scroll: unknown; setSelected: (ids: Set<string>) => void; setCutSel: (paths: Set<string>) => void };
+let latest: { place: Place; selected: Set<string>; scroll: unknown; setSelected: (ids: Set<string>) => void; setCutSel: (paths: Set<string>) => void;
+  setEnabled: (on: boolean) => void; go: (next: Place) => void };
 let history: Place[];
 
 function Harness({ start, gensAt, cutsAt }: { start: Place; gensAt: (place: Place) => Generation[]; cutsAt?: (place: Place) => FolderCard[] | null }) {
   const [place, setPlaceRaw] = useState<Place>(start);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cutSel, setCutSel] = useState<Set<string>>(new Set());
+  const [enabled, setEnabled] = useState(true);
   const setPlace = (next: Place) => { setPlaceRaw(next); setSelected(new Set()); setCutSel(new Set()); }; // 자리를 옮기면 선택을 비운다
   const go = (next: Place) => { history.push(place); setPlace(next); };
   backTo = () => { const prev = history.pop(); if (prev) setPlace(prev); };
   const { scroll } = useLibraryInOut({
-    enabled: true, tab: "team", place, cutFolders: cutsAt?.(place) ?? null, cutSel, gens: gensAt(place), selected, listReady: true,
+    enabled, tab: "team", place, cutFolders: cutsAt?.(place) ?? null, cutSel, gens: gensAt(place), selected, listReady: true,
     enterFolder: (folder) => { calls.push(["enterFolder", folder.path]); go({ projectId: folder.cover.project_id, folder: folder.path }); },
     enterPlace: (projectId, folder) => { calls.push(["enterPlace", projectId, folder]); go({ projectId, folder }); },
     goUp: () => { calls.push(["goUp"]); setPlace({ projectId: place.projectId, folder: (place.folder ?? "").split("/").slice(0, -1).join("/") || null }); },
     select: (id) => { calls.push(["select", id]); setSelected(new Set([id])); },
   });
-  latest = { place, selected, scroll, setSelected, setCutSel };
+  latest = { place, selected, scroll, setSelected, setCutSel, setEnabled, go };
   return null;
 }
 let backTo = () => {};
@@ -108,6 +110,44 @@ it("I 뒤 다른 길로 옮긴 자리의 U 는 쌓아 둔 I 를 버리고 위 �
   calls = [];
   expect(press("u").defaultPrevented).toBe(false); // '전체'(폴더 없음)에서는 더 나갈 데가 없다
   expect(calls).toEqual([]);
+});
+
+it("I 뒤 편집 탭을 다녀오면(그 사이 기록이 낀다) U 는 뒤로 가지 않고 위 폴더로 간다(Codex 묶음 리뷰 10 [1])", () => {
+  mount({ start: { projectId: null, folder: null }, gensAt });
+  act(() => latest.setSelected(new Set(["b"])));
+  press("i");
+  act(() => latest.setEnabled(false)); // 편집 탭이 열려 목록이 키를 쉰다(그 사이 기록이 쌓인다)
+  act(() => latest.setEnabled(true));
+  calls = [];
+  expect(press("u").defaultPrevented).toBe(true);
+  expect(calls).toEqual([["goUp"]]);
+  expect(latest.place).toEqual({ projectId: "p1", folder: "ep1" });
+});
+
+it("I 뒤 왼쪽 목록으로 떠났다가 I 로 왔던 폴더에 다시 와도 U 는 뒤로 가지 않고 위 폴더로 간다", () => {
+  mount({ start: { projectId: null, folder: null }, gensAt });
+  act(() => latest.setSelected(new Set(["b"])));
+  press("i");
+  act(() => latest.go({ projectId: "p1", folder: "ep1/c1" })); // 왼쪽 목록으로 다른 폴더
+  act(() => latest.go({ projectId: "p1", folder: "ep1/c2" })); // 다시 I 로 왔던 폴더
+  calls = [];
+  press("u");
+  expect(calls).toEqual([["goUp"]]);
+});
+
+it("I 를 두 번(한 단계씩) 들어갔으면 U 두 번이 차례로 뒤로 간다 — 돌아오는 중에 쌓아 둔 I 를 버리지 않는다", () => {
+  const cutsAt = (place: Place) => place.folder === "ep1" ? [cut("ep1/c1", "p1")] : null;
+  mount({ start: { projectId: "p1", folder: null }, gensAt: () => all, cutsAt: (place) => place.folder === null ? [cut("ep1", "p1")] : cutsAt(place) });
+  act(() => latest.setCutSel(new Set(["ep1"])));
+  press("i");
+  act(() => latest.setCutSel(new Set(["ep1/c1"])));
+  press("i");
+  expect(latest.place).toEqual({ projectId: "p1", folder: "ep1/c1" });
+  calls = [];
+  press("u");
+  press("u");
+  expect(calls).toEqual([["back"], ["back"]]);
+  expect(latest.place).toEqual({ projectId: "p1", folder: null });
 });
 
 it("글 쓰는 칸·수식키·길게 누른 반복·한글 조합 중에는 I·U 를 글자로 둔다", () => {
