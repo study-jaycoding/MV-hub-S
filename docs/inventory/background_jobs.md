@@ -61,8 +61,8 @@
 | `backend/app/main.py` | `_start_worker_backup_bootstrap` | create_task | `_worker_backup_bootstrap() (name=worker-backup-bootstrap)` |
 | `backend/app/repo/share_state_intents.py` | `async_share_state_action_locks` | create_task | `asyncio.to_thread(_hold_sync_gate) (name=share-state-identity-gate)` |
 | `backend/app/routers/_telemetry.py` | `_schedule_on_loop` | create_task | `_drain_soon() (name=telemetry-drain)` |
+| `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_context()` |
 | `backend/app/routers/assets.py` | `_native_drag_pinned` | create_task | `watch_disconnect()` |
-| `backend/app/routers/assets.py` | `native_drag_generations` | create_task | `watch_context()` |
 | `backend/app/routers/comfy.py` | `_start_run` | Thread | `_run_comfy_job_worker` |
 | `backend/app/routers/comfy.py` | `collect_unresolved_run` | Thread | `_collect_run_worker` |
 | `backend/app/routers/gen_requests.py` | `_release_claim_on_abort` | create_task | `release_claim(acc["email"], realtime_scope(acc), rid, agent_id)` |

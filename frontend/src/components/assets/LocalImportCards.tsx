@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { DRAG_TYPES } from "../../lib/dragTypes";
 import { downloadOne } from "../../lib/download";
@@ -12,6 +12,13 @@ import { captureSubmissionScope, OperationContextChangedError } from "../../app/
 import { flashMsg } from "../../lib/flash";
 
 export function LocalImportCards({ items, onPreview }: { items: LocalAssetImport[]; onPreview: (target: PreviewTarget) => void }) {
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    const waits = items.filter(item => item.startedAt && item.startedAt + 5000 > Date.now()).map(item => item.startedAt! + 5000 - Date.now());
+    if (!waits.length) return;
+    const timer = setTimeout(() => setClock(Date.now()), Math.max(1, Math.min(...waits)));
+    return () => clearTimeout(timer);
+  }, [items, clock]);
   const dragPayload = useRef<string | null>(null);
   const dragId = useRef<string | null>(null);
   const clearDrag = useCallback(() => {
@@ -25,13 +32,14 @@ export function LocalImportCards({ items, onPreview }: { items: LocalAssetImport
   useEffect(() => {
     if (dragId.current && !items.some(item => item.id === dragId.current && item.current())) clearDrag();
   }, [items, clearDrag]);
-  if (!items.length) return null;
-  const nodes: AssetNode[] = items.map(item => ({ path: item.localPath, name: item.name, type: item.type }));
+  const visibleItems = items.filter(item => item.current() && (Date.now() - (item.startedAt ?? 0) >= 5000 || item.state === "retrying" || item.state === "registration_failed"));
+  if (!visibleItems.length) return null;
+  const nodes: AssetNode[] = visibleItems.map(item => ({ path: item.localPath, name: item.name, type: item.type }));
   return <section className="asset-local-imports" aria-label="로컬 보관 중인 파일"
     onMouseDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
     onDragStart={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header>로컬 사용 가능 · 폴더 보관 대기 <span>{items.length}건</span></header>
-    <div className="asset-local-cards">{items.map((item, index) => {
+    <header>로컬 사용 가능 · 폴더 보관 대기 <span>{visibleItems.length}건</span></header>
+    <div className="asset-local-cards">{visibleItems.map((item, index) => {
       const url = api.assetFileUrl("imports", item.localPath);
       const preview = () => {
         if (!item.current()) return;

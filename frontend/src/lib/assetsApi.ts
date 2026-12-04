@@ -54,6 +54,14 @@ export interface ImportedAsset extends AssetReferenceIdentity {
   reused?: boolean; sha256?: string; bytes?: number; discard_token?: string; sync_state?: string;
 }
 
+export interface AssetUploadResult {
+  saved: string[];
+  skipped: string[];
+  excluded_generations?: number;
+  queued?: { sync_id?: string; asset_content_id: string; file_path: string; name: string;
+    sync_state: string; destination_project?: string; destination_dir?: string }[];
+}
+
 function appendImportTarget(fd: FormData, target?: AssetImportTarget): void {
   if (target?.target_project_id) fd.append("target_project_id", target.target_project_id);
   if (target?.target_workspace_id) fd.append("target_workspace_id", target.target_workspace_id);
@@ -336,11 +344,13 @@ export const assetsApi = {
       headers: authFormHeaders(),
     });
     if (!res.ok) await throwHttpError(res, "/api/assets/upload");
-    return res.json() as Promise<{ saved: string[]; skipped: string[]; queued?: {
-      sync_id?: string; asset_content_id: string; file_path: string; name: string;
-      sync_state: string; destination_project?: string; destination_dir?: string;
-    }[] }>;
+    return res.json() as Promise<AssetUploadResult>;
   },
+  importAssetGenerations: (project: string, dir: string, generationIds: string[]) =>
+    jsonFetch<AssetUploadResult>("/api/assets/import-generations", {
+      method: "POST", headers: { [EXPECT_ACCOUNT_HEADER]: getAccountNamespace() },
+      body: jsonBody({ project, dir, generation_ids: generationIds }),
+    }),
 
   // 붙여넣은 그림·부분수정 결과를 **그 프로젝트 폴더**의 imports 에 저장 → 레퍼런스용 asset 정보 반환.
   // (2026-09-28: 전엔 이 PC 안 captures 폴더라 씬을 남에게 주면 빈칸이었다.)

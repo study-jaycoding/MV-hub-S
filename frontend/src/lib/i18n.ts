@@ -7,6 +7,9 @@ import { type Lang, loadLang, saveLang } from "./theme";
 
 // 한국어 → 영어. 없으면 한국어를 그대로 보여준다(점진 적용 안전).
 const EN: Record<string, string> = {
+  "{folder}에 넣기": "Add to {folder}",
+  "여기에 넣기": "Place here",
+  "{n}장은 이 PC에 원본이 없어 뺐습니다": "Skipped {n} results without originals on this PC",
   "밖으로 끌어 놓으면 어셋·탐색기로 · 원본 복사 {n}장": "Drag outside to Assets or Explorer · Copy {n} originals",
   "원본을 받는 중입니다 — 잠시 뒤 다시 끌어 주세요": "Downloading originals — drag again shortly",
   "원본을 준비하지 못했습니다. 다시 끌어주세요.": "Could not prepare originals. Please drag again.",

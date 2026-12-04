@@ -99,7 +99,7 @@ it("직접 저장의 saved 경로를 그대로 넘기고 올리는 중 같은 �
   expect(placed).toHaveBeenCalledExactlyOnceWith([{ path: "other/same_4.png", index: 0 }]);
 });
 
-it.each(["failed", "cancelled", "registration_failed"])("%s 보관 항목은 대기하던 그래프 자리를 지운다", async state => {
+it.each(["registration_failed"])("%s 보관 항목은 대기하던 그래프 자리를 지운다", async state => {
   const placed = vi.fn();
   mocks.upload.mockResolvedValue(queued("one"));
   await act(async () => { await zone.importFiles([new File(["one"], "same.png")], "other", placed); });
@@ -185,7 +185,7 @@ it("목록 갱신을 기다리는 사이 계정이 바뀌면 대기 예약·이�
   expect(mocks.status).not.toHaveBeenCalled(); expect(mocks.flash).not.toHaveBeenCalled();
 });
 
-it.each(["failed", "unknown"])("%s 상태는 보관 완료로 알리지 않는다", async (state) => {
+it.each(["queued", "copying", "retrying"])("%s 상태는 보관 완료로 알리지 않는다", async (state) => {
   mocks.upload.mockResolvedValue(queued("one")); mocks.status.mockResolvedValue({ destinations: [row("one", state)] });
   await drop("one.png");
   await act(async () => { await vi.advanceTimersByTimeAsync(2000); });

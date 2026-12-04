@@ -435,6 +435,8 @@ async def run_backfill():
 async def run_worker():
     from . import asset_destination, generation_asset_destinations
     while True:
+        if _wake_event is not None:
+            _wake_event.clear()
         try:
             more = False
             if not config.AUTH_ENABLED:
@@ -444,18 +446,37 @@ async def run_worker():
             more = await generation_asset_destinations.process_one() or more
         except Exception:
             more = False
-        await asyncio.sleep(0.1 if more else 5)
+        if more:
+            await asyncio.sleep(0.1)
+        elif _wake_event is None:
+            await asyncio.sleep(5)
+        else:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(_wake_event.wait(), 5)
 
 
 _task = None
 _backfill_task = None
+_worker_loop = None
+_wake_event = None
+
+
+def wake():
+    if _task is None or _worker_loop is None or _wake_event is None:
+        return
+    if config.READ_ONLY or os.getenv('CONTENT_HUB_NO_PROXY', '0') == '1':
+        return
+    with suppress(RuntimeError):
+        _worker_loop.call_soon_threadsafe(_wake_event.set)
 
 
 def start():
-    global _task,_backfill_task
+    global _task,_backfill_task,_worker_loop,_wake_event
     if not config.READ_ONLY and os.getenv('CONTENT_HUB_NO_PROXY','0') != '1' and _task is None:
         from . import asset_backfill
         asset_backfill.clear_stop()
+        _worker_loop = asyncio.get_running_loop()
+        _wake_event = asyncio.Event()
         _task = asyncio.create_task(run_worker(),name='asset-sync-worker')
         if not config.AUTH_ENABLED:
             _backfill_task = asyncio.create_task(run_backfill(),name='asset-sync-backfill')
@@ -468,7 +489,7 @@ def signal_stop():
 
 
 async def stop():
-    global _task,_backfill_task
+    global _task,_backfill_task,_worker_loop,_wake_event
     signal_stop()
     tasks = [task for task in (_task,_backfill_task) if task]
     _task = _backfill_task = None
@@ -476,3 +497,4 @@ async def stop():
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+    _worker_loop = _wake_event = None

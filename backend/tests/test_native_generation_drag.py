@@ -245,6 +245,16 @@ def test_worker_finishes_before_lock_released(env, ending):
     asyncio.run(check())
 
 
+def test_drag_worker_timeout_returns_expired_and_releases_lock(env):
+    generation(env)
+    env[3].side_effect = TimeoutError("Drag gesture expired")
+    try:
+        assert run() == {"dropped": False, "reason": "expired"}
+    finally:
+        assert not assets._native_drag_lock.locked()
+    env[3].assert_called_once()
+
+
 def test_errors_do_not_expose_paths(env):
     generation(env)
     env[3].side_effect = OSError("C:/private/secret.png")

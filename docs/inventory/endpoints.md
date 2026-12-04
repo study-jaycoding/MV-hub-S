@@ -10,7 +10,7 @@
 - `로컬 예외 · 핸들러가 _proxy 호출` 은 핸들러 **본문이 `_proxy` 를 직접 참조**할 때만 붙는다(팀 탭 등에서 핸들러가 골라서 위임). 헬퍼·usecase 를 거쳐 위임하면 안 보이므로, 이 표시가 없다고 위임이 없다는 뜻은 아니다.
 - `Depends` 칸은 라우터·데코레이터·핸들러 인자에 직접 적힌 것만이다. 인증 미들웨어와 핸들러 본문의 권한 검사는 안 나온다.
 
-전체 508개.
+전체 509개.
 
 ## `backend/app/main.py` — 11개
 
@@ -114,7 +114,7 @@
 | `POST` | `/api/local-asset-sync/retry` | `retry` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
 | `GET` | `/api/local-asset-sync/status` | `local_status` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `local_guard` |
 
-## `backend/app/routers/assets.py` — 29개
+## `backend/app/routers/assets.py` — 30개
 
 | 메서드 | 경로 | 핸들러 | 중앙 프록시 분류(위임 모드에서) | Depends |
 | --- | --- | --- | --- | --- |
@@ -122,13 +122,14 @@
 | `POST` | `/api/assets/capture` | `upload_capture` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/clipboard-copy` | `clipboard_copy_files` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `GET` | `/api/assets/file` | `get_file` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/import-generations` | `import_generations` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/locate` | `locate_legacy_assets` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/mounts/confirm` | `confirm_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
 | `DELETE` | `/api/assets/mounts/{name:path}` | `del_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
 | `GET` | `/api/assets/mounts` | `list_mounts` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/mounts` | `add_mount` | 로컬 예외 | `_assets_access.project_name_errors` `_require_mount_manager` |
 | `GET` | `/api/assets/native-drag-capabilities` | `native_drag_capabilities` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
-| `POST` | `/api/assets/native-drag-generations` | `native_drag_generations` | 로컬 예외 · 핸들러가 `_proxy` 호출 | `_assets_access.project_name_errors` `_require_local_assets` |
+| `POST` | `/api/assets/native-drag-generations` | `native_drag_generations` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/native-drag` | `native_drag` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `GET` | `/api/assets/projects` | `list_projects` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |
 | `POST` | `/api/assets/reference-import` | `upload_reference_import` | 로컬 예외 | `_assets_access.project_name_errors` `_require_local_assets` |

@@ -31,6 +31,7 @@ import type { CardMark, Generation, InfoTarget, PreviewTarget } from "../types";
 import type { GradeMode } from "../lib/gradeStep";
 import type { ReviewAction } from "../lib/generationReview";
 import { GenerationCard } from "./GenerationCard";
+import { DRAG_TYPES } from "../lib/dragTypes";
 import { useGenerationViewsSynced } from "../lib/useGenerationViewsSynced";
 import { TEAM_SCOPE } from "../lib/generationViews";
 import { ackStateGlow, getStateGlowVersion, observeReviewStates, stateGlowOf, subscribeStateGlow } from "../lib/stateGlow";
@@ -845,7 +846,13 @@ export function ThumbnailGrid(props: Props) {
   };
 
   // 카드 네이티브 드래그(프롬프트 재사용) 시작 → 진행 중이던 마퀴 추적 취소.
-  const onGridDragStart = () => {
+  const onGridDragStart = (event: React.DragEvent) => {
+    const id = (event.target as HTMLElement).closest<HTMLElement>(".gen-cell")?.dataset.id;
+    if (id && selectedIds.size > 1 && selectedIds.has(id)) {
+      const visible = generations.filter(generation => selectedIds.has(generation.id)).map(generation => generation.id);
+      const shown = new Set(visible);
+      event.dataTransfer.setData(DRAG_TYPES.generationList, [...visible, ...[...selectedIds].filter(selected => !shown.has(selected))].join(","));
+    }
     dragRef.current = null;
     removeWindowMouseDrag(onDragMove, onDragUp);
     setMarquee(null);

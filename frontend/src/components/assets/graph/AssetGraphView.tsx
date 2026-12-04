@@ -10,7 +10,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { DragEvent } from "react";
 import { filesFromDataTransfer } from "../../../lib/media";
 import { useDragEndReset } from "../../../lib/useDragEndReset";
-import { acceptsAssetFiles, type AssetImportPlaced } from "../useAssetDropImport";
+import { acceptsAssetFiles, acceptsAssetGenerations, assetDroppedGenerationIds, type AssetImportPlaced } from "../useAssetDropImport";
 import { createPortal } from "react-dom";
 import { api, type GraphNotesData, type GraphNotesPlace } from "../../../api";
 import { getAccountNamespace } from "../../../lib/accountScope";
@@ -55,6 +55,7 @@ import {
 export interface AssetGraphViewProps {
   importDir?: string;
   onImportFiles?: (files: File[], dir: string, onPlaced?: AssetImportPlaced) => Promise<void>;
+  onImportGenerations?: (ids: string[], dir: string, onPlaced?: AssetImportPlaced) => Promise<void>;
   notesPlace?: GraphNotesPlace;
   project: string;
   place: string; // 기억의 열쇠 — 바뀌면 부모가 key 로 새로 그린다
@@ -839,7 +840,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     const rect = el.getBoundingClientRect();
     return { x: (clientX - rect.left - current.x) / current.z, y: (clientY - rect.top - current.y) / current.z };
   };
-  const [fileDrop, setFileDrop] = useState<{ folder?: string; name: string; x: number; y: number; count: number } | null>(null);
+  const [fileDrop, setFileDrop] = useState<{ folder?: string; name: string; x: number; y: number; count: number | null } | null>(null);
   useDragEndReset(!!fileDrop, () => setFileDrop(null));
   const importAlive = useRef(true);
   useEffect(() => { importAlive.current = true; return () => { importAlive.current = false; }; }, []);
@@ -854,24 +855,28 @@ export function AssetGraphView(props: AssetGraphViewProps) {
     return card?.kind === "folder" ? { folder: card.group.folder.path, name: card.name } : { name: centerLabel };
   };
   const onFileOver = (event: DragEvent) => {
-    if (!props.onImportFiles || !acceptsAssetFiles(event.dataTransfer)) return;
+    if (!(props.onImportFiles && acceptsAssetFiles(event.dataTransfer)) && !(props.onImportGenerations && acceptsAssetGenerations(event.dataTransfer))) return;
     event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy";
     const rect = event.currentTarget.getBoundingClientRect();
     setFileDrop({ ...fileDropTarget(event), x: event.clientX - rect.left, y: event.clientY - rect.top,
-      count: Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length });
+      count: acceptsAssetGenerations(event.dataTransfer) ? null : Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length });
   };
   const onFileDrop = (event: DragEvent) => {
-    if (!props.onImportFiles || !acceptsAssetFiles(event.dataTransfer)) return;
+    if (!(props.onImportFiles && acceptsAssetFiles(event.dataTransfer)) && !(props.onImportGenerations && acceptsAssetGenerations(event.dataTransfer))) return;
     event.preventDefault(); event.stopPropagation(); setFileDrop(null);
     const files = filesFromDataTransfer(event.dataTransfer);
-    if (!files.length) return;
+    const ids = acceptsAssetGenerations(event.dataTransfer) ? assetDroppedGenerationIds(event.dataTransfer) : [];
+    if (!files.length && !ids.length) return;
     const target = fileDropTarget(event), point = toWorld(event.clientX, event.clientY);
     const accountAtDrop = getAccountNamespace(), step = cardW + ALIGN_GAP;
     if (target.folder === undefined) holdView();
-    void props.onImportFiles(files, target.folder ?? props.importDir ?? "", target.folder === undefined ? items => {
+    const placed: AssetImportPlaced | undefined = target.folder === undefined ? items => {
       if (!importAlive.current || accountAtDrop !== getAccountNamespace()) return;
       setImportPlaces(previous => ({ ...previous, ...Object.fromEntries(items.map(item => [item.path, { x: point.x + item.index * step, y: point.y }])) }));
-    } : undefined);
+    } : undefined;
+    const directory = target.folder ?? props.importDir ?? "";
+    if (acceptsAssetFiles(event.dataTransfer)) void props.onImportFiles?.(files, directory, placed);
+    else void props.onImportGenerations?.(ids, directory, placed);
   };
   const cardPos = (id: string) => (drag && drag.id === id ? drag : shownLayout.cards.get(id));
   // 끌기를 시작하면 화면을 그 자리에 세운다 — '화면에 맞추기' 상태로 두면 놓은 뒤 다시 맞추느라 화면 전체가 확대·축소된다
@@ -1504,8 +1509,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       {fileDrop && <div className={fileDrop.folder === undefined ? "agv-file-drop-ghost" : "agv-file-drop-hint"}
         style={{ left: fileDrop.x + 12, top: fileDrop.y + 12 }} role="status">
         {fileDrop.folder === undefined
-          ? t("여기에 {n}개 / 지금 폴더 {folder}").replace("{n}", String(fileDrop.count)).replace("{folder}", fileDrop.name)
-          : t("{folder}에 넣기 · {n}개").replace("{folder}", fileDrop.name).replace("{n}", String(fileDrop.count))}
+          ? (fileDrop.count === null ? t("여기에 넣기") : t("여기에 {n}개 / 지금 폴더 {folder}").replace("{n}", String(fileDrop.count)).replace("{folder}", fileDrop.name))
+          : (fileDrop.count === null ? t("{folder}에 넣기") : t("{folder}에 넣기 · {n}개")).replace("{folder}", fileDrop.name).replace("{n}", String(fileDrop.count))}
       </div>}
       {shown && (
         <div className="agv-world" style={{ transform: viewTransform(shown) }}>{cards.length || notesEnabled ? world : null}

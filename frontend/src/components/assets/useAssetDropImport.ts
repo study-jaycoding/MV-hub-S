@@ -8,25 +8,32 @@ import { captureSubmissionScope } from "../../app/operationContext";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { t } from "../../lib/i18n";
 import { useDragEndReset } from "../../lib/useDragEndReset";
+import type { AssetUploadResult } from "../../lib/assetsApi";
 
 export const acceptsAssetFiles = (transfer: DataTransfer) =>
   !Array.from(transfer.types).includes(DRAG_TYPES.asset) && dataTransferHasFiles(transfer);
+export const acceptsAssetGenerations = (transfer: DataTransfer) =>
+  !Array.from(transfer.types).includes(DRAG_TYPES.asset) && !dataTransferHasFiles(transfer)
+  && Array.from(transfer.types).some(type => type === DRAG_TYPES.generationList || type === DRAG_TYPES.generation);
+export const assetDroppedGenerationIds = (transfer: DataTransfer) => [...new Set(
+  (transfer.getData(DRAG_TYPES.generationList) || transfer.getData(DRAG_TYPES.generation)).split(",").map(id => id.trim()).filter(Boolean))];
 export type AssetImportPlaced = (items: { path: string; index: number }[]) => void;
 
-export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => void) {
-  const [over, setOver] = useState<{ path: string; count: number } | null>(null);
+export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => void, onGenerations?: (ids: string[], dir: string) => void) {
+  const [over, setOver] = useState<{ path: string; count: number | null } | null>(null);
+  const accepts = (transfer: DataTransfer) => (!!onFiles && acceptsAssetFiles(transfer)) || (!!onGenerations && acceptsAssetGenerations(transfer));
   useDragEndReset(!!over, () => setOver(null));
-  return (path: string, name: string) => onFiles ? {
+  return (path: string, name: string) => onFiles || onGenerations ? {
     "data-file-drop-hint": over?.path === path
-      ? t("{folder}에 넣기 · {n}개").replace("{folder}", name).replace("{n}", String(over.count)) : undefined,
+      ? (over.count === null ? t("{folder}에 넣기") : t("{folder}에 넣기 · {n}개")).replace("{folder}", name).replace("{n}", String(over.count)) : undefined,
     onDragEnter: (event: DragEvent) => {
-      if (!acceptsAssetFiles(event.dataTransfer)) return;
+      if (!accepts(event.dataTransfer)) return;
       event.preventDefault(); event.stopPropagation();
     },
     onDragOver: (event: DragEvent) => {
-      if (!acceptsAssetFiles(event.dataTransfer)) return;
+      if (!accepts(event.dataTransfer)) return;
       event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "copy";
-      const count = Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length;
+      const count = acceptsAssetGenerations(event.dataTransfer) ? null : Array.from(event.dataTransfer.items ?? []).filter(item => item.kind === "file").length || event.dataTransfer.files.length;
       setOver(previous => previous?.path === path && previous.count === count ? previous : { path, count });
     },
     onDragLeave: (event: DragEvent) => {
@@ -34,15 +41,17 @@ export function useAssetFolderDrop(onFiles?: (files: File[], dir: string) => voi
       setOver(null);
     },
     onDrop: (event: DragEvent) => {
-      if (!acceptsAssetFiles(event.dataTransfer)) return;
+      if (!accepts(event.dataTransfer)) return;
       event.preventDefault(); event.stopPropagation(); setOver(null);
       const files = filesFromDataTransfer(event.dataTransfer);
-      if (files.length) onFiles(files, path);
+      if (acceptsAssetFiles(event.dataTransfer)) { if (files.length) onFiles?.(files, path); }
+      else { const ids = assetDroppedGenerationIds(event.dataTransfer); if (ids.length) onGenerations?.(ids, path); }
     },
   } : {};
 }
 
 export interface LocalAssetImport {
+  startedAt?: number;
   id: string;
   syncId?: string;
   project: string;
@@ -81,7 +90,7 @@ export function useAssetDropImport({
       window.removeEventListener("storage", prune);
     };
   }, []);
-  const [pending, setPending] = useState<{ ids: string[]; project: string; current: () => boolean }[]>([]);
+  const [pending, setPending] = useState<{ ids: string[]; project: string; startedAt: number; current: () => boolean }[]>([]);
   useEffect(() => {
     if (!pending.length) return;
     let cancelled = false;
@@ -99,7 +108,7 @@ export function useAssetDropImport({
         for (const row of rows) {
           const placement = placements.current.get(row.sync_id);
           if (!placement) continue;
-          if (!placement.current() || ["failed", "cancelled", "registration_failed"].includes(row.state)) {
+          if (!placement.current() || row.state === "registration_failed") {
             placements.current.delete(row.sync_id); continue;
           }
           if (row.state === "ready" && row.project_name === placement.project && row.relative_dir === placement.dir && row.target_name) {
@@ -134,7 +143,7 @@ export function useAssetDropImport({
           return;
         }
       } catch { /* Keep local files and retry transient connection failures. */ }
-      if (!cancelled) timer = setTimeout(() => void poll(), 2000);
+      if (!cancelled) timer = setTimeout(() => void poll(), pending.some(group => Date.now() - group.startedAt < 10000) ? 500 : 2000);
     };
     void poll();
     return () => { cancelled = true; clearTimeout(timer); };
@@ -149,28 +158,17 @@ export function useAssetDropImport({
   //  들일 폴더가 없으면(등록한 폴더가 없는 팀) 받지 않는다 — '현재 폴더로 가져오기'를 띄워 놓고 놓으면 아무 일도 없었다.
   const hasFiles = (event: DragEvent) =>
     !!project &&
-    acceptsAssetFiles(event.dataTransfer);
+    (acceptsAssetFiles(event.dataTransfer) || acceptsAssetGenerations(event.dataTransfer));
 
-  const importFiles = async (incoming: File[], targetDir = dir, onPlaced?: AssetImportPlaced) => {
-    if (!project || !incoming.length) return;
+  const runImport = async (keys: string[], submit: () => Promise<AssetUploadResult>, targetDir: string, onPlaced?: AssetImportPlaced) => {
+    if (!project || !keys.length) return;
+    if (keys.some(key => uploading.current.has(key))) { alert(t("이미 가져오는 중인 파일입니다.")); return; }
     const scope = captureSubmissionScope({ scope: "unknown", id: null, name: null });
-    const keyOf = (file: File) => JSON.stringify([project, targetDir, file.name, file.size, file.lastModified]);
-    const fresh: File[] = [];
-    const keys: string[] = [];
-    for (const file of incoming) { // 첫 await 전에 가리고 적는다 — 같은 묶음 안의 겹친 파일도 여기서 걸린다
-      const key = keyOf(file);
-      if (uploading.current.has(key)) continue;
-      uploading.current.add(key);
-      keys.push(key);
-      fresh.push(file);
-    }
-    if (!fresh.length) {
-      alert("이미 가져오는 중인 파일입니다.");
-      return;
-    }
+    const startedAt = Date.now();
+    keys.forEach(key => uploading.current.add(key));
     setImporting((count) => count + 1);
     try {
-      const result = await api.uploadAssets(project, targetDir, fresh);
+      const result = await submit();
       if (!scope.isCurrent?.()) return;
       const queued = result.queued ?? [];
       onPlaced?.(result.saved.map((path, index) => ({ path, index })));
@@ -183,7 +181,7 @@ export function useAssetDropImport({
         const type = match && referenceMediaTypeFromName(match[1]);
         if (!match || !type) return [];
         return [{ id: item.sync_id || `${project}|${targetDir}|${item.file_path}`, syncId: item.sync_id,
-          project, dir: targetDir, localPath: match[1], name: item.name, type,
+          project, dir: targetDir, localPath: match[1], name: item.name, type, startedAt,
           assetContentId: item.asset_content_id, state: item.sync_state, current: scope.isCurrent! }];
       });
       if (local.length) setLocalImports(previous => [...new Map([
@@ -195,12 +193,12 @@ export function useAssetDropImport({
       if (ids.length && scope.isCurrent?.()) setPending(previous => {
         const groups = previous.filter(group => group.current());
         const existing = groups.find(group => group.project === project);
-        return existing ? groups.map(group => group === existing ? { ...group, ids: [...new Set([...group.ids, ...ids])] } : group)
-          : [...groups, { ids, project, current: scope.isCurrent! }];
+        return existing ? groups.map(group => group === existing ? { ...group, startedAt, ids: [...new Set([...group.ids, ...ids])] } : group)
+          : [...groups, { ids, project, startedAt, current: scope.isCurrent! }];
       });
       const failed = queued.filter(item => item.sync_state === "registration_failed");
       if (failed.length) flashMsg(`${failed.length}건 로컬 저장됨 · 폴더 보관 예약 실패`);
-      else if (queued.length) flashMsg(`${queued.length}건 로컬 저장됨 · 선택한 폴더 보관 대기`);
+      if (result.excluded_generations) flashMsg(t("{n}장은 이 PC에 원본이 없어 뺐습니다").replace("{n}", String(result.excluded_generations)));
       if (result.skipped.length) {
         alert(
           `${result.saved.length}개 추가됨.\n미디어가 아니어서 제외: ${result.skipped.join(", ")}`,
@@ -216,6 +214,19 @@ export function useAssetDropImport({
       for (const key of keys) uploading.current.delete(key);
       setImporting((count) => count - 1);
     }
+  };
+
+  const importFiles = async (incoming: File[], targetDir = dir, onPlaced?: AssetImportPlaced) => {
+    const unique = new Map(incoming.map(file => [JSON.stringify([project, targetDir, file.name, file.size, file.lastModified]), file]));
+    const fresh = [...unique].filter(([key]) => !uploading.current.has(key));
+    if (!fresh.length) { if (incoming.length) alert(t("이미 가져오는 중인 파일입니다.")); return; }
+    return runImport(fresh.map(([key]) => key), () => api.uploadAssets(project, targetDir, fresh.map(([, file]) => file)), targetDir, onPlaced);
+  };
+  const importGenerations = async (incoming: string[], targetDir = dir, onPlaced?: AssetImportPlaced) => {
+    const ids = [...new Set(incoming)];
+    if (!ids.length) return;
+    return runImport([JSON.stringify([project, targetDir, [...ids].sort()])],
+      () => api.importAssetGenerations(project, targetDir, ids), targetDir, onPlaced);
   };
 
   const onZoneDragEnter = (event: DragEvent) => {
@@ -246,11 +257,13 @@ export function useAssetDropImport({
     dropDepth.current = 0;
     setDropActive(false);
     const incoming = filesFromDataTransfer(event.dataTransfer);
-    if (incoming.length) void importFiles(incoming);
+    if (acceptsAssetFiles(event.dataTransfer)) { if (incoming.length) void importFiles(incoming); }
+    else { const ids = assetDroppedGenerationIds(event.dataTransfer); if (ids.length) void importGenerations(ids); }
   };
 
   return {
     importFiles,
+    importGenerations,
     dropActive,
     importing: importing > 0,
     localImports: localImports.filter(item => item.current()),
