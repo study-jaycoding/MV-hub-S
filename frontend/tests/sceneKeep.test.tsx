@@ -195,7 +195,7 @@ describe("고정 계정의 열기", () => {
   });
 
   it("unreadable_keep_stops_before_restore", async () => {
-    const file = JSON.parse(detail().scene_text); file.version = 3;
+    const file = JSON.parse(detail().scene_text); file.version = 4;
     vi.mocked(jsonFetch).mockResolvedValueOnce({ ...detail(), scene_text: JSON.stringify(file) });
     const importer = vi.fn();
     await expect(openSceneKeep({ id: "keep", scope, canWrite: () => true, importSnapshot: importer })).rejects.toThrow("열 수 없는");

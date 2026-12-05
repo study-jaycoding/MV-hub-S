@@ -1,11 +1,17 @@
 param(
     [string]$DevRoot = 'D:\ClaudeCode\MV-hub-S-dev',
+    # Comma-separated old SHAs: powershell -File passes an array argument as one string.
+    [string]$Revisions = 'c9954823,a82fa6c9',
+    # A *.case.tsx in this folder, copied into the old copy's tests as *.test.tsx.
+    [string]$CaseFile = 'comfyGroupPlanOldReader.case.tsx',
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
-$case = Join-Path $PSScriptRoot 'comfyGroupPlanOldReader.case.tsx'
-$targets = @('c9954823', 'a82fa6c9')
+if ($CaseFile -notmatch '^[\w-]+\.case\.tsx$') { throw "CaseFile must be a *.case.tsx name in $PSScriptRoot" }
+$case = Join-Path $PSScriptRoot $CaseFile
+$targets = @($Revisions -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($targets.Count -eq 0) { throw 'No revisions' }
 function Invoke-RepoGit([string[]]$GitArgs) {
     $result = & git.exe -C $root @GitArgs
     if ($LASTEXITCODE -ne 0) { throw "git $GitArgs failed ($LASTEXITCODE)" }
@@ -35,7 +41,7 @@ try {
             $sha = Invoke-RepoGit -GitArgs @('rev-parse', "$revision^{commit}")
             $copy = [IO.Path]::GetFullPath((Join-Path $root ('.tmp-comfy-old-' + $revision + '-' + [guid]::NewGuid().ToString('N'))))
             if (!$copy.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Temporary copy must be inside this workroom' }
-            $testName = 'comfyGroupPlanOldReader.test.tsx'
+            $testName = $CaseFile -replace '\.case\.tsx$', '.test.tsx'
             $test = Join-Path $copy "frontend\tests\$testName"
             $modules = Join-Path $copy 'frontend\node_modules'
             Write-Output "SHA=$sha CASE_SHA256=$caseHash ROOT=$copy"

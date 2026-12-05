@@ -57,14 +57,24 @@ it("non_comfy_scene_exports_v1", () => {
   for (const raw of [null, [], {}, { cards: null }, { cards: [null] }, { cards: [1] }]) expect(sceneExportVersion(raw)).toBe(2);
 });
 
-it("asset_folder_set_exports_v2 — 옛 앱이 라이브러리 폴더로 읽지 않게(라이브러리 SET 만이면 v1 그대로)", () => {
+it("asset_folder_set_exports_v3 — 1359 가 라이브러리 폴더로 읽지 않게(라이브러리 SET 만이면 v1 그대로)", () => {
   const set = (folder: object): Scene => ({ id: "s", name: "Set", created_at: 1, edges: [], cards: [{ id: "c", kind: "set", x: 0, y: 0, setCfg: { folder } as never }] });
   const asset = set({ kind: "asset", project: "Project", projectId: "p", path: "CH/매튜" });
   for (const text of [exportSceneText(asset), exportSceneKeepText(asset, asset.name)]) {
-    expect(JSON.parse(text).version).toBe(2);
+    expect(JSON.parse(text).version).toBe(3);
     expect(parseSceneImport(text).cards[0].setCfg?.folder).toMatchObject({ kind: "asset", project: "Project", path: "CH/매튜" });
   }
   expect(JSON.parse(exportSceneText(set({ projectId: "p", path: "ep01" }))).version).toBe(1);
+  expect(sceneExportVersion({ cards: [{ kind: "comfy" }, asset.cards[0]] })).toBe(3);
+  expect(() => parseSceneImport(JSON.stringify({ ...JSON.parse(exportSceneText(asset)), version: 4 }))).toThrow("v4");
+});
+
+it("page relation and trash marks export v3 — empty trash fields keep the old judgement", () => {
+  const cards = [{ id: "t", kind: "text", x: 0, y: 0 }];
+  expect(sceneExportVersion({ cards, pageOf: { parentId: "p" } })).toBe(3);
+  for (const mark of [{ trashedAt: 1 }, { trashBatch: "b" }, { trashRoot: "r" }]) expect(sceneExportVersion({ cards, ...mark })).toBe(3);
+  expect(sceneExportVersion({ cards, pageOf: undefined, trashedAt: undefined, trashBatch: undefined, trashRoot: undefined })).toBe(1);
+  expect(sceneExportVersion({ cards: [{ kind: "memo" }], trashedAt: undefined })).toBe(2);
 });
 
 it("public scene export scrubs each Comfy copy while private keeps preserve all originals", () => {
@@ -81,10 +91,10 @@ it("public scene export scrubs each Comfy copy while private keeps preserve all 
   expect(scene).toEqual(before);
 });
 
-it("accepts_only_versions_1_and_2", () => {
+it("accepts_only_versions_1_to_3", () => {
   const file = { format: SCENE_EXPORT_FORMAT, scene: { name: "S", cards: [], edges: [] } };
-  for (const version of [1, 2]) expect(parseSceneImport(JSON.stringify({ ...file, version })).cards).toEqual([]);
-  for (const version of [null, true, false, "1", "2", 0, -1, 1.5, 3])
+  for (const version of [1, 2, 3]) expect(parseSceneImport(JSON.stringify({ ...file, version })).cards).toEqual([]);
+  for (const version of [null, true, false, "1", "2", "3", 0, -1, 1.5, 4])
     expect(() => parseSceneImport(JSON.stringify({ ...file, version }))).toThrow("지원하지 않는 씬 파일 버전");
 });
 

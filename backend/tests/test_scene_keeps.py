@@ -26,8 +26,8 @@ OTHER = "other@example.test"
 AUTHOR = "acct:" + OWNER
 
 
-@pytest.mark.parametrize("version", [1, 2])
-def test_scene_versions_1_and_2(isolated_db, version):
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_scene_versions_1_to_3(isolated_db, version):
     data = envelope()
     document = json.loads(data["scene_text"])
     document["version"] = version
@@ -40,7 +40,7 @@ def test_scene_versions_1_and_2(isolated_db, version):
     assert data["v"] == 1
 
 
-@pytest.mark.parametrize("version", [True, False, 1.0, 2.0, 0, -1, 3, "1", None])
+@pytest.mark.parametrize("version", [True, False, 1.0, 2.0, 3.0, 0, -1, 4, "1", None])
 def test_unknown_scene_version_has_no_write(isolated_db, version):
     data = envelope()
     document = json.loads(data["scene_text"])
@@ -52,7 +52,7 @@ def test_unknown_scene_version_has_no_write(isolated_db, version):
         assert conn.execute("SELECT COUNT(*) FROM scene_keep").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_scene_version_size_limit_is_unchanged(version):
     text = json.dumps({"format": "mv-scene", "version": version, "scene": {"cards": []}})
     assert keeps.read_scene(text + " " * (keeps.SCENE_MAX - len(text))) == {"cards": []}
