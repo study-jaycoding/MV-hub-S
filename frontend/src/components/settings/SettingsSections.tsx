@@ -25,6 +25,8 @@ import { API_PAUSED_MESSAGE, getApiPause, subscribeApiPause } from "../../lib/ht
 import { flashMsg } from "../../lib/flash";
 
 const RESCAN_REFRESH_MS = 5000;
+const copyInProgress = (items: NonNullable<AssetSyncStatus['generation_destinations']>) =>
+  items.some(item => ['waiting_result', 'preparing', 'copying', 'retrying'].includes(item.state));
 
 // 공유 서버로 가지 못한 파일 — 다른 PC 에서만 깨져 보이므로 작성자가 알 곳이 여기뿐이다. 보낼 것이 없으면 줄이 없다.
 export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | null) => void } = {}) {
@@ -43,8 +45,10 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
         setSummary(status.summary ?? null);
         setDestinations(status.generation_destinations ?? []);
       }
-    }).catch(() => { // 옛 허브·허브 없음 — 줄을 그리지 않는다. 재검사 중이면 한 번 실패해도 다음 조회를 건다
-      if (aliveRef.current) setSummary((last) => (last?.rescanning ? { ...last } : last));
+    }).catch(() => { // 옛 허브·허브 없음 — 줄을 그리지 않는다. 재검사·복사 중이면 한 번 실패해도 다음 조회를 건다(새 값이라야 아래 effect 가 다시 돈다)
+      if (!aliveRef.current) return;
+      setSummary((last) => (last?.rescanning ? { ...last } : last));
+      setDestinations((last) => (copyInProgress(last) ? [...last] : last));
     });
   }, []);
   useEffect(() => {
@@ -55,7 +59,7 @@ export function AssetTransferLine({ onCount }: { onCount?: (waiting: number | nu
     };
   }, [load]);
   useEffect(() => {
-    if (!summary?.rescanning && !destinations.some(item => ['waiting_result', 'preparing', 'copying', 'retrying'].includes(item.state))) return undefined;
+    if (!summary?.rescanning && !copyInProgress(destinations)) return undefined;
     const timer = window.setTimeout(load, RESCAN_REFRESH_MS);
     return () => window.clearTimeout(timer);
   }, [summary, destinations, load]);

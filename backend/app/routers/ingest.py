@@ -43,6 +43,7 @@ from ..deps import (
     realtime_scope,
 )
 from ..models import AccountReportIn, AccountReportOut, IngestIn, IngestMcpIn, IngestOut
+from ..repo import asset_graph_notes as graph_notes
 from ..services import cli_bridge, history_autofill, syncer
 from ..services import auth as auth_service
 from ..services import local_agent_pair
@@ -255,6 +256,9 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
     # 보강 기준 uid 선결정: 명시 creator_uid / 링크된 계정 uid(own_uid) > 잡 다수결(URL user_<id>).
     boost_uid = own_uid or (uid_votes.most_common(1)[0][0] if uid_votes else None)
 
+    # 그래프 노트 주인은 적재된 동기화본(id<>job_id)만으로도 새 uid 로 바뀐다(get_my_uid 추론) — 적재 '전' 주인을 잡아 둔다
+    notes_owner_before = None if AUTH_ENABLED else graph_notes.owner_for(active_account.account_key())
+
     # 2차: uid 없는 잡을 boost_uid 로 보강하며 적재(남의 uid 가진 잡은 그대로 보존).
     for parsed in staged:
         g = parsed["generation"]
@@ -289,7 +293,12 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
         my_uid = boost_uid or linked
         if notes is not None:
             notes["identity_changed"] = True  # 보수적으로 — 처음 학습이면 is_mine 판정이 바뀐다
-        repo.learn_my_creator_uid(my_uid)
+        # 처음 배우면 그래프 노트 주인이 acct:·활성 uid·me 에서 이 uid 로 바뀐다 — 적재 전 주인의 노트를 데려온다
+        #   (로컬 account 행이 없으면 set_account_hf_creator 의 신원 이관이 돌지 않는다). 노트 라우터와 같은 락 —
+        #   라우터의 '주인 계산 + 저장'이 합치기 앞이나 뒤에만 온다. 계정은 엔드포인트가 고정했다.
+        with active_account.transition_lock:
+            repo.learn_my_creator_uid(my_uid)
+            graph_notes.adopt(notes_owner_before, graph_notes.owner_for(active_account.account_key()))
         # ★내 표시이름을 내 creator 에 붙인다 — 사이드바·생성정보·카드의 '생성자'가 '나'/'팀원'
         #   대신 내 계정 표시이름(로그인 시 보관한 provider 이름)으로 뜨게 한다. resolve_display_names
         #   가 creator.name 을 1순위로 보므로, 이게 있어야 로컬에서도 내 이름이 해석된다.
@@ -327,6 +336,21 @@ def ingest(body: IngestIn, request: Request, background_tasks: BackgroundTasks =
     로컬 우선: 생성물은 로컬에만 남고(공유는 선택 발행으로만), 팀 크레딧 집계를 위해
     account_status(잔액/플랜)·account_transactions(실제 차감액)를 서버로 전달한다
     (서버가 이메일 일치 검증 + 서버 PM DB 에 집계)."""
+    # 신원 확인부터 적재·uid 학습·노트 합치기·거래·대기열 저장까지 한 계정 DB 에서 — 그사이 전환이 다른 계정의
+    #   DB·노트·대기열을 건드리지 않게. asyncio 작업 예약만 고정 밖 — 예약(call_soon_threadsafe)이 이 스레드의 고정을 물려받지 않게.
+    with active_account.pinned_account_scope():
+        out, history_gap_email, report_queued = _ingest_in_scope(body, request, background_tasks)
+    if history_gap_email:
+        schedule_history_auto_start(history_gap_email)
+    # 팀 매니징: 응답을 네트워크에 묶지 않고 dirty 텔레메트리 전송을 예약한다. 동시 요청은
+    # 단일 drain으로 합쳐지며 신규 적재분과 이전 실패분을 함께 재시도한다.
+    if MANAGE_ENABLED or report_queued:
+        schedule_telemetry_drain()
+    return out
+
+
+def _ingest_in_scope(body: IngestIn, request: Request, background_tasks: BackgroundTasks | None):
+    """/ingest 의 DB 쓰기 전부(계정 고정 안에서 부른다). (응답, 과거 이력 자동 보충할 이메일, 대기열 적재 여부)."""
     acc = _agent_write_acc(request)
     notes = {}
     out = _ingest_core(
@@ -337,6 +361,7 @@ def ingest(body: IngestIn, request: Request, background_tasks: BackgroundTasks =
         workspace=body.workspace.model_dump(),
         notes=notes,
     )
+    history_gap_email = None
     # 에이전트는 최신 목록의 차집합만 보내므로 len(body.jobs)가 아니라 차집합 전 원본 수로
     # 100-window 포화를 판정한다. 옛 에이전트는 필드가 없어 전량 100건을 보낼 때만 감지된다.
     fetched = body.list_fetched if body.list_fetched is not None else len(body.jobs)
@@ -346,7 +371,7 @@ def ingest(body: IngestIn, request: Request, background_tasks: BackgroundTasks =
             gap_email = norm_email(acc.get("email"))
         if gap_email:
             repo.mark_history_gap(gap_email)
-            schedule_history_auto_start(gap_email)
+            history_gap_email = gap_email  # 자동 보충 예약은 고정 밖에서(ingest)
     # PM: 실제 차감액 수집·매칭(분리형). 플래그 게이트 + best-effort — 실패해도 적재엔 무영향.
     # 거래는 out.linked_uid(이 계정의 힉스필드 uid) 소유로 적재하고, 같은 소유자 생성물과 시각 매칭.
     # 거래 차집합이 비어도, 방금 적재/보강된 생성물로 저장된 미매칭 거래를 다시 평가한다.
@@ -412,11 +437,7 @@ def ingest(body: IngestIn, request: Request, background_tasks: BackgroundTasks =
     # ★거래가 **끝까지 안착했나**를 명시해 돌려준다 — 에이전트는 이 값이 참일 때만 수집 기준을
     #  옮긴다. 프록시에서는 로컬 장부와 전송 대기열이 **둘 다** 성공해야 한다.
     out.transactions_recorded = transactions_stored and transactions_queued
-    # 팀 매니징: 응답을 네트워크에 묶지 않고 dirty 텔레메트리 전송을 예약한다. 동시 요청은
-    # 단일 drain으로 합쳐지며 신규 적재분과 이전 실패분을 함께 재시도한다.
-    if MANAGE_ENABLED or report_queued:
-        schedule_telemetry_drain()
-    return out
+    return out, history_gap_email, report_queued
 
 
 @router.post("/ingest/account-report", response_model=AccountReportOut)
@@ -470,12 +491,13 @@ def ingest_mcp(body: IngestMcpIn, request: Request):
     흐름: Claude 가 그 사용자 세션으로 show_generations 를 next_cursor 끝까지 순회하며 각 페이지를
     이 엔드포인트로 POST. mcp_item_to_cli 로 CLI 형태 변환 후 push 와 동일 코어로 처리."""
     jobs = _mcp_backfill_jobs(body.items, body.workspace.model_dump())
-    out = _ingest_core(
-        _agent_write_acc(request),
-        jobs,
-        None,
-        body.account_status,
-    )
+    with active_account.pinned_account_scope():  # /ingest 와 같은 이유로 신원 확인부터 노트 합치기까지 한 계정
+        out = _ingest_core(
+            _agent_write_acc(request),
+            jobs,
+            None,
+            body.account_status,
+        )
     # 팀 매니징: 백필도 일반 ingest 와 동일하게 dirty 텔레메트리를 flush 한다. MCP 백필은 페이지를
     # 여러 번 POST 하고 '마지막 페이지' 신호가 없어, 매 페이지 drain 해야 백필만 한 사용자도 대시보드가
     # 밀리지 않는다. 예약은 즉시 반환하고, 실패분은 큐에 남아 재시도한다.

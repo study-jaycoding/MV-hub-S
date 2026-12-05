@@ -1535,7 +1535,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
   // 키 — Esc = 태그 입력 닫기 → 고른 점 풀기 → 고른 카드 풀기 · # = 고른 카드에 태그 · Ctrl+Z = 되돌리기 · Ctrl+Shift+Z·Ctrl+Y = 다시 하기 ·
   //  A 누르고 있기 = 끌어서 줄 맞추기(뗄 때는 아래 keyup)
   const onKey = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || (notesRef.current?.blocksKeys() && !isUndoKey(e))) return;
+    // Ctrl+A 는 앱의 글자 긁기 막이(keyGate usePageSelectAllGuard)가 늘 preventDefault 한다 — 노트가 먹는 때(편집·부분 선택)는 blocksKeys 가 막는다
+    if ((e.defaultPrevented && !isSelectAllKey(e)) || (notesRef.current?.blocksKeys() && !isUndoKey(e))) return;
     if (isTypingTarget(e.target) || e.isComposing || backgroundKeysBlocked()) return;
     if (isAlignKey(e)) {
       if (!alignHeld) setAlignHeld(true);

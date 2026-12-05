@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import active_account, config, db
+from app import active_account, config, db, repo
 from app.repo import asset_graph_notes as store
 from app.routers import asset_graph_notes as routes
 from app.services.upload_limits import UploadBodyLimitMiddleware
@@ -95,7 +95,7 @@ def test_51_groups_are_over_limit_not_corrupt_and_reducible(client):
 
 @pytest.fixture
 def client(notebook_db, monkeypatch):
-    monkeypatch.setattr(routes.repo, 'get_my_uid', lambda: 'u')
+    monkeypatch.setattr(repo, 'get_my_uid', lambda: 'u')
     app = FastAPI()
     app.include_router(routes.router)
     app.add_middleware(UploadBodyLimitMiddleware)
@@ -314,6 +314,28 @@ def test_actual_app_local_route_no_proxy_and_server_404(client, monkeypatch, aut
             assert app_client.get('/api/assets/graph-notes-missing').status_code == 404
     finally:
         app_client.close()
+
+
+def test_first_learned_uid_takes_over_notes_written_before_sync(notebook_db, monkeypatch):
+    # 새 계정(로컬 account 행 없음) — 첫 동기화 전 노트는 acct: 주인, 첫 동기화가 내 uid 를 배우면 그 uid 주인으로 합쳐진다(배포판 이후 검토 12-05)
+    from app.routers import ingest
+    monkeypatch.setattr(ingest, 'AUTH_ENABLED', False)
+    monkeypatch.setattr(ingest, 'MANAGE_ENABLED', False)
+    monkeypatch.setattr(active_account, 'active_uid', lambda: 'acct:new@example.test')
+    repo.ensure_default_worker()  # 실제 적재가 돼야 한다 — 적재된 동기화본(id<>job_id)만으로도 get_my_uid 가 새 uid 를 낸다
+    before = store.owner_for('')
+    assert before == 'acct:new@example.test'
+    insert_raw(store.encode(board(memo(text='before sync'))), owner=before)
+    job = {'id': 'job_1', 'status': 'completed', 'result_url': 'https://cdn.example.com/user_new/result.mp4', 'created_at': 1, 'params': {'prompt': 'a'}}
+    out = ingest._ingest_core({'email': 'local', 'creator_uid': None}, [job], None, None)
+    assert (out.inserted, out.errors) == (1, 0)
+    assert store.owner_for('') == 'user_new'
+    assert [row[0] for row in stored()] == ['user_new']
+    assert store.get_notes('user_new', **PLACE)['data'] == board(memo(text='before sync'))
+    # 이미 배운 DB 는 그대로 — 다음 동기화가 다른 주인 노트를 끌어오지 않는다
+    insert_raw(store.encode(board(memo(text='other'))), owner='acct:new@example.test', dir='other')
+    ingest._ingest_core({'email': 'local', 'creator_uid': 'user_new'}, [job], None, None)
+    assert sorted(row[0] for row in stored()) == ['acct:new@example.test', 'user_new']
 
 
 def test_new_schema_and_migration_only(notebook_db, tmp_path):

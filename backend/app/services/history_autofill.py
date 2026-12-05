@@ -12,6 +12,7 @@ routers/ingest 에 있던 것을 서비스로 옮겼다: syncer(서비스)가 ga
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 from datetime import datetime, timezone
@@ -313,8 +314,18 @@ async def _run_history_import(
         _capture_history_scope() if account_scope is None else account_scope
     )
     account_override = active_account.set_override(captured_scope or "")
+    uid_override = None
     token = ""
     try:
+        # 키만 넘겨받았다 — uid 는 머신 포인터가 아직 그 계정일 때만 짝으로 고정한다(다르면 None: 다른 계정 uid 와 섞지 않는다).
+        #   적재 코어의 노트 주인(asset_graph_notes.owner_for) uid 폴백이 내내 이 계정 것이어야 첫 uid 학습 때 노트를 데려온다.
+        #   빈 문맥에서 읽어야 위의 키 고정이 아닌 실제 포인터를 본다. 전환 락 대기는 워커 스레드에서.
+        pointer_key, pointer_uid = await asyncio.to_thread(
+            contextvars.Context().run, active_account.capture_account_pin
+        )
+        uid_override = active_account.set_uid_override(
+            pointer_uid if pointer_key == (captured_scope or "") else None
+        )
         runner = _INGEST_RUNNER
         if runner is None:
             # 라우터가 아직 hook 을 안 걸었다 — 정상 부팅 순서(라우터 import 후 lifespan)에선
@@ -386,4 +397,6 @@ async def _run_history_import(
     finally:
         token = ""  # 토큰을 전역 상태나 로그에 남기지 않는다.
         _HISTORY_TASKS.pop(key, None)
+        if uid_override is not None:
+            active_account.reset_uid_override(uid_override)
         active_account.reset_override(account_override)

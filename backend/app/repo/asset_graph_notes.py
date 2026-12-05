@@ -138,6 +138,21 @@ def put_notes(owner, workspace_id, project, dir, view, data, base_revision, rest
         return {'revision': revision}
 
 
+def owner_for(key):
+    """노트 주인 — 노트 읽기·쓰기, 서버 이름 바꾸기 반영, 첫 uid 학습이 같은 규칙을 쓴다(따로 재면 어긋난다)."""
+    from .. import active_account, config, repo  # 지연 import — repo 패키지가 이 모듈을 싣는다(시험의 repo.get_my_uid 바꿔치기도 먹는다)
+    return repo.get_my_uid() or active_account.active_uid() or (f'acct:{key}' if key else config.DEFAULT_WORKER_ID)
+
+
+def adopt(old, new):
+    """주인 신원이 바뀌면(첫 uid 학습) 옛 주인의 노트를 새 주인에게 합친다 — 같으면 아무것도 안 한다."""
+    if old == new:
+        return 0
+    with get_connection() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        return remap(conn, old, new)
+
+
 def remap(conn, old, new):
     """Caller owns the transaction. Unreadable collisions stay recoverable in place."""
     moved = 0

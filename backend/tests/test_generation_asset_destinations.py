@@ -109,6 +109,54 @@ def test_old_contract_without_field_equals_empty_list(setup):
     assert submit(setup, [])['id'] == first['id']
 
 
+def test_account_switch_during_folder_check_keeps_request_account_in_ledger(setup, monkeypatch):
+    # 폴더 확인(await) 도중 계정이 바뀌어도 장부는 접수 때 키·주인 — 작업자는 같은 키 장부만 집는다(배포판 이후 검토 12-05)
+    from app import active_account
+    current = {'key': 'artist@example.com', 'uid': 'user_artist'}
+    monkeypatch.setattr(active_account, 'account_key', lambda: current['key'])
+    monkeypatch.setattr(active_account, 'active_uid', lambda: current['uid'])
+    check = assets.generation_destinations
+    def switch_after_check(*a, **kw):
+        result = check(*a, **kw)
+        current.update(key='other@example.com', uid='user_other')
+        return result
+    monkeypatch.setattr(assets, 'generation_destinations', switch_after_check)
+    submit(setup, [{'project': 'Project', 'dir': 'first', 'project_id': 'p'}])
+    row = setup[0].execute('SELECT request_account_email, account_key, owner_uid FROM generation_asset_destination').fetchone()
+    assert tuple(row) == ('artist@example.com', 'artist@example.com', 'user_artist')
+
+
+def test_account_switch_while_reading_request_account_keeps_one_account_in_ledger(setup, monkeypatch):
+    # 접수 계정을 읽는 순간 다른 스레드가 계정을 바꿔도 장부의 접수 계정·키·주인은 한 계정(배포판 이후 검토 12-05 Codex)
+    from app import active_account
+    pointer = {'email': 'artist@example.com', 'uid': 'user_artist'}
+    monkeypatch.setattr(active_account, '_read_pointer', lambda: pointer)
+    def read_then_switch(request):
+        acc = {'email': active_account.active_email(), 'creator_uid': 'artist'}  # AUTH off 의 실제 규칙 — 활성 계정 이메일
+        pointer.update(email='other@example.com', uid='user_other')
+        return acc
+    monkeypatch.setattr(gen_requests, '_require_account', read_then_switch)
+    submit(setup, [{'project': 'Project', 'dir': 'first', 'project_id': 'p'}])
+    row = setup[0].execute('SELECT request_account_email, account_key, owner_uid FROM generation_asset_destination').fetchone()
+    assert tuple(row) == ('artist@example.com', 'artist@example.com', 'user_artist')
+
+
+def test_signed_out_submit_keys_ledger_to_account_the_usecase_writes_to(setup, monkeypatch):
+    # 미로그인('local') 제출 중 로그인되면 usecase 는 그 계정 DB 에 쓴다 — 장부 키·주인도 그 계정이어야 그 계정 작업자가 집어
+    #   기존 검사(키≠접수 계정)로 실패를 드러낸다. 빈 키·접수 때 주인이면 아무도 안 집어 영구 대기(배포판 이후 검토 12-05 Codex 재확인 [6]·[7])
+    from app import active_account
+    pointer = {'value': None}
+    monkeypatch.setattr(active_account, '_read_pointer', lambda: pointer['value'])
+    monkeypatch.setattr(gen_requests, '_require_account',
+                        lambda request: {'email': active_account.active_email() or 'local', 'creator_uid': None})
+    def login_while_checking_account(*a):
+        pointer['value'] = {'email': 'other@example.com', 'uid': 'user_other'}
+    monkeypatch.setattr(gen_requests, 'assert_account_current', login_while_checking_account)
+    submit(setup, [{'project': 'Project', 'dir': 'first', 'project_id': 'p'}])
+    row = setup[0].execute('SELECT request_account_email, account_key, owner_uid FROM generation_asset_destination').fetchone()
+    assert tuple(row) == ('local', 'other@example.com', 'user_other')
+
+
 def test_internal_virtual_root_maps_only_to_real_child_and_manual_is_workspace_independent(setup, monkeypatch):
     conn, base, request = setup
     (base / 'internal/imports').mkdir(parents=True)

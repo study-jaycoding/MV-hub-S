@@ -93,6 +93,26 @@ describe("자료 전송 줄", () => {
     }
   });
 
+  it("생성 복사 중 조회가 한 번 실패해도 다시 물어 끝난 상태를 받는다(배포판 이후 검토 12-05)", async () => {
+    vi.useFakeTimers();
+    try {
+      const copy = (state: string, ready: number) => ({ items: [], summary: { waiting: 0, failed: 0, needs_check: 0 },
+        generation_destinations: [{ id: 'copy', generation_id: 'gen', project_name: 'Project', relative_dir: 'first', state, last_error: null, ready, total: 2 }] });
+      status.mockResolvedValueOnce(copy('copying', 0));
+      await act(async () => { root.render(<AssetTransferLine />); });
+      expect(host.textContent).toContain("0/2");
+      status.mockRejectedValueOnce(new Error("잠깐 끊김"));
+      status.mockResolvedValueOnce(copy('ready', 2));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(host.textContent).toContain("0/2");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(host.textContent).toContain("2/2 · 완료");
+      expect(status).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("창을 닫으면 재검사 중이어도 묻기를 멈춘다", async () => {
     vi.useFakeTimers();
     try {

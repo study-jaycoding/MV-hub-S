@@ -868,7 +868,9 @@ export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 �
 // 복구 원문은 검증 때문에 잃지 않되, 판정할 수 없으면 옛 앱에서 열지 못하게 한다.
 export function sceneExportVersion(scene: unknown): 1 | 2 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
-  return scene.pageOf !== undefined || scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke") ? 2 : 1;
+  return scene.pageOf !== undefined || scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke"
+    // 어셋 폴더 SET — 옛 앱(1359 까지)은 folder.kind 를 버리고 라이브러리 폴더로 읽는다
+    || (card.kind === "set" && isPlain(card.setCfg) && isPlain(card.setCfg.folder) && card.setCfg.folder.kind !== undefined)) ? 2 : 1;
 }
 
 const SCENE_CARD_KINDS: SceneCardKind[] = [

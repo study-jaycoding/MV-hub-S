@@ -1,8 +1,9 @@
 """계정별 프로젝트 이름 반영과 수동 Assets 이름 보호."""
 
-from .. import active_account, repo
+from .. import active_account, config, repo
 from ..config import DEFAULT_WORKER_ID
 from ..db import get_connection
+from ..repo import asset_graph_notes as graph_notes
 from ..services import asset_mounts
 
 
@@ -17,8 +18,11 @@ def manual_names(owner: str) -> tuple[str, ...]:
 
 
 def cache_projects(projects: list[dict], owner: str) -> dict[str, str]:
-    with active_account.pinned_account_scope():
-        return repo.cache_projects(projects, owner_uid=owner, manual_names=manual_names(owner))
+    with active_account.pinned_account_scope() as key:
+        # 그래프 노트는 로컬 전용이고 계정 신원으로 저장된다 — 요청자(로컬 'me')가 아니라 노트 주인 것을 옮긴다
+        notes_owner = None if config.AUTH_ENABLED else graph_notes.owner_for(key)
+        return repo.cache_projects(projects, owner_uid=owner, notes_owner_uid=notes_owner,
+                                   manual_names=manual_names(owner))
 
 
 def preserve_name(name: str, owner: str) -> bool:

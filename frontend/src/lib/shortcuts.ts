@@ -62,6 +62,7 @@ const RESERVED = new Set([
   "arrowup", "arrowdown", "arrowleft", "arrowright", "contextmenu", "capslock",
   "f", "y", "s", // 캔버스: 화면 맞춤·가위 / Assets: 소스
   "a", // 캔버스·어셋 그래프: 누른 채 끌기 = 줄 맞추기(가위 Y 처럼 누르고 있는 키)
+  "i", "u", // 라이브러리·어셋·캔버스·어셋 그래프: 안으로·밖으로(I·U)
   "mod+z", "mod+shift+z", "mod+c", "mod+v", "mod+x", "mod+g", // 캔버스: 실행 취소·복사·붙여넣기·그룹
   "mod+shift+c", "mod+shift+v", "mod+shift+x", "mod+shift+g", // 캔버스의 복사·붙여넣기·그룹은 Shift 를 가리지 않는다
   "mod+w", "mod+t", "mod+n", "mod+r", "mod+l", "mod+shift+t", "mod+shift+n", // 브라우저

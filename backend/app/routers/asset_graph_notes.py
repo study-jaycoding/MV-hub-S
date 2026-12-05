@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import active_account, config, repo
+from .. import active_account, config
 from ..deps import EXPECT_ACCOUNT_HEADER, expected_account_differs
 from ..repo import asset_graph_notes as store
 from ..repo.restore_generation import RestoreGenerationConflict
@@ -22,8 +22,7 @@ def _account_scope(request):
     with active_account.transition_lock, active_account.pinned_account_scope() as key:
         if not (request.headers.get(EXPECT_ACCOUNT_HEADER) or '').strip() or expected_account_differs(request, key):
             raise HTTPException(409, 'account_changed')
-        owner = repo.get_my_uid() or active_account.active_uid() or (f'acct:{key}' if key else config.DEFAULT_WORKER_ID)
-        yield owner
+        yield store.owner_for(key)
 
 
 class NotesIn(BaseModel):

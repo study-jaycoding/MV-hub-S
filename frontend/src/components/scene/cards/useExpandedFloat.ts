@@ -22,7 +22,8 @@ export function useExpandedFloat(expanded: boolean, onCollapse?: () => void) {
       collapseRef.current?.();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || backgroundKeysBlocked() || isKeyHandled(e)) return;
+      // 결과 창이 떠 있으면 Esc 도 그 창의 것(고른 것 풀기 → 닫기) — 마우스 쪽과 같은 예외
+      if (e.key !== "Escape" || backgroundKeysBlocked() || isKeyHandled(e) || document.querySelector(".scene-varpop-backdrop")) return;
       markKeyHandled(e); // 같은 Esc 가 보드의 선택 풀기까지 하지 않게(텍스트 노드의 Esc 와 같다)
       collapseRef.current?.();
     };

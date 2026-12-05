@@ -23,7 +23,10 @@ import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagMod
 import { layoutGraph } from "../src/components/assets/graph/assetGraphLayout";
 import { DEFAULT_GRAPH_SETTINGS, GRAPH_PLACES_MAX, parseGraphSettings, readGraphPlace, writeGraphPlace } from "../src/components/assets/graph/assetGraphStore";
 import { makeStore } from "../src/lib/storage";
+import { usePageSelectAllGuard } from "../src/lib/keyGate";
 import type { AssetFolderGroup } from "../src/components/assets/assetFolderGroups";
+
+function PageSelectAllGuard() { usePageSelectAllGuard(); return null; }
 
 const file = (path: string): AssetNode => ({ name: path.split("/").pop()!, path, type: "image" });
 const group = (path: string, files: AssetNode[]): AssetFolderGroup => ({
@@ -1246,6 +1249,19 @@ describe("그래프 화면", () => {
     combo("a");
     expect(host.querySelectorAll("[data-graph-card].sel").length).toBe(matthew.length);
     expect(host.querySelector(".agv")!.classList.contains("agv-align")).toBe(false);
+  });
+
+  it("앱의 Ctrl+A 글자 긁기 막이가 걸려 있어도 Ctrl+A = 카드 전부 고르기(배포판 이후 검토 12-05)", () => {
+    const guardRoot = createRoot(document.createElement("div"));
+    act(() => guardRoot.render(<PageSelectAllGuard />)); // 앱이 한 번 거는 막이 — 언제나 preventDefault
+    try {
+      render();
+      click(host.querySelector(`[data-graph-card="${matthew[0].path}"]`)!);
+      combo("a");
+      expect(host.querySelectorAll("[data-graph-card].sel").length).toBe(matthew.length);
+    } finally {
+      act(() => guardRoot.unmount());
+    }
   });
 
   it("I 로 들어갔다 U 로 나와도 고른 카드가 그대로 — 곧바로 나와도(300ms 전) 다시 I 로 들어간다(Jay 11-26)", () => {
