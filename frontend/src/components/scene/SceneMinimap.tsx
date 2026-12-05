@@ -1,16 +1,19 @@
-// 캔버스 우측 상단 네비게이터(미니맵) — 카드가 화면 밖으로 벗어나면 표시.
-//  · 노드 배치(레퍼런스=파랑/생성=회색/선택=라임)와 현재 보는 영역(뷰포트 박스)을 축소해서 보여준다.
-//  · 칸이 충분히 크면 칸 안에 종류 아이콘, 작으면 색만(Jay 2026-11-02).
+// 캔버스 우측 상단 네비게이터(미니맵) — 줌 막대의 지도 단추로 켜고 끈다(켜면 늘 보임, Jay 2026-12-01).
+//  · 노드 배치와 현재 보는 영역(뷰포트 박스)을 축소해서 보여준다. 상자 크기는 늘 같다(막대 폭 × 130, Jay 12-03 ⑫ C).
+//  · 칸 = 회색 상자 + 종류 색 테두리(⑪ B 와 같은 모양), 고른 칸 = 라임, 카드끼리 이은 선, 그리기는 실제 선(Jay 12-03 ⑫ C).
+//  · 칸이 충분히 크면 칸 안에 종류 아이콘(Jay 2026-11-02 · 12-03 12px 부터). 보는 영역은 바깥을 어둡게(Jay 12-03 C-3).
 //  · 클릭/드래그로 그 위치로 화면 이동.
 // 성능: 팬/줌은 부모가 리렌더 없이 처리하므로, 뷰포트 박스·표시여부는 update() 로 DOM 을 직접 갱신하고
 //       부모의 applyTransform 이 매 팬/줌마다 이 update() 를 호출한다(updateRef 로 연결).
-import { useEffect, useLayoutEffect, useRef } from "react";
-import type { MutableRefObject, RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, MutableRefObject, RefObject } from "react";
 import { useSceneZoomPct } from "../../lib/sceneZoomStore";
-import { minimapViewBox } from "../../lib/sceneViewport";
+import { linkCurveXRange, minimapViewBox } from "../../lib/sceneViewport";
 import type { SceneCardKind } from "../../lib/scenes";
+import type { SceneNodePreview as SceneNodePreviewData } from "../../lib/sceneKeep";
+import { STORAGE_KEYS } from "../../lib/storageKeys";
 import { addWindowMouseDrag, dragLost, removeWindowMouseDrag } from "../../lib/windowDrag";
-import { StepIcon } from "../common/ViewIcons";
+import { FrameCornersIcon, MapIcon, StepIcon } from "../common/ViewIcons";
 import { SceneNodeIcon } from "./SceneNodeIcon";
 
 export interface MinimapBox {
@@ -20,6 +23,18 @@ export interface MinimapBox {
   w: number;
   h: number;
   kind: SceneCardKind;
+  // 그리기 카드 — 선 모양(카드 x·y 기준 좌표)과 색. 있으면 칸 대신 선으로 그린다
+  stroke?: { path: string; color: string };
+}
+// 그룹 상자 — 판의 그룹 자리(펼침 = 테두리, 접힘 = 막대)와 색(없으면 라임, Jay 12-04 ⑰ A)
+export interface MinimapGroup {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color?: string;
+  collapsed?: boolean;
 }
 export interface MinimapBounds {
   minX: number;
@@ -31,9 +46,22 @@ export interface MinimapBounds {
 const MM_MAX_W = 180; // 미니맵 최대 폭(px)
 const MM_MAX_H = 130; // 미니맵 최대 높이(px)
 const MM_PAD = 60; // 콘텐츠 주변 여백(캔버스 좌표)
-const MM_ZOOM_MIN_W = 132; // 줌 막대가 들어가는 최소 폭 — 더 좁은 미니맵은 이만큼 넓히고 카드를 가운데에 둔다
-const MM_ICON_MIN = 10; // 칸의 짧은 쪽이 이보다 작으면 아이콘 없이 색만(px, 더 작으면 100% 화면에서 읽히지 않는다)
+// 줌 막대 폭 — 미니맵 상자를 이 폭으로 맞추고 카드는 가운데에 둔다(Jay 2026-12-01 "지도 넓이 = 막대 넓이"). 막대 안 칸 폭(scene.css
+//  .scene-minimap-zoom)의 합: 여백 4×2 + 단추 32×4 + 비율 48 + 나눔선 1+4×2 + 간격 2×5 + 테두리 1×2 = 205. 칸을 바꾸면 같이 바꾼다.
+const MM_BAR_W = 205;
+const MM_BOX_H = 130; // 막대가 있으면 상자 높이도 고정(테두리 포함) — 전엔 내용 비율 따라 납작해졌다(Jay 12-03 ⑫ C)
+const MM_INSET = 4; // 고정 상자 안쪽 여백 — 가장자리 칸이 테두리에 붙지 않게
+const MM_ICON_MIN = 12; // 칸의 짧은 쪽이 이보다 작으면 아이콘 없이 테두리만(px, Jay 12-03 ⑫ C — 전엔 10)
 const MM_ICON_MAX = 14; // 칸이 커져도 아이콘은 이 크기까지
+const MM_TINY = 5; // 칸의 짧은 쪽이 이보다 작으면 테두리가 안 보여 종류 색으로 채운다
+
+/** 캔버스 목록 카드·판 위 페이지 카드의 미리보기 그림(Jay 12-03 시안 ⑪ B) — 회색 둥근 상자 + 회색 선, 종류는 테두리 색(scene.css) */
+export function SceneNodePreview({ preview }: { preview: SceneNodePreviewData }) {
+  return <svg className="scene-node-preview" viewBox={preview.viewBox} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    {preview.links && <path className="link" d={preview.links} vectorEffect="non-scaling-stroke" />}
+    {preview.boxes.map(([kind, d]) => <path key={kind} className={`k-${kind}`} d={d} vectorEffect="non-scaling-stroke" />)}
+  </svg>;
+}
 
 // 줌 막대의 비율 — 휠 확대 때 이 글자만 다시 그린다(미니맵·보드는 그대로)
 function ZoomPct() {
@@ -42,6 +70,10 @@ function ZoomPct() {
 
 interface Props {
   boxes: MinimapBox[];
+  // 카드끼리 이은 선(보낸 카드 오른쪽 가운데 → 받는 카드 왼쪽 가운데 곡선, ⑪ B 와 같은 모양)
+  edges?: readonly { from: string; to: string }[];
+  // 그룹 상자 — 칸·선 밑에 그룹 색 옅은 면 + 테두리
+  groups?: readonly MinimapGroup[];
   bounds: MinimapBounds;
   selected: Set<string>;
   scrollRef: RefObject<HTMLDivElement>;
@@ -51,12 +83,14 @@ interface Props {
   updateRef: MutableRefObject<((slide?: boolean) => void) | null>;
   // 미니맵의 한 지점(캔버스 좌표)을 화면 중앙으로. commit=드래그 종료 시 카메라 저장.
   onNavigate: (worldX: number, worldY: number, commit: boolean) => void;
-  // 미니맵 위에 붙는 줌 막대 [− 비율 +](Jay 2026-10-30 — 툴바에서 옮김). 비율에 올리면 'Fit' · 누르면 맞춤. 미니맵과 같이 보이고 숨는다.
+  // 미니맵 위에 떠 있는 줌 막대 [− 비율 + | 맞춤 | 지도](Jay 2026-12-01 힉스필드식 — 전엔 미니맵에 붙어 같이 숨었다). 늘 보인다.
   zoom?: { onFit: () => void; onStep: (dir: 1 | -1) => void };
 }
 
 export function SceneMinimap({
   boxes,
+  edges = [],
+  groups = [],
   bounds,
   selected,
   scrollRef,
@@ -68,22 +102,53 @@ export function SceneMinimap({
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
-  const zoomBarRef = useRef<HTMLDivElement>(null);
+  // 지도 켜고 끔 — 이 PC 에 기억, 처음엔 켬. 막대가 없으면(지도 단추도 없으면) 늘 켬.
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem(STORAGE_KEYS.sceneMinimapOpen) !== "0"; } catch { return true; }
+  });
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    try { localStorage.setItem(STORAGE_KEYS.sceneMinimapOpen, next ? "1" : "0"); } catch { /* 기억 실패는 켜고 끄기를 막지 않는다 */ }
+  };
+  const mapOn = open || !zoom;
   const dragCleanupRef = useRef<(() => void) | null>(null);
   // 드래그 중 언마운트(씬 전환·카드 삭제로 미니맵 사라짐)돼도 window 리스너가 남지 않게 정리.
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
+  // 거꾸로 이은 선이 카드 밖으로 굽은 만큼 가로 범위를 넓힌다(묶음 리뷰 6 B2). 곡선 모양은 배율과 무관 — 굽힘 = 가로 거리의 반(아래 4px 하한은 여백이 덮음)
+  let spanMinX = bounds.minX, spanMaxX = bounds.maxX, spanMinY = bounds.minY, spanMaxY = bounds.maxY;
+  // 그룹 상자(머리·여백·수동 크기)가 카드보다 넓으면 그만큼 넓힌다 — 잘리지 않게
+  for (const g of groups) {
+    spanMinX = Math.min(spanMinX, g.x); spanMaxX = Math.max(spanMaxX, g.x + g.w);
+    spanMinY = Math.min(spanMinY, g.y); spanMaxY = Math.max(spanMaxY, g.y + g.h);
+  }
+  if (edges.length) {
+    const boxOf = new Map(boxes.map((b) => [b.id, b] as const));
+    for (const edge of edges) {
+      const a = boxOf.get(edge.from), c = boxOf.get(edge.to);
+      if (!a || !c) continue;
+      const [from, to] = linkCurveXRange(a.x + a.w, c.x, Math.abs(c.x - a.x - a.w) / 2);
+      spanMinX = Math.min(spanMinX, from); spanMaxX = Math.max(spanMaxX, to);
+    }
+  }
   // 여백 포함 월드 → 미니맵 스케일. 콘텐츠가 미니맵 박스 안에 다 들어가도록 축소만.
-  const wMinX = bounds.minX - MM_PAD;
-  const wMinY = bounds.minY - MM_PAD;
-  const worldW = bounds.maxX - bounds.minX + MM_PAD * 2;
-  const worldH = bounds.maxY - bounds.minY + MM_PAD * 2;
-  const scale = Math.min(MM_MAX_W / worldW, MM_MAX_H / worldH);
-  const mmW = Math.max(40, worldW * scale);
-  const mmH = Math.max(30, worldH * scale);
-  // 줌 막대가 붙으면 그 폭에 맞춘다 — 넓힌 만큼 카드·보는 영역·누른 자리 환산을 가운데로 민다(offX)
-  const boxW = zoom ? Math.max(mmW, MM_ZOOM_MIN_W) : mmW;
-  const offX = (boxW - mmW) / 2;
+  const wMinX = spanMinX - MM_PAD;
+  const wMinY = spanMinY - MM_PAD;
+  const worldW = spanMaxX - spanMinX + MM_PAD * 2;
+  const worldH = spanMaxY - spanMinY + MM_PAD * 2;
+  // 막대가 있으면 상자 = 막대 폭 × MM_BOX_H 고정(테두리 포함), 내용은 안쪽 여백 안에 가로·세로 가운데(Jay 12-03 ⑫ C).
+  //  카드·보는 영역·누른 자리 환산을 같은 만큼 민다(offX·offY). 카드는 테두리(1px) 안쪽 기준. 막대가 없으면 전처럼 내용 크기.
+  const innerW = MM_BAR_W - 2 - MM_INSET * 2;
+  const innerH = MM_BOX_H - 2 - MM_INSET * 2;
+  const scale = zoom ? Math.min(innerW / worldW, innerH / worldH) : Math.min(MM_MAX_W / worldW, MM_MAX_H / worldH);
+  const boxW = zoom ? MM_BAR_W : Math.max(40, worldW * scale);
+  const boxH = zoom ? MM_BOX_H : Math.max(30, worldH * scale);
+  const offX = zoom ? MM_INSET + (innerW - worldW * scale) / 2 : 0;
+  const offY = zoom ? MM_INSET + (innerH - worldH * scale) / 2 : 0;
+  // 보는 영역 상자를 자를 칸 — 막대가 있으면 테두리 안쪽 전체
+  const clipW = zoom ? boxW - 2 : boxW;
+  const clipH = zoom ? boxH - 2 : boxH;
 
   // 보드(뷰포트) 크기 — 크기 감시가 알려 준 값을 기억한다. update() 에서 clientWidth 를 읽으면 렌더마다(아래 layout effect) 막 붙은
   //  카드 전부의 배치를 그 자리에서 강제로 계산했다(70회차 격리 실측: 세션 첫 씬 열기 긴 작업 108ms 중 이 함수 자기 시간 65ms).
@@ -113,36 +178,26 @@ export function SceneMinimap({
 
   // 상자 transform 에 지금 들어 있는 자리 — 끄는 동안은 여기서부터 translate 로만 민다
   const shownBoxRef = useRef<{ x: number; y: number } | null>(null);
-  // 표시여부(화면 밖 카드 존재)와 뷰포트 박스를 DOM 에 직접 반영 — 리렌더 없이 팬/줌에 반응.
+  // 표시여부(지도 켬)와 뷰포트 박스를 DOM 에 직접 반영 — 리렌더 없이 팬/줌에 반응.
   //  팬은 매 프레임 불리므로 바뀐 값만 쓰고, 박스 이동은 transform 으로 한다(위치·크기를 매번 쓰면 보드를 다시 칠했다).
+  //  보드 크기를 알기 전(첫 크기 알림 전)에는 보이지 않는다 — 보는 영역 상자를 놓을 수 없다.
   const update = (slide = false) => {
     const wrap = wrapRef.current;
     const view = viewRef.current;
     const vp = vpRef.current;
     if (!wrap || !view || !vp) return;
+    const display = mapOn ? "block" : "none";
+    if (wrap.style.display !== display) wrap.style.display = display;
     const z = zoomRef.current;
     const pan = panRef.current;
-    // 월드 콘텐츠의 화면상 사각형 — 한 변이라도 뷰포트를 벗어나면 '화면 밖 카드 있음'.
-    const sx0 = pan.x + bounds.minX * z;
-    const sy0 = pan.y + bounds.minY * z;
-    const sx1 = pan.x + bounds.maxX * z;
-    const sy1 = pan.y + bounds.maxY * z;
-    const eps = 2;
-    const offscreen =
-      sx0 < -eps || sy0 < -eps || sx1 > vp.width + eps || sy1 > vp.height + eps;
-    const display = offscreen ? "block" : "none";
-    if (wrap.style.display !== display) wrap.style.display = display;
-    const bar = zoomBarRef.current; // 줌 막대 — 미니맵이 없으면 같이 숨는다(Jay 2026-10-30)
-    const barDisplay = offscreen ? "flex" : "none";
-    if (bar && bar.style.display !== barDisplay) bar.style.display = barDisplay;
     // 현재 보는 영역(뷰포트)을 월드로 환산 → 미니맵 좌표. 미니맵 박스 안으로 자르고 정수 px 로(minimapViewBox) —
     //  바뀐 값만 쓴다. 소수 px 로 걸음마다 쓰면 25% 이하에서 미니맵을 매번 다시 칠했다.
     const vwl = -pan.x / z;
     const vwt = -pan.y / z;
-    const left = (vwl - wMinX) * scale;
-    const top = (vwt - wMinY) * scale;
-    const box = minimapViewBox(left, top, left + (vp.width / z) * scale, top + (vp.height / z) * scale, mmW, mmH);
-    const x = box.x + offX;
+    const left = (vwl - wMinX) * scale + offX;
+    const top = (vwt - wMinY) * scale + offY;
+    const box = minimapViewBox(left, top, left + (vp.width / z) * scale, top + (vp.height / z) * scale, clipW, clipH);
+    const x = box.x;
     const shown = shownBoxRef.current;
     if (slide && shown) {
       // 보드를 가운데 버튼으로 끄는 동안 — 상자도 합성기만으로 민다(useSceneViewport.slidePan). 상자를 transform 으로 옮기면 화면 전체
@@ -180,12 +235,17 @@ export function SceneMinimap({
     if (!wrap) return;
     e.stopPropagation(); // 보드의 마퀴/팬 시작 방지
     e.preventDefault();
-    // ★rect 를 드래그 시작 시점에 캐시 — 클릭으로 미니맵이 숨겨져도(getBoundingClientRect=0)
+    // ★rect 를 드래그 시작 시점에 캐시 — 끄는 도중 미니맵이 숨겨져도(getBoundingClientRect=0)
     //   좌표가 튀지 않게. 미니맵은 고정 위치라 드래그 내내 이 rect 로 변환해도 정확하다.
     const rect = wrap.getBoundingClientRect();
+    // CSS 로 줄여 그린 배율(막대 있는 미니맵 0.9, Jay 12-02) — 화면 px 를 미니맵 px 로 되돌린다. 레이아웃 폭을 모르면(0) 1
+    const k = wrap.offsetWidth ? rect.width / wrap.offsetWidth : 1;
+    // 카드는 테두리 안쪽 기준으로 그려진다 — rect 는 테두리 바깥이라 테두리 폭도 뺀다(Codex 리뷰 01a22f70 중간: 빼지 않으면 1/scale 어긋남)
+    const left = rect.left + wrap.clientLeft * k;
+    const top = rect.top + wrap.clientTop * k;
     const at = (clientX: number, clientY: number) => ({
-      wx: wMinX + (clientX - rect.left - offX) / scale,
-      wy: wMinY + (clientY - rect.top) / scale,
+      wx: wMinX + ((clientX - left) / k - offX) / scale,
+      wy: wMinY + ((clientY - top) / k - offY) / scale,
     });
     const start = at(e.clientX, e.clientY);
     onNavigate(start.wx, start.wy, false);
@@ -219,34 +279,75 @@ export function SceneMinimap({
     addWindowMouseDrag(move, up);
   };
 
+  // 카드·그룹 → 미니맵 칸(테두리 안쪽 px)
+  const place = (b: { x: number; y: number; w: number; h: number }) => ({
+    left: (b.x - wMinX) * scale + offX,
+    top: (b.y - wMinY) * scale + offY,
+    width: Math.max(2, b.w * scale),
+    height: Math.max(2, b.h * scale),
+  });
+  // 카드끼리 이은 선(path 하나)과 그리기 선 — 칸 밑에 그린다. 그리기는 카드 기준 좌표의 선을 칸 자리로 옮겨 줄이고, 굵기는 화면 px 그대로
+  const byId = new Map(boxes.map((b) => [b.id, place(b)] as const));
+  const r = (v: number) => Math.round(v * 10) / 10;
+  let links = "";
+  for (const edge of edges) {
+    const a = byId.get(edge.from), c = byId.get(edge.to);
+    if (!a || !c) continue;
+    const x1 = r(a.left + a.width), y1 = r(a.top + a.height / 2), x2 = r(c.left), y2 = r(c.top + c.height / 2);
+    const bend = r(Math.max(4, Math.abs(x2 - x1) / 2));
+    links += `M${x1} ${y1}C${r(x1 + bend)} ${y1} ${r(x2 - bend)} ${y2} ${x2} ${y2}`;
+  }
+  const strokes = boxes.filter((b) => b.stroke);
+  const lines = (links || strokes.length > 0) && (
+    <svg className="scene-minimap-lines" width={clipW} height={clipH} aria-hidden="true">
+      {links && <path className="link" d={links} />}
+      {strokes.map((b) => {
+        const at = byId.get(b.id)!;
+        const sel = selected.has(b.id);
+        return <path key={b.id} className={sel ? "sel" : undefined} d={b.stroke!.path} style={sel ? undefined : { stroke: b.stroke!.color }}
+          transform={`translate(${r(at.left)} ${r(at.top)}) scale(${scale})`} vectorEffect="non-scaling-stroke" />;
+      })}
+    </svg>
+  );
+
   return (
     <>
       {zoom && (
         // 누름은 보드(범위 선택·팬)와 미니맵 이동으로 보내지 않고, 초점도 옮기지 않는다(보드 단축키가 그대로 듣게)
-        <div className="scene-minimap-zoom" ref={zoomBarRef} style={{ width: boxW, display: "none" }}
-          onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); }}>
+        // 미니맵이 열려 있으면(.open) 막대는 늘 원래 크기·또렷, 닫혀 있으면 평소 작게·흐리게(scene.css, Jay 12-02)
+        <div className={"scene-minimap-zoom" + (open ? " open" : "")} style={{ width: MM_BAR_W }} onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); }}>
           <button type="button" title="축소" aria-label="축소" onClick={() => zoom.onStep(-1)}>
-            <StepIcon size={8} stroke={2} />
+            <StepIcon size={12} stroke={2.4} />
           </button>
-          <button type="button" className="scene-minimap-fit" title="전체가 보이게 맞춤 — 선택이 있으면 선택 중심 (단축키 f)" onClick={zoom.onFit}>
-            <span className="scene-minimap-pct"><ZoomPct /></span>
-            <span className="scene-minimap-fitword">Fit</span>
-          </button>
+          <span className="scene-minimap-pct"><ZoomPct /></span>
           <button type="button" title="확대" aria-label="확대" onClick={() => zoom.onStep(1)}>
-            <StepIcon plus size={8} stroke={2} />
+            <StepIcon plus size={12} stroke={2.4} />
+          </button>
+          <span className="scene-minimap-sep" />
+          <button type="button" title="전체가 보이게 맞춤 — 선택이 있으면 선택 중심 (단축키 f)" aria-label="화면 맞춤" onClick={zoom.onFit}>
+            <FrameCornersIcon />
+          </button>
+          <button type="button" className="scene-minimap-toggle" title={open ? "미니맵 닫기" : "미니맵 열기"}
+            aria-label={open ? "미니맵 닫기" : "미니맵 열기"} aria-pressed={open} onClick={toggleOpen}>
+            <MapIcon />
           </button>
         </div>
       )}
       <div
         className={"scene-minimap" + (zoom ? " has-zoom" : "")}
         ref={wrapRef}
-        style={{ width: boxW, height: mmH, display: "none" }}
+        style={{ width: boxW, height: boxH, display: "none" }}
         onMouseDown={onDown}
         title="네비게이터 — 클릭·드래그로 이동"
       >
+        {groups.map((g) => (
+          <div key={"g" + g.id} className={"scene-minimap-group" + (g.collapsed ? " bar" : "")}
+            style={{ ...place(g), ...(g.color ? { "--gc": g.color } : null) } as CSSProperties} />
+        ))}
+        {lines}
         {boxes.map((b) => {
-          const width = Math.max(2, b.w * scale);
-          const height = Math.max(2, b.h * scale);
+          if (b.stroke) return null; // 그리기는 위 선 그림에
+          const { left, top, width, height } = place(b);
           const short = Math.min(width, height);
           // 짝수 크기라야 칸 가운데서 반 픽셀 치우치지 않는다
           const iconSize = Math.min(MM_ICON_MAX, Math.floor(short / 2) * 2);
@@ -254,14 +355,9 @@ export function SceneMinimap({
             <div
               key={b.id}
               className={
-                "scene-minimap-card k-" + b.kind + (selected.has(b.id) ? " sel" : "")
+                "scene-minimap-card k-" + b.kind + (selected.has(b.id) ? " sel" : "") + (short < MM_TINY ? " tiny" : "")
               }
-              style={{
-                left: (b.x - wMinX) * scale + offX,
-                top: (b.y - wMinY) * scale,
-                width,
-                height,
-              }}
+              style={{ left, top, width, height }}
             >
               {short >= MM_ICON_MIN && <SceneNodeIcon kind={b.kind} size={iconSize} stroke={iconSize <= 10 ? 3 : 2.6} />}
             </div>

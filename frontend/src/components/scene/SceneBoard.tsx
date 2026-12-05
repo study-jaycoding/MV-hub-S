@@ -1,3 +1,29 @@
+import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
+import { isSceneTrashed } from "../../lib/sceneTrash";
+import { TableCard } from "./cards/TableCard";
+import { PageCard, PagePlacementPreview } from "./cards/PageCard";
+import { ScenePagePath } from "./ScenePagePath";
+import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, nextPageName, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem, rootOf } from "../../lib/scenePages";
+import { confirmSceneWrite, createScene, listScenes, listPersistedScenes } from "../../lib/scenes";
+import { ownsTabList, ownsScene, canvasSceneTarget, currentSceneWindow, requestPageOpen } from "../../lib/popupWindows";
+import { StrokeCard } from "./cards/StrokeCard";
+import { DrawOverlay } from "./DrawOverlay";
+import { SceneStrokeToolbar } from "./SceneStrokeToolbar";
+import { useSceneDrawing } from "../../lib/useSceneDrawing";
+import { normalizeStrokeCard, strokeGeometry } from "../../lib/sceneStroke";
+import type { DrawSettings } from "./SceneToolRail";
+import { normalizeTableCard, tableSelectionCells, moveTableCell, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
+import { useSceneTableResize } from "../../lib/useSceneTableResize";
+import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
+import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
+import { useSceneBadgeScale } from "../../lib/useSceneBadgeScale";
+import { MemoCard } from "./cards/MemoCard";
+import { MemoPlacementPreview } from "./MemoPlacementPreview";
+import { cleanMemoAuthor, memoBackground, memoMeasureSig, normalizeMemoCard } from "../../lib/sceneMemo";
+import { SceneHeadToolbar } from "./SceneHeadToolbar";
+import { isLockedNote } from "../../lib/sceneHead";
+import { SceneObjectToolbar } from "./SceneObjectToolbar";
+import { GroupFoldIcon, UngroupIcon, GroupFitIcon, GroupDeleteIcon, LockIcon, SearchIcon } from "../common/ViewIcons";
 import { readComfyEnvelope, exportComfyWorkflow } from "../../lib/comfyImportExport";
 import { stripComfyEnvelope, isComfyApiWorkflow } from "../../lib/comfyWorkflow";
 import { downloadText } from "../../lib/download";
@@ -5,7 +31,7 @@ import { comfyRoleBindings, comfyPhysicalInputKeys } from "../../lib/comfyWorkfl
 import { useSceneCardRecovery } from "../../lib/useSceneCardRecovery";
 import { SceneRecoveryPanel } from "./SceneRecoveryPanel";
 import { useSceneCardLibraryActions } from "../../lib/useSceneCardLibraryActions";
-import { saveSceneComfyToLibrary } from "../../lib/sceneComfyLibrary";
+import { saveSceneComfyToLibrary, takeComfyInside } from "../../lib/sceneComfyLibrary";
 import { captureOperationContext, isOperationContextCurrent } from "../../app/operationContext";
 // Canvas 씬 보드 — 계보 탭과 동일한 조작감:
 //   · 좌드래그(배경)=마퀴 복수선택 · 미들버튼 드래그=화면이동(팬) · 휠=줌
@@ -17,6 +43,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { ownEntry } from "../../lib/ownEntry";
 import { getDevicePixelRatio, subscribeDevicePixelRatio } from "../../lib/devicePixelRatio";
 import {
+  Fragment,
   Suspense,
   useCallback,
   useEffect,
@@ -26,11 +53,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { CSSProperties, MutableRefObject, ReactNode } from "react";
+import type { CSSProperties, MutableRefObject, ReactNode, SetStateAction } from "react";
 import { api } from "../../api";
 import type { CanvasDocumentPort, CanvasTarget } from "../../features/canvas/api";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../lib/workspaceCommand";
-import { inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
+import { boardSpot, inBoardFolder, matchesBoardFilters } from "../../lib/boardFilters";
 import type { ReviewAction } from "../../lib/generationReview";
 import type { SceneScreenHandle } from "../../lib/agentScreenActions";
 import type { GradeMode } from "../../lib/gradeStep";
@@ -100,14 +127,13 @@ import {
   deriveGroupViews,
   groupRectFromCards,
   liveSceneGroups,
-  reconcileRefs,
 } from "../../lib/sceneDerive";
 import { refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
   shouldStartListReorder,
 } from "../../lib/sceneInteractions";
-import { sceneGroupControlTargetIds } from "../../lib/sceneGroupSelection";
+import { immovableSceneCardIds, lockedSceneCardIds, selectableSceneCards, sceneGroupClickSelection, sceneGroupControlTargetIds } from "../../lib/sceneGroupSelection";
 import { useOutsideDragSelect } from "../../lib/useOutsideDragSelect";
 import { getAccountNamespace } from "../../lib/accountScope";
 import {
@@ -126,7 +152,7 @@ import {
 import { getLang, useT } from "../../lib/i18n";
 import type { Generation, InfoTarget, PreviewItem, PreviewTarget, Project, WorkspaceContext } from "../../types";
 import { normalizeSceneWorkspace } from "../../lib/sceneWorkspace";
-import { SceneMinimap } from "./SceneMinimap";
+import { SceneMinimap, type MinimapBox } from "./SceneMinimap";
 import { NodeTip } from "./NodeTip";
 import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
@@ -159,8 +185,8 @@ import {
 import { copyText, flashMsg } from "../../lib/flash";
 import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
-import { gatherCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
-import { buildGpuScene, GpuBoard, GpuMeasure, GpuOverlayCard, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
+import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
+import { buildGpuScene, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
 import { flushSync } from "react-dom";
 import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem } from "../../lib/boardCanvasDraw";
 import { folderChipLabel } from "../../lib/folderLabel";
@@ -176,11 +202,14 @@ import { SCENE_NODE_CATALOG } from "../../lib/sceneNodeCatalog";
 import { SceneNodeIcon } from "./SceneNodeIcon";
 import { useSceneDragSession } from "../../lib/useSceneDragSession";
 import type { SceneLayerMove } from "../../lib/useSceneCardMove";
-import { useSceneViewport } from "../../lib/useSceneViewport";
+import { useSceneViewport, type ScenePageJump } from "../../lib/useSceneViewport";
+import { boardShown, readQuickmark, useQuickmarkKeys, writeQuickmark, type QuickmarkNotice } from "../../lib/quickmarks";
+import { QuickmarkToast } from "../common/QuickmarkToast";
 import { getSceneZoomPct, subscribeSceneZoomPct } from "../../lib/sceneZoomStore";
 import { useSceneClipboardDrop } from "../../lib/useSceneClipboardDrop";
 import { useSceneCardResize } from "../../lib/useSceneCardResize";
 import { releaseSceneDragPointer, useSceneCardMove } from "../../lib/useSceneCardMove";
+import { nativeDragBrowserSupported, prepareNativeGenerationDrag } from "../assets/exportDrag";
 import { useSceneGroupMove } from "../../lib/useSceneGroupMove";
 import { useSceneMarqueeSelection } from "../../lib/useSceneMarqueeSelection";
 import {
@@ -207,7 +236,8 @@ import { ModelCard } from "./cards/ModelCard";
 import { InputCard } from "./cards/InputCard";
 import { HeadCard } from "./cards/HeadCard";
 import { ViewCard } from "./cards/ViewCard";
-import { CARD_H, CARD_W, GROUP_COLORS } from "./sceneColors";
+import { CARD_H, CARD_W, inkOn } from "./sceneColors";
+import { SceneColorPalette } from "./SceneColorPalette";
 import {
   resolveCardForGeneration,
   resolveSelectionGenerationIds,
@@ -218,6 +248,9 @@ import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelL
 // GPU 판의 카드 몸통 그리기 — gpuScene 에 넘긴다(그쪽이 직접 import 하면 canvas api 를 쓰는 lib 모듈까지 무거워진다)
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
+const NO_FILTER: Set<string> = new Set(); // 스포트라이트가 켜진 동안 결과 노드에 넘기는 빈 필터(같은 값이라 노드를 다시 그리지 않는다)
+// 그룹 막대는 이름표(높이 24 + 간격 4, 줌을 따라 0.75~1.5배) 위에 뜬다
+const groupLabelHeaderHeight = (zoom: number) => 28 * groupLabelFactor(zoom);
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
 // CULL_ENABLED=false 면 완전 무동작(rAF·setState·ResizeObserver 없음, renderCards===visibleCards).
 // Phase 1: 켜되 마진 넉넉(먼 카드만 언마운트) — 문제 시 이 값만 false 로 되돌리면 즉시 원복.
@@ -257,6 +290,11 @@ const laneDelta = (lane: ScenePortLane, card: SceneCard) => {
   const idx = i < 0 ? (n - 1) / 2 : i; // 그 카드에 없는 레인은 중앙
   return (idx - (n - 1) / 2) * gap;
 };
+function displayStrokeCard(card: SceneCard): SceneCard {
+  if (card.kind === "stroke") { try { return normalizeStrokeCard(card); } catch { /* 손상 원문은 표시에서만 건너뛰고 저장하지 않는다. */ } }
+  return card;
+}
+
 // 렌더마다 새로 만들어지는 핸들러 묶음을 '정체성이 안 바뀌는' 묶음으로 바꾼다 — 부르면 늘 **마지막 렌더의 것**이 돈다.
 //  memo 카드에 넘기는 함수에 쓴다: 정체성이 그대로라 카드는 다시 그려지지 않고, 마지막 것을 부르므로 낡은 값을 보지 않는다.
 //  ★이벤트에서 부르는 함수에만 쓴다. 카드가 **그릴 때** 불러 값을 얻는 함수에 쓰면, 그 함수가 읽는 값이 바뀌어도 카드가 다시
@@ -408,6 +446,12 @@ type CompareMediaItem = { url: string; name: string; type: "image" | "video"; fa
 
 interface Props {
   scene: Scene;
+  pageScenes?: Scene[];
+  onOpenScene?: (id: string) => boolean;
+  onPageScenesChanged?: (id: string) => void;
+  onRenamePage?: (id: string, name: string) => void;
+  onDeletePage?: (id: string) => void;
+  memoAuthor?: string | null;
   workspaceContext?: WorkspaceContext;
   comfyDocument?: CanvasDocumentPort;
   authKey?: string;
@@ -425,11 +469,8 @@ interface Props {
   // '레퍼런스 찾기' 단추(Jay 2026-09-29) — 이 씬의 참조를 저장된 판정과 무관하게 render 폴더까지 다시 찾는다.
   //  signal = '대기 중단'(기다리기만 멈춘다). 끝나면 부르는 쪽이 결과를 알린다.
   onFindRefs?: (sceneId: string, signal: AbortSignal) => Promise<void>;
-  // 씬 패널을 연 씬 id — 탭 휠 클릭으로 정해진다(평소엔 숨김). 닫기는 onCloseIoPanel.
-  ioPanelScene?: string | null;
   ioRequest?: { sceneId: string; action: SceneIoAction } | null; // 탭 설명 창에서 누른 단추 — 그 씬이 열리면 한 번 실행한다
   onIoRequestDone?: () => void;
-  onCloseIoPanel?: () => void;
   // 씬의 생성 카드 1개만 선택되면 그 카드(id+연결된 레퍼런스)를 하단 프롬프트에 바인딩하도록 App 에 알림.
   //  sceneId = 그 카드가 속한 씬(이 보드가 지금 **그리고 있는** 씬 — 씬을 바꾸는 틈에는 prop 의 씬과 다르다). 받는 쪽이 활성 씬과 견준다.
   onBindingChange?: (binding: { sceneId: string; cardId: string; refs: SceneRef[] } | null) => void;
@@ -562,6 +603,12 @@ interface Props {
 
 export function SceneBoard({
   scene,
+  pageScenes,
+  onOpenScene,
+  onPageScenesChanged,
+  onRenamePage,
+  onDeletePage,
+  memoAuthor,
   workspaceContext,
   comfyDocument,
   authKey = "",
@@ -574,10 +621,8 @@ export function SceneBoard({
   onOpenSceneKeeps,
   onLocalRefsAdded,
   onFindRefs,
-  ioPanelScene,
   ioRequest,
   onIoRequestDone,
-  onCloseIoPanel,
   onBindingChange,
   onCameraChange,
   resolveSelection,
@@ -665,16 +710,54 @@ export function SceneBoard({
   const [ejectedIds, setEjectedIds] = useState<Set<string>>(new Set()); // 드래그 중 속도로 그룹에서 튕겨낸 카드 — 이탈해도 박스 크기 유지
   // 휠 클릭으로 연 캔버스 창은 메인 창에서 고른 카드·그룹으로 시작한다 — 처음 그릴 때 한 번만, 이 씬에 있는 것만(lib/popupWindows).
   //  생성 카드 한 장이면 아래 바인딩 effect 가 프롬프트 창도 그 카드에 잇는다
-  const [selected, setSelected] = useState<Set<string>>(() =>
+  const [selectedNow, setSelectedNow] = useState<Set<string>>(() =>
     new Set(canvasHandoffSelection(scene.id)?.cardIds.filter((id) => scene.cards.some((card) => card.id === id))));
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(() =>
     new Set(canvasHandoffSelection(scene.id)?.groupIds.filter((id) => (scene.groups || []).some((group) => group.id === id))));
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const lockedCardIds = useMemo(() => lockedSceneCardIds(groups), [groups]);
+  const immovableCardIds = useMemo(() => immovableSceneCardIds(cards, groups), [cards, groups]);
+  const lockedCardIdsRef = useRef(lockedCardIds);
+  lockedCardIdsRef.current = lockedCardIds;
+  const immovableCardIdsRef = useRef(immovableCardIds);
+  immovableCardIdsRef.current = immovableCardIds;
+  const selected = useMemo(() => selectableSceneCards(selectedNow, cards, groups), [selectedNow, cards, groups]);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const setSelected = useCallback((value: SetStateAction<Set<string>>) => {
+    const next = selectableSceneCards(typeof value === "function" ? value(selectedRef.current) : value, cardsRef.current, groupsRef.current);
+    if (next === selectedRef.current) return;
+    selectedRef.current = next;
+    setSelectedNow(next);
+  }, []);
+  useLayoutEffect(() => { if (selectedNow !== selected) setSelectedNow(selected); }, [selectedNow, selected]);
   useEffect(markCanvasHandoffSelectionUsed, []);
   // 방금 생성된 카드 — 라임 glow 로 '방금 만들어짐'을 직관 표시. '방금 완료' 판정은 모듈 store 로 분리해
   //  탭 전환(SceneBoard 언마운트)에도 유지된다(App watcher 가 탭 무관 폴링). glowVer 로 store 변경 시 리렌더.
   useSyncExternalStore(subscribeRecentDone, getRecentDoneVersion, getRecentDoneVersion);
   // 드래그 중인 카드 id — 컬링(keepIds)이 이동 중 카드를 마진 밖으로 나가도 언마운트하지 않게 유지한다.
   const [draggingIds, setDraggingIds] = useState<readonly string[]>([]);
+  const [resultDragHint, setResultDragHint] = useState<{ ids: string[]; active: boolean; count: number }>({ ids: [], active: false, count: 0 });
+  const [nativeResultAvailable, setNativeResultAvailable] = useState(false);
+  const resultDragRef = useRef<{ key: string; drag: ReturnType<typeof prepareNativeGenerationDrag> } | null>(null);
+  useEffect(() => {
+    if (!nativeDragBrowserSupported()) return;
+    let alive = true;
+    void api.nativeAssetDragCapabilities().then(result => { if (alive) setNativeResultAvailable(result.supported); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    setResultDragHint({ ids: [], active: false, count: 0 });
+    return () => { resultDragRef.current?.drag.cancel(); resultDragRef.current = null; };
+  }, [scene.id]);
+  useEffect(() => {
+    const nodes = scrollRef.current?.querySelectorAll<HTMLElement>(".scene-card[data-id]") ?? [];
+    for (const node of nodes) node.toggleAttribute("data-result-export", resultDragHint.active && resultDragHint.ids.includes(node.dataset.id!));
+    return () => { for (const node of nodes) node.removeAttribute("data-result-export"); };
+  }, [resultDragHint]);
   // 고른 카드 여러 장을 끄는 동안(조건은 아래 — 전부 고른 끌기는 캔버스 층을 밀어 이것을 쓰지 않는다) 끄는 카드의 **그리는 방법**만 바꾼다.
   //  좌표는 지금처럼 걸음마다 상태·ref 에 넣는다(저장·단축키·줌·되돌리기가 늘 지금 좌표를 본다 — 넣을 때를 기다리는 것이 없다).
   //  ① 바깥 틀: left/top 을 끌기 전 자리(at)에 두고 translate(= 지금 좌표 − 끌기 전 자리)로 옮긴다. left/top 을 걸음마다 쓰면
@@ -720,7 +803,9 @@ export function SceneBoard({
     el.style.width = `${rect.w}px`;
     el.style.height = `${rect.h}px`;
   }, []);
-  const [tempWire, setTempWire] = useState<{ fromId: string; x2: number; y2: number; hint?: string; rejected?: boolean } | null>(null);
+  // 끄는 임시선. 다시 잇기(edgeId)는 남는 끝(anchor)에서 그리고, rev = 보내는 쪽 끝을 뗀 것(커서 → 받는 쪽).
+  const [tempWire, setTempWire] = useState<{ fromId: string; x2: number; y2: number; hint?: string; rejected?: boolean;
+    edgeId?: string; anchor?: { x: number; y: number }; rev?: boolean } | null>(null);
   // genId→실제 생성물 바인딩·폴링·계보(refParents)·비활성/삭제 상태는 useSceneGenData 훅으로 추출(동작 보존).
   //  각 생성물이 '레퍼런스로 쓴' 부모 gen id(refParents)는 수동 연결선 색(레퍼런스 점선 vs 계보 실선) 판정 근거.
   const { genData, setGenData, genDataRef, missingIds, disabledIds, refParents, answeredIds, colors, refreshGenerationAfter } = useSceneGenData(cards,
@@ -760,9 +845,21 @@ export function SceneBoard({
   }, [typeCount, onTypeCount]);
   const [cardMenu, setCardMenu] = useState<string | null>(null); // 변형(결과) 팝업이 열린 카드 id
   // Tab 노드 피커(Houdini식) — 커서 위치에 New/Model/List/Text 메뉴. sx/sy=보드기준 화면좌표(팝업 배치), cx/cy=새 노드 캔버스좌표.
-  const [nodePicker, setNodePicker] = useState<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
-  const nodePickerRef = useRef<{ sx: number; sy: number; cx: number; cy: number } | null>(null);
+  const [nodeQuery, setNodeQuery] = useState("");
+  const filteredNodes = SCENE_NODE_CATALOG.filter(item => item.label.toLocaleLowerCase().includes(nodeQuery.trim().toLocaleLowerCase()));
+  const [nodePicker, setNodePicker] = useState<{ sx: number; sy: number; cx: number; cy: number; center?: boolean } | null>(null);
+  const nodePickerRef = useRef<typeof nodePicker>(null);
   nodePickerRef.current = nodePicker; // 열림여부(truthy) + 생성 좌표(cx/cy) 둘 다 여기서 참조
+  const [railTool, setRailTool] = useState<SceneRailTool>("select");
+  const railClickBlocked = useRef(false);
+  const drawingPathRef = useRef<SVGPathElement>(null);
+  const [drawSettings, setDrawSettings] = useState<DrawSettings>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.sceneDrawSettings) || "null");
+      return { tool: raw?.tool === "eraser" ? "eraser" : "pen", width: raw?.width === 6 ? 6 : 2, color: /^#[0-9a-f]{6}$/i.test(raw?.color) ? raw.color : "#ffffff" };
+    } catch { return { tool: "pen", width: 2, color: "#ffffff" }; }
+  });
+  const [memoColor, setMemoColor] = useState(() => { try { return memoBackground(localStorage.getItem(STORAGE_KEYS.sceneMemoColor)); } catch { return memoBackground(null); } });
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
@@ -842,8 +939,9 @@ export function SceneBoard({
   const insideSeq = useRef(0);
   const [insideMeta, setInsideMeta] = useState<{ request: typeof insideRequest; metadata: ComfyMetadata; candidates: ComfyParamCandidate[]; status?: ComfyMetadataStatus } | null>(null);
   useEffect(() => {
-    if (comfyInside && !insideCard) setComfyInside(null);
-  }, [comfyInside, insideCard]);
+    // 씬을 바꾸는 틈(카드가 아직 떠난 씬의 것)에는 지우지 않는다 — [Open in canvas] 의 요청이 새 씬 카드가 들어오기 전에 지워졌다(Jay 12-02)
+    if (comfyInside && !insideCard && cardsSceneId === scene.id) setComfyInside(null);
+  }, [comfyInside, insideCard, cardsSceneId, scene.id]);
   useEffect(() => {
     const request = insideRequest;
     setInsideLayoutNotice("");
@@ -866,6 +964,17 @@ export function SceneBoard({
     return () => { insideSeq.current += 1; };
   }, [insideRequest]);
   const enterComfy = (cardId: string) => setComfyInside({ sceneId: scene.id, cardId });
+  // 생성 정보의 [캔버스에서 열기] 로 만든 씬 — 처음 그릴 때 그 Comfy 카드 안으로 바로 들어간다(Jay 12-01). 요청은 한 번만 쓴다.
+  //  그 카드에서 나오면 한 번 판 가운데로(Jay 12-02 — 새 씬 기본 카메라에선 왼쪽 위 끝에 걸렸다). 씬이 바뀌면 잊는다 —
+  //  같은 씬에서 effect 만 다시 돌면(개발 화면 StrictMode: 요청은 첫 번째가 이미 썼다) 지우지 않는다(묶음 리뷰 12-02).
+  const centerOnExitRef = useRef<{ sceneId: string; cardId: string } | null>(null);
+  useLayoutEffect(() => {
+    const cardId = takeComfyInside(scene.id);
+    if (cardId) {
+      centerOnExitRef.current = { sceneId: scene.id, cardId };
+      setComfyInside({ sceneId: scene.id, cardId });
+    } else if (centerOnExitRef.current?.sceneId !== scene.id) centerOnExitRef.current = null;
+  }, [scene.id]);
   // 리스트 더블클릭 → 텍스트 노드처럼 카드 안에서 키워 순서 바꾸기(Jay 2026-11-11, ListCard expanded)
   const [listPop, setListPop] = useState<{ id: string } | null>(null);
   const [viewTextModal, setViewTextModal] = useState<string[] | null>(null); // View 텍스트 보기 모달 내용
@@ -876,6 +985,10 @@ export function SceneBoard({
   useModalFocus(viewTextRef, !!viewTextModal);
   const [viewTimeline, setViewTimeline] = useState<TimelineClip[] | null>(null); // View 재생 타임라인(연속 재생) 클립들
   const [editTextId, setEditTextId] = useState<string | null>(null); // 편집 중인 텍스트/제목 노드(그 외엔 @토큰 알약 미리보기)
+  const [tableSelection, setTableSelection] = useState<TableSelection | null>(null);
+  const tableSelectionRef = useRef(tableSelection); tableSelectionRef.current = tableSelection;
+  const tableInputRef = useRef<(() => void) | null>(null);
+  const tableDragFinishRef = useRef<(() => void) | null>(null);
   const editTextIdRef = useRef<string | null>(null);
   editTextIdRef.current = editTextId;
   // 편집 중이던 노드가 사라지면(삭제·undo·씬 전환) 편집 상태 해제 — 유령 editTextId 가 남아
@@ -886,27 +999,30 @@ export function SceneBoard({
   const caretPosRef = useRef<Map<string, number>>(new Map()); // 텍스트 노드별 마지막 캐럿 위치 — 재편집 시 그곳으로 복원
   const [popupSel, setPopupSel] = useState<Set<string>>(new Set()); // 팝업 내 다중선택(gid)
   const [resolveHighlightedIds, setResolveHighlightedIds] = useState<Set<string>>(new Set());
+  // I 로 연 창에서 고른 노드의 결과 — 다빈치가 고른 것처럼 필터와 무관하게 보인다(안 보이면 고를 수 없다, Codex 묶음 리뷰 10 [3]). 직접 고르면 풀린다.
+  const [pickShownId, setPickShownId] = useState<string | null>(null);
   // 직접 선택(클릭·범위·마퀴)은 기존 라임 표시로 돌아간다. Resolve 신호만 별도 강조한다.
   const setUserPopupSel = useCallback((next: React.SetStateAction<Set<string>>) => {
     setResolveHighlightedIds(new Set());
+    setPickShownId(null);
     setPopupSel(next);
   }, []);
   const [gripDragging, setGripDragging] = useState(false); // 결과 창의 카드를 끄는 중 — 백드롭 클릭통과(프롬프트로 드롭)
   // 다빈치가 고른 결과로 창의 격자를 한 번 옮긴다(격자의 이동 장치). focus = 그 카드가 방향키·Shift 범위 선택의 기준이 된다.
   const [variantScroll, setVariantScroll] = useState<{ generationId: string; nonce: number; focus: true } | null>(null);
   const sceneFileRef = useRef<HTMLInputElement>(null); // 씬 불러오기 파일 인풋(숨김)
-  // 씬 패널(Import·Export·레퍼런스 찾기) — 탭을 휠 클릭하면 그 탭 밑에 뜬다(Jay 2026-11-02, 전엔 탭 줄 호버). 숨김은 CSS(opacity)로 —
+  // 씬 패널(Import·Export·레퍼런스 찾기) — 평소 숨김, '레퍼런스 찾기'가 도는 동안만 그 탭 밑에 진행을 보인다. 단추는 탭 설명 창·우클릭 메뉴가 부른다
+  //  (휠 클릭으로 열던 길은 12-02 Jay 가 휠 클릭을 '별도 창'으로 바꾸며 지웠다). 숨김은 CSS(opacity)로 —
   // 언마운트하면 'Import' 파일 선택창이 열린 사이 hidden input 이 사라져 선택이 무시된다.
-  const ioPanelOpen = ioPanelScene === scene.id;
   const ioPanelRef = useRef<HTMLDivElement>(null);
   const [ioPanelLeft, setIoPanelLeft] = useState<number | null>(null);
   // '레퍼런스 찾기' 도는 중 — 이 씬에서 누른 것만 표시한다(씬을 바꾸면 그 씬은 평소 단추). 도는 동안 패널을 숨기지 않는다.
   const [findRun, setFindRun] = useState<{ sceneId: string; count: number; ctrl: AbortController } | null>(null);
   const finding = findRun?.sceneId === scene.id ? findRun : null;
-  const ioPanelVisible = ioPanelOpen || !!finding;
-  // 탭 자리는 그린 뒤에 잰다 — 다른 탭을 휠 클릭하면 그 탭이 켜지며 커져서 누른 순간의 자리와 달라진다. 열린 동안 보드가 좁아지면 다시 잰다.
+  const ioPanelVisible = !!finding;
+  // 탭 자리는 그린 뒤에 잰다 — 다른 탭에서 누르면 그 탭이 켜지며 커져서 누른 순간의 자리와 달라진다. 열린 동안 보드가 좁아지면 다시 잰다.
   useLayoutEffect(() => {
-    if (!ioPanelVisible) return; // 탭 설명 창에서 누른 '레퍼런스 찾기'도 패널이 탭 밑에 뜬다
+    if (!ioPanelVisible) return; // 탭 설명 창에서 누른 '레퍼런스 찾기'가 도는 동안 패널이 탭 밑에 뜬다
     const place = () => {
       const board = scrollRef.current?.getBoundingClientRect();
       const tabs = [...document.querySelectorAll<HTMLElement>("[data-scene-tab]")];
@@ -920,19 +1036,6 @@ export function SceneBoard({
     observer.observe(scrollRef.current);
     return () => observer.disconnect();
   }, [ioPanelVisible, scene.id, finding?.count]);
-  useEscapeClose(() => onCloseIoPanel?.(), ioPanelOpen, true, true);
-  // 공용 바깥 누름 훅은 어느 단추인지 넘기지 않는다 — 탭 위 휠 누름에 닫으면 뒤이은 휠 클릭(App)이 같은 탭을 다시 연다.
-  useEffect(() => {
-    if (!ioPanelOpen) return;
-    const onDown = (event: PointerEvent) => {
-      const target = event.target as Element;
-      if (ioPanelRef.current?.contains(target)) return;
-      if (event.button === 1 && target.closest?.("[data-scene-tab]")) return;
-      onCloseIoPanel?.();
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [ioPanelOpen, onCloseIoPanel]);
   // 팝업이 '모달 레이어'인지·그 선택을 전역 keydown 에서 읽기 위한 ref(빈-deps 핸들러용).
   const cardMenuRef = useRef(cardMenu);
   cardMenuRef.current = cardMenu;
@@ -948,8 +1051,21 @@ export function SceneBoard({
     // 창이 바뀌면 먼저 초기화한다. Resolve 신호는 아래에서 열린 창을 확인한 뒤 적용·소비한다.
     setPopupSel(new Set());
     setResolveHighlightedIds(new Set());
+    setPickShownId(null);
     setVariantScroll(null);
   }, [cardMenu, scene.id]);
+  // I 로 연 '생성 결과' 창(Jay 12-04 시안 ⑱ ⑤) — 노드에 보이던 결과를 고르고 보이게. 위 초기화 뒤에 돈다(같은 커밋의 초기화가 지우지 않게).
+  //  nonce 는 음수 — 다빈치 고르기의 nonce 와 겹치지 않게(격자는 nonce 가 바뀌어야 다시 옮긴다).
+  const [variantPick, setVariantPick] = useState<{ cardId: string; generationId: string } | null>(null);
+  const variantPickSeq = useRef(0);
+  useEffect(() => {
+    if (!variantPick) return;
+    setVariantPick(null);
+    if (variantPick.cardId !== cardMenu) return;
+    setPickShownId(variantPick.generationId);
+    setPopupSel(new Set([variantPick.generationId]));
+    setVariantScroll({ generationId: variantPick.generationId, nonce: -++variantPickSeq.current, focus: true });
+  }, [variantPick, cardMenu]);
   // 반드시 초기화 effect 뒤에서 실행: 팝업이 열린 커밋에서 초기화 → 선택 순서를 보장한다.
   useEffect(() => {
     if (!resolveSelection || resolveSelection.sceneId !== scene.id) return;
@@ -1020,7 +1136,7 @@ export function SceneBoard({
     const shown = ids
       .map((id) => ownEntry(genData, id))
       .filter((g): g is Generation => !!g && !g.deleted)
-      .filter((g) => resolveHighlightedIds.has(g.id) || (matchesBoardFilters(g, filters) && !(grayOn && disabledIds.has(g.id))))
+      .filter((g) => resolveHighlightedIds.has(g.id) || g.id === pickShownId || (matchesBoardFilters(g, filters) && !(grayOn && disabledIds.has(g.id))))
       .sort((a, b) => ts(b) - ts(a));
     // 선택에 남겨 둘 수 있는 것 = 보이는 것 + 데이터가 아직 안 온 것(곧 보일 것 — 다빈치가 방금 고른 결과를 선택에서 떨구지
     //  않는다). **조작 대상은 보이는 것(shownIds)뿐이다** — 안 불러온(또는 서버에서 사라진) id 에 비활성·색이 걸리면 안 된다.
@@ -1029,7 +1145,7 @@ export function SceneBoard({
     for (const id of ids) if (!ownEntry(genData, id)) selectable.add(id);
     const dimIds = new Set(shown.filter((g) => !inBoardFolder(g, folderSel)).map((g) => g.id));
     return { card, total: shownVariantCount(card, genData, isGenGone), shown, shownIds, selectable, dimIds }; // 휴지통 결과는 수에서도 뺀다(격자처럼)
-  }, [cardMenu, cards, genData, isGenGone, resolveHighlightedIds, disabledIds, grayOn, folderSel,
+  }, [cardMenu, cards, genData, isGenGone, resolveHighlightedIds, pickShownId, disabledIds, grayOn, folderSel,
     typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed]);
   const variantViewRef = useRef(variantView);
   variantViewRef.current = variantView;
@@ -1088,6 +1204,9 @@ export function SceneBoard({
   const cullItemsRef = useRef<SceneCullItems>({ cards: [], edges: [] });
   // 카드·그룹을 쥐고 있나 — 줌 뒤의 쉼 정리가 끄는 중에 판을 다시 그리지 않게 미룬다(아래 moveHeldRef 를 선언 뒤에 이어 준다)
   const interactingRef = useRef<() => boolean>(() => false);
+  // 다른 페이지 퀵마크 요청(lib/quickmarks) — 그 씬이 열려 카메라를 설치할 때 그 화면으로. 설치 직전 확인(pageJumpOkRef)은 아래 pageList 뒤에서 채운다.
+  const pageJumpRef = useRef<(ScenePageJump & { account: string; rootId: string }) | null>(null);
+  const pageJumpOkRef = useRef<(jump: ScenePageJump) => boolean>(() => false);
   // GPU 판이 그리는 동안(gpu 단계) — DOM 카드를 안 그리므로 컬링 범위를 다시 확정하지 않는다(판을 다시 그리지 않게). 돌아올 때 한 번 확정.
   const gpuViewRef = useRef(false);
   // 카메라 기록 대상 — 아래 canvasSession 뒤 렌더에서 채운다. viewport 는 씬이 바뀔 때만 읽어 설치한다(lib/useSceneViewport).
@@ -1111,6 +1230,9 @@ export function SceneBoard({
     leaveCamera,
     cancelSettle: cancelViewSettle,
     cameraSource,
+    getQuickmarkCenter,
+    jumpToCenter,
+    isPanning,
   } = useSceneViewport<CanvasTarget>({
     sceneId: scene.id,
     camera: scene.camera,
@@ -1133,6 +1255,8 @@ export function SceneBoard({
     cullSetChanged: (committed: SceneViewRect | null, next: SceneViewRect) =>
       !committed || switchingRef.current || (!gpuViewRef.current && sceneCullSetChanged(sceneCullRect(committed), sceneCullRect(next), cullItemsRef.current)),
     isInteracting: () => interactingRef.current(),
+    pageJumpRef,
+    pageJumpValid: (jump) => pageJumpOkRef.current(jump),
   });
   // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 개발 표식 mvhub.canvas.gpuBoard="1" 일 때만. 꺼져 있으면 아래 훅은
   //  이벤트를 보내지 않아 상태가 그대로이고(phase dom), 그릴 모델도 만들지 않는다. 씬은 카드가 속한 씬(cardsSceneId) — 바꾸는 틈에 옛 씬의
@@ -1167,6 +1291,13 @@ export function SceneBoard({
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
   const gpuView = gpu.mode.phase === "gpu";
+  // 결과 수 배지도 줌과 함께 0.75~1.5 배(Jay 12-01) — 결과가 하나라도 있는 New·Comfy 카드가 있을 때만 카메라를 듣는다.
+  //  배지 조건(variantBadgeCount — 둘 이상, 또는 대표가 휴지통에 가고 하나 남음 = '1')을 모두 덮는 넓은 조건이라 배지를 놓치지 않는다(Codex 리뷰)
+  //  페이지 카드 이름표도 같은 배율로 묶는다(Jay 12-02) — 페이지 카드가 있으면 켠다
+  //  훅 호출은 덧판(gpuOverlayId) 아래 — GPU 판에서 덧판이 없으면 DOM 배지가 없어 쓰지 않는다
+  const hasResultBadges = useMemo(() => cards.some(card => card.kind === "page" || ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).length > 0)), [cards]);
+  const showObjectToolbar = !gpuFlag || gpu.editAllowed;
+  useEffect(() => { if (insideCard || !showObjectToolbar) setRailTool("select"); }, [insideCard?.id, showObjectToolbar]);
   gpuViewRef.current = gpuView;
   // GPU 판에서 돌아오면 지금 화면 범위로 컬링을 한 번 확정한다(그리는 동안 확정을 멈췄다)
   const gpuWasViewRef = useRef(false);
@@ -1197,19 +1328,14 @@ export function SceneBoard({
   };
   // 캔버스 위 마지막 마우스 좌표(클라이언트) — 선택 없이 n 눌렀을 때 이 위치에 카드 생성.
   const lastMouseRef = useRef<{ x: number; y: number; over: boolean }>({ x: 0, y: 0, over: false });
-  const cardsRef = useRef(cards);
-  cardsRef.current = cards;
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
   const selectedGroupIdsRef = useRef(selectedGroupIds);
   selectedGroupIdsRef.current = selectedGroupIds;
 
   // 전역 어셋 버전 표 구독 — 어셋 원본이 바뀌어 버전이 갱신되면 리렌더돼 카드 썸네일 URL 을 다시 만든다.
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);
+  const assetFolderCounts = useSceneAssetFolderCounts(cards);
   // Comfy '생성중' 모듈 store 구독 — 탭 전환(언마운트·재마운트)에도 실행중 표시가 살아있게(#2).
   useSyncExternalStore(subscribeComfyRunning, getComfyRunningVersion, getComfyRunningVersion);
   // 서버에 없는 레퍼런스 판정(assets.locate) 구독 — 판정이 오면 레퍼런스 카드를 빨간 테두리로 다시 그린다.
@@ -1261,9 +1387,10 @@ export function SceneBoard({
   //  확정 직전에, 씬 전환은 버린 끌기를 지울 때 부른다. 그 뒤 React 는 이전 속성과 비교해 바뀐 카드의 클래스만 다시 쓴다.
   const paintMarqueePreview = useCallback((cards?: ReadonlySet<string> | null, groups?: ReadonlySet<string> | null) => {
     const cardSel = cards ?? selectedRef.current;
+    const locked = cards ? immovableCardIdsRef.current : lockedCardIdsRef.current;
     for (const [id, el] of Object.entries(cardEls.current)) {
       if (!el) continue;
-      const on = cardSel.has(id);
+      const on = cardSel.has(id) && !locked.has(id);
       el.classList.toggle("sel", on);
       // 완료 생성 카드는 선택 링을 안쪽 노드가 그린다(scene.css .scene-card.has-node.sel) — 함께 켠다.
       if (el.classList.contains("has-node")) el.querySelectorAll(".linb-node").forEach((node) => node.classList.toggle("sel", on));
@@ -1282,7 +1409,7 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  const measureSig = (c: SceneCard) => (c.kind === "table" ? tableMeasureSig(c) : c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1290,29 +1417,41 @@ export function SceneBoard({
     c.kind === "reference" || c.kind === "output" || c.kind === "input";
   // head = 폭·높이 모두 글씨에 맞춘 자동 크기(측정값). 아직 측정 전이면 fallback.
   const isAutoSize = (c: SceneCard) => c.kind === "head";
+  const strokeSize = (card: SceneCard) => { try { return normalizeStrokeCard(card); } catch { return { w: 1, h: 1 }; } };
   const widthOf = (c: SceneCard) =>
+    c.kind === "page" ? normalizePageCard(c).w! :
+    c.kind === "stroke" ? strokeSize(c).w :
     c.kind === "reference"
       ? CARD_W
       : c.kind === "output" || c.kind === "input"
         ? 150
         : c.kind === "head"
           ? widthsRef.current[c.id] || c.w || 160
-          : c.w ?? CARD_W;
+          : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
   const heightOf = (c: SceneCard) =>
+    c.kind === "page" ? normalizePageCard(c).h! :
+    c.kind === "stroke" ? strokeSize(c).h :
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
       : c.kind === "head"
         ? heightsRef.current[c.id] || c.h || 48
-        : c.h ?? CARD_H;
+        : c.kind === "table" ? Math.max(tableMinimumSize(c.table).h, heightsRef.current[c.id] || 0) : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H;
 
+  const onMemoHeight = useCallback((id: string, height: number) => {
+    const card = cardsRef.current.find(item => item.id === id);
+    if (!card) return;
+    const sig = card.kind === "table" ? tableMeasureSig(card) : memoMeasureSig(card);
+    if (height === heightsRef.current[id] && sig === measuredSigRef.current[id]) return;
+    heightsRef.current[id] = height;
+    measuredSigRef.current[id] = sig;
+    bumpHeights(n => n + 1);
+  }, []);
   // ── f 키 프레이밍 · 미니맵 이동 공용 카메라 유틸 ──
   // 카드 한 장의 바깥 사각형(캔버스 좌표). 레퍼런스는 실제 측정 높이, 생성은 고정.
-  const cardRect = (c: SceneCard) => ({
-    x: c.x,
-    y: c.y,
-    w: widthOf(c),
-    h: heightOf(c),
-  });
+  const cardRect = (raw: SceneCard) => {
+    const c = displayStrokeCard(raw);
+    return { x: c.x, y: c.y, w: widthOf(c), h: heightOf(c) };
+  };
   // f 키 — 선택 있으면 그 카드(들) 중심, 없으면 전체 카드. 단일 카드는 과확대 방지로 줌 상한을 낮게.
   const frameView = () => {
     const sel = selectedRef.current;
@@ -1332,8 +1471,8 @@ export function SceneBoard({
         c.kind +
         ":" +
         (c.refs?.length || 0) +
-        // head 는 글씨 내용·크기가 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
-        (c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) : ""),
+        // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
+        ((c.kind === "memo" || c.kind === "table") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
     )
     .join("|");
   useLayoutEffect(() => {
@@ -1341,6 +1480,7 @@ export function SceneBoard({
     const nextH: Record<string, number> = {};
     const nextW: Record<string, number> = {};
     for (const c of cardsRef.current) {
+      if (c.kind === "stroke") continue;
       const el = cardEls.current[c.id];
       if (el?.offsetHeight) measuredSigRef.current[c.id] = measureSig(c);
       const h = el?.offsetHeight || heightsRef.current[c.id];
@@ -1363,13 +1503,15 @@ export function SceneBoard({
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
   const canvasSession = useCanvasSession({
     layerMoveRef,
-    beforeFlush: () => insideInputRef.current?.(),
+    beforeFlush: () => { tableDragFinishRef.current?.(); tableInputRef.current?.(); insideInputRef.current?.(); },
+    onTableError: flashMsg,
     onComfyLayoutError: (message) => { flashMsg(message); setInsideLayoutNotice(message); },
     generationDataRef: genDataRef,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     sourceScene: scene,
     onReceiveScene: (sceneId, switched, replaced) => {
       if (switched) {
+        tableInputRef.current = null; setTableSelection(null);
         setCardsSceneId(sceneId);
         setSelected(new Set());
         setSelectedGroupIds(new Set());
@@ -1393,6 +1535,7 @@ export function SceneBoard({
     // 되돌린 화면에는 고른 카드·그룹이 없다 — 카드만 비우면 되돌려 사라진 그룹이 선택에 남아, 그 뒤의 색 키가 없는 그룹에 저장을 냈다
     //  (조작 규칙 44)
     clearSelection: () => {
+      tableInputRef.current = null; setTableSelection(null);
       setSelected(new Set());
       setSelectedGroupIds(new Set());
     },
@@ -1401,7 +1544,44 @@ export function SceneBoard({
     // GPU 보기 모드 — 세션 실행점에서도 사용자 변경을 한 번 더 거절(입력 진입점과 둘 다). 표식이 꺼져 있으면 넘기지 않는다.
     ...(gpuFlag ? { editAllowed: () => gpuEditRef.current, onEditRefused: gpu.refuse } : {}),
   });
-  const { commit: commitDocument, undo, redo } = canvasSession;
+  const { undo, redo } = canvasSession;
+  const commitDocument: typeof canvasSession.commit = useCallback((command) => {
+    const changed = canvasSession.commit(command);
+    if (changed) setSelected(previous => previous);
+    return changed;
+  }, [canvasSession.commit, setSelected]);
+  const finishTableEditing = () => {
+    const finish = tableInputRef.current; tableInputRef.current = null; finish?.();
+    if (tableSelectionRef.current?.editing) setTableSelection(previous => previous?.editing ? { ...previous, editing: false } : previous);
+  };
+  const editSelectedTable = (cardId: string, action: TableAction) => {
+    if (action.type !== "text") finishTableEditing();
+    const changed = commitDocument({ type: "editTable", cardId, action });
+    if (!changed && action.type === "axis" && action.operation !== "move") flashMsg(action.operation === "insert" ? "표는 최대 20열·100줄까지 만들 수 있습니다" : "표의 마지막 줄이나 열은 지울 수 없습니다");
+    if (changed && action.type === "axis") { tableSelectionRef.current = { cardId }; setTableSelection({ cardId }); }
+    return changed;
+  };
+  // 이번 누름 전에 골라져 있지 않던 표 — 그 누름의 칸 고르기는 표 통째로 바꾼다(첫 누름 = 표, 다음 누름부터 칸 — Jay 12-04)
+  const freshTableRef = useRef<string | null>(null);
+  const selectTablePart = (next: TableSelection) => {
+    if (freshTableRef.current === next.cardId) freshTableRef.current = null; // 그 표를 골랐으면 '첫 누름'은 끝 — 이어 오는 두 번 누르기는 칸으로
+    const previous = tableSelectionRef.current;
+    if (previous?.editing && (previous.cardId !== next.cardId || previous.row !== next.row || previous.col !== next.col)) tableInputRef.current?.();
+    tableSelectionRef.current = next; setTableSelection(next);
+    if (selectedRef.current.size !== 1 || !selectedRef.current.has(next.cardId)) setSelected(new Set([next.cardId]));
+    setSelectedGroupIds(previous => previous.size ? new Set() : previous);
+  };
+  useEffect(() => {
+    const target = tableSelectionRef.current;
+    if (!target) return;
+    const card = cards.find(card => card.id === target.cardId), table = card?.kind === "table" ? normalizeTableCard(card).table : null;
+    const valid = scene.id === cardsSceneId && selected.size === 1 && selected.has(target.cardId) && !selectedGroupIds.size
+      && table && card?.locked !== true && !lockedCardIds.has(target.cardId)
+      && (target.row === undefined || (target.row < table.rows.length && target.col! < table.cols.length))
+      && (!target.axis || (Number.isInteger(target.index) && target.index! >= 0 && target.index! < (target.axis === "row" ? table.rows.length : table.cols.length)))
+      && tableSelectionCells(target).every(cell => cell.row >= 0 && cell.row < table.rows.length && cell.col >= 0 && cell.col < table.cols.length);
+    if (!valid) { tableInputRef.current = null; tableSelectionRef.current = null; setTableSelection(null); }
+  }, [scene.id, cardsSceneId, selected, selectedGroupIds, cards, lockedCardIds]);
   const comfyOperation = captureOperationContext({ scope: "personal", id: null, name: null });
   const flushPending = () => { canvasSession.flush(); };
   const flushPendingRef = useRef(flushPending);
@@ -1458,8 +1638,8 @@ export function SceneBoard({
       const c = cards.find((cc) => cc.id === ids[0]);
       if (c && c.kind === "generation") {
         // ★연결 상태로 정규화 — 저장 refs 가 비어도 연결된 레퍼런스를 다시 모아 프롬프트·생성에 반영한다
-        //  ('캔버스에서 연결=레퍼런스'). @·드래그로 직접 넣은 참조는 reconcileRefs 가 보존.
-        const normRefs = reconcileRefs(c.refs || [], gatherTarget(c.id, cards, edges));
+        //  ('캔버스에서 연결=레퍼런스'). @·드래그로 직접 넣은 참조는 reconcileRefs 가 보존(List 로 새로 온 것은 List 차례 자리).
+        const normRefs = reconcileCanvasReferences(c.refs || [], c.id, cards, edges, genDataRef.current);
         // 저장값과 다르면(=연결됐는데 refs 가 비었던 깨진 카드) 한 번 고쳐 저장(undo 대상). 재수집은
         //  idempotent 라 다음 커밋에서 지문이 같아 멈춘다(루프·undo 오염 없음).
         if (sceneRefFingerprint(c.refs || []) !== sceneRefFingerprint(normRefs)) {
@@ -1541,9 +1721,6 @@ export function SceneBoard({
     const live = new Set(cards.map((c) => c.id));
     for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
   }, [cards]);
-
-  const gatherTarget = (cardId: string, cards: SceneCard[], edges: SceneEdge[]): SceneRef[] =>
-    gatherCanvasReferences(cardId, cards, edges, genDataRef.current);
 
   // 노드 복사, 캡처 붙여넣기, 에셋/파일 드롭은 전용 훅이 브라우저 이벤트와 업로드 수명주기를 맡는다.
   // 폴더 창 등에서 끌어 놓은 생성물 → 놓은 자리에 생성물 카드(Draft 소스 카드와 같은 종류, Jay 2026-10-22). 생성물을 실제로 읽어
@@ -1686,6 +1863,7 @@ export function SceneBoard({
     find: onFindRefs,
   };
   const runIoAction = (action: SceneIoAction) => {
+    if ((action === "keep" || action === "export") && cardsRef.current.some(card => card.kind === "page")) { flashMsg(t(PAGE_EXPORT_MESSAGE)); return; }
     if (action === "keep") onKeepScene?.(getCamera);
     else if (action === "keeps") onOpenSceneKeeps?.();
     else if (action === "import") sceneFileRef.current?.click();
@@ -1743,6 +1921,7 @@ export function SceneBoard({
     setEdgesToCut((ids) => (ids.size ? new Set() : ids));
     setCardMenu(null);
     setNodePicker(null);
+    setRailTool("select");
     setTempWire(null);
     setEditTextId(null);
     setEditingGroupId(null);
@@ -1761,13 +1940,22 @@ export function SceneBoard({
     setSConfirm(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene.id]);
+  const onTableDrag = useSceneTableResize({ beginDrag, settle: settleDrag, hold: () => holdMove(), release: () => endMoveGesture(),
+    target: canvasSession.target,
+    registerFinish: finish => { tableDragFinishRef.current = finish; },
+    current: id => !switchingRef.current && cardsSceneId === scene.id && !lockedCardIds.has(id) ? cardsRef.current.find(card => card.id === id) : undefined,
+    zoom: () => zoomRef.current, commit: editSelectedTable, finishText: () => { finishTableEditing(); flushPending(); } });
+  const spotRef = useRef<{ hit: Set<string> } | null>(null); // 아래 필터 스포트라이트 판정(spot)을 크기 조절이 읽는다
   const onResizeDown = useSceneCardResize({
     cardsRef, zoomRef, gestures: canvasSession.gestures, beginDrag,
     onEnd: () => endMoveGesture(), hold: () => holdMove(),
+    cardSize: card => ({ w: widthOf(card), h: heightOf(card) }),
     defaultSize: { w: CARD_W, h: CARD_H }, minSize: { w: CARD_MIN_W, h: CARD_MIN_H },
+    // 스포트라이트 카드는 가운데 기준 1.35배 — 오른쪽 아래 손잡이는 크기 1 늘 때 (1+1.35)/2 움직인다(scene.css .spot-hit 와 같이)
+    visualScale: id => spotRef.current?.hit.has(id) ? (1 + SPOT_SCALE) / 2 : 1,
   });
 
-  // ── S4: 출력 포트 드래그 → 입력 포트에 놓으면 연결 · 엣지 클릭으로 해제 ──
+  // ── S4: 출력 포트 드래그 → 입력 포트에 놓으면 연결 · 연결선을 잡아 끌면 다시 잇기(아래 onEdgeDown) ──
   // 여러 연결을 한 번에 추가(중복·자기연결 제외). 다중 레퍼런스 일괄 연결·c 자동연결에서 재사용.
   const addEdges = (pairs: Array<[string, string]>, role?: SceneEdgeRole, comfyInput?: string) => { commitDocument({ type: "connectCards", pairs, role, comfyInput }); };
   // 생성 카드에 놓은 칸 — 칸 점 위면 그 점, 아니면 놓은 높이에 가장 가까운 모델·레퍼런스·텍스트 점(세트 칸은 Set 노드 전용).
@@ -1782,27 +1970,28 @@ export function SceneBoard({
   const removeEdge = (id: string) => removeEdges([id]);
   // 여러 연결을 한 번에 끊기(가위 드래그) — 실제로 사라지는 게 있을 때만 반영/저장.
   const removeEdges = (ids: string[]) => { commitDocument({ type: "disconnectEdges", edgeIds: ids }); };
+  // 끄는 선 끝이 Comfy 카드 위일 때 놓일 입력 이름·거절 사유(새 연결·다시 잇기 공용). links = 판정에 쓸 선(다시 잇기는 옮기는 선을 뺀다).
+  const comfyWireHint = (sourceId: string, el: HTMLElement | null | undefined, links: SceneEdge[]) => {
+    const toId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
+    const byId = new Map(cardsRef.current.map(card => [card.id, card]));
+    const source = byId.get(sourceId), to = toId && !lockedSceneCardIds(groupsRef.current).has(toId) ? byId.get(toId) : undefined;
+    if (!source || to?.kind !== "comfy" || source === to) return { hint: undefined, rejected: false };
+    const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+    const reason = comfyConnectionReason(source, to, byId, links, key);
+    const target = selectComfyInput(source, to, byId, links, key);
+    return { hint: reason || (canConnect(source, to, byId, links) && comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined), rejected: !!reason };
+  };
 
   const onOutPortDown = (e: React.MouseEvent, cardId: string) => {
     e.stopPropagation();
     e.preventDefault();
+    if (lockedSceneCardIds(groupsRef.current).has(cardId)) return;
     const p0 = toCanvas(e.clientX, e.clientY);
     setTempWire({ fromId: cardId, x2: p0.x, y2: p0.y });
     const move = (ev: MouseEvent) => {
       const p = toCanvas(ev.clientX, ev.clientY);
       const el = document.elementFromPoint?.(ev.clientX, ev.clientY) as HTMLElement | null | undefined;
-      const toId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
-      const byId = new Map(cardsRef.current.map(card => [card.id, card]));
-      const source = byId.get(cardId), to = toId ? byId.get(toId) : undefined;
-      let hint: string | undefined, rejected = false;
-      if (source && to?.kind === "comfy" && source !== to) {
-        const key = el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
-        const reason = comfyConnectionReason(source, to, byId, edgesRef.current, key);
-        const target = selectComfyInput(source, to, byId, edgesRef.current, key);
-        hint = reason || (canConnect(source, to, byId, edgesRef.current) && comfyRoleBindings(to.comfyCfg) && target !== undefined ? comfyInputPorts(to.comfyCfg).find(port => port.key === target)?.name : undefined);
-        rejected = !!reason;
-      }
-      setTempWire({ fromId: cardId, x2: p.x, y2: p.y, hint, rejected });
+      setTempWire({ fromId: cardId, x2: p.x, y2: p.y, ...comfyWireHint(cardId, el, edgesRef.current) });
     };
     const up = (ev: MouseEvent) => {
       setTempWire(null);
@@ -1812,7 +2001,7 @@ export function SceneBoard({
       // 규칙)은 아래 canConnect 가 이미 거르므로 안전하다.
       const cardEl = el?.closest(".scene-card") as HTMLElement | null;
       const toId = cardEl?.dataset.id;
-      if (!toId) return;
+      if (!toId || lockedSceneCardIds(groupsRef.current).has(toId)) return;
       const toCard = cardsRef.current.find((c) => c.id === toId);
       if (!toCard) return;
       // ① 다중 레퍼런스 일괄 연결 — 드래그한 카드가 선택에 포함돼 있으면, 같은 종류(레퍼런스/생성)로
@@ -1839,25 +2028,92 @@ export function SceneBoard({
     beginDrag(move, up, () => setTempWire(null), undefined, () => setTempWire(null)); // blur·Esc: 연결 없이 임시선·이름을 함께 지운다.
   };
 
+  // ── 연결선 다시 잇기(Jay 2026-12-04) — 회색 선 어디든 잡아 끌면 잡은 점에서 더 가까운 쪽 끝이 떨어져 따라온다.
+  //  카드에 놓기 = 그 카드로 옮김(reconnectEdge, 되돌리기 한 번) · 빈 곳 = 끊기 · Esc = 원래대로 · 끌지 않고 뗌 = 아무 일 없음.
+  //  곡선은 가운데 점 대칭이라 두 끝까지의 거리만 비교하면 된다. GPU 판(줌·이동 중)은 SVG 선이 없어 잡히지 않는다.
+  type EdgeEnds = { id: string; from: string; to: string; x1: number; y1: number; x2: number; y2: number };
+  const grabRingRef = useRef<SVGGElement>(null);
+  const nearEndIsTo = (line: EdgeEnds, p: { x: number; y: number }) =>
+    (p.x - line.x2) ** 2 + (p.y - line.y2) ** 2 < (p.x - line.x1) ** 2 + (p.y - line.y1) ** 2;
+  // 올린 선의 떨어질 끝에 잡는 고리 — 마우스가 움직일 때마다 보드를 다시 그리지 않게 DOM 에 바로 쓴다.
+  const showGrabRing = (ev: React.MouseEvent, line: EdgeEnds) => {
+    const ring = grabRingRef.current;
+    if (!ring || tempWire) return;
+    const to = nearEndIsTo(line, toCanvas(ev.clientX, ev.clientY));
+    ring.setAttribute("transform", `translate(${to ? line.x2 : line.x1} ${to ? line.y2 : line.y1})`);
+    ring.style.display = "inline";
+  };
+  const hideGrabRing = () => { if (grabRingRef.current) grabRingRef.current.style.display = "none"; };
+  const onEdgeDown = (e: React.MouseEvent, line: EdgeEnds) => {
+    if (e.button !== 0 || cutHeld || railTool !== "select") return; // 가위·도구 막대·가운데 단추 화면 이동은 보드 몫
+    e.stopPropagation();
+    e.preventDefault();
+    const locked = lockedSceneCardIds(groupsRef.current);
+    if (locked.has(line.from) || locked.has(line.to)) return;
+    const rev = !nearEndIsTo(line, toCanvas(e.clientX, e.clientY)); // 보내는 쪽 끝이 떨어짐
+    const keep = rev ? line.to : line.from;
+    const anchor = rev ? { x: line.x2, y: line.y2 } : { x: line.x1, y: line.y1 };
+    const others = () => edgesRef.current.filter(edge => edge.id !== line.id);
+    const sx = e.clientX, sy = e.clientY;
+    let started = false;
+    const far = (ev: MouseEvent) => started || (started = Math.hypot(ev.clientX - sx, ev.clientY - sy) >= 4);
+    const move = (ev: MouseEvent) => {
+      if (!far(ev)) return;
+      hideGrabRing();
+      const p = toCanvas(ev.clientX, ev.clientY);
+      const el = document.elementFromPoint?.(ev.clientX, ev.clientY) as HTMLElement | null | undefined;
+      setTempWire({ fromId: keep, x2: p.x, y2: p.y, edgeId: line.id, anchor, rev, ...(rev ? {} : comfyWireHint(line.from, el, others())) });
+    };
+    const up = (ev: MouseEvent) => {
+      setTempWire(null);
+      const old = edgesRef.current.find(edge => edge.id === line.id);
+      if (!far(ev) || !old) return;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const dropId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
+      if (!dropId) {
+        // 끊기는 판 바탕(펼친 그룹 틀 안 포함)에 놓을 때만 — 접힌 그룹 막대·그룹 이름표·단추·막대 위는 아무 일 없음(묶음 리뷰 8 A3)
+        if (el && (el === scrollRef.current || el.closest(".scene-canvas, .scene-gpu-board"))
+          && !el.closest('.scene-group.collapsed, [class*="scene-group-"], .scene-object-toolbar, button, input, textarea, select')) removeEdge(line.id);
+        return;
+      }
+      if (dropId === keep || lockedSceneCardIds(groupsRef.current).has(dropId)) return;
+      const byId = new Map(cardsRef.current.map(card => [card.id, card] as const));
+      const drop = byId.get(dropId), source = rev ? drop : byId.get(old.from), target = rev ? byId.get(old.to) : drop;
+      if (!source || !target) return;
+      const comfyInput = rev ? old.comfyInput : el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput;
+      if (rev ? dropId === old.from : dropId === old.to && (comfyInput ?? old.comfyInput) === old.comfyInput) return; // 제자리
+      const reason = comfyConnectionReason(source, target, byId, others(), comfyInput);
+      if (reason) { flashMsg(`✕ ${reason}`); return; }
+      const role = rev ? old.role : source.kind === "input" && target.kind === "generation"
+        ? laneFromDrop(target, el, toCanvas(ev.clientX, ev.clientY).y) : undefined;
+      if (!commitDocument({ type: "reconnectEdge", edgeId: old.id, from: source.id, to: target.id, role, comfyInput }))
+        flashMsg("✕ 여기로는 옮길 수 없습니다");
+    };
+    beginDrag(move, up, () => setTempWire(null), undefined, () => setTempWire(null)); // blur·Esc: 선은 그대로 두고 임시선만 지운다.
+  };
+
   // ── 노드 생성(Tab 피커·단축키 공용) ─────────────────────────────────────────
   // 마우스 위치(캔버스 위)를 새 노드 좌상단 좌표로. 캔버스 밖이면 화면 중앙 폴백.
+  const centerSpawn = (): { x: number; y: number } => {
+    const rect = scrollRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 200, y: 200 };
+    const c = toCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return { x: Math.round(c.x - CARD_W / 2), y: Math.round(c.y - CARD_H / 2) };
+  };
   const cursorSpawn = (): { x: number; y: number } => {
     const m = lastMouseRef.current;
-    const rect = scrollRef.current?.getBoundingClientRect();
     if (m.over) {
       const p = toCanvas(m.x, m.y);
       return { x: Math.round(p.x - CARD_W / 2), y: Math.round(p.y - CARD_H / 2) };
     }
-    if (rect) {
-      const c = toCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      return { x: Math.round(c.x - CARD_W / 2), y: Math.round(c.y - CARD_H / 2) };
-    }
-    return { x: 200, y: 200 };
+    return centerSpawn();
   };
   // 새 노드 한 개 생성(연결 없음) — text/model/list/generation. 선택 후 저장.
   const createNode = (kind: SceneCardKind, pos?: { x: number; y: number }) => {
     const id = uid();
-    if (commitDocument({ type: "createNode", id, kind, position: pos ?? cursorSpawn() })) setSelected(new Set([id]));
+    if (!commitDocument({ type: "createNode", id, kind, position: pos ?? cursorSpawn() })) return;
+    setSelected(new Set([id]));
+    return id;
   };
   // 'New'(빈 생성 카드) 생성 — 선택된 카드(들)에서 새 카드로 자동 연결(부적합 소스는 제외). 아무것도
   // 선택 안 했으면 단독. pos 있으면 그 위치(피커), 없으면 선택 오른쪽/마우스 위치에.
@@ -1895,15 +2151,6 @@ export function SceneBoard({
   const setNodeSetTagsText = (cardId: string, tagsText: string) => {
     commitDocument({ type: "editSetTags", cardId, tagsText });
   };
-  // head 노드 글씨 색 저장.
-  const setNodeColor = (cardId: string, color: string) => {
-    commitDocument({ type: "setNodeColor", cardId, color });
-  };
-  // head 노드 글씨 크기 저장(12~200px 클램프). 박스는 측정으로 자동 맞춰진다.
-  const setNodeFontSize = (cardId: string, fontSize: number) => {
-    commitDocument({ type: "setNodeFontSize", cardId, fontSize });
-  };
-
   // 노드별 배치수 설정 — 카드에 저장해 노드마다 각자 관리(1~4). 씬 저장으로 유지.
   const setCardBatch = (cardId: string, n: number) => {
     commitDocument({ type: "setCardBatch", cardId, count: n });
@@ -2119,7 +2366,7 @@ export function SceneBoard({
   const reorderListToIndex = (listId: string, fromCardId: string, insertIndex: number) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const li = collectListInputs(listId, byId, resolvePortEdges(byId, edgesRef.current));
-    const order = [...(li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
+    const order = [...(li.kind === "set" ? li.setCardIds : li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
     const fi = order.indexOf(fromCardId);
     if (fi < 0) return;
     let ti = insertIndex;
@@ -2135,7 +2382,7 @@ export function SceneBoard({
   const reorderListMultiToIndex = (listId: string, movingCids: string[], insertIndex: number) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const li = collectListInputs(listId, byId, resolvePortEdges(byId, edgesRef.current));
-    const order = [...(li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
+    const order = [...(li.kind === "set" ? li.setCardIds : li.kind === "reference" ? li.referenceCardIds : li.sourceIds)];
     const movingSet = new Set(movingCids.filter((c) => order.includes(c)));
     if (!movingSet.size) return;
     if (movingSet.size === 1) return reorderListToIndex(listId, [...movingSet][0], insertIndex);
@@ -2281,9 +2528,8 @@ export function SceneBoard({
   // ── 색/비활성은 '대상 gid 배열'만 받는 command — 캔버스/팝업 두 레이어가 같은 로직 재사용 ──
   // 레이어별 '선택 → 대상 gid' 변환.
   const canvasSelGids = () =>
-    [...selectedRef.current]
-      .map((id) => cardsRef.current.find((c) => c.id === id)?.genId)
-      .filter((x): x is string => !!x);
+    cardsRef.current.filter(card => selectedRef.current.has(card.id) && !immovableCardIdsRef.current.has(card.id))
+      .flatMap(card => card.genId ? [card.genId] : []);
   const setSelColor = (color: string) => applyColorToGids(canvasSelGids(), color);
 
   // 팝업/재생성에서 특정 변형을 카드의 '대표(현재 표시)'로 바꾼다.
@@ -2296,7 +2542,7 @@ export function SceneBoard({
   const rectFromCards = (ids: string[]) =>
     groupRectFromCards(
       ids,
-      new Map(cardsRef.current.map((card) => [card.id, card] as const)),
+      new Map(cardsRef.current.map((card) => [card.id, displayStrokeCard(card)] as const)),
       (card) => ({ w: widthOf(card), h: heightOf(card) }),
     );
   // pruneGroups(삭제·유령 카드 정리)는 순수 계산이라 sceneDerive.ts 로 분리(테스트 대상).
@@ -2316,6 +2562,19 @@ export function SceneBoard({
       setSelectedGroupIds(new Set([id]));
     }
   };
+  const selectLockedGroup = (event: React.MouseEvent, id: string) => {
+    setSelected(new Set());
+    setSelectedGroupIds(previous => sceneGroupClickSelection(previous, id, event.shiftKey || event.ctrlKey || event.metaKey));
+  };
+  const lockedCardTarget = (target: EventTarget) => {
+    const id = (target as HTMLElement).closest?.<HTMLElement>(".scene-card")?.dataset.id;
+    return id && lockedSceneCardIds(groupsRef.current).has(id) ? id : null;
+  };
+  useLayoutEffect(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && lockedCardTarget(active)) active.blur();
+    if (editTextId && (lockedCardIds.has(editTextId) || cards.some(card => card.id === editTextId && isLockedNote(card)))) setEditTextId(null);
+  }, [lockedCardIds, cards, editTextId]);
   const groupControlIds = (id: string) =>
     sceneGroupControlTargetIds(selectedGroupIdsRef.current, id);
   const activateGroupControl = (id: string) => {
@@ -2329,13 +2588,10 @@ export function SceneBoard({
   const toggleGroupCollapsed = (id: string) => { commitDocument({ type: "toggleGroupsCollapsed", groupIds: groupControlIds(id), anchorId: id }); };
   const setGroupColor = (id: string, color?: string) => { commitDocument({ type: "colorGroups", groupIds: groupControlIds(id), color }); };
   const setSelectedGroupsColor = (color?: string) => {
-    commitDocument({ type: "colorGroups", groupIds: [...selectedGroupIdsRef.current], color });
+    const groupIds = groupsRef.current.filter(group => selectedGroupIdsRef.current.has(group.id) && !group.locked).map(group => group.id);
+    if (groupIds.length) commitDocument({ type: "colorGroups", groupIds, color });
   };
-  // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
-  const deleteCards = (ids: string[]) => {
-    if (!ids.length) return;
-    const idset = new Set(ids);
-    commitDocument({ type: "removeCards", cardIds: ids });
+  const clearDeletedCardState = (idset: ReadonlySet<string>) => {
     setSelected(new Set());
     // 삭제된 카드가 리스트/렌더 행 선택에 있으면 그 항목만 걷어낸다(리스트 노드 자체가 지워지면 통째 해제).
     setRowSel((prev) => {
@@ -2345,6 +2601,25 @@ export function SceneBoard({
       return cids.size === prev.cids.size ? prev : { listId: prev.listId, cids };
     });
     setCardMenu((m) => (m && idset.has(m) ? null : m)); // 삭제된 카드의 팝업은 닫는다
+  };
+  // ── 카드 삭제(선택) — 내 것·미공유·비최종 변형만 휴지통, 공유/최종/남의 것은 라이브러리에 보존 ──
+  const deleteCards = (ids: string[]) => {
+    ids = ids.filter(id => !cardsRef.current.some(card => card.id === id && isLockedNote(card)));
+    const pageGone = cardsRef.current.some(card => card.kind === "page" && ids.includes(card.id));
+    if (!ids.length || !commitDocument({ type: "removeCards", cardIds: ids })) return;
+    clearDeletedCardState(new Set(ids));
+    // 페이지 카드는 입구일 뿐 — 페이지는 남는다는 걸 바로 알린다(Jay 12-02, 지운 페이지가 남은 줄 알았다)
+    if (pageGone) flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다"));
+  };
+  const deleteSelectedGroups = (id: string) => {
+    const before = cardsRef.current;
+    if (!commitDocument({ type: "deleteGroups", groupIds: groupControlIds(id) })) return;
+    const remaining = new Set(cardsRef.current.map(card => card.id));
+    const removed = before.filter(card => !remaining.has(card.id));
+    clearDeletedCardState(new Set(removed.map(card => card.id)));
+    if (removed.some(card => card.kind === "page")) flashMsg(t("페이지는 떨어진 페이지 목록에 남아 있습니다"));
+    setSelectedGroupIds(new Set());
+    setColorPopId(null);
   };
 
   // ── 캔버스 선택 → App 선택바(프롬프트 위 topSlot)로 결과 카드들 올리기 + 삭제 명령형 핸들 ──
@@ -2430,27 +2705,32 @@ export function SceneBoard({
   const createNodeFromPicker = (kind: SceneCardKind) => {
     const picker = nodePickerRef.current;
     if (!picker) return;
-    const at = { x: picker.cx, y: picker.cy };
+    const at = picker.center ? centerSpawn() : { x: picker.cx, y: picker.cy };
     setNodePicker(null);
-    if (kind === "generation") createGenerationConnected(at);
+    // 페이지는 막대 페이지 칸과 같은 관문(placePage)으로만 만든다 — 막대가 막히는 창이면 안내만
+    if (kind === "page") {
+      if (pageBlockedHere()) flashMsg(t("페이지는 메인 창에서만 만들 수 있어요"));
+      else void placePage({ x: Math.round(at.x), y: Math.round(at.y) });
+    } else if (kind === "generation") createGenerationConnected(at);
     else createNode(kind, at);
   };
 
-  const toggleNodePicker = (): boolean => {
+  const toggleNodePicker = (anchor?: DOMRect): boolean => {
     if (nodePickerRef.current) {
       setNodePicker(null);
       return true;
     }
     const mouse = lastMouseRef.current;
     const rect = scrollRef.current?.getBoundingClientRect();
-    if (!mouse.over || !rect) return false;
+    if ((!anchor && !mouse.over) || !rect) return false;
 
     const canvasPoint = toCanvas(mouse.x, mouse.y);
-    const menuWidth = 150;
+    setNodeQuery("");
+    const menuWidth = 200;
     // 피커 높이 = 실제 항목 수 파생 — 9행 하드코딩이 실제 11종과 어긋나 하단에서 넘치던 버그 수정.
-    const menuHeight = SCENE_NODE_CATALOG.length * 29 + 10;
-    let screenX = mouse.x - rect.left;
-    let screenY = mouse.y - rect.top;
+    const menuHeight = Math.min(SCENE_NODE_CATALOG.length * 36 + 54, rect.height - 8);
+    let screenX = anchor ? anchor.right - rect.left + 8 : mouse.x - rect.left;
+    let screenY = anchor ? Math.max(4, Math.min(anchor.top - rect.top, rect.height - menuHeight - 4)) : mouse.y - rect.top;
     if (screenX + menuWidth > rect.width) {
       screenX = Math.max(4, rect.width - menuWidth - 4);
     }
@@ -2462,9 +2742,96 @@ export function SceneBoard({
       sy: screenY,
       cx: Math.round(canvasPoint.x - CARD_W / 2),
       cy: Math.round(canvasPoint.y - CARD_H / 2),
+      center: !!anchor,
     });
     return true;
   };
+
+  const pageList = useMemo(() => (pageScenes ?? [scene]).map(item => item.id === scene.id ? { ...item, cards } : item), [pageScenes, scene, cards]);
+  const pageRetry = useRef<{ account: string; parentId: string; pageId: string } | null>(null);
+  const pageToolTarget = useRef<{ account: string; parentId: string } | null>(null);
+  useEffect(() => {
+    const wanted = pageToolTarget.current;
+    if (!wanted) return;
+    pageToolTarget.current = null;
+    if (wanted.account === getAccountNamespace() && wanted.parentId === scene.id) setRailTool("page");
+  }, [scene.id]);
+  const pageBusy = useRef(false);
+  // 막대 페이지 칸·노드 메뉴 Page 가 함께 막히는 창(씬별 창이거나 탭 주인이 아님)
+  const pageBlockedHere = () => !!currentSceneWindow() || !ownsTabList();
+  const pageAllowed = () => showObjectToolbar && ownsTabList() && !currentSceneWindow() && ownsScene(canvasSceneTarget(scene.id))
+    && listScenes(null).some(item => item.id === scene.id)
+    && !isSceneTrashed(listScenes(null), scene.id) && !relationProblem(listScenes(null), scene.id) && depthOf(listScenes(null), scene.id) < PAGE_MAX_DEPTH;
+  const openPage = (id: string) => {
+    if (isSceneTrashed(listScenes(null), id)) return false;
+    if (currentSceneWindow()) {
+      void requestPageOpen(id).then(result => flashMsg(t(result === "opened" ? "페이지를 메인 창에서 열었습니다. 이 창에서는 페이지를 만들 수 없어요" : result === "timeout" ? "페이지 열기 응답이 없습니다. 메인 창을 확인하세요" : "페이지를 열 수 없습니다")));
+      return false;
+    } else return onOpenScene?.(id);
+  };
+  const openPageCard = (card: SceneCard) => {
+    const list = listScenes(null).map(item => item.id === scene.id ? { ...item, cards: cardsRef.current } : item);
+    if (card.pageId && entryOf(list, scene.id, card.pageId)?.id === card.id) openPage(card.pageId);
+    else flashMsg(t("페이지를 찾을 수 없습니다"));
+  };
+  const placePage = async (position: { x: number; y: number }, existingId?: string) => {
+    if (pageBusy.current || !pageAllowed()) { flashMsg(t(PAGE_RELATION_MESSAGE)); return; }
+    pageBusy.current = true;
+    const account = getAccountNamespace(), parentId = scene.id;
+    const current = () => getAccountNamespace() === account && sceneIdRef.current === parentId && canvasSession.snapshot() !== undefined && pageAllowed();
+    try {
+      const before = canvasSession.flush();
+      if (!before.queued || !await before.confirmed || !current()) return;
+      const retry = pageRetry.current, pages = listScenes(null);
+      if (retry && (retry.account !== account || !pages.some(item => item.id === retry.pageId)
+        || (isSceneTrashed(pages, retry.pageId) || relationProblem(pages, retry.pageId)) || effectiveParent(pages, retry.pageId)?.id !== retry.parentId)) pageRetry.current = null;
+      let pageId = existingId ?? (pageRetry.current?.account === account && pageRetry.current.parentId === parentId ? pageRetry.current.pageId : undefined);
+      if (!pageId) {
+        const all = listScenes(null), parent = all.find(item => item.id === parentId)!;
+        const write = confirmSceneWrite(() => createScene(null, nextPageName(all, parentId), { pageOf: { parentId }, workspace: parent.workspace }));
+        if (!write.value) return;
+        pageId = write.value.id;
+        pageRetry.current = { account, parentId, pageId };
+        onPageScenesChanged?.(pageId);
+        if (!await write.confirmed) { flashMsg(t("페이지 저장을 확인하지 못했습니다. 다시 놓기로 이어서 시도하세요")); return; }
+      }
+      const latest = listScenes(null);
+      if (pageRetry.current?.pageId === pageId && (!latest.some(item => item.id === pageId)
+        || (isSceneTrashed(latest, pageId) || relationProblem(latest, pageId)) || effectiveParent(latest, pageId)?.id !== parentId)) pageRetry.current = null;
+      if (!current() || !listPersistedScenes(null).some(item => item.id === pageId) || (isSceneTrashed(latest, pageId) || relationProblem(latest, pageId)) || effectiveParent(latest, pageId)?.id !== parentId) {
+        flashMsg(t(latest.some(item => item.id === pageId) ? "페이지는 떨어진 페이지 목록에 남아 있습니다" : "페이지를 찾을 수 없습니다")); return;
+      }
+      if (entryOf(latest, parentId, pageId) || cardsRef.current.some(card => card.kind === "page" && card.pageId === pageId)) {
+        pageRetry.current = null; setRailTool("select"); return;
+      }
+      const id = uid();
+      const write = confirmSceneWrite(() => commitDocument({ type: "createPage", id, pageId: pageId!, position }));
+      if (!write.value || !await write.confirmed) { flashMsg(t("페이지 입구 저장을 확인하지 못했습니다. 페이지 내용은 보존됩니다")); return; }
+      pageRetry.current = null;
+      if (current()) { setSelected(new Set([id])); setSelectedGroupIds(new Set()); setRailTool("select"); }
+    } finally { pageBusy.current = false; }
+  };
+  const pageCenter = () => { const box = scrollRef.current?.getBoundingClientRect(); return box ? toCanvas(box.left + box.width / 2, box.top + box.height / 2) : { x: 0, y: 0 }; };
+  const chooseRailTool = (tool: SceneRailTool) => {
+    if (backgroundKeysBlocked() || cardMenuRef.current) return;
+    settleDrag();
+    const active = document.activeElement as HTMLElement | null;
+    if (active && scrollRef.current?.contains(active) && isSceneTextEntryTarget(active)) active.blur();
+    finishTableEditing();
+    setNodePicker(null);
+    if (tool === "page" && !pageAllowed()) { flashMsg(t(PAGE_RELATION_MESSAGE)); return; }
+    setRailTool((tool === "memo" || tool === "table" || tool === "page") && railTool === tool ? "select" : tool);
+    scrollRef.current?.focus({ preventScroll: true });
+  };
+  const finishMemoEditing = () => {
+    if (cardsRef.current.find(card => card.id === editTextIdRef.current)?.kind !== "memo") return;
+    // 막대는 초점을 유지하므로 기록을 바꾸기 전에 메모의 글쓰기를 끝낸다.
+    scrollRef.current?.querySelector<HTMLTextAreaElement>(".scene-memonode-edit")?.blur();
+    editTextIdRef.current = null;
+    setEditTextId(null);
+  };
+  const undoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishTableEditing(); finishMemoEditing(); undo(); } };
+  const redoCanvas = () => { if (!moveHeldRef.current && !backgroundKeysBlocked() && !cardMenuRef.current) { finishTableEditing(); finishMemoEditing(); redo(); } };
 
   // 'c' 자동 연결 — 규칙은 lib/sceneAutoConnect(순수)에. 텍스트→생성·레퍼런스/리스트→텍스트는 위치와 무관하게 고정.
   const autoConnectSelection = (): boolean => {
@@ -2517,12 +2884,13 @@ export function SceneBoard({
 
   useSceneKeyboardShortcuts({
     isFrozen: () => switchingRef.current, // 씬을 바꾸는 틈 — 아직 보이는 것은 떠난 씬의 카드다(위 switchingRef)
-    isTextEditing: () => !!editTextIdRef.current,
+    isTextEditing: () => !!editTextIdRef.current || !!tableSelectionRef.current?.editing,
     isPopupOpen: () => !!cardMenuRef.current,
     isPickerOpen: () => !!nodePickerRef.current,
     selectionCount: () => selectedRef.current.size,
     onEscape: () => {
       if (escBlockedRef.current) return; // 위에 뜬 창(정보)의 Esc — 그 창이 닫힌다
+      if (railTool !== "select" && !nodePickerRef.current && !cardMenuRef.current && !colorPopId) { if (!discardDrag()) settleDrag(); setRailTool("select"); return; }
       const target = sceneEscapeTarget({
         colorOpen: !!colorPopId,
         pickerOpen: !!nodePickerRef.current,
@@ -2542,6 +2910,9 @@ export function SceneBoard({
       //  손잡이의 onDiscard). 위에 뜬 색 창·노드 선택기(끄는 중에도 Tab 으로 열린다)·결과 창이 먼저 닫히고, 그다음이 끌기, 선택 해제는 마지막이다
       //  (Codex 코드 리뷰 P2). 선택은 그대로다 — 끌기를 버린 Esc 가 선택까지 풀지 않는다. 버릴 끌기가 없으면(범위 선택·판 밀기·가위) 평소대로.
       else if (discardDrag()) return;
+      else if (tableSelectionRef.current && (tableSelectionRef.current.axis || tableSelectionRef.current.row !== undefined || tableSelectionRef.current.cells !== undefined)) {
+        selectTablePart({ cardId: tableSelectionRef.current.cardId });
+      }
       else if (target === "selection") {
         setSelected(new Set());
         setSelectedGroupIds(new Set());
@@ -2557,14 +2928,15 @@ export function SceneBoard({
     },
     onPopupTag: () => false, // 태그 키는 창의 격자가 받는다(카드 안 인라인 편집) — 씬은 손대지 않는다
     onCreateNode: createNodeFromPicker,
-    onTogglePicker: toggleNodePicker,
+    onTogglePicker: () => toggleNodePicker(),
     // 카드·그룹을 누르고 있는 동안(끌기 세션)에는 받지 않는다 — 끄는 중에 되돌리면 다음 움직임이 그 취소를 덮고 다시 실행 기록도
     //  지워졌다. 범위 선택 중의 Ctrl+Z 는 그대로다(세션은 카드·그룹 이동만 건다 — 아래 holdMove).
-    onUndo: () => { if (!moveHeldRef.current) undo(); },
-    onRedo: () => { if (!moveHeldRef.current) redo(); },
+    onUndo: undoCanvas,
+    onRedo: redoCanvas,
     onCopy: copySelectedNodes,
     onSelectAll: () => {
-      setSelected(new Set(cardsRef.current.map((c) => c.id)));
+      setTableSelection(null);
+      setSelected(new Set(cardsRef.current.filter(card => !isLockedNote(card)).map((c) => c.id)));
       setSelectedGroupIds(new Set());
       setRowSel({ listId: "", cids: new Set() });
     },
@@ -2582,17 +2954,103 @@ export function SceneBoard({
     onTag: editSelectedTag,
     onCutHeldChange: setCutHeld,
     onAlignHeldChange: setAlignHeld,
-    onDelete: () => deleteCards([...selectedRef.current]),
+    onTableKey: event => {
+      const part = tableSelectionRef.current;
+      if (!part || part.axis || part.row === undefined || part.col === undefined || part.editing || moveHeldRef.current
+        || selectedRef.current.size !== 1 || !selectedRef.current.has(part.cardId)) return false;
+      const card = cardsRef.current.find(card => card.id === part.cardId);
+      if (card?.kind !== "table" || card.locked || lockedCardIds.has(card.id)) return false;
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        selectTablePart(moveTableCell(part, normalizeTableCard(card).table, event.key, event.shiftKey));
+        return true;
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        // 0칸도 칸 선택 상태다 — Ctrl로 뺀 직후 표 전체를 지우지 않는다.
+        editSelectedTable(card.id, { type: "clear", cells: tableSelectionCells(part) });
+        return true;
+      }
+      return false;
+    },
+    onDelete: () => {
+      const part = tableSelectionRef.current;
+      if (part?.axis && part.index !== undefined && selectedRef.current.size === 1 && selectedRef.current.has(part.cardId)) {
+        editSelectedTable(part.cardId, { type: "axis", axis: part.axis, operation: "delete", index: part.index });
+      } else if (part?.row !== undefined && part.col !== undefined) {
+        editSelectedTable(part.cardId, { type: "clear", cells: tableSelectionCells(part) });
+      } else deleteCards([...selectedRef.current]);
+    },
+    // U — 경로의 위 층 이름을 누른 것과 같은 이동(openPage: Comfy 연결 중 거절·씬 창이면 메인에 요청). 맨 위 캔버스면 키를 쓰지 않는다.
+    onUp: () => {
+      const parent = effectiveParent(pageList, scene.id);
+      if (!parent) return false;
+      openPage(parent.id);
+      return true;
+    },
     onEnter: () => {
       const [id] = selectedRef.current.size === 1 ? [...selectedRef.current] : [];
       const card = id ? cardsRef.current.find((c) => c.id === id) : undefined;
-      if (card?.kind !== "comfy" || !card.comfyCfg?.content) return false;
-      enterComfy(card.id);
+      if (card?.kind === "page") { openPageCard(card); return true; }
+      if (card?.kind === "comfy" && card.comfyCfg?.content) {
+        enterComfy(card.id);
+        return true;
+      }
+      // 결과가 있는 노드 = '생성 결과' 창, 노드에 보이던 결과를 고른 채(시안 ⑱ ⑤)
+      const ids = card && (card.kind === "generation" || card.kind === "comfy") ? variantIds(card) : [];
+      if (!card || !ids.length) return false;
+      setCardMenu(card.id);
+      setVariantPick({ cardId: card.id, generationId: card.genId && ids.includes(card.genId) ? card.genId : ids[0] });
+      return true;
+    },
+    onPopupUp: () => {
+      if (!cardMenuRef.current) return false;
+      setCardMenu(null); // 노드 선택은 그대로
       return true;
     },
     // GPU 보기 모드 — 보는 키만(표식이 꺼져 있으면 넘기지 않아 지금과 같다)
     ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
   });
+
+  // ── 퀵마크(Jay 12-02, docs/status/캔버스_퀵마크_2026-12-02.md) — Alt+1~5 = 지금 화면 저장 · 1~5 = 그 화면으로. 탭(맨 위 캔버스)마다 번호 5개,
+  //  번호에 페이지(씬 id)도 적어 다른 페이지에서 눌러도 그 페이지의 그 화면으로 간다. 보기 모드(GPU)에서도 된다 — 보는 동작이다.
+  const [quickmarkNotice, setQuickmarkNotice] = useState<QuickmarkNotice | null>(null);
+  const quickmarkSeq = useRef(0);
+  const notifyQuickmark = (kind: QuickmarkNotice["kind"], n: number, sub?: string, text?: string) =>
+    setQuickmarkNotice({ kind, n, sub, text, seq: ++quickmarkSeq.current });
+  // 설치 직전·이동 전 확인 — 같은 계정, 대상이 있고 관계가 정상이며 같은 맨 위 캔버스(관계 오류면 다른 탭으로 옮기지 않고 알림만, Codex 4차 C)
+  const quickmarkPageOk = (jump: { account: string; rootId: string; sceneId: string }) =>
+    jump.account === getAccountNamespace() && pageList.some((item) => item.id === jump.sceneId)
+    && !relationProblem(pageList, jump.sceneId) && rootOf(pageList, jump.sceneId)?.id === jump.rootId;
+  pageJumpOkRef.current = (jump) => { const full = pageJumpRef.current; return !!full && full.seq === jump.seq && quickmarkPageOk(full); };
+  useQuickmarkKeys(
+    () => !switchingRef.current && !editTextIdRef.current && !tableSelectionRef.current?.editing && !cardMenuRef.current && !nodePickerRef.current
+      && !document.querySelector(".folder-peek") && boardShown(scrollRef.current),
+    ({ n, save }) => {
+      if (moveHeldRef.current || isPanning()) return; // 카드를 쥐었거나 가운데 버튼으로 미는 중 — 키만 먹고 쉰다
+      const rootId = rootOf(pageList, scene.id)?.id ?? scene.id;
+      const scope = `canvas:${rootId}`;
+      const pageName = (id: string) => (id === rootId ? undefined : pageList.find((item) => item.id === id)?.name);
+      if (save) {
+        const center = getQuickmarkCenter();
+        if (!center) return;
+        if (!writeQuickmark(scope, n, { at: scene.id, ...center })) { notifyQuickmark("warn", n, undefined, `Quickmark ${n} not saved`); return; }
+        notifyQuickmark("set", n, pageName(scene.id));
+        return;
+      }
+      const mark = readQuickmark(scope, n);
+      if (!mark) { notifyQuickmark("empty", n); return; }
+      if (mark.at === scene.id) {
+        jumpToCenter(mark);
+        notifyQuickmark("jump", n);
+        return;
+      }
+      const jump = { seq: ++quickmarkSeq.current, account: getAccountNamespace(), rootId, sceneId: mark.at, center: mark };
+      if (!quickmarkPageOk(jump)) { notifyQuickmark("warn", n, undefined, `Quickmark ${n}: page not found`); return; }
+      if (currentSceneWindow()) { notifyQuickmark("warn", n, undefined, `Quickmark ${n}: open in main window`); return; } // 페이지는 메인 창에서 열린다
+      pageJumpRef.current = jump;
+      if (!openPage(mark.at)) { if (pageJumpRef.current === jump) pageJumpRef.current = null; return; } // 거절 — 까닭은 페이지 열기가 알린다
+      notifyQuickmark("jump", n, pageName(mark.at));
+    },
+  );
 
   // ── 마우스: 미들=팬 · 카드=이동/선택 · 배경=마퀴 복수선택 ──
   // 캔버스(카드/배경)를 클릭하면 열려 있던 프롬프트 입력창의 포커스를 해제한다 → 카드 선택 후
@@ -2605,6 +3063,10 @@ export function SceneBoard({
     //  (안 넣으면 새 끌기가 옛 좌표에서 출발해 앞의 이동이 사라진다 — Codex 코드 리뷰).
     layerMoveRef.current?.settle();
     const t = e.target as HTMLElement;
+    // capture 라 칸의 Shift/Ctrl 누름(칸이 mousedown 을 막는다)도 여기서 본다 — 카드 누름 처리가 표를 고르기 전의 고름으로
+    const pressedTable = t.closest<HTMLElement>(".scene-card-table")?.dataset.id ?? null;
+    freshTableRef.current = pressedTable && !selectedRef.current.has(pressedTable) ? pressedTable : null;
+    if (t.closest(".scene-tool-rail, .scene-memo-palette, .scene-draw-palette, .scene-object-toolbar, .scene-minimap-zoom, .scene-minimap")) return;
     if (isSceneTextEntryTarget(t)) return;
     const ae = document.activeElement as HTMLElement | null;
     // 쓰는 중인 칸 안의 '못 고치는 조각'(텍스트 카드 편집칸의 알약 — contentEditable=false 라 위 판정이 놓친다)도 칸 안의 누름이다.
@@ -2699,7 +3161,7 @@ export function SceneBoard({
   const currentGroupFrames = () =>
     deriveGroupViews(
       groupsRef.current,
-      new Map(cardsRef.current.map((card) => [card.id, card] as const)),
+      new Map(cardsRef.current.map((card) => [card.id, displayStrokeCard(card)] as const)),
       (card) => ({ w: widthOf(card), h: heightOf(card) }),
     ).map(({ g, frame }) => ({ id: g.id, frame }));
   const beginCardMove = useSceneCardMove({
@@ -2708,6 +3170,27 @@ export function SceneBoard({
     setSelected, setDraggingIds, setEjectedIds, beginDrag,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }), collectRecipe,
     gestures: canvasSession.gestures, onEnd: endMoveGesture, ejectSpeed: GROUP_EJECT_SPEED,
+    nativeResultDrag: nativeResultAvailable && !gpuView ? {
+      discard: discardDrag,
+      prepare: targets => {
+        const eligible = targets.filter(card => (card.kind === "generation" || card.kind === "comfy") && card.genId
+          && ownEntry(genDataRef.current, card.genId)?.assets?.some(asset => ["image", "video", "audio"].includes(asset.type)));
+        if (!eligible.length) return null;
+        const generationIds = [...new Set(eligible.map(card => card.genId!))], key = JSON.stringify(generationIds);
+        let drag = resultDragRef.current?.key === key && !resultDragRef.current.drag.cancelled ? resultDragRef.current.drag : null;
+        if (!drag) {
+          resultDragRef.current?.drag.cancel();
+          drag = prepareNativeGenerationDrag(generationIds, count => {
+            setResultDragHint(previous => ({ ...previous, count }));
+          });
+          resultDragRef.current = { key, drag };
+        }
+        setResultDragHint({ ids: eligible.map(card => card.id), active: false,
+          count: drag.files ?? eligible.reduce((sum, card) => sum + (ownEntry(genDataRef.current, card.genId!)?.assets?.filter(asset => ["image", "video", "audio"].includes(asset.type)).length ?? 0), 0) });
+        return drag;
+      },
+      hint: (ids, active) => setResultDragHint(previous => ({ ...previous, ids: ids.length ? previous.ids : [], active })),
+    } : undefined,
   });
   const beginGroupMove = useSceneGroupMove({
     cardsRef, groupsRef, selectedGroupIdsRef, selectedRef, toCanvas, scrollRef,
@@ -2719,15 +3202,15 @@ export function SceneBoard({
     settle: settleBoardMarquee,
     forget: forgetBoardMarquee,
   } = useSceneMarqueeSelection<string, string>({
-    selected,
+    selected: new Set([...selected].filter(id => !immovableCardIds.has(id))),
     surfaceRef: scrollRef,
     hitRootRef: canvasRef,
     // 확정할 때 ref 도 바로 맞춘다 — 확정 직후 같은 입력(Delete·카드 끌기)이 selectedRef 를 읽는다(Codex P1).
-    setSelected: setAndSync(selectedRef, setSelected),
+    setSelected,
     setMarquee,
     beginDrag,
     cellSelector: ".scene-card",
-    keyOf: (element) => element.dataset.id,
+    keyOf: (element) => element.dataset.id && !immovableCardIdsRef.current.has(element.dataset.id) ? element.dataset.id : null,
     // 사각형이 그룹을 통째로 감싸면 그룹도 함께 잡는다 — 그래야 전체를 끌 때 프레임이 남지 않는다.
     secondary: {
       selected: selectedGroupIds,
@@ -2895,6 +3378,11 @@ export function SceneBoard({
     if (e.button !== 0) return;
     // 그룹 헤더/테두리 잡기 → 선택된 그룹 전체 이동 · 제자리 클릭 = 그룹 자체 선택(Shift/Ctrl=토글)
     const grabEl = (e.target as HTMLElement).closest(".scene-group-grab") as HTMLElement | null;
+    if (grabEl?.dataset.groupId && groupsRef.current.find(group => group.id === grabEl.dataset.groupId)?.locked) {
+      e.preventDefault();
+      selectLockedGroup(e, grabEl.dataset.groupId);
+      return;
+    }
     if (grabEl?.dataset.groupId && beginGroupMove(e, grabEl.dataset.groupId)) {
       holdMove();
       return;
@@ -2906,6 +3394,14 @@ export function SceneBoard({
       //  (프레임 = rect ∪ 멤버 카드 — sceneDerive.groupFrame).
       //  선택 밖 카드를 새로 누른 것이면 종전대로 그룹 선택을 해제한다.
       if (!selectedRef.current.has(cardEl.dataset.id)) setSelectedGroupIds(new Set());
+      if (cardsRef.current.some(card => card.id === cardEl.dataset.id && isLockedNote(card))) {
+        e.preventDefault();
+        setSelected(previous => {
+          if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return new Set([cardEl.dataset.id!]);
+          const next = new Set(previous); next.has(cardEl.dataset.id!) ? next.delete(cardEl.dataset.id!) : next.add(cardEl.dataset.id!); return next;
+        });
+        return;
+      }
       beginCardMove(e, cardEl.dataset.id);
       holdMove();
       return;
@@ -2927,7 +3423,7 @@ export function SceneBoard({
   }, [colorPopId]);
   // 엣지 계산·렌더에서 카드를 id 로 매우 자주 조회한다(E×C). 선형 find 대신 Map(O(1))로 —
   // cards 가 바뀔 때만(드래그 등) 1회 재구성. 드래그 중 렌더 비용을 크게 줄인다.
-  const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, c] as const)), [cards]);
+  const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
   const cardById = (id: string) => cardsById.get(id);
   // INPUT·OUTPUT 하나만 골랐을 때 그 무선 짝 — 빨간 화살표·화면 밖 꼬리표(Jay 2026-10-29). 고른 동안만, 그리기만 한다.
   const wireTrace = selected.size === 1 ? wireTracePairs([...selected][0], cards, cardsById) : [];
@@ -3005,28 +3501,17 @@ export function SceneBoard({
   // ── 미니맵(네비게이터)용 박스·바운즈 — 카드가 바뀔 때만 재계산 ──
   const mmBoxes = useMemo(
     () =>
-      cards.map((c) => ({
-        id: c.id,
-        x: c.x,
-        y: c.y,
-        w: widthOf(c),
-        h: heightOf(c),
-        kind: c.kind,
-      })),
+      cards.map((c): MinimapBox => {
+        const box: MinimapBox = { id: c.id, ...cardRect(c), kind: c.kind };
+        // 그리기는 실제 선으로(Jay 12-03 ⑫ C — 전엔 선이 차지하는 네모 전체를 칠했다). 손상된 선은 칸으로 남긴다
+        if (c.kind === "stroke") {
+          try { box.stroke = { path: strokeGeometry(c).path, color: normalizeStrokeCard(c).color }; } catch { /* 칸으로 */ }
+        }
+        return box;
+      }),
     // heightTick: 레퍼런스 카드 높이 측정 후에도 bounds 가 정확하게 갱신되도록.
     [cards, heightTick],
   );
-  const mmBounds = useMemo(() => {
-    if (!mmBoxes.length) return null;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const b of mmBoxes) {
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.x + b.w);
-      maxY = Math.max(maxY, b.y + b.h);
-    }
-    return { minX, minY, maxX, maxY };
-  }, [mmBoxes]);
   // ★그래프 파생값 memo — 셀렉션/마퀴 드래그(selected 만 변경) 중엔 cards/edges/groups 가
   //  안 바뀌므로 아래 Set/Map·분류·정렬을 매 프레임 재계산하지 않는다(드래그 렌더 비용 절감).
   // grayOn: 비활성(회색) 카드 숨김 — 그 카드와 연결선을 렌더에서 제외(상태는 유지).
@@ -3062,10 +3547,46 @@ export function SceneBoard({
     () => new Set<string>([...grayHidden, ...collapsedMemberOf.keys()]),
     [grayHidden, collapsedMemberOf],
   );
+  const drawingStrokes = useMemo(() => cards.filter(card => card.kind === "stroke" && !hiddenIds.has(card.id)), [cards, hiddenIds]);
+  const onDrawDown = useSceneDrawing({ target: canvasSession.target, beginDrag, pathRef: drawingPathRef,
+    settings: drawSettings, toCanvas, zoom: () => zoomRef.current, strokes: drawingStrokes,
+    valid: () => !switchingRef.current && sceneIdRef.current === scene.id && cardsSceneId === scene.id && (!gpuFlag || gpuEditRef.current),
+    eligible: id => !hiddenIds.has(id) && !lockedCardIdsRef.current.has(id) && cardsById.get(id)?.kind === "stroke" && !cardsById.get(id)?.locked,
+    element: id => cardEls.current[id] ?? undefined, hold: holdMove, release: endMoveGesture,
+    create: card => { commitDocument({ type: "createStroke", card: { ...card, id: uid() } }); }, remove: deleteCards });
+  const strokeSelectionId = selected.size === 1 ? [...selected][0] : null;
+  useEffect(() => () => canvasSession.endStrokeStyle(), [scene.id, strokeSelectionId]);
   const visibleCards = useMemo(
-    () => (hiddenIds.size ? cards.filter((c) => !hiddenIds.has(c.id)) : cards),
+    () => cards.flatMap(card => {
+      if (hiddenIds.has(card.id)) return [];
+      if (card.kind === "stroke") { try { return [normalizeStrokeCard(card)]; } catch { return []; } }
+      return [card];
+    }),
     [cards, hiddenIds],
   );
+  // 필터 스포트라이트(Jay 2026-12-03 시안 A) — 색 점·골드·S·T·C 를 켜면 맞는 생성 카드(hit)만 필터 색 테두리·빛·1.35배로 띄우고 나머지 카드·선·그룹 틀은
+  //  흐린다(scene.css .spot-hit/.spot-rest). DOM 카드와 GPU 판이 이 한 판정을 같이 쓴다. 켜진 동안 결과 노드 자체의 흐림(.linb-node.dimmed)은 끈다(겹쳐 흐려지지 않게).
+  const spot = useMemo(() => {
+    const look = boardSpot({ colorFilter, tagFilter, sharedOnly, commentOnly, finalOnly });
+    if (!look) return null;
+    const filters = { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed };
+    const hit = new Set<string>();
+    // 접힌 그룹 안 카드도 센다(회색 숨김만 뺌) — 맞는 카드를 품은 접힌 그룹이 흐려지거나 칩이 0 이 되지 않게
+    for (const card of cards) {
+      if (grayHidden.has(card.id)) continue;
+      const g = card.genId ? ownEntry(genData, card.genId) : undefined;
+      if (g && !g.deleted && matchesBoardFilters(g, filters) && inBoardFolder(g, folderSel)) hit.add(card.id);
+    }
+    return { ...look, hit };
+  }, [cards, grayHidden, genData, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
+  spotRef.current = spot;
+  const spotOn = !!spot;
+  const spotCls = (id: string) => (!spot ? "" : spot.hit.has(id) ? " spot-hit" : " spot-rest");
+  const spotGroupRest = (g: SceneGroup) => !!spot && !g.cardIds.some((id) => spot.hit.has(id)); // 맞는 카드를 품은 그룹 틀은 그대로
+  const nodeFilters = useMemo(() => spotOn
+    ? { typeFilter: "all" as const, colorFilter: NO_FILTER, tagFilter: NO_FILTER, sharedOnly: false, reviewFilter, commentOnly: false, finalOnly: false, hideFailed: false, folderSel: null }
+    : { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel },
+  [spotOn, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
   // 컬링돼도 반드시 렌더할 카드 — 선택/편집/Comfy 대기/아직 높이 미측정(오프스크린 생성 시 엣지·미니맵
   // 오배치 방지). heightsRef 는 언마운트에도 안 지워져 한 번 측정되면 컬링 대상이 됨.
   const keepIds = useMemo(() => {
@@ -3074,7 +3595,8 @@ export function SceneBoard({
     for (const id of comfyWaitingIds) ids.add(id);
     for (const id of draggingIds) ids.add(id); // 드래그 중 카드는 마진 밖으로 나가도 유지(언마운트 방지)
     for (const c of cards) {
-      if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id)) ids.add(c.id);
+      if (c.kind === "stroke") continue;
+      if (!Object.prototype.hasOwnProperty.call(heightsRef.current, c.id) || ((c.kind === "memo" || c.kind === "table") && measuredSigRef.current[c.id] !== measureSig(c))) ids.add(c.id);
     }
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3174,6 +3696,34 @@ export function SceneBoard({
     () => new Map(groupViews.filter((v) => v.g.collapsed).map((v) => [v.g.id, v.bar] as const)),
     [groupViews],
   );
+  // 미니맵 그룹 상자 — 판의 상자 자리·색, 접힌 그룹은 막대(Jay 12-04 ⑰ A). 접힌 그룹의 멤버는 판처럼 미니맵에서도 뺀다
+  const mmGroups = useMemo(
+    () => groupViews.map(({ g, frame, bar }) => ({ id: g.id, ...(g.collapsed ? bar : frame), color: g.color, collapsed: !!g.collapsed })),
+    [groupViews],
+  );
+  const mmShown = useMemo(
+    () => (collapsedMemberOf.size ? mmBoxes.filter((b) => !collapsedMemberOf.has(b.id)) : mmBoxes),
+    [mmBoxes, collapsedMemberOf],
+  );
+  // 미니맵 범위 = 실제로 그리는 칸 + 그룹 상자 — 숨은 멤버 자리까지 담으면 접힌 막대가 2px 로 준다(묶음 리뷰 9 M1). 카드가 모두 접힌 그룹 안이어도 막대로 범위가 생긴다
+  const mmBounds = useMemo(() => {
+    const rects = [...mmShown, ...mmGroups];
+    if (!rects.length) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const b of rects) {
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
+    }
+    return { minX, minY, maxX, maxY };
+  }, [mmShown, mmGroups]);
+  // 그룹 이름표·틀 줌 보정은 화면 안 것만 — 보드의 카드를 전부 끄는 동안은 캔버스 층만 밀어(lib/useSceneCardMove 의 빠른 길) 렌더·카메라 알림 없이
+  //  화면 밖 그룹이 끌려 들어오므로 그동안은 전부 맞춘다(연결선 컬링 edgeCullRect 와 같은 기준 — Codex 리뷰).
+  //  상자·편집 그룹은 렌더 값을 넘긴다 — 휠마다 이름표 DOM 을 읽지 않게(12-02 프로파일: 화면 맞춤 배율에서 휠 한 칸 실제 CPU 2~4ms)
+  const groupLabelBoxes = useMemo(() => new Map(groupViews.map((v) => [v.g.id, v.g.collapsed ? v.bar : v.frame] as const)), [groupViews]);
+  const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0,
+    draggingIds.length > 0 && layerMoveRef.current !== null, groupLabelBoxes, editingGroupId);
   // 접힌 그룹 멤버에 닿는 연결선 → 멤버 대신 그룹 막대의 포트로 재연결(브릿지). 내부(같은 그룹끼리)는 숨김.
   const barOut = (id: string) => {
     const g = collapsedMemberOf.get(id);
@@ -3322,8 +3872,6 @@ export function SceneBoard({
     onOutPortDown,
     flushPending,
     setNodeText,
-    setNodeFontSize,
-    setNodeColor,
     setNodeSetFolder,
     setNodeSetTagsText,
     requestFit,
@@ -3465,8 +4013,8 @@ export function SceneBoard({
       }
       if ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone)) glow.add(card.id);
     }
-    // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)은 위로(scene.css)
-    const rank = (c: SceneCard) => (selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
+    // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)·스포트라이트로 떠오른 카드(z 6)는 위로(scene.css)
+    const rank = (c: SceneCard) => (spot?.hit.has(c.id) ? 3 : selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
     const ordered = [...visibleCards].sort((a, b) => rank(a) - rank(b));
     const lines: { d: string; cls: string }[] = [];
     const dots = new Map<string, { x: number; y: number; cls: string; on: boolean }>();
@@ -3476,34 +4024,38 @@ export function SceneBoard({
       if (!had || (on && !had.on)) dots.set(key, { x, y, cls, on });
       else if (on && had.cls !== cls) had.cls = "scene-dot mix";
     };
+    const litDots = new Set<string>(); // 스포트라이트 — 양 끝이 다 맞는 카드인 선이 닿은 끝 점만 그대로
     for (const e of edgeGeometry.edges) {
       const role = edgeRoles.get(e.id);
       const active = selected.has(e.from) || selected.has(e.to);
-      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) });
+      const rest = !!spot && !(spot.hit.has(e.from) && spot.hit.has(e.to));
+      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) + (rest ? " spot-rest" : "") });
       const dotCls = "scene-dot" + (active
         ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
           : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
         : " idle");
       putDot(e.x1, e.y1, dotCls, active);
       putDot(e.x2, e.y2, dotCls, active);
+      if (!rest) { litDots.add(e.x1 + "," + e.y1); litDots.add(e.x2 + "," + e.y2); }
     }
+    if (spot) for (const [key, dot] of dots) if (!litDots.has(key)) dot.cls += " spot-rest";
     for (const t of traceGeometry) lines.push({ d: t.d, cls: "scene-edge trace" });
-    for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" });
+    for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
     for (const gb of edgeGeometry.groupBridges)
-      lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) });
+      lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") });
     const policy = currentModelPolicy();
     return buildGpuScene({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: {
-        workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData,
-        filters: { typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly },
-        folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
+        workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts,
+        filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
+        folderSel: nodeFilters.folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
         waiting: (id) => comfyWaitingIds.has(id) || genWaitingFromComfy.has(id),
         genMissing: (gid) => missingIds.has(gid),
         genKnown: (gid) => !answeredIds || answeredIds.has(gid),
         disabled: (gid) => disabledIds.has(gid),
-        hideFailed, lastViewedCardId: genViews.lastCardId ?? null, logo: higgsfieldLogo,
+        hideFailed: nodeFilters.hideFailed, lastViewedCardId: genViews.lastCardId ?? null, logo: higgsfieldLogo,
         isSelected: (id) => selected.has(id),
         refStatus: refServerStatus,
         refHeldTitle: (ws, r) => { const h = refHeldInfo(ws, r); return h ? heldText(h).title : undefined; },
@@ -3514,8 +4066,9 @@ export function SceneBoard({
       groups: groupViews.map(({ g, frame, bar }) => {
         const box = g.collapsed ? bar : frame;
         return { id: g.id, x: box.x, y: box.y, w: box.w, h: box.h, color: g.color ?? null, name: g.name, count: g.cardIds.filter((id) => cardById(id)).length,
-          collapsed: !!g.collapsed, selected: selectedGroupIds.has(g.id) };
+          collapsed: !!g.collapsed, locked: !!g.locked, selected: selectedGroupIds.has(g.id), dim: spotGroupRest(g) };
       }),
+      spot: spot && { color: spot.color, hit: spot.hit },
       variantCount: (card) => variantBadgeCount(card, genData, isGenGone), // DOM 배지와 같은 수(휴지통 결과 뺌)
       folderChip: (card) => {
         const g = card.genId ? ownEntry(genData, card.genId) : undefined;
@@ -3528,9 +4081,9 @@ export function SceneBoard({
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
-    fill, refWorkspaceId, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, folderSel, comfyWaitingIds, genWaitingFromComfy,
-    missingIds, answeredIds, disabledIds, hideFailed, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang]);
+    fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
+    missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
+    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang, assetFolderCounts]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
     if (!gpuView) return [];
@@ -3641,6 +4194,7 @@ export function SceneBoard({
   const gpuOverlayPopupRef = useRef<string | null>(null);
   const gpuOverlayIdRef = useRef(gpuOverlayId);
   gpuOverlayIdRef.current = gpuOverlayId;
+  useSceneBadgeScale(canvasRef, cameraSource, hasResultBadges, !gpuView || gpuOverlayId !== null);
   const onGpuHover = useCallback((id: string | null) => {
     if (gpuOverlayPopupRef.current && gpuOverlayPopupRef.current === gpuOverlayIdRef.current && backgroundKeysBlocked()) return;
     gpuOverlayPopupRef.current = null;
@@ -3677,7 +4231,7 @@ export function SceneBoard({
 
   return (
     <div
-      className={"scene-board" + (cutHeld ? " cutting" : "") + (tempWire ? " wiring" : "")}
+      className={"scene-board" + (cutHeld ? " cutting" : "") + (tempWire ? (tempWire.rev ? " wiring wiring-src" : " wiring") : "") + (railTool === "select" ? "" : ` tool-${railTool}`)}
       // 씬을 바꾸는 틈 — 그려진 카드는 떠난 씬의 것이다. 칠하지 않는다(scene.css): 칠하면 새 탭 아래 이전 씬이 한 번 보였다(70회차 격리 실측 3/3)
       data-switching={cardsSceneId !== scene.id ? "" : undefined}
       ref={scrollRef}
@@ -3687,9 +4241,52 @@ export function SceneBoard({
       //  타입에 inert 가 없어 spread 로 넘긴다). 키는 아래 useSceneKeyboardShortcuts 의 isFrozen 이 막는다.
       {...(cardsSceneId !== scene.id ? { inert: "" } : {})}
       data-gpu={gpuActive ? gpu.mode.phase : undefined}
+      data-result-drag={resultDragHint.ids.length && resultDragHint.count > 0 ? "" : undefined}
+      // 필터 스포트라이트 — 바탕을 어둡게 하고 떠오른 카드의 테두리·빛 색(--spot)을 준다(scene.css)
+      data-spot={spot ? "" : undefined}
+      style={spot ? ({ "--spot": spot.color ?? "var(--accent)" } as CSSProperties) : undefined}
       // GPU 보기 모드 — 판(배경·카드) 누름은 캡처에서 자식에 닿기 전에 거절하고 안내 한 번(가운데 버튼 화면 이동만 남김). 덧판(읽기 카드)·판 밖
       //  창·단추의 누름은 그대로 둔다 — 아래 onMouseDown 이 보드 동작(고르기·끌기·범위 선택)만 막는다.
       onMouseDownCapture={(e) => {
+        railClickBlocked.current = false;
+        if (e.button === 0 && railTool !== "select" && showObjectToolbar && !insideCard && !pressStartedCovered() && !(e.target as HTMLElement).closest?.(".comfy-inside, [data-comfy-enter], .scene-gpu-overlay") && onGpuPlate(e)) {
+          e.preventDefault(); e.stopPropagation(); railClickBlocked.current = true;
+          settleDrag();
+          if (railTool === "hand") {
+            scrollRef.current?.focus({ preventScroll: true });
+            beginPan(e, beginDrag, settleDrag, true);
+          } else if (railTool === "draw") {
+            finishTableEditing(); flushPending();
+            scrollRef.current?.focus({ preventScroll: true });
+            onDrawDown(e);
+          } else if (railTool === "page") {
+            const at = toCanvas(e.clientX, e.clientY);
+            void placePage({ x: Math.round(at.x), y: Math.round(at.y) });
+          } else if (railTool === "table") {
+            const at = toCanvas(e.clientX, e.clientY), id = uid();
+            if (commitDocument({ type: "createTable", id, position: { x: Math.round(at.x), y: Math.round(at.y) } })) {
+              setSelected(new Set([id])); setSelectedGroupIds(new Set()); setTableSelection({ cardId: id }); setRailTool("select");
+            }
+          } else if (railTool === "memo") {
+            const at = toCanvas(e.clientX, e.clientY), id = uid();
+            if (commitDocument({ type: "createMemo", id, position: { x: Math.round(at.x), y: Math.round(at.y) }, bg: memoColor, author: cleanMemoAuthor(memoAuthor) })) {
+              setSelected(new Set([id])); setSelectedGroupIds(new Set()); setEditTextId(id); setRailTool("select");
+            }
+          } else if (railTool === "head") {
+            const at = toCanvas(e.clientX, e.clientY), id = createNode("head", { x: Math.round(at.x), y: Math.round(at.y) });
+            if (id) { setSelectedGroupIds(new Set()); setEditTextId(id); setRailTool("select"); }
+          }
+          return;
+        }
+        const lockedId = lockedCardTarget(e.target);
+        if (lockedId && e.button !== 1) {
+          e.preventDefault(); e.stopPropagation();
+          if (e.button === 0) {
+            const group = groupsRef.current.find(group => group.locked && group.cardIds.includes(lockedId));
+            if (group) selectLockedGroup(e, group.id);
+          }
+          return;
+        }
         if ((e.target as HTMLElement).closest?.(".comfy-inside, [data-comfy-enter]")) return;
         if (gpuView && (e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuOverlayPopupRef.current = gpuOverlayId; // 덧판에서 연 창이면 덧판을 둔다
         if (gpuFlag && !gpuEditRef.current && e.button !== 1 && onGpuPlate(e)) {
@@ -3715,15 +4312,17 @@ export function SceneBoard({
       onBlur={gpuFlag ? () => setBoardTyping(false) : undefined}
       // 검사(probing) 중엔 DOM 카드가 보이지만 보기 모드다 — 카드의 클릭(Generate·S·↻ 같은 단추 — 키보드 Enter·Space 로 난 클릭 포함)·두 번 누름(리스트 카드 안
       //  펼치기·모델 설정 창 등)이 카드에 닿지 않게 캡처에서 막는다. 누름은 위 onMouseDownCapture 가 막지만 click 은 따로 온다(11-11 리뷰 2차: 보기 모드에서 유료 생성).
-      onClickCapture={gpuFlag ? (e) => { if (!(e.target as HTMLElement).closest?.("[data-comfy-enter]") && !gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } } : undefined}
-      onDoubleClickCapture={gpuFlag ? (e) => {
-        if (!gpuEditRef.current && !gpuView && onGpuPlate(e)) {
+      onClickCapture={(e) => { if ((railClickBlocked.current || railTool === "hand") && onGpuPlate(e)) { railClickBlocked.current = false; e.preventDefault(); e.stopPropagation(); return; } if (lockedCardTarget(e.target)) { e.preventDefault(); e.stopPropagation(); return; } if (gpuFlag && !(e.target as HTMLElement).closest?.("[data-comfy-enter]") && !gpuEditRef.current && !gpuView && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); } }}
+      onDoubleClickCapture={(e) => {
+        if (railTool !== "select" && onGpuPlate(e)) { e.preventDefault(); e.stopPropagation(); return; }
+        if (lockedCardTarget(e.target)) { e.preventDefault(); e.stopPropagation(); return; }
+        if (gpuFlag && !gpuEditRef.current && !gpuView && onGpuPlate(e)) {
           const id = (e.target as HTMLElement).closest<HTMLElement>(".scene-card")?.dataset.id;
           if (!(e.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize")
             && id && cardsById.get(id)?.kind === "comfy" && cardsById.get(id)?.comfyCfg?.content) enterComfy(id);
           e.stopPropagation();
         }
-      } : undefined}
+      }}
       // GPU 보기 모드 — 덧판이 뜨기 전(또는 가려져 덧판이 안 뜨는 카드)의 더블클릭·휠클릭도 읽기 동작으로 받는다(사라지지 않게)
       onDoubleClick={gpuView ? (e) => { if (!(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "preview"); } : undefined}
       onAuxClick={gpuView ? (e) => { if (e.button === 1 && !(e.target as HTMLElement).closest?.(".scene-gpu-overlay")) gpuReadAt(e.clientX, e.clientY, "info"); } : undefined}
@@ -3742,6 +4341,18 @@ export function SceneBoard({
       }}
     >
       <div className="scene-grid" ref={gridRef} />
+      <QuickmarkToast notice={quickmarkNotice} />
+      {!!resultDragHint.ids.length && !!resultDragHint.count && !resultDragHint.active && <div className="scene-result-drag-hint" role="status">
+        {t("밖으로 끌어 놓으면 어셋·탐색기로 · 원본 복사 {n}장").replace("{n}", String(resultDragHint.count))}
+      </div>}
+      <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
+      <PagePlacementPreview enabled={railTool === "page" && showObjectToolbar && !insideCard && !nodePicker} boardRef={scrollRef} cameraSource={cameraSource} />
+      {!insideCard && <ScenePagePath scenes={pageList} scene={scene} canEdit={showObjectToolbar && ownsTabList() && !currentSceneWindow()}
+        onOpen={openPage} onPlace={id => { void placePage(pageCenter(), id); }} onCreate={parentId => {
+          if (parentId === scene.id) { chooseRailTool("page"); return; }
+          pageToolTarget.current = { account: getAccountNamespace(), parentId };
+          if (openPage(parentId) === false) pageToolTarget.current = null;
+        }} onRename={onRenamePage} onDelete={onDeletePage} />}
       {/* 파일을 끄는 동안 놓을 자리(점선)와 '레퍼런스로 넣기' 알약(Jay 2026-11-23 시안) — 자리·크기·글은 useSceneClipboardDrop 이 직접 옮긴다 */}
       <div ref={dropHintRef} className="scene-drop-hint" hidden aria-hidden="true">
         <b>놓을 자리</b>
@@ -3778,7 +4389,7 @@ export function SceneBoard({
               style={{ left: p.x - width / 2, top: p.y - CARD_H / 2, width, height: CARD_H }}
             >
               {!p.error && <i className="busy-ring lg" aria-hidden="true" />}
-              <b>{p.error ? p.error : p.count > 1 ? `가져오는 중… ${p.count}개` : "가져오는 중…"}</b>
+              <b>{p.error ? p.error : p.count > 1 ? `가져오는 중 ${p.count}개` : "가져오는 중"}</b>
               <small>{p.names[0]}{p.names.length > 1 ? ` 외 ${p.names.length - 1}` : ""}</small>
               {p.error && (
                 <button
@@ -3799,34 +4410,23 @@ export function SceneBoard({
           );
         })}
         {/* 그룹 프레임(펼침)·막대(접힘) — 카드 뒤(맨 앞 렌더). 헤더만 잡기/이름변경/접기 가능 */}
-        {!gpuView && groupViews.map(({ g, frame, bar }) => {
+        {groupViews.map(({ g, frame, bar }) => {
           const collapsed = !!g.collapsed;
           const box = collapsed ? bar : frame;
           const memberCount = g.cardIds.filter((id) => cardById(id)).length;
           const editing = editingGroupId === g.id;
           const groupSelected = selectedGroupIds.has(g.id);
-          const controlIds = sceneGroupControlTargetIds(selectedGroupIds, g.id);
-          const controlGroups = groups.filter((group) => controlIds.includes(group.id));
-          const firstControlColor = controlGroups[0]?.color;
-          const sharedControlColor = controlGroups.every(
-            (group) => group.color === firstControlColor,
-          )
-            ? firstControlColor
-            : undefined;
-          const controlCount = controlIds.length;
           const gstyle: CSSProperties = { left: box.x, top: box.y, width: box.w, height: box.h };
           if (g.color) (gstyle as Record<string, string | number>)["--gc"] = g.color;
-          if (colorPopId === g.id) {
-            gstyle.zIndex = 60; // 팔레트 열리면 카드 위로 올려 가려지지 않게
-            gstyle.overflow = "visible"; // 접힌 그룹의 overflow:hidden 이 팝오버를 자르지 않게
-          }
           return (
-            <div
-              key={g.id}
+            <Fragment key={g.id}>
+            {!gpuView && <div
+              ref={element => { if (element) groupFrameEls.current.set(g.id, element); else groupFrameEls.current.delete(g.id); }}
               className={
                 "scene-group" +
                 (collapsed ? " collapsed" : "") +
-                (groupSelected ? " selected" : "")
+                (groupSelected ? " selected" : "") +
+                (spotGroupRest(g) ? " spot-rest" : "")
               }
               style={gstyle}
               data-group-id={g.id}
@@ -3840,122 +4440,8 @@ export function SceneBoard({
                   <span className="scene-group-edge edge-left scene-group-grab" data-group-id={g.id} />
                 </>
               )}
-              <div
-                className="scene-group-hd scene-group-grab"
-                data-group-id={g.id}
-                title="끌어서 그룹 이동 · 더블클릭=이름 변경"
-              >
-                {editing ? (
-                  <input
-                    className="scene-group-name-input"
-                    autoFocus
-                    defaultValue={g.name}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Enter") {
-                        renameGroup(g.id, (e.target as HTMLInputElement).value.trim() || g.name);
-                        setEditingGroupId(null);
-                      } else if (e.key === "Escape") setEditingGroupId(null);
-                    }}
-                    onBlur={(e) => {
-                      renameGroup(g.id, e.target.value.trim() || g.name);
-                      setEditingGroupId(null);
-                    }}
-                  />
-                ) : (
-                  <span
-                    className="scene-group-name"
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      setEditingGroupId(g.id);
-                    }}
-                  >
-                    {g.name}
-                  </span>
-                )}
-                <span className="scene-group-count">{memberCount}</span>
-                <button
-                  className="scene-group-btn"
-                  title={
-                    controlCount > 1
-                      ? `선택 그룹 ${controlCount}개 ${collapsed ? "펼치기" : "접기"}`
-                      : collapsed ? "펼치기" : "접기"
-                  }
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    activateGroupControl(g.id);
-                    toggleGroupCollapsed(g.id);
-                  }}
-                >
-                  {collapsed ? "+" : "−"}
-                </button>
-                <div className="scene-group-colorwrap" onMouseDown={(e) => e.stopPropagation()}>
-                  <button
-                    className="scene-group-color"
-                    title={controlCount > 1 ? `선택 그룹 ${controlCount}개 색상` : "그룹 색"}
-                    style={{ background: g.color || "var(--border2)" }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      activateGroupControl(g.id);
-                      setColorPopId((p) => (p === g.id ? null : g.id));
-                    }}
-                  />
-                  {colorPopId === g.id && (
-                    <div className="scene-group-colorpop">
-                      {GROUP_COLORS.map((c) => (
-                        <button
-                          key={c}
-                          className={"scene-group-swatch" + (sharedControlColor === c ? " on" : "")}
-                          style={{ background: c }}
-                          title={c}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setGroupColor(g.id, c);
-                            setColorPopId(null);
-                          }}
-                        />
-                      ))}
-                      <label className="scene-group-swatch custom" title="커스텀 색">
-                        <input
-                          type="color"
-                          value={sharedControlColor || g.color || "#5a6270"}
-                          onChange={(e) => setGroupColor(g.id, e.target.value)}
-                        />
-                      </label>
-                      <button
-                        className="scene-group-swatch none"
-                        title="색 없음"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setGroupColor(g.id, undefined);
-                          setColorPopId(null);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <button
-                  className="scene-group-x"
-                  title={
-                    controlCount > 1
-                      ? `선택 그룹 ${controlCount}개 해제(카드는 유지)`
-                      : "그룹 해제(카드는 유지)"
-                  }
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    activateGroupControl(g.id);
-                    removeGroup(g.id);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-              {!collapsed && (
+              {collapsed && <span className="scene-group-folded">카드 {memberCount}장 접힘</span>}
+              {!collapsed && !g.locked && (
                 <div
                   className="scene-group-resize"
                   title="크기 조절"
@@ -3966,6 +4452,7 @@ export function SceneBoard({
                     //  렌더가 잡은 g.rect·frame 을 쓰면 옛 틀이 수동 네모로 저장된다(Codex 코드 리뷰). 그룹이 그사이 사라졌으면(앞 끌기의
                     //  확정이 마지막 멤버를 빼 그룹을 지웠다) 시작하지 않고 고르지도 않는다 — 없는 그룹이 선택에 남지 않게.
                     const rectNow = () => groupsRef.current.find((x) => x.id === g.id)?.rect ?? currentGroupFrames().find((x) => x.id === g.id)?.frame;
+                    if (groupsRef.current.find(group => group.id === g.id)?.locked) return;
                     const pressed = rectNow();
                     if (!pressed) return;
                     activateGroupControl(g.id);
@@ -3998,7 +4485,52 @@ export function SceneBoard({
                   }}
                 />
               )}
-            </div>
+            </div>}
+              <div
+                ref={element => { if (element) groupLabelEls.current.set(g.id, element); else groupLabelEls.current.delete(g.id); }}
+                className={"scene-group-hd scene-group-grab" + (spotGroupRest(g) ? " spot-rest" : "")}
+                data-group-id={g.id}
+                style={{ left: box.x, top: box.y, "--gc": g.color || "var(--accent)", color: inkOn(g.color) } as CSSProperties}
+                onDoubleClick={e => { e.stopPropagation(); if (showObjectToolbar) setEditingGroupId(g.id); }}
+                title={!showObjectToolbar ? (g.locked ? "잠긴 그룹" : "그룹") : g.locked ? "잠긴 그룹 · 더블클릭=이름 변경" : "끌어서 그룹 이동 · 더블클릭=이름 변경"}
+              >
+                {g.locked && <LockIcon locked />}
+                {editing ? (
+                  <input
+                    className="scene-group-name-input"
+                    autoFocus
+                    defaultValue={g.name}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        renameGroup(g.id, (e.target as HTMLInputElement).value.trim() || g.name);
+                        setEditingGroupId(null);
+                      } else if (e.key === "Escape") setEditingGroupId(null);
+                    }}
+                    onBlur={(e) => {
+                      renameGroup(g.id, e.target.value.trim() || g.name);
+                      setEditingGroupId(null);
+                    }}
+                  />
+                ) : (
+                  <span
+                    className="scene-group-name"
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      if (showObjectToolbar) setEditingGroupId(g.id);
+                    }}
+                  >
+                    {g.name}
+                  </span>
+                )}
+              </div>
+            {!gpuView && g.locked && <div className="scene-group-lock-shield" data-locked-group={g.id}
+              style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+              onMouseDown={e => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); selectLockedGroup(e, g.id); } }}
+              onClick={e => e.stopPropagation()} onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}
+              onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }} />}
+            </Fragment>
           );
         })}
         {!gpuView && <svg
@@ -4011,7 +4543,7 @@ export function SceneBoard({
               role: edgeRoles.get(e.id), ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id),
               invalid: e.invalid,
               active: selected.has(e.from) || selected.has(e.to), pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id),
-            });
+            }) + (spot && !(spot.hit.has(e.from) && spot.hit.has(e.to)) ? " spot-rest" : "") + (tempWire?.edgeId === e.id ? " rw-ghost" : "");
             const { d } = e;
             return (
               <g key={e.id}>
@@ -4019,7 +4551,9 @@ export function SceneBoard({
                   className="scene-edge-hit"
                   data-edge={e.id}
                   d={d}
-                  onClick={() => removeEdge(e.id)}
+                  onMouseDown={(ev) => onEdgeDown(ev, e)}
+                  onMouseMove={(ev) => showGrabRing(ev, e)}
+                  onMouseLeave={hideGrabRing}
                 />
                 <path className={cls} d={d}>{e.invalid && <title>Comfy 입력 역할을 확인하세요 — 실행할 수 없는 선입니다</title>}</path>
               </g>
@@ -4038,23 +4572,26 @@ export function SceneBoard({
           ))}
           {/* 숨긴 중간 카드 우회선 — 회색 점선. 연결은 유지되지만 중간에 숨겨진 게 있다는 표시 */}
           {edgeGeometry.bridges.map((be) => (
-            <path key={be.id} className="scene-edge bridge" d={be.d} />
+            <path key={be.id} className={"scene-edge bridge" + (spot ? " spot-rest" : "")} d={be.d} />
           ))}
           {/* 접힌 그룹 브릿지 — 멤버 대신 그룹 막대 포트로 이어 그린다(연결 유지 표시).
-              일반 엣지와 동일하게 hit-path(클릭 삭제) + data-edge(가위 절단) + cut 예고 스타일을 태운다. */}
+              일반 엣지와 동일하게 hit-path(잡아 다시 잇기) + data-edge(가위 절단) + cut 예고 스타일을 태운다. */}
           {edgeGeometry.groupBridges.map((gb) => {
             const { d } = gb;
             const cls = edgeClassName({
               role: gb.role, ref: gb.ref, refg: gb.refg,
               active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id),
-            });
+            }) + (spot ? " spot-rest" : "") + (tempWire?.edgeId === gb.id ? " rw-ghost" : "");
+            const ends = { id: gb.id, from: gb.from, to: gb.to, x1: gb.a.x, y1: gb.a.y, x2: gb.b.x, y2: gb.b.y };
             return (
               <g key={gb.id}>
                 <path
                   className="scene-edge-hit"
                   data-edge={gb.id}
                   d={d}
-                  onClick={() => removeEdge(gb.id)}
+                  onMouseDown={(ev) => onEdgeDown(ev, ends)}
+                  onMouseMove={(ev) => showGrabRing(ev, ends)}
+                  onMouseLeave={hideGrabRing}
                 />
                 <path className={cls} d={d} />
               </g>
@@ -4080,17 +4617,22 @@ export function SceneBoard({
               style={{ fill: "rgba(var(--accent-rgb), 0.08)", stroke: "var(--accent)", strokeWidth: 2, strokeDasharray: "6 5", pointerEvents: "none" }}
             />
           ))}
+          {/* 올린 선의 떨어질 끝 고리 — 위치·보이기는 showGrabRing 이 DOM 에 바로 쓴다 */}
+          <g ref={grabRingRef} className="scene-edge-grab" style={{ display: "none" }}>
+            <circle r={8} /><circle className="in" r={3} />
+          </g>
           {tempWire &&
             (() => {
               const a = cardById(tempWire.fromId);
               if (!a) return null;
-              const x1 = Math.round(a.x + widthOf(a) + PORT_GAP); // 출력 포트 위치(카드 밖)에서 시작
-              const y1 = Math.round(a.y + heightOf(a) / 2);
-              const mx = (x1 + tempWire.x2) / 2;
-              const d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${tempWire.y2}, ${tempWire.x2} ${tempWire.y2}`;
+              // 출력 포트 위치(카드 밖)에서 시작 · 다시 잇기는 남는 끝에서, 보내는 쪽을 뗐으면 커서에서 받는 쪽으로
+              const at = tempWire.anchor ?? { x: Math.round(a.x + widthOf(a) + PORT_GAP), y: Math.round(a.y + heightOf(a) / 2) };
+              const [x1, y1, x2, y2] = tempWire.rev ? [tempWire.x2, tempWire.y2, at.x, at.y] : [at.x, at.y, tempWire.x2, tempWire.y2];
+              const mx = (x1 + x2) / 2;
+              const d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
               return (
                 <path
-                  className={"scene-edge temp" + (a.kind === "generation" ? " temp-gen" : "")}
+                  className={"scene-edge temp" + (!tempWire.rev && a.kind === "generation" ? " temp-gen" : "")}
                   d={d}
                 />
               );
@@ -4150,9 +4692,12 @@ export function SceneBoard({
                 (sel ? " sel" : "") +
                 ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone) ? " glow" : "") + // 방금 생성됨 — 라임 glow(클릭 시 해제, comfy 완료도 포함 #1b)
                 (editTextId === card.id ? " editing" : "") + // 편집 중 — head 이중 외곽선 방지 등
-                (showNode ? " has-node" : "") // 완료 결과가 있으면 히스토리 노드가 카드 뼈대를 대체
+                (showNode ? " has-node" : "") + // 완료 결과가 있으면 히스토리 노드가 카드 뼈대를 대체
+                spotCls(card.id) // 필터 스포트라이트 — 맞는 생성 카드는 떠오르고 나머지는 흐림
               }
+              {...(lockedCardIds.has(card.id) ? { inert: "" } : {})}
               data-id={card.id}
+              onClick={card.kind === "table" ? event => { if (event.target === event.currentTarget) selectTablePart({ cardId: card.id }); } : undefined}
               data-linked={linkedPorts.get(card.id)} // 선이 닿은 포트(scene.css 의 작은 빈 원)
               data-layer-move={origin ? "" : undefined} // 끄는 동안만 — 값 0 애니메이션을 거는 표식(styles/scene.css)
               style={{
@@ -4161,11 +4706,11 @@ export function SceneBoard({
                 left: origin ? origin.x : card.x,
                 top: origin ? origin.y : card.y,
                 ...(origin ? { translate: `${card.x - origin.x}px ${card.y - origin.y}px` } : null),
-                ...(autoSize ? {} : { width: widthOf(card), ...(autoH ? {} : { height: heightOf(card) }) }),
+                ...(autoSize ? {} : { width: widthOf(card), ...(card.kind === "table" ? { minHeight: tableMinimumSize(card.table).h } : card.kind === "memo" ? { minHeight: normalizeMemoCard(card).h } : autoH ? {} : { height: heightOf(card) }) }),
               }}
               // View=재생, 모델=모달, 리스트=그 자리에서 크게. 레퍼런스는 각 썸네일 더블클릭으로 큰화면(아래). 생성 카드는 각자 처리.
               onDoubleClick={
-                card.kind === "comfy" && card.comfyCfg?.content
+                card.kind === "page" ? event => { event.stopPropagation(); openPageCard(card); } : card.kind === "comfy" && card.comfyCfg?.content
                   ? (event) => {
                       // 결과(.scene-comfynode-outputs)의 더블클릭은 결과 크게 보기만 — 안으로 들어가지 않는다(Jay 11-27)
                       if ((event.target as HTMLElement).closest("button, input, textarea, select, .scene-port, .scene-resize, .scene-comfynode-outputs")) return;
@@ -4181,11 +4726,19 @@ export function SceneBoard({
                           // 행 미리보기·결과 수·복사 단추·연결점·손잡이를 두 번 누른 것은 그 단추의 일이다
                           if ((e.target as HTMLElement).closest(".scene-listrow-view, .scene-listrow-count, .scene-copy-btn, .scene-port, .scene-resize")) return;
                           const k = collectListInputs(card.id, cardsById, resolvedEdges).kind;
-                          if (k !== "reference" && k !== "generation" && k !== "text") return;
+                          if (k !== "reference" && k !== "generation" && k !== "text" && k !== "set") return;
                           setSelected(new Set([card.id])); // 순서 끌기는 리스트만 선택됐을 때만 된다(텍스트 노드의 두 번 누름과 같다)
                           setListPop({ id: card.id });
                         }
-                      : undefined
+                      : card.kind === "render"
+                        ? (e) => {
+                            // 렌더도 리스트처럼 그 자리에서 크게 펼쳐 순서를 바꾼다(Jay 2026-12-03 시안 A) — 줄의 단추·체크·막대를 두 번 누른 것은 그것의 일
+                            if ((e.target as HTMLElement).closest(".scene-listrow-view, .scene-listrow-count, .scene-listrow-check, .scene-cardgen-bar, .scene-port, .scene-resize")) return;
+                            if (!collectRenderGenCardIds(card.id, cardsById, resolvedEdges).length) return;
+                            setSelected(new Set([card.id]));
+                            setListPop({ id: card.id });
+                          }
+                        : undefined
               }
             >
               {isRef ? (
@@ -4215,7 +4768,7 @@ export function SceneBoard({
                   onResizeDown={onResizeDown}
                 />
               ) : card.kind === "set" ? (
-                <SetCard
+                <SetCard assetCount={assetFolderCounts[card.id]}
                   card={inner}
                   setFolder={cardFns.setNodeSetFolder}
                   setTagsText={cardFns.setNodeSetTagsText}
@@ -4257,7 +4810,6 @@ export function SceneBoard({
                   playView={playView}
                   setViewTextModal={setViewTextModal}
                   onResizeDown={onResizeDown}
-                  t={t}
                 />
               ) : card.kind === "output" ? (
                 <OutputCard
@@ -4299,6 +4851,8 @@ export function SceneBoard({
                   orchestrateRender={orchestrateRender}
                   onOutPortDown={onOutPortDown}
                   onResizeDown={onResizeDown}
+                  expanded={listPop?.id === card.id}
+                  onCollapse={cardFns.closeListPop}
                 />
               ) : card.kind === "comfy" ? (
                 <ComfyCard
@@ -4306,8 +4860,10 @@ export function SceneBoard({
                   runtimeRunning={comfyCardRuntime(scene, card.id)?.status === "running" ? true : scene.comfyCardRuns?.[card.id] ? false : undefined}
                   runningScope={comfyRunningScope(getAccountNamespace(), scene.id)}
                   sel={sel}
+                  toolbar={showObjectToolbar && sel && selected.size === 1 && selectedGroupIds.size === 0 ? { box: cardRect(card), boardRef: scrollRef, canvasRef, cameraSource } : null}
                   fill={fill}
                   width={widthOf(card)}
+                  height={heightOf(card)}
                   runningLocal={runningComfyIds.has(card.id)}
                   loadingWorkflow={comfyBusy.has(comfyLoadKey(scene.id, card.id))}
                   laneDelta={laneDelta}
@@ -4316,14 +4872,14 @@ export function SceneBoard({
                   graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
                   hist={{
                     disabledIds,
-                    typeFilter,
-                    colorFilter,
-                    tagFilter,
-                    sharedOnly,
+                    typeFilter: nodeFilters.typeFilter,
+                    colorFilter: nodeFilters.colorFilter,
+                    tagFilter: nodeFilters.tagFilter,
+                    sharedOnly: nodeFilters.sharedOnly,
                     reviewFilter,
-                    commentOnly,
-                    finalOnly,
-                    folderSel,
+                    commentOnly: nodeFilters.commentOnly,
+                    finalOnly: nodeFilters.finalOnly,
+                    folderSel: nodeFilters.folderSel,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -4367,16 +4923,23 @@ export function SceneBoard({
               ) : card.kind === "head" ? (
                 <HeadCard
                   card={inner}
-                  sel={sel}
                   editing={editTextId === card.id}
-                  colorPopId={colorPopId}
                   setEditTextId={setEditTextId}
-                  setColorPopId={setColorPopId}
                   setNodeText={cardFns.setNodeText}
-                  setNodeFontSize={cardFns.setNodeFontSize}
-                  setNodeColor={cardFns.setNodeColor}
                   flushPending={cardFns.flushPending}
                 />
+              ) : card.kind === "stroke" ? (
+                <StrokeCard card={inner} />
+              ) : card.kind === "page" ? (
+                <PageCard page={card.pageId && entryOf(pageList, scene.id, card.pageId)?.id === card.id ? pageList.find(item => item.id === card.pageId) : undefined} count={card.pageId ? childrenOf(pageList, card.pageId).length : 0}
+                  onRename={showObjectToolbar && ownsTabList() && !currentSceneWindow() ? onRenamePage : undefined} />
+              ) : card.kind === "table" ? (
+                <TableCard card={inner} selected={sel && selected.size === 1 && selectedGroupIds.size === 0 && showObjectToolbar} selection={tableSelection}
+                  onSelection={next => selectTablePart(freshTableRef.current === card.id ? { cardId: card.id } : next)} onEdit={action => editSelectedTable(card.id, action)} onDrag={onTableDrag}
+                  onHeight={onMemoHeight} flushPending={flushPending} registerInput={finish => { tableInputRef.current = finish; }} />
+              ) : card.kind === "memo" ? (
+                <MemoCard card={inner} editing={editTextId === card.id} setEditTextId={setEditTextId} setNodeText={cardFns.setNodeText}
+                  flushPending={cardFns.flushPending} onResizeDown={onResizeDown} onHeight={onMemoHeight} />
               ) : (
                 <GenerationCard
                   card={inner}
@@ -4397,15 +4960,15 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{
                     disabledIds,
-                    typeFilter,
-                    colorFilter,
-                    tagFilter,
-                    sharedOnly,
+                    typeFilter: nodeFilters.typeFilter,
+                    colorFilter: nodeFilters.colorFilter,
+                    tagFilter: nodeFilters.tagFilter,
+                    sharedOnly: nodeFilters.sharedOnly,
                     reviewFilter,
-                    commentOnly,
-                    finalOnly,
-                    hideFailed,
-                    folderSel,
+                    commentOnly: nodeFilters.commentOnly,
+                    finalOnly: nodeFilters.finalOnly,
+                    hideFailed: nodeFilters.hideFailed,
+                    folderSel: nodeFilters.folderSel,
                     sConfirm,
                     canFinalize,
                     onSClick: onNodeSClick,
@@ -4461,7 +5024,7 @@ export function SceneBoard({
               y={card.y}
               w={widthOf(card)}
               h={heightOf(card)}
-              className={kindCls + (selected.has(card.id) ? " sel" : "") + (showNode ? " has-node" : "")}
+              className={kindCls + (selected.has(card.id) ? " sel" : "") + (showNode ? " has-node" : "") + spotCls(card.id)}
               onPinChange={setGpuOverlayPinned}
             >
               {card.kind === "reference" ? (
@@ -4473,7 +5036,7 @@ export function SceneBoard({
               ) : card.kind === "head" ? (
                 <HeadCard mode="read" card={card} />
               ) : card.kind === "set" ? (
-                <SetCard mode="read" card={card} />
+                <SetCard mode="read" card={card} assetCount={assetFolderCounts[card.id]} />
               ) : card.kind === "list" ? (
                 <ListCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} disabledIds={disabledIds}
                   missingIds={missingIds} cardWidth={widthOf(card)} workspaceId={refWorkspaceId} getNodePreview={getNodePreview} />
@@ -4492,7 +5055,7 @@ export function SceneBoard({
                   fill={fill}
                   getNodePreview={getNodePreview}
                   lastViewed={genViews.lastCardId === card.id}
-                  hist={{ disabledIds, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel, onInfo }}
+                  hist={{ disabledIds, ...nodeFilters, onInfo }}
                 />
               ) : card.kind === "comfy" && card.comfyCfg?.content ? (
                 <div className="scene-card-inner scene-comfynode" onDoubleClick={(event) => {
@@ -4500,10 +5063,9 @@ export function SceneBoard({
                   event.stopPropagation();
                   enterComfy(card.id);
                 }}>
-                  <div className="scene-comfynode-name">
-                    <span className="scene-comfynode-nametext">{card.comfyCfg.name || "workflow"}</span>
-                    <button className="scene-comfynode-act" data-comfy-enter="" title="워크플로 안으로 (I)" onClick={() => enterComfy(card.id)}>IN</button>
-                  </div>
+                  <div className="scene-comfy-topline"><div className="scene-card-hd comfy scene-card-hd-float scene-node-icon-label" role="img" aria-label="Comfy"><SceneNodeIcon kind="comfy" size={16} />
+                    {card.comfyCfg.name && <span className="scene-comfy-name-tip" role="tooltip">{card.comfyCfg.name}</span>}
+                  </div></div>
                 </div>
               ) : null}
             </GpuOverlayCard>
@@ -4521,6 +5083,7 @@ export function SceneBoard({
               if (!had || (on && !had.on)) dots.set(key, { x, y, cls, on });
               else if (on && had.cls !== cls) had.cls = "scene-dot mix"; // 켜진 선끼리 색이 섞이면 흰 점(Jay 2026-10-29)
             };
+            const lit = new Set<string>(); // 스포트라이트 — 양 끝이 다 맞는 카드인 선의 끝 점만 그대로(꺼져 있으면 모두)
             for (const e of edgeGeometry.edges) {
               const dotRole = edgeRoles.get(e.id);
               const active = selected.has(e.from) || selected.has(e.to);
@@ -4541,15 +5104,16 @@ export function SceneBoard({
               if (edgeBoxOutside(e.box, edgeCullRect)) continue;
               put(x1, y1, cls, active);
               put(x2, y2, cls, active);
+              if (!spot || (spot.hit.has(e.from) && spot.hit.has(e.to))) { lit.add(x1 + "," + y1); lit.add(x2 + "," + y2); }
             }
-            return [...dots].map(([key, p]) => <circle key={key} className={p.cls} cx={p.x} cy={p.y} r={5} />);
+            return [...dots].map(([key, p]) => <circle key={key} className={p.cls + (lit.has(key) ? "" : " spot-rest")} cx={p.x} cy={p.y} r={5} />);
           })()}
         </svg>}
       </div>
 
       {gpuView && <GpuMeasure sceneId={cardsSceneId} items={gpuMeasureItems} onMeasured={onGpuMeasured} />}
       {/* 노드 설명 창 — 노드 안 요소의 설명(title)을 앱 모양 창으로(Jay 2026-10-30 B안) */}
-      <NodeTip rootRef={scrollRef} />
+      <NodeTip rootRef={scrollRef} within=".scene-card, .scene-tool-rail" />
       {/* Ctrl+K 로 프롬프트를 숨겼을 때 — 멀티선택 액션바를 캔버스 상단 중앙(씬 패널·미니맵과 같은 줄)에 얹는다. */}
       {topCenterOverlay && (
         <div className="scene-topbar-overlay" onMouseDown={(e) => e.stopPropagation()}>
@@ -4572,9 +5136,13 @@ export function SceneBoard({
             : "보기 모드 준비 중"}
         </button>
       )}
+      {/* 캔버스 ref가 붙은 뒤 한 곳에서 배율을 듣는다. */}
+      <DrawOverlay key={`draw:${scene.id}`} enabled={railTool === "draw" || cards.some(card => card.kind === "stroke")} pathRef={drawingPathRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       {mmBounds && mmBoxes.length > 0 && (
         <SceneMinimap
-          boxes={mmBoxes}
+          boxes={mmShown}
+          edges={edges}
+          groups={mmGroups}
           bounds={mmBounds}
           selected={selected}
           scrollRef={scrollRef}
@@ -4585,8 +5153,63 @@ export function SceneBoard({
           zoom={guardedZoom}
         />
       )}
+      {/* 필터 칩 — 판 왼쪽 아래(Jay 2026-12-03 시안 A): 켠 필터 이름 + 맞는 카드 수 · 회색 점(비활성 숨김)은 숨긴 수 */}
+      {(spot || grayOn) && (
+        <div className="scene-spot-chips" role="status">
+          {spot && <span className="scene-spot-chip"><i style={{ background: spot.color ?? "var(--accent)" }} />{spot.label} {spot.hit.size}</span>}
+          {grayOn && <span className="scene-spot-chip off"><i />비활성 {grayHidden.size} 숨김</span>}
+        </div>
+      )}
 
       {/* 범위 선택 사각형 — 늘 있고 숨겨 두었다가 setMarquee 가 직접 보이고 옮긴다(다시 그리기 없음). */}
+      {showObjectToolbar && selected.size === 1 && selectedGroupIds.size === 0 && (() => {
+        const card = cardsById.get([...selected][0]);
+        if (card?.kind === "stroke") return <SceneObjectToolbar key={`${scene.id}:${card.id}`} target="stroke" headerHeight={0} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+          <SceneStrokeToolbar card={card} onStyle={style => { commitDocument({ type: "styleStroke", cardId: card.id, style }); }}
+            onDelete={() => deleteCards([card.id])} onCustomStart={() => canvasSession.beginStrokeStyle(card.id)} onCustomEnd={canvasSession.endStrokeStyle} />
+        </SceneObjectToolbar>;
+        if (card?.kind === "table") {
+          const safe = normalizeTableCard(card), part = tableSelection?.cardId === card.id ? tableSelection : null;
+          const axis = part?.axis, index = part?.index;
+          const row = axis === "row" ? index : axis === "col" ? 0 : part?.anchor?.row ?? part?.row;
+          const col = axis === "col" ? index : axis === "row" ? 0 : part?.anchor?.col ?? part?.col;
+          const cells = part && !axis && part.row !== undefined ? tableSelectionCells(part) : undefined;
+          return <SceneHeadToolbar key={`${scene.id}:${card.id}:${part?.row}:${part?.col}:${axis}:${index}`} card={safe} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
+            tableTarget={{ style: tableCellStyle(safe.table, row, col), opts: safe.table.opts!,
+              deleteLabel: axis === "row" ? "Delete row" : axis === "col" ? "Delete column" : "Delete table",
+              deleteDisabled: axis === "row" ? safe.table.rows.length === 1 : axis === "col" ? safe.table.cols.length === 1 : false, onOption: (key, value) => { editSelectedTable(card.id, { type: "option", key, value }); } }}
+            onStyle={style => { editSelectedTable(card.id, style.locked !== undefined ? { type: "lock", locked: style.locked } : { type: "style", style, row: part?.row, col: part?.col, axis, index, cells }); }}
+            onDelete={() => { if (axis && index !== undefined) editSelectedTable(card.id, { type: "axis", axis, operation: "delete", index }); else { finishTableEditing(); deleteCards([card.id]); } }} />;
+        }
+        return card && (card.kind === "head" || card.kind === "memo") ? <SceneHeadToolbar key={`${scene.id}:${card.id}`} card={card} box={cardRect(card)} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}
+          onStyle={style => { commitDocument({ type: card.kind === "memo" ? "styleMemo" : "styleHead", cardId: card.id, style }); }} onDelete={() => deleteCards([card.id])} /> : null;
+      })()}
+      {showObjectToolbar && (() => {
+        const anchor = groupViews.find(view => selectedGroupIds.has(view.g.id));
+        if (!anchor) return null;
+        const controlGroups = groups.filter(group => selectedGroupIds.has(group.id));
+        const locked = controlGroups.some(group => group.locked);
+        const g = anchor.g;
+        const title = (action: string) => controlGroups.length > 1 ? `선택 그룹 ${controlGroups.length}개 ${action}` : action;
+        const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
+        return <SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={groupLabelHeaderHeight} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+          {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
+            <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
+            <div className="scene-group-colorwrap">
+              <button className="scene-group-color" title={title("그룹 색")} onClick={() => setColorPopId(previous => previous === g.id ? null : g.id)}><span style={{ background: g.color || "var(--accent)" }} />▾</button>
+              {/* 캔버스 색 펼침 한 모양(Jay 12-01) — 끝에 '색 없음' = 강조색 */}
+              {colorPopId === g.id && <SceneColorPalette label="그룹" value={sharedColor} customValue={sharedColor || "#5a6270"} noneLabel="색 없음"
+                onPick={color => { setGroupColor(g.id, color); setColorPopId(null); }} onCustom={color => setGroupColor(g.id, color)} />}
+            </div>
+            <span className="scene-minimap-sep" />
+            <button className="scene-group-ungroup" title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon />Ungroup</button>
+            <button className="scene-group-fit" title={title("그룹 틀을 안의 노드에 맞춤")} onClick={() => commitDocument({ type: "fitGroups", groupIds: groupControlIds(g.id) })}><GroupFitIcon />Fit</button>
+            <span className="scene-minimap-sep" />
+            <button className="danger" title={title("그룹과 카드 삭제")} onClick={() => deleteSelectedGroups(g.id)}><GroupDeleteIcon /></button>
+            <button title={title("잠그기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: true }); setColorPopId(null); }}><LockIcon locked={false} /></button>
+          </>}
+        </SceneObjectToolbar>;
+      })()}
       <div ref={marqueeElRef} className="scene-marquee" hidden />
 
 
@@ -4611,7 +5234,7 @@ export function SceneBoard({
         <SceneTraceChips liveView={liveView} wireTrace={wireTrace} cardById={cardById} cardRect={cardRect} navigateTo={navigateTo} />
       )}
 
-      {/* 씬 패널 — 탭 휠 클릭으로 그 탭 밑에 뜬다. Import(새 탭)·Export(파일로)·레퍼런스 찾기. 미디어 없이 참조만 저장(ComfyUI식 가벼운 텍스트). */}
+      {/* 씬 패널 — 평소 숨김, 레퍼런스 찾기가 도는 동안 그 탭 밑에 뜬다. Import(새 탭)·Export(파일로)·레퍼런스 찾기. 미디어 없이 참조만 저장(ComfyUI식 가벼운 텍스트). */}
       {(onSaveScene || onLoadSceneFile || onFindRefs || onKeepScene || onOpenSceneKeeps) && (
         <div
           ref={ioPanelRef}
@@ -4620,6 +5243,7 @@ export function SceneBoard({
           onMouseDown={(e) => e.stopPropagation()}
         >
           <SceneIoButtons
+            blocked={hasPageCards({ cards }) ? PAGE_EXPORT_MESSAGE : undefined}
             actions={(Object.keys(ioHandlers) as SceneIoAction[]).filter((action) => ioHandlers[action])}
             run={runIoAction}
             finding={finding}
@@ -4638,22 +5262,31 @@ export function SceneBoard({
         </div>
       )}
 
-      {/* Tab 노드 피커 — 커서 위치의 작은 메뉴. 항목 클릭 시 그 자리에 노드 생성. 배경/Esc 로 닫힘. */}
+      {/* 화면 도구는 캔버스 층 밖에 두어 팬·줌에 다시 배치하지 않는다. */}
+      {showObjectToolbar && !insideCard && <SceneToolRail tool={railTool} drawSettings={drawSettings} onDrawSettings={settings => { setDrawSettings(settings); try { localStorage.setItem(STORAGE_KEYS.sceneDrawSettings, JSON.stringify(settings)); } catch {} }} memoColor={memoColor} onMemoColor={color => { setMemoColor(color); try { localStorage.setItem(STORAGE_KEYS.sceneMemoColor, color); } catch {} }} onTool={chooseRailTool} onUndo={undoCanvas} onRedo={redoCanvas}
+        pageDisabled={pageBlockedHere()}
+        onAdd={anchor => { if (!backgroundKeysBlocked() && !cardMenuRef.current) { chooseRailTool("select"); toggleNodePicker(anchor); } }} />}
+      {/* Tab은 커서 자리, ＋는 화면 가운데에 생성한다. 배경/Esc 로 닫힘. */}
       {nodePicker && (
         <>
           <div className="scene-nodepick-backdrop" onMouseDown={() => setNodePicker(null)} />
-          <div className="scene-nodepick" style={{ left: nodePicker.sx, top: nodePicker.sy }}>
-            {SCENE_NODE_CATALOG.map(({ label, key, kind }) => {
-              const run = () => {
-                const at = { x: nodePicker.cx, y: nodePicker.cy };
-                setNodePicker(null);
-                if (kind === "generation") createGenerationConnected(at);
-                else createNode(kind, at);
-              };
+          <div className="scene-nodepick" style={{ left: nodePicker.sx, top: nodePicker.sy, maxHeight: `calc(100% - ${nodePicker.sy + 4}px)` }}>
+            <label className="scene-nodepick-search"><SearchIcon /><input aria-label="노드 찾기" placeholder="노드 찾기" value={nodeQuery}
+              onChange={e => setNodeQuery(e.target.value)} onMouseDown={e => e.stopPropagation()}
+              onKeyDown={e => {
+                e.stopPropagation();
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape") { e.preventDefault(); setNodePicker(null); }
+                if (e.key === "Enter") { e.preventDefault(); if (filteredNodes[0]) createNodeFromPicker(filteredNodes[0].kind); }
+              }} /></label>
+            {filteredNodes.map(({ label, key, kind }) => {
+              const run = () => createNodeFromPicker(kind);
+              const blocked = kind === "page" && pageBlockedHere();
               return (
               <button
                 key={kind}
-                className="scene-nodepick-item"
+                className={"scene-nodepick-item" + (blocked ? " dim" : "")}
+                aria-disabled={blocked || undefined}
                 onMouseDown={(e) => {
                   e.stopPropagation();
                   run();
@@ -4773,7 +5406,13 @@ export function SceneBoard({
           return applied;
         }}
         onUndo={undo} onRedo={redo}
-        onExit={() => setComfyInside(null)}
+        onExit={() => {
+          setComfyInside(null);
+          const center = centerOnExitRef.current;
+          if (center?.sceneId !== scene.id || center.cardId !== insideCard.id) return;
+          centerOnExitRef.current = null;
+          frameRects([cardRect(insideCard)], 1.0); // F 키 맞춤과 같은 길(상한 100%)
+        }}
       />}
       {comfyModalId &&
         (() => {

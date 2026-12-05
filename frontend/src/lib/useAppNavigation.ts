@@ -14,17 +14,37 @@ export type NavLocation = {
   include_deleted?: boolean;
   ctx: string;
 };
+/** 캔버스 탭 안에서 보는 것 — 목록 화면인가, 어느 캔버스·페이지인가(Jay 2026-12-02 — 페이지에 들어갔다가 뒤로 가면 보던 목록으로). */
+//  folder = 목록에서 폴더 카드로 들어간 폴더(없으면 모든 캔버스, Jay 12-02 — 폴더 안에서 뒤로 가면 폴더 카드 화면으로)
+export type NavCanvas = { list: boolean; scene: string | null; folder?: string | null };
 // edit = 편집 탭(오버레이가 아니라 '보기'). Filters["tab"] 의 값이 아니다 — 밑의 탭 상태는 그대로 둔 채 본문만 바꾼다.
-type NavView = { tab: Filters["tab"]; focusId: string | null; ov: NavOverlay | null; key: number; edit?: boolean; sid?: string; loc?: NavLocation };
+// eid = 기록 칸 이름(쌓을 때 새로, 고쳐 적기는 그대로) · peid = 쌓을 때 바로 아래 칸의 이름 — 뒤로 가면 어느 칸에 닿는지(useLibraryInOut 의 U 가
+//  본다). 번호가 아니라 이름인 까닭: 이름 없는 옛 기록을 거쳐 쌓으면 번호는 겹친다(Codex 리뷰 12-05 [1]). 옛 기록·그 위에 쌓은 칸엔 없다.
+type NavView = { tab: Filters["tab"]; focusId: string | null; ov: NavOverlay | null; key: number; edit?: boolean; sid?: string; loc?: NavLocation; cv?: NavCanvas; eid?: string; peid?: string };
 const sameLocation = (a: NavLocation | undefined, b: NavLocation) =>
   !!a && a.project_id === b.project_id && a.folder_path === b.folder_path &&
   !!a.deleted_only === !!b.deleted_only && !!a.include_deleted === !!b.include_deleted && a.ctx === b.ctx;
+// 목록 화면끼리는 뒤에 열린 캔버스가 달라도 같은 보기다 — 페이지에서 목록으로 되돌아온 뒤 그 목록 기록을 고쳐 적지 않게(목록을 되살릴 땐 캔버스를 안 바꾼다).
+//  다만 들어간 폴더가 다르면 다른 보기다(폴더 카드 → 폴더 안이 한 칸)
+const sameCanvas = (a: NavCanvas | undefined, b: NavCanvas) => !!a && a.list === b.list
+  && (b.list ? (a.folder ?? null) === (b.folder ?? null) : a.scene === b.scene);
 // 이 페이지를 연 때의 표식 — payload 번호(key)는 페이지를 열 때마다 1 부터 다시 세므로, 새로 고침 전의 기록(브라우저가 state 를
 //  보존한다)과 번호가 겹친다. 표식이 다른 기록은 payload 가 없는 것으로 본다(미리보기는 닫힌 채로 — 다른 것이 뜨는 것보다 낫다).
 const NAV_SESSION = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 /** 새로 고침 전에 편집 탭이었나(Jay 2026-10-14 — 새로 고침해도 편집 탭에 남는다). 브라우저가 새로 고침에도 지금 기록의 state 를
  *  보존하므로 그것을 읽는다 — 앱을 새로 열면(기록 없음) 평소처럼 시작한다. App 의 처음 값과 아래 viewRef 가 같이 쓴다. */
 export const reloadedIntoEdit = () => !!(window.history.state as { chv?: NavView } | null)?.chv?.edit;
+/** 새로 고침 전의 캔버스 탭 보기(Jay 12-03 — 목록에서 F5 하면 열려 있던 캔버스로 가 버렸다). 위와 같이 지금 기록의 state 를 읽는다. */
+export const reloadedCanvasView = (): NavCanvas | undefined => (window.history.state as { chv?: NavView } | null)?.chv?.cv;
+/** 지금 기록 칸의 이름과 바로 아래 칸의 이름(없으면 null — 앱이 쌓지 않은 기록·옛 판의 기록·그 위에 쌓은 칸). */
+export const navEntry = (): { id: string | null; below: string | null } => {
+  const chv = (window.history.state as { chv?: NavView } | null)?.chv;
+  return { id: typeof chv?.eid === "string" ? chv.eid : null, below: typeof chv?.peid === "string" ? chv.peid : null };
+};
+let navEntrySeq = 0;
+const newEntryId = () => `${NAV_SESSION}:${(navEntrySeq += 1)}`; // 페이지를 열 때마다 표식이 달라 새로 고침 전의 이름과 안 겹친다
+/** 쌓을 새 칸 — 새 이름, 아래 칸 = 지금 칸(이름 없는 칸 위면 아래 칸도 없음). */
+const stackedOn = (cur: NavView) => ({ eid: newEntryId(), peid: cur.eid });
 
 export function useAppNavigation({
   currentTab,
@@ -41,6 +61,7 @@ export function useAppNavigation({
   currentLocation,
   restoreLocation,
   locationCtxFor,
+  restoreCanvas,
 }: {
   currentTab: Filters["tab"];
   lastBoardFocusRef: MutableRefObject<string | null>;
@@ -61,6 +82,8 @@ export function useAppNavigation({
   /** 어느 탭의 자리가 **지금** 갖게 될 문맥 — 기록의 자리는 지금 탭이 아니라 **그 기록의 탭**의 문맥과 견준다(공유 탭의 폴더 → 작업 공간 탭 → 뒤로:
    *  지금 탭의 문맥("")과 견주면 공유 폴더가 안 되살아나고 effect 가 그 기록을 빈 자리로 덮었다 — Codex 코드 리뷰). 없으면 지금 자리의 문맥. */
   locationCtxFor?: (tab: Filters["tab"]) => string;
+  /** 뒤로·앞으로 가기로 캔버스 탭 기록에 왔을 때 그 기록의 캔버스 보기를 되살린다(App — 기존 관문으로 목록/캔버스를 바꾼다). */
+  restoreCanvas?: (canvas: NavCanvas) => void;
 }) {
   const navPayloadsRef = useRef(new Map<number, unknown>());
   const previewScopeRef = useRef(previewScopeKey);
@@ -70,6 +93,8 @@ export function useAppNavigation({
   restoreLocationRef.current = restoreLocation;
   const locationCtxForRef = useRef(locationCtxFor);
   locationCtxForRef.current = locationCtxFor;
+  const restoreCanvasRef = useRef(restoreCanvas);
+  restoreCanvasRef.current = restoreCanvas;
   // 표시 공간/계정이 바뀌면 닫힌 미리보기도 뒤로가기로 복원하지 않는다.
   // 히스토리 엔트리는 그대로 두고 payload만 비워, 새 공간의 이후 기록은 정상 사용한다.
   if (previewScopeRef.current !== previewScopeKey) {
@@ -77,9 +102,11 @@ export function useAppNavigation({
     navPayloadsRef.current.clear();
   }
   const navSeqRef = useRef(0);
-  // 편집 칸도 싣는다 — 아래 마운트의 replaceState 가 새로 고침 전의 편집 표시를 지우지 않게
+  // 편집 칸·캔버스 보기도 싣는다 — 아래 마운트의 replaceState 가 새로 고침 전의 표시를 지우지 않게
   const viewRef = useRef<NavView>({
     tab: currentTab, focusId: null, ov: null, key: 0, ...(reloadedIntoEdit() ? { edit: true } : {}), ...(currentLocation ? { loc: currentLocation } : {}),
+    ...(reloadedCanvasView() ? { cv: reloadedCanvasView() } : {}),
+    eid: navEntry().id ?? newEntryId(), peid: navEntry().below ?? undefined, // 새로 고침이면 그 칸 이름을 그대로
   });
 
   useEffect(() => {
@@ -107,6 +134,8 @@ export function useAppNavigation({
       //  fromHistory 가 아닌 것(탭·겹을 여는 navigate)은 지금 자리의 사본을 실어 오므로 자리가 바뀌지 않는다.
       if (v.loc && ctxNow !== undefined && v.loc.ctx === ctxNow) restoreLocationRef.current?.(v.loc, fromHistory);
       setFilters((f) => (f.tab === v.tab ? f : { ...f, tab: v.tab }));
+      // 캔버스 보기 — 뒤로·앞으로 가기로 캔버스 탭 기록에 왔을 때만(탭·겹을 여는 navigate 는 지금 보기의 사본을 실어 온다). 칸 없는 옛 기록은 그대로
+      if (fromHistory && v.tab === "compose" && v.cv) restoreCanvasRef.current?.(v.cv);
     },
     [
       setAdminOpen,
@@ -122,8 +151,9 @@ export function useAppNavigation({
 
   const navigate = useCallback(
     (next: NavView) => {
-      window.history.pushState({ chv: next }, "");
-      applyView(next);
+      const entry = { ...next, ...stackedOn(viewRef.current) };
+      window.history.pushState({ chv: entry }, "");
+      applyView(entry);
     },
     [applyView],
   );
@@ -149,7 +179,7 @@ export function useAppNavigation({
       }
       const cur = viewRef.current;
       // 편집 위에 뜬 창을 닫으면 편집으로 돌아온다 · 겹을 열 때도 지금 자리를 싣는다
-      navigate({ tab: cur.tab, focusId: cur.focusId, ov, key, edit: cur.edit, sid: NAV_SESSION, loc: cur.loc });
+      navigate({ tab: cur.tab, focusId: cur.focusId, ov, key, edit: cur.edit, sid: NAV_SESSION, loc: cur.loc, cv: cur.cv });
     },
     [navigate],
   );
@@ -166,18 +196,19 @@ export function useAppNavigation({
         ov: null,
         key: 0,
         loc: viewRef.current.loc, // 탭을 누른 뒤 App 이 자리를 지우거나 되살리면 아래 syncLocation 이 이 기록의 자리를 고쳐 적는다
+        cv: viewRef.current.cv, // 캔버스 보기도 같다 — 캔버스 탭에 오면 App 이 syncCanvas 로 이 기록을 지금 보기로 고쳐 적는다
       }),
     [lastBoardFocusRef, navigate],
   );
 
   const enterBoard = useCallback(
-    (genId: string) => navigate({ tab: "compose", focusId: genId, ov: null, key: 0, loc: viewRef.current.loc }),
+    (genId: string) => navigate({ tab: "compose", focusId: genId, ov: null, key: 0, loc: viewRef.current.loc, cv: viewRef.current.cv }),
     [navigate],
   );
 
   const openEdit = useCallback(() => {
     const cur = viewRef.current;
-    if (!cur.edit) navigate({ tab: cur.tab, focusId: cur.focusId, ov: null, key: 0, edit: true, loc: cur.loc }); // 편집 기록도 지금 자리를 싣는다
+    if (!cur.edit) navigate({ tab: cur.tab, focusId: cur.focusId, ov: null, key: 0, edit: true, loc: cur.loc, cv: cur.cv }); // 편집 기록도 지금 자리·캔버스 보기를 싣는다
   }, [navigate]);
 
   // 보는 자리가 바뀌었다(App 의 effect — 렌더마다) — 명시적 이동(컷 카드·사이드바 폴더를 눌러 들어감)이면 기록을 한 칸 **쌓고**, 그 밖(따라가기·
@@ -186,8 +217,21 @@ export function useAppNavigation({
   const syncLocation = useCallback((location: NavLocation, push: boolean) => {
     const cur = viewRef.current;
     if (sameLocation(cur.loc, location)) return;
-    const next = { ...cur, loc: location };
+    const next = { ...cur, loc: location, ...(push ? stackedOn(cur) : {}) };
     if (push) window.history.pushState({ chv: next }, "");
+    else window.history.replaceState({ chv: next }, "");
+    viewRef.current = next;
+  }, []);
+
+  // 캔버스 탭 안의 보는 것(목록·캔버스·페이지)이 바뀌었다(App 의 effect) — 사람이 고른 이동이면 기록을 한 칸 **쌓고**, 그 밖(지워져 바뀜·
+  //  다른 창에서 넘겨받음·탭을 막 바꾼 순간·뒤로 가기로 되살림)은 지금 기록을 **고쳐 적는다**(syncLocation 과 같은 틀). 지금 기록에 캔버스 보기가
+  //  아직 없으면 쌓지 않는다 — 그 위로 쌓으면 뒤로 가기가 되살릴 것이 없는 기록으로 간다.
+  const syncCanvas = useCallback((canvas: NavCanvas, push: boolean) => {
+    const cur = viewRef.current;
+    if (sameCanvas(cur.cv, canvas)) return;
+    const stack = push && !!cur.cv;
+    const next = { ...cur, cv: canvas, ...(stack ? stackedOn(cur) : {}) };
+    if (stack) window.history.pushState({ chv: next }, "");
     else window.history.replaceState({ chv: next }, "");
     viewRef.current = next;
   }, []);
@@ -227,5 +271,6 @@ export function useAppNavigation({
     openComment,
     openAdmin,
     syncLocation,
+    syncCanvas,
   };
 }

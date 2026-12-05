@@ -28,7 +28,7 @@ export function GenerationBundleButton({ generationId }: { generationId: string 
   };
   return <div className="info-row" onPointerDown={event => event.stopPropagation()}>
     <button type="button" className="info-board-btn" disabled={busy} onClick={() => void start(false)}>
-      {busy ? "원본 확인 중…" : "결과·레퍼런스 ZIP"}
+      {busy ? "원본 확인 중" : "결과·레퍼런스 ZIP"}
     </button>
     {missing > 0 && <button type="button" className="info-board-btn" disabled={busy} onClick={() => void start(true)}>
       원본 {missing}건 누락 · 있는 자료만 받기

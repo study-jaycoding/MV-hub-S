@@ -31,9 +31,9 @@
 .scene-tab:focus-visible + .scene-del,
 .scene-del:focus-visible { opacity: 1; }
 .scene-del:disabled { cursor: default; }
-.scene-del:hover { color: var(--danger, #f2777c); }
+.scene-del:hover { color: var(--accent); }
 .scene-tab-wrap.on .scene-del { color: var(--accent-ink); opacity: 1; }
-.scene-tab-wrap.on .scene-del:hover { color: #7a1f22; opacity: 1; }
+.scene-tab-wrap.on .scene-del:hover { color: var(--accent-ink); opacity: 1; background: rgba(19, 24, 6, 0.14); }
 /* 선택하지 않은 탭은 한 걸음 물러나 보이게 — 회색으로 낮추고 한 치수 작게(Jay 2026-09-15).
    활성 탭만 라임으로 도드라져, 지금 보고 있는 씬이 한눈에 들어온다. */
 .scene-tab-wrap:not(.on) { border-color: var(--border); opacity: 0.62; }
@@ -43,10 +43,19 @@
 .scene-tab-wrap:not(.on) .scene-del { font-size: 12.5px; padding: 3px 0; color: var(--muted2); }
 /* 공간 표식도 같이 줄인다 — 탭만 작아지면 표식이 상대적으로 커 보인다. */
 .scene-tab-wrap:not(.on) .ws-mark-box { width: 13px; height: 13px; border-radius: 4px; font-size: 8px; }
-/* 얹으면 한 단계만 밝아진다 — --text 까지 올리면 비활성 탭이 활성 탭보다 튄다(Jay 지적).
-   ×는 자기 hover 규칙(빨강)을 유지. */
+/* 얹으면 한 단계만 밝아진다 — --text 까지 올리면 비활성 탭이 활성 탭보다 튄다(Jay 지적). */
 .scene-tab-wrap:not(.on):hover .scene-tab { color: var(--muted); }
-.scene-tab-wrap:not(.on) .scene-del:hover { color: var(--danger, #f2777c); }
+/* × = 닫기(초록) · Ctrl 을 누르는 동안 = 삭제(빨강, 캔버스 탭 줄 뿌리의 .ctrl-del) — Jay 12-02. 켜진 라임 탭에선 × 를 어둡게,
+   Ctrl 이면 원 없이 빨간 글자만(라임 위는 진한 빨강 — Jay 12-02 시안 B) */
+.scene-tab-wrap:not(.on):hover .scene-del { color: var(--accent); }
+.scene-tab-wrap:not(.on) .scene-del:hover { color: var(--accent); background: rgba(var(--accent-rgb), 0.16); }
+.scene-tabstrip .scene-tab-wrap .scene-del { flex: 0 0 20px; width: 20px; height: 20px; margin-right: 4px; padding: 0; border-radius: 50%; }
+.ctrl-del .scene-tab-wrap:not(.on):hover .scene-del { color: var(--danger, #f2777c); }
+.ctrl-del .scene-tab-wrap:not(.on) .scene-del:hover { color: var(--danger, #f2777c); background: transparent; }
+.ctrl-del .scene-tab-wrap.on .scene-del, .ctrl-del .scene-tab-wrap.on .scene-del:hover { color: #b3161c; background: transparent; }
+/* 캔버스 닫기 확인 창 — 머리 아이콘(라임)·'다음부터 묻지 않기' */
+.scene-close-icon { width: 15px; height: 15px; margin-right: 6px; vertical-align: -3px; color: var(--accent); }
+.scene-close-noask { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
 .scene-add {
   font-size: 12px; font-weight: 700; padding: 4px 11px; border-radius: 8px;
   border: 1px dashed var(--border2); background: transparent; color: var(--accent); cursor: pointer;
@@ -65,6 +74,7 @@
 .scene-unsaved:hover { background: #ff6b6b; color: #1a0a0c; }
 .scene-unsaved + .scene-restore { margin-left: 8px; }
 .scene-board {
+  background: #131416; /* 힉스필드 바탕색 · 어셋 그래프(.agv)와 같은 값(Jay 12-03) */
   flex: 1; min-height: 0; position: relative; overflow: hidden; cursor: default; user-select: none; outline: none;
 }
 /* 점 격자 — 보드 배경 대신 따로 둔 층(2026-09-29). 화면을 옮길 때는 이 층을 transform 으로 한 칸 안에서만 민다
@@ -72,7 +82,7 @@
    22px×2.5=55px)보다 넓게 사방 64px 넘쳐 두어 미는 동안 빈틈이 없고, 무늬 원점은 64px 로 보드 모서리에 맞춘다. */
 .scene-grid {
   position: absolute; inset: -64px; pointer-events: none; will-change: transform;
-  background: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.11) 1px, transparent 0) 64px 64px / 22px 22px;
+  background: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.09) 1px, transparent 0) 64px 64px / 22px 22px;
 }
 .scene-board[data-panning] { cursor: grabbing; }
 /* 화면을 끄는 동안(useSceneViewport — 실제로 움직였을 때만) 보드 위 덮개 하나가 커서를 잡은 손으로 두고 카드의 hover 를 막는다(Jay 66회차 ③).
@@ -80,7 +90,11 @@
    크롬은 무효화를 클래스 이름 단위로 해 계보 보드의 `.linb-scroll.panning *` 에도 걸려 캔버스 전용 표시를 쓴다 — 클래스가 아니라 속성
    (data-panning): 보드의 className 은 React 가 그려 끄는 도중 바뀌면(가위 Y) 손으로 붙인 클래스가 지워졌다. 덮개는 카드(캔버스 층) 위,
    보드 안의 안내·사각형(z 10~) 아래. 자손을 고르는 규칙을 다시 달지 않는다(tests/sceneRound7Perf). */
-.scene-board[data-panning]::after { content: ""; position: absolute; inset: 0; z-index: 9; cursor: grabbing; }
+/* 손·제목 놓기도 같은 덮개를 써서 도구 전환 때 카드 자손의 스타일을 다시 계산하지 않는다. */
+.scene-board[data-panning]::after, .scene-board.tool-hand::after, .scene-board.tool-head::after, .scene-board.tool-memo::after, .scene-board.tool-table::after, .scene-board.tool-draw::after { content: ""; position: absolute; inset: 0; z-index: 9; }
+.scene-board.tool-hand::after { cursor: grab; }
+.scene-board.tool-head::after, .scene-board.tool-memo::after, .scene-board.tool-table::after, .scene-board.tool-draw::after { cursor: crosshair; }
+.scene-board[data-panning]::after { cursor: grabbing; }
 /* 카드를 끄는 동안 다른 카드가 마우스 영향을 받지 않게 하는 일(겹친 뒤 카드의 hover·포트가 끄는 카드 위로 튀어나오던 문제,
    2026-07-24)은 여기 규칙이 아니라 포인터 캡처가 한다(lib/useSceneCardMove.holdSceneDragPointer). 전엔
    `.scene-board.dragging .scene-card { pointer-events: none }` 이었는데, pointer-events 는 자식으로 내려가는 속성이라 dragging 이
@@ -98,10 +112,11 @@
   background: rgba(var(--accent-rgb), 0.14); color: var(--accent); border: 1px solid var(--accent);
   white-space: nowrap;
 }
-/* 마퀴(배경 좌드래그 복수선택) */
+/* 마퀴(배경 좌드래그 복수선택) — 흰 선 + 옅은 흰 면, 라임은 고른 노드에만(Jay 12-03 ⑭ A, 앱의 끌어 고르기 상자 다섯 곳 같음) */
 .scene-marquee {
   position: absolute; z-index: 10; pointer-events: none;
-  background: rgba(var(--accent-rgb), 0.16); border: 1px solid var(--accent); border-radius: 2px;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4); /* 밝은 그림 위에서도 흰 선이 보이게 바깥 검은 한 줄(어두운 판에선 안 보임) */
 }
 /* filter: blur(0px) — 보이는 것은 그대로이고(픽셀을 옮기는 필터라) 크롬이 이 층 아래의 그릴 범위(cull rect)를 무한으로 둔다. 범위가 배율에 따라 바뀌면
    축소할 때마다 화면 근처 카드 수백 장을 다시 기록했다(2026-11-11 격리 실측: 4배 느린 CPU 중간 배율 축소의 칠하기 약 −50%). position: fixed 자손의 기준과
@@ -122,7 +137,7 @@
 .scene-gpu-mode {
   position: absolute; top: 10px; right: 198px; z-index: 20; height: 26px; display: inline-flex; align-items: center; gap: 6px;
   margin: 0; padding: 0 10px; border-radius: 6px; font: inherit; font-size: 11px; font-weight: 700; color: var(--muted2); cursor: pointer;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05);
 }
 .scene-gpu-mode:hover { color: var(--accent); border-color: rgba(var(--accent-rgb), 0.55); }
 .scene-gpu-mode[data-on] { color: var(--accent); }
@@ -131,7 +146,7 @@
    장치·크기 측정에 손대지 않는다(70회차). visibility·pointer-events 가 아니라 opacity·덮개다 — 둘은 자식에게 물려져 켜고 끌 때 캔버스
    아래 전부의 스타일을 다시 계산했다(70회차 재실측: 처음 여는 씬 긴 작업 108 → 145ms). */
 .scene-board[data-switching] .scene-canvas,
-.scene-board[data-switching] .scene-minimap, .scene-board[data-switching] .scene-minimap-zoom { opacity: 0; }
+.scene-board[data-switching] .scene-minimap, .scene-board[data-switching] .scene-minimap-zoom { opacity: 0; transition: none; /* 줌 막대의 흐림 전환(0.14초) 없이 바로 숨김 */ }
 /* 틈 동안 캔버스 아래의 그리기·배치를 건너뛴다 — 새 씬 카메라는 이미 들어와 있어(useSceneViewport 의 sceneId effect) 떠난 씬의 카드가
    다른 자리에 놓이고, 화면 밖 lazy 그림(큰 씬에서 12~40장)이 깨어나 받아졌다. 73회차 격리 실측(n=10): 떠날 때 그 요청 12→0 · 새 씬 카드
    첫 프레임 219→193ms · 누름→그림 80→64ms · 카드 rect·미니맵·썸네일 쥐기는 그대로. 틈에 캔버스 아래 크기를 읽으면 강제 배치가 된다
@@ -195,7 +210,7 @@
   width: max-content; /* 왼쪽 값이 보드 밖에 남아 있어도 폭이 줄어든 채로 재이지 않게 */
   display: flex; align-items: center; gap: 10px;
   padding: 7px 10px; border-radius: 8px;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px);
   transition: opacity 0.15s ease;
 }
@@ -214,35 +229,43 @@
 /* 파일 단추(Import·Export)와 레퍼런스 찾기 사이 — 조금 밝은 세로선 + 양옆 여백(Jay 2026-10-30 B) */
 .scene-io-sep { flex: none; width: 1px; align-self: stretch; margin: 1px 6px; background: rgba(255, 255, 255, 0.22); }
 
-/* ── 미니맵(우측 상단 네비게이터) — 화면 밖 카드가 있을 때만 표시(JS 로 display 토글) ── */
+/* ── 미니맵(우측 상단 네비게이터) — 줌 막대의 지도 단추로 켜고 끈다(JS 로 display 토글, 켜면 늘 보임 — Jay 2026-12-01) ── */
 .scene-minimap {
   position: absolute; top: 10px; right: 10px; z-index: 20;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2);
-  border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  cursor: pointer; overflow: hidden; backdrop-filter: blur(2px);
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+  cursor: pointer; overflow: hidden;
 }
-/* 미니맵 위에 붙은 줌 막대 [− 비율 +](Jay 2026-10-30 — 툴바에서 옮김 · A안 붙임). 같은 폭, 위 모서리만 둥글게 — 미니맵은 그 아래로 내려
-   위 테두리가 둘 사이 선이 된다. 미니맵과 같이 보이고 숨는다(SceneMinimap update). 비율에 올리면 'Fit'(라임) · 누르면 맞춤 */
-.scene-minimap.has-zoom { top: 36px; border-radius: 0 0 6px 6px; border-top-color: var(--border); }
+/* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
+   떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
+/* 원래 크기 = 지금의 90%(Jay 12-02 시안 v2) — 막대와 같은 0.9배·오른쪽 위 기준이라 폭 = 막대 폭. top = 10 + (막대 40 + 사이 6) × 0.9 */
+.scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }
+.scene-minimap-zoom, .scene-object-toolbar {
+  box-sizing: border-box; height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+}
+/* 원래 크기 = 지금의 90% · 미니맵이 닫혀 있으면 평소 그 80%(= 0.72)·흐리게, 마우스·초점이 들어오면 원래 크기 · 미니맵이 열려 있으면(.open)
+   늘 원래 크기·또렷(Jay 12-02 시안 v2). 기준점 = 오른쪽 위 모서리(줄어도 화면 끝에 붙음) · 왼쪽 세로 막대와 같은 0.14초·0.45 */
 .scene-minimap-zoom {
-  position: absolute; top: 10px; right: 10px; z-index: 20; height: 26px; align-items: stretch; overflow: hidden;
-  background: rgba(10, 14, 20, 0.82); border: 1px solid var(--border2); border-bottom: 0; border-radius: 6px 6px 0 0;
-  backdrop-filter: blur(2px);
+  position: absolute; top: 10px; right: 10px; z-index: 20;
+  transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
 }
-.scene-minimap-zoom button {
-  flex: none; width: 30px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
-  color: var(--muted2); display: grid; place-items: center; cursor: pointer; font: inherit;
+.scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .scene-minimap-zoom { transition: none; } }
+.scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
+.scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
+  flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
+  color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
-.scene-minimap-zoom button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
-.scene-minimap-zoom button:active { transform: none; }
-.scene-minimap-zoom .scene-minimap-fit {
-  flex: 1; width: auto; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums;
-  border-left: 1px solid var(--border); border-right: 1px solid var(--border);
-}
-.scene-minimap-fitword { display: none; }
-.scene-minimap-zoom .scene-minimap-fit:hover { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
-.scene-minimap-fit:hover .scene-minimap-pct { display: none; }
-.scene-minimap-fit:hover .scene-minimap-fitword { display: inline; }
+.scene-minimap-zoom button:hover, .scene-object-toolbar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+.scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
+.scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
+.scene-object-toolbar > .danger { color: #e5484d; }
+.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
+.scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
 /* 미니맵 카드 — 종류별 색(캔버스 노드 색과 맞춰 직관성↑). 선택은 라임으로 덮어쓴다. 글자색 = 칸이 충분히 클 때 들어가는 아이콘 색(SceneMinimap). */
 .scene-minimap-card { position: absolute; display: grid; place-items: center; overflow: hidden; border-radius: 1px; background: #40557d; color: #dfe6f2; }
 .scene-minimap-card.k-reference { background: #7fa9ff; color: #0b0d12; }
@@ -257,20 +280,62 @@
 .scene-minimap-card.k-head { background: #e8c341; color: #0b0d12; }
 .scene-minimap-card.k-render { background: #4dd6c4; color: #0b0d12; } /* 렌더 노드 자기 색과 같게(Jay 2026-10-30) */
 .scene-minimap-card.sel { background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 1px var(--accent); }
-/* 현재 보는 영역 박스 */
+/* 판 미니맵 안에서만(Jay 12-03 ⑫ C) — ⑪ B 처럼 회색 상자 + 종류 색 테두리(75%), 아이콘도 종류 색, 아주 작은 칸(.tiny)은 종류 색 채움.
+   위 색 채움은 보관 창·휴지통·떨어진 페이지 작은 그림이 그대로 쓴다. :not(.sel) 로 한 단계 강하게 — canvas-pages.css(뒤에 읽힘)의 k-page 채움을 이긴다 */
+.scene-minimap .scene-minimap-card:not(.sel) {
+  background: #262a31; color: var(--mk, #40557d); border-radius: 2px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mk, #40557d) 75%, transparent);
+}
+.scene-minimap .scene-minimap-card.tiny:not(.sel) { background: color-mix(in srgb, var(--mk, #40557d) 75%, transparent); box-shadow: none; }
+.scene-minimap .k-reference { --mk: #7fa9ff; }
+.scene-minimap .k-model { --mk: #ffb84d; }
+.scene-minimap .k-text { --mk: #b57aff; }
+.scene-minimap .k-list, .scene-minimap .k-page { --mk: var(--accent); }
+.scene-minimap .k-view { --mk: #61eaff; }
+.scene-minimap .k-output, .scene-minimap .k-input { --mk: #7f8a9c; }
+.scene-minimap .k-set, .scene-minimap .k-head { --mk: #e8c341; }
+.scene-minimap .k-render { --mk: #4dd6c4; }
+.scene-minimap .k-table, .scene-minimap .k-memo { --mk: #8b95a8; }
+/* 그룹 상자(Jay 12-04 ⑰ A) — 판의 그룹 상자를 줄인 모양: 그룹 색 옅은 면 + 테두리, 접힌 그룹은 색 막대. 칸·선 밑 */
+.scene-minimap-group {
+  position: absolute; box-sizing: border-box; border-radius: 2px; pointer-events: none;
+  background: color-mix(in srgb, var(--gc, var(--accent)) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gc, var(--accent)) 60%, transparent);
+}
+.scene-minimap-group.bar { background: color-mix(in srgb, var(--gc, var(--accent)) 55%, transparent); box-shadow: inset 0 0 0 1px var(--gc, var(--accent)); }
+/* 카드끼리 이은 선(회색)·그리기 선(카드 색, 고르면 라임) — 칸 밑 */
+.scene-minimap-lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.scene-minimap-lines path { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.9; }
+.scene-minimap-lines path.link { stroke: #3f4652; stroke-width: 1.1; opacity: 1; }
+.scene-minimap-lines path.sel { stroke: var(--accent); }
+/* 목록·페이지 카드 미리보기 그림(Jay 12-03 시안 ⑪ B, SceneNodePreview) — 채움·선은 Comfy 카드 미니 그림(.scene-comfynode-mini)과 같은 회색,
+   종류는 테두리 색만(위 .scene-minimap-card.k-* 와 같은 값, 60%) */
+.scene-node-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.scene-node-preview path { fill: #262a31; stroke: #40557d; stroke-opacity: .6; stroke-width: 1; }
+.scene-node-preview path.link { fill: none; stroke: #3f4652; stroke-opacity: 1; stroke-width: 1.4; }
+.scene-node-preview .k-reference { stroke: #7fa9ff; }
+.scene-node-preview .k-model { stroke: #ffb84d; }
+.scene-node-preview .k-text { stroke: #b57aff; }
+.scene-node-preview .k-list, .scene-node-preview .k-page { stroke: var(--accent); }
+.scene-node-preview .k-view { stroke: #61eaff; }
+.scene-node-preview .k-output, .scene-node-preview .k-input { stroke: #7f8a9c; }
+.scene-node-preview .k-set, .scene-node-preview .k-head { stroke: #e8c341; }
+.scene-node-preview .k-render { stroke: #4dd6c4; }
+/* 현재 보는 영역 박스 — 보는 곳은 그대로 밝고 바깥을 50% 어둡게 + 옅은 흰 선(Jay 12-03 시안 ⑫-2 C-3, 전엔 라임 테두리·면).
+   어둡게 = 그림자 퍼짐 240px(상자 폭 205 보다 넓게 — 상자가 한쪽 끝에 붙어도 반대쪽 끝까지), 바깥은 미니맵의 overflow 가 자른다 */
 .scene-minimap-view {
   /* 위치는 SceneMinimap 이 transform 으로 옮긴다(팬마다 left/top 을 쓰면 다시 칠한다). */
   position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform;
-  border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12); border-radius: 1px;
+  border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 1px; box-shadow: 0 0 0 240px rgba(8, 9, 10, 0.5);
 }
 
 /* ── 카드 그룹(Ctrl+G) — 멤버 바운딩박스 테두리 + 헤더(이름·접기). 컨테이너는 클릭 통과, 헤더만 잡힘 ── */
-/* 평소 = 선·빛 없이 면(그룹 색 13%)만, 고르면 밝힌 선 2px + 빛 + 면 20%(Jay 2026-10-30 — 전엔 2px 점선 + 은은한 빛).
-   2px 자리는 평소에도 투명으로 남긴다 — 고를 때 머리줄·안쪽 자리가 움직이지 않게. 색 없는 그룹은 면과 같은 강조색. */
+/* 평소 = 옅은 면(그룹 색 10%) + 얇은 테두리 1px(그룹 색 45%) — 힉스필드 그룹 틀처럼(Jay 12-01, 전엔 선 없이 면 13%).
+   고르면 테두리를 밝히고 바깥 1px 외곽선(outline — 자리를 차지하지 않아 고를 때 안쪽이 안 움직인다)으로 합 2px + 빛 + 면 14%. 색 없는 그룹은 강조색. */
 .scene-group {
   position: absolute; z-index: 0; pointer-events: none;
-  border: 2px solid transparent; border-radius: 12px;
-  background: color-mix(in srgb, var(--gc, var(--accent)) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gc, var(--accent)) 45%, transparent); border-radius: 8px;
+  background: color-mix(in srgb, var(--gc, var(--accent)) 10%, transparent);
 }
 /* 선택 강조 = 그룹 자기 색이 '한 단계 밝아진다'. 강조색으로 덮으면 빨강·파랑·초록 그룹을
    나란히 골랐을 때 어느 것인지 색으로 구분할 수 없었다. 색을 안 정한 그룹만 강조색을 쓴다.
@@ -280,9 +345,10 @@
   /* 폴백 — 상대색을 못 쓰는 환경에서만 쓰인다(흰색을 섞어 밝히는 방식) */
   --g-lit: color-mix(in srgb, var(--g-base) 70%, #fff);
   border-color: var(--g-lit);
-  /* 면도 같이 살짝 밝아져야 '켜졌다'는 느낌이 난다(안 고름 13% → 고름 20%) */
-  background: color-mix(in srgb, var(--g-base) 20%, transparent);
-  /* 바깥 링은 뺐다(Jay 2026-10-30) — 밝힌 2px 선 + 빛만 */
+  outline: 1px solid var(--g-lit);
+  /* 면도 같이 살짝 밝아져야 '켜졌다'는 느낌이 난다(안 고름 10% → 고름 14%) */
+  background: color-mix(in srgb, var(--g-base) 14%, transparent);
+  /* 바깥 링(box-shadow)은 뺐다(Jay 2026-10-30) — 밝힌 선 + 빛만 */
   box-shadow: 0 0 22px color-mix(in srgb, var(--g-lit) 48%, transparent);
 }
 /* 형광 — 흰색을 섞으면 파스텔로 바래서 '켜진' 느낌이 안 난다.
@@ -292,88 +358,36 @@
     --g-lit: oklch(from var(--g-base) calc(l + 0.10) calc(c * 2.2) h);
   }
 }
-.scene-group.selected .scene-group-hd {
-  background: color-mix(in srgb, var(--g-lit) 26%, rgba(20, 22, 26, 0.84));
-}
-.scene-group.collapsed {
-  pointer-events: auto; /* 틀은 펼친 그룹과 같다(평소 없음 · 고르면 밝힌 2px) */
-  background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: hidden;
-}
+.scene-group.collapsed { pointer-events: auto; background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: visible; }
 .scene-group.collapsed.selected { border-color: var(--g-lit); }
+/* 이름표 — 힉스필드 'Group' 알약처럼 600·줄 높이 1. 글꼴 위·아래 여백 차이로 글자가 1px 아래에 앉아(4배 실측) 아래 여백 2px 로 올린다(Jay 12-01).
+   글자 색은 그룹 색 밝기에 맞춰 SceneBoard 가 인라인으로(sceneColors.inkOn — 라임 위 검정, 진한 색 위 흰색) */
 .scene-group-hd {
-  position: absolute; top: 0; left: 0; right: 0; height: 26px; pointer-events: auto;
-  display: flex; align-items: center; gap: 6px; padding: 0 8px; cursor: grab;
-  font-size: 12px; font-weight: 700; color: var(--text);
-  background: color-mix(in srgb, var(--gc, transparent) 36%, rgba(20, 22, 26, 0.72));
-  /* 아래 색 줄은 없앴다(Jay 2026-10-30) */
-  border-radius: 10px 10px 0 0; /* 그룹 모서리 12px − 틀 2px — 안쪽 곡선에 맞춘다 */
-}
-.scene-group.collapsed .scene-group-hd { border-bottom: 0; background: transparent; }
-.scene-group.collapsed.selected .scene-group-hd {
-  background: color-mix(in srgb, var(--g-lit) 26%, rgba(20, 22, 26, 0.84));
+  position: absolute; z-index: 11; height: 24px; pointer-events: auto;
+  display: flex; align-items: center; gap: 6px; padding: 0 8px 2px; cursor: grab;
+  font-size: 13px; font-weight: 600; line-height: 1; color: #131416; transform-origin: 0 0;
+  background: var(--gc, var(--accent)); border-radius: 6px; box-sizing: border-box;
 }
 .scene-group-hd:active { cursor: grabbing; }
-/* 컨테이너 내부는 카드 클릭을 통과시키고, 실제 테두리 8px 띠만 그룹 선택·이동을 받는다. */
+.scene-group-hd > svg { flex: none; width: 12px; height: 12px; }
+.scene-group-folded { display: flex; align-items: center; height: 100%; padding: 0 10px; font-size: 12px; color: var(--muted); }
+.scene-group-lock-shield { position: absolute; z-index: 10; background: transparent; }
+/* 안쪽 빈 곳은 클릭을 통과시키고, 테두리 안팎 화면 12px 띠만 그룹 선택·이동을 받는다. */
 .scene-group-edge {
   position: absolute; z-index: 1; pointer-events: auto; cursor: grab;
 }
 .scene-group-edge:active { cursor: grabbing; }
-.scene-group-edge.edge-top { top: -4px; left: 0; right: 0; height: 8px; }
-.scene-group-edge.edge-right { top: 0; right: -4px; bottom: 0; width: 8px; }
-.scene-group-edge.edge-bottom { left: 0; right: 0; bottom: -4px; height: 8px; }
-.scene-group-edge.edge-left { top: 0; left: -4px; bottom: 0; width: 8px; }
-/* 접기 버튼 = 오른쪽 묶음(접기·색·×)의 첫 요소 → margin-left:auto 로 이름·카운트와 사이를 벌린다 */
-.scene-group-btn {
-  flex: none; margin-left: auto; width: 24px; height: 24px;
-  display: flex; align-items: center; justify-content: center;
-  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
-  font-size: 20px; font-weight: 800; line-height: 1;
-}
-.scene-group-btn:hover { background: var(--accent); color: var(--accent-ink); }
-/* 이름은 늘어나지 않게(flex-grow 0) → 카운트가 텍스트 바로 오른쪽에 붙는다 */
-.scene-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-group-edge.edge-top { top: calc(0px - var(--scene-group-edge-half, 12px)); left: 0; right: 0; height: calc(2 * var(--scene-group-edge-half, 12px)); }
+.scene-group-edge.edge-right { top: 0; right: calc(0px - var(--scene-group-edge-half, 12px)); bottom: 0; width: calc(2 * var(--scene-group-edge-half, 12px)); }
+.scene-group-edge.edge-bottom { left: 0; right: 0; bottom: calc(0px - var(--scene-group-edge-half, 12px)); height: calc(2 * var(--scene-group-edge-half, 12px)); }
+.scene-group-edge.edge-left { top: 0; left: calc(0px - var(--scene-group-edge-half, 12px)); bottom: 0; width: calc(2 * var(--scene-group-edge-half, 12px)); }
+.scene-group-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
 .scene-group-name-input {
-  flex: 0 1 auto; width: 110px; min-width: 60px; font-size: 12px; font-weight: 700; color: var(--text);
+  flex: 0 1 auto; width: 110px; min-width: 60px; font-size: 13px; font-weight: 700; color: var(--text);
   background: var(--bg2, #14161a); border: 1px solid var(--accent); border-radius: 5px; padding: 1px 5px;
 }
-.scene-group-count {
-  flex: none; font-size: 11px; font-weight: 800; color: var(--accent-ink); background: var(--gc, var(--accent)); /* 그룹 색 */
-  border-radius: 999px; padding: 0 7px; line-height: 16px;
-}
-/* 그룹 색 — 스와치 버튼을 누르면 프리셋 팔레트 팝오버(고정색 + 커스텀 + 없음) */
+/* 그룹 색 — 색 단추를 누르면 캔버스 색 펼침(.scene-palette, SceneColorPalette — 진한 11 + 옅은 10 + 직접 고르기 + 색 없음) */
 .scene-group-colorwrap { flex: none; position: relative; display: inline-flex; }
-.scene-group-color {
-  width: 16px; height: 16px; border-radius: 5px; cursor: pointer; padding: 0;
-  border: 1px solid var(--border2);
-}
-.scene-group-colorpop {
-  position: absolute; top: calc(100% + 5px); right: 0; left: auto; z-index: 5;
-  display: flex; flex-wrap: wrap; gap: 5px; width: 108px; padding: 7px;
-  background: #14161a; border: 1px solid var(--border2); border-radius: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-}
-.scene-group-swatch {
-  width: 20px; height: 20px; border-radius: 5px; cursor: pointer; padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.15); position: relative; overflow: hidden;
-}
-.scene-group-swatch.on { outline: 2px solid #fff; outline-offset: 1px; }
-.scene-group-swatch.custom { background: conic-gradient(red, #ff0, lime, aqua, blue, magenta, red); }
-.scene-group-swatch.custom input {
-  position: absolute; inset: -4px; width: 200%; height: 200%;
-  border: 0; padding: 0; opacity: 0; cursor: pointer;
-}
-.scene-group-swatch.none {
-  background: #14161a; color: var(--muted); font-size: 14px; line-height: 1;
-  display: flex; align-items: center; justify-content: center;
-}
-/* × = 그룹 해제(카드는 유지). 오른쪽 묶음의 마지막 요소 */
-.scene-group-x {
-  flex: none; width: 18px; height: 18px;
-  display: flex; align-items: center; justify-content: center;
-  border: 0; border-radius: 5px; background: transparent; color: var(--muted);
-  cursor: pointer; font-size: 15px; line-height: 1;
-}
-.scene-group-x:hover { background: #e5484d; color: #fff; }
 /* 우하단 크기조절 핸들 — 그룹 rect 를 수동 조절.
    ★잡는 영역(28px)과 보이는 삼각형(20px)을 분리했다 — 종전엔 둘이 같은 16px 라 모서리를
    정확히 겨냥해야 잡혔다. 영역만 키우고 그림은 조금만 키운다(그룹 안 카드를 가리지 않게). */
@@ -399,16 +413,18 @@
 /* 씬 카드 — 레퍼런스/생성 공용 뼈대 */
 /* --bw = 카드 테두리 두께. 카드 테두리는 늘 이 값으로 정한다 — 연결점 고리(.scene-port)가 같은 값으로 자리를 잡아
    점과 어긋나지 않는다(Jay 2026-10-29 '원 안의 점은 항상 정렬'). 시험 scenePortRingAlign 이 지킨다.
-   노드 틀(Jay 2026-10-29 통일, 10-30 3→2px · 안 B): 모든 노드 2px · 평소 = 안 보임(자리만 투명 — 고를 때 안이 안 움직이게) ·
-   올리면 자기 색(--pc) 65% · 고르면 같은 2px 불투명(아래 .sel — 바깥 링 없음) · 방금 생성 = 불투명 + 자기 색 빛(.glow).
-   종류별로는 --pc 만 정한다(포트 색 절). 서버에 없는 레퍼런스·리스트는 같은 규칙을 빨강으로(아래 off-server). */
+   노드 틀(Jay 2026-10-29 통일, 10-30 3→2px · 안 B): 모든 노드 2px · 평소 = 옅은 흰색 10%(Jay 12-04 시안 C, 전엔 투명) ·
+   올리면 자기 색(--pc) 30% · 고르면 같은 2px 자기 색 50%(아래 .sel — 바깥 링 없음) · 방금 생성 = 50% + 자기 색 빛(.glow)
+   (Jay 12-04 투명도 시안 ③, 전엔 올림 65%·고름 불투명 — 올림은 고름보다 늘 옅게).
+   종류별로는 --pc 만 정한다(포트 색 절). 서버에 없는 레퍼런스·리스트는 같은 규칙을 빨강으로(아래 off-server).
+   평소 색은 결과 노드(.has-node .linb-node)와 GPU 판(features/canvas/gpu/gpuScene.ts REST_RIM)도 같은 값이다. */
 .scene-card {
   --bw: 2px;
   position: absolute; border-radius: 12px; display: flex; flex-direction: column;
-  border: var(--bw) solid transparent;
+  border: var(--bw) solid rgba(255, 255, 255, 0.1);
   background: #0c0d11; box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4); cursor: grab;
 }
-.scene-card:hover { border-color: color-mix(in srgb, var(--pc, var(--accent)) 65%, transparent); }
+.scene-card:hover { border-color: color-mix(in srgb, var(--pc, var(--accent)) 30%, transparent); }
 /* 가져오는 중인 파일의 자리 표시(28회차, Jay 결정) — 놓은(붙인) 자리의 점선 상자. 올라가면 그 자리가 진짜 카드가 된다. 보드의 끌기·범위
    선택을 가로채지 않는다(pointer-events:none, 실패 뒤의 ✕ 만 받는다). lib/useSceneClipboardDrop 의 pendingImports. */
 .scene-import-ghost {
@@ -468,13 +484,13 @@
 }
 .scene-board[data-lod-low]:not(.wiring):not(.cutting) .scene-dot.idle { display: none; }
 .scene-card:active { cursor: grabbing; }
-/* 서버에 없는 레퍼런스(Jay 2026-09-29) — 빨간 테두리(앱 오류색). 2026-10-30 부터 다른 노드처럼 평소엔 안 보이고, 올리면 빨강 65% ·
-   고르면 빨강 불투명(고리·선 색은 노드 자기 색 그대로). 안의 빨간 빗금·글자가 평소의 표시다.
+/* 서버에 없는 레퍼런스(Jay 2026-09-29) — 빨간 테두리(앱 오류색). 2026-10-30 부터 다른 노드처럼 평소엔 안 보이고, 올리면 빨강 30% ·
+   고르면 빨강 50%(12-04 다른 노드와 같이 낮춤, 고리·선 색은 노드 자기 색 그대로). 안의 빨간 빗금·글자가 평소의 표시다.
    판정은 서버(assets.locate). 테두리는 받은 사람(서버 어디에도 없음)만 — 가진 사람(이 PC 설치 폴더 안 사본에만
    있음)은 그림 그대로 + 오른쪽 위 마크만 둔다(Jay 2026-09-29 뒤 결정, 붙는 곳은 SceneBoard 의 missingHere). */
 .scene-card-ref.off-server:hover,
-.scene-card-list.off-server:hover { border-color: color-mix(in srgb, #ff6b6b 65%, transparent); }
-.scene-card.sel.off-server { border-color: #ff6b6b; }
+.scene-card-list.off-server:hover { border-color: color-mix(in srgb, #ff6b6b 30%, transparent); }
+.scene-card.sel.off-server { border-color: color-mix(in srgb, #ff6b6b 50%, transparent); }
 /* 레퍼런스 이름표(이미지/영상/오디오)는 2026-10-30 부터 다른 노드처럼 카드 위에 뜨는 이름표(.scene-card-hd-float, 고를 때만)다
    — 전엔 그림 위에 글씨만 얹어 그림에 묻혔다(Jay). 미디어는 그대로 카드를 꽉 채운다. */
 .scene-card-ref .scene-card-inner { position: relative; }
@@ -590,7 +606,7 @@
 .scene-textfloat {
   position: absolute; z-index: 20; left: -30%; top: calc(0px - var(--bw)); width: 160%; min-height: calc(100% + 20px);
   display: flex; flex-direction: column; border-radius: 12px; background: #000; cursor: default;
-  box-shadow: 0 0 0 2px var(--pc, var(--accent)), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 텍스트 노드 자기 색·노드 틀 두께(보라 2px — 고른 노드처럼, Jay 2026-10-30) */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 텍스트 노드 자기 색·노드 틀 두께(보라 2px — 고른 노드처럼 50%, Jay 2026-10-30·12-04) */
 }
 .scene-textfloat .scene-textedit {
   flex: 1; max-height: 60vh; border-radius: 12px; padding: 12px 12px 30px; font-size: 13px;
@@ -643,6 +659,7 @@
 .scene-card-set .scene-card-inner { border-radius: 12px; } /* 틀 2px 안쪽 = 14 − 2 — 막대 모서리가 틀에 붙는다 */
 .scene-card-hd.setbar {
   color: #06101f; background: var(--pc); font-weight: 900; font-size: 11px; letter-spacing: 0.1em; border-bottom: 0;
+  display: flex; align-items: center; gap: 6px; /* 어셋 폴더면 SET 옆에 알약(.scene-setnode-asset) */
 }
 .scene-setnode-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; }
 .scene-setnode-label {
@@ -671,6 +688,12 @@
 .scene-setnode-pill.edit::placeholder { color: var(--muted); }
 /* 아이콘 자리 = 같은 폭 — 📁 가 # 보다 넓어 태그 칸 글이 9px 왼쪽에서 시작했다(Jay 2026-10-30) */
 .scene-setnode-icon { flex: none; width: 14px; display: inline-flex; justify-content: center; opacity: 0.85; }
+/* 어셋 폴더 알약 — 머리띠 SET 옆, 어두운 바탕(× 단추처럼 금색 위 어둡게)·초록 ASSET·파일 수는 흰 숫자만(Jay 2026-12-04 시안 A) */
+.scene-setnode-asset {
+  display: inline-flex; align-items: center; gap: 4px; height: 14px; padding: 0 6px; border-radius: 999px;
+  background: rgba(6, 16, 31, 0.88); color: #7fd48c; font-size: 9px; font-weight: 900; letter-spacing: 0.06em; line-height: 1;
+}
+.scene-setnode-asset b { color: #fff; font-size: 10px; font-weight: 900; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 /* 폴더 = 프로젝트 칩(자기 색 채움 · 크게) + 그 아래 폴더 단계마다 칩 하나(Jay 2026-11-02 C안 1안) — 넘치면 줄을 바꿔 글이 잘리지 않고,
    폴더를 끌어 놓으면 SceneBoard 가 넘친 만큼 카드를 늘린다. 프로젝트 이름은 낱말 사이에서만 꺾는다 */
 .scene-setnode-project {
@@ -731,10 +754,15 @@
 .scene-card-list { --lc: var(--accent); }
 .scene-card-list.lk-reference { --lc: #7fa9ff; }
 .scene-card-list.lk-text { --lc: #b57aff; }
+.scene-card-list.lk-set { --lc: #e8c341; }
+.scene-setlist-name { min-width: 0; overflow-wrap: anywhere; }
+.scene-setlist-name small { display: block; color: var(--muted); font-size: 10px; }
+.scene-setlist-summary { font-size: 10px; color: #e8c341; padding: 5px; }
+.scene-setlist-error { font-size: 11px; color: #ff6b6b; padding: 5px; }
 .scene-card-list.lk-empty { --lc: #8a909a; }
 .scene-card-list.lk-mixed,
 .scene-card-list.lk-invalid { --lc: #ff6b6b; }
-/* 서버 어디에도 없는 레퍼런스가 든 리스트(Jay 2026-09-29) — 레퍼런스 카드와 같은 빨간 테두리 규칙(위 off-server 절 — 평소 숨김·올림 65%·고름 불투명,
+/* 서버 어디에도 없는 레퍼런스가 든 리스트(Jay 2026-09-29) — 레퍼런스 카드와 같은 빨간 테두리 규칙(위 off-server 절 — 평소 숨김·올림 30%·고름 50%,
    '이 PC 에만'은 칸의 마크만) */
 .scene-card-hd.list { color: var(--lc); background: color-mix(in srgb, var(--lc) 10%, transparent); }
 .scene-listnode-body {
@@ -894,21 +922,67 @@
   opacity: 0; transition: opacity 0.12s ease;
 }
 .scene-card.sel .scene-card-hd.scene-card-hd-float { opacity: 1; }
+/* 입력 개수(List·Render·View, Jay 2026-12-04 확정 4차 시안) — 이름표 줄 오른쪽 끝(노드 오른쪽 위 바깥)에 바탕 없는 종류 색 숫자를
+   회색 / 로 나눈다(캔버스 경로 판 페이지 숫자 .scene-page-cap 과 같은 글씨). 평소 숨김 → 노드 올림·고름 때만. 멀리 볼 때는 숨김. */
+.scene-input-count {
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 4; height: 26px;
+  display: inline-flex; align-items: center; pointer-events: none; white-space: nowrap;
+  font-size: 13px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  opacity: 0; transform: scale(0.9); transform-origin: 100% 50%; transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.scene-card:hover > .scene-input-count, .scene-card.sel > .scene-input-count { opacity: 1; transform: none; }
+.scene-input-count .sep { margin: 0 3px; color: #6c717b; font-weight: 600; }
+.scene-input-count .k-image { color: #7fa9ff; }
+.scene-input-count .k-video { color: var(--accent); }
+.scene-input-count .k-audio { color: #d8b4fe; }
+.scene-input-count .k-text { color: #f3f4f6; }
+/* SET List — 어셋 SET 초록(어셋 폴더 색) · 라이브러리 SET 금색(SET 색) · 폴더 없는 태그만 SET 회색(Jay 2026-12-04 시안 가) */
+.scene-input-count .k-asset { color: #7fd48c; }
+.scene-input-count .k-library { color: #e8c341; }
+.scene-input-count .k-tagset { color: var(--muted); }
+.scene-card.scene-card-list[data-list-expanded] > .scene-input-count, .scene-card.scene-card-render[data-list-expanded] > .scene-input-count { right: -30%; }
+.scene-board[data-lod-low] .scene-input-count { display: none; }
+/* 아이콘만 있는 이름표(New·Comfy)는 좌우 여백 6px — 알약이 아이콘에 맞게(전엔 글 이름표 11px 이라 New 가 넓었다, Jay 12-01) */
+.scene-card-hd.scene-node-icon-label { display: inline-flex; align-items: center; line-height: 16px; padding-left: 6px; padding-right: 6px; }
+/* 힉스필드 로고는 그림 속 여백이 커서 16px 이면 'C' 보다 작아 보인다 — 22px 로 키우고 음수 여백으로 이름표 높이는 그대로(Jay 12-01) */
+.scene-card-hd.scene-node-icon-label > .scene-node-logo { margin: -3px -2px; }
+
+/* 캔버스 층 밖의 도구는 팬·줌과 함께 커지지 않는다. 메뉴 바탕보다 위라 ＋로 다시 닫을 수 있다. */
+/* 평소엔 왼쪽 가장자리 기준 70% 크기·흐리게, 마우스를 올리거나 초점이 들어오거나 메모·그리기 칸이 열려 있으면(.open) 지금 크기(Jay 12-02) */
+.scene-tool-rail {
+  position: absolute; z-index: 71; left: 12px; top: 50%; transform: translateY(-50%) scale(0.7); transform-origin: left center; opacity: 0.45;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+  box-sizing: border-box; width: 42px; max-height: calc(100% - 24px); overflow-y: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 21px;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+}
+.scene-tool-rail:hover, .scene-tool-rail:focus-within, .scene-tool-rail.open { transform: translateY(-50%); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .scene-tool-rail { transition: none; } }
+.scene-tool-rail button { position: relative; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: transparent; color: #e9ecf1; cursor: pointer; }
+.scene-tool-rail button:hover { background: rgba(255, 255, 255, 0.06); }
+.scene-tool-rail button.on { background: #fff; color: #131416; }
+.scene-tool-rail button.has-subtools::after { content: ""; position: absolute; right: 4px; bottom: 4px; width: 0; height: 0; border-left: 4px solid transparent; border-bottom: 4px solid currentColor; }
+.scene-tool-rail-sep { flex: none; width: 18px; height: 1px; margin: 4px 0; background: rgba(255, 255, 255, 0.1); }
 
 /* ── Tab 노드 피커(Houdini식) ── */
 /* z-index 는 프롬프트 독(.sl-dockbar z=60)보다 위 — 보드 하단에서 열어도 독에 가려지지 않게. */
 .scene-nodepick-backdrop { position: absolute; inset: 0; z-index: 69; }
 .scene-nodepick {
-  position: absolute; z-index: 70; min-width: 132px; padding: 3px;
-  background: #1b1e24; border: 1px solid #3a3f48; border-radius: 8px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); overflow: hidden;
+  position: absolute; z-index: 70; width: 200px; padding: 8px; box-sizing: border-box;
+  background: rgba(35, 38, 42, 0.75); backdrop-filter: blur(16px); border: 1px solid rgba(217, 217, 217, 0.04); border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); overflow-y: auto;
 }
+.scene-nodepick-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px; color: var(--muted); }
+.scene-nodepick-search input { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text); font-size: 14px; }
 .scene-nodepick-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; background: transparent; border: 0; color: var(--text);
-  cursor: pointer; padding: 6px 9px; border-radius: 6px; font-size: 12px; text-align: left;
+  cursor: pointer; height: 36px; padding: 0 8px; border-radius: 10px; font-size: 14px; font-weight: 500; text-align: left;
 }
 .scene-nodepick-item:hover { background: rgba(255, 255, 255, 0.08); }
+/* 지금 창에서 못 만드는 항목(씬별 창·탭 주인 아님의 Page) — 흐리게, 누르면 까닭 안내 */
+.scene-nodepick-item.dim { opacity: 0.38; }
 .scene-nodepick-key {
   flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center;
   font-size: 10px; font-weight: 700; color: var(--muted); border: 1px solid var(--border2); border-radius: 4px;
@@ -916,7 +990,7 @@
 .scene-nodepick-lead { display: inline-flex; align-items: center; gap: 8px; }
 /* 종류 색 칸(Jay 2026-11-02 C안) — 색 = 노드 틀 색(아래 --pc 절) · 높이 18 = 단축키 칸이라 메뉴 높이는 그대로 */
 .scene-nodepick-tile {
-  flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px;
+  flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 7px;
   background: var(--accent); color: var(--accent-ink);
 }
 .scene-nodepick-tile.k-model { background: #ffb84d; color: #0b0d12; }
@@ -963,12 +1037,13 @@
 /* 리스트 그 자리에서 키우기(Jay 2026-11-11 "텍스트 노드 작동 방식처럼") — 두 번 누르면 텍스트 노드의 큰 편집 창(.scene-textfloat)과 같은
    자리·폭(노드 폭 1.6배, 가운데)으로 카드 안에 떠서 가려졌던 항목까지 보이고, 거기서 끌어 순서를 바꾼다. 높이는 내용만큼(노드보다 작지 않게,
    화면 높이 60% 를 넘으면 안에서 스크롤). 카드 안에 그려 캔버스 확대·이동을 따른다. 노드 테두리·바탕은 숨겨 노드가 커진 것처럼. 여닫기 = ListCard. */
-.scene-card.scene-card-list[data-list-expanded] { border-color: transparent; box-shadow: none; background: transparent; }
-.scene-card.scene-card-list[data-list-expanded] .scene-card-hd-float { left: -30%; }
+/* Render 노드도 같은 방식으로 펼친다(Jay 2026-12-03 시안 A — 여닫기 = RenderCard, 펼친 동안 Render 막대는 떠 있는 칸 안·밑에) */
+.scene-card.scene-card-list[data-list-expanded], .scene-card.scene-card-render[data-list-expanded] { border-color: transparent; box-shadow: none; background: transparent; }
+.scene-card.scene-card-list[data-list-expanded] .scene-card-hd-float, .scene-card.scene-card-render[data-list-expanded] .scene-card-hd-float { left: -30%; }
 .scene-listfloat {
   position: absolute; z-index: 20; left: -30%; top: calc(0px - var(--bw)); width: 160%; min-height: calc(100% + 20px);
   display: flex; flex-direction: column; border-radius: 12px; background: #0c0d11; cursor: default;
-  box-shadow: 0 0 0 2px var(--pc, var(--accent)), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 노드 자기 색·노드 틀 두께(텍스트 노드와 같다) */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent), 0 16px 40px rgba(0, 0, 0, 0.7); /* 테두리 = 노드 자기 색 50%·노드 틀 두께(텍스트 노드와 같다) */
 }
 .scene-listfloat :is(.scene-card-inner, .scene-listnode-body) { flex: 1 0 auto; }
 .scene-listfloat .scene-listnode-body { justify-content: flex-start; }
@@ -1030,17 +1105,14 @@
   background: rgba(12, 13, 17, 0.84); color: var(--text); font-size: 12px;
 }
 .scene-comfynode-busy small { color: var(--muted); font-size: 10.5px; }
-.scene-comfynode-name {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 11px; color: var(--muted); font-weight: 600;
+.scene-comfynode-actions { display: flex; gap: 2px; flex: none; }
+.scene-object-toolbar .scene-comfynode-act, .scene-object-toolbar .scene-comfynode-apiout {
+  flex: none; width: auto; height: 32px; padding: 0 8px; margin: 0;
+  border: 0; border-radius: 10px; background: transparent; color: var(--muted);
+  display: flex; align-items: center; justify-content: center; font: inherit; cursor: pointer;
 }
-.scene-comfynode-nametext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.scene-comfynode-actions { display: flex; gap: 4px; flex: none; }
-.scene-comfynode-act {
-  background: #1b1e24; border: 1px solid var(--border2); color: var(--text);
-  border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 700; cursor: pointer; line-height: 1.5;
-}
-.scene-comfynode-act:hover { border-color: var(--pc); color: var(--pc); } /* Comfy 자기 색(청록) */
+.scene-object-toolbar .scene-comfynode-gear, .scene-object-toolbar .scene-comfynode-refresh { width: 32px; padding: 0; }
+.scene-comfynode-act:hover { color: var(--pc, var(--accent)); }
 /* 값 줄 = 모델 노드 줄처럼(Jay 2026-10-30): 이름 회색 · 값 오른쪽 · 줄 사이 얇은 선 · 칸 테두리는 올리거나 누를 때만 · 체크 = 자기 색 */
 .scene-comfynode-params { display: flex; flex-direction: column; gap: 0; }
 /* 파라미터 보기 창의 '입력' 줄(2A-1 보강 K6 · 시안 v3) — 파라미터 줄과 같은 크기·선. 이름은 한 줄(넘치면 잘림), 모드는 작은 칩 */
@@ -1055,36 +1127,30 @@
 .scene-comfynode-input small.m-auto { color: #6ea8ff; border-color: rgba(110, 168, 255, 0.4); }
 .scene-comfynode-input small.m-pin { color: var(--pc); border-color: color-mix(in srgb, var(--pc) 40%, transparent); }
 .scene-comfynode-input.excess, .scene-comfynode-input.excess small { color: #ff8f84; border-color: rgba(255, 143, 132, 0.4); }
-/* 창 제목은 보통 한 줄 — 좁은 창(약 181px)에서 머리줄 간격을 4px 로(아래 gap). 두 자리 개수처럼 안 들어가면
-   개수 묶음('12 · 입력 12')만 통째로 다음 줄로 — 글자를 자르지 않는다. */
+/* 좁은 창에서도 제목과 입력 칩이 함께 보이게 칩 줄은 접어 쓴다. */
 .scene-comfynode-pophd b { white-space: normal; min-width: 0; }
-.scene-comfynode-pophd b small { font-size: 9.5px; font-weight: 600; color: var(--muted); white-space: nowrap; display: inline-block; }
+.scene-comfynode-pophd .scene-comfynode-chip { font-size: 9.5px; font-weight: 800; line-height: 15px; }
 /* 조절 칸 — 단추는 머리줄 ⚙, 칸은 카드 밑 창(Jay 11-26 시안 · 11-27). '안에서 고친 값' 은 '입력' 줄 밑 작은 줄(11-27). */
 /* 머리줄 ⚙ 라임 = 고정했을 때만(Jay 11-27) — 올려서 잠깐 보일 때(aria-expanded 만 참)는 그대로 */
-.scene-comfynode-gear[aria-pressed="true"] { border-color: var(--pc); color: var(--pc); }
-/* API 단추 — 카드 밖 오른쪽 위, 이름표·결과 배지와 같은 줄(Jay 11-27). 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다. */
-.scene-comfynode-apiout {
-  position: relative; flex: none; z-index: 12;
-  display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; border-radius: 8px; /* 양옆 여백 6(Jay 12-01) */
-  font-size: 12px; font-weight: 800; line-height: 1.5; cursor: pointer;
-  background: #1b1e24; color: var(--text); border: 1px solid var(--border2); box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
-  opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
-}
-.scene-card.sel .scene-comfynode-apiout { opacity: 1; pointer-events: auto; }
-.scene-comfynode-apiout:hover { border-color: var(--pc); color: var(--pc); }
-/* 위 줄 = 왼쪽 이름표 · 가운데 결과 배지 · 오른쪽 📂 API 의 3칸(양옆 칸 폭 같음) — 배지가 늘 카드 가운데,
-   늘 한 줄(좁으면 오른쪽 밖으로 넘침). 자동 여백 세 칸이 남는 폭을 3등분해 배지가 왼쪽으로 치우치던 것(Jay 12-01). */
+.scene-object-toolbar .scene-comfynode-gear[aria-pressed="true"] { background: rgba(var(--accent-rgb), 0.1); color: var(--accent); }
+/* 위 줄에는 늘 보이는 이름표와 가운데 결과 배지만 둔다. 조작은 화면 크기 고정 막대가 맡는다. */
 .scene-comfy-topline {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 13;
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 4px; overflow: visible; pointer-events: none;
 }
-.scene-comfy-topline .scene-card-hd.scene-card-hd-float { position: relative; left: auto; bottom: auto; margin: 0; grid-column: 1; justify-self: start; padding-left: 6px; padding-right: 6px; }
+.scene-comfy-topline .scene-card-hd.scene-card-hd-float { position: relative; left: auto; bottom: auto; margin: 0; grid-column: 1; justify-self: start; padding-left: 6px; padding-right: 6px; overflow: visible; max-width: none; }
+/* 이름표는 다른 노드처럼 고를 때만 보이고(위 .scene-card.sel 규칙), 그때만 마우스를 받아 파일 이름 설명이 뜬다(Jay 12-01) */
+.scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float { pointer-events: auto; }
+.scene-comfy-name-tip {
+  display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 1;
+  width: max-content; white-space: nowrap; padding: 6px 9px; border-radius: 7px;
+  background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.14); color: var(--text); font-size: 11px; font-weight: 700; pointer-events: none;
+}
+.scene-comfy-topline .scene-card-hd-float:hover .scene-comfy-name-tip { display: block; }
+
 .scene-comfy-topline .scene-multi-badge-comfy { position: relative; left: auto; bottom: auto; transform: none; margin: 0; grid-column: 2; pointer-events: auto; }
 /* 결과 배지의 클릭 영역이 옆 파일 단추와 겹치지 않게 제한한다. */
-.scene-comfy-topline .scene-multi-badge-comfy::before { inset: 0; }
-.scene-comfy-file-actions { display: flex; align-items: center; gap: 4px; grid-column: 3; justify-self: end; visibility: hidden; pointer-events: none; }
-.scene-card.sel .scene-comfy-file-actions { visibility: visible; pointer-events: auto; }
-/* 카드 밑 묶음 = Generate 막대 + 조절 칸 창(Jay 11-27). 막대는 생성 카드처럼 제 크기·카드 가운데(카드가 넓어져도 그대로),
+.scene-comfy-topline .scene-multi-badge-comfy::before { inset: 0; }/* 카드 밑 묶음 = Generate 막대 + 조절 칸 창(Jay 11-27). 막대는 생성 카드처럼 제 크기·카드 가운데(카드가 넓어져도 그대로),
    창은 width 0 + min-width 100% 로 묶음 넓이(= 막대 넓이)를 정확히 따른다. 고르지 않았을 땐 보이지 않는 막대(.ghost)가 자리·넓이만 잡는다. */
 .scene-comfynode-below {
   position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 15;
@@ -1250,6 +1316,14 @@
 /* 씬 탭 설명 창(Jay 2026-11-02) — 탭 밑에 붙어 누를 수 있다. 이름 옆에 워크스페이스 표식·이름(길면 다음 줄로), 그 아래 씬 단추. 이름은 낱말 사이에서만 꺾는다 */
 .node-tip.tab { pointer-events: auto; }
 .node-tip.tab .node-tip-head { word-break: keep-all; cursor: text; }
+/* 이름 옆 연필(Jay 12-03) — 늘 옅게 보이고 마우스를 올리면 밝게. 전역 button 패딩·눌림 이동을 덮는다 */
+.node-tip-rename {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: 4px; vertical-align: -4px;
+  padding: 0; border: 0; border-radius: 5px; background: transparent; color: #8a909a; cursor: pointer;
+}
+.node-tip-rename:hover, .node-tip-rename:focus-visible { background: rgba(255, 255, 255, 0.1); color: #eef0f3; }
+.node-tip-rename:active { transform: none; }
+.node-tip-rename svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .node-tip-actions { margin-top: 8px; padding-top: 8px; border-top: 1px solid #23262e; }
 .node-tip-actions .scene-io-btn { white-space: nowrap; }
 /* 씬 이름 글칸(Jay 2026-11-02 A안) — 탭·설명 창의 이름을 더블클릭하면 그 자리에 뜬다. 어두운 칸 · 폭은 글에 맞고, 탭 높이가 들썩이지 않게 줄 높이 안에 든다 */
@@ -1271,6 +1345,10 @@
 .scene-comfynode-genwrap {
   position: relative; width: 100%; height: 150px; flex: none;
 }
+/* 한 겹(결과 = 대표 생성 하나) — 본문 여백 없이 생성 카드가 카드 안쪽을 꽉 채우고, 그 카드의 테두리·그림자는 빼서 테두리는 바깥 하나(Jay 12-01) */
+.scene-comfynode-body.full { padding: 0; }
+.scene-comfynode-body.full .linb-node,
+.scene-comfynode-body.full .linb-node.sel { border: 0; box-shadow: none; border-radius: 10px; }
 .scene-comfynode-tagpop { z-index: 40; }
 .scene-comfynode-outtext { position: relative; }
 .scene-comfynode-outtext-body {
@@ -1347,17 +1425,17 @@
 .scene-card-genbody.scene-genfail::before {
   content: "⚠"; font-size: 46px; line-height: 1; color: #ff5b5b; margin-bottom: 2px;
 }
-/* 선택 카드 — 같은 노드 틀(2px)을 자기 색 불투명으로(Jay 2026-10-29 통일 — 전엔 라임 테두리 + 바깥 링 3px) */
-.scene-card.sel { border-color: var(--pc, var(--accent)); z-index: 5; }
+/* 선택 카드 — 같은 노드 틀(2px)을 자기 색 50%로(Jay 2026-10-29 통일 — 전엔 라임 테두리 + 바깥 링 3px · 12-04 불투명 → 50%) */
+.scene-card.sel { border-color: color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent); z-index: 5; }
 /* 방금 생성됨 — 라임 glow(맥동)로 '방금 만들어졌다'를 직관 표시. 카드 클릭 시 JS 가 해제.
    ★맥동은 카드의 box-shadow 가 아니라 덧댄 층의 opacity 로 낸다. box-shadow 는 합성만으로
    끝나지 않아 매 프레임 카드를 다시 그리고, 캔버스가 소수 배율일 때 그 안 글자가 프레임마다
    다르게 래스터되어 '글씨가 떨린다'. 2026-09-15 실측(Jay 신고): DPR 1.5 에서 글자 채널 차이
    98/255(눈에 보이는 크기), 이 애니메이션만 끄면 모든 배율에서 0. opacity 는 합성으로 끝난다. */
-/* 빛 색 = 자기 색(Jay 2026-10-29 통일 — 테두리는 고른 것처럼 불투명, 전엔 라임 링 2px + 라임 빛). */
+/* 빛 색 = 자기 색(Jay 2026-10-29 통일 — 테두리는 고른 것과 같은 50%, 전엔 라임 링 2px + 라임 빛). */
 .scene-card.glow {
   z-index: 4;
-  border-color: var(--pc, var(--accent));
+  border-color: color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent);
 }
 /* z-index:-1 — 카드 내용과 포트(연결 원) 위로 덮이지 않게, 종전 box-shadow 와 같은 순서로 그린다.
    ★'방금 생성' 글로우는 **멈춰 있다**(2026-09-20 — 팀 탭 새 항목 글로우와 같은 결정). 종전에는 opacity 를 1.4초 주기로 끝없이 움직였고,
@@ -1368,18 +1446,18 @@
   pointer-events: none;
   box-shadow: 0 0 26px 7px color-mix(in srgb, var(--pc, var(--accent)) 78%, transparent);
 }
-/* 결과가 든 생성 카드 = 히스토리 노드(.linb-node)가 뼈대를 대체 → 카드 자체 테두리/배경 제거하고, 노드 틀 규칙(2px · 평소 안 보임 ·
-   올림 65% · 고름/방금 생성 불투명)을 그 노드에 준다. 계보 뷰의 선택 링·올림 라임은 캔버스에서 쓰지 않는다. 최종(골드)은 상태색이라 그대로. */
+/* 결과가 든 생성 카드 = 히스토리 노드(.linb-node)가 뼈대를 대체 → 카드 자체 테두리/배경 제거하고, 노드 틀 규칙(2px · 평소 옅은 흰색 10% ·
+   올림 30% · 고름/방금 생성 50%)을 그 노드에 준다. 계보 뷰의 선택 링·올림 라임은 캔버스에서 쓰지 않는다. 최종(골드)은 상태색이라 그대로. */
 .scene-card.has-node,
 .scene-card.has-node.sel { --bw: 0px; border: var(--bw) solid transparent; background: transparent; box-shadow: none; }
 .scene-card.has-node .linb-node:not(.final) {
-  border: 2px solid transparent; box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
+  border: 2px solid rgba(255, 255, 255, 0.1); box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
 }
-.scene-card.has-node:hover .linb-node:not(.final) { border-color: color-mix(in srgb, var(--pc, var(--accent)) 65%, transparent); }
+.scene-card.has-node:hover .linb-node:not(.final) { border-color: color-mix(in srgb, var(--pc, var(--accent)) 30%, transparent); }
 .scene-card.has-node.sel .linb-node:not(.final),
-.scene-card.has-node.glow .linb-node:not(.final) { border-color: var(--pc, var(--accent)); }
+.scene-card.has-node.glow .linb-node:not(.final) { border-color: color-mix(in srgb, var(--pc, var(--accent)) 50%, transparent); }
 /* ★캔버스에선 결과 노드 선택 시 확대(scale 1.14)를 끈다 — 끝점·Generate 바는 카드 rect 기준 위치라,
-   노드가 rect 밖으로 커지면 그것들과 겹친다. 선택 강조는 위의 불투명 테두리로 충분(계보 뷰만 확대 유지). */
+   노드가 rect 밖으로 커지면 그것들과 겹친다. 선택 강조는 위의 자기 색 테두리로 충분(계보 뷰만 확대 유지). */
 .scene-card .linb-node.sel { transform: none; }
 /* 연결선 — 이어진 선은 모두 실선(Jay 2026-10-29: 점선은 끄는 중의 임시선·미리 이은 선·우회선·짝 화살표만).
    계보 = 라임 · 레퍼런스 카드에서 = 파랑 · 생성물을 레퍼런스로 쓴 연결도 레퍼런스 색(파랑, 전엔 초록 점선). */
@@ -1404,9 +1482,15 @@
 .scene-edge.temp { stroke: #7fa9ff; stroke-width: 2.2; stroke-dasharray: 4 4; opacity: 0.9; }
 /* 출력을 아직 안 고른 INPUT 의 '미리 이은 선' — 고르기 전엔 아무것도 전하지 않는다(Jay 2026-10-29). 칸 색 대신 회색 점선. */
 .scene-edge.pending { stroke: #8a8f98; stroke-dasharray: 6 5; opacity: 0.85; }
-/* 연결선 클릭 판정(넓은 투명선) — 클릭=해제, 호버 시 다음 실선을 빨갛게(삭제 예고) */
-.scene-edge-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }
-.scene-edge-hit:hover + path { stroke: #f2777c; opacity: 1; stroke-dasharray: none; }
+/* 연결선 잡기 판정(넓은 투명선) — 잡아 끌면 다시 잇기(Jay 2026-12-04: 그냥 클릭은 아무 일 없음 · 끊기는 빈 곳에 놓기·가위).
+   올리면 선이 흰색(옮길 수 있음)이 되고 떨어질 끝에 고리(.scene-edge-grab)가 뜬다. 끄는 중엔 다른 선이 놓기 판정을 가리지 않게 끈다. */
+.scene-edge-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: grab; }
+.scene-edge-hit:hover + path { stroke: #fff; stroke-width: 2; opacity: 1; stroke-dasharray: none; }
+.scene-board.wiring .scene-edge-hit { pointer-events: none; }
+.scene-edge-grab circle { fill: #14161a; stroke: #fff; stroke-width: 2.5; }
+.scene-edge-grab circle.in { fill: #fff; stroke: none; }
+/* 다시 잇는 중 원래 자리 — 흐린 점선으로 남긴다(Esc 면 그대로 돌아온다) */
+.scene-edge.rw-ghost { stroke: #8a8f98; stroke-width: 1.4; stroke-dasharray: 3 5; opacity: 0.35; }
 /* 가위가 지나간 선 — 끊기 직전 빨간 예고 */
 .scene-edge.cut { stroke: #f2777c; opacity: 1; stroke-dasharray: none; stroke-width: 3; }
 /* 숨긴(회색) 중간 카드 우회선 — 연결은 유지, 중간에 숨겨진 게 있다는 회색 점선 표시 */
@@ -1450,7 +1534,7 @@
 .scene-port.in::before { right: -20px; }
 .scene-port.out { right: calc(0px - var(--port-gap) - var(--ring) / 2 - var(--bw, 0px)); cursor: crosshair; }
 .scene-port.in { left: calc(0px - var(--port-gap) - var(--ring) / 2 - var(--bw, 0px)); }
-/* 노드 종류별 고유색(--pc) — 포트 고리와 노드 틀(평소 35% · 고르면 불투명, 위 .scene-card 절)이 이 색이다. */
+/* 노드 종류별 고유색(--pc) — 포트 고리와 노드 틀(올림 30% · 고르면 50%, 위 .scene-card 절)이 이 색이다. */
 .scene-card-gen { --pc: var(--accent); }
 .scene-card-comfy { --pc: var(--accent); } /* 생성(New) 노드와 같은 라임(Jay 2026-10-30, 전엔 청록 #4dd6c4) */
 .scene-card-render { --pc: #4dd6c4; } /* 전의 Comfy 청록을 물려받는다(Jay 2026-10-30, 전엔 주황 #ffb454) */
@@ -1517,6 +1601,17 @@
 .scene-board.wiring .scene-card .scene-port.in.lane-ref { background: #7fa9ff; }
 .scene-board.wiring .scene-card .scene-port.in.lane-text { background: #b57aff; }
 .scene-board.wiring .scene-card .scene-port.in.lane-set { background: #e8c341; }
+/* 선의 보내는 쪽 끝을 떼어 끄는 중(wiring-src) — 입력점 대신 출력점을 같은 모양으로 빛낸다(놓을 곳 = 보낼 노드). */
+.scene-board.wiring.wiring-src .scene-card .scene-port.in { opacity: 0; pointer-events: none; box-shadow: none; }
+.scene-board.wiring-src .scene-card .scene-port.out {
+  opacity: 1; pointer-events: auto; z-index: 15; /* 점 위에 놓아도 그 카드로 잡히게(카드 밖 자리라 꺼 두면 빈 곳 = 끊기가 된다) */
+  background: var(--pc, #7fa9ff); border-color: #14161a;
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.5), 0 0 8px 2px color-mix(in srgb, var(--pc, #7fa9ff) 55%, transparent);
+}
+/* 선이 닿은 출력점은 카드에 올리지 않아도 눌린다(Jay 2026-12-04: 점을 누르면 새 연결선) — 점 자리는 선 잡기 영역(.scene-edge-hit)이 덮어,
+   바깥에서 점으로 바로 가면 새 선 대신 선 옮기기가 됐다. 모양은 그대로(올리면 위 규칙이 고리를 띄운다). 선 없는 출력점은 카드 밖 빈 곳
+   누름을 가로채지 않게 그대로, 가위 모드는 점에서 시작해도 자르기. */
+.scene-board:not(.cutting) .scene-card[data-linked~="out"] .scene-port.out { pointer-events: auto; }
 /* ★연결 드래그 중에는 카드 몸통 어디에 놔도 연결된다 — 마우스가 얹힌 카드를 은은히 강조해
    '여기 놓으면 연결됨'을 알려준다(작은 포트에 정확히 맞출 필요 없음). */
 .scene-board.wiring .scene-card:hover {
@@ -1541,17 +1636,31 @@
 }
 /* 다중 결과 배지 — 생성 카드 '밖' 상단 중앙(요청). .scene-card 는 클리핑 안 하므로 위로 빼도 안 잘림.
    bottom:calc(100%+4px) = 카드 상단에서 4px 위. 항상 표시(클릭=팝업). z-index 는 노드 오버레이보다 위. */
+/* 결과 수 배지 — 어두운 알약(위 막대 재질) + 라임 테두리 1.5px · 겹친 장 아이콘 + 숫자(라임) · 높이 26(Jay 12-01 시안 4, 전엔 라임 네모 '▤ n').
+   펴지지 않는다(누르면 결과 창). 자리는 이름표와 같은 줄 — 카드 위 8px(전엔 4px 라 New 카드에서 이름표보다 4px 낮았다). */
 .scene-multi-badge {
-  position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); z-index: 12;
-  display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; border-radius: 8px; /* 노드 안 칩과 같은 모서리 8(Jay 2026-10-30) */
-  font-size: 12px; font-weight: 800; line-height: 1.5; cursor: pointer;
-  background: var(--accent); color: var(--accent-ink); border: 1px solid rgba(0, 0, 0, 0.25);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+  position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 12;
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px 0 9px; border: 0; border-radius: 999px; box-sizing: border-box;
+  font-size: 12.5px; font-weight: 800; line-height: 1; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums;
+  background: #1c1e21; color: #e9ecf1;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.42), 0 4px 10px rgba(0, 0, 0, 0.35);
 }
-.scene-multi-badge-comfy { bottom: calc(100% + 8px); }
+.scene-multi-badge > svg { flex: none; width: 14px; height: 14px; stroke-width: 2.1; }
+/* 줌에도 화면 크기 0.75~1.5 배로 묶음(Jay 12-01) — 값(f/z)은 useSceneBadgeScale 이 줌이 바뀔 때만 한 줄로 준다.
+   기준점 = 배지 아래 8px(카드 윗변) — 가운데 맞춤 translateX(-50%) 와 합쳐 카드 위 가운데에서 커지고 작아지며 간격도 같은 비율 */
+.scene-multi-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 8px); }
+.scene-comfy-topline .scene-multi-badge-comfy { transform-origin: 50% calc(100% + 8px); }
+/* 평소엔 흰 테두리로 조용히, 카드에 마우스를 올리거나 고르면 라임(Jay 12-01 시안 5) — 배지는 카드의 자식이라 배지 위도 카드 올림 */
+.scene-card:hover .scene-multi-badge, .scene-card.sel .scene-multi-badge {
+  color: var(--accent); box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8), 0 4px 10px rgba(0, 0, 0, 0.35);
+}
 /* 보이지 않는 넓은 잡기 영역 — 배지 살짝 옆을 눌러도 팝업이 열리게(코너의 S/정보 버튼과는 안 겹침). */
 .scene-multi-badge::before { content: ""; position: absolute; inset: -6px -12px; }
-.scene-multi-badge:hover { filter: brightness(1.08); }
+/* 배지에 마우스·누름 — 위 '카드 올림' 규칙(.scene-card:hover …)보다 뒤·같은 강도로 둬야 이긴다(안 그러면 누를 때 라임 위 라임 글자) */
+.scene-multi-badge:hover, .scene-card .scene-multi-badge:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, #1c1e21); box-shadow: inset 0 0 0 1.5px var(--accent), 0 4px 12px rgba(0, 0, 0, 0.4); }
+/* 누르는 순간 = 라임으로 채움 · 공통 button:active 의 1px 내려감이 가운데 맞춤(translateX)을 덮지 않게 자리 그대로 */
+.scene-multi-badge:active, .scene-card .scene-multi-badge:active { background: var(--accent); color: var(--accent-ink); transform: translateX(-50%); }
+.scene-comfy-topline .scene-multi-badge-comfy:active { transform: none; }
 /* '생성 결과' 창 — 보드 위 막(줌/팬 밖) + 창. 창 안은 라이브러리 부품(툴바·격자·선택 막대)이고, 창의 뼈대 규칙은
    '폴더 보기' 창과 같이 쓴다(app-shell.css 의 .folder-peek 묶음). 막은 보드만 덮는다 — 사이드바(폴더로 끌어 담기)와
    하단 프롬프트(끌어 재사용)는 열어 둔다. */
@@ -1737,28 +1846,52 @@
   display: block; resize: none; overflow: hidden; white-space: pre;
   field-sizing: content; /* 내용에 맞춰 폭·높이 자동(한글 폭도 정확). 미지원 시 rows 폴백. */
 }
-/* 선택 시 컨트롤 바(헤드 위쪽) — 헤드 폭 전체를 차지하고 폰트 스테퍼=가운데, 색=맨 우측. */
-.scene-headnode-ctrls {
-  position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; z-index: 12;
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+/* 저장 h는 최소 높이로 두고 글 층이 늘어난 높이는 판에서 따로 잰다. */
+.scene-card-memo { display: block; height: auto; border: 0; border-radius: 4px; background: transparent; overflow: visible; box-shadow: 0 4px 12px rgba(0, 0, 0, .22); }
+.scene-card-memo.sel { outline: 2px solid var(--accent); }
+.scene-memonode { position: relative; display: flex; flex-direction: column; min-height: inherit; border-radius: 4px; padding: 10px 11px 26px; box-sizing: border-box; }
+.scene-memonode-body { position: relative; flex: 1; }
+.scene-memonode-text, .scene-memonode-edit { padding: 0; margin: 0; border: 0; font: inherit; line-height: 1.4; letter-spacing: normal; white-space: pre-wrap; overflow-wrap: anywhere; }
+.scene-memonode-text { min-height: 1.4em; }
+.scene-memonode-edit { position: absolute; inset: 0; width: 100%; height: 100%; resize: none; overflow: hidden; background: transparent; outline: none; }
+.scene-memonode-edit::placeholder { color: currentColor; opacity: .4; }
+.scene-memonode-author { position: absolute; left: 11px; right: 24px; bottom: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 10px/1.2 sans-serif; opacity: .5; text-align: left; }
+.scene-memonode-lock { position: absolute; top: 6px; right: 6px; opacity: .6; line-height: 0; }
+.scene-memonode-resize { z-index: 1; }
+.scene-memo-palette { z-index: 72; }
+.scene-memo-preview { position: absolute; left: 0; top: 0; width: 176px; height: 176px; border-radius: 4px; opacity: .4; pointer-events: none; z-index: 8; transform-origin: 0 0; }
+.scene-memo-preview[hidden] { display: none; }
+.scene-toolbar-control { position: relative; flex: none; }
+.scene-object-toolbar .scene-toolbar-control > button { height: 32px; width: auto; padding: 0 8px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.scene-head-menu { position: absolute; top: calc(100% + 8px); left: 0; width: 150px; padding: 6px; border: 1px solid var(--border2); border-radius: 10px; background: #1c1e21; display: flex; flex-direction: column; gap: 2px; }
+.scene-head-menu button { display: flex; align-items: center; gap: 10px; padding: 6px 8px; text-align: left; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.scene-head-menu button:hover { background: rgba(255, 255, 255, 0.06); }
+/* 고른 항목 = 라임 바탕 + 라임 글자(힉스필드 펼침처럼, Jay 12-01) */
+.scene-head-menu button[aria-pressed="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
+.scene-object-toolbar .scene-toolbar-control > button { display: inline-flex; align-items: center; gap: 4px; }
+.scene-head-menu input { width: 100%; min-width: 0; box-sizing: border-box; color: var(--text); background: #131416; border: 1px solid var(--border2); border-radius: 6px; padding: 6px; }
+/* 크기 펼침(힉스필드처럼, Jay 12-01) — 이름 왼쪽·숫자 오른쪽 흐리게, 가는 선 아래 직접 입력 */
+.scene-head-size { width: 190px; padding: 8px; border-radius: 14px; }
+.scene-head-size button { justify-content: space-between; padding: 8px 10px; border-radius: 8px; font-size: 14px; font-weight: 600; }
+.scene-head-size button > span { color: var(--muted); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.scene-head-menu-sep { height: 1px; margin: 4px 2px 6px; background: rgba(255, 255, 255, 0.08); }
+/* 캔버스 색 펼침(SceneColorPalette·Head 배경, 힉스필드처럼 동그라미 줄, Jay 12-01) — 고른 것 = 흰 고리 · 없음 = 빈 고리에 빨간 사선 · 무지개 = 직접 고르기 */
+.scene-palette {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 5; display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  border: 1px solid var(--border2); border-radius: 14px; background: #1c1e21; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
 }
-.scene-headnode-colorwrap {
-  grid-column: 3; justify-self: end; position: relative; display: inline-flex;
+.scene-palette-row { display: flex; gap: 8px; }
+.scene-palette-dot {
+  position: relative; flex: none; display: inline-block; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); cursor: pointer; overflow: hidden;
 }
-.scene-headnode-fs {
-  grid-column: 2; justify-self: center;
-  display: flex; align-items: center; gap: 2px;
-  background: #1b1e24; border: 1px solid var(--border2); border-radius: 8px; padding: 2px;
-}
-/* head 색 팝업은 컨트롤이 헤드 '위'에 있어, 아래로 열면 헤드 글씨와 겹친다 → 위로 열리게. */
-.scene-headnode-colorwrap .scene-group-colorpop { top: auto; bottom: calc(100% + 5px); }
-.scene-headnode-fs button {
-  width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent;
-  color: var(--text); cursor: pointer; font-size: 14px; font-weight: 800; line-height: 1;
-  display: flex; align-items: center; justify-content: center;
-}
-.scene-headnode-fs button:hover { background: var(--accent); color: var(--accent-ink); }
-.scene-headnode-fs span { min-width: 24px; text-align: center; font-size: 11px; color: var(--muted); }
+.scene-palette-dot[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 2px; }
+.scene-palette-dot.none { background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.35); }
+.scene-palette-dot.none::after { content: ""; position: absolute; left: 50%; top: 3px; bottom: 3px; width: 1.5px; background: #ef4444; transform: translateX(-50%) rotate(45deg); }
+.scene-palette-dot.custom { background: conic-gradient(red, #ff0, lime, aqua, blue, magenta, red); }
+.scene-palette-dot.custom input { position: absolute; inset: -4px; width: 200%; height: 200%; border: 0; padding: 0; opacity: 0; cursor: pointer; }
+.scene-toolbar-control > button > .scene-palette-dot { width: 16px; height: 16px; cursor: inherit; }
+.scene-head-size input { padding: 8px 10px; border-radius: 8px; }
 
 /* ── 생성 카드 아래 Generate 툴바 — 이 카드만 선택했을 때. 연결된 설정으로 바로 생성. ── */
 .scene-cardgen-bar {
@@ -2105,7 +2238,7 @@
      붙고 말줄임도 안 나온다(2026-09-14 실측). 오른쪽은 0 으로 둔다. */
   min-width: 4em; flex: 0 1 auto; field-sizing: content; padding: 2px 6px;
   margin: -2px 0 -2px -6px;
-  text-overflow: ellipsis; /* 이름이 길면 … (편집 중에는 크롬이 입력 내용을 따라 스크롤한다) */
+  /* 이름이 길면 끝을 흐린다(아래 data-overflow 규칙, '…' 금지 — 묶음 리뷰 6 A4). 편집 중에는 크롬이 입력 내용을 따라 스크롤한다 */
   border: 1px solid transparent; border-radius: 6px; background: transparent;
   font: inherit; font-weight: 700; font-size: 12.5px; color: var(--text);
 }
@@ -2117,11 +2250,15 @@
 .scene-ws-menu-name:focus { outline: none; border-color: var(--accent); background: rgba(255,255,255,.04); }
 .scene-ws-menu-now {
   /* 씬 이름이 길어도 이 칸은 줄어들지 않는다 — 줄어드는 쪽은 항상 이름칸이다(Jay 2026-09-14).
-     공간 이름까지 길면 60% 에서 멈추고 그때는 이쪽도 … 로 줄인다. */
+     공간 이름까지 길면 60% 에서 멈추고 그때는 이쪽도 끝을 흐린다. */
   flex: 0 0 auto; max-width: 60%;
   display: inline-flex; align-items: center; gap: 5px; min-width: 0;
   color: var(--accent); font-size: 11.5px; font-weight: 700;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow: hidden; white-space: nowrap;
+}
+/* 넘치는 글자만 끝을 흐린다 — SceneWorkspaceMenu 가 그릴 때마다 잰다. 이름 칸은 고치는 중(초점)엔 흐리지 않는다 */
+.scene-ws-menu-name[data-overflow="true"]:not(:focus), .scene-ws-menu-now[data-overflow="true"], .scene-ws-item-name[data-overflow="true"] {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
 }
 .scene-ws-menu-now i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .scene-ws-menu-now.none { color: var(--muted2); font-weight: 400; font-style: italic; }
@@ -2134,7 +2271,7 @@
   padding: 6px 9px; border: 0; border-radius: 7px;
   background: transparent; color: var(--text); cursor: pointer; font-size: 12.5px;
 }
-.scene-ws-item > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-ws-item > * { min-width: 0; overflow: hidden; white-space: nowrap; }
 .scene-ws-item:hover { background: rgba(255,255,255,.06); }
 /* 고른 항목 — 은은한 배경 + 라임 글자(라임 배경 위 검은 글자는 목록엔 과하다). */
 .scene-ws-item.on { background: rgba(var(--accent-rgb),.12); }
@@ -2211,6 +2348,85 @@
 .scene-tab-folder-join.cur .scene-tab-folder { background: rgba(var(--accent-rgb), 0.12); color: #e9edd8; }
 .scene-tab-folder-join.cur .scene-tab-folder.open { background: rgba(var(--accent-rgb), 0.22); }
 .scene-tab-folder-join.cur .scene-tab-folder-count { color: rgba(var(--accent-rgb), 0.7); }
+/* 캔버스 탭 줄 = 크롬 탭 모양(Jay 2026-12-02 시안 B '만들어', docs/status/캔버스_씬탭줄_크롬식B_2026-12-02.md).
+   켜진 라임 탭이 줄 바닥선을 덮고 아래 양 모서리가 바깥으로 휜다 · 꺼진 탭은 글자만(테두리·흐림 없음 — 9-15 '한 치수 작게'는 위 규칙 그대로) + 짧은 세로선
+   (켜진·올린 칸 옆에선 사라짐) · 묶음 = 줄 바닥에 붙은 옅은 상자(보는 탭이면 라임 빛) · 이름은 '…' 대신 끝을 흐린다.
+   넘치면 탭은 그 폭 그대로, 탭이 든 칸(.scene-tabscroll)이 옆으로 돌고 가려진 쪽에 ‹(목록 단추 오른쪽)·›(＋ 왼쪽), 폴더는 아이콘만(.narrow) — lib/useTabStrip.ts(Jay 12-02 넘김 시안).
+   .scene-bar 틀을 쓰는 줄 중 캔버스 탭 줄(SceneBar)과 어셋·라이브러리 폴더 탭(FolderTabs, Jay 12-02)이 뿌리에 .scene-tabstrip 을 얹는다.
+   높이는 옛 줄과 같은 39px(Jay 12-02) — 켜진 탭 35px(아래 1px 은 바닥선을 덮음) + 위 여백 4px. */
+.scene-tabstrip { flex-wrap: nowrap; align-items: flex-end; gap: 2px; min-height: 39px; padding: 4px 12px 0; }
+.scene-tabstrip > :is(.scene-add, .scene-list-btn, .scene-tabnav, .scene-tab-dropghost, .scene-restore, .scene-window-retry) { flex: none; margin-bottom: 4px; }
+/* 탭이 도는 칸 — 스크롤 막대는 숨기고 ‹ ›·휠·가로 스크롤로 돌린다. 켜진 탭이 줄 바닥선을 덮도록 칸이 1px 아래까지(그 1px 은 칸 안쪽 여백) */
+.scene-tabscroll {
+  position: relative; display: flex; align-items: flex-end; gap: 2px; flex: 0 1 auto; min-width: 0; align-self: stretch;
+  margin-bottom: -1px; padding: 0 2px 1px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.scene-tabscroll::-webkit-scrollbar { display: none; }
+.scene-tabscroll.cut-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px); mask-image: linear-gradient(90deg, transparent, #000 28px); }
+.scene-tabscroll.cut-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+.scene-tabscroll.cut-l.cut-r {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+/* 넘김 ‹ › — 가려진 쪽에만 생긴다. 14px 아이콘 · 26px 칸(짝수끼리 가운데) */
+.scene-tabnav {
+  display: grid; place-items: center; width: 26px; height: 28px; padding: 0; border: 0; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07); color: #d3d6dc; cursor: pointer;
+}
+.scene-tabnav:hover { background: rgba(255, 255, 255, 0.13); color: var(--text); }
+.scene-tabnav svg { display: block; }
+.scene-tabstrip.narrow .scene-tab-folder-name { display: none; } /* 좁을 땐 폴더는 아이콘(+개수)만(Jay 12-02) */
+.scene-tabstrip .scene-list-btn { position: relative; height: 28px; margin-right: 6px; border-color: transparent; }
+.scene-tabstrip .scene-list-btn::after { content: ""; position: absolute; right: -5px; top: 6px; width: 1px; height: 16px; background: var(--border2); pointer-events: none; }
+.scene-tabstrip .scene-list-btn:not(.on):hover { border-color: transparent; background: rgba(255, 255, 255, 0.07); }
+/* 모든 캔버스 목록을 보는 동안(listing) — ⊞ 단추만 남긴다(Jay 12-02 A안, 안내 글 없음). 칸은 지우지 않고 숨겨 넘김 재기·끌기 계산은 그대로.
+   저장 실패·창 다시 열기 안내(.scene-restore·.scene-window-retry)는 그대로 보인다 */
+.scene-tabstrip.listing > :is(.scene-tabnav, .scene-tabscroll, .scene-add, .scene-tab-dropghost, .scene-drop-line) { display: none; }
+.scene-tabstrip.listing .scene-list-btn::after { display: none; }
+.scene-tabstrip .scene-add { width: 28px; height: 28px; margin-left: 4px; padding: 0; border-color: transparent; background: rgba(var(--accent-rgb), 0.08); }
+.scene-tabstrip .scene-add:hover { border-color: transparent; background: rgba(var(--accent-rgb), 0.16); }
+.scene-tabstrip .scene-tab-wrap { flex: none; height: 28px; margin-bottom: 4px; overflow: visible; }
+.scene-tabstrip .scene-tab-wrap:not(.on) { opacity: 1; border-color: transparent; }
+.scene-tabstrip .scene-tab-wrap:not(.on):hover { background: rgba(255, 255, 255, 0.07); }
+.scene-tabstrip .scene-tab-wrap.away { border-color: var(--muted2); }
+.scene-tabstrip .scene-tab-wrap.dragging { opacity: 0.45; }
+.scene-tabstrip .scene-tab { height: 100%; text-overflow: clip; }
+.scene-tabstrip .scene-tab-wrap:not(.on) .scene-tab { padding: 0 2px 0 10px; color: var(--muted); }
+.scene-tabstrip .scene-tab-wrap:not(.on):hover .scene-tab { color: #c9ccd3; }
+.scene-tabstrip .scene-tab-wrap.away .scene-tab { color: var(--muted2); }
+.scene-tabstrip .scene-tab-wrap.on { z-index: 1; height: 35px; margin: 0 9px -1px; padding-bottom: 3px; border-radius: 10px 10px 0 0; }
+.scene-tabstrip .scene-tab-wrap.on .scene-tab { background: transparent; padding: 0 2px 0 13px; }
+.scene-tabstrip .scene-tab-wrap.on::before, .scene-tabstrip .scene-tab-wrap.on::after { content: ""; position: absolute; bottom: -1px; width: 10px; height: 10px; pointer-events: none; }
+.scene-tabstrip .scene-tab-wrap.on::before { left: -11px; background: radial-gradient(circle at 0 0, transparent 9.5px, var(--accent) 10px); }
+.scene-tabstrip .scene-tab-wrap.on::after { right: -11px; background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--accent) 10px); }
+.scene-tabstrip .scene-tab-folder { position: relative; height: 24px; margin-bottom: 6px; border-color: transparent; border-radius: 8px; background: rgba(255, 255, 255, 0.07); }
+.scene-tabstrip .scene-tab-folder:hover { border-color: transparent; background: rgba(255, 255, 255, 0.11); }
+.scene-tabstrip .scene-tab-folder.open { background: rgba(255, 255, 255, 0.14); }
+/* 묶음 = 폴더와 옆에 붙은 탭을 줄 바닥에 붙은 옅은 상자가 감싼다(Jay 12-02 묶음 시안 ③ — 칩 + 밑줄은 따로 떠 보여 뺐다).
+   보는 탭이 그 안이면 상자가 라임 빛, 폴더 글자 라임. 폴더 칸은 상자 안에서 바탕 없이 글자만(올리면·열면 옅은 바탕) */
+.scene-tabstrip .scene-tab-folder-join {
+  position: relative; flex: none; align-items: flex-end; gap: 2px; height: 34px; padding: 0 3px;
+  border: 0; border-radius: 10px 10px 0 0; background: rgba(255, 255, 255, 0.05);
+}
+.scene-tabstrip .scene-tab-folder-join.cur { background: rgba(var(--accent-rgb), 0.07); }
+.scene-tabstrip .scene-tab-folder-join .scene-tab-folder { padding: 0 7px 0 5px; background: none; }
+.scene-tabstrip .scene-tab-folder-join .scene-tab-folder:is(:hover, .open) { background: rgba(255, 255, 255, 0.08); }
+.scene-tabstrip .scene-tab-folder-join.cur .scene-tab-folder { color: var(--accent); }
+.scene-tabstrip .scene-tab-folder-join.cur .scene-tab-icon path { fill: currentColor; } /* 보는 탭이 든 폴더는 아이콘을 채운다(Jay 12-02) */
+.scene-tabstrip .scene-tab-folder-join .scene-tab-wrap:not(.on) { border-radius: 8px; }
+/* 묶음 안 켜진 탭도 테두리 1px 를 둔다 — 휜 모서리 자리(left·right -11px, bottom -1px)가 테두리 기준이라, 없으면 모서리가 1px 떨어지고 1px 내려가 이음매가 보였다(Jay 12-02) */
+.scene-tabstrip .scene-tab-folder-join .scene-tab-wrap.on { border: 1px solid var(--accent); }
+/* 세로선 — 칸 왼쪽 틈에. 켜진 칸·올린 칸과 그 오른쪽 칸에선 없다(크롬과 같다). 묶음 상자는 상자 끝이 경계라 선이 없다 */
+.scene-tabscroll > * + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before {
+  content: ""; position: absolute; left: -2px; top: 50%; width: 1px; height: 16px; transform: translateY(-50%); background: var(--border2); pointer-events: none;
+}
+.scene-tabscroll > :is(.scene-tab-wrap, .scene-tab-folder):not(.on):hover::before,
+.scene-tabscroll > :is(.on, .cur, :hover) + :is(.scene-tab-wrap, .scene-tab-folder):not(.on)::before { display: none; }
+/* 이름 끝 흐림 — 12자에서 잘렸거나(data-cut) 칸 폭을 넘칠 때만(data-overflow, useTabStrip 이 잰다) */
+.scene-tabstrip :is(.scene-tab-name, .scene-tab-folder-name) { text-overflow: clip; }
+.scene-tabstrip .scene-tab-name:is([data-cut], [data-overflow="true"]), .scene-tabstrip .scene-tab-folder-name[data-overflow="true"] {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+}
 /* 떠 있는 작은 메뉴('+' 우클릭 · 폴더 우클릭 · 폴더 안 목록) */
 .scene-tab-menu {
   position: fixed; z-index: 60; display: grid; gap: 2px; min-width: 150px; max-width: 280px; padding: 6px;
@@ -2271,3 +2487,98 @@
 .comfy-export-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .comfy-export-actions button { padding: 6px 12px; border-radius: 6px; }
 .comfy-export-actions button[type="submit"] { background: #c5e935; color: #182000; }
+
+/* 표의 축 폭은 표 자신에만 두어 팬·줌과 다른 카드의 스타일 계산을 분리한다. */
+.scene-card.scene-card-table { padding: 0; --bw: 0px; border: var(--bw) solid transparent; border-radius: 6px; background: transparent; box-shadow: none; overflow: visible; }
+/* 고름 선은 표 가장자리 안쪽에 딱 붙인다 — 표와 같은 6px 모서리, 회색 바깥 선 자리를 덮어 한 줄로(Jay 12-02 시안 ②) */
+.scene-card-table.sel { outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
+.scene-tablenode { position: relative; width: 100%; border-radius: 6px; box-sizing: border-box; }
+.scene-tablenode[data-outline="true"]::after { content: ""; position: absolute; inset: 0; border-radius: 6px; border: 1px solid rgba(255,255,255,.12); pointer-events: none; }
+.scene-tablenode[data-outer-fill="true"] { background: rgba(255,255,255,.035); }
+.scene-table-row { display: grid; grid-template-columns: var(--table-cols); position: relative; }
+.scene-table-row:first-child .scene-table-cell:first-child { border-top-left-radius: 6px; }
+.scene-table-row:first-child .scene-table-cell[data-last-col="true"] { border-top-right-radius: 6px; }
+.scene-table-row[data-last-row="true"] .scene-table-cell:first-child { border-bottom-left-radius: 6px; }
+.scene-table-row[data-last-row="true"] .scene-table-cell[data-last-col="true"] { border-bottom-right-radius: 6px; }
+.scene-table-cell { position: relative; box-sizing: border-box; min-width: 0; padding: 6px 8px; line-height: 1.4; }
+.scene-tablenode[data-inside="true"] .scene-table-cell[data-last-col="false"] { box-shadow: inset -1px 0 rgba(255,255,255,.12); }
+.scene-tablenode[data-inside="true"] .scene-table-row[data-last-row="false"]::after { content: ""; position: absolute; bottom: 0; left: 0; right: 0; height: 1px; background: rgba(255,255,255,.12); pointer-events: none; }
+.scene-tablenode[data-inner-fill="true"] .scene-table-cell { background: rgba(255,255,255,.035); }
+.scene-tablenode .scene-table-cell.axis-chosen { background: rgba(var(--accent-rgb), .13); }
+.scene-table-row.axis-chosen::before, .scene-table-axis-outline { content: ""; position: absolute; inset: 0; border: 1px solid var(--accent); border-radius: 4px; box-sizing: border-box; pointer-events: none; z-index: 1; }
+.scene-table-cell.chosen { outline: 1px solid var(--accent); outline-offset: -1px; }
+.scene-tablenode .scene-table-cell.chosen { background: rgba(var(--accent-rgb), .13); }
+.scene-tablenode .scene-table-cell.editing { background: transparent; }
+.scene-table-cell-text { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
+.scene-table-edit { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; padding: 6px 8px; box-sizing: border-box; background: transparent; resize: none; outline: 0; line-height: 1.4; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.scene-table-placeholder { position: absolute; top: 6px; left: 8px; color: rgba(233,236,241,.28); pointer-events: none; }
+.scene-table-column-tools { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.scene-tablenode button { display: flex; align-items: center; justify-content: center; padding: 0; border: 1px solid rgba(255,255,255,.1); background: #1c1e21; color: #e9ecf1; cursor: pointer; pointer-events: auto; }
+.scene-table-grip { position: absolute; border-radius: 4px; font-size: 12px; letter-spacing: -3px; z-index: 3; }
+.scene-table-grip.col { top: -21px; left: 50%; width: 26px; height: 16px; transform: translateX(-50%); cursor: grab; }
+.scene-table-grip.row { left: -21px; top: 50%; height: 26px; width: 16px; transform: translateY(-50%); cursor: grab; }
+.scene-table-grip.on { color: var(--accent); }
+.scene-table-insert { position: absolute; width: 16px; height: 16px; border-radius: 50%; opacity: 0; z-index: 4; }
+.scene-table-insert.col { top: -21px; left: -8px; }
+.scene-table-insert.row { top: -8px; left: -21px; }
+.scene-table-insert:hover, .scene-table-insert:focus-visible { opacity: 1; }
+.scene-table-add { position: absolute; border-radius: 5px; z-index: 2; font-size: 16px; }
+.scene-table-add.col { top: 0; bottom: 0; left: calc(100% + 7px); width: 22px; }
+.scene-table-add.row { top: calc(100% + 7px); left: 0; right: 0; height: 22px; }
+.scene-table-line { position: absolute; z-index: 2; pointer-events: auto; }
+.scene-table-line.col { right: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; }
+.scene-table-line.row { bottom: -4px; height: 8px; left: 0; right: 0; cursor: row-resize; }
+.scene-table-resize { position: absolute; width: 8px; height: 8px; border: 1px solid var(--accent); background: #131416; z-index: 5; box-sizing: border-box; }
+.scene-table-resize.n, .scene-table-resize.ne, .scene-table-resize.nw { top: -4px; }
+.scene-table-resize.s, .scene-table-resize.se, .scene-table-resize.sw { bottom: -4px; }
+.scene-table-resize.w, .scene-table-resize.nw, .scene-table-resize.sw { left: -4px; }
+.scene-table-resize.e, .scene-table-resize.ne, .scene-table-resize.se { right: -4px; }
+.scene-table-resize.n, .scene-table-resize.s { left: calc(50% - 4px); cursor: ns-resize; }
+.scene-table-resize.e, .scene-table-resize.w { top: calc(50% - 4px); cursor: ew-resize; }
+.scene-table-resize.ne, .scene-table-resize.sw { cursor: nesw-resize; }
+.scene-table-resize.nw, .scene-table-resize.se { cursor: nwse-resize; }
+.scene-table-lock { position: absolute; right: 4px; top: 4px; pointer-events: none; }
+.scene-table-options { left: auto; right: 0; }
+.scene-table-options-title { padding: 6px 8px; color: var(--muted); }
+.scene-table-options .on { color: var(--accent); }
+.scene-table-options button.danger { color: #e5484d; }
+.scene-table-options button:disabled { opacity: .35; cursor: default; background: transparent; }
+
+/* 선의 빈 상자는 아래 카드·범위 선택에 누름을 넘긴다. */
+.scene-card.scene-card-stroke { --bw: 0px; border: var(--bw) solid transparent; background: none; box-shadow: none; padding: 0; pointer-events: none; overflow: visible; }
+.scene-card.scene-card-stroke.sel { outline: 1px dashed var(--accent); outline-offset: 3px; }
+.scene-stroke-svg { display: block; overflow: visible; pointer-events: none; }
+.scene-stroke-hit { pointer-events: stroke; cursor: move; }
+.scene-draw-overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; z-index: 10; pointer-events: none; }
+.scene-draw-palette { position: absolute; z-index: 72; padding: 4px; border-radius: 12px; background: #1c1e21; border: 1px solid rgba(255,255,255,.05); box-shadow: 0 4px 8px rgba(0,0,0,.2); }
+.scene-draw-tools { display: flex; align-items: center; gap: 2px; }
+.scene-draw-tools > button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 10px; color: #e9ecf1; background: transparent; }
+.scene-draw-tools > button:hover { background: rgba(255,255,255,.06); }
+.scene-draw-tools > button.on { color: var(--accent); background: rgba(var(--accent-rgb),.1); }
+.scene-draw-tools .scene-palette { position: static; transform: none; border: 0; padding: 0 4px; background: transparent; box-shadow: none; }
+/* 필터 스포트라이트(Jay 2026-12-03 시안 A · 1.35배+떠오름) — 색 점·골드·S·T·C 를 켜면(SceneBoard data-spot) 안 맞는 카드·그룹 틀·이름표·선·끝 점은
+   흑백·7%, 바탕은 더 어둡게. 맞는 생성 카드는 필터 색(--spot) 테두리 + 빛 + 그 자리에서 1.35배·위로 3px + 아래 그림자 — 모습만 바뀐다(transform 이라
+   카드 자리·크기·선 끝은 그대로). GPU 판은 features/canvas/gpu/gpuScene.ts(SPOT_SCALE·SPOT_LIFT)·gpuRenderer.ts(dim 표식)가 같은 값으로 그린다 — 바꾸면 같이. */
+.scene-board[data-spot] { background: #0b0c0d; }
+.scene-board[data-spot] .scene-grid { opacity: 0.4; }
+.scene-board[data-spot] :is(.scene-card, .scene-group, .scene-group-hd, .scene-edge, .scene-dot).spot-rest { opacity: 0.07; filter: grayscale(1); }
+.scene-board[data-spot] .scene-card.spot-hit {
+  z-index: 6; transform: translateY(-3px) scale(1.35); border-color: var(--spot);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--spot) 70%, transparent), 0 10px 24px rgba(0, 0, 0, 0.6);
+}
+.scene-board[data-spot] .scene-card.spot-hit.has-node .linb-node:not(.final) { border-color: var(--spot); }
+/* 필터 칩 — 판 왼쪽 아래. 누름을 가로채지 않는다 */
+.scene-spot-chips { position: absolute; left: 14px; bottom: 14px; z-index: 20; display: flex; gap: 6px; pointer-events: none; }
+.scene-spot-chip {
+  display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 9px; border-radius: 999px;
+  background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.08); color: #e9ecf1; font-size: 12px; font-weight: 700; white-space: nowrap;
+}
+.scene-spot-chip > i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.scene-spot-chip.off > i { background: #5d636e; }
+.scene-board[data-result-drag] { box-shadow: inset 0 0 0 2px var(--accent, #c8f04a); }
+.scene-card[data-result-export] { opacity: .4; }
+.scene-result-drag-hint {
+  position: absolute; z-index: 100; left: 50%; bottom: 56px; transform: translateX(-50%);
+  pointer-events: none; padding: 8px 14px; border: 1px solid var(--accent, #c8f04a);
+  border-radius: 24px; background: #222; color: var(--accent, #c8f04a); font-size: 12px;
+}

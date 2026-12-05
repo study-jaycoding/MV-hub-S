@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url"; // jsdom 이 전역 URL 을 바꿔 둔다 — 파일 주소는 node 의 URL 로
@@ -126,7 +127,12 @@ async function mount(scene = initial) {
 }
 const inside = () => view.container.querySelector(".comfy-inside");
 const changesChip = (count: number) => view.container.querySelector<HTMLButtonElement>(`button[aria-label="안에서 고친 값 ${count}개"]`);
-const enter = () => click(button(view.container, "IN"));
+function pickComfy(id?: string) {
+  const card = view.container.querySelector<HTMLElement>(id ? `.scene-card[data-id="${id}"]` : ".scene-card-comfy")!;
+  if (card.classList.contains("sel") && view.container.querySelector(".scene-comfy-toolbar")) return;
+  act(() => flushSync(() => { card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); }));
+}
+const enter = () => { pickComfy(); click(button(view.container, "IN")); };
 
 it('H5 complete to incomplete to complete keeps outside count, inside assignments and Ref wires without saving', async () => {
   const { dynamicFixture } = await import('./comfyDynamicFixture');
@@ -141,6 +147,7 @@ it('H5 complete to incomplete to complete keeps outside count, inside assignment
     port: view.container.querySelector('.scene-port.in[data-comfy-input=""]')?.getAttribute('aria-disabled'),
     rows: ['image_1', 'image_2'].map(name => row(`7|model.reference_images.${name}`).textContent),
     wires: [...inside()!.querySelectorAll('[data-cut-role]')].map(path => path.getAttribute('data-cut-role')) });
+  openParams();
   const before = displayed();
   expect(before.chip).toBe('2'); expect(before.port).toBe('false');
   expect(before.wires).toContain('7|model.reference_images');
@@ -289,8 +296,9 @@ it("K6 창 '입력' 줄 = 실행 배정 · 조절 칸 0개도 열리고 소리·
   const value: Scene = { ...initial, cards: [{ ...card, comfyCfg: { content: mediaContent, inputBindingVersion: 1, params: [] } }, source],
     edges: [{ id: "auto", from: "r", to: "comfy", role: "ref" }] };
   await mount(value);
-  const gear = view.container.querySelector<HTMLElement>(".scene-comfynode-gear")!;
-  expect(gear.getAttribute("aria-label")).toBe("파라미터 보기 0 · 입력 3");
+  pickComfy();
+  const gear = view.container.querySelector<HTMLElement>(".scene-comfy-toolbar .scene-comfynode-gear")!;
+  expect(gear.getAttribute("aria-label")).toBe("파라미터 0 · 입력 3");
   click(gear);
   const { comfyMediaAssignment } = await import("../src/lib/sceneComfyInputs");
   const assignment = comfyMediaAssignment("comfy", value.cards, value.edges, {});
@@ -320,7 +328,7 @@ function key(key: string, extra: KeyboardEventInit = {}, target: EventTarget = w
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...extra })); });
 }
 
-it("파라미터 보기 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르면 고정되고 ⚙ 라임, ✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
+it("파라미터 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르면 고정되고 ⚙ 라임, ✕·Esc 로 닫힌다(Jay 11-26·11-27)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, paramValues: { "1|seed": 7 },
     params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
   const outer = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"] .scene-comfynode')!;
@@ -329,15 +337,16 @@ it("파라미터 보기 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르
   const hover = (target: Element, on: boolean) => act(() => {
     target.dispatchEvent(new MouseEvent(on ? "mouseover" : "mouseout", { bubbles: true, relatedTarget: document.body }));
   });
-  const gear = () => outer.querySelector<HTMLElement>(".scene-comfynode-gear")!;
+  pickComfy();
+  const gear = () => view.container.querySelector<HTMLElement>(".scene-comfy-toolbar .scene-comfynode-gear")!;
   expect(outer.querySelector(".scene-comfynode-param")).toBeNull(); // 카드 안엔 칸 줄이 없다
   expect(outer.querySelector(".scene-comfynode-inside-changes")).toBeNull(); // 안에서 고친 값이 없으면 줄도 없다
   expect(gear().textContent).toBe("⚙");
-  expect(gear().getAttribute("aria-label")).toBe("파라미터 보기 1 · 입력 0"); // K6 창 제목과 같은 개수
+  expect(gear().getAttribute("aria-label")).toBe("파라미터 1 · 입력 0"); // K6 창 제목과 같은 개수
   hover(outer, true); await wait(220);
   expect(pop()).not.toBeNull(); // 올리면 잠깐 보인다
-  expect(pop()!.getAttribute("aria-label")).toBe("파라미터 보기");
-  expect(pop()!.querySelector(".scene-comfynode-pophd b")!.textContent).toBe("파라미터 보기 1 · 입력 0");
+  expect(pop()!.getAttribute("aria-label")).toBe("파라미터");
+  expect(pop()!.querySelector(".scene-comfynode-pophd b")!.textContent).toBe("파라미터");
   expect([gear().getAttribute("aria-expanded"), gear().getAttribute("aria-pressed")]).toEqual(["true", "false"]); // ⚙ 는 라임 아님(고정 때만)
   hover(outer, false); await wait(380);
   expect(pop()).toBeNull(); // 벗어나면 닫힌다
@@ -350,16 +359,16 @@ it("파라미터 보기 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르
   click(gear());
   expect(pop()!.classList.contains("pinned")).toBe(true);
   expect(gear().getAttribute("aria-pressed")).toBe("true"); // 누르면 고정 — ⚙ 라임
-  const pin = pop()!.querySelector<HTMLElement>('[aria-label="파라미터 보기 고정"]')!;
+  const pin = pop()!.querySelector<HTMLElement>('[aria-label="파라미터 고정"]')!;
   expect([pin.textContent, pin.getAttribute("aria-pressed")]).toEqual(["⚙", "true"]);
   hover(outer, false); await wait(380);
   expect(pop()).not.toBeNull(); // 고정은 벗어나도 남는다
   act(() => { pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(pop()).toBeNull();
   click(gear());
-  click(pop()!.querySelector('[aria-label="파라미터 보기 닫기"]')!);
+  click(pop()!.querySelector('[aria-label="파라미터 닫기"]')!);
   expect(pop()).toBeNull();
-  expect(rule('.scene-comfynode-gear[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/); // 라임 = 고정 때만
+  expect(rule('.scene-object-toolbar .scene-comfynode-gear[aria-pressed="true"]')).toMatch(/color: var\(--accent\)/); // 라임 = 고정 때만
   expect(rule('.scene-comfynode-gear[aria-expanded="true"]')).toBe("");
   act(() => actions.current?.flushPending());
   expect(saved).not.toHaveBeenCalled(); // 열고 닫기만으로 저장되지 않는다
@@ -368,9 +377,10 @@ it("파라미터 보기 — 올리면 잠깐 보이고 ⚙ 는 그대로, 누르
 it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오른쪽 위 단추다(Jay 11-26·11-27)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, params: [{ key: "1|seed", label: "seed", type: "number" }] } }] });
   const comfy = view.container.querySelector('.scene-card[data-id="comfy"]')!;
-  const head = comfy.querySelector(".scene-comfynode-actions")!;
+  pickComfy();
+  const head = view.container.querySelector(".scene-comfy-toolbar .scene-comfynode-actions")!;
   expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "⚙", "↻"]);
-  const api = comfy.querySelector<HTMLElement>(":scope > .scene-comfy-topline .scene-comfynode-apiout")!; // 카드 안쪽 틀 밖
+  const api = view.container.querySelector<HTMLElement>(".scene-comfy-toolbar .scene-comfynode-apiout")!; // 카드 안쪽 틀 밖
   expect([api.textContent?.trim(), api.title]).toEqual(["📂 API", "다른 API(.json)로 교체"]);
   expect(comfy.querySelector(".scene-comfynode .scene-comfynode-apiout")).toBeNull();
 });
@@ -379,9 +389,13 @@ it("카드 머리 단추는 IN·P·⚙·↻ 순서이고 API 는 카드 밖 오�
 const sceneCss = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const rule = (sel: string) => [...sceneCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(sel)).map((m) => m[2]).join(";");
 
-it("카드 밖 API 단추는 'Comfy' 이름표처럼 고른 카드에서만 보이고 눌린다(Jay 11-27)", () => {
-  expect(rule(".scene-comfynode-apiout")).toMatch(/opacity: 0; pointer-events: none/);
-  expect(rule(".scene-card.sel .scene-comfynode-apiout")).toMatch(/opacity: 1; pointer-events: auto/);
+it("'Comfy' 이름표는 다른 노드처럼 고를 때만 보이고 그때만 마우스를 받는다(Jay 12-01 — 전엔 늘 보임)", () => {
+  expect(rule(".scene-comfy-topline .scene-card-hd.scene-card-hd-float")).not.toMatch(/opacity|pointer-events/);
+  expect(rule(".scene-card-hd.scene-card-hd-float")).toMatch(/pointer-events: none/);
+  expect(rule(".scene-card-hd.scene-card-hd-float")).toMatch(/opacity: 0/);
+  expect(rule(".scene-card.sel .scene-card-hd.scene-card-hd-float")).toMatch(/opacity: 1/);
+  expect(rule(".scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float")).toMatch(/pointer-events: auto/);
+  expect(rule(".scene-card.sel .scene-comfynode-apiout")).toBe("");
   expect(rule(".scene-comfynode-pop.pinned")).toBe(""); // 고정해도 창 테두리는 그대로(고정 표시 = 창 머리 ⚙ 라임)
   expect(rule('.scene-comfynode-pophd button[aria-pressed="true"]')).toMatch(/border-color: var\(--pc\)/);
 });
@@ -391,8 +405,9 @@ it("카드 밑 묶음 — Generate 막대는 제 크기, 조절 칸 창은 막�
   const comfy = view.container.querySelector<HTMLElement>('.scene-card[data-id="comfy"]')!;
   const below = () => comfy.querySelector<HTMLElement>(":scope > .scene-comfynode-below");
   expect(below()).toBeNull(); // 고르지 않았고 창도 닫힘 — 아무것도 없음
-  click(comfy.querySelector(".scene-comfynode-gear")!);
-  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop pinned"]);
+  act(() => { comfy.querySelector(".scene-comfynode")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 180)); });
+  expect([...below()!.children].map((el) => el.className)).toEqual(["scene-cardgen-bar ghost", "scene-comfynode-pop"]);
   expect(below()!.querySelector(".scene-cardgen-bar")!.getAttribute("aria-hidden")).toBe("true");
   act(() => {
     comfy.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
@@ -410,7 +425,8 @@ it("카드 밑 묶음 — Generate 막대는 제 크기, 조절 칸 창은 막�
 
 it("조절 칸과 미디어 칸이 모두 0개면 머리줄에 ⚙ 가 없다(K6)", async () => {
   await mount({ ...initial, cards: [{ ...card, comfyCfg: { ...card.comfyCfg, params: [] } }] });
-  const head = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-actions')!;
+  pickComfy();
+  const head = view.container.querySelector(".scene-comfy-toolbar .scene-comfynode-actions")!;
   expect([...head.querySelectorAll("button")].map((item) => item.textContent?.trim())).toEqual(["IN", "P", "↻"]);
 });
 
@@ -613,9 +629,9 @@ it("열린 채 내용이 바뀌면 늦은 이전 내용 메타는 버린다", as
 
 it("다른 카드에 들어가면 같은 워크플로여도 앞 카드 메타는 버린다", async () => {
   await mount({ ...initial, cards: [card, { ...card, id: "second", x: 350 }] });
-  click(view.container.querySelector('[data-id="comfy"] [data-comfy-enter]')!);
+  pickComfy("comfy"); click(view.container.querySelector(".scene-comfy-toolbar [data-comfy-enter]")!);
   key("u");
-  click(view.container.querySelector('[data-id="second"] [data-comfy-enter]')!);
+  pickComfy("second"); click(view.container.querySelector(".scene-comfy-toolbar [data-comfy-enter]")!);
   await act(async () => { parses[1].resolve(result("두 번째 카드")); });
   await act(async () => { parses[0].resolve(result("앞 카드")); });
   expect(inside()?.textContent).toContain("두 번째 카드");
@@ -681,9 +697,10 @@ it("C1 Prompt 입력 행과 실행은 같은 model.prompt를 쓰고 아래 파�
   expect(snapshot.textParamKeys).toEqual(["7|model.prompt"]);
   expect(snapshot.drivenParamValues["7|model.prompt"]).toBe("연결 글");
 });
-/** 바깥 카드의 파라미터는 카드 밑 '파라미터 보기' 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 고정해 연다(11-27). */
+/** 바깥 카드의 파라미터는 카드 밑 '파라미터' 창에 있다(Jay 11-26) — 머리줄 ⚙ 를 눌러 고정해 연다(11-27). */
 function openParams() {
-  if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfynode-gear")!);
+  pickComfy();
+  if (!view.container.querySelector(".scene-comfynode-pop")) click(view.container.querySelector(".scene-comfy-toolbar .scene-comfynode-gear")!);
 }
 const cfg = () => screen.current!.snapshot().cards.find((item) => item.id === "comfy")!.comfyCfg!;
 
@@ -900,9 +917,10 @@ it("비노출 편집은 주황·카드 N개이고 파일과 같은 값은 세지
   editValue("1|seed", "12");
   expect(cfg().paramValues).toEqual({ "1|seed": 12 });
   expect(row("1|seed").classList.contains("changed")).toBe(true);
+  openParams();
   expect(changesChip(1)!.hasAttribute("data-comfy-enter")).toBe(true); // GPU 검사 중에도 눌림
   // Jay 11-27 시안 B — 이름줄 바로 아래 칩 줄의 주황 칩(연필 + 개수)
-  expect(changesChip(1)!.closest(".scene-comfynode-inputs")?.previousElementSibling?.className).toBe("scene-comfynode-name");
+  expect(changesChip(1)!.closest(".scene-comfynode-pophd")).not.toBeNull();
   expect(changesChip(1)!.textContent).toBe("1");
   click(row("1|seed").querySelector(".comfy-inside-reset")!);
   expect(cfg().paramValues).toEqual({});
@@ -1046,6 +1064,7 @@ it("체크·소수·여러 줄 글은 종류대로 고치고 원본 JSON은 그�
   key("Enter", {}, textarea);
   expect(cfg().paramValues?.["1|text"]).toBe("바꾼 첫 줄\n바꾼 둘째 줄");
   expect(cfg().content).toBe(original);
+  openParams();
   expect(changesChip(3)).not.toBeNull();
 });
 
@@ -1552,7 +1571,7 @@ it("다른 카드의 배치 가져오기가 끝나도 지금 보는 카드의 �
   const file = Object.assign(new File(["{}"], "layout.json", { type: "application/json" }), { text: () => held });
   const zone = view.container.querySelector('.scene-card[data-id="comfy"] .scene-comfynode-body')!;
   act(() => { zone.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { types: ["Files"], files: [file], items: [] } })); });
-  click(view.container.querySelector('[data-id="second"] [data-comfy-enter]')!); // A 를 읽는 동안 B 로 들어간다
+  pickComfy("second"); click(view.container.querySelector(".scene-comfy-toolbar [data-comfy-enter]")!); // A 를 읽는 동안 B 로 들어간다
   act(() => inside()!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: 100, clientY: 100, bubbles: true, cancelable: true })));
   const graph = inside()!.querySelector<HTMLElement>(".comfy-inside-graph")!;
   const moved = graph.style.transform;
@@ -1930,15 +1949,15 @@ it("권한·대상 변경은 끌기를 취소하고 보기 모드의 배치 단�
 const uiLayoutText = JSON.stringify({ nodes: [{ id: 1, type: "Source", pos: [100, 200], size: [400, 200], flags: { collapsed: true } },
   { id: 2, type: "Sink", pos: [700, 200], size: [300, 100] }, { id: 9, type: "Note", pos: [0, 0], size: [100, 100] }],
   groups: [{ title: "그룹", color: "#3f789e", bounding: [20, 50, 1200, 700] }] });
-function dropInside(text = uiLayoutText) {
+function dropInside(text = uiLayoutText, mixed = false) {
   const file = Object.assign(new File([text], "layout.json"), { text: async () => text });
-  act(() => inside()!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file] } })));
+  act(() => inside()!.dispatchEvent(Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files: [file], types: ["Files", ...(mixed ? ["application/x-ch-genlist","application/x-ch-gen"] : [])], getData: () => "g1,g2" } })));
 }
 
-it("안쪽 놓기·파일 고르기는 배치만 가져오고 접힌 경계·선 끝점·임시 펼치기·자동 배치를 처리한다", async () => {
+it.each([false,true])("안쪽 놓기·파일 고르기는 생성 형식이 함께 와도 배치만 가져온다 (mixed=%s)", async mixed => {
   await mount(); enter();
   expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(true); // 저장된 자리가 없으면 잠김(Claude 화면 확인 11-26)
-  dropInside(); await settle();
+  dropInside(uiLayoutText,mixed); await settle();
   expect(inside()!.querySelector<HTMLButtonElement>('[aria-label="자동 배치 — 옮긴 자리·가져온 배치를 지우고 처음처럼"]')!.disabled).toBe(false);
   expect(parses).toHaveLength(1); // 진입 메타만, 일반 저장 파일은 /parse에 보내지 않는다
   expect(cfg().content).toBe(content); expect(inside()?.textContent).toContain("메모 1개");
@@ -2000,8 +2019,8 @@ it("좁은 181px 파라미터 창도 제목과 입력 개수를 자르지 않는
   // '12 · 입력 12' 는 높이 28px·넘침 0. 자르던 CSS 제한이 없고, 개수 묶음이 글자 단위로 쪼개지지 않는지 본다.
   expect(rule(".scene-comfynode-pophd b")).toMatch(/white-space: normal/);
   expect(rule(".scene-comfynode-pophd b")).not.toMatch(/overflow: hidden|white-space: nowrap/);
-  expect(rule(".scene-comfynode-pophd b small")).toMatch(/white-space: nowrap/);
-  expect(rule(".scene-comfynode-pophd b small")).toMatch(/display: inline-block/);
+  expect(rule(".scene-comfynode-chip")).toMatch(/white-space: nowrap/);
+  expect(rule(".scene-comfynode-inputs")).toMatch(/flex-wrap: wrap/);
   expect(rule(".scene-comfynode-pophd")).toMatch(/gap: 4px/);
 });
 
@@ -2068,7 +2087,8 @@ it("Jay 11-27 '컨피처럼' — 밖에서 Multimodal 로 이은 만큼 묶음 �
   const parseResult = (): ComfyParseResult => ({ ...result(""), node_metadata: f.metadata });
   await mount({ ...initial, cards: [f.card, f.ref], edges: f.edges });
   // 카드 칩 줄(Jay 11-27 시안 B) — 파랑 그림 칩 = 밖에서 들어오는 개수, 글·고친 값이 없으면 그 칩은 없다
-  const media = view.container.querySelector<HTMLElement>(".scene-comfynode-chip.media")!;
+  openParams();
+  const media = view.container.querySelector<HTMLElement>(".scene-comfynode-pophd .scene-comfynode-chip.media")!;
   expect([media.textContent, media.title]).toEqual(["2", "그림 입력 2개"]);
   expect(view.container.querySelector(".scene-comfynode-chip.text, .scene-comfynode-inside-changes")).toBeNull();
   enter();

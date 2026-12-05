@@ -67,6 +67,7 @@ const open = (card: SceneCard) => act(async () => {
   root.render(<Host initial={{ id: "fit", name: "S", created_at: 0, edges: [], cards: [card] } as Scene} />);
 });
 const cardEl = (id: string) => host.querySelector<HTMLElement>(`.scene-card[data-id="${id}"]`)!;
+const pickComfy = (id: string) => act(async () => { cardEl(id).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); });
 const typeTags = async (text: string) => {
   await act(async () => { cardEl("s").querySelector<HTMLElement>(".scene-setnode-tagview")!.click(); });
   const input = cardEl("s").querySelector<HTMLInputElement>("input.scene-setnode-pill.edit")!;
@@ -127,19 +128,21 @@ it("Comfy — 빈 노드 안은 로고만, API 단추는 카드 밖 오른쪽 �
   const empty = cardEl("e").querySelector(".scene-comfynode-empty")!;
   expect(empty.querySelector("img.scene-comfynode-empty-logo")).not.toBeNull();
   expect([empty.textContent, empty.querySelector("button")]).toEqual(["", null]); // 안엔 단추·글 없음
-  const api = cardEl("e").querySelector<HTMLElement>(":scope > .scene-comfy-topline .scene-comfynode-apiout")!;
+  await pickComfy("e");
+  const api = host.querySelector<HTMLElement>(".scene-comfy-toolbar .scene-comfynode-apiout")!;
   expect([api.textContent?.trim(), api.title]).toEqual(["📂 API", "ComfyUI Export(API) .json 불러오기"]); // 단추 이름 = API(Jay 2026-10-30)
   await act(async () => { root.unmount(); });
   root = createRoot(host);
   const base: SceneComfyCfg = { name: "wf", content: "{}", nodeCount: 3, params: [], paramValues: {}, paramExposed: [], status: "idle" };
   await open({ id: "c", kind: "comfy", x: 0, y: 0, w: 210, h: 130, comfyCfg: base });
+  await pickComfy("c");
   fixture.cfg = { ...base, params: ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, label: key, type: "text" as const })) };
-  await act(async () => { cardEl("c").querySelector<HTMLElement>('button[title="파라미터 선택"]')!.click(); });
+  await act(async () => { host.querySelector<HTMLElement>('.scene-comfy-toolbar button[title="파라미터 선택"]')!.click(); });
   await act(async () => { host.querySelector<HTMLElement>(".stub-comfy-save")!.click(); });
   // 조절 칸 6줄은 카드 안이 아니라 카드 밑 창에 있다 — 본문 내용은 그대로라 넘치지 않는다
   expect(cardEl("c").style.height).toBe("130px");
   expect(cardEl("c").querySelector(".scene-comfynode-body .scene-comfynode-param")).toBeNull();
-  await act(async () => { cardEl("c").querySelector<HTMLElement>(".scene-comfynode-gear")!.click(); });
+  await act(async () => { host.querySelector<HTMLElement>(".scene-comfy-toolbar .scene-comfynode-gear")!.click(); });
   expect(cardEl("c").querySelectorAll(".scene-comfynode-pop .scene-comfynode-param")).toHaveLength(6);
 });
 
@@ -153,8 +156,9 @@ it.each([1, 2] as const)("H1 v%s 짧은 카드 열기·메타 도착은 저장�
     params: [{ key: "1|text", label: "text", type: "text", inputType: "STRING" }], ...(version === 2 ? { inputRoles: { "1|text": "prompt" } } : {}) };
   await open({ id: "c", kind: "comfy", x: 0, y: 0, w: 180, h: 40, comfyCfg: base });
   expect(saved).toEqual([]); expect(cardEl("c").style.height).toBe("40px");
+  await pickComfy("c");
   fixture.cfg = base;
-  await act(async () => { cardEl("c").querySelector<HTMLElement>('button[title="파라미터 선택"]')!.click(); });
+  await act(async () => { host.querySelector<HTMLElement>('.scene-comfy-toolbar button[title="파라미터 선택"]')!.click(); });
   await act(async () => { host.querySelector<HTMLElement>(".stub-comfy-save")!.click(); });
   const current = saved.find(item => item.id === "c")!;
   expect(current.h).toBeGreaterThan(40);

@@ -175,3 +175,13 @@ describe("씬 소유권의 접수·재생·직접 저장", () => {
     expect(store.sceneStoreConflicts()).toEqual([]);
   });
 });
+
+it.each(["trashedAt", "trashBatch", "trashRoot"])("handover cannot replace a coordinator's Trash metadata: %s", async field => {
+  const scenes = await import("../src/lib/scenes");
+  const current = scene("a"), changed = { ...current, [field]: field === "trashedAt" ? 123 : "a" };
+  const context = { account: "local", bucket, sceneId: "a", windowId: "window", documentId: "document", handoffId: "handoff" };
+  expect(scenes.adoptCanvasSceneWrites([{ bucket, changed: [changed], created: [], removed: [] }], context)).toBe(true);
+  await store.settleSceneStoreForTest();
+  expect(store.readConfirmedBucket(bucket).find(s => s.id === "a")).toEqual(current);
+  expect(store.readConfirmedBucket(bucket).some(s => s.id !== "a" && s.localNotebookCopy === "stale_handover")).toBe(true);
+});

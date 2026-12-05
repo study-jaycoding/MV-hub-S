@@ -158,7 +158,7 @@ export function ServerLoginScreen({
         {error && <div className="login-error">{error}</div>}
 
         <button type="submit" className="login-submit" disabled={busy}>
-          {busy ? (isRegister ? "가입 중…" : "로그인 중…") : isRegister ? "가입" : "로그인"}
+          {busy ? (isRegister ? "가입 중" : "로그인 중") : isRegister ? "가입" : "로그인"}
         </button>
 
         <button
@@ -191,7 +191,7 @@ export function ServerLoginScreen({
                   setProbeResult(null);
                 }}
               >
-                <option value="">최근에 쓰던 주소…</option>
+                <option value="">최근에 쓰던 주소</option>
                 {urlHistory.map((u) => (
                   <option key={u} value={u}>
                     {u}
@@ -205,7 +205,7 @@ export function ServerLoginScreen({
               disabled={probing || !draftUrl.trim()}
               onClick={probe}
             >
-              {probing ? "확인 중…" : "연결 테스트"}
+              {probing ? "확인 중" : "연결 테스트"}
             </button>
             {probeResult && (
               <div className={probeResult.ok ? "login-notice" : "login-error"}>

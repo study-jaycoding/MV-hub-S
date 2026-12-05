@@ -113,6 +113,19 @@ describe("reconcileRefs", () => {
     expect(existing).toHaveLength(1);
     expect(target).toHaveLength(2);
   });
+
+  // 묶음 리뷰 8 A1 — List 로 새로 온 참조(결과가 늦게 온 List 항목)는 List 차례 자리에. 손으로 순서를 바꿨으면 옛 규칙(뒤에 붙임)
+  it("List 로 온 새 참조는 연결 참조가 target 차례 그대로일 때 그 자리에 끼우고, 아니면 뒤에 붙인다", () => {
+    const target = [ref("1", { from_card: true }), ref("4", { from_card: true }), ref("3", { from_card: true })];
+    const listed = new Set(target);
+    const inOrder = [ref("1", { from_card: true }), ref("manual"), ref("3", { from_card: true })];
+    expect(reconcileRefs(inOrder, target, listed).map((r) => r.file_path)).toEqual(["1", "manual", "4", "3"]);
+    expect(reconcileRefs(inOrder, target).map((r) => r.file_path)).toEqual(["1", "manual", "3", "4"]); // List 표식이 없으면 옛 규칙
+    const reordered = [ref("3", { from_card: true }), ref("1", { from_card: true })];
+    expect(reconcileRefs(reordered, target, listed).map((r) => r.file_path)).toEqual(["3", "1", "4"]);
+    const direct = [ref("1", { from_card: true }), ref("3", { from_card: true })];
+    expect(reconcileRefs(direct, target, new Set([target[0], target[2]])).map((r) => r.file_path)).toEqual(["1", "3", "4"]); // 바로 연결은 뒤에
+  });
 });
 
 const grp = (id: string, cardIds: string[], extra: Partial<SceneGroup> = {}): SceneGroup => ({

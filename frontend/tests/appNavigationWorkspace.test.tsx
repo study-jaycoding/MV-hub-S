@@ -2,7 +2,7 @@
 import { act, StrictMode, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { useAppNavigation } from "../src/lib/useAppNavigation";
+import { navEntry, useAppNavigation } from "../src/lib/useAppNavigation";
 import type { Filters, InfoTarget, PreviewTarget } from "../src/types";
 
 let host: HTMLDivElement;
@@ -157,6 +157,45 @@ it("자리 기록 — 처음 기록부터 자리를 싣고, 명시적 이동은 
   expect(restored).toHaveLength(1);
   pop({ chv: { tab: "team", focusId: null, ov: null, key: 0, loc: { project_id: undefined, folder_path: undefined, ctx: "ctx-a" } } }); // 명시적 맨 위
   expect(restored[1]).toEqual({ project_id: undefined, folder_path: undefined, ctx: "ctx-a" });
+});
+
+// 브라우저처럼 그 칸으로 옮긴 뒤 popstate(pop 은 이벤트만 — 칸 이름을 읽는 시험은 이것으로, Codex 리뷰 12-05 [2])
+const popTo = (state: unknown) => { window.history.replaceState(state, ""); pop(state); };
+
+it("기록 칸 이름 — 쌓으면(자리·겹·탭·편집) 새 이름 + 아래 칸 = 지금 칸, 고쳐 적기는 그대로, 뒤로 간 칸 위에 쌓으면 아래 칸 = 그 칸(I·U 의 U 가 본다)", () => {
+  showLoc({ project_id: "p1" });
+  const first = navEntry();
+  expect(first.id).toBeTruthy();
+  act(() => nav2.syncLocation({ project_id: "p1", folder_path: "e035", ctx: "ctx-a" }, true));
+  const entered = navEntry();
+  expect([entered.id !== first.id, entered.below]).toEqual([true, first.id]);
+  const enteredState = window.history.state;
+  act(() => nav2.syncLocation({ project_id: "p1", folder_path: "e035/C0010", ctx: "ctx-a" }, false)); // 따라가기 — 고쳐 적는다
+  expect(navEntry()).toEqual(entered);
+  act(() => nav2.openPreview(targetA));
+  const preview = navEntry();
+  expect(preview.below).toBe(entered.id);
+  act(() => nav2.navTab("my"));
+  expect(navEntry().below).toBe(preview.id);
+  popTo(enteredState); // 뒤로 — 들어간 칸에 섰다
+  expect(navEntry()).toEqual(entered);
+  act(() => nav2.openEdit());
+  expect(navEntry().below).toBe(entered.id);
+});
+
+it("기록 칸 이름 — 이름 없는 옛 판 기록 위에 쌓은 칸은 아래 칸이 없다 · 새로 고침하면 지금 칸의 이름을 그대로 쓴다", () => {
+  showLoc({ project_id: "p1" });
+  popTo({ chv: { tab: "team", focusId: null, ov: null, key: 0 } }); // 옛 판 기록(이름 없음)
+  expect(navEntry()).toEqual({ id: null, below: null });
+  act(() => nav2.openEdit());
+  expect([navEntry().id === null, navEntry().below]).toEqual([false, null]);
+  act(() => root.unmount());
+  root = createRoot(host);
+  window.history.replaceState({ chv: { tab: "team", focusId: null, ov: null, key: 0, eid: "old:7", peid: "old:6" } }, "");
+  showLoc({ project_id: "p1" });
+  expect(navEntry()).toEqual({ id: "old:7", below: "old:6" });
+  act(() => nav2.syncLocation({ project_id: "p1", folder_path: "e035", ctx: "ctx-a" }, true));
+  expect(navEntry().below).toBe("old:7");
 });
 
 it("자리 기록 — 문맥은 지금 탭이 아니라 **그 기록의 탭**이 지금 갖게 될 문맥과 견준다(공유 탭의 폴더 → 작업 공간 탭 → 뒤로). 휴지통 보기도 자리다", () => {

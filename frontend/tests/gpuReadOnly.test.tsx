@@ -32,7 +32,7 @@ afterEach(() => {
 
 // 변경 요소 — 이 중 하나라도 읽기 형태에 있으면 실패
 const EDIT_SELECTORS = [
-  ".scene-port", ".scene-resize", ".scene-copy-btn", "textarea", "input", "[contenteditable]", ".scene-headnode-ctrls",
+  ".scene-port", ".scene-resize", ".scene-copy-btn", "textarea", "input", "[contenteditable]", ".scene-object-toolbar",
   ".linb-ov-grip", ".linb-ov-bot", ".s-anchor", ".scene-cardgen-bar", ".scene-tagpop", ".scene-listrow-grip", ".scene-setnode-clear",
   "button.scene-multi-badge", "[draggable='true']",
 ];
@@ -46,6 +46,29 @@ const filters = { disabledIds: new Set<string>(), typeFilter: "all" as const, co
   commentOnly: false, finalOnly: false, folderSel: null };
 
 describe("카드 읽기 형태 — 변경 요소 0", () => {
+  it("SET List 읽기·펼침은 번호·폴더·부모·태그·목적지 요약과 충돌을 표시한다", () => {
+    const list: SceneCard = { id: "list", kind: "list", x: 0, y: 0 };
+    const sets: SceneCard[] = [
+      { id: "asset", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "A", path: "shots/one" }, tagsText: "hero" } },
+      { id: "lib1", kind: "set", x: 0, y: 0, setCfg: { folder: { projectId: "P", path: "render/first" } } },
+      { id: "lib2", kind: "set", x: 0, y: 0, setCfg: { folder: { projectId: "P", path: "render/second" } } },
+    ];
+    const props = { card: list, cardsById: new Map([list, ...sets].map(c => [c.id, c])),
+      resolvedEdges: sets.map(c => ({ id: c.id, from: c.id, to: "list" })), genData: {}, disabledIds: new Set<string>(), missingIds: new Set<string>(),
+      cardWidth: 260, workspaceId: "ws", getNodePreview: () => vi.fn() };
+    act(() => root.render(<ListCard {...props} mode="read" />));
+    expect(editCount()).toBe(0);
+    expect([...host.querySelectorAll("[data-reid]")].map(row => row.getAttribute("data-reid"))).toEqual(["asset", "lib1", "lib2"]);
+    expect(host.textContent).toContain("oneshots#hero");
+    expect(host.textContent).toContain("폴더 3곳 · 어셋 1 · 라이브러리 2");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("한 곳만");
+    expect(host.querySelector("svg path")?.getAttribute("fill")).toBe("#4c9260");
+    const reorder = vi.fn(), noop = () => {};
+    act(() => root.render(<ListCard {...props} expanded rowSel={{ listId: "", cids: new Set() }} reorderFrom={null}
+      toggleRowSel={noop} startReorder={reorder} setCardMenu={noop} addListAsReference={noop} onOutPortDown={noop} onResizeDown={noop} />));
+    act(() => host.querySelector(".scene-listfloat .scene-listrow-grip")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    expect(reorder.mock.calls[0].slice(1)).toEqual(["list", "asset", "v"]);
+  });
   it("레퍼런스·글·모델·제목·세트", () => {
     const ref = { id: "r", kind: "reference", x: 0, y: 0, refs: [{ type: "image", file_path: "asset:p|a.png", name: "a.png" }] } as unknown as SceneCard;
     const text = { id: "t", kind: "text", x: 0, y: 0, text: "hello" } as unknown as SceneCard;

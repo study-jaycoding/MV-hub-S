@@ -4,6 +4,8 @@ import type { RefObject, MutableRefObject } from "react";
 import { resolveAutoAspectRatio } from "../../lib/aspectAuto";
 import { isGenerationWorkspaceReady } from "../../lib/workspaceContext";
 import { prepareCreateSubmission } from "../../features/generation/api";
+import { listScenes } from "../../lib/scenes";
+import { relationProblem, PAGE_RELATION_MESSAGE } from "../../lib/scenePages";
 import { isTtsModel, isVideoVoiceModel, type VideoCostContext } from "../../lib/spotlightPromptConfig";
 import { runSubmission } from "../../features/generation/api";
 import { assertOperationContextCurrent, captureSubmissionScope } from "../../app/operationContext";
@@ -179,6 +181,7 @@ export function useSpotlightSubmit({
     const operationWorkspace = { ...workspace };
     const operationScope = captureSubmissionScope(operationWorkspace);
     const operationCurrent = () => operationScope.isCurrent!();
+    let pageBlocked = false;
     const parts = serializeParts(editor);
     const submittedParts = JSON.stringify(parts);
     const submittedContext = promptContextRef.current;
@@ -202,6 +205,8 @@ export function useSpotlightSubmit({
         model,
         optionValues,
         tags: targetTags,
+        assetDestinations: effectiveAssignment?.assetDestinations,
+        assignmentError: effectiveAssignment?.error,
         armedAutoTags,
         activeProjectId: targetProjectId,
         folderPath: targetFolderPath,
@@ -252,7 +257,11 @@ export function useSpotlightSubmit({
       const outcomes = await Promise.all(
         Array.from({ length: batch }, async (_, index) => {
           const link = canvasLinks[index];
-          const prepared = prepareCreateSubmission(body, operationWorkspace, link, operationScope);
+          const prepared = prepareCreateSubmission(body, operationWorkspace, link, { ...operationScope, isCurrent: () => {
+            if (!operationCurrent()) return false;
+            if (link && relationProblem(listScenes(null), link.scene_id)) { pageBlocked = true; return false; }
+            return true;
+          } });
           const result = await runSubmission(prepared, link ? {
             confirm: () => confirmCanvasGeneration?.([link]) ?? false,
             apply: generation => settleCanvasGeneration?.(link, generation),
@@ -268,7 +277,9 @@ export function useSpotlightSubmit({
       const failed = outcomes.filter(result => result.outcome.kind === "rejected" || result.outcome.kind === "prepare_failed").length;
       const unknown = outcomes.filter(result => result.outcome.kind === "acceptance_unknown").length;
       const applyFailed = outcomes.filter(result => result.outcome.kind === "accepted_local_pending").length;
+      if (pageBlocked) setError(t(PAGE_RELATION_MESSAGE));
       if (!created.length && !unknown) {
+        if (pageBlocked) throw new Error(t(PAGE_RELATION_MESSAGE));
         throw outcomes.find(result => result.error)?.error ?? new Error("생성 요청 실패");
       }
 
@@ -319,9 +330,9 @@ export function useSpotlightSubmit({
         : "{total}장 중 {failed}장 제출 실패.").replace("{total}", String(batch)).replace("{failed}", String(failed)));
       if (unknown) notices.push(t("{count}장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.").replace("{count}", String(unknown)));
       if (applyFailed) notices.push(t("접수된 요청 중 {count}장 화면 반영 실패 — 다시 제출하지 마세요. 재시작 시 자동 복구됩니다.").replace("{count}", String(applyFailed)));
-      if (notices.length && promptContextRef.current === submittedContext) setError(notices.join("\n"));
+      if (notices.length && promptContextRef.current === submittedContext) setError([...(pageBlocked ? [t(PAGE_RELATION_MESSAGE)] : []), ...notices].join("\n"));
     } catch (error) {
-      if (operationCurrent() && promptContextRef.current === submittedContext) setError(String(error));
+      if (operationCurrent() && promptContextRef.current === submittedContext) setError(pageBlocked ? t(PAGE_RELATION_MESSAGE) : String(error));
       setBusy(false);
     }
   }, [

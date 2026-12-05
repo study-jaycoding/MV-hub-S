@@ -92,6 +92,39 @@ it("'+' 우클릭 = [씬 추가 · 폴더 추가] · 씬 추가는 지금 '+' �
   expect(menuItems()).toEqual([]);
 });
 
+// React 의 마우스 들어감·나감은 mouseover/mouseout 쌍에서 relatedTarget 으로 만든다
+const pointerMove = (from: Element | null, to: Element) => act(() => {
+  if (from) from.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: to }));
+  else to.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null }));
+});
+
+it("'+' 에 마우스를 올리면 '+' 밑에 메뉴(Jay 12-02) · 메뉴로 옮겨 가도 그대로 · 둘 다 벗어나면 잠깐 뒤 닫힘 · 폴더 기능이 없으면 없음", () => {
+  vi.useFakeTimers();
+  mount([scene("s1")], "s1");
+  const add = host.querySelector<HTMLElement>(".scene-add")!;
+  vi.spyOn(add, "getBoundingClientRect").mockReturnValue(rect(300, 4, 28, 28));
+  pointerMove(null, add);
+  expect(menuItems().map((el) => el.textContent)).toEqual(["씬 추가", "폴더 추가"]);
+  const menu = document.querySelector<HTMLElement>(".scene-tab-menu")!;
+  expect([menu.style.left, menu.style.top]).toEqual(["300px", "36px"]);
+  expect(onAdd).not.toHaveBeenCalled();
+
+  pointerMove(add, menu); // '+' → 메뉴: 틈을 지나는 사이 닫히지 않는다
+  act(() => { vi.advanceTimersByTime(1000); });
+  expect(menuItems()).toHaveLength(2);
+
+  pointerMove(menu, document.body); // 메뉴 밖으로
+  act(() => { vi.advanceTimersByTime(200); });
+  expect(menuItems()).toHaveLength(2);
+  act(() => { vi.advanceTimersByTime(100); });
+  expect(menuItems()).toEqual([]);
+
+  mount([scene("s1")], "s1", false);
+  pointerMove(null, host.querySelector(".scene-add")!);
+  expect(menuItems()).toEqual([]);
+  vi.useRealTimers();
+});
+
 it("폴더 추가 = 줄 맨 끝에 빈 폴더, 이름이 골라진 채 열린다 · Enter 로 이름 · 빈 폴더는 저장 연산을 보내지 않는다", () => {
   mount([scene("s1")], "s1");
   contextMenu(host.querySelector(".scene-add")!);
@@ -102,7 +135,8 @@ it("폴더 추가 = 줄 맨 끝에 빈 폴더, 이름이 골라진 채 열린다
   enter();
   expect(nameInput()).toBeNull();
   expect(folderChip()?.textContent).toBe("Act_09");
-  const order = [...host.querySelectorAll(".scene-bar > *")].map((el) => el.className.split(" ")[0]).filter((c) => c.startsWith("scene-tab") || c === "scene-add");
+  // 탭·폴더는 도는 칸(.scene-tabscroll, 12-02 넘김) 안, ＋ 는 칸 밖
+  const order = [...host.querySelectorAll(".scene-tabscroll > *, .scene-bar > .scene-add")].map((el) => el.className.split(" ")[0]).filter((c) => c.startsWith("scene-tab") || c === "scene-add");
   expect(order).toEqual(["scene-tab-wrap", "scene-tab-folder", "scene-add"]);
   expect(onTabFolder).not.toHaveBeenCalled();
 });
@@ -122,9 +156,24 @@ it("탭을 폴더 가운데에 놓으면 그 폴더 마지막 탭 뒤로 넣는�
   expect(onTabFolder).toHaveBeenCalledTimes(1);
 });
 
+it("끄는 동안 탭 줄이 옆으로 돌면 지금 자리로 다시 잰다 — 옛 자리의 폴더에 넣지 않는다(묶음 리뷰 4 C2)", () => {
+  mount([scene("s1"), scene("s2", F), scene("s3"), scene("s4")], "s1"); // 줄: s1 | 폴더(s2) | s3 | s4
+  sendDrag("dragstart", tab("s4")!, { clientX: 350, clientY: 15 });
+  sendDrag("dragover", tab("s4")!, { clientX: 140, clientY: 15, buttons: 1 });
+  expect(folderChip()!.classList.contains("drop")).toBe(true); // 140 = 폴더 가운데
+  // 휠로 줄이 100px 돌아 140 자리에 s3 가 온다
+  [...host.querySelectorAll<HTMLElement>(".scene-bar .scene-tab-wrap, .scene-bar .scene-tab-folder")].forEach((el, index) => {
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect(index * 100 - 100, 0, 100, 30));
+  });
+  act(() => { host.querySelector(".scene-tabscroll")!.dispatchEvent(new Event("scroll")); });
+  sendDrag("drop", tab("s4")!, { clientX: 140, clientY: 15 });
+  expect(onTabFolder).not.toHaveBeenCalled();
+  expect(onReorder).toHaveBeenCalledExactlyOnceWith({ id: "s4", beforeId: "s3" });
+});
+
 it("폴더를 누르면 안의 탭 목록 · 줄을 누르면 그 탭이 열리고 목록은 닫힌다", () => {
   mount([scene("s1"), scene("s2", F), scene("s3", F)], "s1");
-  expect(host.querySelectorAll(".scene-bar > .scene-tab-wrap")).toHaveLength(1); // 폴더 안 탭은 줄에 없다
+  expect(host.querySelectorAll(".scene-tabscroll > .scene-tab-wrap")).toHaveLength(1); // 폴더 안 탭은 줄에 없다
   expect(folderChip()!.textContent).toBe("Act_012");
   act(() => { folderChip()!.click(); });
   expect(menuItems().map((el) => el.textContent)).toEqual(["s2", "s3"]);

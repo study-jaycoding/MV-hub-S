@@ -79,7 +79,7 @@ it("다운로드 — 받는 중인 파일을 다시 누르면 받던 것을 같�
   const done = { ok: true, blob: async () => new Blob(["x"]) };
   const first = downloadOne("/media/a.png", "a.png");
   const second = downloadOne("/media/a.png", "a.png"); // 연타
-  expect(mocks.flashMsg.mock.calls.map((call) => call[0])).toEqual(["1개 다운로드 시작…", "이미 받는 중입니다…"]);
+  expect(mocks.flashMsg.mock.calls.map((call) => call[0])).toEqual(["1개 다운로드 시작", "이미 받는 중입니다"]);
   const bulk = downloadMany([{ url: "/media/a.png", name: "a.png" }]); // 일괄에 같은 파일이 들어 있다
   void downloadOne("/media/b.png", "b.png"); // 다른 파일은 따로 받는다
   expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -106,7 +106,7 @@ it("일괄 다운로드 — 도는 중에 다시 누르면 받지 않고 알린�
   const first = actions.bulkDownload(list);
   await actions.bulkDownload(list); // 도는 중의 다시 누름
   await actions.bulkDownload([generation("g3")]); // 다른 선택이어도 하나씩
-  expect(flash.mock.calls.map((call) => String(call[0]))).toEqual(["2개 다운로드 시작…", expect.stringContaining("진행 중"), expect.stringContaining("진행 중")]);
+  expect(flash.mock.calls.map((call) => String(call[0]))).toEqual(["2개 다운로드 시작", expect.stringContaining("진행 중"), expect.stringContaining("진행 중")]);
   for (let i = 0; i < 2; i += 1) {
     await vi.advanceTimersByTimeAsync(0);
     fetches.waiting[i].resolve({ ok: true, blob: async () => new Blob(["x"]) });

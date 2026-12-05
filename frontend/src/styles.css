@@ -11,8 +11,10 @@
 @import "./styles/asset-graph.css";
 @import "./styles/history.css";
 @import "./styles/scene.css";
+@import "./styles/canvas-list.css";
 @import "./styles/comfy-inside.css";
 @import "./styles/partial-edit.css";
 @import "./styles/comment-draw.css";
 @import "./styles/settings-panel.css";
 @import "./styles/agent-chat.css";
+@import "./styles/canvas-pages.css";

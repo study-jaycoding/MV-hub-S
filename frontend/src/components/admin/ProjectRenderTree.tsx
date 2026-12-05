@@ -12,7 +12,7 @@ export function ProjectRenderTree({
   loading?: boolean;
   onSelect: (path: string) => void;
 }) {
-  if (loading && !state?.tree) return <div className="proj-folder-empty">폴더 구조 로딩…</div>;
+  if (loading && !state?.tree) return <div className="proj-folder-empty">폴더 구조 로딩</div>;
   if (!state?.root_path) return null;
   if (state.error) return <div className="proj-folder-error">{state.error}</div>;
   if (!state.tree) return <div className="proj-folder-empty">Render 폴더 구조 없음</div>;

@@ -206,14 +206,14 @@ export function UpdateNoticesSection() {
                     onClick={() => setAskInstall(row)}
                     title="팀원에게 알리기 전에 이 PC 에서 먼저 확인합니다(팀 배포는 바뀌지 않음)"
                   >
-                    {rowBusy === "preinstall" ? "설치 시작 중…" : thisPcHas(row) ? "이 PC에 다시 설치" : "이 PC에 먼저 설치"}
+                    {rowBusy === "preinstall" ? "설치 시작 중" : thisPcHas(row) ? "이 PC에 다시 설치" : "이 PC에 먼저 설치"}
                   </button>
                 )}
               </span>
             </div>
           );
         }) : (
-          <div className="admin-note-sub">{packagesLoaded ? "릴리스 폴더에 판이 없습니다." : "판 목록을 불러오는 중…"}</div>
+          <div className="admin-note-sub">{packagesLoaded ? "릴리스 폴더에 판이 없습니다." : "판 목록을 불러오는 중"}</div>
         )}
         {hidden > 0 && (
           <button className="admin-update-more" onClick={() => setShowAll(true)}>

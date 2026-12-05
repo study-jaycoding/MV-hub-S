@@ -12,6 +12,7 @@ export type BeginSceneDrag = (
   onRebase?: () => void,
   /** Esc 로 끌기를 버릴 때 — 끌기가 옮긴 자리·늘린 크기를 끌기 전으로 되돌린다(lib/sceneDragSession 의 discard). 거는 끌기만 Esc 로 버려진다. */
   onDiscard?: () => void,
+  onRawMove?: (event: MouseEvent) => void,
 ) => void;
 
 /** begin = 끌기 시작. abort = 도는 끌기를 **마지막 움직임을 반영하지 않고** 버린다(up·취소 콜백도 안 부른다) —
@@ -24,7 +25,7 @@ export function useSceneDragSession(): {
 } {
   const sessionRef = useRef<SceneDragSession<MouseEvent> | null>(null);
 
-  const begin = useCallback<BeginSceneDrag>((move, up, onCancel, onRebase, onDiscard) => {
+  const begin = useCallback<BeginSceneDrag>((move, up, onCancel, onRebase, onDiscard, onRawMove) => {
     if (!sessionRef.current) {
       sessionRef.current = createSceneDragSession<MouseEvent>({
         addListener: (type, listener) =>
@@ -35,7 +36,7 @@ export function useSceneDragSession(): {
         cancelFrame: (id) => cancelAnimationFrame(id),
       });
     }
-    sessionRef.current.begin(move, up, onCancel, onRebase, onDiscard);
+    sessionRef.current.begin(move, up, onCancel, onRebase, onDiscard, onRawMove);
   }, []);
   const abort = useCallback(() => sessionRef.current?.dispose(), []);
   const settle = useCallback(() => sessionRef.current?.settle(), []);

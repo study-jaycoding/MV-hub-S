@@ -10,6 +10,7 @@ import { snapSceneGrid } from "./sceneInteractions";
 import {
   sceneGroupClickSelection,
   sceneGroupDragTargetIds,
+  immovableSceneCardIds,
 } from "./sceneGroupSelection";
 import type { SceneCard, SceneGroup } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
@@ -43,12 +44,18 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
 
     event.preventDefault();
     const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    if (group.locked) {
+      current.setSelected(new Set());
+      current.setSelectedGroupIds(previous => sceneGroupClickSelection(previous, groupId, additive));
+      return false;
+    }
+    const locked = immovableSceneCardIds(current.cardsRef.current, current.groupsRef.current);
     const targetGroupIds = sceneGroupDragTargetIds(
       current.selectedGroupIdsRef.current,
       groupId,
       additive,
     );
-    const targetGroupIdSet = new Set(targetGroupIds);
+    const targetGroupIdSet = new Set(targetGroupIds.filter(id => !current.groupsRef.current.find(item => item.id === id)?.locked));
     const start = { x: event.clientX, y: event.clientY };
     const startCanvas = current.toCanvas(start.x, start.y); // 끄는 중 줌이 바뀌어도 잡은 자리가 마우스를 따라오게(카드 끌기와 같다)
     const cardsById = new Map(
@@ -65,7 +72,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
             .filter((item) => targetGroupIdSet.has(item.id))
             .flatMap((item) => item.cardIds),
           ...(keepCardSelection ? current.selectedRef.current : []),
-        ].filter((cardId) => cardsById.has(cardId)),
+        ].filter((cardId) => cardsById.has(cardId) && !locked.has(cardId)),
       ),
     );
     const origins: Record<string, { x: number; y: number }> = Object.create(null);
@@ -86,7 +93,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     };
     const originalRects = new Map(
       current.groupsRef.current
-        .filter((item) => item.rect && (targetGroupIdSet.has(item.id) || goesWhole(item)))
+        .filter((item) => !item.locked && item.rect && (targetGroupIdSet.has(item.id) || goesWhole(item)))
         .map((item) => [item.id, { ...item.rect! }] as const),
     );
     let lastOffset = { x: Number.NaN, y: Number.NaN };

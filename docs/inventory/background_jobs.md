@@ -61,6 +61,7 @@
 | `backend/app/main.py` | `_start_worker_backup_bootstrap` | create_task | `_worker_backup_bootstrap() (name=worker-backup-bootstrap)` |
 | `backend/app/repo/share_state_intents.py` | `async_share_state_action_locks` | create_task | `asyncio.to_thread(_hold_sync_gate) (name=share-state-identity-gate)` |
 | `backend/app/routers/_telemetry.py` | `_schedule_on_loop` | create_task | `_drain_soon() (name=telemetry-drain)` |
+| `backend/app/routers/assets.py` | `_generation_request` | create_task | `watch_context()` |
 | `backend/app/routers/assets.py` | `_native_drag_pinned` | create_task | `watch_disconnect()` |
 | `backend/app/routers/comfy.py` | `_start_run` | Thread | `_run_comfy_job_worker` |
 | `backend/app/routers/comfy.py` | `collect_unresolved_run` | Thread | `_collect_run_worker` |
@@ -73,6 +74,7 @@
 | `backend/app/services/agent_chat_codex.py` | `plan_name` | Timer | `job.terminate` |
 | `backend/app/services/agent_chat_process.py` | `JobProcess.feed` | Thread | `write` |
 | `backend/app/services/agent_chat_process.py` | `JobProcess.start` | Thread | `self._drain_stderr` |
+| `backend/app/services/asset_destination.py` | `root_reachable` | Thread | `probe (name=asset-root-check)` |
 | `backend/app/services/asset_registry.py` | `AssetRegistryController.request_scan` | create_task | `self._run(project_ids, mode)` |
 | `backend/app/services/asset_registry.py` | `AssetRegistryController.start` | create_task | `self._loop() (name=asset-registry-loop)` |
 | `backend/app/services/asset_registry_helper.py` | `HelperController._project_run` | create_task | `self._renew_loop(lease_id)` |

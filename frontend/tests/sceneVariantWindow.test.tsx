@@ -8,7 +8,9 @@
 import { act, StrictMode, useState, type ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Scene } from "../src/lib/scenes";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
+import { variantBadgeText, type Scene } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { createRenderRoot, installPromptBoundaryMocks, settle } from "./seedanceRenderHarness";
 
@@ -103,7 +105,7 @@ it("필터에 가려진 결과는 창에서 빠지고 선택에서도 빠진다 
   expect(shownIds()).toEqual(["a", "b"]); // 지운 c 는 없다
   expect(onTypeCount).toHaveBeenLastCalledWith(2); // 캔버스 도구 줄의 결과 수도 휴지통 결과를 뺀다(Codex 리뷰 01a1eda5 중간 2)
   // 휴지통에 간 결과는 수에서도 뺀다 — 카드 기록(genIds)에는 남아 복구 후보다(Jay 11-18 '8개가 됐는데 9개로 보인다')
-  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("▤ 2");
+  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("2");
   expect(windowEl()!.querySelector(".folder-peek-title")!.textContent).toBe("생성 결과 2개");
   expect(windowEl()!.querySelector(".folder-peek-count")).toBeNull();
   pick("a");
@@ -123,7 +125,7 @@ it("필터에 가려진 결과는 창에서 빠지고 선택에서도 빠진다 
 
 it("대표가 휴지통에 가고 결과가 하나 남으면 ▤ 1 로 창을 열어 남은 것을 고를 수 있다(Codex 리뷰 01a1eda5 중간 3)", async () => {
   await openWindow([gen("a", 0, { deleted: true }), gen("b", 1, { deleted: true }), gen("c", 2)]);
-  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("▤ 1");
+  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("1");
   expect(windowEl()!.querySelector(".folder-peek-title")!.textContent).toBe("생성 결과 1개");
   expect(shownIds()).toEqual(["c"]);
 });
@@ -132,15 +134,31 @@ it("휴지통 결과가 서버 조회에서 '없음'으로 와도 수에서 뺀�
   const onTypeCount = vi.fn();
   await openWindow([gen("a", 0), gen("b", 1)], { onTypeCount }, ["c"]);
   expect(shownIds()).toEqual(["a", "b"]);
-  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("▤ 2");
+  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("2");
   expect(windowEl()!.querySelector(".folder-peek-title")!.textContent).toBe("생성 결과 2개");
   expect(windowEl()!.querySelector(".folder-peek-count")).toBeNull(); // '3개 · 2개 표시' 가 아니다
   expect(onTypeCount).toHaveBeenLastCalledWith(2);
 });
 
+it("Jay 12-01 — 배지 = 겹친 장 아이콘 + 숫자(100 이상 99+)·'결과 N개 모두 보기' · 어두운 알약 + 라임 테두리 · 이름표와 같은 줄(카드 위 8px)", async () => {
+  await openWindow([gen("a", 0), gen("b", 1)]);
+  const badge = view.container.querySelector<HTMLButtonElement>("button.scene-multi-badge")!;
+  expect([badge.querySelector("svg") != null, badge.textContent, badge.title, badge.getAttribute("aria-label")]).toEqual([true, "3", "결과 3개 모두 보기", "결과 3개 모두 보기"]); // 카드 기록 3개(셋째는 아직 안 읽힘 — 휴지통 아님)
+  expect([variantBadgeText(2), variantBadgeText(99), variantBadgeText(100), variantBadgeText(250)]).toEqual(["2", "99", "99+", "99+"]);
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  const rule = css.match(/\n\.scene-multi-badge \{[^}]*\}/)![0];
+  // 평소 = 흰 테두리·흰 글자(시안 5) · 카드에 마우스·고름 = 라임 · 배지 올림·누름은 카드 올림보다 뒤·같은 강도라 이긴다
+  for (const token of ["bottom: calc(100% + 8px)", "height: 26px", "border-radius: 999px", "background: #1c1e21", "color: #e9ecf1", "inset 0 0 0 1.5px rgba(255, 255, 255, 0.42)"]) expect(rule).toContain(token);
+  const lit = css.indexOf(".scene-card:hover .scene-multi-badge, .scene-card.sel .scene-multi-badge {");
+  expect(css.slice(lit, css.indexOf("}", lit))).toContain("color: var(--accent); box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.8)");
+  const press = css.indexOf(".scene-multi-badge:active, .scene-card .scene-multi-badge:active { background: var(--accent); color: var(--accent-ink); transform: translateX(-50%); }"); // 누를 때 가운데 맞춤 그대로
+  expect(press).toBeGreaterThan(lit); expect(css.indexOf(".scene-multi-badge:hover, .scene-card .scene-multi-badge:hover {")).toBeGreaterThan(lit);
+  expect(css).not.toContain(".scene-multi-badge-comfy { bottom: calc(100% + 8px); }"); // 따로 맞추던 Comfy 규칙은 공통으로 합침
+});
+
 it("대표가 휴지통에 가 '없음'으로 오고 하나가 남아도 ▤ 1 로 창에 들어간다", async () => {
   await openWindow([gen("c", 2)], {}, ["a", "b"]);
-  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("▤ 1");
+  expect(view.container.querySelector("button.scene-multi-badge")!.textContent).toBe("1");
   expect(windowEl()!.querySelector(".folder-peek-title")!.textContent).toBe("생성 결과 1개");
   expect(shownIds()).toEqual(["c"]);
 });

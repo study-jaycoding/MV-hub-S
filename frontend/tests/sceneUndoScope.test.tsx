@@ -131,7 +131,8 @@ it("Comfy 다시 읽기는 저장하지 않고 치던 글은 되돌리기 한 �
     { id: "c", kind: "comfy", x: 440, y: 0, comfyCfg: { name: "wf", content: '{"wf":1}', nodeCount: 1 } },
   ]);
   await settle();
-  await act(async () => { host.querySelector<HTMLButtonElement>('.scene-comfynode-act[title^="현재 워크플로우 다시 읽기"]')!.click(); });
+  await act(async () => { host.querySelector('.scene-card[data-id="c"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); });
+  await act(async () => { host.querySelector<HTMLButtonElement>('.scene-comfy-toolbar .scene-comfynode-act[title^="현재 워크플로우 다시 읽기"]')!.click(); });
   await settle();
   expect(parses).toHaveLength(1); // 다시 읽기가 도는 중
   await dbl(host.querySelector(".scene-textview-inline")!);

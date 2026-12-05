@@ -8,6 +8,9 @@ import type { Generation, PreviewTarget } from "../../../types";
 import { collectRenderGenCardIds } from "../../../lib/sceneEdges";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { StepIcon } from "../../common/ViewIcons";
+import { useExpandedFloat } from "./useExpandedFloat";
+import { InputCount } from "./ListCard";
+import { generationInputKind } from "../../../lib/sceneMedia";
 
 export function RenderCard({
   card,
@@ -29,6 +32,8 @@ export function RenderCard({
   orchestrateRender,
   onOutPortDown,
   onResizeDown,
+  expanded = false,
+  onCollapse,
 }: {
   card: SceneCard;
   sel: boolean;
@@ -49,7 +54,11 @@ export function RenderCard({
   orchestrateRender: (renderId: string) => Promise<void>;
   onOutPortDown: (e: React.MouseEvent, cardId: string) => void;
   onResizeDown: (e: React.MouseEvent, cardId: string) => void;
+  // 순서 바꾸기는 두 번 눌러 펼쳤을 때만 — List 노드와 같다(Jay 2026-12-03 시안 A). 접힌 노드는 그립을 숨긴다.
+  expanded?: boolean;
+  onCollapse?: () => void; // 바깥 누름·Esc
 }) {
+  const floatRef = useExpandedFloat(expanded, onCollapse);
   // 렌더(배치 생성) — 연결된 생성카드들을 모아 Render 버튼 한 번으로 각 카드를 연결 모델(없으면 하단 프롬프트 모델)·refs·텍스트로 생성.
   const gcids = collectRenderGenCardIds(card.id, cardsById, resolvedEdges);
   const unchecked = new Set(card.unchecked || []); // 체크 해제된(렌더 제외) 카드들
@@ -63,13 +72,11 @@ export function RenderCard({
     .map((c) => c.id)
     .filter((id) => !gcids.includes(id));
   const renderCount = activeGcids.length + renderComfyIds.length;
-  return (
-    <>
-      <div className="scene-card-hd render scene-card-hd-float">렌더</div>
-      <div className="scene-card-inner scene-listnode scene-rendernode">
+  // 속은 한 벌만 그린다 — 접힌 노드에서는 카드 칸에, 펼치면 떠 있는 칸에(같은 줄이 두 곳에 있지 않게: 순서 끌기가 줄 자리를 잰다 — ListCard 와 같다)
+  const body = (
         <div className="scene-listnode-body">
           {gcids.length ? (
-            // 생성물 — 텍스트처럼 한 행씩(그립+작은 썸네일+개수). 그립을 잡아 드래그로 순서 변경, 더블클릭=결과 팝업.
+            // 생성물 — 텍스트처럼 한 행씩(그립+작은 썸네일+개수). 두 번 눌러 펼치면 그립이 나와 끌어 순서 변경.
             <div className="scene-listrows" data-reorder>
               {gcids.map((cid) => {
                 const gc = cardsById.get(cid);
@@ -86,14 +93,16 @@ export function RenderCard({
                     data-reid={cid}
                     onClick={(e) => { e.stopPropagation(); toggleRowSel(card.id, cid, e.ctrlKey || e.metaKey); }}
                   >
-                    <span
-                      className="scene-listrow-grip"
-                      title="드래그 = 순서 바꾸기"
-                      onMouseDown={(e) => startReorder(e, card.id, cid, "v")}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      ⠿
-                    </span>
+                    {expanded && (
+                      <span
+                        className="scene-listrow-grip"
+                        title="드래그 = 순서 바꾸기"
+                        onMouseDown={(e) => startReorder(e, card.id, cid, "v")}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        ⠿
+                      </span>
+                    )}
                     <input
                       type="checkbox"
                       className="scene-listrow-check"
@@ -144,8 +153,8 @@ export function RenderCard({
             "생성 노드 연결"
           )}
         </div>
-      </div>
-      {sel && showRenderBar && (
+  );
+  const bar = sel && showRenderBar && (
         <div className="scene-cardgen-bar" onMouseDown={(e) => e.stopPropagation()}>
           <button
             className="scene-cardgen-step"
@@ -182,7 +191,22 @@ export function RenderCard({
             Render ▶ {renderCount}
           </button>
         </div>
+  );
+  return (
+    <>
+      <div className="scene-card-hd render scene-card-hd-float">Render</div>
+      <div className="scene-card-inner scene-listnode scene-rendernode">{!expanded && body}</div>
+      {expanded ? (
+        // List 의 떠 있는 칸과 같은 자리·폭(scene.css .scene-listfloat). 막대도 칸 안에 — 칸 밑에 붙고, 눌러도 '바깥 누름'으로 접히지 않는다.
+        <div ref={floatRef} className="scene-listfloat" onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+          <div className="scene-card-inner scene-listnode scene-rendernode">{body}</div>
+          {bar}
+        </div>
+      ) : (
+        bar
       )}
+      {/* 입력 개수 — 이어진 생성물 전부(체크 해제 포함), 결과 없는 카드는 안 셈 */}
+      <InputCount kinds={gcids.map((cid) => generationInputKind(cardsById.get(cid), genData))} />
       <span className="scene-port in" title={"렌더 입력\n생성 카드를 이어 모은다"} />
       <span
         className="scene-port out"

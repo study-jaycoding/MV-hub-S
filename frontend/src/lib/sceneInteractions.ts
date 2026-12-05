@@ -366,13 +366,15 @@ export function copySceneSelection(
   selectedIds: Iterable<string>,
 ): SceneClipboard {
   const selected = new Set(selectedIds);
+  const pages = new Set(cards.filter(card => card.kind === "page").map(card => card.id));
+  pages.forEach(id => selected.delete(id));
   return {
     cards: cards.filter((card) => selected.has(card.id)).map((card) => ({ ...card })),
     edges: edges
       .filter((edge) => selected.has(edge.from) && selected.has(edge.to))
       .map((edge) => ({ ...edge })),
     inEdges: edges
-      .filter((edge) => !selected.has(edge.from) && selected.has(edge.to))
+      .filter((edge) => !pages.has(edge.from) && !selected.has(edge.from) && selected.has(edge.to))
       .map((edge) => ({ ...edge })),
   };
 }
@@ -402,6 +404,10 @@ export function pasteSceneClipboard(
   reason?: string;
 } {
   // 기준점이 주어지면 복사한 묶음의 상대 배치는 유지한 채, 묶음 전체의 중심이 그 지점에
+  const pages = new Set([...currentCards, ...clipboard.cards].filter(card => card.kind === "page").map(card => card.id));
+  clipboard = { cards: clipboard.cards.filter(card => card.kind !== "page"),
+    edges: clipboard.edges.filter(edge => !pages.has(edge.from) && !pages.has(edge.to)),
+    inEdges: clipboard.inEdges.filter(edge => !pages.has(edge.from) && !pages.has(edge.to)) };
   // 오도록 평행이동량(dx, dy)을 먼저 정한다. 없으면 기존처럼 원본 자리 기준(이동량 0).
   let dx = 0;
   let dy = 0;

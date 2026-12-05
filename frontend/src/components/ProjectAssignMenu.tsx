@@ -193,7 +193,7 @@ export function ProjectAssignMenu({
                 </div>
                 {linked && isOpen && (
                   <div className="pam-folders">
-                    {!st && <div className="side-folder-note">폴더 로딩...</div>}
+                    {!st && <div className="side-folder-note">폴더 로딩</div>}
                     {st?.error && <div className="side-folder-note error">{st.error}</div>}
                     {st && !st.error && !roots.length && (
                       <div className="side-folder-note">폴더 없음</div>

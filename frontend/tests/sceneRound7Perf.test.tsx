@@ -122,16 +122,16 @@ afterEach(() => {
 });
 
 // ── R2-a ──
-it("끄는 동안의 표시(.scene-board.dragging)에 카드나 그 자손을 고르는 스타일 규칙을 달지 않는다 — 붙고 떼일 때마다 수천 요소를 다시 계산한다", () => {
+it("끄는 동안의 표시·손/T/메모/표/그리기 도구에 카드나 그 자손을 고르는 스타일 규칙을 달지 않는다 — 붙고 떼일 때마다 수천 요소를 다시 계산한다", () => {
   const dir = fileURLToPath(new NodeURL("../src/styles/", import.meta.url));
   const offenders: string[] = [];
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".css"))) {
     const css = readFileSync(dir + file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     for (const match of css.matchAll(/([^{}]+)\{/g)) {
       for (const selector of match[1].split(",")) {
-        // `.scene-board.dragging`(끄는 표시 `[data-panning]` 도 — 66회차 ③) 뒤에 무엇이든 이어지면(자손·자식·형제) 그 표시의 변화가 아래 요소들을 다시 계산시킨다
-        if (/\.scene-board[^\s>+~]*(\.dragging|\[data-panning\])[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector) ||
-          /(\.dragging|\[data-panning\])[^\s>+~]*\.scene-board[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector))
+        // 끄는 표시·도구 뒤에 무엇이든 이어지면(자손·자식·형제) 그 표시의 변화가 아래 요소들을 다시 계산시킨다.
+        if (/\.scene-board[^\s>+~]*(\.dragging|\[data-panning\]|\.tool-[\w-]+)[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector) ||
+          /(\.dragging|\[data-panning\]|\.tool-[\w-]+)[^\s>+~]*\.scene-board[^\s>+~]*\s*[\s>+~]\s*\S/.test(selector))
           offenders.push(`${file}: ${selector.trim()}`);
       }
     }
@@ -501,7 +501,7 @@ it("부모가 내용이 다른 씬을 내려 주면(생성 결과 바인딩 등 
 // ── R1-a ③ 보드 — memo 가 과해 낡은 값을 보이지 않는다 ──
 // 카드가 '받은 값이 그대로면 안 그린다'가 된 뒤로는, 보드의 변화가 그 카드가 받는 값에 실려 와야 화면이 따라온다. 길마다 본다.
 //  색 칠하기(r/g/b)와 비활성(d)의 실제 키 → 저장 → 표시 길은 sceneColorBoard.test.tsx 가 실제 자료 훅으로 본다.
-async function mountBoard(initial: Partial<BoardProps> = {}, gens: Record<string, unknown> = { gen1: gen("gen1") }) {
+async function mountBoard(initial: Partial<BoardProps> = {}, gens: Record<string, unknown> = { gen1: gen("gen1") }, scenePatch: Record<string, unknown> = {}) {
   setGens(gens);
   const first = {
     id: "S", name: "S", created_at: 0,
@@ -514,6 +514,7 @@ async function mountBoard(initial: Partial<BoardProps> = {}, gens: Record<string
     ],
     edges: [{ id: "e1", from: "r1", to: "g3" }, { id: "e2", from: "t1", to: "g3" }],
     groups: [{ id: "gA", name: "A", cardIds: ["r2", "h1"], rect: { x: 176, y: -44, w: 330, h: 500 } }],
+    ...scenePatch,
   };
   await act(async () => { root.render(<AppLike first={first} initial={initial} />); });
   await act(async () => { frames.splice(0).forEach((cb) => cb(0)); });
@@ -538,9 +539,9 @@ const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => a
 it("선택과 '혼자 선택' — 머리글의 조절 단추, 생성 카드의 Generate 막대, 완료 결과의 선택 표시가 선택을 따라온다", async () => {
   await mountBoard({ onGenerateCard: vi.fn() as never });
   await click(boardCard("h1"));
-  expect(inCard("h1", ".scene-headnode-ctrls")).not.toBeNull();
+  expect(host.querySelector(".scene-head-toolbar")).not.toBeNull();
   await click(boardCard("g3")); // 생성 카드 하나만 골랐다
-  expect(inCard("h1", ".scene-headnode-ctrls")).toBeNull();
+  expect(host.querySelector(".scene-head-toolbar")).toBeNull();
   expect(inCard("g3", ".scene-cardgen-bar")).not.toBeNull();
   await click(boardCard("g1"), { ctrlKey: true }); // 둘이 됐다 — Generate 막대는 혼자 골랐을 때만
   expect(inCard("g3", ".scene-cardgen-bar")).toBeNull();
@@ -694,6 +695,72 @@ it("툴바 필터 — 조건에 안 맞는 결과 노드가 흐려지고, 풀면
   expect(node().classList.contains("dimmed")).toBe(false);
 });
 
+it("필터 스포트라이트(Jay 12-03 시안 A) — 레드를 켜면 맞는 생성 카드만 떠오르고 나머지 카드·그룹 틀·선은 흐려지며 칩에 개수, 결과 노드는 겹쳐 흐리지 않고, 끄면 원래대로", async () => {
+  await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") });
+  const board = host.querySelector<HTMLElement>(".scene-board")!;
+  expect(board.hasAttribute("data-spot")).toBe(false);
+  await act(async () => { setBoardProps({ colorFilter: new Set(["#ff453a"]) }); });
+  expect(board.hasAttribute("data-spot")).toBe(true);
+  expect(board.style.getPropertyValue("--spot")).toBe("#ff453a");
+  expect(boardCard("g1").classList.contains("spot-hit")).toBe(true);
+  for (const id of ["g2", "g3", "r1", "r2", "t1", "h1", "m1", "s1"]) expect(boardCard(id).classList.contains("spot-rest"), id).toBe(true);
+  expect(inCard("g1", ".linb-node")!.classList.contains("dimmed")).toBe(false); // 카드째 흐리니 노드는 따로 흐리지 않는다
+  expect(host.querySelector(".scene-group")!.classList.contains("spot-rest")).toBe(true); // 맞는 카드를 품지 않은 그룹
+  expect([...host.querySelectorAll(".scene-edges .scene-edge")].every((path) => path.classList.contains("spot-rest"))).toBe(true);
+  expect(host.querySelector(".scene-spot-chip")!.textContent).toBe("레드 1");
+  await act(async () => { setBoardProps({ colorFilter: new Set() }); });
+  expect(board.hasAttribute("data-spot")).toBe(false);
+  expect(host.querySelector(".spot-hit, .spot-rest, .scene-spot-chip")).toBeNull();
+});
+
+// 묶음 리뷰 8 C1 — 접힌 그룹 안의 맞는 카드도 판정에 든다(그리지는 않아도)
+it("필터 스포트라이트 — 접힌 그룹 안의 맞는 카드도 세어 그 그룹은 흐리지 않고 칩도 실제 수", async () => {
+  await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") },
+    { groups: [{ id: "gR", name: "R", cardIds: ["g1"], collapsed: true }] });
+  expect(boardCard("g1")).toBeNull(); // 접힌 그룹의 카드는 그리지 않는다
+  await act(async () => { setBoardProps({ colorFilter: new Set(["#ff453a"]) }); });
+  expect(host.querySelector('.scene-group[data-group-id="gR"]')!.classList.contains("spot-rest")).toBe(false);
+  expect(host.querySelector(".scene-spot-chip")!.textContent).toBe("레드 1");
+});
+
+// 묶음 리뷰 9 M1 — 접힌 그룹 멤버는 미니맵에 안 그리니 범위에도 안 든다(멀리 떨어진 멤버 때문에 막대가 2px 로 줄지 않게)
+it("미니맵 — 멀리 떨어진 두 카드를 묶어 접으면 범위는 막대만 담아 막대가 줄지 않는다", async () => {
+  const text = (id: string, x: number) => ({ id, kind: "text", x, y: 0, text: id });
+  await mountBoard({}, {}, { cards: [text("a", 0), text("far", 20000)], edges: [], groups: [{ id: "gF", name: "F", cardIds: ["a", "far"], collapsed: true }] });
+  const bar = host.querySelector<HTMLElement>(".scene-minimap-group.bar");
+  expect(bar).not.toBeNull();
+  expect(host.querySelector(".scene-minimap-card")).toBeNull(); // 멤버 칸은 안 그린다
+  expect(parseFloat(bar!.style.width)).toBeGreaterThan(50);
+});
+
+// 묶음 리뷰 8 C2 — 스포트라이트 카드는 가운데 기준 1.35배라 오른쪽 아래 손잡이가 크기 1 에 (1+1.35)/2 움직인다. 손잡이가 마우스를 따라가게
+it("필터 스포트라이트 카드의 크기 조절은 보이는 배율만큼 덜 늘어 손잡이가 마우스를 따라간다", async () => {
+  await mountBoard({}, { gen1: gen("gen1", { color: "#ff453a" }), gen2: gen("gen2") });
+  await act(async () => { setBoardProps({ colorFilter: new Set(["#ff453a"]) }); });
+  const w0 = parseFloat(boardCard("g1").style.width);
+  expect(w0).toBeGreaterThan(0);
+  await act(async () => {
+    inCard("g1", ".scene-resize")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 600, clientY: 800 }));
+  });
+  await act(async () => { dragTo(835, 800); });
+  await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 835, clientY: 800 })); });
+  const snap = (value: number) => Math.round(value / 22) * 22;
+  expect(snap(w0 + 235 / 1.175)).not.toBe(snap(w0 + 235)); // 배율을 안 넣었을 때와 결과가 갈린다
+  expect(parseFloat(boardCard("g1").style.width)).toBe(snap(w0 + 235 / 1.175));
+});
+
+it("회색 점(비활성 숨김)은 스포트라이트를 켜지 않고 칩 '비활성 N 숨김' 만", async () => {
+  await mountBoard({}, { gen1: gen("gen1"), gen2: gen("gen2") });
+  await disable("gen1");
+  await hideGray(true);
+  expect(host.querySelector(".scene-board")!.hasAttribute("data-spot")).toBe(false);
+  expect(boardCard("g1")).toBeNull();
+  expect(host.querySelector(".spot-rest")).toBeNull();
+  expect(host.querySelector(".scene-spot-chip.off")!.textContent).toBe("비활성 1 숨김");
+  await hideGray(false);
+  expect(host.querySelector(".scene-spot-chip")).toBeNull();
+});
+
 it("공유 선택 창 — S 를 누르면 그 결과 노드 옆에 창이 뜨고, S 를 다시 누르면 닫힌다", async () => {
   await mountBoard();
   const share = [...boardCard("g1").querySelectorAll<HTMLElement>(".linb-ov-top .linb-ov-btn")].find((button) => button.textContent?.trim() === "S")!;
@@ -809,12 +876,15 @@ it("그룹 접기·펴기와 끌어 넣기 — 접으면 멤버 카드가 사라
   // 그룹 틀이 카드를 품었는지는 좌표로 본다 — 카드·그룹의 style 좌표를 화면 위치로 쓴다(확대 100%·이동 0)
   await mountBoard();
   const group = () => host.querySelector<HTMLElement>('.scene-group[data-group-id="gA"]')!;
-  const count = () => group().querySelector(".scene-group-count")!.textContent;
-  expect(count()).toBe("2");
-  await tap(group().querySelector(".scene-group-btn")!);
+  expect(host.querySelector(".scene-group-count")).toBeNull();
+  await act(async () => {
+    host.querySelector('.scene-group-hd[data-group-id="gA"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+  });
+  await tap(host.querySelector(".scene-group-toolbar .scene-group-btn")!);
   expect(group().classList.contains("collapsed")).toBe(true);
   expect([boardCard("r2"), boardCard("h1")]).toEqual([null, null]);
-  await tap(group().querySelector(".scene-group-btn")!);
+  await tap(host.querySelector(".scene-group-toolbar .scene-group-btn")!);
   expect(inCard("r2", ".scene-refthumb")).not.toBeNull();
   expect(inCard("h1", ".scene-headnode-text")!.textContent).toBe("제목");
 
@@ -824,7 +894,10 @@ it("그룹 접기·펴기와 끌어 넣기 — 접으면 멤버 카드가 사라
   await act(async () => { dragTo(260, 240); });
   clock += 2000;
   await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 260, clientY: 240 })); });
-  expect(count()).toBe("3");
+  await click(host.querySelector('.scene-group-hd[data-group-id="gA"]')!);
+  await tap(host.querySelector(".scene-group-toolbar .scene-group-btn")!);
+  expect(boardCard("m1")).toBeNull();
+  expect(group().querySelector(".scene-group-folded")!.textContent).toContain("3");
 });
 
 // ── 3·4단계 — 여러 장을 고른 끌기에서 끄는 카드의 속을 다시 그리지 않는다 ──

@@ -4,6 +4,7 @@ import type { Dispatch, DragEvent as ReactDragEvent, MutableRefObject, SetStateA
 import { api } from "../api";
 import { DRAG_TYPES } from "./dragTypes";
 import { flashMsg } from "./flash";
+import { t } from "./i18n";
 import { dataTransferHasFiles, filesFromDataTransfer } from "./media";
 import { SCENE_WINDOW_SELECTOR } from "./useSceneViewport";
 import {
@@ -27,6 +28,7 @@ import { assetIdentityForProject, type AssetImportTarget } from "../shared/contr
 import { captureOperationContext, isOperationContextCurrent } from "../app/operationContext";
 import { beginSceneWork, bringSceneForward, canvasSceneTarget, ownsScene, registerCanvasMemory } from "./popupWindows";
 import { getAccountNamespace } from "./accountScope";
+import { isResultNativeDragActive } from "./useSceneCardMove";
 
 type ClipboardDocument = Pick<ReturnType<typeof useCanvasSession>, "target" | "addReferences" | "pasteNodes">;
 
@@ -225,7 +227,7 @@ export function useSceneClipboardDrop(
       const left = files.filter((file) => !accepted.includes(file)).map((file) => file.name);
       // 안내는 **한 번에** 낸다 — 토스트는 마지막 문구만 남긴다(lib/useAppToast). 둘로 내면 앞의 것이 곧바로 덮인다(Codex 코드 리뷰).
       const tell = (first = "") => {
-        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? " …" : "");
+        const names = left.slice(0, 3).join(", ") + (left.length > 3 ? ` 외 ${left.length - 3}개` : "");
         const leftNote = left.length
           ? `${left.length}개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — ${names}`
           : "";
@@ -288,10 +290,11 @@ export function useSceneClipboardDrop(
     const board = event.currentTarget as HTMLElement | null;
     if (!hint || !board?.getBoundingClientRect) return;
     const files = Array.from(event.dataTransfer.items || []).filter((item) => item.kind === "file");
-    if (files.length && files.every((item) => item.type === "application/json")) return hideDropHint(); // 씬 파일 — 새 탭으로 열린다
+    const generation = hasGenerationDrag(event.dataTransfer) && !!current.onDropGenerations;
+    if (!generation && files.length && files.every((item) => item.type === "application/json")) return hideDropHint(); // 씬 파일 — 새 탭으로 열린다
     const count = Math.max(1, files.length);
     const kind = files[0]?.type.split("/")[0];
-    const label = count > 1 ? `레퍼런스 ${count}개로 넣기`
+    const label = generation ? t("생성 카드로 넣기") : count > 1 ? `레퍼런스 ${count}개로 넣기`
       : `${kind === "image" ? "이미지 " : kind === "video" ? "영상 " : kind === "audio" ? "오디오 " : ""}레퍼런스로 넣기`;
     // 놓으면 카드가 생길 크기 — 올리는 중 자리(SceneBoard pendingImports)와 같은 폭을 지금 배율로
     const from = current.toCanvas(event.clientX, event.clientY), to = current.toCanvas(event.clientX + 100, event.clientY);
@@ -315,6 +318,7 @@ export function useSceneClipboardDrop(
     if (overSceneWindow(event)) return hideDropHint();
     event.preventDefault();
     event.stopPropagation();
+    if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; hideDropHint(); return; }
     if (optionsRef.current.isViewMode?.()) {
       event.dataTransfer.dropEffect = "none";
       return;
@@ -332,6 +336,7 @@ export function useSceneClipboardDrop(
       if (overSceneWindow(event)) return;
       event.preventDefault();
       event.stopPropagation();
+      if (isResultNativeDragActive()) { event.dataTransfer.dropEffect = "none"; return; }
       const current = optionsRef.current;
       if (current.frozenRef.current) return;
       if (!ownsScene(canvasSceneTarget(current.sceneIdRef.current))) { bringSceneForward(canvasSceneTarget(current.sceneIdRef.current)); flashMsg("이 씬의 창에서 넣어 주세요."); return; }
@@ -379,6 +384,7 @@ export function useSceneClipboardDrop(
       new Set(current.selectedRef.current),
     );
     sceneClipboardSnapshot = clipboardRef.current;
+    if (current.cardsRef.current.some(card => card.kind === "page" && current.selectedRef.current.has(card.id))) flashMsg(t("페이지 카드는 복사하지 않았습니다 — 다른 카드만 복사했어요"));
 
     sceneClipboardMarker = null; // 새 복사 시작 — 이전 표식은 즉시 무효(쓰기 완료 전 오판 방지)
     void (async () => {
@@ -425,6 +431,7 @@ export function useSceneClipboardDrop(
         }
       : undefined;
     const pasted = documentAtStart.pasteNodes(clipboard, pasteAt);
+    if (clipboard.cards.some(card => card.kind === "page")) flashMsg(t("페이지 카드는 붙여넣지 않았습니다 — 다른 카드만 붙였어요"));
     if (!pasted) return false;
     current.setSelected(pasted.pastedCardIds);
     clipboardRef.current = pasted.nextClipboard;

@@ -32,7 +32,7 @@ export function GradeStepModal({
             {t("취소")}
           </button>
           <button className="gradestep-btn confirm" onClick={onConfirm} disabled={busy}>
-            {busy ? t("적용 중…") : t("확인")}
+            {busy ? t("적용 중") : t("확인")}
           </button>
         </div>
       </div>

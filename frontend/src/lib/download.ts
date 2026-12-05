@@ -193,7 +193,7 @@ export async function download(url: string, name: string, genId?: string): Promi
 export async function downloadOne(url: string, name: string, genId?: string, announced = false, scope?: DownloadScope): Promise<boolean> {
   scope?.assertCurrent();
   const joined = inFlight.has(fileKey(url, name, genId, scope)); // 같은 파일·문맥의 요청만 합류
-  if (joined || !announced) flashMsg(joined ? "이미 받는 중입니다…" : "1개 다운로드 시작…");
+  if (joined || !announced) flashMsg(joined ? "이미 받는 중입니다" : "1개 다운로드 시작");
   const { ok, savedToDir } = await _download(url, name, genId, scope);
   scope?.assertCurrent();
   if (savedToDir && !joined) notifyAssetsMaybeChanged(scope);
@@ -256,10 +256,10 @@ const naming = new Map<string, Promise<boolean>>();
 export function downloadGeneration(url: string, genId: string, fallbackName: string): Promise<boolean> {
   const running = naming.get(genId);
   if (running) {
-    flashMsg("이미 받는 중입니다…");
+    flashMsg("이미 받는 중입니다");
     return running;
   }
-  flashMsg("1개 다운로드 시작…");
+  flashMsg("1개 다운로드 시작");
   const task = (async () => {
     const named = (await generationDownloadNames([genId]))[genId];
     const ok = await downloadOne(url, named?.name ?? fallbackName, genId, true);

@@ -523,6 +523,7 @@ export interface AssetNode {
 }
 
 export interface AssetTree {
+  complete?: boolean;
   project: string;
   name: string;
   children: AssetNode[];

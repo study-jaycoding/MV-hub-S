@@ -38,6 +38,8 @@ interface Props {
   canvas?: FilterActivity;
   // 씬 캔버스 — 크기 슬라이더 자리를 비운다(캔버스 줌 [− 비율 +] 은 캔버스의 네비게이터 위 막대, Jay 2026-10-30 — 전엔 여기 [맞춤][−][%][+]).
   hideSize?: boolean;
+  // 크기 조절바를 보이되 막는다(캔버스 목록 리스트 보기 — 줄 모양이 정해져 카드 크기가 듣지 않는다, Jay 12-03)
+  sizeOff?: boolean;
   t?: (text: string) => string;
 }
 
@@ -74,8 +76,6 @@ function ViewMenu({ fitContain, onToggleFit, scale, onScale, scaleMin, scaleMax,
     onSelectLayout("grid");
     onSetMasonry?.(key === "masonry");
   };
-  const ticks = Math.round((scaleMax - scaleMin) / SIZE_STEP) + 1;
-  const base = Math.round((1 - scaleMin) / SIZE_STEP); // 100% 눈금
   const LAYOUTS = ([
     { key: "square", label: "Square", icon: <GridIcon /> },
     { key: "masonry", label: "Masonry", icon: <MasonryIcon /> },
@@ -109,38 +109,49 @@ function ViewMenu({ fitContain, onToggleFit, scale, onScale, scaleMin, scaleMax,
             <span className={"vp-sw" + (fitContain ? "" : " on")} aria-hidden="true" />
           </button>
           <div className="vp-sep" />
-          <div className="vp-head">Card size<span className="vp-val">{Math.round(scale * 100)}%</span></div>
-          {/* 크기 조절바(Jay 2026-10-30 A안 — 힉스필드처럼 상자 자체가 조절바). 손잡이 = 실제 슬라이더 손잡이(흰 세로 막대), 왼쪽부터 값까지 옅은 채움,
-              눈금 = 조절 단위마다 하나(100% 만 길게). 채움·눈금은 손잡이 가운데가 가는 길(.vp-size CSS 의 안쪽 11.5px)에 맞춘다 */}
-          <div className="vp-size" title={sizeTitle} style={{ "--pct": (scale - scaleMin) / (scaleMax - scaleMin) } as CSSProperties}>
-            <div className="vp-fill" aria-hidden="true" />
-            <div className="vp-ticks" aria-hidden="true">
-              {Array.from({ length: ticks }, (_, index) => <i key={index} className={index === base ? "major" : undefined} />)}
-            </div>
-            <input
-              type="range"
-              min={scaleMin}
-              max={scaleMax}
-              step={SIZE_STEP}
-              value={scale}
-              aria-label="Card size"
-              onChange={(e) => onScale(Number(e.target.value))}
-              onPointerDown={(e) => dropFocusAfterPress(e.currentTarget)} // 마우스 조작이 끝나면 초점을 내려놓는다(lib/keyGate)
-            />
-          </div>
+          <SizeSlider scale={scale} onScale={onScale} scaleMin={scaleMin} scaleMax={scaleMax} sizeTitle={sizeTitle} />
         </div>
       )}
     </div>
   );
 }
 
+// Card size 머리 + 크기 조절바 — 보기 창·캔버스 목록 보기 창(Jay 12-03)이 같이 쓴다
+function SizeSlider({ scale, onScale, scaleMin, scaleMax, sizeTitle, sizeOff = false }: Pick<Props, "scale" | "onScale" | "scaleMin" | "scaleMax" | "sizeTitle" | "sizeOff">) {
+  const ticks = Math.round((scaleMax - scaleMin) / SIZE_STEP) + 1;
+  const base = Math.round((1 - scaleMin) / SIZE_STEP); // 100% 눈금
+  return <>
+    <div className={"vp-head" + (sizeOff ? " off" : "")}>Card size<span className="vp-val">{Math.round(scale * 100)}%</span></div>
+    {/* 크기 조절바(Jay 2026-10-30 A안 — 힉스필드처럼 상자 자체가 조절바). 손잡이 = 실제 슬라이더 손잡이(흰 세로 막대), 왼쪽부터 값까지 옅은 채움,
+        눈금 = 조절 단위마다 하나(100% 만 길게). 채움·눈금은 손잡이 가운데가 가는 길(.vp-size CSS 의 안쪽 11.5px)에 맞춘다 */}
+    <div className={"vp-size" + (sizeOff ? " off" : "")} title={sizeTitle} style={{ "--pct": (scale - scaleMin) / (scaleMax - scaleMin) } as CSSProperties}>
+      <div className="vp-fill" aria-hidden="true" />
+      <div className="vp-ticks" aria-hidden="true">
+        {Array.from({ length: ticks }, (_, index) => <i key={index} className={index === base ? "major" : undefined} />)}
+      </div>
+      <input
+        type="range"
+        min={scaleMin}
+        max={scaleMax}
+        step={SIZE_STEP}
+        value={scale}
+        aria-label="Card size"
+        disabled={sizeOff}
+        onChange={(e) => onScale(Number(e.target.value))}
+        onPointerDown={(e) => dropFocusAfterPress(e.currentTarget)} // 마우스 조작이 끝나면 초점을 내려놓는다(lib/keyGate)
+      />
+    </div>
+  </>;
+}
+
 // 씬 캔버스 단추 창(Jay 2026-10-30) — Fill · Hide failed · Activity(실패·차단 정리 → 툴바의 앱 확인 창). 워크스페이스와 같은 자리·모양이라
 //  툴바의 S·T·C 가 탭을 옮겨도 그 자리에 있다(전엔 □ 가 묶음 밖에 따로 있어 5px 어긋났다).
-function CanvasMenu({ fitContain, onToggleFit, canvas, t = (text) => text }: Props & { canvas: FilterActivity }) {
+//  hideSize 가 아닐 때(캔버스 목록을 볼 때, Jay 12-03) 맨 아래 Card size — 라이브러리 보기 창과 같은 조절바
+function CanvasMenu({ fitContain, onToggleFit, canvas, hideSize = false, sizeOff, scale, onScale, scaleMin, scaleMax, sizeTitle, t = (text) => text }: Props & { canvas: FilterActivity }) {
   const { open, setOpen, close, wrapRef } = usePop();
   return (
     <div className="vp-wrap" ref={wrapRef}>
-      <PopButton open={open} onClick={() => setOpen((v) => !v)} title={`${t("보기")} — Fill · Hide failed · ${t("실패·차단 정리")}`}>
+      <PopButton open={open} onClick={() => setOpen((v) => !v)} title={`${t("보기")} — Fill · Hide failed · ${t("실패·차단 정리")}${hideSize ? "" : " · Card size"}`}>
         <GridIcon />
       </PopButton>
       {open && (
@@ -162,6 +173,10 @@ function CanvasMenu({ fitContain, onToggleFit, canvas, t = (text) => text }: Pro
             {t("실패·차단 정리")}
             <span className="vp-end"><span className="vp-cnt">{canvas.failedCount}</span></span>
           </button>
+          {!hideSize && <>
+            <div className="vp-sep" />
+            <SizeSlider scale={scale} onScale={onScale} scaleMin={scaleMin} scaleMax={scaleMax} sizeTitle={sizeTitle} sizeOff={sizeOff} />
+          </>}
         </div>
       )}
     </div>
@@ -186,6 +201,7 @@ export function ViewControls(props: Props) {
     viewMenu = false,
     canvas,
     hideSize = false,
+    sizeOff = false,
     t = (text) => text,
   } = props;
   if (canvas) return <CanvasMenu {...props} canvas={canvas} />;
@@ -214,6 +230,7 @@ export function ViewControls(props: Props) {
             max={scaleMax}
             step={0.05}
             value={scale}
+            disabled={sizeOff} // 활성 캔버스 없이 목록을 리스트로 볼 때도 막는다(묶음 리뷰 6 A1 — 캔버스 메뉴만 막았었다)
             onChange={(e) => onScale(Number(e.target.value))}
             onPointerDown={(e) => dropFocusAfterPress(e.currentTarget)} // 마우스 조작이 끝나면 초점을 내려놓는다(lib/keyGate)
           />

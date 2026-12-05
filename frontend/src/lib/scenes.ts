@@ -1,4 +1,8 @@
+import { normalizeFolder } from "./sceneSet";
+import { hasTrashMark, trashMark } from "./sceneTrash";
 import { comfyNodeBindings } from "./comfyWorkflow";
+import { normalizeStrokeCard, type SceneStroke } from "./sceneStroke";
+import { normalizeMemoCard } from "./sceneMemo";
 // Canvas 씬(빈 캔버스) 데이터 레이어 — 카드·연결·카메라를 프로젝트별로 보관.
 // 생성 결과물 자체는 실제 generation(서버)이고, 여기 저장하는 건 "캔버스 편집물"(개인 로컬)뿐이다.
 // ★저장 자리는 IndexedDB(sceneStore)다. 옛 localStorage 는 출처당 약 5MB 라 큰 씬 9개면 찼다.
@@ -8,6 +12,7 @@ import { ownEntry } from "./ownEntry";
 import { cleanComfyCutLinks, cleanComfyInsideLayout, cleanComfyInputRoles, cleanComfyBindingVersion, isComfyInputKey, isComfySourceIndex, type ComfyInsideLayout, type ComfyInputRole } from "./comfyWorkflow";
 import { cleanComfyPublic, publicComfyConfig, COMFY_PUBLIC_INPUT_MESSAGE, type ComfyPublic } from "./comfyWorkflow";
 export { cleanSceneComfyBindings } from "./comfyWorkflow";
+import { normalizeTableCard, type SceneTable } from "./sceneTable";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature } from "./hubFeatures";
@@ -44,7 +49,10 @@ import {
 
 export { pendingSceneWritesConfirmed } from "./sceneStore";
 
+import { isSceneCopy, normalizePageCard, hasChildren, relationProblem, depthOf, PAGE_MAX_DEPTH } from "./scenePages";
+
 export type SceneCardKind =
+  | "page"
   | "reference"
   | "generation"
   | "text"
@@ -56,7 +64,10 @@ export type SceneCardKind =
   | "input"
   | "head"
   | "render"
-  | "comfy";
+  | "comfy"
+  | "memo"
+  | "table"
+  | "stroke";
 
 // 모델 노드 설정 — 하단 프롬프트(SpotlightOptionsBar)에서 고른 값의 스냅샷(표시·조직화용).
 export interface SceneModelCfg {
@@ -66,11 +77,18 @@ export interface SceneModelCfg {
   params?: Record<string, string | number | boolean>; // 주요 파라미터(표시·복원용)
 }
 
-export interface SceneSetFolder {
+export type SceneSetFolder = {
+  kind?: undefined;
   projectId: string;
   projectName?: string;
   path: string;
-}
+} | {
+  kind: "asset";
+  project: string;
+  projectId?: string;
+  projectName?: string;
+  path: string;
+};
 
 export interface SceneSetCfg {
   folder?: SceneSetFolder;
@@ -134,6 +152,11 @@ export interface CanvasGenerationAttempt {
 }
 
 export interface SceneCard {
+  pageId?: string;
+  stroke?: SceneStroke;
+  table?: SceneTable;
+  author?: string;
+  hideAuthor?: boolean;
   id: string;
   kind: SceneCardKind;
   x: number;
@@ -150,7 +173,15 @@ export interface SceneCard {
   modelCfg?: SceneModelCfg; // model 노드: 고른 모델 설정 스냅샷.
   channel?: string; // input 노드: 참조할 output 카드 id(이름 아님 — 이름은 바뀌므로 id 로 고정).
   color?: string; // head 노드: 글씨 색(HEX).
+  bg?: string; // head 노드: 배경 색(#rrggbb, 판에는 24%). 없으면 배경 없음.
   fontSize?: number; // head 노드: 글씨 크기(px). 박스는 글씨에 맞춰 자동 크기.
+  fontFamily?: "sans" | "serif" | "mono" | "hand";
+  align?: "left" | "center" | "right" | "justify";
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  locked?: boolean;
   unchecked?: string[]; // render 노드: 체크 해제된(렌더 제외) 생성카드 id들. 없으면 전부 체크(=렌더 대상).
   listOrder?: string[]; // list 노드: 중첩/무선으로 펼쳐진 레퍼런스 카드 id의 이 리스트 전용 순서.
   batchCount?: number; // 이 노드에서 한 번에 생성할 장수(배치). 노드마다 각자 관리(없으면 1). 실제 사용은 cardBatch().
@@ -182,11 +213,16 @@ export interface SceneGroup {
   name: string;
   cardIds: string[];
   collapsed?: boolean;
+  locked?: boolean;
   rect?: { x: number; y: number; w: number; h: number };
   color?: string;
 }
 
 export interface Scene {
+  trashedAt?: number;
+  trashBatch?: string;
+  trashRoot?: string;
+  pageOf?: { parentId: string };
   id: string;
   name: string;
   cards: SceneCard[];
@@ -309,6 +345,9 @@ export function variantBadgeCount(card: Pick<SceneCard, "genIds" | "genId">, gen
   const repGone = !!card.genId && (!!ownEntry(genData, card.genId)?.deleted || isGone(card.genId));
   return n === 1 && repGone ? 1 : 0;
 }
+
+/** 결과 수 배지의 글 — 100개 이상은 99+(배지가 카드 위에서 너무 넓어지지 않게, Jay 12-01 시안). DOM·GPU 같이 쓴다. */
+export const variantBadgeText = (n: number) => (n > 99 ? "99+" : String(n));
 
 /** 카드에서 생성물을 뗀다 — 저장 뒤에도 주소가 남는 Comfy 출력도 같이 지운다. 남으면 지운 결과가 표시·입력으로 되살아난다. */
 export function withoutVariants(card: SceneCard, removed: Set<string>): SceneCard {
@@ -584,10 +623,11 @@ export function mergeScenesFromBackup(
 
 // ★화면 값에 반영하지 못하면 null — 종전에는 저장 못 한 씬을 그대로 돌려줘, 호출부가 목록에 없는
 //  씬을 활성 탭으로 골라 빈 화면에 갇혔다(적대 리뷰 r3).
-export function createScene(projectId: string | null, name?: string): Scene | null {
+export function createScene(projectId: string | null, name?: string, options?: Pick<Scene, "pageOf" | "workspace">): Scene | null {
   const key = keyOf(projectId); // ★접수 시점의 계정으로 고정
   // id·시각·이름은 여기서 정한다 — 연산 안에서 만들면 재생 때마다 다른 씬이 된다.
   const scene: Scene = {
+    ...options,
     id: uid(),
     name: name || `씬 ${workingBucketLength(key) + 1}`,
     cards: [],
@@ -596,11 +636,13 @@ export function createScene(projectId: string | null, name?: string): Scene | nu
   };
   const out = commit((all) => {
     migrateLegacyBucket(all, projectId, key);
-    all[key] = [...(all[key] || []), scene];
-    return { write: true, value: undefined };
+    const next = [...(all[key] ?? []), scene];
+    if (scene.pageOf && (relationProblem(next, scene.id) || depthOf(next, scene.id) > PAGE_MAX_DEPTH)) return { write: false, value: false };
+    all[key] = next;
+    return { write: true, value: true };
   });
   // 돌려주는 것은 사본이다 — 저장소가 든 객체를 내주면 받은 쪽의 수정이 저장소 값을 바꾼다.
-  return out.ok ? frozen(scene) : null;
+  return out.ok && out.value ? frozen(scene) : null;
 }
 
 // 씬 쓰기 결과. ★'화면 값에 반영 못 함'과 '요청한 대상이 없음'은 다른 실패다(적대 리뷰 r3) —
@@ -709,6 +751,7 @@ export function recoverSceneConflicts(): Promise<{ copied: number; refreshed: nu
   return settleConflictsAsCopies(keyOf(null), (scenes, theirs) => {
     const copy: Scene = {
       ...withoutComfyRuns(theirs),
+      pageOf: undefined,
       id: uid(),
       name: `${CONFLICT_COPY_PREFIX}${theirs.name}`,
       recoveredFrom: { id: theirs.id, sum: sceneBodySum(theirs) },
@@ -727,15 +770,18 @@ export function recoverSceneConflicts(): Promise<{ copied: number; refreshed: nu
 // 반환 = 화면 값에 반영됐나.
 export function deleteScene(projectId: string | null, sceneId: string): boolean {
   const key = keyOf(projectId); // ★접수 시점의 계정으로 고정
-  return commit((all) => {
+  const out = commit((all) => {
+    if (hasChildren(all[key] ?? [], sceneId)) return { write: false, value: false };
     all[key] = (all[key] || []).filter((s) => s.id !== sceneId);
-    return { write: true, value: undefined };
-  }).ok;
+    return { write: true, value: true };
+  });
+  return out.ok && out.value;
 }
 
 /** 새 id에는 능동 실행 연결을 옮기지 않는다. 수동 확인용 원래 표식은 backupForkOf 안에 보관한다. */
 export function makeLocalNotebookCopy(scene: Scene, id: string, reason: "upload_failed" | "stale_handover"): Scene {
   const copy = structuredClone(scene);
+  delete copy.pageOf;
   const attempts = Object.fromEntries(copy.cards.filter((card) => card.pendingGenerationAttempts?.length).map((card) => [card.id, card.pendingGenerationAttempts!]));
   const legacyRuns = Object.fromEntries(copy.cards.filter((card) => card.comfyCfg?.runId).map((card) => [card.id, card.comfyCfg!.runId!]));
   copy.backupForkOf = {
@@ -784,7 +830,8 @@ export function adoptCanvasSceneWrites(writes: SceneHandover[], context?: SceneW
       const invalidMetadata = context && changed.some(scene => {
         const before = all[bucket]?.find(item => item.id === scene.id);
         return before && (before.name !== scene.name || JSON.stringify(before.workspace) !== JSON.stringify(scene.workspace)
-          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder));
+          || JSON.stringify(before.tabFolder) !== JSON.stringify(scene.tabFolder) || JSON.stringify(before.pageOf) !== JSON.stringify(scene.pageOf)
+          || before.trashedAt !== scene.trashedAt || before.trashBatch !== scene.trashBatch || before.trashRoot !== scene.trashRoot);
       });
       if (write.preserve || invalidMetadata || (context && !acceptsSceneHandover(context)) || (notebook && (current === null || current !== leaseGeneration))) {
         const originals = [...changed, ...created];
@@ -821,12 +868,14 @@ export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 �
 // 복구 원문은 검증 때문에 잃지 않되, 판정할 수 없으면 옛 앱에서 열지 못하게 한다.
 export function sceneExportVersion(scene: unknown): 1 | 2 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
-  return scene.cards.some(card => !isPlain(card) || card.kind === "comfy") ? 2 : 1;
+  return scene.pageOf !== undefined || scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke"
+    // 어셋 폴더 SET — 옛 앱(1359 까지)은 folder.kind 를 버리고 라이브러리 폴더로 읽는다
+    || (card.kind === "set" && isPlain(card.setCfg) && isPlain(card.setCfg.folder) && card.setCfg.folder.kind !== undefined)) ? 2 : 1;
 }
 
 const SCENE_CARD_KINDS: SceneCardKind[] = [
   "reference", "generation", "text", "set", "model", "list", "view", "output", "input", "head", "render",
-  "comfy",
+  "comfy", "memo", "table", "stroke", "page",
 ];
 
 // 불러오기로 새 씬을 만들 때 쓰는 스냅샷(= Scene 에서 id/created_at 만 뺀 것).
@@ -846,7 +895,13 @@ export interface SceneSnapshot {
 // 저장용 정규화 — 임시 상태만 정리하고 '내용'(refs 순서·프롬프트·텍스트)은 그대로 둔다.
 //  · 생성 카드: 결과(genId/genIds)가 있으면 status 는 저장 안 함(실제 상태는 서버가 결정), 없으면 empty.
 //  · refs 썸네일이 data:/blob: 이면 제거(무겁고 이식성 없음 — 실제 복원 기준은 file_path/genId).
-function normalizeCardForExport(card: SceneCard): SceneCard {
+function normalizeCardForExport(card: SceneCard, index: number): SceneCard {
+  if (card.kind === "stroke") {
+    try { return normalizeStrokeCard(card); }
+    catch { throw new Error(`캔버스의 ${index + 1}번째 항목에 있는 선이 손상되어 내보내지 못했습니다. 원본은 그대로 보존됩니다`); }
+  }
+  if (card.kind === "table") return normalizeTableCard(card);
+  if (card.kind === "memo") return normalizeMemoCard(card);
   const c: SceneCard = { ...card };
   if (c.refs) {
     c.refs = c.refs.map((r) =>
@@ -877,7 +932,7 @@ function serializeSceneText(scene: Scene): string {
     workspace: scene.workspace ?? scene.refWorkspaceHint,
   };
   return JSON.stringify(
-    { format: SCENE_EXPORT_FORMAT, version: sceneExportVersion(scene), savedAt: Date.now(), name: scene.name, scene: snapshot },
+    { format: SCENE_EXPORT_FORMAT, version: sceneExportVersion(snapshot), savedAt: Date.now(), name: scene.name, scene: snapshot },
     null,
     2,
   );
@@ -963,26 +1018,9 @@ function cleanRef(raw: unknown): SceneRef | null {
 }
 
 function cleanSetCfg(raw: SceneSetCfg): SceneSetCfg {
-  const folder = isPlain(raw.folder) ? raw.folder : undefined;
-  const folderProjectId = typeof folder?.projectId === "string" ? folder.projectId.trim() : "";
-  const folderProjectName = typeof folder?.projectName === "string" ? folder.projectName.trim() : "";
-  const folderPath =
-    typeof folder?.path === "string" ? folder.path.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") : "";
-  const folderSegments = folderPath.split("/").filter(Boolean);
-  const validFolder =
-    !!folderProjectId &&
-    folderSegments.length > 0 &&
-    !folderSegments.some((segment) => segment === "." || segment === "..");
+  const folder = normalizeFolder(raw.folder);
   return {
-    ...(validFolder
-      ? {
-          folder: {
-            projectId: folderProjectId,
-            ...(folderProjectName ? { projectName: folderProjectName } : {}),
-            path: folderSegments.join("/"),
-          },
-        }
-      : {}),
+    ...(folder ? { folder } : {}),
     ...(typeof raw.tagsText === "string" ? { tagsText: raw.tagsText } : {}),
   };
 }
@@ -1048,6 +1086,7 @@ function cleanComfyCfg(raw: Record<string, unknown>): SceneComfyCfg {
 function sanitizeImportedCard(c: SceneCard): SceneCard {
   const out: Record<string, unknown> = { ...c, x: isFiniteNum(c.x) ? c.x : 0, y: isFiniteNum(c.y) ? c.y : 0 };
   keepShaped(out, {
+    pageId: isSafeId,
     w: isFiniteNum,
     h: isFiniteNum,
     refs: Array.isArray,
@@ -1060,7 +1099,11 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     modelCfg: isPlain,
     channel: isSafeId,
     color: isStr,
+    bg: isStr,
     fontSize: isFiniteNum,
+    fontFamily: oneOf("sans", "serif", "mono", "hand"),
+    align: oneOf("left", "center", "right", "justify"),
+    bold: isBool, italic: isBool, underline: isBool, strike: isBool, locked: isBool,
     unchecked: Array.isArray,
     listOrder: Array.isArray,
     batchCount: isFiniteNum,
@@ -1086,7 +1129,7 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
   }
   if (isPlain(out.setCfg)) out.setCfg = cleanSetCfg(out.setCfg as SceneSetCfg);
   if (isPlain(out.comfyCfg)) out.comfyCfg = cleanComfyCfg(out.comfyCfg);
-  return out as unknown as SceneCard;
+  return c.kind === "page" ? normalizePageCard(out as unknown as SceneCard) : c.kind === "stroke" ? normalizeStrokeCard(out as unknown as SceneCard) : c.kind === "table" ? normalizeTableCard(out as unknown as SceneCard) : c.kind === "memo" ? normalizeMemoCard(out as unknown as SceneCard) : out as unknown as SceneCard;
 }
 
 // 저장 텍스트 → 검증된 스냅샷. 형식·버전·구조·알 수 없는 카드 종류를 막고, 실패 시 사용자 메시지로 throw.
@@ -1149,6 +1192,7 @@ function readSceneBody(raw: unknown, fallbackName: string): SceneSnapshot {
       };
       keepShaped(group, {
         collapsed: isBool,
+        locked: isBool,
         color: isStr,
         rect: (r) => isPlain(r) && [r.x, r.y, r.w, r.h].every(isFiniteNum),
       });
@@ -1181,10 +1225,19 @@ export function readStoredScene(raw: unknown): Scene {
   if (!r || typeof r !== "object" || Array.isArray(r) || !isSafeId(r.id)) {
     throw new Error("씬 데이터가 손상됐습니다.");
   }
+  if (hasTrashMark(r as unknown as Scene) && (!isFiniteNum(r.trashedAt) || r.trashedAt < 0
+    || typeof r.trashBatch !== "string" || !r.trashBatch.trim() || !isSafeId(r.trashRoot))) {
+    throw new Error("Invalid page Trash metadata.");
+  }
+  const trash = trashMark(r as unknown as Scene);
   const body = readSceneBody(r, "이름 없는 씬");
   const hint = readImportedWorkspace(r.refWorkspaceHint);
   const from = r.recoveredFrom as { id?: unknown; sum?: unknown } | null | undefined;
+  const parent = r.pageOf as { parentId?: unknown } | null | undefined;
+  const copy = isSceneCopy(r as unknown as Scene);
   return {
+    ...(trash ?? {}),
+    ...(!copy && parent && isSafeId(parent.parentId) ? { pageOf: { parentId: parent.parentId as string } } : {}),
     id: r.id as string,
     name: body.name,
     cards: body.cards,

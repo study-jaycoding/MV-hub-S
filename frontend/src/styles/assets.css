@@ -820,11 +820,12 @@
 .asset-cell.focused::after { border-width: 2px; }
 .asset-cell.selected.focused::after { border-width: 5px; }
 
-/* 드래그 마퀴(선택 사각형) */
+/* 드래그 마퀴(선택 사각형) — 캔버스 .scene-marquee 와 같은 모양(Jay 12-03 ⑭ A) */
 .assets-marquee {
   position: absolute; z-index: 5; pointer-events: none;
-  background: rgba(var(--accent-rgb), 0.16);
-  border: 1px solid var(--accent);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
   border-radius: 2px;
 }
 .asset-media {
@@ -990,6 +991,32 @@
 .info-label { flex: 0 0 80px; color: var(--muted2); white-space: nowrap; }
 .info-value { flex: 1; color: var(--text); word-break: break-word; }
 .info-value a { color: var(--accent); }
+/* Comfy 생성 정보(Jay 12-01) — 글 노드는 이름 위·글 아래(전체 폭: 줄 모양이면 긴 이름이 값을 한 글자 폭으로 눌렀다) ·
+   실행 기록 접기 제목은 다른 줄과 같은 글자 · 두 단추는 한 줄에 반반 */
+.info-textnode { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.info-textnode .info-label { flex: none; white-space: normal; overflow-wrap: anywhere; }
+.info-textnode .info-value { white-space: pre-wrap; line-height: 1.5; }
+.info-details { font-size: 12.5px; }
+.info-details > summary { color: var(--muted2); cursor: pointer; }
+.info-details[open] > summary { margin-bottom: 6px; }
+.info-details .info-row { padding-left: 14px; }
+.info-comfy-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+.info-comfy-actions > button { min-width: 0; white-space: nowrap; }
+/* 실행 당시 워크플로 보기 — 화면 가운데 알맞은 크기 창 + 머리줄 ✕(Jay 12-01, 전엔 사방 16px 전체) */
+.comfy-run-backdrop { position: fixed; inset: 0; z-index: 234; background: rgba(0, 0, 0, 0.45); }
+.comfy-run-window {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 235;
+  width: min(1100px, calc(100vw - 48px)); height: min(720px, calc(100vh - 64px));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg, #151820); border: 1px solid var(--border2); border-radius: 14px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+.comfy-run-head { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--border2); }
+.comfy-run-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--text); }
+.comfy-run-close { flex: none; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.comfy-run-close:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.comfy-run-body { position: relative; flex: 1; min-height: 0; }
+.comfy-run-note { position: absolute; top: 48px; left: 14px; z-index: 61; margin: 0; padding: 8px; background: var(--bg, #151820); }
+.comfy-run-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 20px; }
 .info-prompt { white-space: pre-wrap; line-height: 1.5; }
 /* 프롬프트 클릭 복사 — 텍스트 클릭 시 클립보드 복사(칩은 미리보기). 호버 시 '클릭해 복사' 힌트 노출. */
 .info-prompt-copy { position: relative; cursor: copy; border-radius: 6px; padding: 4px 6px; margin: -4px -6px; transition: background 0.12s; }
@@ -1206,9 +1233,8 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 *::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.18); background-clip: padding-box; }
 *::-webkit-scrollbar-track { background: transparent; }
 
-/* 폴더 카드와 탭은 라이브러리/씬의 기존 모양을 재사용한다. */
-.assets-folder-tabs { flex: none; flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
-.assets-folder-tabs .scene-tab-wrap { flex: none; }
+/* 폴더 카드와 탭은 라이브러리/씬의 기존 모양을 재사용한다. 폴더 탭 줄은 캔버스 탭 줄과 같은 .scene-tabstrip(넘치면 ‹ › 로 줄을 돌림 — lib/useTabStrip.ts, Jay 12-02). */
+.assets-folder-tabs { flex: none; min-width: 0; }
 .assets-folder-grid {
   flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; display: grid; grid-auto-rows: max-content; align-content: start;
   align-items: start; gap: 12px; padding: 22px;
@@ -1224,6 +1250,12 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 .assets-folder-grid > .assets-folder-card.measure-card { content-visibility: visible; }
 .assets-folder-card .ep-cover { width: 100%; padding: 0; border: 0; border-radius: 0; text-align: left; }
 .assets-folder-card .ep-cover:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* 우클릭 폴더 창의 '방금 누른 카드'(Jay 12-04 시안 ⑱) — 모양은 메인 폴더 창의 .card-here(generations.css), 아래는 이름 줄이라 위 변에 붙인다 */
+.assets-folder-card .ep-cover > .asset-here {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%); z-index: 2; pointer-events: none;
+  border-radius: 0 0 9px 9px; border-top: 0; border-bottom: 1px solid rgba(var(--accent-rgb), 0.6);
+}
+.assets-folder-peek > .assets-folder-grid { flex: 1; min-height: 0; } /* .folder-peek > * 의 flex: none 을 이긴다 — 격자만 스크롤 */
 .assets-folder-placeholder { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--muted); }
 .assets-folder-grid.list .assets-folder-card { display: grid; grid-template-columns: minmax(0, calc(236px * var(--ep-scale, 1))) minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
 .assets-folder-info { display: flex; flex-direction: column; gap: 8px; padding: 14px; min-width: 0; }
@@ -1281,3 +1313,9 @@ body:has(.auth-pause-banner) .resolve-notices { top: 172px; }
 .asset-local-actions { display: flex; justify-content: space-between; gap: 5px; margin-top: 6px; align-items: center; font-size: 10px; }
 .asset-local-actions button { padding: 3px 5px; font-size: inherit; }
 .asset-local-ref { color: var(--accent); cursor: grab; }
+[data-file-drop-hint] { position: relative; outline: 2px solid var(--accent, #c8f04a); outline-offset: -2px; }
+[data-file-drop-hint]::after {
+  content: attr(data-file-drop-hint); position: absolute; z-index: 30; left: 8px; bottom: 4px;
+  pointer-events: none; padding: 3px 8px; border-radius: 12px; background: #222;
+  color: var(--accent, #c8f04a); font-size: 11px; white-space: nowrap;
+}

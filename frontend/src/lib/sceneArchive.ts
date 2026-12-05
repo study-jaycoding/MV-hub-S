@@ -245,7 +245,7 @@ export function mergeArchiveBucket(local: Scene[], incoming: Scene[]): SceneBuck
     if (copies.has(copyKey(scene.id, sum))) continue;
     copies.add(copyKey(scene.id, sum));
     // 표식은 이름 앞에 — 탭은 이름을 12자에서 잘라 보여 주므로 뒤에 붙이면 안 보인다.
-    extra.push({ ...scene, id: uid(), name: `[사본] ${scene.name}`, recoveredFrom: { id: scene.id, sum } });
+    extra.push({ ...scene, pageOf: undefined, id: uid(), name: `[사본] ${scene.name}`, recoveredFrom: { id: scene.id, sum } });
     recovered += 1;
   }
   return { next: extra.length ? [...local, ...extra] : local, added, recovered };

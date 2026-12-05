@@ -275,7 +275,7 @@ export function LibraryWorkspaceFilter({
                 </button>
               );
             })}
-            {loading && !options.length && <div className="lib-ws-note">{t("불러오는 중…")}</div>}
+            {loading && !options.length && <div className="lib-ws-note">{t("불러오는 중")}</div>}
             {failed && (
               <button type="button" className="lib-ws-note warn" onClick={onOpen}>
                 {t("목록을 못 받았습니다 — 다시 시도")}

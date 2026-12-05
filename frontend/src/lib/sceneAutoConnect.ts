@@ -135,7 +135,7 @@ export function planAutoConnections(
       if (layer(target) !== minimumLayer) continue;
       let from = source;
       let to = target;
-      if (source.kind === "generation" && target.kind === "list" && currentKindOf(target) === "text") {
+      if (source.kind === "generation" && target.kind === "list" && ["text", "set"].includes(currentKindOf(target))) {
         // 텍스트 리스트는 생성의 프롬프트 쪽 — 위치와 무관하게 리스트 → 생성.
         from = target;
         to = source;

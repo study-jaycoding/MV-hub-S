@@ -168,7 +168,7 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
     : summary.total > METRICS_MAX
       ? t("건수가 많아 집계하지 않음")
       : metrics === null
-        ? t("집계 중…")
+        ? t("집계 중")
         : summary.credits.known > 0
           ? `${formatCredits(summary.credits.real)} credits${summary.credits.unknown ? ` · ${summary.credits.unknown}${t("건 미상")}` : ""}`
           : t("미상");
@@ -215,7 +215,7 @@ export function CutInfoPopup({ folder, x, y, query, savingRep, previewOpen, onCl
             {error ? (
               <Row label={t("건수")} value={<span className="info-error-text">{t("목록을 받지 못했습니다")} — {error}</span>} />
             ) : !summary ? (
-              <Row label={t("건수")} value={`${folder.count} · ${t("받는 중…")}`} />
+              <Row label={t("건수")} value={`${folder.count} · ${t("받는 중")}`} />
             ) : (
               <>
                 <Row

@@ -1,6 +1,12 @@
 import type { Generation, WorkspaceContext } from "../../types";
 import type { AssetReferenceIdentity } from "./assets";
 
+export interface GenerationAssetDestination {
+  project: string;
+  dir: string;
+  project_id?: string;
+}
+
 export interface GenerationCreateBody {
   prompt: string;
   display_prompt?: string;
@@ -15,6 +21,7 @@ export interface GenerationCreateBody {
   })[];
   project_id?: string;
   folder_path?: string;
+  asset_destinations?: GenerationAssetDestination[];
 }
 
 export interface RegenerateBody {

@@ -1,24 +1,38 @@
 import { comfyRoleBindings } from "../../lib/comfyWorkflow";
+import { PAGE_SIZE } from "../../lib/scenePages";
 import {
   sceneRefFingerprint, uid, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
   type SceneModelCfg, type SceneRef, type SceneSetFolder,
 } from "../../lib/scenes";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
-import { CARD_H, pruneGroups, reconcileRefs } from "../../lib/sceneDerive";
+import { CARD_H, pruneGroups } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
 import type { Generation } from "../../types";
-import { gatherCanvasReferences, withCanvasReferences } from "./references";
+import { gatherCanvasReferences, reconcileCanvasReferences, withCanvasReferences } from "./references";
 import { isComfySourceIndex } from "../../lib/comfyWorkflow";
+import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
+import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
+import { cleanMemoStyle, normalizeMemoCard, type MemoStyle } from "../../lib/sceneMemo";
+
+import { editTable, normalizeTableCard, type TableAction } from "../../lib/sceneTable";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
+  | { type: "createPage"; id: string; pageId: string; position: { x: number; y: number } }
+  | { type: "createStroke"; card: SceneCard }
+  | { type: "styleStroke"; cardId: string; style: { color?: string; width?: 2 | 6; locked?: boolean } }
+  | { type: "createTable"; id: string; position: { x: number; y: number } }
+  | { type: "editTable"; cardId: string; action: TableAction }
   | { type: "editCardPrompt"; cardId: string; prompt: string }
   | { type: "editNodeText"; cardId: string; text: string }
   | { type: "editSetTags"; cardId: string; tagsText: string }
   | { type: "setSetFolder"; cardId: string; folder?: SceneSetFolder }
   | { type: "setNodeColor"; cardId: string; color: string }
   | { type: "setNodeFontSize"; cardId: string; fontSize: number }
+  | { type: "styleHead"; cardId: string; style: HeadStyle }
+  | { type: "styleMemo"; cardId: string; style: MemoStyle }
+  | { type: "createMemo"; id: string; position: { x: number; y: number }; bg: string; author?: string }
   | { type: "setCardBatch"; cardId: string; count: number }
   | { type: "saveModelConfig"; cardId: string; config: SceneModelCfg }
   // 모델 설정 저장 직후 화면이 잰 높이로 카드를 늘린다 — 실행 취소는 설정 저장 한 번으로 함께 돌아간다(파생)
@@ -26,8 +40,10 @@ export type CanvasEditCommand =
   | { type: "setCardReferences"; cardId: string; references: SceneRef[] }
   | { type: "synchronizeReferences" }
   // role: 출력을 못 푸는 INPUT 을 생성 카드에 미리 이을 때 놓은 칸(그 선에만 붙인다 — 풀린 INPUT 은 소스 종류로 칸이 정해진다)
-  | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole; comfyInput?: string; comfySourceIndex?: number }
+  // order: 새 선의 순번을 정해 둔다(다시 잇기가 옛 선의 자리를 이어받을 때만 — 없으면 List·Render 끝 순번)
+  | { type: "connectCards"; pairs: Array<[string, string]>; role?: SceneEdgeRole; comfyInput?: string; comfySourceIndex?: number; order?: number }
   | { type: "disconnectEdges"; edgeIds: string[] }
+  | { type: "reconnectEdge"; edgeId: string; from: string; to: string; role?: SceneEdgeRole; comfyInput?: string }
   | { type: "connectSelectedCards"; cardIds: string[] }
   // text: 글 카드의 처음 글 — 만들기와 한 명령(되돌리기 한 칸, MV Agent 화면 동작 docs/status/MVAgent_화면동작_2026-11-12.md 3-3b)
   | { type: "createNode"; id: string; kind: SceneCardKind; position: { x: number; y: number }; text?: string }
@@ -42,6 +58,9 @@ export type CanvasEditCommand =
   | { type: "removeCardVariants"; cardId: string; removedIds: string[] }
   | { type: "createGroup"; id: string; cardIds: string[]; rect: SceneGroup["rect"] }
   | { type: "removeGroups"; groupIds: string[] }
+  | { type: "deleteGroups"; groupIds: string[] }
+  | { type: "lockGroups"; groupIds: string[]; locked: boolean }
+  | { type: "fitGroups"; groupIds: string[] }
   | { type: "renameGroup"; groupId: string; name: string }
   | { type: "toggleGroupsCollapsed"; groupIds: string[]; anchorId: string }
   | { type: "colorGroups"; groupIds: string[]; color?: string }
@@ -59,12 +78,26 @@ const newCard = (id: string, kind: SceneCardKind, position: { x: number; y: numb
     case "text": case "output": return { ...base, text: "" };
     case "set": return { ...base, w: 152, h: 130, setCfg: { tagsText: "" } }; // 모델·리스트 등 기본 노드와 같은 크기(Jay 2026-10-30, 전엔 160×136)
     case "head": return { ...base, text: "제목", color: "#e8c341", fontSize: 32 };
+    case "table": return normalizeTableCard(base);
+    case "memo": return normalizeMemoCard({ ...base, text: "" });
     // 새 생성·Comfy 카드의 처음 크기 = 180×150(Jay 2026-10-30 안 B). Comfy 는 파라미터를 고르면 넘친 만큼 저절로 늘어난다(SceneBoard requestFit).
     case "comfy": return { ...base, w: 180, h: 150, comfyCfg: { inputBindingVersion: 2, inputRoles: {}, status: "idle", paramExposed: [], paramValues: {}, params: [] } };
     case "reference": case "generation": return { ...base, kind: "generation", w: 180, h: 150, status: "empty", refs: [], genId: null };
     default: return base;
   }
 };
+
+// 빠진 것 자리에 새로 들어온 것을 끼우고 나머지 순서는 그대로 둔다(빠진 것·새 것이 둘 다 있을 때만) — 연결선 보내는 쪽 바꾸기용.
+function swapInPlace<T>(before: readonly T[], after: T[], key: (item: T) => string): T[] {
+  const was = new Set(before.map(key)), now = new Set(after.map(key));
+  const gone = before.findIndex(item => !now.has(key(item)));
+  const added = after.filter(item => !was.has(key(item)));
+  if (gone < 0 || !added.length) return after;
+  const kept = after.filter(item => was.has(key(item)));
+  kept.splice(before.slice(0, gone).filter(item => now.has(key(item))).length, 0, ...added);
+  return kept;
+}
+const refKey = (ref: SceneRef) => `${ref.file_path}#${ref.source_gen_id || ""}`; // reconcileRefs 와 같은 열쇠
 
 // 현재 문서에 명령의 필드만 적용한다. 저장/Undo 정책은 화면에서 선택할 수 없다.
 export function applyCanvasEdit(
@@ -74,6 +107,8 @@ export function applyCanvasEdit(
 ): CanvasEdit | null {
   let { cards, edges, groups } = current;
   let policy: CanvasEdit["policy"] = "user";
+  const inLockedTableGroup = (id: string) => cards.some(card => card.id === id && (card.kind === "table" || card.kind === "stroke")) && groups.some(group => group.locked && group.cardIds.includes(id));
+  if ("cardId" in command && inLockedTableGroup(command.cardId)) return null;
   const withRefs = (value: SceneCard[], links = edges) => withCanvasReferences(value, links, generations);
   const references = (cardId: string, value = cards, links = edges) => gatherCanvasReferences(cardId, value, links, generations);
   const patchCard = (cardId: string, patch: (card: SceneCard) => SceneCard) => {
@@ -82,10 +117,43 @@ export function applyCanvasEdit(
     return true;
   };
   switch (command.type) {
+    case "createPage": {
+      if (!command.pageId || cards.some(card => card.id === command.id || card.kind === "page" && card.pageId === command.pageId)) return null;
+      cards = [...cards, { id: command.id, kind: "page", pageId: command.pageId, ...command.position, ...PAGE_SIZE }];
+      break;
+    }
+    case "createStroke": {
+      if (command.card.kind !== "stroke" || cards.some(card => card.id === command.card.id)) return null;
+      let card: SceneCard;
+      try { card = normalizeStrokeCard(command.card); } catch { return null; }
+      cards = [...cards, card]; break;
+    }
+    case "styleStroke": {
+      const card = cards.find(card => card.id === command.cardId && card.kind === "stroke");
+      if (!card) return null;
+      const next = restyleStroke(card, command.style);
+      if (!next) return null;
+      cards = cards.map(item => item.id === next.id ? next : item); break;
+    }
+    case "createTable": {
+      if (cards.some(card => card.id === command.id)) return null;
+      cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position })];
+      break;
+    }
+    case "editTable": {
+      const card = cards.find(card => card.id === command.cardId);
+      if (!card) return null;
+      const next = editTable(card, command.action);
+      if (!next) return null;
+      cards = cards.map(item => item.id === card.id ? next : item);
+      if (command.action.type === "text") policy = "deferred";
+      break;
+    }
     case "editCardPrompt":
       if (!patchCard(command.cardId, card => ({ ...card, prompt: command.prompt }))) return null;
       policy = "deferred"; break;
     case "editNodeText":
+      if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
       if (!patchCard(command.cardId, card => ({ ...card, text: command.text }))) return null;
       policy = "deferred"; break;
     case "editSetTags":
@@ -95,11 +163,49 @@ export function applyCanvasEdit(
       if (!patchCard(command.cardId, card => ({ ...card, setCfg: { ...(card.setCfg || {}), folder: command.folder } }))) return null;
       break;
     case "setNodeColor":
+      if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
+      if (cards.some(card => card.id === command.cardId && card.kind === "table")) {
+        const next = editTable(cards.find(card => card.id === command.cardId)!, { type: "style", style: { color: command.color } });
+        if (!next) return null;
+        patchCard(command.cardId, () => next); break;
+      }
       if (!patchCard(command.cardId, card => ({ ...card, color: command.color }))) return null;
       break;
     case "setNodeFontSize":
+      if (cards.some(card => card.id === command.cardId && isLockedNote(card))) return null;
+      if (cards.some(card => card.id === command.cardId && card.kind === "table")) {
+        const next = editTable(cards.find(card => card.id === command.cardId)!, { type: "style", style: { fontSize: command.fontSize } });
+        if (!next) return null;
+        patchCard(command.cardId, () => next); break;
+      }
       if (!patchCard(command.cardId, card => ({ ...card, fontSize: Math.max(12, Math.min(200, Math.round(command.fontSize))) }))) return null;
       break;
+    case "styleMemo": {
+      const card = cards.find(card => card.id === command.cardId && card.kind === "memo");
+      if (!card || (isLockedNote(card) && Object.keys(command.style).some(key => key !== "locked"))) return null;
+      const style = cleanMemoStyle(command.style);
+      if (!style || !Object.keys(style).some(key => style[key as keyof MemoStyle] !== normalizeMemoCard(card)[key as keyof MemoStyle])) return null;
+      patchCard(card.id, card => normalizeMemoCard({ ...card, ...style }));
+      break;
+    }
+    case "styleHead": {
+      const card = cards.find(card => card.id === command.cardId && card.kind === "head");
+      if (!card || (card.locked && Object.keys(command.style).some(key => key !== "locked"))) return null;
+      const style = { ...command.style };
+      if (style.fontSize !== undefined) {
+        if (!Number.isFinite(style.fontSize)) return null;
+        style.fontSize = Math.max(12, Math.min(200, Math.round(style.fontSize)));
+      }
+      if (style.bg !== undefined && !/^#[0-9a-f]{6}$/i.test(style.bg)) return null;
+      const defaults: HeadStyle = { fontFamily: "sans", align: "left", bold: true, italic: false, underline: false, strike: false, locked: false, fontSize: 32, color: "#e8c341", bg: undefined };
+      if (!(Object.keys(style) as Array<keyof HeadStyle>).some(key => style[key] !== (card[key] ?? defaults[key]))) return null;
+      patchCard(card.id, card => {
+        const next = { ...card, ...style };
+        if ("bg" in style && !style.bg) delete next.bg; // 배경 없음 = 칸을 지운다(빈 값으로 남기지 않음)
+        return next;
+      });
+      break;
+    }
     case "setCardBatch":
       if (!patchCard(command.cardId, card => ({ ...card, batchCount: Math.max(1, Math.min(4, command.count)) }))) return null;
       break;
@@ -112,7 +218,7 @@ export function applyCanvasEdit(
     case "setCardReferences": {
       const card = cards.find(item => item.id === command.cardId);
       if (!card || card.kind !== "generation") return null;
-      const refs = reconcileRefs(command.references, references(card.id));
+      const refs = reconcileCanvasReferences(command.references, card.id, cards, edges, generations);
       if (sceneRefFingerprint(card.refs || []) !== sceneRefFingerprint(refs))
         patchCard(card.id, item => ({ ...item, refs }));
       break;
@@ -142,7 +248,7 @@ export function applyCanvasEdit(
         const key = sceneEdgeKey({ from, to, ...binding });
         if (seen.has(key)) continue;
         const role = command.role && source.kind === "input" && !resolveInputSourceId(from, byId, edges) ? command.role : undefined;
-        seen.add(key); additions.push({ id: uid(), from, to, ...binding, ...(role ? { role } : {}) });
+        seen.add(key); additions.push({ id: uid(), from, to, ...binding, ...(role ? { role } : {}), ...(command.order != null ? { order: command.order } : {}) });
       }
       if (!additions.length) return null;
       edges = [...edges, ...withCollectorOrder(edges, additions, byId)];
@@ -156,6 +262,44 @@ export function applyCanvasEdit(
       if (next.length === edges.length) return null;
       edges = next; cards = withRefs(cards); break;
     }
+    case "reconnectEdge": {
+      // 선 끝을 옮긴다 = 옛 선을 빼고 connectCards 규칙으로 새 선을 넣는 한 명령(되돌리기 한 번). 새 선이 안 되면 아무것도 안 바꾼다.
+      const old = edges.find(edge => edge.id === command.edgeId);
+      if (!old || (old.from === command.from && old.to === command.to && (command.comfyInput ?? old.comfyInput) === old.comfyInput)) return null;
+      const rest = edges.filter(edge => edge.id !== old.id);
+      const target = cards.find(card => card.id === command.to);
+      const comfySourceIndex = old.from === command.from && !comfyRoleBindings(target?.comfyCfg) ? old.comfySourceIndex : undefined;
+      // 받는 쪽은 그대로 두고 보내는 쪽만 바꾸면 새 선이 옛 선의 자리를 이어받는다(Jay 2026-12-04) — List 번호가 끝으로 밀리지 않게.
+      const sameTarget = old.to === command.to;
+      const moved = applyCanvasEdit({ cards, edges: rest, groups },
+        { type: "connectCards", pairs: [[command.from, command.to]], role: command.role, comfyInput: command.comfyInput, comfySourceIndex,
+          ...(sameTarget && old.order != null ? { order: old.order } : {}) }, generations);
+      if (moved && sameTarget) {
+        // 순번(order)만으로 못 지키는 두 곳도 새 것이 옛 것 자리로: 손으로 바꾼 List 안 순서(listOrder)·받는 생성 카드의 @image 순서(refs).
+        //  손 순서는 받는 List 뿐 아니라 그 List 를 받는 아래 단계 List(L1 → L2)에도 있다 — 손 순서가 있는 List 전부(묶음 리뷰 8 A2)
+        const items = (listId: string, links: SceneEdge[]) => {
+          const byId = new Map(cards.map(card => [card.id, card]));
+          const inputs = collectListInputs(listId, byId, resolvePortEdges(byId, links));
+          return inputs.kind === "reference" ? inputs.referenceCardIds : inputs.kind === "set" ? inputs.setCardIds : null;
+        };
+        const was = new Map(cards.flatMap(card => { const ids = card.listOrder ? items(card.id, edges) : null; return ids ? [[card.id, ids] as const] : []; }));
+        const before = new Map(cards.map(card => [card.id, card.refs || []]));
+        cards = moved.snapshot.cards; edges = moved.snapshot.edges;
+        for (const [listId, ids] of was) {
+          const now = items(listId, edges), next = now && swapInPlace(ids, now, id => id);
+          if (next && next !== now) patchCard(listId, card => ({ ...card, listOrder: next }));
+        }
+        cards = cards.map(card => {
+          const refs = card.kind === "generation" && card.refs ? swapInPlace(before.get(card.id) || [], card.refs, refKey) : card.refs;
+          return refs === card.refs ? card : { ...card, refs };
+        });
+        break;
+      }
+      if (moved) return moved;
+      // 같은 두 노드 사이 선이 이미 있으면 옮긴 선은 그 선과 합쳐진다(옛 선만 빠짐). Comfy 는 입력점마다 달라 합치지 않는다.
+      if (!target || target.kind === "comfy" || !rest.some(edge => edge.from === command.from && edge.to === command.to)) return null;
+      edges = rest; cards = withRefs(cards); break;
+    }
     case "connectSelectedCards": {
       const additions = buildSelectedConnections(cards, edges, new Set(command.cardIds), uid);
       if (!additions.length) return null;
@@ -164,9 +308,14 @@ export function applyCanvasEdit(
         patchCard(edge.to, card => card.kind === "comfy" ? { ...card, h: Math.max(card.h ?? CARD_H, comfyMinCardHeight(card.comfyCfg)) } : card);
       cards = withRefs(cards); break;
     }
+    case "createMemo": {
+      if (cards.some(card => card.id === command.id)) return null;
+      cards = [...cards, normalizeMemoCard({ id: command.id, kind: "memo", ...command.position, bg: command.bg, author: command.author })];
+      break;
+    }
     case "createNode":
     case "createConnectedGeneration": {
-      if (cards.some(card => card.id === command.id)) return null;
+      if (cards.some(card => card.id === command.id) || (command.type === "createNode" && command.kind === "stroke")) return null;
       const base = newCard(command.id, command.type === "createNode" ? command.kind : "generation", command.position);
       const card = command.type === "createNode" && command.text !== undefined && base.kind === "text" ? { ...base, text: command.text } : base;
       if (command.type === "createConnectedGeneration") {
@@ -188,8 +337,9 @@ export function applyCanvasEdit(
       cards = withRefs(cards); break;
     case "orderListItems": {
       const byId = new Map(cards.map(card => [card.id, card]));
-      const referenceList = collectListInputs(command.listId, byId, resolvePortEdges(byId, edges)).kind === "reference";
-      if (referenceList) patchCard(command.listId, card => ({ ...card, listOrder: command.orderedIds }));
+      const kind = collectListInputs(command.listId, byId, resolvePortEdges(byId, edges)).kind;
+      const referenceList = kind === "reference";
+      if (referenceList || kind === "set") patchCard(command.listId, card => ({ ...card, listOrder: command.orderedIds }));
       else edges = edges.map(edge => {
         const index = command.orderedIds.indexOf(edge.from);
         return edge.to === command.listId && index >= 0 ? { ...edge, order: index } : edge;
@@ -237,6 +387,32 @@ export function applyCanvasEdit(
       groups = [...groups, { id: command.id, name: `그룹 ${groups.length + 1}`, cardIds: ids, rect: command.rect }];
       break;
     }
+    case "lockGroups": {
+      const ids = new Set(command.groupIds);
+      if (!groups.some(group => ids.has(group.id) && !!group.locked !== command.locked)) return null;
+      groups = groups.map(group => ids.has(group.id) ? { ...group, locked: command.locked } : group);
+      break;
+    }
+    case "fitGroups": {
+      const ids = new Set(command.groupIds), liveIds = new Set(cards.map(card => card.id));
+      const targets = new Set(groups.filter(group => ids.has(group.id) && !group.locked && group.rect && group.cardIds.some(id => liveIds.has(id))).map(group => group.id));
+      if (!targets.size) return null;
+      groups = groups.map(group => {
+        if (!targets.has(group.id)) return group;
+        const { rect: _rect, ...auto } = group;
+        return auto;
+      });
+      break;
+    }
+    case "deleteGroups": {
+      const ids = new Set(command.groupIds);
+      const protectedIds = new Set(groups.filter(group => group.locked && !ids.has(group.id)).flatMap(group => group.cardIds));
+      const cardIds = groups.filter(group => ids.has(group.id)).flatMap(group => group.cardIds).filter(id => !protectedIds.has(id));
+      const removed = applyCanvasEdit(current, { type: "removeCards", cardIds }, generations);
+      if (removed) ({ cards, edges, groups } = removed.snapshot);
+      groups = groups.filter(group => !ids.has(group.id));
+      break;
+    }
     case "removeGroups": {
       const ids = new Set(command.groupIds); groups = groups.filter(group => !ids.has(group.id)); break;
     }
@@ -253,14 +429,15 @@ export function applyCanvasEdit(
     }
     case "removeCards": {
       if (!command.cardIds.length) return null;
-      const ids = new Set(command.cardIds);
+      const ids = new Set(command.cardIds.filter(id => !inLockedTableGroup(id) && !cards.some(card => card.id === id && isLockedNote(card))));
+      if (!ids.size) return null;
       edges = edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to));
       cards = withRefs(cards.filter(card => !ids.has(card.id)).map(card =>
         card.kind === "input" && card.channel && ids.has(card.channel) ? { ...card, channel: undefined } : card));
       groups = pruneGroups(groups, ids, new Set(cards.map(card => card.id))); break;
     }
     case "arrangeCards":
-      cards = withRefs(cards.map(card => command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
+      cards = withRefs(cards.map(card => !inLockedTableGroup(card.id) && !isLockedNote(card) && command.positions[card.id] ? { ...card, ...command.positions[card.id] } : card)); break;
   }
   return { snapshot: { cards, edges, groups }, policy };
 }

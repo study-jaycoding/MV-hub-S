@@ -32,6 +32,22 @@ afterEach(() => {
 });
 
 describe("자료 전송 줄", () => {
+  it.each([
+    ['retrying', 'asset_root_unreachable', '재시도 대기 · 폴더 연결 확인 중'],
+    ['retrying', 'asset_root_check_busy', '재시도 대기 · 폴더 연결 확인 중'],
+    ['retrying', 'asset_destination_not_found', '재시도 대기'],
+    ['failed', 'asset_root_unreachable', '복사 실패'],
+    ['ready', null, '완료'],
+  ])("생성 복사 %s / %s 상태를 표시한다", async (state, last_error, label) => {
+    status.mockResolvedValue({ items: [], summary: { waiting: 0, failed: 0, needs_check: 0 },
+      generation_destinations: [{ id: 'copy', generation_id: 'gen', project_name: 'Project', relative_dir: 'first',
+        state, last_error, ready: 0, total: 2 }] });
+    await act(async () => { root.render(<AssetTransferLine />); });
+    const line = host.querySelector('li')!.textContent!;
+    expect(line).toBe(`gen · Project/first · 0/2 · ${label}`);
+    expect(line.endsWith('...')).toBe(false);
+  });
+
   it("파일을 못 찾은 수를 보이고 다시 시도할 수 있다", async () => {
     await show({ waiting: 0, failed: 0, needs_check: 0, unsendable: 2 });
     expect(host.textContent).toContain("파일 없음 2");
@@ -72,6 +88,26 @@ describe("자료 전송 줄", () => {
       expect(host.textContent).toContain("파일 없음 2");
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
       expect(host.textContent).not.toContain("파일 없음");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("생성 복사 중 조회가 한 번 실패해도 다시 물어 끝난 상태를 받는다(배포판 이후 검토 12-05)", async () => {
+    vi.useFakeTimers();
+    try {
+      const copy = (state: string, ready: number) => ({ items: [], summary: { waiting: 0, failed: 0, needs_check: 0 },
+        generation_destinations: [{ id: 'copy', generation_id: 'gen', project_name: 'Project', relative_dir: 'first', state, last_error: null, ready, total: 2 }] });
+      status.mockResolvedValueOnce(copy('copying', 0));
+      await act(async () => { root.render(<AssetTransferLine />); });
+      expect(host.textContent).toContain("0/2");
+      status.mockRejectedValueOnce(new Error("잠깐 끊김"));
+      status.mockResolvedValueOnce(copy('ready', 2));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(host.textContent).toContain("0/2");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(host.textContent).toContain("2/2 · 완료");
+      expect(status).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

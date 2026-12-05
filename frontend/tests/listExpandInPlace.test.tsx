@@ -129,3 +129,20 @@ it("위에 창이 떠 있으면(크게 보기 등 Esc 겹) 바깥 누름·Esc �
   press(document.body);
   expect(onCollapse).toHaveBeenCalledTimes(1);
 });
+
+it("'생성 결과' 창이 떠 있으면 Esc 는 그 창의 것 — 펼친 노드를 접지 않고 처리됨 표시도 안 함(배포판 이후 검토 12-05)", () => {
+  const onCollapse = vi.fn();
+  draw(refCards, edgesTo(["r1", "r2", "r3", "r4"]), { expanded: true, onCollapse });
+  const varpop = document.createElement("div");
+  varpop.className = "scene-varpop-backdrop";
+  document.body.append(varpop);
+  try {
+    const ev = esc();
+    expect(onCollapse).not.toHaveBeenCalled();
+    expect(isKeyHandled(ev)).toBe(false); // 보드의 결과 창 Esc(고른 것 풀기 → 닫기)가 받는다
+  } finally {
+    varpop.remove();
+  }
+  esc();
+  expect(onCollapse).toHaveBeenCalledTimes(1);
+});

@@ -126,7 +126,7 @@ function SidebarFolderTree({
     </div>
   ) : null;
   if (!state?.root_path) return viewedFallback;
-  if (loading && !state.tree) return <>{viewedFallback}<div className="side-folder-note">폴더 로딩...</div></>;
+  if (loading && !state.tree) return <>{viewedFallback}<div className="side-folder-note">폴더 로딩</div></>;
   if (state.error) return <>{viewedFallback}<div className="side-folder-note error">{state.error}</div></>;
   if (!state.tree || !roots.length) return viewedFallback;
   // 폴더가 15개를 넘을 때만 스크롤(max-height) 적용 — 적을 땐 스크롤바가 깜빡이지 않게.
@@ -158,6 +158,7 @@ function SidebarFolderTree({
 }
 
 export function ProjectSection({
+  pageTrash,
   projects,
   unassignedCount,
   archivedCount,
@@ -181,6 +182,7 @@ export function ProjectSection({
   enableFolderDrag = false,
   onFolderAction,
 }: {
+  pageTrash?: { open: boolean; count: number; onToggle: () => void };
   projects: Project[];
   unassignedCount: number;
   archivedCount: number;
@@ -689,12 +691,13 @@ export function ProjectSection({
             <span className="proj-count">{creatorUid ? currentCountSnapshot?.unassignedCount ?? "—" : unassignedCount}</span>
           </button>
           <button
-            className={"proj-row proj-trash" + (deletedOnly ? " on sel-target" : "")}
-            onClick={onViewDeleted}
-            title="지운 것만 보기 — 힉스필드 원본엔 영향 없음(우리 카탈로그 휴지통)"
+            className={"proj-row proj-trash" + ((pageTrash ? pageTrash.open : deletedOnly) ? " on sel-target" : "")}
+            onClick={pageTrash?.onToggle ?? onViewDeleted}
+            title={pageTrash ? "Deleted pages stay here until you empty the trash." : "지운 것만 보기 — 힉스필드 원본엔 영향 없음(우리 카탈로그 휴지통)"}
           >
             <span className="proj-ico"><TrashIcon /></span>
             <span className="proj-name">{tr("휴지통")}</span>
+            {pageTrash && <span className="proj-count">{pageTrash.count}</span>}
           </button>
         </div>
       </section>

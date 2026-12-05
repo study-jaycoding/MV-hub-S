@@ -273,6 +273,17 @@ def _migrate(conn: sqlite3.Connection, *, schema_path: Path | None = None) -> No
     _migrate_scene_notebook(conn, schema_path=schema_path)
     from .db_slack import migrate as migrate_slack
     migrate_slack(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS asset_graph_note (
+    owner_uid TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    dir TEXT NOT NULL,
+    view TEXT NOT NULL CHECK(view IN ('folders', 'files')),
+    data TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(owner_uid, workspace_id, project, dir, view)
+)""")
     _migrate_share_state_intent(conn)
     # RL-22: 공유·최종 생성물 원본 보존 상태. 옛 DB도 멱등 보강한다. URL·프롬프트는
     # 저장하지 않고 상태와 안전한 집계만 기록한다.

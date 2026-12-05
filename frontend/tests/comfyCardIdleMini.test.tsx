@@ -1,10 +1,13 @@
 // Comfy 카드 '대기' → 워크플로 미니 그림 · 결과 그림 폭(Jay 11-27 '둘 다 넣기') — 실제 SceneBoard 로 본다.
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import type { Scene, SceneCard } from "../src/lib/scenes";
+import { requestComfyInside, takeComfyInside } from "../src/lib/sceneComfyLibrary";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { Generation } from "../src/types";
 
@@ -134,7 +137,7 @@ it("Jay 11-27 — 결과를 더블클릭하면 안으로 들어가지 않고(크
   const result = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
   await act(async () => { result.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).toBeNull();
-  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfynode-nametext")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfy-topline .scene-card-hd")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect(host.querySelector(".comfy-inside")).not.toBeNull();
 });
 
@@ -162,10 +165,89 @@ it("Jay 11-27 — 결과가 생기는 순간 본문이 넘친 만큼 카드를 �
   expect(changes.at(-1)?.find(card => card.id === "c")?.h).toBe(180 + (300 - 176));
 });
 
-it("결과가 있으면 미니 그림 대신 결과 — 결과 그림 폭 = 카드 폭 − 20(테두리 2×2 + 본문 여백 8×2, 좌우 같은 여백)", async () => {
+it("결과가 대표 생성 하나면 한 겹(Jay 12-01) — 본문 여백 없이 결과 그림 폭 = 카드 폭 − 4(테두리 2×2), 안쪽 테두리는 CSS 가 뺀다", async () => {
   const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
   await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
   expect(cardEl().querySelector("svg.scene-comfynode-mini")).toBeNull();
+  expect(cardEl().querySelector(".scene-comfynode-body")!.classList.contains("full")).toBe(true);
   const node = cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!;
-  expect(node.style.width).toBe("180px");
+  expect(node.style.width).toBe("196px");
+  // 높이도 카드 − 4 로 꽉 채운다 — 전엔 150 고정이라 카드 아래가 검게 비었다(Jay 12-01 5173). 상태 줄('대기')도 없다
+  expect([node.style.height, cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap")!.style.height]).toEqual(["176px", "176px"]);
+  expect(cardEl().querySelector(".scene-comfynode-status")).toBeNull();
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  expect(css).toContain(".scene-comfynode-body.full { padding: 0; }");
+  expect(css).toMatch(/\.scene-comfynode-body\.full \.linb-node,\s*\.scene-comfynode-body\.full \.linb-node\.sel \{ border: 0; box-shadow: none;/);
+});
+
+it("Jay 12-01 — 생성 정보 [캔버스에서 열기] 로 만든 씬은 처음 그릴 때 그 Comfy 카드 안으로 바로 들어간다(요청은 한 번만)", async () => {
+  requestComfyInside("m", "c");
+  await open(comfy());
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  expect(takeComfyInside("m")).toBeNull(); // 한 번 쓰고 지움
+  requestComfyInside("other-scene", "c");
+  act(() => root.unmount()); root = createRoot(host);
+  await open(comfy());
+  expect(host.querySelector(".comfy-inside")).toBeNull(); // 다른 씬의 요청은 쓰지 않는다
+  expect(takeComfyInside("other-scene")).toBe("c");
+});
+
+it("Jay 12-02 — 판이 다른 씬으로 떠 있다가 [Open in canvas] 의 새 씬으로 바뀌어도 그 카드 안으로 들어간다(씬 전환 틈에 요청을 지우지 않음)", async () => {
+  fixture.data = genData();
+  const board = (scene: Partial<Scene>) => act(async () => { root.render(<SceneBoard scene={{ name: "S", created_at: 0, edges: [], ...scene } as Scene} onChange={noop} />); });
+  await board({ id: "a", cards: [] });
+  requestComfyInside("m", "c");
+  await board({ id: "m", cards: [comfy()] });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  // 요청한 카드가 새 씬에 없으면(지워짐 등) 들어가지 않고 판에 남는다
+  requestComfyInside("n", "gone");
+  await board({ id: "n", cards: [comfy()] });
+  expect(host.querySelector(".comfy-inside")).toBeNull();
+});
+
+it("Jay 12-02 — [Open in canvas] 로 들어간 카드는 U 로 나오면 판 가운데(배율 1)에 둔다 · 평소 들어갔다 나오면 카메라 그대로", async () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const [width, height] = this.matches(".scene-board") ? [1000, 800] : [0, 0];
+    return { x: 0, y: 0, left: 0, top: 0, width, height, right: width, bottom: height, toJSON: () => ({}) } as DOMRect;
+  });
+  const camera = () => host.querySelector<HTMLElement>(".scene-canvas")!.style.transform;
+  const pressU = () => act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true })); });
+  requestComfyInside("m", "c");
+  fixture.data = genData();
+  // 개발 화면(5173)과 같은 StrictMode — 처음 띄울 때 effect 가 두 번 돌아도 '나오면 가운데' 기억이 남아야 한다(묶음 리뷰 12-02 높음)
+  await act(async () => { root.render(<StrictMode><SceneBoard scene={{ id: "m", name: "S", created_at: 0, edges: [], cards: [comfy()] } as Scene} onChange={noop} /></StrictMode>); });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  await pressU();
+  expect(host.querySelector(".comfy-inside")).toBeNull();
+  const [x, y, zoom] = /translate[(]([-0-9.]+)px, ([-0-9.]+)px[)] scale[(]([-0-9.]+)[)]/.exec(camera())!.slice(1).map(Number);
+  expect([x + 100 * zoom, y + 90 * zoom, zoom]).toEqual([500, 400, 1]); // 카드(200×180) 가운데 = 판 가운데
+  const centered = camera();
+  await act(async () => { cardEl().querySelector<HTMLElement>(".scene-comfy-topline .scene-card-hd")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  await pressU();
+  expect(camera()).toBe(centered); // 평소 나오기 — 한 번만 맞추고 그 뒤로는 보던 자리 그대로
+});
+
+it("결과 배지 줌 크기(Jay 12-01) — 결과가 하나라도 있는 카드가 있으면('1' 배지 포함) 배율 줄을 쓰고, 결과가 없는 판은 카메라를 듣지 않는다", async () => {
+  const badgeStyle = () => document.head.querySelector("style[data-scene-badge-scale]");
+  await open(comfy());
+  expect(badgeStyle()).toBeNull(); // 결과 없음 — 듣지 않음
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }), { g1: gen });
+  expect(badgeStyle()?.textContent).toMatch(/^\[data-badge-scope="b\d+"\] \.scene-multi-badge\{--scene-badge-scale:[^}]+\}\[data-badge-scope="b\d+"\] \.scene-page-badge\{--scene-badge-scale:/); // 결과 하나 — 대표가 휴지통에 가면 '1' 배지가 될 수 있다
+});
+
+it("페이지 카드만 있어도 배율 줄을 쓴다 — 페이지 이름표도 같은 배율(Jay 12-02)", async () => {
+  const badgeStyle = () => document.head.querySelector("style[data-scene-badge-scale]");
+  await open({ id: "p", kind: "page", pageId: "child", x: 0, y: 0 } as SceneCard);
+  expect(host.querySelector(".scene-page-badge")).not.toBeNull();
+  expect(badgeStyle()?.textContent).toMatch(/^\[data-badge-scope="b\d+"\] \.scene-multi-badge\{--scene-badge-scale:[^}]+\}\[data-badge-scope="b\d+"\] \.scene-page-badge\{--scene-badge-scale:/);
+});
+
+it("결과가 있어도 실패면 한 겹이 아니다 — 실패 판이 본문 여백 안에 그대로(Jay 12-01 범위)", async () => {
+  const gen = { id: "g1", status: "done", created_at: 1, prompt: "", model: "comfy", assets: [{ type: "image", file_path: "/media/a.png" }] } as unknown as Generation;
+  await open(comfy({ genId: "g1", genIds: ["g1"] }, { status: "failed", error: "boom" }), { g1: gen });
+  expect(cardEl().querySelector(".scene-comfynode-body")!.classList.contains("full")).toBe(false);
+  expect(cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap")!.style.height).toBe(""); // 한 겹이 아니면 CSS 150 그대로
+  expect(cardEl().querySelector<HTMLElement>(".scene-comfynode-genwrap > [style]")!.style.height).toBe("150px");
 });

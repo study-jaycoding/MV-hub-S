@@ -654,7 +654,7 @@ it("캔버스에 놓은 여러 파일 — 들어가지 않은 파일은 수와 �
   // 이름은 셋까지만 적는다
   drop(["a", "b", "c", "d"].map((name) => new File(["x"], `${name}.txt`, { type: "text/plain" })));
   await settle();
-  expect(flashes.pop()).toBe("4개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — a.txt, b.txt, c.txt …");
+  expect(flashes.pop()).toBe("4개 파일은 캔버스에 넣지 못했습니다(이미지·영상·오디오가 아니거나, 비었거나, 너무 큽니다) — a.txt, b.txt, c.txt 외 1개");
   // 올리는 사이 씬을 바꿨다 — 파일은 가져왔지만 캔버스에는 넣지 않는다. 전엔 말없이 사라졌다.
   //  건너뛴 파일도 있으면 **한 번에** 알린다 — 토스트는 마지막 문구만 남겨, 둘로 내면 앞의 것이 곧바로 덮인다(Codex 코드 리뷰).
   const upload = held<{ saved: ReturnType<typeof saved>[]; skipped: string[] }>();

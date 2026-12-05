@@ -571,9 +571,11 @@ _REMAP_PLAN: tuple[tuple[str, str, str], ...] = (
     ("project_member_removed", "creator_uid", "ignore_del"),
     ("auto_tag", "owner_uid", "autotag"),
     ("asset_meta", "owner_uid", "assetmeta"),
+    ("asset_graph_note", "owner_uid", "graphnotes"),
     ("asset_location", "owner_uid", "assetsync"),
     ("asset_sync_outbox", "owner_uid", "assetsync"),
     ("asset_destination_outbox", "owner_uid", "assetsync"),
+    ("generation_asset_destination", "owner_uid", "plain"),
     ("asset_owner_folder", "owner_uid", "assetsync"),
     ("asset_upload_token", "owner_uid", "assetsync"),
     ("asset_comment", "author", "plain"),
@@ -850,6 +852,9 @@ def remap_creator_uid(conn, old_uid: Optional[str], new_uid: Optional[str]) -> i
             else:
                 conn.execute('UPDATE OR IGNORE scene_backup SET owner_uid=? WHERE owner_uid=?', (new_uid, old_uid))
                 n += conn.execute('DELETE FROM scene_backup WHERE owner_uid=?', (old_uid,)).rowcount
+        elif strat == 'graphnotes':
+            from . import asset_graph_notes
+            n += asset_graph_notes.remap(conn, old_uid, new_uid)
         elif strat == 'notebook_aux':
             pass  # scene_backup branch moves the notebook as one unit.
         elif strat == "plain":

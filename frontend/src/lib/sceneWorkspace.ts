@@ -7,6 +7,7 @@
 // ★지정은 개인 씬에 저장한다 — 원본은 브라우저 IndexedDB이며 팀 워크스페이스 설정을 바꾸지 않는다.
 // ★개인 공간은 1차 제외(목록 구조가 달라 id 를 앱이 갖고 있지 않다). 팀 워크스페이스만 지정한다.
 import type { Scene } from "./scenes";
+import { rootOf, topLevelScenes } from "./scenePages";
 import type { WorkspaceContext } from "../types";
 
 /** 씬에 지정된 워크스페이스. 팀 공간만 — 이름은 표시 폴백이고 판정은 언제나 id 로 한다. */
@@ -62,16 +63,17 @@ export function sceneWorkspaceMissing(
   return !options.some((item) => item.id === assigned.id);
 }
 
-/** 탭·보드 머리줄에 보여줄 짧은 이름 — 12자를 넘으면 자르고 … 를 붙인다(Jay 2026-09-14).
+/** 탭에 보여줄 짧은 이름 — 12자를 넘으면 자른다(Jay 2026-09-14). 끝에 … 는 붙이지 않는다 — 잘린 탭은
+ *  끝을 흐린다(SceneBar data-cut, Jay 2026-12-02 탭 줄 B안).
  *  폭(px)으로 자르지 않는 이유: 같은 190px 에 한글은 13자, 숫자는 22자가 들어가 글자 종류마다
- *  들쭉날쭉했다. 전체 이름은 두 곳 모두 title 로 본다.
+ *  들쭉날쭉했다. 전체 이름은 title 로 본다.
  *  이름을 고치는 곳(우클릭 메뉴의 입력칸)에는 쓰지 않는다 — 값을 자르면 편집이 망가진다. */
 export const SCENE_NAME_MAX_CHARS = 12;
 export function shortSceneName(name: string): string {
   // 이모지가 반쪽으로 쪼개지지 않게 코드포인트 단위로 센다(slice 는 UTF-16 단위라 안 된다).
   const chars = Array.from(name);
   if (chars.length <= SCENE_NAME_MAX_CHARS) return name;
-  return chars.slice(0, SCENE_NAME_MAX_CHARS).join("") + "…";
+  return chars.slice(0, SCENE_NAME_MAX_CHARS).join("");
 }
 
 /** 탭 설명 글(이름 다음 줄부터). 줄 규칙은 NodeTip — 상태 줄 · '워크스페이스: 이름'. 앱 창은 '워크스페이스:' 줄을 표식으로 그린다
@@ -191,6 +193,8 @@ export function tabRowItems(
   emptyFolders: readonly TabFolder[] = [],
   shownByFolder: Readonly<Record<string, string>> = {},
 ): TabRowItem[] {
+  activeId = activeId ? rootOf(scenes, activeId)?.id ?? activeId : null;
+  scenes = topLevelScenes(scenes);
   const items: TabRowItem[] = [];
   const folders = new Map<string, Extract<TabRowItem, { kind: "folder" }>>();
   for (const scene of scenes) {

@@ -160,7 +160,8 @@ async function board(initial = scene()) {
 
 // ComfyUI Export 는 안쪽 화면(IN) 위 줄에서만(Jay 12-01 — 밖 ⋯ 메뉴 없앰). 같은 openComfyExport 를 부른다.
 async function enterInside() {
-  act(() => host.querySelector<HTMLButtonElement>('[data-id="c"] [data-comfy-enter]')!.click()); await settle();
+  act(() => { host.querySelector('[data-id="c"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); });
+  act(() => host.querySelector<HTMLButtonElement>('.scene-comfy-toolbar [data-comfy-enter]')!.click()); await settle();
 }
 
 it("io-ui: inside Export exports through filename dialog without writing scene; no outside menu", async () => {
@@ -254,43 +255,31 @@ it("io-review-7: P file input rejects an unreadable envelope and keeps the previ
   expect(host.textContent).toContain("카드 이름");
 });
 
-it("io-review2-1: outside top row has only the API button (Export lives inside) and is interactive only on a selected card", async () => {
-  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  expect(css).not.toContain(".comfy-export-menu");
-  const selectors = [".scene-comfy-topline", ".scene-comfy-file-actions", ".scene-card.sel .scene-comfy-file-actions",
-    ".scene-comfynode-apiout", ".scene-card.sel .scene-comfynode-apiout",
-    ".scene-comfy-topline .scene-card-hd.scene-card-hd-float", ".scene-comfy-topline .scene-multi-badge-comfy"];
-  const style = document.createElement("style");
-  style.textContent = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(match => selectors.includes(match[1].trim())).map(match => match[0]).join("\n");
-  document.head.append(style);
-  try {
-    const initial = scene(); initial.cards[0].genIds = ["saved-result"];
-    await board(initial);
-    const card = host.querySelector<HTMLElement>('.scene-card[data-id="c"]')!;
-    const api = card.querySelector<HTMLElement>(".scene-comfynode-apiout")!;
-    const actions = api.parentElement!, top = actions.parentElement!;
-    expect(card.querySelector(".comfy-export-menu, [aria-label=\"Comfy 메뉴\"]")).toBeNull();
-    expect(actions.className).toBe("scene-comfy-file-actions"); expect([...actions.children]).toEqual([api]);
-    expect(top.className).toBe("scene-comfy-topline"); expect(top.parentElement).toBe(card);
-    expect(top.querySelector(".scene-card-hd-float")).not.toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
-    expect(api.closest(".scene-comfynode-body, .scene-card-inner")).toBeNull();
-    expect(getComputedStyle(top).bottom).toBe("calc(100% + 8px)"); expect(getComputedStyle(top).overflow).toBe("visible");
-    // 3칸(양옆 같은 폭) — 배지는 늘 카드 가운데, 이름표 왼쪽·API 오른쪽, 늘 한 줄(Jay 12-01)
-    expect(getComputedStyle(top).display).toBe("grid"); expect(getComputedStyle(top).gridTemplateColumns).toBe("1fr auto 1fr");
-    expect(getComputedStyle(top).flexWrap).not.toBe("wrap");
-    const label = top.querySelector<HTMLElement>(".scene-card-hd-float")!, badge = top.querySelector<HTMLElement>(".scene-multi-badge-comfy")!;
-    expect(getComputedStyle(label).gridColumn).toMatch(/^1/); expect(getComputedStyle(label).justifySelf).toBe("start");
-    expect(getComputedStyle(badge).gridColumn).toMatch(/^2/); expect(getComputedStyle(badge).marginLeft).toBe("0px");
-    expect(getComputedStyle(actions).gridColumn).toMatch(/^3/); expect(getComputedStyle(actions).justifySelf).toBe("end");
-    expect(getComputedStyle(actions).display).toBe("flex");
-    for (const item of [api, top.querySelector(".scene-multi-badge-comfy")!]) expect(getComputedStyle(item).position).toBe("relative");
-    card.classList.remove("sel");
-    expect(getComputedStyle(top).pointerEvents).toBe("none");
-    expect(getComputedStyle(top.querySelector(".scene-multi-badge-comfy")!).pointerEvents).toBe("auto");
-    expect(getComputedStyle(actions).visibility).toBe("hidden"); expect(getComputedStyle(actions).pointerEvents).toBe("none");
-    card.classList.add("sel");
-    expect(getComputedStyle(top).pointerEvents).toBe("none");
-    expect(getComputedStyle(top.querySelector(".scene-multi-badge-comfy")!).pointerEvents).toBe("auto");
-    expect(getComputedStyle(actions).visibility).toBe("visible"); expect(getComputedStyle(actions).pointerEvents).toBe("auto");
-  } finally { style.remove(); }
+it("Comfy 불러오기 창은 생성 형식+Files도 기존 파일 가져오기로 받는다", async () => {
+  const parse = vi.spyOn(comfyApi,"parse").mockResolvedValue({ candidates:[], node_count:1, slots:{} as never, node_metadata:metadata });
+  act(() => root.render(<SceneComfyModal initial={cfg()} onSave={vi.fn()} onClose={vi.fn()} />)); await settle();
+  parse.mockClear();
+  const file = Object.assign(new File([content],"workflow.json"),{ text:async()=>content });
+  act(() => { host.querySelector(".scene-comfy-drop")!.dispatchEvent(Object.assign(new Event("drop",{bubbles:true,cancelable:true}),{
+    dataTransfer:{ files:[file], types:["Files","application/x-ch-genlist","application/x-ch-gen"], getData:()=>"g1,g2", items:[] },
+  })); });
+  await settle(); expect(parse).toHaveBeenCalledTimes(1); expect(parse.mock.calls[0][0]).toBe(content);
+});
+
+it("io-review2-1: 이름표·결과 배지는 위 줄, API는 한 장 선택 때 보드 직계 막대에만 있다", async () => {
+  const initial = scene(); initial.cards[0].genIds = ["saved-result"];
+  await board(initial);
+  const card = host.querySelector<HTMLElement>('.scene-card[data-id="c"]')!;
+  const top = card.querySelector<HTMLElement>(":scope > .scene-comfy-topline")!;
+  expect(card.querySelector(".comfy-export-menu, [aria-label=\"Comfy 메뉴\"], .scene-comfy-file-actions, .scene-comfynode-apiout")).toBeNull();
+  expect(top.querySelector(".scene-card-hd-float")).not.toBeNull(); expect(top.querySelector(".scene-multi-badge-comfy")).not.toBeNull();
+  expect(host.querySelector(".scene-comfy-toolbar")).toBeNull();
+  act(() => { card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); window.dispatchEvent(new MouseEvent("mouseup", { button: 0 })); });
+  const toolbar = host.querySelector<HTMLElement>(".scene-comfy-toolbar")!;
+  expect(toolbar.parentElement).toBe(host.querySelector(".scene-board"));
+  const api = toolbar.querySelector<HTMLButtonElement>(".scene-comfynode-apiout")!;
+  expect(api.textContent?.trim()).toBe("📂 API"); expect(api.closest(".scene-card")).toBeNull();
+  const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
+  // 이름표는 다른 노드처럼 고를 때만 보이고 그때만 마우스를 받는다(Jay 12-01 — 전엔 늘 보임 'opacity: 1; pointer-events: auto')
+  expect(css).toContain("grid-template-columns: 1fr auto 1fr"); expect(css).toContain(".scene-card.sel .scene-comfy-topline .scene-card-hd.scene-card-hd-float { pointer-events: auto; }");
 });

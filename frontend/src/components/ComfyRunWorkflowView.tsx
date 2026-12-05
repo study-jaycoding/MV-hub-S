@@ -7,6 +7,7 @@ import { cleanComfyPublic, COMFY_PUBLIC_INPUT_MESSAGE, type ComfyMetadata, type 
 import { useEscapeClose } from "../lib/useEscapeClose";
 import { useModalFocus } from "../lib/keyGate";
 import type { Generation } from "../types";
+import { CloseIcon } from "./common/ViewIcons";
 import { ComfyInsideView } from "./scene/ComfyInsideView";
 
 const noop = () => {};
@@ -20,7 +21,7 @@ export function ComfyRunWorkflowView({ generation, action, onClose, onOpenCanvas
   const [workflow, setWorkflow] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<ComfyMetadata>({});
   const [publicMark, setPublicMark] = useState<ComfyPublic | undefined>(() => cleanComfyPublic(generation.params?.comfy_public));
-  const [message, setMessage] = useState("워크플로를 읽는 중…");
+  const [message, setMessage] = useState("워크플로를 읽는 중");
   const flushRef = useRef<(() => void) | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   useModalFocus(rootRef);
@@ -51,11 +52,22 @@ export function ComfyRunWorkflowView({ generation, action, onClose, onOpenCanvas
     return () => { alive = false; };
   }, [generation.id, action]);
 
-  return <div ref={rootRef} role="dialog" aria-label="실행 당시 Comfy 워크플로" style={{ position: "fixed", inset: 16, zIndex: 235, background: "var(--bg, #151820)" }}>
-    {publicMark?.rerun_blocked && <p role="status" style={{ position: "absolute", top: 48, left: 14, zIndex: 61, padding: 8, background: "var(--bg, #151820)" }}>{COMFY_PUBLIC_INPUT_MESSAGE}</p>}
-    {workflow ? <ComfyInsideView sceneName="실행 기록" workflowName={String(generation.params?.workflow_name || "Comfy")}
-      content={workflow} metadata={metadata} readOnly flushRef={flushRef}
-      onEdit={noop} onRole={noop} onUndo={noop} onRedo={noop} onExit={onClose} />
-      : <><p role="status">{message}</p><button onClick={onClose}>닫기</button></>}
-  </div>;
+  const name = String(generation.params?.workflow_name || "Comfy");
+  // 화면 가운데 알맞은 크기 창(최대 1100×720) + 머리줄 ✕ · 뒤를 누르면 닫힘(Jay 12-01 — 전엔 사방 16px 전체를 덮었다)
+  return <>
+    <div className="comfy-run-backdrop" onMouseDown={onClose} />
+    <div ref={rootRef} className="comfy-run-window" role="dialog" aria-label="실행 당시 Comfy 워크플로">
+      <header className="comfy-run-head">
+        <span className="comfy-run-title" title={name}>실행 당시 워크플로 · {name}</span>
+        <button className="comfy-run-close" title="닫기" aria-label="닫기" onClick={onClose}><CloseIcon /></button>
+      </header>
+      <div className="comfy-run-body">
+        {publicMark?.rerun_blocked && <p role="status" className="comfy-run-note">{COMFY_PUBLIC_INPUT_MESSAGE}</p>}
+        {workflow ? <ComfyInsideView sceneName="실행 기록" workflowName={name}
+          content={workflow} metadata={metadata} readOnly focusRegion={false} flushRef={flushRef}
+          onEdit={noop} onRole={noop} onUndo={noop} onRedo={noop} onExit={onClose} />
+          : <div className="comfy-run-empty"><p role="status">{message}</p><button onClick={onClose}>닫기</button></div>}
+      </div>
+    </div>
+  </>;
 }

@@ -41,6 +41,20 @@ beforeEach(() => {
   statuses.map = {};
 });
 
+it("어셋 SET의 GPU 그림도 머리띠 ASSET 알약·재귀 파일 수(숫자만)를 그리고 수가 바뀌면 자료가 달라진다", () => {
+  const card = { id: "s", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "manual", path: "" } } } as SceneCard;
+  const item = buildBoardItem(card, box("s"), ctx({ assetFolderCounts: { s: 3 } }))!;
+  expect(item).toMatchObject({ kind: "set", project: "manual", steps: ["루트"], asset: true, assetCount: 3 });
+  const draw = recorder(); drawBoardItem(draw.g, item, () => null);
+  expect(draw.texts()).toEqual(expect.arrayContaining(["ASSET", "3"]));
+  expect(draw.texts().some((s) => s.includes("파일"))).toBe(false);
+  const unknown = buildBoardItem(card, box("s"), ctx())!;
+  expect(unknown).not.toEqual(item);
+  const missing = recorder(); drawBoardItem(missing.g, unknown, () => null);
+  expect(missing.texts()).toContain("ASSET");
+  expect(missing.texts()).not.toContain("3");
+});
+
 describe("레퍼런스", () => {
   it("한 장 그림은 그림 주소를 쓰고, 그림이 오면 그리고 안 오면 빗금 자리표시", () => {
     const item = buildBoardItem(refCard("r", [{ type: "image", file_path: "asset:p|a.png", name: "a" }]), box("r"), ctx())!;
@@ -242,6 +256,27 @@ describe("생성", () => {
     const r = recorder();
     drawBoardItem(r.g, head, () => null);
     expect(r.texts()).toEqual(["1장", "바다"]);
+  });
+
+  it("F: GPU 제목도 글꼴·굵기·기울임·정렬과 두 줄의 밑줄·취소선을 그린다", () => {
+    const item = buildBoardItem({ id: "h", kind: "head", x: 0, y: 0, text: "제목\n두줄", fontSize: 40, fontFamily: "mono", bold: false, italic: true, align: "right", underline: true, strike: true } as SceneCard, box("h"), ctx())!;
+    const r = recorder(); drawBoardItem(r.g, item, () => null);
+    expect((r.g as CanvasRenderingContext2D).font).toBe('italic 500 40px Consolas, "D2Coding", monospace');
+    expect((r.g as CanvasRenderingContext2D).textAlign).toBe("right");
+    expect(r.calls.filter(call => call[0] === "fillText").map(call => call[2])).toEqual([254, 254]);
+    expect(r.count("fillRect")).toBe(4);
+  });
+
+  it("F: GPU 제목 배경 = 상자에 24% 둥근 판 + 0.45em·0.7em 여백(편집·읽기 headTextStyle 과 같은 값), 없으면 판 없음(Jay 12-01)", () => {
+    const item = buildBoardItem({ id: "h", kind: "head", x: 0, y: 0, text: "제목", fontSize: 40, bg: "#ff0000" } as SceneCard, box("h"), ctx())!;
+    expect(item).toMatchObject({ bg: "#ff0000" });
+    const r = recorder(); drawBoardItem(r.g, item, () => null);
+    expect(r.count("fill")).toBe(1);
+    expect(r.calls.filter(call => call[0] === "fillText").map(call => [call[2], call[3]])).toEqual([[28, 58]]); // 40×0.7, 40×0.45 + 40
+    const plain = buildBoardItem({ id: "h", kind: "head", x: 0, y: 0, text: "제목", fontSize: 40, bg: "red" } as SceneCard, box("h"), ctx())!;
+    const p = recorder(); drawBoardItem(p.g, plain, () => null);
+    expect(p.count("fill")).toBe(0); // #rrggbb 가 아니면 배경 없음
+    expect(p.calls.filter(call => call[0] === "fillText").map(call => [call[2], call[3]])).toEqual([[6, 42]]);
   });
 
   it("실패는 상태 글(실패 숨김이면 흐리게), 생성 중·빈 카드는 로고 주소를 쓴다", () => {

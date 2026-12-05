@@ -271,12 +271,13 @@ it("'레퍼런스 찾기' 단추 — 이 씬으로 찾기를 부르고, 도는 �
 
   await act(async () => finish());
   expect(button().textContent).toBe("레퍼런스 찾기");
+  expect(host.querySelector(".scene-io-panel")!.classList.contains("io-hidden")).toBe(true); // 끝나면 다시 숨는다(휠 클릭으로 여는 길은 12-02 에 없앴다)
 });
 
 it("보관 기능 표식이 있을 때만 패널을 2·2·1 칸으로 그린다", async () => {
   const scene = refScene("keeps", "ws-1", []);
   const keep = vi.fn();
-  const render = () => root.render(<SceneBoard scene={scene} onChange={noop} onSaveScene={noop} onLoadSceneFile={noop} onKeepScene={keep} onOpenSceneKeeps={noop} onFindRefs={async () => {}} ioPanelScene={scene.id} />);
+  const render = () => root.render(<SceneBoard scene={scene} onChange={noop} onSaveScene={noop} onLoadSceneFile={noop} onKeepScene={keep} onOpenSceneKeeps={noop} onFindRefs={async () => {}} />);
   await act(async () => render());
   expect([...host.querySelectorAll(".scene-io-btn")].map(el => el.textContent)).toEqual(["Import", "Export", "레퍼런스 찾기"]);
   setHubFeatures(["scene_keep_v1"]);
@@ -300,46 +301,8 @@ it("씬 패널 — Import·Export 칸 다음, 레퍼런스 찾기 칸 앞에 가
   expect(host.querySelector(".scene-io-panel")!.textContent).not.toContain(scene.name);
 });
 
-it("씬 패널 — 연 씬에서만 보이고 Esc·바깥 누르기로 닫는다 · 패널 안 누름과 탭 위 휠 누름은 닫지 않는다(Jay 2026-11-02)", async () => {
-  const scene = refScene("open-scene", "ws-f", [{ id: "r1", refs: [ref("asset:Q|b.png", "b.png")] }]);
-  const onCloseIoPanel = vi.fn();
-  const draw = (ioPanelScene: string | null) =>
-    act(async () => {
-      root.render(<SceneBoard scene={scene} onChange={noop} onFindRefs={vi.fn(async () => {})} ioPanelScene={ioPanelScene} onCloseIoPanel={onCloseIoPanel} />);
-    });
-  const hidden = () => host.querySelector(".scene-io-panel")!.classList.contains("io-hidden");
-  const press = (target: Element, button: number) =>
-    act(async () => {
-      target.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button }));
-    });
-
-  await draw(null);
-  expect(hidden()).toBe(true);
-  await draw("other-scene");
-  expect(hidden()).toBe(true); // 다른 씬을 연 값이면 이 보드에는 안 뜬다
-  await draw("open-scene");
-  expect(hidden()).toBe(false);
-
-  const tab = document.createElement("span");
-  tab.dataset.sceneTab = "open-scene";
-  document.body.appendChild(tab);
-  await press(host.querySelector(".scene-io-btn")!, 0);
-  await press(tab, 1); // 탭 위 휠 누름 — 뒤이은 휠 클릭이 닫는다
-  expect(onCloseIoPanel).not.toHaveBeenCalled();
-
-  await press(tab, 0); // 탭의 왼쪽 누름은 바깥 누름이다
-  expect(onCloseIoPanel).toHaveBeenCalledTimes(1);
-  await press(document.body, 1);
-  expect(onCloseIoPanel).toHaveBeenCalledTimes(2);
-  tab.remove();
-
-  await act(async () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  expect(onCloseIoPanel).toHaveBeenCalledTimes(3);
-});
-
-it("씬 패널 — 열린 동안 보드 크기가 바뀌면 자리를 다시 잡고, 닫으면 보지 않는다", async () => {
+// 휠 클릭으로 패널을 열던 길(Esc·바깥 누르기로 닫기 포함)은 12-02 Jay 가 탭 휠 클릭을 '별도 창'으로 바꾸며 지웠다 — 패널은 찾기 도는 동안만 보인다.
+it("씬 패널 — 찾기 도는 동안 탭 밑에 자리를 잡고 보드 크기가 바뀌면 다시 잡으며, 끝나면 숨고 보지 않는다", async () => {
   const watching: { target: Element; callback: () => void; self: object }[] = [];
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: () => void) {}
@@ -348,23 +311,23 @@ it("씬 패널 — 열린 동안 보드 크기가 바뀌면 자리를 다시 잡
     disconnect() { for (let i = watching.length - 1; i >= 0; i--) if (watching[i].self === this) watching.splice(i, 1); }
   });
   const scene = refScene("resize-scene", "ws-g", [{ id: "r1", refs: [ref("asset:Q|c.png", "c.png")] }]);
-  const draw = (ioPanelScene: string | null) =>
-    act(async () => {
-      root.render(<SceneBoard scene={scene} onChange={noop} onFindRefs={vi.fn(async () => {})} ioPanelScene={ioPanelScene} />);
-    });
+  let finish = () => {};
+  const onFindRefs = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
   const tab = document.createElement("span");
   tab.dataset.sceneTab = "resize-scene";
   document.body.appendChild(tab);
   const rect = (left: number, width: number) => ({ left, right: left + width, width } as DOMRect);
   vi.spyOn(tab, "getBoundingClientRect").mockReturnValue(rect(700, 90));
 
-  await draw(null);
+  await act(async () => { root.render(<SceneBoard scene={scene} onChange={noop} onFindRefs={onFindRefs} />); });
   const closed = watching.length;
   const panel = host.querySelector<HTMLElement>(".scene-io-panel")!;
+  expect(panel.classList.contains("io-hidden")).toBe(true); // 평소엔 숨어 있다
   Object.defineProperty(panel, "offsetWidth", { value: 170, configurable: true });
   const board = host.querySelector<HTMLElement>(".scene-board")!;
   const boardRect = vi.spyOn(board, "getBoundingClientRect").mockReturnValue(rect(0, 1000));
-  await draw("resize-scene");
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>(".scene-io-btn")].at(-1)!.click()); // 레퍼런스 찾기
+  expect(panel.classList.contains("io-hidden")).toBe(false);
   expect(panel.style.left).toBe("700px");
   expect(watching.length).toBe(closed + 1);
 
@@ -372,7 +335,8 @@ it("씬 패널 — 열린 동안 보드 크기가 바뀌면 자리를 다시 잡
   await act(async () => { watching.filter(item => item.target === board).forEach(item => item.callback()); });
   expect(panel.style.left).toBe("422px");
 
-  await draw(null);
+  await act(async () => finish());
+  expect(panel.classList.contains("io-hidden")).toBe(true);
   expect(watching.length).toBe(closed);
   tab.remove();
 });

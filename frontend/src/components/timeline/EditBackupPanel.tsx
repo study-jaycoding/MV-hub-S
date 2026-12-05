@@ -104,7 +104,7 @@ export function EditBackupPanel({ docKey, target, edit, onClose }: {
         </div>
         <button type="button" className="ed-link" disabled={busy || offset === 0} onClick={() => setOffset(Math.max(0, offset - 20))}>{t("이전")}</button>{" "}
         <button type="button" className="ed-link" disabled={busy || !listing || offset + 20 >= listing.total_copies} onClick={() => setOffset(offset + 20)}>{t("다음")}</button>
-        <p role="status">{busy ? t("불러오는 중…").replace(/(?:…|\.\.\.)$/, "") : message}</p>
+        <p role="status">{busy ? t("불러오는 중") : message}</p>
       </div>
       <div className="gradestep-actions">
         <button type="button" className="gradestep-btn cancel" onClick={onClose}>{t("닫기")}</button>

@@ -76,7 +76,7 @@ it("an open bulk modal updates both body and button labels when language changes
   expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["취소", "확인"]);
   act(() => setLang("en"));
   act(() => root.render(<GradeStepModal pending={pending} busy onConfirm={noop} onCancel={noop} />));
-  expect(host.querySelector(".gradestep-btn.confirm")?.textContent).toBe("Applying…");
+  expect(host.querySelector(".gradestep-btn.confirm")?.textContent).toBe("Applying");
   expect([...host.querySelectorAll("button")].every((button) => button.disabled)).toBe(true);
 });
 

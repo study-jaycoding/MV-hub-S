@@ -143,7 +143,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
       }
 
       setConnectionChecks((count) => count + 1);
-      flash("DaVinci Resolve 연결과 현재 프로젝트를 확인하는 중…");
+      flash("DaVinci Resolve 연결과 현재 프로젝트를 확인하는 중");
       void getResolveConnectionStatus()
         .then((status) => {
           if (status.status !== "ready") {
@@ -191,7 +191,7 @@ export function useResolveTransferActions({ flash }: UseResolveTransferActionsAr
         flash(
           ahead
             ? `준비된 원본 다시 가져오기를 대기열에 추가했습니다 · 앞 작업 ${ahead}건`
-            : `준비된 원본을 ${status.project_name}(으)로 다시 가져옵니다…`,
+            : `준비된 원본을 ${status.project_name}(으)로 다시 가져옵니다`,
         );
         queueRef.current!.enqueue({
           kind: "retry",

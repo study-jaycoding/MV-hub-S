@@ -3,6 +3,7 @@
 type Listener = () => void;
 
 const dragStarts = new Set<Listener>();
+const dragEnds = new Set<Listener>();
 const added = new Set<Listener>();
 
 export function onPeekGenerationDragStart(listener: Listener): () => void {
@@ -14,6 +15,15 @@ export function onPeekGenerationDragStart(listener: Listener): () => void {
 export function notifyGenerationDragStart(source: Element): void {
   if (!source.closest(".folder-peek")) return;
   dragStarts.forEach((listener) => listener());
+}
+
+export function onPeekGenerationDragEnd(listener: Listener): () => void {
+  dragEnds.add(listener);
+  return () => dragEnds.delete(listener);
+}
+
+export function notifyGenerationDragEnd(): void {
+  dragEnds.forEach(listener => listener());
 }
 
 export function onPeekDropAdded(listener: Listener): () => void {

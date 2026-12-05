@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from .. import active_account, config, db, rbac
 from ..deps import account_author_uids, actor_id, require_project_role
 from ..repo import asset_sync as ledger
-from ..services import asset_backfill, asset_io, asset_sync as sync, asset_sync_cache
+from ..services import asset_backfill, asset_io, asset_sync as sync
 from ..services import shared_connection
 from ..services.async_tools import to_thread_non_abandon
 from ..services.media_types import asset_content_type
@@ -66,8 +66,7 @@ class RegisterIn(BaseModel):
 
 
 def _local_owner(request):
-    account=getattr(getattr(request,'state',None),'account',None)
-    return actor_id(request) if account else (active_account.active_uid() or actor_id(request))
+    return sync.local_owner(request,actor_id)
 
 
 @local_router.get('/generations/{gen_id}/bundle')
@@ -252,21 +251,9 @@ def _response(path, name=None):
         headers={'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Cache-Control':'private, no-cache'})
 
 
-def _remote_cached_file(location_id,request):
-    connection=(_proxy.base_url(),_proxy.token())
-    owner=_local_owner(request)
-    account_key=active_account.account_key() or ''
-    def check_context():
-        db.require_share_operation_epoch()
-        if ((shared_connection.base_url(),shared_connection.token()) != connection
-                or _local_owner(request) != owner or (active_account.account_key() or '') != account_key):
-            raise HTTPException(status_code=409,detail='asset_connection_changed')
-    check_context()
-    # The server repeats its project ACL check even when this PC already has the bytes.
-    info=_proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
-    path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
-        server_origin=connection[0],download=_proxy.stream_download,check_context=check_context)
-    return path,info['name']
+def _remote_cached_file(location_id,request, *, prepare=True, check_operation=None):
+    return sync.remote_cached_file(location_id,request,proxy=_proxy,owner_for=lambda req: _local_owner(req),
+        prepare=prepare,check_operation=check_operation)
 
 
 @router.get('/files/{location_id}')
@@ -319,12 +306,13 @@ def location_info(location_id: str,request: Request):
 @local_router.get('/receipts')
 @local_router.get('/status')
 def local_status(request: Request,project_id: str | None=None):
-    from ..services import asset_destination
+    from ..services import asset_destination, generation_asset_destinations
     owner=_local_owner(request)
     account_key=active_account.account_key() or ''
     with db.get_connection() as conn:
         return {'items':ledger.status_rows(conn,owner,project_id),
                 'destinations': asset_destination.status(conn, owner),
+                'generation_destinations': generation_asset_destinations.status(conn, owner),
                 'summary': {**ledger.transfer_summary(conn,owner,account_key,_proxy.base_url()),
                             'unsendable': asset_backfill.skipped_count(owner,account_key,_proxy.base_url()),
                             'rescanning': asset_backfill.rescanning(owner,account_key,_proxy.base_url())}}
@@ -476,7 +464,9 @@ async def _local_ingest(request,file,original_file_path,target_project_id,target
 
 @local_router.post('/retry')
 def retry(request: Request):
+    from ..services import generation_asset_destinations
     with db.get_connection() as conn:
         ledger.retry_failed(conn,_local_owner(request),active_account.account_key() or '',_proxy.base_url())
+        generation_asset_destinations.retry(conn, _local_owner(request))
     asset_backfill.request_rescan()
     return local_status(request)

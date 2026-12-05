@@ -11,7 +11,7 @@ import { AssetSourcePath } from "./AssetSourcePath";
 // 선택·키는 AssetFolderGrid 가 쥔다 — 카드·목록·표가 같은 선택과 방향키를 쓴다(Jay 10-22 어셋 키보드).
 type Props = Omit<AssetFolderGridProps, "layout"> & AssetFolderSelection;
 
-export function AssetFolderTable({ project, groups, directFiles, scale, fit, lastViewedPath, scrollRef, onScroll, onEnter, onOpenTab, onPreview, selected, setSelected, onGridKeyDown }: Props) {
+export function AssetFolderTable({ project, groups, directFiles, scale, fit, lastViewedPath, scrollRef, onScroll, onEnter, onOpenTab, onPreview, selected, setSelected, onGridKeyDown, onCardMenu }: Props) {
   const t = useT();
   const preview = (file?: AssetNode) => file ? <button type="button"
     className={"assets-folder-table-preview" + (fit === "contain" ? " contain" : "")}
@@ -26,7 +26,7 @@ export function AssetFolderTable({ project, groups, directFiles, scale, fit, las
   return <div ref={scrollRef} onScroll={onScroll} className="assets-folder-grid table assets-folder-table"
     style={{ "--ep-scale": scale } as CSSProperties}
     onClick={(event) => { if (event.target === event.currentTarget) setSelected(null); }}
-    onKeyDown={onGridKeyDown}>
+    onKeyDown={onGridKeyDown} onContextMenu={onCardMenu}>
     {groups.length || directFiles.length ? <table>
       <thead><tr>
         <th scope="col">{t("미리보기")}</th><th scope="col">{t("이름")}</th>

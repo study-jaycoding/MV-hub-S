@@ -503,7 +503,7 @@ export function DashboardView({
   // 요약의 로딩·오류는 '상세' 판 안에서만 — 바깥에서 조기 반환하면 워크스페이스를 고를 때마다 사용량·서브스페이스가 통째로
   // 내려갔다 다시 올라와 깜빡이고 '서브로 연결했지만…' 안내가 사라졌다(2026-10-03 점검 L3-1).
   // 표시할 데이터가 전혀 없을 때만 오류 화면 — 데이터가 있으면 유지하고 배너로 알린다.
-  const detailState = loading && !summary ? <div className="manage-empty">불러오는 중…</div>
+  const detailState = loading && !summary ? <div className="manage-empty">불러오는 중</div>
     : err && !summary ? <div className="manage-empty">불러오기 실패: {err}</div> : null;
   const staleBanner = detailShown && err && summary ? (
     <div className="dash-stale-banner">갱신 실패: {err} — 마지막으로 성공한 데이터를 표시 중입니다</div>

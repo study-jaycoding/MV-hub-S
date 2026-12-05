@@ -39,8 +39,14 @@ interface SceneKeyboardActions {
   /** A 를 누르고 있나 — 누른 채 왼쪽 끌기 = 고른 카드 줄 맞추기(가위 Y 와 같은 방식) */
   onAlignHeldChange: (held: boolean) => void;
   onDelete: () => void;
+  /** 표의 칸 선택 키를 판 단축키보다 먼저 받는다(입력칸·창·보기 모드는 기존 관문을 지난다). */
+  onTableKey?: (event: KeyboardEvent) => boolean;
   /** I — 고른 카드 한 장이 들어갈 수 있는 카드(워크플로 있는 Comfy)면 안으로 들어가고 참 */
   onEnter?: () => boolean;
+  /** U — 하위 페이지면 한 층 위로 가고 참, 맨 위 캔버스면 거짓(키를 쓰지 않음) */
+  onUp?: () => boolean;
+  /** U — '생성 결과' 창이 떠 있으면 창을 닫고 참(노드는 고른 채 — Jay 12-04 시안 ⑱ 추천 5) */
+  onPopupUp?: () => boolean;
   /** GPU 보기 모드(features/canvas/gpu) — 참이면 보는 키(Esc·F 화면 맞춤·모드 바꾸기)만 받고 나머지 보드 키는 거절 안내 */
   isViewMode?: () => boolean;
   onViewRefuse?: () => void;
@@ -96,8 +102,10 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           return;
         }
         const intent = sceneKeyIntent(event, { pickerOpen: false, selectionCount: current.selectionCount() }, matchShortcut);
-        if (intent?.type === "enter") { // 들어가 보기는 보는 동작이다(안은 보기 전용)
-          if (!event.repeat && current.onEnter?.()) event.preventDefault();
+        if (intent?.type === "enter" || intent?.type === "up") { // 들어가 보기·한 층 위로는 보는 동작이다(안은 보기 전용)
+          // '생성 결과' 창이 떠 있으면 편집 모드의 창 분기와 같다 — U = 창 닫기, I = 쉼(Codex 묶음 리뷰 10 [4])
+          if (!event.repeat && (current.isPopupOpen() ? intent.type === "up" && current.onPopupUp?.()
+            : intent.type === "enter" ? current.onEnter?.() : current.onUp?.())) event.preventDefault();
           return;
         }
         const copy = sceneCopyShortcut(event, current.selectionCount());
@@ -144,10 +152,13 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           if (current.onPopupTag()) event.preventDefault();
         } else if (matchShortcut(event, "selectAll")) {
           event.preventDefault(); // 결과 팝업이 떠 있을 때는 선택을 바꾸지 않되, 브라우저의 글자 전체 선택은 막는다
+        } else if (sceneKeyIntent(event, { pickerOpen: false, selectionCount: 0 }, matchShortcut)?.type === "up") {
+          if (current.onPopupUp?.()) event.preventDefault();
         }
         return;
       }
 
+      if ("onTableKey" in current && !current.isPickerOpen() && current.onTableKey?.(event)) { event.preventDefault(); return; }
       const intent = sceneKeyIntent(
         event,
         {
@@ -226,6 +237,9 @@ export function useSceneKeyboardShortcuts(actions: SceneKeyboardActions): void {
           return;
         case "enter":
           if (!event.repeat && current.onEnter?.()) event.preventDefault();
+          return;
+        case "up":
+          if (!event.repeat && current.onUp?.()) event.preventDefault();
           return;
         case "escape":
           return;

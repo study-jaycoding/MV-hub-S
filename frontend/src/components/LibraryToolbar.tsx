@@ -20,6 +20,9 @@ import { ViewControls } from "./common/ViewControls";
 const LIB_LS = makeStore("ch.lib.");
 
 interface Props {
+  // 목록 전환 단추는 탭 줄 맨 앞(SceneBar listView, Jay 12-02) · scale = 목록을 볼 때 보기 창 Card size 가 움직이는 목록 카드 크기(Jay 12-03)
+  // sizeOff = 목록이 리스트 보기 — Card size 를 보이되 막는다(Jay 12-03)
+  canvasView?: { list: boolean; away: boolean; count: number; scale: number; onScale: (v: number) => void; sizeOff?: boolean };
   typeFilter: MediaFilter;
   onTypeFilter: (t: MediaFilter) => void;
   scale: number;
@@ -88,6 +91,7 @@ interface Props {
 }
 
 export function LibraryToolbar({
+  canvasView,
   typeFilter,
   onTypeFilter,
   scale,
@@ -221,15 +225,19 @@ export function LibraryToolbar({
   const menuInFilters = (!boardMode && !!onSetMasonry) || !!canvasMenu;
   // 실패·차단 정리를 단추 창의 Activity 로 옮긴 툴바(필터 창 · 씬 캔버스 창)는 빨간 단추가 없다
   const clearInMenu = (!!workspaceFilter && !!onToggleHideFailed) || !!canvasMenu;
+  // 캔버스 목록을 볼 때는 크기 조절이 보드 줌 대신 목록 카드 크기(Jay 12-03)
+  const listSize = canvasView?.list ? canvasView : null;
+  const zoom = listSize ? undefined : onZoomValue;
   const viewControls = (
     <ViewControls
       fitContain={!fill}
       onToggleFit={onToggleFill}
-      scale={onZoomValue ? (zoomValue ?? 1) : scale}
-      onScale={(v) => (onZoomValue ? onZoomValue(v) : onScale(v))}
-      scaleMin={onZoomValue ? 0.3 : 0.7}
-      scaleMax={onZoomValue ? 2.5 : 1.7}
-      sizeTitle={onZoomValue ? "화면 확대/축소" : "카드 크기"}
+      scale={listSize ? listSize.scale : zoom ? (zoomValue ?? 1) : scale}
+      onScale={(v) => (listSize ? listSize.onScale(v) : zoom ? zoom(v) : onScale(v))}
+      scaleMin={zoom ? 0.3 : 0.7}
+      scaleMax={zoom ? 2.5 : 1.7}
+      sizeTitle={zoom ? "화면 확대/축소" : listSize?.sizeOff ? "리스트 보기에서는 카드 크기를 바꿀 수 없습니다" : "카드 크기"}
+      sizeOff={!!listSize?.sizeOff}
       layout={layout}
       groupByDate={groupByDate}
       onSelectLayout={onLayout}
@@ -237,11 +245,15 @@ export function LibraryToolbar({
       showLayout={!boardMode}
       masonry={masonry}
       onSetMasonry={boardMode ? undefined : onSetMasonry}
-      hideSize={sceneCanvas}
+      hideSize={sceneCanvas && !listSize}
       canvas={canvasMenu}
       t={t}
     />
   );
+  // 모든 캔버스 목록을 볼 때도 윗줄은 캔버스 화면 그대로 — 끝 손잡이가 왼쪽 트리 사이드바를 접는다(Jay 12-02 '그대로 두기'). 다른 창에 떠 있을 때(away)만 개수 줄
+  if (canvasView?.away && !canvasView.list) return <div className="lib-toolbar">
+    <span className="lib-count">{t("캔버스")} · {t("{n}개").replace("{n}", String(canvasView.count))}</span>
+  </div>;
   return (
     <div className="lib-toolbar" ref={barRef} data-float-owner={floatId}>
       {/* 필터 사이드바 여닫기 — 줄 흐름 밖, 사이드바 끝선 위의 손잡이(시안 C). 캔버스는 폴더 사이드바가 있어 표시. */}
@@ -282,8 +294,8 @@ export function LibraryToolbar({
           ? `${t(folderCards.summary.top ? "에피소드" : "컷")} ${folderCards.summary.folders} · ${folderCards.summary.items}${t("건")}`
             + (folderCards.summary.note ? ` · ${folderCards.summary.note}` : "")
           : folderCards?.pending
-          ? `${t(folderCards.pending.top ? "에피소드" : "컷")} · ${t("불러오는 중…")}`
-          : <>{t(typeLabel)} · {count}{countMore ? "+" : ""}{t("건")}{loading && ` · ${t("로딩…")}`}</>}
+          ? `${t(folderCards.pending.top ? "에피소드" : "컷")} · ${t("불러오는 중")}`
+          : <>{t(typeLabel)} · {count}{countMore ? "+" : ""}{t("건")}{loading && ` · ${t("로딩")}`}</>}
       </span>
       {folderCards && (
         <span className="lib-cut-seg" role="group" aria-label={t("폴더 묶음 보기")}>

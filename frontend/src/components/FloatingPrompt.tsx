@@ -79,7 +79,7 @@ export function FloatingPrompt({
           <div className="fp-ws-list">
             {wsFiltered.length === 0 && (
               <span className="fp-ws-empty">
-                {wsOptions.length ? "일치하는 워크스페이스 없음" : "워크스페이스 목록 불러오는 중…"}
+                {wsOptions.length ? "일치하는 워크스페이스 없음" : "워크스페이스 목록 불러오는 중"}
               </span>
             )}
             {wsFiltered.map((w) => (

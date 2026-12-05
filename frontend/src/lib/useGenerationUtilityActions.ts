@@ -30,7 +30,7 @@ export function useGenerationUtilityActions({
     }
     bulkBusyRef.current = true;
     try {
-      flash(`${items.length}개 다운로드 시작…`);
+      flash(`${items.length}개 다운로드 시작`);
       // 파일 이름은 허브가 정한다(프로젝트_폴더_종류_작업자_번호) — 받기 직전에 한 번에 받는다.
       const named = await nameGenerationItems(items);
       const { ok, failed } = await downloadMany(named.items);

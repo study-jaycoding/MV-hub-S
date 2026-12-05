@@ -17,7 +17,32 @@ const text = (id: string, x: number, body = "hello") => ({ id, kind: "text", x, 
 const boardDraw = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   cards: [{ card: text("t", 0), w: 260, h: 120 }], boardDraw, build, selected: new Set(), glow: new Set(), offServer: new Set(), listKind: () => null,
-  lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "이미지", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
+  lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
+});
+
+it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막대만 그린다", () => {
+  const group = { id: "g", x: 100, y: 200, w: 300, h: 200, name: "그룹", count: 2, color: null, collapsed: false, selected: false };
+  const model = buildGpuScene(input({ groups: [{ ...group, locked: true }] }));
+  expect(model.quads.find(quad => quad.id === "group:g")).toBeUndefined();
+  expect(model.requests.find(quad => quad.id === "group:g")).toBeUndefined();
+  expect(model.rects[0]).toMatchObject({ x: 100, y: 200, w: 300, h: 200 });
+  const collapsed = buildGpuScene(input({ groups: [{ ...group, collapsed: true }] }));
+  expect(collapsed.quads.some(quad => quad.id === "group-folded:g")).toBe(true);
+});
+
+it("E: GPU New 이름표도 고를 때만 22px 로고를 굽고 글자는 그리지 않는다 — DOM 알약과 같은 30×26(묶음 리뷰 3 A3)", () => {
+  const card: SceneCard = { id: "n", kind: "generation", x: 100, y: 100 };
+  const cards = [{ card, w: 260, h: 200 }];
+  expect(buildGpuScene(input({ cards })).requests.find(request => request.id === "label:n")).toBeUndefined();
+  const model = buildGpuScene(input({ cards, selected: new Set(["n"]) }));
+  const label = model.requests.find(request => request.id === "label:n")!;
+  expect(label.sources).toEqual(["/logo.svg"]);
+  const drawImage = (...args: unknown[]) => calls.push(args), calls: unknown[][] = [];
+  const image = {} as CanvasImageSource;
+  label.draw({ beginPath() {}, roundRect() {}, fill() {}, drawImage } as never, () => image);
+  expect(calls).toEqual([[image, 4, 2, 22, 22]]);
+  expect(label).toMatchObject({ w: 30, h: 26 });
+  expect(model.quads.find(quad => quad.id === "label:n")).toMatchObject({ x: 100, y: 66, w: 30, h: 26 });
 });
 
 it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", version => {
@@ -31,6 +56,20 @@ it.each([undefined, 1, 2])("set_connections_preserve_role_and_geometry v%s", ver
 });
 
 describe("모습 열쇠", () => {
+  it("어셋 SET 파일 수와 SET List 순서·폴더·태그는 GPU 텍스처 열쇠에 반영된다", () => {
+    const a: SceneCard = { id: "a", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "A", path: "shots/one" }, tagsText: "hero" } };
+    const b: SceneCard = { id: "b", kind: "set", x: 0, y: 0, setCfg: { folder: { projectId: "P", path: "render/two" } } };
+    const list: SceneCard = { id: "list", kind: "list", x: 0, y: 0 };
+    const options = input({ cards: [a, list].map(card => ({ card, w: 260, h: 250 })), listKind: () => "set",
+      build: { ...build, cardsById: new Map([a, b, list].map(c => [c.id, c])), resolvedEdges: [a, b].map(c => ({ id: c.id, from: c.id, to: "list" })), assetFolderCounts: { a: 1 } } });
+    const first = buildGpuScene(options);
+    options.build.assetFolderCounts = { a: 2 }; list.listOrder = ["b", "a"];
+    const changed = buildGpuScene(options);
+    for (const id of ["a", "list"]) expect(changed.requests.find(r => r.id === id)?.key).not.toBe(first.requests.find(r => r.id === id)?.key);
+    const item = buildBoardItem(list, { id: "list", x: 0, y: 0, w: 260, h: 250 }, options.build);
+    expect(item).toMatchObject({ kind: "list", mode: "rows", color: "#e8c341", label: "폴더 2곳 · 어셋 1 · 라이브러리 1",
+      rows: [{ text: "two", setRow: { asset: false, number: 1, parent: "render" } }, { text: "one", setRow: { asset: true, number: 2, parent: "shots", tags: "#hero" } }, { text: "폴더 2곳 · 어셋 1 · 라이브러리 1" }] });
+  });
   it("위치·고름만 바뀌면 열쇠가 같고(다시 굽지 않음), 글이 바뀌면 달라진다", () => {
     const a = buildGpuScene(input()).requests.find((r) => r.id === "t")!;
     const moved = buildGpuScene(input({ cards: [{ card: text("t", 500), w: 260, h: 120 }], selected: new Set(["t"]) })).requests.find((r) => r.id === "t")!;
@@ -41,14 +80,24 @@ describe("모습 열쇠", () => {
     expect(resized.key).not.toBe(a.key);
   });
 
-  it("고름은 테두리(셰이더 값)로만 — 노드 색 2px, 서버에 없는 레퍼런스면 빨강", () => {
+  it("고름은 테두리(셰이더 값)로만 — 노드 색 50% 2px, 서버에 없는 레퍼런스면 빨강 50% · 평소는 옅은 흰색 10%(Jay 12-04 시안 C·투명도 ③)", () => {
     const off = buildGpuScene(input()).cards[0];
-    expect(off.border[3]).toBe(0);
+    expect(off.border).toEqual([1, 1, 1, 0.1]); // scene.css .scene-card 평소 rgba(255, 255, 255, 0.1)
+    expect(off.borderWidth).toBe(2);
+    // 최종(★) 결과는 그림 안 금색 틀이 그 자리 — 흰 틀을 얹지 않는다(DOM 도 .linb-node.final 은 금색)
+    const gen = { id: "g", kind: "generation", x: 0, y: 0, genId: "x" } as unknown as SceneCard;
+    const finalGen = { x: { id: "x", status: "done", is_final: true, shared: false, is_mine: true, assets: [] } } as never;
+    const fin = buildGpuScene(input({ cards: [{ card: gen, w: 260, h: 200 }], build: { ...build, genData: finalGen } })).cards[0];
+    expect(fin.border[3]).toBe(0);
+    const plain = buildGpuScene(input({ cards: [{ card: gen, w: 260, h: 200 }] })).cards[0];
+    expect(plain.border).toEqual([1, 1, 1, 0.1]);
     const on = buildGpuScene(input({ selected: new Set(["t"]) })).cards[0];
     expect(on.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xb5, 0x7a, 0xff]);
+    expect(on.border[3]).toBe(0.5); // scene.css .scene-card.sel 자기 색 50%
     const ref = { id: "r", kind: "reference", x: 0, y: 0, refs: [] } as unknown as SceneCard;
     const red = buildGpuScene(input({ cards: [{ card: ref, w: 260, h: 195 }], selected: new Set(["r"]), offServer: new Set(["r"]) })).cards[0];
     expect(red.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x6b, 0x6b]);
+    expect(red.border[3]).toBe(0.5); // .scene-card.sel.off-server 빨강 50%
   });
 
   it("stableKey 는 키 순서와 무관", () => {
@@ -157,59 +206,75 @@ describe("포트·쌓임(카드에 딸린 조각)", () => {
     expect(rings(none)).toEqual([]);
   });
 
-  it("그룹 머리줄 바탕 = DOM 처럼 색을 안 정한 그룹은 어두운 반투명(강조색을 섞지 않음), 색을 정한 그룹은 그 색 36%", () => {
-    const fills = (color: string | null) => {
-      const m = buildGpuScene(input({ groups: [{ id: "G", x: 0, y: 0, w: 400, h: 300, color, name: "묶음", count: 1, collapsed: false, selected: false }] }));
-      const req = m.requests.find((r) => r.id === "group:G")!;
-      const seen: string[] = [];
-      const g = new Proxy({ fillStyle: "" } as Record<string, unknown>, {
-        get: (t, k: string) => (k === "measureText" ? () => ({ width: 10 }) : k === "fill" ? () => seen.push(String(t.fillStyle)) : k in t ? t[k] : () => {}),
-        set: (t, k: string, v) => { t[k] = v; return true; },
-      });
-      req.draw(g as never, () => null);
-      return seen;
-    };
-    expect(fills(null)[0]).toBe("rgba(20,22,26,0.46)");
-    expect(fills("#ff0000")[0]).not.toBe("rgba(20,22,26,0.46)");
-    // 색 견본(마지막 채움) — DOM 처럼 색을 안 정하면 --border2(어두운 회색), 강조색이 아니다
-    expect(fills(null).at(-1)).toBe("rgba(255,255,255,0.13)");
-    expect(fills("#ff0000").at(-1)).toBe("#ff0000");
-    // 모습 열쇠도 색 지정 여부를 담는다 — 색이 없다가 강조색으로 정해져도(같은 gc) 다시 굽는다
-    const key = (color: string | null) => buildGpuScene(input({ groups: [{ id: "G", x: 0, y: 0, w: 400, h: 300, color, name: "묶음", count: 1, collapsed: false, selected: false }] }))
-      .requests.find((r) => r.id === "group:G")!.key;
-    expect(key(null)).not.toBe(key("#c4e84a"));
-  });
-
-  it("긴 그룹 이름은 개수 알약·오른쪽 단추와 겹치지 않게 잘린다(DOM flex 처럼 남는 폭만, 알약과 접기 칸 사이 6)", () => {
-    for (const count of [1, 123]) {
-      const m = buildGpuScene(input({ groups: [{ id: "G", x: 0, y: 0, w: 400, h: 300, color: null, name: "아주긴그룹이름".repeat(10), count, collapsed: false, selected: false }] }));
-      const req = m.requests.find((r) => r.id === "group:G")!;
-      const texts: Array<[string, number]> = [];
-      const arcs: number[] = [];
-      const g = new Proxy({} as Record<string, unknown>, {
-        get: (t, k: string) => (k === "measureText" ? (s: string) => ({ width: s.length * 7 })
-          : k === "fillText" ? (s: string, x: number) => texts.push([s, x])
-            : k === "arcTo" ? (x1: number) => arcs.push(x1) : k in t ? t[k] : () => {}),
-        set: (t, k: string, v) => { t[k] = v; return true; },
-      });
-      req.draw(g as never, () => null);
-      const pillRight = Math.max(...arcs.slice(-4)); // 개수 알약의 arcTo 넷 — 가장 오른쪽 = 알약 끝
-      const foldCenter = texts.find(([s]) => s === "−")![1];
-      expect(pillRight).toBeLessThanOrEqual(foldCenter - 12 - 6);
-    }
-  });
-
-  it("이름표·결과 수 배지·빛은 그 카드에 딸린다(owner) — 그룹 머리줄은 그룹 층(owner 없음)", () => {
+  it("이름표·결과 수 배지·빛은 그 카드에 딸린다(owner) — 그룹 이름표는 DOM이 맡는다", () => {
     const m = buildGpuScene(input({
       cards: [{ card: gen, w: 260, h: 200 }, { card: text("t", 0), w: 260, h: 120 }], selected: new Set(["t"]), glow: new Set(["g"]), variantCount: () => 2,
       groups: [{ id: "G", x: 0, y: -40, w: 600, h: 300, color: null, name: "묶음", count: 2, collapsed: false, selected: false }],
     }));
     expect(m.quads.find((q) => q.id === "label:t")?.owner).toBe("t");
     expect(m.quads.find((q) => q.id === "multi:g")?.owner).toBe("g");
-    expect(m.quads.find((q) => q.id === "group:G")?.owner).toBeUndefined();
-    // 머리줄은 DOM 처럼 그룹 틀(2px) 안쪽 — 단추 자리가 DOM 실측과 맞게
-    expect(m.quads.find((q) => q.id === "group:G")).toMatchObject({ x: 2, y: -38, w: 596, h: 26 });
+    // 결과 수 배지 = 높이 26 · 카드 위 8px(이름표와 같은 줄) — DOM .scene-multi-badge 와 같은 자리(Jay 12-01)
+    const badge = m.quads.find((q) => q.id === "multi:g")!;
+    expect([badge.h, badge.y]).toEqual([26, 0 - 8 - 26]);
+    // 평소 = 흰색, 고른 카드 = 라임(시안 5) — 모습이 달라 다시 굽는다(모습 열쇠가 다름)
+    const keyOf = (selected: Set<string>) => buildGpuScene(input({
+      cards: [{ card: gen, w: 260, h: 200 }, { card: text("t", 0), w: 260, h: 120 }], selected, glow: new Set(["g"]), variantCount: () => 2,
+      groups: [{ id: "G", x: 0, y: -40, w: 600, h: 300, color: null, name: "묶음", count: 2, collapsed: false, selected: false }],
+    })).requests.find((r) => r.id === "multi:g")!.key;
+    expect(keyOf(new Set(["g"]))).not.toBe(keyOf(new Set(["t"])));
+    expect(m.quads.find((q) => q.id === "group:G")).toBeUndefined();
+    expect(m.rects.some(rect => rect.x === 0 && rect.y === -40 && rect.w === 600)).toBe(true);
     expect(m.rects.filter((r) => r.owner === "g")).toHaveLength(2); // 빛 두 겹
+  });
+});
+
+describe("필터 스포트라이트(Jay 12-03 시안 A · 1.35배+떠오름)", () => {
+  const gen = { id: "g", kind: "generation", x: 100, y: 100, genId: "x" } as unknown as SceneCard;
+  const cards = [{ card: gen, w: 200, h: 100 }, { card: text("t", 400), w: 260, h: 120 }];
+  const base = input({ cards, variantCount: () => 2, selected: new Set(["t"]),
+    lines: [{ d: "M 0 0 L 10 0", cls: "scene-edge idle spot-rest" }, { d: "M 0 0 L 10 0", cls: "scene-edge idle" }],
+    dots: [{ x: 1, y: 1, cls: "scene-dot idle spot-rest" }, { x: 2, y: 2, cls: "scene-dot idle" }],
+    groups: [{ id: "G", x: 0, y: 0, w: 50, h: 50, color: null, name: "", count: 0, collapsed: false, selected: false, dim: true }] });
+
+  it("꺼져 있으면 아무것도 흐리지 않고 크기도 그대로", () => {
+    const m = buildGpuScene({ ...base, lines: [], dots: [], groups: [] });
+    expect(m.cards.map((c) => [c.x, c.y, c.w, c.h, !!c.dim])).toEqual([[100, 100, 200, 100, false], [400, 0, 260, 120, false]]);
+    expect([...m.rects, ...m.quads].some((r) => r.dim)).toBe(false);
+  });
+
+  it("안 맞는 카드는 몸통·딸린 조각(이름표)까지 흐림 · 그룹 틀·선·끝 점은 받은 표시대로", () => {
+    const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
+    const t = m.cards.find((c) => c.id === "t")!;
+    expect([t.dim, t.x, t.w]).toEqual([true, 400, 260]);
+    expect(m.quads.find((q) => q.id === "label:t")?.dim).toBe(true);
+    expect(m.rects[0].dim).toBe(true); // 그룹 틀
+    expect(m.lines[0].color[3]).toBeCloseTo(0.5 * 0.07);
+    expect(m.lines[0].color[0]).toBe(m.lines[0].color[1]); // 흑백
+    expect(m.lines[1].color[3]).toBe(0.5);
+    expect(m.dots.map((d) => !!d.dim)).toEqual([true, false]);
+  });
+
+  it("맞는 카드는 필터 색 테두리 + 빛·그림자 + 가운데 기준 1.35배·위로 3px — 결과 수 배지도 같이 커지고 구운 크기는 그대로", () => {
+    const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
+    const g = m.cards.find((c) => c.id === "g")!;
+    expect(g.dim).toBeFalsy();
+    expect(g.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x45, 0x3a]);
+    // 가운데 (200,150) 기준 — 폭 270·높이 135, 위로 3
+    [200 - 135, 150 - 67.5 - 3, 270, 135].forEach((v, i) => expect([g.x, g.y, g.w, g.h][i]).toBeCloseTo(v));
+    expect(g.borderWidth).toBeCloseTo(2 * 1.35);
+    const owned = m.rects.filter((r) => r.owner === "g");
+    expect(owned.filter((r) => r.under)).toHaveLength(3); // 그림자 = 카드 밑
+    expect(owned.filter((r) => !r.under && r.border[0] === g.border[0])).toHaveLength(2); // 빛 두 겹(필터 색)
+    const badge = m.quads.find((q) => q.id === "multi:g")!;
+    const baked = m.requests.find((r) => r.id === "multi:g")!;
+    expect(badge.h).toBeCloseTo(26 * 1.35);
+    expect(baked.h).toBe(26);
+    expect(badge.y).toBeCloseTo(150 + (100 - 8 - 26 - 150) * 1.35 - 3);
+  });
+
+  it("색이 없으면(S·T) 강조색 테두리", () => {
+    const m = buildGpuScene({ ...base, spot: { color: null, hit: new Set(["g"]) } });
+    expect(m.cards.find((c) => c.id === "g")!.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xc4, 0xe8, 0x4a]);
   });
 });
 

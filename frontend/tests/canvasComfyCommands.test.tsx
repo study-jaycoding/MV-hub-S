@@ -522,6 +522,21 @@ function Harness({ sceneId, chain = false, start, projectId, workspace, getScene
   return null;
 }
 const show = (sceneId = "comfy-session-a", chain = false) => act(() => root.render(<Harness sceneId={sceneId} chain={chain} />));
+it.each(["single", "render"])("어셋 SET List는 Comfy %s 실행 API 이전에 차단한다", async (mode) => {
+  setHubFeatures(["comfy_set_destination_v1"]);
+  try {
+    const cards: SceneCard[] = [
+      { id: "comfy", kind: "comfy", x: 0, y: 0, comfyCfg: { content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } },
+      { id: "set", kind: "set", x: 0, y: 0, setCfg: { folder: { kind: "asset", project: "temporary", path: "" } } },
+      { id: "list", kind: "list", x: 0, y: 0 }, { id: "render", kind: "render", x: 0, y: 0, batchCount: 3 },
+    ];
+    const edges: SceneEdge[] = [{ id: "s-l", from: "set", to: "list" }, { id: "l-c", from: "list", to: "comfy" }, { id: "c-r", from: "comfy", to: "render" }];
+    act(() => root.render(<Harness sceneId="comfy-session-a" start={{ cards, edges }} />));
+    await act(async () => { if (mode === "single") await execution.runComfy("comfy"); else await execution.orchestrateRender("render"); });
+    expect(apiRun).not.toHaveBeenCalled();
+    expect(readCards().find(card => card.id === "comfy")?.comfyCfg).toMatchObject({ status: "failed", error: expect.stringContaining("어셋 SET") });
+  } finally { setHubFeatures([]); }
+});
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); sessionStorage.clear(); localStorage.clear();
   clearSceneHistory("comfy-session-a"); clearSceneHistory("comfy-session-b"); vi.clearAllMocks();

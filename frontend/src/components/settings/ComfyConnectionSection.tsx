@@ -77,7 +77,7 @@ export function ComfyConnectionSection({ onSummary }: { onSummary?: (summary: st
     return (
       <section className="settings-section">
         <h4>ComfyUI</h4>
-        <p className="settings-hint">{msg || "불러오는 중…"}</p>
+        <p className="settings-hint">{msg || "불러오는 중"}</p>
       </section>
     );
   }
@@ -96,7 +96,7 @@ export function ComfyConnectionSection({ onSummary }: { onSummary?: (summary: st
 
   const save = async () => {
     setSaving(true);
-    setMsg("저장 중…");
+    setMsg("저장 중");
     try {
       const body: Partial<Omit<ComfySettings, "has_api_key" | "team_key">> = {
         comfy_url: s.comfy_url,
@@ -124,7 +124,7 @@ export function ComfyConnectionSection({ onSummary }: { onSummary?: (summary: st
       return;
     }
     setChecking(true);
-    setMsg("연결 확인 중…");
+    setMsg("연결 확인 중");
     try {
       const r = await comfyApi.health();
       setMsg(r.alive ? `✓ 연결됨 (${r.target})` : `✗ 응답 없음 (${r.target})`);
@@ -234,10 +234,10 @@ export function ComfyConnectionSection({ onSummary }: { onSummary?: (summary: st
 
       <div className="settings-actions-row">
         <button className="settings-action" onClick={save} disabled={saving || checking || !hasUnsavedChanges}>
-          {saving ? "저장 중…" : "저장"}
+          {saving ? "저장 중" : "저장"}
         </button>
         <button className="settings-action" onClick={checkHealth} disabled={saving || checking || hasUnsavedChanges}>
-          {checking ? "연결 확인 중…" : hasUnsavedChanges ? "저장 후 연결 확인" : "연결 확인"}
+          {checking ? "연결 확인 중" : hasUnsavedChanges ? "저장 후 연결 확인" : "연결 확인"}
         </button>
       </div>
       {/* 연결 결과(msg)는 접기 밖 캡션에 상시 표시(Jay 요청 — Resolve·업데이트 섹션과 같은 패턴) */}

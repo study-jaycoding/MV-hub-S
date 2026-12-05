@@ -48,6 +48,13 @@ it("미디어가 없으면 아무것도 넘기지 않는다", () => {
   expect(onDropFile).not.toHaveBeenCalled();
 });
 
+it("생성 형식이 함께 온 Windows 파일도 첫 미디어를 연다", () => {
+  const png = file("original.png","image/png");
+  const types = ["Files","application/x-ch-genlist","application/x-ch-gen"];
+  expect(send("dragover",[png],types).defaultPrevented).toBe(true);
+  send("drop",[png],types); expect(onDropFile).toHaveBeenCalledExactlyOnceWith(png);
+});
+
 it("파일을 끄는 동안 탭 줄이 빛나고 새 탭 자리가 보이며, 놓으면 꺼진다", () => {
   const over = send("dragover", [file("a.png", "image/png")]);
   expect(over.defaultPrevented).toBe(true);

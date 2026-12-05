@@ -13,6 +13,11 @@ vi.mock("../src/lib/scenes", async original => ({
   ...await original<typeof import("../src/lib/scenes")>(),
   listScenes: () => io.working, listPersistedScenes: () => io.stored,
   confirmSceneWrite: <T,>(run: () => T) => ({ value: run(), confirmed: io.confirmed }),
+  // 작업본의 존재·카메라만 읽기(사본 없음 — canvas flush 의 존재 확인) — 가짜 작업본과 같은 씬을 본다
+  readSceneCamera: (_projectId: string | null, sceneId: string) => {
+    const scene = io.working.find(item => item.id === sceneId);
+    return scene ? { exists: true, ...(scene.camera ? { camera: scene.camera } : {}) } : { exists: false };
+  },
 }));
 
 let root: Root, host: HTMLDivElement;

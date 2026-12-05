@@ -114,6 +114,13 @@ export function SceneWorkspaceMenu({
     setTop(Math.max(8, Math.min(target.y - height, room - height)));
   }, [target.x, target.y, options.length, loading, viewport]);
 
+  // 넘치는 글자만 끝을 흐린다('…' 금지, 묶음 리뷰 6 A4) — 이름 칸·지금 지정·목록 이름을 그릴 때마다 잰다(목록 화면 이름과 같은 방식)
+  useLayoutEffect(() => {
+    ref.current?.querySelectorAll<HTMLElement>(".scene-ws-menu-name, .scene-ws-menu-now, .scene-ws-item-name").forEach(el => {
+      el.dataset.overflow = String(el.scrollWidth > el.clientWidth);
+    });
+  });
+
   // 머리줄에 보여줄 '지금 지정' — 목록에 같은 id 가 있으면 현재 이름을 쓴다(이름이 바뀌어도 맞게).
   const currentLabel = target.current
     ? options.find((option) => option.id === target.current?.id)?.name || target.current.name || target.current.id
@@ -158,7 +165,7 @@ export function SceneWorkspaceMenu({
         >
           <span className="scene-ws-item-name">None</span>
         </button>
-        {loading && !options.length ? <div className="scene-ws-empty">불러오는 중…</div> : null}
+        {loading && !options.length ? <div className="scene-ws-empty">불러오는 중</div> : null}
         {!loading && !options.length ? (
           <div className="scene-ws-empty">고를 수 있는 워크스페이스가 없습니다.</div>
         ) : null}

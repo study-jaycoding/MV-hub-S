@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { ChevronIcon } from "../common/ViewIcons";
 import { WorkspaceMark } from "../common/WorkspaceMark";
+import { useTabStrip } from "../../lib/useTabStrip";
 import { useT } from "../../lib/i18n";
 import { useDragKeyHold, useKeyOwner } from "../../lib/keyGate";
 import { dropIndexAt } from "../../lib/sceneWorkspace";
@@ -75,7 +77,13 @@ export function FolderTabs({ tabs, active, project = "", label = "에셋 폴더 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drag?.active]);
   useEffect(() => () => window.clearTimeout(suppressTimer.current), []);
-  return <div className="scene-bar assets-folder-tabs" role="tablist" aria-label={t(label)}>
+  // 캔버스 탭 줄과 같은 크롬 탭 모양·넘김(scene-tabstrip·useTabStrip, Jay 12-02) — 넘치면 가려진 쪽 ‹ › 로 줄을 돌리고, 넘치는 이름만 끝을 흐린다
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const strip = useTabStrip(scrollRef, [active, ...tabs.map((tab) => `${tab.id}:${tab.view.name ?? ""}:${tab.view.dir}`)].join("\n"), active);
+  return <div className="scene-bar assets-folder-tabs scene-tabstrip" role="tablist" aria-label={t(label)}>
+    {strip.left && <button type="button" className="scene-tabnav" aria-label={t("이전")} title={t("이전")}
+      onClick={() => strip.page(-1)}><ChevronIcon dir="left" /></button>}
+    <div ref={scrollRef} className={"scene-tabscroll" + (strip.left ? " cut-l" : "") + (strip.right ? " cut-r" : "")}>
     {tabs.map((tab, index) => {
       const tabProject = tab.view.project ?? project;
       const name = tab.view.name || tab.view.dir.split("/").pop() || tabProject || t("전체");
@@ -107,5 +115,8 @@ export function FolderTabs({ tabs, active, project = "", label = "에셋 폴더 
       </span></Fragment>;
     })}
     {drag?.active && drag.beforeId === null && <span className="scene-drop-line" />}
+    </div>
+    {strip.right && <button type="button" className="scene-tabnav" aria-label={t("다음")} title={t("다음")}
+      onClick={() => strip.page(1)}><ChevronIcon dir="right" /></button>}
   </div>;
 }

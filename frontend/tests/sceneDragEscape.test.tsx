@@ -118,7 +118,7 @@ const grab = (id: string, x: number, y: number) => act(async () => {
   card(id).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: x, clientY: y }));
 });
 const grabHead = (groupId: string, x: number, y: number) => act(async () => {
-  host.querySelector<HTMLElement>(`.scene-group[data-group-id="${groupId}"] .scene-group-hd`)!
+  host.querySelector<HTMLElement>(`.scene-group-hd[data-group-id="${groupId}"]`)!
     .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: x, clientY: y }));
 });
 const pressHandle = (el: HTMLElement, x: number, y: number) => act(async () => {

@@ -960,15 +960,8 @@ def project_tree(
             )
         except Exception:  # noqa: BLE001 — 감시 등록 실패가 트리 조회를 막지 않게
             pass
-        return {
-            "project": project,
-            "name": project,
-            "children": asset_tree.read_combined_tree(
-                ASSETS_ROOT,
-                _INTERNAL_FOLDERS,
-                fresh=fresh,
-            ),
-        }
+        tree_read = asset_tree.read_combined_tree_snapshot(ASSETS_ROOT, _INTERNAL_FOLDERS, fresh=fresh)
+        return {"project": project, "name": project, "children": tree_read.children, "complete": tree_read.complete}
     info = _project_dir_info(project, request)
     if not info:
         raise HTTPException(status_code=404, detail=f"프로젝트 없음: {project}")
@@ -984,7 +977,7 @@ def project_tree(
         )
     except Exception:  # noqa: BLE001 — 감시 등록 실패가 트리 조회를 막지 않게
         pass
-    tree_read = asset_tree.read_project_tree(
+    tree_read = asset_tree.read_project_tree_snapshot(
         proj_dir,
         fresh=fresh,
         hidden_names=_tree_hidden_names(project, auto_project=auto_project),
@@ -997,7 +990,7 @@ def project_tree(
         media = asset_tree.collect_media(children, proj_dir)
         if media and not thumbs.prewarm_recently(str(proj_dir)):
             background.add_task(thumbs.prewarm_asset_thumbs, media)  # 두 버킷(256/512) 파일 단위 워밍
-    return {"project": project, "name": proj_dir.name, "children": children}
+    return {"project": project, "name": proj_dir.name, "children": children, "complete": tree_read.complete}
 
 
 def project_tree_snapshot(request: Request, project: str):
@@ -1190,24 +1183,9 @@ async def _upload_assets(request, project, dir, files):
         return await _queue_folder_upload(request, project, dir, files)
     # SMB 경로 해석(_safe_project_dir — 죽은 NAS 는 최대 수십 초)·목적지 검사·배치 검증을
     # 스레드로(R7 2-G') — async 라우트 위 동기 파일시스템 대기가 전체 요청을 세웠다.
-    def _resolve_destination() -> tuple[Path, Path]:
-        proj_dir_local = _safe_project_dir(project, request)
-        if not proj_dir_local:
-            raise HTTPException(status_code=404, detail=f"프로젝트 없음: {project}")
-        # 합본(imp/cap)은 물리 폴더가 아니라 ASSETS_ROOT 뷰다. 루트(빈 dir)로 드롭하면 파일이
-        # ASSETS_ROOT 최상위에 저장돼 합본 트리에 안 보이고 루트를 오염시킨다 → imports 폴더로.
-        nonlocal dir
-        if project == _COMBINED_INTERNAL and not dir:
-            dir = _PROMPT_IMPORT_PROJECT
-        dest_local = (
-            _safe_project_resolve(project, proj_dir_local, dir) if dir else proj_dir_local
-        )
-        if not dest_local or not dest_local.is_dir():
-            raise HTTPException(status_code=400, detail="대상 폴더 없음")
-        _validate_upload_batch(files)
-        return proj_dir_local, dest_local
-
-    proj_dir, dest = await asyncio.to_thread(_resolve_destination)
+    _validate_upload_batch(files)
+    target = await to_thread_non_abandon(_upload_target, request, project, dir)
+    proj_dir, dest = target['project_dir'], target['directory']
 
     saved: list[str] = []
     skipped: list[str] = []
@@ -1224,50 +1202,139 @@ async def _upload_assets(request, project, dir, files):
     return {"saved": saved, "skipped": skipped, "registered": registered}
 
 
-async def _queue_folder_upload(request, project, relative_dir, files):
+def generation_destinations(request: Request, items: list[dict], workspace: dict, owner: str) -> list[dict]:
+    from ..services import asset_destination_admission as admission
+    destinations = []
+    seen = set()
+    try:
+        _assets_access.require_local_assets(request)
+        for item in items:
+            normalized = admission.normalize_request(item["project"], item["dir"], item.get("project_id"))
+            destination = folder_destination(request, normalized["project"], normalized["dir"], owner,
+                project_id=normalized.get("project_id"), workspace=workspace, strict=True)
+            key = (destination["kind"], destination.get("project_id") or destination["project_name"], destination["relative_dir"])
+            if key not in seen:
+                seen.add(key)
+                root = destination.pop("root_path")
+                if _restore_state() is not None:
+                    root = asset_mounts.canonical_path(root)
+                destination["root_fingerprint"] = admission.root_fingerprint(root)
+                destinations.append(destination)
+    except admission.DestinationError as exc:
+        raise HTTPException(exc.status, str(exc), headers={"X-MVHub-Submission": "not-started"}) from None
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "X-MVHub-Submission": "not-started"}
+        raise
+    return destinations
+
+
+def folder_destination(request, project, relative_dir, owner, *, project_id=None, workspace=None, strict=False):
+    from ..services import asset_destination
+    from ..deps import require_project_role
+    from ..services import asset_destination_admission as admission
+    state = _restore_state()
+    if project in _INTERNAL_FOLDERS:
+        if project_id:
+            raise HTTPException(409, "asset_destination_project_identity_changed")
+        return admission.admit({"kind": "internal", "root_path": str(ASSETS_ROOT / project),
+            "project_name": project, "relative_dir": relative_dir}, require_directory=strict)
+    registered = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
+    manual = registered if registered and _allowed_mount(state, registered, owner) else None
+    with get_connection() as conn:
+        identity = repo.resolve_project_name(conn, project)
+        known = repo.known_project_name(conn, project)
+    if strict:
+        if project_id and (not identity or identity["id"] != project_id):
+            raise HTTPException(409, "asset_destination_project_identity_changed")
+        if registered and identity:
+            raise HTTPException(409, "asset_destination_project_name_collision")
+        if identity:
+            row = repo.get_project(identity["id"])
+            if not row or row.get("archived"):
+                raise HTTPException(404, "asset_destination_project_not_found")
+            require_project_role(request, identity["id"], *rbac.PROJECT_ROLES)
+            from ..workspace_context import require_matching_project_workspace
+            require_matching_project_workspace(identity["id"], workspace, get_project=repo.get_project)
+    auto = None if registered else next((m for m in _auto_project_mounts(request)
+        if identity and m["project_id"] == identity["id"]
+        and _allowed_mount(state, m, owner)), None)
+    mount = manual or auto
+    if mount:
+        if auto:
+            require_project_role(request, auto["project_id"], *rbac.PROJECT_ROLES)
+        root = Path(mount["path"]).expanduser()
+        if not root.is_absolute():
+            raise HTTPException(status_code=400, detail="대상 폴더 절대 경로가 필요합니다")
+        if state is not None:
+            root = Path(str(path_comparison_key(_resolve_mount_path(str(root)) or root)))
+        return admission.admit({"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
+                "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir}, require_directory=strict)
+    if registered or known:
+        raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
+    if not project or asset_destination.validate_relative(project) != project or "/" in project:
+        raise HTTPException(status_code=404, detail="프로젝트 없음")
+    local_root = safe_join(ASSETS_ROOT, project)
+    if local_root is None or not asset_mounts.allowed(state, project, local_root) or not local_root.is_dir():
+        raise HTTPException(status_code=404, detail="프로젝트 없음")
+    return admission.admit({"kind": "internal", "root_path": os.path.normpath(str(local_root)),
+            "project_name": project, "relative_dir": relative_dir}, require_directory=strict)
+
+
+def _upload_target(request, project, relative_dir):
     from .. import active_account
     from ..services import asset_destination
+    if project in _INTERNAL_FOLDERS or project == _COMBINED_INTERNAL:
+        proj_dir = _safe_project_dir(project, request)
+        if not proj_dir:
+            raise HTTPException(404, "프로젝트 없음")
+        if project == _COMBINED_INTERNAL and not relative_dir:
+            relative_dir = _PROMPT_IMPORT_PROJECT
+        dest = _safe_project_resolve(project, proj_dir, relative_dir) if relative_dir else proj_dir
+        if not dest or not dest.is_dir():
+            raise HTTPException(400, "대상 폴더 없음")
+        return {'project_dir': proj_dir, 'directory': dest, 'destination': None}
     account = getattr(getattr(request, "state", None), "account", None)
     owner = actor_id(request) if account else (active_account.active_uid() or actor_id(request))
-    _validate_upload_batch(files)
     try:
         relative_dir = asset_destination.validate_relative(relative_dir)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    def admission():
-        from ..deps import require_project_role
-        state = _restore_state()
-        registered = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
-        manual = registered if registered and _allowed_mount(state, registered, owner) else None
-        with get_connection() as conn:
-            identity = repo.resolve_project_name(conn, project)
-            known = repo.known_project_name(conn, project)
-        auto = None if registered else next((m for m in _auto_project_mounts(request)
-            if identity and m["project_id"] == identity["id"]
-            and _allowed_mount(state, m, owner)), None)
-        mount = manual or auto
-        if mount:
-            if auto:
-                require_project_role(request, auto["project_id"], *rbac.PROJECT_ROLES)
-            root = Path(mount["path"]).expanduser()
-            if not root.is_absolute():
-                raise HTTPException(status_code=400, detail="대상 폴더 절대 경로가 필요합니다")
-            if state is not None:
-                root = Path(str(path_comparison_key(_resolve_mount_path(str(root)) or root)))
-            return {"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
-                    "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir}
-        if registered or known:
-            raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
-        if not project or asset_destination.validate_relative(project) != project or "/" in project:
-            raise HTTPException(status_code=404, detail="프로젝트 없음")
-        local_root = safe_join(ASSETS_ROOT, project)
-        if local_root is None or not asset_mounts.allowed(state, project, local_root) or not local_root.is_dir():
-            raise HTTPException(status_code=404, detail="프로젝트 없음")
-        return {"kind": "internal", "root_path": os.path.normpath(str(local_root)),
-                "project_name": project, "relative_dir": relative_dir}
-    destination = await to_thread_non_abandon(admission)
+    destination = folder_destination(request, project, relative_dir, owner)
     local = ASSETS_ROOT / _PROMPT_IMPORT_PROJECT
-    await to_thread_non_abandon(local.mkdir, parents=True, exist_ok=True)
+    local.mkdir(parents=True, exist_ok=True)
+    return {'directory': local, 'destination': destination, 'owner': owner}
+
+
+def _commit_upload_file(request, project, target, tmp, size, digest, name, *, reuse=False):
+    from ..services import asset_destination, asset_sync
+    kind, directory = _media_type(name), target['directory']
+    if target['destination'] is None:
+        path = (_find_or_commit_media(tmp, directory, name, digest, kind, size)[0] if reuse
+                else _commit_unique_tmp(tmp, directory, name))
+        relative = path.relative_to(target['project_dir']).as_posix()
+        receipt = _register_import_sync(request, path, f"asset:{project}|{relative}", digest, size, kind, None)
+        if receipt.get('sync_state') != 'registration_failed':
+            asset_sync.wake()
+        return {'saved': relative, 'registered': receipt}
+    path, _ = _find_or_commit_media(tmp, directory, name, digest, kind, size)
+    file_path = f"asset:{_PROMPT_IMPORT_PROJECT}|{path.name}"
+    try:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            receipt = asset_destination.register(conn, path=path, file_path=file_path, digest=digest,
+                size=size, media_type=kind, owner=target['owner'], destination=target['destination'], name=name)
+        asset_sync.wake()
+        return {'queued': receipt}
+    except Exception:
+        return {'queued': {"name": name, "file_path": file_path, "asset_content_id": "sha256:" + digest,
+                           "sync_state": "registration_failed"}}
+
+
+async def _queue_folder_upload(request, project, relative_dir, files):
+    from ..services import asset_destination
+    _validate_upload_batch(files)
+    target = await to_thread_non_abandon(_upload_target, request, project, relative_dir)
+    local = target['directory']
     queued, skipped = [], []
     for up in files:
         name = Path((up.filename or "").replace("\\", "/")).name
@@ -1287,18 +1354,8 @@ async def _queue_folder_upload(request, project, relative_dir, files):
             if not size:
                 skipped.append(name)
                 continue
-            def commit():
-                path, _ = _find_or_commit_media(tmp, local, name, digest, media_type, size)
-                file_path = f"asset:{_PROMPT_IMPORT_PROJECT}|{path.name}"
-                try:
-                    with get_connection() as conn:
-                        conn.execute("BEGIN IMMEDIATE")
-                        return asset_destination.register(conn, path=path, file_path=file_path, digest=digest,
-                            size=size, media_type=media_type, owner=owner, destination=destination, name=name)
-                except Exception:
-                    return {"name": name, "file_path": file_path, "asset_content_id": "sha256:" + digest,
-                            "sync_state": "registration_failed"}
-            queued.append(await to_thread_non_abandon(commit))
+            result = await to_thread_non_abandon(_commit_upload_file, request, project, target, tmp, size, digest, name)
+            queued.append(result['queued'])
         finally:
             await to_thread_non_abandon(tmp.unlink, missing_ok=True)
     return {"saved": [], "skipped": skipped, "queued": queued}
@@ -1336,10 +1393,10 @@ async def _upload_files_loop(
         # 원자적 확정(hardlink/O_EXCL — 덮어쓰기·race 방지)도 스레드로(R7 2-G') —
         # non-abandon(코덱스 P1): 취소돼도 커밋 스레드 완료까지 대기.
         commit_attempted[0] = True  # 취소돼도 finally 의 트리 무효화가 돌게 먼저 표시
-        target = await to_thread_non_abandon(_commit_unique_tmp, tmp, dest, raw)
-        saved.append(target.relative_to(proj_dir).as_posix())
-        registered.append(await to_thread_non_abandon(_register_import_sync, request, target,
-            f"asset:{project}|{saved[-1]}", digest, size, _media_type(raw), None))
+        result = await to_thread_non_abandon(_commit_upload_file, request, project,
+            {'directory': dest, 'project_dir': proj_dir, 'destination': None}, tmp, size, digest, raw)
+        saved.append(result['saved'])
+        registered.append(result['registered'])
 
 
 def _register_import_sync(request, path, file_path, digest, size, media_type, target_project_id):
@@ -2430,6 +2487,15 @@ class NativeDragIn(BaseModel):
     started_at_ms: int = Field(ge=0)
 
 
+class NativeGenerationDragIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    generation_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=100)
+    started_at_ms: int = Field(ge=0)
+    prepare: bool = False
+    cache_only: bool = False
+    grabbed_id: Optional[Annotated[str, Field(min_length=1, max_length=200)]] = None
+
+
 _native_drag_lock = threading.Lock()
 
 
@@ -2527,6 +2593,279 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
         raise HTTPException(503, "Windows 파일 드래그 결과를 확인하지 못했습니다. 놓은 폴더를 먼저 확인해주세요. 원본 파일은 이동하지 않았습니다.") from None
     finally:
         _native_drag_lock.release()
+
+
+async def _generation_drag_files(body, request, check_context):
+    from urllib.parse import quote
+    from .. import active_account, config
+    from ..deps import account_author_uids
+    from ..services import media_cache, asset_sync
+    from . import _proxy
+
+    paths, generation_ids, states, seen = [], [], [], set()
+    library = body.grabbed_id is not None
+    prepare = body.prepare and not body.cache_only
+    account = getattr(request.state, "account", None) or {}
+    owners = set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
+    owners.discard(None)
+    for generation_id in dict.fromkeys(body.generation_ids):
+        check_context()
+        generation = await to_thread_non_abandon(repo.get_generation, generation_id)
+        own = bool(generation and generation.get("creator_uid") in owners)
+        # Unattributed, private legacy rows belong only to this account's local DB.
+        own = own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
+        if not own:
+            try:
+                if not _proxy.proxying():
+                    generation = None
+                else:
+                    generation = await to_thread_non_abandon(
+                        _proxy.proxy_json, "GET", "/api/generations/" + quote(generation_id, safe=""))
+                    if not isinstance(generation, dict) or generation.get("id") != generation_id or not generation.get("shared"):
+                        generation = None
+            except HTTPException:
+                check_context()
+                generation = None
+        check_context()
+        count = 0
+        allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
+        if allowed:
+            for asset in generation.get("assets") or []:
+                check_context()
+                if asset.get("type") not in ("image", "video", "audio"):
+                    continue
+                source = asset.get("file_path") or ""
+                target = None
+                try:
+                    if source.startswith("asset-sync:"):
+                        location_id = source[len("asset-sync:"):]
+                        import re
+                        if not re.fullmatch("[a-f0-9]{32}", location_id):
+                            continue
+                        target, _ = await to_thread_non_abandon(
+                            asset_sync.remote_cached_file, location_id, request,
+                            proxy=_proxy, owner_for=lambda req: asset_sync.local_owner(req, actor_id),
+                            prepare=prepare, check_operation=check_context)
+                    else:
+                        if own and source.startswith("/media/"):
+                            target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
+                        if target is None or not target.is_file() or target.stat().st_size == 0:
+                            url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
+                            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                                continue
+                            relative = (await media_cache.cache_url(url, before_download=check_context) if prepare
+                                        else await to_thread_non_abandon(media_cache.cached_rel_for, url))
+                            check_context()
+                            target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
+                    check_context()
+                    if (target is None or not target.is_file() or target.stat().st_size <= 0
+                            or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
+                        continue
+                    key = str(path_comparison_key(target))
+                    if library:
+                        count += 1
+                    if key.casefold() in seen:
+                        continue
+                    seen.add(key.casefold())
+                    paths.append(key)
+                    if not library:
+                        count += 1
+                    if len(paths) > 100:
+                        raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+                except (OSError, HTTPException) as exc:
+                    check_context()
+                    if isinstance(exc, HTTPException) and exc.status_code == 422:
+                        raise
+                    continue
+        if count or (library and allowed):
+            generation_ids.append(generation_id)
+        if allowed or not (library or body.cache_only):
+            states.append({"generation_id": generation_id, "files": count, "state": "ready" if count else "unavailable"})
+    return paths, generation_ids, states
+
+
+@contextlib.asynccontextmanager
+async def _generation_request(request):
+    from .. import active_account, db
+    from ..services import shared_connection, asset_sync
+    from . import _proxy
+
+    require_loopback_browser_request(request, "원본 파일 가져오기는 이 PC의 로컬 허브에서만 가능합니다")
+    if shared_connection.is_shared_team_server():
+        raise HTTPException(403, "원본 파일 가져오기는 이 PC의 로컬 허브에서만 가능합니다")
+    if not request.headers.get(EXPECT_ACCOUNT_HEADER):
+        raise HTTPException(409, "계정이 바뀌었습니다. 새로고침 후 다시 시도해주세요.")
+    if AUTH_ENABLED and not getattr(request.state, "account", None):
+        raise HTTPException(401, "로그인이 필요합니다")
+    def capture_context():
+        with active_account.transition_lock:
+            operation = asset_sync.capture_local_operation(request)
+            with db.pinned_share_operation(operation):
+                return operation, active_account.account_epoch(), (shared_connection.base_url(), shared_connection.token())
+    operation, epoch, connection = await to_thread_non_abandon(capture_context)
+    cancelled = threading.Event()
+    owner_task = asyncio.current_task()
+
+    def check_context():
+        db.require_share_operation_epoch()
+        if (cancelled.is_set() or active_account.account_epoch() != epoch
+                or (shared_connection.base_url(), shared_connection.token()) != connection):
+            raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
+
+    async def watch_context():
+        while not cancelled.is_set():
+            try:
+                check_context()
+                if owner_task.cancelling() or await request.is_disconnected():
+                    cancelled.set()
+                    return
+            except (HTTPException, db.DatabaseEpochChanged):
+                cancelled.set()
+                return
+            await asyncio.sleep(0.02)
+
+    try:
+        with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
+            check_context()
+            watcher = asyncio.create_task(watch_context())
+            try:
+                yield cancelled, check_context
+            finally:
+                cancelled.set()
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, "자료가 바뀌었습니다. 다시 시도해주세요.") from None
+    except TimeoutError:
+        raise
+    except OSError:
+        raise HTTPException(503, "원본 파일을 준비하지 못했습니다. 다시 시도해주세요.") from None
+
+
+@router.post("/native-drag-generations", dependencies=[Depends(_require_local_assets)])
+async def native_drag_generations(body: NativeGenerationDragIn, request: Request):
+    locked = False
+    try:
+        async with _generation_request(request) as (cancelled, check_context):
+            if not body.cache_only and not windows_drag.available():
+                raise HTTPException(400, "원본 파일 드래그는 Windows 로컬 허브에서만 지원됩니다")
+            planning = body.prepare or body.cache_only
+            if not planning:
+                locked = _native_drag_lock.acquire(blocking=False)
+                if not locked:
+                    raise HTTPException(409, "이미 파일을 끌고 있습니다. 먼저 놓거나 Esc로 취소해주세요.")
+                if not windows_drag.start_is_current(body.started_at_ms):
+                    return {"dropped": False, "reason": "expired"}
+            source_window = None if planning else windows_drag.capture_source()
+            if not planning and source_window is None:
+                return {"dropped": False}
+            paths, ids, states = await _generation_drag_files(body, request, check_context)
+            check_context()
+            if planning:
+                return {"ready": bool(paths), "items": states, "generation_ids": ids, "files": len(paths)}
+            if not windows_drag.start_is_current(body.started_at_ms):
+                return {"dropped": False, "reason": "expired"}
+            if not paths:
+                return {"dropped": False, "reason": "unavailable"}
+            representative = body.grabbed_id if body.grabbed_id in ids else ids[0]
+            payload = [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", representative)]
+            dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, payload,
+                                                   body.started_at_ms, cancelled, source_window)
+            check_context()
+            return {"dropped": dropped}
+    except TimeoutError:
+        return {"dropped": False, "reason": "expired"}
+    finally:
+        if locked:
+            _native_drag_lock.release()
+
+
+class GenerationImportIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    project: str = Field(min_length=1, max_length=200)
+    dir: str = Field(default="", max_length=4096)
+    generation_ids: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(min_length=1, max_length=100)
+
+
+def _copy_generation_original(source, directory, remaining, check_context):
+    # Only the disposable copy may reach commit helpers, which move/unlink their input.
+    temporary = None
+    try:
+        with Path(source).open('rb') as original, tempfile.NamedTemporaryFile(dir=directory, suffix='.part', delete=False) as output:
+            temporary = Path(output.name)
+            digest, size = hashlib.sha256(), 0
+            while chunk := original.read(asset_io.UPLOAD_CHUNK_SIZE):
+                check_context()
+                size += len(chunk)
+                if size > asset_io.UPLOAD_MAX_BYTES:
+                    raise _UploadTooLarge()
+                if size > remaining:
+                    raise HTTPException(413, "한 번에 올릴 수 있는 파일 합계가 너무 큽니다")
+                digest.update(chunk)
+                output.write(chunk)
+            check_context()
+        return temporary, size, digest.hexdigest()
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+@router.post("/import-generations", dependencies=[Depends(_require_local_assets)])
+async def import_generations(body: GenerationImportIn, request: Request):
+    from types import SimpleNamespace
+    staged = []
+    async with _generation_request(request) as (_cancelled, check_context):
+        paths, _ids, states = await _generation_drag_files(NativeGenerationDragIn(
+            generation_ids=body.generation_ids, started_at_ms=0, prepare=True), request, check_context)
+        check_context()
+        target = await to_thread_non_abandon(_upload_target, request, body.project, body.dir)
+        local = ASSETS_ROOT / _PROMPT_IMPORT_PROJECT
+        await to_thread_non_abandon(local.mkdir, parents=True, exist_ok=True)
+        skipped, accepted = [], []
+        for source in paths:
+            size = await to_thread_non_abandon(lambda path=source: Path(path).stat().st_size)
+            if size > asset_io.UPLOAD_MAX_BYTES:
+                skipped.append(Path(source).name)
+            else:
+                accepted.append((source, size))
+        _validate_upload_batch([SimpleNamespace(size=size, file=None) for _path, size in accepted])
+        result = {'saved': [], 'skipped': skipped, 'queued' if target['destination'] is not None else 'registered': [],
+                  'excluded_generations': sum(not item['files'] for item in states)}
+        total = 0
+        try:
+            for source, _size in accepted:
+                check_context()
+                try:
+                    def stage():
+                        copied = _copy_generation_original(source, local, _UPLOAD_TOTAL_MAX_BYTES - total, check_context)
+                        staged.append((*copied, Path(source).name))
+                        return copied
+                    tmp, size, digest = await to_thread_non_abandon(stage)
+                except _UploadTooLarge:
+                    skipped.append(Path(source).name)
+                    continue
+                if not size:
+                    staged.pop()
+                    await to_thread_non_abandon(tmp.unlink, missing_ok=True)
+                    skipped.append(Path(source).name)
+                    continue
+                total += size
+            for tmp, size, digest, name in staged:
+                def commit():
+                    check_context()
+                    return _commit_upload_file(request, body.project, target, tmp, size, digest, name, reuse=True)
+                stored = await to_thread_non_abandon(commit)
+                check_context()
+                for key, value in stored.items():
+                    result[key].append(value)
+            return result
+        finally:
+            for tmp, _size, _digest, _name in staged:
+                await to_thread_non_abandon(tmp.unlink, missing_ok=True)
+            if target['destination'] is None and staged:
+                asset_tree.invalidate_project_tree(target['project_dir'])
 
 
 class ResolveLibraryDialogIn(BaseModel):

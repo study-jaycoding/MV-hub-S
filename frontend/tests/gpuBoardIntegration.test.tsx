@@ -104,6 +104,7 @@ it("표식이 꺼져 있으면(기본) GPU 칸·모드 단추·data-gpu 가 없�
   expect(phase()).toBeNull();
   expect(domCards()).toBe(3);
   expect(fixture.models).toEqual([]);
+  expect(host.querySelector(".scene-tool-rail")).not.toBeNull();
 });
 
 it("표식 켬 — 준비·검사를 거쳐 보기 모드(gpu)가 되면 DOM 카드를 내리고 GPU 판이 그린다, ` 키로 편집 모드로 돌아온다", async () => {
@@ -112,16 +113,30 @@ it("표식 켬 — 준비·검사를 거쳐 보기 모드(gpu)가 되면 DOM 카
   await flush();
   expect(phase()).toBe("gpu");
   expect(domCards()).toBe(0);
+  expect(host.querySelector(".scene-tool-rail")).toBeNull();
   expect(host.querySelector(".scene-gpu-board")?.getAttribute("data-cards")).toBe("3");
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("보기 모드");
   await key("`");
   await flush();
   expect(phase()).toBeNull(); // dom 이면 data-gpu 를 내린다
   expect(domCards()).toBe(3);
+  expect(host.querySelector(".scene-tool-rail")).not.toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toBe("편집 모드");
   await key("`");
   await flush();
   expect(phase()).toBe("gpu");
+});
+
+it("GPU 보기에서도 같은 이름표(줌 50% = 화면 0.75배)·잠금 표식을 쓰고 개수 칩·편집은 없다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const value = { ...(sceneOf(cards3) as object), groups: [{ id: "G", name: "잠긴 이름", cardIds: ["a"], locked: true }] };
+  await act(async () => root.render(<SceneBoard scene={value as never} onChange={onChange} />)); await flush();
+  expect(phase()).toBe("gpu");
+  const label = host.querySelector<HTMLElement>(".scene-group-hd")!;
+  expect(label.textContent).toBe("잠긴 이름"); expect(label.querySelector("svg")).not.toBeNull();
+  expect(label.style.transform).toBe("translateY(-42px) scale(1.5)"); expect(host.querySelector(".scene-group-count")).toBeNull(); // 12-01 화면 배율 0.75~1.5 로 묶음
+  await act(async () => label.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
+  expect(host.querySelector(".scene-group-name-input")).toBeNull(); expect(onChange).not.toHaveBeenCalled();
 });
 
 it("켤 때 검사가 느리면(중앙값 > 12ms) 그 세션은 잠기고 DOM 그대로 — 단추로도 못 켠다", async () => {
@@ -271,6 +286,7 @@ it("검사(probing) 중엔 DOM 판이 그대로 보이고, 카드 누름은 캡�
   await flush();
   expect(phase()).toBe("probing");
   expect(domCards()).toBe(3); // 검사가 끝나야 바꾼다(계약 transition)
+  expect(host.querySelector(".scene-tool-rail")).toBeNull();
   const card = host.querySelector<HTMLElement>('.scene-card[data-id="b"]') ?? host.querySelectorAll<HTMLElement>(".scene-card")[1];
   await act(async () => {
     card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 320, clientY: 20 }));
@@ -512,9 +528,9 @@ it("카메라 출처 — 휠·화면 맞춤·한 단계 확대가 모두 알리�
   expect(calls.length).toBeGreaterThan(n);
 });
 
-it("미지원 노드(Comfy 등)가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async () => {
+it.each(["comfy", "memo", "table", "stroke"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-  await show([...cards3, { id: "cf", kind: "comfy", x: 0, y: 300, w: 200, h: 200 }]);
+  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
   await flush();
   expect(phase()).toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("미지원");

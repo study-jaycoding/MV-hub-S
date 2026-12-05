@@ -28,6 +28,17 @@ export interface SaveComfyResult {
   failed: number;
 }
 
+// 생성 정보의 [캔버스에서 열기] — 새 씬이 처음 그려질 때 그 Comfy 카드 안(워크플로 보기)으로 바로 들어간다(Jay 12-01).
+//  한 번 쓰고 지운다(같은 창 안의 요청 — 씬 저장 모양은 늘리지 않는다).
+let pendingInside: { sceneId: string; cardId: string } | null = null;
+export function requestComfyInside(sceneId: string, cardId: string) { pendingInside = { sceneId, cardId }; }
+export function takeComfyInside(sceneId: string): string | null {
+  if (pendingInside?.sceneId !== sceneId) return null;
+  const { cardId } = pendingInside;
+  pendingInside = null;
+  return cardId;
+}
+
 export function buildComfyRunScene(generation: Generation, workflow: string): SceneSnapshot {
   const name = String(generation.params?.workflow_name || "Comfy 실행 기록");
   const mark = cleanComfyPublic(generation.params?.comfy_public);

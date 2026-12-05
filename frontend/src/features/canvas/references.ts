@@ -10,6 +10,7 @@ export function gatherCanvasReferences(
   cards: readonly SceneCard[],
   edges: SceneEdge[],
   generations: Readonly<Record<string, Generation>>,
+  listed?: Set<SceneRef>, // 받으면 List 로 온 참조를 담는다(reconcileRefs 가 List 차례 자리에 끼움)
 ): SceneRef[] {
   const byId = new Map(cards.map(card => [card.id, card] as const));
   const resolved = resolvePortEdges(byId, edges);
@@ -39,6 +40,7 @@ export function gatherCanvasReferences(
     if (source.kind === "reference" && source.refs) refs.push(...tagged(source.refs));
     else if (source.kind === "generation") addGeneration(source);
     else if (source.kind === "list") {
+      const start = refs.length;
       const inputs = collectListInputs(source.id, byId, resolved);
       if (inputs.kind === "reference") {
         for (const id of inputs.referenceCardIds) {
@@ -50,6 +52,7 @@ export function gatherCanvasReferences(
       } else if (inputs.kind === "generation") {
         for (const id of inputs.generationCardIds) addGeneration(byId.get(id));
       }
+      for (const ref of refs.slice(start)) listed?.add(ref);
     } else if (source.kind === "render") {
       for (const id of collectRenderGenCardIds(source.id, byId, resolved)) addGeneration(byId.get(id));
     }
@@ -57,10 +60,18 @@ export function gatherCanvasReferences(
   return refs;
 }
 
+// 카드의 참조를 연결 상태로 맞춘다 — List 로 새로 온 참조는 List 차례 자리에(reconcileRefs 의 listed)
+export function reconcileCanvasReferences(
+  existing: SceneRef[], cardId: string, cards: readonly SceneCard[], edges: SceneEdge[], generations: Readonly<Record<string, Generation>>,
+): SceneRef[] {
+  const listed = new Set<SceneRef>();
+  return reconcileRefs(existing, gatherCanvasReferences(cardId, cards, edges, generations, listed), listed);
+}
+
 export function withCanvasReferences(
   cards: SceneCard[], edges: SceneEdge[], generations: Readonly<Record<string, Generation>>,
 ): SceneCard[] {
   return cards.map(card => card.kind === "generation"
-    ? { ...card, refs: reconcileRefs(card.refs || [], gatherCanvasReferences(card.id, cards, edges, generations)) }
+    ? { ...card, refs: reconcileCanvasReferences(card.refs || [], card.id, cards, edges, generations) }
     : card);
 }

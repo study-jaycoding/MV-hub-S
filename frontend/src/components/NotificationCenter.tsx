@@ -363,7 +363,7 @@ export function NotificationCenter({
   // 남겨, 옛 주소를 그대로 쓰고 있다는 사실이 드러나게 한다.
   const runRelocate = async (item: ReleaseNotification) => {
     if (!item.url) return;
-    setRelocateRun({ id: item.id, busy: true, message: t("공유 서버 주소를 전환하는 중…") });
+    setRelocateRun({ id: item.id, busy: true, message: t("공유 서버 주소를 전환하는 중") });
     try {
       await sharedApi.sharedServerRelocate(item.url, Number(item.version));
     } catch (relocateError) {
@@ -379,7 +379,7 @@ export function NotificationCenter({
 
   const runUpdate = async (item: ReleaseNotification) => {
     setConfirmUpdateId(null);
-    setUpdateRun({ active: true, message: t("업데이트 실행기를 준비하는 중…") });
+    setUpdateRun({ active: true, message: t("업데이트 실행기를 준비하는 중") });
     try {
       await startReleaseUpdate();
     } catch (startError) {
@@ -542,7 +542,7 @@ export function NotificationCenter({
               disabled={!unreadTotal || busy}
               onClick={() => void markAllRead()}
             >
-              {busy ? t("처리 중…") : t("모두 읽음")}
+              {busy ? t("처리 중") : t("모두 읽음")}
             </button>
           </header>
           <div className="notification-tabs" role="tablist">
@@ -558,7 +558,7 @@ export function NotificationCenter({
           </div>
           <div className="notification-list">
             {loading && !allItems.length ? (
-              <div className="notification-empty">{t("알림을 불러오는 중…")}</div>
+              <div className="notification-empty">{t("알림을 불러오는 중")}</div>
             ) : visibleItems.length ? (
               visibleItems.map((item) => item.source === "comment" ? (
                 <button

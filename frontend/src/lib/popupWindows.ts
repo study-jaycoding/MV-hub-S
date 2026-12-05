@@ -680,6 +680,41 @@ export type SceneWindowOpenResult = { ok: true; context: SceneWindowContext }
   | { ok: false; reason: "blocked" | "busy" | "elsewhere" | "save" | "unavailable" };
 const SCENE_LOCK_PREFIX = "mvhub-canvas-scene:";
 const SCENE_CHANNEL = "mvhub-canvas-scenes";
+const PAGE_OPEN_CHANNEL = "mvhub-canvas-page-open";
+export type PageOpenResult = "opened" | "rejected" | "timeout";
+export function requestPageOpen(sceneId: string): Promise<PageOpenResult> {
+  const context = currentSceneWindow();
+  if (!context || typeof BroadcastChannel === "undefined") return Promise.resolve("rejected");
+  const channel = new BroadcastChannel(PAGE_OPEN_CHANNEL), requestId = nonce(), deadline = Date.now() + 5000;
+  return new Promise(resolve => {
+    const finish = (result: PageOpenResult) => { clearTimeout(timer); channel.close(); resolve(result); };
+    const timer = setTimeout(() => finish("timeout"), 5000);
+    channel.onmessage = event => {
+      const data = event.data;
+      if (Date.now() > deadline || getAccountNamespace() !== context.account || data?.type !== "open-scene-result" || data.requestId !== requestId
+        || !validSceneContext(data.context) || !sameContext(context, data.context)) return;
+      if (data.result === "opened" || data.result === "rejected") finish(data.result);
+    };
+    channel.postMessage({ type: "open-scene", requestId, deadline, context, sceneId });
+  });
+}
+export function onPageOpenRequest(open: (sceneId: string, sourceId: string) => boolean): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  const channel = new BroadcastChannel(PAGE_OPEN_CHANNEL);
+  const handled = new Map<string, number>();
+  channel.onmessage = event => {
+    const data = event.data, now = Date.now();
+    if (data?.type !== "open-scene" || !isSceneCoordinator() || !ownsTabList() || typeof data.requestId !== "string"
+      || typeof data.deadline !== "number" || data.deadline < now || data.deadline > now + 5000 || typeof data.sceneId !== "string"
+      || !validSceneContext(data.context) || !acceptsSceneHandover(data.context) || data.context.bucket !== canvasSceneTarget(data.sceneId).bucket) return;
+    for (const [id, expiry] of handled) if (expiry < now) handled.delete(id);
+    if (handled.has(data.requestId)) return;
+    handled.set(data.requestId, data.deadline);
+    const result: PageOpenResult = open(data.sceneId, data.context.sceneId) ? "opened" : "rejected";
+    channel.postMessage({ type: "open-scene-result", requestId: data.requestId, context: data.context, result });
+  };
+  return () => channel.close();
+}
 const SCENE_CONTEXT_KEY = "mvhub.canvasSceneContext";
 export const SCENE_TAB_MIME = "application/x-mvhub-scene-tab";
 export const canvasSceneWindowTitle = (name: string): string => `${name.slice(0, 194)} — 캔버스`;
@@ -1117,7 +1152,8 @@ export function allowsSceneChanges(changes: SceneChanges, handover = false, repl
     if (handover && coordinator && target.account === getAccountNamespace()) return true; // 보낸 문맥·세대는 adoptCanvasSceneWrites가 양쪽 재생에서 검사한다.
     if (!owns(target)) return false;
     return !isSceneWindow() || (before.name === after.name && JSON.stringify(before.workspace) === JSON.stringify(after.workspace)
-      && JSON.stringify(before.tabFolder) === JSON.stringify(after.tabFolder));
+      && JSON.stringify(before.tabFolder) === JSON.stringify(after.tabFolder) && JSON.stringify(before.pageOf) === JSON.stringify(after.pageOf)
+      && before.trashedAt === after.trashedAt && before.trashBatch === after.trashBatch && before.trashRoot === after.trashRoot);
   });
 }
 export function acceptsSceneHandover(context: SceneWindowContext): boolean {

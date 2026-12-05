@@ -110,6 +110,7 @@ from .routers import (
     resolve_integration,
     resolve_panel,
     scenes,
+    asset_graph_notes,
     edit_docs,
     edit_shares,
     scene_keeps,
@@ -830,6 +831,7 @@ app.include_router(generation.router)
 app.include_router(share.router)
 app.include_router(sync.router)
 app.include_router(assets.router)
+app.include_router(asset_graph_notes.router)
 app.include_router(projects.router)
 app.include_router(folder_cards.router)  # 공유 & 리뷰 탭의 폴더 카드·대표(고정 하위 경로 — projects 의 /{pid}/… 와 안 겹침)
 app.include_router(members.router)
@@ -920,6 +922,8 @@ _CLEAN_FEED_MEDIA = re.compile(r"/api/clean-feed/media/[0-9a-f]{32}/[0-9]{1,10}"
 async def auth_enforcement(request: Request, call_next):
     request.state.account = None
     path = request.url.path
+    if AUTH_ENABLED and path.rstrip("/") == "/api/assets/graph-notes":
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
     # test_push-db의 LAN 서버는 DB 다운로드만을 위한 일시적 서버다. 가입·로그인·일반 DB API와
     # 정적 UI까지 닫아, 원본 DB에 계정이 0개인 경우에도 외부인이 첫 관리자로 가입할 수 없게 한다.
     if (

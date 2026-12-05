@@ -107,6 +107,14 @@ def test_parent_passes_originals_and_acknowledges_drop_then_reaps_child(workers)
     assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
 
 
+def test_multiple_custom_formats_survive_worker_ipc(workers):
+    record = workers.directory / "formats.json"
+    workers.source[0] = _success_worker(record)
+    pairs = [("application/x-ch-genlist", "first,second"), ("application/x-ch-gen", "first")]
+    assert native.drag_files(["one.png"], pairs, int(time.time() * 1000), threading.Event())
+    assert json.loads(record.read_text(encoding="utf-8"))["payload"] == [list(pair) for pair in pairs]
+
+
 def test_cancelled_stuck_child_is_exited_before_return_and_next_drag_works(workers):
     ready, command = workers.directory / "ready", workers.directory / "cancel.json"
     workers.source[0] = (

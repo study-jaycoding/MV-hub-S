@@ -236,6 +236,29 @@ async function spawnedByWhole(whole: Realm, sceneId: string) {
   return (await childFor(whole, sceneId, false)).child;
 }
 
+describe("페이지 열기 요청", () => {
+  it.each([true, false])("등록된 씬 창 요청에 성공 또는 거절을 답하고 고정 대상은 유지한다(%s)", async allowed => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const { child } = await childFor(main, "a");
+    enter(main); const open = vi.fn(() => allowed), stop = main.popup.onPageOpenRequest(open);
+    enter(child); const context = child.popup.currentSceneWindow(); const pending = child.popup.requestPageOpen("b");
+    await deliver();
+    expect(await pending).toBe(allowed ? "opened" : "rejected");
+    expect(open).toHaveBeenCalledWith("b", "a");
+    enter(child); expect(child.popup.currentSceneWindow()).toEqual(context);
+    stop();
+  });
+  it("기한이 지난 요청은 열지 않고 요청 창은 시간 초과로 끝난다", async () => {
+    const main = await realm(); await main.popup.claimSceneWriter();
+    const { child } = await childFor(main, "a");
+    enter(main); const open = vi.fn(() => true), stop = main.popup.onPageOpenRequest(open);
+    enter(child); const pending = child.popup.requestPageOpen("b");
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await pending).toBe("timeout"); await deliver();
+    expect(open).not.toHaveBeenCalled(); stop();
+  });
+});
+
 describe("통째 창 조정 역할과 단일 반환", () => {
   it.each(["direct", "channel"])("L1 마지막 조회 뒤 요청 마감이 지나면 포기한 문서에 인수를 넘기지 않는다: %s", async route => {
     const main = await realm(); await main.popup.claimSceneWriter();

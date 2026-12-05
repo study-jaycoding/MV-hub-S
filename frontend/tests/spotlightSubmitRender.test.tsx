@@ -11,6 +11,12 @@ import type { HistEntry } from "../src/lib/promptEditor";
 import { restoreParts } from "../src/lib/promptEditor";
 import { setLang } from "../src/lib/i18n";
 import type { Generation } from "../src/types";
+import type { Scene } from "../src/lib/scenes";
+import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
+import { setHubFeatures, ASSET_DESTINATIONS_FEATURE } from "../src/lib/hubFeatures";
+
+const pageFixture = vi.hoisted(() => ({ scenes: [] as Scene[], current: undefined as (() => boolean) | undefined }));
+vi.mock("../src/lib/scenes", async original => ({ ...await original<typeof import("../src/lib/scenes")>(), listScenes: () => pageFixture.scenes }));
 
 // 실제 제출 훅·contentEditable 직렬화·Seedance 빌더·비율 처리·히스토리 저장을 실행한다.
 // 유료 경계인 API만 가짜 응답으로 대체한다. fetch는 항상 실패하므로 실제 서버에 갈 수 없다.
@@ -141,6 +147,7 @@ beforeEach(() => {
   fetchGuard = vi.fn(() => { throw new Error("시험 중 실제 네트워크 호출 금지"); });
   vi.stubGlobal("fetch", fetchGuard);
   localStorage.clear();
+  pageFixture.scenes = [{ id: "scene-fixture", name: "canvas", created_at: 1, cards: [], edges: [] }];
   errors = [];
   linkNumber = 0;
   host = document.createElement("div");
@@ -151,6 +158,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setHubFeatures([]);
   setLang("ko");
   await act(async () => { root.unmount(); });
   host.remove();
@@ -159,7 +167,49 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("연결된 하단 프롬프트의 목적지 여럿도 배치 N은 N회이고 같은 목적지를 매번 보낸다", async () => {
+  setHubFeatures([ASSET_DESTINATIONS_FEATURE]);
+  const assetDestinations = [{ project: "A", project_id: "a", dir: "shots" }, { project: "manual", dir: "" }];
+  await mount({ count: 3, generationAssignment: { tags: ["tag"], projectId: "p", folderPath: "render", assetDestinations } });
+  await run();
+  expect(prepareCreate).toHaveBeenCalledTimes(3);
+  for (const call of prepareCreate.mock.calls) expect(call[0]).toMatchObject({ asset_destinations: assetDestinations, project_id: "p", folder_path: "render", tags: ["tag"] });
+});
+
+it.each(["conflict", "old-hub"])("하단 프롬프트 %s는 생성 호출 전에 안내하고 막는다", async (reason) => {
+  if (reason === "conflict") setHubFeatures([ASSET_DESTINATIONS_FEATURE]);
+  await mount({ generationAssignment: { tags: [], assetDestinations: [{ project: "A", dir: "" }],
+    ...(reason === "conflict" ? { error: "라이브러리 폴더 충돌: p/a, p/b" } : {}) } });
+  await run();
+  expect(prepareCreate).not.toHaveBeenCalled();
+  expect(errors.at(-1)).toContain(reason === "conflict" ? "p/a, p/b" : "업데이트");
+});
+
 describe("실제 프롬프트 제출: 캔버스 연속 생성과 응답 후 편집 보존", () => {
+  it("부모 관계가 없는 페이지의 제출은 전용 문구로 막는다", async () => {
+    pageFixture.scenes[0].pageOf = { parentId: "missing" };
+    const send = vi.fn(async () => generation());
+    prepareCreate.mockImplementation(() => send);
+    await mount(); await run();
+    expect(send).not.toHaveBeenCalled();
+    expect(errors.at(-1)).toBe(PAGE_RELATION_MESSAGE);
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+  it("재전송 직전 관계가 바뀌면 계정 변경과 다른 페이지 문구로 중단한다", async () => {
+    let checks = 0;
+    const send = vi.fn(async () => generation());
+    prepareCreate.mockImplementation(() => async () => {
+      // API의 재전송 beforeAttempt와 같은 최종 관문을 호출한다.
+      checks++;
+      pageFixture.scenes = [{ ...pageFixture.scenes[0], pageOf: { parentId: "missing" } }];
+      if (!pageFixture.current!()) throw new Error("계정 또는 서버가 바뀌어 제출을 중단했습니다");
+      return send();
+    });
+    await mount(); await run();
+    expect(checks).toBe(1); expect(send).not.toHaveBeenCalled();
+    expect(errors.at(-1)).toContain(PAGE_RELATION_MESSAGE);
+    expect(errors.at(-1)).not.toContain("계정 또는 서버가 바뀌어");
+  });
   it.each([false, true])("카드 반영 실패는 서버 성공을 보존하고 제출 실패와 구분한다(다른 요청 거절=%s)", async (rejectOther) => {
     let call = 0;
     prepareCreate.mockImplementation((_body, _workspace, link) => {
@@ -561,7 +611,7 @@ describe("실제 프롬프트 제출: 캔버스 연속 생성과 응답 후 편�
 
 vi.mock("../src/features/generation/api", async (original) => ({
   ...await original<typeof import("../src/features/generation/api")>(),
-  prepareCreateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareCreateSubmission>) => preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]),
+  prepareCreateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareCreateSubmission>) => { pageFixture.current = args[3]?.isCurrent; return preparedFixture(api.prepareCreate(args[0], args[1], args[2]), args[1], args[2], args[3]); },
   prepareRegenerateSubmission: (...args: Parameters<typeof import("../src/features/generation/api").prepareRegenerateSubmission>) => preparedFixture(api.prepareRegenerate(args[0], args[1], args[2], args[3]), args[2], args[3], args[4]),
 }));
 

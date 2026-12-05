@@ -55,7 +55,7 @@ export function taskEditConflictLatest(error: unknown): string | null {
 export function taskWriteErrorMessage(action: string, error: unknown): string {
   const latest = taskEditConflictLatest(error);
   if (latest !== null) {
-    const shown = latest.length > 80 ? `${latest.slice(0, 80)}…` : latest;
+    const shown = latest.length > 80 ? `${latest.slice(0, 80)} (이하 생략)` : latest;
     return `${action} 실패: 그사이 다른 사람이 설명을 바꿨습니다(지금: "${shown}"). 내 글은 '저장 안 됨'으로 남겨 두었습니다 — [다시 저장]을 누르면 내 글로 바꿉니다.`;
   }
   if (isHttpStatus(error, 404)) {

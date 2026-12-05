@@ -1107,7 +1107,7 @@ export function PartialEditModal({
                   ) : (
                     <>
                       <div>
-                        생성 중… {Math.round(elapsed / 1000)}초
+                        생성 중 {Math.round(elapsed / 1000)}초
                         {slow && (
                           <div className="partial-edit-slow">
                             오래 걸리고 있습니다 — 라이브러리 카드로도 진행을 확인할 수 있습니다.
@@ -1229,7 +1229,7 @@ export function PartialEditModal({
                           <span>
                             에셋 창 또는 탐색기에서 이미지를 여기로 드래그하세요 - 번호 순서대로 레퍼런스가 됩니다<br />
                             <b>이미지 {frameRefCount + extraRefs.length} / 최대 {maxImages}장</b> (그린 프레임 포함)
-                            {importingRefs > 0 && " · 가져오는 중…"}
+                            {importingRefs > 0 && " · 가져오는 중"}
                           </span>
                         </div>
                       </div>
@@ -1374,7 +1374,7 @@ export function PartialEditModal({
                       onClick={submit}
                       title={costKnown ? `${editLabel} — 예상 ${formatCredits(cost!)} 크레딧` : `${editLabel} — 견적 확인 안 됨`}
                     >
-                      {submitting ? "보내는 중…" : stage === "load" ? "원본 받는 중" : "Generate"} <span className="sl-sparkle">✦</span>
+                      {submitting ? "보내는 중" : stage === "load" ? "원본 받는 중" : "Generate"} <span className="sl-sparkle">✦</span>
                       {costKnown ? <span className="sl-cost partial-edit-cost">{formatCredits(cost!)}</span>
                         : costLoading ? <span className="sl-cost loading partial-edit-cost">…</span> : null}
                     </button>

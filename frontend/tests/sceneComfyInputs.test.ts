@@ -117,7 +117,9 @@ it("set_destination_is_frozen_and_fingerprinted", () => {
   cards.push({ id: "last-folder", kind: "set", x: 0, y: 30, setCfg: { tagsText: "b, C", folder: { projectId: "last", path: "last" } } },
     { id: "tags-only", kind: "set", x: 0, y: 40, setCfg: { tagsText: "c, D" } });
   edges.push({ id: "e2", from: "last-folder", to: "c", role: "set" }, { id: "e3", from: "tags-only", to: "c", role: "set" });
-  expect(prepareSceneComfyInputs("c", {}, cards, edges, {}, {}).destination).toEqual({ project_id: "last", folder_path: "last", tags: ["A", "B", "C", "D"] });
+  expect(() => prepareSceneComfyInputs("c", {}, cards, edges, {}, {})).toThrow("라이브러리 폴더는 한 곳만");
+  cards[2].setCfg!.folder = { projectId: "p", path: "shots/one" };
+  expect(prepareSceneComfyInputs("c", {}, cards, edges, {}, {}).destination).toEqual({ project_id: "p", folder_path: "shots/one", tags: ["A", "B", "C", "D"] });
 });
 
 it("2D fills cut physical group holes before append and blocks missing cut STRING/media values", () => {

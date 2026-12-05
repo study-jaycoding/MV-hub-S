@@ -5,6 +5,7 @@ import {
   normalizeSpotlightBatch,
 } from "../src/lib/spotlightSubmit";
 import type { ChipRef } from "../src/lib/promptEditor";
+import { setHubFeatures } from "../src/lib/hubFeatures";
 
 const img = (over: Partial<ChipRef> = {}): ChipRef => ({
   file_path: "asset:p|a.png",
@@ -21,6 +22,17 @@ const base = {
   optionValues: {},
   armedAutoTags: [],
 };
+
+it.each(["nano", "seed_audio", "text2speech_v2"])("%s 요청 분기는 어셋 목적지를 보존한다", model => {
+  setHubFeatures(["generation_asset_destinations_v1", "audio-models-v1"]);
+  try {
+    const assetDestinations = [{ project: "A", dir: "" }];
+    const result = buildSpotlightCreateBody({ ...base, model, text: "hello", inlineRefs: [], trayRefs: [], assetDestinations,
+      optionValues: model === "text2speech_v2" ? { variant: "elevenlabs", voice_id: "voice", voice_type: "preset" } : {} });
+    expect(result.error).toBeNull();
+    expect(result.body?.asset_destinations).toEqual(assetDestinations);
+  } finally { setHubFeatures([]); }
+});
 
 describe("buildSpotlightCreateBody — Seedance 2.5 모드 계약", () => {
   const seedance = {

@@ -152,7 +152,7 @@ export function ManageAccount({
                 onClick={save}
                 disabled={saving || !name.trim() || name.trim() === (account?.name || "")}
               >
-                {saving ? "저장 중…" : "저장"}
+                {saving ? "저장 중" : "저장"}
               </button>
             </div>
             <p className="manage-hint">
@@ -196,7 +196,7 @@ export function ManageAccount({
                 onClick={changePw}
                 disabled={pwSaving || !curPw || pw.length < 6}
               >
-                {pwSaving ? "변경 중…" : "변경"}
+                {pwSaving ? "변경 중" : "변경"}
               </button>
             </div>
             <p className="manage-hint">
@@ -221,7 +221,7 @@ export function ManageAccount({
               value={
                 credits != null
                   ? `${formatCredits(credits)} 남음`
-                  : "조회 중…"
+                  : "조회 중"
               }
             />
             <Row label="계정 식별자" value={accountUid(account, provider)} mono />

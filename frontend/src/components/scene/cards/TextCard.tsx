@@ -338,7 +338,7 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
     <>
       {/* 본문(보기=토큰 인라인 알약, 더블클릭 시 그 위에 큰 편집 창 — 쓰는 중에도 알약). 연결로 들어온 텍스트도 여기 그대로
           나타나며, 더블클릭하면 그 텍스트가 편집 본문으로 채택돼 바로 수정·사용된다. */}
-      <div className="scene-card-hd text scene-card-hd-float">텍스트</div>
+      <div className="scene-card-hd text scene-card-hd-float">Text</div>
       <div className="scene-card-inner">
         <div
           ref={viewRef}

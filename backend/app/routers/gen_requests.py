@@ -225,7 +225,12 @@ async def create_gen_request(body: GenRequestIn, request: Request):
             detail="업데이트 중이거나 상태를 확인할 수 없어 새 생성을 시작할 수 없습니다. 프로그램을 다시 실행한 뒤에도 계속되면 관리자에게 문의하세요",
             headers=dict(NOT_STARTED),
         )
-    acc = _require_account(request)
+    # 접수 계정과 그 DB 키·활성 uid 를 한 번의 계정 고정 안에서 — 따로 읽으면 그사이(다른 스레드의 로그인 전환·아래 await)
+    #   계정이 바뀌어 복사 장부가 다른 키로 남아 영구 대기했다. 전환 락 대기는 워커 스레드에서(이벤트 루프를 막지 않게).
+    pin = await asyncio.to_thread(active_account.capture_account_pin)
+    with active_account.pinned_account_scope(pin):
+        acc = _require_account(request)
+    request_account_key = pin[0]
     await asyncio.to_thread(assert_account_current, acc)  # 본문을 받는 사이 차단된 계정 — DB 대기가 이벤트 루프를 막지 않게
     # 답을 잃고 다시 보내는 사이 다른 탭이 다른 계정으로 로그인했으면 그 계정 DB 엔 이 요청표가 없어 새로 만든다 — 보내지 않는다(Jay 결정 2A)
     if expected_account_differs(request, acc["email"]):
@@ -245,6 +250,24 @@ async def create_gen_request(body: GenRequestIn, request: Request):
         if not body.create:
             raise HTTPException(status_code=400, detail="create 본문이 필요합니다")
         data = body.create.model_dump()
+        destinations = []
+        destination_context = None
+        if data.get("asset_destinations"):
+            from .assets import generation_destinations
+            from ..services import shared_connection
+            # 미로그인('local') 제출은 usecase 가 쓰는 순간의 활성 계정 DB 로 간다(usecases/gen_requests._account_scoped) — 장부 키·주인 uid 도
+            #   전처럼 여기서, 둘을 한자리에서 읽는다. 접수 때 값(빈 키·uid 없음)이면 그사이 로그인한 계정의 작업자가 못 집는다(Codex 재확인 [6]·[7]).
+            ledger_key, ledger_uid = pin if request_account_key else (active_account.account_key() or "", active_account.active_uid())
+            owner = actor_id(request) if getattr(request.state, 'account', None) else (ledger_uid or actor_id(request))
+            destinations = await asyncio.to_thread(generation_destinations, request,
+                data["asset_destinations"], workspace.model_dump(), owner)
+            data["asset_destinations"] = [{"project": item["project_name"], "dir": item["relative_dir"],
+                **({"project_id": item["project_id"]} if item.get("project_id") else {})} for item in destinations]
+            destination_context = {"request_account_email": acc["email"], "owner_uid": owner,
+                "account_key": ledger_key,
+                "server_origin": await asyncio.to_thread(shared_connection.base_url), "workspace": workspace.model_dump()}
+        else:
+            data.pop("asset_destinations", None)  # An old contract without the field means an empty list.
         data["params"] = fresh_params(data["model"], data.get("params"))
         try:
             await cli_bridge.validate_media_submission(data["model"], data["prompt"], data["params"], data["references"])
@@ -277,6 +300,8 @@ async def create_gen_request(body: GenRequestIn, request: Request):
             source_gen_id=body.source_gen_id,
             workspace=workspace.model_dump(),
             data=data,
+            asset_destinations=destinations,
+            asset_destination_context=destination_context,
             canvas_link=canvas_link,
             idempotency_key=body.idempotency_key if not canvas_link else None,
             request_contract=(

@@ -90,7 +90,7 @@ it("프로젝트를 바꾸면 새 프로젝트의 상태가 올 때까지 앞 �
   expect(select.value).toBe("p2");
   expect(cutsShown()).toEqual([]);
   expect(host.textContent).not.toContain("R:/one");
-  expect(texts(".export-fields .export-target:last-child > :last-child")).toEqual(["불러오는 중…"]); // 아직 못 받은 것을 '연결되지 않았습니다'로 보이지 않는다
+  expect(texts(".export-fields .export-target:last-child > :last-child")).toEqual(["불러오는 중"]); // 아직 못 받은 것을 '연결되지 않았습니다'로 보이지 않는다
   expect(button("최종 저장").disabled).toBe(true);
   await act(async () => { button("최종 저장").click(); });
   expect(host.querySelector(".export-modal")).toBeNull();
@@ -318,7 +318,7 @@ it("취소 요청이 실패하면 알리고 단추를 되돌린다 — 다시 �
   expect([cancel().disabled, cancel().textContent]).toEqual([false, "취소"]);
   await act(async () => { cancel().click(); });
   expect(saveFinalsCancel).toHaveBeenCalledTimes(2);
-  expect(cancel().textContent).toBe("멈추는 중…");
+  expect(cancel().textContent).toBe("멈추는 중");
   await act(async () => { finish({ saved: 12, skipped: 0, errors: [] }); });
 });
 
@@ -356,7 +356,7 @@ it("서버에서 이미 저장이 돌고 있으면(떠났다 돌아온 화면·�
   expect([cancel().disabled, cancel().textContent]).toEqual([false, "취소"]); // 전엔 [true, "멈추는 중…"]
   await act(async () => { cancel().click(); });
   expect(saveFinalsCancel).toHaveBeenLastCalledWith("p1", 8);
-  expect(cancel().textContent).toBe("멈추는 중…");
+  expect(cancel().textContent).toBe("멈추는 중");
 });
 
 it("진행률을 못 읽어도(구서버·권한 없음) 저장은 그대로 되고 화면만 종전처럼 보인다", async () => {
@@ -368,7 +368,7 @@ it("진행률을 못 읽어도(구서버·권한 없음) 저장은 그대로 되
   await act(async () => { button("공유 저장").click(); });
   await answer("예");
   await act(async () => {});
-  expect(host.querySelector(".export-progress")!.textContent).toBe("저장 중…");
+  expect(host.querySelector(".export-progress")!.textContent).toBe("저장 중");
   expect(host.querySelector(".export-cancel")).toBeNull();
   await act(async () => { finish({ saved: 1, skipped: 0, errors: [] }); });
   expect(host.querySelector(".export-result")!.textContent).toContain("저장 1");

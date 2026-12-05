@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react";
+import { act, useRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InfoPopup } from "../src/components/InfoPopup";
@@ -9,6 +9,7 @@ import { setAccountScope, setConnectionKey } from "../src/lib/accountScope";
 import { setHubFeatures } from "../src/lib/hubFeatures";
 import { buildComfyRunScene } from "../src/lib/sceneComfyLibrary";
 import * as comfyWorkflow from "../src/lib/comfyWorkflow";
+import { useModalFocus } from "../src/lib/keyGate";
 import type { Generation } from "../src/types";
 
 vi.mock("../src/api", () => ({ api: {
@@ -17,8 +18,13 @@ vi.mock("../src/api", () => ({ api: {
 } }));
 vi.mock("../src/lib/modelCatalog", () => ({ useModelDisplayName: () => (name: string) => name,
   modelMediaType: () => "image" }));
-vi.mock("../src/components/scene/ComfyInsideView", () => ({ ComfyInsideView: (props: { readOnly: boolean; content: string; onExit: () => void }) =>
-  <div data-readonly={String(props.readOnly)}><pre>{props.content}</pre><button onClick={props.onExit}>보기 닫기</button></div> }));
+// 안쪽 화면 모형도 실제처럼 자기 초점 영역을 올린다(focusRegion 기본 켬) — 실행 기록 창과 두 겹이 되면 Tab 이 안쪽에 갇힌다(묶음 리뷰 3 A2)
+function InsideMock(props: { readOnly: boolean; content: string; onExit: () => void; focusRegion?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useModalFocus(ref, props.focusRegion ?? true);
+  return <div ref={ref} data-readonly={String(props.readOnly)}><pre>{props.content}</pre><button onClick={props.onExit}>보기 닫기</button></div>;
+}
+vi.mock("../src/components/scene/ComfyInsideView", () => ({ ComfyInsideView: (props: Parameters<typeof InsideMock>[0]) => <InsideMock {...props} /> }));
 
 let root: Root, container: HTMLDivElement;
 const workflow = '{"1":{"class_type":"CLIPTextEncode","_meta":{"title":"Positive"},"inputs":{"text":"Executed prompt","seed":9007199254740993}}}';
@@ -65,7 +71,7 @@ it("legacy run absence only labels the execution record, and new unknown workspa
   show(gen({ workspace_scope: "unknown", params: { comfy_run: run } }));
   expect(container.textContent).not.toContain("기존 생성물");
   show(gen({ params: {} }));
-  expect(container.textContent).toContain("정보 없음 (기존 생성물)");
+  expect(container.textContent).toContain("기록 없음(예전 판 실행)"); // 12-01 — 실행 기록이 없는 결과의 뜻을 밝힘(전엔 '정보 없음 (기존 생성물)')
   expect(container.textContent).toContain("Original prompt");
 });
 
@@ -79,7 +85,7 @@ it("shows a dynamic prompt field with its executed node name", () => {
 
 it("view, parse and close preserve the raw large integer and never open a canvas card", async () => {
   const open = vi.fn(); show(gen(), { onOpenComfyCanvas: open });
-  await click("워크플로 보기");
+  await click("View workflow");
   expect(container.querySelector('[data-readonly="true"]')).toBeTruthy();
   expect(container.textContent).toContain("9007199254740993");
   expect(comfyApi.parse).toHaveBeenCalledWith(workflow);
@@ -87,11 +93,52 @@ it("view, parse and close preserve the raw large integer and never open a canvas
   expect(open).not.toHaveBeenCalled();
 });
 
+it("Jay 12-01 — 글 노드는 이름 위·글 아래, 두 단추는 한 줄(.info-comfy-actions), 기록 없는 예전 결과는 '기록 없음(예전 판 실행)'", () => {
+  show(gen(), { onOpenComfyCanvas: vi.fn() });
+  const node = container.querySelector(".info-textnode")!;
+  expect([node.querySelector(".info-label")?.textContent, node.querySelector(".info-value")?.textContent]).toEqual(["Positive · text", "Executed prompt"]);
+  expect([...container.querySelectorAll(".info-comfy-actions > button")].map(button => button.textContent)).toEqual(["View workflow", "Open in canvas"]); // 12-02 Jay — 늘 영어
+  show(gen({ params: {} }));
+  expect(container.textContent!.split("기록 없음(예전 판 실행)").length - 1).toBe(4); // 크레딧·실행 대상·실행 시간·실행 기록
+});
+
+it("Jay 12-01 — 워크플로 보기는 가운데 창(머리줄 ✕·뒤 누르기로 닫힘)", async () => {
+  show(gen(), { onOpenComfyCanvas: vi.fn() });
+  await click("View workflow");
+  expect(container.querySelector(".comfy-run-window .comfy-run-head [aria-label='닫기']")).toBeTruthy();
+  await act(async () => container.querySelector<HTMLButtonElement>(".comfy-run-head [aria-label='닫기']")!.click());
+  expect(container.querySelector(".comfy-run-window")).toBeFalsy();
+  await click("View workflow");
+  await act(async () => container.querySelector(".comfy-run-backdrop")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+  expect(container.querySelector(".comfy-run-window")).toBeFalsy();
+});
+
+it("크게 보기 위 정보 창에서 연 실행 기록 창은 정보 창보다 뒤에 그려 덮개가 정보 창을 덮는다(같은 z 234 — 묶음 리뷰 3 A1)", async () => {
+  const preview = document.createElement("div"); preview.className = "media-preview"; document.body.append(preview);
+  try {
+    show(gen(), { onOpenComfyCanvas: vi.fn() });
+    await click("View workflow");
+    const info = container.querySelector(".info-popup.over-preview")!, backdrop = container.querySelector(".comfy-run-backdrop")!;
+    expect(info).toBeTruthy();
+    expect(info.compareDocumentPosition(backdrop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } finally { preview.remove(); }
+});
+
+it("실행 기록 창 안쪽 마지막 자리에서 Tab = 머리줄 ✕ — 안쪽 화면은 초점 영역을 따로 올리지 않는다(묶음 리뷰 3 A2)", async () => {
+  show(gen(), { onOpenComfyCanvas: vi.fn() });
+  await click("View workflow");
+  const last = [...container.querySelectorAll<HTMLButtonElement>(".comfy-run-body button")].at(-1)!;
+  expect(last.textContent).toBe("보기 닫기");
+  act(() => last.focus());
+  act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
+  expect(document.activeElement).toBe(container.querySelector(".comfy-run-head .comfy-run-close"));
+});
+
 it("only the explicit Comfy canvas action opens a card, hidden without a canvas callback", async () => {
   show();
-  expect(container.textContent).not.toContain("캔버스에 Comfy 카드로 열기");
+  expect(container.textContent).not.toContain("Open in canvas");
   const open = vi.fn(); show(gen(), { onOpenComfyCanvas: open });
-  await click("캔버스에 Comfy 카드로 열기");
+  await click("Open in canvas");
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: "g" }), workflow);
   const scene = buildComfyRunScene(gen(), workflow);
   expect(scene.cards).toHaveLength(1); expect(scene.cards[0].kind).toBe("comfy");
@@ -100,9 +147,9 @@ it("only the explicit Comfy canvas action opens a card, hidden without a canvas 
 
 it.each(["캔버스가 다른 창에 열려 있습니다", "Comfy 카드를 가져오지 못했습니다"])("shows canvas opening failure and clears loading: %s", async reason => {
   show(gen(), { onOpenComfyCanvas: () => { throw new Error(reason); } });
-  await click("캔버스에 Comfy 카드로 열기");
+  await click("Open in canvas");
   expect(container.querySelector('[role="status"]')?.textContent).toBe(reason);
-  expect(container.textContent).not.toContain("워크플로를 읽는 중…");
+  expect(container.textContent).not.toContain("워크플로를 읽는 중");
   await click("닫기");
   expect(container.querySelector('[aria-label="실행 당시 Comfy 워크플로"]')).toBeFalsy();
 });
@@ -125,7 +172,7 @@ it.each(["target", "account", "connection", "close"])("discards a late workflow 
   let finish!: (value: { workflow: string }) => void;
   vi.mocked(api.comfyGenerationWorkflow).mockReturnValue(new Promise(resolve => { finish = resolve; }));
   const open = vi.fn(); show(gen(), { onOpenComfyCanvas: open });
-  await click("워크플로 보기");
+  await click("View workflow");
   if (change === "target") show(gen({ id: "other" }), { onOpenComfyCanvas: open });
   if (change === "account") setAccountScope("other@example.invalid");
   if (change === "connection") setConnectionKey("other");

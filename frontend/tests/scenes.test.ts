@@ -57,6 +57,16 @@ it("non_comfy_scene_exports_v1", () => {
   for (const raw of [null, [], {}, { cards: null }, { cards: [null] }, { cards: [1] }]) expect(sceneExportVersion(raw)).toBe(2);
 });
 
+it("asset_folder_set_exports_v2 — 옛 앱이 라이브러리 폴더로 읽지 않게(라이브러리 SET 만이면 v1 그대로)", () => {
+  const set = (folder: object): Scene => ({ id: "s", name: "Set", created_at: 1, edges: [], cards: [{ id: "c", kind: "set", x: 0, y: 0, setCfg: { folder } as never }] });
+  const asset = set({ kind: "asset", project: "Project", projectId: "p", path: "CH/매튜" });
+  for (const text of [exportSceneText(asset), exportSceneKeepText(asset, asset.name)]) {
+    expect(JSON.parse(text).version).toBe(2);
+    expect(parseSceneImport(text).cards[0].setCfg?.folder).toMatchObject({ kind: "asset", project: "Project", path: "CH/매튜" });
+  }
+  expect(JSON.parse(exportSceneText(set({ projectId: "p", path: "ep01" }))).version).toBe(1);
+});
+
 it("public scene export scrubs each Comfy copy while private keeps preserve all originals", () => {
   const content = JSON.stringify({ "7": { class_type: "Node", inputs: { my_api_key: "PRIVATE_BODY", settings: { cache_path: "C:/PRIVATE_CACHE" } },
     _meta: { title: "Kept", account_email: "PRIVATE_EMAIL" }, extra: "PRIVATE_EXTRA" } });

@@ -53,9 +53,9 @@ import type { ComfyCanvasRun } from "../src/lib/comfyRunState";
 import type { NotebookArchive } from "../src/lib/sceneNotebook";
 import * as sceneStore from "../src/lib/sceneStore";
 
-it.each([false, true])("all_archive_writers_gate_comfy: %s", async comfy => {
+it.each(["text", "comfy", "memo", "table", "stroke"] as const)("all_archive_writers_gate_kind: %s", async kind => {
   await initSceneStore(() => null, null, () => true);
-  const value: Scene = { ...mk("version"), cards: [{ id: "c", kind: comfy ? "comfy" : "text", x: 0, y: 0 }] };
+  const value: Scene = { ...mk("version"), cards: [{ id: "c", kind, x: 0, y: 0, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }] };
   const buckets = { [BUCKET]: [value] }, conflicts: [] = [];
   vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets, conflicts });
   const all = await exportSceneArchiveText();
@@ -66,14 +66,15 @@ it.each([false, true])("all_archive_writers_gate_comfy: %s", async comfy => {
   const recovery = download.mock.calls.at(-1)![1];
   const restored = restoreArchiveText(`acct:${ACCOUNT}`, [{ scene: value } as RestoreRow]);
   for (const text of [all, beforeHub, recovery, restored]) {
-    expect(JSON.parse(text).schemaVersion).toBe(comfy ? 2 : 1);
-    expect(parseSceneArchive(text).buckets[BUCKET][0].cards[0].kind).toBe(comfy ? "comfy" : "text");
+    expect(JSON.parse(text).schemaVersion).toBe(kind === "text" ? 1 : 2);
+    expect(parseSceneArchive(text).buckets[BUCKET][0].cards[0].kind).toBe(kind);
+    if (kind === "stroke") expect(parseSceneArchive(text).buckets[BUCKET][0].cards[0].stroke).toEqual(value.cards[0].stroke);
   }
 });
 
-it.each(["other account", "mine", "theirs"])("conflict_only_comfy_requires_v2: %s", async where => {
+it.each(["other account", "mine", "theirs"].flatMap(where => (["comfy", "memo", "table", "stroke"] as const).map(kind => ({ where, kind }))))("conflict_only_kind_requires_v2: %s", async ({ where, kind }) => {
   await initSceneStore(() => null, null, () => true);
-  const value: Scene = { ...mk("c"), cards: [{ id: "c", kind: "comfy", x: 0, y: 0 }] };
+  const value: Scene = { ...mk("c"), cards: [{ id: "c", kind, x: 0, y: 0, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }] };
   const buckets = { [BUCKET]: [mk("plain")], ...(where === "other account" ? { [bucketOf("other")]: [value] } : {}) };
   const conflicts = where === "other account" ? [] : [{ bucket: BUCKET, sceneId: "c", mine: where === "mine" ? value : null, theirs: where === "theirs" ? value : null }];
   vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets, conflicts });
@@ -546,4 +547,22 @@ it("rename r7 archive export/import preserves all label values", async () => {
   vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets: { [BUCKET]: [source] }, conflicts: [] });
   const parsed = parseSceneArchive(await exportSceneArchiveText()).buckets[BUCKET][0];
   expect(parsed.cards[0].comfyCfg).toEqual(f.card.comfyCfg); expect(parsed.edges).toEqual(f.edges);
+});
+
+
+it.each(["backupForkOf", "localNotebookCopy", "recoveredFrom"])("Trash archive roundtrip preserves fields and isolates %s copies", async mark => {
+  await initSceneStore(() => null, null, () => true);
+  const original: Scene = { ...mk("original"), pageOf: { parentId: "parent" }, trashedAt: 123, trashBatch: "batch", trashRoot: "original" };
+  const copy: Scene = { ...original, id: "copy", [mark]: mark === "localNotebookCopy" ? "stale_handover" : { id: "original", sum: "sum" } };
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets: { [BUCKET]: [original, copy] }, conflicts: [] });
+  const parsed = parseSceneArchive(await exportSceneArchiveText());
+  expect(parsed.buckets[BUCKET][0]).toMatchObject({ trashedAt: 123, trashBatch: "batch", trashRoot: "original" });
+  expect(parsed.buckets[BUCKET][1]).toMatchObject({ trashedAt: 123, trashBatch: "copy:copy", trashRoot: "copy" });
+  expect(parsed.buckets[BUCKET][1].pageOf).toBeUndefined();
+});
+it("rejects the whole archive when a scene has partial Trash metadata", async () => {
+  await initSceneStore(() => null, null, () => true);
+  vi.spyOn(sceneStore, "dumpSceneStore").mockResolvedValueOnce({ buckets: { [BUCKET]: [{ ...mk("bad"), trashBatch: "batch" }, mk("good")] }, conflicts: [] });
+  const text = await exportSceneArchiveText();
+  expect(() => parseSceneArchive(text)).toThrow();
 });

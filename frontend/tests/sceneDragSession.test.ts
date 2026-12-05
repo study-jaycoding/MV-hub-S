@@ -47,6 +47,15 @@ function harness() {
 }
 
 describe("createSceneDragSession", () => {
+  it("그리기는 프레임 사이 원본 점을 모두 받고 DOM 걸음은 한 번만 받는다", () => {
+    const h = harness(), points: string[] = [], paints: string[] = [];
+    h.session.begin(e => paints.push(e.id), () => {}, undefined, undefined, () => {}, e => points.push(e.id));
+    h.emit("mousemove", { id: "first" }); h.emit("mousemove", { id: "middle" }); h.emit("mousemove", { id: "last" });
+    expect(points).toEqual(["first", "middle", "last"]); expect(paints).toEqual([]);
+    h.flushFrames(); expect(paints).toEqual(["last"]);
+    h.session.discard(); expect(h.listenerCount()).toBe(0);
+  });
+
   it("한 프레임 안의 mousemove는 마지막 좌표만 반영한다", () => {
     const h = harness();
     const moved: string[] = [];

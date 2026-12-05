@@ -151,6 +151,33 @@ class IngestCoreTests(unittest.TestCase):
         self.assertIs(result, expected)
         schedule.assert_called_once_with()
 
+    def test_ingest_keeps_entry_account_while_account_switches(self):
+        # 적재 도중 다른 창이 계정을 바꿔도 신원 확인부터 노트 합치기까지 들어올 때의 계정 DB·uid 로(배포판 이후 검토 12-05 Codex)
+        from app import active_account
+
+        pointer = {"email": "a@example.com", "uid": "user_a"}
+        seen = []
+
+        def core(*args, **kwargs):
+            pointer.update(email="b@example.com", uid="user_b")
+            seen.append((active_account.account_key(), active_account.active_uid()))
+            return IngestOut()
+
+        for call in (
+            lambda: ingest.ingest(IngestIn(), SimpleNamespace()),
+            lambda: ingest.ingest_mcp(IngestMcpIn(), SimpleNamespace()),
+        ):
+            pointer.update(email="a@example.com", uid="user_a")
+            with (
+                mock.patch.object(active_account, "_read_pointer", lambda: pointer),
+                mock.patch.object(ingest, "MANAGE_ENABLED", False),
+                mock.patch.object(ingest, "_agent_acc", return_value={"email": "a@example.com"}),
+                mock.patch.object(ingest, "_ingest_core", side_effect=core),
+            ):
+                call()
+
+        self.assertEqual(seen, [("a@example.com", "user_a")] * 2)
+
     def test_mcp_backfill_preserves_job_workspace_and_falls_back_only_when_missing(self):
         items = [
             {

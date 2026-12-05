@@ -13,7 +13,7 @@ export interface SceneNodeEntry {
 }
 
 export const SCENE_NODE_CATALOG: readonly SceneNodeEntry[] = [
-  // 역할별 묶음: 생성(New·Model·Text) → 모음/흐름(Set·List·Render·View) → 무선(Input·Output) → 주석(Head)
+  // 역할별 묶음: 생성(New·Model·Text) → 모음/흐름(Set·List·Render·View) → 무선(Input·Output) → 주석(Head) → 페이지(Page, Comfy 바로 위 — Jay 12-02)
   { label: "New", key: "N", kind: "generation" },
   { label: "Model", key: "M", kind: "model" },
   { label: "Text", key: "T", kind: "text" },
@@ -24,6 +24,7 @@ export const SCENE_NODE_CATALOG: readonly SceneNodeEntry[] = [
   { label: "Input", key: "I", kind: "input" },
   { label: "Output", key: "O", kind: "output" },
   { label: "Head", key: "H", kind: "head" },
+  { label: "Page", key: "P", kind: "page" },
   { label: "Comfy", key: "C", kind: "comfy" },
 ];
 

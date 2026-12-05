@@ -37,6 +37,22 @@ import type { CardHistoryCursor, CardHistoryLink } from "./lib/canvasDetached";
 import { getAccountNamespace, getConnectionKey } from "./lib/accountScope";
 import type { GenerationLocation, GenerationLocationRequest } from "./lib/resolveLibraryLocation";
 import { EXPECT_ACCOUNT_HEADER } from "./lib/hubFeatures";
+import type { SceneCard } from "./lib/scenes";
+
+export interface GraphNotesPlace { workspace_id: string; project: string; dir: string; view: "folders" | "files" }
+export interface GraphNoteGroup { id: string; name: string; color: string }
+export interface GraphNotesData { v: 1; items: SceneCard[]; groups?: GraphNoteGroup[]; members?: Record<string, string> }
+export interface GraphNotesRead { data?: GraphNotesData; revision: number | null; restore_generation: string; corrupt?: boolean; over_limit?: boolean }
+export interface GraphNotesWrite extends GraphNotesPlace { data: GraphNotesData; base_revision: number | null; restore_generation: string }
+
+export const graphNotesApi = {
+  get: (place: GraphNotesPlace, account: string) => jsonFetch<GraphNotesRead>(`/api/assets/graph-notes?${new URLSearchParams({ ...place })}`, {
+    headers: { [EXPECT_ACCOUNT_HEADER]: account },
+  }),
+  put: (body: GraphNotesWrite, account: string, keepalive = false) => jsonFetch<{ revision: number }>("/api/assets/graph-notes", {
+    method: "PUT", headers: { [EXPECT_ACCOUNT_HEADER]: account }, body: JSON.stringify(body), keepalive,
+  }),
+};
 
 export { getAuthToken, jsonFetch, setAuthToken };
 

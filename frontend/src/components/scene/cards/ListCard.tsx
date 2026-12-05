@@ -3,25 +3,52 @@
 import { ownEntry } from "../../../lib/ownEntry";
 import type React from "react";
 import type { CSSProperties } from "react";
-import { memo, useEffect, useRef, useSyncExternalStore } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/assetVersions";
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { shownVariantCount, variantIds } from "../../../lib/scenes";
 import type { Generation, PreviewTarget } from "../../../types";
 import { collectListInputs, collectRenderGenCardIds, effectiveTextOf } from "../../../lib/sceneEdges";
-import { refThumbSrc } from "../../../lib/sceneMedia";
-import { backgroundKeysBlocked } from "../../../lib/keyGate";
-import { isKeyHandled, markKeyHandled } from "../../../lib/keyHandled";
+import { generationInputKind, inputCountParts, refMediaType, refThumbSrc, type InputCountKind } from "../../../lib/sceneMedia";
+import { useExpandedFloat } from "./useExpandedFloat";
 import { getRefServerStatusVersion, refServerStatus, subscribeRefServerStatus } from "../../../lib/sceneAssetRelink";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
 import { CloudOffIcon, LinkOffIcon } from "../../common/ViewIcons";
 import { CARD_W } from "../sceneColors";
+import { normalizeFolder, sceneSetListRows } from "../../../lib/sceneSet";
+import { FolderIcon } from "../../FolderIcon";
 
 // 격자 칸 번호 알약 색 = 종류(이미지 파랑·영상 라임·오디오 보라 — 레퍼런스 줄과 같은 규칙, Jay 2026-10-29)
 const kindOf = (type?: string) => (type === "video" ? "video" : type === "audio" ? "audio" : "image");
 // 오디오는 썸네일이 없다 — 에셋 창 오디오 카드와 같은 음표 타일
 const audioTile = <div className="audio-tile"><span className="audio-glyph">🎵</span></div>;
+
+// 입력 개수(List·Render·View 공용, Jay 2026-12-04 확정 4차) — 노드 오른쪽 위 바깥에 종류 색 숫자를 회색 / 로 나눠,
+//  올림·고름 때만 보인다(scene.css .scene-input-count). 합 2 미만이면 그리지 않는다.
+const INPUT_COUNT_WORD: Record<InputCountKind, string> = {
+  image: "이미지", video: "영상", audio: "오디오", text: "텍스트", asset: "어셋 SET", library: "라이브러리 SET", tagset: "태그만 SET",
+};
+// SET 한 장의 종류 — sceneSetListRows 와 같은 판정(normalizeFolder): 어셋 폴더 · 라이브러리 폴더 · 폴더 없이 태그만
+const setInputKind = (c?: SceneCard): InputCountKind | null => {
+  if (c?.kind !== "set") return null;
+  const folder = normalizeFolder(c.setCfg?.folder);
+  return folder?.kind === "asset" ? "asset" : folder ? "library" : "tagset";
+};
+export function InputCount({ kinds }: { kinds: ReadonlyArray<InputCountKind | null | undefined> }) {
+  const parts = inputCountParts(kinds);
+  if (!parts.length) return null;
+  return (
+    <span className="scene-input-count" role="img" aria-label={"입력 " + parts.map(([k, n]) => `${INPUT_COUNT_WORD[k]} ${n}`).join(", ")}>
+      {parts.map(([k, n], i) => (
+        <span key={k}>
+          {i > 0 && <span className="sep">/</span>}
+          <span className={`k-${k}`}>{n}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
 
 // memo — 받은 값이 그대로면 판이 다시 그려져도(줌 확정·이동·선택) 다시 그리지 않는다. 다른 카드가 움직이면 cardsById 가 새 객체라
 //  그대로 다시 그린다(모은 것의 순서를 자리로 정한다). 넘어오는 함수의 정체성을 안 바꾸는 것은 보드의 몫이다.
@@ -62,43 +89,28 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   const { card, cardsById, resolvedEdges, genData, disabledIds, missingIds, cardWidth, workspaceId, getNodePreview } = props;
   const { rowSel, reorderFrom, toggleRowSel, startReorder, setCardMenu, addListAsReference, onOutPortDown, onResizeDown, expanded = false, onCollapse } = read ? LIST_READ_ONLY : props;
   const reorderable = expanded;
-  const floatRef = useRef<HTMLDivElement>(null);
-  const collapseRef = useRef(onCollapse);
-  collapseRef.current = onCollapse;
-  // 펼친 동안: 카드를 다른 카드 위로(data-pop-open — 텍스트 노드·입력 고르기와 같은 표식) + 노드 테두리를 숨겨 커진 것처럼(data-list-expanded).
-  //  바깥을 누르거나 Esc 면 접는다(텍스트 노드의 편집 끝과 같다). 위에 창(칸에서 연 크게 보기·결과 창)이 떠 있으면 그 누름·키는 그 창의 것이다.
-  useEffect(() => {
-    const float = floatRef.current;
-    const cardEl = float?.closest(".scene-card");
-    if (!expanded || !float || !cardEl) return;
-    cardEl.setAttribute("data-pop-open", "");
-    cardEl.setAttribute("data-list-expanded", "");
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Element;
-      // 칸의 ▤ 로 연 '생성 결과' 창은 keyGate 겹이 아니라(격자를 품은 창) 따로 본다 — 그 창을 만지는 동안 펼친 채로 둔다
-      if (backgroundKeysBlocked() || float.contains(t) || t.closest?.(".scene-varpop-backdrop")) return;
-      collapseRef.current?.();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || backgroundKeysBlocked() || isKeyHandled(e)) return;
-      markKeyHandled(e); // 같은 Esc 가 보드의 선택 풀기까지 하지 않게(텍스트 노드의 Esc 와 같다)
-      collapseRef.current?.();
-    };
-    document.addEventListener("mousedown", onDown, true);
-    window.addEventListener("keydown", onKey, true); // 보드의 window 키 처리보다 먼저
-    return () => {
-      document.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-      cardEl.removeAttribute("data-pop-open");
-      cardEl.removeAttribute("data-list-expanded");
-    };
-  }, [expanded]);
+  const floatRef = useExpandedFloat(expanded, onCollapse); // 펼침 표식·바깥 누름·Esc 접기(Render 노드와 같은 규칙)
   // 그릴 때 읽는 두 저장소(서버 판정 = 빨간 빗금·마크, 어셋 버전 = 썸네일 주소) — memo 뒤로 보드가 대신 그려 주지 않으니 직접 듣는다
   useSyncExternalStore(subscribeRefServerStatus, getRefServerStatusVersion, getRefServerStatusVersion);
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);
   const moveTip = reorderable ? "\n드래그 = 순서 바꾸기" : "\n더블클릭 = 크게 보고 순서 바꾸기";
   // 동종 수집기 — 생성카드들(→View 재생) 또는 텍스트들(→합친 텍스트). input(무선)은 실제 소스로 해석.
   const li = collectListInputs(card.id, cardsById, resolvedEdges);
+  const sets = li.kind === "set" ? sceneSetListRows(li.setCardIds.map((id) => cardsById.get(id)!).filter(Boolean)) : null;
+  // 입력 개수 — 장수로(생성물 = 중첩 list·render 를 펼친 목록, 레퍼런스 카드 = 장마다, 텍스트 = 줄마다), SET = SET 종류별. 혼합·빈 리스트는 안 셈.
+  const inputKinds: (InputCountKind | null)[] =
+    li.kind === "set"
+      ? li.setCardIds.map((id) => setInputKind(cardsById.get(id)))
+      : li.kind === "generation"
+      ? li.generationCardIds.map((id) => generationInputKind(cardsById.get(id), genData))
+      : li.kind === "reference"
+        ? li.referenceCardIds.flatMap((id) => {
+            const rc = cardsById.get(id);
+            return rc?.kind === "reference" ? (rc.refs || []).map(refMediaType) : [generationInputKind(rc, genData)];
+          })
+        : li.kind === "text"
+          ? li.sourceIds.map(() => "text" as const)
+          : [];
   const label =
     li.kind === "generation"
       ? `생성물 ${li.generationCardIds.length}개`
@@ -132,7 +144,21 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   // 속은 한 벌만 그린다 — 접힌 노드에서는 카드 칸에, 펼치면 떠 있는 칸에(같은 항목 칸이 두 곳에 있지 않게: 순서 끌기가 칸 자리를 잰다)
   const body = (
         <div className="scene-listnode-body">
-          {li.kind === "generation" ? (
+          {sets ? (
+            <div className="scene-listrows" data-reorder>
+              {sets.rows.map((row, index) => (
+                <div key={row.id} className="scene-listrow scene-setlist-row" data-reid={row.id}>
+                  {reorderable && <span className="scene-listrow-grip" title="드래그 = 순서 바꾸기"
+                    onMouseDown={(e) => startReorder(e, card.id, row.id, "v")}>⠿</span>}
+                  <span>{index + 1}</span>
+                  {row.asset ? <FolderIcon width={16} height={14} /> : <span>📁</span>}
+                  <span className="scene-setlist-name">{row.name}<small>{row.parent}</small><small>{row.tags}</small></span>
+                </div>
+              ))}
+              <div className="scene-setlist-summary">{sets.label}</div>
+              {sets.error && <div role="alert" className="scene-setlist-error">{sets.error}</div>}
+            </div>
+          ) : li.kind === "generation" ? (
             // 생성물 — 텍스트처럼 한 행씩(그립+작은 썸네일+라벨), 왼쪽 그립(⠿)을 잡아 드래그로 순서 변경.
             <div className="scene-listrows" data-reorder>
               {li.sourceIds.map((cid) => {
@@ -358,7 +384,7 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
   );
   return (
     <>
-      <div className="scene-card-hd list scene-card-hd-float">리스트</div>
+      <div className="scene-card-hd list scene-card-hd-float">List</div>
       <div className="scene-card-inner scene-listnode">{!expanded && body}</div>
       {expanded && (
         // 텍스트 노드의 큰 편집 창과 같은 자리·폭(scene.css .scene-listfloat). 누름·두 번 누름이 카드 끌기·다시 펼치기로 번지지 않게.
@@ -394,9 +420,10 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
       )}
       {!read && (
         <>
+          <InputCount kinds={inputKinds} />
           <span className="scene-port in" title={"리스트 입력\n생성·텍스트·레퍼런스 카드를 이어 모은다"} />
           <span
-            className="scene-port out"
+            className={"scene-port out" + (li.kind === "set" ? " lane-set" : "")}
             onMouseDown={(e) => onOutPortDown(e, card.id)}
             title={"리스트 출력\n드래그 = View(재생)·생성 카드에 연결"}
           />

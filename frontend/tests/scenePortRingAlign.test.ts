@@ -40,19 +40,20 @@ it("카드 테두리 두께는 늘 --bw 로 정한다 — 숫자로 바로 쓰�
   expect(bad).toEqual([]);
 });
 
-it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소 자기 색 35% · 고르면 같은 2px 불투명(바깥 링 없음) · 방금 생성도 불투명", () => {
+it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소 옅은 흰색 · 올림 자기 색 30% · 고르면 같은 2px 50%(바깥 링 없음) · 방금 생성도 50%", () => {
   const one = (selector: string) => rules.find((r) => r.selectors.length === 1 && r.selectors[0] === selector)?.decls ?? [];
   const own = "var(--pc, var(--accent))";
+  const half = `color-mix(in srgb, ${own} 50%, transparent)`; // 고름·방금 생성 = 자기 색 50%(Jay 12-04 투명도 시안 ③, 전엔 불투명)
   expect(one(".scene-card")).toEqual(expect.arrayContaining([
     ["--bw", "2px"],
-    ["border", "var(--bw) solid transparent"], // 안 B(Jay 2026-10-30): 평소 테두리는 안 보인다 — 올림 65% · 고름 불투명
+    ["border", "var(--bw) solid rgba(255, 255, 255, 0.1)"], // 평소 = 옅은 흰색 10%(Jay 12-04 시안 C, 전엔 투명) — 올림 30% · 고름 50%
   ]));
-  expect(one(".scene-card:hover")).toContainEqual(["border-color", `color-mix(in srgb, ${own} 65%, transparent)`]);
-  // 서버에 없는 레퍼런스·리스트(빨강)도 같은 규칙 — 평소 빨강을 칠하는 규칙이 없고, 올림 65% · 고름 불투명만(Jay 2026-10-30)
+  expect(one(".scene-card:hover")).toContainEqual(["border-color", `color-mix(in srgb, ${own} 30%, transparent)`]); // 올림은 고름보다 옅게(전엔 65%)
+  // 서버에 없는 레퍼런스·리스트(빨강)도 같은 규칙 — 평소 빨강을 칠하는 규칙이 없고, 올림 30% · 고름 50%만(Jay 2026-10-30·12-04)
   const offPlain = rules.filter((r) => r.selectors.some((s) => /off-server$/.test(s) && !s.includes(".sel")) && r.decls.some(([p]) => p === "border-color"));
   expect(offPlain.map((r) => r.selectors.join(", "))).toEqual([]);
-  expect(rules.find((r) => r.selectors.includes(".scene-card-ref.off-server:hover"))?.decls).toContainEqual(["border-color", "color-mix(in srgb, #ff6b6b 65%, transparent)"]);
-  expect(one(".scene-card.sel.off-server")).toContainEqual(["border-color", "#ff6b6b"]);
+  expect(rules.find((r) => r.selectors.includes(".scene-card-ref.off-server:hover"))?.decls).toContainEqual(["border-color", "color-mix(in srgb, #ff6b6b 30%, transparent)"]);
+  expect(one(".scene-card.sel.off-server")).toContainEqual(["border-color", "color-mix(in srgb, #ff6b6b 50%, transparent)"]);
   // 빈 원(선택 안 한 카드의 연결 없는 칸)은 입력이 하나라도 이어진 쪽에서만 — 출력 쪽·연결 없는 입력 쪽은 숨긴다
   const idle = rules.find((r) => r.decls.some(([p, v]) => p === "--ring" && v === "10px"))!;
   expect(idle.selectors.length).toBeGreaterThan(0);
@@ -60,19 +61,24 @@ it("노드 틀 통일(Jay 2026-10-29, 10-30 2px) — 모든 노드 2px · 평소
     expect(s, s).toContain('[data-linked~="in"]');
     expect(subjectOf(s), s).toMatch(/^\.scene-port\.in\.lane-/);
   }
-  expect(one(".scene-card.sel")).toContainEqual(["border-color", own]);
+  expect(one(".scene-card.sel")).toContainEqual(["border-color", half]);
   expect(one(".scene-card.sel").some(([p]) => p === "box-shadow")).toBe(false); // 바깥 링을 되살리지 않는다
-  expect(one(".scene-card.glow")).toContainEqual(["border-color", own]);
-  expect(one(".scene-textfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 텍스트 큰 편집 창도 자기 색·노드 틀 두께
-  expect(one(".scene-listfloat").find(([p]) => p === "box-shadow")?.[1]).toMatch(/^0 0 0 2px var\(--pc, var\(--accent\)\)/); // 펼친 리스트 칸도 같다(Jay 2026-11-11 "텍스트 노드처럼")
-  expect(one(".scene-card.has-node .linb-node:not(.final)").find(([p]) => p === "border")?.[1]).toMatch(/^2px solid /); // 결과 노드 틀도 같은 두께
-  // 그룹 틀(Jay 2026-10-30): 평소 선·빛 없음(2px 자리만 투명) · 고르면 밝힌 선 2px + 빛(바깥 링 0 0 0 Npx 없음) · 머리줄 아래 줄 없음 · 개수 배지 그룹 색
-  expect(one(".scene-group")).toContainEqual(["border", "2px solid transparent"]);
+  expect(one(".scene-card.glow")).toContainEqual(["border-color", half]);
+  expect(one(".scene-textfloat").find(([p]) => p === "box-shadow")?.[1]?.startsWith(`0 0 0 2px ${half},`)).toBe(true); // 텍스트 큰 편집 창도 고른 틀과 같은 자기 색 50%·노드 틀 두께
+  expect(one(".scene-listfloat").find(([p]) => p === "box-shadow")?.[1]?.startsWith(`0 0 0 2px ${half},`)).toBe(true); // 펼친 리스트 칸도 같다(Jay 2026-11-11 "텍스트 노드처럼")
+  expect(one(".scene-card.has-node .linb-node:not(.final)").find(([p]) => p === "border")?.[1]).toBe("2px solid rgba(255, 255, 255, 0.1)"); // 결과 노드 틀도 같은 두께·같은 평소 색
+  expect(one(".scene-card.has-node:hover .linb-node:not(.final)")).toContainEqual(["border-color", `color-mix(in srgb, ${own} 30%, transparent)`]); // 결과 노드도 올림 30%
+  expect(rules.find((r) => r.selectors.includes(".scene-card.has-node.glow .linb-node:not(.final)"))?.decls).toContainEqual(["border-color", half]); // 고름·방금 생성 50%
+  // 그룹 틀: 평소 얇은 테두리 1px(그룹 색 45%)·빛 없음 · 고르면 밝힌 선 + 외곽선 1px(자리 안 움직임) + 빛 · 이름 알약은 그룹 색, 개수 칩 없음(Jay 12-01 힉스필드 틀)
+  expect(one(".scene-group")).toContainEqual(["border", "1px solid color-mix(in srgb, var(--gc, var(--accent)) 45%, transparent)"]);
+  expect(one(".scene-group")).toContainEqual(["background", "color-mix(in srgb, var(--gc, var(--accent)) 10%, transparent)"]);
   expect(one(".scene-group").some(([p]) => p === "box-shadow")).toBe(false);
   expect(one(".scene-group.selected")).toContainEqual(["border-color", "var(--g-lit)"]);
+  expect(one(".scene-group.selected")).toContainEqual(["outline", "1px solid var(--g-lit)"]);
   expect(one(".scene-group.selected").find(([p]) => p === "box-shadow")?.[1]).not.toMatch(/0 0 0 \d/);
   expect([...one(".scene-group-hd"), ...one(".scene-group.selected .scene-group-hd")].filter(([p]) => p.startsWith("border-bottom"))).toEqual([]);
-  expect(one(".scene-group-count")).toContainEqual(["background", "var(--gc, var(--accent))"]);
+  expect(one(".scene-group-hd")).toContainEqual(["background", "var(--gc, var(--accent))"]);
+  expect(one(".scene-group-count")).toEqual([]);
   // 노드 안 강조(이름표·끌어 놓기·고른 줄·배지·체크·Comfy 단추 올림)도 자기 색 — 라임(--accent)으로 박지 않는다(Jay 2026-10-30)
   for (const sel of [".scene-card-hd", ".scene-card-hd.setbar", ".scene-setnode-folder.drag-over .scene-setnode-pill.ph", ".scene-listrow.selrow", ".scene-listrow-badge", ".scene-listrow-check", ".scene-comfynode-act:hover"]) {
     expect(one(sel).some(([, v]) => v.includes("var(--pc")), sel).toBe(true);

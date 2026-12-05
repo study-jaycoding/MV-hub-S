@@ -11,7 +11,10 @@ import { SideMark } from "../common/FolderTreeView";
 import { WorkspaceMark } from "../common/WorkspaceMark";
 import { FolderIcon } from "../FolderIcon";
 import { assetFileCount, FolderTree } from "./FolderTree";
+import { DRAG_TYPES } from "../../lib/dragTypes";
+import { encodeSceneFolderDrag } from "../../lib/sceneSet";
 import { FOLDER_KIND_TONE, type AssetFolderKind, type AssetTypeFilter } from "./assetsViewModel";
+import { useAssetFolderDrop } from "./useAssetDropImport";
 
 export function AssetsSidebar({
   project,
@@ -28,6 +31,8 @@ export function AssetsSidebar({
   onToggleDir,
   onSelectDir,
   onOpenTab,
+  onDropFiles,
+  onDropGenerations,
 }: {
   project: string;
   projectId?: string; // PM 프로젝트 id — 마크 색이 메인과 같아진다. 수동 등록 폴더에는 없다
@@ -43,6 +48,8 @@ export function AssetsSidebar({
   onToggleDir: (path: string) => void;
   onSelectDir: (path: string) => void;
   onOpenTab?: (path: string) => void;
+  onDropFiles?: (files: File[], dir: string) => void;
+  onDropGenerations?: (ids: string[], dir: string) => void;
 }) {
   // 타입 필터 행(All/Image/Video/Audio)은 하단 바의 4점 슬라이더로 대체됐고(Jay 요청),
   // 프로젝트 선택 드롭다운은 헤더 경로 첫 자리로 갔다. typeFilter 는 트리 배지 계산용.
@@ -50,6 +57,7 @@ export function AssetsSidebar({
   const missing = folderKind === "missing";
   const atRoot = dir === "" && !missing;
   const t = useT();
+  const folderDrop = useAssetFolderDrop(missing ? undefined : onDropFiles, missing ? undefined : onDropGenerations);
   // 폴더 줄 우클릭 → '원본 위치 열기'. 모양은 워크스페이스·공유 탭의 폴더 메뉴와 같다(Jay 2026-11-20 맞춤 2) — 이름 + 깊이별 색 알약.
   //  원격 접속에서는 서버 PC 의 탐색기를 열지 않으므로 메뉴 없이 브라우저 기본 메뉴 그대로 둔다(같은 기준 — 최종 판정은 백엔드 로컬 가드).
   //  닫기: Esc(초점은 연 줄로 — 안 그러면 body 로 빠져 전역 단축키로 샌다), 바깥 누름, Tab 으로 빠져나감.
@@ -78,6 +86,14 @@ export function AssetsSidebar({
           type="button"
           className={"proj-row open assets-root-row" + (missing ? " missing" : atRoot ? " state st-see" : "")}
           title={project}
+          {...folderDrop("", project)}
+          draggable={!missing && !!project && project !== "imp/cap"}
+          onDragStart={(e) => {
+            const payload = encodeSceneFolderDrag({ kind: "asset", project, projectId, path: "" });
+            if (!payload) { e.preventDefault(); return; }
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setData(DRAG_TYPES.assetFolder, payload);
+          }}
           onClick={onRoot}
           onMouseDown={(e) => { if (e.button === 1 && onOpenTab) e.preventDefault(); }}
           onAuxClick={(e) => { if (e.button === 1 && onOpenTab) { e.preventDefault(); onOpenTab(""); } }}
@@ -90,7 +106,7 @@ export function AssetsSidebar({
           {!loading && !missing && <span className="proj-count">{count}</span>}
         </button>
         {loading ? (
-          <div className="assets-loading">로딩…</div>
+          <div className="assets-loading">로딩</div>
         ) : (
           <FolderTree
             nodes={tree}
@@ -103,7 +119,9 @@ export function AssetsSidebar({
             meta={meta}
             sourceOnly={sourceOnly}
             project={project}
+            projectId={projectId}
             onContextMenu={openFolderMenu}
+            fileDropProps={onDropFiles || onDropGenerations ? folderDrop : undefined}
           />
         )}
       </div>

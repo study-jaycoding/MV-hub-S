@@ -95,7 +95,7 @@ export function ManageWindow() {
   if (enabled === null) {
     return (
       <div className="manage-window">
-        <div className="manage-empty">관리 기능 확인 중...</div>
+        <div className="manage-empty">관리 기능 확인 중</div>
       </div>
     );
   }
@@ -123,7 +123,7 @@ export function ManageWindow() {
         ))}
       </nav>
       {tab === "dashboard" && !caps.loaded && (
-        <div className="manage-empty">권한 확인 중...</div>
+        <div className="manage-empty">권한 확인 중</div>
       )}
       {tab === "dashboard" && caps.loaded && (
         <DashboardView
@@ -137,7 +137,7 @@ export function ManageWindow() {
         />
       )}
       {tab === "tasks" && !caps.loaded && (
-        <div className="manage-empty">권한 확인 중...</div>
+        <div className="manage-empty">권한 확인 중</div>
       )}
       {tab === "tasks" && caps.loaded && (
         <WorkBoard

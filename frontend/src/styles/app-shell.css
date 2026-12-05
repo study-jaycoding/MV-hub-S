@@ -589,6 +589,8 @@
 /* 지우는 확인(씬 삭제) — 눈에 띄게 꽉 찬 밝은 빨강(Jay 2026-10-22 모의 이미지 안 B) */
 .settings-action.danger { background: #ff3b30; border-color: #ff3b30; color: #fff; font-weight: 700; }
 .settings-action.danger:hover:not(:disabled) { background: #ff5247; border-color: #ff5247; color: #fff; }
+.settings-action.accent { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.settings-action.accent:hover:not(:disabled) { background: #d2f05f; border-color: #d2f05f; color: var(--accent-ink); }
 /* 씬 삭제 확인창 뒤의 투명한 막 — 창 밖 누름을 받아 취소한다(뒤 단추가 눌리지 않게). 창(.host-exit-confirm 340) 바로 아래 */
 .scene-del-catcher { position: fixed; inset: 0; z-index: 339; }
 .settings-details { margin-top: 8px; }

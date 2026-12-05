@@ -19,11 +19,14 @@ vi.mock("../src/components/assets/graph/assetGraphLayout", async (importOriginal
 
 import { api } from "../src/api";
 import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
-import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagModel } from "../src/components/assets/graph/assetGraphModel";
+import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagModel, groupModel } from "../src/components/assets/graph/assetGraphModel";
 import { layoutGraph } from "../src/components/assets/graph/assetGraphLayout";
 import { DEFAULT_GRAPH_SETTINGS, GRAPH_PLACES_MAX, parseGraphSettings, readGraphPlace, writeGraphPlace } from "../src/components/assets/graph/assetGraphStore";
 import { makeStore } from "../src/lib/storage";
+import { usePageSelectAllGuard } from "../src/lib/keyGate";
 import type { AssetFolderGroup } from "../src/components/assets/assetFolderGroups";
+
+function PageSelectAllGuard() { usePageSelectAllGuard(); return null; }
 
 const file = (path: string): AssetNode => ({ name: path.split("/").pop()!, path, type: "image" });
 const group = (path: string, files: AssetNode[]): AssetFolderGroup => ({
@@ -37,6 +40,25 @@ const matthew = ["매튜_바디(모자O).png", "매튜_바디(모자X).png", "�
   "mtw_aa_001.png", "mtw_aa_002.png", "e090_집크기.png"].map((name) => file(`assets/CH/매튜/${name}`));
 
 describe("자료", () => {
+  it("그룹은 보이는 카드만 세고 한 이음과 그룹 없음 점을 만들며 태그와 같은 배치를 쓴다", () => {
+    const cards = graphCards(false, [], [], [file("a"), file("b"), file("c")]);
+    const groups = [{ id: "a", name: "주인공", color: "#abcdef" }, { id: "hidden", name: "숨음", color: "#112233" }];
+    const model = groupModel(cards, groups, { a: "a", b: "a", gone: "hidden" });
+    // 빈 그룹(카드 0장)도 알약으로 둔다 — 끌어 넣는 자리(Jay 12-04 ⑯-2)
+    expect(model.anchors).toEqual([{ id: "grp:a", kind: "group", label: "주인공", color: "#abcdef", count: 2 },
+      { id: "grp:hidden", kind: "group", label: "숨음", color: "#112233", count: 0 },
+      { id: NONE_ANCHOR_ID, kind: "none", label: "그룹 없음", color: "#8a8f9a", count: 1 }]);
+    expect(model.links).toEqual([{ card: "a", anchor: "grp:a", primary: true }, { card: "b", anchor: "grp:a", primary: true },
+      { card: "c", anchor: NONE_ANCHOR_ID, primary: true }]);
+    const opts = { card: { w: 170, h: 100 }, center: { w: 70, h: 34 }, anchor: () => ({ w: 100, h: 36 }),
+      aspect: 1.45, forces: { center: .5, repel: 10, linkStrength: 1, linkDistance: 250 } };
+    expect(layoutGraph(model, "group", opts)).toEqual(layoutGraph(model, "tag", opts));
+    expect(layoutGraph(model, "group", opts).boxes.map(box => box.anchor).sort()).toEqual([NONE_ANCHOR_ID, "grp:a"].sort());
+    expect(parseGraphSettings({ groupBy: "group" }).groupBy).toBe("group");
+    expect(groupModel(cards).anchors[0].count).toBe(3);
+    // 모든 카드가 그룹에 있어도 '그룹 없음'(0장)은 빼기 자리로 남는다
+    expect(groupModel(cards, groups, { a: "a", b: "a", c: "a" }).anchors.at(-1)).toEqual({ id: NONE_ANCHOR_ID, kind: "none", label: "그룹 없음", color: "#8a8f9a", count: 0 });
+  });
   it("파일 이름 조각 — 확장자·숫자만·지금 폴더 이름을 뺀다", () => {
     expect(keywordParts("매튜_바디(모자O_e060).png", new Set(["매튜"]))).toEqual(["바디", "모자O", "e060"]);
     expect(keywordParts("mtw_aa_001.png", new Set())).toEqual(["mtw", "aa"]);
@@ -391,6 +413,119 @@ describe("그래프 화면", () => {
     expect(vi.mocked(layoutGraph).mock.calls.length).toBe(layouts);
   });
 
+  it("줌 막대 = − 배율 + · 맞춤 · 지도(캔버스와 같음) — −/+ 는 판 가운데 기준 1.2배, 지도는 켜고 끔을 기억하고 누른 자리를 가운데로, 점 격자는 22px × 배율로 따라간다(Jay 12-02)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const btn = (label: string) => host.querySelector<HTMLButtonElement>(`.agv-zoombar button[aria-label="${label}"]`)!;
+    const worldEl = () => host.querySelector<HTMLElement>(".agv-world")!;
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(worldEl().style.transform)!; return m.slice(1).map(Number); };
+    const grid = () => host.querySelector<HTMLElement>(".agv-grid")!;
+    // 판 가운데 = 왼쪽 도구 막대 자리(54px)와 조절판(258px)이 가린 오른쪽을 뺀 가운데 — 1200·800 판에서 (498, 400)
+    const center = [54 + (1200 - 54 - 258) / 2, 400];
+    const [x0, y0, z0] = cam();
+    expect(host.querySelector(".agv-zoompct")!.textContent).toBe(`${Math.round(z0 * 100)}%`);
+    expect(grid().style.backgroundSize).toBe(`${22 * z0}px ${22 * z0}px`);
+    tap(btn("확대"));
+    const [x1, y1, z1] = cam();
+    expect(z1).toBeCloseTo(z0 * 1.2, 6);
+    // 가운데 아래의 그림 자리는 그대로
+    expect((center[0] - x1) / z1).toBeCloseTo((center[0] - x0) / z0, 6); expect((center[1] - y1) / z1).toBeCloseTo((center[1] - y0) / z0, 6);
+    expect(grid().style.backgroundSize).toBe(`${22 * z1}px ${22 * z1}px`); // 점 간격도 같이
+    expect(host.querySelector(".agv-zoompct")!.textContent).toBe(`${Math.round(z1 * 100)}%`);
+    for (let i = 0; i < 30; i++) tap(btn("축소"));
+    expect(cam()[2]).toBeCloseTo(0.12, 6); // 최소 배율에서 멈춘다
+    tap(btn("화면에 맞추기")); expect(cam()).toEqual([x0, y0, z0]);
+    // 지도 — 기본 끔, 켜면 막대와 한 덩어리(.open)로 열리고 이 브라우저에 기억
+    expect(host.querySelector(".agv-map")).toBeNull(); expect(btn("지도 열기").getAttribute("aria-pressed")).toBe("false");
+    tap(btn("지도 열기"));
+    expect(host.querySelector(".agv-zoom")!.classList.contains("open")).toBe(true);
+    expect(host.querySelectorAll(".agv-map-card")).toHaveLength(matthew.length);
+    expect(host.querySelector(".agv-map-view")).not.toBeNull();
+    // 캔버스 미니맵처럼(Jay 12-04) — 높이는 내용과 상관없이 130 고정, 칸은 테두리 안쪽(205-2 × 130-2) 안, 카드 ↔ 점 이음선
+    expect(host.querySelector<HTMLElement>(".agv-map")!.style.height).toBe("130px");
+    for (const el of host.querySelectorAll<HTMLElement>(".agv-map-card")) {
+      expect(parseFloat(el.style.left)).toBeGreaterThanOrEqual(0); expect(parseFloat(el.style.top)).toBeGreaterThanOrEqual(0);
+      expect(parseFloat(el.style.left) + parseFloat(el.style.width)).toBeLessThanOrEqual(203); expect(parseFloat(el.style.top) + parseFloat(el.style.height)).toBeLessThanOrEqual(128);
+    }
+    expect(host.querySelector(".agv-map-lines path")!.getAttribute("d")).toMatch(/^M[\d.-]+ [\d.-]+L/);
+    expect(JSON.parse(localStorage.getItem("ch.assets.graph.settings")!).mapOpen).toBe(true);
+    // 지도를 누르면 그 자리가 판 가운데로 — 지도 위 가운데 폴더(그림 자리 0,0)를 누르면 화면 이동 = 판 가운데
+    const map = host.querySelector<HTMLElement>(".agv-map")!;
+    map.getBoundingClientRect = () => ({ left: 900, top: 500, right: 1105, bottom: 640, width: 205, height: 140, x: 900, y: 500, toJSON: () => ({}) });
+    const mark = host.querySelector<HTMLElement>(".agv-map-center")!;
+    const at = { clientX: 900 + parseFloat(mark.style.left) + parseFloat(mark.style.width) / 2, clientY: 500 + parseFloat(mark.style.top) + parseFloat(mark.style.height) / 2 };
+    press(map, "pointerdown", at); press(map, "pointerup", at);
+    const [tx, ty] = cam();
+    expect(tx).toBeCloseTo(center[0], 3); expect(ty).toBeCloseTo(center[1], 3);
+    expect(host.querySelector(".agv-marquee")).toBeNull(); // 지도 누름은 판의 사각 선택을 시작하지 않는다
+    // 지도 밖에서 놓은 누름은 끝난다 — 단추를 뗀 채 지도에 들어와도 화면이 안 움직인다(Codex 리뷰 중간 1)
+    const moved = worldEl().style.transform;
+    press(map, "pointerdown", { clientX: 905, clientY: 505 }); const pressed = worldEl().style.transform;
+    act(() => { document.body.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })); }); // 창에서 놓음
+    press(map, "pointermove", { clientX: 1000, clientY: 600, buttons: 1 });
+    expect(worldEl().style.transform).toBe(pressed);
+    // 놓은 소식을 못 받아도(포인터 캡처 없는 곳) 단추를 뗀 채 들어온 움직임에서 끝난다
+    press(map, "pointerdown", { clientX: 905, clientY: 505 });
+    press(map, "pointermove", { clientX: 1000, clientY: 600, buttons: 0 });
+    press(map, "pointermove", { clientX: 1010, clientY: 610, buttons: 1 });
+    expect(worldEl().style.transform).toBe(pressed); expect(pressed).not.toBe(moved);
+    // 막대·지도 위 두 번 클릭·우클릭은 카드 동작(들어가기·크게 보기·카드 메뉴)을 하지 않는다
+    const props = render();
+    act(() => { host.querySelector(".agv-zoombar")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    act(() => { host.querySelector(".agv-map")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    expect(props.onEnter).not.toHaveBeenCalled(); expect(props.onPreview).not.toHaveBeenCalled(); expect(document.querySelector(".agv-card-menu")).toBeNull();
+    // 다시 열어도 지도는 열린 채 · 끄면 사라진다
+    act(() => root.unmount()); root = createRoot(host); render();
+    expect(host.querySelector(".agv-map")).not.toBeNull();
+    tap(btn("지도 닫기")); expect(host.querySelector(".agv-map")).toBeNull();
+  });
+
+  it("왼쪽 도구 막대 = 캔버스 막대의 4단추(선택·손·되돌리기·다시) — 손이면 카드 위에서도 왼쪽 끌기 = 화면 이동, Esc = 손 → 선택, 막대 누름은 고른 카드를 안 풂, 맞추기는 막대 자리를 비운다(설계 v3 §5)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const rail = () => host.querySelector<HTMLElement>(".scene-tool-rail")!;
+    const tool = (title: string) => rail().querySelector<HTMLButtonElement>(`button[title="${title}"]`)!;
+    const card = (index: number) => host.querySelector<HTMLElement>(`[data-graph-card="${matthew[index].path}"]`)!;
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(host.querySelector<HTMLElement>(".agv-world")!.style.transform)!; return m.slice(1).map(Number); };
+    expect(rail().getAttribute("aria-label")).toBe("그래프 도구");
+    expect([...rail().querySelectorAll("button")].map((b) => b.title)).toEqual(["선택", "손 — 끌어서 화면 이동", "되돌리기 (Ctrl+Z)", "다시 (Ctrl+Shift+Z)"]);
+    expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+    // 맞추기 — 카드가 왼쪽 막대(54px) 밑에 깔리지 않는다: 여백 30 을 막대 오른쪽부터 센다, 오른쪽은 조절판(258) 앞까지
+    const [fx, , fz] = cam();
+    for (const el of host.querySelectorAll<HTMLElement>("[data-graph-card]")) {
+      expect(fx + parseFloat(el.style.left) * fz).toBeGreaterThanOrEqual(54 + 30 - 0.5);
+      expect(fx + (parseFloat(el.style.left) + parseFloat(el.style.width)) * fz).toBeLessThanOrEqual(1200 - 258 - 30 + 0.5);
+    }
+    // 카드를 고른 채 막대를 눌러도(손 고르기) 고른 카드는 그대로
+    click(card(0));
+    expect(card(0).classList.contains("sel")).toBe(true);
+    press(tool("손 — 끌어서 화면 이동"), "pointerdown"); tap(tool("손 — 끌어서 화면 이동")); press(tool("손 — 끌어서 화면 이동"), "pointerup");
+    expect(card(0).classList.contains("sel")).toBe(true);
+    expect(tool("손 — 끌어서 화면 이동").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(".agv")!.classList.contains("agv-hand")).toBe(true); // 판 덮개(asset-graph.css .agv.agv-hand::after)
+    // 손 — 카드 위에서 왼쪽 끌기 = 화면만 움직인다(카드 자리·고름 그대로, 사각 선택 없음)
+    const [x0, y0, z0] = cam(), before = [card(1).style.left, card(1).style.top];
+    press(card(1), "pointerdown", { clientX: 100, clientY: 100 });
+    press(card(1), "pointermove", { clientX: 160, clientY: 130 });
+    expect(host.querySelector(".agv-marquee")).toBeNull();
+    press(card(1), "pointerup", { clientX: 160, clientY: 130 });
+    near(cam(), [x0 + 60, y0 + 30, z0]);
+    expect([card(1).style.left, card(1).style.top]).toEqual(before);
+    expect([card(0).classList.contains("sel"), card(1).classList.contains("sel")]).toEqual([true, false]);
+    // Esc — 먼저 손 → 선택(고른 카드는 그대로), 한 번 더 = 고른 카드 풀기
+    key("Escape");
+    expect(tool("선택").getAttribute("aria-pressed")).toBe("true"); expect(host.querySelector(".agv")!.classList.contains("agv-hand")).toBe(false);
+    expect(card(0).classList.contains("sel")).toBe(true);
+    key("Escape");
+    expect(card(0).classList.contains("sel")).toBe(false);
+    // 되돌리기·다시 단추 = Ctrl+Z·Ctrl+Shift+Z 와 같다(조절판 묶기 바꿈)
+    const seg = () => [...host.querySelectorAll(".agv-seg button")].map((b) => b.getAttribute("aria-pressed"));
+    act(() => (host.querySelectorAll(".agv-seg button")[1] as HTMLElement).click());
+    expect(seg()).toEqual(["false", "true"]);
+    tap(tool("되돌리기 (Ctrl+Z)")); expect(seg()).toEqual(["true", "false"]);
+    tap(tool("다시 (Ctrl+Shift+Z)")); expect(seg()).toEqual(["false", "true"]);
+  });
+
   const combo = (name: string, init: KeyboardEventInit = {}) => act(() => {
     (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: name, ctrlKey: true, bubbles: true, cancelable: true, ...init }));
   });
@@ -444,6 +579,45 @@ describe("그래프 화면", () => {
     expect(host.querySelectorAll(".agv-sec")[1].classList.contains("open")).toBe(false); // 접은 것은 그대로
     combo("y");
     expect([slider.value, seg()]).toEqual(["2", ["true", "false"]]);
+  });
+
+  it("조절판 접기 = 연결·표시·장력 아이콘 막대 — 아이콘은 그 칸만, 마지막은 모두 펼침 · 기억 · 되돌리기 밖 · 판 가운데는 판 전체 기준(Jay 12-04 시안 B)", () => {
+    render();
+    const tap = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    const fold = () => tap(host.querySelector('.agv-sec > header button[aria-label="조절판 접기"]')!);
+    const mini = () => host.querySelector(".agv-mini");
+    const item = (label: string) => mini()!.querySelector(`button[aria-label="${label}"]`)!;
+    const opened = () => [...host.querySelectorAll(".agv-sec")].map((s) => s.classList.contains("open"));
+    const saved = () => JSON.parse(localStorage.getItem("ch.assets.graph.settings")!);
+    const cam = () => { const m = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(host.querySelector<HTMLElement>(".agv-world")!.style.transform)!; return m.slice(1).map(Number); };
+    expect(mini()).toBeNull();
+    act(() => (host.querySelectorAll(".agv-seg button")[1] as HTMLElement).click()); // 묶기 = 태그(되돌리기 한 칸)
+    fold();
+    expect(host.querySelector(".agv-panel")).toBeNull();
+    expect([...mini()!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["연결 칸 열기", "표시 칸 열기", "장력 칸 열기", "모두 펼치기"]);
+    expect(item("장력 칸 열기").classList.contains("on")).toBe(true); // 장력 켬 = 라임
+    expect(host.querySelectorAll(".agv-zoombar")).toHaveLength(1); // 줌 막대와 다른 이름 — 줌 막대를 찾는 곳이 헷갈리지 않는다
+    expect(saved().panelMini).toBe(true);
+    // 접힌 막대는 판을 거의 안 가린다 — 확대 가운데 = 왼쪽 도구 막대(54)만 뺀 가운데(627, 400). 펼친 조절판일 땐 그 폭(258)도 뺐다
+    const [x0, y0, z0] = cam();
+    tap(host.querySelector('.agv-zoombar button[aria-label="확대"]')!);
+    const [x1, y1, z1] = cam();
+    expect((627 - x1) / z1).toBeCloseTo((627 - x0) / z0, 6); expect((400 - y1) / z1).toBeCloseTo((400 - y0) / z0, 6);
+    // 누름이 판 초점을 가져가지 않는다(줌 막대처럼) · 접기는 되돌리기 칸이 아니다 — Ctrl+Z 는 묶기만 되돌리고 접힌 채
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    act(() => { mini()!.dispatchEvent(down); });
+    expect(down.defaultPrevented).toBe(true);
+    combo("z");
+    expect(saved().groupBy).toBe("keyword"); expect(mini()).not.toBeNull();
+    // 아이콘 = 그 칸만 펼친 조절판
+    tap(item("표시 칸 열기"));
+    expect(mini()).toBeNull(); expect(opened()).toEqual([false, true, false]);
+    fold(); tap(item("모두 펼치기"));
+    expect(opened()).toEqual([true, true, true]);
+    // 다시 열어도 접힌 채(이 브라우저에 기억)
+    fold();
+    act(() => root.unmount()); root = createRoot(host); render();
+    expect(mini()).not.toBeNull(); expect(host.querySelector(".agv-panel")).toBeNull();
   });
 
   it("A 를 누른 채 끌면 끄는 방향으로 한 줄 정리 — 누른 키워드의 카드·고른 카드, 기준 카드는 그 자리, 놓으면 남고 Ctrl+Z(후디니식, Jay 11-26)", () => {
@@ -1077,6 +1251,19 @@ describe("그래프 화면", () => {
     expect(host.querySelector(".agv")!.classList.contains("agv-align")).toBe(false);
   });
 
+  it("앱의 Ctrl+A 글자 긁기 막이가 걸려 있어도 Ctrl+A = 카드 전부 고르기(배포판 이후 검토 12-05)", () => {
+    const guardRoot = createRoot(document.createElement("div"));
+    act(() => guardRoot.render(<PageSelectAllGuard />)); // 앱이 한 번 거는 막이 — 언제나 preventDefault
+    try {
+      render();
+      click(host.querySelector(`[data-graph-card="${matthew[0].path}"]`)!);
+      combo("a");
+      expect(host.querySelectorAll("[data-graph-card].sel").length).toBe(matthew.length);
+    } finally {
+      act(() => guardRoot.unmount());
+    }
+  });
+
   it("I 로 들어갔다 U 로 나와도 고른 카드가 그대로 — 곧바로 나와도(300ms 전) 다시 I 로 들어간다(Jay 11-26)", () => {
     const cards = graphCards(true, [group("assets/CH/매튜", matthew), group("assets/CH/미아", [file("assets/CH/미아/미아_바디.png")])], [], []);
     const first = render({ cards, dirSegments: ["assets", "CH"] });
@@ -1105,6 +1292,78 @@ describe("그래프 화면", () => {
     expect(props.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({ path: "assets/CH/x.png" }));
     key("u");
     expect(props.onEnter).toHaveBeenLastCalledWith("assets");
+  });
+
+  const fileDrag = (target: Element, type: string, asset = false, generation = false) => act(() => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 340, clientY: 260 });
+    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files", ...(generation ? ["application/x-ch-genlist", "application/x-ch-gen"] : []), ...(asset ? ["application/x-ch-asset"] : [])],
+      getData: () => "g1,g2", files: [new File(["image"], "same.png")], items: [], dropEffect: "none" } });
+    target.dispatchEvent(event);
+  });
+
+  it("그래프 폴더는 그 폴더로 한 번만 받고 x-ch-asset은 거절한다", () => {
+    const imported = vi.fn(async () => {});
+    render({ cards: graphCards(true, [group("assets/CH/매튜", matthew)], [], []), onImportFiles: imported, importDir: "current" });
+    const target = host.querySelector('[data-graph-card="assets/CH/매튜"]')!;
+    fileDrag(target, "dragover"); expect(target.hasAttribute("data-file-drop")).toBe(true);
+    expect(host.querySelector(".agv-file-drop-hint")?.textContent).toContain("매튜");
+    fileDrag(target, "drop"); expect(imported).toHaveBeenCalledExactlyOnceWith(expect.any(Array), "assets/CH/매튜", undefined);
+    fileDrag(target, "dragover", true); fileDrag(target, "drop", true); expect(imported).toHaveBeenCalledTimes(1);
+  });
+
+  it("그래프 폴더의 생성 형식+Files는 생성물 가져오기로 한 번만 받는다", () => {
+    const generations = vi.fn(async () => {}), files = vi.fn(async () => {});
+    render({ cards: graphCards(true, [group("assets/CH/매튜", matthew)], [], []), onImportFiles: files, onImportGenerations: generations });
+    const target = host.querySelector('[data-graph-card="assets/CH/매튜"]')!;
+    fileDrag(target,"dragover",false,true); expect(host.querySelector(".agv-file-drop-hint")?.textContent).not.toContain("개");
+    fileDrag(target,"drop",false,true); expect(generations).toHaveBeenCalledExactlyOnceWith(["g1","g2"],"assets/CH/매튜",undefined);
+    expect(files).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("빈 그래프·필터로 가려진 카드도 최종 경로가 확인되면 놓은 자리를 고정한다 (hidden=%s)", async hidden => {
+    let placed!: NonNullable<Parameters<NonNullable<AssetGraphViewProps["onImportFiles"]>>[2]>;
+    const imported = vi.fn(async (_files, _dir, callback) => { placed = callback; });
+    const props = render({ cards: hidden ? graphCards(false, [], [], [file("other.png")]) : [], treeKey: "before",
+      onImportFiles: imported, importDir: "assets/CH/매튜" });
+    const board = host.querySelector(".agv")!;
+    fileDrag(board, "dragover"); expect(host.querySelector(".agv-file-drop-ghost")).not.toBeNull();
+    const world = host.querySelector<HTMLElement>(".agv-world")!.style.transform;
+    const numbers = world.match(/-?[\d.]+/g)!.map(Number);
+    const point = { x: (340 - numbers[0]) / numbers[2], y: (260 - numbers[1]) / numbers[2] };
+    fileDrag(board, "drop"); expect(imported).toHaveBeenCalledTimes(1);
+    const finalPath = "assets/CH/매튜/same_7.png";
+    await act(async () => { placed([{ path: finalPath, index: 0 }]); });
+    const updated = { ...props, cards: graphCards(false, [], [], [file(finalPath), file("same_2.png")]), treeKey: "after" };
+    act(() => root.render(<AssetGraphView {...updated} />));
+    const item = host.querySelector<HTMLElement>(`[data-graph-card="${finalPath}"]`)!;
+    expect(parseFloat(item.style.left) + 85).toBeCloseTo(point.x);
+    expect(parseFloat(item.style.top) + 49).toBeCloseTo(point.y);
+    expect(item.classList.contains("fresh")).toBe(true);
+    if (!hidden) expect(host.querySelector('[data-graph-card="same_2.png"]')?.classList.contains("fresh")).toBe(false);
+    // Save on unmount; the final path alone is pinned, including the empty-graph case.
+    act(() => root.unmount()); root = createRoot(host);
+    expect(Object.keys(readGraphPlace(props.store, props.place).pins)).toContain(finalPath);
+    expect(readGraphPlace(props.store, props.place).pins["same_2.png"]).toBeUndefined();
+  });
+
+  it("빈 트리에서 처음 로딩되거나 프로젝트를 바꿔 채운 카드는 NEW가 아니다", () => {
+    const props = render({ cards: [], treeKey: "loading" });
+    const filled = graphCards(false, [], [], matthew);
+    act(() => root.render(<AssetGraphView {...props} cards={filled} treeKey="loaded" />));
+    expect(host.querySelectorAll(".agv-card.fresh")).toHaveLength(0);
+    act(() => root.render(<AssetGraphView {...props} project="Q" place="Q" cards={[]} treeKey="switching" />));
+    act(() => root.render(<AssetGraphView {...props} project="Q" place="Q" cards={graphCards(false, [], [], [file("Q/one.png")])} treeKey="Q-loaded" />));
+    expect(host.querySelectorAll(".agv-card.fresh")).toHaveLength(0);
+  });
+
+  it("화면을 떠난 뒤 도착한 보관 응답은 다른 그래프에 자리를 붙이지 않는다", async () => {
+    let placed!: NonNullable<Parameters<NonNullable<AssetGraphViewProps["onImportFiles"]>>[2]>;
+    const props = render({ onImportFiles: async (_files, _dir, callback) => { placed = callback!; } });
+    fileDrag(host.querySelector(".agv")!, "drop");
+    act(() => root.render(<AssetGraphView key="other" {...props} place="other-place" />));
+    await act(async () => { placed([{ path: "late.png", index: 0 }]); });
+    act(() => root.unmount()); root = createRoot(host);
+    expect(readGraphPlace(props.store, "other-place").pins["late.png"]).toBeUndefined();
   });
 
   it("400장 넘으면 그리지 않고 안내", () => {

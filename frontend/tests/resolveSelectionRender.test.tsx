@@ -85,7 +85,7 @@ const pick = (cell: Element, options: MouseEventInit = {}) => act(() => {
 // 격자는 다빈치가 고른 카드로 다음 프레임에 옮기고, 그 카드를 Shift 범위의 기준으로 삼는다
 const nextFrame = () => act(async () => { await new Promise<void>((done) => requestAnimationFrame(() => done())); });
 const openResults = () => {
-  const button = [...view.container.querySelectorAll("button")].find((el) => el.textContent === "▤ 2");
+  const button = [...view.container.querySelectorAll("button.scene-multi-badge")].find((el) => el.textContent === "2");
   expect(button).toBeTruthy();
   click(button!);
 };
@@ -477,8 +477,8 @@ function installAppBoundaries(appScenes = [fixture], initialSceneId = fixture.id
       return { scenes: appScenes, activeSceneId, activeScene: appScenes.find((scene) => scene.id === activeSceneId),
       sceneBinding: null, setSceneBinding: noop, sceneSelGens: [], setSceneSelGens: noop,
       // patchSceneById 의 반환은 '저장됐나' 다 — noop(undefined)이면 호출부가 저장 실패로 읽는다.
-      sceneActionRef: useRef(null), flushScenePending: noop, canvasDocument: createCanvasDocumentPort({ flushPending: noop, write: () => true }),
-      selectScene: setActiveSceneId, addScene: noop, importSceneSnapshot: noop, renameScene: noop, removeSceneById: noop,
+      sceneActionRef: useRef(null), flushScenePending: noop, flushBeforeSceneLeave: noop, canvasDocument: createCanvasDocumentPort({ flushPending: noop, write: () => true }),
+      selectScene: (id: string) => { setActiveSceneId(id); return true; }, addScene: noop, importSceneSnapshot: noop, renameScene: noop, removeSceneById: noop,
       reorderScenes: noop, setSceneWorkspace: noop, backupOnly: 0, importBackupScenes: noop };
     },
     };
@@ -808,7 +808,7 @@ it("App: 캔버스 청크를 받는 중 들어온 최초 Resolve 선택도 마�
     act(() => view.root.render(<StrictMode><App /></StrictMode>));
     await settle();
     expect(view.container.querySelector(".scene-board")).toBeNull();
-    expect(view.container.querySelector('[role="status"]')?.textContent).toBe("캔버스를 불러오는 중…");
+    expect(view.container.querySelector('[role="status"]')?.textContent).toBe("캔버스를 불러오는 중");
     act(() => window.dispatchEvent(new CustomEvent("ch:resolve-selection", { detail: {
       generationId: "target", generationIds: ["target"], selectedCount: 1, selectionId: "during-chunk-load",
     } })));
@@ -1919,7 +1919,7 @@ it("App 공유·리뷰: 찾는 조건을 켜도 묶음이 풀리지 않는다 �
   act(() => toolbarSnapshot!.onTypeFilter("video"));
   await settle();
   expect([names(), gridOutputs().length, toolbarSnapshot!.folderCards!.summary!.note, picked(), waiting.length])
-    .toEqual([["other", "shot"], 0, "거르는 중…", ["other", "shot"], 1]);
+    .toEqual([["other", "shot"], 0, "거르는 중", ["other", "shot"], 1]);
   // 답 — shot 에만 둘. 걸러진 것으로 묶이고, 화면에 없는 폴더(other)만 고른 것에서 빠진다
   await act(async () => { waiting[0]([at("v1", "episode/shot"), at("v2", "episode/shot"), at("mine", "episode")]); });
   await settle();
@@ -2050,7 +2050,7 @@ it("App 공유·리뷰: 폴더를 옮기면 묶음 응답 전엔 낱장 격자�
   await settle();
   expect([cutGrid(), gridOutputs().length, busy() !== null, toolbarSnapshot!.folderCards?.on]).toEqual([null, 0, true, true]);
   // 70회차: 기다리는 동안 막대 숫자는 낱장 목록의 것('전체 · N건 · 로딩…')이 아니라 '컷 · 불러오는 중…' — 답이 오면 그 수로
-  expect([toolbarSnapshot!.folderCards?.pending, busy()!.textContent]).toEqual([{ top: false }, "불러오는 중…"]);
+  expect([toolbarSnapshot!.folderCards?.pending, busy()!.textContent]).toEqual([{ top: false }, "불러오는 중"]);
   await act(async () => { held.get("episode/shot")!.resolve({ parent: "episode/shot", own_count: 3, folders: [] }); });
   await settle();
   expect([gridOutputs().length, busy(), toolbarSnapshot!.folderCards]).toEqual([1, null, undefined]); // 잎 — 낱장. 바꿀 것이 없으니 단추 없음

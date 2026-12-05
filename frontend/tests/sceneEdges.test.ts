@@ -155,7 +155,7 @@ describe("resolveEdgeRole", () => {
     const cards = [node("S", "set"), node("G", "generation")];
     const e: SceneEdge = { id: "e", from: "S", to: "G" };
     expect(canConnect(cards[0], cards[1])).toBe(true);
-    expect(canConnect(cards[0], node("L", "list"))).toBe(false);
+    expect(canConnect(cards[0], node("L", "list"))).toBe(true);
     expect(resolveEdgeRole(e, byId(cards), {})).toBe("set");
   });
   it("reference 카드 소스 → 'ref'", () => {
@@ -536,6 +536,22 @@ describe("collectViewTexts", () => {
       { id: "e2", from: "T", to: "V" },
     ];
     expect(collectViewTexts("V", cards, edges)).toEqual([]);
+  });
+  it("comfyPrompt=false 면 Comfy 는 텍스트 출력만 — 영상을 낸 Comfy 의 입력 프롬프트를 입력 개수에서 텍스트로 또 세지 않는다(Jay 2026-12-04)", () => {
+    const video = { kind: "video", url: "c.mp4" } as const;
+    const cards = byId([
+      node("V", "view"),
+      node("T", "text", { text: "이미지1에서 이미지2가 이미지3을 끌고 걸어간다." }),
+      node("C", "comfy", { comfyCfg: { name: "Comfy", content: "", outputs: [video] } as SceneCard["comfyCfg"] }),
+      node("D", "comfy", { y: 1, comfyCfg: { name: "Comfy", content: "", outputs: [video, { kind: "text", text: "출력 글" }] } as SceneCard["comfyCfg"] }),
+    ]);
+    const edges: SceneEdge[] = [
+      { id: "e1", from: "T", to: "C" },
+      { id: "e2", from: "C", to: "V" },
+      { id: "e3", from: "D", to: "V" },
+    ];
+    expect(collectViewTexts("V", cards, edges)).toEqual(["이미지1에서 이미지2가 이미지3을 끌고 걸어간다.", "출력 글"]); // 화면 쪽은 그대로
+    expect(collectViewTexts("V", cards, edges, false)).toEqual(["출력 글"]);
   });
 });
 

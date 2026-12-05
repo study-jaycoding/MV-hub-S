@@ -122,18 +122,21 @@ def _reserve_name(conn: sqlite3.Connection, name: str, pid: str) -> None:
     conn.execute("INSERT OR IGNORE INTO project_name_alias(name,project_id) VALUES(?,?)", (name, pid))
 
 
-def _asset_name_scopes(owner_uid: Optional[str]) -> dict:
+def _asset_name_scopes(owner_uid: Optional[str], notes_owner_uid: Optional[str] = None) -> dict:
+    # 그래프 노트는 로컬 계정 신원으로 저장된다(요청자 'me' 가 아님) — 주면 노트만 그 주인으로 고른다
+    notes_owner = notes_owner_uid if notes_owner_uid is not None else owner_uid
     return {
         "asset_meta": (" AND owner_uid=?", [owner_uid]) if owner_uid is not None else ("", []),
+        "asset_graph_note": (" AND owner_uid=?", [notes_owner]) if notes_owner is not None else ("", []),
         "asset_comment": (" AND is_private=1 AND author=?", [owner_uid]) if owner_uid is not None else ("", []),
         "asset_comment_read": (" AND worker_id=?", [owner_uid]) if owner_uid is not None else ("", []),
     }
 
 
 def _move_asset_names(conn: sqlite3.Connection, pid: str, old_names: list[str], new_name: str,
-                      *, owner_uid: Optional[str] = None) -> None:
+                      *, owner_uid: Optional[str] = None, notes_owner_uid: Optional[str] = None) -> None:
     """이름 소유권을 입증한 행만 옮긴다. 값 충돌은 병합하지 않고 전체 롤백한다."""
-    scopes = _asset_name_scopes(owner_uid)
+    scopes = _asset_name_scopes(owner_uid, notes_owner_uid)
     names = set(old_names)
     for table, (scope, args) in scopes.items():
         for name in old_names:
@@ -165,6 +168,19 @@ def _move_asset_names(conn: sqlite3.Connection, pid: str, old_names: list[str], 
             else:
                 conn.execute("UPDATE asset_meta SET project=? WHERE project=? AND path=? AND owner_uid=?",
                              (new_name, old_name, row["path"], row["owner_uid"]))
+        scope, args = scopes["asset_graph_note"]
+        for row in conn.execute(f"SELECT * FROM asset_graph_note WHERE project=?{scope}", [old_name, *args]).fetchall():
+            key = tuple(row[k] for k in ("owner_uid", "workspace_id", "dir", "view"))
+            where = "owner_uid=? AND workspace_id=? AND dir=? AND view=? AND project=?"
+            existing = conn.execute(f"SELECT * FROM asset_graph_note WHERE {where}", (*key, new_name)).fetchone()
+            if existing:
+                if row["data"] != existing["data"]:
+                    raise ProjectNameConflictError("그 이름 아래 서로 다른 그래프 노트가 있어 바꿀 수 없습니다")
+                conn.execute(f"UPDATE asset_graph_note SET revision=?,updated_at=datetime('now') WHERE {where}",
+                             (max(row["revision"], existing["revision"]) + 1, *key, new_name))
+                conn.execute(f"DELETE FROM asset_graph_note WHERE {where}", (*key, old_name))
+            else:
+                conn.execute(f"UPDATE asset_graph_note SET project=? WHERE {where}", (new_name, *key, old_name))
         scope, args = scopes["asset_comment"]
         conn.execute(f"UPDATE asset_comment SET project=? WHERE project=?{scope}", [new_name, old_name, *args])
         scope, args = scopes["asset_comment_read"]
@@ -431,10 +447,12 @@ def update_project_identity(
 
 
 def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] = None,
+                   notes_owner_uid: Optional[str] = None,
                    manual_names: tuple[str, ...] = ()) -> dict[str, str]:
     """서버 프로젝트 정의(id·이름·보관)를 로컬 project 테이블에 미러 — 로컬 우선에서 (1) assign 검증,
     (2) 생성 카드의 project_name 해석이 로컬에서 되게 한다. 멱등 upsert(없으면 추가, 있으면 갱신).
-    owner_uid 생략·None은 정의만 미러하며 이름 기반 자료와 별칭은 건드리지 않는다."""
+    owner_uid 생략·None은 정의만 미러하며 이름 기반 자료와 별칭은 건드리지 않는다.
+    notes_owner_uid 는 그래프 노트만 고를 주인(생략 = owner_uid)."""
     if owner_uid is not None and not isinstance(owner_uid, str):
         raise TypeError("cache_projects owner_uid must be a string or None")
     warnings: dict[str, str] = {}
@@ -469,7 +487,7 @@ def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] =
                     pending_rows = renamed and any(conn.execute(
                         f"SELECT 1 FROM {table} WHERE project<>? AND LOWER(TRIM(project))=LOWER(TRIM(?)){scope} LIMIT 1",
                         [name, old, *args],
-                    ).fetchone() for table, (scope, args) in _asset_name_scopes(owner_uid).items() for old in old_names)
+                    ).fetchone() for table, (scope, args) in _asset_name_scopes(owner_uid, notes_owner_uid).items() for old in old_names)
                     if pending_alias or pending_rows:
                         for candidate in [*old_names, name]:
                             if any(conn.execute("SELECT LOWER(TRIM(?))=LOWER(TRIM(?))", (candidate, manual)).fetchone()[0]
@@ -478,7 +496,7 @@ def cache_projects(projects: list[dict[str, Any]], *, owner_uid: Optional[str] =
                             if (_reserved_name_owner(conn, candidate) not in (None, pid)
                                     or _active_name_owner(conn, candidate, exclude_id=pid)):
                                 raise ProjectNameConflictError("프로젝트 이름 소유가 모호해 이 PC 반영을 보류했습니다")
-                        _move_asset_names(conn, pid, old_names, name, owner_uid=owner_uid)
+                        _move_asset_names(conn, pid, old_names, name, owner_uid=owner_uid, notes_owner_uid=notes_owner_uid)
                         for candidate in [*old_names, name]:
                             _reserve_name(conn, candidate, pid)
                 conn.execute(

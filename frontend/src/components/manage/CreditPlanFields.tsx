@@ -210,7 +210,7 @@ export function GroupEditor({
           {error || externalError ? <div className="login-error">{error || externalError}</div> : null}
           {/* 삭제는 그룹 표의 휴지통에서 한다(Jay 2026-09-11) — 편집 창에서는 저장·닫기만. */}
           <div className="credit-modal-actions">
-            <button type="button" className="admin-confirm-yes" onClick={save} disabled={busy}>{busy ? "저장 중…" : "저장"}</button>
+            <button type="button" className="admin-confirm-yes" onClick={save} disabled={busy}>{busy ? "저장 중" : "저장"}</button>
             <button type="button" className="credit-modal-delete" onClick={onClose} disabled={busy}>닫기</button>
           </div>
         </div>
@@ -400,7 +400,7 @@ export function CreditPlanFields({
         크레딧 풀 · 그룹
         <small> 워크스페이스 단위 · 힉스필드 User Group 과 이름을 맞춰 두세요 · 한도 강제는 힉스필드가 합니다</small>
       </h5>
-      {status === "loading" && !loaded ? <div className="admin-empty">크레딧 설정 불러오는 중…</div> : null}
+      {status === "loading" && !loaded ? <div className="admin-empty">크레딧 설정 불러오는 중</div> : null}
       {status === "error" ? <div className="login-error">크레딧 설정을 불러오지 못했습니다. {error}</div> : null}
       {loaded && draft ? (
         <>
@@ -447,7 +447,7 @@ export function CreditPlanFields({
                   title="이 줄을 바로 저장"
                   onClick={() => saveTopups(topup.id, draft.topups)}
                 >
-                  {topupBusy === topup.id ? "저장 중…" : "저장"}
+                  {topupBusy === topup.id ? "저장 중" : "저장"}
                 </button>
                 <button
                   type="button"

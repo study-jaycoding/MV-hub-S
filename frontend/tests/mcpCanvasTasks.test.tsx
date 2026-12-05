@@ -46,6 +46,23 @@ it("공유 서버의 LAN HTTP 처럼 crypto.randomUUID 가 없어도 대기 작�
   expect(init.headers["X-MVHub-Tab"]).toMatch(/^[A-Za-z0-9_-]{32,128}$/);
 });
 
+it.each(["missing", "workspace", "cycle"])("결과 조회 뒤 부모 관계가 %s로 바뀌면 붙이지 않는다", async problem => {
+  const parent = { ...clone(io.working[0]), id: "parent" };
+  io.working = [{ ...io.working[0], pageOf: { parentId: parent.id } }, parent]; io.saved = clone(io.working);
+  io.get.mockImplementation(async () => {
+    io.working = problem === "missing" ? [io.working[0]] : [io.working[0], { ...parent,
+      ...(problem === "workspace" ? { workspace: { id: "other", name: "other" } } : { pageOf: { parentId: "s1" } }) }];
+    return generation;
+  });
+  expect(await attachMcpCanvasTask(task, workspace, ports, () => true)).toBe(false);
+  expect(io.write).not.toHaveBeenCalled(); expect(io.working[0].cards).toEqual([]);
+});
+it("사본은 원래 부모가 없어도 붙이고 재전달은 중복을 만들지 않는다", async () => {
+  io.working = [{ ...io.working[0], pageOf: { parentId: "missing" }, backupForkOf: { id: "original" } }]; io.saved = clone(io.working);
+  expect(await attachMcpCanvasTask(task, workspace, ports, () => true)).toBe(true);
+  expect(await attachMcpCanvasTask(task, workspace, ports, () => true)).toBe(true);
+  expect(io.working[0].cards).toHaveLength(1);
+});
 it("기존 생성물만 붙이고 재전달·동시 요청은 카드 하나와 영수증 하나로 합친다", async () => {
   const results = await Promise.all([attachMcpCanvasTask(task, workspace, ports, () => true), attachMcpCanvasTask(task, workspace, ports, () => true)]);
   expect(results).toEqual([true, true]); expect(io.saved[0].cards).toHaveLength(1);
@@ -204,4 +221,13 @@ it("notebook completion: saved response lost, same retry, deleted card never rea
   expect(io.saved[0].cards).toEqual([]); expect(JSON.parse(data).cards).toEqual([]);
   expect(io.get).toHaveBeenCalledTimes(1);
   expect(io.http.mock.calls.some(([url]) => String(url).endsWith("/complete"))).toBe(false);
+});
+
+it.each([false, true])("rejects Trash and a trashed ancestor, including after generation lookup (%s)", async late => {
+  const parent = { ...clone(io.working[0]), id: "parent" };
+  const mark = () => { io.working = io.working.map(scene => scene.id === "parent" ? { ...scene, trashedAt: 123, trashBatch: "batch", trashRoot: "parent" } : scene); };
+  io.working = [{ ...io.working[0], pageOf: { parentId: "parent" } }, parent]; io.saved = clone(io.working);
+  if (late) io.get.mockImplementation(async () => { mark(); return generation; }); else mark();
+  expect(await attachMcpCanvasTask(task, workspace, ports, () => true)).toBe(false);
+  expect(io.write).not.toHaveBeenCalled();
 });

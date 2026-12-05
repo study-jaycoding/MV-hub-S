@@ -4,7 +4,7 @@ import { comfyRoleBindings } from "../../../lib/comfyWorkflow";
 //  모습 열쇠(위치를 뺀 그릴 것의 JSON)로 다시 구울지만 가른다 — 위치·선택 테두리·카메라는 열쇠 밖이다.
 //  색·굵기는 styles/scene.css·history.css 의 값을 옮겨 적었다(바꾸면 같이 바꿀 것).
 import type { buildBoardItem, boardItemSources, drawBoardItem, BoardBuildContext, BoardItem } from "../../../lib/boardCanvasDraw";
-import type { SceneCard } from "../../../lib/scenes";
+import { variantBadgeText, type SceneCard } from "../../../lib/scenes";
 import { comfyInputPorts, comfyPortDelta, comfyBound } from "../../../lib/sceneEdges";
 import type { AtlasRequest } from "./cardAtlas";
 import type { GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRenderer";
@@ -12,10 +12,9 @@ import type { GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRe
 export type Rgba = [number, number, number, number];
 
 const ACCENT = "#c4e84a"; // --accent(styles/base.css) — 연결선·끝 점·틀·그룹 기본색
-const BADGE = "#c8ef40"; // 결과 수 배지(history.css .scene-multi-badge)
-const ACCENT_INK = "#111";
 const MUTED = "#8b909c"; // --muted(styles/base.css)
-const BORDER2 = "rgba(255,255,255,0.13)"; // --border2(styles/base.css)
+const REST_RIM: Rgba = [1, 1, 1, 0.1]; // 노드 평소 틀 = scene.css .scene-card 의 rgba(255, 255, 255, 0.1)(Jay 12-04 시안 C)
+const SEL_RIM_ALPHA = 0.5; // 고름·방금 생성 틀 = scene.css .scene-card.sel·.glow 의 자기 색 50%(Jay 12-04 투명도 시안 ③)
 const FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
 
 /** '#rrggbb'·'#rgb' → 0..1 RGBA. 읽을 수 없는 색은 강조색. */
@@ -34,7 +33,7 @@ export function cardColor(card: SceneCard, listKind: string | null): string {
     case "text": return "#b57aff";
     case "set": return "#e8c341";
     case "list":
-      return listKind === "reference" ? "#7fa9ff" : listKind === "text" ? "#b57aff" : listKind === "empty" ? "#8a909a"
+      return listKind === "set" ? "#e8c341" : listKind === "reference" ? "#7fa9ff" : listKind === "text" ? "#b57aff" : listKind === "empty" ? "#8a909a"
         : listKind === "mixed" || listKind === "invalid" ? "#ff6b6b" : ACCENT;
     default: return ACCENT;
   }
@@ -105,7 +104,12 @@ export function dotColor(cls: string): Rgba {
 
 // ── 입력·출력 ────────────────────────────────────────────────────────────────────────
 export interface GpuSceneCard { card: SceneCard; w: number; h: number }
-export interface GpuSceneGroup { id: string; x: number; y: number; w: number; h: number; color: string | null; name: string; count: number; collapsed: boolean; selected: boolean }
+/** dim = 스포트라이트에서 맞는 카드를 품지 않은 그룹(흐림) */
+export interface GpuSceneGroup { id: string; x: number; y: number; w: number; h: number; color: string | null; name: string; count: number; collapsed: boolean; locked?: boolean; selected: boolean; dim?: boolean }
+/** 스포트라이트(Jay 2026-12-03 시안 A) — 맞는 카드는 그 자리에서 1.35배·위로 3px(scene.css .scene-card.spot-hit 와 같은 값) */
+export const SPOT_SCALE = 1.35;
+export const SPOT_LIFT = 3;
+export interface GpuSceneSpot { color: string | null; hit: ReadonlySet<string> }
 /** 카드 몸통 그리기(lib/boardCanvasDraw) — SceneBoard 가 넘긴다. 여기서 값으로 import 하면 canvas api 를 쓰는 lib 모듈(sceneBackup 등)이
  *  무거운 그리기 모듈까지 불러와 첫 import 가 1.1→1.7초로 늘었다(11-11 실측, 공책 시험이 전체 시험에서 시간 초과) */
 export interface BoardDraw { kinds: ReadonlySet<string>; build: typeof buildBoardItem; sources: typeof boardItemSources; draw: typeof drawBoardItem }
@@ -133,6 +137,9 @@ export interface GpuSceneInput {
   /** 생성 카드 입력 칸의 세로 어긋남(SceneBoard laneDelta)·포트가 카드 밖으로 나간 거리(PORT_GAP) */
   laneDelta?: (lane: PortLane, card: SceneCard) => number;
   portGap?: number;
+  /** 스포트라이트 — hit 카드는 color(null = 강조색) 테두리·빛·그림자와 1.35배 떠오름(딸린 조각도 같이), 나머지 카드와 그 조각은 흐림.
+   *  그룹 틀은 groups[].dim, 선·끝 점은 클래스의 'spot-rest' 로 따로 받는다(DOM 과 같은 판정을 SceneBoard 가 한 번 한다) */
+  spot?: GpuSceneSpot | null;
 }
 export type PortLane = "model" | "ref" | "text" | "set";
 const GEN_LANES: PortLane[] = ["model", "ref", "text", "set"];
@@ -148,7 +155,7 @@ export interface GpuSceneModel {
   undrawable: string[];
 }
 
-const LABEL: Record<string, string> = { model: "모델", list: "리스트", text: "텍스트" };
+const LABEL: Record<string, string> = { model: "Model", list: "List", text: "Text" };
 
 /** 모습 열쇠 — 정렬된 JSON 을 53비트 해시(cyrb53)+길이로 줄인다. 아틀라스가 조작 중 매 프레임 열쇠를 견주는데, 긴 글 카드는 JSON 이 수천 자라
  *  글자 그대로 견주면 그것만으로 프레임을 먹는다. 같은 값이면 같은 열쇠(충돌 확률은 2^-53 수준 — 생기면 그 카드만 옛 그림). */
@@ -179,7 +186,9 @@ function atOrigin(item: BoardItem): BoardItem {
 }
 
 /** hideLow = 25% 이하 단순화(data-lod-low)에서 숨기는 조각 — 결과 수 배지·폴더 이름표·회색 끝 점. GPU 판이 그릴 때 거른다(모델을 다시 만들지 않게). */
-type TextQuad = { id: string; x: number; y: number; w: number; h: number; key: string; draw: AtlasRequest["draw"]; hideLow?: boolean; owner?: string };
+//  place = 그려 놓을 상자가 구운 크기와 다를 때(스포트라이트로 커진 카드의 조각) — 굽기는 w·h 그대로
+type TextQuad = { id: string; x: number; y: number; w: number; h: number; key: string; draw: AtlasRequest["draw"]; hideLow?: boolean; owner?: string; dim?: boolean;
+  place?: { x: number; y: number; w: number; h: number } };
 
 function measure(text: string, size: number, weight: number): number {
   // 굽기 전 크기 어림 — 이름표 상자 폭(실제 글은 굽는 캔버스의 measureText 로 그린다). 한글은 대략 1em, 그 밖은 0.6em.
@@ -219,70 +228,26 @@ function pillQuad(id: string, text: string, x: number, y: number, opts: { size: 
   };
 }
 
-/** 그룹 머리줄(.scene-group-hd) — 이름·개수 알약·접기/색/× 자리. 단추는 보기 모드에서 누를 수 없어 모양만. */
-function groupHeaderQuad(gv: GpuSceneGroup): TextQuad {
-  const gc = gv.color || ACCENT;
-  // DOM 머리줄은 그룹 틀(테두리 2px, border-box) 안쪽 — 자리·폭도 그 안(실측: 머리줄 x·y = 2, 폭 = 그룹 폭 − 4)
-  const w = Math.max(1, Math.round(gv.w) - 4), h = 26;
+/** 결과 수 배지(.scene-multi-badge) — 어두운 알약 + 테두리 1.5px + 겹친 장 아이콘 14px + 숫자 · 높이 26(Jay 12-01).
+ *  평소 = 흰 테두리(42%)·흰 글자, 고른 카드 = 라임(시안 5 — GPU 그림엔 마우스 올림 상태가 없어 고름만). */
+function multiBadgeQuad(id: string, text: string, lit: boolean): TextQuad {
+  const h = 26, w = 9 + 14 + 5 + measure(text, 12.5, 800) + 11;
+  const ink = lit ? ACCENT : "#e9ecf1";
   return {
-    id: "group:" + gv.id, x: gv.x + 2, y: gv.y + 2, w, h,
-    key: appearanceKey(["group", gv.name, gv.count, gv.color, gc, gv.collapsed, gv.selected, w]), // 색 지정 여부가 바탕을 바꾼다(지정 없음 = 어둠)
+    id, x: 0, y: 0, w, h,
+    key: appearanceKey(["multi-badge", text, lit]),
     draw: (g) => {
-      const [r, gg, b] = hexRgba(gc);
-      const mix = (k: number, base: [number, number, number, number]) =>
-        `rgba(${Math.round((r * k + (base[0] / 255) * (1 - k)) * 255)},${Math.round((gg * k + (base[1] / 255) * (1 - k)) * 255)},${Math.round((b * k + (base[2] / 255) * (1 - k)) * 255)},${base[3] * (1 - k) + k})`;
-      if (!gv.collapsed || gv.selected) {
-        g.beginPath();
-        g.moveTo(10, 0);
-        g.arcTo(w, 0, w, h, 10);
-        g.lineTo(w, h);
-        g.lineTo(0, h);
-        g.arcTo(0, 0, w, 0, 10);
-        g.closePath();
-        // .scene-group-hd 바탕 = color-mix(var(--gc, transparent) 36%, 어둠 0.72) — 색을 안 정한 그룹은 투명과 섞여 어두운 반투명(틀만 강조색 13%)
-        g.fillStyle = gv.selected ? mix(0.26, [20, 22, 26, 0.84]) : gv.color ? mix(0.36, [20, 22, 26, 0.72]) : "rgba(20,22,26,0.46)";
-        g.fill();
-      }
-      g.textAlign = "left";
-      g.textBaseline = "middle";
-      g.font = `800 11px ${FONT}`;
-      const cw = g.measureText(String(gv.count)).width + 14;
-      // 이름 칸 = DOM flex 처럼 남는 폭 — 좌우 여백 16 · 개수 알약 · 단추 셋(24+16+24) · 간격 6×4 를 뺀다(긴 이름이 알약·단추와 겹치지 않게, Codex 리뷰 9차)
-      const nameMax = Math.max(0, w - 16 - cw - 64 - 24);
-      g.font = `700 12px ${FONT}`;
-      g.fillStyle = "#e6e8ec";
-      let name = gv.name;
-      while (name && g.measureText(name).width > nameMax) name = name.slice(0, -1); // 끝 줄임표 없이 자른다(글자 끝 '...' 금지)
-      g.fillText(name, 8, h / 2);
-      const nx = 8 + g.measureText(name).width + 6;
-      g.font = `800 11px ${FONT}`;
-      g.beginPath();
-      g.moveTo(nx + 8, h / 2 - 8);
-      g.arcTo(nx + cw, h / 2 - 8, nx + cw, h / 2 + 8, 8);
-      g.arcTo(nx + cw, h / 2 + 8, nx, h / 2 + 8, 8);
-      g.arcTo(nx, h / 2 + 8, nx, h / 2 - 8, 8);
-      g.arcTo(nx, h / 2 - 8, nx + cw, h / 2 - 8, 8);
-      g.closePath();
-      g.fillStyle = gc;
-      g.fill();
-      g.fillStyle = ACCENT_INK;
-      g.textAlign = "center";
-      g.fillText(String(gv.count), nx + cw / 2, h / 2 + 0.5);
-      // 오른쪽 단추 자리(scene.css .scene-group-btn·-color·-x, 오른쪽부터 여백 8·간격 6) — 접기 −/+(24px 칸, 20px 800 회색) ·
-      //  색 견본(16px 둥근 5, 테두리 --border2, 색을 안 정하면 바탕도 --border2) · ×(15px 회색, 전역 단추 여백으로 칸 폭 24 — 실측)
-      g.fillStyle = MUTED;
-      g.font = `800 20px ${FONT}`;
-      g.fillText(gv.collapsed ? "+" : "−", w - 8 - 24 - 6 - 16 - 6 - 12, h / 2 + 0.5);
-      g.beginPath();
-      g.roundRect(w - 8 - 24 - 6 - 16 + 0.5, h / 2 - 8 + 0.5, 15, 15, 5);
-      g.fillStyle = gv.color || BORDER2;
-      g.fill();
-      g.strokeStyle = BORDER2;
-      g.lineWidth = 1;
-      g.stroke();
-      g.fillStyle = MUTED;
-      g.font = `700 15px ${FONT}`;
-      g.fillText("×", w - 8 - 12, h / 2 + 0.5);
+      g.beginPath(); g.roundRect(0.75, 0.75, w - 1.5, h - 1.5, h / 2);
+      g.fillStyle = "#1c1e21"; g.fill();
+      g.strokeStyle = lit ? "rgba(196,232,74,0.8)" : "rgba(255,255,255,0.42)"; g.lineWidth = 1.5; g.stroke();
+      // ViewIcons.ResultStackIcon 과 같은 그림(24 칸)을 14px 로
+      g.save(); g.translate(9, (h - 14) / 2); g.scale(14 / 24, 14 / 24);
+      g.strokeStyle = ink; g.lineWidth = 2.1; g.lineCap = "round"; g.lineJoin = "round";
+      g.beginPath(); g.roundRect(3, 7, 13, 13, 2.5); g.stroke();
+      g.beginPath(); g.moveTo(8, 4); g.lineTo(18.5, 4); g.arcTo(21, 4, 21, 6.5, 2.5); g.lineTo(21, 17); g.stroke();
+      g.restore();
+      g.font = `800 12.5px ${FONT}`; g.fillStyle = ink; g.textAlign = "left"; g.textBaseline = "middle";
+      g.fillText(text, 9 + 14 + 5, h / 2 + 0.5);
     },
   };
 }
@@ -300,12 +265,18 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
   for (const gv of input.groups) {
     const gc = gv.color || ACCENT;
     rects.push({
-      x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 12,
-      fill: gv.collapsed ? [20 / 255, 22 / 255, 26 / 255, 0.92] : hexRgba(gc, gv.selected ? 0.2 : 0.13),
-      border: gv.selected ? lighten(hexRgba(gc), 0.3) : [0, 0, 0, 0],
-      borderWidth: gv.selected ? 2 : 0,
+      // .scene-group — 평소 면 10% + 테두리 1px 45%, 고름 = 밝힌 선 2px(1px + 외곽선 1px) + 면 14%(Jay 12-01)
+      x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 8,
+      fill: gv.collapsed ? [20 / 255, 22 / 255, 26 / 255, 0.92] : hexRgba(gc, gv.selected ? 0.14 : 0.1),
+      border: gv.selected ? lighten(hexRgba(gc), 0.3) : hexRgba(gc, 0.45),
+      borderWidth: gv.selected ? 2 : 1,
+      ...(gv.dim ? { dim: true } : null),
     });
-    textQuads.push(groupHeaderQuad(gv));
+    if (gv.collapsed) textQuads.push({
+      id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h, ...(gv.dim ? { dim: true } : null),
+      key: appearanceKey(["group-folded", gv.count, gv.w, gv.h]),
+      draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.fillText(`카드 ${gv.count}장 접힘`, 0, gv.h / 2); },
+    });
   }
 
   const bd = input.boardDraw;
@@ -319,6 +290,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       undrawable.push(card.id);
       return;
     }
+    const own = { rects: rects.length, quads: quads.length, text: textQuads.length }; // 이 카드에 딸린 조각이 시작하는 자리(스포트라이트가 같이 흐리고 키운다)
     const body = atOrigin(item);
     const { id: _id, ...shape } = body; // 열쇠엔 id 를 넣지 않는다
     requests.push({
@@ -330,7 +302,9 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const glow = input.glow.has(card.id);
     const pc = cardColor(card, card.kind === "list" ? input.listKind(card.id) : null);
     const isHead = card.kind === "head";
-    const border: Rgba = isHead ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b") : sel || glow ? hexRgba(pc) : [0, 0, 0, 0];
+    // 평소 틀: 제목은 틀이 없고, 최종(★) 결과는 그림 안 금색 틀이 그 자리라(DOM 도 .final 은 금색) 흰 틀을 얹지 않는다
+    const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
+    const border: Rgba = isHead ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
     cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: isHead ? 0 : card.kind === "set" ? 14 : 12, border, borderWidth: isHead ? 0 : 2, hidden: false, z });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;
@@ -375,7 +349,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         if (linked.has("in")) for (const lane of GEN_LANES) if (!linked.has("in-" + lane)) ring(card.x - gap, cy + dy(lane), 5, "#5d636e", 1.5, true);
       }
     }
-    // 카드 밖 조각 — 고른 카드의 이름표(.scene-card-hd-float: 위로 8px, 13px)·결과 수(▤ n, 위 4px 가운데)·폴더 이름표(아래 변 가운데)
+    // 카드 밖 조각 — 고른 카드의 이름표(.scene-card-hd-float: 위로 8px, 13px)·결과 수(겹친 장 + n, 위 8px 가운데 — 이름표와 같은 줄)·폴더 이름표(아래 변 가운데)
     const label = card.kind === "reference" ? input.refTypeLabel(card) : LABEL[card.kind];
     if (sel && label) {
       const q = pillQuad("label:" + card.id, label, card.x, 0, {
@@ -385,12 +359,22 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       q.owner = owner;
       textQuads.push(q);
     }
+    if (sel && card.kind === "generation") {
+      const logo = input.build.logo;
+      // DOM .scene-node-icon-label 과 같은 수치 — 좌우 6px·로고 22px·여백 −3/−2 = 알약 30×26, 로고 (4,2)(Jay 12-01, 묶음 리뷰 3 A3)
+      requests.push({ id: "label:" + card.id, key: appearanceKey(["new-icon", pc, logo]), w: 30, h: 26, sources: [logo],
+        draw: (g, image) => {
+          g.fillStyle = mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]); g.beginPath(); g.roundRect(0, 0, 30, 26, 8); g.fill();
+          const source = image(logo); if (source) g.drawImage(source, 4, 2, 22, 22);
+        } });
+      quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 30, h: 26, owner });
+    }
     if (card.kind === "generation") {
       const n = input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
       if (n > 0) {
-        const q = pillQuad("multi:" + card.id, `▤ ${n}`, 0, 0, { size: 12, weight: 800, padX: 11, padY: 3, radius: 8, bg: BADGE, fg: ACCENT_INK, border: "rgba(0,0,0,0.25)" });
+        const q = multiBadgeQuad("multi:" + card.id, variantBadgeText(n), sel);
         q.x = card.x + w / 2 - q.w / 2;
-        q.y = card.y - 4 - q.h;
+        q.y = card.y - 8 - q.h; // .scene-multi-badge — 이름표와 같은 줄(카드 위 8px)
         q.hideLow = !sel; // 고른 카드는 단순화에서도 보인다(scene.css :not(.sel))
         q.owner = owner;
         textQuads.push(q);
@@ -406,20 +390,53 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         textQuads.push(q);
       }
     }
+    if (input.spot) {
+      const inst = cards[cards.length - 1];
+      if (!input.spot.hit.has(card.id)) {
+        // 안 맞는 카드 — 몸통과 딸린 조각 모두 흑백·7%(scene.css .scene-card.spot-rest)
+        inst.dim = true;
+        for (const r of rects.slice(own.rects)) r.dim = true;
+        for (const q of quads.slice(own.quads)) q.dim = true;
+        for (const q of textQuads.slice(own.text)) q.dim = true;
+      } else {
+        // 맞는 카드(.scene-card.spot-hit) — 필터 색 2px 테두리 + 빛(0 0 18px) + 아래 그림자(0 10px 24px), 그다음 카드 가운데 기준으로 딸린 조각까지 1.35배·위로 3px
+        const fc = input.spot.color ?? ACCENT;
+        inst.border = hexRgba(fc);
+        inst.borderWidth = 2;
+        rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
+        rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
+        for (const [grow, dy, a] of [[-2, 6, 0.35], [4, 8, 0.2], [10, 10, 0.12]] as const)
+          rects.push({ x: card.x - grow, y: card.y + dy, w: w + grow * 2, h: h + grow, radius: 12 + grow, fill: [0, 0, 0, a], border: [0, 0, 0, 0], borderWidth: 0, owner, under: true });
+        const cx = card.x + w / 2, cy = card.y + h / 2;
+        const lift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T =>
+          ({ ...b, x: cx + (b.x - cx) * SPOT_SCALE, y: cy + (b.y - cy) * SPOT_SCALE - SPOT_LIFT, w: b.w * SPOT_SCALE, h: b.h * SPOT_SCALE });
+        Object.assign(inst, lift(inst), { radius: inst.radius * SPOT_SCALE, borderWidth: inst.borderWidth * SPOT_SCALE });
+        for (let i = own.rects; i < rects.length; i++) rects[i] = { ...lift(rects[i]), radius: rects[i].radius * SPOT_SCALE, borderWidth: rects[i].borderWidth * SPOT_SCALE };
+        for (let i = own.quads; i < quads.length; i++) quads[i] = lift(quads[i]);
+        for (const q of textQuads.slice(own.text)) q.place = lift({ x: q.x, y: q.y, w: q.w, h: q.h });
+      }
+    }
   });
 
   for (const q of textQuads) {
     requests.push({ id: q.id, key: q.key, w: q.w, h: q.h, sources: [], draw: q.draw });
-    quads.push({ id: q.id, x: q.x, y: q.y, w: q.w, h: q.h, ...(q.hideLow ? { hideLow: true } : null), ...(q.owner ? { owner: q.owner } : null) });
+    const at = q.place ?? q;
+    quads.push({ id: q.id, x: at.x, y: at.y, w: at.w, h: at.h, ...(q.hideLow ? { hideLow: true } : null), ...(q.owner ? { owner: q.owner } : null), ...(q.dim ? { dim: true } : null) });
   }
 
   const lines: GpuLine[] = input.lines.map(({ d, cls }) => {
     const st = edgeStyle(cls);
-    return { points: new Float32Array(flattenPath(d)), color: st.color, width: st.width, dash: st.dash, gap: st.gap };
+    return { points: new Float32Array(flattenPath(d)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
   });
   const dots: GpuDot[] = input.dots.map((p) => ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),
-    ...(/\bidle\b/.test(p.cls) ? { hideLow: true } : null) }));
+    ...(/\bidle\b/.test(p.cls) ? { hideLow: true } : null), ...(/\bspot-rest\b/.test(p.cls) ? { dim: true } : null) }));
   return { requests, cards, lines, rects, dots, quads, undrawable };
+}
+
+/** 스포트라이트 흐림(.spot-rest — grayscale + opacity .07)을 선 색에 — 모양은 셰이더 표식(dim)으로 같은 값을 낸다 */
+function dimRgba(c: Rgba): Rgba {
+  const l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+  return [l, l, l, c[3] * 0.07];
 }
 
 function lighten(c: Rgba, k: number): Rgba {

@@ -8,6 +8,47 @@ import type { Scene } from "../src/lib/scenes";
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const scene = (id = "s", name = id): Scene => ({ id, name, cards: [], edges: [], created_at: 1 });
 const bucket = "local::_none";
+it("표가 든 공책은 원문 칸·서식을 받아 보존하고 다시 동기화해도 덮어 정리하지 않는다", async () => {
+  const original: Scene = { ...scene("table-book"), cards: [{ id: "t", kind: "table", x: 1, y: 2,
+    table: { cols: [120], rows: [36], cells: [["공책 원문"]], cellStyle: { "0:0": { bold: true } } } }] };
+  await writeScenesStore({ [bucket]: [original] });
+  await syncSceneNotebook();
+  await syncSceneNotebook({ startApproval: await approveStart() });
+  expect(JSON.parse(fake.rows.get(original.id)!.data)).toEqual(original);
+  const incoming = { ...original, cards: [{ ...original.cards[0], table: { ...original.cards[0].table!, cells: [["받은 글"]] } }] };
+  fake.save(incoming);
+  await syncSceneNotebook();
+  expect(readWorkingBucket(bucket)).toEqual([incoming]);
+  await syncSceneNotebook();
+  expect(JSON.parse(fake.rows.get(original.id)!.data)).toEqual(incoming);
+});
+it("선이 든 공책은 원문 점·굵기·색·잠금을 보존하며 다시 동기화해도 정리하지 않는다", async () => {
+  const original: Scene = { ...scene("stroke-book"), cards: [{ id: "pen", kind: "stroke", x: 10, y: 20, color: "#22C55E", locked: true,
+    stroke: { points: [0, 0, 40.04, 50.03, 90, 0], width: 6 } }] };
+  await writeScenesStore({ [bucket]: [original] });
+  await syncSceneNotebook();
+  await syncSceneNotebook({ startApproval: await approveStart() });
+  expect(JSON.parse(fake.rows.get(original.id)!.data)).toEqual(original);
+  const incoming: Scene = { ...original, cards: [{ ...original.cards[0], color: "#F472B6", stroke: { points: [0, 0, 40.08, 60.04, 90, 0], width: 2 } }] };
+  fake.save(incoming);
+  await syncSceneNotebook();
+  expect(readWorkingBucket(bucket)).toEqual([incoming]);
+  await syncSceneNotebook();
+  expect(JSON.parse(fake.rows.get(original.id)!.data)).toEqual(incoming);
+});
+
+it("공책의 손상 선은 해당 씬만 건너뛰고 허브 원문을 고치거나 지우지 않는다", async () => {
+  fake.book = "book1";
+  const broken: Scene = { ...scene("bad-stroke"), cards: [{ id: "bad", kind: "stroke", x: 0, y: 0, stroke: { points: [0, 0, 3], width: 2 } }] };
+  const row = fake.save(broken), original = row.data;
+  fake.save({ ...scene("good-stroke"), cards: [{ id: "good", kind: "stroke", x: 0, y: 0, stroke: { points: [1, 1, 50, 50], width: 2 } }] });
+  await writeScenesStore({ [bucket]: [scene("old")] });
+  expect((await syncSceneNotebook()).status).toBe("ready");
+  expect(readWorkingBucket(bucket).map(value => value.id)).toEqual(["good-stroke"]);
+  await syncSceneNotebook();
+  expect(fake.rows.get(broken.id)?.data).toBe(original);
+  expect(fake.rows.get(broken.id)?.deleted_at).toBeNull();
+});
 let token: NotebookToken | null, fake: FakeHub;
 let hook: ((path: string, body: any, reply: any) => void | Promise<void>) | null;
 vi.mock("../src/lib/http", () => ({ jsonFetch: async (path: string, init?: RequestInit) => {
@@ -1323,4 +1364,15 @@ it("visibleChanged: 동기화가 안 도는 경우(꺼짐·토큰 없음)는 fal
   expect(await syncSceneNotebook()).toEqual({ status: "disabled", changed: false, visibleChanged: false });
   setHubFeatures(["scene_writer_confirm_v1"]); token = null;
   expect(await syncSceneNotebook()).toEqual({ status: "waiting_token", changed: false, visibleChanged: false });
+});
+
+it("partial Trash fields are skipped with original id feedback, never silently revived", async () => {
+  fake.book = "book";
+  const broken: Scene = { ...scene("broken-trash"), trashBatch: "batch" };
+  const original = fake.save(broken).data; fake.save(scene("good-trash"));
+  await writeScenesStore({ [bucket]: [scene("old")] });
+  const result = await syncSceneNotebook();
+  expect(result.status).toBe("ready"); expect(result.unmatchedSceneIds).toContain("broken-trash");
+  expect(readWorkingBucket(bucket).map(s => s.id)).toEqual(["good-trash"]);
+  expect(fake.rows.get("broken-trash")?.data).toBe(original);
 });

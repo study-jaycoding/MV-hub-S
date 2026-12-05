@@ -7,10 +7,34 @@ tags:
   - mvhub
   - mvhub/구조
 status: active
-updated: 2026-11-30
+updated: 2026-12-04
 ---
 
 # CODE_MAP — 파일 단위 코드 지도
+
+캔버스 결과 끌어내기: `useSceneCardMove.ts`는 판 밖 12px 전환 전에 기존 이동을 버리고, `SceneBoard.tsx`·`exportDrag.ts`는 현재 생성·Comfy 결과 준비와 Windows 끌기를 연결한다. `useSceneClipboardDrop.ts`는 같은 창의 결과 끌기를 판에서 받지 않는다. `routers/assets.py`의 `POST /api/assets/native-drag-generations`는 계정·DB·서버 연결과 공유 결과 권한을 다시 확인하고, `windows_drag.py`는 원본 파일과 생성물 형식 두 쌍을 작업자에게 전달한다. `useAssetDropImport.ts`는 대상 폴더를 기존 업로드에 넘기고 `sync_id`의 최종 이름을 알려 준다. `AssetFolderGrid.tsx`·`AssetsSidebar.tsx`·`FolderTree.tsx`·`FolderTreeView.tsx`·`AssetGraphView.tsx`가 폴더별 놓기를 받으며, 그래프는 확인된 경로의 카드를 놓은 자리에 고정한다. `test_native_generation_drag.py`·`canvasResultNativeDrag.test.tsx`·`assetFolderDrop.test.tsx` 및 기존 끌기·가져오기 시험이 이 경계를 확인한다.
+
+라이브러리 여러 장 끌기: `ThumbnailGrid.tsx`는 선택 전체를 화면 순서와 숨은 선택 순서로 싣는다. 어셋 받는 곳은 생성물 형식이 있으면 Files가 함께 와도 생성물을 먼저 받아 `assetsApi.ts`의 `POST /api/assets/import-generations`를 호출하고, `useAssetDropImport.ts`의 파일 가져오기와 같은 응답 처리로 연결한다. `routers/assets.py`는 결과 끌기의 권한·원본 해석을 재사용하고 원본을 imports 임시 사본으로 복사한 뒤 업로드와 같은 대상 해석·등록 함수를 쓴다. 합계 한도는 등록 전에 확인하고 같은 내용·대상은 재사용한다. `services/asset_sync.py`의 `wake()`는 등록 뒤 일꾼을 깨우고, 화면은 처음 10초 동안 0.5초 간격으로 확인한다. `LocalImportCards.tsx`는 5초 이상 걸리거나 재시도·등록 실패인 항목만 보여 준다. `test_asset_import_generations.py`·`libraryMultiDrag.test.tsx`·`assetGenerationDrop.test.tsx`가 원본 보존·업로드 공통 경로·깨움·놓기·대기 표시를 확인한다.
+
+라이브러리 Windows 끌기: `App.tsx`가 켠 `ThumbnailGrid.tsx`만 카드 누름에 캐시 확인을 하고, 준비된 묶음은 `dragstart`에서 Windows 끌기로 바꾼다. `exportDrag.ts`는 확인·실제 받기·실행 상태와 같은 묶음의 준비 재사용을 맡고, `peekDragOut.ts`의 끝 알림은 브라우저 dragend가 없는 경우에도 폴더 창을 복구한다. `routers/assets.py`의 캐시 확인은 받기·자물쇠·시작 시한을 거치지 않는다. 라이브러리 요청의 선택 ID와 집은 ID는 원본 파일의 유무·중복과 분리하며 실행 때 열람 권한을 다시 확인한다. 브라우저 대체 모양은 120px 회색 판·contain 그림·파란 장수 상자다. `libraryNativeDrag.test.tsx`·`libraryMultiDrag.test.tsx`·`test_native_generation_drag.py`가 클릭만 한 경우·재시도·종료 정리·배율·권한과 파일 목록 분리를 확인한다.
+
+`frontend/src/components/scene/SceneToolRail.tsx`는 왼쪽 세로 도구 막대(선택·손·Head·메모·표·그리기·페이지 놓기·Undo/Redo·노드 추가)를 조립한다. 도구 상태는 `SceneBoard.tsx`의 화면 상태이며 저장하지 않는다. 손 도구는 `lib/useSceneViewport.ts`의 기존 `beginPan`에 왼쪽 누름을 허용해 사용하고, Head·노드 추가·Undo/Redo도 기존 생성·문서 명령을 재사용한다. 페이지는 하위 씬의 로컬 확정 뒤 입구를 놓고 표는 3×3으로 놓는다. 그리기는 펜·지우개·굵기·8색/직접 펼침을 열며 마지막 설정은 `sceneDrawSettings`로 PC에 기억한다. 메모의 다음 색은 `storageKeys.ts`의 `sceneMemoColor`로 PC에 기억한다.
+
+페이지: `frontend/src/lib/scenePages.ts`는 유효 부모·조상·깊이·고아·사본·첫 입구·떨어진 페이지와 생성 제한의 공통 판정이다. `frontend/src/components/scene/cards/PageCard.tsx`는 하위 씬 미리보기·빈/없는 페이지 및 놓기 미리보기를, `frontend/src/components/scene/ScenePagePath.tsx`는 경로·같은 층 목록·떨어진 페이지·삭제 제한을 담당한다. `frontend/src/styles/canvas-pages.css`는 페이지 화면만 담는다. `frontend/tests/scenePages.test.ts`, `frontend/tests/scenePageBoard.test.tsx`, `frontend/tests/scenePageApp.test.tsx` 및 `backend/tests/test_mcp_page_scenes.py`가 관계·판 명령·저장 실패·탐색·삭제·MCP를 확인한다. 저장과 사본 지문은 [저장 계약](CANVAS_SCENE_STORAGE.md), 합의 설계는 [페이지 구현 설계](status/캔버스_페이지_구현_2026-12-01.md)를 따른다.
+
+페이지 휴지통: `frontend/src/lib/sceneTrash.ts`는 묶음·사본 정규화·고정 구성원 검사·복원·영구 삭제를 담당한다. `scenePages.ts`의 조상 표시 판정을 통해 새 생성과 MCP 관문도 휴지통을 거절한다. `frontend/src/components/scene/PageTrashPanel.tsx`는 캔버스용 오른쪽 패널과 묶음 확인창, `ScenePagePath.tsx`의 `PageTrashConfirm`은 공통 옮기기 확인창이다. `frontend/tests/sceneTrash.test.ts`와 `frontend/tests/pageTrashPanel.test.tsx`는 순수 규칙·경계·패널·사이드바 분기를 확인한다. 전체 목록은 결과 복구에, 살아 있는 목록은 화면에 사용하며 저장 규칙은 [저장 계약](CANVAS_SCENE_STORAGE.md)을 따른다.
+
+메모: `frontend/src/components/scene/cards/MemoCard.tsx`는 읽기·글쓰기와 실제 높이 측정을, `frontend/src/components/scene/MemoPlacementPreview.tsx`는 DOM 한 장의 포인터·카메라 구독 배치를 맡는다. `frontend/src/lib/sceneMemo.ts`는 8색·기본값·작성자 정리·허용 스타일과 측정 지문을 공유한다. `frontend/tests/sceneMemo.test.tsx`는 놓기·Undo 묶음·잠금·크기·저장·미리보기 성능을 확인한다. 첫 글쓰기의 Undo 묶음 수명은 `features/canvas/useCanvasSession.ts` 안에서 관리한다.
+
+그리기: `frontend/src/lib/sceneStroke.ts`는 선 점·상자·곡선·지우개 선분 거리와 기하 캐시를 관리한다. `frontend/src/lib/useSceneDrawing.ts`는 공통 끌기의 원본 이동을 수집하고 DOM 미리보기 뒤 한 명령으로 확정한다. `frontend/src/components/scene/DrawOverlay.tsx`는 보드 직계 SVG의 카메라만 구독하고, `frontend/src/components/scene/cards/StrokeCard.tsx`는 빈 곳을 통과시키는 SVG·화면 최소 10px 잡는 띠를 그린다. `frontend/src/components/scene/SceneStrokeToolbar.tsx`는 선 색·굵기·잠금·삭제를 조립하며 직접 색 Undo 묶음은 문서 세션이 소유한다. `frontend/tests/sceneStroke.test.ts`·`frontend/tests/sceneDraw.test.tsx`는 저장·기하·잠금·프레임 점 보존·그리기/지우개 중 렌더와 300개 선 비용을 확인한다. 선은 DOM 높이 측정과 미측정 유지 대상에서 제외한다.
+
+표: `frontend/src/lib/sceneTable.ts`는 표 모양·허용 스타일·2,000 코드포인트·축 대응표를 정리한다. `frontend/src/components/scene/cards/TableCard.tsx`는 칸 글쓰기·고른 표의 ＋/잡기/선/전체 크기 손잡이를 조립한다. `frontend/src/lib/useSceneTableResize.ts`는 공통 끌기 수명주기를 사용하되 미리보기는 표 DOM만 갱신하고 놓을 때 편집 명령 하나로 확정한다. `frontend/src/lib/useSceneCardMeasure.ts`는 메모·표의 실제 높이 감시와 해제를 공유한다. `frontend/tests/sceneTable.test.tsx`는 저장·축/서식 이동·잠금·입력/Tab/Undo·용량 원자성·높이·끌기 성능과 씬 전환을 확인한다. 칸 선택은 Board 임시 상태이며 글쓰기 묶음과 5MiB 검사만 문서 세션이 관리한다.
+
+캔버스 위 도구 막대: `frontend/src/components/scene/SceneObjectToolbar.tsx`는 그룹·Comfy·Head·메모·표·선의 도구 막대를 카메라 구독으로 배치하고, 화면 맞춤 전환 중에만 실제 캔버스 위치를 따라간다. `SceneHeadToolbar.tsx`는 제목·메모·표의 스타일·잠금·삭제를 조립한다. Comfy 막대는 `ComfyCard.tsx`가 보드로 옮겨 그려 파라미터 창 상태를 한 곳에 둔다. 잠금의 선택 정제는 `sceneGroupSelection.ts`, 편집·Undo는 `features/canvas/edits.ts`, 이동·편입 방어는 `features/canvas/gestures.ts`가 맡는다. `frontend/tests/sceneGroupLock.test.tsx`·`frontend/tests/sceneGroupToolbar.test.tsx`·`frontend/tests/sceneNodeToolbar.test.tsx`가 잠금·조작·카메라·디자인 값을 확인한다.
+
+기존 SceneGroupToolbar.tsx는 SceneObjectToolbar.tsx로 이름을 바꿔 세 대상이 함께 사용한다.
+
+`lib/useSceneBadgeScale.ts`는 결과 수 배지(`.scene-multi-badge`)의 화면 크기를 같은 0.75~1.5 배로 묶고, 페이지 카드 이름표(`.scene-page-badge`)는 같은 줄의 다른 규칙으로 축소 때 화면 0.75 배 하한만 둔다(확대는 카드 따라) — 배지가 카드 수만큼이라 하나씩 쓰지 않고 배지 클래스 하나만 고르는 `<style>` 한 줄(`--scene-badge-scale`)을 줌이 바뀔 때만 다시 쓴다. `lib/useSceneGroupLabelScale.ts`는 그룹 이름표와 테두리 적중 띠를 역배율로 보정한다. 팬에는 쓰지 않고 줌·화면 맞춤 전환에는 이름표 transform과 그룹 자신에 둔 띠 반폭(화면 12px) 중 바뀐 값만 쓴다. GPU 보기에서도 같은 DOM 이름표를 사용하며 그룹 선택·이동은 받지 않는다. 그룹 Fit은 `features/canvas/edits.ts`의 `fitGroups`로 수동 rect를 지워 기존 자동 틀로 돌아간다(잠긴 그룹·멤버 없는 그룹 제외, 카메라 유지).
 
 ComfyUI 파일 왕복: `lib/comfyImportExport.ts`는 숫자 원문을 지키는 부가정보 검사·파일 이름·공개 Export를 담당한다. `lib/sceneComfyInputs.ts`의 실행 값 수집과 `routers/comfy.py`의 `POST /api/comfy/export` 값 보정을 재사용하며, `SceneComfyModal.tsx`의 이름 창을 안쪽 보기와 카드 메뉴가 함께 쓴다.
 
@@ -156,8 +180,9 @@ MV Agent 설치·연결: `backend/app/services/agent_chat_install.py`는 실행�
 | 공유 상태 명령 | `backend/app/usecases/share.py`(트랜잭션·권한·CAS·receipt), `backend/app/repo/share_commands.py`(원장 SQL), `backend/app/services/share_commands.py`(원격 capability/고정 재전송), `backend/app/routers/_share_authority.py`(HTTP 권한 어댑터), `backend/app/db_share_commands.py`(content v2 적용). 기존 share/publish 라우터가 입구 |
 | 자료 내용 ID·로컬 우선 자동 보관 | `backend/app/db_asset_sync.py`(추가 스키마), `backend/app/repo/asset_sync.py`(내용·위치·영속 대기열), `backend/app/services/asset_sync.py`(바이트 검증·전송), `backend/app/routers/asset_sync.py`(권한·스트리밍 API), `frontend/src/shared/contracts/assets.ts`(공유 자료 계약). 기존 캡처·반입 입구와 캔버스 공개 포트를 재사용 |
 | 전송 줄 보충·이동 입구 | `backend/app/services/asset_backfill.py`(옛 결과·입력·서버에서 옮겨진 공유물의 줄을 일꾼이 잇는다, 건너뛴 수·보낼 파일 없는 수), `backend/app/routers/_delivery.py`(허브가 서버·로컬을 바꾸기 전에 보는 입구와 이동 응답의 알림 칸), `backend/app/repo/asset_sync.py`(줄 만들기·전달 판정·전송 상태). 줄은 `queue_moved_outputs` 로만 만든다 |
-| 자료 위치 읽기·타 PC 캐시 | `backend/app/repo/asset_locations.py`(owner/project/CID에 맞는 ready 위치의 배치 읽기 투영), `backend/app/shared_server_config.py`(순환 없는 서버 기본값), `backend/app/services/asset_sync_cache.py`(권한 확인 후 계정·서버별 검증 캐시와 동시 다운로드 합치기). 실행 payload와 DB 원출처는 바꾸지 않음 |
-| 폴더 드롭의 로컬 우선 보관 | `backend/app/db_asset_destination.py`(지정 폴더용 별도 대기열), `backend/app/services/asset_destination.py`(등록 루트·권한 재확인 후 비덮어쓰기 전송), `frontend/src/components/assets/useAssetDropImport.ts`(로컬 저장 응답·보관 완료 목록 갱신), `frontend/src/components/assets/LocalImportCards.tsx`(실제 imports 원본으로 즉시 미리보기·참조 사용). 캡처의 imp_cap 목적지와 구분 |
+| 자료 위치 읽기·타 PC 캐시 | `backend/app/repo/asset_locations.py`(owner/project/CID에 맞는 ready 위치의 배치 읽기 투영), `backend/app/shared_server_config.py`(순환 없는 서버 기본값), `backend/app/services/asset_sync.py`의 `remote_cached_file`(라우터가 전달한 전송·소유자 확인으로 권한·문맥 재검사), `backend/app/services/asset_sync_cache.py`(계정·서버별 검증 캐시와 동시 다운로드 합치기). `routers/asset_sync.py`의 기존 함수는 위임으로 유지해 `routers/assets.py`와의 import 순환을 끊음. 실행 payload와 DB 원출처는 바꾸지 않음 |
+| 폴더 드롭의 로컬 우선 보관 | `backend/app/db_asset_destination.py`(지정 폴더용 대기열), `backend/app/services/asset_destination.py`(등록 루트·권한 재확인 후 비덮어쓰기 전송·공용 `copy_one`), `frontend/src/components/assets/useAssetDropImport.ts`(로컬 저장 응답·보관 완료 목록 갱신), `frontend/src/components/assets/LocalImportCards.tsx`(실제 imports 원본으로 즉시 미리보기·참조 사용). 캡처의 imp_cap 목적지와 구분 |
+| SET·List의 생성 결과 폴더 배정 | `backend/app/repo/generation_asset_destinations.py`(placeholder와 같은 트랜잭션의 목적지 표·구조 검사), `backend/app/services/asset_destination_admission.py`(상대경로·존재 검사·루트 지문), `backend/app/services/generation_asset_destinations.py`(완료 결과 확보·공용 `copy_one`으로 직접 복사·자기 표의 결과별 완료 및 재시도). 절대경로를 저장하지 않고 현재 루트 지문·요청 신원을 재검사한다. 기존 업로드 대기열은 사용하지 않는다. `asset_sync.py` 워커에서 실행하며 목적지 수는 생성 횟수를 늘리지 않는다. `sceneGenerationInputs.ts`는 라이브러리 한 곳·어셋 여러 곳을 배정하고 SET이 섞인 List의 충돌만 자료로 반환한다 |
 | 생성 결과와 실제 참조 원본 묶음 | `backend/app/services/asset_bundle.py`(내용 ID·해시 확인 후 ZIP/manifest), `frontend/src/lib/generationBundle.ts`(계정 문맥을 고정한 다운로드), `frontend/src/components/GenerationBundleButton.tsx`(누락 경고·명시적인 부분 다운로드), `backend/app/routers/asset_sync.py`(기존 조회 권한 적용) |
 | Seedance 2.5 Draft 생성·원본 완성 | `backend/app/services/seedance_draft.py`(새 생성과 원격 작업 완성의 순수 규칙), `frontend/src/lib/seedanceDraft.ts`(실제 Draft 판별·완성 요청), `frontend/src/lib/useDraftRequests.ts`(중복 제출 잠금과 확정 실패 해제). 기존 생성 요청·견적·MCP 계획·worker ACK 경계를 재사용 |
 | Comfy 실제 입력 보존 | `backend/app/services/comfy_asset_provenance.py`(입력 바이트 스냅샷·내용 ID·자격증명 제외), `backend/app/routers/comfy.py`(제출 직전 기록·보호된 입력 조회·결과 연결). 실행 장부를 재사용하고 StaticFiles 밖에 입력 보관 |
@@ -296,6 +321,10 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 ---
 
 ## 2. 백엔드
+
+어셋 그래프 노트는 `backend/app/routers/asset_graph_notes.py`(계정 고정·로컬 전용 GET/PUT)와
+`backend/app/repo/asset_graph_notes.py`(본문 검사·revision/복구 세대·손상 보존·신원 통합)가 담당한다.
+읽기는 저장 상한과 분리해 상한 초과 판도 전체를 반환하고, 저장 시에만 500개·512 KiB를 제한한다.
 
 ### 2.1 최상위 (`backend/app/*.py`)
 
@@ -639,7 +668,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `backup_verify.py` | 백업 복원 훈련(별도 파일 복원 후 무결성·FK·행수). `allow_index_drift`+`rebuild_drifted_indexes` — 다른 SQLite 엔진이 만든 **계산식 색인 어긋남만** 쓰기 가능한 사본(복원·설치 staged)에서 다시 만들고 엄격 재검사(2026-10-01, 옛 서버 3.45 → 새 PC 3.49) | `restore_runtime_verify`·tools |
 | `restore_runtime_verify.py` | 복원 사본으로 격리 서버 기동·로그인·행수 검증(읽기 전용·대장 끔·로그는 사본 안). 명시 v3 manifest는 고정 5경로·present/absent·부팅 전 검증과 Agent/JSON 부팅 후 해시를 대조한다. Agent 대화 접근·폴더 연결 기능검사는 아니다 | tools 전용(`server_move`·`verify_backup_restore`) |
 | `worker_backup.py` | 작업자 개인 DB 백업 세트의 공유 서버 자동 전달(별도 프로세스, §2.6). v3 전체 staging·능력 협상·present 파일 ACK 검증·미전송 역할 표시 준비(기본 생성판 2 유지). `share.py`는 능력을 알리고 `db_transfer.py`는 요청판/실제 처리판을 함께 검사해 수동 하향을 차단. 회귀: `backend/tests/test_worker_backup_v3_delivery.py`, 계약: [WORKER_OFFDISK_BACKUP_CONTRACT.md](WORKER_OFFDISK_BACKUP_CONTRACT.md) §6-B | `main`·`comfy`·`db_transfer` |
-| `db_scrub.py` | 전송/테스트 스냅샷용 비밀값 정제 프로파일 2종 | `db_transfer`·`test_snapshot`·`worker_backup` |
+| `db_scrub.py` | 전송/테스트 스냅샷용 비밀값 정제 프로파일 2종. 생성 목적지·연결된 복사 대기열·요청 계약의 목적지도 제거하고 잔존 시 실패시킨다 | `db_transfer`·`test_snapshot`·`worker_backup` |
 | `test_snapshot.py` | 서버형 테스트용 다중 SQLite 스냅샷 ZIP 생성·검증·설치 | `main`·`db_transfer`·tools |
 
 **공유 서버 · 발행 · 텔레메트리**
@@ -726,10 +755,12 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `scene/SceneKeepDialog.tsx` | 워크스페이스 보관 창 — 이름·프로젝트·설명, 같은 이름 보관본의 설명 채우기, 덮어쓰기 확인, 성공 뒤 탭 이름 변경 | 사본·요청은 `sceneKeep.ts` |
 | `scene/SceneKeepWindow.tsx` | 보관함 — 프로젝트 목록·개수·탭 표식, 이미지/리스트 전환, 카드 우클릭 메뉴(열기·삭제), 설명 두 줄·읽기 창 | 보기 선택은 `storageKeys.ts`, 열기는 `sceneKeep.ts` |
 | `scene/SceneBoardBoundary.tsx` | 지연 로딩·렌더 실패를 캔버스 영역 안에 가두고 수동 새로고침 안내 표시 | `App.tsx`가 `lazy`·`Suspense`와 함께 조립. 바깥 탭·도구 막대 유지 |
+| `scene/CanvasList.tsx` | 캔버스 목록 — 탭 순서·폴더 묶음·미니맵, 찾기·정렬·보기, 기존 선택·편집·창 관문 연결 | `CanvasList` · `styles/canvas-list.css` |
 | `scene/SceneBar.tsx`(286줄) | 씬 탭 바 — 전환·추가·이름변경·삭제·드래그 순서변경·우클릭 메뉴 | `SceneBar` |
-| `scene/SceneMinimap.tsx`(184줄) | 우상단 네비게이터 — 카드 축소도·뷰포트 박스, 클릭/드래그 이동 · 칸이 10px 이상이면 칸 안에 종류 아이콘 | `SceneMinimap` |
+| `scene/SceneMinimap.tsx` | 우상단 줌 막대 [− 비율 + \| 맞춤 \| 지도](늘 보임) + 네비게이터 — 카드 축소도·뷰포트 박스, 클릭/드래그 이동 · 지도 단추로 켜고 끔(`mvhub.sceneMinimapOpen`) · 칸이 10px 이상이면 칸 안에 종류 아이콘 | `SceneMinimap` |
 | `scene/SceneNodeIcon.tsx` | 노드 종류 아이콘 — Tab 메뉴 색 칸과 네비게이터 칸이 같이 쓴다. 색은 currentColor, New 로고는 `scene.css` `.scene-node-logo` 마스크 | `SceneNodeIcon` |
-| `scene/sceneColors.ts`(10줄) | `CARD_W/CARD_H`·`GROUP_COLORS` 상수(순환 import 회피용 분리) | 상수 3개 |
+| `scene/sceneColors.ts` | `CARD_W/CARD_H`·`GROUP_COLORS`(타임라인)·`CANVAS_COLORS`(캔버스 색 펼침)·`HEAD_BG_COLORS` 상수 + `inkOn()`(색 바탕 위 검정/흰 글자) — 순환 import 회피용 분리 | 상수·`inkOn` |
+| `scene/SceneColorPalette.tsx` | 캔버스 색 펼침 한 모양 — 진한 11 + 옅은 10 + 직접 고르기(+ 없음). Head 글씨 색·그룹 색이 같이 쓴다. 모양은 `scene.css` `.scene-palette` | `SceneColorPalette` |
 | `scene/NodeTip.tsx` | 캔버스 노드·씬 탭 설명 창 — 요소의 title 을 기본 말풍선 대신 앱 모양 창으로(제목·상태·해결·라벨값·조작 키, 글의 줄 규칙으로 나눔). 올려 둔 동안만 title 을 떼어 둔다. `actions` 를 주면 요소 밑에 붙어 누를 수 있다(씬 탭) | `NodeTip`, `parseNodeTip()` · 모양은 `scene.css` `.node-tip` |
 | `scene/SceneIoButtons.tsx` | 씬 단추 묶음(보관·불러오기 \| Import·Export \| 레퍼런스 찾기) — 탭 휠 클릭 패널과 탭 설명 창이 같이 쓴다. 동작은 `SceneBoard.runIoAction` | `SceneIoButtons`, `SceneIoAction` |
 | `scene/SceneNameInput.tsx` | 씬 이름 글칸 — 탭·탭 설명 창의 이름을 더블클릭하면 그 자리에 뜬다. Enter·바깥 누르기 저장, Esc 취소 | `SceneNameInput`, `SceneTipName` |
@@ -742,10 +773,11 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `cards/GenerationCard.tsx`(337줄) | 생성 카드 본문 — HistoryBoardNode 위임 + 배치바·태그편집·복구버튼 | `GenerationCard` |
 | `cards/ComfyCard.tsx`(557줄) | Comfy 노드 본문 — 워크플로 로드·파라미터 인라인 컨트롤·실행바·출력 썸네일 | `ComfyCard` |
 | `cards/ListCard.tsx`(272줄) | 리스트(동종 수집기) — 생성물 행 / 텍스트 행 / 레퍼런스 썸네일 3분기 | `ListCard` |
-| `cards/RenderCard.tsx`(196줄) | 렌더(배치 생성) — 체크박스 달린 생성물 행 + Render 실행바 | `RenderCard` |
+| `cards/RenderCard.tsx`(196줄) | 렌더(배치 생성) — 체크박스 달린 생성물 행 + Render 실행바 · 두 번 눌러 펼쳐야 그립으로 순서 변경(List 와 같다) | `RenderCard` |
+| `cards/useExpandedFloat.ts` | List·Render 의 두 번 누름 펼침 칸 여닫기 — 펼침 표식(`data-list-expanded`·`data-pop-open`)·바깥 누름·Esc 접기 | `useExpandedFloat` |
 | `cards/TextCard.tsx`(432줄) | 텍스트 노드 — 편집칸(contentEditable — 쓰는 중에도 알약, 캐럿 복원) + @ 고르기 목록(친 자리 바로 위) + @토큰 인라인 미리보기 | `TextCard` |
 | `cards/ReferenceCard.tsx`(126줄) | 레퍼런스 카드 — 썸네일 격자·정보/미리보기 | `ReferenceCard` |
-| `cards/HeadCard.tsx`(121줄) | 제목(Head) 노드 — 글씨 크기·색 팝오버 | `HeadCard` |
+| `cards/HeadCard.tsx` | 제목(Head) 본문·편집·읽기 — 스타일은 `lib/sceneHead.ts`, 조절은 `SceneHeadToolbar.tsx` | `HeadCard` |
 | `cards/SetCard.tsx`(100줄) | Set 노드 — 폴더 드롭 + 태그 텍스트 | `SetCard` |
 | `cards/ViewCard.tsx`(82줄) | View 노드 — 합쳐진 영상 미리보기·텍스트 모달 진입 | `ViewCard` |
 | `cards/ModelCard.tsx`(73줄) | 모델 노드 — 저장된 모델·파라미터 표시, 그룹 차단 표시 | `ModelCard` |
@@ -774,6 +806,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `spotlight/useSpotlightSubmit.ts`(293줄) | 제출 1건 — 검증·body 조립·배치 병렬 create·캔버스 링크 정산·히스토리 저장 | `useSpotlightSubmit`·`SPOTLIGHT_MAX_COUNT` |
 | `spotlight/ServerConsolePanel.tsx`(298줄) | 상태줄 + Host 콘솔 창(버전·CLI·로그 꼬리·앱 종료) | `ServerConsolePanel`·`LogTail` |
 | `spotlight/SpotlightRefTray.tsx`(226줄) | 확장(+) 레퍼런스 트레이 — 드롭·순서변경·역할 배지 · 개수가 모델 한도를 넘을 때만 오른쪽 아래 넘침 줄(`referenceOverLimit`) | `SpotlightRefTray` |
+| `common/QuickmarkToast.tsx` | 퀵마크 알림(보드 안 위쪽 가운데·아이콘 원 + 영어 한 줄·1.4초 한 번 도는 애니메이션) — 캔버스 보드·어셋 그래프 판이 그린다 | `QuickmarkToast` · `styles/quickmark.css` |
 | `common/RefOverLine.tsx` | 레퍼런스 개수 넘침 줄("이미지 11/10 · 영상 0/5 · 오디오 0/5", 넘친 종류만 굵게) — 넘칠 때만 그린다(Jay 11-27). 하단 바 트레이·캔버스 생성 카드·Comfy 카드의 Generate 막대 밑 공용. 계산은 `spotlightPromptConfig.overLimitItems`, Comfy 칸 수는 `comfyWorkflow.comfyMediaSlotCounts`(서버 detect_slots 와 같은 규칙) | `RefOverLine` |
 | `spotlight/SpotlightMentionPicker.tsx`(152줄) | @/# 피커 목록(트레이 항목 + 소스 + 태그) | `SpotlightMentionPicker` |
 | `spotlight/SpotlightPromptRow.tsx`(92줄) | 프롬프트 입력 행(순수 프레젠테이션) | `SpotlightPromptRow` |
@@ -914,12 +947,16 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `assets/assetFolderGroups.ts` | 현재 폴더 직계 구조 판정·하위 묶음/직접 미디어 분리·분류/미디어 수와 직계 하위폴더 미리보기 집계 |
 | `assets/AssetFolderGrid.tsx` | 공유 FolderCardVisuals·340px 배율 규격을 재사용하는 폴더 카드. 선택·더블클릭/Enter 진입·미들클릭 배경 탭·분류/통계·접근성 이름과 직계 하위폴더 띠(5개/+N) |
 | `assets/AssetFolderTable.tsx` | Assets 폴더·직접 파일 표 보기. 실제 파일 집계·미리보기와 폴더 진입, 경로 원본 열기를 같은 Grid props 계약으로 표시 |
+| `assets/AssetFolderPeek.tsx` | 어셋 우클릭 폴더 창(메인 폴더 창과 같은 `folder-peek` 틀) — 그 폴더 아래 파일 전부를 AssetFolderGrid 로, 파일로 열면 '방금 누른 카드'. 보기·크게 보기만, Esc·바깥 누름 닫기 |
 | `assets/AssetSourcePath.tsx` | Assets 목록·표의 공통 원본 경로 버튼. 기존 로컬 reveal API·오류 피드백과 행 이벤트 분리를 재사용 |
 | `assets/useAssetFolderTabs.ts` | 배경 탭·순서·탭별 보기 상태·이탈 보호·계정/공간/프로젝트 범위 초기화 |
 | `assets/AssetFolderTabs.tsx` | 기존 씬 탭 디자인·끌기 계산을 재사용하는 폴더 탭·정렬·닫기·키보드 이동 |
 | `assets/graph/AssetGraphView.tsx` | 어셋 [그래프] 보기(2026-11-25) — 보이는 카드를 카드 모양 노드로 그리고 키워드·태그 점과 잇는다. 휠 확대·가운데 버튼 이동·사각 선택·카드 끌기·두 번 클릭 진입/크게 보기·점 누르면 나머지 흐리게·`#` 태그·조절판(연결·표시·장력)·배치가 바뀌면 0.4초 미끄러지기·파일 카드 S·T·C·컬러 띠·비활성과 R·G·B·D·S·C 키(격자와 같은 함수를 `AssetsView` 가 넘김)·새 레퍼런스(폴더 내용 `treeKey` 가 바뀌며 생긴 카드)는 원래 카드를 그 자리에 두고 빈 곳에 NEW·카드 우클릭 = 목록 메뉴(크게 보기·정보·원본 복사·원본 위치 열기·다운로드, 폴더 = 들어가기·원본 위치 — 2026-11-27)·카드를 판 밖으로 끌면 원본 끌어내기(누를 때 잰 판 사각형 밖 → 끄는 상태를 비우고 `exportDrag.ts` `beginNativeAssetDrag`, 파일 카드만)·Ctrl+A 전부 고르기·조절판 'S·T·C 표시'(`stcOn`) 끔 = 단추 대신 S·T·C 자리 원(`.agv-dots`, 켜진 것만 색)·카드 썸네일 폭 `thumbPx` = 그 자리 격자와 같게(`AssetsView` 가 모음 512·전체 `assetCellThumbPx` 를 넘김 — 같은 주소라 서버 미리 구운 판·브라우저 캐시 공유) |
 | `assets/graph/assetGraphModel.ts` | 그래프 자료(순수) — 카드 목록(폴더 카드+직접 파일 / 파일), 파일 이름 키워드(많이 쓰인 순 N개, 폴더 카드는 깊이 = 폴더 안 몇 단계까지)·태그(폴더 카드 = 폴더 경로 태그)·'없음' 묶음, 고른 점에서 닿는 범위 |
 | `assets/graph/assetGraphLayout.ts` | 그래프 배치(순수·결정적) — 점은 안쪽 타원(크기 = 장력 네 막대), 카드는 이어진 점으로 끌림·사각형 안 겹치기·다른 묶음 밀기, 옮긴 카드·점 고정(기본값 원 기준 — 원을 따라감)·붙잡기(hold), 태그 묶음 상자 |
+| `assets/graph/assetGraphNotes.ts` | 판별 캔버스 노트 저장 세션 — 계정·공간·프로젝트·폴더·보기, 초안·revision·복구 세대, 충돌·재시도·닫기 보호 |
+| `assets/graph/GraphGroupControls.tsx` | 어셋 그래프 그룹 — 자료 계산(넣기·만들기·지우기·이름 검사·새 색 무작위) · 고른 그룹 알약 위 막대(색·이름·지우기) · 알약/줄 이름 칸 · 조절판 [그룹] 칸. 카드 넣기·빼기(알약에 끌어 놓기)는 `AssetGraphView` 가 맡는다 |
+| `assets/graph/GraphNotesLayer.tsx` | 그래프 노트 층 — 캔버스 부품 재사용, 입력 확정·그리기·이동·표 조작·키 경계 |
 | `assets/graph/assetGraphStore.ts` | 그래프 기억 — 자리마다(고른 점·화면·옮긴 자리, 최근 200곳)·전체(조절판 값) localStorage, 읽을 때 검사 |
 | `AssetsWindow.tsx`(27줄) | `?embed=assets` 분리 창 껍데기(§3.5) |
 | `assets/AssetCell.tsx`(454줄) | 셀 1개(썸네일·호버 오버레이·상태줄) memo |
@@ -1101,6 +1138,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `useGenerationKeyboardActions.ts` | 훅 | 그리드 단축키(색·비활성·Esc 선택 해제) — 위에 겹이 떠 있으면 쉰다, 글자 입력칸만 양보, 색을 칠할 때·저장이 끝날 때 색 편집 장부에 알린다 |
 | `useGenerationUtilityActions.ts` | 훅 | 일괄 다운로드·히스토리·창 열기 |
 | `useGenerationSelection.ts` | 훅 | 그리드 선택 집합·바깥 클릭 해제(누르는 순간 위에 창·메뉴가 떠 있었으면 풀지 않는다 — `pressStartedCovered`) |
+| `useLibraryInOut.ts` | 훅 | 공유·워크스페이스 목록의 I(안으로)·U(밖으로) — 컷 카드·다른 폴더 결과 카드로 들어가 고른 채 보이게, U = I 로 온 자리면 브라우저 뒤로·아니면 위 폴더(Backspace 와 같은 길). `inOutKey` 는 어셋도 쓴다 |
 | `usePromptCreatedActions.ts` | 훅 | 프롬프트로 생성 직후 후처리. 목록이 공유 & 리뷰의 것이면 방금 만든 로컬 카드를 끼워 넣지 않는다(다시 받기에 맡긴다) |
 | `bulkGenerationActions.ts` | 순수 | 일괄 실행기(`runGenerationBulk` — 주입받은 비동기 작업을 돌려 실패 수 집계, `runGenerationTrash` — 휴지통 전용: 공유 중 409 를 '건너뜀'으로 따로 센다) + 결과·확인 문구 |
 | `shareMirrorPending.ts` | 순수 | 공유 미러 대기 안내 래핑 |
@@ -1144,8 +1182,10 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `sceneMedia.ts` | 순수 | 씬 레퍼런스 썸네일·미디어 종류 |
 | `textNodeTokens.ts` | 순수+DOM | 텍스트 노드 @토큰 판정(보기·편집 공용) · 편집칸 알약 감싸기(이어진 번호만, 원래 글자 유지 — 생성창 promptEditor 와 달리 정규화 없음) · 캐럿 글자 위치 · @ 감지 |
 | `textEditHistory.ts` | 순수 | 텍스트 노드 편집칸의 되돌리기 기록(글자·캐럿) — 알약 교체가 브라우저 기록과 어긋나 따로 둔다 |
-| `sceneSet.ts` | 순수 | Set 노드 태그 파싱·폴더 드래그 페이로드 |
-| `sceneGroupSelection.ts` | 순수 | 그룹 클릭/드래그 대상 계산 |
+| `sceneSet.ts` | 순수 | SET 태그·라이브러리/어셋 폴더 정규화·드래그 페이로드·SET List 표시 자료 |
+| `useSceneAssetFolderCounts.ts` | 훅 | 프로젝트별 어셋 트리 한 번 조회·필터 없는 재귀 파일 수. 실패·불완전 탐색은 확인 불가, 문서에 저장하지 않음 |
+| `sceneGroupSelection.ts` | 순수 | 그룹 클릭/드래그 대상·잠긴 그룹과 제목의 이동 제외 계산 |
+| `sceneHead.ts` | 순수 | 제목의 저장 스타일을 본문·편집·읽기·GPU에 같은 글꼴·정렬·꾸밈으로 적용 |
 | `sceneDragSession.ts` | 순수 | 전역 드래그 리스너 + rAF 합치기(환경 주입). 이동 이벤트의 `buttons` 가 0 이면 놓친 mouseup 으로 보고 취소의 길로 끝낸다 — 끌기를 흉내 내는 시험은 `buttons: 1`. `settle()` = 남은 끌기를 지금 끝낸다(보드 위의 새 누름이 첫머리에서 부른다). `rebase()` = 도는 끌기의 `onRebase` 를 부른다 — 끄는 중에 밖에서 씬이 갱신돼 값이 갈렸을 때 끌기가 쥔 좌표·크기를 받은 값 위에 다시 얹는다(값을 끄는 중에 바꾸는 끌기만 건다) |
 | `marquee.ts` | 순수 | 러버밴드 사각형·적중 판정(생성·에셋 공용) |
 | `recipeScene.ts` | 순수 | 생성물 → "어떻게 만들었나" 씬 변환 |
@@ -1162,7 +1202,8 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `useSceneCardLibraryActions.ts` | 훅 | 캔버스 생성물의 태그·공간·공유·최종 조작과 S 키 확인 |
 | `sceneComfyLibrary.ts` | 비동기 업무 | Comfy 실행 스냅샷 메타·출력 라이브러리 저장·현재 카드 연결·Undo 기록 결과 ID 보존. React 상태 소유 없음 |
 | `useSceneGenData.ts` | 훅 | genId→생성물 바인딩·폴링·계보·색 원장 · 일반 알림은 0.3초 모아 전체 재조회, 유효한 태그 알림은 교집합 ID·해당 필드만 갱신. 진행 중 일반/공유 단건 조회 뒤 태그 확인, 새 일반 조회에 밀린 태그 대상 재큐잉 |
-| `useSceneViewport.ts` | 훅 | 카메라 상태·휠/드래그 배선·저장 지연 |
+| `useSceneViewport.ts` | 훅 | 카메라 상태·휠/드래그 배선·저장 지연 · 맞춤(F)과 퀵마크가 같이 쓰는 미끄러짐(`glideTo`)·도크 뺀 영역 · 다른 페이지 퀵마크 요청(`pageJumpRef`)을 씬 바뀔 때 설치 |
+| `quickmarks.ts` | 순수 계산 + 훅 | 퀵마크(Alt+1~5 저장·1~5 이동, Jay 12-02) — 키 판정·번호마다 localStorage 저장(계정·범위)·화면 ↔ 가운데 좌표·window 잡는 단계 키 받기(`useQuickmarkKeys`). 캔버스 = 맨 위 캔버스마다(SceneBoard), 어셋 그래프 = 프로젝트마다(AssetGraphView 키·이동, 다른 폴더는 AssetsView 의 일회성 요청) |
 | `useSceneCardMove.ts` | 훅 | 카드 드래그 이동·그룹 재배정·이탈. 끄는 동안 보드가 포인터를 쥔다(`holdSceneDragPointer`·`endSceneDragPointer` — 그룹 끌기도 같이 쓴다) |
 | `useSceneGroupMove.ts` | 훅 | 그룹 드래그 이동 |
 | `useSceneCardResize.ts` | 훅 | 카드 리사이즈 드래그 |
@@ -1310,7 +1351,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `useStateNotices.ts` | 훅 | 상황이 이어지는 동안 남는 안내 줄(편집 탭 경고 — 2026-10-24) — 열쇠 = 상황, ✕ 로 닫으면 그 상황 동안 안 뜨고 풀리면 잊는다 · 앱이 Resolve 결과 줄(`ResolveNotices`)에 같이 그린다(`NoticeLine`) |
 | `useAppNavigation.ts` | 훅 | 탭·창 네비게이션 상태(브라우저 history) — 이미 떠 있는 관리자 창은 또 열지 않는다(기록이 두 겹이면 Esc 한 번에 안 닫힌다) |
 
-**19. UI 공용 훅·소품(12)**
+**19. UI 공용 훅·소품(13)**
 
 | 파일 | 역할 | 한 줄 책임 |
 |---|---|---|
@@ -1318,6 +1359,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `useDragEndReset.ts` | 훅 | 놓기 대상의 강조를 끌기가 어디서 끝나든 끈다 — 강조가 켜진 동안만 window 의 `dragend` 를 듣는다(대상 위에서 취소하면 dragleave 가 오지 않는다). `useHandleRelease` = 순서 손잡이(⠿)의 '누르고 있다' 표식을 손잡이 밖에서 떼거나 창을 떠나도 내린다(조작 규칙 39) |
 | `saveQueue.ts` | 줄 | 한 줄로 서는 저장 — 목록 전체를 덮어쓰는 저장(역할 PATCH)을 앞의 것이 끝난 뒤에 보낸다(줄은 모듈 값). `rebaseRoles` = 화면에서 바꾼 것만 서버의 지금 값에 얹는다 · `accountAtRequest` = 쓰기 직전에 계정이 그대로인지(조작 규칙 39) |
 | `useOverlayDismiss.ts` | 훅 | 오버레이 바깥 클릭/Esc 통합 해제 |
+| `useTabStrip.ts` | 훅 | 탭 줄 넘김(캔버스 탭 줄 `SceneBar`·폴더 탭 `FolderTabs` 공용, Jay 2026-12-02) — 넘치면 탭을 좁히지 않고 `.scene-tabscroll` 을 옆으로 돌린다: 가려진 쪽 ‹ ›(`left`·`right`)·`page(±1)`, 폴더 이름까지 펴면 넘치나(`narrow` — 접힌 폴더 폭을 기억해 깜빡이지 않게), 넘치는 이름만 `data-overflow`(끝 흐림), 켜진 탭이 바뀌면 보이게 돌림, 세로 휠 → 가로 |
 | `useStaleMultiClick.ts` | 훅 | 두 번 누름의 둘째가 '첫 누름으로 바뀐 화면'에 닿는 것을 버린다(조작 규칙 61) — 브라우저는 연속 누름 수를 시간·거리로만 세어, 첫 누름이 자리를 옮겨도 둘째 누름을 새 요소에 click·dblclick 으로 보낸다. 격자 뿌리에 handlers 를 펴 넣고 누름 처리 첫머리에서 `isStale()` 을 본다. 자리의 열쇠(`placeKey`)가 같으면 건드리지 않는다. 쓰는 곳: `FolderCardGrid`·`ThumbnailGrid` |
 | `useOutsideMouseDown.ts` | 훅 | 바깥 누름 감지(mousedown + pointerdown — 누름을 pointerdown 에서 막는 곳을 눌러도 닫힌다. pointerdown 은 **잡는 단계**로 듣는다 — 사이드바 폭 손잡이는 전파까지 멈춘다) |
 | `useOutsideDragSelect.ts` | 훅 | 빈 곳 드래그 선택 시작 위임 |
@@ -1361,6 +1403,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `app-shell.css` | 906 | 최상위 앱 셸(`TopBar`·상단 메뉴) |
 | `generations.css` | 954 | 라이브러리 그리드·카드(`ThumbnailGrid`·`GenerationCard`). ★**끝없이 도는 CSS 애니메이션은 합성 가능한 속성(transform·opacity)만** — `background-position`·`box-shadow` 를 무한으로 움직이면 요소 하나만 화면에 있어도 브라우저가 매 프레임 다시 그려 가만히 둔 탭이 CPU 를 계속 쓴다(골드 광택 실측: 0장 1% · 1장 24~38% of one core). 팀 탭 새 항목 글로우(`.card.fresh`)도 같은 이유로 **멈춘 빛**이다(box-shadow 무한: 1장 42~49% · 19장 86~124% → 정지 2~3%. opacity 층으로 바꿔도 절반이 남았다 — 끝없이 도는 한 합성 비용은 남는다). ★**부드러운 무한 애니메이션은 opacity·transform 이어도 비싸다**(화면에 하나만 있어도 페이지를 초당 60번 새로 합친다 — '생성 중' 로고 1장 17%). 그래서 장식은 멈추고 '진행 중' 표시만 계단식 `steps(4)`(17% → 3%)로 남긴다. 계약 시험 = `frontend/tests/idleCssAnimations.test.ts`(모든 CSS 의 `infinite` 는 같은 선언에 `steps(` — 예외는 재서 비용이 없던 11px 알림 스피너 선언 하나). 전수 조사 기록 = `docs/status/브라우저실측_2026-09-19.md` "부하 전수 조사" |
 | `episode-board.css` | 175 | 공유 & 리뷰 탭의 에피소드 화면·컷 화면의 리스트(`EpisodeCardBody`) — 같은 `.cut-card` 의 모양만 덮는다(`.ep-card.ep-list`(+`.leaf` 컷 줄)·`.ep-grid`·`.ep-table` 표와 `.ep-table-head`). 크기는 격자가 주는 `--ep-scale`(크기 슬라이더), 번호 칸은 `--ep-num-w`·`--ep-num-size`. 표의 열 폭은 고정·비율만(`auto` 금지 — 머리줄과 줄이 저마다의 격자) |
+| `canvas-list.css` | — | 캔버스 목록 전용 `.canvas-list-*` · 기존 미니맵·보기 전환·메뉴 색과 클래스 재사용 |
 | `comfy-inside.css` | 56 | Comfy 카드 안쪽 보기(`scene/ComfyInsideView`) — `.comfy-inside*`. `styles.css` 에서 `scene.css` 바로 뒤에 불러온다 |
 | `scene.css` | 1574 | 씬 캔버스(`scene/`) — 비슷한 이름의 클래스가 많다(§5-b). ★**카드 안에 스크롤 칸을 새로 만들 때 기본 규칙에 `overflow:auto` 를 쓰지 않는다** — 파일 앞쪽 "카드 안 스크롤 칸" 규칙 한 쌍의 목록에 넣는다(평소 hidden, 호버·포커스한 카드만 auto, 막대 숨김). 넘치는 auto 칸은 합성 레이어가 되고 그 위에 겹친 포트·배지까지 레이어가 되어, 큰 씬에서 화면 이동·확대가 끊겼다(기록 = `docs/status/캔버스_버벅임_2026-09-29.md`) |
 | `prompt-dock.css` | 566 | 스포트라이트 프롬프트 도크(`SpotlightPrompt`·`spotlight/`) |

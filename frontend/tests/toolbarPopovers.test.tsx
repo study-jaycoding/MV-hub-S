@@ -235,6 +235,44 @@ describe("캔버스 툴바 단추 창 · 어셋 [보기][정렬] (Jay 2026-10-30
     expect(one(".vp-pop")).toBeNull();
     click(one(".host-exit-confirm .settings-action.danger"));
     expect(onClearFailed).toHaveBeenCalledTimes(1);
+    click(one(".vp-btn"));
+    expect(one(".vp-size")).toBeNull(); // 캔버스 판 = 크기 조절 없음(줌은 네비게이터 위 막대)
+  });
+
+  it("캔버스 목록을 볼 때 — 같은 창 맨 아래 Card size(70~170%·21눈금), 옮기면 목록 카드 크기만 바뀐다(보드 줌은 그대로, Jay 12-03)", () => {
+    const onScale = vi.fn(), onZoomValue = vi.fn();
+    const canvasView = { list: true, away: false, count: 3, scale: 1.2, onScale };
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue, canvasView });
+    click(one(".vp-btn"));
+    expect(one(".vp-pop")!.lastElementChild!.className).toBe("vp-size"); // 맨 아래
+    expect([one(".vp-val")!.textContent, document.querySelectorAll(".vp-ticks i").length]).toEqual(["120%", 21]);
+    const range = one<HTMLInputElement>('.vp-size input[type="range"]')!;
+    expect([range.min, range.max, range.value]).toEqual(["0.7", "1.7", "1.2"]);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1.5");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([onScale.mock.calls, onZoomValue.mock.calls]).toEqual([[[1.5]], []]);
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue, canvasView: { ...canvasView, list: false } });
+    expect(one(".vp-size")).toBeNull(); // 캔버스 판으로 돌아가면 다시 없음
+  });
+
+  it("캔버스 목록이 리스트 보기면 Card size 는 보이되 흐리게 막힌다(리스트는 크기가 안 먹음, Jay 12-03)", () => {
+    const canvasView = { list: true, away: false, count: 3, scale: 1.2, onScale: vi.fn(), sizeOff: true };
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView });
+    click(one(".vp-btn"));
+    expect([one(".vp-head.off")!.textContent!.startsWith("Card size"), one(".vp-size")!.classList.contains("off")]).toEqual([true, true]);
+    expect(one<HTMLInputElement>('.vp-size input[type="range"]')!.disabled).toBe(true);
+    expect(one(".vp-size")!.getAttribute("title")).toBe("리스트 보기에서는 카드 크기를 바꿀 수 없습니다");
+  });
+
+  it("활성 캔버스가 없어도(캔버스 메뉴 없이 옛 슬라이더) 리스트 보기면 크기 칸이 막힌다 — 움직여 저장되지 않음(묶음 리뷰 6 A1)", () => {
+    const canvasView = { list: true, away: false, count: 3, scale: 1.2, onScale: vi.fn(), sizeOff: true };
+    draw({ boardMode: true, sceneCanvas: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView });
+    const range = one<HTMLInputElement>('.size-slider input[type="range"]')!;
+    expect([range.disabled, one(".size-slider")!.getAttribute("title"), range.value]).toEqual([true, "리스트 보기에서는 카드 크기를 바꿀 수 없습니다", "1.2"]);
+    draw({ boardMode: true, sceneCanvas: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView: { ...canvasView, sizeOff: false } });
+    expect(one<HTMLInputElement>('.size-slider input[type="range"]')!.disabled).toBe(false); // 격자면 그대로 움직인다
   });
 
   it("히스토리 보기(씬 없음) 툴바는 그대로 — □ + 크기 · 빨간 단추", () => {

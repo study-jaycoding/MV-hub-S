@@ -52,6 +52,15 @@ const scene = (id = "A"): Scene => ({
 const leave = (selection: object) => localStorage.setItem("mvhub.canvasHandoff", JSON.stringify({
   promptVisible: true, batchCount: 1, prompt: null, selection, at: Date.now(),
 }));
+
+it("분리 창의 처음 선택에서도 잠긴 그룹 멤버를 빼고 프롬프트에 묶지 않는다", async () => {
+  window.name = "contenthub-canvas";
+  leave({ sceneId: "A", cardIds: ["gen1", "t1"], groupIds: ["g"] });
+  const value = scene(); value.groups = [{ id: "g", name: "잠김", locked: true, cardIds: ["gen1"] }];
+  const { onBindingChange } = await open(value);
+  expect(selectedIds()).toEqual(["t1"]);
+  expect(onBindingChange).not.toHaveBeenCalledWith(expect.objectContaining({ cardId: "gen1" }));
+});
 const selectedIds = () => [...host.querySelectorAll<HTMLElement>(".scene-card.sel")].map((el) => el.dataset.id);
 
 async function open(sceneValue: Scene) {

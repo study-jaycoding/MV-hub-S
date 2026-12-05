@@ -21,6 +21,19 @@ const destination = (): SubmissionDestination => ({ confirm: vi.fn().mockResolve
 afterEach(() => { vi.unstubAllGlobals(); setHubFeatures([]); });
 
 describe("prepared generation submission contract", () => {
+  it("옛 허브로 목적지 요청을 보내지 않으며 지원 허브에서는 멱등 본문에 보존한다", async () => {
+    const fetchMock = vi.fn().mockImplementation(response); vi.stubGlobal("fetch", fetchMock);
+    const asset_destinations = [{ project: "A", dir: "shots", project_id: "a" }];
+    const operation = prepareCreateSubmission({ ...body, asset_destinations }, workspace);
+    setHubFeatures([]);
+    await expect(operation.send()).rejects.toThrow("업데이트");
+    expect(fetchMock).not.toHaveBeenCalled();
+    setHubFeatures(["generation_asset_destinations_v1"]);
+    await operation.send(); await operation.send();
+    const requests = requestBodies(fetchMock);
+    expect(requests[0].create.asset_destinations).toEqual(asset_destinations);
+    expect(requests[1]).toEqual(requests[0]);
+  });
   it("keeps one detached send key and creates a different key for another user intent", async () => {
     const fetchMock = vi.fn().mockImplementation(response);
     vi.stubGlobal("fetch", fetchMock);

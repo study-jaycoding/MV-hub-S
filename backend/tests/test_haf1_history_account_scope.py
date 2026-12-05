@@ -233,6 +233,43 @@ def test_startup_audit_keeps_initial_scope_when_cli_wait_switches_to_b(
     assert active_account.account_key() == B_EMAIL
 
 
+def test_history_import_pins_uid_paired_with_captured_key(history_accounts, monkeypatch) -> None:
+    """키만 넘겨받은 이력 작업도 uid 를 그 계정 것으로 고정 — 시작 전 B 로 바뀌었으면 B 의 uid 를 쓰지 않는다(배포판 이후 검토 12-05 Codex [5])."""
+    seen: list[tuple[str | None, str | None]] = []
+
+    def runner(*_args):
+        seen.append((active_account.account_key(), active_account.active_uid()))
+        return SimpleNamespace(inserted=0, updated=0, unchanged=0, skipped=0, errors=0)
+
+    monkeypatch.setattr(
+        autofill.cli_bridge,
+        "get_account_status",
+        AsyncMock(return_value={"connected": True, "email": A_EMAIL}),
+    )
+    monkeypatch.setattr(
+        autofill.cli_bridge, "get_auth_token", AsyncMock(return_value="a-token")
+    )
+    monkeypatch.setattr(
+        autofill.higgsfield_history,
+        "fetch_page",
+        AsyncMock(return_value=higgsfield_history.HistoryPage([{"id": "one"}], None)),
+    )
+    monkeypatch.setattr(autofill, "mcp_item_to_cli", lambda item: item)
+    monkeypatch.setattr(autofill, "_INGEST_RUNNER", runner)
+
+    for email, uid in ((A_EMAIL, A_UID), (B_EMAIL, B_UID)):
+        active_account.set_active(email, uid)
+        autofill._HISTORY_STATES[A_EMAIL] = {**autofill._history_idle(), "state": "running"}
+        asyncio.run(
+            autofill._run_history_import(
+                A_EMAIL, {"email": "local"}, account_scope=A_EMAIL
+            )
+        )
+
+    assert seen == [(A_EMAIL, A_UID), (A_EMAIL, None)]
+    assert active_account.active_uid() == B_UID  # 고정은 작업 안에서만
+
+
 def test_history_override_resets_after_exception(history_accounts, monkeypatch) -> None:
     """잡힌 history 예외로 runner가 끝나도 task의 DB override를 finally에서 되돌린다."""
     active_account.set_active(B_EMAIL, B_UID)

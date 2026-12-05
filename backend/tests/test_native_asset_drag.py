@@ -415,10 +415,27 @@ def test_custom_pickle_utf16_lengths_and_alignment():
         offset += (length + 3) // 4 * 4
     assert values == [native.ASSET_MIME, payload]
     assert offset == len(encoded)
+    # The old graph payload stays byte-for-byte identical with the expanded API.
+    assert native.custom_data([(native.ASSET_MIME, payload)]) == encoded
+
+
+def test_multiple_custom_pickle_pairs():
+    pairs = [("application/x-ch-genlist", "first,한글🙂"), ("application/x-ch-gen", "first")]
+    encoded = native.custom_data(pairs)
+    assert struct.unpack_from("<II", encoded) == (len(encoded) - 4, 2)
+    offset, values = 8, []
+    for _ in range(4):
+        length = struct.unpack_from("<i", encoded, offset)[0] * 2
+        offset += 4
+        values.append(encoded[offset:offset + length].decode("utf-16-le"))
+        offset += (length + 3) // 4 * 4
+    assert values == [value for pair in pairs for value in pair]
+    assert offset == len(encoded)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Actual Windows IDataObject contract")
-def test_actual_windows_object_contains_three_files_and_internal_payload(tmp_path):
+@pytest.mark.parametrize("generation_formats", [False, True])
+def test_actual_windows_object_contains_three_files_and_internal_payload(tmp_path, generation_formats):
     paths = []
     for relative in ("one.png", "different/두번째.png", "different/three.jpg"):
         path = tmp_path / relative
@@ -426,6 +443,8 @@ def test_actual_windows_object_contains_three_files_and_internal_payload(tmp_pat
         path.write_bytes(b"fixture-not-uploaded")
         paths.append(str(path))
     payload = json.dumps([{"project": "P", "path": path, "type": "image"} for path in paths], ensure_ascii=False)
+    if generation_formats:
+        payload = [("application/x-ch-genlist", "g1,g2"), ("application/x-ch-gen", "g1")]
     with native.data_object(paths, payload) as (api, obj):
         api.kernel.GlobalSize.argtypes, api.kernel.GlobalSize.restype = [native.PTR], ct.c_size_t
 

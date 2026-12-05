@@ -792,6 +792,10 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
 }
 .vp-size:hover { background: rgba(255,255,255,0.07); }
 .vp-size:focus-within { border-color: var(--border2); }
+/* 막힌 조절바(캔버스 목록 리스트 보기 — 카드 크기가 듣지 않는다, Jay 12-03) — 머리·조절바를 흐리게 */
+.vp-head.off { opacity: .45; }
+.vp-size.off { opacity: .45; background: rgba(255,255,255,0.05); }
+.vp-size.off input[type="range"] { cursor: not-allowed; }
 .vp-fill { position: absolute; left: 0; top: 0; bottom: 0; width: calc(11.5px + (100% - 23px) * var(--pct, 0)); background: rgba(255,255,255,0.09); pointer-events: none; }
 .vp-ticks { position: absolute; left: 11.5px; right: 11.5px; top: 50%; height: 10px; transform: translateY(-50%); display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
 .vp-ticks i { flex: none; width: 1px; height: 6px; background: rgba(255,255,255,0.20); }

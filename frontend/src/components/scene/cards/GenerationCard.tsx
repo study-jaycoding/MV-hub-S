@@ -1,10 +1,11 @@
+import { SceneNodeIcon } from "../SceneNodeIcon";
 // 생성 카드 본문 — SceneBoard 렌더 분할(R2, catch-all else 분기). 셸은 부모 소유, Fragment 만 반환.
 //  HistoryBoardNode 는 memo 컴포넌트라 그 props 는 원래 값(안정 참조)을 hist 번들로 받아 '개별로' 풀어
 //  전달한다 — 번들 객체 자체는 매 렌더 새로 만들어져도 HBN 이 받는 각 prop 참조는 이전과 동일해 memo 유지.
 import type React from "react";
 import { memo } from "react";
 import type { SceneCard, SceneEdgeRole, ScenePortLane } from "../../../lib/scenes";
-import { cardBatch } from "../../../lib/scenes";
+import { cardBatch, variantBadgeText } from "../../../lib/scenes";
 import type { Generation, InfoTarget, PreviewTarget } from "../../../types";
 import type { WorkspaceCommandOperation, WorkspaceCommandTarget } from "../../../lib/workspaceCommand";
 import { generationIssueFor, generationStatusLabelFor, generationStatusTitle, isRecoveryRequired } from "../../../lib/generationDisplay";
@@ -12,7 +13,7 @@ import { folderChipLabel } from "../../../lib/folderLabel";
 import { useT } from "../../../lib/i18n";
 import { HistoryBoardNode, type HistoryBoardNodeActions } from "../../history/HistoryBoardNode";
 import { RecoveryMemo } from "../../generation/RecoveryMemo";
-import { ImageOffIcon, StepIcon } from "../../common/ViewIcons";
+import { ImageOffIcon, ResultStackIcon, StepIcon } from "../../common/ViewIcons";
 import { RefOverLine } from "../../common/RefOverLine";
 import type { RefCountItem } from "../../../lib/spotlightPromptConfig";
 import { LastViewedBadge } from "../LastViewedBadge";
@@ -125,6 +126,7 @@ function GenerationCardBody({
   const sel = edit?.sel ?? false;
   return (
     <>
+      <div className="scene-card-hd scene-card-hd-float scene-node-icon-label" role="img" aria-label="New"><SceneNodeIcon kind="generation" size={22} /></div>
       {waiting ? (
         // 상류 comfy 가 도는 중 — 완료 결과(HistoryBoardNode)보다 '생성중(회색)'을 최우선으로 덮어
         //  이 노드 전체가 생성 진행 중임을 바로 보인다(컨피 완료 → 실제 생성잡 → 아래 Generating).
@@ -290,18 +292,20 @@ function GenerationCardBody({
           거기 넣으면 안 된다 — 이건 반대로 평소 보이고 호버 때 비켜준다. */}
       {lastViewed && <LastViewedBadge />}
       {/* 다중 결과 배지 — 이 카드에서 만든 결과가 2개 이상이면. 클릭=팝업으로 모아보기 */}
-      {variantCount > 0 && !edit && <span className="scene-multi-badge">▤ {variantCount}</span>}
+      {/* 겹친 장 + 숫자(라임 테두리 알약, Jay 12-01 — 펴지지 않음, 누르면 결과 창) */}
+      {variantCount > 0 && !edit && <span className="scene-multi-badge" aria-label={`결과 ${variantCount}개`}><ResultStackIcon />{variantBadgeText(variantCount)}</span>}
       {variantCount > 0 && edit && (
         <button
           className="scene-multi-badge"
-          title={`이 카드의 생성 결과 ${variantCount}개 모두 보기`}
+          title={`결과 ${variantCount}개 모두 보기`}
+          aria-label={`결과 ${variantCount}개 모두 보기`}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             edit.actions.setCardMenu(card.id);
           }}
         >
-          ▤ {variantCount}
+          <ResultStackIcon />{variantBadgeText(variantCount)}
         </button>
       )}
       {edit && <GenerationCardEditParts card={card} sel={sel} g={g} edit={edit} />}

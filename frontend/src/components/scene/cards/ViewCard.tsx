@@ -5,6 +5,7 @@ import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { collectViewTexts } from "../../../lib/sceneEdges";
 import { ViewSequencePreview } from "../ViewSequencePreview";
 import type { TimelineClip } from "../ViewTimeline";
+import { InputCount } from "./ListCard";
 
 export function ViewCard({
   card,
@@ -14,7 +15,6 @@ export function ViewCard({
   playView,
   setViewTextModal,
   onResizeDown,
-  t,
 }: {
   card: SceneCard;
   cardsById: Map<string, SceneCard>;
@@ -23,7 +23,6 @@ export function ViewCard({
   playView: (viewId: string) => void;
   setViewTextModal: (texts: string[]) => void;
   onResizeDown: (e: React.MouseEvent, cardId: string) => void;
-  t: (s: string) => string;
 }) {
   // 뷰어 끝점 — 생성물(직접+generation-list)은 미리보기로 재생, 텍스트(text·text-list)는 표시.
   //  clips 는 buildViewClips 가 비활성(회색) 결과를 제외한 목록 → hasMedia 도 이 기준으로 판정.
@@ -33,7 +32,7 @@ export function ViewCard({
   const hasText = texts.length > 0;
   return (
     <>
-      <div className="scene-card-hd view scene-card-hd-float">{t("미리보기")}</div>
+      <div className="scene-card-hd view scene-card-hd-float">View</div>
       <div className="scene-card-inner scene-viewnode">
         <div className="scene-viewnode-body">
           {hasMedia ? (
@@ -71,6 +70,8 @@ export function ViewCard({
           </button>
         ) : null}
       </div>
+      {/* 입력 개수 — 'N개 이어보기' 와 같은 목록 + 텍스트(Comfy 는 텍스트 출력만 — 입력 프롬프트는 안 셈). shortcut: buildViewClips 가 오디오 결과를 image 로 넣어 이미지로 셈, View 에 오디오를 쓰게 되면 종류를 따로 넘길 것 */}
+      <InputCount kinds={[...clips.map((c) => c.type), ...collectViewTexts(card.id, cardsById, resolvedEdges, false).map(() => "text" as const)]} />
       <span className="scene-port in" title={"미리보기 입력\n생성 카드·텍스트·리스트·Comfy 결과를 잇는다"} />
       <span
         className="scene-resize"

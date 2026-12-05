@@ -1,3 +1,5 @@
+import { PageTrashPanel } from "./components/scene/PageTrashPanel";
+import { isSceneTrashed } from "./lib/sceneTrash";
 import { useMcpScreenActions } from "./lib/useMcpScreenActions";
 import { McpScreenNotice } from "./components/mcp/McpScreenNotice";
 import { CanvasWriterStatus } from "./components/CanvasWriterStatus";
@@ -21,6 +23,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { ServerLoginScreen } from "./components/ServerLoginScreen";
 import { FilterSidebar } from "./components/FilterSidebar";
 import { CanvasFolderSidebar } from "./components/sidebar/CanvasFolderSidebar";
+import { ResizableSidebar } from "./components/common/ResizableSidebar";
 import { LibraryToolbar } from "./components/LibraryToolbar";
 import {
   SpotlightPrompt,
@@ -36,6 +39,7 @@ import { CanvasFloatIcon, TopBar } from "./components/TopBar";
 const McpConnection = lazy(() => import("./components/mcp/McpConnection").then((m) => ({ default: m.McpConnection })));
 const AgentPanel = lazy(() => import("./components/agent-chat/AgentPanel").then((m) => ({ default: m.AgentPanel })));
 import { SceneBar } from "./components/scene/SceneBar";
+import { CanvasList } from "./components/scene/CanvasList";
 import type { SceneIoAction } from "./components/scene/SceneIoButtons";
 import { SceneKeepDialog } from "./components/scene/SceneKeepDialog";
 import { SceneKeepWindow } from "./components/scene/SceneKeepWindow";
@@ -59,14 +63,15 @@ import {
 import { KEY_COLORS } from "./lib/appConstants";
 import { useCanvasGenerationLinks } from "./lib/useCanvasGenerationLinks";
 import { useCanvasComfyRuns } from "./lib/useCanvasComfyRuns";
-import { buildComfyRunScene } from "./lib/sceneComfyLibrary";
+import { buildComfyRunScene, requestComfyInside } from "./lib/sceneComfyLibrary";
 import { canvasTarget, type CanvasWriteReceipt } from "./features/canvas/api";
 import { useSceneGenerationSubmission } from "./lib/useSceneGenerationSubmission";
 import { useMcpCanvasTasks } from "./lib/mcpCanvasTasks";
 import { folderPeekQuery, generationQueryKey } from "./lib/appGenerationQuery";
 import { useResolveLibraryFollow } from "./lib/useResolveLibraryFollow";
 import { generationsByIds, uniqueTagNames } from "./lib/generationTags";
-import { reloadedIntoEdit, useAppNavigation } from "./lib/useAppNavigation";
+import { reloadedCanvasView, reloadedIntoEdit, useAppNavigation } from "./lib/useAppNavigation";
+import { useLibraryInOut } from "./lib/useLibraryInOut";
 import { useOpenGeneration } from "./lib/useOpenGeneration";
 import {
   exportSceneText,
@@ -102,7 +107,7 @@ import { useGenerationSelection, withoutHidden } from "./lib/useGenerationSelect
 import { useGenerationShareActions } from "./lib/useGenerationShareActions";
 import { useBackgroundEscape } from "./lib/useEscapeClose";
 import { backgroundKeysBlocked, floatHost, isTypingTarget, usePageSelectAllGuard } from "./lib/keyGate";
-import { onPeekDropAdded, onPeekGenerationDragStart } from "./lib/peekDragOut";
+import { onPeekDropAdded, onPeekGenerationDragStart, onPeekGenerationDragEnd } from "./lib/peekDragOut";
 import { isKeyHandled, markKeyHandled } from "./lib/keyHandled";
 import { manageApi } from "./lib/manageApi";
 import { folderMenuLabel, type FolderMenuKind } from "./lib/folderContextMenu";
@@ -122,6 +127,8 @@ import { useDisabledGenerations } from "./lib/useDisabledGenerations";
 import { useLibraryFilters } from "./lib/useLibraryFilters";
 import { useWorkspaceFilterOptions } from "./lib/useWorkspaceFilterOptions";
 import { useRelinkOnWorkspaceChange, useSceneCoordination } from "./lib/useSceneCoordination";
+import { ancestors, effectiveParent, entryOf, hasPageCards, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem } from "./lib/scenePages";
+import { onPageOpenRequest } from "./lib/popupWindows";
 import { useSceneCompletionWatcher } from "./lib/useSceneCompletionWatcher";
 import { seedPending } from "./lib/sceneRecentDoneStore";
 import { useHistoryBoardState } from "./lib/useHistoryBoardState";
@@ -283,14 +290,29 @@ export default function App() {
   //  flash 전달 — 다른 탭이 이 씬을 바꾸면(멀티탭) 비파괴 알림용.
   const captureCanvasViewRef = useRef<() => void>(() => {});
   const {
-    scenes, activeSceneId, activeScene, detachedIds, sceneAway, attachScene,
+    scenes, allScenes = scenes, trashedScenes = [], restorePages, deletePagesForever, activeSceneId, activeScene, detachedIds, sceneAway, attachScene,
     sceneBinding, setSceneBinding, sceneSelGens, setSceneSelGens, sceneActionRef,
-    flushScenePending, selectScene, addScene, importSceneSnapshot, relinkSceneRefsNow, findSceneRefs, renameScene,
+    flushScenePending, flushBeforeSceneLeave, selectScene, addScene, importSceneSnapshot, relinkSceneRefsNow, findSceneRefs, renameScene,
     removeSceneById,
     canvasDocument, writeBoardSnapshot, refreshSceneById, reorderScenes, changeTabFolder, setSceneWorkspace, backupOnly, importBackupScenes,
     sceneSaveFailing, sceneBackupSkippedIds,
   } = useSceneCoordination(flash, canvasFloating, () => captureCanvasViewRef.current());
+  const [pageTrashOpen, setPageTrashOpen] = useState(false);
   const fixedCanvasScene = currentSceneWindow();
+  // 새로 고침해도 목록 화면·들어간 폴더에 남는다(Jay 12-03, 편집 탭과 같이 지금 기록에서) — 캔버스 창엔 목록이 없다
+  const [canvasListOpen, setCanvasListOpen] = useState(() => !fixedCanvasScene && !!reloadedCanvasView()?.list);
+  // 목록에서 폴더 카드로 들어간 폴더 — 뒤로가기 기록에 싣느라 App 이 든다(Jay 12-02 — 폴더 안에서 뒤로 가면 폴더 카드 화면으로)
+  const [canvasListFolder, setCanvasListFolder] = useState<string | null>(() => (canvasListOpen && reloadedCanvasView()?.folder) || null);
+  const atCanvasList = canvasListOpen && !fixedCanvasScene && !editOpen && filters.tab === "compose";
+  // 목록 격자 카드 크기 — 보기 창 Card size(0.7~1.7, 이 브라우저에 저장, Jay 12-03)
+  const [canvasListScale, setCanvasListScale] = useState(() => {
+    const value = Number(loadString(STORAGE_KEYS.canvasListScale));
+    return value >= 0.7 && value <= 1.7 ? value : 1;
+  });
+  useEffect(() => saveString(STORAGE_KEYS.canvasListScale, String(canvasListScale)), [canvasListScale]);
+  // 목록 격자/리스트 보기 — 리스트면 Card size 를 막는다(Jay 12-03). 저장은 CanvasList 가 한다
+  const [canvasListView, setCanvasListView] = useState<"grid" | "list">(() => loadString(STORAGE_KEYS.canvasListView) === "list" ? "list" : "grid");
+  const [canvasTreeSlot, setCanvasTreeSlot] = useState<HTMLDivElement | null>(null); // 목록을 볼 때 왼쪽 사이드바 칸 — 목록이 트리를 여기에 그린다
   const canvasTitle = fixedCanvasScene && activeScene ? canvasSceneWindowTitle(activeScene.name) : null;
   useEffect(() => { if (canvasTitle) document.title = canvasTitle; }, [canvasTitle]);
   // 위에서 고른 워크스페이스가 바뀌면 탭에 공간이 없는 씬의 참조를 새 공간으로 한 번 묻는다(2026-10-01 점검 R2-2).
@@ -380,15 +402,21 @@ export default function App() {
     [flash],
   );
   const sceneViewMemoryRef = useRef(new Map<string, CanvasHandoff>());
-  const selectSceneWithWorkspace = (id: string | null) => {
-    if (fixedCanvasScene && id !== fixedCanvasScene.sceneId) return;
-    if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return; }
-    selectScene(id); // 단일 관문(밀린 입력 flush 포함) — 씬은 언제나 먼저 연다
-    if (!id) return;
+  // 사람이 고른 캔버스 이동(목록↔캔버스·캔버스/페이지 열기) — 다음 캔버스 보기 동기화가 뒤로가기 기록을 한 칸 쌓는다(Jay 12-02, 아래 syncCanvas effect)
+  const canvasNavPushRef = useRef(false);
+  const selectSceneWithWorkspace = (id: string | null): boolean => {
+    if (id !== activeSceneId && sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다")); return false; }
+    if (fixedCanvasScene && id !== fixedCanvasScene.sceneId) return false;
+    if (id && !ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return false; }
+    const moving = id !== activeSceneId || canvasListOpen; // 보는 것이 실제로 바뀔 때만 — 남은 표시가 뒤의 자동 변화를 기록으로 쌓지 않게
+    if (!selectScene(id)) return false;
+    if (moving) canvasNavPushRef.current = true;
+    setCanvasListOpen(false);
+    if (!id) return true;
     const scene = scenes.find((item) => item.id === id);
     const assigned = scene ? normalizeSceneWorkspace(scene.workspace) : undefined;
-    if (!assigned) return; // 지정 없는 씬은 어느 공간에서나 연다
-    if (workspaceContext.scope === "team" && (workspaceContext.id || "") === assigned.id) return;
+    if (!assigned) return true; // 지정 없는 씬은 어느 공간에서나 연다
+    if (workspaceContext.scope === "team" && (workspaceContext.id || "") === assigned.id) return true;
     // ★전환은 **동기**다 — 허브에 아무것도 안 보낸다. 앱이 고른 공간이 곧 생성 대상이고,
     //  에이전트가 제출 직전에 요청에 박힌 그 공간으로 CLI 를 맞춘다(agent_push._ensure_request_workspace,
     //  2026-09-11 부터는 생성 호출의 HIGGSFIELD_WORKSPACE_ID 로 못 박는다).
@@ -396,33 +424,44 @@ export default function App() {
     //  그 전역을 에이전트와 나눠 쓰는 바람에 '확인 뒤 제출 전' 에 끼어드는 과금 경합이 있었다.
     changeWorkspaceContext({ scope: "team", id: assigned.id, name: assigned.name });
     flashWorkspaceSwitched(assigned.name);
+    return true;
   };
   // 지금 보고 있는 캔버스에서 생성을 막아야 하는가 — 앱 공간이 그 캔버스의 지정 공간과 다를 때다
   //  (계정 메뉴로 딴 데 갔거나 지정 공간이 사라졌다). 어긋난 채로 만들면 의도하지 않은 공간에서
   //  크레딧이 빠진다. ★'CLI 전환 실패' 분기는 없앴다 — 허브가 더는 CLI 를 바꾸지 않아 실패할 게 없다.
   const activeSceneWorkspace = activeScene ? normalizeSceneWorkspace(activeScene.workspace) : undefined;
+  // 씬 창의 페이지 카드로 연 페이지는 이 창이 라이브러리·편집 화면이어도 보이게 캔버스 탭으로 넘긴다(Jay 12-02 — 전엔 활성 캔버스만 바뀌어
+  //  "메인 창에서 열었습니다"만 떴다). 탭 넘김 기록 한 칸을 그 페이지 보기로 고쳐 적게 쌓기 표시를 지운다 — 뒤로가기 = 보던 화면
+  const pageOpenRef = useRef(selectSceneWithWorkspace);
+  pageOpenRef.current = (id: string | null) => {
+    if (!selectSceneWithWorkspace(id)) return false;
+    if (filters.tab !== "compose" || editOpen) { navTab("compose"); canvasNavPushRef.current = false; }
+    return true;
+  };
+  useEffect(() => onPageOpenRequest((id, sourceId) => {
+    const list = listScenes(null);
+    if (isSceneTrashed(list, id) || isSceneTrashed(list, sourceId) || !list.some(scene => scene.id === id) || !list.some(scene => scene.id === sourceId)) return false;
+    if (!entryOf(list, sourceId, id) && !ancestors(list, sourceId).some(scene => scene.id === id)
+      && !(effectiveParent(list, sourceId) && effectiveParent(list, sourceId)?.id === effectiveParent(list, id)?.id)) return false;
+    if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("Comfy 연결 실행 중에는 캔버스를 바꿀 수 없습니다")); return false; }
+    if (!ownsScene(canvasSceneTarget(id))) { bringSceneForward(canvasSceneTarget(id)); return true; }
+    return pageOpenRef.current(id);
+  }), [flash, sceneActionRef, t]);
   const sceneWorkspaceBlock =
-    activeScene && !sceneMatchesWorkspace(activeScene, workspaceContext)
+    activeScene && relationProblem(scenes, activeScene.id) ? t(PAGE_RELATION_MESSAGE) : activeScene && !sceneMatchesWorkspace(activeScene, workspaceContext)
       ? `이 캔버스는 '${activeSceneWorkspace?.name || "다른"}' 워크스페이스입니다. 탭을 다시 눌러 그 공간으로 바꾼 뒤 생성하세요.`
       : null;
-  // 씬 탭 휠 클릭 → SceneBoard 의 씬 패널을 그 탭 밑에 연다(Jay 2026-11-02, 전엔 탭 줄 호버). 같은 탭을 다시 누르면 닫는다.
-  //  단추는 보고 있는 씬에 작동하므로 다른 탭이면 그 씬부터 연다.
-  const [ioPanelScene, setIoPanelScene] = useState<string | null>(null);
-  const closeIoPanel = useCallback(() => setIoPanelScene(null), []);
-  const toggleIoPanel = (sceneId: string) => {
-    if (ioPanelScene === sceneId) {
-      closeIoPanel();
-      return;
-    }
-    if (sceneId !== activeSceneId) selectSceneWithWorkspace(sceneId);
-    setIoPanelScene(sceneId);
-  };
   // 탭 설명 창의 단추(Jay 2026-11-02) — 같은 이유로 다른 탭이면 그 씬부터 열고, SceneBoard 가 그 씬이 열린 뒤 실행한다.
-  const [ioRequest, setIoRequest] = useState<{ sceneId: string; action: SceneIoAction } | null>(null);
+  const [ioRequest, setIoRequest] = useState<{ sceneId: string; action: SceneIoAction; scope: string; authKey: string } | null>(null);
   const clearIoRequest = useCallback(() => setIoRequest(null), []);
   const runTabAction = (sceneId: string, action: SceneIoAction) => {
-    if (sceneId !== activeSceneId) selectSceneWithWorkspace(sceneId);
-    setIoRequest({ sceneId, action });
+    setIoRequest(null);
+    const target = listScenes(null).find(scene => scene.id === sceneId);
+    if (target && (action === "keep" || action === "export") && hasPageCards(target)) { flash(t(PAGE_EXPORT_MESSAGE)); return; }
+    if (!listScenes(null).some(scene => scene.id === sceneId) || !ownsScene(canvasSceneTarget(sceneId))) return;
+    if (action === "keep" && !hubHasFeature("scene_keep_v1")) return;
+    if (!selectSceneWithWorkspace(sceneId)) return;
+    setIoRequest({ sceneId, action, scope: getAccountNamespace(), authKey: libraryAuthKey });
   };
   // 공유&리뷰 '새로 들어옴' — 항목 단위 확인(ack) 모델. 여기선 기준선만 보장한다(최초 진입 시각).
   // 글로우 판정·확인 처리는 ThumbnailGrid/GenerationCard 가 teamSeen 스토어를 직접 구독.
@@ -445,7 +484,7 @@ export default function App() {
   // 현재 SceneBoard의 id는 useSceneGenData가 담당하므로 App watcher에서만 제외한다. watcher 자체는
   // 계속 살아 있어 P34의 다른 씬 동시 렌더·히스토리 화면에서도 백그라운드 완료를 놓치지 않는다.
   //  편집 탭이 떠 있으면 SceneBoard 가 없다 — 그 id 도 App 감시가 맡아야 완료를 놓치지 않는다.
-  const sceneBoardCoveredIds = filters.tab === "compose" && activeScene && !editOpen ? glowCandidateIds : [];
+  const sceneBoardCoveredIds = filters.tab === "compose" && activeScene && !editOpen && !atCanvasList ? glowCandidateIds : [];
   useSceneCompletionWatcher(glowCandidateIds, { coveredIds: sceneBoardCoveredIds });
   // 배치수(한 번에 N장)를 App 이 보유 — 하단 프롬프트와 '카드 아래 Generate 버튼'이 공유. submit 은 ref 로 노출.
   const [batchCount, setBatchCount] = useState(() => takeCanvasHandoff()?.batchCount ?? 1); // 휠 클릭으로 연 캔버스 창은 메인 창의 개수로
@@ -526,6 +565,11 @@ export default function App() {
     resetKey: selectionResetKey,
   });
   const libraryAuthKey = JSON.stringify([hubAccount?.email, account?.email, account?.creator_uid, sharedSrv?.url]);
+  const validIoRequest = ioRequest && !atCanvasList && !editOpen && filters.tab === "compose"
+    && ioRequest.scope === getAccountNamespace() && ioRequest.authKey === libraryAuthKey
+    && ioRequest.sceneId === activeSceneId && ownsScene(canvasSceneTarget(ioRequest.sceneId))
+    && listScenes(null).some(scene => scene.id === ioRequest.sceneId) ? ioRequest : null;
+  useEffect(() => { if (ioRequest && !validIoRequest) setIoRequest(null); }, [ioRequest, validIoRequest]);
   const [keepDialog, setKeepDialog] = useState<{ scope: string; authKey: string; sceneId: string; name: string; projectId: string; workspace: SceneWorkspace | null; selectedProjectId?: string | null; camera: () => { z: number; x: number; y: number } } | null>(null);
   const [keepWindow, setKeepWindow] = useState<{ scope: string; authKey: string } | null>(null);
   useEffect(() => { setKeepDialog(null); setKeepWindow(null); }, [libraryAuthKey]);
@@ -933,7 +977,7 @@ export default function App() {
     [setFacets],
   );
   const { prepareCanvasGenerationBatch, prepareCanvasGeneration, confirmCanvasGeneration, settleCanvasGeneration, discardCanvasGeneration } =
-    useCanvasGenerationLinks({ authReady, scenes, canvasDocument, setGens });
+    useCanvasGenerationLinks({ authReady, scenes: allScenes, canvasDocument, setGens });
   useCanvasComfyRuns({ authReady, authKey: libraryAuthKey, canvasDocument });
   const selectedGenerations = useMemo(() => generationsByIds(gens, selected), [gens, selected]);
   // MV Agent 계획 카드의 썸네일·상태 — 앱이 이미 읽은 카드에서 찾는다(새 조회 없음, 진행 소켓이 갱신)
@@ -1032,12 +1076,14 @@ export default function App() {
     },
   });
 
+  const promptInactiveRef = useRef(false);
+  promptInactiveRef.current = editOpen || atCanvasList;
   const {
     composerExpanded,
     promptVisible,
     setPromptVisible,
     toggleComposerExpanded,
-  } = usePromptDock(LS, editOpenRef);
+  } = usePromptDock(LS, promptInactiveRef);
   usePageSelectAllGuard(); // 입력칸 밖의 Ctrl+A 가 화면 글자를 긁지 않게(lib/keyGate)
 
   const {
@@ -1518,6 +1564,7 @@ export default function App() {
     openComment,
     openAdmin,
     syncLocation,
+    syncCanvas,
   } = useAppNavigation({
     currentTab: storedTab, // 저장된 탭 — 편집 탭이 연 폴더 창의 임시 '공유 & 리뷰'가 뒤로가기 기록에 남지 않게
     previewScopeKey: JSON.stringify([workspaceContext.scope, workspaceContext.id, workspaceFollow?.mode ?? "auto", libraryAuthKey]),
@@ -1536,6 +1583,7 @@ export default function App() {
     },
     locationCtxFor,
     setEditOpen,
+    restoreCanvas: (canvas) => restoreCanvasView(canvas), // 아래(changeCanvasView 옆)에 둔다 — 뒤로·앞으로 가기 때만 불린다
   });
   useOpenGeneration(openComment);
   const libraryTabs = useLibraryFolderTabs({
@@ -1562,26 +1610,49 @@ export default function App() {
     if (id === libraryTabs.active && libraryTabs.tabs.length > 1 && !listLocked) pushLocationRef.current = true;
     libraryTabs.close(id);
   };
+  // 목록이 자리 옮기는 키(Backspace·I·U)를 받는가 — 편집 탭·창·잠금·휴지통이면 쉰다
+  const libraryKeysOn = storedTab !== "compose" && !editOpen && !listPeek && !listLocked && authReady && !filters.deleted_only;
+  // 위 폴더로(Backspace·U 같은 길) — 기록을 한 칸 쌓고 지나온 카드를 고른다
+  const goUpFolder = () => {
+    const path = filters.folder_path ? parentFolder(filters.folder_path.replace(/\\/g, "/")) : "";
+    pushLocationRef.current = true;
+    noteCutBack(path);
+    patch({ project_id: filters.folder_path ? filters.project_id : undefined, folder_path: path || undefined });
+    adoptShownLocation();
+    clearSelect();
+    setCutSel(new Set());
+    setTagPanelOpen(false);
+  };
   useEffect(() => {
     const onBackspace = (event: KeyboardEvent) => {
-      if (storedTab === "compose" || editOpen || listPeek || listLocked || !authReady || filters.deleted_only
+      if (!libraryKeysOn
         || event.key !== "Backspace" || event.defaultPrevented || isKeyHandled(event)
         || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat || event.isComposing
         || isTypingTarget(event.target) || backgroundKeysBlocked()
         || (!filters.folder_path && !filters.project_id)) return;
       event.preventDefault();
       markKeyHandled(event);
-      const path = filters.folder_path ? parentFolder(filters.folder_path.replace(/\\/g, "/")) : "";
-      pushLocationRef.current = true;
-      noteCutBack(path);
-      patch({ project_id: filters.folder_path ? filters.project_id : undefined, folder_path: path || undefined, search: undefined });
-      adoptShownLocation();
-      clearSelect();
-      setCutSel(new Set());
-      setTagPanelOpen(false);
+      goUpFolder();
     };
     window.addEventListener("keydown", onBackspace, true);
     return () => window.removeEventListener("keydown", onBackspace, true);
+  });
+  // I(안으로)·U(밖으로)(Jay 12-04 시안 ⑱) — I 는 두 번 클릭(enterFolderCard)·사이드바와 같은 길로 들어가 기록을 한 칸 쌓는다. U 는 그 기록으로 뒤로.
+  const libraryInOut = useLibraryInOut({
+    enabled: libraryKeysOn, tab: filters.tab, place: { projectId: filters.project_id, folder: filters.folder_path },
+    cutFolders: cutCards?.folders ?? null, cutSel, gens: gridGens, selected, listReady: !listBehind && !staleList,
+    enterFolder: enterFolderCard,
+    enterPlace: (projectId, path) => {
+      pushLocationRef.current = true;
+      refocusGridRef.current = "*"; // 격자가 새 목록으로 바뀐다 — 초점을 새 격자로
+      patch({ project_id: projectId, folder_path: path || undefined });
+      adoptShownLocation();
+    },
+    goUp: goUpFolder,
+    select: (id) => {
+      selectedRef.current = new Set([id]);
+      setSelected(new Set([id]));
+    },
   });
   // 편집 탭에 들어오는 모든 길(단추·뒤로/앞으로)에서 밑의 목록 선택을 비운다 — 안 보이는 카드에 단축키·일괄 작업이 걸리지 않게.
   useEffect(() => {
@@ -1770,7 +1841,7 @@ export default function App() {
     floating: canvasFloating, atCanvas: !editOpen && filters.tab === "compose", sceneId: activeScene?.id ?? null,
     promptVisible, batchCount, setPromptVisible, setBatchCount, prompt: spotlightPromptRef,
   });
-  const canvasPeekOpen = !editOpen && filters.tab === "compose" && folderPeek && !!activeScene && !canvasAway
+  const canvasPeekOpen = !editOpen && !atCanvasList && filters.tab === "compose" && folderPeek && !!activeScene && !canvasAway
     && !!filters.project_id && filters.project_id !== "none" && !!filters.folder_path;
   // ── Canvas 씬 모드 ── 구성 탭에서 씬 생성 카드 1개를 선택하면 하단 프롬프트가 그 카드에 바인딩된다.
   const sceneMode = filters.tab === "compose" && !!activeScene && !!sceneBinding && !canvasPeekOpen;
@@ -1876,7 +1947,10 @@ export default function App() {
   //  camera 인자는 SceneBoard 의 '라이브 카메라'(debounce 로 지연된 activeScene.camera 대신 최신).
   const handleSaveScene = (camera?: { z: number; x: number; y: number }) => {
     if (!activeScene) return;
-    const text = exportSceneText(camera ? { ...activeScene, camera } : activeScene);
+    if (hasPageCards(activeScene)) { flash(t(PAGE_EXPORT_MESSAGE)); return; }
+    let text: string;
+    try { text = exportSceneText(camera ? { ...activeScene, camera } : activeScene); }
+    catch (error) { flash(error instanceof Error ? error.message : "캔버스를 내보내지 못했습니다"); return; }
     // 공용 헬퍼로 저장 — 앵커를 문서에 붙였다 떼고(브라우저에 따라 미부착 앵커의 click 은 무시됨),
     // object URL 회수도 클릭 뒤로 미룬다(동기 revoke 는 저장 전에 URL 이 사라질 수 있음).
     downloadText(
@@ -1977,6 +2051,13 @@ export default function App() {
   };
   const finishDraft = async (generation: Generation, resolution: DraftResolution, onCanvas = true) => {
     if (!canFinishDraft(generation)) return;
+    const targetPageId = onCanvas ? activeScene?.id : undefined;
+    let pageBlocked = false;
+    const pageCurrent = () => {
+      if (targetPageId && (isSceneTrashed(listScenes(null), targetPageId) || relationProblem(listScenes(null), targetPageId))) { pageBlocked = true; flash(t(PAGE_RELATION_MESSAGE)); return false; }
+      return true;
+    };
+    if (!pageCurrent()) return;
     if (await draftRequests.recheck(generation.id, generation.job_id!, resolution)) return;
     const scope = captureSubmissionScope(workspaceContext);
     const attempt = draftRequests.begin(generation.id, generation.job_id!, resolution, scope);
@@ -1991,7 +2072,8 @@ export default function App() {
         link = (await prepareCanvasGenerationBatch(scene.id, [card.id]))[0];
         if (!link) throw new Error("캔버스 저장을 확인하지 못했습니다.");
       }
-      const prepared = prepareRegenerateSubmission(generation.id, { finish_draft: true, finish_resolution: resolution }, workspaceContext, link, scope);
+      const prepared = prepareRegenerateSubmission(generation.id, { finish_draft: true, finish_resolution: resolution }, workspaceContext, link,
+        { ...scope, isCurrent: () => scope.isCurrent!() && pageCurrent() });
       let uncertain = false;
       const submit = async () => {
         if (!scope.isCurrent!()) return;
@@ -2014,12 +2096,12 @@ export default function App() {
               if (/\b(?:generation|source_gen_id)\b/i.test(reason)) reason = t("원본 카드를 찾지 못했습니다");
               else if (/\bworkspace(?:_id|_scope)?\b/i.test(reason)) reason = t("선택한 작업 공간을 확인하지 못했습니다");
               else if (/\b(?:idempotency_key|canvas_link|placeholder|request_id)\b/i.test(reason)) reason = t("요청 정보를 확인하지 못했습니다");
-              flash(stillUncertain
+              flash(pageBlocked ? `${t(PAGE_RELATION_MESSAGE)}\n${t("Draft 요청의 접수 여부를 확인하지 못했습니다. 같은 화질을 눌러 기존 요청을 확인하세요.")}` : stillUncertain
                 ? <span style={{ whiteSpace: "pre-line" }}>{`${t("앞선 요청은 계속 확인합니다. 새로 고치기 전에 생성 목록에 같은 화질 결과가 있는지 먼저 보세요.")}${reason ? `\n${reason}` : ""}`}</span>
                 : t("Draft 요청의 접수 여부를 확인하지 못했습니다. 같은 화질을 눌러 기존 요청을 확인하세요."));
               return;
             }
-            throw result.error ?? new Error("Draft 생성 요청을 제출하지 못했습니다.");
+            throw pageBlocked ? new Error(t(PAGE_RELATION_MESSAGE)) : result.error ?? new Error("Draft 생성 요청을 제출하지 못했습니다.");
           }
           draftRequests.accept(attempt, result.generation);
           flash(result.outcome.kind === "accepted_local_pending" && link
@@ -2089,6 +2171,16 @@ export default function App() {
       if (!result.ok && result.reason === "busy") flash(t("작업이 끝난 뒤 다시 열어 주세요"));
       return result;
     });
+  };
+  // 캔버스 탭 휠 클릭 = 그 캔버스를 별도 창으로(Jay 2026-12-02 — 목록 'Open in new window' 와 같은 관문, 창 자리 = 그 탭 밑).
+  //  크롬은 휠 클릭(auxclick) 처리 안의 window.open 을 같은 창의 새 탭으로 연다 — 한 박자 미룬다(2026-10-30 실측, openSceneWindow 는 동기로 연다).
+  const wheelTabToWindow = (sceneId: string) => {
+    if (fixedCanvasScene) return;
+    const tab = [...document.querySelectorAll<HTMLElement>("[data-scene-tab]")].find(el => el.dataset.sceneTab === sceneId)?.getBoundingClientRect();
+    const x = window.screenX + (tab?.left ?? 0), y = window.screenY + (tab?.bottom ?? 0);
+    window.setTimeout(() => void detachCanvasScene(sceneId, x, y).then(result => {
+      if (!result.ok && result.reason !== "busy" && result.reason !== "elsewhere") flash(t("창을 열지 못했습니다")); // busy = 위에서 안내 · elsewhere = 떠 있는 창을 앞으로
+    }, () => flash(t("창을 열지 못했습니다"))), 0);
   };
   const attachCanvasScene = async (context: SceneWindowContext, beforeId?: string | null) => {
     try {
@@ -2291,6 +2383,7 @@ export default function App() {
       if (addedDuringDrag) setFolderPeek(false);
       addedDuringDrag = false;
     };
+    const offEnd = onPeekGenerationDragEnd(end);
     const offStart = onPeekGenerationDragStart(() => {
       dragging = true;
       cancelAnimationFrame(frame);
@@ -2311,6 +2404,7 @@ export default function App() {
     window.addEventListener("pointerdown", end, true); // dragend 를 놓쳤을 때(끌던 카드가 사라짐)의 마지막 정리
     return () => {
       offStart();
+      offEnd();
       offAdded();
       window.removeEventListener("dragend", end, true);
       window.removeEventListener("drop", endSoon, true);
@@ -2333,20 +2427,65 @@ export default function App() {
   const agentWindowOpen = useEmbedWindowOpen(EMBED_MODES.agent);
   // MV Agent 화면 동작(docs/status/MVAgent_화면동작_2026-11-12.md) — 이 창의 보드가 붙어 있는 동안만 채워지는 손잡이(SceneBoard 가 채움)
   const sceneScreenRef = useRef<SceneScreenHandle | null>(null);
+  // 돌려주는 값 = 그 보기가 됐는가(false = 거절 — 탭 × 닫기가 이 값을 보고 멈춘다, 묶음 리뷰 4 D2)
+  const changeCanvasView = (list: boolean): boolean => {
+    if (fixedCanvasScene) return false;
+    if (list === canvasListOpen) return true;
+    if (list) {
+      if (sceneActionRef.current?.comfyPlanRunning()) { flash(t("연결 생성이 끝난 뒤 목록으로 전환해 주세요")); return false; }
+      flushBeforeSceneLeave();
+      setFolderPeek(false);
+      clearIoRequest();
+      setCanvasListFolder(null); // ⊞ 로 새로 열면 모든 캔버스부터(전처럼) — 뒤로가기 되살림은 이 뒤에 폴더를 다시 넣는다
+    }
+    canvasNavPushRef.current = true;
+    setCanvasListOpen(list);
+    return true;
+  };
+  // 사람이 폴더를 열고 닫으면 한 칸 쌓고, 폴더가 사라져 저절로 닫히면(replace) 고쳐 적는다. 같은 값이면 아무 일도 없다(쌓을 표시가 남지 않게)
+  const openCanvasListFolder = (id: string | null, replace = false) => {
+    if (id === canvasListFolder) return;
+    if (!replace) canvasNavPushRef.current = true;
+    setCanvasListFolder(id);
+  };
+  // 캔버스 탭 안의 보는 것을 뒤로가기 기록에 싣는다(Jay 12-02 — 페이지에 들어갔다 뒤로 가면 보던 목록으로). 사람이 고른 이동이고 이미 캔버스 탭에
+  //  있었으면 한 칸 쌓고, 그 밖(지워져 바뀜·넘겨받음·탭을 막 바꾼 순간·되살림)은 지금 기록을 고쳐 적는다. 기록 = docs/status/캔버스_뒤로가기_기록_2026-12-02.md
+  const [canvasNavTick, setCanvasNavTick] = useState(0);
+  const canvasNavTabRef = useRef(filters.tab);
+  useEffect(() => {
+    const wasCanvas = canvasNavTabRef.current === "compose";
+    canvasNavTabRef.current = filters.tab;
+    const push = canvasNavPushRef.current && wasCanvas;
+    canvasNavPushRef.current = false;
+    if (filters.tab !== "compose" || fixedCanvasScene) return;
+    syncCanvas({ list: canvasListOpen, scene: activeSceneId, ...(canvasListOpen && canvasListFolder ? { folder: canvasListFolder } : {}) }, push);
+  }, [filters.tab, canvasListOpen, canvasListFolder, activeSceneId, fixedCanvasScene, syncCanvas, canvasNavTick]);
+  // 뒤로·앞으로 가기로 온 캔버스 탭 기록의 보기를 기존 관문으로 되살린다. 지워졌거나 다른 창에 열린 캔버스(다른 창을 끌어오지 않는다)·Comfy 실행
+  //  중이면 지금 화면을 둔다 — 틱을 올려 위 effect 가 그 기록을 지금 화면으로 고쳐 적게 한다. 되살림 자체는 기록을 쌓지 않는다.
+  const restoreCanvasView = (canvas: { list: boolean; scene: string | null; folder?: string | null }) => {
+    if (fixedCanvasScene) return;
+    if (canvas.list) { changeCanvasView(true); setCanvasListFolder(canvas.folder ?? null); } // 그 기록의 폴더(없으면 모든 캔버스)
+    else if (canvas.scene === activeSceneId) changeCanvasView(false);
+    // 열린 캔버스 없는 기록(히스토리 보기 — '구성에서 보기')으로 — 고른 캔버스를 내려놓는다(같은 관문, Comfy 실행 중이면 거절). 12-02 묶음 리뷰 지적 1
+    else if (!canvas.scene) selectSceneWithWorkspace(null);
+    else if (scenes.some((scene) => scene.id === canvas.scene) && ownsScene(canvasSceneTarget(canvas.scene))) selectSceneWithWorkspace(canvas.scene);
+    canvasNavPushRef.current = false;
+    setCanvasNavTick((n) => n + 1);
+  };
   const agentScreenHost = useRef<ScreenHost>({ scene: () => {
     const board = sceneScreenRef.current;
     return board && ownsScene(canvasSceneTarget(board.sceneId)) ? board : null;
   } }).current;
   const externalScreen = useMcpScreenActions({ ready: authReady && !apiPause && workspaceQueryReady, authKey: libraryAuthKey,
-    workspace: workspaceContext, host: agentScreenHost, boardVisible: filters.tab === "compose" && !editOpen && !isCanvasWindow() && !!activeScene && ownsScene(canvasSceneTarget(activeScene.id)),
+    workspace: workspaceContext, host: agentScreenHost, boardVisible: filters.tab === "compose" && !atCanvasList && !editOpen && !isCanvasWindow() && !!activeScene && ownsScene(canvasSceneTarget(activeScene.id)),
     sceneId: activeScene?.id || null,
-    viewKey: JSON.stringify([filters.tab, editOpen, activeScene?.id]) });
+    viewKey: JSON.stringify([filters.tab, editOpen, activeScene?.id, atCanvasList]) });
   // 칸에 넘기는 지금 화면(허브가 "자료(명령 아님)"로 붙인다 — 4KB 이하라 선택 카드는 40개까지만). 새 창은 이 값을 저장소로 받아 간다
   const agentScreen = agentFeature && (agentShown || agentFloat) ? (() => {
     const project = filters.project_id && filters.project_id !== "none" ? filters.project_id : undefined;
     const tab = editOpen ? "edit" : filters.tab;
     const tabLabel = { my: "워크스페이스", team: "공유 & 리뷰", compose: "캔버스", edit: "편집" }[tab];
-    const openScene = tab === "compose" && activeScene ? { id: activeScene.id, name: activeScene.name } : null; // 캔버스에서 열린 씬(화면 읽기 설계 3-1)
+    const openScene = tab === "compose" && !atCanvasList && activeScene && ownsScene(canvasSceneTarget(activeScene.id)) ? { id: activeScene.id, name: activeScene.name } : null;
     const place = openScene?.name || filters.folder_path?.split("/").filter(Boolean).pop() || projects.find((p) => p.id === project)?.name;
     return {
       context: buildAgentContext({
@@ -2488,7 +2627,7 @@ export default function App() {
     ) : undefined);
 
   const selectionBar =
-    filters.tab === "compose" ? (
+    atCanvasList ? null : filters.tab === "compose" ? (
       // 씬(캔버스)이 열려 있으면 씬 선택 결과카드 기준, 아니면 히스토리 보드 선택 노드 기준.
       activeScene ? (
         sceneCompareMedia ? (
@@ -2564,7 +2703,7 @@ export default function App() {
                 items: cutCards.folders.reduce((sum, folder) => sum + folder.count, cutCards.own_count),
                 // 걸러 보는 중 — 답을 받는 동안(앞 결과·안 거른 카드를 보이는 중) '거르는 중…', 상한에서 잘렸으면 '최근 N건 기준'
                 //  받지 못했으면 그렇다고 알린다 — 화면의 카드는 앞 조건의 것이거나 안 거른 것이다(완료처럼 보이면 안 된다, Codex 코드 리뷰)
-                note: cutFiltering ? t("거르는 중…")
+                note: cutFiltering ? t("거르는 중")
                   : cutFiltered && local.failed ? t("걸러 보기 실패")
                   : cutFiltered && local.fresh && local.truncated ? `${t("최근")} ${FETCH_ALL_MAX}${t("건 기준")}` : undefined,
               }
@@ -2623,9 +2762,10 @@ export default function App() {
   // 라이브러리 격자 — 라이브러리 탭 본문과 캔버스 '폴더 보기' 창이 같은 요소를 쓴다(동시에 마운트되지 않음).
   const thumbnailGrid = (
     <ThumbnailGrid
+          allowNativeDrag
           resolveHighlightedIds={resolveLibrary.highlightedIds}
           // 폴더 창에서는 이름표를 누른 그 카드로 한 번 내려간다(다빈치 따라가기와 같은 장치 — 창이 떠 있는 동안 따라가기는 꺼져 있다)
-          resolveScrollRequest={listPeekScroll ?? resolveLibrary.scrollRequest}
+          resolveScrollRequest={listPeekScroll ?? resolveLibrary.scrollRequest ?? libraryInOut.scroll}
           openedFromId={listPeek && !listPeek.edit ? listPeek.genId : undefined}
           cardMarks={listPeek?.edit ? editMarks : undefined}
           onCardMenu={listPeek?.edit ? openEditCardMenu : undefined}
@@ -2768,8 +2908,8 @@ export default function App() {
         onTab={(tab) => {
           navTab(tab); // 브라우저 히스토리 엔트리 추가(뒤로/앞으로 연동)
           if ((tab === "my" || tab === "team") && libraryTabs.resume(tab)) return;
-          // 직접 탭 클릭은 다른 필터를 초기화하되 무장된 워크스페이스 침 필터는 유지
-          setFilters((previous) => ({ tab, workspace_ids: previous.workspace_ids }));
+          // 직접 탭 클릭은 다른 필터를 초기화하되 무장된 워크스페이스 침 필터와 검색어는 유지(검색어 = 지우기 전까지 한 값, Jay 12-04)
+          setFilters((previous) => ({ tab, workspace_ids: previous.workspace_ids, search: previous.search }));
           // 공유 탭을 **직접 눌러** 들어오면 같은 문맥의 마지막 자리로(2026-10-13 ①). **사이드바의 표시(= 다음 생성 위치·무장 폴더)도 그 자리로
           //  옮긴다**(2026-10-14 Jay: "이미지1처럼 선택되어있으면 이미지2처럼 나와야하고 만약 전에 눌러서 저 화면이 나왔다면 이미지3번처럼" —
           //  전에는 보는 자리만 되살려 사이드바는 프로젝트, 카드는 e035 였다. 뒤로·앞으로 가기와 같게(adopt)). 기억이 없거나 다른 문맥이면 프로젝트
@@ -2877,8 +3017,9 @@ export default function App() {
           </div>
         ) : filters.tab === "compose" ? (
           <>
-            {showFilters && !sceneCanvasAway && (
+            {showFilters && !sceneCanvasAway && !atCanvasList && (
               <CanvasFolderSidebar
+                pageTrash={{ open: pageTrashOpen, count: trashedScenes.length, onToggle: () => setPageTrashOpen(open => !open) }}
                 filters={filters}
                 onChange={patch}
                 projects={projects}
@@ -2898,7 +3039,11 @@ export default function App() {
                 onFolderAction={onFolderAction}
               />
             )}
-          <main className="main"
+            {/* 모든 캔버스 목록을 볼 때만 같은 자리에 캔버스 트리(Jay 12-02 '목록 볼 때만') — 칸만 두고 트리는 CanvasList 가 그린다 */}
+            {showFilters && atCanvasList && (
+              <ResizableSidebar className="sidebar canvas-list-side"><div ref={setCanvasTreeSlot} className="canvas-list-side-slot" /></ResizableSidebar>
+            )}
+          <main className="main page-trash-host"
             onDragOverCapture={event => {
               if ((event.target as Element).closest(".scene-bar") || !hasSceneTabDrag(event.dataTransfer)) return;
               if (ownsTabList()) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move"; }
@@ -2911,9 +3056,11 @@ export default function App() {
             }}>
             {/* 첫 공책 전환 복구 알림 — 공책 켬·본 창에서만 스스로 그린다(components/scene/CanvasRestoreNotice) */}
             <CanvasRestoreNotice />
+            {pageTrashOpen && !atCanvasList && <PageTrashPanel scenes={allScenes} onClose={() => setPageTrashOpen(false)} onRestore={restorePages} onDelete={deletePagesForever} />}
             {/* 구성탭에도 라이브러리 툴바 — 타입/컬러/태그/공유/코멘트 필터(노드 dim) +
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
-            {!sceneCanvasAway && <LibraryToolbar
+            {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
+              canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length, scale: canvasListScale, onScale: setCanvasListScale, sizeOff: canvasListView === "list" }}
               typeFilter={typeFilter}
               onTypeFilter={setTypeFilter}
               scale={scale}
@@ -2966,6 +3113,7 @@ export default function App() {
             <SceneBar
               scenes={fixedCanvasScene ? scenes.filter(scene => scene.id === fixedCanvasScene.sceneId) : scenes}
               fixedScene={!!fixedCanvasScene}
+              listView={fixedCanvasScene ? undefined : { on: atCanvasList, onChange: changeCanvasView }}
               detachedIds={detachedIds}
               onFocusScene={sceneId => bringSceneForward(canvasSceneTarget(sceneId))}
               onDetachScene={isSceneWindow() ? undefined : detachCanvasScene}
@@ -2983,7 +3131,7 @@ export default function App() {
               onAdd={addScene}
               onRename={renameScene}
               onDelete={removeSceneById}
-              onWheelTab={toggleIoPanel}
+              onWheelTab={wheelTabToWindow}
               tabActions={fixedCanvasScene ? ["export", "find"] : hubHasFeature("scene_keep_v1") ? ["keep", "keeps", "import", "export", "find"] : ["import", "export", "find"]}
               onTabAction={runTabAction}
               backupOnly={fixedCanvasScene ? 0 : backupOnly}
@@ -2993,7 +3141,15 @@ export default function App() {
               onExportAll={exportAllScenes}
               onDropFile={fixedCanvasScene ? undefined : (file) => void openRecipeFromFile(file)}
             />
-            {sceneCanvasAway ? (
+            {atCanvasList ? <CanvasList key={libraryAuthKey}
+              scenes={scenes} activeId={activeSceneId} detachedIds={detachedIds}
+              canEdit={id => ownsScene(canvasSceneTarget(id)) && scenes.some(scene => scene.id === id)}
+              canAdd={ownsTabList} onOpen={selectSceneWithWorkspace} onAdd={addScene} onRename={renameScene}
+              onDelete={removeSceneById} onAssignWorkspace={setSceneWorkspace} onDetach={detachCanvasScene}
+              onAction={runTabAction} allowKeep={hubHasFeature("scene_keep_v1")}
+              onTabFolder={fixedCanvasScene ? undefined : changeTabFolder} treeSlot={showFilters ? canvasTreeSlot : null}
+              openFolder={canvasListFolder} onOpenFolder={openCanvasListFolder} cardScale={canvasListScale}
+              view={canvasListView} onViewChange={setCanvasListView} /> : sceneCanvasAway ? (
               <div className="canvas-away" role="status"><CanvasFloatIcon />
                 <span>{t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")}</span>
               </div>
@@ -3006,15 +3162,21 @@ export default function App() {
               }>
               <Suspense fallback={
                 <div role="status" style={{ flex: 1, display: "grid", placeContent: "center" }}>
-                  {t("캔버스를 불러오는 중…")}
+                  {t("캔버스를 불러오는 중")}
                 </div>
               }>
               <SceneBoard
+                memoAuthor={hubAccount?.name}
                 workspaceContext={workspaceContext}
                 comfyDocument={canvasDocument}
                 authKey={libraryAuthKey}
                 authReady={authReady}
                 scene={activeScene}
+                pageScenes={scenes}
+                onOpenScene={selectSceneWithWorkspace}
+                onPageScenesChanged={refreshSceneById}
+                onRenamePage={renameScene}
+                onDeletePage={id => { void removeSceneById(id); }}
                       onChange={(snapshot): CanvasWriteReceipt => writeBoardSnapshot(canvasTarget(activeScene.id), snapshot)}
                 // Ctrl+K 로 프롬프트 숨김 시 멀티선택 액션바를 캔버스 상단 중앙(씬 패널·미니맵 줄)에 얹는다.
                 topCenterOverlay={!promptVisible ? selectionBar : undefined}
@@ -3022,16 +3184,15 @@ export default function App() {
                 onLoadSceneFile={fixedCanvasScene ? undefined : handleLoadSceneFile}
                 onKeepScene={!fixedCanvasScene && hubHasFeature("scene_keep_v1") ? camera => {
                   if (!activeScene || !canWriteKeepScene()) return;
+                  if (hasPageCards(activeScene)) { flash(t(PAGE_EXPORT_MESSAGE)); return; }
                   setKeepDialog({ scope: getAccountNamespace(), authKey: libraryAuthKey, sceneId: activeScene.id, name: activeScene.name,
                     projectId: defaultSceneKeepProject(activeScene, projects, filters.project_id)?.id ?? "", workspace: activeScene.workspace ?? null, selectedProjectId: filters.project_id, camera });
                 } : undefined}
                 onOpenSceneKeeps={!fixedCanvasScene && hubHasFeature("scene_keep_v1") ? () => setKeepWindow({ scope: getAccountNamespace(), authKey: libraryAuthKey }) : undefined}
                 onLocalRefsAdded={relinkSceneRefsNow}
                 onFindRefs={findSceneRefs}
-                ioPanelScene={ioPanelScene}
-                ioRequest={ioRequest}
+                ioRequest={validIoRequest}
                 onIoRequestDone={clearIoRequest}
-                onCloseIoPanel={closeIoPanel}
                 onBindingChange={setSceneBinding}
                 // 세션 중 씬 전환했다 돌아와도 복원되게 카메라도 저장.
                 onCameraChange={(camera, target) => canvasDocument.commit(target, { type: "recordCamera", camera }).queued}
@@ -3256,7 +3417,7 @@ export default function App() {
                 />
               ) : listPeek ? null : cutPending ? (
                 // 묶음 응답 전 — 낱장을 잠깐 보이지 않는다(③). 안내는 오래 걸릴 때만(0.3초 뒤 — 빨리 오면 글자가 번쩍이지 않게, 70회차)
-                <div className="grid-wrap" aria-busy="true"><div className="empty grid-wait" role="status">{t("불러오는 중…")}</div></div>
+                <div className="grid-wrap" aria-busy="true"><div className="empty grid-wait" role="status">{t("불러오는 중")}</div></div>
               ) : !workspaceQueryReady ? (
                 <div className="grid-wrap"><div className="empty" role="status">
                   <p>{t("워크스페이스를 확인한 뒤 공유물을 표시합니다.")}</p>
@@ -3277,7 +3438,7 @@ export default function App() {
           프롬프트를 숨기면 그 안의 오류 문구도 같이 숨으므로(왜 생성이 안 되는지 알 수 없게 된다 — 레퍼런스 번호 오류 등) 같은 묶음의
           위 칸에 대신 띄운다 — 둘을 한 세로 묶음에 두어 서로 겹치지 않는다(Codex 설계 검토). 오류가 풀리면 저절로 사라진다.
           편집 탭에는 프롬프트도 선택 막대도 없다(편집 탭 병합). */}
-      {!promptVisible && !editOpen && !canvasAway && !sceneCanvasAway && (promptError || (selectionBar && !listPeek && !(filters.tab === "compose" && !!activeScene))) && (
+      {!promptVisible && !atCanvasList && !editOpen && !canvasAway && !sceneCanvasAway && (promptError || (selectionBar && !listPeek && !(filters.tab === "compose" && !!activeScene))) && (
         <div className="dock-float">
           {promptError && (
             <div className="sl-error-float" role="status">
@@ -3295,8 +3456,8 @@ export default function App() {
       <div>
         <SpotlightPrompt
           ref={spotlightPromptRef}
-          visible={promptVisible && !editOpen && !canvasAway && !sceneCanvasAway} // 편집 탭·다른 창의 자리에는 프롬프트가 없다(상태줄은 남는다)
-          onTogglePrompt={editOpen || canvasAway || sceneCanvasAway ? undefined : () => setPromptVisible(!promptVisible)}
+          visible={promptVisible && !atCanvasList && !editOpen && !canvasAway && !sceneCanvasAway}
+          onTogglePrompt={editOpen || atCanvasList || canvasAway || sceneCanvasAway ? undefined : () => setPromptVisible(!promptVisible)}
           // 폴더 창(캔버스·목록 탭)이 뜬 동안 상태 줄은 키보드로도 닿지 않는다 — 마우스는 app-shell.css 가 막는다(규칙 16)
           statusInert={peekOpen}
           expanded={composerExpanded || sceneMode}
@@ -3427,7 +3588,11 @@ export default function App() {
         }}
         onInfoOpenComfyCanvas={(g, workflow) => {
           if (canvasIsElsewhere()) throw new Error("캔버스가 다른 창에 열려 있습니다 — 그 창을 닫은 뒤 다시 열어 주세요");
-          if (!importSceneSnapshot(buildComfyRunScene(g, workflow))) throw new Error("Comfy 카드를 가져오지 못했습니다 — 캔버스 저장 상태를 확인하세요");
+          const snapshot = buildComfyRunScene(g, workflow), opened = importSceneSnapshot(snapshot, undefined, true); // 닫으면 보던 캔버스로(Jay 12-02)
+          if (!opened) throw new Error("Comfy 카드를 가져오지 못했습니다 — 캔버스 저장 상태를 확인하세요");
+          // 캔버스로 가자마자 그 Comfy 카드 안(워크플로 보기)으로(Jay 12-01) — 워크플로가 없으면(못 읽은 공개본) 밖에 둔다
+          if (workflow && snapshot.cards[0]) requestComfyInside(opened.id, snapshot.cards[0].id);
+          setCanvasListOpen(false); // 목록 화면이 열려 있었으면 판으로(탭 고르기와 같게 — 안 닫으면 목록이 그대로 보였다)
           setInfo(null);
           setSceneBinding(null);
           setSceneSelGens([]);
@@ -3499,10 +3664,18 @@ export default function App() {
             if (card?.pendingGenerationAttempts?.some((attempt) => attempt.attemptId === link.attempt_id)) return "pending";
             return card && variantIds(card).includes(link.generation_id) ? "attached" : "gone";
           },
-          submit: (link, body, ws, scope) => runSubmission(prepareCreateSubmission(body, ws, link, scope), {
-            confirm: () => confirmCanvasGeneration([link]),
-            apply: (generation) => settleCanvasGeneration(link, generation),
-          }),
+          submit: async (link, body, ws, scope) => {
+            let pageBlocked = false;
+            const result = await runSubmission(prepareCreateSubmission(body, ws, link, { ...scope, isCurrent: () => {
+              if (scope.isCurrent && !scope.isCurrent()) return false;
+              if ((isSceneTrashed(listScenes(null), link.scene_id) || relationProblem(listScenes(null), link.scene_id))) { pageBlocked = true; return false; }
+              return true;
+            } }), {
+              confirm: () => confirmCanvasGeneration([link]),
+              apply: (generation) => settleCanvasGeneration(link, generation),
+            });
+            return pageBlocked && result.error ? { ...result, error: new Error(t(PAGE_RELATION_MESSAGE)) } : result;
+          },
           discard: discardCanvasGeneration,
         }}
         onQueued={(g) => {

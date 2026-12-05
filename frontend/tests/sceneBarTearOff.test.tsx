@@ -482,6 +482,38 @@ describe("붙이기의 검증·준비·재읽기", () => {
 });
 
 describe("활성 씬과 창 앞으로 가져오기", () => {
+  it("목록으로 떠날 때도 실제 공통 관문은 화면·카메라·입력을 순서대로 확정한다", async () => {
+    const order: string[] = [];
+    await drawCoordination(() => order.push("before"));
+    coordination.sceneActionRef.current = { flushCamera: () => order.push("camera"), flushPending: () => order.push("pending") } as never;
+    act(() => coordination.flushBeforeSceneLeave());
+    expect(order).toEqual(["before", "camera", "pending"]); expect(coordination.activeSceneId).toBe("b");
+    order.length = 0;
+    act(() => { expect(coordination.selectScene("a")).toBe(true); });
+    expect(order).toEqual(["before", "camera", "pending"]);
+    coordination.sceneActionRef.current = null;
+  });
+  it("생성 id와 이름 변경 성공을 돌려주고 저장 거절·없는 대상은 실패를 돌려준다", async () => {
+    await drawCoordination(); let id: string | null = null;
+    act(() => { id = coordination.addScene(); });
+    expect(id).toBe(coordination.activeSceneId); expect(store.readWorkingBucket(bucket).at(-1)?.id).toBe(id);
+    act(() => { expect(coordination.renameScene(id!, "New name")).toBe(true); });
+    expect(store.readWorkingBucket(bucket).at(-1)?.name).toBe("New name");
+    expect(coordination.selectScene("missing")).toBe(false);
+    act(() => { expect(coordination.renameScene("missing", "Lost")).toBe(false); });
+    store.setSceneOwnershipGate(() => false);
+    act(() => { expect(coordination.addScene()).toBeNull(); expect(coordination.renameScene(id!, "Rejected")).toBe(false); });
+    expect(store.readWorkingBucket(bucket).at(-1)?.name).toBe("New name");
+  });
+  it("다른 창이 소유한 대상은 이름·공간·삭제 관문에서 다시 거절한다", async () => {
+    await drawCoordination(); await open("a");
+    const before = JSON.stringify(store.readWorkingBucket(bucket));
+    act(() => {
+      expect(coordination.renameScene("a", "Rejected")).toBe(false);
+      coordination.setSceneWorkspace("a", { id: "wrong", name: "Wrong" }); coordination.removeSceneById("a");
+    });
+    expect(JSON.stringify(store.readWorkingBucket(bucket))).toBe(before);
+  });
   it("창을 닫아 돌아온 씬은 메인에서 보던 씬을 바꾸지 않는다", async () => {
     vi.useFakeTimers(); await drawCoordination(); const { child } = await open("a");
     expect(coordination.activeSceneId).toBe("b");

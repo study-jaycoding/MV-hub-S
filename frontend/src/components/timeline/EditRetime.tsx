@@ -251,7 +251,7 @@ export function EditRetime({
             )}
             <div className="ed-tmenu-sep" />
             <button type="button" role="menuitem" className="ed-tmenu-item" onClick={() => setMenu({ ...menu, typing: true })}>
-              {t("속도 직접 입력…")}
+              {t("속도 직접 입력")}
             </button>
           </>}
         </EditMenu>

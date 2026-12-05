@@ -1008,6 +1008,54 @@ CREATE TABLE IF NOT EXISTS comfy_canvas_output (
     PRIMARY KEY (attempt_id, output_key)
 );
 
+CREATE TABLE IF NOT EXISTS generation_asset_destination (
+    id TEXT PRIMARY KEY,
+    generation_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    destination_key TEXT NOT NULL,
+    destination_kind TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    project_name TEXT NOT NULL,
+    root_fingerprint TEXT NOT NULL,
+    request_account_email TEXT NOT NULL,
+    relative_dir TEXT NOT NULL,
+    account_key TEXT NOT NULL,
+    owner_uid TEXT NOT NULL,
+    server_origin TEXT NOT NULL,
+    workspace_json TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'waiting_result',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL DEFAULT 0,
+    lease_token TEXT,
+    lease_until REAL,
+    results_json TEXT NOT NULL DEFAULT '[]',
+    last_error TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE(generation_id, destination_key)
+);
+CREATE INDEX IF NOT EXISTS idx_generation_asset_destination_due
+    ON generation_asset_destination(state, next_attempt_at);
+-- Deletion is durable even when trash is restored before the next worker tick.
+CREATE TRIGGER IF NOT EXISTS trg_generation_asset_destination_delete
+AFTER DELETE ON generation BEGIN
+    UPDATE generation_asset_destination SET state='skipped', last_error='generation_deleted',
+        lease_token=NULL, lease_until=NULL WHERE generation_id=OLD.id AND state!='ready';
+END;
+
+-- Local asset graph notes: additive, no compatibility baseline.
+CREATE TABLE IF NOT EXISTS asset_graph_note (
+    owner_uid TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    dir TEXT NOT NULL,
+    view TEXT NOT NULL CHECK(view IN ('folders', 'files')),
+    data TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(owner_uid, workspace_id, project, dir, view)
+);
+
 -- Canvas notebook: additive schema, deliberately no new compatibility baseline.
 CREATE TABLE IF NOT EXISTS scene_notebook (
     owner_uid TEXT PRIMARY KEY,

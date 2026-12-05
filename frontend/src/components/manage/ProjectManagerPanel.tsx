@@ -671,7 +671,7 @@ export function ProjectManagerPanel({
                             {settingsLoadingId === p.id ? <i className="busy-ring" aria-hidden="true" /> : <AdminIcon name="pencil" />}
                           </button>
                           {settingsLoadingId === p.id && (
-                            <span className="admin-pact-hint" role="status">설정 불러오는 중…</span>
+                            <span className="admin-pact-hint" role="status">설정 불러오는 중</span>
                           )}
                           <button
                             className="admin-pact-archive"
@@ -814,7 +814,7 @@ export function ProjectManagerPanel({
                         );
                       })}
                     {workspaceMembers[projectDialog.workspaceId] === undefined && (
-                      <div className="admin-empty">멤버 불러오는 중…</div>
+                      <div className="admin-empty">멤버 불러오는 중</div>
                     )}
                     {workspaceMembers[projectDialog.workspaceId]?.length === 0 && (
                       <div className="admin-empty">이 워크스페이스에서 확인된 멤버가 없습니다.</div>
@@ -854,7 +854,7 @@ export function ProjectManagerPanel({
             </div>
             <div className="admin-confirm-actions project-dialog-actions">
               <button className="admin-confirm-yes" onClick={saveProjectDialog} disabled={projectDialog.busy || creditRowBusy}>
-                {projectDialog.busy ? "저장 중…" : "저장"}
+                {projectDialog.busy ? "저장 중" : "저장"}
               </button>
               <button className="admin-confirm-no" disabled={projectDialog.busy || creditRowBusy} onClick={() => setProjectDialog(null)}>
                 닫기

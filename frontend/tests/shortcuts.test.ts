@@ -101,6 +101,13 @@ it("자동 정렬 기본은 H, A 는 줄 맞추기의 고정 키 — 예전에 A
   expect([fresh.getBinding("boardArrange"), fresh.getBinding("colorRed")]).toEqual(["h", "r"]);
 });
 
+it("I·U 는 안으로·밖으로의 고정 키 — 예전에 I·U 로 저장한 지정은 걸러져 기본으로 돌아간다(배포판 이후 검토 12-05)", async () => {
+  expect([shortcuts.isReservedBinding("i"), shortcuts.isReservedBinding("u")]).toEqual([true, true]);
+  expect(shortcuts.isReservedBinding("mod+i")).toBe(false);
+  const fresh = await reload({ focusPrompt: "u", colorRed: "i" });
+  expect([fresh.getBinding("focusPrompt"), fresh.getBinding("colorRed")]).toEqual(["mod+k", "r"]);
+});
+
 it("저장돼 있던 고정 키·깨진 값은 읽을 때 걸러 기본값으로 돌아간다 — 막기 전에 저장한 Enter 가 계속 듣지 않게", async () => {
   localStorage.setItem("ch.shortcuts", JSON.stringify({ comment: "enter", colorRed: "1", colorGreen: 5, tag: "mod+shift+c" }));
   vi.resetModules();

@@ -84,7 +84,7 @@ function statusChip(status: ResolveConnectionStatus | null, libraryName: string)
     return { tone: "off", detail: "Resolve 꺼짐 — 누르면 켜고 엽니다" };
   }
   if (status.status === "starting") {
-    return { tone: "warn", detail: "Resolve 켜는 중…" };
+    return { tone: "warn", detail: "Resolve 켜는 중" };
   }
   if (status.status === "no_project") {
     return { tone: "on", detail: "Resolve 연결됨 · 열린 프로젝트 없음" };
@@ -454,7 +454,7 @@ export function ResolveProjectBrowser({ project, dir, aliases }: { project: stri
       const attempt = () =>
         api.openResolveLibraryProject(project, dir, item.name, item.folder_path, launchId);
       setOpening(projectKey(item));
-      setPhase("여는 중…");
+      setPhase("여는 중");
       setMessage("");
       try {
         let result: Awaited<ReturnType<typeof attempt>>;
@@ -469,7 +469,7 @@ export function ResolveProjectBrowser({ project, dir, aliases }: { project: stri
           const launched = await api.launchResolve();
           if (!current()) return;
           launchId = launched.launch_id ?? "";
-          setPhase(launched.status === "starting" ? "Resolve 켜는 중…" : "기다리는 중…");
+          setPhase(launched.status === "starting" ? "Resolve 켜는 중" : "기다리는 중");
           while (Date.now() < deadline) {
             const state = await api.resolveLaunchState();
             if (!current()) return;
@@ -477,7 +477,7 @@ export function ResolveProjectBrowser({ project, dir, aliases }: { project: stri
             await wait(LAUNCH_POLL_MS);
             if (!current()) return;
           }
-          setPhase("여는 중…");
+          setPhase("여는 중");
           for (;;) {
             try {
               result = await attempt();
@@ -727,8 +727,8 @@ export function ResolveProjectBrowser({ project, dir, aliases }: { project: stri
                 type="button"
                 className="af-btn rp-icon-btn rp-relink"
                 disabled={busy}
-                title={connecting ? "연결하는 중…" : "라이브러리 다시 연결"}
-                aria-label={connecting ? "연결하는 중…" : "라이브러리 다시 연결"}
+                title={connecting ? "연결하는 중" : "라이브러리 다시 연결"}
+                aria-label={connecting ? "연결하는 중" : "라이브러리 다시 연결"}
                 onClick={() => void connectLibrary()}
               >
                 <LinkIcon />
@@ -801,7 +801,7 @@ export function ResolveProjectBrowser({ project, dir, aliases }: { project: stri
             disabled={busy}
             onClick={() => void connectLibrary()}
           >
-            {connecting ? "연결하는 중…" : "라이브러리 연결"}
+            {connecting ? "연결하는 중" : "라이브러리 연결"}
           </button>
           <div className="rpe-hint">
             누르면 Resolve 에 이 폴더를 프로젝트 라이브러리로 연결합니다. Resolve 가 꺼져 있으면 켭니다.

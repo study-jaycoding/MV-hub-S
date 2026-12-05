@@ -41,6 +41,36 @@ def capture_local_operation(request):
     return operation
 
 
+def local_owner(request, actor):
+    account=getattr(getattr(request,'state',None),'account',None)
+    return actor(request) if account else (active_account.active_uid() or actor(request))
+
+
+def remote_cached_file(location_id,request, *, proxy, owner_for, prepare=True, check_operation=None):
+    from fastapi import HTTPException
+    connection=(proxy.base_url(),proxy.token())
+    owner=owner_for(request)
+    account_key=active_account.account_key() or ''
+    def check_context():
+        if check_operation is not None:
+            check_operation()
+        db.require_share_operation_epoch()
+        if ((shared_connection.base_url(),shared_connection.token()) != connection
+                or owner_for(request) != owner or (active_account.account_key() or '') != account_key):
+            raise HTTPException(status_code=409,detail='asset_connection_changed')
+    check_context()
+    # The server repeats its project ACL check even when this PC already has the bytes.
+    info=proxy.proxy_json('GET','/api/asset-sync/locations/'+location_id)
+    def download(*args, **kwargs):
+        check_context()
+        if not prepare:
+            raise HTTPException(status_code=409,detail='asset_bytes_not_prepared')
+        return proxy.stream_download(*args, **kwargs)
+    path=asset_sync_cache.cached_file(info,account_key=account_key,owner_uid=owner,
+        server_origin=connection[0],download=download,check_context=check_context)
+    return path,info['name']
+
+
 def root_context(conn, project_id, *, allow_archived=False):
     row = conn.execute('SELECT asset_root_path,archived FROM project WHERE id=?', (project_id,)).fetchone()
     if not row or (row['archived'] and not allow_archived):
@@ -433,28 +463,50 @@ async def run_backfill():
 
 
 async def run_worker():
-    from . import asset_destination
+    from . import asset_destination, generation_asset_destinations
     while True:
+        if _wake_event is not None:
+            _wake_event.clear()
         try:
             more = False
             if not config.AUTH_ENABLED:
                 more = await to_thread_non_abandon(process_one)
                 await to_thread_non_abandon(verify_one)
             more = await to_thread_non_abandon(asset_destination.process_one) or more
+            more = await generation_asset_destinations.process_one() or more
         except Exception:
             more = False
-        await asyncio.sleep(0.1 if more else 5)
+        if more:
+            await asyncio.sleep(0.1)
+        elif _wake_event is None:
+            await asyncio.sleep(5)
+        else:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(_wake_event.wait(), 5)
 
 
 _task = None
 _backfill_task = None
+_worker_loop = None
+_wake_event = None
+
+
+def wake():
+    if _task is None or _worker_loop is None or _wake_event is None:
+        return
+    if config.READ_ONLY or os.getenv('CONTENT_HUB_NO_PROXY', '0') == '1':
+        return
+    with suppress(RuntimeError):
+        _worker_loop.call_soon_threadsafe(_wake_event.set)
 
 
 def start():
-    global _task,_backfill_task
+    global _task,_backfill_task,_worker_loop,_wake_event
     if not config.READ_ONLY and os.getenv('CONTENT_HUB_NO_PROXY','0') != '1' and _task is None:
         from . import asset_backfill
         asset_backfill.clear_stop()
+        _worker_loop = asyncio.get_running_loop()
+        _wake_event = asyncio.Event()
         _task = asyncio.create_task(run_worker(),name='asset-sync-worker')
         if not config.AUTH_ENABLED:
             _backfill_task = asyncio.create_task(run_backfill(),name='asset-sync-backfill')
@@ -467,7 +519,7 @@ def signal_stop():
 
 
 async def stop():
-    global _task,_backfill_task
+    global _task,_backfill_task,_worker_loop,_wake_event
     signal_stop()
     tasks = [task for task in (_task,_backfill_task) if task]
     _task = _backfill_task = None
@@ -475,3 +527,4 @@ async def stop():
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+    _worker_loop = _wake_event = None

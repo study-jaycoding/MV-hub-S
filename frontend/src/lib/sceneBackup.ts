@@ -325,6 +325,7 @@ function forkText(text: string, forkId: string, originalId: string, sum: string)
     const scene = JSON.parse(text) as Scene & { backupForkOf?: unknown };
     return JSON.stringify({
       ...withoutComfyRuns(scene),
+      pageOf: undefined,
       id: forkId,
       name: `${scene.name || "씬"} (옛 창 사본)`,
       backupForkOf: { id: originalId, sum },

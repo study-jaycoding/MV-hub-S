@@ -1,3 +1,4 @@
+import { isSceneTrashed } from "../../lib/sceneTrash";
 import { canvasTarget, type CanvasDocumentPort } from "../../features/canvas/api";
 import { captureSubmissionScope } from "../../app/operationContext";
 import { prepareCreateSubmission } from "../../features/generation/api";
@@ -15,6 +16,7 @@ import { mcpTabId } from "../../lib/mcpTab";
 import { beginSceneWork, canvasSceneTarget, ownsScene, CANVAS_OTHER_TAB, isCanvasFollower } from "../../lib/popupWindows";
 import { sameSceneContent } from "../../lib/sceneAbsorb";
 import { listPersistedScenes, listScenes, type Scene } from "../../lib/scenes";
+import { relationProblem, PAGE_RELATION_MESSAGE } from "../../lib/scenePages";
 import { captureMcpContext, mcpProjects, prepareMcpPlan, sendMcpReply, summarizeMcpContext, versionMcpReferences, type McpContext, type McpReply } from "../../lib/mcpContext";
 import { boundedText, executeMcpPlan, McpPreflightError, mcpFailureMessage, mcpDraftMatches, mcpPlanCards, mcpSceneHash, strictObject, type McpPlanRecord } from "../../lib/mcpPlans";
 import "./mcp.css";
@@ -329,17 +331,29 @@ export function McpConnection(props: McpConnectionProps) {
   }
 
   async function runPlan(initial: McpPlanRecord, connection: Connected, source: "app" | "mcp") {
-    const operationScope = captureSubmissionScope(initial.plan.workspace);
+    const capturedScope = captureSubmissionScope(initial.plan.workspace);
     if (busyRef.current) return;
     const releaseScene = beginSceneWork(canvasSceneTarget(initial.plan.scene_id));
     if (!releaseScene) { setError(t("씬이 다른 창에 열려 있습니다 — 탭을 누르면 그 창으로 이동합니다")); return; }
     busyRef.current = true; setBusy(true); setError("");
     const observation = { plan_id: initial.id, running: true, error: null as string | null };
     execution.current = observation;
+    let pageBlocked = false;
+    const pageIsCurrent = () => {
+      if (listScenes(null).some(scene => scene.id === initial.plan.scene_id) && !isSceneTrashed(listScenes(null), initial.plan.scene_id) && !relationProblem(listScenes(null), initial.plan.scene_id)) return true;
+      if (!pageBlocked) {
+        pageBlocked = true;
+        observation.error = [observation.error, t(PAGE_RELATION_MESSAGE)].filter(Boolean).join("\n");
+        setError(observation.error);
+      }
+      return false;
+    };
+    const operationScope = { ...capturedScope, isCurrent: () => capturedScope.isCurrent!() && pageIsCurrent() };
     let submissionAttempted = false;
     try {
       await executeMcpPlan(initial, {
         check: async () => {
+          if (!pageIsCurrent()) throw new McpPreflightError("scene");
           if (!ownsScene(canvasSceneTarget(initial.plan.scene_id))) throw new Error(isCanvasFollower() ? `${CANVAS_OTHER_TAB}. 그 뒤에 다시 실행하세요.` : "캔버스가 별도 창에 떠 있어 실행하지 않았습니다. 창을 닫은 뒤 다시 실행하세요."); // 이 창은 씬을 쓰지 않는다 — 카드만 남기 전에 멈춘다
           await call(connection, "/app/check");
           if (!context.current || context.current.id !== initial.plan.context_id || await mcpSceneHash(await readScene()) !== initial.plan.scene_hash) throw new Error("계획 작성 뒤 캔버스가 바뀌었거나 연결이 새로 시작되었습니다. 새 계획이 필요합니다.");
@@ -350,6 +364,7 @@ export function McpConnection(props: McpConnectionProps) {
             if (JSON.stringify(verified) !== JSON.stringify(item.reference_snapshot)) throw new Error("참고 자료의 버전이 바뀌었습니다. 다시 계획하세요.");
           }
           assertConnection(connection);
+          if (!pageIsCurrent()) throw new McpPreflightError("scene");
         },
         approve: (record) => call(connection, `/plans/${record.id}/approve`, { revision: record.revision, source }),
         persistCards: async (body) => {
@@ -378,6 +393,7 @@ export function McpConnection(props: McpConnectionProps) {
           assertConnection(connection);
           let phase: "scene" | "references" | "cost" | "policy" = "scene";
           try {
+            if (!pageIsCurrent()) throw new McpPreflightError("scene");
             if (current.current.activeSceneId !== initial.plan.scene_id) throw new Error("선택한 캔버스가 바뀌어 제출을 중단했습니다.");
             if (!mcpDraftMatches(initial.plan, await readScene())) throw new Error("승인한 카드가 수정되거나 삭제되어 제출을 중단했습니다.");
             phase = "references";
@@ -397,12 +413,16 @@ export function McpConnection(props: McpConnectionProps) {
           if (!ownsScene(canvasSceneTarget(initial.plan.scene_id)) || current.current.activeSceneId !== initial.plan.scene_id) throw new McpPreflightError("scene");
           current.current.canvasDocument.flush(canvasTarget(initial.plan.scene_id));
           const latest = listScenes(null).find((candidate) => candidate.id === initial.plan.scene_id);
-          if (!latest || !mcpDraftMatches(initial.plan, latest)) throw new McpPreflightError("scene");
+          if (!pageIsCurrent() || !latest || !mcpDraftMatches(initial.plan, latest)) throw new McpPreflightError("scene");
           const prepared = prepareCreateSubmission(item.request.create, item.request.workspace, item.request.canvas_link, operationScope);
           const result = await runSubmission({ ...prepared, send: () => { submissionAttempted = true; return prepared.send(); } }, {
             confirm: () => { assertConnection(connection); return current.current.confirmCanvasGeneration?.([item.request.canvas_link]) ?? false; },
             apply: generation => { assertConnection(connection); current.current.settleCanvasGeneration(item.request.canvas_link, generation); },
           });
+          if (pageBlocked && result.outcome.kind === "acceptance_unknown") {
+            observation.error = [observation.error, t("{count}장 요청의 접수 여부를 확인하지 못했습니다. 다시 제출하지 말고 생성 목록에서 기존 요청을 확인하세요.").replace("{count}", "1")].filter(Boolean).join("\n");
+            setError(observation.error);
+          }
           if (result.outcome.kind === "accepted_local_pending" && operationScope.isCurrent!()) {
             observation.error = "생성 요청은 성공했지만 카드 연결에 실패했습니다. 다시 생성하지 말고 기존 요청을 확인하세요.";
             setError(observation.error);
@@ -413,7 +433,7 @@ export function McpConnection(props: McpConnectionProps) {
         changed: (record) => setPlan(record),
       });
     } catch (failure) {
-      if (!operationScope.isCurrent!()) return;
+      if (!capturedScope.isCurrent!() || pageBlocked) return;
       const previousError = observation.error;
       const message = submissionAttempted ? mcpFailureMessage(failure) : "이 실행은 생성 요청 API 호출 전에 중단되었습니다. 앱의 오류와 계획·연결 상태를 확인하세요. 자동 재제출하지 않습니다.";
       observation.error = [previousError, message].filter(Boolean).join("\n");
@@ -433,7 +453,7 @@ export function McpConnection(props: McpConnectionProps) {
       <p>{t("현재 공간:")} <strong>{props.workspace.name || t(props.workspace.scope === "personal" ? "개인 공간" : "선택 확인 필요")}</strong> · {connected ? `${t("LLM 연결됨")} · ${t(connected.canExecute ? "생성 실행 허용" : "조회·수동 생성만 허용")}` : t("LLM 연결 안 됨")}</p>
       <div className="mcp-actions">
         <button disabled={busy || checking || !props.authReady} onClick={() => void checkConnection(true)} aria-expanded={setupOpen} aria-controls="mcp-setup-guide">{t("처음 연결 설정")}</button>
-        <button disabled={busy || checking || !props.authReady} onClick={() => void checkConnection()}>{t(checking ? "확인 중…" : "연결 상태 확인")}</button>
+        <button disabled={busy || checking || !props.authReady} onClick={() => void checkConnection()}>{t(checking ? "확인 중" : "연결 상태 확인")}</button>
       </div>
       {connectionNote && <p role="status">{t(connectionNote)}</p>}
       {setupOpen && <section id="mcp-setup-guide" className="mcp-setup">
@@ -473,7 +493,7 @@ export function McpConnection(props: McpConnectionProps) {
           <p>{t("요청 상태:")} {plan.items[index] ? t(ITEM_STATE_LABEL[plan.items[index].state] ?? plan.items[index].state) : ""} · {t("결과 ID:")} {item.request.canvas_link.generation_id}</p>
           {plan.items[index]?.error && <p className="mcp-error">{t(plan.items[index].error)}</p>}
         </li>)}</ol>
-        <button className="mcp-approve" disabled={busy || !connected || plan.status !== "proposed"} onClick={() => { if (connected) void runPlan(plan, connected, "app"); }}>{t(busy ? "처리 중…" : "앱에서 직접 생성")}</button>
+        <button className="mcp-approve" disabled={busy || !connected || plan.status !== "proposed"} onClick={() => { if (connected) void runPlan(plan, connected, "app"); }}>{t(busy ? "처리 중" : "앱에서 직접 생성")}</button>
         {plan.status !== "proposed" && <p>{t("승인한 계획은 다시 실행하지 않습니다. 저장 실패·문맥 변경으로 제출하지 못한 항목도 자동 재시도하지 않습니다. 생성 카드와 작업 상태에서 기존 요청을 먼저 확인하고, 미제출이 확인된 항목만 새 계획으로 요청하세요.")}</p>}
       </section>}
       </details>

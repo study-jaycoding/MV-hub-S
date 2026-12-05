@@ -82,7 +82,7 @@ it("캔버스에 놓은 파일 — 올라가는 동안 놓은 자리에 점선 �
   dropVideo();
   expect(uploadReferenceFiles).toHaveBeenCalledTimes(1);
   expect(ghost()).not.toBeNull(); // 캔버스 층 안(카드와 같은 좌표계)
-  expect(ghost()!.textContent).toContain("가져오는 중…");
+  expect(ghost()!.textContent).toContain("가져오는 중");
   expect(ghost()!.textContent).toContain("clip_0412.mp4");
   expect(ghost()!.querySelector(".busy-ring")).not.toBeNull();
   expect(view.container.querySelectorAll(".scene-card")).toHaveLength(0);
@@ -156,7 +156,7 @@ it("복구 창 '더 보기' — 받아 둔 재료의 본문을 더 받는 동안
   act(() => more().click());
   expect(onLoadGenerations).toHaveBeenCalledTimes(2);
   expect(more().disabled).toBe(true);
-  expect(more().textContent).toBe("불러오는 중… (30 / 61)");
+  expect(more().textContent).toBe("불러오는 중 (30 / 61)");
   expect(more().querySelector(".busy-ring")).not.toBeNull();
   act(() => more().click()); // 잠긴 단추 — 같은 본문을 두 번 받지 않는다(전엔 단추가 그대로라 또 눌렸다)
   expect(onLoadGenerations).toHaveBeenCalledTimes(2);
@@ -169,7 +169,7 @@ it("복구 창 '더 보기' — 받아 둔 재료의 본문을 더 받는 동안
   const held = deferred<Record<string, Generation>>();
   onLoadGenerations.mockImplementationOnce(() => held.promise);
   act(() => more().click());
-  expect(more().textContent).toBe("불러오는 중… (30 / 61)");
+  expect(more().textContent).toBe("불러오는 중 (30 / 61)");
   await act(async () => { held.resolve(Object.fromEntries(links.map((link) => [link.generation_id, gen(link.generation_id)]))); });
   await settle();
   expect(rows()).toBe(60);

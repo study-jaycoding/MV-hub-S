@@ -10,6 +10,41 @@ const TOGGLE_ICON = {
   strokeLinejoin: "round" as const,
 };
 
+export const CANVAS_TOOL_PATHS = {
+  select: "M5 3l14 9-7 1-3 7z",
+  hand: "M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6c0 4-3 7-7 7-3 0-5-2-6-4l-3-5a1.6 1.6 0 0 1 2-2l2 2",
+  draw: "m5 15 10-10 4 4L9 19l-5 1zM13 7l4 4",
+  note: "M5 3h14v12l-5 6H5zM14 21v-6h5",
+  head: "M4 5h16M12 5v15M8 20h8",
+  table: "M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16",
+  page: "M8 3h12v15H8zM4 7v14h12",
+  undo: "M9 5 4 10l5 5M4 10h9a7 7 0 0 1 7 7",
+  redo: "m15 5 5 5-5 5M20 10h-9a7 7 0 0 0-7 7",
+  add: "M12 4v16M4 12h16",
+};
+export function AuthorIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><circle cx="12" cy="7" r="3" /><path d="M5 21v-3a7 7 0 0 1 14 0v3" /></svg>;
+}
+export function CanvasToolIcon({ kind }: { kind: keyof typeof CANVAS_TOOL_PATHS }) {
+  return <svg {...TOGGLE_ICON} width={17} height={17} aria-hidden="true"><path d={CANVAS_TOOL_PATHS[kind]} /></svg>;
+}
+// 노드 수 = 양옆에 연결점이 있는 캔버스 카드(Jay 12-02 시안 B) · 생성 수 = 반짝이 — 목록 카드 정보와 페이지 메뉴가 같이 쓴다
+export function NodeCountIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="5" y="6" width="14" height="12" rx="2.7" /><circle cx="5" cy="12" r="2" fill="currentColor" /><circle cx="19" cy="12" r="2" fill="currentColor" /></svg>;
+}
+export function GenCountIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M12 3.75l2.1 6.15 6.15 2.1-6.15 2.1L12 20.25l-2.1-6.15L3.75 12l6.15-2.1z" /></svg>;
+}
+export function PenIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m5 15 10-10 4 4L9 19l-5 1zM13 7l4 4" /></svg>;
+}
+export function DrawEraserIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m4 13 9-9a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-9 9H9l-5-5a2 2 0 0 1 0-3zM9 9l8 8M12 21h9" /></svg>;
+}
+export function StrokeWidthIcon({ width }: { width: 2 | 6 }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 12h16" strokeWidth={width} /></svg>;
+}
+
 export function ListIcon() {
   return (
     <svg {...TOGGLE_ICON}>
@@ -39,6 +74,71 @@ export function FitIcon({ filled }: { filled: boolean }) {
     </svg>
   );
 }
+// 화면 맞춤(네 모서리) — 캔버스 줌 막대(Jay 2026-12-01, 힉스필드식).
+export function FrameCornersIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8" />
+      <path d="M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8" />
+      <path d="M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16" />
+      <path d="M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16" />
+    </svg>
+  );
+}
+// 접힌 지도 — 캔버스 미니맵 켜고 끄기(Jay 2026-12-01).
+export function MapIcon() {
+  return (
+    <svg {...TOGGLE_ICON}>
+      <path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z" />
+      <path d="M9 4v13.5" />
+      <path d="M15 6.5V20" />
+    </svg>
+  );
+}
+export function GroupFoldIcon({ collapsed }: { collapsed: boolean }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={collapsed ? "m8 10 4 4 4-4M4 4h16M4 20h16" : "m8 14 4-4 4 4M4 4h16M4 20h16"} /></svg>;
+}
+export function UngroupIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /><path d="M11 4h2M11 20h2M4 11v2M20 11v2" strokeDasharray="1 2" /></svg>;
+}
+/** 겹친 장 — 결과가 여러 개인 카드 배지(Jay 12-01). 크기는 CSS 가 정한다. */
+export function ResultStackIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="3" y="7" width="13" height="13" rx="2.5" /><path d="M8 4h10.5A2.5 2.5 0 0 1 21 6.5V17" /></svg>;
+}
+export function GroupFitIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="m4 20 6-6M4 14h6v6M20 4l-6 6M14 4v6h6" /></svg>;
+}
+export function GroupDeleteIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" /></svg>;
+}
+export function LockIcon({ locked }: { locked: boolean }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path d={locked ? "M8 10V7a4 4 0 0 1 8 0v3" : "M8 10V7a4 4 0 0 1 8 0"} /><path d="M12 14v3" /></svg>;
+}
+// Head 막대 글자 아이콘 — 정렬(줄 길이로 왼·가운데·오른·양쪽)·굵게·기울임·밑줄·취소선(Jay 12-01, 힉스필드 막대처럼 글자 대신 선 그림)
+const ALIGN_LINES = {
+  left: "M4 6h16M4 12h10M4 18h13",
+  center: "M4 6h16M7 12h10M5.5 18h13",
+  right: "M4 6h16M10 12h10M7 18h13",
+  justify: "M4 6h16M4 12h16M4 18h16",
+} as const;
+export function TextAlignIcon({ align }: { align: keyof typeof ALIGN_LINES }) {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={ALIGN_LINES[align]} /></svg>;
+}
+export function BoldIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" /></svg>;
+}
+export function ItalicIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M10 5h8M6 19h8M14 5l-4 14" /></svg>;
+}
+export function UnderlineIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14" /></svg>;
+}
+export function StrikeIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M4 12h16M16 6.5C15.3 5 13.8 4 12 4c-2.5 0-4 1.4-4 3.2 0 1.6 1.2 2.4 3 2.9M8 17.5c.7 1.5 2.2 2.5 4 2.5 2.5 0 4-1.4 4-3.2 0-.9-.4-1.6-1-2.1" /></svg>;
+}
+export function SearchIcon() {
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>;
+}
 // 정보(ⓘ) — 글자 ⓘ 는 폴백 글꼴 탓에 1px 아래였고, 손으로 넣은 padding 보정도 글꼴 따라 틀어졌다(2026-09-22 실측).
 export function InfoIcon() {
   return (
@@ -48,6 +148,10 @@ export function InfoIcon() {
       <circle cx="12" cy="7.6" r="0.6" fill="currentColor" />
     </svg>
   );
+}
+// 탭 줄 넘김 ‹ › (Jay 2026-12-02) — 상자 가운데가 x=12 라 짝수 칸(26px 단추) 가운데에 선다
+export function ChevronIcon({ dir }: { dir: "left" | "right" }) {
+  return <svg {...TOGGLE_ICON} width={14} height={14} strokeWidth={2.4} aria-hidden="true"><path d={dir === "left" ? "M15 6 9 12l6 6" : "M9 6l6 6-6 6"} /></svg>;
 }
 // 빼기·더하기 — 글자 −/+ 는 1.5~2.4px 아래였다(2026-09-22 실측). 기본은 캔버스 카드 배치(굵게), 줌은 8px·선 2.
 export function StepIcon({ plus, size = 12, stroke = 3 }: { plus?: boolean; size?: number; stroke?: number }) {

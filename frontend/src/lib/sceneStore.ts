@@ -1264,18 +1264,53 @@ export function captureSceneOps<T>(run: () => T): { value: T; confirmed: Promise
 // ★그래서 **받은 씬은 고치지 않는다** — 같은 사본을 다른 독자도 받는다. 개발·시험 빌드에서는 사본을 얼려 두어
 //  고치려 하면 그 자리에서 던진다. 목록(배열)은 매번 새로 준다 — 정렬·거르기·더하기는 마음대로 해도 된다.
 interface SceneView {
-  text: string;
+  readonly text: string;
   copy: Scene;
 }
 const viewOfScene = new WeakMap<Scene, SceneView>();
+// 카메라만 바뀐 씬은 사본을 다시 글자화하지 않는다 — 카메라 쓰기는 {...s, camera} 로 카드·연결 배열을 그대로 공유한다(scenes.ts writeScenePatch).
+//  그 카드 배열을 쓴 마지막 원본·사본을 기억해 두고, 카메라 말고 모든 칸이 같은 참조면 옛 사본 칸 + 카메라 복사로 짓는다
+//  (2,000장 씬을 주기 읽기 — Comfy 복구·자산 참조 점검 — 마다 통째 왕복했다, 12-02 프로파일). 기억은 카드 배열 키 WeakMap 이라 지운 씬을 붙잡지 않는다.
+//  ★제품 빌드(얼리지 않음)에서 받은 사본을 고치면 공유 칸이 새 세대 사본까지 번진다 — '받은 씬은 고치지 않는다' 계약이 그대로 전제다.
+const lastViewOfCards = new WeakMap<object, { source: Scene; view: SceneView }>();
+const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+const plainScene = (scene: Scene) => Object.getPrototypeOf(scene) === Object.prototype && typeof (scene as { toJSON?: unknown }).toJSON !== "function";
+function onlyCameraDiffers(prev: Scene, next: Scene): boolean {
+  const before = prev as unknown as Record<string, unknown>, after = next as unknown as Record<string, unknown>;
+  const keys = Object.keys(after).filter((key) => key !== "camera");
+  if (keys.length !== Object.keys(before).filter((key) => key !== "camera").length) return false;
+  return keys.every((key) => hasOwn(before, key) && before[key] === after[key]);
+}
+function fullView(scene: Scene): SceneView {
+  const text = JSON.stringify(scene);
+  const copy = JSON.parse(text) as Scene;
+  if (FREEZE) deepFreeze(copy);
+  return { text, copy };
+}
+function cameraOnlyView(prev: { source: Scene; view: SceneView }, scene: Scene): SceneView | null {
+  if (!plainScene(prev.source) || !plainScene(scene) || !onlyCameraDiffers(prev.source, scene)) return null;
+  const old = prev.view.copy as unknown as Record<string, unknown>;
+  // 카메라는 {camera} 째 왕복 — 없음·undefined·함수는 빠지고 안쪽 NaN 은 null, toJSON 열쇠도 통째 왕복과 같다
+  const camera = (JSON.parse(JSON.stringify({ camera: scene.camera })) as { camera?: unknown }).camera;
+  const entries: Array<[string, unknown]> = [];
+  for (const key of Object.keys(scene)) { // 통째 왕복과 같은 키 순서 · fromEntries 는 '__proto__' 도 자기 칸으로 만든다
+    if (key === "camera") { if (camera !== undefined) entries.push([key, camera]); }
+    else if (hasOwn(old, key)) entries.push([key, old[key]]); // 옛 사본에 없던 칸(undefined·함수)은 왕복에서도 빠진다
+  }
+  const copy = Object.fromEntries(entries) as unknown as Scene;
+  if (FREEZE) deepFreeze(copy); // 공유 칸은 이미 얼어 있어 건너뛴다
+  let text: string | undefined;
+  return { copy, get text() { return (text ??= JSON.stringify(scene)); } }; // DB 미러가 읽을 때 이 원본에서 한 번
+}
 function viewOf(scene: Scene): SceneView {
   let view = viewOfScene.get(scene);
   if (!view) {
-    const text = JSON.stringify(scene);
-    const copy = JSON.parse(text) as Scene;
-    if (FREEZE) deepFreeze(copy);
-    view = { text, copy };
+    const cards = scene.cards as unknown;
+    const keyed = cards !== null && typeof cards === "object" ? (cards as object) : null;
+    const prev = keyed ? lastViewOfCards.get(keyed) : undefined;
+    view = (prev && prev.source !== scene && cameraOnlyView(prev, scene)) || fullView(scene);
     viewOfScene.set(scene, view);
+    if (keyed) lastViewOfCards.set(keyed, { source: scene, view });
   }
   return view;
 }

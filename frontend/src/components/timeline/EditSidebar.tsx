@@ -117,7 +117,7 @@ export function EditSidebar({
             <div className="project-tree-scroll">
               <div className="proj-list">
                 {projectsState === "loading" && !projects.length && (
-                  <div className="side-folder-note">{t("프로젝트 로딩...")}</div>
+                  <div className="side-folder-note">{t("프로젝트 로딩")}</div>
                 )}
                 {projectsState === "error" && (
                   <div className="side-folder-note error">
@@ -142,7 +142,7 @@ export function EditSidebar({
                           </span>
                         )}
                       </button>
-                      {open && tree.state === "loading" && <div className="side-folder-note">{t("폴더 로딩...")}</div>}
+                      {open && tree.state === "loading" && <div className="side-folder-note">{t("폴더 로딩")}</div>}
                       {open && tree.note && (
                         <div className={"side-folder-note" + (tree.state === "error" ? " error" : "")}>
                           {tree.note}{" "}

@@ -490,3 +490,9 @@ describe("lifecycle", () => {
     expect(sessionStorage.getItem(KEY)).not.toBeNull();
   });
 });
+
+it("close-journal recovery preserves Trash metadata for each page", async () => {
+  await captured(all => { all[BUCKET] = all[BUCKET].map(s => ({ ...s, trashedAt: 123, trashBatch: "batch", trashRoot: s.id })); });
+  await boot.recoverSceneUnloadJournal();
+  expect(store.readConfirmedBucket(BUCKET)[0]).toMatchObject({ trashedAt: 123, trashBatch: "batch", trashRoot: "s" });
+});

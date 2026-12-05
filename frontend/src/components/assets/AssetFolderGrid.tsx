@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode, type RefObject, type UIEventHandler } from "react";
+  type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject, type UIEventHandler } from "react";
 import { api } from "../../api";
 import { useT } from "../../lib/i18n";
 import { backgroundKeysBlocked, isTypingTarget, useLooseKeys } from "../../lib/keyGate";
@@ -14,8 +14,11 @@ import type { AssetFolderGroup } from "./assetFolderGroups";
 import type { AssetFolderLayout } from "./useAssetFolderTabs";
 import { AssetFolderTable } from "./AssetFolderTable";
 import { AssetSourcePath } from "./AssetSourcePath";
+import { useAssetFolderDrop } from "./useAssetDropImport";
 
 export interface AssetFolderGridProps {
+  onDropFiles?: (files: File[], dir: string) => void;
+  onDropGenerations?: (ids: string[], dir: string) => void;
   project: string;
   groups: AssetFolderGroup[];
   directFiles: AssetNode[];
@@ -29,6 +32,9 @@ export interface AssetFolderGridProps {
   onEnter: (path: string) => void;
   onOpenTab: (path: string) => void;
   onPreview: (file: AssetNode) => void;
+  onIn?: (path: string) => void; // I = 고른 폴더 카드 안으로(Jay 12-04 시안 ⑱ — 파일 카드의 I 는 아무 일 없음)
+  onOpenWindow?: (folder: string, here: string | null) => void; // 우클릭 = 그 폴더 창(파일이면 그 파일의 폴더 + '방금 누른 카드')
+  herePath?: string | null; // 폴더 창 안 — 창을 연 파일 카드의 '방금 누른 카드' 표
 }
 
 /** 표 보기(AssetFolderTable)에 넘기는 선택·키 — 카드·목록·표가 같은 선택과 키 처리를 쓴다. */
@@ -36,7 +42,10 @@ export interface AssetFolderSelection {
   selected: string | null;
   setSelected: (path: string | null) => void;
   onGridKeyDown: (e: ReactKeyboardEvent) => void;
+  onCardMenu: (e: ReactMouseEvent) => void;
 }
+
+const parentDir = (path: string) => path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
 
 // 폴더가 많으면 먼 카드의 썸네일은 가까워질 때 붙인다 — 폴더 300개를 열 때 멈춤의 70~80% 가 썸네일 부품(카드마다 표지 + 띠)을 만드는
 //  비용이었다(2026-11-10 실측, 설계 docs/status/격자지연_폴더카드_가상목록_설계_2026-11-10.md v3.1 · Codex 합의). 카드 DOM 은 그대로라
@@ -135,6 +144,7 @@ function columnsOf(grid: HTMLElement): number {
 export function AssetFolderGrid(props: AssetFolderGridProps) {
   const { project, groups, directFiles, scale, fit, layout, lastViewedPath, initialSelected, scrollRef, onScroll, onEnter, onOpenTab, onPreview } = props;
   const t = useT();
+  const folderDrop = useAssetFolderDrop(props.onDropFiles, props.onDropGenerations);
   const [selected, setSelected] = useState<string | null>(initialSelected ?? null);
   // 키보드(Jay 10-22 — 워크스페이스·공유처럼): 방향키 = 옆·위아래 카드를 고르고 초점도 옮긴다 · Enter = 고른 폴더로 들어가기/파일 크게 보기 ·
   //  Esc = 고른 것 풀기. 초점이 BODY·툴바에 있어도 받는다(useLooseKeys). 카드 안 단추에 초점이 있으면 Enter·Space 는 그 단추의 키다.
@@ -175,7 +185,20 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
       if (isKeyHandled(e) || selected === null) return;
       markKeyHandled(e);
       setSelected(null);
+    } else if (props.onIn && e.key.toLowerCase() === "i" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (e.repeat || at < 0 || items[at].file) return; // 파일 카드 = 맨 안쪽(추천 2)
+      e.preventDefault();
+      props.onIn(items[at].path);
     }
+  };
+  const onCardMenu = (event: ReactMouseEvent) => {
+    const card = props.onOpenWindow && !isTypingTarget(event.target) ? (event.target as Element).closest?.<HTMLElement>("[data-folder-path], [data-file-path]") : null;
+    if (!card || !event.currentTarget.contains(card)) return;
+    event.preventDefault();
+    const folder = card.getAttribute("data-folder-path");
+    const path = folder ?? card.getAttribute("data-file-path") ?? "";
+    setSelected(path);
+    props.onOpenWindow?.(folder ?? parentDir(path), folder ? null : path);
   };
   useLooseKeys(scrollRef, onGridKey, (e) => e.key !== "Backspace"); // Backspace 는 어셋 창의 '상위 폴더로' 처리 몫(AssetsView)
   const onGridKeyDown = (e: ReactKeyboardEvent) => onGridKey(e.nativeEvent);
@@ -210,7 +233,7 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
     nearRegistry.attach(root); // 표 ↔ 그리드처럼 상자가 바뀌면 옛 관찰자를 끊고 새 상자로 다시 관찰한다
     return () => nearRegistry.detach();
   }, [nearRegistry, scrollRef, layout]);
-  if (layout === "table") return <AssetFolderTable {...props} selected={selected} setSelected={setSelected} onGridKeyDown={onGridKeyDown} />;
+  if (layout === "table") return <AssetFolderTable {...props} selected={selected} setSelected={setSelected} onGridKeyDown={onGridKeyDown} onCardMenu={onCardMenu} />;
   const thumb = (file: AssetNode, size: number) => <NearThumb eager={eagerThumbs} render={() => <MediaThumbnail
     thumb={file.type === "audio" ? null : api.assetThumbUrl(project, file.path, size, file.version)}
     isVideo={false} alt={file.name}
@@ -218,7 +241,7 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
   />} />;
   return <NearContext.Provider value={nearRegistry}><div ref={scrollRef} onScroll={onScroll} className={"assets-folder-grid" + (layout === "list" ? " list" : "")}
     onClick={(event) => { if (event.target === event.currentTarget) setSelected(null); }}
-    onKeyDown={onGridKeyDown}
+    onKeyDown={onGridKeyDown} onContextMenu={onCardMenu}
     style={{ "--ep-scale": scale, gridTemplateColumns: layout === "list" ? "1fr" : `repeat(auto-fill, minmax(min(100%, ${Math.round(EPISODE_CARD_WIDTH * scale)}px), 1fr))` } as CSSProperties}>
     {groups.map(({ folder, files, category, folderCount, imageCount, videoCount, audioCount, children }) => {
       const summary = [folderCount ? `${t("폴더")} ${folderCount}` : "", `${files.length}${t("건")}`,
@@ -226,6 +249,7 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
         audioCount ? `${t("오디오")} ${audioCount}` : ""].filter(Boolean).join(" · ");
       const more = Math.max(0, (children.length || files.length) - STRIP_SHOWN.grid);
       return <article key={folder.path}
+      {...folderDrop(folder.path, folder.name)}
       className={"cut-card ep-card ep-grid assets-folder-card" + (selected === folder.path ? " sel" : "") + (folder.path === measurePath ? " measure-card" : "")} data-folder-path={folder.path}
       onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
       onAuxClick={(event) => {
@@ -269,6 +293,7 @@ export function AssetFolderGrid(props: AssetFolderGridProps) {
         aria-label={`${file.name} ${t("미리보기")}`} title={file.name} onClick={() => { setSelected(file.path); onPreview(file); }}>
         {thumb(file, 512)}
         {lastViewedPath === file.path && <LastViewedBadge />}
+        {props.herePath === file.path && <span className="card-here asset-here">방금 누른 카드</span>}
         <span className="ep-cap"><b>{file.name}</b></span>
       </button>
       {layout === "list" && <span className="assets-folder-info"><strong>{file.name}</strong><AssetSourcePath project={project} path={file.path} /></span>}

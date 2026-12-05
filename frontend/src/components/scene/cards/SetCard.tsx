@@ -1,3 +1,4 @@
+import { FolderIcon } from "../../FolderIcon";
 import { memo, useState, type DragEvent, type MouseEvent } from "react";
 import { DRAG_TYPES } from "../../../lib/dragTypes";
 import { parseSceneFolderDrag, parseSceneSetTags, sceneSetTagsLine } from "../../../lib/sceneSet";
@@ -15,29 +16,43 @@ type SetCardEdit = {
   onResizeDown: (e: MouseEvent, cardId: string) => void;
 };
 
+// 머리띠 — SET 글자 + 어셋 폴더면 옆에 알약(어두운 바탕·초록 ASSET·파일 수는 숫자만, 못 읽으면 ASSET 만 — Jay 2026-12-04 시안 A)
+function SetBar({ folder, assetCount }: { folder?: SceneSetFolder; assetCount?: number | null }) {
+  return (
+    <div className="scene-card-hd setbar">
+      SET
+      {folder?.kind === "asset" && (
+        <span className="scene-setnode-asset" title={`어셋 폴더\n${assetCount == null ? "파일 수 확인 불가" : `파일 ${assetCount}개`}`}>
+          ASSET{assetCount != null && <b>{assetCount}</b>}
+        </span>
+      )}
+    </div>
+  );
+}
+
 //  읽기 형태(mode "read") — GPU 보기 모드의 덧판·숨은 측정 칸. 폴더·태그를 보기만(끌어 놓기·지우기·태그 고치기·포트 없음).
-export const SetCard = memo(function SetCard(props: ({ card: SceneCard; mode?: "edit" } & SetCardEdit) | { card: SceneCard; mode: "read" }) {
-  if (props.mode === "read") return <SetCardRead card={props.card} />;
+export const SetCard = memo(function SetCard(props: { assetCount?: number | null } & (({ card: SceneCard; mode?: "edit" } & SetCardEdit) | { card: SceneCard; mode: "read" })) {
+  if (props.mode === "read") return <SetCardRead card={props.card} assetCount={props.assetCount} />;
   return <SetCardEditBody {...props} />;
 });
 
-function SetCardRead({ card }: { card: SceneCard }) {
+function SetCardRead({ card, assetCount }: { card: SceneCard; assetCount?: number | null }) {
   const folder = card.setCfg?.folder;
   const tags = parseSceneSetTags(card.setCfg?.tagsText || "");
   return (
     <div className="scene-card-inner scene-setnode">
-      <div className="scene-card-hd setbar">SET</div>
+      <SetBar folder={folder} assetCount={assetCount} />
       <div className="scene-setnode-body">
         <div className="scene-setnode-folder">
           <span className="scene-setnode-label">폴더</span>
           {folder ? (
             <>
-              <div className="scene-setnode-project" title={`${folder.projectName || folder.projectId} / ${folder.path}`}>
-                <span className="scene-setnode-icon">📁</span>
-                <span className="scene-setnode-project-name">{folder.projectName || folder.projectId}</span>
+              <div className="scene-setnode-project" title={`${folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId)} / ${folder.path}`}>
+                <span className="scene-setnode-icon">{folder.kind === "asset" ? <FolderIcon width={16} height={14} /> : "📁"}</span>
+                <span className="scene-setnode-project-name">{folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId)}</span>
               </div>
               <div className="scene-setnode-steps" title={folder.path}>
-                {folder.path.split("/").map((step, i) => (
+                {(folder.path || "루트").split("/").map((step, i) => (
                   <span key={i} className="scene-setnode-step">
                     {i > 0 && <span className="scene-setnode-sep">›</span>}
                     <span className="scene-setnode-tag">{step}</span>
@@ -77,13 +92,14 @@ function SetCardRead({ card }: { card: SceneCard }) {
 
 function SetCardEditBody({
   card,
+  assetCount,
   setFolder,
   setTagsText,
   flushPending,
   requestFit,
   onOutPortDown,
   onResizeDown,
-}: { card: SceneCard } & SetCardEdit) {
+}: { card: SceneCard; assetCount?: number | null } & SetCardEdit) {
   const [dragOver, setDragOver] = useState(false);
   const [editingTags, setEditingTags] = useState(false);
   useDragEndReset(dragOver, () => setDragOver(false)); // 이 칸 위에서 끌기를 취소하면 dragleave 가 오지 않는다
@@ -92,7 +108,7 @@ function SetCardEditBody({
   // 알약 = 생성 카드로 실제 넘어가는 태그 그대로(쉼표·줄 나눔, 앞 # 떼기, 중복 제거 — lib/sceneSet). 저장 값은 친 글 그대로다.
   const tags = editingTags ? [] : parseSceneSetTags(tagsText);
   const acceptFolder = (e: DragEvent) => {
-    if (!e.dataTransfer.types.includes(DRAG_TYPES.folder)) return;
+    if (![DRAG_TYPES.folder, DRAG_TYPES.assetFolder].some((type) => e.dataTransfer.types.includes(type))) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "copy";
@@ -102,7 +118,7 @@ function SetCardEditBody({
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
-    const parsed = parseSceneFolderDrag(e.dataTransfer.getData(DRAG_TYPES.folder));
+    const parsed = parseSceneFolderDrag(e.dataTransfer.getData(DRAG_TYPES.assetFolder) || e.dataTransfer.getData(DRAG_TYPES.folder));
     if (!parsed) return;
     setFolder(card.id, parsed);
     requestFit(card.id); // 프로젝트·폴더 칩이 모두 보이게
@@ -116,7 +132,7 @@ function SetCardEditBody({
   return (
     <>
       <div className="scene-card-inner scene-setnode">
-        <div className="scene-card-hd setbar">SET</div>
+        <SetBar folder={folder} assetCount={assetCount} />
         <div className="scene-setnode-body">
           <div
             className={`scene-setnode-folder${dragOver ? " drag-over" : ""}`}
@@ -132,9 +148,9 @@ function SetCardEditBody({
             {folder ? (
               // 프로젝트 칩 하나 + 폴더 단계마다 칩 하나 — 넘치면 줄을 바꿔 글이 잘리지 않는다(Jay 2026-11-02)
               <>
-                <div className="scene-setnode-project" title={`${folder.projectName || folder.projectId} / ${folder.path}`}>
-                  <span className="scene-setnode-icon">📁</span>
-                  <span className="scene-setnode-project-name">{folder.projectName || folder.projectId}</span>
+                <div className="scene-setnode-project" title={`${folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId)} / ${folder.path}`}>
+                  <span className="scene-setnode-icon">{folder.kind === "asset" ? <FolderIcon width={16} height={14} /> : "📁"}</span>
+                  <span className="scene-setnode-project-name">{folder.projectName || (folder.kind === "asset" ? folder.project : folder.projectId)}</span>
                   <button
                     type="button"
                     className="scene-setnode-clear"
@@ -149,7 +165,7 @@ function SetCardEditBody({
                   </button>
                 </div>
                 <div className="scene-setnode-steps" title={folder.path}>
-                  {folder.path.split("/").map((step, i) => (
+                  {(folder.path || "루트").split("/").map((step, i) => (
                     <span key={i} className="scene-setnode-step">
                       {i > 0 && <span className="scene-setnode-sep">›</span>}
                       <span className="scene-setnode-tag">{step}</span>

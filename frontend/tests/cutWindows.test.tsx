@@ -61,7 +61,7 @@ it("컷 정보 — 폴더 창과 같은 조회를 끝까지 받아(쪽 넘김) �
   act(() => root.render(
     <CutInfoPopup folder={folder} x={10} y={10} query={query} savingRep={false} previewOpen={false} onClose={() => {}} onOpen={() => {}} onPreview={() => {}} onPickCover={() => {}} />,
   ));
-  expect(rows()["건수"]).toBe("3 · 받는 중…");
+  expect(rows()["건수"]).toBe("3 · 받는 중");
   await settle();
   await settle();
   expect(listGenerations).toHaveBeenCalledTimes(2);
@@ -383,7 +383,7 @@ it("컷 정보 — 멎은 크레딧 요청은 20초 뒤 끊고 미상으로 둔 
     ));
     await settle();
     await settle();
-    expect([asked(), rows()["크레딧(실제)"]]).toEqual([["g0", "g1", "g2", "g3"], "집계 중…"]);
+    expect([asked(), rows()["크레딧(실제)"]]).toEqual([["g0", "g1", "g2", "g3"], "집계 중"]);
     await act(async () => { vi.advanceTimersByTime(20_000); });
     await settle();
     await settle();

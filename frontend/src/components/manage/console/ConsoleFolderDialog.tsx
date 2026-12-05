@@ -51,13 +51,13 @@ export function ConsoleFolderDialog({ workspaceId, name, onClose }: { workspaceI
         <h3>렌더 폴더 · {name}</h3>
         <p>프로젝트마다 렌더 원본 폴더 경로를 적습니다. 이 PC 에 저장되는 설정입니다(다른 PC 는 각자 지정). 비우고 저장하면 연결을 해제합니다.</p>
         {error ? <div className="wc-error">{error}</div> : null}
-        {rows === null && !error ? <div className="wc-hint">불러오는 중...</div> : null}
+        {rows === null && !error ? <div className="wc-hint">불러오는 중</div> : null}
         {rows && !rows.length ? <div className="wc-hint">이 서브에 연결된 프로젝트가 없습니다.</div> : null}
         {rows?.map((row) => (
           <div key={row.id} className="wc-folder-row">
             <div className="wc-folder-name">{row.name}</div>
             <input id={`wc-folder-${row.id}`} className="wc-left" value={row.root} disabled={row.state === "loading" || row.state === "saving"}
-              placeholder={row.state === "loading" ? "불러오는 중..." : "예: Z:\\Project\\render"}
+              placeholder={row.state === "loading" ? "불러오는 중" : "예: Z:\\Project\\render"}
               onChange={(e) => patch(row.id, { root: e.target.value, state: "ready" })}
               onKeyDown={(e) => { if (e.key === "Enter" && row.root.trim() !== row.initial) void save(row); }} />
             <button type="button" className="wc-btn" disabled={row.state === "loading" || row.state === "saving" || row.root.trim() === row.initial}

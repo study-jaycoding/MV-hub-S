@@ -70,10 +70,18 @@ export const STORAGE_KEYS = {
   scenes: "ch.scenes", // Canvas 씬(빈 캔버스) — 카드·연결·카메라, 프로젝트별
   scenesActive: "ch.scenes.active", // 프로젝트별 마지막으로 연 씬 id
   sceneKeepView: "mvhub.sceneKeepView", // 보관함 이미지/리스트 보기(내용은 저장하지 않는다)
+  canvasListView: "mvhub.canvasListView",
+  canvasListScale: "mvhub.canvasListScale", // 목록 격자 카드 크기(0.7~1.7, 보기 창 Card size — Jay 12-03)
+  canvasFavorites: "mvhub.canvasFavorites", // 목록 화면 즐겨찾기 캔버스 id 목록 — `:<계정>` 을 붙인다(이 브라우저만, 캔버스에는 싣지 않음)
+  sceneMinimapOpen: "mvhub.sceneMinimapOpen", // 캔버스 미니맵 켜고 끔("0" = 끔, 없으면 켬 — Jay 2026-12-01)
+  sceneDrawSettings: "mvhub.canvas.drawSettings", // 이 PC의 마지막 펜·굵기·색
+  sceneMemoColor: "mvhub.sceneMemoColor", // 다음 메모 색은 이 PC에서 이어 쓴다.
   sceneRefVerdicts: "ch.scenes.refVerdicts", // 씬 참조의 서버 판정(계정별 맵) — 한 번 확인한 그림은 다음 실행에 NAS 를 다시 훑지 않는다
   // 탭 폴더마다 마지막으로 연 탭 {폴더 id: 씬 id}(이 브라우저) — 다른 탭을 골라도 폴더 칸 옆에 남긴다(Jay 2026-11-11).
   //  `ch.` 로 시작하지 않는다 — 계정 전환 정리가 지우지 않게(폴더 id 는 계정끼리 겹치지 않는다).
   tabFolderShown: "mvhub.tabFolderShown",
+  closedTabs: "mvhub.closedTabs", // 탭 줄에서 닫은 캔버스 id(지우지 않음 — 목록 화면에서 열면 다시 탭으로, Jay 12-02)
+  tabCloseNoAsk: "mvhub.tabCloseNoAsk", // 캔버스 닫기 확인 창 '다음부터 묻지 않기'
   shortcuts: "ch.shortcuts",
   stateGlow: "ch.lib.stateGlow", // 내가 방금 공유·보류·최종으로 바꾼 카드(계정별 맵) — 선택 전까지 상태색 빛
   teamSeen: "ch.lib.teamSeen", // 공유&리뷰 탭 마지막 방문 시각(계정별 맵) — 신규 글로우·배지 기준선

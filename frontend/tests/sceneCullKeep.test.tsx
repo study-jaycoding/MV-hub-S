@@ -63,6 +63,19 @@ const flush = () => act(async () => { for (let i = 0; i < 4; i++) frames.splice(
 const board = () => host.querySelector<HTMLElement>(".scene-board")!;
 const has = (id: string) => !!host.querySelector(`.scene-card[data-id="${id}"]`);
 const zoom = () => +(/scale[(]([-0-9.]+)[)]/.exec(host.querySelector<HTMLElement>(".scene-canvas")!.style.transform)?.[1] ?? 0);
+it("화면 밖 메모의 글이 바뀌면 한 번 다시 붙여 높이를 재고 다시 컬링한다", async () => {
+  const measured = vi.fn();
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.matches('.scene-card[data-id="memo"]')) measured(this.querySelector(".scene-memonode-text")?.textContent);
+    return this.matches(".scene-card") ? 176 : 0;
+  });
+  const cards = (text: string) => [textCard("a", 100, 100), { id: "memo", kind: "memo", x: 9000, y: 100, text, w: 176, h: 176 }];
+  await show({ id: "memo-cull", cards: cards("처음") }); await flush(); expect(has("memo")).toBe(false);
+  measured.mockClear();
+  await show({ id: "memo-cull", cards: cards("새 글\n여러 줄") }); await flush();
+  expect(measured.mock.calls.some(([text]) => String(text).includes("새 글\n여러 줄"))).toBe(true);
+  expect(has("memo")).toBe(false);
+});
 /** (0, 0)에서 휠 n 칸 — 굴린 뒤 쉼 정리(150ms)까지 기다린다 */
 async function wheel(n: number, deltaY: number) {
   for (let i = 0; i < n; i++) {

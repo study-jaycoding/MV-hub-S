@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { immovableSceneCardIds } from "./sceneGroupSelection";
 import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
 import type { CanvasGestures, CanvasMoveHandle } from "../features/canvas/api";
 import { snapSceneGrid, updateSceneEjectedCards } from "./sceneInteractions";
@@ -9,6 +10,9 @@ import {
   type SceneGroup,
 } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
+
+let resultNativeDragActive = false;
+export const isResultNativeDragActive = () => resultNativeDragActive;
 
 interface GroupFrame {
   id: string;
@@ -116,6 +120,11 @@ export interface SceneLayerMove {
 }
 
 interface UseSceneCardMoveOptions {
+  nativeResultDrag?: {
+    prepare: (cards: SceneCard[]) => { start: () => Promise<void>; cancel: () => void } | null;
+    discard: () => boolean;
+    hint: (ids: string[], active: boolean) => void;
+  };
   canvasRef: { readonly current: HTMLDivElement | null };
   layerMoveRef: MutableRefObject<SceneLayerMove | null>;
   cardsRef: { readonly current: SceneCard[] };
@@ -164,7 +173,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       current.cardsRef.current.map((card) => [card.id, card] as const),
     );
     const clickedCard = cardsById.get(cardId);
-    if (!clickedCard) return;
+    const locked = immovableSceneCardIds(current.cardsRef.current, current.groupsRef.current);
+    if (!clickedCard || locked.has(cardId)) return;
     if (clickedCard.kind === "generation" || clickedCard.kind === "comfy") {
       ackDone(variantIds(clickedCard));
     }
@@ -186,7 +196,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const movingRects = new Map<string, { x: number; y: number; w: number; h: number }>();
     if (selected.has(cardId)) {
       for (const group of current.groupsRef.current) {
-        if (group.rect && current.selectedGroupIdsRef.current.has(group.id)) {
+        if (!group.locked && group.rect && current.selectedGroupIdsRef.current.has(group.id)) {
           movingRects.set(group.id, { ...group.rect });
         }
       }
@@ -198,9 +208,9 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
           .filter((group) => movingRects.has(group.id))
           .flatMap((group) => group.cardIds)
       : [];
-    const targetIds = selected.has(cardId)
+    const targetIds = (selected.has(cardId)
       ? [...new Set([...selected, ...movingMemberIds])]
-      : [cardId];
+      : [cardId]).filter(id => !locked.has(id));
     // 통째로 옮기는 그룹 — 위의 '고른 rect 그룹'에 더해, 여러 장을 끌 때 살아 있는 멤버가 **전부** 끄는 대상에 든 그룹.
     //  그런 그룹은 프레임이 카드와 같이 가는 것이 맞다: rect 를 같이 옮기고, 멤버는 '빠른 이탈'과 놓을 때의 재배정에서 뺀다.
     //  안 그러면 Ctrl+A 로 전부 끌어 놓을 때 ① 카드가 같이 옮겨 온 옆 그룹의 **옛 자리**(시작 때 프레임)에 떨어져 그 그룹으로
@@ -211,6 +221,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const liveTargets = new Set(targetIds.filter((id) => cardsById.has(id)));
     if (liveTargets.size > 1) {
       for (const group of current.groupsRef.current) {
+        if (group.locked) continue;
         const live = group.cardIds.filter((id) => cardsById.has(id));
         if (!live.length || !live.every((id) => liveTargets.has(id))) continue;
         wholeGroupIds.add(group.id);
@@ -329,6 +340,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       speed: 0,
     };
     let relocated = false;
+    let resultDrag: ReturnType<NonNullable<UseSceneCardMoveOptions["nativeResultDrag"]>["prepare"]> = null;
+    let exporting = false;
 
     const move = (moveEvent: MouseEvent) => {
       if (!moved && Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4) {
@@ -336,6 +349,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
       const latest = optionsRef.current;
       if (!moved) {
+        resultDrag = latest.nativeResultDrag?.prepare(targetIds.flatMap(id => cardsById.has(id) ? [cardsById.get(id)!] : [])) ?? null;
         latest.setDraggingIds(targetIds);
         // 좌표를 넣기 **전에** 올린다 — 보드가 이 순간 손에 든 카드(카드 속이 쥐고 있는 객체)를 기억해 둔다
         if (!wholeBoard) latest.setMoveOrigins(origins);
@@ -343,6 +357,21 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
       moved = true;
       latest.scrollRef.current?.classList.add("dragging");
+      const box = latest.scrollRef.current?.getBoundingClientRect();
+      if (resultDrag && box && (moveEvent.clientX < box.left - 12 || moveEvent.clientX > box.right + 12
+        || moveEvent.clientY < box.top - 12 || moveEvent.clientY > box.bottom + 12)) {
+        exporting = true;
+        if (latest.nativeResultDrag?.discard()) {
+          resultNativeDragActive = true;
+          latest.nativeResultDrag.hint(targetIds, true);
+          void resultDrag.start().finally(() => {
+            resultNativeDragActive = false;
+            latest.nativeResultDrag?.hint([], false);
+          });
+          return;
+        }
+        exporting = false;
+      }
 
       const now = performance.now();
       const elapsed = now - velocityWindow.time;
@@ -409,6 +438,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     };
 
     const cleanupDrag = (dropped: boolean, discarded = false) => {
+      if (!exporting) { resultDrag?.cancel(); optionsRef.current.nativeResultDrag?.hint([], false); }
       const latest = optionsRef.current;
       latest.scrollRef.current?.classList.remove("dragging");
       endSceneDragPointer((dropped || discarded) && moved, discarded);

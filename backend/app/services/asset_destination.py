@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -15,15 +15,68 @@ from . import asset_io, asset_mounts, asset_paths, asset_tree, shared_connection
 from .path_safety import safe_join
 
 
-def validate_relative(value):
-    parts = value.replace("\\", "/").split("/")
-    if any(p in (".", "..") or re.search(r'[<>:"|?*\x00-\x1f]', p) for p in parts):
-        raise ValueError("unsafe_asset_destination")
-    if any(p.endswith((".", " ")) or re.fullmatch(r"(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", p) for p in parts):
-        raise ValueError("unsafe_asset_destination")
-    if value.startswith(("/", "\\")):
-        raise ValueError("unsafe_asset_destination")
-    return "/".join(p for p in parts if p)
+from .asset_destination_admission import validate_relative
+
+
+_ROOT_CHECK_TIMEOUT = 3.0
+_root_clock = time.monotonic
+_root_isdir = os.path.isdir
+_root_lock = threading.Lock()
+_root_checks = {}
+_root_unreachable = {}
+_root_late_success = {}
+
+
+def root_reachable(root):
+    """True: reachable, False: unavailable, None: all four probe slots occupied."""
+    key = asset_mounts.normalized_path(root)
+    with _root_lock:
+        now = _root_clock()
+        for cache in (_root_unreachable, _root_late_success):
+            for expired in [key for key, until in cache.items() if until <= now]:
+                del cache[expired]
+        if key in _root_late_success:
+            return True
+        if key in _root_unreachable or key in _root_checks:
+            return False
+        if len(_root_checks) >= 4:
+            return None
+        deadline = now + _ROOT_CHECK_TIMEOUT
+        done = threading.Event()
+        result = [False, None]
+
+        def probe():
+            reachable = False
+            try:
+                reachable = bool(_root_isdir(root))
+            except OSError:
+                pass
+            finally:
+                with _root_lock:
+                    finished = _root_clock()
+                    result[:] = [reachable, finished]
+                    if reachable and finished > deadline:
+                        _root_late_success[key] = finished + 600
+                        if len(_root_late_success) > 64:
+                            del _root_late_success[min(_root_late_success, key=_root_late_success.get)]
+                    _root_checks.pop(key, None)
+                    done.set()
+
+        thread = threading.Thread(target=probe, daemon=True, name='asset-root-check')
+        _root_checks[key] = thread
+    try:
+        thread.start()
+    except RuntimeError:
+        with _root_lock:
+            _root_checks.pop(key, None)
+            _root_unreachable[key] = _root_clock() + 30
+        return False
+    done.wait(max(0, deadline - _root_clock()))
+    with _root_lock:
+        if result[0] and result[1] is not None and result[1] <= deadline:
+            return True
+        _root_unreachable[key] = _root_clock() + 30
+        return False
 
 
 def register(conn, *, path, file_path, digest, size, media_type, owner, destination, name):
@@ -119,6 +172,57 @@ def _root_matches(row):
     return asset_mounts.normalized_path(current) == asset_mounts.normalized_path(row["root_path"])
 
 
+def copy_one(*, root, relative_dir, source, expected_size, expected_digest, original_name, target_name, recheck, remember_name):
+    root = Path(root)
+    destination = safe_join(root, relative_dir)
+    if destination is None or not destination.is_dir():
+        raise ValueError("asset_destination_unavailable")
+    source = Path(source)
+    stage = destination / (".asset-destination-" + uuid.uuid4().hex + ".part")
+    try:
+        digest, size = hashlib.sha256(), 0
+        with source.open("rb") as incoming, stage.open("xb") as outgoing:
+            for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
+                size += len(chunk)
+                if size > expected_size:
+                    raise ValueError("asset_content_changed")
+                digest.update(chunk)
+                outgoing.write(chunk)
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        if size != expected_size or digest.hexdigest() != expected_digest:
+            raise ValueError("asset_content_changed")
+        index = 1
+        while True:
+            name = target_name or (original_name if index == 1 else
+                f"{Path(original_name).stem}_{index}{Path(original_name).suffix}")
+            target = safe_join(root, relative_dir + "/" + name if relative_dir else name)
+            if target is None:
+                raise ValueError("unsafe_asset_destination")
+            recheck()
+            remember_name(name)
+            try:
+                with db.share_operation_write():
+                    try:
+                        os.link(stage, target)
+                    except FileExistsError:
+                        raise
+                    except OSError:
+                        if os.name != "nt":
+                            raise
+                        os.rename(stage, target)
+                break
+            except FileExistsError:
+                if target.stat().st_size == size and asset_io.sha256_file(target) == expected_digest:
+                    break
+                target_name = None
+                index += 1
+    finally:
+        stage.unlink(missing_ok=True)
+    asset_tree.invalidate_project_tree(root)
+    return name
+
+
 def process_one():
     with db.pinned_share_operation():
         owner = active_account.active_uid() or config.DEFAULT_WORKER_ID
@@ -141,60 +245,25 @@ def process_one():
                          (token, now + 600, row["sync_id"]))
         error = None
         try:
+            reachable = root_reachable(row['root_path'])
+            if reachable is not True:
+                raise ValueError('asset_root_check_busy' if reachable is None else 'asset_root_unreachable')
             if not _root_matches(row):
                 raise ValueError("asset_destination_changed")
-            root = Path(row["root_path"])
-            destination = safe_join(root, row["relative_dir"])
-            if destination is None or not destination.is_dir():
-                raise ValueError("asset_destination_unavailable")
-            source = Path(row["path"])
-            stage = destination / (".asset-destination-" + uuid.uuid4().hex + ".part")
-            try:
-                digest, size = hashlib.sha256(), 0
-                with source.open("rb") as incoming, stage.open("xb") as outgoing:
-                    for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
-                        size += len(chunk)
-                        if size > row["bytes"]:
-                            raise ValueError("asset_content_changed")
-                        digest.update(chunk)
-                        outgoing.write(chunk)
-                    outgoing.flush()
-                    os.fsync(outgoing.fileno())
-                if size != row["bytes"] or digest.hexdigest() != row["sha256"]:
-                    raise ValueError("asset_content_changed")
-                index = 1
-                while True:
-                    name = row["target_name"] or (row["original_name"] if index == 1 else
-                        f"{Path(row['original_name']).stem}_{index}{Path(row['original_name']).suffix}")
-                    target = safe_join(root, row["relative_dir"] + "/" + name if row["relative_dir"] else name)
-                    if target is None:
-                        raise ValueError("unsafe_asset_destination")
-                    if not _root_matches(row):
-                        raise ValueError("asset_destination_changed")
-                    with db.get_connection() as conn:
-                        changed = conn.execute("UPDATE asset_destination_outbox SET target_name=? WHERE sync_id=? AND lease_token=?",
-                                               (name, row["sync_id"], token)).rowcount
-                    if not changed or shared_connection.base_url() != origin:
-                        raise ValueError("asset_destination_changed")
-                    try:
-                        with db.share_operation_write():
-                            try:
-                                os.link(stage, target)
-                            except FileExistsError:
-                                raise
-                            except OSError:
-                                if os.name != "nt":
-                                    raise
-                                os.rename(stage, target)
-                        break
-                    except FileExistsError:
-                        if target.stat().st_size == size and asset_io.sha256_file(target) == row["sha256"]:
-                            break
-                        row["target_name"] = None
-                        index += 1
-            finally:
-                stage.unlink(missing_ok=True)
-            asset_tree.invalidate_project_tree(root)
+            def recheck():
+                if not _root_matches(row):
+                    raise ValueError("asset_destination_changed")
+
+            def remember_name(name):
+                with db.get_connection() as conn:
+                    changed = conn.execute("UPDATE asset_destination_outbox SET target_name=? WHERE sync_id=? AND lease_token=?",
+                                           (name, row["sync_id"], token)).rowcount
+                if not changed or shared_connection.base_url() != origin:
+                    raise ValueError("asset_destination_changed")
+
+            copy_one(root=row['root_path'], relative_dir=row['relative_dir'], source=row['path'],
+                     expected_size=row['bytes'], expected_digest=row['sha256'], original_name=row['original_name'],
+                     target_name=row['target_name'], recheck=recheck, remember_name=remember_name)
         except Exception as exc:
             error = str(exc) if isinstance(exc, ValueError) else "asset_destination_unavailable"
         with db.get_connection() as conn:

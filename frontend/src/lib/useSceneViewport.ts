@@ -17,6 +17,11 @@ import {
 import { setSceneZoomPct } from "./sceneZoomStore";
 import { subscribeDevicePixelRatio } from "./devicePixelRatio";
 import { swallowPanAuxClick } from "./useSceneCardMove";
+import { cameraAt, centerOf, sameCamera, type QuickmarkArea, type QuickmarkCenter } from "./quickmarks";
+
+/** 다른 페이지 퀵마크로 가는 일회성 요청 — 그 씬이 열려 카메라를 설치할 때 이 화면으로(SceneBoard 가 만든다, lib/quickmarks) */
+export interface ScenePageJump { seq: number; sceneId: string; center: QuickmarkCenter }
+const PAGE_JUMP_WAIT_FRAMES = 60; // 보드 크기를 못 재면(숨김·0 크기) 이만큼 프레임을 기다렸다가 버린다
 
 // 카메라 기록은 마지막 조작 뒤 이만큼 쉬었을 때 한 번 — 조작 도중의 기록이 씬 저장·공책 동기화를 거듭 일으켰다
 //  (2026-11-11 2,000장 CPU 4배 프로파일, docs/status/캔버스_카메라저장묶기_2026-11-11.md). 떠날 때(leaveCamera)는 바로.
@@ -56,6 +61,10 @@ interface UseSceneViewportOptions<O> {
   /** 지금 카드·그룹을 쥐고 있나 — 참이면 쉼 정리를 미룬다(끄는 중에 판을 다시 그리지 않게). 휠 직후 화면이 갱신되기 전에 끌기를
    *  시작하면 정리 예약이 끌기 시작보다 늦게 걸려 취소로는 못 막는다(독립 리뷰 P2). */
   isInteracting?: () => boolean;
+  /** 다른 페이지 퀵마크 요청(위 ScenePageJump). 씬이 바뀔 때 대상이 이 씬이면 들어온 카메라 대신 그 화면을 설치한다. */
+  pageJumpRef?: { current: ScenePageJump | null };
+  /** 설치 직전 다시 확인 — 대상이 아직 있고 관계가 정상인가(계정·맨 위 캔버스). 거짓이면 요청을 버린다. */
+  pageJumpValid?: (jump: ScenePageJump) => boolean;
 }
 
 /** 점 격자 층을 미는 양 — 한 칸 안(음수 팬도 0..cell), 화면 픽셀로 반올림. */
@@ -81,6 +90,8 @@ export function useSceneViewport<O = string>({
   shouldCommitView,
   cullSetChanged,
   isInteracting,
+  pageJumpRef,
+  pageJumpValid,
 }: UseSceneViewportOptions<O>) {
   const initialCamera = normalizedCamera(camera);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -129,6 +140,11 @@ export function useSceneViewport<O = string>({
   //  듣는 쪽이 없으면(GPU 판 꺼짐) 하는 일이 없다 — SceneBoard 를 다시 그리지 않는다. transitionMs = 화면 맞춤의 미끄러짐 시간(없으면 바로).
   const cameraListenersRef = useRef(new Set<(transitionMs: number) => void>());
   const cameraTransitionRef = useRef(0);
+  const pageJumpSourceRef = useRef(pageJumpRef);
+  pageJumpSourceRef.current = pageJumpRef;
+  const pageJumpValidRef = useRef(pageJumpValid);
+  pageJumpValidRef.current = pageJumpValid;
+  const pageJumpWaitRef = useRef<number | null>(null); // 보드 크기를 기다리는 프레임(위 PAGE_JUMP_WAIT_FRAMES)
 
   const getCamera = useCallback(
     (): SceneCamera => ({ z: zoomRef.current, x: panRef.current.x, y: panRef.current.y }),
@@ -174,6 +190,12 @@ export function useSceneViewport<O = string>({
   }, [flushCamera]);
   // 실제로 카메라가 바뀐 자리마다 — 대기 표시 + 유휴 타이머 다시 걸기. 대상 설치 전(첫 effect 전)·비활성이면 무시.
   const markCameraDirty = useCallback(() => {
+    // 다른 페이지 퀵마크가 보드 크기를 기다리는 중에 화면이 움직였다 — 나중에 사용자의 화면을 되돌리지 않게 그 요청을 버린다
+    if (pageJumpWaitRef.current !== null) {
+      cancelAnimationFrame(pageJumpWaitRef.current);
+      pageJumpWaitRef.current = null;
+      if (pageJumpSourceRef.current) pageJumpSourceRef.current.current = null;
+    }
     if (!activeRef.current || ownerRef.current === null) return;
     pendingCameraRef.current = { owner: ownerRef.current };
     armCameraSave();
@@ -448,24 +470,23 @@ export function useSceneViewport<O = string>({
     [applyTransform, getCamera, markCameraDirty, replaceCamera],
   );
 
-  const frameRects = useCallback(
-    (rects: readonly SceneWorldRect[], maxZoom: number) => {
-      const viewport = scrollRef.current?.getBoundingClientRect();
-      if (!viewport) return;
-      // 하단 프롬프트 도크가 보드를 덮은 만큼은 맞춤 영역에서 뺀다 — 안 빼면 보드 한가운데에 맞춘 카드의 아래쪽이 프롬프트 뒤에 놓인다.
-      //  도크의 높이를 그대로 빼지 않고 **보드의 위 끝에서 도크의 위 끝까지**를 쓴다(도크가 보드와 겹치지 않으면 보드 전체, 도크
-      //  아래의 여백은 맞출 수 없는 띠라 같이 빠진다). 영역이 위쪽으로 줄 뿐이라 가운데 맞춤 계산은 그대로다.
-      //  프롬프트를 접었을 때(.sl-hidden)는 줄이지 않는다 — 오른쪽 아래의 상태 줄 하나만 남아 보드 폭의 한 귀퉁이만 가리는데, 그
-      //  높이만큼 전체 폭을 줄이면 잃는 쪽이 더 크다.
-      const dockTop = document.querySelector(".sl-dockbar:not(.sl-hidden) .sl-dock")?.getBoundingClientRect().top;
-      // 0 이하(도크가 그려지지 않아 자리가 0 이거나 보드를 다 덮었다)면 줄일 영역이 없다 — 보드 전체에 맞춘다
-      const clear = dockTop === undefined ? viewport.height : dockTop - viewport.top;
-      const next = frameSceneRects(
-        rects,
-        { width: viewport.width, height: clear > 0 ? Math.min(viewport.height, clear) : viewport.height },
-        maxZoom,
-      );
-      if (!next) return;
+  // 맞춤·퀵마크가 쓰는 보드 영역 — 하단 프롬프트 도크가 보드를 덮은 만큼은 뺀다: 안 빼면 보드 한가운데에 맞춘 카드의 아래쪽이 프롬프트 뒤에 놓인다.
+  //  도크의 높이를 그대로 빼지 않고 **보드의 위 끝에서 도크의 위 끝까지**를 쓴다(도크가 보드와 겹치지 않으면 보드 전체, 도크
+  //  아래의 여백은 맞출 수 없는 띠라 같이 빠진다). 영역이 위쪽으로 줄 뿐이라 가운데 맞춤 계산은 그대로다.
+  //  프롬프트를 접었을 때(.sl-hidden)는 줄이지 않는다 — 오른쪽 아래의 상태 줄 하나만 남아 보드 폭의 한 귀퉁이만 가리는데, 그
+  //  높이만큼 전체 폭을 줄이면 잃는 쪽이 더 크다.
+  const clearArea = useCallback((): QuickmarkArea | null => {
+    const viewport = scrollRef.current?.getBoundingClientRect();
+    if (!viewport) return null;
+    const dockTop = document.querySelector(".sl-dockbar:not(.sl-hidden) .sl-dock")?.getBoundingClientRect().top;
+    // 0 이하(도크가 그려지지 않아 자리가 0 이거나 보드를 다 덮었다)면 줄일 영역이 없다 — 보드 전체에 맞춘다
+    const clear = dockTop === undefined ? viewport.height : dockTop - viewport.top;
+    return { width: viewport.width, height: clear > 0 ? Math.min(viewport.height, clear) : viewport.height };
+  }, []);
+
+  // 맞춤(F)·퀵마크 이동이 함께 쓰는 미끄러짐 — next 로 250ms 미끄러지고(GPU 판도 같은 시간) 카메라 저장을 예약한다.
+  const glideTo = useCallback(
+    (next: SceneCamera) => {
       cancelSettle(); // 휠 줌 뒤의 쉼 정리는 이 맞춤의 범위로 다시 판정한다
       // 가운데 버튼으로 끄는 도중이면 지금 보이는 자리를 먼저 전환 없이 접고 그 스타일을 확정한 뒤 미끄러진다 — 밀어 둔 translate 를
       //  지운 채 미끄러지면 끌기 시작 자리로 튀었다가 맞춤 자리로 갔다. CSS 전환은 마지막으로 확정된 스타일에서 출발하므로 접은 뒤
@@ -497,6 +518,31 @@ export function useSceneViewport<O = string>({
     [applyTransform, cancelSettle, markCameraDirty, replaceCamera],
   );
 
+  const frameRects = useCallback(
+    (rects: readonly SceneWorldRect[], maxZoom: number) => {
+      const area = clearArea();
+      if (!area) return;
+      const next = frameSceneRects(rects, area, maxZoom);
+      if (next) glideTo(next);
+    },
+    [clearArea, glideTo],
+  );
+
+  // 퀵마크 — 지금 화면(도크 뺀 영역 가운데의 월드 좌표·배율) / 그 화면으로 미끄러지기. 영역을 못 재면 null·"none", 이미 그 화면이면 "same".
+  const getQuickmarkCenter = useCallback((): QuickmarkCenter | null => {
+    const area = clearArea();
+    return area && area.width > 0 && area.height > 0 ? centerOf(getCamera(), area) : null;
+  }, [clearArea, getCamera]);
+  const jumpToCenter = useCallback((center: QuickmarkCenter): "moved" | "same" | "none" => {
+    const area = clearArea();
+    if (!area || area.width <= 0 || area.height <= 0) return "none";
+    const next = cameraAt(center, area, clampSceneZoom);
+    if (sameCamera(next, getCamera())) return "same";
+    glideTo(next);
+    return "moved";
+  }, [clearArea, getCamera, glideTo]);
+  const isPanning = useCallback(() => panningRef.current, []);
+
   // 툴바 −/+ — 휠 줌과 같은 한 단계(×1.1) 규칙을 화면 중앙 기준으로 적용.
   const stepZoom = useCallback(
     (dir: 1 | -1) => {
@@ -518,8 +564,8 @@ export function useSceneViewport<O = string>({
   );
 
   const beginPan = useCallback(
-    (event: ScenePanStartEvent, beginDrag: BeginSceneDrag, settleDrag?: () => void) => {
-      if (event.button !== 1) return false;
+    (event: ScenePanStartEvent, beginDrag: BeginSceneDrag, settleDrag?: () => void, leftButton = false) => {
+      if (event.button !== 1 && !(leftButton && event.button === 0)) return false;
       event.preventDefault();
       cancelSettle(); // 누르는 순간 — 휠 줌 뒤의 쉼 정리가 끄는 중에 판을 다시 그리지 않게(손 뗄 때의 정리가 맡는다)
       const startX = event.clientX;
@@ -556,7 +602,7 @@ export function useSceneViewport<O = string>({
       // 놓는 순간(up)에만 삼킨다 — 놓친 끌기를 다음 누름이 정리할 때(onCancel)는 그 놓기의 auxclick 이 이미 지나갔다(Codex 66회차 리뷰)
       beginDrag(move, () => {
         finish();
-        if (moved) swallowPanAuxClick();
+        if (moved && event.button === 1) swallowPanAuxClick();
       }, finish);
       // 끌기를 연 뒤에 표시한다 — beginDrag 가 놓친 앞 끌기를 끝내며 그 finish 가 팬 표시를 지우므로. 새 조작이 걸린 기록 예약을 미룬다.
       panningRef.current = true;
@@ -676,7 +722,38 @@ export function useSceneViewport<O = string>({
     lodShowTimerRef.current = undefined;
     scrollRef.current?.removeAttribute("data-lod-low");
     applyTransform();
-  }, [sceneId, applyTransform, cancelSettle, replaceCamera]);
+    // 다른 페이지 퀵마크(SceneBoard)가 이 씬을 연 것이면 들어온 카메라 대신 그 화면 — 새 owner 를 설치한 뒤라 기록도 이 씬으로 간다.
+    //  요청은 다음 작업에서 지운다: StrictMode 는 같은 커밋에서 이 효과를 한 번 더 돌리는데, 그때도 같은 화면을 다시 설치해야 한다(Codex 4차).
+    const source = pageJumpSourceRef.current;
+    const jump = source?.current;
+    if (source && jump) {
+      if (jump.sceneId !== sceneId) source.current = null; // 다른 씬이 열렸다 — 그 요청은 끝났다
+      else {
+        const install = (frames: number) => {
+          pageJumpWaitRef.current = null;
+          if (source.current !== jump) return;
+          if (pageJumpValidRef.current && !pageJumpValidRef.current(jump)) { source.current = null; return; }
+          const area = clearArea();
+          if (!area || area.width <= 0 || area.height <= 0) {
+            // 보드 크기를 아직 못 잰다 — 몇 프레임 기다린다(그사이 화면이 움직이면 markCameraDirty 가 요청을 버린다)
+            if (frames < PAGE_JUMP_WAIT_FRAMES) pageJumpWaitRef.current = requestAnimationFrame(() => install(frames + 1));
+            else source.current = null;
+            return;
+          }
+          replaceCamera(cameraAt(jump.center, area, clampSceneZoom));
+          applyTransform();
+          markCameraDirty();
+          window.setTimeout(() => { if (source.current === jump) source.current = null; }, 0);
+        };
+        install(0);
+      }
+    }
+    return () => {
+      if (pageJumpWaitRef.current === null) return;
+      cancelAnimationFrame(pageJumpWaitRef.current);
+      pageJumpWaitRef.current = null;
+    };
+  }, [sceneId, applyTransform, cancelSettle, replaceCamera, clearArea, markCameraDirty]);
 
   useEffect(
     () => () => {
@@ -729,5 +806,8 @@ export function useSceneViewport<O = string>({
     stepZoom,
     beginPan,
     leaveCamera,
+    getQuickmarkCenter,
+    jumpToCenter,
+    isPanning,
   };
 }

@@ -424,6 +424,7 @@ export interface NotebookSyncResult {
   visibleChanged: boolean;
   reason?: string;
   sceneIds?: string[];
+  unmatchedSceneIds?: string[];
 }
 export interface NotebookStartOffer {
   kind: "confirm"; id: string; account: string; count: number; hubCount: number; provenanceFingerprint: string; localFingerprint: string; bookFingerprint: string;
@@ -721,15 +722,17 @@ export function syncSceneNotebook(options: { fresh?: boolean; startApproval?: No
   if (inFlight) return inFlight;
   const account = getAccountNamespace(); // runNotebookSync 가 같은 틱에 잡는 계정과 같다
   takeNotebookOwnershipBlock();
-  inFlight = runNotebookSync(options.startApproval).then(async (result) => {
+  const unmatched = new Set<string>();
+  inFlight = runNotebookSync(options.startApproval, unmatched).then(async (result) => {
     if (takeNotebookOwnershipBlock() && getSceneWindows().length && account === getAccountNamespace()
-      && await collectCanvasForWriter(4500) && account === getAccountNamespace()) result = await runNotebookSync(options.startApproval);
+      && await collectCanvasForWriter(4500) && account === getAccountNamespace()) result = await runNotebookSync(options.startApproval, unmatched);
+    if (unmatched.size) result = { ...result, unmatchedSceneIds: [...unmatched] };
     resultListeners.forEach((fn) => fn(result, account));
     return result;
   }).finally(() => { inFlight = null; });
   return inFlight;
 }
-async function runNotebookSync(approval?: NotebookStartApproval): Promise<NotebookSyncResult> {
+async function runNotebookSync(approval?: NotebookStartApproval, unmatched = new Set<string>()): Promise<NotebookSyncResult> {
   const provided = tokenProvider();
   const lease = provided ? { ...provided } : null;
   const account = getAccountNamespace(), epoch = providerEpoch;
@@ -766,6 +769,7 @@ async function runNotebookSync(approval?: NotebookStartApproval): Promise<Notebo
   }
   const getBook = async () => {
     const book = parseBook(await request<HubBook>("notebook?project_id="));
+    book.skipped?.forEach(id => unmatched.add(id));
     for (const row of book.items) if (await fingerprint(row.data) !== row.base.hash) throw new Error("invalid_notebook_hash");
     check(); return book;
   };
@@ -1004,6 +1008,7 @@ async function runNotebookSync(approval?: NotebookStartApproval): Promise<Notebo
           };
           if (!(await writeNotebookProgress(account, "write", null, pending, guard))) throw new Error("local_store_failed");
         }
+        pending.tooBig.forEach(id => unmatched.add(id));
         const receipts: Receipt[] = [];
         for (let index = 0; index < pending.requests.length; index++) {
           let payload = pending.requests[index];
@@ -1023,11 +1028,14 @@ async function runNotebookSync(approval?: NotebookStartApproval): Promise<Notebo
                 (r.status !== "too_big" && (!r.target_id || !validBase(r.base, receipt.history_id)))) ||
               receipt.deletes.some((r, i) => r.id !== payload.deletes[i].id || r.intent_id !== payload.deletes[i].intent_id || !["deleted", "kept"].includes(r.status) || (r.base && !validBase(r.base, receipt.history_id)))) throw new Error("invalid_receipt");
           receipts.push(receipt);
+          receipt.results.filter(result => result.status === "copied" || result.status === "too_big").forEach(result => unmatched.add(result.id));
+          receipt.deletes.filter(result => result.status === "kept").forEach(result => unmatched.add(result.id));
           if (receipt.mcp_done && (!Array.isArray(receipt.mcp_done) || receipt.mcp_done.some((id) => !payload.mcp_complete?.includes(id) || !payload.upserts.some((up) =>
             (JSON.parse(up.data) as Scene).mcpAttachmentReceipts?.includes(id) && receipt.results.some((r) => r.id === up.id && r.target_id === up.id && ["saved", "same"].includes(r.status)))))) throw new Error("invalid_mcp_receipt");
 
         }
         const received = await getBook();
+        received.skipped?.forEach(id => unmatched.add(id));
         if (received.restore_generation !== pending.restoreGeneration) continue;
         if (received.history_id !== pending.history || received.notebook_id !== pending.notebookId) continue;
         const results = new Map(receipts.flatMap((r) => r.results).map((r) => [r.id, r]));

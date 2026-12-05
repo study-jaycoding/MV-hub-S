@@ -58,7 +58,7 @@ async function mountBoard(scene: Scene, gens: Generation[] = [], props: Partial<
   await settle();
 }
 async function openResults() {
-  const badge = [...view.container.querySelectorAll("button")].find((el) => el.textContent === `▤ ${resultScene.cards[0].genIds!.length}`);
+  const badge = [...view.container.querySelectorAll("button.scene-multi-badge")].find((el) => el.textContent === `${resultScene.cards[0].genIds!.length}`);
   expect(badge, "결과 수 배지").toBeTruthy();
   act(() => { badge!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   await settle();
@@ -125,6 +125,53 @@ it("창 없이 '결과 창 열림' 상태만 남은 경우에는 Ctrl+C 가 막�
   expect(document.querySelector(".scene-varwin")).toBeNull();
   expect(key(document.body, { key: "c", code: "KeyC", ctrlKey: true }).defaultPrevented).toBe(true);
   expect(onCopy).toHaveBeenCalledTimes(1);
+});
+
+// ── 시안 ⑱ ⑤(Jay 12-04 I·U 넓히기) ──
+it("I — 결과 있는 노드 하나를 고르고 누르면 '생성 결과' 창이 노드에 보이던 결과를 고른 채 뜨고, U 는 창만 닫는다(노드는 고른 채)", async () => {
+  await mountBoard({ ...resultScene, cards: [{ ...resultScene.cards[0], genId: "b" }] }, [gen("a", 0), gen("b", 1)]);
+  pickBoardCard("results");
+  expect(key(document.body, { key: "i", code: "KeyI" }).defaultPrevented).toBe(true);
+  await settle();
+  expect(windowEl(), "결과 창").toBeTruthy();
+  const chosen = [...view.container.querySelectorAll<HTMLElement>(".scene-varwin .gen-cell")]
+    .filter((one) => one.querySelector(".card.selected")).map((one) => one.dataset.id);
+  expect(chosen).toEqual(["b"]);
+  expect(key(document.body, { key: "u", code: "KeyU" }).defaultPrevented).toBe(true);
+  await settle();
+  expect(windowEl()).toBeNull();
+  expect(boardCard("results").classList.contains("sel")).toBe(true);
+});
+
+it("I — 노드에 보이던 결과가 툴바 필터에 안 맞아도 창에 보이고 골라진다(Codex 묶음 리뷰 10 [3])", async () => {
+  const red = { ...gen("a", 0), color: "#ff453a" }, blue = { ...gen("b", 1), color: "#0a84ff" };
+  await mountBoard({ ...resultScene, cards: [{ ...resultScene.cards[0], genId: "b" }] }, [red, blue], { colorFilter: new Set(["#ff453a"]) });
+  pickBoardCard("results");
+  key(document.body, { key: "i", code: "KeyI" });
+  await settle();
+  const chosen = [...view.container.querySelectorAll<HTMLElement>(".scene-varwin .gen-cell")]
+    .filter((one) => one.querySelector(".card.selected")).map((one) => one.dataset.id);
+  expect(chosen).toEqual(["b"]);
+});
+
+it("GPU 보기 모드에서도 '생성 결과' 창이 떠 있으면 U 는 창만 닫고(위 페이지로 가지 않음) I 는 쉰다(Codex 묶음 리뷰 10 [4])", async () => {
+  const { useSceneKeyboardShortcuts } = await import("../src/lib/useSceneKeyboardShortcuts");
+  type Actions = Parameters<typeof useSceneKeyboardShortcuts>[0];
+  let popup = true;
+  const onPopupUp = vi.fn(() => true), onUp = vi.fn(() => true), onEnter = vi.fn(() => true);
+  const actions = new Proxy({ isFrozen: () => false, isTextEditing: () => false, isPopupOpen: () => popup, isPickerOpen: () => false,
+    selectionCount: () => 1, isViewMode: () => true, onPopupUp, onUp, onEnter },
+  { get: (target, name) => (name in target ? target[name as keyof typeof target] : () => { throw new Error(`unexpected action: ${String(name)}`); }) }) as unknown as Actions;
+  function Harness() { useSceneKeyboardShortcuts(actions); return null; }
+  act(() => view.root.render(<Harness />));
+  expect(key(document.body, { key: "u", code: "KeyU" }).defaultPrevented).toBe(true);
+  expect(onPopupUp).toHaveBeenCalledTimes(1);
+  expect(onUp).not.toHaveBeenCalled();
+  expect(key(document.body, { key: "i", code: "KeyI" }).defaultPrevented).toBe(false);
+  expect(onEnter).not.toHaveBeenCalled();
+  popup = false;
+  expect(key(document.body, { key: "u", code: "KeyU" }).defaultPrevented).toBe(true); // 창이 없으면 전처럼 위 페이지로
+  expect(onUp).toHaveBeenCalledTimes(1);
 });
 
 // ── R27 ──

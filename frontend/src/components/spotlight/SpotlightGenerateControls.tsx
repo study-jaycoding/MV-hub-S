@@ -57,7 +57,7 @@ export function SpotlightGenerateControls({
         disabled={busy || !!blockedReason}
         onClick={onSubmit}
       >
-        {busy ? "생성 중…" : "Generate"}{" "}
+        {busy ? "생성 중" : "Generate"}{" "}
         <span className="sl-sparkle">✦</span>
         {/* 장수는 글자에 붙이지 않고 크레딧 배지 오른쪽 위 빨간 숫자로(Jay 2026-10-28 시안 B) — 견적이 없어도 숫자는 남는다 */}
         <span className="sl-cost-wrap">

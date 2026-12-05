@@ -67,6 +67,7 @@ def strip_transfer_secrets(db_path: Path) -> None:
         compact = scrub_hf_org_usage_connection(c)
         compact = compact or origin_scrubbed
         compact = scrub_hf_balance_connection(c) or compact
+        compact = scrub_generation_asset_destinations(c) or compact
         c.execute('SAVEPOINT legacy_secrets')
         try:
             for k in SESSION_KEYS:
@@ -106,6 +107,7 @@ def scrub_test_snapshot_db(db_path: Path, *, create_test_admin: bool) -> None:
         compact = scrub_hf_org_usage_connection(conn)
         compact = compact or origin_scrubbed
         compact = scrub_hf_balance_connection(conn) or compact
+        compact = scrub_generation_asset_destinations(conn) or compact
         if _table_exists(conn, "app_setting"):
             for k in SESSION_KEYS:
                 conn.execute("DELETE FROM app_setting WHERE key=?", (k,))
@@ -136,6 +138,32 @@ def scrub_test_snapshot_db(db_path: Path, *, create_test_admin: bool) -> None:
         conn.execute("COMMIT")
 
         _compact_scrubbed_copy(conn, changed=compact)
+
+
+def scrub_generation_asset_destinations(conn: sqlite3.Connection) -> bool:
+    """Copy-only cleanup: a restored PC must never resume another PC's copies."""
+    conn.execute('PRAGMA secure_delete=ON')
+    if not _table_exists(conn, 'generation_asset_destination'):
+        return False
+    if _table_exists(conn, 'gen_request'):
+        for request_id, raw in conn.execute('SELECT id,payload FROM gen_request').fetchall():
+            payload = json.loads(raw)
+            changed = False
+            for key in ('_canvas_contract', '_idempotency_contract'):
+                create = (payload.get(key) or {}).get('create')
+                if isinstance(create, dict) and 'asset_destinations' in create:
+                    del create['asset_destinations']
+                    changed = True
+            if changed:
+                conn.execute('UPDATE gen_request SET payload=? WHERE id=?', (json.dumps(payload, ensure_ascii=False), request_id))
+            stored = json.loads(conn.execute('SELECT payload FROM gen_request WHERE id=?', (request_id,)).fetchone()[0])
+            for key in ('_canvas_contract', '_idempotency_contract'):
+                if 'asset_destinations' in ((stored.get(key) or {}).get('create') or {}):
+                    raise RuntimeError('Generation asset destination contract remains in copy')
+    conn.execute('DELETE FROM generation_asset_destination')
+    if conn.execute('SELECT COUNT(*) FROM generation_asset_destination').fetchone()[0]:
+        raise RuntimeError('Generation asset destinations remain in copy')
+    return True  # Compact even an empty table to remove older deleted-page bytes.
 
 
 def scrub_comfy_origins(conn: sqlite3.Connection) -> bool:

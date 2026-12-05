@@ -128,3 +128,40 @@ it("Tab 노드 선택기: Tab 으로 닿은 항목에서 Enter 를 누르면 그
   expect(q(".scene-nodepick")).toBeNull(); // 선택기는 닫히고
   expect(view.container.querySelectorAll(".scene-card").length).toBe(before + 1); // 노드가 하나 생겼다
 });
+
+async function openPicker() {
+  await mountBoard({ id: "picker", name: "캔버스", created_at: 1, edges: [], cards: [] } as Scene);
+  act(() => board().dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 50 })));
+  act(() => board().dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+  return q('.scene-nodepick-search input') as HTMLInputElement;
+}
+function queryPicker(input: HTMLInputElement, value: string) {
+  act(() => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("찾기는 자동 초점 없이 열리고 Tab 뒤 N 단축키는 바로 카드를 만든다", async () => {
+  const input = await openPicker(); expect(document.activeElement).not.toBe(input);
+  act(() => board().dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true })));
+  expect(q(".scene-nodepick")).toBeNull(); expect(view.container.querySelectorAll(".scene-card")).toHaveLength(1);
+});
+
+it("찾기 칸의 필터·Enter·Esc·한글 조합·0건을 처리하고 다시 열면 검색어를 비운다", async () => {
+  const input = await openPicker();
+  const first = q(".scene-nodepick-name")!.textContent!;
+  queryPicker(input, first); expect(q(".scene-nodepick-name")!.textContent).toBe(first);
+  const count = view.container.querySelectorAll(".scene-nodepick-item").length;
+  expect(count).toBeGreaterThan(0);
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true })));
+  expect(q(".scene-nodepick")).not.toBeNull(); expect(view.container.querySelectorAll(".scene-card")).toHaveLength(0);
+  queryPicker(input, "없는종류찾기"); expect(view.container.querySelectorAll(".scene-nodepick-item")).toHaveLength(0);
+  key("Enter", input); expect(q(".scene-nodepick")).not.toBeNull();
+  queryPicker(input, first); key("Enter", input);
+  expect(q(".scene-nodepick")).toBeNull(); expect(view.container.querySelectorAll(".scene-card")).toHaveLength(1);
+  act(() => { board().focus(); board().dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
+  expect((q('.scene-nodepick-search input') as HTMLInputElement).value).toBe("");
+  key("Escape", q('.scene-nodepick-search input')!); expect(q(".scene-nodepick")).toBeNull();
+});

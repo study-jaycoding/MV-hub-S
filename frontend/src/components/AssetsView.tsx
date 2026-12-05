@@ -2,8 +2,9 @@
 //  · 메이슨리(핀터레스트형) 그리드 + 리스트 토글, 크기 조절 슬라이더
 //  · 영상 호버 자동재생 + 미디어 호버 오버레이(정보·미리보기·다운로드)
 //  · 좌측 폴더 트리는 유지. 셀 휠클릭=정보, 클릭=미리보기.
-import { isKeyHandled } from "../lib/keyHandled";
+import { isKeyHandled, markKeyHandled } from "../lib/keyHandled";
 import { activationKeyOwned, backgroundKeysBlocked, isTypingTarget, useLooseKeys } from "../lib/keyGate";
+import { inOutKey } from "../lib/useLibraryInOut";
 import { cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
@@ -34,8 +35,14 @@ import { loadDisabledAssets, toggleDisabledAssets } from "../lib/deactivated";
 import { AssetsCrumbBar } from "./assets/AssetsCrumbBar";
 import { AssetsSidebar } from "./assets/AssetsSidebar";
 import { AssetFolderGrid } from "./assets/AssetFolderGrid";
+import { AssetFolderPeek } from "./assets/AssetFolderPeek";
 import { AssetFolderTabs } from "./assets/AssetFolderTabs";
 import { AssetGraphView } from "./assets/graph/AssetGraphView";
+import type { Quickmark, QuickmarkCenter } from "../lib/quickmarks";
+
+// 퀵마크가 가리키는 폴더가 지금 트리에 있나(빈 폴더도 있는 것) — 없는 폴더로 들어가 빈 화면을 보이지 않게
+const folderExists = (nodes: AssetNode[], path: string): boolean =>
+  !path || nodes.some((n) => n.type === "dir" && (n.path === path || (path.startsWith(n.path + "/") && !!n.children && folderExists(n.children, path))));
 import { graphCards } from "./assets/graph/assetGraphModel";
 import { assetFolderGroups, FOLDER_SORT_FIELDS } from "./assets/assetFolderGroups";
 import { useAssetFolderTabs, type AssetFolderLayout } from "./assets/useAssetFolderTabs";
@@ -50,6 +57,7 @@ import {
   assetCellThumbPx,
   assetPreviewTarget,
   copyAssetFiles,
+  filterAssetFiles,
   toggleAssetDateSelection,
   type AssetSortDir,
   type AssetSortField,
@@ -170,8 +178,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
       return n;
     });
   }, []);
-  const place = JSON.stringify([myId, workspaceId ?? "", project,
-    dir.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "")]);
+  const placeDir = dir.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+  const place = JSON.stringify([myId, workspaceId ?? "", project, placeDir]);
   const fileView = usePlaceView(LS, place, {
     layout: LS.get("layout", "grid") === "list" ? "list" : "grid",
     group: LS.get("groupByDate", "0") === "1",
@@ -287,7 +295,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     canLeave: () => canLeaveCommentRef.current(),
     apply: (view) => {
       pendingTabScroll.current = view.scrollTop;
-      setDir(view.dir); setQuery(view.query); setTypeFilter(view.typeFilter);
+      setDir(view.dir); setTypeFilter(view.typeFilter); // 검색어는 탭마다가 아니라 한 값(지우기 전까지 남김, Jay 12-04)
       setActiveColors(view.activeColors); setActiveTags(view.activeTags);
       setSourceOnly(view.sourceOnly); setCommentOnly(view.commentOnly); setGrayOn(view.grayOn);
       setSortField(view.sortField); setSortDir(view.sortDir);
@@ -351,7 +359,15 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
 
   const folderGroups = useMemo(() => assetFolderGroups(displayTree, dir, files, project, { field: folderSortField, dir: folderSortDir }),
     [displayTree, dir, files, project, folderSortField, folderSortDir]);
-  const canShowFolders = folderGroups.groups.length > 0 && !isResolveLibraryRoot;
+  // 우클릭 폴더 창(Jay 12-04 시안 ⑱ ④) — path = 창의 폴더, here = 창을 연 파일('방금 누른 카드'). 창 안 = 그 폴더 아래 파일 전부(지금 필터 그대로)
+  const [folderPeek, setFolderPeek] = useState<{ path: string; here: string | null } | null>(null);
+  const peekFiles = useMemo(() => folderPeek ? filterAssetFiles({
+    tree: displayTree, dir: folderPeek.path, query, meta, searchActive, activeColors, sourceOnly, commentOnly, activeTags, typeFilter,
+    grayOn, disabledAssets, groupByDate, sortField, sortDir,
+  }) : [], [folderPeek, displayTree, query, meta, searchActive, activeColors, sourceOnly, commentOnly, activeTags, typeFilter,
+    grayOn, disabledAssets, groupByDate, sortField, sortDir]);
+  useLayoutEffect(() => setFolderPeek(null), [project]);
+  const canShowFolders =folderGroups.groups.length > 0 && !isResolveLibraryRoot;
   const rememberedFolderMode = parsePlaceViews(LS.loadJSON(PLACE_VIEWS_KEY))[place]?.folders;
   // 혼합 폴더의 기본은 전체지만, 사용자가 누른 폴더 보기는 현재 경로에서 우선한다.
   const showFolders = folderMode && canShowFolders
@@ -398,8 +414,9 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     const s = LS.loadJSON<{ key: string; top: number }>("scroll");
     el.scrollTop = pendingTabScroll.current ?? backTop ?? (s && s.key === scrollKey ? s.top || 0 : 0);
     pendingTabScroll.current = null;
-    if (backTo?.key === folderGridKey) {
-      [...el.querySelectorAll<HTMLElement>("[data-folder-path]")].find((card) => card.getAttribute("data-folder-path") === backTo.path)?.scrollIntoView?.({ block: "nearest" });
+    if (backTo?.key === folderGridKey) { // 폴더 카드, 또는 I·U 로 고른 파일 카드(폴더 보기의 직접 파일)
+      [...el.querySelectorAll<HTMLElement>("[data-folder-path], [data-file-path]")]
+        .find((card) => (card.getAttribute("data-folder-path") ?? card.getAttribute("data-file-path")) === backTo.path)?.scrollIntoView?.({ block: "nearest" });
       setBackTo(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -694,6 +711,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     dropActive,
     importing,
     localImports,
+    importFiles,
+    importGenerations,
     onZoneDragEnter,
     onZoneDragLeave,
     onZoneDragOver,
@@ -907,15 +926,43 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
 
   const enterFolder = useCallback((path: string) => {
     if (!canLeaveCommentRef.current()) return false;
-    setCommentPath(null); setTagEditPath(null); setQuery(""); setDir(path);
+    setCommentPath(null); setTagEditPath(null); setDir(path); // 검색어는 남긴다 — 옮긴 폴더 안에서 같은 값을 찾는다(Jay 12-04)
     return true;
   }, []);
+
+  // 어셋 그래프 퀵마크(Jay 12-02, docs/status/캔버스_퀵마크_2026-12-02.md) — 프로젝트마다 번호 5개. 다른 폴더 번호면 그 폴더로 들어가고 새 그래프가 그 화면으로
+  //  시작한다. 미리 그 폴더의 기록을 고쳐 쓰지 않고 일회성 요청으로 들고 있다가 실제로 들어갔을 때만 쓴다(못 떠나면 버림 — Codex 3차).
+  const quickmarkScope = `graph:${JSON.stringify([myId, workspaceId ?? "", project])}`;
+  const [graphQuickmark, setGraphQuickmark] = useState<{ seq: number; from: string; place: string; folders: boolean; n: number; center: QuickmarkCenter; sub?: string } | null>(null);
+  const graphQuickmarkSeq = useRef(0);
+  const onGraphQuickmarkFolder = (n: number, mark: Quickmark): "moved" | "missing" | "refused" => {
+    if (!folderExists(displayTree, mark.at)) return "missing";
+    const request = { seq: ++graphQuickmarkSeq.current, from: place, place: JSON.stringify([myId, workspaceId ?? "", project, mark.at]),
+      folders: showFolders, n, center: mark, sub: mark.at.split("/").pop() || project };
+    setGraphQuickmark(request);
+    if (!enterFolder(mark.at)) { setGraphQuickmark(null); return "refused"; }
+    return "moved";
+  };
+  // 들어간 자리에서 그래프를 켜고 모음/전체는 떠날 때 값으로 — 그 자리에 적힌 보기가 앞서면 격자로 열리거나 카드 종류가 바뀐다(Codex 3차).
+  //  칠하기 전에 맞춘다(격자가 한 번 번쩍이지 않게). 다른 자리로 또 옮겨 가면 요청은 끝난 것이다.
+  useLayoutEffect(() => {
+    const request = graphQuickmark;
+    if (!request) return;
+    if (request.place !== place) {
+      if (place !== request.from) setGraphQuickmark(null);
+      return;
+    }
+    if (!graphView) setGraphView(true);
+    setFolderMode(request.folders);
+    setFolderModePath(`${project}|${dir}`);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [place, graphQuickmark]);
 
   useEffect(() => {
     const onBackspace = (e: KeyboardEvent) => {
       if (e.key !== "Backspace" || e.defaultPrevented || isKeyHandled(e)
         || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing
-        || isTypingTarget(e.target) || backgroundKeysBlocked() || !dir) return;
+        || isTypingTarget(e.target) || backgroundKeysBlocked() || !dir || folderPeek) return;
       e.preventDefault();
       const parts = dir.replace(/\\/g, "/").split("/").filter(Boolean);
       const up = parts.slice(0, -1).join("/");
@@ -924,7 +971,98 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     // 폴더 카드가 사라져 초점이 BODY에 남거나 빈 폴더여도 같은 이동 키를 받는다.
     window.addEventListener("keydown", onBackspace);
     return () => window.removeEventListener("keydown", onBackspace);
-  }, [dir, enterFolder, project]);
+  }, [dir, enterFolder, project, folderPeek]);
+
+  // I(안으로)·U(밖으로)(Jay 12-04 시안 ⑱ 추천 기본값) — I = 폴더 보기에서 고른 폴더 카드 안으로(고른 카드는 그 격자가 쥔다 → onIn) ·
+  //  '전체'에서 고른 파일 하나가 하위 폴더 것이면 그 폴더로(그 파일 고른 채). 그 파일의 폴더를 이미 보고 있으면 아무 일 없음(맨 안쪽).
+  //  U = I 로 온 자리면 직전 폴더(나온 카드·파일을 고른 채) · 아니면 위 폴더(지나온 카드 고름 — Backspace 와 같다) · 맨 위 한 층(assets)이면
+  //  아무 일 없음. 쌓아 둔 I 는 자리 열쇠로 맞춰 보고, 다른 길(트리·Backspace·탭)로 옮겨 온 자리에서 U 를 누르면 버린다.
+  //  고르기: 폴더 보기면 backTo(새 격자가 고른 채 선다), 파일 격자면 filePick(아래 효과가 번호로 고르고 보이게).
+  const inOutStack = useRef<{ to: string; back: string; pick: string }[]>([]);
+  const inOutPend = useRef<{ from: string; to: string } | null>(null); // I·U 로 옮기는 중(아직 그 자리에 닿지 않음)
+  // 쌓아 둔 I 는 I·U 로 닿은 자리에 머무는 동안만 산다 — 다른 길(트리·Backspace·탭·그래프)로 자리가 바뀌면 버린다. 트리로 다른 데 갔다가 I 로
+  //  왔던 폴더에 다시 와도 U 는 위 폴더다(Codex 묶음 리뷰 10 [2] — 전엔 옛 출발지로 건너뛰었다).
+  useEffect(() => {
+    const pend = inOutPend.current;
+    inOutPend.current = null;
+    if (pend?.to === folderGridKey) return;
+    const top = inOutStack.current[inOutStack.current.length - 1];
+    if (top && top.to !== folderGridKey) inOutStack.current = [];
+  }, [folderGridKey]);
+  const [filePick, setFilePick] = useState<{ key: string; from: string; path: string } | null>(null);
+  const moveTo = (path: string, pick: string | null) => {
+    if (!enterFolder(path)) return false;
+    const key = `${project}|${path}`;
+    if (pick) {
+      setBackTo({ key, path: pick });
+      setFilePick({ key, from: folderGridKey, path: pick });
+    }
+    return true;
+  };
+  const enterFolderIn = (path: string) => {
+    const back = dir;
+    if (!moveTo(path, null)) return;
+    inOutStack.current.push({ to: `${project}|${path}`, back, pick: path });
+    inOutPend.current = { from: folderGridKey, to: `${project}|${path}` };
+  };
+  const inOutKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  inOutKeyRef.current = (e) => {
+    const way = folderPeek || graphMode || isResolveLibraryRoot ? null : inOutKey(e);
+    if (!way) return;
+    const here = folderGridKey;
+    const cur = placeDir;
+    if (way === "in") {
+      if (showFolders) return; // 폴더 보기의 I 는 격자 몫(onIn)
+      const [idx] = selected.size === 1 ? [...selected] : [];
+      const file = idx === undefined ? undefined : files[idx];
+      if (!file) return;
+      const parent = file.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+      if (parent === cur) return; // 맨 안쪽(추천 2)
+      e.preventDefault();
+      markKeyHandled(e);
+      if (!moveTo(parent, file.path)) return;
+      inOutStack.current.push({ to: `${project}|${parent}`, back: dir, pick: file.path });
+      inOutPend.current = { from: here, to: `${project}|${parent}` };
+      return;
+    }
+    const top = inOutStack.current[inOutStack.current.length - 1];
+    if (top && top.to === here) {
+      e.preventDefault();
+      markKeyHandled(e);
+      if (!moveTo(top.back, top.pick)) return;
+      inOutStack.current.pop();
+      inOutPend.current = { from: here, to: `${project}|${top.back}` };
+      return;
+    }
+    inOutStack.current = [];
+    const parts = cur.split("/").filter(Boolean);
+    if (parts.length <= 1) return; // 맨 위 한 층(추천 4 — 어셋 = assets 까지)
+    e.preventDefault();
+    markKeyHandled(e);
+    moveTo(parts.slice(0, -1).join("/"), cur);
+  };
+  // 붙잡기(capture) — 격자의 초점 잃은 키 처리(useLooseKeys)가 받은 키를 모두 '처리됨'으로 적기 전에 본다.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => inOutKeyRef.current(e);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  useEffect(() => {
+    if (!filePick) return;
+    if (filePick.key !== folderGridKey) {
+      if (folderGridKey !== filePick.from) setFilePick(null); // 다른 자리로 가 버렸다
+      return;
+    }
+    setFilePick(null);
+    if (showFolders || graphMode) return; // 폴더 보기는 backTo 가 골랐다
+    const idx = files.findIndex((file) => file.path === filePick.path);
+    if (idx < 0) return;
+    setSelected(new Set([idx]));
+    setFocusIdx(idx);
+    const pos = rowModel.posByIdx[idx];
+    if (pos) requestAnimationFrame(() => vRef.current?.scrollToIndex(rowModel.rowIndexOfNavRow[pos.navRow], { align: "center" }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePick, folderGridKey]);
 
   // 초점 잃은 키(BODY·툴바 단추)도 파일 격자가 받는다(Jay 10-22 — 워크스페이스·공유처럼). 받은 키는 '처리됨'으로 표시되므로 거르는 것이 중요하다:
   //  같은 ref 를 폴더 보기(AssetFolderGrid — 자기 키 처리)도 쓰므로 파일 격자일 때만, Backspace 는 위의 window 처리(상위 폴더로) 몫이라 뺀다.
@@ -937,6 +1075,14 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     onAuxClick: onGridAux,
     onDoubleClick: onGridDblClick,
     onKeyDown: (e: React.KeyboardEvent) => onGridKey(e.nativeEvent),
+    onContextMenu: (e: React.MouseEvent) => { // 우클릭 = 그 파일의 폴더 창 + '방금 누른 카드'(시안 ⑱ ④)
+      if (isTypingTarget(e.target)) return; // 셀 안 글 쓰는 칸(태그·코멘트)은 기본 메뉴(붙여넣기) 그대로(Codex 묶음 리뷰 10 [5])
+      const cellEl = (e.target as HTMLElement).closest(".asset-cell") as HTMLElement | null;
+      const f = cellEl ? filesRef.current[Number(cellEl.dataset.idx)] : undefined;
+      if (!f) return;
+      e.preventDefault();
+      setFolderPeek({ path: f.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/"), here: f.path });
+    },
   };
 
   // 셀에 넘기는 핸들러를 안정 참조로 고정(React.memo 가 변화 없는 셀을 건너뛰게).
@@ -1075,7 +1221,12 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   }, [tagEditPath, files, rowModel]);
 
   return (
-    <div className="assets-view">
+    // 우클릭 폴더 창이 떠 있는 동안 뒤 화면은 inert — 마우스는 창의 막이, Tab·초점 잃은 키는 이것이 막는다(메인 폴더 창과 같다)
+    <div className="assets-view" {...(folderPeek ? { inert: "" } : {})}>
+      {folderPeek && <AssetFolderPeek key={`${folderPeek.path}|${folderPeek.here ?? ""}`} project={project} path={folderPeek.path}
+        files={peekFiles} here={folderPeek.here} scale={folderScale} fit={folderFit}
+        lastViewedPath={lastViewed.startsWith(`${project}|`) ? lastViewed.slice(project.length + 1) : undefined}
+        onPreview={openPreview} onClose={() => setFolderPeek(null)} />}
       <div className="assets-view-head">
         <button
           className="assets-title"
@@ -1171,6 +1322,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           expanded={expanded}
           onToggleDir={toggleDir}
           onSelectDir={enterFolder}
+          onDropFiles={(files, folder) => { void importFiles(files, folder); }}
+          onDropGenerations={(ids, folder) => { void importGenerations(ids, folder); }}
           onOpenTab={folderTabs.open}
         />}
 
@@ -1192,7 +1345,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               </div>
             </div>
           )}
-          {!isResolveLibraryRoot && importing && <div className="assets-importing">가져오는 중…</div>}
+          {!isResolveLibraryRoot && importing && <div className="assets-importing">가져오는 중</div>}
           {!isResolveLibraryRoot && <AssetsCrumbBar
             tagPanelOpen={tagPanelOpen}
             allTags={allTags}
@@ -1308,7 +1461,11 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
           {isResolveLibraryRoot && !loading ? (
             <ResolveProjectBrowser key={`${project}\u0000${dir}`} project={project} dir={dir} aliases={aliases} />
           ) : graphMode ? (
-            <AssetGraphView key={place} project={project} place={place} store={LS}
+            <AssetGraphView key={`${place}:${showFolders ? "folders" : "files"}`} project={project} place={place} store={LS}
+              notesPlace={{ workspace_id: workspaceId ?? "", project, dir: placeDir, view: showFolders ? "folders" : "files" }}
+              quickmark={{ scope: quickmarkScope, at: placeDir }} onQuickmarkFolder={onGraphQuickmarkFolder}
+              quickmarkStart={graphQuickmark?.place === place ? graphQuickmark : null}
+              onQuickmarkStarted={(seq) => setGraphQuickmark((request) => (request?.seq === seq ? null : request))}
               centerLabel={dirSegments[dirSegments.length - 1] || project} dirSegments={dirSegments}
               cards={graphCardList} meta={meta} scale={graphScale} fit={showFolders ? folderFit : fit}
               tagResetSignal={restoreEpoch} onEnter={enterFolder} onPreview={openPreview}
@@ -1318,13 +1475,18 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               disabled={disabledAssets} onColor={colorAssets} onToggleDisabled={toggleDisabledAssets} onSource={sourceAssets}
               onToggleSource={cellOnS} onComment={cellOnC} treeKey={displayTree}
               onExportDrag={nativeDragAvailable ? exportGraphDrag : undefined} onInfo={graphInfo} onCopyFiles={copyGraphFiles}
+              onImportFiles={importFiles} importDir={dir}
+              onImportGenerations={importGenerations}
               // 썸네일 폭 = 그 자리 격자와 같게(Jay 11-27 A안) — 모음 = AssetFolderGrid 표지·직접 파일의 512, 전체 = 격자 칸(AssetCell)과 같은 계산
               thumbPx={showFolders ? 512 : assetCellThumbPx(scale, isList, masonryOn)} />
           ) : showFolders ? (
             <AssetFolderGrid key={folderGridKey} project={project} groups={visibleGroups}
+              onDropFiles={(files, folder) => { void importFiles(files, folder); }}
+              onDropGenerations={(ids, folder) => { void importGenerations(ids, folder); }}
               directFiles={folderGroups.directFiles} initialSelected={backTo?.key === folderGridKey ? backTo.path : null}
               scale={folderScale} fit={folderFit} layout={folderLayout} lastViewedPath={lastViewed.startsWith(`${project}|`) ? lastViewed.slice(project.length + 1) : undefined} scrollRef={gridRef} onScroll={onContentScroll}
-              onEnter={enterFolder} onOpenTab={folderTabs.open} onPreview={openPreview} />
+              onEnter={enterFolder} onOpenTab={folderTabs.open} onPreview={openPreview}
+              onIn={enterFolderIn} onOpenWindow={(path, here) => setFolderPeek({ path, here })} />
           ) : files.length === 0 && !loading ? (
             isResolveLibraryRoot || visibleLocalImports.length ? null : (
               <div className="assets-empty">{t("이 폴더에 미디어가 없습니다.")}</div>
