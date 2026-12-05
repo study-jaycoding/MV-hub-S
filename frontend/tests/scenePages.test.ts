@@ -69,7 +69,7 @@ describe("page relations I1-I7", () => {
   });
   it("preserves normal parents, versions raw relations, strips standalone exports, and normalizes sizes", () => {
     const child = scene("child", "root");
-    expect(readStoredScene(child).pageOf).toEqual(child.pageOf); expect(sceneExportVersion(child)).toBe(2);
+    expect(readStoredScene(child).pageOf).toEqual(child.pageOf); expect(sceneExportVersion(child)).toBe(3);
     const file = JSON.parse(exportSceneText(child)); expect(file.version).toBe(1); expect(file.scene.pageOf).toBeUndefined();
     expect(normalizePageCard({ id: "p", kind: "page", x: 0, y: 0 })).toMatchObject({ w: 260, h: 180 });
     expect(normalizePageCard({ id: "p", kind: "page", x: 0, y: 0, w: -1, h: NaN })).toMatchObject({ w: 180, h: 180 });

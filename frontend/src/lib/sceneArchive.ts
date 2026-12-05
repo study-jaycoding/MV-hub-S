@@ -24,20 +24,23 @@ import {
 import { readStoredScene, sceneExportVersion, listPersistedScenes, listPersistedSceneTexts, uid, variantIds, type Scene, type ScenesByProject } from "./scenes";
 
 export const SCENE_ARCHIVE_FORMAT = "mvhub-scenes-full";
-export const SCENE_ARCHIVE_VERSION = 2;
+export const SCENE_ARCHIVE_VERSION = 3;
 
-function archiveVersion(buckets: unknown, conflicts: unknown): 1 | 2 {
-  if (!isRecord(buckets) || !Array.isArray(conflicts)) return 2;
-  for (const scenes of Object.values(buckets)) {
-    if (!Array.isArray(scenes) || scenes.some(scene => sceneExportVersion(scene) === 2)) return 2;
+// 담긴 씬·충돌 사본 판정의 최댓값. 겉모양이 깨진 곳은 최소 2로 치되 읽을 수 있는 씬은 끝까지 본다 —
+// 1359 는 배열이 아닌 conflicts 를 빈 목록으로 읽고 나머지 씬을 받는다(1181d5b7 sceneArchive.ts:208).
+function archiveVersion(buckets: unknown, conflicts: unknown): 1 | 2 | 3 {
+  let version = isRecord(buckets) && Array.isArray(conflicts) ? 1 : 2;
+  for (const scenes of isRecord(buckets) ? Object.values(buckets) : []) {
+    if (!Array.isArray(scenes)) { version = Math.max(version, 2); continue; }
+    for (const scene of scenes) version = Math.max(version, sceneExportVersion(scene));
   }
-  for (const conflict of conflicts) {
-    if (!isRecord(conflict)) return 2;
+  for (const conflict of Array.isArray(conflicts) ? conflicts : []) {
+    if (!isRecord(conflict)) { version = Math.max(version, 2); continue; }
     for (const side of [conflict.mine, conflict.theirs]) {
-      if (side != null && sceneExportVersion(side) === 2) return 2;
+      if (side != null) version = Math.max(version, sceneExportVersion(side));
     }
   }
-  return 1;
+  return version as 1 | 2 | 3;
 }
 export interface StorageRecovery {
   account: string; baseFresh: boolean; canvases: RestoreArchive[]; mirror: MirrorRecovery | null;
@@ -99,8 +102,8 @@ export function downloadStorageRecovery(recovery: StorageRecovery) {
   }
   const conflicts = recovery.canvases.flatMap((archive) => archive.conflicts ?? []);
   downloadText("mvhub-storage-recovery.json", JSON.stringify({
-    format: SCENE_ARCHIVE_FORMAT, schemaVersion: recovery.canvases.some(archive => archiveVersion(archive.scenes, archive.conflicts === undefined ? [] : archive.conflicts) === 2)
-      ? 2 : archiveVersion(buckets, conflicts), exportedAt: new Date().toISOString(), buckets,
+    format: SCENE_ARCHIVE_FORMAT, schemaVersion: Math.max(archiveVersion(buckets, conflicts),
+      ...recovery.canvases.map(archive => archiveVersion(archive.scenes, archive.conflicts === undefined ? [] : archive.conflicts))), exportedAt: new Date().toISOString(), buckets,
     conflicts, recovery,
   }), "application/json");
 }

@@ -866,11 +866,14 @@ export const SCENE_EXPORT_VERSION = 1;
 export const SCENE_IMPORT_MAX_BYTES = 5 * 1024 * 1024; // 5MB — 텍스트라 충분히 큰 상한
 
 // 복구 원문은 검증 때문에 잃지 않되, 판정할 수 없으면 옛 앱에서 열지 못하게 한다.
-export function sceneExportVersion(scene: unknown): 1 | 2 {
+//  v2 = 1329 가 거절. 1359 는 v2 를 받고 모르는 카드 종류(page·memo·table·stroke)에서 거절한다.
+//  v3 = 1359 도 거절 — 1359 가 받되 뜻을 잃는 칸: 페이지 관계·휴지통 표식(readStoredScene 이 버림),
+//       어셋 폴더 SET(folder.kind 를 버리고 라이브러리 폴더로 읽음). 휴지통 칸은 JSON 에 남는 값만 본다.
+export function sceneExportVersion(scene: unknown): 1 | 2 | 3 {
   if (!isPlain(scene) || !Array.isArray(scene.cards)) return 2;
-  return scene.pageOf !== undefined || scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke"
-    // 어셋 폴더 SET — 옛 앱(1359 까지)은 folder.kind 를 버리고 라이브러리 폴더로 읽는다
-    || (card.kind === "set" && isPlain(card.setCfg) && isPlain(card.setCfg.folder) && card.setCfg.folder.kind !== undefined)) ? 2 : 1;
+  if (scene.pageOf !== undefined || scene.trashedAt !== undefined || scene.trashBatch !== undefined || scene.trashRoot !== undefined
+    || scene.cards.some(card => isPlain(card) && card.kind === "set" && isPlain(card.setCfg) && isPlain(card.setCfg.folder) && card.setCfg.folder.kind !== undefined)) return 3;
+  return scene.cards.some(card => !isPlain(card) || card.kind === "page" || card.kind === "comfy" || card.kind === "memo" || card.kind === "table" || card.kind === "stroke") ? 2 : 1;
 }
 
 const SCENE_CARD_KINDS: SceneCardKind[] = [
@@ -1143,7 +1146,7 @@ export function parseSceneImport(text: string): SceneSnapshot {
   }
   const o = obj as Record<string, unknown>;
   if (!o || o.format !== SCENE_EXPORT_FORMAT) throw new Error("MV 씬 파일이 아닙니다.");
-  if (o.version !== 1 && o.version !== 2) throw new Error(`지원하지 않는 씬 파일 버전입니다(v${String(o.version)}).`);
+  if (o.version !== 1 && o.version !== 2 && o.version !== 3) throw new Error(`지원하지 않는 씬 파일 버전입니다(v${String(o.version)}).`);
   return readSceneBody(o.scene, typeof o.name === "string" && o.name ? o.name : "불러온 씬");
 }
 
