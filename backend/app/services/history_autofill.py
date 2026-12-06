@@ -318,7 +318,7 @@ async def _run_history_import(
     token = ""
     try:
         # 키만 넘겨받았다 — uid 는 머신 포인터가 아직 그 계정일 때만 짝으로 고정한다(다르면 None: 다른 계정 uid 와 섞지 않는다).
-        #   적재 코어의 노트 주인(asset_graph_notes.owner_for) uid 폴백이 내내 이 계정 것이어야 첫 uid 학습 때 노트를 데려온다.
+        #   적재 코어의 노트 주인(usecases/asset_graph_owner.owner_for) uid 폴백이 내내 이 계정 것이어야 첫 uid 학습 때 노트를 데려온다.
         #   빈 문맥에서 읽어야 위의 키 고정이 아닌 실제 포인터를 본다. 전환 락 대기는 워커 스레드에서.
         pointer_key, pointer_uid = await asyncio.to_thread(
             contextvars.Context().run, active_account.capture_account_pin

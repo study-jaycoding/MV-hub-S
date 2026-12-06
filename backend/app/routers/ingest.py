@@ -44,6 +44,7 @@ from ..deps import (
 )
 from ..models import AccountReportIn, AccountReportOut, IngestIn, IngestMcpIn, IngestOut
 from ..repo import asset_graph_notes as graph_notes
+from ..usecases.asset_graph_owner import owner_for as graph_notes_owner
 from ..services import cli_bridge, history_autofill, syncer
 from ..services import auth as auth_service
 from ..services import local_agent_pair
@@ -257,7 +258,7 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
     boost_uid = own_uid or (uid_votes.most_common(1)[0][0] if uid_votes else None)
 
     # 그래프 노트 주인은 적재된 동기화본(id<>job_id)만으로도 새 uid 로 바뀐다(get_my_uid 추론) — 적재 '전' 주인을 잡아 둔다
-    notes_owner_before = None if AUTH_ENABLED else graph_notes.owner_for(active_account.account_key())
+    notes_owner_before = None if AUTH_ENABLED else graph_notes_owner(active_account.account_key())
 
     # 2차: uid 없는 잡을 boost_uid 로 보강하며 적재(남의 uid 가진 잡은 그대로 보존).
     for parsed in staged:
@@ -298,7 +299,7 @@ def _ingest_core(acc, jobs, creator_uid, account_status, workspace=None, notes: 
         #   라우터의 '주인 계산 + 저장'이 합치기 앞이나 뒤에만 온다. 계정은 엔드포인트가 고정했다.
         with active_account.transition_lock:
             repo.learn_my_creator_uid(my_uid)
-            graph_notes.adopt(notes_owner_before, graph_notes.owner_for(active_account.account_key()))
+            graph_notes.adopt(notes_owner_before, graph_notes_owner(active_account.account_key()))
         # ★내 표시이름을 내 creator 에 붙인다 — 사이드바·생성정보·카드의 '생성자'가 '나'/'팀원'
         #   대신 내 계정 표시이름(로그인 시 보관한 provider 이름)으로 뜨게 한다. resolve_display_names
         #   가 creator.name 을 1순위로 보므로, 이게 있어야 로컬에서도 내 이름이 해석된다.

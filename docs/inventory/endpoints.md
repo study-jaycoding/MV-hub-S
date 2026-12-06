@@ -424,7 +424,7 @@
 | `GET` | `/api/ingest/known-jobs` | `known_jobs` | 로컬 예외 | — |
 | `POST` | `/api/ingest/known-jobs` | `known_jobs_diff` | 로컬 예외 | — |
 | `POST` | `/api/ingest/mcp` | `ingest_mcp` | 로컬 예외 | — |
-| `POST` | `/api/ingest` | `ingest` | 로컬 예외 · 핸들러가 `_proxy` 호출 | — |
+| `POST` | `/api/ingest` | `ingest` | 로컬 예외 | — |
 
 ## `backend/app/routers/library.py` — 17개
 
