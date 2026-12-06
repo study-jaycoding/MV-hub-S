@@ -1203,6 +1203,7 @@ async def _upload_assets(request, project, dir, files):
 
 
 def generation_destinations(request: Request, items: list[dict], workspace: dict, owner: str) -> list[dict]:
+    from .. import db
     from ..services import asset_destination_admission as admission
     destinations = []
     seen = set()
@@ -1217,6 +1218,8 @@ def generation_destinations(request: Request, items: list[dict], workspace: dict
                 seen.add(key)
                 destination.pop("root_path")
                 destinations.append(destination)
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, db.DatabaseEpochChanged.code, headers={"X-MVHub-Submission": "not-started"}) from None
     except admission.DestinationError as exc:
         raise HTTPException(exc.status, str(exc), headers={"X-MVHub-Submission": "not-started"}) from None
     except HTTPException as exc:
@@ -1253,8 +1256,6 @@ def folder_destination(request, project, relative_dir, owner, *, project_id=None
             require_matching_project_workspace(identity["id"], workspace, get_project=repo.get_project)
     candidate_auto = None if registered or internal else next((m for m in _auto_project_mounts(request)
         if identity and m["project_id"] == identity["id"]), None)
-    if candidate_auto:
-        require_project_role(request, candidate_auto["project_id"], *rbac.PROJECT_ROLES)
     approved_roots = []
     candidate = registered or candidate_auto
     if strict and state is not None and candidate:
@@ -1270,7 +1271,12 @@ def folder_destination(request, project, relative_dir, owner, *, project_id=None
 
     def admit(candidate):
         if strict and not Path(candidate["root_path"]).is_dir():
-            raise admission.DestinationError("asset_root_unreachable", 503)
+            # is_dir() hides OS errors on some Python versions; only definite absence is 404.
+            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                Path(candidate["root_path"]).stat()
+            if candidate["kind"] in ("manual", "project"):
+                raise admission.DestinationError("asset_root_unreachable", 503)
+            raise admission.DestinationError("asset_destination_not_found", 404)
         result = admission.admit(candidate, require_directory=strict)
         if strict:
             root = asset_mounts.canonical_path(result["root_path"]) if state is not None else result["root_path"]
@@ -1295,6 +1301,8 @@ def folder_destination(request, project, relative_dir, owner, *, project_id=None
 
         manual = registered if registered and allowed(registered) else None
         auto = candidate_auto if candidate_auto and allowed(candidate_auto) else None
+        if auto and not strict:
+            require_project_role(request, auto["project_id"], *rbac.PROJECT_ROLES)
         mount = manual or auto
         if mount:
             root = Path(mount["path"]).expanduser()
@@ -1310,7 +1318,12 @@ def folder_destination(request, project, relative_dir, owner, *, project_id=None
         if not project or asset_destination.validate_relative(project) != project or "/" in project:
             raise HTTPException(status_code=404, detail="프로젝트 없음")
         local_root = safe_join(ASSETS_ROOT, project)
-        if local_root is None or not asset_mounts.allowed(state, project, local_root) or (not strict and not local_root.is_dir()):
+        if local_root is None or not asset_mounts.allowed(state, project, local_root):
+            raise HTTPException(status_code=404, detail="프로젝트 없음")
+        if not local_root.is_dir():
+            if strict:
+                with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                    local_root.stat()
             raise HTTPException(status_code=404, detail="프로젝트 없음")
         return admit({"kind": "internal", "root_path": os.path.normpath(str(local_root)),
                 "project_name": project, "relative_dir": relative_dir})
@@ -2671,9 +2684,12 @@ async def _generation_drag_files(body, request, check_context):
     check_context()
     semaphore = asyncio.Semaphore(8)
     jobs = {}
+    completed_paths = set()
 
     async def resolve(asset, own):
         async with semaphore:
+            if len(completed_paths) > 100:
+                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
             check_context()
             source = asset.get("file_path") or ""
             target = None
@@ -2702,10 +2718,14 @@ async def _generation_drag_files(body, request, check_context):
                 if (target is None or not target.is_file() or target.stat().st_size <= 0
                         or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
                     return None
-                return str(path_comparison_key(target))
+                key = str(path_comparison_key(target))
             except (OSError, HTTPException):
                 check_context()
                 return None
+            completed_paths.add(key.casefold())
+            if len(completed_paths) > 100:
+                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+            return key
 
     rows = []
     try:

@@ -209,6 +209,53 @@ def test_total_output_limit_refuses_whole_drag(env):
     env[3].assert_not_called()
 
 
+def test_prepare_over_limit_stops_new_downloads_and_drains_started_workers(env, monkeypatch):
+    gen = generation(env, paths=tuple(f'{i}.png' for i in range(150)))
+    gen['assets'] = [{'type': 'image', 'file_path': f'asset-sync:{i:032x}'} for i in range(150)]
+    release, reached = threading.Event(), threading.Event()
+    started, finished = [], []
+    def cached(location, *args, **kwargs):
+        index = int(location, 16)
+        assert kwargs['prepare'] is True
+        started.append(index)
+        try:
+            if index < 7:
+                assert release.wait(5)
+            if index == 107:
+                reached.set()  # Seven held workers plus 101 completed unique paths.
+            return env[0] / f'{index}.png', None
+        finally:
+            finished.append(index)
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
+    async def check():
+        task = asyncio.create_task(assets.native_drag_generations(body(prepare=True), request()))
+        try:
+            assert await asyncio.to_thread(reached.wait, 3)
+            assert not task.done()  # Cancellation must still drain the seven held threads.
+        finally:
+            release.set()
+            with pytest.raises(HTTPException) as caught:
+                await task
+        assert caught.value.status_code == 422
+        assert caught.value.detail == '한 번에 100개까지 끌어낼 수 있습니다'
+        assert 101 <= len(started) <= 108
+        assert sorted(started) == sorted(finished)
+        assert not [job for job in asyncio.all_tasks() if job is not asyncio.current_task() and not job.done()]
+    asyncio.run(check())
+    env[3].assert_not_called()
+
+
+def test_completed_path_limit_ignores_missing_and_casefold_duplicates(env, monkeypatch):
+    gen = generation(env, paths=('one.png',))
+    gen['assets'] = [{'type': 'image', 'file_path': f'asset-sync:{i:032x}'} for i in range(150)]
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', lambda location, *a, **kw:
+        (None if int(location, 16) % 3 == 0 else env[0] / 'one.png', None))
+    keys = iter(['C:/fixture/One.png', 'c:/FIXTURE/one.PNG'] * 50)
+    monkeypatch.setattr(assets, 'path_comparison_key', lambda path: next(keys))
+    result = run(body(prepare=True))
+    assert result['files'] == 1 and result['generation_ids'] == ['g']
+
+
 def test_asset_sync_uses_verified_cache_for_both_stages(env, monkeypatch):
     media, rows, _, drag = env
     cache = media.parent / "verified.png"

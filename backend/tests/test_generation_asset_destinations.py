@@ -262,6 +262,90 @@ def test_admission_keeps_missing_child_and_path_guards(setup, directory, status,
     assert setup[0].execute('SELECT COUNT(*) FROM generation').fetchone()[0] == 0
 
 
+@pytest.mark.parametrize('kind,project,status,detail', [
+    ('internal', 'imports', 404, 'asset_destination_not_found'),
+    ('internal', 'captures', 404, 'asset_destination_not_found'),
+    ('local', 'Local', 404, '프로젝트 없음'),
+    ('manual', 'Manual', 503, 'asset_root_unreachable'),
+    ('project', 'Project', 503, 'asset_root_unreachable'),
+])
+def test_definitely_missing_destination_root_keeps_original_status(setup, monkeypatch, kind, project, status, detail):
+    _, base, _ = setup
+    missing = base / 'absent'
+    if kind == 'manual':
+        monkeypatch.setattr(assets, '_owner_mounts', lambda owner: [{'name': project, 'path': str(missing), 'owner': owner}])
+    elif kind == 'project':
+        monkeypatch.setattr(assets, '_auto_project_mounts', lambda *a: [{'name': project, 'project_id': 'p', 'path': str(missing)}])
+    with pytest.raises(HTTPException) as caught:
+        submit(setup, [{'project': project, 'dir': ''}])
+    assert (caught.value.status_code, caught.value.detail) == (status, detail)
+    assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+
+
+@pytest.mark.parametrize('project', ['imports', 'Local'])
+def test_local_root_os_error_is_not_classified_as_missing(setup, monkeypatch, project):
+    root = setup[1] / 'internal' / project
+    original = Path.stat
+    def denied(path, *args, **kwargs):
+        if str(path).removeprefix('\\\\?\\') == str(root):
+            raise PermissionError('unreadable test root')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'stat', denied)
+    with pytest.raises(HTTPException) as caught:
+        submit(setup, [{'project': project, 'dir': ''}])
+    assert (caught.value.status_code, caught.value.detail) == (503, 'asset_root_unreachable')
+
+
+@pytest.mark.parametrize('strict,allowed,status', [(False, False, 404), (False, True, 403), (True, False, 403)])
+def test_automatic_mount_checks_role_only_after_allowed_for_upload(setup, monkeypatch, strict, allowed, status):
+    calls = []
+    monkeypatch.setattr(assets, '_allowed_mount', lambda *a: allowed)
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise HTTPException(403, 'test-denied')
+    monkeypatch.setattr('app.deps.require_project_role', forbidden)
+    with pytest.raises(HTTPException) as caught:
+        assets.folder_destination(setup[2], 'Project', 'first', 'artist', strict=strict, workspace={'scope': 'personal'})
+    assert caught.value.status_code == status
+    assert bool(calls) is (strict or allowed)
+    if status == 404:
+        assert caught.value.detail == '프로젝트 폴더를 확인할 수 없습니다'
+
+
+@pytest.mark.parametrize('change', ['account', 'database'])
+def test_context_change_during_admission_is_not_started_and_creates_nothing(setup, monkeypatch, change):
+    from app import active_account
+    entered, release = threading.Event(), threading.Event()
+    original = admission.admit
+    epoch = [active_account.account_epoch()]
+    monkeypatch.setattr(active_account, 'account_epoch', lambda: epoch[0])
+    def held(*args, **kwargs):
+        entered.set()
+        assert release.wait(3)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(admission, 'admit', held)
+    async def check():
+        task = asyncio.create_task(asyncio.to_thread(submit, setup, [{'project': 'Project', 'dir': 'first'}]))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            if change == 'account':
+                epoch[0] += 1
+            else:
+                def changed(**kwargs):
+                    raise db.DatabaseEpochChanged(db.DatabaseEpochChanged.code)
+                monkeypatch.setattr(db, 'require_share_operation_epoch', changed)
+        finally:
+            release.set()
+            with pytest.raises(HTTPException) as caught:
+                await task
+        assert caught.value.status_code == 409
+        assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+        assert caught.value.detail == ('asset_destination_account_changed' if change == 'account' else db.DatabaseEpochChanged.code)
+    asyncio.run(check())
+    for table in ('generation', 'gen_request', 'generation_asset_destination'):
+        assert setup[0].execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+
+
 @pytest.mark.parametrize('renamed,approved', [(False, True), (True, True), (True, False)])
 def test_admission_restored_approval_and_metadata_stay_outside_probe(setup, monkeypatch, renamed, approved):
     _, base, request = setup
