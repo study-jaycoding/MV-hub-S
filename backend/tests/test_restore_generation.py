@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 from app import db
-from app import config
+from app import config, repo
 from app.routers import scenes as scene_router, edit_docs as edit_router, db_transfer
 from app.services.scene_writer import SceneWriter
 from fastapi import FastAPI
@@ -25,7 +25,7 @@ def generation():
 
 
 def test_graph_notes_restored_body_and_stale_generation_fence(client, notebook_db, monkeypatch):
-    monkeypatch.setattr(graph_router.repo, 'get_my_uid', lambda: 'u')
+    monkeypatch.setattr(repo, 'get_my_uid', lambda: 'u')
     monkeypatch.setattr(db_transfer, 'AUTH_ENABLED', True)
     monkeypatch.setattr(db_transfer, 'DATA_DIR', notebook_db)
     monkeypatch.setattr(config, 'DATA_DIR', notebook_db)

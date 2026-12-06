@@ -10,6 +10,7 @@ from .. import active_account, config
 from ..deps import EXPECT_ACCOUNT_HEADER, expected_account_differs
 from ..repo import asset_graph_notes as store
 from ..repo.restore_generation import RestoreGenerationConflict
+from ..usecases.asset_graph_owner import owner_for
 
 router = APIRouter(prefix='/api/assets/graph-notes', tags=['asset-graph-notes'])
 
@@ -22,7 +23,7 @@ def _account_scope(request):
     with active_account.transition_lock, active_account.pinned_account_scope() as key:
         if not (request.headers.get(EXPECT_ACCOUNT_HEADER) or '').strip() or expected_account_differs(request, key):
             raise HTTPException(409, 'account_changed')
-        yield store.owner_for(key)
+        yield owner_for(key)
 
 
 class NotesIn(BaseModel):

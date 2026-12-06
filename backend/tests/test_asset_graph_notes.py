@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app import active_account, config, db, repo
 from app.repo import asset_graph_notes as store
 from app.routers import asset_graph_notes as routes
+from app.usecases.asset_graph_owner import owner_for
 from app.services.upload_limits import UploadBodyLimitMiddleware
 from test_scene_notebook import notebook_db, restore_generation
 
@@ -323,13 +324,13 @@ def test_first_learned_uid_takes_over_notes_written_before_sync(notebook_db, mon
     monkeypatch.setattr(ingest, 'MANAGE_ENABLED', False)
     monkeypatch.setattr(active_account, 'active_uid', lambda: 'acct:new@example.test')
     repo.ensure_default_worker()  # 실제 적재가 돼야 한다 — 적재된 동기화본(id<>job_id)만으로도 get_my_uid 가 새 uid 를 낸다
-    before = store.owner_for('')
+    before = owner_for('')
     assert before == 'acct:new@example.test'
     insert_raw(store.encode(board(memo(text='before sync'))), owner=before)
     job = {'id': 'job_1', 'status': 'completed', 'result_url': 'https://cdn.example.com/user_new/result.mp4', 'created_at': 1, 'params': {'prompt': 'a'}}
     out = ingest._ingest_core({'email': 'local', 'creator_uid': None}, [job], None, None)
     assert (out.inserted, out.errors) == (1, 0)
-    assert store.owner_for('') == 'user_new'
+    assert owner_for('') == 'user_new'
     assert [row[0] for row in stored()] == ['user_new']
     assert store.get_notes('user_new', **PLACE)['data'] == board(memo(text='before sync'))
     # 이미 배운 DB 는 그대로 — 다음 동기화가 다른 주인 노트를 끌어오지 않는다
