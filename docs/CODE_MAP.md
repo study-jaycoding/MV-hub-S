@@ -324,6 +324,7 @@ MP4 그림 트랙 길이 판독은 [mp4_picture.py](../backend/app/services/mp4_
 
 어셋 그래프 노트는 `backend/app/routers/asset_graph_notes.py`(계정 고정·로컬 전용 GET/PUT)와
 `backend/app/repo/asset_graph_notes.py`(본문 검사·revision/복구 세대·손상 보존·신원 통합)가 담당한다.
+노트 주인 계산은 `backend/app/usecases/asset_graph_owner.py` 한 곳(라우터·첫 uid 학습 합치기·서버 이름 반영) — repo 안에 두면 identity 와 import 순환이 된다.
 읽기는 저장 상한과 분리해 상한 초과 판도 전체를 반환하고, 저장 시에만 500개·512 KiB를 제한한다.
 
 ### 2.1 최상위 (`backend/app/*.py`)
