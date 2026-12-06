@@ -10,10 +10,15 @@ export interface NotesState {
 
 // The queue belongs to the board, not its mounted view: A → B → A keeps draft and revision.
 const sessions = new Map<string, GraphNotesSession>();
+function pruneSessions() {
+  const idle = [...sessions].filter(([, session]) => session.isIdle());
+  for (const [key] of idle.slice(0, Math.max(0, idle.length - 20))) sessions.delete(key);
+}
 export function openGraphNotes(account: string, place: GraphNotesPlace): GraphNotesSession {
   const key = JSON.stringify([account, place.workspace_id, place.project, place.dir, place.view]);
   let session = sessions.get(key);
-  if (!session) { session = new GraphNotesSession(key, account, { ...place }); sessions.set(key, session); }
+  if (!session) session = new GraphNotesSession(key, account, { ...place });
+  sessions.delete(key); sessions.set(key, session);
   return session;
 }
 
@@ -29,9 +34,11 @@ export class GraphNotesSession {
   private listeners = new Set<() => void>();
   private finishers = new Set<() => void>();
   constructor(private key: string, readonly account: string, readonly place: GraphNotesPlace) {}
+  isIdle = () => !this.listeners.size && !this.finishers.size && !this.loading && this.timer === undefined
+    && this.state.ready && !this.state.dirty && !this.state.saving && !this.state.error && !this.state.corrupt && !this.state.overLimit;
   snapshot = () => this.state;
-  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  registerFinish = (finish: () => void) => { this.finishers.add(finish); return () => { finish(); this.finishers.delete(finish); }; };
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); pruneSessions(); }; };
+  registerFinish = (finish: () => void) => { this.finishers.add(finish); return () => { finish(); this.finishers.delete(finish); pruneSessions(); }; };
   private publish(patch: Partial<NotesState>) {
     this.state = { ...this.state, ...patch };
     holdUnload(`캔버스:${this.key}`, this.state.dirty || this.state.saving);
@@ -47,7 +54,7 @@ export class GraphNotesSession {
       if (unchanged()) this.accept(remote);
     }
     catch (error) { if (unchanged()) this.failed(error); }
-    finally { this.loading = false; }
+    finally { this.loading = false; pruneSessions(); }
   }
   private accept(remote: GraphNotesRead) {
     if (!remote.corrupt && (!remote.data || remote.data.v !== 1 || !Array.isArray(remote.data.items))) throw new Error("invalid_graph_notes");
@@ -60,7 +67,7 @@ export class GraphNotesSession {
     if (!this.state.ready || this.state.corrupt || data === this.state.data) return;
     this.closeSent = false;
     this.publish({ data, dirty: true });
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); this.timer = undefined;
     if (!this.state.error) this.timer = setTimeout(() => { void this.flush(); }, 500);
   }
   private payload(): GraphNotesWrite {
@@ -82,7 +89,7 @@ export class GraphNotesSession {
     } else this.publish({ error: e.status === 409 ? (String(code).startsWith("restore_generation") ? "restore" : "account") : "network" });
   }
   async flush(keepalive = false) {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); this.timer = undefined;
     if (!this.state.dirty || this.state.saving || this.state.error || this.state.corrupt || !this.state.ready || this.state.data === this.limitRejected) return;
     const body = this.payload();
     if (keepalive) {
@@ -96,7 +103,7 @@ export class GraphNotesSession {
       this.limitRejected = null;
       this.publish({ dirty: this.state.data !== body.data, overLimit: false });
     } catch (error) { this.failed(error, body.data); }
-    finally { this.publish({ saving: false }); }
+    finally { this.publish({ saving: false }); pruneSessions(); }
     if (this.state.dirty && !this.state.error && this.state.data !== this.limitRejected) {
       if (keepalive) this.timer = setTimeout(() => { void this.flush(); }, 500);
       else void this.flush();

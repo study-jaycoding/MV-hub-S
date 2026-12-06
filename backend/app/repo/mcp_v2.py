@@ -367,8 +367,19 @@ def add_canvas_task(client, plan_id, scene_id, generation_ids, workspace=None):
                                  (client["owner_uid"], scene_id)).fetchone()
             if scene is None or not scene_fits_workspace(scene["data"], workspace):
                 raise LookupError("scene is gone or not in this workspace")
-            bucket = page_scene_bucket(conn.execute("SELECT scene_id,data FROM scene_backup WHERE owner_uid=? AND project_id='' AND deleted_at IS NULL",
-                                                    (client["owner_uid"],)).fetchall())
+            bucket = page_scene_bucket([{"scene_id": scene_id, "data": scene["data"]}])
+            current_id = scene_id
+            while current_id in bucket:
+                parent_id = page_parent_id(bucket[current_id])
+                if not parent_id or parent_id in bucket:
+                    break
+                parent = conn.execute(
+                    "SELECT scene_id,data FROM scene_backup WHERE owner_uid=? AND project_id='' AND scene_id=? AND deleted_at IS NULL",
+                    (client["owner_uid"], parent_id)).fetchone()
+                if parent is None:
+                    break
+                bucket.update(page_scene_bucket([parent]))
+                current_id = parent_id
             if scene_is_trashed(bucket, scene_id):
                 raise LookupError("scene is gone or not in this workspace")
             if page_relation(bucket, scene_id)[1]:

@@ -1036,6 +1036,8 @@ CREATE TABLE IF NOT EXISTS generation_asset_destination (
 );
 CREATE INDEX IF NOT EXISTS idx_generation_asset_destination_due
     ON generation_asset_destination(state, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_generation_asset_destination_owner_created
+    ON generation_asset_destination(owner_uid, account_key, server_origin, created_at DESC);
 -- Deletion is durable even when trash is restored before the next worker tick.
 CREATE TRIGGER IF NOT EXISTS trg_generation_asset_destination_delete
 AFTER DELETE ON generation BEGIN

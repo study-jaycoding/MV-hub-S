@@ -1,12 +1,42 @@
 """Page relations use scratch databases and never submit generation requests."""
 import hashlib
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 import pytest
 from app import db
 from app.repo import mcp_v2 as store
 from app.routers import mcp_v2 as api
 from test_mcp_persistent import local, configure, prepare
+
+
+def test_canvas_task_reads_only_target_and_ancestors(local, monkeypatch):
+    configure(local)
+    plan = prepare(local)
+    client = store.client_for_secret(api.mcp.digest(local[1]["codex"]["secret"]))
+    for i in range(100):
+        put(client, f"unrelated-{i}")
+    put(client, "grandparent")
+    put(client, "parent", "grandparent")
+    put(client, "child", "parent")
+    statements = []
+    original = store.get_connection
+
+    @contextmanager
+    def traced():
+        with original() as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(store, 'get_connection', traced)
+    assert store.add_canvas_task(client, plan['id'], 'child', ['generation'])['status'] == 'pending'
+    reads = [s for s in statements if s.startswith('SELECT') and 'FROM scene_backup' in s]
+    assert len(reads) == 3
+    assert all("AND scene_id=" in s for s in reads)
+    assert statements.index('BEGIN IMMEDIATE') < statements.index(reads[0])
 
 
 def put(client, scene_id, parent=None, *, workspace=None, copy=False, deleted=False, project="", owner=None, trash=None):

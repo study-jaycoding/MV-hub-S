@@ -31,6 +31,25 @@ const settle = async <T,>(promise: Promise<T>) => {
   return result;
 };
 
+it.each(["asset_root_unreachable", "asset_root_check_busy"])("asset_destination_503_requires_not_started_and_keeps_lost_response_unknown: %s", async code => {
+  const rejected = (notStarted: boolean) => ({ ...httpFail(503),
+    headers: new Headers(notStarted ? { "X-MVHub-Submission": "not-started" } : {}),
+    json: async () => ({ detail: code }), text: async () => JSON.stringify({ detail: code }) });
+  for (const notStarted of [false, true]) {
+    fetchMock.mockReset().mockResolvedValueOnce(rejected(notStarted));
+    const first = await settle(jsonFetch("/api/gen-requests", { method: "POST" }, undefined, { retryNoResponse: true })) as { error: HttpError };
+    expect(first.error).toBeInstanceOf(HttpError); expect(first.error.detail).toBe(code);
+    expect(surelyNotRun(first.error)).toBe(notStarted); expect(fetchMock).toHaveBeenCalledOnce();
+  }
+  expect(surelyNotRun(new HttpError(503, "other", "other", undefined, true))).toBe(false);
+  for (const first of [lost, () => Promise.resolve({ ...ok(null), json: async () => { throw new SyntaxError("truncated"); } })]) {
+    fetchMock.mockReset().mockImplementationOnce(first).mockResolvedValueOnce(rejected(true));
+    const retry = await settle(jsonFetch("/api/gen-requests", { method: "POST" }, undefined, { retryNoResponse: true })) as { error: Error };
+    expect(retry.error.message).toBe(NO_RESPONSE_MESSAGE); expect(surelyNotRun(retry.error)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  }
+});
+
 it("캔버스 실행은 같은 attempt 열쇠·canvas_run·save_meta로 재전송한다", async () => {
   setHubFeatures(["comfy_canvas_runs_v1"]);
   fetchMock.mockImplementationOnce(lost).mockResolvedValueOnce(ok({ outputs: [], prompt_id: "p" }));

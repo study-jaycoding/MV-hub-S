@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import { assetDestinationErrorMessage } from "../../lib/generationDisplay";
 import { api } from "../../api";
 import type { RefObject, MutableRefObject } from "react";
 import { resolveAutoAspectRatio } from "../../lib/aspectAuto";
@@ -324,7 +325,10 @@ export function useSpotlightSubmit({
         });
       }
       setBusy(false);
-      const notices: string[] = [];
+      const notices = [...new Set(outcomes.flatMap(result => {
+        const message = assetDestinationErrorMessage(result.error);
+        return message ? [message] : [];
+      }))];
       if (failed) notices.push(t(created.length
         ? "{total}장 중 {failed}장 제출 실패 — 성공한 요청은 계속 진행됩니다."
         : "{total}장 중 {failed}장 제출 실패.").replace("{total}", String(batch)).replace("{failed}", String(failed)));
@@ -332,7 +336,7 @@ export function useSpotlightSubmit({
       if (applyFailed) notices.push(t("접수된 요청 중 {count}장 화면 반영 실패 — 다시 제출하지 마세요. 재시작 시 자동 복구됩니다.").replace("{count}", String(applyFailed)));
       if (notices.length && promptContextRef.current === submittedContext) setError([...(pageBlocked ? [t(PAGE_RELATION_MESSAGE)] : []), ...notices].join("\n"));
     } catch (error) {
-      if (operationCurrent() && promptContextRef.current === submittedContext) setError(pageBlocked ? t(PAGE_RELATION_MESSAGE) : String(error));
+      if (operationCurrent() && promptContextRef.current === submittedContext) setError(pageBlocked ? t(PAGE_RELATION_MESSAGE) : assetDestinationErrorMessage(error) ?? String(error));
       setBusy(false);
     }
   }, [

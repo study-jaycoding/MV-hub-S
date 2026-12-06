@@ -115,6 +115,36 @@ def test_multiple_custom_formats_survive_worker_ipc(workers):
     assert json.loads(record.read_text(encoding="utf-8"))["payload"] == [list(pair) for pair in pairs]
 
 
+def test_before_drop_rejection_prevents_ack_and_reaps_child(workers):
+    acknowledged = workers.directory / 'acknowledged'
+    workers.source[0] = (
+        "json.loads(sys.stdin.readline())\n"
+        "print(json.dumps({'event': 'drop'}), flush=True)\n"
+        "if sys.stdin.readline():\n"
+        f"    Path({str(acknowledged)!r}).write_text('unexpected acknowledgement')\n"
+    )
+    def reject():
+        raise ValueError('connection changed')
+    with pytest.raises(ValueError, match='connection changed'):
+        _drag(before_drop=reject)
+    assert not acknowledged.exists()
+    assert workers.created[0].poll() is not None
+    assert workers.created[0].stdin.closed and workers.created[0].stdout.closed
+
+
+def test_before_drop_runs_once_before_ack(workers):
+    checked = workers.directory / 'checked'
+    workers.source[0] = _success_worker().replace(
+        "print(json.dumps({'event': 'result', 'dropped': True}), flush=True)",
+        f"assert Path({str(checked)!r}).exists()\nprint(json.dumps({{'event': 'result', 'dropped': True}}), flush=True)")
+    calls = []
+    def check():
+        calls.append(True)
+        checked.write_text('checked')
+    assert _drag(before_drop=check)
+    assert calls == [True]
+
+
 def test_cancelled_stuck_child_is_exited_before_return_and_next_drag_works(workers):
     ready, command = workers.directory / "ready", workers.directory / "cancel.json"
     workers.source[0] = (

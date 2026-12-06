@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import contextvars
+import threading
 from pathlib import Path
 
 from .path_safety import safe_join
@@ -13,6 +15,44 @@ class DestinationError(ValueError):
     def __init__(self, code: str, status: int):
         super().__init__(code)
         self.status = status
+
+
+_CHECK_TIMEOUT = 3.0
+_check_slots = threading.BoundedSemaphore(4)
+
+
+def check_filesystem(check):
+    """Only read-only filesystem checks may outlive an admission request."""
+    if not _check_slots.acquire(blocking=False):
+        raise DestinationError("asset_root_check_busy", 503)
+    done = threading.Event()
+    result = []
+    context = contextvars.copy_context()
+    slots = _check_slots
+
+    def run():
+        try:
+            result.append((True, context.run(check)))
+        except BaseException as exc:
+            result.append((False, exc))
+        finally:
+            slots.release()
+            done.set()
+
+    thread = threading.Thread(target=run, name="asset-admission-check", daemon=True)
+    try:
+        thread.start()
+    except BaseException:
+        slots.release()
+        raise
+    if not done.wait(_CHECK_TIMEOUT):
+        raise DestinationError("asset_root_unreachable", 503)
+    success, value = result[0]
+    if success:
+        return value
+    if isinstance(value, OSError):
+        raise DestinationError("asset_root_unreachable", 503) from None
+    raise value
 
 
 def validate_relative(value: str) -> str:

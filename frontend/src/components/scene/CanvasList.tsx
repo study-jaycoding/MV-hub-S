@@ -210,9 +210,16 @@ function tabSections(scenes: Scene[], activeId: string | null, favorites: Readon
 }
 
 // 하위 페이지와 그중 '떨어진 페이지'(경로 메뉴의 detachedPages 와 같은 기준 — entryOf 가 입구를 못 찾는 페이지)
+const pageSummaries = new WeakMap<readonly Scene[], Map<string, { pages: Scene[]; loose: Set<string> }>>();
 function pagesOf(scenes: Scene[], id: string) {
+  let summaries = pageSummaries.get(scenes);
+  if (!summaries) { summaries = new Map(); pageSummaries.set(scenes, summaries); }
+  const cached = summaries.get(id);
+  if (cached) return cached;
   const pages = descendantsOf(scenes, id);
-  return { pages, loose: new Set(pages.filter(page => !entryOf(scenes, pageParentId(page) ?? "", page.id)).map(page => page.id)) };
+  const summary = { pages, loose: new Set(pages.filter(page => !entryOf(scenes, pageParentId(page) ?? "", page.id)).map(page => page.id)) };
+  summaries.set(id, summary);
+  return summary;
 }
 
 // 왼쪽 구조 트리(Jay 12-02 시안 v3 C1 → 시안 A·메뉴) — 탭 줄 순서의 캔버스·폴더와 그 밑의 페이지. 누르면 고르고(오른쪽에 보임), 두 번 누르면 연다.

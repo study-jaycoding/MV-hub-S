@@ -74,6 +74,32 @@ def test_same_result_same_folder_reuses_work_and_file(imports):
     assert [p.name for p in (base/'local-assets/imports').iterdir()] == ['one.png']
 
 
+def test_parallel_lookup_preserves_import_order_and_originals(imports, monkeypatch):
+    conn, base, env, _ = imports
+    originals = [env[0] / name for name in ('first.png', 'second.png')]
+    entered, release = threading.Event(), threading.Event()
+    for index, (gid, original) in enumerate(zip(('first', 'second'), originals)):
+        row = generation(env, gid=gid, paths=(original.name,))
+        original.write_bytes(gid.encode())
+        row['assets'][0]['file_path'] = f'asset-sync:{index:032x}'
+    def cached(location, *args, **kwargs):
+        index = int(location, 16)
+        if index == 0:
+            entered.set()
+            assert release.wait(2)
+        else:
+            assert entered.wait(1)
+            release.set()
+        return originals[index], None
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
+    try:
+        result = run(body('imports', '', ('first', 'second')))
+    finally:
+        release.set()
+    assert result['saved'] == ['first.png', 'second.png']
+    assert [path.read_bytes() for path in originals] == [b'first', b'second']
+
+
 @pytest.mark.parametrize('project,directory', [('Project','selected'), ('imports','')])
 def test_upload_uses_same_registration_and_wakes_worker(imports, project, directory):
     import io

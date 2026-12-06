@@ -4,6 +4,14 @@ import { t } from "./i18n";
 import { classifyGenerationError, generationErrorMatches, type GenerationIssueCode } from "./generationIssue";
 import type { Generation } from "../types";
 
+export function assetDestinationErrorMessage(error: unknown): string | null {
+  const e = error as { status?: number; detail?: string; notStarted?: boolean } | null;
+  if (e?.status !== 503 || e.notStarted !== true) return null;
+  if (e.detail === "asset_root_unreachable") return t("대상 폴더에 연결할 수 없습니다. 연결을 확인한 뒤 다시 시도해주세요.");
+  if (e.detail === "asset_root_check_busy") return t("대상 폴더 확인 작업이 많습니다. 잠시 후 다시 시도해주세요.");
+  return null;
+}
+
 // ★문구는 여기서 t() 로 번역해 내보낸다 — 부르는 화면마다 감싸면 한 곳만 빠뜨려도
 //  언어를 바꿨을 때 카드 하나만 한국어로 남는다. 대신 이 문구를 그리는 컴포넌트는
 //  useT() 로 구독해야 언어를 바꾼 즉시 다시 그려진다(구독이 없으면 옛 글자가 남는다).

@@ -1,4 +1,5 @@
 import { captureSubmissionScope, assertOperationContextCurrent } from "../app/operationContext";
+import { assetDestinationErrorMessage } from "./generationDisplay";
 import { prepareCreateSubmission } from "../features/generation/api";
 import { runSubmission } from "../features/generation/api";
 // 캔버스 제출의 준비·정책 검사·중복 방지·결과 정산을 조정한다. 문서 상태와 저장 확정은 기존 소유자에 둔다.
@@ -242,6 +243,7 @@ export function useSceneGenerationSubmission({
 
     reportPromptError(null);
     const invalidCards = new Map<string, string>();
+    const destinationErrors = new Set<string>();
     const generationCards = scene.cards.filter((card) => card.kind === "generation");
     const summary = await executeSceneGenerationBatch(
       linkedJobs.map((job) => ({ cardId: job.cardId, input: job })),
@@ -294,6 +296,8 @@ export function useSceneGenerationSubmission({
           confirm: () => confirmCanvasGeneration([canvasLink]),
           apply: generation => settleCanvasGeneration(canvasLink, generation),
         } : undefined);
+        const destinationError = assetDestinationErrorMessage(result.error);
+        if (destinationError) destinationErrors.add(destinationError);
         if (canvasLink && (result.outcome.kind === "rejected" || result.outcome.kind === "prepare_failed") && operationScope.isCurrent!()) discardCanvasGeneration(canvasLink);
         return result;
       },
@@ -313,7 +317,7 @@ export function useSceneGenerationSubmission({
       if (success.result.generation) arr.push(success.result.generation.id);
       byCard.set(success.cardId, arr);
     }
-    const notes: string[] = [];
+    const notes: string[] = [...destinationErrors];
     // 하단 프롬프트 모델로 나간 카드는 어떤 모델인지 드러낸다(숨은 '남은 모델' 방지).
     const fallbackJobs = jobs.filter((job) => job.modelSource === "fallback");
     if (fallbackJobs.length) {

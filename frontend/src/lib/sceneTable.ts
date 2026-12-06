@@ -69,6 +69,8 @@ export function tableMinimumSize(value: unknown) {
   const table = object(value) ? value : {};
   return { w: sizes(table.cols, 20, 40, 100).reduce((a, b) => a + b, 0), h: sizes(table.rows, 100, 28, 36).reduce((a, b) => a + b, 0) };
 }
+const normalizedTables = new WeakSet<SceneTable>();
+const measureSignatures = new WeakMap<SceneTable, string>();
 export function normalizeTable(value: unknown): SceneTable {
   const raw = object(value) ? value : {};
   const cols = sizes(raw.cols, 20, 40, 100), rows = sizes(raw.rows, 100, 28, 36);
@@ -83,13 +85,21 @@ export function normalizeTable(value: unknown): SceneTable {
   }
   const opts = { ...TABLE_OPTIONS };
   if (object(raw.opts)) for (const key of Object.keys(opts) as Array<keyof typeof opts>) if (typeof raw.opts[key] === "boolean") opts[key] = raw.opts[key];
-  return { cols, rows, cells, style: cleanTableStyle(raw.style), cellStyle, opts };
+  const table = { cols, rows, cells, style: cleanTableStyle(raw.style), cellStyle, opts };
+  normalizedTables.add(table);
+  return table;
 }
 export function normalizeTableCard(card: SceneCard): SceneCard & { table: SceneTable } {
   const table = normalizeTable(card.table);
   return { ...card, locked: card.locked === true, table, w: table.cols.reduce((a, b) => a + b, 0), h: table.rows.reduce((a, b) => a + b, 0) };
 }
-export const tableMeasureSig = (card: SceneCard) => JSON.stringify(normalizeTable(card.table));
+export function tableMeasureSig(card: SceneCard): string {
+  const table = card.table, cached = table && measureSignatures.get(table);
+  if (cached !== undefined) return cached;
+  const signature = JSON.stringify(table && normalizedTables.has(table) ? table : normalizeTable(table));
+  if (table) measureSignatures.set(table, signature);
+  return signature;
+}
 export const tableCellStyle = (table: SceneTable, row?: number, col?: number): TableStyle => ({ ...TABLE_DEFAULT_STYLE, ...table.style, ...(row !== undefined && col !== undefined ? table.cellStyle?.[`${row}:${col}`] : {}) });
 export function tableTextStyle(style: TableStyle): CSSProperties {
   return { color: style.color, fontFamily: HEAD_FONTS[style.fontFamily ?? "sans"], fontSize: style.fontSize,
@@ -98,6 +108,16 @@ export function tableTextStyle(style: TableStyle): CSSProperties {
 }
 export function editTable(card: SceneCard, action: TableAction): SceneCard | null {
   if (card.kind !== "table" || (card.locked === true && !(action.type === "lock" && !action.locked))) return null;
+  if (action.type === "text" && card.table && normalizedTables.has(card.table)) {
+    const table = card.table, { row, col } = action;
+    if (!Number.isInteger(row) || !Number.isInteger(col) || !table.cells[row] || col < 0 || col >= table.cols.length) return null;
+    const text = cleanTableText(action.text);
+    if (table.cells[row][col] === text) return null;
+    const cells = table.cells.slice(); cells[row] = cells[row].slice(); cells[row][col] = text;
+    const next = { ...table, cells }; normalizedTables.add(next);
+    return { ...card, locked: card.locked === true, table: next,
+      w: table.cols.reduce((a, b) => a + b, 0), h: table.rows.reduce((a, b) => a + b, 0) };
+  }
   const table = normalizeTable(card.table);
   const before = JSON.stringify(table);
   let x = card.x, y = card.y;
