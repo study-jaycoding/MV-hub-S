@@ -132,7 +132,7 @@ it.each(['account', 'server', 'period'] as const)('discards a pending %s respons
   await render();
   if (change === 'account') { setAccountScope('b'); await render(); }
   else if (change === 'server') { setConnectionKey('server-b'); await render(); }
-  else await click('이번 달');
+  else await click('지난 달'); // '이번 달' 은 매달 7일에 최근 7일과 범위가 같아 기간이 안 바뀐다
   await act(async () => finish(page({ daily_balances: [{ day: '2026-11-16', observation_count: 999, time_uncertain_count: 0, opening_c: 1, closing_c: 1, delta_c: 0 }] })));
   expect(host.textContent).not.toContain('999번');
   expect(mocks.ledger).toHaveBeenCalledTimes(2);
