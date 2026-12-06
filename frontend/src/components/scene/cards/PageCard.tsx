@@ -23,7 +23,7 @@ export const PageCard = memo(function PageCard({ page, count = 0, onRename }: { 
     <span className="scene-page-badge"><CanvasToolIcon kind="page" /> {t("Page")}</span>
     {!page ? <div className="scene-page-empty"><strong>{t("페이지를 찾을 수 없습니다")}</strong><span>{t("지워졌거나 아직 받지 못했어요")}</span><span>{t("이 카드는 지워도 됩니다")}</span></div>
       : <>
-        <div className={`scene-page-preview${page.cards.length ? "" : " empty"}`} aria-hidden={page.cards.length ? true : undefined}>
+        <div className={`scene-page-preview${page.cards.length ? "" : " scene-page-preview-empty"}`} aria-hidden={page.cards.length ? true : undefined}>
           {preview ? <SceneNodePreview preview={preview} /> : t("더블클릭해 들어가기")}</div>
         <footer>{renaming && onRename
           ? <span className="scene-page-card-rename" onMouseDown={keep} onDoubleClick={keep}>

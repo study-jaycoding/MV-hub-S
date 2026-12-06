@@ -154,7 +154,7 @@
 /* 두 번 눌러 여는 화면 — 한 번 누른 카드(고른 카드)로 라임 테두리가 옮겨 간다(Jay 12-03). 고른 게 없으면 지금 캔버스(canvas-list-sel 은 CanvasList 가 정함) */
 .canvas-list-folder-card.sel:not(.drop) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .canvas-list-folder-open small { color: var(--muted); font-size: 12px; }
-.canvas-list-folder-card.empty small { font-style: italic; }
+.canvas-list-folder-empty small { font-style: italic; }
 .canvas-list-folder-open.editing { cursor: default; }
 .canvas-list-folder-card .canvas-list-more { top: 50%; right: 10px; width: 26px; height: 26px; transform: translateY(-50%); background: color-mix(in srgb, var(--text) 10%, transparent); }
 .canvas-list-folder-card:hover .canvas-list-more, .canvas-list-folder-card:focus-within .canvas-list-more { opacity: 1; }
@@ -263,7 +263,7 @@
 .canvas-list-list .canvas-list-folder-count b { color: var(--text); font-size: var(--row-num); font-variant-numeric: tabular-nums; }
 .canvas-list-list .canvas-list-folder-open > .canvas-list-folder-chev { flex: none; width: 26px; display: grid; place-items: center; color: var(--muted); }
 .canvas-list-list .canvas-list-folder-chev svg { width: 14px; height: 14px; }
-.canvas-list-list .canvas-list-folder-card:not(.empty):is(:hover, :focus-within) .canvas-list-folder-chev { visibility: hidden; }
+.canvas-list-list .canvas-list-folder-card:not(.canvas-list-folder-empty):is(:hover, :focus-within) .canvas-list-folder-chev { visibility: hidden; }
 .canvas-list-list .canvas-list-folder-card .canvas-list-more { right: var(--row-end); }
 /* 트리에서 고른 캔버스의 페이지 카드도 같은 줄 — 이름이 남은 폭 */
 .canvas-list-list .canvas-tree-page .canvas-list-name { flex: 1; }

@@ -460,8 +460,9 @@ it("트리 ＋ = 새 캔버스 / 새 폴더 · Folders 줄 맨 앞 둥근 ＋ = 
   const plus = [...host.querySelectorAll<HTMLButtonElement>(".canvas-list-slot .canvas-list-plus")];
   expect(plus.map(el => [el.getAttribute("aria-label"), el.title, el.textContent])).toEqual([["새 폴더", "새 폴더", ""], ["새 캔버스", "새 캔버스", ""]]);
   click(plus[0]);
-  const card = host.querySelector<HTMLElement>(".canvas-list-folder-card.empty")!;
+  const card = host.querySelector<HTMLElement>(".canvas-list-folder-card.canvas-list-folder-empty")!;
   expect(host.querySelector(".canvas-list-folder-card")).toBe(card); // 폴더 카드 맨 앞
+  expect(card.classList.contains("empty")).toBe(false); // 전역 .empty(56px 여백)에 먹히면 이름 칸이 사라진다
   const name = card.querySelector<HTMLInputElement>(".canvas-list-folder-input")!; expect(document.activeElement).toBe(name);
   input(name, "내 폴더"); key(name, "Enter");
   expect([card.querySelector("b")!.textContent, card.querySelector("small")!.textContent]).toEqual(["내 폴더", "비어 있음"]);
@@ -471,7 +472,7 @@ it("트리 ＋ = 새 캔버스 / 새 폴더 · Folders 줄 맨 앞 둥근 ＋ = 
   drag(card, "A", "dragover"); expect(card.classList.contains("drop")).toBe(true);
   drag(card, "A", "drop");
   expect(onTabFolder).toHaveBeenCalledExactlyOnceWith({ type: "put", id: "A", folder: { id: card.dataset.folderId, name: "내 폴더" }, beforeId: "A" });
-  expect(host.querySelector(".canvas-list-folder-card.empty")).toBeNull(); // 진짜 폴더가 되면 빈 카드는 사라진다
+  expect(host.querySelector(".canvas-list-folder-card.canvas-list-folder-empty")).toBeNull(); // 진짜 폴더가 되면 빈 카드는 사라진다
   drag(host.querySelector('[data-folder-id="folder"]')!, "B", "drop"); expect(onTabFolder).toHaveBeenCalledOnce(); // 이미 그 폴더면 그대로
 });
 
@@ -519,7 +520,7 @@ it("사이드바를 접은 평평한 목록(이름순)도 폴더 연산이 되�
   expect(items.map(el => el.querySelector("span")!.firstChild!.textContent)).toEqual(["새 캔버스", "새 폴더"]);
   click(items[1]);
   expect(host.querySelector(".canvas-list-lane.flat")).toBeNull(); // 새 폴더는 탭 순서로 돌아가 폴더 칸을 보인다
-  expect(document.activeElement).toBe(host.querySelector(".canvas-list-folder-card.empty .canvas-list-folder-input"));
+  expect(document.activeElement).toBe(host.querySelector(".canvas-list-folder-card.canvas-list-folder-empty .canvas-list-folder-input"));
 });
 
 it("폴더가 없어도 폴더 연산이 되면 'Folders (0)' 줄에 둥근 ＋(새 폴더)를 둔다 — 머리 [추가하기]가 없어도 새 폴더 길이 남는다(시안 모음)", () => {
@@ -528,7 +529,7 @@ it("폴더가 없어도 폴더 연산이 되면 'Folders (0)' 줄에 둥근 ＋(
   props.onTabFolder = vi.fn(() => true); draw();
   expect([...host.querySelectorAll(".canvas-list-section")].map(el => el.textContent)).toEqual(["Folders(0)", "Canvases(2)"]);
   click(host.querySelector('.canvas-list-lane.folders .canvas-list-plus')!);
-  expect(host.querySelector(".canvas-list-folder-card.empty")).not.toBeNull(); expect(document.activeElement).toBe(host.querySelector(".canvas-list-folder-input"));
+  expect(host.querySelector(".canvas-list-folder-card.canvas-list-folder-empty")).not.toBeNull(); expect(document.activeElement).toBe(host.querySelector(".canvas-list-folder-input"));
 });
 
 it("새 캔버스는 접어 둔 '폴더 없음' 칸을 펼쳐 이름 칸을 보이고, 캔버스가 없으면 새 폴더는 누를 수 없다(시안 v2 Codex 리뷰 중간 1·2)", () => {

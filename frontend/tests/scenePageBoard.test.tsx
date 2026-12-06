@@ -25,7 +25,8 @@ const parent: Scene = { id: "root", name: "base01", created_at: 1, cards: [{ id:
 it("renders empty, populated, missing pages without making content", async () => {
   // 빈 페이지 = 그림 칸 안 안내 + 아래 이름 + 노드 0·생성 0, 하위 페이지 숫자는 없을 때 숨김(Jay 12-03 시안 ⑤ A)
   await act(async () => root.render(<PageCard page={page} />));
-  expect(host.querySelector(".scene-page-preview.empty")?.textContent).toBe("더블클릭해 들어가기");
+  expect(host.querySelector(".scene-page-preview.scene-page-preview-empty")?.textContent).toBe("더블클릭해 들어가기");
+  expect(host.querySelector(".scene-page-preview")?.classList.contains("empty")).toBe(false); // 전역 .empty(56px 여백)에 먹히지 않게
   const stats = () => [...host.querySelectorAll(".scene-page-card-stats > span")].map(s => [s.getAttribute("title"), s.textContent]);
   expect(host.querySelector(".scene-page-card footer strong")?.textContent).toBe("Scene 1"); expect(stats()).toEqual([["노드", "0"], ["Generations", "0"]]);
   await act(async () => root.render(<PageCard page={{ ...page, cards: [{ id: "t", kind: "text", x: 0, y: 0 }, { id: "g", kind: "generation", x: 0, y: 0 }] }} count={1} />));
