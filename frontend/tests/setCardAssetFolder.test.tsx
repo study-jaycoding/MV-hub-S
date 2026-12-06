@@ -11,7 +11,8 @@ import { readStoredScene, type SceneCard } from "../src/lib/scenes";
 import { assetFolderCount, useSceneAssetFolderCounts } from "../src/lib/useSceneAssetFolderCounts";
 import type { AssetTree } from "../src/types";
 
-vi.mock("../src/lib/progressSocket", () => ({ connectProgress: () => () => {} }));
+const progress = vi.hoisted(() => ({ receive: (_message: { type: string; projects?: string[] }) => {} }));
+vi.mock("../src/lib/progressSocket", () => ({ connectProgress: (receive: typeof progress.receive) => { progress.receive = receive; return () => {}; } }));
 let host: HTMLDivElement, root: Root;
 const noop = () => {};
 const folder = { kind: "asset" as const, project: "영화", projectId: "p1", path: "shots" };
@@ -79,6 +80,39 @@ it("같은 프로젝트 SET 여럿은 트리를 한 번 조회하고 실패하�
   await act(async () => root.render(<Counts cards={[{ ...card, id: "s3" }]} />));
   expect(JSON.parse(host.textContent!)).toEqual({ s3: null });
   expect(card.setCfg).toEqual({ folder });
+});
+
+it("refreshes_only_named_projects_and_treats_empty_as_all", async () => {
+  const fetch = vi.spyOn(assetsApi, "assetTree").mockResolvedValue(tree);
+  const other = { ...card, id: "other", setCfg: { folder: { ...folder, project: "other" } } };
+  function Counts() { return <output>{JSON.stringify(useSceneAssetFolderCounts([card, other]))}</output>; }
+  await act(async () => root.render(<Counts />));
+  expect(fetch).toHaveBeenCalledTimes(2); fetch.mockClear();
+  await act(async () => { for (let n = 0; n < 10; n++) progress.receive({ type: "assets_changed", projects: ["unrelated"] }); });
+  expect(fetch).not.toHaveBeenCalled();
+  await act(async () => progress.receive({ type: "assets_changed", projects: [folder.project] }));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(folder.project);
+  for (const projects of [undefined, []]) {
+    fetch.mockClear();
+    await act(async () => progress.receive({ type: "assets_changed", projects }));
+    expect(fetch.mock.calls.map(([project]) => project)).toEqual([folder.project, "other"]);
+  }
+});
+
+it("keeps_count_identity_and_focus_refresh", async () => {
+  const fetch = vi.spyOn(assetsApi, "assetTree").mockResolvedValue(tree);
+  let values: Record<string, number | null> = {};
+  function Counts() { values = useSceneAssetFolderCounts([card]); return null; }
+  await act(async () => root.render(<Counts />));
+  const before = values;
+  await act(async () => progress.receive({ type: "assets_changed", projects: [folder.project] }));
+  expect(values).toBe(before);
+  fetch.mockClear();
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(fetch).toHaveBeenCalledOnce(); expect(values).toBe(before);
+  fetch.mockResolvedValueOnce({ ...tree, complete: false });
+  await act(async () => progress.receive({ type: "assets_changed" }));
+  expect(values).toEqual({ s: null });
 });
 
 it("어셋 트리는 새 끌기 종류만 내보내 라이브러리 첨부로 읽히지 않고 SET이 받는다", () => {

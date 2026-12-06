@@ -1203,6 +1203,7 @@ async def _upload_assets(request, project, dir, files):
 
 
 def generation_destinations(request: Request, items: list[dict], workspace: dict, owner: str) -> list[dict]:
+    from .. import db
     from ..services import asset_destination_admission as admission
     destinations = []
     seen = set()
@@ -1215,11 +1216,10 @@ def generation_destinations(request: Request, items: list[dict], workspace: dict
             key = (destination["kind"], destination.get("project_id") or destination["project_name"], destination["relative_dir"])
             if key not in seen:
                 seen.add(key)
-                root = destination.pop("root_path")
-                if _restore_state() is not None:
-                    root = asset_mounts.canonical_path(root)
-                destination["root_fingerprint"] = admission.root_fingerprint(root)
+                destination.pop("root_path")
                 destinations.append(destination)
+    except db.DatabaseEpochChanged:
+        raise HTTPException(409, db.DatabaseEpochChanged.code, headers={"X-MVHub-Submission": "not-started"}) from None
     except admission.DestinationError as exc:
         raise HTTPException(exc.status, str(exc), headers={"X-MVHub-Submission": "not-started"}) from None
     except HTTPException as exc:
@@ -1232,18 +1232,17 @@ def folder_destination(request, project, relative_dir, owner, *, project_id=None
     from ..services import asset_destination
     from ..deps import require_project_role
     from ..services import asset_destination_admission as admission
+    from .. import active_account, db
+    epoch = active_account.account_epoch()
     state = _restore_state()
-    if project in _INTERNAL_FOLDERS:
-        if project_id:
-            raise HTTPException(409, "asset_destination_project_identity_changed")
-        return admission.admit({"kind": "internal", "root_path": str(ASSETS_ROOT / project),
-            "project_name": project, "relative_dir": relative_dir}, require_directory=strict)
-    registered = next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
-    manual = registered if registered and _allowed_mount(state, registered, owner) else None
+    internal = project in _INTERNAL_FOLDERS
+    if internal and project_id:
+        raise HTTPException(409, "asset_destination_project_identity_changed")
+    registered = None if internal else next((m for m in _owner_mounts(actor_id(request)) if m["name"] == project), None)
     with get_connection() as conn:
         identity = repo.resolve_project_name(conn, project)
         known = repo.known_project_name(conn, project)
-    if strict:
+    if strict and not internal:
         if project_id and (not identity or identity["id"] != project_id):
             raise HTTPException(409, "asset_destination_project_identity_changed")
         if registered and identity:
@@ -1255,29 +1254,86 @@ def folder_destination(request, project, relative_dir, owner, *, project_id=None
             require_project_role(request, identity["id"], *rbac.PROJECT_ROLES)
             from ..workspace_context import require_matching_project_workspace
             require_matching_project_workspace(identity["id"], workspace, get_project=repo.get_project)
-    auto = None if registered else next((m for m in _auto_project_mounts(request)
-        if identity and m["project_id"] == identity["id"]
-        and _allowed_mount(state, m, owner)), None)
-    mount = manual or auto
-    if mount:
-        if auto:
+    candidate_auto = None if registered or internal else next((m for m in _auto_project_mounts(request)
+        if identity and m["project_id"] == identity["id"]), None)
+    approved_roots = []
+    candidate = registered or candidate_auto
+    if strict and state is not None and candidate:
+        manual_names = project_names.manual_names(owner) if candidate_auto else ()
+        with get_connection() as conn:
+            for pair in state["confirmed"]:
+                if pair["name"] == candidate["name"]:
+                    approved_roots.append(pair["path"])
+                elif candidate_auto and candidate["name"] not in manual_names and pair["name"] not in manual_names:
+                    previous = repo.resolve_project_name(conn, pair["name"])
+                    if previous and previous["id"] == candidate["project_id"]:
+                        approved_roots.append(pair["path"])
+
+    def admit(candidate):
+        if strict and not Path(candidate["root_path"]).is_dir():
+            # is_dir() hides OS errors on some Python versions; only definite absence is 404.
+            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                Path(candidate["root_path"]).stat()
+            if candidate["kind"] in ("manual", "project"):
+                raise admission.DestinationError("asset_root_unreachable", 503)
+            raise admission.DestinationError("asset_destination_not_found", 404)
+        result = admission.admit(candidate, require_directory=strict)
+        if strict:
+            root = asset_mounts.canonical_path(result["root_path"]) if state is not None else result["root_path"]
+            result["root_fingerprint"] = admission.root_fingerprint(root)
+        return result
+
+    def check_destination():
+        if internal:
+            return admit({"kind": "internal", "root_path": str(ASSETS_ROOT / project),
+                "project_name": project, "relative_dir": relative_dir})
+        def allowed(mount):
+            if not strict:
+                return _allowed_mount(state, mount, owner)
+            if state is None:
+                return True
+            if not approved_roots:
+                return False
+            root = extended_path(Path(mount["path"]).expanduser()).resolve()
+            if not root.is_dir():
+                raise admission.DestinationError("asset_root_unreachable", 503)
+            return any(asset_mounts.normalized_path(path) == asset_mounts.normalized_path(root) for path in approved_roots)
+
+        manual = registered if registered and allowed(registered) else None
+        auto = candidate_auto if candidate_auto and allowed(candidate_auto) else None
+        if auto and not strict:
             require_project_role(request, auto["project_id"], *rbac.PROJECT_ROLES)
-        root = Path(mount["path"]).expanduser()
-        if not root.is_absolute():
-            raise HTTPException(status_code=400, detail="대상 폴더 절대 경로가 필요합니다")
-        if state is not None:
-            root = Path(str(path_comparison_key(_resolve_mount_path(str(root)) or root)))
-        return admission.admit({"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
-                "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir}, require_directory=strict)
-    if registered or known:
-        raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
-    if not project or asset_destination.validate_relative(project) != project or "/" in project:
-        raise HTTPException(status_code=404, detail="프로젝트 없음")
-    local_root = safe_join(ASSETS_ROOT, project)
-    if local_root is None or not asset_mounts.allowed(state, project, local_root) or not local_root.is_dir():
-        raise HTTPException(status_code=404, detail="프로젝트 없음")
-    return admission.admit({"kind": "internal", "root_path": os.path.normpath(str(local_root)),
-            "project_name": project, "relative_dir": relative_dir}, require_directory=strict)
+        mount = manual or auto
+        if mount:
+            root = Path(mount["path"]).expanduser()
+            if not root.is_absolute():
+                raise HTTPException(status_code=400, detail="대상 폴더 절대 경로가 필요합니다")
+            if state is not None:
+                resolved = extended_path(root).resolve() if strict else _resolve_mount_path(str(root)) or root
+                root = Path(str(path_comparison_key(resolved)))
+            return admit({"kind": "manual" if manual else "project", "root_path": os.path.normpath(str(root)),
+                    "project_id": mount.get("project_id", ""), "project_name": mount["name"], "relative_dir": relative_dir})
+        if registered or known:
+            raise HTTPException(status_code=404, detail="프로젝트 폴더를 확인할 수 없습니다")
+        if not project or asset_destination.validate_relative(project) != project or "/" in project:
+            raise HTTPException(status_code=404, detail="프로젝트 없음")
+        local_root = safe_join(ASSETS_ROOT, project)
+        if local_root is None or not asset_mounts.allowed(state, project, local_root):
+            raise HTTPException(status_code=404, detail="프로젝트 없음")
+        if not local_root.is_dir():
+            if strict:
+                with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                    local_root.stat()
+            raise HTTPException(status_code=404, detail="프로젝트 없음")
+        return admit({"kind": "internal", "root_path": os.path.normpath(str(local_root)),
+                "project_name": project, "relative_dir": relative_dir})
+
+    result = admission.check_filesystem(check_destination) if strict else check_destination()
+    if strict:
+        db.require_share_operation_epoch()
+        if active_account.account_epoch() != epoch:
+            raise HTTPException(409, "asset_destination_account_changed")
+    return result
 
 
 def _upload_target(request, project, relative_dir):
@@ -2596,7 +2652,6 @@ async def _native_drag_pinned(body: NativeDragIn, request: Request):
 
 
 async def _generation_drag_files(body, request, check_context):
-    from urllib.parse import quote
     from .. import active_account, config
     from ..deps import account_author_uids
     from ..services import media_cache, asset_sync
@@ -2608,75 +2663,115 @@ async def _generation_drag_files(body, request, check_context):
     account = getattr(request.state, "account", None) or {}
     owners = set(account_author_uids(account)) | {active_account.active_uid(), repo.get_my_uid()}
     owners.discard(None)
-    for generation_id in dict.fromkeys(body.generation_ids):
-        check_context()
-        generation = await to_thread_non_abandon(repo.get_generation, generation_id)
+    ids = list(dict.fromkeys(body.generation_ids))
+    check_context()
+    local = await to_thread_non_abandon(repo.get_generations_batch, ids)
+    def is_own(generation):
         own = bool(generation and generation.get("creator_uid") in owners)
         # Unattributed, private legacy rows belong only to this account's local DB.
-        own = own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
-        if not own:
+        return own or bool(generation and not generation.get("creator_uid") and not generation.get("shared"))
+    remote_ids = [key for key in ids if not is_own(local.get(key))]
+    remote = {}
+    if remote_ids and _proxy.proxying():
+        try:
+            response = await to_thread_non_abandon(_proxy.proxy_json, "POST", "/api/generations/batch",
+                                                  body={"gen_ids": remote_ids, "authority": "team"})
+            remote = response.get("items", {}) if isinstance(response, dict) else {}
+            if not isinstance(remote, dict):
+                remote = {}
+        except HTTPException:
+            check_context()
+    check_context()
+    semaphore = asyncio.Semaphore(8)
+    jobs = {}
+    completed_paths = set()
+
+    async def resolve(asset, own):
+        async with semaphore:
+            if len(completed_paths) > 100:
+                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+            check_context()
+            source = asset.get("file_path") or ""
+            target = None
             try:
-                if not _proxy.proxying():
-                    generation = None
+                if source.startswith("asset-sync:"):
+                    import re
+                    location_id = source[len("asset-sync:"):]
+                    if not re.fullmatch("[a-f0-9]{32}", location_id):
+                        return None
+                    target, _ = await to_thread_non_abandon(
+                        asset_sync.remote_cached_file, location_id, request,
+                        proxy=_proxy, owner_for=lambda req: asset_sync.local_owner(req, actor_id),
+                        prepare=prepare, check_operation=check_context)
                 else:
-                    generation = await to_thread_non_abandon(
-                        _proxy.proxy_json, "GET", "/api/generations/" + quote(generation_id, safe=""))
-                    if not isinstance(generation, dict) or generation.get("id") != generation_id or not generation.get("shared"):
-                        generation = None
-            except HTTPException:
+                    if own and source.startswith("/media/"):
+                        target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
+                    if target is None or not target.is_file() or target.stat().st_size == 0:
+                        url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
+                        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                            return None
+                        relative = (await media_cache.cache_url(url, before_download=check_context) if prepare
+                                    else await to_thread_non_abandon(media_cache.cached_rel_for, url))
+                        check_context()
+                        target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
                 check_context()
-                generation = None
+                if (target is None or not target.is_file() or target.stat().st_size <= 0
+                        or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
+                    return None
+                key = str(path_comparison_key(target))
+            except (OSError, HTTPException):
+                check_context()
+                return None
+            completed_paths.add(key.casefold())
+            if len(completed_paths) > 100:
+                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
+            return key
+
+    rows = []
+    try:
+        for generation_id in ids:
+            generation = local.get(generation_id)
+            own = is_own(generation)
+            if not own:
+                generation = remote.get(generation_id)
+                if not isinstance(generation, dict) or generation.get("id") != generation_id or not generation.get("shared"):
+                    generation = None
+            allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
+            files = []
+            if allowed:
+                for asset in generation.get("assets") or []:
+                    if asset.get("type") not in ("image", "video", "audio"):
+                        continue
+                    source = asset.get("file_path") or ""
+                    key = (source,) if source.startswith("asset-sync:") else (source, asset.get("source_url"), own)
+                    if key not in jobs:
+                        jobs[key] = asyncio.create_task(resolve(asset, own))
+                    files.append(jobs[key])
+            rows.append((generation_id, allowed, files))
+        await asyncio.gather(*jobs.values())
+    finally:
+        for job in jobs.values():
+            if not job.done():
+                job.cancel()
+        await asyncio.gather(*jobs.values(), return_exceptions=True)
+
+    for generation_id, allowed, files in rows:
         check_context()
         count = 0
-        allowed = bool(generation and not generation.get("deleted") and not generation.get("deleted_at"))
-        if allowed:
-            for asset in generation.get("assets") or []:
-                check_context()
-                if asset.get("type") not in ("image", "video", "audio"):
-                    continue
-                source = asset.get("file_path") or ""
-                target = None
-                try:
-                    if source.startswith("asset-sync:"):
-                        location_id = source[len("asset-sync:"):]
-                        import re
-                        if not re.fullmatch("[a-f0-9]{32}", location_id):
-                            continue
-                        target, _ = await to_thread_non_abandon(
-                            asset_sync.remote_cached_file, location_id, request,
-                            proxy=_proxy, owner_for=lambda req: asset_sync.local_owner(req, actor_id),
-                            prepare=prepare, check_operation=check_context)
-                    else:
-                        if own and source.startswith("/media/"):
-                            target = safe_join(config.MEDIA_DIR, source[len("/media/"):])
-                        if target is None or not target.is_file() or target.stat().st_size == 0:
-                            url = source if source.startswith(("http://", "https://")) else asset.get("source_url")
-                            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-                                continue
-                            relative = (await media_cache.cache_url(url, before_download=check_context) if prepare
-                                        else await to_thread_non_abandon(media_cache.cached_rel_for, url))
-                            check_context()
-                            target = safe_join(config.MEDIA_DIR, relative[len("/media/"):]) if relative and relative.startswith("/media/") else None
-                    check_context()
-                    if (target is None or not target.is_file() or target.stat().st_size <= 0
-                            or target.suffix.lower() not in IMAGE_EXTENSIONS + VIDEO_EXTENSIONS + AUDIO_EXTENSIONS):
-                        continue
-                    key = str(path_comparison_key(target))
-                    if library:
-                        count += 1
-                    if key.casefold() in seen:
-                        continue
-                    seen.add(key.casefold())
-                    paths.append(key)
-                    if not library:
-                        count += 1
-                    if len(paths) > 100:
-                        raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
-                except (OSError, HTTPException) as exc:
-                    check_context()
-                    if isinstance(exc, HTTPException) and exc.status_code == 422:
-                        raise
-                    continue
+        for job in files:
+            key = job.result()
+            if key is None:
+                continue
+            if library:
+                count += 1
+            if key.casefold() in seen:
+                continue
+            seen.add(key.casefold())
+            paths.append(key)
+            if not library:
+                count += 1
+            if len(paths) > 100:
+                raise HTTPException(422, "한 번에 100개까지 끌어낼 수 있습니다")
         if count or (library and allowed):
             generation_ids.append(generation_id)
         if allowed or not (library or body.cache_only):
@@ -2706,16 +2801,21 @@ async def _generation_request(request):
     cancelled = threading.Event()
     owner_task = asyncio.current_task()
 
-    def check_context():
+    def check_memory_context():
         db.require_share_operation_epoch()
-        if (cancelled.is_set() or active_account.account_epoch() != epoch
-                or (shared_connection.base_url(), shared_connection.token()) != connection):
+        if cancelled.is_set() or active_account.account_epoch() != epoch:
             raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
+
+    def check_context():
+        check_memory_context()
+        if (shared_connection.base_url(), shared_connection.token()) != connection:
+            raise HTTPException(409, "계정 또는 연결이 바뀌었습니다. 다시 시도해주세요.")
+        check_memory_context()
 
     async def watch_context():
         while not cancelled.is_set():
             try:
-                check_context()
+                check_memory_context()
                 if owner_task.cancelling() or await request.is_disconnected():
                     cancelled.set()
                     return
@@ -2724,17 +2824,27 @@ async def _generation_request(request):
                 return
             await asyncio.sleep(0.02)
 
+    async def watch_connection():
+        while not cancelled.is_set():
+            await asyncio.sleep(0.25)
+            try:
+                await to_thread_non_abandon(check_context)
+            except (HTTPException, db.DatabaseEpochChanged):
+                cancelled.set()
+                return
+
     try:
         with db.pinned_share_operation(operation), _proxy.pinned_connection(connection):
             check_context()
             watcher = asyncio.create_task(watch_context())
+            connection_watcher = asyncio.create_task(watch_connection())
             try:
                 yield cancelled, check_context
             finally:
                 cancelled.set()
                 watcher.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await watcher
+                connection_watcher.cancel()
+                await asyncio.gather(watcher, connection_watcher, return_exceptions=True)
     except db.DatabaseEpochChanged:
         raise HTTPException(409, "자료가 바뀌었습니다. 다시 시도해주세요.") from None
     except TimeoutError:
@@ -2771,7 +2881,8 @@ async def native_drag_generations(body: NativeGenerationDragIn, request: Request
             representative = body.grabbed_id if body.grabbed_id in ids else ids[0]
             payload = [("application/x-ch-genlist", ",".join(ids)), ("application/x-ch-gen", representative)]
             dropped = await to_thread_non_abandon(windows_drag.drag_files, paths, payload,
-                                                   body.started_at_ms, cancelled, source_window)
+                                                   body.started_at_ms, cancelled, source_window,
+                                                   before_drop=check_context)
             check_context()
             return {"dropped": dropped}
     except TimeoutError:

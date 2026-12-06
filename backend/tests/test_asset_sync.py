@@ -20,6 +20,168 @@ from test_shared_transport import certificates, required_tls, transport_server
 from test_shared_server_url_escape import account_hub
 
 
+def test_generation_copy_does_not_block_transfer_or_verify(monkeypatch):
+    from app.services import asset_backfill, asset_destination, generation_asset_destinations
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        entered, release, verified = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        transfers = []
+
+        async def copy():
+            entered.set()
+            await release.wait()
+            return False
+
+        def transfer():
+            transfers.append(True)
+            return False
+
+        monkeypatch.delenv('CONTENT_HUB_NO_PROXY', raising=False)
+        monkeypatch.setattr(sync.config, 'READ_ONLY', False)
+        monkeypatch.setattr(sync.config, 'AUTH_ENABLED', False)
+        monkeypatch.setattr(sync, 'process_one', transfer)
+        monkeypatch.setattr(sync, 'verify_one', lambda: loop.call_soon_threadsafe(verified.set))
+        monkeypatch.setattr(asset_destination, 'process_one', lambda: False)
+        monkeypatch.setattr(asset_backfill, 'tick', lambda: None)
+        monkeypatch.setattr(generation_asset_destinations, 'process_one', copy)
+        sync.start()
+        tasks = (sync._task, sync._backfill_task, sync._generation_task)
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            await asyncio.wait_for(verified.wait(), 1)
+            assert transfers and not release.is_set()
+        finally:
+            release.set()
+            await sync.stop()
+        assert all(task.done() for task in tasks)
+        assert sync._task is sync._generation_task is sync._backfill_task is None
+
+    asyncio.run(exercise())
+
+
+def test_generation_worker_is_single_and_wake_reaches_both_loops(monkeypatch):
+    from app.services import asset_destination, generation_asset_destinations
+
+    async def exercise():
+        copies, transfers = 0, 0
+        active, maximum = 0, 0
+        copied, transferred, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        async def copy():
+            nonlocal copies, active, maximum
+            copies += 1
+            active += 1
+            maximum = max(maximum, active)
+            copied.set()
+            try:
+                if copies == 2:
+                    await release.wait()
+                return False
+            finally:
+                active -= 1
+
+        def transfer():
+            nonlocal transfers
+            transfers += 1
+            loop.call_soon_threadsafe(transferred.set)
+            return False
+
+        monkeypatch.delenv('CONTENT_HUB_NO_PROXY', raising=False)
+        monkeypatch.setattr(sync.config, 'READ_ONLY', False)
+        monkeypatch.setattr(sync.config, 'AUTH_ENABLED', True)
+        monkeypatch.setattr(asset_destination, 'process_one', transfer)
+        monkeypatch.setattr(generation_asset_destinations, 'process_one', copy)
+        sync.start()
+        tasks = (sync._task, sync._generation_task)
+        try:
+            await asyncio.wait_for(copied.wait(), 1)
+            await asyncio.wait_for(transferred.wait(), 1)
+            copied.clear()
+            transferred.clear()
+            sync.start()
+            assert tasks == (sync._task, sync._generation_task)
+            sync.wake()
+            await asyncio.wait_for(copied.wait(), 1)
+            await asyncio.wait_for(transferred.wait(), 1)
+            for _ in range(10):
+                sync.start()
+                sync.wake()
+            sync.signal_stop()
+            release.set()
+            await asyncio.wait_for(tasks[1], 1)
+            assert copies == 2 and transfers >= 2 and maximum == 1
+        finally:
+            release.set()
+            await sync.stop()
+        assert all(task.done() for task in tasks)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('readonly,no_proxy', [(True, '0'), (False, '1')])
+def test_worker_start_stop_respects_modes_and_drains_tasks(monkeypatch, readonly, no_proxy):
+    async def exercise():
+        monkeypatch.setattr(sync.config, 'READ_ONLY', readonly)
+        monkeypatch.setenv('CONTENT_HUB_NO_PROXY', no_proxy)
+        sync.start()
+        sync.wake()
+        assert sync._task is sync._backfill_task is sync._generation_task is None
+        await sync.stop()
+        assert sync._worker_loop is sync._wake_event is sync._generation_wake_event is None
+
+    asyncio.run(exercise())
+
+
+def test_worker_stop_cancels_all_loops_before_waiting_for_file_work(monkeypatch):
+    from app.services import asset_destination, generation_asset_destinations
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = threading.Event()
+        copy_entered, copy_cancelled = asyncio.Event(), asyncio.Event()
+
+        def transfer():
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            return False
+
+        async def copy():
+            copy_entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                copy_cancelled.set()
+
+        monkeypatch.delenv('CONTENT_HUB_NO_PROXY', raising=False)
+        monkeypatch.setattr(sync.config, 'READ_ONLY', False)
+        monkeypatch.setattr(sync.config, 'AUTH_ENABLED', True)
+        monkeypatch.setattr(asset_destination, 'process_one', transfer)
+        monkeypatch.setattr(generation_asset_destinations, 'process_one', copy)
+        sync.start()
+        tasks = (sync._task, sync._generation_task)
+        stopping = None
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            await asyncio.wait_for(copy_entered.wait(), 1)
+            stopping = asyncio.create_task(sync.stop())
+            await asyncio.wait_for(copy_cancelled.wait(), 1)
+            assert not stopping.done() and not tasks[0].done()
+            sync.start()
+            assert tasks == (sync._task, sync._generation_task)
+        finally:
+            release.set()
+            if stopping is not None:
+                await stopping
+            else:
+                await sync.stop()
+        assert all(task.done() for task in tasks)
+
+    asyncio.run(exercise())
+
+
 def test_asset_json_and_upload_use_shared_tls(required_tls, tmp_path):
     path = tmp_path / 'asset.bin'
     path.write_bytes(b'asset')

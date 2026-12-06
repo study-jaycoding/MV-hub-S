@@ -8,6 +8,7 @@ import { SceneToolRail, type SceneRailTool } from "../src/components/scene/Scene
 import { CARD_W, CARD_H } from "../src/lib/sceneDerive";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
+import { setLang } from "../src/lib/i18n";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, rendered: vi.fn() }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
@@ -42,6 +43,7 @@ it("notesDisabled는 노트 네 도구만 잠그며 기본값은 캔버스 열 �
   expect(undo).toHaveBeenCalledOnce(); expect(redo).toHaveBeenCalledOnce(); expect(add).toHaveBeenCalledOnce();
 });
 beforeEach(() => {
+  setLang("ko");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("BroadcastChannel", undefined);

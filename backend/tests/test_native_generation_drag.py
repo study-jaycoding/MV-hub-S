@@ -46,7 +46,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(windows_drag, "available", lambda: True)
     monkeypatch.setattr(windows_drag, "capture_source", lambda: (1, 2, 3))
     rows = {}
-    monkeypatch.setattr(repo, "get_generation", lambda gid: rows.get(gid))
+    monkeypatch.setattr(repo, "get_generations_batch", lambda ids: {gid: rows[gid] for gid in ids if gid in rows})
     remote = Mock(side_effect=HTTPException(404, "private"))
     monkeypatch.setattr(_proxy, "proxy_json", remote)
     async def no_download(*args, **kwargs):
@@ -153,11 +153,11 @@ def test_shared_permission_is_rechecked_with_auth_disabled(env):
     media, _, remote, drag = env
     gen = generation(env, owner="someone-else")
     gen["assets"][0]["source_url"] = "https://cdn.invalid/one.png"
-    remote.return_value = gen
+    remote.return_value = {"items": {"g": gen}}
     remote.side_effect = None
     # A remote /media path must never accidentally match a local file of that name.
     assert run(body(prepare=True))["ready"] is False
-    remote.assert_called_once_with("GET", "/api/generations/g")
+    remote.assert_called_once_with("POST", "/api/generations/batch", body={"gen_ids": ["g"], "authority": "team"})
     remote.side_effect = HTTPException(403, "permission revoked")
     assert run()["reason"] == "unavailable"
     assert remote.call_count == 2
@@ -168,8 +168,8 @@ def test_server_only_generation_and_external_source_cache(env, monkeypatch):
     media, _, remote, drag = env
     (media / "cache.png").write_bytes(b"cached")
     remote.side_effect = None
-    remote.return_value = {"id": "remote", "creator_uid": "other", "shared": True,
-        "assets": [{"type": "image", "file_path": "/media/server.png", "source_url": "https://cdn.invalid/image"}]}
+    remote.return_value = {"items": {"remote": {"id": "remote", "creator_uid": "other", "shared": True,
+        "assets": [{"type": "image", "file_path": "/media/server.png", "source_url": "https://cdn.invalid/image"}]}}}
     downloads = []
     async def cache(url, **kwargs):
         downloads.append(url)
@@ -207,6 +207,53 @@ def test_total_output_limit_refuses_whole_drag(env):
         run(body(prepare=True))
     assert error.value.status_code == 422
     env[3].assert_not_called()
+
+
+def test_prepare_over_limit_stops_new_downloads_and_drains_started_workers(env, monkeypatch):
+    gen = generation(env, paths=tuple(f'{i}.png' for i in range(150)))
+    gen['assets'] = [{'type': 'image', 'file_path': f'asset-sync:{i:032x}'} for i in range(150)]
+    release, reached = threading.Event(), threading.Event()
+    started, finished = [], []
+    def cached(location, *args, **kwargs):
+        index = int(location, 16)
+        assert kwargs['prepare'] is True
+        started.append(index)
+        try:
+            if index < 7:
+                assert release.wait(5)
+            if index == 107:
+                reached.set()  # Seven held workers plus 101 completed unique paths.
+            return env[0] / f'{index}.png', None
+        finally:
+            finished.append(index)
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
+    async def check():
+        task = asyncio.create_task(assets.native_drag_generations(body(prepare=True), request()))
+        try:
+            assert await asyncio.to_thread(reached.wait, 3)
+            assert not task.done()  # Cancellation must still drain the seven held threads.
+        finally:
+            release.set()
+            with pytest.raises(HTTPException) as caught:
+                await task
+        assert caught.value.status_code == 422
+        assert caught.value.detail == '한 번에 100개까지 끌어낼 수 있습니다'
+        assert 101 <= len(started) <= 108
+        assert sorted(started) == sorted(finished)
+        assert not [job for job in asyncio.all_tasks() if job is not asyncio.current_task() and not job.done()]
+    asyncio.run(check())
+    env[3].assert_not_called()
+
+
+def test_completed_path_limit_ignores_missing_and_casefold_duplicates(env, monkeypatch):
+    gen = generation(env, paths=('one.png',))
+    gen['assets'] = [{'type': 'image', 'file_path': f'asset-sync:{i:032x}'} for i in range(150)]
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', lambda location, *a, **kw:
+        (None if int(location, 16) % 3 == 0 else env[0] / 'one.png', None))
+    keys = iter(['C:/fixture/One.png', 'c:/FIXTURE/one.PNG'] * 50)
+    monkeypatch.setattr(assets, 'path_comparison_key', lambda path: next(keys))
+    result = run(body(prepare=True))
+    assert result['files'] == 1 and result['generation_ids'] == ['g']
 
 
 def test_asset_sync_uses_verified_cache_for_both_stages(env, monkeypatch):
@@ -251,8 +298,8 @@ def test_context_switch_during_preparation_stops_export(env, monkeypatch, change
             monkeypatch.setattr(shared_connection, "base_url", lambda: "http://changed.invalid")
         else:
             monkeypatch.setattr(db, "require_share_operation_epoch", lambda **kw: (_ for _ in ()).throw(db.DatabaseEpochChanged()))
-        return gen
-    monkeypatch.setattr(repo, "get_generation", changed)
+        return {"g": gen}
+    monkeypatch.setattr(repo, "get_generations_batch", changed)
     with pytest.raises(HTTPException) as error:
         run(body(prepare=True))
     assert error.value.status_code == 409
@@ -263,7 +310,7 @@ def test_context_switch_during_preparation_stops_export(env, monkeypatch, change
 def test_worker_finishes_before_lock_released(env, ending):
     generation(env)
     entered, finish, seen, disconnected = [threading.Event() for _ in range(4)]
-    def worker(paths, payload, started, cancelled, source):
+    def worker(paths, payload, started, cancelled, source, *, before_drop=None):
         entered.set()
         if cancelled.wait(3): seen.set()
         assert finish.wait(3)
@@ -303,3 +350,130 @@ def test_errors_do_not_expose_paths(env):
         run()
     assert error.value.status_code == 503 and "private" not in error.value.detail
     assert not assets._native_drag_lock.locked()
+
+
+@pytest.mark.parametrize('prepare', [False, True])
+def test_shared_batch_lookup_is_bounded_and_ordered(env, monkeypatch, prepare):
+    media, _, remote, drag = env
+    ids = [f'g{i}' for i in range(50)]
+    remote.side_effect = None
+    remote.return_value = {'items': {gid: {'id': gid, 'shared': True, 'assets': [
+        {'type': 'image', 'file_path': f'asset-sync:{i:032x}'}]} for i, gid in enumerate(ids)}}
+    local = Mock(return_value={})
+    monkeypatch.setattr(repo, 'get_generations_batch', local)
+    calls, active, maximum = [], 0, 0
+    lock = threading.Lock()
+    for i in range(50):
+        (media / f'{i}.png').write_bytes(b'cached')
+    def cached(location, *args, **kwargs):
+        nonlocal active, maximum
+        with lock:
+            calls.append(location); active += 1; maximum = max(maximum, active)
+        try:
+            time.sleep(.02)  # Synthetic location latency specified by the contract.
+            return media / f'{int(location, 16)}.png', None
+        finally:
+            with lock: active -= 1
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
+    started = time.monotonic()
+    result = run(body(ids, prepare=prepare))
+    assert time.monotonic() - started < 1
+    local.assert_called_once_with(ids)
+    remote.assert_called_once_with('POST', '/api/generations/batch', body={'gen_ids': ids, 'authority': 'team'})
+    assert len(calls) == 50 and 1 < maximum <= 8 and active == 0
+    if prepare:
+        assert result['generation_ids'] == ids and result['files'] == 50
+    else:
+        assert drag.call_args.args[0] == [str(media / f'{i}.png') for i in range(50)]
+        assert drag.call_args.args[1][0][1] == ','.join(ids)
+
+
+def test_duplicate_locations_are_resolved_once_per_request(env, monkeypatch):
+    gen = generation(env)
+    gen['assets'] = [{'type': 'image', 'file_path': 'asset-sync:' + 'a' * 32,
+                      'source_url': f'https://cdn.invalid/{i}.png'} for i in range(3)]
+    cached = Mock(return_value=(env[0] / 'one.png', None))
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
+    assert run(body(prepare=True))['files'] == 1
+    assert run()['dropped']
+    assert cached.call_count == 2  # Prepare never lends its authorization to the later drag.
+
+
+@pytest.mark.parametrize('patch', [{'id': 'other'}, {'shared': False}, {'deleted': True}, {'deleted_at': 'now'}])
+def test_shared_batch_rejects_mismatched_or_revoked_rows(env, patch):
+    row = generation(env, owner='other')
+    env[2].side_effect = None
+    env[2].return_value = {'items': {'g': {**row, **patch}}}
+    assert run(body(prepare=True))['generation_ids'] == []
+
+
+def test_context_watch_limits_setting_reads(env, monkeypatch):
+    reads = []
+    monkeypatch.setattr(shared_connection, 'base_url', lambda: reads.append('url') or 'http://shared.invalid')
+    monkeypatch.setattr(shared_connection, 'token', lambda: reads.append('token') or 'fixture')
+    async def check():
+        async with assets._generation_request(request()):
+            reads.clear()  # Capture/boundary checks are outside the watcher budget.
+            await asyncio.sleep(1.01)
+            assert len(reads) <= 8
+    asyncio.run(check())
+
+
+def test_slow_connection_read_does_not_delay_account_cancel(env, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    async def check():
+        async with assets._generation_request(request()) as (cancelled, _):
+            def slow():
+                entered.set()
+                assert release.wait(3)
+                return 'http://shared.invalid'
+            monkeypatch.setattr(shared_connection, 'base_url', slow)
+            try:
+                assert await asyncio.to_thread(entered.wait, 1)
+                active_account.bump_account_epoch()
+                assert await asyncio.to_thread(cancelled.wait, .3)
+            finally:
+                release.set()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('setting', ['base_url', 'token'])
+def test_connection_change_before_drop_returns_409(env, monkeypatch, setting):
+    generation(env)
+    acknowledgements = []
+    def worker(*args, before_drop):
+        monkeypatch.setattr(shared_connection, setting, lambda: 'changed')
+        before_drop()
+        acknowledgements.append(True)
+    env[3].side_effect = worker
+    with pytest.raises(HTTPException) as caught:
+        run()
+    assert caught.value.status_code == 409 and not acknowledgements
+    assert not assets._native_drag_lock.locked()
+
+
+def test_failed_parallel_resolution_drains_started_workers(env, monkeypatch):
+    gen = generation(env)
+    gen['assets'] = [{'type': 'image', 'file_path': 'asset-sync:' + value * 32} for value in ('a', 'b')]
+    entered, failed, release, finished = [threading.Event() for _ in range(4)]
+    def cached(location, *args, **kwargs):
+        if location.startswith('a'):
+            entered.set()
+            assert release.wait(3)
+            finished.set()
+            return None, None
+        assert entered.wait(1)
+        active_account.bump_account_epoch()
+        failed.set()
+        kwargs['check_operation']()
+    monkeypatch.setattr(asset_sync, 'remote_cached_file', cached)
+    async def check():
+        task = asyncio.create_task(assets.native_drag_generations(body(prepare=True), request()))
+        try:
+            assert await asyncio.to_thread(failed.wait, 1)
+            assert not task.done()
+        finally:
+            release.set()
+            with pytest.raises(HTTPException): await task
+        assert finished.is_set()
+    asyncio.run(check())

@@ -15,6 +15,8 @@ const workspaceId = (scene: Scene) => typeof scene.workspace?.id === "string" ? 
 const cache = new WeakMap<readonly Scene[], ReturnType<typeof buildRelations>>();
 function buildRelations(scenes: readonly Scene[]) {
   const byId = new Map(scenes.map(scene => [scene.id, scene]));
+  const order = new Map(scenes.map((scene, index) => [scene.id, index]));
+  const descendants = new Map<string, Scene[]>();
   const paths = new Map<string, Scene[]>();
   const rawPaths = new Map<string, Scene[]>();
   const broken = new Set<string>();
@@ -47,7 +49,7 @@ function buildRelations(scenes: readonly Scene[]) {
     const siblings = children.get(parentId) ?? [];
     siblings.push(scene); children.set(parentId, siblings);
   }
-  return { byId, paths, rawPaths, broken, problems, children, trashed };
+  return { byId, order, descendants, paths, rawPaths, broken, problems, children, trashed };
 }
 export function pageRelations(scenes: readonly Scene[]) {
   let result = cache.get(scenes);
@@ -71,12 +73,18 @@ export function nextPageName(scenes: readonly Scene[], parentId: string): string
   return `Page ${max + 1}`;
 }
 export function descendantsOf(scenes: readonly Scene[], id: string): Scene[] {
+  const relations = pageRelations(scenes);
+  const cached = relations.descendants.get(id);
+  if (cached) return cached;
   const pending = [...childrenOf(scenes, id)], ids = new Set<string>();
   for (const page of pending) {
     if (ids.has(page.id)) continue;
     ids.add(page.id); pending.push(...childrenOf(scenes, page.id));
   }
-  return scenes.filter(page => ids.has(page.id));
+  const result = [...ids].sort((a, b) => relations.order.get(a)! - relations.order.get(b)!)
+    .map(child => relations.byId.get(child)!);
+  relations.descendants.set(id, result);
+  return result;
 }
 export const topLevelScenes = (scenes: readonly Scene[]) => scenes.filter(scene => !effectiveParent(scenes, scene.id));
 export const relationProblem = (scenes: readonly Scene[], id: string) =>

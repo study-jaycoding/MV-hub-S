@@ -3,13 +3,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setLang } from "../src/lib/i18n";
 import { useSceneGenerationSubmission } from "../src/lib/useSceneGenerationSubmission";
 import type { Scene } from "../src/lib/scenes";
+import type { SubmissionCanvasLink } from "../src/shared/contracts/generation";
+import { ASSET_DESTINATIONS_FEATURE, setHubFeatures } from "../src/lib/hubFeatures";
+
+const fixture = vi.hoisted(() => ({ submit: false, current: true }));
 
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useRef: (current: unknown) => ({ current }),
 }));
 vi.mock("../src/app/operationContext", () => ({
-  captureSubmissionScope: () => ({ isCurrent: () => true }),
+  captureSubmissionScope: () => ({ isCurrent: () => fixture.current }),
 }));
 vi.mock("../src/lib/modelPolicy", () => ({
   currentModelPolicy: () => ({ status: "ready" }),
@@ -21,15 +25,46 @@ vi.mock("../src/lib/sceneGenerationInputs", () => ({
     cardId, model: cardId === "blocked" ? "blocked" : "nano", modelSource: "fallback", modelName: "Nano",
   }),
 }));
-vi.mock("../src/lib/sceneGenerationSubmission", async (original) => ({
-  ...await original<typeof import("../src/lib/sceneGenerationSubmission")>(),
-  executeSceneGenerationBatch: async () => ({
-    successes: [{ cardId: "ok", result: { generation: { id: "gen", tags: [] } } }],
-    buildFail: 1, submitFail: 1, submitUnknown: 1, applyFail: 1,
-  }),
-}));
+vi.mock("../src/lib/sceneGenerationSubmission", async (original) => {
+  const real = await original<typeof import("../src/lib/sceneGenerationSubmission")>();
+  return { ...real, executeSceneGenerationBatch: async (...args: Parameters<typeof real.executeSceneGenerationBatch>) => fixture.submit
+    ? real.executeSceneGenerationBatch(args[0], async input => ({
+      body: { prompt: "fixture", model: "nano", asset_destinations: [{ project: "fixture", dir: "" }] },
+      canvasLink: (input as { canvasLink: SubmissionCanvasLink }).canvasLink,
+    }), args[2])
+    : { successes: [{ cardId: "ok", result: { generation: { id: "gen", tags: [] } } }],
+      buildFail: 1, submitFail: 1, submitUnknown: 1, applyFail: 1 } };
+});
 
-afterEach(() => setLang("ko"));
+afterEach(() => { setLang("ko"); fixture.submit = false; fixture.current = true; setHubFeatures([]); vi.unstubAllGlobals(); });
+
+it.each(["ko", "en"] as const)("asset_destination_rejection_is_shown_in_canvas_batch: %s", async lang => {
+  setLang(lang); setHubFeatures([ASSET_DESTINATIONS_FEATURE]); fixture.submit = true;
+  const fetch = vi.fn(async () => new Response(JSON.stringify({ detail: "asset_root_check_busy" }), {
+    status: 503, headers: { "Content-Type": "application/json", "X-MVHub-Submission": "not-started" },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const flash = vi.fn(), settle = vi.fn(), discard = vi.fn();
+  const scene = { id: "scene", edges: [], cards: [{ id: "ok", kind: "generation", x: 0, y: 0 }] } as Scene;
+  const actions = useSceneGenerationSubmission({
+    activeScene: scene, workspaceContext: { scope: "personal", id: null, name: null },
+    sceneWorkspaceBlock: null, batchCount: 1, armedFolder: null, armedAutoTags: new Set(), flushScenePending: vi.fn(),
+    prepareCanvasGenerationBatch: vi.fn(async () => [{ card_id: "ok", scene_id: "scene", generation_id: "g", attempt_id: "a" }]),
+    confirmCanvasGeneration: vi.fn(() => true), settleCanvasGeneration: settle, discardCanvasGeneration: discard,
+    onRegenerate: vi.fn(), flash, reportPromptError: vi.fn(), mergeFacetTags: vi.fn(), reload: vi.fn(), bumpBoard: vi.fn(),
+  });
+  await actions.generateCards(["ok"]);
+  expect(fetch).toHaveBeenCalledOnce(); expect(settle).not.toHaveBeenCalled(); expect(discard).toHaveBeenCalledOnce();
+  expect(flash.mock.calls[0][0]).toContain(lang === "ko" ? "대상 폴더 확인 작업이 많습니다" : "Too many destination folder checks");
+  if (lang === "en") expect(flash.mock.calls[0][0]).not.toMatch(/[가-힣]/);
+  flash.mockClear(); discard.mockClear();
+  fetch.mockImplementationOnce(async () => {
+    fixture.current = false;
+    return new Response(JSON.stringify({ detail: "asset_root_check_busy" }), { status: 503, headers: { "X-MVHub-Submission": "not-started" } });
+  });
+  await actions.generateCards(["ok"]);
+  expect(flash).not.toHaveBeenCalled(); expect(discard).not.toHaveBeenCalled(); expect(settle).not.toHaveBeenCalled();
+});
 
 it.each(["en", "ko"] as const)("keeps the entire scene partial-failure notice in %s", async (lang) => {
   setLang(lang);

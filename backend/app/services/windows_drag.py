@@ -316,7 +316,7 @@ def _drag_files_on_thread(paths, payload, started_at_ms, cancelled, source_windo
         return False
 
 
-def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_at_ms: int, cancelled: threading.Event, source=None) -> bool:
+def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_at_ms: int, cancelled: threading.Event, source=None, *, before_drop=None) -> bool:
     if cancelled.is_set():
         return False
     if not start_is_current(started_at_ms):
@@ -389,7 +389,14 @@ def drag_files(paths: list[str], payload: str | list[tuple[str, str]], started_a
             event = message.get("event")
             if event == "drop":
                 # The child cannot start Drop until this acknowledgement arrives.
+                if dropping:
+                    continue
                 if cancel_at is None and not cancelled.is_set():
+                    if before_drop is not None:
+                        before_drop()
+                    if cancelled.is_set():
+                        send({"event": "cancel"})
+                        continue
                     dropping = True
                     send({"event": "drop"})
                 else:

@@ -463,7 +463,7 @@ async def run_backfill():
 
 
 async def run_worker():
-    from . import asset_destination, generation_asset_destinations
+    from . import asset_destination
     while True:
         if _wake_event is not None:
             _wake_event.clear()
@@ -473,7 +473,6 @@ async def run_worker():
                 more = await to_thread_non_abandon(process_one)
                 await to_thread_non_abandon(verify_one)
             more = await to_thread_non_abandon(asset_destination.process_one) or more
-            more = await generation_asset_destinations.process_one() or more
         except Exception:
             more = False
         if more:
@@ -485,29 +484,55 @@ async def run_worker():
                 await asyncio.wait_for(_wake_event.wait(), 5)
 
 
+async def run_generation_worker():
+    from . import generation_asset_destinations
+    while not _stopping:
+        _generation_wake_event.clear()
+        try:
+            more = await generation_asset_destinations.process_one()
+        except Exception:
+            more = False
+        if _stopping:
+            return
+        if more:
+            await asyncio.sleep(0.1)
+        else:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(_generation_wake_event.wait(), 5)
+
+
 _task = None
 _backfill_task = None
+_generation_task = None
 _worker_loop = None
 _wake_event = None
+_generation_wake_event = None
+_stopping = False
 
 
 def wake():
-    if _task is None or _worker_loop is None or _wake_event is None:
+    loop, events = _worker_loop, (_wake_event, _generation_wake_event)
+    if _task is None or loop is None:
         return
     if config.READ_ONLY or os.getenv('CONTENT_HUB_NO_PROXY', '0') == '1':
         return
-    with suppress(RuntimeError):
-        _worker_loop.call_soon_threadsafe(_wake_event.set)
+    for event in events:
+        if event is not None:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(event.set)
 
 
 def start():
-    global _task,_backfill_task,_worker_loop,_wake_event
+    global _task,_backfill_task,_generation_task,_worker_loop,_wake_event,_generation_wake_event,_stopping
     if not config.READ_ONLY and os.getenv('CONTENT_HUB_NO_PROXY','0') != '1' and _task is None:
         from . import asset_backfill
         asset_backfill.clear_stop()
+        _stopping = False
         _worker_loop = asyncio.get_running_loop()
         _wake_event = asyncio.Event()
+        _generation_wake_event = asyncio.Event()
         _task = asyncio.create_task(run_worker(),name='asset-sync-worker')
+        _generation_task = asyncio.create_task(run_generation_worker(),name='generation-asset-destinations')
         if not config.AUTH_ENABLED:
             _backfill_task = asyncio.create_task(run_backfill(),name='asset-sync-backfill')
 
@@ -515,16 +540,20 @@ def start():
 def signal_stop():
     """종료 정리의 첫 동작 — 보충의 큰 파일 복사가 앞선 정리를 기다리는 동안 계속되지 않게 한다."""
     from . import asset_backfill
+    global _stopping
+    _stopping = True
     asset_backfill.request_stop()
+    wake()
 
 
 async def stop():
-    global _task,_backfill_task,_worker_loop,_wake_event
+    global _task,_backfill_task,_generation_task,_worker_loop,_wake_event,_generation_wake_event
     signal_stop()
-    tasks = [task for task in (_task,_backfill_task) if task]
-    _task = _backfill_task = None
+    tasks = [task for task in (_task,_backfill_task,_generation_task) if task]
     for task in tasks:
         task.cancel()
+    for task in tasks:
         with suppress(asyncio.CancelledError):
             await task
-    _worker_loop = _wake_event = None
+    _task = _backfill_task = _generation_task = None
+    _worker_loop = _wake_event = _generation_wake_event = None

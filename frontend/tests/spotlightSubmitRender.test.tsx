@@ -10,6 +10,7 @@ import type { SpotlightTrayRef } from "../src/components/spotlight/SpotlightRefT
 import type { HistEntry } from "../src/lib/promptEditor";
 import { restoreParts } from "../src/lib/promptEditor";
 import { setLang } from "../src/lib/i18n";
+import { HttpError } from "../src/lib/http";
 import type { Generation } from "../src/types";
 import type { Scene } from "../src/lib/scenes";
 import { PAGE_RELATION_MESSAGE } from "../src/lib/scenePages";
@@ -165,6 +166,27 @@ afterEach(async () => {
   editor.remove();
   expect(fetchGuard).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
+});
+
+it.each(["ko", "en"] as const)("asset_destination_rejection_preserves_prompt_and_shows_reason: %s", async lang => {
+  setLang(lang); setHubFeatures([ASSET_DESTINATIONS_FEATURE]);
+  prepareCreate.mockImplementation(() => async () => { throw new HttpError(503, "asset_root_unreachable", "asset_root_unreachable", undefined, true); });
+  await mount({ preservePromptAfterSubmit: false, generationAssignment: { tags: [], assetDestinations: [{ project: "A", dir: "shots" }] } });
+  const before = editor.innerHTML;
+  await run();
+  expect(errors.at(-1)).toContain(lang === "ko" ? "대상 폴더에 연결할 수 없습니다" : "Cannot reach the destination folder");
+  expect(editor.innerHTML).toBe(before); expect(notifyPromptChanged).not.toHaveBeenCalled();
+  expect(settleCanvasGeneration).not.toHaveBeenCalled(); expect(onCanvasBatchCreated).not.toHaveBeenCalled();
+  expect(onCreated).not.toHaveBeenCalled(); expect(discardCanvasGeneration).toHaveBeenCalledOnce();
+});
+
+it("asset_destination_partial_failure_keeps_the_reason_alongside_accepted_results", async () => {
+  prepareCreate.mockImplementationOnce(() => async () => generation())
+    .mockImplementationOnce(() => async () => { throw new HttpError(503, "asset_root_check_busy", "asset_root_check_busy", undefined, true); });
+  await mount({ count: 2 }); await run();
+  expect(errors.at(-1)).toContain("대상 폴더 확인 작업이 많습니다");
+  expect(errors.at(-1)).toContain("2장 중 1장 제출 실패");
+  expect(settleCanvasGeneration).toHaveBeenCalledOnce(); expect(discardCanvasGeneration).toHaveBeenCalledOnce();
 });
 
 it("연결된 하단 프롬프트의 목적지 여럿도 배치 N은 N회이고 같은 목적지를 매번 보낸다", async () => {

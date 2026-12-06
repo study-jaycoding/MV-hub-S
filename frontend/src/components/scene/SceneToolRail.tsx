@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { MEMO_COLORS } from "../../lib/sceneMemo";
 import { STROKE_COLORS } from "../../lib/sceneStroke";
 import { SceneColorPalette } from "./SceneColorPalette";
-import { t } from "../../lib/i18n";
+import { useT } from "../../lib/i18n";
 
 export type SceneRailTool = "select" | "hand" | "head" | "memo" | "table" | "draw" | "page";
 export type DrawSettings = { tool: "pen" | "eraser"; width: 2 | 6; color: string };
@@ -27,6 +27,7 @@ type Props = {
 };
 
 export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDrawSettings, onTool, onUndo, onRedo, onAdd, pageDisabled, notes = true, notesDisabled = false, page = true, label = "캔버스 도구" }: Props) {
+  const t = useT();
   const railRef = useRef<HTMLDivElement>(null), memoRef = useRef<HTMLButtonElement>(null), drawRef = useRef<HTMLButtonElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
   const board = railRef.current?.parentElement;
@@ -45,34 +46,34 @@ export function SceneToolRail({ tool, memoColor, onMemoColor, drawSettings, onDr
     return () => observer.disconnect();
   }, [tool, board]);
   // 메모·그리기 색 칸은 막대 단추 위치를 재서 붙는다 — 칸이 열린 동안은 막대를 줄이지 않는다(scene.css .open)
-  return <><div ref={railRef} className={"scene-tool-rail" + (tool === "memo" || tool === "draw" ? " open" : "")} role="toolbar" aria-label={label}
+  return <><div ref={railRef} className={"scene-tool-rail" + (tool === "memo" || tool === "draw" ? " open" : "")} role="toolbar" aria-label={t(label)}
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <button title="선택" aria-label="선택" aria-pressed={tool === "select"} className={tool === "select" ? "on" : ""} onClick={() => onTool("select")}><CanvasToolIcon kind="select" /></button>
-    <button title="손 — 끌어서 화면 이동" aria-label="손 — 끌어서 화면 이동" aria-pressed={tool === "hand"} className={tool === "hand" ? "on" : ""} onClick={() => onTool("hand")}><CanvasToolIcon kind="hand" /></button>
+    <button title={t("선택")} aria-label={t("선택")} aria-pressed={tool === "select"} className={tool === "select" ? "on" : ""} onClick={() => onTool("select")}><CanvasToolIcon kind="select" /></button>
+    <button title={t("손 — 끌어서 화면 이동")} aria-label={t("손 — 끌어서 화면 이동")} aria-pressed={tool === "hand"} className={tool === "hand" ? "on" : ""} onClick={() => onTool("hand")}><CanvasToolIcon kind="hand" /></button>
     <span className="scene-tool-rail-sep" />
     {notes && <>
-    <button disabled={notesDisabled} ref={drawRef} title="그리기" aria-label="그리기" aria-pressed={tool === "draw"} className={"has-subtools" + (tool === "draw" ? " on" : "")} onClick={() => onTool("draw")}><CanvasToolIcon kind="draw" /></button>
-    <button disabled={notesDisabled} ref={memoRef} title="메모 놓기" aria-label="메모 놓기" aria-pressed={tool === "memo"} className={"has-subtools" + (tool === "memo" ? " on" : "")} onClick={() => onTool("memo")}><CanvasToolIcon kind="note" /></button>
-    <button disabled={notesDisabled} title="제목(Head) 놓기" aria-label="제목(Head) 놓기" aria-pressed={tool === "head"} className={tool === "head" ? "on" : ""} onClick={() => onTool("head")}><CanvasToolIcon kind="head" /></button>
-    <button disabled={notesDisabled} title="표 놓기" aria-label="표 놓기" aria-pressed={tool === "table"} className={tool === "table" ? "on" : ""} onClick={() => onTool("table")}><CanvasToolIcon kind="table" /></button>
+    <button disabled={notesDisabled} ref={drawRef} title={t("그리기")} aria-label={t("그리기")} aria-pressed={tool === "draw"} className={"has-subtools" + (tool === "draw" ? " on" : "")} onClick={() => onTool("draw")}><CanvasToolIcon kind="draw" /></button>
+    <button disabled={notesDisabled} ref={memoRef} title={t("메모 놓기")} aria-label={t("메모 놓기")} aria-pressed={tool === "memo"} className={"has-subtools" + (tool === "memo" ? " on" : "")} onClick={() => onTool("memo")}><CanvasToolIcon kind="note" /></button>
+    <button disabled={notesDisabled} title={t("제목(Head) 놓기")} aria-label={t("제목(Head) 놓기")} aria-pressed={tool === "head"} className={tool === "head" ? "on" : ""} onClick={() => onTool("head")}><CanvasToolIcon kind="head" /></button>
+    <button disabled={notesDisabled} title={t("표 놓기")} aria-label={t("표 놓기")} aria-pressed={tool === "table"} className={tool === "table" ? "on" : ""} onClick={() => onTool("table")}><CanvasToolIcon kind="table" /></button>
     </>}
     {page && <button title={t("페이지 놓기")} aria-label={t("페이지 놓기")} aria-pressed={tool === "page"} disabled={pageDisabled} className={tool === "page" ? "on" : ""} onClick={() => onTool("page")}><CanvasToolIcon kind="page" /></button>}
     {(notes || page) && <span className="scene-tool-rail-sep" />}
-    <button title="되돌리기 (Ctrl+Z)" aria-label="되돌리기 (Ctrl+Z)" onClick={onUndo}><CanvasToolIcon kind="undo" /></button>
-    <button title="다시 (Ctrl+Shift+Z)" aria-label="다시 (Ctrl+Shift+Z)" onClick={onRedo}><CanvasToolIcon kind="redo" /></button>
+    <button title={t("되돌리기 (Ctrl+Z)")} aria-label={t("되돌리기 (Ctrl+Z)")} onClick={onUndo}><CanvasToolIcon kind="undo" /></button>
+    <button title={t("다시 (Ctrl+Shift+Z)")} aria-label={t("다시 (Ctrl+Shift+Z)")} onClick={onRedo}><CanvasToolIcon kind="redo" /></button>
     {onAdd && <><span className="scene-tool-rail-sep" />
-    <button title="노드 추가 (Tab)" aria-label="노드 추가 (Tab)" onClick={event => onAdd(event.currentTarget.getBoundingClientRect())}><CanvasToolIcon kind="add" /></button></>}
-  </div>{!notesDisabled && tool === "memo" && board && onMemoColor && createPortal(<div ref={paletteRef} className="scene-palette scene-memo-palette" role="group" aria-label="다음 메모 색"
+    <button title={t("노드 추가 (Tab)")} aria-label={t("노드 추가 (Tab)")} onClick={event => onAdd(event.currentTarget.getBoundingClientRect())}><CanvasToolIcon kind="add" /></button></>}
+  </div>{!notesDisabled && tool === "memo" && board && onMemoColor && createPortal(<div ref={paletteRef} className="scene-palette scene-memo-palette" role="group" aria-label={t("다음 메모 색")}
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => event.stopPropagation()}>
-    <div className="scene-palette-row">{MEMO_COLORS.map(color => <button key={color} className="scene-palette-dot" title={color} aria-label={`메모 색 ${color}`} aria-pressed={memoColor === color} style={{ background: color }} onClick={() => onMemoColor(color)} />)}</div>
-  </div>, board)}{!notesDisabled && tool === "draw" && board && drawSettings && onDrawSettings && createPortal(<div ref={paletteRef} className="scene-draw-palette" role="toolbar" aria-label="그리기 도구"
+    <div className="scene-palette-row">{MEMO_COLORS.map(color => <button key={color} className="scene-palette-dot" title={color} aria-label={t("메모 색 {color}").replace("{color}", color)} aria-pressed={memoColor === color} style={{ background: color }} onClick={() => onMemoColor(color)} />)}</div>
+  </div>, board)}{!notesDisabled && tool === "draw" && board && drawSettings && onDrawSettings && createPortal(<div ref={paletteRef} className="scene-draw-palette" role="toolbar" aria-label={t("그리기 도구")}
     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     <div className="scene-draw-tools">
-      <button title="펜" aria-label="펜" aria-pressed={drawSettings.tool === "pen"} className={drawSettings.tool === "pen" ? "on" : ""} onClick={() => onDrawSettings({ ...drawSettings, tool: "pen" })}><PenIcon /></button>
-      <button title="지우개" aria-label="지우개" aria-pressed={drawSettings.tool === "eraser"} className={drawSettings.tool === "eraser" ? "on" : ""} onClick={() => onDrawSettings({ ...drawSettings, tool: "eraser" })}><DrawEraserIcon /></button>
+      <button title={t("펜")} aria-label={t("펜")} aria-pressed={drawSettings.tool === "pen"} className={drawSettings.tool === "pen" ? "on" : ""} onClick={() => onDrawSettings({ ...drawSettings, tool: "pen" })}><PenIcon /></button>
+      <button title={t("지우개")} aria-label={t("지우개")} aria-pressed={drawSettings.tool === "eraser"} className={drawSettings.tool === "eraser" ? "on" : ""} onClick={() => onDrawSettings({ ...drawSettings, tool: "eraser" })}><DrawEraserIcon /></button>
       <span className="scene-minimap-sep" />
-      {([2, 6] as const).map(width => <button key={width} title={width === 2 ? "얇게" : "굵게"} aria-label={width === 2 ? "얇게" : "굵게"} aria-pressed={drawSettings.width === width} className={drawSettings.width === width ? "on" : ""} onClick={() => onDrawSettings({ ...drawSettings, width })}><StrokeWidthIcon width={width} /></button>)}
+      {([2, 6] as const).map(width => <button key={width} title={t(width === 2 ? "얇게" : "굵게")} aria-label={t(width === 2 ? "얇게" : "굵게")} aria-pressed={drawSettings.width === width} className={drawSettings.width === width ? "on" : ""} onClick={() => onDrawSettings({ ...drawSettings, width })}><StrokeWidthIcon width={width} /></button>)}
       <span className="scene-minimap-sep" />
       <SceneColorPalette label="선" value={drawSettings.color} customValue={drawSettings.color} colors={[STROKE_COLORS]} onPick={color => color && onDrawSettings({ ...drawSettings, color })} onCustom={color => onDrawSettings({ ...drawSettings, color })} />
     </div>

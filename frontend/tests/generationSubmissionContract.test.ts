@@ -18,6 +18,17 @@ const prepared = (send = vi.fn<() => Promise<Generation>>().mockResolvedValue(ge
 });
 const destination = (): SubmissionDestination => ({ confirm: vi.fn().mockResolvedValue(true), apply: vi.fn() });
 
+it.each(["asset_root_unreachable", "asset_root_check_busy"])("asset_destination_rejection_never_applies_destination: %s", async code => {
+  for (const notStarted of [true, false]) {
+    const error = new HttpError(503, code, code, undefined, notStarted);
+    const target = destination();
+    const result = await runSubmission(prepared(vi.fn().mockRejectedValue(error)), target);
+    expect(result.outcome.kind).toBe(notStarted ? "rejected" : "acceptance_unknown");
+    expect(result.error).toBe(error); expect(result.generation).toBeUndefined();
+    expect(target.apply).not.toHaveBeenCalled();
+  }
+});
+
 afterEach(() => { vi.unstubAllGlobals(); setHubFeatures([]); });
 
 describe("prepared generation submission contract", () => {

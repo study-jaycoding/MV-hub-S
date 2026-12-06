@@ -1,9 +1,26 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ancestors, childrenOf, descendantsOf, depthOf, detachedPages, effectiveParent, entryOf, hasChildren, isOrphan, nextPageName, normalizePageCard, pageRelations, relationProblem, rootOf, topLevelScenes } from "../src/lib/scenePages";
 import { exportSceneText, readStoredScene, sceneExportVersion, type Scene } from "../src/lib/scenes";
 import { sameSceneContent, sceneBodySum } from "../src/lib/sceneAbsorb";
 import { mergeArchiveBucket } from "../src/lib/sceneArchive";
 const scene = (id: string, parentId?: string): Scene => ({ id, name: id, cards: [], edges: [], created_at: 1, ...(parentId ? { pageOf: { parentId } } : {}) });
+
+it("leaf_descendants_do_not_scan_scene_array", () => {
+  const scenes = Array.from({ length: 500 }, (_, index) => scene(String(index)));
+  pageRelations(scenes);
+  const filter = vi.spyOn(scenes, "filter"), iterator = vi.spyOn(scenes, Symbol.iterator);
+  for (let n = 0; n < 500; n++) expect(descendantsOf(scenes, String(n))).toEqual([]);
+  expect(filter).not.toHaveBeenCalled(); expect(iterator).not.toHaveBeenCalled();
+  filter.mockRestore(); iterator.mockRestore();
+});
+
+it("descendants_keep_source_order_across_interleaved_branches", () => {
+  const scenes = [scene("leaf", "branch"), scene("other"), scene("root"), scene("sibling", "root"), scene("branch", "root")];
+  const descendants = descendantsOf(scenes, "root");
+  expect(descendants.map(page => page.id)).toEqual(["leaf", "sibling", "branch"]);
+  expect(descendantsOf(scenes, "root")).toBe(descendants);
+  expect(descendantsOf([...scenes], "root")).not.toBe(descendants);
+});
 describe("page relations I1-I7", () => {
   it("uses one parent, computes root and depth, and memoizes by list identity", () => {
     const list = [scene("root"), scene("child", "root"), scene("leaf", "child")];

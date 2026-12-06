@@ -28,21 +28,23 @@ export function useSceneAssetFolderCounts(cards: readonly SceneCard[]): Record<s
     const targets: string[][] = JSON.parse(targetsKey);
     let live = true;
     const pending = new Set<string>();
-    const refresh = () => {
+    const refresh = (projects?: string[]) => {
       for (const project of new Set(targets.map(([, project]) => project))) {
+        if (projects?.length && !projects.includes(project)) continue;
         if (pending.has(project)) continue;
         pending.add(project);
         assetsApi.assetTree(project).catch(() => null).then((tree) => {
           if (!live) return;
           const values = Object.fromEntries(targets.filter(([, p]) => p === project)
             .map(([id, , path]) => [id, tree ? assetFolderCount(tree, path) : null]));
-          setCounts((old) => ({ key: targetsKey, values: { ...(old.key === targetsKey ? old.values : {}), ...values } }));
+          setCounts((old) => old.key === targetsKey && Object.entries(values).every(([id, value]) => old.values[id] === value)
+            ? old : { key: targetsKey, values: { ...(old.key === targetsKey ? old.values : {}), ...values } });
         }).finally(() => pending.delete(project));
       }
     };
     refresh();
-    const unfocus = addFocusRefreshListener(refresh);
-    const disconnect = targets.length ? connectProgress((message) => { if (message.type === "assets_changed") refresh(); }) : () => {};
+    const unfocus = addFocusRefreshListener(() => refresh());
+    const disconnect = targets.length ? connectProgress((message) => { if (message.type === "assets_changed") refresh(message.projects); }) : () => {};
     return () => { live = false; unfocus(); disconnect(); };
   }, [targetsKey]);
   return counts.key === targetsKey ? counts.values : {};

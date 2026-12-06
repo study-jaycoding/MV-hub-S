@@ -46,6 +46,10 @@ export function surelyNotRun(error: unknown): boolean {
   if (error instanceof ApiPausedError) return true;
   const status = Number((error as { status?: number })?.status);
   if (status === 409) return (error as { notStarted?: boolean }).notStarted === true;
+  if (status === 503) {
+    const e = error as { notStarted?: boolean; detail?: string };
+    return e.notStarted === true && (e.detail === "asset_root_unreachable" || e.detail === "asset_root_check_busy");
+  }
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 let apiPause: ApiPause = null;

@@ -8,6 +8,7 @@ import { setLang } from "../src/lib/i18n";
 import { STORAGE_KEYS } from "../src/lib/storageKeys";
 import { getAccountNamespace } from "../src/lib/accountScope";
 import * as sceneKeep from "../src/lib/sceneKeep";
+import * as scenePages from "../src/lib/scenePages";
 
 vi.mock("../src/components/TopBar", () => ({ CanvasFloatIcon: () => <svg data-window /> }));
 vi.mock("../src/lib/workspaceOptionsCache", () => ({ cachedWorkspaceOptions: () => [], fetchWorkspaceOptions: async () => [] }));
@@ -49,6 +50,16 @@ beforeEach(() => {
     onDelete: vi.fn(), onAssignWorkspace: vi.fn(), onDetach: vi.fn(async () => ({ ok: true })), onAction: vi.fn(), allowKeep: true };
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("reuses_page_summaries_for_unchanged_scenes", () => {
+  props.scenes = [scene("parent"), { ...scene("child"), pageOf: { parentId: "parent" } }];
+  const entry = vi.spyOn(scenePages, "entryOf");
+  draw(); expect(entry).toHaveBeenCalled(); entry.mockClear();
+  props = { ...props, activeId: "parent" }; draw();
+  expect(entry).not.toHaveBeenCalled();
+  props = { ...props, scenes: [...props.scenes] }; draw();
+  expect(entry).toHaveBeenCalled();
+});
 
 it("탭 순서는 '폴더 (N)' 폴더 카드 → 폴더 없음 칸, 폴더 카드를 누르면 그 폴더 캔버스만 보이고 경로로 돌아간다(Jay 12-02 폴더 카드)", () => {
   props.scenes[0].workspace = { id: "w", name: "Team" }; draw();

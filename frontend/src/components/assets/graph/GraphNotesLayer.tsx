@@ -1,4 +1,4 @@
-import { forwardRef, memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from "react";
+import { forwardRef, memo, useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { GraphNotesData } from "../../../api";
 import type { SceneCard } from "../../../lib/scenes";
@@ -49,6 +49,15 @@ interface Props {
   grouped: () => boolean;
 }
 const noop = () => {};
+type TableProps = ComponentProps<typeof TableCard>;
+type TableActions = { select: (id: string, value: TableSelection) => void; edit: (id: string, action: TableAction) => boolean; register: TableProps["registerInput"] };
+const NoteTable = memo(function NoteTable({ card, selected, selection, onDrag, actions }: Pick<TableProps, "card" | "selected" | "selection" | "onDrag"> & { actions: RefObject<TableActions> }) {
+  const onSelection = useCallback((value: TableSelection) => actions.current!.select(card.id, value), [actions, card.id]);
+  const onEdit = useCallback((action: TableAction) => actions.current!.edit(card.id, action), [actions, card.id]);
+  const registerInput = useCallback((finish: (() => void) | null) => actions.current!.register(finish), [actions]);
+  return <TableCard card={card} selected={selected} selection={selection} onSelection={onSelection} onEdit={onEdit}
+    onDrag={onDrag} onHeight={noop} flushPending={noop} registerInput={registerInput} />;
+});
 
 export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function GraphNotesLayer(props, ref) {
   const { data, session, disabled, reset, tool, drawSettings, memoColor, onTool, onChange, onSelect, onBounds, toWorld, zoom, onBreakChain, isGraphKey, board, camera, grouped } = props;
@@ -81,7 +90,19 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   };
   const finishRef = useRef(finish); finishRef.current = finish;
   useLayoutEffect(() => session.registerFinish(() => finishRef.current()), [session]);
-  useLayoutEffect(() => { setSelected([]); setEditing(null); setPart(null); drag.discard(); drag.abort(); }, [session, reset, disabled, drag.discard, drag.abort]);
+  useLayoutEffect(() => {
+    state.current.selected = []; state.current.editing = null; state.current.part = null;
+    setSelected([]); setEditing(null); setPart(null); drag.discard(); drag.abort();
+  }, [session, reset, disabled, drag.discard, drag.abort]);
+  useLayoutEffect(() => {
+    const ids = new Set(data.items.map(item => item.id)), current = state.current;
+    if (current.selected.some(id => !ids.has(id))) {
+      current.selected = current.selected.filter(id => ids.has(id)); setSelected(current.selected);
+    }
+    if (current.editing && !ids.has(current.editing)) { current.editing = null; setEditing(null); }
+    if (current.part && !ids.has(current.part.cardId)) { current.part = null; setPart(null); }
+  }, [data]);
+  const blocksKeys = () => state.current.data.items.some(item => item.id === state.current.editing || item.id === state.current.part?.cardId);
   // 같은 목록이면 다시 그리지 않는다 — 판을 누를 때마다 빈 고름을 다시 비운다(노트층은 카드 끌기에 다시 그리지 않음)
   const select = (ids: string[]) => { state.current.selected = ids; setSelected(prev => prev.length === ids.length && prev.every((id, i) => id === ids[i]) ? prev : ids); };
   const choose = (id: string) => {
@@ -96,7 +117,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     setEditing(id); state.current.editing = id;
   };
   const selectPart = (value: TableSelection) => {
-    if (state.current.disabled) return;
+    if (state.current.disabled || !state.current.data.items.some(item => item.id === value.cardId && item.kind === "table")) return;
     const previous = state.current.part;
     if (previous?.editing && (previous.cardId !== value.cardId || previous.row !== value.row || previous.col !== value.col || value.axis)) tableFinish.current?.();
     if (previous?.cardId !== value.cardId || previous.row !== value.row || previous.col !== value.col || !!previous.editing !== !!value.editing) onBreakChain();
@@ -110,6 +131,9 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     change(items.map(item => item.id === id ? next : item), action.type === "text" ? `note-text:${id}` : undefined);
     return true;
   };
+  const tableActions = useRef<TableActions>(null!);
+  tableActions.current = { select: (id, value) => { if (freshTable.current !== id) selectPart(value); },
+    edit: commitTable, register: fn => { tableFinish.current = fn; } };
   // 서식 막대 — 캔버스 styleMemo·styleHead·editSelectedTable 과 같은 검사(features/canvas/edits.ts)
   const styleNote = (id: string, style: HeadStyle & Pick<SceneCard, "hideAuthor">) => {
     const items = state.current.data.items, card = items.find(item => item.id === id);
@@ -183,7 +207,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     return () => { window.removeEventListener("mousedown", down, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); };
   }, []);
   useImperativeHandle(ref, () => ({
-    finish, clear, blocksKeys: () => !!state.current.editing || !!state.current.part,
+    finish, clear, blocksKeys,
     selection: () => state.current.selected.filter(id => state.current.data.items.some(item => item.id === id)),
     pick: (rect, additive) => {
       if (state.current.disabled) return;
@@ -219,6 +243,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
     const active = document.activeElement;
     if (active && active !== document.body && !root.current?.closest(".agv")?.contains(active)) return;
     if (event.key === "Escape" && (tool !== "select" || selected.length)) {
+      if (tool === "draw") drag.discard();
       if (tool !== "select") onTool("select"); else clear();
       event.preventDefault(); markKeyHandled(event); return;
     }
@@ -234,7 +259,7 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
       }
       return;
     }
-    if ((part || editing) && isGraphKey(event)) { markKeyHandled(event); event.preventDefault(); }
+    if (blocksKeys() && isGraphKey(event)) { markKeyHandled(event); event.preventDefault(); }
   };
   useLayoutEffect(() => {
     const key = (event: KeyboardEvent) => keyRef.current(event);
@@ -251,17 +276,20 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   }, [camera]);
   // 잰 크기 — 판(맞춤 보기·지도)에 알리고, 서식 막대 자리에도 쓴다(바뀔 때만 다시 그림)
   const [sizes, setSizes] = useState<Bounds>([]);
+  const measured = useRef<Bounds>([]), reportBounds = useRef(onBounds); reportBounds.current = onBounds;
   const measure = useCallback(() => {
     const bounds = [...elements.current].map(([id, element]) => ({ id, w: element.offsetWidth, h: element.offsetHeight }));
-    onBounds(bounds); setSizes(previous => JSON.stringify(previous) === JSON.stringify(bounds) ? previous : bounds);
-  }, [onBounds]);
+    if (JSON.stringify(measured.current) === JSON.stringify(bounds)) return;
+    measured.current = bounds; reportBounds.current(bounds); setSizes(bounds);
+  }, []);
+  const membership = JSON.stringify(data.items.map(item => [item.id, item.kind]));
   useLayoutEffect(() => {
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     elements.current.forEach(element => observer.observe(element));
     return () => observer.disconnect();
-  }, [data, editing, measure]);
+  }, [membership, session, measure]);
   const move = (event: MouseEvent, card: SceneCard, resize = false) => {
     if (disabled || card.locked || event.button !== 0 || tool !== "select") return;
     event.preventDefault(); event.stopPropagation(); finish(); choose(card.id);
@@ -350,9 +378,8 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
         flushPending={noop} onResizeDown={(event) => move(event, card, true)} onHeight={noop} />}
       {card.kind === "head" && <HeadCard card={card} editing={!disabled && editing === card.id} setEditTextId={editText} setNodeText={text} flushPending={noop} />}
       {card.kind === "stroke" && <StrokeCard card={card} />}
-      {card.kind === "table" && <TableCard card={card} selected={!disabled && one === card.id} selection={disabled ? null : part}
-        onSelection={value => { if (freshTable.current !== card.id) selectPart(value); }} onEdit={action => commitTable(card.id, action)}
-        onDrag={resizeTable} onHeight={noop} flushPending={noop} registerInput={fn => { tableFinish.current = fn; }} />}
+      {card.kind === "table" && <NoteTable card={card} selected={!disabled && one === card.id} selection={!disabled && part?.cardId === card.id ? part : null}
+        onDrag={resizeTable} actions={tableActions} />}
     </div>)}
     <svg className="agv-note-drawing"><path ref={path} fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
     {toolbar}

@@ -29,6 +29,57 @@ def connect(path):
     return closing(sqlite3.connect(path, isolation_level=None))
 
 
+def test_generation_status_index_is_added_to_new_and_existing_database(tmp_path):
+    from app.repo import generation_asset_destinations as ledger
+
+    path = db.init_db(tmp_path / 'destinations.db')
+    index = 'idx_generation_asset_destination_owner_created'
+    with connect(path) as conn:
+        assert conn.execute('SELECT name FROM sqlite_master WHERE name=?', (index,)).fetchone()
+        conn.execute('BEGIN')
+        ledger.store(conn, 'generation', [{'kind': 'internal', 'project_name': 'imports', 'relative_dir': '',
+                     'root_fingerprint': 'fingerprint'}], {'request_account_email': '', 'account_key': '',
+                     'owner_uid': 'owner', 'server_origin': '', 'workspace': {'scope': 'personal'}})
+        conn.execute('COMMIT')
+        before = conn.execute('SELECT * FROM generation_asset_destination').fetchall()
+        conn.execute(f'DROP INDEX {index}')
+    db.init_db(path)
+    db.init_db(path)
+    with connect(path) as conn:
+        assert conn.execute('SELECT name FROM sqlite_master WHERE name=?', (index,)).fetchone()
+        assert conn.execute('SELECT * FROM generation_asset_destination').fetchall() == before
+
+
+def test_status_query_uses_owner_created_index(tmp_path, monkeypatch):
+    from app.services import generation_asset_destinations as worker
+
+    path = db.init_db(tmp_path / 'status.db')
+    statements = []
+    monkeypatch.setattr(worker.active_account, 'account_key', lambda: '')
+    monkeypatch.setattr(worker.shared_connection, 'base_url', lambda: '')
+    with connect(path) as conn:
+        conn.set_trace_callback(statements.append)
+        assert worker.status(conn, 'owner') == []
+        conn.set_trace_callback(None)
+        query, = [s for s in statements if s.startswith('SELECT')]
+        plan = ' '.join(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query))
+    assert 'idx_generation_asset_destination_owner_created' in plan
+    assert 'TEMP B-TREE' not in plan
+
+
+def test_generation_status_index_does_not_change_compatibility_baseline(content):
+    from app.repo import generation_asset_destinations as ledger
+
+    with connect(content) as conn:
+        before = compat.record_baseline(conn, 'content_core')
+        conn.execute('DROP INDEX idx_generation_asset_destination_owner_created')
+        ledger.validate_schema(conn)
+        assert compat.inspect_schema(conn, 'content') == before
+        conn.execute('DROP INDEX idx_generation_asset_destination_due')
+        with pytest.raises(RuntimeError, match='generation_asset_destination_schema_mismatch'):
+            ledger.validate_schema(conn)
+
+
 def test_organization_tables_do_not_add_migration_names(tmp_path):
     from app.db_hf_org_usage import migrate
     path = tmp_path / "manage.db"

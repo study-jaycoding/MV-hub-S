@@ -2,6 +2,9 @@
 import asyncio
 import json
 import sqlite3
+import threading
+import time
+from pathlib import Path
 from contextlib import closing
 from unittest.mock import patch
 
@@ -166,6 +169,207 @@ def test_internal_virtual_root_maps_only_to_real_child_and_manual_is_workspace_i
     monkeypatch.setattr(assets, '_owner_mounts', lambda owner: [{'name': 'Manual', 'path': str(base / 'assets'), 'owner': owner}])
     assert assets.generation_destinations(request, [{'project': 'Manual', 'dir': ''}],
         {'scope': 'team', 'id': 'other'}, 'artist')[0]['kind'] == 'manual'
+
+
+@pytest.mark.parametrize('stage', ['root', 'child', 'restore'])
+def test_admission_bounds_all_filesystem_checks(setup, monkeypatch, stage):
+    conn, base, request = setup
+    entered, release = threading.Event(), threading.Event()
+    root = base / 'assets'
+    monkeypatch.setattr(admission, '_CHECK_TIMEOUT', .02)
+    monkeypatch.setattr(admission, '_check_slots', threading.BoundedSemaphore(4))
+    original_is_dir, original_resolve = Path.is_dir, Path.resolve
+    def matches(path, expected):
+        return str(path).removeprefix('\\\\?\\') == str(expected)
+    def hold():
+        entered.set()
+        assert release.wait(3)
+    def is_dir(path):
+        if matches(path, root if stage == 'root' else root / 'first') and stage != 'restore': hold()
+        return original_is_dir(path)
+    def resolve(path, *args, **kwargs):
+        if matches(path, root): hold()
+        return original_resolve(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'is_dir', is_dir)
+    if stage == 'restore':
+        monkeypatch.setattr(assets, '_restore_state', lambda: {'id': 'restore', 'confirmed': [{'name': 'Project', 'path': str(root)}]})
+        monkeypatch.setattr(assets.project_names, 'manual_names', lambda owner: ())
+        monkeypatch.setattr(Path, 'resolve', resolve)
+    try:
+        started = time.monotonic()
+        with pytest.raises(HTTPException) as caught:
+            submit(setup, [{'project': 'Project', 'dir': 'first'}])
+        assert time.monotonic() - started < .5
+        assert entered.is_set()
+        assert caught.value.status_code == 503 and caught.value.detail == 'asset_root_unreachable'
+        assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+    finally:
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == 'asset-admission-check':
+                thread.join(1)
+                assert not thread.is_alive()
+    for table in ('generation', 'gen_request', 'generation_asset_destination'):
+        assert conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+
+
+def test_admission_busy_and_late_completion_never_submit(setup, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(admission, '_CHECK_TIMEOUT', .02)
+    monkeypatch.setattr(admission, '_check_slots', threading.BoundedSemaphore(4))
+    def held():
+        assert release.wait(3)
+        return True
+    try:
+        for _ in range(4):
+            with pytest.raises(admission.DestinationError, match='asset_root_unreachable'):
+                admission.check_filesystem(held)
+        started = time.monotonic()
+        with pytest.raises(HTTPException) as caught:
+            submit(setup, [{'project': 'Project', 'dir': 'first'}])
+        assert time.monotonic() - started < .5
+        assert caught.value.status_code == 503 and caught.value.detail == 'asset_root_check_busy'
+        assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+    finally:
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == 'asset-admission-check':
+                thread.join(1)
+                assert not thread.is_alive()
+    for table in ('generation', 'gen_request', 'generation_asset_destination'):
+        assert setup[0].execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+    assert submit(setup, [{'project': 'Project', 'dir': 'first'}])['id']
+
+
+def test_admission_ignores_worker_late_success_cache(setup, monkeypatch):
+    from app.services import asset_destination
+    monkeypatch.setattr(asset_destination, 'root_reachable', lambda root: True)
+    original = Path.is_dir
+    root = setup[1] / 'assets'
+    monkeypatch.setattr(Path, 'is_dir', lambda path: False if path == root else original(path))
+    with pytest.raises(HTTPException) as caught:
+        submit(setup, [{'project': 'Project', 'dir': 'first'}])
+    assert caught.value.status_code == 503 and caught.value.detail == 'asset_root_unreachable'
+
+
+@pytest.mark.parametrize('directory,status,code', [
+    ('absent', 404, 'asset_destination_not_found'), ('../escape', 400, 'unsafe_asset_destination')])
+def test_admission_keeps_missing_child_and_path_guards(setup, directory, status, code):
+    with pytest.raises(HTTPException) as caught:
+        submit(setup, [{'project': 'Project', 'dir': directory}])
+    assert caught.value.status_code == status and caught.value.detail == code
+    assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+    assert setup[0].execute('SELECT COUNT(*) FROM generation').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('kind,project,status,detail', [
+    ('internal', 'imports', 404, 'asset_destination_not_found'),
+    ('internal', 'captures', 404, 'asset_destination_not_found'),
+    ('local', 'Local', 404, '프로젝트 없음'),
+    ('manual', 'Manual', 503, 'asset_root_unreachable'),
+    ('project', 'Project', 503, 'asset_root_unreachable'),
+])
+def test_definitely_missing_destination_root_keeps_original_status(setup, monkeypatch, kind, project, status, detail):
+    _, base, _ = setup
+    missing = base / 'absent'
+    if kind == 'manual':
+        monkeypatch.setattr(assets, '_owner_mounts', lambda owner: [{'name': project, 'path': str(missing), 'owner': owner}])
+    elif kind == 'project':
+        monkeypatch.setattr(assets, '_auto_project_mounts', lambda *a: [{'name': project, 'project_id': 'p', 'path': str(missing)}])
+    with pytest.raises(HTTPException) as caught:
+        submit(setup, [{'project': project, 'dir': ''}])
+    assert (caught.value.status_code, caught.value.detail) == (status, detail)
+    assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+
+
+@pytest.mark.parametrize('project', ['imports', 'Local'])
+def test_local_root_os_error_is_not_classified_as_missing(setup, monkeypatch, project):
+    root = setup[1] / 'internal' / project
+    original = Path.stat
+    def denied(path, *args, **kwargs):
+        if str(path).removeprefix('\\\\?\\') == str(root):
+            raise PermissionError('unreadable test root')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'stat', denied)
+    with pytest.raises(HTTPException) as caught:
+        submit(setup, [{'project': project, 'dir': ''}])
+    assert (caught.value.status_code, caught.value.detail) == (503, 'asset_root_unreachable')
+
+
+@pytest.mark.parametrize('strict,allowed,status', [(False, False, 404), (False, True, 403), (True, False, 403)])
+def test_automatic_mount_checks_role_only_after_allowed_for_upload(setup, monkeypatch, strict, allowed, status):
+    calls = []
+    monkeypatch.setattr(assets, '_allowed_mount', lambda *a: allowed)
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise HTTPException(403, 'test-denied')
+    monkeypatch.setattr('app.deps.require_project_role', forbidden)
+    with pytest.raises(HTTPException) as caught:
+        assets.folder_destination(setup[2], 'Project', 'first', 'artist', strict=strict, workspace={'scope': 'personal'})
+    assert caught.value.status_code == status
+    assert bool(calls) is (strict or allowed)
+    if status == 404:
+        assert caught.value.detail == '프로젝트 폴더를 확인할 수 없습니다'
+
+
+@pytest.mark.parametrize('change', ['account', 'database'])
+def test_context_change_during_admission_is_not_started_and_creates_nothing(setup, monkeypatch, change):
+    from app import active_account
+    entered, release = threading.Event(), threading.Event()
+    original = admission.admit
+    epoch = [active_account.account_epoch()]
+    monkeypatch.setattr(active_account, 'account_epoch', lambda: epoch[0])
+    def held(*args, **kwargs):
+        entered.set()
+        assert release.wait(3)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(admission, 'admit', held)
+    async def check():
+        task = asyncio.create_task(asyncio.to_thread(submit, setup, [{'project': 'Project', 'dir': 'first'}]))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            if change == 'account':
+                epoch[0] += 1
+            else:
+                def changed(**kwargs):
+                    raise db.DatabaseEpochChanged(db.DatabaseEpochChanged.code)
+                monkeypatch.setattr(db, 'require_share_operation_epoch', changed)
+        finally:
+            release.set()
+            with pytest.raises(HTTPException) as caught:
+                await task
+        assert caught.value.status_code == 409
+        assert caught.value.headers['X-MVHub-Submission'] == 'not-started'
+        assert caught.value.detail == ('asset_destination_account_changed' if change == 'account' else db.DatabaseEpochChanged.code)
+    asyncio.run(check())
+    for table in ('generation', 'gen_request', 'generation_asset_destination'):
+        assert setup[0].execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('renamed,approved', [(False, True), (True, True), (True, False)])
+def test_admission_restored_approval_and_metadata_stay_outside_probe(setup, monkeypatch, renamed, approved):
+    _, base, request = setup
+    root = base / 'assets'
+    if renamed:
+        repo.update_project_identity('p', name='Renamed')
+    name = 'Renamed' if renamed else 'Project'
+    monkeypatch.setattr(assets, '_auto_project_mounts', lambda *args: [
+        {'name': name, 'project_id': 'p', 'path': str(root)}])
+    state = {'id': 'restore', 'confirmed': [{'name': 'Project', 'path': str(root if approved else base / 'other')} ]}
+    monkeypatch.setattr(assets, '_restore_state', lambda: state)
+    def metadata(owner):
+        assert threading.current_thread().name != 'asset-admission-check'
+        return ()
+    monkeypatch.setattr(assets, '_owner_mounts', metadata)
+    monkeypatch.setattr(assets.project_names, 'manual_names', metadata)
+    if approved:
+        result = assets.generation_destinations(request, [{'project': name, 'dir': 'first'}], {'scope': 'personal'}, 'artist')
+        assert result[0]['project_id'] == 'p'
+        assert result[0]['root_fingerprint'] == admission.root_fingerprint(str(root))
+    else:
+        with pytest.raises(HTTPException) as caught:
+            assets.generation_destinations(request, [{'project': name, 'dir': 'first'}], {'scope': 'personal'}, 'artist')
+        assert caught.value.status_code == 404
 
 
 @pytest.mark.parametrize('profile', ['transfer', 'snapshot'])

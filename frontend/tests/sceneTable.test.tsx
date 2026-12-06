@@ -68,6 +68,31 @@ const type = (text: string) => act(async () => {
   area.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
+it("normalized_text_edit_copies_only_changed_row", () => {
+  const original = card(), table = original.table!;
+  const untouchedText = vi.fn(() => ""); Object.defineProperty(table.cells[0], "0", { get: untouchedText, configurable: true });
+  const serialized = vi.spyOn(JSON, "stringify");
+  const next = editTable(original, { type: "text", row: 1, col: 1, text: "😀".repeat(2001) })!;
+  expect(serialized).not.toHaveBeenCalled(); expect(untouchedText).not.toHaveBeenCalled();
+  expect(next.table).not.toBe(table); expect(next.table!.cells).not.toBe(table.cells);
+  expect(next.table!.cells[0]).toBe(table.cells[0]); expect(next.table!.cells[2]).toBe(table.cells[2]);
+  expect(next.table!.cells[1]).not.toBe(table.cells[1]); expect(table.cells[1][1]).toBe("");
+  expect(Array.from(next.table!.cells[1][1])).toHaveLength(2000);
+  expect(next.table!.style).toBe(table.style); expect(next.table!.cellStyle).toBe(table.cellStyle);
+  expect(editTable(next, { type: "text", row: 1, col: 1, text: next.table!.cells[1][1] })).toBeNull();
+  expect(editTable(next, { type: "text", row: .5, col: 1, text: "bad" })).toBeNull();
+  expect(editTable(next, { type: "text", row: 1, col: -1, text: "bad" })).toBeNull();
+  expect(editTable({ ...next, locked: true }, { type: "text", row: 1, col: 1, text: "bad" })).toBeNull();
+});
+
+it("measure_signature_is_cached_by_table_identity", () => {
+  const original = card(), first = tableMeasureSig(original), serialized = vi.spyOn(JSON, "stringify");
+  expect(tableMeasureSig({ ...original, x: 123 })).toBe(first); expect(serialized).not.toHaveBeenCalled();
+  const changed = editTable(original, { type: "text", row: 0, col: 0, text: "new" })!;
+  expect(tableMeasureSig(changed)).not.toBe(first); expect(serialized).toHaveBeenCalledTimes(1);
+  expect(tableMeasureSig(changed)).toContain("new"); expect(serialized).toHaveBeenCalledTimes(1);
+});
+
 it("손상 원문·한도·스타일을 정리해도 입력은 그대로이며 두 번 정리한 결과가 같다", () => {
   const raw = { cols: [NaN, -1, Infinity, Number.MAX_VALUE], rows: [0, "bad"], cells: [["😀".repeat(2100), 5]], style: { color: "#AABBCC", fontSize: 1, bold: "yes", fontFamily: "bad" },
     cellStyle: { "0:0": { italic: true }, "00:0": { bold: true }, "200:0": { bold: true }, "__proto__": {} }, opts: { inside: false, outline: "bad" } };

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assetDestinationErrorMessage,
   generationIssueFor,
   generationStatusLabelFor,
   generationStatusTitle,
@@ -8,6 +9,22 @@ import {
   recoveryCardText,
 } from "../src/lib/generationDisplay";
 import { setLang } from "../src/lib/i18n";
+
+it("asset_destination_errors_are_localized", () => {
+  try {
+    for (const lang of ["ko", "en"] as const) {
+      setLang(lang);
+      const unreachable = assetDestinationErrorMessage({ status: 503, detail: "asset_root_unreachable", notStarted: true });
+      const busy = assetDestinationErrorMessage({ status: 503, detail: "asset_root_check_busy", notStarted: true });
+      expect(unreachable).toContain(lang === "ko" ? "대상 폴더에 연결할 수 없습니다" : "Cannot reach the destination folder");
+      expect(busy).toContain(lang === "ko" ? "확인 작업이 많습니다" : "Too many destination folder checks");
+      if (lang === "en") expect(`${unreachable} ${busy}`).not.toMatch(/[가-힣]/);
+    }
+    for (const error of [null, new Error("asset_root_unreachable"), { status: 503, detail: "asset_root_unreachable" },
+      { status: 503, detail: "unknown", notStarted: true }, { status: 500, detail: "asset_root_unreachable", notStarted: true }])
+      expect(assetDestinationErrorMessage(error)).toBeNull();
+  } finally { setLang("ko"); }
+});
 
 describe("실행 단계 계약 — 백엔드 어휘를 빠짐없이 사람 말로 보여준다", () => {
   // 백엔드가 gen_request.status 에 넣거나 살아 있는 단계로 취급하는 값 전부.

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
-import { act } from "react";
+import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { graphNotesApi, type GraphNotesData, type GraphNotesPlace, type GraphNotesRead } from "../src/api";
@@ -15,11 +15,18 @@ import { GraphNotesSession, openGraphNotes } from "../src/components/assets/grap
 import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
 import { graphCards } from "../src/components/assets/graph/assetGraphModel";
 import { isKeyHandled } from "../src/lib/keyHandled";
+import { GraphNotesLayer, type GraphNotesHandle } from "../src/components/assets/graph/GraphNotesLayer";
 
-const renders = vi.hoisted(() => ({ notes: 0 }));
+const renders = vi.hoisted(() => ({ notes: 0, tables: new Map<string, number>() }));
 vi.mock("../src/components/scene/cards/MemoCard", async original => {
   const real = await original<typeof import("../src/components/scene/cards/MemoCard")>();
   return { MemoCard: (props: React.ComponentProps<typeof real.MemoCard>) => { renders.notes++; return <real.MemoCard {...props} />; } };
+});
+vi.mock("../src/components/scene/cards/TableCard", async original => {
+  const real = await original<typeof import("../src/components/scene/cards/TableCard")>();
+  return { TableCard: (props: React.ComponentProps<typeof real.TableCard>) => {
+    renders.tables.set(props.card.id, (renders.tables.get(props.card.id) ?? 0) + 1); return <real.TableCard {...props} />;
+  } };
 });
 vi.mock("../src/components/MediaThumbnail", () => ({ MediaThumbnail: () => null }));
 
@@ -33,11 +40,18 @@ const unitSessions: string[] = [];
 const unit = () => { const key = `unit-${++serial}`; unitSessions.push(key); return new GraphNotesSession(key, "acct:original", place()); };
 let host: HTMLDivElement, root: Root, mounted = false;
 let remote: Map<string, GraphNotesRead>;
+let observers: Array<{ targets: Set<Element>; callback: () => void; disconnected: boolean }>;
 const remoteKey = (p: GraphNotesPlace, account: string) => JSON.stringify([account, p]);
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  observers = [];
+  vi.stubGlobal("ResizeObserver", class {
+    entry: typeof observers[number];
+    constructor(callback: () => void) { this.entry = { targets: new Set(), callback, disconnected: false }; observers.push(this.entry); }
+    observe(element: Element) { this.entry.targets.add(element); }
+    disconnect() { this.entry.disconnected = true; }
+  });
   vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => setTimeout(() => fn(performance.now()), 16));
   vi.stubGlobal("cancelAnimationFrame", clearTimeout);
@@ -45,7 +59,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function(this: HTMLElement) { return parseFloat(this.style.width) || 100; });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function(this: HTMLElement) { return parseFloat(this.style.minHeight) || 44; });
-  localStorage.clear(); setAccountScope(null); setHubFeatures([]); remote = new Map(); renders.notes = 0;
+  localStorage.clear(); setAccountScope(null); setHubFeatures([]); remote = new Map(); renders.notes = 0; renders.tables.clear();
   vi.spyOn(graphNotesApi, "get").mockImplementation(async (p, account) => structuredClone(remote.get(remoteKey(p, account)) ?? read()));
   vi.spyOn(graphNotesApi, "put").mockImplementation(async (body, account) => {
     const { workspace_id, project, dir, view } = body, p = { workspace_id, project, dir, view };
@@ -85,6 +99,111 @@ const show = async (p = place(), patch: Partial<AssetGraphViewProps> = {}) => {
   await act(async () => root.render(<AssetGraphView key={`${getAccountNamespace()}:${JSON.stringify(p)}`} {...props} />)); return props;
 };
 const add = async (title: string) => { await click(tool(title)); await mouse(q(".agv"), "pointerdown"); };
+
+describe("노트 상태·그리기·측정 회귀", () => {
+  beforeEach(() => setHubFeatures(["asset_graph_notes_v1"]));
+  it("undo_removed_table_releases_graph_shortcuts", async () => {
+    const props = await show(); await add("표 놓기"); await click(q('[role="cell"]'));
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(host.querySelector('[role="table"]')).toBeNull();
+    q(".agv").focus(); await key(q(".agv"), "u"); expect(props.onEnter).toHaveBeenCalledWith("");
+    await key(q(".agv"), "a", { ctrlKey: true }); expect(q('[data-graph-card]').classList.contains("sel")).toBe(true);
+    expect((await key(q(".agv"), "z", { ctrlKey: true })).defaultPrevented).toBe(false);
+    await click(tool("다시 (Ctrl+Shift+Z)")); expect(q('[role="table"]')).toBeTruthy();
+  });
+  it("removed_note_cleanup_preserves_live_selection", async () => {
+    const ref = createRef<GraphNotesHandle>(), onChange = vi.fn(), onBreakChain = vi.fn(), session = unit();
+    const memo = data().items[0], table = normalizeTableCard({ id: "t", kind: "table", x: 300, y: 0 });
+    const props = { session, disabled: false, reset: 0, tool: "select" as const, drawSettings: { tool: "pen" as const, width: 2 as const, color: "#ffffff" },
+      memoColor: "#ffffff", onTool: vi.fn(), onChange, onSelect: vi.fn(), onBounds: vi.fn(), onBreakChain, isGraphKey: () => true,
+      toWorld: (x: number, y: number) => ({ x, y }), zoom: () => 1, board: { current: host },
+      camera: { subscribe: () => () => {}, getSnapshot: () => ({ x: 0, y: 0, z: 1 }) }, grouped: () => false };
+    const render = (items: GraphNotesData["items"]) => act(async () => root.render(<div className="agv"><GraphNotesLayer ref={ref} data={{ v: 1, items }} {...props} /></div>));
+    await render([memo, table]); await act(async () => ref.current!.pick({ x0: -1, y0: -1, x1: 1000, y1: 1000 }, false));
+    onChange.mockClear(); onBreakChain.mockClear(); await render([memo]);
+    expect(ref.current!.selection()).toEqual([memo.id]); expect(onChange).not.toHaveBeenCalled(); expect(onBreakChain).not.toHaveBeenCalled();
+    await mouse(q('.scene-memonode'), "dblclick"); expect(ref.current!.blocksKeys()).toBe(true);
+    await render([]); expect(ref.current!.blocksKeys()).toBe(false); expect(ref.current!.selection()).toEqual([]);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+  it("escape_discards_pen_before_tool_change", async () => {
+    await show(); await click(tool("그리기")); await mouse(q(".agv"), "pointerdown");
+    await mouse(window, "mousemove", { clientX: 420, clientY: 290 }); await tick(16);
+    expect(q('.agv-note-drawing path').getAttribute("d")).toBeTruthy();
+    await key(document.body, "Escape"); await mouse(window, "mouseup", { clientX: 440, clientY: 300 }); await tick();
+    expect(q('.agv-note-drawing path').getAttribute("d")).toBeNull(); expect(host.querySelector('[data-graph-note]')).toBeNull();
+    expect(graphNotesApi.put).not.toHaveBeenCalled(); expect((await key(q(".agv"), "z", { ctrlKey: true })).defaultPrevented).toBe(false);
+  });
+  it("escape_restores_eraser_preview_without_history", async () => {
+    await show(); await click(tool("그리기")); await mouse(q(".agv"), "pointerdown");
+    await mouse(window, "mouseup", { clientX: 440, clientY: 300 }); await tick();
+    const line = q('[data-graph-note]'), before = line.style.opacity; vi.mocked(graphNotesApi.put).mockClear();
+    await click(q('[aria-label="지우개"]')); await mouse(q(".agv"), "pointerdown");
+    expect(line.style.opacity).toBe("0.2"); await key(document.body, "Escape");
+    expect(line.style.opacity).toBe(before); await mouse(window, "mouseup", { clientX: 440, clientY: 300 }); await tick();
+    expect(q('[data-graph-note]')).toBe(line); expect(graphNotesApi.put).not.toHaveBeenCalled();
+    await click(tool("되돌리기 (Ctrl+Z)")); expect(host.querySelector('[data-graph-note]')).toBeNull();
+  });
+  it("memo_edit_does_not_render_unrelated_tables", async () => {
+    const p = place(); remote.set(remoteKey(p, "local"), read({ v: 1, items: [data().items[0],
+      normalizeTableCard({ id: "t", kind: "table", x: 300, y: 0 }), normalizeTableCard({ id: "u", kind: "table", x: 700, y: 0 })] }));
+    await show(p); await mouse(q('.scene-memonode'), "dblclick");
+    const before = new Map(renders.tables), observed = observers.length;
+    await type(q("textarea") as HTMLTextAreaElement, "one letter");
+    expect(renders.tables).toEqual(before); expect(observers).toHaveLength(observed);
+  });
+  it("note_observer_tracks_membership_and_real_size_changes", async () => {
+    const ref = createRef<GraphNotesHandle>(), session = unit(), onBounds = vi.fn();
+    const props = { session, disabled: false, reset: 0, tool: "select" as const, drawSettings: { tool: "pen" as const, width: 2 as const, color: "#ffffff" },
+      memoColor: "#ffffff", onTool: vi.fn(), onChange: vi.fn(), onSelect: vi.fn(), onBounds, onBreakChain: vi.fn(), isGraphKey: () => true,
+      toWorld: (x: number, y: number) => ({ x, y }), zoom: () => 1, board: { current: host },
+      camera: { subscribe: () => () => {}, getSnapshot: () => ({ x: 0, y: 0, z: 1 }) }, grouped: () => false };
+    const render = (items: GraphNotesData["items"], current = session) => act(async () => root.render(<div className="agv"><GraphNotesLayer ref={ref} data={{ v: 1, items }} {...props} session={current} /></div>));
+    const active = () => observers.filter(o => !o.disconnected && [...o.targets].some(el => el.hasAttribute("data-graph-note"))).at(-1)!;
+    const memo = data().items[0]; await render([memo]);
+    const observer = active(), node = q('[data-graph-note]'); onBounds.mockClear();
+    await render([{ ...memo, text: "changed" }]); expect(active()).toBe(observer); expect(onBounds).not.toHaveBeenCalled();
+    node.style.width = "230px"; await act(async () => observer.callback());
+    expect(onBounds).toHaveBeenCalledWith([{ id: memo.id, w: 230, h: memo.h }]);
+    onBounds.mockClear(); await act(async () => observer.callback()); expect(onBounds).not.toHaveBeenCalled();
+    await render([memo, { ...memo, id: "second" }]); expect(observer.disconnected).toBe(true); expect(active().targets.size).toBe(2);
+    await render([memo]); expect(active().targets.size).toBe(1);
+    const beforeSwitch = active(); await render([memo], unit()); expect(beforeSwitch.disconnected).toBe(true); expect(active().targets.size).toBe(1);
+  });
+});
+
+describe("노트 세션 보관 한도", () => {
+  it("evicts_oldest_clean_sessions_after_thirty_folders", async () => {
+    const opened = [];
+    for (let i = 0; i < 30; i++) { const p = place(), session = openGraphNotes("lru", p); await session.load(); opened.push({ p, session }); }
+    expect(openGraphNotes("lru", opened[10].p)).toBe(opened[10].session);
+    const first = openGraphNotes("lru", opened[0].p); expect(first).not.toBe(opened[0].session);
+    const count = vi.mocked(graphNotesApi.get).mock.calls.length; await first.load(); expect(graphNotesApi.get).toHaveBeenCalledTimes(count + 1);
+    expect(opened.slice(0, 10).filter(({ p, session }) => openGraphNotes("lru", p) === session)).toHaveLength(0);
+  });
+  it("keeps_dirty_saving_loading_conflicted_and_mounted_sessions", async () => {
+    const opened = [];
+    for (let i = 0; i < 7; i++) { const p = place(), session = openGraphNotes("protected", p); await session.load(); opened.push({ p, session }); }
+    const [dirty, saving, loading, conflicted, mounted, corrupt, overLimit] = opened.map(item => item.session);
+    dirty.edit(data("dirty")); const put = deferred<{ revision: number }>(), get = deferred<GraphNotesRead>();
+    vi.mocked(graphNotesApi.put).mockReturnValueOnce(put.promise); saving.edit(data("saving")); const flushing = saving.flush();
+    vi.mocked(graphNotesApi.get).mockReturnValueOnce(get.promise); const fetching = loading.load();
+    vi.mocked(graphNotesApi.put).mockRejectedValueOnce(conflict(read(data("remote"), 9))); conflicted.edit(data("conflict")); await conflicted.flush();
+    const unmount = mounted.subscribe(() => {});
+    vi.mocked(graphNotesApi.get).mockResolvedValueOnce({ ...read(), corrupt: true }); await corrupt.load();
+    vi.mocked(graphNotesApi.get).mockResolvedValueOnce({ ...read(), over_limit: true }); await overLimit.load();
+    try {
+      for (let i = 0; i < 30; i++) await openGraphNotes("protected", place()).load();
+      for (const { p, session } of opened) expect(openGraphNotes("protected", p)).toBe(session);
+    } finally { put.resolve({ revision: 1 }); get.resolve(read()); await flushing; await fetching; unmount(); await dirty.flush(); }
+  });
+  it("prunes_after_background_save_finishes", async () => {
+    const p = place(), old = openGraphNotes("saved-lru", p); await old.load(); old.edit(data());
+    const pending = deferred<{ revision: number }>(); vi.mocked(graphNotesApi.put).mockReturnValueOnce(pending.promise); const saving = old.flush();
+    try { for (let i = 0; i < 20; i++) await openGraphNotes("saved-lru", place()).load(); }
+    finally { pending.resolve({ revision: 1 }); await saving; }
+    expect(old.snapshot().dirty).toBe(false); expect(openGraphNotes("saved-lru", p)).not.toBe(old);
+  });
+});
 
 describe("저장 세션", () => {
   it("GET·PUT·keepalive 헤더는 세션을 연 계정이며 복구 세대도 초안 값", async () => {
