@@ -666,7 +666,8 @@ export function CanvasList({ scenes, activeId, detachedIds, canEdit, canAdd, onO
     const enter = () => { setOpenFolder(folder.id); setPicked(null); };
     // 폴더 이름 연필·F2 = 폴더 메뉴 Rename 과 같은 조건(안의 캔버스가 다른 창에 떠 있으면 막음)
     const renamable = canFolder && !folderMembers(folder.id).some(scene => detachedIds.has(scene.id));
-    return <article key={folder.id} className={`canvas-list-folder-card${empty ? " empty" : ""}${members.some(scene => scene.id === currentRoot) ? " current" : ""}${dropTarget === folder.id ? " drop" : ""}${selected === `folder:${folder.id}` ? " sel" : ""}`}
+    // 빈 표시는 접두사 붙은 이름으로 — 맨 이름 'empty' 는 app-shell.css 의 전역 .empty(사방 56px 여백)에 먹혀 이름 칸이 사라진다
+    return <article key={folder.id} className={`canvas-list-folder-card${empty ? " canvas-list-folder-empty" : ""}${members.some(scene => scene.id === currentRoot) ? " current" : ""}${dropTarget === folder.id ? " drop" : ""}${selected === `folder:${folder.id}` ? " sel" : ""}`}
       data-folder-id={folder.id} {...dropProps(folder)} onFocus={() => setSelected(`folder:${folder.id}`)}>
       {/* 두 번 눌러 들어간다(Jay 12-03) · Enter = 들어가기 · F2 = 이름 바꾸기 */}
       {folderEditing === folder.id ? <div className="canvas-list-folder-open editing"><FolderFill /><FolderNameInput name={folder.name} onDone={name => renameFolder(folder, name)} /></div>

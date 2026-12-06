@@ -7,7 +7,7 @@
 /* 확대는 카드 따라 커지고(노드 이름표처럼), 축소만 화면 0.75 배 아래로 안 작아짐(useSceneBadgeScale, Jay 12-03 ⑮-3 B) · 기준점 = 카드 왼쪽 위 모서리 · 멀어져도 숨기지 않음(LOD 숨김 목록에 없음, Jay 12-02) */
 .scene-page-badge { scale: var(--scene-badge-scale, 1); transform-origin: 0 calc(100% + 8px); }
 .scene-page-preview { position: relative; flex: 1; min-height: 0; background: #131416; border-radius: 14px 14px 0 0; border-bottom: 1px solid var(--border2); overflow: hidden; }
-.scene-page-preview.empty { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
+.scene-page-preview.scene-page-preview-empty { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
 /* 미리보기 그림은 가장자리 여백을 두어 둥근 모서리·선이 잘리지 않게(시안 ⑪ B) */
 .scene-page-preview .scene-node-preview { inset: 9% 7%; width: 86%; height: 82%; }
 .scene-page-card footer { display: flex; flex-direction: column; gap: 5px; padding: 9px 12px 10px; min-width: 0; }
