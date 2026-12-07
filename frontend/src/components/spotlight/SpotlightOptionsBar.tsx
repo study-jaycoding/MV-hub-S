@@ -776,19 +776,24 @@ export function SpotlightOptionsBar({
 
       {audioParam && (() => {
         const on = optionValues.generate_audio === true || String(optionValues.generate_audio).toLowerCase() === "true";
-        const opts = (
-          <div className={rows ? "sl-row-cap" : "sl-adv-opts"} style={rows ? capCols(2) : undefined}>
+        if (rows) return row("generate_audio", "Sound", <SpotlightOptionIcon name="generate_audio" />,
+          <div className="sl-row-cap" style={capCols(2)}>
             <button className={"sl-adv-opt" + (on ? " sel" : "")} title="오디오 켜기"
               onClick={() => setOptionValues((prev) => ({ ...prev, generate_audio: true }))}>ON</button>
             <button className={"sl-adv-opt" + (on ? "" : " sel")} title="오디오 끄기"
               onClick={() => setOptionValues((prev) => ({ ...prev, generate_audio: false }))}>OFF</button>
-          </div>
-        );
-        return rows ? row("generate_audio", "Sound", <SpotlightOptionIcon name="generate_audio" />, opts) : (
-          <div className="sl-chip sl-opt-audio" title="오디오 생성 (켜기/끄기)">
-            <span className="sl-opt-ic"><SpotlightOptionIcon name="generate_audio" /></span>
-            {opts}
-          </div>
+          </div>);
+        // 칩 줄은 아이콘만 든 단추 하나 — 옆 칩과 같은 알약, 켜짐 라임 스피커+물결 · 꺼짐 회색 스피커+X(Jay 2026-12-08 시안 1)
+        const label = on ? "소리 켜짐 · 눌러서 끄기" : "소리 꺼짐 · 눌러서 켜기";
+        return (
+          <button type="button" className={"sl-chip sl-opt-sound" + (on ? " on" : "")} aria-pressed={on} aria-label={label} title={label}
+            onClick={() => setOptionValues((prev) => ({ ...prev, generate_audio: !on }))}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" />
+              {on ? <><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 6a9 9 0 0 1 0 12" /></> : <path d="M16 9.5l5 5M21 9.5l-5 5" />}
+            </svg>
+          </button>
         );
       })()}
 
