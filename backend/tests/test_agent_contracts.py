@@ -3053,6 +3053,13 @@ def test_reference_rule_error_blocks_combinations_the_cli_rejects():
     assert agent._reference_rule_error("magi_2", {}, [end])
     assert agent._reference_rule_error("magi_2", {}, [start, end]) is None
     assert agent._reference_rule_error("magi_2", {}, [image, video, audio]) is None
+    # Happy Wan·Prime(2026-12-08 견적·힉스필드 설명): 끝 프레임 단독은 된다 · 프레임과 참조는 못 섞는다
+    for model in ("happy_wan", "happy_wan_prime"):
+        assert agent._reference_rule_error(model, {}, [end]) is None
+        assert agent._reference_rule_error(model, {}, [start, end]) is None
+        assert agent._reference_rule_error(model, {}, [image, video, audio]) is None
+        assert agent._reference_rule_error(model, {}, [start, image])
+        assert agent._reference_rule_error(model, {}, [end, audio])
 
 
 def test_reference_count_error_follows_the_measured_per_model_limits():
@@ -3075,6 +3082,8 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("nano_banana_pro", refs(image=14), False), ("nano_banana_2_lite", refs(image=15), True),
         ("seedream_5_5", refs(image=11), True), ("seedream_v5_lite", refs(image=16), False), ("gpt_image_2_6", refs(image=16), False),
         ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
+        ("happy_wan", refs(image=50, video=10, audio=10), False), ("happy_wan", refs(image=51), True),
+        ("happy_wan_prime", refs(video=11), True), ("happy_wan_prime", refs(audio=11, image=1), True),
     ]
     for model, items, bad in cases:
         assert bool(agent._reference_count_error(model, items)) is bad, (model, [r["role"] for r in items][:3], len(items))

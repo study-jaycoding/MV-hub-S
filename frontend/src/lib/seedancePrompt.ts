@@ -8,6 +8,7 @@ export function usesSeedanceMediaRefs(model: string): boolean {
 // 모델별 제약(Flash 끝 프레임 없음, Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞음)은 spotlightPromptConfig.videoReferenceError.
 export const FRAME_ROLE_MODELS: ReadonlySet<string> = new Set([
   "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
+  "happy_wan", "happy_wan_prime",
 ]);
 /** 이 모델은 @simage·@eimage 를 시작·끝 프레임으로 읽는다 — Seedance 와 위 모델들. */
 export function usesFrameRoles(model: string): boolean {

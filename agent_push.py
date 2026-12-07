@@ -1934,8 +1934,11 @@ _AUDIO_NEEDS_VISUAL_MODELS = frozenset({"minimax_h3", "minimax_h3_max"})
 #    · Gemini 의 시작+끝(image-to-video)은 10초까지(시작만이면 15초까지)
 _REFERENCE_MAX_SECONDS = {"gemini_omni_flash_1_2": (10, frozenset({"reference-to-video", "extend"}))}
 #    · MAGI-2 도 프레임과 다른 참조를 못 섞는다(CLI 1.2.2 `model get magi_2` 규칙, 2026-11-27)
-_NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"})
+_NO_FRAME_MIX_MODELS = frozenset({"gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
+                                  "happy_wan", "happy_wan_prime"})
 _FRAME_MODELS = _NO_FRAME_MIX_MODELS | {"kling4_0", "kling_4_0_flash"}
+#    · Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과)
+_END_FRAME_ALONE_MODELS = frozenset({"happy_wan", "happy_wan_prime"})
 
 
 # 레퍼런스 개수 한도(2026-11-19 generate cost·create 실측 — 화면 spotlightPromptConfig.REF_COUNT_LIMITS 와 같은 값). 시작·끝 프레임은 이미지로 센다.
@@ -1949,6 +1952,8 @@ _REF_COUNT_LIMITS = {
     "nano_banana_2_lite": {"image": 14}, "nano_banana_pro": {"image": 14},
     "seedream_5_5": {"image": 10}, "seedream_v5_pro": {"image": 10}, "seedream_5_0_flash": {"image": 10},
     "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
+    # 힉스필드 모델 설명값(2026-12-08) — CLI 스키마엔 한도가 없고 개수 경계는 재지 않았다
+    "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
 }
 
 
@@ -1985,7 +1990,7 @@ def _reference_rule_error(model: str, params: dict, refs: list) -> str | None:
     start = any(_is_start_ref(r) for r in media)
     end = any(_is_end_ref(r) for r in media)
     if model in _FRAME_MODELS and (start or end):
-        if end and not start:
+        if end and not start and model not in _END_FRAME_ALONE_MODELS:
             return "끝 프레임은 시작 프레임과 함께 넣어야 합니다"
         if end and model == "kling_4_0_flash":
             return "Kling 4.0 Flash 는 끝 프레임을 받지 않습니다"
