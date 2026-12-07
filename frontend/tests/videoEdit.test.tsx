@@ -380,7 +380,8 @@ describe("video edit reuses annotation UI", () => {
     expect(button("비트레이트").textContent).toBe("High›"); // '비트레이트' 글자 없이 값만(이름은 마우스를 올리면, Jay 2026-10-28)
     expect(container.querySelector('button[aria-label="영상 길이"]')).toBeNull(); // 길이는 Kling 4.0 만 고른다
     expect(container.querySelector(".sl-ignored-note")?.textContent).toContain("길이·비율은 원본 영상을 따릅니다(5초)");
-    await act(async () => button("소리 끄기").click());
+    await act(async () => button("소리 켜짐 · 눌러서 끄기").click()); // 소리는 아이콘 단추 하나 — 누를 때마다 바뀐다(Jay 2026-12-08)
+    expect(button("소리 꺼짐 · 눌러서 켜기").getAttribute("aria-pressed")).toBe("false");
     await act(async () => button("비트레이트").click());
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((o) => o.textContent === "Standard")!.click());
     await act(async () => (container.querySelector(".partial-edit-gen") as HTMLButtonElement).click());

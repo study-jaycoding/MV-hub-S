@@ -1339,16 +1339,18 @@ export function PartialEditModal({
                           )}
                         </div>
                       )}
+                      {/* 소리 = 프롬프트 바와 같은 아이콘 단추 하나 — 켜짐 라임 바탕 스피커+물결 · 꺼짐 회색 스피커+X(Jay 2026-12-08) */}
                       {audioParam && (
-                        <div className="sl-chip sl-opt-audio" title="소리 만들기 (켜기/끄기)">
-                          <span className="sl-opt-ic"><SpotlightOptionIcon name="generate_audio" /></span>
-                          <div className="sl-adv-opts">
-                            <button type="button" className={"sl-adv-opt" + (audio ? " sel" : "")} aria-pressed={audio}
-                              aria-label="소리 켜기" disabled={submitting} onClick={() => setAudio(true)}>ON</button>
-                            <button type="button" className={"sl-adv-opt" + (audio ? "" : " sel")} aria-pressed={!audio}
-                              aria-label="소리 끄기" disabled={submitting} onClick={() => setAudio(false)}>OFF</button>
-                          </div>
-                        </div>
+                        <button type="button" className={"sl-chip sl-opt-sound" + (audio ? " on" : "")} aria-pressed={audio}
+                          aria-label={audio ? "소리 켜짐 · 눌러서 끄기" : "소리 꺼짐 · 눌러서 켜기"}
+                          title={audio ? "소리 켜짐 · 눌러서 끄기" : "소리 꺼짐 · 눌러서 켜기"}
+                          disabled={submitting} onClick={() => setAudio(!audio)}>
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"
+                            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" />
+                            {audio ? <><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 6a9 9 0 0 1 0 12" /></> : <path d="M16 9.5l5 5M21 9.5l-5 5" />}
+                          </svg>
+                        </button>
                       )}
                       {videoSpec?.seconds?.extend && baseSeconds > 0 && (
                         <SpotlightDurationChip value={sendSeconds} min={baseSeconds} max={videoSpec.seconds.max} label="영상 길이"
