@@ -127,6 +127,8 @@ const DURATION_RANGE: Record<string, { min: number; max: number }> = {
   minimax_h3: { min: 5, max: 15 }, // 견적: 2·3 거부, 4·5·10·15 허용, 16·20 거부 — 그러나 4초는 실제 생성이 세 번 실패(11-19 R&D)해 5초부터
   minimax_h3_max: { min: 5, max: 15 }, // 2·3·4 거부, 5·6·10·15 허용(15 위는 재지 않음)
   magi_2: { min: 4, max: 30 }, // 2026-11-27 견적: 3·31 거부, 4·30 허용(정수)
+  happy_wan: { min: 2, max: 45 }, // 2026-12-08 견적: 1·46 거부, 2·45 허용(정수)
+  happy_wan_prime: { min: 2, max: 45 }, // 같은 날 견적: 1·46 거부, 2·45 허용
 };
 
 // 참조가 붙으면 길이 상한이 더 낮은 모델 — CLI 가 "References, first/last frames and extensions support at most 10 seconds" 로 거절한다
@@ -170,7 +172,10 @@ const NO_AUDIO_REFERENCE: ReadonlySet<string> = new Set(["kling4_0", "kling_4_0_
 const AUDIO_NEEDS_VISUAL: ReadonlySet<string> = new Set(["minimax_h3", "minimax_h3_max"]);
 // 시작·끝 프레임(2026-11-19 generate cost 실측): Kling 4.0·Flash 는 프레임과 다른 참조를 함께 쓸 수 있지만(Flash 는 끝 프레임 없음),
 //  Gemini·Wan·MiniMax 는 프레임을 다른 참조와 못 섞는다("cannot be mixed/combined with reference media"). 끝 프레임은 시작 프레임이 있어야 한다.
-const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2"]);
+const NO_FRAME_MIX: ReadonlySet<string> = new Set(["gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime", "minimax_h3", "minimax_h3_max", "magi_2",
+  "happy_wan", "happy_wan_prime"]);
+// Happy Wan·Prime 은 끝 프레임만 넣어도 된다(힉스필드 설명 "end_image can be used alone" · 2026-12-08 견적 통과) — '끝은 시작과 함께' 검사에서 뺀다.
+const END_FRAME_ALONE: ReadonlySet<string> = new Set(["happy_wan", "happy_wan_prime"]);
 export function videoReferenceError(model: string, refs: readonly { type: string; role?: string }[]): string | null {
   const audio = refs.filter((r) => r.type === "audio").length;
   if (audio && NO_AUDIO_REFERENCE.has(model)) return "이 모델은 오디오 레퍼런스를 받지 않습니다. 오디오를 빼고 생성하세요.";
@@ -179,7 +184,7 @@ export function videoReferenceError(model: string, refs: readonly { type: string
   const end = refs.some((r) => roleOf(r, "@end"));
   const others = refs.filter((r) => !roleOf(r, "@start") && !roleOf(r, "@end")).length;
   if (NO_FRAME_MIX.has(model) || model === "kling4_0" || model === "kling_4_0_flash") {
-    if (end && !start) return "끝 프레임(@eimage)은 시작 프레임(@simage)과 함께 넣어야 합니다.";
+    if (end && !start && !END_FRAME_ALONE.has(model)) return "끝 프레임(@eimage)은 시작 프레임(@simage)과 함께 넣어야 합니다.";
     if (end && model === "kling_4_0_flash") return "Kling 4.0 Flash 는 끝 프레임을 받지 않습니다. 시작 프레임만 쓰세요.";
     if ((start || end) && others && NO_FRAME_MIX.has(model)) return "이 모델은 시작·끝 프레임을 다른 레퍼런스와 함께 쓸 수 없습니다. 프레임만 남기거나 레퍼런스만 쓰세요.";
   }
@@ -202,6 +207,8 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   seedream_5_5: { image: 10 }, seedream_v5_pro: { image: 10 }, seedream_5_0_flash: { image: 10 },
   // MAGI-2 — 힉스필드 모델 목록에 적힌 값(2026-11-27). 견적은 개수를 검사하지 않아(11장 통과) 실제 거절 경계는 재지 않았다.
   magi_2: { image: 10, video: 5, audio: 5 },
+  // Happy Wan·Prime — 힉스필드 모델 설명값(2026-12-08: 이미지 50·영상 10(합계 45초)·오디오 10). CLI 스키마엔 한도가 없고 개수 경계는 재지 않았다.
+  happy_wan: { image: 50, video: 10, audio: 10 }, happy_wan_prime: { image: 50, video: 10, audio: 10 },
 };
 const COUNT_LABEL = { image: "이미지", video: "영상", audio: "오디오" } as const;
 
