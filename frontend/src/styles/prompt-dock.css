@@ -438,6 +438,10 @@
   background: var(--grad); color: var(--accent-ink); font-weight: 700;
   box-shadow: 0 3px 12px rgba(var(--accent-rgb), 0.35);
 }
+/* 영상 프롬프트 바 소리 단추 — 모양은 .sl-chip 그대로, 색만 켜짐 라임·꺼짐 회색(Jay 2026-12-08 시안 1) */
+.sl-opt-sound { justify-content: center; color: var(--muted); }
+.sl-opt-sound:hover { color: var(--text); }
+.sl-opt-sound.on, .sl-opt-sound.on:hover { color: var(--accent); }
 .sl-opt-num { gap: 6px; }
 .sl-opt-num input {
   width: 46px; height: 22px; border: none; outline: none;

@@ -63,10 +63,14 @@ describe("Seedance 2.5 프롬프트의 실제 모드 표시", () => {
       expect(chip.querySelector(".sl-draft-pill")?.textContent ?? null).toBe(model === "seedance_2_5" && resolution === "480p" ? "Draft" : null);
       expect(view.ref.current?.currentModel()?.params?.resolution).toBe(resolution);
     }
-    click(required(view.container, 'button[title="오디오 켜기"]'));
+    // 소리 단추 하나 — 누를 때마다 켜짐↔꺼짐(Jay 2026-12-08 시안 1)
+    const sound = required<HTMLButtonElement>(view.container, "button.sl-opt-sound");
+    expect(sound.getAttribute("aria-pressed")).toBe("false");
+    click(sound);
     await settle();
     expect(view.ref.current?.currentModel()?.params?.generate_audio).toBe(true);
-    click(required(view.container, 'button[title="오디오 끄기"]'));
+    expect(required<HTMLButtonElement>(view.container, "button.sl-opt-sound").getAttribute("aria-pressed")).toBe("true");
+    click(required(view.container, "button.sl-opt-sound"));
     await settle();
     expect(view.ref.current?.currentModel()?.params?.generate_audio).toBe(false);
     expect(boundary.api.prepareCreate).not.toHaveBeenCalled();
