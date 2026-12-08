@@ -1917,6 +1917,32 @@ def test_submission_preserves_input_order_and_records_cli_grouping_separately(tm
     assert "file_path" not in str(fingerprint["submitted_refs"])
 
 
+def test_happy_wan_full_reference_set_builds_a_fingerprint_the_server_accepts(tmp_path):
+    """Codex 재확인 ②(2026-12-08): 에이전트가 50+10+10(70)으로 실제 만드는 제출 지문 네 칸이 서버 입력 검증을 통과한다 — 예전 상한 32 에선 422 로 대기."""
+    from app.models import SubmissionFingerprintIn
+
+    agent = _load_agent()
+    refs, cache = [], {}
+    for kind, count, ext in (("image", 50, "png"), ("video", 10, "mp4"), ("audio", 10, "wav")):
+        for n in range(count):
+            path = tmp_path / f"{kind}{n}.{ext}"
+            path.write_bytes(f"{kind}-{n}".encode())
+            key = f"https://cdn.example/{kind}{n}.{ext}"
+            refs.append({"file_path": key, "type": kind, "role": f"@{kind.capitalize()}{n + 1}"})
+            cache[key] = str(path)
+    request = {**_submission_request(), "model": "happy_wan", "references": refs}
+    with patch.object(agent, "_allowed_params", return_value=set()), patch.object(
+        agent, "_ensure_request_workspace", return_value=("ws", None)
+    ), patch.object(agent, "_begin_submission", return_value=True) as begin, patch.object(
+        agent, "_run_cli_json", return_value=(["12345678-1234-1234-1234-123456789abc"], None)
+    ), patch.object(agent, "_anchor_tracked_safe"):
+        assert agent._submit_one("http://hub", "token", "hf", "artist@example.com", request,
+                                 cache, {}, agent.Lock(), agent.Lock(), "agent")
+    fingerprint = begin.call_args.args[4]
+    assert [len(fingerprint[key]) for key in ("reference_roles", "submitted_refs", "arg_order", "ref_digests")] == [70] * 4
+    SubmissionFingerprintIn(**fingerprint)  # 서버 begin-submission 입력 검증과 같은 모델
+
+
 def test_staged_agent_gets_server_ack_before_paid_cli_create():
     agent = _load_agent()
     job_id = "12345678-1234-1234-1234-123456789abc"
