@@ -3084,10 +3084,15 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
         ("happy_wan", refs(image=50, video=10, audio=10), False), ("happy_wan", refs(image=51), True),
         ("happy_wan_prime", refs(video=11), True), ("happy_wan_prime", refs(audio=11, image=1), True),
+        # 모든 모델 공통 합계 70(서버 제출 허가 상한) — 한도 표에 없는 모델·종류 제한 없는 칸도
+        ("gpt_image_2_6", refs(image=70), False), ("gpt_image_2_6", refs(image=71), True),
+        ("seedance_2_5", refs(image=30, video=40), False), ("seedance_2_5", refs(image=30, video=41), True),
     ]
     for model, items, bad in cases:
         assert bool(agent._reference_count_error(model, items)) is bad, (model, [r["role"] for r in items][:3], len(items))
         assert bool(agent._reference_rule_error(model, {}, items)) is bad or bad is False, model
+    assert "모두 합쳐 70개까지" in agent._reference_count_error("gpt_image_2_6", refs(image=71))
+    assert agent._MAX_TOTAL_REFS == 70
 
 
 def test_submit_one_fails_gemini_reference_over_ten_seconds_before_the_cli():

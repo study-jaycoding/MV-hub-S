@@ -134,7 +134,7 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     expect(referenceCountError("seedream_5_5", of("image", 11))).toContain("10개까지");
     expect(referenceCountError("magi_2", [...of("image", 10), ...of("video", 5), ...of("audio", 5)])).toBeNull();
     expect(referenceCountError("magi_2", of("audio", 6))).toContain("오디오");
-    for (const model of ["happy_wan", "happy_wan_prime"]) { // 힉스필드 설명값 50·10·10
+    for (const model of ["happy_wan", "happy_wan_prime"]) { // 50·10·10 — 12-08 실제 생성으로 함께 넣어도 된다
       expect(referenceCountError(model, [...of("image", 50), ...of("video", 10), ...of("audio", 10)])).toBeNull();
       expect(referenceCountError(model, of("image", 51))).toContain("50개까지");
       expect(referenceCountError(model, of("video", 11))).toContain("영상");
@@ -142,6 +142,15 @@ describe("새 영상 모델(2026-11-19 R&D 견적으로 맞춘 값)", () => {
     }
     for (const model of ["seedream_v5_lite", "gpt_image_2_6", "nano_banana_flash", "text2speech_v2"]) expect(referenceCountError(model, of("image", 40))).toBeNull();
     expect(referenceCountError("kling4_0", of("audio", 3))).toBeNull(); // 오디오 규칙은 따로(videoReferenceError)
+  });
+
+  it("레퍼런스 합계 상한 70(서버 제출 허가와 같은 값): 한도 표에 없는 모델·종류 제한이 없는 칸도 합계로 막는다", () => {
+    const of = (type: string, n: number) => Array.from({ length: n }, () => ({ type }));
+    expect(referenceCountError("gpt_image_2_6", of("image", 70))).toBeNull();
+    expect(referenceCountError("gpt_image_2_6", of("image", 71))).toContain("모두 합쳐 70개까지");
+    expect(referenceCountError("seedance_2_5", [...of("image", 30), ...of("video", 40)])).toBeNull();
+    expect(referenceCountError("seedance_2_5", [...of("image", 30), ...of("video", 41)])).toContain("모두 합쳐 70개까지");
+    expect(referenceCountError("seedance_2_5", of("image", 31))).toContain("30개까지"); // 종류별 한도가 먼저
   });
 
   it("시작·끝 프레임(@Start·@End): 끝은 시작과 함께, Flash 는 끝 없음, Gemini·Wan·MiniMax 는 다른 참조와 못 섞는다(CLI 실측)", () => {

@@ -176,6 +176,41 @@ class TestGenRequestCapabilityGate:
         # begin-submission 전에는 placeholder를 running으로 올리지 않는다.
         assert repo.get_generation(gen_id)["status"] == "pending"
 
+    def test_begin_submission_keeps_the_full_reference_cap(self):
+        """레퍼런스 합계 상한 70(Happy Wan 이미지 50+영상 10+오디오 10, 12-08 실제 생성)까지 제출 허가를 통과하고
+        자르지 않고 저장한다. 예전 상한 32 에선 33개부터 422 로 거절돼 작업이 대기로 돌아갔다. 71 은 입력 검증이 거절한다."""
+        from pydantic import ValidationError
+        from app.models import MAX_SUBMITTED_REFS, SubmissionFingerprintIn
+
+        def fingerprint(n):
+            return {"model": "happy_wan", "prompt_sha256": "a" * 64, "reference_roles": ["image"] * n,
+                    "submitted_refs": [{"position": i, "type": "image", "role": "image_references"} for i in range(n)],
+                    "arg_order": list(range(n))}
+
+        assert MAX_SUBMITTED_REFS == 70
+        digests = lambda n: {f"ref-{i}": {} for i in range(n)}
+        SubmissionFingerprintIn(**fingerprint(70), ref_digests=digests(70))
+        for field, over in (("reference_roles", ["image"] * 71), ("ref_digests", digests(71)),
+                            ("submitted_refs", fingerprint(71)["submitted_refs"]), ("arg_order", list(range(71)))):
+            with pytest.raises(ValidationError):
+                SubmissionFingerprintIn(**{**fingerprint(70), field: over})
+        rid, _ = self._request()
+        caps = "workspace,submission-stage"
+        with patch.object(gen_requests_router, "_require_account", return_value=self.account), patch.object(
+            gen_requests_router, "realtime_scope", return_value="acct:worker@example.com"
+        ), patch.object(gen_requests_router, "schedule_telemetry_drain"), patch.object(
+            gen_requests_router.manager, "broadcast", new_callable=AsyncMock
+        ):
+            claimed = asyncio.run(gen_requests_router.pending_gen_requests(object(), capability=caps, agent_id="agent-1"))
+            assert [item["id"] for item in claimed] == [rid]
+            result = asyncio.run(gen_requests_router.begin_gen_request_submission(
+                rid, object(), agent_id="agent-1", body=SubmissionFingerprintIn(**fingerprint(70)), capability=caps))
+        assert result["applied"] is True
+        stored = json.loads(repo.get_gen_request(rid)["submission_fingerprint"])
+        assert len(stored["reference_roles"]) == 70
+        assert [ref["position"] for ref in stored["submitted_refs"]] == list(range(70))
+        assert stored["arg_order"] == list(range(70))
+
     def test_submission_stage_without_agent_id_is_rejected(self):
         rid, _ = self._request()
         with patch.object(

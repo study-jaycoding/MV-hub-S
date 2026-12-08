@@ -567,6 +567,11 @@ class PendingRequestOut(BaseModel):
     project_id: Optional[str] = None
 
 
+# 한 생성에 넣을 수 있는 레퍼런스 합계 상한 — 힉스필드 최대 조합(Happy Wan 이미지 50+영상 10+오디오 10, 2026-12-08 실제 생성).
+# 에이전트 _MAX_TOTAL_REFS·화면 MAX_TOTAL_REFS 와 같은 값. 바꾸면 세 곳을 함께, 서버를 먼저 배포한다.
+MAX_SUBMITTED_REFS = 70
+
+
 class SubmissionFingerprintIn(BaseModel):
     """실제 create 직전 명령의 비교 가능한 지문. 프롬프트 원문 대신 sha256만 저장한다."""
 
@@ -574,10 +579,10 @@ class SubmissionFingerprintIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     params: dict[str, Any] = Field(default_factory=dict)
-    reference_roles: list[str] = Field(default_factory=list, max_length=32)
-    ref_digests: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=32)
-    submitted_refs: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
-    arg_order: list[int] = Field(default_factory=list, max_length=32)
+    reference_roles: list[str] = Field(default_factory=list, max_length=MAX_SUBMITTED_REFS)
+    ref_digests: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=MAX_SUBMITTED_REFS)
+    submitted_refs: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SUBMITTED_REFS)
+    arg_order: list[int] = Field(default_factory=list, max_length=MAX_SUBMITTED_REFS)
 
 
 class RecoveryProbeResultIn(BaseModel):
