@@ -84,6 +84,17 @@ def test_checkpoint_preserves_verified_expected_image_count(isolated):
     assert activity.list_checkpoint("a@example.test")[0]["expected_image_inputs"] == 0
 
 
+def test_checkpoint_keeps_image_check_on_for_old_agents_with_many_images(isolated):
+    """이미지 50장(Happy Wan 50+10+10) 작업도 복구 후보 값은 1~32 — 옛 에이전트는 32 를 넘으면 0 으로 바꿔 미부착 검사를 끈다."""
+    rid, _ = request()
+    refs = [{"type": "image"}] * 50 + [{"type": "video"}] * 10 + [{"type": "audio"}] * 10
+    with db.get_connection() as conn:
+        conn.execute("UPDATE gen_request SET submission_fingerprint=? WHERE id=?",
+                     (json.dumps({"submitted_refs": refs}), rid))
+    activity.prepare_remote_checkpoint()
+    assert activity.list_checkpoint("a@example.test")[0]["expected_image_inputs"] == 32
+
+
 def test_recovery_endpoint_keeps_account_isolation(isolated, monkeypatch):
     from app.routers import gen_requests as routes
     first, _ = request()

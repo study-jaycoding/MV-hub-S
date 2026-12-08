@@ -166,7 +166,9 @@ def list_checkpoint(account_email: str) -> list[dict]:
                 if isinstance(refs, list) and all(
                     isinstance(ref, dict) and ref.get("type") in ("image", "video", "audio") for ref in refs
                 ):
-                    item["expected_image_inputs"] = sum(ref["type"] == "image" for ref in refs)
+                    # 옛 에이전트(0951 등)는 32 를 넘는 값을 0 으로 바꿔 '입력 이미지 미부착' 검사를 끈다. 에이전트는 0보다 큰가만
+                    # 보므로 32 로 눌러 보낸다 — 이미지 50장 작업도 옛·새 에이전트 모두 검사한다(Codex 재확인 2026-12-08).
+                    item["expected_image_inputs"] = min(sum(ref["type"] == "image" for ref in refs), 32)
             return items
 
 

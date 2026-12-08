@@ -182,19 +182,22 @@ class TestGenRequestCapabilityGate:
         from pydantic import ValidationError
         from app.models import MAX_SUBMITTED_REFS, SubmissionFingerprintIn
 
+        from app.repo.gen_requests import record_reference_observation
+
         def fingerprint(n):
             return {"model": "happy_wan", "prompt_sha256": "a" * 64, "reference_roles": ["image"] * n,
-                    "submitted_refs": [{"position": i, "type": "image", "role": "image_references"} for i in range(n)],
-                    "arg_order": list(range(n))}
+                    "submitted_refs": [{"position": i, "type": "image", "role": "image", "upload_id": f"upload-{i}"}
+                                       for i in range(n)],
+                    "arg_order": list(range(n)),
+                    "ref_digests": {f"https://cdn.example/r{i}.png": {"sha256": f"{i + 1:064x}", "bytes": 10} for i in range(n)}}
 
         assert MAX_SUBMITTED_REFS == 70
-        digests = lambda n: {f"ref-{i}": {} for i in range(n)}
-        SubmissionFingerprintIn(**fingerprint(70), ref_digests=digests(70))
-        for field, over in (("reference_roles", ["image"] * 71), ("ref_digests", digests(71)),
-                            ("submitted_refs", fingerprint(71)["submitted_refs"]), ("arg_order", list(range(71)))):
+        SubmissionFingerprintIn(**fingerprint(33))  # 예전 상한 32 를 넘는 첫 경계
+        SubmissionFingerprintIn(**fingerprint(70))
+        for field in ("reference_roles", "ref_digests", "submitted_refs", "arg_order"):
             with pytest.raises(ValidationError):
-                SubmissionFingerprintIn(**{**fingerprint(70), field: over})
-        rid, _ = self._request()
+                SubmissionFingerprintIn(**{**fingerprint(70), field: fingerprint(71)[field]})
+        rid, gen_id = self._request()
         caps = "workspace,submission-stage"
         with patch.object(gen_requests_router, "_require_account", return_value=self.account), patch.object(
             gen_requests_router, "realtime_scope", return_value="acct:worker@example.com"
@@ -207,9 +210,14 @@ class TestGenRequestCapabilityGate:
                 rid, object(), agent_id="agent-1", body=SubmissionFingerprintIn(**fingerprint(70)), capability=caps))
         assert result["applied"] is True
         stored = json.loads(repo.get_gen_request(rid)["submission_fingerprint"])
-        assert len(stored["reference_roles"]) == 70
-        assert [ref["position"] for ref in stored["submitted_refs"]] == list(range(70))
+        assert len(stored["reference_roles"]) == 70 and len(stored["ref_digests"]) == 70
+        assert [ref["upload_id"] for ref in stored["submitted_refs"]] == [f"upload-{i}" for i in range(70)]
         assert stored["arg_order"] == list(range(70))
+        # 결과가 오면 70개 모두 대조된다(관측도 자르지 않는다)
+        with db.get_connection() as conn:
+            conn.execute("UPDATE generation SET job_id='job-70' WHERE id=?", (gen_id,))
+        job = {"id": "job-70", "params": {"medias": [{"role": "image", "data": {"id": f"upload-{i}"}} for i in range(70)]}}
+        assert record_reference_observation(rid, job, account_email="worker@example.com") == {"changed": True, "status": "matched"}
 
     def test_submission_stage_without_agent_id_is_rejected(self):
         rid, _ = self._request()
