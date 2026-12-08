@@ -207,9 +207,11 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   seedream_5_5: { image: 10 }, seedream_v5_pro: { image: 10 }, seedream_5_0_flash: { image: 10 },
   // MAGI-2 — 힉스필드 모델 목록에 적힌 값(2026-11-27). 견적은 개수를 검사하지 않아(11장 통과) 실제 거절 경계는 재지 않았다.
   magi_2: { image: 10, video: 5, audio: 5 },
-  // Happy Wan·Prime — 힉스필드 모델 설명값(2026-12-08: 이미지 50·영상 10(합계 45초)·오디오 10). CLI 스키마엔 한도가 없고 개수 경계는 재지 않았다.
+  // Happy Wan·Prime — 힉스필드 모델 정보 값(이미지 50·영상 10(합계 45초)·오디오 10). 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 거절.
   happy_wan: { image: 50, video: 10, audio: 10 }, happy_wan_prime: { image: 50, video: 10, audio: 10 },
 };
+// 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)·에이전트 _MAX_TOTAL_REFS 와 같은 값.
+const MAX_TOTAL_REFS = 70;
 const COUNT_LABEL = { image: "이미지", video: "영상", audio: "오디오" } as const;
 
 /** 넘침 줄 한 칸 — "이미지 11/10" */
@@ -233,10 +235,9 @@ export function referenceOverLimit(model: string, refs: readonly { type: string 
   const count = (kind: string) => refs.filter((ref) => ref.type === kind).length;
   return overLimitItems({ image: count("image"), video: count("video"), audio: count("audio") }, REF_COUNT_LIMITS[model]);
 }
-/** 종류별 개수가 모델 한도를 넘으면 이유를, 아니면 null. 시작·끝 프레임은 이미지로 센다. */
+/** 종류별 개수가 모델 한도를, 또는 합계가 공통 상한을 넘으면 이유를, 아니면 null. 시작·끝 프레임은 이미지로 센다. */
 export function referenceCountError(model: string, refs: readonly { type: string }[]): string | null {
-  const limits = REF_COUNT_LIMITS[model];
-  if (!limits) return null;
+  const limits = REF_COUNT_LIMITS[model] ?? {};
   for (const kind of ["image", "video", "audio"] as const) {
     const max = limits[kind];
     const count = refs.filter((ref) => ref.type === kind).length;
@@ -244,6 +245,7 @@ export function referenceCountError(model: string, refs: readonly { type: string
       return `이 모델은 ${COUNT_LABEL[kind]} 레퍼런스를 ${max}개까지 넣을 수 있습니다`;
     }
   }
+  if (refs.length > MAX_TOTAL_REFS) return `레퍼런스는 모두 합쳐 ${MAX_TOTAL_REFS}개까지 넣을 수 있습니다`;
   return null;
 }
 

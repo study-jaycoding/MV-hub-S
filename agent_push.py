@@ -1952,9 +1952,11 @@ _REF_COUNT_LIMITS = {
     "nano_banana_2_lite": {"image": 14}, "nano_banana_pro": {"image": 14},
     "seedream_5_5": {"image": 10}, "seedream_v5_pro": {"image": 10}, "seedream_5_0_flash": {"image": 10},
     "magi_2": {"image": 10, "video": 5, "audio": 5},  # 힉스필드 모델 목록 값(2026-11-27) — 견적은 개수를 안 재 실제 경계는 미확인
-    # 힉스필드 모델 설명값(2026-12-08) — CLI 스키마엔 한도가 없고 개수 경계는 재지 않았다
+    # 힉스필드 모델 정보 값 · 2026-12-08 실제 생성으로 확인: 50+10+10 을 함께 넣어도 생성됨, 이미지 51·오디오 11 은 create 가 거절
     "happy_wan": {"image": 50, "video": 10, "audio": 10}, "happy_wan_prime": {"image": 50, "video": 10, "audio": 10},
 }
+# 모든 모델 공통 레퍼런스 합계 상한 — 서버 제출 허가(models.MAX_SUBMITTED_REFS)와 같은 값. 넘으면 서버가 422 로 거절해 작업이 대기로 돌아간다.
+_MAX_TOTAL_REFS = 70
 
 
 def _ref_kind(ref: dict) -> str:
@@ -1967,13 +1969,13 @@ def _ref_kind(ref: dict) -> str:
 
 
 def _reference_count_error(model: str, refs: list) -> str | None:
-    limits = _REF_COUNT_LIMITS.get(model)
-    if not limits:
-        return None
+    limits = _REF_COUNT_LIMITS.get(model) or {}
     kinds = [_ref_kind(r) for r in refs if isinstance(r, dict)]
     for kind, label in (("image", "이미지"), ("video", "영상"), ("audio", "오디오")):
         if kind in limits and kinds.count(kind) > limits[kind]:
             return f"이 모델은 {label} 레퍼런스를 {limits[kind]}개까지 넣을 수 있습니다"
+    if len(kinds) > _MAX_TOTAL_REFS:
+        return f"레퍼런스는 모두 합쳐 {_MAX_TOTAL_REFS}개까지 넣을 수 있습니다"
     return None
 
 
@@ -5214,7 +5216,7 @@ def _restore_update_checkpoint(server: str, token: str, account_email: str | Non
             continue
         expected = candidate.get("expected_image_inputs", 0)
         tracked = {"rid": rid, "job_id": job_id,
-                   "expected_image_inputs": expected if isinstance(expected, int) and not isinstance(expected, bool) and 0 <= expected <= 32 else 0,
+                   "expected_image_inputs": expected if isinstance(expected, int) and not isinstance(expected, bool) and 0 <= expected <= _MAX_TOTAL_REFS else 0,
                    "deadline": time.monotonic() + _ACTIVE_TRACKING_TIMEOUT_SECONDS,
                    "next_direct_check": 0.0, "provider_status": None, "check_failures": 0}
         active[job_id] = tracked

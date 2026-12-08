@@ -129,6 +129,17 @@ def test_checkpoint_restores_only_current_account_and_keeps_existing_tracker(har
     assert h.creates == []
 
 
+def test_checkpoint_keeps_expected_inputs_up_to_the_reference_cap(harness):
+    """레퍼런스 합계 상한(70)까지는 입력 이미지 개수를 그대로 이어받는다 — Happy Wan 이미지 50장 작업의 사후 부착 검증이 꺼지지 않게."""
+    h = harness
+    h.replies["update-recovery"] = (200, {"candidates": [{**checkpoint(), "expected_image_inputs": 50},
+                                                         {**checkpoint(JOB_IDS[1]), "expected_image_inputs": 71}]})
+    assert h.agent._restore_update_checkpoint(SERVER, TOKEN, ACCOUNT) == 2
+    assert h.active()[JOB_IDS[0]]["expected_image_inputs"] == 50
+    assert h.active()[JOB_IDS[1]]["expected_image_inputs"] == 0
+    assert h.creates == []
+
+
 def test_checkpoint_failure_keeps_existing_tracker_and_never_submits(harness):
     h = harness
     h.replies["update-recovery"] = (200, {"candidates": [checkpoint()]})

@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 from ._common import new_id
 from ..db import get_connection
 from ..emailnorm import norm_email
-from ..models import reference_submit_path
+from ..models import MAX_SUBMITTED_REFS, reference_submit_path
 from ..workspace_context import normalize_workspace_context
 from . import tags
 from .generations import RECOVERY_REQUIRED_NOTE
@@ -139,7 +139,7 @@ def _reference_delivery_check(submitted_refs: list, raw_job: dict) -> dict[str, 
 def _safe_submitted_refs(values: Any) -> list[dict]:
     """새 제출 정보는 식별자/지문만 저장하고 URL·파일 경로 등 임의 키는 버린다."""
     clean = []
-    for item in values[:32] if isinstance(values, list) else []:
+    for item in values[:MAX_SUBMITTED_REFS] if isinstance(values, list) else []:
         if not isinstance(item, dict):
             continue
         row = {}
@@ -386,7 +386,7 @@ def begin_request_submission(
             submission_fingerprint = {**submission_fingerprint,
                                       "submitted_refs": _safe_submitted_refs(submission_fingerprint["submitted_refs"])}
             order = submission_fingerprint.get("arg_order")
-            submission_fingerprint["arg_order"] = [value for value in order[:32] if isinstance(value, int) and not isinstance(value, bool) and value >= 0] if isinstance(order, list) else []
+            submission_fingerprint["arg_order"] = [value for value in order[:MAX_SUBMITTED_REFS] if isinstance(value, int) and not isinstance(value, bool) and value >= 0] if isinstance(order, list) else []
         encoded_fingerprint = (
             json.dumps(submission_fingerprint, ensure_ascii=False, sort_keys=True)
             if submission_fingerprint
