@@ -13,6 +13,15 @@ const MasonryIcon = () => (
     <rect x="2" y="4" width="11" height="7" rx="1.5" /><rect x="15" y="4" width="7" height="7" rx="1.5" /><rect x="2" y="13" width="6" height="7" rx="1.5" /><rect x="10" y="13" width="12" height="7" rx="1.5" />
   </svg>
 );
+// Wide 아이콘(넓은 칸 하나) — 어셋 그래프의 지금 모양(16:9)
+const WideIcon = () => (
+  <svg viewBox="0 0 24 24" width={16} height={16} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2" y="6" width="20" height="12" rx="2" />
+  </svg>
+);
+
+/** 어셋 그래프 카드 모양(Jay 12-09) — wide = 폴더 카드 틀 16:9(처음 값) */
+export type GraphCardShape = "square" | "masonry" | "wide";
 
 interface Props {
   fitContain: boolean;
@@ -32,8 +41,9 @@ interface Props {
   onSetMasonry?: (on: boolean) => void;
   // Masonry 없이 보기 창만(어셋 탭 — 어셋 격자에는 Masonry 계산이 없다, Jay 2026-10-30)
   viewMenu?: boolean;
-  // 보기 창에서 Layout·Split by date 줄을 숨긴다 — 어셋 [그래프] 는 배치를 그래프 모양이 대신한다(Fill·Card size 만 남음, Jay 2026-11-25)
-  hideLayout?: boolean;
+  // 어셋 [그래프] — 주면 Layout = Square · Masonry · Wide(카드 모양), Split by date 없음(Jay 12-09 — 전엔 Layout 줄을 숨겼다)
+  graphLayout?: GraphCardShape;
+  onGraphLayout?: (shape: GraphCardShape) => void;
   // 씬 캔버스 단추 창 — Fill · Hide failed · Activity(실패·차단 정리), Jay 2026-10-30. 주면 □ 대신 이 단추 하나
   canvas?: FilterActivity;
   // 씬 캔버스 — 크기 슬라이더 자리를 비운다(캔버스 줌 [− 비율 +] 은 캔버스의 네비게이터 위 막대, Jay 2026-10-30 — 전엔 여기 [맞춤][−][%][+]).
@@ -68,10 +78,12 @@ function PopButton({ open, onClick, title, children }: { open: boolean; onClick:
 //  바깥 누름·Esc 로 닫는다. Split by date = 옛 '리스트/그리드 한 번 더'의 날짜별 구분 · Fill = 옛 꽉 채우기(전체 보기의 반대).
 //  onSetMasonry 가 없으면(어셋) Layout 은 Square · List 만.
 function ViewMenu({ fitContain, onToggleFit, scale, onScale, scaleMin, scaleMax, sizeTitle, layout, groupByDate, onSelectLayout,
-  onToggleGroupByDate, masonry = false, onSetMasonry, hideLayout = false, t = (text) => text }: Props) {
+  onToggleGroupByDate, masonry = false, onSetMasonry, graphLayout, onGraphLayout, t = (text) => text }: Props) {
   const { open, setOpen, wrapRef } = usePop();
-  const current = layout === "list" ? "list" : masonry && onSetMasonry ? "masonry" : "square";
+  const graph = !!onGraphLayout;
+  const current: GraphCardShape | "list" = graph ? graphLayout ?? "wide" : layout === "list" ? "list" : masonry && onSetMasonry ? "masonry" : "square";
   const pick = (key: typeof current) => {
+    if (onGraphLayout) return key !== "list" && onGraphLayout(key);
     if (key === "list") return onSelectLayout("list");
     onSelectLayout("grid");
     onSetMasonry?.(key === "masonry");
@@ -79,8 +91,8 @@ function ViewMenu({ fitContain, onToggleFit, scale, onScale, scaleMin, scaleMax,
   const LAYOUTS = ([
     { key: "square", label: "Square", icon: <GridIcon /> },
     { key: "masonry", label: "Masonry", icon: <MasonryIcon /> },
-    { key: "list", label: "List", icon: <ListIcon /> },
-  ] as const).filter((item) => item.key !== "masonry" || onSetMasonry);
+    graph ? { key: "wide", label: "Wide", icon: <WideIcon /> } as const : { key: "list", label: "List", icon: <ListIcon /> } as const, // 그래프 = List 자리에 Wide(Jay 12-09)
+  ] as const).filter((item) => item.key !== "masonry" || onSetMasonry || graph);
   const fillOff = current === "masonry"; // Masonry 는 원래 안 잘린다
   return (
     <div className="vp-wrap" ref={wrapRef}>
@@ -89,21 +101,19 @@ function ViewMenu({ fitContain, onToggleFit, scale, onScale, scaleMin, scaleMax,
       </PopButton>
       {open && (
         <div className="vp-pop" role="menu" aria-label={t("보기")}>
-          {!hideLayout && <>
-            <div className="vp-head">Layout</div>
-            {LAYOUTS.map((item) => (
-              <button type="button" key={item.key} role="menuitemradio" aria-checked={current === item.key}
-                className={"vp-item" + (current === item.key ? " sel" : "")} onClick={() => pick(item.key)}>
-                <span className="vp-ic">{item.icon}</span>
-                {item.label}
-              </button>
-            ))}
-            <div className="vp-sep" />
-            <button type="button" role="menuitemcheckbox" aria-checked={groupByDate} className="vp-item" onClick={onToggleGroupByDate}>
-              Split by date
-              <span className={"vp-sw" + (groupByDate ? " on" : "")} aria-hidden="true" />
+          <div className="vp-head">Layout</div>
+          {LAYOUTS.map((item) => (
+            <button type="button" key={item.key} role="menuitemradio" aria-checked={current === item.key}
+              className={"vp-item" + (current === item.key ? " sel" : "")} onClick={() => pick(item.key)}>
+              <span className="vp-ic">{item.icon}</span>
+              {item.label}
             </button>
-          </>}
+          ))}
+          <div className="vp-sep" />
+          {!graph && <button type="button" role="menuitemcheckbox" aria-checked={groupByDate} className="vp-item" onClick={onToggleGroupByDate}>
+            Split by date
+            <span className={"vp-sw" + (groupByDate ? " on" : "")} aria-hidden="true" />
+          </button>}
           <button type="button" role="menuitemcheckbox" aria-checked={!fitContain} className="vp-item" disabled={fillOff} onClick={onToggleFit}>
             Fill
             <span className={"vp-sw" + (fitContain ? "" : " on")} aria-hidden="true" />

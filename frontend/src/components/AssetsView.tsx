@@ -33,6 +33,7 @@ import { FolderIcon } from "./FolderIcon";
 import { SidebarEdgeToggle } from "./common/SidebarEdgeToggle";
 import { loadDisabledAssets, toggleDisabledAssets } from "../lib/deactivated";
 import { AssetsCrumbBar } from "./assets/AssetsCrumbBar";
+import type { GraphCardShape } from "./common/ViewControls";
 import { AssetsSidebar } from "./assets/AssetsSidebar";
 import { AssetFolderGrid } from "./assets/AssetFolderGrid";
 import { AssetFolderPeek } from "./assets/AssetFolderPeek";
@@ -215,6 +216,12 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   //  폴더 카드가 340 × 1.7 ≈ 578px 로 한 줄에 한 장이 됐다(Jay 11-27).
   const [graphScale, setGraphScale] = useState(() => Number(LS.get("graphScale", "1")) || 1);
   useEffect(() => LS.set("graphScale", String(graphScale)), [graphScale]);
+  // 그래프 카드 모양(Jay 12-09 — Square · Masonry · Wide, 처음 Wide) — 격자 Layout 과 따로 기억한다
+  const [graphLayout, setGraphLayout] = useState<GraphCardShape>(() => {
+    const saved = LS.get("graphLayout", "wide");
+    return saved === "square" || saved === "masonry" ? saved : "wide";
+  });
+  useEffect(() => LS.set("graphLayout", graphLayout), [graphLayout]);
   useEffect(() => LS.set("folderLayout", folderLayout), [folderLayout]);
   useEffect(() => LS.set("folderFit", folderFit), [folderFit]);
   useEffect(() => LS.set("lastViewed", lastViewed), [lastViewed]);
@@ -1389,6 +1396,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
             // Masonry 는 파일 격자만 — 폴더 카드 보기 창에는 없다
             masonry={masonry}
             onSetMasonry={showFolders ? undefined : setMasonry}
+            graphLayout={graphLayout}
+            onGraphLayout={setGraphLayout}
             onToggleGroupByDate={() => showFolders
               ? setFolderLayout((value) => value === "list" ? "table" : value === "table" ? "list" : value)
               : setGroupByDate((v) => !v)}
@@ -1467,7 +1476,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
               quickmarkStart={graphQuickmark?.place === place ? graphQuickmark : null}
               onQuickmarkStarted={(seq) => setGraphQuickmark((request) => (request?.seq === seq ? null : request))}
               centerLabel={dirSegments[dirSegments.length - 1] || project} dirSegments={dirSegments}
-              cards={graphCardList} meta={meta} scale={graphScale} fit={showFolders ? folderFit : fit}
+              cards={graphCardList} meta={meta} scale={graphScale} fit={showFolders ? folderFit : fit} cardShape={graphLayout}
               tagResetSignal={restoreEpoch} onEnter={enterFolder} onPreview={openPreview}
               onSetTags={setAssetTagsReplace}
               onAddTags={(paths, names) => { if (paths.length) bulkTagAdd(paths[0], names, paths); }}

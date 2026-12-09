@@ -36,6 +36,7 @@ import { SceneToolRail, type DrawSettings, type SceneRailTool } from "../../scen
 import { alignNodes, alignWayOf, type AlignWay } from "../../../lib/sceneLayout";
 import { minimapViewBox } from "../../../lib/sceneViewport";
 import { FrameCornersIcon, MapIcon, StepIcon } from "../../common/ViewIcons";
+import type { GraphCardShape } from "../../common/ViewControls";
 import { matchShortcut } from "../../../lib/shortcuts";
 import type { Store } from "../../../lib/storage";
 import type { AssetMeta, AssetNode } from "../../../types";
@@ -66,6 +67,8 @@ export interface AssetGraphViewProps {
   meta: Record<string, AssetMeta>;
   scale: number;
   fit: "cover" | "contain";
+  /** 카드 모양(Jay 12-09 — 보기 창 Layout). 없으면 wide(16:9). 폴더 카드는 늘 16:9 */
+  cardShape?: GraphCardShape;
   tagResetSignal: number;
   onEnter: (path: string) => void;
   onPreview: (file: AssetNode) => void;
@@ -312,8 +315,14 @@ function restorePaint(paint: DragPaint | undefined) {
 type CardOp = (id: string) => void;
 const stopPress = (e: { stopPropagation: () => void }) => e.stopPropagation(); // 단추 누르기가 카드 고르기·끌기로 가지 않게
 
-const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, thumbPx, tone, sel, dim, dragging, title, unit, meta, off, onS, onT, onC, dots, fresh }: {
+// Masonry 카드의 그림 비율(`프로젝트|경로` → 가로 ÷ 세로) — 다시 열어도 정사각에서 줄어드는 모습을 또 보이지 않게 모듈에 둔다.
+//  격자 쪽 기억(AssetsView)을 쓰면 그래프 → AssetsView import 순환이라 따로 둔다.
+//  shortcut: 지우지 않고 쌓인다(경로 하나에 숫자 하나). 수십만 장을 다루게 되면 그때 덜어 낸다.
+const graphCoverRatios = new Map<string, number>();
+
+const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, cellH, shape, thumbPx, tone, sel, dim, dragging, title, unit, meta, off, onS, onT, onC, dots, fresh }: {
   card: GraphCard; project: string; x: number; y: number; w: number; tone?: string; sel: boolean; dim: boolean; dragging: boolean; title: string; unit: string;
+  cellH: number; shape: GraphCardShape; // 칸 = w × cellH(배치가 쓰는 크기). 카드는 칸 가운데에 제 모양으로(Jay 12-09)
   thumbPx: number; // 썸네일 폭 = 그 자리 격자가 같은 파일에 쓰는 폭(AssetsView 가 넘김) — 같은 주소라 서버가 미리 구운 판·브라우저 캐시를 같이 쓴다
   meta?: AssetMeta; off?: boolean; onS?: CardOp; onT?: CardOp; onC?: CardOp; // 파일 카드만 — 격자 카드(AssetCell)의 S·T·C·컬러 띠·비활성과 같다
   dots?: boolean; // 조절판 'S·T·C 표시' 끔(Jay 11-27) — 단추 대신 S·T·C 자리 원, 켜진 것만 색
@@ -321,10 +330,34 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, thum
 }) {
   const cover = card.kind === "folder" ? card.group.files[0] : card.file;
   const tap = (op?: CardOp) => (e: React.MouseEvent) => { e.stopPropagation(); op?.(card.id); };
+  // Masonry — 썸네일이 뜨면 그림 비율을 잰다(어셋 파일에는 비율 정보가 없다). 배치는 칸 그대로라 다시 돌지 않는다.
+  const coverKey = cover ? `${project}|${cover.path}` : "";
+  const masonry = shape === "masonry" && card.kind === "file";
+  const [ratio, setRatio] = useState(() => graphCoverRatios.get(coverKey) ?? 1);
+  const coverRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = coverRef.current;
+    if (!masonry || !el) return;
+    const take = (media: EventTarget | null) => {
+      if (!(media instanceof HTMLImageElement) || !media.naturalWidth || !media.naturalHeight) return;
+      const next = Math.max(0.25, Math.min(4, media.naturalWidth / media.naturalHeight)); // 격자 Masonry 와 같은 한도
+      graphCoverRatios.set(coverKey, next);
+      setRatio(next);
+    };
+    el.querySelectorAll("img").forEach((img) => { if (img.complete) take(img); }); // 이 효과보다 먼저 뜬 것(캐시)
+    const onLoad = (e: Event) => take(e.target);
+    el.addEventListener("load", onLoad, true); // load 는 올라오지 않는다 — 잡기 단계로
+    return () => el.removeEventListener("load", onLoad, true);
+  }, [masonry, coverKey]);
+  // 칸 안 모양 — Wide·폴더 = 16:9(CSS 기본), Square = 정사각, Masonry = 그림 비율. 2 = 위아래(양옆) 테두리
+  const r = card.kind === "folder" || shape === "wide" ? null : shape === "square" ? 1 : ratio;
+  const boxW = r === null || r >= 1 ? w : Math.round((w - 2) * r + 2);
+  const boxH = r === null ? Math.round(w * 9 / 16) + 2 : r >= 1 ? Math.round((w - 2) / r + 2) : w;
   // 고른 카드는 태그 색 테두리를 쓰지 않는다 — 글자 위 style 이 .sel 의 라임 테두리를 덮어 태그 묶기에서 고른 표시가 안 보였다(Jay 11-26)
   return <article data-graph-card={card.id}
     className={"cut-card ep-card ep-grid assets-folder-card agv-card" + (sel ? " sel" : "") + (dim ? " dim" : "") + (dragging ? " dragging" : "") + (off ? " deactivated" : "") + (fresh ? " fresh" : "")}
-    style={{ left: x, top: y, width: w, ...(tone && !sel ? { borderColor: tone, boxShadow: `0 0 0 1.5px ${tone}88, 0 6px 18px rgba(0,0,0,.45)` } : {}) }}
+    style={{ left: x, top: y, width: boxW, ...(boxW !== w || boxH !== cellH ? { marginLeft: (w - boxW) / 2, marginTop: (cellH - boxH) / 2 } : {}),
+      ...(tone && !sel ? { borderColor: tone, boxShadow: `0 0 0 1.5px ${tone}88, 0 6px 18px rgba(0,0,0,.45)` } : {}) }}
     title={title}>
     {meta && dots && <div className="agv-dots" aria-hidden="true">
       <i className={meta.is_source ? "on" : undefined} />
@@ -339,7 +372,7 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, thum
       <button type="button" className={"card-cm" + (meta.has_unread ? " alert" : "")} onClick={tap(onC)}
         title={meta.comment_count ? `코멘트 ${meta.comment_count}개${meta.has_unread ? " · 미확인" : ""}` : "코멘트 (c)"}>C</button>
     </div>}
-    <span className="ep-cover">
+    <span className="ep-cover" ref={coverRef} style={r === null ? undefined : { aspectRatio: String(r) }}>
       {cover && cover.type !== "audio"
         ? <MediaThumbnail thumb={api.assetThumbUrl(project, cover.path, thumbPx, cover.version)} isVideo={false} alt={cover.name}
             fallback={<span className="assets-folder-placeholder"><FolderIcon /></span>} />
@@ -355,7 +388,7 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, thum
 });
 
 export function AssetGraphView(props: AssetGraphViewProps) {
-  const { project, place, store, centerLabel, dirSegments, cards, meta, scale, fit, tagResetSignal, thumbPx = 256 } = props;
+  const { project, place, store, centerLabel, dirSegments, cards, meta, scale, fit, cardShape = "wide", tagResetSignal, thumbPx = 256 } = props;
   const t = useT();
   const boxRef = useRef<HTMLDivElement>(null);
   const [savedSettings, setSettingsState] = useState<GraphSettings>(() => readGraphSettings(store));
@@ -501,7 +534,8 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       : keywordModel(cards, dirSegments, settings.keywordCount, settings.linkKeywords, settings.depth);
   }, [cards, meta, dirSegments, settings.groupBy, settings.keywordCount, settings.linkKeywords, settings.depth, tooMany, notes.groups, notes.members]);
   const hasFolders = cards.some((card) => card.kind === "folder");
-  const cardW = Math.round(CARD_BASE_W * scale), cardH = Math.round(cardW * 9 / 16) + 2;
+  // 칸 크기 = 배치·겹침·정렬·지도가 쓰는 크기. Square·Masonry = 정사각 칸(Masonry 카드는 그 안에서 그림 비율대로 줄어든다, Jay 12-09)
+  const cardW = Math.round(CARD_BASE_W * scale), cardH = cardShape === "wide" ? Math.round(cardW * 9 / 16) + 2 : cardW;
   const textSize = settings.textSize;
   const centerSize = centerSizeOf(centerLabel, textSize);
   const anchorById = useMemo(() => new Map(model.anchors.map((anchor) => [anchor.id, anchor])), [model]);
@@ -805,7 +839,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
         const p = drag && drag.id === card.id ? drag : layout.cards.get(card.id);
         if (!p) return null;
         const anchor = isTag ? anchorById.get(home.get(card.id) ?? "") : undefined;
-        return <GraphCardItem key={card.id} card={card} project={project} x={p.x - cardW / 2} y={p.y - cardH / 2} w={cardW} thumbPx={thumbPx}
+        return <GraphCardItem key={card.id} card={card} project={project} x={p.x - cardW / 2} y={p.y - cardH / 2} w={cardW} cellH={cardH} shape={cardShape} thumbPx={thumbPx}
           tone={anchor && anchor.id !== NONE_ANCHOR_ID ? anchor.color : undefined} sel={picked.has(card.id)} dim={!!lit && !lit.has(card.id)}
           dragging={drag?.id === card.id || !!grouped?.has(card.id)} title={card.kind === "folder" ? `${card.group.folder.path} — ${openHint}` : card.file.name} unit={unit}
           {...(card.kind === "file" ? { meta: meta[card.id] ?? EMPTY_ASSET_META, off: !!disabled?.has(card.id), onS: onCardS, onT: onCardT, onC: onCardC, dots: !settings.stcOn } : {})}
@@ -813,7 +847,7 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       })}
     </>;
   }, [model, shownLayout, anchorById, lit, liveSelected, centerOn, textSize, picked, drag, anchorDrag, groupDrag, staticLinks, home, isTag, settings.linkWidth, cardW, cardH, centerLabel, cards.length, project, t,
-    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx, renameLive, groups, groupCalls, endRename, dropOn?.id]);
+    meta, disabled, onCardS, onCardT, onCardC, fresh, settings.stcOn, thumbPx, renameLive, groups, groupCalls, endRename, dropOn?.id, cardShape]);
 
   // 장력·정렬(H·A)·놓기·되돌리기로 배치가 바뀌면 지금 보이는 자리 → 새 자리로 미끄러진다. 끄는 중(미리 보기)엔 곧장 따라가고,
   //  미끄러지는 중에 끌기를 시작하거나 배치가 또 바뀌면 그 자리에서 이어 간다.
