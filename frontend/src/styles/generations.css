@@ -19,7 +19,8 @@
 .gen-vrow-masonry { display: flex; gap: 4px; padding-bottom: 4px; }
 .gen-vrow-masonry > .gen-cell { flex: 0 1 auto; min-width: 0; }
 .gen-grid .gen-vrow-masonry .card.card-grid { height: 100%; border-radius: 8px; }
-.gen-grid .gen-vrow-masonry .card.card-grid > .card-clip > .card-thumb { flex: 1 1 auto; aspect-ratio: auto; }
+/* 높이도 컨테이너로(size) — 칸 높이가 줄에서 정해져(인라인) 내용과 무관하다. 좁고 낮은 칸의 단추 배치(아래 @container … max-height)가 높이를 본다 */
+.gen-grid .gen-vrow-masonry .card.card-grid > .card-clip > .card-thumb { flex: 1 1 auto; aspect-ratio: auto; container-type: size; }
 .gen-vrow-list { padding-bottom: 6px; }
 .gen-grid-tail { height: 124px; } /* 하단 프롬프트 독 여백(옛 컨테이너 하단 padding 대체) */
 /* 상단 여백(옛 컨테이너 상단 padding 대체) — 높이는 Virtualizer startMargin(14/10)과 반드시 일치 */
@@ -976,6 +977,44 @@ svg.thumb-broken-ic { width: 24px; height: 24px; }
   .card-drag-grip { top: 33px; width: 22px; height: 22px; font-size: 12px; }
   .card-sf.on { font-size: 12px; }
   .card-sf.final { font-size: 14px; }
+}
+/* 아래 단추 넷이 한 줄에 안 들어가는 칸(Masonry 의 9:16 — 보통 배율에서 약 90px). 4×23 + 3×3 + 여백 8×2 = 117px.
+   ⓘ 는 S·T·C 와 겹치므로 둘째 줄(⠿ 높이: 여백 8 + 25 = 33) 오른쪽으로, 아래 단추는 두 개씩 두 줄로, Last viewed 는 눈만(Jay 2026-12-09 안1). */
+@container (max-width: 118px) {
+  .ov-top .ov-info { margin-top: 25px; }
+  .ov-bottom { display: grid; grid-template-columns: repeat(2, auto); justify-content: end; }
+  /* 배지 모양은 이 파일보다 뒤에 읽히는 scene.css — 칸 이름을 붙여 이긴다 */
+  .card-thumb .last-viewed-badge, .asset-media .last-viewed-badge { padding: 5px; }
+  .card-thumb .last-viewed-text, .asset-media .last-viewed-text { display: none; }
+}
+/* S·T·C 묶음(7 + 22×3 + 4×2 = 81px)도 안 들어가는 칸(보통 배율의 9:16 — 약 84px). 단추를 19px 로, 간격을 좁힌다.
+   5 + 19×3 + 2×2 = 66px · ⠿ 는 S 줄 바로 밑(5 + 19 + 2 = 26) · ⓘ 도 같은 높이(여백 5 + 21). 낮은 칸은 아래 16px 단계. */
+@container (max-width: 88px) {
+  .card-tl { top: 5px; left: 5px; gap: 2px; }
+  .card-sf, .card-cm { width: 19px; height: 19px; font-size: 10px; }
+  .card-sf.on { font-size: 11px; }
+  .card-sf.final { font-size: 12px; }
+  .card-drag-grip { top: 26px; left: 5px; width: 19px; height: 19px; font-size: 11px; }
+  .thumb-overlay { padding: 5px; }
+  .ov-top .ov-icon { width: 19px; height: 19px; }
+  .ov-top .ov-info { margin-top: 21px; }
+  .ov-top .ov-info svg { width: 13px; height: 13px; } /* 홀수 단추엔 홀수 아이콘(위 155px 규칙과 같은 까닭) */
+}
+/* 좁고 낮은 칸(가장 작은 배율 근처 — 9:16 이 57×103px 까지 줄었다, 12-09 격리 실측). 위 두 단계로는 아래 단추 두 줄이 폴더 이름표에 겹치고
+   C 가 잘린다. 단추를 모두 16px 로: S·T·C 4 + 16×3 + 2×2 = 56px · 위 두 줄 4~38 · 아래 두 줄 34px 는 이름표(17px) 바로 위.
+   높이는 Masonry 칸만 컨테이너다(위 container-type: size) — 다른 격자에서는 이 규칙이 켜지지 않는다. */
+@container (max-width: 118px) and (max-height: 130px) {
+  .card-tl { top: 4px; left: 4px; gap: 2px; }
+  .card-sf, .card-cm { width: 16px; height: 16px; font-size: 9px; border-radius: 5px; }
+  .card-sf.on { font-size: 10px; }
+  .card-sf.final { font-size: 11px; }
+  .card-drag-grip { top: 22px; left: 4px; width: 16px; height: 16px; font-size: 10px; border-radius: 5px; }
+  .thumb-overlay { padding: 4px; }
+  .ov-top .ov-icon, .ov-bottom .ov-icon { width: 16px; height: 16px; font-size: 10px; border-radius: 5px; }
+  .ov-top .ov-info { margin-top: 18px; }
+  .ov-top .ov-info svg { width: 11px; height: 11px; }
+  .ov-bottom { gap: 2px; }
+  .card-thumb:has(> .card-bottom) .ov-bottom { margin-bottom: 13px; }
 }
 /* 리스트 보기의 선택 칸(이 보기에서만 그린다) — S·T·C 와 같은 모양의 칸을 **오른쪽 위, ⓘ 왼쪽**에 둔다. 고르면 S 가 켜진 것과 같은
    라임 칸이 된다(Jay 결정 2026-10-10 — 변형 네 가지 그림 중 4번). 원래는 왼쪽 위에 있어 S·T·C 묶음(.card-tl)에 덮였고, 체크하려던
