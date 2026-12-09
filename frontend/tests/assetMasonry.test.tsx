@@ -44,6 +44,7 @@ describe("어셋 Masonry 줄 계산", () => {
     const css = readFileSync(new NodeURL("../src/styles/generations.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.assets-tools \.af-btn\.vp-btn \{ padding: 0;/);
     const assets = readFileSync(new NodeURL("../src/styles/assets.css", import.meta.url), "utf8");
-    expect(assets).toContain(".assets-masonry .asset-cell.masonry .asset-media { flex: 1 1 auto; min-height: 0; height: auto; padding-bottom: 0; }");
+    // 높이도 컨테이너(size) — 낮은 칸 단추 규칙이 높이를 본다(12-09 '어셋에도 적용'). 칸 높이는 인라인이라 내용과 무관하다
+    expect(assets).toContain(".assets-masonry .asset-cell.masonry .asset-media { flex: 1 1 auto; min-height: 0; height: auto; padding-bottom: 0; container-type: size; }");
   });
 });
