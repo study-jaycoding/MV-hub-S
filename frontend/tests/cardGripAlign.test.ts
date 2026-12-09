@@ -129,14 +129,15 @@ describe("카드 재사용 단추 정렬", () => {
     usesTlb(w2);
   });
 
-  it("낮은 칸 — 가장 작은 배율의 좁은 칸(57×103·52×94)과 폭 118px 넘는 낮은 칸(131×97·173×82)에 다 들어가고, 높이는 Masonry 칸만 잰다", () => {
+  // 50×89 = Masonry 줄이 가장 낮아질 때의 9:16 칸(gridVirtualRows MASONRY_MIN_ROW_HEIGHT — 넓은 그림 줄, Codex 12-10)
+  it("낮은 칸 — 가장 작은 배율의 좁은 칸(57×103·52×94·50×89)과 폭 118px 넘는 낮은 칸(131×97·173×82)에 다 들어가고, 높이는 Masonry 칸만 잰다", () => {
     const tl = block(low, /\.card-thumb \.card-tl \{([^}]*)\}/);
     const grip = block(low, /\.card-thumb \.card-drag-grip \{([^}]*)\}/);
     const pad = px(block(low, /\.thumb-overlay \{([^}]*)\}/), "padding");
     const icon = px(block(low, /\.ov-top \.ov-icon, \.card-thumb \.ov-bottom \.ov-icon \{([^}]*)\}/), "width");
     const gap = px(block(low, /\.card-thumb \.ov-bottom \{([^}]*)\}/), "gap");
     const tagGap = px(block(low, new RegExp(TAG)), "margin-bottom");
-    for (const [w, h] of [[57, 103], [52, 94], [131, 97], [173, 82]]) {
+    for (const [w, h] of [[57, 103], [52, 94], [50, 89], [131, 97], [173, 82]]) {
       const btn = tlb(low, w);
       const narrow = w <= 118;
       fits({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, gripTop: plusTlb(grip, "top") + btn, gripLeft: px(grip, "left"),
@@ -147,6 +148,8 @@ describe("카드 재사용 단추 정렬", () => {
     // NAME_TAG(17px)는 130px 규칙의 작은 이름표 높이 — 130px 보다 넓은 낮은 칸도 같은 크기로 줄여야 한다
     expect(block(low, /\.card-thumb \.card-folder \{([^}]*)\}/).trim()).toBe(block(base130, /\.card-folder \{([^}]*)\}/).trim());
     expect(block(low, /\.card-thumb \.card-here \{([^}]*)\}/).trim()).toBe(block(base130, /\.card-here \{([^}]*)\}/).trim());
+    // Masonry 전체 보기 카드(칸보다 좁은 그림)는 hover 확대 없음 — 칸 높이에 맞춘 그림의 위아래가 잘린다(Codex 12-10)
+    expect(gen).toContain(".gen-vrow-masonry .card.contain:hover .card-thumb img, .gen-vrow-masonry .card.contain:hover .card-thumb video { transform: none; }");
     expect(tlb(low, 60)).toBe(16); // 60px 까지는 16px, 그보다 좁으면 오른쪽 여백 4px 를 남기고 함께 줄어든다
     expect(tlb(low, 52)).toBeCloseTo(40 / 3, 6);
     expect(gen).toMatch(/\n\.gen-grid \.gen-vrow-masonry \.card\.card-grid > \.card-clip > \.card-thumb \{[^}]*container-type: size;/);

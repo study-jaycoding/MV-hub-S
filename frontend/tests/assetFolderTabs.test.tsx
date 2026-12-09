@@ -934,7 +934,8 @@ it("assets → CH는 폴더 카드, 말단은 파일, 전체 버튼은 하위 �
 //  폴더 카드 보기 창에는 Masonry 가 없다. 줄 계산은 tests/assetMasonry.test.tsx
 it("파일 격자 보기 창의 Masonry — 칸이 비율대로 · 썸네일이 뜨면 다시 짬 · 폴더 카드 보기에는 없다", async () => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 1; });
+  // 브라우저처럼 나중에 부른다 — 바로 부르면 화면 코드의 frame 이 1 로 남아 두 번째 썸네일부터 다시 짜지 않는다
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { queueMicrotask(() => cb(0)); return 1; });
   await mount();
   expect(await readView(() => [...host.querySelectorAll(".vp-pop .vp-item")].map((el) => el.textContent).slice(0, 2))).toEqual(["Square", "List"]); // 폴더 카드 보기
   await doubleClick(card("assets/CH"));
@@ -950,6 +951,17 @@ it("파일 격자 보기 창의 Masonry — 칸이 비율대로 · 썸네일이 
   await settle();
   const h = 396 / 3;
   expect(cells()).toEqual([[`${h * 2}px`, `${h}px`], [`${h}px`, `${h}px`]]);
+  // b.png 가 1:4 로 떴다(Jay 12-10 안 B) — 칸은 9:16 까지만, 그 칸만 전체 보기 · Square 로 바꾸면 보기 설정(Fill)대로
+  const imgB = host.querySelector<HTMLImageElement>('.asset-cell[data-idx="1"] img')!;
+  Object.defineProperties(imgB, { naturalWidth: { value: 100 }, naturalHeight: { value: 400 } });
+  await act(async () => { imgB.dispatchEvent(new Event("load")); });
+  await settle();
+  const h4 = 396 / (2 + 9 / 16);
+  expect(cells()).toEqual([[`${2 * h4}px`, `${h4}px`], [`${(9 / 16) * h4}px`, `${h4}px`]]);
+  const fits = () => [...host.querySelectorAll(".asset-cell")].map((cell) => cell.querySelector<HTMLImageElement>("img")?.style.objectFit);
+  expect(fits()).toEqual(["cover", "contain"]);
+  await pressView("Square");
+  expect(fits()).toEqual(["cover", "cover"]);
   vi.restoreAllMocks();
 });
 

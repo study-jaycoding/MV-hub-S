@@ -28,6 +28,15 @@ describe("어셋 Masonry 줄 계산", () => {
     expect([square.rows.map((row) => row.type === "cards" && row.idxs), square.navCenters]).toEqual([[[0, 1, 2], [3]], undefined]);
   });
 
+  it("넓은 그림이 줄을 89px 아래로 낮추면 다음 줄로 — 생성 줄 계산과 같은 규칙(gridVirtualRows masonryBreakBefore, Codex 12-10)", () => {
+    const files = ["w1", "w2", "w3", "n", "x"].map((n) => file(n));
+    Object.assign(ratioBy, { w1: 16 / 9, w2: 16 / 9, w3: 16 / 9, n: 9 / 16, x: 4 });
+    const cards = buildAssetRows(files, 3, false, justify(800, 119, 4)).rows.filter((row) => row.type === "cards");
+    expect(cards.map((row) => row.idxs)).toEqual([[0, 1, 2, 3], [4]]); // 예전엔 한 줄 79px — 9:16 이름표 칸 45×79 에 단추가 안 들어갔다
+    expect(cards[0].height).toBeCloseTo((800 - 3 * 4) / (3 * 16 / 9 + 9 / 16));
+    expect(cards[1].height).toBe(119);
+  });
+
   it("날짜가 바뀌면 그 줄은 목표 높이로 끝난다 · 위·아래 = 가로로 가장 가까운 칸", () => {
     const day = 86400;
     const files = [file("a", 2 * day), file("b", 2 * day), file("c", day)];

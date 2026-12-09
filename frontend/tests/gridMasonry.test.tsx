@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThumbnailGrid } from "../src/components/ThumbnailGrid";
-import { buildGridRows, masonryCellRatio, masonryNeedsContain, navigateGrid, paramAspectRatio, type JustifyOptions } from "../src/lib/gridVirtualRows";
+import { buildGridRows, MASONRY_MAX_STRETCH, MASONRY_MIN_ROW_HEIGHT, masonryCellRatio, masonryNeedsContain, navigateGrid, paramAspectRatio, type JustifyOptions } from "../src/lib/gridVirtualRows";
 import { parsePlaceViews, withPlaceView } from "../src/lib/placeViews";
 import type { Generation } from "../src/types";
 
@@ -45,6 +45,30 @@ describe("Masonry 줄 계산(lib/gridVirtualRows)", () => {
   it("칸 비율은 9:16 ~ 4 — 더 좁은 그림만 전체 보기(Jay 12-10 안 B · 생성·어셋 격자가 같이 쓴다)", () => {
     expect([masonryCellRatio(0.25), masonryCellRatio(4 / 9), masonryCellRatio(9 / 16), masonryCellRatio(1), masonryCellRatio(5)]).toEqual([9 / 16, 9 / 16, 9 / 16, 1, 4]);
     expect([masonryNeedsContain(0.25), masonryNeedsContain(4 / 9), masonryNeedsContain(9 / 16), masonryNeedsContain(1)]).toEqual([true, true, false, false]);
+  });
+
+  it("넓은 그림이 줄을 89px 아래로 낮추면 다음 줄로 — 남은 줄은 늘리되 목표의 4/3 까지, 넘으면 목표 높이(Codex 12-10)", () => {
+    // Codex 반례: 800px · 배율 0.7(119px) · 16:9 셋 + 9:16 + 4:1 — 예전엔 한 줄 79px 로 낮아져 9:16 칸(45×79)에 단추가 안 들어갔다
+    expect(MASONRY_MIN_ROW_HEIGHT * 9 / 16).toBeGreaterThanOrEqual(50); // 9:16 칸 50×89 — cardGripAlign 이 이 칸을 잰다
+    Object.assign(ratioById, { w1: 16 / 9, w2: 16 / 9, w3: 16 / 9, n: 9 / 16, x: 4, n2: 9 / 16, x2: 4 });
+    const rows = buildGridRows(["w1", "w2", "w3", "n", "x"].map((id) => gen(id)), 3, false, undefined, justify(800, 119, 4)).rows.filter((row) => row.type === "cards");
+    expect(rows.map((row) => row.items.map((g) => g.id))).toEqual([["w1", "w2", "w3", "n"], ["x"]]);
+    expect(rows[0].height).toBeCloseTo((800 - 3 * 4) / (3 * 16 / 9 + 9 / 16)); // 133.6 — 폭에 맞춰 늘림(158.7 이하)
+    expect(rows[1].height).toBe(119);
+    // 남은 줄을 4/3 넘게 늘려야 하면 목표 높이 그대로 · 4:1 혼자 줄 폭을 넘으면 폭에 맞춘다(400 ÷ 4)
+    const short = buildGridRows([gen("n2"), gen("x2")], 3, false, undefined, justify(400, 119, 4)).rows.filter((row) => row.type === "cards");
+    expect(short.map((row) => [row.items.map((g) => g.id), row.height])).toEqual([[["n2"], 119], [["x2"], 100]]);
+    // 여러 폭·배율·비율을 섞어도 — 여러 장 줄은 89px ~ 목표의 4/3, 한 장 줄이 목표보다 낮으면 줄 폭을 혼자 넘는 넓은 그림뿐
+    const pool = [9 / 16, 1, 4 / 3, 16 / 9, 2, 21 / 9, 4];
+    let seed = 7;
+    const list = Array.from({ length: 300 }, (_, i) => { seed = (seed * 1103515245 + 12345) % 2147483648; ratioById[`r${i}`] = pool[seed % pool.length]; return gen(`r${i}`); });
+    for (const width of [400, 800, 1000, 1500]) for (const target of [119, 170, 289]) {
+      for (const row of buildGridRows(list, 3, false, undefined, justify(width, target, 4)).rows) {
+        if (row.type !== "cards") continue;
+        if (row.items.length === 1 && row.height! < target) expect(ratioById[row.items[0].id] * target).toBeGreaterThanOrEqual(width);
+        else expect([row.height! >= MASONRY_MIN_ROW_HEIGHT - 1e-9, row.height! <= target * MASONRY_MAX_STRETCH + 1e-9]).toEqual([true, true]);
+      }
+    }
   });
 
   it("폭을 넘기는 순간 줄을 끊고 줄 폭이 꽉 차게 높이를 줄인다(목표 이하) · 끝난 줄은 목표 높이 · 격자 위치는 Square 와 같은 규칙", () => {

@@ -36,6 +36,17 @@ export const MASONRY_MIN_RATIO = 9 / 16;
 export const masonryCellRatio = (ratio: number) => Math.max(MASONRY_MIN_RATIO, Math.min(4, ratio));
 export const masonryNeedsContain = (ratio: number) => ratio < MASONRY_MIN_RATIO;
 
+// 넣으면 줄이 89px 아래로 낮아질 카드(4:1 같은 넓은 그림)는 다음 줄로 — 더 낮은 줄의 9:16 칸(50×89 미만)엔 단추가 안 들어간다
+//  (cardGripAlign 이 50×89 칸을 잰다 · 배율 0.7 의 넓은 그림 줄에서 나왔다, Codex 12-10). 남은 줄은 폭에 맞춰 늘리되 목표의 4/3 까지,
+//  넘으면 목표 높이 그대로(날짜 끝 줄처럼). 생성·어셋 격자가 같이 쓴다. 반환: 지금 줄을 먼저 끊을지(full = 폭에 맞춰 늘림 · short = 목표 높이) · null = 그냥 넣는다.
+export const MASONRY_MIN_ROW_HEIGHT = 89;
+export const MASONRY_MAX_STRETCH = 4 / 3;
+export function masonryBreakBefore(ratioSum: number, count: number, ratio: number, o: { width: number; targetHeight: number; gap: number }): "full" | "short" | null {
+  if (!count || (ratioSum + ratio) * o.targetHeight + o.gap * count < o.width) return null; // 넣어도 줄이 안 찬다
+  if ((o.width - o.gap * count) / (ratioSum + ratio) >= MASONRY_MIN_ROW_HEIGHT) return null; // 차도 충분히 높다
+  return (o.width - o.gap * (count - 1)) / ratioSum <= o.targetHeight * MASONRY_MAX_STRETCH ? "full" : "short";
+}
+
 /** 생성 설정의 비율("16:9" · "9x16")을 가로 ÷ 세로로 — auto·없음·깨진 값은 null. */
 export function paramAspectRatio(params: Record<string, unknown> | null | undefined): number | null {
   const match = typeof params?.aspect_ratio === "string" ? /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(params.aspect_ratio) : null;
@@ -115,10 +126,12 @@ export function buildGridRows(
       }
     }
     if (!justify && cur.length >= cols) flush();
+    const ratio = justify ? justify.ratioOf(generations[i]) : 0;
+    const early = justify ? masonryBreakBefore(ratioSum, cur.length, ratio, justify) : null;
+    if (early) flush(early === "full");
     posByGen[i] = { navRow: navGrid.length, col: cur.length };
     cur.push(i);
     if (justify) {
-      const ratio = justify.ratioOf(generations[i]);
       ratios.push(ratio);
       ratioSum += ratio;
       if (ratioSum * justify.targetHeight + justify.gap * (cur.length - 1) >= justify.width) flush(true);
