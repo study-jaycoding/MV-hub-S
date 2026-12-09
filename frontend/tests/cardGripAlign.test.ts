@@ -181,6 +181,98 @@ describe("카드 재사용 단추 정렬", () => {
     }
   });
 
+  // 어셋 Masonry 칸(Jay 2026-12-09 '어셋에도 적용') — 같은 세 단계를 assets.css 에 따로 둔다. ⠿ 가 없고, 아래 줄은 (이름 +) 단추 셋이
+  // 한 줄에 안 들어가면 다음 줄로(오른쪽 정렬). 칸 크기는 12-09 격리 실측(어셋 창 · 비율별 그림 18장 · 창 1500·1000·800 × 배율 0.7·1)과 단계 경계.
+  const asection = (head: string) => {
+    const at = assets.indexOf(head);
+    if (at < 0) throw new Error(`규칙 없음: ${head}`);
+    const s = assets.slice(at);
+    return s.slice(0, s.indexOf("\n}") + 2);
+  };
+  const a1 = asection("@container (max-width: 118px) {");
+  const a2 = asection("@container (max-width: 88px)");
+  const aLow = asection("@container (max-height: 118px) or ((max-width: 118px) and (max-height: 130px))");
+  const aLowNarrow = asection("@container (max-width: 118px) and (max-height: 130px)");
+  const ATAG = px(block(assets, /\n\.asset-media:has\(> \.card-bottom\) \.ov-bottom \{([^}]*)\}/), "margin-bottom"); // 이름표 있는 칸의 아래 여백(보통)
+  type AFit = { w: number; h: number; top: number; left: number; gap: number; btn: number; pad: number; infoTop: number; icon: number;
+    bIcon: number; bGap: number; name: boolean; tagGap: number };
+  const fitsAsset = (o: AFit) => {
+    const stcRight = o.left + 3 * o.btn + 2 * o.gap;
+    expect(stcRight).toBeLessThanOrEqual(o.w); // S·T·C 가 칸 안
+    const avail = o.w - 2 * o.pad;
+    expect(o.icon).toBeLessThanOrEqual(avail);
+    if (o.infoTop === o.pad) expect(stcRight).toBeLessThanOrEqual(o.w - o.pad - o.icon); // ⓘ 가 첫 줄이면 S·T·C 오른쪽
+    else expect(o.infoTop).toBeGreaterThanOrEqual(o.top + o.btn); // 아니면 S 줄 밑
+    // 이름이 보이면(넓은 낮은 칸) 이름 + 단추 셋 한 줄, 아니면 단추 셋이 넘치는 만큼 다음 줄로 — 맨 윗줄이 가장 넓다
+    const perRow = o.name ? 3 : Math.min(3, Math.floor((avail + o.bGap) / (o.bIcon + o.bGap)));
+    expect(perRow).toBeGreaterThan(0);
+    const rowW = perRow * o.bIcon + (perRow - 1) * o.bGap;
+    expect(rowW).toBeLessThanOrEqual(avail);
+    const rows = Math.ceil(3 / perRow);
+    const bottomTop = o.h - o.pad - o.tagGap - (rows * o.bIcon + (rows - 1) * o.bGap); // 이름표 바로 위 아래 단추 묶음의 윗변
+    expect(o.infoTop + o.icon).toBeLessThanOrEqual(bottomTop); // ⓘ(오른쪽)와 아래 단추(오른쪽)
+    if ((o.name ? o.pad : o.w - o.pad - rowW) < stcRight) expect(o.top + o.btn).toBeLessThanOrEqual(bottomTop); // 아래 줄이 S·T·C 쪽까지 닿으면
+    expect(o.tagGap + o.pad).toBeGreaterThanOrEqual(NAME_TAG);
+  };
+  const usesTlbAsset = (body: string) => {
+    const b = block(body, /\.asset-media \.card-sf, \.asset-vrow-masonry \.asset-media \.card-cm \{([^}]*)\}/);
+    expect(b).toMatch(/(?:^|[;{\s])width: var\(--tlb\);/);
+    expect(b).toMatch(/(?:^|[;{\s])height: var\(--tlb\);/);
+  };
+  const ICONS = /\.ov-top \.ov-icon, \.asset-vrow-masonry \.asset-media \.ov-bottom \.ov-icon \{([^}]*)\}/;
+
+  it("어셋 Masonry 118px 이하 — 이름 글자는 숨기고 단추 셋은 넘치면 다음 줄, ⓘ 는 S 줄 밑 · 9:16(94×168)과 경계 칸(89×131·118×131)에 들어간다", () => {
+    expect(block(a1, /\.ov-name \{([^}]*)\}/)).toMatch(/display: none;/);
+    expect(block(a1, /\.asset-media \.ov-bottom \{([^}]*)\}/)).toMatch(/flex-wrap: wrap; justify-content: flex-end;/);
+    expect(block(a1, /\.last-viewed-text \{([^}]*)\}/)).toMatch(/display: none;/);
+    const tl = block(gen, /\n\.card-tl \{([^}]*)\}/);
+    const pad = px(block(gen, /\n\.thumb-overlay \{([^}]*)\}/), "padding");
+    for (const [w, h] of [[94, 168], [89, 131], [118, 131]]) {
+      fitsAsset({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(block(base130, /\.card-tl \{([^}]*)\}/), "gap"),
+        btn: px(block(base130, /\.card-sf, \.card-cm \{([^}]*)\}/), "width"), pad, infoTop: pad + px(block(a1, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top"),
+        icon: BTN155, bIcon: BTN155, bGap: GAP155, name: false, tagGap: ATAG });
+    }
+  });
+
+  it("어셋 Masonry 88px 이하 — S·T·C 는 칸 폭에 맞춰, ⓘ·아래 단추는 19px · 9:16(80×142)·1:2(71×142)·1:4(41×164)와 좁은 칸(88·58·33×131)", () => {
+    const tl = block(a2, /\.asset-media \.card-tl \{([^}]*)\}/);
+    const pad = px(block(a2, /\.thumb-overlay \{([^}]*)\}/), "padding");
+    const icon = px(block(a2, ICONS), "width");
+    for (const [w, h] of [[88, 131], [80, 142], [71, 142], [58, 131], [41, 164], [33, 131]]) {
+      const btn = tlb(a2, w);
+      fitsAsset({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, pad,
+        infoTop: pad + plusTlb(block(a2, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top") + btn, icon, bIcon: icon, bGap: GAP155, name: false, tagGap: ATAG });
+    }
+    usesTlbAsset(a2);
+  });
+
+  it("어셋 Masonry 낮은 칸 — 배율 0.7 의 9:16(55×100·65×117·47×85·58×105)·1:4(28×117)·1:1(100×100·85×85)과 넓은 낮은 칸(151×85·340×85)", () => {
+    const tl = block(aLow, /\.asset-media \.card-tl \{([^}]*)\}/);
+    const pad = px(block(aLow, /\.thumb-overlay \{([^}]*)\}/), "padding");
+    const icon = px(block(aLow, ICONS), "width");
+    const bGap = px(block(aLow, /\.asset-media \.ov-bottom \{([^}]*)\}/), "gap");
+    const tagGap = px(block(aLow, /:has\(> \.card-bottom\) \.ov-bottom \{([^}]*)\}/), "margin-bottom");
+    for (const [w, h] of [[55, 100], [65, 117], [47, 85], [58, 105], [28, 117], [100, 100], [85, 85], [151, 85], [340, 85]]) {
+      const btn = tlb(aLow, w);
+      const narrow = w <= 118;
+      fitsAsset({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, pad,
+        infoTop: narrow ? pad + plusTlb(block(aLowNarrow, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top") + btn : pad,
+        icon, bIcon: icon, bGap, name: !narrow, tagGap });
+    }
+    usesTlbAsset(aLow);
+    expect(block(aLow, /\.asset-media \.card-folder \{([^}]*)\}/).trim()).toBe(block(base130, /\.card-folder \{([^}]*)\}/).trim());
+    expect(assets).toMatch(/\n\.assets-masonry \.asset-cell\.masonry \.asset-media \{[^}]*container-type: size;/);
+  });
+
+  it("어셋 Masonry 단계는 어셋 칸만 — 선택자마다 .asset-vrow-masonry .asset-media 로 시작한다(생성 카드에 안 닿고, 칸 공통 155·130px 규칙보다 특이도가 높다)", () => {
+    for (const body of [a1, a2, aLow, aLowNarrow]) {
+      const inner = body.slice(body.indexOf("{") + 1).replace(/\/\*[\s\S]*?\*\//g, "");
+      const selectors = [...inner.matchAll(/([^{}]+)\{/g)].flatMap((m) => m[1].split(",").map((s) => s.trim()));
+      expect(selectors.length).toBeGreaterThan(0);
+      for (const s of selectors) expect(s).toMatch(/^\.asset-vrow-masonry \.asset-media[ :]/);
+    }
+  });
+
   it("Ctrl 카드 — 단추 하나하나가 아니라 S·T·C 묶음과 ⠿ 에 같은 배율", () => {
     expect(assets).toMatch(/\.mp-card-layer :is\(\.card-tl, \.card-drag-grip\) \{ zoom: 1\.3; \}/);
     const buttons = block(assets, /\.mp-card-layer :is\(\.card-sf, \.card-cm, \.card-drag-grip\) \{([^}]*)\}/);

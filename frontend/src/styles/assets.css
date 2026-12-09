@@ -866,7 +866,8 @@
 .asset-vrow-masonry > .asset-cell { flex: 0 1 auto; min-width: 0; }
 .asset-cell.masonry { display: flex; flex-direction: column; border-radius: 8px; }
 .asset-cell.masonry.selected::after, .asset-cell.masonry.focused::after { border-radius: 8px; }
-.assets-masonry .asset-cell.masonry .asset-media { flex: 1 1 auto; min-height: 0; height: auto; padding-bottom: 0; }
+/* 높이도 컨테이너로(size) — 칸 높이는 줄에서 정해져(인라인) 내용과 무관하다. 아래 '낮은 칸' 규칙이 높이를 본다(생성 탭 Masonry 칸과 같다) */
+.assets-masonry .asset-cell.masonry .asset-media { flex: 1 1 auto; min-height: 0; height: auto; padding-bottom: 0; container-type: size; }
 .asset-vrow-list { padding-bottom: 6px; }
 /* 상·하단 여백(옛 컨테이너 padding 대체) — head 높이는 Virtualizer startMargin(14/10)과 반드시 일치. */
 .asset-grid-head { height: 14px; }
@@ -897,6 +898,49 @@
   font-size: 11px; color: #fff; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
   text-shadow: 0 1px 3px rgba(0,0,0,0.85);
+}
+/* Masonry 어셋 칸의 좁은·낮은 칸(Jay 2026-12-09 '어셋에도 적용') — 생성 카드(generations.css 의 118·88px·낮은 칸 단계)와 같은 방식을
+   어셋 칸 구성에 맞춰 따로 둔다: ⠿ 가 없고 아래 줄은 이름 + 단추 셋(왼쪽 정렬)이다. 12-09 격리 실측에서 9:16 이 80~94px(배율 1)·
+   47~65px(배율 0.7)까지 줄어 C 가 ⓘ 를 덮거나 칸 밖으로 나가고 ⤓ 가 잘렸다(창·배율 6조합 모두 18장 중 10~15장, 원래부터).
+   선택자 앞의 .asset-vrow-masonry 로 generations.css 의 칸 공통 규칙(155·130px)보다 특이도가 높다 — 읽는 순서와 무관하다. */
+/* 118px 이하: ⓘ 는 S·T·C 아래 둘째 줄 오른쪽(130px 규칙의 S 줄 7~29 밑 — 생성 카드와 같은 8 + 25) · 이름 글자는 숨긴다(칸 title 에 이름이 있고,
+   이 폭에서는 단추 셋에 밀려 0~24px 였다) · 단추 셋은 한 줄(3×23 + 2×3 + 8×2 = 91px)에 안 들어가면 다음 줄로(오른쪽 정렬) · Last viewed 는 눈만 */
+@container (max-width: 118px) {
+  .asset-vrow-masonry .asset-media .ov-top .ov-info { margin-top: 25px; }
+  .asset-vrow-masonry .asset-media .ov-name { display: none; }
+  .asset-vrow-masonry .asset-media .ov-bottom { flex-wrap: wrap; justify-content: flex-end; }
+  .asset-vrow-masonry .asset-media .last-viewed-badge { padding: 5px; }
+  .asset-vrow-masonry .asset-media .last-viewed-text { display: none; }
+}
+/* 88px 이하: S·T·C 를 19px 로(더 좁으면 셋이 칸에 들어가게 함께 줄인다 — --tlb, 생성 카드와 같은 식) · 여백 5 · ⓘ 19px 를 S 줄 바로 밑 ·
+   아래 단추 셋도 19px — 23px 그대로면 59px 보다 좁은 칸에서 한 줄에 하나씩 세 줄(75px)이 되어 이름표 있는 칸에서 ⓘ 까지 올라왔다(계산) */
+@container (max-width: 88px) {
+  .asset-vrow-masonry .asset-media .card-tl, .asset-vrow-masonry .asset-media .ov-top { --tlb: min(19px, (100cqw - 14px) / 3); }
+  .asset-vrow-masonry .asset-media .card-tl { top: 5px; left: 5px; gap: 2px; }
+  .asset-vrow-masonry .asset-media .card-sf, .asset-vrow-masonry .asset-media .card-cm { width: var(--tlb); height: var(--tlb); font-size: 10px; }
+  .asset-vrow-masonry .asset-media .card-sf.on { font-size: 11px; }
+  .asset-vrow-masonry .asset-media .thumb-overlay { padding: 5px; }
+  .asset-vrow-masonry .asset-media .ov-top .ov-icon, .asset-vrow-masonry .asset-media .ov-bottom .ov-icon { width: 19px; height: 19px; }
+  .asset-vrow-masonry .asset-media .ov-top .ov-info { margin-top: calc(2px + var(--tlb)); }
+  .asset-vrow-masonry .asset-media .ov-top .ov-info svg { width: 13px; height: 13px; } /* 홀수 단추엔 홀수 아이콘 */
+}
+/* 낮은 칸(118px 이하로 낮거나, 좁고 130px 이하) — 단추를 모두 16px 로 · 이름표도 130px 규칙의 작은 크기(17px)로, 아래 줄은 그 바로 위.
+   높이는 Masonry 어셋 칸만 컨테이너다(위 container-type: size) — 정사각 보기에서는 켜지지 않는다. */
+@container (max-height: 118px) or ((max-width: 118px) and (max-height: 130px)) {
+  .asset-vrow-masonry .asset-media .card-tl, .asset-vrow-masonry .asset-media .ov-top { --tlb: min(16px, (100cqw - 12px) / 3); }
+  .asset-vrow-masonry .asset-media .card-tl { top: 4px; left: 4px; gap: 2px; }
+  .asset-vrow-masonry .asset-media .card-sf, .asset-vrow-masonry .asset-media .card-cm { width: var(--tlb); height: var(--tlb); font-size: 9px; border-radius: 5px; }
+  .asset-vrow-masonry .asset-media .card-sf.on { font-size: 10px; }
+  .asset-vrow-masonry .asset-media .thumb-overlay { padding: 4px; }
+  .asset-vrow-masonry .asset-media .ov-top .ov-icon, .asset-vrow-masonry .asset-media .ov-bottom .ov-icon { width: 16px; height: 16px; font-size: 10px; border-radius: 5px; }
+  .asset-vrow-masonry .asset-media .ov-top .ov-info svg { width: 11px; height: 11px; }
+  .asset-vrow-masonry .asset-media .ov-bottom { gap: 2px; }
+  .asset-vrow-masonry .asset-media .card-folder { font-size: 10px; padding: 1px 8px 2px; }
+  .asset-vrow-masonry .asset-media:has(> .card-bottom) .ov-bottom { margin-bottom: 13px; }
+}
+/* ⓘ 를 S 줄 밑으로 내리는 것은 좁은 낮은 칸만(넓은 낮은 칸은 S·T·C 오른쪽 첫 줄에 자리가 있다) */
+@container (max-width: 118px) and (max-height: 130px) {
+  .asset-vrow-masonry .asset-media .ov-top .ov-info { margin-top: calc(2px + var(--tlb)); }
 }
 
 /* ── 리스트 모드 ── */
