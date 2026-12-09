@@ -246,13 +246,14 @@ describe("카드 재사용 단추 정렬", () => {
     usesTlbAsset(a2);
   });
 
-  it("어셋 Masonry 낮은 칸 — 배율 0.7 의 9:16(55×100·65×117·47×85·58×105)·1:4(28×117)·1:1(100×100·85×85)과 넓은 낮은 칸(151×85·340×85)", () => {
+  it("어셋 Masonry 낮은 칸 — 배율 0.7 의 9:16(55×100·65×117·47×85·58×105·46×84 이름표)·1:4(28×117)·1:1(100×100·85×85)과 넓은 낮은 칸(151×85·340×85)", () => {
     const tl = block(aLow, /\.asset-media \.card-tl \{([^}]*)\}/);
     const pad = px(block(aLow, /\.thumb-overlay \{([^}]*)\}/), "padding");
     const icon = px(block(aLow, ICONS), "width");
     const bGap = px(block(aLow, /\.asset-media \.ov-bottom \{([^}]*)\}/), "gap");
     const tagGap = px(block(aLow, /:has\(> \.card-bottom\) \.ov-bottom \{([^}]*)\}/), "margin-bottom");
-    for (const [w, h] of [[55, 100], [65, 117], [47, 85], [58, 105], [28, 117], [100, 100], [85, 85], [151, 85], [340, 85]]) {
+    // 46×84 = 12-10 안 B 뒤 1500·0.7 에서 잰 이름표 칸(실제 46.16×83.63 — 낮은 쪽으로 내려 잰다)
+    for (const [w, h] of [[55, 100], [65, 117], [47, 85], [58, 105], [46, 83.6], [28, 117], [100, 100], [85, 85], [151, 85], [340, 85]]) {
       const btn = tlb(aLow, w);
       const narrow = w <= 118;
       fitsAsset({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, pad,

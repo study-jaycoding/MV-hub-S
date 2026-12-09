@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThumbnailGrid } from "../src/components/ThumbnailGrid";
-import { buildGridRows, navigateGrid, paramAspectRatio, type JustifyOptions } from "../src/lib/gridVirtualRows";
+import { buildGridRows, masonryCellRatio, masonryNeedsContain, navigateGrid, paramAspectRatio, type JustifyOptions } from "../src/lib/gridVirtualRows";
 import { parsePlaceViews, withPlaceView } from "../src/lib/placeViews";
 import type { Generation } from "../src/types";
 
@@ -40,6 +40,11 @@ describe("Masonry 줄 계산(lib/gridVirtualRows)", () => {
     expect(paramAspectRatio({ aspect_ratio: "9x16" })).toBeCloseTo(9 / 16);
     expect(paramAspectRatio({ aspect_ratio: "2.39:1" })).toBeCloseTo(2.39);
     for (const params of [{ aspect_ratio: "auto" }, {}, null, { aspect_ratio: "0:1" }, { aspect_ratio: 1.5 }]) expect(paramAspectRatio(params)).toBeNull();
+  });
+
+  it("칸 비율은 9:16 ~ 4 — 더 좁은 그림만 전체 보기(Jay 12-10 안 B · 생성·어셋 격자가 같이 쓴다)", () => {
+    expect([masonryCellRatio(0.25), masonryCellRatio(4 / 9), masonryCellRatio(9 / 16), masonryCellRatio(1), masonryCellRatio(5)]).toEqual([9 / 16, 9 / 16, 9 / 16, 1, 4]);
+    expect([masonryNeedsContain(0.25), masonryNeedsContain(4 / 9), masonryNeedsContain(9 / 16), masonryNeedsContain(1)]).toEqual([true, true, false, false]);
   });
 
   it("폭을 넘기는 순간 줄을 끊고 줄 폭이 꽉 차게 높이를 줄인다(목표 이하) · 끝난 줄은 목표 높이 · 격자 위치는 Square 와 같은 규칙", () => {
@@ -174,5 +179,32 @@ describe("격자(ThumbnailGrid) — Masonry 칸", () => {
       ["g1", Math.round(h4 * 9 / 16), Math.round(h4)], ["g2", Math.round(h4), Math.round(h4)],
       ["g3", Math.round(h4 * 9 / 16), Math.round(h4)], ["g4", Math.round(h4 * 2), Math.round(h4)],
     ]);
+  });
+
+  it("9:16 보다 좁은 그림 — 칸은 9:16 폭 그대로, 그 카드만 전체 보기(contain) · 9:16 으로 다시 뜨면 꽉(Jay 12-10 안 B)", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+    // 잰 비율은 모듈에 남는다 — 앞 시험과 겹치지 않는 id
+    const narrow = [gen("n1", "1:4"), gen("n2", "9:16"), gen("n3", "1:1")];
+    act(() => root.render(
+      <ThumbnailGrid generations={narrow} tab="my" scale={1} fill layout="grid" masonry groupByDate={false}
+        selectedIds={new Set()} onSelectedChange={noop} onToggleSelect={noop} onSetSource={noop} onSetTags={noop} onOpenComments={noop}
+        onRegenerate={noop} onPublish={noop} onUnpublish={noop} onFinalize={noop} onUnfinalize={noop} onImport={noop} onRestore={noop}
+        dimDeleted={false} onInfo={noop} onPreview={noop} />,
+    ));
+    const w916 = Math.round(170 * 9 / 16); // 끝난 줄 — 목표 높이 170
+    const shown = () => [rowsShown(), ["n1", "n2", "n3"].map((id) => !!host.querySelector(`.gen-cell[data-id="${id}"] .card.card-grid.contain`))];
+    expect(shown()).toEqual([[[["n1", w916, 170], ["n2", w916, 170], ["n3", 170, 170]]], [true, false, false]]); // 설정 1:4 → 칸은 9:16
+    const load = (id: string, w: number, h: number) => {
+      const img = document.createElement("img");
+      Object.defineProperties(img, { naturalWidth: { value: w }, naturalHeight: { value: h } });
+      host.querySelector(`.gen-cell[data-id="${id}"] .card-thumb`)!.appendChild(img);
+      act(() => { img.dispatchEvent(new Event("load")); });
+    };
+    load("n2", 100, 400); // 설정 9:16 이 실제로는 1:4 — 칸 모양은 같아도 전체 보기로 바꿔 다시 그린다
+    expect(frames.size).toBe(1);
+    flushFrames();
+    load("n1", 900, 1600); // 설정 1:4 가 실제로는 9:16 — 꽉으로 돌아간다
+    flushFrames();
+    expect(shown()).toEqual([[[["n1", w916, 170], ["n2", w916, 170], ["n3", 170, 170]]], [false, true, false]]);
   });
 });

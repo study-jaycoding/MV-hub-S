@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import { api } from "../api";
 import { DRAG_TYPES } from "../lib/dragTypes";
-import { computeGridColumns, gridContentWidth, navigateGrid } from "../lib/gridVirtualRows";
+import { computeGridColumns, gridContentWidth, masonryCellRatio, masonryNeedsContain, navigateGrid } from "../lib/gridVirtualRows";
 import { buildAssetRows, type AssetVirtualRow } from "../lib/assetVirtualRows";
 import { useT } from "../lib/i18n";
 import { computeMarquee, marqueeHits } from "../lib/marquee";
@@ -510,8 +510,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
     () => buildAssetRows(files, isList ? 1 : columns, groupByDate,
       masonryOn && contentWidth > 0 ? {
         width: contentWidth, targetHeight: masonryRowHeight, gap: MASONRY_GAP,
-        // 오디오는 음표 칸(정사각) · 재기 전 1 · 0.25~4 로 묶는다
-        ratioOf: (file) => file.type === "audio" ? 1 : Math.max(0.25, Math.min(4, measuredAssetRatios.get(`${project}|${file.path}`) ?? 1)),
+        // 오디오는 음표 칸(정사각) · 재기 전 1 · 9:16~4 로 묶는다(더 좁은 그림은 칸 안에 전체 — renderAssetCell)
+        ratioOf: (file) => file.type === "audio" ? 1 : masonryCellRatio(measuredAssetRatios.get(`${project}|${file.path}`) ?? 1),
       } : undefined),
     // ratioVersion = 잰 비율이 늘었다(모듈 값)
     [files, isList, columns, groupByDate, masonryOn, contentWidth, masonryRowHeight, project, ratioVersion],
@@ -1141,7 +1141,8 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
         idx={idx}
         layout={layout}
         scale={scale}
-        fit={fit}
+        // Masonry 칸(9:16)보다 좁은 그림은 그 칸만 전체 보기 — 잘리지 않게(Jay 12-10 안 B)
+        fit={boxW !== undefined && f.type !== "audio" && masonryNeedsContain(measuredAssetRatios.get(`${project}|${f.path}`) ?? 1) ? "contain" : fit}
         selected={selected.has(idx)}
         focused={focusIdx === idx}
         lastViewed={lastViewed === `${project}|${f.path}`}

@@ -938,9 +938,10 @@
   .asset-vrow-masonry .asset-media .card-folder { font-size: 10px; padding: 1px 8px 2px; }
   .asset-vrow-masonry .asset-media:has(> .card-bottom) .ov-bottom { margin-bottom: 13px; }
 }
-/* ⓘ 를 S 줄 밑으로 내리는 것은 좁은 낮은 칸만(넓은 낮은 칸은 S·T·C 오른쪽 첫 줄에 자리가 있다) */
+/* ⓘ 를 S 줄 밑으로 내리는 것은 좁은 낮은 칸만(넓은 낮은 칸은 S·T·C 오른쪽 첫 줄에 자리가 있다).
+   S 줄과 1px 만 띄운다 — 2px 이면 이름표 붙은 9:16 칸이 46×84 까지 낮아질 때 아래 단추가 이름표에 0.75px 닿았다(12-10 격리 실측) */
 @container (max-width: 118px) and (max-height: 130px) {
-  .asset-vrow-masonry .asset-media .ov-top .ov-info { margin-top: calc(2px + var(--tlb)); }
+  .asset-vrow-masonry .asset-media .ov-top .ov-info { margin-top: calc(1px + var(--tlb)); }
 }
 
 /* ── 리스트 모드 ── */
