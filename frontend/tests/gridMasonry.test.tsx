@@ -47,9 +47,10 @@ describe("Masonry 줄 계산(lib/gridVirtualRows)", () => {
     expect([masonryNeedsContain(0.25), masonryNeedsContain(4 / 9), masonryNeedsContain(9 / 16), masonryNeedsContain(1)]).toEqual([true, true, false, false]);
   });
 
-  it("넓은 그림이 줄을 89px 아래로 낮추면 다음 줄로 — 남은 줄은 늘리되 목표의 4/3 까지, 넘으면 목표 높이(Codex 12-10)", () => {
+  it("넓은 그림이 줄을 105px 아래로 낮추면 다음 줄로 — 남은 줄은 늘리되 목표의 4/3 까지, 넘으면 목표 높이(Codex 12-10)", () => {
     // Codex 반례: 800px · 배율 0.7(119px) · 16:9 셋 + 9:16 + 4:1 — 예전엔 한 줄 79px 로 낮아져 9:16 칸(45×79)에 단추가 안 들어갔다
-    expect(MASONRY_MIN_ROW_HEIGHT * 9 / 16).toBeGreaterThanOrEqual(50); // 9:16 칸 50×89 — cardGripAlign 이 이 칸을 잰다
+    // 가장 낮은 줄의 색 막대 카드 썸네일 = 칸 - 테두리 2 - 색 막대 14 → 9:16 은 57×89 — cardGripAlign 이 이 썸네일을 잰다
+    expect([Math.floor(MASONRY_MIN_ROW_HEIGHT * 9 / 16 - 2), MASONRY_MIN_ROW_HEIGHT - 16]).toEqual([57, 89]);
     Object.assign(ratioById, { w1: 16 / 9, w2: 16 / 9, w3: 16 / 9, n: 9 / 16, x: 4, n2: 9 / 16, x2: 4 });
     const rows = buildGridRows(["w1", "w2", "w3", "n", "x"].map((id) => gen(id)), 3, false, undefined, justify(800, 119, 4)).rows.filter((row) => row.type === "cards");
     expect(rows.map((row) => row.items.map((g) => g.id))).toEqual([["w1", "w2", "w3", "n"], ["x"]]);
@@ -58,7 +59,11 @@ describe("Masonry 줄 계산(lib/gridVirtualRows)", () => {
     // 남은 줄을 4/3 넘게 늘려야 하면 목표 높이 그대로 · 4:1 혼자 줄 폭을 넘으면 폭에 맞춘다(400 ÷ 4)
     const short = buildGridRows([gen("n2"), gen("x2")], 3, false, undefined, justify(400, 119, 4)).rows.filter((row) => row.type === "cards");
     expect(short.map((row) => [row.items.map((g) => g.id), row.height])).toEqual([[["n2"], 119], [["x2"], 100]]);
-    // 여러 폭·배율·비율을 섞어도 — 여러 장 줄은 89px ~ 목표의 4/3, 한 장 줄이 목표보다 낮으면 줄 폭을 혼자 넘는 넓은 그림뿐
+    // Codex 재확인 반례: 1:4 둘 + 16:9 둘 + 4:1 — 89px 하한에선 한 줄 90px(색 막대 카드 썸네일 49×74)로 통과했다
+    Object.assign(ratioById, { m1: 9 / 16, m2: 9 / 16, m3: 16 / 9, m4: 16 / 9, m5: 4 });
+    const re = buildGridRows(["m1", "m2", "m3", "m4", "m5"].map((id) => gen(id)), 3, false, undefined, justify(800, 119, 4)).rows.filter((row) => row.type === "cards");
+    expect(re.map((row) => [row.items.map((g) => g.id), row.height])).toEqual([[["m1", "m2", "m3", "m4"], 119], [["m5"], 119]]); // 늘리면 168px(4/3 넘음) → 목표 높이
+    // 여러 폭·배율·비율을 섞어도 — 여러 장 줄은 105px ~ 목표의 4/3, 한 장 줄이 목표보다 낮으면 줄 폭을 혼자 넘는 넓은 그림뿐
     const pool = [9 / 16, 1, 4 / 3, 16 / 9, 2, 21 / 9, 4];
     let seed = 7;
     const list = Array.from({ length: 300 }, (_, i) => { seed = (seed * 1103515245 + 12345) % 2147483648; ratioById[`r${i}`] = pool[seed % pool.length]; return gen(`r${i}`); });
@@ -167,10 +172,12 @@ describe("격자(ThumbnailGrid) — Masonry 칸", () => {
     draw(false);
     expect([host.querySelectorAll(".gen-vrow-grid").length, host.querySelector(".gen-vrow-masonry")]).toEqual([3, null]); // (400 + 12) / (180 + 12) = 2열 → 다섯 장은 세 줄
     draw(true);
-    const h1 = 396 / (16 / 9 + 1), h2 = 392 / (9 / 16 + 1 + 21 / 9);
+    const h1 = 396 / (16 / 9 + 1);
     expect(rowsShown()).toEqual([
       [["g1", Math.round(h1 * 16 / 9), Math.round(h1)], ["g2", Math.round(h1), Math.round(h1)]],
-      [["g3", Math.round(h2 * 9 / 16), Math.round(h2)], ["g4", Math.round(h2), Math.round(h2)], ["g5", Math.round(h2 * 21 / 9), Math.round(h2)]],
+      // g5(21:9)까지 넣으면 101px — 105px 아래라 다음 줄로, g3·g4 줄을 늘리면 4/3 를 넘어 목표 높이(Codex 12-10)
+      [["g3", Math.round(170 * 9 / 16), 170], ["g4", 170, 170]],
+      [["g5", Math.round(170 * 21 / 9), 170]],
     ]);
     // 카드 썸네일(.card-thumb 바로 밑)이 w×h 로 떴다 — load 는 올라오지 않는다(격자가 잡기 단계로 듣는다)
     const loadThumb = (id: string, w: number, h: number, into = ".card-thumb") => {
@@ -198,10 +205,10 @@ describe("격자(ThumbnailGrid) — Masonry 칸", () => {
     loadThumb("g1", 900, 1600);
     expect(frames.size).toBe(1);
     flushFrames();
-    const h4 = 388 / (9 / 16 + 1 + 9 / 16 + 2); // 좁아진 g1 덕에 g4 까지 한 줄
+    // 좁아진 g1 덕에 g3 까지 한 줄 — g4 까지 넣으면 94px(105px 아래)라 g4 는 다음 줄, 이 줄은 폭에 맞춰 늘린다(Codex 12-10)
+    const h4 = 392 / (9 / 16 + 1 + 9 / 16);
     expect(rowsShown()[0]).toEqual([
-      ["g1", Math.round(h4 * 9 / 16), Math.round(h4)], ["g2", Math.round(h4), Math.round(h4)],
-      ["g3", Math.round(h4 * 9 / 16), Math.round(h4)], ["g4", Math.round(h4 * 2), Math.round(h4)],
+      ["g1", Math.round(h4 * 9 / 16), Math.round(h4)], ["g2", Math.round(h4), Math.round(h4)], ["g3", Math.round(h4 * 9 / 16), Math.round(h4)],
     ]);
   });
 

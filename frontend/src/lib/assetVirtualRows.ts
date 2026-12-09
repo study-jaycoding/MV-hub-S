@@ -81,7 +81,7 @@ export function buildAssetRows(
     }
     if (!justify && cur.length >= cols) flush();
     const ratio = justify ? justify.ratioOf(files[i]) : 0;
-    const early = justify ? masonryBreakBefore(ratioSum, cur.length, ratio, justify) : null; // 넓은 그림이 줄을 89px 아래로 낮추면 다음 줄로
+    const early = justify ? masonryBreakBefore(ratioSum, cur.length, ratio, justify) : null; // 넓은 그림이 줄을 105px 아래로 낮추면 다음 줄로
     if (early) flush(early === "full");
     posByIdx[i] = { navRow: navGrid.length, col: cur.length };
     cur.push(i);

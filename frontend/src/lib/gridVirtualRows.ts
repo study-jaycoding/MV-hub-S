@@ -36,13 +36,15 @@ export const MASONRY_MIN_RATIO = 9 / 16;
 export const masonryCellRatio = (ratio: number) => Math.max(MASONRY_MIN_RATIO, Math.min(4, ratio));
 export const masonryNeedsContain = (ratio: number) => ratio < MASONRY_MIN_RATIO;
 
-// 넣으면 줄이 89px 아래로 낮아질 카드(4:1 같은 넓은 그림)는 다음 줄로 — 더 낮은 줄의 9:16 칸(50×89 미만)엔 단추가 안 들어간다
-//  (cardGripAlign 이 50×89 칸을 잰다 · 배율 0.7 의 넓은 그림 줄에서 나왔다, Codex 12-10). 남은 줄은 폭에 맞춰 늘리되 목표의 4/3 까지,
-//  넘으면 목표 높이 그대로(날짜 끝 줄처럼). 생성·어셋 격자가 같이 쓴다. 반환: 지금 줄을 먼저 끊을지(full = 폭에 맞춰 늘림 · short = 목표 높이) · null = 그냥 넣는다.
-export const MASONRY_MIN_ROW_HEIGHT = 89;
+// 넣으면 줄이 105px 아래로 낮아질 카드(4:1 같은 넓은 그림)는 다음 줄로 — 105 = 썸네일 89 + 색 막대 14 + 카드 테두리 2.
+//  더 낮으면 색 막대 있는 9:16 생성 카드의 썸네일이 57×89 보다 작아져 단추가 안 들어간다(cardGripAlign 이 그 썸네일을 잰다 · Codex 12-10).
+//  남은 줄은 폭에 맞춰 늘리되 목표의 4/3 까지, 넘으면 목표 높이 그대로(날짜 끝 줄처럼). 생성·어셋 격자가 같이 쓴다(어셋 칸은 덧붙는 것이 적어 넉넉하다).
+//  반환: 지금 줄을 먼저 끊을지(full = 폭에 맞춰 늘림 · short = 목표 높이) · null = 그냥 넣는다.
+export const MASONRY_MIN_ROW_HEIGHT = 105;
 export const MASONRY_MAX_STRETCH = 4 / 3;
 export function masonryBreakBefore(ratioSum: number, count: number, ratio: number, o: { width: number; targetHeight: number; gap: number }): "full" | "short" | null {
-  if (!count || (ratioSum + ratio) * o.targetHeight + o.gap * count < o.width) return null; // 넣어도 줄이 안 찬다
+  if (!count || o.targetHeight <= MASONRY_MIN_ROW_HEIGHT) return null; // 목표가 하한 이하면 끊지 않는다(앱은 배율 0.7 = 119px 가 가장 낮다)
+  if ((ratioSum + ratio) * o.targetHeight + o.gap * count < o.width) return null; // 넣어도 줄이 안 찬다
   if ((o.width - o.gap * count) / (ratioSum + ratio) >= MASONRY_MIN_ROW_HEIGHT) return null; // 차도 충분히 높다
   return (o.width - o.gap * (count - 1)) / ratioSum <= o.targetHeight * MASONRY_MAX_STRETCH ? "full" : "short";
 }
