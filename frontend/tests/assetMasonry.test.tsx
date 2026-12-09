@@ -35,6 +35,9 @@ describe("어셋 Masonry 줄 계산", () => {
     expect(cards.map((row) => row.idxs)).toEqual([[0, 1, 2, 3], [4]]); // 예전엔 한 줄 79px — 9:16 이름표 칸 45×79 에 단추가 안 들어갔다
     expect(cards[0].height).toBeCloseTo((800 - 3 * 4) / (3 * 16 / 9 + 9 / 16));
     expect(cards[1].height).toBe(119);
+    // 4:1 한 장이 혼자 줄 폭을 넘는 좁은 격자(320) — 320 ÷ 4 = 80 이 아니라 105px, 칸은 줄 폭까지(AssetsView 가 그 칸을 전체 보기로)
+    const lone = buildAssetRows([file("x")], 3, false, justify(320, 119, 4)).rows[0];
+    expect(lone).toMatchObject({ idxs: [0], height: 105, widths: [320] });
   });
 
   it("날짜가 바뀌면 그 줄은 목표 높이로 끝난다 · 위·아래 = 가로로 가장 가까운 칸", () => {

@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import { api } from "../api";
 import { DRAG_TYPES } from "../lib/dragTypes";
-import { computeGridColumns, gridContentWidth, masonryCellRatio, masonryNeedsContain, navigateGrid } from "../lib/gridVirtualRows";
+import { computeGridColumns, gridContentWidth, masonryCellCropped, masonryCellRatio, masonryNeedsContain, navigateGrid } from "../lib/gridVirtualRows";
 import { buildAssetRows, type AssetVirtualRow } from "../lib/assetVirtualRows";
 import { useT } from "../lib/i18n";
 import { computeMarquee, marqueeHits } from "../lib/marquee";
@@ -1130,6 +1130,10 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
   const renderAssetCell = (idx: number, boxW?: number, boxH?: number) => {
     const f = files[idx];
     if (!f) return null;
+    // Masonry 칸(9:16)보다 좁은 그림 · 한 장짜리 줄에서 줄 폭까지로 줄인 칸은 그 칸만 전체 보기 — 잘리지 않게(Jay 12-10 안 B · Codex 12-10)
+    const ratio = measuredAssetRatios.get(`${project}|${f.path}`) ?? 1;
+    const inside = boxW !== undefined && boxH !== undefined && f.type !== "audio"
+      && (masonryNeedsContain(ratio) || masonryCellCropped(boxW, boxH, masonryCellRatio(ratio)));
     return (
       <AssetCell
         key={f.path}
@@ -1141,8 +1145,7 @@ export function AssetsView({ onInfo, onPreview, writeContext = null }: Props) {
         idx={idx}
         layout={layout}
         scale={scale}
-        // Masonry 칸(9:16)보다 좁은 그림은 그 칸만 전체 보기 — 잘리지 않게(Jay 12-10 안 B)
-        fit={boxW !== undefined && f.type !== "audio" && masonryNeedsContain(measuredAssetRatios.get(`${project}|${f.path}`) ?? 1) ? "contain" : fit}
+        fit={inside ? "contain" : fit}
         selected={selected.has(idx)}
         focused={focusIdx === idx}
         lastViewed={lastViewed === `${project}|${f.path}`}

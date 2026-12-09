@@ -8,7 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThumbnailGrid } from "../src/components/ThumbnailGrid";
-import { buildGridRows, MASONRY_MAX_STRETCH, MASONRY_MIN_ROW_HEIGHT, masonryCellRatio, masonryNeedsContain, navigateGrid, paramAspectRatio, type JustifyOptions } from "../src/lib/gridVirtualRows";
+import { buildGridRows, MASONRY_MAX_STRETCH, MASONRY_MIN_ROW_HEIGHT, masonryCellCropped, masonryCellRatio, masonryNeedsContain, navigateGrid, paramAspectRatio, type JustifyOptions } from "../src/lib/gridVirtualRows";
 import { parsePlaceViews, withPlaceView } from "../src/lib/placeViews";
 import type { Generation } from "../src/types";
 
@@ -56,22 +56,25 @@ describe("Masonry 줄 계산(lib/gridVirtualRows)", () => {
     expect(rows.map((row) => row.items.map((g) => g.id))).toEqual([["w1", "w2", "w3", "n"], ["x"]]);
     expect(rows[0].height).toBeCloseTo((800 - 3 * 4) / (3 * 16 / 9 + 9 / 16)); // 133.6 — 폭에 맞춰 늘림(158.7 이하)
     expect(rows[1].height).toBe(119);
-    // 남은 줄을 4/3 넘게 늘려야 하면 목표 높이 그대로 · 4:1 혼자 줄 폭을 넘으면 폭에 맞춘다(400 ÷ 4)
+    // 남은 줄을 4/3 넘게 늘려야 하면 목표 높이 그대로 · 4:1 혼자 줄 폭을 넘으면 — 400 ÷ 4 = 100 이 아니라 105px, 칸은 줄 폭 400 까지(그 칸은 전체 보기)
     const short = buildGridRows([gen("n2"), gen("x2")], 3, false, undefined, justify(400, 119, 4)).rows.filter((row) => row.type === "cards");
-    expect(short.map((row) => [row.items.map((g) => g.id), row.height])).toEqual([[["n2"], 119], [["x2"], 100]]);
+    expect(short.map((row) => [row.items.map((g) => g.id), row.height, row.widths])).toEqual([[["n2"], 119, [119 * 9 / 16]], [["x2"], 105, [400]]]);
+    expect([masonryCellCropped(400, 105, 4), masonryCellCropped(119 * 9 / 16, 119, 9 / 16), masonryCellCropped(800, 200, 4)]).toEqual([true, false, false]);
+    // 목표가 105 이하(시험의 작은 목표)면 예전대로 폭에 맞춘다
+    expect(buildGridRows([gen("x2")], 3, false, undefined, justify(300, 100, 4)).rows[0]).toMatchObject({ height: 75, widths: [300] });
     // Codex 재확인 반례: 1:4 둘 + 16:9 둘 + 4:1 — 89px 하한에선 한 줄 90px(색 막대 카드 썸네일 49×74)로 통과했다
     Object.assign(ratioById, { m1: 9 / 16, m2: 9 / 16, m3: 16 / 9, m4: 16 / 9, m5: 4 });
     const re = buildGridRows(["m1", "m2", "m3", "m4", "m5"].map((id) => gen(id)), 3, false, undefined, justify(800, 119, 4)).rows.filter((row) => row.type === "cards");
     expect(re.map((row) => [row.items.map((g) => g.id), row.height])).toEqual([[["m1", "m2", "m3", "m4"], 119], [["m5"], 119]]); // 늘리면 168px(4/3 넘음) → 목표 높이
-    // 여러 폭·배율·비율을 섞어도 — 여러 장 줄은 105px ~ 목표의 4/3, 한 장 줄이 목표보다 낮으면 줄 폭을 혼자 넘는 넓은 그림뿐
+    // 여러 폭·배율·비율을 섞어도 — 모든 줄이 105px 이상(한 장 줄 포함), 여러 장 줄은 목표의 4/3 이하, 칸은 줄 폭을 넘지 않는다
     const pool = [9 / 16, 1, 4 / 3, 16 / 9, 2, 21 / 9, 4];
     let seed = 7;
     const list = Array.from({ length: 300 }, (_, i) => { seed = (seed * 1103515245 + 12345) % 2147483648; ratioById[`r${i}`] = pool[seed % pool.length]; return gen(`r${i}`); });
     for (const width of [400, 800, 1000, 1500]) for (const target of [119, 170, 289]) {
       for (const row of buildGridRows(list, 3, false, undefined, justify(width, target, 4)).rows) {
         if (row.type !== "cards") continue;
-        if (row.items.length === 1 && row.height! < target) expect(ratioById[row.items[0].id] * target).toBeGreaterThanOrEqual(width);
-        else expect([row.height! >= MASONRY_MIN_ROW_HEIGHT - 1e-9, row.height! <= target * MASONRY_MAX_STRETCH + 1e-9]).toEqual([true, true]);
+        const used = row.widths!.reduce((sum, w) => sum + w, 0) + 4 * (row.widths!.length - 1);
+        expect([row.height! >= MASONRY_MIN_ROW_HEIGHT - 1e-9, row.items.length === 1 || row.height! <= target * MASONRY_MAX_STRETCH + 1e-9, used <= width + 1e-6]).toEqual([true, true, true]);
       }
     }
   });
@@ -237,5 +240,17 @@ describe("격자(ThumbnailGrid) — Masonry 칸", () => {
     load("n1", 900, 1600); // 설정 1:4 가 실제로는 9:16 — 꽉으로 돌아간다
     flushFrames();
     expect(shown()).toEqual([[[["n1", w916, 170], ["n2", w916, 170], ["n3", 170, 170]]], [false, true, false]]);
+  });
+
+  it("넓은 그림 한 장이 혼자 줄 폭을 넘는 좁은 격자 — 줄은 105px, 칸은 줄 폭까지, 그 카드만 전체 보기(Codex 12-10)", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(300); // 4:1 은 300 ÷ 4 = 75px 로 낮아졌다
+    act(() => root.render(
+      <ThumbnailGrid generations={[gen("p1", "4:1"), gen("p2", "1:1")]} tab="my" scale={1} fill layout="grid" masonry groupByDate={false}
+        selectedIds={new Set()} onSelectedChange={noop} onToggleSelect={noop} onSetSource={noop} onSetTags={noop} onOpenComments={noop}
+        onRegenerate={noop} onPublish={noop} onUnpublish={noop} onFinalize={noop} onUnfinalize={noop} onImport={noop} onRestore={noop}
+        dimDeleted={false} onInfo={noop} onPreview={noop} />,
+    ));
+    const contain = ["p1", "p2"].map((id) => !!host.querySelector(`.gen-cell[data-id="${id}"] .card.card-grid.contain`));
+    expect([rowsShown(), contain]).toEqual([[[["p1", 300, 105]], [["p2", 170, 170]]], [true, false]]);
   });
 });

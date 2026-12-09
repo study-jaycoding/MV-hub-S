@@ -15,6 +15,7 @@ import {
   buildGridRows,
   computeGridColumns,
   gridContentWidth,
+  masonryCellCropped,
   masonryCellRatio,
   masonryNeedsContain,
   navigateGrid,
@@ -1046,7 +1047,8 @@ export function ThumbnailGrid(props: Props) {
               : row.widths ? { width: row.widths[index], height: row.height! + (props.cellHeader ? 35 : 0) } : undefined}
           >
             {props.cellHeader && <div className="gen-cell-head">{props.cellHeader(g)}</div>}
-            {renderGenerationCard(g, isList ? "list" : "grid", !!row.widths && fitsInsideCell(g))}
+            {renderGenerationCard(g, isList ? "list" : "grid", !!row.widths && (fitsInsideCell(g)
+              || (g.assets[0]?.type !== "audio" && masonryCellCropped(row.widths[index], row.height!, masonryRatioOf(g)))))}
           </div>
         ))}
       </div>
