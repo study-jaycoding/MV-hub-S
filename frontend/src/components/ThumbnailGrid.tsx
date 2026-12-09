@@ -15,6 +15,8 @@ import {
   buildGridRows,
   computeGridColumns,
   gridContentWidth,
+  masonryCellRatio,
+  masonryNeedsContain,
   navigateGrid,
   paramAspectRatio,
   type VirtualRow,
@@ -118,9 +120,10 @@ const MASONRY_GAP = 4;
 //  그림이 잘렸다 — Jay 2026-12-09). 설정 비율은 썸네일이 뜨기 전 첫 짐작. 화면을 옮겨도 다시 재지 않게 모듈에 둔다.
 //  shortcut: 지우지 않고 쌓인다(id 하나에 숫자 하나 — 수천 장이어도 작다). 목록이 수십만이 되면 그때 덜어 낸다.
 const measuredRatios = new Map<string, number>();
-const masonryRatioOf = (g: Generation) =>
-  g.assets[0]?.type === "audio" ? 1
-    : Math.max(0.25, Math.min(4, measuredRatios.get(g.id) ?? paramAspectRatio(g.params) ?? 1));
+const rawRatioOf = (g: Generation) => measuredRatios.get(g.id) ?? paramAspectRatio(g.params) ?? 1;
+const masonryRatioOf = (g: Generation) => g.assets[0]?.type === "audio" ? 1 : masonryCellRatio(rawRatioOf(g));
+// 칸(9:16)보다 좁은 그림 — 그 카드만 전체 보기로(잘리지 않게)
+const fitsInsideCell = (g: Generation) => g.assets[0]?.type !== "audio" && masonryNeedsContain(rawRatioOf(g));
 
 export function ThumbnailGrid(props: Props) {
   const { generations, scale, layout, groupByDate, selectedIds } = props;
@@ -239,8 +242,10 @@ export function ThumbnailGrid(props: Props) {
       if (!id) return;
       const g = generationsRef.current.find((x) => x.id === id);
       const before = g ? masonryRatioOf(g) : 0;
+      const fitBefore = !!g && fitsInsideCell(g);
       measuredRatios.set(id, w / h);
-      if (!g || Math.abs(masonryRatioOf(g) - before) < 0.01) return; // 카드 모양 그대로 — 줄을 다시 짜지 않는다
+      // 카드 모양도 전체 보기 여부도 그대로 — 다시 그리지 않는다(9:16 설정이 1:4 로 뜨면 칸은 그대로지만 전체 보기로 바뀐다)
+      if (!g || (Math.abs(masonryRatioOf(g) - before) < 0.01 && fitsInsideCell(g) === fitBefore)) return;
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; setRatioVersion((v) => v + 1); });
     };
     const onLoad = (e: Event) => take(e.target);
@@ -432,7 +437,7 @@ export function ThumbnailGrid(props: Props) {
       </label>
     );
   };
-  const renderGenerationCard = (generation: Generation, cardLayout: "grid" | "list") => (
+  const renderGenerationCard = (generation: Generation, cardLayout: "grid" | "list", contain = false) => (
     <GenerationCard
       gen={generation}
       lastViewed={(props.lastViewedId !== undefined ? props.lastViewedId : genViews.card[""]) === generation.id}
@@ -442,7 +447,7 @@ export function ThumbnailGrid(props: Props) {
       myCreatorUid={props.myCreatorUid}
       layout={cardLayout}
       thumbSize={thumbSize}
-      fill={props.fill}
+      fill={props.fill && !contain}
       dimDeleted={props.dimDeleted}
       selected={selectedIds.has(generation.id)}
       resolveHighlighted={props.resolveHighlightedIds?.has(generation.id)}
@@ -1041,7 +1046,7 @@ export function ThumbnailGrid(props: Props) {
               : row.widths ? { width: row.widths[index], height: row.height! + (props.cellHeader ? 35 : 0) } : undefined}
           >
             {props.cellHeader && <div className="gen-cell-head">{props.cellHeader(g)}</div>}
-            {renderGenerationCard(g, isList ? "list" : "grid")}
+            {renderGenerationCard(g, isList ? "list" : "grid", !!row.widths && fitsInsideCell(g))}
           </div>
         ))}
       </div>

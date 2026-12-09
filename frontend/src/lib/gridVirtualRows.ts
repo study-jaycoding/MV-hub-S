@@ -30,6 +30,12 @@ export interface JustifyOptions {
   ratioOf: (generation: Generation) => number; // 가로 ÷ 세로
 }
 
+// Masonry 칸 비율 한도 — 생성·어셋 격자가 같이 쓴다. 9:16 보다 좁은 그림(1:4 등)도 칸은 9:16 까지만(그보다 좁은 칸엔 단추가
+//  안 들어간다 — Jay 12-10 안 B). 그런 그림은 그 칸만 전체 보기(contain)로 보여 잘리지 않게 한다(masonryNeedsContain).
+export const MASONRY_MIN_RATIO = 9 / 16;
+export const masonryCellRatio = (ratio: number) => Math.max(MASONRY_MIN_RATIO, Math.min(4, ratio));
+export const masonryNeedsContain = (ratio: number) => ratio < MASONRY_MIN_RATIO;
+
 /** 생성 설정의 비율("16:9" · "9x16")을 가로 ÷ 세로로 — auto·없음·깨진 값은 null. */
 export function paramAspectRatio(params: Record<string, unknown> | null | undefined): number | null {
   const match = typeof params?.aspect_ratio === "string" ? /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(params.aspect_ratio) : null;
