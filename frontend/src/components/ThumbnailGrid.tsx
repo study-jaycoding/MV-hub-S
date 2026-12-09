@@ -114,12 +114,13 @@ interface Props {
 // Masonry 줄 — 목표 높이(배율 1) · 카드 사이(모의 그림 그대로, Jay 2026-10-30 "이대로 만들어")
 const MASONRY_ROW_HEIGHT = 170;
 const MASONRY_GAP = 4;
-// 썸네일이 뜰 때 잰 그림 비율(생성 id → 가로 ÷ 세로) — 생성 설정에 비율이 없을 때(auto·가져온 것) 쓴다. 화면을 옮겨도 다시 재지 않게 모듈에 둔다.
+// 썸네일이 뜰 때 잰 그림 비율(생성 id → 가로 ÷ 세로) — 생성 설정의 비율보다 앞선다(모델이 설정과 다른 비율로 내놓으면 설정대로 칸을 잡아
+//  그림이 잘렸다 — Jay 2026-12-09). 설정 비율은 썸네일이 뜨기 전 첫 짐작. 화면을 옮겨도 다시 재지 않게 모듈에 둔다.
 //  shortcut: 지우지 않고 쌓인다(id 하나에 숫자 하나 — 수천 장이어도 작다). 목록이 수십만이 되면 그때 덜어 낸다.
 const measuredRatios = new Map<string, number>();
 const masonryRatioOf = (g: Generation) =>
   g.assets[0]?.type === "audio" ? 1
-    : Math.max(0.25, Math.min(4, paramAspectRatio(g.params) ?? measuredRatios.get(g.id) ?? 1));
+    : Math.max(0.25, Math.min(4, measuredRatios.get(g.id) ?? paramAspectRatio(g.params) ?? 1));
 
 export function ThumbnailGrid(props: Props) {
   const { generations, scale, layout, groupByDate, selectedIds } = props;
@@ -221,7 +222,7 @@ export function ThumbnailGrid(props: Props) {
     return () => ro.disconnect();
   }, [scale, isList, hasRows, masonry]);
 
-  // 썸네일이 뜨면 그 비율을 잰다(Masonry 만) — 생성 설정에 비율이 없는 카드만 줄을 다시 짠다(있으면 그 값이 앞선다). 한 화면에 여러 장이 떠도 한 번에.
+  // 썸네일이 뜨면 그 비율을 잰다(Masonry 만) — 카드 모양이 바뀌는 카드만 줄을 다시 짠다(설정 비율과 같으면 그대로). 한 화면에 여러 장이 떠도 한 번에.
   const [ratioVersion, setRatioVersion] = useState(0);
   const generationsRef = useRef(generations);
   generationsRef.current = generations;
@@ -230,12 +231,16 @@ export function ThumbnailGrid(props: Props) {
     if (!masonry || !el) return;
     let frame = 0;
     const take = (media: EventTarget | null) => {
+      // 카드 썸네일 자체(.card-thumb 바로 밑)만 — 생성 중 로고(.thumb-placeholder 안)·레퍼런스 같은 작은 그림은 카드 모양이 아니다
+      if (!(media instanceof Element) || !media.parentElement?.classList.contains("card-thumb")) return;
       const [w, h] = media instanceof HTMLImageElement ? [media.naturalWidth, media.naturalHeight]
         : media instanceof HTMLVideoElement ? [media.videoWidth, media.videoHeight] : [0, 0];
-      const id = w && h ? (media as Element).closest(".gen-cell")?.getAttribute("data-id") : null;
-      if (!id || Math.abs((measuredRatios.get(id) ?? 0) - w / h) < 0.01) return;
+      const id = w && h ? media.closest(".gen-cell")?.getAttribute("data-id") : null;
+      if (!id) return;
+      const g = generationsRef.current.find((x) => x.id === id);
+      const before = g ? masonryRatioOf(g) : 0;
       measuredRatios.set(id, w / h);
-      if (paramAspectRatio(generationsRef.current.find((g) => g.id === id)?.params) !== null) return;
+      if (!g || Math.abs(masonryRatioOf(g) - before) < 0.01) return; // 카드 모양 그대로 — 줄을 다시 짜지 않는다
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; setRatioVersion((v) => v + 1); });
     };
     const onLoad = (e: Event) => take(e.target);
