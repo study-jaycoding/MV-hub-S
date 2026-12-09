@@ -3106,6 +3106,7 @@ def test_reference_count_error_follows_the_measured_per_model_limits():
         ("seedance_2_0", refs(image=9), False), ("seedance_2_0_mini", refs(image=8, start=1, end=1), True), ("seedance_2_0", refs(video=4), True),
         ("seedance_2_5", refs(image=30), False), ("seedance_2_5", refs(image=31), True),
         ("nano_banana_pro", refs(image=14), False), ("nano_banana_2_lite", refs(image=15), True),
+        ("nano_banana_3", refs(image=14, video=10), False), ("nano_banana_3", refs(image=15), True), ("nano_banana_3", refs(video=11), True),
         ("seedream_5_5", refs(image=11), True), ("seedream_v5_lite", refs(image=16), False), ("gpt_image_2_6", refs(image=16), False),
         ("magi_2", refs(image=10, video=5, audio=5), False), ("magi_2", refs(image=11), True), ("magi_2", refs(audio=6, image=1), True),
         ("happy_wan", refs(image=50, video=10, audio=10), False), ("happy_wan", refs(image=51), True),

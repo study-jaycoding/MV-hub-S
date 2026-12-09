@@ -13,6 +13,7 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 
 // 노출 모델 화이트리스트(타입별, 표시 순서대로).
 //  이미지: Nano Banana 2(nano_banana_flash) · Nano Banana 2.1(nano_banana_2_1, 2026-10-14 추가 — 첫 자리는 그대로 두어 기본 모델이 안 바뀐다) · Nano Banana 2 Lite(nano_banana_2_lite) · Nano Banana Pro(nano_banana_pro) · GPT Image 2.6(gpt_image_2_6)·2.6 Flare(gpt_image_2_6_flare)·2.5(gpt_image_2_5)·2(gpt_image_2) · Seedream 5.5(seedream_5_5)·5.0 Pro(seedream_v5_pro)·5.0 Flash(seedream_5_0_flash)·5.0 Lite(seedream_v5_lite)
+//   ※ 2026-12-09 Nano Banana 3(nano_banana_3, CLI 1.2.2 카탈로그) 추가 — Jay "2와 3의 순서를 바꾸자" 로 **첫 자리 = 기본 이미지 모델**, 2 는 2.1 뒤.
 //   ※ 2026-11-19 GPT 2.6 두 개·Seedream 네 개 추가(Jay). Seedream 5.0 Pro 는 부분 수정 기본 모델이기도 해서 `POLICY_EXEMPT_MODELS` 면제가 그대로다 —
 //     그룹이 생성 창에서 막지 못하고(수정 결과 재생성·복구가 막히지 않게), 그룹 허용 선택 목록(CreditPlanFields)에서는 뺀다.
 //  비디오: Seedance 2.5(seedance_2_5, duration 4~30s·오디오 생성 지원·480p/720p/1080p) · Seedance 2.0(seedance_2_0) · Seedance 2.0 Mini(seedance_2_0_mini, 저가·빠름·최대 720p)
@@ -26,7 +27,7 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 // ※ CLI 업데이트로 Nano Banana Pro 코드가 nano_banana_2 → nano_banana_pro 로 개명됨(옛 코드는 CLI 목록에서 사라져 매칭 실패→드롭다운 누락이었음).
 //   ai_stylist/skin_enhancer/shots 변형도 표시명은 "Nano Banana Pro"지만 프리셋 전용(프롬프트 없음)이라 일반 드롭다운엔 제외.
 export const ALLOWED: Record<"image" | "video" | "audio", string[]> = {
-  image: ["nano_banana_flash", "nano_banana_2_1", "nano_banana_2_lite", "nano_banana_pro", "gpt_image_2_6", "gpt_image_2_6_flare", "gpt_image_2_5", "gpt_image_2", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"],
+  image: ["nano_banana_3", "nano_banana_2_1", "nano_banana_flash", "nano_banana_2_lite", "nano_banana_pro", "gpt_image_2_6", "gpt_image_2_6_flare", "gpt_image_2_5", "gpt_image_2", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"],
   video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "magi_2", "happy_wan", "happy_wan_prime", "minimax_h3", "minimax_h3_max", "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
   audio: ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"],
 };
@@ -63,6 +64,7 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
   dubbing: "Translate",
   nano_banana_flash: "Nano Banana 2",
   nano_banana_2_1: "Nano Banana 2.1",
+  nano_banana_3: "Nano Banana 3",
   nano_banana_2_lite: "Nano Banana 2 Lite",
   nano_banana_pro: "Nano Banana Pro",
   nano_banana_2: "Nano Banana Pro", // 레거시(개명 전 코드)로 만든 과거 카드 표시용 — CLI 목록엔 더 없음
@@ -217,6 +219,20 @@ const GPT_JPEG_NO_TRANSPARENT: ParamConstraint = {
   allow: ["auto", "opaque"],
   note: "jpeg 는 투명 배경을 담을 수 없습니다 (투명은 png·webp·gif 에서).",
 };
+// Nano Banana 3 — 허브는 .svg 결과를 열지 못한다(media_types 에 없음·assets.get_file 415). 투명은 png·webp 만(CLI 규칙, 2026-12-09 model get).
+const NB3_NO_SVG: ParamConstraint = {
+  whenParam: "output_format", whenEquals: "", always: true,
+  param: "output_format",
+  allow: ["png", "jpg", "webp"],
+  note: "SVG 결과는 MV Hub 에서 열 수 없어 고를 수 없습니다.",
+};
+const NB3_JPG_NO_TRANSPARENT: ParamConstraint = {
+  whenParam: "output_format",
+  whenEquals: "jpg",
+  param: "background",
+  allow: ["auto", "opaque"],
+  note: "jpg 는 투명 배경을 담을 수 없습니다 (투명은 png·webp 에서).",
+};
 export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
   seedance_2_0: [
     {
@@ -234,6 +250,7 @@ export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
   // GPT Image 2.6 — jpeg 는 투명을 못 담는다: jpeg+transparent 는 힉스필드에서 **사유 없이 실패**했다(2026-11-19 R&D 시험, png·webp·gif 는 정상).
   gpt_image_2_6: [GPT_JPEG_NO_TRANSPARENT],
   gpt_image_2_6_flare: [GPT_JPEG_NO_TRANSPARENT],
+  nano_banana_3: [NB3_NO_SVG, NB3_JPG_NO_TRANSPARENT],
 };
 
 // ── 조건부 파라미터 게이트 ────────────────────────────────────────────────
