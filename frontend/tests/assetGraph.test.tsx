@@ -334,6 +334,44 @@ describe("그래프 화면", () => {
     expect(el(loose).style.width).toBe("170px");
     expect(el(loose).style.marginTop).toBe(`${(170 - Math.round(168 / 2 + 2)) / 2}px`); // 가로 그림 = 칸 가운데로 낮아진다
     expect(cover(folderPath).style.aspectRatio).toBe("");
+    // 그림은 늘 전체(contain) — Fill 이 잠겨 있어 cover 면 4:1 넘는 그림이 잘렸다(Codex 12-09 ①). 폴더 카드는 아니다
+    expect(el(loose).classList.contains("agv-whole")).toBe(true);
+    expect(el(folderPath).classList.contains("agv-whole")).toBe(false);
+    // 아주 좁은 그림(1:4)도 틀은 S·T·C 단추 셋이 들어가는 폭(104)까지만 — 나머지는 틀 안에 전체로(Codex 12-09 ③)
+    const tall = "assets/CH/세로_바디.png";
+    render({ cards: graphCards(true, [group(folderPath, matthew.slice(0, 2))], [file(loose), file(tall)], []), cardShape: "masonry" });
+    const narrow = document.createElement("img");
+    Object.defineProperty(narrow, "naturalWidth", { value: 100 });
+    Object.defineProperty(narrow, "naturalHeight", { value: 400 });
+    cover(tall).appendChild(narrow);
+    act(() => { narrow.dispatchEvent(new Event("load")); });
+    expect(el(tall).style.width).toBe("104px");
+    expect(el(tall).style.marginLeft).toBe(`${(170 - 104) / 2}px`);
+    expect(el(tall).style.marginTop).toBe("0px");
+  });
+
+  it("사각 선택은 칸이 아니라 보이는 카드 틀로 — Masonry 가로 그림 칸의 빈 위쪽을 끌면 안 골라지고 카드 위를 끌면 골라진다(Codex 12-09 ②)", () => {
+    const loose = "assets/CH/가로_바디.png";
+    render({ cards: graphCards(false, [], [], [file(loose)]), cardShape: "masonry" });
+    const el = host.querySelector<HTMLElement>(`[data-graph-card="${loose}"]`)!;
+    const img = document.createElement("img");
+    Object.defineProperty(img, "naturalWidth", { value: 200 });
+    Object.defineProperty(img, "naturalHeight", { value: 100 });
+    el.querySelector(".ep-cover")!.appendChild(img);
+    act(() => { img.dispatchEvent(new Event("load")); });
+    expect(el.style.marginTop).toBe("42px"); // 칸 170 · 틀 86
+    const [fx, fy, fz] = /translate\(([-\d.e]+)px, ([-\d.e]+)px\) scale\(([-\d.e]+)\)/.exec(host.querySelector<HTMLElement>(".agv-world")!.style.transform)!.slice(1).map(Number);
+    const cx = fx + (parseFloat(el.style.left) + 85) * fz, top = fy + parseFloat(el.style.top) * fz;
+    const drag = (y0: number, y1: number) => {
+      const board = host.querySelector(".agv")!;
+      press(board, "pointerdown", { clientX: cx - 8, clientY: top + y0 * fz });
+      press(board, "pointermove", { clientX: cx + 8, clientY: top + y1 * fz });
+      press(board, "pointerup", { clientX: cx + 8, clientY: top + y1 * fz });
+    };
+    drag(4, 30); // 칸 위쪽 빈 띠 — 틀은 42 아래부터
+    expect(el.classList.contains("sel")).toBe(false);
+    drag(60, 80);
+    expect(el.classList.contains("sel")).toBe(true);
   });
 
   it("그래프 보기 창 — Layout = Square · Masonry · Wide(List 자리), Split by date 없음, Masonry 면 Fill 잠김", () => {

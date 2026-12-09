@@ -16,6 +16,7 @@
 .agv .cut-card.ep-card.agv-card { position: absolute; margin: 0; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
 .agv .agv-card .ep-cover { aspect-ratio: 16 / 9; pointer-events: none; }
 .agv .agv-card .ep-cover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.agv .agv-card.agv-whole .ep-cover > img { object-fit: contain; } /* Masonry 파일 카드 = 늘 그림 전체(Fill 잠김) */
 .agv.agv-contain .agv-card .ep-cover > img { object-fit: contain; }
 .agv .agv-card .ep-num { font-size: 22px; left: 9px; top: 2px; letter-spacing: -1px; }
 .agv .agv-card .ep-cap { padding: 18px 9px 6px; gap: 6px; }

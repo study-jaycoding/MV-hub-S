@@ -319,6 +319,16 @@ const stopPress = (e: { stopPropagation: () => void }) => e.stopPropagation(); /
 //  격자 쪽 기억(AssetsView)을 쓰면 그래프 → AssetsView import 순환이라 따로 둔다.
 //  shortcut: 지우지 않고 쌓인다(경로 하나에 숫자 하나). 수십만 장을 다루게 되면 그때 덜어 낸다.
 const graphCoverRatios = new Map<string, number>();
+// Masonry 카드 틀의 가장 좁은 폭 = S·T·C 단추 셋이 들어가는 폭(7 + 26×3 + 6×2 + 7, generations.css .card-tl·.card-sf) — 더 좁은 그림은 틀 안에 전체로(contain, Codex 12-09 ③)
+const FRAME_MIN_W = 104;
+/** 칸(w × cellH) 가운데 놓일 카드 틀 — 그리기와 사각 선택이 같이 쓴다(Codex 12-09 ②). r = 표지 비율(null = CSS 기본 16:9) */
+function cardFrame(kind: GraphCard["kind"], shape: GraphCardShape, w: number, cellH: number, ratio: number) {
+  if (kind === "folder" || shape === "wide") return { w, h: Math.round(w * 9 / 16) + 2, r: null };
+  if (shape === "square") return { w, h: cellH, r: 1 };
+  const r = Math.min(4, Math.max(ratio, (Math.min(w, FRAME_MIN_W) - 2) / (w - 2)));
+  return r >= 1 ? { w, h: Math.round((w - 2) / r + 2), r } : { w: Math.round((w - 2) * r + 2), h: w, r };
+}
+const coverRatioOf = (project: string, card: GraphCard) => card.kind === "file" ? graphCoverRatios.get(`${project}|${card.file.path}`) ?? 1 : 1;
 
 const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, cellH, shape, thumbPx, tone, sel, dim, dragging, title, unit, meta, off, onS, onT, onC, dots, fresh }: {
   card: GraphCard; project: string; x: number; y: number; w: number; tone?: string; sel: boolean; dim: boolean; dragging: boolean; title: string; unit: string;
@@ -349,13 +359,11 @@ const GraphCardItem = memo(function GraphCardItem({ card, project, x, y, w, cell
     el.addEventListener("load", onLoad, true); // load 는 올라오지 않는다 — 잡기 단계로
     return () => el.removeEventListener("load", onLoad, true);
   }, [masonry, coverKey]);
-  // 칸 안 모양 — Wide·폴더 = 16:9(CSS 기본), Square = 정사각, Masonry = 그림 비율. 2 = 위아래(양옆) 테두리
-  const r = card.kind === "folder" || shape === "wide" ? null : shape === "square" ? 1 : ratio;
-  const boxW = r === null || r >= 1 ? w : Math.round((w - 2) * r + 2);
-  const boxH = r === null ? Math.round(w * 9 / 16) + 2 : r >= 1 ? Math.round((w - 2) / r + 2) : w;
+  // 칸 안 모양 — Wide·폴더 = 16:9(CSS 기본), Square = 정사각, Masonry = 그림 비율(늘 그림 전체 = agv-whole, Fill 잠김이라 cover 면 4:1 넘는 그림이 잘렸다 — Codex 12-09 ①)
+  const { w: boxW, h: boxH, r } = cardFrame(card.kind, shape, w, cellH, ratio);
   // 고른 카드는 태그 색 테두리를 쓰지 않는다 — 글자 위 style 이 .sel 의 라임 테두리를 덮어 태그 묶기에서 고른 표시가 안 보였다(Jay 11-26)
   return <article data-graph-card={card.id}
-    className={"cut-card ep-card ep-grid assets-folder-card agv-card" + (sel ? " sel" : "") + (dim ? " dim" : "") + (dragging ? " dragging" : "") + (off ? " deactivated" : "") + (fresh ? " fresh" : "")}
+    className={"cut-card ep-card ep-grid assets-folder-card agv-card" + (masonry ? " agv-whole" : "") + (sel ? " sel" : "") + (dim ? " dim" : "") + (dragging ? " dragging" : "") + (off ? " deactivated" : "") + (fresh ? " fresh" : "")}
     style={{ left: x, top: y, width: boxW, ...(boxW !== w || boxH !== cellH ? { marginLeft: (w - boxW) / 2, marginTop: (cellH - boxH) / 2 } : {}),
       ...(tone && !sel ? { borderColor: tone, boxShadow: `0 0 0 1.5px ${tone}88, 0 6px 18px rgba(0,0,0,.45)` } : {}) }}
     title={title}>
@@ -1520,7 +1528,9 @@ export function AssetGraphView(props: AssetGraphViewProps) {
       const hit = model.cards.filter((c) => {
         const pos = layout.cards.get(c.id);
         if (!pos) return false;
-        const cx = current.x + pos.x * current.z, cy = current.y + pos.y * current.z, hw = cardW * current.z / 2, hh = cardH * current.z / 2;
+        // 칸이 아니라 보이는 카드 틀로 — Masonry·Square 폴더 카드는 칸보다 작다(Codex 12-09 ②)
+        const frame = cardFrame(c.kind, cardShape, cardW, cardH, coverRatioOf(project, c));
+        const cx = current.x + pos.x * current.z, cy = current.y + pos.y * current.z, hw = frame.w * current.z / 2, hh = frame.h * current.z / 2;
         return cx + hw >= ax && cx - hw <= bx && cy + hh >= ay && cy - hh <= by;
       }).map((c) => c.id);
       setPicked((prev) => new Set([...(p.additive ? prev : []), ...hit]));
