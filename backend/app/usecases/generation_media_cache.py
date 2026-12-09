@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 
 from .. import repo
 from ..services import media_cache
+from ..services.media_types import IMAGE_EXTENSIONS
 from ..services.async_tools import to_thread_non_abandon
 
 
@@ -140,7 +141,9 @@ async def _cache_generation_media_outcome(
         # 같은 URL을 여러 에셋이 공유하거나 파일이 이전 실행에서 이미 내려받아졌어도,
         # DB가 아직 원격 URL이면 모든 행을 로컬 경로로 바꿔야 CDN 만료 뒤에도 실제로 살아남는다.
         if current_path != result.path:
-            thumb_path = result.path if is_image else None
+            # 썸네일을 만들 수 있는 그림만 썸네일 칸을 바꾼다 — .bin(SVG·확장자 없는 주소)으로 덮으면 카드가 깨진다(2026-12-09).
+            #  None 이면 COALESCE 로 CLI 썸네일(webp)이 남는다.
+            thumb_path = result.path if is_image and result.path.lower().endswith(IMAGE_EXTENSIONS) else None
             preserved_source = source_url or (requested_url if requested_url.startswith(("http://", "https://")) else None)
             cache_updates.append(
                 (kind, media_id, result.path, thumb_path, preserved_source)

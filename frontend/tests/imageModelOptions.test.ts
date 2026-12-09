@@ -220,17 +220,17 @@ describe("Nano Banana 3(2026-12-09 CLI 1.2.2 model get)", () => {
     expect(inferModelType("nano_banana_3")).toBe("image");
     expect(MODEL_DISPLAY_NAMES.nano_banana_3).toBe("Nano Banana 3");
   });
-  it("svg 는 늘 막고(허브가 못 연다) 옛 svg 값은 허용값으로 돌린다", () => {
-    const fmt = activeConstraints("nano_banana_3", {}).output_format;
-    expect([...fmt.allow]).toEqual(["png", "jpg", "webp"]);
-    expect(correctedOptions("nano_banana_3", [FMT], { output_format: "svg" }).output_format).not.toBe("svg");
-    const png = { output_format: "png" };
-    expect(correctedOptions("nano_banana_3", [FMT], png)).toBe(png);
+  it("svg 는 고를 수 있다(Jay 12-09 — 힉스필드 주소를 <img> 로 보인다), 보정도 svg 를 바꾸지 않는다", () => {
+    expect(activeConstraints("nano_banana_3", {}).output_format).toBeUndefined();
+    const svg = { output_format: "svg" };
+    expect(correctedOptions("nano_banana_3", [FMT], svg)).toBe(svg);
   });
-  it("jpg 일 때만 투명 배경을 막는다(CLI 규칙: 투명은 png·webp)", () => {
-    expect(activeConstraints("nano_banana_3", { output_format: "jpg" }).background.allow.has("transparent")).toBe(false);
+  it("jpg·svg 는 투명 배경을 막는다(CLI 규칙: 투명은 png·webp)", () => {
+    for (const format of ["jpg", "svg"]) {
+      expect(activeConstraints("nano_banana_3", { output_format: format }).background.allow.has("transparent")).toBe(false);
+      expect(correctedOptions("nano_banana_3", [FMT, BG], { output_format: format, background: "transparent" }).background).toBe("opaque");
+    }
     for (const format of ["png", "webp"]) expect(activeConstraints("nano_banana_3", { output_format: format }).background).toBeUndefined();
-    expect(correctedOptions("nano_banana_3", [FMT, BG], { output_format: "jpg", background: "transparent" }).background).toBe("opaque");
   });
   it("레퍼런스 개수: 이미지 14·영상 10(힉스필드 설명값)", () => {
     const of = (type: string, n: number) => Array.from({ length: n }, () => ({ type }));
