@@ -1,7 +1,7 @@
 // 새로 넣은 이미지 모델의 막히는 옵션 — R&D 제이/101 실측(2026-11-19)에서 드러난 것을 칸에서 막는다.
 //  Seedream 5.0 Pro width·height 지정은 생성 실패, Flash 는 무시, Pro remove_bg 는 효과 없음, GPT 2.6 frame_* 는 GIF 에서만, size 는 미확인.
 import { describe, expect, it } from "vitest";
-import { activeConstraints, correctedOptions, defaultOptions, isModelHiddenParam, paramGateAllows } from "../src/lib/useModels";
+import { ALLOWED, MODEL_DISPLAY_NAMES, activeConstraints, correctedOptions, defaultOptions, inferModelType, isModelHiddenParam, paramGateAllows } from "../src/lib/useModels";
 import { durationForReferences, durationRange, referenceCountError, videoReferenceError } from "../src/lib/spotlightPromptConfig";
 import type { ModelParam } from "../src/types";
 
@@ -209,6 +209,34 @@ describe("GPT Image 2.6 jpeg 는 투명 배경 불가(R&D: jpeg+transparent 는 
     const fixed = correctedOptions("gpt_image_2_6", [p("output_format", "string", "png", ["png", "jpeg"]), BG], { output_format: "jpeg", background: "transparent" });
     expect(fixed.background).toBe("opaque");
     expect(correctedOptions("gpt_image_2_6", [BG], { output_format: "png", background: "transparent" }).background).toBe("transparent");
+  });
+});
+
+describe("Nano Banana 3(2026-12-09 CLI 1.2.2 model get)", () => {
+  const FMT = p("output_format", "string", "png", ["png", "jpg", "webp", "svg"]);
+  const BG = p("background", "string|null", "auto", ["auto", "opaque", "transparent"]);
+  it("첫 자리(기본 이미지 모델) — Jay 12-09 2 와 순서를 바꿈, 이름은 Nano Banana 3", () => {
+    expect(ALLOWED.image.slice(0, 3)).toEqual(["nano_banana_3", "nano_banana_2_1", "nano_banana_flash"]);
+    expect(inferModelType("nano_banana_3")).toBe("image");
+    expect(MODEL_DISPLAY_NAMES.nano_banana_3).toBe("Nano Banana 3");
+  });
+  it("svg 는 늘 막고(허브가 못 연다) 옛 svg 값은 허용값으로 돌린다", () => {
+    const fmt = activeConstraints("nano_banana_3", {}).output_format;
+    expect([...fmt.allow]).toEqual(["png", "jpg", "webp"]);
+    expect(correctedOptions("nano_banana_3", [FMT], { output_format: "svg" }).output_format).not.toBe("svg");
+    const png = { output_format: "png" };
+    expect(correctedOptions("nano_banana_3", [FMT], png)).toBe(png);
+  });
+  it("jpg 일 때만 투명 배경을 막는다(CLI 규칙: 투명은 png·webp)", () => {
+    expect(activeConstraints("nano_banana_3", { output_format: "jpg" }).background.allow.has("transparent")).toBe(false);
+    for (const format of ["png", "webp"]) expect(activeConstraints("nano_banana_3", { output_format: format }).background).toBeUndefined();
+    expect(correctedOptions("nano_banana_3", [FMT, BG], { output_format: "jpg", background: "transparent" }).background).toBe("opaque");
+  });
+  it("레퍼런스 개수: 이미지 14·영상 10(힉스필드 설명값)", () => {
+    const of = (type: string, n: number) => Array.from({ length: n }, () => ({ type }));
+    expect(referenceCountError("nano_banana_3", [...of("image", 14), ...of("video", 10)])).toBeNull();
+    expect(referenceCountError("nano_banana_3", of("image", 15))).toContain("14개까지");
+    expect(referenceCountError("nano_banana_3", of("video", 11))).toContain("영상");
   });
 });
 

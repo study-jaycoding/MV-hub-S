@@ -7,8 +7,8 @@ import { spotlightParamLabel, spotlightValueLabel } from "../src/lib/spotlightPr
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Nano Banana 2.1", () => {
-  it("is an image model listed after Nano Banana 2, which stays the default", () => {
-    expect(ALLOWED.image.slice(0, 2)).toEqual(["nano_banana_flash", "nano_banana_2_1"]);
+  it("is an image model listed second (after Nano Banana 3, the default since 2026-12-09)", () => {
+    expect(ALLOWED.image.slice(0, 2)).toEqual(["nano_banana_3", "nano_banana_2_1"]);
     expect(inferModelType("nano_banana_2_1")).toBe("image");
   });
 

@@ -204,6 +204,7 @@ const REF_COUNT_LIMITS: Record<string, { image?: number; video?: number; audio?:
   seedance_2_0: { image: 9, video: 3 }, seedance_2_0_mini: { image: 9, video: 3 }, // 오디오 3개 한도는 validateSeedanceMode 가 따로 안내한다
   seedance_2_5: { image: 30 },
   nano_banana_2_lite: { image: 14 }, nano_banana_pro: { image: 14 },
+  nano_banana_3: { image: 14, video: 10 }, // 힉스필드 모델 설명 값(2026-12-09) — 견적·생성으로 경계는 재지 않았다
   seedream_5_5: { image: 10 }, seedream_v5_pro: { image: 10 }, seedream_5_0_flash: { image: 10 },
   // MAGI-2 — 힉스필드 모델 목록에 적힌 값(2026-11-27). 견적은 개수를 검사하지 않아(11장 통과) 실제 거절 경계는 재지 않았다.
   magi_2: { image: 10, video: 5, audio: 5 },

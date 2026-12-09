@@ -100,7 +100,7 @@ it("이미지 목록은 넓히지 않는다(설명이 없는 줄)", () => {
 
 it("이미지 목록(ALLOWED): GPT 2.6·Flare·Seedream 5.5·Pro·Flash·Lite 가 들어 있고, 타일은 3계열", () => {
   expect(ALLOWED.image).toEqual(expect.arrayContaining(["gpt_image_2_6", "gpt_image_2_6_flare", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"]));
-  expect(ALLOWED.image[0]).toBe("nano_banana_flash"); // 기본 모델은 그대로
+  expect(ALLOWED.image[0]).toBe("nano_banana_3"); // 기본 모델 — Jay 12-09 Nano Banana 2 와 순서를 바꿈
   expect(inferModelType("seedream_v5_pro")).toBe("image");
   expect(inferModelType("seedream_5_5")).toBe("image");
   bar("image", "seedream_5_5", ALLOWED.image.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
@@ -109,6 +109,8 @@ it("이미지 목록(ALLOWED): GPT 2.6·Flare·Seedream 5.5·Pro·Flash·Lite �
   expect(rowNames()).toEqual(["Seedream 5.5", "Seedream 5.0 Pro", "Seedream 5.0 Flash", "Seedream 5.0 Lite"]);
   act(() => tabs()[1].click());
   expect(rowNames()).toEqual(["GPT Image 2.6", "GPT Image 2.6 Flare", "GPT Image 2.5", "GPT Image 2"]);
+  act(() => tabs()[0].click());
+  expect(rowNames()).toEqual(["Nano Banana 3", "Nano Banana 2.1", "Nano Banana 2", "Nano Banana 2 Lite", "Nano Banana Pro"]);
 });
 
 it("이미지: 고른 모델이 GPT 계열이면 GPT 타일이 먼저 열린다", () => {
