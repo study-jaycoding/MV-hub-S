@@ -946,7 +946,7 @@ it("파일 격자 보기 창의 Masonry — 칸이 비율대로 · 썸네일이 
   expect(host.querySelector(".asset-cell")!.classList.contains("masonry")).toBe(true);
   // a.png 썸네일이 2:1 로 떴다 — 2×170 + 170 + 4 ≥ 400 → 꽉 찬 줄로 다시 짠다
   const img = host.querySelector<HTMLImageElement>('.asset-cell[data-idx="0"] img')!;
-  Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 200 } });
+  Object.defineProperties(img, { naturalWidth: { value: 400, configurable: true }, naturalHeight: { value: 200 } });
   await act(async () => { img.dispatchEvent(new Event("load")); });
   await settle();
   const h = 396 / 3;
@@ -960,6 +960,12 @@ it("파일 격자 보기 창의 Masonry — 칸이 비율대로 · 썸네일이 
   expect(cells()).toEqual([[`${2 * h4}px`, `${h4}px`], [`${(9 / 16) * h4}px`, `${h4}px`]]);
   const fits = () => [...host.querySelectorAll(".asset-cell")].map((cell) => cell.querySelector<HTMLImageElement>("img")?.style.objectFit);
   expect(fits()).toEqual(["cover", "contain"]);
+  // a.png 가 다시 4:1 로 떴다(Codex 12-10) — 혼자 줄 폭(400)을 넘어 400 ÷ 4 = 100px 로 낮아질 줄을 105px 로, 칸은 줄 폭까지 · 그 칸도 전체 보기
+  Object.defineProperties(img, { naturalWidth: { value: 1600 } });
+  await act(async () => { img.dispatchEvent(new Event("load")); });
+  await settle();
+  expect(cells()).toEqual([["400px", "105px"], [`${(9 / 16) * 170}px`, "170px"]]);
+  expect(fits()).toEqual(["contain", "contain"]);
   await pressView("Square");
   expect(fits()).toEqual(["cover", "cover"]);
   vi.restoreAllMocks();

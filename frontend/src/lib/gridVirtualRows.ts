@@ -49,6 +49,16 @@ export function masonryBreakBefore(ratioSum: number, count: number, ratio: numbe
   return (o.width - o.gap * (count - 1)) / ratioSum <= o.targetHeight * MASONRY_MAX_STRETCH ? "full" : "short";
 }
 
+// 꽉 찬 줄의 높이(폭에 맞춤). 한 장이 혼자 줄 폭을 넘으면(좁은 격자의 넓은 그림 — 4:1 이면 폭 420px 아래) 그래도 105px 까지 —
+//  그 칸은 줄 폭에서 멈추고(masonryRowWidths) 그림은 칸 안에 전체로 보인다(masonryCellCropped · Codex 12-10).
+export function masonryFullHeight(count: number, ratioSum: number, o: { width: number; targetHeight: number; gap: number }): number {
+  const height = Math.max(1, (o.width - o.gap * (count - 1)) / ratioSum);
+  return count === 1 && o.targetHeight > MASONRY_MIN_ROW_HEIGHT ? Math.max(height, MASONRY_MIN_ROW_HEIGHT) : height;
+}
+export const masonryRowWidths = (ratios: number[], height: number, width: number) => ratios.map((ratio) => Math.min(ratio * height, width));
+// 칸이 칸 비율보다 좁아졌다(위 한 장짜리 줄) — 그 칸도 전체 보기
+export const masonryCellCropped = (width: number, height: number, cellRatio: number) => width < height * cellRatio - 0.5;
+
 /** 생성 설정의 비율("16:9" · "9x16")을 가로 ÷ 세로로 — auto·없음·깨진 값은 null. */
 export function paramAspectRatio(params: Record<string, unknown> | null | undefined): number | null {
   const match = typeof params?.aspect_ratio === "string" ? /^\s*(\d+(?:\.\d+)?)\s*[:x×/]\s*(\d+(?:\.\d+)?)\s*$/.exec(params.aspect_ratio) : null;
@@ -99,8 +109,8 @@ export function buildGridRows(
     rowIndexOfNavRow.push(rows.length);
     const items = cur.map((i) => generations[i]);
     if (justify) {
-      const height = full ? Math.max(1, (justify.width - justify.gap * (cur.length - 1)) / ratioSum) : justify.targetHeight;
-      const widths = ratios.map((ratio) => ratio * height);
+      const height = full ? masonryFullHeight(cur.length, ratioSum, justify) : justify.targetHeight;
+      const widths = masonryRowWidths(ratios, height, justify.width);
       let x = 0;
       navCenters!.push(widths.map((width) => { const center = x + width / 2; x += width + justify.gap; return center; }));
       rows.push({ type: "cards", key: `c${navRow}`, items, height, widths });
