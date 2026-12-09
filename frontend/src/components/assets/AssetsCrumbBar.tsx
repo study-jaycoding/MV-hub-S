@@ -3,7 +3,7 @@ import { useT } from "../../lib/i18n";
 import { MEDIA_FILTER_OPTIONS } from "../../lib/mediaTypes";
 import { ASSET_COLOR_DOTS, ColorFilterDots } from "../common/ColorFilterDots";
 import { TagFilterPanel } from "../common/TagFilterPanel";
-import { ViewControls } from "../common/ViewControls";
+import { ViewControls, type GraphCardShape } from "../common/ViewControls";
 import { AssetSortMenu } from "./AssetSortMenu";
 import type { AssetSortDir, AssetSortField, AssetTypeFilter } from "./assetsViewModel";
 
@@ -54,6 +54,8 @@ export function AssetsCrumbBar({
   onSortDir,
   masonry,
   onSetMasonry,
+  graphLayout,
+  onGraphLayout,
 }: {
   tagPanelOpen: boolean;
   allTags: string[];
@@ -99,6 +101,8 @@ export function AssetsCrumbBar({
   onSortDir: (dir: AssetSortDir) => void;
   masonry?: boolean; // 보기 창 Layout 의 Masonry — onSetMasonry 를 준 때만(파일 격자, Jay 2026-10-30)
   onSetMasonry?: (on: boolean) => void;
+  graphLayout?: GraphCardShape; // 그래프 카드 모양(Jay 12-09) — 그래프일 때 보기 창 Layout = Square · Masonry · Wide
+  onGraphLayout?: (shape: GraphCardShape) => void;
 }) {
   const t = useT();
   // 미디어 타입 4점 슬라이더 — 메인 라이브러리 툴바(생성탭)와 동일 UI·동일 위치(좌측).
@@ -231,7 +235,8 @@ export function AssetsCrumbBar({
             viewMenu
             masonry={masonry}
             onSetMasonry={graphMode ? undefined : onSetMasonry}
-            hideLayout={graphMode}
+            graphLayout={graphLayout}
+            onGraphLayout={graphMode ? onGraphLayout : undefined}
             t={t}
           />
           <AssetSortMenu

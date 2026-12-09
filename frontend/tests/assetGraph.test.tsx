@@ -19,6 +19,7 @@ vi.mock("../src/components/assets/graph/assetGraphLayout", async (importOriginal
 
 import { api } from "../src/api";
 import { AssetGraphView, type AssetGraphViewProps } from "../src/components/assets/graph/AssetGraphView";
+import { ViewControls } from "../src/components/common/ViewControls";
 import { NONE_ANCHOR_ID, graphCards, keywordModel, keywordParts, litFrom, tagModel, groupModel } from "../src/components/assets/graph/assetGraphModel";
 import { layoutGraph } from "../src/components/assets/graph/assetGraphLayout";
 import { DEFAULT_GRAPH_SETTINGS, GRAPH_PLACES_MAX, parseGraphSettings, readGraphPlace, writeGraphPlace } from "../src/components/assets/graph/assetGraphStore";
@@ -300,6 +301,60 @@ describe("그래프 화면", () => {
     const kw = host.querySelector('[data-graph-anchor="kw:바디"]')!;
     expect(kw.textContent).toContain("3");
     expect(host.querySelector(".agv-stat")?.textContent).toContain("8");
+  });
+
+  // 카드 모양(Jay 12-09 — 보기 창 Layout Square · Masonry · Wide). 칸 = 배치가 쓰는 크기(폭 170), 카드는 칸 가운데에 제 모양으로
+  it("카드 모양 — Wide 는 지금 그대로 · Square 는 파일 카드 정사각(폴더 카드는 16:9 로 칸 가운데) · Masonry 는 썸네일이 뜨면 그림 비율대로", () => {
+    const folderPath = "assets/CH/매튜", loose = "assets/CH/가로_바디.png";
+    const cards = graphCards(true, [group(folderPath, matthew.slice(0, 2))], [file(loose)], []);
+    const el = (id: string) => host.querySelector<HTMLElement>(`[data-graph-card="${id}"]`)!;
+    const cover = (id: string) => el(id).querySelector<HTMLElement>(".ep-cover")!;
+
+    render({ cards });
+    for (const id of [folderPath, loose]) {
+      expect(el(id).style.width).toBe("170px");
+      expect(el(id).style.marginTop).toBe(""); // 지금 모양 그대로
+      expect(cover(id).style.aspectRatio).toBe("");
+    }
+
+    render({ cards, cardShape: "square" });
+    expect(cover(loose).style.aspectRatio).toBe("1");
+    expect(el(loose).style.marginTop).toBe(""); // 정사각 카드 = 칸 그대로
+    expect(cover(folderPath).style.aspectRatio).toBe(""); // 폴더 카드는 16:9
+    expect(el(folderPath).style.marginTop).toBe(`${(170 - (Math.round(170 * 9 / 16) + 2)) / 2}px`);
+
+    render({ cards, cardShape: "masonry" });
+    expect(cover(loose).style.aspectRatio).toBe("1"); // 아직 비율을 모른다 — 정사각
+    const img = document.createElement("img");
+    Object.defineProperty(img, "naturalWidth", { value: 200 });
+    Object.defineProperty(img, "naturalHeight", { value: 100 });
+    cover(loose).appendChild(img);
+    act(() => { img.dispatchEvent(new Event("load")); });
+    expect(cover(loose).style.aspectRatio).toBe("2");
+    expect(el(loose).style.width).toBe("170px");
+    expect(el(loose).style.marginTop).toBe(`${(170 - Math.round(168 / 2 + 2)) / 2}px`); // 가로 그림 = 칸 가운데로 낮아진다
+    expect(cover(folderPath).style.aspectRatio).toBe("");
+  });
+
+  it("그래프 보기 창 — Layout = Square · Masonry · Wide(List 자리), Split by date 없음, Masonry 면 Fill 잠김", () => {
+    const onGraphLayout = vi.fn();
+    const show = (graphLayout: "square" | "masonry" | "wide") => act(() => root.render(
+      <ViewControls fitContain={false} onToggleFit={vi.fn()} scale={1} onScale={vi.fn()} scaleMin={0.7} scaleMax={1.7} sizeTitle="크기"
+        layout="grid" groupByDate={false} onSelectLayout={vi.fn()} onToggleGroupByDate={vi.fn()} viewMenu graphLayout={graphLayout} onGraphLayout={onGraphLayout} />));
+    const items = () => [...host.querySelectorAll<HTMLButtonElement>(".vp-pop .vp-item")];
+    const item = (name: string) => items().find((b) => b.textContent === name)!;
+    const tap = (b: Element) => act(() => { b.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    show("wide");
+    tap(host.querySelector(".vp-btn")!);
+    expect(items().map((b) => b.textContent).slice(0, 3)).toEqual(["Square", "Masonry", "Wide"]);
+    expect(item("Wide").getAttribute("aria-checked")).toBe("true"); // 처음 값 = 지금 모양
+    expect(items().some((b) => b.textContent === "Split by date" || b.textContent === "List")).toBe(false);
+    expect(item("Fill").disabled).toBe(false);
+    tap(item("Square"));
+    expect(onGraphLayout).toHaveBeenLastCalledWith("square");
+    show("masonry");
+    expect(item("Masonry").getAttribute("aria-checked")).toBe("true");
+    expect(item("Fill").disabled).toBe(true);
   });
 
   it("키워드를 누르면 이어진 카드만 그대로·나머지 흐리게, 다시 누르면 풀린다 · 다시 열면 고른 것이 그대로", async () => {
