@@ -39,7 +39,8 @@ describe("카드 재사용 단추 정렬", () => {
     expect(px(grip, "top")).toBe(px(tl, "top") + px(btn, "height") + gap);
   });
 
-  // Masonry 의 좁은 카드(Jay 2026-12-09 안1) — 폭 두 단계(118·88px) + 좁고 낮은 칸(118px·130px 이하). 숫자는 12-09 격리 실측의 칸 크기
+  // Masonry 의 좁은 카드·낮은 카드(Jay 2026-12-09 안1 + Codex 리뷰 반영) — 폭 두 단계(118·88px) + 낮은 칸 단계.
+  // 칸 크기는 12-09 격리 실측(실데이터 복사본, 창 1500·1200·1000 × 배율 0.7·1)에서 나온 값이다.
   const section = (head: string) => {
     const at = gen.indexOf(head);
     if (at < 0) throw new Error(`규칙 없음: ${head}`);
@@ -47,53 +48,137 @@ describe("카드 재사용 단추 정렬", () => {
     return narrow.slice(0, narrow.indexOf("\n}") + 2);
   };
   const NAME_TAG = 17; // 아래 변의 폴더 이름표(.card-folder, 130px 이하 글자 10px) 높이 — 실측
-  // 칸 하나에 위 두 줄(S·T·C / ⠿·ⓘ)과 아래 단추 두 줄이 겹치지 않고 들어가는지 — w·h 는 그 단계가 켜지는 가장 작은 칸
-  const fits = (o: { w: number; h: number; tl: string; btn: string; grip: string; pad: number; info: number; icon: number; bottomBtn: number; bottomGap: number; tagGap: number }) => {
-    const rowTop = px(o.tl, "top") + px(o.btn, "height") + px(o.tl, "gap");
-    expect(px(o.grip, "top")).toBe(rowTop); // ⠿ 는 S 줄 바로 밑
-    expect(px(o.grip, "left")).toBe(px(o.tl, "left"));
-    expect(px(o.grip, "width")).toBe(px(o.btn, "width"));
-    expect(o.pad + o.info).toBe(rowTop); // ⓘ 는 ⠿ 와 같은 높이
-    expect(px(o.tl, "left") + 3 * px(o.btn, "width") + 2 * px(o.tl, "gap")).toBeLessThanOrEqual(o.w); // S·T·C 가 칸 안
-    expect(px(o.grip, "left") + px(o.grip, "width")).toBeLessThan(o.w - o.pad - o.icon); // 같은 줄의 ⠿ 와 ⓘ 가 안 겹친다
-    expect(2 * o.bottomBtn + o.bottomGap).toBeLessThanOrEqual(o.w - 2 * o.pad); // 아래 두 칸
-    const gridTop = o.h - o.pad - o.tagGap - (2 * o.bottomBtn + o.bottomGap); // 이름표 바로 위에 놓인 아래 두 줄의 윗변
-    expect(rowTop + o.icon).toBeLessThanOrEqual(gridTop);
+  // --tlb: min(Apx, (100cqw - Bpx) / 3) — 칸 폭 w 에서의 S·T·C 단추 크기
+  const tlb = (body: string, w: number) => {
+    const m = /--tlb: min\((\d+)px, \(100cqw - (\d+)px\) \/ 3\)/.exec(body);
+    if (!m) throw new Error(`--tlb 없음: ${body.slice(0, 120)}`);
+    return Math.min(Number(m[1]), (w - Number(m[2])) / 3);
+  };
+  // calc(Npx + var(--tlb)) 의 N
+  const plusTlb = (decl: string, prop: string) => {
+    const m = new RegExp(`${prop}: calc\\((\\d+)px \\+ var\\(--tlb\\)\\)`).exec(decl);
+    if (!m) throw new Error(`${prop} calc 없음: ${decl.slice(0, 120)}`);
+    return Number(m[1]);
+  };
+  type Fit = { w: number; h: number; top: number; left: number; gap: number; btn: number; gripTop: number; gripLeft: number; gripW: number;
+    pad: number; infoTop: number; icon: number; bottomW: number; bottomH: number; tagGap: number };
+  // 칸 하나에 위 줄(S·T·C / ⠿ · ⓘ)과 아래 단추(오른쪽 정렬)가 칸 안에, 서로·이름표와 겹치지 않고 들어가는지.
+  const fits = (o: Fit) => {
+    const rowTop = o.top + o.btn + o.gap;
+    expect(o.gripTop).toBeCloseTo(rowTop, 6); // ⠿ 는 S 줄 바로 밑
+    expect(o.gripLeft).toBe(o.left);
+    expect(o.gripW).toBeCloseTo(o.btn, 6);
+    const stcRight = o.left + 3 * o.btn + 2 * o.gap;
+    expect(stcRight).toBeLessThanOrEqual(o.w); // S·T·C 가 칸 안
+    const infoLeft = o.w - o.pad - o.icon;
+    if (o.infoTop === o.pad) expect(stcRight).toBeLessThanOrEqual(infoLeft); // ⓘ 가 첫 줄이면 S·T·C 오른쪽
+    else {
+      expect(o.infoTop).toBeCloseTo(rowTop, 6); // ⓘ 가 둘째 줄이면 ⠿ 와 같은 높이
+      expect(o.gripLeft + o.gripW).toBeLessThan(infoLeft);
+    }
+    expect(o.bottomW).toBeLessThanOrEqual(o.w - 2 * o.pad);
+    const bottomTop = o.h - o.pad - o.tagGap - o.bottomH; // 이름표 바로 위에 놓인 아래 단추의 윗변
+    expect(o.infoTop + o.icon).toBeLessThanOrEqual(bottomTop); // ⓘ(오른쪽)와 아래 단추(오른쪽)
+    if (o.w - o.pad - o.bottomW < o.gripLeft + o.gripW) expect(o.gripTop + o.gripW).toBeLessThanOrEqual(bottomTop); // 아래 줄이 ⠿ 쪽까지 닿으면
     expect(o.tagGap + o.pad).toBeGreaterThanOrEqual(NAME_TAG);
   };
   const base130 = section("@container (max-width: 130px)");
   const base155 = section("@container (max-width: 155px)");
   const BTN155 = px(block(base155, /\.ov-bottom \.ov-icon \{([^}]*)\}/), "width");
   const GAP155 = px(block(base155, /\.ov-bottom \{([^}]*)\}/), "gap");
-  const TAG130 = px(block(base130, /\.card-thumb:has\(> \.card-bottom\) \.ov-bottom \{([^}]*)\}/), "margin-bottom");
+  const LINEAGE = px(block(base155, /\.ov-lineage \{([^}]*)\}/), "min-width"); // 가계 단추 최소 폭(155px 이하) — 낮은 칸에서도 그대로
+  const LINEAGE_WIDE = px(block(gen, /\n\.ov-lineage \{([^}]*)\}/), "min-width"); // 155px 보다 넓은 칸은 기본 규칙
+  // S·C·⠿ 의 크기가 정말 --tlb 를 쓰는지(계산한 값을 실제 단추에 잇는다)
+  const usesTlb = (body: string) => {
+    for (const re of [/\.card-thumb \.card-sf, \.card-thumb \.card-cm \{([^}]*)\}/, /\.card-thumb \.card-drag-grip \{([^}]*)\}/]) {
+      expect(block(body, re)).toMatch(/(?:^|[;{\s])width: var\(--tlb\);/);
+      expect(block(body, re)).toMatch(/(?:^|[;{\s])height: var\(--tlb\);/);
+    }
+  };
+  const TAG = "\\.gen-vrow-masonry \\.card-thumb:has\\(> \\.card-bottom > :nth-child\\(n\\)\\) \\.ov-bottom \\{([^}]*)\\}";
+  const TAG130 = px(block(base130, new RegExp(TAG)), "margin-bottom");
+  const w1 = section("@container (max-width: 118px) {");
+  const w2 = section("@container (max-width: 88px)");
+  const low = section("@container (max-height: 118px) or ((max-width: 118px) and (max-height: 130px))");
+  const lowNarrow = section("@container (max-width: 118px) and (max-height: 130px)");
 
   it("아래 단추가 한 줄에 안 들어가는 카드(118px 이하) — 두 개씩 두 줄, ⓘ 는 ⠿ 높이 · 130px 보다 높은 가장 좁은 칸(89×131)에 들어간다", () => {
-    const body = section("@container (max-width: 118px) {");
-    expect(block(body, /\.ov-bottom \{([^}]*)\}/)).toMatch(/grid-template-columns: repeat\(2, auto\)/);
-    fits({ w: 89, h: 131, tl: block(base130, /\.card-tl \{([^}]*)\}/) + block(gen, /\n\.card-tl \{([^}]*)\}/),
-      btn: block(base130, /\.card-sf, \.card-cm \{([^}]*)\}/),
-      grip: block(base130, /\.card-drag-grip \{([^}]*)\}/) + block(gen, /\n\.card-drag-grip \{([^}]*)\}/), // 130px 규칙에 없는 left 는 보통 규칙에서
-      pad: px(block(gen, /\n\.thumb-overlay \{([^}]*)\}/), "padding"), info: px(block(body, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top"),
-      icon: px(block(base155, /\.ov-top \.ov-icon, \.ov-bottom \.ov-icon \{([^}]*)\}/), "width"), bottomBtn: BTN155, bottomGap: GAP155, tagGap: TAG130 });
+    expect(block(w1, /\.ov-bottom \{([^}]*)\}/)).toMatch(/grid-template-columns: repeat\(2, auto\)/);
+    const tl = block(base130, /\.card-tl \{([^}]*)\}/) + block(gen, /\n\.card-tl \{([^}]*)\}/);
+    const btn = px(block(base130, /\.card-sf, \.card-cm \{([^}]*)\}/), "width");
+    const grip = block(base130, /\.card-drag-grip \{([^}]*)\}/) + block(gen, /\n\.card-drag-grip \{([^}]*)\}/); // 130px 규칙에 없는 left 는 보통 규칙에서
+    const pad = px(block(gen, /\n\.thumb-overlay \{([^}]*)\}/), "padding");
+    fits({ w: 89, h: 131, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, gripTop: px(grip, "top"), gripLeft: px(grip, "left"),
+      gripW: px(grip, "width"), pad, infoTop: pad + px(block(w1, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top"),
+      icon: px(block(base155, /\.ov-top \.ov-icon, \.ov-bottom \.ov-icon \{([^}]*)\}/), "width"),
+      bottomW: LINEAGE + GAP155 + BTN155, bottomH: 2 * BTN155 + GAP155, tagGap: TAG130 });
   });
 
-  it("S·T·C 도 안 들어가는 카드(88px 이하) — 130px 보다 높은 가장 좁은 9:16(74×131)에 들어간다", () => {
-    const body = section("@container (max-width: 88px)");
-    fits({ w: 74, h: 131, tl: block(body, /\.card-tl \{([^}]*)\}/), btn: block(body, /\.card-sf, \.card-cm \{([^}]*)\}/),
-      grip: block(body, /\.card-drag-grip \{([^}]*)\}/), pad: px(block(body, /\.thumb-overlay \{([^}]*)\}/), "padding"),
-      info: px(block(body, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top"), icon: px(block(body, /\.ov-top \.ov-icon \{([^}]*)\}/), "width"),
-      bottomBtn: BTN155, bottomGap: GAP155, tagGap: TAG130 });
+  it("S·T·C 도 안 들어가는 카드(88px 이하) — 9:16(74×131)과 아주 길쭉한 칸(60×140)에 들어간다(단추가 칸 폭에 맞춰 줄어든다)", () => {
+    const tl = block(w2, /\.card-thumb \.card-tl \{([^}]*)\}/);
+    const grip = block(w2, /\.card-thumb \.card-drag-grip \{([^}]*)\}/);
+    const pad = px(block(w2, /\.thumb-overlay \{([^}]*)\}/), "padding");
+    for (const [w, h] of [[74, 131], [60, 140]]) {
+      const btn = tlb(w2, w);
+      fits({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, gripTop: plusTlb(grip, "top") + btn, gripLeft: px(grip, "left"),
+        gripW: btn, pad, infoTop: pad + plusTlb(block(w2, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top") + btn,
+        icon: px(block(w2, /\.ov-top \.ov-icon \{([^}]*)\}/), "width"),
+        bottomW: LINEAGE + GAP155 + BTN155, bottomH: 2 * BTN155 + GAP155, tagGap: TAG130 });
+    }
+    expect(tlb(w2, 74)).toBe(19);
+    usesTlb(w2);
   });
 
-  it("좁고 낮은 칸(118px·130px 이하) — 가장 작은 배율의 9:16(실측 57×103)에 다 들어가고, 높이는 Masonry 칸만 잰다", () => {
-    const body = section("@container (max-width: 118px) and (max-height: 130px)");
-    const icon = block(body, /\.ov-top \.ov-icon, \.ov-bottom \.ov-icon \{([^}]*)\}/);
-    fits({ w: 57, h: 103, tl: block(body, /\.card-tl \{([^}]*)\}/), btn: block(body, /\.card-sf, \.card-cm \{([^}]*)\}/),
-      grip: block(body, /\.card-drag-grip \{([^}]*)\}/), pad: px(block(body, /\.thumb-overlay \{([^}]*)\}/), "padding"),
-      info: px(block(body, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top"), icon: px(icon, "width"),
-      bottomBtn: px(icon, "width"), bottomGap: px(block(body, /\.ov-bottom \{([^}]*)\}/), "gap"),
-      tagGap: px(block(body, /\.card-thumb:has\(> \.card-bottom\) \.ov-bottom \{([^}]*)\}/), "margin-bottom") });
+  it("낮은 칸 — 가장 작은 배율의 좁은 칸(57×103·52×94)과 폭 118px 넘는 낮은 칸(131×97·173×82)에 다 들어가고, 높이는 Masonry 칸만 잰다", () => {
+    const tl = block(low, /\.card-thumb \.card-tl \{([^}]*)\}/);
+    const grip = block(low, /\.card-thumb \.card-drag-grip \{([^}]*)\}/);
+    const pad = px(block(low, /\.thumb-overlay \{([^}]*)\}/), "padding");
+    const icon = px(block(low, /\.ov-top \.ov-icon, \.card-thumb \.ov-bottom \.ov-icon \{([^}]*)\}/), "width");
+    const gap = px(block(low, /\.card-thumb \.ov-bottom \{([^}]*)\}/), "gap");
+    const tagGap = px(block(low, new RegExp(TAG)), "margin-bottom");
+    for (const [w, h] of [[57, 103], [52, 94], [131, 97], [173, 82]]) {
+      const btn = tlb(low, w);
+      const narrow = w <= 118;
+      fits({ w, h, top: px(tl, "top"), left: px(tl, "left"), gap: px(tl, "gap"), btn, gripTop: plusTlb(grip, "top") + btn, gripLeft: px(grip, "left"),
+        gripW: btn, pad, infoTop: narrow ? pad + plusTlb(block(lowNarrow, /\.ov-top \.ov-info \{([^}]*)\}/), "margin-top") + btn : pad, icon,
+        bottomW: narrow ? LINEAGE + gap + icon : (w <= 155 ? LINEAGE : LINEAGE_WIDE) + 3 * (gap + icon), bottomH: narrow ? 2 * icon + gap : icon, tagGap });
+    }
+    usesTlb(low);
+    // NAME_TAG(17px)는 130px 규칙의 작은 이름표 높이 — 130px 보다 넓은 낮은 칸도 같은 크기로 줄여야 한다
+    expect(block(low, /\.card-thumb \.card-folder \{([^}]*)\}/).trim()).toBe(block(base130, /\.card-folder \{([^}]*)\}/).trim());
+    expect(block(low, /\.card-thumb \.card-here \{([^}]*)\}/).trim()).toBe(block(base130, /\.card-here \{([^}]*)\}/).trim());
+    expect(tlb(low, 60)).toBe(16); // 60px 까지는 16px, 그보다 좁으면 오른쪽 여백 4px 를 남기고 함께 줄어든다
+    expect(tlb(low, 52)).toBeCloseTo(40 / 3, 6);
     expect(gen).toMatch(/\n\.gen-grid \.gen-vrow-masonry \.card\.card-grid > \.card-clip > \.card-thumb \{[^}]*container-type: size;/);
+  });
+
+  it("@소스·상태 배지 — Masonry 의 좁은·낮은 칸은 단추가 뜰 때 배지가 비키고, 아래 여백은 이름표 하나만큼(기존 44·70px 규칙을 이긴다)", () => {
+    const b168 = section("@container (max-width: 168px)");
+    for (const body of [b168, low]) {
+      const hide = /([^{}]*)\{ visibility: hidden; \}/.exec(body);
+      expect(hide?.[1]).toMatch(/\.card-thumb:hover > \.card-bottom > :not\(:last-child\)/);
+      expect(hide?.[1]).toMatch(/\.card\.selected \.card-thumb > \.card-bottom > :not\(:last-child\)/);
+      expect(hide?.[1]).toMatch(/\.card-thumb:focus-within > \.card-bottom > :not\(:last-child\)/);
+    }
+    // 기존 44·70px 규칙(:nth-child(2)·(3), 특이도 0,4,0)보다 .gen-vrow-masonry 만큼 높고(0,5,0), 같은 선택자끼리는 뒤가 이긴다 — 168px → 130px(15) → 낮은 칸(13) 순서
+    expect(gen).toMatch(/\n\.card-thumb:has\(> \.card-bottom > :nth-child\(3\)\) \.ov-bottom \{ margin-bottom: 70px; \}/);
+    const at = (s: string) => gen.indexOf(s);
+    expect(at("@container (max-width: 168px)")).toBeGreaterThan(at(":nth-child(3)) .ov-bottom { margin-bottom: 70px; }"));
+    expect(at("@container (max-width: 130px)")).toBeGreaterThan(at("@container (max-width: 168px)"));
+    expect(at("@container (max-height: 118px)")).toBeGreaterThan(at("@container (max-width: 130px)"));
+    expect(px(block(b168, new RegExp(TAG)), "margin-bottom")).toBe(18);
+    expect(TAG130).toBe(15);
+  });
+
+  it("좁은·낮은 칸 단계는 생성 카드만 — 어셋 칸(.asset-media) 선택자가 없다", () => {
+    for (const body of [w1, w2, low, lowNarrow]) {
+      expect(body).not.toMatch(/asset-media/);
+      // 머리(@container … {) 뒤 규칙마다 쉼표로 나뉜 선택자 하나하나 — 주석을 빼고, 여러 줄에 걸친 선택자 목록도 통째로
+      const inner = body.slice(body.indexOf("{") + 1).replace(/\/\*[\s\S]*?\*\//g, "");
+      const selectors = [...inner.matchAll(/([^{}]+)\{/g)].flatMap((m) => m[1].split(",").map((s) => s.trim()));
+      expect(selectors.length).toBeGreaterThan(0); // 좁은 낮은 칸 블록(ⓘ 내리기)은 규칙이 하나다
+      for (const s of selectors) expect(s).toMatch(/^(\.card-thumb|\.gen-vrow-masonry) /);
+    }
   });
 
   it("Ctrl 카드 — 단추 하나하나가 아니라 S·T·C 묶음과 ⠿ 에 같은 배율", () => {
