@@ -28,7 +28,7 @@ describe("어셋 Masonry 줄 계산", () => {
     expect([square.rows.map((row) => row.type === "cards" && row.idxs), square.navCenters]).toEqual([[[0, 1, 2], [3]], undefined]);
   });
 
-  it("넓은 그림이 줄을 89px 아래로 낮추면 다음 줄로 — 생성 줄 계산과 같은 규칙(gridVirtualRows masonryBreakBefore, Codex 12-10)", () => {
+  it("넓은 그림이 줄을 105px 아래로 낮추면 다음 줄로 — 생성 줄 계산과 같은 규칙(gridVirtualRows masonryBreakBefore, Codex 12-10)", () => {
     const files = ["w1", "w2", "w3", "n", "x"].map((n) => file(n));
     Object.assign(ratioBy, { w1: 16 / 9, w2: 16 / 9, w3: 16 / 9, n: 9 / 16, x: 4 });
     const cards = buildAssetRows(files, 3, false, justify(800, 119, 4)).rows.filter((row) => row.type === "cards");
