@@ -119,6 +119,8 @@
   object-fit: contain;
 }
 .card:hover .card-thumb img, .card:hover .card-thumb video { transform: scale(1.05); }
+/* Masonry 의 전체 보기 카드(칸보다 좁은 그림)는 hover 확대 없음 — 칸 높이에 맞춘 그림이 확대되면 위아래가 잘린다(Codex 12-10) */
+.gen-vrow-masonry .card.contain:hover .card-thumb img, .gen-vrow-masonry .card.contain:hover .card-thumb video { transform: none; }
 .thumb-placeholder {
   width: 100%; height: 100%;
   display: flex; flex-direction: column; align-items: center; justify-content: center;

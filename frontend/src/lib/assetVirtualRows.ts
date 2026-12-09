@@ -2,6 +2,7 @@
 // 화면에 보이는 셀만 마운트하도록, 파일 배열을 (날짜 헤더 행 + 카드 행)의 순서열로 변환한다.
 // 선택이 인덱스 기반(Set<number>)이라 navGrid 도 파일 인덱스 행렬로 둔다.
 import { dayInfoFromEpochSeconds } from "./dateGroups";
+import { masonryBreakBefore } from "./gridVirtualRows";
 import type { AssetNode } from "../types";
 
 export type AssetVirtualRow =
@@ -79,10 +80,12 @@ export function buildAssetRows(
       }
     }
     if (!justify && cur.length >= cols) flush();
+    const ratio = justify ? justify.ratioOf(files[i]) : 0;
+    const early = justify ? masonryBreakBefore(ratioSum, cur.length, ratio, justify) : null; // 넓은 그림이 줄을 89px 아래로 낮추면 다음 줄로
+    if (early) flush(early === "full");
     posByIdx[i] = { navRow: navGrid.length, col: cur.length };
     cur.push(i);
     if (justify) {
-      const ratio = justify.ratioOf(files[i]);
       ratios.push(ratio);
       ratioSum += ratio;
       if (ratioSum * justify.targetHeight + justify.gap * (cur.length - 1) >= justify.width) flush(true);
