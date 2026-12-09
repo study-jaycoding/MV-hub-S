@@ -135,13 +135,13 @@ it("영상 목록(ALLOWED): Jay 가 고른 10개가 들어 있고 타일은 7계
   expect(ALLOWED.video.slice(0, 3)).toEqual(["seedance_2_5", "seedance_2_0", "seedance_2_0_mini"]); // 기본 모델은 그대로
   for (const code of added) expect(inferModelType(code)).toBe("video");
   bar("video", "seedance_2_5", ALLOWED.video.map((code) => m(code, MODEL_DISPLAY_NAMES[code] ?? code)));
-  // 계열 순서 = Jay 11-27 시안(Seedance·MAGI·MiniMax·Kling·Google·Wan) + 12-08 Happy Wan 은 MAGI 오른쪽
-  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "MAGI", "Happy Wan", "MiniMax", "Kling", "Gemini Omni", "Wan"]);
+  // 계열 순서 = Jay 11-27 시안(Seedance·MAGI·MiniMax·Kling·Google·Wan) + 12-08 Happy Wan 추가 → 12-09 Jay 가 MAGI 와 자리 바꿈
+  expect(tabs().map((t) => t.getAttribute("aria-label"))).toEqual(["Seedance", "Happy Wan", "MAGI", "MiniMax", "Kling", "Gemini Omni", "Wan"]);
   expect(rowNames()).toEqual(["Seedance 2.5", "Seedance 2.0", "Seedance 2.0 Fast", "Seedance 2.0 Mini"]); // 2.0 은 Fast 변형 줄이 따로
   const rowsOf = (i: number) => { act(() => tabs()[i].click()); return rowNames(); };
-  expect(rowsOf(1)).toEqual(["MAGI-2"]);
-  expect(rowsOf(2)).toEqual(["Happy Wan", "Happy Wan Prime"]);
+  expect(rowsOf(1)).toEqual(["Happy Wan", "Happy Wan Prime"]);
   expect(host.querySelectorAll(".sl-dropdown .sl-dd-item.has-ic svg.sl-fam-ic")).toHaveLength(2); // 줄마다 Happy Wan 아이콘
+  expect(rowsOf(2)).toEqual(["MAGI-2"]);
   expect(rowsOf(3)).toEqual(["MiniMax H3", "MiniMax H3 Max"]);
   expect(rowsOf(4)).toEqual(["Kling 4.0", "Kling 4.0 Flash"]);
   expect(rowsOf(5)).toEqual(["Gemini Omni Flash 1.2"]);

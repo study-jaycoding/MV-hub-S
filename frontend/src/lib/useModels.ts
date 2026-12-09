@@ -28,7 +28,7 @@ import { audioModelBlocked, audioParamsError, isTtsModel, isVideoVoiceModel, req
 //   ai_stylist/skin_enhancer/shots 변형도 표시명은 "Nano Banana Pro"지만 프리셋 전용(프롬프트 없음)이라 일반 드롭다운엔 제외.
 export const ALLOWED: Record<"image" | "video" | "audio", string[]> = {
   image: ["nano_banana_3", "nano_banana_2_1", "nano_banana_flash", "nano_banana_2_lite", "nano_banana_pro", "gpt_image_2_6", "gpt_image_2_6_flare", "gpt_image_2_5", "gpt_image_2", "seedream_5_5", "seedream_v5_pro", "seedream_5_0_flash", "seedream_v5_lite"],
-  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "magi_2", "happy_wan", "happy_wan_prime", "minimax_h3", "minimax_h3_max", "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
+  video: ["seedance_2_5", "seedance_2_0", "seedance_2_0_mini", "happy_wan", "happy_wan_prime", "magi_2", "minimax_h3", "minimax_h3_max", "kling4_0", "kling_4_0_flash", "gemini_omni_flash_1_2", "wan3_0", "wan3_0_prime"],
   audio: ["seed_audio", "elevenlabs_v4", "elevenlabs_v4_turbo", "text2speech_v2", "qwen_audio_tts"],
 };
 
