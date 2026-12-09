@@ -219,19 +219,21 @@ const GPT_JPEG_NO_TRANSPARENT: ParamConstraint = {
   allow: ["auto", "opaque"],
   note: "jpeg 는 투명 배경을 담을 수 없습니다 (투명은 png·webp·gif 에서).",
 };
-// Nano Banana 3 — 허브는 .svg 결과를 열지 못한다(media_types 에 없음·assets.get_file 415). 투명은 png·webp 만(CLI 규칙, 2026-12-09 model get).
-const NB3_NO_SVG: ParamConstraint = {
-  whenParam: "output_format", whenEquals: "", always: true,
-  param: "output_format",
-  allow: ["png", "jpg", "webp"],
-  note: "SVG 결과는 MV Hub 에서 열 수 없어 고를 수 없습니다.",
-};
+// Nano Banana 3 — 투명은 png·webp 만(CLI 규칙, 2026-12-09 model get). svg 는 연다(Jay 12-09): 카드는 힉스필드 webp 썸네일,
+//  크게 보기는 힉스필드 주소를 <img> 로 보인다 — 어셋 복사·리졸브 보내기는 svg 를 아직 못 한다.
 const NB3_JPG_NO_TRANSPARENT: ParamConstraint = {
   whenParam: "output_format",
   whenEquals: "jpg",
   param: "background",
   allow: ["auto", "opaque"],
   note: "jpg 는 투명 배경을 담을 수 없습니다 (투명은 png·webp 에서).",
+};
+const NB3_SVG_NO_TRANSPARENT: ParamConstraint = {
+  whenParam: "output_format",
+  whenEquals: "svg",
+  param: "background",
+  allow: ["auto", "opaque"],
+  note: "svg 는 투명 배경을 고를 수 없습니다 (투명은 png·webp 에서).",
 };
 export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
   seedance_2_0: [
@@ -250,7 +252,7 @@ export const MODEL_CONSTRAINTS: Record<string, ParamConstraint[]> = {
   // GPT Image 2.6 — jpeg 는 투명을 못 담는다: jpeg+transparent 는 힉스필드에서 **사유 없이 실패**했다(2026-11-19 R&D 시험, png·webp·gif 는 정상).
   gpt_image_2_6: [GPT_JPEG_NO_TRANSPARENT],
   gpt_image_2_6_flare: [GPT_JPEG_NO_TRANSPARENT],
-  nano_banana_3: [NB3_NO_SVG, NB3_JPG_NO_TRANSPARENT],
+  nano_banana_3: [NB3_JPG_NO_TRANSPARENT, NB3_SVG_NO_TRANSPARENT],
 };
 
 // ── 조건부 파라미터 게이트 ────────────────────────────────────────────────

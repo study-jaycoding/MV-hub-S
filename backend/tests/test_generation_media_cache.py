@@ -108,6 +108,31 @@ class GenerationMediaCacheTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["bytes_cached"], 35)
         self.assertEqual(result["failure_codes"], {"remote_unavailable": 1})
 
+    async def test_svg_or_extensionless_image_keeps_cli_thumbnail(self):
+        # 2026-12-09: SVG 는 .bin 으로 보관된다 — 썸네일 칸을 .bin 으로 덮으면 media-thumb 가 못 만들어 카드가 깨졌다
+        from app import repo
+        from app.services import media_cache
+        from app.usecases import generation_media_cache
+
+        svg = "https://cdn.example.com/hf_1.svg"
+        generation_row = {
+            "assets": [{"id": "asset-svg", "file_path": svg, "type": "image"}],
+            "references": [],
+        }
+        with (
+            patch.object(
+                media_cache,
+                "cache_url_result",
+                new=AsyncMock(return_value=media_cache.MediaCacheResult("/media/ab/abc.bin", "cached", 2)),
+            ),
+            patch.object(media_cache, "local_media_exists", return_value=True),
+            patch.object(repo, "update_asset_cache") as update_asset_cache,
+            patch.object(repo, "update_reference_cache"),
+        ):
+            await generation_media_cache.cache_generation_media(generation_row)
+
+        update_asset_cache.assert_called_once_with("asset-svg", "/media/ab/abc.bin", None, svg)
+
     async def test_cache_generation_skips_already_local_media_without_download(self):
         from app import repo
         from app.services import media_cache
