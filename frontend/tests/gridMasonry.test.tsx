@@ -143,11 +143,14 @@ describe("격자(ThumbnailGrid) — Masonry 칸", () => {
       [["g1", Math.round(h1 * 16 / 9), Math.round(h1)], ["g2", Math.round(h1), Math.round(h1)]],
       [["g3", Math.round(h2 * 9 / 16), Math.round(h2)], ["g4", Math.round(h2), Math.round(h2)], ["g5", Math.round(h2 * 21 / 9), Math.round(h2)]],
     ]);
-    // g4 의 썸네일이 2:1 로 떴다 — load 는 올라오지 않는다(격자가 잡기 단계로 듣는다)
-    const img = document.createElement("img");
-    Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 200 } });
-    host.querySelector('.gen-cell[data-id="g4"]')!.appendChild(img);
-    act(() => { img.dispatchEvent(new Event("load")); });
+    // 카드 썸네일(.card-thumb 바로 밑)이 w×h 로 떴다 — load 는 올라오지 않는다(격자가 잡기 단계로 듣는다)
+    const loadThumb = (id: string, w: number, h: number, into = ".card-thumb") => {
+      const img = document.createElement("img");
+      Object.defineProperties(img, { naturalWidth: { value: w }, naturalHeight: { value: h } });
+      host.querySelector(`.gen-cell[data-id="${id}"] ${into}`)!.appendChild(img);
+      act(() => { img.dispatchEvent(new Event("load")); });
+    };
+    loadThumb("g4", 400, 200); // 설정 없음 → 2:1
     flushFrames();
     const h3 = 396 / (9 / 16 + 2);
     expect(rowsShown()).toEqual([
@@ -155,11 +158,21 @@ describe("격자(ThumbnailGrid) — Masonry 칸", () => {
       [["g3", Math.round(h3 * 9 / 16), Math.round(h3)], ["g4", Math.round(h3 * 2), Math.round(h3)]],
       [["g5", Math.round(170 * 21 / 9), 170]], // 끝난 줄 — 목표 높이
     ]);
-    // 설정 비율이 있는 카드는 잰 값보다 설정이 앞선다(다시 짜지 않는다)
-    const other = document.createElement("img");
-    Object.defineProperties(other, { naturalWidth: { value: 100 }, naturalHeight: { value: 400 } });
-    host.querySelector('.gen-cell[data-id="g1"]')!.appendChild(other);
-    act(() => { other.dispatchEvent(new Event("load")); });
+    // 설정 비율과 같게 뜬 카드는 다시 짜지 않는다 · 생성 중 로고(.thumb-placeholder 안)는 카드 모양이 아니라 재지 않는다
+    loadThumb("g2", 300, 300);
+    const placeholder = document.createElement("div");
+    placeholder.className = "thumb-placeholder";
+    host.querySelector('.gen-cell[data-id="g5"] .card-thumb')!.appendChild(placeholder);
+    loadThumb("g5", 100, 300, ".card-thumb .thumb-placeholder");
     expect(frames.size).toBe(0);
+    // 설정 비율이 있어도 실제 그림이 다르면(설정 16:9 → 실제 9:16) 실제 비율로 다시 짠다 — 설정대로면 가운데만 잘려 보였다(Jay 2026-12-09)
+    loadThumb("g1", 900, 1600);
+    expect(frames.size).toBe(1);
+    flushFrames();
+    const h4 = 388 / (9 / 16 + 1 + 9 / 16 + 2); // 좁아진 g1 덕에 g4 까지 한 줄
+    expect(rowsShown()[0]).toEqual([
+      ["g1", Math.round(h4 * 9 / 16), Math.round(h4)], ["g2", Math.round(h4), Math.round(h4)],
+      ["g3", Math.round(h4 * 9 / 16), Math.round(h4)], ["g4", Math.round(h4 * 2), Math.round(h4)],
+    ]);
   });
 });
