@@ -6,6 +6,7 @@ import { act, Profiler, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { saveGpuBoard } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 
@@ -125,6 +126,22 @@ it("표식 켬 — 준비·검사를 거쳐 보기 모드(gpu)가 되면 DOM 카
   await key("`");
   await flush();
   expect(phase()).toBe("gpu");
+});
+
+it("설정 ▸ 화면 '캔버스 보기 모드' ON/OFF — 열린 캔버스가 바로 따른다(끄면 보기 모드 중이어도 DOM 카드로)", async () => {
+  await show(cards3);
+  await flush();
+  expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+  await act(async () => saveGpuBoard(true));
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("보기 모드");
+  await act(async () => saveGpuBoard(false));
+  await flush();
+  expect(localStorage.getItem("mvhub.canvas.gpuBoard")).toBeNull();
+  expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+  expect(phase()).toBeNull();
+  expect(domCards()).toBe(3);
 });
 
 it("GPU 보기에서도 같은 이름표(줌 50% = 화면 0.75배)·잠금 표식을 쓰고 개수 칩·편집은 없다", async () => {

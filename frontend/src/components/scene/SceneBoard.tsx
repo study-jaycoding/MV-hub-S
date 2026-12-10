@@ -197,6 +197,7 @@ import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem } from "..
 import { folderChipLabel } from "../../lib/folderLabel";
 import { refTypeLabel } from "../../lib/sceneMedia";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
+import { useGpuBoard } from "../../lib/theme";
 import { modelAllowed } from "../../lib/modelPolicyCore";
 import { currentModelPolicy } from "../../lib/modelPolicy";
 import higgsfieldLogo from "../../assets/higgsfield-logo.svg";
@@ -1273,16 +1274,10 @@ export function SceneBoard({
     pageJumpRef,
     pageJumpValid: (jump) => pageJumpOkRef.current(jump),
   });
-  // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 개발 표식 mvhub.canvas.gpuBoard="1" 일 때만. 꺼져 있으면 아래 훅은
+  // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 설정 ▸ 화면 '캔버스 보기 모드' ON 일 때만(바꾸면 바로 따른다). 꺼져 있으면 아래 훅은
   //  이벤트를 보내지 않아 상태가 그대로이고(phase dom), 그릴 모델도 만들지 않는다. 씬은 카드가 속한 씬(cardsSceneId) — 바꾸는 틈에 옛 씬의
   //  카드로 새 씬을 미지원으로 막지 않게.
-  const gpuFlag = useMemo(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEYS.canvasGpuBoard) === "1";
-    } catch {
-      return false;
-    }
-  }, []);
+  const gpuFlag = useGpuBoard();
   // GPU 판이 그림을 그릴 수 없다고 알린 카드 — 그 카드 객체 그대로인 동안만 미지원으로 센다(옮기거나 그림을 바꾸거나 지우면 풀려, 모드 단추로
   //  다시 켤 수 있다). 늦은·취소된 결과는 아틀라스가 걸렀다(Codex 리뷰 5·6차).
   const [gpuUndrawable, setGpuUndrawable] = useState<ReadonlyMap<string, SceneCard>>(() => new Map());
