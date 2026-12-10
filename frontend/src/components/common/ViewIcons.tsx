@@ -85,6 +85,15 @@ export function LoopIcon() {
     </svg>
   );
 }
+// 재생/정지 — View 재생 창의 라임 원 단추. 글자 ▶·❚❚ 는 기준선 탓에 1.4px·0.6px 아래였다(2026-12-10 픽셀 실측).
+// 삼각형은 무게중심(x 11.67)을 칸 가운데(12)에 — 상자 가운데에 두면 왼쪽으로 쏠려 보인다.
+export function PlayPauseIcon({ playing }: { playing: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" width={18} height={18} fill="currentColor" aria-hidden="true">
+      {playing ? <path d="M6 5h4v14H6zM14 5h4v14h-4z" /> : <path d="M8 5l11 7-11 7z" />}
+    </svg>
+  );
+}
 // 화면 맞춤(네 모서리) — 캔버스 줌 막대(Jay 2026-12-01, 힉스필드식). inward = 모서리가 안쪽(재생 창 전체화면 나가기).
 export function FrameCornersIcon({ inward }: { inward?: boolean }) {
   return inward ? (

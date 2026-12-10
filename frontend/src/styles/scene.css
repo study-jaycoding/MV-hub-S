@@ -2088,10 +2088,11 @@
 .vtl-controls { position: relative; flex: none; display: flex; align-items: center; justify-content: center; }
 .vtl-center { display: flex; align-items: center; gap: 16px; }
 .vtl-play {
-  width: 38px; height: 38px; flex: none; border: 0; border-radius: 50%; cursor: pointer;
-  background: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 800;
+  width: 38px; height: 38px; flex: none; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink);
   display: flex; align-items: center; justify-content: center;
 }
+.vtl-play svg { display: block; }
 .vtl-play:hover { filter: brightness(1.08); }
 .vtl-time { font-size: 14px; font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: 0.02em; }
 .vtl-time.cur { color: var(--text); }
@@ -2106,8 +2107,9 @@
   background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 800; font-variant-numeric: tabular-nums;
 }
 .vtl-pb svg { display: block; }
-.vtl-pb:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
-.vtl-pb.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* 켜짐 = 아이콘·글자만 라임(바탕 없음, Jay 2026-12-10). 올려도 바탕은 그대로 — 누른 뒤 커서가 남아 있어도 상자로 안 보이게 */
+.vtl-pb:hover { color: var(--text); }
+.vtl-pb.on, .vtl-pb.on:hover { color: var(--accent); }
 .vtl-speed { position: relative; }
 .vtl-speed-menu {
   position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 5;

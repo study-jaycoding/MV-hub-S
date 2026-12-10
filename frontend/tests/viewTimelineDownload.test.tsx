@@ -67,7 +67,7 @@ it("Tab 으로 찾아간 단추의 Space 는 그 단추의 키다 — 마우스�
   const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
   const clips = [{ url: "/media/1.png", type: "image" as const }, { url: "/media/2.png", type: "image" as const }];
   act(() => root.render(<ViewTimeline clips={clips} onClose={() => {}} />));
-  const shown = () => host.querySelector(".vtl-play")!.textContent;
+  const shown = () => host.querySelector(".vtl-play")!.getAttribute("aria-label"); // 아이콘은 SVG — 상태는 이름표로
   const space = (target: EventTarget) => {
     const event = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
     act(() => { target.dispatchEvent(event); });

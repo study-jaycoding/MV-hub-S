@@ -8,7 +8,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { addWindowMouseDrag, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flashMsg } from "../../lib/flash";
-import { CloseIcon, FrameCornersIcon, LoopIcon } from "../common/ViewIcons";
+import { CloseIcon, FrameCornersIcon, LoopIcon, PlayPauseIcon } from "../common/ViewIcons";
 import { HttpError } from "../../lib/http";
 import type { SceneViewTiming } from "../../lib/scenes";
 import {
@@ -558,8 +558,8 @@ export function ViewTimeline({
           </div>
           <div className="vtl-center">
             <span className="vtl-time cur">{tc(virtual)}</span>
-            <button className="vtl-play" title="재생/정지 (Space)" onClick={togglePlay}>
-              {playing ? "❚❚" : "▶"}
+            <button className="vtl-play" title="재생/정지 (Space)" aria-label={playing ? "정지" : "재생"} onClick={togglePlay}>
+              <PlayPauseIcon playing={playing} />
             </button>
             <span className="vtl-time total">{tc(plan.end)}</span>
           </div>
