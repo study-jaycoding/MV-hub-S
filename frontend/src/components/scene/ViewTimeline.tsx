@@ -7,6 +7,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { addWindowMouseDrag, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flashMsg } from "../../lib/flash";
+import { CloseIcon, FrameCornersIcon } from "../common/ViewIcons";
 import { HttpError } from "../../lib/http";
 
 export interface TimelineClip {
@@ -322,7 +323,7 @@ export function ViewTimeline({
           <span className="vtl-title">TIMELINE</span>
           <div className="vtl-hd-actions">
             <button className="vtl-icon" title={isFs ? "창 모드" : "전체화면"} onClick={toggleFs}>
-              {isFs ? "🡼" : "⛶"}
+              <FrameCornersIcon inward={isFs} />
             </button>
             {onDownload && (
               <button
@@ -335,7 +336,7 @@ export function ViewTimeline({
               </button>
             )}
             <button className="vtl-close" title="닫기 (Esc)" onClick={onClose}>
-              ✕
+              <CloseIcon size={18} />
             </button>
           </div>
         </div>

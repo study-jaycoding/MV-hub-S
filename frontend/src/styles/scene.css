@@ -2060,11 +2060,13 @@
 }
 .vtl-dl:hover:not(:disabled) { filter: brightness(1.08); }
 .vtl-dl:disabled { opacity: 0.5; cursor: default; }
+/* padding 0 — 안 쓰면 전역 button 여백(6px 12px)이 글자 칸을 6px 로 줄여 아이콘이 오른쪽으로 밀렸다(2026-12-10 실측 3~5px) */
 .vtl-icon, .vtl-close {
-  width: 30px; height: 30px; border: 0; border-radius: 8px; cursor: pointer;
-  background: rgba(255, 255, 255, 0.08); color: var(--text); font-size: 15px;
+  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; cursor: pointer;
+  display: grid; place-items: center;
+  background: rgba(255, 255, 255, 0.08); color: var(--text);
 }
-.vtl-icon { font-size: 14px; }
+.vtl-icon svg, .vtl-close svg { display: block; }
 .vtl-icon:hover, .vtl-close:hover { background: rgba(255, 255, 255, 0.16); }
 /* 전체화면 — .vtl 이 화면을 꽉 채우고 무대가 남는 공간을 차지 */
 .vtl:fullscreen, .vtl:-webkit-full-screen {
