@@ -15,7 +15,7 @@ import { HostConfirm } from "./common/HostConfirm";
 import { LibraryWorkspaceFilter, type WorkspaceFilterProps } from "./common/LibraryWorkspaceFilter";
 import { SidebarEdgeToggle } from "./common/SidebarEdgeToggle";
 import { TagFilterPanel } from "./common/TagFilterPanel";
-import { ViewControls } from "./common/ViewControls";
+import { ViewControls, type GraphCardShape } from "./common/ViewControls";
 
 const LIB_LS = makeStore("ch.lib.");
 
@@ -23,6 +23,8 @@ interface Props {
   // 목록 전환 단추는 탭 줄 맨 앞(SceneBar listView, Jay 12-02) · scale = 목록을 볼 때 보기 창 Card size 가 움직이는 목록 카드 크기(Jay 12-03)
   // sizeOff = 목록이 리스트 보기 — Card size 를 보이되 막는다(Jay 12-03)
   canvasView?: { list: boolean; away: boolean; count: number; scale: number; onScale: (v: number) => void; sizeOff?: boolean };
+  // 캔버스 안의 보기 창 Layout · Card size — 생성·레퍼런스 카드 모양과 크기(모든 캔버스 같이, Jay 12-10). 목록을 볼 때는 canvasView 가 앞선다
+  canvasCards?: { shape: GraphCardShape; onShape: (shape: GraphCardShape) => void; scale: number; onScale: (v: number) => void };
   typeFilter: MediaFilter;
   onTypeFilter: (t: MediaFilter) => void;
   scale: number;
@@ -92,6 +94,7 @@ interface Props {
 
 export function LibraryToolbar({
   canvasView,
+  canvasCards,
   typeFilter,
   onTypeFilter,
   scale,
@@ -227,13 +230,16 @@ export function LibraryToolbar({
   const clearInMenu = (!!workspaceFilter && !!onToggleHideFailed) || !!canvasMenu;
   // 캔버스 목록을 볼 때는 크기 조절이 보드 줌 대신 목록 카드 크기(Jay 12-03)
   const listSize = canvasView?.list ? canvasView : null;
-  const zoom = listSize ? undefined : onZoomValue;
+  // 캔버스 안에서는 Card size 가 생성·레퍼런스 카드 크기(Jay 12-10) — 캔버스 줌은 그대로 네비게이터 위 막대
+  const shapes = sceneCanvas && !listSize ? canvasCards : undefined;
+  const cardSize = listSize ?? shapes ?? null;
+  const zoom = cardSize ? undefined : onZoomValue;
   const viewControls = (
     <ViewControls
       fitContain={!fill}
       onToggleFit={onToggleFill}
-      scale={listSize ? listSize.scale : zoom ? (zoomValue ?? 1) : scale}
-      onScale={(v) => (listSize ? listSize.onScale(v) : zoom ? zoom(v) : onScale(v))}
+      scale={cardSize ? cardSize.scale : zoom ? (zoomValue ?? 1) : scale}
+      onScale={(v) => (cardSize ? cardSize.onScale(v) : zoom ? zoom(v) : onScale(v))}
       scaleMin={zoom ? 0.3 : 0.7}
       scaleMax={zoom ? 2.5 : 1.7}
       sizeTitle={zoom ? "화면 확대/축소" : listSize?.sizeOff ? "리스트 보기에서는 카드 크기를 바꿀 수 없습니다" : "카드 크기"}
@@ -245,7 +251,9 @@ export function LibraryToolbar({
       showLayout={!boardMode}
       masonry={masonry}
       onSetMasonry={boardMode ? undefined : onSetMasonry}
-      hideSize={sceneCanvas && !listSize}
+      hideSize={sceneCanvas && !cardSize}
+      graphLayout={shapes?.shape}
+      onGraphLayout={shapes?.onShape}
       canvas={canvasMenu}
       t={t}
     />

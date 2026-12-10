@@ -44,7 +44,8 @@ interface Props {
   // 어셋 [그래프] — 주면 Layout = Square · Masonry · Wide(카드 모양), Split by date 없음(Jay 12-09 — 전엔 Layout 줄을 숨겼다)
   graphLayout?: GraphCardShape;
   onGraphLayout?: (shape: GraphCardShape) => void;
-  // 씬 캔버스 단추 창 — Fill · Hide failed · Activity(실패·차단 정리), Jay 2026-10-30. 주면 □ 대신 이 단추 하나
+  // 씬 캔버스 단추 창 — Fill · Hide failed · Activity(실패·차단 정리), Jay 2026-10-30. 주면 □ 대신 이 단추 하나.
+  //  캔버스 안에서는 graphLayout·onGraphLayout 으로 맨 위 Layout(생성·레퍼런스 카드 모양, Jay 12-10)
   canvas?: FilterActivity;
   // 씬 캔버스 — 크기 슬라이더 자리를 비운다(캔버스 줌 [− 비율 +] 은 캔버스의 네비게이터 위 막대, Jay 2026-10-30 — 전엔 여기 [맞춤][−][%][+]).
   hideSize?: boolean;
@@ -157,16 +158,34 @@ function SizeSlider({ scale, onScale, scaleMin, scaleMax, sizeTitle, sizeOff = f
 // 씬 캔버스 단추 창(Jay 2026-10-30) — Fill · Hide failed · Activity(실패·차단 정리 → 툴바의 앱 확인 창). 워크스페이스와 같은 자리·모양이라
 //  툴바의 S·T·C 가 탭을 옮겨도 그 자리에 있다(전엔 □ 가 묶음 밖에 따로 있어 5px 어긋났다).
 //  hideSize 가 아닐 때(캔버스 목록을 볼 때, Jay 12-03) 맨 아래 Card size — 라이브러리 보기 창과 같은 조절바
-function CanvasMenu({ fitContain, onToggleFit, canvas, hideSize = false, sizeOff, scale, onScale, scaleMin, scaleMax, sizeTitle, t = (text) => text }: Props & { canvas: FilterActivity }) {
+//  graphLayout 을 주면(캔버스 안, Jay 12-10) 맨 위 Layout = Square · Masonry · Wide — 생성·레퍼런스 카드 모양. Masonry 면 Fill 은 잠긴다(어셋 그래프와 같다)
+const SHAPES = [
+  { key: "square", label: "Square", icon: <GridIcon /> },
+  { key: "masonry", label: "Masonry", icon: <MasonryIcon /> },
+  { key: "wide", label: "Wide", icon: <WideIcon /> },
+] as const;
+function CanvasMenu({ fitContain, onToggleFit, canvas, hideSize = false, sizeOff, scale, onScale, scaleMin, scaleMax, sizeTitle, graphLayout, onGraphLayout, t = (text) => text }: Props & { canvas: FilterActivity }) {
   const { open, setOpen, close, wrapRef } = usePop();
+  const shape = onGraphLayout ? graphLayout ?? "masonry" : null;
   return (
     <div className="vp-wrap" ref={wrapRef}>
-      <PopButton open={open} onClick={() => setOpen((v) => !v)} title={`${t("보기")} — Fill · Hide failed · ${t("실패·차단 정리")}${hideSize ? "" : " · Card size"}`}>
-        <GridIcon />
+      <PopButton open={open} onClick={() => setOpen((v) => !v)} title={`${t("보기")} — ${shape ? "Layout · " : ""}Fill · Hide failed · ${t("실패·차단 정리")}${hideSize ? "" : " · Card size"}`}>
+        {shape ? SHAPES.find((item) => item.key === shape)!.icon : <GridIcon />}
       </PopButton>
       {open && (
         <div className="vp-pop" role="menu" aria-label={t("보기")}>
-          <button type="button" role="menuitemcheckbox" aria-checked={!fitContain} className="vp-item" onClick={onToggleFit}>
+          {shape && <>
+            <div className="vp-head">Layout</div>
+            {SHAPES.map((item) => (
+              <button type="button" key={item.key} role="menuitemradio" aria-checked={shape === item.key}
+                className={"vp-item" + (shape === item.key ? " sel" : "")} onClick={() => onGraphLayout?.(item.key)}>
+                <span className="vp-ic">{item.icon}</span>
+                {item.label}
+              </button>
+            ))}
+            <div className="vp-sep" />
+          </>}
+          <button type="button" role="menuitemcheckbox" aria-checked={!fitContain} className="vp-item" disabled={shape === "masonry"} onClick={onToggleFit}>
             Fill
             <span className={"vp-sw" + (fitContain ? "" : " on")} aria-hidden="true" />
           </button>

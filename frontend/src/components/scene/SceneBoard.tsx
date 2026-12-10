@@ -124,10 +124,14 @@ import {
 import { alignNodes, alignWayOf, arrangeNodes, type AlignWay } from "../../lib/sceneLayout";
 import {
   GROUP_HEADER_HEIGHT,
+  canvasCardFrame,
   deriveGroupViews,
+  followsCanvasCardShape,
   groupRectFromCards,
   liveSceneGroups,
+  type CanvasCardShape,
 } from "../../lib/sceneDerive";
+import { paramAspectRatio } from "../../lib/gridVirtualRows";
 import { refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
@@ -249,6 +253,8 @@ import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelL
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
 const NO_FILTER: Set<string> = new Set(); // 스포트라이트가 켜진 동안 결과 노드에 넘기는 빈 필터(같은 값이라 노드를 다시 그리지 않는다)
+// 카드 속 그림·영상의 실제 비율(가로÷세로, 열쇠 = 카드 id) — 보기 창 Masonry 가 쓴다. 보드를 다시 열어도 다시 재지 않게 모듈에 둔다
+const canvasMediaRatios = new Map<string, number>();
 // 그룹 막대는 이름표(높이 24 + 간격 4, 줌을 따라 0.75~1.5배) 위에 뜬다
 const groupLabelHeaderHeight = (zoom: number) => 28 * groupLabelFactor(zoom);
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
@@ -566,6 +572,9 @@ interface Props {
   onComfyRunningChange?: (items: { id: string; name: string }[]) => void;
   grayOn?: boolean; // 상단 토글 — 켜면 비활성(회색) 카드를 캔버스에서 숨김
   fill?: boolean; // 툴바 fill 토글 — true=꽉채우기(cover), false=전체보기(contain). 결과·레퍼런스 카드에 적용.
+  // 보기 창 Layout · Card size(Jay 12-10) — 손 안 댄 생성 카드·한 장짜리 레퍼런스의 모양·크기. 안 주면 옛 모양 그대로
+  cardShape?: CanvasCardShape;
+  cardScale?: number;
   // 라이브러리/계보와 동일한 필터 — 결과 카드(HistoryBoardNode)에 dim 처리로 그대로 적용.
   typeFilter?: "all" | "image" | "video" | "audio";
   // 툴바 카운트용 — 생성카드 안 생성물(변형 전부) 중 타입 필터 통과 수를 보고(딤 판정과 같은 규칙).
@@ -661,6 +670,8 @@ export function SceneBoard({
   onComfyRunningChange,
   grayOn,
   fill = true,
+  cardShape,
+  cardScale = 1,
   typeFilter = "all",
   onTypeCount,
   colorFilter,
@@ -1412,7 +1423,15 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "table" ? tableMeasureSig(c) : c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  // 보기 창 Layout · Card size 틀(Jay 12-10) — 따르지 않는 카드·값을 안 받은 보드는 null(옛 크기). 비율 = 잰 값 → 생성 설정 비율 → 1
+  const shapedFrame = (c: SceneCard) => {
+    if (!cardShape || !followsCanvasCardShape(c)) return null;
+    const ratio = canvasMediaRatios.get(c.id) ?? (c.genId ? paramAspectRatio(ownEntry(genData, c.genId)?.params) : null) ?? 1;
+    return canvasCardFrame(cardShape, Math.round((c.kind === "reference" ? CARD_W : c.w ?? CARD_W) * cardScale), ratio);
+  };
+  // 한 장짜리 레퍼런스 썸네일 비율 — 틀을 따를 때만(높이는 이 비율로 그려진 것을 잰다)
+  const refThumbRatio = (c: SceneCard) => { const f = c.kind === "reference" ? shapedFrame(c) : null; return f ? f.w / f.h : undefined; };
+  const measureSig = (c: SceneCard) => (c.kind === "table" ? tableMeasureSig(c) : c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}:${shapedFrame(c)?.w ?? ""}x${shapedFrame(c)?.h ?? ""}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1421,7 +1440,7 @@ export function SceneBoard({
   // head = 폭·높이 모두 글씨에 맞춘 자동 크기(측정값). 아직 측정 전이면 fallback.
   const isAutoSize = (c: SceneCard) => c.kind === "head";
   const strokeSize = (card: SceneCard) => { try { return normalizeStrokeCard(card); } catch { return { w: 1, h: 1 }; } };
-  const widthOf = (c: SceneCard) =>
+  const widthOf = (c: SceneCard) => shapedFrame(c)?.w ?? (
     c.kind === "page" ? normalizePageCard(c).w! :
     c.kind === "stroke" ? strokeSize(c).w :
     c.kind === "reference"
@@ -1430,15 +1449,16 @@ export function SceneBoard({
         ? 150
         : c.kind === "head"
           ? widthsRef.current[c.id] || c.w || 160
-          : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
-  const heightOf = (c: SceneCard) =>
+          : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W);
+  // 레퍼런스 높이는 틀을 따라도 잰 값(썸네일 비율로 그려진 카드) — 생성 카드만 틀 높이를 바로 쓴다
+  const heightOf = (c: SceneCard) => (c.kind === "generation" ? shapedFrame(c)?.h : undefined) ?? (
     c.kind === "page" ? normalizePageCard(c).h! :
     c.kind === "stroke" ? strokeSize(c).h :
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
       : c.kind === "head"
         ? heightsRef.current[c.id] || c.h || 48
-        : c.kind === "table" ? Math.max(tableMinimumSize(c.table).h, heightsRef.current[c.id] || 0) : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H;
+        : c.kind === "table" ? Math.max(tableMinimumSize(c.table).h, heightsRef.current[c.id] || 0) : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H);
 
   const onMemoHeight = useCallback((id: string, height: number) => {
     const card = cardsRef.current.find(item => item.id === id);
@@ -1475,7 +1495,8 @@ export function SceneBoard({
         ":" +
         (c.refs?.length || 0) +
         // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
-        ((c.kind === "memo" || c.kind === "table") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
+        // 레퍼런스는 보기 창 틀(Layout · Card size · 잰 비율)이 바뀌어도 다시 잰다(Jay 12-10)
+        ((c.kind === "memo" || c.kind === "table" || c.kind === "reference") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
     )
     .join("|");
   useLayoutEffect(() => {
@@ -1501,6 +1522,38 @@ export function SceneBoard({
       bumpHeights((n) => n + 1);
     }
   }, [structSig]);
+  // 보기 창 Masonry 의 실제 비율 — 결과 카드·한 장짜리 레퍼런스 속 그림·영상이 뜨면 잰다(Jay 12-10). load 는 거품이 없어 잡기 단계로 받고,
+  //  열 때 한꺼번에 떠도 다시 그리기는 프레임마다 한 번(카드 부품은 그대로 둔다)
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    let frame = 0;
+    const onMedia = (event: Event) => {
+      const media = event.target;
+      const [w, h] = media instanceof HTMLImageElement ? [media.naturalWidth, media.naturalHeight]
+        : media instanceof HTMLVideoElement ? [media.videoWidth, media.videoHeight] : [0, 0];
+      if (!w || !h || !(media as Element).closest(".linb-node, .scene-card-body.single .scene-refthumb")) return;
+      const id = (media as Element).closest<HTMLElement>(".scene-card[data-id]")?.dataset.id;
+      if (!id || Math.abs((canvasMediaRatios.get(id) ?? 0) - w / h) < 0.01) return;
+      canvasMediaRatios.set(id, w / h);
+      if (cardShape === "masonry" && !frame) frame = requestAnimationFrame(() => { frame = 0; bumpHeights((n) => n + 1); });
+    };
+    root.addEventListener("load", onMedia, true);
+    root.addEventListener("loadedmetadata", onMedia, true);
+    return () => {
+      root.removeEventListener("load", onMedia, true);
+      root.removeEventListener("loadedmetadata", onMedia, true);
+      cancelAnimationFrame(frame);
+    };
+  }, [cardShape]);
+  // 보기 창 값이 바뀌면 크기를 쓰는 계산(선·그룹 틀·GPU 판)도 다시 — 크기가 바뀌었다는 신호는 heightTick 하나다(처음 그릴 때는 이미 새 값)
+  const shapeKey = `${cardShape ?? ""}:${cardScale}`;
+  const shapeKeyRef = useRef(shapeKey);
+  useLayoutEffect(() => {
+    if (shapeKeyRef.current === shapeKey) return;
+    shapeKeyRef.current = shapeKey;
+    bumpHeights((n) => n + 1);
+  }, [shapeKey]);
 
   const layerMoveRef = useRef<SceneLayerMove | null>(null);
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
@@ -4100,15 +4153,15 @@ export function SceneBoard({
       const sig = measureSig(card);
       if (measuredSigRef.current[card.id] === sig) continue;
       out.push({
-        id: card.id, sig, className: card.kind === "reference" ? "scene-card-ref" : "scene-card-head", width: card.kind === "reference" ? CARD_W : undefined,
+        id: card.id, sig, className: card.kind === "reference" ? "scene-card-ref" : "scene-card-head", width: card.kind === "reference" ? widthOf(card) : undefined,
         node: card.kind === "reference"
-          ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} />
+          ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} thumbRatio={refThumbRatio(card)} />
           : <HeadCard mode="read" card={card} />,
       });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuView, visibleCards, heightTick, fill, refWorkspaceId]);
+  }, [gpuView, visibleCards, heightTick, fill, refWorkspaceId, cardShape, cardScale]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
   const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[]) => {
     if (sceneId !== cardsSceneId) return;
@@ -4772,6 +4825,7 @@ export function SceneBoard({
                 <ReferenceCard
                   card={inner}
                   fill={fill}
+                  thumbRatio={refThumbRatio(card)}
                   workspaceId={refWorkspaceId}
                   getGen={cardFns.getGen}
                   onInfo={onInfo}
@@ -5055,7 +5109,7 @@ export function SceneBoard({
               onPinChange={setGpuOverlayPinned}
             >
               {card.kind === "reference" ? (
-                <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} onInfo={onInfo} onPreview={onPreview} />
+                <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} onInfo={onInfo} onPreview={onPreview} thumbRatio={refThumbRatio(card)} />
               ) : card.kind === "text" ? (
                 <TextCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} />
               ) : card.kind === "model" ? (
