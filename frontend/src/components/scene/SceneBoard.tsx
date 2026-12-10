@@ -4281,12 +4281,16 @@ export function SceneBoard({
             } else {
               const at = toCanvas(e.clientX, e.clientY), sx = e.clientX, sy = e.clientY;
               const place = () => setTableGhost(current => current && { ...current, placed: true });
-              let moved = false;
-              setTableGhost({ x: Math.round(at.x), y: Math.round(at.y), rows: 3, cols: 3, placed: false });
+              let moved = false, last = { x: Math.round(at.x), y: Math.round(at.y), rows: 3, cols: 3, placed: false };
+              setTableGhost(last);
               beginDrag(m => {
                 if (!moved && Math.abs(m.clientX - sx) + Math.abs(m.clientY - sy) < 4) return;
                 moved = true;
-                setTableGhost({ ...tableDragSize(at, toCanvas(m.clientX, m.clientY)), placed: false });
+                const next = { ...tableDragSize(at, toCanvas(m.clientX, m.clientY)), placed: false };
+                // 칸 수·자리가 그대로면 상태를 건드리지 않는다 — 판 전체를 다시 그리지 않게(12-10 실측: 60걸음에 63번 → 칸이 바뀔 때만)
+                if (next.rows === last.rows && next.cols === last.cols && next.x === last.x && next.y === last.y) return;
+                last = next;
+                setTableGhost(next);
               }, place, place, undefined, () => setTableGhost(null)); // Esc(끄는 중) = 미리보기만 지운다
             }
           } else if (railTool === "memo") {
