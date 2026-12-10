@@ -11,7 +11,7 @@
 - **설정하는 곳** = 코드가 읽는 이름을 `.bat`/`.ps1` 이 `set X=`·`$env:X =` 로 주는 자리와 파이썬의 `os.environ["X"] = …`.
 - 스캔 범위는 `backend/app`·`backend/*.py`(서버 기동기 `serve.py` 등)·루트 `*.py`(`agent_push.py` 등)·`tools`·`release`·`deploy`·`frontend/src` 다. **시험 폴더(`backend/tests`·`frontend/tests`)는 보지 않는다** — 시험 전용 변수는 여기 없다.
 
-제품 환경변수 172개.
+제품 환경변수 174개.
 
 | 이름 | 기본값 | 직접 읽는 파일 | 설정하는 곳 |
 | --- | --- | --- | --- |
@@ -167,6 +167,8 @@
 | `MVHUB_DEV_FRONTEND_PORT` | `""` | `backend/app/routers/clean_feed.py` | `test_dev.bat` |
 | `MVHUB_EXECUTION_NONCE` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` `run_agent_session.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_LOCAL_URLS` | `"http://127.0.0.1:8010,http://127.0.0.1:8012"` | `backend/app/resources/resolve/MVHub_Importer.py` | — |
+| `MVHUB_MVBOARD_HOME` | — | `backend/app/services/mvboard_install.py` | — |
+| `MVHUB_MVBOARD_SOURCE` | — | `backend/app/services/mvboard_install.py` `tools/server_console/mvboard_stage.py` | — |
 | `MVHUB_NAMES_READONLY` | — | `backend/app/routers/library.py` | `test_dev.bat` `test_dev_server.bat` |
 | `MVHUB_NO_BROWSER` | — | `tools/dev_hub.py` | `update_release_worker.bat` |
 | `MVHUB_OPEN_LINK` | — | `backend/app/routers/open_generation.py` `backend/app/services/open_link.py` | — |
@@ -212,7 +214,7 @@
 | `COMPUTERNAME` | `backend/app/routers/registry_helper.py` `backend/app/services/worker_backup.py` `tools/server_console/install.py` |
 | `HOMEDRIVE` | `tools/server_console/install.py` |
 | `HOMEPATH` | `tools/server_console/install.py` |
-| `LOCALAPPDATA` | `agent_push.py` `backend/app/config.py` `backend/app/routers/mcp.py` `backend/app/services/agent_chat_install.py` `backend/app/services/agent_chat_process.py` `backend/app/services/clean_feed_window.py` `backend/app/services/open_link.py` `backend/app/services/release_update.py` `open_link.py` `run_agent_session.py` `tools/mcp_adapter/local_setup.py` `tools/mcp_adapter/update.py` `tools/server_console/install.py` |
+| `LOCALAPPDATA` | `agent_push.py` `backend/app/config.py` `backend/app/routers/mcp.py` `backend/app/services/agent_chat_install.py` `backend/app/services/agent_chat_process.py` `backend/app/services/clean_feed_window.py` `backend/app/services/mvboard_install.py` `backend/app/services/open_link.py` `backend/app/services/release_update.py` `open_link.py` `run_agent_session.py` `tools/mcp_adapter/local_setup.py` `tools/mcp_adapter/update.py` `tools/server_console/install.py` |
 | `PATH` | `backend/app/services/agent_chat_process.py` |
 | `PROGRAMDATA` | `backend/app/services/resolve_bridge.py` `backend/app/services/resolve_script_installer.py` `tools/server_console/install.py` `tools/server_tls.py` |
 | `PROGRAMFILES` | `backend/app/services/resolve_bridge.py` `backend/app/services/resolve_diagnostics.py` |

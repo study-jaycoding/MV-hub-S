@@ -6,10 +6,12 @@ tags:
   - mvhub
   - mvhub/문서
 status: active
-updated: 2026-11-17
+updated: 2026-12-10
 ---
 
 # MV Hub 개발 문서 안내
+
+MV Board의 PC 설치·실행과 서버 관리 창 공개 처리는 [B+C 구현·시험 기록](status/MVBoard_Hub_구현_2026-12-10.md)을 따른다. 독립 리뷰와 실제 앱·트레이 통합 검증은 별도다.
 
 힉스필드 잔액은 [장부 계약](status/hf_balance_ledger_2026-11-17.md)이 정본이다. 저장·전달 1묶음 다음으로 공통 조회·기존 소비처·관리자 장부의 백엔드를 구현한다. 화면·독립 리뷰·dev 통합·릴리스는 별도 단계다.
 
