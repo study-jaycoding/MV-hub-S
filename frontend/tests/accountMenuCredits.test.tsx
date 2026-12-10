@@ -230,3 +230,24 @@ it("집계 전 견적이 있으면 Usage 숫자 앞에 ≈, 누르면 메뉴가 
   expect(document.querySelector(".acct-pop")).toBeNull();
   expect(document.querySelector('[role="dialog"].my-usage-window')).not.toBeNull();
 });
+
+it("Setting · Sign Out 은 이름 밑 한 줄 칸(워크스페이스 앞)에 있고, Sign Out 을 누르면 메뉴가 닫히며 로그아웃한다(Jay 12-11 시안 B)", async () => {
+  serve(quota({}));
+  const onLogout = vi.fn();
+  await act(async () => root.render(
+    <AccountMenu provider={null} onProviderUpdated={noop} onWorkspaceSwitched={noop} onWorkspaceContextChange={noop}
+      workspaceContext={TEAM} account={ACCOUNT} onLogout={onLogout} />,
+  ));
+  await act(async () => { host.querySelector<HTMLButtonElement>(".acct-avatar-btn")!.click(); });
+  for (let i = 0; i < 4; i++) await act(async () => {});
+  const pop = document.querySelector<HTMLElement>(".acct-pop")!;
+  const row = pop.querySelector<HTMLElement>(".acct-actions")!;
+  expect([...row.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Setting", "Sign Out"]);
+  expect(pop.querySelectorAll(".acct-action")).toHaveLength(2); // 맨 아래에는 더 없다
+  const label = pop.querySelector(".acct-sec-label")!;
+  expect(row.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // 워크스페이스보다 위
+  expect(pop.querySelector(".acct-head")!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // 이름 머리보다 아래
+  await act(async () => { row.querySelector<HTMLButtonElement>(".acct-signout")!.click(); });
+  expect(onLogout).toHaveBeenCalledTimes(1);
+  expect(document.querySelector(".acct-pop")).toBeNull();
+});

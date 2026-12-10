@@ -493,6 +493,31 @@ export function AccountMenu({
           )}
           {balanceNotices.map((notice) => <div key={notice.text} className="acct-sync-warn" title={notice.title}>{notice.text}</div>)}
 
+          {/* Setting · Sign Out — 이름 밑 한 줄 반반 칸(Jay 12-11 시안 B). 워크스페이스가 많아도 열자마자 닿는다. '내 계정'은 위 머리를 눌러 연다 */}
+          <div className="acct-actions">
+            <button
+              className="acct-action"
+              onClick={() => {
+                setOpen(false);
+                setSettingsOpen(true);
+              }}
+            >
+              <SettingIcon />{t("Setting")}
+            </button>
+            {onLogout && (
+              <button
+                className="acct-action acct-signout"
+                onClick={() => {
+                  setOpen(false);
+                  onLogout();
+                }}
+              >
+                <SignOutIcon />Sign Out
+              </button>
+            )}
+          </div>
+          <div className="acct-sep" />
+
           {/* 워크스페이스 — 로그인 계정은 내 에이전트가 보고한 검증된 값(읽기전용),
               비로그인(AUTH off)만 서버 CLI 라이브·전환 가능. 전환은 각자 자기 로컬 CLI에서. */}
           <div className="acct-sec-label">{t("워크스페이스")}</div>
@@ -646,29 +671,7 @@ export function AccountMenu({
             </div>
           )}
 
-          {/* 'HF 생성물 체크'·'HF 삭제물 체크'는 설정 패널로 이동(중복 제거). */}
-          <div className="acct-sep" />
-          {/* '내 계정'은 위 머리를 눌러 연다(Manage Account 줄 없앰). 아래 두 줄의 아이콘은 머리와 같은 14px 선 그림 — 글자 시작점이 같다(Jay 2026-10-22 B안) */}
-          <button
-            className="acct-action"
-            onClick={() => {
-              setOpen(false);
-              setSettingsOpen(true);
-            }}
-          >
-            <SettingIcon />{t("Setting")}
-          </button>
-          {onLogout && (
-            <button
-              className="acct-action acct-signout"
-              onClick={() => {
-                setOpen(false);
-                onLogout();
-              }}
-            >
-              <SignOutIcon />Sign Out
-            </button>
-          )}
+          {/* 'HF 생성물 체크'·'HF 삭제물 체크'는 설정 패널로 이동(중복 제거). Setting·Sign Out 은 이름 밑으로 옮김(Jay 12-11) */}
         </div>,
         document.body,
       )}
