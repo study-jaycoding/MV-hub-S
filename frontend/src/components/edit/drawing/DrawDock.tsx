@@ -10,7 +10,7 @@ const TOOL_ICON = {
   strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true,
 };
 export const TOOL_ICONS = {
-  select: <svg {...TOOL_ICON}><path d="M6 3.5v15.5l4.4-4.1 3 6.4 2.7-1.2-3-6.3 6-.4z" /></svg>,
+  select: <svg {...TOOL_ICON}><path d="M5.5 4.5 19.5 10.4 12.9 12.9 10.4 19.5z" /></svg>, // 꼬리 없는 빈 화살촉(Jay 12-10 시안 2 의 D)
   pen: <svg {...TOOL_ICON}><path d="M4 20h4L18.5 9.5a2.83 2.83 0 1 0-4-4L4 16v4" /><path d="M13.5 6.5l4 4" /></svg>,
   erase: <svg {...TOOL_ICON}><path d="M19 20h-10.5l-4.21-4.3a1 1 0 0 1 0-1.41l10-10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3" /><path d="M18 13.3l-6.3-6.3" /></svg>,
   line: <svg {...TOOL_ICON}><path d="M5 19 19 5" /></svg>,
