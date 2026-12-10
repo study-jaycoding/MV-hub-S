@@ -43,6 +43,14 @@ export type TableAction =
   | { type: "lock"; locked: boolean };
 export const TABLE_DEFAULT_STYLE: Required<TableStyle> = { color: "#e9ecf1", fontFamily: "sans", fontSize: 16, align: "left", bold: false, italic: false, underline: false, strike: false };
 export const TABLE_OPTIONS = { inside: true, outline: true, innerFill: true, outerFill: false };
+export const TABLE_CELL = { w: 100, h: 36 }; // 새 표 한 칸의 기본 열 너비·줄 높이
+export const TABLE_DRAG_MAX = { rows: 30, cols: 12 }; // 표 도구로 끌어 정할 수 있는 칸 수(Jay 12-10 시안 v5, MV board 와 같음)
+// 표 도구 끌기 — 누른 곳(anchor)이 한 모서리, 지금 자리(point)까지 칸 단위로 올린다. 왼쪽·위로 끌면 표가 누른 곳의 왼쪽·위에 놓인다.
+export function tableDragSize(anchor: { x: number; y: number }, point: { x: number; y: number }) {
+  const cols = Math.min(TABLE_DRAG_MAX.cols, Math.max(1, Math.ceil(Math.abs(point.x - anchor.x) / TABLE_CELL.w)));
+  const rows = Math.min(TABLE_DRAG_MAX.rows, Math.max(1, Math.ceil(Math.abs(point.y - anchor.y) / TABLE_CELL.h)));
+  return { rows, cols, x: Math.round(point.x < anchor.x ? anchor.x - cols * TABLE_CELL.w : anchor.x), y: Math.round(point.y < anchor.y ? anchor.y - rows * TABLE_CELL.h : anchor.y) };
+}
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 export function cleanTableText(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -67,13 +75,13 @@ const sizes = (value: unknown, max: number, min: number, fallback: number) => {
 };
 export function tableMinimumSize(value: unknown) {
   const table = object(value) ? value : {};
-  return { w: sizes(table.cols, 20, 40, 100).reduce((a, b) => a + b, 0), h: sizes(table.rows, 100, 28, 36).reduce((a, b) => a + b, 0) };
+  return { w: sizes(table.cols, 20, 40, TABLE_CELL.w).reduce((a, b) => a + b, 0), h: sizes(table.rows, 100, 28, TABLE_CELL.h).reduce((a, b) => a + b, 0) };
 }
 const normalizedTables = new WeakSet<SceneTable>();
 const measureSignatures = new WeakMap<SceneTable, string>();
 export function normalizeTable(value: unknown): SceneTable {
   const raw = object(value) ? value : {};
-  const cols = sizes(raw.cols, 20, 40, 100), rows = sizes(raw.rows, 100, 28, 36);
+  const cols = sizes(raw.cols, 20, 40, TABLE_CELL.w), rows = sizes(raw.rows, 100, 28, TABLE_CELL.h);
   const cells = rows.map((_, r) => cols.map((_, c) => cleanTableText(Array.isArray(raw.cells) && Array.isArray(raw.cells[r]) ? raw.cells[r][c] : "")));
   const cellStyle: Record<string, TableStyle> = {};
   if (object(raw.cellStyle)) for (const key of Object.keys(raw.cellStyle)) {

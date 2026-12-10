@@ -1,6 +1,6 @@
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
 import { isSceneTrashed } from "../../lib/sceneTrash";
-import { TableCard } from "./cards/TableCard";
+import { TableCard, TablePlacementPreview, type TableGhost } from "./cards/TableCard";
 import { PageCard, PagePlacementPreview } from "./cards/PageCard";
 import { ScenePagePath } from "./ScenePagePath";
 import { childrenOf, depthOf, entryOf, effectiveParent, hasPageCards, nextPageName, normalizePageCard, PAGE_MAX_DEPTH, PAGE_EXPORT_MESSAGE, PAGE_RELATION_MESSAGE, relationProblem, rootOf } from "../../lib/scenePages";
@@ -12,7 +12,7 @@ import { SceneStrokeToolbar } from "./SceneStrokeToolbar";
 import { useSceneDrawing } from "../../lib/useSceneDrawing";
 import { normalizeStrokeCard, strokeGeometry } from "../../lib/sceneStroke";
 import type { DrawSettings } from "./SceneToolRail";
-import { normalizeTableCard, tableSelectionCells, moveTableCell, tableMinimumSize, tableMeasureSig, tableCellStyle, type TableAction, type TableSelection } from "../../lib/sceneTable";
+import { normalizeTableCard, tableSelectionCells, moveTableCell, tableMinimumSize, tableMeasureSig, tableCellStyle, tableDragSize, type TableAction, type TableSelection } from "../../lib/sceneTable";
 import { useSceneTableResize } from "../../lib/useSceneTableResize";
 import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
 import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
@@ -987,6 +987,9 @@ export function SceneBoard({
   const [editTextId, setEditTextId] = useState<string | null>(null); // 편집 중인 텍스트/제목 노드(그 외엔 @토큰 알약 미리보기)
   const [tableSelection, setTableSelection] = useState<TableSelection | null>(null);
   const tableSelectionRef = useRef(tableSelection); tableSelectionRef.current = tableSelection;
+  const [tableGhost, setTableGhost] = useState<TableGhost | null>(null); // 표 도구 미리보기 — 끌어 정한 칸 수, 한 번 더 누르면 만든다
+  const tableGhostRef = useRef(tableGhost); tableGhostRef.current = tableGhost;
+  useEffect(() => { setTableGhost(null); }, [railTool, scene.id]); // 도구·캔버스를 바꾸면 미리보기는 사라진다
   const tableInputRef = useRef<(() => void) | null>(null);
   const tableDragFinishRef = useRef<(() => void) | null>(null);
   const editTextIdRef = useRef<string | null>(null);
@@ -2890,7 +2893,11 @@ export function SceneBoard({
     selectionCount: () => selectedRef.current.size,
     onEscape: () => {
       if (escBlockedRef.current) return; // 위에 뜬 창(정보)의 Esc — 그 창이 닫힌다
-      if (railTool !== "select" && !nodePickerRef.current && !cardMenuRef.current && !colorPopId) { if (!discardDrag()) settleDrag(); setRailTool("select"); return; }
+      if (railTool !== "select" && !nodePickerRef.current && !cardMenuRef.current && !colorPopId) {
+        if (!discardDrag()) settleDrag();
+        if (railTool === "table" && tableGhostRef.current) { setTableGhost(null); return; } // 표 미리보기만 지우고 도구는 그대로(Jay 12-10 시안 v5)
+        setRailTool("select"); return;
+      }
       const target = sceneEscapeTarget({
         colorOpen: !!colorPopId,
         pickerOpen: !!nodePickerRef.current,
@@ -4263,9 +4270,24 @@ export function SceneBoard({
             const at = toCanvas(e.clientX, e.clientY);
             void placePage({ x: Math.round(at.x), y: Math.round(at.y) });
           } else if (railTool === "table") {
-            const at = toCanvas(e.clientX, e.clientY), id = uid();
-            if (commitDocument({ type: "createTable", id, position: { x: Math.round(at.x), y: Math.round(at.y) } })) {
-              setSelected(new Set([id])); setSelectedGroupIds(new Set()); setTableSelection({ cardId: id }); setRailTool("select");
+            // 표 도구(Jay 12-10 시안 v5, MV board 와 같음): 누른 채 끌어 행·열을 정하고, 놓으면 미리보기, 한 번 더 누르면 그 칸 수로 만든다.
+            //  끌지 않고 누르기만 하면 기본 3×3 미리보기. 누른 곳이 한 모서리라 왼쪽·위로 끌어도 된다.
+            const ghost = tableGhostRef.current;
+            if (ghost?.placed) {
+              const id = uid();
+              if (commitDocument({ type: "createTable", id, position: { x: ghost.x, y: ghost.y }, rows: ghost.rows, cols: ghost.cols })) {
+                setTableGhost(null); setSelected(new Set([id])); setSelectedGroupIds(new Set()); setTableSelection({ cardId: id }); setRailTool("select");
+              }
+            } else {
+              const at = toCanvas(e.clientX, e.clientY), sx = e.clientX, sy = e.clientY;
+              const place = () => setTableGhost(current => current && { ...current, placed: true });
+              let moved = false;
+              setTableGhost({ x: Math.round(at.x), y: Math.round(at.y), rows: 3, cols: 3, placed: false });
+              beginDrag(m => {
+                if (!moved && Math.abs(m.clientX - sx) + Math.abs(m.clientY - sy) < 4) return;
+                moved = true;
+                setTableGhost({ ...tableDragSize(at, toCanvas(m.clientX, m.clientY)), placed: false });
+              }, place, place, undefined, () => setTableGhost(null)); // Esc(끄는 중) = 미리보기만 지운다
             }
           } else if (railTool === "memo") {
             const at = toCanvas(e.clientX, e.clientY), id = uid();
@@ -4347,6 +4369,7 @@ export function SceneBoard({
       </div>}
       <MemoPlacementPreview key={scene.id} enabled={railTool === "memo" && showObjectToolbar && !insideCard && !nodePicker} color={memoColor} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       <PagePlacementPreview enabled={railTool === "page" && showObjectToolbar && !insideCard && !nodePicker} boardRef={scrollRef} cameraSource={cameraSource} />
+      <TablePlacementPreview ghost={railTool === "table" ? tableGhost : null} boardRef={scrollRef} cameraSource={cameraSource} />
       {!insideCard && <ScenePagePath scenes={pageList} scene={scene} canEdit={showObjectToolbar && ownsTabList() && !currentSceneWindow()}
         onOpen={openPage} onPlace={id => { void placePage(pageCenter(), id); }} onCreate={parentId => {
           if (parentId === scene.id) { chooseRailTool("page"); return; }
@@ -5548,7 +5571,7 @@ export function SceneBoard({
         />
       )}
 
-      {cards.length === 0 && (
+      {cards.length === 0 && !(railTool === "table" && tableGhost) && ( // 표 미리보기 중엔 안내 글을 숨긴다(겹쳐 보임 — MV board 와 같게)
         <div className="scene-empty">
           <div className="scene-empty-title">{scene.name}</div>
           <b>에셋 창에서 레퍼런스를 이 화면으로 드래그</b>하면 레퍼런스 카드가 만들어집니다.

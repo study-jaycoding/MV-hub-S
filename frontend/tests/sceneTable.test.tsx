@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import { exportSceneText, exportSceneKeepText, parseSceneImport, readStoredScene, sceneExportVersion, type Scene, type SceneCard } from "../src/lib/scenes";
-import { cleanTableText, editTable, normalizeTableCard, normalizeTable, tableCellStyle, tableMeasureSig, selectTableCell, moveTableCell, tableSelectionCells, type SceneTable } from "../src/lib/sceneTable";
+import { cleanTableText, editTable, normalizeTableCard, normalizeTable, tableCellStyle, tableDragSize, tableMeasureSig, selectTableCell, moveTableCell, tableSelectionCells, type SceneTable } from "../src/lib/sceneTable";
 import { applyCanvasEdit } from "../src/features/canvas/edits";
 import { canConnect } from "../src/lib/sceneEdges";
 import { immovableSceneCardIds } from "../src/lib/sceneGroupSelection";
@@ -60,7 +60,9 @@ const frame = () => act(async () => { frames.splice(0).forEach(callback => callb
 const show = (scene = base()) => act(async () => root.render(<AppLike first={scene} />));
 const latest = () => saved.mock.calls.at(-1)![0].cards as SceneCard[];
 const table = () => latest().find(c => c.kind === "table")!.table!;
-const create = async () => { await click(button("표 놓기")); await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 }); await mouse(window, "mouseup"); };
+// 표 도구는 누르기만 하면 3×3 미리보기, 한 번 더 누르면 만든다(Jay 12-10 시안 v5)
+const press = async (clientX = 300, clientY = 200) => { await mouse(q(".scene-board"), "mousedown", { clientX, clientY }); await mouse(window, "mouseup"); };
+const create = async () => { await click(button("표 놓기")); await press(); await press(); };
 const openCell = async (index = 0) => { await mouse(host.querySelectorAll(".scene-table-cell")[index], "dblclick"); };
 const type = (text: string) => act(async () => {
   const area = q(".scene-table-edit");
@@ -180,6 +182,36 @@ it("막대에서 3×3 표를 놓고 선택 도구로 돌아오며 표 설정·�
   await click(label("2줄 앞에 넣기")); expect(table().rows).toHaveLength(4);
   await click(button("되돌리기 (Ctrl+Z)")); expect(table().rows).toHaveLength(3);
   await key("Tab"); expect([...host.querySelectorAll(".scene-node-picker button")].some(el => el.textContent === "표")).toBe(false);
+});
+
+it("표 도구 끌기 칸 수: 칸 단위 올림·1×1~30×12·왼쪽 위로 끌면 누른 곳이 오른쪽 아래 모서리", () => {
+  expect(tableDragSize({ x: 10, y: 20 }, { x: 10, y: 20 })).toEqual({ rows: 1, cols: 1, x: 10, y: 20 });
+  expect(tableDragSize({ x: 0, y: 0 }, { x: 401, y: 109 })).toEqual({ rows: 4, cols: 5, x: 0, y: 0 });
+  expect(tableDragSize({ x: 0, y: 0 }, { x: 99999, y: -99999 })).toEqual({ rows: 30, cols: 12, x: 0, y: -1080 });
+  expect(tableDragSize({ x: 500, y: 300 }, { x: 290, y: 250 })).toEqual({ rows: 2, cols: 3, x: 200, y: 228 });
+});
+
+it("표 도구: 끌어 4×5 미리보기 → Esc 는 미리보기만 → 누르기만 = 3×3 → 왼쪽 위로 끌어 2×3 → 한 번 더 눌러 만든다", async () => {
+  await show(); await click(button("표 놓기"));
+  const ghost = () => host.querySelector<HTMLElement>(".scene-table-ghost"), tag = () => q(".scene-table-ghost-label").textContent;
+  // 배율 .5 · 판 왼쪽 위 (100, 50) · 카메라 (20, 30) → 화면 (300, 200) = 캔버스 (360, 240). 화면 230 = 캔버스 460 → 5열, 화면 60 = 120 → 4줄
+  await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 });
+  await mouse(window, "mousemove", { clientX: 530, clientY: 260, buttons: 1 }); await frame();
+  expect(tag()).toBe("4행 × 5열"); expect(ghost()!.classList.contains("placed")).toBe(false); expect(ghost()!.querySelectorAll("i")).toHaveLength(20);
+  await mouse(window, "mouseup");
+  expect(ghost()!.classList.contains("placed")).toBe(true); expect(tag()).toBe("4행 × 5열한 번 더 누르면 만들기 · Esc 취소");
+  expect(host.querySelector(".scene-table-cell")).toBeNull();
+  await key("Escape");
+  expect(ghost()).toBeNull(); expect(button("표 놓기").getAttribute("aria-pressed")).toBe("true");
+  await press(); expect(tag()).toBe("3행 × 3열한 번 더 누르면 만들기 · Esc 취소"); expect(host.querySelector(".scene-table-cell")).toBeNull();
+  await key("Escape");
+  // 왼쪽 위로: 화면 -140 = 캔버스 -280 → 3열(x 360-300), 화면 -30 = -60 → 2줄(y 240-72)
+  await mouse(q(".scene-board"), "mousedown", { clientX: 300, clientY: 200 });
+  await mouse(window, "mousemove", { clientX: 160, clientY: 170, buttons: 1 }); await frame(); await mouse(window, "mouseup");
+  expect(tag()).toBe("2행 × 3열한 번 더 누르면 만들기 · Esc 취소");
+  await press(700, 500);
+  expect(latest()[0]).toMatchObject({ kind: "table", x: 60, y: 168, w: 300, h: 72 }); expect(table().rows).toHaveLength(2); expect(table().cols).toHaveLength(3);
+  expect(ghost()).toBeNull(); expect(button("선택").getAttribute("aria-pressed")).toBe("true");
 });
 
 it("칸 글쓰기와 Tab 이동은 칸마다 한 걸음이며 마지막 Tab의 줄 추가도 별도 한 걸음이다", async () => {

@@ -83,6 +83,8 @@ const EN: Record<string, string> = {
   "페이지 카드는 붙여넣지 않았습니다 — 다른 카드만 붙였어요": "Page cards were not pasted — only other cards were pasted",
   "페이지 놓기": "Place page",
   "빈 페이지": "Empty page",
+  "{rows}행 × {cols}열": "{rows} rows × {cols} columns",
+  "한 번 더 누르면 만들기 · Esc 취소": "Click again to create · Esc to cancel",
   "더블클릭해 들어가기": "Double-click to open",
   "페이지를 찾을 수 없습니다": "Page not found",
   "지워졌거나 아직 받지 못했어요": "Deleted or not received yet",

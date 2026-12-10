@@ -1,9 +1,41 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import type { SceneCard } from "../../../lib/scenes";
-import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, type TableAction, type TableSelection } from "../../../lib/sceneTable";
+import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, TABLE_CELL, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneCardMeasure } from "../../../lib/useSceneCardMeasure";
 import type { TableDrag } from "../../../lib/useSceneTableResize";
 import { LockIcon } from "../../common/ViewIcons";
+import { useT } from "../../../lib/i18n";
+import type { SceneObjectToolbarProps } from "../SceneObjectToolbar";
+
+export interface TableGhost { x: number; y: number; rows: number; cols: number; placed: boolean }
+// 표 도구 미리보기(Jay 12-10 시안 v5, MV board 와 같음) — 끄는 중 실선, 놓으면 점선 + '한 번 더 누르면 만들기'.
+//  카메라가 움직이면 판 위 두 장만 옮긴다(PagePlacementPreview 와 같은 방식 — 카드 렌더를 건드리지 않음).
+export function TablePlacementPreview({ ghost, boardRef, cameraSource }: Pick<SceneObjectToolbarProps, "boardRef" | "cameraSource"> & { ghost: TableGhost | null }) {
+  const gridRef = useRef<HTMLDivElement>(null), labelRef = useRef<HTMLDivElement>(null), t = useT();
+  useLayoutEffect(() => {
+    const grid = gridRef.current, label = labelRef.current;
+    if (!ghost || !boardRef.current || !grid || !label) return;
+    const place = () => {
+      const { x, y, z } = cameraSource.getSnapshot();
+      grid.style.transform = `translate(${ghost.x * z + x}px, ${ghost.y * z + y}px) scale(${z})`;
+      grid.style.setProperty("--z", String(z));
+      label.style.transform = `translate(${ghost.x * z + x}px, ${(ghost.y + ghost.rows * TABLE_CELL.h) * z + y + 8}px)`;
+    };
+    place();
+    return cameraSource.subscribe(place);
+  }, [ghost, boardRef, cameraSource]);
+  if (!ghost) return null;
+  return <>
+    <div ref={gridRef} className={"scene-table-ghost" + (ghost.placed ? " placed" : "")} aria-hidden="true"
+      style={{ gridTemplateColumns: `repeat(${ghost.cols}, ${TABLE_CELL.w}px)`, gridTemplateRows: `repeat(${ghost.rows}, ${TABLE_CELL.h}px)` }}>
+      {Array.from({ length: ghost.rows * ghost.cols }, (_, i) => <i key={i} />)}
+    </div>
+    <div ref={labelRef} className="scene-table-ghost-label">
+      {t("{rows}행 × {cols}열").replace("{rows}", String(ghost.rows)).replace("{cols}", String(ghost.cols))}
+      {ghost.placed && <small>{t("한 번 더 누르면 만들기 · Esc 취소")}</small>}
+    </div>
+  </>;
+}
 
 export const TableCard = memo(function TableCard({ card, selected, selection, onSelection, onEdit, onDrag, onHeight, flushPending, registerInput }: {
   card: SceneCard; selected: boolean; selection: TableSelection | null;

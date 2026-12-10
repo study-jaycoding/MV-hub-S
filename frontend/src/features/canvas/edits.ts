@@ -15,14 +15,15 @@ import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
 import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
 import { cleanMemoStyle, normalizeMemoCard, type MemoStyle } from "../../lib/sceneMemo";
 
-import { editTable, normalizeTableCard, type TableAction } from "../../lib/sceneTable";
+import { editTable, normalizeTable, normalizeTableCard, TABLE_CELL, TABLE_DRAG_MAX, type TableAction } from "../../lib/sceneTable";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
   | { type: "createPage"; id: string; pageId: string; position: { x: number; y: number } }
   | { type: "createStroke"; card: SceneCard }
   | { type: "styleStroke"; cardId: string; style: { color?: string; width?: 2 | 6; locked?: boolean } }
-  | { type: "createTable"; id: string; position: { x: number; y: number } }
+  // rows·cols = 표 도구로 끌어 정한 칸 수(없으면 기본 3×3)
+  | { type: "createTable"; id: string; position: { x: number; y: number }; rows?: number; cols?: number }
   | { type: "editTable"; cardId: string; action: TableAction }
   | { type: "editCardPrompt"; cardId: string; prompt: string }
   | { type: "editNodeText"; cardId: string; text: string }
@@ -137,7 +138,10 @@ export function applyCanvasEdit(
     }
     case "createTable": {
       if (cards.some(card => card.id === command.id)) return null;
-      cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position })];
+      const line = (count: number, max: number, size: number) => Array.from({ length: Math.min(count, max) }, () => size); // 이상한 칸 수는 normalizeTable 이 거른다
+      const sized = command.rows && command.cols
+        ? { table: normalizeTable({ rows: line(command.rows, TABLE_DRAG_MAX.rows, TABLE_CELL.h), cols: line(command.cols, TABLE_DRAG_MAX.cols, TABLE_CELL.w) }) } : {};
+      cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position, ...sized })];
       break;
     }
     case "editTable": {

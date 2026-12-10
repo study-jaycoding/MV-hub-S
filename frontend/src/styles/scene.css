@@ -1861,6 +1861,13 @@
 .scene-memo-palette { z-index: 72; }
 .scene-memo-preview { position: absolute; left: 0; top: 0; width: 176px; height: 176px; border-radius: 4px; opacity: .4; pointer-events: none; z-index: 8; transform-origin: 0 0; }
 .scene-memo-preview[hidden] { display: none; }
+/* 표 도구로 끌어 정하는 중인 표(Jay 12-10 시안 v5, MV board 와 같음) — 끄는 동안 실선, 놓으면 점선. 선 굵기는 배율과 무관하게 화면에서 같게 */
+.scene-table-ghost { position: absolute; left: 0; top: 0; z-index: 8; display: grid; transform-origin: 0 0; border: calc(1.5px / var(--z, 1)) solid var(--accent); border-radius: 3px; background: rgba(var(--accent-rgb), .06); pointer-events: none; }
+.scene-table-ghost.placed { border-style: dashed; }
+.scene-table-ghost i { border-right: calc(1px / var(--z, 1)) solid rgba(var(--accent-rgb), .35); border-bottom: calc(1px / var(--z, 1)) solid rgba(var(--accent-rgb), .35); }
+.scene-table-ghost-label { position: absolute; left: 0; top: 0; z-index: 10; padding: 3px 8px; border-radius: 6px; background: #26282c; box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
+  font-size: 11.5px; font-weight: 700; color: var(--accent); white-space: nowrap; pointer-events: none; }
+.scene-table-ghost-label small { display: block; margin-top: 3px; font-size: 11px; font-weight: 500; color: var(--muted); }
 .scene-toolbar-control { position: relative; flex: none; }
 .scene-object-toolbar .scene-toolbar-control > button { height: 32px; width: auto; padding: 0 8px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .scene-head-menu { position: absolute; top: calc(100% + 8px); left: 0; width: 150px; padding: 6px; border: 1px solid var(--border2); border-radius: 10px; background: #1c1e21; display: flex; flex-direction: column; gap: 2px; }
