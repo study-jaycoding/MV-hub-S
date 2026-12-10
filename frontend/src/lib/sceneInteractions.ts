@@ -447,6 +447,9 @@ export function pasteSceneClipboard(
       next = { ...next, channel: idMap.get(card.channel) };
     if (card.kind === "list" && card.listOrder)
       next = { ...next, listOrder: card.listOrder.map((id) => idMap.get(id) || id) };
+    // 리스트의 '개별로 펼친' 목록도 새 카드 번호로(아래 렌더 '제외' 목록과 같은 이유)
+    if (card.kind === "list" && card.listSplit)
+      next = { ...next, listSplit: card.listSplit.map((id) => idMap.get(id) || id) };
     // 렌더 노드의 '렌더 제외' 목록도 새 카드 번호로. 같이 복사한 생성카드는 새 번호를 받으므로
     // 안 바꾸면 빼놨던 체크가 전부 풀린다. 이번 복사에 없던 번호는 원래 카드를 가리키므로 그대로.
     if (card.kind === "render" && card.unchecked)

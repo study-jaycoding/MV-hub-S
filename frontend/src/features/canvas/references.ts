@@ -2,7 +2,7 @@ import type { Generation } from "../../types";
 import { assetIdentity } from "../../shared/contracts/assets";
 import { ownEntry } from "../../lib/ownEntry";
 import { reconcileRefs } from "../../lib/sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, resolvePortEdges } from "../../lib/sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, listGenItems, resolvePortEdges } from "../../lib/sceneEdges";
 import { variantIds, type SceneCard, type SceneEdge, type SceneRef } from "../../lib/scenes";
 
 export function gatherCanvasReferences(
@@ -50,7 +50,7 @@ export function gatherCanvasReferences(
           else addGeneration(card);
         }
       } else if (inputs.kind === "generation") {
-        for (const id of inputs.generationCardIds) addGeneration(byId.get(id));
+        for (const card of listGenItems(inputs, byId, generations)) addGeneration(card);
       }
       for (const ref of refs.slice(start)) listed?.add(ref);
     } else if (source.kind === "render") {

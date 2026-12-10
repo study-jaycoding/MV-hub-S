@@ -95,7 +95,7 @@ import {
   classifyEdges,
   collectListInputs,
   collectRenderGenCardIds,
-  collectViewGenCardIds,
+  collectViewGenItems,
   collectViewTexts,
   effectiveTextOf,
   comfyViewMedia,
@@ -2401,16 +2401,14 @@ export function SceneBoard({
     isWorkflowLoading: (cardId) => comfyBusyRef.current.has(comfyLoadKey(sceneIdRef.current, cardId)),
   });
   // render 노드: 특정 생성카드의 체크 토글(체크된 카드만 Render 대상). unchecked 목록에 넣고 뺀다.
-  const toggleRenderCheck = (renderId: string, genCardId: string) => {
-    // 렌더 행이 복수 선택돼 있고 클릭한 게 그중 하나면 선택 전부에 같은 상태를 적용(일괄 체크/해제).
+  // 행이 복수 선택돼 있고 클릭한 게 그중 하나면 선택 전부, 아니면 그 행만 — 렌더 체크·리스트 펼침 공용.
+  const rowTargets = (nodeId: string, cid: string) => {
     const rs = rowSelRef.current;
     const exists = new Set(cardsRef.current.map((c) => c.id)); // stale 선택 방어 — 존재하는 카드만
-    const targets = (
-      rs.listId === renderId && rs.cids.has(genCardId) && rs.cids.size > 1
-        ? [...rs.cids].filter((c) => exists.has(c))
-        : [genCardId]
-    );
-    commitDocument({ type: "toggleRenderItems", renderId, clickedId: genCardId, targetIds: targets });
+    return rs.listId === nodeId && rs.cids.has(cid) && rs.cids.size > 1 ? [...rs.cids].filter((c) => exists.has(c)) : [cid];
+  };
+  const toggleRenderCheck = (renderId: string, genCardId: string) => {
+    commitDocument({ type: "toggleRenderItems", renderId, clickedId: genCardId, targetIds: rowTargets(renderId, genCardId) });
   };
   // input 노드가 참조할 output(채널) 선택 저장. channel = output 카드 id(빈 문자열이면 미선택).
   // ★채널이 바뀌면 무선으로 끌어오던 레퍼런스가 달라지므로 생성카드 refs 를 다시 계산해야 한다(안 하면 stale).
@@ -2529,9 +2527,8 @@ export function SceneBoard({
     es: SceneEdge[],
   ): TimelineClip[] => {
     const clips: TimelineClip[] = [];
-    for (const cid of collectViewGenCardIds(viewId, byId, es)) {
-      const card = byId.get(cid);
-      const gid = card?.genId || (card ? variantIds(card)[0] : undefined);
+    for (const card of collectViewGenItems(viewId, byId, es, genDataRef.current)) {
+      const gid = card.genId || variantIds(card)[0];
       if (gid && disabledIds.has(gid)) continue; // 비활성(회색) 결과는 View 재생·미리보기에서 제외
       const gen = gid ? ownEntry(genDataRef.current, gid) : undefined;
       const a = gen?.assets?.[0];
@@ -2561,13 +2558,16 @@ export function SceneBoard({
     if (clips.length) setViewTimeline(clips);
   };
   // 생성물 리스트 → 연결된 생성물 전부를 레퍼런스로 추가(하단 프롬프트 트레이). 단일 카드 @ 버튼과 동일 경로.
-  const addListAsReference = (generationCardIds: string[]) => {
-    const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
-    for (const cid of generationCardIds) {
-      const gc = byId.get(cid);
-      const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
+  //  items = 리스트가 넘기는 항목(listGenItems — ▼ 개별로 펼친 카드는 결과마다)
+  const addListAsReference = (items: SceneCard[]) => {
+    for (const gc of items) {
+      const gid = gc.genId || variantIds(gc)[0];
       if (gid) dispatchAppEvent(APP_EVENTS.addReference, gid);
     }
+  };
+  // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 여러 줄을 고른 채 누르면 고른 줄 모두 같은 상태로(렌더 체크와 같은 규칙)
+  const toggleListSplit = (listId: string, genCardId: string) => {
+    commitDocument({ type: "toggleListSplit", listId, clickedId: genCardId, targetIds: rowTargets(listId, genCardId) });
   };
   // View 열기(더블클릭·버튼 공용) — 생성물이 있으면 재생, 없고 텍스트가 있으면 텍스트 보기.
   const openView = (viewId: string) => {
@@ -3944,6 +3944,7 @@ export function SceneBoard({
     toggleRowSel, // 리스트 카드(memo)의 행 클릭·순서 끌기·@ 단추
     startReorder,
     addListAsReference,
+    toggleListSplit,
     closeListPop: () => setListPop(null), // 펼친 리스트 접기(바깥 누름·Esc)
   });
   // 다입력 카드(생성·comfy)로 들어오는 연결의 fan-in 을 (타깃+물리레인) 단위로 — 같은 레인끼리만 세로로
@@ -4877,6 +4878,7 @@ export function SceneBoard({
                   getNodePreview={getNodePreview}
                   setCardMenu={setCardMenu}
                   addListAsReference={cardFns.addListAsReference}
+                  toggleListSplit={cardFns.toggleListSplit}
                   onOutPortDown={cardFns.onOutPortDown}
                   onResizeDown={onResizeDown}
                   expanded={listPop?.id === card.id}

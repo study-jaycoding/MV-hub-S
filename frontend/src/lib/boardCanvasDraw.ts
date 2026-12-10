@@ -9,7 +9,7 @@ import { thumbOf } from "./media";
 import { ownEntry } from "./ownEntry";
 import type { refServerStatus } from "./sceneAssetRelink";
 import { CARD_W } from "./sceneDerive";
-import { collectListInputs, collectRenderGenCardIds, effectiveTextOf } from "./sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems } from "./sceneEdges";
 import { refMediaType, refThumbSrc } from "./sceneMedia";
 import { shownVariantCount, variantIds, type SceneCard, type SceneEdge } from "./scenes";
 import { isDraftGeneration, normalizeSeedanceDraftParams } from "./seedanceDraft";
@@ -25,12 +25,15 @@ type TileStatus = "ok" | "local" | "missing" | "held" | "incomplete";
 type Media = "image" | "video" | "audio";
 interface Tile { src: string | null; status: TileStatus; title?: string; name?: string; count?: number; mark?: boolean; media?: Media }
 interface Box { id: string; x: number; y: number; w: number; h: number }
+// split = 줄 앞 ▶ 묶음(closed) / ▼ 개별(open) / 흐린 ▶(none) · sub = ▼ 개별로 펼친 결과 줄의 번호(ListCard 와 같은 줄)
+interface ListRow { src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; split?: "open" | "closed" | "none"; sub?: number;
+  setRow?: { asset: boolean; number: number; parent: string; tags: string } }
 export type BoardItem = Box & (
   | { kind: "reference"; single: boolean; fill: boolean; tiles: Tile[] }
   | { kind: "text"; text: string; thumbs: Record<string, string | null> }
   | { kind: "model"; name: string | null; type: string; blocked: boolean; params: Array<[string, string, boolean]> }
   | { kind: "list"; mode: "thumbs" | "rows" | "label"; label: string; thumbPx: number; tiles: Tile[]; color: string;
-      rows: Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; setRow?: { asset: boolean; number: number; parent: string; tags: string } }> }
+      rows: Array<ListRow> }
   | { kind: "generation"; state: "empty" | "blank" | "loading" | "fail" | "deleted" | "done" | "recovery"; label: string; src: string | null; fill: boolean;
       sub?: string; note?: string; // recovery(확인 쪽지)만 — 원인 또는 '자동 재실행 안 함' · 조사 결론 한 줄
       dim: boolean; final: boolean; shared: boolean; held: boolean; color: string | null; draft: boolean; logo: string;
@@ -98,7 +101,7 @@ function textView(card: SceneCard, ctx: BoardBuildContext): { text: string; thum
           if (item?.kind === "reference") (item.refs || []).forEach((r) => addRef(r.type, refThumbSrc(r)));
           else addGenRef(item);
         }
-      else if (li.kind === "generation") for (const cid of li.generationCardIds) addGenRef(ctx.cardsById.get(cid));
+      else if (li.kind === "generation") for (const item of listGenItems(li, ctx.cardsById, ctx.genData)) addGenRef(item);
     }
   }
   const own = card.text || "";
@@ -153,7 +156,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     // 노드 자기 색(--lc) — 결과 수 배지 바탕
     const color = li.kind === "set" ? "#e8c341" : li.kind === "reference" ? "#7fa9ff" : li.kind === "text" ? "#b57aff" : li.kind === "empty" ? "#8a909a"
       : li.kind === "mixed" || li.kind === "invalid" ? "#ff6b6b" : ACCENT;
-    const base = { ...box, kind: "list" as const, label, thumbPx, color, tiles: [] as Tile[], rows: [] as Array<{ src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; setRow?: { asset: boolean; number: number; parent: string; tags: string } }> };
+    const base = { ...box, kind: "list" as const, label, thumbPx, color, tiles: [] as Tile[], rows: [] as ListRow[] };
     if (li.kind === "set") {
       const sets = sceneSetListRows(li.setCardIds.map((id) => ctx.cardsById.get(id)!).filter(Boolean));
       return { ...base, mode: "rows", label: sets.label, rows: [
@@ -201,8 +204,15 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
         const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
         const gen = gid ? ownEntry(ctx.genData, gid) : undefined;
         const n = gc ? shownVariantCount(gc, ctx.genData, ctx.genMissing) : 0; // 휴지통 결과는 뺀다(ListCard 와 같은 수)
+        const canSplit = gc?.kind === "generation" && n > 1;
+        const open = canSplit && !!card.listSplit?.includes(cid);
         base.rows.push({ src: gen ? thumbOf(gen, 128) : null, text: "", media: mediaOf(gen?.assets?.[0]?.type), badge: n > 0 ? `▤ ${n}` : undefined, empty: n <= 0,
-          off: !!gid && ctx.disabled(gid) });
+          off: !!gid && ctx.disabled(gid), split: canSplit ? (open ? "open" : "closed") : "none" });
+        if (open && gc)
+          variantIds(gc).filter((id) => !ownEntry(ctx.genData, id)?.deleted && !ctx.genMissing(id)).forEach((vid, i) => {
+            const vgen = ownEntry(ctx.genData, vid);
+            base.rows.push({ src: vgen ? thumbOf(vgen, 128) : null, text: "", media: mediaOf(vgen?.assets?.[0]?.type), off: ctx.disabled(vid), sub: i + 1 });
+          });
       }
       return { ...base, mode: "rows" };
     }
@@ -575,7 +585,8 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
         if (cy > py + ph) break; // 넘친 줄은 카드 안 스크롤 몫(DOM 도 overflow hidden)
         g.save();
         if (row.off) g.globalAlpha = 0.5;
-        roundRect(g, px, cy, pw, row.setRow ? 43 : 30, 6);
+        const ix = row.sub ? 18 : 0; // ▼ 개별 결과 줄은 들여쓴다(.scene-listrow-sub)
+        roundRect(g, px + ix, cy, pw - ix, row.setRow ? 43 : 30, 6);
         g.fillStyle = "rgba(255,255,255,0.04)";
         g.fill();
         g.strokeStyle = "rgba(255,255,255,0.08)";
@@ -598,7 +609,29 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
           g.clip();
           text(g, row.text, px + 6, cy + 19, 10.5, "#cdd3dc");
           g.restore();
+        } else if (row.sub) {
+          // ▼ 개별 결과 줄 — 번호(15px 칸) + 남은 폭 가운데 썸네일(.scene-listrow-subn · margin auto 양쪽)
+          text(g, String(row.sub), px + ix + 13.5, cy + 19, 10, item.color, 800, "center");
+          const left = px + ix + 27;
+          const tx = left + (px + pw - 6 - left - 24) / 2;
+          if (row.off) g.filter = "grayscale(1)";
+          image(g, row.src ? imageOf(row.src) : null, tx, cy + 3, 24, 24, true, HATCH);
+          g.filter = "none";
+          mediaMark(g, row.media, tx + 12, cy + 15, 10);
         } else {
+          if (row.split) {
+            // 줄 앞 ▶ 묶음 / ▼ 개별(.scene-listrow-split — 15px 칸 가운데 8px 삼각형, 결과 하나뿐이면 흐리게)
+            const ax = px + 13.5, ay = cy + 15;
+            g.save();
+            if (row.split === "none") g.globalAlpha *= 0.4;
+            g.fillStyle = row.split === "none" ? MUTED : item.color;
+            g.beginPath();
+            if (row.split === "open") { g.moveTo(ax - 4, ay - 2.5); g.lineTo(ax + 4, ay - 2.5); g.lineTo(ax, ay + 3.5); }
+            else { g.moveTo(ax - 2.5, ay - 4); g.lineTo(ax - 2.5, ay + 4); g.lineTo(ax + 3.5, ay); }
+            g.closePath();
+            g.fill();
+            g.restore();
+          }
           let bx = px + pw - 6;
           if (row.badge) {
             g.font = `800 11px ${FONT}`;
@@ -615,8 +648,9 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
             bx -= ew;
           }
           if (row.badge?.startsWith("▤") || row.empty) {
-            // 가운데 썸네일(남는 폭의 가운데 — margin-left:auto 두 개)
-            const tx = px + 6 + (bx - (px + 6) - 24) / 2;
+            // 가운데 썸네일(남는 폭의 가운데 — margin-left:auto 두 개). 앞 화살표 칸(15px + 사이 6px)이 있으면 그 뒤부터
+            const left = row.split ? px + 27 : px + 6;
+            const tx = left + (bx - left - 24) / 2;
             if (row.off) g.filter = "grayscale(1)";
             image(g, row.src ? imageOf(row.src) : null, tx, cy + 3, 24, 24, true, HATCH);
             g.filter = "none";

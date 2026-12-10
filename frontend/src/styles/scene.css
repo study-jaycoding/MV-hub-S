@@ -817,6 +817,14 @@
 .scene-listrow-empty { font-size: 10.5px; color: var(--muted); }
 /* 렌더 행 체크박스(그립 옆, 왼쪽) — 체크된 카드만 Render 대상 */
 .scene-listrow-check { flex: none; width: 15px; height: 15px; accent-color: var(--pc); cursor: pointer; }
+/* 생성물 리스트 줄 앞 ▶ 묶음 / ▼ 개별(렌더 체크 자리·같은 15px, Jay 2026-12-10) — 결과가 하나뿐이면 흐리게·안 눌림 */
+.scene-listrow-split { flex: none; width: 15px; height: 15px; display: grid; place-items: center; border-radius: 3px; color: var(--pc); cursor: pointer; }
+.scene-listrow-split:hover { background: color-mix(in srgb, var(--pc) 18%, transparent); }
+.scene-listrow-split.scene-listrow-split-none { color: var(--muted); opacity: 0.4; cursor: default; background: none; }
+/* ▼ 개별로 펼친 결과 줄 — 들여쓰고 번호를 붙인다. 순서 끌기 대상이 아니다(data-reid 없음) */
+.scene-listrow-sub { margin-left: 18px; }
+.scene-listrow-sub .scene-listrow-view { margin-right: auto; }
+.scene-listrow-subn { flex: none; width: 15px; text-align: center; font-size: 10px; font-weight: 800; color: var(--pc); }
 /* 대표 썸네일(가운데) — 클릭하면 그 카드 결과를 크게 보기(라이트박스).
    썸네일·배지 둘 다 margin-left:auto 라 남는 공간이 반씩 나뉘어 썸네일=가운데, 배지=맨 우측이 된다. */
 .scene-listrow-view { margin-left: auto; flex: none; display: flex; align-items: center; cursor: pointer; }
