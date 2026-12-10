@@ -170,6 +170,35 @@ it("고른 것만 지우고(deleteSelected), 되돌리기 한 번에 돌아온�
   expect(latest.items).toHaveLength(1);
 });
 
+it("Ctrl+C·V 복사 — 같은 장은 20px 씩 비켜 놓고, 장을 바꾸면 같은 자리 · 붙인 것이 골라지고 되돌리기 한 번에 빠진다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60)]));
+  act(() => latest.setTool("select"));
+  let ok = true;
+  act(() => { ok = latest.copySelected(); });
+  expect(ok).toBe(false); // 고른 것이 없으면 이 창이 키를 받지 않는다
+  act(() => { ok = latest.pasteClip(); });
+  expect(ok).toBe(false); // 복사해 둔 것도 없다
+  click(40, 40);
+  act(() => { latest.copySelected(); });
+  act(() => { latest.pasteClip(); });
+  expect(latest.items).toHaveLength(3);
+  expect(shape(2).from).toEqual({ x: 40, y: 40 });
+  expect(shape(2).to).toEqual({ x: 80, y: 80 });
+  expect(latest.selected).toEqual([2]); // 붙인 것이 골라진다
+  act(() => { latest.pasteClip(); });
+  expect(shape(3).from).toEqual({ x: 60, y: 60 }); // 한 번 더 = 더 비켜 놓는다
+  act(() => latest.undoStroke());
+  expect(latest.items).toHaveLength(3);
+  // 다른 장(영상 다른 프레임)으로 가서 붙이면 같은 자리, 다른 도구여도 선택 도구로 바꿔 붙인다
+  act(() => latest.setItems([]));
+  act(() => latest.setTool("pen"));
+  act(() => { latest.pasteClip(); });
+  expect(latest.tool).toBe("select");
+  expect(latest.items).toEqual([rect(20, 20, 60, 60)]);
+  expect(latest.selected).toEqual([0]);
+  expect(tag()).toBe("1개 고름");
+});
+
 it("다른 도구를 고르면 선택이 풀리고 상자가 사라진다", () => {
   act(() => latest.setItems([rect(20, 20, 60, 60)]));
   act(() => latest.setTool("select"));

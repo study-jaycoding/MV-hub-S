@@ -444,6 +444,8 @@ export function CommentDrawModal({
       if (mod && !typing && (key === "z" || key === "y")) {
         if (key === "y" || e.shiftKey) draw.redoStroke();
         else draw.undoStroke();
+      } else if (mod && !typing && !e.altKey && !e.shiftKey && (key === "c" ? draw.copySelected() : key === "v" && draw.pasteClip())) {
+        // 고른 그림 복사·붙여넣기 — 고른 것·복사해 둔 것이 없으면 아래에서 그대로 흘린다
       } else if (typing || mod || e.altKey) handled = false;
       else if (isVideo && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         seekTo((videoRef.current?.currentTime ?? time) + (e.key === "ArrowRight" ? 1 : -1) / EDIT_FPS);

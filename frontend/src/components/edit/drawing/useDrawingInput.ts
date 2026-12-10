@@ -40,6 +40,9 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   // 되돌리기 단계 — 비어 있으면(다른 장에서 온 획) 전처럼 마지막 획을 뺀다.
   const [steps, setSteps] = useState<UndoStep[]>([]);
   const [selected, setSelected] = useState<number[]>([]); // 고른 획 번호(items 안 자리)
+  // 복사해 둔 그림(Ctrl+C) — 창 안에만. pasteN = 다음 붙이기를 몇 칸 비켜 놓나(같은 장 1부터, 장을 바꾸면 0 = 같은 자리)
+  const clipRef = useRef<DrawItem[]>([]);
+  const pasteNRef = useRef(0);
   const undoStroke = () => {
     const step = steps[steps.length - 1];
     setSelected([]);
@@ -89,6 +92,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     setItems(list);
     setSteps([]);
     setSelected([]);
+    pasteNRef.current = 0;
   };
   // 도구·색은 마지막 사용값을 기억 — 프라이빗 모드 등 스토리지 차단 환경에서도 크래시 없이 기본값.
   const [tool, setTool] = useState<DrawTool>(() => {
@@ -312,6 +316,26 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       setRedo([]);
     } else renderAll(items);
   };
+  // 복사·붙여넣기(Ctrl+C·V, Jay 12-10) — 붙인 것이 골라지고 되돌리기 한 단계. false = 이 창이 키를 받지 않음
+  const copySelected = () => {
+    if (!selected.length) return false;
+    clipRef.current = [...selected].sort((a, b) => a - b).map((i) => items[i]);
+    pasteNRef.current = 1;
+    return true;
+  };
+  const pasteClip = () => {
+    const clip = clipRef.current;
+    if (!clip.length) return false;
+    if (!active || onStrokeStart?.() === false) return true; // 영상 재생 중 = 그 자리에 멈추기만(펜과 같다)
+    const d = pasteNRef.current++ * 20 * workPerPx(); // 화면 20px 씩 비켜 놓는다
+    const added = clip.map((it) => mapItem(it, (q) => ({ x: q.x + d, y: q.y + d })));
+    setSteps([...steps, { kind: "change", before: items }]);
+    setItems([...items, ...added]);
+    setRedo([]);
+    setTool("select");
+    setSelected(added.map((_, k) => items.length + k));
+    return true;
+  };
   // 도구를 바꾸면 고른 것을 풀고 캔버스 커서를 도구의 것으로 돌린다
   useEffect(() => {
     if (tool !== "select") {
@@ -411,7 +435,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
 
   return {
     items, setItems: loadItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
-    src, selected, setSelected, selBox, marquee, deleteSelected, canUndo,
+    src, selected, setSelected, selBox, marquee, deleteSelected, canUndo, copySelected, pasteClip,
     tool, setTool, shapeKind, setShapeKind, color, setColor, brushSize, setBrushSize,
     sizeText, setSizeText, applySizeText, colorOpen, setColorOpen, dockRef,
     annotRef, cursorRef, textDraft, setTextDraft, textDraftRef, commitText, cancelText,
