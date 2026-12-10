@@ -133,6 +133,34 @@ it("그냥 끌면 가로·세로 따로, Shift 를 누르면 비율 그대로 �
   expect(shape(0).to).toEqual({ x: 102.5, y: 80 });
 });
 
+it("Alt 를 누르고 끌면 가운데가 붙박이 — 모서리는 사방·변은 양쪽, Shift 와 함께면 비율도 그대로 · Alt 키 하나만은 막는다(Jay 12-10)", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60)]));
+  act(() => latest.setTool("select"));
+  click(40, 40); // 상자 = 17.5~62.5, 가운데 40
+  drag([62.5, 62.5], [107.5, 62.5], { altKey: true }); // 가운데에서 끈 자리까지 가로 3배·세로 1배
+  expect(shape(0).from).toEqual({ x: -20, y: 20 });
+  expect(shape(0).to).toEqual({ x: 100, y: 60 });
+  act(() => latest.undoStroke());
+  click(40, 40);
+  drag([62.5, 62.5], [107.5, 62.5], { altKey: true, shiftKey: true }); // + Shift = 세로도 3배
+  expect(shape(0).from).toEqual({ x: -20, y: -20 });
+  expect(shape(0).to).toEqual({ x: 100, y: 100 });
+  act(() => latest.undoStroke());
+  click(40, 40);
+  drag([62.5, 40], [85, 40], { altKey: true }); // 오른쪽 변 — 왼쪽 변도 같이 벌어진다
+  expect(shape(0).from).toEqual({ x: 0, y: 20 });
+  expect(shape(0).to).toEqual({ x: 80, y: 60 });
+  const key = (type: string, k: string, init: KeyboardEventInit = {}) => {
+    const ev = new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...init });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  expect(key("keyup", "Alt")).toBe(true);
+  expect(key("keydown", "ArrowLeft", { altKey: true })).toBe(false); // Alt+다른 키는 그대로
+  act(() => latest.setTool("pen"));
+  expect(key("keyup", "Alt")).toBe(false); // 다른 도구에서는 막지 않는다
+});
+
 it("글자는 세로 배율만큼 커진다", () => {
   const text: TextItem = { kind: "text", text: "AB", color: "#ef4444", size: 10, at: { x: 20, y: 20 } };
   act(() => latest.setItems([text])); // 재기 없는 시험 환경 — 폭 = 글자 수 × 크기 = 20

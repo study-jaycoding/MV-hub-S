@@ -276,7 +276,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       hx: target.kind === "handle" ? target.hx : 0, hy: target.kind === "handle" ? target.hy : 0, base, preview: null,
     };
   };
-  const dragSelect = (p: { x: number; y: number }, keepRatio = false) => {
+  const dragSelect = (p: { x: number; y: number }, keepRatio = false, fromCenter = false) => {
     const d = selDragRef.current!;
     if (d.mode === "marquee") {
       const m = { x: Math.min(d.from.x, p.x), y: Math.min(d.from.y, p.y), w: Math.abs(p.x - d.from.x), h: Math.abs(p.y - d.from.y) };
@@ -293,10 +293,11 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     let f = (q: { x: number; y: number }) => ({ x: q.x + p.x - d.from.x, y: q.y + p.y - d.from.y });
     let sy = 1;
     if (d.mode === "size") {
-      // 맞은편 손잡이를 붙박고 늘린다 — 뒤집히지 않게 아주 작게까지만
-      const ax = b.x + (1 - d.hx) * b.w, ay = b.y + (1 - d.hy) * b.h;
-      let sx = d.hx === 0.5 ? 1 : Math.max(0.05, (d.hx === 1 ? p.x - ax : ax - p.x) / b.w);
-      sy = d.hy === 0.5 ? 1 : Math.max(0.05, (d.hy === 1 ? p.y - ay : ay - p.y) / b.h);
+      // 맞은편 손잡이(Alt = 가운데, Jay 12-10)를 붙박고 늘린다 — 뒤집히지 않게 아주 작게까지만
+      const ax = b.x + (fromCenter ? 0.5 : 1 - d.hx) * b.w, ay = b.y + (fromCenter ? 0.5 : 1 - d.hy) * b.h;
+      const bw = fromCenter ? b.w / 2 : b.w, bh = fromCenter ? b.h / 2 : b.h;
+      let sx = d.hx === 0.5 ? 1 : Math.max(0.05, (d.hx === 1 ? p.x - ax : ax - p.x) / bw);
+      sy = d.hy === 0.5 ? 1 : Math.max(0.05, (d.hy === 1 ? p.y - ay : ay - p.y) / bh);
       // Shift = 비율 그대로(변은 끈 축의 배율을 다른 축에도), 그냥 끌면 가로·세로 따로(Jay 12-10 A안)
       if (keepRatio) sx = sy = d.hx === 0.5 ? sy : d.hy === 0.5 ? sx : Math.max(sx, sy);
       const kx = sx, ky = sy;
@@ -350,6 +351,14 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       if (annotRef.current) annotRef.current.style.cursor = "";
     }
   }, [tool]);
+  // 선택 도구에서 Alt(가운데 기준)를 눌렀다 떼면 Windows 브라우저가 메뉴로 초점을 옮긴다 — Alt 하나만 막는다(Alt+다른 키는 그대로)
+  useEffect(() => {
+    if (!active || tool !== "select") return;
+    const stop = (e: KeyboardEvent) => { if (e.key === "Alt") e.preventDefault(); };
+    window.addEventListener("keydown", stop);
+    window.addEventListener("keyup", stop);
+    return () => { window.removeEventListener("keydown", stop); window.removeEventListener("keyup", stop); };
+  }, [active, tool]);
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (!active || activePointerRef.current != null) return;
@@ -392,7 +401,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       const p = toWork(e);
       if (!p) return;
       if (selDragRef.current) {
-        if (e.pointerId === activePointerRef.current) dragSelect(p, e.shiftKey);
+        if (e.pointerId === activePointerRef.current) dragSelect(p, e.shiftKey, e.altKey);
         return;
       }
       const target = active ? selectTarget(p) : { kind: "empty" as const };
