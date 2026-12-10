@@ -322,8 +322,21 @@
   -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%;
   background: var(--accent); box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.5);
 }
+/* 선택 도구(Jay 12-10 시안) — 라임 점선 상자 + 손잡이 8개 + 'N개 고름'. 누름은 아래 캔버스가 받는다 */
+.pe-selbox, .pe-marquee { position: absolute; z-index: 2; pointer-events: none; box-sizing: border-box; }
+.pe-selbox { border: 1.6px dashed var(--accent, #bef264); background: rgba(var(--accent-rgb), 0.06); }
+.pe-marquee { border: 1px dashed var(--accent, #bef264); background: rgba(var(--accent-rgb), 0.1); }
+.pe-sel-handle {
+  position: absolute; width: 10px; height: 10px; transform: translate(-50%, -50%); box-sizing: border-box;
+  background: #131416; border: 1.6px solid var(--accent, #bef264); border-radius: 2px;
+}
+.pe-sel-tag {
+  position: absolute; left: 8px; bottom: calc(100% + 8px); padding: 2px 7px; border-radius: 5px; white-space: nowrap;
+  background: var(--accent, #bef264); color: var(--accent-ink, #131416); font-size: 11.5px; font-weight: 700; line-height: 16px;
+}
 /* 글자 도구 — 누른 자리에 뜨는 입력칸. 글꼴·굵기는 캔버스에 그리는 글자(TEXT_FONT)와 같게, 칸은 윤곽선만(자리 차이 없게) */
 .partial-edit-stagebox canvas.is-drawing.is-text { cursor: text; }
+.partial-edit-stagebox canvas.is-drawing.is-select { cursor: default; }
 .pe-text-input {
   position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; line-height: 1;
   font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; font-weight: 700;

@@ -2,7 +2,7 @@
 // 수정 창에서 그대로 떼어 냈고 코멘트 그림도 같은 캡슐을 쓴다. 색은 색 단추를 눌러 여는 작은 창에.
 import { Fragment, useRef, type ReactNode } from "react";
 import { COLORS, textPx, type ShapeKind } from "./strokes";
-import type { DrawingInput } from "./useDrawingInput";
+import { SELECT_HANDLES, type DrawingInput } from "./useDrawingInput";
 
 // 도구 캡슐의 선 아이콘(18px)
 const TOOL_ICON = {
@@ -10,6 +10,7 @@ const TOOL_ICON = {
   strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true,
 };
 export const TOOL_ICONS = {
+  select: <svg {...TOOL_ICON}><path d="M6 3.5v15.5l4.4-4.1 3 6.4 2.7-1.2-3-6.3 6-.4z" /></svg>,
   pen: <svg {...TOOL_ICON}><path d="M4 20h4L18.5 9.5a2.83 2.83 0 1 0-4-4L4 16v4" /><path d="M13.5 6.5l4 4" /></svg>,
   erase: <svg {...TOOL_ICON}><path d="M19 20h-10.5l-4.21-4.3a1 1 0 0 1 0-1.41l10-10a1 1 0 0 1 1.41 0l5 5a1 1 0 0 1 0 1.41l-9.2 9.3" /><path d="M18 13.3l-6.3-6.3" /></svg>,
   line: <svg {...TOOL_ICON}><path d="M5 19 19 5" /></svg>,
@@ -22,9 +23,9 @@ export const TOOL_ICONS = {
   text: <svg {...TOOL_ICON}><path d="M5 7V5h14v2" /><path d="M12 5v14" /><path d="M9 19h6" /></svg>,
   capture: <svg {...TOOL_ICON}><path d="M3 8.5A2 2 0 0 1 5 6.5h2.2L8.7 4.5h6.6l1.5 2H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><circle cx="12" cy="13" r="3.6" /></svg>,
 };
-// [도구, 이름, 단축키] — 펜·지우개 다음에 도형 넷(옛 Shapes 하위 단추를 캡슐로 꺼냄)과 글자. R 은 마지막 도형으로 돌아간다.
-const DRAW_TOOLS: ["pen" | "erase" | "text" | ShapeKind, string, string][] = [
-  ["pen", "펜", "D"], ["erase", "지우개", "E"],
+// [도구, 이름, 단축키] — 맨 앞 선택(Jay 12-10), 펜·지우개 다음에 도형 넷(옛 Shapes 하위 단추를 캡슐로 꺼냄)과 글자. R 은 마지막 도형으로 돌아간다.
+const DRAW_TOOLS: ["select" | "pen" | "erase" | "text" | ShapeKind, string, string][] = [
+  ["select", "선택", "V"], ["pen", "펜", "D"], ["erase", "지우개", "E"],
   ["line", "선", ""], ["arrow", "화살표", ""], ["rect", "사각형", ""], ["ellipse", "원", ""], ["text", "글자", "T"],
 ];
 
@@ -40,15 +41,15 @@ export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNod
     <div className="pe-toolrow">
       <div className="pe-dock" ref={dockRef}>
         {DRAW_TOOLS.map(([key, label, keyHint]) => {
-          const single = key === "pen" || key === "erase" || key === "text";
+          const single = key === "select" || key === "pen" || key === "erase" || key === "text";
           const on = single ? tool === key : tool === "shape" && shapeKind === key;
           return (
             <Fragment key={key}>
-              {key === "line" && <span className="pe-div" />}
+              {(key === "pen" || key === "line") && <span className="pe-div" />}
               <button type="button" className={on ? "on" : ""} title={`${label}${keyHint ? ` (${keyHint})` : ""}`} aria-label={label}
                 aria-pressed={on}
                 onClick={() => {
-                  if (key === "pen" || key === "erase" || key === "text") setTool(key);
+                  if (key === "select" || key === "pen" || key === "erase" || key === "text") setTool(key);
                   else { setTool("shape"); setShapeKind(key); }
                 }}>
                 {TOOL_ICONS[key]}
@@ -121,6 +122,28 @@ export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNod
         )}
       </div>
     </div>
+  );
+}
+
+/** 선택 상자·끌어 고르는 사각형 — 무대(=캔버스 크기) 위에 % 로 겹친다. 누름은 아래 캔버스가 받는다(손잡이도 작업 px 로 맞춘다). */
+export function DrawSelectBox({ draw }: { draw: DrawingInput }) {
+  const { tool, selBox, marquee, selected, src } = draw;
+  if (tool !== "select" || !src) return null;
+  const pct = (b: { x: number; y: number; w: number; h: number }) => ({
+    left: `${(b.x / src.w) * 100}%`, top: `${(b.y / src.h) * 100}%`, width: `${(b.w / src.w) * 100}%`, height: `${(b.h / src.h) * 100}%`,
+  });
+  return (
+    <>
+      {marquee && <div className="pe-marquee" style={pct(marquee)} />}
+      {selBox && (
+        <div className="pe-selbox" style={pct(selBox)}>
+          {!marquee && <span className="pe-sel-tag">{selected.length}개 고름</span>}
+          {!marquee && SELECT_HANDLES.map(([hx, hy]) => (
+            <span key={`${hx}-${hy}`} className="pe-sel-handle" style={{ left: `${hx * 100}%`, top: `${hy * 100}%` }} />
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 

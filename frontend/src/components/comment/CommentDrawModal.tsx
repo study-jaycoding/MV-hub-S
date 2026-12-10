@@ -20,7 +20,7 @@ import type { AssetComment, CommentDrawingIn, CommentDrawingMeta, CommentDrawing
 import { CommentPanel, type CommentComposer } from "../common/CommentPanel";
 import { HostConfirm } from "../common/HostConfirm";
 import { CloseIcon } from "../common/ViewIcons";
-import { DrawDock, DrawTextInput, TOOL_ICONS } from "../edit/drawing/DrawDock";
+import { DrawDock, DrawSelectBox, DrawTextInput, TOOL_ICONS } from "../edit/drawing/DrawDock";
 import { drawingHash, MAX_DRAWINGS, StrokesTooLarge, toStrokesV1, type DrawItem } from "../edit/drawing/strokes";
 import { useDrawingInput } from "../edit/drawing/useDrawingInput";
 import { CommentDrawingStrip, GenCommentPanel, StrokesCanvas, UNSUPPORTED_DRAWING, secLabel, useCommentDrawing } from "../GenCommentPanel";
@@ -451,6 +451,7 @@ export function CommentDrawModal({
       else if (isVideo && (e.key === "Home" || e.key === "End")) seekTo(e.key === "Home" ? 0 : duration);
       else if (e.key === "[") draw.setBrushSize((s) => Math.max(4, s - 8));
       else if (e.key === "]") draw.setBrushSize((s) => Math.min(120, s + 8));
+      else if (key === "v") draw.setTool("select");
       else if (key === "d") draw.setTool("pen");
       else if (key === "e") draw.setTool("erase");
       else if (key === "r") draw.setTool("shape");
@@ -572,7 +573,7 @@ export function CommentDrawModal({
                         draw.renderAll(draw.items);
                       }
                     }}
-                    className={sending ? "" : "is-drawing" + (draw.tool === "text" ? " is-text" : "")}
+                    className={sending ? "" : "is-drawing" + (draw.tool === "text" ? " is-text" : draw.tool === "select" ? " is-select" : "")}
                     onPointerDown={draw.onPointerDown}
                     onPointerMove={draw.onPointerMove}
                     onPointerEnter={draw.trackCursor}
@@ -584,6 +585,7 @@ export function CommentDrawModal({
                 )}
                 <div ref={draw.cursorRef} className="partial-edit-cursor" />
                 {!sending && <DrawTextInput draw={draw} />}
+                {!sending && work && <DrawSelectBox draw={draw} />}
                 {viewing && (
                   <div className="cm-viewing">
                     💬 <b>{viewing.author || "팀원"}</b>

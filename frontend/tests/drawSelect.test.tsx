@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// 그리기 선택 도구(Jay 12-10 시안) — 끌어 고르기·눌러 고르기·옮기기·크기·되돌리기. 이미지·영상 수정과 코멘트 그림이 같은 훅을 쓴다.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DrawDock, DrawSelectBox } from "../src/components/edit/drawing/DrawDock";
+import { useDrawingInput, type DrawingInput } from "../src/components/edit/drawing/useDrawingInput";
+import type { DrawItem, ShapeItem, TextItem } from "../src/components/edit/drawing/strokes";
+
+let root: Root;
+let container: HTMLDivElement;
+let latest: DrawingInput;
+// 캔버스 200×100 이 화면에서도 200×100 — 작업 px = 화면 px
+function Harness() {
+  const draw = useDrawingInput({ src: { w: 200, h: 100 }, active: true });
+  latest = draw;
+  return (
+    <div className="partial-edit-stagebox">
+      <canvas ref={(el) => { draw.annotRef.current = el; }} onPointerDown={draw.onPointerDown} onPointerMove={draw.onPointerMove}
+        onPointerUp={draw.endStroke} onPointerCancel={draw.cancelStroke} />
+      <DrawSelectBox draw={draw} />
+      <DrawDock draw={draw} />
+    </div>
+  );
+}
+const canvas = () => container.querySelector("canvas")!;
+const fire = (type: string, x: number, y: number, init: MouseEventInit = {}) => act(() => {
+  canvas().dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, ...init }), { pointerId: 1 }));
+});
+function drag([x1, y1]: [number, number], [x2, y2]: [number, number], init: MouseEventInit = {}) {
+  fire("pointerdown", x1, y1, init);
+  fire("pointermove", x2, y2, init);
+  fire("pointerup", x2, y2, init);
+}
+const click = (x: number, y: number, init: MouseEventInit = {}) => { fire("pointerdown", x, y, init); fire("pointerup", x, y, init); };
+const rect = (x1: number, y1: number, x2: number, y2: number): ShapeItem =>
+  ({ kind: "shape", shape: "rect", color: "#ef4444", size: 5, from: { x: x1, y: y1 }, to: { x: x2, y: y2 } });
+const shape = (i: number) => latest.items[i] as ShapeItem;
+const tag = () => container.querySelector(".pe-sel-tag")?.textContent;
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue(
+    { left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
+  Element.prototype.setPointerCapture = vi.fn();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root.render(<Harness />));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+it("선택 단추가 캡슐 맨 앞에 있고, 끌어 고르면 상자·손잡이 8개·'N개 고름'이 뜬다", () => {
+  expect(container.querySelector(".pe-dock button")!.getAttribute("aria-label")).toBe("선택");
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60)]));
+  act(() => (container.querySelector('.pe-dock button[aria-label="선택"]') as HTMLButtonElement).click());
+  expect(latest.tool).toBe("select");
+  drag([2, 2], [70, 70]); // 빈 곳에서 시작 → 첫 사각형에만 걸친다
+  expect(latest.selected).toEqual([0]);
+  expect(tag()).toBe("1개 고름");
+  expect(container.querySelectorAll(".pe-sel-handle")).toHaveLength(8);
+  click(190, 90); // 빈 곳을 누르면 풀린다
+  expect(latest.selected).toEqual([]);
+  expect(container.querySelector(".pe-selbox")).toBeNull();
+});
+
+it("눌러 고르고 Shift 로 더한다 — 지우개 획은 골라지지 않는다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60),
+    { kind: "pen", erase: true, color: "#fff", size: 10, points: [{ x: 0, y: 85 }, { x: 199, y: 85 }] }]));
+  act(() => latest.setTool("select"));
+  click(140, 40);
+  expect(latest.selected).toEqual([1]);
+  click(40, 40, { shiftKey: true });
+  expect(latest.selected).toEqual([1, 0]);
+  expect(tag()).toBe("2개 고름");
+  click(100, 85); // 지우개 획 위 = 빈 곳
+  expect(latest.selected).toEqual([]);
+  drag([1, 1], [199, 99]); // 전체를 끌어도 지우개 획은 빠진다
+  expect(latest.selected).toEqual([0, 1]);
+});
+
+it("고른 것만 옮기고, 되돌리기·다시로 오간다 — 새로 그린 획 되돌리기도 그대로", () => {
+  act(() => latest.setTool("shape"));
+  drag([20, 20], [60, 60]); // 사각형 하나 그리기
+  expect(latest.items).toHaveLength(1);
+  act(() => latest.setItems([...latest.items, rect(120, 20, 160, 60)]));
+  act(() => latest.setTool("select"));
+  click(40, 40);
+  drag([40, 40], [50, 45]);
+  expect(shape(0).from).toEqual({ x: 30, y: 25 });
+  expect(shape(0).to).toEqual({ x: 70, y: 65 });
+  expect(shape(1).from).toEqual({ x: 120, y: 20 }); // 안 고른 것은 그대로
+  act(() => latest.undoStroke());
+  expect(shape(0).from).toEqual({ x: 20, y: 20 });
+  expect(latest.items).toHaveLength(2);
+  act(() => latest.redoStroke());
+  expect(shape(0).from).toEqual({ x: 30, y: 25 });
+  // 끌다 취소되면 바뀌지 않는다
+  click(50, 45);
+  fire("pointerdown", 50, 45);
+  fire("pointermove", 90, 90);
+  fire("pointercancel", 90, 90);
+  expect(shape(0).from).toEqual({ x: 30, y: 25 });
+});
+
+it("모서리 손잡이는 비율 그대로, 변 손잡이는 한쪽만 늘린다(굵기는 그대로)", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60)]));
+  act(() => latest.setTool("select"));
+  click(40, 40); // 상자 = 17.5~62.5(굵기 반만큼 바깥)
+  drag([62.5, 62.5], [107.5, 62.5]); // 오른쪽 아래 모서리 — 가로 2배 → 세로도 2배
+  expect(shape(0).from).toEqual({ x: 22.5, y: 22.5 });
+  expect(shape(0).to).toEqual({ x: 102.5, y: 102.5 });
+  expect(shape(0).size).toBe(5);
+  act(() => latest.undoStroke());
+  click(40, 40);
+  drag([62.5, 40], [107.5, 40]); // 오른쪽 변 — 가로만
+  expect(shape(0).from).toEqual({ x: 22.5, y: 20 });
+  expect(shape(0).to).toEqual({ x: 102.5, y: 60 });
+});
+
+it("글자는 세로 배율만큼 커진다", () => {
+  const text: TextItem = { kind: "text", text: "AB", color: "#ef4444", size: 10, at: { x: 20, y: 20 } };
+  act(() => latest.setItems([text])); // 재기 없는 시험 환경 — 폭 = 글자 수 × 크기 = 20
+  act(() => latest.setTool("select"));
+  click(25, 25);
+  drag([40, 30], [60, 40]);
+  const out = latest.items[0] as TextItem;
+  expect(out.at).toEqual({ x: 20, y: 20 });
+  expect(out.size).toBe(20);
+});
+
+it("밖에서 장을 바꾸면(영상 프레임 이동) 고른 것과 되돌리기 기록을 비운다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60)]));
+  act(() => latest.setTool("select"));
+  click(40, 40);
+  drag([40, 40], [50, 50]);
+  const other: DrawItem[] = [rect(10, 10, 30, 30)];
+  act(() => latest.setItems(other));
+  expect(latest.selected).toEqual([]);
+  act(() => latest.undoStroke()); // 이 장의 마지막 획을 뺀다 — 앞 장의 옮기기 전 목록으로 돌아가지 않는다
+  expect(latest.items).toEqual([]);
+});
+
+it("다른 도구를 고르면 선택이 풀리고 상자가 사라진다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60)]));
+  act(() => latest.setTool("select"));
+  click(40, 40);
+  expect(latest.selected).toEqual([0]);
+  act(() => latest.setTool("pen"));
+  expect(latest.selected).toEqual([]);
+  expect(container.querySelector(".pe-selbox")).toBeNull();
+});

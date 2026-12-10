@@ -110,6 +110,33 @@ export function drawItem(ctx: CanvasRenderingContext2D, it: DrawItem) {
   else drawShape(ctx, it);
 }
 
+// ── 선택 도구(Jay 12-10) — 그린 것 하나가 차지하는 상자와 옮기기·크기 바꾸기 ──
+export interface Box { x: number; y: number; w: number; h: number }
+type Pt = { x: number; y: number };
+
+/** 그린 것의 상자(작업 px, 굵기·화살촉 포함). measure 가 없으면 글자 폭은 '글자 수 × 크기'로 어림한다. */
+export function itemBox(it: DrawItem, measure?: (text: string, px: number) => number): Box {
+  if (it.kind === "text") return { x: it.at.x, y: it.at.y, w: measure ? measure(it.text, it.size) : it.text.length * it.size, h: it.size };
+  const pts = it.kind === "pen" ? it.points : [it.from, it.to];
+  const pad = it.kind === "shape" && it.shape === "arrow" ? Math.max(it.size * 2.5, 14) : it.size / 2;
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x = Math.min(...xs) - pad, y = Math.min(...ys) - pad;
+  return { x, y, w: Math.max(...xs) + pad - x, h: Math.max(...ys) + pad - y };
+}
+
+export function unionBox(boxes: Box[]): Box | null {
+  if (!boxes.length) return null;
+  const x = Math.min(...boxes.map((b) => b.x)), y = Math.min(...boxes.map((b) => b.y));
+  return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+}
+
+/** 점을 옮긴 새 획 — 굵기는 그대로, 글자는 세로 배율(sy)만큼 커진다. */
+export function mapItem(it: DrawItem, f: (p: Pt) => Pt, sy = 1): DrawItem {
+  if (it.kind === "pen") return { ...it, points: it.points.map(f) };
+  if (it.kind === "shape") return { ...it, from: f(it.from), to: f(it.to) };
+  return { ...it, at: f(it.at), size: it.size * sy };
+}
+
 /** 획 목록을 캔버스에 다시 그린다 — scale = 캔버스 px / 좌표계 px. 지우개는 이 주석 층에서만 지운다(원본은 아래 층). */
 export function renderStrokes(ctx: CanvasRenderingContext2D, items: DrawItem[], scale = 1) {
   ctx.save();

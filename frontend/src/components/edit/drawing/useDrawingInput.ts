@@ -2,12 +2,26 @@
 // 코멘트 그림(CommentDrawModal)도 같은 도구를 쓴다(설계 §2). 동작은 수정 창의 것과 같다.
 import { useEffect, useRef, useState } from "react";
 import { useOutsideMouseDown } from "../../../lib/useOutsideMouseDown";
-import { COLORS, DEFAULT_COLOR, drawItem, textPx, type DrawItem, type PenStroke, type ShapeItem, type ShapeKind } from "./strokes";
+import {
+  COLORS, DEFAULT_COLOR, TEXT_FONT, drawItem, itemBox, mapItem, textPx, unionBox,
+  type Box, type DrawItem, type PenStroke, type ShapeItem, type ShapeKind,
+} from "./strokes";
 
 const LS_COLOR = "ch.partialEdit.color";
 const LS_TOOL = "ch.partialEdit.tool";
 
-export type DrawTool = "pen" | "erase" | "shape" | "text";
+export type DrawTool = "select" | "pen" | "erase" | "shape" | "text";
+// 선택 상자 손잡이 — 상자 폭·높이에 대한 자리(0·0.5·1). 모서리 = 비율 그대로, 변 = 한쪽만.
+export const SELECT_HANDLES: [number, number][] = [[0, 0], [0.5, 0], [1, 0], [1, 0.5], [1, 1], [0.5, 1], [0, 1], [0, 0.5]];
+const HANDLE_CURSOR = (hx: number, hy: number) =>
+  hx === 0.5 ? "ns-resize" : hy === 0.5 ? "ew-resize" : hx === hy ? "nwse-resize" : "nesw-resize";
+// 되돌리기 단계 — 획 더함은 마지막 획을 빼고, 바꿈(옮기기·크기)은 이전 목록으로 돌아간다.
+type UndoStep = { kind: "add" } | { kind: "change"; before: DrawItem[] };
+type RedoStep = { kind: "add"; item: DrawItem } | { kind: "change"; after: DrawItem[] };
+const ADD: UndoStep = { kind: "add" };
+const inBox = (b: Box, p: { x: number; y: number }, tol: number) =>
+  p.x >= b.x - tol && p.x <= b.x + b.w + tol && p.y >= b.y - tol && p.y <= b.y + b.h + tol;
+const pickable = (it: DrawItem) => !(it.kind === "pen" && it.erase); // 지우개 획은 보이지 않아 고르지 않는다
 
 interface Options {
   /** 그리는 캔버스 크기(작업 px) — 없으면 아직 못 그린다 */
@@ -21,27 +35,55 @@ interface Options {
 export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   // ── 주석(펜·도형 → annot 캔버스, 표시 = 전송본) ──
   const [items, setItems] = useState<DrawItem[]>([]);
-  // 되돌린 획 — 다시(Ctrl+Shift+Z·Ctrl+Y)가 꺼낸다. 새 획을 그리거나 전체 지우면 비운다.
-  const [redo, setRedo] = useState<DrawItem[]>([]);
+  // 되돌린 것 — 다시(Ctrl+Shift+Z·Ctrl+Y)가 꺼낸다. 새 획·옮기기를 하거나 전체 지우면 비운다.
+  const [redo, setRedo] = useState<RedoStep[]>([]);
+  // 되돌리기 단계 — 비어 있으면(다른 장에서 온 획) 전처럼 마지막 획을 뺀다.
+  const [steps, setSteps] = useState<UndoStep[]>([]);
+  const [selected, setSelected] = useState<number[]>([]); // 고른 획 번호(items 안 자리)
   const undoStroke = () => {
+    const step = steps[steps.length - 1];
+    setSelected([]);
+    if (step?.kind === "change") {
+      setRedo([...redo, { kind: "change", after: items }]);
+      setItems(step.before);
+      setSteps(steps.slice(0, -1));
+      return;
+    }
     if (!items.length) return;
-    setRedo([...redo, items[items.length - 1]]);
+    setRedo([...redo, { kind: "add", item: items[items.length - 1] }]);
     setItems(items.slice(0, -1));
+    setSteps(steps.slice(0, -1));
   };
   const redoStroke = () => {
-    if (!redo.length) return;
-    setItems([...items, redo[redo.length - 1]]);
+    const r = redo[redo.length - 1];
+    if (!r) return;
+    setSelected([]);
+    if (r.kind === "change") {
+      setSteps([...steps, { kind: "change", before: items }]);
+      setItems(r.after);
+    } else {
+      setSteps([...steps, ADD]);
+      setItems([...items, r.item]);
+    }
     setRedo(redo.slice(0, -1));
   };
   const clearStrokes = () => {
     setItems([]);
     setRedo([]);
+    setSteps([]);
+    setSelected([]);
+  };
+  // 밖(프레임 장 바꾸기)에서 획을 바꿀 때 — 되돌리기 단계·고른 것은 그 장의 것이 아니니 비운다
+  const loadItems = (list: DrawItem[]) => {
+    setItems(list);
+    setSteps([]);
+    setSelected([]);
   };
   // 도구·색은 마지막 사용값을 기억 — 프라이빗 모드 등 스토리지 차단 환경에서도 크래시 없이 기본값.
   const [tool, setTool] = useState<DrawTool>(() => {
     try {
       const saved = localStorage.getItem(LS_TOOL);
-      if (saved === "pen" || saved === "erase" || saved === "shape" || saved === "text") return saved;
+      if (saved === "select" || saved === "pen" || saved === "erase" || saved === "shape" || saved === "text") return saved;
     } catch {
       /* 스토리지 차단 — 기본값 사용 */
     }
@@ -93,6 +135,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     const text = draft.text.trim();
     if (!text) return;
     setItems((prev) => [...prev, { kind: "text", text, color, size: textPx(brushSize), at: draft.at }]);
+    setSteps((prev) => [...prev, ADD]);
     setRedo([]);
   };
   const cancelText = () => {
@@ -125,7 +168,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     if (!el) return;
     const annot = annotRef.current;
     const pos = cursorPosRef.current;
-    if (!pos || !annot || !src || !active || tool === "shape" || tool === "text") {
+    if (!pos || !annot || !src || !active || tool === "shape" || tool === "text" || tool === "select") {
       el.style.display = "none";
       return;
     }
@@ -161,10 +204,124 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       y: ((e.clientY - rect.top) / rect.height) * src.h,
     };
   };
+  // ── 선택(Jay 12-10) — 끄는 동안은 items 를 두고 미리 그린 목록(preview)만 보이다가 손을 떼면 한 번에 바꾼다 ──
+  const [marquee, setMarquee] = useState<Box | null>(null); // 끌어 고르는 사각형(작업 px)
+  const [liveBox, setLiveBox] = useState<Box | null>(null); // 옮기는·키우는 동안의 선택 상자
+  const selDragRef = useRef<null | {
+    mode: "move" | "size" | "marquee"; from: { x: number; y: number }; box: Box | null;
+    hx: number; hy: number; base: number[]; preview: DrawItem[] | null;
+  }>(null);
+  const measure = (text: string, px: number) => {
+    const ctx = annotRef.current?.getContext("2d");
+    if (!ctx) return text.length * px;
+    ctx.save();
+    ctx.font = TEXT_FONT.replace("{px}", String(px));
+    const w = ctx.measureText(text).width;
+    ctx.restore();
+    return w;
+  };
+  const boxOf = (list: DrawItem[], idx: number[]) => unionBox(idx.filter((i) => list[i]).map((i) => itemBox(list[i], measure)));
+  const selBox = liveBox ?? (selected.length ? boxOf(items, selected) : null);
+  const workPerPx = () => {
+    const rect = annotRef.current?.getBoundingClientRect();
+    return rect?.width && src ? src.w / rect.width : 1;
+  };
+  // 누른 자리가 무엇인가 — 손잡이 > 그린 것(위에 그린 것부터) > 선택 상자 안 빈 곳 > 빈 곳
+  const selectTarget = (p: { x: number; y: number }) => {
+    const tol = 7 * workPerPx();
+    const box = selected.length ? boxOf(items, selected) : null;
+    // 가장 가까운 손잡이 — 작은 상자는 모서리·변 손잡이가 겹쳐 먼저 찾은 쪽(변)이 모서리를 가로챘다
+    let handle: [number, number] | null = null;
+    let best = Infinity;
+    if (box) for (const [hx, hy] of SELECT_HANDLES) {
+      const dx = Math.abs(p.x - (box.x + hx * box.w)), dy = Math.abs(p.y - (box.y + hy * box.h));
+      if (dx <= tol && dy <= tol && dx + dy < best) { best = dx + dy; handle = [hx, hy]; }
+    }
+    if (handle) return { kind: "handle" as const, hx: handle[0], hy: handle[1] };
+    for (let i = items.length - 1; i >= 0; i--) if (pickable(items[i]) && inBox(itemBox(items[i], measure), p, tol)) return { kind: "item" as const, index: i };
+    if (box && inBox(box, p, 0)) return { kind: "inside" as const };
+    return { kind: "empty" as const };
+  };
+  const startSelect = (e: React.PointerEvent, p: { x: number; y: number }) => {
+    const target = selectTarget(p);
+    let base = selected;
+    let mode: "move" | "size" | "marquee" = "move";
+    if (target.kind === "handle") mode = "size";
+    else if (target.kind === "item") {
+      base = e.shiftKey ? [...new Set([...selected, target.index])] : selected.includes(target.index) ? selected : [target.index];
+      setSelected(base);
+    } else if (target.kind === "empty") {
+      mode = "marquee";
+      base = e.shiftKey ? selected : [];
+      setSelected(base);
+      setMarquee({ x: p.x, y: p.y, w: 0, h: 0 });
+    }
+    selDragRef.current = {
+      mode, from: p, box: mode === "marquee" ? null : boxOf(items, base),
+      hx: target.kind === "handle" ? target.hx : 0, hy: target.kind === "handle" ? target.hy : 0, base, preview: null,
+    };
+  };
+  const dragSelect = (p: { x: number; y: number }) => {
+    const d = selDragRef.current!;
+    if (d.mode === "marquee") {
+      const m = { x: Math.min(d.from.x, p.x), y: Math.min(d.from.y, p.y), w: Math.abs(p.x - d.from.x), h: Math.abs(p.y - d.from.y) };
+      setMarquee(m);
+      const hit = items.flatMap((it, i) => {
+        const b = itemBox(it, measure);
+        return pickable(it) && b.x < m.x + m.w && b.x + b.w > m.x && b.y < m.y + m.h && b.y + b.h > m.y ? [i] : [];
+      });
+      setSelected([...new Set([...d.base, ...hit])]);
+      return;
+    }
+    const b = d.box;
+    if (!b) return;
+    let f = (q: { x: number; y: number }) => ({ x: q.x + p.x - d.from.x, y: q.y + p.y - d.from.y });
+    let sy = 1;
+    if (d.mode === "size") {
+      // 맞은편 손잡이를 붙박고 늘린다 — 뒤집히지 않게 아주 작게까지만
+      const ax = b.x + (1 - d.hx) * b.w, ay = b.y + (1 - d.hy) * b.h;
+      let sx = d.hx === 0.5 ? 1 : Math.max(0.05, (d.hx === 1 ? p.x - ax : ax - p.x) / b.w);
+      sy = d.hy === 0.5 ? 1 : Math.max(0.05, (d.hy === 1 ? p.y - ay : ay - p.y) / b.h);
+      if (d.hx !== 0.5 && d.hy !== 0.5) sx = sy = Math.max(sx, sy); // 모서리 = 비율 그대로
+      const kx = sx, ky = sy;
+      f = (q) => ({ x: ax + (q.x - ax) * kx, y: ay + (q.y - ay) * ky });
+    }
+    d.preview = items.map((it, i) => (d.base.includes(i) ? mapItem(it, f, sy) : it));
+    renderAll(d.preview);
+    setLiveBox(boxOf(d.preview, d.base));
+  };
+  const endSelect = (commit: boolean) => {
+    const d = selDragRef.current;
+    selDragRef.current = null;
+    setMarquee(null);
+    setLiveBox(null);
+    if (commit && d?.preview) {
+      setSteps([...steps, { kind: "change", before: items }]);
+      setItems(d.preview);
+      setRedo([]);
+    } else renderAll(items);
+  };
+  // 도구를 바꾸면 고른 것을 풀고 캔버스 커서를 도구의 것으로 돌린다
+  useEffect(() => {
+    if (tool !== "select") {
+      setSelected([]);
+      if (annotRef.current) annotRef.current.style.cursor = "";
+    }
+  }, [tool]);
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (!active || activePointerRef.current != null) return;
     const p = toWork(e);
     if (!p) return;
+    if (tool === "select") {
+      if (!items.length || onStrokeStart?.() === false) return; // 고를 것이 없으면 장도 만들지 않는다
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement && (activeEl.tagName === "TEXTAREA" || activeEl.isContentEditable)) activeEl.blur();
+      activePointerRef.current = e.pointerId;
+      (e.target as Element).setPointerCapture(e.pointerId);
+      startSelect(e, p);
+      return;
+    }
     if (onStrokeStart?.() === false) return;
     if (tool === "text") {
       // 쓰던 글자가 있으면 먼저 확정(이 누름은 확정만), 없으면 누른 자리에 입력칸을 연다.
@@ -189,6 +346,19 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   };
   const onPointerMove = (e: React.PointerEvent) => {
     trackCursor(e); // 그리는 중이 아니어도 커서 원은 따라온다
+    if (tool === "select") {
+      const p = toWork(e);
+      if (!p) return;
+      if (selDragRef.current) {
+        if (e.pointerId === activePointerRef.current) dragSelect(p);
+        return;
+      }
+      const target = active ? selectTarget(p) : { kind: "empty" as const };
+      if (annotRef.current) annotRef.current.style.cursor = target.kind === "handle" ? HANDLE_CURSOR(target.hx, target.hy)
+        : target.kind === "inside" || (target.kind === "item" && selected.includes(target.index)) ? "move"
+        : target.kind === "item" ? "pointer" : "";
+      return;
+    }
     const live = liveRef.current;
     if (!live || e.pointerId !== activePointerRef.current) return;
     const p = toWork(e);
@@ -204,6 +374,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   const endStroke = (e: React.PointerEvent) => {
     if (e.pointerId !== activePointerRef.current) return;
     activePointerRef.current = null;
+    if (selDragRef.current) { endSelect(true); return; }
     const live = liveRef.current;
     if (!live) return;
     liveRef.current = null;
@@ -213,6 +384,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       return;
     }
     setItems((prev) => [...prev, live]);
+    setSteps((prev) => [...prev, ADD]);
     setRedo([]);
   };
   // 취소 경로(pointercancel·capture 강탈)는 그리다 만 것을 커밋하지 않고 버린다 —
@@ -221,12 +393,14 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   const cancelStroke = (e: React.PointerEvent) => {
     if (e.pointerId !== activePointerRef.current) return;
     activePointerRef.current = null;
+    if (selDragRef.current) { endSelect(false); return; }
     liveRef.current = null;
     renderAll(items);
   };
 
   return {
-    items, setItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
+    items, setItems: loadItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
+    src, selected, setSelected, selBox, marquee,
     tool, setTool, shapeKind, setShapeKind, color, setColor, brushSize, setBrushSize,
     sizeText, setSizeText, applySizeText, colorOpen, setColorOpen, dockRef,
     annotRef, cursorRef, textDraft, setTextDraft, textDraftRef, commitText, cancelText,

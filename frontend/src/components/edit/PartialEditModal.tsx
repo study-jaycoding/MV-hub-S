@@ -17,7 +17,7 @@
 import { useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DrawDock, DrawTextInput } from "./drawing/DrawDock";
+import { DrawDock, DrawSelectBox, DrawTextInput } from "./drawing/DrawDock";
 import { useDrawingInput } from "./drawing/useDrawingInput";
 import { drawItem, type DrawItem } from "./drawing/strokes";
 import { api, type GenerationCreateBody } from "../../api";
@@ -982,6 +982,9 @@ export function PartialEditModal({
       } else if (e.key === "]") {
         e.stopPropagation();
         setBrushSize((s) => Math.min(120, s + 8));
+      } else if (plain && e.key.toLowerCase() === "v") {
+        e.stopPropagation();
+        setTool("select");
       } else if (plain && e.key.toLowerCase() === "d") {
         e.stopPropagation();
         setTool("pen");
@@ -1097,7 +1100,7 @@ export function PartialEditModal({
                     renderAll(items);
                   }
                 }}
-                className={stage === "draw" ? "is-drawing" + (tool === "text" ? " is-text" : "") : ""}
+                className={stage === "draw" ? "is-drawing" + (tool === "text" ? " is-text" : tool === "select" ? " is-select" : "") : ""}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerEnter={trackCursor}
@@ -1110,6 +1113,8 @@ export function PartialEditModal({
               <div ref={cursorRef} className="partial-edit-cursor" />
               {/* 글자 입력칸 — 누른 자리에 뜬다. Enter·바깥 누름 = 확정, Esc = 이 글자만 취소 */}
               {stage === "draw" && <DrawTextInput draw={draw} />}
+              {/* 선택 상자 — 선택 도구에서 고른 것을 감싼다(누름은 캔버스가 받는다) */}
+              {stage === "draw" && <DrawSelectBox draw={draw} />}
               {stage === "wait" && (
                 <div className="partial-edit-waitveil">
                   {waitStopped ? (
