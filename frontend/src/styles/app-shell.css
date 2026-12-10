@@ -303,6 +303,12 @@
 .acct-action-icon { vertical-align: -2px; margin-right: 5px; }
 .acct-signout { color: #f87171; }
 .acct-signout:hover { background: rgba(248,113,113,0.12); }
+/* 이름 밑 한 줄 반반 칸(Jay 12-11 시안 B) — Sign Out 이 없으면 Setting 이 한 줄을 다 쓴다 */
+.acct-actions { display: flex; gap: 4px; margin-top: 2px; }
+.acct-actions .acct-action { flex: 1; width: auto; text-align: center; background: rgba(255,255,255,0.04); }
+.acct-actions .acct-action:hover { background: rgba(255,255,255,0.08); }
+.acct-actions .acct-signout { background: rgba(248,113,113,0.08); }
+.acct-actions .acct-signout:hover { background: rgba(248,113,113,0.14); }
 
 /* 플로팅 입력창 (네이티브 prompt 대체) */
 .fp-catcher { position: fixed; inset: 0; z-index: 300; }
