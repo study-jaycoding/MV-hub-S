@@ -1257,7 +1257,7 @@ _COST_REF_REQUIRED_MODES = {
 }
 # 수정 창이 고칠 영상(작업 id·업로드 id)을 견적에 붙이는 모델 — 위 더미와 달리 진짜 영상이라 길이대로 값이 나온다.
 #  영상 업스케일 둘도 같다(11-20 실측: Bytedance 1080p 1·2K 2·4K 4·60fps ×2·Pro ×10, Hyperion 13 — 가짜 id 는 Hyperion 이 거절).
-_VIDEO_EDIT_COST_MODELS = frozenset({"kling_video_edit", "kling4_0", "seedance_2_5", "bytedance_video_upscale", "topaz_hyperion_2_5"})
+_VIDEO_EDIT_COST_MODELS = frozenset({"kling_video_edit", "kling4_0", "seedance_2_5", "happy_wan", "bytedance_video_upscale", "topaz_hyperion_2_5"})
 # 원본 이미지가 정확히 하나 있어야 견적을 주는 업스케일 — 값은 원본과 무관해 더미 id 로 규칙만 통과시킨다(11-20 실측: 2K·4K·배경 제거 모두 2)
 _COST_DUMMY_MODEL_REFS = {"bytedance_image_upscale": "--image-references"}
 # CLI 가 견적을 지원하지 않는 업스케일(`does not support alpha v2 cost estimation`, 11-20 실측) — CLI 를 부르지 않고 '견적 없음'

@@ -136,14 +136,14 @@ describe("video edit reuses annotation UI", () => {
     await render(generation("image"));
     await act(async () => button("수정 모델").click());
     const names = [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent);
-    expect(names).toEqual(["Seedream 5.0 Pro기본", "Nano Banana Pro", "Nano Banana 2", "Nano Banana 2.1", "GPT Image 2", "GPT Image 2.5"]);
+    expect(names).toEqual(["Seedream 5.0 Pro기본", "Nano Banana Pro", "Nano Banana 2", "Nano Banana 2.1", "Nano Banana 3", "GPT Image 2", "GPT Image 2.5"]);
     await act(async () => (container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]).click());
     expect(mocks.setModel).toHaveBeenCalledWith("nano_banana_pro");
     await act(async () => root.render(<></>));
     await render();
     await act(async () => button("수정 모델").click());
     expect([...container.querySelectorAll('[role="option"]')].map((option) => option.textContent))
-      .toEqual(["Kling 3.0 Omni Edit기본", "Kling 4.0 · Edit video", "Seedance 2.5 · Edit video"]);
+      .toEqual(["Kling 3.0 Omni Edit기본", "Kling 4.0 · Edit video", "Seedance 2.5 · Edit video", "Happy Wan · Edit video"]);
   });
   it("blocks a changed workspace and policy restriction without submitting", async () => {
     await render(); await prompt();

@@ -58,13 +58,14 @@ const EDIT_MODEL = "seedream_v5_pro";
 // 첫 모델이 기본. 목록 머리 글은 생성창과 같은 "Image Model"·"Video Model" 하나(Jay 2026-10-28) — 회사 순서로 늘어놓는다.
 // Draw to Edit(draw_to_video)는 CLI 1.2.3 로 접수가 안 돼 빠졌다 — CLI 가 되면 그때 넣는다.
 const EDIT_MODELS: Record<"image" | "video", string[]> = {
-  image: [EDIT_MODEL, "nano_banana_pro", "nano_banana_flash", "nano_banana_2_1", "gpt_image_2", "gpt_image_2_5"],
-  video: ["kling_video_edit", "kling4_0", "seedance_2_5"],
+  image: [EDIT_MODEL, "nano_banana_pro", "nano_banana_flash", "nano_banana_2_1", "nano_banana_3", "gpt_image_2", "gpt_image_2_5"],
+  video: ["kling_video_edit", "kling4_0", "seedance_2_5", "happy_wan"],
 };
 const MODEL_LABELS: Record<string, string> = {
   seedream_v5_pro: "Seedream 5.0 Pro", nano_banana_pro: "Nano Banana Pro", nano_banana_flash: "Nano Banana 2",
-  nano_banana_2_1: "Nano Banana 2.1", gpt_image_2: "GPT Image 2", gpt_image_2_5: "GPT Image 2.5",
+  nano_banana_2_1: "Nano Banana 2.1", nano_banana_3: "Nano Banana 3", gpt_image_2: "GPT Image 2", gpt_image_2_5: "GPT Image 2.5",
   kling_video_edit: "Kling 3.0 Omni Edit", kling4_0: "Kling 4.0 · Edit video", seedance_2_5: "Seedance 2.5 · Edit video",
+  happy_wan: "Happy Wan · Edit video",
 };
 // 영상 모델마다 늘 보내는 값과 칩으로 고르는 옵션 하나(10-28 유료 시험·견적으로 확인한 계약). 비율 auto = 원본 화면 그대로
 // (안 보내면 CLI 기본 16:9). seconds = 보내는 길이의 범위(CLI 가 거절하는 경계) — 처음엔 원본 길이(안 주면 Kling 4.0 은
@@ -80,6 +81,10 @@ const VIDEO_EDIT_PARAMS: Record<string, {
     seconds: { min: 3, max: 30, extend: true } },
   seedance_2_5: { fixed: { mode: "video_edit", aspect_ratio: "auto" }, option: "resolution", maxImages: 30,
     seconds: { min: 4, max: 30 }, bitrate: true, audio: true },
+  // Happy Wan — CLI 1.2.2 규칙 "영상 1개·프레임 없음"(Seedance video_edit 와 같은 꼴). 길이는 무시되고 원본 길이로 청구(12-08 유료 시험).
+  //  이미지 50 은 생성 모드 실측(12-08) — 편집 모드 경계는 재지 않았다.
+  happy_wan: { fixed: { mode: "video_edit", aspect_ratio: "auto" }, option: "resolution", maxImages: 50,
+    seconds: { min: 2, max: 45 }, audio: true },
 };
 // 수정 창 레퍼런스 칸에 넣은 이미지(그린 프레임 뒤 번호부터)
 type ExtraRef = AssetReferenceIdentity & { uid: string; file_path: string; name: string; thumb: string };
