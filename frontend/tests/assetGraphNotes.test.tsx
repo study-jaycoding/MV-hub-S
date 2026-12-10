@@ -24,7 +24,7 @@ vi.mock("../src/components/scene/cards/MemoCard", async original => {
 });
 vi.mock("../src/components/scene/cards/TableCard", async original => {
   const real = await original<typeof import("../src/components/scene/cards/TableCard")>();
-  return { TableCard: (props: React.ComponentProps<typeof real.TableCard>) => {
+  return { TablePlacementPreview: real.TablePlacementPreview, TableCard: (props: React.ComponentProps<typeof real.TableCard>) => {
     renders.tables.set(props.card.id, (renders.tables.get(props.card.id) ?? 0) + 1); return <real.TableCard {...props} />;
   } };
 });
@@ -98,7 +98,11 @@ const show = async (p = place(), patch: Partial<AssetGraphViewProps> = {}) => {
     meta: {}, scale: 1, fit: "cover", tagResetSignal: 0, onEnter: vi.fn(), onPreview: vi.fn(), onSetTags: vi.fn(), onAddTags: vi.fn(), onRemoveTags: vi.fn(), ...patch };
   await act(async () => root.render(<AssetGraphView key={`${getAccountNamespace()}:${JSON.stringify(p)}`} {...props} />)); return props;
 };
-const add = async (title: string) => { await click(tool(title)); await mouse(q(".agv"), "pointerdown"); };
+// 표는 누르면 3×3 미리보기, 한 번 더 누르면 만든다(Jay 12-10 시안 v5)
+const add = async (title: string) => {
+  await click(tool(title)); await mouse(q(".agv"), "pointerdown");
+  if (title === "표 놓기") { await mouse(window, "mouseup"); await mouse(window, "pointerup"); await mouse(q(".agv"), "pointerdown"); }
+};
 
 describe("노트 상태·그리기·측정 회귀", () => {
   beforeEach(() => setHubFeatures(["asset_graph_notes_v1"]));
@@ -579,6 +583,31 @@ describe("그래프 노트 화면", () => {
     const cell = host.querySelectorAll<HTMLElement>('[role="cell"]')[1];
     await mouse(cell, "mousedown"); await mouse(window, "mouseup"); await click(cell);
     expect(cell.classList.contains("chosen")).toBe(true);
+  });
+  // 표 도구 = 끌어서 행·열 정하기·놓으면 미리보기·한 번 더 누르면 만들기(캔버스와 같음, Jay 12-10 시안 v5)
+  it("표 도구: 끌어 칸 수 미리보기 → Esc 는 미리보기만 → 왼쪽 위로 끌어 한 번 더 누르면 그 칸 수로 표, 노트 위 누름도 판이 받는다", async () => {
+    await show(); await click(tool("표 놓기"));
+    const [, X, Y, Z] = q(".agv-world").style.transform.match(/translate\((.+?)px, (.+?)px\) scale\((.+?)\)/)!.map(Number);
+    const board = q(".agv"), label = () => host.querySelector(".scene-table-ghost-label")?.textContent ?? null;
+    const release = async () => { await mouse(window, "mouseup"); await mouse(window, "pointerup"); };
+    await mouse(board, "pointerdown"); expect(label()).toBe("3행 × 3열");
+    await mouse(window, "mousemove", { clientX: 350 + 401 * Z, clientY: 250 + 109 * Z }); await tick(20);
+    expect(label()).toBe("4행 × 5열"); expect(host.querySelectorAll(".scene-table-ghost:not(.placed) i")).toHaveLength(20);
+    await release(); expect(q(".scene-table-ghost.placed")).toBeTruthy(); expect(label()).toContain("한 번 더 누르면 만들기");
+    await key(document.body, "Escape");
+    expect(host.querySelector(".scene-table-ghost")).toBeNull(); expect(tool("표 놓기").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector("[data-graph-note]")).toBeNull();
+    await mouse(board, "pointerdown"); await mouse(window, "mousemove", { clientX: 350 - 210 * Z, clientY: 250 - 50 * Z }); await tick(20);
+    await release(); expect(label()).toContain("2행 × 3열");
+    await mouse(board, "pointerdown", { clientX: 900, clientY: 700 });
+    const note = q("[data-graph-note]");
+    expect(host.querySelectorAll('[role="row"]')).toHaveLength(2); expect(host.querySelectorAll('[role="cell"]')).toHaveLength(6);
+    expect(parseFloat(note.style.left)).toBe(Math.round((350 - X) / Z - 300)); expect(parseFloat(note.style.top)).toBe(Math.round((250 - Y) / Z - 72));
+    expect(host.querySelector(".scene-table-ghost")).toBeNull(); expect(tool("선택").getAttribute("aria-pressed")).toBe("true");
+    // 점선 미리보기가 노트와 겹쳐도 — 노트 위 누름이 노트를 고르지 않고 판으로 가서 표를 만든다
+    await click(tool("표 놓기")); await mouse(note, "pointerdown"); expect(label()).toBe("3행 × 3열");
+    await release(); await mouse(note, "pointerdown");
+    expect(host.querySelectorAll("[data-graph-note]")).toHaveLength(2); expect(host.querySelector(".scene-table-ghost")).toBeNull();
   });
   // 실제 크롬의 한 번 누르기 순서 — pointerdown·mousedown·pointerup·mouseup·click
   const tap = async (element: HTMLElement, extra: MouseEventInit = {}) => {

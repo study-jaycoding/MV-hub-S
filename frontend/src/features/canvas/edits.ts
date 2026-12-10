@@ -15,7 +15,7 @@ import { normalizeStrokeCard, restyleStroke } from "../../lib/sceneStroke";
 import { isLockedNote, type HeadStyle } from "../../lib/sceneHead";
 import { cleanMemoStyle, normalizeMemoCard, type MemoStyle } from "../../lib/sceneMemo";
 
-import { editTable, normalizeTable, normalizeTableCard, TABLE_CELL, TABLE_DRAG_MAX, type TableAction } from "../../lib/sceneTable";
+import { editTable, normalizeTableCard, sizedTable, type TableAction } from "../../lib/sceneTable";
 
 export interface CanvasSnapshot { cards: SceneCard[]; edges: SceneEdge[]; groups: SceneGroup[] }
 export type CanvasEditCommand =
@@ -138,9 +138,7 @@ export function applyCanvasEdit(
     }
     case "createTable": {
       if (cards.some(card => card.id === command.id)) return null;
-      const line = (count: number, max: number, size: number) => Array.from({ length: Math.min(count, max) }, () => size); // 이상한 칸 수는 normalizeTable 이 거른다
-      const sized = command.rows && command.cols
-        ? { table: normalizeTable({ rows: line(command.rows, TABLE_DRAG_MAX.rows, TABLE_CELL.h), cols: line(command.cols, TABLE_DRAG_MAX.cols, TABLE_CELL.w) }) } : {};
+      const sized = command.rows && command.cols ? { table: sizedTable(command.rows, command.cols) } : {};
       cards = [...cards, normalizeTableCard({ id: command.id, kind: "table", ...command.position, ...sized })];
       break;
     }

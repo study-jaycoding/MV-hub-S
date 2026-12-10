@@ -51,6 +51,11 @@ export function tableDragSize(anchor: { x: number; y: number }, point: { x: numb
   const rows = Math.min(TABLE_DRAG_MAX.rows, Math.max(1, Math.ceil(Math.abs(point.y - anchor.y) / TABLE_CELL.h)));
   return { rows, cols, x: Math.round(point.x < anchor.x ? anchor.x - cols * TABLE_CELL.w : anchor.x), y: Math.round(point.y < anchor.y ? anchor.y - rows * TABLE_CELL.h : anchor.y) };
 }
+// 끌어 정한 칸 수로 새 표(기본 칸 크기) — 캔버스 createTable 명령과 어셋 그래프 노트 층이 같이 쓴다. 이상한 칸 수는 normalizeTable 이 거른다.
+export function sizedTable(rows: number, cols: number): SceneTable {
+  const line = (count: number, max: number, size: number) => Array.from({ length: Math.min(count, max) }, () => size);
+  return normalizeTable({ rows: line(rows, TABLE_DRAG_MAX.rows, TABLE_CELL.h), cols: line(cols, TABLE_DRAG_MAX.cols, TABLE_CELL.w) });
+}
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 export function cleanTableText(value: unknown): string {
   if (typeof value !== "string") return "";
