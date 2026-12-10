@@ -8,7 +8,7 @@ import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/asse
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { shownVariantCount, variantIds } from "../../../lib/scenes";
 import type { Generation, PreviewTarget } from "../../../types";
-import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems } from "../../../lib/sceneEdges";
+import { collectListInputs, collectRenderGenCardIds, effectiveTextOf, listGenItems, listResultIds } from "../../../lib/sceneEdges";
 import { generationInputKind, inputCountParts, refMediaType, refThumbSrc, type InputCountKind } from "../../../lib/sceneMedia";
 import { useExpandedFloat } from "./useExpandedFloat";
 import { getRefServerStatusVersion, refServerStatus, subscribeRefServerStatus } from "../../../lib/sceneAssetRelink";
@@ -67,10 +67,11 @@ type ListCardEdit = {
   rowSel: { listId: string; cids: Set<string> };
   reorderFrom: string | null;
   toggleRowSel: (listId: string, cid: string, additive: boolean) => void;
-  startReorder: (e: React.MouseEvent, listId: string, cid: string, axis: "v" | "h") => void;
+  startReorder: (e: React.MouseEvent, listId: string, cid: string, axis: "v" | "h", resultsOf?: string) => void;
   setCardMenu: (cardId: string | null) => void;
   addListAsReference: (items: SceneCard[]) => void;
   toggleListSplit: (listId: string, cid: string) => void; // 줄 앞 ▶ 묶음 / ▼ 개별
+  toggleListResult: (listId: string, generationId: string) => void; // ▼ 개별 결과 줄의 눈(끄면 다음 노드에 안 넘김)
   onOutPortDown: (e: React.MouseEvent, cardId: string) => void;
   onResizeDown: (e: React.MouseEvent, cardId: string) => void;
   // 순서 바꾸기는 두 번 눌러 펼쳤을 때만(Jay 2026-11-09). 펼치면 텍스트 노드의 큰 편집 창처럼 카드 안에서 노드 폭 1.6배로 떠
@@ -81,8 +82,25 @@ type ListCardEdit = {
 // 읽기 형태 안에서만 쓰는 빈 값 — 줄 고르기·순서·결과 창·복사·포트를 그리지도 걸지도 않고 펼치지도 않는다(받는 속성에는 변경 콜백이 없다)
 const LIST_READ_ONLY: ListCardEdit = {
   rowSel: { listId: "", cids: new Set() }, reorderFrom: null, toggleRowSel: () => {}, startReorder: () => {}, setCardMenu: () => {},
-  addListAsReference: () => {}, toggleListSplit: () => {}, onOutPortDown: () => {}, onResizeDown: () => {}, expanded: false,
+  addListAsReference: () => {}, toggleListSplit: () => {}, toggleListResult: () => {}, onOutPortDown: () => {}, onResizeDown: () => {}, expanded: false,
 };
+// 결과 줄의 눈 — 켜짐(다음 노드에 넘김) / 빗금(안 넘김)
+const EyeIcon = ({ off }: { off: boolean }) => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {off ? (
+      <>
+        <path d="M10.7 5.1A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.2 3.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6" />
+        <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+        <path d="M3 3l18 18" />
+      </>
+    ) : (
+      <>
+        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+        <circle cx="12" cy="12" r="3" />
+      </>
+    )}
+  </svg>
+);
 // 줄 앞 펼침 화살표 — ▶ 묶음(대표 하나) · ▼ 개별(결과마다)
 const SplitArrow = ({ open }: { open: boolean }) => (
   <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d={open ? "M0 1.5h8L4 7.5z" : "M1.5 0v8L7.5 4z"} fill="currentColor" /></svg>
@@ -92,7 +110,7 @@ const SplitArrow = ({ open }: { open: boolean }) => (
 export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEdit & { mode?: "edit" }) | (ListCardView & { mode: "read" })) {
   const read = props.mode === "read";
   const { card, cardsById, resolvedEdges, genData, disabledIds, missingIds, cardWidth, workspaceId, getNodePreview } = props;
-  const { rowSel, reorderFrom, toggleRowSel, startReorder, setCardMenu, addListAsReference, toggleListSplit, onOutPortDown, onResizeDown, expanded = false, onCollapse } = read ? LIST_READ_ONLY : props;
+  const { rowSel, reorderFrom, toggleRowSel, startReorder, setCardMenu, addListAsReference, toggleListSplit, toggleListResult, onOutPortDown, onResizeDown, expanded = false, onCollapse } = read ? LIST_READ_ONLY : props;
   const reorderable = expanded;
   const floatRef = useExpandedFloat(expanded, onCollapse); // 펼침 표식·바깥 누름·Esc 접기(Render 노드와 같은 규칙)
   // 그릴 때 읽는 두 저장소(서버 판정 = 빨간 빗금·마크, 어셋 버전 = 썸네일 주소) — memo 뒤로 보드가 대신 그려 주지 않으니 직접 듣는다
@@ -213,7 +231,9 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                 // ▶ 묶음 / ▼ 개별 — 결과가 둘 이상인 생성 카드만 고른다(Comfy·결과 하나는 흐리게)
                 const canSplit = gc?.kind === "generation" && n > 1;
                 const split = canSplit && !!card.listSplit?.includes(cid);
-                const subIds = split && gc ? variantIds(gc).filter((id) => !ownEntry(genData, id)?.deleted && !missingIds.has(id)) : [];
+                const subIds = split && gc ? listResultIds(card, gc).filter((id) => !ownEntry(genData, id)?.deleted && !missingIds.has(id)) : [];
+                const hidden = new Set(card.listHidden || []);
+                let shownNo = 0; // 번호 = 넘기는 차례(눈 끈 결과는 '–')
                 return (
                   <Fragment key={cid}>
                   <div
@@ -275,13 +295,27 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                       )}
                     </span>
                   </div>
-                  {subIds.map((vid, i) => {
-                    // ▼ 개별 — 다음 노드가 받는 결과 하나하나(번호 = 넘기는 차례). 순서 끌기 대상이 아니다(data-reid 없음)
+                  {subIds.length > 0 && (
+                  // ▼ 개별 결과 줄 묶음 — 그 카드 결과끼리만 순서를 바꾼다(data-reorder-results·data-resid, 바깥 줄 끌기의 data-reid 와 섞이지 않게)
+                  <div className="scene-listrow-subs" data-reorder-results>
+                  {subIds.map((vid) => {
                     const vgen = ownEntry(genData, vid);
                     const vsrc = vgen ? thumbOf(vgen, 128) : null;
+                    const off = hidden.has(vid);
                     return (
-                      <div key={vid} className={"scene-listrow scene-listrow-sub" + (disabledIds.has(vid) ? " off" : "")}>
-                        <span className="scene-listrow-subn">{i + 1}</span>
+                      <div key={vid} data-resid={vid}
+                        className={"scene-listrow scene-listrow-sub" + (disabledIds.has(vid) ? " off" : "") + (off ? " scene-listrow-hidden" : "") + (reorderFrom === vid ? " reordering" : "")}>
+                        {reorderable && (
+                          <span
+                            className="scene-listrow-grip"
+                            title="드래그 = 이 카드 결과끼리 순서 바꾸기"
+                            onMouseDown={(e) => startReorder(e, card.id, vid, "v", cid)}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            ⠿
+                          </span>
+                        )}
+                        <span className="scene-listrow-subn">{off ? "–" : ++shownNo}</span>
                         <span
                           className="scene-listrow-view"
                           title={vgen?.assets?.[0] ? "클릭 = 크게 보기" : undefined}
@@ -299,9 +333,21 @@ export const ListCard = memo(function ListCard(props: (ListCardView & ListCardEd
                             <span className="scene-listrow-thumb scene-listthumb-ph" />
                           )}
                         </span>
+                        <span
+                          className="scene-listrow-eye"
+                          role={read ? undefined : "button"}
+                          aria-label={off ? "안 넘김" : "넘김"}
+                          title={off ? "다음 노드에 안 넘김\n클릭 = 다시 넘기기" : "다음 노드에 넘김\n클릭 = 이 결과 빼기"}
+                          onMouseDown={read ? undefined : (e) => e.stopPropagation()}
+                          onClick={read ? undefined : (e) => { e.stopPropagation(); toggleListResult(card.id, vid); }}
+                        >
+                          <EyeIcon off={off} />
+                        </span>
                       </div>
                     );
                   })}
+                  </div>
+                  )}
                   </Fragment>
                 );
               })}

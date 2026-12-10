@@ -96,6 +96,7 @@ import {
   collectListInputs,
   collectRenderGenCardIds,
   collectViewGenItems,
+  listResultIds,
   collectViewTexts,
   effectiveTextOf,
   comfyViewMedia,
@@ -2433,6 +2434,19 @@ export function SceneBoard({
   };
   // 여러 항목(movingCids)을 insertIndex(원래 배열 기준) 로 함께 옮긴다 — 상대순서 보존, insertIndex 이후
   //  첫 '이동 안 하는' 항목 앞에 블록으로 삽입. 순서가 그대로면 아무것도 안 함.
+  // ▼ 개별 결과 줄 하나를 그 카드 결과 줄 사이 insertIndex 자리로 — 줄은 화면에 보이는 것(휴지통 결과 뺌, 눈 끈 것 포함)과 같은 차례
+  const reorderListResults = (listId: string, genCardId: string, fromId: string, insertIndex: number) => {
+    const list = cardsRef.current.find((c) => c.id === listId);
+    const gc = cardsRef.current.find((c) => c.id === genCardId);
+    if (!gc) return;
+    const order = listResultIds(list, gc).filter((id) => !ownEntry(genDataRef.current, id)?.deleted && !missingIds.has(id));
+    const from = order.indexOf(fromId);
+    if (from < 0) return;
+    const next = order.filter((id) => id !== fromId);
+    next.splice(insertIndex > from ? insertIndex - 1 : insertIndex, 0, fromId);
+    if (next.join("|") === order.join("|")) return; // 제자리
+    commitDocument({ type: "orderListResults", listId, genCardId, orderedIds: next });
+  };
   const reorderListMultiToIndex = (listId: string, movingCids: string[], insertIndex: number) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const li = collectListInputs(listId, byId, resolvePortEdges(byId, edgesRef.current));
@@ -2457,6 +2471,7 @@ export function SceneBoard({
     listId: string,
     fromId: string,
     orientation: "v" | "h",
+    resultsOf?: string, // ▼ 개별 결과 줄 끌기 — 그 생성 카드 id(결과 묶음 data-reorder-results 안에서 data-resid 줄끼리만)
   ) => {
     if (e.button !== 0) return;
     // ★리스트만 단독 선택됐을 때만 내부 순서를 바꾼다. 다른 카드도 함께 선택된 상태라면 이벤트를
@@ -2465,12 +2480,12 @@ export function SceneBoard({
     if (listPop?.id !== listId && !shouldStartListReorder(selectedRef.current, listId)) return;
     e.preventDefault();
     e.stopPropagation(); // 카드 이동/마퀴로 번지지 않게
-    const container = (e.currentTarget as HTMLElement).closest("[data-reorder]") as HTMLElement | null;
+    const container = (e.currentTarget as HTMLElement).closest(resultsOf ? "[data-reorder-results]" : "[data-reorder]") as HTMLElement | null;
     if (!container) return;
     const GAP = 4; // 삽입선을 항목 사이 틈 가운데쯤에
     let insertIndex = -1;
     const recompute = (cx: number, cy: number) => {
-      const items = Array.from(container.querySelectorAll<HTMLElement>("[data-reid]"));
+      const items = Array.from(container.querySelectorAll<HTMLElement>(resultsOf ? "[data-resid]" : "[data-reid]"));
       if (!items.length) return;
       // 흰 선은 마퀴와 같은 컨테이너(scrollRef)에 absolute 로 그린다 — 화면좌표를 그 기준 로컬좌표로 변환.
       // (position:fixed 는 상위 backdrop-filter/transform 이 있으면 엉뚱하게 잡혀 안 보일 수 있어 회피.)
@@ -2514,7 +2529,8 @@ export function SceneBoard({
       rs.listId === listId && rs.cids.has(fromId) ? [...rs.cids] : [fromId];
     const move = (ev: MouseEvent) => recompute(ev.clientX, ev.clientY);
     const up = () => {
-      if (insertIndex >= 0) reorderListMultiToIndex(listId, movingCids, insertIndex);
+      if (insertIndex >= 0 && resultsOf) reorderListResults(listId, resultsOf, fromId, insertIndex);
+      else if (insertIndex >= 0) reorderListMultiToIndex(listId, movingCids, insertIndex);
       setReorderLine(null);
       setReorderFrom(null);
     };
@@ -2568,6 +2584,10 @@ export function SceneBoard({
   // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 여러 줄을 고른 채 누르면 고른 줄 모두 같은 상태로(렌더 체크와 같은 규칙)
   const toggleListSplit = (listId: string, genCardId: string) => {
     commitDocument({ type: "toggleListSplit", listId, clickedId: genCardId, targetIds: rowTargets(listId, genCardId) });
+  };
+  // ▼ 개별 결과 줄의 눈 — 끄면 그 결과는 다음 노드에 안 넘긴다
+  const toggleListResult = (listId: string, generationId: string) => {
+    commitDocument({ type: "toggleListResult", listId, generationId });
   };
   // View 열기(더블클릭·버튼 공용) — 생성물이 있으면 재생, 없고 텍스트가 있으면 텍스트 보기.
   const openView = (viewId: string) => {
@@ -3945,6 +3965,7 @@ export function SceneBoard({
     startReorder,
     addListAsReference,
     toggleListSplit,
+    toggleListResult,
     closeListPop: () => setListPop(null), // 펼친 리스트 접기(바깥 누름·Esc)
   });
   // 다입력 카드(생성·comfy)로 들어오는 연결의 fan-in 을 (타깃+물리레인) 단위로 — 같은 레인끼리만 세로로
@@ -4879,6 +4900,7 @@ export function SceneBoard({
                   setCardMenu={setCardMenu}
                   addListAsReference={cardFns.addListAsReference}
                   toggleListSplit={cardFns.toggleListSplit}
+                  toggleListResult={cardFns.toggleListResult}
                   onOutPortDown={cardFns.onOutPortDown}
                   onResizeDown={onResizeDown}
                   expanded={listPop?.id === card.id}

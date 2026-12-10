@@ -185,6 +185,8 @@ export interface SceneCard {
   unchecked?: string[]; // render 노드: 체크 해제된(렌더 제외) 생성카드 id들. 없으면 전부 체크(=렌더 대상).
   listOrder?: string[]; // list 노드: 중첩/무선으로 펼쳐진 레퍼런스 카드 id의 이 리스트 전용 순서.
   listSplit?: string[]; // list 노드: 결과마다 따로 넘기는(▼ 개별) 생성 카드 id들. 없으면 모두 묶음(대표 하나) — Jay 2026-12-10
+  listResultOrder?: string[]; // list 노드: ▼ 개별 결과 줄을 손으로 바꾼 차례(결과 id — 같은 카드 결과끼리의 상대 순서, 새 결과는 뒤에)
+  listHidden?: string[]; // list 노드: 눈을 꺼서 다음 노드에 안 넘기는 결과 id들(▼ 개별일 때만 쓴다)
   batchCount?: number; // 이 노드에서 한 번에 생성할 장수(배치). 노드마다 각자 관리(없으면 1). 실제 사용은 cardBatch().
   comfyCfg?: SceneComfyCfg; // comfy 노드: ComfyUI 워크플로우·파라미터·실행결과 스냅샷.
   setCfg?: SceneSetCfg; // set 노드: 생성 목적 폴더 + 생성물에 적용할 일반 등록 태그.
@@ -1111,6 +1113,8 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     unchecked: Array.isArray,
     listOrder: Array.isArray,
     listSplit: Array.isArray,
+    listResultOrder: Array.isArray,
+    listHidden: Array.isArray,
     batchCount: isFiniteNum,
     comfyCfg: isPlain,
     setCfg: isPlain,
@@ -1120,6 +1124,8 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
   if (Array.isArray(out.unchecked)) out.unchecked = safeIds(out.unchecked);
   if (Array.isArray(out.listOrder)) out.listOrder = safeIds(out.listOrder);
   if (Array.isArray(out.listSplit)) out.listSplit = safeIds(out.listSplit);
+  if (Array.isArray(out.listResultOrder)) out.listResultOrder = safeIds(out.listResultOrder);
+  if (Array.isArray(out.listHidden)) out.listHidden = safeIds(out.listHidden);
   if (Array.isArray(out.pendingGenerationAttempts)) {
     out.pendingGenerationAttempts = cleanList(out.pendingGenerationAttempts, (item): CanvasGenerationAttempt | null =>
       isPlain(item) && isSafeId(item.attemptId) && isSafeId(item.generationId) && isFiniteNum(item.createdAt)

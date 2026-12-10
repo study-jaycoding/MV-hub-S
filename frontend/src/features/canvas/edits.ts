@@ -1,7 +1,7 @@
 import { comfyRoleBindings } from "../../lib/comfyWorkflow";
 import { PAGE_SIZE } from "../../lib/scenePages";
 import {
-  sceneRefFingerprint, uid, withoutVariants,
+  sceneRefFingerprint, uid, variantIds, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
   type SceneModelCfg, type SceneRef, type SceneSetFolder,
 } from "../../lib/scenes";
@@ -56,6 +56,8 @@ export type CanvasEditCommand =
   | { type: "orderListItems"; listId: string; orderedIds: string[] }
   | { type: "toggleRenderItems"; renderId: string; clickedId: string; targetIds: string[] }
   | { type: "toggleListSplit"; listId: string; clickedId: string; targetIds: string[] }
+  | { type: "orderListResults"; listId: string; genCardId: string; orderedIds: string[] }
+  | { type: "toggleListResult"; listId: string; generationId: string }
   | { type: "selectCardVariant"; cardId: string; generationId: string }
   | { type: "removeCardVariants"; cardId: string; removedIds: string[] }
   | { type: "createGroup"; id: string; cardIds: string[]; rect: SceneGroup["rect"] }
@@ -376,6 +378,24 @@ export function applyCanvasEdit(
     case "toggleListSplit": {
       // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 넘기는 결과가 바뀌니 받는 생성 카드의 레퍼런스도 다시 맞춘다
       if (!patchCard(command.listId, card => ({ ...card, listSplit: toggleIds(card.listSplit, command, cards) }))) return null;
+      cards = withRefs(cards); break;
+    }
+    case "orderListResults": {
+      // ▼ 개별 결과 줄의 손 순서 — 이 카드 결과의 옛 차례를 빼고 새 차례를 붙인다(다른 카드 결과의 차례는 그대로)
+      const generation = cards.find(card => card.id === command.genCardId);
+      const mine = new Set(generation ? variantIds(generation) : []);
+      const ordered = command.orderedIds.filter(id => mine.has(id));
+      if (!ordered.length || !patchCard(command.listId, card =>
+        ({ ...card, listResultOrder: [...(card.listResultOrder || []).filter(id => !mine.has(id)), ...ordered] }))) return null;
+      cards = withRefs(cards); break;
+    }
+    case "toggleListResult": {
+      // 결과 줄의 눈 — 끄면 다음 노드에 안 넘긴다
+      if (!patchCard(command.listId, card => {
+        const hidden = new Set(card.listHidden || []);
+        if (!hidden.delete(command.generationId)) hidden.add(command.generationId);
+        return { ...card, listHidden: [...hidden] };
+      })) return null;
       cards = withRefs(cards); break;
     }
     case "selectCardVariant":

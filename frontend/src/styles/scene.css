@@ -825,6 +825,14 @@
 .scene-listrow-sub { margin-left: 18px; }
 .scene-listrow-sub .scene-listrow-view { margin-right: auto; }
 .scene-listrow-subn { flex: none; width: 15px; text-align: center; font-size: 10px; font-weight: 800; color: var(--pc); }
+.scene-listrow-subs { display: flex; flex-direction: column; gap: 3px; }
+/* 결과 줄 오른쪽 눈 — 켜짐 = 라임(다음 노드에 넘김) · 꺼짐 = 회색 빗금 + 줄 흐림(안 넘김, Jay 2026-12-10 시안 v2) */
+.scene-listrow-eye { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; color: var(--pc); cursor: pointer; }
+.scene-listrow-eye:hover { background: color-mix(in srgb, var(--pc) 18%, transparent); }
+.scene-listrow-sub.scene-listrow-hidden { opacity: 0.45; }
+.scene-listrow-sub.scene-listrow-hidden .scene-listrow-thumb { filter: grayscale(1); }
+.scene-listrow-sub.scene-listrow-hidden .scene-listrow-subn,
+.scene-listrow-sub.scene-listrow-hidden .scene-listrow-eye { color: #6b7280; }
 /* 대표 썸네일(가운데) — 클릭하면 그 카드 결과를 크게 보기(라이트박스).
    썸네일·배지 둘 다 margin-left:auto 라 남는 공간이 반씩 나뉘어 썸네일=가운데, 배지=맨 우측이 된다. */
 .scene-listrow-view { margin-left: auto; flex: none; display: flex; align-items: center; cursor: pointer; }

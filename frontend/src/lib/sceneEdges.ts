@@ -200,20 +200,27 @@ export interface ListInputs {
   //  카드의 kind 로 해석한다: reference = 그 refs, 그 밖 = 생성물 리스트와 같은 결과물(2026-10-22).
   referenceCardIds: string[];
   text: string; // text 수집일 때 합친 텍스트
-  // generation 수집일 때 결과마다 따로 넘길(▼ 개별) 생성 카드 — 이 리스트의 listSplit + 중첩 리스트가 고른 것. 없으면 모두 대표 하나
-  splitGenIds?: string[];
+  // generation 수집일 때 ▼ 개별로 펼친 생성 카드 → 넘길 결과 차례(손 순서 반영·눈 끈 것 뺌). 이 리스트가 고른 것 + 중첩 리스트가 고른 것.
+  //  없으면 모두 대표 하나
+  splitResults?: Record<string, string[]>;
 }
 
-/** 생성물 리스트가 다음 노드에 넘기는 항목 — 개별로 펼친 카드는 결과마다 '그 결과를 대표로 둔 사본'(휴지통 결과는 뺀다), 그 밖은 카드 그대로.
- *  소비처(레퍼런스·@·Comfy 입력·View 재생)는 지금처럼 card.genId 를 읽는다. */
+/** ▼ 개별로 펼친 생성 카드의 결과 차례 — 이 리스트에서 손으로 바꾼 순서(listResultOrder) 먼저, 그 밖(새 결과)은 원래 순서로 뒤에. */
+export function listResultIds(list: SceneCard | undefined, gc: SceneCard): string[] {
+  const all = variantIds(gc);
+  const order = (list?.listResultOrder || []).filter((id) => all.includes(id));
+  return [...order, ...all.filter((id) => !order.includes(id))];
+}
+
+/** 생성물 리스트가 다음 노드에 넘기는 항목 — 개별로 펼친 카드는 결과마다 '그 결과를 대표로 둔 사본'(휴지통 결과는 뺀다, 모두 끄면 없음),
+ *  그 밖은 카드 그대로. 소비처(레퍼런스·@·Comfy 입력·View 재생)는 지금처럼 card.genId 를 읽는다. */
 export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, genData?: Record<string, { deleted?: boolean }>): SceneCard[] {
-  const split = new Set(li.splitGenIds || []);
   return li.generationCardIds.flatMap((id) => {
     const card = cardsById.get(id);
     if (!card) return [];
-    if (card.kind !== "generation" || !split.has(id)) return [card];
-    const ids = variantIds(card).filter((gid) => !genData || !ownEntry(genData, gid)?.deleted);
-    return ids.length ? ids.map((genId) => ({ ...card, genId })) : [card];
+    const ids = card.kind === "generation" && li.splitResults ? ownEntry(li.splitResults, id) : undefined;
+    if (!ids) return [card];
+    return ids.filter((gid) => !genData || !ownEntry(genData, gid)?.deleted).map((genId) => ({ ...card, genId }));
   });
 }
 
@@ -1000,13 +1007,15 @@ function collectListInputsIndexed(
           seenGen.add(id);
           generationCardIds.push(id);
         }
-    // 개별로 펼친 것 — 이 리스트가 직접 이은 생성 카드 중 고른 것 + 중첩 리스트가 고른 것(그 리스트의 펼침을 따른다)
-    const own = new Set(cardsById.get(listId)?.listSplit || []);
-    const splitGenIds = [...new Set([
-      ...classified.filter((s) => s.c.kind === "generation" && own.has(s.c.id)).map((s) => s.c.id),
-      ...classified.flatMap((s) => (s.c.kind === "list" ? nestedListInputsOf(s.c)?.splitGenIds || [] : [])),
-    ])];
-    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "", ...(splitGenIds.length ? { splitGenIds } : {}) };
+    // 개별로 펼친 것 — 중첩 리스트가 고른 것(그 리스트의 펼침·순서·눈을 따른다) + 이 리스트가 직접 이은 생성 카드 중 고른 것
+    const listCard = cardsById.get(listId);
+    const own = new Set(listCard?.listSplit || []);
+    const hidden = new Set(listCard?.listHidden || []);
+    const splitResults: Record<string, string[]> = {};
+    for (const s of classified) if (s.c.kind === "list") Object.assign(splitResults, nestedListInputsOf(s.c)?.splitResults);
+    for (const s of classified)
+      if (s.c.kind === "generation" && own.has(s.c.id)) splitResults[s.c.id] = listResultIds(listCard, s.c).filter((id) => !hidden.has(id));
+    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "", ...(Object.keys(splitResults).length ? { splitResults } : {}) };
   }
   if (classified.every((s) => s.sourceKind === "text"))
     return {
