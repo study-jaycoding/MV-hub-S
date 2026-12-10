@@ -263,6 +263,59 @@ class SendTests(_DbCase):
             publish.publish_bundle_to_server(["g1"])
         self.assertEqual(ctx.exception.status_code, 409)
 
+    def _with_tilted_g3(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO generation(id, job_id, worker_id, prompt, creator_uid, status, project_id) "
+                         "VALUES('g3','job-g3','me','p','u1','done','proj')")
+            conn.execute("INSERT INTO asset(id, generation_id, type, file_path) VALUES('g3-a','g3','image',?)",
+                         ("https://cdn.example/g3.png",))
+        tilted = _drawing(0, strokes={"v": 1, "items": [
+            {"kind": "text", "text": "기울임", "color": "#ffffff", "size": 40, "at": {"x": 100, "y": 50}, "rot": 30}]})
+        self.post("g1", "그림 있음", [_drawing(0)])
+        self.post("g2", "글만")
+        self.post("g3", "기운 글자", [tilted])
+
+    def test_old_server_blocks_only_tilted_text_items(self):
+        # 글만·일반 그림·기울인 글자 그림을 섞어 — 서버에 comment_text_rot 가 없으면 기울인 글자 항목만 반영 안 됨(12-10)
+        self._with_tilted_g3()
+        with db.get_connection() as conn:
+            self.assertEqual(comment_drawings.has_public_text_rot(conn, ["g1", "g2", "g3"]), {"g3"})
+        out = publish.publish_bundle_to_server(["g1", "g2", "g3"])
+        self.assertEqual(self.posts, [("/api/share/publish-bundle", ["job-g2"]),
+                                      ("/api/share/publish-bundle-v2", ["job-g1"])])  # 기울인 글자 쪽은 서버에 안 감
+        self.assertEqual((out["published"], out["blocked"]), (2, 1))
+        self.assertIn("기울인 글자", out["message"])
+        self.assertEqual(sorted(r[0] for r in self.rows("SELECT generation_id FROM share")), ["g1", "g2"])
+        with self.assertRaises(HTTPException) as ctx:  # 기울인 글자 항목만 고르면 그 발행이 막힌다
+            publish.publish_bundle_to_server(["g3"])
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    def test_new_server_publishes_all_three_groups(self):
+        self._with_tilted_g3()
+        self.capability = {"share_command": 0, "comment_drawings": 1, "comment_text_rot": 1}
+        out = publish.publish_bundle_to_server(["g1", "g2", "g3"])
+        self.assertEqual(self.posts, [("/api/share/publish-bundle", ["job-g2"]),
+                                      ("/api/share/publish-bundle-v2", ["job-g1"]),
+                                      ("/api/share/publish-bundle-v2", ["job-g3"])])
+        self.assertEqual(out["published"], 3)
+        self.assertNotIn("blocked", out)
+
+    def test_tilted_text_added_after_split_is_retried_before_any_write(self):
+        # 나눌 때 '일반 그림' 이던 묶음에 그 사이 기울인 글자가 붙은 경우 — 섞인 묶음은 원장·서버 전송 전에 409 다시 시도
+        self._with_tilted_g3()
+        self.capability = {"share_command": 0, "comment_drawings": 1, "comment_text_rot": 1}
+        real_prepare = repo.prepare_share_state_intents
+        with mock.patch.object(publish.repo, "prepare_share_state_intents", side_effect=real_prepare) as prepare:
+            with self.assertRaises(HTTPException) as ctx:
+                publish.publish_bundle_to_server(["g1", "g3"], _split=False)
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.assertIn("다시 시도", ctx.exception.detail)
+            prepare.assert_not_called()  # 원장 준비 전에 멈췄다
+            self.assertEqual(self.posts, [])
+            self.assertEqual(self.rows("SELECT generation_id FROM share"), [])
+            publish.publish_bundle_to_server(["g3"], _split=False)  # 섞이지 않은 묶음은 같은 길로 원장을 준비한다(헛도는 단언 아님)
+            self.assertEqual(prepare.call_count, 1)
+
     def test_frozen_replay_uses_the_same_route_as_first_send(self):
         drawn = {"generation": {"id": "job-g1"}, "comments": [{"id": "c", "text": "t", "drawings": [{"id": "d"}]}]}
         plain = {"generation": {"id": "job-g2"}, "comments": [{"id": "c2", "text": "t"}]}

@@ -257,6 +257,33 @@ describe("캔버스 툴바 단추 창 · 어셋 [보기][정렬] (Jay 2026-10-30
     expect(one(".vp-size")).toBeNull(); // 캔버스 판으로 돌아가면 다시 없음
   });
 
+  it("캔버스 안 — 맨 위 Layout(Square·Masonry·Wide) · Masonry 면 Fill 잠김 · 맨 아래 Card size 는 카드 크기(줌 아님, Jay 12-10)", () => {
+    const onShape = vi.fn(), onScale = vi.fn(), onZoomValue = vi.fn();
+    const canvasCards = { shape: "masonry", onShape, scale: 1.3, onScale };
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue, canvasCards });
+    click(one(".vp-btn"));
+    const radios = [...document.querySelectorAll<HTMLButtonElement>('.vp-pop [role="menuitemradio"]')];
+    expect(radios.map((el) => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["Square", "false"], ["Masonry", "true"], ["Wide", "false"]]);
+    expect(one(".vp-pop")!.firstElementChild!.textContent).toBe("Layout"); // 맨 위
+    expect(rows().find((el) => el.textContent === "Fill")!.disabled).toBe(true);
+    click(radios[2]);
+    expect(onShape.mock.calls).toEqual([["wide"]]);
+    expect(one(".vp-pop")!.lastElementChild!.className).toBe("vp-size"); // 맨 아래
+    const range = one<HTMLInputElement>('.vp-size input[type="range"]')!;
+    expect([range.min, range.max, range.value, one(".vp-val")!.textContent]).toEqual(["0.7", "1.7", "1.3", "130%"]);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "0.8");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([onScale.mock.calls, onZoomValue.mock.calls]).toEqual([[[0.8]], []]);
+    // Wide 면 Fill 이 다시 눌린다 · 목록을 볼 때는 Layout 없이 목록 크기(위 시험)
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, onZoomValue, canvasCards: { ...canvasCards, shape: "wide" } });
+    expect(rows().find((el) => el.textContent === "Fill")!.disabled).toBe(false);
+    draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, onZoomValue, canvasCards,
+      canvasView: { list: true, away: false, count: 3, scale: 1, onScale: noop } });
+    expect(document.querySelectorAll('.vp-pop [role="menuitemradio"]').length).toBe(0);
+  });
+
   it("캔버스 목록이 리스트 보기면 Card size 는 보이되 흐리게 막힌다(리스트는 크기가 안 먹음, Jay 12-03)", () => {
     const canvasView = { list: true, away: false, count: 3, scale: 1.2, onScale: vi.fn(), sizeOff: true };
     draw({ boardMode: true, sceneCanvas: true, hideFailed: false, onToggleHideFailed: noop, zoomValue: 0.5, onZoomValue: vi.fn(), canvasView });

@@ -20,6 +20,7 @@ import {
   comfyMultimodalSlots,
   comfyDeclaredKinds,
   resolveInputSourceId,
+  listGenItems,
   type ComfyOutputsById,
 } from "./sceneEdges";
 import { refMediaType, refMediaSrc, mediaFileName } from "./sceneMedia";
@@ -182,7 +183,14 @@ function inputGraphFingerprint(
       if (card.kind === "text" || card.kind === "output")
         return { id, kind: card.kind, text: card.text || "" };
       if (card.kind === "input") return { id, kind: card.kind, channel: card.channel || null };
-      if (bound && card.kind === "list") return { id, kind: card.kind, listOrder: card.listOrder || [] };
+      // 리스트의 ▼ 개별 펼침·결과 손 순서·눈 끈 결과도 입력이다 — 비었을 때는 넣지 않아 옛 지문이 그대로다
+      const split = card.kind === "list" ? {
+        ...(card.listSplit?.length ? { listSplit: [...card.listSplit].sort() } : {}),
+        ...(card.listResultOrder?.length ? { listResultOrder: card.listResultOrder } : {}),
+        ...(card.listHidden?.length ? { listHidden: [...card.listHidden].sort() } : {}),
+      } : {};
+      if (card.kind === "list" && (bound || Object.keys(split).length))
+        return { id, kind: card.kind, ...(bound ? { listOrder: card.listOrder || [] } : {}), ...split };
       return { id, kind: card.kind };
     });
   // order가 없으면 실행 입력 수집과 같은 y→x 순서를 비교한다. 좌표값 자체가 아니라 순서만 반영한다.
@@ -520,7 +528,7 @@ function comfyMediaAssignmentLegacy(
           else pushGenItem(item);
         }
       else if (li.kind === "generation")
-        for (const cid of li.generationCardIds) pushGenItem(cardsById.get(cid));
+        for (const item of listGenItems(li, cardsById, genData)) pushGenItem(item);
     }
     if (bound) {
       const items = out.splice(before);

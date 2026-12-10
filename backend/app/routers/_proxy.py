@@ -70,6 +70,18 @@ def pinned_connection(connection):
         _PINNED_CONNECTION.reset(marker)
 
 
+def server_has_feature(key: str) -> bool:
+    """팀 서버 기능 표시(/api/share/capabilities 의 key == 1) — 옛 서버가 모르는 칸을 400 으로 거절하기 전에 묻는다.
+    404·405(그 경로가 없는 옛 서버)만 '없음', 인증 오류·연결 실패는 그대로 올린다. 고정 연결 안에서 부를 것."""
+    try:
+        caps = proxy_json("GET", "/api/share/capabilities")
+    except HTTPException as exc:
+        if exc.status_code in {404, 405}:
+            return False
+        raise
+    return isinstance(caps, dict) and caps.get(key) == 1
+
+
 def base_url():
     pin = _PINNED_CONNECTION.get()
     return pin[0] if pin else _stored_base_url()

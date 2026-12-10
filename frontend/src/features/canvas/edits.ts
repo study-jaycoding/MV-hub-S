@@ -1,10 +1,11 @@
 import { comfyRoleBindings } from "../../lib/comfyWorkflow";
 import { PAGE_SIZE } from "../../lib/scenePages";
 import {
-  sceneRefFingerprint, uid, withoutVariants,
+  sceneRefFingerprint, uid, variantIds, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
-  type SceneModelCfg, type SceneRef, type SceneSetFolder,
+  type SceneModelCfg, type SceneRef, type SceneSetFolder, type SceneViewTiming,
 } from "../../lib/scenes";
+import { cleanTiming } from "../../lib/viewTiming";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
 import { CARD_H, pruneGroups } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
@@ -55,6 +56,11 @@ export type CanvasEditCommand =
   | { type: "setInputChannel"; cardId: string; channel: string }
   | { type: "orderListItems"; listId: string; orderedIds: string[] }
   | { type: "toggleRenderItems"; renderId: string; clickedId: string; targetIds: string[] }
+  | { type: "toggleListSplit"; listId: string; clickedId: string; targetIds: string[] }
+  | { type: "orderListResults"; listId: string; genCardId: string; orderedIds: string[] }
+  | { type: "toggleListResult"; listId: string; generationId: string }
+  // View 재생 창에서 정한 길이(Time·클립 길이·반복) — undefined 면 칸을 지운다(원래 길이로)
+  | { type: "setViewTiming"; cardId: string; timing?: SceneViewTiming }
   | { type: "selectCardVariant"; cardId: string; generationId: string }
   | { type: "removeCardVariants"; cardId: string; removedIds: string[] }
   | { type: "createGroup"; id: string; cardIds: string[]; rect: SceneGroup["rect"] }
@@ -99,6 +105,14 @@ function swapInPlace<T>(before: readonly T[], after: T[], key: (item: T) => stri
   return kept;
 }
 const refKey = (ref: SceneRef) => `${ref.file_path}#${ref.source_gen_id || ""}`; // reconcileRefs 와 같은 열쇠
+// 누른 줄의 반대 상태로 대상 줄 모두를 맞춘다(여러 줄 고름 = 같은 상태로) — 렌더 체크·리스트 펼침 공용. 없는 카드는 뺀다.
+function toggleIds(ids: string[] | undefined, command: { clickedId: string; targetIds: string[] }, cards: readonly SceneCard[]): string[] {
+  const existing = new Set(cards.map(card => card.id));
+  const set = new Set(ids || []);
+  const add = !set.has(command.clickedId);
+  for (const id of command.targetIds) if (existing.has(id)) add ? set.add(id) : set.delete(id);
+  return [...set];
+}
 
 // 현재 문서에 명령의 필드만 적용한다. 저장/Undo 정책은 화면에서 선택할 수 없다.
 export function applyCanvasEdit(
@@ -361,13 +375,35 @@ export function applyCanvasEdit(
       break;
     }
     case "toggleRenderItems": {
-      const existing = new Set(cards.map(card => card.id));
-      if (!patchCard(command.renderId, card => {
-        const unchecked = new Set(card.unchecked || []);
-        const uncheck = !unchecked.has(command.clickedId);
-        for (const id of command.targetIds) if (existing.has(id)) uncheck ? unchecked.add(id) : unchecked.delete(id);
-        return { ...card, unchecked: [...unchecked] };
+      if (!patchCard(command.renderId, card => ({ ...card, unchecked: toggleIds(card.unchecked, command, cards) }))) return null;
+      break;
+    }
+    case "toggleListSplit": {
+      // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 넘기는 결과가 바뀌니 받는 생성 카드의 레퍼런스도 다시 맞춘다
+      if (!patchCard(command.listId, card => ({ ...card, listSplit: toggleIds(card.listSplit, command, cards) }))) return null;
+      cards = withRefs(cards); break;
+    }
+    case "orderListResults": {
+      // ▼ 개별 결과 줄의 손 순서 — 이 카드 결과의 옛 차례를 빼고 새 차례를 붙인다(다른 카드 결과의 차례는 그대로)
+      const generation = cards.find(card => card.id === command.genCardId);
+      const mine = new Set(generation ? variantIds(generation) : []);
+      const ordered = command.orderedIds.filter(id => mine.has(id));
+      if (!ordered.length || !patchCard(command.listId, card =>
+        ({ ...card, listResultOrder: [...(card.listResultOrder || []).filter(id => !mine.has(id)), ...ordered] }))) return null;
+      cards = withRefs(cards); break;
+    }
+    case "toggleListResult": {
+      // 결과 줄의 눈 — 끄면 다음 노드에 안 넘긴다
+      if (!patchCard(command.listId, card => {
+        const hidden = new Set(card.listHidden || []);
+        if (!hidden.delete(command.generationId)) hidden.add(command.generationId);
+        return { ...card, listHidden: [...hidden] };
       })) return null;
+      cards = withRefs(cards); break;
+    }
+    case "setViewTiming": {
+      const timing = cleanTiming(command.timing);
+      if (!patchCard(command.cardId, ({ viewTiming: _old, ...card }) => (timing ? { ...card, viewTiming: timing } : card))) return null;
       break;
     }
     case "selectCardVariant":

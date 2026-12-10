@@ -85,11 +85,20 @@ describe("cardAtlas", () => {
     expect(b.draw).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[0.1, 0.25], [0.3125, 0.25], [0.313, 0.5], [0.625, 0.5], [0.626, 1], [1.25, 1], [1.251, 2], [2.5, 2]])("배율 %s의 가장 작은 단계는 %s", (scale, tier) => {
+  it.each([[0.1, 0.25], [0.3125, 0.25], [0.313, 0.5], [0.49, 0.5], [0.5, 0.5], [0.625, 0.625], [1.21, 1.21], [2.36, 2.36], [2.5, 2.5], [3, 2.5]])("배율 %s의 굽는 단계는 %s — 0.5 이상은 배율 그대로(상한 2.5)", (scale, tier) => {
     const h = harness();
     h.sync([h.request("a")], scale);
     h.atlas.tick();
     expect(h.atlas.lookup("a")?.tier).toBe(tier);
+  });
+
+  it("구운 영역은 들여쓰지 않고 그린 크기 그대로 — 텍스처 1점이 화면 1점에 맞게", () => {
+    const h = harness();
+    h.sync([h.request("a", 220, 200)], 1.21);
+    h.atlas.tick();
+    const r = h.atlas.lookup("a")!;
+    expect(h.uploader.upload).toHaveBeenCalledWith(r.page, 0, 0, expect.anything(), Math.ceil(220 * 1.21), Math.ceil(200 * 1.21));
+    expect([r.u0, r.v0, r.u1, r.v1]).toEqual([0, 0, 220 * 1.21 / 1024, 200 * 1.21 / 1024]);
   });
 
   it("보이는 카드 우선, 화면 밖은 1/4 단계", () => {
@@ -515,7 +524,7 @@ describe("cardAtlas", () => {
     expect([...h.pages.values()]).toEqual([{ width: 1024, height: 8192 }, { width: 1024, height: 8192 }]);
     expect(h.atlas.textureBytes()).toBe(64 * 1024 * 1024);
     expect(h.atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(h.atlas.lookup("b")?.v1).toBe((6000 - 0.5) / 8192);
+    expect(h.atlas.lookup("b")?.v1).toBe(6000 / 8192);
   });
 
   it.each(["reset", "dispose"])("%s는 이미 준비된 미리 받기 비트맵도 전부 닫는다", async (action) => {

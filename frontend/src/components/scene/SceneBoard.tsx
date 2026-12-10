@@ -95,7 +95,8 @@ import {
   classifyEdges,
   collectListInputs,
   collectRenderGenCardIds,
-  collectViewGenCardIds,
+  collectViewGenItems,
+  listResultIds,
   collectViewTexts,
   effectiveTextOf,
   comfyViewMedia,
@@ -124,10 +125,14 @@ import {
 import { alignNodes, alignWayOf, arrangeNodes, type AlignWay } from "../../lib/sceneLayout";
 import {
   GROUP_HEADER_HEIGHT,
+  canvasCardFrame,
   deriveGroupViews,
+  followsCanvasCardShape,
   groupRectFromCards,
   liveSceneGroups,
+  type CanvasCardShape,
 } from "../../lib/sceneDerive";
+import { paramAspectRatio } from "../../lib/gridVirtualRows";
 import { refMediaSrc, refMediaType, refThumbSrc } from "../../lib/sceneMedia";
 import {
   SCENE_GRID as GRID,
@@ -249,6 +254,8 @@ import { sceneCullNeedsCommit, sceneCullRect, sceneCullSetChanged, sceneIoPanelL
 const BOARD_DRAW = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem };
 const EMPTY_COMFY_METADATA: ComfyMetadata = {};
 const NO_FILTER: Set<string> = new Set(); // 스포트라이트가 켜진 동안 결과 노드에 넘기는 빈 필터(같은 값이라 노드를 다시 그리지 않는다)
+// 카드 속 그림·영상의 실제 비율(가로÷세로, 열쇠 = 카드 id) — 보기 창 Masonry 가 쓴다. 보드를 다시 열어도 다시 재지 않게 모듈에 둔다
+const canvasMediaRatios = new Map<string, number>();
 // 그룹 막대는 이름표(높이 24 + 간격 4, 줌을 따라 0.75~1.5배) 위에 뜬다
 const groupLabelHeaderHeight = (zoom: number) => 28 * groupLabelFactor(zoom);
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
@@ -566,6 +573,9 @@ interface Props {
   onComfyRunningChange?: (items: { id: string; name: string }[]) => void;
   grayOn?: boolean; // 상단 토글 — 켜면 비활성(회색) 카드를 캔버스에서 숨김
   fill?: boolean; // 툴바 fill 토글 — true=꽉채우기(cover), false=전체보기(contain). 결과·레퍼런스 카드에 적용.
+  // 보기 창 Layout · Card size(Jay 12-10) — 손 안 댄 생성 카드·한 장짜리 레퍼런스의 모양·크기. 안 주면 옛 모양 그대로
+  cardShape?: CanvasCardShape;
+  cardScale?: number;
   // 라이브러리/계보와 동일한 필터 — 결과 카드(HistoryBoardNode)에 dim 처리로 그대로 적용.
   typeFilter?: "all" | "image" | "video" | "audio";
   // 툴바 카운트용 — 생성카드 안 생성물(변형 전부) 중 타입 필터 통과 수를 보고(딤 판정과 같은 규칙).
@@ -661,6 +671,8 @@ export function SceneBoard({
   onComfyRunningChange,
   grayOn,
   fill = true,
+  cardShape,
+  cardScale = 1,
   typeFilter = "all",
   onTypeCount,
   colorFilter,
@@ -983,7 +995,7 @@ export function SceneBoard({
   // 두 창 모두 막이 있는 모달 — 떠 있는 동안 초점을 창 안에 둔다(lib/keyGate '모달의 초점'). 닫으면 연 자리(보드의 단추)로 돌아간다.
   const viewTextRef = useRef<HTMLDivElement>(null);
   useModalFocus(viewTextRef, !!viewTextModal);
-  const [viewTimeline, setViewTimeline] = useState<TimelineClip[] | null>(null); // View 재생 타임라인(연속 재생) 클립들
+  const [viewTimeline, setViewTimeline] = useState<{ viewId: string; clips: TimelineClip[] } | null>(null); // View 재생 타임라인(연속 재생) — 어느 View 의 클립들
   const [editTextId, setEditTextId] = useState<string | null>(null); // 편집 중인 텍스트/제목 노드(그 외엔 @토큰 알약 미리보기)
   const [tableSelection, setTableSelection] = useState<TableSelection | null>(null);
   const tableSelectionRef = useRef(tableSelection); tableSelectionRef.current = tableSelection;
@@ -1412,7 +1424,15 @@ export function SceneBoard({
   // 측정 지문 — 크기가 내용에 맞춰 정해지는 카드(레퍼런스 높이 = 장수, 제목 = 글·글씨 크기)의 무엇으로 쟀는가. GPU 보기 모드의 숨은 측정 칸이
   //  지금 지문과 다른 카드만 다시 잰다(DOM 측정도 적어 둔다 — 들어가자마자 전부 다시 재지 않게).
   const measuredSigRef = useRef<Record<string, string>>({});
-  const measureSig = (c: SceneCard) => (c.kind === "table" ? tableMeasureSig(c) : c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}` : "");
+  // 보기 창 Layout · Card size 틀(Jay 12-10) — 따르지 않는 카드·값을 안 받은 보드는 null(옛 크기). 비율 = 잰 값 → 생성 설정 비율 → 1
+  const shapedFrame = (c: SceneCard) => {
+    if (!cardShape || !followsCanvasCardShape(c)) return null;
+    const ratio = canvasMediaRatios.get(c.id) ?? (c.genId ? paramAspectRatio(ownEntry(genData, c.genId)?.params) : null) ?? 1;
+    return canvasCardFrame(cardShape, Math.round((c.kind === "reference" ? CARD_W : c.w ?? CARD_W) * cardScale), ratio);
+  };
+  // 한 장짜리 레퍼런스 썸네일 비율 — 틀을 따를 때만(높이는 이 비율로 그려진 것을 잰다)
+  const refThumbRatio = (c: SceneCard) => { const f = c.kind === "reference" ? shapedFrame(c) : null; return f ? f.w / f.h : undefined; };
+  const measureSig = (c: SceneCard) => (c.kind === "table" ? tableMeasureSig(c) : c.kind === "memo" ? memoMeasureSig(c) : c.kind === "head" ? `head:${c.text || ""}:${c.fontSize || 0}:${c.fontFamily}:${c.bold}:${c.italic}:${c.bg || ""}` : c.kind === "reference" ? `ref:${c.refs?.length || 0}:${shapedFrame(c)?.w ?? ""}x${shapedFrame(c)?.h ?? ""}` : "");
 
   // 카드 크기(캔버스 좌표). 레퍼런스·Input·Output 은 고정폭·측정높이(내용에 맞춰 컴팩트, 리사이즈 없음),
   // 그 외(생성/텍스트/모델/리스트)는 사용자가 조절한 w/h(없으면 기본 CARD_W/CARD_H).
@@ -1421,7 +1441,7 @@ export function SceneBoard({
   // head = 폭·높이 모두 글씨에 맞춘 자동 크기(측정값). 아직 측정 전이면 fallback.
   const isAutoSize = (c: SceneCard) => c.kind === "head";
   const strokeSize = (card: SceneCard) => { try { return normalizeStrokeCard(card); } catch { return { w: 1, h: 1 }; } };
-  const widthOf = (c: SceneCard) =>
+  const widthOf = (c: SceneCard) => shapedFrame(c)?.w ?? (
     c.kind === "page" ? normalizePageCard(c).w! :
     c.kind === "stroke" ? strokeSize(c).w :
     c.kind === "reference"
@@ -1430,15 +1450,16 @@ export function SceneBoard({
         ? 150
         : c.kind === "head"
           ? widthsRef.current[c.id] || c.w || 160
-          : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W;
-  const heightOf = (c: SceneCard) =>
+          : c.kind === "table" ? tableMinimumSize(c.table).w : c.kind === "memo" ? normalizeMemoCard(c).w! : c.w ?? CARD_W);
+  // 레퍼런스 높이는 틀을 따라도 잰 값(썸네일 비율로 그려진 카드) — 생성 카드만 틀 높이를 바로 쓴다
+  const heightOf = (c: SceneCard) => (c.kind === "generation" ? shapedFrame(c)?.h : undefined) ?? (
     c.kind === "page" ? normalizePageCard(c).h! :
     c.kind === "stroke" ? strokeSize(c).h :
     isAutoCard(c)
       ? heightsRef.current[c.id] || CARD_H
       : c.kind === "head"
         ? heightsRef.current[c.id] || c.h || 48
-        : c.kind === "table" ? Math.max(tableMinimumSize(c.table).h, heightsRef.current[c.id] || 0) : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H;
+        : c.kind === "table" ? Math.max(tableMinimumSize(c.table).h, heightsRef.current[c.id] || 0) : c.kind === "memo" ? Math.max(normalizeMemoCard(c).h!, heightsRef.current[c.id] || 0) : c.h ?? CARD_H);
 
   const onMemoHeight = useCallback((id: string, height: number) => {
     const card = cardsRef.current.find(item => item.id === id);
@@ -1475,7 +1496,8 @@ export function SceneBoard({
         ":" +
         (c.refs?.length || 0) +
         // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
-        ((c.kind === "memo" || c.kind === "table") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
+        // 레퍼런스는 보기 창 틀(Layout · Card size · 잰 비율)이 바뀌어도 다시 잰다(Jay 12-10)
+        ((c.kind === "memo" || c.kind === "table" || c.kind === "reference") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
     )
     .join("|");
   useLayoutEffect(() => {
@@ -1501,6 +1523,38 @@ export function SceneBoard({
       bumpHeights((n) => n + 1);
     }
   }, [structSig]);
+  // 보기 창 Masonry 의 실제 비율 — 결과 카드·한 장짜리 레퍼런스 속 그림·영상이 뜨면 잰다(Jay 12-10). load 는 거품이 없어 잡기 단계로 받고,
+  //  열 때 한꺼번에 떠도 다시 그리기는 프레임마다 한 번(카드 부품은 그대로 둔다)
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    let frame = 0;
+    const onMedia = (event: Event) => {
+      const media = event.target;
+      const [w, h] = media instanceof HTMLImageElement ? [media.naturalWidth, media.naturalHeight]
+        : media instanceof HTMLVideoElement ? [media.videoWidth, media.videoHeight] : [0, 0];
+      if (!w || !h || !(media as Element).closest(".linb-node, .scene-card-body.single .scene-refthumb")) return;
+      const id = (media as Element).closest<HTMLElement>(".scene-card[data-id]")?.dataset.id;
+      if (!id || Math.abs((canvasMediaRatios.get(id) ?? 0) - w / h) < 0.01) return;
+      canvasMediaRatios.set(id, w / h);
+      if (cardShape === "masonry" && !frame) frame = requestAnimationFrame(() => { frame = 0; bumpHeights((n) => n + 1); });
+    };
+    root.addEventListener("load", onMedia, true);
+    root.addEventListener("loadedmetadata", onMedia, true);
+    return () => {
+      root.removeEventListener("load", onMedia, true);
+      root.removeEventListener("loadedmetadata", onMedia, true);
+      cancelAnimationFrame(frame);
+    };
+  }, [cardShape]);
+  // 보기 창 값이 바뀌면 크기를 쓰는 계산(선·그룹 틀·GPU 판)도 다시 — 크기가 바뀌었다는 신호는 heightTick 하나다(처음 그릴 때는 이미 새 값)
+  const shapeKey = `${cardShape ?? ""}:${cardScale}`;
+  const shapeKeyRef = useRef(shapeKey);
+  useLayoutEffect(() => {
+    if (shapeKeyRef.current === shapeKey) return;
+    shapeKeyRef.current = shapeKey;
+    bumpHeights((n) => n + 1);
+  }, [shapeKey]);
 
   const layerMoveRef = useRef<SceneLayerMove | null>(null);
   // 입력·Undo·저장 정책은 문서 세션이 소유한다. 화면 상태와 ref는 Board에 남긴다.
@@ -2348,16 +2402,14 @@ export function SceneBoard({
     isWorkflowLoading: (cardId) => comfyBusyRef.current.has(comfyLoadKey(sceneIdRef.current, cardId)),
   });
   // render 노드: 특정 생성카드의 체크 토글(체크된 카드만 Render 대상). unchecked 목록에 넣고 뺀다.
-  const toggleRenderCheck = (renderId: string, genCardId: string) => {
-    // 렌더 행이 복수 선택돼 있고 클릭한 게 그중 하나면 선택 전부에 같은 상태를 적용(일괄 체크/해제).
+  // 행이 복수 선택돼 있고 클릭한 게 그중 하나면 선택 전부, 아니면 그 행만 — 렌더 체크·리스트 펼침 공용.
+  const rowTargets = (nodeId: string, cid: string) => {
     const rs = rowSelRef.current;
     const exists = new Set(cardsRef.current.map((c) => c.id)); // stale 선택 방어 — 존재하는 카드만
-    const targets = (
-      rs.listId === renderId && rs.cids.has(genCardId) && rs.cids.size > 1
-        ? [...rs.cids].filter((c) => exists.has(c))
-        : [genCardId]
-    );
-    commitDocument({ type: "toggleRenderItems", renderId, clickedId: genCardId, targetIds: targets });
+    return rs.listId === nodeId && rs.cids.has(cid) && rs.cids.size > 1 ? [...rs.cids].filter((c) => exists.has(c)) : [cid];
+  };
+  const toggleRenderCheck = (renderId: string, genCardId: string) => {
+    commitDocument({ type: "toggleRenderItems", renderId, clickedId: genCardId, targetIds: rowTargets(renderId, genCardId) });
   };
   // input 노드가 참조할 output(채널) 선택 저장. channel = output 카드 id(빈 문자열이면 미선택).
   // ★채널이 바뀌면 무선으로 끌어오던 레퍼런스가 달라지므로 생성카드 refs 를 다시 계산해야 한다(안 하면 stale).
@@ -2382,6 +2434,19 @@ export function SceneBoard({
   };
   // 여러 항목(movingCids)을 insertIndex(원래 배열 기준) 로 함께 옮긴다 — 상대순서 보존, insertIndex 이후
   //  첫 '이동 안 하는' 항목 앞에 블록으로 삽입. 순서가 그대로면 아무것도 안 함.
+  // ▼ 개별 결과 줄 하나를 그 카드 결과 줄 사이 insertIndex 자리로 — 줄은 화면에 보이는 것(휴지통 결과 뺌, 눈 끈 것 포함)과 같은 차례
+  const reorderListResults = (listId: string, genCardId: string, fromId: string, insertIndex: number) => {
+    const list = cardsRef.current.find((c) => c.id === listId);
+    const gc = cardsRef.current.find((c) => c.id === genCardId);
+    if (!gc) return;
+    const order = listResultIds(list, gc).filter((id) => !ownEntry(genDataRef.current, id)?.deleted && !missingIds.has(id));
+    const from = order.indexOf(fromId);
+    if (from < 0) return;
+    const next = order.filter((id) => id !== fromId);
+    next.splice(insertIndex > from ? insertIndex - 1 : insertIndex, 0, fromId);
+    if (next.join("|") === order.join("|")) return; // 제자리
+    commitDocument({ type: "orderListResults", listId, genCardId, orderedIds: next });
+  };
   const reorderListMultiToIndex = (listId: string, movingCids: string[], insertIndex: number) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const li = collectListInputs(listId, byId, resolvePortEdges(byId, edgesRef.current));
@@ -2406,6 +2471,7 @@ export function SceneBoard({
     listId: string,
     fromId: string,
     orientation: "v" | "h",
+    resultsOf?: string, // ▼ 개별 결과 줄 끌기 — 그 생성 카드 id(결과 묶음 data-reorder-results 안에서 data-resid 줄끼리만)
   ) => {
     if (e.button !== 0) return;
     // ★리스트만 단독 선택됐을 때만 내부 순서를 바꾼다. 다른 카드도 함께 선택된 상태라면 이벤트를
@@ -2414,12 +2480,12 @@ export function SceneBoard({
     if (listPop?.id !== listId && !shouldStartListReorder(selectedRef.current, listId)) return;
     e.preventDefault();
     e.stopPropagation(); // 카드 이동/마퀴로 번지지 않게
-    const container = (e.currentTarget as HTMLElement).closest("[data-reorder]") as HTMLElement | null;
+    const container = (e.currentTarget as HTMLElement).closest(resultsOf ? "[data-reorder-results]" : "[data-reorder]") as HTMLElement | null;
     if (!container) return;
     const GAP = 4; // 삽입선을 항목 사이 틈 가운데쯤에
     let insertIndex = -1;
     const recompute = (cx: number, cy: number) => {
-      const items = Array.from(container.querySelectorAll<HTMLElement>("[data-reid]"));
+      const items = Array.from(container.querySelectorAll<HTMLElement>(resultsOf ? "[data-resid]" : "[data-reid]"));
       if (!items.length) return;
       // 흰 선은 마퀴와 같은 컨테이너(scrollRef)에 absolute 로 그린다 — 화면좌표를 그 기준 로컬좌표로 변환.
       // (position:fixed 는 상위 backdrop-filter/transform 이 있으면 엉뚱하게 잡혀 안 보일 수 있어 회피.)
@@ -2463,7 +2529,8 @@ export function SceneBoard({
       rs.listId === listId && rs.cids.has(fromId) ? [...rs.cids] : [fromId];
     const move = (ev: MouseEvent) => recompute(ev.clientX, ev.clientY);
     const up = () => {
-      if (insertIndex >= 0) reorderListMultiToIndex(listId, movingCids, insertIndex);
+      if (insertIndex >= 0 && resultsOf) reorderListResults(listId, resultsOf, fromId, insertIndex);
+      else if (insertIndex >= 0) reorderListMultiToIndex(listId, movingCids, insertIndex);
       setReorderLine(null);
       setReorderFrom(null);
     };
@@ -2476,9 +2543,8 @@ export function SceneBoard({
     es: SceneEdge[],
   ): TimelineClip[] => {
     const clips: TimelineClip[] = [];
-    for (const cid of collectViewGenCardIds(viewId, byId, es)) {
-      const card = byId.get(cid);
-      const gid = card?.genId || (card ? variantIds(card)[0] : undefined);
+    for (const card of collectViewGenItems(viewId, byId, es, genDataRef.current)) {
+      const gid = card.genId || variantIds(card)[0];
       if (gid && disabledIds.has(gid)) continue; // 비활성(회색) 결과는 View 재생·미리보기에서 제외
       const gen = gid ? ownEntry(genDataRef.current, gid) : undefined;
       const a = gen?.assets?.[0];
@@ -2488,6 +2554,7 @@ export function SceneBoard({
           type: a.type === "video" ? "video" : "image",
           name: gen?.prompt?.slice(0, 50) || "결과",
           thumb: gen ? thumbOf(gen, 256) : null,
+          key: gid, // 재생 창 길이 저장 열쇠 — 연결 순서가 바뀌어도 그 결과에 붙는다
         });
     }
     // comfy 노드의 이미지/영상 출력물도 View 클립으로 추가(연결 순서 = 공간순).
@@ -2505,16 +2572,23 @@ export function SceneBoard({
   const playView = (viewId: string) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const clips = buildViewClips(viewId, byId, resolvePortEdges(byId, edgesRef.current));
-    if (clips.length) setViewTimeline(clips);
+    if (clips.length) setViewTimeline({ viewId, clips });
   };
   // 생성물 리스트 → 연결된 생성물 전부를 레퍼런스로 추가(하단 프롬프트 트레이). 단일 카드 @ 버튼과 동일 경로.
-  const addListAsReference = (generationCardIds: string[]) => {
-    const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
-    for (const cid of generationCardIds) {
-      const gc = byId.get(cid);
-      const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
+  //  items = 리스트가 넘기는 항목(listGenItems — ▼ 개별로 펼친 카드는 결과마다)
+  const addListAsReference = (items: SceneCard[]) => {
+    for (const gc of items) {
+      const gid = gc.genId || variantIds(gc)[0];
       if (gid) dispatchAppEvent(APP_EVENTS.addReference, gid);
     }
+  };
+  // 리스트 줄의 ▶ 묶음 / ▼ 개별 — 여러 줄을 고른 채 누르면 고른 줄 모두 같은 상태로(렌더 체크와 같은 규칙)
+  const toggleListSplit = (listId: string, genCardId: string) => {
+    commitDocument({ type: "toggleListSplit", listId, clickedId: genCardId, targetIds: rowTargets(listId, genCardId) });
+  };
+  // ▼ 개별 결과 줄의 눈 — 끄면 그 결과는 다음 노드에 안 넘긴다
+  const toggleListResult = (listId: string, generationId: string) => {
+    commitDocument({ type: "toggleListResult", listId, generationId });
   };
   // View 열기(더블클릭·버튼 공용) — 생성물이 있으면 재생, 없고 텍스트가 있으면 텍스트 보기.
   const openView = (viewId: string) => {
@@ -3891,6 +3965,8 @@ export function SceneBoard({
     toggleRowSel, // 리스트 카드(memo)의 행 클릭·순서 끌기·@ 단추
     startReorder,
     addListAsReference,
+    toggleListSplit,
+    toggleListResult,
     closeListPop: () => setListPop(null), // 펼친 리스트 접기(바깥 누름·Esc)
   });
   // 다입력 카드(생성·comfy)로 들어오는 연결의 fan-in 을 (타깃+물리레인) 단위로 — 같은 레인끼리만 세로로
@@ -4100,15 +4176,15 @@ export function SceneBoard({
       const sig = measureSig(card);
       if (measuredSigRef.current[card.id] === sig) continue;
       out.push({
-        id: card.id, sig, className: card.kind === "reference" ? "scene-card-ref" : "scene-card-head", width: card.kind === "reference" ? CARD_W : undefined,
+        id: card.id, sig, className: card.kind === "reference" ? "scene-card-ref" : "scene-card-head", width: card.kind === "reference" ? widthOf(card) : undefined,
         node: card.kind === "reference"
-          ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} />
+          ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} thumbRatio={refThumbRatio(card)} />
           : <HeadCard mode="read" card={card} />,
       });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuView, visibleCards, heightTick, fill, refWorkspaceId]);
+  }, [gpuView, visibleCards, heightTick, fill, refWorkspaceId, cardShape, cardScale]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
   const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[]) => {
     if (sceneId !== cardsSceneId) return;
@@ -4772,6 +4848,7 @@ export function SceneBoard({
                 <ReferenceCard
                   card={inner}
                   fill={fill}
+                  thumbRatio={refThumbRatio(card)}
                   workspaceId={refWorkspaceId}
                   getGen={cardFns.getGen}
                   onInfo={onInfo}
@@ -4823,6 +4900,8 @@ export function SceneBoard({
                   getNodePreview={getNodePreview}
                   setCardMenu={setCardMenu}
                   addListAsReference={cardFns.addListAsReference}
+                  toggleListSplit={cardFns.toggleListSplit}
+                  toggleListResult={cardFns.toggleListResult}
                   onOutPortDown={cardFns.onOutPortDown}
                   onResizeDown={onResizeDown}
                   expanded={listPop?.id === card.id}
@@ -5055,7 +5134,7 @@ export function SceneBoard({
               onPinChange={setGpuOverlayPinned}
             >
               {card.kind === "reference" ? (
-                <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} onInfo={onInfo} onPreview={onPreview} />
+                <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} onInfo={onInfo} onPreview={onPreview} thumbRatio={refThumbRatio(card)} />
               ) : card.kind === "text" ? (
                 <TextCard mode="read" card={card} cardsById={cardsById} resolvedEdges={resolvedEdges} genData={genData} />
               ) : card.kind === "model" ? (
@@ -5463,10 +5542,12 @@ export function SceneBoard({
       {/* View 텍스트 보기 모달 — 연결된 텍스트 블록들을 순서대로 표시(+전체 복사). */}
       {viewTimeline && (
         <ViewTimeline
-          clips={viewTimeline}
+          clips={viewTimeline.clips}
           onClose={() => setViewTimeline(null)}
-          onDownload={async (srcs, name) => {
-            const blob = await api.mergeVideos(srcs, name);
+          timing={cardsRef.current.find((c) => c.id === viewTimeline.viewId)?.viewTiming}
+          onTimingChange={(timing) => commitDocument({ type: "setViewTiming", cardId: viewTimeline.viewId, timing })}
+          onDownload={async (srcs, name, plan) => {
+            const blob = await api.mergeVideos(srcs, name, plan);
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;

@@ -1,7 +1,7 @@
 // 코멘트 그림 획 목록 v1 — 프런트 정규화·해시가 서버(backend/app/services/comment_strokes.py)와 같은 바이트인가.
 //  기준값은 서버 코드로 뽑았다(같은 입력 → canonical·content_hash). 설계 docs/status/크게보기_코멘트그림_설계_2026-11-05.md §10 C4.
 import { describe, expect, it, vi } from "vitest";
-import { canonical, drawingHash, quantize, quantizeTime, sha256Plain, StrokesTooLarge, toStrokesV1, type DrawItem } from "../src/components/edit/drawing/strokes";
+import { canonical, drawingHash, foldDeg, itemBox, normRot, quantize, quantizeTime, renderStrokes, sha256Plain, StrokesTooLarge, toStrokesV1, type DrawItem } from "../src/components/edit/drawing/strokes";
 
 const ITEMS: DrawItem[] = [
   { kind: "pen", erase: false, color: "#ef4444", size: 7.25, points: [{ x: 10.04, y: 20.05 }, { x: 40.26, y: 30 }] },
@@ -78,6 +78,65 @@ describe("획 목록 v1", () => {
     const doc = toStrokesV1([{ kind: "text", text: "확인 👍", color: "#ffffff", size: 20, at: { x: 1, y: 1 } }], { w: 10, h: 10 }, 10, 10);
     expect(await drawingHash({ strokes: doc, kind: "image", width: 10, height: 10, timeSec: null, idx: 0, thumb: null }))
       .toBe("146592b093f87dbadc0d01555f76baf71857e7e815a1aba522c6ce3a3c2bbd89");
+  });
+
+  // 기울인 글자(12-10) — 기대값은 서버 cs.normalize_strokes·content_hash 로 뽑았다(docs/status/코멘트그림_글자회전_2026-12-10.md)
+  const tilted = (rot?: number) => toStrokesV1(
+    [{ kind: "text", text: "기울임", color: "#ffffff", size: 40, at: { x: 100, y: 50 }, ...(rot === undefined ? {} : { rot }) }],
+    { w: 1920, h: 1080 }, 1920, 1080).items[0] as { rot?: number };
+
+  it("글자 기울기 정규화 경계값이 서버와 같다 — (−180, 180], 0 이면 칸 없음, 다시 해도 같다", () => {
+    const cases: [number, number | undefined][] = [
+      [0, undefined], [-0, undefined], [0.04, undefined], [-0.04, undefined], [0.05, 0.1], [-0.05, undefined],
+      [0.15, 0.2], [-0.15, -0.1], [179.95, 180], [-179.95, -179.9], [180, 180], [-180, 180],
+      [360, undefined], [-360, undefined], [540, 180], [390, 30], [-45.25, -45.2],
+    ];
+    for (const [input, want] of cases) {
+      const got = tilted(input);
+      expect(got.rot, `rot ${input}`).toBe(want);
+      expect("rot" in got, `rot 칸 ${input}`).toBe(want !== undefined);
+      if (want !== undefined) expect(normRot(want), `다시 ${input}`).toBe(want);
+    }
+    expect(foldDeg(-180)).toBe(180);
+    expect(foldDeg(181)).toBe(-179);
+  });
+
+  it("기울인 글자도 서버와 같은 바이트·해시(서버 값), 기울이지 않은 글자는 옛 바이트 그대로", async () => {
+    const doc = (rot?: number) => toStrokesV1(
+      [{ kind: "text", text: "기울임", color: "#ffffff", size: 40, at: { x: 100, y: 50 }, ...(rot === undefined ? {} : { rot }) }],
+      { w: 1920, h: 1080 }, 1920, 1080);
+    expect(canonical(doc(30))).toBe('{"items":[{"at":{"x":100,"y":50},"color":"#ffffff","kind":"text","rot":30,"size":40,"text":"기울임"}],"v":1}');
+    expect(canonical(doc(0))).toBe(canonical(doc()));
+    const hash = (rot: number) => drawingHash({ strokes: doc(rot), kind: "image", width: 1920, height: 1080, timeSec: null, idx: 0, thumb: null });
+    expect(await hash(30)).toBe("80d6d6df2b855b5406a444d182c7000e3f646c06bbb8366bc26b0e7a894aa8dc");
+    expect(await hash(-45.25)).toBe("ef8695b8a7050c8ddf35b5544d4bb6aa04a40a08e9a565418152bf5cc7cc1274");
+  });
+
+  it("기울인 글자의 축이 그림 밖이면 저장할 때 안으로 당겨진다(알려진 한계 — 똑바른 글자와 같은 규칙)", () => {
+    const item = toStrokesV1([{ kind: "text", text: "가", color: "#ffffff", size: 20, at: { x: -30, y: 40 }, rot: 90 }],
+      { w: 100, h: 100 }, 100, 100).items[0];
+    expect(item).toMatchObject({ at: { x: 0, y: 40 }, rot: 90 });
+  });
+
+  it("기울인 글자 상자는 돌린 네 모서리를 감싸고, 다음 획에 회전이 남지 않는다", () => {
+    const box = itemBox({ kind: "text", text: "ab", color: "#ffffff", size: 10, at: { x: 50, y: 50 }, rot: 90 });
+    // 폭 20(2자 × 10)·높이 10 을 축(50,50) 둘레로 90° → x 40~50, y 50~70
+    expect(box.x).toBeCloseTo(40); expect(box.y).toBeCloseTo(50); expect(box.w).toBeCloseTo(10); expect(box.h).toBeCloseTo(20);
+    const calls: string[] = [];
+    const ctx = new Proxy({ canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
+      get: (t, k) => (k in t ? t[k as string] : (...args: unknown[]) => { calls.push(`${String(k)}(${args.join(",")})`); }),
+      set: (t, k, v) => { t[k as string] = v; return true; },
+    }) as unknown as CanvasRenderingContext2D;
+    renderStrokes(ctx, [
+      { kind: "text", text: "가", color: "#ffffff", size: 10, at: { x: 5, y: 6 }, rot: 30 },
+      { kind: "text", text: "나", color: "#ffffff", size: 10, at: { x: 1, y: 2 } },
+    ]);
+    const i = calls.indexOf("translate(5,6)");
+    expect(i).toBeGreaterThan(-1);
+    expect(calls.slice(i, i + 5).map((c) => c.split("(")[0])).toEqual(["translate", "rotate", "strokeText", "fillText", "restore"]);
+    expect(calls).toContain("fillText(가,0,0)");
+    expect(calls).toContain("fillText(나,1,2)"); // 뒤 글자는 돌리지 않은 자리에
+    expect(calls.slice(i).indexOf("restore()")).toBeLessThan(calls.slice(i).indexOf("fillText(나,1,2)"));
   });
 
   it("빈 그림·너무 긴 획은 보내기 전에 막는다", () => {

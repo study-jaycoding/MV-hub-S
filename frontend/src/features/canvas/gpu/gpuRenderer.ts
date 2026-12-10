@@ -65,19 +65,25 @@ layout(location=5) in vec4 uv;
 layout(location=6) in float textureIndex;
 ${cameraUniforms}
 uniform bool lowLod;
+uniform vec2 pixelScale;
 out vec2 local; out vec2 texCoord;
 flat out vec2 extent; flat out vec2 edge;
 flat out vec4 fillColor; flat out vec4 borderColor;
+flat out vec4 region;
 flat out highp int textureSlot;
 flat out float dimmed;
 void main() {
   extent = box.zw * camera.x;
   local = unit * extent;
   edge = style.xy * camera.x;
-  vec2 p = box.xy * camera.x + camera.yz + local;
+  vec2 origin = box.xy * camera.x + camera.yz;
+  // 텍스처 모양은 시작점을 기기 픽셀에 맞춘다 — 소수 위치면 텍스처 점을 섞어 그려 흐리다(벡터 모양은 거리로 그려 그대로 둔다)
+  if (textureIndex >= 0.0) origin = floor(origin * pixelScale + 0.5) / pixelScale;
+  vec2 p = origin + local;
   dimmed = style.z > 1.5 ? 1.0 : 0.0;
   gl_Position = lowLod && mod(style.z, 2.0) > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
   texCoord = mix(uv.xy, uv.zw, unit);
+  region = uv;
   fillColor = fill; borderColor = border;
   textureSlot = int(textureIndex);
 }`;
@@ -87,9 +93,16 @@ uniform sampler2D atlas[8];
 in vec2 local; in vec2 texCoord;
 flat in vec2 extent; flat in vec2 edge;
 flat in vec4 fillColor; flat in vec4 borderColor;
+flat in vec4 region;
 flat in highp int textureSlot;
 flat in float dimmed;
 out vec4 outColor;
+// 아틀라스 영역은 들여쓰지 않는다 — 줌 중 늘려 그릴 때 옆 칸이 번지지 않게 영역 안쪽 반 텍셀로 자른다
+vec4 atlasTexel(sampler2D t) {
+  vec2 inset = 0.5 / vec2(textureSize(t, 0));
+  vec2 lo = region.xy + inset;
+  return texture(t, clamp(texCoord, lo, max(lo, region.zw - inset)));
+}
 void main() {
   float r = min(edge.x, min(extent.x, extent.y) * 0.5);
   vec2 q = abs(local - extent * 0.5) - extent * 0.5 + r;
@@ -97,7 +110,7 @@ void main() {
   float aa = max(fwidth(distance), 0.001);
   float coverage = 1.0 - smoothstep(-aa, 0.0, distance);
   vec4 c = fillColor;
-  ${Array.from({ length: 8 }, (_, i) => `${i ? "else " : ""}if (textureSlot == ${i}) c = texture(atlas[${i}], texCoord);`).join("\n  ")}
+  ${Array.from({ length: 8 }, (_, i) => `${i ? "else " : ""}if (textureSlot == ${i}) c = atlasTexel(atlas[${i}]);`).join("\n  ")}
   c = vec4(c.rgb * c.a, c.a);
   float b = edge.y > 0.0 ? smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a : 0.0;
   c = vec4(borderColor.rgb * b, b) + c * (1.0 - b);
@@ -258,6 +271,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       g.bindVertexArray(shapeVao);
       g.uniform1iv(uniform(shapeProgram, "atlas[0]"), [0, 1, 2, 3, 4, 5, 6, 7]);
       g.uniform1i(uniform(shapeProgram, "lowLod"), lowLod ? 1 : 0);
+      g.uniform2f(uniform(shapeProgram, "pixelScale"), canvas.width / camera.width, canvas.height / camera.height);
       for (const { start, count, pages } of batches.get(range) ?? []) {
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         attribute(1, 4, 15, start * 15, 1);

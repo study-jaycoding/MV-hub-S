@@ -1124,6 +1124,7 @@ def share_capabilities():
         return {"share_command": 1, "receipt_replay": True, "content_schema": 2,
                 "backup_set_format": 3,
                 "comment_drawings": 1,  # publish-bundle-v2 를 받는다(C3 사전 확인)
+                "comment_text_rot": 1,  # 그림 글자의 rot(기울기) 칸을 받는다 — comment_drawings 는 옛 앱이 == 1 로 봐서 따로 둔다(12-10)
                 "asset_comment_drawings": 1,  # /api/assets/comments-v2 를 받는다(어셋 그림 §3.2 — 화면의 [편집] 표시 조건)
                 "db_generation": commands.database_generation(conn)}
 

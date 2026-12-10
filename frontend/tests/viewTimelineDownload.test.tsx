@@ -41,12 +41,33 @@ it("성공은 순서 유지, 중복 요청 금지, 실패 안내 없음", async 
   expect(flashMsg).not.toHaveBeenCalled();
 });
 
+// 2026-12-10 길이 조절: 길이를 건드린 View 만 길이를 싣는다(클립 열쇠로 찾은 저장 길이 · Time · 반복)
+it("길이를 건드린 View 는 클립 길이·Time·반복을 함께 보낸다", async () => {
+  const download = vi.fn().mockResolvedValue(undefined);
+  const clips = [{ url: "/media/2.png", type: "image" as const, key: "g2" }, { url: "/media/1.png", type: "image" as const, key: "g1" }];
+  act(() => root.render(<ViewTimeline clips={clips} onClose={() => {}} onDownload={download} timing={{ total: 8, loop: true, durs: { g1: 1.5 } }} />));
+  expect(host.querySelector(".vtl-chip")!.textContent).toBe("빈 칸 3.5s");
+  await act(async () => host.querySelector<HTMLButtonElement>(".vtl-dl")!.click());
+  expect(download).toHaveBeenCalledExactlyOnceWith(["/media/2.png", "/media/1.png"], "timeline", { durs: [3, 1.5], total: 8, loop: true });
+});
+
+it("[맞추기]는 모든 클립을 같은 비율로 늘여 Time 에 맞추고 카드에 남긴다", () => {
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+  const save = vi.fn();
+  const clips = [{ url: "/media/1.png", type: "image" as const }, { url: "/media/2.png", type: "image" as const }];
+  act(() => root.render(<ViewTimeline clips={clips} onClose={() => {}} timing={{ total: 9 }} onTimingChange={save} />));
+  act(() => host.querySelector<HTMLButtonElement>(".vtl-fit")!.click());
+  expect(save).toHaveBeenCalledExactlyOnceWith({ total: 9, durs: { "/media/1.png": 4.5, "/media/2.png": 4.5 } });
+  expect(host.querySelector(".vtl-chip")).toBeNull(); // 맞으면 칩·[맞추기]가 사라진다
+  expect(host.querySelector(".vtl-fit")).toBeNull();
+});
+
 // 8회차(2026-10-11 Codex 통합 검토): 창의 Space 처리가 무조건 재생/정지로 가져가, Tab 으로 찾아간 닫기·음소거 단추를 키보드로 못 눌렀다.
 it("Tab 으로 찾아간 단추의 Space 는 그 단추의 키다 — 마우스로 누른 단추·음량 막대에 초점이 남아 있을 때는 여전히 재생/정지", () => {
   const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
   const clips = [{ url: "/media/1.png", type: "image" as const }, { url: "/media/2.png", type: "image" as const }];
   act(() => root.render(<ViewTimeline clips={clips} onClose={() => {}} />));
-  const shown = () => host.querySelector(".vtl-play")!.textContent;
+  const shown = () => host.querySelector(".vtl-play")!.getAttribute("aria-label"); // 아이콘은 SVG — 상태는 이름표로
   const space = (target: EventTarget) => {
     const event = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
     act(() => { target.dispatchEvent(event); });
@@ -82,6 +103,24 @@ it("탭을 숨겼다 돌아온 첫 틱은 숨어 있던 시간을 더하지 않�
   act(() => { ticks[ticks.length - 1](performance.now() + 10 * 60_000); }); // 10분 숨겼다 돌아온 첫 틱
   expect(parseFloat(host.querySelector<HTMLElement>(".vtl-playhead")!.style.left)).toBeLessThan(10); // 둘째 클립(50%)으로 넘어가지 않았다
   raf.mockRestore();
+});
+
+it("상자 오른쪽 끝을 끌면 그 클립 길이 — 놓을 때 한 번만 카드에 남긴다", () => {
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+  const save = vi.fn();
+  const clips = [{ url: "/media/1.png", type: "image" as const, key: "g1" }, { url: "/media/2.png", type: "image" as const, key: "g2" }];
+  act(() => root.render(<ViewTimeline clips={clips} onClose={() => {}} onTimingChange={save} />));
+  const track = host.querySelector<HTMLElement>(".vtl-track")!;
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 600, bottom: 40, width: 600, height: 40, x: 0, y: 0, toJSON: () => ({}) } as DOMRect); // 6초 = 600px
+  const handle = host.querySelectorAll<HTMLElement>(".vtl-clip-hdl")[0];
+  act(() => { handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 300 })); });
+  act(() => { window.dispatchEvent(new MouseEvent("mousemove", { clientX: 400, buttons: 1 })); });
+  act(() => { window.dispatchEvent(new MouseEvent("mousemove", { clientX: 450, buttons: 1 })); });
+  expect(save).not.toHaveBeenCalled(); // 끄는 동안은 화면만
+  expect(host.querySelectorAll(".vtl-clip-du")[0].textContent).toBe("4.5s");
+  act(() => { window.dispatchEvent(new MouseEvent("mouseup")); });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ durs: { g1: 4.5 } });
+  expect(host.querySelector<HTMLElement>(".vtl-playhead")!.style.left).toBe("0%"); // 끌기는 재생 위치를 옮기지 않는다
 });
 
 it("mouseup 을 놓친 타임라인 끌기는 단추를 뗀 마우스를 따라오지 않는다", () => {

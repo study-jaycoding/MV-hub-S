@@ -49,6 +49,14 @@ def _strokes():
     ]}
 
 
+_NO_ROT = object()
+
+
+def _tilted_drawing(rot=30):
+    return _drawing(0, strokes={"v": 1, "items": [
+        {"kind": "text", "text": "기울임", "color": "#ffffff", "size": 40, "at": {"x": 100, "y": 50}, "rot": rot}]})
+
+
 def _drawing(idx=0, kind="image", **extra):
     base = {"id": _uid(), "idx": idx, "kind": kind, "width": 1920, "height": 1080,
             "time_sec": 1.5 if kind == "video" else None, "strokes": _strokes(),
@@ -87,6 +95,60 @@ class StrokeSpecTests(unittest.TestCase):
                 with self.assertRaises(cs.StrokeError) as ctx:
                     cs.normalize_strokes(doc, 256, 256)
                 self.assertEqual(str(ctx.exception), code)
+
+    @staticmethod
+    def _tilted(rot):
+        item = {"kind": "text", "text": "기울임", "color": "#ffffff", "size": 40, "at": {"x": 100, "y": 50}}
+        if rot is not _NO_ROT:
+            item["rot"] = rot
+        return {"v": 1, "items": [item]}
+
+    def test_text_rot_normalizes_like_the_client(self):
+        # (−180, 180] · 소수 1자리 올림 · −180 은 180 · 0 이면 칸 없음 — 프런트 drawingStrokes 시험과 같은 표(12-10)
+        cases = [(0, None), (-0.0, None), (0.04, None), (-0.04, None), (0.05, 0.1), (-0.05, None), (0.15, 0.2),
+                 (-0.15, -0.1), (179.95, 180), (-179.95, -179.9), (180, 180), (-180, 180), (90, 90), (-45.25, -45.2)]
+        for rot, want in cases:
+            with self.subTest(rot=rot):
+                out = cs.normalize_strokes(self._tilted(rot), 1920, 1080)
+                self.assertEqual(out["items"][0].get("rot"), want)
+                self.assertEqual("rot" in out["items"][0], want is not None)
+                self.assertEqual(cs.canonical(cs.normalize_strokes(out, 1920, 1080)), cs.canonical(out))  # 다시 해도 같다
+        plain = cs.normalize_strokes(self._tilted(_NO_ROT), 1920, 1080)
+        self.assertEqual(cs.canonical(cs.normalize_strokes(self._tilted(0), 1920, 1080)), cs.canonical(plain))
+
+    def test_text_rot_bytes_and_hash_match_the_client(self):
+        for rot, canon, digest in [
+            (30, '{"items":[{"at":{"x":100,"y":50},"color":"#ffffff","kind":"text","rot":30,"size":40,"text":"기울임"}],"v":1}',
+             "80d6d6df2b855b5406a444d182c7000e3f646c06bbb8366bc26b0e7a894aa8dc"),
+            (-45.25, '{"items":[{"at":{"x":100,"y":50},"color":"#ffffff","kind":"text","rot":-45.2,"size":40,"text":"기울임"}],"v":1}',
+             "ef8695b8a7050c8ddf35b5544d4bb6aa04a40a08e9a565418152bf5cc7cc1274"),
+        ]:
+            with self.subTest(rot=rot):
+                out = cs.normalize_strokes(self._tilted(rot), 1920, 1080)
+                self.assertEqual(cs.canonical(out), canon)
+                self.assertEqual(cs.content_hash(strokes=out, kind="image", width=1920, height=1080,
+                                                 time_sec=None, idx=0, thumb=None), digest)
+
+    def test_text_rot_rejections(self):
+        for rot in (180.01, -180.01, True, None, float("nan"), float("inf"), "1"):
+            with self.subTest(rot=rot):
+                with self.assertRaises(cs.StrokeError) as ctx:
+                    cs.normalize_strokes(self._tilted(rot), 1920, 1080)
+                self.assertEqual(str(ctx.exception), "bad_rot")
+        pen = {"v": 1, "items": [{"kind": "pen", "erase": False, "color": "#ef4444", "size": 4,
+                                  "points": [{"x": 1, "y": 1}], "rot": 5}]}
+        shape = {"v": 1, "items": [{"kind": "shape", "shape": "rect", "color": "#ef4444", "size": 4,
+                                    "from": {"x": 0, "y": 0}, "to": {"x": 5, "y": 5}, "rot": 5}]}
+        for doc in (pen, shape):
+            with self.assertRaises(cs.StrokeError) as ctx:
+                cs.normalize_strokes(doc, 256, 256)
+            self.assertEqual(str(ctx.exception), "bad_item")
+
+    def test_has_text_rot_looks_at_the_field(self):
+        self.assertTrue(cs.has_text_rot([{"strokes": self._tilted(0.04)}]))  # 원문 칸 — 0 으로 정규화돼도 '있음'
+        self.assertFalse(cs.has_text_rot([{"strokes": self._tilted(_NO_ROT)}]))
+        self.assertFalse(cs.has_text_rot(None))
+        self.assertFalse(cs.has_text_rot([{"strokes": "깨짐"}]))
 
     def test_hash_covers_meta_and_thumb_but_not_id(self):
         one = cs.normalize_drawing(_drawing(kind="video"))
@@ -240,6 +302,67 @@ class LocalCommentV2Tests(_DbCase):
             with self.assertRaises(HTTPException) as ctx:
                 self.post({"id": _uid(), "text": "공유", "drawings": [_drawing(0)]})
         self.assertEqual(ctx.exception.status_code, 404)  # 생성물 없음 404 는 그대로
+
+    def _delegate(self, drawings, caps):
+        """팀 항목 위임 — caps = 서버 기능 표시(예외면 그 예외). 부른 (방법, 경로, 고정 주소) 를 돌려준다."""
+        calls = []
+        stored = {"url": "http://team-a:8010"}
+
+        def fake(method, path, **_):
+            calls.append((method, path, generation._proxy.base_url()))
+            if path == "/api/share/capabilities":
+                stored["url"] = "http://team-b:8010"  # 조회 도중 연결 설정이 바뀌어도 저장은 같은 서버로
+                if isinstance(caps, Exception):
+                    raise caps
+                return caps
+            return {"result": "created"}
+
+        with mock.patch.object(generation, "_comments_on_server", return_value=True), \
+                mock.patch.object(generation.repo, "finalize_id_map", return_value=("g1", "job-1")), \
+                mock.patch.object(generation._proxy, "_stored_base_url", side_effect=lambda: stored["url"]), \
+                mock.patch.object(generation._proxy, "_stored_token", return_value="tok"), \
+                mock.patch.object(generation._proxy, "proxy_json", side_effect=fake):
+            try:
+                return calls, self.post({"id": _uid(), "text": "공유", "drawings": drawings}), None
+            except HTTPException as exc:
+                return calls, None, exc
+
+    def test_tilted_text_to_old_team_server_is_409_and_nothing_sent(self):
+        calls, _, exc = self._delegate([_tilted_drawing()], {"comment_drawings": 1})
+        self.assertEqual(exc.status_code, 409)
+        self.assertIn("기울인 글자", exc.detail)
+        self.assertEqual([c[1] for c in calls], ["/api/share/capabilities"])  # 저장은 보내지 않았다
+        self.assertEqual(self.count("generation_comment"), 0)
+        calls, _, exc = self._delegate([_tilted_drawing()], HTTPException(status_code=404, detail="Not Found"))
+        self.assertEqual(exc.status_code, 409)  # 기능 표시 경로도 없는 옛 서버
+
+    def test_tilted_text_to_new_team_server_goes_on_the_same_connection(self):
+        calls, res, exc = self._delegate([_tilted_drawing(0.04)], {"comment_drawings": 1, "comment_text_rot": 1})
+        self.assertIsNone(exc)
+        self.assertEqual(res, {"result": "created"})
+        self.assertEqual([c[1] for c in calls], ["/api/share/capabilities", "/api/generations/job-1/comments-v2"])
+        self.assertEqual({c[2] for c in calls}, {"http://team-a:8010"})  # 조회와 저장이 같은 고정 연결
+
+    def test_plain_drawing_does_not_ask_the_team_server(self):
+        calls, res, exc = self._delegate([_drawing(0)], {"comment_drawings": 1})
+        self.assertIsNone(exc)
+        self.assertEqual([c[1] for c in calls], ["/api/generations/job-1/comments-v2"])
+
+    def test_capability_auth_error_is_not_turned_into_old_server_409(self):
+        _, _, exc = self._delegate([_tilted_drawing()], HTTPException(status_code=401, detail="로그인 필요"))
+        self.assertEqual(exc.status_code, 401)
+
+    def test_tilted_text_survives_trash_round_trip(self):
+        cid = _uid()
+        self.post({"id": cid, "text": "기운 글자", "drawings": [_tilted_drawing(30)]})
+        with db.get_connection() as conn:
+            rows = comment_drawings.trash_rows(conn, [cid])
+            before = conn.execute("SELECT strokes_json, content_hash FROM generation_comment_drawing").fetchall()
+            conn.execute("DELETE FROM generation_comment_drawing")
+            comment_drawings.restore_trash_rows(conn, rows, {cid})
+            after = conn.execute("SELECT strokes_json, content_hash FROM generation_comment_drawing").fetchall()
+        self.assertEqual([tuple(r) for r in after], [tuple(r) for r in before])
+        self.assertIn('"rot":30', after[0][0])
 
 
 class StructureGuardTests(_DbCase):

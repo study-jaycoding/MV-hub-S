@@ -1303,12 +1303,16 @@ def add_gen_comment_v2(gen_id: str, body: GenCommentV2In, request: Request):
         gen = repo.get_generation(gen_id)
         if not local_retry and _comments_on_server(gen):
             _, server_id = repo.finalize_id_map(gen_id)
-            try:
-                return _proxy.proxy_json("POST", f"/api/generations/{server_id}/comments-v2", body=body.model_dump())
-            except HTTPException as exc:
-                if _route_missing(exc):
-                    raise HTTPException(status_code=409, detail="팀 서버 업데이트 뒤 그림을 붙일 수 있습니다") from exc
-                raise
+            # 기능 조회와 저장을 같은 서버로(호출마다 주소·토큰을 다시 읽지 않게) — 기울인 글자는 옛 서버가 bad_item 으로 거절한다
+            with _proxy.pinned_connection((_proxy.base_url(), _proxy.token())):
+                if comment_strokes.has_text_rot(body.drawings) and not _proxy.server_has_feature("comment_text_rot"):
+                    raise HTTPException(status_code=409, detail="팀 서버 업데이트 뒤 기울인 글자를 붙일 수 있습니다")
+                try:
+                    return _proxy.proxy_json("POST", f"/api/generations/{server_id}/comments-v2", body=body.model_dump())
+                except HTTPException as exc:
+                    if _route_missing(exc):
+                        raise HTTPException(status_code=409, detail="팀 서버 업데이트 뒤 그림을 붙일 수 있습니다") from exc
+                    raise
         if not gen:
             raise HTTPException(status_code=404, detail="generation 없음")
         require_view_generation(request, gen)

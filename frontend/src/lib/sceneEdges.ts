@@ -200,6 +200,28 @@ export interface ListInputs {
   //  카드의 kind 로 해석한다: reference = 그 refs, 그 밖 = 생성물 리스트와 같은 결과물(2026-10-22).
   referenceCardIds: string[];
   text: string; // text 수집일 때 합친 텍스트
+  // generation 수집일 때 ▼ 개별로 펼친 생성 카드 → 넘길 결과 차례(손 순서 반영·눈 끈 것 뺌). 이 리스트가 고른 것 + 중첩 리스트가 고른 것.
+  //  없으면 모두 대표 하나
+  splitResults?: Record<string, string[]>;
+}
+
+/** ▼ 개별로 펼친 생성 카드의 결과 차례 — 이 리스트에서 손으로 바꾼 순서(listResultOrder) 먼저, 그 밖(새 결과)은 원래 순서로 뒤에. */
+export function listResultIds(list: SceneCard | undefined, gc: SceneCard): string[] {
+  const all = variantIds(gc);
+  const order = (list?.listResultOrder || []).filter((id) => all.includes(id));
+  return [...order, ...all.filter((id) => !order.includes(id))];
+}
+
+/** 생성물 리스트가 다음 노드에 넘기는 항목 — 개별로 펼친 카드는 결과마다 '그 결과를 대표로 둔 사본'(휴지통 결과는 뺀다, 모두 끄면 없음),
+ *  그 밖은 카드 그대로. 소비처(레퍼런스·@·Comfy 입력·View 재생)는 지금처럼 card.genId 를 읽는다. */
+export function listGenItems(li: ListInputs, cardsById: Map<string, SceneCard>, genData?: Record<string, { deleted?: boolean }>): SceneCard[] {
+  return li.generationCardIds.flatMap((id) => {
+    const card = cardsById.get(id);
+    if (!card) return [];
+    const ids = card.kind === "generation" && li.splitResults ? ownEntry(li.splitResults, id) : undefined;
+    if (!ids) return [card];
+    return ids.filter((gid) => !genData || !ownEntry(genData, gid)?.deleted).map((genId) => ({ ...card, genId }));
+  });
 }
 
 // 입력 소스 정렬: edge.order 우선 → 소스 y → 소스 x → 기존 순서.
@@ -985,7 +1007,15 @@ function collectListInputsIndexed(
           seenGen.add(id);
           generationCardIds.push(id);
         }
-    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "" };
+    // 개별로 펼친 것 — 중첩 리스트가 고른 것(그 리스트의 펼침·순서·눈을 따른다) + 이 리스트가 직접 이은 생성 카드 중 고른 것
+    const listCard = cardsById.get(listId);
+    const own = new Set(listCard?.listSplit || []);
+    const hidden = new Set(listCard?.listHidden || []);
+    const splitResults: Record<string, string[]> = {};
+    for (const s of classified) if (s.c.kind === "list") Object.assign(splitResults, nestedListInputsOf(s.c)?.splitResults);
+    for (const s of classified)
+      if (s.c.kind === "generation" && own.has(s.c.id)) splitResults[s.c.id] = listResultIds(listCard, s.c).filter((id) => !hidden.has(id));
+    return { kind: "generation", sourceIds, generationCardIds, referenceCardIds: [], setCardIds: [], text: "", ...(Object.keys(splitResults).length ? { splitResults } : {}) };
   }
   if (classified.every((s) => s.sourceKind === "text"))
     return {
@@ -1131,25 +1161,37 @@ export function collectViewGenCardIds(
   cardsById: Map<string, SceneCard>,
   edges: SceneEdge[],
 ): string[] {
+  return [...new Set(collectViewGenItems(viewId, cardsById, edges).map((c) => c.id))];
+}
+
+/** View 가 재생할 항목 — collectViewGenCardIds 와 같은 순서, 리스트에서 개별로 펼친 카드는 결과마다(listGenItems). 같은 결과는 한 번. */
+export function collectViewGenItems(
+  viewId: string,
+  cardsById: Map<string, SceneCard>,
+  edges: SceneEdge[],
+  genData?: Record<string, { deleted?: boolean }>,
+): SceneCard[] {
   const srcs = edges
     .filter((e) => e.to === viewId)
     .map((e) => cardsById.get(e.from))
     .filter((c): c is SceneCard => !!c)
     .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
-  const out: string[] = [];
-  const push = (id: string) => {
-    if (!out.includes(id)) out.push(id);
+  const out: SceneCard[] = [];
+  const seen = new Set<string>();
+  const push = (c?: SceneCard) => {
+    const key = c && `${c.id}#${c.genId ?? ""}`;
+    if (c && key && !seen.has(key)) { seen.add(key); out.push(c); }
   };
   for (const c of srcs) {
     // comfy 직접 연결은 여기서 넣지 않는다 — 소비처(buildViewClips)가 comfyOutputMedia 로 따로 담아 중복 방지.
     //  단 list 경유 comfy 는 아래 generationCardIds 로 들어온다(그건 comfySrcs 가 안 잡으므로 중복 아님).
-    if (c.kind === "generation") push(c.id);
+    if (c.kind === "generation") push(c);
     else if (c.kind === "list") {
       const li = collectListInputs(c.id, cardsById, edges);
-      if (li.kind === "generation") li.generationCardIds.forEach(push);
+      if (li.kind === "generation") listGenItems(li, cardsById, genData).forEach(push);
     } else if (c.kind === "render") {
       // 렌더 노드도 리스트처럼 그 안의 생성 카드들을 펼쳐 넘긴다.
-      collectRenderGenCardIds(c.id, cardsById, edges).forEach(push);
+      collectRenderGenCardIds(c.id, cardsById, edges).forEach((id) => push(cardsById.get(id)));
     }
   }
   return out;

@@ -34,7 +34,8 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
     const card = current.cardsRef.current.find((item) => item.id === cardId);
     if (!card) return;
 
-    const sizeOf = (item: SceneCard) => item.kind === "page" ? { w: normalizePageCard(item).w!, h: normalizePageCard(item).h! } : item.kind === "memo" ? optionsRef.current.cardSize?.(item) ?? { w: item.w ?? MEMO_SIZE, h: item.h ?? MEMO_SIZE } : ({
+    // 생성 카드도 보이는 크기에서 시작 — 보기 창 Layout · Card size 를 따르면 저장된 w·h 와 다르다(Jay 12-10)
+    const sizeOf = (item: SceneCard) => item.kind === "page" ? { w: normalizePageCard(item).w!, h: normalizePageCard(item).h! } : item.kind === "memo" ? optionsRef.current.cardSize?.(item) ?? { w: item.w ?? MEMO_SIZE, h: item.h ?? MEMO_SIZE } : item.kind === "generation" && optionsRef.current.cardSize ? optionsRef.current.cardSize(item) : ({
       w: item.w ?? optionsRef.current.defaultSize.w,
       h: item.h ?? optionsRef.current.defaultSize.h,
     });

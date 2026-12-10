@@ -411,6 +411,9 @@ def add_comment_v2(body: AssetCommentV2In, request: Request):
         if connection is None or target == "local":
             return _create_here(body, project, path, drawings, request)
         with _proxy.pinned_connection(connection):
+            # 기울인 글자는 옛 서버가 bad_item 으로 거절한다 — 같은 고정 연결로 먼저 묻는다(12-10)
+            if comment_strokes.has_text_rot(body.drawings) and not _proxy.server_has_feature("comment_text_rot"):
+                raise _fail(409, "server_update_needed", "팀 서버 업데이트 뒤 기울인 글자를 붙일 수 있습니다")
             try:
                 return _proxy.proxy_json(
                     "POST", "/api/assets/comments-v2",

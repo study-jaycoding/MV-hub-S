@@ -193,6 +193,7 @@ import {
 import { configureModelPolicy } from "./lib/modelPolicy";
 import { normalizeSceneWorkspace, sceneMatchesWorkspace, type SceneMove, type SceneWorkspace } from "./lib/sceneWorkspace";
 import { STORAGE_KEYS } from "./lib/storageKeys";
+import type { CanvasCardShape } from "./lib/sceneDerive";
 import { t as tGlobal, useT } from "./lib/i18n";
 import { hasWorkspaceFilter, workspaceViewKey } from "./lib/libraryWorkspaceScope";
 
@@ -310,6 +311,17 @@ export default function App() {
     return value >= 0.7 && value <= 1.7 ? value : 1;
   });
   useEffect(() => saveString(STORAGE_KEYS.canvasListScale, String(canvasListScale)), [canvasListScale]);
+  // 캔버스 안 생성·레퍼런스 카드 Layout · Card size — 모든 캔버스 같이, 이 브라우저에 저장(Jay 12-10, 처음 값 Masonry·100%)
+  const [canvasCardShape, setCanvasCardShape] = useState<CanvasCardShape>(() => {
+    const value = loadString(STORAGE_KEYS.canvasCardShape);
+    return value === "square" || value === "wide" ? value : "masonry";
+  });
+  useEffect(() => saveString(STORAGE_KEYS.canvasCardShape, canvasCardShape), [canvasCardShape]);
+  const [canvasCardScale, setCanvasCardScale] = useState(() => {
+    const value = Number(loadString(STORAGE_KEYS.canvasCardScale));
+    return value >= 0.7 && value <= 1.7 ? value : 1;
+  });
+  useEffect(() => saveString(STORAGE_KEYS.canvasCardScale, String(canvasCardScale)), [canvasCardScale]);
   // 목록 격자/리스트 보기 — 리스트면 Card size 를 막는다(Jay 12-03). 저장은 CanvasList 가 한다
   const [canvasListView, setCanvasListView] = useState<"grid" | "list">(() => loadString(STORAGE_KEYS.canvasListView) === "list" ? "list" : "grid");
   const [canvasTreeSlot, setCanvasTreeSlot] = useState<HTMLDivElement | null>(null); // 목록을 볼 때 왼쪽 사이드바 칸 — 목록이 트리를 여기에 그린다
@@ -3061,6 +3073,7 @@ export default function App() {
                 fill(블랙바↔꽉채우기) + scale(보드 확대)을 히스토리 보드에 그대로 적용. */}
             {(!sceneCanvasAway || !fixedCanvasScene) && <LibraryToolbar
               canvasView={fixedCanvasScene ? undefined : { list: atCanvasList, away: sceneCanvasAway, count: scenes.length, scale: canvasListScale, onScale: setCanvasListScale, sizeOff: canvasListView === "list" }}
+              canvasCards={{ shape: canvasCardShape, onShape: setCanvasCardShape, scale: canvasCardScale, onScale: setCanvasCardScale }}
               typeFilter={typeFilter}
               onTypeFilter={setTypeFilter}
               scale={scale}
@@ -3270,6 +3283,8 @@ export default function App() {
                 onComfyRunningChange={setComfyRunning}
                 grayOn={grayOn}
                 fill={fill}
+                cardShape={canvasCardShape}
+                cardScale={canvasCardScale}
                 typeFilter={typeFilter}
                 onTypeCount={setSceneTypeCount}
                 colorFilter={colorFilter}

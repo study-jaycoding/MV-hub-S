@@ -6,6 +6,25 @@ import type { SceneCard, SceneRef, SceneGroup } from "./scenes";
 
 export const CARD_W = 152;
 export const CARD_H = 130;
+
+// 캔버스 보기 창 Layout(Jay 12-10) — 어셋 그래프 cardFrame 과 같은 규칙: square = 폭×폭 · wide = 16:9 ·
+//  masonry = 그림 비율 그대로(넓은 그림은 낮게, 세로 그림은 폭×폭 안에서 좁게 — 104px 아래로는 안 좁힌다, 카드 단추 자리)
+export type CanvasCardShape = "square" | "masonry" | "wide";
+export function canvasCardFrame(shape: CanvasCardShape, w: number, ratio: number): { w: number; h: number } {
+  if (shape === "square") return { w, h: w };
+  if (shape === "wide") return { w, h: Math.round(w * 9 / 16) };
+  const r = Math.min(4, Math.max(ratio, Math.min(w, 104) / w));
+  return r >= 1 ? { w, h: Math.round(w / r) } : { w: Math.round(w * r), h: w };
+}
+
+// 보기 창 모양·크기를 따르는 카드 — 결과(또는 생성 중)가 붙은 손 안 댄 생성 카드 · 한 장짜리 레퍼런스(Jay 12-10 추천 ①③).
+//  shortcut: 손댄 표시 칸이 없어 처음 크기(새 카드 180×150 = canvas/edits newCard · 옛 기본 CARD_W×CARD_H · 크기 없음)를 손 안 댄 것으로 본다 —
+//  손으로 정확히 그 크기로 맞추면 다시 따른다. 카드에 손댐 표시 칸이 생기면 그것으로 바꿀 것
+export function followsCanvasCardShape(c: SceneCard): boolean {
+  if (c.kind === "reference") return (c.refs?.length ?? 0) <= 1;
+  if (c.kind !== "generation" || !c.genId) return false;
+  return (c.w == null && c.h == null) || (c.w === 180 && c.h === 150) || (c.w === CARD_W && c.h === CARD_H);
+}
 export const GROUP_PADDING = 16;
 export const GROUP_HEADER_HEIGHT = 26;
 export const GROUP_COLLAPSED_WIDTH = 200;

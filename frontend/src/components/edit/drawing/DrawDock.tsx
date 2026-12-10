@@ -162,9 +162,10 @@ export function DrawTextInput({ draw }: { draw: DrawingInput }) {
       ref={(el) => { if (el && document.activeElement !== el) el.focus({ preventScroll: true }); }}
       value={textDraft.text}
       // 폭 = 글자 수 × 1em(한글 한 자 폭) — size 속성은 영문 평균 폭이라 한글 앞글자가 칸 안에서 밀려 가려졌다(10-28 실측)
-      // 고쳐 쓰는 글자는 그 글자의 색·크기로
+      // 고쳐 쓰는 글자는 그 글자의 색·크기·기울기로(축 = 왼쪽 위, 그림과 같다)
       style={{ left: textDraft.left, top: textDraft.top, color: textDraft.color ?? color, fontSize: `${(textDraft.size ?? textPx(brushSize)) * textDraft.scale}px`,
-        width: `${Math.max(3, textDraft.text.length + 1)}em` }}
+        width: `${Math.max(3, textDraft.text.length + 1)}em`,
+        ...(textDraft.rot ? { transform: `rotate(${textDraft.rot}deg)`, transformOrigin: "0 0" } : {}) }}
       onChange={(e) => setTextDraft({ ...textDraft, text: e.target.value })}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 한글 조합 중 Enter 는 확정이 아니다

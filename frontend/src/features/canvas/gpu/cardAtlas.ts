@@ -51,6 +51,10 @@ type Job = {
   images: Map<string, ImageBitmap | null>; sources: string[]; next: number; loading: number;
 };
 
+/** 굽는 해상도 단계 — 화면 배율(배율 × 기기 배율) 0.5 이상은 그 값 그대로(상한 2.5 = GPU 판 상한, 그 위는 DOM 판), 아래는 1/4·1/2.
+ *  배율 그대로 구워야 텍스처 1점이 화면 1점에 맞아 DOM 처럼 또렷하다(12-10 실측 — 옛 {1/4,1/2,1,2} 는 125%·240% 에서 늘려 그려 흐렸다). */
+export const atlasTier = (scale: number) => scale >= 0.5 ? Math.min(scale, 2.5) : scale <= 0.3125 ? 0.25 : 0.5;
+
 const MiB = 1024 * 1024;
 const defaults: AtlasBudgets = {
   textureBytes: 128 * MiB, cpuBytes: 64 * MiB, bakeMs: 4,
@@ -99,7 +103,7 @@ export function createCardAtlas(deps: {
   const textureBytes = () => [...pages.values()].reduce((n, p) => n + p.width * p.height * 4, 0);
   const pixels = (r: AtlasRequest, tier: number) => ({ w: Math.max(1, Math.ceil(r.w * tier)), h: Math.max(1, Math.ceil(r.h * tier)) });
   const tierOf = (r: AtlasRequest) => !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
-    ? 0.25 : [0.25, 0.5, 1, 2].find((t) => scale <= t * 1.25) ?? 2;
+    ? 0.25 : atlasTier(scale);
   const matches = (r: AtlasRequest, tier: number, e?: Entry) => e && e.key === r.key && e.w === r.w && e.h === r.h && e.tier === tier;
 
   function release(slot: Slot) {
@@ -363,7 +367,8 @@ export function createCardAtlas(deps: {
         const s = j.slot, { width, height } = s.page;
         entries.set(j.req.id, {
           key: j.req.key, w: j.req.w, h: j.req.h, tier: j.tier, slot: s,
-          region: { page: s.page.id, tier: j.tier, u0: (s.x + 0.5) / width, v0: (s.y + 0.5) / height, u1: (s.x + s.w - 0.5) / width, v1: (s.y + s.h - 0.5) / height },
+          // 들여쓰지 않고 그린 크기 그대로 — 반 텍셀 들여쓰면 w 점을 w−1 점에 펴 그려 흐리다. 옆 칸 번짐은 셰이더가 영역 안쪽으로 자른다
+          region: { page: s.page.id, tier: j.tier, u0: s.x / width, v0: s.y / height, u1: (s.x + j.req.w * j.tier) / width, v1: (s.y + j.req.h * j.tier) / height },
         });
         if (old) release(old.slot);
         evicted.delete(j.req.id);

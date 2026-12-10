@@ -8,7 +8,7 @@ import { assetVersionsSnapshot, subscribeAssetVersions } from "../../../lib/asse
 import type { SceneCard, SceneEdge } from "../../../lib/scenes";
 import { variantIds } from "../../../lib/scenes";
 import type { Generation } from "../../../types";
-import { collectListInputs, effectiveTextOf } from "../../../lib/sceneEdges";
+import { collectListInputs, effectiveTextOf, listGenItems } from "../../../lib/sceneEdges";
 import { refThumbSrc } from "../../../lib/sceneMedia";
 import { hideBrokenImg, showLoadedImg, thumbOf } from "../../../lib/media";
 import { copyText } from "../../../lib/flash";
@@ -95,7 +95,7 @@ export const TextCard = memo(function TextCard(props: (TextCardView & TextCardEd
           else addGenRef(item);
         }
       else if (li.kind === "generation")
-        for (const cid of li.generationCardIds) addGenRef(cardsById.get(cid));
+        for (const item of listGenItems(li, cardsById, genData)) addGenRef(item);
     }
   }
   // 텍스트를 토큰 기준으로 쪼개, 토큰은 인라인 알약(썸네일)으로, 나머지는 그대로(토큰 판정은 편집칸과 같은 lib/textNodeTokens).

@@ -1090,13 +1090,16 @@ def _blocked_summary(out: dict[str, Any], blocked: int) -> dict[str, Any]:
 
 
 _DRAWINGS_UPDATE_NEEDED = "팀 서버 업데이트 뒤 그림이 달린 코멘트를 발행할 수 있습니다"
+_TEXT_ROT_UPDATE_NEEDED = "팀 서버 업데이트 뒤 기울인 글자가 있는 그림 코멘트를 발행할 수 있습니다"
 
 
-def _require_comment_drawings(url: str, token: str) -> None:
+def _require_comment_drawings(url: str, token: str, text_rot: bool = False) -> None:
     """그림 달린 발행의 사전 확인(C3·J4) — 발행과 같은 고정 문맥에서 원장 prepare 전에. 어느 실패도 '지원함'으로 보지 않는다.
-    안내용이고 실제로 막는 장치는 새 판 경로(옛 서버엔 없음)다."""
+    안내용이고 실제로 막는 장치는 새 판 경로(옛 서버엔 없음)다. text_rot = 기울인 글자 묶음 — 같은 조회로 comment_text_rot 도 본다(12-10)."""
     status, capability = _http_json("GET", f"{url}/api/share/capabilities", token=token)
     if status == 200 and isinstance(capability, dict) and capability.get("comment_drawings") == 1:
+        if text_rot and capability.get("comment_text_rot") != 1:
+            raise HTTPException(status_code=409, detail=_TEXT_ROT_UPDATE_NEEDED)
         return
     if status == 401:
         raise HTTPException(status_code=401, detail="공유 서버 로그인이 만료됐습니다(다시 로그인).")
@@ -1181,24 +1184,29 @@ def publish_bundle_to_server(
     if not gen_ids:
         raise HTTPException(status_code=400, detail="발행할 완료본이 없습니다(진행중/실패 제외)")
     if _split:
-        # 그림 유무는 항목 단위(C3) — 섞이면 최초 전송부터 두 묶음으로 나눠 경로마다 따로 보낸다.
-        # 글 전용 쪽을 먼저 보내고, 그림 쪽의 거절(옛 서버 등)은 응답을 깨지 않고 '반영 안 됨'으로 알린다.
+        # 그림 유무(C3)와 기울인 글자(12-10)는 항목 단위 — 섞이면 최초 전송부터 '글만 / 그림 / 기울인 글자 그림'으로 나눠 따로 보낸다.
+        # 앞 묶음(글만이 있으면 글만)을 먼저 보내고, 뒤 묶음의 거절(옛 서버 등)은 응답을 깨지 않고 '반영 안 됨'으로 알린다.
         from ..repo import comment_drawings
         with db.get_connection() as conn:
             drawn = comment_drawings.has_public_drawings(conn, gen_ids)
-        if drawn and len(drawn) < len(set(gen_ids)):
+            rotated = comment_drawings.has_public_text_rot(conn, drawn) if drawn else set()
+        groups = [ids for ids in ([g for g in gen_ids if g not in drawn],
+                                  [g for g in gen_ids if g in drawn and g not in rotated],
+                                  [g for g in gen_ids if g in rotated]) if ids]
+        if len(groups) > 1:
             kwargs = dict(operation_kind=operation_kind, desired_final=desired_final,
                           expected_final_by=expected_final_by, settle_intents=settle_intents,
                           expected_revision=expected_revision, _split=False)
-            drawn_ids = [g for g in gen_ids if g in drawn]
-            first = publish_bundle_to_server([g for g in gen_ids if g not in drawn], **kwargs)
-            try:
-                second = publish_bundle_to_server(drawn_ids, **kwargs)
-            except db.DatabaseEpochChanged:
-                raise
-            except HTTPException as exc:
-                second = _drawn_half_refused(drawn_ids, exc)
-            return _merge_publish_results(first, second)
+            result = publish_bundle_to_server(groups[0], **kwargs)
+            for ids in groups[1:]:
+                try:
+                    part = publish_bundle_to_server(ids, **kwargs)
+                except db.DatabaseEpochChanged:
+                    raise
+                except HTTPException as exc:
+                    part = _drawn_half_refused(ids, exc)
+                result = _merge_publish_results(result, part)
+            return result
 
     initial: list[tuple[str, str]] = []
     for gid in gen_ids:
@@ -1255,14 +1263,17 @@ def publish_bundle_to_server(
             if operation_kind == "composite_finalize":
                 raise HTTPException(status_code=409, detail=SHARE_PROJECT_REQUIRED)
             return PublishBundleResult(_blocked_summary({"published": 0, "remote": {}}, len(refused)), {}, False)
-        from ..services import share_commands
+        from ..services import comment_strokes, share_commands
         drawn_items = sum(1 for item in bundle["generations"] if share_commands.item_has_drawings(item))
-        if drawn_items and drawn_items != len(bundle["generations"]):
-            # 잠금을 기다리는 사이 그림이 붙었다 — 경로가 섞인 묶음은 원장 prepare·원격 호출 전에 안전 실패(재시도 때 다시 나눈다).
+        rot_items = sum(1 for item in bundle["generations"]
+                        if any(isinstance(c, dict) and comment_strokes.has_text_rot(c.get("drawings"))
+                               for c in (item.get("comments") or [])))
+        if (drawn_items and drawn_items != len(bundle["generations"])) or (rot_items and rot_items != len(bundle["generations"])):
+            # 잠금을 기다리는 사이 그림·기울인 글자가 붙었다 — 섞인 묶음은 원장 prepare·원격 호출 전에 안전 실패(재시도 때 다시 나눈다).
             raise HTTPException(status_code=409, detail="발행 대상이 갱신되었습니다. 요청을 다시 시도하세요")
         bundle_path = share_commands.bundle_path(bundle["generations"])
         if drawn_items:
-            _require_comment_drawings(url, token)
+            _require_comment_drawings(url, token, text_rot=bool(rot_items))
 
         try:
             refs = repo.prepare_share_state_intents(

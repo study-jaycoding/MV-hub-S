@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DrawDock, DrawSelectBox } from "../src/components/edit/drawing/DrawDock";
+import { DrawDock, DrawSelectBox, DrawTextInput } from "../src/components/edit/drawing/DrawDock";
 import { useDrawingInput, type DrawingInput } from "../src/components/edit/drawing/useDrawingInput";
 import type { DrawItem, ShapeItem, TextItem } from "../src/components/edit/drawing/strokes";
 
@@ -297,17 +297,58 @@ it("① 회전 — 위 동그라미를 끌면 가운데 둘레로 돈다: 90° �
   expect(shape(0).shape).toBe("rect");
 });
 
-it("① 회전 손잡이 — 위가 캔버스 밖이면 아래, 글자만 고르면 없다(글자는 똑바로 선 채 자리만 돈다)", () => {
+it("① 회전 손잡이 — 위가 캔버스 밖이면 아래, 글자만 골라도 생긴다(글자도 기운다, 12-10)", () => {
   act(() => latest.setTool("select"));
   act(() => latest.setItems([rect(20, 5, 60, 25), word("가나", 120, 40)]));
   click(40, 15);
   expect(container.querySelector(".pe-sel-rot.below")).not.toBeNull();
   click(130, 50);
   expect(latest.selected).toEqual([1]);
-  expect(container.querySelector(".pe-sel-rot")).toBeNull();
-  // 사각형과 같이 돌리면 글자는 기울지 않고 가운데만 돈다
-  act(() => latest.setSelected([0, 1]));
   expect(container.querySelector(".pe-sel-rot")).not.toBeNull();
+});
+
+it("글자 기울이기 — 글자만 90° 돌리면 rot 90·축이 가운데 둘레로 돌고, 상자는 기운 글자를 감싼다 · 되돌리면 똑바로", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([word("가나", 120, 40)])); // 상자 (120,40) 40×20 → 가운데 (140,50), 손잡이 (140,18)
+  click(130, 50);
+  drag([140, 18], [172, 50]); // 위 → 오른쪽 = 90°
+  const t = latest.items[0] as TextItem;
+  expect(t.rot).toBeCloseTo(90);
+  expect(t.at.x).toBeCloseTo(150);
+  expect(t.at.y).toBeCloseTo(30);
+  const box = container.querySelector(".pe-selbox") as HTMLElement; // 기운 상자 (130,30) 20×40 = 화면 % (65%,30%) 10%×40%
+  expect(parseFloat(box.style.left)).toBeCloseTo(65);
+  expect(parseFloat(box.style.top)).toBeCloseTo(30);
+  expect(parseFloat(box.style.width)).toBeCloseTo(10);
+  expect(parseFloat(box.style.height)).toBeCloseTo(40);
+  act(() => latest.undoStroke());
+  expect(latest.items[0]).toEqual(word("가나", 120, 40));
+});
+
+it("사각형과 글자를 같이 돌리면 글자도 같은 각도로 기운다 · 기운 글자를 고쳐 써도 각도가 남고 입력칸도 기운다", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([rect(20, 50, 80, 70), word("가", 40, 52)]));
+  act(() => latest.setSelected([0, 1])); // 상자 (17.5,47.5)-(82.5,72.5) → 가운데 (50,60), 손잡이 (50,25.5)
+  drag([50, 25.5], [84.5, 60]);
+  expect(shape(0).shape).toBe("rect");
+  const t = latest.items[1] as TextItem;
+  expect(t.rot).toBeCloseTo(90);
+  fire("dblclick", t.at.x - 10, t.at.y + 10); // 기운 글자 상자 안
+  expect(latest.textDraft).toMatchObject({ index: 1, text: "가" });
+  expect(latest.textDraft!.rot).toBeCloseTo(90);
+  const inputBox = document.createElement("div");
+  document.body.appendChild(inputBox);
+  const inputRoot = createRoot(inputBox);
+  act(() => inputRoot.render(<DrawTextInput draw={latest} />));
+  const input = inputBox.querySelector("input")!;
+  expect(input.style.transform).toBe("rotate(90deg)");
+  expect(input.style.transformOrigin).toBe("0 0");
+  act(() => inputRoot.unmount());
+  inputBox.remove();
+  act(() => latest.setTextDraft({ ...latest.textDraft!, text: "가방" }));
+  act(() => latest.commitText());
+  expect(latest.items[1]).toMatchObject({ kind: "text", text: "가방" });
+  expect((latest.items[1] as TextItem).rot).toBeCloseTo(90);
 });
 
 it("② 고른 것의 색·굵기 바꾸기 — 고른 그림에만, 글자는 굵기의 1.5배 · 이어서 바꾸면 되돌리기 한 단계 · 고른 게 없으면 그림은 그대로", () => {
