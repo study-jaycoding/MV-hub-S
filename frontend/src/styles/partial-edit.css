@@ -311,6 +311,8 @@
   font: 600 11.5px ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; color: var(--text); text-align: center;
 }
 .pe-size-val:hover { border-color: var(--border2); }
+/* 치기 전엔 끌어서 바꾸는 칸 — 좌우 화살표 커서, 끌 때 화면이 따라 움직이지 않게 */
+.pe-size-val:not(:focus) { cursor: ew-resize; touch-action: none; user-select: none; }
 .pe-size-val:focus { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
 .pe-size input[type="range"] {
   -webkit-appearance: none; appearance: none; width: 90px; height: 4px; margin: 0; padding: 0; border-radius: 2px;

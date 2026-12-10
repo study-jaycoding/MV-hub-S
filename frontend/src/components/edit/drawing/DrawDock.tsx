@@ -1,6 +1,6 @@
 // 도구 캡슐 — 그림·영상 바로 밑 가운데 한 줄(힉스필드 편집기처럼, Jay 2026-10-28 시안 4차).
 // 수정 창에서 그대로 떼어 냈고 코멘트 그림도 같은 캡슐을 쓴다. 색은 색 단추를 눌러 여는 작은 창에.
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useRef, type ReactNode } from "react";
 import { COLORS, textPx, type ShapeKind } from "./strokes";
 import type { DrawingInput } from "./useDrawingInput";
 
@@ -34,6 +34,8 @@ export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNod
     tool, setTool, shapeKind, setShapeKind, color, setColor, brushSize, setBrushSize, sizeText, setSizeText, applySizeText,
     colorOpen, setColorOpen, dockRef, items, redo, undoStroke, redoStroke, clearStrokes,
   } = draw;
+  // 굵기 숫자칸 끌기(Jay 12-10) — 누른 자리·그때 굵기. 손을 뗄 때 안 움직였으면 지금처럼 직접 친다.
+  const scrub = useRef<{ x: number; y: number; start: number; moved: boolean } | null>(null);
   return (
     <div className="pe-toolrow">
       <div className="pe-dock" ref={dockRef}>
@@ -65,9 +67,31 @@ export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNod
             <span className="pe-size-dot" style={{ width: Math.min(16, Math.max(3, brushSize / 7)), height: Math.min(16, Math.max(3, brushSize / 7)), background: color }} />
           </span>
           <input type="range" aria-label="굵기" min={4} max={120} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} />
-          {/* 숫자는 고정 폭 칸 — 1~3자리여도 캡슐 크기가 그대로이고, 직접 칠 수 있다(Jay 10-28) */}
+          {/* 숫자는 고정 폭 칸 — 1~3자리여도 캡슐 크기가 그대로이고, 직접 칠 수 있다(Jay 10-28).
+              누른 채 끌면 오른쪽·위로 올리고 왼쪽·아래로 내린다(2px 당 1, Jay 12-10) */}
           <input className="pe-size-val" type="text" inputMode="numeric" aria-label="굵기 숫자" maxLength={3}
             value={sizeText ?? String(brushSize)}
+            onPointerDown={(e) => {
+              if (e.button !== 0 || document.activeElement === e.currentTarget) return; // 치는 중이면 글자 고르기 그대로
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              scrub.current = { x: e.clientX, y: e.clientY, start: brushSize, moved: false };
+            }}
+            // 초점·글자 선택은 미룬다 — 끌기인지 누름인지는 손을 뗄 때 정한다
+            onMouseDown={(e) => { if (document.activeElement !== e.currentTarget) e.preventDefault(); }}
+            onPointerMove={(e) => {
+              const s = scrub.current;
+              if (!s) return;
+              const dx = e.clientX - s.x, dy = e.clientY - s.y;
+              if (!s.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+              s.moved = true;
+              setBrushSize(Math.min(120, Math.max(4, s.start + Math.round((dx - dy) / 2))));
+            }}
+            onPointerUp={(e) => {
+              const s = scrub.current;
+              scrub.current = null;
+              if (s && !s.moved) e.currentTarget.focus(); // onFocus 가 숫자를 통째로 고른다
+            }}
+            onPointerCancel={() => { scrub.current = null; }}
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setSizeText(e.target.value.replace(/\D/g, ""))}
             onKeyDown={(e) => {

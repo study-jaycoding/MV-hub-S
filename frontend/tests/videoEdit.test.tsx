@@ -311,11 +311,26 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("되돌리기").click());
     expect(button("전체 지우기").disabled).toBe(true);
   });
-  it("shows the thickness slider in the tool capsule and lets the number be typed (clamped to 4–120)", async () => {
+  it("shows the thickness slider in the tool capsule and lets the number be typed or dragged (default 5, clamped to 4–120)", async () => {
     await render(generation("image"));
     const slider = container.querySelector<HTMLInputElement>('.pe-dock input[aria-label="굵기"]')!;
     const number = () => container.querySelector<HTMLInputElement>('.pe-dock input[aria-label="굵기 숫자"]')!;
     expect(slider).not.toBeNull();
+    expect(number().value).toBe("5"); // 기본 5(Jay 12-10)
+    const drag = (type: string, x: number, y: number) => number().dispatchEvent(Object.assign(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }), { pointerId: 1 }));
+    await act(async () => { drag("pointerdown", 100, 100); drag("pointermove", 140, 100); }); // 오른쪽 40px = +20
+    expect(number().value).toBe("25");
+    await act(async () => { drag("pointermove", 140, 60); }); // 위로도 40px 더 = +40
+    expect(slider.value).toBe("45");
+    await act(async () => { drag("pointerup", 140, 60); });
+    expect(document.activeElement).not.toBe(number()); // 끌었으면 치기 칸으로 바뀌지 않는다
+    await act(async () => { drag("pointerdown", 0, 0); drag("pointermove", -1000, 0); drag("pointerup", -1000, 0); });
+    expect(number().value).toBe("4"); // 아래 끝 고정
+    expect(number().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false); // 누를 때 바로 초점·선택 안 함
+    await act(async () => { drag("pointerdown", 10, 10); drag("pointerup", 11, 10); }); // 안 끌고 누르면
+    expect(document.activeElement).toBe(number()); // 지금처럼 직접 친다
+    await act(async () => { number().blur(); });
     const type = async (input: HTMLInputElement, value: string) => act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));

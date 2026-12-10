@@ -65,7 +65,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       /* 유지 저장만 건너뛴다 */
     }
   }, [tool, color]);
-  const [brushSize, setBrushSize] = useState(18); // 작업 해상도 px
+  const [brushSize, setBrushSize] = useState(5); // 작업 해상도 px — 기본 5(Jay 12-10, 옛 18)
   // 굵기 숫자칸에 치는 중인 글자 — null 이면 brushSize 를 보인다. Enter·바깥 누름에 4~120 으로 맞춰 적용.
   const [sizeText, setSizeText] = useState<string | null>(null);
   const applySizeText = () => {
