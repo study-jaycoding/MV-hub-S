@@ -959,9 +959,12 @@ export function PartialEditModal({
       // capture 단계 리스너라 stopPropagation 이 같은 window 의 버블 리스너를 막는다.
       // 입력창 포커스는 위에서 먼저 양보하므로 텍스트 undo·괄호 입력은 그대로다.
       const k = e.key.toLowerCase();
-      // 고른 그림 복사·잘라내기·붙여넣기(Jay 12-10) — 고른 것·복사해 둔 것이 없으면 키를 그대로 흘린다
+      // 고른 그림 복사·잘라내기·붙여넣기·모두 고르기(Jay 12-10) — 고른 것·복사해 둔 것·그린 것이 없으면 키를 그대로 흘린다
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
-        && (k === "c" ? draw.copySelected() : k === "x" ? draw.cutSelected() : k === "v" && draw.pasteClip())) {
+        && (k === "c" ? draw.copySelected() : k === "x" ? draw.cutSelected() : k === "v" ? draw.pasteClip() : k === "a" && draw.selectAll())) {
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (plain && draw.nudgeSelected(e.key, e.shiftKey)) { // 고른 것이 있으면 화살표 = 옮기기(영상도 프레임 이동 대신)
         e.preventDefault();
         e.stopPropagation();
       } else if ((e.ctrlKey || e.metaKey) && (k === "z" || k === "y")) {
@@ -1014,7 +1017,7 @@ export function PartialEditModal({
   }, [stage, items, redo, playing, videoDuration, tool, draw.selected]);
   // 닫을 수 없는 동안(제출 요청 중·감시 중)에도 Esc 는 이 창이 갖는다 — 뒤 화면으로 새지 않는다.
   // Esc 로는 창을 닫지 않는다(Jay 2026-10-28) — 그린 것·쓴 지시가 한 번에 날아가지 않게. 닫기는 X 나 생성으로만.
-  //  Esc 는 이 창이 갖고(뒤 화면으로 새지 않게), 쓰던 글자 → 굵기 숫자 입력 → 열린 목록 → 색 창 순서로 하나씩만 닫는다.
+  //  Esc 는 이 창이 갖고(뒤 화면으로 새지 않게), 쓰던 글자 → 굵기 숫자 입력 → 열린 목록 → 색 창 → 고른 그림 순서로 하나씩만 닫는다.
   useEscapeClose(
     () => {
       if (textDraftRef.current) {
@@ -1026,6 +1029,8 @@ export function PartialEditModal({
         setMenu(null);
       } else if (colorOpen) {
         setColorOpen(false);
+      } else if (draw.selected.length) {
+        draw.setSelected([]);
       }
     },
     true,
@@ -1116,6 +1121,7 @@ export function PartialEditModal({
                 onPointerUp={endStroke}
                 onPointerCancel={cancelStroke}
                 onLostPointerCapture={cancelStroke}
+                onDoubleClick={draw.onDoubleClick}
               />
               {/* 펜 크기 미리보기 원(선택 색) — 지우개는 흰 점선, 도형은 crosshair 만 */}
               <div ref={cursorRef} className="partial-edit-cursor" />

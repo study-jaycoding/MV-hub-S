@@ -137,6 +137,30 @@ export function mapItem(it: DrawItem, f: (p: Pt) => Pt, sy = 1): DrawItem {
   return { ...it, at: f(it.at), size: it.size * sy };
 }
 
+/** 가운데(c) 둘레로 ang(라디안, 화면 시계 방향) 돌린 새 획 — 굵기 그대로. 획 목록 v1 에는 각도 칸이 없어(서버가 칸 이름을
+ *  정확히 검사한다) 사각형·원을 비스듬히 돌리면 같은 모양의 펜 선으로 바꾸고, 글자는 똑바로 선 채 가운데 자리만 돈다. */
+export function rotateItem(it: DrawItem, c: Pt, ang: number, measure?: (text: string, px: number) => number): DrawItem {
+  const cos = Math.cos(ang), sin = Math.sin(ang);
+  const f = (q: Pt) => ({ x: c.x + (q.x - c.x) * cos - (q.y - c.y) * sin, y: c.y + (q.x - c.x) * sin + (q.y - c.y) * cos });
+  if (it.kind === "pen") return { ...it, points: it.points.map(f) };
+  if (it.kind === "text") {
+    const b = itemBox(it, measure);
+    const m = f({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+    return { ...it, at: { x: m.x - b.w / 2, y: m.y - b.h / 2 } };
+  }
+  // 선·화살표, 그리고 90° 배수로 돈 사각형·원은 두 점만 돌려도 같은 그림이다
+  if (it.shape === "line" || it.shape === "arrow" || Math.abs(Math.sin(2 * ang)) < 1e-6) return { ...it, from: f(it.from), to: f(it.to) };
+  const x0 = Math.min(it.from.x, it.to.x), x1 = Math.max(it.from.x, it.to.x);
+  const y0 = Math.min(it.from.y, it.to.y), y1 = Math.max(it.from.y, it.to.y);
+  const pts = it.shape === "rect"
+    ? [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }, { x: x0, y: y0 }]
+    : Array.from({ length: 65 }, (_, k) => ({
+      x: (x0 + x1) / 2 + ((x1 - x0) / 2) * Math.cos((k / 64) * Math.PI * 2),
+      y: (y0 + y1) / 2 + ((y1 - y0) / 2) * Math.sin((k / 64) * Math.PI * 2),
+    }));
+  return { kind: "pen", erase: false, color: it.color, size: it.size, points: pts.map(f) };
+}
+
 /** 획 목록을 캔버스에 다시 그린다 — scale = 캔버스 px / 좌표계 px. 지우개는 이 주석 층에서만 지운다(원본은 아래 층). */
 export function renderStrokes(ctx: CanvasRenderingContext2D, items: DrawItem[], scale = 1) {
   ctx.save();

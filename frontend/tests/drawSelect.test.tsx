@@ -17,7 +17,7 @@ function Harness() {
   return (
     <div className="partial-edit-stagebox">
       <canvas ref={(el) => { draw.annotRef.current = el; }} onPointerDown={draw.onPointerDown} onPointerMove={draw.onPointerMove}
-        onPointerUp={draw.endStroke} onPointerCancel={draw.cancelStroke} />
+        onPointerUp={draw.endStroke} onPointerCancel={draw.cancelStroke} onDoubleClick={draw.onDoubleClick} />
       <DrawSelectBox draw={draw} />
       <DrawDock draw={draw} />
     </div>
@@ -37,6 +37,8 @@ const rect = (x1: number, y1: number, x2: number, y2: number): ShapeItem =>
   ({ kind: "shape", shape: "rect", color: "#ef4444", size: 5, from: { x: x1, y: y1 }, to: { x: x2, y: y2 } });
 const shape = (i: number) => latest.items[i] as ShapeItem;
 const tag = () => container.querySelector(".pe-sel-tag")?.textContent;
+const word = (text: string, x: number, y: number, color = "#3b82f6"): TextItem => ({ kind: "text", text, color, size: 20, at: { x, y } });
+const eraser: DrawItem = { kind: "pen", erase: true, color: "#ffffff", size: 5, points: [{ x: 100, y: 50 }] };
 
 beforeEach(() => {
   localStorage.clear();
@@ -264,4 +266,140 @@ it("다른 도구를 고르면 선택이 풀리고 상자가 사라진다", () =
   act(() => latest.setTool("pen"));
   expect(latest.selected).toEqual([]);
   expect(container.querySelector(".pe-selbox")).toBeNull();
+});
+
+// ── 8차 ①~⑨ 모음(Jay 12-10 "전부 ①~⑨") ──
+it("① 회전 — 위 동그라미를 끌면 가운데 둘레로 돈다: 90° 는 사각형 그대로, 비스듬히는 같은 모양의 펜 선, Shift = 15° 씩 · 도는 동안 상자가 돌고 각도가 뜬다", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([rect(20, 50, 80, 70)]));
+  click(50, 60); // 상자 (17.5,47.5)-(82.5,72.5) → 가운데 (50,60), 회전 손잡이는 위 22px = (50,25.5)
+  expect(container.querySelector(".pe-sel-rot:not(.below)")).not.toBeNull();
+  fire("pointerdown", 50, 25.5);
+  fire("pointermove", 84.5, 60); // 위 → 오른쪽 = 90°
+  expect(tag()).toBe("90°");
+  expect((container.querySelector(".pe-selbox") as HTMLElement).style.transform).toContain("rotate(90");
+  fire("pointerup", 84.5, 60);
+  expect(shape(0).shape).toBe("rect");
+  expect([shape(0).from.x, shape(0).from.y, shape(0).to.x, shape(0).to.y].map(Math.round)).toEqual([60, 30, 40, 90]);
+  expect(tag()).toBe("1개 고름");
+  expect((container.querySelector(".pe-selbox") as HTMLElement).style.transform).toBe("");
+  // 이제 상자 (37.5,27.5)-(62.5,92.5), 손잡이 (50,5.5). 50° 쯤 끌어도 Shift 면 45° → 펜 선(닫힌 다섯 점)
+  const a = (-90 + 50) * (Math.PI / 180);
+  drag([50, 5.5], [50 + 30 * Math.cos(a), 60 + 30 * Math.sin(a)], { shiftKey: true });
+  const pen = latest.items[0] as Extract<DrawItem, { kind: "pen" }>;
+  expect(pen).toMatchObject({ kind: "pen", erase: false, color: "#ef4444", size: 5 });
+  expect(pen.points).toHaveLength(5);
+  expect(pen.points[0].x).toBeCloseTo(pen.points[4].x);
+  // 사각형 모서리 (40,30) 이 45° 돈 자리 — 가운데 (50,60) 에서 (-10,-30) 을 시계 방향 45°
+  expect(pen.points[0].x).toBeCloseTo(50 + (-10 + 30) * Math.SQRT1_2);
+  expect(pen.points[0].y).toBeCloseTo(60 + (-10 - 30) * Math.SQRT1_2);
+  act(() => latest.undoStroke()); // 되돌리기 한 번에 90° 사각형으로
+  expect(shape(0).shape).toBe("rect");
+});
+
+it("① 회전 손잡이 — 위가 캔버스 밖이면 아래, 글자만 고르면 없다(글자는 똑바로 선 채 자리만 돈다)", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([rect(20, 5, 60, 25), word("가나", 120, 40)]));
+  click(40, 15);
+  expect(container.querySelector(".pe-sel-rot.below")).not.toBeNull();
+  click(130, 50);
+  expect(latest.selected).toEqual([1]);
+  expect(container.querySelector(".pe-sel-rot")).toBeNull();
+  // 사각형과 같이 돌리면 글자는 기울지 않고 가운데만 돈다
+  act(() => latest.setSelected([0, 1]));
+  expect(container.querySelector(".pe-sel-rot")).not.toBeNull();
+});
+
+it("② 고른 것의 색·굵기 바꾸기 — 고른 그림에만, 글자는 굵기의 1.5배 · 이어서 바꾸면 되돌리기 한 단계 · 고른 게 없으면 그림은 그대로", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60), word("가", 80, 70, "#ef4444")]));
+  act(() => latest.setSelected([0, 2]));
+  act(() => latest.setColor("#3b82f6"));
+  expect([shape(0).color, shape(1).color, (latest.items[2] as TextItem).color]).toEqual(["#3b82f6", "#ef4444", "#3b82f6"]);
+  act(() => latest.setBrushSize(20));
+  act(() => latest.setBrushSize((s) => s + 10)); // [ ] 키처럼 함수로 — 지금 굵기에서 잰다
+  expect([shape(0).size, shape(1).size, (latest.items[2] as TextItem).size]).toEqual([30, 5, 45]);
+  act(() => latest.undoStroke()); // 굵기 두 번 = 한 단계
+  expect([shape(0).size, shape(0).color]).toEqual([5, "#3b82f6"]);
+  act(() => latest.undoStroke());
+  expect(shape(0).color).toBe("#ef4444");
+  act(() => latest.setColor("#111111")); // 되돌리면 선택이 풀린다 — 색만 바뀌고 그림은 그대로
+  expect(shape(0).color).toBe("#ef4444");
+  expect(latest.color).toBe("#111111");
+});
+
+it("④ 모두 고르기 — 선택 도구로 바꾸고 지우개 획만 빼고 전부 · 그린 것이 없으면 false(키를 흘린다)", () => {
+  let r = true;
+  act(() => { r = latest.selectAll(); });
+  expect(r).toBe(false);
+  expect(latest.tool).toBe("pen");
+  act(() => latest.setItems([rect(20, 20, 60, 60), eraser, rect(120, 20, 160, 60)]));
+  act(() => { r = latest.selectAll(); });
+  expect(r).toBe(true);
+  expect(latest.tool).toBe("select");
+  expect(latest.selected).toEqual([0, 2]);
+  expect(tag()).toBe("2개 고름");
+});
+
+it("⑤ 글자를 두 번 누르면 그 자리에서 고쳐 쓴다 — 원래 색·크기, 비우면 지운다 · 되돌리기 한 단계 · 글자가 아니면 아무 일 없다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), word("수염", 100, 40)]));
+  act(() => latest.setTool("select"));
+  fire("dblclick", 110, 50);
+  expect(latest.textDraft).toMatchObject({ index: 1, text: "수염", color: "#3b82f6", size: 20, left: 100, top: 40 });
+  act(() => latest.setTextDraft({ ...latest.textDraft!, text: "수염 갈색" }));
+  act(() => latest.commitText());
+  expect(latest.items).toHaveLength(2);
+  expect(latest.items[1]).toEqual(word("수염 갈색", 100, 40));
+  act(() => latest.undoStroke());
+  expect((latest.items[1] as TextItem).text).toBe("수염");
+  fire("dblclick", 110, 50);
+  act(() => latest.setTextDraft({ ...latest.textDraft!, text: "  " }));
+  act(() => latest.commitText());
+  expect(latest.items).toEqual([rect(20, 20, 60, 60)]);
+  fire("dblclick", 40, 40);
+  expect(latest.textDraft).toBeNull();
+});
+
+it("⑥ 화살표로 고른 것 옮기기 — 1px·Shift 10px, 이어서 누르면 되돌리기 한 단계 · 고른 게 없거나 화살표가 아니면 false", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60)]));
+  let r = true;
+  act(() => { r = latest.nudgeSelected("ArrowRight"); });
+  expect(r).toBe(false);
+  act(() => latest.setTool("select"));
+  act(() => latest.setSelected([0]));
+  act(() => { latest.nudgeSelected("ArrowRight"); });
+  act(() => { latest.nudgeSelected("ArrowDown", true); });
+  expect(shape(0).from).toEqual({ x: 21, y: 30 });
+  expect(shape(1).from).toEqual({ x: 120, y: 20 });
+  act(() => { r = latest.nudgeSelected("a"); });
+  expect(r).toBe(false);
+  act(() => latest.undoStroke());
+  expect(shape(0).from).toEqual({ x: 20, y: 20 });
+});
+
+it("⑦ Alt 를 누르고 옮기면 복제(원래 것은 그대로, 복사본이 골라짐) · ⑧ Shift 를 누르고 옮기면 한 축으로만", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([rect(20, 20, 60, 60)]));
+  click(40, 40);
+  drag([40, 40], [70, 50], { altKey: true });
+  expect(latest.items).toEqual([rect(20, 20, 60, 60), rect(50, 30, 90, 70)]);
+  expect(latest.selected).toEqual([1]);
+  act(() => latest.undoStroke());
+  expect(latest.items).toHaveLength(1);
+  click(40, 40);
+  drag([40, 40], [70, 45], { shiftKey: true });
+  expect(shape(0).from).toEqual({ x: 50, y: 20 }); // 많이 움직인 가로로만
+});
+
+it("⑨ 고르지 않은 그림에 마우스를 올리면 옅은 테두리 — 빈 곳·고른 그림엔 없다", () => {
+  act(() => latest.setTool("select"));
+  act(() => latest.setItems([rect(20, 20, 60, 60)]));
+  fire("pointermove", 40, 40);
+  expect(container.querySelector(".pe-hoverbox")).not.toBeNull();
+  fire("pointermove", 150, 80);
+  expect(container.querySelector(".pe-hoverbox")).toBeNull();
+  fire("pointermove", 40, 40);
+  click(40, 40);
+  fire("pointermove", 41, 40);
+  expect(container.querySelector(".pe-hoverbox")).toBeNull();
 });

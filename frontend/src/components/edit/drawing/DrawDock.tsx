@@ -127,20 +127,23 @@ export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNod
 
 /** 선택 상자·끌어 고르는 사각형 — 무대(=캔버스 크기) 위에 % 로 겹친다. 누름은 아래 캔버스가 받는다(손잡이도 작업 px 로 맞춘다). */
 export function DrawSelectBox({ draw }: { draw: DrawingInput }) {
-  const { tool, selBox, marquee, selected, src } = draw;
+  const { tool, selBox, marquee, selected, src, liveAngle, rotHandle, hoverBox } = draw;
   if (tool !== "select" || !src) return null;
   const pct = (b: { x: number; y: number; w: number; h: number }) => ({
     left: `${(b.x / src.w) * 100}%`, top: `${(b.y / src.h) * 100}%`, width: `${(b.w / src.w) * 100}%`, height: `${(b.h / src.h) * 100}%`,
   });
   return (
     <>
+      {hoverBox && <div className="pe-hoverbox" style={pct(hoverBox)} />}
       {marquee && <div className="pe-marquee" style={pct(marquee)} />}
       {selBox && (
-        <div className="pe-selbox" style={pct(selBox)}>
-          {!marquee && <span className="pe-sel-tag">{selected.length}개 고름</span>}
+        // 돌리는 동안은 상자를 그 각도로 돌려 보이고 각도를 띄운다 — 손을 떼면 돌린 그림을 감싸는 반듯한 상자
+        <div className="pe-selbox" style={{ ...pct(selBox), transform: liveAngle != null ? `rotate(${liveAngle}deg)` : undefined }}>
+          {!marquee && <span className="pe-sel-tag">{liveAngle != null ? `${Math.round(liveAngle)}°` : `${selected.length}개 고름`}</span>}
           {!marquee && SELECT_HANDLES.map(([hx, hy]) => (
             <span key={`${hx}-${hy}`} className="pe-sel-handle" style={{ left: `${hx * 100}%`, top: `${hy * 100}%` }} />
           ))}
+          {!marquee && rotHandle && <span className={"pe-sel-rot" + (rotHandle.below ? " below" : "")} />}
         </div>
       )}
     </>
@@ -159,7 +162,8 @@ export function DrawTextInput({ draw }: { draw: DrawingInput }) {
       ref={(el) => { if (el && document.activeElement !== el) el.focus({ preventScroll: true }); }}
       value={textDraft.text}
       // 폭 = 글자 수 × 1em(한글 한 자 폭) — size 속성은 영문 평균 폭이라 한글 앞글자가 칸 안에서 밀려 가려졌다(10-28 실측)
-      style={{ left: textDraft.left, top: textDraft.top, color, fontSize: `${textPx(brushSize) * textDraft.scale}px`,
+      // 고쳐 쓰는 글자는 그 글자의 색·크기로
+      style={{ left: textDraft.left, top: textDraft.top, color: textDraft.color ?? color, fontSize: `${(textDraft.size ?? textPx(brushSize)) * textDraft.scale}px`,
         width: `${Math.max(3, textDraft.text.length + 1)}em` }}
       onChange={(e) => setTextDraft({ ...textDraft, text: e.target.value })}
       onKeyDown={(e) => {

@@ -311,7 +311,7 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("되돌리기").click());
     expect(button("전체 지우기").disabled).toBe(true);
   });
-  it("V picks the select tool, Delete removes what is selected, undo brings it back, Ctrl+C/V copies, Ctrl+X cuts (Jay 12-10)", async () => {
+  it("V picks the select tool, Delete removes what is selected, undo brings it back, Ctrl+C/V copies, Ctrl+X cuts, arrows nudge, Esc deselects, Ctrl+A selects all (Jay 12-10)", async () => {
     localStorage.removeItem("ch.partialEdit.tool"); // 앞 시험이 남긴 도구(글자) 대신 기본 펜으로
     await render(generation("image"));
     const canvas = container.querySelector("canvas")!;
@@ -346,6 +346,16 @@ describe("video edit reuses annotation UI", () => {
       expect(button("전체 지우기").disabled).toBe(true);
       await ctrl("v");
       expect(button("전체 지우기").disabled).toBe(false);
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
+      // 화살표 = 고른 것 옮기기(상자가 따라간다) · Esc = 선택만 풀기(창은 그대로) · Ctrl+A = 모두 고르기(8차)
+      const left = () => (container.querySelector(".pe-selbox") as HTMLElement).style.left;
+      const before = left();
+      await key("ArrowRight");
+      expect(left()).not.toBe(before);
+      await key("Escape");
+      expect(container.querySelector(".pe-selbox")).toBeNull();
+      expect(container.querySelector(".partial-edit-modal")).not.toBeNull();
+      await ctrl("a");
       expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
     } finally {
       localStorage.removeItem("ch.partialEdit.tool"); // 다음 시험은 기본 펜으로

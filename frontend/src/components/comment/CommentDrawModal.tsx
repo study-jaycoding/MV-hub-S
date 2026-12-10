@@ -445,9 +445,10 @@ export function CommentDrawModal({
         if (key === "y" || e.shiftKey) draw.redoStroke();
         else draw.undoStroke();
       } else if (mod && !typing && !e.altKey && !e.shiftKey
-        && (key === "c" ? draw.copySelected() : key === "x" ? draw.cutSelected() : key === "v" && draw.pasteClip())) {
-        // 고른 그림 복사·잘라내기·붙여넣기 — 고른 것·복사해 둔 것이 없으면 아래에서 그대로 흘린다
+        && (key === "c" ? draw.copySelected() : key === "x" ? draw.cutSelected() : key === "v" ? draw.pasteClip() : key === "a" && draw.selectAll())) {
+        // 고른 그림 복사·잘라내기·붙여넣기·모두 고르기 — 고른 것·복사해 둔 것·그린 것이 없으면 아래에서 그대로 흘린다
       } else if (typing || mod || e.altKey) handled = false;
+      else if (draw.nudgeSelected(e.key, e.shiftKey)) { /* 고른 것이 있으면 화살표 = 옮기기(영상도 프레임 이동 대신) */ }
       else if (isVideo && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         seekTo((videoRef.current?.currentTime ?? time) + (e.key === "ArrowRight" ? 1 : -1) / EDIT_FPS);
       } else if (isVideo && e.key === " " && !t?.closest("button")) togglePlay();
@@ -469,12 +470,13 @@ export function CommentDrawModal({
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
-  // Esc 는 쓰던 글자 → 굵기 숫자 → 색 창 → 겹쳐 보던 그림 → 창 닫기(쓰던 것이 있으면 묻는다) 순서로 하나씩
+  // Esc 는 쓰던 글자 → 굵기 숫자 → 색 창 → 고른 그림 → 겹쳐 보던 그림 → 창 닫기(쓰던 것이 있으면 묻는다) 순서로 하나씩
   useEscapeClose(
     () => {
       if (draw.textDraftRef.current) draw.cancelText();
       else if (draw.sizeText !== null) draw.setSizeText(null);
       else if (draw.colorOpen) draw.setColorOpen(false);
+      else if (draw.selected.length) draw.setSelected([]);
       else if (viewing) setViewing(null);
       else requestClose();
     },
@@ -585,6 +587,7 @@ export function CommentDrawModal({
                     onPointerUp={draw.endStroke}
                     onPointerCancel={draw.cancelStroke}
                     onLostPointerCapture={draw.cancelStroke}
+                    onDoubleClick={draw.onDoubleClick}
                   />
                 )}
                 <div ref={draw.cursorRef} className="partial-edit-cursor" />
