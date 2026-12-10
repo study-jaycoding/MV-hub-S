@@ -238,8 +238,8 @@
 }
 /* 줌 막대 [− 비율 + | 맞춤 지도](Jay 2026-12-01 — 힉스필드식 둥근 막대 하나. 전엔 미니맵 위에 붙어 같이 숨었다). 늘 보이고, 미니맵은 그 밑에
    떨어져 뜬다. 지도 단추가 켜져 있으면 라임. */
-/* 원래 크기 = 지금의 90%(Jay 12-02 시안 v2) — 막대와 같은 0.9배·오른쪽 위 기준이라 폭 = 막대 폭. top = 10 + (막대 40 + 사이 6) × 0.9 */
-.scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }
+/* 원래 크기 = 지금의 90%(Jay 12-02 시안 v2) — 막대와 같은 0.9배·오른쪽 위 기준이라 폭 = 막대 폭. top = 10 + (막대 34 + 사이 6) × 0.9 */
+.scene-minimap.has-zoom { top: 46px; transform: scale(0.9); transform-origin: right top; }
 .scene-minimap-zoom, .scene-object-toolbar {
   box-sizing: border-box; height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px;
   background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
@@ -247,7 +247,9 @@
 }
 /* 원래 크기 = 지금의 90% · 미니맵이 닫혀 있으면 평소 그 80%(= 0.72)·흐리게, 마우스·초점이 들어오면 원래 크기 · 미니맵이 열려 있으면(.open)
    늘 원래 크기·또렷(Jay 12-02 시안 v2). 기준점 = 오른쪽 위 모서리(줄어도 화면 끝에 붙음) · 왼쪽 세로 막대와 같은 0.14초·0.45 */
+/* 높이 34px(단추 28px·위아래 여백 2px, Jay 12-11 시안 A) — 폭·단추 폭은 그대로. 그룹 도구 막대는 위 공용 규칙의 40px 그대로 */
 .scene-minimap-zoom {
+  height: 34px; padding: 2px 4px;
   position: absolute; top: 10px; right: 10px; z-index: 20;
   transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
 }
@@ -258,6 +260,7 @@
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
   color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
+.scene-minimap-zoom button { height: 28px; border-radius: 9px; }
 .scene-minimap-zoom button:hover, .scene-object-toolbar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
 .scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }

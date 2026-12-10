@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { api } from "../../api";
-import { ACCENT_PRESETS, FOLDER_TREE_THEMES, type FolderTreeTheme, type Lang } from "../../lib/theme";
+import { ACCENT_PRESETS, FOLDER_TREE_THEMES, saveGpuBoard, useGpuBoard, type FolderTreeTheme, type Lang } from "../../lib/theme";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { fsaSupported } from "../../lib/downloadDir";
@@ -177,6 +177,7 @@ export function AppearanceSettingsSection({
   onTreeTheme: (theme: FolderTreeTheme) => void;
 }) {
   const t = useT();
+  const gpuBoard = useGpuBoard();
   const isCustom = !ACCENT_PRESETS.some((preset) => preset.hex.toLowerCase() === accent.toLowerCase());
   return (
     <>
@@ -240,6 +241,21 @@ export function AppearanceSettingsSection({
         <h4>{t("필터 테마")}</h4>
         <FolderTreeThemePicker value={treeTheme} onChange={onTreeTheme} />
         <SettingsDescription summary={t("사이드바 폴더 트리 모양을 고릅니다.")} />
+      </section>
+
+      <section className="settings-section">
+        <h4>{t("캔버스 보기 모드")}</h4>
+        <div className="lang-toggle">
+          <button className={gpuBoard ? "on" : ""} onClick={() => saveGpuBoard(true)}>
+            ON
+          </button>
+          <button className={!gpuBoard ? "on" : ""} onClick={() => saveGpuBoard(false)}>
+            OFF
+          </button>
+        </div>
+        <SettingsDescription summary={t("ON이면 캔버스 오른쪽 위에 보기 모드 단추가 생깁니다.")}>
+          <p>{t("보기 모드는 GPU로 그려 카드가 많아도 줌·이동이 가볍습니다. 단추나 ` 키로 편집 모드와 바꾸고, 보기 모드에서는 줌·이동·읽기만 됩니다.")}</p>
+        </SettingsDescription>
       </section>
     </>
   );

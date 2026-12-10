@@ -2,6 +2,7 @@
 // 프리셋 hex 하나로 --accent / --accent-ink / --grad / --grad-soft / --glow 를 파생 생성한다.
 import { useSyncExternalStore } from "react";
 import { APP_EVENTS, dispatchAppEvent } from "./appEvents";
+import { STORAGE_KEYS } from "./storageKeys";
 
 export interface AccentPreset {
   key: string;
@@ -185,4 +186,40 @@ function subscribeFolderTreeTheme(onChange: () => void): () => void {
 
 export function useFolderTreeTheme(): FolderTreeTheme {
   return useSyncExternalStore(subscribeFolderTreeTheme, loadFolderTreeTheme, (): FolderTreeTheme => "base");
+}
+
+// ── 캔버스 보기 모드(GPU 판) ─────────────────────────────────────────────
+// 옛 개발 표식 키 그대로 — 콘솔로 이미 켠 PC 는 ON 으로 보인다. 기본 OFF(docs/status/캔버스_GPU보기모드_설정스위치_2026-12-11.md).
+function loadGpuBoard(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.canvasGpuBoard) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveGpuBoard(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(STORAGE_KEYS.canvasGpuBoard, "1");
+    else localStorage.removeItem(STORAGE_KEYS.canvasGpuBoard);
+  } catch {
+    /* noop */
+  }
+  dispatchAppEvent(APP_EVENTS.gpuBoardChanged);
+}
+
+function subscribeGpuBoard(onChange: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === STORAGE_KEYS.canvasGpuBoard) onChange();
+  };
+  window.addEventListener(APP_EVENTS.gpuBoardChanged, onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(APP_EVENTS.gpuBoardChanged, onChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function useGpuBoard(): boolean {
+  return useSyncExternalStore(subscribeGpuBoard, loadGpuBoard, () => false);
 }

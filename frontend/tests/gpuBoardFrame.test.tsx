@@ -562,6 +562,20 @@ describe("배율 상한 판정(실제 모드 훅)", () => {
   }
   const advance = (ms: number) => act(() => { now += ms; vi.advanceTimersByTime(ms); });
 
+  it("설정에서 끄면(표식 false) 열린 채로 바로 DOM(off)으로 돌아가고, 다시 켜면 준비한다", () => {
+    function FlagHarness({ flag }: { flag: boolean }) {
+      const g = useGpuBoardMode({ flag, sceneId: "s", unsupported: false, busy: false, cameraSource: source, flash: () => {} });
+      seen = { phase: g.mode.phase, reason: g.mode.reason };
+      return null;
+    }
+    act(() => root.render(<FlagHarness flag />));
+    expect(seen.phase).toBe("preparing");
+    act(() => root.render(<FlagHarness flag={false} />));
+    expect(seen).toEqual({ phase: "dom", reason: "off" });
+    act(() => root.render(<FlagHarness flag />));
+    expect(seen.phase).toBe("preparing");
+  });
+
   it("처음부터 배율이 상한(2.5)을 넘고 카메라 알림이 없어도 쉼 판정으로 DOM(확대)에 둔다 — 준비에 멈추지 않는다", () => {
     cam.z = 3;
     act(() => root.render(<ModeHarness />));

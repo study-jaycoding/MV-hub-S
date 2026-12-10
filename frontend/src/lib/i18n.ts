@@ -1445,6 +1445,10 @@ const EN: Record<string, string> = {
   "모션 끄기 (골드 글로우 등 애니메이션 정지)": "Reduce motion (stop gold glow etc.)",
   "켜면 최종(골드) 카드의 흐르는 빛 같은 장식 애니메이션이 멈춥니다.": "When on, decorative animations like the gold sheen on final cards stop.",
   "카드 장식 애니메이션을 켜거나 끕니다.": "Turn decorative card animations on or off.",
+  "캔버스 보기 모드": "Canvas view mode",
+  "ON이면 캔버스 오른쪽 위에 보기 모드 단추가 생깁니다.": "When ON, a view mode button appears at the top right of the canvas.",
+  "보기 모드는 GPU로 그려 카드가 많아도 줌·이동이 가볍습니다. 단추나 ` 키로 편집 모드와 바꾸고, 보기 모드에서는 줌·이동·읽기만 됩니다.":
+    "View mode draws with the GPU, so zooming and panning stay light even with many cards. Switch to edit mode with the button or the ` key; view mode only zooms, pans and reads.",
   "필터 테마": "Folder tree style",
   // 설정 옆 패널의 접는 묶음 제목·제목 밑 상태 줄(2026-11-06 시안 F)
   "화면": "Display",

@@ -129,7 +129,7 @@ it("원래 크기 90% — 미니맵이 열려 있으면 막대에 open(늘 또�
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   expect(css).toContain("transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;");
   expect(css).toContain(".scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }");
-  expect(css).toContain(".scene-minimap.has-zoom { top: 51.4px; transform: scale(0.9); transform-origin: right top; }"); // 10 + (40 + 6) × 0.9
+  expect(css).toContain(".scene-minimap.has-zoom { top: 46px; transform: scale(0.9); transform-origin: right top; }"); // 10 + (34 + 6) × 0.9
   expect(css).toMatch(/\.scene-board\[data-switching\] \.scene-minimap-zoom \{ opacity: 0; transition: none;/); // 씬 전환 틈엔 바로 숨김
 });
 

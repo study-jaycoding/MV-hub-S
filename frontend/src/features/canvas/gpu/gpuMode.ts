@@ -201,7 +201,8 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
   }, []);
 
   useEffect(() => {
-    if (!o.flag) return;
+    // 설정에서 끄면 보기 모드 중이어도 DOM(off)으로 — 처음부터 꺼져 있으면 보내지 않는다(추가 렌더 0)
+    if (!o.flag) { if (modeRef.current.enabled) dispatch({ type: "flag", enabled: false }); return; }
     const lock = readSessionLock();
     if (lock) dispatch({ type: "failure", reason: lock });
     dispatch({ type: "flag", enabled: true });
