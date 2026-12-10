@@ -187,6 +187,9 @@
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;
   color: var(--muted); display: flex; align-items: center; justify-content: center; cursor: pointer; font: inherit;
 }
+/* 줌 막대만 34px·단추 28px(캔버스와 같게, Jay 12-11) — 접힌 조절판(.agv-minibar)은 위 40px 그대로 */
+.agv-zoombar { height: 34px; padding: 2px 4px; }
+.agv .agv-zoombar button { height: 28px; border-radius: 9px; }
 .agv .agv-zoombar button:hover, .agv .agv-minibar button:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .agv .agv-zoombar button:active, .agv .agv-minibar button:active { transform: none; }
 /* 접힌 조절판(Jay 12-04 시안 B) — 연결·표시·장력 아이콘 막대. 모양 = 줌 막대 값, 작아짐·흐림도 줌 막대 규칙 그대로(기준점만 오른쪽 위) · 장력 켬 = 장력 아이콘 라임 */
