@@ -21,6 +21,7 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   }),
 }));
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
+  atlasTier: (scale: number) => scale,
   createCardAtlas: (deps: { decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, {
     sync() {}, tick: () => ({ uploadedPx: 0, pending: 0, baked: 0 }), lookup: () => ({ page: 0 }),
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},

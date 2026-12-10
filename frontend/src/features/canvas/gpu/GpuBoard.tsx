@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { SCENE_LOD_PCT, type SceneCamera } from "../../../lib/sceneViewport";
-import { createCardAtlas, type CardAtlas } from "./cardAtlas";
+import { atlasTier, createCardAtlas, type CardAtlas } from "./cardAtlas";
 import { buildHitIndex, hitTop, isOccluded, type HitIndex } from "./gpuHit";
 import type { CameraSource, GpuModeEvent, GpuPhase } from "./gpuMode";
 import { createGpuRenderer, type GpuCamera, type GpuRenderer } from "./gpuRenderer";
@@ -47,9 +47,6 @@ export interface GpuBoardProps {
   /** 그 카드의 그림을 GPU 판이 그릴 수 없다(원본 크기를 디코드 없이 알 수 없음) — 그 카드가 있는 동안 DOM 판에 둔다 */
   onUndrawable?: (cardId: string, sceneId: string) => void;
 }
-
-/** 아틀라스와 같은 해상도 단계 — 화면 배율을 1.25배 넘게 늘려 그리지 않는 가장 작은 단계 */
-const tierOf = (scale: number) => [0.25, 0.5, 1, 2].find((t) => scale <= t * 1.25) ?? 2;
 
 const median = (xs: number[]) => {
   if (!xs.length) return Infinity;
@@ -244,7 +241,7 @@ export function GpuBoard(props: GpuBoardProps) {
     const scale = resting || !s.synced.scale ? c.z * c.dpr : s.synced.scale;
     const moved = Math.abs(c.x - s.synced.x) + Math.abs(c.y - s.synced.y) > Math.max(c.width, c.height) * 0.25;
     const zoomed = !s.synced.z || Math.abs(Math.log(c.z / s.synced.z)) > 0.1;
-    const retier = tierOf(scale) !== tierOf(s.synced.scale);
+    const retier = atlasTier(scale) !== atlasTier(s.synced.scale);
     if (!force && s.synced.model === model && !moved && !zoomed && !retier && s.synced.w === c.width && s.synced.h === c.height) return;
     s.synced = { z: c.z, x: c.x, y: c.y, scale, model, w: c.width, h: c.height };
     try {
