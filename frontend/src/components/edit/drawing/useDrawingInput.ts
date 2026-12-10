@@ -164,7 +164,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
   // index·color·size = 쓴 글자를 고쳐 쓰는 중(두 번 누름) — 그 글자의 자리·색·크기.
   // 확정·취소는 ref 로 먼저 비운다 — 같은 누름에서 pointerdown 과 blur 가 함께 확정해 글자가 두 번 들어가지 않게.
   const [textDraft, setTextDraft] = useState<null | {
-    at: { x: number; y: number }; left: number; top: number; scale: number; text: string; index?: number; color?: string; size?: number;
+    at: { x: number; y: number }; left: number; top: number; scale: number; text: string; index?: number; color?: string; size?: number; rot?: number;
   }>(null);
   const textDraftRef = useRef(textDraft);
   textDraftRef.current = textDraft;
@@ -279,8 +279,8 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     const rect = annotRef.current?.getBoundingClientRect();
     return rect?.width && src ? src.w / rect.width : 1;
   };
-  // 회전 손잡이 자리 — 글자만 고르면 돌릴 것이 없다(글자는 똑바로 선 채 자리만 돈다)
-  const rotatable = selected.some((i) => items[i] && items[i].kind !== "text");
+  // 회전 손잡이 자리 — 글자도 기울어진다(rot, 12-10)
+  const rotatable = selected.some((i) => items[i]);
   const rotPoint = (box: Box) => {
     const g = ROT_GAP * workPerPx();
     const below = box.y - g < 0;
@@ -348,7 +348,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       let a = Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(d.from.y - c.y, d.from.x - c.x);
       a = Math.atan2(Math.sin(a), Math.cos(a));
       a = keepRatio ? Math.round(a / (Math.PI / 12)) * (Math.PI / 12) : Math.abs(a) < Math.PI / 360 ? 0 : a;
-      d.preview = items.map((it, i) => (d.base.includes(i) ? rotateItem(it, c, a, measure) : it));
+      d.preview = items.map((it, i) => (d.base.includes(i) ? rotateItem(it, c, a) : it));
       renderAll(d.preview);
       setLiveBox(b);
       setLiveAngle((a * 180) / Math.PI);
@@ -526,7 +526,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
       if (it.kind !== "text") return;
       const scale = rect.width / src.w;
       setSelected([]);
-      setTextDraft({ at: it.at, left: it.at.x * scale, top: it.at.y * scale, scale, text: it.text, index: i, color: it.color, size: it.size });
+      setTextDraft({ at: it.at, left: it.at.x * scale, top: it.at.y * scale, scale, text: it.text, index: i, color: it.color, size: it.size, ...(it.rot ? { rot: it.rot } : {}) });
       return;
     }
   };
