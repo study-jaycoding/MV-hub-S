@@ -5,7 +5,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Generation, WorkspaceContext } from "../src/types";
 const mocks = vi.hoisted(() => ({ prepareCreate: vi.fn(), uploadCapture: vi.fn(), getGeneration: vi.fn(), fetchBlob: vi.fn(),
   cost: vi.fn(), queued: vi.fn(), setModel: vi.fn(), uploadRefs: vi.fn(), accountHf: vi.fn(), probe: vi.fn(), discard: vi.fn(),
-  current: true, blocked: null as string | null, model: null as string | null }));
+  current: true, blocked: null as string | null, model: null as string | null, denied: new Set<string>() }));
 vi.mock("../src/api", () => ({ api: { prepareCreate: mocks.prepareCreate, uploadCapture: mocks.uploadCapture,
   getGeneration: mocks.getGeneration, assetThumbUrl: () => "thumb", thumbOrRaw: (path: string) => `/thumb/${path}`, discardCapture: mocks.discard, uploadReferenceFiles: mocks.uploadRefs,
   accountHf: mocks.accountHf } }));
@@ -21,7 +21,8 @@ vi.mock("../src/lib/useModels", () => ({ sharedCostEstimate: mocks.cost,
       { name: "bitrate_mode", enum: ["standard", "high"], default: "standard" }, { name: "generate_audio", type: "boolean", default: true },
     ] }) }));
 vi.mock("../src/lib/modelPolicy", () => ({ useModelPolicy: () => ({ allowed: new Set(), status: "ready" }) }));
-vi.mock("../src/lib/modelPolicyCore", () => ({ submitBlockMessage: () => mocks.blocked, modelAllowed: () => true }));
+vi.mock("../src/lib/modelPolicyCore", () => ({ submitBlockMessage: () => mocks.blocked,
+  modelAllowed: (_state: unknown, id: string) => !mocks.denied.has(id) }));
 vi.mock("../src/app/operationContext", () => ({ captureOperationContext: (workspace: WorkspaceContext) => ({ workspaceId: workspace.id }),
   isOperationContextCurrent: () => mocks.current }));
 vi.mock("../src/lib/unloadGuard", () => ({ holdUnload: vi.fn() }));
@@ -65,7 +66,7 @@ async function generate() {
 }
 beforeEach(() => {
   vi.useFakeTimers();
-  mocks.current = true; mocks.blocked = null; mocks.model = null; nextUrl = 0;
+  mocks.current = true; mocks.blocked = null; mocks.model = null; mocks.denied = new Set(); nextUrl = 0;
   for (const fn of [mocks.prepareCreate, mocks.uploadCapture, mocks.getGeneration, mocks.fetchBlob, mocks.cost, mocks.queued, mocks.setModel,
     mocks.uploadRefs, mocks.accountHf, mocks.probe, mocks.discard]) fn.mockReset();
   mocks.probe.mockResolvedValue(null);
@@ -102,7 +103,8 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("video edit reuses annotation UI", () => {
-  it("sends the original video and exactly one flattened frame with time in the prompt (Kling 3.0 Omni Edit default)", async () => {
+  it("sends the original video and exactly one flattened frame with time in the prompt (Kling 3.0 Omni Edit)", async () => {
+    mocks.model = "kling_video_edit"; // 12-10 까지 기본 — 지금 기본은 Happy Wan
     await render(); await prompt();
     await scrubTo(30);
     expect(scrub().getAttribute("aria-valuenow")).toBe("1.5");
@@ -125,25 +127,38 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("한 프레임 뒤로").click());
     expect(scrub().getAttribute("aria-valuenow")).toBe("0");
   });
-  it("keeps the default image model and original-image path when there are no marks", async () => {
+  it("keeps the default image model (Nano Banana 3) and original-image path when there are no marks", async () => {
     await render(generation("image")); await prompt();
     await act(async () => (container.querySelector(".partial-edit-gen") as HTMLButtonElement).click());
-    expect(mocks.prepareCreate.mock.calls[0][0]).toMatchObject({ model: "seedream_v5_pro", params: { aspect_ratio: "16:9" },
+    expect(mocks.prepareCreate.mock.calls[0][0]).toMatchObject({ model: "nano_banana_3", params: { aspect_ratio: "16:9" },
       references: [{ type: "image", file_path: "source.png" }] });
     expect(mocks.uploadCapture).not.toHaveBeenCalled();
   });
-  it("lists only the chosen edit models and switches through the model chip", async () => {
+  it("groups the edit models by company like the prompt bar — Nano Banana 3 and Happy Wan are the defaults (Jay 12-10)", async () => {
+    const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute("aria-label"));
+    const names = () => [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent);
     await render(generation("image"));
+    expect(button("수정 모델").textContent).toBe("Nano Banana 3›");
     await act(async () => button("수정 모델").click());
-    const names = [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent);
-    expect(names).toEqual(["Seedream 5.0 Pro기본", "Nano Banana Pro", "Nano Banana 2", "Nano Banana 2.1", "Nano Banana 3", "GPT Image 2", "GPT Image 2.5"]);
+    expect(tabs()).toEqual(["Nano Banana", "GPT Image", "Seedream"]); // 생성 탭과 같은 순서
+    expect(names()).toEqual(["Nano Banana 3기본", "Nano Banana 2.1", "Nano Banana 2", "Nano Banana Pro"]);
+    await act(async () => button("GPT Image").click());
+    expect(names()).toEqual(["GPT Image 2.5", "GPT Image 2"]);
     await act(async () => (container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]).click());
-    expect(mocks.setModel).toHaveBeenCalledWith("nano_banana_pro");
+    expect(mocks.setModel).toHaveBeenCalledWith("gpt_image_2");
     await act(async () => root.render(<></>));
     await render();
+    expect(button("수정 모델").textContent).toBe("Happy Wan · Edit video›");
     await act(async () => button("수정 모델").click());
-    expect([...container.querySelectorAll('[role="option"]')].map((option) => option.textContent))
-      .toEqual(["Kling 3.0 Omni Edit기본", "Kling 4.0 · Edit video", "Seedance 2.5 · Edit video", "Happy Wan · Edit video"]);
+    expect(tabs()).toEqual(["Seedance", "Happy Wan", "Kling"]);
+    expect(names()).toEqual(["Happy Wan · Edit video기본"]);
+    await act(async () => button("Kling").click());
+    expect(names()).toEqual(["Kling 4.0 · Edit video", "Kling 3.0 Omni Edit"]);
+  });
+  it("opens on the first usable model when the group cannot use the default", async () => {
+    mocks.denied = new Set(["nano_banana_3", "nano_banana_2_1"]);
+    await render(generation("image"));
+    expect(button("수정 모델").textContent).toBe("Nano Banana 2›");
   });
   it("blocks a changed workspace and policy restriction without submitting", async () => {
     await render(); await prompt();
@@ -225,6 +240,7 @@ describe("video edit reuses annotation UI", () => {
     expect(button("다시").disabled).toBe(true); // 전체 지우기는 다시로 되살리지 않는다
   });
   it("sends every drawn frame in time order as its own image reference with each time in the prompt; limits count them", async () => {
+    mocks.model = "kling_video_edit";
     await render(); await prompt(); // Kling 3.0 Omni Edit — 그린 프레임 포함 4장
     const canvas = container.querySelector("canvas")!;
     const stroke = () => act(async () => { for (const type of ["pointerdown", "pointerup"]) pointer(canvas, type, 10); });
@@ -331,6 +347,7 @@ describe("video edit reuses annotation UI", () => {
     let resolve!: (value: object) => void;
     mocks.cost.mockImplementation((_model, params) => params.mode === "4k"
       ? new Promise((yes) => { resolve = yes; }) : Promise.resolve({ credits: 8 }));
+    mocks.model = "kling_video_edit"; // 품질(mode) 칩은 Kling 3.0 Omni Edit 만
     await render(); await prompt();
     const generate = container.querySelector<HTMLButtonElement>(".partial-edit-gen")!;
     expect(generate.disabled).toBe(false);
@@ -408,6 +425,7 @@ describe("video edit reuses annotation UI", () => {
     expect(mocks.prepareCreate.mock.calls[0][0].params).toEqual({ mode: "video-edit", aspect_ratio: "auto", resolution: "720p", duration: 8 });
   });
   it("adds dropped images after the drawn frame up to the model's limit and sends them in order", async () => {
+    mocks.model = "kling_video_edit";
     await render(); await prompt(); // Kling 3.0 Omni Edit — 그린 프레임 포함 4장
     const items = ["a", "b", "c", "d"].map((name) => ({ project: "project", path: `${name}.png`, name: `${name}.png`, type: "image" }));
     const payload = JSON.stringify([...items, { project: "project", path: "v.mp4", name: "v.mp4", type: "video" }]);
@@ -430,6 +448,7 @@ describe("video edit reuses annotation UI", () => {
     expect(body.prompt).toContain("첫 번째 참고 이미지는 원본 영상");
   });
   it.each([false,true])("a late upload counts room by the model and accepts mixed generation+Files (%s)", async mixed => {
+    mocks.model = "kling_video_edit";
     await render(); await prompt(); // Kling 3.0 Omni Edit — 4장
     let finishUpload!: (value: unknown) => void;
     mocks.uploadRefs.mockReturnValue(new Promise((resolve) => { finishUpload = resolve; }));
@@ -472,6 +491,7 @@ describe("video edit reuses annotation UI", () => {
   it("tells ahead that Kling may not take this video and it will be converted — never says it will stop, never locks Generate", async () => {
     mocks.probe.mockResolvedValue({ codec: "hvc1", width: 854, height: 480, profile: 2, bitDepth: 10 }); // 앱의 Seedance 2.5 결과
     const notice = () => container.querySelector(".pe-kling-convert")?.textContent ?? "";
+    mocks.model = "kling_video_edit";
     for (const [report, extra] of [[false, "마지막 보고에는 H.264 변환용 ffmpeg 가 없습니다"], [undefined, "확인할 수 없습니다"], [true, ""]] as const) {
       mocks.accountHf.mockResolvedValue({ reported: true, credits: 1, workspaces: [], ...(report === undefined ? {} : { ffmpeg_h264: report }) });
       await render(); await prompt();
@@ -487,6 +507,7 @@ describe("video edit reuses annotation UI", () => {
   });
   it("shows no Kling notice for an acceptable H.264 720p source or for Seedance 2.5", async () => {
     mocks.probe.mockResolvedValue({ codec: "avc1", width: 1280, height: 720, profile: 100, bitDepth: null });
+    mocks.model = "kling_video_edit";
     await render();
     await act(async () => {});
     expect(container.querySelector(".pe-kling-convert")).toBeNull();

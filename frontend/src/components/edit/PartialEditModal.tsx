@@ -2,7 +2,8 @@
 // 펜·도형으로 그린 표시는 '이미지에 구워져' 모델에게 그대로 전송된다(웹 편집기의 실제 전송
 // 입력 이미지에 라임 동그라미가 박혀 있음을 확인). Seedream 이 낙서를 지시로 해석해 반영하고
 // 낙서 없는 전체 이미지를 돌려준다 — 마스크 파라미터도, 클라이언트 합성도 없다.
-// 결과가 원본에 충실한 건 Seedream 의 재현 성질 덕분(실측 ≈93% 픽셀 일치) → 기본 모델(2026-10-28 부터 다른 모델도 고른다).
+// 결과가 원본에 충실한 건 Seedream 의 재현 성질 덕분(실측 ≈93% 픽셀 일치) → 옛 기본 모델(2026-10-28 부터 다른 모델도 고르고,
+// 12-10 부터 기본은 Nano Banana 3 — Jay).
 //
 // 구조:
 //  · 원본 fetchBlob→ImageBitmap (CDN 원본의 캔버스 오염 차단), 작업 해상도 상한 12MP
@@ -46,21 +47,23 @@ import { CloseIcon, CopyIcon, EraserIcon, ImageEditIcon, VideoEditIcon } from ".
 import { LoadRing } from "../common/LoadRing";
 import { SpotlightOptionIcon } from "../spotlight/SpotlightOptionIcon";
 import { SpotlightDurationChip } from "../spotlight/SpotlightDurationChip";
+import { FAMILY_NAMES, ModelFamilyIcon, modelFamily, type ModelFamily } from "../spotlight/ModelFamilyIcon";
 import { EditRefPrompt, type EditPromptRef } from "./EditRefPrompt";
 import { KLING_VIDEO_EDIT_MODELS, klingVideoVerdict, probeVideoFormat, type VideoFormat } from "../../lib/videoFormat";
 
 const MAX_WORK_PIXELS = 12_000_000; // 12MP — 주석/평면화 캔버스 동시 보유 상한
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i; // 힉스필드 작업 id(서버 video_ref 검사와 같은 꼴)
-// 이미지 수정 기본 모델 — 웹 편집기와 동일(원본 재현 충실, 실측). 그룹 사용 모델 정책의 면제 목록과 같은 값이어야
-// 부분 수정 결과물의 재생성·복구가 막히지 않는다(modelPolicyCore.POLICY_EXEMPT_MODELS).
-const EDIT_MODEL = "seedream_v5_pro";
 // 수정 창에서 고를 수 있는 모델 — Jay 2026-10-28 유료 시험 뒤 결정(기억 project_mvhubs_edit_model_paid_test).
-// 첫 모델이 기본. 목록 머리 글은 생성창과 같은 "Image Model"·"Video Model" 하나(Jay 2026-10-28) — 회사 순서로 늘어놓는다.
+// 순서는 생성 탭(useModels ALLOWED)과 같다 — 회사별 탭(생성 탭과 같은 아이콘 타일)도 이 순서로 선다(Jay 2026-12-10).
+// Seedream 5.0 Pro(10-28~12-10 기본)는 그룹 사용 모델 정책의 면제 목록과 같은 값이라(옛 수정 결과물의 재생성·복구,
+// modelPolicyCore.POLICY_EXEMPT_MODELS) 어느 그룹에서도 고를 수 있다.
 // Draw to Edit(draw_to_video)는 CLI 1.2.3 로 접수가 안 돼 빠졌다 — CLI 가 되면 그때 넣는다.
 const EDIT_MODELS: Record<"image" | "video", string[]> = {
-  image: [EDIT_MODEL, "nano_banana_pro", "nano_banana_flash", "nano_banana_2_1", "nano_banana_3", "gpt_image_2", "gpt_image_2_5"],
-  video: ["kling_video_edit", "kling4_0", "seedance_2_5", "happy_wan"],
+  image: ["nano_banana_3", "nano_banana_2_1", "nano_banana_flash", "nano_banana_pro", "gpt_image_2_5", "gpt_image_2", "seedream_v5_pro"],
+  video: ["seedance_2_5", "happy_wan", "kling4_0", "kling_video_edit"],
 };
+// 처음 고른 모델(Jay 2026-12-10). 그 그룹 '사용 모델'에 없으면 목록에서 쓸 수 있는 첫 모델.
+const EDIT_DEFAULT: Record<"image" | "video", string> = { image: "nano_banana_3", video: "happy_wan" };
 const MODEL_LABELS: Record<string, string> = {
   seedream_v5_pro: "Seedream 5.0 Pro", nano_banana_pro: "Nano Banana Pro", nano_banana_flash: "Nano Banana 2",
   nano_banana_2_1: "Nano Banana 2.1", nano_banana_3: "Nano Banana 3", gpt_image_2: "GPT Image 2", gpt_image_2_5: "GPT Image 2.5",
@@ -377,8 +380,15 @@ export function PartialEditModal({
   const openingContext = useRef(captureOperationContext(workspace));
   const openingWorkspace = useRef(JSON.stringify([workspace.scope, workspace.id]));
   const editModels = EDIT_MODELS[mode];
-  const m = useModels(setError, { allowed: modelPolicy.allowed, ready: false,
-    initialType: mode, initialModel: editModels[0], costEnabled: false });
+  const editDefault = EDIT_DEFAULT[mode];
+  const m = useModels(setError, { allowed: modelPolicy.allowed, ready: false, initialType: mode,
+    initialModel: [editDefault, ...editModels].find((id) => modelAllowed(modelPolicy, id)) ?? editDefault, costEnabled: false });
+  // 회사별 탭 — 생성 탭과 같은 규칙: 열 때는 지금 모델의 회사, 탭을 누르면 그 회사.
+  const [famPick, setFamPick] = useState<ModelFamily | null>(null);
+  const families = [...new Set(editModels.map((id) => modelFamily(id)!))];
+  const curFamily = modelFamily(m.model);
+  const activeFamily = famPick ?? curFamily ?? families[0];
+  const shownModels = editModels.filter((id) => modelFamily(id) === activeFamily);
   const blockedMessage = submitBlockMessage(modelPolicy, m.model, editLabel);
   const paramsReady = !m.paramsLoading && m.paramsModel === m.model && m.params.length > 0;
   // 비율은 이미지 모델만 — 영상 편집은 원본 영상의 화면을 그대로 고친다(편집 모델에 비율을 주면 화면을 다시 짠다).
@@ -1263,23 +1273,32 @@ export function PartialEditModal({
                       <div className="sl-chip-wrap">
                         <button type="button" className={"sl-chip" + (menu === "model" ? " active" : "")} title="수정 모델" aria-label="수정 모델"
                           aria-haspopup="listbox" aria-expanded={menu === "model"} disabled={submitting}
-                          onClick={() => setMenu(menu === "model" ? null : "model")}>
-                          <span className="sl-dot" />
+                          onClick={() => { setFamPick(null); setMenu(menu === "model" ? null : "model"); }}>
+                          {curFamily ? <ModelFamilyIcon family={curFamily} className="sl-chip-ic" /> : <span className="sl-dot" />}
                           <span className="sl-chip-label">{modelLabel(m.model)}</span>
                           <span className="sl-caret">›</span>
                         </button>
                         {menu === "model" && (
                           <div className="sl-dropdown pe-menu" role="listbox" aria-label="수정 모델">
                             <div className="sl-dd-title">{isVideo ? "Video" : "Image"} Model</div>
+                            <div className="sl-fam-tabs" role="tablist" aria-label="모델 계열">
+                              {families.map((f) => (
+                                <button key={f} type="button" role="tab" aria-selected={f === activeFamily} aria-label={FAMILY_NAMES[f]} title={FAMILY_NAMES[f]}
+                                  className={"sl-fam-tab" + (f === activeFamily ? " on" : "")} onClick={() => setFamPick(f)}>
+                                  <ModelFamilyIcon family={f} />
+                                </button>
+                              ))}
+                            </div>
                             <div className="sl-dd-scroll">
-                              {editModels.map((id) => {
+                              {shownModels.map((id) => {
                                 const allowed = modelAllowed(modelPolicy, id);
                                 return (
                                   <button key={id} type="button" role="option" aria-selected={id === m.model} disabled={!allowed}
-                                    className={"sl-dd-item pe-dd-item" + (id === m.model ? " sel" : "") + (allowed ? "" : " blocked")}
+                                    className={"sl-dd-item has-ic pe-dd-item" + (id === m.model ? " sel" : "") + (allowed ? "" : " blocked")}
                                     onClick={() => { m.setModel(id); setMenu(null); }}>
+                                    <ModelFamilyIcon family={modelFamily(id)!} />
                                     {modelLabel(id)}
-                                    {id === editModels[0] && <span className="pe-tag">기본</span>}
+                                    {id === editDefault && <span className="pe-tag">기본</span>}
                                     {!allowed && <span className="sl-dd-lock"> 🔒</span>}
                                   </button>
                                 );
