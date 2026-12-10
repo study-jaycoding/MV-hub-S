@@ -33,7 +33,7 @@ const DRAW_TOOLS: ["select" | "pen" | "erase" | "text" | ShapeKind, string, stri
 export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNode }) {
   const {
     tool, setTool, shapeKind, setShapeKind, color, setColor, brushSize, setBrushSize, sizeText, setSizeText, applySizeText,
-    colorOpen, setColorOpen, dockRef, items, redo, undoStroke, redoStroke, clearStrokes,
+    colorOpen, setColorOpen, dockRef, items, redo, undoStroke, redoStroke, clearStrokes, canUndo,
   } = draw;
   // 굵기 숫자칸 끌기(Jay 12-10) — 누른 자리·그때 굵기. 손을 뗄 때 안 움직였으면 지금처럼 직접 친다.
   const scrub = useRef<{ x: number; y: number; start: number; moved: boolean } | null>(null);
@@ -101,7 +101,7 @@ export function DrawDock({ draw, extra }: { draw: DrawingInput; extra?: ReactNod
             onBlur={applySizeText} />
         </div>
         <span className="pe-div" />
-        <button type="button" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기" disabled={!items.length} onClick={undoStroke}>{TOOL_ICONS.undo}</button>
+        <button type="button" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기" disabled={!canUndo} onClick={undoStroke}>{TOOL_ICONS.undo}</button>
         <button type="button" title="다시 (Ctrl+Shift+Z)" aria-label="다시" disabled={!redo.length} onClick={redoStroke}>{TOOL_ICONS.redo}</button>
         <button type="button" title="전체 지우기" aria-label="전체 지우기" disabled={!items.length} onClick={clearStrokes}>{TOOL_ICONS.clear}</button>
         {extra && (

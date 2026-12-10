@@ -311,6 +311,31 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("되돌리기").click());
     expect(button("전체 지우기").disabled).toBe(true);
   });
+  it("V picks the select tool, Delete removes what is selected, and undo brings it back (Jay 12-10)", async () => {
+    localStorage.removeItem("ch.partialEdit.tool"); // 앞 시험이 남긴 도구(글자) 대신 기본 펜으로
+    await render(generation("image"));
+    const canvas = container.querySelector("canvas")!;
+    const key = (k: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+    for (let i = 0; i < 4; i += 1) await act(async () => {}); // 그림을 다 읽어 그릴 판이 생길 때까지
+    try {
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); }); // 펜 점 하나
+      expect(button("전체 지우기").disabled).toBe(false);
+      await key("v");
+      expect(button("선택").getAttribute("aria-pressed")).toBe("true");
+      await key("Delete"); // 고른 것이 없으면 아무 일도 없다
+      expect(button("전체 지우기").disabled).toBe(false);
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); });
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
+      await key("Delete");
+      expect(button("전체 지우기").disabled).toBe(true); // 지워졌다
+      expect(container.querySelector(".pe-selbox")).toBeNull();
+      expect(button("되돌리기").disabled).toBe(false); // 다 지운 뒤에도 되돌릴 수 있다
+      await act(async () => button("되돌리기").click());
+      expect(button("전체 지우기").disabled).toBe(false);
+    } finally {
+      localStorage.removeItem("ch.partialEdit.tool"); // 다음 시험은 기본 펜으로
+    }
+  });
   it("shows the thickness slider in the tool capsule and lets the number be typed or dragged (default 5, clamped to 4–120)", async () => {
     await render(generation("image"));
     const slider = container.querySelector<HTMLInputElement>('.pe-dock input[aria-label="굵기"]')!;

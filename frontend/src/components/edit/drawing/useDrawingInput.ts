@@ -73,6 +73,17 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     setSteps([]);
     setSelected([]);
   };
+  // 고른 것 지우기(Delete, Jay 12-10) — 되돌리기 한 단계. 고른 것이 없으면 false(키를 그대로 흘린다)
+  const deleteSelected = () => {
+    if (!selected.length) return false;
+    setSteps([...steps, { kind: "change", before: items }]);
+    setItems(items.filter((_, i) => !selected.includes(i)));
+    setRedo([]);
+    setSelected([]);
+    return true;
+  };
+  // 다 지운 뒤에도 지우기를 되돌릴 수 있게 — 단계가 남아 있으면 되돌리기 단추를 켠다
+  const canUndo = items.length > 0 || steps.length > 0;
   // 밖(프레임 장 바꾸기)에서 획을 바꿀 때 — 되돌리기 단계·고른 것은 그 장의 것이 아니니 비운다
   const loadItems = (list: DrawItem[]) => {
     setItems(list);
@@ -400,7 +411,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
 
   return {
     items, setItems: loadItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
-    src, selected, setSelected, selBox, marquee,
+    src, selected, setSelected, selBox, marquee, deleteSelected, canUndo,
     tool, setTool, shapeKind, setShapeKind, color, setColor, brushSize, setBrushSize,
     sizeText, setSizeText, applySizeText, colorOpen, setColorOpen, dockRef,
     annotRef, cursorRef, textDraft, setTextDraft, textDraftRef, commitText, cancelText,

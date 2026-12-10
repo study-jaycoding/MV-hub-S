@@ -146,6 +146,30 @@ it("밖에서 장을 바꾸면(영상 프레임 이동) 고른 것과 되돌리�
   expect(latest.items).toEqual([]);
 });
 
+it("고른 것만 지우고(deleteSelected), 되돌리기 한 번에 돌아온다 — 다 지워도 되돌리기 단추는 켜져 있다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60)]));
+  act(() => latest.setTool("select"));
+  let done = true;
+  act(() => { done = latest.deleteSelected(); });
+  expect(done).toBe(false); // 고른 것이 없으면 아무 일도 없다
+  expect(latest.items).toHaveLength(2);
+  click(40, 40);
+  act(() => { done = latest.deleteSelected(); });
+  expect(done).toBe(true);
+  expect(latest.items).toEqual([rect(120, 20, 160, 60)]);
+  expect(latest.selected).toEqual([]);
+  drag([1, 1], [199, 99]);
+  act(() => { latest.deleteSelected(); });
+  expect(latest.items).toEqual([]);
+  expect((container.querySelector('button[aria-label="되돌리기"]') as HTMLButtonElement).disabled).toBe(false);
+  act(() => latest.undoStroke());
+  expect(latest.items).toEqual([rect(120, 20, 160, 60)]);
+  act(() => latest.undoStroke());
+  expect(latest.items).toHaveLength(2);
+  act(() => latest.redoStroke());
+  expect(latest.items).toHaveLength(1);
+});
+
 it("다른 도구를 고르면 선택이 풀리고 상자가 사라진다", () => {
   act(() => latest.setItems([rect(20, 20, 60, 60)]));
   act(() => latest.setTool("select"));

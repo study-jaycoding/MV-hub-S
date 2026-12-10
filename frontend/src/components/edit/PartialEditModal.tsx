@@ -982,6 +982,9 @@ export function PartialEditModal({
       } else if (e.key === "]") {
         e.stopPropagation();
         setBrushSize((s) => Math.min(120, s + 8));
+      } else if (plain && e.key === "Delete" && tool === "select" && draw.deleteSelected()) {
+        e.preventDefault();
+        e.stopPropagation();
       } else if (plain && e.key.toLowerCase() === "v") {
         e.stopPropagation();
         setTool("select");
@@ -1003,7 +1006,7 @@ export function PartialEditModal({
     return () => window.removeEventListener("keydown", onKey, { capture: true });
     // 획·다시 목록·재생 상태가 바뀌면 새 값으로 다시 건다(되돌리기·다시·프레임 이동이 지금 값을 쓰게)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, items, redo, playing, videoDuration]);
+  }, [stage, items, redo, playing, videoDuration, tool, draw.selected]);
   // 닫을 수 없는 동안(제출 요청 중·감시 중)에도 Esc 는 이 창이 갖는다 — 뒤 화면으로 새지 않는다.
   // Esc 로는 창을 닫지 않는다(Jay 2026-10-28) — 그린 것·쓴 지시가 한 번에 날아가지 않게. 닫기는 X 나 생성으로만.
   //  Esc 는 이 창이 갖고(뒤 화면으로 새지 않게), 쓰던 글자 → 굵기 숫자 입력 → 열린 목록 → 색 창 순서로 하나씩만 닫는다.

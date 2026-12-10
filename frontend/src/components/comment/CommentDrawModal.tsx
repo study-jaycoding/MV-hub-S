@@ -451,6 +451,7 @@ export function CommentDrawModal({
       else if (isVideo && (e.key === "Home" || e.key === "End")) seekTo(e.key === "Home" ? 0 : duration);
       else if (e.key === "[") draw.setBrushSize((s) => Math.max(4, s - 8));
       else if (e.key === "]") draw.setBrushSize((s) => Math.min(120, s + 8));
+      else if (e.key === "Delete" && draw.tool === "select" && draw.deleteSelected()) { /* 고른 것 지우기 */ }
       else if (key === "v") draw.setTool("select");
       else if (key === "d") draw.setTool("pen");
       else if (key === "e") draw.setTool("erase");
