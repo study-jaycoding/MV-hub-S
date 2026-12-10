@@ -136,9 +136,9 @@ function nearestAspect(enumValues: string[] | undefined, w: number, h: number): 
   return best;
 }
 
-// Jay 10-28: 생성이 접수되면 창을 닫고 결과는 카드에서 본다. 창 안 기다림·결과 화면은 꺼 둔 채 남김
-// (덩어리 삭제는 확인 뒤 따로 — Jay 09-18 규칙). false 면 옛 동작.
-const CLOSE_ON_QUEUE = true;
+// Jay 10-28: 결과는 카드에서 본다 — 창 안 기다림·결과 화면(wait)은 꺼 둔 채 남김(덩어리 삭제는 확인 뒤 따로 — Jay 09-18 규칙).
+// Jay 12-10: 접수돼도 창을 닫지 않는다(그린 표시·지시문·레퍼런스 그대로 — 이어서 고쳐 다시 보낸다). true 면 옛 창 안 기다림.
+const WAIT_IN_WINDOW = false;
 
 export function PartialEditModal({
   gen,
@@ -830,9 +830,9 @@ export function PartialEditModal({
     // 계보는 references 의 source_gen_id 가 이미 만든다(서버가 reference 엣지 기록). 별도 호출 없음.
     onQueued(created); // 카드가 생겼으면 unmount 여부와 무관하게 목록에 알린다
     if (!mountedRef.current) return;
-    if (CLOSE_ON_QUEUE) {
+    if (!WAIT_IN_WINDOW) {
       flashMsg(`${editLabel} 요청을 보냈습니다 — 완료되면 라이브러리 카드에 나타납니다.`);
-      onClose();
+      setSubmitting(false);
       return;
     }
     setSubmitting(false);

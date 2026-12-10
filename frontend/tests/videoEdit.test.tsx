@@ -536,15 +536,21 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => { space(document.body); });
     expect(play).toHaveBeenCalledTimes(1); // 단추 밖이면 전처럼 재생
   });
-  it("closes once the request is queued and hands the new card to the list; a failed request keeps it open", async () => {
+  it("stays open once the request is queued (Jay 12-10) and hands the new card to the list; a failed request shows the error", async () => {
     const onClose = vi.fn();
     const show = (gen: Generation) => act(async () => root.render(<PartialEditModal gen={gen} mode="image" workspace={workspace}
       onQueued={mocks.queued} onClose={onClose} />));
     await show(generation("image")); await prompt();
-    await act(async () => (container.querySelector(".partial-edit-gen") as HTMLButtonElement).click());
+    const gen = () => container.querySelector(".partial-edit-gen") as HTMLButtonElement;
+    await act(async () => gen().click());
     expect(mocks.queued).toHaveBeenCalledWith(expect.objectContaining({ id: "result" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled(); // 창은 그대로 — 이어서 고쳐 다시 보낸다
     expect(mocks.getGeneration).not.toHaveBeenCalled(); // 창 안에서 결과를 기다리지 않는다
+    expect(container.querySelector('[aria-label="수정 지시"]')?.textContent).toBe("옷 색을 바꿔 주세요"); // 지시문 유지
+    expect(gen().disabled).toBe(false);
+    await act(async () => gen().click()); // 다시 보내면 새 요청 하나 더
+    expect(mocks.prepareCreate).toHaveBeenCalledTimes(2);
+    expect(mocks.queued).toHaveBeenCalledTimes(2);
     await act(async () => root.render(<></>));
     onClose.mockReset(); mocks.queued.mockReset();
     mocks.prepareCreate.mockReturnValue(async () => { throw new Error("offline"); });
