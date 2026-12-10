@@ -108,19 +108,29 @@ it("고른 것만 옮기고, 되돌리기·다시로 오간다 — 새로 그린
   expect(shape(0).from).toEqual({ x: 30, y: 25 });
 });
 
-it("모서리 손잡이는 비율 그대로, 변 손잡이는 한쪽만 늘린다(굵기는 그대로)", () => {
+it("그냥 끌면 가로·세로 따로, Shift 를 누르면 비율 그대로 — 모서리·변 모두(굵기는 그대로, Jay 12-10 A안)", () => {
   act(() => latest.setItems([rect(20, 20, 60, 60)]));
   act(() => latest.setTool("select"));
   click(40, 40); // 상자 = 17.5~62.5(굵기 반만큼 바깥)
-  drag([62.5, 62.5], [107.5, 62.5]); // 오른쪽 아래 모서리 — 가로 2배 → 세로도 2배
+  drag([62.5, 62.5], [107.5, 62.5]); // 오른쪽 아래 모서리를 옆으로 — 가로만 2배
+  expect(shape(0).from).toEqual({ x: 22.5, y: 20 });
+  expect(shape(0).to).toEqual({ x: 102.5, y: 60 });
+  expect(shape(0).size).toBe(5);
+  act(() => latest.undoStroke());
+  click(40, 40);
+  drag([62.5, 62.5], [107.5, 62.5], { shiftKey: true }); // Shift + 모서리 — 세로도 2배
   expect(shape(0).from).toEqual({ x: 22.5, y: 22.5 });
   expect(shape(0).to).toEqual({ x: 102.5, y: 102.5 });
-  expect(shape(0).size).toBe(5);
   act(() => latest.undoStroke());
   click(40, 40);
   drag([62.5, 40], [107.5, 40]); // 오른쪽 변 — 가로만
   expect(shape(0).from).toEqual({ x: 22.5, y: 20 });
   expect(shape(0).to).toEqual({ x: 102.5, y: 60 });
+  act(() => latest.undoStroke());
+  click(40, 40);
+  drag([62.5, 40], [107.5, 40], { shiftKey: true }); // Shift + 변 — 세로도 2배(가운데 기준)
+  expect(shape(0).from).toEqual({ x: 22.5, y: 0 });
+  expect(shape(0).to).toEqual({ x: 102.5, y: 80 });
 });
 
 it("글자는 세로 배율만큼 커진다", () => {
