@@ -104,7 +104,7 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 
 describe("video edit reuses annotation UI", () => {
   it("sends the original video and exactly one flattened frame with time in the prompt (Kling 3.0 Omni Edit)", async () => {
-    mocks.model = "kling_video_edit"; // 12-10 까지 기본 — 지금 기본은 Happy Wan
+    mocks.model = "kling_video_edit"; // 12-10 까지 기본 — 지금 기본은 Seedance 2.5
     await render(); await prompt();
     await scrubTo(30);
     expect(scrub().getAttribute("aria-valuenow")).toBe("1.5");
@@ -134,7 +134,7 @@ describe("video edit reuses annotation UI", () => {
       references: [{ type: "image", file_path: "source.png" }] });
     expect(mocks.uploadCapture).not.toHaveBeenCalled();
   });
-  it("groups the edit models by company like the prompt bar — Nano Banana 3 and Happy Wan are the defaults (Jay 12-10)", async () => {
+  it("groups the edit models by company like the prompt bar — Nano Banana 3 and Seedance 2.5 are the defaults (Jay 12-10)", async () => {
     const tabs = () => [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute("aria-label"));
     const names = () => [...container.querySelectorAll('[role="option"]')].map((option) => option.textContent);
     await render(generation("image"));
@@ -148,10 +148,12 @@ describe("video edit reuses annotation UI", () => {
     expect(mocks.setModel).toHaveBeenCalledWith("gpt_image_2");
     await act(async () => root.render(<></>));
     await render();
-    expect(button("수정 모델").textContent).toBe("Happy Wan · Edit video›");
+    expect(button("수정 모델").textContent).toBe("Seedance 2.5 · Edit video›");
     await act(async () => button("수정 모델").click());
     expect(tabs()).toEqual(["Seedance", "Happy Wan", "Kling"]);
-    expect(names()).toEqual(["Happy Wan · Edit video기본"]);
+    expect(names()).toEqual(["Seedance 2.5 · Edit video기본"]);
+    await act(async () => button("Happy Wan").click());
+    expect(names()).toEqual(["Happy Wan · Edit video"]);
     await act(async () => button("Kling").click());
     expect(names()).toEqual(["Kling 4.0 · Edit video", "Kling 3.0 Omni Edit"]);
   });

@@ -63,7 +63,7 @@ const EDIT_MODELS: Record<"image" | "video", string[]> = {
   video: ["seedance_2_5", "happy_wan", "kling4_0", "kling_video_edit"],
 };
 // 처음 고른 모델(Jay 2026-12-10). 그 그룹 '사용 모델'에 없으면 목록에서 쓸 수 있는 첫 모델.
-const EDIT_DEFAULT: Record<"image" | "video", string> = { image: "nano_banana_3", video: "happy_wan" };
+const EDIT_DEFAULT: Record<"image" | "video", string> = { image: "nano_banana_3", video: "seedance_2_5" };
 const MODEL_LABELS: Record<string, string> = {
   seedream_v5_pro: "Seedream 5.0 Pro", nano_banana_pro: "Nano Banana Pro", nano_banana_flash: "Nano Banana 2",
   nano_banana_2_1: "Nano Banana 2.1", nano_banana_3: "Nano Banana 3", gpt_image_2: "GPT Image 2", gpt_image_2_5: "GPT Image 2.5",
