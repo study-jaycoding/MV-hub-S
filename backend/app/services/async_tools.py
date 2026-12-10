@@ -13,11 +13,14 @@ import contextlib
 import anyio
 
 
-async def to_thread_non_abandon(func, /, *args, **kwargs):
+async def to_thread_non_abandon(func, /, *args, on_cancel=None, **kwargs):
     worker = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
+        if on_cancel is not None:
+            with contextlib.suppress(Exception):
+                on_cancel()  # 알림 실패도 스레드 정리 대기를 생략하지 않는다.
         # AnyIO의 지속 취소가 대기를 헛돌게 하지 않는다. 직접 task.cancel()은
         # 여전히 들어오므로 asyncio.shield도 유지해 스레드보다 먼저 정리하지 않는다.
         with anyio.CancelScope(shield=True):

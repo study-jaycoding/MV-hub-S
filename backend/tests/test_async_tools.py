@@ -16,6 +16,24 @@ from app.services.async_tools import to_thread_non_abandon
 
 
 class ToThreadNonAbandonTests(unittest.TestCase):
+    def test_cancel_callback_failure_still_waits_for_worker(self):
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def worker():
+            started.set()
+            release.wait(3)
+            finished.set()
+        def notify():
+            release.set()
+            raise RuntimeError("notification failed")
+        async def scenario():
+            task = asyncio.create_task(to_thread_non_abandon(worker, on_cancel=notify))
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(finished.is_set())
+        asyncio.run(scenario())
+
     def test_cancellation_waits_for_thread_completion(self):
         started = threading.Event()
         finished = threading.Event()

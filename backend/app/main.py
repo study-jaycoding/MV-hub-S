@@ -102,6 +102,7 @@ from .routers import (
     mcp,
     mcp_adapter,
     mcp_v2,
+    mvboard,
     notifications,
     projects,
     publish,
@@ -863,6 +864,7 @@ app.include_router(clean_feed.router)  # 편집 탭 클린 피드 전용 창(로
 app.include_router(app_windows.router)  # 별도 창(Assets·관리)을 앱 창 위로(로컬 허브 — 이 PC 만)
 app.include_router(mcp.router)
 app.include_router(mcp_adapter.router)
+app.include_router(mvboard.router)
 app.include_router(mcp_v2.router)
 from .services.agent_chat import enabled as agent_chat_enabled  # noqa: E402 - 라우터 등록 바로 앞에서만 쓴다
 

@@ -3,6 +3,8 @@
 // 로컬 보관)는 불필요 → 제거. '구성(compose)' 탭도 숨김(기능은 유지, 진입만 비활성).
 import { useEffect, useId, useState } from "react";
 import { api } from "../api";
+import { mvboardApi, useMvboardStatus } from "../lib/mvboard";
+import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import type { Filters, WorkspaceContext } from "../types";
 import type { ProviderIdentity } from "../lib/accountIdentity";
 import { AGENT_CHAT_FEATURE, hubHasFeature } from "../lib/hubFeatures";
@@ -75,6 +77,7 @@ export function TopBar({
   onToggleAgent,
 }: Props) {
   const t = useT();
+  const { status: boardStatus } = useMvboardStatus("local");
   // 제공자 신원 — CLI account status 이메일에서 잡힌 표시이름(계정 메뉴 표시용).
   const [provider, setProvider] = useState<ProviderIdentity | null>(null);
   useEffect(() => {
@@ -125,6 +128,9 @@ export function TopBar({
           {t("캔버스")}
           {canvasFloating && <CanvasFloatIcon className="tab-float-ic" />}
         </button>
+        {boardStatus?.local && !boardStatus.local.damaged && <button title="MV Board — 따로 창 열기" onClick={() => {
+          void mvboardApi.launch().catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"));
+        }}>Board <CanvasFloatIcon className="tab-float-ic" /></button>}
       </nav>
 
       {/* 좌(로고·탭) ↔ 우(검색·Assets·계정) 분리 */}

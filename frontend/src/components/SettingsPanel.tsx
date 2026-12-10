@@ -4,6 +4,7 @@
 //  · 단축키(변경은 별도 플로팅 창 ShortcutsWindow)
 //  · 생성물 점검(HF 최신분 동기화·삭제물 확인) + 100건 밖 과거 전체 MCP 백필
 import { useEffect, useRef, useState } from "react";
+import { MvboardSettings } from "./settings/MvboardSettings";
 import {
   FOLDER_TREE_THEMES,
   loadAccent,
@@ -166,6 +167,7 @@ export function SettingsPanel({
   const [comfySummary, setComfySummary] = useState("");
   const [unresolvedSummary, setUnresolvedSummary] = useState("");
   const [mcpSummary, setMcpSummary] = useState("");
+  const [mvboardSummary, setMvboardSummary] = useState("상태 확인 중");
   const [transferWaiting, setTransferWaiting] = useState<number | null>(null); // 자료 관리 '전송 대기' 숫자
   // 백업 현황 — 창을 열 때, [지금 백업]·보관 양을 바꾼 뒤 다시 읽는다.
   const refreshBackupContinuity = () => {
@@ -779,7 +781,7 @@ export function SettingsPanel({
           </SettingsGroup>
 
           <SettingsGroup title={t("외부 프로그램")}
-            summary={["Slack", "ComfyUI", "DaVinci Resolve", ...(onOpenMcp ? ["MCP"] : [])].join(" · ")}
+            summary={["Slack", "ComfyUI", "DaVinci Resolve", "MV Board", ...(onOpenMcp ? ["MCP"] : [])].join(" · ")}
             open={openGroups.external} onToggle={() => toggleGroup("external")}>
             <SettingsFold title={t("Slack 알림")} summary={slackSummary} hideFirstTitle>
               <SlackNotificationSection onSummary={setSlackSummary} />
@@ -814,6 +816,9 @@ export function SettingsPanel({
             {onOpenMcp && <SettingsFold title={t("MV·MCP 연결")} summary={mcpSummary} hideFirstTitle>
               <McpQuickConnect onSummary={setMcpSummary} onOpenWindow={() => { onClose(); onOpenMcp(); }} />
             </SettingsFold>}
+            <SettingsFold title="MV Board" summary={mvboardSummary} hideFirstTitle>
+              <MvboardSettings onSummary={setMvboardSummary} />
+            </SettingsFold>
           </SettingsGroup>
 
           <ReleaseUpdateSettingsSection

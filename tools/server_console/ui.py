@@ -27,6 +27,7 @@ from . import (account_rows, actions, activity, backup, comfy_key, console_stage
 from . import main as main_boot
 from .slack import SlackPage
 from .hf_org_usage import HfOrgUsagePage
+from . import mvboard_stage
 
 BG, BG2, PANEL, PANEL2 = "#08090a", "#0c0e10", "#121316", "#181a1e"
 TEXT, MUTED, MUTED2, LIME, INK = "#f3f4f6", "#8b909c", "#5f6573", "#c4e84a", "#131806"
@@ -44,7 +45,7 @@ SERVER_COLORS = {"ok": LIME, "switching": AMBER, "starting": AMBER, "maintenance
 JOB_TERMINAL = ("finished", "refused", "check_needed", "runner_error")
 NAV = (("status", "상태·로그"), ("intake", "생성 접수"), ("power", "켜기·끄기"), ("backup", "DB·백업"),
        ("accounts", "계정 정리"), ("comfykey", "Comfy 키"), ("hforg", "힉스필드 키"), ("slack", "Slack"), ("update", "업데이트"), ("release", "릴리스"), ("mcp", "MCP 관리"),
-       ("address", "서버 주소"), ("move", "서버 이사"))
+       ("mvboard", "MV Board"), ("address", "서버 주소"), ("move", "서버 이사"))
 # 로그 탭 위의 표(activity.read_activity 의 키·제목·칸). 칸 = (키, 머리글, 너비)
 TABLES = {
     "generation": ("generations", "최근 생성 — 작업자 PC 가 보낸 정보(프롬프트는 안 보임)",
@@ -209,6 +210,8 @@ class App:
         self.release_busy = False
         self.release_due = False
         self.mcp_busy = False
+        self.mvboard_busy = False
+        self.mvboard_view = {"rows": []}
         self.mcp_view: dict = {"rows": []}
         self.address_view: dict | None = None
         self.address_busy = False
@@ -291,7 +294,7 @@ class App:
                     "power": self._build_power_page, "backup": self._build_backup_page,
                     "accounts": self._build_accounts_page, "comfykey": self._build_comfy_key_page,
                     "address": self._build_address_page, "update": self._build_update_page,
-                    "release": self._build_release_page, "mcp": self._build_mcp_page, "move": self._build_move_page}
+                    "release": self._build_release_page, "mcp": self._build_mcp_page, "mvboard": self._build_mvboard_page, "move": self._build_move_page}
         for key, label in NAV:
             if key not in builders:  # 아직 만들지 않은 화면은 이름만
                 tk.Label(self.nav, text=f"{label}  · 다음 단계", bg=BG2, fg=MUTED2, font=("Malgun Gothic", 10),
@@ -342,6 +345,8 @@ class App:
             self._show_power()
         if key == "mcp":
             self._mcp_request("view")
+        if key == "mvboard":
+            self._mvboard_request("view")
 
     def _header(self, page: tk.Frame, title: str) -> tk.Frame:
         head = tk.Frame(page, bg=BG2)
@@ -2060,6 +2065,109 @@ class App:
         self.mcp_note.configure(text=error or result["note"], fg=AMBER if error else LIME)
         self._mcp_selection()
 
+    def _build_mvboard_page(self, page: tk.Frame) -> None:
+        self._header(page, "MV Board — 버전 목록")
+        body = tk.Frame(page, bg=BG)
+        body.pack(fill="both", expand=True, padx=16, pady=12)
+        tk.Label(body, text="빌드 PC가 올린 후보 중 하나를 골라 팀에 공개합니다. 팀원은 설정 ▸ 외부 프로그램 ▸ MV Board에서 설치합니다.",
+                 bg=BG, fg=MUTED, font=FONT, wraplength=920, justify="left").pack(anchor="w")
+        self.mvboard_buttons = []
+        refresh = self._button(body, "목록 새로고침", lambda: self._mvboard_request("view"))
+        refresh.pack(anchor="w", pady=10)
+        self.mvboard_buttons.append(refresh)
+        self.mvboard_tree = ttk.Treeview(body, columns=("version", "uploaded_at", "size", "verified", "state"),
+                                        show="headings", selectmode="browse", style="Console.Treeview", height=10)
+        for name, label, width in (("version", "버전", 180), ("uploaded_at", "올린 날", 170), ("size", "크기", 110), ("verified", "설치 정보", 110), ("state", "상태", 120)):
+            self.mvboard_tree.heading(name, text=label)
+            self.mvboard_tree.column(name, width=width)
+        self.mvboard_tree.pack(fill="both", expand=True)
+        self.mvboard_tree.bind("<<TreeviewSelect>>", lambda _event: self._mvboard_selection())
+        self.mvboard_source = tk.Label(body, text="게시 위치: 미확인", bg=BG, fg=MUTED, font=FONT, wraplength=920, anchor="w")
+        self.mvboard_source.pack(fill="x", pady=8)
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x")
+        for label, action in (("선택 버전 팀에 공개", "publish"), ("직전 공개로 되돌리기", "rollback")):
+            button = self._button(row, label, lambda a=action: self._mvboard_request(a), primary=action == "publish")
+            button.pack(side="left", padx=(0, 8))
+            self.mvboard_buttons.append(button)
+        self.mvboard_note = tk.Label(body, text="", bg=BG, fg=MUTED, font=FONT, wraplength=920, anchor="w")
+        self.mvboard_note.pack(fill="x", pady=8)
+        tk.Label(body, text="서버 공개 되돌리기 ≠ PC 설치 되돌리기\n공개판을 바꿔도 이미 설치한 PC는 그대로입니다. PC에서 직접 설치·되돌리기를 선택하세요.\n"
+                           "목록은 설치 정보만 확인하고 ZIP은 공개 직전에 검사합니다. 올린 날은 설치 정보 파일의 수정 시각입니다.",
+                 bg=BG, fg=AMBER, font=FONT, justify="left", wraplength=920).pack(anchor="w")
+        self._mvboard_selection()
+
+    def _mvboard_selection(self):
+        selected = self.mvboard_tree.selection()
+        row = next((item for item in self.mvboard_view.get("rows", []) if selected and item["version"] == selected[0]), None)
+        enabled = not self.mvboard_busy and not self.mvboard_view.get("error")
+        self.mvboard_buttons[1].configure(state="normal" if enabled and row else "disabled")
+        self.mvboard_buttons[2].configure(state="normal" if enabled and self.mvboard_view.get("previous") else "disabled")
+        return row
+
+    def _mvboard_request(self, action):
+        if self.mvboard_busy:
+            return
+        if action != "view" and self.session is None:
+            self.require_login(lambda: self._mvboard_request(action))
+            return
+        row = self._mvboard_selection()
+        snapshot = dict(self.mvboard_view)
+        if action != "view":
+            if snapshot.get("error") or (action == "publish" and row is None) or (action == "rollback" and not snapshot.get("previous")):
+                return
+            text = f"{row['version']} 판을 팀에 공개합니다." if action == "publish" else "직전 팀 공개판으로 되돌립니다."
+            if not messagebox.askokcancel("MV Board 공개 확인", text + "\n이미 설치된 PC는 바뀌지 않습니다.", parent=self.root):
+                return
+        self.mvboard_busy = True
+        for button in self.mvboard_buttons:
+            button.configure(state="disabled")
+        self.mvboard_note.configure(text="파일 확인 중" if action == "view" else "공개 정보 변경 중", fg=BLUE)
+        threading.Thread(target=self._mvboard_worker, args=(action, row, snapshot, self.session), daemon=True).start()
+
+    def _mvboard_worker(self, action, row, snapshot, session):
+        result = {"view": None, "error": "", "note": "목록을 확인했습니다"}
+        try:
+            if action != "view":
+                if session is None or self.session is not session:
+                    raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                server_api.read_intake(session.server, session.token)
+                if self.session is not session:
+                    raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                def authorize():
+                    if self.session is not session:
+                        raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                    server_api.read_intake(session.server, session.token)
+                    if self.session is not session:
+                        raise ValueError("관리자 계정이 바뀌었습니다. 다시 실행하세요")
+                mvboard_stage.publish(self.inst, row, snapshot, session.email, rollback=action == "rollback", before_commit=authorize)
+                result["note"] = "팀 공개판을 바꿨습니다. 이미 설치된 PC는 그대로입니다"
+            result["view"] = mvboard_stage.view(self.inst)
+        except server_api.AuthExpired as exc:
+            result.update(error=str(exc), auth_expired=True)
+        except (OSError, ValueError, server_api.ServerError) as exc:
+            result["error"] = str(exc)
+        except Exception:
+            result["error"] = "MV Board 작업 결과를 확인하지 못했습니다. 목록을 다시 확인하세요"
+        self._put(("mvboard_result", session, result))
+
+    def _on_mvboard_result(self, session, result):
+        self.mvboard_busy = False
+        if result.get("auth_expired") and self.session is session:
+            self.logout()
+        # 다른 관리자 세션으로 바뀐 뒤 도착한 이전 응답은 적용하지 않는다.
+        if self.session is session:
+            if result.get("view") is not None:
+                self.mvboard_view = result["view"]
+                self.mvboard_tree.delete(*self.mvboard_tree.get_children())
+                for row in self.mvboard_view["rows"]:
+                    self.mvboard_tree.insert("", "end", iid=row["version"], values=(row["version"], row["uploaded_at"], f"{row['size'] / 1024 ** 2:.1f} MB", "통과", row["state"]))
+                self.mvboard_source.configure(text="게시 위치: " + (self.mvboard_view.get("source") or "릴리스 화면에서 폴더를 설정하세요"))
+            error = result.get("error") or self.mvboard_view.get("error")
+            self.mvboard_note.configure(text=error or result["note"], fg=AMBER if error else LIME)
+        self.mvboard_buttons[0].configure(state="normal")
+        self._mvboard_selection()
+
     def _build_update_page(self, page: tk.Frame) -> None:
         self._header(page, "업데이트(서버 Git)")
         body = tk.Frame(page, bg=BG)
@@ -2485,6 +2593,8 @@ class App:
             self._on_login(item[1])
         elif kind == "mcp_result":
             self._on_mcp_result(item[1], item[2])
+        elif kind == "mvboard_result":
+            self._on_mvboard_result(item[1], item[2])
         elif kind == "intake_plan":
             self._on_intake_plan(item[1], item[2], item[3])
         elif kind == "side_refused":
