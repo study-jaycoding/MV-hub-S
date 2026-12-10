@@ -1,75 +1,114 @@
 // View 노드 재생 — 연결된 생성물(영상/이미지)들을 순서대로 이어 '끊김없이 연속 재생'하는 타임라인 플레이어.
-//  · 별도 영상 파일을 하나로 합치지 않고, <video> 를 클립 순서대로 재생하며 '가상 타임라인'(이전 클립 길이 합
-//    + 현재 위치)으로 재생헤드·스크러버를 계산한다. 이미지 클립은 IMG_DUR 초 동안 정지화면으로 재생.
-//  · 편집(트리밍/클립 이동)은 범위 밖 — 재생·미리보기 중심.
+//  · 별도 영상 파일을 하나로 합치지 않고, <video> 를 클립 순서대로 재생하며 '가상 타임라인'(앞 조각 길이 합
+//    + 현재 위치)으로 재생헤드·스크러버를 계산한다. 이미지 클립은 정한 길이(기본 3초) 동안 정지화면으로 재생.
+//  · 길이 조절(Jay 2026-12-10 시안 v5): Time(총 길이) · 클립 오른쪽 끝 끌기·숫자 · ↻ 반복/멈춤 · 배속(미리보기만).
+//    길이 규칙은 lib/viewTiming 한 곳 — [다운로드] 합치기도 같은 길이를 받는다. 정한 값은 View 카드(viewTiming)에 남는다.
 import { activationKeyOwned, useModalFocus } from "../../lib/keyGate";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { addWindowMouseDrag, removeWindowMouseDrag } from "../../lib/windowDrag";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flashMsg } from "../../lib/flash";
-import { CloseIcon, FrameCornersIcon } from "../common/ViewIcons";
+import { CloseIcon, FrameCornersIcon, LoopIcon } from "../common/ViewIcons";
 import { HttpError } from "../../lib/http";
+import type { SceneViewTiming } from "../../lib/scenes";
+import {
+  IMG_DUR, clampLen, cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, timecode as tc, videoLocal,
+} from "../../lib/viewTiming";
 
 export interface TimelineClip {
   url: string;
   type: "image" | "video" | "audio";
   name?: string;
   thumb?: string | null;
+  key?: string; // 길이 저장 열쇠(결과 id · Comfy 출력 주소). 없으면 url
 }
 
-const IMG_DUR = 3; // 이미지 클립 기본 길이(초)
-const FPS = 30; // 타임코드 프레임 기준(HH:MM:SS:FF)
-
-// HH:MM:SS:FF 타임코드.
-function tc(t: number): string {
-  if (!isFinite(t) || t < 0) t = 0;
-  const p2 = (n: number) => String(n).padStart(2, "0");
-  const h = Math.floor(t / 3600);
-  const m = Math.floor((t % 3600) / 60);
-  const s = Math.floor(t % 60);
-  const f = Math.floor((t - Math.floor(t)) * FPS);
-  return `${p2(h)}:${p2(m)}:${p2(s)}:${p2(f)}`;
+// 다운로드에 싣는 길이 — 길이를 건드린 View 만 보낸다(안 건드리면 지금과 같은 합치기). null 칸 = 원래 길이
+export interface TimelineDownloadPlan {
+  durs: (number | null)[];
+  total?: number;
+  loop: boolean;
 }
+
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+const clipKey = (c: TimelineClip) => c.key || c.url;
+const KIND: Record<TimelineClip["type"], string> = { image: "IMG", video: "VID", audio: "AUD" };
 
 export function ViewTimeline({
   clips,
   onClose,
   onDownload,
+  timing: savedTiming,
+  onTimingChange,
 }: {
   clips: TimelineClip[];
   onClose: () => void;
-  onDownload?: (srcs: string[], name: string) => Promise<void>;
+  onDownload?: (srcs: string[], name: string, plan?: TimelineDownloadPlan) => Promise<void>;
+  timing?: SceneViewTiming; // 처음 값 — 창 안에서 바꾼 값은 onTimingChange 로 카드에 남긴다
+  onTimingChange?: (timing: SceneViewTiming | undefined) => void;
 }) {
-  const [durations, setDurations] = useState<number[]>(() =>
-    clips.map((c) => (c.type === "image" ? IMG_DUR : 0)),
-  );
+  const [naturals, setNaturals] = useState<number[]>(() => clips.map((c) => (c.type === "image" ? IMG_DUR : 0)));
+  const [timing, setTiming] = useState<SceneViewTiming>(() => savedTiming || {});
   const [idx, setIdx] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [clipTime, setClipTime] = useState(0);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
+  const [speed, setSpeed] = useState(1);
+  const [speedMenu, setSpeedMenu] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [isFs, setIsFs] = useState(false); // 전체화면 여부
-  const [cycle, setCycle] = useState(0); // 클립을 처음부터 다시 시작할 때마다 증가 — 같은 클립 재시작(단일/반복) 강제 remount 용
+  const [cycle, setCycle] = useState(0); // 조각을 처음부터 다시 시작할 때마다 증가 — 같은 클립 재시작(단일/반복) 강제 remount 용
+  const [selected, setSelected] = useState<number | null>(null); // 고른 클립(아래 줄에서 숫자로 길이)
+  const [dragSpan, setDragSpan] = useState<number | null>(null); // 길이 끌기 중엔 눈금 폭을 줄이지 않는다(손잡이가 커서에서 달아나지 않게)
+  const [totalDraft, setTotalDraft] = useState<string | null>(null);
+  const [lenDraft, setLenDraft] = useState<string | null>(null);
   const vtlRef = useRef<HTMLDivElement>(null); // 전체화면 대상 컨테이너
   const videoRef = useRef<HTMLVideoElement>(null);
-  const seekRef = useRef<number | null>(null); // 클립 전환 후 적용할 seek 오프셋(초)
+  const seekRef = useRef<{ time: number; base: number; hold: boolean } | null>(null); // 조각 전환 후 적용할 영상 위치
+  const loopBaseRef = useRef(0); // 늘린 영상을 되풀이할 때 앞서 돈 길이
+  const holdRef = useRef(false); // 늘린 영상이 끝나 마지막 장면에 멈춰 있는 중
   const idxRef = useRef(idx);
   idxRef.current = idx;
   const playingRef = useRef(playing);
   playingRef.current = playing;
-  const durationsRef = useRef(durations);
-  durationsRef.current = durations;
   const clipTimeRef = useRef(clipTime);
   clipTimeRef.current = clipTime;
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  const naturalsRef = useRef(naturals);
+  naturalsRef.current = naturals;
+  const timingRef = useRef(timing);
+  timingRef.current = timing;
 
-  const cur = clips[idx];
+  const keys = useMemo(() => clips.map(clipKey), [clips]);
+  const lens = clipLengths(keys, naturals, timing);
+  const plan = playPlan(lens, timing.total);
+  const loop = !!timing.loop;
+  const loopRef = useRef(loop);
+  loopRef.current = loop;
+  const playRef = useRef(plan.play);
+  playRef.current = plan.play;
+  const lensRef = useRef(lens); // 0 = 아직 원래 길이를 못 읽은 영상(잘린 것과 다르다 — 건너뛰거나 자르지 않는다)
+  lensRef.current = lens;
+  const segCount = plan.play.length;
+
+  const cur = idx < clips.length ? clips[idx] : undefined; // idx === clips.length = 끝의 빈 칸(검은 화면)
+  const isGap = idx >= clips.length && idx < segCount;
   const isVideo = !!cur && (cur.type === "video" || cur.type === "audio");
-  const total = durations.reduce((a, b) => a + b, 0);
-  const before = durations.slice(0, idx).reduce((a, b) => a + b, 0);
+  const before = plan.play.slice(0, idx).reduce((a, b) => a + b, 0);
   const virtual = before + clipTime;
+  const span = Math.max(plan.span, dragSpan ?? 0);
+  const pctOf = (t: number) => (span > 0 ? (t / span) * 100 : 0);
 
-  // 비디오/오디오 길이 측정(메타데이터). 실패 시 IMG_DUR 로 폴백.
+  // 길이 바꾸기 — 화면 값은 바로, 카드 저장은 persist 일 때만(끌기 중엔 놓을 때 한 번)
+  const saveTiming = (next: SceneViewTiming, persist = true) => {
+    timingRef.current = next;
+    setTiming(next);
+    if (persist) onTimingChange?.(cleanTiming(next));
+  };
+
+  // 비디오/오디오 원래 길이 측정(메타데이터). 실패 시 IMG_DUR 로 폴백.
   useEffect(() => {
     let cancelled = false;
     clips.forEach((c, i) => {
@@ -78,7 +117,7 @@ export function ViewTimeline({
       v.preload = "metadata";
       v.onloadedmetadata = () => {
         if (cancelled) return;
-        setDurations((d) => {
+        setNaturals((d) => {
           const n = [...d];
           n[i] = isFinite(v.duration) && v.duration > 0 ? v.duration : IMG_DUR;
           return n;
@@ -86,7 +125,7 @@ export function ViewTimeline({
       };
       v.onerror = () => {
         if (cancelled) return;
-        setDurations((d) => {
+        setNaturals((d) => {
           const n = [...d];
           if (!n[i]) n[i] = IMG_DUR;
           return n;
@@ -99,61 +138,69 @@ export function ViewTimeline({
     };
   }, [clips]);
 
-  // 다음 클립으로. 마지막이면 처음(0)으로 — 기본 반복 재생(끊김없이 순환).
+  // 다음 조각으로. 마지막이면 처음으로 — 기본 반복 재생(끊김없이 순환). Time 밖으로 잘린 클립은 건너뛴다
+  //  (길이를 아직 못 읽은 영상은 잘린 것이 아니다 — 재생하면 영상 끝이 다음으로 넘긴다).
   //  cycle 을 올려 video key(idx-cycle) 를 바꿔, 같은 클립으로 되돌아가는 경우(단일 클립/반복)에도 remount·재시작되게 한다.
   const goNext = useCallback(() => {
-    const nextIdx = idxRef.current + 1 < clips.length ? idxRef.current + 1 : 0;
-    seekRef.current = 0;
+    const p = playRef.current;
+    const lns = lensRef.current;
+    let next = -1;
+    for (let k = 1; k <= p.length; k++) {
+      const j = (idxRef.current + k) % p.length;
+      if (j >= lns.length || !(lns[j] > 0 && p[j] <= 0)) {
+        next = j;
+        break;
+      }
+    }
+    if (next < 0) return;
+    seekRef.current = { time: 0, base: 0, hold: false };
+    loopBaseRef.current = 0;
+    holdRef.current = false;
     setClipTime(0);
     setCycle((c) => c + 1);
-    setIdx(nextIdx);
-  }, [clips.length]);
+    setIdx(next);
+  }, []);
 
-  // 가상 시간(vt)으로 이동 — 어느 클립의 어느 오프셋인지 찾아 seek.
+  // 가상 시간(vt)으로 이동 — 어느 조각의 어느 오프셋인지 찾아 seek. 늘린 영상 구간이면 되풀이 위치·멈춤으로 맞춘다.
   const seekTo = useCallback(
     (vt: number) => {
-      const d = durationsRef.current;
-      const tot = d.reduce((a, b) => a + b, 0);
+      const p = playRef.current;
+      const tot = p.reduce((a, b) => a + b, 0);
       if (tot <= 0) return;
-      const clamped = Math.max(0, Math.min(vt, tot));
-      let acc = 0;
-      let target = d.length - 1;
-      let off = 0;
-      for (let i = 0; i < d.length; i++) {
-        if (clamped < acc + d[i] || i === d.length - 1) {
-          target = i;
-          off = clamped - acc;
-          break;
-        }
-        acc += d[i];
-      }
-      const sameClip = target === idxRef.current;
-      setClipTime(off);
-      if (sameClip) {
+      const { index, offset } = locate(p, Math.max(0, Math.min(vt, tot)));
+      const vid = !!clips[index] && clips[index].type !== "image";
+      const local = vid ? videoLocal(offset, naturalsRef.current[index], loopRef.current) : { time: offset, base: 0, hold: false };
+      setClipTime(offset);
+      clipTimeRef.current = offset;
+      loopBaseRef.current = local.base;
+      holdRef.current = local.hold;
+      if (index === idxRef.current) {
         seekRef.current = null; // 같은 클립: 즉시 seek(대기 없음)
         const v = videoRef.current;
-        if (v && clips[target]?.type !== "image") {
+        if (v && vid) {
           try {
-            v.currentTime = off;
+            v.currentTime = local.time;
           } catch {
             /* seek 전 로드 안 됨 — 무시 */
           }
+          if (local.hold) v.pause();
+          else if (playingRef.current) void v.play().catch(() => {});
         }
       } else {
-        seekRef.current = off; // 다른 클립: remount 후 onLoadedMetadata 에서 적용
-        setIdx(target);
+        seekRef.current = local; // 다른 클립: remount 후 onLoadedMetadata 에서 적용
+        setIdx(index);
       }
     },
     [clips],
   );
 
-  // 새 클립 로드 시 seek 오프셋 적용 + 볼륨 반영 + 재생 중이면 재생.
+  // 새 클립 로드 시 seek 위치 적용 + 볼륨·배속 반영 + 재생 중이면 재생(멈춤 구간이면 그대로 둔다).
   const onLoaded = () => {
     const v = videoRef.current;
     if (!v) return;
-    if (seekRef.current != null) {
+    if (seekRef.current) {
       try {
-        v.currentTime = seekRef.current;
+        v.currentTime = seekRef.current.time;
       } catch {
         /* noop */
       }
@@ -161,69 +208,97 @@ export function ViewTimeline({
     }
     v.muted = muted;
     v.volume = volume;
-    if (playingRef.current) void v.play().catch(() => {});
+    v.playbackRate = speedRef.current;
+    if (playingRef.current && !holdRef.current) void v.play().catch(() => {});
   };
   const onTime = () => {
     const v = videoRef.current;
-    if (v) setClipTime(v.currentTime);
+    if (v && !holdRef.current) setClipTime(loopBaseRef.current + v.currentTime);
+  };
+  // 영상이 제 길이를 다 돌았다 — 정한 길이가 남았으면 되풀이(↻) 또는 마지막 장면 멈춤, 다 됐으면 다음 조각.
+  const onEnded = () => {
+    const v = videoRef.current;
+    const nat = v && isFinite(v.duration) && v.duration > 0 ? v.duration : naturalsRef.current[idxRef.current] || 0;
+    const lim = playRef.current[idxRef.current] ?? 0;
+    const reached = loopBaseRef.current + nat;
+    if (!nat || reached >= lim - 0.05) {
+      goNext();
+      return;
+    }
+    if (loopRef.current) {
+      loopBaseRef.current = reached;
+      if (v) {
+        v.currentTime = 0;
+        void v.play().catch(() => {});
+      }
+    } else {
+      holdRef.current = true; // 마지막 장면(끝난 영상)이 그대로 보인다 — 남은 시간은 아래 시계가 센다
+      clipTimeRef.current = reached;
+      setClipTime(reached);
+    }
   };
 
   // play/pause 를 현재 비디오에 반영. ★대기 중인 seek(seekRef)가 있으면 play 를 미룬다 —
   //   remount 직후 onLoaded 가 currentTime 을 맞춘 뒤 재생해야 0초부터 잠깐 재생되는 문제를 막는다.
+  //   멈춤 구간(holdRef)엔 play 하지 않는다 — 끝난 영상의 play 는 처음부터 다시 돈다.
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !isVideo) return;
     if (playing) {
-      if (seekRef.current == null) void v.play().catch(() => {});
+      if (seekRef.current == null && !holdRef.current) void v.play().catch(() => {});
     } else v.pause();
   }, [playing, isVideo, idx]);
 
-  // 볼륨/뮤트 반영.
+  // 볼륨/뮤트·배속 반영.
   useEffect(() => {
     const v = videoRef.current;
     if (v) {
       v.muted = muted;
       v.volume = volume;
+      v.playbackRate = speed;
     }
-  }, [muted, volume, idx]);
+  }, [muted, volume, speed, idx, cycle]);
 
-  // 비디오 클립 타이밍 — 재생 중엔 매 프레임 video.currentTime 을 읽어 부드럽게 갱신한다.
-  //  (onTimeUpdate 는 ~4Hz 라 타임코드 프레임 자리가 툭툭 건너뛰어 보인다 → rAF 로 매끄럽게.)
-  useEffect(() => {
-    if (!isVideo || !playing) return;
-    let raf = 0;
-    const tick = () => {
-      const v = videoRef.current;
-      if (v) setClipTime(v.currentTime);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [isVideo, playing, idx, cycle]);
-
-  // 이미지 클립 타이밍 — 재생 중이면 실시간으로 clipTime 을 늘리고, 길이를 넘기면 다음 클립으로.
+  // 조각 타이밍 — 재생 중엔 매 프레임 갱신한다(onTimeUpdate 는 ~4Hz 라 타임코드 프레임 자리가 툭툭 건너뛰어 보인다).
+  //  · 영상: video.currentTime(+되풀이로 앞서 돈 길이)을 읽는다. 정한 길이가 영상보다 짧으면 거기서 다음으로,
+  //    길거나 같으면 영상 끝(onEnded)이 되풀이·멈춤·다음을 정한다(둘이 함께 넘기면 한 조각을 건너뛴다).
+  //  · 이미지·빈 칸·멈춤 구간: 시계로 늘린다. 한 틱에 0.25초까지만 — 숨긴 탭에서는 rAF 가 멈춰, 돌아온 첫 틱이 숨어 있던 시간을 통째로 더했다(55회차).
   //  ★전환(goNext)은 setClipTime updater '밖'에서 처리한다(updater 안 부수효과는 StrictMode 중복·중복전환 위험).
-  //   clipTimeRef 로 최신값을 읽어 seek(같은 이미지 클립 내)도 이어서 반영한다.
   useEffect(() => {
-    if (isVideo || !playing || !cur) return;
-    const dur = durationsRef.current[idxRef.current] || IMG_DUR;
+    if (!playing || idx >= segCount) return;
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {
-      // 한 틱에 0.25초까지만 — 숨긴 탭에서는 rAF 가 멈춰, 돌아온 첫 틱이 숨어 있던 시간을 통째로 더했다(55회차)
-      const nt = clipTimeRef.current + Math.min(now - last, 250) / 1000;
+      const dt = (Math.min(now - last, 250) / 1000) * speedRef.current;
       last = now;
-      if (nt >= dur) {
-        setClipTime(dur); // 끝으로 고정(오버슈트 방지)
-        goNext(); // updater 밖에서 1회 전환 → 이 effect 는 정리되고 다음 클립용으로 재시작
-        return;
+      const lim = playRef.current[idxRef.current] ?? 0;
+      const v = videoRef.current;
+      if (isVideo && !holdRef.current) {
+        if (v) {
+          const t = loopBaseRef.current + v.currentTime;
+          const nat = isFinite(v.duration) && v.duration > 0 ? v.duration : naturalsRef.current[idxRef.current] || 0;
+          if (lensRef.current[idxRef.current] > 0 && t >= lim && loopBaseRef.current + nat > lim + 0.05) {
+            setClipTime(lim);
+            goNext(); // 줄인 영상 — 영상 끝을 기다리지 않는다
+            return;
+          }
+          setClipTime(t);
+        }
+      } else {
+        const t = clipTimeRef.current + dt;
+        if (t >= lim) {
+          setClipTime(lim); // 끝으로 고정(오버슈트 방지)
+          goNext(); // updater 밖에서 1회 전환 → 이 effect 는 정리되고 다음 조각용으로 재시작
+          return;
+        }
+        clipTimeRef.current = t;
+        setClipTime(t);
       }
-      setClipTime(nt);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isVideo, playing, idx, cycle, cur, goNext]); // cycle: 단일/반복 이미지 클립 재시작 시 rAF 재개
+  }, [playing, idx, cycle, isVideo, segCount, goNext]); // cycle: 단일/반복 클립 재시작 시 rAF 재개
 
   // Esc 닫기(전체화면 중엔 브라우저가 먼저 해제 — 그땐 닫지 않음) · Space 재생/정지.
   const togglePlayRef = useRef<() => void>(() => {});
@@ -255,16 +330,27 @@ export function ViewTimeline({
     else void vtlRef.current?.requestFullscreen().catch(() => {});
   };
 
-  // 타임라인 트랙 클릭/드래그로 스크럽.
+  // 배속 메뉴 — 바깥을 누르면 닫는다.
+  useEffect(() => {
+    if (!speedMenu) return;
+    const close = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest?.(".vtl-speed")) setSpeedMenu(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [speedMenu]);
+
+  // 타임라인 트랙·눈금 줄 클릭/드래그로 스크럽.
   const trackRef = useRef<HTMLDivElement>(null);
+  const spanRef = useRef(span);
+  spanRef.current = span;
   const seekAtClientX = useCallback(
     (clientX: number) => {
       const el = trackRef.current;
-      const tot = durationsRef.current.reduce((a, b) => a + b, 0);
-      if (!el || tot <= 0) return;
+      if (!el || spanRef.current <= 0) return;
       const r = el.getBoundingClientRect();
       const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
-      seekTo(f * tot);
+      seekTo(f * spanRef.current);
     },
     [seekTo],
   );
@@ -281,19 +367,98 @@ export function ViewTimeline({
     dragCleanupRef.current = up;
     addWindowMouseDrag(move, up); // 창을 떠남(Alt-Tab)·단추를 뗀 채 온 움직임에도 끝난다(lib/windowDrag) — 리스너가 남지 않게
   };
+  // 클립 오른쪽 끝 끌기 = 그 클립 길이. 놓을 때 한 번 카드에 남긴다.
+  const startResize = (e: React.MouseEvent, i: number) => {
+    e.preventDefault();
+    e.stopPropagation(); // 트랙의 스크럽으로 가지 않게
+    const el = trackRef.current;
+    if (!el || span <= 0) return;
+    const pxPerSec = el.getBoundingClientRect().width / span;
+    const startX = e.clientX;
+    const startLen = lens[i];
+    const key = keys[i];
+    let changed = false;
+    setSelected(i);
+    setLenDraft(null);
+    setDragSpan(span);
+    const move = (ev: MouseEvent) => {
+      const len = clampLen(startLen + (ev.clientX - startX) / (pxPerSec || 1));
+      const t = timingRef.current;
+      if (t.durs?.[key] === len) return;
+      changed = true;
+      saveTiming({ ...t, durs: { ...t.durs, [key]: len } }, false);
+    };
+    const up = () => {
+      removeWindowMouseDrag(move, up);
+      dragCleanupRef.current = null;
+      setDragSpan(null);
+      if (changed) saveTiming(timingRef.current);
+    };
+    dragCleanupRef.current = up;
+    addWindowMouseDrag(move, up);
+  };
 
   const togglePlay = () => setPlaying((p) => !p);
   togglePlayRef.current = togglePlay;
 
-  // 합쳐진 영상 다운로드 — 연결된 영상들을 서버에서 하나로 병합해 내려받는다.
+  // Time 칸 — 비우면 클립 합을 따른다. 못 읽은 글은 안내하고 원래 값으로.
+  const commitTotal = () => {
+    const text = totalDraft;
+    setTotalDraft(null);
+    if (text == null) return;
+    if (!text.trim()) {
+      if (timing.total != null) saveTiming({ ...timing, total: undefined });
+      return;
+    }
+    const s = parseTime(text);
+    if (s == null || !(s > 0)) {
+      flashMsg("시간을 읽지 못했습니다 — 예: 15 · 1:30 · 00:00:15:00");
+      return;
+    }
+    const total = clampLen(s);
+    if (total !== timing.total) saveTiming({ ...timing, total });
+  };
+  // 고른 클립의 길이 칸.
+  const commitLen = () => {
+    const text = lenDraft;
+    setLenDraft(null);
+    if (text == null || selected == null || !keys[selected]) return;
+    const s = parseTime(text);
+    if (s == null || !(s > 0)) {
+      flashMsg("길이를 읽지 못했습니다 — 예: 4.5");
+      return;
+    }
+    const len = clampLen(s);
+    if (len !== lens[selected]) saveTiming({ ...timing, durs: { ...timing.durs, [keys[selected]]: len } });
+  };
+  // [맞추기] — 모든 클립을 같은 비율로 늘이거나 줄여 Time 에 딱 맞춘다.
+  const canFit = timing.total != null && (plan.gap > 0 || plan.over > 0) && lens.every((l) => l > 0);
+  const fit = () => {
+    if (!canFit || timing.total == null) return;
+    const fitted = fitLengths(lens, timing.total);
+    saveTiming({ ...timing, durs: { ...timing.durs, ...Object.fromEntries(keys.map((k, i) => [k, fitted[i]])) } });
+  };
+  const toggleLoop = () => {
+    const next = !loop;
+    loopRef.current = next;
+    saveTiming({ ...timing, loop: next || undefined });
+    if (isVideo && naturals[idx] > 0 && clipTime >= naturals[idx]) seekTo(virtual); // 늘린 구간에 있으면 바로 되풀이/멈춤으로 바꿔 보인다
+  };
+
+  // 합쳐진 영상 다운로드 — 연결된 영상들을 서버에서 하나로 병합해 내려받는다(길이를 건드렸으면 그 길이대로).
   const download = async () => {
     if (!onDownload || downloading) return;
     setDownloading(true);
     try {
-      await onDownload(
-        clips.map((c) => c.url),
-        "timeline",
-      );
+      const srcs = clips.map((c) => c.url);
+      const custom = timing.total != null || Object.keys(timing.durs || {}).length > 0;
+      if (custom) {
+        await onDownload(srcs, "timeline", {
+          durs: lens.map((l) => (l > 0 ? Math.round(l * 1000) / 1000 : null)),
+          ...(timing.total != null ? { total: timing.total } : {}),
+          loop,
+        });
+      } else await onDownload(srcs, "timeline");
     } catch (e) {
       flashMsg(e instanceof HttpError ? e.detail : "영상 병합에 실패했습니다");
     } finally {
@@ -301,20 +466,29 @@ export function ViewTimeline({
     }
   };
 
-  const playheadPct = total > 0 ? (virtual / total) * 100 : 0;
+  const playheadPct = pctOf(virtual);
 
-  // 타임 눈금 — 큰 눈금(라벨)과 그 사이 작은 눈금(촘촘하게). majorStep 은 총 길이에 맞춰 정하고, 작은 눈금은 그 1/5.
-  const majorStep = (() => {
-    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
-    return steps.find((s) => (total > 0 ? total / s : 0) <= 8) ?? 600;
-  })();
-  const minorStep = majorStep / 5;
-  const rulerTicks: { t: number; major: boolean }[] = [];
-  if (total > 0) {
-    for (let k = 0; k * minorStep <= total + 0.001; k++) {
-      rulerTicks.push({ t: k * minorStep, major: k % 5 === 0 });
+  // 타임 눈금 — 큰 눈금(라벨·띠 전체 높이), 중간 눈금, 작은 눈금. majorStep 은 눈금 폭에 맞춰 정하고, 작은 눈금은 그 1/4.
+  const majorStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => (span > 0 ? span / s : 0) <= 8) ?? 600;
+  const minorStep = majorStep / 4;
+  const rulerTicks: { t: number; kind: "major" | "mid" | "minor" }[] = [];
+  if (span > 0) {
+    for (let k = 0; k * minorStep <= span + 0.001; k++) {
+      rulerTicks.push({ t: k * minorStep, kind: k % 4 === 0 ? "major" : k % 2 === 0 ? "mid" : "minor" });
     }
   }
+  const starts = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
+  const sel = selected != null && selected < clips.length ? selected : null;
+  const selDetail = (() => {
+    if (sel == null) return "";
+    const c = clips[sel];
+    const nat = naturals[sel];
+    if (c.type === "image") return `원래 ${IMG_DUR.toFixed(1)}s`;
+    if (!(nat > 0)) return "";
+    if (lens[sel] > nat + 0.05) return `원본 ${nat.toFixed(1)}s · 늘린 ${(lens[sel] - nat).toFixed(1)}s = ${loop ? "반복" : "멈춤"}`;
+    if (lens[sel] < nat - 0.05) return `원본 ${nat.toFixed(1)}s · 앞에서부터 ${lens[sel].toFixed(1)}s 만`;
+    return `원본 ${nat.toFixed(1)}s`;
+  })();
 
   return (
     <div className="vtl-backdrop" onMouseDown={onClose}>
@@ -349,25 +523,77 @@ export function ViewTimeline({
                 src={cur.url}
                 onLoadedMetadata={onLoaded}
                 onTimeUpdate={onTime}
-                onEnded={goNext}
+                onEnded={onEnded}
                 playsInline
               />
             ) : (
               <img key={`${idx}-${cycle}`} src={cur.url} alt={cur.name || ""} draggable={false} />
             )
-          ) : (
+          ) : isGap ? null : (
             <div className="vtl-empty">재생할 생성물이 없습니다</div>
           )}
         </div>
         <div className="vtl-controls">
+          <div className="vtl-tot">
+            <span className="vtl-tot-lab">Time</span>
+            <input
+              className={"vtl-tot-in" + (timing.total == null ? " auto" : "")}
+              value={totalDraft ?? tc(plan.end)}
+              title="총 길이 — 비우면 클립 합 · 예: 15 · 1:30 · 00:00:15:00"
+              spellCheck={false}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setTotalDraft(e.target.value)}
+              onBlur={commitTotal}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+            />
+            {plan.gap > 0 && <span className="vtl-chip">빈 칸 {plan.gap.toFixed(1)}s</span>}
+            {plan.over > 0 && <span className="vtl-chip over">넘침 {plan.over.toFixed(1)}s</span>}
+            {canFit && (
+              <button className="vtl-fit" title="모든 클립을 같은 비율로 늘이거나 줄여 Time 에 맞춥니다" onClick={fit}>
+                맞추기
+              </button>
+            )}
+          </div>
           <div className="vtl-center">
             <span className="vtl-time cur">{tc(virtual)}</span>
             <button className="vtl-play" title="재생/정지 (Space)" onClick={togglePlay}>
               {playing ? "❚❚" : "▶"}
             </button>
-            <span className="vtl-time total">{tc(total)}</span>
+            <span className="vtl-time total">{tc(plan.end)}</span>
           </div>
           <div className="vtl-vol">
+            <button
+              className={"vtl-pb" + (loop ? " on" : "")}
+              title={loop ? "늘린 영상: 처음부터 반복 (끄면 마지막 장면 멈춤)" : "늘린 영상: 마지막 장면 멈춤 (켜면 처음부터 반복)"}
+              aria-pressed={loop}
+              onClick={toggleLoop}
+            >
+              <LoopIcon />
+            </button>
+            <div className="vtl-speed">
+              <button className={"vtl-pb" + (speed !== 1 ? " on" : "")} title="재생 속도 (미리보기만)" onClick={() => setSpeedMenu((o) => !o)}>
+                {speed}x
+              </button>
+              {speedMenu && (
+                <div className="vtl-speed-menu">
+                  {SPEEDS.map((s) => (
+                    <button
+                      key={s}
+                      className={s === speed ? "on" : ""}
+                      onClick={() => {
+                        setSpeed(s);
+                        setSpeedMenu(false);
+                      }}
+                    >
+                      {s}x
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <span className="vtl-vsep" />
             <button className="vtl-mute" title={muted ? "음소거 해제" : "음소거"} onClick={() => setMuted((m) => !m)}>
               {muted || volume === 0 ? "🔇" : "🔊"}
             </button>
@@ -386,38 +612,97 @@ export function ViewTimeline({
           </div>
         </div>
         <div className="vtl-timeline">
-          <div className="vtl-ruler">
+          <div className="vtl-ruler" onMouseDown={onTrackDown}>
             {rulerTicks.map((tk, i) => {
-              const pct = (tk.t / total) * 100;
+              const pct = pctOf(tk.t);
               return (
-                <div
-                  key={i}
-                  className={"vtl-ruler-tick" + (tk.major ? " major" : "") + (pct > 88 ? " end" : "")}
-                  style={{ left: `${pct}%` }}
-                >
-                  {tk.major && <span className="vtl-ruler-label">{tc(tk.t)}</span>}
+                <div key={i} className={"vtl-ruler-tick " + tk.kind} style={{ left: `${pct}%` }}>
+                  {tk.kind === "major" && pct <= 91 && <span className="vtl-ruler-label">{tc(tk.t)}</span>}
                 </div>
               );
             })}
           </div>
           <div className="vtl-track" ref={trackRef} onMouseDown={onTrackDown}>
             {clips.map((c, i) => {
-              const w = total > 0 ? (durations[i] / total) * 100 : 100 / Math.max(1, clips.length);
+              const nat = naturals[i];
+              const ext = c.type !== "image" && nat > 0 && lens[i] > nat + 0.05 ? lens[i] - nat : 0;
+              const basePct = ext ? (nat / lens[i]) * 100 : 100;
               return (
                 <div
                   key={i}
-                  className={"vtl-clip" + (i === idx ? " cur" : "")}
-                  style={{ width: `${w}%` }}
+                  className={"vtl-clip" + (i === idx ? " cur" : "") + (i === sel ? " sel" : "")}
+                  style={{ left: `${pctOf(starts[i])}%`, width: `${pctOf(lens[i])}%` }}
                   title={c.name || `클립 ${i + 1}`}
+                  onMouseDown={() => {
+                    setSelected(i);
+                    setLenDraft(null);
+                  }}
                 >
-                  {c.thumb ? <img src={c.thumb} alt="" draggable={false} /> : <div className="vtl-clip-ph" />}
+                  <div className="vtl-clip-body" style={{ width: `${basePct}%` }}>
+                    {c.thumb ? <img src={c.thumb} alt="" draggable={false} /> : <div className="vtl-clip-ph" />}
+                  </div>
+                  {ext > 0 && (
+                    <div
+                      className={"vtl-clip-ext " + (loop ? "loop" : "hold")}
+                      style={{
+                        left: `${basePct}%`,
+                        // 반복 = 원래 길이마다 썸네일 한 칸씩(마지막 칸은 중간에서 끊긴다)
+                        ...(loop && c.thumb
+                          ? { backgroundImage: `url("${c.thumb.replace(/"/g, "%22")}")`, backgroundSize: `${(nat / ext) * 100}% 44px` }
+                          : {}),
+                      }}
+                    >
+                      <span>
+                        {loop ? "↻ 반복" : "❚❚ 멈춤"} {ext.toFixed(1)}s
+                      </span>
+                    </div>
+                  )}
                   <span className="vtl-clip-n">{i + 1}</span>
+                  <div className="vtl-clip-lb">
+                    <span className="vtl-clip-ty">{KIND[c.type]}</span>
+                    <span className="vtl-clip-nm">{c.name || `클립 ${i + 1}`}</span>
+                    <span className="vtl-clip-du">{lens[i].toFixed(1)}s</span>
+                  </div>
+                  <span className="vtl-clip-hdl" title="끌어서 길이 조절" onMouseDown={(e) => startResize(e, i)} />
                 </div>
               );
             })}
+            {plan.gap > 0 && (
+              <div className="vtl-gap" style={{ left: `${pctOf(plan.sum)}%`, width: `${pctOf(plan.gap)}%` }}>
+                빈 칸 {plan.gap.toFixed(1)}s
+              </div>
+            )}
+            {plan.over > 0 && <div className="vtl-over" style={{ left: `${pctOf(plan.end)}%`, width: `${pctOf(plan.over)}%` }} />}
+            {timing.total != null && <div className="vtl-endline" style={{ left: `${pctOf(plan.end)}%` }} />}
           </div>
-          {/* 재생헤드 — 줄자~트랙 전체 높이를 관통(위에 삼각형). */}
-          <div className="vtl-playhead" style={{ left: `${playheadPct}%` }} />
+          {/* 재생헤드 — 줄자~트랙 전체 높이를 관통(위에 지금 시각). */}
+          <div className="vtl-playhead" style={{ left: `${playheadPct}%` }}>
+            <span className="vtl-now">{tc(virtual)}</span>
+          </div>
+        </div>
+        <div className="vtl-foot">
+          <span className="vtl-hint">눈금 줄을 누르거나 끌면 그 시각으로 · 상자 오른쪽 끝을 끌면 길이</span>
+          {sel != null && (
+            <div className="vtl-insp">
+              고른 클립
+              <b className="vtl-insp-nm">
+                {sel + 1} · {clips[sel].name || `클립 ${sel + 1}`}
+              </b>
+              길이
+              <input
+                className="vtl-num"
+                value={lenDraft ?? lens[sel].toFixed(1)}
+                spellCheck={false}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setLenDraft(e.target.value)}
+                onBlur={commitLen}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                }}
+              />
+              s<span className="vtl-dim">{selDetail}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>

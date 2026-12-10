@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -608,11 +609,39 @@ def download_names(body: DownloadNamesIn, request: Request):
 # 공통 해상도(첫 클립 기준)로 정규화 재인코딩한 뒤 concat demuxer 로 붙인다(오디오 없으면 무음 삽입).
 MERGE_MAX_CLIPS = 30
 MERGE_IMG_DUR = 3  # 이미지 클립은 3초짜리 정지영상으로 병합(플레이어 재생과 동일)
+MERGE_MIN_LEN = 0.05
+MERGE_MAX_LEN = 3600.0  # 클립 길이·Time 상한(초) — 화면(lib/viewTiming MAX_LEN)과 같다
 
 
 class MergeReq(BaseModel):
     srcs: list[str]
     name: str = "merged"
+    # View 재생 창에서 길이를 건드렸을 때만 온다(Jay 2026-12-10) — 없으면 원래 길이(이미지 3초)로 지금과 같이 붙인다.
+    durs: Optional[list[Optional[float]]] = None  # 클립마다 길이(초). None 칸 = 원래 길이
+    total: Optional[float] = None  # Time — 클립 합보다 길면 끝에 검은 화면, 짧으면 넘친 뒤를 자른다
+    loop: bool = False  # 원래보다 늘린 영상: True = 처음부터 되풀이, False = 마지막 장면 멈춤
+
+
+def _merge_len_ok(value: Optional[float]) -> bool:
+    return value is not None and math.isfinite(value) and MERGE_MIN_LEN <= value <= MERGE_MAX_LEN
+
+
+def _merge_timing(durs: Optional[list[Optional[float]]], total: Optional[float]) -> tuple[Optional[list[Optional[float]]], float]:
+    """요청 길이 → (클립마다 넣을 길이 또는 None, 끝에 붙일 검은 화면 초). 화면 lib/viewTiming playPlan 과 같은 규칙.
+    Time 을 넘는 클립은 잘리고 다 넘친 클립은 0 이 된다(호출부가 뺀다). 서버는 원래 길이를 따로 재지 않으므로
+    Time 은 모든 클립 길이를 받았을 때만 쓴다."""
+    if durs is None:
+        return None, 0.0
+    if total is None or any(d is None for d in durs):
+        return list(durs), 0.0
+    out: list[Optional[float]] = []
+    acc = 0.0
+    for d in durs:
+        take = max(0.0, min(d, total - acc))
+        out.append(take)
+        acc += take
+    gap = total - acc
+    return out, (gap if gap > 0.01 else 0.0)
 
 
 async def _resolve_local_media(src: str) -> Optional[tuple[Path, bool]]:
@@ -666,9 +695,17 @@ def _ffprobe_wh(ffprobe: Optional[str], path: Path) -> Optional[tuple[int, int]]
         return None
 
 
-def _merge_clips_sync(items: list[tuple[Path, bool]], workdir: Path) -> Path:
+def _merge_clips_sync(
+    items: list[tuple[Path, bool]],
+    workdir: Path,
+    durs: Optional[list[Optional[float]]] = None,
+    gap: float = 0.0,
+    loop: bool = False,
+) -> Path:
     """클립들(비디오/이미지)을 공통 해상도로 정규화(재인코딩) 후 concat 으로 이어붙여 mp4 반환.
     items = [(path, is_image)]. 이미지는 MERGE_IMG_DUR 초 정지영상으로, 오디오 없으면 무음 삽입.
+    durs[i] 가 있으면 그 길이로: 이미지는 그만큼 정지, 영상은 -t 로 자르고 모자라면 loop = 되풀이(-stream_loop),
+    아니면 마지막 장면 복제(tpad)·무음 채움(apad). gap > 0 이면 끝에 검은 화면. durs 가 없으면 지금과 같은 명령.
     블로킹 — 스레드에서 호출."""
     ff = thumbs._ffmpeg_bin()
     if not ff:
@@ -686,19 +723,33 @@ def _merge_clips_sync(items: list[tuple[Path, bool]], workdir: Path) -> Path:
     norm: list[Path] = []
     for i, (p, is_image) in enumerate(items):
         out_i = workdir / f"n{i}.mp4"
+        d = durs[i] if durs else None
+        cut = ["-t", f"{d:.3f}"] if d else []  # 정한 길이에서 자른다
+        pre = ["-stream_loop", "-1"] if d and loop else []  # 늘린 영상 되풀이
+        vfi = vf + (f",tpad=stop_mode=clone:stop_duration={d:.3f}" if d and not loop else "")  # 늘린 영상 마지막 장면 멈춤
         if is_image:
-            # 정지 이미지 → MERGE_IMG_DUR 초 루프 + 무음.
-            cmd = [ff, "-y", "-loglevel", "error", "-loop", "1", "-t", str(MERGE_IMG_DUR), "-i", str(p),
+            # 정지 이미지 → MERGE_IMG_DUR 초(정한 길이가 있으면 그만큼) 루프 + 무음.
+            cmd = [ff, "-y", "-loglevel", "error", "-loop", "1", "-t", f"{d:.3f}" if d else str(MERGE_IMG_DUR), "-i", str(p),
                    *silent, "-vf", vf, "-map", "0:v", "-map", "1:a", "-shortest", *enc, str(out_i)]
         elif _ffprobe_has_audio(ffprobe, p):
-            cmd = [ff, "-y", "-loglevel", "error", "-i", str(p), "-vf", vf, "-ar", "44100", "-ac", "2", *enc, str(out_i)]
+            pad = ["-af", "apad"] if d and not loop else []  # 멈춘 동안은 무음
+            cmd = [ff, "-y", "-loglevel", "error", *pre, "-i", str(p), "-vf", vfi, *pad, "-ar", "44100", "-ac", "2",
+                   *cut, *enc, str(out_i)]
         else:
             # 오디오 없는 클립엔 무음 트랙을 붙여, 오디오 있는 클립과 concat 시 스트림 수가 맞게 한다.
-            cmd = [ff, "-y", "-loglevel", "error", "-i", str(p), *silent,
-                   "-vf", vf, "-map", "0:v", "-map", "1:a", "-shortest", *enc, str(out_i)]
+            cmd = [ff, "-y", "-loglevel", "error", *pre, "-i", str(p), *silent,
+                   "-vf", vfi, "-map", "0:v", "-map", "1:a", "-shortest", *cut, *enc, str(out_i)]
         with thumbs._FFMPEG_SEM:  # 동시 ffmpeg 프로세스 수 제한(썸네일과 공용)
             subprocess.run(cmd, check=True, capture_output=True, timeout=300)
         norm.append(out_i)
+    if gap > 0:
+        # Time 이 클립 합보다 길다 — 끝에 검은 화면 + 무음.
+        out_g = workdir / f"n{len(norm)}.mp4"
+        cmd = [ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r=30", *silent,
+               "-vf", "setsar=1,format=yuv420p", "-map", "0:v", "-map", "1:a", "-t", f"{gap:.3f}", *enc, str(out_g)]
+        with thumbs._FFMPEG_SEM:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+        norm.append(out_g)
     listfile = workdir / "list.txt"
     listfile.write_text("".join(f"file '{n.as_posix()}'\n" for n in norm), encoding="utf-8")
     out = workdir / "merged.mp4"
@@ -719,6 +770,12 @@ async def merge_videos(req: MergeReq):
     if len(req.srcs) > MERGE_MAX_CLIPS:
         # 조용히 잘라내면 일부 빠진 영상을 정상처럼 받게 되므로 명시적으로 거절.
         raise HTTPException(status_code=413, detail=f"한 번에 병합 가능한 항목은 최대 {MERGE_MAX_CLIPS}개입니다")
+    if req.durs is not None and (
+        len(req.durs) != len(req.srcs) or any(d is not None and not _merge_len_ok(d) for d in req.durs)
+    ):
+        raise HTTPException(status_code=400, detail="클립 길이가 올바르지 않습니다")
+    if req.total is not None and not _merge_len_ok(req.total):
+        raise HTTPException(status_code=400, detail="Time 이 올바르지 않습니다")
     items: list[tuple[Path, bool]] = []
     missing: list[int] = []
     for index, s in enumerate(req.srcs, start=1):
@@ -737,9 +794,15 @@ async def merge_videos(req: MergeReq):
             status_code=400,
             detail=f"불러올 수 없는 항목이 있습니다({positions}). 목록을 다시 확인해 주세요",
         )
+    lens, gap = _merge_timing(req.durs, req.total)
+    timed: dict = {}
+    if lens is not None:
+        kept = [(item, d) for item, d in zip(items, lens) if d is None or d > 0.01]  # Time 밖으로 다 넘친 클립은 뺀다
+        items = [item for item, _ in kept]
+        timed = {"durs": [d for _, d in kept], "gap": gap, "loop": req.loop}
     workdir = Path(tempfile.mkdtemp(prefix="mvhub_merge_"))
     try:
-        out = await asyncio.to_thread(_merge_clips_sync, items, workdir)
+        out = await asyncio.to_thread(_merge_clips_sync, items, workdir, **timed)
     except Exception as e:  # noqa: BLE001
         shutil.rmtree(workdir, ignore_errors=True)
         # 원본 예외(ffmpeg 경로 등)는 로그로만, 클라이언트엔 일반 메시지.

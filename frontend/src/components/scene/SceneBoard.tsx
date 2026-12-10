@@ -995,7 +995,7 @@ export function SceneBoard({
   // 두 창 모두 막이 있는 모달 — 떠 있는 동안 초점을 창 안에 둔다(lib/keyGate '모달의 초점'). 닫으면 연 자리(보드의 단추)로 돌아간다.
   const viewTextRef = useRef<HTMLDivElement>(null);
   useModalFocus(viewTextRef, !!viewTextModal);
-  const [viewTimeline, setViewTimeline] = useState<TimelineClip[] | null>(null); // View 재생 타임라인(연속 재생) 클립들
+  const [viewTimeline, setViewTimeline] = useState<{ viewId: string; clips: TimelineClip[] } | null>(null); // View 재생 타임라인(연속 재생) — 어느 View 의 클립들
   const [editTextId, setEditTextId] = useState<string | null>(null); // 편집 중인 텍스트/제목 노드(그 외엔 @토큰 알약 미리보기)
   const [tableSelection, setTableSelection] = useState<TableSelection | null>(null);
   const tableSelectionRef = useRef(tableSelection); tableSelectionRef.current = tableSelection;
@@ -2554,6 +2554,7 @@ export function SceneBoard({
           type: a.type === "video" ? "video" : "image",
           name: gen?.prompt?.slice(0, 50) || "결과",
           thumb: gen ? thumbOf(gen, 256) : null,
+          key: gid, // 재생 창 길이 저장 열쇠 — 연결 순서가 바뀌어도 그 결과에 붙는다
         });
     }
     // comfy 노드의 이미지/영상 출력물도 View 클립으로 추가(연결 순서 = 공간순).
@@ -2571,7 +2572,7 @@ export function SceneBoard({
   const playView = (viewId: string) => {
     const byId = new Map(cardsRef.current.map((c) => [c.id, c] as const));
     const clips = buildViewClips(viewId, byId, resolvePortEdges(byId, edgesRef.current));
-    if (clips.length) setViewTimeline(clips);
+    if (clips.length) setViewTimeline({ viewId, clips });
   };
   // 생성물 리스트 → 연결된 생성물 전부를 레퍼런스로 추가(하단 프롬프트 트레이). 단일 카드 @ 버튼과 동일 경로.
   //  items = 리스트가 넘기는 항목(listGenItems — ▼ 개별로 펼친 카드는 결과마다)
@@ -5541,10 +5542,12 @@ export function SceneBoard({
       {/* View 텍스트 보기 모달 — 연결된 텍스트 블록들을 순서대로 표시(+전체 복사). */}
       {viewTimeline && (
         <ViewTimeline
-          clips={viewTimeline}
+          clips={viewTimeline.clips}
           onClose={() => setViewTimeline(null)}
-          onDownload={async (srcs, name) => {
-            const blob = await api.mergeVideos(srcs, name);
+          timing={cardsRef.current.find((c) => c.id === viewTimeline.viewId)?.viewTiming}
+          onTimingChange={(timing) => commitDocument({ type: "setViewTiming", cardId: viewTimeline.viewId, timing })}
+          onDownload={async (srcs, name, plan) => {
+            const blob = await api.mergeVideos(srcs, name, plan);
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;

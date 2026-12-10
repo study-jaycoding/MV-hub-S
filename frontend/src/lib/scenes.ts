@@ -13,6 +13,7 @@ import { cleanComfyCutLinks, cleanComfyInsideLayout, cleanComfyInputRoles, clean
 import { cleanComfyPublic, publicComfyConfig, COMFY_PUBLIC_INPUT_MESSAGE, type ComfyPublic } from "./comfyWorkflow";
 export { cleanSceneComfyBindings } from "./comfyWorkflow";
 import { normalizeTableCard, type SceneTable } from "./sceneTable";
+import { cleanTiming } from "./viewTiming";
 import { STORAGE_KEYS } from "./storageKeys";
 import { getAccountNamespace } from "./accountScope";
 import { hubHasFeature } from "./hubFeatures";
@@ -190,6 +191,14 @@ export interface SceneCard {
   batchCount?: number; // 이 노드에서 한 번에 생성할 장수(배치). 노드마다 각자 관리(없으면 1). 실제 사용은 cardBatch().
   comfyCfg?: SceneComfyCfg; // comfy 노드: ComfyUI 워크플로우·파라미터·실행결과 스냅샷.
   setCfg?: SceneSetCfg; // set 노드: 생성 목적 폴더 + 생성물에 적용할 일반 등록 태그.
+  viewTiming?: SceneViewTiming; // view 노드: 재생 창에서 정한 길이(없으면 원래 길이·클립 합) — 규칙은 lib/viewTiming
+}
+
+// view 노드 재생 창의 길이 설정(Jay 2026-12-10 시안 v5). 다운로드 합치기도 이 길이를 쓴다(배속은 미리보기만이라 안 담는다).
+export interface SceneViewTiming {
+  total?: number; // Time(초). 없으면 클립 합
+  loop?: boolean; // 원래보다 늘린 영상: true = 처음부터 되풀이, 없음 = 마지막 장면 멈춤
+  durs?: Record<string, number>; // 클립 열쇠(결과 id · Comfy 출력 주소) → 길이(초). 없는 클립은 원래 길이
 }
 
 // 연결의 의미(입력 레인·색). 없으면 소스/타깃 kind 로 추론(resolveEdgeRole) — 기존 저장분 하위호환.
@@ -1118,8 +1127,14 @@ function sanitizeImportedCard(c: SceneCard): SceneCard {
     batchCount: isFiniteNum,
     comfyCfg: isPlain,
     setCfg: isPlain,
+    viewTiming: isPlain,
   });
   if (Array.isArray(out.refs)) out.refs = cleanList(out.refs, cleanRef);
+  if (isPlain(out.viewTiming)) {
+    const timing = cleanTiming(out.viewTiming);
+    if (timing) out.viewTiming = timing;
+    else delete out.viewTiming;
+  }
   if (Array.isArray(out.genIds)) out.genIds = safeIds(out.genIds);
   if (Array.isArray(out.unchecked)) out.unchecked = safeIds(out.unchecked);
   if (Array.isArray(out.listOrder)) out.listOrder = safeIds(out.listOrder);

@@ -3,8 +3,9 @@ import { PAGE_SIZE } from "../../lib/scenePages";
 import {
   sceneRefFingerprint, uid, variantIds, withoutVariants,
   type SceneCard, type SceneCardKind, type SceneEdge, type SceneEdgeRole, type SceneGroup,
-  type SceneModelCfg, type SceneRef, type SceneSetFolder,
+  type SceneModelCfg, type SceneRef, type SceneSetFolder, type SceneViewTiming,
 } from "../../lib/scenes";
+import { cleanTiming } from "../../lib/viewTiming";
 import { canConnect, collectListInputs, resolveInputSourceId, resolvePortEdges, withCollectorOrder, sceneEdgeKey, selectComfyInput, comfyBound, comfyMinCardHeight } from "../../lib/sceneEdges";
 import { CARD_H, pruneGroups } from "../../lib/sceneDerive";
 import { buildSelectedConnections } from "../../lib/sceneInteractions";
@@ -58,6 +59,8 @@ export type CanvasEditCommand =
   | { type: "toggleListSplit"; listId: string; clickedId: string; targetIds: string[] }
   | { type: "orderListResults"; listId: string; genCardId: string; orderedIds: string[] }
   | { type: "toggleListResult"; listId: string; generationId: string }
+  // View 재생 창에서 정한 길이(Time·클립 길이·반복) — undefined 면 칸을 지운다(원래 길이로)
+  | { type: "setViewTiming"; cardId: string; timing?: SceneViewTiming }
   | { type: "selectCardVariant"; cardId: string; generationId: string }
   | { type: "removeCardVariants"; cardId: string; removedIds: string[] }
   | { type: "createGroup"; id: string; cardIds: string[]; rect: SceneGroup["rect"] }
@@ -397,6 +400,11 @@ export function applyCanvasEdit(
         return { ...card, listHidden: [...hidden] };
       })) return null;
       cards = withRefs(cards); break;
+    }
+    case "setViewTiming": {
+      const timing = cleanTiming(command.timing);
+      if (!patchCard(command.cardId, ({ viewTiming: _old, ...card }) => (timing ? { ...card, viewTiming: timing } : card))) return null;
+      break;
     }
     case "selectCardVariant":
       if (!patchCard(command.cardId, card => ({ ...card, genId: command.generationId }))) return null;

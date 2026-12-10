@@ -74,6 +74,17 @@ export function FitIcon({ filled }: { filled: boolean }) {
     </svg>
   );
 }
+// 되풀이(↻) — View 재생 창의 반복 단추(Jay 2026-12-10).
+export function LoopIcon() {
+  return (
+    <svg {...TOGGLE_ICON} aria-hidden="true">
+      <path d="m17 2 4 4-4 4" />
+      <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+      <path d="m7 22-4-4 4-4" />
+      <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+    </svg>
+  );
+}
 // 화면 맞춤(네 모서리) — 캔버스 줌 막대(Jay 2026-12-01, 힉스필드식). inward = 모서리가 안쪽(재생 창 전체화면 나가기).
 export function FrameCornersIcon({ inward }: { inward?: boolean }) {
   return inward ? (
