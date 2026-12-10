@@ -323,6 +323,12 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
     pasteNRef.current = 1;
     return true;
   };
+  // 잘라내기(Ctrl+X) = 복사 + 지우기 — 원래 것이 없어졌으니 같은 장에 붙이면 비키지 않고 원래 자리
+  const cutSelected = () => {
+    if (!copySelected()) return false;
+    pasteNRef.current = 0;
+    return deleteSelected();
+  };
   const pasteClip = () => {
     const clip = clipRef.current;
     if (!clip.length) return false;
@@ -435,7 +441,7 @@ export function useDrawingInput({ src, active, onStrokeStart }: Options) {
 
   return {
     items, setItems: loadItems, redo, setRedo, undoStroke, redoStroke, clearStrokes,
-    src, selected, setSelected, selBox, marquee, deleteSelected, canUndo, copySelected, pasteClip,
+    src, selected, setSelected, selBox, marquee, deleteSelected, canUndo, copySelected, cutSelected, pasteClip,
     tool, setTool, shapeKind, setShapeKind, color, setColor, brushSize, setBrushSize,
     sizeText, setSizeText, applySizeText, colorOpen, setColorOpen, dockRef,
     annotRef, cursorRef, textDraft, setTextDraft, textDraftRef, commitText, cancelText,

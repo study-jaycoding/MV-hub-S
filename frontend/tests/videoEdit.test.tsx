@@ -311,7 +311,7 @@ describe("video edit reuses annotation UI", () => {
     await act(async () => button("되돌리기").click());
     expect(button("전체 지우기").disabled).toBe(true);
   });
-  it("V picks the select tool, Delete removes what is selected, undo brings it back, Ctrl+C/V copies (Jay 12-10)", async () => {
+  it("V picks the select tool, Delete removes what is selected, undo brings it back, Ctrl+C/V copies, Ctrl+X cuts (Jay 12-10)", async () => {
     localStorage.removeItem("ch.partialEdit.tool"); // 앞 시험이 남긴 도구(글자) 대신 기본 펜으로
     await render(generation("image"));
     const canvas = container.querySelector("canvas")!;
@@ -340,6 +340,13 @@ describe("video edit reuses annotation UI", () => {
       expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
       await key("Delete");
       expect(button("전체 지우기").disabled).toBe(false); // 원래 점은 남았다
+      // Ctrl+X — 남은 점을 잘라내면 그림이 비고, Ctrl+V 로 다시 붙는다
+      await act(async () => { pointer(canvas, "pointerdown", 10); pointer(canvas, "pointerup", 10); });
+      await ctrl("x");
+      expect(button("전체 지우기").disabled).toBe(true);
+      await ctrl("v");
+      expect(button("전체 지우기").disabled).toBe(false);
+      expect(container.querySelector(".pe-sel-tag")?.textContent).toBe("1개 고름");
     } finally {
       localStorage.removeItem("ch.partialEdit.tool"); // 다음 시험은 기본 펜으로
     }

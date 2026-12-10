@@ -199,6 +199,25 @@ it("Ctrl+C·V 복사 — 같은 장은 20px 씩 비켜 놓고, 장을 바꾸면 
   expect(tag()).toBe("1개 고름");
 });
 
+it("Ctrl+X 잘라내기 — 지우고, 같은 장에 붙이면 원래 자리 · 되돌리기 한 번에 돌아온다", () => {
+  act(() => latest.setItems([rect(20, 20, 60, 60), rect(120, 20, 160, 60)]));
+  act(() => latest.setTool("select"));
+  let ok = true;
+  act(() => { ok = latest.cutSelected(); });
+  expect(ok).toBe(false); // 고른 것이 없으면 이 창이 키를 받지 않는다
+  click(40, 40);
+  act(() => { ok = latest.cutSelected(); });
+  expect(ok).toBe(true);
+  expect(latest.items).toEqual([rect(120, 20, 160, 60)]);
+  act(() => latest.undoStroke());
+  expect(latest.items).toHaveLength(2); // 잘라낸 것이 돌아온다
+  act(() => latest.redoStroke());
+  act(() => { latest.pasteClip(); });
+  expect(latest.items).toEqual([rect(120, 20, 160, 60), rect(20, 20, 60, 60)]); // 비키지 않고 원래 자리
+  act(() => { latest.pasteClip(); });
+  expect(shape(2).from).toEqual({ x: 40, y: 40 }); // 그다음부터는 비켜 놓는다
+});
+
 it("다른 도구를 고르면 선택이 풀리고 상자가 사라진다", () => {
   act(() => latest.setItems([rect(20, 20, 60, 60)]));
   act(() => latest.setTool("select"));

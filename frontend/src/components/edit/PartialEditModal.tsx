@@ -959,8 +959,9 @@ export function PartialEditModal({
       // capture 단계 리스너라 stopPropagation 이 같은 window 의 버블 리스너를 막는다.
       // 입력창 포커스는 위에서 먼저 양보하므로 텍스트 undo·괄호 입력은 그대로다.
       const k = e.key.toLowerCase();
-      // 고른 그림 복사·붙여넣기(Jay 12-10) — 고른 것·복사해 둔 것이 없으면 키를 그대로 흘린다
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === "c" ? draw.copySelected() : k === "v" && draw.pasteClip())) {
+      // 고른 그림 복사·잘라내기·붙여넣기(Jay 12-10) — 고른 것·복사해 둔 것이 없으면 키를 그대로 흘린다
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
+        && (k === "c" ? draw.copySelected() : k === "x" ? draw.cutSelected() : k === "v" && draw.pasteClip())) {
         e.preventDefault();
         e.stopPropagation();
       } else if ((e.ctrlKey || e.metaKey) && (k === "z" || k === "y")) {
