@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: U1 Claude 독립 리뷰 635825a8 PASS · U2 독립 리뷰/격리 실측 총괄 인계
+reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS(총괄 보고) · U3 독립 리뷰/격리 실측 총괄 인계
 status: 검증 중
 updated: 2026-12-11
 touched_paths:
@@ -33,11 +33,13 @@ touched_paths:
   - frontend/src/lib/useSceneViewport.ts
   - frontend/tests/gpuScene.test.ts
   - frontend/tests/sceneZoomReraster.test.tsx
+  - frontend/src/features/canvas/gpu/gpuMode.ts
+  - frontend/tests/gpuMode.test.ts
 ---
 
-# 하나의 판 U0·U1·U2 — 구현·검증 인계
+# 하나의 판 U0·U1·U2·U3 — 구현·검증 인계
 
-최신 후속 상태는 맨 아래 「U2」 절을 따른다. U1 총괄 확인은 별도 절에 보존한다. U2 기준 HEAD는 `dd55946cd`이며 이번 변경은 아직 작업 트리다.
+최신 후속 상태는 맨 아래 「U3」 절을 따른다. U1 총괄 확인과 U2 구현 당시 기록은 보존한다. U3 기준 HEAD는 `07258ae8e`이며 U3 변경은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -345,3 +347,93 @@ npm.cmd run lint:architecture
 - `docs/status/canvas_unified_u_2026-12-11.md`
 
 `.mvhub-board.txt`에는 단계만 덧붙이며 Git 제외 상태를 유지한다. 프로젝트 계약/시험 기록이므로 이 문서에만 보존한다. 기억·볼트에는 프로젝트를 지우면 의미가 사라지는 내용이라 복사하지 않는다.
+
+## U3 — 하나의 판 모드 제거·입력 보존 복귀 (2026-12-11)
+
+owner: Codex · reviewer: 총괄의 별도 독립 리뷰 대기 · status: 검증 중 · updated: 2026-12-11.
+
+착수 시 `codex/gpu-u`, HEAD `07258ae8e`, `git status --short` 변경 0을 직접 확인했다. U2 코드 `9b5bf91e`·기록 `07258ae8`, 전체 11,046 통과·Claude `d799a4d7` PASS(높음/중간 0, 낮음 5)는 총괄 보고다. U2 격리 실측 결과는 이 구현자가 확인하지 않았으며 총괄이 별도 추가한다.
+
+작업 계약: 총괄의 좁힌 U3 요청, `codex_u_plan_reply.md` 4·5절과 정본 「모드와 자원 실패」를 따른다. 두 표식이 함께 켜진 경로의 모드 UI/사용자 전환만 없애고, 기존 내부 네 단계·실패 잠금·씬 세대·메모리 예산·측정용 읽기 렌더를 유지한다. off/GPU만 on 시험의 기존 기대값은 변경하지 않았다. 설정·팀용 기능설명서·기본값·백엔드·다른 작업실·node_modules는 수정하지 않았다. 브라우저/격리 앱/개발 서버·stage/commit을 실행하지 않았다.
+
+### 항목별 반영
+
+| 번호 | 변경과 결정 | 자동 확인 |
+|---|---|---|
+| 1 모드 UI/백틱 | `SceneBoard`의 단추와 GPU 전용 단축키 인자를 `gpuFlag && !unifiedEnabled`로 한정. 준비/확대/미지원/편집 모드 안내는 하나의 판에 노출되지 않는다. | `gpuBoardIntegration`: `U3 unified has no mode UI or backtick transition` preparing/probing/gpu 3건. 준비 중 백틱은 일반 입력처럼 준비를 잠시 취소할 수 있지만 idle 뒤 자동 재개하며 사용자 모드 잠금은 만들지 않는다. |
+| 2 사용자 상태 | `gpuMode`에 unified 정책을 전달. 하나의 판은 userDom/blockedScenes를 판단에 사용하지 않고 user-mode 이벤트·toggle/refuse를 무시한다. dom/preparing/probing/gpu는 유지한다. | `gpuMode`: `ignores user mode…`, 기존 우선순위/사용자 전환/잠금 시험. |
+| 3 준비/검사 입력 | 하나의 판은 내부 어느 단계에서도 편집 허용. 검사 통과 결과는 `probePassed`로 기억하되 입력이 바쁘면 probing에 두고 기존 idle 경계에서만 GPU로 전환한다. 같은 검사 결과를 다시 받지 않는다. 교체 렌더에서 초점 카드도 먼저 보존한다. | `gpuMode`: `a passed probe waits…`(재검사 없이 같은 token으로 전환, 중복 결과 무시). `gpuBoardIntegration`: 기존 U1 준비/검사 편집, U3 표 조합. |
+| 4 자원 실패/복귀 | 디코드 실패는 unified에서 `resource` 사유의 **전체 DOM 복귀**를 선택했다. 종류 미지원·blockedScenes·영구 잠금과 분리. 실패 카드 객체/씬을 함께 기록하고 오래된 씬 콜백을 무시한다. 해당 카드 변경/제거 또는 다른 씬으로 이동하면 자동 재준비 가능. 실패 카드가 그대로면 DOM 편집을 계속하며 강제 반복 디코드를 하지 않는다. 끔 스위치는 reducer effect 전 첫 렌더부터 DOM으로 이어 입력칸 재생성을 막는다. | `gpuMode`: scene scoped resource/recovery/lock. `gpuBoardIntegration`: 자동 복구·같은 카드 객체를 재사용한 다른 씬·늦은 알림; 표 입력 probing/gpu × decode/context-lost/slow/off 8건에서 같은 textarea·초점·한글 값 유지, 종료 저장 1회. |
+| 5 옛 읽기 덧판/머묾 | unified는 준비 단계부터 옛 onHover/hiddenId/overlayPinned 경로를 사용하지 않는다. 산 카드 hover는 표시 카메라로 즉시 판정하며 옛 휠 직후 쉼/120ms 머묾을 적용하지 않는다. GPU만 on의 덧판/120ms 시험과 측정 렌더는 유지했다. | `gpuBoardFrame`: `U3 unified hover uses the displayed camera immediately…`(타이머 0), 기존 legacy dwell/가림/핀 시험; `unifiedBoardLifecycle`·cardAtlas 회귀. |
+| 6 U2 낮음 | 아래 표 참조. | `sceneZoomReraster`, `gpuBoardIntegration` spotlight 이동/끝점. |
+
+준비 중 입력 때문에 굽기를 취소하는 기존 1초 quiet 정책은 유지한다. 이는 사용자가 편집 모드를 선택하거나 첫 입력을 기다리는 시간이 아니다. 준비/검사 중에는 기존 DOM에서 즉시 편집하며, 검사 통과 후 입력이 끝나면 재검사 없이 교체한다. 전체 DOM 복귀는 승인된 자원 실패 선택지이며 설계 방향 변경은 없다.
+
+### U2 독립 리뷰 낮음 반영
+
+| 낮음 번호 | 반영 | 근거/한계 |
+|---|---|---|
+| 1 휠·−/+ 비교 배율 | 수정 | `useSceneViewport`가 계산에 쓴 표시 카메라의 z와 결과 z를 비교. 맞춤 목표 z와 우연히 같아져도 조작을 버리지 않는다. `U3 wheel/step zoom landing on the fit target…` 2건 실패 재현 뒤 통과. off/GPU만 on은 기존 getCamera 값과 비교하므로 계산이 같다. |
+| 2 spot hit JSON 두 번 | 수정 | 색/이름·Set 크기·원소 포함 여부로 비교. 순서가 달라도 같은 hit 집합이면 참조를 유지. 기존 spotlight 이동/400장 범위 선택 회귀 통과. |
+| 3 끄는 동안 아틀라스 동기화 | 기록만 | U2의 tick/굽기 정지 정책을 유지한다. sync 정책까지 바꾸면 요청 목록/예산/새 산 카드 수명 범위가 커지므로 이번 U3에서 수정하지 않았다. |
+| 4 spotlight 연결 점 시험 | 보강 | 기존 `U2 스포트라이트 그룹 이동/drop·Escape·blur` 3건에 점 두 개가 변환된 선의 양 끝과 같은지 시작/이동 중 검사 추가. 별도 제품 로직 변경 없음. |
+| 5 시험 미포함 경로 | 기록만 | 총괄이 전달한 U2 낮음 지적으로 보존. 이번 변경 경로와 연결 점 외의 U2 시험 범위를 전면 확장하지 않았다. 총괄의 독립 리뷰/격리 실측에서 이어 확인. |
+
+### 실패 재현·최종 검증
+
+최초 추가 시험은 243통과/10실패였다. 그중 표 편집 2건은 표를 먼저 선택하지 않은 시험 자료 문제여서 제품 실패 근거로 세지 않았다. 자료를 고친 뒤 표 입력 시험은 1통과/1실패였고, probing→gpu 렌더가 textarea를 없애는 실제 손실을 확인했다. 별도 hover(1실패)·검사 입력 경계(1실패)·끔 스위치(관련 440통과/1실패)를 먼저 재현하고 수정했다. 중간의 준비 백틱 시험 1실패는 일반 키 입력도 준비를 취소하는 기존 계약에 맞춰 idle 자동 재개를 확인하도록 고쳤다. 기존 off/GPU만 on 기대는 바꾸지 않았다.
+
+| 검증 | 통과 | 실패 | 건너뜀/결과 |
+|---|---:|---:|---|
+| 관련 7파일 최종 | 441 | 0 | 0 |
+| 프런트 전체 vitest | 11,064 | 0 | 11 · 674파일 |
+| build (타입 검사 포함) | 1 | 0 | exit 0, 기존 500kB chunk 경고 |
+| lint:architecture | 1 | 0 | exit 0 |
+| check_code_map.py | 1 | 0 | 문서 1,473 / 코드 1,137 · 누락/미기재 모두 0 |
+| 줄 끝·diff 검사 | 1 | 0 | 변경 9파일 CR 0, `git diff --check` exit 0, updated=2026-12-11 |
+
+명령은 frontend에서 TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`를 지정해 실행했다. 관련 시험: `npm.cmd test -- --configLoader native --cache=false --run tests/gpuMode.test.ts tests/gpuBoardIntegration.test.tsx tests/gpuBoardFrame.test.tsx tests/sceneZoomReraster.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/cardAtlas.test.ts tests/unifiedBoardGeometry.test.ts`. 전체: `npm.cmd test -- --configLoader native --cache=false --run`. 빌드: `npm.cmd run build -- --configLoader native`. 경계: `npm.cmd run lint:architecture`.
+
+원시 로그는 승인된 임시 폴더의 `u3-red.log`, `u3-focus-red.log`, `u3-hover-red.log`, `u3-boundary-red.log`, `u3-related-final.log`, `u3-full.log`, `u3-build.log`. 최종 시험/빌드/경계 종료 코드는 모두 0이다. 기존 jsdom 미지원·의도한 chunk 404 출력은 실패 수와 구분했다. 이번 EPERM/무응답은 없었다. 새 파일/인벤토리 대상 변경이 없어 CODE_MAP·inventory 재생성은 생략. graft는 앞서 확인한 Windows 실행 정책 차단을 반복/우회하지 않았으며 색인 동기화는 미확인이다. `ponytail-review`를 읽어 실제 호출부·late callback·idle/probe·flag off 렌더 경계를 자기 검토했지만 독립 리뷰를 대신하지 않는다.
+
+### 총괄 격리 앱 실측 목록
+
+| 조건 | 확인할 결과/숫자 |
+|---|---|
+| 둘 다 on / GPU만 on / 둘 다 off | 하나의 판 모드 단추 0·백틱 전환 0·편집 거절 안내 0. 나머지 두 설정의 기존 화면/단축키/보기 전용 결과 동일. |
+| WebGL 없음/생성 실패 | 자동 DOM 복귀, 모드 안내 0. 텍스트/표/Comfy 입력의 초점·미저장 값 유지, 정상 종료 저장 1회. |
+| 느린 GPU | 검사 중앙값 >12ms 또는 10초 안 50ms 초과 3회에서 기존 페이지 잠금 유지. 새로 고침 전 재생성/재검사 반복 0. |
+| 끔 스위치 | 산 표/글/Comfy에서 한글 조합 중 끄기. 동일 입력 DOM·조합/초점/미저장 값 보존, 종료 저장 1회, 빈 판 프레임 0. |
+| 준비/검사 중 입력 | 누름/글쓰기/붙여넣기/표 칸 편집이 즉시 동작. 검사 완료는 입력 종료 경계까지 기다리며 검사 횟수 추가 0. |
+| 디코드 실패/늦은 씬 실패 | 현재 카드 실패는 DOM 편집 유지. 실패 카드 제거 후 자동 재준비. 다른 씬의 늦은 실패는 현재 판 전환 0. |
+| 반복 전환 메모리 | 준비→GPU→실패/끔→켜기 반복 시 atlas/GL 해제, 텍스처·CPU peak와 컨텍스트 수 기록. 반복마다 잔존 메모리가 누적되지 않는지 확인. 실제 메모리는 mock 시험으로 단정하지 않음. |
+| F 보간·휠/−/+·hover | 표시 배율에서 연속 조작, 목표 배율과 같아지는 입력도 중단하지 않음. 움직인 직후 산 카드 첫 입력에 옛 120ms 대기 0. |
+| U2 성능 회귀 | 2,000장, 배율 .75, CPU 1배. 순수 이동 중 `__mvhubUnifiedProbe` sceneBuilds/sceneUploads 0, 재굽기 0. spotlight 포트·선·점 위치 일치. |
+
+### Jay 결정 필요·남은 위험
+
+- 설정의 **캔버스 보기 모드** 섹션은 요청대로 유지했다. 하나의 판에서는 보기 전용/모드 전환 설명이 맞지 않으므로 팀 기본 켬 시점에 문구를 결정해야 한다.
+- GPU만 켠 사람의 옛 보기 모드 정리, 표식 통합/기본값, 팀 기본 켬은 Jay 결정이다. 팀용 사용법도 이번에 수정하지 않았다.
+- 디코드 실패는 카드 하나만 DOM에 남기는 추가 체계 대신 전체 DOM 복귀를 선택했다. 큰 씬에서는 DOM 비용이 늘지만 편집은 가능하다. 원본 자원만 바뀌고 카드 객체가 그대로인 동안에는 재시도 대신 DOM에 머무를 수 있다.
+- U2 낮음 3·5와 확정 시 CPU 전체 모델 계산/조각 수 변경 재할당 예외는 U2 기록 그대로 남는다. U3의 실측/독립 리뷰 PASS는 아직 주장하지 않는다.
+
+### 커밋 묶음 제안 — U3
+
+새 SHA 없음. stage/commit 미실행.
+
+코드: `feat(canvas): 하나의 판 모드 제거와 입력을 보존하는 자동 DOM 복귀`
+
+- `frontend/src/components/scene/SceneBoard.tsx`
+- `frontend/src/features/canvas/gpu/gpuMode.ts`
+- `frontend/src/features/canvas/gpu/GpuBoard.tsx`
+- `frontend/src/lib/useSceneViewport.ts`
+- `frontend/tests/gpuMode.test.ts`
+- `frontend/tests/gpuBoardIntegration.test.tsx`
+- `frontend/tests/gpuBoardFrame.test.tsx`
+- `frontend/tests/sceneZoomReraster.test.tsx`
+
+기록: `docs(canvas): U3 검증과 U2 낮음 반영 및 Jay 결정 항목 기록`
+
+- `docs/status/canvas_unified_u_2026-12-11.md`
+
+프로젝트 문서: 이 절에 결정·시험·미확인을 보존. 기억·볼트: 프로젝트를 지우면 의미가 사라지는 계약이므로 별도 기록 없음.
