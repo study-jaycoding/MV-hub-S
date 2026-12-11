@@ -200,8 +200,9 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     act(() => { img.dispatchEvent(new Event("load")); });
     expect(q(".mcmp-res").textContent).toBe("1920×1080");
     expect(q(".vtl-hint").textContent).toContain("그림을 누르면 크게 보기");
-    expect(q(".vtl-hint").textContent).toContain("겹쳐 비교는 같은 종류 2개를 골랐을 때");
-    expect(([...host.querySelectorAll("button")].find((b) => b.textContent === "겹쳐 비교") as HTMLButtonElement).disabled).toBe(true);
+    // 그림만 3장이면 겹쳐 비교를 누를 수 있다 — 누르면 2장을 고른다(Jay 12-11 시안 v9)
+    expect(q(".vtl-hint").textContent).toContain("겹쳐 비교를 누르면 2장을 골라 겹쳐 본다");
+    expect(([...host.querySelectorAll("button")].find((b) => b.textContent === "겹쳐 비교") as HTMLButtonElement).disabled).toBe(false);
     expect(host.querySelector(".mcmp-pxbtn")).toBeNull(); // 바뀐 픽셀은 그림 2장 겹쳐 비교에서만
   });
 });
@@ -354,5 +355,101 @@ describe("순서 바꾸기(Jay 12-11 시안 v8)", () => {
     expect(q<HTMLImageElement>(".cmp-imgwipe > img").getAttribute("src")).toBe("/a.png");
     expect([...host.querySelectorAll(".mcmp-ovgrp .mcmp-ovbtn")].map((x) => x.getAttribute("aria-label"))).toEqual(["비교 A/B", "비교 push"]);
     expect(q(".vtl-hint").textContent).toContain("⇄ = 1번·2번 바꾸기");
+  });
+});
+
+describe("그림 3장 이상 — 겹쳐 비교 2장 고르기(Jay 12-11 시안 v9)", () => {
+  const three = () =>
+    act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }, { url: "/c.png", name: "c", type: "image" }]} />));
+  const btn = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!;
+  const tileImg = (k: number) => [...host.querySelectorAll<HTMLImageElement>(".mcmp-tile img")][k];
+  const top = () => q<HTMLImageElement>(".cmp-wipetop img").getAttribute("src");
+  const bottom = () => q<HTMLImageElement>(".cmp-imgwipe > img").getAttribute("src");
+
+  it("[겹쳐 비교] = 고르기 — 칸을 누르면 A·B 로 고르고 다시 누르면 풀림, 2장째에 겹쳐 비교(이름표 = 실제 번호)", () => {
+    three();
+    act(() => btn("겹쳐 비교").click());
+    expect(q(".mcmp-pickmsg").textContent).toBe("겹쳐 볼 그림 2장을 고르세요 · 0/2");
+    expect(btn("겹쳐 비교").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(".cmp-imgwipe")).toBeNull(); // 아직 나란히
+    act(() => tileImg(2).click());
+    expect([q(".mcmp-tile.picked .mcmp-name").textContent, q(".mcmp-pickmark").textContent, q(".mcmp-pickn").textContent]).toEqual(["c", "A", "1/2"]);
+    act(() => tileImg(2).click()); // 다시 누르면 풀림
+    expect(host.querySelectorAll(".mcmp-tile.picked")).toHaveLength(0);
+    expect(document.querySelector(".cmp-lightbox, [role='dialog'][aria-label*='크게']")).toBeNull(); // 크게 보기가 열리지 않았다
+    act(() => tileImg(2).click());
+    act(() => tileImg(0).click());
+    expect(host.querySelector(".mcmp-pickbar")).toBeNull();
+    expect([top(), bottom()]).toEqual(["/c.png", "/a.png"]); // 첫 장 = A(위층)
+    expect(q(".mcmp-ovchip").textContent).toBe("A 3번");
+    act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
+    expect(q(".mcmp-ovchip").textContent).toBe("A 3번 · 1번 B");
+    expect([...host.querySelectorAll(".cmp-imgwipe .mcmp-num")].map((n) => n.textContent)).toEqual(["A · 3번", "1번 · B"]);
+    act(() => q<HTMLButtonElement>('[aria-label="A·B 바꾸기"]').click());
+    expect([top(), bottom(), q(".mcmp-ovchip").textContent]).toEqual(["/a.png", "/c.png", "A 1번 · 3번 B"]);
+  });
+
+  it("아래 '비교할 그림' 줄 — 고른 두 장은 A·B 표시, 다른 그림은 'A 로 / B 로' 로 바로 바꾼다 · 2장이면 줄 없음", () => {
+    three();
+    act(() => btn("겹쳐 비교").click());
+    act(() => tileImg(0).click());
+    act(() => tileImg(1).click());
+    const items = () => [...host.querySelectorAll(".mcmp-strip .mcmp-strip-it")];
+    expect(items().map((it) => it.querySelector(".mcmp-strip-role")?.textContent ?? "-")).toEqual(["A", "B", "-"]);
+    act(() => (items()[2].querySelector(".mcmp-strip-put button:last-child") as HTMLButtonElement).click()); // c 를 B 로
+    expect([top(), bottom(), q(".mcmp-ovchip").textContent]).toEqual(["/a.png", "/c.png", "A 1번"]);
+    act(() => (items()[1].querySelector(".mcmp-strip-put button:first-child") as HTMLButtonElement).click()); // b 를 A 로
+    expect([top(), bottom()]).toEqual(["/b.png", "/c.png"]);
+    act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }]} />));
+    act(() => btn("겹쳐 비교").click());
+    expect([host.querySelector(".mcmp-strip"), host.querySelector(".mcmp-pickbar"), top()]).toEqual([null, null, "/a.png"]); // 2장은 고르기 없이 바로
+  });
+
+  it("취소·Esc·나란히 = 고르기를 끝내고 나란히로 · 창은 닫지 않는다", () => {
+    const onClose = vi.fn();
+    act(() => root.render(<VideoCompareModal onClose={onClose} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }, { url: "/c.png", name: "c", type: "image" }]} />));
+    act(() => btn("겹쳐 비교").click());
+    act(() => tileImg(1).click());
+    act(() => btn("취소").click());
+    expect([host.querySelector(".mcmp-pickbar"), host.querySelectorAll(".mcmp-tile.picked").length, btn("나란히").getAttribute("aria-pressed")]).toEqual([null, 0, "true"]);
+    act(() => btn("겹쳐 비교").click());
+    key("Escape");
+    expect(host.querySelector(".mcmp-pickbar")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => btn("겹쳐 비교").click());
+    act(() => btn("나란히").click());
+    expect(host.querySelector(".mcmp-pickbar")).toBeNull();
+    key("Escape"); // 고르기가 아니면 Esc = 창 닫기(그대로)
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("바뀐 픽셀은 고른 두 장으로 — 이름표도 고른 번호", async () => {
+    const A = [0, 0, 0, 255, 100, 100, 100, 255];
+    const B = [0, 0, 0, 255, 200, 100, 100, 255];
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      naturalWidth = 2;
+      naturalHeight = 1;
+      url = "";
+      set src(v: string) { this.url = v; setTimeout(() => this.onload?.()); }
+      get src() { return this.url; }
+    });
+    let last = "";
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
+      drawImage: (img: { url: string }) => { last = img.url; },
+      clearRect: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(last.includes("a.png") ? A : B) }),
+      createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: () => {},
+    })) as never);
+    three();
+    act(() => btn("겹쳐 비교").click());
+    act(() => tileImg(2).click()); // A = c
+    act(() => tileImg(0).click()); // B = a
+    act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0)); });
+    expect(q(".mcmp-ovchip").textContent).toBe("1번이 3번과 다른 곳 50.0%");
+    expect(q(".cmp-imgwipe .mcmp-num.right").textContent).toBe("1번 · 바뀐 곳");
   });
 });

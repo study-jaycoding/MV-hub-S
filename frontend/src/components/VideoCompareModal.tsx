@@ -129,8 +129,9 @@ export function VideoCompareModal({
   const [pushHeld, setPushHeld] = useState(false);
   const pushRef = useRef<HTMLButtonElement>(null);
   const [splitX, setSplitX] = useState(0.5);
-  const canOverlay = videos.length === 2 && videos[0].type === videos[1].type;
-  const showOverlay = overlay && canOverlay;
+  // 그림만 3장 이상이면 [겹쳐 비교]를 누른 뒤 2장을 골라 겹친다(Jay 12-11 시안 v9). 2장이면 고르기 없이 바로.
+  const multiPick = videos.length > 2 && videos.every((v) => v.type === "image");
+  const canOverlay = (videos.length === 2 && videos[0].type === videos[1].type) || multiPick;
   // 보이는 순서(Jay 12-11 시안 v8) — 원래 순번을 자리 순으로. 길이·크기·소리·영상 요소는 원래 순번에 묶여 있어 순서만 바뀐다.
   //  저장하지 않는다(창을 다시 열면 처음 순서). 고른 미디어가 바뀌면 처음 순서로.
   const srcKey = videos.map((v) => v.url).join("\n");
@@ -138,6 +139,15 @@ export function VideoCompareModal({
   const order = orderState.key === srcKey && orderState.order.length === videos.length ? orderState.order : videos.map((_, i) => i);
   const setOrder = (next: number[]) => setOrderState({ key: srcKey, order: next });
   const slot = (i: number) => order.indexOf(i) + 1; // 자리 번호(왼쪽·위층 = 1번)
+  // 3장 이상 — 고른 두 장(원래 순번, a = 위층 A)과 고르기 단계(고른 차례). 나란히 순서와는 따로 둔다. 미디어가 바뀌면 버린다.
+  const [pairState, setPairState] = useState<{ key: string; a: number; b: number } | null>(null);
+  const [pickState, setPickState] = useState<{ key: string; picked: number[] } | null>(null);
+  const pair = multiPick && pairState?.key === srcKey ? pairState : null;
+  const picking = multiPick && pickState?.key === srcKey ? pickState.picked : null;
+  const showOverlay = overlay && canOverlay && (!multiPick || !!pair);
+  const ovA = pair ? pair.a : order[0]; // 위층(A)
+  const ovB = pair ? pair.b : order[1]; // 아래층(B)
+  const setPair = (a: number, b: number) => setPairState({ key: srcKey, a, b });
   const colsRef = useRef<HTMLDivElement>(null);
   const lanesRef = useRef<HTMLDivElement>(null);
   const [tileDrag, setTileDrag] = useState<{ from: number; to: number; x: number } | null>(null); // from·to = 자리, x = 놓일 선(칸 줄 기준 px)
@@ -148,7 +158,7 @@ export function VideoCompareModal({
   const [diff, setDiff] = useState<{ state: "busy" | "ready" | "fail"; ratio: number }>({ state: "busy", ratio: 0 });
   const diffCanvasRef = useRef<HTMLCanvasElement>(null);
   const diffPixelsRef = useRef<{ a: ImageData; b: ImageData } | null>(null);
-  const canDiff = showOverlay && videos[order[0]].type === "image";
+  const canDiff = showOverlay && videos[ovA].type === "image";
   const showDiff = diffOn && canDiff;
   // 이미지 표시 방식 — CompareModal 과 동일 키(cmpFit) 공유: 전체보기(contain, 블랙바) ↔ 꽉 채우기(cover, 크롭).
   const [fitContain, setFitContain] = useState<boolean>(() => {
@@ -365,7 +375,8 @@ export function VideoCompareModal({
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   // 라이트박스 먼저 닫기. 맨 위일 때 Esc 를 삼킨다. 겹은 앱의 틀(LazyModalShell)이 연 순간에 쥔 것을 쓴다(lib/useEscapeClose).
-  useWindowEscape(() => (zoom ? setZoom(null) : onClose()), true, true);
+  //  고르기 단계면 Esc = 고르기 취소(나란히로).
+  useWindowEscape(() => (zoom ? setZoom(null) : picking ? setPickState(null) : onClose()), true, true);
 
   // 와이프용 이미지 로드 실패 → 검증된 대체(썸네일)로 1회만 교체(컬럼 표시와 동일 규칙).
   const wipeFallback = (v: CompareVideo) => (e: SyntheticEvent<HTMLImageElement>) => {
@@ -388,11 +399,24 @@ export function VideoCompareModal({
     setSplitX(0.5);
     setPushHeld(false);
     setDiffOn(false);
+    setPickState(null);
+  };
+  // 3장 이상 — [겹쳐 비교] = 고르기 단계. 칸을 누를 때마다 고르거나 풀고, 2장째를 고르는 순간 겹쳐 비교(첫 장 = A).
+  const startPick = () => {
+    pickOverlay(false);
+    setPickState({ key: srcKey, picked: [] });
+  };
+  const togglePick = (i: number) => {
+    const cur = picking ?? [];
+    const next = cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i];
+    if (next.length < 2) return setPickState({ key: srcKey, picked: next });
+    setPair(next[0], next[1]);
+    pickOverlay(true);
   };
 
   // 바뀐 픽셀 — 켜면 두 그림을 2번 크기(긴 변 DIFF_MAX_SIDE 까지)로 읽어 둔다. 다른 주소에서 온 그림은 브라우저가 픽셀을 막아 '비교할 수 없음'.
-  const diffA = canDiff ? videos[order[0]] : null;
-  const diffB = canDiff ? videos[order[1]] : null;
+  const diffA = canDiff ? videos[ovA] : null;
+  const diffB = canDiff ? videos[ovB] : null;
   useEffect(() => {
     diffPixelsRef.current = null;
     if (!showDiff || !diffA || !diffB) return;
@@ -438,9 +462,12 @@ export function VideoCompareModal({
     setAbOn(false);
     setPushHeld(false);
   };
+  // 이름표 = 실제 자리 번호(3장 중 1·3번을 고르면 'A 1번 · 3번 B'). 2장이면 늘 1·2번.
+  const na = slot(ovA);
+  const nb = slot(ovB);
   const ovChip = showDiff
     ? diff.state === "fail" ? "이 그림은 비교할 수 없습니다" : diff.state === "busy" ? "다른 곳 찾는 중" : null
-    : pushHeld ? "B 2번" : abOn ? "A 1번 · 2번 B" : "A 1번";
+    : pushHeld ? `B ${nb}번` : abOn ? `A ${na}번 · ${nb}번 B` : `A ${na}번`;
 
   // 순서 끌기 ① 칸 번호표 ⠿ — 좌우로 끌면 놓일 자리에 라임 세로선, 놓으면 그 자리로.
   const tileDropAt = (clientX: number) => {
@@ -534,13 +561,16 @@ export function VideoCompareModal({
   // 아래 안내 줄 — 지금 보기에서 되는 조작만.
   const hints: string[] = [];
   if (hasVideo) hints.push("눈금 줄을 누르거나 끌면 그 시각으로", ab ? "A·B 깃발을 끌면 구간 · I O = 지금 위치를 A·B 로" : "A–B 를 누르면 구간 반복(I O 로도)");
-  if (showDiff) hints.push("라임 = 1번과 다른 픽셀", "민감도를 내리면 작은 차이도 칠한다", "단추를 다시 누르면 흰 선 비교로");
-  else if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", "꾹 단추를 누르는 동안 2번만");
-  if (showOverlay) hints.push("⇄ = 1번·2번 바꾸기");
-  else if (videos.length > 1) hints.push(hasVideo ? "번호표·재생바 줄의 ⠿ 를 끌어 순서 바꾸기" : "번호표 ⠿ 를 끌어 순서 바꾸기");
-  if (canDiff && !showDiff) hints.push("Show Changed Pixels = 1번과 다른 곳을 라임으로");
-  else if (videos.some((v) => v.type === "image")) hints.push("그림을 누르면 크게 보기");
+  if (picking) hints.push("그림을 눌러 A·B 로 고르기", "2장째를 고르면 바로 겹쳐 비교", "Esc 또는 취소 = 나란히로");
+  else if (showDiff) hints.push(`라임 = ${na}번과 다른 픽셀`, "민감도를 내리면 작은 차이도 칠한다", "단추를 다시 누르면 흰 선 비교로");
+  else if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", `꾹 단추를 누르는 동안 ${nb}번만`);
+  if (showOverlay) hints.push(pair ? "⇄ = A·B 바꾸기" : "⇄ = 1번·2번 바꾸기");
+  if (showOverlay && pair) hints.push("아래 그림에 마우스를 올려 A 로 / B 로");
+  else if (!showOverlay && !picking && videos.length > 1) hints.push(hasVideo ? "번호표·재생바 줄의 ⠿ 를 끌어 순서 바꾸기" : "번호표 ⠿ 를 끌어 순서 바꾸기");
+  if (canDiff && !showDiff) hints.push(`Show Changed Pixels = ${na}번과 다른 곳을 라임으로`);
+  else if (!picking && videos.some((v) => v.type === "image")) hints.push("그림을 누르면 크게 보기");
   if (!canOverlay && !hasVideo) hints.push("겹쳐 비교는 같은 종류 2개를 골랐을 때");
+  else if (multiPick && !showOverlay && !picking) hints.push("겹쳐 비교를 누르면 2장을 골라 겹쳐 본다");
   hints.push("F 전체화면");
 
   const videoEl = (v: CompareVideo, i: number, onClick?: () => void) => (
@@ -594,11 +624,16 @@ export function VideoCompareModal({
                 <span className="mcmp-ovchip">
                   {ovChip ?? (
                     <>
-                      2번이 1번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>
+                      {nb}번이 {na}번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>
                     </>
                   )}
                 </span>
-                <button className="mcmp-swap" aria-label="1번·2번 바꾸기" title="1번·2번 자리 바꾸기" onClick={() => setOrder([order[1], order[0]])}>
+                <button
+                  className="mcmp-swap"
+                  aria-label={pair ? "A·B 바꾸기" : "1번·2번 바꾸기"}
+                  title={pair ? "A·B 자리 바꾸기" : "1번·2번 자리 바꾸기"}
+                  onClick={() => (pair ? setPair(pair.b, pair.a) : setOrder([order[1], order[0]]))}
+                >
                   ⇄
                 </button>
               </span>
@@ -639,24 +674,37 @@ export function VideoCompareModal({
               </div>
             </div>
           )}
+          {picking && (
+            // 고르기 단계 안내 — 머리 줄 가운데(겹쳐 비교 단추 묶음과 같은 자리)
+            <div className="mcmp-ovbar mcmp-pickbar">
+              <span className="mcmp-pickmsg">
+                겹쳐 볼 그림 <b>2장</b>을 고르세요 · <span className="mcmp-pickn">{picking.length}/2</span>
+              </span>
+              <button className="mcmp-pickcancel" onClick={() => setPickState(null)}>
+                취소
+              </button>
+            </div>
+          )}
           <div className="cmp-toggles">
             <div className="mcmp-seg" role="group" aria-label="보기">
-              <button className={showOverlay ? "" : "on"} aria-pressed={!showOverlay} title="나란히 보기" onClick={() => pickOverlay(false)}>
+              <button className={showOverlay || picking ? "" : "on"} aria-pressed={!showOverlay && !picking} title="나란히 보기" onClick={() => pickOverlay(false)}>
                 <SideBySideIcon />
                 나란히
               </button>
               <button
-                className={showOverlay ? "on" : ""}
-                aria-pressed={showOverlay}
+                className={showOverlay || picking ? "on" : ""}
+                aria-pressed={showOverlay || !!picking}
                 disabled={!canOverlay}
                 title={
                   !canOverlay
-                    ? "같은 종류 2개(이미지 2장 · 영상 2개)일 때만 겹쳐 볼 수 있습니다"
-                    : videos[0].type === "video"
-                      ? "영상 2개를 겹쳐 비교 — push(꾹)·A/B 분할선"
-                      : "이미지 2장을 겹쳐 비교 — push(꾹)·A/B 분할선"
+                    ? "같은 종류 2개(이미지 2장 · 영상 2개)이거나 그림만 3장 이상일 때 겹쳐 볼 수 있습니다"
+                    : multiPick
+                      ? "겹쳐 볼 그림 2장을 골라 비교 — push(꾹)·A/B 분할선"
+                      : videos[0].type === "video"
+                        ? "영상 2개를 겹쳐 비교 — push(꾹)·A/B 분할선"
+                        : "이미지 2장을 겹쳐 비교 — push(꾹)·A/B 분할선"
                 }
-                onClick={() => pickOverlay(true)}
+                onClick={() => (multiPick ? startPick() : pickOverlay(true))}
               >
                 <OverlayCompareIcon />
                 겹쳐 비교
@@ -671,8 +719,9 @@ export function VideoCompareModal({
           {showOverlay ? (
             // 두 층을 늘 그리고 위층(A=1번)만 잘라 보인다 — 영상은 층을 바꿔 끼우면 재생 위치가 끊긴다.
             //  A 는 불투명 배경 wrapper 로 겹치고 wrapper 를 clip — 비율이 달라 contain 레터박스가 생겨도 아래 B 가 A 쪽에 비치지 않는다(코덱스 WARN).
+            <>
             <div
-              className={"cmp-imgwipe tall" + (abOn && !pushHeld ? " ab" : "")}
+              className={"cmp-imgwipe tall" + (abOn && !pushHeld ? " ab" : "") + (pair ? " has-strip" : "")}
               onPointerMove={
                 abOn && !pushHeld
                   ? (e) => {
@@ -684,14 +733,19 @@ export function VideoCompareModal({
               }
               onClick={hasVideo ? togglePlay : undefined}
             >
-              {wipeMedia(videos[order[1]], order[1])}
+              {wipeMedia(videos[ovB], ovB)}
               <div className="cmp-wipetop" style={{ clipPath: clip }}>
-                {wipeMedia(videos[order[0]], order[0])}
+                {wipeMedia(videos[ovA], ovA)}
               </div>
               {abOn && !pushHeld && <div className="cmp-abline" style={{ left: `${(splitX * 100).toFixed(2)}%` }} />}
               {showDiff && diff.state === "ready" && <canvas ref={diffCanvasRef} className="mcmp-diff" />}
               {showDiff ? (
-                <span className="mcmp-num right">2번 · 바뀐 곳</span>
+                <span className="mcmp-num right">{nb}번 · 바뀐 곳</span>
+              ) : pair ? (
+                <>
+                  <span className="mcmp-num">A · {na}번</span>
+                  <span className="mcmp-num right">{nb}번 · B</span>
+                </>
               ) : (
                 <>
                   <span className="mcmp-num">1</span>
@@ -699,10 +753,37 @@ export function VideoCompareModal({
                 </>
               )}
             </div>
+            {pair && (
+              // 비교할 그림 — 3장 이상일 때만. 다른 그림에 마우스를 올리면 'A 로 / B 로' 로 바로 바꾼다(고르기로 돌아가지 않는다).
+              <div className="mcmp-strip" role="group" aria-label="비교할 그림">
+                <span className="mcmp-strip-lb">비교할 그림</span>
+                {order.map((i) => {
+                  const v = videos[i];
+                  const role = i === pair.a ? "A" : i === pair.b ? "B" : null;
+                  return (
+                    <div key={i} className={"mcmp-strip-it" + (role ? " cur" : "")}>
+                      <img src={v.url} alt={v.name} draggable={false} onError={wipeFallback(v)} />
+                      <span className="mcmp-strip-n">
+                        {slot(i)} · {v.name}
+                      </span>
+                      {role ? (
+                        <span className="mcmp-strip-role">{role}</span>
+                      ) : (
+                        <span className="mcmp-strip-put">
+                          <button onClick={() => setPair(i, pair.b)}>A 로</button>
+                          <button onClick={() => setPair(pair.a, i)}>B 로</button>
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            </>
           ) : (
             <div
               ref={colsRef}
-              className={"cmp-cols mcmp-cols" + (fitContain ? " fit-contain" : "")}
+              className={"cmp-cols mcmp-cols" + (fitContain ? " fit-contain" : "") + (picking ? " picking" : "")}
               style={{ gridTemplateColumns: `repeat(${videos.length}, minmax(220px, 1fr))` }}
             >
               {tileDrag && <div className="mcmp-dropline" style={{ left: tileDrag.x }} />}
@@ -711,9 +792,10 @@ export function VideoCompareModal({
                 const d = durs[i] || 0;
                 // 짧은 영상이 먼저 끝났다 — 다른 영상이 끝날 때까지 마지막 장면에서 기다린다
                 const ended = v.type === "video" && d > 0 && maxDur > d + END_EPS && t >= d - END_EPS;
+                const pick = picking ? picking.indexOf(i) : -1; // 고르기 단계 — 0 = A, 1 = B
                 return (
                   // 열쇠 = 원래 순번 — 순서가 바뀌어도 칸(영상 요소)을 옮길 뿐 다시 읽지 않는다
-                  <div className={"cmp-col mcmp-tile" + (tileDrag?.from === p ? " dragging" : "")} key={i}>
+                  <div className={"cmp-col mcmp-tile" + (tileDrag?.from === p ? " dragging" : "") + (pick >= 0 ? " picked" : "")} key={i}>
                     <div className="cmp-thumb">
                       {v.type === "video" ? (
                         videoEl(v, i, togglePlay)
@@ -721,9 +803,10 @@ export function VideoCompareModal({
                         <img
                           src={v.url}
                           alt={v.name}
-                          style={{ cursor: "zoom-in" }}
-                          title="클릭해 크게 보기"
+                          style={{ cursor: picking ? "pointer" : "zoom-in" }}
+                          title={picking ? (pick >= 0 ? "다시 누르면 풀기" : "눌러서 고르기") : "클릭해 크게 보기"}
                           onClick={() => {
+                            if (picking) return togglePick(i); // 고르기 단계에서는 크게 보기 대신 고르기
                             if (document.fullscreenElement) void document.exitFullscreen?.()?.catch(() => {}); // 라이트박스는 창 밖 형제라 전체화면 위에 안 보인다
                             setZoom({ url: v.full || v.url, type: "image", name: v.name });
                           }}
@@ -760,6 +843,7 @@ export function VideoCompareModal({
                           <SpeakerIcon muted={sound !== i} />
                         </button>
                       )}
+                      {pick >= 0 && <span className="mcmp-pickmark">{pick === 0 ? "A" : "B"}</span>}
                       {ended && <span className="mcmp-ended">끝 — 마지막 장면에서 멈춤</span>}
                       <div className="mcmp-name">
                         {v.name}
