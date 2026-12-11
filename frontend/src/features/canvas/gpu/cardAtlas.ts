@@ -55,7 +55,8 @@ type Job = {
 };
 
 /** 굽는 해상도 단계 — 화면 배율(배율 × 기기 배율) 0.5 이상은 그 값 그대로(기존 판 상한 2.5, G0은 예산으로 제한), 아래는 1/4·1/2.
- *  배율 그대로 구워야 텍스처 1점이 화면 1점에 맞아 DOM 처럼 또렷하다(12-10 실측 — 옛 {1/4,1/2,1,2} 는 125%·240% 에서 늘려 그려 흐렸다). */
+ *  확대는 배율 그대로 구워야 텍스처 1점이 화면 1점에 맞는다(12-10 실측 — 옛 {1/4,1/2,1,2} 는 125%·240% 에서 흐렸다).
+ *  하나의 판 축소는 tierOf에서 DOM 합성층의 기기 기본 배율 하한을 먼저 적용한다. */
 export const atlasTier = (scale: number, physical = false) => scale >= 0.5 ? (physical ? scale : Math.min(scale, 2.5)) : scale <= 0.3125 ? 0.25 : 0.5;
 
 const MiB = 1024 * 1024;
@@ -110,8 +111,11 @@ export function createCardAtlas(deps: {
   const textureBytes = () => [...pages.values()].reduce((n, p) => n + p.width * p.height * 4, 0);
   const pixels = (r: AtlasRequest, tier: number) => ({ w: Math.max(1, Math.ceil(r.w * tier)), h: Math.max(1, Math.ceil(r.h * tier)) });
   const tierOf = (r: Pick<AtlasRequest, "id" | "w" | "h" | "scale" | "minScreenScale">) => {
+    const screen = Math.max(scale, (r.minScreenScale ?? 0) * dpr) * (r.scale ?? 1);
+    // DOM의 will-change 층은 25% 이상에서 기기 기본 배율로 굽고 축소한다. 작은 글자를 직접 굽는 차이를 없앤다.
+    const raster = deps.physicalScale && screen >= dpr * .25 ? Math.max(screen, dpr) : screen;
     const requested = !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
-      ? 0.25 : atlasTier(Math.max(scale, (r.minScreenScale ?? 0) * dpr) * (r.scale ?? 1), deps.physicalScale);
+      ? 0.25 : atlasTier(raster, deps.physicalScale);
     if (!deps.physicalScale) return requested;
     // 한 장 교체 때 옛 그림도 살아 있다. 두 페이지가 예산에 들어가는 변 길이까지만 굽는다.
     const side = Math.min(deps.maxTextureSize ?? 4096, 2 ** Math.floor(Math.log2(Math.sqrt(budget.textureBytes / 8))));

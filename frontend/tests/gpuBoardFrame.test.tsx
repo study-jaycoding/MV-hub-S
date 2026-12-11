@@ -97,6 +97,30 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
 
+it.each([1, 1.25, 1.5, 2])("축소 중에는 굽지 않고 150ms 쉰 뒤 최종 51.3%% × 기기 배율 %s를 아틀라스에 넘긴다", async dpr => {
+  vi.stubGlobal("devicePixelRatio", dpr);
+  const before = { ...cam }, ref = createRef<HTMLDivElement>();
+  Object.assign(cam, { z: 1, x: 0, y: 0 });
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null} unified
+    boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  try {
+    await frameAt(2000);
+    fx.sync.mockClear(); fx.tick.mockClear(); fx.setScene.mockClear();
+    for (let step = 1; step <= 7; step++) {
+      now = 2000 + step * 50; cam.z = 1 / 1.1 ** step;
+      act(() => listeners.forEach(listener => listener(0)));
+      await frameAt(now);
+    }
+    await frameAt(2499);
+    expect(fx.sync).not.toHaveBeenCalled(); expect(fx.tick).not.toHaveBeenCalled();
+    await frameAt(2500);
+    expect(fx.sync).toHaveBeenCalledTimes(1);
+    expect(fx.sync.mock.calls[0].slice(2)).toEqual([cam.z * dpr, expect.any(Number), dpr]);
+    expect(fx.setScene).not.toHaveBeenCalled();
+    await frameAt(3500); expect(fx.sync).toHaveBeenCalledTimes(1);
+  } finally { Object.assign(cam, before); }
+});
+
 it("Windows 끌기 표식은 부분 표시만 바꾸고 모델이 바뀌어도 최신 대상을 다시 반영한다", async () => {
   const ref = createRef<HTMLDivElement>();
   const render = (ids?: ReadonlySet<string>, m = model) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified
