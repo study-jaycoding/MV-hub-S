@@ -1494,6 +1494,7 @@ export function SceneBoard({
     if (!card) return;
     // 산 카드의 높이 알림은 종류/폭/배경을 함께 담은 GPU 측정 지문을 덮지 않는다.
     if (unifiedCameraRef.current) {
+      // 숨김/미배치 DOM의 0은 유효한 GPU 측정 높이를 지우지 않는다.
       if (!height || height === heightsRef.current[id]) return;
       heightsRef.current[id] = height;
       bumpHeights(n => n + 1);
@@ -5236,7 +5237,8 @@ export function SceneBoard({
             geometry={gpuGeometry}
             selectionPreviewRef={unifiedView ? gpuSelectionPreviewRef : undefined}
             bodyMoving={unifiedView ? unified.isGpuBody : undefined}
-            interacting={unifiedView ? dragActive : undefined}
+            interacting={unifiedEnabled ? dragActive : undefined}
+            activationPending={unifiedEnabled && gpu.mode.phase === "probing" && gpu.mode.probePassed && gpu.mode.idle}
             resultExportIds={unifiedView ? gpuResultExportIds : undefined}
             erasedIds={unifiedView ? erasedIds : undefined}
             hiddenId={!unifiedEnabled && gpuOverlayId && boardHasReadBody(cardById(gpuOverlayId)?.kind ?? "") ? gpuOverlayId : null}

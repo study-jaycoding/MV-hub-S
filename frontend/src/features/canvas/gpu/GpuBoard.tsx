@@ -44,6 +44,7 @@ export interface GpuBoardProps {
   geometry?: { groups: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>; lines: GpuSceneModel["lines"]; dots: GpuSceneModel["dots"] };
   bodyMoving?: () => boolean;
   interacting?: () => boolean;
+  activationPending?: boolean;
   /** 덧판이 덮는 카드 — 그 카드의 GPU 그림을 감춘다(덧판이 준비된 같은 프레임) */
   hiddenId: string | null;
   hiddenIds?: ReadonlySet<string>;
@@ -501,17 +502,20 @@ export function GpuBoard(props: GpuBoardProps) {
     }
     // 검사 결과는 카메라가 쉬고(150ms) 화면을 끌고 있지 않을 때 알린다 — 검사 도중 시작한 이동·줌 사이에 판을 바꾸지 않는다(계약 transition)
     if (s.probe && (s.probe.token !== p.token || p.phase !== "probing")) s.probe = null;
-    if (s.probe && resting && !s.slide && !p.boardRef.current?.hasAttribute("data-panning")) {
+    const transitionReady = resting && !s.slide && !p.boardRef.current?.hasAttribute("data-panning") && (!p.unified || !p.interacting?.());
+    if (s.probe && transitionReady) {
       p.dispatch({ type: "probe", token: s.probe.token, medianMs: s.probe.medianMs });
       s.probe = null;
     }
+    if (p.unified && p.phase === "probing" && p.activationPending && transitionReady)
+      p.dispatch({ type: "activate", token: p.token });
     // 조작 중 긴 프레임(최근 10초 3번이면 잠근다 — 느린 GPU 판정). 판 안에서 세고, 기준에 닿을 때 한 번만 모드에 알린다 —
     //  긴 프레임마다 모드 상태를 바꾸면 SceneBoard 가 그때마다 다시 그려져 그것이 또 긴 프레임을 만들었다(11-11 CPU 4배 이동 중 잠금 연쇄).
     //  바로 앞 프레임에 구웠으면 세지 않는다: 그 간격은 CPU 굽기(쉰 뒤 다시 굽기)라 GPU 가 느린 것이 아니다.
     if (p.phase === "gpu" && gap > LONG_FRAME_MS && now - s.lastCameraAt < INTERACT_WINDOW_MS && !s.bakedPrev) s.longCandidates.push({ from: now - gap, to: now });
     if (judgeLongFrames(now)) return;
     s.bakedPrev = baked > 0 || uploaded > 0;
-    const busy = pending > 0 || s.dirty || !!s.slide || !!s.probe || s.longCandidates.length > 0 || (p.phase === "preparing" && s.preparedSent !== p.token) || now - s.lastCameraAt < INTERACT_WINDOW_MS;
+    const busy = pending > 0 || s.dirty || !!s.slide || !!s.probe || (p.phase === "probing" && p.activationPending) || s.longCandidates.length > 0 || (p.phase === "preparing" && s.preparedSent !== p.token) || now - s.lastCameraAt < INTERACT_WINDOW_MS;
     if (busy) kick();
     else s.lastFrameAt = 0; // 쉬는 동안의 간격을 다음 프레임의 긴 프레임으로 세지 않게
   }
@@ -718,7 +722,7 @@ export function GpuBoard(props: GpuBoardProps) {
     if (props.unified && props.phase === "gpu") notifyReady(); // 준비 단계에 끝난 굽기도 처음 켤 때 전달한다
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.phase, props.token]);
+  }, [props.phase, props.token, props.activationPending]);
 
   // 마우스 올림 → 덧판(GPU 단계에서만). 덧판 DOM 위의 움직임도 보드로 올라온다 — 같은 카드면 그대로.
   useEffect(() => {

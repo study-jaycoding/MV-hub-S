@@ -41,7 +41,8 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
       // hold = 그 단계에서 멈춰 둔다(준비가 안 끝남·검사가 안 끝남)
       if (props.phase === "preparing" && fixture.hold !== "preparing") props.dispatch({ type: "prepared", token: props.token });
       if (props.phase === "probing" && fixture.hold !== "probing") props.dispatch({ type: "probe", token: props.token, medianMs: fixture.probe });
-    }, [props.phase, props.token]);
+      if (props.phase === "probing" && props.activationPending && fixture.hold !== "probing") props.dispatch({ type: "activate", token: props.token });
+    }, [props.phase, props.token, props.activationPending]);
     return <canvas className="scene-gpu-board" data-phase={props.phase} data-cards={props.model.cards.length} />;
   }
   return { ...real, GpuBoard: FakeGpuBoard };
@@ -435,6 +436,31 @@ it.each((["probing", "gpu"] as const).flatMap(from => ["decode", "context-lost",
   await act(async () => area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
   await act(async () => area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(onChange).toHaveBeenCalledTimes(1); expect(onChange.mock.calls[0][0].cards[0].table.cells[0][0]).toBe("한글");
+});
+
+it("U3 idle activation preserves a focused table composition even at the swap boundary", async () => {
+  fixture.hold = "probing";
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ id: "table", kind: "table", x: 100, y: 100 }]); await flush();
+  await key("a", { ctrlKey: true });
+  const cell = host.querySelector<HTMLElement>(".scene-table-cell")!;
+  await bodyEvent(cell, "mousedown"); await bodyEvent(window, "mouseup"); await bodyEvent(cell, "dblclick", { detail: 2 });
+  const area = host.querySelector<HTMLTextAreaElement>(".scene-table-edit")!;
+  await act(async () => {
+    area.focus(); area.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "조합중");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    fixture.props!.dispatch({ type: "probe", token: fixture.props!.token, medianMs: 1 });
+  });
+  await act(async () => fixture.props!.dispatch({ type: "idle", idle: true }));
+  expect(phase()).toBe("probing");
+  await act(async () => fixture.props!.dispatch({ type: "activate", token: fixture.props!.token })); await flush();
+  expect(phase()).toBe("gpu");
+  expect(host.querySelector(".scene-table-edit")).toBe(area); expect(document.activeElement).toBe(area);
+  expect(area.value).toBe("조합중"); expect(onChange).not.toHaveBeenCalled();
+  await act(async () => area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  await act(async () => area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(onChange).toHaveBeenCalledTimes(1); expect(onChange.mock.calls[0][0].cards[0].table.cells[0][0]).toBe("조합중");
 });
 
 it.each(["preparing", "probing"] as const)("U1 %s 중에도 도구 레일·문서 명령은 편집 가능", async hold => {

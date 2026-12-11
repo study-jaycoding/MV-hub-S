@@ -12,9 +12,10 @@ let host: HTMLDivElement;
 let renderTick = 0;
 let frameId = 0;
 const frames = new Map<number, FrameRequestCallback>();
+const saveCamera = vi.fn();
 
 function Host({ sceneId, z, shared = false }: { sceneId: string; z: number; tick?: number; shared?: boolean }) {
-  api = useSceneViewport({ sceneId, camera: { z, x: 0, y: 0 }, cullingEnabled: false, sharedCamera: () => shared });
+  api = useSceneViewport({ sceneId, camera: { z, x: 0, y: 0 }, cullingEnabled: false, sharedCamera: () => shared, onCameraChange: saveCamera });
   return <div ref={api.scrollRef}><div ref={api.gridRef} /><div ref={api.canvasRef} /></div>;
 }
 const canvas = () => api.canvasRef.current!;
@@ -67,7 +68,7 @@ it("U2 맞춤 보간·휠·내용 이동은 DOM/GPU/입력에 같은 표시 카�
   expect(api.gridRef.current!.style.transform).toBe(grid);
   await wheel(-100);
   const after = api.cameraSource.getSnapshot();
-  expect(after.z).toBeCloseTo(shown.z * 1.1);
+  expect(after.z).toBeCloseTo(goal.z * 1.1);
   await wait(300); await runFrame();
   expect(api.cameraSource.getSnapshot()).toEqual(after);
   expect(notifications.every(ms => ms <= 0)).toBe(true);
@@ -96,16 +97,40 @@ it.each(["pan", "scroll", "navigate"])("U2 맞춤 보간 중 %s 입력은 표시
   expect(api.cameraSource.getSnapshot()).toEqual(after);
 });
 
-it.each(["wheel", "step"])("U3 %s zoom landing on the fit target still stops interpolation", async kind => {
+it.each(["wheel", "step"])("U3 %s zoom uses the fit target instead of a displayed value landing on it", async kind => {
   await show({ sceneId: "s", z: 1 / 1.1, shared: true });
   await act(() => api.frameRects([{ x: 1000, y: 500, w: 200, h: 100 }], 1));
   expect(api.getCamera().z).toBe(1);
   if (kind === "wheel") await wheel(-100);
   else await act(() => api.stepZoom(1));
   const after = api.cameraSource.getSnapshot();
-  expect(after.z).toBe(1);
+  expect(after.z).toBe(1.1);
   await wait(300); await runFrame();
   expect(api.cameraSource.getSnapshot()).toEqual(after);
+});
+
+it.each(["wheel", "step+", "step-"])("U3 measured %s during fit matches the DOM camera and zoom anchor", async kind => {
+  const results = [];
+  for (const shared of [false, true]) {
+    await show({ sceneId: `target-${shared}`, z: .796443, shared });
+    saveCamera.mockClear();
+    await wheel(480);
+    await act(() => api.frameRects([{ x: 198, y: 176, w: 800, h: 400 }], .796443));
+    await wait(16); await runFrame(); await wait(16); await runFrame();
+    const goal = api.getCamera();
+    const point = { x: 289, y: 249.5 };
+    if (kind === "wheel") await act(() => api.scrollRef.current!.dispatchEvent(new WheelEvent("wheel", { deltaY: -240, clientX: point.x, clientY: point.y, bubbles: true, cancelable: true })));
+    else await act(() => api.stepZoom(kind === "step+" ? 1 : -1));
+    const next = api.getCamera(), center = kind === "wheel" ? point : { x: 500, y: 300 };
+    expect((center.x - next.x) / next.z).toBeCloseTo((center.x - goal.x) / goal.z);
+    expect((center.y - next.y) / next.z).toBeCloseTo((center.y - goal.y) / goal.z);
+    await wait(1500); await runFrame(); results.push(api.getCamera());
+    expect(saveCamera).toHaveBeenCalledTimes(1);
+    expect(saveCamera).toHaveBeenLastCalledWith(next, `target-${shared}`);
+    expect(api.cameraSource.getSnapshot()).toEqual(next);
+  }
+  expect(results[1]).toEqual(results[0]);
+  expect(results[1].z).toBeCloseTo(kind === "step-" ? .796443 / 1.1 : .796443 * 1.1);
 });
 
 it("U2 measured fit glide keeps relative movement independent of the displayed camera", async () => {

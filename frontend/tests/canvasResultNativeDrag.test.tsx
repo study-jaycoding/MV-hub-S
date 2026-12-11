@@ -28,7 +28,8 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async original => {
     useEffect(() => {
       if (props.phase === "preparing") props.dispatch({ type: "prepared", token: props.token });
       if (props.phase === "probing") props.dispatch({ type: "probe", token: props.token, medianMs: 1 });
-    }, [props.phase, props.token]);
+      if (props.phase === "probing" && props.activationPending) props.dispatch({ type: "activate", token: props.token });
+    }, [props.phase, props.token, props.activationPending]);
     return <canvas className="scene-gpu-board" />;
   }
   return { ...real, GpuBoard: FakeGpuBoard };

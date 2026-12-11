@@ -23,6 +23,8 @@ describe("U3 unified lifecycle", () => {
   it("resource failure is scene scoped, recoverable, and does not block kinds or unlock failures", () => {
     let s = unified();
     s = send(s, { type: "prepared", token: s.token }, { type: "probe", token: s.token, medianMs: 1 });
+    s = reduce(s, { type: "activate", token: s.token });
+    expect(s.phase).toBe("gpu");
     expect(reduce(s, { type: "resource", sceneId: "old", failed: true })).toBe(s);
     s = reduce(s, { type: "resource", sceneId: "a", failed: true });
     expect(s).toMatchObject({ phase: "dom", reason: "resource", unsupported: false, locked: null });
@@ -39,7 +41,11 @@ describe("U3 unified lifecycle", () => {
     expect(reduce(s, { type: "probe", token: s.token, medianMs: 100 })).toBe(s);
     const token = s.token;
     s = reduce(s, { type: "idle", idle: true });
-    expect(s.phase).toBe("gpu"); expect(s.token).toBe(token);
+    expect(s.phase).toBe("probing"); expect(s.token).toBe(token);
+    expect(reduce(s, { type: "activate", token: token - 1 })).toBe(s);
+    expect(reduce({ ...s, idle: false }, { type: "activate", token }).phase).toBe("probing");
+    s = reduce(s, { type: "activate", token });
+    expect(s.phase).toBe("gpu");
     const legacy = start();
     expect(send(legacy, { type: "prepared", token: legacy.token }, { type: "idle", idle: false }, { type: "probe", token: legacy.token, medianMs: 1 }).phase).toBe("gpu");
   });

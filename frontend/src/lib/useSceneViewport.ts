@@ -637,7 +637,7 @@ export function useSceneViewport<O = string>({
     (dir: 1 | -1) => {
       const viewport = scrollRef.current?.getBoundingClientRect();
       if (!viewport) return;
-      const current = sharedRef.current?.() ? getDisplayCamera() : getCamera();
+      const current = getCamera();
       const next = zoomSceneCameraAt(
         current,
         viewport.width / 2,
@@ -650,7 +650,7 @@ export function useSceneViewport<O = string>({
       applyTransform();
       markCameraDirty();
     },
-    [applyTransform, cancelSettle, getCamera, getDisplayCamera, markCameraDirty, replaceCamera],
+    [applyTransform, cancelSettle, getCamera, markCameraDirty, replaceCamera],
   );
 
   const beginPan = useCallback(
@@ -728,7 +728,7 @@ export function useSceneViewport<O = string>({
 
       event.preventDefault();
       const viewport = board.getBoundingClientRect();
-      const current = sharedRef.current?.() ? getDisplayCamera() : getCamera();
+      const current = getCamera();
       const next = zoomSceneCameraAt(
         current,
         event.clientX - viewport.left,
@@ -742,7 +742,7 @@ export function useSceneViewport<O = string>({
     };
     board.addEventListener("wheel", onWheel, { passive: false });
     return () => board.removeEventListener("wheel", onWheel);
-  }, [applyTransform, getCamera, getDisplayCamera, markCameraDirty, replaceCamera]);
+  }, [applyTransform, getCamera, markCameraDirty, replaceCamera]);
 
   // 보드는 overflow:hidden 이라 손으로는 안 굴러가지만 브라우저는 초점·캐럿을 보이려고 스스로 스크롤한다(화면 아래쪽 글 카드에서 줄을 칠 때 등).
   //  toCanvas 는 그 스크롤을 빼지 않아 붙여넣기·새 노드가 그만큼 위에 놓였다(2026-11-10 격리 실측 121px). 스크롤 양을 팬으로 옮기고 0 으로 되돌린다 —

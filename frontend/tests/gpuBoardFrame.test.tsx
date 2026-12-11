@@ -98,6 +98,23 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
 
+it("U3 passed probe activation waits for camera rest, pan and marquee completion", async () => {
+  const dispatch = vi.fn(), ref = createRef<HTMLDivElement>();
+  let dragging = false;
+  act(() => root.render(<div ref={ref}><GpuBoard phase="probing" token={7} sceneId="s" model={model} hiddenId={null}
+    unified activationPending cameraSource={source} boardRef={ref} interacting={() => dragging}
+    dispatch={dispatch} onHover={() => {}} overlayPinned={false} /></div>));
+  const activations = () => dispatch.mock.calls.filter(([event]) => event.type === "activate");
+  act(() => listeners.forEach(listener => listener(0)));
+  await frameAt(1100); expect(activations()).toHaveLength(0);
+  ref.current!.setAttribute("data-panning", "");
+  await frameAt(1200); expect(activations()).toHaveLength(0);
+  ref.current!.removeAttribute("data-panning"); dragging = true;
+  await frameAt(1300); expect(activations()).toHaveLength(0);
+  dragging = false; await frameAt(1400);
+  expect(activations()).toEqual([[{ type: "activate", token: 7 }]]);
+});
+
 it("U2 내용 이동·표시 카메라는 즉시 같은 프레임에 그리며 끌기 중 굽기·모습 업로드 0", async () => {
   const offset = createSceneContentOffset(), ref = createRef<HTMLDivElement>(), before = { ...cam };
   let held = false;
@@ -734,6 +751,28 @@ describe("배율 상한 판정(실제 모드 훅)", () => {
     return null;
   }
   const advance = (ms: number) => act(() => { now += ms; vi.advanceTimersByTime(ms); });
+
+  it("U3 probing listens to typing and keeps IME busy until composition ends", () => {
+    let state!: ReturnType<typeof useGpuBoardMode>;
+    function UnifiedMode() {
+      state = useGpuBoardMode({ flag: true, unified: true, sceneId: "s", unsupported: false, busy: false, cameraSource: source, flash: () => {} });
+      return <textarea />;
+    }
+    act(() => root.render(<UnifiedMode />));
+    act(() => state.dispatch({ type: "prepared", token: state.mode.token }));
+    act(() => { state.dispatch({ type: "idle", idle: false }); state.dispatch({ type: "probe", token: state.mode.token, medianMs: 1 }); });
+    advance(1000);
+    expect(state.mode.phase).toBe("probing"); expect(state.mode.idle).toBe(true);
+    const input = host.querySelector("textarea")!;
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })));
+    expect(state.mode.idle).toBe(false);
+    advance(600); act(() => input.dispatchEvent(new Event("input", { bubbles: true })));
+    advance(600); expect(state.mode.idle).toBe(false);
+    act(() => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    advance(1500); expect(state.mode.idle).toBe(false);
+    act(() => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    advance(1000); expect(state.mode.idle).toBe(true); expect(state.mode.phase).toBe("probing");
+  });
 
   it("설정에서 끄면(표식 false) 열린 채로 바로 DOM(off)으로 돌아가고, 다시 켜면 준비한다", () => {
     function FlagHarness({ flag }: { flag: boolean }) {

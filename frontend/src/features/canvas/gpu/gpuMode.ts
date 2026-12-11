@@ -43,6 +43,7 @@ export type GpuModeEvent =
   | { type: "input" }
   | { type: "prepared"; token: number }
   | { type: "probe"; token: number; medianMs: number }
+  | { type: "activate"; token: number }
   | { type: "frame"; now: number; ms: number }
   | { type: "failure"; reason: GpuFailure };
 
@@ -68,7 +69,7 @@ function reconcile(s: GpuModeState): GpuModeState {
   if (s.temporaryDom) return toDom(s, "temporary-dom");
   if (s.zoomBlocked) return toDom(s, "zoom");
   if (s.phase === "gpu") return s;
-  if (s.phase === "probing") return s.unified && s.probePassed && s.idle ? { ...s, phase: "gpu" } : s;
+  if (s.phase === "probing") return s;
   if (!s.idle) return toDom(s, "busy");
   // 줌이 끝나기 전에는 준비를 새로 시작하지 않아 화면 교체가 입력에 끼어들지 않는다.
   if (s.phase === "dom" && (s.zooming || s.scale > 2.5)) return toDom(s, "busy");
@@ -136,6 +137,9 @@ export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
       if (e.token !== s.token || s.phase !== "probing" || s.probePassed) return s;
       return reconcile({ ...s, phase: s.unified ? "probing" : "gpu", probePassed: true,
         locked: e.medianMs > 12 || !Number.isFinite(e.medianMs) ? "slow-probe" : s.locked });
+    case "activate":
+      if (!s.unified || e.token !== s.token || s.phase !== "probing" || !s.probePassed || !s.idle) return s;
+      return reconcile({ ...s, phase: "gpu" });
     case "frame": {
       if (s.phase !== "gpu") return s;
       const longFrames = s.longFrames.filter((at) => e.now - at <= 10_000);
@@ -209,11 +213,12 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const quietTimer = useRef(0);
+  const composingRef = useRef(false);
   /** 조용히 1초 지나면 한가함 — 그새 입력·바쁨이 오면 다시 센다 */
   const armQuiet = useCallback(() => {
     clearTimeout(quietTimer.current);
     quietTimer.current = window.setTimeout(() => {
-      if (!busyRef.current && !modeRef.current.idle) dispatch({ type: "idle", idle: true });
+      if (!busyRef.current && !composingRef.current && !modeRef.current.idle) dispatch({ type: "idle", idle: true });
     }, INPUT_QUIET_MS);
   }, []);
 
@@ -280,24 +285,30 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
 
   /** 사용자 입력(누름·키·붙여넣기·끌어 놓기·창 열기) — 준비 중이면 준비를 취소하고, 편집 중(한가함을 기다리는 dom)이면 기다림을 늘인다.
    *  조용히 1초 지나야 처음부터 다시 준비한다 — 전엔 취소한 뒤 첫 입력부터 1초면 무조건 다시 준비해 편집하는 동안 1초마다 새 WebGL 을 만들었다(11-11 리뷰). */
-  const noteInput = useCallback(() => {
+  const noteInput = useCallback((event?: Event) => {
     const m = modeRef.current;
-    if (m.phase === "preparing") dispatch({ type: "input" });
+    if (m.unified && m.phase === "probing") {
+      if (event?.type === "compositionstart") composingRef.current = true;
+      if (event?.type === "compositionend") composingRef.current = false;
+      if (m.idle) dispatch({ type: "idle", idle: false });
+    } else if (m.phase === "preparing") dispatch({ type: "input" });
     else if (m.phase !== "dom" || (m.reason !== "busy" && m.reason !== "temporary-dom")) return;
     else if (m.idle) dispatch({ type: "idle", idle: false });
     armQuiet();
   }, [armQuiet]);
 
   // 준비 중·한가함을 기다리는 동안 창 전체의 누름·키·붙여넣기·끌어 놓기를 듣는다(보드 밖에서 창을 여는 누름도 입력이다) — 그 밖엔 듣지 않는다
-  const listening = mode.phase === "preparing" || (mode.phase === "dom" && (mode.reason === "busy" || mode.reason === "temporary-dom"));
+  const probingInput = mode.unified && mode.phase === "probing";
+  const listening = probingInput || mode.phase === "preparing" || (mode.phase === "dom" && (mode.reason === "busy" || mode.reason === "temporary-dom"));
   useEffect(() => {
     if (!listening) return;
-    const types = ["mousedown", "keydown", "paste", "drop"] as const;
+    const types = ["mousedown", "keydown", "paste", "drop", ...(probingInput ? ["input", "compositionstart", "compositionend"] : [])];
     for (const t of types) window.addEventListener(t, noteInput, true);
     return () => {
       for (const t of types) window.removeEventListener(t, noteInput, true);
+      composingRef.current = false;
     };
-  }, [listening, noteInput]);
+  }, [listening, probingInput, noteInput]);
 
   // 거절 안내 — 같은 안내가 겹치지 않게 1.5초에 한 번
   const refusedAt = useRef(-Infinity);
