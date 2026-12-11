@@ -50,6 +50,11 @@ REM Asset registry (docs\ASSET_REGISTRY.md): this backend is its own server, so 
 REM registry that gives NAS pictures their numbers. Scans run only from the admin window
 REM (asset registry tab) and only read the NAS.
 if not defined CONTENT_HUB_ASSET_REGISTRY set "CONTENT_HUB_ASSET_REGISTRY=1"
+REM MV Board: until it is published on the NAS, install it from the sibling test source
+REM (..\MV-board\hub_test_source) when that folder exists. A value set by the caller wins.
+for %%I in ("%ROOT%..\MV-board\hub_test_source") do set "MVBOARD_TEST_SOURCE=%%~fI"
+if not defined MVHUB_MVBOARD_SOURCE if exist "%MVBOARD_TEST_SOURCE%\published.json" set "MVHUB_MVBOARD_SOURCE=%MVBOARD_TEST_SOURCE%"
+set "MVBOARD_TEST_SOURCE="
 set "MVHUB_OPEN_URL=%FRONTEND_URL%"
 set "MVHUB_DEV_FRONTEND_DIR=%ROOT%frontend"
 set "MVHUB_DEV_FRONTEND_PORT=%FRONTEND_PORT%"
