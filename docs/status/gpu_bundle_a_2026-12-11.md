@@ -69,3 +69,43 @@ updated: 2026-12-11
 - 커밋 SHA: 없음. `git add -- <변경 frontend 파일>`이 `D:/ClaudeCode/MV-hub-S.git/worktrees/gpu-a/index.lock: Permission denied`로 실패했다. 권한 우회·다른 작업실 커밋을 하지 않았다. 코드 32파일과 문서 2파일은 작업 트리에 남겼다. 총괄이 코드·문서를 분리해 커밋해야 한다.
 - 최종 경계 검사 오류/경고 0, 코드 지도 1,130개 대상의 누락 0·존재하지 않는 참조 0. 전체 시험과 빌드 원문은 작업실의 Git 제외 경로 `logs/gpu-a-tests.log`, `logs/gpu-a-build.log`에 보관했다.
 - 설계에서 의도적으로 제외한 기능은 없다. A4는 프레임 분할·중복 측정 제거를 구현했으나 실제 시간 보장을 주장하지 않는다.
+
+## 리뷰 반영 — 2026-12-11
+
+owner: Codex 구현 담당 / reviewer: 총괄 Claude 및 원 독립 리뷰어 / status: 검증 중(수정분 재리뷰 대기).
+초기 인계 뒤 총괄이 코드 `228c2bf9`·문서 `1b81370d`로 커밋했다. 위의 미커밋 상태는 초기 인계 당시 기록이며, 아래는 그 위의 리뷰 반영이다.
+
+검토 입력: 사용자 전달 Codex 읽기 전용 PASS, Claude opus 별도 세션 CHANGES. Claude 원문 JSON의 `result`를 읽고 코드·시험과 대조했다. 아래 사실 여부는 이번 구현 담당의 확인이며, 원 리뷰어의 재승인으로 기록하지 않는다.
+
+| 번호 | 사실 여부 | 반영/미반영·이유 | 변경 파일·시험 근거 |
+|---|---|---|---|
+| 1 | 확인 | 반영. GPU 모델에서 hover 의존 제거. View·Render 입력 수는 모델의 표시 자료를 기존 `InputCount`에 주어 DOM 덧판 한 장에서 표시. 빈 어셋 집계가 매번 새 객체였던 추가 원인도 고침. Comfy 미니 그래프는 내용별 최근 32개 캐시(빈 그래프 포함) | `SceneBoard.tsx`, `ListCard.tsx`, `gpuScene.ts`, `gpuRenderer.ts`, `boardDraw/comfy.ts`, `useSceneAssetFolderCounts.ts`. hover 전후 모델 동일성·다른 카드 배지 없음·추가 워크플로 해석 0회·빈 집계 동일성 시험 |
+| 2 | 확인 | 반영. 투명 몸통·경로 카드를 가리는 쪽에서 제외. 불투명 카드 가림은 유지 | `gpuHit.ts`. `gpuHit.test.ts`의 선 안쪽·투명/불투명 비교, `gpuBoardFrame.test.tsx`의 실제 hover 예약 후 글 카드 덧판 요청 |
+| 3 | 확인 | 반영. Render 막대의 실제 영역과 카드 사이 8px 간격을 추가 hit 영역으로 등록(그림자 제외). 기존 `RenderBar`를 추출해 덧판에서 재사용. 명시적 단추 클릭은 DOM 모드로 전환한 뒤 기존 배치 변경·렌더 실행을 호출 | `gpuHit.ts`, `gpuScene.ts`, `gpuRenderer.ts`, `RenderCard.tsx`, `SceneBoard.tsx`. 막대 양끝·다른 격자 칸 판정, 실제 SceneBoard 배치 변경/렌더 콜백 각 경로 시험. 실제 생성은 하지 않음 |
+| 4 | 현재 불일치 없음 | 동작 미변경. Comfy는 `isAutoCard` 대상이 아니며 `heightOf`의 마지막 갈래 `c.h ?? CARD_H`를 쓴다. `sceneDerive.ts`의 `CARD_H`는 130으로 `comfyMeasure`와 같다. 처음 진행 설명에서 확인됐다고 한 표현은 정정함 | `SceneBoard.tsx:1437`, `SceneBoard.tsx:1453`, `sceneDerive.ts:8`. `comfyGpuMeasure.test.tsx`에 높이 없음→공유 기본값, 명시 높이→그 값 시험 추가 |
+| 5 | 확인 | 반영. 표의 동기 `readExtra` 제거. 기존 줄바꿈·한글/이모지·실수 높이·30×20 시험을 실제 `renderMeasurement` 경로로 이관 | `tableMeasure.tsx`, `boardDraw.table.test.ts`. 별도 시험용 동기 측정 구현을 남기지 않음 |
+| 6 | 동기 전체 읽기는 확인, 지연 시간은 미측정 | 미반영. 메모는 `height:auto`·`overflow:visible`이며 본문은 최소 높이만 있어 내용만큼 늘어난다(`scene.css:1869–1874`). 고정된 가시 영역 밖을 버릴 수 없고, 이를 자르면 전체 높이·글 줄·작성자 위치가 틀어진다. 안전한 프레임 분할은 별도 비동기 측정 전환이 필요하므로 이번의 작은 최적화로 처리하지 않음 | `memoMeasure.tsx`·CSS 직접 확인. 긴 메모 동기 Range 비용은 남음. 기존 메모 시험은 전체 시험에서 통과 |
+| 7 | 목록 객체에 따른 초기화 확인. 무한 대기는 재현 안 됨 | 반영. SceneBoard는 씬·id·지문이 같으면 목록·측정 본문 재사용. GpuMeasure 진행 위치도 지문 목록으로 판정하고 일반 측정 결과도 캐시. 중간 전달 후 같은 지문 재읽기·오래된 지문 전달 방지 | `SceneBoard.tsx`, `GpuMeasure.tsx`. 매번 새 목록을 주며 40장 측정/32장 반영 시 각 1회. 실제 SceneBoard 문맥을 반복 갱신하며 36장 각 1회·GPU 진입 완료·선택 변경 뒤 재진입해도 추가 읽기 0회 |
+| 8 | 확인, 현재 사용처는 이름표뿐 | 반영. `minScreenScale`은 카드 위 이름표 전용이며 아래 끝과 8px 간격을 맞춘다는 주석 추가. 셰이더 계산은 변경하지 않음 | `gpuRenderer.ts`. 기존 atlas/셰이더 시험 포함 전체 시험 통과 |
+| 9 | 표·선 선택 표시 누락 확인 | 반영. `bleed.over`로 몸통 위 선택 테두리 추가. 표는 안쪽 1.5px, 선은 3px 밖 1px 점선. 미선택이면 그리지 않고 선택이 몸통 열쇠를 바꾸지 않음 | `boardDraw/types.ts`, `table.ts`, `stroke.ts`, `gpuScene.ts`. 기록 Canvas의 위치·색·점선·그리기 순서·미선택/몸통 열쇠 시험 |
+
+9번의 별도 확인: GPU Comfy 덧판은 `SceneBoard.tsx`의 `!boardHasReadBody(card.kind)` 갈래에서 빈 투명 동작층만 만든다. 따라서 `ComfyCard.tsx:393`의 이름 툴팁을 보여 준다는 전제는 현재 코드에서는 성립하지 않는다. 사용자 지시의 확인 전용 범위로 두었으며 툴팁은 수정하지 않았다.
+
+### 리뷰 반영 검증
+
+| 명령 | 결과 |
+|---|---|
+| `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/gpuBoardIntegration.test.tsx tests/gpuMeasure.test.tsx tests/boardDraw.comfy.test.ts tests/boardDraw.table.test.ts tests/boardDraw.stroke.test.ts tests/setCardAssetFolder.test.tsx` | 6파일 86통과·0실패. 이후 추가된 Render 판정·선택 단언은 아래 전체 실행에 포함 |
+| `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run` | 667파일 10,699통과·11건너뜀·0실패, 71.27초. 변경한 모듈과 그 호출자의 기존 시험 포함 |
+| `npm.cmd --prefix frontend run build -- --configLoader native` | 통과. 기존 500kB 초과 번들 안내 유지 |
+| `npm.cmd --prefix frontend run lint:architecture` | 오류 0·경고 0 |
+| `python tools/check_code_map.py` | 대상 1,130개 누락 0·존재하지 않는 참조 0 |
+| `git diff --check`·변경 파일 바이트 검사 | 공백 오류 0·CR 0 |
+| 그룹 그리기 비교 | `gpuScene.ts`의 그룹 루프가 HEAD와 동일. 선명도 보정 계산·설계 정본은 미변경 |
+| `powershell -NoProfile -File tools\graft.ps1 build` | 실행 정책 UnauthorizedAccess로 불가. 우회·check 미실행 |
+
+최종 시험 원문: 작업실의 Git 제외 경로 `logs/gpu-a-review-all.log`, 빌드 `logs/gpu-a-review-build.log`. 서버·앱·Vite 개발 서버·유료 생성·데이터 경로·dev 쓰기·guard는 실행하지 않았다.
+
+남은 것: 6번 긴 메모의 실제 지연, A4의 실제 16ms, 화면의 픽셀 일치와 9번 확인 전용 Comfy 이름 툴팁. 브라우저 실측·독립 재리뷰는 총괄 소유다. 프로젝트 문서에는 이 절을 남기고, 프로젝트 전용 변경이라 볼트에는 기록하지 않는다.
+
+리뷰 반영 커밋 SHA: 없음. 코드 23파일을 `git add`하려 했으나 작업실 밖 `D:/ClaudeCode/MV-hub-S.git/worktrees/gpu-a/index.lock` 생성이 Permission denied로 실패했다. stage는 비어 있고 코드·시험 23파일과 이 문서 1파일을 작업 트리에 남겼다. 총괄이 코드·문서를 분리해 커밋한다. 판정은 부분(중간 지적 수정·자동 검증 완료, 6번 미반영 및 재리뷰 대기)이다.
