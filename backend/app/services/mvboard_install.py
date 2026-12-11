@@ -63,6 +63,47 @@ def running_exes():
     return paths
 
 
+def board_process_running(exe_name):
+    """Board 탭용 가벼운 확인: 이름이 exe_name 인 프로세스가 있는가(폴더 무관). 모르면 None.
+
+    PowerShell·NAS·파일 없이 Toolhelp 스냅샷만 본다(resolve_bridge._resolve_process_running 과 같은 방식).
+    경로까지 보는 확인(다시 열기 필요 판정)은 running_exes 가 full 조회에서 맡는다.
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for walk in (kernel32.Process32FirstW, kernel32.Process32NextW):
+        walk.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        walk.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    entry = PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(entry)
+    handle = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        return None
+    try:
+        found = kernel32.Process32FirstW(handle, ctypes.byref(entry))
+        while found:
+            if entry.szExeFile.casefold() == exe_name.casefold():
+                return True
+            found = kernel32.Process32NextW(handle, ctypes.byref(entry))
+        return False if ctypes.get_last_error() == 18 else None  # ERROR_NO_MORE_FILES 만 정상 끝
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def integrate(entry):
     """사용자 바로가기·OpenWith만 등록한다. Windows UserChoice는 수정하지 않는다."""
     if os.name != "nt":
@@ -150,6 +191,8 @@ def status(scope="full"):
         if ver:
             result["local"] = {"version": ver, "previous_version": None, "damaged": True}
     if scope == "local":
+        if result["state"] == "installed":
+            result["running"] = board_process_running(module.EXE_NAME)
         return result
     active = module.installation_active(folder)
     try:

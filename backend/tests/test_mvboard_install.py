@@ -384,17 +384,27 @@ def test_repair_still_checks_zip_hash_and_current_baseline(board):
     assert (board.home / "current.json").read_bytes() == before
 
 
-def test_local_scope_and_uninstalled_status_never_query_processes(board, monkeypatch):
+def test_local_scope_and_uninstalled_status_never_query_nas_or_powershell(board, monkeypatch):
     def forbidden():
         pytest.fail("local tab waited for NAS or PowerShell")
     monkeypatch.setattr(service, "running_exes", forbidden)
+    names = []
+    monkeypatch.setattr(service, "board_process_running", lambda name: names.append(name) or True)
     assert service.status()["state"] == "unpublished"
+    assert service.status("local")["running"] is None and names == []  # 설치 안 됐으면 확인도 안 함
     installed(board)
     monkeypatch.setattr(service, "source", forbidden)
     monkeypatch.setattr(board.core, "file_hash", lambda *a: pytest.fail("local status hashed app"))
     status = service.status("local")
     assert status["local"]["version"] == "1.0.0" and status["server"] is None
-    assert status["running"] is None
+    # Board 탭 라임 표시: 이름만 보는 가벼운 확인 결과를 그대로 준다
+    assert status["running"] is True and names == ["MV Board.exe"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Toolhelp 스냅샷은 Windows 전용")
+def test_board_process_running_reads_the_real_process_list():
+    assert service.board_process_running(Path(sys.executable).name.upper()) is True  # 이 시험 자신(대소문자 무시)
+    assert service.board_process_running("mvboard-no-such-process-7f3c.exe") is False
 
 
 def test_launch_and_status_do_not_take_install_lock_or_hash_on_launch(board, monkeypatch):

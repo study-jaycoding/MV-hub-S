@@ -128,9 +128,10 @@ export function TopBar({
           {t("캔버스")}
           {canvasFloating && <CanvasFloatIcon className="tab-float-ic" />}
         </button>
-        {boardStatus?.local && !boardStatus.local.damaged && <button title="MV Board — 따로 창 열기" onClick={() => {
+        {boardStatus?.local && !boardStatus.local.damaged && <button className={boardStatus.running ? "board-running" : ""}
+          title={boardStatus.running ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
           void mvboardApi.launch().catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"));
-        }}>Board <CanvasFloatIcon className="tab-float-ic" /></button>}
+        }}>Board</button>}
       </nav>
 
       {/* 좌(로고·탭) ↔ 우(검색·Assets·계정) 분리 */}

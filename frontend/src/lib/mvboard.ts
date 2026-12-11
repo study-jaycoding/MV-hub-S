@@ -45,7 +45,8 @@ export function useMvboardStatus(scope: "local" | "source" | "full" | null = "fu
     let request: AbortController | null = null;
     let last = -Infinity;
     const refresh = async (force = false, focus = false) => {
-      const interval = scope === "full" && fast.current && !focus ? 1000 : 30000;
+      // local 은 작은 설치 정보와 프로세스 이름만 봐서 가볍다 — Board 탭 라임(실행 중)이 5초 안에 바뀌게
+      const interval = scope === "full" && fast.current && !focus ? 1000 : scope === "local" ? 5000 : 30000;
       if (pending || (!force && Date.now() - last < interval)) return;
       last = Date.now();
       pending = true;

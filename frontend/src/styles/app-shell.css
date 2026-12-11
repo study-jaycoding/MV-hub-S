@@ -48,6 +48,8 @@
   transition: color 0.12s;
 }
 .tabs button:hover { color: var(--text); }
+/* Board 탭: MV Board 가 켜져 있을 때만 라임 글자(Jay 12-11) */
+.tabs button.board-running, .tabs button.board-running:hover { color: var(--accent); }
 .tabs button.on {
   color: var(--accent);
   background: transparent;

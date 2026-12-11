@@ -76,7 +76,7 @@ it("Board는 설치됐을 때만 캔버스 바로 옆에 생기며 별도 실행
   status = { ...status, state: "up_to_date", local: { version: "1.1.0", previous_version: null } };
   await refresh();
   expect(button("Board")!.previousElementSibling?.textContent).toBe("캔버스");
-  expect(button("Board")!.querySelector("svg")).not.toBeNull();
+  expect(button("Board")!.querySelector("svg")).toBeNull();  // 아이콘 없음(Jay 12-11)
   await click("Board");
   expect(calls).toEqual([{ url: "/api/mvboard/launch", body: {} }]);
 });
@@ -108,13 +108,27 @@ it("Board 실행 실패를 알리고 손상된 설치에는 탭을 보이지 않
   await refresh(); expect(button("Board")).toBeUndefined();
 });
 
-it("상단 탭은 로컬 조회만 하고 focus가 반복돼도 30초 안에는 다시 조회하지 않는다", async () => {
+it("Board 탭은 아이콘 없이, MV Board 가 실행 중일 때만 라임 글자", async () => {
+  vi.useFakeTimers();
+  status = { ...status, state: "installed", server: null, running: false, local: { version: "1.1.0", previous_version: null } };
+  await render(bar());
+  expect(button("Board")!.querySelector("svg")).toBeNull();
+  expect(button("Board")!.classList.contains("board-running")).toBe(false);
+  status = { ...status, running: true };
+  await refresh();
+  expect(button("Board")!.classList.contains("board-running")).toBe(true);
+  status = { ...status, running: null };
+  await refresh();
+  expect(button("Board")!.classList.contains("board-running")).toBe(false);
+});
+
+it("상단 탭은 로컬 조회만 하고 focus가 반복돼도 5초 안에는 다시 조회하지 않는다", async () => {
   vi.useFakeTimers();
   await render(bar());
   expect(reads).toEqual(["/api/mvboard/status?scope=local"]);
   await act(async () => { for (let index = 0; index < 10; index++) window.dispatchEvent(new Event("focus")); });
   expect(reads).toHaveLength(1);
-  await act(async () => { await vi.advanceTimersByTimeAsync(29999); window.dispatchEvent(new Event("focus")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4999); window.dispatchEvent(new Event("focus")); });
   expect(reads).toHaveLength(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(reads).toHaveLength(2);
