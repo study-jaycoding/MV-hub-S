@@ -3,6 +3,7 @@ export interface AtlasRequest {
   key: string;
   w: number;
   h: number;
+  scale?: number; // 스포트라이트처럼 카드 자체가 커진 비율
   sources: string[];
   draw: (g: CanvasRenderingContext2D, imageOf: (src: string) => CanvasImageSource | null) => void;
 }
@@ -35,6 +36,7 @@ export interface CardAtlas {
   sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number): void;
   tick(): { baked: number; uploadedPx: number; pending: number };
   lookup(id: string): AtlasRegion | null;
+  isReady(request: Pick<AtlasRequest, "id" | "key" | "w" | "h" | "scale">): boolean;
   textureBytes(): number;
   cpuBytes(): number;
   cpuPeak(): number;
@@ -51,9 +53,9 @@ type Job = {
   images: Map<string, ImageBitmap | null>; sources: string[]; next: number; loading: number;
 };
 
-/** 굽는 해상도 단계 — 화면 배율(배율 × 기기 배율) 0.5 이상은 그 값 그대로(상한 2.5 = GPU 판 상한, 그 위는 DOM 판), 아래는 1/4·1/2.
+/** 굽는 해상도 단계 — 화면 배율(배율 × 기기 배율) 0.5 이상은 그 값 그대로(기존 판 상한 2.5, G0은 예산으로 제한), 아래는 1/4·1/2.
  *  배율 그대로 구워야 텍스처 1점이 화면 1점에 맞아 DOM 처럼 또렷하다(12-10 실측 — 옛 {1/4,1/2,1,2} 는 125%·240% 에서 늘려 그려 흐렸다). */
-export const atlasTier = (scale: number) => scale >= 0.5 ? Math.min(scale, 2.5) : scale <= 0.3125 ? 0.25 : 0.5;
+export const atlasTier = (scale: number, physical = false) => scale >= 0.5 ? (physical ? scale : Math.min(scale, 2.5)) : scale <= 0.3125 ? 0.25 : 0.5;
 
 const MiB = 1024 * 1024;
 const defaults: AtlasBudgets = {
@@ -70,6 +72,8 @@ export function createCardAtlas(deps: {
   decode: (src: string, resizeWidth: number, resizeHeight: number) => Promise<ImageBitmap | null | "undrawable">;
   onUndrawable?: (requestId: string) => void;
   budgets?: Partial<AtlasBudgets>;
+  physicalScale?: boolean;
+  maxTextureSize?: number;
 }): CardAtlas {
   const budget = { ...defaults, ...deps.budgets };
   for (const name of Object.keys(defaults) as Array<keyof AtlasBudgets>) {
@@ -102,8 +106,14 @@ export function createCardAtlas(deps: {
 
   const textureBytes = () => [...pages.values()].reduce((n, p) => n + p.width * p.height * 4, 0);
   const pixels = (r: AtlasRequest, tier: number) => ({ w: Math.max(1, Math.ceil(r.w * tier)), h: Math.max(1, Math.ceil(r.h * tier)) });
-  const tierOf = (r: AtlasRequest) => !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
-    ? 0.25 : atlasTier(scale);
+  const tierOf = (r: Pick<AtlasRequest, "id" | "w" | "h" | "scale">) => {
+    const requested = !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
+      ? 0.25 : atlasTier(scale * (r.scale ?? 1), deps.physicalScale);
+    if (!deps.physicalScale) return requested;
+    // 한 장 교체 때 옛 그림도 살아 있다. 두 페이지가 예산에 들어가는 변 길이까지만 굽는다.
+    const side = Math.min(deps.maxTextureSize ?? 4096, 2 ** Math.floor(Math.log2(Math.sqrt(budget.textureBytes / 8))));
+    return Math.min(requested, side / r.w, side / r.h);
+  };
   const matches = (r: AtlasRequest, tier: number, e?: Entry) => e && e.key === r.key && e.w === r.w && e.h === r.h && e.tier === tier;
 
   function release(slot: Slot) {
@@ -281,7 +291,8 @@ export function createCardAtlas(deps: {
       if (!Number.isFinite(screenScale) || screenScale <= 0) throw new RangeError("Invalid atlas scale");
       const ids = new Set<string>();
       for (const r of reqs) {
-        if (ids.has(r.id) || !Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0) throw new RangeError("Invalid atlas request");
+        if (ids.has(r.id) || !Number.isFinite(r.w) || !Number.isFinite(r.h) || r.w <= 0 || r.h <= 0
+          || (r.scale !== undefined && (!Number.isFinite(r.scale) || r.scale <= 0))) throw new RangeError("Invalid atlas request");
         ids.add(r.id);
       }
       requests = reqs.slice();
@@ -384,6 +395,11 @@ export function createCardAtlas(deps: {
       return { baked, uploadedPx, pending };
     },
     lookup: (id) => entries.get(id)?.region ?? null,
+    isReady: (r) => {
+      const current = requests.find((item) => item.id === r.id);
+      return !!current && current.key === r.key && current.w === r.w && current.h === r.h
+        && (current.scale ?? 1) === (r.scale ?? 1) && !!matches(current, tierOf(current), entries.get(r.id));
+    },
     textureBytes,
     cpuBytes: () => bitmapBytes + canvasBytes,
     cpuPeak: () => cpuPeakBytes,

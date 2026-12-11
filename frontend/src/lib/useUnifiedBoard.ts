@@ -1,0 +1,275 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { STORAGE_KEYS } from "./storageKeys";
+import { claimUnifiedPress, focusUnifiedTarget, forwardUnifiedMouse, unifiedMark, unifiedMeasure, type UnifiedPress, type UnifiedProbe } from "./unifiedBoardInput";
+
+export function unifiedBoardEnabled(): boolean {
+  try { return localStorage.getItem(STORAGE_KEYS.canvasUnifiedBoard) === "1"; } catch { return false; }
+}
+
+export interface UnifiedBox { id: string; x: number; y: number; w: number; h: number; z: number }
+export interface UnifiedHit { id: string; part: "card" | "out" | "resize" }
+const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every(id => b.has(id));
+
+/** 뒤 카드를 DOM 으로 올리면 겹치는 앞 카드도 올린다. 연쇄 겹침까지, 선택 여부와 무관하게. */
+export function unifiedStack(boxes: readonly UnifiedBox[], seeds: ReadonlySet<string>): Set<string> {
+  const ordered = boxes.map((box, i) => ({ box, i })).sort((a, b) => a.box.z - b.box.z || a.i - b.i);
+  const live = new Set<string>();
+  const raised: UnifiedBox[] = [];
+  for (const { box } of ordered) {
+    if (seeds.has(box.id) || raised.some(back => box.x < back.x + back.w && box.x + box.w > back.x && box.y < back.y + back.h && box.y + box.h > back.y)) {
+      live.add(box.id); raised.push(box);
+    }
+  }
+  return live;
+}
+
+export function reconcileUnifiedCards(boxes: readonly UnifiedBox[], previous: ReadonlySet<string>, reasons: ReadonlySet<string>, ready: (id: string) => boolean): Set<string> {
+  const keep = new Set(reasons);
+  for (const id of previous) if (!ready(id)) keep.add(id);
+  return unifiedStack(boxes, keep);
+}
+
+interface Options {
+  enabled: boolean;
+  sceneId: string;
+  model: unknown;
+  boxes: readonly UnifiedBox[];
+  pinned: ReadonlySet<string>;
+  boardRef: RefObject<HTMLDivElement | null>;
+  hit: (x: number, y: number) => UnifiedHit | null;
+  blocked: () => boolean;
+  popupOpen: () => boolean;
+  startGeometry: (hit: UnifiedHit, event: ReactMouseEvent, target: HTMLElement) => void;
+  cancelGesture: () => void;
+}
+
+export function useUnifiedBoard(options: Options) {
+  const latest = useRef(options); latest.current = options;
+  const state = useRef({
+    sceneId: options.sceneId, generation: 0, sequence: 0, hover: null as string | null,
+    composition: null as string | null, popup: null as string | null, scroll: new Set<string>(),
+    press: null as UnifiedPress | null, hit: null as UnifiedHit | null, forwarding: false,
+    ready: (_id: string): boolean => false, readyModel: null as unknown, raf: 0, releaseTimer: 0,
+  });
+  const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] });
+  const [mounted, setMounted] = useState<ReadonlySet<string>>(new Set());
+  const mountedRef = useRef(mounted); mountedRef.current = mounted;
+  const cardAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id ?? null : null;
+
+  const reconcile = useCallback(() => {
+    const o = latest.current, s = state.current;
+    if (!o.enabled) return;
+    const reasons = new Set(o.pinned);
+    if (s.hover) reasons.add(s.hover);
+    if (s.press && !s.press.cancelled) reasons.add(s.press.cardId);
+    if (s.composition) reasons.add(s.composition);
+    const focused = cardAt(document.activeElement);
+    if (focused) reasons.add(focused);
+    if (s.popup && o.popupOpen()) reasons.add(s.popup);
+    else if (!s.press) s.popup = null; // 누름이 열 창은 click 뒤에야 보일 수 있다
+    s.scroll.forEach(id => reasons.add(id));
+    // 카드가 직접 연 작은 창도 보존한다(포털 밖 리스트·Comfy 파라미터·태그 창).
+    o.boardRef.current?.querySelectorAll('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat').forEach(el => {
+      const id = cardAt(el); if (id) reasons.add(id);
+    });
+    const next = reconcileUnifiedCards(o.boxes, mountedRef.current, reasons, id => s.readyModel === o.model && s.ready(id));
+    if (!sameIds(next, mountedRef.current)) {
+      if ([...next].some(id => !mountedRef.current.has(id))) unifiedMark("attach-start");
+      if ([...mountedRef.current].some(id => !next.has(id))) unifiedMark("detach-start");
+      mountedRef.current = next;
+      setMounted(next);
+    }
+  }, []);
+
+  const schedule = useCallback(() => {
+    if (state.current.raf || !latest.current.enabled) return;
+    state.current.raf = requestAnimationFrame(() => { state.current.raf = 0; reconcile(); });
+  }, [reconcile]);
+
+  const hover = useCallback((id: string | null) => {
+    if (!latest.current.enabled) return;
+    if (state.current.hover === id) return;
+    state.current.hover = id;
+    if (id) unifiedMark("hover-start");
+    schedule();
+  }, [schedule]);
+
+  const onAtlasFrame = useCallback((sceneId: string, model: unknown, ready: (id: string) => boolean) => {
+    const o = latest.current;
+    if (!o.enabled || o.sceneId !== sceneId || o.model !== model) return;
+    state.current.ready = ready; state.current.readyModel = model;
+    reconcile();
+  }, [reconcile]);
+
+  const cancel = useCallback(() => {
+    const s = state.current;
+    if (s.press) s.press.cancelled = true;
+    s.press = null; s.hit = null; s.hover = null; s.composition = null;
+    clearTimeout(s.releaseTimer);
+    schedule();
+  }, [schedule]);
+
+  useLayoutEffect(() => {
+    const s = state.current;
+    if (s.sceneId !== options.sceneId || (!options.enabled && (mountedRef.current.size > 0 || s.press))) {
+      s.generation++; s.sceneId = options.sceneId;
+      s.press = null; s.hit = null; s.hover = null; s.composition = null; s.popup = null; s.scroll.clear();
+      s.readyModel = null; mountedRef.current = new Set(); setMounted(mountedRef.current);
+    }
+    if (options.enabled) reconcile();
+  }, [options.sceneId, options.enabled, options.model, options.pinned, reconcile]);
+
+  useLayoutEffect(() => {
+    if (!options.enabled) return;
+    const p = probe.current;
+    p.liveCount = mounted.size; p.hiddenCount = mounted.size; p.liveIds = [...mounted];
+    unifiedMeasure("attach", "attach-start"); unifiedMeasure("detach", "detach-start");
+    if (state.current.hover && mounted.has(state.current.hover)) unifiedMeasure("hover-visible", "hover-start");
+  }, [mounted, options.enabled]);
+
+  useEffect(() => {
+    if (!options.enabled) return;
+    window.__mvhubUnifiedProbe = probe.current;
+    const board = options.boardRef.current;
+    const onFocus = () => schedule();
+    const onCompositionStart = (e: Event) => { state.current.composition = cardAt(e.target); schedule(); };
+    const onCompositionEnd = () => { state.current.composition = null; schedule(); };
+    const onScroll = (e: Event) => {
+      const id = cardAt(e.target);
+      if (!id) return;
+      const el = e.target as HTMLElement;
+      if (el.scrollTop || el.scrollLeft) state.current.scroll.add(id); else state.current.scroll.delete(id);
+      schedule();
+    };
+    const wheel = (e: WheelEvent) => {
+      if (e.target instanceof Element && e.target.closest('.comfy-inside, [role="dialog"]')) return;
+      const hit = latest.current.hit(e.clientX, e.clientY);
+      if (!hit || mountedRef.current.has(hit.id)) return;
+      state.current.hover = hit.id;
+      flushSync(reconcile);
+      for (let el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null; el && el !== board; el = el.parentElement) {
+        const css = getComputedStyle(el);
+        if ((css.overflowY === "auto" || css.overflowY === "scroll") && el.scrollHeight > el.clientHeight) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          el.scrollBy({ top: e.deltaY });
+          state.current.scroll.add(hit.id); schedule(); return;
+        }
+      }
+    };
+    const end = () => {
+      // click 은 mouseup 다음 같은 작업에 온다. 그때까지 기록을 둔다.
+      clearTimeout(state.current.releaseTimer);
+      state.current.releaseTimer = window.setTimeout(() => { state.current.press = null; state.current.hit = null; schedule(); }, 0);
+    };
+    const move = (e: MouseEvent) => {
+      const press = state.current.press;
+      if (press && !e.buttons) { cancel(); return; }
+      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) press.clicked = true; // 끌기 뒤 단추 실행 금지
+    };
+    const abort = (event?: Event) => {
+      if (event && "pointerId" in event && state.current.press && event.pointerId !== state.current.press.pointerId) return;
+      if (state.current.press) latest.current.cancelGesture();
+      cancel();
+    };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") abort(); };
+    board?.addEventListener("focusin", onFocus); board?.addEventListener("focusout", onFocus);
+    board?.addEventListener("compositionstart", onCompositionStart); board?.addEventListener("compositionend", onCompositionEnd);
+    board?.addEventListener("scroll", onScroll, true);
+    board?.addEventListener("wheel", wheel, { capture: true, passive: false });
+    window.addEventListener("mouseup", end); window.addEventListener("mousemove", move, true);
+    window.addEventListener("blur", abort); window.addEventListener("pointercancel", abort);
+    window.addEventListener("lostpointercapture", end); window.addEventListener("keydown", key, true);
+    return () => {
+      board?.removeEventListener("focusin", onFocus); board?.removeEventListener("focusout", onFocus);
+      board?.removeEventListener("compositionstart", onCompositionStart); board?.removeEventListener("compositionend", onCompositionEnd);
+      board?.removeEventListener("scroll", onScroll, true);
+      board?.removeEventListener("wheel", wheel, true);
+      window.removeEventListener("mouseup", end); window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("blur", abort); window.removeEventListener("pointercancel", abort);
+      window.removeEventListener("lostpointercapture", end); window.removeEventListener("keydown", key, true);
+      cancelAnimationFrame(state.current.raf); state.current.raf = 0; clearTimeout(state.current.releaseTimer);
+      if (window.__mvhubUnifiedProbe === probe.current) delete window.__mvhubUnifiedProbe;
+    };
+  }, [options.enabled, options.boardRef, cancel, schedule, reconcile]);
+
+  const pointerDown = (e: ReactPointerEvent) => {
+    const o = latest.current, s = state.current;
+    if (!o.enabled || e.button !== 0 || e.isPrimary === false || o.blocked() || !(e.target instanceof Element)
+      || !o.boardRef.current?.contains(e.target) || e.target.closest('.comfy-inside, [data-comfy-enter], .scene-group-lock-shield, .scene-object-toolbar, .scene-tool-rail, .scene-minimap, [role="dialog"]')) return;
+    const id = cardAt(e.target), hit = id ? { id, part: "card" as const } : o.hit(e.clientX, e.clientY);
+    if (!hit) return;
+    clearTimeout(s.releaseTimer);
+    const mark = `press-${s.generation}-${++s.sequence}`;
+    unifiedMark(mark);
+    s.hit = hit; s.popup = hit.id;
+    s.press = { cardId: hit.id, generation: s.generation, pointerId: e.pointerId, button: e.button, target: null, route: null,
+      delivered: false, x: e.clientX, y: e.clientY, cancelled: false, clicked: false };
+    s.hover = hit.id;
+    // flushSync 는 DOM 준비에만. 명령·끌기·입력은 아래 mousedown 의 한 경로가 한다.
+    if (!mountedRef.current.has(hit.id)) flushSync(reconcile);
+    const target = id ? e.target : document.elementFromPoint(e.clientX, e.clientY);
+    if (target instanceof HTMLElement && cardAt(target) === hit.id) s.press.target = target;
+    else if (hit.part !== "card") s.press.target = [...o.boardRef.current.querySelectorAll<HTMLElement>('.scene-card[data-id]')].find(el => el.dataset.id === hit.id) ?? null;
+    const press = s.press;
+    requestAnimationFrame(() => {
+      if (!press.cancelled && press.generation === s.generation && press.delivered) unifiedMeasure("press-frame", mark);
+      else performance.clearMarks?.(`mvhub.unified.${mark}`);
+    });
+  };
+
+  const mouseDown = (e: ReactMouseEvent): boolean => {
+    const o = latest.current, s = state.current, p = s.press;
+    if (!o.enabled || s.forwarding || !p || p.button !== e.button) return false;
+    if (p.generation !== s.generation || p.cancelled) return false;
+    if (cardAt(e.target) === p.cardId) {
+      p.target = e.target as HTMLElement;
+      if (!claimUnifiedPress(p, s.generation, "native", probe.current)) { e.preventDefault(); e.stopPropagation(); return true; }
+      return false;
+    }
+    const target = p.target;
+    if (!target?.isConnected) { cancel(); return false; }
+    const geometry = s.hit?.part !== "card" || target.matches('.scene-card, .scene-node-body');
+    if (!claimUnifiedPress(p, s.generation, geometry ? "geometry" : "forwarded", probe.current)) { e.stopPropagation(); return true; }
+    e.preventDefault(); e.stopPropagation();
+    if (geometry && s.hit) o.startGeometry(s.hit, e, target);
+    else {
+      s.forwarding = true;
+      try { if (forwardUnifiedMouse(target, e.nativeEvent)) focusUnifiedTarget(target, e.clientX, e.clientY); }
+      finally { s.forwarding = false; }
+    }
+    return true;
+  };
+
+  const click = (e: ReactMouseEvent): boolean => {
+    const s = state.current, p = s.press;
+    if (!latest.current.enabled || s.forwarding || !p || e.detail === 0 || p.generation !== s.generation || p.cancelled) return false;
+    if (p.clicked && e.type === "click") { e.preventDefault(); e.stopPropagation(); return true; }
+    if (e.type === "click") p.clicked = true;
+    if (cardAt(e.target) === p.cardId || !p.target?.isConnected) return false;
+    const released = document.elementFromPoint(e.clientX, e.clientY);
+    const activation = (el: Element) => el.closest('button, a, input, textarea, select, [contenteditable="true"], [role="button"]') ?? el;
+    if (!released || activation(released) !== activation(p.target)) return false;
+    e.preventDefault(); e.stopPropagation();
+    s.forwarding = true;
+    try { forwardUnifiedMouse(p.target, e.nativeEvent); } finally { s.forwarding = false; }
+    return true;
+  };
+
+  const pointerUp = (e: ReactPointerEvent) => {
+    if (!latest.current.enabled || !state.current.press || state.current.press.pointerId !== e.pointerId) return;
+    const hit = latest.current.hit(e.clientX, e.clientY);
+    if (hit && !mountedRef.current.has(hit.id)) {
+      state.current.hover = hit.id;
+      flushSync(reconcile);
+    }
+  };
+
+  // GPU로 바뀌는 첫 commit에도 유지할 카드를 빼지 않는다(Comfy의 로컬 상태·입력 DOM을 재마운트하지 않게).
+  const visible = options.enabled ? unifiedStack(options.boxes, new Set([
+    ...(state.current.sceneId === options.sceneId ? mounted : []), ...options.pinned,
+  ])) : new Set<string>();
+  const ids = sameIds(visible, mounted) ? mounted : visible;
+  return { ids, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click,
+    isInteracting: () => !!state.current.press };
+}

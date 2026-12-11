@@ -11,7 +11,7 @@ import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
-  props: null as null | { onUndrawable?: (id: string, sceneId: string) => void } }));
+  props: null as null | GpuBoardProps }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuBoard")>();
@@ -551,4 +551,82 @@ it.each(["comfy", "memo", "table", "stroke"] as const)("미지원 노드 %s가 �
   await flush();
   expect(phase()).toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("미지원");
+});
+
+
+it("G0 표식만 켜고 GPU 표식은 끄면 기존 DOM 판 그대로", async () => {
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3); await flush();
+  expect(domCards()).toBe(3); expect(fixture.mounts).toBe(0);
+  expect(window.__mvhubUnifiedProbe).toBeUndefined();
+});
+
+it("G0 산 카드와 숨김 집합을 함께 올리고 최신 굽기 확인 뒤에만 내린다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3); await flush(); expect(phase()).toBe("gpu"); expect(domCards()).toBe(0);
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  expect(domCards()).toBe(1); expect([...fixture.props!.hiddenIds!]).toEqual(["a"]);
+  expect(host.querySelector(".scene-card[data-id=a] .scene-resize")).not.toBeNull(); // 읽기 덧판에는 없는 편집 콜백
+  await act(async () => fixture.props!.onHover(null)); await flush(); expect(domCards()).toBe(1);
+  await act(async () => fixture.props!.onAtlasFrame!("s1", fixture.props!.model, () => true));
+  expect(domCards()).toBe(0); expect(fixture.props!.hiddenIds!.size).toBe(0);
+});
+
+it("G0 첫 포인터 누름에 실제 글 카드가 붙고 이동을 한 번 시작한다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3); await flush();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('.scene-card[data-id="a"]') ?? board() });
+  const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0, buttons: 1 });
+  Object.defineProperty(down, "pointerId", { value: 7 });
+  await act(async () => { board().dispatchEvent(down); });
+  expect(domCards()).toBe(1);
+  await act(async () => { board().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0, buttons: 1 })); });
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ geometry: 1, duplicates: 0 });
+  await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+  expect(host.querySelector('.scene-card[data-id="a"]')?.classList.contains("sel")).toBe(true);
+  expect(refusals()).toEqual([]);
+});
+
+it("G0 P0 이전 표는 내용이 빠지지 않도록 실제 DOM을 유지한다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ id: "table", kind: "table", x: 0, y: 0, w: 400, h: 300 }, textCard("a", 800, 0)]); await flush();
+  expect(phase()).toBe("gpu"); expect(host.querySelector('.scene-card-table')).not.toBeNull();
+  expect(host.querySelector('.scene-card-table textarea, .scene-card-table .scene-table-cell')).not.toBeNull();
+  expect(host.querySelector('.scene-card[data-id="a"]')).toBeNull();
+  const cell = () => host.querySelector<HTMLElement>('.scene-table-cell')!;
+  const pressCell = async () => {
+    const down = new MouseEvent("pointerdown", { bubbles: true, button: 0, buttons: 1 });
+    Object.defineProperty(down, "pointerId", { value: 9 });
+    await act(async () => { cell().dispatchEvent(down); cell().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })); });
+    await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })); });
+    await act(async () => { cell().dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, detail: 1 })); });
+  };
+  await pressCell(); expect(cell().classList.contains("chosen")).toBe(false); // 첫 누름은 표만 선택
+  await pressCell(); expect(cell().classList.contains("chosen")).toBe(true);
+  await act(async () => { cell().dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })); });
+  expect(host.querySelector(".scene-table-edit")).not.toBeNull();
+  expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+});
+
+it("G0 실제 생성 카드의 전달된 Generate 명령은 모의 생성 콜백을 한 번만 부른다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const onGenerateCard = vi.fn();
+  const gen = { id: "g", kind: "generation", x: 0, y: 0, w: 260, h: 260 };
+  await act(async () => root.render(<SceneBoard scene={sceneOf([gen])} onChange={onChange} onGenerateCard={onGenerateCard as never} />));
+  await flush(); await key("a", { ctrlKey: true });
+  const button = () => host.querySelector<HTMLElement>(".scene-cardgen-go")!;
+  // jsdom은 배치가 없으므로 카드 내부의 실제 표적만 공급한다. 좌표 판정은 브라우저 실측으로 확인한다.
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => button() ?? board() });
+  const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0, buttons: 1 });
+  Object.defineProperty(down, "pointerId", { value: 7 });
+  await act(async () => { board().dispatchEvent(down); });
+  expect(button()).not.toBeNull();
+  await act(async () => {
+    board().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: 30, clientY: 30, button: 0, buttons: 1 }));
+    button().dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 30, clientY: 30 }));
+    board().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, clientX: 30, clientY: 30 }));
+  });
+  expect(onGenerateCard).toHaveBeenCalledTimes(1);
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ forwarded: 1, duplicates: 0 });
+  expect(refusals()).toEqual([]);
 });

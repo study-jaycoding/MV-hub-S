@@ -23,8 +23,8 @@ export interface GpuScene {
 }
 export interface GpuRenderer extends AtlasUploader {
   setScene(s: GpuScene): void;
-  /** 덧판이 덮는 카드 한 장만 감추거나(null = 되살림) — 버퍼 전체를 다시 채우지 않고 그 카드 칸만 고친다 */
-  setHidden(id: string | null): void;
+  /** 산 카드 집합을 감춘다(옛 덧판은 id/null도 허용) — 바뀐 카드 칸만 고친다 */
+  setHidden(ids: ReadonlySet<string> | string | null): void;
   /** 25% 이하 단순화 — hideLow 조각(결과 수 배지·폴더 이름표·회색 끝 점)을 그리지 않는다(유니폼 하나 — 버퍼 그대로) */
   setLowLod(on: boolean): void;
   draw(camera: GpuCamera, lookup: CardAtlas["lookup"]): void;
@@ -256,7 +256,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let uvs = new Float32Array();
     let shapeData = new Float32Array(); // 지금 버퍼에 든 모양 자료(감춤 되살리기용)
     const cardRanges = new Map<string, Range>();
-    let hiddenId: string | null = null;
+    let hiddenIds: ReadonlySet<string> = new Set();
     let lowLod = false;
     let rects: Range = { start: 0, count: 0 }, cards = rects, dots = rects;
     const batches = new Map<Range, Batch[]>();
@@ -367,7 +367,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         dots = range(() => s.dots.forEach((d) => add({ x: d.x - d.r - 1, y: d.y - d.r - 1, w: d.r * 2 + 2, h: d.r * 2 + 2, radius: d.r + 1, borderWidth: 2, fill: d.fill, border: d.border }, undefined, !!d.hideLow, !!d.dim)));
         uvs = new Float32Array(shapes.length * 5);
         shapeData = new Float32Array(data);
-        hiddenId = null;
+        hiddenIds = new Set();
         batchesDirty = true;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         g.bufferData(g.ARRAY_BUFFER, shapeData, g.DYNAMIC_DRAW);
@@ -392,20 +392,21 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         g.bufferData(g.ARRAY_BUFFER, new Float32Array(vertices), g.DYNAMIC_DRAW);
         gridColor = s.gridColor ?? [1, 1, 1, 0.11];
       },
-      setHidden(id) {
+      setHidden(ids) {
         if (dead || contextLost) return;
-        const next = id !== null && cardRanges.has(id) ? id : null;
-        if (next === hiddenId) return;
+        const next = new Set(typeof ids === "string" ? [ids] : ids ?? []);
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         // 모양 칸 = x,y,w,h,반지름,테두리,점,채움4,테두리색4 (15칸) — w·h 를 0 으로 두면 그 카드는 그려지지 않는다
-        for (const [id, hide] of [[hiddenId, false], [next, true]] as const) {
-          const range = id === null ? undefined : cardRanges.get(id);
+        for (const id of new Set([...hiddenIds, ...next])) {
+          const hide = next.has(id);
+          if (hide === hiddenIds.has(id)) continue;
+          const range = cardRanges.get(id);
           if (!range) continue;
           for (let i = range.start; i < range.start + range.count; i++) {
             g.bufferSubData(g.ARRAY_BUFFER, (i * 15 + 2) * 4, hide ? new Float32Array([0, 0]) : shapeData.subarray(i * 15 + 2, i * 15 + 4));
           }
         }
-        hiddenId = next;
+        hiddenIds = next;
       },
       setLowLod(on) { lowLod = on; },
       draw(camera, lookup) {

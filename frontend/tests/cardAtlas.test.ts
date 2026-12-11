@@ -44,6 +44,44 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("cardAtlas", () => {
+  it("최신 열쇠·크기·씬 세대의 굽기가 끝나기 전에는 교체 준비가 아니다", () => {
+    const h = harness();
+    const a = h.request("a"); h.sync([a]);
+    expect(h.atlas.isReady(a)).toBe(false); h.atlas.tick(); expect(h.atlas.isReady(a)).toBe(true);
+    const next = { ...a, key: "new", w: 80 };
+    h.sync([next]); expect(h.atlas.lookup("a")).not.toBeNull();
+    expect(h.atlas.isReady(next)).toBe(false); expect(h.atlas.isReady(a)).toBe(false);
+    h.atlas.tick(); expect(h.atlas.isReady(next)).toBe(true);
+    h.sync([next], 1, ["a"], 2); expect(h.atlas.isReady(next)).toBe(false);
+  });
+
+  it.each([1, 1.25, 1.5, 2])("G0 줌 250%% × 기기 배율 %s × 스포트라이트를 예산 안에서 그대로 굽는다", dpr => {
+    const g = { save() {}, restore() {}, setTransform: vi.fn(), beginPath() {}, rect() {}, clip() {} };
+    const atlas = createCardAtlas({ physicalScale: true, now: () => 0,
+      uploader: { ensurePage() {}, upload() {}, deletePage() {} }, decode: async () => null,
+      makeCanvas: (width, height) => ({ width, height, getContext: () => g }) as unknown as HTMLCanvasElement });
+    const r = { id: "a", key: "a", w: 152, h: 130, scale: 1.35, sources: [], draw() {} };
+    atlas.sync([r], new Set(["a"]), 2.5 * dpr, 1); atlas.tick();
+    expect(atlas.lookup("a")?.tier).toBeCloseTo(2.5 * dpr * 1.35);
+    expect(atlas.isReady(r)).toBe(true);
+    expect(atlas.textureBytes()).toBeLessThanOrEqual(128 * 1024 * 1024);
+    expect(atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
+    atlas.dispose();
+  });
+
+  it("G0 큰 카드는 예산에 맞게 해상도를 낮추고 띠로 나눠 굽는다", () => {
+    const g = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {} };
+    const atlas = createCardAtlas({ physicalScale: true, now: () => 0,
+      uploader: { ensurePage() {}, upload() {}, deletePage() {} }, decode: async () => null,
+      makeCanvas: (width, height) => ({ width, height, getContext: () => g }) as unknown as HTMLCanvasElement });
+    const r = { id: "large", key: "v1", w: 2000, h: 8000, sources: [], draw() {} };
+    atlas.sync([r], new Set([r.id]), 5, 1);
+    for (let i = 0; i < 10 && !atlas.isReady(r); i++) atlas.tick();
+    expect(atlas.isReady(r)).toBe(true); expect(atlas.lookup(r.id)?.tier).toBeCloseTo(4096 / 8000);
+    expect(atlas.textureBytes()).toBeLessThanOrEqual(128 * 1024 * 1024);
+    expect(atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
+    atlas.dispose();
+  });
   it("그릴 수 없는 그림(undrawable)은 지금 작업일 때만 onUndrawable 로 알리고 그림 없이 굽는다 — 취소된 작업의 늦은 결과는 버린다", async () => {
     const onUndrawable = vi.fn();
     const pending = new Map<string, ReturnType<typeof deferred<ImageBitmap | null | "undrawable">>>();
@@ -634,6 +672,19 @@ describe("gpuRenderer (기록하는 GL)", () => {
     renderer.setHidden(null);
     expect(sub).toHaveBeenCalledTimes(1);
     expect([...(sub.mock.calls[0][2] as Float32Array)]).toEqual([30, 15]); // 원래 크기로 되살림
+  });
+
+  it("숨김 집합은 바뀐 카드만 갱신하고 모델 교체 뒤에도 다시 적용할 수 있다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    const s = scene(); s.cards.push({ ...s.cards[0], id: "b", x: 50, w: 30, h: 15, z: 2 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferSubData").mockClear(); h.call("bufferData").mockClear();
+    renderer.setHidden(new Set(["a", "b"])); expect(h.call("bufferSubData")).toHaveBeenCalledTimes(2);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    h.call("bufferSubData").mockClear(); renderer.setHidden(new Set(["b"]));
+    expect(h.call("bufferSubData")).toHaveBeenCalledTimes(1);
+    renderer.setScene(s); h.call("bufferSubData").mockClear(); renderer.setHidden(new Set(["b"]));
+    expect(h.call("bufferSubData")).toHaveBeenCalledTimes(1);
   });
 
   it("숨긴 카드 제외, 그룹·그룹 이름표→선→카드→포트 순서", () => {

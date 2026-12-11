@@ -263,6 +263,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const canvas = current.canvasRef.current;
     const wholeBoard =
       !!canvas &&
+      !current.scrollRef.current?.hasAttribute("data-unified-board") &&
       liveTargets.size > 1 &&
       current.cardsRef.current.every((card) => !!origins[card.id]) &&
       current.groupsRef.current.every((group) => !group.rect || movingRects.has(group.id));

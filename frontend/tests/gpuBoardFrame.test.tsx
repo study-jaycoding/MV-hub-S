@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
+  notReady: new Set<string>(),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
@@ -23,7 +24,7 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
   createCardAtlas: (deps: { decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, {
-    sync() {}, tick: () => ({ uploadedPx: 0, pending: 0, baked: 0 }), lookup: () => ({ page: 0 }),
+    sync() {}, tick: () => ({ uploadedPx: 0, pending: 0, baked: 0 }), lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => !fx.notReady.has(r.id),
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
 }));
@@ -49,6 +50,7 @@ beforeEach(() => {
   listeners = [];
   now = 1000;
   Object.assign(fx, { samples: Array(30).fill(2), destroyed: 0, draws: 0, timed: 0, hidden: [] });
+  fx.notReady.clear();
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -84,6 +86,18 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
   return boardRef;
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
+
+it("G0 교체 준비는 몸통뿐 아니라 딸린 최신 이름표 굽기도 확인한다", async () => {
+  const ref = createRef<HTMLDivElement>(), readyValues: boolean[] = [];
+  const request = (id: string) => ({ id, key: "latest", w: 100, h: 100, sources: [], draw() {} });
+  const m: GpuSceneModel = { ...model, requests: [request("a"), request("label:a")],
+    quads: [{ id: "label:a", owner: "a", x: 0, y: -20, w: 100, h: 20 }] };
+  fx.notReady.add("label:a");
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null}
+    unified hiddenIds={new Set(["a"])} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false}
+    onAtlasFrame={(_scene, _model, ready) => readyValues.push(ready("a"))} /></div>));
+  await frameAt(2000); expect(readyValues.at(-1)).toBe(false);
+});
 
 it("켤 때 검사 결과는 카메라가 150ms 쉰 뒤에야 알린다 — 검사 도중 시작한 이동 사이에 판을 바꾸지 않는다", async () => {
   const dispatch = vi.fn();
@@ -379,17 +393,27 @@ it("숨었다 돌아오면 프레임 간격 기준을 새로 잡는다 — 돌�
 describe("덧판 고르기(계약 overlay)", () => {
   const card = (id: string, x: number, y: number, z: number) => ({ id, x, y, w: 100, h: 100, radius: 12, border: [0, 0, 0, 0] as [number, number, number, number], borderWidth: 2, hidden: false, z });
   const modelOf = (...cards: ReturnType<typeof card>[]): GpuSceneModel => ({ ...model, cards });
-  function Board(p: { m: GpuSceneModel; hiddenId?: string | null; pinned?: boolean; onHover: (id: string | null) => void; boardRef: React.RefObject<HTMLDivElement | null> }) {
+  function Board(p: { m: GpuSceneModel; hiddenId?: string | null; hiddenIds?: ReadonlySet<string>; unified?: boolean; pinned?: boolean; onHover: (id: string | null) => void; boardRef: React.RefObject<HTMLDivElement | null> }) {
     return (
       <div className="scene-board" ref={p.boardRef}>
         <GpuBoard phase="gpu" token={1} sceneId="s" model={p.m} hiddenId={p.hiddenId ?? null} cameraSource={source} boardRef={p.boardRef}
-          dispatch={() => {}} onHover={p.onHover} overlayPinned={!!p.pinned} />
+          dispatch={() => {}} onHover={p.onHover} overlayPinned={!!p.pinned} unified={p.unified} hiddenIds={p.hiddenIds} />
       </div>
     );
   }
   const move = (board: HTMLElement, x: number, y: number) => act(() => { board.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y })); });
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => vi.useRealTimers());
+
+  it("G0은 머묾 타이머 없이 겹친 뒤 카드도 알리고, 숨김 집합을 같은 layout에서 그린다", () => {
+    const onHover = vi.fn(), ref = createRef<HTMLDivElement>();
+    const m = modelOf(card("a", 0, 0, 0), card("b", 50, 50, 1));
+    act(() => root.render(<Board m={m} unified onHover={onHover} boardRef={ref} />));
+    move(ref.current!, 20, 20); expect(onHover.mock.calls).toEqual([["a"]]);
+    const hidden = new Set(["a", "b"]), draws = fx.draws;
+    act(() => root.render(<Board m={m} unified hiddenIds={hidden} onHover={onHover} boardRef={ref} />));
+    expect(fx.hidden.at(-1)).toEqual(hidden); expect(fx.draws).toBe(draws + 1);
+  });
 
   it("마우스 아래 맨 앞 카드에 120ms 머물러야 고른다 — 빨리 지나가면 안 고른다", () => {
     const onHover = vi.fn();

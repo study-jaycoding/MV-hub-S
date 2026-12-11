@@ -37,6 +37,9 @@ export interface GpuBoardProps {
   model: GpuSceneModel;
   /** 덧판이 덮는 카드 — 그 카드의 GPU 그림을 감춘다(덧판이 준비된 같은 프레임) */
   hiddenId: string | null;
+  hiddenIds?: ReadonlySet<string>;
+  unified?: boolean;
+  onAtlasFrame?: (sceneId: string, model: GpuSceneModel, ready: (id: string) => boolean) => void;
   cameraSource: CameraSource;
   boardRef: RefObject<HTMLDivElement | null>;
   dispatch: (e: GpuModeEvent) => void;
@@ -241,11 +244,15 @@ export function GpuBoard(props: GpuBoardProps) {
     const scale = resting || !s.synced.scale ? c.z * c.dpr : s.synced.scale;
     const moved = Math.abs(c.x - s.synced.x) + Math.abs(c.y - s.synced.y) > Math.max(c.width, c.height) * 0.25;
     const zoomed = !s.synced.z || Math.abs(Math.log(c.z / s.synced.z)) > 0.1;
-    const retier = atlasTier(scale) !== atlasTier(s.synced.scale);
+    const retier = atlasTier(scale, live.current.unified) !== atlasTier(s.synced.scale, live.current.unified);
     if (!force && s.synced.model === model && !moved && !zoomed && !retier && s.synced.w === c.width && s.synced.h === c.height) return;
     s.synced = { z: c.z, x: c.x, y: c.y, scale, model, w: c.width, h: c.height };
     try {
-      s.atlas.sync(model.requests, visibleIds(c, model), scale, s.generation);
+      const visible = visibleIds(c, model);
+      live.current.hiddenIds?.forEach(id => visible.add(id)); // 교체 대기 카드는 화면 밖이어도 최신 해상도로 굽는다
+      const sizes = new Map([...model.cards, ...model.quads].map(card => [card.id, card.w]));
+      const requests = live.current.unified ? model.requests.map(r => ({ ...r, scale: (sizes.get(r.id) ?? r.w) / r.w })) : model.requests;
+      s.atlas.sync(requests, visible, scale, s.generation);
     } catch {
       fail("memory");
     }
@@ -255,7 +262,7 @@ export function GpuBoard(props: GpuBoardProps) {
     const s = st.current;
     if (!s.atlas) return false;
     const ids = visibleIds(camera(), live.current.model);
-    for (const id of ids) if (!s.atlas.lookup(id)) return false;
+    for (const r of live.current.model.requests) if (ids.has(r.id) && !s.atlas.lookup(r.id)) return false;
     return true;
   };
 
@@ -329,7 +336,7 @@ export function GpuBoard(props: GpuBoardProps) {
       cards: model.cards, lines: model.lines, rects: model.rects, dots: model.dots, quads: model.quads,
       gridColor: [0, 0, 0, 0], // 점 격자는 DOM 층 그대로(.scene-grid)
     });
-    s.renderer.setHidden(hiddenId);
+    s.renderer.setHidden(live.current.hiddenIds ?? hiddenId);
     s.renderer.setLowLod(s.lowLod);
   };
 
@@ -387,6 +394,21 @@ export function GpuBoard(props: GpuBoardProps) {
         return;
       }
     } else pending = 1; // 쉬면 다시 돈다
+    if (p.unified && p.hiddenIds?.size && !interacting) {
+      const sizes = new Map([...p.model.cards, ...p.model.quads].map(card => [card.id, card.w]));
+      const requests = new Map(p.model.requests.map(r => [r.id, { ...r, scale: (sizes.get(r.id) ?? r.w) / r.w }]));
+      const owned = new Map<string, string[]>();
+      for (const quad of p.model.quads) if (quad.owner) {
+        const ids = owned.get(quad.owner) ?? [];
+        ids.push(quad.id); owned.set(quad.owner, ids);
+      }
+      p.onAtlasFrame?.(p.sceneId, p.model, id => {
+        return [id, ...(owned.get(id) ?? [])].every(key => {
+          const request = requests.get(key);
+          return !!request && !!s.atlas?.isReady(request);
+        });
+      });
+    }
     // 실제 할당 최고점(계약 gpu-env ④) — 텍스처 합계·CPU 굽기 버퍼(비트맵 포함). 아틀라스·렌더러가 할당하는 순간마다 적어 둔 값을 읽는다
     //  (tick 이 끝난 뒤의 합계는 그 사이 잡았다 놓은 굽기 캔버스를 놓친다 — 11-11 리뷰). 늘 때만 canvas 속성에 적는다(실측 도구가 읽는다)
     const tex = s.renderer.texturePeak(), cpu = s.atlas.cpuPeak();
@@ -449,7 +471,7 @@ export function GpuBoard(props: GpuBoardProps) {
     }
     s.renderer = renderer;
     // 그릴 수 없는 그림 — 아틀라스가 지금 작업(취소·세대 검사 통과)일 때만 알린다. 어느 카드인지는 SceneBoard 가 카드 단위로 기억한다(그 카드가 바뀌면 풀림)
-    s.atlas = createCardAtlas({ uploader: renderer, now: () => performance.now(), makeCanvas, decode: decodeImage,
+    s.atlas = createCardAtlas({ uploader: renderer, now: () => performance.now(), makeCanvas, decode: decodeImage, physicalScale: props.unified,
       onUndrawable: (id) => { if (!s.failed) live.current.onUndrawable?.(id, s.sceneId); } });
     s.lowLod = Math.round(live.current.cameraSource.getSnapshot().z * 100) <= SCENE_LOD_PCT;
     const board = live.current.boardRef.current;
@@ -566,10 +588,11 @@ export function GpuBoard(props: GpuBoardProps) {
   useLayoutEffect(() => {
     const s = st.current;
     if (!s.renderer) return;
-    s.renderer.setHidden(props.hiddenId);
+    s.renderer.setHidden(props.hiddenIds ?? props.hiddenId);
+    if (props.unified) { syncAtlas(true); kick(); }
     drawNow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.hiddenId]);
+  }, [props.hiddenId, props.hiddenIds]);
 
   // 단계가 바뀌면(준비 → 검사 → 그리기) 다시 돈다
   useEffect(() => {
@@ -600,8 +623,18 @@ export function GpuBoard(props: GpuBoardProps) {
       const rect = board.getBoundingClientRect();
       const c = camera(); // 그림과 같은 카메라(미끄러짐 중엔 사이 값)
       const x = (e.clientX - rect.left - c.x) / c.z, y = (e.clientY - rect.top - c.y) / c.z;
+      if (live.current.unified && e.target instanceof Element) {
+        const id = e.target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id;
+        if (id) { s.hover.id = id; live.current.onHover(id); return; }
+      }
       const top = hitTop(s.hit, x, y);
+      if (!top && live.current.unified && s.hover.id) {
+        // 몸통과 바깥 단추·포트 사이의 작은 틈에서도 유지한다. 앞 카드가 있으면 그 카드가 우선이다.
+        const previous = live.current.model.cards.find(card => card.id === s.hover.id);
+        if (previous && x >= previous.x - 40 && x <= previous.x + previous.w + 40 && y >= previous.y - 40 && y <= previous.y + previous.h + 40) return;
+      }
       if (!top) return clear();
+      if (live.current.unified) { s.hover.id = top.id; live.current.onHover(top.id); return; }
       if (top.id === s.hover.id) return;
       clearTimeout(s.hover.timer);
       s.hover.id = top.id;
