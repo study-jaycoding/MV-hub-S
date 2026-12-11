@@ -1,3 +1,4 @@
+import { UnifiedCards } from "./UnifiedCards";
 import { useUnifiedBoard, unifiedBoardEnabled, type UnifiedHit } from "../../lib/useUnifiedBoard";
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
 import { isSceneTrashed } from "../../lib/sceneTrash";
@@ -4327,6 +4328,7 @@ export function SceneBoard({
       return { ...box, x: box.x - 40, y: box.y - 40, w: box.w + 80, h: box.h + 80 };
     });
   }, [unifiedView, gpuModel, visibleCards, selected, spot, heightTick]);
+  const unifiedOrder = useMemo(() => new Map(visibleCards.map((card, i) => [card.id, i])), [visibleCards]);
   const unifiedPinned = new Set<string>();
   if (unifiedView) {
     for (const id of [editTextId, cardMenu, modelModalId, comfyModalId, listPop?.id, tagEditCardId, ...draggingIds]) if (id) unifiedPinned.add(id);
@@ -4907,7 +4909,7 @@ export function SceneBoard({
             sceneId={cardsSceneId}
             model={gpuModel}
             hiddenId={unifiedView ? null : gpuOverlayId}
-            hiddenIds={unifiedView ? unified.ids : undefined}
+            unifiedStore={unifiedView ? unified.store : undefined}
             unified={unifiedEnabled}
             onAtlasFrame={unifiedEnabled ? unified.onAtlasFrame : undefined}
             cameraSource={cameraSource}
@@ -5184,7 +5186,9 @@ export function SceneBoard({
 
         {tempWire?.hint && <div className={`scene-comfy-wire-name${tempWire.rejected ? " rejected" : ""}`} role="status"
           style={{ left: tempWire.x2 + 14, top: tempWire.y2 + 12 }}>{tempWire.hint}</div>}
-        {(gpuView ? unifiedView ? visibleCards.filter(card => unified.ids.has(card.id)) : [] : renderCards).map(renderCard)}
+        <UnifiedCards store={unified.store} enabled={unifiedView} order={unifiedOrder} pinned={unifiedPinned}
+          renderCard={id => { const card = visibleCards[unifiedOrder.get(id)!]; return card ? renderCard(card) : null; }}
+          fallback={() => (gpuView ? [] : renderCards).map(renderCard)} committed={unified.committed} />
 
         {/* 연결선 끝점 색 점 — 포트마다 점 하나(Jay 2026-10-29: 전엔 선마다 13px 벌려 찍었다). 같은 자리에서 끝나는 선은
             점 하나를 같이 쓰고, 색은 켜진(고른 카드에 닿은) 선을 따른다(파랑=레퍼런스, 초록=계보). 켜진 선끼리 색이 다르면 흰 점. */}

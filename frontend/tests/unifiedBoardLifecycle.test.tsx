@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-import { act, useRef } from "react";
+import { act, useRef, useSyncExternalStore, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { reconcileUnifiedCards, unifiedBoardEnabled, unifiedStack, useUnifiedBoard, type UnifiedBox } from "../src/lib/useUnifiedBoard";
+import { createUnifiedStack } from "../src/lib/unifiedBoardStore";
+import { buildHitIndex, queryRect } from "../src/features/canvas/gpu/gpuHit";
 import { comfyCardRunning, comfyRunningScope, setComfyRunning } from "../src/lib/sceneComfyRunningStore";
 import type { SceneCard } from "../src/lib/scenes";
+
+vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
+  const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
+  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex), queryRect: vi.fn(real.queryRect) };
+});
 
 const boxes: UnifiedBox[] = [
   { id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 },
@@ -21,8 +28,10 @@ function Board({ enabled = true, sceneId = "s", pinned = new Set<string>() }: { 
   const boardRef = useRef<HTMLDivElement>(null);
   api = useUnifiedBoard({ enabled, sceneId, model, boxes, pinned, boardRef,
     hit: () => ({ id: "a", part: "card" }), blocked: () => false, popupOpen: () => popup, startGeometry: () => {}, cancelGesture });
+  const liveIds = useSyncExternalStore(api.store.subscribe, api.store.getSnapshot);
+  useLayoutEffect(api.committed, [liveIds]);
   return <div ref={boardRef} onPointerDownCapture={api.pointerDown} onMouseDownCapture={api.mouseDown}>
-    {[...api.ids].map(id => <div className="scene-card" data-id={id} key={id}><input /><div className="scroll" /></div>)}
+    {[...liveIds].map(id => <div className="scene-card" data-id={id} key={id}><input /><div className="scroll" /></div>)}
   </div>;
 }
 const frame = () => act(() => { frames.splice(0).forEach(fn => fn(performance.now())); });
@@ -110,4 +119,16 @@ it("씬을 바꾸면 같은 id도 옛 유지 이유와 굽기 알림을 버린�
 
 it("삭제된 카드는 교체 대기 중이어도 정리한다", () => {
   expect([...reconcileUnifiedCards(boxes.slice(1), new Set(["a", "b"]), new Set(), () => false)]).toEqual(["b", "c"]);
+});
+
+
+it("400장 중 바뀐 카드 이웃만 조회하고 유지·왕복 때 색인과 전체 정렬을 다시 만들지 않는다", () => {
+  const grid = Array.from({ length: 400 }, (_, i) => ({ id: String(i), x: (i % 20) * 300, y: Math.floor(i / 20) * 300, w: 100, h: 100, z: i }));
+  const stack = createUnifiedStack(grid);
+  vi.mocked(buildHitIndex).mockClear(); vi.mocked(queryRect).mockClear();
+  const sort = vi.spyOn(Array.prototype, "sort");
+  expect(stack(new Set(["0"]))).toEqual(new Set(["0"]));
+  expect(stack(new Set(["0", "1"]))).toEqual(new Set(["0", "1"]));
+  expect(stack(new Set(["0"]))).toEqual(new Set(["0"]));
+  expect(buildHitIndex).not.toHaveBeenCalled(); expect(queryRect).toHaveBeenCalledTimes(2); expect(sort).not.toHaveBeenCalled();
 });

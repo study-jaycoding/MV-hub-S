@@ -2,7 +2,7 @@
 // GPU 보기 모드를 실제 SceneBoard 로 본다(docs/status/캔버스_GPU판설계_2026-11-11.md 계약 off·mode·readonly·data·transition).
 //  jsdom 에는 WebGL 이 없어 GPU 판 칸(GpuBoard)만 가짜로 바꾼다 — 준비 끝·켤 때 검사를 바로 알려 보기 모드(gpu)로 들어간다.
 //  모드 관리(useGpuBoardMode)·편집 막기·세션 실행점·덧판은 진짜다.
-import { act, Profiler, useEffect } from "react";
+import { act, Profiler, useEffect, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
@@ -11,11 +11,14 @@ import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
+  renders: 0, builds: vi.fn(),
   props: null as null | GpuBoardProps }));
-vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
+vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => { fixture.renders++; return fixture.data; } }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuBoard")>();
   function FakeGpuBoard(props: GpuBoardProps) {
+    const hidden = useSyncExternalStore(props.unifiedStore?.subscribe ?? (() => () => {}), props.unifiedStore?.getSnapshot ?? (() => undefined));
+    if (hidden) props = { ...props, hiddenIds: hidden };
     fixture.models.push(props.model.cards.length);
     fixture.props = props;
     useEffect(() => { fixture.mounts++; }, []);
@@ -27,6 +30,10 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
     return <canvas className="scene-gpu-board" data-phase={props.phase} data-cards={props.model.cards.length} />;
   }
   return { ...real, GpuBoard: FakeGpuBoard };
+});
+vi.mock("../src/features/canvas/gpu/gpuScene", async original => {
+  const real = await original<typeof import("../src/features/canvas/gpu/gpuScene")>();
+  return { ...real, buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(); return real.buildGpuScene(...args); } };
 });
 // GPU 판 본체는 canvas api 가 켤 때 불러온다(lazy) — 파일 첫 시험이 그 불러오기를 기다리지 않게 미리 불러 둔다
 beforeAll(async () => { await import("../src/features/canvas/gpu/GpuBoard"); });
@@ -629,4 +636,23 @@ it("G0 실제 생성 카드의 전달된 Generate 명령은 모의 생성 콜백
   expect(onGenerateCard).toHaveBeenCalledTimes(1);
   expect(window.__mvhubUnifiedProbe).toMatchObject({ forwarded: 1, duplicates: 0 });
   expect(refusals()).toEqual([]);
+});
+
+
+it("G0 400장 쓸기는 SceneBoard 렌더와 buildGpuScene(내부 appearanceKey 포함)을 다시 부르지 않는다", async () => {
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1"); saveGpuBoard(true);
+  const cards = Array.from({ length: 400 }, (_, i) => ({ ...textCard(`cost-${i}`, (i % 20) * 320, Math.floor(i / 20) * 300), kind: i % 3 === 2 ? "list" : "text" }));
+  await show(cards); await flush(); expect(phase()).toBe("gpu");
+  await act(async () => fixture.props!.onAtlasFrame!("s1", fixture.props!.model, () => true));
+  const renders = fixture.renders, builds = fixture.builds.mock.calls.length;
+  const model = fixture.props!.model;
+  for (let i = 0; i < 30; i++) {
+    await act(async () => fixture.props!.onHover(`cost-${i}`)); await flush();
+    expect(domCards()).toBe(1);
+    expect(fixture.props!.hiddenIds).toEqual(new Set([`cost-${i}`]));
+  }
+  expect(fixture.renders - renders).toBe(0);
+  expect(fixture.builds.mock.calls.length - builds).toBe(0);
+  expect(fixture.props!.model).toBe(model);
+  await act(async () => fixture.props!.onHover(null)); await flush(); expect(domCards()).toBe(0);
 });

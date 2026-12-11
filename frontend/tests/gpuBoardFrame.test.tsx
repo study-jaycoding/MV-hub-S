@@ -3,31 +3,39 @@
 //  (docs/status/캔버스_GPU판설계_2026-11-11.md 계약 mode·transition·camera). jsdom 에는 WebGL 이 없다.
 //  본다: 켤 때 검사는 표본 30개·모두 유한해야 믿는다 · 검사 결과는 카메라가 쉬고 화면을 끌지 않을 때 알린다 ·
 //  렌더만 다시 해서(카메라 그대로) 알림이 와도 '조작 중'이 아니다 · 끝나면 컨텍스트를 놓는다.
-import { act, createRef, StrictMode, Suspense } from "react";
+import { act, createRef, StrictMode, Suspense, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
+import { UnifiedCards } from "../src/components/scene/UnifiedCards";
+import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
+import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
-  notReady: new Set<string>(),
+  notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), ready: vi.fn(),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setScene() {}, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
     destroy() { fx.destroyed++; },
-    ensurePage() {}, upload() {}, deletePage() {},
+    ensurePage() {}, upload: fx.upload, deletePage() {},
   }),
 }));
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
   createCardAtlas: (deps: { decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, {
-    sync() {}, tick: () => ({ uploadedPx: 0, pending: 0, baked: 0 }), lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => !fx.notReady.has(r.id),
+    sync: fx.sync, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: 0, baked: 0 }; }, lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
 }));
+vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
+  const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
+  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex) };
+});
 const { GpuBoard, imageSizeOf, decodeImage, useGpuBoardMode, UNDRAWABLE } = await import("../src/features/canvas/gpu/GpuBoard");
 const { lazyGpuBoard } = await import("../src/features/canvas/gpu/gpuMode");
 
@@ -648,4 +656,46 @@ it("본체를 켤 때 불러오기 — 실패하면(덩어리 404) 오류를 위
   await act(async () => { root.render(<Suspense fallback={null}><Loaded {...({ dispatch, token: 7 } as never)} /></Suspense>); });
   await act(async () => {});
   expect(seen).toEqual([expect.objectContaining({ token: 7 })]);
+});
+
+
+it("G0 숨김 30회 교체는 색인·전체 업로드·atlas sync/tick/allocate를 0회 호출한다", async () => {
+  const ref = createRef<HTMLDivElement>(), store = createUnifiedBoardStore();
+  const cards = Array.from({ length: 400 }, (_, i) => ({ ...model.cards[0], id: `cost-${i}`, x: (i % 20) * 320, y: Math.floor(i / 20) * 300, z: i }));
+  const m = { ...model, cards, requests: cards.map(c => ({ id: c.id, key: "v1", w: c.w, h: c.h, sources: [], draw() {} })) };
+  const onAtlasFrame = vi.fn();
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null}
+    unified unifiedStore={store} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} onAtlasFrame={onAtlasFrame} /></div>));
+  await frameAt(2000);
+  for (const mock of [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, fx.ready, onAtlasFrame, vi.mocked(buildHitIndex)]) mock.mockClear();
+  for (let i = 0; i < 30; i++) { act(() => store.publish(new Set([`cost-${i}`]))); await frameAt(2100 + i * 16); }
+  for (const mock of [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, onAtlasFrame, vi.mocked(buildHitIndex)]) expect(mock).not.toHaveBeenCalled();
+  expect(fx.ready).toHaveBeenCalledTimes(30); // 전체 400장 대신 이번에 올라온 한 장만
+  expect(fx.hidden.at(-1)).toEqual(new Set(["cost-29"]));
+});
+
+
+it("준비 단계에서 굽기가 끝나도 GPU 진입 때 준비 계약을 받고, 같은 입력 DOM을 유지한 뒤 내린다", async () => {
+  let api: ReturnType<typeof useUnifiedBoard>;
+  const request = { id: "a", key: "latest", w: 100, h: 100, sources: [], draw() {} };
+  const m = { ...model, requests: [request] }, order = new Map([["a", 0]]), empty = new Set<string>();
+  const renderCard = (id: string) => <div key={id} data-id={id} className="scene-card"><input defaultValue="abc" /></div>;
+  function Harness({ phase, pin = false }: { phase: "preparing" | "gpu"; pin?: boolean }) {
+    const ref = useRef<HTMLDivElement>(null);
+    api = useUnifiedBoard({ enabled: phase === "gpu", sceneId: "s", model: m, boxes: m.cards, pinned: pin ? new Set(["a"]) : empty, boardRef: ref,
+      hit: () => null, blocked: () => false, popupOpen: () => false, startGeometry() {}, cancelGesture() {} });
+    return <div ref={ref}>
+      <GpuBoard phase={phase} token={1} sceneId="s" model={m} hiddenId={null} unified unifiedStore={api.store}
+        boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={api.hover} overlayPinned={false} onAtlasFrame={api.onAtlasFrame} />
+      <UnifiedCards store={api.store} enabled={phase === "gpu"} order={order} pinned={pin ? new Set(["a"]) : empty}
+        committed={api.committed} renderCard={renderCard} fallback={() => [renderCard("a")]} />
+    </div>;
+  }
+  act(() => root.render(<Harness phase="preparing" />)); await frameAt(2000);
+  const input = host.querySelector("input")!; act(() => input.focus());
+  act(() => root.render(<Harness phase="gpu" pin />)); await frameAt(2100);
+  expect(host.querySelector("input")).toBe(input); expect(document.activeElement).toBe(input);
+  // 유지 이유가 빠져도 준비 단계에 끝난 텍스처를 알고 있다.
+  act(() => { input.blur(); root.render(<Harness phase="gpu" />); }); await frameAt(2200);
+  expect(api!.ids.size).toBe(0); expect(host.querySelector("input")).toBeNull();
 });

@@ -88,6 +88,7 @@ export function createCardAtlas(deps: {
   const prepared = new Map<string, Job>();
   const prefetchBlocked = new Set<string>();
   let requests: AtlasRequest[] = [];
+  let requestsById = new Map<string, AtlasRequest>();
   let visible: ReadonlySet<string> = new Set();
   let scale = 1;
   let generation = 0;
@@ -279,6 +280,7 @@ export function createCardAtlas(deps: {
     evicted.clear();
     prefetchBlocked.clear();
     requests = [];
+    requestsById.clear();
     failure = null;
     generation = nextGeneration;
     settled = false;
@@ -299,9 +301,9 @@ export function createCardAtlas(deps: {
       visible = new Set(visibleIds);
       scale = screenScale;
       settled = false;
-      const byId = new Map(requests.map((r) => [r.id, r]));
+      requestsById = new Map(requests.map((r) => [r.id, r]));
       for (const j of prepared.values()) {
-        const r = byId.get(j.req.id);
+        const r = requestsById.get(j.req.id);
         if (!r || r.key !== j.req.key || r.w !== j.req.w || r.h !== j.req.h || tierOf(r) !== j.tier) cancelJob(j);
       }
       prefetchBlocked.clear();
@@ -396,7 +398,7 @@ export function createCardAtlas(deps: {
     },
     lookup: (id) => entries.get(id)?.region ?? null,
     isReady: (r) => {
-      const current = requests.find((item) => item.id === r.id);
+      const current = requestsById.get(r.id);
       return !!current && current.key === r.key && current.w === r.w && current.h === r.h
         && (current.scale ?? 1) === (r.scale ?? 1) && !!matches(current, tierOf(current), entries.get(r.id));
     },

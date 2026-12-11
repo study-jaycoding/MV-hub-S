@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { createUnifiedBoardStore, createUnifiedStack } from "./unifiedBoardStore";
 import { flushSync } from "react-dom";
 import { STORAGE_KEYS } from "./storageKeys";
 import { claimUnifiedPress, focusUnifiedTarget, forwardUnifiedMouse, unifiedMark, unifiedMeasure, type UnifiedPress, type UnifiedProbe } from "./unifiedBoardInput";
@@ -9,19 +10,12 @@ export function unifiedBoardEnabled(): boolean {
 
 export interface UnifiedBox { id: string; x: number; y: number; w: number; h: number; z: number }
 export interface UnifiedHit { id: string; part: "card" | "out" | "resize" }
+const emptyStack = () => new Set<string>();
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every(id => b.has(id));
 
 /** 뒤 카드를 DOM 으로 올리면 겹치는 앞 카드도 올린다. 연쇄 겹침까지, 선택 여부와 무관하게. */
 export function unifiedStack(boxes: readonly UnifiedBox[], seeds: ReadonlySet<string>): Set<string> {
-  const ordered = boxes.map((box, i) => ({ box, i })).sort((a, b) => a.box.z - b.box.z || a.i - b.i);
-  const live = new Set<string>();
-  const raised: UnifiedBox[] = [];
-  for (const { box } of ordered) {
-    if (seeds.has(box.id) || raised.some(back => box.x < back.x + back.w && box.x + box.w > back.x && box.y < back.y + back.h && box.y + box.h > back.y)) {
-      live.add(box.id); raised.push(box);
-    }
-  }
-  return live;
+  return createUnifiedStack(boxes)(seeds);
 }
 
 export function reconcileUnifiedCards(boxes: readonly UnifiedBox[], previous: ReadonlySet<string>, reasons: ReadonlySet<string>, ready: (id: string) => boolean): Set<string> {
@@ -53,8 +47,10 @@ export function useUnifiedBoard(options: Options) {
     ready: (_id: string): boolean => false, readyModel: null as unknown, raf: 0, releaseTimer: 0,
   });
   const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] });
-  const [mounted, setMounted] = useState<ReadonlySet<string>>(new Set());
-  const mountedRef = useRef(mounted); mountedRef.current = mounted;
+  const store = useMemo(createUnifiedBoardStore, []);
+  const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [options.boxes, options.enabled]);
+  const stackRef = useRef(stack); stackRef.current = stack;
+  const mountedRef = useRef<ReadonlySet<string>>(new Set());
   const cardAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id ?? null : null;
 
   const reconcile = useCallback(() => {
@@ -73,14 +69,15 @@ export function useUnifiedBoard(options: Options) {
     o.boardRef.current?.querySelectorAll('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat').forEach(el => {
       const id = cardAt(el); if (id) reasons.add(id);
     });
-    const next = reconcileUnifiedCards(o.boxes, mountedRef.current, reasons, id => s.readyModel === o.model && s.ready(id));
+    for (const id of mountedRef.current) if (!reasons.has(id) && !(s.readyModel === o.model && s.ready(id))) reasons.add(id);
+    const next = stackRef.current(reasons);
     if (!sameIds(next, mountedRef.current)) {
       if ([...next].some(id => !mountedRef.current.has(id))) unifiedMark("attach-start");
       if ([...mountedRef.current].some(id => !next.has(id))) unifiedMark("detach-start");
       mountedRef.current = next;
-      setMounted(next);
+      store.publish(next);
     }
-  }, []);
+  }, [store]);
 
   const schedule = useCallback(() => {
     if (state.current.raf || !latest.current.enabled) return;
@@ -115,18 +112,18 @@ export function useUnifiedBoard(options: Options) {
     if (s.sceneId !== options.sceneId || (!options.enabled && (mountedRef.current.size > 0 || s.press))) {
       s.generation++; s.sceneId = options.sceneId;
       s.press = null; s.hit = null; s.hover = null; s.composition = null; s.popup = null; s.scroll.clear();
-      s.readyModel = null; mountedRef.current = new Set(); setMounted(mountedRef.current);
+      s.readyModel = null; mountedRef.current = new Set(); store.publish(mountedRef.current);
     }
     if (options.enabled) reconcile();
-  }, [options.sceneId, options.enabled, options.model, options.pinned, reconcile]);
+  }, [options.sceneId, options.enabled, options.model, options.pinned, reconcile, store]);
 
-  useLayoutEffect(() => {
-    if (!options.enabled) return;
-    const p = probe.current;
+  const committed = useCallback(() => {
+    if (!latest.current.enabled) return;
+    const mounted = store.getSnapshot(), p = probe.current;
     p.liveCount = mounted.size; p.hiddenCount = mounted.size; p.liveIds = [...mounted];
     unifiedMeasure("attach", "attach-start"); unifiedMeasure("detach", "detach-start");
     if (state.current.hover && mounted.has(state.current.hover)) unifiedMeasure("hover-visible", "hover-start");
-  }, [mounted, options.enabled]);
+  }, [store]);
 
   useEffect(() => {
     if (!options.enabled) return;
@@ -265,11 +262,6 @@ export function useUnifiedBoard(options: Options) {
     }
   };
 
-  // GPU로 바뀌는 첫 commit에도 유지할 카드를 빼지 않는다(Comfy의 로컬 상태·입력 DOM을 재마운트하지 않게).
-  const visible = options.enabled ? unifiedStack(options.boxes, new Set([
-    ...(state.current.sceneId === options.sceneId ? mounted : []), ...options.pinned,
-  ])) : new Set<string>();
-  const ids = sameIds(visible, mounted) ? mounted : visible;
-  return { ids, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click,
+  return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click,
     isInteracting: () => !!state.current.press };
 }

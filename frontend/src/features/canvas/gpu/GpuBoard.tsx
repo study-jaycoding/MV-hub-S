@@ -2,7 +2,8 @@
 //  SceneBoard 가 그릴 모델(gpuScene)·모드 단계(gpuMode)를 주고, 여기서는 렌더러·아틀라스 수명, 프레임마다 굽기(예산 안)·그리기,
 //  준비 끝·켤 때 30번 검사·조작 중 긴 프레임·실패를 모드에 알리고, 마우스가 머문 카드를 덧판으로 고른다.
 //  카메라는 쓰지 않는다(읽기만) — useSceneViewport 의 카메라 출처가 화면을 옮길 때마다 알린다.
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useMemo, useSyncExternalStore } from "react";
+import type { UnifiedBoardStore } from "../../../lib/unifiedBoardStore";
 import type { RefObject } from "react";
 import { SCENE_LOD_PCT, type SceneCamera } from "../../../lib/sceneViewport";
 import { atlasTier, createCardAtlas, type CardAtlas } from "./cardAtlas";
@@ -38,6 +39,7 @@ export interface GpuBoardProps {
   /** 덧판이 덮는 카드 — 그 카드의 GPU 그림을 감춘다(덧판이 준비된 같은 프레임) */
   hiddenId: string | null;
   hiddenIds?: ReadonlySet<string>;
+  unifiedStore?: UnifiedBoardStore;
   unified?: boolean;
   onAtlasFrame?: (sceneId: string, model: GpuSceneModel, ready: (id: string) => boolean) => void;
   cameraSource: CameraSource;
@@ -167,7 +169,24 @@ const makeCanvas = (w: number, h: number): HTMLCanvasElement | OffscreenCanvas =
   return c;
 };
 
+const noSubscribe = () => () => {};
+const noHidden = () => undefined;
+
 export function GpuBoard(props: GpuBoardProps) {
+  const hidden = useSyncExternalStore(props.unifiedStore?.subscribe ?? noSubscribe, props.unifiedStore?.getSnapshot ?? noHidden);
+  if (hidden) props = { ...props, hiddenIds: hidden };
+  const prepared = useMemo(() => {
+    const sizes = new Map([...props.model.cards, ...props.model.quads].map(card => [card.id, card.w]));
+    const requests = props.unified ? props.model.requests.map(r => ({ ...r, scale: (sizes.get(r.id) ?? r.w) / r.w })) : props.model.requests;
+    const byId = new Map(requests.map(r => [r.id, r]));
+    const owned = new Map<string, string[]>();
+    for (const quad of props.model.quads) if (quad.owner) {
+      const ids = owned.get(quad.owner) ?? [];
+      ids.push(quad.id); owned.set(quad.owner, ids);
+    }
+    return { requests, byId, owned };
+  }, [props.model, props.unified]);
+  const preparedRef = useRef(prepared); preparedRef.current = prepared;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const live = useRef(props);
   live.current = props;
@@ -250,12 +269,21 @@ export function GpuBoard(props: GpuBoardProps) {
     try {
       const visible = visibleIds(c, model);
       live.current.hiddenIds?.forEach(id => visible.add(id)); // 교체 대기 카드는 화면 밖이어도 최신 해상도로 굽는다
-      const sizes = new Map([...model.cards, ...model.quads].map(card => [card.id, card.w]));
-      const requests = live.current.unified ? model.requests.map(r => ({ ...r, scale: (sizes.get(r.id) ?? r.w) / r.w })) : model.requests;
-      s.atlas.sync(requests, visible, scale, s.generation);
+      live.current.hiddenIds?.forEach(id => preparedRef.current.owned.get(id)?.forEach(key => visible.add(key)));
+      s.atlas.sync(preparedRef.current.requests, visible, scale, s.generation);
     } catch {
       fail("memory");
     }
+  };
+
+  const cardReady = (id: string): boolean => {
+    const { byId, owned } = preparedRef.current;
+    const ready = (key: string) => { const request = byId.get(key); return !!request && !!st.current.atlas?.isReady(request); };
+    return ready(id) && (owned.get(id) ?? []).every(ready);
+  };
+  const notifyReady = () => {
+    const p = live.current;
+    p.onAtlasFrame?.(p.sceneId, p.model, cardReady);
   };
 
   const allVisibleBaked = (): boolean => {
@@ -394,21 +422,7 @@ export function GpuBoard(props: GpuBoardProps) {
         return;
       }
     } else pending = 1; // 쉬면 다시 돈다
-    if (p.unified && p.hiddenIds?.size && !interacting) {
-      const sizes = new Map([...p.model.cards, ...p.model.quads].map(card => [card.id, card.w]));
-      const requests = new Map(p.model.requests.map(r => [r.id, { ...r, scale: (sizes.get(r.id) ?? r.w) / r.w }]));
-      const owned = new Map<string, string[]>();
-      for (const quad of p.model.quads) if (quad.owner) {
-        const ids = owned.get(quad.owner) ?? [];
-        ids.push(quad.id); owned.set(quad.owner, ids);
-      }
-      p.onAtlasFrame?.(p.sceneId, p.model, id => {
-        return [id, ...(owned.get(id) ?? [])].every(key => {
-          const request = requests.get(key);
-          return !!request && !!s.atlas?.isReady(request);
-        });
-      });
-    }
+    if (p.unified && (baked > 0 || uploaded > 0)) notifyReady();
     // 실제 할당 최고점(계약 gpu-env ④) — 텍스처 합계·CPU 굽기 버퍼(비트맵 포함). 아틀라스·렌더러가 할당하는 순간마다 적어 둔 값을 읽는다
     //  (tick 이 끝난 뒤의 합계는 그 사이 잡았다 놓은 굽기 캔버스를 놓친다 — 11-11 리뷰). 늘 때만 canvas 속성에 적는다(실측 도구가 읽는다)
     const tex = s.renderer.texturePeak(), cpu = s.atlas.cpuPeak();
@@ -579,6 +593,7 @@ export function GpuBoard(props: GpuBoardProps) {
     clearTimeout(s.hover.timer); // 카드 자리가 바뀌었다 — 옛 판정으로 건 덧판 예약은 버린다(다음 움직임에 다시 고른다)
     s.hover.id = null;
     syncAtlas(true);
+    if (props.unified) notifyReady();
     drawNow();
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -589,7 +604,8 @@ export function GpuBoard(props: GpuBoardProps) {
     const s = st.current;
     if (!s.renderer) return;
     s.renderer.setHidden(props.hiddenIds ?? props.hiddenId);
-    if (props.unified) { syncAtlas(true); kick(); }
+    // 이미 준비된 카드의 교체는 숨김 표식만 쓴다. 화면 밖에서 바뀐 카드는 최신 굽기를 예약한다.
+    if (props.unified && [...(props.hiddenIds ?? [])].some(id => preparedRef.current.byId.has(id) && !cardReady(id))) { syncAtlas(true); kick(); }
     drawNow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.hiddenId, props.hiddenIds]);
@@ -597,6 +613,7 @@ export function GpuBoard(props: GpuBoardProps) {
   // 단계가 바뀌면(준비 → 검사 → 그리기) 다시 돈다
   useEffect(() => {
     st.current.dirty = true;
+    if (props.unified && props.phase === "gpu") notifyReady(); // 준비 단계에 끝난 굽기도 처음 켤 때 전달한다
     kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.phase, props.token]);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useRef } from "react";
+import { act, useRef, useSyncExternalStore, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUnifiedBoard, type UnifiedHit } from "../src/lib/useUnifiedBoard";
@@ -13,10 +13,12 @@ function Board({ sceneId = "s" }: { sceneId?: string }) {
   const boardRef = useRef<HTMLDivElement>(null);
   api = useUnifiedBoard({ enabled: true, sceneId, model, boxes, pinned: new Set(), boardRef,
     hit: () => ({ id: "a", part }), blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel });
+  const liveIds = useSyncExternalStore(api.store.subscribe, api.store.getSnapshot);
+  useLayoutEffect(api.committed, [liveIds]);
   return <div className="board" ref={boardRef} onPointerDownCapture={api.pointerDown} onPointerUpCapture={api.pointerUp}
     onMouseDownCapture={e => { if (!api.mouseDown(e)) calls.capture(); }}
     onClickCapture={api.click} onDoubleClickCapture={api.click}>
-    {[...api.ids].map(id => <div className="scene-card" data-id={id} key={id}>
+    {[...liveIds].map(id => <div className="scene-card" data-id={id} key={id}>
       {control === "button" ? <button onMouseDown={e => { calls.down(); e.stopPropagation(); }} onClick={calls.click} onDoubleClick={calls.dblclick}>Run</button>
         : <input defaultValue="한글 abc" onMouseDown={e => { calls.down(); e.stopPropagation(); }} onClick={calls.click} onDoubleClick={calls.dblclick} />}
     </div>)}
