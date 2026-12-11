@@ -72,17 +72,9 @@ export const tableMeasure: GpuMeasureModule = {
   kind: "table",
   create(card) {
     const { table, w } = normalizeTableCard(card);
-    return { className: "scene-card-table", width: w, node: <SceneTableRead table={table} />,
+    return { className: "scene-card-table", width: w, node: null,
       renderMeasurement: onResult => <TableMeasurement table={table} onResult={onResult} />,
-      readExtra(element) {
-        const rows = Array.from(element.querySelectorAll<HTMLElement>(".scene-table-row"));
-        const origin = element.getBoundingClientRect(), runs: TableTextRun[] = [];
-        rows.forEach((row, r) => {
-          const iterator = readRow(row, table, r, origin, 0, runs);
-          while (!iterator.next().done) { /* 직접 측정도 같은 줄 읽기 */ }
-        });
-        return { rowHeights: rows.map(row => row.getBoundingClientRect().height), textRuns: runs };
-      },
+
     };
   },
 };

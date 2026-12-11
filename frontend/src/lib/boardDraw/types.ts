@@ -11,8 +11,9 @@ export type BoardHitShape = { kind: "rect" } | { kind: "path"; path: string; wid
 export interface BoardPort { side: "in" | "out"; key?: string; dy?: number; color?: string; label?: string; enabled?: boolean }
 /** 글자 대신 아이콘을 쓰는 이름표. 카드 위 왼쪽에 같은 아틀라스 규칙으로 굽는다. */
 export interface BoardLabel { w: number; h: number; appearance: unknown; sources: string[]; draw: (g: Ctx2D, imageOf: ImageOf) => void; always?: boolean; minScreenScale?: number }
-/** 카드 상자 밖 그림. 적중·크기에는 넣지 않고 같은 카드 밑에 굽는다. */
+/** 카드 상자 밖 그림. 적중·크기에는 넣지 않는다. 기본은 몸통 밑, 선택 테두리는 over로 위에 둔다. */
 export interface BoardBleed {
+  over?: boolean;
   top: number; right: number; bottom: number; left: number;
   appearance: unknown;
   draw: (g: Ctx2D, box: BoardBox, selected: boolean) => void;

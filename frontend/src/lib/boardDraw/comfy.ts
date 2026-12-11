@@ -11,6 +11,15 @@ import comfyLogo from "../../assets/comfy-logo.svg";
 
 const COLOR = "#c4e84a";
 const FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+const miniCache = new Map<string, ReturnType<typeof comfyMiniGraph>>();
+function miniOf(content: string) {
+  if (miniCache.has(content)) return miniCache.get(content)!;
+  const mini = comfyMiniGraph(parseComfyWorkflow(content));
+  // 최근 워크플로만 보관한다. 그리기·측정 지문이 같은 JSON을 다시 해석하지 않게 한다.
+  if (miniCache.size >= 32) miniCache.delete(miniCache.keys().next().value!);
+  miniCache.set(content, mini);
+  return mini;
+}
 export interface ComfyRect { x: number; y: number; w: number; h: number }
 export interface ComfyTextLine { text: string; x: number; y: number; h: number }
 export interface ComfyTextLayout { box: ComfyRect; lines: ComfyTextLine[]; font: string; color: string }
@@ -59,7 +68,7 @@ function buildComfy(card: SceneCard, box: BoardBox, ctx: BoardBuildContext) {
     ? declared.media ? colors.ref : colors.text : comfyOutputMedia(shown).length ? colors.ref : cfg?.outputs?.length ? colors.text : COLOR;
   ports.push({ side: "out", color: outColor });
   const mini = cfg?.content && (!cfg.status || cfg.status === "idle") && !cfg.outputs?.length && !cfg.output?.url && !shown.genId && !shown.genIds?.length
-    ? comfyMiniGraph(parseComfyWorkflow(cfg.content)) : null;
+    ? miniOf(cfg.content) : null;
   return { configured: !!cfg?.content, status: cfg?.status, error: cfg?.error?.split("\n").map(s => s.trim()).find(Boolean) || "",
     hasError: !!cfg?.error, texts, previews, generation, full, mini, ports, resultCount: shownVariantCount(shown, ctx.genData, ctx.genMissing),
     layout: ctx.measurement?.(card)?.extra?.comfy as ComfyLayout | undefined,

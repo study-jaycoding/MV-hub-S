@@ -6,12 +6,27 @@ import type { ComfyLayout } from "../src/lib/boardDraw/comfy";
 import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
 import { comfyMiniGraph } from "../src/lib/comfyCardVisuals";
 import { parseComfyWorkflow } from "../src/lib/comfyWorkflow";
+import * as workflow from "../src/lib/comfyWorkflow";
 import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
 import type { SceneCard } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { v3Fixture } from "./comfyDynamicFixture";
 
 const content = JSON.stringify({ "1": { class_type: "LoadImage", inputs: { image: "a.png" } }, "2": { class_type: "SaveImage", inputs: { images: ["1", 0] } } });
+
+it("대기 미니 그래프는 내용이 같으면 그리기·측정 지문 사이에서도 다시 해석하지 않는다", () => {
+  const parse = vi.spyOn(workflow, "parseComfyWorkflow");
+  for (const content of ['{"unique":{"class_type":"SaveImage","inputs":{}}}', '{"review_empty":true}']) {
+    const c = { ...card, comfyCfg: { content } };
+    const before = parse.mock.calls.length;
+    build(c);
+    const afterFirst = parse.mock.calls.length;
+    expect(afterFirst).toBeGreaterThan(before);
+    boardMeasureSignature(c, context()); build({ ...c, x: 900 });
+    expect(parse).toHaveBeenCalledTimes(afterFirst);
+  }
+  parse.mockRestore();
+});
 const card: SceneCard = { id: "c", kind: "comfy", x: 40, y: 50, w: 200, h: 180, comfyCfg: { content, name: "workflow" } };
 type ComfyState = ReturnType<BoardKindContext["comfy"]>;
 const context = (state: Partial<ComfyState> = {}): BoardBuildContext => ({

@@ -4,6 +4,7 @@ import type { SceneCard, SceneEdge } from "../src/lib/scenes";
 import type { Generation } from "../src/types";
 import { box, context, model, recorder } from "./boardDrawK4Fixture";
 import { scene } from "./boardDrawFixture";
+import { buildHitIndex, hitTop } from "../src/features/canvas/gpu/gpuHit";
 
 const card: SceneCard = { id: "r", kind: "render", x: 20, y: 30, unchecked: ["b"] };
 const a: SceneCard = { id: "a", kind: "generation", x: 90, y: 80, genId: "a1", genIds: ["a1", "a2", "a3"] };
@@ -19,6 +20,10 @@ it("선택한 Render의 아래 막대·입력 종류 수를 그리되 행별 결
   c.kinds!.render.showRenderBar = true;
   const gpu = model({ ...card, batchCount: 3 }, c), bar = gpu.quads.find(q => q.id === "render-bar:r")!;
   expect(bar.y + 36).toBe(card.y + box.h + 8); expect(bar.x + bar.w / 2).toBe(card.x + box.w / 2);
+  const hit = buildHitIndex(gpu.cards);
+  expect(hitTop(hit, bar.x + 37, bar.y + 40)?.id).toBe(card.id);
+  expect(hitTop(hit, bar.x + bar.w - 37, bar.y + 60)?.id).toBe(card.id);
+  expect(hitTop(hit, bar.x + 2, bar.y + 40)).toBeNull(); // 그림자 여백은 단추가 아니다.
   const paint = recorder(); gpu.requests.find(r => r.id === bar.id)!.draw(paint.g as CanvasRenderingContext2D, () => null);
   expect(paint.texts()).toEqual(["3", "Render ▶ 2"]); // 체크된 생성 하나 + 결과 없는 Comfy 하나
   expect(paint.calls).toContainEqual(["shadowBlur", 18]);

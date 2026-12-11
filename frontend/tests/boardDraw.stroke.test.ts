@@ -4,6 +4,7 @@ import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gp
 import { normalizeStrokeCard, strokeFromPoints, strokeGeometry, strokeHit } from "../src/lib/sceneStroke";
 import { buildHitIndex, hitTop } from "../src/features/canvas/gpu/gpuHit";
 import type { SceneCard } from "../src/lib/scenes";
+import { recorder } from "./boardDrawFixture";
 
 const context = {} as BoardBuildContext;
 const card = strokeFromPoints("s", [10, 20, 30, 40, 80, 20], 6, "#ef4444")!;
@@ -15,6 +16,19 @@ const input = (c: SceneCard = card): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "", linkedPorts: () => "",
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("선택한 선은 몸통과 별도로 3px 밖의 점선 테두리를 그린다", () => {
+  const model = buildGpuScene(input()), r = recorder();
+  model.requests.find(r => r.id === "bleed:s")!.draw(r.g as CanvasRenderingContext2D, () => null);
+  expect(model.quads.find(q => q.id === "bleed:s")?.under).toBe(false);
+  expect(r.calls).toContainEqual(["setLineDash", [3, 3]]);
+  expect(r.calls).toContainEqual(["roundRect", .5, .5, card.w + 7, card.h + 7, 15.5]);
+  expect(r.calls).toContainEqual(["strokeStyle", "#c4e84a"]);
+  const off = buildGpuScene({ ...input(), selected: new Set() }), empty = recorder();
+  off.requests.find(r => r.id === "bleed:s")!.draw(empty.g as CanvasRenderingContext2D, () => null);
+  expect(empty.calls).toEqual([]);
+  expect(off.requests[0].key).toBe(model.requests[0].key);
+});
 
 it("상자 안 빈 곳은 뒤 카드에 넘기고 선 판정은 DOM 경로와 같다 — 확대·이동 포함", () => {
   for (const scale of [1, 1.35]) {
@@ -55,8 +69,8 @@ it("선은 지원 종류이며 투명 몸통·경로 판정만 갖고 포트·�
   expect(model.undrawable).toEqual([]);
   expect(model.cards[0]).toMatchObject({ transparentBody: true, radius: 0, borderWidth: 0, border: [0, 0, 0, 0],
     hitShape: { kind: "path", path: strokeGeometry(card).path, width: 6 } });
-  expect(model.rects).toEqual([]); expect(model.quads).toEqual([]);
-  expect(model.requests).toHaveLength(1);
+  expect(model.rects).toEqual([]); expect(model.quads).toEqual([expect.objectContaining({ id: "bleed:s", under: false })]);
+  expect(model.requests).toHaveLength(2);
   expect(boardHasReadBody("stroke")).toBe(false);
   expect(buildGpuScene({ ...input(), spot: { color: "#ff0000", hit: new Set([card.id]) } }).rects).toEqual([]);
 });

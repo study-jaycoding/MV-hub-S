@@ -61,7 +61,12 @@ export const table = defineBoardKind<TableDrawing>({
   sources: () => [],
   appearance: data => data,
   measurement: card => tableMeasureSig(card),
-  rules: () => ({ transparentBody: true, border: "none", ports: [], label: null, resultCount: 0, hitShape: { kind: "rect" } }),
+  rules: () => ({ bleed: { over: true, top: 0, right: 0, bottom: 0, left: 0, appearance: null,
+    draw(g, box, selected) {
+      if (!selected) return;
+      g.save(); g.strokeStyle = "#c4e84a"; g.lineWidth = 1.5;
+      g.beginPath(); g.roundRect(box.x + .75, box.y + .75, box.w - 1.5, box.h - 1.5, 5.25); g.stroke(); g.restore();
+    } }, transparentBody: true, border: "none", ports: [], label: null, resultCount: 0, hitShape: { kind: "rect" } }),
   draw(g, data, box) {
     const { table, measurement } = data, opts = table.opts!;
     const heights = table.rows.map((height, row) => Math.max(height, measurement?.extra?.rowHeights?.[row] || 0));

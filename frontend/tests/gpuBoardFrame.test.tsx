@@ -388,6 +388,16 @@ describe("덧판 고르기(계약 overlay)", () => {
     );
   }
   const move = (board: HTMLElement, x: number, y: number) => act(() => { board.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y })); });
+
+  it("둘러싼 선 안의 글 카드에도 머문 뒤 덧판을 요청한다", () => {
+    const onHover = vi.fn(), ref = createRef<HTMLDivElement>();
+    const ring = { ...card("ring", -100, -100, 1), w: 400, h: 400, transparentBody: true,
+      hitShape: { kind: "path" as const, path: "", width: 4, segments: [0, 0, 400, 0, 400, 400, 0, 400, 0, 0] } };
+    act(() => root.render(<Board m={modelOf(card("text", 0, 0, 0), ring)} onHover={onHover} boardRef={ref} />));
+    move(ref.current!, 50, 50);
+    act(() => { vi.advanceTimersByTime(120); });
+    expect(onHover.mock.calls).toEqual([["text"]]);
+  });
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => vi.useRealTimers());
 

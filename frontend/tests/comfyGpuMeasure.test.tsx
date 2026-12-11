@@ -6,9 +6,16 @@ import { ComfyCard } from "../src/components/scene/cards/ComfyCard";
 import { comfyMeasure, readComfyLayout } from "../src/features/canvas/gpu/comfyMeasure";
 import { createGpuMeasureItem, type GpuMeasureContext } from "../src/features/canvas/gpu/gpuMeasureRegistry";
 import type { SceneCard } from "../src/lib/scenes";
+import { CARD_H } from "../src/lib/sceneDerive";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const noop = () => {};
+it("Comfy 높이가 없을 때도 SceneBoard의 기본 높이와 같다", () => {
+  const c: SceneCard = { id: "c", kind: "comfy", x: 0, y: 0 };
+  const ctx = { widthOf: () => 200, legacyNode: () => null } as GpuMeasureContext;
+  expect(comfyMeasure.create(c, ctx).style?.height).toBe(CARD_H);
+  expect(comfyMeasure.create({ ...c, h: 240 }, ctx).style?.height).toBe(240);
+});
 const rect = (x: number, y: number, width: number, height: number) => ({ x, y, left: x, top: y, width, height, right: x + width, bottom: y + height, toJSON: noop }) as DOMRect;
 
 it("실제 ComfyCard 읽기 본문을 공급받으면 저장 없이 글 줄·실패·그림 좌표를 카드 단위로 읽는다", async () => {

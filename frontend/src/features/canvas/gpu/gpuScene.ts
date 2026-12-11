@@ -120,7 +120,6 @@ export interface GpuSceneInput {
   boardDraw: BoardDraw;
   build: BoardBuildContext;
   selected: ReadonlySet<string>;
-  hoveredId?: string | null;
   /** 방금 생성됨(라임 빛) */
   glow: ReadonlySet<string>;
   /** 서버에 없는 레퍼런스가 든 카드(고르면 빨간 테두리) */
@@ -356,22 +355,23 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
     const border: Rgba = noBorder ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
     cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: rules?.radius ?? (isHead || rules?.transparentBody ? 0 : card.kind === "set" ? 14 : 12), border, borderWidth: noBorder ? 0 : 2, hidden: false, z,
-      ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape } : {}) });
+      ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape, inputCounts: rules.inputCounts, ...(sel ? { renderBar: rules.renderBar } : {}) } : {}) });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;
-    if ((sel || input.hoveredId === card.id) && rules?.inputCounts?.length) {
+    if (sel && rules?.inputCounts?.length) {
       const q = inputCountQuad("inputs:" + card.id, rules.inputCounts);
       q.x = card.x + w - q.w; q.y = card.y - 34; q.owner = owner; textQuads.push(q);
     }
     if (sel && rules?.renderBar) {
       const q = renderBarQuad("render-bar:" + card.id, rules.renderBar);
+      cards[cards.length - 1].hitExtras = [{ x: card.x + (w - q.w) / 2 + RENDER_BAR_BLEED, y: card.y + h, w: q.w - 2 * RENDER_BAR_BLEED, h: 40 }];
       q.x = card.x + (w - q.w) / 2; q.y = card.y + h + 8 - RENDER_BAR_BLEED; q.owner = owner; textQuads.push(q);
     }
     if (rules?.bleed) {
       const b = rules.bleed, id = "bleed:" + card.id, bw = w + b.left + b.right, bh = h + b.top + b.bottom;
       requests.push({ id, key: appearanceKey(["bleed", card.kind, w, h, b.appearance, sel]), w: bw, h: bh, sources: [],
         draw: g => b.draw(g, { id: "", x: b.left, y: b.top, w, h }, sel) });
-      quads.push({ id, x: card.x - b.left, y: card.y - b.top, w: bw, h: bh, owner, under: true });
+      quads.push({ id, x: card.x - b.left, y: card.y - b.top, w: bw, h: bh, owner, under: !b.over });
     }
     if (glow && !noBorder) {
       // .scene-card.glow::after — 노드 색 빛(멈춰 있는 26px 번짐을 바깥 띠 두 겹으로)
@@ -497,6 +497,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         const cx = card.x + w / 2, cy = card.y + h / 2;
         const lift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T =>
           ({ ...b, x: cx + (b.x - cx) * SPOT_SCALE, y: cy + (b.y - cy) * SPOT_SCALE - SPOT_LIFT, w: b.w * SPOT_SCALE, h: b.h * SPOT_SCALE });
+        if (inst.hitExtras) inst.hitExtras = inst.hitExtras.map(lift);
         Object.assign(inst, lift(inst), { radius: inst.radius * SPOT_SCALE, borderWidth: inst.borderWidth * SPOT_SCALE, hitScale: SPOT_SCALE });
         for (let i = own.rects; i < rects.length; i++) rects[i] = { ...lift(rects[i]), radius: rects[i].radius * SPOT_SCALE, borderWidth: rects[i].borderWidth * SPOT_SCALE };
         for (let i = own.quads; i < quads.length; i++) quads[i] = lift(quads[i]);

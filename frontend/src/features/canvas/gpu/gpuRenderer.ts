@@ -1,11 +1,12 @@
 import type { AtlasRegion, AtlasUploader, CardAtlas } from "./cardAtlas";
-import type { BoardHitShape } from "../../../lib/boardDraw/types";
+import type { BoardHitShape, BoardDrawRules } from "../../../lib/boardDraw/types";
 
 export type GpuColor = [number, number, number, number];
 export interface GpuCamera { z: number; x: number; y: number; dpr: number; width: number; height: number }
 // dim = 스포트라이트에서 안 맞는 조각 — 흑백·7% 로 그린다(셰이더 표식이라 카드 그림을 다시 굽지 않는다)
 export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean;
-  transparentBody?: boolean; hitShape?: BoardHitShape; hitScale?: number }
+  transparentBody?: boolean; hitShape?: BoardHitShape; hitScale?: number; hitExtras?: readonly { x: number; y: number; w: number; h: number }[];
+  inputCounts?: BoardDrawRules["inputCounts"]; renderBar?: BoardDrawRules["renderBar"] }
 // 굵기·대시·점 반지름은 월드 단위다 — DOM 의 연결선 SVG·끝 점이 카메라 층 안에 있어 배율에 따라 같이 굵어지고 가늘어진다.
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
 export interface GpuLine { points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
@@ -80,6 +81,7 @@ void main() {
   local = unit * extent;
   edge = style.xy * scale;
   vec2 origin = box.xy * camera.x + camera.yz;
+  // minScreenScale은 카드 위 이름표 전용이다. 아래 끝과 카드 사이 8px 간격을 맞춘다.
   origin.y -= (box.w + 8.0) * (scale - camera.x);
   // 텍스처 모양은 시작점을 기기 픽셀에 맞춘다 — 소수 위치면 텍스처 점을 섞어 그려 흐리다(벡터 모양은 거리로 그려 그대로 둔다)
   if (textureIndex >= 0.0) origin = floor(origin * pixelScale + 0.5) / pixelScale;

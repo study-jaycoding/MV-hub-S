@@ -21,6 +21,11 @@ export const stroke = defineBoardKind({
   },
   sources: () => [],
   appearance: data => data,
-  rules: data => ({ transparentBody: true, border: "none", ports: [], label: null,
+  rules: data => ({ bleed: { over: true, top: 4, right: 4, bottom: 4, left: 4, appearance: null,
+    draw(g, box, selected) {
+      if (!selected) return;
+      g.save(); g.strokeStyle = "#c4e84a"; g.lineWidth = 1; g.setLineDash([3, 3]);
+      g.beginPath(); g.roundRect(box.x - 3.5, box.y - 3.5, box.w + 7, box.h + 7, 15.5); g.stroke(); g.restore();
+    } }, transparentBody: true, border: "none", ports: [], label: null,
     hitShape: { kind: "path", path: data.path, width: data.width, segments: data.segments } }),
 });

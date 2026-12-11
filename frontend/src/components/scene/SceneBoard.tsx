@@ -236,8 +236,8 @@ import { OutputCard } from "./cards/OutputCard";
 import { ReferenceCard } from "./cards/ReferenceCard";
 import { TextCard } from "./cards/TextCard";
 import { SetCard } from "./cards/SetCard";
-import { ListCard } from "./cards/ListCard";
-import { RenderCard } from "./cards/RenderCard";
+import { ListCard, InputCount } from "./cards/ListCard";
+import { RenderCard, RenderBar } from "./cards/RenderCard";
 import { GenerationCard } from "./cards/GenerationCard";
 import { useGenerationViewsSynced } from "../../lib/useGenerationViewsSynced";
 import { ComfyCard } from "./cards/ComfyCard";
@@ -4204,7 +4204,7 @@ export function SceneBoard({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: gpuBuildContext,
-      selected, glow, offServer, hoveredId: gpuOverlayId,
+      selected, glow, offServer,
       listKind: (id) => listKinds.get(id) ?? null,
       lines, dots: [...dots.values()],
       groups: groupViews.map(({ g, frame, bar }) => {
@@ -4224,24 +4224,31 @@ export function SceneBoard({
     });
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuActive, gpuOverlayId, gpuBuildContext, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
+  }, [gpuActive, gpuBuildContext, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
     refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang, assetFolderCounts]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
+  const gpuMeasureList = useRef({ sceneId: cardsSceneId, items: [] as GpuMeasureItem[] });
   const gpuMeasureItems = useMemo(() => {
     if (!gpuActive || gpuTemporaryDom) return [];
+    const previous = gpuMeasureList.current.sceneId === cardsSceneId ? gpuMeasureList.current.items : [];
+    const byId = new Map(previous.map(item => [item.id, item]));
     const out: GpuMeasureItem[] = [];
     for (const card of visibleCards) {
       const sig = gpuMeasureSignature(card, gpuMeasureContext);
       if (sig === null || (measuredSigRef.current[card.id] === sig
         && (boardHasReadBody(card.kind) || gpuMeasurementsRef.current.values.get(card.id)?.sig === sig))) continue;
-      const item = createGpuMeasureItem(card, gpuMeasureContext);
+      const cached = byId.get(card.id);
+      const item = cached?.sig === sig ? cached : createGpuMeasureItem(card, gpuMeasureContext);
       if (item) out.push(item);
     }
+    // 선택·행 선택은 측정 지문이 아니다. 같은 요청이면 진행 중인 목록과 본문을 그대로 둔다.
+    if (out.length === previous.length && out.every((item, i) => item === previous[i])) return previous;
+    gpuMeasureList.current = { sceneId: cardsSceneId, items: out };
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuActive, gpuTemporaryDom, visibleCards, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
+  }, [gpuActive, gpuTemporaryDom, cardsSceneId, visibleCards, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
   const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[]) => {
     if (sceneId !== cardsSceneId) return;
@@ -5177,6 +5184,7 @@ export function SceneBoard({
           // GPU 보기 모드의 덧판 — 마우스 올린 카드 한 장을 읽기 형태로(변경 콜백 없음). 자리·크기는 GPU 판이 그린 것과 같은 값.
           const card = cardById(gpuOverlayId);
           if (!card) return null;
+          const gpuCard = gpuModel?.cards.find(item => item.id === card.id);
           const g = card.kind === "generation" && card.genId ? ownEntry(genData, card.genId) ?? null : null;
           const showNode = !!g && String(g.status) === "done";
           const listKind = card.kind === "list" ? collectListInputs(card.id, cardsById, resolvedEdges).kind : null;
@@ -5192,6 +5200,10 @@ export function SceneBoard({
               className={kindCls + (selected.has(card.id) ? " sel" : "") + (showNode ? " has-node" : "") + spotCls(card.id)}
               onPinChange={setGpuOverlayPinned}
             >
+              {!selected.has(card.id) && gpuCard?.inputCounts && <InputCount parts={gpuCard.inputCounts} />}
+              {gpuCard?.renderBar && <RenderBar card={card} renderCount={gpuCard.renderBar.count}
+                setCardBatch={(id, n) => { flushSync(() => gpu.dispatch({ type: "user-mode", mode: "dom" })); setCardBatch(id, n); }}
+                orchestrateRender={async id => { flushSync(() => gpu.dispatch({ type: "user-mode", mode: "dom" })); await orchestrateRender(id); }} />}
               {card.kind === "reference" ? (
                 <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} onInfo={onInfo} onPreview={onPreview} thumbRatio={refThumbRatio(card)} />
               ) : card.kind === "text" ? (

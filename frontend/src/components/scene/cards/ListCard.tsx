@@ -35,8 +35,7 @@ const setInputKind = (c?: SceneCard): InputCountKind | null => {
   const folder = normalizeFolder(c.setCfg?.folder);
   return folder?.kind === "asset" ? "asset" : folder ? "library" : "tagset";
 };
-export function InputCount({ kinds }: { kinds: ReadonlyArray<InputCountKind | null | undefined> }) {
-  const parts = inputCountParts(kinds);
+export function InputCount({ kinds = [], parts = inputCountParts(kinds) }: { kinds?: ReadonlyArray<InputCountKind | null | undefined>; parts?: ReadonlyArray<readonly [InputCountKind, number]> }) {
   if (!parts.length) return null;
   return (
     <span className="scene-input-count" role="img" aria-label={"입력 " + parts.map(([k, n]) => `${INPUT_COUNT_WORD[k]} ${n}`).join(", ")}>

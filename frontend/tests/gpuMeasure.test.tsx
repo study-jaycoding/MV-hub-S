@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem } from "../src/features/canvas/gpu/GpuMeasure";
+import { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem, type GpuMeasureResult } from "../src/features/canvas/gpu/GpuMeasure";
 import { tableMeasure } from "../src/features/canvas/gpu/tableMeasure";
 import type { GpuMeasureContext } from "../src/features/canvas/gpu/gpuMeasureRegistry";
 
@@ -78,6 +78,21 @@ it("30×20 표는 한 행의 DOM을 재사용하고 Range 읽기를 나누며 �
 
 const item = (id: string, h: number, w = 260): GpuMeasureItem => ({ id, sig: "s-" + id, className: "scene-card-ref", width: 260, node: <div data-h={h} data-w={w} /> });
 const shown = () => [...host.querySelectorAll(".scene-gpu-measure > .scene-card [data-h]")].map((el) => el.getAttribute("data-h"));
+
+it("선택처럼 목록 객체만 바뀌거나 32장 결과를 반영해도 같은 지문은 다시 읽지 않는다", () => {
+  const reads = Array.from({ length: 40 }, () => vi.fn(() => ({})));
+  let pending = reads.map((read, i) => ({ ...item("c" + i, 100), readExtra: read }));
+  const onMeasured = vi.fn((_scene, results: GpuMeasureResult[]) => {
+    pending = pending.filter(it => !results.some(r => r.id === it.id));
+  });
+  for (let i = 0; i < 20 && pending.length; i++) {
+    act(() => root.render(<GpuMeasure sceneId="s" items={pending.map(it => ({ ...it }))} onMeasured={onMeasured} />));
+    runFrame();
+  }
+  expect(pending).toHaveLength(0);
+  reads.forEach(read => expect(read).toHaveBeenCalledTimes(1));
+  expect(onMeasured.mock.calls.flatMap(call => call[1])).toHaveLength(40);
+});
 
 it("종류별 부가 측정값도 같은 씬·지문과 함께 넘긴다", () => {
   const onMeasured = vi.fn();

@@ -40,12 +40,24 @@ const measureContext: GpuMeasureContext = {
   build, widthOf: c => c.w!, legacySig: () => "", kindSig: c => boardMeasureSignature(c, build), legacyNode: () => null,
 };
 
+it("선택 테두리는 표 그림 위에 DOM과 같은 안쪽 1.5px로 그린다", () => {
+  const model = buildGpuScene(input()), r = canvas();
+  model.requests.find(r => r.id === "bleed:t")!.draw(r.g as CanvasRenderingContext2D, () => null);
+  expect(model.quads.find(q => q.id === "bleed:t")?.under).toBe(false);
+  expect(r.calls).toContainEqual(expect.objectContaining({ op: "roundRect", args: [.75, .75, 198.5, 70.5, 5.25] }));
+  expect(r.calls).toContainEqual(expect.objectContaining({ op: "stroke", color: "#c4e84a" }));
+  const off = buildGpuScene({ ...input(), selected: new Set() }), empty = canvas();
+  off.requests.find(r => r.id === "bleed:t")!.draw(empty.g as CanvasRenderingContext2D, () => null);
+  expect(empty.calls).toEqual([]);
+  expect(off.requests[0].key).toBe(model.requests[0].key);
+});
+
 it("표를 등록해 미지원에서 빼고 투명 몸통·포트 없음·이름표 없음·사각 판정을 쓴다", () => {
   const model = buildGpuScene(input());
   expect(model.undrawable).toEqual([]);
   expect(model.cards[0]).toMatchObject({ transparentBody: true, borderWidth: 0, hitShape: { kind: "rect" } });
-  expect(model.rects).toEqual([]); expect(model.quads).toEqual([]);
-  expect(model.requests.map(r => r.id)).toEqual(["t"]);
+  expect(model.rects).toEqual([]); expect(model.quads).toEqual([expect.objectContaining({ id: "bleed:t", under: false })]);
+  expect(model.requests.map(r => r.id)).toEqual(["t", "bleed:t"]);
   expect(model.requests[0].sources).toEqual([]);
   expect(boardHasReadBody("table")).toBe(false);
 });
@@ -99,20 +111,31 @@ function mount(c: SceneCard) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div"), root = createRoot(host), request = createGpuMeasureItem(c, measureContext)!;
   document.body.append(host);
-  act(() => root.render(createElement("div", { className: `scene-card ${request.className}`, style: { width: request.width } }, request.node)));
-  return { request, element: host.firstElementChild as HTMLDivElement, close() { act(() => root.unmount()); host.remove(); } };
+  let measured: BoardMeasurement | undefined;
+  let next = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(++next, cb); return next; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  act(() => root.render(createElement("div", { className: `scene-card ${request.className}`, style: { width: request.width } }, request.renderMeasurement!(value => { measured = value; }))));
+  return { request, element: host.firstElementChild as HTMLDivElement,
+    measure() {
+      for (let i = 0; i < 1000 && !measured; i++) act(() => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); });
+      expect(measured).toBeDefined(); return measured!;
+    }, close() { act(() => root.unmount()); host.remove(); } };
+
 }
 
 it("읽기 부품으로 행별 소수 높이와 전체 폭을 재고 내용·폭이 바뀌면 다시 잰다", () => {
-  const c = card(), before = JSON.stringify(c), view = mount(c);
-  try {
-    expect(view.request.width).toBe(200);
-    expect(view.element.querySelectorAll('[role="cell"]')).toHaveLength(4);
-    expect(view.element.querySelector("textarea,button")).toBeNull();
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return { height: this.matches(".scene-table-row") ? (this.dataset.lastRow === "true" ? 36.5 : 80.25) : 116.75, left: 0, top: 0 } as DOMRect;
     });
-    expect(view.request.readExtra!(view.element)?.rowHeights).toEqual([80.25, 36.5]);
+  const c = card(), before = JSON.stringify(c), view = mount(c);
+  try {
+    expect(view.request.width).toBe(200);
+    expect(view.element.querySelectorAll('[role="cell"]')).toHaveLength(2);
+    expect(view.element.querySelector("textarea,button")).toBeNull();
+
+    expect(view.measure().extra?.rowHeights).toEqual([80.25, 36.5]);
     expect(JSON.stringify(c)).toBe(before);
     expect(gpuMeasureSignature({ ...c, x: 100 }, measureContext)).toBe(view.request.sig);
     expect(gpuMeasureSignature(card({ style: { bold: true } }), measureContext)).not.toBe(view.request.sig);
@@ -121,9 +144,10 @@ it("읽기 부품으로 행별 소수 높이와 전체 폭을 재고 내용·폭
 });
 
 it("DOM Range의 줄바꿈·띄어쓰기 위치를 읽고 줄에 걸친 단어는 이모지를 쪼개지 않는다", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: -100000, top: 0, height: 80 } as DOMRect);
   const view = mount(card({ rows: [80], cols: [100], cells: [["ab cdef😀\n"]] }));
   try {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ left: -100000, top: 0, height: 80 } as DOMRect);
+
     let start = 0, end = 0;
     const offsets: Array<[number, number]> = [];
     vi.spyOn(document, "createRange").mockReturnValue({
@@ -134,7 +158,7 @@ it("DOM Range의 줄바꿈·띄어쓰기 위치를 읽고 줄에 걸친 단어�
         return start === 3 && end === 7 ? [rect, { ...rect, top: 40 }] : [rect];
       },
     } as unknown as Range);
-    const extra = view.request.readExtra!(view.element)!;
+    const extra = view.measure().extra!;
     expect(extra.textRuns).toEqual([
       { row: 0, col: 0, text: "ab", x: 8, y: 6, w: 16, h: 20 },
       { row: 0, col: 0, text: " ", x: 24, y: 6, w: 8, h: 20 },
@@ -156,11 +180,11 @@ it("30×20 표의 그리기·읽기 부품 비용을 16ms 기준과 함께 기�
   } as unknown as Range);
   const start = performance.now(), view = mount(c), mounted = performance.now();
   try {
-    const measurement = { w: 2000, h: 1080, extra: view.request.readExtra!(view.element) };
+    const measurement = { w: 2000, h: 1080, extra: view.measure().extra };
     const measured = performance.now(), { g, calls } = canvas();
     buildGpuScene(input(c, measurement)).requests[0].draw(g as CanvasRenderingContext2D, () => null);
     const painted = performance.now();
-    expect(view.element.querySelectorAll('[role="cell"]')).toHaveLength(600);
+    expect(view.element.querySelectorAll('[role="cell"]')).toHaveLength(20);
     expect(calls.filter(c => c.op === "fillText")).toHaveLength(1800);
     console.info(`K2 30x20: mount=${(mounted - start).toFixed(2)}ms, readExtra(mock Range)=${(measured - mounted).toFixed(2)}ms, build+draw(mock)=${(painted - measured).toFixed(2)}ms; atlas budget=16ms (browser layout/raster unmeasured)`);
   } finally { view.close(); }

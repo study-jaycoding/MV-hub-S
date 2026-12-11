@@ -20,6 +20,8 @@ export function assetFolderCount(tree: AssetTree, path: string): number | null {
   return path && !folder ? null : assetFileCount(folder ? folder.children || [] : tree.children, null, {}, false);
 }
 
+const EMPTY_COUNTS: Record<string, number | null> = {};
+
 export function useSceneAssetFolderCounts(cards: readonly SceneCard[]): Record<string, number | null> {
   const targetsKey = JSON.stringify(cards.flatMap((card) => card.setCfg?.folder?.kind === "asset"
     ? [[card.id, card.setCfg.folder.project, card.setCfg.folder.path]] : []));
@@ -47,5 +49,5 @@ export function useSceneAssetFolderCounts(cards: readonly SceneCard[]): Record<s
     const disconnect = targets.length ? connectProgress((message) => { if (message.type === "assets_changed") refresh(message.projects); }) : () => {};
     return () => { live = false; unfocus(); disconnect(); };
   }, [targetsKey]);
-  return counts.key === targetsKey ? counts.values : {};
+  return counts.key === targetsKey ? counts.values : EMPTY_COUNTS;
 }

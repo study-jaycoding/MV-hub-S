@@ -70,6 +70,15 @@ it("파일 수는 하위 이미지·영상·오디오 전체이고 실패·불�
   expect(assetFolderCount({ ...tree, complete: undefined }, "shots")).toBeNull();
 });
 
+it("조회 대상이 없을 때 같은 빈 집계를 반환해 hover마다 GPU 문맥을 바꾸지 않는다", async () => {
+  const seen: unknown[] = [];
+  function Counts() { seen.push(useSceneAssetFolderCounts([])); return null; }
+  await act(async () => root.render(<Counts />));
+  await act(async () => root.render(<Counts />));
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  expect(seen.at(-1)).toBe(seen[0]);
+});
+
 it("같은 프로젝트 SET 여럿은 트리를 한 번 조회하고 실패하면 확인 불가다", async () => {
   const fetch = vi.spyOn(assetsApi, "assetTree").mockResolvedValue(tree);
   function Counts({ cards }: { cards: SceneCard[] }) { return <output>{JSON.stringify(useSceneAssetFolderCounts(cards))}</output>; }

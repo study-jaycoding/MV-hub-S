@@ -97,6 +97,73 @@ const show = (cards: object[], id = "s1") => act(async () => {
   root.render(<SceneBoard scene={sceneOf(cards, id)} onChange={onChange} actionRef={actionRef as never} />);
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it("hover는 장면을 다시 만들지 않고 View·Render 한 장의 입력 수만 덧판에 올린다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const cards = [textCard("text", 0, 0), { ...textCard("view", 300, 0), kind: "view" }, { ...textCard("render", 600, 0), kind: "render" }];
+  await show(cards); await flush();
+  const model = fixture.props!.model;
+  // 표시 자료를 공급해 덧판 경로만 검증한다. 종류별 수집 계산은 boardDraw 시험에서 확인한다.
+  model.cards.find(c => c.id === "view")!.inputCounts = [["image", 2], ["text", 1]];
+  model.cards.find(c => c.id === "render")!.inputCounts = [["video", 3], ["image", 1]];
+  for (const [id, label] of [["text", null], ["view", "입력 이미지 2, 텍스트 1"], ["render", "입력 영상 3, 이미지 1"], ["text", null]] as const) {
+    await act(async () => fixture.props!.onHover(id));
+    expect(fixture.props!.model).toBe(model);
+    const counts = host.querySelectorAll(".scene-gpu-overlay .scene-input-count");
+    expect(counts).toHaveLength(label ? 1 : 0);
+    if (label) expect(counts[0].getAttribute("aria-label")).toBe(label);
+  }
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("측정 문맥 갱신·32장 결과 반영 뒤에도 같은 지문은 한 번만 재고 GPU 진입을 마친다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const read = vi.fn(() => ({}));
+  const removeKind = registerBoardKind(defineBoardKind({ kind: probeKind, build: () => ({}), draw: () => {},
+    sources: () => [], appearance: () => null, measurement: () => "same", rules: () => ({}) }));
+  const removeMeasure = registerGpuMeasure({ kind: probeKind, create: () => ({ className: "probe", node: <span />, readExtra: read }) });
+  const scene = sceneOf(Array.from({ length: 36 }, (_, i) => ({ ...textCard("p" + i, i * 200, 0), kind: probeKind })));
+  try {
+    for (let i = 0; i < 14; i++) {
+      await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} onRenderCards={async () => {}} />));
+      await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); });
+    }
+    await flush();
+    expect(phase()).toBe("gpu");
+    expect(read).toHaveBeenCalledTimes(36);
+    await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "dom" }));
+    await act(async () => host.querySelector('[data-id="p0"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+    await act(async () => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })));
+    expect(host.querySelector('[data-id="p0"]')!.classList.contains("sel")).toBe(true);
+    await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "gpu" })); await flush();
+    expect(phase()).toBe("gpu");
+    expect(read).toHaveBeenCalledTimes(36);
+  } finally { removeMeasure(); removeKind(); }
+});
+
+it.each(["batch", "render"])("GPU 실행 막대의 %s 단추는 DOM 전환 후 기존 동작을 한 번 부른다", async action => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  fixture.hold = "preparing";
+  const onRender = vi.fn(async () => {});
+  const scene = { ...(sceneOf([{ ...textCard("r", 300, 0), kind: "render" }, { ...textCard("g", 0, 0), kind: "generation" }]) as Scene),
+    edges: [{ id: "e", from: "g", to: "r" }] };
+  await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} onRenderCards={onRender} />));
+  await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "dom" }));
+  await act(async () => host.querySelector('[data-id="r"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+  await act(async () => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })));
+  fixture.hold = null;
+  await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "gpu" })); await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props!.model.cards.find(c => c.id === "r")!.renderBar?.count).toBe(1);
+  await act(async () => fixture.props!.onHover("r"));
+  const selector = action === "batch" ? '.scene-cardgen-step[title="배치 늘리기"]' : ".scene-cardgen-go";
+  const button = host.querySelector<HTMLButtonElement>(".scene-gpu-overlay " + selector)!;
+  expect(button).not.toBeNull();
+  await act(async () => button.click());
+  expect(phase()).toBeNull();
+  if (action === "render") expect(onRender).toHaveBeenCalledTimes(1);
+  else { expect(onChange).toHaveBeenCalled(); expect(onRender).not.toHaveBeenCalled(); }
+});
 const board = () => host.querySelector<HTMLElement>(".scene-board")!;
 const phase = () => board().getAttribute("data-gpu");
 const domCards = () => host.querySelectorAll(".scene-card:not(.scene-gpu-overlay)").length;
