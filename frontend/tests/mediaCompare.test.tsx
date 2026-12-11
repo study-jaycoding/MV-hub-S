@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VideoCompareModal, advanceClock, mediaTimeAt, type CompareVideo } from "../src/components/VideoCompareModal";
+import { VideoCompareModal, advanceClock, mediaTimeAt, paintChangedPixels, type CompareVideo } from "../src/components/VideoCompareModal";
 import { timecode } from "../src/lib/viewTiming";
 
 describe("시계", () => {
@@ -202,5 +202,92 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     expect(q(".vtl-hint").textContent).toContain("그림을 누르면 크게 보기");
     expect(q(".vtl-hint").textContent).toContain("겹쳐 비교는 같은 종류 2개를 골랐을 때");
     expect(([...host.querySelectorAll("button")].find((b) => b.textContent === "겹쳐 비교") as HTMLButtonElement).disabled).toBe(true);
+    expect(host.querySelector(".mcmp-pxbtn")).toBeNull(); // 바뀐 픽셀은 그림 2장 겹쳐 비교에서만
+  });
+});
+
+describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () => {
+  it("채널 차이 최댓값이 민감도를 넘는 픽셀만 라임, 나머지는 2번 그대로 · 바뀐 비율", () => {
+    const a = new Uint8ClampedArray([10, 10, 10, 255, 100, 100, 100, 255, 0, 0, 0, 255]);
+    const b = new Uint8ClampedArray([10, 10, 10, 255, 100, 100, 130, 255, 0, 0, 24, 255]); // 둘째 = 파랑만 30 차이, 셋째 = 24 차이(문턱과 같음)
+    const out = new Uint8ClampedArray(b.length);
+    expect(paintChangedPixels(a, b, 24, out)).toBeCloseTo(1 / 3);
+    expect([...out]).toEqual([10, 10, 10, 255, 196, 232, 74, 255, 0, 0, 24, 255]);
+    expect(paintChangedPixels(a, b, 30, out)).toBe(0); // 30 은 넘지 않는다 — 민감도를 올리면 큰 변화만
+    expect(paintChangedPixels(a, b, 1, out)).toBeCloseTo(2 / 3); // 내리면 작은 차이도
+  });
+
+  /** jsdom 은 그림을 읽지도 그리지도 못한다 — 그림은 2×1 로 읽힌 셈 치고, 캔버스는 1번·2번 픽셀을 돌려주는 가짜. */
+  function fakePixels() {
+    const A = [0, 0, 0, 255, 100, 100, 100, 255];
+    const B = [0, 0, 0, 255, 200, 100, 100, 255]; // 오른쪽 픽셀만 빨강 100 차이
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      naturalWidth = 2;
+      naturalHeight = 1;
+      url = "";
+      set src(v: string) { this.url = v; setTimeout(() => (v.includes("bad") ? this.onerror?.() : this.onload?.())); }
+      get src() { return this.url; }
+    });
+    let last = "";
+    const put: number[][] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
+      drawImage: (img: { url: string }) => { last = img.url; },
+      clearRect: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(last.includes("a.png") ? A : B) }),
+      createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: (d: { data: Uint8ClampedArray }) => { put.push([...d.data]); },
+    })) as never);
+    return put;
+  }
+  const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); await new Promise((r) => setTimeout(r, 0)); });
+  const two = (bUrl = "/b.png") => act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: bUrl, name: "b", type: "image" }]} />));
+  const overlayOn = () => act(() => ([...host.querySelectorAll("button")].find((b) => b.textContent === "겹쳐 비교") as HTMLButtonElement).click());
+
+  it("그림 2장 겹쳐 비교에서만 아래 줄 왼쪽에 단추·민감도 — 켜면 2번 위에 라임, 이름표에 비율, 분할선·꾹은 쉼", async () => {
+    const put = fakePixels();
+    two();
+    expect(host.querySelector(".mcmp-pxbtn")).toBeNull(); // 나란히 보기에는 없다
+    overlayOn();
+    const btn = q<HTMLButtonElement>(".mcmp-controls.slim .vtl-tot .mcmp-pxbtn");
+    const range = q<HTMLInputElement>('.mcmp-sens input[aria-label="민감도"]');
+    expect([btn.textContent, range.value, range.disabled]).toEqual(["Show Changed Pixels", "24", true]); // 꺼져 있으면 민감도는 흐리고 못 누름
+    expect(btn.nextElementSibling?.classList.contains("mcmp-sens")).toBe(true); // 민감도 바로 왼쪽
+    act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
+    act(() => btn.click());
+    expect(q(".mcmp-ovchip").textContent).toBe("다른 곳 찾는 중");
+    await flush();
+    expect(q(".mcmp-ovchip").textContent).toBe("2번이 1번과 다른 곳 50.0%");
+    expect(put.at(-1)).toEqual([0, 0, 0, 255, 196, 232, 74, 255]);
+    expect(host.querySelector(".cmp-imgwipe canvas.mcmp-diff")).not.toBeNull();
+    expect(host.querySelector(".cmp-abline")).toBeNull(); // 흰 선은 숨는다
+    expect([...host.querySelectorAll<HTMLButtonElement>(".mcmp-ovbtn")].map((b) => b.disabled)).toEqual([true, true]);
+    expect([btn.getAttribute("aria-pressed"), range.disabled]).toEqual(["true", false]);
+    act(() => {
+      // React 가 지켜보는 값 칸을 건너뛰지 않게 원래 setter 로 넣고 input 을 낸다
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "100");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(q(".mcmp-ovchip").textContent).toBe("2번이 1번과 다른 곳 0.0%"); // 100 차이는 문턱 100 을 넘지 않는다
+    act(() => btn.click()); // 다시 누르면 흰 선 비교로
+    expect(host.querySelector("canvas.mcmp-diff")).toBeNull();
+    expect(q(".mcmp-ovchip").textContent).toBe("A 1번");
+    expect([...host.querySelectorAll<HTMLButtonElement>(".mcmp-ovbtn")].map((b) => b.disabled)).toEqual([false, false]);
+  });
+
+  it("못 읽는 그림이면 안내하고, 나란히로 가면 꺼진다 · 영상 겹쳐 비교에는 없다", async () => {
+    fakePixels();
+    two("/bad.png");
+    overlayOn();
+    act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    await flush();
+    expect(q(".mcmp-ovchip").textContent).toBe("이 그림은 비교할 수 없습니다");
+    act(() => ([...host.querySelectorAll("button")].find((b) => b.textContent === "나란히") as HTMLButtonElement).click());
+    overlayOn();
+    expect(q(".mcmp-pxbtn").getAttribute("aria-pressed")).toBe("false");
+    act(() => root.render(<VideoCompareModal videos={[clip("a"), clip("b")]} onClose={() => {}} />));
+    overlayOn();
+    expect(host.querySelector(".mcmp-pxbtn")).toBeNull();
   });
 });

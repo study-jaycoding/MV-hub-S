@@ -35,6 +35,51 @@ const AB_FIRST = 4; // A–B 를 켜면 지금 위치부터 이만큼(초)
 const AB_MIN = 0.1; // 구간 최소 길이
 const LANE_H = 38; // 재생바 영상 한 줄 높이(px)
 
+const DIFF_LIME = [196, 232, 74] as const; // 앱 라임(--accent #c4e84a)
+const DIFF_DEFAULT = 24; // 민감도 기본 — 생성 그림의 눈에 안 보이는 압축·노이즈 차이는 칠하지 않는다
+// shortcut: 긴 변 2048px 로 줄여 비교한다(4K 도 수십 ms). 1px 짜리 차이를 놓친다는 말이 나오면 원본 크기·작업자 스레드로.
+const DIFF_MAX_SIDE = 2048;
+
+/** 같은 크기 RGBA 두 장 — 채널 차이 최댓값이 threshold 를 넘는 픽셀만 라임, 나머지는 b 그대로 out 에 칠하고 바뀐 비율(0~1)을 돌려준다. */
+export function paintChangedPixels(a: Uint8ClampedArray, b: Uint8ClampedArray, threshold: number, out: Uint8ClampedArray): number {
+  let changed = 0;
+  for (let i = 0; i < b.length; i += 4) {
+    const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+    const hit = d > threshold;
+    if (hit) changed++;
+    out[i] = hit ? DIFF_LIME[0] : b[i];
+    out[i + 1] = hit ? DIFF_LIME[1] : b[i + 1];
+    out[i + 2] = hit ? DIFF_LIME[2] : b[i + 2];
+    out[i + 3] = 255;
+  }
+  return b.length ? changed / (b.length / 4) : 0;
+}
+
+/** 그림 하나를 읽는다 — 실패하면 대체 주소로 한 번 더. */
+function loadImage(url: string, fallback?: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    let triedFallback = false;
+    img.onload = () => resolve(img);
+    img.onerror = () => {
+      if (fallback && !triedFallback) {
+        triedFallback = true;
+        img.src = fallback;
+      } else reject(new Error("load"));
+    };
+    img.src = url;
+  });
+}
+
+/** 바뀐 픽셀 단추 아이콘 — 짙고 옅은 칸이 섞인 3×3 픽셀 격자(시안 v12). */
+const ChangedPixelsIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    {[0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => (
+      <rect key={r * 3 + c} x={3 + c * 7} y={3 + r * 7} width="5" height="5" rx="1" opacity={(r + c) % 2 ? 0.45 : 1} />
+    )))}
+  </svg>
+);
+
 /** 시계 t 에서 길이 dur 인 영상이 보일 자리 — 끝난 영상은 마지막 장면에 멈춰 있다. */
 export function mediaTimeAt(t: number, dur: number): number {
   return Math.max(0, Math.min(t, dur - END_EPS));
@@ -67,6 +112,14 @@ export function VideoCompareModal({
   const [splitX, setSplitX] = useState(0.5);
   const canOverlay = videos.length === 2 && videos[0].type === videos[1].type;
   const showOverlay = overlay && canOverlay;
+  // Show Changed Pixels — 그림 2장 겹쳐 비교에서만(Jay 12-11 시안 v12). 켜면 2번 위에 1번과 다른 픽셀만 라임.
+  const [diffOn, setDiffOn] = useState(false);
+  const [sens, setSens] = useState(DIFF_DEFAULT);
+  const [diff, setDiff] = useState<{ state: "busy" | "ready" | "fail"; ratio: number }>({ state: "busy", ratio: 0 });
+  const diffCanvasRef = useRef<HTMLCanvasElement>(null);
+  const diffPixelsRef = useRef<{ a: ImageData; b: ImageData } | null>(null);
+  const canDiff = showOverlay && videos[0].type === "image";
+  const showDiff = diffOn && canDiff;
   // 이미지 표시 방식 — CompareModal 과 동일 키(cmpFit) 공유: 전체보기(contain, 블랙바) ↔ 꽉 채우기(cover, 크롭).
   const [fitContain, setFitContain] = useState<boolean>(() => {
     try {
@@ -304,7 +357,60 @@ export function VideoCompareModal({
     setAbOn(false);
     setSplitX(0.5);
     setPushHeld(false);
+    setDiffOn(false);
   };
+
+  // 바뀐 픽셀 — 켜면 두 그림을 2번 크기(긴 변 DIFF_MAX_SIDE 까지)로 읽어 둔다. 다른 주소에서 온 그림은 브라우저가 픽셀을 막아 '비교할 수 없음'.
+  const diffA = canDiff ? videos[0] : null;
+  const diffB = canDiff ? videos[1] : null;
+  useEffect(() => {
+    diffPixelsRef.current = null;
+    if (!showDiff || !diffA || !diffB) return;
+    let live = true;
+    setDiff({ state: "busy", ratio: 0 });
+    Promise.all([loadImage(diffA.url, diffA.fallback), loadImage(diffB.url, diffB.fallback)])
+      .then(([ia, ib]) => {
+        if (!live) return;
+        const scale = Math.min(1, DIFF_MAX_SIDE / Math.max(ib.naturalWidth, ib.naturalHeight, 1));
+        const w = Math.max(1, Math.round(ib.naturalWidth * scale));
+        const h = Math.max(1, Math.round(ib.naturalHeight * scale));
+        const work = document.createElement("canvas");
+        work.width = w;
+        work.height = h;
+        const ctx = work.getContext("2d", { willReadFrequently: true });
+        if (!ctx) throw new Error("no canvas");
+        ctx.drawImage(ia, 0, 0, w, h); // 크기가 다르면 1번을 2번 크기로 늘려 비교
+        const a = ctx.getImageData(0, 0, w, h);
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(ib, 0, 0, w, h);
+        diffPixelsRef.current = { a, b: ctx.getImageData(0, 0, w, h) };
+        setDiff({ state: "ready", ratio: 0 });
+      })
+      .catch(() => { if (live) setDiff({ state: "fail", ratio: 0 }); });
+    return () => { live = false; };
+  }, [showDiff, diffA?.url, diffB?.url]); // eslint-disable-line react-hooks/exhaustive-deps -- 주소가 같으면 다시 읽지 않는다
+  // 읽어 둔 픽셀을 민감도로 칠한다 — 막대를 끌 때마다 다시(읽기는 위에서 한 번).
+  useEffect(() => {
+    const px = diffPixelsRef.current;
+    const cv = diffCanvasRef.current;
+    if (!showDiff || diff.state !== "ready" || !px || !cv) return;
+    cv.width = px.b.width;
+    cv.height = px.b.height;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return setDiff({ state: "fail", ratio: 0 });
+    const out = ctx.createImageData(px.b.width, px.b.height);
+    const ratio = paintChangedPixels(px.a.data, px.b.data, sens, out.data);
+    ctx.putImageData(out, 0, 0);
+    setDiff((d) => (d.state === "ready" && d.ratio === ratio ? d : { state: "ready", ratio }));
+  }, [showDiff, diff.state, sens]);
+  const toggleDiff = () => {
+    setDiffOn((v) => !v);
+    setAbOn(false);
+    setPushHeld(false);
+  };
+  const ovChip = showDiff
+    ? diff.state === "fail" ? "이 그림은 비교할 수 없습니다" : diff.state === "busy" ? "다른 곳 찾는 중" : null
+    : pushHeld ? "B 2번" : abOn ? "A 1번 · 2번 B" : "A 1번";
 
   // 재생바 — 눈금 줄·영상 줄을 누르거나 끌면 모든 영상이 그 시각으로(구간은 그대로). A·B 깃발을 잡으면 그 끝을 옮긴다.
   const timeAt = (clientX: number) => {
@@ -340,7 +446,9 @@ export function VideoCompareModal({
   // 아래 안내 줄 — 지금 보기에서 되는 조작만.
   const hints: string[] = [];
   if (hasVideo) hints.push("눈금 줄을 누르거나 끌면 그 시각으로", ab ? "A·B 깃발을 끌면 구간 · I O = 지금 위치를 A·B 로" : "A–B 를 누르면 구간 반복(I O 로도)");
-  if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", "꾹 단추를 누르는 동안 2번만");
+  if (showDiff) hints.push("라임 = 1번과 다른 픽셀", "민감도를 내리면 작은 차이도 칠한다", "단추를 다시 누르면 흰 선 비교로");
+  else if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", "꾹 단추를 누르는 동안 2번만");
+  if (canDiff && !showDiff) hints.push("Show Changed Pixels = 1번과 다른 곳을 라임으로");
   else if (videos.some((v) => v.type === "image")) hints.push("그림을 누르면 크게 보기");
   if (!canOverlay && !hasVideo) hints.push("겹쳐 비교는 같은 종류 2개를 골랐을 때");
   hints.push("F 전체화면");
@@ -391,10 +499,17 @@ export function VideoCompareModal({
           {showOverlay && (
             // 겹쳐 비교 조작 — 머리 줄 가운데(그림을 가리지 않는다). push 는 키보드로도 누르고 있을 수 있다 — Space·Enter 를 누르는 동안만.
             <div className="mcmp-ovbar">
-              <span className="mcmp-ovchip">{pushHeld ? "B 2번" : abOn ? "A 1번 · 2번 B" : "A 1번"}</span>
+              <span className="mcmp-ovchip">
+                {ovChip ?? (
+                  <>
+                    2번이 1번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>
+                  </>
+                )}
+              </span>
               <div className="mcmp-ovgrp">
                 <button
                   className={"mcmp-ovbtn" + (abOn ? " on" : "")}
+                  disabled={showDiff}
                   aria-pressed={abOn}
                   aria-label="비교 A/B"
                   title="분할선 비교 — 마우스를 좌우로 움직여 왼쪽 1번 / 오른쪽 2번"
@@ -408,6 +523,7 @@ export function VideoCompareModal({
                 <button
                   ref={pushRef}
                   className={"mcmp-ovbtn" + (pushHeld ? " on" : "")}
+                  disabled={showDiff}
                   aria-label="비교 push"
                   title="누르고 있는 동안 2번(B) 표시"
                   onPointerDown={() => setPushHeld(true)}
@@ -477,8 +593,15 @@ export function VideoCompareModal({
                 {wipeMedia(videos[0], 0)}
               </div>
               {abOn && !pushHeld && <div className="cmp-abline" style={{ left: `${(splitX * 100).toFixed(2)}%` }} />}
-              <span className="mcmp-num">1</span>
-              <span className="mcmp-num right">2</span>
+              {showDiff && diff.state === "ready" && <canvas ref={diffCanvasRef} className="mcmp-diff" />}
+              {showDiff ? (
+                <span className="mcmp-num right">2번 · 바뀐 곳</span>
+              ) : (
+                <>
+                  <span className="mcmp-num">1</span>
+                  <span className="mcmp-num right">2</span>
+                </>
+              )}
             </div>
           ) : (
             <div
@@ -722,8 +845,34 @@ export function VideoCompareModal({
             </div>
           </>
         ) : (
-          // 그림만 — 재생 줄·재생바 없이 같은 자리에 보기 단추만
+          // 그림만 — 재생 줄·재생바 없이 같은 자리에 보기 단추만. 그림 2장 겹쳐 비교면 왼쪽에 바뀐 픽셀 단추·민감도(Jay 12-11 시안 v12)
           <div className="vtl-controls mcmp-controls slim">
+            {canDiff && (
+              <div className="vtl-tot">
+                <button
+                  className={"mcmp-pxbtn" + (diffOn ? " on" : "")}
+                  aria-pressed={diffOn}
+                  title={diffOn ? "흰 선 비교로 돌아가기" : "2번 그림에서 1번과 다른 픽셀만 라임으로"}
+                  onClick={toggleDiff}
+                >
+                  <ChangedPixelsIcon />
+                  Show Changed Pixels
+                </button>
+                <label className={"mcmp-sens" + (diffOn ? "" : " off")} title="내리면 작은 차이도 칠한다">
+                  민감도
+                  <input
+                    type="range"
+                    min={1}
+                    max={100}
+                    value={sens}
+                    disabled={!diffOn}
+                    aria-label="민감도"
+                    onChange={(e) => setSens(Number(e.target.value))}
+                  />
+                  <span className="mcmp-sens-v">{sens}</span>
+                </label>
+              </div>
+            )}
             <div className="vtl-vol">{viewButtons}</div>
           </div>
         )}
