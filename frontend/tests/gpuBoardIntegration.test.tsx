@@ -25,6 +25,7 @@ import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 import type { UnifiedBox, UnifiedHit } from "../src/lib/useUnifiedBoard";
 import { comfyDisplayMetadataFor } from "../src/lib/comfyDisplayMetadata";
 
+import { parseComfyWorkflow } from "../src/lib/comfyWorkflow";
 import { driveTextParams } from "../src/lib/sceneComfyInputs";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
@@ -43,6 +44,14 @@ vi.mock("../src/lib/comfyDisplayMetadata", async original => {
 vi.mock("../src/lib/sceneComfyInputs", async original => {
   const real = await original<typeof import("../src/lib/sceneComfyInputs")>();
   return { ...real, driveTextParams: vi.fn(real.driveTextParams) };
+});
+vi.mock("../src/lib/comfyWorkflow", async original => {
+  const real = await original<typeof import("../src/lib/comfyWorkflow")>();
+  return { ...real, parseComfyWorkflow: vi.fn(real.parseComfyWorkflow) };
+});
+vi.mock("../src/lib/unifiedBoardGeometry", async original => {
+  const real = await original<typeof import("../src/lib/unifiedBoardGeometry")>();
+  return { ...real, unifiedPorts: vi.fn(real.unifiedPorts) };
 });
 vi.mock("../src/lib/sceneEdges", async original => {
   const real = await original<typeof import("../src/lib/sceneEdges")>();
@@ -226,19 +235,42 @@ it.each(["resize", "table", "connect", "cut"])("U8 local %s keeps unrelated Comf
   const edge = { id: "ab", from: "a", to: "b" };
   const edges = operation === "connect" ? [] : [edge];
   await show(cards, "u8", { edges }); await flush(); await atlasReady();
-  fixture.builds.mockClear(); vi.mocked(boardMeasureSignature).mockClear(); vi.mocked(buildBoardItem).mockClear(); vi.mocked(driveTextParams).mockClear();
+  fixture.builds.mockClear(); vi.mocked(boardMeasureSignature).mockClear(); vi.mocked(buildBoardItem).mockClear(); vi.mocked(driveTextParams).mockClear(); vi.mocked(unifiedPorts).mockClear(); vi.mocked(parseComfyWorkflow).mockClear();
   const next = cards.map(card => card.id !== "a" ? card : operation === "resize" ? { ...card, w: 210 }
     : operation === "table" ? { ...card, table: { ...card.table!, cells: { "0:0": { text: "changed" } } } } : card);
   await show(next, "u8", { edges: operation === "connect" ? [edge] : operation === "cut" ? [] : edges }); await flush();
   expect.soft(fixture.builds).not.toHaveBeenCalled();
   expect.soft(vi.mocked(boardMeasureSignature).mock.calls.map(([card]) => card.id)).not.toContain("unrelated");
   expect.soft(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id)).not.toContain("unrelated");
-  if (operation === "resize" || operation === "table") expect.soft(driveTextParams).not.toHaveBeenCalled();
+  if (operation === "resize" || operation === "table") {
+    expect.soft(driveTextParams).not.toHaveBeenCalled(); expect.soft(parseComfyWorkflow).not.toHaveBeenCalled();
+    expect.soft(vi.mocked(unifiedPorts).mock.calls.map(([card]) => card.id)).not.toContain("unrelated");
+  }
   const input = vi.mocked(patchGpuSceneCards).mock.calls.at(-1)![1];
   const { buildGpuScene: fullBuild } = await vi.importActual<typeof import("../src/features/canvas/gpu/gpuScene")>("../src/features/canvas/gpu/gpuScene");
   const expected = fullBuild(input), actual = fixture.props!.model;
   expect(actual.cards).toEqual(expected.cards);
   expect(actual.requests.map(request => [request.id, request.key]).sort()).toEqual(expected.requests.map(request => [request.id, request.key]).sort());
+});
+
+it("U9 table text keeps unrelated connected Comfy geometry and parsing", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = [
+    { ...textCard("t", 0, 0), kind: "table", table: { rows: [36], cols: [100], cells: [["before"]] } },
+    { ...textCard("s", 300, 0), kind: "set", setCfg: {} },
+    { ...textCard("c", 600, 0), kind: "comfy", comfyCfg: { content: "{}", paramValues: {} } },
+  ];
+  const edges = [{ id: "sc", from: "s", to: "c", role: "set" as const }];
+  await show(cards, "u9-table", { edges }); await flush(); await atlasReady();
+  const line = fixture.props!.geometry!.lines[0]; expect(line).toBeDefined();
+  vi.mocked(parseComfyWorkflow).mockClear();
+  const changed = cards.map(card => card.id === "t" ? { ...card, table: { ...card.table!, cells: [["after"]] } } : card);
+  await show(JSON.parse(JSON.stringify(changed)), "u9-table", { edges: JSON.parse(JSON.stringify(edges)) }); await flush();
+  expect(parseComfyWorkflow).not.toHaveBeenCalled();
+  expect(fixture.props!.geometry!.lines[0]).toBe(line);
+  const content = '{"1":{"class_type":"SyntheticText","inputs":{"text":"changed"}}}';
+  await show(changed.map(card => card.id === "c" ? { ...card, comfyCfg: { ...card.comfyCfg, content } } : card), "u9-table", { edges }); await flush();
+  expect(parseComfyWorkflow).toHaveBeenCalledWith(content);
 });
 
 it("U6 saved mixed scene: JSON echo after drop preserves the GPU model and hit index", async () => {

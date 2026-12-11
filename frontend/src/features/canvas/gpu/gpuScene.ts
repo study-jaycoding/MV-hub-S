@@ -149,6 +149,7 @@ export interface GpuSceneInput {
   boardDraw: BoardDraw;
   build: BoardBuildContext;
   selected: ReadonlySet<string>;
+  reserveSelection?: boolean;
   /** 방금 생성됨(라임 빛) */
   glow: ReadonlySet<string>;
   /** 서버에 없는 레퍼런스가 든 카드(고르면 빨간 테두리) */
@@ -507,6 +508,23 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         textQuads.push(q);
       }
     }
+    if (input.reserveSelection) {
+      // 선택 때 생기는 조각 자리까지 예약해 뒤 카드의 버퍼 주소를 유지한다(그림은 미리 굽지 않는다).
+      let extra = 0;
+      if (!sel) {
+        extra += Number(isHead) + Number(!!rules?.inputCounts?.length) + Number(!!rules?.renderBar);
+        extra += Number(!!label && !(typeof label !== "string" && label.always)) + Number(card.kind === "generation");
+        if (input.linkedPorts && !isHead) {
+          if (!rules?.ports || rules.ports === "legacy") {
+            extra += 1 + (card.kind === "generation" ? GEN_LANES.length : card.kind === "text" || card.kind === "list" ? 1 : 0);
+            if (card.kind === "comfy") extra += comfyBound(card.comfyCfg)
+              ? comfyInputPorts(card.comfyCfg).length * (comfyRoleBindings(card.comfyCfg) ? 2 : 1) : 1;
+          } else extra += rules.ports.reduce((n, port) => n + 1 + Number(!!port.label), 0);
+        }
+      }
+      cards[cards.length - 1].selectionSlots = 1 + rects.length - own.rects + quads.length - own.quads + textQuads.length - own.text + extra
+        + (input.spot?.hit.has(card.id) && !noBorder ? 5 : 0);
+    }
     if (input.spot) {
       const inst = cards[cards.length - 1];
       if (!input.spot.hit.has(card.id)) {
@@ -550,7 +568,10 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
 /** 선택에 따라 생기는 포트·이름표·bleed까지 바뀐 카드만 만들고 나머지 굽기 요청을 보존한다. */
 export function patchGpuSceneSelection(model: GpuSceneModel, input: GpuSceneInput, selected: ReadonlySet<string>, order: readonly string[]): GpuSceneModel {
   const changed = new Set(input.cards.filter(({ card }) => selected.has(card.id) !== input.selected.has(card.id)).map(({ card }) => card.id));
-  return patchGpuSceneCards(model, { ...input, selected, build: { ...input.build, isSelected: id => selected.has(id) } }, changed, order);
+  const patch = patchGpuSceneCards(model, { ...input, selected, build: { ...input.build, isSelected: id => selected.has(id) } }, changed, order);
+  if (!input.reserveSelection || patch === model) return patch;
+  const capacity = new Map(model.cards.map(card => [card.id, card.selectionSlots]));
+  return { ...patch, cards: patch.cards.map(card => card.selectionSlots === capacity.get(card.id) ? card : { ...card, selectionSlots: capacity.get(card.id) }) };
 }
 
 /** 내용·측정이 바뀐 카드(그 내용을 읽는 카드 포함)의 조각만 교체한다. */

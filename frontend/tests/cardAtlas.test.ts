@@ -1397,3 +1397,36 @@ it("U8b slot relocation, reuse, reordering and overflow draw exactly the full-up
   expect(h.call("deleteBuffer").mock.calls.length).toBe(h.call("createBuffer").mock.calls.length);
   expect(h.call("deleteVertexArray").mock.calls.length).toBe(h.call("createVertexArray").mock.calls.length);
 });
+
+it("U9 marquee preview and committed selection do not upload the whole scene", async () => {
+  const { buildGpuScene, patchGpuSceneSelection } = await import("../src/features/canvas/gpu/gpuScene");
+  const entries = Array.from({ length: 200 }, (_, i) => ({ card: { id: `u9-${i}`, kind: ["text", "generation", "comfy", "head"][i % 4], x: i * 300, y: 0 }, w: 200, h: 130 }));
+  const input = { cards: entries, reserveSelection: true, selected: new Set<string>(), glow: new Set<string>(), offServer: new Set<string>(),
+    boardDraw: { kinds: new Set(entries.map(e => e.card.kind)), build: (c: {id: string}) => ({ id: c.id, kind: "text", text: "synthetic", x: 0, y: 0, w: 200, h: 130 }), sources: () => [], draw() {} },
+    build: { logo: "" }, listKind: () => null, variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", linkedPorts: () => "", lines: [], dots: [], groups: [] };
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+  let model = buildGpuScene(input as never), options = input;
+  renderer.setScene(model, true); h.call("bufferData").mockClear();
+  let sceneUploads = 0;
+  const order = entries.map(e => e.card.id);
+  for (const selected of [new Set(order.slice(0, 40)), new Set(order.slice(0, 80)), new Set<string>()]) {
+    renderer.setSelectionPreview(selected, null, order);
+    const next = patchGpuSceneSelection(model, options as never, selected, order);
+    sceneUploads += Number(renderer.setScene(next, true));
+    options = { ...options, selected }; model = next;
+  }
+  expect(sceneUploads).toBe(0); expect(h.call("bufferData")).not.toHaveBeenCalled();
+  renderer.destroy();
+});
+
+it("U9 preview reads only selection changes after its initial baseline", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene(), read = vi.fn();
+  s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `p${i}`, z: i,
+    get previewBorder() { read(i); return { on: [1, 0, 0, 1] as [number, number, number, number], off: s.cards[0]?.border ?? [1, 0, 0, 1] as [number, number, number, number] }; } }));
+  const order = s.cards.map(c => c.id); renderer.setScene(s, true);
+  renderer.setSelectionPreview(new Set(), null, order); read.mockClear();
+  renderer.setSelectionPreview(new Set(["p5"]), null, order);
+  expect(read).toHaveBeenCalled(); expect(read.mock.calls.every(([i]) => i === 5)).toBe(true);
+  read.mockClear(); renderer.setSelectionPreview(new Set(["p5"]), null, order); expect(read).not.toHaveBeenCalled();
+  renderer.setSelectionPreview(null, null, []); renderer.destroy();
+});

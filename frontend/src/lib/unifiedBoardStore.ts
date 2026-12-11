@@ -64,11 +64,22 @@ export function createUnifiedStack(boxes: readonly UnifiedBox[]) {
     }
     return live;
   };
-  return Object.assign(stack, { update(next: readonly UnifiedBox[]) {
-    const changed = next.filter(box => byId.get(box.id) !== box);
-    if (!changed.length) return;
-    updateHitIndex(index, changed.map(box => ({ ...box, ...envelope([box, ...(box.hoverPaint ?? box.paint ?? [])]) })));
-    changed.forEach(box => byId.set(box.id, box)); neighbors.clear();
+  return Object.assign(stack, { update(next: readonly UnifiedBox[], ranks?: ReadonlyMap<string, number> | null) {
+    let changed = false;
+    const geometry: UnifiedBox[] = [];
+    next.forEach((base, i) => {
+      const old = byId.get(base.id), z = ranks?.get(base.id) ?? base.z;
+      if (order.get(base.id) !== i) { order.set(base.id, i); changed = true; }
+      if (old === base && old.z === z) return;
+      const box = base.z === z ? base : { ...base, z };
+      if (old && old.x === box.x && old.y === box.y && old.w === box.w && old.h === box.h
+        && old.surface === box.surface && old.paint === box.paint && old.hoverPaint === box.hoverPaint) {
+        if (old.z !== z) { index.byId.get(box.id)!.z = z; changed = true; }
+      } else { geometry.push({ ...box, ...envelope([box, ...(box.hoverPaint ?? box.paint ?? [])]) }); changed = true; }
+      byId.set(box.id, box);
+    });
+    if (geometry.length) updateHitIndex(index, geometry);
+    if (changed) neighbors.clear();
   } });
 }
 

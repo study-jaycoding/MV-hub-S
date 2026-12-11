@@ -190,3 +190,15 @@ it.each([8, 9])("3차 지나감 상한 경계 %s장: 부분 마운트하지 않�
   show({ geometry, enabled: false }); show(); frame(); expect(ids()).toHaveLength(0);
   show({ geometry, pinned: new Set(["a"]) }); expect(ids()).toHaveLength(count); // 유지 이유는 상한으로 자르지 않는다
 });
+
+it("U9 preview rank updates do not recalculate geometry buckets", () => {
+  const boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }, { id: "b", x: 0, y: 0, w: 100, h: 100, z: 1 }];
+  const stack = createUnifiedStack(boxes);
+  expect(stack(new Set(["b"]))).toEqual(new Set(["b"]));
+  vi.mocked(updateHitIndex).mockClear();
+  stack.update(boxes, new Map([["a", 1], ["b", 0]]));
+  expect(stack(new Set(["b"]))).toEqual(new Set(["a", "b"]));
+  stack.update(boxes, null);
+  expect(stack(new Set(["b"]))).toEqual(new Set(["b"]));
+  expect(updateHitIndex).not.toHaveBeenCalled();
+});

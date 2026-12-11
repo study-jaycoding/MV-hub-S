@@ -59,8 +59,11 @@ export function useUnifiedBoard(options: Options) {
   const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0,
     lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0, groupWrites: 0, selectionPreviewWrites: 0 });
   const store = useMemo(createUnifiedBoardStore, []);
-  const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [options.model, options.boxes.map(box => box.id).join("\0"), options.enabled]);
-  stack.update(state.current.previewOrder ? options.boxes.map(box => ({ ...box, z: state.current.previewOrder!.get(box.id) ?? box.z })) : options.boxes);
+  const members = useRef<{ sceneId: string; ids: Set<string> } | null>(null);
+  if (!members.current || members.current.sceneId !== options.sceneId || members.current.ids.size !== options.boxes.length || options.boxes.some(box => !members.current!.ids.has(box.id)))
+    members.current = { sceneId: options.sceneId, ids: new Set(options.boxes.map(box => box.id)) };
+  const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [members.current, options.enabled]);
+  stack.update(options.boxes, state.current.previewOrder);
   const stackRef = useRef(stack); stackRef.current = stack;
   const mountedRef = useRef<ReadonlySet<string>>(new Set());
   const cardAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id ?? null : null;
@@ -365,7 +368,7 @@ export function useUnifiedBoard(options: Options) {
       const s = state.current, o = latest.current;
       s.previewOrder = order ? new Map(order.map((id, i) => [id, i])) : null;
       s.hover = null;
-      stackRef.current.update(s.previewOrder ? o.boxes.map(box => ({ ...box, z: s.previewOrder!.get(box.id) ?? box.z })) : o.boxes);
+      stackRef.current.update(o.boxes, s.previewOrder);
       reconcile();
     },
     beginGroup(ids: readonly string[]) {

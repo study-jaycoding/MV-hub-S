@@ -5,6 +5,7 @@ export type GpuColor = [number, number, number, number];
 export interface GpuCamera { z: number; x: number; y: number; dpr: number; width: number; height: number }
 // dim = 스포트라이트에서 안 맞는 조각 — 흑백·7% 로 그린다(셰이더 표식이라 카드 그림을 다시 굽지 않는다)
 export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean;
+  selectionSlots?: number;
   previewBorder?: { on: GpuColor; off: GpuColor };
   transparentBody?: boolean; hitShape?: BoardHitShape; hitScale?: number; hitExtras?: readonly { x: number; y: number; w: number; h: number }[];
   inputCounts?: BoardDrawRules["inputCounts"]; renderBar?: BoardDrawRules["renderBar"] }
@@ -305,6 +306,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let previewCards = new Map<string, GpuCardInstance>();
     let previewGroups = new Map<string, GpuRect>();
     const previewValues = new Map<number, number[]>();
+    let previewSelected: ReadonlySet<string> | null = null;
     const batches = new Map<Range, Batch[]>();
     let batchesDirty = true;
     let lineCount = 0;
@@ -406,8 +408,9 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           renderer.setHidden(null);
         }
         const oldShapes = shapes, oldData = shapeData, oldUvs = uvs;
+        const previousCapacity = incremental ? new Map([...cardRanges].map(([id, range]) => [id, range.count])) : new Map<string, number>();
         const previousOrder = new Map([...cardRanges].map(([id, range]) => [id, range.start]));
-        previewRanges = null; previewValues.clear(); previewCards = new Map(s.cards.map(card => [card.id, card]));
+        previewRanges = null; previewValues.clear(); previewSelected = null; previewCards = new Map(s.cards.map(card => [card.id, card]));
         previewGroups = new Map(s.rects.filter(rect => rect.group).map(rect => [rect.group!, rect]));
         const data: number[] = [];
         shapes = []; groupRanges.clear(); groupBoxes.clear();
@@ -445,6 +448,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         cards = range(() => storedCards.forEach((c) => {
           cardPositions.set(c.id, { x: c.x, y: c.y });
           cardOrigins.set(c.id, { x: c.x, y: c.y });
+          const cardRangesStart = shapes.length;
           cardRanges.set(c.id, range(() => {
             const owned = ownedRects.get(c.id) ?? [];
             owned.forEach((r) => { if (r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
@@ -454,6 +458,11 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
               ...(c.transparentBody ? { border: transparent, borderWidth: 0 } : {}) }, c.id, false, !!c.dim);
             owned.forEach((r) => { if (!r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
             ownedQuads.get(c.id)?.forEach(q => { if (!q.under) addQuad(q); });
+            if (incremental && c.selectionSlots) {
+              const used = shapes.length - cardRangesStart;
+              const capacity = Math.max(used, c.selectionSlots, previousCapacity.get(c.id) ?? 0);
+              for (let i = used; i < capacity; i++) add({ x: 0, y: 0, w: 0, h: 0, radius: 0, borderWidth: 0, fill: transparent, border: transparent });
+            }
           }));
         }));
         cardDrawRanges = incremental ? [] : null;
@@ -656,23 +665,31 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         if (dead || contextLost) return 0;
         let writes = 0;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
-        const next = new Map<number, number[]>();
+        const next = selected && previewSelected ? new Map(previewValues) : new Map<number, number[]>();
+        const put = (at: number, values: number[]) => {
+          if (values.some((value, i) => value !== shapeData[at + i])) next.set(at, values); else next.delete(at);
+        };
         if (selected) {
-          for (const [id, card] of previewCards) {
+          const ids = previewSelected ? new Set([...selected, ...previewSelected].filter(id => selected.has(id) !== previewSelected!.has(id))) : previewCards.keys();
+          for (const id of ids) {
+            const card = previewCards.get(id); if (!card) continue;
             const body = cardBodies.get(id);
             if (body === undefined || !card.previewBorder) continue;
-            next.set(body * 16 + 12, selected.has(id) ? card.previewBorder.on : card.previewBorder.off);
-            next.set(body * 16 + 5, [selected.has(id) && card.borderWidth > 0 ? 2 * (card.hitScale ?? 1) : card.borderWidth]);
+            put(body * 16 + 12, selected.has(id) ? card.previewBorder.on : card.previewBorder.off);
+            put(body * 16 + 5, [selected.has(id) && card.borderWidth > 0 ? 2 * (card.hitScale ?? 1) : card.borderWidth]);
           }
         }
-        if (groups) {
+        {
           for (const [id, indices] of groupRanges) {
-            const at = indices[0] * 16, on = groups.has(id);
+            const at = indices[0] * 16;
+            next.delete(at + 5); next.delete(at + 12); next.delete(at + 11);
+            if (!groups) continue;
+            const on = groups.has(id);
             // 그룹 선택의 색과 굵기만 바꾼다. 접힌 면은 그대로 둔다.
-            next.set(at + 5, [on ? 2 : 1]);
+            put(at + 5, [on ? 2 : 1]);
             const border = previewGroups.get(id)?.previewBorder;
-            if (border) next.set(at + 12, on ? border.on : border.off);
-            if (shapeData[at + 11] < 0.5) next.set(at + 11, [on ? 0.14 : 0.1]);
+            if (border) put(at + 12, on ? border.on : border.off);
+            if (shapeData[at + 11] < 0.5) put(at + 11, [on ? 0.14 : 0.1]);
           }
         }
         for (const at of new Set([...previewValues.keys(), ...next.keys()])) {
@@ -688,8 +705,9 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           if (last && last.start + last.count === part.start) last.count += part.count;
           else ranges.push({ ...part });
         }
-        if (JSON.stringify(previewRanges) !== JSON.stringify(selected ? ranges : null)) writes++;
+        if (selected ? !previewRanges || previewRanges.length !== ranges.length || ranges.some((range, i) => range.start !== previewRanges![i].start || range.count !== previewRanges![i].count) : previewRanges !== null) writes++;
         previewRanges = selected ? ranges : null;
+        previewSelected = selected ? new Set(selected) : null;
         return writes;
       },
       setPositions(positions) {
@@ -705,6 +723,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           const dx = point.x - origin.x, dy = point.y - origin.y;
           for (let i = range.start; i < range.start + range.count; i++) {
             const at = i * 16;
+            if (!shapeData[at + 2] && !shapeData[at + 3]) continue; // unused selection slot
             shapeData[at] = shapeOrigins[at] + dx; shapeData[at + 1] = shapeOrigins[at + 1] + dy;
             g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 2));
           }

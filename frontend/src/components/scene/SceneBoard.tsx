@@ -984,7 +984,7 @@ export function SceneBoard({
     };
   }, [unifiedEnabled, displayMetadataCache]);
   const displayCfgs = useRef(new WeakMap<NonNullable<SceneCard['comfyCfg']>, NonNullable<SceneCard['comfyCfg']>>());
-  const drivenCache = useMemo(() => new Map<string, { version: object | undefined; cfg: SceneCard["comfyCfg"]; result: SceneCard["comfyCfg"] }>(),
+  const drivenCache = useMemo(() => new Map<string, { version: object | undefined; result: SceneCard["comfyCfg"] }>(),
     [cardsSceneId, refParents, displayMetadata, unifiedEnabled]);
   const derivedDisplayCards = useMemo(() => {
     if (unifiedEnabled) {
@@ -997,12 +997,13 @@ export function SceneBoard({
       const cfg = card.comfyCfg;
       if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
       const cached = unifiedEnabled ? drivenCache.get(id) : undefined;
-      if (cached && cached.version === derivedVersions.get(id) && cached.cfg === cfg)
+      // 내용 버전은 cfg 전체도 비교한다. 저장 JSON의 객체 교체만으로 작업흐름을 다시 해석하지 않는다.
+      if (cached && cached.version === derivedVersions.get(id))
         return [id, cached.result === cfg ? card : { ...card, comfyCfg: cached.result }] as const;
       const metadata = displayMetadata(cfg.content);
       const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, derivedCards, edges, refParents, undefined, metadata);
       if (sameComfyParamValues(cfg.paramValues, paramValues)) {
-        if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), cfg, result: cfg });
+        if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), result: cfg });
         return [id, card] as const;
       }
       let displayCfg = displayCfgs.current.get(cfg);
@@ -1010,7 +1011,7 @@ export function SceneBoard({
         displayCfg = { ...cfg, paramValues };
         displayCfgs.current.set(cfg, displayCfg);
       }
-      if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), cfg, result: displayCfg });
+      if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), result: displayCfg });
       return [id, { ...card, comfyCfg: displayCfg }] as const;
     }));
   }, [derivedCards, edges, refParents, displayMetadata, metadataRevision, displayRevision, metadataScope, unifiedEnabled, drivenCache, derivedVersions, derivedCardsById, displayMetadataCache]);
@@ -4552,7 +4553,7 @@ export function SceneBoard({
       cards: ordered.map((card) => patchable && !changed.has(card.id) ? oldCards.get(card.id)! : ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: gpuBuildContext,
-      selected, glow, offServer,
+      selected, glow, offServer, reserveSelection: gpuPositionOnly,
       listKind: (id) => listKinds.get(id) ?? null,
       ...gpuConnections,
       groups: gpuGroups,
@@ -4750,6 +4751,8 @@ export function SceneBoard({
   }, [gpuView, unifiedView, gpuOverlayPinned, onGpuHover]);
 
   // 그림이 없거나 실행 중인 종류는 같은 산 카드로 둔다.
+  const unifiedPaintCache = useMemo(() => new Map<string, { card: SceneCard; width: number; selected: boolean; parts: readonly object[]; box: UnifiedBox }>(),
+    [cardsSceneId, unifiedView, spot, metadataRevision, displayRevision, metadataScope, recentDoneVersion]);
   const unifiedBaseBoxes = useMemo(() => {
     if (!unifiedView) return [];
     const drawn = new Map(gpuModel?.cards.map(card => [card.id, card]));
@@ -4757,20 +4760,32 @@ export function SceneBoard({
     for (const part of [...(gpuModel?.rects ?? []), ...(gpuModel?.quads ?? [])]) if (part.owner) {
       const list = fragments.get(part.owner) ?? []; list.push(part); fragments.set(part.owner, list);
     }
+    for (const id of unifiedPaintCache.keys()) if (!gpuAppearance.byId.has(id)) unifiedPaintCache.delete(id);
     const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : selected.has(card.id) ? 2 : variantIds(card).some(isRecentlyDone) ? 1 : 0;
     return [...gpuAppearance.visible].sort((a, b) => rank(a) - rank(b)).map((card, z) => {
       const original = drawn.get(card.id);
       const box = original ?? { id: card.id, x: card.x, y: card.y, w: widthOf(card), h: heightOf(card), z };
-      const scale = box.w / widthOf(card), ports = unifiedPorts(displayCardsById.get(card.id) ?? card, box, scale, PORT_GAP, laneDelta, card.comfyCfg ? comfyDisplayMetadataFor(card.comfyCfg.content) : undefined);
-      return unifiedCardBox(box, { scale, ports, selected: selected.has(card.id),
+      const display = displayCardsById.get(card.id) ?? card, width = widthOf(card), picked = selected.has(card.id);
+      const parts = fragments.get(card.id) ?? [], cached = unifiedPaintCache.get(card.id);
+      if (cached && cached.width === width && cached.selected === picked && cached.card.kind === display.kind && cached.card.h === display.h
+        && (cached.card.comfyCfg === display.comfyCfg || JSON.stringify(cached.card.comfyCfg) === JSON.stringify(display.comfyCfg))
+        && cached.box.x === box.x && cached.box.y === box.y && cached.box.w === box.w && cached.box.h === box.h
+        && cached.parts.length === parts.length && parts.every((part, i) => part === cached.parts[i])) {
+        if (cached.box.z !== box.z) cached.box = { ...cached.box, z: box.z };
+        return cached.box;
+      }
+      const scale = box.w / width, ports = unifiedPorts(display, box, scale, PORT_GAP, laneDelta, card.comfyCfg ? displayMetadata(card.comfyCfg.content) : undefined);
+      const result = unifiedCardBox(box, { scale, ports, selected: picked,
         shadow: !["head", "stroke"].includes(card.kind),
         glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
-        fragments: (fragments.get(card.id) ?? []).map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
+        fragments: parts.map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
+      unifiedPaintCache.set(card.id, { card: display, width, selected: picked, parts, box: result });
+      return result;
     });
     // laneDelta는 모듈 함수; displayCardsById의 내용·Comfy 설명은 gpuAppearance와 metadataRevision/displayRevision/metadataScope로 갱신한다.
     // 포트·그림 크기는 heightTick·gpuModel, 막 끝난 빛남은 recentDoneVersion → gpuModel로 갱신한다. 위치는 아래에서 따로 옮긴다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unifiedView, gpuModel, gpuAppearance, selected, spot, heightTick, metadataRevision, displayRevision, metadataScope]);
+  }, [unifiedView, gpuModel, gpuAppearance, selected, spot, heightTick, metadataRevision, displayRevision, metadataScope, unifiedPaintCache]);
   const unifiedBoxCache = useRef({ base: unifiedBaseBoxes, boxes: unifiedBaseBoxes });
   const unifiedBoxes = useMemo(() => {
     const previous = unifiedBoxCache.current.base === unifiedBaseBoxes ? unifiedBoxCache.current.boxes : unifiedBaseBoxes;
