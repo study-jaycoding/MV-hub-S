@@ -179,6 +179,7 @@ import { FETCH_ALL_MAX } from "./lib/fetchAllGenerations";
 import { useLocalFolderCards } from "./lib/useLocalFolderCards";
 import { placeViewKey } from "./lib/placeViews";
 import { FolderTabs } from "./components/common/FolderTabs";
+import { CompareIcon } from "./components/common/ViewIcons";
 import { useLibraryFolderTabs } from "./lib/useLibraryFolderTabs";
 import { usePlaceView } from "./lib/usePlaceView";
 import { prefetchFolderCards, useFolderCards, useSameQueryRevision } from "./lib/useFolderCards";
@@ -2647,10 +2648,11 @@ export default function App() {
           <div className="select-bar">
             <span className="sb-count">{sceneCompareMedia.length}개 선택</span>
             <button
+              className="cmp-open-btn"
               title="선택한 미디어를 나란히 비교(영상은 동시 재생, 보기 전용)"
               onClick={() => setVideoCompare(sceneCompareMedia)}
             >
-              ⊞ 비교
+              <CompareIcon />비교
             </button>
           </div>
         ) : sceneSelGens.length > 0 ? (

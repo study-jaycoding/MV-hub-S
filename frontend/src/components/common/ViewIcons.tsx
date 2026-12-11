@@ -85,6 +85,48 @@ export function LoopIcon() {
     </svg>
   );
 }
+// 비교 — 선택 막대·편집 풀의 '비교' 단추(Jay 12-11 시안 A-2: 갈라진 네모 + 좌우 화살). 글자 ⊞ 대신.
+export function CompareIcon() {
+  return (
+    <svg {...TOGGLE_ICON} width={14} height={14} aria-hidden="true">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M12 3v18M8 10l-2 2 2 2M16 10l2 2-2 2" />
+    </svg>
+  );
+}
+// 미디어 비교 창 보기 전환(Jay 12-11 시안 B-1) — 나란히 = 떨어진 두 칸, 겹쳐 비교 = 반쯤 칠한 갈라진 네모.
+export function SideBySideIcon() {
+  return (
+    <svg {...TOGGLE_ICON} width={14} height={14} aria-hidden="true">
+      <rect x="3" y="5" width="7.5" height="14" rx="1.5" />
+      <rect x="13.5" y="5" width="7.5" height="14" rx="1.5" />
+    </svg>
+  );
+}
+export function OverlayCompareIcon() {
+  return (
+    <svg {...TOGGLE_ICON} width={14} height={14} aria-hidden="true">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M5 5h7v14H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="currentColor" fillOpacity={0.35} stroke="none" />
+      <path d="M12 3v18" />
+    </svg>
+  );
+}
+// 미디어 비교 재생 줄 — 처음으로 · 한 프레임 앞뒤.
+export function ToStartIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width={16} height={16} fill="currentColor" aria-hidden="true">
+      <path d="M6 5h2v14H6zM20 5v14L9 12z" />
+    </svg>
+  );
+}
+export function FrameStepIcon({ back }: { back?: boolean }) {
+  return (
+    <svg {...TOGGLE_ICON} strokeWidth={2.4} aria-hidden="true">
+      <path d={back ? "M15 6l-6 6 6 6" : "M9 6l6 6-6 6"} />
+    </svg>
+  );
+}
 // 재생/정지 — View 재생 창의 라임 원 단추. 글자 ▶·❚❚ 는 기준선 탓에 1.4px·0.6px 아래였다(2026-12-10 픽셀 실측).
 // 삼각형은 무게중심(x 11.67)을 칸 가운데(12)에 — 상자 가운데에 두면 왼쪽으로 쏠려 보인다.
 export function PlayPauseIcon({ playing }: { playing: boolean }) {

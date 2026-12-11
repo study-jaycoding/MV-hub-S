@@ -40,12 +40,11 @@ const windows: [string, (onClose: () => void) => ReactElement][] = [
 
 describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
   const onClose = vi.fn();
-  /** 창을 띄우고 '이미지 비교'를 켠다 → push 단추와 그 옆 A/B 단추. */
+  /** 창을 띄우고 겹쳐 비교를 켠다 → push 단추와 그 옆 A/B 단추. */
   function open() {
     onClose.mockClear();
     act(() => root.render(render(onClose)));
-    const toggle = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("이미지 비교"))!.querySelector("input")!;
-    act(() => toggle.click());
+    act(() => overlayToggle().click());
     const [push, ab] = [...host.querySelectorAll<HTMLButtonElement>(".cmp-abbtns button")];
     act(() => push.focus()); // Tab 으로 단추에 왔다
     return { push, ab };
@@ -108,8 +107,7 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     onClose.mockClear();
     // 비교 창보다 나중에 뜬 겹(확인 창 등 — 버블 단계에서 듣는다). 창의 가로채기는 Esc 를 막지 않아 단추까지 온다.
     act(() => root.render(<>{render(onClose)}<Upper onClose={onUpperClose} /></>));
-    const toggle = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("이미지 비교"))!.querySelector("input")!;
-    act(() => toggle.click());
+    act(() => overlayToggle().click());
     const push = host.querySelector<HTMLButtonElement>(".cmp-abbtns button")!;
     key("keydown", "Escape", push);
     expect(onUpperClose).toHaveBeenCalledTimes(1);
@@ -117,6 +115,12 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     expect(shown()).toBe("A 1번");
   });
 });
+
+/** 겹쳐 보기 켜기 — 버전 비교는 '이미지 비교' 체크, 미디어 비교는 '겹쳐 비교' 단추(Jay 12-11 시안 v2). */
+function overlayToggle(): HTMLElement {
+  const check = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("이미지 비교"))?.querySelector("input");
+  return check ?? [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("겹쳐 비교"))!;
+}
 
 function Upper({ onClose }: { onClose: () => void }) {
   useEscapeClose(onClose);
