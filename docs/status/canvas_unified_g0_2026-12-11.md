@@ -1,5 +1,64 @@
 # 하나의 판 G0 — 구현·실측 인계
 
+## 5차 레인 S·G — 범위 선택 연결·그룹 조작·섞인 쌓임
+
+기준 `05b363c3` = 레인 A `30610314` + 레인 S `79ff02fe`. owner: Codex(연결·구현) · reviewer: Claude(독립 리뷰·격리 앱 실측 대기) · status: 검증 중 · updated: 2026-12-11. 정본의 「G0 5차」와 Codex 확정(`01a2632e`) 2·3·4를 따랐다. git add·커밋은 하지 않으며 dev는 읽기만 했다.
+
+### S 계약과 연결 판단
+
+레인 S의 `sceneMarqueeHits(bounds, { cards, groups }, queryRect?)`와 `geometry: { toCanvas, query, onPreview }`를 그대로 재사용했다. `onPreview(null, null)`은 확정 직전·폐기·언마운트 해제다. S의 `marquee.ts`·`useSceneMarqueeSelection.ts`는 수정하지 않았다.
+
+- unifiedView에서만 좌표 경로를 연결했다. `queryRect`는 후보 찾기이며 최종 판정은 S 함수가 한다. 현재 판정 상자·측정 크기·표시된 카메라를 쓰고, GPU 미지원 DOM 카드의 스포트라이트 상자도 보정한다. 숨김·접힌 멤버·잘못된 선·컬링은 실제 DOM 렌더 대상에서, 잠금은 기존 immovable 집합에서 제외한다. 후보는 DOM 카드 순서로 모아 선택 ID 순서까지 맞춘다.
+- 판 안/밖 빈 곳에서 시작한다. GPU 판에서 멈춰 두었던 컬링 범위를 범위 선택 시작 때 갱신하고, 범위 선택 중 팬/줌은 기존 컬링 갱신 조건을 다시 허용한다. 미리보기 자체는 React 선택 상태를 바꾸지 않는다. 선택 확정·빈 결과·Shift/Ctrl/Meta·blur·다른 입력·씬 전환 폐기는 S 수명을 쓴다.
+- 미리보기는 GPU 몸통의 선택 표시와 **카드 소유 조각 전체의 그리기 순서**를 바꾼다. 기존 버퍼의 구간을 원하는 순서로 그리고 이웃 구간은 합친다. 카드 모양/UV 전체 재할당·setScene·전체 색인·굽기는 하지 않는다. 살아 있는 DOM 카드/그룹에는 기존 클래스 표시를 함께 적용한다. pinned DOM과 겹치는 카드가 임시 선택으로 앞에 오면 그 앞 연쇄도 같은 DOM 순서로 올린다.
+- 범위 선택 다음 누름은 pointerdown에서 선택을 먼저 확정한다. React 모델이 아직 이전 선택이어도 즉시 맞춘 selectedRef의 순위로 판정해, 화면에서 앞으로 올라온 카드가 잡힌다. 스포트라이트의 색과 확대 테두리는 미리보기에서도 보존한다.
+
+### 그룹·섞인 쌓임 판단
+
+- 그룹 머리·테두리·크기 손잡이·잠금 방패를 카드 판정보다 먼저 가른다. 기존 `beginGroupMove`의 대상·선택·잠금·끝 정책을 사용하고, 같은 선택을 다시 쓰는 불필요한 상태 갱신만 없앴다. 실제 선택이나 소속이 바뀌면 모델 재구성 1회는 허용하며 순수 이동과 구분한다.
+- GPU 준비된 그룹은 멤버를 DOM으로 올리지 않는다. 숨은 접힌 멤버도 기존 손잡이가 좌표를 옮기며 그림 준비에서는 제외한다. 접힌 막대의 글 조각 준비는 확인한다. 단순 hover DOM은 그림 준비를 확인한 뒤 내린다. 카드·틀·선은 레인 A의 같은 layout 갱신을 쓰고, 이름표/틀도 기존 `groupViews`를 공유한다. 역배율 이름표 훅은 유지했다.
+- 빠져 있던 GPU 그룹 테두리 조작 면은 **투명 DOM 프레임**으로 복구했다. 테두리 잡기·크기 조절·잠금 방패의 기존 처리기를 쓰되, 면/테두리/접힘 글 그림은 GPU가 담당한다. `groupFrame`이나 이동/저장 알고리즘을 복제하지 않았다.
+- pinned DOM이 처음부터 있으면 카드/그룹 모두 기존 DOM 경로다. 초점 정리 전의 그룹 누름도 보호한다. 끄는 중 새 유지 이유가 생기면 **현재 GPU 이동을 취소하고 기존 좌표로 돌아간 뒤 DOM을 올린다**. 경로를 중간에 갈아타지 않으며 외부 실행/내용 상태는 보존한다. 실제 Comfy 실행 시작 시험으로 복귀 좌표·중복 0·놓은 뒤 좌표 불변을 확인했다. 이 취소 정책은 새 유지 이유의 실패 경로에 대한 구현 선택이며, 사용자 이동을 계속 이어 주는 기능은 넣지 않았다.
+
+### 바꾼 경로
+
+| touched_paths | 이유 |
+|---|---|
+| `frontend/src/components/scene/SceneBoard.tsx` | S 연결, 임시 선택/확정 선택 계수, 현재 순위 판정, 그룹 입력·투명 조작 면, 레인 A 갱신 연결. |
+| `frontend/src/features/canvas/gpu/GpuBoard.tsx` | 미리보기 호출 손잡이와 같은 프레임 그리기, 부분 쓰기 계수. |
+| `frontend/src/features/canvas/gpu/gpuRenderer.ts` | 선택 색/굵기 부분 쓰기·복원과 소유 구간 그리기 순서 변경. |
+| `frontend/src/features/canvas/gpu/gpuScene.ts`, `frontend/src/features/canvas/api.ts` | 선택 전/후 색 자료와 스포트라이트 보정 상수 공유. |
+| `frontend/src/features/canvas/gpu/gpuHit.ts` | 색인 재생성 없이 미리보기 연쇄 순위 갱신, 즉시 확정 선택 순위의 점 판정. |
+| `frontend/src/lib/useSceneGroupMove.ts` | 같은 카드/그룹 선택을 다시 적어 모델을 재구성하는 비용 제거. 이동·저장·취소 정책 유지. |
+| `frontend/src/lib/useUnifiedBoard.ts`, `frontend/src/lib/unifiedBoardInput.ts` | 그룹 GPU 유지, pinned/늦은 유지 이유 보호, 미리보기 DOM 연쇄, 빠른 다음 누름 정리, 탐침 자료형. |
+| `frontend/tests/{gpuBoardIntegration.test.tsx,gpuBoardFrame.test.tsx,cardAtlas.test.ts,gpuScene.test.ts,unifiedBoardInput.test.tsx}` | DOM 비교·비용·기록용 GL·실패 경로 시험. |
+| 이 인계 기록 | 결정·검증·실측 장면을 한곳에 기록. |
+
+### 자동 확인 결과
+
+- `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run <레인 A의 22파일 + tests/sceneMarqueeGeometry.test.tsx>`: **23파일, 731 통과 / 0 실패**. 마지막 새 누름 보정 뒤 `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/gpuBoardIntegration.test.tsx tests/gpuHit.test.ts tests/unifiedBoardInput.test.tsx`: **3파일, 141 통과 / 0 실패**. 아래 전체 시험은 그 보정까지 포함한 최종 소스에서 실행했다.
+- `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run`: **671파일, 10,865 통과 / 0 실패 / 11 건너뜀**. jsdom 미구현 미디어/스타일과 의도된 오류 경계 출력은 있으며 종료 코드 0.
+- `npm.cmd --prefix frontend run build -- --configLoader native`: **통과**, 기존 500 kB 초과 묶음 경고.
+- `npm.cmd --prefix frontend run lint:architecture`: **통과**.
+- `python tools/check_code_map.py`: 문서 경로 **1,468개 중 저장소 누락 0**, 대상 코드 **1,134개 중 미기록 0**.
+- 수정 **15파일 CR 바이트 0**, `git diff --check` 통과. `powershell -NoProfile -File tools\graft.ps1 build`는 실행 정책 `UnauthorizedAccess`로 차단되어 build/check 미실행. 우회하지 않았다.
+
+400장 비교 시험은 카드/그룹 선택 및 ID 순서, Shift/Ctrl, Esc·blur·씬 전환·판 밖 입구·스포트라이트 경계를 확인한다. 그룹 비교 시험은 자동/수동/접힘/잠금/테두리 및 Esc·blur의 좌표·rect·소속·저장·선택과 단계별 재구성 0을 확인한다. 기존 부분 이탈·Undo/Redo·K 8/9·첫 입력 시험도 포함한다. 기록용 GL은 소유 조각 포함 그리기 순서 변경/복원과 색/굵기 부분 쓰기, 전체 bufferData 0을 확인한다. 실제 GpuBoard 시험은 미리보기의 setScene·전체 색인·atlas sync/tick/allocate/upload 0과 탐침 증가를 확인한다. 이 모의 시험을 실제 프레임·픽셀 통과로 해석하지 않는다.
+
+### 총괄 실측 인계
+
+두 localStorage 표식을 켜고 GPU 준비 후 `JSON.parse(JSON.stringify(window.__mvhubUnifiedProbe))`로 기준값을 복사한다. 기존 이름 `gpuBody`·`gpuMoves`·`sceneBuilds`·`sceneUploads`·`geometry`·`forwarded`·`duplicates`·`liveCount`·`hiddenCount`와 레인 A의 선/점/그룹 계수를 유지했다. 새 `selectedCount`·`selectedGroupCount`는 **지금 확정된 선택**이며 임시 선택 수가 아니다. `selectionPreviewWrites`는 미리보기 표시 부분 쓰기와 그리기 순서 교체 수의 합이다. 그룹 머리는 카드 `gpuBody` 시작 횟수로 세지 않으며 이동은 `gpuMoves`·`groupWrites`·선/점 계수로 본다.
+
+| 장면 | 재현·볼 것 |
+|---|---|
+| `r5edge` | 한쪽 끝 이동·무선 짝·숨긴/접힌 우회선·Comfy 포트·끝점 합침/분리. 순수 이동 `sceneBuilds`/`sceneUploads` 증가 0, 실제 바뀐 선/점의 횟수·바이트 증가, 잔상 없음. |
+| `r5multi` | 정확히 50 ID를 고르고 정지 카드를 섞는다. `selectedCount=50` 확인 뒤 글 몸통 이동. 누름/이동/놓기 비용을 나누고 좌표·저장·Undo/Redo를 DOM과 비교. |
+| `r5group` | 자동/수동/접힌/잠긴 그룹의 머리와 테두리·크기 손잡이·방패. 이미 고른 그룹 순수 이동은 재구성/전체 업로드 0, `groupWrites`와 필요한 선 업로드 증가. 이름표/막대/카드가 같은 프레임에 정렬되는지, 줌 뒤 놓기·Esc·blur·빠른 다음 누름·일부 멤버 이탈을 확인. 실제 선택/소속 변경은 별도 기록. |
+| `r5marquee` | 400장, 겹친 카드, 숨김/접힘/잠금, 스포트라이트 확대 경계. 판 안/밖에서 범위를 끌며 GPU와 DOM의 선택 표시·앞뒤 순서를 캡처. `selectionPreviewWrites`는 증가하되 확정 전 `sceneBuilds`/`sceneUploads`는 증가하지 않아야 한다. 확정 때만 선택 수와 필요한 모델 1회 변경. Shift/Ctrl/Meta·빈 결과·줌 뒤 멈춘 채 놓기·Esc·blur·씬 전환·바로 다음 누름도 확인. |
+| `r5pinned` | 편집/조합/팝업/카드 스크롤/실행 중 Comfy가 있는 상태에서 카드와 그룹을 끈다. 처음부터 DOM 경로이며 대량 승격 0의 대상은 아니지만 첫 반응/긴 프레임 기준은 면제하지 않는다. 단순 hover만 있을 때는 준비 뒤 내려가는지, 끄는 중 Comfy 실행 등 새 유지 이유가 생기면 이동 취소 뒤 외부 상태가 보존되고 번쩍/두 번 적용이 없는지 확인. |
+
+브라우저 실측·픽셀 캡처·독립 리뷰는 수행하지 않았다. 1배/4배 각 5쌍, 선택 링의 종류별 모양·스포트라이트·역배율 이름표·캐럿·브라우저 Undo/Redo는 총괄 확인 대상이다. 중간 DOM 끌기 전환은 추가하지 않았고, 레인 A의 스포트라이트 몸통 이동 제한도 유지했다.
+
 ## 5차 레인 A — 바탕과 연결선
 
 기준 `0761475a`(G0 4차 + dev `d0b7b0d9`). owner: Codex(구현) · reviewer: Claude(독립 리뷰·브라우저 실측 대기) · status: 검증 중 · updated: 2026-12-11. 정본의 「G0 5차」 바로 아래 Codex 확정(세션 `01a2632e`) 중 0·1만 구현했다. touched_paths는 아래 경로와 이 기록이다. git add·커밋은 하지 않았다.
