@@ -6,7 +6,7 @@ import { act, Profiler, useEffect, useState, useSyncExternalStore } from "react"
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
-import { boardMeasureSignature } from "../src/lib/boardCanvasDraw";
+import { boardMeasureSignature, buildBoardItem } from "../src/lib/boardCanvasDraw";
 import { saveGpuBoard } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
@@ -40,7 +40,7 @@ vi.mock("../src/lib/comfyDisplayMetadata", async original => {
 });
 vi.mock("../src/lib/boardCanvasDraw", async original => {
   const real = await original<typeof import("../src/lib/boardCanvasDraw")>();
-  return { ...real, boardMeasureSignature: vi.fn(real.boardMeasureSignature) };
+  return { ...real, boardMeasureSignature: vi.fn(real.boardMeasureSignature), buildBoardItem: vi.fn(real.buildBoardItem) };
 });
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => { fixture.renders++; return fixture.data; } }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
@@ -137,6 +137,110 @@ const show = (cards: object[], id = "s1", extra: Partial<Scene> = {}) => act(asy
   root.render(<SceneBoard scene={{ ...sceneOf(cards, id), ...extra }} onChange={onChange} actionRef={actionRef as never} />);
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it("U6 saved mixed scene: JSON echo after drop preserves the GPU model and hit index", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = Array.from({ length: 2000 }, (_, i) => ({ ...textCard(`s${i}`, i % 50 * 300, Math.floor(i / 50) * 200), kind: "text" }));
+  cards[1] = { ...cards[1], kind: "output" };
+  cards[2] = { ...cards[2], kind: "comfy", comfyCfg: { content: "{}", status: "idle", paramValues: {} } };
+  cards[3] = { ...cards[3], kind: "model", modelCfg: {} };
+  cards[4] = { ...cards[4], kind: "set", setCfg: { tagsText: "합성" } };
+  cards[5] = { ...cards[5], kind: "generation", genIds: [], status: "empty" };
+  const initial: Scene = { ...sceneOf(cards, "saved-mixed"), edges: [{ id: "s-edge", from: "s0", to: "s1" }] };
+  function Parent() {
+    const [pages, setPages] = useState([initial]);
+    return <SceneBoard scene={pages[0]} pageScenes={pages} actionRef={actionRef as never} onChange={snapshot => {
+      onChange(snapshot);
+      setPages(previous => [{ ...previous[0], ...JSON.parse(JSON.stringify(snapshot)) }]);
+    }} />;
+  }
+  await act(async () => root.render(<Parent />)); await flush(); await atlasReady();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => board() });
+  await act(async () => fixture.props!.onHover("s0")); await flush();
+  const target = host.querySelector<HTMLElement>('.scene-card[data-id="s0"]')!;
+  const model = fixture.props!.model;
+  fixture.builds.mockClear(); fixture.uploads.mockClear(); vi.mocked(buildHitIndex).mockClear(); vi.mocked(boardMeasureSignature).mockClear(); onChange.mockClear();
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  for (const clientX of [70, 85, 100]) { await bodyEvent(window, "mousemove", { clientX, clientY: 85 }); await flush(); }
+  await bodyEvent(window, "mouseup", { clientX: 100, clientY: 85 }); await flush(); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect.soft(fixture.builds).not.toHaveBeenCalled(); expect.soft(fixture.uploads).not.toHaveBeenCalled();
+  expect.soft(boardMeasureSignature).not.toHaveBeenCalled(); expect.soft(buildHitIndex).not.toHaveBeenCalled();
+  expect(fixture.props!.model).toBe(model);
+  expect(fixture.props!.positions!.get("s0")).toEqual({ x: 132, y: 110 });
+}, 15000);
+
+it.each(["text", "refs-value", "refs-order"])("U6 content %s: changed values rebuild only their card", async mode => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const refs = [{ file_path: "a.png", type: "image", name: "합성 A" }, { file_path: "b.png", type: "image", name: "합성 B" }];
+  const cards: SceneCard[] = Array.from({ length: 200 }, (_, i) => ({ ...textCard(`v${i}`, i * 300, 0), kind: "text" }));
+  if (mode !== "text") cards[0] = { ...cards[0], kind: "reference", refs };
+  await show(cards); await flush(); await atlasReady();
+  const oldKey = fixture.props!.model.requests.find(request => request.id === "v0")!.key;
+  fixture.builds.mockClear(); vi.mocked(buildBoardItem).mockClear();
+  const next = cards.map((card, i) => i ? card : mode === "text" ? { ...card, text: "바뀐 합성 글" }
+    : { ...card, refs: mode === "refs-order" ? [...refs].reverse() : [{ ...refs[0], name: "바뀐 합성 이름", file_path: "changed.png" }, refs[1]] });
+  await show(next); await flush();
+  expect(fixture.props!.model.requests.find(request => request.id === "v0")!.key).not.toBe(oldKey);
+  expect.soft(fixture.builds).not.toHaveBeenCalled();
+  expect(new Set(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id))).toEqual(new Set(["v0"]));
+});
+
+it("U6 Ctrl+A and multi-select partial models equal full models", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([cards3[0], { ...cards3[1], kind: "generation", status: "empty" },
+    { ...cards3[2], kind: "comfy", comfyCfg: { content: "{}", status: "idle" } }]); await flush(); await atlasReady();
+  const input = fixture.builds.mock.calls.at(-1)![0];
+  const { buildGpuScene: fullBuild } = await vi.importActual<typeof import("../src/features/canvas/gpu/gpuScene")>("../src/features/canvas/gpu/gpuScene");
+  const normalize = (model: ReturnType<typeof fullBuild>) => JSON.parse(JSON.stringify({ ...model,
+    requests: [...model.requests].sort((a, b) => a.id.localeCompare(b.id)),
+    rects: [...model.rects].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    quads: [...model.quads].sort((a, b) => a.id.localeCompare(b.id)),
+  }));
+  fixture.builds.mockClear();
+  await key("a", { ctrlKey: true }); await flush();
+  for (let i = 0; i < 2; i++) {
+    const selected = new Set(actionRef.current!.selection().cardIds);
+    expect(selected.size).toBe(i === 0 ? 3 : 2);
+    const cards = [...input.cards].sort((a, b) => Number(selected.has(a.card.id)) - Number(selected.has(b.card.id)));
+    expect(normalize(fixture.props!.model)).toEqual(normalize(fullBuild({ ...input, cards, selected })));
+    expect(fixture.builds).not.toHaveBeenCalled();
+    if (!i) {
+      await act(async () => fixture.props!.onHover("b")); await flush();
+      await bodyEvent(host.querySelector<HTMLElement>('.scene-card[data-id="b"]')!, "mousedown", { ctrlKey: true });
+      await bodyEvent(window, "mouseup", { ctrlKey: true }); await flush();
+    }
+  }
+});
+
+it("U6 content patch refreshes wireless readers and preserves an untouched moved card origin", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = [
+    { ...textCard("a", 0, 0), kind: "text" }, { ...textCard("still", 1500, 0), kind: "text" },
+    { ...textCard("out", 300, 0), kind: "output" }, { ...textCard("in", 600, 0), kind: "input", channel: "out" },
+    { ...textCard("view", 900, 0), kind: "view" },
+  ];
+  const edges = [{ id: "e", from: "a", to: "out" }, { id: "wireless", from: "in", to: "view" }];
+  await show(cards, "readers", { edges }); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("a")); await flush();
+  const target = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
+  await bodyEvent(target, "mousedown"); await bodyEvent(window, "mousemove", { clientX: 100, clientY: 85 }); await flush();
+  await bodyEvent(window, "mouseup", { clientX: 100, clientY: 85 }); await flush();
+  const saved = onChange.mock.calls.at(-1)![0].cards as SceneCard[];
+  const at = fixture.props!.positions!.get("a");
+  fixture.builds.mockClear(); vi.mocked(buildBoardItem).mockClear();
+  const next = saved.map(card => card.id === "still" ? { ...card, text: "합성 변경" } : card);
+  await show(next, "readers", { edges }); await flush();
+  expect(new Set(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id))).toEqual(new Set(["still"]));
+  expect(fixture.props!.positions!.get("a")).toEqual(at);
+  vi.mocked(buildBoardItem).mockClear();
+  await show(next.map(card => card.id === "a" ? { ...card, text: "무선으로 바뀐 합성 글" } : card), "readers", { edges }); await flush();
+  expect(new Set(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id))).toEqual(new Set(["a", "out", "in", "view"]));
+  expect(fixture.builds).not.toHaveBeenCalled();
+  const painted = recorder();
+  fixture.props!.model.requests.find(request => request.id === "view")!.draw(painted.g as CanvasRenderingContext2D, () => null);
+  expect(painted.texts()).toContain("무선으로 바뀐 합성 글");
+});
 
 it("U6 mixed cards: selection, drag and drop do not rebuild the scene or remeasure unchanged content", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
@@ -1344,7 +1448,7 @@ it.each(["content", "lock", "delete"])("연결된 GPU 끌기 중 외부 %s는 �
   await show(change === "delete" ? cards.filter(card => card.id !== "front0") : change === "content" ? cards.map(card => card.id === "back" ? { ...card, text: "외부 변경" } : card) : cards,
     "external-wires", change === "lock" ? { ...extra, groups: [{ ...extra.groups[0], locked: true }] } : extra);
   await flush();
-  expect(fixture.builds).toHaveBeenCalledTimes(1); expect(fixture.props!.model).not.toBe(old);
+  expect(fixture.builds).toHaveBeenCalledTimes(change === "content" ? 0 : 1); expect(fixture.props!.model).not.toBe(old);
   if (change === "content") expect(fixture.props!.model.requests.find(r => r.id === "back")!.key).not.toBe(old.requests.find(r => r.id === "back")!.key);
   if (change === "delete") expect(fixture.props!.model.cards.some(c => c.id === "front0")).toBe(false);
   await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
@@ -1629,7 +1733,7 @@ it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 �
   } finally { off(); }
 });
 
-it("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·씬이 바뀌면 다시 잰다", async () => {
+it.each([false, true])("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·씬이 바뀌면 다시 잰다(unified=%s)", async unified => {
   const seen: Array<readonly number[] | undefined> = [];
   const read = vi.fn((text: string) => ({ rowHeights: [text.length, 100] }));
   const off = registerBoardKind(defineBoardKind({
@@ -1641,6 +1745,7 @@ it("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·�
   }));
   const unmeasure = registerGpuMeasure({ kind: probeKind, create: card => ({ className: "scene-card-memo", node: <div />, readExtra: () => read(card.text ?? "") }) });
   try {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", unified ? "1" : "0");
     localStorage.setItem("mvhub.canvas.gpuBoard", "1");
     const memo = { ...textCard("m", 0, 0), kind: probeKind, text: "one" };
     await show([memo]);

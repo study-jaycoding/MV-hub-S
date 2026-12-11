@@ -533,9 +533,13 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
 /** 선택에 따라 생기는 포트·이름표·bleed까지 바뀐 카드만 만들고 나머지 굽기 요청을 보존한다. */
 export function patchGpuSceneSelection(model: GpuSceneModel, input: GpuSceneInput, selected: ReadonlySet<string>, order: readonly string[]): GpuSceneModel {
   const changed = new Set(input.cards.filter(({ card }) => selected.has(card.id) !== input.selected.has(card.id)).map(({ card }) => card.id));
+  return patchGpuSceneCards(model, { ...input, selected, build: { ...input.build, isSelected: id => selected.has(id) } }, changed, order);
+}
+
+/** 내용·측정이 바뀐 카드(그 내용을 읽는 카드 포함)의 조각만 교체한다. */
+export function patchGpuSceneCards(model: GpuSceneModel, input: GpuSceneInput, changed: ReadonlySet<string>, order: readonly string[]): GpuSceneModel {
   if (!changed.size) return model;
-  const patch = buildGpuScene({ ...input, cards: input.cards.filter(({ card }) => changed.has(card.id)), selected,
-    build: { ...input.build, isSelected: id => selected.has(id) }, groups: [], lines: [], dots: [] });
+  const patch = buildGpuScene({ ...input, cards: input.cards.filter(({ card }) => changed.has(card.id)), groups: [], lines: [], dots: [] });
   const requests = new Set([...changed, ...model.quads.filter(q => q.owner && changed.has(q.owner)).map(q => q.id)]);
   const boxes = new Map([...model.cards, ...patch.cards].map(card => [card.id, card]));
   return { ...model,
