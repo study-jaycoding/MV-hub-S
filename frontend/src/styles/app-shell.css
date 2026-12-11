@@ -48,9 +48,10 @@
   transition: color 0.12s;
 }
 .tabs button:hover { color: var(--text); }
-/* Board 탭: MV Board 가 켜져 있을 때만 · 캔버스 탭: 캔버스가 별도 창에 떠 있을 때만 — 아이콘 없이 라임 글자(Jay 12-11) */
-.tabs button.board-running, .tabs button.board-running:hover,
-.tabs button.canvas-floating, .tabs button.canvas-floating:hover { color: var(--accent); }
+/* Board 탭: MV Board 가 켜져 있을 때만 · 캔버스 탭: 캔버스가 별도 창에 떠 있을 때만 — 아이콘 없이 하늘색 글자.
+   라임은 지금 보고 있는 탭(.on, 아래 — 같은 탭이면 라임이 이긴다)이라 떠 있음과 구분되게 하늘색(Jay 12-11 시안 A) */
+.tabs button.board-running:not(.on), .tabs button.board-running:not(.on):hover,
+.tabs button.canvas-floating:not(.on), .tabs button.canvas-floating:not(.on):hover { color: #6fcfff; }
 .tabs button.on {
   color: var(--accent);
   background: transparent;
