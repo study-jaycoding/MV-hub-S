@@ -14,12 +14,12 @@ import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
-  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
+  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn(() => false),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setErasing: fx.setErasing, setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setErasing: fx.setErasing, setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: fx.setHovered, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw(camera: unknown) { fx.draws++; fx.camera(camera); },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
@@ -98,6 +98,45 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
 
+it.each(["hover", "press", "drag", "focus", "composition"])("U5 review clears hover once at drag start but preserves %s ownership", async reason => {
+  let api: ReturnType<typeof useUnifiedBoard>;
+  const ref = createRef<HTMLDivElement>(), hover = vi.fn(), empty = new Set<string>(), pinned = new Set(["a"]), order = new Map([["a", 0]]);
+  const m = { ...model, requests: [{ id: "a", key: "latest", w: 100, h: 100, sources: [], draw() {} }] };
+  const renderCard = (id: string) => <div key={id} className="scene-card" data-id={id}><input defaultValue="draft" /></div>;
+  function Harness({ held }: { held: boolean }) {
+    const keep = held && reason === "drag" ? pinned : empty;
+    api = useUnifiedBoard({ enabled: true, sceneId: "s", model: m, boxes: m.cards, pinned: keep, boardRef: ref,
+      hit: () => ({ id: "a", part: "card" }), blocked: () => false, popupOpen: () => false, startGeometry() {}, cancelGesture() {} });
+    return <div ref={ref} onPointerDownCapture={api.pointerDown}>
+      <GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified unifiedStore={api.store}
+        interacting={() => held} boardRef={ref} cameraSource={source} dispatch={() => {}} overlayPinned={false}
+        onHover={id => { hover(id); api.hover(id); }} onAtlasFrame={api.onAtlasFrame} />
+      <UnifiedCards store={api.store} enabled order={order} pinned={keep} committed={api.committed} renderCard={renderCard} fallback={() => []} />
+    </div>;
+  }
+  act(() => root.render(<Harness held={false} />)); await frameAt(2000);
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
+  await frameAt(2016);
+  const card = host.querySelector(".scene-card")!, input = host.querySelector("input")!;
+  expect(card).not.toBeNull();
+  if (reason === "press") act(() => card.dispatchEvent(new MouseEvent("pointerdown", { button: 0, bubbles: true })));
+  if (reason === "focus") act(() => input.focus());
+  if (reason === "composition") act(() => { input.focus(); input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+  hover.mockClear(); fx.setHovered.mockClear(); fx.setScene.mockClear();
+  const measure = vi.spyOn(ref.current!, "getBoundingClientRect"); measure.mockClear();
+  act(() => root.render(<Harness held />)); await frameAt(2032);
+  expect.soft(hover.mock.calls).toEqual([[null]]); expect.soft(fx.setHovered.mock.calls).toEqual([[null]]);
+  for (let i = 0; i < 3; i++) {
+    act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 300, clientY: 300, buttons: 1, bubbles: true })));
+    await frameAt(2048 + i * 16);
+    expect.soft(host.querySelector(".scene-card")).toBe(reason === "hover" ? null : card);
+  }
+  expect(hover.mock.calls).toEqual([[null]]); expect(measure).not.toHaveBeenCalled(); expect(fx.setScene).not.toHaveBeenCalled();
+  if (reason === "focus" || reason === "composition") { expect(document.activeElement).toBe(input); expect(input.value).toBe("draft"); }
+  act(() => root.render(<Harness held={false} />)); await frameAt(2100);
+  if (reason === "hover") expect(host.querySelector(".scene-card")).toBeNull(); // 놓은 뒤 포인터를 옮기지 않는다.
+});
+
 it("U5 GPU hit index receives only one changed card from 2000 positions", async () => {
   const ref = createRef<HTMLDivElement>();
   const many = { ...model, cards: Array.from({ length: 2000 }, (_, i) => ({ ...model.cards[0], id: String(i), x: i * 300 })) };
@@ -121,7 +160,7 @@ it.each([false, true])("U5 held drag skips unified hover layout, then resumes (u
   const measure = vi.spyOn(ref.current!, "getBoundingClientRect"); measure.mockClear();
   act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
   expect.soft(measure).toHaveBeenCalledTimes(unified ? 0 : 1);
-  if (unified) expect.soft(hover).not.toHaveBeenCalled();
+  if (unified) expect.soft(hover.mock.calls).toEqual([[null]]);
   held = false; measure.mockClear();
   act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
   expect(measure).toHaveBeenCalledTimes(1);

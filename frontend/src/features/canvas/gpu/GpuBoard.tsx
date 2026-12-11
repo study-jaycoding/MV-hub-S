@@ -744,6 +744,21 @@ export function GpuBoard(props: GpuBoardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.phase, props.token, props.activationPending]);
 
+  const interactionWasActive = useRef(false);
+  const clearInteractionHover = () => {
+    const p = live.current, s = st.current;
+    const active = !!(p.unified && p.phase === "gpu" && p.interacting?.());
+    if (active && !interactionWasActive.current) {
+      clearTimeout(s.hover.timer);
+      s.hover.id = null;
+      if (s.renderer?.setHovered(null)) drawNow();
+      p.onHover(null); // 누름·끌기·초점의 DOM 유지 이유는 올림과 별개다.
+    }
+    interactionWasActive.current = active;
+    return active;
+  };
+  useLayoutEffect(() => { clearInteractionHover(); });
+
   // 마우스 올림 → 덧판(GPU 단계에서만). 덧판 DOM 위의 움직임도 보드로 올라온다 — 같은 카드면 그대로.
   useEffect(() => {
     const board = props.boardRef.current;
@@ -761,8 +776,7 @@ export function GpuBoard(props: GpuBoardProps) {
       s.hover.id = id; live.current.onHover(id);
     };
     const onMove = (e: MouseEvent) => {
-      if (!s.hit || live.current.bodyMoving?.()) return;
-      if (live.current.unified && live.current.interacting?.()) return;
+      if (clearInteractionHover() || !s.hit || live.current.bodyMoving?.()) return;
       // 화면을 옮기는 동안(가운데 버튼 끌기·휠 직후)엔 덧판을 고르지 않는다 — 지나가는 카드마다 덧판이 뜨고 내려가 프레임을 먹었다
       //  화면 맞춤 미끄러짐 중도 같다 — 덧판 DOM 은 이미 목표 카메라에 있어 그림과 어긋난다
       if (!live.current.unified && (performance.now() - s.lastCameraAt < REST_MS || s.slide || board.hasAttribute("data-panning"))) {

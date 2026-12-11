@@ -4592,7 +4592,8 @@ export function SceneBoard({
         glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
         fragments: (fragments.get(card.id) ?? []).map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
     });
-    // 위치는 아래에서 옮긴다. 내용·측정·Comfy 입력 설명이 바뀌면 포트/그림 범위를 다시 만든다.
+    // laneDelta는 모듈 함수; displayCardsById의 내용·Comfy 설명은 gpuAppearance와 metadataRevision/displayRevision/metadataScope로 갱신한다.
+    // 포트·그림 크기는 heightTick·gpuModel, 막 끝난 빛남은 recentDoneVersion → gpuModel로 갱신한다. 위치는 아래에서 따로 옮긴다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unifiedView, gpuModel, gpuAppearance, selected, spot, heightTick, metadataRevision, displayRevision, metadataScope]);
   const unifiedBoxCache = useRef({ base: unifiedBaseBoxes, boxes: unifiedBaseBoxes });
