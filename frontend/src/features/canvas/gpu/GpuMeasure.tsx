@@ -4,7 +4,8 @@
 //  결과는 모아서(묶음 8개마다·다 재면) 넘긴다 — 묶음마다 넘기면 SceneBoard 전체 다시 그리기·그릴 모델 재계산이 프레임마다 돌았다(11-11 리뷰).
 //  SceneBoard 가 최신 요청(씬·카드·측정 지문)인지 보고 반영한다. 속은 카드 컴포넌트의 mode:"read" 갈래라 저장 콜백(requestFit 등)이 없다.
 import { useLayoutEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import type { BoardMeasurement } from "../../../lib/boardDraw/types";
 
 export const GPU_MEASURE_BATCH = 4;
 const FLUSH_BATCHES = 8;
@@ -17,10 +18,13 @@ export interface GpuMeasureItem {
   className: string;
   /** 고정 폭(레퍼런스) — 없으면 내용에 맞춘다(제목) */
   width?: number;
+  style?: CSSProperties;
   node: ReactNode;
+  /** 종류별 실제 배치 결과(예: 표의 행 높이). 순수 그리기 등록부에는 DOM 을 넘기지 않는다. */
+  readExtra?: (element: HTMLDivElement) => BoardMeasurement["extra"];
 }
 
-export interface GpuMeasureResult { id: string; sig: string; w: number; h: number }
+export interface GpuMeasureResult extends BoardMeasurement { id: string; sig: string }
 
 export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; items: readonly GpuMeasureItem[]; onMeasured: (sceneId: string, results: GpuMeasureResult[]) => void }) {
   const els = useRef(new Map<string, HTMLDivElement>());
@@ -38,7 +42,8 @@ export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; it
     for (const it of batch) {
       const el = els.current.get(it.id);
       // 높이 0 도 넘긴다 — 안 넘기면 그 카드가 계속 다시 골라져 뒤 카드를 영영 못 쟀다(SceneBoard 가 0 은 크기로 안 쓴다)
-      if (el) acc.current.results.push({ id: it.id, sig: it.sig, w: el.offsetWidth, h: el.offsetHeight });
+      if (el) acc.current.results.push({ id: it.id, sig: it.sig, w: el.offsetWidth, h: el.offsetHeight,
+        ...(it.readExtra ? { extra: it.readExtra(el) } : {}) });
     }
     const next = cursor + GPU_MEASURE_BATCH;
     const last = next >= items.length;
@@ -68,7 +73,7 @@ export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; it
             else els.current.delete(it.id);
           }}
           className={"scene-card " + it.className}
-          style={it.width ? { width: it.width } : undefined}
+          style={it.style || it.width ? { ...it.style, ...(it.width ? { width: it.width } : {}) } : undefined}
         >
           {it.node}
         </div>

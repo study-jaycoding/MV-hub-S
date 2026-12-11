@@ -163,7 +163,7 @@ import { SceneIoButtons, type SceneIoAction } from "./SceneIoButtons";
 import { SceneVariantPopup, type VariantDraftControls, type VariantResolveControls } from "./SceneVariantPopup";
 import { SceneModelModal } from "./SceneModelModal";
 import { SceneComfyModal, ComfyExportDialog } from "./SceneComfyModal";
-import { cacheComfyDisplayMetadata, markComfyDisplayMemory, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
+import { cacheComfyDisplayMetadata, markComfyDisplayMemory, comfyDisplayFor, comfyDisplayMetadataFor, comfyDisplayNotice, comfyDisplayNoticeText, comfyDisplayChoices, subscribeComfyDisplay, comfyDisplayRevision } from '../../lib/comfyDisplayMetadata';
 import { ComfyInsideView } from "./ComfyInsideView";
 import { COMFY_LAYOUT_FILE_LIMIT, importComfyUILayout, comfyMetadataFor, comfyMetadataScope, subscribeComfyMetadata, comfyMetadataRevision, type ComfyMetadata } from "../../lib/comfyWorkflow";
 import { comfyApi, type ComfyMetadataStatus, type ComfyParamCandidate } from "../../lib/comfyApi";
@@ -192,8 +192,11 @@ import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
 import { buildGpuScene, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
+import { createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
+import { isComfyRunning } from "../../lib/sceneComfyRunningStore";
+import { buildSceneNodePreview } from "../../lib/sceneKeep";
 import { flushSync } from "react-dom";
-import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem } from "../../lib/boardCanvasDraw";
+import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, boardHasReadBody, boardRequiresDom, boardMeasureSignature, type BoardBuildContext } from "../../lib/boardCanvasDraw";
 import { folderChipLabel } from "../../lib/folderLabel";
 import { refTypeLabel } from "../../lib/sceneMedia";
 import { STORAGE_KEYS } from "../../lib/storageKeys";
@@ -1347,7 +1350,7 @@ export function SceneBoard({
   useSyncExternalStore(subscribeAssetVersions, assetVersionsSnapshot, assetVersionsSnapshot);
   const assetFolderCounts = useSceneAssetFolderCounts(cards);
   // Comfy '생성중' 모듈 store 구독 — 탭 전환(언마운트·재마운트)에도 실행중 표시가 살아있게(#2).
-  useSyncExternalStore(subscribeComfyRunning, getComfyRunningVersion, getComfyRunningVersion);
+  const comfyRunningVersion = useSyncExternalStore(subscribeComfyRunning, getComfyRunningVersion, getComfyRunningVersion);
   // 서버에 없는 레퍼런스 판정(assets.locate) 구독 — 판정이 오면 레퍼런스 카드를 빨간 테두리로 다시 그린다.
   useSyncExternalStore(subscribeRefServerStatus, getRefServerStatusVersion, getRefServerStatusVersion);
   const refWorkspaceId = sceneRefWorkspaceId(scene); // 판정 열쇠의 공간 — 자동 복구가 물을 때와 같은 도우미
@@ -4072,6 +4075,68 @@ export function SceneBoard({
     return new Map([...m].map(([id, s]) => [id, [...s].join(" ")]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleEdges, groupBridges, edgeRoles]);
+  const gpuMeasurementsRef = useRef({ sceneId: cardsSceneId, values: new Map<string, GpuMeasureResult>() });
+  if (gpuMeasurementsRef.current.sceneId !== cardsSceneId) gpuMeasurementsRef.current = { sceneId: cardsSceneId, values: new Map() };
+  const gpuBuildContext = useMemo(() => {
+    const policy = currentModelPolicy();
+    for (const id of gpuMeasurementsRef.current.values.keys()) if (!cardsById.has(id)) gpuMeasurementsRef.current.values.delete(id);
+    const context: BoardBuildContext = {
+      workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts,
+      filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
+      folderSel: nodeFilters.folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
+      waiting: (id) => comfyWaitingIds.has(id) || genWaitingFromComfy.has(id),
+      genMissing: (gid) => missingIds.has(gid),
+      genKnown: (gid) => !answeredIds || answeredIds.has(gid),
+      disabled: (gid) => disabledIds.has(gid),
+      hideFailed: nodeFilters.hideFailed, lastViewedCardId: genViews.lastCardId ?? null, logo: higgsfieldLogo,
+      isSelected: (id) => selected.has(id),
+      refStatus: refServerStatus,
+      refHeldTitle: (ws, r) => { const h = refHeldInfo(ws, r); return h ? heldText(h).title : undefined; },
+    };
+    context.kinds = {
+      sceneId: cardsSceneId, cards, edges, refParents, translate: t,
+      page: card => {
+        const page = card.pageId && entryOf(pageList, scene.id, card.pageId)?.id === card.id ? pageList.find(item => item.id === card.pageId) : undefined;
+        return { page, childCount: card.pageId ? childrenOf(pageList, card.pageId).length : 0, nodeCount: page?.cards.length ?? 0,
+          generationCount: page?.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length ?? 0,
+          preview: page ? buildSceneNodePreview(page.cards, page.edges) : null };
+      },
+      view: card => ({ clips: buildViewClips(card.id, cardsById, resolvedEdges),
+        texts: collectViewTexts(card.id, cardsById, resolvedEdges), inputTexts: collectViewTexts(card.id, cardsById, resolvedEdges, false) }),
+      comfy: card => ({
+        card: projectComfyCard(card, scene),
+        get displayCard() { return projectComfyCard(comfyBound(card.comfyCfg) ? displayCardsById.get(card.id) ?? card : card, scene); },
+        runtimeRunning: comfyCardRuntime(scene, card.id)?.status === "running" ? true : scene.comfyCardRuns?.[card.id] ? false : undefined,
+        runningStore: isComfyRunning(card.id, comfyRunningScope(getAccountNamespace(), scene.id)),
+        runningLocal: runningComfyIds.has(card.id), loadingWorkflow: comfyBusy.has(comfyLoadKey(scene.id, card.id)),
+        get metadata() { return comfyDisplayMetadataFor(card.comfyCfg?.content); },
+        get choices() { return comfyDisplayChoices(card.comfyCfg?.content ?? "", card.comfyCfg?.paramValues); },
+        get notice() { return comfyDisplayNoticeText(comfyDisplayNotice(card.comfyCfg?.content ?? "")); },
+      }),
+      render: { rowSelection: rowSel, reorderFrom, showRenderBar: !!onRenderCards },
+    };
+    context.measurement = card => {
+      const result = gpuMeasurementsRef.current.values.get(card.id);
+      return result?.h && result.sig === gpuMeasureSignature(card, { build: context, widthOf, legacySig: measureSig,
+        kindSig: card => boardMeasureSignature(card, context), legacyNode: () => null }) ? result : undefined;
+    };
+    return context;
+    // 그림·측정·임시 DOM 판정이 같은 자료를 읽는다. 무거운 계산은 종류가 요청할 때만 한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cardsSceneId, scene, cards, edges, cardsById, resolvedEdges, genData, refParents, pageList, displayCardsById,
+    runningComfyIds, comfyBusy, comfyRunningVersion, metadataRevision, displayRevision, metadataScope, rowSel, reorderFrom, onRenderCards,
+    heightTick, fill, refWorkspaceId, nodeFilters, comfyWaitingIds, genWaitingFromComfy, missingIds, answeredIds, disabledIds,
+    genViews.lastCardId, selected, refStatusVersion, assetVersion, lang, assetFolderCounts, cardShape, cardScale]);
+  const gpuTemporaryDom = gpuFlag && cards.some(card => boardRequiresDom(card, gpuBuildContext));
+  useEffect(() => {
+    if (gpuFlag) gpu.dispatch({ type: "temporary-dom", sceneId: cardsSceneId, required: gpuTemporaryDom });
+  }, [gpuFlag, cardsSceneId, gpuTemporaryDom, gpu.dispatch]);
+  const gpuMeasureContext: GpuMeasureContext = {
+    build: gpuBuildContext, widthOf, legacySig: measureSig, kindSig: card => boardMeasureSignature(card, gpuBuildContext),
+    legacyNode: card => card.kind === "reference"
+      ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} thumbRatio={refThumbRatio(card)} />
+      : <HeadCard mode="read" card={card} />,
+  };
   const gpuModel = useMemo(() => {
     if (!gpuActive) return null;
     const missingHere = (refs: SceneRef[] | undefined) =>
@@ -4121,23 +4186,10 @@ export function SceneBoard({
     for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
     for (const gb of edgeGeometry.groupBridges)
       lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") });
-    const policy = currentModelPolicy();
     return buildGpuScene({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
-      build: {
-        workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts,
-        filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
-        folderSel: nodeFilters.folderSel, modelBlocked: (model) => !modelAllowed(policy, model),
-        waiting: (id) => comfyWaitingIds.has(id) || genWaitingFromComfy.has(id),
-        genMissing: (gid) => missingIds.has(gid),
-        genKnown: (gid) => !answeredIds || answeredIds.has(gid),
-        disabled: (gid) => disabledIds.has(gid),
-        hideFailed: nodeFilters.hideFailed, lastViewedCardId: genViews.lastCardId ?? null, logo: higgsfieldLogo,
-        isSelected: (id) => selected.has(id),
-        refStatus: refServerStatus,
-        refHeldTitle: (ws, r) => { const h = refHeldInfo(ws, r); return h ? heldText(h).title : undefined; },
-      },
+      build: gpuBuildContext,
       selected, glow, offServer,
       listKind: (id) => listKinds.get(id) ?? null,
       lines, dots: [...dots.values()],
@@ -4158,7 +4210,7 @@ export function SceneBoard({
     });
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
+  }, [gpuActive, gpuBuildContext, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
     refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang, assetFolderCounts]);
@@ -4167,29 +4219,26 @@ export function SceneBoard({
     if (!gpuView) return [];
     const out: GpuMeasureItem[] = [];
     for (const card of visibleCards) {
-      if (card.kind !== "reference" && card.kind !== "head") continue;
-      const sig = measureSig(card);
-      if (measuredSigRef.current[card.id] === sig) continue;
-      out.push({
-        id: card.id, sig, className: card.kind === "reference" ? "scene-card-ref" : "scene-card-head", width: card.kind === "reference" ? widthOf(card) : undefined,
-        node: card.kind === "reference"
-          ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} thumbRatio={refThumbRatio(card)} />
-          : <HeadCard mode="read" card={card} />,
-      });
+      const sig = gpuMeasureSignature(card, gpuMeasureContext);
+      if (sig === null || (measuredSigRef.current[card.id] === sig
+        && (boardHasReadBody(card.kind) || gpuMeasurementsRef.current.values.get(card.id)?.sig === sig))) continue;
+      const item = createGpuMeasureItem(card, gpuMeasureContext);
+      if (item) out.push(item);
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuView, visibleCards, heightTick, fill, refWorkspaceId, cardShape, cardScale]);
+  }, [gpuView, visibleCards, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
   const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[]) => {
     if (sceneId !== cardsSceneId) return;
     for (const r of results) {
       const card = cardsById.get(r.id);
-      if (!card || measureSig(card) !== r.sig) continue;
+      if (!card || gpuMeasureSignature(card, gpuMeasureContext) !== r.sig) continue;
+      gpuMeasurementsRef.current.values.set(r.id, r);
       measuredSigRef.current[r.id] = r.sig;
       if (!r.h) continue; // 0 은 못 잰 것 — 옛 크기를 둔다(지문은 적어 같은 카드를 다시 고르지 않는다)
       if (heightsRef.current[r.id] !== r.h) heightsRef.current = { ...heightsRef.current, [r.id]: r.h };
-      if (card.kind === "head" && widthsRef.current[r.id] !== r.w) widthsRef.current = { ...widthsRef.current, [r.id]: r.w };
+      if (gpuMeasuresWidth(card.kind) && widthsRef.current[r.id] !== r.w) widthsRef.current = { ...widthsRef.current, [r.id]: r.w };
     }
     bumpHeights((n) => n + 1); // 남은 것만 다시 고르도록 한 번 다시 그린다(지문을 적었으니 같은 카드는 다시 안 고른다) — 칸이 묶음 8개마다 모아 부른다
   };
@@ -4209,6 +4258,8 @@ export function SceneBoard({
     const hit = gpuTopAt(clientX, clientY);
     const card = hit?.card;
     if (!hit || !card) return;
+    if (card.kind === "page" && what === "preview") return openPageCard(card);
+    if (card.kind === "view" && what === "preview") return openView(card.id);
     if (card.kind === "comfy" && card.comfyCfg?.content && what === "preview") {
       enterComfy(card.id);
       return;
@@ -4464,7 +4515,7 @@ export function SceneBoard({
             token={gpu.mode.token}
             sceneId={cardsSceneId}
             model={gpuModel}
-            hiddenId={gpuOverlayId}
+            hiddenId={gpuOverlayId && boardHasReadBody(cardById(gpuOverlayId)?.kind ?? "") ? gpuOverlayId : null}
             cameraSource={cameraSource}
             boardRef={scrollRef}
             dispatch={gpu.dispatch}
@@ -5121,6 +5172,7 @@ export function SceneBoard({
           return (
             <GpuOverlayCard
               ref={gpuOverlayRef}
+              transparent={!boardHasReadBody(card.kind)}
               x={card.x}
               y={card.y}
               w={widthOf(card)}
@@ -5158,16 +5210,14 @@ export function SceneBoard({
                   lastViewed={genViews.lastCardId === card.id}
                   hist={{ disabledIds, ...nodeFilters, onInfo }}
                 />
-              ) : card.kind === "comfy" && card.comfyCfg?.content ? (
-                <div className="scene-card-inner scene-comfynode" onDoubleClick={(event) => {
+              ) : !boardHasReadBody(card.kind) ? (
+                <div style={{ position: "absolute", inset: 0 }} onDoubleClick={(event) => {
                   if ((event.target as HTMLElement).closest("button")) return;
                   event.stopPropagation();
-                  enterComfy(card.id);
-                }}>
-                  <div className="scene-comfy-topline"><div className="scene-card-hd comfy scene-card-hd-float scene-node-icon-label" role="img" aria-label="Comfy"><SceneNodeIcon kind="comfy" size={16} />
-                    {card.comfyCfg.name && <span className="scene-comfy-name-tip" role="tooltip">{card.comfyCfg.name}</span>}
-                  </div></div>
-                </div>
+                  if (card.kind === "comfy" && card.comfyCfg?.content) enterComfy(card.id);
+                  else if (card.kind === "page") openPageCard(card);
+                  else if (card.kind === "view") openView(card.id);
+                }} />
               ) : null}
             </GpuOverlayCard>
           );

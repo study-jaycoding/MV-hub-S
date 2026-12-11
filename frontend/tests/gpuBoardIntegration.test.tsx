@@ -9,9 +9,12 @@ import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { saveGpuBoard } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
+import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registry";
+import { registerGpuMeasure } from "../src/features/canvas/api";
+import type { Scene } from "../src/lib/scenes";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
-  props: null as null | { onUndrawable?: (id: string, sceneId: string) => void } }));
+  props: null as null | GpuBoardProps }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuBoard")>();
@@ -96,6 +99,89 @@ const key = (k: string, opts: KeyboardEventInit = {}) => act(async () => {
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: k === "`" ? "Backquote" : k.length === 1 ? `Key${k.toUpperCase()}` : k, bubbles: true, cancelable: true, ...opts }));
 });
 const cards3 = [textCard("a", 0, 0), textCard("b", 300, 0), textCard("c", 600, 0)];
+
+it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기지 않는다", async () => {
+  const off = registerBoardKind(defineBoardKind({ kind: "memo", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({ ports: [] }) }));
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    await show([{ ...textCard("m", 0, 0), kind: "memo" }]);
+    await flush();
+    expect(phase()).toBe("gpu");
+    await act(async () => fixture.props?.onHover("m"));
+    const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay");
+    expect(overlay).not.toBeNull();
+    expect(overlay?.style.background).toBe("transparent");
+    expect(fixture.props?.hiddenId).toBeNull();
+  } finally { off(); }
+});
+
+it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 새 안내는 띄우지 않는다", async () => {
+  let running = false;
+  const off = registerBoardKind(defineBoardKind({ kind: "memo", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));
+  const cards = [{ ...textCard("m", 0, 0), kind: "memo" }];
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    await show(cards); await flush();
+    expect(phase()).toBe("gpu");
+    running = true;
+    await show(cards); await flush();
+    expect(phase()).toBeNull();
+    expect(domCards()).toBe(1);
+    running = false;
+    await show(cards); await flush();
+    expect(phase()).toBe("gpu");
+    expect(notices).toEqual([]);
+  } finally { off(); }
+});
+
+it("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·씬이 바뀌면 다시 잰다", async () => {
+  const seen: Array<readonly number[] | undefined> = [];
+  const read = vi.fn((text: string) => ({ rowHeights: [text.length, 100] }));
+  const off = registerBoardKind(defineBoardKind({
+    kind: "memo", build: (card, _box, context) => {
+      const rows = context.measurement?.(card)?.extra?.rowHeights;
+      seen.push(rows);
+      return { rows };
+    }, draw: () => {}, sources: () => [], appearance: data => data.rows ?? null, rules: () => ({}), measurement: card => card.text ?? "",
+  }));
+  const unmeasure = registerGpuMeasure({ kind: "memo", create: card => ({ className: "scene-card-memo", node: <div />, readExtra: () => read(card.text ?? "") }) });
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    const memo = { ...textCard("m", 0, 0), kind: "memo", text: "one" };
+    await show([memo]); await flush();
+    expect(seen.at(-1)).toEqual([3, 100]);
+    const before = read.mock.calls.length;
+    await show([{ ...memo, text: "second" }]); await flush();
+    expect(seen.at(-1)).toEqual([6, 100]);
+    expect(read.mock.calls.length).toBeGreaterThan(before);
+    const oldSceneReads = read.mock.calls.length;
+    await show([{ ...memo, text: "second" }], "s2"); await flush();
+    expect(read.mock.calls.length).toBeGreaterThan(oldSceneReads);
+    expect(seen.at(-1)).toEqual([6, 100]);
+    expect(onChange).not.toHaveBeenCalled();
+  } finally { unmeasure(); off(); }
+});
+
+it("View 문맥은 원래 연결의 글을 공급하고 투명 덧판에서도 더블클릭으로 연다", async () => {
+  const texts: string[][] = [];
+  const off = registerBoardKind(defineBoardKind({ kind: "view",
+    build: (card, _box, context) => { const view = context.kinds!.view(card); texts.push(view.texts); return view; },
+    draw: () => {}, sources: () => [], appearance: data => data.texts, rules: () => ({ ports: [] }),
+  }));
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    const scene: Scene = { ...(sceneOf([textCard("source", 300, 0), { ...textCard("view", 0, 0), kind: "view" }]) as Scene),
+      edges: [{ id: "e", from: "source", to: "view" }] };
+    await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} />)); await flush();
+    expect(texts.at(-1)).toEqual(["source"]);
+    await act(async () => fixture.props?.onHover("view"));
+    expect(fixture.props?.hiddenId).toBeNull();
+    const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay")!;
+    await act(async () => overlay.firstElementChild!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    expect(document.body.querySelector(".scene-textview-block")?.textContent).toBe("source");
+    expect(onChange).not.toHaveBeenCalled();
+  } finally { off(); }
+});
 
 it("표식이 꺼져 있으면(기본) GPU 칸·모드 단추·data-gpu 가 없고 DOM 판 그대로", async () => {
   await show(cards3);

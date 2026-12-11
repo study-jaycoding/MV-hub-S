@@ -1,9 +1,11 @@
 import type { AtlasRegion, AtlasUploader, CardAtlas } from "./cardAtlas";
+import type { BoardHitShape } from "../../../lib/boardDraw/types";
 
 export type GpuColor = [number, number, number, number];
 export interface GpuCamera { z: number; x: number; y: number; dpr: number; width: number; height: number }
 // dim = 스포트라이트에서 안 맞는 조각 — 흑백·7% 로 그린다(셰이더 표식이라 카드 그림을 다시 굽지 않는다)
-export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean }
+export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean;
+  transparentBody?: boolean; hitShape?: BoardHitShape }
 // 굵기·대시·점 반지름은 월드 단위다 — DOM 의 연결선 SVG·끝 점이 카메라 층 안에 있어 배율에 따라 같이 굵어지고 가늘어진다.
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
 export interface GpuLine { points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
@@ -358,7 +360,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           cardRanges.set(c.id, range(() => {
             const owned = ownedRects.get(c.id) ?? [];
             owned.forEach((r) => { if (r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
-            add({ ...c, fill: [0.08, 0.09, 0.11, 1] }, c.id, false, !!c.dim);
+            add({ ...c, fill: c.transparentBody ? transparent : [0.08, 0.09, 0.11, 1],
+              ...(c.transparentBody ? { border: transparent, borderWidth: 0 } : {}) }, c.id, false, !!c.dim);
             owned.forEach((r) => { if (!r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
             ownedQuads.get(c.id)?.forEach(addQuad);
           }));

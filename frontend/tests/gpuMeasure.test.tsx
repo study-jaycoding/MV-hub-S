@@ -39,6 +39,14 @@ afterEach(() => {
 const item = (id: string, h: number, w = 260): GpuMeasureItem => ({ id, sig: "s-" + id, className: "scene-card-ref", width: 260, node: <div data-h={h} data-w={w} /> });
 const shown = () => [...host.querySelectorAll(".scene-gpu-measure > .scene-card [data-h]")].map((el) => el.getAttribute("data-h"));
 
+it("종류별 부가 측정값도 같은 씬·지문과 함께 넘긴다", () => {
+  const onMeasured = vi.fn();
+  const request = { ...item("table", 90), readExtra: (el: HTMLDivElement) => ({ rowHeights: [30, el.offsetHeight - 30] }) };
+  act(() => root.render(<GpuMeasure sceneId="s" items={[request]} onMeasured={onMeasured} />));
+  runFrame();
+  expect(onMeasured).toHaveBeenCalledWith("s", [{ id: "table", sig: "s-table", w: 260, h: 90, extra: { rowHeights: [30, 60] } }]);
+});
+
 it("프레임마다 최대 4장만 붙여 재고, 다 재면 씬 id·지문과 함께 한 번에 넘긴다 — 같은 프레임에 다음 묶음으로 이어 가지 않는다", () => {
   const onMeasured = vi.fn();
   const items = Array.from({ length: 10 }, (_, i) => item("c" + (i + 1), 101 + i));

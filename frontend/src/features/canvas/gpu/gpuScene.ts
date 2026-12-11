@@ -293,22 +293,25 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const own = { rects: rects.length, quads: quads.length, text: textQuads.length }; // 이 카드에 딸린 조각이 시작하는 자리(스포트라이트가 같이 흐리고 키운다)
     const body = atOrigin(item);
     const { id: _id, ...shape } = body; // 열쇠엔 id 를 넣지 않는다
+    const rules = item.kind === "registered" ? item.rules : undefined;
     requests.push({
-      id: card.id, key: appearanceKey(shape), w, h,
+      id: card.id, key: appearanceKey(item.kind === "registered" ? [item.cardKind, w, h, item.appearance] : shape), w, h,
       sources: bd.sources(item),
       draw: (g, imageOf) => bd.draw(g as never, body, imageOf),
     });
     const sel = input.selected.has(card.id);
     const glow = input.glow.has(card.id);
-    const pc = cardColor(card, card.kind === "list" ? input.listKind(card.id) : null);
+    const pc = rules?.color ?? cardColor(card, card.kind === "list" ? input.listKind(card.id) : null);
     const isHead = card.kind === "head";
+    const noBorder = isHead || rules?.border === "none" || rules?.transparentBody;
     // 평소 틀: 제목은 틀이 없고, 최종(★) 결과는 그림 안 금색 틀이 그 자리라(DOM 도 .final 은 금색) 흰 틀을 얹지 않는다
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
-    const border: Rgba = isHead ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
-    cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: isHead ? 0 : card.kind === "set" ? 14 : 12, border, borderWidth: isHead ? 0 : 2, hidden: false, z });
+    const border: Rgba = noBorder ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
+    cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: rules?.radius ?? (isHead || rules?.transparentBody ? 0 : card.kind === "set" ? 14 : 12), border, borderWidth: noBorder ? 0 : 2, hidden: false, z,
+      ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape } : {}) });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;
-    if (glow && !isHead) {
+    if (glow && !noBorder) {
       // .scene-card.glow::after — 노드 색 빛(멈춰 있는 26px 번짐을 바깥 띠 두 겹으로)
       rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(pc, 0.45), borderWidth: 6, owner });
       rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(pc, 0.18), borderWidth: 8, owner });
@@ -319,7 +322,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     }
     // 연결점(.scene-port) — 고른 카드: 모든 포트의 빈 고리(지름 16·테두리 2, 노드색 — 생성 카드 입력은 칸 색). 고르지 않은 생성 카드: 입력이 하나라도
     //  이어졌을 때 선이 없는 입력 칸만 회색 작은 빈 원(지름 10·테두리 1.5, 단순화에서 숨김). 선이 닿은 포트는 끝 점(dots)이 가운데를 채운다.
-    if (input.linkedPorts && !isHead) {
+    if (input.linkedPorts && !isHead && (!rules?.ports || rules.ports === "legacy")) {
       const gap = input.portGap ?? 24;
       const cy = card.y + h / 2;
       const lanes: Array<PortLane | null> = card.kind === "generation" ? GEN_LANES : card.kind === "text" || card.kind === "list" ? [null] : [];
@@ -349,9 +352,29 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         if (linked.has("in")) for (const lane of GEN_LANES) if (!linked.has("in-" + lane)) ring(card.x - gap, cy + dy(lane), 5, "#5d636e", 1.5, true);
       }
     }
+    if (input.linkedPorts && sel && rules?.ports && rules.ports !== "legacy") {
+      for (const port of rules.ports) {
+        const gap = input.portGap ?? 24;
+        const x = port.side === "in" ? card.x - gap : card.x + w + gap;
+        const y = card.y + h / 2 + (port.dy ?? 0);
+        const color = port.enabled === false ? "#5d636e" : port.color ?? pc;
+        rects.push({ x: x - 8, y: y - 8, w: 16, h: 16, radius: 8, fill: [0, 0, 0, 0], border: hexRgba(color), borderWidth: 2, owner });
+        if (port.label) {
+          const q = pillQuad(`port:${card.id}:${port.side}:${port.key ?? ""}`, port.label, 0, 0,
+            { size: 10, weight: 700, padX: 4, padY: 1, radius: 3, bg: "#14161b", fg: color });
+          q.x = port.side === "in" ? x - 16 - q.w : x + 16; q.y = y - q.h / 2; q.owner = owner;
+          textQuads.push(q);
+        }
+      }
+    }
     // 카드 밖 조각 — 고른 카드의 이름표(.scene-card-hd-float: 위로 8px, 13px)·결과 수(겹친 장 + n, 위 8px 가운데 — 이름표와 같은 줄)·폴더 이름표(아래 변 가운데)
-    const label = card.kind === "reference" ? input.refTypeLabel(card) : LABEL[card.kind];
-    if (sel && label) {
+    const label = rules?.label !== undefined ? rules.label : card.kind === "reference" ? input.refTypeLabel(card) : LABEL[card.kind];
+    if (sel && label && typeof label !== "string") {
+      const id = "label:" + card.id;
+      requests.push({ id, key: appearanceKey(["kind-label", card.kind, label.w, label.h, label.appearance]), w: label.w, h: label.h,
+        sources: label.sources, draw: (g, imageOf) => label.draw(g, imageOf) });
+      quads.push({ id, x: card.x, y: card.y - 8 - label.h, w: label.w, h: label.h, owner });
+    } else if (sel && typeof label === "string" && label) {
       const q = pillQuad("label:" + card.id, label, card.x, 0, {
         size: 13, weight: 800, padX: 11, padY: 5, radius: 8, bg: mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]), fg: pc,
       });
@@ -369,8 +392,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         } });
       quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 30, h: 26, owner });
     }
-    if (card.kind === "generation") {
-      const n = input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
+    if (card.kind === "generation" || rules?.resultCount) {
+      const n = rules?.resultCount ?? input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
       if (n > 0) {
         const q = multiBadgeQuad("multi:" + card.id, variantBadgeText(n), sel);
         q.x = card.x + w / 2 - q.w / 2;
@@ -401,12 +424,14 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       } else {
         // 맞는 카드(.scene-card.spot-hit) — 필터 색 2px 테두리 + 빛(0 0 18px) + 아래 그림자(0 10px 24px), 그다음 카드 가운데 기준으로 딸린 조각까지 1.35배·위로 3px
         const fc = input.spot.color ?? ACCENT;
-        inst.border = hexRgba(fc);
-        inst.borderWidth = 2;
-        rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
-        rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
-        for (const [grow, dy, a] of [[-2, 6, 0.35], [4, 8, 0.2], [10, 10, 0.12]] as const)
-          rects.push({ x: card.x - grow, y: card.y + dy, w: w + grow * 2, h: h + grow, radius: 12 + grow, fill: [0, 0, 0, a], border: [0, 0, 0, 0], borderWidth: 0, owner, under: true });
+        if (!rules?.transparentBody && rules?.border !== "none") {
+          inst.border = hexRgba(fc);
+          inst.borderWidth = 2;
+          rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
+          rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
+          for (const [grow, dy, a] of [[-2, 6, 0.35], [4, 8, 0.2], [10, 10, 0.12]] as const)
+            rects.push({ x: card.x - grow, y: card.y + dy, w: w + grow * 2, h: h + grow, radius: 12 + grow, fill: [0, 0, 0, a], border: [0, 0, 0, 0], borderWidth: 0, owner, under: true });
+        }
         const cx = card.x + w / 2, cy = card.y + h / 2;
         const lift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T =>
           ({ ...b, x: cx + (b.x - cx) * SPOT_SCALE, y: cy + (b.y - cy) * SPOT_SCALE - SPOT_LIFT, w: b.w * SPOT_SCALE, h: b.h * SPOT_SCALE });

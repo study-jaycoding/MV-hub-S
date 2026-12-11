@@ -1,4 +1,7 @@
 import { headTextStyle, type HeadStyle } from "./sceneHead";
+import { boardKind } from "./boardDraw/registry";
+import type { BoardKindContext, BoardMeasurement, RegisteredBoardItem } from "./boardDraw/types";
+export { BOARD_KINDS, boardHasReadBody, boardRequiresDom, boardMeasureSignature } from "./boardDraw/registry";
 // 카드 몸통을 Canvas2D 로 그리는 순수 계산·그리기 — GPU 판(features/canvas/gpu)이 카드 그림(텍스처)을 굽는 데 쓴다
 //  (docs/status/캔버스_GPU판설계_2026-11-11.md, 처음엔 25% 그림판 실험 docs/status/캔버스_보드그림판_2026-11-10.md).
 //  buildBoardItem = 카드 하나를 '그릴 것'으로 바꾼다(기존 표시 계산을 그대로 부르고, 바깥 상태는 ctx 로만 받는다). null = 지원하지 않는 종류.
@@ -18,8 +21,6 @@ import { spotlightParamLabel, spotlightValueLabel } from "./spotlightPromptConfi
 import { TEXT_TOKEN_SRC, textTokenInfo, textViewBudget, cutTextForView, type TextTokenKind } from "./textNodeTokens";
 import type { Generation } from "../types";
 
-/** GPU 판이 그리는 종류(1단계 지원) — Comfy·View·Input·Output·Render 가 있으면 GPU 판에 들어가지 않는다(DOM 그대로). */
-export const BOARD_KINDS: ReadonlySet<string> = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 
 type TileStatus = "ok" | "local" | "missing" | "held" | "incomplete";
 type Media = "image" | "video" | "audio";
@@ -30,7 +31,7 @@ interface Box { id: string; x: number; y: number; w: number; h: number }
 interface ListRow { src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; split?: "open" | "closed" | "none"; sub?: number;
   hidden?: boolean;
   setRow?: { asset: boolean; number: number; parent: string; tags: string } }
-export type BoardItem = Box & (
+export type BoardItem = RegisteredBoardItem | Box & (
   | { kind: "reference"; single: boolean; fill: boolean; tiles: Tile[] }
   | { kind: "text"; text: string; thumbs: Record<string, string | null> }
   | { kind: "model"; name: string | null; type: string; blocked: boolean; params: Array<[string, string, boolean]> }
@@ -45,6 +46,8 @@ export type BoardItem = Box & (
 );
 
 export interface BoardBuildContext {
+  kinds?: BoardKindContext;
+  measurement?: (card: SceneCard) => BoardMeasurement | undefined;
   assetFolderCounts?: Record<string, number | null>;
   workspaceId: string;
   fill: boolean;
@@ -256,11 +259,12 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     const shown = String(g?.status || card.status || "pending");
     return { ...base, state: "loading", label: generationStatusLabelFor(shown, g?.error, g?.execution_phase) };
   }
-  return null;
+  return boardKind(card.kind)?.build(card, box, ctx) ?? null;
 }
 
 /** 이 그릴 것이 쓰는 그림 주소(그림판이 불러 둔다·실패 주소 판정). */
 export function boardItemSources(item: BoardItem): string[] {
+  if (item.kind === "registered") return item.sources;
   if (item.kind === "reference") return item.tiles.flatMap((t) => (t.src ? [t.src] : []));
   if (item.kind === "list") return [...item.tiles.flatMap((t) => (t.src ? [t.src] : [])), ...item.rows.flatMap((r) => (r.src ? [r.src] : []))];
   if (item.kind === "generation") return item.state === "done" && item.src ? [item.src] : item.state === "empty" || item.state === "loading" ? [item.logo] : [];
@@ -269,10 +273,11 @@ export function boardItemSources(item: BoardItem): string[] {
 }
 
 // ── 그리기 ────────────────────────────────────────────────────────────────────────
-type Ctx2D = Pick<CanvasRenderingContext2D, "save" | "restore" | "beginPath" | "rect" | "clip" | "fill" | "stroke" | "fillRect" | "fillText" | "drawImage" |
-  "measureText" | "moveTo" | "lineTo" | "arcTo" | "arc" | "ellipse" | "closePath" | "translate" | "scale"> & { fillStyle: unknown; strokeStyle: unknown; font: string; lineWidth: number; globalAlpha: number;
+export type Ctx2D = Pick<CanvasRenderingContext2D, "save" | "restore" | "beginPath" | "rect" | "clip" | "fill" | "stroke" | "fillRect" | "fillText" | "drawImage" |
+  "measureText" | "moveTo" | "lineTo" | "arcTo" | "arc" | "ellipse" | "closePath" | "translate" | "scale" | "roundRect" | "setLineDash" | "bezierCurveTo" | "quadraticCurveTo"> & { fillStyle: unknown; strokeStyle: unknown; font: string; lineWidth: number; globalAlpha: number;
+  lineCap?: CanvasLineCap; lineJoin?: CanvasLineJoin;
   textAlign: CanvasTextAlign; textBaseline: CanvasTextBaseline; filter?: string; shadowColor?: string; shadowBlur?: number; shadowOffsetY?: number };
-type ImageOf = (src: string) => CanvasImageSource | null;
+export type ImageOf = (src: string) => CanvasImageSource | null;
 
 const CARD_BG = "#0c0d11";
 const MUTED = "#8a909a";
@@ -470,6 +475,7 @@ function textBlock(g: Ctx2D, raw: string, x: number, y: number, w: number, h: nu
 
 /** 카드 하나를 그린다 — 카드 틀(테두리·그림자)은 DOM 이 그리고, 여기는 틀 안쪽(배경·몸통)만. */
 export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void {
+  if (item.kind === "registered") return item.paint(g, item, imageOf);
   if (item.kind === "head") return drawHead(g, item);
   if (item.kind === "set") return drawSet(g, item);
   if (item.kind === "generation" && item.state === "done") return drawDoneNode(g, item, imageOf);

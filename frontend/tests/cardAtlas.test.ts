@@ -683,6 +683,19 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(renderer.lost()).toBe(false);
   });
 
+  it("투명 몸통은 텍스처 자리를 남기고 채움·테두리만 없앤다", () => {
+    const h = fakeGl();
+    const renderer = createGpuRenderer(h.canvas)!;
+    const s = scene();
+    s.cards[0].transparentBody = true;
+    renderer.setScene(s);
+    const data = h.call("bufferData").mock.calls[1][1] as Float32Array;
+    expect([...data.slice(0, 4)]).toEqual([s.cards[0].x, s.cards[0].y, s.cards[0].w, s.cards[0].h]);
+    expect(data[5]).toBe(0);
+    expect([...data.slice(7, 15)]).toEqual(Array(8).fill(0));
+    renderer.destroy();
+  });
+
   it("owner 조각은 해당 카드 바로 뒤에 들어가고 숨김·복원도 함께 한다", () => {
     const h = fakeGl();
     const renderer = createGpuRenderer(h.canvas)!;
