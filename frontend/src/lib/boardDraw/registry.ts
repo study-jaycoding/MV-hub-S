@@ -1,6 +1,8 @@
 import type { BoardBuildContext } from "../boardCanvasDraw";
 import type { SceneCard } from "../scenes";
 import type { BoardBox, BoardKindModule, RegisteredBoardItem } from "./types";
+import { memo } from "./memo";
+import { stroke } from "./stroke";
 
 const legacyKinds = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 const kinds = new Set(legacyKinds);
@@ -41,4 +43,5 @@ export const boardRequiresDom = (card: SceneCard, context: BoardBuildContext): b
 export const boardMeasureSignature = (card: SceneCard, context: BoardBuildContext): string | null =>
   modules.get(card.kind)?.measurement?.(card, context) ?? null;
 
-// 새 종류 등록: import 한 종류를 registerBoardKind(memo)처럼 한 줄씩 켠다. P0 에서는 추가하지 않는다.
+registerBoardKind(memo);
+registerBoardKind(stroke);
