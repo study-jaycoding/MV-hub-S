@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS(총괄 보고) · U3 독립 리뷰/격리 실측 총괄 인계
+reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS(총괄 보고, f37c4638까지) · 후속 수정 재확인 대기
 status: 검증 중
 updated: 2026-12-11
 touched_paths:
@@ -35,11 +35,12 @@ touched_paths:
   - frontend/tests/sceneZoomReraster.test.tsx
   - frontend/src/features/canvas/gpu/gpuMode.ts
   - frontend/tests/gpuMode.test.ts
+  - frontend/tests/canvasResultNativeDrag.test.tsx
 ---
 
 # 하나의 판 U0·U1·U2·U3 — 구현·검증 인계
 
-최신 후속 상태는 맨 아래 「U2 실측 반영」 절을 따른다. U0~U3 구현 당시 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `2d0d2bb25`이며 실측 반영 변경은 아직 작업 트리다.
+최신 후속 상태는 맨 아래 「U3 실측·리뷰 반영」 절을 따른다. U0~U3 구현 당시 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `faa46715d`이며 후속 변경은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -527,3 +528,67 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 명령 `npm.cmd test -- -
 기록 묶음 메시지: `docs(canvas): U2 실측 회귀 수정과 재측정 기준 기록` — `docs/status/canvas_unified_u_2026-12-11.md`.
 
 프로젝트 문서: 이 절에 반례·결정·시험·인계를 보존. 기억/볼트: 프로젝트 밖에서 쓸 별도 합의된 지식은 없어 기록하지 않음. 총괄 독립 리뷰·실제 앱 재측정은 대기다.
+
+## U3 실측·리뷰 반영 (2026-12-11, Codex)
+
+owner: Codex · reviewer: 총괄 재확인 대기 · status: 검증 중 · updated: 2026-12-11.
+
+착수 시 `D:\ClaudeCode\work\gpu-u`, `codex/gpu-u`, HEAD `faa46715d`, 작업 트리 변경 0을 직접 확인했다. 총괄이 전달한 독립 Claude 세션 `253fe24d`의 PASS는 `07258ae8..f37c4638` frontend에 대한 판정(높음·중간 0)이며, 이번 작업 트리의 독립 승인으로 쓰지 않는다. 아래 실측값은 총괄 보고이고 Codex가 앱을 실행해 잰 값이 아니다.
+
+### 지적별 반영
+
+| 번호 | 결과 | 근거·변경 |
+|---|---|---|
+| 1 중간: F 보간 중 휠·−/+ 결과 차이 | 수정 | `useSceneViewport`의 휠·stepZoom만 목표 카메라 `getCamera()`에서 계산한다. 확대 중심의 월드 좌표·최종 x/y/z·유휴 저장 1회가 DOM과 같다. `toCanvas`와 GPU 표시 출처는 표시 카메라 그대로다. |
+| 2 낮음: 검사 통과 뒤 idle만 보고 교체 | 수정 | `probePassed`는 결과만 보존한다. `GpuBoard`가 카메라 쉼 150ms·보간 끝·가운데 버튼 화면 끌기 아님·활성 끌기 아님을 확인해 `activate(token)`을 보낸다. reducer는 unified·같은 token·probing·검사 통과·idle을 다시 확인한다. `activationPending` 변경이 프레임을 깨워 입력 종료 뒤 멈춰 있던 교체도 진행한다. 검사 자체를 다시 실행하지 않는다. |
+| 2-a: 표/Comfy 입력·조합 경계 | 수정·시험 | unified probing에서도 기존 누름·키·붙여넣기·놓기와 `input`/조합 이벤트를 듣는다. 조합 중에는 조용한 1초가 지나도 idle로 바꾸지 않는다. 별도 시험은 idle을 강제로 참으로 만들어 실제 GPU 교체를 통과시켜도 같은 표 textarea·초점·조합 글·종료 저장 1회를 확인한다. 기존 부모/키·초점 카드 유지 구조는 그대로다. |
+| 3 낮음: 높이 0 무시 | 유지·이유 명시 | `TableCard.measure`는 DOM `offsetHeight`를 알린다. 숨김/미배치의 0을 GPU의 유효한 측정 높이로 덮지 않도록 유지한다. 메모도 원래 양의 DOM 높이만 알린다. 이 방어와 GPU 측정 지문 보존은 별개이며, 주석에 0 방어 이유를 적었다. 기존 차가운 표 손잡이 시험은 0 및 같은 양의 높이에서 재구성/모델 업로드 0을 확인한다. off/GPU만 on 길은 기존대로다. |
+| 4 낮음: 화면 이동 중 올림 제한 없음 | 코드 변경 없음 | 총괄 실측: 400장 격자·가운데 버튼 48걸음 × 6회·CPU 1배/4배 모두 33ms 초과 프레임 0, 산 카드 최대 0, 재구성/업로드 0. U2(제한 있음) 및 편집 모드와 같다는 보고를 근거로 유지한다. |
+| 5 알려진 차이: 차가운 출력 포트 | 기록만 | 빈 곳에서 포트로 곧장 가 눌러도 unified는 연결된다. DOM은 카드에 먼저 올려 포트가 잡혀야 한다. G0~U3에 공통인 더 너그러운 입력 범위이며 잘못된 연결 결과로 분류하지 않는다. |
+
+**U3의 이전 낮음 1 보정 정정:** 당시에는 표시 배율에서 계산한 결과가 목표 배율과 같으면 버리는 것을 막으려 비교 상대까지 표시 배율로 바꿨다. 이번 총괄의 실제 두 판 비교에 따라 **계산과 무변화 비교를 모두 목표 카메라로 통일**했다. `next.z === current.z` 검사는 유지한다. 표시 z=1/1.1, F 목표 z=1일 때 휠/＋ 결과는 이제 1이 아니라 DOM과 같은 1.1이고 보간도 중단된다. 한계 배율의 진짜 무변화 판정은 그대로다.
+
+변경 호출 범위는 `useSceneViewport` → 기존 휠/버튼, `gpuMode` → `GpuBoard`/`SceneBoard`, 실제 GPU를 대신하는 통합·결과 끌기 시험 fixture다. GPU만 on은 이전 probe→gpu 직접 교체를 유지하고, 표식 off와 GPU만 on의 기존 시험 기대값은 바꾸지 않았다. 새 파일·의존성·표식/설정/기능설명서 변경은 없다.
+
+### 자동 검증
+
+- 수정 전 재현: 확대 계산 6건·교체 상태/프레임 2건 실패(3파일 124통과/8실패). 표 조합 교체·probing 입력 2건도 각각 실패를 확인한 뒤 구현했다(283건은 이름 필터로 제외).
+- 첫 전체 실행: 674파일 중 673통과/1실패, **11,104통과/2실패/11건너뜀**. `canvasResultNativeDrag`의 가짜 GPU가 새 activate 알림을 내지 않아 probing에 남았다. fixture만 실제 프로토콜에 맞췄으며 결과 기대값은 유지했다.
+
+| 확인 | 통과 | 실패 | 건너뜀/결과 |
+|---|---:|---:|---|
+| 관련 최종 7파일 | 504 | 0 | 0 |
+| 전체 최종 vitest 674파일 | 11,106 | 0 | 11 |
+| build (타입 검사 포함) | 1 | 0 | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | 1 | 0 | exit 0 |
+| check_code_map.py | 1 | 0 | 문서 1,473 / 코드 1,137 · 누락/미기재 0 |
+
+이번 후속 최종 검증: 변경 10파일 CR 0, `git diff --check` exit 0, stage 0. 전체 재실행 exit 0. EPERM/무응답 없음. 최종 소스 기준 빌드/경계 검사도 exit 0이며, 시험 fixture 보정 이후 제품 소스 추가 변경은 없다.
+
+관련 시험 파일은 `sceneZoomReraster.test.tsx`, `gpuMode.test.ts`, `gpuBoardFrame.test.tsx`, `gpuBoardIntegration.test.tsx`, `canvasResultNativeDrag.test.tsx`, `unifiedBoardLifecycle.test.tsx`, `cardAtlas.test.ts`다. 새 시험 이름은 `U3 measured … during fit matches the DOM camera and zoom anchor`, `U3 passed probe activation waits for camera rest, pan and marquee completion`, `U3 probing listens to typing and keeps IME busy until composition ends`, `U3 idle activation preserves a focused table composition even at the swap boundary`다.
+
+TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 명령 `npm.cmd test -- --configLoader native --cache=false --run`, 빌드 `npm.cmd run build -- --configLoader native`, 경계 `npm.cmd run lint:architecture`, 코드 지도 `python tools/check_code_map.py`. 원시 로그는 임시 폴더의 `u3-review-red.log`, `u3-review-input-red.log`, `u3-review-related-final.log`, `u3-review-full.log`, `u3-review-full-final.log`, `u3-review-build.log`다. graft는 앞서 확인한 실행 정책 차단을 재시도/우회하지 않았다. inventory 대상 변경은 없다.
+
+### 총괄 재확인 목록·미확인
+
+1. F 맞춤 z≈0.796443 → 가운데 휠 +480 → F → rAF 2회 → 가운데 휠 −240 → 1.5초: 세 경로(off/GPU만 on/unified)의 저장 z≈0.876087 및 x/y가 같은지 확인. 중심 밖 휠과 −/+도 비교한다. 표시 중 대상을 고르는 판정은 계속 화면과 같아야 한다.
+2. 검사를 통과한 뒤 표 칸/Comfy 입력으로 idle을 늦춘 상태에서 카메라 이동·가운데 버튼 화면 끌기·범위 선택을 이어 간다. 움직이는 동안 교체 0, 끝나고 카메라 쉼/입력 종료 뒤 GPU 진입 1, 검사 재실행 0. GPU 진입 전후 같은 입력칸·초점·조합 글, 종료 저장 1회인지 확인한다.
+3. 기존 WebGL 없음·느린 GPU 잠금·설정 끔 중 한글 조합·준비 중 입력·F 도중 끌기 (+66,0)·표 손잡이 재구성 0 회귀를 확인한다. 400장 pan 성능은 새 교체 대기 구간과 이미 GPU인 구간을 나눠 잰다.
+
+총괄의 기존 U3 실측 보고: unified 단추/모드 안내 0·백틱 무변화, GPU만 on은 기존 단추/백틱 유지, 휠 직후 산 카드 22~36ms(쉼 뒤 20~32ms), 편집/조합 중 설정 끔에도 같은 입력칸·초점·저장 1회, 준비 중 편집 저장 및 WebGL 없음 DOM 편집 저장, F 도중 끌기 (+66,0) 두 판 일치, 표 손잡이 중 재구성 0. 이번 변경 후의 실기기 결과로 간주하지 않는다.
+
+커밋/stage는 하지 않는다. 코드 묶음 메시지 제안: `fix(canvas): F 확대 계산과 검사 뒤 GPU 교체 경계를 편집 계약에 맞춤`.
+
+- `frontend/src/components/scene/SceneBoard.tsx`
+- `frontend/src/features/canvas/gpu/GpuBoard.tsx`
+- `frontend/src/features/canvas/gpu/gpuMode.ts`
+- `frontend/src/lib/useSceneViewport.ts`
+- `frontend/tests/gpuBoardFrame.test.tsx`
+- `frontend/tests/gpuBoardIntegration.test.tsx`
+- `frontend/tests/gpuMode.test.ts`
+- `frontend/tests/sceneZoomReraster.test.tsx`
+- `frontend/tests/canvasResultNativeDrag.test.tsx`
+
+기록 묶음 메시지 제안: `docs(canvas): U3 실측과 독립 리뷰 후속 반영 기록` — `docs/status/canvas_unified_u_2026-12-11.md`.
+
+프로젝트 문서: 이 절에 실제 실패 근거·계약 보정·총괄 보고·재측정 항목을 보존했다. 기억/볼트: 프로젝트 밖에서 재사용할 별도 합의된 지식이 없어 쓰지 않았다. 브라우저·Vite·격리 앱 실행은 하지 않았고 이번 변경의 독립 리뷰/실기기 재측정은 총괄에게 인계한다.
