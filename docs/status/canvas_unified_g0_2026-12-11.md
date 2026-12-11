@@ -1,5 +1,28 @@
 # 하나의 판 G0 — 구현·실측 인계
 
+## 7차 — 50% 축소의 굽기 배율 맞춤
+
+owner: Codex · reviewer: Claude 총괄(수정 후 실측 대기) · status: 검증 중 · updated: 2026-12-11. 기준 `a4f4311c7` / 코드 끝 `9975ee855`. 6차 수치는 총괄 보고이며 이번 작업에서 브라우저·앱·서버를 실행하지 않았다.
+
+- **원인 확인:** `GpuBoard.tsx:279`는 쉰 뒤 `z × dpr`를 넘기고, 기존 `cardAtlas.ts:59,112`는 0.5 이상이면 그대로 굽는다. 따라서 z=0.513158·dpr=1의 200×120 카드 텍스처는 103×62였다. 반면 DOM `.scene-canvas`는 `styles/scene.css:124`의 `will-change: transform`을 쓰고 `useSceneViewport.ts:352`에서 재굽기 뒤 복원한다. Chromium의 [제품 구현](https://raw.githubusercontent.com/chromium/chromium/main/cc/layers/picture_layer_impl.cc) `RecalculateRasterScales` / `MinimumRasterContentsScaleForWillChangeTransform`은 이 층의 기본 하한을 기기 배율×페이지 배율로 정한다(25% 미만 예외). [공식 시험](https://chromium.googlesource.com/chromium/src/+/HEAD/cc/layers/picture_layer_impl_unittest.cc)의 `RasterScaleChangeWithoutAnimation`도 이를 확인한다. **굽기 기준 차이는 확인했으며, 이것이 제공된 픽셀 실패 전부의 원인인지는 추정**이다. 실제 Chrome 층의 래스터 배율과 수정 후 픽셀은 아직 측정하지 않았다.
+- **배제 범위:** 원점 기기 픽셀 맞춤(`gpuRenderer.ts:95`)·실수 UV 크기(`cardAtlas.ts:391`)는 남아 있다. `ceil`은 할당 크기에만 쓰며 UV는 실제 그린 크기를 쓴다. 새 프레임 시험에서 휠 7걸음 동안 굽기 0, 마지막 알림 150ms 뒤 최종 배율 동기화 1회를 확인했다. jsdom 시험으로 글꼴 힌팅이나 실제 셰이더 픽셀까지 배제한 것은 아니다.
+- **고침:** 하나의 판의 보이는 요청에만 기본 배율 하한을 적용한다. 카드 자체 배율·이름표 하한을 반영한 화면 배율이 기기 배율의 25% 이상이면 `max(화면 배율, 기기 배율)`로 굽는다. 화면 밖/퇴출 카드 0.25와 아주 먼 배율의 기존 단계는 유지한다. 100·130·133·236·250%는 기존 계산 그대로이며, 이동·줌 쉼 정책·부분 위치 쓰기·셰이더·필터는 고치지 않았다. 밉맵·새 버퍼·의존성은 없다.
+- **예산:** z=0.513158에서 요청 픽셀 면적은 이론상 약 3.80배(200×120·dpr1은 올림 포함 103×62 → 200×120, 약 3.76배). GPU 128MiB·CPU 64MiB 및 큰 카드 해상도 제한·띠 굽기는 그대로다. 많은 카드가 보이는 축소 장면의 실제 최고 사용량은 총괄 실측이 필요하다.
+- **시험:** native 배율 하한을 요구하는 회귀 시험은 수정 전 4실패·97통과 → 수정 뒤 관련 9파일 423통과·0실패. 기기 배율 1·1.25·1.5·2, 축소/확대·스포트라이트·화면 밖·같은 굽기 배율 재사용을 포함한다. 전체 671파일 10,914통과·11건너뜀·0실패, 빌드·경계 통과. 코드 지도 1,468 문서 경로 중 없는 것 0 / 1,134 대상 코드 중 미기재 0. 변경 4파일 CR 0·`git diff --check` 통과. `graft` build/check는 Windows 실행 정책 `UnauthorizedAccess`로 미확인, 우회하지 않았다.
+- **다시 잴 것:** T1·T2를 50%(정확히 0.5와 휠 7칸 0.513158)·100·130·133·236·250% × 기기 배율 1·1.25·1.5·2에서 같은 도구로 비교한다. 특히 T2의 소수 원점은 기존 GPU 원점 맞춤 때문에 표본 위상 차이가 남을 수 있다. `sceneBuilds/sceneUploads`와 이동 중 굽기 0, `data-tex-peak`/`data-cpu-peak`도 확인한다. 기준 8의 ≥0.95 통과는 아직 선언하지 않는다.
+
+touched_paths: `frontend/src/features/canvas/gpu/cardAtlas.ts`, `frontend/tests/{cardAtlas.test.ts,gpuBoardFrame.test.tsx}`, 이 기록.
+
+커밋: 코드 3파일의 `git add`가 `D:/ClaudeCode/MV-hub-S.git/worktrees/gpu-g0/index.lock` 생성 권한 거부로 실패했다. 우회·커밋 없이 작업 트리에 남겼다. 총괄이 코드와 문서를 각각 커밋해야 한다.
+
+```powershell
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/cardAtlas.test.ts tests/gpuBoardFrame.test.tsx tests/gpuBoardIntegration.test.tsx tests/sceneZoomReraster.test.tsx tests/gpuScene.test.ts tests/gpuMode.test.ts tests/gpuHit.test.ts tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardInput.test.tsx
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run
+npm.cmd --prefix frontend run build -- --configLoader native
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+```
+
 ## 5차 레인 S·G — 범위 선택 연결·그룹 조작·섞인 쌓임
 
 기준 `05b363c3` = 레인 A `30610314` + 레인 S `79ff02fe`. owner: Codex(연결·구현) · reviewer: Claude(독립 리뷰·격리 앱 실측) · status: 완료(관문 0 남은 4가지) · updated: 2026-12-11. 정본의 「G0 5차」와 Codex 확정(`01a2632e`) 2·3·4를 따랐다. git add·커밋은 하지 않으며 dev는 읽기만 했다.
