@@ -957,3 +957,13 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --config
   - 실제 412장 캔버스
   - Jay 손 확인
   - 팀 기본 켬
+
+
+### U7b 낮음 반영 (2026-12-12)
+
+- 총괄 요청: U7 독립 리뷰(Claude 253fe24d PASS)의 낮음 2건. 시작 HEAD `3b3923f8c`, 작업 트리 깨끗함 확인. `updated: 2026-12-12` 유지.
+- 낮음 1: `SceneBoard.tsx:937`에 하나의 판의 `derivedCardsById` 좌표는 낡을 수 있으므로 위치·거리·포함 판정에는 현재 `cardsById`를 쓰라는 주석을 추가했다.
+- 낮음 2 판정은 **포트 enabled/invalid 경로에서 refParents를 읽지 않음**이다. `comfyInputPorts`의 v2/v3/v4 활성 판정은 `cfg.paramValues`를 읽지만(`sceneEdges.ts:635`), 그 bound 표시값을 만드는 `driveTextParams` 분기는 `refParents`를 읽지 않고 반환한다(`sceneComfyInputs.ts:617-628`). `refParents`를 넘기는 unbound 분기(`:630`)는 기하의 invalid 대상이 아니다(`sceneEdges.ts:1814`). 따라서 열쇠를 추가하지 않고 `SceneBoard.tsx:4214`에 이유를 남겼다.
+- 리뷰의 “refParents는 Comfy 표시값에만 영향”은 정확하지 않다. 실제 코드에서는 생성물 선을 ref/lineage로 분류할 때 읽는다(`sceneEdges.ts:1685`). 이 변화는 기존 `edgeRoles` memo의 `refParents` 의존값 → `edgeGeometryBasis`의 `edgeRoles`로 이미 반영된다(`SceneBoard.tsx:4101-4104`, `:4215`). 선 색 분류도 기존 `classifyEdges` 경로가 처리한다. 실행 코드·열쇠·표식 끔/GPU만 켬 경로는 변경하지 않았다.
+- 검증: 요청한 3파일(`gpuBoardIntegration`, `unifiedBoardGeometry`, `sceneEdgeGeometry`) **273 통과·0 실패**. `npm.cmd run build -- --configLoader native`, `npm.cmd run lint:architecture`, `python tools/check_code_map.py` 모두 exit 0(기존 큰 chunk 경고만). 기준 열쇠를 바꾸지 않은 주석 수정이므로 새 시험·전체 프런트 재실행은 생략했다. 로그는 `gpu-u-tmp/u7b-tests.log`, `u7b-build.log`, `u7b-lint.log`.
+- 변경은 `SceneBoard.tsx` 주석 2줄과 이 기록뿐이다. CR 0·`git diff --check` 확인, stage/커밋 없음. 브라우저/허브 실행 없음. 기존 기준 3의 Jay 결정 필요 상태는 바꾸지 않았다. 프로젝트 전용 근거는 이 문서에만 남기며 기억/볼트 기록은 없다.
