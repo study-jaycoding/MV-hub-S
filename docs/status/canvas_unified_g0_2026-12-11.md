@@ -1,5 +1,52 @@
 # 하나의 판 G0 — 구현·실측 인계
 
+## 5차 레인 A — 바탕과 연결선
+
+기준 `0761475a`(G0 4차 + dev `d0b7b0d9`). owner: Codex(구현) · reviewer: Claude(독립 리뷰·브라우저 실측 대기) · status: 검증 중 · updated: 2026-12-11. 정본의 「G0 5차」 바로 아래 Codex 확정(세션 `01a2632e`) 중 0·1만 구현했다. touched_paths는 아래 경로와 이 기록이다. git add·커밋은 하지 않았다.
+
+### 바꾼 경로와 판단
+
+| 경로 | 바꾼 이유 |
+|---|---|
+| `frontend/src/components/scene/SceneBoard.tsx` | 카드 x/y, 기존 `deriveGroupViews(..., ejectedIds)`의 그룹 상자, 이미 계산한 `edgeGeometry`를 모습 모델과 분리. `gpuBuildContext`도 순수 이동에서 재사용. GPU 후보에 실제 끌기와 같은 고른 그룹 멤버를 포함하고, 접힌 멤버는 그림 준비 검사에서만 제외. |
+| `frontend/src/features/canvas/gpu/GpuBoard.tsx` | 같은 layout 단계에서 카드 위치·그룹 틀·선을 적용. 화면 안 준비와 카드/경로/추가 영역 판정에 현재 기하를 전달하고 새 계수 기록. |
+| `frontend/src/features/canvas/gpu/gpuRenderer.ts` | 16칸 인스턴스에서 그룹 구간의 x/y/w/h만 부분 쓰기. 끝점은 전용 버퍼·VAO로 분리하되 기존 셰이더 재사용. 선·점만 올리고 카드 모양/UV 버퍼는 유지. 선이 줄거나 0이면 그리기 개수도 갱신하며 길이 0 선분 제외와 선별 점선 누적 초기화 보존. |
+| `frontend/src/features/canvas/gpu/gpuScene.ts`, `frontend/src/features/canvas/api.ts` | 기존 모델 작성과 현재 기하 경로가 선/점 변환 함수를 공유. 그룹 소유 표식과 무선 짝의 Q 곡선 해석을 더하고 내보내기 연결. |
+| `frontend/src/features/canvas/gpu/gpuHit.ts`, `frontend/src/lib/unifiedBoardStore.ts` | 이동한 상자가 들어가는 격자 칸만 갱신. 겹침 연쇄도 현재 상자를 사용하고 전체 색인 재생성 없이 이웃 캐시를 비움. |
+| `frontend/src/lib/useUnifiedBoard.ts`, `frontend/src/lib/unifiedBoardInput.ts` | 위 색인 재사용, 새 탐침 계수, GPU Esc 취소와 선택 정리의 중복 실행 방지. 첫 입력 기록·재발송 0·유지 이유·연쇄 상한 유지. |
+| `frontend/tests/{gpuBoardIntegration.test.tsx,gpuBoardFrame.test.tsx,cardAtlas.test.ts,gpuHit.test.ts,gpuScene.test.ts}` | 연결선/그룹이 있는 1장·정확히 50 ID의 단계별 비용과 DOM 결과, 취소·외부 갱신, 실제 GL 부분 쓰기 검증. |
+
+확정 방향은 유지했다. 카드 종류·연결선 0·그룹 0이라는 **판 전체 제한**을 제거했지만, 누르는 안전한 몸통은 기존 글 카드 안쪽으로 유지한다. 메모 안쪽 입력·몸통까지 넓히지 않는다. 스포트라이트는 검증한 부분 변환 계약이 없어 기존 재구성/DOM 몸통 경로에 남겼다. 초점·팝업 등 pinned DOM, 잠금, 소유 조각의 최신 그림 준비 보호도 유지한다. 공통 이동 훅을 바꾸지 않고 후보 판정만 실제 대상 계산과 맞췄다. 그룹 머리 끌기·범위 선택·혼합 DOM 쌓임 확대와 레인 S의 두 파일은 이번 밖이다.
+
+모습 재구성은 내용·실측 크기·종류·순서·확정 선택·추가/삭제·그룹 소속/접힘/잠금/색/개수·연결 구조/역할·포트 표시·스포트라이트·외부 미디어/Comfy/페이지 문맥 변경에 남긴다. 접힌 글의 w/h는 기존 텍스처 열쇠에 유지한다. 놓을 때 실제 그룹 소속이 바뀌는 경우도 순수 이동과 구분한다.
+
+구현 중 확인한 보정: 무선 짝 `wireTracePath`는 Q를 내는데 기존 GPU 경로 변환은 M/L/C만 읽었다. 같은 경로를 그리기 위해 Q와 중간점 시험을 추가했다. 또 GPU 끌기 취소 뒤 같은 Esc가 판의 선택까지 비우던 차이를 DOM 비교 시험으로 확인해, 실제 GPU 끌기 취소가 처리된 Esc만 전파를 막았다.
+
+### 자동 확인
+
+- 연결선·그룹이 있는 1장/50장: 누름·이동·놓기/취소 각각 모델 재구성·전체 판정 색인 생성·DOM 승격 0. 실제 GpuBoard 시험으로 `setScene`·atlas sync/tick/allocate/upload 0, 선·점·그룹 계수 증가 확인. 50장 시험은 ID 집합이 정확히 50개인지 확인하고 정지 카드를 따로 둔다.
+- DOM과 최종 좌표·선택·저장 호출·그룹 상자·선 꼭짓점/색 비교. Esc·blur·pointercancel·빠른 다음 누름, 자동/수동 접힌 그룹의 숨은 멤버 이동, 한 끝만 이동, 숨긴 카드 우회선, 끝점 합침/분리 포함. pointercancel은 기존 unified 정책에 따라 DOM의 Esc 취소와 비교한다.
+- 외부 내용·그룹 잠금·삭제가 끌기 중 들어오면 모습 재구성 1회와 새 모습 반영 확인. 기존 Undo/Redo·K 8/9·씬 전환·hover 부모 렌더 0·중복 0 시험도 통과.
+- 기록용 GL 시험: 선/점 전용 버퍼만 업로드, 그룹 x/y/w/h 네 칸만 부분 쓰기, 선 꼭짓점 개수 18→6→0, 길이 0 제외, 점선 거리 초기화, 같은 값 재전달 쓰기 0. 실제 브라우저 픽셀/프레임 검증은 별도다.
+
+작업실 루트의 명령과 결과:
+
+- `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run <아래 4차의 20파일 + tests/sceneEdgeGeometry.test.ts + tests/sceneGroupLock.test.tsx>`: **22파일, 682 통과 / 0 실패**.
+- `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run`: **670파일, 10,815 통과 / 0 실패 / 11 건너뜀**. jsdom 미구현 미디어·스타일 및 의도된 경계 오류 출력이 있으나 종료 코드 0.
+- `npm.cmd --prefix frontend run build -- --configLoader native`: **통과**, 기존 500 kB 초과 묶음 경고.
+- `npm.cmd --prefix frontend run lint:architecture`: **통과**.
+- `python tools/check_code_map.py`: 문서 경로 **1,468개 중 저장소 누락 0**, 대상 코드 **1,134개 중 미기록 0**.
+- 수정 15파일 CR 바이트 0, `git diff --check` 통과. `powershell -NoProfile -File tools\graft.ps1 build`는 실행 정책 `UnauthorizedAccess`로 차단되어 build/check 미실행. 우회하지 않았다.
+
+### 총괄 실측 인계
+
+`mvhub.canvas.gpuBoard`와 `mvhub.canvas.unifiedBoard`를 모두 `1`로 켜고 GPU 준비 후 `window.__mvhubUnifiedProbe` 값을 복사해 기준점을 잡는다. 누름 직전/누름 후/이동 후/놓기 후를 각각 비교한다. 새 `lineUploads`·`dotUploads`는 부분 기하 경로의 각 버퍼 업로드 횟수, `lineUploadBytes`·`dotUploadBytes`는 바이트 합계, `groupWrites`는 그룹 소유 인스턴스의 네 칸 쓰기 횟수다(접힌 틀+글이면 두 번). 빈 버퍼로 줄일 때도 업로드 1회이며 바이트는 0이다. 초기 장면 전체 쓰기는 기존 `sceneUploads`로 구분한다.
+
+1. 큰 뒤 글 카드와 앞 더미, 또는 미리 고른 **50 ID**와 정지 카드에 연결선·펼친 그룹을 넣고 글 몸통 안쪽을 끈다. 순수 이동 단계마다 `sceneBuilds`·`sceneUploads` 증가 0, `gpuBody`·`gpuMoves` 증가, 대량 DOM 승격 0을 본다. 영향받는 선/점/틀이 달라질 때 해당 새 계수가 증가해야 한다. DOM 기준과 좌표·선택·저장·Undo/Redo를 비교하고 1배/4배 각각 5쌍으로 첫 표시와 긴 프레임을 잰다.
+2. 한 끝만 움직이는 선, 무선 짝 Q 곡선, Comfy 포트, 숨긴 선/우회선, 합쳐졌다 갈라지는 끝점, 길이 0과 선이 모두 사라지는 장면에서 옛 선/점 잔상이 없는지 확인한다. 자동/수동/접힌/잠긴 그룹, 일부 멤버 이탈, rect ∪ 멤버로 늘고 줄어드는 틀을 비교한다. 실제 소속 변경/선택 확정의 재구성 1회는 별도로 센다.
+3. Esc·blur·바로 다음 끌기·줌 뒤 놓기·씬 전환·외부 내용/잠금/삭제를 확인한다. 옛 자리로 번쩍이거나 이동량이 두 번 적용되지 않아야 하며, 놓은 뒤 hover/포트/경로 판정은 새 좌표를 따라야 한다. 외부 모습 변경은 재구성 1회를 허용한다.
+4. 스포트라이트·유지 중인 DOM과의 혼합·그룹 머리/범위 선택은 이번 GPU 몸통 성능 통과 대상으로 세지 않는다. 기존 캐럿/더블클릭·K 8/9·브라우저 Undo/Redo와 표시 프레임 확인도 총괄의 관문 판정에 남는다.
+
 ## 5차 준비 — dev 합침
 
 기준 `800c558e` + dev `b906057c`의 진행 중 merge. owner: Codex(충돌 해결) · reviewer: Claude(병합·실측 대기) · status: 완료(충돌 해결·자동 확인) · updated: 2026-12-11. touched_paths는 아래 8파일과 이 인계 기록이다. `git add`·커밋·merge continue/abort는 실행하지 않았다. 파일의 충돌 표식은 0이며 index의 `UU` 8개는 총괄의 add를 기다린다.
