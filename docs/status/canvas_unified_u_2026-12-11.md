@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 Claude 253fe24d PASS(총괄 전달), 낮음 2건 반영 후 재확인 대기
+reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 Claude 253fe24d PASS → 낮음 2건 반영(c327b6c6) 재확인 PASS
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
@@ -775,3 +775,23 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --config
 - 재현: `gpuBoardFrame.test.tsx`의 `U5 review clears hover once...` 초기 4조건 모두 기존 코드에서 실패했다(올림 해제 알림/색 초기화 없음). 최신 아틀라스 준비 fixture를 명시하고, 끌기 이벤트의 `buttons: 1` 누락으로 생긴 누름 유지 시험 실패 1건을 보정했다. 최종 5조건(올림만/누름/끌기/초점/조합)은 통과: 올림만 있던 DOM 해제, 유지 대상의 **동일 DOM 객체·초점·입력 보존**, 해제 1회, 끄는 중 판 측정·모델 업로드 호출 0, 놓은 뒤 포인터가 멈춰 있어도 올림이 남지 않음을 확인했다. GPU만 켠 판의 기존 기대값은 유지했다.
 - 검증: 관련 7파일 **494 통과·0 실패**; 최종 전체 674파일 **11,135 통과·0 실패·11 건너뜀**. build(타입 검사 포함), lint:architecture, check_code_map 모두 exit 0(기존 큰 chunk 경고만). 변경 4파일 CR 0·`git diff --check` 통과·stage 0. 원시 로그는 승인된 임시 폴더의 `u5-review-red.log`, `u5-review-frame.log`, `u5-review-related.log`, `u5-review-full.log`, `u5-review-build.log`, `u5-review-lint.log`다. 신규 파일/의존성 없음; graft는 앞선 실행 정책 차단을 우회하지 않았다.
 - 자기 검토: 조작 진입마다 한 번만 해제하고 비활성으로 돌아오면 감지를 초기화한다. 표식 끔/GPU만 켬 경로와 `startSceneResultDrag()`는 수정하지 않았다. **실제 브라우저 깜빡임·2,000장 CPU 4배 성능 재측정은 미실시**이며 총괄의 격리 앱 확인에 남긴다. 독립 리뷰 재확인도 아직 받지 않았다. 코드 묶음은 `GpuBoard.tsx`·`SceneBoard.tsx`·`gpuBoardFrame.test.tsx`(`fix(canvas): 조작 시작 때 남은 올림만 해제`), 기록 묶음은 이 파일(`docs(canvas): U5 낮음 리뷰 반영과 검증 기록`). 커밋/stage 없음. 프로젝트 문서에 보존하고 별도 기억/볼트 기록은 만들지 않았다.
+
+### 총괄 확인 (2026-12-12)
+
+- 독립 리뷰: Claude 253fe24d 가 U5(`c31554755`)를 PASS 했다(낮음 2). 낮음 반영(`c327b6c67`)은 재확인 PASS, 새 지적 없음.
+  - 리뷰어가 못 본 범위로 '표 손잡이·그룹 크기 조절 도중 올림만으로 산 표 카드가 내려가는지'를 실측으로 확인하라고 했다.
+- 격리 앱 실측 1 — 2,000장, `c3155475` 빌드, 4회. 4배 카드 한 장 끌기를 하나의 판 대 편집 모드로 비교했다.
+  - 놓친 프레임 33~50 대 95~152
+  - 50ms 넘는 프레임 2~7 대 16~23
+  - 최대 멈춤 100~184ms 대 217~250ms
+  - 33ms 넘는 프레임 23~26 대 21~25
+  - 하나의 판은 잠김 0, 재구성·업로드 0, 끄는 동안 DOM 1~2장이다.
+  - 화면 끌기의 놓친 프레임은 0~1 대 13~26, 휠은 0~5 대 25~28 이다.
+  - 결과: scratch `g0\out\u5big_*`·`u5drop_*`.
+  - 기준 3 판정 방법 바꾸기(놓친 프레임·50ms 넘음·최대 멈춤 모두 편집 모드 이하)는 Codex 계약 합의 세션 01a26344 가 동의했다. Jay 확인 대기(설계 기록 `dd1250b4c`).
+- 격리 앱 실측 2 — U1 새 조작, `c327b6c6` 빌드, 1배·4배, 두 판.
+  - 다시 잇기·가위·줄 맞추기·표 입력·지우개의 저장 결과와 되돌리기가 같다.
+  - 표 손잡이 크기 조절: 폭 300→396, 열 100→132, 되돌리기 300 으로 두 판이 같다. 하나의 판은 끄는 동안 재구성·업로드 0 이다.
+  - 그룹 크기 조절은 이 장면에 없다.
+  - 결과: scratch `g0\out\u5u1_*`.
+- U5 뒤 남은 비용(압축 안 한 `c3155475` 프로파일): 앱 코드는 함수 하나당 2% 이하로 퍼져 있고, 브라우저 자체 일(`(program)`)이 51~59% 다.
