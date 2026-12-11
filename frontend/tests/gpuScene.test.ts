@@ -368,3 +368,17 @@ it("U8 unified drawing uses the precise curve while the legacy renderer keeps 16
   expect(precise.lines[0].points).toEqual(new Float32Array(flattenPath(input.lines[0].d, 16, .5)));
   expect(buildGpuConnections({ ...input, curveTolerance: .5 }, precise).lines[0]).toBe(precise.lines[0]);
 });
+
+it("U8b non-finite adaptive cubic emits its endpoint without subdivision", () => {
+  expect(flattenPath("M 0 0 C NaN 1 2 3 4 5", 16, .5)).toEqual([0, 0, 4, 5]);
+  expect(flattenPath("M 0 0 Q Infinity 1 4 5", 16, .5)).toEqual([0, 0, 4, 5]);
+});
+
+it("U8b connection identities survive insertion and legacy no-id append stays valid", () => {
+  const a = { id: "a", d: "M 0 0 C 5 0 5 10 10 10", cls: "scene-edge" }, b = { ...a, id: "b", d: "M 0 20 L 10 20" };
+  const first = buildGpuConnections({ lines: [a], dots: [], curveTolerance: .5 });
+  const next = buildGpuConnections({ lines: [b, a], dots: [], curveTolerance: .5 }, first);
+  expect(next.lines[1]).toBe(first.lines[0]);
+  const old = buildGpuConnections({ lines: [{ d: a.d, cls: a.cls }], dots: [] });
+  expect(buildGpuConnections({ lines: [a, b].map(({ d, cls }) => ({ d, cls })), dots: [] }, old).lines).toHaveLength(2);
+});

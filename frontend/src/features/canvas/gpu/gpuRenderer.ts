@@ -10,7 +10,7 @@ export interface GpuCardInstance { id: string; x: number; y: number; w: number; 
   inputCounts?: BoardDrawRules["inputCounts"]; renderBar?: BoardDrawRules["renderBar"] }
 // 굵기·대시·점 반지름은 월드 단위다 — DOM 의 연결선 SVG·끝 점이 카메라 층 안에 있어 배율에 따라 같이 굵어지고 가늘어진다.
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
-export interface GpuLine { points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
+export interface GpuLine { id?: string; points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
 // under = 딸린 카드보다 먼저(밑에) 그린다 — 떠오른 카드의 그림자
 export interface GpuRect { previewBorder?: { on: GpuColor; off: GpuColor }; group?: string; x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean; minScreenScale?: number }
 // hideLow = 25% 이하 단순화에서 숨기는 조각(GpuBoard 가 setScene 전에 거른다)
@@ -285,6 +285,19 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let dotCount = 0;
     let lineData = new Float32Array(), dotData = new Float32Array();
     let connectionLines: GpuLine[] = [], connectionDots: GpuDot[] = [], lineParts: Float32Array[] = [];
+    type LinePage = { buffer: WebGLBuffer; vao: WebGLVertexArrayObject; free: Range[] };
+    type LineSlot = { page: LinePage; start: number; count: number; used: number; line?: GpuLine };
+    const linePages: LinePage[] = [], lineSlots = new Map<string, LineSlot>();
+    const packedLines = new WeakMap<GpuLine, Float32Array>();
+    let lineDrawRanges: { page: LinePage; start: number; count: number }[] | null = null;
+    const lineCapacity = (length: number) => 78 * 2 ** Math.ceil(Math.log2(Math.max(1, length / 78)));
+    const releaseLine = (slot: LineSlot) => {
+      const free = slot.page.free;
+      free.push({ start: slot.start, count: slot.count }); free.sort((a, b) => a.start - b.start);
+      for (let i = free.length - 1; i > 0; i--) if (free[i - 1].start + free[i - 1].count === free[i].start) {
+        free[i - 1].count += free[i].count; free.splice(i, 1);
+      }
+    };
     const groupRanges = new Map<string, number[]>();
     const groupBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
     let previewRanges: Range[] | null = null;
@@ -501,8 +514,12 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       setConnections(lines, dots, incremental = false) {
         const counts = { lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 };
         if (dead || contextLost) return counts;
+        const lineIds = incremental ? new Set(lines.map(line => line.id)) : undefined;
+        const slotted = !!lineIds && lineIds.size === lines.length && !lineIds.has(undefined) && !lineIds.has("") && (!!lines.length || !!linePages.length);
         const parts = lines.map((line, index) => {
-          if (incremental && line === connectionLines[index]) return lineParts[index];
+          const cached = slotted ? packedLines.get(line) : undefined;
+          if (cached) return cached;
+          if (!slotted && incremental && line === connectionLines[index]) return lineParts[index];
           const vertices: number[] = [];
           let distance = 0;
           for (let i = 2; i + 1 < line.points.length; i += 2) {
@@ -516,26 +533,80 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             }
             distance += length;
           }
-          return new Float32Array(vertices);
+          const part = new Float32Array(vertices);
+          if (slotted) packedLines.set(line, part);
+          return part;
         });
         const size = parts.reduce((sum, part) => sum + part.length, 0);
-        if (incremental && lineData.length === size && parts.length === lineParts.length && parts.every((part, i) => part.length === lineParts[i].length)) {
-          g.bindBuffer(g.ARRAY_BUFFER, lineBuffer);
-          let offset = 0;
-          parts.forEach((part, i) => {
-            if (part !== lineParts[i]) {
-              lineData.set(part, offset);
-              g.bufferSubData(g.ARRAY_BUFFER, offset * 4, part);
-              counts.lineUploads++; counts.lineUploadBytes += part.byteLength;
+        if (slotted) {
+          for (const [id, slot] of lineSlots) if (!lineIds!.has(id)) { releaseLine(slot); lineSlots.delete(id); }
+          lineDrawRanges = [];
+          lines.forEach((line, i) => {
+            const part = parts[i];
+            let slot = lineSlots.get(line.id!);
+            if (slot && part.length > slot.count) { releaseLine(slot); lineSlots.delete(line.id!); slot = undefined; }
+            if (!slot) {
+              const count = lineCapacity(part.length);
+              let page = linePages.find(page => page.free.some(range => range.count >= count));
+              if (!page) {
+                const first = !linePages.length;
+                const capacity = first ? Math.max(4096 * 78, Math.ceil(parts.reduce((n, p) => n + lineCapacity(p.length), 0) * 1.5 / 78) * 78)
+                  : Math.max(4096 * 78, count * 2);
+                page = { buffer: first ? lineBuffer : buffer(), vao: first ? lineVao : vao(), free: [{ start: 0, count: capacity }] };
+                g.bindVertexArray(page.vao); g.bindBuffer(g.ARRAY_BUFFER, page.buffer);
+                if (!first) {
+                  attribute(0, 2, 13, 0); attribute(1, 2, 13, 2); attribute(2, 3, 13, 4);
+                  attribute(3, 4, 13, 7); attribute(4, 1, 13, 11); attribute(5, 1, 13, 12);
+                }
+                // Exhausted spare space grows a separate page, never reallocates or shifts existing lines.
+                g.bufferData(g.ARRAY_BUFFER, capacity * 4, g.DYNAMIC_DRAW);
+                counts.lineUploads++; counts.lineUploadBytes += capacity * 4;
+                g.bindVertexArray(null); linePages.push(page);
+              }
+              const index = page.free.findIndex(range => range.count >= count), range = page.free[index];
+              slot = { page, start: range.start, count, used: count, line: undefined };
+              range.start += count; range.count -= count; if (!range.count) page.free.splice(index, 1);
+              lineSlots.set(line.id!, slot);
             }
-            offset += part.length;
+            if (slot.line !== line) {
+              const upload = new Float32Array(Math.max(slot.used, part.length));
+              upload.set(part); // Zero-area padding clears the previous tail when a curve shrinks.
+              g.bindBuffer(g.ARRAY_BUFFER, slot.page.buffer);
+              g.bufferSubData(g.ARRAY_BUFFER, slot.start * 4, upload);
+              counts.lineUploads++; counts.lineUploadBytes += upload.byteLength;
+              slot.line = line; slot.used = part.length;
+            }
+            const previous = lineDrawRanges![lineDrawRanges!.length - 1];
+            if (previous?.page === slot.page && previous.start + previous.count === slot.start) previous.count += slot.count;
+            else lineDrawRanges!.push({ page: slot.page, start: slot.start, count: slot.count });
           });
         } else {
-          const nextLines = new Float32Array(size);
-          let offset = 0;
-          for (const part of parts) { nextLines.set(part, offset); offset += part.length; }
-          [counts.lineUploads, counts.lineUploadBytes] = uploadChanged(lineBuffer, lineData, nextLines, 6 * 13);
-          lineData = nextLines;
+          if (linePages.length) {
+            for (const page of linePages.slice(1)) {
+              g.deleteBuffer(page.buffer); buffers.splice(buffers.indexOf(page.buffer), 1);
+              g.deleteVertexArray(page.vao); vaos.splice(vaos.indexOf(page.vao), 1);
+            }
+            linePages.length = 0; lineSlots.clear(); lineData = new Float32Array();
+          }
+          lineDrawRanges = null;
+          if (incremental && lineData.length === size && parts.length === lineParts.length && parts.every((part, i) => part.length === lineParts[i].length)) {
+            g.bindBuffer(g.ARRAY_BUFFER, lineBuffer);
+            let offset = 0;
+            parts.forEach((part, i) => {
+              if (part !== lineParts[i]) {
+                lineData.set(part, offset);
+                g.bufferSubData(g.ARRAY_BUFFER, offset * 4, part);
+                counts.lineUploads++; counts.lineUploadBytes += part.byteLength;
+              }
+              offset += part.length;
+            });
+          } else {
+            const nextLines = new Float32Array(size);
+            let offset = 0;
+            for (const part of parts) { nextLines.set(part, offset); offset += part.length; }
+            [counts.lineUploads, counts.lineUploadBytes] = uploadChanged(lineBuffer, lineData, nextLines, 6 * 13);
+            lineData = nextLines;
+          }
         }
         const dotValues = (d: GpuDot) => [d.x - d.r - 1, d.y - d.r - 1, d.r * 2 + 2, d.r * 2 + 2,
           d.r + 1, 2, Number(!!d.hideLow) + (d.dim ? 2 : 0), 0, ...d.fill, ...d.border];
@@ -728,8 +799,13 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         shapeRange(rects, camera);
         if (lineCount) {
           use(lineProgram, camera);
-          g.bindVertexArray(lineVao);
-          g.drawArrays(g.TRIANGLES, 0, lineCount);
+          if (lineDrawRanges) for (const range of lineDrawRanges) {
+            g.bindVertexArray(range.page.vao);
+            g.drawArrays(g.TRIANGLES, range.start / 13, range.count / 13);
+          } else {
+            g.bindVertexArray(lineVao);
+            g.drawArrays(g.TRIANGLES, 0, lineCount);
+          }
         }
         shapeRange(cards, camera);
         if (dotCount) {

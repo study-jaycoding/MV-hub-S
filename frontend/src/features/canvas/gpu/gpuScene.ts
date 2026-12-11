@@ -46,6 +46,7 @@ export function flattenPath(d: string, segments = 16, tolerance?: number): numbe
   const tok = d.replace(/,/g, " ").trim().split(/\s+/);
   const pts: number[] = [];
   const cubic = (ax: number, ay: number, bx: number, by: number, dx: number, dy: number, ex: number, ey: number, depth = 0): void => {
+    if (![ax, ay, bx, by, dx, dy, ex, ey].every(Number.isFinite)) { pts.push(ex, ey); return; }
     const distance = (x: number, y: number) => {
       const vx = ex - ax, vy = ey - ay, t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy || 1)));
       return Math.hypot(x - ax - t * vx, y - ay - t * vy);
@@ -154,7 +155,7 @@ export interface GpuSceneInput {
   offServer: ReadonlySet<string>;
   listKind: (cardId: string) => string | null;
   /** 연결선 — path 와 .scene-edge 클래스 문자열(DOM SVG 와 같은 계산) */
-  lines: ReadonlyArray<{ d: string; cls: string }>;
+  lines: ReadonlyArray<{ id?: string; d: string; cls: string }>;
   /** 연결선 끝 점 — 좌표와 .scene-dot 클래스 */
   dots: ReadonlyArray<{ x: number; y: number; cls: string }>;
   groups: readonly GpuSceneGroup[];
@@ -572,10 +573,12 @@ type Connections = { lines: GpuLine[]; dots: GpuDot[] };
 const connectionSources = new WeakMap<Connections, ConnectionInput>();
 export function buildGpuConnections(input: ConnectionInput, previous?: Connections): Connections {
   const before = previous && connectionSources.get(previous);
-  const lines: GpuLine[] = input.lines.map(({ d, cls }, i) => {
-    if (before?.curveTolerance === input.curveTolerance && before?.lines[i]?.d === d && before.lines[i].cls === cls) return previous!.lines[i];
+  const oldIds = input.curveTolerance && before ? new Map(before.lines.map((line, i) => [line.id, i])) : undefined;
+  const lines: GpuLine[] = input.lines.map(({ id, d, cls }, index) => {
+    const i = id && oldIds ? oldIds.get(id) : index;
+    if (before && i !== undefined && before.curveTolerance === input.curveTolerance && before.lines[i]?.id === id && before.lines[i]?.d === d && before.lines[i].cls === cls) return previous!.lines[i];
     const st = edgeStyle(cls);
-    return { points: new Float32Array(flattenPath(d, 16, input.curveTolerance)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
+    return { ...(input.curveTolerance && id ? { id } : {}), points: new Float32Array(flattenPath(d, 16, input.curveTolerance)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
   });
   const dots: GpuDot[] = input.dots.map((p, i) => before?.dots[i]?.x === p.x && before.dots[i].y === p.y && before.dots[i].cls === p.cls
     ? previous!.dots[i] : ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),

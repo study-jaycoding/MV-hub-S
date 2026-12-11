@@ -1319,3 +1319,81 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(callbacks).toHaveLength(0);
   });
 });
+
+
+it.each([1, 8])("U8b %i changing long lines and edge add/remove only upload their slots", async moving => {
+  const { buildGpuConnections } = await import("../src/features/canvas/gpu/gpuScene");
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  let paths = Array.from({ length: 780 }, (_, i) => ({ id: `e${i}`, d: `M 284 440 C 5570 440, 5570 ${10520+i}, 10856 ${10520+i}`, cls: "scene-edge" }));
+  let geometry = buildGpuConnections({ lines: paths, dots: [], curveTolerance: .5 });
+  renderer.setScene({ ...s, ...geometry }, true);
+  const sizes = new Set<number>();
+  for (const y of [1000, 3000, 18000, 400, 24000, 10520]) {
+    paths = paths.map((path, i) => i >= 12 && i < 12 + moving ? { ...path, d: `M 284 440 C 5570 440, 5570 ${y}, 10856 ${y}` } : path);
+    geometry = buildGpuConnections({ lines: paths, dots: [], curveTolerance: .5 }, geometry);
+    sizes.add(geometry.lines[12].points.length);
+    h.call("bufferData").mockClear(); void h.gl.bufferSubData; h.call("bufferSubData").mockClear();
+    const writes = renderer.setConnections(geometry.lines, [], true);
+    expect.soft(h.call("bufferData")).not.toHaveBeenCalled();
+    expect.soft(writes.lineUploadBytes).toBeLessThanOrEqual(moving * 512 * 6 * 13 * 4);
+    expect.soft(writes.lineUploads).toBeLessThanOrEqual(moving * 2);
+  }
+  expect(sizes.size).toBeGreaterThan(2);
+  for (const next of [paths.filter(path => path.id !== "e3"), [...paths, { id: "new", d: "M 0 0 C 10 0, 10 10, 20 10", cls: "scene-edge" }]]) {
+    geometry = buildGpuConnections({ lines: next, dots: [], curveTolerance: .5 }, geometry);
+    h.call("bufferData").mockClear();
+    const writes = renderer.setConnections(geometry.lines, [], true);
+    expect.soft(h.call("bufferData")).not.toHaveBeenCalled();
+    expect.soft(writes.lineUploadBytes).toBeLessThanOrEqual(moving * 512 * 6 * 13 * 4);
+    expect.soft(writes.lineUploads).toBeLessThanOrEqual(3);
+  }
+  renderer.destroy();
+});
+
+
+it("U8b slot relocation, reuse, reordering and overflow draw exactly the full-upload vertices", () => {
+  const h = fakeGl();
+  const data = new Map<unknown, Float32Array>(), vaoBuffers = new Map<unknown, unknown>();
+  let bound: unknown, vao: unknown, drawn: number[] = [];
+  h.gl.bindBuffer(h.gl.ARRAY_BUFFER, null); h.call("bindBuffer").mockImplementation((_target, buffer) => { bound = buffer; });
+  h.gl.bindVertexArray(null); h.call("bindVertexArray").mockImplementation(value => { vao = value; });
+  h.gl.vertexAttribPointer(0, 2, h.gl.FLOAT, false, 52, 0);
+  h.call("vertexAttribPointer").mockImplementation((_index, _size, _type, _normalized, stride) => { if (stride === 52) vaoBuffers.set(vao, bound); });
+  h.gl.bufferData(h.gl.ARRAY_BUFFER, 0, h.gl.DYNAMIC_DRAW);
+  h.call("bufferData").mockImplementation((_target, value) => data.set(bound, typeof value === "number" ? new Float32Array(value / 4) : new Float32Array(value)));
+  h.gl.bufferSubData(h.gl.ARRAY_BUFFER, 0, new Float32Array());
+  h.call("bufferSubData").mockImplementation((_target, offset, values) => data.get(bound)!.set(values, offset / 4));
+  h.gl.drawArrays(h.gl.TRIANGLES, 0, 0);
+  h.call("drawArrays").mockImplementation((_mode, first, count) => {
+    const values = data.get(vaoBuffers.get(vao)); if (!values) return;
+    for (let i = first * 13; i < (first + count) * 13; i += 13)
+      if (values[i + 6]) drawn.push(...values.subarray(i, i + 13)); // only zero-width slot padding is omitted
+  });
+  const renderer = createGpuRenderer(h.canvas)!, base = scene();
+  const line = (id: string, segments: number) => ({ ...base.lines[0], id,
+    points: new Float32Array(Array.from({ length: segments + 1 }, (_, i) => [i * 3, i % 3]).flat()) });
+  const a = line("a", 2), b = line("b", 3), c = line("c", 4);
+  const compare = (lines: typeof base.lines) => {
+    drawn = []; renderer.draw(camera, () => null);
+    const full = fakeGl(), other = createGpuRenderer(full.canvas)!;
+    other.setScene({ ...base, lines, cards: [] });
+    const expected = full.call("bufferData").mock.calls.map(call => call[1]).find(value => value instanceof Float32Array && value.length && value.length % 78 === 0);
+    expect(drawn).toEqual(expected ? [...expected] : []);
+    other.destroy();
+  };
+  renderer.setScene({ ...base, lines: [a, b, c] }, true); compare([a, b, c]);
+  const grown = line("a", 90);
+  for (const lines of [[grown, b, c], [grown, c], [c, line("new", 1), grown], [c, a]]) {
+    h.call("bufferData").mockClear();
+    renderer.setConnections(lines, [], true); expect(h.call("bufferData")).not.toHaveBeenCalled(); compare(lines);
+  }
+  const huge = line("huge", 3500); h.call("bufferData").mockClear();
+  renderer.setConnections([c, a, huge], [], true);
+  expect(h.call("bufferData")).toHaveBeenCalledTimes(1); // spare page exhausted: a new page only
+  compare([c, a, huge]);
+  renderer.setConnections([], [], true); compare([]);
+  renderer.setScene(base); // leaving unified mode also releases overflow pages
+  renderer.destroy();
+  expect(h.call("deleteBuffer").mock.calls.length).toBe(h.call("createBuffer").mock.calls.length);
+  expect(h.call("deleteVertexArray").mock.calls.length).toBe(h.call("createVertexArray").mock.calls.length);
+});

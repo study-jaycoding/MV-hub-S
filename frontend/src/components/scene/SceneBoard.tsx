@@ -4445,7 +4445,7 @@ export function SceneBoard({
   const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
   const gpuConnections = useMemo(() => {
     if (!gpuActive) return { lines: [], dots: [] };
-    const lines: { d: string; cls: string }[] = [];
+    const lines: { id?: string; d: string; cls: string }[] = [];
     const dots = new Map<string, { x: number; y: number; cls: string; on: boolean }>();
     const putDot = (x: number, y: number, cls: string, on: boolean) => {
       const key = x + "," + y;
@@ -4458,7 +4458,7 @@ export function SceneBoard({
       const role = edgeRoles.get(e.id);
       const active = selected.has(e.from) || selected.has(e.to);
       const rest = !!spot && !(spot.hit.has(e.from) && spot.hit.has(e.to));
-      lines.push({ d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) + (rest ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === e.id ? " rw-ghost" : "") });
+      lines.push({ ...(unifiedEnabled ? { id: "edge:" + e.id } : {}), d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) + (rest ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === e.id ? " rw-ghost" : "") });
       const dotCls = "scene-dot" + (active
         ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
           : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
@@ -4468,12 +4468,12 @@ export function SceneBoard({
       if (!rest) { litDots.add(e.x1 + "," + e.y1); litDots.add(e.x2 + "," + e.y2); }
     }
     if (spot) for (const [key, dot] of dots) if (!litDots.has(key)) dot.cls += " spot-rest";
-    for (const t of traceGeometry) lines.push({ d: t.d, cls: "scene-edge trace" });
-    for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
+    for (const t of traceGeometry) lines.push({ ...(unifiedEnabled ? { id: "trace:" + t.id } : {}), d: t.d, cls: "scene-edge trace" });
+    for (const be of edgeGeometry.bridges) lines.push({ ...(unifiedEnabled ? { id: "bridge:" + be.id } : {}), d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
     for (const gb of edgeGeometry.groupBridges)
-      lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === gb.id ? " rw-ghost" : "") });
+      lines.push({ ...(unifiedEnabled ? { id: "group:" + gb.id } : {}), d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === gb.id ? " rw-ghost" : "") });
     return { lines, dots: [...dots.values()] };
-  }, [gpuActive, edgeGeometry, traceGeometry, edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId]);
+  }, [gpuActive, edgeGeometry, traceGeometry, edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId, unifiedEnabled]);
   const gpuGroups = (gpuActive ? groupViews : []).map(({ g, frame, bar }) => {
     const box = g.collapsed ? bar : frame;
     return { id: g.id, ...box, color: g.color ?? null, name: g.name, count: g.cardIds.filter(id => cardsById.has(id)).length,

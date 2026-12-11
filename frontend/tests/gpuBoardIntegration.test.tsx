@@ -1403,7 +1403,7 @@ it("숨긴 카드 우회선과 겹친 끝점의 합침·분리는 현재 기하�
       await flush();
       const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ curveTolerance: .5, lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
       expect(lines.length).toBeGreaterThan(0); expect(lines.every(line => line.dash === 2)).toBe(true);
-      shapes.push(lines);
+      shapes.push(lines.map(line => ({ ...line, id: undefined })));
       if (dx === 0 && shapes.length === 1) fixture.builds.mockClear();
       else if (gpu) expect(fixture.builds).not.toHaveBeenCalled();
     }
@@ -1453,7 +1453,7 @@ it.each([false, true])("고른 접힌 그룹 멤버는 준비 검사에서 제�
     })();
     const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ curveTolerance: .5, lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
     await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
-    results.push({ saved: onChange.mock.calls, group, lines });
+    results.push({ saved: onChange.mock.calls, group, lines: lines.map(line => ({ ...line, id: undefined })) });
     expect(onChange.mock.calls.at(-1)![0].cards.find((c: SceneCard) => c.id === "hidden1").x).toBe(1910);
     if (gpu) { expect(fixture.builds).not.toHaveBeenCalled(); expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1); }
     if (!gpu) { act(() => root.unmount()); root = createRoot(host); }
@@ -1503,7 +1503,7 @@ it.each([1, 50].flatMap(count => ["drop", "Escape", "blur", "pointercancel", "ne
     else if (ending === "blur" || ending === "pointercancel") await act(async () => window.dispatchEvent(new Event(ending)));
     else await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 });
     await flush(); noRebuild();
-    results.push({ saved: onChange.mock.calls, selected: actionRef.current!.selection().cardIds, groups: shape.groups, lines: shape.lines });
+    results.push({ saved: onChange.mock.calls, selected: actionRef.current!.selection().cardIds, groups: shape.groups, lines: shape.lines.map(line => ({ ...line, id: undefined })) });
     if (gpu) {
       expect(window.__mvhubUnifiedProbe).toMatchObject({ gpuBody: ending === "next" ? 2 : 1, forwarded: 0, duplicates: 0 });
       expect(fixture.props!.positions!.get("still")).toEqual({ x: 3400, y: 0 });

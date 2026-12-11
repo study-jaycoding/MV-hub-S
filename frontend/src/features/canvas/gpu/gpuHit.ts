@@ -67,7 +67,7 @@ export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
   }
 }
 
-/** Unified model refresh: preserve spatial buckets for unchanged bodies; complex extra-area changes use the full path. */
+/** Mutates previous boxes/buckets in place; callers must own the index. Extra-area changes use the full path. */
 export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: readonly HitBox[], positions?: ReadonlyMap<string, { x: number; y: number }>): HitIndex {
   const next = boxes.map(box => {
     const point = positions?.get(box.id);
