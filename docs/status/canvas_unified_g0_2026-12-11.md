@@ -4,6 +4,20 @@
 
 기준 `05b363c3` = 레인 A `30610314` + 레인 S `79ff02fe`. owner: Codex(연결·구현) · reviewer: Claude(독립 리뷰·격리 앱 실측 대기) · status: 검증 중 · updated: 2026-12-11. 정본의 「G0 5차」와 Codex 확정(`01a2632e`) 2·3·4를 따랐다. git add·커밋은 하지 않으며 dev는 읽기만 했다.
 
+### 실측 후 보정 — 놓기 2회·그룹 첫 이동 1회 재구성
+
+기준 `65f7f0e5`. owner: Codex · reviewer: Claude(독립 리뷰·격리 실측 재확인 대기) · status: 검증 중 · updated: 2026-12-11. touched_paths: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/features/canvas/gpu/gpuRenderer.ts`, `frontend/tests/{gpuBoardIntegration.test.tsx,gpuBoardFrame.test.tsx,cardAtlas.test.ts}`, 이 기록. 커밋하지 않았다.
+
+- **원인 확인:** 기존 시험은 `onChange`를 기록만 했다. 실제 앱의 `writeSceneSnapshot`은 스냅샷을 복사하고 `useSceneCoordination`이 새 장면 목록을 `App → SceneBoard(scene, pageScenes)`로 돌려준다. 첫 렌더의 `pageScenes` 새 참조와, 수신 효과가 반영한 `edges` 새 참조가 각각 `gpuBuildContext`를 무효화했다. 부모가 복사된 저장본을 돌려주는 실제 SceneBoard 시험에서 산 DOM 카드·정확히 50 ID GPU 몸통·그룹 머리 모두 놓기 **2/2**(build/model 전달)를 먼저 재현했다. 그룹은 미선택 상태의 첫 이동에서 `selectedGroupIds`가 바뀌어 별도로 **1/1**이었다. 기존 그룹 시험은 먼저 그룹을 골라 이 비용을 놓쳤다.
+- **고침:** 연결선은 하나의 판에서 배열 참조 대신 전체 값으로 비교한다. 페이지 문맥은 실제 Page 카드가 그리는 존재·이름·개수·자식 미리보기 값으로 비교한다. 현재 카드 이동·저장 복사는 무시하되 자식 페이지의 위치/크기/종류/선 변경은 미리보기 모습 변경으로 남긴다. 페이지 미리보기 계산은 내부 카드 위치만 변할 때 재사용한다. 그룹 확정 선택은 기존 선택 미리보기의 부분 쓰기를 재사용하고, 범위 선택 해제 때도 현재 확정 그룹 선택을 복원한다. 새 입력 경로·그룹 이동 정책은 더하지 않았다.
+- **결과:** 세 경로의 누름·이동·놓기 모두 **0/0**, 첫 그룹 선택도 **0/0**. SceneBoard 시험의 model 전달 스파이는 실제 GpuBoard의 `setScene` 효과와 같은 의존값을 센다. 별도 GpuBoard 시험은 선택 부분 쓰기에서 실제 `setScene`·색인·아틀라스 호출 0을, 기록하는 GL 시험은 그룹 틀의 굵기/색 구간만 쓰고 접힌 면·카드 버퍼를 보존함을 확인했다. 페이지 이름·미리보기·카드/생성/자식 수·삭제가 바뀌면 모습 갱신 1회를 확인했다.
+- **되돌리기:** 이미 빈 선택을 다시 만들지 않게 했다. 각 경로에서 undo 10회 + redo 10회 중 처음 카드 선택을 비우는 모습 변경만 1회(그룹만 고른 경로는 0회), 나머지는 0회였다. 다중·그룹의 redo 최종 좌표가 DOM에서도 틀린 기존 문제는 수정하지 않았다.
+- **검증:** 새 부모 회귀 시험은 수정 전 3실패 → 수정 후 3통과. 직접 관련 3파일 243통과, 확대 관련 16파일 650통과·0실패. 전체 `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run`은 **671파일 / 10,871통과·11건너뜀·0실패**. `npm.cmd --prefix frontend run build -- --configLoader native`, `npm.cmd --prefix frontend run lint:architecture`, `python tools/check_code_map.py` 통과(문서의 1,468 경로 중 없는 것 0 / 대상 코드 1,134 중 미기재 0). 변경 6파일 CR 0·`git diff --check` 통과. `powershell -NoProfile -File tools\graft.ps1 build`는 스크립트 실행 정책 `UnauthorizedAccess`로 막혀 build/check 미확인, 우회하지 않았다.
+
+관련 650개는 `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run`에 다음 파일을 지정한 결과다: `tests/{unifiedBoardLifecycle.test.tsx,unifiedBoardInput.test.tsx,gpuMode.test.ts,gpuHit.test.ts,gpuScene.test.ts,gpuBoardFrame.test.tsx,gpuBoardIntegration.test.tsx,gpuReadOnly.test.tsx,cardAtlas.test.ts,sceneZoomReraster.test.tsx,canvasGestureHandles.test.tsx,sceneCardGroupMove.test.tsx,sceneHistoryGesture.test.tsx,sceneTable.test.tsx,sceneMarqueeGeometry.test.tsx,scenePages.test.ts}`(중괄호 목록은 파일 목록 표기이며 PowerShell 명령 문법은 아니다).
+
+**총괄 재측정:** `r5edge` 산 DOM 길·`r5multi` GPU 몸통 길·미선택에서 시작한 `r5group`의 누름/이동/놓기 각각 `sceneBuilds`·`sceneUploads` 증가 0 확인. 그룹 선택 표시 변경은 `selectionPreviewWrites`로 센다. 위치/선은 기존 `gpuMoves`·`groupWrites`·`lineUploads`·`dotUploads` 유지. `r5marquee` 확정/취소 뒤 그룹 선택 표시 복원도 확인한다. 브라우저 시간·픽셀 실측과 독립 리뷰는 총괄에게 남겼다.
+
 ### S 계약과 연결 판단
 
 레인 S의 `sceneMarqueeHits(bounds, { cards, groups }, queryRect?)`와 `geometry: { toCanvas, query, onPreview }`를 그대로 재사용했다. `onPreview(null, null)`은 확정 직전·폐기·언마운트 해제다. S의 `marquee.ts`·`useSceneMarqueeSelection.ts`는 수정하지 않았다.
