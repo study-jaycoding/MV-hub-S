@@ -765,13 +765,48 @@ tr.row-dragover td { box-shadow: inset 0 2px 0 0 var(--accent); }
   background: rgba(255,255,255,0.08); color: var(--text); font-size: 12px; font-weight: 800;
 }
 .mcmp-pxbtn:hover { background: rgba(255,255,255,0.14); }
-.mcmp-pxbtn.on { background: var(--accent); border-color: var(--accent); color: #131416; }
+.mcmp-pxbtn.on { background: var(--px, var(--accent)); border-color: var(--px, var(--accent)); color: #131416; }
 .mcmp-pxbtn svg { display: block; flex: none; }
-.mcmp-sens { display: inline-flex; align-items: center; gap: 8px; margin-left: 4px; font-size: 12px; color: var(--muted); }
-.mcmp-sens input[type="range"] { width: 110px; accent-color: var(--accent); cursor: pointer; }
+/* 칠하는 색(Jay 12-11 C안) — 나눈 단추 본체 + ▾, 위로 뜨는 색 판. --px = 고른 색(.vtl-tot 에 둔다) */
+.mcmp-pxsplit { position: relative; display: inline-flex; }
+.mcmp-pxsplit .mcmp-pxbtn { border-radius: 7px 0 0 7px; }
+.mcmp-pxdot { width: 8px; height: 8px; border-radius: 50%; background: var(--px); flex: none; }
+.mcmp-pxmore {
+  width: 26px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  border: 1px solid rgba(255,255,255,0.12); border-left-color: rgba(0,0,0,0.35); border-radius: 0 7px 7px 0;
+  background: rgba(255,255,255,0.08); color: var(--muted);
+}
+.mcmp-pxmore:hover { background: rgba(255,255,255,0.14); color: var(--text); }
+.mcmp-pxsplit.on .mcmp-pxmore { background: var(--px); border-color: var(--px); border-left-color: rgba(0,0,0,0.25); color: #131416; }
+.mcmp-pxmore svg { display: block; }
+.mcmp-pxpal {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 5; padding: 10px 12px 12px; border-radius: 10px;
+  background: #16171c; border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+}
+.mcmp-pxpal-t { display: block; margin-bottom: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.mcmp-pxpal-row { display: flex; gap: 8px; }
+.mcmp-sw {
+  position: relative; width: 24px; height: 24px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.35);
+}
+.mcmp-sw.on { border-color: #fff; box-shadow: inset 0 0 0 2px #16171c; }
+.mcmp-sw.add {
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  background: rgba(255,255,255,0.1); color: var(--text); font-size: 14px; font-weight: 700; line-height: 1;
+}
+.mcmp-sw.add input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+/* 민감도 5칸(Jay 12-11 시안 v14 2번) — 고른 칸까지 고른 색 28%, 고른 칸은 고른 색(글자 검정) */
+.mcmp-sens { display: inline-flex; align-items: center; gap: 8px; margin-left: 6px; font-size: 12px; color: var(--muted); }
+.mcmp-sens b { color: var(--text); font-weight: 800; }
+.mcmp-sens-steps { display: inline-flex; gap: 3px; padding: 3px; border-radius: 8px; background: rgba(255,255,255,0.06); }
+.mcmp-sens-steps button {
+  width: 30px; height: 22px; padding: 0; border: 0; border-radius: 5px; cursor: pointer;
+  background: rgba(255,255,255,0.07); color: var(--muted); font: 700 11px Consolas, monospace;
+}
+.mcmp-sens-steps button.past { background: color-mix(in srgb, var(--px) 28%, transparent); color: var(--text); }
+.mcmp-sens-steps button.on { background: var(--px); color: #131416; }
+.mcmp-sens-steps button:disabled { opacity: 1; cursor: default; }
 .mcmp-sens.off { opacity: 0.4; }
-.mcmp-sens.off input[type="range"] { cursor: default; }
-.mcmp-sens-v { width: 24px; font: 700 11px Consolas, monospace; color: var(--muted); }
 .mcmp-controls { margin: 6px 14px 0; height: 40px; }
 .mcmp-controls.slim { height: 34px; }
 /* 소리 고르기 — 선 아이콘 단추 + 작은 목록(한 번에 하나) */

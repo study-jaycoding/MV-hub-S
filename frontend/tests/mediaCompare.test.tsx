@@ -218,12 +218,14 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     expect([...out]).toEqual([10, 10, 10, 255, 196, 232, 74, 255, 0, 0, 24, 255]);
     expect(paintChangedPixels(a, b, 30, out)).toBe(0); // 30 은 넘지 않는다 — 민감도를 올리면 큰 변화만
     expect(paintChangedPixels(a, b, 1, out)).toBeCloseTo(2 / 3); // 내리면 작은 차이도
+    paintChangedPixels(a, b, 24, out, [255, 61, 242]); // 칠하는 색을 고르면 그 색(Jay 12-11 C안)
+    expect([...out.slice(4, 8)]).toEqual([255, 61, 242, 255]);
   });
 
   /** jsdom 은 그림을 읽지도 그리지도 못한다 — 그림은 2×1 로 읽힌 셈 치고, 캔버스는 1번·2번 픽셀을 돌려주는 가짜. */
   function fakePixels() {
     const A = [0, 0, 0, 255, 100, 100, 100, 255];
-    const B = [0, 0, 0, 255, 200, 100, 100, 255]; // 오른쪽 픽셀만 빨강 100 차이
+    const B = [0, 0, 0, 255, 130, 100, 100, 255]; // 오른쪽 픽셀만 빨강 30 차이 — 민감도 3칸(24)이면 칠하고 4칸(48)이면 안 칠한다
     vi.stubGlobal("Image", class {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
@@ -248,15 +250,18 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
   const two = (bUrl = "/b.png") => act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: bUrl, name: "b", type: "image" }]} />));
   const overlayOn = () => act(() => ([...host.querySelectorAll("button")].find((b) => b.textContent === "겹쳐 비교") as HTMLButtonElement).click());
 
+  const steps = () => [...host.querySelectorAll<HTMLButtonElement>('.mcmp-sens[role="radiogroup"] [role="radio"]')];
+  const checked = () => steps().map((s) => s.getAttribute("aria-checked") === "true");
+
   it("그림 2장 겹쳐 비교에서만 아래 줄 왼쪽에 단추·민감도 — 켜면 2번 위에 라임, 이름표에 비율, 분할선·꾹은 쉼", async () => {
     const put = fakePixels();
     two();
     expect(host.querySelector(".mcmp-pxbtn")).toBeNull(); // 나란히 보기에는 없다
     overlayOn();
-    const btn = q<HTMLButtonElement>(".mcmp-controls.slim .vtl-tot .mcmp-pxbtn");
-    const range = q<HTMLInputElement>('.mcmp-sens input[aria-label="민감도"]');
-    expect([btn.textContent, range.value, range.disabled]).toEqual(["Show Changed Pixels", "24", true]); // 꺼져 있으면 민감도는 흐리고 못 누름
-    expect(btn.nextElementSibling?.classList.contains("mcmp-sens")).toBe(true); // 민감도 바로 왼쪽
+    const btn = q<HTMLButtonElement>(".mcmp-controls.slim .vtl-tot .mcmp-pxsplit .mcmp-pxbtn");
+    // 민감도 = 5칸(8·16·24·48·80, Jay 12-11 시안 v14 2번) — 처음 3칸. 꺼져 있으면 흐리고 못 누름
+    expect([btn.textContent, steps().map((s) => s.textContent).join(""), checked(), steps()[2].disabled]).toEqual(["Show Changed Pixels", "12345", [false, false, true, false, false], true]);
+    expect(btn.parentElement!.nextElementSibling?.classList.contains("mcmp-sens")).toBe(true); // 민감도 바로 왼쪽
     act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
     act(() => btn.click());
     expect(q(".mcmp-ovchip").textContent).toBe("다른 곳 찾는 중");
@@ -266,17 +271,59 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     expect(host.querySelector(".cmp-imgwipe canvas.mcmp-diff")).not.toBeNull();
     expect(host.querySelector(".cmp-abline")).toBeNull(); // 흰 선은 숨는다
     expect([...host.querySelectorAll<HTMLButtonElement>(".mcmp-ovbtn")].map((b) => b.disabled)).toEqual([true, true]);
-    expect([btn.getAttribute("aria-pressed"), range.disabled]).toEqual(["true", false]);
-    act(() => {
-      // React 가 지켜보는 값 칸을 건너뛰지 않게 원래 setter 로 넣고 input 을 낸다
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "100");
-      range.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(q(".mcmp-ovchip").textContent).toBe("2번이 1번과 다른 곳 0.0%"); // 100 차이는 문턱 100 을 넘지 않는다
+    expect([btn.getAttribute("aria-pressed"), steps()[2].disabled]).toEqual(["true", false]);
+    expect(steps().map((s) => s.className)).toEqual(["past", "past", "on", "", ""]); // 고른 칸까지 옅게, 고른 칸은 꽉
+    act(() => steps()[3].click());
+    expect(q(".mcmp-ovchip").textContent).toBe("2번이 1번과 다른 곳 0.0%"); // 4칸 = 48 — 30 차이는 넘지 않는다
+    act(() => steps()[3].focus());
+    key("ArrowLeft", steps()[3]); // ←→ 로도 고른다 — 초점도 따라간다
+    expect([checked(), document.activeElement === steps()[2], q(".mcmp-ovchip").textContent]).toEqual([[false, false, true, false, false], true, "2번이 1번과 다른 곳 50.0%"]);
     act(() => btn.click()); // 다시 누르면 흰 선 비교로
     expect(host.querySelector("canvas.mcmp-diff")).toBeNull();
     expect(q(".mcmp-ovchip").textContent).toBe("A 1번");
     expect([...host.querySelectorAll<HTMLButtonElement>(".mcmp-ovbtn")].map((b) => b.disabled)).toEqual([false, false]);
+  });
+
+  it("▾ 색 판(Jay 12-11 C안) — 고르면 다시 읽지 않고 바로 그 색 · 이 PC 에 기억 · 끄면 색 점 · 바깥 누름·Esc 로 닫힘(Esc 는 창보다 먼저)", async () => {
+    const put = fakePixels();
+    const onClose = vi.fn();
+    act(() => root.render(<VideoCompareModal onClose={onClose} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }]} />));
+    overlayOn();
+    const tot = () => q(".mcmp-controls .vtl-tot");
+    const more = () => q<HTMLButtonElement>('.mcmp-pxmore[aria-label="칠하는 색"]');
+    expect([tot().style.getPropertyValue("--px"), !!host.querySelector(".mcmp-pxbtn .mcmp-pxdot")]).toEqual(["#c4e84a", true]); // 기본 라임 · 꺼져 있으면 글자 옆 색 점
+    act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
+    await flush();
+    expect(host.querySelector(".mcmp-pxbtn .mcmp-pxdot")).toBeNull(); // 켜면 단추 자체가 고른 색
+    act(() => more().click());
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect([...host.querySelectorAll(".mcmp-pxpal .mcmp-sw")].map((s) => s.getAttribute("aria-label") ?? s.getAttribute("title"))).toEqual(["라임", "자홍", "빨강", "하늘", "노랑", "흰색", "직접 고르기"]);
+    act(() => q<HTMLButtonElement>('.mcmp-pxpal [aria-label="자홍"]').click());
+    // 같은 act 안에서 바로 — 그림을 다시 읽으면(비동기) 여기서 아직 '찾는 중'이다
+    expect([put.at(-1), q(".mcmp-ovchip").textContent]).toEqual([[0, 0, 0, 255, 255, 61, 242, 255], "2번이 1번과 다른 곳 50.0%"]);
+    expect([host.querySelector(".mcmp-pxpal"), localStorage.getItem("cmpDiffColor"), tot().style.getPropertyValue("--px")]).toEqual([null, "#ff3df2", "#ff3df2"]);
+    act(() => more().click());
+    const custom = q<HTMLInputElement>('.mcmp-pxpal input[type="color"][aria-label="직접 고르기"]');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(custom, "#123456");
+      custom.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([put.at(-1), localStorage.getItem("cmpDiffColor")]).toEqual([[0, 0, 0, 255, 0x12, 0x34, 0x56, 255], "#123456"]);
+    act(() => { q(".mcmp-pxpal-t").dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    expect(host.querySelector(".mcmp-pxpal")).not.toBeNull(); // 판 안을 누르면 그대로
+    act(() => { document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
+    expect(host.querySelector(".mcmp-pxpal")).toBeNull(); // 바깥을 누르면 닫힘
+    act(() => more().click());
+    key("Escape");
+    expect([host.querySelector(".mcmp-pxpal"), onClose.mock.calls.length]).toEqual([null, 0]); // Esc 는 색 판부터
+    key("Escape");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() => steps()[4].click());
+    // 다시 열면 색은 그대로(이 PC 에 기억), 민감도는 늘 3칸
+    act(() => root.render(<div />));
+    two();
+    overlayOn();
+    expect([tot().style.getPropertyValue("--px"), checked()]).toEqual(["#123456", [false, false, true, false, false]]);
   });
 
   it("못 읽는 그림이면 안내하고, 나란히로 가면 꺼진다 · 영상 겹쳐 비교에는 없다", async () => {

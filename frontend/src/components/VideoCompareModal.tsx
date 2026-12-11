@@ -49,21 +49,27 @@ const AB_FIRST = 4; // A–B 를 켜면 지금 위치부터 이만큼(초)
 const AB_MIN = 0.1; // 구간 최소 길이
 const LANE_H = 38; // 재생바 영상 한 줄 높이(px)
 
-const DIFF_LIME = [196, 232, 74] as const; // 앱 라임(--accent #c4e84a)
-const DIFF_DEFAULT = 24; // 민감도 기본 — 생성 그림의 눈에 안 보이는 압축·노이즈 차이는 칠하지 않는다
+// 바뀐 곳 칠하는 색(Jay 12-11 C안) — 기본 = 앱 라임(--accent). 고른 색은 이 PC 에 기억(DIFF_COLOR_KEY).
+const DIFF_LIME = "#c4e84a";
+const DIFF_COLORS = [["라임", DIFF_LIME], ["자홍", "#ff3df2"], ["빨강", "#ff4d4f"], ["하늘", "#3dd9ff"], ["노랑", "#ffd43b"], ["흰색", "#ffffff"]] as const;
+const DIFF_COLOR_KEY = "cmpDiffColor";
+// 민감도 5칸(Jay 12-11 시안 v14 2번) — 기본 3칸 = 24: 생성 그림의 눈에 안 보이는 압축·노이즈 차이는 칠하지 않는다. 열 때마다 3칸.
+const SENS_STEPS = [8, 16, 24, 48, 80];
+const SENS_DEFAULT = 2;
 // shortcut: 긴 변 2048px 로 줄여 비교한다(4K 도 수십 ms). 1px 짜리 차이를 놓친다는 말이 나오면 원본 크기·작업자 스레드로.
 const DIFF_MAX_SIDE = 2048;
+const hexRgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
-/** 같은 크기 RGBA 두 장 — 채널 차이 최댓값이 threshold 를 넘는 픽셀만 라임, 나머지는 b 그대로 out 에 칠하고 바뀐 비율(0~1)을 돌려준다. */
-export function paintChangedPixels(a: Uint8ClampedArray, b: Uint8ClampedArray, threshold: number, out: Uint8ClampedArray): number {
+/** 같은 크기 RGBA 두 장 — 채널 차이 최댓값이 threshold 를 넘는 픽셀만 rgb 로, 나머지는 b 그대로 out 에 칠하고 바뀐 비율(0~1)을 돌려준다. */
+export function paintChangedPixels(a: Uint8ClampedArray, b: Uint8ClampedArray, threshold: number, out: Uint8ClampedArray, rgb: readonly number[] = hexRgb(DIFF_LIME)): number {
   let changed = 0;
   for (let i = 0; i < b.length; i += 4) {
     const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
     const hit = d > threshold;
     if (hit) changed++;
-    out[i] = hit ? DIFF_LIME[0] : b[i];
-    out[i + 1] = hit ? DIFF_LIME[1] : b[i + 1];
-    out[i + 2] = hit ? DIFF_LIME[2] : b[i + 2];
+    out[i] = hit ? rgb[0] : b[i];
+    out[i + 1] = hit ? rgb[1] : b[i + 1];
+    out[i + 2] = hit ? rgb[2] : b[i + 2];
     out[i + 3] = 255;
   }
   return b.length ? changed / (b.length / 4) : 0;
@@ -168,9 +174,36 @@ export function VideoCompareModal({
   const lanesRef = useRef<HTMLDivElement>(null);
   const [tileDrag, setTileDrag] = useState<{ from: number; to: number; x: number } | null>(null); // from·to = 자리, x = 놓일 선(칸 줄 기준 px)
   const [laneDrag, setLaneDrag] = useState<{ i: number; k: number } | null>(null); // i = 끄는 영상(원래 순번), k = 끼울 줄 자리
-  // Show Changed Pixels — 그림 2장 겹쳐 비교에서만(Jay 12-11 시안 v12). 켜면 2번 위에 1번과 다른 픽셀만 라임.
+  // Show Changed Pixels — 그림 2장 겹쳐 비교에서만(Jay 12-11 시안 v12). 켜면 2번 위에 1번과 다른 픽셀만 고른 색으로.
   const [diffOn, setDiffOn] = useState(false);
-  const [sens, setSens] = useState(DIFF_DEFAULT);
+  const [sensStep, setSensStep] = useState(SENS_DEFAULT);
+  const sens = SENS_STEPS[sensStep];
+  const [diffColor, setDiffColor] = useState(() => {
+    try {
+      const c = localStorage.getItem(DIFF_COLOR_KEY);
+      return c && /^#[0-9a-f]{6}$/i.test(c) ? c : DIFF_LIME;
+    } catch {
+      return DIFF_LIME;
+    }
+  });
+  const pickColor = (c: string) => {
+    setDiffColor(c);
+    try {
+      localStorage.setItem(DIFF_COLOR_KEY, c);
+    } catch {
+      /* 스토리지 차단 환경 — 기억만 건너뛴다 */
+    }
+  };
+  const [colorOpen, setColorOpen] = useState(false); // ▾ 색 판
+  const pxSplitRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!colorOpen) return;
+    const away = (e: PointerEvent) => {
+      if (!pxSplitRef.current?.contains(e.target as Node)) setColorOpen(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [colorOpen]);
   const [diff, setDiff] = useState<{ state: "busy" | "ready" | "fail"; ratio: number }>({ state: "busy", ratio: 0 });
   const diffCanvasRef = useRef<HTMLCanvasElement>(null);
   const diffPixelsRef = useRef<{ a: ImageData; b: ImageData } | null>(null);
@@ -380,6 +413,8 @@ export function VideoCompareModal({
       const formEl = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
       // push 단추의 누름 키는 지나가게 둔다 — 여기서 멈추면 단추에 닿지 않는다. 그 단추가 받아 거기서 멈춘다(아래 onKeyDown).
       if (t && t === pushRef.current && isPushKey(e.key)) return;
+      // 민감도 칸의 ←→ 도 지나가게 — 칸 묶음(radiogroup)이 받아 거기서 멈춘다(아래 onKeyDown).
+      if (t?.closest?.(".mcmp-sens") && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
       // Esc 는 막지 않는다 — 아래 useWindowEscape(겹)가 겹 순서대로 맡는다.
       if (formEl || e.key === "Escape") return;
       // 단추에 초점이 있으면 Space·Enter 는 그 단추를 누른다(브라우저 기본) — 단축키로 가로채지 않는다.
@@ -391,8 +426,8 @@ export function VideoCompareModal({
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   // 라이트박스 먼저 닫기. 맨 위일 때 Esc 를 삼킨다. 겹은 앱의 틀(LazyModalShell)이 연 순간에 쥔 것을 쓴다(lib/useEscapeClose).
-  //  고르기 단계면 Esc = 고르기 취소(나란히로).
-  useWindowEscape(() => (zoom ? setZoom(null) : picking ? setPickState(null) : onClose()), true, true);
+  //  고르기 단계면 Esc = 고르기 취소(나란히로). 색 판이 떠 있으면 색 판부터.
+  useWindowEscape(() => (zoom ? setZoom(null) : colorOpen && canDiff ? setColorOpen(false) : picking ? setPickState(null) : onClose()), true, true);
 
   // 와이프용 이미지 로드 실패 → 검증된 대체(썸네일)로 1회만 교체(컬럼 표시와 동일 규칙).
   const wipeFallback = (v: CompareVideo) => (e: SyntheticEvent<HTMLImageElement>) => {
@@ -415,6 +450,7 @@ export function VideoCompareModal({
     setSplitX(0.5);
     setPushHeld(false);
     setDiffOn(false);
+    setColorOpen(false);
     setPickState(null);
   };
   // 3장 이상 — [겹쳐 비교] = 고르기 단계. 칸을 누를 때마다 고르거나 풀고, 2장째를 고르는 순간 겹쳐 비교(첫 장 = A).
@@ -459,7 +495,7 @@ export function VideoCompareModal({
       .catch(() => { if (live) setDiff({ state: "fail", ratio: 0 }); });
     return () => { live = false; };
   }, [showDiff, diffA?.url, diffB?.url]); // eslint-disable-line react-hooks/exhaustive-deps -- 주소가 같으면 다시 읽지 않는다
-  // 읽어 둔 픽셀을 민감도로 칠한다 — 막대를 끌 때마다 다시(읽기는 위에서 한 번).
+  // 읽어 둔 픽셀을 민감도·고른 색으로 칠한다 — 칸·색을 바꿀 때마다 다시(읽기는 위에서 한 번).
   useEffect(() => {
     const px = diffPixelsRef.current;
     const cv = diffCanvasRef.current;
@@ -469,10 +505,10 @@ export function VideoCompareModal({
     const ctx = cv.getContext("2d");
     if (!ctx) return setDiff({ state: "fail", ratio: 0 });
     const out = ctx.createImageData(px.b.width, px.b.height);
-    const ratio = paintChangedPixels(px.a.data, px.b.data, sens, out.data);
+    const ratio = paintChangedPixels(px.a.data, px.b.data, sens, out.data, hexRgb(diffColor));
     ctx.putImageData(out, 0, 0);
     setDiff((d) => (d.state === "ready" && d.ratio === ratio ? d : { state: "ready", ratio }));
-  }, [showDiff, diff.state, sens]);
+  }, [showDiff, diff.state, sens, diffColor]);
   const toggleDiff = () => {
     setDiffOn((v) => !v);
     setAbOn(false);
@@ -578,12 +614,12 @@ export function VideoCompareModal({
   const hints: string[] = [];
   if (hasVideo) hints.push("눈금 줄을 누르거나 끌면 그 시각으로", ab ? "A·B 깃발을 끌면 구간 · I O = 지금 위치를 A·B 로" : "A–B 를 누르면 구간 반복(I O 로도)");
   if (picking) hints.push("그림을 눌러 A·B 로 고르기", "2장째를 고르면 바로 겹쳐 비교", "Esc 또는 취소 = 나란히로");
-  else if (showDiff) hints.push(`라임 = ${na}번과 다른 픽셀`, "민감도를 내리면 작은 차이도 칠한다", "단추를 다시 누르면 흰 선 비교로");
+  else if (showDiff) hints.push(`칠한 곳 = ${na}번과 다른 픽셀`, "민감도 칸을 낮추면 작은 차이도 칠한다 · ▾ = 칠하는 색", "단추를 다시 누르면 흰 선 비교로");
   else if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", `꾹 단추를 누르는 동안 ${nb}번만`);
   if (showOverlay) hints.push(pair ? "⇄ = A·B 바꾸기" : "⇄ = 1번·2번 바꾸기");
   if (showOverlay && pair) hints.push("아래 그림에 마우스를 올려 A 로 / B 로");
   else if (!showOverlay && !picking && videos.length > 1) hints.push(hasVideo ? "번호표·재생바 줄의 ⠿ 를 끌어 순서 바꾸기" : "번호표 ⠿ 를 끌어 순서 바꾸기");
-  if (canDiff && !showDiff) hints.push(`Show Changed Pixels = ${na}번과 다른 곳을 라임으로`);
+  if (canDiff && !showDiff) hints.push(`Show Changed Pixels = ${na}번과 다른 곳을 고른 색으로`);
   else if (!picking && videos.some((v) => v.type === "image")) hints.push("그림을 누르면 크게 보기");
   if (!canOverlay && !hasVideo) hints.push("겹쳐 비교는 같은 종류 2개를 골랐을 때");
   else if (multiPick && !showOverlay && !picking) hints.push("겹쳐 비교를 누르면 2장을 골라 겹쳐 본다");
@@ -1066,29 +1102,92 @@ export function VideoCompareModal({
         ) : canDiff ? (
           // 그림만 — 재생 줄·재생바 없음. 그림 2장 겹쳐 비교면 바뀐 픽셀 단추·민감도만 이 줄에(Jay 12-11 시안 v12). 보기 단추는 머리 줄
           <div className="vtl-controls mcmp-controls slim" style={hide}>
-            <div className="vtl-tot">
-              <button
-                className={"mcmp-pxbtn" + (diffOn ? " on" : "")}
-                aria-pressed={diffOn}
-                title={diffOn ? "흰 선 비교로 돌아가기" : "2번 그림에서 1번과 다른 픽셀만 라임으로"}
-                onClick={toggleDiff}
+            <div className="vtl-tot" style={{ "--px": diffColor } as CSSProperties}>
+              {/* 나눈 단추(Jay 12-11 C안) — 본체 = 켜고 끄기, 끝 ▾ = 위로 색 판. 켜지면 둘 다 고른 색, 꺼지면 회색 + 글자 옆 색 점 */}
+              <span ref={pxSplitRef} className={"mcmp-pxsplit" + (diffOn ? " on" : "")}>
+                <button
+                  className={"mcmp-pxbtn" + (diffOn ? " on" : "")}
+                  aria-pressed={diffOn}
+                  title={diffOn ? "흰 선 비교로 돌아가기" : "2번 그림에서 1번과 다른 픽셀만 고른 색으로"}
+                  onClick={toggleDiff}
+                >
+                  <ChangedPixelsIcon />
+                  Show Changed Pixels
+                  {!diffOn && <i className="mcmp-pxdot" aria-hidden="true" />}
+                </button>
+                <button
+                  className="mcmp-pxmore"
+                  aria-label="칠하는 색"
+                  aria-haspopup="true"
+                  aria-expanded={colorOpen}
+                  title="바뀐 곳 칠하는 색"
+                  onClick={() => setColorOpen((o) => !o)}
+                >
+                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
+                    <path d="M1 2.5h6L4 6z" fill="currentColor" />
+                  </svg>
+                </button>
+                {colorOpen && (
+                  <div className="mcmp-pxpal" role="group" aria-label="바뀐 곳 칠하는 색">
+                    <span className="mcmp-pxpal-t">바뀐 곳 칠하는 색</span>
+                    <span className="mcmp-pxpal-row">
+                      {DIFF_COLORS.map(([name, c]) => (
+                        <button
+                          key={c}
+                          className={"mcmp-sw" + (c === diffColor ? " on" : "")}
+                          style={{ background: c }}
+                          aria-label={name}
+                          aria-pressed={c === diffColor}
+                          title={name}
+                          onClick={() => {
+                            pickColor(c);
+                            setColorOpen(false);
+                          }}
+                        />
+                      ))}
+                      <label className="mcmp-sw add" title="직접 고르기">
+                        +
+                        <input type="color" aria-label="직접 고르기" value={diffColor} onChange={(e) => pickColor(e.target.value)} />
+                      </label>
+                    </span>
+                  </div>
+                )}
+              </span>
+              {/* 민감도 5칸(Jay 12-11 시안 v14 2번) — 고른 칸까지 옅게, 고른 칸은 고른 색. ←→ 로도 고른다 */}
+              <div
+                className={"mcmp-sens" + (diffOn ? "" : " off")}
+                role="radiogroup"
+                aria-label="민감도"
+                aria-disabled={!diffOn}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const n = Math.min(SENS_STEPS.length - 1, Math.max(0, sensStep + (e.key === "ArrowLeft" ? -1 : 1)));
+                  setSensStep(n);
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[n]?.focus();
+                }}
               >
-                <ChangedPixelsIcon />
-                Show Changed Pixels
-              </button>
-              <label className={"mcmp-sens" + (diffOn ? "" : " off")} title="내리면 작은 차이도 칠한다">
-                민감도
-                <input
-                  type="range"
-                  min={1}
-                  max={100}
-                  value={sens}
-                  disabled={!diffOn}
-                  aria-label="민감도"
-                  onChange={(e) => setSens(Number(e.target.value))}
-                />
-                <span className="mcmp-sens-v">{sens}</span>
-              </label>
+                <b>민감도</b>
+                <span>작은 차이도</span>
+                <span className="mcmp-sens-steps">
+                  {SENS_STEPS.map((v, i) => (
+                    <button
+                      key={v}
+                      role="radio"
+                      aria-checked={i === sensStep}
+                      tabIndex={i === sensStep ? 0 : -1}
+                      disabled={!diffOn}
+                      className={i < sensStep ? "past" : i === sensStep ? "on" : undefined}
+                      title={`차이 ${v} 넘게 칠한다`}
+                      onClick={() => setSensStep(i)}
+                    >
+                      {i + 1}
+                    </button>
+                  ))}
+                </span>
+                <span>큰 변화만</span>
+              </div>
             </div>
           </div>
         ) : null}
