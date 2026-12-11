@@ -39,7 +39,7 @@ touched_paths:
 
 # 하나의 판 U0·U1·U2·U3 — 구현·검증 인계
 
-최신 후속 상태는 맨 아래 「U3」 절을 따른다. U1 총괄 확인과 U2 구현 당시 기록은 보존한다. U3 기준 HEAD는 `07258ae8e`이며 U3 변경은 아직 작업 트리다.
+최신 후속 상태는 맨 아래 「U2 실측 반영」 절을 따른다. U0~U3 구현 당시 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `2d0d2bb25`이며 실측 반영 변경은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -465,3 +465,65 @@ owner: Codex · reviewer: 총괄의 별도 독립 리뷰 대기 · status: 검�
   - 표 손잡이 끄는 동안 재구성 2 는 확인 요청이다.
   - 둘 다 구현자에게 보냈다(요청 scratch `lane_u2fix.md`).
 - **U3**: 전체 시험·독립 리뷰·격리 앱 실측은 위 수정 뒤에 함께 한다.
+
+## U2 실측 반영 — F 도중 끌기·표 손잡이 재구성 (2026-12-11, Codex)
+
+owner: Codex · reviewer: 총괄 독립 리뷰/격리 앱 재측정 대기 · status: 검증 중 · updated: 2026-12-11.
+
+착수 시 작업실 `D:\ClaudeCode\work\gpu-u`, 브랜치 `codex/gpu-u`, HEAD `2d0d2bb25`, 작업 트리 변경 0을 직접 확인했다. 위 U2 실측 수치는 총괄 보고이며 이번 수정의 브라우저 측정값으로 쓰지 않는다. U3 코드/기록(`f048ff87`·`8ee66164`)은 총괄 커밋 상태다. 이번에는 stage/commit, Vite/브라우저/격리 앱 실행, 다른 작업실·백엔드·node_modules 변경을 하지 않았다.
+
+### 높음 1 — F 도중 상대 끌기
+
+직접 확인한 기존 DOM 규칙: `useSceneViewport.glideTo`는 카메라 ref를 **목표값으로 먼저 바꾸고** DOM transform에 CSS transition을 준다. 카드/그룹을 누르는 경로는 그 transition을 중단하지 않는다. 따라서 DOM의 끌기 시작·이동 계산은 고정된 목표 팬/줌을 사용하고 화면만 계속 미끄러진다. U2 unified는 `toCanvas`를 표시 카메라로 바꾸면서 `현재 포인터 월드 좌표 - 시작 월드 좌표`에 F의 팬/배율 변화까지 섞였다.
+
+- `useSceneViewport.ts:521`: 기존 `clientToScenePoint`를 재사용하는 `toMoveCanvas`를 추가했다. 상대 이동량은 DOM과 같은 목표 카메라로 계산한다. F가 끝나거나 휠 등 직접 카메라 조작이 들어오면 표시/목표는 기존 교체 규칙대로 같아진다.
+- `SceneBoard.tsx:2038`, `:2048`, `:3331`, `:3340`, `:5341`: **unified 조건 뒤에서만** 카드/그룹 이동·일반 크기·그룹 크기·표 손잡이에 연결했다. off/GPU만 on의 호출과 기존 시험 기대는 그대로다.
+- 추가 반례: 미끄러지는 선 가운데를 잡으면 GPU는 `c→b`, DOM은 `a→c`로 다시 이었다. 양쪽을 비교하는 실패 시험으로 확인하고, `SceneBoard.tsx:2150`·`:2161`의 떨어뜨릴 끝 선택과 고리도 DOM 기준으로 맞췄다.
+- 화면의 카드/포트/선 **대상 판정**, 임시선 끝, 놓을 카드, 범위 선택은 기존 표시 카메라를 유지한다. 범위 선택은 화면의 두 모서리를 매번 같은 현재 카메라로 재판정하므로 누름 시점 좌표와의 잘못된 뺄셈이 없었다. 새 연결도 현재 화면의 절대 대상 판정이므로 같은 회귀가 없었다.
+
+이는 화면 카메라를 목표로 되돌리거나 DOM으로 임시 복귀하는 수정이 아니다. F 애니메이션은 계속 진행하고, **상대 이동량/다시 잇기 끝 선택만 기존 편집 규칙에 맞추는 작은 계약 보정**이다. GPU·DOM 그리기 및 실제 대상 판정은 같은 표시 카메라를 계속 공유한다.
+
+시험: `gpuBoardIntegration`의 `U2 measured F glide drag/...`는 cold/live 카드·그룹·일반/그룹 크기·표 8손잡이 × 놓기/Esc 26건이다. 32ms 시점부터 16ms 간격 8걸음, 오른쪽 50px 입력 후 저장 결과/횟수·취소를 두 판과 비교한다. 카드의 DOM 결과 **(+66,0)**도 고정했다. `U2 measured F glide ... resolves...` 8건은 범위 선택·새 연결·끝 근처/가운데 다시 잇기 × 놓기/Esc를 비교한다. `sceneZoomReraster`는 z=.825에서 F 목표 .75, 화면점 (289,249.5)→(339,249.5)의 상대 거리 50/.75와 표시 카메라의 계속된 이동을 함께 검사한다.
+
+### 확인 1 — 표 e 손잡이 중 sceneBuilds 2
+
+`gpuResizeId`는 일반 크기 조절 경로이고, 표 손잡이는 원래 별도 DOM 예고다. 실제 원인은 `onMemoHeight`가 산 표를 붙일 때 **DOM의 표 내용 지문으로 GPU의 `[내용 지문, 폭, fill, workspace]` 지문을 덮는 것**이었다. 높이가 같아도 heightTick을 올리고, GPU 측정 목록이 이미 잰 표를 다시 골라 결과가 돌아올 때 또 heightTick을 올렸다.
+
+`SceneBoard.tsx:1492`에서 unified의 산 표/메모 높이 알림은 GPU 측정 지문을 보존한다. 0 높이·같은 높이는 무시하고, 실제 달라진 양의 높이만 반영한다. 내용/폭이 바뀌었을 때 GPU 측정 지문을 비교하고 다시 재는 경로는 유지했다. 표식이 꺼진 경로는 기존 DOM 지문 처리 그대로다.
+
+`U2 measured cold table handle includes start and queued measurements in zero builds`는 카운터를 **누르기 전에** 지운 뒤 차가운 표 부착·예고 시작·예약된 측정·10걸음 이동까지 센다. 수정 전 buildGpuScene 2회 실패 → 수정 후 **0회, 모델 업로드 0회**. 같게 측정된 양의 높이도 시험했다. 놓기 이후의 내용 변경 비용은 이전 U2 확정 예외를 유지하며 예고 횟수에 섞지 않는다.
+
+### 검증 결과
+
+최초 재현 13건 모두 실패(카드/그룹/일반 크기/표 8손잡이 12건 + 표 시작 재구성 1건)한 뒤 수정했다. 경로 확대 과정에서 다시 잇기 가운데 비교가 1실패/1통과였고, 같은 끝 선택으로 수정했다. 기존 off/GPU만 on 시험 기대값 변경 0.
+
+| 확인 | 통과 | 실패 | 건너뜀/결과 |
+|---|---:|---:|---|
+| 관련 최종 9파일 | 557 | 0 | 0 |
+| 전체 vitest 674파일 | 11,100 | 0 | 11 |
+| build (타입 검사 포함) | 1 | 0 | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | 1 | 0 | exit 0 |
+| check_code_map.py | 1 | 0 | 문서 1,473 / 코드 1,137 · 누락/미기재 0 |
+| 줄 끝·diff 검사 | 1 | 0 | 변경 5파일 CR 0, `git diff --check` exit 0, stage 0 |
+
+TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 명령 `npm.cmd test -- --configLoader native --cache=false --run`, 빌드 `npm.cmd run build -- --configLoader native`, 경계 `npm.cmd run lint:architecture`. 관련 파일: `gpuBoardIntegration.test.tsx`, `sceneZoomReraster.test.tsx`, `unifiedBoardLifecycle.test.tsx`, `sceneMarqueeGeometry.test.tsx`, `canvasGestureHandles.test.tsx`, `sceneTable.test.tsx`, `canvasEdgeRewire.test.ts`, `gpuBoardFrame.test.tsx`, `cardAtlas.test.ts`(모두 frontend/tests).
+
+원시 로그: 승인된 임시 폴더의 `u2-measured-red.log`, `u2-measured-rewire-mid.log`, `u2-measured-related-final.log`, `u2-measured-full.log`, `u2-measured-build.log`. 최종 시험/빌드/경계 exit 0. EPERM/무응답 없음. 새 파일이 없어 CODE_MAP 수정은 없고, inventory 대상 변경도 없다. graft는 앞서 확인한 실행 정책 차단을 반복/우회하지 않았다. `ponytail-review` 기준으로 변환 호출부·끝 선택·측정 지문·표식 경계를 자기 검토했으며 독립 승인은 아니다.
+
+### 총괄 재측정·미확인
+
+1. 원래 scratch 입력열: z=.825, F 후 rAF 2회, A1 가운데 (289,249.5)에서 오른쪽 50px/8걸음/16ms. 두 판 저장 이동 **(+66,0)**, 대상 A1·저장 1회·Esc 저장 0회 확인.
+2. 같은 시작 조건에서 그룹 이동/크기·일반 크기·표 8손잡이. 범위 선택과 선 끝 근처/가운데 다시 잇기도 비교. F는 계속 움직이고 GPU 모드 유지, 임시 DOM 복귀 0.
+3. 표 e 손잡이는 **누르기 전부터 놓기 직전까지** probe를 센다. 10걸음 동안 sceneBuilds/sceneUploads **0/0**. 선택 변경 비용과 놓기 확정 비용은 각각 분리 기록.
+4. 기존 줌 후 정지 놓기·전체 이동·Ctrl+Z·G0/U1 회귀를 재사용해 확인. 실제 프레임/메모리/포인터 추적은 브라우저에서 다시 재야 한다. jsdom의 DOM 범위 시험은 CSS 보간을 하지 못하므로 같은 화면 사각형을 공급했다.
+
+새 SHA 없음. 코드 묶음 메시지: `fix(canvas): F 도중 상대 끌기 기준과 표 측정 지문 충돌 수정`.
+
+- `frontend/src/components/scene/SceneBoard.tsx`
+- `frontend/src/lib/useSceneViewport.ts`
+- `frontend/tests/gpuBoardIntegration.test.tsx`
+- `frontend/tests/sceneZoomReraster.test.tsx`
+
+기록 묶음 메시지: `docs(canvas): U2 실측 회귀 수정과 재측정 기준 기록` — `docs/status/canvas_unified_u_2026-12-11.md`.
+
+프로젝트 문서: 이 절에 반례·결정·시험·인계를 보존. 기억/볼트: 프로젝트 밖에서 쓸 별도 합의된 지식은 없어 기록하지 않음. 총괄 독립 리뷰·실제 앱 재측정은 대기다.
