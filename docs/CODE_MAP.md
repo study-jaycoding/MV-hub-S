@@ -12,7 +12,9 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
-GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. 아직 새 9종을 실제 등록하지 않는다.
+GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다.
+
+K3: `frontend/src/lib/boardDraw/view.ts`는 View의 첫 썸네일·이어보기 표시·텍스트·빈 연결·정지 단추를, `frontend/src/lib/boardDraw/page.ts`는 페이지 이름·노드/생성/자식 수·노드 배치 미리보기·없는 페이지를 그린다. 두 종류는 등록부에서 켠다. `frontend/src/lib/boardDraw/define.ts`는 종류 정의 함수만 분리해 등록부와 종류 모듈의 순환을 막는다(기존 registry 내보내기 유지). 높이가 고정된 상자를 쓰므로 별도 DOM 높이 측정은 없다. `frontend/tests/boardDrawFixture.ts`·`tests/boardDraw.view.test.ts`·`tests/boardDraw.page.test.ts`와 GPU 통합 시험이 모습 열쇠·상자 크기·포트·이름표·투명 hover 덧판을 확인한다. 카드 모습을 바꾸면 DOM 카드·CSS와 GPU 그리기를 함께 고쳐야 한다. 공통 계약에 남은 차이: Page 이름표의 상시 표시·축소 하한, View의 카드 밖 입력 수(현재 이름표는 선택 때만 표시하며 오른쪽 배지 자리가 없음).
 
 `frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts`는 React 측정 부품 등록부다. 측정 파일의 `create`가 `node`·`className`·`width`·필요한 `style`과 `readExtra`를 돌려주고 `registerGpuMeasure` 한 줄로 켠다. 행 높이는 `extra.rowHeights`, 그리기에서는 `context.measurement(card)`로 읽는다. SceneBoard가 씬·지문을 대조하며 측정으로 문서를 저장하지 않는다. UI의 공개 진입점은 `features/canvas/api.ts`이고, 그리기 등록부는 이 api에서 값으로 불러오지 않는다.
 
