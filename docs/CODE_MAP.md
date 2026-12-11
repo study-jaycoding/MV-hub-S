@@ -12,7 +12,13 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
-GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. 아직 새 9종을 실제 등록하지 않는다.
+GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. K5는 Comfy를 등록한다.
+
+| K5 파일 | 책임 |
+|---|---|
+| `frontend/src/lib/boardDraw/comfy.ts` | 비실행 Comfy의 미설정 로고·대기 미니 그림·글/정지 결과·실패 판, 입력 키별 포트·C 이름표·결과 수. runtime/store/로컬 실행·워크플로 읽기는 일시 DOM으로 알리고, 표시 값·결과·측정값으로 다시 굽는다. 시험: `frontend/tests/boardDraw.comfy.test.ts` |
+| `frontend/src/lib/comfyCardVisuals.ts` | ComfyCard와 SceneNodeIcon·GPU 그리기가 함께 쓰는 기존 미니 그래프 배치와 C 경로 |
+| `frontend/src/features/canvas/gpu/comfyMeasure.tsx` | 공급받은 실제 읽기 본문의 글 줄·출력/실패 상자 좌표를 카드 단위로 측정. UI 역참조를 피하도록 `legacyNode`를 받으며, 총괄의 Comfy 본문 공급 전에는 등록하지 않는다. 시험: `frontend/tests/comfyGpuMeasure.test.tsx` |
 
 `frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts`는 React 측정 부품 등록부다. 측정 파일의 `create`가 `node`·`className`·`width`·필요한 `style`과 `readExtra`를 돌려주고 `registerGpuMeasure` 한 줄로 켠다. 행 높이는 `extra.rowHeights`, 그리기에서는 `context.measurement(card)`로 읽는다. SceneBoard가 씬·지문을 대조하며 측정으로 문서를 저장하지 않는다. UI의 공개 진입점은 `features/canvas/api.ts`이고, 그리기 등록부는 이 api에서 값으로 불러오지 않는다.
 
