@@ -87,18 +87,18 @@ async function move(x: number, flush = true) {
 async function up() { await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { clientX: 930, clientY: 130 })); }); }
 const executions = () => vi.mocked(api.nativeGenerationDrag).mock.calls.filter(([, prepare]) => !prepare);
 
-it.each(["native", "body", "group"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
+it.each(["native", "body"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
   localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   const texts = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, kind: "text", text: "T", x: 110 + i * 240, y: 110, w: 180, h: 140 }));
   const cards = [{ ...gen("c", "g"), x: 600, y: 400 }, ...texts];
-  await show(cards, route === "group" ? [{ id: "group", name: "G", cardIds: cards.map(c => c.id) }] : [], { z: 1, x: 0, y: 0 });
+  await show(cards, [], { z: 1, x: 0, y: 0 });
   if (route === "body") await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })));
   const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { frames.splice(0).forEach(callback => callback()); }); };
   await act(async () => saveGpuBoard(true)); await flush();
   await act(async () => { const p = fixture.props!; p.onAtlasFrame?.(p.sceneId, p.model, () => true); });
   if (route === "native") { await act(async () => fixture.props!.onHover("c")); await flush(); }
   const board = host.querySelector<HTMLElement>(".scene-board")!;
-  const target = route === "native" ? card() : route === "group" ? host.querySelector<HTMLElement>(".scene-group-hd")! : board;
+  const target = route === "native" ? card() : board;
   expect(target).not.toBeNull();
   const x = route === "native" ? 640 : 140, y = route === "native" ? 440 : 140;
   await act(async () => {
@@ -120,6 +120,36 @@ it.each(["native", "body", "group"])("하나의 판 %s도 Windows 끌기로 넘�
   expect(loadSceneHistory(sceneId)?.undo ?? []).toHaveLength(0);
   await act(async () => finish.resolve({ dropped: false })); await flush();
   expect(fixture.props!.resultExportIds?.size ?? 0).toBe(0); expect(isResultNativeDragActive()).toBe(false);
+});
+
+it("그룹 머리를 판 밖으로 끌어도 두 판 모두 파일 내보내기 없이 같은 이동을 저장한다", async () => {
+  const results: any[][] = [];
+  for (const unified of [false, true]) {
+    if (unified) { act(() => root.unmount()); root = createRoot(host); patches = []; }
+    localStorage.setItem("mvhub.canvas.unifiedBoard", unified ? "1" : "0");
+    const cards = [gen("c", "g"), { id: "t", kind: "text", text: "T", x: 400, y: 110, w: 180, h: 140 }];
+    await show(cards, [{ id: "group", name: "G", cardIds: ["c", "t"] }], { z: 1, x: 0, y: 0 });
+    if (unified) {
+      await act(async () => saveGpuBoard(true));
+      for (let i = 0; i < 8; i++) await act(async () => { frames.splice(0).forEach(callback => callback()); });
+      await act(async () => { const p = fixture.props!; p.onAtlasFrame?.(p.sceneId, p.model, () => true); });
+    }
+    const header = host.querySelector<HTMLElement>(".scene-group-hd")!;
+    expect(header).not.toBeNull();
+    await act(async () => {
+      const down = new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 140, clientY: 140 });
+      Object.defineProperty(down, "pointerId", { value: 17 });
+      header.dispatchEvent(down);
+      header.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 140, clientY: 140 }));
+    });
+    await move(170); await move(940); await up();
+    expect(api.nativeGenerationDrag).not.toHaveBeenCalled();
+    expect(isResultNativeDragActive()).toBe(false);
+    expect(patches).toHaveLength(1);
+    expect(patches[0].cards.map(({ id, x, y }: any) => ({ id, x, y }))).not.toEqual(cards.map(({ id, x, y }) => ({ id, x, y })));
+    results.push(patches);
+  }
+  expect(results[1]).toEqual(results[0]);
 });
 
 it.each([false, true])("판 밖 전환은 좌표·선택을 복구하고 undo 없이 끝낸다 (mouseup 밀린 걸음=%s)", async pending => {

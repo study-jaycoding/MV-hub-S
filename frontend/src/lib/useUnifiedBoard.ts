@@ -192,9 +192,9 @@ export function useUnifiedBoard(options: Options) {
     };
     const abort = (event?: Event) => {
       if (event && "pointerId" in event && state.current.press && event.pointerId !== state.current.press.pointerId) return;
-      // DOM Esc는 기존 키 순서에, 모든 blur는 기존 끌기의 마지막 걸음 확정에 맡긴다.
+      // DOM Esc·pointercancel은 기존 세션에, 모든 blur는 기존 끌기의 마지막 걸음 확정에 맡긴다.
       const s = state.current;
-      const cancelled = event?.type !== "blur" && (s.press?.gpuBody || s.group || (s.press && event?.type === "pointercancel")) ? latest.current.cancelGesture() : false;
+      const cancelled = event?.type !== "blur" && (s.press?.gpuBody || s.group) ? latest.current.cancelGesture() : false;
       cancel();
       return cancelled;
     };

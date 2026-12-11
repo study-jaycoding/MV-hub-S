@@ -3297,7 +3297,7 @@ export function SceneBoard({
     nativeResultDrag,
   });
   const beginGroupMove = useSceneGroupMove({
-    nativeResultDrag: unifiedView ? nativeResultDrag : undefined,
+    nativeResultDrag: undefined,
     cardsRef, groupsRef, selectedGroupIdsRef, selectedRef, toCanvas, scrollRef,
     setSelected, setSelectedGroupIds, setDraggingIds, beginDrag,
     gestures: canvasSession.gestures, onEnd: endMoveGesture,

@@ -75,10 +75,10 @@ it("같은 누름이 다시 처리되면 검출하고 명령을 막는다", () =
 });
 
 const pileBoxes = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i ? `front${i}` : "a", x: 0, y: 0, w: 100, h: 100, z: i }));
-it.each(["Escape", "blur"])("DOM 길 %s는 기존 키·끌기 세션보다 먼저 버리지 않는다", ending => {
+it.each(["Escape", "blur", "pointercancel"])("DOM 길 %s는 기존 키·끌기 세션보다 먼저 버리지 않는다", ending => {
   fire(board(), "pointerdown"); fire(target(), "mousedown");
   const next = vi.fn(() => calls.cancel.mock.calls.length);
-  const type = ending === "Escape" ? "keydown" : "blur";
+  const type = ending === "Escape" ? "keydown" : ending;
   window.addEventListener(type, next);
   try {
     act(() => window.dispatchEvent(ending === "Escape" ? new KeyboardEvent("keydown", { key: ending }) : new Event(type)));
