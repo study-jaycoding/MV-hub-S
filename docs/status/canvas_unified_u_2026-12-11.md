@@ -967,3 +967,58 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --config
 - 리뷰의 “refParents는 Comfy 표시값에만 영향”은 정확하지 않다. 실제 코드에서는 생성물 선을 ref/lineage로 분류할 때 읽는다(`sceneEdges.ts:1685`). 이 변화는 기존 `edgeRoles` memo의 `refParents` 의존값 → `edgeGeometryBasis`의 `edgeRoles`로 이미 반영된다(`SceneBoard.tsx:4101-4104`, `:4215`). 선 색 분류도 기존 `classifyEdges` 경로가 처리한다. 실행 코드·열쇠·표식 끔/GPU만 켬 경로는 변경하지 않았다.
 - 검증: 요청한 3파일(`gpuBoardIntegration`, `unifiedBoardGeometry`, `sceneEdgeGeometry`) **273 통과·0 실패**. `npm.cmd run build -- --configLoader native`, `npm.cmd run lint:architecture`, `python tools/check_code_map.py` 모두 exit 0(기존 큰 chunk 경고만). 기준 열쇠를 바꾸지 않은 주석 수정이므로 새 시험·전체 프런트 재실행은 생략했다. 로그는 `gpu-u-tmp/u7b-tests.log`, `u7b-build.log`, `u7b-lint.log`.
 - 변경은 `SceneBoard.tsx` 주석 2줄과 이 기록뿐이다. CR 0·`git diff --check` 확인, stage/커밋 없음. 브라우저/허브 실행 없음. 기존 기준 3의 Jay 결정 필요 상태는 바꾸지 않았다. 프로젝트 전용 근거는 이 문서에만 남기며 기억/볼트 기록은 없다.
+
+
+## U8 가위 곡선 판정·국소 편집 비용 (2026-12-12)
+
+총괄 요청 U8을 구현했다. 시작 HEAD `754794ed8`, `codex/gpu-u` 작업 트리 깨끗함을 확인했다. 총괄이 보고한 가위 결과 차이는 실제 오동작으로 판단했다. CPU 프로파일 요약(`gpu-u-tmp/u8/opsprof_sum_cpu1.txt`)과 소스 경로를 대조했으며, 아래 자동 시험의 호출 수로 추가 계산을 재현했다. 브라우저 성능 수치는 총괄 보고이며 이번 구현자가 새로 실측한 값은 아니다.
+
+### 원인·변경
+
+- **A 곡선**: `flattenPath`의 고정 16분할 점은 하나의 판 가위·누름·올림뿐 아니라 `buildGpuConnections → gpuRenderer.setConnections`의 실제 GPU 선 정점에도 쓰였다. 긴 곡선의 현과 SVG 베지어가 달라졌다. 하나의 판만 제어점의 현까지 거리를 기준으로 재귀 이분하며 **월드 0.5단위** 허용 오차를 사용한다. 짧은 선의 최소 16분할과 표식 끔/GPU만 켬의 기존 경로는 유지한다. 곡선 판정은 경계 상자로 먼저 거르고, 변하지 않은 path의 점 배열을 재사용한다. 깊이 12(최대 4,096토막) 안전 상한은 코드에 한계를 적었다.
+- **B 크기 조절**: 내용 기준 스냅샷에서 x/y뿐 아니라 w/h를 제외했다. 화면·선은 현재 카드의 x/y/w/h를 사용하고, 측정 지문은 해당 카드의 w/h를 별도로 비교한다. 크기만 바뀌면 연결/리스트/Comfy 파생값을 유지하며 선 양 끝의 w/h 비교로 닿은 선만 다시 만든다. 측정 높이·메타데이터·스포트라이트 등 외부 기하 변경은 기존 전체 무효화 경로를 유지한다.
+- **B 표 편집**: 카드별 내용 버전과 연결의 수신 경로(무선 Output→Input 포함)를 추적한다. 바뀐 카드와 그 내용을 읽는 카드만 측정 지문·Comfy 표시값을 다시 계산하고 GPU 부분 빌드 대상으로 보낸다. 메타데이터 캐시는 씬·계정·메타데이터 버전 경계에서 새로 만들며, 없어진 카드/워크플로 항목은 버린다.
+- **B 연결·가위 확정**: raw/resolved 선·linkedPorts·선 색/예고를 전체 GPU 모델 기준에서 분리했다. 선 추가/삭제/역할/입력키 변화는 양 끝과 하류 카드 버전을 갱신하고 기존 `patchGpuSceneCards`로 포트·본문을 고친다. 선 그림은 기존 `buildGpuConnections` 부분 갱신을 사용한다. 변하지 않은 path는 내용/선 목록 변경 뒤에도 다시 펼치지 않는다. 일반 선 기하의 외부 기준이 바뀌면 780선의 가벼운 기하 계산은 남을 수 있으나 전체 카드 빌드는 하지 않는다.
+- **판정 색인·중복 업로드**: 내용만 바뀐 모델에서 공간 칸을 모두 다시 만들지 않고 기존 칸에 몸통 변경만 반영한다. 현재 이동 좌표와 선택 순서·hitShape·투명 여부도 갱신한다. 카드 추가/삭제 또는 추가 적중 영역 변화는 안전한 전체 색인 경로를 유지한다. `GpuBoard.applyScene`은 처음부터 현재 선 기하를 `setScene`에 넘겨, 모델의 옛 선을 올렸다가 현재 선을 다시 올리던 중복을 없앴다.
+- 표식 끔과 GPU만 켬은 새 캐시·부분 갱신을 사용하지 않는다. 저장 경로, `driveTextParams` 함수 본문, `commitMovedCards`, 모드/표식 기본값은 변경하지 않았다.
+
+### 시험·자기 검토
+
+- 먼저 실패: U8 곡선/국소 편집 5건, 모델 교체 시 전체 색인 생성 1건, 같은 내용 기준의 크기 변경 1건. 추가 자기 검토에서 선택 속성이 사라진 모델의 `transparentBody` 잔류를 실패로 확인하고 명시적으로 지우도록 고쳤다. 초기 관련 14실패 중 13건은 비교용 DOM SVG path를 고정 16분할로 바꾸던 시험 도우미의 밀도 차이였다. **DOM path·색·결과 기대는 유지하고 비교용 점만 같은 정밀도**로 바꿨다. 나머지 1건은 입력 순서 변경의 무효화가 관련 없는 카드까지 퍼지는 문제여서 수신 카드별로 좁혔다.
+- 신규 9건: 긴 EDGE0095 곡선의 양쪽 법선 거리 9는 불일치/7은 일치(91위치), 짧은 곡선 유지, GPU 실제 점 배열과 정밀 path 일치/legacy 16분할 유지, 크기 조절의 닿은 선만 갱신, resize/table/connect/cut 각각의 무관한 Comfy 빌드·측정 제외와 전체 빌드 결과 등가, 판정 색인 칸 재사용·현재 좌표/속성 제거, 내용 모델 교체의 현재 선 사용.
+- 관련 7파일(`gpuBoardIntegration`, `unifiedBoardGeometry`, `gpuScene`, `gpuHit`, `gpuBoardFrame`, `cardAtlas`, `sceneEdgeGeometry`)은 중간 최종 **513 통과·0 실패**. 오차 0.5 조정 뒤 전체 실행으로 다시 검증한다.
+- 최종 검증 결과:
+
+  | 검사 | 결과 |
+  |---|---|
+  | 전체 Vitest(native, cache=false) | 674파일, **11,166 통과·0 실패·11 건너뜀** |
+  | 실제 mix16 JSON 끌기/저장 응답 재현 | **1 통과·0 실패**(대상 밖 243건 건너뜀) |
+  | build(native, 타입 검사 포함) | exit 0, 기존 큰 chunk 경고 |
+  | lint:architecture | exit 0 |
+  | check_code_map | exit 0, 문서에 없는 코드 0·없는 파일 참조 0 |
+  | 범위/줄 끝 | 변경 13파일 기존 계약 목록 안, CR 0, diff --check exit 0, stage 0 |
+
+  명령: `npm.cmd test -- --configLoader native --cache=false --run`, `npm.cmd run build -- --configLoader native`, `npm.cmd run lint:architecture`, `python tools/check_code_map.py`. TEMP/TMP/TMPDIR는 `gpu-u-tmp`. 최종 로그는 `u8-full-final.log`, `u8-build-final2.log`, `u8-lint-final.log`, `u8-mix-points-final.log`; 실패 재현은 `u8-red.log`, `u8-resize-red.log`, `u8-hit-clear-red.log` 등. 실행 중 EPERM/무응답 없음.
+- 실제 mix16 JSON(2,000장·780선)을 기존 저장 응답/끌기 통합 시험의 입력으로 바꾼 **1건 통과**. 전체 모델/업로드/측정 재계산 0과 최종 좌표/저장 1회를 확인했다. FakeGpuBoard·즉시 측정을 쓰므로 실제 GL 시간·DOM 실측의 증거는 아니다. 임시 시험은 `gpu-u-tmp/u6/follow-replay.test.tsx`, 결과는 `u8-mix-points-final.log`.
+- 공유 캐시 무효화의 자기 검토 범위: 카드 내용/크기, 선 양 끝/역할/입력키 변경, 삭제 전후 하류와 무선 채널, 입력 소스 순서, 씬·계정·메타데이터, 현재 이동 좌표, 선택/모양 속성 제거. 실제 브라우저/전체 11장면 저장 비교와 독립 리뷰는 총괄 인계다.
+
+### 점 수·업로드 비용과 남은 위험
+
+- 같은 합성 장면의 점 배열을 직접 셌다(`u8-points.json`): 780선 **13,660→71,914점(5.26배)**, 한 선 최대 188점. 0.25단위안은 101,828점이어서 요청 허용 범위인 0.5단위로 줄였다. 선 그림 최대 오차는 줌 0.3에서 약 0.15px, 판정은 월드 0.5 이내(깊이 상한 미도달 조건)다.
+- 렌더러의 선분당 6정점×13float×4byte를 적용한 **계산 추정**은 초기 선 버퍼 약 **4.02→22.19MB**다(실제 GL 시간/메모리 측정 아님, CPU 중간 버퍼 별도). 점 수 증가를 숨기지 않는다. 경계 상자 검사와 path 재사용으로 반복 계산을 줄였지만 초기/선 추가·삭제 및 분할 수 변경 시 버퍼 재배치 비용은 정식 실측에서 확인해야 한다. 극단 좌표는 분할 상한 때문에 0.5 오차 보장이 제한된다.
+- 남은 전체 비용: 전역 메타데이터/측정 높이/스포트라이트 변화의 무효화, 카드 추가/삭제·추가 적중 영역 변화 시 전체 색인, 선 개수/토막 수 변화 시 렌더러의 연속 버퍼 재배치. 저장 공통 비용은 범위 밖으로 유지했다.
+
+### 총괄 실측 인계
+
+1. 같은 가위 입력 x=970, y=303→739, 20걸음에서 EDGE0009/EDGE0096만 끊는지 확인하고 Ctrl+Z 저장본까지 두 판을 비교한다. 긴 선 누름·올림·그림도 비교한다.
+2. 16종 2,000장 장면에서 resize/table/connect/cut 1배 5회 중앙값(놓친/50ms+/최대 멈춤)을 DOM과 비교한다. 국소 내용/선 확정의 `sceneBuilds` 0, 관계없는 Comfy 재측정/빌드 0, 유지 선 재업로드와 표 편집 시 중복 선 업로드 0을 확인한다.
+3. 증가한 선 버퍼의 최초 준비 시간·메모리·선 추가/삭제·토막 수가 달라지는 이동을 확인한다. U7의 1장/8장 이동·화면 이동을 1/4배로 다시 재서 회귀가 없는지 본다.
+4. 표식 끔/GPU만 켬 저장 결과, Comfy 입력키·무선 채널·연결 소스 순서·측정 높이 변경 후 표시, 표 편집 취소/되돌리기, 선택/추가 적중 영역 판정을 확인한다.
+
+### 변경 범위·인계
+
+코드/시험 12파일: `SceneBoard.tsx`, `features/canvas/api.ts`, `gpu/GpuBoard.tsx`, `gpu/gpuHit.ts`, `gpu/gpuScene.ts`, `lib/sceneEdges.ts`, `lib/unifiedBoardGeometry.ts`, `tests/gpuBoardIntegration.test.tsx`, `tests/gpuBoardFrame.test.tsx`, `tests/gpuHit.test.ts`, `tests/gpuScene.test.ts`, `tests/unifiedBoardGeometry.test.ts`. 모두 기존 계약 목록 안이며 새 저장소 파일/의존성 없음. touched_paths에 이미 있는 경로라 추가는 없다.
+
+코드 커밋 제안: 위 12파일 — `fix(canvas): 긴 선 판정을 맞추고 국소 편집의 GPU 계산 재사용`.
+기록 커밋 제안: 이 문서 — `docs(canvas): U8 자동 검증과 곡선 정밀도 비용 및 실측 인계`.
+stage/커밋·브라우저/허브 실행 없음. 프로젝트 전용 근거는 이 문서에만 남기며 기억/볼트 기록은 없다. graft의 앞선 실행 정책 차단은 우회하지 않았고, inventory 대상 변경은 없다.
