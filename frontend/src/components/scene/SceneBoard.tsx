@@ -1251,6 +1251,7 @@ export function SceneBoard({
     commitLiveView,
     getCamera,
     toCanvas,
+    toMoveCanvas,
     navigateTo,
     frameRects,
     stepZoom,
@@ -1491,6 +1492,13 @@ export function SceneBoard({
   const onMemoHeight = useCallback((id: string, height: number) => {
     const card = cardsRef.current.find(item => item.id === id);
     if (!card) return;
+    // 산 카드의 높이 알림은 종류/폭/배경을 함께 담은 GPU 측정 지문을 덮지 않는다.
+    if (unifiedCameraRef.current) {
+      if (!height || height === heightsRef.current[id]) return;
+      heightsRef.current[id] = height;
+      bumpHeights(n => n + 1);
+      return;
+    }
     const sig = card.kind === "table" ? tableMeasureSig(card) : memoMeasureSig(card);
     if (height === heightsRef.current[id] && sig === measuredSigRef.current[id]) return;
     heightsRef.current[id] = height;
@@ -2027,7 +2035,7 @@ export function SceneBoard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene.id]);
   const onTableDrag = useSceneTableResize({ beginDrag, settle: settleDrag, hold: () => holdMove(), release: () => endMoveGesture(),
-    toCanvas: unifiedEnabled ? toCanvas : undefined,
+    toCanvas: unifiedEnabled ? toMoveCanvas : undefined,
     target: canvasSession.target,
     registerFinish: finish => { tableDragFinishRef.current = finish; },
     current: id => !switchingRef.current && cardsSceneId === scene.id && !lockedCardIds.has(id) ? cardsRef.current.find(card => card.id === id) : undefined,
@@ -2037,7 +2045,7 @@ export function SceneBoard({
     ? spotlightPoint({ ...card, w: widthOf(card), h: heightOf(card) }, point) : point;
   const [gpuResizeId, setGpuResizeId] = useState<string | null>(null);
   const onResizeDown = useSceneCardResize({
-    toCanvas: unifiedEnabled ? toCanvas : undefined,
+    toCanvas: unifiedEnabled ? toMoveCanvas : undefined,
     onStart: unifiedEnabled ? setGpuResizeId : undefined,
     cardsRef, zoomRef, gestures: canvasSession.gestures, beginDrag,
     onEnd: () => { setGpuResizeId(null); endMoveGesture(); }, hold: () => holdMove(),
@@ -2139,7 +2147,7 @@ export function SceneBoard({
   const showGrabRing = (ev: React.MouseEvent, line: EdgeEnds) => {
     const ring = grabRingRef.current;
     if (!ring || tempWire) return;
-    const to = nearEndIsTo(line, toCanvas(ev.clientX, ev.clientY));
+    const to = nearEndIsTo(line, (unifiedEnabled ? toMoveCanvas : toCanvas)(ev.clientX, ev.clientY));
     ring.setAttribute("transform", `translate(${to ? line.x2 : line.x1} ${to ? line.y2 : line.y1})`);
     ring.style.display = "inline";
   };
@@ -2150,7 +2158,7 @@ export function SceneBoard({
     e.preventDefault();
     const locked = lockedSceneCardIds(groupsRef.current);
     if (locked.has(line.from) || locked.has(line.to)) return;
-    const rev = !nearEndIsTo(line, toCanvas(e.clientX, e.clientY)); // 보내는 쪽 끝이 떨어짐
+    const rev = !nearEndIsTo(line, (unifiedEnabled ? toMoveCanvas : toCanvas)(e.clientX, e.clientY)); // DOM과 같은 끝을 떼고, 선/놓기 대상은 표시 카메라로 판정한다.
     const keep = rev ? line.to : line.from;
     const anchor = rev ? { x: line.x2, y: line.y2 } : { x: line.x1, y: line.y1 };
     const others = () => edgesRef.current.filter(edge => edge.id !== line.id);
@@ -3320,7 +3328,7 @@ export function SceneBoard({
     } : undefined;
   const beginCardMove = useSceneCardMove({
     contentOffset: unifiedEnabled ? contentOffset : undefined,
-    canvasRef, layerMoveRef, setMoveOrigins, toCanvas, cardsRef, groupsRef,
+    canvasRef, layerMoveRef, setMoveOrigins, toCanvas: unifiedEnabled ? toMoveCanvas : toCanvas, cardsRef, groupsRef,
     selectedRef, selectedGroupIdsRef, groupFrames: currentGroupFrames, zoomRef, scrollRef,
     setSelected, setDraggingIds, setEjectedIds, beginDrag,
     cardSize: card => ({ w: widthOf(card), h: heightOf(card) }), collectRecipe,
@@ -3329,7 +3337,7 @@ export function SceneBoard({
   });
   const beginGroupMove = useSceneGroupMove({
     reprojectOnDrop: unifiedEnabled,
-    cardsRef, groupsRef, selectedGroupIdsRef, selectedRef, toCanvas, scrollRef,
+    cardsRef, groupsRef, selectedGroupIdsRef, selectedRef, toCanvas: unifiedEnabled ? toMoveCanvas : toCanvas, scrollRef,
     setSelected, setSelectedGroupIds, setDraggingIds, beginDrag,
     gestures: canvasSession.gestures, onEnd: endMoveGesture,
   });
@@ -5330,14 +5338,14 @@ export function SceneBoard({
                     if (!pressed) return;
                     activateGroupControl(g.id);
                     const sx = e.clientX, sy = e.clientY;
-                    const startPoint = unifiedEnabled ? toCanvas(sx, sy) : null;
+                    const startPoint = unifiedEnabled ? toMoveCanvas(sx, sy) : null;
                     let lastMove: MouseEvent | null = null;
                     let rect0 = pressed, last = rect0;
                     let stretched = false;
                     let handle: CanvasGroupResizeHandle;
                     const mv = (ev: MouseEvent) => {
                       lastMove = ev;
-                      const point = startPoint ? toCanvas(ev.clientX, ev.clientY) : null;
+                      const point = startPoint ? toMoveCanvas(ev.clientX, ev.clientY) : null;
                       const z = zoomRef.current;
                       last = { x: rect0.x, y: rect0.y,
                         w: Math.max(140, rect0.w + (point && startPoint ? point.x - startPoint.x : (ev.clientX - sx) / z)),

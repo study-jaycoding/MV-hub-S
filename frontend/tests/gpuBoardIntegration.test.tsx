@@ -727,6 +727,117 @@ it("U2 화면 맞춤 애니메이션은 GPU를 유지하고 사용자 모드 설
   expect(localStorage.getItem("mvhub.canvas.unifiedBoard")).toBe("1");
 });
 
+it.each(["body-cold", "body-live", "group", "group-resize", "resize", "n", "ne", "e", "se", "s", "sw", "w", "nw"].flatMap(operation => ["drop", "Escape"].map(ending => ({ operation, ending }))))("U2 measured F glide drag/$operation/$ending matches DOM displacement", async ({ operation, ending }) => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const results: unknown[] = [];
+  let at = { clientX: 0, clientY: 0 };
+  const table = operation.length <= 2;
+  const cards = table ? [{ id: "a", kind: "table", x: 198, y: 198 }] : [textCard("a", 198, 198), textCard("b", 1200, 198)];
+  for (const gpu of [true, false]) {
+    clock.mockReturnValue(1000);
+    localStorage.setItem("mvhub.canvas.gpuBoard", gpu ? "1" : "0"); localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards, "fit-drag", { camera: { z: .825, x: 0, y: 0 }, groups: operation.startsWith("group") ? [{ id: "g", name: "G", cardIds: ["a"], rect: { x: 154, y: 154, w: 242, h: 220 } }] : [] }); await flush();
+    if (table) await key("a", { ctrlKey: true });
+    if (gpu) { await atlasReady(); if (operation !== "body-cold") { await act(async () => fixture.props!.onHover("a")); await flush(); } }
+    await act(async () => actionRef.current!.zoomFit());
+    clock.mockReturnValue(1016); await flush(); clock.mockReturnValue(1032); await flush();
+    if (gpu) {
+      const c = fixture.props!.cameraSource.getSnapshot(), box = fixture.props!.model.cards.find(c => c.id === "a")!;
+      at = { clientX: (box.x + box.w / 2) * c.z + c.x, clientY: (box.y + box.h / 2) * c.z + c.y };
+    }
+    const selector = operation === "group" ? '.scene-group-hd' : operation === "group-resize" ? '.scene-group-resize' : operation === "resize" ? '.scene-card[data-id="a"] .scene-resize'
+      : table ? `.scene-table-resize.${operation}` : '.scene-card[data-id="a"]';
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector(selector) ?? board() });
+    const target = gpu && operation === "body-cold" ? board() : host.querySelector<HTMLElement>(selector)!;
+    expect(target).not.toBeNull();
+    await bodyEvent(target, "pointerdown", at); await bodyEvent(target, "mousedown", at);
+    for (let i = 1; i <= 8; i++) {
+      clock.mockReturnValue(1032 + 16 * i); await flush();
+      await bodyEvent(window, "mousemove", { clientX: at.clientX + 50 * i / 8, clientY: at.clientY }); await flush();
+    }
+    if (ending === "Escape") await key("Escape");
+    await bodyEvent(window, "mouseup", { clientX: at.clientX + 50, clientY: at.clientY }); await flush();
+    const writes = onChange.mock.calls.map(call => call[0]).filter(value => value.cards);
+    expect(writes).toHaveLength(ending === "Escape" ? 0 : 1);
+    if (!gpu && ending === "drop" && operation.startsWith("body")) {
+      expect(writes[0].cards[0].x - cards[0].x).toBe(66); expect(writes[0].cards[0].y - cards[0].y).toBe(0);
+    }
+    results.push(writes.length ? { cards: writes.at(-1)!.cards, groups: writes.at(-1)!.groups } : { cards, groups: [] });
+    if (gpu) { act(() => root.unmount()); root = createRoot(host); onChange.mockClear(); }
+  }
+  expect(results[0]).toEqual(results[1]);
+});
+
+it.each(["marquee", "connect", "rewire", "rewire-mid"].flatMap(operation => ["drop", "Escape"].map(ending => ({ operation, ending }))))("U2 measured F glide $operation/$ending resolves current screen targets like DOM", async ({ operation, ending }) => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const cards = [textCard("a", 198, 198), { ...textCard("b", 800, 198), kind: "list" }, { ...textCard("c", 1200, 198), kind: "list" }];
+  const cameras: Array<{ x: number; y: number; z: number }> = [], points: Array<{ clientX: number; clientY: number }> = [], results: unknown[] = [];
+  let shown = { x: 0, y: 0, z: .825 };
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+    const card = cards.find(c => c.id === this.dataset.id);
+    const x = card ? card.x * shown.z + shown.x : 0, y = card ? card.y * shown.z + shown.y : 0;
+    const width = card ? card.w * shown.z : this.matches(".scene-board") ? 1000 : 0;
+    const height = card ? card.h * shown.z : this.matches(".scene-board") ? 600 : 0;
+    return { x, y, left: x, top: y, width, height, right: x + width, bottom: y + height, toJSON: noop } as DOMRect;
+  });
+  for (const gpu of [true, false]) {
+    clock.mockReturnValue(1000); shown = { x: 0, y: 0, z: .825 };
+    localStorage.setItem("mvhub.canvas.gpuBoard", gpu ? "1" : "0"); localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards, "fit-target", { camera: shown, edges: operation.startsWith("rewire") ? [{ id: "e", from: "a", to: "b" }] : [] }); await flush();
+    if (gpu) await atlasReady();
+    await act(async () => actionRef.current!.zoomFit());
+    clock.mockReturnValue(1016); await flush(); clock.mockReturnValue(1032); await flush();
+    if (gpu) {
+      shown = fixture.props!.cameraSource.getSnapshot(); cameras.push(shown);
+      const x = operation === "connect" ? 198 + 152 + 24 : operation === "rewire-mid" ? (198 + 152 + 24 + 800 - 24) / 2 : 800 - 24 - 12;
+      points.push(operation === "marquee" ? { clientX: 0, clientY: 0 } : { clientX: x * shown.z + shown.x, clientY: 263 * shown.z + shown.y });
+    } else shown = cameras[0];
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => gpu ? board() : host.querySelector('.scene-card[data-id="c"]') });
+    const target = gpu || operation === "marquee" ? board() : host.querySelector<HTMLElement>(operation === "connect" ? '.scene-card[data-id="a"] .scene-port.out' : '.scene-edge-hit[data-edge="e"]')!;
+    expect(target).not.toBeNull();
+    await bodyEvent(target, "pointerdown", points[0]); await bodyEvent(target, "mousedown", points[0]);
+    for (let i = 1; i <= 8; i++) {
+      clock.mockReturnValue(1032 + i * 16); await flush();
+      if (gpu) {
+        shown = fixture.props!.cameraSource.getSnapshot(); cameras.push(shown);
+        points.push(operation === "marquee" ? { clientX: (800 + 152 + 12) * shown.z + shown.x, clientY: (198 + 130 + 12) * shown.z + shown.y }
+          : { clientX: (1200 + 60) * shown.z + shown.x, clientY: 263 * shown.z + shown.y });
+      } else shown = cameras[i]; // jsdom에는 CSS 보간이 없어 같은 화면 사각형을 공급한다.
+      await bodyEvent(window, "mousemove", points[i]); await flush();
+    }
+    if (ending === "Escape") await key("Escape");
+    await bodyEvent(window, "mouseup", points[8]); await flush();
+    if (operation === "marquee") {
+      results.push(actionRef.current!.selection().cardIds);
+      expect(onChange).not.toHaveBeenCalled();
+    } else {
+      expect(onChange).toHaveBeenCalledTimes(ending === "Escape" ? 0 : 1);
+      results.push(onChange.mock.calls.at(-1)?.[0].edges.map(({ from, to, role }: { from: string; to: string; role?: string }) => ({ from, to, role })));
+      if (ending === "drop" && operation !== "rewire-mid") expect(results.at(-1)).toEqual([{ from: "a", to: "c", role: undefined }]);
+    }
+    if (gpu) { act(() => root.unmount()); root = createRoot(host); onChange.mockClear(); }
+  }
+  expect(results[0]).toEqual(results[1]);
+  if (operation === "marquee" && ending === "drop") expect(results[0]).toEqual(["a", "b"]);
+});
+
+it("U2 measured cold table handle includes start and queued measurements in zero builds", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ id: "a", kind: "table", x: 100, y: 100 }]); await flush(); await key("a", { ctrlKey: true }); await atlasReady();
+  fixture.builds.mockClear(); fixture.uploads.mockClear();
+  const box = fixture.props!.model.cards.find(c => c.id === "a")!;
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".scene-tablenode") ? box.h : this.matches(".scene-card") ? 130 : 0;
+  });
+  const at = { clientX: (box.x + box.w) / 2, clientY: (box.y + box.h / 2) / 2 };
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => board() });
+  await bodyEvent(board(), "pointerdown", at); await bodyEvent(board(), "mousedown", at); await flush();
+  expect(host.querySelector('[data-table-preview]')).not.toBeNull();
+  for (let i = 1; i <= 10; i++) { await bodyEvent(window, "mousemove", { clientX: at.clientX + i * 5, clientY: at.clientY }); await flush(); }
+  expect(fixture.builds).not.toHaveBeenCalled(); expect(fixture.uploads).not.toHaveBeenCalled();
+  await bodyEvent(window, "mouseup", { clientX: at.clientX + 50, clientY: at.clientY });
+});
+
 it("U2 크기 조절 예고는 모습 생성·전체 업로드 없이 산 카드에서 진행한다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   await show(cards3); await flush(); await atlasReady();

@@ -108,6 +108,18 @@ it.each(["wheel", "step"])("U3 %s zoom landing on the fit target still stops int
   expect(api.cameraSource.getSnapshot()).toEqual(after);
 });
 
+it("U2 measured fit glide keeps relative movement independent of the displayed camera", async () => {
+  await show({ sceneId: "s", z: .825, shared: true });
+  await act(() => api.frameRects([{ x: 1000, y: 500, w: 200, h: 100 }], .75));
+  await wait(32); await runFrame();
+  const start = api.toMoveCanvas(289, 249.5), display = api.cameraSource.getSnapshot();
+  for (let i = 1; i <= 8; i++) { await wait(16); await runFrame(); }
+  const end = api.toMoveCanvas(339, 249.5);
+  expect(end.x - start.x).toBeCloseTo(50 / .75); expect(end.y - start.y).toBe(0);
+  expect(api.cameraSource.getSnapshot()).not.toEqual(display);
+  expect(api.toCanvas(339, 249.5)).not.toEqual(end);
+});
+
 it("배율이 쉬면 두 프레임만 will-change 를 떼었다 붙이고, 처음 연 배율은 건드리지 않는다", async () => {
   await show({ sceneId: "s", z: 0.5 });
   await wait(RERASTER_MS * 3);
