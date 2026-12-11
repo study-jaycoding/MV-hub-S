@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 조작 점검 7회차(2026-10-11) — R19 비교 창의 push 단추(누르고 있는 동안만 2번을 보인다)를 키보드로 누를 수 없었다.
 //  포인터 처리만 있었고, 창이 window 의 잡는 단계에서 단추에서 난 키까지 멈춰 단추에 닿지도 않았다.
-//  두 창(버전 비교 · 미디어 비교)이 같은 단추를 따로 갖고 있어 같은 시험을 둘 다에 돌린다.
+//  두 창(버전 비교 · 미디어 비교)에 같은 시험을 돌린다 — 지금은 버전 비교도 미디어 비교 틀을 쓴다(Jay 12-11 B안).
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,14 +49,11 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
     act(() => push.focus()); // Tab 으로 단추에 왔다
     return { push, ab };
   }
-  /** 버전 비교는 그림 위 글자 단추, 미디어 비교는 머리 줄 아이콘 단추(Jay 12-11 시안 v6) — 이름표로 찾는다. */
-  const buttons = () => {
-    const [push0, ab0] = [...host.querySelectorAll<HTMLButtonElement>(".cmp-abbtns button")];
-    return {
-      push: host.querySelector<HTMLButtonElement>('[aria-label="비교 push"]') ?? push0,
-      ab: host.querySelector<HTMLButtonElement>('[aria-label="비교 A/B"]') ?? ab0,
-    };
-  };
+  /** 머리 줄 아이콘 단추(Jay 12-11 시안 v6 — 버전 비교도 같은 틀, B안) — 이름표로 찾는다. */
+  const buttons = () => ({
+    push: host.querySelector<HTMLButtonElement>('[aria-label="비교 push"]')!,
+    ab: host.querySelector<HTMLButtonElement>('[aria-label="비교 A/B"]')!,
+  });
   const key = (type: "keydown" | "keyup", k: string, target: EventTarget) => {
     const event = new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true });
     act(() => { target.dispatchEvent(event); });
@@ -124,10 +121,9 @@ describe.each(windows)("R19 %s 의 push 단추", (_name, render) => {
   });
 });
 
-/** 겹쳐 보기 켜기 — 버전 비교는 '이미지 비교' 체크, 미디어 비교는 '겹쳐 비교' 단추(Jay 12-11 시안 v2). */
+/** 겹쳐 보기 켜기 — 두 창 모두 머리 줄 '겹쳐 비교' 단추(Jay 12-11 시안 v2 · 버전 비교 B안). */
 function overlayToggle(): HTMLElement {
-  const check = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("이미지 비교"))?.querySelector("input");
-  return check ?? [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("겹쳐 비교"))!;
+  return [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("겹쳐 비교"))!;
 }
 
 function Upper({ onClose }: { onClose: () => void }) {

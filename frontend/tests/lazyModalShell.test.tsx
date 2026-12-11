@@ -91,6 +91,7 @@ const key = (name: string, target: EventTarget = document.activeElement ?? docum
 /** 코드를 보내고 본문이 그려질 때까지 기다린다. */
 async function arrive(name: keyof typeof gates, bodySelector: string) {
   open[name]();
+  if (name === "compare") open.video(); // 버전 비교는 미디어 비교 틀을 그대로 쓴다(Jay 12-11 B안) — 그 코드도 함께 와야 그려진다
   for (let i = 0; i < 4000 && !q(bodySelector); i++) await m.act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
   for (let i = 0; i < 5; i++) await m.act(async () => { await Promise.resolve(); });
   expect(q(bodySelector)).not.toBeNull();
@@ -258,7 +259,7 @@ it("미디어 비교 창: 코드가 오기 전 Esc 로 닫히고, 온 뒤에는 
   const wheelPress = new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true });
   m.act(() => { win.querySelector<HTMLElement>(".cmp-body img")!.dispatchEvent(wheelPress); });
   expect(wheelPress.defaultPrevented).toBe(true);
-  const opener = win.querySelector<HTMLElement>('.mcmp-controls [aria-label="전체화면"]')!; // 재생 줄 오른쪽 끝 보기 단추(Jay 12-11 시안 v7)
+  const opener = win.querySelector<HTMLElement>('.mcmp-head [aria-label="전체화면"]')!; // 머리 줄 [나란히] 왼쪽 보기 단추(Jay 12-11)
   m.act(() => opener.focus());
   m.act(() => win.querySelector<HTMLElement>(".cmp-body img")!.click()); // 그림을 눌러 크게 본다(라이트박스)
   expect(q(".cmp-srcbox")).not.toBeNull();

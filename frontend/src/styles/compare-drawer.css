@@ -1,0 +1,68 @@
+/* 버전 비교 — 접는 생성 정보 서랍(Jay 12-11 B안). 미디어 비교 틀(.mcmp) 안, 재생 줄 아래·안내 줄 위. 접두사 cmp-dr- */
+.cmp-dr {
+  margin: 6px 14px 0; flex: 0 1 auto; min-height: 38px; max-height: 36vh; overflow: auto;
+  border: 1px solid var(--border2); border-radius: 10px; background: #0e1014;
+}
+.cmp-dr.big { flex: 1 1 auto; max-height: none; }
+.cmp-dr-bar {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px;
+  min-height: 36px; padding: 0 10px; background: #15171d;
+}
+.cmp-dr-title {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px; border: 0;
+  background: none; color: #fff; font-size: 12.5px; font-weight: 800; cursor: pointer; white-space: nowrap;
+}
+.cmp-dr-title:disabled { cursor: default; opacity: 1; }
+.cmp-dr-title svg { transition: transform 0.12s; }
+.cmp-dr-title.open svg { transform: rotate(90deg); }
+.cmp-dr-sum { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.cmp-dr-pill { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+.cmp-dr-pill.y { background: rgba(245,197,66,0.2); color: #ffe08a; }
+.cmp-dr-pill.g { background: rgba(74,222,128,0.18); color: #9ff0b5; }
+.cmp-dr-pill.n { background: rgba(255,255,255,0.07); color: #aeb4bf; }
+.cmp-dr-btns { margin-left: auto; display: inline-flex; gap: 6px; }
+.cmp-dr-tg {
+  height: 26px; padding: 0 10px; box-sizing: border-box; border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  font-size: 11.5px; font-weight: 800; color: #e9ecf1;
+  background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.1);
+}
+.cmp-dr-tg svg { flex: none; }
+/* 라임 위 글자는 검게 */
+.cmp-dr-tg.on { background: var(--accent); border-color: var(--accent); color: #131416; }
+.cmp-dr-row { padding: 6px 8px 8px; border-top: 1px solid rgba(255,255,255,0.06); }
+.cmp-dr-lbl { display: flex; align-items: center; gap: 6px; margin: 0 2px 5px; font-size: 11px; font-weight: 800; color: var(--muted); }
+.cmp-dr-cells { display: grid; gap: 8px; }
+.cmp-dr-cell { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+.cmp-dr-cell > .cmp-prompt, .cmp-dr-cell > .cmp-info { flex: 1 1 100%; min-width: 0; margin-top: 0; }
+.cmp-dr-cell .cmp-refs { margin: 0; }
+.cmp-dr.big .cmp-prompt { max-height: none; font-size: 13.5px; line-height: 1.7; padding: 10px 12px; }
+/* 다른 값은 글자만 칠한다 — 줄 끝까지 막대가 늘지 않게 */
+.cmp-dr .cmp-info-value.cmp-diff { flex: none; margin-left: auto; }
+.cmp-dr-num { position: static; flex: none; }
+.cmp-dr-final {
+  flex: none; padding: 2px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 900;
+  background: var(--accent); color: #131416;
+}
+.cmp-dr-none { color: var(--muted); }
+
+/* 틀(.mcmp)에서 버전 비교에만 쓰는 것 — 제목 옆 '버전', 칸의 ★ 최종 */
+.cmp-dr-kind {
+  margin-left: 8px; padding: 2px 8px; border-radius: 999px; vertical-align: 1px;
+  background: rgba(255,255,255,0.08); color: #c9ced6;
+  font-size: 11px; font-weight: 800; font-style: normal; letter-spacing: 0;
+}
+.cmp-dr-star {
+  position: absolute; right: 8px; top: 8px; height: 22px; padding: 0 8px; border-radius: 6px; pointer-events: none;
+  display: grid; place-items: center; background: var(--accent); color: #131416; font-size: 11.5px; font-weight: 900;
+}
+.mcmp-snd + .cmp-dr-star { right: 44px; }
+
+/* 버전 비교 창은 크기가 정해진 창(끌어 옮기기·크기 조절) — 그림 띠가 남는 높이를 채우고 서랍·안내 줄은 그 아래 */
+.cmp-window.mcmp { height: min(92vh, 900px); } /* 서랍까지 담느라 옛 창(720)보다 키를 키운다 — 그림 띠가 납작해지지 않게 */
+.cmp-window.mcmp .cmp-body { display: flex; flex-direction: column; }
+.cmp-window.mcmp .cmp-cols { flex: 1 1 auto; min-height: 160px; grid-auto-rows: minmax(0, 1fr); }
+.cmp-window.mcmp .cmp-col { min-height: 0; }
+.cmp-window.mcmp .cmp-thumb { aspect-ratio: auto; height: 100%; max-height: none; }
+.cmp-window.mcmp .cmp-imgwipe.tall { flex: 1 1 auto; height: auto; min-height: 200px; }
+.cmp-dr-hidden { padding: 7px 10px; border-top: 1px solid rgba(255,255,255,0.06); font-size: 11.5px; color: var(--muted); }

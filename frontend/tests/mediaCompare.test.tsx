@@ -175,9 +175,10 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     expect(host.querySelector(".cmp-imgwipe button")).toBeNull(); // 그림 위에는 단추가 없다
     act(() => q<HTMLButtonElement>('[aria-label="비교 A/B"]').click());
     expect(q(".mcmp-ovchip").textContent).toBe("A 1번 · 2번 B");
-    // 겹쳐 비교에서는 꽉 채우기가 뜻이 없어 전체화면만
-    expect(host.querySelector('.vtl-vol [aria-label="꽉 채우기"], .vtl-vol [aria-label="전체 보기"]')).toBeNull();
-    expect(host.querySelector('.vtl-vol [aria-label="전체화면"]')).not.toBeNull();
+    // 겹쳐 비교에서는 꽉 채우기가 뜻이 없어 전체화면만 — 보기 단추는 머리 줄 [나란히] 왼쪽(Jay 12-11), 재생 줄에는 없다
+    expect(host.querySelector('.mcmp-view [aria-label="꽉 채우기"], .mcmp-view [aria-label="전체 보기"]')).toBeNull();
+    expect(host.querySelector('.mcmp-head .mcmp-view [aria-label="전체화면"]')).not.toBeNull();
+    expect(host.querySelector('.mcmp-controls [aria-label="전체화면"]')).toBeNull();
   });
 
   it("이미지와 영상이 섞이면 겹쳐 비교는 꺼지고, 재생바는 영상만 따른다", () => {
@@ -189,12 +190,13 @@ describe("미디어 비교 창 — 공용 재생바", () => {
     expect(q(".mcmp-clip-n").textContent).toBe("2");
   });
 
-  it("이미지뿐이면 재생 줄·재생바 없이 같은 자리에 꽉 채우기·전체화면, 칸 아래 이름·크기", () => {
+  it("이미지뿐이면 재생 줄·재생바 없음 — 꽉 채우기·전체화면은 머리 줄, 칸 아래 이름·크기", () => {
     act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }, { url: "/c.png", name: "c", type: "image" }]} />));
     expect(host.querySelector(".vtl-timeline")).toBeNull();
     expect(host.querySelector(".vtl-play")).toBeNull();
-    expect(host.querySelector('.mcmp-controls.slim [aria-label="전체화면"]')).not.toBeNull();
-    expect(host.querySelector('.mcmp-controls.slim [aria-label="꽉 채우기"], .mcmp-controls.slim [aria-label="전체 보기"]')).not.toBeNull();
+    expect(host.querySelector('.mcmp-head .mcmp-view [aria-label="전체화면"]')).not.toBeNull();
+    expect(host.querySelector('.mcmp-head .mcmp-view [aria-label="꽉 채우기"], .mcmp-head .mcmp-view [aria-label="전체 보기"]')).not.toBeNull();
+    expect(host.querySelector(".mcmp-controls")).toBeNull(); // 나란히 그림 셋 — 아래 줄에 둘 단추가 없다
     const img = q<HTMLImageElement>(".mcmp-tile img");
     Object.defineProperties(img, { naturalWidth: { value: 1920 }, naturalHeight: { value: 1080 } });
     act(() => { img.dispatchEvent(new Event("load")); });

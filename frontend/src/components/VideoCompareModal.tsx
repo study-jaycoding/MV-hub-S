@@ -1,11 +1,11 @@
 // 단순 미디어 비교 — 생성정보(프롬프트·파라미터) 없이 이미지·영상 2개+를 나란히(같은 종류 2개면 겹쳐서도) 본다. 보기 전용.
-// (생성카드끼리는 CompareModal 로 전체 비교. 여기는 레퍼런스처럼 생성본이 아닌 미디어가 섞였을 때 '보기' 전용.)
+// (생성카드끼리 비교하는 버전 비교(CompareModal)도 이 틀을 쓰고 아래에 생성 정보 서랍을 붙인다 — extras, Jay 12-11 B안.)
 // 영상은 창 안 시계 하나로 맞춘다(Jay 12-11 시안 v2): 재생바 하나로 동시 재생·멈춤·탐색, 짧은 영상은 끝나면 마지막 장면에서 멈춤,
-//  반복·배속·A–B 구간·프레임 이동·소리 고르기·전체화면. 버전 비교(CompareModal)는 공용 바인더(lib/synchronizedVideos) 그대로다.
+//  반복·배속·A–B 구간·프레임 이동·소리 고르기·전체화면.
 // 틀은 View 재생 창과 같다(Jay 12-11 시안 v6·v7): 같은 눈금 줄·빨간 재생 머리, 재생 줄 가운데·오른쪽 단추 자리,
 //  겹쳐 비교 단추는 머리 줄 가운데, A–B 는 눈금 줄의 깃발을 끌어 정한다. 그림만 고르면 재생 줄·재생바 없이 보기 단추만.
 import { useWindowEscape } from "../lib/useEscapeClose";
-import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type SyntheticEvent } from "react";
 import { FRAME_SECONDS, rulerTicks, timecode as tc } from "../lib/viewTiming";
 import {
   CloseIcon, CompareIcon, ExpandIcon, FitBandsIcon, FrameStepIcon, LoopIcon, OverlayCompareIcon, PlayPauseIcon, PushSecondIcon,
@@ -22,6 +22,20 @@ export interface CompareVideo {
   type: "image" | "video";
   fallback?: string; // 이미지 로드 실패 시 대체 URL(검증된 썸네일 등)
   full?: string; // 클릭해 크게 볼 때 쓸 원본(고해상도) URL — 없으면 url 사용
+  final?: boolean; // 버전 비교 — 칸에 ★ 최종
+}
+
+/** 버전 비교(CompareModal)가 이 틀을 쓸 때만 — 제목 표시·안내·서랍·글만 크게·창 끌기(Jay 12-11 B안). 보기 단추는 머리 줄 [나란히] 왼쪽. */
+export interface CompareExtras {
+  label: string; // 창 이름(aria-label)
+  kind: string; // 제목 옆 작은 표시
+  hints: string[]; // 안내 줄 앞에 붙일 글
+  hideMedia: boolean; // 글만 크게 — 그림 띠·재생 줄을 숨긴다(영상 요소는 남겨 재생 자리를 지킨다)
+  drawer: (order: number[]) => ReactNode; // 재생 줄 아래 서랍 — 칸 순서 = 보이는 순서
+  frameClass: string;
+  frameStyle?: CSSProperties; // 끌어 옮긴 자리·크기 — 전체화면에서는 쓰지 않는다
+  onHeadPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
+  frameExtra: ReactNode; // 창 안 맨 끝(크기 손잡이)
 }
 
 // push 단추를 누르는 키 — 단추의 표준 누름 키 둘(CompareModal 과 같다).
@@ -115,9 +129,11 @@ export function advanceClock(t: number, dt: number, range: { start: number; end:
 export function VideoCompareModal({
   videos,
   onClose,
+  extras,
 }: {
   videos: CompareVideo[];
   onClose: () => void;
+  extras?: CompareExtras;
 }) {
   const winRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
@@ -572,6 +588,9 @@ export function VideoCompareModal({
   if (!canOverlay && !hasVideo) hints.push("겹쳐 비교는 같은 종류 2개를 골랐을 때");
   else if (multiPick && !showOverlay && !picking) hints.push("겹쳐 비교를 누르면 2장을 골라 겹쳐 본다");
   hints.push("F 전체화면");
+  // 버전 비교 — 서랍 안내를 앞에, 글만 크게면 그림 조작 안내는 뺀다
+  const footHints = extras ? (extras.hideMedia ? [...extras.hints, "F 전체화면"] : [...extras.hints, ...hints]) : hints;
+  const hide: CSSProperties | undefined = extras?.hideMedia ? { display: "none" } : undefined;
 
   const videoEl = (v: CompareVideo, i: number, onClick?: () => void) => (
     <video
@@ -611,10 +630,17 @@ export function VideoCompareModal({
   return (
     <>
       <div className="cmp-backdrop" onMouseDown={onClose} />
-      <div ref={winRef} className="cmp-modal mcmp" role="dialog" aria-label="미디어 비교">
-        <header className="admin-head mcmp-head">
+      <div
+        ref={winRef}
+        className={"cmp-modal mcmp" + (extras ? " " + extras.frameClass : "")}
+        role="dialog"
+        aria-label={extras?.label ?? "미디어 비교"}
+        style={isFs ? undefined : extras?.frameStyle}
+      >
+        <header className="admin-head mcmp-head" onPointerDown={extras?.onHeadPointerDown}>
           <span className="admin-title mcmp-title">
             COMPARE<span className="mcmp-count">{videos.length}</span>
+            {extras && <span className="cmp-dr-kind">{extras.kind}</span>}
           </span>
           {showOverlay && (
             // 겹쳐 비교 조작 — 머리 줄 가운데(그림을 가리지 않는다). push 는 키보드로도 누르고 있을 수 있다 — Space·Enter 를 누르는 동안만.
@@ -686,7 +712,9 @@ export function VideoCompareModal({
             </div>
           )}
           <div className="cmp-toggles">
-            <div className="mcmp-seg" role="group" aria-label="보기">
+            {/* 보기 단추(꽉 채우기·전체화면)는 머리 줄 [나란히] 바로 왼쪽 — 두 비교 창 같이(Jay 12-11 "캔버스에서도 이미지1 버튼 위로") */}
+            {!extras?.hideMedia && <span className="mcmp-view">{viewButtons}</span>}
+            <div className="mcmp-seg" role="group" aria-label="보기" style={hide}>
               <button className={showOverlay || picking ? "" : "on"} aria-pressed={!showOverlay && !picking} title="나란히 보기" onClick={() => pickOverlay(false)}>
                 <SideBySideIcon />
                 나란히
@@ -715,7 +743,7 @@ export function VideoCompareModal({
             </button>
           </div>
         </header>
-        <div className="cmp-body">
+        <div className="cmp-body" style={hide}>
           {showOverlay ? (
             // 두 층을 늘 그리고 위층(A=1번)만 잘라 보인다 — 영상은 층을 바꿔 끼우면 재생 위치가 끊긴다.
             //  A 는 불투명 배경 wrapper 로 겹치고 wrapper 를 clip — 비율이 달라 contain 레터박스가 생겨도 아래 B 가 A 쪽에 비치지 않는다(코덱스 WARN).
@@ -843,6 +871,7 @@ export function VideoCompareModal({
                           <SpeakerIcon muted={sound !== i} />
                         </button>
                       )}
+                      {v.final && pick < 0 && <span className="cmp-dr-star">★ 최종</span>}
                       {pick >= 0 && <span className="mcmp-pickmark">{pick === 0 ? "A" : "B"}</span>}
                       {ended && <span className="mcmp-ended">끝 — 마지막 장면에서 멈춤</span>}
                       <div className="mcmp-name">
@@ -859,7 +888,7 @@ export function VideoCompareModal({
         {hasVideo ? (
           <>
             {/* 재생 줄 — View 재생 창과 같은 자리: 왼쪽 창마다 도구 · 가운데 재생 · 오른쪽 ↻·배속 │ 소리 │ 보기 */}
-            <div className="vtl-controls mcmp-controls">
+            <div className="vtl-controls mcmp-controls" style={hide}>
               <div className="vtl-tot">
                 <button
                   className={"vtl-pb" + (ab ? " on" : "")}
@@ -970,13 +999,12 @@ export function VideoCompareModal({
                   aria-label="소리 크기"
                   onChange={(e) => setVolume(Number(e.target.value))}
                 />
-                <span className="vtl-vsep" />
-                {viewButtons}
               </div>
             </div>
             {/* 재생바 — View 와 같은 눈금 줄·빨간 재생 머리. 영상마다 한 줄, 짧은 영상은 끝난 뒤 '멈춤' 빗금 */}
             <div
               className="vtl-timeline mcmp-tl"
+              style={hide}
               onPointerDown={onTlDown}
               onPointerMove={onTlMove}
               onPointerUp={endTlDrag}
@@ -1035,41 +1063,40 @@ export function VideoCompareModal({
               </div>
             </div>
           </>
-        ) : (
-          // 그림만 — 재생 줄·재생바 없이 같은 자리에 보기 단추만. 그림 2장 겹쳐 비교면 왼쪽에 바뀐 픽셀 단추·민감도(Jay 12-11 시안 v12)
-          <div className="vtl-controls mcmp-controls slim">
-            {canDiff && (
-              <div className="vtl-tot">
-                <button
-                  className={"mcmp-pxbtn" + (diffOn ? " on" : "")}
-                  aria-pressed={diffOn}
-                  title={diffOn ? "흰 선 비교로 돌아가기" : "2번 그림에서 1번과 다른 픽셀만 라임으로"}
-                  onClick={toggleDiff}
-                >
-                  <ChangedPixelsIcon />
-                  Show Changed Pixels
-                </button>
-                <label className={"mcmp-sens" + (diffOn ? "" : " off")} title="내리면 작은 차이도 칠한다">
-                  민감도
-                  <input
-                    type="range"
-                    min={1}
-                    max={100}
-                    value={sens}
-                    disabled={!diffOn}
-                    aria-label="민감도"
-                    onChange={(e) => setSens(Number(e.target.value))}
-                  />
-                  <span className="mcmp-sens-v">{sens}</span>
-                </label>
-              </div>
-            )}
-            <div className="vtl-vol">{viewButtons}</div>
+        ) : canDiff ? (
+          // 그림만 — 재생 줄·재생바 없음. 그림 2장 겹쳐 비교면 바뀐 픽셀 단추·민감도만 이 줄에(Jay 12-11 시안 v12). 보기 단추는 머리 줄
+          <div className="vtl-controls mcmp-controls slim" style={hide}>
+            <div className="vtl-tot">
+              <button
+                className={"mcmp-pxbtn" + (diffOn ? " on" : "")}
+                aria-pressed={diffOn}
+                title={diffOn ? "흰 선 비교로 돌아가기" : "2번 그림에서 1번과 다른 픽셀만 라임으로"}
+                onClick={toggleDiff}
+              >
+                <ChangedPixelsIcon />
+                Show Changed Pixels
+              </button>
+              <label className={"mcmp-sens" + (diffOn ? "" : " off")} title="내리면 작은 차이도 칠한다">
+                민감도
+                <input
+                  type="range"
+                  min={1}
+                  max={100}
+                  value={sens}
+                  disabled={!diffOn}
+                  aria-label="민감도"
+                  onChange={(e) => setSens(Number(e.target.value))}
+                />
+                <span className="mcmp-sens-v">{sens}</span>
+              </label>
+            </div>
           </div>
-        )}
+        ) : null}
+        {extras?.drawer(order)}
         <div className="vtl-foot mcmp-foot">
-          <span className="vtl-hint">{hints.join(" · ")}</span>
+          <span className="vtl-hint">{footHints.join(" · ")}</span>
         </div>
+        {extras?.frameExtra}
       </div>
       <CompareSourceLightbox preview={zoom} onClose={() => setZoom(null)} />
     </>
