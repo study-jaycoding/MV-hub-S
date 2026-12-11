@@ -12,7 +12,7 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
-캔버스 G0 시제품: `frontend/src/lib/useUnifiedBoard.ts`는 산 카드 수명·겹침 순서·첫 누름 경로를, `frontend/src/lib/unifiedBoardInput.ts`는 누름 기록·전달·계측을 담당한다. `SceneBoard.tsx`의 공유 카드 렌더와 GPU의 숨김 집합·최신 굽기 준비 확인을 연결한다. [구현·실측 인계](status/canvas_unified_g0_2026-12-11.md).
+캔버스 G0 시제품: `frontend/src/lib/useUnifiedBoard.ts`는 산 카드 수명·겹침 순서·첫 누름 경로를, `frontend/src/lib/unifiedBoardInput.ts`는 누름 기록·전달·계측을 담당한다. `frontend/src/lib/unifiedBoardStore.ts`는 산 카드 구독 저장소와 기존 공간 색인의 이웃 조회를, `frontend/src/components/scene/UnifiedCards.tsx`는 부모를 다시 그리지 않는 산 카드 층을 맡는다. `SceneBoard.tsx`의 공유 카드 렌더와 GPU의 숨김 집합·최신 굽기 준비 확인을 연결한다. [구현·실측 인계](status/canvas_unified_g0_2026-12-11.md).
 
 MV Board 설치·팀 공개: `mvboard_update.py`는 ZIP·manifest 검증, 불변 버전 폴더, PC 설치 및 공개 포인터의 잠금·교체·되돌리기를 공유한다. `mvboard_install.py`는 기존 릴리스 원본 설정·사용자 설치 위치·Windows 바로가기/파일 연결·분리 실행을 담당하며 `routers/mvboard.py`는 작업 스레드와 loopback 브라우저 가드를 붙인다. `MvboardSettings.tsx`와 `lib/mvboard.ts`는 설정 상태·설치·업데이트·열기·PC 되돌리기를 연결하고 `TopBar.tsx`는 설치됐을 때만 Board 탭을 보인다. `mvboard_stage.py`와 `tools/server_console/ui.py`는 관리자 세션 재확인 뒤 검증된 후보의 팀 공개·공개 되돌리기를 수행한다. PC와 서버의 되돌리기는 별개다. 구현·시험 범위는 [MV Board 연동 기록](status/MVBoard_Hub_구현_2026-12-10.md)을 따른다.
 
