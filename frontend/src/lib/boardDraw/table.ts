@@ -1,7 +1,7 @@
 import type { Ctx2D } from "../boardCanvasDraw";
 import { normalizeTableCard, tableCellStyle, tableMeasureSig, tableTextStyle, type SceneTable } from "../sceneTable";
 import type { BoardBox, BoardMeasurement } from "./types";
-import { defineBoardKind } from "./registry";
+import { defineBoardKind } from "./define";
 
 export interface TableTextRun { row: number; col: number; text: string; x: number; y: number; w: number; h: number }
 interface TableDrawing { table: SceneTable; locked: boolean; measurement?: BoardMeasurement }

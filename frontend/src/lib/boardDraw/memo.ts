@@ -1,6 +1,6 @@
 import type { Ctx2D } from "../boardCanvasDraw";
 import { memoMeasureSig, memoTextStyle, normalizeMemoCard } from "../sceneMemo";
-import { defineBoardKind } from "./registry";
+import { defineBoardKind } from "./define";
 
 /** 숨은 MemoCard에서 읽은 글 조각의 자리. y는 글꼴 기준선이다. */
 export interface MemoTextRun { text: string; x: number; y: number }

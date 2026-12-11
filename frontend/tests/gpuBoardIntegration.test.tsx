@@ -12,6 +12,7 @@ import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
 import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registry";
 import { registerGpuMeasure } from "../src/features/canvas/api";
 import type { Scene } from "../src/lib/scenes";
+import { recorder } from "./boardDrawFixture";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   props: null as null | GpuBoardProps }));
@@ -143,6 +144,17 @@ it("표는 GPU로 들어가고 hover에도 그림을 유지하며 측정으로 �
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it.each(["view", "page"] as const)("K3 %s hover는 투명 덧판을 올리고 GPU 그림을 유지한다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k3", 0, 0), kind }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props?.model.undrawable).toEqual([]);
+  await act(async () => fixture.props?.onHover("k3"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+});
+
 it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 새 안내는 띄우지 않는다", async () => {
   let running = false;
   const off = registerBoardKind(defineBoardKind({ kind: "table", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));
@@ -191,24 +203,19 @@ it("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·�
 });
 
 it("View 문맥은 원래 연결의 글을 공급하고 투명 덧판에서도 더블클릭으로 연다", async () => {
-  const texts: string[][] = [];
-  const off = registerBoardKind(defineBoardKind({ kind: "view",
-    build: (card, _box, context) => { const view = context.kinds!.view(card); texts.push(view.texts); return view; },
-    draw: () => {}, sources: () => [], appearance: data => data.texts, rules: () => ({ ports: [] }),
-  }));
-  try {
-    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-    const scene: Scene = { ...(sceneOf([textCard("source", 300, 0), { ...textCard("view", 0, 0), kind: "view" }]) as Scene),
-      edges: [{ id: "e", from: "source", to: "view" }] };
-    await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} />)); await flush();
-    expect(texts.at(-1)).toEqual(["source"]);
-    await act(async () => fixture.props?.onHover("view"));
-    expect(fixture.props?.hiddenId).toBeNull();
-    const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay")!;
-    await act(async () => overlay.firstElementChild!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
-    expect(document.body.querySelector(".scene-textview-block")?.textContent).toBe("source");
-    expect(onChange).not.toHaveBeenCalled();
-  } finally { off(); }
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const scene: Scene = { ...(sceneOf([textCard("source", 300, 0), { ...textCard("view", 0, 0), kind: "view" }]) as Scene),
+    edges: [{ id: "e", from: "source", to: "view" }] };
+  await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} />)); await flush();
+  const painted = recorder();
+  fixture.props!.model.requests.find(request => request.id === "view")!.draw(painted.g as CanvasRenderingContext2D, () => null);
+  expect(painted.texts()).toContain("source");
+  await act(async () => fixture.props?.onHover("view"));
+  expect(fixture.props?.hiddenId).toBeNull();
+  const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay")!;
+  await act(async () => overlay.firstElementChild!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(document.body.querySelector(".scene-textview-block")?.textContent).toBe("source");
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it("표식이 꺼져 있으면(기본) GPU 칸·모드 단추·data-gpu 가 없고 DOM 판 그대로", async () => {

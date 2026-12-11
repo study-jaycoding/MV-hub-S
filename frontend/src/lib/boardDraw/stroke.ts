@@ -1,5 +1,5 @@
 import { normalizeStrokeCard, strokeGeometry } from "../sceneStroke";
-import { defineBoardKind } from "./registry";
+import { defineBoardKind } from "./define";
 
 export const stroke = defineBoardKind({
   kind: "stroke",
