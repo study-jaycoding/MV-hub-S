@@ -12,7 +12,17 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
-GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. 아직 새 9종을 실제 등록하지 않는다.
+GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. K4는 Render·Input·Output을 등록한다. 종류를 만드는 기존 함수는 `frontend/src/lib/boardDraw/defineBoardKind.ts`로 옮겼다(등록부와 종류 사이 실행 순환 방지). 등록부의 같은 이름 내보내기도 유지한다.
+
+| K4 파일 | 맡은 일 |
+|---|---|
+| `frontend/src/lib/boardDraw/render.ts` | Render 읽기 목록 — 원래 수집 순서·체크·휴지통 제외 결과 수·행 선택·순서 끌기 흐림·작은 카드의 행 줄이기 |
+| `frontend/src/lib/boardDraw/io.ts` | Input·Output GPU 본문 — 머리 줄·채널 칩·그룹 색·측정 높이/폭·단방향 포트 |
+| `frontend/src/lib/sceneIoDisplay.ts` | DOM·GPU 공용 채널 표시 계산. 무선 해석에는 반드시 원래 edges를 사용 |
+| `frontend/src/shared/ui/IoCardBody.tsx` | InputCard·OutputCard와 GPU 측정이 공유하는 읽기 본문. 편집 도구·콜백은 기존 카드가 유지 |
+| `frontend/src/features/canvas/gpu/gpuIoMeasure.tsx` | 실제 IO 읽기 본문으로 자동 높이·머리 높이·채널 칩 폭 측정. 저장하지 않음 |
+
+K4 주의: 카드 모습은 DOM과 GPU 두 곳이다. CSS·표시를 바꾸면 두 곳을 함께 확인한다. Render의 카드 아래 실행 막대(`RenderCard.tsx`의 `bar`)와 오른쪽 위 입력 종류별 수(`ListCard.tsx`의 `InputCount`)는 P0의 몸통·왼쪽 위 이름표·가운데 결과 배지만으로 같은 자리에 놓을 수 없어 공통 계약 확장 대상으로 남는다. 행별 결과 수를 카드 밖 결과 배지로 바꾸지 않는다. IO 선택 편집 도구는 GPU 읽기 본문에 포함하지 않는다.
 
 `frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts`는 React 측정 부품 등록부다. 측정 파일의 `create`가 `node`·`className`·`width`·필요한 `style`과 `readExtra`를 돌려주고 `registerGpuMeasure` 한 줄로 켠다. 행 높이는 `extra.rowHeights`, 그리기에서는 `context.measurement(card)`로 읽는다. SceneBoard가 씬·지문을 대조하며 측정으로 문서를 저장하지 않는다. UI의 공개 진입점은 `features/canvas/api.ts`이고, 그리기 등록부는 이 api에서 값으로 불러오지 않는다.
 
