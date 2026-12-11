@@ -878,3 +878,36 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --config
 자기 검토·미확인: 읽는 카드 탐색은 Set으로 순환을 끝내고, 고름 변경만으로 그 연결 대상을 다시 빌드하지 않는다. 카드 추가/삭제/기본 순서 변경, 간선·종류 지원·메타데이터 등 전역 문맥 변경은 안전한 기존 전체 경로를 유지한다. 부분 내용 변경의 측정 갱신·무선 전달·이동 원점과 기존 DOM 결과 회귀 시험은 통과했다. 총괄은 동일 5회·1배/4배에서 놓은 뒤 `sceneBuilds=0`, 최대 멈춤 중앙 ≤166.8ms, 놓친/50ms 초과 유지 여부를 재측정해야 한다. 독립 리뷰 재확인·브라우저 실측은 미실시다.
 
 커밋 묶음: 코드 `SceneBoard.tsx`·`features/canvas/api.ts`·`gpu/gpuScene.ts`·`gpuBoardIntegration.test.tsx` — `perf(canvas): 저장 왕복의 GPU 재구성을 막고 내용 변경만 부분 갱신`; 기록은 이 문서 — `docs(canvas): U6 저장 왕복 원인과 낮음 리뷰 반영 기록`. 이 프로젝트 전용 계약을 본 문서에 보존하며 기억/볼트에는 별도 기록하지 않았다.
+
+
+## U7 — 위치와 무관한 파생값·선 기하 재사용
+
+- 요청/범위: 총괄의 U6b(`0d57f3a59` 코드·`29367e23e` 기록) 정식 실측에서 CPU 4배 카드 끌기의 50ms 초과 중앙값이 하나의 판 24 / DOM 18로 미달했다는 보고를 근거로 한다. 시작 작업 트리 깨끗함을 확인했다. 브라우저/허브를 띄우지 않았으므로 이 실측 수치는 총괄 보고이며 이번 변경의 실측 통과를 뜻하지 않는다.
+- 원인 확인: `SceneBoard`의 Comfy 표시값(`driveTextParams`)·무선 소스 해석(`resolvePortEdges`)·수집기 입력/팬 맵(`collectListInputs`)이 위치를 포함한 `cards`/`cardsById`에 의존했다. 숨김 판정이 매 이동 새 집합이 되어 `visibleEdges`도 같은 구성인데 새 배열이었고, `buildEdgeGeometry`와 판정용 `flattenPath`도 모든 선에 반복 적용됐다.
+- 변경 파일: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/lib/sceneEdges.ts`, `frontend/tests/gpuBoardIntegration.test.tsx`, `frontend/tests/unifiedBoardGeometry.test.ts`. 이 기록까지 5파일 모두 `gpu-u-tmp/u6/touched_u.txt` 안이며 새 저장소 파일·의존성은 없다.
+
+구현:
+
+1. **내용 기준 파생값**: 두 표식이 켜졌을 때만 `sameCardButPlace`로 내용 묶음을 유지하고 Comfy 표시값·연결 해석·역할·분류·팬 맵의 의존값으로 쓴다. 위치는 현재 카드와 다시 합쳐 선·살아 있는 카드의 좌표에 반영한다. Comfy 표시 메타데이터는 같은 내용 문맥 내 workflow별로 재사용하며 내용/씬/메타데이터 버전/계정 범위 변경 때 비운다. 저장 함수는 바꾸지 않았다.
+2. **입력 순서 보존**: 실제 코드의 `sortByOrder`·`incomingTextOf`·무선 대표 소스 선택은 좌표에 영향을 받는다. 따라서 무조건 좌표를 무시하지 않고, 둘 이상 들어오는 입력의 상대 순서와 무선 상류 후보 순서를 `edgeSourceOrderKey`로 비교한다. 같은 순서의 위치 이동은 재계산하지 않으며 실제 순서가 바뀌면 갱신한다. 순환 무선 연결은 Set으로 종료한다. 명시 순서가 있는 입력도 보수적으로 무효화할 수 있다.
+3. **선 부분 계산**: `visibleEdges`의 구성이 같으면 기존 배열을 유지한다. `buildEdgeGeometry`는 하나의 판에서만 이전 결과와 문맥 키를 받아, 양 끝 위치가 같은 일반선/우회선을 그대로 쓴다. 접힌 그룹 선은 실제 양 끝·역할을 비교한다. 크기·내용·포트·스포트라이트 변경은 문맥 키를 갱신한다. 판정용 `flattenPath`는 선 객체별 WeakMap에 보관한다. 각 걸음의 간선 목록 순회와 개수 계산은 남지만 바뀌지 않은 선의 포트 계산·경로 생성·펼치기는 없다.
+4. **옛 판 보존**: 표식 끔/GPU 표식만 켬에서는 현재 `cardsById`와 기존 메타데이터 함수를 그대로 사용한다. 기하 캐시 키·이전 결과를 넘기지 않고 전체 기하 계산을 유지한다. 기존 기대값은 바꾸지 않았다.
+5. **미니맵**: 수정하지 않았다. 카드 점뿐 아니라 콘텐츠 범위·그룹·미리보기와 화면 사각형 갱신이 맞물린 별도 표시 경로이며, 이번에는 입력 파생값과 선의 확인된 비용만 줄였다. 화면 사각형·점의 실시간 표시를 그대로 유지한다. 입력 몰아 처리·프레임 생략은 하지 않았다.
+
+검증:
+
+| 확인 | 결과 |
+|---|---|
+| 수정 전 실패 재현 | 새 위치 이동 시험 2조건 중 DOM 1 통과 / 하나의 판 1 실패. 3걸음에서 `driveTextParams` 3회·`collectListInputs` 3회·`flattenPath` 6회, 정지 선도 새 객체 |
+| 관련 7파일 | 479 통과·0 실패 (`gpuBoardIntegration`, `unifiedBoardGeometry`, `sceneEdgeGeometry`, `sceneComfyInputs`, `sceneComfyBindings`, `gpuScene`, `gpuBoardFrame`) |
+| 새 U7 최종 시험 | 9 통과·0 실패. 위치만 이동 시 파생값 0·닿은 선만 변경, 내용/연결 변경 반영, 입력 순서 뒤집힘, 무선 후보/순환, 옛 기하 경로, 부분/전체 기하 일치(크기·포트·스포트라이트·그룹 끝점 포함) |
+| 전체 프런트 | **674파일·11,157 통과·0 실패·11 건너뜀**, `npm.cmd test -- --configLoader native --cache=false --run` |
+| 빌드·경계·지도 | `npm.cmd run build -- --configLoader native`, `npm.cmd run lint:architecture`, `python tools/check_code_map.py` 모두 exit 0. 기존 큰 chunk 경고만; 지도에 없는 대상 코드 0 |
+| 범위·줄 끝 | 변경 5파일 모두 계약 목록 안, CR 0·`git diff --check` 통과. 새 저장소 파일 없음 |
+| 실제 합성 장면의 임시 시험 | `gpu-u-tmp/u6/follow-replay.test.tsx`에 원본 16종 2,000장·780선·자식 Page를 넣어 1 통과. TXT0235 끌기 3걸음의 Comfy/리스트/연결 해석 각각 0회, 판정용 선 펼치기 3회 이하. 부모 JSON 저장 왕복 뒤 전체 빌드·모델 업로드·측정 지문·색인 생성 0. GPU와 초기 측정은 모형이므로 픽셀·높이·프레임 실측의 대체가 아님 |
+
+자기 검토: 문맥 키의 크기 의존값(측정 tick·모양·미디어 비율), 포트 의존값(내용·메타데이터·역할), 스포트라이트 변환을 확인했다. 이전 선은 불변 객체로 재사용하며 삭제/우회/접힌 그룹 끝점 변경은 전체 계산과 비교했다. 위치에 따라 실제 입력 순서가 변하는 예외를 별도 시험으로 남겼다. `persist`·`withGenerationRefs`·`gatherCanvasReferences`·`useSceneCardMove`는 수정하지 않았다. 미니맵 및 나머지 O(카드/간선 수) 목록 순회는 남아 있다.
+
+총괄 실측/리뷰 인계: 같은 16종 2,000장·선 780·TXT0235·동일 30걸음·5회·1배/4배 조건을 유지한다. 4배의 놓친 프레임·50ms 초과·최대 멈춤 중앙값이 모두 DOM 이하인지, 1배의 10·1·161ms 수준이 유지되는지 재측정한다. 클릭/끄는 중/놓은 뒤 `sceneBuilds=0`, `sceneUploads=0`, 대량 산 DOM 없음과 11장면 결과·선택·저장·되돌리기 동등성을 확인한다. 50ms 초과 개수/비율을 낮추려고 프레임을 생략한 변경은 없다. 독립 리뷰와 브라우저 실측은 이번 세션에서 하지 않았다.
+
+로그: `gpu-u-tmp/u7-red.log`, `u7-target.log`, `u7-related.log`, `u7-order.log`, `u7-mix.log`, `u7-full.log`, `u7-build-final.log`, `u7-lint.log`. graft 실행 정책 차단은 앞 기록대로 우회하지 않았다. 코드 커밋 제안: 위 코드/시험 4파일 — `perf(canvas): 하나의 판 이동에서 입력 파생값과 정지 선 기하 재사용`; 기록 커밋 제안: 이 문서 — `docs(canvas): U7 원인과 자동 검증 및 실측 인계 기록`. stage/커밋은 하지 않았다. 프로젝트 전용 계약이므로 이 문서에 보존하고 기억/볼트에는 별도 기록하지 않는다.
