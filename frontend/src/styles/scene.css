@@ -265,7 +265,7 @@
 .scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
 .scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
 .scene-object-toolbar > .danger { color: #e5484d; }
-.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-object-toolbar > .scene-group-fold, .scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
 .scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
 .scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }

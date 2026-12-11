@@ -122,8 +122,9 @@ export function MapIcon() {
     </svg>
   );
 }
+/** 그룹 접기(Jay 12-11 시안 A) — 펼친 그룹 = 위아래 꺾쇠가 가운데로 모임(Collapse), 접힌 그룹 = 밖으로 벌어짐(Expand). 납작하게 그려 작게 봐도 X 로 안 읽힌다 */
 export function GroupFoldIcon({ collapsed }: { collapsed: boolean }) {
-  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={collapsed ? "m8 10 4 4 4-4M4 4h16M4 20h16" : "m8 14 4-4 4 4M4 4h16M4 20h16"} /></svg>;
+  return <svg {...TOGGLE_ICON} aria-hidden="true"><path d={collapsed ? "M7 8l5-3.5 5 3.5M7 16l5 3.5 5-3.5" : "M7 4.5l5 3.5 5-3.5M7 19.5l5-3.5 5 3.5"} /></svg>;
 }
 export function UngroupIcon() {
   return <svg {...TOGGLE_ICON} aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4" /><path d="M11 4h2M11 20h2M4 11v2M20 11v2" strokeDasharray="1 2" /></svg>;

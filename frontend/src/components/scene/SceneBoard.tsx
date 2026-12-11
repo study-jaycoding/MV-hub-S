@@ -5293,7 +5293,6 @@ export function SceneBoard({
         const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
         return <SceneObjectToolbar target="group" headerHeight={0} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
-            <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
             <div className="scene-group-colorwrap">
               <button className="scene-group-color" title={title("그룹 색")} onClick={() => setColorPopId(previous => previous === g.id ? null : g.id)}><span style={{ background: g.color || "var(--accent)" }} />▾</button>
               {/* 캔버스 색 펼침 한 모양(Jay 12-01) — 끝에 '색 없음' = 강조색 */}
@@ -5301,6 +5300,8 @@ export function SceneBoard({
                 onPick={color => { setGroupColor(g.id, color); setColorPopId(null); }} onCustom={color => setGroupColor(g.id, color)} />}
             </div>
             <span className="scene-minimap-sep" />
+            {/* 접기 = Ungroup 앞, 글자 달린 단추(Jay 12-11 시안 A) */}
+            <button className="scene-group-btn scene-group-fold" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} />{g.collapsed ? "Expand" : "Collapse"}</button>
             <button className="scene-group-ungroup" title={title("그룹 해제(카드는 유지)")} onClick={() => removeGroup(g.id)}><UngroupIcon />Ungroup</button>
             <button className="scene-group-fit" title={title("그룹 틀을 안의 노드에 맞춤")} onClick={() => commitDocument({ type: "fitGroups", groupIds: groupControlIds(g.id) })}><GroupFitIcon />Fit</button>
             <span className="scene-minimap-sep" />
