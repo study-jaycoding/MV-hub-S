@@ -373,6 +373,70 @@ it.each(["drop", "Escape"])("U1 A는 GPU를 켠 채 현재 높이로 예고하�
   expect(onChange).toHaveBeenCalledTimes(ending === "drop" ? 1 : 0);
 });
 
+it.each(["preparing", "probing", null] as const)("U3 unified has no mode UI or backtick transition (%s)", async hold => {
+  fixture.hold = hold;
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3); await flush();
+  expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+  expect(host.querySelector(".scene-gpu-overlay")).toBeNull();
+  const token = fixture.props!.token;
+  await key("`", { code: "Backquote" }); await flush();
+  if (hold === "preparing") {
+    // 모든 키 입력은 준비를 잠시 취소한다. 사용자 모드 잠금은 생기지 않는다.
+    expect(phase()).toBeNull();
+    await act(async () => fixture.props!.dispatch({ type: "idle", idle: true })); await flush();
+    expect(phase()).toBe("preparing");
+  } else { expect(fixture.props!.token).toBe(token); expect(phase()).toBe(hold ?? "gpu"); }
+  expect(refusals()).toEqual([]);
+});
+
+it("U3 decode failure recovers automatically after removal; stale scene failures do nothing", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3); await flush();
+  const report = fixture.props!.onUndrawable!;
+  await act(async () => report("b", "old")); expect(phase()).toBe("gpu");
+  await act(async () => report("b", "s1")); await flush(); expect(phase()).toBeNull();
+  expect(domCards()).toBe(3); expect(host.querySelector(".scene-gpu-mode")).toBeNull();
+  await show([cards3[0], cards3[2]]); await flush(); expect(phase()).toBe("gpu");
+  await show(cards3, "s2"); await flush();
+  await act(async () => report("b", "s1")); await flush(); expect(phase()).toBe("gpu");
+});
+
+it.each((["probing", "gpu"] as const).flatMap(from => ["decode", "context-lost", "slow", "off"].map(failure => ({ from, failure }))))("U3 table composition survives $from/$failure with the same DOM", async ({ from, failure }) => {
+  fixture.hold = from === "probing" ? "probing" : null;
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ id: "table", kind: "table", x: 100, y: 100 }]); await flush();
+  if (from === "gpu") { await act(async () => fixture.props!.onHover("table")); await flush(); }
+  await key("a", { ctrlKey: true });
+  const cell = host.querySelector<HTMLElement>(".scene-table-cell")!;
+  await bodyEvent(cell, "mousedown"); await bodyEvent(window, "mouseup");
+  await bodyEvent(cell, "dblclick", { detail: 2 });
+  const area = host.querySelector<HTMLTextAreaElement>(".scene-table-edit")!;
+  expect(area).not.toBeNull();
+  await act(async () => {
+    area.focus(); area.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "한글");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  if (from === "probing" && failure !== "slow") {
+    await act(async () => fixture.props!.dispatch({ type: "probe", token: fixture.props!.token, medianMs: 1 }));
+    await flush(); expect(phase()).toBe("probing");
+    expect(host.querySelector(".scene-table-edit")).toBe(area); expect(document.activeElement).toBe(area);
+  }
+  await act(async () => {
+    if (failure === "decode") fixture.props!.onUndrawable!("table", "s1");
+    else if (failure === "off") saveGpuBoard(false);
+    else if (failure === "context-lost") fixture.props!.dispatch({ type: "failure", reason: "context-lost" });
+    else if (from === "probing") fixture.props!.dispatch({ type: "probe", token: fixture.props!.token, medianMs: 13 });
+    else for (const now of [1000, 1100, 1200]) fixture.props!.dispatch({ type: "frame", now, ms: 60 });
+  }); await flush();
+  expect(phase()).toBeNull(); expect(host.querySelector(".scene-table-edit")).toBe(area);
+  expect(document.activeElement).toBe(area); expect(area.value).toBe("한글"); expect(onChange).not.toHaveBeenCalled();
+  await act(async () => area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  await act(async () => area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(onChange).toHaveBeenCalledTimes(1); expect(onChange.mock.calls[0][0].cards[0].table.cells[0][0]).toBe("한글");
+});
+
 it.each(["preparing", "probing"] as const)("U1 %s 중에도 도구 레일·문서 명령은 편집 가능", async hold => {
   fixture.hold = hold;
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
@@ -685,10 +749,19 @@ it.each(["drop", "Escape", "blur"])("U2 스포트라이트 그룹 이동/%s은 �
   const source = fixture.props!.model.cards.find(c => c.id === "a")!;
   expect(fixture.props!.geometry!.lines[0].points[0]).toBeCloseTo(source.x + source.w + 24 * 1.35);
   expect(fixture.props!.geometry!.lines[0].points[1]).toBeCloseTo(source.y + source.h / 2);
+  const assertDots = () => {
+    const { lines, dots } = fixture.props!.geometry!;
+    const points = lines[0].points;
+    expect(dots).toHaveLength(2);
+    expect(dots[0].x).toBeCloseTo(points[0]); expect(dots[0].y).toBeCloseTo(points[1]);
+    expect(dots[1].x).toBeCloseTo(points.at(-2)!); expect(dots[1].y).toBeCloseTo(points.at(-1)!);
+  };
+  assertDots();
   const target = host.querySelector<HTMLElement>(".scene-group-hd")!;
   await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
   fixture.builds.mockClear(); fixture.uploads.mockClear();
   for (const clientX of [60, 80, 100]) { await bodyEvent(window, "mousemove", { clientX, clientY: 60 }); await flush(); }
+  assertDots();
   expect(fixture.builds).not.toHaveBeenCalled(); expect(fixture.uploads).not.toHaveBeenCalled();
   if (ending === "Escape") await key("Escape");
   else if (ending === "blur") await act(async () => window.dispatchEvent(new Event("blur")));

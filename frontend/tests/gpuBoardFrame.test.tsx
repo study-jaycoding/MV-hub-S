@@ -550,6 +550,20 @@ describe("덧판 고르기(계약 overlay)", () => {
     expect(fx.hidden.at(-1)).toEqual(hidden); expect(fx.draws).toBe(draws + 1);
   });
 
+  it("U3 unified hover uses the displayed camera immediately without legacy rest/dwell", () => {
+    const onHover = vi.fn(), ref = createRef<HTMLDivElement>();
+    const before = { ...cam };
+    try {
+      act(() => root.render(<Board m={modelOf(card("a", 0, 0, 0))} unified onHover={onHover} boardRef={ref} />));
+      cam.x = 10;
+      act(() => listeners.forEach(listener => listener(0)));
+      onHover.mockClear();
+      move(ref.current!, 30, 20);
+      expect(onHover.mock.calls).toEqual([["a"]]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { Object.assign(cam, before); }
+  });
+
   it("마우스 아래 맨 앞 카드에 120ms 머물러야 고른다 — 빨리 지나가면 안 고른다", () => {
     const onHover = vi.fn();
     const ref = createRef<HTMLDivElement>();

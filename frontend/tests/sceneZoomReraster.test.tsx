@@ -96,6 +96,18 @@ it.each(["pan", "scroll", "navigate"])("U2 맞춤 보간 중 %s 입력은 표시
   expect(api.cameraSource.getSnapshot()).toEqual(after);
 });
 
+it.each(["wheel", "step"])("U3 %s zoom landing on the fit target still stops interpolation", async kind => {
+  await show({ sceneId: "s", z: 1 / 1.1, shared: true });
+  await act(() => api.frameRects([{ x: 1000, y: 500, w: 200, h: 100 }], 1));
+  expect(api.getCamera().z).toBe(1);
+  if (kind === "wheel") await wheel(-100);
+  else await act(() => api.stepZoom(1));
+  const after = api.cameraSource.getSnapshot();
+  expect(after.z).toBe(1);
+  await wait(300); await runFrame();
+  expect(api.cameraSource.getSnapshot()).toEqual(after);
+});
+
 it("배율이 쉬면 두 프레임만 will-change 를 떼었다 붙이고, 처음 연 배율은 건드리지 않는다", async () => {
   await show({ sceneId: "s", z: 0.5 });
   await wait(RERASTER_MS * 3);

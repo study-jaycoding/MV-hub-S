@@ -631,13 +631,14 @@ export function useSceneViewport<O = string>({
     (dir: 1 | -1) => {
       const viewport = scrollRef.current?.getBoundingClientRect();
       if (!viewport) return;
+      const current = sharedRef.current?.() ? getDisplayCamera() : getCamera();
       const next = zoomSceneCameraAt(
-        sharedRef.current?.() ? getDisplayCamera() : getCamera(),
+        current,
         viewport.width / 2,
         viewport.height / 2,
         dir > 0 ? -1 : 1, // deltaY<0 = 확대
       );
-      if (next.z === zoomRef.current) return;
+      if (next.z === current.z) return;
       cancelSettle(); // 새 조작 — 지난 휠 줌의 쉼 정리를 거둔다(이 줌이 필요하면 다시 건다)
       replaceCamera(next);
       applyTransform();
@@ -721,13 +722,14 @@ export function useSceneViewport<O = string>({
 
       event.preventDefault();
       const viewport = board.getBoundingClientRect();
+      const current = sharedRef.current?.() ? getDisplayCamera() : getCamera();
       const next = zoomSceneCameraAt(
-        sharedRef.current?.() ? getDisplayCamera() : getCamera(),
+        current,
         event.clientX - viewport.left,
         event.clientY - viewport.top,
         event.deltaY,
       );
-      if (next.z === zoomRef.current) return;
+      if (next.z === current.z) return;
       replaceCamera(next);
       applyTransform();
       markCameraDirty();

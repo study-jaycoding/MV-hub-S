@@ -1298,28 +1298,36 @@ export function SceneBoard({
   const unifiedHitRef = useRef<(x: number, y: number) => UnifiedHit | null>(() => null);
   // GPU 판이 그림을 그릴 수 없다고 알린 카드 — 그 카드 객체 그대로인 동안만 미지원으로 센다(옮기거나 그림을 바꾸거나 지우면 풀려, 모드 단추로
   //  다시 켤 수 있다). 늦은·취소된 결과는 아틀라스가 걸렀다(Codex 리뷰 5·6차).
-  const [gpuUndrawable, setGpuUndrawable] = useState<ReadonlyMap<string, SceneCard>>(() => new Map());
+  const [gpuUndrawable, setGpuUndrawable] = useState<ReadonlyMap<string, { card: SceneCard; sceneId: string }>>(() => new Map());
   const cardsSceneIdRef = useRef(cardsSceneId);
   cardsSceneIdRef.current = cardsSceneId;
   // sceneId = 그 알림을 낸 아틀라스 세대의 씬 — 씬을 바꾸는 틈의 옛 씬 결과가 같은 id 의 새 씬 카드를 막지 않게(Claude 리뷰 7차 P3)
   const onGpuUndrawable = useCallback((id: string, sceneId: string) => {
     if (sceneId !== cardsSceneIdRef.current) return;
     const card = cardsRef.current.find((c) => c.id === id);
-    if (card) setGpuUndrawable((m) => (m.get(id) === card ? m : new Map(m).set(id, card)));
+    if (card) {
+      setGpuUndrawable(m => m.get(id)?.card === card && m.get(id)?.sceneId === sceneId ? m : new Map(m).set(id, { card, sceneId }));
+    }
   }, []);
   const gpuKindsUnsupported = useMemo(() => gpuFlag && cards.some((c) => !BOARD_KINDS.has(c.kind)), [gpuFlag, cards]);
-  const gpuUnsupported = useMemo(() => (!unifiedEnabled && gpuKindsUnsupported) || (gpuFlag && cards.some((c) => gpuUndrawable.get(c.id) === c)), [gpuFlag, unifiedEnabled, gpuKindsUnsupported, cards, gpuUndrawable]);
+  const gpuDecodeFailed = gpuFlag && cards.some(c => {
+    const failed = gpuUndrawable.get(c.id);
+    return failed?.card === c && (!unifiedEnabled || failed.sceneId === cardsSceneId);
+  });
+  const gpuUnsupported = !unifiedEnabled && (gpuKindsUnsupported || gpuDecodeFailed);
   const gpu = useGpuBoardMode({
     flash: flashMsg,
     flag: gpuFlag,
     sceneId: cardsSceneId,
     unsupported: gpuUnsupported,
     unified: unifiedEnabled,
+    resourceFailed: unifiedEnabled && gpuDecodeFailed,
     cameraSource,
     busy: !!(editTextId || draggingIds.length || tempWire || cutHeld || alignHeld || cardMenu || nodePicker || modelModalId || comfyModalId || listPop
       || viewTextModal || viewTimeline || colorPopId || editingGroupId),
   });
-  const gpuView = gpu.mode.phase === "gpu";
+  // 하나의 판을 끄는 렌더에서도 DOM을 잇는다. flag effect를 기다리면 빈 옛 덧판 경로를 한 번 거친다.
+  const gpuView = gpu.mode.phase === "gpu" && (!unifiedFlag || gpuFlag);
   const unifiedView = unifiedEnabled && gpuView;
   const cardEditAllowed = gpu.editAllowed || unifiedEnabled;
   // 결과 수 배지도 줌과 함께 0.75~1.5 배(Jay 12-01) — 결과가 하나라도 있는 New·Comfy 카드가 있을 때만 카메라를 듣는다.
@@ -1342,6 +1350,7 @@ export function SceneBoard({
   // 모드 단추·` 키 — 그림 때문에(종류는 지원) 막힌 씬이면 그림 기록을 지우고 처음부터 다시 검사한다(그림이 그대로면 또 알려 DOM 으로 돌아간다).
   //  카드 객체는 그대로인데 그림만 바뀐 경우(생성 결과 자료만 갱신·리스트의 원본 연결 변경)에도 다시 켤 수 있게(Codex 리뷰 7차).
   const gpuToggle = () => {
+    if (unifiedEnabled) return;
     const m = gpu.mode;
     if (m.phase === "dom" && !m.userDom && !m.locked && m.reason === "unsupported" && !gpuKindsUnsupported && gpuUndrawable.size) {
       setGpuUndrawable(new Map());
@@ -3126,7 +3135,7 @@ export function SceneBoard({
       return true;
     },
     // GPU 보기 모드 — 보는 키만(표식이 꺼져 있으면 넘기지 않아 지금과 같다)
-    ...(gpuFlag ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
+    ...(gpuFlag && !unifiedEnabled ? { isViewMode: () => !gpuEditRef.current, onViewRefuse: gpu.refuse, onToggleView: gpuToggle } : {}),
   });
 
   // ── 퀵마크(Jay 12-02, docs/status/캔버스_퀵마크_2026-12-02.md) — Alt+1~5 = 지금 화면 저장 · 1~5 = 그 화면으로. 탭(맨 위 캔버스)마다 번호 5개,
@@ -3764,7 +3773,9 @@ export function SceneBoard({
     return { ...look, hit };
   }, [cards, grayHidden, genData, typeFilter, colorFilter, tagFilter, sharedOnly, reviewFilter, commentOnly, finalOnly, hideFailed, folderSel]);
   const stableSpot = useRef(nextSpot);
-  if (!unifiedEnabled || JSON.stringify(stableSpot.current && [stableSpot.current.color, stableSpot.current.label, [...stableSpot.current.hit]]) !== JSON.stringify(nextSpot && [nextSpot.color, nextSpot.label, [...nextSpot.hit]])) stableSpot.current = nextSpot;
+  const previousSpot = stableSpot.current;
+  if (!unifiedEnabled || !previousSpot || !nextSpot || previousSpot.color !== nextSpot.color || previousSpot.label !== nextSpot.label
+    || previousSpot.hit.size !== nextSpot.hit.size || [...nextSpot.hit].some(id => !previousSpot.hit.has(id))) stableSpot.current = nextSpot;
   const spot = stableSpot.current;
   spotRef.current = spot;
   const spotOn = !!spot;
@@ -4578,6 +4589,9 @@ export function SceneBoard({
   const unifiedPinned = new Set<string>();
   if (gpuResizeId) unifiedPinned.add(gpuResizeId);
   if (unifiedView) {
+    // 검사 완료 렌더에서도 입력을 먼저 보존한다. 수명 훅의 layout effect보다 DOM 교체가 먼저다.
+    const focusedCard = document.activeElement?.closest<HTMLElement>(".scene-card[data-id]");
+    if (focusedCard && scrollRef.current?.contains(focusedCard)) unifiedPinned.add(focusedCard.dataset.id!);
     for (const id of [editTextId, cardMenu, modelModalId, comfyModalId, insideCard?.id, fitCardIdRef.current, listPop?.id, tagEditCardId, ...(gpuBodyMoveRef.current ? [] : draggingIds)]) if (id) unifiedPinned.add(id);
     if (tempWire) unifiedPinned.add(tempWire.fromId);
     for (const card of visibleCards) {
@@ -5217,7 +5231,7 @@ export function SceneBoard({
             interacting={unifiedView ? dragActive : undefined}
             resultExportIds={unifiedView ? gpuResultExportIds : undefined}
             erasedIds={unifiedView ? erasedIds : undefined}
-            hiddenId={!unifiedView && gpuOverlayId && boardHasReadBody(cardById(gpuOverlayId)?.kind ?? "") ? gpuOverlayId : null}
+            hiddenId={!unifiedEnabled && gpuOverlayId && boardHasReadBody(cardById(gpuOverlayId)?.kind ?? "") ? gpuOverlayId : null}
             unifiedStore={unifiedView ? unified.store : undefined}
             hoverColor={unifiedEnabled ? id => {
               const card = cardsById.get(id);
@@ -5229,8 +5243,8 @@ export function SceneBoard({
             contentOffset={unifiedEnabled ? contentOffset : undefined}
             boardRef={scrollRef}
             dispatch={gpu.dispatch}
-            onHover={unifiedView ? unified.hover : onGpuHover}
-            overlayPinned={unifiedView ? false : gpuOverlayPinned}
+            onHover={unifiedEnabled ? unified.hover : onGpuHover}
+            overlayPinned={unifiedEnabled ? false : gpuOverlayPinned}
             onUndrawable={onGpuUndrawable}
           />
         </Suspense>
@@ -5517,7 +5531,7 @@ export function SceneBoard({
 
         {/* 연결선 끝점 색 점 — 포트마다 점 하나(Jay 2026-10-29: 전엔 선마다 13px 벌려 찍었다). 같은 자리에서 끝나는 선은
             점 하나를 같이 쓰고, 색은 켜진(고른 카드에 닿은) 선을 따른다(파랑=레퍼런스, 초록=계보). 켜진 선끼리 색이 다르면 흰 점. */}
-        {gpuView && !unifiedView && gpuOverlayId && (() => {
+        {gpuView && !unifiedEnabled && gpuOverlayId && (() => {
           // GPU 보기 모드의 덧판 — 마우스 올린 카드 한 장을 읽기 형태로(변경 콜백 없음). 자리·크기는 GPU 판이 그린 것과 같은 값.
           const card = cardById(gpuOverlayId);
           if (!card) return null;
@@ -5632,7 +5646,7 @@ export function SceneBoard({
           {topCenterOverlay}
         </div>
       )}
-      {gpuFlag && (
+      {gpuFlag && !unifiedEnabled && (
         // GPU 보기 모드 단추(개발 표식) — 지금 모드와 까닭을 한 줄로, 누르면(또는 ` 키) 편집 ↔ 보기
         <button
           type="button"

@@ -4,7 +4,7 @@ import type { SceneCamera } from "../../../lib/sceneViewport";
 import type { GpuBoardProps } from "./GpuBoard";
 
 export type GpuPhase = "dom" | "preparing" | "probing" | "gpu";
-export type GpuModeReason = "off" | "locked" | "user" | "unsupported" | "temporary-dom" | "zoom" | "busy" | null;
+export type GpuModeReason = "off" | "locked" | "user" | "unsupported" | "resource" | "temporary-dom" | "zoom" | "busy" | null;
 export type GpuFailure = "context-lost" | "creation" | "memory" | "slow-probe" | "slow-frames";
 
 export interface GpuModeState {
@@ -12,7 +12,10 @@ export interface GpuModeState {
   reason: GpuModeReason;
   token: number;
   prepared: boolean;
+  probePassed: boolean;
   enabled: boolean;
+  unified: boolean;
+  resourceFailed: boolean;
   userDom: boolean;
   locked: GpuFailure | null;
   sceneId: string;
@@ -28,7 +31,8 @@ export interface GpuModeState {
 }
 
 export type GpuModeEvent =
-  | { type: "flag"; enabled: boolean }
+  | { type: "flag"; enabled: boolean; unified?: boolean }
+  | { type: "resource"; sceneId: string; failed: boolean }
   | { type: "user-mode"; mode: "dom" | "gpu" }
   | { type: "scene"; sceneId: string; unsupported: boolean }
   | { type: "unsupported"; sceneId: string; unsupported: boolean }
@@ -44,31 +48,33 @@ export type GpuModeEvent =
 
 export function initialGpuMode(): GpuModeState {
   return {
-    phase: "dom", reason: "off", token: 0, prepared: false, enabled: false, userDom: false, locked: null,
-    sceneId: "", unsupported: false, temporaryDom: false, blockedScenes: new Set(), idle: true,
+    phase: "dom", reason: "off", token: 0, prepared: false, probePassed: false, enabled: false, userDom: false, locked: null,
+    sceneId: "", unified: false, resourceFailed: false, unsupported: false, temporaryDom: false, blockedScenes: new Set(), idle: true,
     scale: 1, zooming: false, lastZoomAt: -Infinity, zoomBlocked: false, longFrames: [],
   };
 }
 
 function toDom(s: GpuModeState, reason: GpuModeReason): GpuModeState {
   if (s.phase === "dom" && s.reason === reason) return s;
-  return { ...s, phase: "dom", reason, prepared: false, token: s.token + (s.phase === "dom" ? 0 : 1) };
+  return { ...s, phase: "dom", reason, prepared: false, probePassed: false, token: s.token + (s.phase === "dom" ? 0 : 1) };
 }
 
 function reconcile(s: GpuModeState): GpuModeState {
   if (s.locked) return toDom(s, "locked");
   if (!s.enabled) return toDom(s, "off");
-  if (s.userDom) return toDom(s, "user");
-  if (s.unsupported || s.blockedScenes.has(s.sceneId)) return toDom(s, "unsupported");
+  if (!s.unified && s.userDom) return toDom(s, "user");
+  if (!s.unified && (s.unsupported || s.blockedScenes.has(s.sceneId))) return toDom(s, "unsupported");
+  if (s.unified && s.resourceFailed) return toDom(s, "resource");
   if (s.temporaryDom) return toDom(s, "temporary-dom");
   if (s.zoomBlocked) return toDom(s, "zoom");
-  if (s.phase === "gpu" || s.phase === "probing") return s;
+  if (s.phase === "gpu") return s;
+  if (s.phase === "probing") return s.unified && s.probePassed && s.idle ? { ...s, phase: "gpu" } : s;
   if (!s.idle) return toDom(s, "busy");
   // 줌이 끝나기 전에는 준비를 새로 시작하지 않아 화면 교체가 입력에 끼어들지 않는다.
   if (s.phase === "dom" && (s.zooming || s.scale > 2.5)) return toDom(s, "busy");
   if (s.phase === "preparing")
     return s.prepared && !s.zooming && s.scale <= 2.5 ? { ...s, phase: "probing" } : s;
-  return { ...s, phase: "preparing", reason: null, prepared: false, token: s.token + 1 };
+  return { ...s, phase: "preparing", reason: null, prepared: false, probePassed: false, token: s.token + 1 };
 }
 
 function settleZoom(s: GpuModeState, now: number): GpuModeState {
@@ -81,8 +87,12 @@ function settleZoom(s: GpuModeState, now: number): GpuModeState {
 export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
   switch (e.type) {
     case "flag":
-      return reconcile({ ...s, enabled: e.enabled });
+      return reconcile({ ...s, enabled: e.enabled, unified: e.enabled && !!e.unified });
+    case "resource":
+      if (!s.unified || e.sceneId !== s.sceneId || e.failed === s.resourceFailed) return s;
+      return reconcile({ ...s, resourceFailed: e.failed });
     case "user-mode": {
+      if (s.unified) return s;
       const blockedScenes = new Set(s.blockedScenes);
       if (e.mode === "gpu" && !s.unsupported) blockedScenes.delete(s.sceneId);
       return reconcile({ ...s, userDom: e.mode === "dom", blockedScenes });
@@ -92,8 +102,8 @@ export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
         return gpuModeReducer(s, { type: "unsupported", sceneId: e.sceneId, unsupported: e.unsupported });
       const blockedScenes = new Set(s.blockedScenes);
       if (e.unsupported) blockedScenes.add(e.sceneId);
-      return reconcile({ ...s, phase: "dom", prepared: false, token: s.token + 1, sceneId: e.sceneId,
-        unsupported: e.unsupported, temporaryDom: false, blockedScenes });
+      return reconcile({ ...s, phase: "dom", prepared: false, probePassed: false, token: s.token + 1, sceneId: e.sceneId,
+        unsupported: e.unsupported, resourceFailed: false, temporaryDom: false, blockedScenes });
     }
     case "unsupported": {
       if (e.sceneId !== s.sceneId) return s;
@@ -123,8 +133,9 @@ export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
       if (e.token !== s.token || s.phase !== "preparing") return s;
       return reconcile({ ...s, prepared: true });
     case "probe":
-      if (e.token !== s.token || s.phase !== "probing") return s;
-      return reconcile({ ...s, phase: "gpu", locked: e.medianMs > 12 || !Number.isFinite(e.medianMs) ? "slow-probe" : s.locked });
+      if (e.token !== s.token || s.phase !== "probing" || s.probePassed) return s;
+      return reconcile({ ...s, phase: s.unified ? "probing" : "gpu", probePassed: true,
+        locked: e.medianMs > 12 || !Number.isFinite(e.medianMs) ? "slow-probe" : s.locked });
     case "frame": {
       if (s.phase !== "gpu") return s;
       const longFrames = s.longFrames.filter((at) => e.now - at <= 10_000);
@@ -137,7 +148,7 @@ export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
 }
 
 export function userEditAllowed(s: GpuModeState): boolean {
-  return s.phase === "dom" || s.phase === "preparing";
+  return s.unified || s.phase === "dom" || s.phase === "preparing";
 }
 
 // ── SceneBoard 쪽 모드 훅 ─────────────────────────────────────────────────────────────
@@ -183,7 +194,7 @@ const zoomBand = (scale: number) => (scale > 2.5 ? "hi" : scale < 2.2 ? "lo" : "
 /** SceneBoard 쪽 모드 관리 — 표식·씬·미지원·한가함·배율 경계를 gpuMode 에 알리고, 25% 단순화·편집 허용·거절 안내를 준다.
  *  표식이 꺼져 있으면 아무 이벤트도 보내지 않아 상태가 바뀌지 않는다(SceneBoard 추가 렌더 0). 배율은 경계(2.2·2.5)를 넘을 때만 보낸다 —
  *  휠 한 칸마다 보내면 상태가 매번 새 객체라 판 전체가 다시 그려진다. */
-export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported: boolean; busy: boolean; cameraSource: CameraSource; unified?: boolean;
+export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported: boolean; busy: boolean; cameraSource: CameraSource; unified?: boolean; resourceFailed?: boolean;
   /** 거절·까닭 안내(lib/flash 의 flashMsg) — SceneBoard 가 넘긴다. 여기서 import 하면 canvas api 를 쓰는 lib 모듈이 라이브러리 기능까지 불러온다 */
   flash: (msg: string) => void }) {
   const [mode, dispatch] = useReducer(gpuModeReducer, undefined, initialGpuMode);
@@ -211,14 +222,17 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
     if (!o.flag) { if (modeRef.current.enabled) dispatch({ type: "flag", enabled: false }); return; }
     const lock = readSessionLock();
     if (lock) dispatch({ type: "failure", reason: lock });
-    dispatch({ type: "flag", enabled: true });
-  }, [o.flag]);
+    dispatch({ type: "flag", enabled: true, unified: o.unified });
+  }, [o.flag, o.unified]);
   useEffect(() => {
     if (mode.locked) writeSessionLock(mode.locked);
   }, [mode.locked]);
   useEffect(() => {
     if (o.flag) dispatch({ type: "scene", sceneId: o.sceneId, unsupported: o.unsupported });
   }, [o.flag, o.sceneId, o.unsupported]);
+  useEffect(() => {
+    if (o.flag && o.unified) dispatch({ type: "resource", sceneId: o.sceneId, failed: !!o.resourceFailed });
+  }, [o.flag, o.unified, o.sceneId, o.resourceFailed]);
   // 바쁘면 바로 한가하지 않음, 바쁨이 끝나면 1초 조용한 뒤에야 한가함 — 끌기·글 편집이 끝나자마자 준비(새 WebGL·굽기)를 시작하지 않게
   useEffect(() => {
     if (!o.flag) return;
@@ -288,6 +302,7 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
   // 거절 안내 — 같은 안내가 겹치지 않게 1.5초에 한 번
   const refusedAt = useRef(-Infinity);
   const refuse = useCallback(() => {
+    if (modeRef.current.unified) return;
     const now = performance.now();
     if (now - refusedAt.current < 1500) return;
     refusedAt.current = now;
@@ -298,6 +313,7 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
    *  보기 모드를 켜 달라는 뜻이다 — 전엔 '편집 모드 선택'으로 받아 첫 누름에 화면이 그대로였다(11-11 리뷰). */
   const toggle = useCallback(() => {
     const m = modeRef.current;
+    if (m.unified) return;
     if (m.locked) {
       flashMsg(m.locked === "context-lost" || m.locked === "creation" ? "이 PC 에서 GPU 판을 켤 수 없어 편집 모드로 둡니다" : "GPU 판이 이 PC 에서 느려 편집 모드로 둡니다");
       return;

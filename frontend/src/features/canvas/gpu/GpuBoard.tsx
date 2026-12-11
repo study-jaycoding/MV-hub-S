@@ -729,7 +729,7 @@ export function GpuBoard(props: GpuBoardProps) {
       clearTimeout(s.hover.timer);
       s.hover.id = null;
       if (live.current.unified && s.renderer?.setHovered(null)) drawNow();
-      if (!live.current.overlayPinned) live.current.onHover(null);
+      if (live.current.unified || !live.current.overlayPinned) live.current.onHover(null);
     };
     const hoverUnified = (id: string) => {
       if (s.hover.id === id) return;
@@ -740,10 +740,9 @@ export function GpuBoard(props: GpuBoardProps) {
       if (!s.hit || live.current.bodyMoving?.()) return;
       // 화면을 옮기는 동안(가운데 버튼 끌기·휠 직후)엔 덧판을 고르지 않는다 — 지나가는 카드마다 덧판이 뜨고 내려가 프레임을 먹었다
       //  화면 맞춤 미끄러짐 중도 같다 — 덧판 DOM 은 이미 목표 카메라에 있어 그림과 어긋난다
-      if (performance.now() - s.lastCameraAt < REST_MS || s.slide || board.hasAttribute("data-panning")) {
+      if (!live.current.unified && (performance.now() - s.lastCameraAt < REST_MS || s.slide || board.hasAttribute("data-panning"))) {
         clearTimeout(s.hover.timer);
         s.hover.id = null;
-        if (live.current.unified && s.renderer?.setHovered(null)) drawNow();
         return;
       }
       const rect = board.getBoundingClientRect();
