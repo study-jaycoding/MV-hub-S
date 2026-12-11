@@ -26,6 +26,11 @@ export interface UnifiedProbe {
   gpuMoves?: number;
   sceneBuilds?: number;
   sceneUploads?: number;
+  lineUploads?: number;
+  lineUploadBytes?: number;
+  dotUploads?: number;
+  dotUploadBytes?: number;
+  groupWrites?: number;
 }
 
 declare global { interface Window { __mvhubUnifiedProbe?: UnifiedProbe } }

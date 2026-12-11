@@ -129,6 +129,10 @@ describe("지원 판정", () => {
 });
 
 describe("연결선", () => {
+  it("무선 짝 Q 곡선도 끝과 가운데 굽힘을 그대로 편다", () => {
+    const points = flattenPath("M 0 0 Q 50 40 100 0", 2);
+    expect(points).toEqual([0, 0, 50, 20, 100, 0]);
+  });
   it("합쳐짐(m1·m2) path 를 펴면 양 끝과 곧은 줄 끝이 그대로다", () => {
     const pts = flattenPath(edgePathMerged(100, 50, 400, 250, true, true));
     expect(pts.slice(0, 4)).toEqual([100, 50, 100 + 28 / 3, 50]);

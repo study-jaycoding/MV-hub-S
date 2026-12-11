@@ -16,7 +16,7 @@ export interface UnifiedBox {
 }
 export interface UnifiedHit { id: string; part: "card" | "out" | "resize" }
 const HOVER_LIMIT = 8;
-const emptyStack: ReturnType<typeof createUnifiedStack> = () => new Set<string>();
+const emptyStack: ReturnType<typeof createUnifiedStack> = Object.assign(() => new Set<string>(), { update() {} });
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every(id => b.has(id));
 
 /** 뒤 카드를 DOM 으로 올리면 겹치는 앞 카드도 올린다. 연쇄 겹침까지, 선택 여부와 무관하게. */
@@ -41,7 +41,7 @@ interface Options {
   blocked: () => boolean;
   popupOpen: () => boolean;
   startGeometry: (hit: UnifiedHit, event: ReactMouseEvent, target: HTMLElement) => void;
-  cancelGesture: () => void;
+  cancelGesture: () => boolean | void;
   gpuBody?: (hit: UnifiedHit, event: ReactPointerEvent) => readonly string[] | null;
   startBody?: (id: string, event: ReactMouseEvent) => void;
 }
@@ -54,9 +54,11 @@ export function useUnifiedBoard(options: Options) {
     press: null as UnifiedPress | null, hit: null as UnifiedHit | null, forwarding: false,
     ready: (_id: string): boolean => false, readyModel: null as unknown, force: null as string | null, raf: 0, releaseTimer: 0,
   });
-  const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0 });
+  const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0,
+    lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0, groupWrites: 0 });
   const store = useMemo(createUnifiedBoardStore, []);
-  const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [options.boxes, options.enabled]);
+  const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [options.model, options.boxes.map(box => box.id).join("\0"), options.enabled]);
+  stack.update(options.boxes);
   const stackRef = useRef(stack); stackRef.current = stack;
   const mountedRef = useRef<ReadonlySet<string>>(new Set());
   const cardAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id ?? null : null;
@@ -181,10 +183,16 @@ export function useUnifiedBoard(options: Options) {
     const abort = (event?: Event) => {
       if (event && "pointerId" in event && state.current.press && event.pointerId !== state.current.press.pointerId) return;
       // GPU 몸통의 blur는 기존 끌기가 마지막 걸음을 확정한다. Esc·pointercancel은 버린다.
-      if (state.current.press && !(event?.type === "blur" && state.current.press.gpuBody)) latest.current.cancelGesture();
+      const cancelled = state.current.press && !(event?.type === "blur" && state.current.press.gpuBody) ? latest.current.cancelGesture() : false;
       cancel();
+      return cancelled;
     };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") abort(); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const body = state.current.press?.gpuBody;
+      // GPU 끌기를 이미 취소했다. 같은 Esc가 판의 선택까지 비우지 않게 한다(DOM 끌기와 같은 끝).
+      if (abort() && body) { e.preventDefault(); e.stopImmediatePropagation(); }
+    };
     board?.addEventListener("focusin", onFocus); board?.addEventListener("focusout", onFocus);
     board?.addEventListener("compositionstart", onCompositionStart); board?.addEventListener("compositionend", onCompositionEnd);
     board?.addEventListener("scroll", onScroll, true);

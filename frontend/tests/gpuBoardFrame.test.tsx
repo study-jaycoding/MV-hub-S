@@ -14,10 +14,11 @@ import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
   notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
+  setGroups: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setPositions: fx.setPositions, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
@@ -71,6 +72,7 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  delete window.__mvhubUnifiedProbe;
 });
 
 /** at 시각에 걸린 프레임을 돌리고, 검사 약속(마이크로태스크)을 푼다 */
@@ -685,24 +687,32 @@ it("G0 숨김 30회 교체는 색인·전체 업로드·atlas sync/tick/allocate
 });
 
 it.each([1, 50])("GPU %i장 몸통 이동: 시작·매 걸음·놓기·취소에 전체 갱신과 재굽기 0", async count => {
+  window.__mvhubUnifiedProbe = { liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] };
   const ref = createRef<HTMLDivElement>(), hover = vi.fn();
   const cards = Array.from({ length: 60 }, (_, i) => ({ ...model.cards[0], id: `m${i}`, x: i * 300, z: i }));
   const m = { ...model, cards, requests: cards.map(c => ({ id: c.id, key: "v1", w: c.w, h: c.h, sources: [], draw() {} })) };
   let moving = true;
   const render = (positions: Map<string, { x: number; y: number }>) => act(() => root.render(<div ref={ref}>
     <GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified positions={positions} bodyMoving={() => moving}
+      geometry={{ groups: new Map([["g", { ...positions.get("m0")!, w: 500, h: 200 }]]),
+        lines: [{ points: new Float32Array([positions.get("m0")!.x, 0, 300, 0]), color: [1, 1, 1, 1], width: 2, dash: 0 }],
+        dots: [{ x: positions.get("m0")!.x, y: 0, r: 5, fill: [1, 1, 1, 1], border: [0, 0, 0, 1] }] }}
       boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={hover} overlayPinned={false} />
   </div>));
   const at = (dx: number) => new Map(cards.map((c, i) => [c.id, { x: c.x + (i < count ? dx : 0), y: c.y }]));
   render(at(0)); await frameAt(2000);
   const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
   for (const [stage, dx] of [["start", 0], ["move", 110], ["move", 220], ["drop", 220], ["cancel", 0]] as const) {
-    expensive.forEach(mock => mock.mockClear()); fx.setPositions.mockClear();
+    expensive.forEach(mock => mock.mockClear()); fx.setPositions.mockClear(); fx.setGroups.mockClear(); fx.setConnections.mockClear();
     render(at(dx)); await frameAt(now + 16);
     for (const mock of expensive) expect(mock, stage).not.toHaveBeenCalled();
     expect(fx.setPositions).toHaveBeenCalledWith(at(dx));
+    expect(fx.setGroups).toHaveBeenCalledWith(new Map([["g", { x: dx, y: 0, w: 500, h: 200 }]]));
+    expect(fx.setConnections.mock.calls[0][0][0].points[0]).toBe(dx);
     expect(at(dx).get("m59")).toEqual({ x: 17700, y: 0 });
   }
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ sceneUploads: 1, lineUploads: 6, lineUploadBytes: 6 * 312,
+    dotUploads: 6, dotUploadBytes: 6 * 64, groupWrites: 6 });
   render(at(220)); moving = false;
   act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 230, clientY: 10 })));
   expect(hover).toHaveBeenLastCalledWith("m0");

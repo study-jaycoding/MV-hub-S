@@ -196,8 +196,8 @@ import { copyText, flashMsg } from "../../lib/flash";
 import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
-import { buildGpuScene, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
-import { buildHitIndex, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
+import { buildGpuScene, buildGpuConnections, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
+import { buildHitIndex, updateHitIndex, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
 import { isComfyRunning } from "../../lib/sceneComfyRunningStore";
 import { buildSceneNodePreview } from "../../lib/sceneKeep";
 import { flushSync } from "react-dom";
@@ -4098,9 +4098,8 @@ export function SceneBoard({
     return new Map([...m].map(([id, s]) => [id, [...s].join(" ")]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleEdges, groupBridges, edgeRoles]);
-  // shortcut: 선·그룹·무선 짝이 없는 글/리스트 판부터 나눈다. 새 GPU 종류의 이동 검증 때 범위를 넓힌다.
-  const gpuPositionOnly = gpuActive && unifiedEnabled && !edges.length && !groups.length && !spot
-    && cards.every(card => ["text", "list"].includes(card.kind));
+  // shortcut: 스포트라이트의 조각 변환은 재구성한다. 그 상태의 이동을 검증한 뒤 부분 갱신으로 넓힌다.
+  const gpuPositionOnly = gpuActive && unifiedEnabled && !spot;
   const gpuAppearanceRef = useRef({ sceneId: cardsSceneId, cards, visible: visibleCards, byId: cardsById });
   const previousAppearance = gpuAppearanceRef.current;
   if ((!gpuPositionOnly && (previousAppearance.cards !== cards || previousAppearance.visible !== visibleCards)) || previousAppearance.sceneId !== cardsSceneId
@@ -4160,7 +4159,7 @@ export function SceneBoard({
     return context;
     // 그림·측정·임시 DOM 판정이 같은 자료를 읽는다. 무거운 계산은 종류가 요청할 때만 한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cardsSceneId, gpuPositionOnly ? null : scene, gpuAppearance, edges, gpuPositionOnly ? null : resolvedEdges, genData, refParents, gpuPositionOnly ? null : pageList, gpuPositionOnly ? null : displayCardsById,
+  }, [cardsSceneId, scene.comfyRuns, scene.comfyCardRuns, scene.pageOf, scene.name, gpuAppearance, edges, JSON.stringify(resolvedEdges), genData, refParents, pageScenes, gpuPositionOnly ? null : displayCardsById,
     runningComfyIds, comfyBusy, comfyRunningVersion, metadataRevision, displayRevision, metadataScope, rowSel, reorderFrom, onRenderCards,
     heightTick, fill, refWorkspaceId, nodeFilters, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy, missingIds, answeredIds, disabledIds,
     genViews.lastCardId, selected, refStatusVersion, assetVersion, lang, assetFolderCounts, cardShape, cardScale]);
@@ -4188,30 +4187,8 @@ export function SceneBoard({
       : <HeadCard mode="read" card={card} />,
   };
   const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
-  const gpuModel = useMemo(() => {
-    if (!gpuActive) return null;
-    const visibleCards = gpuAppearance.visible, cardsById = gpuAppearance.byId;
-    if (unifiedEnabled && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneBuilds = (window.__mvhubUnifiedProbe.sceneBuilds ?? 0) + 1;
-    const missingHere = (refs: SceneRef[] | undefined) =>
-      !!refs?.some((r) => {
-        const status = refServerStatus(refWorkspaceId, r);
-        return status === "missing" || status === "held";
-      });
-    const listKinds = new Map<string, string>();
-    const offServer = new Set<string>();
-    const glow = new Set<string>();
-    for (const card of visibleCards) {
-      if (card.kind === "reference" && missingHere(card.refs)) offServer.add(card.id);
-      if (card.kind === "list") {
-        const li = collectListInputs(card.id, cardsById, resolvedEdges);
-        listKinds.set(card.id, li.kind);
-        if (li.referenceCardIds.some((rid) => { const item = cardsById.get(rid); return item?.kind === "reference" && missingHere(item.refs); })) offServer.add(card.id);
-      }
-      if ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone)) glow.add(card.id);
-    }
-    // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)·스포트라이트로 떠오른 카드(z 6)는 위로(scene.css)
-    const rank = (c: SceneCard) => (spot?.hit.has(c.id) ? 3 : selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
-    const ordered = [...visibleCards].sort((a, b) => rank(a) - rank(b));
+  const gpuConnections = useMemo(() => {
+    if (!gpuActive) return { lines: [], dots: [] };
     const lines: { d: string; cls: string }[] = [];
     const dots = new Map<string, { x: number; y: number; cls: string; on: boolean }>();
     const putDot = (x: number, y: number, cls: string, on: boolean) => {
@@ -4239,18 +4216,51 @@ export function SceneBoard({
     for (const be of edgeGeometry.bridges) lines.push({ d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
     for (const gb of edgeGeometry.groupBridges)
       lines.push({ d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") });
+    return { lines, dots: [...dots.values()] };
+  }, [gpuActive, edgeGeometry, traceGeometry, edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey]);
+  const gpuGroups = (gpuActive ? groupViews : []).map(({ g, frame, bar }) => {
+    const box = g.collapsed ? bar : frame;
+    return { id: g.id, ...box, color: g.color ?? null, name: g.name, count: g.cardIds.filter(id => cardsById.has(id)).length,
+      collapsed: !!g.collapsed, locked: !!g.locked, selected: selectedGroupIds.has(g.id), dim: spotGroupRest(g) };
+  });
+  const gpuGroupKey = JSON.stringify((gpuActive ? groups : []).map((g, i) => ({ ...g, rect: undefined,
+    foldedSize: g.collapsed ? [gpuGroups[i]?.w, gpuGroups[i]?.h] : undefined })));
+  const gpuGeometry = useMemo(() => gpuPositionOnly ? {
+    groups: new Map(gpuGroups.map(box => [box.id, { x: box.x, y: box.y, w: box.w, h: box.h }])),
+    ...buildGpuConnections(gpuConnections),
+  } : undefined, [gpuPositionOnly, groupViews, gpuConnections]);
+  const gpuModel = useMemo(() => {
+    if (!gpuActive) return null;
+    const visibleCards = gpuAppearance.visible, cardsById = gpuAppearance.byId;
+    if (unifiedEnabled && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneBuilds = (window.__mvhubUnifiedProbe.sceneBuilds ?? 0) + 1;
+    const missingHere = (refs: SceneRef[] | undefined) =>
+      !!refs?.some((r) => {
+        const status = refServerStatus(refWorkspaceId, r);
+        return status === "missing" || status === "held";
+      });
+    const listKinds = new Map<string, string>();
+    const offServer = new Set<string>();
+    const glow = new Set<string>();
+    for (const card of visibleCards) {
+      if (card.kind === "reference" && missingHere(card.refs)) offServer.add(card.id);
+      if (card.kind === "list") {
+        const li = collectListInputs(card.id, cardsById, resolvedEdges);
+        listKinds.set(card.id, li.kind);
+        if (li.referenceCardIds.some((rid) => { const item = cardsById.get(rid); return item?.kind === "reference" && missingHere(item.refs); })) offServer.add(card.id);
+      }
+      if ((card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone)) glow.add(card.id);
+    }
+    // 쌓임 = DOM 순서, 다만 방금 생성(z 4)·고름(z 5)·스포트라이트로 떠오른 카드(z 6)는 위로(scene.css)
+    const rank = (c: SceneCard) => (spot?.hit.has(c.id) ? 3 : selected.has(c.id) ? 2 : glow.has(c.id) ? 1 : 0);
+    const ordered = [...visibleCards].sort((a, b) => rank(a) - rank(b));
     return buildGpuScene({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: gpuBuildContext,
       selected, glow, offServer,
       listKind: (id) => listKinds.get(id) ?? null,
-      lines, dots: [...dots.values()],
-      groups: groupViews.map(({ g, frame, bar }) => {
-        const box = g.collapsed ? bar : frame;
-        return { id: g.id, x: box.x, y: box.y, w: box.w, h: box.h, color: g.color ?? null, name: g.name, count: g.cardIds.filter((id) => cardById(id)).length,
-          collapsed: !!g.collapsed, locked: !!g.locked, selected: selectedGroupIds.has(g.id), dim: spotGroupRest(g) };
-      }),
+      ...gpuConnections,
+      groups: gpuGroups,
       spot: spot && { color: spot.color, hit: spot.hit },
       variantCount: (card) => variantBadgeCount(card, genData, isGenGone), // DOM 배지와 같은 수(휴지통 결과 뺌)
       folderChip: (card) => {
@@ -4263,12 +4273,12 @@ export function SceneBoard({
     });
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuActive, gpuBuildContext, gpuAppearance, heightTick, gpuPositionOnly ? null : resolvedEdges, genData, selected,
-    gpuPositionOnly ? null : edgeGeometry, gpuPositionOnly ? null : traceGeometry, gpuPositionOnly ? null : groupViews, selectedGroupIds,
+  }, [gpuActive, gpuBuildContext, gpuAppearance, heightTick, JSON.stringify(resolvedEdges), genData, selected,
+    gpuPositionOnly ? null : gpuConnections, gpuPositionOnly ? gpuGroupKey : groupViews, selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy,
-    missingIds, answeredIds, disabledIds, genViews.lastCardId, gpuPositionOnly ? null : edgeRoles,
-    gpuPositionOnly ? null : refCardEdgeIds, gpuPositionOnly ? null : genRefEdgeIds, pendingKey, cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, gpuPositionOnly ? null : linkedPorts, lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts]);
+    missingIds, answeredIds, disabledIds, genViews.lastCardId, JSON.stringify([...edgeRoles]),
+    JSON.stringify([...refCardEdgeIds]), JSON.stringify([...genRefEdgeIds]), pendingKey, cutKey,
+    refStatusVersion, assetVersion, recentDoneVersion, JSON.stringify([...linkedPorts]), lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts]);
   const gpuPositions = useMemo(() => {
     if (!gpuPositionOnly || !gpuModel) return undefined;
     const positions = new Map<string, { x: number; y: number }>();
@@ -4315,7 +4325,12 @@ export function SceneBoard({
   };
   /** GPU 단계의 읽기 동작 — 화면 좌표 아래 맨 앞 카드(그리는 쌓임과 같은 순서)의 크게 보기·정보. 덧판이 아직 안 떴거나 가려진 카드용. */
   /** 화면 좌표 아래 맨 앞 GPU 카드 — 그리는 쌓임 순서와 같다. covered = 그 카드보다 앞의 카드가 겹친다(덧판을 안 띄우는 카드) */
-  const gpuHitIndex = useMemo(() => buildHitIndex(gpuModel?.cards ?? []), [gpuModel]);
+  const gpuHitIndex = useMemo(() => buildHitIndex((gpuModel?.cards ?? []).map(box => ({ ...box }))), [gpuModel]);
+  updateHitIndex(gpuHitIndex, (gpuModel?.cards ?? []).map(box => {
+    const point = gpuPositions?.get(box.id);
+    return point ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
+      x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : box;
+  }));
   const gpuTopAt = (clientX: number, clientY: number) => {
     const p = toCanvas(clientX, clientY);
     const top = hitTop(gpuHitIndex, p.x, p.y);
@@ -4468,7 +4483,7 @@ export function SceneBoard({
   }
   const unifiedHit = (clientX: number, clientY: number): UnifiedHit | null => {
     const p = toCanvas(clientX, clientY);
-    const top = gpuPositionOnly ? null : hitTop(gpuHitIndex, p.x, p.y);
+    const top = hitTop(gpuHitIndex, p.x, p.y);
     const boxes = [...(gpuModel?.cards ?? [])].sort((a, b) => b.z - a.z);
     const currentCards = new Map(cardsRef.current.map(card => [card.id, card]));
     for (const base of boxes) {
@@ -4477,14 +4492,14 @@ export function SceneBoard({
       const box = gpuPositionOnly && card && origin ? { ...base, x: base.x + card.x - origin.x, y: base.y + card.y - origin.y } : base;
       if (!card) continue;
       if (lockedCardIds.has(card.id)) {
-        if (gpuPositionOnly ? p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h : top?.id === card.id) return null;
+        if (top?.id === card.id) return null;
         continue;
       }
       const scale = box.w / widthOf(card);
       const hasOut = ["reference", "text", "set", "model", "list", "input", "render", "comfy", "generation"].includes(card.kind);
       if (hasOut && Math.abs(p.x - (box.x + box.w + PORT_GAP * scale)) <= 10 * scale && Math.abs(p.y - (box.y + box.h / 2)) <= 10 * scale)
         return { id: card.id, part: "out" };
-      if (gpuPositionOnly ? p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h : top?.id === card.id) {
+      if (top?.id === card.id) {
         const resizable = !["reference", "head", "stroke", "input", "output"].includes(card.kind);
         return { id: card.id, part: resizable && p.x >= box.x + box.w - 18 * scale && p.x <= box.x + box.w && p.y >= box.y + box.h - 18 * scale && p.y <= box.y + box.h ? "resize" : "card" };
       }
@@ -4497,14 +4512,16 @@ export function SceneBoard({
     popupOpen: () => backgroundKeysBlocked() || !!(cardMenu || modelModalId || comfyModalId || listPop || viewTextModal || viewTimeline || tagEditCardId),
     cancelGesture: discardDrag,
     gpuBody: (hit, event) => {
-      if (!gpuPositionOnly || groupsRef.current.length || edgesRef.current.length) return null;
+      if (!gpuPositionOnly) return null;
       const card = cardsRef.current.find(card => card.id === hit.id);
       if (!card || card.kind !== "text") return null;
       // 복사(오른쪽 아래 24px)·손잡이·스크롤바·이름표와 떨어진 본문만 판정한다(scene.css).
       const p = toCanvas(event.clientX, event.clientY), w = widthOf(card), h = heightOf(card);
       if (p.x < card.x + 8 || p.x > card.x + w - 24 || p.y < card.y + 8 || p.y > card.y + h - 26) return null;
       if ((event.target as Element).closest('button, input, textarea, select, [contenteditable="true"], .scene-port, .scene-resize')) return null;
-      return sceneCardMoveTargets(card.id, selectedRef.current, lockedCardIdsRef.current);
+      const members = groupsRef.current.filter(group => !group.locked && selectedGroupIdsRef.current.has(group.id)).flatMap(group => group.cardIds);
+      // 접힌 멤버도 같은 손잡이가 옮긴다. 그림 준비는 실제 보이는 대상만 확인한다.
+      return sceneCardMoveTargets(card.id, selectedRef.current, lockedCardIdsRef.current, members).filter(id => gpuHitIndex.byId.has(id));
     },
     startBody: (id, event) => {
       onBoardMouseDownCapture(event);
@@ -5053,6 +5070,7 @@ export function SceneBoard({
             sceneId={cardsSceneId}
             model={gpuModel}
             positions={gpuPositions}
+            geometry={gpuGeometry}
             bodyMoving={unifiedView ? unified.isGpuBody : undefined}
             hiddenId={!unifiedView && gpuOverlayId && boardHasReadBody(cardById(gpuOverlayId)?.kind ?? "") ? gpuOverlayId : null}
             unifiedStore={unifiedView ? unified.store : undefined}

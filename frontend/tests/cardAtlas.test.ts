@@ -626,6 +626,40 @@ const scene = (): GpuScene => ({
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("연결선·끝점은 전용 버퍼만 쓰고 줄어듦·0·점선 누적 초기화와 그룹 틀 4칸 갱신을 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.rects.push({ group: "g", x: -10, y: -20, w: 200, h: 100, radius: 8, borderWidth: 1, fill: [0, 0, 0, .1], border: [1, 1, 1, .4] });
+    renderer.setScene(s);
+    const buffers = h.call("createBuffer").mock.results.map(result => result.value);
+    const uploads: { buffer: unknown; data: Float32Array }[] = [];
+    h.call("bufferData").mockImplementation((_target, data) => uploads.push({ buffer: h.call("bindBuffer").mock.calls.at(-1)![1], data: data.slice() }));
+    const line = { ...s.lines[0], points: new Float32Array([0, 0, 0, 0, 10, 0, 20, 0]) };
+    const dot = { x: 10, y: 0, r: 5, fill: [1, 1, 1, 1] as [number, number, number, number], border: [0, 0, 0, 1] as [number, number, number, number] };
+    const counts = renderer.setConnections([line, { ...line, points: new Float32Array([20, 0, 30, 0]) }], [dot, { ...dot, x: 20 }]);
+    expect(counts).toEqual({ lineUploads: 1, lineUploadBytes: 18 * 13 * 4, dotUploads: 1, dotUploadBytes: 2 * 16 * 4 });
+    expect(uploads.map(u => u.buffer)).toEqual([buffers[3], buffers[4]]);
+    expect([uploads[0].data[5], uploads[0].data[6 * 13 + 5], uploads[0].data[12 * 13 + 5]]).toEqual([0, 10, 0]);
+    const camera = { x: 0, y: 0, z: 1, dpr: 1, width: 800, height: 600 };
+    void h.gl.drawArrays; void h.gl.bufferSubData;
+    h.call("drawArrays").mockClear(); renderer.draw(camera, () => null);
+    expect(h.call("drawArrays").mock.calls.map(call => call[2])).toEqual([6, 18]);
+    renderer.setConnections([{ ...line, points: new Float32Array([0, 0, 10, 0]) }], [dot]);
+    h.call("drawArrays").mockClear(); renderer.draw(camera, () => null);
+    expect(h.call("drawArrays").mock.calls.map(call => call[2])).toEqual([6, 6]);
+    expect(renderer.setConnections([], [])).toEqual({ lineUploads: 1, lineUploadBytes: 0, dotUploads: 1, dotUploadBytes: 0 });
+    h.call("drawArrays").mockClear(); renderer.draw(camera, () => null);
+    expect(h.call("drawArrays").mock.calls.map(call => call[2])).toEqual([6]);
+    expect(renderer.setConnections([], []).lineUploads).toBe(0);
+    uploads.length = 0; h.call("bufferSubData").mockClear();
+    const moved = new Map([["g", { x: 100, y: 80, w: 300, h: 220 }]]);
+    expect(renderer.setGroups(moved)).toBe(1);
+    expect(h.call("bindBuffer").mock.calls.at(-1)![1]).toBe(buffers[1]);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[0, [100, 80, 300, 220]]]);
+    expect(renderer.setGroups(moved)).toBe(0); expect(uploads).toEqual([]);
+    renderer.setGroups(new Map([["g", { x: -10, y: -20, w: 200, h: 100 }]]));
+    expect([...h.call("bufferSubData").mock.calls.at(-1)![2]]).toEqual([-10, -20, 200, 100]);
+    renderer.destroy();
+  });
   it("GPU 이동은 소유 조각 x/y만 쓰며 절대 좌표 반복·숨김·hover·앞 카드 순서를 보존한다", () => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
     const s = scene();
@@ -712,8 +746,8 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(h.call("drawArraysInstanced")).toHaveBeenCalled();
     renderer.destroy();
     expect(renderer.textureBytes()).toBe(0);
-    expect(h.call("deleteBuffer")).toHaveBeenCalledTimes(4);
-    expect(h.call("deleteVertexArray")).toHaveBeenCalledTimes(3);
+    expect(h.call("deleteBuffer")).toHaveBeenCalledTimes(5);
+    expect(h.call("deleteVertexArray")).toHaveBeenCalledTimes(4);
   });
 
   it("setHidden — 덧판 카드 한 장만 크기 0 으로 감추고 되살린다(버퍼 전체 다시 올림 없음)", () => {

@@ -1,4 +1,4 @@
-import { buildHitIndex, queryRect } from "../features/canvas/api";
+import { buildHitIndex, updateHitIndex, queryRect } from "../features/canvas/api";
 import type { UnifiedBox } from "./useUnifiedBoard";
 
 type PaintRect = Pick<UnifiedBox, "x" | "y" | "w" | "h">;
@@ -34,13 +34,13 @@ export function unifiedCardBox(box: UnifiedBox, options: {
   return { ...box, surface, paint, hoverPaint };
 }
 
-/** 카드 위치가 바뀔 때만 색인을 만든다. 올릴 때는 겹친 이웃만 따라간다. */
+/** 모습이 바뀔 때 색인을 만들고, 위치는 해당 격자 칸만 고친다. 올릴 때는 겹친 이웃만 따라간다. */
 export function createUnifiedStack(boxes: readonly UnifiedBox[]) {
   const index = buildHitIndex(boxes.map(box => ({ ...box, ...envelope([box, ...(box.hoverPaint ?? box.paint ?? [])]) })));
   const byId = new Map(boxes.map(box => [box.id, box]));
   const order = new Map(boxes.map((box, i) => [box.id, i]));
   const neighbors = new Map<string, UnifiedBox[]>();
-  return (seeds: ReadonlySet<string>, hoverId: string | null = null, limit = Infinity): Set<string> => {
+  const stack = (seeds: ReadonlySet<string>, hoverId: string | null = null, limit = Infinity): Set<string> => {
     const live = new Set<string>();
     const queue = [...seeds].flatMap(id => byId.get(id) ?? []);
     for (let i = 0; i < queue.length; i++) {
@@ -64,6 +64,11 @@ export function createUnifiedStack(boxes: readonly UnifiedBox[]) {
     }
     return live;
   };
+  return Object.assign(stack, { update(next: readonly UnifiedBox[]) {
+    if (next.every(box => byId.get(box.id) === box)) return;
+    updateHitIndex(index, next.map(box => ({ ...box, ...envelope([box, ...(box.hoverPaint ?? box.paint ?? [])]) })));
+    next.forEach(box => byId.set(box.id, box)); neighbors.clear();
+  } });
 }
 
 export function createUnifiedBoardStore() {
