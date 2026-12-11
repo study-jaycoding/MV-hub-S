@@ -14,16 +14,18 @@ import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registr
 import { registerGpuMeasure } from "../src/features/canvas/api";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import { recorder } from "./boardDrawFixture";
-import { buildGpuConnections } from "../src/features/canvas/gpu/gpuScene";
+import { buildGpuConnections, flattenPath } from "../src/features/canvas/gpu/gpuScene";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
-import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
+import { comfyInputPorts, comfyPortDelta, collectListInputs, resolvePortEdges, buildEdgeGeometry } from "../src/lib/sceneEdges";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 import type { UnifiedBox, UnifiedHit } from "../src/lib/useUnifiedBoard";
 import { comfyDisplayMetadataFor } from "../src/lib/comfyDisplayMetadata";
+
+import { driveTextParams } from "../src/lib/sceneComfyInputs";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
@@ -37,6 +39,14 @@ vi.mock("../src/lib/useUnifiedBoard", async original => {
 vi.mock("../src/lib/comfyDisplayMetadata", async original => {
   const real = await original<typeof import("../src/lib/comfyDisplayMetadata")>();
   return { ...real, comfyDisplayMetadataFor: vi.fn(real.comfyDisplayMetadataFor) };
+});
+vi.mock("../src/lib/sceneComfyInputs", async original => {
+  const real = await original<typeof import("../src/lib/sceneComfyInputs")>();
+  return { ...real, driveTextParams: vi.fn(real.driveTextParams) };
+});
+vi.mock("../src/lib/sceneEdges", async original => {
+  const real = await original<typeof import("../src/lib/sceneEdges")>();
+  return { ...real, collectListInputs: vi.fn(real.collectListInputs), resolvePortEdges: vi.fn(real.resolvePortEdges), buildEdgeGeometry: vi.fn(real.buildEdgeGeometry) };
 });
 vi.mock("../src/lib/boardCanvasDraw", async original => {
   const real = await original<typeof import("../src/lib/boardCanvasDraw")>();
@@ -66,7 +76,7 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
 });
 vi.mock("../src/features/canvas/gpu/gpuScene", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuScene")>();
-  return { ...real, buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(args[0]); return real.buildGpuScene(...args); } };
+  return { ...real, flattenPath: vi.fn(real.flattenPath), buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(args[0]); return real.buildGpuScene(...args); } };
 });
 vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
@@ -137,6 +147,73 @@ const show = (cards: object[], id = "s1", extra: Partial<Scene> = {}) => act(asy
   root.render(<SceneBoard scene={{ ...sceneOf(cards, id), ...extra }} onChange={onChange} actionRef={actionRef as never} />);
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it.each(["dom", "unified"])("U7 position-only derivations and incident geometry (%s)", async mode => {
+  const unified = mode === "unified";
+  if (mode !== "dom") localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  if (unified) localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = [
+    { ...textCard("move", 0, 0), kind: "text" },
+    { ...textCard("list", 600, 0), kind: "list" },
+    { ...textCard("source", 900, 0), kind: "text" },
+    { ...textCard("comfy", 1200, 0), kind: "comfy", comfyCfg: { content: "{}", params: [{ key: "1|text", type: "STRING" }], paramValues: {} } },
+  ];
+  const edges = [{ id: "moving", from: "move", to: "list" }, { id: "still", from: "source", to: "comfy", role: "text" as const }];
+  await show(cards, "u7", { edges }); await flush();
+  if (unified) { await atlasReady(); await act(async () => fixture.props!.onHover("move")); await flush(); }
+  const target = host.querySelector<HTMLElement>('.scene-card[data-id="move"]')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
+  const before = vi.mocked(buildEdgeGeometry).mock.results.at(-1)!.value;
+  vi.mocked(driveTextParams).mockClear(); vi.mocked(collectListInputs).mockClear(); vi.mocked(flattenPath).mockClear(); vi.mocked(resolvePortEdges).mockClear();
+  for (const clientX of [70, 85, 100]) { await bodyEvent(window, "mousemove", { clientX, clientY: 85 }); await flush(); }
+  const after = vi.mocked(buildEdgeGeometry).mock.results.at(-1)!.value;
+  expect(after.edges.find((e: { id: string }) => e.id === "moving").d).not.toBe(before.edges.find((e: { id: string }) => e.id === "moving").d);
+  if (unified) {
+    expect.soft(resolvePortEdges).not.toHaveBeenCalled();
+    expect.soft(driveTextParams).not.toHaveBeenCalled();
+    expect.soft(collectListInputs).not.toHaveBeenCalled();
+    expect.soft(after.edges.find((e: { id: string }) => e.id === "still")).toBe(before.edges.find((e: { id: string }) => e.id === "still"));
+    expect.soft(vi.mocked(flattenPath).mock.calls.length).toBeLessThanOrEqual(3);
+  } else {
+    expect(driveTextParams).toHaveBeenCalled(); expect(collectListInputs).toHaveBeenCalled();
+  }
+  await bodyEvent(window, "mouseup", { clientX: 100, clientY: 85 }); await flush();
+  vi.mocked(driveTextParams).mockClear(); vi.mocked(collectListInputs).mockClear();
+  await show(cards.map(card => card.id === "source" ? { ...card, text: "changed" } : card), "u7", { edges }); await flush();
+  expect(driveTextParams).toHaveBeenCalled(); expect(collectListInputs).toHaveBeenCalled();
+  vi.mocked(resolvePortEdges).mockClear();
+  await show(cards, "u7", { edges: edges.slice(0, 1) }); await flush();
+  expect(resolvePortEdges).toHaveBeenCalled();
+});
+
+it.each(["dom", "gpu-only", "unified"])("U7 cached display preserves position ordering, content and edge changes (%s)", async mode => {
+  const unified = mode === "unified";
+  if (mode !== "dom") localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  if (unified) localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = [
+    { ...textCard("a", 0, 0), kind: "text", text: "A" },
+    { ...textCard("b", 0, 200), kind: "text", text: "B" },
+    { ...textCard("c", 600, 0), kind: "comfy", comfyCfg: {
+      content: JSON.stringify({ "1": { class_type: "CLIPTextEncode", inputs: { text: "base" } } }),
+      paramValues: { "1|text": "base" }, params: [{ key: "1|text", label: "Text", type: "text" }],
+    } },
+  ];
+  const edges = [{ id: "ac", from: "a", to: "c", role: "text" as const }, { id: "bc", from: "b", to: "c", role: "text" as const }];
+  const displayed = () => vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0].cardsById.get("c")!.comfyCfg!.paramValues!["1|text"];
+  await show(cards, "u7-order", { edges }); await flush(); if (unified) await atlasReady();
+  expect(displayed()).toBe("A\nB");
+  vi.mocked(driveTextParams).mockClear();
+  const moved = cards.map(card => card.id === "a" ? { ...card, x: 20, y: 50 } : card);
+  await show(moved, "u7-order", { edges }); await flush();
+  expect(displayed()).toBe("A\nB");
+  if (unified) expect(driveTextParams).not.toHaveBeenCalled(); else expect(driveTextParams).toHaveBeenCalled();
+  const crossed = moved.map(card => card.id === "a" ? { ...card, y: 250 } : card);
+  await show(crossed, "u7-order", { edges }); await flush();
+  expect(displayed()).toBe("B\nA");
+  const changed = crossed.map(card => card.id === "a" ? { ...card, text: "new" } : card);
+  await show(changed, "u7-order", { edges }); await flush(); expect(displayed()).toBe("B\nnew");
+  await show(changed, "u7-order", { edges: edges.slice(0, 1) }); await flush(); expect(displayed()).toBe("new");
+});
 
 it("U6 saved mixed scene: JSON echo after drop preserves the GPU model and hit index", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");

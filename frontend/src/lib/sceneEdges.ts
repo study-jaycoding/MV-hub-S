@@ -240,6 +240,27 @@ function sortByOrder(items: { e: SceneEdge; c: SceneCard }[]): { e: SceneEdge; c
     });
 }
 
+// Position-dependent input order, including wireless source candidates; not absolute coordinates.
+export function edgeSourceOrderKey(cards: ReadonlyMap<string, SceneCard>, edges: readonly SceneEdge[]): string {
+  const incoming = new Map<string, string[]>();
+  for (const edge of edges) {
+    const ids = incoming.get(edge.to);
+    if (ids) ids.push(edge.from); else incoming.set(edge.to, [edge.from]);
+  }
+  const expand = (id: string, ids: Set<string>) => {
+    if (ids.has(id)) return;
+    ids.add(id);
+    const card = cards.get(id);
+    if (card?.kind === "input" && card.channel && cards.get(card.channel)?.kind === "output")
+      for (const source of incoming.get(card.channel) ?? []) expand(source, ids);
+  };
+  return JSON.stringify([...incoming.values()].filter(ids => ids.length > 1).map(sources => {
+    const ids = new Set<string>();
+    for (const source of sources) expand(source, ids);
+    return [...ids].filter(id => cards.has(id)).sort((a, b) => cards.get(a)!.y - cards.get(b)!.y || cards.get(a)!.x - cards.get(b)!.x);
+  }));
+}
+
 // 수집기(list·render) 전용 정렬: edge.order 우선 → 없으면 '연결한 순서'(엣지 배열 순서 = 연결 시각순).
 //  카드 위치(y·x)는 보지 않는다 — 카드를 옮겨도 리스트 순서가 바뀌지 않게(Jay 2026-09-09: 연결한 순서로 보이고,
 //  리스트 안에서 바꾼 순서는 그대로 유지). 수동 순서(edge.order)는 그대로 우선이고 그 뒤 새 연결은 뒤에 붙는다.
@@ -1735,6 +1756,8 @@ export interface EdgeGroupBridge {
 }
 export type EdgeLane = "model" | "ref" | "text" | "set";
 export interface EdgeGeometryInput {
+  // Unified only: renew for content, size, ports or transform changes; same key compares endpoint positions.
+  cacheKey?: object;
   transformPoint?: (card: SceneCard, point: { x: number; y: number }) => { x: number; y: number };
   edges: readonly SceneEdge[];
   cardsById: ReadonlyMap<string, SceneCard>;
@@ -1756,7 +1779,16 @@ export interface EdgeGeometry {
   cullEdgeBoxes: EdgeGeometryBox[];
 }
 
-export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
+const geometryInputs = new WeakMap<EdgeGeometry, EdgeGeometryInput>();
+export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeometry): EdgeGeometry {
+  const before = previous && geometryInputs.get(previous);
+  const reuse = !!input.cacheKey && before?.cacheKey === input.cacheKey;
+  const oldLines = reuse ? new Map(previous!.edges.map(line => [line.id, line])) : undefined;
+  const oldBridges = reuse ? new Map(previous!.bridges.map(line => [line.id, line])) : undefined;
+  const samePlace = (id: string) => {
+    const a = input.cardsById.get(id), b = before?.cardsById.get(id);
+    return !!a && !!b && a.x === b.x && a.y === b.y;
+  };
   const transform = input.transformPoint ?? ((_card, point) => point);
   const { cardsById, cardSize, laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, portGap = 24 } = input;
   const edges: EdgeGeometryLine[] = [];
@@ -1768,6 +1800,8 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
   for (const e of input.edges) {
     const a = cardsById.get(e.from), b = cardsById.get(e.to);
     if (!a || !b) continue;
+    const old = oldLines?.get(e.id);
+    if (old && old.from === e.from && old.to === e.to && samePlace(e.from) && samePlace(e.to)) { edges.push(old); continue; }
     const role = edgeRoles.get(e.id) || "ref";
     const lane: EdgeLane = role === "model" ? "model" : role === "text" ? "text" : role === "set" ? "set" : "ref";
     const laned = b.kind === "generation" || b.kind === "comfy";
@@ -1790,13 +1824,22 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
   for (const e of input.bridgeEdges ?? []) {
     const a = cardsById.get(e.from), b = cardsById.get(e.to);
     if (!a || !b) continue;
+    const old = oldBridges?.get(e.id);
+    if (old && old.from === e.from && old.to === e.to && samePlace(e.from) && samePlace(e.to)) { bridges.push(old); continue; }
     const as = cardSize(a), bs = cardSize(b);
     const p = transform(a, { x: a.x + as.w, y: a.y + as.h / 2 }), q = transform(b, { x: b.x, y: b.y + bs.h / 2 });
     bridges.push({ id: e.id, from: e.from, to: e.to, d: edgePathXY(p.x, p.y, q.x, q.y) });
   }
-  return { edges, bridges,
-    groupBridges: (input.groupBridges ?? []).map((gb) => ({ ...gb, d: edgePathXY(gb.a.x, gb.a.y, gb.b.x, gb.b.y) })),
-    cullEdgeBoxes: edges.map((e) => e.box) };
+  const oldGroups = reuse ? new Map(previous!.groupBridges.map(line => [line.id, line])) : undefined;
+  const result = { edges, bridges,
+    groupBridges: (input.groupBridges ?? []).map(gb => {
+      const old = oldGroups?.get(gb.id);
+      return old && old.from === gb.from && old.to === gb.to && old.role === gb.role && old.ref === gb.ref && old.refg === gb.refg
+        && old.a.x === gb.a.x && old.a.y === gb.a.y && old.b.x === gb.b.x && old.b.y === gb.b.y
+        ? old : { ...gb, d: edgePathXY(gb.a.x, gb.a.y, gb.b.x, gb.b.y) };
+    }), cullEdgeBoxes: edges.map(e => e.box) };
+  if (input.cacheKey) geometryInputs.set(result, input);
+  return result;
 }
 
 // 무선 짝은 선택에 따라 달라져 일반선 위치의 메모를 무효화하지 않도록 따로 계산한다.

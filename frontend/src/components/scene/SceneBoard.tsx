@@ -114,6 +114,8 @@ import {
   comfyPortDelta,
   comfyConnectionReason,
   buildEdgeGeometry,
+  edgeSourceOrderKey,
+  type EdgeGeometry,
   buildWireTraceGeometry,
   edgeBoxOutside,
   edgeClassName,
@@ -899,6 +901,9 @@ export function SceneBoard({
   const [modelModalId, setModelModalId] = useState<string | null>(null); // 모델 노드 설정 모달 대상 카드 id
   const [comfyModalId, setComfyModalId] = useState<string | null>(null); // comfy 노드 설정 모달 대상 카드 id
   const [comfyInside, setComfyInside] = useState<{ sceneId: string; cardId: string } | null>(null);
+  const gpuFlag = useGpuBoard();
+  const [unifiedFlag] = useState(unifiedBoardEnabled);
+  const unifiedEnabled = gpuFlag && unifiedFlag;
   const metadataRevision = useSyncExternalStore(subscribeComfyMetadata, comfyMetadataRevision);
   const displayRevision = useSyncExternalStore(subscribeComfyDisplay, comfyDisplayRevision);
   const metadataScope = comfyMetadataScope();
@@ -919,13 +924,34 @@ export function SceneBoard({
       });
     }
   }, [metadataContentsKey, metadataScope]);
+  const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
+  // U7: 위치 대신 내용·입력 순서를 의존값으로 쓴다. 표시 좌표는 아래 live map에서 합친다.
+  const inputOrder = useMemo(() => unifiedEnabled ? edgeSourceOrderKey(cardsById, edges) : "", [unifiedEnabled, cardsById, edges]);
+  const derivedBasis = useRef({ sceneId: cardsSceneId, cards, compared: cards, inputOrder });
+  const oldDerived = derivedBasis.current;
+  if (!unifiedEnabled || oldDerived.sceneId !== cardsSceneId || oldDerived.inputOrder !== inputOrder
+    || oldDerived.cards.length !== cards.length || cards.some((card, i) => card !== oldDerived.compared[i] && !sameCardButPlace(card, oldDerived.compared[i], true)))
+    derivedBasis.current = { sceneId: cardsSceneId, cards, compared: cards, inputOrder };
+  derivedBasis.current.compared = cards;
+  const derivedCards = unifiedEnabled ? derivedBasis.current.cards : cards;
+  const derivedCardsById = useMemo(() => unifiedEnabled
+    ? new Map(derivedCards.map(card => [card.id, displayStrokeCard(card)] as const)) : cardsById,
+  [unifiedEnabled, derivedCards, unifiedEnabled ? null : cardsById]);
+  const displayMetadata = useMemo(() => {
+    if (!unifiedEnabled) return comfyDisplayMetadataFor;
+    const cache = new Map<string | undefined, ReturnType<typeof comfyDisplayMetadataFor>>();
+    return (content?: string) => {
+      if (!cache.has(content)) cache.set(content, comfyDisplayMetadataFor(content));
+      return cache.get(content);
+    };
+  }, [unifiedEnabled, derivedCards, cardsSceneId, metadataRevision, displayRevision, metadataScope]);
   const displayCfgs = useRef(new WeakMap<NonNullable<SceneCard['comfyCfg']>, NonNullable<SceneCard['comfyCfg']>>());
-  const displayCardsById = useMemo(() => new Map(cards.map(card => {
+  const derivedDisplayCards = useMemo(() => new Map(derivedCards.map(card => {
     const id = card.id;
     const cfg = card.comfyCfg;
     if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
-    const metadata = comfyDisplayMetadataFor(cfg.content);
-    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, cards, edges, refParents, undefined, metadata);
+    const metadata = displayMetadata(cfg.content);
+    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, derivedCards, edges, refParents, undefined, metadata);
     if (sameComfyParamValues(cfg.paramValues, paramValues)) return [id, card] as const;
     let displayCfg = displayCfgs.current.get(cfg);
     if (!displayCfg || !sameComfyParamValues(displayCfg.paramValues, paramValues)) {
@@ -933,7 +959,11 @@ export function SceneBoard({
       displayCfgs.current.set(cfg, displayCfg);
     }
     return [id, { ...card, comfyCfg: displayCfg }] as const;
-  })), [cards, edges, refParents, metadataRevision, displayRevision, metadataScope]);
+  })), [derivedCards, edges, refParents, displayMetadata, metadataRevision, displayRevision, metadataScope]);
+  const displayCardsById = useMemo(() => !unifiedEnabled ? derivedDisplayCards : new Map(cards.map(card => {
+    const cfg = derivedDisplayCards.get(card.id)?.comfyCfg;
+    return [card.id, cfg === card.comfyCfg ? card : { ...card, comfyCfg: cfg }] as const;
+  })), [unifiedEnabled, cards, derivedDisplayCards]);
   const [insideLayoutNotice, setInsideLayoutNotice] = useState("");
   const insideInputRef = useRef<(() => void) | null>(null);
   const insideCard = comfyInside?.sceneId === scene.id && cardsSceneId === scene.id
@@ -1304,9 +1334,6 @@ export function SceneBoard({
   // ── GPU 보기 모드(docs/status/캔버스_GPU판설계_2026-11-11.md) — 설정 ▸ 화면 '캔버스 보기 모드' ON 일 때만(바꾸면 바로 따른다). 꺼져 있으면 아래 훅은
   //  이벤트를 보내지 않아 상태가 그대로이고(phase dom), 그릴 모델도 만들지 않는다. 씬은 카드가 속한 씬(cardsSceneId) — 바꾸는 틈에 옛 씬의
   //  카드로 새 씬을 미지원으로 막지 않게.
-  const gpuFlag = useGpuBoard();
-  const [unifiedFlag] = useState(unifiedBoardEnabled);
-  const unifiedEnabled = gpuFlag && unifiedFlag;
   unifiedCameraRef.current = unifiedEnabled;
   const unifiedHitRef = useRef<(x: number, y: number) => UnifiedHit | null>(() => null);
   // GPU 판이 그림을 그릴 수 없다고 알린 카드 — 그 카드 객체 그대로인 동안만 미지원으로 센다(옮기거나 그림을 바꾸거나 지우면 풀려, 모드 단추로
@@ -3635,7 +3662,6 @@ export function SceneBoard({
   }, [colorPopId]);
   // 엣지 계산·렌더에서 카드를 id 로 매우 자주 조회한다(E×C). 선형 find 대신 Map(O(1))로 —
   // cards 가 바뀔 때만(드래그 등) 1회 재구성. 드래그 중 렌더 비용을 크게 줄인다.
-  const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
   const cardById = (id: string) => cardsById.get(id);
   // INPUT·OUTPUT 하나만 골랐을 때 그 무선 짝 — 빨간 화살표·화면 밖 꼬리표(Jay 2026-10-29). 고른 동안만, 그리기만 한다.
   const wireTrace = selected.size === 1 ? wireTracePairs([...selected][0], cards, cardsById) : [];
@@ -3965,20 +3991,20 @@ export function SceneBoard({
 
   // 수집·분류에 넘길 '해석된 엣지' — input(무선) 소스를 실제 소스로 치환. 그리기(선 좌표)는 원본 edges 사용.
   //  ★엣지 id 는 보존되므로(from 만 치환) refCardEdgeIds/genRefEdgeIds 의 e.id 판정이 원본 렌더와 그대로 맞물린다.
-  const resolvedEdges = useMemo(() => resolvePortEdges(cardsById, edges), [cardsById, edges]);
+  const resolvedEdges = useMemo(() => resolvePortEdges(derivedCardsById, edges), [derivedCardsById, edges]);
   // GPT 2.6 SVG 인데 연결된 생성카드에 참조 이미지가 붙은 모델 노드 — 'SVG + 참조 불가' 알약(제출은 건너뛴다). svg 가 아닌 노드는 계산하지 않는다.
-  const svgConflicts = useMemo(() => svgReferenceConflicts(cardsById, resolvedEdges), [cardsById, resolvedEdges]);
+  const svgConflicts = useMemo(() => svgReferenceConflicts(derivedCardsById, resolvedEdges), [derivedCardsById, resolvedEdges]);
   // 고른 생성 카드 하나의 레퍼런스가 이어진 모델 노드의 한도를 넘었는가 — Generate 막대 밑 한 줄(넘칠 때만, Jay 11-27).
   //  막대가 뜨는 때(카드 하나만 고름)만 세서 큰 판에서도 가볍다. 셈은 제출과 같은 함수, 모델은 노드 것만(노드가 없으면 줄 없음 — 제출 검사는 그대로).
   const refOver = useMemo(() => {
     if (selected.size !== 1) return null;
     const [id] = selected;
-    if (cardsById.get(id)?.kind !== "generation") return null;
-    const model = resolveSceneGenerationModel(id, cardsById, resolvedEdges)?.model;
-    const refs = model ? collectSceneGenerationCardInput(id, cardsById, resolvedEdges)?.refs : null;
+    if (derivedCardsById.get(id)?.kind !== "generation") return null;
+    const model = resolveSceneGenerationModel(id, derivedCardsById, resolvedEdges)?.model;
+    const refs = model ? collectSceneGenerationCardInput(id, derivedCardsById, resolvedEdges)?.refs : null;
     const items = model && refs ? referenceOverLimit(model, refs) : null;
     return items ? { id, items } : null;
-  }, [selected, cardsById, resolvedEdges]);
+  }, [selected, derivedCardsById, resolvedEdges]);
   // 연결 종류 판정 — 카드 종류가 아니라 실제 데이터 기준. input 은 해석된 실제 소스로 판정(레퍼런스 무선연결도 파란점선).
   //  · refCardEdgeIds: 레퍼런스 카드 → 생성(파란 점선)
   //  · genRefEdgeIds : 생성물을 레퍼런스로 사용 → 초록 점선. 두 근거를 OR:
@@ -3986,24 +4012,30 @@ export function SceneBoard({
   //      (2) 백엔드 history: 타깃이 소스를 레퍼런스 부모(materials)로 실제 사용(수동 연결도 잡힘).
   //  · 그 외 생성→생성은 '단순 계보 연결'(초록 실선).
   const { refCardEdgeIds, genRefEdgeIds } = useMemo(
-    () => classifyEdges(resolvedEdges, cardsById, refParents),
-    [resolvedEdges, cardsById, refParents],
+    () => classifyEdges(resolvedEdges, derivedCardsById, refParents),
+    [resolvedEdges, derivedCardsById, refParents],
   );
   // 한 포트에 연결이 여러 개면 세로로 펼쳐(fan-out) 끝점이 겹치지 않게 — 선마다 자기 색 점을 갖게 한다.
   // (연결이 1개면 오프셋 0 → 포트 정중앙. 흔한 경우는 그대로.)
   // ★실제로 렌더되는(보이는·유효한) 연결만으로 계산 — 숨긴 형제 연결이 보이는 단일선을 밀지 않게.
+  const visibleEdgesRef = useRef<SceneEdge[]>([]);
   const visibleEdges = useMemo(
-    () =>
-      edges.filter(
+    () => {
+      const next = edges.filter(
         (e) =>
           !hiddenIds.has(e.from) &&
           !hiddenIds.has(e.to) &&
-          cardsById.has(e.from) &&
-          cardsById.has(e.to),
-      ),
-    [edges, hiddenIds, cardsById],
+          derivedCardsById.has(e.from) &&
+          derivedCardsById.has(e.to),
+      );
+      if (unifiedEnabled && next.length === visibleEdgesRef.current.length && next.every((edge, i) => edge === visibleEdgesRef.current[i]))
+        return visibleEdgesRef.current;
+      visibleEdgesRef.current = next;
+      return next;
+    },
+    [edges, hiddenIds, derivedCardsById, unifiedEnabled],
   );
-  // 팬아웃 정렬 맵 — 상대 카드 y 순(교차 최소화). 카드 이동(y 변경) 시 cardsById 갱신으로 재정렬된다.
+  // 팬아웃 정렬 맵 — 상대 카드 y 순(교차 최소화). 카드 이동(y 변경) 시 derivedCardsById 갱신으로 재정렬된다.
   const { outEdges, inEdges } = useMemo(() => {
     const out = new Map<string, SceneEdge[]>();
     const inn = new Map<string, SceneEdge[]>();
@@ -4015,29 +4047,29 @@ export function SceneBoard({
       if (i) i.push(e);
       else inn.set(e.to, [e]);
     }
-    const yOf = (id: string) => cardsById.get(id)?.y ?? 0;
+    const yOf = (id: string) => derivedCardsById.get(id)?.y ?? 0;
     const resolvedFromById = new Map(resolvedEdges.map((e) => [e.id, e.from] as const)); // 무선 input → 실제 소스
     for (const [, list] of out) list.sort((p, q) => yOf(p.to) - yOf(q.to));
     for (const [toId, list] of inn) {
       // 수집기(list·render) 타깃은 '카드가 보여주는 항목 순서'로 fan-in 정렬 — 썸네일 번호와 연결선 순서가
       // 항상 일치한다(레퍼런스 리스트의 listOrder·edge.order·연결 순서를 collect* 가 이미 반영). 못 찾은 소스
       // (무선 input 등)는 뒤로, 서로는 원래 순서 유지(안정 정렬). 그 외 타깃은 소스 y 순(교차 최소화).
-      const toKind = cardsById.get(toId)?.kind;
+      const toKind = derivedCardsById.get(toId)?.kind;
       if (toKind === "list" || toKind === "render") {
         // 각 연결을 '그 연결이 제공하는 첫 항목'의 순번으로 — 중첩 리스트는 자기 레퍼런스들 중 가장 앞 번호,
         //  무선 input 은 해석된 실제 소스로 본다(코덱스 리뷰 ④). 못 찾으면 뒤(Infinity), 서로는 원래 순서 유지.
         const firstIndexOf = new Map<string, number>();
         if (toKind === "list") {
-          const li = collectListInputs(toId, cardsById, resolvedEdges);
+          const li = collectListInputs(toId, derivedCardsById, resolvedEdges);
           if (li.kind === "reference") {
             const refIdx = new Map(li.referenceCardIds.map((id, i) => [id, i] as const));
             for (const srcId of li.sourceIds) {
               let first = refIdx.get(srcId);
-              const srcKind = cardsById.get(srcId)?.kind;
+              const srcKind = derivedCardsById.get(srcId)?.kind;
               // 중첩 소스가 펼쳐 낸 항목들 — 레퍼런스 리스트는 그 레퍼런스들, 섞인 리스트에 들어온 생성물 리스트·렌더는 그 생성물들(2026-10-22)
               const nestedIds = (): string[] => {
-                if (srcKind === "render") return collectRenderGenCardIds(srcId, cardsById, resolvedEdges);
-                const nested = collectListInputs(srcId, cardsById, resolvedEdges);
+                if (srcKind === "render") return collectRenderGenCardIds(srcId, derivedCardsById, resolvedEdges);
+                const nested = collectListInputs(srcId, derivedCardsById, resolvedEdges);
                 return nested.kind === "generation" ? nested.generationCardIds : nested.referenceCardIds;
               };
               if (first == null && (srcKind === "list" || srcKind === "render"))
@@ -4048,7 +4080,7 @@ export function SceneBoard({
               firstIndexOf.set(srcId, first ?? Infinity);
             }
           } else li.sourceIds.forEach((id, i) => firstIndexOf.set(id, i));
-        } else collectRenderGenCardIds(toId, cardsById, resolvedEdges).forEach((id, i) => firstIndexOf.set(id, i));
+        } else collectRenderGenCardIds(toId, derivedCardsById, resolvedEdges).forEach((id, i) => firstIndexOf.set(id, i));
         const keyOf = (e: SceneEdge) => firstIndexOf.get(resolvedFromById.get(e.id) ?? e.from) ?? Infinity;
         list.sort((p, q) => {
           const ip = keyOf(p);
@@ -4058,7 +4090,7 @@ export function SceneBoard({
       } else list.sort((p, q) => yOf(p.from) - yOf(q.from));
     }
     return { outEdges: out, inEdges: inn };
-  }, [visibleEdges, cardsById, resolvedEdges]);
+  }, [visibleEdges, derivedCardsById, resolvedEdges]);
   // 연결 끝점(선 끝·점)을 카드 밖으로 이만큼 띄운다. 포트마다 점 하나 — 선이 여럿이어도 같은 점에서 끝나고,
   //  카드를 고르거나 올리면 보이는 연결점 고리도 이 자리다(styles/scene.css .scene-port, Jay 2026-10-29).
   //  ★끝점 좌표는 정수로 반올림한다 — 고리는 CSS 상자라 화면에서 정수 칸에 붙고 점(SVG)은 소수 자리에 남아, 높이가 홀수인
@@ -4067,8 +4099,8 @@ export function SceneBoard({
   const PORT_GAP = 24;
   // 엣지 역할(model/ref/text/lineage/list) — 색·생성카드 입력 레인 결정. edge.role 우선, 없으면 추론.
   const edgeRoles = useMemo(
-    () => resolveEdgeRoles(edges, cardsById, refParents),
-    [edges, cardsById, refParents, metadataRevision],
+    () => resolveEdgeRoles(edges, derivedCardsById, refParents),
+    [edges, derivedCardsById, refParents, metadataRevision],
   );
   // 물리 레인 — model/text/set 은 각자, ref·lineage 는 같은 중앙 레인('ref')으로 묶는다(같은 y라 fan 을 합쳐야
   // 겹치지 않는다). 위=모델·중간=ref/계보·아래=텍스트·맨아래=세트(Set 노드 전용 입력, Jay 2026-09-09).
@@ -4113,14 +4145,14 @@ export function SceneBoard({
   const inEdgesLaned = useMemo(() => {
     const m = new Map<string, SceneEdge[]>();
     for (const e of visibleEdges) {
-      const toKind = cardsById.get(e.to)?.kind;
+      const toKind = derivedCardsById.get(e.to)?.kind;
       if (toKind !== "generation" && toKind !== "comfy") continue;
       const key = e.to + ":" + laneOf(edgeRoles.get(e.id) || "ref");
       const arr = m.get(key);
       if (arr) arr.push(e);
       else m.set(key, [e]);
     }
-    const yOf = (id: string) => cardsById.get(id)?.y ?? 0;
+    const yOf = (id: string) => derivedCardsById.get(id)?.y ?? 0;
     // 생성카드의 ref 레인 fan-in 은 card.refs 순서를 따른다(프롬프트에서 순서 바꾸면 연결선도 그대로).
     //  · card.refs 가 순서 권위이므로 타깃별로 인덱스 맵을 만들어 정렬한다. 못 매핑한 엣지(comfy 등)는 뒤(Infinity),
     //    동률/미매핑은 기존처럼 소스 y 로 tie-break. ref 레인·생성카드에만 적용하고 그 외(model/text·comfy 타깃)는 y 순 유지.
@@ -4128,7 +4160,7 @@ export function SceneBoard({
     const refIdxFor = (genId: string) => {
       let mp = refIdxCache.get(genId);
       if (!mp) {
-        mp = refLaneOrderIndex(genId, cardsById, visibleEdges);
+        mp = refLaneOrderIndex(genId, derivedCardsById, visibleEdges);
         refIdxCache.set(genId, mp);
       }
       return mp;
@@ -4137,7 +4169,7 @@ export function SceneBoard({
       const ci = key.lastIndexOf(":");
       const toId = key.slice(0, ci);
       const lane = key.slice(ci + 1);
-      const idx = lane === "ref" && cardsById.get(toId)?.kind === "generation" ? refIdxFor(toId) : null;
+      const idx = lane === "ref" && derivedCardsById.get(toId)?.kind === "generation" ? refIdxFor(toId) : null;
       // ref 레인엔 lineage(계보) 엣지도 같은 물리 레인으로 섞인다(laneOf). card.refs 로 재정렬할 실제 ref
       //  엣지가 2개 이상 매핑됐을 때만 적용해, 순수 계보/단일 입력 레인의 기존 y 정렬을 흐트러뜨리지 않는다.
       //  매핑 안 된 엣지(lineage·comfy·무선 input)는 Infinity 라 뒤로, 서로는 y 로 tie-break(기존과 동일).
@@ -4153,7 +4185,7 @@ export function SceneBoard({
     }
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleEdges, cardsById, edgeRoles]);
+  }, [visibleEdges, derivedCardsById, edgeRoles]);
 
   // 접힌 그룹 막대로 재연결되는 브릿지 선 — 멤버가 숨어 visibleEdges 에서 빠진 연결을 막대 포트로 그린다.
   // 접힌 그룹이 있을 때만 도는 flatMap 이지만 매 렌더 재계산되던 것을 메모화(입력 변경 시에만).
@@ -4177,25 +4209,35 @@ export function SceneBoard({
         : [],
     [collapsedMemberOf, edges, grayHidden, edgeRoles, refCardEdgeIds, genRefEdgeIds, collapsedBarById, cards, heightTick],
   );
-  const edgeGeometry = useMemo(
-    () => buildEdgeGeometry({
+  // 크기: heightTick·모양·미디어 비율, 포트: 내용·메타데이터·역할, 변환: spot. 위치만 이 키에서 제외한다.
+  const edgeGeometryBasis = useMemo(() => unifiedEnabled ? {} : undefined, [derivedCards, visibleEdges, heightTick, edgeRoles,
+    inEdges, inEdgesLaned, outEdges, unifiedEnabled, spot, displayMetadata, genData, canvasMediaRatios, cardShape, cardScale]);
+  const previousGeometry = useRef<EdgeGeometry | undefined>(undefined);
+  const edgeGeometry = useMemo(() => {
+    const result = buildEdgeGeometry({
+      cacheKey: unifiedEnabled ? edgeGeometryBasis : undefined,
       edges: visibleEdges, cardsById: displayCardsById, cardSize: (card) => ({ w: widthOf(card), h: heightOf(card) }),
       transformPoint: unifiedEnabled ? displayCardPoint : undefined,
       laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges,
       groupBridges: unifiedEnabled && spot ? groupBridges.map(line => ({ ...line,
         a: collapsedMemberOf.has(line.from) ? line.a : displayCardPoint(cardsById.get(line.from)!, line.a),
         b: collapsedMemberOf.has(line.to) ? line.b : displayCardPoint(cardsById.get(line.to)!, line.b) })) : groupBridges,
-      portGap: PORT_GAP,
-      comfyMetadata: comfyDisplayMetadataFor,
-    }),
+      portGap: PORT_GAP, comfyMetadata: displayMetadata,
+    }, unifiedEnabled ? previousGeometry.current : undefined);
+    previousGeometry.current = result;
+    return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visibleEdges, displayCardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, unifiedEnabled, spot],
-  );
+  }, [edgeGeometryBasis, visibleEdges, displayCardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, unifiedEnabled, spot, displayMetadata]);
   const cullEdgeBoxes = edgeGeometry.cullEdgeBoxes;
+  const linePoints = useRef(new WeakMap<object, number[]>());
   const unifiedLines = useMemo(() => unifiedEnabled ? [
-    ...edgeGeometry.edges,
-    ...edgeGeometry.groupBridges.map(line => ({ ...line, x1: line.a.x, y1: line.a.y, x2: line.b.x, y2: line.b.y })),
-  ].map(line => ({ ...line, points: flattenPath(line.d) })) : [], [unifiedEnabled, edgeGeometry]);
+    ...edgeGeometry.edges.map(line => ({ line, source: line })),
+    ...edgeGeometry.groupBridges.map(line => ({ source: line, line: { ...line, x1: line.a.x, y1: line.a.y, x2: line.b.x, y2: line.b.y } })),
+  ].map(({ line, source }) => {
+    let points = linePoints.current.get(source);
+    if (!points) { points = flattenPath(line.d); linePoints.current.set(source, points); }
+    return { ...line, points };
+  }) : [], [unifiedEnabled, edgeGeometry]);
   const traceGeometry = useMemo(
     () => buildWireTraceGeometry(wireTrace, cardsById, card => {
       const scale = unifiedEnabled && spot?.hit.has(card.id) ? SPOT_SCALE : 1;
