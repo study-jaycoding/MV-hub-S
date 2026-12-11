@@ -1071,3 +1071,46 @@ TEMP/TMP/TMPDIR는 `gpu-u-tmp`. 최종 로그: `u8b-full-final.log`, `u8b-build-
 - 기록: 이 문서 — `docs(canvas): U8b 리뷰 반영과 선 버퍼 검증 및 메모리 인계`.
 
 커밋/stage·브라우저·허브 실행 없음. 기존 touched_paths가 모두 포함하며 updated는 2026-12-12다. graft는 앞선 실행 정책 차단을 우회하지 않았다. inventory 대상 변경 없음. 프로젝트 전용 기록이므로 이 문서에만 보존하고 기억/볼트 기록은 없다.
+
+## U9 범위 선택·표 칸 편집 (2026-12-12)
+
+시작 HEAD `e3c8800c1`와 깨끗한 작업 트리를 확인했다. U8b 5회 중앙값·결과 59/60 일치(나머지 1건은 편집 모드의 표 저장 누락)는 **총괄 보고**다. 아래는 소스·제공된 CPU 프로파일·가짜 GL 및 React 시험이며 실제 성능 통과 판정은 총괄에게 남긴다.
+
+### 원인·변경
+
+1. **범위 선택 전체 업로드**: 선택 부분 빌드는 이미 있으나 선택 확정으로 포트·이름표·입력 수·렌더 표시가 생기면 도형/UV 배열 길이가 바뀌어 renderer `setScene`이 전체 업로드를 반환한다. 하나의 판에서만 선택 조각의 자리 수를 예약하고 빈 자리를 넓이 0으로 채워 뒤 카드 주소를 유지했다. 그림을 미리 굽거나 DOM을 올리지 않는다. 빈 자리는 이동 업로드도 건너뛴다. 실제 내용/종류/포트 구조 변경으로 예약을 넘으면 기존 재할당은 남는다.
+2. **예고 반복 계산**: 최초 기준 이후에는 선택이 달라진 카드의 테두리만 비교한다. 순서 비교는 JSON 대신 원소 비교다. stack은 모델 교체만으로 다시 만들지 않고 씬·카드 구성 변경 때 재생성한다. 순위만 바뀌면 공간 칸/envelope를 다시 계산하지 않고 실제 기하 변경만 해당 색인에 반영한다.
+3. **표 편집 Comfy 해석**: CPU4 표 프로파일의 주요 체인은 `unifiedBaseBoxes → unifiedPorts → comfyPortDelta/comfyInputPorts`(parse 자기 표본 합계 약 51ms), `buildEdgeGeometry` 쪽 약 10ms였다. 그림 조각·크기·선택·Comfy 설정이 같은 카드의 그림 영역/포트를 재사용했다. 씬·외부 메타데이터·스포트라이트·새 결과 빛남은 캐시를 갱신한다.
+4. **저장 JSON 응답**: 카드/선 전체를 JSON 복사하면 관계없는 연결된 Comfy도 한 번 재해석함을 추가로 재현했다. `drivenCache`의 내용 버전은 cfg 전체 값과 입력 연결을 이미 비교하므로 cfg 객체 동일성으로 다시 무효화하던 조건을 없앴다. 실제 Comfy 내용 변경 시에는 재해석한다.
+
+예약은 `gpuPositionOnly`, 그림 영역/stack은 하나의 판, 표시 설정 재사용은 `unifiedEnabled` 분기 안이다. 표식 끔/GPU만 켬 기대값·저장 공통 경로를 변경하지 않았다.
+
+### 시험·자기 검토
+
+- 최초 **3 실패·2 통과**(`u9-red.log`): 선택 전체 업로드 및 크기/표 변경의 관계없는 포트 계산. 수정 후 5건 통과. 저장 JSON 왕복의 연결된 Comfy 시험도 별도로 **1 실패**(`u9-edge.log`)를 잡아 수정했다.
+- 신규 4건: 예고/확정/해제의 renderer `sceneUploads=0`·GL `bufferData=0`; 2,000장 예고에서 바뀐 카드만 읽기; 순위 변경/원복의 기하 갱신 0과 겹침 결과; 표 저장 JSON 왕복의 관계없는 연결된 Comfy parse 0 및 실제 내용 변경 시 parse 발생. 기존 U8 크기/표 시험도 강화했다.
+- 중간 관련 8파일 **576 통과·0 실패**, 저장 JSON 수정 후 관련 **5 통과·0 실패**. 마지막 경계 시험까지 최종 전체에 포함했다.
+- 실제 mix16 자료의 Ctrl+A→해제→끌기·저장 응답 재현 **1 통과·0 실패**(선택 밖 243건 건너뜀). 예약 부족 0장. 임시 Vitest 시험이며 브라우저/허브 실행이 아니다.
+
+| 최종 검사 | 결과 |
+|---|---|
+| 전체 Vitest(native, cache=false) | 674파일 **11,175 통과·0 실패·11 건너뜀** |
+| build(native, 타입 검사 포함) | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | exit 0 |
+| check_code_map | exit 0, 없는 파일 참조 0·문서에 없는 코드 0 |
+| 변경 범위·줄 끝 | 코드/시험 8파일+이 기록, 계약 안·새 파일 없음, CR 0·diff --check 통과 |
+
+TEMP/TMP/TMPDIR는 승인된 tmp 폴더다. 로그: `u9-full-final2.log`, `u9-build-final2.log`, `u9-lint-final2.log`, `u9-replay.log`. 명령: `npm.cmd test -- --configLoader native --cache=false --run`, `npm.cmd run build -- --configLoader native`, `npm.cmd run lint:architecture`, `python tools/check_code_map.py`.
+
+### 비용·미확인·총괄 실측
+
+- mix16 도형 2,620개→예약 7,120개: 추가 **4,500자리·378,000byte**(도형 64+UV 20byte/자리) 계산값(`gpu-u-tmp/u9/mix16-selection.json`). CPU 배열·드라이버 메모리는 제외한다. 빈 도형도 정점 처리를 받으므로 최초 준비/화면 이동 실측이 필요하다. 선택 조각 종류가 늘면 예약 상한·시험도 함께 갱신해야 한다.
+- `(program)` 1,175ms를 GPU 비용으로 단정하지 않는다. texSubImage2D 자기 표본은 약 1ms이며 나머지는 이 자료로 귀속할 수 없다. 모델 내용 변경 때 CPU 배열 구성·전역 측정/메타데이터 무효화·공통 React/저장 비용은 전부 제거한 것이 아니다.
+- 총괄은 16종 장면·1/4배·5회로 범위 선택/표 편집의 놓친·50ms+·최대 멈춤을 비교한다. 범위 누름→예고→놓기→해제의 sceneUploads 증가 0, 선택/취소/되돌리기·겹침 순위, 표 입력/한글 조합/저장 왕복, 관계없는 Comfy 해석 감소를 확인한다. 1장/8장 끌기·화면 이동·표식 끔/GPU만 켬 11장면도 확인한다. 자동 시험을 기준 3 실측 통과로 대신하지 않는다.
+
+### 커밋 묶음 제안
+
+- 코드/시험: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/features/canvas/gpu/gpuRenderer.ts`, `frontend/src/features/canvas/gpu/gpuScene.ts`, `frontend/src/lib/unifiedBoardStore.ts`, `frontend/src/lib/useUnifiedBoard.ts`, `frontend/tests/cardAtlas.test.ts`, `frontend/tests/gpuBoardIntegration.test.tsx`, `frontend/tests/unifiedBoardLifecycle.test.tsx` — `perf(canvas): 선택 버퍼 자리를 유지하고 표 편집의 Comfy 계산 재사용`.
+- 기록: 이 문서 — `docs(canvas): U9 범위 선택과 표 편집 검증 및 실측 인계`.
+
+stage/커밋·브라우저·허브 실행 없음. 기존 touched_paths가 모두 포함하고 updated는 2026-12-12다. graft는 앞선 실행 정책 차단을 우회하지 않았다. inventory 대상 변경 없음. 프로젝트 전용 근거는 이 문서에 보존하며 기억/볼트 기록은 없다. 독립 리뷰와 실측 판정은 총괄에게 인계한다.
