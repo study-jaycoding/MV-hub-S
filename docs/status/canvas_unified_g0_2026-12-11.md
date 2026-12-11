@@ -4,6 +4,43 @@
 
 기준 `05b363c3` = 레인 A `30610314` + 레인 S `79ff02fe`. owner: Codex(연결·구현) · reviewer: Claude(독립 리뷰·격리 앱 실측 대기) · status: 검증 중 · updated: 2026-12-11. 정본의 「G0 5차」와 Codex 확정(`01a2632e`) 2·3·4를 따랐다. git add·커밋은 하지 않으며 dev는 읽기만 했다.
 
+### 독립 리뷰 CHANGES 반영 — `11af0c88` 이후
+
+owner: Codex · reviewer: Claude `995c3866`(기존 판정 CHANGES, 수정 후 재리뷰 대기) · status: 검증 중 · updated: 2026-12-11. 총괄의 `r5f`·`r5fq` 실측 보고와 읽기 전용 리뷰를 받아 아래처럼 실패 시험을 먼저 확인했다. git add·커밋·앱/서버 실행은 하지 않았다.
+
+**정정:** 앞 절의 놓기 0/0은 이전 시험 부모 안의 결과였다. 그 부모는 App이 렌더마다 새로 넘기는 `onRenderCards={generateCards}`를 빠뜨려 실제 앱의 남은 1/1을 잡지 못했다. `useSceneGenerationSubmission.ts`의 `generateCards`는 새 함수이고, GPU 모습은 그 존재 여부(`showRenderBar`)만 쓴다. 실제 저장도 추적했다: `backend/app/repo/scene_notebook.py`의 `write_row`는 제출된 data 문자열을 저장하며 updated_at/rev/hash는 별도 열이다. PUT은 영수증, 이어진 GET은 원문 data를 반환한다. 프런트 `sceneNotebook.ts`의 `rowScene`과 `sceneStore.ts`의 `fullView`는 JSON 왕복 사본을 만든다. 글·리스트 본문에 서버 필드가 붙는다는 근거는 없었다. 새 시험은 이 JSON 사본과 새 콜백을 함께 넘겨 세 길 모두 놓기 1/1을 재현한 뒤 0/0을 확인했다. 실제 서버를 켜서 시험한 것은 아니다.
+
+| 지적 | 재현·판정·반영 |
+|---|---|
+| 0 놓기 1/1 | 부모 저장 왕복 시험 3실패 → 통과. `gpuBuildContext` 의존값을 함수 참조에서 `!!onRenderCards`로 좁혔다. 함수 유무가 바뀌면 실행 막대 모습은 계속 갱신한다. |
+| 1 DOM Esc | 단위 실패 재현. DOM 경로는 먼저 `discardDrag`하지 않고 기존 키 처리 순서로 넘긴다. 실제 SceneBoard에서 끌기 취소 뒤 두 카드 선택 유지가 DOM과 같다. |
+| 2 DOM blur | 단위 실패 재현. blur의 확정은 기존 끌기 세션이 맡는다. 실제 카드 이동·크기 조절의 마지막 좌표·크기·저장 횟수가 DOM과 같다. |
+| 3 GPU 휠 | 몸통/그룹 2실패 → 통과. 끄는 중 휠은 산 카드 승격을 요청하지 않고 기존 줌 처리로 흐른다. 실제 SceneBoard에서 휠 후 계속 끌고 놓은 결과도 DOM과 같다. |
+| 4 모드 전환 | 훅의 미리보기 순서만 남는 실패 1개, 기하→DOM 해제 실패 3개, SceneBoard 재진입 실패 1개 재현. 마지막으로 표시한 경로에서 미리보기를 지우고, 모드 종료 때 `marqueePreviewRef`와 `previewOrder`도 지운다. |
+| 5 표식 끔 비용 | DOM 재렌더에서 GPU용 선 직렬화 6회로 실패 → 0회. GPU가 꺼지면 모습 비교/직렬화·페이지 목록 계산을 건너뛰고, resolvedEdges 직렬화는 켜진 경우 한 결과를 공유한다. |
+| 6 해상도 | 위치 변경 후 굽기 준비 누락 실패 재현. 이동 뒤 150ms 쉬었을 때 맞춘다. 끌기/줌 중에는 연기하고 mouseup·blur에서 다시 150ms 대기하므로 놓는 프레임에는 굽지 않는다. 모델 교체·씬 전환·언마운트 예약 정리 시험 포함. |
+| 7 없는 테두리 | head·stroke·transparentBody 실패 재현. 미리보기 색은 투명, 굵기는 0을 보존한다. |
+| 8 새 유지 이유 | 먼 pinned에도 취소되던 몸통/그룹·앞/뒤 4실패 → 통과. **시작 시 전역 pinned 보호는 유지**하고, 시작 후에는 현재 이동 대상과 앞/뒤 겹침 연쇄에 닿는 유지 이유만 취소 조건으로 삼았다. 먼 실행은 끌기와 공존하고, 뒤에 겹쳐 들어오면 취소한다. 전역 팝업 취소는 유지. 실제 Comfy 저장소 시험도 먼 실행 유지/겹친 실행 취소로 고정했다. |
+| 9 빠진 시험 | 실제 SceneBoard의 Esc·blur·크기 조절·몸통/그룹 휠을 DOM과 비교. 범위 선택 모드 전환 뒤 hover 승격 회복까지 확인했다. GL 쓰기는 기록하는 GL 시험으로 분리했다. |
+| 10 Windows 끌기 | 산 DOM/다중 GPU 몸통/GPU 그룹 3실패 → 통과. 하나의 판에서 기존 준비 경로를 켜고, 그룹도 같은 시작/버리기 함수를 쓴다. `prepare` 본문은 HEAD와 문자열 비교로 동일 확인. 이동을 버린 후 unified 누름 기록을 정리해 후속 mouseup·blur의 중복 저장을 막는다. 결과 카드와 소유 조각에 .4 투명도를 부분 쓰며 새 재구성은 없다. 옛 GPU 보기에서는 계속 끈다. |
+| 11 선 버퍼 | 전체 전송 실패 재현. 길이가 같으면 바뀐 선분/점의 연속 구간만 부분 쓰기. 기록 GL에서 100선 중 떨어진 2선 변경은 31,200→624바이트, 100점 중 1점은 6,400→64바이트. 정점 수가 바뀌면 재할당을 유지하며 길이 0·줄어듦·옛 선 제거를 지킨다. 실제 CPU 시간 개선은 아직 판단하지 않는다. |
+
+바꾼 경로(touched_paths): `SceneBoard.tsx`(0·4·5·10 연결), `lib/useUnifiedBoard.ts`(1·2·3·4·8·10 정리), `lib/useSceneMarqueeSelection.ts`(4), `lib/useSceneCardMove.ts`·`useSceneGroupMove.ts`(10 공통 Windows 시작), `features/canvas/gpu/{GpuBoard.tsx,gpuRenderer.ts,gpuScene.ts}`(6·7·10·11), `tests/{gpuBoardIntegration.test.tsx,canvasResultNativeDrag.test.tsx,sceneMarqueeGeometry.test.tsx,unifiedBoardInput.test.tsx,unifiedBoardLifecycle.test.tsx,gpuBoardFrame.test.tsx,cardAtlas.test.ts,gpuScene.test.ts}`, 이 기록. 새 파일·의존성·설정은 없다.
+
+검증: 관련 **20파일 735통과·0실패**, 전체 **671파일 10,905통과·11건너뜀·0실패**. 최초 빌드에서 빠진 타입 import를 수정한 뒤 최종 빌드 통과. 경계·코드 지도 검사 통과(1,468 문서 경로 중 없는 것 0 / 1,134 대상 코드 중 미기재 0). 변경 17파일 CR 0·`git diff --check` 통과. `graft`는 Windows 스크립트 실행 정책 `UnauthorizedAccess`로 실행하지 못했고 우회하지 않았다.
+
+명령(작업실 루트):
+
+```powershell
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/gpuBoardIntegration.test.tsx tests/canvasResultNativeDrag.test.tsx tests/sceneMarqueeGeometry.test.tsx tests/sceneMarqueePreview.test.tsx tests/sceneMarqueeOrder.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardInput.test.tsx tests/cardAtlas.test.ts tests/gpuBoardFrame.test.tsx tests/gpuScene.test.ts tests/gpuMode.test.ts tests/gpuHit.test.ts tests/gpuReadOnly.test.tsx tests/canvasGestureHandles.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneZoomReraster.test.tsx tests/sceneTable.test.tsx tests/nativeAssetDrag.test.tsx tests/scenePages.test.ts
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run
+npm.cmd --prefix frontend run build -- --configLoader native
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+```
+
+총괄 인계: 실제 백엔드 왕복의 `r5edge`·`r5multi`·`r5group`에서 놓기 `sceneBuilds/sceneUploads` 0/0 재확인. `lineUploadBytes`와 `dotUploadBytes`는 실제 부분 전송 바이트다. 확대된 판 밖 카드를 끌어 넣어 **놓은 직후 비용과 150ms 뒤 선명도**를 나눠 확인하고, Windows 끌기의 결과 카드 .4 표시·원위치 복구·취소/완료를 확인한다. GL의 조각별 .4 적용과 DOM의 카드 전체 합성은 실제 겹침 픽셀에서 추가 비교가 필요하다. 1배/4배 첫 반응·긴 프레임, 독립 리뷰 재판정은 미확인이다. 기존 다중/그룹 redo 좌표 문제는 이번에도 바꾸지 않았다.
+
 ### 실측 후 보정 — 놓기 2회·그룹 첫 이동 1회 재구성
 
 기준 `65f7f0e5`. owner: Codex · reviewer: Claude(독립 리뷰·격리 실측 재확인 대기) · status: 검증 중 · updated: 2026-12-11. touched_paths: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/features/canvas/gpu/gpuRenderer.ts`, `frontend/tests/{gpuBoardIntegration.test.tsx,gpuBoardFrame.test.tsx,cardAtlas.test.ts}`, 이 기록. 커밋하지 않았다.
