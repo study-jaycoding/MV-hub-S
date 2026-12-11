@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+// 확대 뒤 다시 그리기 — 카메라 층은 will-change: transform 이라 크롬이 스크립트로 바꾼 배율에서 다시 그리지 않는다(흐림).
+//  배율이 RERASTER_MS 쉬면 두 프레임만 표식을 떼었다 붙인다(docs/status/캔버스_편집모드흐림_고침_2026-12-11.md). 실제 useSceneViewport 로.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RERASTER_MS, useSceneViewport } from "../src/lib/useSceneViewport";
+
+let api: ReturnType<typeof useSceneViewport>;
+let root: Root;
+let host: HTMLDivElement;
+let renderTick = 0;
+let frameId = 0;
+const frames = new Map<number, FrameRequestCallback>();
+
+function Host({ sceneId, z }: { sceneId: string; z: number; tick?: number }) {
+  api = useSceneViewport({ sceneId, camera: { z, x: 0, y: 0 }, cullingEnabled: false });
+  return <div ref={api.scrollRef}><div ref={api.gridRef} /><div ref={api.canvasRef} /></div>;
+}
+const canvas = () => api.canvasRef.current!;
+const wc = () => canvas().style.willChange;
+const wheel = (deltaY: number) =>
+  act(() => { api.scrollRef.current!.dispatchEvent(new WheelEvent("wheel", { deltaY, clientX: 500, clientY: 300, bubbles: true, cancelable: true })); });
+const show = (props: { sceneId: string; z: number }) => act(() => { root.render(<Host {...props} tick={(renderTick += 1)} />); });
+const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+const runFrame = () => act(() => {
+  const due = [...frames.values()];
+  frames.clear();
+  for (const cb of due) cb(0);
+});
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set((frameId += 1), cb); return frameId; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    { x: 0, y: 0, left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600, toJSON: () => ({}) } as DOMRect,
+  );
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  frames.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it("배율이 쉬면 두 프레임만 will-change 를 떼었다 붙이고, 처음 연 배율은 건드리지 않는다", async () => {
+  await show({ sceneId: "s", z: 0.5 });
+  await wait(RERASTER_MS * 3);
+  expect(wc()).toBe(""); // 연 배율 그대로 — 다시 그릴 것 없음
+  await wheel(-100);
+  await wait(RERASTER_MS - 1);
+  expect(wc()).toBe("");
+  await wait(1);
+  expect(wc()).toBe("auto");
+  await runFrame();
+  expect(wc()).toBe("auto");
+  await runFrame();
+  expect(wc()).toBe(""); // 스타일시트의 will-change: transform 으로 돌아간다
+  await wait(RERASTER_MS * 3);
+  expect(wc()).toBe(""); // 같은 배율 — 다시 하지 않는다
+});
+
+it("줌을 이어 가면 예약이 밀리고, 같은 배율로 다시 그려지기만 하면 예약이 늘지 않는다", async () => {
+  await show({ sceneId: "s", z: 0.5 });
+  await wheel(-100);
+  await wait(RERASTER_MS - 50);
+  await wheel(-100); // 이어서 확대
+  await wait(RERASTER_MS - 50);
+  expect(wc()).toBe(""); // 마지막 휠부터 다시 센다
+  await wait(50);
+  expect(wc()).toBe("auto");
+  await runFrame();
+  await runFrame();
+
+  await wheel(100); // 축소도 다시 그린다
+  await wait(RERASTER_MS - 50);
+  await show({ sceneId: "s", z: 0.5 }); // 같은 씬·같은 카메라 — 보드만 다시 그려진다(applyTransform 이 다시 돈다)
+  await wait(50);
+  expect(wc()).toBe("auto"); // 다시 그리기가 예약을 새로 세지 않았다
+});
+
+it("화면 맞춤 미끄러짐·카드 전부 끌기 중이면 끝난 뒤로 미룬다", async () => {
+  await show({ sceneId: "s", z: 0.5 });
+  await act(async () => api.frameRects([{ x: 0, y: 0, w: 100, h: 100 }], 1)); // 250ms 미끄러짐(전환 정리 300ms)
+  expect(api.zoomRef.current).not.toBe(0.5);
+  await wait(RERASTER_MS);
+  expect(wc()).toBe(""); // 미끄러지는 중
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto"); // 전환이 끝난 뒤 다음 예약에서
+  await runFrame();
+  await runFrame();
+
+  canvas().setAttribute("data-layer-move", ""); // 카드 전부 끌기의 빠른 길(useSceneCardMove)
+  await wheel(-100);
+  await wait(RERASTER_MS * 2);
+  expect(wc()).toBe("");
+  canvas().removeAttribute("data-layer-move");
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto");
+});
+
+it("왕복 줌(키움 → 원래 배율 → 다시 키움)도 마지막 입력부터 쉼을 다시 센다", async () => {
+  await show({ sceneId: "s", z: 0.5 });
+  await wheel(-100);
+  await wait(150);
+  await wheel(100); // 다시 그린 배율(0.5)로 돌아옴
+  await wait(40);
+  await wheel(-100); // 다시 키움
+  await wait(RERASTER_MS - 1);
+  expect(wc()).toBe(""); // 처음 예약(0ms)이 마지막 입력 10ms 뒤에 돌지 않는다
+  await wait(1);
+  expect(wc()).toBe("auto");
+});
+
+it("표식을 뗀 두 프레임 사이에 배율이 바뀌면 다시 그린 것으로 치지 않고 쉰 뒤 한 번 더 한다", async () => {
+  await show({ sceneId: "s", z: 0.5 });
+  await wheel(-100); // 0.55
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto");
+  await runFrame();
+  await wheel(100); // 뗀 사이에 0.5 로
+  await runFrame();
+  expect(wc()).toBe(""); // 표식은 되돌린다
+  await wait(RERASTER_MS - 1);
+  expect(wc()).toBe("");
+  await wait(1);
+  expect(wc()).toBe("auto"); // 0.5 로 다 그렸는지 모른다 — 한 번 더
+  await runFrame();
+  await runFrame();
+  await wait(RERASTER_MS * 2);
+  expect(wc()).toBe(""); // 이번엔 도중 변경 없음 — 끝
+
+  await wheel(-100); // 0.55
+  await wait(RERASTER_MS);
+  await runFrame();
+  await wheel(100); // 뗀 사이에 0.5 로 갔다가
+  await wheel(-100); // 되돌리기 전에 0.55 로 돌아옴(뗄 때와 같은 배율)
+  await runFrame();
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto"); // 배율이 같아 보여도 도중에 바뀌었으니 한 번 더
+});
+
+it("뗀 사이 처음 배율로 돌아가 예약이 두 번째 프레임보다 먼저 돌아도 다시 하기를 잃지 않는다", async () => {
+  await show({ sceneId: "s", z: 0.5 }); // 층은 0.5 로 그려져 있다
+  await wheel(-100); // 0.55
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto");
+  await runFrame(); // 첫 프레임
+  await wheel(100); // 0.5 로 — 예약이 걸린다
+  await wait(RERASTER_MS); // 프레임이 밀려 예약이 먼저 돈다: 0.5 = 마지막으로 그린 배율이라 그냥 끝
+  await runFrame(); // 표식을 되돌림 — 도중에 바뀌었으니 다시 건다
+  expect(wc()).toBe("");
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto");
+});
+
+it("예약이 걸린 채 씬을 바꾸면 새 씬의 배율로 판단하고, 프레임 도중 언마운트하면 프레임을 남기지 않는다", async () => {
+  await show({ sceneId: "a", z: 0.5 });
+  await wheel(-100);
+  await wait(100);
+  await show({ sceneId: "b", z: 0.8 }); // 새 씬의 카메라
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto");
+  await runFrame();
+  await runFrame();
+
+  await show({ sceneId: "c", z: 0.8 }); // 같은 배율의 씬 — 층은 이미 그 배율로 그려져 있다
+  await wait(RERASTER_MS * 2);
+  expect(wc()).toBe("");
+
+  await wheel(-100);
+  await wait(RERASTER_MS);
+  expect(wc()).toBe("auto");
+  act(() => root.unmount());
+  expect(frames.size).toBe(0);
+  root = createRoot(host);
+});
+
+it("언마운트하면 예약을 남기지 않는다", async () => {
+  await show({ sceneId: "s", z: 0.5 });
+  await wheel(-100);
+  const before = vi.getTimerCount();
+  expect(before).toBeGreaterThan(0);
+  act(() => root.unmount());
+  expect(vi.getTimerCount()).toBeLessThan(before);
+  root = createRoot(host);
+});

@@ -31,6 +31,7 @@ const FRAME_TRANSITION_MS = 250;
 const FRAME_TRANSITION_CLEAR_MS = 300;
 const SETTLE_MS = 150; // 줌을 건너뛴 뒤 휠을 이만큼 쉬면 컬링을 한 번 정리한다
 const LOD_SHOW_DELAY_MS = 150; // 25% 를 넘게 확대한 뒤 배율이 이만큼 쉬면 작은 조각(포트·이름표…)을 다시 보인다 — 아래 applyTransform
+export const RERASTER_MS = 200; // 배율이 이만큼 쉬면 카메라 층을 지금 배율로 다시 그린다 — 아래 reraster
 /** 보드 안에 뜨는 창의 바탕 — 모델·Comfy 설정·글·복구(`.scene-modelmodal-backdrop`) · 생성 결과(`.scene-varpop-backdrop`) · 타임라인 재생(`.vtl-backdrop`).
  *  창 위의 휠·끌어 놓기는 창의 것이다 — 뒤 보드가 받지 않는다(휠은 여기, 놓기는 useSceneClipboardDrop). 창이 늘면 여기에 더한다. */
 export const SCENE_WINDOW_SELECTOR = ".scene-varpop-backdrop, .scene-modelmodal-backdrop, .vtl-backdrop";
@@ -124,6 +125,12 @@ export function useSceneViewport<O = string>({
   const transitionTimerRef = useRef<number | undefined>(undefined);
   const lodShowTimerRef = useRef<number | undefined>(undefined); // 작은 조각 다시 보이기 예약(위 LOD_SHOW_DELAY_MS)
   const lodShowZoomRef = useRef(0); // 그 예약을 건 배율 — 같은 배율의 다시 그리기는 예약을 늘이지 않는다
+  // 카메라 층 다시 그리기(아래 reraster) — 층이 다시 그려진 배율(표식을 되돌린 때) · applyTransform 이 마지막으로 쓴 배율 · 예약 · 표식을 뗀 동안의 프레임
+  const rasterZoomRef = useRef(initialCamera.z);
+  const appliedZoomRef = useRef(initialCamera.z);
+  const zoomSeqRef = useRef(0); // 배율이 바뀐 횟수 — 표식을 뗀 사이에 바뀌었는지 본다
+  const rasterTimerRef = useRef<number | undefined>(undefined);
+  const rasterFrameRef = useRef<number | null>(null);
   const incomingCameraRef = useRef(camera);
   incomingCameraRef.current = camera;
   const onCameraChangeRef = useRef(onCameraChange);
@@ -324,6 +331,36 @@ export function useSceneViewport<O = string>({
     [],
   );
 
+  // 배율이 쉰 뒤 다시 그리기 — 카메라 층(.scene-canvas)은 will-change: transform 이라 크롬이 스크립트로 바꾼 배율에서 다시 그리지 않고 처음
+  //  그린 그림을 늘려 보였다(2026-12-11 격리 실측: 50%→130% 글자 선명도 0.73 · 표식을 빼면 1.00, docs/status/캔버스_편집모드흐림_고침_2026-12-11.md).
+  //  두 프레임만 표식을 떼었다 붙여 지금 배율로 다시 그리게 한다(크롬 공식 권장). 늘 빼 두지 않는다 — 끌기 빠른 길·레이어 합치기(scene.css)가
+  //  이 층의 합성에 기댄다. 미끄러짐(화면 맞춤·퀵마크)·가운데 버튼 끌기·카드 전부 끌기·카드 쥐기 중이면 끝난 뒤로 미룬다.
+  const reraster = useCallback(() => {
+    rasterTimerRef.current = undefined;
+    const canvas = canvasRef.current;
+    if (!canvas || rasterZoomRef.current === zoomRef.current) return;
+    if (transitionTimerRef.current !== undefined || slidingRef.current || canvas.hasAttribute("data-layer-move") || isInteractingRef.current?.()) {
+      rasterTimerRef.current = window.setTimeout(reraster, RERASTER_MS);
+      return;
+    }
+    if (rasterFrameRef.current !== null) cancelAnimationFrame(rasterFrameRef.current);
+    const seq = zoomSeqRef.current;
+    canvas.style.willChange = "auto";
+    rasterFrameRef.current = requestAnimationFrame(() => {
+      rasterFrameRef.current = requestAnimationFrame(() => {
+        rasterFrameRef.current = null;
+        canvas.style.willChange = "";
+        // 뗀 두 프레임 사이에 배율이 바뀌었으면 새 배율로 다 그렸다고 볼 수 없다(크롬이 옛 래스터 배율을 이어 쓰는 길이 있다) — 다시 그린
+        //  것으로 치지 않고 쉰 뒤 한 번 더 한다 — 그 배율 변경이 건 예약이 이 프레임보다 먼저 돌아 '같은 배율'로 끝났으면 다시 건다(Codex 리뷰).
+        if (seq === zoomSeqRef.current) rasterZoomRef.current = zoomRef.current;
+        else {
+          rasterZoomRef.current = Number.NaN;
+          rasterTimerRef.current ??= window.setTimeout(reraster, RERASTER_MS);
+        }
+      });
+    });
+  }, []);
+
   const applyTransform = useCallback(() => {
     const current = getCamera();
     const pct = Math.round(current.z * 100);
@@ -331,6 +368,14 @@ export function useSceneViewport<O = string>({
     const canvas = canvasRef.current;
     if (canvas) {
       canvas.style.transform = `translate(${current.x}px, ${current.y}px) scale(${current.z})`;
+      // 배율이 바뀔 때마다 쉼을 처음부터 센다 — 쉬면 지금 배율로 다시 그린다(위 reraster, 필요 없으면 그냥 끝). 같은 배율로 다시 그려지기만
+      //  하면 예약을 늘이지 않는다. 다시 그린 배율로 되돌아와도 센다 — 왕복 줌에서 남은 예약이 마지막 입력 직후 돌지 않게(Codex 리뷰).
+      if (current.z !== appliedZoomRef.current) {
+        appliedZoomRef.current = current.z;
+        zoomSeqRef.current += 1;
+        if (rasterTimerRef.current !== undefined) clearTimeout(rasterTimerRef.current);
+        rasterTimerRef.current = window.setTimeout(reraster, RERASTER_MS);
+      }
     }
     shownPanRef.current = { x: current.x, y: current.y };
 
@@ -377,7 +422,7 @@ export function useSceneViewport<O = string>({
     minimapUpdateRef.current?.();
     scheduleCull();
     notifyCamera(cameraTransitionRef.current);
-  }, [getCamera, gridSize, scheduleCull, notifyCamera]);
+  }, [getCamera, gridSize, scheduleCull, notifyCamera, reraster]);
 
   // 가운데 버튼으로 끄는 한 걸음 — 화면 전체 레이어를 다시 합치지 않고 합성기만으로 민다. 걸음마다 transform 을 바꾸면 크롬이 그때마다
   //  레이어를 다시 합쳐(Layerize) 느린 PC 에서 끊겼다(2026-11-10 격리 실측, CPU 4배·400장 60걸음: 1.3~1.9초 → 주입 0.24~0.34초).
@@ -762,6 +807,14 @@ export function useSceneViewport<O = string>({
       if (cullFrameRef.current !== null) cancelAnimationFrame(cullFrameRef.current);
       if (settleTimerRef.current !== undefined) clearTimeout(settleTimerRef.current);
       if (lodShowTimerRef.current !== undefined) clearTimeout(lodShowTimerRef.current);
+      if (rasterTimerRef.current !== undefined) clearTimeout(rasterTimerRef.current);
+      rasterTimerRef.current = undefined;
+      if (rasterFrameRef.current !== null) {
+        // 뗀 표식을 되돌린다 — StrictMode 의 정리→재설정처럼 층이 남는 경우 'auto' 로 남지 않게
+        cancelAnimationFrame(rasterFrameRef.current);
+        rasterFrameRef.current = null;
+        if (canvasRef.current) canvasRef.current.style.willChange = "";
+      }
     },
     [],
   );
