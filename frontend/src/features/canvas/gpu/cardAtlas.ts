@@ -4,6 +4,7 @@ export interface AtlasRequest {
   w: number;
   h: number;
   scale?: number; // 스포트라이트처럼 카드 자체가 커진 비율
+  minScreenScale?: number;
   sources: string[];
   draw: (g: CanvasRenderingContext2D, imageOf: (src: string) => CanvasImageSource | null) => void;
 }
@@ -33,10 +34,10 @@ export interface AtlasRegion {
 }
 
 export interface CardAtlas {
-  sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number): void;
+  sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): void;
   tick(): { baked: number; uploadedPx: number; pending: number };
   lookup(id: string): AtlasRegion | null;
-  isReady(request: Pick<AtlasRequest, "id" | "key" | "w" | "h" | "scale">): boolean;
+  isReady(request: Pick<AtlasRequest, "id" | "key" | "w" | "h" | "scale" | "minScreenScale">): boolean;
   textureBytes(): number;
   cpuBytes(): number;
   cpuPeak(): number;
@@ -91,6 +92,7 @@ export function createCardAtlas(deps: {
   let requestsById = new Map<string, AtlasRequest>();
   let visible: ReadonlySet<string> = new Set();
   let scale = 1;
+  let dpr = 1;
   let generation = 0;
   let pageId = 0;
   let disposed = false;
@@ -107,9 +109,9 @@ export function createCardAtlas(deps: {
 
   const textureBytes = () => [...pages.values()].reduce((n, p) => n + p.width * p.height * 4, 0);
   const pixels = (r: AtlasRequest, tier: number) => ({ w: Math.max(1, Math.ceil(r.w * tier)), h: Math.max(1, Math.ceil(r.h * tier)) });
-  const tierOf = (r: Pick<AtlasRequest, "id" | "w" | "h" | "scale">) => {
+  const tierOf = (r: Pick<AtlasRequest, "id" | "w" | "h" | "scale" | "minScreenScale">) => {
     const requested = !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
-      ? 0.25 : atlasTier(scale * (r.scale ?? 1), deps.physicalScale);
+      ? 0.25 : atlasTier(Math.max(scale, (r.minScreenScale ?? 0) * dpr) * (r.scale ?? 1), deps.physicalScale);
     if (!deps.physicalScale) return requested;
     // 한 장 교체 때 옛 그림도 살아 있다. 두 페이지가 예산에 들어가는 변 길이까지만 굽는다.
     const side = Math.min(deps.maxTextureSize ?? 4096, 2 ** Math.floor(Math.log2(Math.sqrt(budget.textureBytes / 8))));
@@ -287,7 +289,7 @@ export function createCardAtlas(deps: {
   }
 
   const atlas: CardAtlas = {
-    sync(reqs, visibleIds, screenScale, nextGeneration) {
+    sync(reqs, visibleIds, screenScale, nextGeneration, pixelRatio = 1) {
       if (disposed) return;
       if (generation !== nextGeneration) reset(nextGeneration);
       if (!Number.isFinite(screenScale) || screenScale <= 0) throw new RangeError("Invalid atlas scale");
@@ -300,6 +302,7 @@ export function createCardAtlas(deps: {
       requests = reqs.slice();
       visible = new Set(visibleIds);
       scale = screenScale;
+      dpr = pixelRatio;
       settled = false;
       requestsById = new Map(requests.map((r) => [r.id, r]));
       for (const j of prepared.values()) {
@@ -400,7 +403,8 @@ export function createCardAtlas(deps: {
     isReady: (r) => {
       const current = requestsById.get(r.id);
       return !!current && current.key === r.key && current.w === r.w && current.h === r.h
-        && (current.scale ?? 1) === (r.scale ?? 1) && !!matches(current, tierOf(current), entries.get(r.id));
+        && (current.scale ?? 1) === (r.scale ?? 1) && (current.minScreenScale ?? 0) === (r.minScreenScale ?? 0)
+        && !!matches(current, tierOf(current), entries.get(r.id));
     },
     textureBytes,
     cpuBytes: () => bitmapBytes + canvasBytes,

@@ -4,7 +4,7 @@ import type { SceneCamera } from "../../../lib/sceneViewport";
 import type { GpuBoardProps } from "./GpuBoard";
 
 export type GpuPhase = "dom" | "preparing" | "probing" | "gpu";
-export type GpuModeReason = "off" | "locked" | "user" | "unsupported" | "zoom" | "busy" | null;
+export type GpuModeReason = "off" | "locked" | "user" | "unsupported" | "temporary-dom" | "zoom" | "busy" | null;
 export type GpuFailure = "context-lost" | "creation" | "memory" | "slow-probe" | "slow-frames";
 
 export interface GpuModeState {
@@ -17,6 +17,7 @@ export interface GpuModeState {
   locked: GpuFailure | null;
   sceneId: string;
   unsupported: boolean;
+  temporaryDom: boolean;
   blockedScenes: ReadonlySet<string>;
   idle: boolean;
   scale: number;
@@ -31,6 +32,7 @@ export type GpuModeEvent =
   | { type: "user-mode"; mode: "dom" | "gpu" }
   | { type: "scene"; sceneId: string; unsupported: boolean }
   | { type: "unsupported"; sceneId: string; unsupported: boolean }
+  | { type: "temporary-dom"; sceneId: string; required: boolean }
   | { type: "zoom"; scale: number; now: number; zooming: boolean }
   | { type: "tick"; now: number; zooming: boolean }
   | { type: "idle"; idle: boolean }
@@ -43,7 +45,7 @@ export type GpuModeEvent =
 export function initialGpuMode(): GpuModeState {
   return {
     phase: "dom", reason: "off", token: 0, prepared: false, enabled: false, userDom: false, locked: null,
-    sceneId: "", unsupported: false, blockedScenes: new Set(), idle: true,
+    sceneId: "", unsupported: false, temporaryDom: false, blockedScenes: new Set(), idle: true,
     scale: 1, zooming: false, lastZoomAt: -Infinity, zoomBlocked: false, longFrames: [],
   };
 }
@@ -58,6 +60,7 @@ function reconcile(s: GpuModeState): GpuModeState {
   if (!s.enabled) return toDom(s, "off");
   if (s.userDom) return toDom(s, "user");
   if (s.unsupported || s.blockedScenes.has(s.sceneId)) return toDom(s, "unsupported");
+  if (s.temporaryDom) return toDom(s, "temporary-dom");
   if (s.zoomBlocked) return toDom(s, "zoom");
   if (s.phase === "gpu" || s.phase === "probing") return s;
   if (!s.idle) return toDom(s, "busy");
@@ -90,7 +93,7 @@ export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
       const blockedScenes = new Set(s.blockedScenes);
       if (e.unsupported) blockedScenes.add(e.sceneId);
       return reconcile({ ...s, phase: "dom", prepared: false, token: s.token + 1, sceneId: e.sceneId,
-        unsupported: e.unsupported, blockedScenes });
+        unsupported: e.unsupported, temporaryDom: false, blockedScenes });
     }
     case "unsupported": {
       if (e.sceneId !== s.sceneId) return s;
@@ -98,6 +101,9 @@ export function gpuModeReducer(s: GpuModeState, e: GpuModeEvent): GpuModeState {
       if (e.unsupported) blockedScenes.add(s.sceneId);
       return reconcile({ ...s, unsupported: e.unsupported, blockedScenes });
     }
+    case "temporary-dom":
+      if (e.sceneId !== s.sceneId || e.required === s.temporaryDom) return s;
+      return reconcile({ ...s, temporaryDom: e.required });
     case "zoom": {
       const changed = e.scale !== s.scale;
       const next = { ...s, scale: e.scale, zooming: e.zooming,
@@ -263,13 +269,13 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
   const noteInput = useCallback(() => {
     const m = modeRef.current;
     if (m.phase === "preparing") dispatch({ type: "input" });
-    else if (m.phase !== "dom" || m.reason !== "busy") return;
+    else if (m.phase !== "dom" || (m.reason !== "busy" && m.reason !== "temporary-dom")) return;
     else if (m.idle) dispatch({ type: "idle", idle: false });
     armQuiet();
   }, [armQuiet]);
 
   // 준비 중·한가함을 기다리는 동안 창 전체의 누름·키·붙여넣기·끌어 놓기를 듣는다(보드 밖에서 창을 여는 누름도 입력이다) — 그 밖엔 듣지 않는다
-  const listening = mode.phase === "preparing" || (mode.phase === "dom" && mode.reason === "busy");
+  const listening = mode.phase === "preparing" || (mode.phase === "dom" && (mode.reason === "busy" || mode.reason === "temporary-dom"));
   useEffect(() => {
     if (!listening) return;
     const types = ["mousedown", "keydown", "paste", "drop"] as const;
@@ -301,6 +307,7 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
     // 미지원 노드가 지금도 있으면 까닭만, 지웠으면(씬 막음 기록만 남음) 다시 켠다 — user-mode gpu 가 그 씬의 막음을 푼다(Codex 리뷰 2차)
     if (m.reason === "unsupported") return m.unsupported ? flashMsg("이 씬에는 GPU 판이 아직 못 그리는 노드가 있어 편집 모드로 둡니다") : dispatch({ type: "user-mode", mode: "gpu" });
     if (m.reason === "zoom") return flashMsg("크게 확대한 동안은 편집 모드로 둡니다 — 줄이면 보기 모드로 돌아갑니다");
+    if (m.reason === "temporary-dom") return;
     if (busyRef.current) return flashMsg("편집 중인 것이 끝나면 보기 모드로 바꿉니다");
     clearTimeout(quietTimer.current);
     dispatch({ type: "idle", idle: true });

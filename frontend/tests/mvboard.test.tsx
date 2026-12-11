@@ -7,6 +7,7 @@ import { TopBar } from "../src/components/TopBar";
 import type { MvboardStatus } from "../src/lib/mvboard";
 import { useAppToast } from "../src/lib/useAppToast";
 import { SettingsFold } from "../src/components/settings/SettingsFold";
+import { setLang } from "../src/lib/i18n";
 
 vi.mock("../src/api", () => ({ api: new Proxy({}, { get: () => () => new Promise(() => {}) }) }));
 vi.mock("../src/lib/releaseUpdate", () => ({ getReleaseUpdateStatus: vi.fn(() => Promise.reject(new Error("missing"))) }));
@@ -72,13 +73,23 @@ it("최신 판에는 열기와 되돌리기만, 공개판 확인 불가여도 �
 
 it("Board는 설치됐을 때만 캔버스 바로 옆에 생기며 별도 실행만 요청한다", async () => {
   await render(bar());
-  expect(button("Board")).toBeUndefined();
+  expect(button("보드")).toBeUndefined();
   status = { ...status, state: "up_to_date", local: { version: "1.1.0", previous_version: null } };
   await refresh();
-  expect(button("Board")!.previousElementSibling?.textContent).toBe("캔버스");
-  expect(button("Board")!.querySelector("svg")).toBeNull();  // 아이콘 없음(Jay 12-11)
-  await click("Board");
+  expect(button("보드")!.previousElementSibling?.textContent).toBe("캔버스");
+  expect(button("보드")!.querySelector("svg")).toBeNull();  // 아이콘 없음(Jay 12-11)
+  await click("보드");
   expect(calls).toEqual([{ url: "/api/mvboard/launch", body: {} }]);
+});
+
+it("Board 탭 글자 — 한글 화면은 '보드', 영문 화면은 'Board'(Jay 12-11)", async () => {
+  status = { ...status, state: "up_to_date", local: { version: "1.1.0", previous_version: null } };
+  try {
+    setLang("en");
+    await render(bar());
+    expect(button("Board")).toBeDefined();
+    expect(button("보드")).toBeUndefined();
+  } finally { setLang("ko"); }
 });
 
 it("설치 중에는 버튼을 잠그고 실패를 한국어로 알린다", async () => {
@@ -99,27 +110,27 @@ it("Board 실행 실패를 알리고 손상된 설치에는 탭을 보이지 않
     const { toast } = useAppToast();
     return <>{bar()}{toast && <div className="toast">{toast}</div>}</>;
   }
-  await render(<ToastHost />); failLaunch = true; await click("Board");
+  await render(<ToastHost />); failLaunch = true; await click("보드");
   expect(host.querySelector(".toast")?.textContent).toContain("열지 못했습니다");
   expect(host.querySelector('[role="alert"]')).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(2501); });
   expect(host.querySelector(".toast")).toBeNull();
   status = { ...status, state: "damaged", local: null };
-  await refresh(); expect(button("Board")).toBeUndefined();
+  await refresh(); expect(button("보드")).toBeUndefined();
 });
 
 it("Board 탭은 아이콘 없이, MV Board 가 실행 중일 때만 라임 글자", async () => {
   vi.useFakeTimers();
   status = { ...status, state: "installed", server: null, running: false, local: { version: "1.1.0", previous_version: null } };
   await render(bar());
-  expect(button("Board")!.querySelector("svg")).toBeNull();
-  expect(button("Board")!.classList.contains("board-running")).toBe(false);
+  expect(button("보드")!.querySelector("svg")).toBeNull();
+  expect(button("보드")!.classList.contains("board-running")).toBe(false);
   status = { ...status, running: true };
   await refresh();
-  expect(button("Board")!.classList.contains("board-running")).toBe(true);
+  expect(button("보드")!.classList.contains("board-running")).toBe(true);
   status = { ...status, running: null };
   await refresh();
-  expect(button("Board")!.classList.contains("board-running")).toBe(false);
+  expect(button("보드")!.classList.contains("board-running")).toBe(false);
 });
 
 it("상단 탭은 로컬 조회만 하고 focus가 반복돼도 5초 안에는 다시 조회하지 않는다", async () => {
@@ -144,7 +155,7 @@ it("손상된 현재 판에는 다시 설치를 보이고 손상된 exe는 열�
   await click("다시 설치");
   expect(calls[0]).toEqual({ url: "/api/mvboard/install", body: { manifest_sha256: "a".repeat(64), expect_current: "1.1.0" } });
   await render(bar());
-  expect(button("Board")).toBeUndefined();
+  expect(button("보드")).toBeUndefined();
 });
 
 it("공개판이 없어도 설치 판 요약과 열기·이전 판으로를 유지한다", async () => {

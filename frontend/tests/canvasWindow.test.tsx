@@ -81,7 +81,7 @@ describe("캔버스 탭 휠 클릭 → 새 창", () => {
     expect(onOpenCanvas).toHaveBeenCalledTimes(1);
   });
 
-  it("탭 글자 옆 겹친 두 창은 캔버스가 떠 있을 때만", () => {
+  it("캔버스가 떠 있을 때만 탭 글자가 라임(canvas-floating) — 옆 아이콘은 없다(Jay 12-11)", () => {
     const bar = (canvasFloating: boolean) => (
       <TopBar filters={{ tab: "my" } as never} onTab={noop} onSearch={noop} onWorkspaceSwitched={noop}
         workspaceContext={{ scope: "personal", id: null, name: null } as never} onWorkspaceContextChange={noop} onImported={noop}
@@ -89,12 +89,13 @@ describe("캔버스 탭 휠 클릭 → 새 창", () => {
         onOpenNotificationComment={noop} onNotificationsChanged={noop} />
     );
     act(() => root.render(bar(false)));
-    expect(canvasTab().querySelector(".tab-float-ic")).toBeNull();
+    expect(canvasTab().classList.contains("canvas-floating")).toBe(false);
     act(() => root.render(bar(true)));
-    expect(canvasTab().querySelector("svg.tab-float-ic")).not.toBeNull();
+    expect(canvasTab().classList.contains("canvas-floating")).toBe(true);
+    expect(canvasTab().querySelector("svg")).toBeNull();
     expect(canvasTab().title).toBe(t("캔버스가 별도 창에 떠 있습니다"));
-    act(() => root.render(bar(false))); // 창을 끄면 사라진다
-    expect(canvasTab().querySelector(".tab-float-ic")).toBeNull();
+    act(() => root.render(bar(false))); // 창을 끄면 원래 글자색
+    expect(canvasTab().classList.contains("canvas-floating")).toBe(false);
   });
 
   it("잠금이 없는 주소에서는 캔버스 창을 열지 않는다 — 창의 끝을 확인할 근거가 없다 · Assets 창은 그대로", () => {

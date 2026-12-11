@@ -9,6 +9,10 @@ import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { saveGpuBoard } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
+import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registry";
+import { registerGpuMeasure } from "../src/features/canvas/api";
+import type { Scene, SceneCard } from "../src/lib/scenes";
+import { recorder } from "./boardDrawFixture";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   renders: 0, builds: vi.fn(),
@@ -38,10 +42,12 @@ vi.mock("../src/features/canvas/gpu/gpuScene", async original => {
 // GPU 판 본체는 canvas api 가 켤 때 불러온다(lazy) — 파일 첫 시험이 그 불러오기를 기다리지 않게 미리 불러 둔다
 beforeAll(async () => { await import("../src/features/canvas/gpu/GpuBoard"); });
 
+const probeKind = "probe-kind" as SceneCard["kind"];
 const noop = () => {};
 let host: HTMLDivElement;
 let root: Root;
-let frames: FrameRequestCallback[] = [];
+let frames = new Map<number, FrameRequestCallback>();
+let nextFrame = 0;
 let onChange: ReturnType<typeof vi.fn>;
 // 거절 안내 — flashMsg 는 앱 이벤트(ch:flash)로 나간다. 모드 단추 글('보기 모드(GPU)')과 섞이지 않게 이벤트를 센다
 let notices: string[] = [];
@@ -54,9 +60,10 @@ beforeEach(() => {
   vi.stubGlobal("BroadcastChannel", undefined);
   vi.stubGlobal("WebSocket", class { constructor() { throw new Error("Unexpected socket in isolated UI test"); } });
   vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("Unexpected network in isolated UI test"))));
-  frames = [];
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = noop; });
+  frames = new Map();
+  nextFrame = 0;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(++nextFrame, cb); return nextFrame; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const [w, h] = this.matches(".scene-board") ? [1000, 600] : [0, 0];
     return { x: 0, y: 0, left: 0, top: 0, width: w, height: h, right: w, bottom: h, toJSON: noop } as DOMRect;
@@ -64,6 +71,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".scene-card") ? 130 : 0;
   });
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => ({ x: 0, y: 0, left: 0, top: 0, width: 1, height: 14, right: 1, bottom: 14 }) });
   localStorage.clear();
   sessionStorage.clear();
   fixture.models = [];
@@ -95,7 +103,74 @@ const sceneOf = (cards: object[], id = "s1") => ({ id, name: id, created_at: 0, 
 const show = (cards: object[], id = "s1") => act(async () => {
   root.render(<SceneBoard scene={sceneOf(cards, id)} onChange={onChange} actionRef={actionRef as never} />);
 });
-const flush = () => act(async () => { for (let i = 0; i < 4; i++) frames.splice(0).forEach((cb) => cb(0)); });
+const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it("hover는 장면을 다시 만들지 않고 View·Render 한 장의 입력 수만 덧판에 올린다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const cards = [textCard("text", 0, 0), { ...textCard("view", 300, 0), kind: "view" }, { ...textCard("render", 600, 0), kind: "render" }];
+  await show(cards); await flush();
+  const model = fixture.props!.model;
+  // 표시 자료를 공급해 덧판 경로만 검증한다. 종류별 수집 계산은 boardDraw 시험에서 확인한다.
+  model.cards.find(c => c.id === "view")!.inputCounts = [["image", 2], ["text", 1]];
+  model.cards.find(c => c.id === "render")!.inputCounts = [["video", 3], ["image", 1]];
+  for (const [id, label] of [["text", null], ["view", "입력 이미지 2, 텍스트 1"], ["render", "입력 영상 3, 이미지 1"], ["text", null]] as const) {
+    await act(async () => fixture.props!.onHover(id));
+    expect(fixture.props!.model).toBe(model);
+    const counts = host.querySelectorAll(".scene-gpu-overlay .scene-input-count");
+    expect(counts).toHaveLength(label ? 1 : 0);
+    if (label) expect(counts[0].getAttribute("aria-label")).toBe(label);
+  }
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("측정 문맥 갱신·32장 결과 반영 뒤에도 같은 지문은 한 번만 재고 GPU 진입을 마친다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const read = vi.fn(() => ({}));
+  const removeKind = registerBoardKind(defineBoardKind({ kind: probeKind, build: () => ({}), draw: () => {},
+    sources: () => [], appearance: () => null, measurement: () => "same", rules: () => ({}) }));
+  const removeMeasure = registerGpuMeasure({ kind: probeKind, create: () => ({ className: "probe", node: <span />, readExtra: read }) });
+  const scene = sceneOf(Array.from({ length: 36 }, (_, i) => ({ ...textCard("p" + i, i * 200, 0), kind: probeKind })));
+  try {
+    for (let i = 0; i < 14; i++) {
+      await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} onRenderCards={async () => {}} />));
+      await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); });
+    }
+    await flush();
+    expect(phase()).toBe("gpu");
+    expect(read).toHaveBeenCalledTimes(36);
+    await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "dom" }));
+    await act(async () => host.querySelector('[data-id="p0"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+    await act(async () => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })));
+    expect(host.querySelector('[data-id="p0"]')!.classList.contains("sel")).toBe(true);
+    await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "gpu" })); await flush();
+    expect(phase()).toBe("gpu");
+    expect(read).toHaveBeenCalledTimes(36);
+  } finally { removeMeasure(); removeKind(); }
+});
+
+it.each(["batch", "render"])("GPU 실행 막대의 %s 단추는 DOM 전환 후 기존 동작을 한 번 부른다", async action => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  fixture.hold = "preparing";
+  const onRender = vi.fn(async () => {});
+  const scene = { ...(sceneOf([{ ...textCard("r", 300, 0), kind: "render" }, { ...textCard("g", 0, 0), kind: "generation" }]) as Scene),
+    edges: [{ id: "e", from: "g", to: "r" }] };
+  await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} onRenderCards={onRender} />));
+  await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "dom" }));
+  await act(async () => host.querySelector('[data-id="r"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+  await act(async () => window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })));
+  fixture.hold = null;
+  await act(async () => fixture.props!.dispatch({ type: "user-mode", mode: "gpu" })); await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props!.model.cards.find(c => c.id === "r")!.renderBar?.count).toBe(1);
+  await act(async () => fixture.props!.onHover("r"));
+  const selector = action === "batch" ? '.scene-cardgen-step[title="배치 늘리기"]' : ".scene-cardgen-go";
+  const button = host.querySelector<HTMLButtonElement>(".scene-gpu-overlay " + selector)!;
+  expect(button).not.toBeNull();
+  await act(async () => button.click());
+  expect(phase()).toBeNull();
+  if (action === "render") expect(onRender).toHaveBeenCalledTimes(1);
+  else { expect(onChange).toHaveBeenCalled(); expect(onRender).not.toHaveBeenCalled(); }
+});
 const board = () => host.querySelector<HTMLElement>(".scene-board")!;
 const phase = () => board().getAttribute("data-gpu");
 const domCards = () => host.querySelectorAll(".scene-card:not(.scene-gpu-overlay)").length;
@@ -240,6 +315,203 @@ it.each(["Escape", "blur", "pointercancel", "click"])("큰 뒤 카드 %s 결과�
     if (!gpu) { act(() => root.unmount()); root = createRoot(host); }
   }
   expect(results[1]).toEqual(results[0]);
+  });
+
+it("GPU 지원 메모도 큰 묶음 몸통 끌기는 기존 DOM 경로에 남긴다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ ...textCard("memo", 0, 0), kind: "memo", w: 1200 },
+    ...Array.from({ length: 9 }, (_, i) => textCard(`front${i}`, 200 + i * 20, 0))]);
+  await flush(); await atlasReady();
+  expect(phase()).toBe("gpu"); expect(domCards()).toBe(0);
+  expect(fixture.props!.positions).toBeUndefined();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('.scene-card[data-id="memo"]') ?? board() });
+  await bodyEvent(board(), "pointerdown"); await bodyEvent(board(), "mousedown");
+  expect(domCards()).toBeGreaterThan(8);
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ gpuBody: 0, geometry: 1, forwarded: 0, duplicates: 0 });
+  await bodyEvent(window, "mouseup", { buttons: 0 });
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("G0 첫 누름은 선의 빈 몸통을 통과해 뒤 글 카드를 고른다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([textCard("back", 0, 0), { ...textCard("stroke", 0, 0), kind: "stroke",
+    stroke: { points: [1, 1, 100, 50], width: 2 } }]); await flush();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('.scene-card[data-id="back"]') ?? board() });
+  await bodyEvent(board(), "pointerdown", { clientX: 20, clientY: 45 });
+  await bodyEvent(board(), "mousedown", { clientX: 20, clientY: 45 });
+  await bodyEvent(window, "mouseup", { buttons: 0 });
+  expect(actionRef.current!.selection().cardIds).toEqual(["back"]);
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ geometry: 1, duplicates: 0 });
+});
+
+it.each(["memo", "stroke"] as const)("K1 %s는 hover에도 GPU 그림을 유지하고 투명 덧판만 올린다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k1", 0, 0), kind,
+    ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props?.model.undrawable).toEqual([]);
+  await act(async () => fixture.props?.onHover("k1"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(fixture.props?.model.cards[0].hidden).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("Comfy hover는 GPU 그림을 남기고 투명 덧판 더블클릭은 기존 안쪽 보기를 연다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const card = { ...textCard("cf", 0, 0), kind: "comfy", comfyCfg: { content: "{}" } };
+  await show([card]); await flush();
+  expect(phase()).toBe("gpu");
+  await act(async () => fixture.props?.onHover("cf"));
+  const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay")!;
+  expect(overlay.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(overlay.querySelector(".scene-comfynode-body")).toBeNull();
+  await act(async () => overlay.querySelector("div")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("실제 Comfy 실행이 끝나면 GPU로 복귀하고 최신 결과의 모습 열쇠를 쓴다", async () => {
+  const { setComfyRunning, comfyRunningScope } = await import("../src/lib/sceneComfyRunningStore");
+  const { getAccountNamespace } = await import("../src/lib/accountScope");
+  const scope = comfyRunningScope(getAccountNamespace(), "s1");
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const cf = { ...textCard("cf", 0, 0), kind: "comfy", genId: "g", comfyCfg: { content: "{}", status: "done" } };
+  const gen = { id: "g", status: "done", is_mine: true, prompt: "result", tags: [], created_at: "2026-12-11", assets: [{ type: "image", file_path: "/first.png" }] };
+  fixture.data = { ...fixture.data, genData: { g: gen } } as unknown as SceneGenDataApi;
+  try {
+    await show([cf]); await flush();
+    expect(phase()).toBe("gpu");
+    const oldKey = fixture.props!.model.requests.find(r => r.id === "cf")!.key;
+    await act(async () => setComfyRunning(["cf"], true, scope)); await flush();
+    expect(phase()).toBeNull();
+    expect(host.querySelector(".scene-comfynode-loading-logo")).not.toBeNull();
+    fixture.data = { ...fixture.data, genData: { g: { ...gen, assets: [{ type: "image", file_path: "/new.png" }] } } } as unknown as SceneGenDataApi;
+    await act(async () => setComfyRunning(["cf"], false, scope)); await flush();
+    expect(phase()).toBe("gpu");
+    expect(fixture.props!.model.requests.find(r => r.id === "cf")!.key).not.toBe(oldKey);
+  } finally { await act(async () => setComfyRunning(["cf"], false, scope)); }
+});
+
+it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기지 않는다", async () => {
+  const off = registerBoardKind(defineBoardKind({ kind: probeKind, build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({ ports: [] }) }));
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    await show([{ ...textCard("m", 0, 0), kind: probeKind }]);
+    await flush();
+    expect(phase()).toBe("gpu");
+    await act(async () => fixture.props?.onHover("m"));
+    const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay");
+    expect(overlay).not.toBeNull();
+    expect(overlay?.style.background).toBe("transparent");
+    expect(fixture.props?.hiddenId).toBeNull();
+  } finally { off(); }
+});
+
+it("표는 GPU로 들어가고 hover에도 그림을 유지하며 측정으로 저장하지 않는다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ id: "table", kind: "table", x: 0, y: 0,
+    table: { cols: [100, 100], rows: [36, 36], cells: [["첫 행", ""], ["내용", "끝"]] } }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props?.model.undrawable).toEqual([]);
+  expect(fixture.props?.model.requests.some(item => item.id === "table")).toBe(true);
+  await act(async () => fixture.props?.onHover("table"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each(["render", "input", "output"])("%s hover는 GPU 그림을 남기고 저장하지 않는다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k4", 0, 0), kind }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  await act(async () => fixture.props?.onHover("k4"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each(["view", "page"] as const)("K3 %s hover는 투명 덧판을 올리고 GPU 그림을 유지한다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k3", 0, 0), kind }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props?.model.undrawable).toEqual([]);
+  await act(async () => fixture.props?.onHover("k3"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+});
+
+it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 새 안내는 띄우지 않는다", async () => {
+  let running = false;
+  const off = registerBoardKind(defineBoardKind({ kind: probeKind, build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));
+  const cards = [{ ...textCard("m", 0, 0), kind: probeKind }];
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    await show(cards); await flush();
+    expect(phase()).toBe("gpu");
+    running = true;
+    await show(cards); await flush();
+    expect(phase()).toBeNull();
+    expect(domCards()).toBe(1);
+    running = false;
+    await show(cards); await flush();
+    expect(phase()).toBe("gpu");
+    expect(notices).toEqual([]);
+  } finally { off(); }
+});
+
+it("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·씬이 바뀌면 다시 잰다", async () => {
+  const seen: Array<readonly number[] | undefined> = [];
+  const read = vi.fn((text: string) => ({ rowHeights: [text.length, 100] }));
+  const off = registerBoardKind(defineBoardKind({
+    kind: probeKind, build: (card, _box, context) => {
+      const rows = context.measurement?.(card)?.extra?.rowHeights;
+      seen.push(rows);
+      return { rows };
+    }, draw: () => {}, sources: () => [], appearance: data => data.rows ?? null, rules: () => ({}), measurement: card => card.text ?? "",
+  }));
+  const unmeasure = registerGpuMeasure({ kind: probeKind, create: card => ({ className: "scene-card-memo", node: <div />, readExtra: () => read(card.text ?? "") }) });
+  try {
+    localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+    const memo = { ...textCard("m", 0, 0), kind: probeKind, text: "one" };
+    await show([memo]);
+    expect(phase()).toBe("preparing");
+    expect(fixture.models).toEqual([]); // 임시 배치를 GPU 본체에 넘기지 않는다.
+    await flush();
+    expect(seen.at(-1)).toEqual([3, 100]);
+    const before = read.mock.calls.length;
+    await show([{ ...memo, x: 200 }]); await flush();
+    expect(read).toHaveBeenCalledTimes(before);
+    await show([{ ...memo, text: "second" }]); await flush();
+    expect(seen.at(-1)).toEqual([6, 100]);
+    expect(read.mock.calls.length).toBeGreaterThan(before);
+    const oldSceneReads = read.mock.calls.length;
+    await show([{ ...memo, text: "second" }], "s2"); await flush();
+    expect(read.mock.calls.length).toBeGreaterThan(oldSceneReads);
+    expect(seen.at(-1)).toEqual([6, 100]);
+    expect(onChange).not.toHaveBeenCalled();
+  } finally { unmeasure(); off(); }
+});
+
+it("View 문맥은 원래 연결의 글을 공급하고 투명 덧판에서도 더블클릭으로 연다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const scene: Scene = { ...(sceneOf([textCard("source", 300, 0), { ...textCard("view", 0, 0), kind: "view" }]) as Scene),
+    edges: [{ id: "e", from: "source", to: "view" }] };
+  await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} />)); await flush();
+  const painted = recorder();
+  fixture.props!.model.requests.find(request => request.id === "view")!.draw(painted.g as CanvasRenderingContext2D, () => null);
+  expect(painted.texts()).toContain("source");
+  await act(async () => fixture.props?.onHover("view"));
+  expect(fixture.props?.hiddenId).toBeNull();
+  const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay")!;
+  await act(async () => overlay.firstElementChild!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(document.body.querySelector(".scene-textview-block")?.textContent).toBe("source");
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it("표식이 꺼져 있으면(기본) GPU 칸·모드 단추·data-gpu 가 없고 DOM 판 그대로", async () => {
@@ -296,7 +568,7 @@ it("GPU 보기에서도 같은 이름표(줌 50% = 화면 0.75배)·잠금 표�
   expect(phase()).toBe("gpu");
   const label = host.querySelector<HTMLElement>(".scene-group-hd")!;
   expect(label.textContent).toBe("잠긴 이름"); expect(label.querySelector("svg")).not.toBeNull();
-  expect(label.style.transform).toBe("translateY(-42px) scale(1.5)"); expect(host.querySelector(".scene-group-count")).toBeNull(); // 12-01 화면 배율 0.75~1.5 로 묶음
+  expect(label.style.transform).toBe("scale(1.5)"); expect(host.querySelector(".scene-group-count")).toBeNull(); // 12-01 화면 배율 0.75~1.5 로 묶음 · 12-11 틀 안쪽(위로 안 띄움)
   await act(async () => label.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
   expect(host.querySelector(".scene-group-name-input")).toBeNull(); expect(onChange).not.toHaveBeenCalled();
 });
@@ -572,8 +844,8 @@ it("검사(probing) 중 DOM 카드의 문맥 메뉴는 캡처에서 막혀 카�
 
 it("미지원 노드를 지운 씬은 모드 단추로 다시 켤 수 있다 — 지금도 있으면 까닭만 알린다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-  const comfy = { id: "cf", kind: "comfy", x: 0, y: 300, w: 200, h: 200 };
-  await show([...cards3, comfy]);
+  const unsupported = { id: "cf", kind: probeKind, x: 0, y: 300, w: 200, h: 200 };
+  await show([...cards3, unsupported]);
   await flush();
   expect(phase()).toBeNull();
   const button = () => host.querySelector<HTMLButtonElement>(".scene-gpu-mode")!;
@@ -581,7 +853,7 @@ it("미지원 노드를 지운 씬은 모드 단추로 다시 켤 수 있다 —
   await flush();
   expect(phase()).toBeNull();
   expect(notices.some((n) => n.includes("못 그리는 노드"))).toBe(true);
-  await show(cards3); // 같은 씬에서 Comfy 노드를 지웠다(씬 막음 기록만 남음)
+  await show(cards3); // 같은 씬에서 미지원 노드를 지웠다(씬 막음 기록만 남음)
   await flush();
   expect(phase()).toBeNull();
   await act(async () => { button().click(); });
@@ -690,9 +962,9 @@ it("카메라 출처 — 휠·화면 맞춤·한 단계 확대가 모두 알리�
   expect(calls.length).toBeGreaterThan(n);
 });
 
-it.each(["comfy", "memo", "table", "stroke"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
+it.each([probeKind, "another-probe-kind" as SceneCard["kind"]])("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
+  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200 }]);
   await flush();
   expect(phase()).toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("미지원");
@@ -732,9 +1004,11 @@ it("G0 첫 포인터 누름에 실제 글 카드가 붙고 이동을 한 번 시
   expect(refusals()).toEqual([]);
 });
 
-it("G0 P0 이전 표는 내용이 빠지지 않도록 실제 DOM을 유지한다", async () => {
+it("G0 표는 GPU로 그리며 hover로 올린 실제 DOM에서 첫 선택·칸 편집을 유지한다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   await show([{ id: "table", kind: "table", x: 0, y: 0, w: 400, h: 300 }, textCard("a", 800, 0)]); await flush();
+  expect(domCards()).toBe(0); expect(fixture.props!.model.cards.some(card => card.id === "table")).toBe(true);
+  await act(async () => fixture.props!.onHover("table")); await flush();
   expect(phase()).toBe("gpu"); expect(host.querySelector('.scene-card-table')).not.toBeNull();
   expect(host.querySelector('.scene-card-table textarea, .scene-card-table .scene-table-cell')).not.toBeNull();
   expect(host.querySelector('.scene-card[data-id="a"]')).toBeNull();

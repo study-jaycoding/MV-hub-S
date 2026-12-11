@@ -1,4 +1,7 @@
 import { headTextStyle, type HeadStyle } from "./sceneHead";
+import { boardKind } from "./boardDraw/registry";
+import type { BoardKindContext, BoardMeasurement, RegisteredBoardItem } from "./boardDraw/types";
+export { BOARD_KINDS, boardHasReadBody, boardRequiresDom, boardMeasureSignature } from "./boardDraw/registry";
 // 카드 몸통을 Canvas2D 로 그리는 순수 계산·그리기 — GPU 판(features/canvas/gpu)이 카드 그림(텍스처)을 굽는 데 쓴다
 //  (docs/status/캔버스_GPU판설계_2026-11-11.md, 처음엔 25% 그림판 실험 docs/status/캔버스_보드그림판_2026-11-10.md).
 //  buildBoardItem = 카드 하나를 '그릴 것'으로 바꾼다(기존 표시 계산을 그대로 부르고, 바깥 상태는 ctx 로만 받는다). null = 지원하지 않는 종류.
@@ -18,8 +21,6 @@ import { spotlightParamLabel, spotlightValueLabel } from "./spotlightPromptConfi
 import { TEXT_TOKEN_SRC, textTokenInfo, textViewBudget, cutTextForView, type TextTokenKind } from "./textNodeTokens";
 import type { Generation } from "../types";
 
-/** GPU 판이 그리는 종류(1단계 지원) — Comfy·View·Input·Output·Render 가 있으면 GPU 판에 들어가지 않는다(DOM 그대로). */
-export const BOARD_KINDS: ReadonlySet<string> = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 
 type TileStatus = "ok" | "local" | "missing" | "held" | "incomplete";
 type Media = "image" | "video" | "audio";
@@ -30,7 +31,7 @@ interface Box { id: string; x: number; y: number; w: number; h: number }
 interface ListRow { src: string | null; text: string; media?: Media; badge?: string; empty?: boolean; off?: boolean; split?: "open" | "closed" | "none"; sub?: number;
   hidden?: boolean;
   setRow?: { asset: boolean; number: number; parent: string; tags: string } }
-export type BoardItem = Box & (
+export type BoardItem = RegisteredBoardItem | Box & (
   | { kind: "reference"; single: boolean; fill: boolean; tiles: Tile[] }
   | { kind: "text"; text: string; thumbs: Record<string, string | null> }
   | { kind: "model"; name: string | null; type: string; blocked: boolean; params: Array<[string, string, boolean]> }
@@ -45,6 +46,10 @@ export type BoardItem = Box & (
 );
 
 export interface BoardBuildContext {
+  /** Comfy 안의 결과는 기존 생성 그리기를 재사용한다. 등록부를 거꾸로 import하지 않는다. */
+  generationBody?: (card: SceneCard, box: Box) => { item: BoardItem; sources: string[]; draw: (g: Ctx2D, box: Box, imageOf: ImageOf) => void } | null;
+  kinds?: BoardKindContext;
+  measurement?: (card: SceneCard) => BoardMeasurement | undefined;
   assetFolderCounts?: Record<string, number | null>;
   workspaceId: string;
   fill: boolean;
@@ -126,7 +131,7 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
         tiles.push({ src: null, status, name, media, title: status === "missing" ? "서버에 없음" : heldTitle ?? "확인 못 함" });
         continue;
       }
-      tiles.push({ src: refThumbSrc(r) || null, status, name, media });
+      tiles.push({ src: media === "audio" ? null : refThumbSrc(r) || null, status, name, media }); // 오디오는 🎵 타일 — 그림을 부르지 않는다
     }
     return { ...box, kind: "reference", single: refs.length <= 1, fill: ctx.fill, tiles };
   }
@@ -256,23 +261,30 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     const shown = String(g?.status || card.status || "pending");
     return { ...base, state: "loading", label: generationStatusLabelFor(shown, g?.error, g?.execution_phase) };
   }
-  return null;
+  return boardKind(card.kind)?.build(card, box, card.kind === "comfy" ? { ...ctx, generationBody: (nested, at) => {
+    const item = buildBoardItem({ ...nested, kind: "generation" }, at, { ...ctx, waiting: () => false, lastViewedCardId: null });
+    return item && { item, sources: boardItemSources(item), draw: (g, box, imageOf) => drawBoardItem(g, { ...item, ...box }, imageOf) };
+  } } : ctx) ?? null;
 }
 
 /** 이 그릴 것이 쓰는 그림 주소(그림판이 불러 둔다·실패 주소 판정). */
 export function boardItemSources(item: BoardItem): string[] {
+  if (item.kind === "registered") return item.sources;
   if (item.kind === "reference") return item.tiles.flatMap((t) => (t.src ? [t.src] : []));
   if (item.kind === "list") return [...item.tiles.flatMap((t) => (t.src ? [t.src] : [])), ...item.rows.flatMap((r) => (r.src ? [r.src] : []))];
-  if (item.kind === "generation") return item.state === "done" && item.src ? [item.src] : item.state === "empty" || item.state === "loading" ? [item.logo] : [];
+  if (item.kind === "generation") return item.state === "done" && item.src && item.media !== "audio" ? [item.src] : item.state === "empty" || item.state === "loading" ? [item.logo] : [];
   if (item.kind === "text") return Object.values(item.thumbs).filter((s): s is string => !!s);
   return [];
 }
 
 // ── 그리기 ────────────────────────────────────────────────────────────────────────
-type Ctx2D = Pick<CanvasRenderingContext2D, "save" | "restore" | "beginPath" | "rect" | "clip" | "fill" | "stroke" | "fillRect" | "fillText" | "drawImage" |
-  "measureText" | "moveTo" | "lineTo" | "arcTo" | "arc" | "ellipse" | "closePath" | "translate" | "scale"> & { fillStyle: unknown; strokeStyle: unknown; font: string; lineWidth: number; globalAlpha: number;
-  textAlign: CanvasTextAlign; textBaseline: CanvasTextBaseline; filter?: string; shadowColor?: string; shadowBlur?: number; shadowOffsetY?: number };
-type ImageOf = (src: string) => CanvasImageSource | null;
+export type Ctx2D = Pick<CanvasRenderingContext2D, "save" | "restore" | "beginPath" | "rect" | "clip" | "fill" | "stroke" | "fillRect" | "fillText" | "drawImage" |
+  "measureText" | "moveTo" | "lineTo" | "arcTo" | "arc" | "ellipse" | "closePath" | "translate" | "scale" | "roundRect" | "setLineDash" | "bezierCurveTo" | "quadraticCurveTo" |
+  "createLinearGradient"> & { fillStyle: unknown; strokeStyle: unknown; font: string; lineWidth: number; globalAlpha: number;
+  lineCap?: CanvasLineCap; lineJoin?: CanvasLineJoin;
+  textAlign: CanvasTextAlign; textBaseline: CanvasTextBaseline; filter?: string; shadowColor?: string; shadowBlur?: number; shadowOffsetY?: number;
+  getTransform?: () => DOMMatrix };
+export type ImageOf = (src: string) => CanvasImageSource | null;
 
 const CARD_BG = "#0c0d11";
 const MUTED = "#8a909a";
@@ -345,6 +357,19 @@ function offMark(g: Ctx2D, x: number, y: number, size: number): void {
   g.lineWidth = 1.2;
   roundRect(g, x + size * 0.25, y + size * 0.3, size * 0.5, size * 0.4, size * 0.15);
   g.stroke();
+}
+
+/** 오디오 음표 타일(.audio-tile·.audio-glyph) — 그림 대신 어두운 그라데이션 + 🎵(Jay 12-11, 생성 노드·어셋 탭과 같은 모양) */
+function audioTile(g: Ctx2D, x: number, y: number, w: number, h: number, glyph: number): void {
+  const grad = g.createLinearGradient(x, y, x + w, y + h);
+  grad?.addColorStop(0, "#1b1d27");
+  grad?.addColorStop(1, "#0b0c11");
+  g.fillStyle = grad ?? "#13151b";
+  g.fillRect(x, y, w, h);
+  g.save();
+  g.globalAlpha *= 0.75;
+  text(g, "🎵", x + w / 2, y + h / 2 + glyph * 0.36, glyph, "#fff", 400, "center");
+  g.restore();
 }
 
 /** 영상 ▶·오디오 ♪ 표시(.linb-vid·.scene-refthumb-vid) — 그림 가운데, 그림자로 어느 바탕에서도 보이게 */
@@ -470,6 +495,7 @@ function textBlock(g: Ctx2D, raw: string, x: number, y: number, w: number, h: nu
 
 /** 카드 하나를 그린다 — 카드 틀(테두리·그림자)은 DOM 이 그리고, 여기는 틀 안쪽(배경·몸통)만. */
 export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void {
+  if (item.kind === "registered") return item.paint(g, item, imageOf);
   if (item.kind === "head") return drawHead(g, item);
   if (item.kind === "set") return drawSet(g, item);
   if (item.kind === "generation" && item.state === "done") return drawDoneNode(g, item, imageOf);
@@ -489,7 +515,11 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
       const t = item.tiles[0];
       const th = iw * 0.75;
       const off = t.status === "missing" || t.status === "held" || t.status === "incomplete";
-      if (!off) {
+      if (!off && t.media === "audio") {
+        // 한 장 오디오 = 🎵 타일 + 가운데 흰 ▶(DOM .play-badge — 생성 노드와 같다)
+        audioTile(g, ix, iy, iw, th, 40);
+        mediaMark(g, "video", ix + iw / 2, iy + th / 2, 24);
+      } else if (!off) {
         image(g, t.src ? imageOf(t.src) : null, ix, iy, iw, th, item.fill, HATCH);
         if (t.media && t.media !== "image") {
           // .scene-card-body.single .scene-refthumb-vid — 가운데 34px 원 + ▶/♪
@@ -522,7 +552,8 @@ export function drawBoardItem(g: Ctx2D, item: BoardItem, imageOf: ImageOf): void
         g.save();
         roundRect(g, cx, cy, cell, cell, 5);
         g.clip();
-        if (t.status === "ok" || t.status === "local") image(g, t.src ? imageOf(t.src) : null, cx, cy, cell, cell, item.fill, HATCH);
+        if ((t.status === "ok" || t.status === "local") && t.media === "audio") audioTile(g, cx, cy, cell, cell, 22);
+        else if (t.status === "ok" || t.status === "local") image(g, t.src ? imageOf(t.src) : null, cx, cy, cell, cell, item.fill, HATCH);
         else hatch(g, cx, cy, cell, cell, t.status === "incomplete" ? HATCH : HATCH_OFF, 4);
         g.restore();
         if (t.media && t.media !== "image" && (t.status === "ok" || t.status === "local")) {
@@ -754,8 +785,9 @@ function drawDoneNode(g: Ctx2D, item: Extract<BoardItem, { kind: "generation" }>
   g.clip();
   const ix = x + 2, iy = y + 2, iw = w - 4, ih = h - 4;
   if (item.disabled) g.filter = "grayscale(1) brightness(0.5)";
-  const img = item.src ? imageOf(item.src) : null;
-  if (img) image(g, img, ix, iy, iw, ih, item.fill, HATCH_GEN);
+  const img = item.media !== "audio" && item.src ? imageOf(item.src) : null;
+  if (item.media === "audio") audioTile(g, ix, iy, iw, ih, 40); // HistoryBoardNode 의 MediaThumbnail(isAudio) 와 같게
+  else if (img) image(g, img, ix, iy, iw, ih, item.fill, HATCH_GEN);
   else {
     hatch(g, ix, iy, iw, ih, HATCH_GEN, 8);
     if (item.label) text(g, item.label, ix + iw / 2, iy + ih / 2 + 4, 11.5, MUTED, 400, "center"); // .linb-ph 상태 글
@@ -772,7 +804,8 @@ function drawDoneNode(g: Ctx2D, item: Extract<BoardItem, { kind: "generation" }>
     }
     g.stroke();
   }
-  if (!item.lastViewed) mediaMark(g, item.media, ix + iw / 2, iy + ih / 2, 24);
+  // DOM 생성 노드는 영상·오디오 모두 ▶(.linb-vid)
+  if (!item.lastViewed) mediaMark(g, item.media === "audio" ? "video" : item.media, ix + iw / 2, iy + ih / 2, 24);
   if (item.shared || item.final) {
     roundRect(g, ix + 5, iy + 5, 26, 26, 8);
     g.fillStyle = item.final ? "#f5c542" : item.held ? "#c9384a" : ACCENT;

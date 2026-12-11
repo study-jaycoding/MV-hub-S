@@ -1,17 +1,20 @@
 import type { AtlasRegion, AtlasUploader, CardAtlas } from "./cardAtlas";
+import type { BoardHitShape, BoardDrawRules } from "../../../lib/boardDraw/types";
 
 export type GpuColor = [number, number, number, number];
 export interface GpuCamera { z: number; x: number; y: number; dpr: number; width: number; height: number }
 // dim = 스포트라이트에서 안 맞는 조각 — 흑백·7% 로 그린다(셰이더 표식이라 카드 그림을 다시 굽지 않는다)
-export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean }
+export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean;
+  transparentBody?: boolean; hitShape?: BoardHitShape; hitScale?: number; hitExtras?: readonly { x: number; y: number; w: number; h: number }[];
+  inputCounts?: BoardDrawRules["inputCounts"]; renderBar?: BoardDrawRules["renderBar"] }
 // 굵기·대시·점 반지름은 월드 단위다 — DOM 의 연결선 SVG·끝 점이 카메라 층 안에 있어 배율에 따라 같이 굵어지고 가늘어진다.
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
 export interface GpuLine { points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
 // under = 딸린 카드보다 먼저(밑에) 그린다 — 떠오른 카드의 그림자
-export interface GpuRect { x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean }
+export interface GpuRect { x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean; minScreenScale?: number }
 // hideLow = 25% 이하 단순화에서 숨기는 조각(GpuBoard 가 setScene 전에 거른다)
 export interface GpuDot { x: number; y: number; r: number; fill: GpuColor; border: GpuColor; hideLow?: boolean; dim?: boolean }
-export interface GpuQuad { id: string; x: number; y: number; w: number; h: number; hideLow?: boolean; owner?: string; dim?: boolean }
+export interface GpuQuad { id: string; x: number; y: number; w: number; h: number; hideLow?: boolean; owner?: string; dim?: boolean; under?: boolean; minScreenScale?: number }
 export interface GpuScene {
   cards: GpuCardInstance[];
   lines: GpuLine[];
@@ -60,7 +63,7 @@ const shapeVertex = `#version 300 es
 precision highp float;
 layout(location=0) in vec2 unit;
 layout(location=1) in vec4 box;
-layout(location=2) in vec3 style;
+layout(location=2) in vec4 style;
 layout(location=3) in vec4 fill;
 layout(location=4) in vec4 border;
 layout(location=5) in vec4 uv;
@@ -75,10 +78,13 @@ flat out vec4 region;
 flat out highp int textureSlot;
 flat out float dimmed;
 void main() {
-  extent = box.zw * camera.x;
+  float scale = max(camera.x, style.w);
+  extent = box.zw * scale;
   local = unit * extent;
-  edge = style.xy * camera.x;
+  edge = style.xy * scale;
   vec2 origin = box.xy * camera.x + camera.yz;
+  // minScreenScale은 카드 위 이름표 전용이다. 아래 끝과 카드 사이 8px 간격을 맞춘다.
+  origin.y -= (box.w + 8.0) * (scale - camera.x);
   // 텍스처 모양은 시작점을 기기 픽셀에 맞춘다 — 소수 위치면 텍스처 점을 섞어 그려 흐리다(벡터 모양은 거리로 그려 그대로 둔다)
   if (textureIndex >= 0.0) origin = floor(origin * pixelScale + 0.5) / pixelScale;
   vec2 p = origin + local;
@@ -281,10 +287,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       g.uniform2f(uniform(shapeProgram, "pixelScale"), canvas.width / camera.width, canvas.height / camera.height);
       for (const { start, count, pages } of batches.get(range) ?? []) {
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
-        attribute(1, 4, 15, start * 15, 1);
-        attribute(2, 3, 15, start * 15 + 4, 1);
-        attribute(3, 4, 15, start * 15 + 7, 1);
-        attribute(4, 4, 15, start * 15 + 11, 1);
+        attribute(1, 4, 16, start * 16, 1);
+        attribute(2, 4, 16, start * 16 + 4, 1);
+        attribute(3, 4, 16, start * 16 + 8, 1);
+        attribute(4, 4, 16, start * 16 + 12, 1);
         g.bindBuffer(g.ARRAY_BUFFER, uvBuffer);
         attribute(5, 4, 5, start * 5, 1);
         attribute(6, 1, 5, start * 5 + 4, 1);
@@ -338,7 +344,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const data: number[] = [];
         shapes = [];
         function add(r: GpuRect, id?: string, hideLow = false, dim = false) {
-          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(hideLow) + (dim ? 2 : 0), ...r.fill, ...r.border);
+          data.push(r.x, r.y, r.w, r.h, r.radius, r.borderWidth, Number(hideLow) + (dim ? 2 : 0), r.minScreenScale ?? 0, ...r.fill, ...r.border);
           shapes.push({ id, page: -1, region: null });
         }
         function range(build: () => void): Range {
@@ -367,10 +373,12 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           cardRanges.set(c.id, range(() => {
             const owned = ownedRects.get(c.id) ?? [];
             owned.forEach((r) => { if (r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
+            ownedQuads.get(c.id)?.forEach(q => { if (q.under) addQuad(q); });
             cardBodies.set(c.id, shapes.length);
-            add({ ...c, fill: [0.08, 0.09, 0.11, 1] }, c.id, false, !!c.dim);
+            add({ ...c, fill: c.transparentBody ? transparent : [0.08, 0.09, 0.11, 1],
+              ...(c.transparentBody ? { border: transparent, borderWidth: 0 } : {}) }, c.id, false, !!c.dim);
             owned.forEach((r) => { if (!r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
-            ownedQuads.get(c.id)?.forEach(addQuad);
+            ownedQuads.get(c.id)?.forEach(q => { if (!q.under) addQuad(q); });
           }));
         }));
         // 끝 점(.scene-dot r=5, 테두리 2 가운데 걸침) — 월드 크기라 바깥 반지름 r+1·테두리 2
@@ -415,7 +423,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           const origin = cardOrigins.get(id)!;
           const dx = point.x - origin.x, dy = point.y - origin.y;
           for (let i = range.start; i < range.start + range.count; i++) {
-            const at = i * 15;
+            const at = i * 16;
             shapeData[at] = shapeOrigins[at] + dx; shapeData[at + 1] = shapeOrigins[at + 1] + dy;
             g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 2));
           }
@@ -427,11 +435,11 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         if (dead || contextLost || hovered === id) return false;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         const previous = hovered ? cardBodies.get(hovered) : undefined;
-        if (previous !== undefined) g.bufferSubData(g.ARRAY_BUFFER, (previous * 15 + 11) * 4, shapeData.subarray(previous * 15 + 11, previous * 15 + 15));
+        if (previous !== undefined) g.bufferSubData(g.ARRAY_BUFFER, (previous * 16 + 12) * 4, shapeData.subarray(previous * 16 + 12, previous * 16 + 16));
         const body = id ? cardBodies.get(id) : undefined;
         // 고름·방금 생성의 더 진한 테두리는 그대로 둔다.
-        if (body !== undefined && color && shapeData[body * 15 + 14] > 0 && shapeData[body * 15 + 14] < color[3])
-          g.bufferSubData(g.ARRAY_BUFFER, (body * 15 + 11) * 4, new Float32Array(color));
+        if (body !== undefined && color && shapeData[body * 16 + 15] > 0 && shapeData[body * 16 + 15] < color[3])
+          g.bufferSubData(g.ARRAY_BUFFER, (body * 16 + 12) * 4, new Float32Array(color));
         hovered = id;
         return true;
       },
@@ -439,14 +447,14 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         if (dead || contextLost) return;
         const next = new Set(typeof ids === "string" ? [ids] : ids ?? []);
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
-        // 모양 칸 = x,y,w,h,반지름,테두리,점,채움4,테두리색4 (15칸) — w·h 를 0 으로 두면 그 카드는 그려지지 않는다
+        // 모양 칸 = x,y,w,h,반지름,테두리,점,축소하한,채움4,테두리색4 (16칸) — w·h 를 0 으로 두면 그 카드는 그려지지 않는다
         for (const id of new Set([...hiddenIds, ...next])) {
           const hide = next.has(id);
           if (hide === hiddenIds.has(id)) continue;
           const range = cardRanges.get(id);
           if (!range) continue;
           for (let i = range.start; i < range.start + range.count; i++) {
-            g.bufferSubData(g.ARRAY_BUFFER, (i * 15 + 2) * 4, hide ? new Float32Array([0, 0]) : shapeData.subarray(i * 15 + 2, i * 15 + 4));
+            g.bufferSubData(g.ARRAY_BUFFER, (i * 16 + 2) * 4, hide ? new Float32Array([0, 0]) : shapeData.subarray(i * 16 + 2, i * 16 + 4));
           }
         }
         hiddenIds = next;

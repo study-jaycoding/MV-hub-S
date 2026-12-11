@@ -14,6 +14,34 @@ updated: 2026-12-11
 
 캔버스 G0 시제품: `frontend/src/lib/useUnifiedBoard.ts`는 산 카드 수명·겹침 순서·첫 누름 경로를, `frontend/src/lib/unifiedBoardInput.ts`는 누름 기록·전달·계측을 담당한다. `frontend/src/lib/unifiedBoardStore.ts`는 산 카드 구독 저장소와 기존 공간 색인의 이웃 조회를, `frontend/src/components/scene/UnifiedCards.tsx`는 부모를 다시 그리지 않는 산 카드 층을 맡는다. `SceneBoard.tsx`의 공유 카드 렌더와 GPU의 숨김 집합·최신 굽기 준비 확인을 연결한다. [구현·실측 인계](status/canvas_unified_g0_2026-12-11.md).
 
+GPU 종류 확장(묶음 A, 16종): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `registerBoardKind`로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. 종류 정의 함수는 `frontend/src/lib/boardDraw/define.ts` 하나다(registry 내보내기 유지). `build`·`draw`·`sources`·`appearance`·`rules`, 자동 측정 `measurement`, 일시 DOM `requiresDom`을 제공한다. 공통 `rules`에는 상자 밖 장식 `bleed`, 선분을 포함한 `hitShape`, 이름표 `always`·`minScreenScale`, 입력 종류별 수 `inputCounts`, 아래 실행 막대 `renderBar`가 있다. 구현·검증·남은 실측은 [묶음 A 인계](status/gpu_bundle_a_2026-12-11.md)를 따른다.
+
+GPU K1: `frontend/src/lib/boardDraw/memo.ts`는 메모 배경·글·작성자 말줄임·잠금 그림과 상자 밖 그림자·선택 테두리, `frontend/src/lib/boardDraw/stroke.ts`는 기존 `strokeGeometry`의 Path2D·투명 몸통·경로 판정 자료를 맡는다. `frontend/src/features/canvas/gpu/memoMeasure.tsx`는 실제 글 층의 높이·줄·기준선을 읽으며 저장하지 않는다. `frontend/src/shared/ui/MemoContent.tsx`는 MemoCard와 측정 부품이 함께 쓰는 글·작성자 본문이다. 카드 모습은 GPU 그리기와 DOM 두 곳에 있으므로 CSS·아이콘 변경 때 둘 다 확인한다. `frontend/tests/boardDraw.memo.test.ts`·`frontend/tests/boardDraw.stroke.test.ts`는 그리기 호출·모습 열쇠·측정·규칙·DOM과 같은 선 판정을 검증한다.
+
+표 GPU(K2): `frontend/src/lib/boardDraw/table.ts`는 표 격자·채움·칸 글·잠금을 그린다. `frontend/src/features/canvas/gpu/tableMeasure.tsx`는 행별 실제 높이(`extra.rowHeights`)와 글의 줄바꿈·정렬 좌표(`extra.textRuns`)를 읽는다. `frontend/src/shared/ui/SceneTableRead.tsx`의 읽기 껍데기와 `SceneTableRow`를 DOM 카드·측정이 함께 쓴다. 측정은 한 행의 노드를 재사용하며 Range 읽기를 4ms마다 다음 프레임에 양보한다(실제 프레임 시간은 별도 실측). 기존 최대 100행×20열을 따른다. GPU 첫 진입은 필요한 측정을 마칠 때까지 기다린다. `frontend/tests/boardDraw.table.test.ts`와 표·GPU 통합 시험이 표시·측정·같은 지문의 재측정 0회·노드 재사용을 확인한다. CSS가 바뀌면 GPU 그림도 함께 맞춘다.
+
+K3: `frontend/src/lib/boardDraw/view.ts`는 View의 첫 썸네일·이어보기 표시·텍스트·빈 연결·정지 단추·입력 종류별 수를, `frontend/src/lib/boardDraw/page.ts`는 페이지 이름·통계·미리보기·없는 페이지를 그린다. 고정 상자를 쓰므로 별도 DOM 높이 측정은 없다. Page 이름표는 항상 표시하고 화면 배율 하한 0.75를 지킨다. View 입력 수는 선택·hover 때 카드 밖 오른쪽 위에 놓는다. `frontend/tests/boardDrawFixture.ts`·`tests/boardDraw.view.test.ts`·`tests/boardDraw.page.test.ts`와 GPU 통합 시험이 표시·이름표·입력 수·투명 hover 덧판을 확인한다. 카드 모습을 바꾸면 DOM 카드·CSS와 GPU 그리기를 함께 고친다.
+
+| K4 파일 | 맡은 일 |
+|---|---|
+| `frontend/src/lib/boardDraw/render.ts` | Render 읽기 목록 — 원래 수집 순서·체크·휴지통 제외 결과 수·행 선택·순서 끌기 흐림·작은 카드의 행 줄이기 |
+| `frontend/src/lib/boardDraw/io.ts` | Input·Output GPU 본문 — 머리 줄·채널 칩·그룹 색·측정 높이/폭·단방향 포트 |
+| `frontend/src/lib/sceneIoDisplay.ts` | DOM·GPU 공용 채널 표시 계산. 무선 해석에는 반드시 원래 edges를 사용 |
+| `frontend/src/shared/ui/IoCardBody.tsx` | InputCard·OutputCard와 GPU 측정이 공유하는 읽기 본문. 편집 도구·콜백은 기존 카드가 유지 |
+| `frontend/src/features/canvas/gpu/gpuIoMeasure.tsx` | 실제 IO 읽기 본문으로 자동 높이·머리 높이·채널 칩 폭 측정. 저장하지 않음 |
+
+K4 주의: 카드 모습은 DOM과 GPU 두 곳이다. CSS·표시를 바꾸면 두 곳을 함께 확인한다. Render는 공통 `renderBar`·`inputCounts`로 카드 아래 실행 막대와 오른쪽 위 입력 수를 공급한다. 실행 입력은 기존 DOM 덧판이 처리한다. 행별 결과 수는 행 안에 유지한다. IO 선택 편집 도구는 GPU 읽기 본문에 포함하지 않는다.
+
+| K5 파일 | 책임 |
+|---|---|
+| `frontend/src/lib/boardDraw/comfy.ts` | 비실행 Comfy의 미설정 로고·대기 미니 그림·글/정지 결과·실패 판, 입력 키별 포트·C 이름표·결과 수. runtime/store/로컬 실행·워크플로 읽기는 일시 DOM으로 알리고, 표시 값·결과·측정값으로 다시 굽는다. 시험: `frontend/tests/boardDraw.comfy.test.ts` |
+| `frontend/src/lib/comfyCardVisuals.ts` | ComfyCard와 SceneNodeIcon·GPU 그리기가 함께 쓰는 기존 미니 그래프 배치와 C 경로 |
+| `frontend/src/features/canvas/gpu/comfyMeasure.tsx` | 등록된 Comfy 측정. SceneBoard의 `legacyNode`가 공급한 `ComfyCard mode="read"` 본문의 글 줄·출력/실패 좌표를 읽는다. 읽기 모드는 크기·메타데이터 저장 효과를 끈다. 시험: `frontend/tests/comfyGpuMeasure.test.tsx` |
+
+`frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts`는 React 측정 부품 등록부다. `create`가 `node`·`className`·`width`·필요한 `style`·`readExtra`를 돌려주고 `registerGpuMeasure`로 켠다. 큰 표는 `renderMeasurement`로 여러 프레임에 나누어 결과를 한 번 돌려준다. 그리기는 `context.measurement(card)`로 읽는다. SceneBoard가 씬·지문을 대조하며 측정으로 문서를 저장하지 않는다. UI 공개 진입점은 `features/canvas/api.ts`이고, 그리기 등록부는 이 api에서 값으로 불러오지 않는다. Comfy 결과 그림은 문맥의 `generationBody`를 통해 기존 생성 카드 그리기를 재사용하여 등록부 순환을 피한다.
+
+새 종류의 문맥은 `BoardBuildContext.kinds`다: 원래 `cards`·`edges`·`refParents`, 번역, 지연 계산 `page(card)`(이름·통계·미리보기 경로·없는 페이지), `view(card)`(클립·표시 글·입력 수용 글), `comfy(card)`(runtime/store/로컬 실행·워크플로 읽기·투영 카드·표시 값·메타데이터·선택지·안내), Render 행 선택·순서 변경 상태를 공급한다. 기존 `cardsById`·`resolvedEdges`·`genData`·삭제/비활성 판정도 그대로 쓴다. IO는 원래 `edges`로 연결을 해석하고, 메모 작성자·잠금과 표 자료는 전달받은 카드에서 읽는다. 새 종류의 hover는 GPU 그림을 유지하는 투명 덧판이다. `gpuMode.ts`의 `temporary-dom`은 씬 차단 기록 없이 안전 조건을 거쳐 자동 복귀한다. `hitShape`는 카드 내부 좌표이며 `gpuHit.ts`의 공통 판정을 GpuBoard와 SceneBoard가 함께 쓴다. `tests/boardDrawRegistry.test.ts`와 기존 GPU 시험에서 등록·그리기·측정 왕복·투명 몸통·hover·일시 복귀를 확인한다.
+
 MV Board 설치·팀 공개: `mvboard_update.py`는 ZIP·manifest 검증, 불변 버전 폴더, PC 설치 및 공개 포인터의 잠금·교체·되돌리기를 공유한다. `mvboard_install.py`는 기존 릴리스 원본 설정·사용자 설치 위치·Windows 바로가기/파일 연결·분리 실행을 담당하며 `routers/mvboard.py`는 작업 스레드와 loopback 브라우저 가드를 붙인다. `MvboardSettings.tsx`와 `lib/mvboard.ts`는 설정 상태·설치·업데이트·열기·PC 되돌리기를 연결하고 `TopBar.tsx`는 설치됐을 때만 Board 탭을 보인다. `mvboard_stage.py`와 `tools/server_console/ui.py`는 관리자 세션 재확인 뒤 검증된 후보의 팀 공개·공개 되돌리기를 수행한다. PC와 서버의 되돌리기는 별개다. 구현·시험 범위는 [MV Board 연동 기록](status/MVBoard_Hub_구현_2026-12-10.md)을 따른다.
 
 캔버스 결과 끌어내기: `useSceneCardMove.ts`는 판 밖 12px 전환 전에 기존 이동을 버리고, `SceneBoard.tsx`·`exportDrag.ts`는 현재 생성·Comfy 결과 준비와 Windows 끌기를 연결한다. `useSceneClipboardDrop.ts`는 같은 창의 결과 끌기를 판에서 받지 않는다. `routers/assets.py`의 `POST /api/assets/native-drag-generations`는 계정·DB·서버 연결과 공유 결과 권한을 다시 확인하고, `windows_drag.py`는 원본 파일과 생성물 형식 두 쌍을 작업자에게 전달한다. `useAssetDropImport.ts`는 대상 폴더를 기존 업로드에 넘기고 `sync_id`의 최종 이름을 알려 준다. `AssetFolderGrid.tsx`·`AssetsSidebar.tsx`·`FolderTree.tsx`·`FolderTreeView.tsx`·`AssetGraphView.tsx`가 폴더별 놓기를 받으며, 그래프는 확인된 경로의 카드를 놓은 자리에 고정한다. `test_native_generation_drag.py`·`canvasResultNativeDrag.test.tsx`·`assetFolderDrop.test.tsx` 및 기존 끌기·가져오기 시험이 이 경계를 확인한다.

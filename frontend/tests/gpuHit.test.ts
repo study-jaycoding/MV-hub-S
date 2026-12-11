@@ -4,6 +4,24 @@ import { buildHitIndex, hitTop, isOccluded, queryRect, type HitBox } from "../sr
 const box = (id: string, x = 0, y = 0, z = 0, w = 100, h = 100): HitBox => ({ id, x, y, z, w, h });
 
 describe("GPU 공간 색인", () => {
+  it("투명 몸통과 둘러싼 선은 덧판을 막지 않고 불투명 카드는 막는다", () => {
+    const back = box("text", 100, 100);
+    const ring = { ...box("ring", 0, 0, 1, 400, 400), hitShape: { kind: "path" as const, path: "", width: 4, segments: [0, 0, 400, 0, 400, 400, 0, 400, 0, 0] } };
+    const ix = buildHitIndex([back, ring]);
+    expect(hitTop(ix, 150, 150)).toBe(back);
+    expect(isOccluded(ix, back)).toBe(false);
+    expect(isOccluded(buildHitIndex([back, { ...box("transparent", 0, 0, 1, 400, 400), transparentBody: true }]), back)).toBe(false);
+    expect(isOccluded(buildHitIndex([back, box("opaque", 150, 150, 2)]), back)).toBe(true);
+  });
+
+  it("카드 밖 실행 막대도 다른 격자 칸에서 원래 카드로 판정한다", () => {
+    const render = { ...box("render", 250, 200), hitExtras: [{ x: 220, y: 300, w: 160, h: 40 }] };
+    const ix = buildHitIndex([render]);
+    expect(hitTop(ix, 225, 320)).toBe(render);
+    expect(hitTop(ix, 375, 320)).toBe(render);
+    expect(hitTop(ix, 375, 341)).toBeNull();
+    expect(hitTop(ix, 225, 280)).toBeNull();
+  });
   it("빈 색인·빈 곳·잘못된 질의", () => {
     const ix = buildHitIndex([]);
     expect(hitTop(ix, 0, 0)).toBeNull();

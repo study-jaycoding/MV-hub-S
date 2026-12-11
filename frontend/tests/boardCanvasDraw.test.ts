@@ -69,15 +69,24 @@ describe("레퍼런스", () => {
     expect(loading.count("stroke")).toBeGreaterThan(0); // 빗금
   });
 
-  it("영상·오디오 레퍼런스도 그린다 — 썸네일 위 ▶·♪ 표시(GPU 판, 재생은 덧판의 몫)", () => {
+  it("영상·오디오 레퍼런스도 그린다 — 영상은 썸네일 위 ▶, 오디오는 🎵 음표 타일(GPU 판, 재생은 덧판의 몫)", () => {
     const mixed = buildBoardItem(refCard("r", [{ type: "image", file_path: "asset:p|a.png" }, { type: "video", file_path: "asset:p|v.mp4" }]), box(), ctx())!;
     const r = recorder();
     drawBoardItem(r.g, mixed, () => img);
     expect(r.texts()).toContain("▶");
+    // 한 장 오디오 = 생성 노드처럼 🎵 + 가운데 ▶ — 그림 주소를 부르지도 그리지도 않는다(Jay 12-11)
     const audio = buildBoardItem(refCard("r", [{ type: "audio", file_path: "asset:p|s.mp3" }]), box(), ctx())!;
+    expect(boardItemSources(audio)).toEqual([]);
     const a = recorder();
-    drawBoardItem(a.g, audio, () => null);
-    expect(a.texts()).toContain("♪");
+    drawBoardItem(a.g, audio, () => img);
+    expect(a.texts()).toEqual(expect.arrayContaining(["🎵", "▶"]));
+    expect(a.count("drawImage")).toBe(0);
+    // 여러 장 칸 = 작은 🎵 + 오른쪽 아래 ♪
+    const grid = buildBoardItem(refCard("r", [{ type: "image", file_path: "asset:p|a.png" }, { type: "audio", file_path: "asset:p|s.mp3" }]), box(), ctx())!;
+    const gr = recorder();
+    drawBoardItem(gr.g, grid, () => img);
+    expect(gr.texts()).toEqual(expect.arrayContaining(["🎵", "♪"]));
+    expect(gr.count("drawImage")).toBe(1);
   });
 
   it("서버에 없음은 붉은 빗금·안내 글, '이 PC 에만'은 그림 위 마크 — 그림 주소를 부르지 않는다", () => {
@@ -217,6 +226,14 @@ describe("생성", () => {
     const v = recorder();
     drawBoardItem(v.g, vid, () => img);
     expect(v.texts()).toContain("▶");
+    // 오디오 생성 노드 = DOM(HistoryBoardNode)처럼 🎵 타일 + ▶ — 그림을 부르지 않는다
+    const aud = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: gen("x", { assets: [{ type: "audio", file_path: "/s.mp3" }] }) } as never }))!;
+    expect(boardItemSources(aud)).toEqual([]);
+    const au = recorder();
+    drawBoardItem(au.g, aud, () => img);
+    expect(au.texts()).toEqual(expect.arrayContaining(["🎵", "▶"]));
+    expect(au.texts()).not.toContain("♪");
+    expect(au.count("drawImage")).toBe(0);
     const off = buildBoardItem(card({ genId: "x" }), box("g"), ctx({ genData: { x: gen("x") } as never, disabled: () => true }))!;
     expect(off).toMatchObject({ disabled: true, sel: false });
     const o = recorder();

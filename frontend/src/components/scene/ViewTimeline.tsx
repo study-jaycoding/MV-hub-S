@@ -8,11 +8,11 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { addWindowMouseDrag, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flashMsg } from "../../lib/flash";
-import { CloseIcon, FrameCornersIcon, LoopIcon, PlayPauseIcon } from "../common/ViewIcons";
+import { CloseIcon, ExpandIcon, FrameStepIcon, LoopIcon, PlayPauseIcon, SpeakerIcon, ToStartIcon } from "../common/ViewIcons";
 import { HttpError } from "../../lib/http";
 import type { SceneViewTiming } from "../../lib/scenes";
 import {
-  IMG_DUR, clampLen, cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, timecode as tc, videoLocal,
+  FRAME_SECONDS, IMG_DUR, clampLen, cleanTiming, clipLengths, fitLengths, locate, parseTime, playPlan, rulerTicks, timecode as tc, videoLocal,
 } from "../../lib/viewTiming";
 
 export interface TimelineClip {
@@ -400,6 +400,10 @@ export function ViewTimeline({
 
   const togglePlay = () => setPlaying((p) => !p);
   togglePlayRef.current = togglePlay;
+  const stepFrame = (dir: 1 | -1) => {
+    setPlaying(false);
+    seekTo(virtual + dir * FRAME_SECONDS);
+  };
 
   // Time 칸 — 비우면 클립 합을 따른다. 못 읽은 글은 안내하고 원래 값으로.
   const commitTotal = () => {
@@ -468,15 +472,7 @@ export function ViewTimeline({
 
   const playheadPct = pctOf(virtual);
 
-  // 타임 눈금 — 큰 눈금(라벨·띠 전체 높이), 중간 눈금, 작은 눈금. majorStep 은 눈금 폭에 맞춰 정하고, 작은 눈금은 그 1/4.
-  const majorStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => (span > 0 ? span / s : 0) <= 8) ?? 600;
-  const minorStep = majorStep / 4;
-  const rulerTicks: { t: number; kind: "major" | "mid" | "minor" }[] = [];
-  if (span > 0) {
-    for (let k = 0; k * minorStep <= span + 0.001; k++) {
-      rulerTicks.push({ t: k * minorStep, kind: k % 4 === 0 ? "major" : k % 2 === 0 ? "mid" : "minor" });
-    }
-  }
+  const ticks = rulerTicks(span); // 미디어 비교 창과 같은 눈금(lib/viewTiming)
   const starts = lens.map((_, i) => lens.slice(0, i).reduce((a, b) => a + b, 0));
   const sel = selected != null && selected < clips.length ? selected : null;
   const selDetail = (() => {
@@ -496,9 +492,6 @@ export function ViewTimeline({
         <div className="vtl-hd">
           <span className="vtl-title">TIMELINE</span>
           <div className="vtl-hd-actions">
-            <button className="vtl-icon" title={isFs ? "창 모드" : "전체화면"} onClick={toggleFs}>
-              <FrameCornersIcon inward={isFs} />
-            </button>
             {onDownload && (
               <button
                 className="vtl-dl"
@@ -556,12 +549,22 @@ export function ViewTimeline({
               </button>
             )}
           </div>
+          {/* 가운데·오른쪽 단추 자리는 미디어 비교 창과 같다(Jay 12-11 시안 v6) */}
           <div className="vtl-center">
+            <button className="vtl-pb" title="처음으로" aria-label="처음으로" onClick={() => seekTo(0)}>
+              <ToStartIcon />
+            </button>
+            <button className="vtl-pb" title="한 프레임 뒤" aria-label="한 프레임 뒤" onClick={() => stepFrame(-1)}>
+              <FrameStepIcon back />
+            </button>
             <span className="vtl-time cur">{tc(virtual)}</span>
             <button className="vtl-play" title="재생/정지 (Space)" aria-label={playing ? "정지" : "재생"} onClick={togglePlay}>
               <PlayPauseIcon playing={playing} />
             </button>
             <span className="vtl-time total">{tc(plan.end)}</span>
+            <button className="vtl-pb" title="한 프레임 앞" aria-label="한 프레임 앞" onClick={() => stepFrame(1)}>
+              <FrameStepIcon />
+            </button>
           </div>
           <div className="vtl-vol">
             <button
@@ -594,8 +597,13 @@ export function ViewTimeline({
               )}
             </div>
             <span className="vtl-vsep" />
-            <button className="vtl-mute" title={muted ? "음소거 해제" : "음소거"} onClick={() => setMuted((m) => !m)}>
-              {muted || volume === 0 ? "🔇" : "🔊"}
+            <button
+              className="vtl-mute"
+              title={muted ? "음소거 해제" : "음소거"}
+              aria-label={muted ? "음소거 해제" : "음소거"}
+              onClick={() => setMuted((m) => !m)}
+            >
+              <SpeakerIcon muted={muted || volume === 0} />
             </button>
             <input
               type="range"
@@ -609,11 +617,15 @@ export function ViewTimeline({
                 setMuted(v === 0);
               }}
             />
+            <span className="vtl-vsep" />
+            <button className="vtl-pb" title={isFs ? "창 모드" : "전체화면"} aria-label={isFs ? "창 모드" : "전체화면"} onClick={toggleFs}>
+              <ExpandIcon inward={isFs} />
+            </button>
           </div>
         </div>
         <div className="vtl-timeline">
           <div className="vtl-ruler" onMouseDown={onTrackDown}>
-            {rulerTicks.map((tk, i) => {
+            {ticks.map((tk, i) => {
               const pct = pctOf(tk.t);
               return (
                 <div key={i} className={"vtl-ruler-tick " + tk.kind} style={{ left: `${pct}%` }}>

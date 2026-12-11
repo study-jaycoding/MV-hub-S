@@ -194,7 +194,11 @@ it("여러 그룹을 고르면 첫 그룹 위 막대 하나로 접기·색·Fit�
   const toolbar = q(".scene-group-toolbar"); expect(toolbar.parentElement).toBe(q(".scene-board"));
   expect(toolbar.style.transform).toContain("translate(210px,");
   expect(toolbar.querySelectorAll("button")).toHaveLength(6);
+  // 순서 = 색 ▾ │ 접기(글자) Ungroup Fit │ 지우기 잠금 (Jay 12-11 시안 A)
+  const labels = () => [...q(".scene-group-toolbar").querySelectorAll("button")].map(button => button.textContent);
+  expect(labels()).toEqual(["▾", "Collapse", "Ungroup", "Fit", "", ""]);
   await tap(q('[title="선택 그룹 2개 접기"]')); expect(latest().groups.every(group => group.collapsed)).toBe(true);
+  expect(labels()[1]).toBe("Expand");
   await tap(q('[title="선택 그룹 2개 펼치기"]')); expect(latest().groups.every(group => !group.collapsed)).toBe(true);
   await tap(q('[title="선택 그룹 2개 그룹 색"]'));
   // 그룹 색 펼침 = 캔버스 색 펼침 한 모양(진한 11 + 옅은 10 + 직접 고르기 + 색 없음, Jay 12-01)

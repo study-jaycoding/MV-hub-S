@@ -1,3 +1,4 @@
+import { comfyMiniGraph } from "../../../lib/comfyCardVisuals";
 import { SceneNodeIcon } from "../SceneNodeIcon";
 import { createPortal } from "react-dom";
 import { SceneObjectToolbar, type SceneObjectToolbarProps } from "../SceneObjectToolbar";
@@ -64,46 +65,6 @@ function comfyErrorNodes(error: string, graph: ComfyWorkflowGraph): string[] {
   for (const match of error.matchAll(/\b([A-Za-z_][\w.]*)\s+(\d+)\s*:/g)) if (byId.get(match[2]) === match[1]) found.add(`#${match[2]} ${match[1]}`);
   return [...found];
 }
-const MINI_GRAPH_NODE_LIMIT = 300; // shortcut: 이보다 크면 '대기' 글자 그대로 — 큰 워크플로 그림이 필요해지면 노드를 묶어 그린다
-const MINI = { w: 34, h: 16, outW: 44, outH: 36, gapX: 46, gapY: 8, pad: 4 };
-function comfyMiniGraph(graph: ComfyWorkflowGraph) {
-  if (!graph.drawable || !graph.nodes.length || graph.nodes.length > MINI_GRAPH_NODE_LIMIT) return null;
-  const ids = graph.nodes.map(node => node.id), known = new Set(ids);
-  const links = graph.links.filter(link => link.from !== link.to && known.has(link.from) && known.has(link.to));
-  const feeds = new Set(links.map(link => link.from)), fed = new Set(links.map(link => link.to));
-  // 칸 = 앞에서 오는 가장 긴 연결 길이(순환이 있어도 노드 수만큼만 돈다)
-  const column = new Map(ids.map(id => [id, 0]));
-  for (let pass = 0; pass < ids.length; pass++) {
-    let changed = false;
-    for (const link of links) if (column.get(link.to)! < column.get(link.from)! + 1) { column.set(link.to, column.get(link.from)! + 1); changed = true; }
-    if (!changed) break;
-  }
-  const columns: string[][] = [];
-  for (const id of ids) (columns[column.get(id)!] ??= []).push(id);
-  const size = (id: string) => fed.has(id) && !feeds.has(id) ? { w: MINI.outW, h: MINI.outH, out: true } : { w: MINI.w, h: MINI.h, out: false };
-  const heightOf = (col: string[]) => col.reduce((sum, id) => sum + size(id).h, 0) + MINI.gapY * (col.length - 1);
-  const tallest = Math.max(...columns.map(col => col ? heightOf(col) : 0));
-  const nodes: { id: string; x: number; y: number; w: number; h: number; out: boolean }[] = [];
-  let x = MINI.pad;
-  for (const col of columns) {
-    if (!col) continue;
-    let y = MINI.pad + (tallest - heightOf(col)) / 2; // 칸마다 세로 가운데
-    const colW = Math.max(...col.map(id => size(id).w));
-    for (const id of col) { const s = size(id); nodes.push({ id, x, y, ...s }); y += s.h + MINI.gapY; }
-    x += colW + MINI.gapX;
-  }
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  const paths = links.map(link => {
-    const a = byId.get(link.from)!, b = byId.get(link.to)!;
-    const x1 = a.x + a.w, y1 = a.y + a.h / 2, x2 = b.x, y2 = b.y + b.h / 2, bend = Math.max(12, Math.abs(x2 - x1) / 2);
-    return `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
-  });
-  // 출력 노드 오른쪽으로 나가는 짧은 선(시안처럼 '결과가 나감')
-  const tails = nodes.filter(node => node.out).map(node => `M${node.x + node.w} ${node.y + node.h / 2}h${MINI.gapX / 3}`);
-  const width = x - MINI.gapX + MINI.gapX / 3 + MINI.pad;
-  return { viewBox: `0 0 ${width} ${tallest + MINI.pad * 2}`, nodes, links: paths, tails };
-}
-
 /** 친 글이 '정확히 담을 수 없는 정수'인가 — 2^53 을 넘는 정수는 `Number()` 가 **다른 수로 바꾼다**(9007199254740993 → …992). 그대로 넘기면
  *  친 것과 다른 seed 가 저장돼 그 값으로 실행된다(조작 규칙 49). 소수는 원래 근사라 보지 않는다. */
 const inexactInteger = (text: string): boolean => {
@@ -138,6 +99,7 @@ export function ComfyNumberInput({ value, onChange, onBlur, label }: { value: nu
 }
 
 export function ComfyCard({
+  mode = "edit",
   card,
   sel,
   toolbar,
@@ -156,6 +118,7 @@ export function ComfyCard({
   tagEdit,
   actions,
 }: {
+  mode?: "edit" | "read";
   card: SceneCard;
   sel: boolean;
   toolbar: Omit<SceneObjectToolbarProps, "children" | "target" | "headerHeight"> | null;
@@ -242,10 +205,11 @@ export function ComfyCard({
   const fitKey = [isRunning ? "run" : "", st === "failed" ? "fail" : "", fitRepId, fitRepId && ownEntry(genData, fitRepId) ? "loaded" : "", cfg?.outputs?.length ?? 0, cfg?.output?.url ? 1 : 0].join("|");
   const lastFitKey = useRef(fitKey);
   useEffect(() => {
+    if (mode === "read") return;
     if (lastFitKey.current === fitKey) return;
     lastFitKey.current = fitKey;
     actions.requestFit(card.id);
-  }, [fitKey, card.id, actions]);
+  }, [mode, fitKey, card.id, actions]);
   const displayChoices = comfyDisplayChoices(cfg?.content ?? '', cfg?.paramValues);
   const metadataNotice = comfyDisplayNoticeText(comfyDisplayNotice(cfg?.content ?? ''));
   const params = (cfg?.params || []).filter(param => !comfyRoleBindings(cfg) || cfg.paramExposed?.includes(param.key))
@@ -266,13 +230,13 @@ export function ComfyCard({
   const [paramsPop, setParamsPop] = useState<"closed" | "hover" | "pinned">("closed");
   useEffect(() => {
     const content = cfg?.content;
-    if (paramsPop === 'closed' || !content || comfyDisplayFor(content)) return;
+    if (mode === "read" || paramsPop === 'closed' || !content || comfyDisplayFor(content)) return;
     let current = true;
     void comfyApi.parse(content).then(result => {
       if (current && metadataScope === comfyMetadataScope()) cacheComfyDisplayMetadata(content, result);
     }).catch(() => {});
     return () => { current = false; };
-  }, [cfg?.content, paramsPop, metadataScope]);
+  }, [mode, cfg?.content, paramsPop, metadataScope]);
   const popRef = useRef<HTMLDivElement>(null);
   const popTimer = useRef<number | undefined>(undefined);
   const popHover = useRef(false);

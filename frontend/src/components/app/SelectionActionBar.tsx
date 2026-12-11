@@ -6,6 +6,7 @@ import { sharedCostEstimate } from "../../lib/useModels";
 import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { ProjectAssignMenu } from "../ProjectAssignMenu";
+import { CompareIcon } from "../common/ViewIcons";
 import { useT } from "../../lib/i18n";
 import { APP_EVENTS } from "../../lib/appEvents";
 import type { GradeMode } from "../../lib/gradeStep";
@@ -220,10 +221,11 @@ export function BoardSelectionActionBar({
       <UpscaleButton selected={selected} targetOf={upscaleTarget} />
       {selected.length >= 2 && (
         <button
+          className="cmp-open-btn"
           onClick={() => onCompare(selected)}
           title={t("선택한 결과물들을 나란히 비교(프롬프트·파라미터 차이 색칠)")}
         >
-          ⊞ {t("비교")}
+          <CompareIcon />{t("비교")}
         </button>
       )}
       <ProjectAssignMenu projects={projects} onAssign={onAssign} />
@@ -340,10 +342,11 @@ export function LibrarySelectionActionBar({
       <UpscaleButton selected={selectedGenerations} />
       {selectedCount >= 2 && (
         <button
+          className="cmp-open-btn"
           onClick={() => onCompare(selectedGenerations)}
           title={t("선택한 버전들을 나란히 비교(프롬프트·파라미터 차이 색칠)")}
         >
-          ⊞ {t("비교")}
+          <CompareIcon />{t("비교")}
         </button>
       )}
       <ProjectAssignMenu projects={projects} onAssign={onAssign} />

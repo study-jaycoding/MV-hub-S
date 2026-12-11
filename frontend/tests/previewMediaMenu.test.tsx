@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_EVENTS } from "../src/lib/appEvents";
 import type { PreviewTarget } from "../src/types";
 
@@ -27,6 +27,9 @@ vi.mock("../src/lib/download", async (original) => ({
 let host: HTMLDivElement;
 let root: Root;
 let onClose: ReturnType<typeof vi.fn>;
+
+// 첫 모듈 변환·불러오기 시간을 메뉴 동작 시험의 5초 제한과 분리한다.
+beforeAll(async () => { await import("../src/components/MediaPreview"); }, 30_000);
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

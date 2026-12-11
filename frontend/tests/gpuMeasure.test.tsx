@@ -5,7 +5,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem } from "../src/features/canvas/gpu/GpuMeasure";
+import { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem, type GpuMeasureResult } from "../src/features/canvas/gpu/GpuMeasure";
+import { tableMeasure } from "../src/features/canvas/gpu/tableMeasure";
+import type { GpuMeasureContext } from "../src/features/canvas/gpu/gpuMeasureRegistry";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -31,13 +33,74 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth;
 });
 
+it("30×20 표는 한 행의 DOM을 재사용하고 Range 읽기를 나누며 같은 지문을 다시 재지 않는다", () => {
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const height = this.matches(".scene-table-row") ? 40 : 0;
+    return { x: 0, y: 0, left: 0, top: 0, width: 2000, height, right: 2000, bottom: height, toJSON() {} };
+  });
+  const read = vi.fn(() => { clock += .5; return [{ left: 8, top: 6, width: 30, height: 18 }]; });
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: read });
+  const card = { id: "large", kind: "table" as const, x: 0, y: 0,
+    table: { cols: Array(20).fill(100), rows: Array(30).fill(36), cells: Array.from({ length: 30 }, () => Array(20).fill("word")) } };
+  const request = { ...tableMeasure.create(card, {} as GpuMeasureContext), id: "large", sig: "same" };
+  const onMeasured = vi.fn();
+  try {
+    act(() => root.render(<GpuMeasure sceneId="s" items={[request]} onMeasured={onMeasured} />));
+    const cell = host.querySelector(".scene-table-cell");
+    let largestRead = 0, ticks = 0;
+    while (!onMeasured.mock.calls.length && ticks++ < 200) {
+      expect(host.querySelectorAll(".scene-table-cell")).toHaveLength(20);
+      expect(host.querySelector(".scene-table-cell")).toBe(cell);
+      const before = read.mock.calls.length;
+      runFrame(); largestRead = Math.max(largestRead, read.mock.calls.length - before);
+      if (ticks === 4) act(() => root.render(<GpuMeasure sceneId="s" items={[{ ...request }]} onMeasured={onMeasured} />));
+    }
+    expect(ticks).toBeGreaterThan(30);
+    expect(largestRead).toBeLessThanOrEqual(8); // 한 Range 0.5ms 모의 비용, 4ms마다 양보
+    expect(read).toHaveBeenCalledTimes(600);
+    expect(onMeasured).toHaveBeenCalledTimes(1);
+    const result = onMeasured.mock.calls[0][1][0];
+    expect(result).toMatchObject({ w: 2000, h: 1200, extra: { rowHeights: Array(30).fill(40) } });
+    expect(result.extra.textRuns).toHaveLength(600);
+    expect(result.extra.textRuns.at(-1)).toMatchObject({ row: 29, col: 19, y: 1166 });
+    act(() => root.render(<GpuMeasure sceneId="s" items={[{ ...request }]} onMeasured={onMeasured} />));
+    runFrame(); expect(read).toHaveBeenCalledTimes(600);
+  } finally { delete (Range.prototype as unknown as Record<string, unknown>).getClientRects; }
+});
+
 const item = (id: string, h: number, w = 260): GpuMeasureItem => ({ id, sig: "s-" + id, className: "scene-card-ref", width: 260, node: <div data-h={h} data-w={w} /> });
 const shown = () => [...host.querySelectorAll(".scene-gpu-measure > .scene-card [data-h]")].map((el) => el.getAttribute("data-h"));
+
+it("선택처럼 목록 객체만 바뀌거나 32장 결과를 반영해도 같은 지문은 다시 읽지 않는다", () => {
+  const reads = Array.from({ length: 40 }, () => vi.fn(() => ({})));
+  let pending = reads.map((read, i) => ({ ...item("c" + i, 100), readExtra: read }));
+  const onMeasured = vi.fn((_scene, results: GpuMeasureResult[]) => {
+    pending = pending.filter(it => !results.some(r => r.id === it.id));
+  });
+  for (let i = 0; i < 20 && pending.length; i++) {
+    act(() => root.render(<GpuMeasure sceneId="s" items={pending.map(it => ({ ...it }))} onMeasured={onMeasured} />));
+    runFrame();
+  }
+  expect(pending).toHaveLength(0);
+  reads.forEach(read => expect(read).toHaveBeenCalledTimes(1));
+  expect(onMeasured.mock.calls.flatMap(call => call[1])).toHaveLength(40);
+});
+
+it("종류별 부가 측정값도 같은 씬·지문과 함께 넘긴다", () => {
+  const onMeasured = vi.fn();
+  const request = { ...item("table", 90), readExtra: (el: HTMLDivElement) => ({ rowHeights: [30, el.offsetHeight - 30] }) };
+  act(() => root.render(<GpuMeasure sceneId="s" items={[request]} onMeasured={onMeasured} />));
+  runFrame();
+  expect(onMeasured).toHaveBeenCalledWith("s", [{ id: "table", sig: "s-table", w: 260, h: 90, extra: { rowHeights: [30, 60] } }]);
+});
 
 it("프레임마다 최대 4장만 붙여 재고, 다 재면 씬 id·지문과 함께 한 번에 넘긴다 — 같은 프레임에 다음 묶음으로 이어 가지 않는다", () => {
   const onMeasured = vi.fn();

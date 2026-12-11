@@ -59,6 +59,7 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
         <div className={"scene-card-body" + (single ? " single" : "") + (fill ? "" : " fit-contain")}>
           {(card.refs || []).map((r, i) => {
             const isVid = refMediaType(r) === "video";
+            const isAud = refMediaType(r) === "audio";
             // missing = 서버 어디에도 없음(받은 사람) · local = 이 PC 안 사본에만 있음(가진 사람)
             const status = refServerStatus(workspaceId, r);
             const missing = status === "missing";
@@ -191,6 +192,9 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
                   <MediaThumbnail
                     thumb={refThumbSrc(r)}
                     isVideo={isVid}
+                    // 오디오 = 생성 노드·어셋 탭과 같은 🎵 음표 타일(Jay 12-11) — 그림 썸네일을 부르다 빗금이 되지 않게
+                    isAudio={isAud}
+                    alt={isAud ? refFileName(r) : undefined}
                     src={refMediaSrc(r)}
                     keep // 씬을 다시 열 때 그림이 늦게 차지 않게(lib/keptThumbs)
                     fallback={
@@ -214,8 +218,9 @@ export const ReferenceCard = memo(function ReferenceCard(props: ReferenceCardPro
                 )}
                 {unlinked ? null : isVid ? (
                   <span className="scene-refthumb-vid vid">▶</span>
-                ) : refMediaType(r) === "audio" ? (
-                  <span className="scene-refthumb-vid aud">♪</span>
+                ) : isAud ? (
+                  // 한 장 = 생성 노드처럼 가운데 흰 ▶ · 여러 장 칸 = 작은 ♪ 칩
+                  single ? <span className="play-badge">▶</span> : <span className="scene-refthumb-vid aud">♪</span>
                 ) : null}
                 {status === "local" && (
                   <span

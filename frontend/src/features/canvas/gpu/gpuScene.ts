@@ -8,6 +8,7 @@ import { variantBadgeText, type SceneCard } from "../../../lib/scenes";
 import { comfyInputPorts, comfyPortDelta, comfyBound } from "../../../lib/sceneEdges";
 import type { AtlasRequest } from "./cardAtlas";
 import type { GpuCardInstance, GpuDot, GpuLine, GpuQuad, GpuRect } from "./gpuRenderer";
+import type { BoardDrawRules } from "../../../lib/boardDraw/types";
 
 export type Rgba = [number, number, number, number];
 
@@ -252,6 +253,52 @@ function multiBadgeQuad(id: string, text: string, lit: boolean): TextQuad {
   };
 }
 
+/** ListCard.InputCount와 같은 숫자·색·구분자. 바탕 없이 오른쪽 위에 놓는다. */
+function inputCountQuad(id: string, parts: NonNullable<BoardDrawRules["inputCounts"]>): TextQuad {
+  const colors = { image: "#7fa9ff", video: ACCENT, audio: "#d8b4fe", text: "#f3f4f6", asset: "#7fd48c", library: "#e8c341", tagset: MUTED };
+  const w = parts.reduce((sum, [, n]) => sum + String(n).length * 13, 0) + (parts.length - 1) * 19;
+  return { id, x: 0, y: 0, w, h: 26, hideLow: true, key: appearanceKey(["input-count", parts]), draw(g) {
+    g.save(); g.textAlign = "left"; g.textBaseline = "middle";
+    g.font = `800 13px ${FONT}`;
+    const widths = parts.map(([, n]) => g.measureText(String(n)).width);
+    g.font = `600 13px ${FONT}`;
+    const separator = g.measureText("/").width + 6;
+    let x = w - widths.reduce((sum, width) => sum + width, 0) - (parts.length - 1) * separator;
+    const scale = g.getTransform?.()?.a ?? 1;
+    g.shadowColor = "rgba(0,0,0,.9)"; g.shadowBlur = 3 * scale; g.shadowOffsetY = scale;
+    parts.forEach(([kind, n], i) => {
+      if (i) { g.font = `600 13px ${FONT}`; g.fillStyle = "#6c717b"; g.fillText("/", x + 3, 13); x += separator; }
+      g.font = `800 13px ${FONT}`; g.fillStyle = colors[kind]; g.fillText(String(n), x, 13); x += widths[i];
+    });
+    g.restore();
+  } };
+}
+
+/** RenderCard의 아래 실행 막대. 보기 모드에서는 그림만이고 실행은 편집 판이 맡는다. */
+const RENDER_BAR_BLEED = 36;
+function renderBarQuad(id: string, bar: NonNullable<BoardDrawRules["renderBar"]>): TextQuad {
+  const text = `Render ▶ ${bar.count}`, bw = Math.max(16, measure(String(bar.batch), 12, 800));
+  const go = measure(text, 12, 800) + 28, w = 10 + 22 * 2 + bw + 14 + go, h = 32;
+  return { id, x: 0, y: 0, w: w + 2 * RENDER_BAR_BLEED, h: h + 2 * RENDER_BAR_BLEED, key: appearanceKey(["render-bar", bar]), draw(g) {
+    g.save(); g.fillStyle = "#14171c"; g.strokeStyle = "rgba(255,255,255,.13)"; g.lineWidth = 1;
+    const scale = g.getTransform?.()?.a ?? 1;
+    g.translate(RENDER_BAR_BLEED, RENDER_BAR_BLEED);
+    g.shadowColor = "rgba(0,0,0,.5)"; g.shadowBlur = 18 * scale; g.shadowOffsetY = 6 * scale;
+    g.beginPath(); g.roundRect(.5, .5, w - 1, h - 1, 16); g.fill(); g.shadowColor = "transparent"; g.stroke();
+    for (const [x, plus] of [[5, false], [5 + 22 + 4 + bw + 4, true]] as const) {
+      g.fillStyle = "#23262d"; g.beginPath(); g.arc(x + 11, 16, 11, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = "#f3f4f6"; g.lineWidth = 2; g.lineCap = "round";
+      g.beginPath(); g.moveTo(x + 7, 16); g.lineTo(x + 15, 16);
+      if (plus) { g.moveTo(x + 11, 12); g.lineTo(x + 11, 20); } g.stroke();
+    }
+    g.font = `800 12px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = "#f3f4f6";
+    g.fillText(String(bar.batch), 31 + bw / 2, 16);
+    if (!bar.count) g.globalAlpha = .4;
+    g.fillStyle = ACCENT; g.beginPath(); g.roundRect(w - go - 5, 5, go, 22, 11); g.fill();
+    g.fillStyle = "#131806"; g.fillText(text, w - go / 2 - 5, 16); g.restore();
+  } };
+}
+
 /** SceneBoard 자료 → GPU 판 모델. 같은 입력이면 같은 출력(시험 가능). */
 export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
   const requests: AtlasRequest[] = [];
@@ -275,7 +322,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     if (gv.collapsed) textQuads.push({
       id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h, ...(gv.dim ? { dim: true } : null),
       key: appearanceKey(["group-folded", gv.count, gv.w, gv.h]),
-      draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.fillText(`카드 ${gv.count}장 접힘`, 0, gv.h / 2); },
+      // 오른쪽 끝 정렬 — 왼쪽은 안쪽 이름표 자리(Jay 12-11, DOM .scene-group-folded 와 같게)
+      draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.textAlign = "right"; g.fillText(`카드 ${gv.count}장 접힘`, Math.max(1, gv.w - 20), gv.h / 2); },
     });
   }
 
@@ -293,22 +341,40 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const own = { rects: rects.length, quads: quads.length, text: textQuads.length }; // 이 카드에 딸린 조각이 시작하는 자리(스포트라이트가 같이 흐리고 키운다)
     const body = atOrigin(item);
     const { id: _id, ...shape } = body; // 열쇠엔 id 를 넣지 않는다
+    const rules = item.kind === "registered" ? item.rules : undefined;
     requests.push({
-      id: card.id, key: appearanceKey(shape), w, h,
+      id: card.id, key: appearanceKey(item.kind === "registered" ? [item.cardKind, w, h, item.appearance] : shape), w, h,
       sources: bd.sources(item),
       draw: (g, imageOf) => bd.draw(g as never, body, imageOf),
     });
     const sel = input.selected.has(card.id);
     const glow = input.glow.has(card.id);
-    const pc = cardColor(card, card.kind === "list" ? input.listKind(card.id) : null);
+    const pc = rules?.color ?? cardColor(card, card.kind === "list" ? input.listKind(card.id) : null);
     const isHead = card.kind === "head";
+    const noBorder = isHead || rules?.border === "none" || rules?.transparentBody;
     // 평소 틀: 제목은 틀이 없고, 최종(★) 결과는 그림 안 금색 틀이 그 자리라(DOM 도 .final 은 금색) 흰 틀을 얹지 않는다
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
-    const border: Rgba = isHead ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
-    cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: isHead ? 0 : card.kind === "set" ? 14 : 12, border, borderWidth: isHead ? 0 : 2, hidden: false, z });
+    const border: Rgba = noBorder ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
+    cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: rules?.radius ?? (isHead || rules?.transparentBody ? 0 : card.kind === "set" ? 14 : 12), border, borderWidth: noBorder ? 0 : 2, hidden: false, z,
+      ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape, inputCounts: rules.inputCounts, ...(sel ? { renderBar: rules.renderBar } : {}) } : {}) });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;
-    if (glow && !isHead) {
+    if (sel && rules?.inputCounts?.length) {
+      const q = inputCountQuad("inputs:" + card.id, rules.inputCounts);
+      q.x = card.x + w - q.w; q.y = card.y - 34; q.owner = owner; textQuads.push(q);
+    }
+    if (sel && rules?.renderBar) {
+      const q = renderBarQuad("render-bar:" + card.id, rules.renderBar);
+      cards[cards.length - 1].hitExtras = [{ x: card.x + (w - q.w) / 2 + RENDER_BAR_BLEED, y: card.y + h, w: q.w - 2 * RENDER_BAR_BLEED, h: 40 }];
+      q.x = card.x + (w - q.w) / 2; q.y = card.y + h + 8 - RENDER_BAR_BLEED; q.owner = owner; textQuads.push(q);
+    }
+    if (rules?.bleed) {
+      const b = rules.bleed, id = "bleed:" + card.id, bw = w + b.left + b.right, bh = h + b.top + b.bottom;
+      requests.push({ id, key: appearanceKey(["bleed", card.kind, w, h, b.appearance, sel]), w: bw, h: bh, sources: [],
+        draw: g => b.draw(g, { id: "", x: b.left, y: b.top, w, h }, sel) });
+      quads.push({ id, x: card.x - b.left, y: card.y - b.top, w: bw, h: bh, owner, under: !b.over });
+    }
+    if (glow && !noBorder) {
       // .scene-card.glow::after — 노드 색 빛(멈춰 있는 26px 번짐을 바깥 띠 두 겹으로)
       rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(pc, 0.45), borderWidth: 6, owner });
       rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(pc, 0.18), borderWidth: 8, owner });
@@ -319,7 +385,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     }
     // 연결점(.scene-port) — 고른 카드: 모든 포트의 빈 고리(지름 16·테두리 2, 노드색 — 생성 카드 입력은 칸 색). 고르지 않은 생성 카드: 입력이 하나라도
     //  이어졌을 때 선이 없는 입력 칸만 회색 작은 빈 원(지름 10·테두리 1.5, 단순화에서 숨김). 선이 닿은 포트는 끝 점(dots)이 가운데를 채운다.
-    if (input.linkedPorts && !isHead) {
+    if (input.linkedPorts && !isHead && (!rules?.ports || rules.ports === "legacy")) {
       const gap = input.portGap ?? 24;
       const cy = card.y + h / 2;
       const lanes: Array<PortLane | null> = card.kind === "generation" ? GEN_LANES : card.kind === "text" || card.kind === "list" ? [null] : [];
@@ -349,9 +415,29 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         if (linked.has("in")) for (const lane of GEN_LANES) if (!linked.has("in-" + lane)) ring(card.x - gap, cy + dy(lane), 5, "#5d636e", 1.5, true);
       }
     }
+    if (input.linkedPorts && sel && rules?.ports && rules.ports !== "legacy") {
+      for (const port of rules.ports) {
+        const gap = input.portGap ?? 24;
+        const x = port.side === "in" ? card.x - gap : card.x + w + gap;
+        const y = card.y + h / 2 + (port.dy ?? 0);
+        const color = port.enabled === false ? "#5d636e" : port.color ?? pc;
+        rects.push({ x: x - 8, y: y - 8, w: 16, h: 16, radius: 8, fill: [0, 0, 0, 0], border: hexRgba(color), borderWidth: 2, owner });
+        if (port.label) {
+          const q = pillQuad(`port:${card.id}:${port.side}:${port.key ?? ""}`, port.label, 0, 0,
+            { size: 10, weight: 700, padX: 4, padY: 1, radius: 3, bg: "#14161b", fg: color });
+          q.x = port.side === "in" ? x - 16 - q.w : x + 16; q.y = y - q.h / 2; q.owner = owner;
+          textQuads.push(q);
+        }
+      }
+    }
     // 카드 밖 조각 — 고른 카드의 이름표(.scene-card-hd-float: 위로 8px, 13px)·결과 수(겹친 장 + n, 위 8px 가운데 — 이름표와 같은 줄)·폴더 이름표(아래 변 가운데)
-    const label = card.kind === "reference" ? input.refTypeLabel(card) : LABEL[card.kind];
-    if (sel && label) {
+    const label = rules?.label !== undefined ? rules.label : card.kind === "reference" ? input.refTypeLabel(card) : LABEL[card.kind];
+    if (label && typeof label !== "string" && (sel || label.always)) {
+      const id = "label:" + card.id;
+      requests.push({ id, key: appearanceKey(["kind-label", card.kind, label.w, label.h, label.appearance]), w: label.w, h: label.h,
+        sources: label.sources, minScreenScale: label.minScreenScale, draw: (g, imageOf) => label.draw(g, imageOf) });
+      quads.push({ id, x: card.x, y: card.y - 8 - label.h, w: label.w, h: label.h, owner, minScreenScale: label.minScreenScale });
+    } else if (sel && typeof label === "string" && label) {
       const q = pillQuad("label:" + card.id, label, card.x, 0, {
         size: 13, weight: 800, padX: 11, padY: 5, radius: 8, bg: mixRgbaCss(pc, 0.12, [12, 14, 18, 0.94]), fg: pc,
       });
@@ -369,8 +455,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         } });
       quads.push({ id: "label:" + card.id, x: card.x, y: card.y - 34, w: 30, h: 26, owner });
     }
-    if (card.kind === "generation") {
-      const n = input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
+    if (card.kind === "generation" || rules?.resultCount) {
+      const n = rules?.resultCount ?? input.variantCount(card); // 배지에 띄울 수 — 0 이면 없음(scenes.variantBadgeCount, DOM 배지와 같은 규칙)
       if (n > 0) {
         const q = multiBadgeQuad("multi:" + card.id, variantBadgeText(n), sel);
         q.x = card.x + w / 2 - q.w / 2;
@@ -401,16 +487,19 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       } else {
         // 맞는 카드(.scene-card.spot-hit) — 필터 색 2px 테두리 + 빛(0 0 18px) + 아래 그림자(0 10px 24px), 그다음 카드 가운데 기준으로 딸린 조각까지 1.35배·위로 3px
         const fc = input.spot.color ?? ACCENT;
-        inst.border = hexRgba(fc);
-        inst.borderWidth = 2;
-        rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
-        rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
-        for (const [grow, dy, a] of [[-2, 6, 0.35], [4, 8, 0.2], [10, 10, 0.12]] as const)
-          rects.push({ x: card.x - grow, y: card.y + dy, w: w + grow * 2, h: h + grow, radius: 12 + grow, fill: [0, 0, 0, a], border: [0, 0, 0, 0], borderWidth: 0, owner, under: true });
+        if (!rules?.transparentBody && rules?.border !== "none") {
+          inst.border = hexRgba(fc);
+          inst.borderWidth = 2;
+          rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
+          rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
+          for (const [grow, dy, a] of [[-2, 6, 0.35], [4, 8, 0.2], [10, 10, 0.12]] as const)
+            rects.push({ x: card.x - grow, y: card.y + dy, w: w + grow * 2, h: h + grow, radius: 12 + grow, fill: [0, 0, 0, a], border: [0, 0, 0, 0], borderWidth: 0, owner, under: true });
+        }
         const cx = card.x + w / 2, cy = card.y + h / 2;
         const lift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T =>
           ({ ...b, x: cx + (b.x - cx) * SPOT_SCALE, y: cy + (b.y - cy) * SPOT_SCALE - SPOT_LIFT, w: b.w * SPOT_SCALE, h: b.h * SPOT_SCALE });
-        Object.assign(inst, lift(inst), { radius: inst.radius * SPOT_SCALE, borderWidth: inst.borderWidth * SPOT_SCALE });
+        if (inst.hitExtras) inst.hitExtras = inst.hitExtras.map(lift);
+        Object.assign(inst, lift(inst), { radius: inst.radius * SPOT_SCALE, borderWidth: inst.borderWidth * SPOT_SCALE, hitScale: SPOT_SCALE });
         for (let i = own.rects; i < rects.length; i++) rects[i] = { ...lift(rects[i]), radius: rects[i].radius * SPOT_SCALE, borderWidth: rects[i].borderWidth * SPOT_SCALE };
         for (let i = own.quads; i < quads.length; i++) quads[i] = lift(quads[i]);
         for (const q of textQuads.slice(own.text)) q.place = lift({ x: q.x, y: q.y, w: q.w, h: q.h });
