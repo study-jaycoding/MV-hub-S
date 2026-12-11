@@ -19,7 +19,7 @@ import { applyCanvasEdit, type CanvasEditCommand, type CanvasSnapshot } from "./
 import { withCanvasReferences } from "./references";
 import { relinkCards, type RelinkTarget } from "./assetRefs";
 import { applyCanvasComfyCommand, isCanvasComfyCommand, type CanvasComfyCommand } from "./comfyCommands";
-import { CARD_W, CARD_H, liveSceneGroups } from "../../lib/sceneDerive";
+import { CARD_W, CARD_H, collapsedMemberIds, liveSceneGroups } from "../../lib/sceneDerive";
 import type { SceneCard } from "../../lib/scenes";
 import type { SceneSnap } from "../../lib/sceneUndoStore";
 import { createCanvasGestures, type CanvasGestureActive } from "./gestures";
@@ -533,7 +533,7 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const pasteNodes = (clipboard: SceneClipboard, position?: { x: number; y: number; cardWidth: number; cardHeight: number }) => {
     if (!current() || !clipboard.cards.length || !userGate()) return null;
     finishMemo();
-    const pasted = pasteSceneClipboard(options.cardsRef.current, options.edgesRef.current, clipboard, uid, undefined, position);
+    const pasted = pasteSceneClipboard(options.cardsRef.current, options.edgesRef.current, clipboard, uid, undefined, position, collapsedMemberIds(options.groupsRef.current));
     if (!pasted.pastedCardIds.size) { if (pasted.reason) options.onComfyLayoutError?.(pasted.reason); return null; }
     const cards = withCanvasReferences(pasted.cards.map(card => pasted.pastedCardIds.has(card.id) && card.kind === "table" ? normalizeTableCard(card) : card), pasted.edges, generations());
     if (clipboard.cards.some(card => card.kind === "table" || card.kind === "stroke") && !tableFits({ ...snapshot(), cards, edges: pasted.edges })) return null;

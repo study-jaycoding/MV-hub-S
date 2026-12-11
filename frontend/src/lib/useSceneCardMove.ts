@@ -199,20 +199,14 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     // 함께 끌 그룹 — 선택된 그룹 중 '수동 rect'를 가진 것만이다. 자동 그룹은 프레임을 멤버
     // 카드에서 계산하므로 카드가 움직이면 알아서 따라온다(여기서 건드리면 이중으로 움직인다).
     const movingRects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    if (selected.has(cardId)) {
-      for (const group of current.groupsRef.current) {
-        if (!group.locked && group.rect && current.selectedGroupIdsRef.current.has(group.id)) {
-          movingRects.set(group.id, { ...group.rect });
-        }
-      }
-    }
-    // 함께 끌 그룹의 멤버는 선택 여부와 상관없이 같이 옮긴다. 프레임은 rect ∪ 멤버 카드라
-    // (sceneDerive.groupFrame) 멤버 하나만 제자리에 남아도 프레임이 그쪽으로 늘어난다.
-    const movingMemberIds = movingRects.size
-      ? current.groupsRef.current
-          .filter((group) => movingRects.has(group.id))
-          .flatMap((group) => group.cardIds)
+    const pickedGroups = selected.has(cardId)
+      ? current.groupsRef.current.filter((group) => !group.locked && current.selectedGroupIdsRef.current.has(group.id))
       : [];
+    for (const group of pickedGroups) if (group.rect) movingRects.set(group.id, { ...group.rect });
+    // 고른 그룹의 멤버는 선택 여부와 상관없이 같이 옮긴다 — 네모가 없는 자동 그룹도. 프레임은 rect ∪ 멤버 카드라
+    // (sceneDerive.groupFrame) 멤버 하나만 제자리에 남아도 프레임이 그쪽으로 늘어나고, 접힌 자동 그룹은 숨은 멤버를
+    // 고를 길이 없어 막대가 제자리에 남았다(12-11 Codex 진단).
+    const movingMemberIds = pickedGroups.flatMap((group) => group.cardIds);
     const targetIds = sceneCardMoveTargets(cardId, selected, locked, movingMemberIds);
     // 통째로 옮기는 그룹 — 위의 '고른 rect 그룹'에 더해, 여러 장을 끌 때 살아 있는 멤버가 **전부** 끄는 대상에 든 그룹.
     //  그런 그룹은 프레임이 카드와 같이 가는 것이 맞다: rect 를 같이 옮기고, 멤버는 '빠른 이탈'과 놓을 때의 재배정에서 뺀다.

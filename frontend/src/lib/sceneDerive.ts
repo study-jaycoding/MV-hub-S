@@ -92,6 +92,13 @@ export function liveSceneGroups(groups: readonly SceneGroup[] | undefined): Scen
   return kept;
 }
 
+// 접힌 그룹의 멤버 — 화면에서 숨어 있어 놓기 재배정·다른 그룹 크기 조절·정렬·붙여넣기 판정에서 건드리지 않는다(12-11 Jay: 접힌 그룹 근처에 놓은 노드가 사라짐).
+export function collapsedMemberIds(groups: readonly SceneGroup[], exceptGroupId?: string): Set<string> {
+  const ids = new Set<string>();
+  for (const group of groups) if (group.collapsed && group.id !== exceptGroupId) for (const id of group.cardIds) ids.add(id);
+  return ids;
+}
+
 export function unionSceneRects(a: SceneRect, b: SceneRect): SceneRect {
   const x = Math.min(a.x, b.x);
   const y = Math.min(a.y, b.y);

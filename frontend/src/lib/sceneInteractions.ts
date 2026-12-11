@@ -395,6 +395,7 @@ export function pasteSceneClipboard(
   makeId: () => string,
   grid = SCENE_GRID,
   at?: ScenePastePoint,
+  hiddenIds: ReadonlySet<string> = new Set(), // 접힌 그룹의 숨은 멤버 — 보이지 않으니 겹침으로 치지 않는다
 ): {
   cards: SceneCard[];
   edges: SceneEdge[];
@@ -428,6 +429,7 @@ export function pasteSceneClipboard(
     const fullyOverlaps = clipboard.cards.some((copied) =>
       currentCards.some(
         (current) =>
+          !hiddenIds.has(current.id) &&
           Math.abs(copied.x + dx + shift - current.x) < grid &&
           Math.abs(copied.y + dy + shift - current.y) < grid,
       ),

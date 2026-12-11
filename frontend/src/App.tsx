@@ -2956,6 +2956,7 @@ export default function App() {
         onOpenCanvas={() => void openCanvasWindow()}
         canvasFloating={canvasFloating}
         canvasOtherTab={canvasOtherTab}
+        onRaiseCanvas={bringCanvasForward}
         onOpenMcp={() => { setMcpLoaded(true); setMcpOpen(true); }}
         onOpenManage={canOpenManage ? openManageWindow : undefined}
         onOpenAdmin={openAdmin}

@@ -98,6 +98,30 @@ describe("캔버스 탭 휠 클릭 → 새 창", () => {
     expect(canvasTab().classList.contains("canvas-floating")).toBe(false);
   });
 
+  it("12-11 떠 있는 캔버스 창이 있으면 캔버스 탭 클릭 = 그 창을 앞으로(탭은 그대로) · 다른 메인 탭의 창이면 탭만 · 떠 있음 글자는 하늘색", () => {
+    const onTab = vi.fn(), onRaiseCanvas = vi.fn();
+    const bar = (canvasFloating: boolean, canvasOtherTab = false) => (
+      <TopBar filters={{ tab: "my" } as never} onTab={onTab} onSearch={noop} onWorkspaceSwitched={noop}
+        workspaceContext={{ scope: "personal", id: null, name: null } as never} onWorkspaceContextChange={noop} onImported={noop}
+        onOpenAssets={noop} onOpenCanvas={noop} canvasFloating={canvasFloating} canvasOtherTab={canvasOtherTab} onRaiseCanvas={onRaiseCanvas}
+        onOpenAdmin={noop} hasUnreadComments={false} onOpenNotificationComment={noop} onNotificationsChanged={noop} />
+    );
+    act(() => root.render(bar(true)));
+    act(() => canvasTab().click());
+    expect([onRaiseCanvas.mock.calls.length, onTab.mock.calls.length]).toEqual([1, 0]);
+    act(() => root.render(bar(true, true))); // 다른 메인 탭이 띄운 창 — 이 창엔 참조가 없다
+    act(() => canvasTab().click());
+    expect([onRaiseCanvas.mock.calls.length, onTab.mock.calls]).toEqual([1, [["compose"]]]);
+    act(() => root.render(bar(false)));
+    act(() => canvasTab().click());
+    expect(onRaiseCanvas).toHaveBeenCalledTimes(1);
+    expect(onTab).toHaveBeenCalledTimes(2);
+    const css = readFileSync(resolve(process.cwd(), "src/styles/app-shell.css"), "utf8");
+    expect(css).toMatch(/\.tabs button\.canvas-floating:not\(\.on\)[^{]*\{ color: #6fcfff; \}/);
+    expect(css).toMatch(/\.tabs button\.board-running:not\(\.on\)/);
+    expect(readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8")).toContain("onRaiseCanvas={bringCanvasForward}"); // 앱이 진짜 앞으로 가져오기를 넘긴다
+  });
+
   it("잠금이 없는 주소에서는 캔버스 창을 열지 않는다 — 창의 끝을 확인할 근거가 없다 · Assets 창은 그대로", () => {
     Reflect.deleteProperty(navigator, "locks");
     const popup = { closed: false, focus: vi.fn(), close: vi.fn(() => { popup.closed = true; }), addEventListener: vi.fn() };
