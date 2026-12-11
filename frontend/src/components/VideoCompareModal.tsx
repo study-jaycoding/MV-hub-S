@@ -2,11 +2,14 @@
 // (생성카드끼리는 CompareModal 로 전체 비교. 여기는 레퍼런스처럼 생성본이 아닌 미디어가 섞였을 때 '보기' 전용.)
 // 영상은 창 안 시계 하나로 맞춘다(Jay 12-11 시안 v2): 재생바 하나로 동시 재생·멈춤·탐색, 짧은 영상은 끝나면 마지막 장면에서 멈춤,
 //  반복·배속·A–B 구간·프레임 이동·소리 고르기·전체화면. 버전 비교(CompareModal)는 공용 바인더(lib/synchronizedVideos) 그대로다.
+// 틀은 View 재생 창과 같다(Jay 12-11 시안 v6·v7): 같은 눈금 줄·빨간 재생 머리, 재생 줄 가운데·오른쪽 단추 자리,
+//  겹쳐 비교 단추는 머리 줄 가운데, A–B 는 눈금 줄의 깃발을 끌어 정한다. 그림만 고르면 재생 줄·재생바 없이 보기 단추만.
 import { useWindowEscape } from "../lib/useEscapeClose";
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
-import { timecode as tc } from "../lib/viewTiming";
+import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
+import { FRAME_SECONDS, rulerTicks, timecode as tc } from "../lib/viewTiming";
 import {
-  CloseIcon, FitIcon, FrameCornersIcon, FrameStepIcon, LoopIcon, OverlayCompareIcon, PlayPauseIcon, SideBySideIcon, ToStartIcon,
+  CloseIcon, CompareIcon, ExpandIcon, FitBandsIcon, FrameStepIcon, LoopIcon, OverlayCompareIcon, PlayPauseIcon, PushSecondIcon,
+  SideBySideIcon, SpeakerIcon, ToStartIcon,
 } from "./common/ViewIcons";
 import {
   CompareSourceLightbox,
@@ -28,8 +31,9 @@ const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 const END_EPS = 0.05;
 // 재생 중 이만큼 어긋날 때만 시계 자리로 다시 맞춘다(작게 잡으면 자꾸 되감겨 끊겨 보인다).
 const DRIFT = 0.25;
-// shortcut: 한 프레임 = 1/24초 — 브라우저가 영상의 프레임 수를 알려 주지 않는다. 다른 fps 에서 어긋나 보이면 requestVideoFrameCallback 으로.
-export const FRAME_SECONDS = 1 / 24;
+const AB_FIRST = 4; // A–B 를 켜면 지금 위치부터 이만큼(초)
+const AB_MIN = 0.1; // 구간 최소 길이
+const LANE_H = 38; // 재생바 영상 한 줄 높이(px)
 
 /** 시계 t 에서 길이 dur 인 영상이 보일 자리 — 끝난 영상은 마지막 장면에 멈춰 있다. */
 export function mediaTimeAt(t: number, dur: number): number {
@@ -78,6 +82,7 @@ export function VideoCompareModal({
       /* 스토리지 차단 환경 — 유지 저장만 건너뛴다 */
     }
   }, [fitContain]);
+  const [dims, setDims] = useState<Record<number, string>>({}); // 그림 칸 아래 크기(가로×세로)
 
   // 재생 — 창 안 시계(t) 하나. 모든 영상은 이 시계를 따라간다(이미지는 그대로 보인다).
   const videoIdx = videos.flatMap((v, i) => (v.type === "video" ? [i] : []));
@@ -91,10 +96,9 @@ export function VideoCompareModal({
   const [speed, setSpeed] = useState(1);
   const [speedMenu, setSpeedMenu] = useState(false);
   const [ab, setAb] = useState<{ a: number; b: number } | null>(null); // A–B 구간 반복
-  const [abArm, setAbArm] = useState(false); // 재생바 위를 끌어 구간을 정하려는 중
-  const [abDraft, setAbDraft] = useState<{ a: number; b: number } | null>(null);
-  const dragRef = useRef<{ arm: boolean; t0: number } | null>(null);
+  const dragRef = useRef<"seek" | "a" | "b" | null>(null); // 재생바 끌기 — 탐색 또는 A·B 깃발
   const [sound, setSound] = useState<number | null>(null); // 소리 낼 영상 — 한 번에 하나, 기본 끔
+  const [soundMenu, setSoundMenu] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [isFs, setIsFs] = useState(false);
   const range = { start: ab ? ab.a : 0, end: ab ? ab.b : maxDur };
@@ -132,6 +136,35 @@ export function VideoCompareModal({
     setPlaying(false);
     seek(tRef.current + dir * FRAME_SECONDS, false);
   };
+
+  // A–B — 켜면 지금 위치부터 4초(끝에 가까우면 끝에서 4초 앞부터). 깃발을 끌거나 I·O 로 바꾼다.
+  const toggleAb = () => {
+    if (ab) {
+      setAb(null);
+      return;
+    }
+    if (!(maxDur > 0)) return;
+    const a = Math.min(tRef.current, Math.max(0, maxDur - AB_FIRST));
+    setAb({ a, b: Math.min(maxDur, a + AB_FIRST) });
+  };
+  /** 지금 위치를 A(시작) 또는 B(끝)로 — 구간이 없으면 반대쪽은 처음·끝. 너무 짧아지면 그대로 둔다. */
+  const setPoint = (which: "a" | "b") => {
+    if (!(maxDur > 0)) return;
+    const now = tRef.current;
+    setAb((prev) => {
+      const cur = prev ?? { a: 0, b: maxDur };
+      const next = which === "a" ? { a: now, b: cur.b > now + AB_MIN ? cur.b : maxDur } : { a: cur.a < now - AB_MIN ? cur.a : 0, b: now };
+      return next.b - next.a >= AB_MIN ? next : prev;
+    });
+  };
+  const moveFlag = (which: "a" | "b", time: number) =>
+    setAb((prev) =>
+      !prev
+        ? prev
+        : which === "a"
+          ? { a: Math.max(0, Math.min(time, prev.b - AB_MIN)), b: prev.b }
+          : { a: prev.a, b: Math.min(maxDur, Math.max(time, prev.a + AB_MIN)) },
+    );
 
   // 재생 중 — 매 프레임 시계를 진행하고 영상을 맞춘다. 멈추면 모든 영상을 시계 자리에 세운다.
   useEffect(() => {
@@ -185,6 +218,18 @@ export function VideoCompareModal({
     if (d > 0) v.currentTime = mediaTimeAt(tRef.current, d); // 재생 중이면 다음 프레임에 시계가 재생까지 건다
   };
 
+  // 배속·소리 목록 — 바깥을 누르면 닫는다(View 재생 창과 같다).
+  useEffect(() => {
+    if (!speedMenu && !soundMenu) return;
+    const close = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el?.closest?.(".vtl-speed")) setSpeedMenu(false);
+      if (!el?.closest?.(".mcmp-sound")) setSoundMenu(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [speedMenu, soundMenu]);
+
   // 전체화면 — 비교 창 자체를 화면에 꽉(재생 줄·재생바도 그대로 아래).
   useEffect(() => {
     const onFs = () => setIsFs(!!winRef.current && document.fullscreenElement === winRef.current);
@@ -196,7 +241,7 @@ export function VideoCompareModal({
     else void winRef.current?.requestFullscreen?.()?.catch(() => {});
   };
 
-  // 단축키 — Space 재생/정지 · Home 처음으로 · ←→ 한 프레임 · L 반복 · F 전체화면. 아래 키 가로채기가 최신 상태로 부른다.
+  // 단축키 — Space 재생/정지 · Home 처음으로 · ←→ 한 프레임 · L 반복 · I·O 구간 시작·끝 · F 전체화면. 아래 키 가로채기가 최신 상태로 부른다.
   const shortcutRef = useRef<(e: KeyboardEvent) => boolean>(() => false);
   useEffect(() => {
     shortcutRef.current = (e) => {
@@ -211,6 +256,8 @@ export function VideoCompareModal({
       else if (k === "Home") seek(range.start);
       else if (k === "ArrowLeft" || k === "ArrowRight") stepFrame(k === "ArrowLeft" ? -1 : 1);
       else if (k === "l" || k === "L") setLoop((v) => !v);
+      else if (k === "i" || k === "I") setPoint("a");
+      else if (k === "o" || k === "O") setPoint("b");
       else return false;
       return true;
     };
@@ -259,48 +306,44 @@ export function VideoCompareModal({
     setPushHeld(false);
   };
 
-  // 재생바 — 누르거나 끌면 모든 영상이 그 시각으로. A–B 를 켠 뒤 끌면 그 사이가 반복 구간.
+  // 재생바 — 눈금 줄·영상 줄을 누르거나 끌면 모든 영상이 그 시각으로(구간은 그대로). A·B 깃발을 잡으면 그 끝을 옮긴다.
   const timeAt = (clientX: number) => {
     const r = rulerRef.current?.getBoundingClientRect();
     if (!r || !r.width || !(maxDur > 0)) return 0;
     return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * maxDur;
   };
-  const onBarDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const onTlDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !(maxDur > 0)) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    const t0 = timeAt(e.clientX);
-    dragRef.current = { arm: abArm, t0 };
-    if (abArm) setAbDraft({ a: t0, b: t0 });
-    else seek(t0);
+    const flag = (e.target as HTMLElement).closest<HTMLElement>("[data-flag]")?.dataset.flag;
+    if (ab && (flag === "a" || flag === "b")) {
+      dragRef.current = flag;
+      return;
+    }
+    dragRef.current = "seek";
+    seek(timeAt(e.clientX));
   };
-  const onBarMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+  const onTlMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
     if (!d) return;
-    const now = timeAt(e.clientX);
-    if (d.arm) setAbDraft({ a: Math.min(d.t0, now), b: Math.max(d.t0, now) });
-    else seek(now);
+    if (d === "seek") seek(timeAt(e.clientX));
+    else moveFlag(d, timeAt(e.clientX));
   };
-  const endBarDrag = (e: ReactPointerEvent<HTMLDivElement>, keep: boolean) => {
-    const d = dragRef.current;
+  const endTlDrag = () => {
     dragRef.current = null;
-    if (!d?.arm) return;
-    setAbDraft(null);
-    if (!keep) return;
-    const now = timeAt(e.clientX);
-    const a = Math.min(d.t0, now);
-    const b = Math.max(d.t0, now);
-    if (b - a < 0.1) return; // 너무 짧으면 구간으로 치지 않는다(그냥 누름) — 계속 정하는 중
-    setAb({ a, b });
-    setAbArm(false);
-    seek(a);
   };
 
   const frac = (x: number) => (maxDur > 0 ? Math.min(1, Math.max(0, x / maxDur)) : 0);
-  const at = (x: number) => ({ "--f": frac(x) }) as CSSProperties;
-  const tickStep = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => maxDur / s <= 8) ?? 600;
-  const ticks = maxDur > 0 ? Array.from({ length: Math.floor(maxDur / tickStep + 1e-6) + 1 }, (_, k) => k * tickStep) : [];
-  const band = abDraft ?? ab;
+  const pct = (x: number) => `${frac(x) * 100}%`;
+  const ticks = rulerTicks(maxDur);
+  // 아래 안내 줄 — 지금 보기에서 되는 조작만.
+  const hints: string[] = [];
+  if (hasVideo) hints.push("눈금 줄을 누르거나 끌면 그 시각으로", ab ? "A·B 깃발을 끌면 구간 · I O = 지금 위치를 A·B 로" : "A–B 를 누르면 구간 반복(I O 로도)");
+  if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", "꾹 단추를 누르는 동안 2번만");
+  else if (videos.some((v) => v.type === "image")) hints.push("그림을 누르면 크게 보기");
+  if (!canOverlay && !hasVideo) hints.push("겹쳐 비교는 같은 종류 2개를 골랐을 때");
+  hints.push("F 전체화면");
 
   const videoEl = (v: CompareVideo, i: number, onClick?: () => void) => (
     <video
@@ -318,15 +361,72 @@ export function VideoCompareModal({
   const wipeMedia = (v: CompareVideo, i: number) =>
     v.type === "video" ? videoEl(v, i) : <img src={v.url} alt="" draggable={false} onError={wipeFallback(v)} />;
   const clip = pushHeld ? "inset(0 100% 0 0)" : abOn ? `inset(0 ${(100 - splitX * 100).toFixed(2)}% 0 0)` : "none";
+  // 재생 줄 오른쪽 끝 보기 단추 — 영상이 없어도 같은 자리(겹쳐 비교에서는 꽉 채우기가 뜻이 없어 전체화면만).
+  const viewButtons = (
+    <>
+      {!showOverlay && (
+        <button
+          className="vtl-pb"
+          aria-label={fitContain ? "꽉 채우기" : "전체 보기"}
+          title={fitContain ? "전체 보기(블랙바) — 클릭 시 꽉 채우기" : "꽉 채우기(크롭) — 클릭 시 전체 보기"}
+          onClick={() => setFitContain((v) => !v)}
+        >
+          <FitBandsIcon contain={fitContain} />
+        </button>
+      )}
+      <button className="vtl-pb" onClick={toggleFs} title={isFs ? "창 모드 (F)" : "전체화면 (F)"} aria-label={isFs ? "창 모드" : "전체화면"}>
+        <ExpandIcon inward={isFs} />
+      </button>
+    </>
+  );
 
   return (
     <>
       <div className="cmp-backdrop" onMouseDown={onClose} />
       <div ref={winRef} className="cmp-modal mcmp" role="dialog" aria-label="미디어 비교">
-        <header className="admin-head">
+        <header className="admin-head mcmp-head">
           <span className="admin-title mcmp-title">
             COMPARE<span className="mcmp-count">{videos.length}</span>
           </span>
+          {showOverlay && (
+            // 겹쳐 비교 조작 — 머리 줄 가운데(그림을 가리지 않는다). push 는 키보드로도 누르고 있을 수 있다 — Space·Enter 를 누르는 동안만.
+            <div className="mcmp-ovbar">
+              <span className="mcmp-ovchip">{pushHeld ? "B 2번" : abOn ? "A 1번 · 2번 B" : "A 1번"}</span>
+              <div className="mcmp-ovgrp">
+                <button
+                  className={"mcmp-ovbtn" + (abOn ? " on" : "")}
+                  aria-pressed={abOn}
+                  aria-label="비교 A/B"
+                  title="분할선 비교 — 마우스를 좌우로 움직여 왼쪽 1번 / 오른쪽 2번"
+                  onClick={() => {
+                    setAbOn((v) => !v);
+                    setSplitX(0.5);
+                  }}
+                >
+                  <CompareIcon />
+                </button>
+                <button
+                  ref={pushRef}
+                  className={"mcmp-ovbtn" + (pushHeld ? " on" : "")}
+                  aria-label="비교 push"
+                  title="누르고 있는 동안 2번(B) 표시"
+                  onPointerDown={() => setPushHeld(true)}
+                  onPointerUp={() => setPushHeld(false)}
+                  onPointerLeave={() => setPushHeld(false)}
+                  onPointerCancel={() => setPushHeld(false)}
+                  onKeyDown={(e) => {
+                    if (!isPushKey(e.key)) return;
+                    e.stopPropagation(); // 창의 키 가로채기가 이 키만 지나가게 뒀다 — 뒤 화면까지는 가지 않게 여기서 멈춘다
+                    setPushHeld(true);
+                  }}
+                  onKeyUp={(e) => { if (isPushKey(e.key)) setPushHeld(false); }}
+                  onBlur={() => setPushHeld(false)}
+                >
+                  <PushSecondIcon />
+                </button>
+              </div>
+            </div>
+          )}
           <div className="cmp-toggles">
             <div className="mcmp-seg" role="group" aria-label="보기">
               <button className={showOverlay ? "" : "on"} aria-pressed={!showOverlay} title="나란히 보기" onClick={() => pickOverlay(false)}>
@@ -350,22 +450,7 @@ export function VideoCompareModal({
                 겹쳐 비교
               </button>
             </div>
-            <button
-              className={"fit-toggle" + (fitContain ? " on" : "")}
-              disabled={showOverlay}
-              onClick={() => setFitContain((v) => !v)}
-              title={
-                fitContain
-                  ? "전체 보기(블랙바) — 클릭 시 꽉 채우기"
-                  : "꽉 채우기(크롭) — 클릭 시 전체 보기"
-              }
-            >
-              <FitIcon filled={!fitContain} />
-            </button>
-            <button className="fit-toggle mcmp-fs" onClick={toggleFs} title={isFs ? "창 모드 (F)" : "전체화면 (F)"} aria-label={isFs ? "창 모드" : "전체화면"}>
-              <FrameCornersIcon inward={isFs} />
-            </button>
-            <button className="assets-x" onClick={onClose} title="닫기">
+            <button className="vtl-close" onClick={onClose} title="닫기" aria-label="닫기">
               <CloseIcon />
             </button>
           </div>
@@ -385,45 +470,15 @@ export function VideoCompareModal({
                     }
                   : undefined
               }
-              onClick={hasVideo ? (e) => { if (!(e.target as HTMLElement).closest(".cmp-abbtns")) togglePlay(); } : undefined}
+              onClick={hasVideo ? togglePlay : undefined}
             >
               {wipeMedia(videos[1], 1)}
               <div className="cmp-wipetop" style={{ clipPath: clip }}>
                 {wipeMedia(videos[0], 0)}
               </div>
               {abOn && !pushHeld && <div className="cmp-abline" style={{ left: `${(splitX * 100).toFixed(2)}%` }} />}
-              <div className="cmp-ablabel">{pushHeld ? "B 2번" : abOn ? "A 1번 · 2번 B" : "A 1번"}</div>
-              {/* push 는 키보드로도 누르고 있을 수 있다 — Space·Enter 를 누르는 동안만, 떼거나 초점이 떠나면 끝난다(뗌을 놓쳐 2번에 붙지 않게). */}
-              <div className="cmp-abbtns">
-                <button
-                  ref={pushRef}
-                  className={pushHeld ? "on" : ""}
-                  title="누르고 있는 동안 2번(B) 표시"
-                  onPointerDown={() => setPushHeld(true)}
-                  onPointerUp={() => setPushHeld(false)}
-                  onPointerLeave={() => setPushHeld(false)}
-                  onPointerCancel={() => setPushHeld(false)}
-                  onKeyDown={(e) => {
-                    if (!isPushKey(e.key)) return;
-                    e.stopPropagation(); // 창의 키 가로채기가 이 키만 지나가게 뒀다 — 뒤 화면까지는 가지 않게 여기서 멈춘다
-                    setPushHeld(true);
-                  }}
-                  onKeyUp={(e) => { if (isPushKey(e.key)) setPushHeld(false); }}
-                  onBlur={() => setPushHeld(false)}
-                >
-                  비교 push
-                </button>
-                <button
-                  className={abOn ? "on" : ""}
-                  title="마우스를 좌우로 움직여 분할선 비교 — 왼쪽 1번 / 오른쪽 2번"
-                  onClick={() => {
-                    setAbOn((v) => !v);
-                    setSplitX(0.5);
-                  }}
-                >
-                  비교 A/B
-                </button>
-              </div>
+              <span className="mcmp-num">1</span>
+              <span className="mcmp-num right">2</span>
             </div>
           ) : (
             <div
@@ -449,6 +504,12 @@ export function VideoCompareModal({
                             if (document.fullscreenElement) void document.exitFullscreen?.()?.catch(() => {}); // 라이트박스는 창 밖 형제라 전체화면 위에 안 보인다
                             setZoom({ url: v.full || v.url, type: "image", name: v.name });
                           }}
+                          onLoad={(e) => {
+                            const img = e.currentTarget;
+                            if (img.dataset.fellback || !img.naturalWidth) return; // 대체 썸네일의 크기는 원본 크기가 아니다
+                            const size = `${img.naturalWidth}×${img.naturalHeight}`;
+                            setDims((prev) => (prev[i] === size ? prev : { ...prev, [i]: size }));
+                          }}
                           onError={(e) => {
                             // 고해상도 URL 로드 실패 → 검증된 대체(썸네일)로 '한 번만' 교체. img.src 는 절대 URL 로
                             //  정규화되고 v.fallback 은 상대 /api 라 문자열 비교가 항상 달라, fallback 도 404 면
@@ -466,16 +527,17 @@ export function VideoCompareModal({
                         <button
                           className={"mcmp-snd" + (sound === i ? " on" : "")}
                           aria-pressed={sound === i}
+                          aria-label={sound === i ? "이 영상 소리 끄기" : "이 영상 소리 듣기"}
                           title={sound === i ? "이 영상 소리 끄기" : "이 영상 소리 듣기(한 번에 하나)"}
                           onClick={() => setSound((s) => (s === i ? null : i))}
                         >
-                          {sound === i ? "🔊" : "🔇"}
+                          <SpeakerIcon muted={sound !== i} />
                         </button>
                       )}
                       {ended && <span className="mcmp-ended">끝 — 마지막 장면에서 멈춤</span>}
                       <div className="mcmp-name">
                         {v.name}
-                        {d > 0 ? ` · ${d.toFixed(1)}s` : ""}
+                        {v.type === "video" ? (d > 0 ? ` · ${d.toFixed(1)}s` : "") : dims[i] ? <span className="mcmp-res">{dims[i]}</span> : null}
                       </div>
                     </div>
                   </div>
@@ -484,11 +546,37 @@ export function VideoCompareModal({
             </div>
           )}
         </div>
-        {hasVideo && (
+        {hasVideo ? (
           <>
-            {/* 재생 줄 — View 재생 창(.vtl-*)과 같은 단추 모양 */}
+            {/* 재생 줄 — View 재생 창과 같은 자리: 왼쪽 창마다 도구 · 가운데 재생 · 오른쪽 ↻·배속 │ 소리 │ 보기 */}
             <div className="vtl-controls mcmp-controls">
               <div className="vtl-tot">
+                <button
+                  className={"vtl-pb" + (ab ? " on" : "")}
+                  aria-pressed={!!ab}
+                  title={ab ? `구간 반복 ${tc(ab.a)} – ${tc(ab.b)} — 누르면 끔` : "구간 반복 — 지금 위치부터 4초, 깃발을 끌어 조정 (I·O)"}
+                  onClick={toggleAb}
+                >
+                  A–B
+                </button>
+              </div>
+              <div className="vtl-center">
+                <button className="vtl-pb" title="처음으로 (Home)" aria-label="처음으로" onClick={() => seek(range.start)}>
+                  <ToStartIcon />
+                </button>
+                <button className="vtl-pb" title="한 프레임 뒤 (←)" aria-label="한 프레임 뒤" onClick={() => stepFrame(-1)}>
+                  <FrameStepIcon back />
+                </button>
+                <span className="vtl-time cur">{tc(t)}</span>
+                <button className="vtl-play" title="모두 재생/정지 (Space)" aria-label={playing ? "정지" : "재생"} onClick={togglePlay}>
+                  <PlayPauseIcon playing={playing} />
+                </button>
+                <span className="vtl-time total">{tc(maxDur)}</span>
+                <button className="vtl-pb" title="한 프레임 앞 (→)" aria-label="한 프레임 앞" onClick={() => stepFrame(1)}>
+                  <FrameStepIcon />
+                </button>
+              </div>
+              <div className="vtl-vol">
                 <button
                   className={"vtl-pb" + (loop ? " on" : "")}
                   aria-pressed={loop}
@@ -519,57 +607,49 @@ export function VideoCompareModal({
                   )}
                 </div>
                 <span className="vtl-vsep" />
-                <button
-                  className={"vtl-pb" + (ab || abArm ? " on" : "")}
-                  aria-pressed={!!ab}
-                  title={
-                    ab
-                      ? `구간 반복 ${tc(ab.a)} – ${tc(ab.b)} — 누르면 끔`
-                      : abArm
-                        ? "재생바 위를 끌어 구간을 정하세요 — 누르면 취소"
-                        : "구간 반복 — 재생바 위를 끌어 정합니다"
-                  }
-                  onClick={() => {
-                    if (ab) {
-                      setAb(null);
-                      setAbArm(false);
-                    } else setAbArm((v) => !v);
-                  }}
-                >
-                  A–B
-                </button>
-              </div>
-              <div className="vtl-center">
-                <button className="vtl-pb" title="처음으로 (Home)" aria-label="처음으로" onClick={() => seek(range.start)}>
-                  <ToStartIcon />
-                </button>
-                <button className="vtl-pb" title="한 프레임 뒤 (←)" aria-label="한 프레임 뒤" onClick={() => stepFrame(-1)}>
-                  <FrameStepIcon back />
-                </button>
-                <span className="vtl-time cur">{tc(t)}</span>
-                <button className="vtl-play" title="모두 재생/정지 (Space)" aria-label={playing ? "정지" : "재생"} onClick={togglePlay}>
-                  <PlayPauseIcon playing={playing} />
-                </button>
-                <span className="vtl-time total">{tc(maxDur)}</span>
-                <button className="vtl-pb" title="한 프레임 앞 (→)" aria-label="한 프레임 앞" onClick={() => stepFrame(1)}>
-                  <FrameStepIcon />
-                </button>
-              </div>
-              <div className="vtl-vol">
-                <select
-                  className="mcmp-sound"
-                  value={sound ?? ""}
-                  title="소리 낼 영상 — 한 번에 하나"
-                  aria-label="소리 낼 영상"
-                  onChange={(e) => setSound(e.target.value === "" ? null : Number(e.target.value))}
-                >
-                  <option value="">🔇 끔</option>
-                  {videoIdx.map((i) => (
-                    <option key={i} value={i}>
-                      🔊 {i + 1}번
-                    </option>
-                  ))}
-                </select>
+                <div className="mcmp-sound">
+                  <button
+                    className="mcmp-sndbtn"
+                    aria-haspopup="menu"
+                    aria-expanded={soundMenu}
+                    title="소리 낼 영상 — 한 번에 하나"
+                    onClick={() => setSoundMenu((o) => !o)}
+                  >
+                    <SpeakerIcon muted={sound == null} />
+                    {sound == null ? "끔" : `${sound + 1}번`}
+                    <span className="mcmp-car">▾</span>
+                  </button>
+                  {soundMenu && (
+                    <div className="mcmp-sndmenu" role="menu" aria-label="소리 낼 영상">
+                      <button
+                        role="menuitemradio"
+                        aria-checked={sound == null}
+                        className={sound == null ? "on" : ""}
+                        onClick={() => {
+                          setSound(null);
+                          setSoundMenu(false);
+                        }}
+                      >
+                        <SpeakerIcon muted />끔
+                      </button>
+                      {videoIdx.map((i) => (
+                        <button
+                          key={i}
+                          role="menuitemradio"
+                          aria-checked={sound === i}
+                          className={sound === i ? "on" : ""}
+                          onClick={() => {
+                            setSound(i);
+                            setSoundMenu(false);
+                          }}
+                        >
+                          <SpeakerIcon />
+                          {i + 1}번
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <input
                   type="range"
                   min={0}
@@ -580,46 +660,76 @@ export function VideoCompareModal({
                   aria-label="소리 크기"
                   onChange={(e) => setVolume(Number(e.target.value))}
                 />
+                <span className="vtl-vsep" />
+                {viewButtons}
               </div>
             </div>
-            {/* 재생바 하나 + 영상마다 줄 — 짧은 영상은 끝난 뒤 빗금(마지막 장면에서 멈춤) */}
+            {/* 재생바 — View 와 같은 눈금 줄·빨간 재생 머리. 영상마다 한 줄, 짧은 영상은 끝난 뒤 '멈춤' 빗금 */}
             <div
-              className={"mcmp-bar" + (abArm ? " arming" : "")}
-              onPointerDown={onBarDown}
-              onPointerMove={onBarMove}
-              onPointerUp={(e) => endBarDrag(e, true)}
-              onPointerCancel={(e) => endBarDrag(e, false)}
-              onLostPointerCapture={(e) => endBarDrag(e, false)}
+              className="vtl-timeline mcmp-tl"
+              onPointerDown={onTlDown}
+              onPointerMove={onTlMove}
+              onPointerUp={endTlDrag}
+              onPointerCancel={endTlDrag}
+              onLostPointerCapture={endTlDrag}
             >
-              <div className="mcmp-ruler" ref={rulerRef}>
-                {ticks.map((s) => (
-                  <span key={s} className="mcmp-tick" style={at(s)}>
-                    {s < 60 ? `${+s.toFixed(1)}s` : tc(s)}
-                  </span>
-                ))}
-              </div>
-              {band && <div className="mcmp-band" style={{ "--f": frac(band.a), "--w": frac(band.b) - frac(band.a) } as CSSProperties} />}
-              {videoIdx.map((i) => {
-                const d = durs[i] || 0;
-                return (
-                  <div className="mcmp-lane" key={i}>
-                    <b>{i + 1}</b>
-                    <div className="mcmp-track">
-                      <div className="mcmp-len" style={{ width: `${frac(d) * 100}%` }}>
-                        <div className="mcmp-done" style={{ width: `${d > 0 ? Math.min(1, t / d) * 100 : 0}%` }} />
-                        <span className="mcmp-lbl">
-                          {videos[i].name}
-                          {d > 0 ? ` · ${d.toFixed(1)}s` : ""}
-                        </span>
-                      </div>
+              <div className="vtl-ruler" ref={rulerRef}>
+                {ticks.map((tk, k) => {
+                  const p = frac(tk.t) * 100;
+                  return (
+                    <div key={k} className={"vtl-ruler-tick " + tk.kind} style={{ left: `${p}%` }}>
+                      {tk.kind === "major" && p <= 91 && <span className="vtl-ruler-label">{tc(tk.t)}</span>}
                     </div>
-                  </div>
-                );
-              })}
-              <div className="mcmp-head" style={at(t)} />
+                  );
+                })}
+              </div>
+              <div className="vtl-track mcmp-lanes" style={{ height: videoIdx.length * LANE_H + 6 }}>
+                {videoIdx.map((i, k) => {
+                  const d = durs[i] || 0;
+                  const top = 3 + k * LANE_H;
+                  return (
+                    <Fragment key={i}>
+                      <div className="mcmp-clip" style={{ top, width: pct(d) }}>
+                        <span className="mcmp-clip-n">{i + 1}</span>
+                        <span className="mcmp-clip-nm">{videos[i].name}</span>
+                        {d > 0 && <span className="mcmp-clip-du">{d.toFixed(1)}s</span>}
+                      </div>
+                      {d > 0 && maxDur > d + END_EPS && (
+                        <div className="mcmp-hold" style={{ top, left: pct(d), width: `${(1 - frac(d)) * 100}%` }}>
+                          ❚❚ 멈춤 {(maxDur - d).toFixed(1)}s
+                        </div>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </div>
+              {ab && (
+                <>
+                  <div className="mcmp-abband" style={{ left: pct(ab.a), width: `${(frac(ab.b) - frac(ab.a)) * 100}%` }} />
+                  <div className="mcmp-abshade" style={{ left: 0, width: pct(ab.a) }} />
+                  <div className="mcmp-abshade" style={{ left: pct(ab.b), right: 0 }} />
+                  <span className="mcmp-flag a" data-flag="a" style={{ left: pct(ab.a) }} title={`구간 시작 ${tc(ab.a)} — 끌어서 옮김 (I)`}>
+                    A
+                  </span>
+                  <span className="mcmp-flag b" data-flag="b" style={{ left: pct(ab.b) }} title={`구간 끝 ${tc(ab.b)} — 끌어서 옮김 (O)`}>
+                    B
+                  </span>
+                </>
+              )}
+              <div className="vtl-playhead" style={{ left: pct(t) }}>
+                <span className="vtl-now">{tc(t)}</span>
+              </div>
             </div>
           </>
+        ) : (
+          // 그림만 — 재생 줄·재생바 없이 같은 자리에 보기 단추만
+          <div className="vtl-controls mcmp-controls slim">
+            <div className="vtl-vol">{viewButtons}</div>
+          </div>
         )}
+        <div className="vtl-foot mcmp-foot">
+          <span className="vtl-hint">{hints.join(" · ")}</span>
+        </div>
       </div>
       <CompareSourceLightbox preview={zoom} onClose={() => setZoom(null)} />
     </>

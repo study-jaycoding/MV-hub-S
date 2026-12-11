@@ -141,3 +141,21 @@ it("mouseup 을 놓친 타임라인 끌기는 단추를 뗀 마우스를 따라�
   expect(at()).toBe(kept);
   raf.mockRestore();
 });
+
+// Jay 12-11 시안 v6 — 미디어 비교 창과 같은 자리: 전체화면은 재생 줄 오른쪽 끝, 소리는 선 아이콘, 가운데 처음으로·한 프레임.
+it("재생 줄 단추 자리가 미디어 비교 창과 같다", () => {
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 1);
+  const clips = [{ url: "/media/1.png", type: "image" as const }, { url: "/media/2.png", type: "image" as const }];
+  act(() => root.render(<ViewTimeline clips={clips} onClose={() => {}} />));
+  expect(host.querySelector('.vtl-hd [aria-label="전체화면"]')).toBeNull();
+  const right = host.querySelector(".vtl-controls .vtl-vol")!;
+  expect(right.lastElementChild!.getAttribute("aria-label")).toBe("전체화면");
+  expect(host.querySelector(".vtl-mute svg")).not.toBeNull();
+  expect(host.textContent).not.toMatch(/🔊|🔇/);
+  const center = [...host.querySelectorAll(".vtl-center [aria-label]")].map((b) => b.getAttribute("aria-label"));
+  expect(center).toEqual(["처음으로", "한 프레임 뒤", "재생", "한 프레임 앞"].map((x) => (x === "재생" ? center[2] : x)));
+  // 한 프레임 앞 = 멈추고 1/24초
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="한 프레임 앞"]')!.click());
+  expect(host.querySelector(".vtl-play")!.getAttribute("aria-label")).toBe("재생");
+  expect(host.querySelector(".vtl-now")!.textContent).toBe("00:00:00:01");
+});
