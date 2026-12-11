@@ -32,7 +32,7 @@ import {
   resolvePortEdges,
 } from "../../../lib/sceneEdges";
 import { comfyMediaAssignment, driveTextParams, hasTextConnection, sameComfyParamValues } from "../../../lib/sceneComfyInputs";
-import { isComfyRunning } from "../../../lib/sceneComfyRunningStore";
+import { comfyCardRunning } from "../../../lib/sceneComfyRunningStore";
 import { copyText, flashMsg } from "../../../lib/flash";
 import { displayThumb, hideBrokenImg, showLoadedImg } from "../../../lib/media";
 import { HistoryBoardNode } from "../../history/HistoryBoardNode";
@@ -198,7 +198,7 @@ export function ComfyCard({
   const st = cfg?.status;
   // 실행 중 판정 — 모듈 store(탭 전환 생존) 이거나 status 이거나 메모리 running 집합.
   //  배치/오케 경로는 status 를 persist 안 하므로 store(#2)·메모리로 유지된다.
-  const isRunning = runtimeRunning ?? (isComfyRunning(card.id, runningScope) || runningLocal || st === "running");
+  const isRunning = comfyCardRunning(card, runningScope, runtimeRunning, runningLocal);
   // 실행 시작·결과가 생기는 순간 본문(로고·결과 150px)이 다 보이게 카드를 늘린다(Jay 11-27 '밑으로 내려가 보인다').
   //  첫 그림은 건너뛴다 — 씬을 열기만 해서 높이가 바뀌어 저장되면 안 된다.
   const fitRepId = card.genId || card.genIds?.[card.genIds.length - 1] || "";

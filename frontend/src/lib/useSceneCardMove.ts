@@ -119,12 +119,25 @@ export interface SceneLayerMove {
   drop: () => void;
 }
 
+export interface SceneNativeResultDrag {
+  prepare: (cards: SceneCard[]) => { start: () => Promise<void>; cancel: () => void } | null;
+  discard: () => boolean;
+  hint: (ids: string[], active: boolean) => void;
+}
+
+export function startSceneResultDrag(native: SceneNativeResultDrag, drag: NonNullable<ReturnType<SceneNativeResultDrag["prepare"]>>, ids: string[]): boolean {
+  if (!native.discard()) return false;
+  resultNativeDragActive = true;
+  native.hint(ids, true);
+  void drag.start().finally(() => {
+    resultNativeDragActive = false;
+    native.hint([], false);
+  });
+  return true;
+}
+
 interface UseSceneCardMoveOptions {
-  nativeResultDrag?: {
-    prepare: (cards: SceneCard[]) => { start: () => Promise<void>; cancel: () => void } | null;
-    discard: () => boolean;
-    hint: (ids: string[], active: boolean) => void;
-  };
+  nativeResultDrag?: SceneNativeResultDrag;
   canvasRef: { readonly current: HTMLDivElement | null };
   layerMoveRef: MutableRefObject<SceneLayerMove | null>;
   cardsRef: { readonly current: SceneCard[] };
@@ -151,6 +164,11 @@ interface UseSceneCardMoveOptions {
   gestures: CanvasGestures;
   onEnd: () => void;
   ejectSpeed: number;
+}
+
+/** 누른 카드가 선택 밖이면 그 한 장만 — GPU 후보 판정과 실제 끌기가 같이 쓴다. */
+export function sceneCardMoveTargets(cardId: string, selected: ReadonlySet<string>, locked: ReadonlySet<string>, movingMembers: Iterable<string> = []): string[] {
+  return (selected.has(cardId) ? [...new Set([...selected, ...movingMembers])] : [cardId]).filter(id => !locked.has(id));
 }
 
 /** 카드 클릭 선택과 단일·복수 카드 이동 수명주기를 관리한다. */
@@ -202,9 +220,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     // (sceneDerive.groupFrame) 멤버 하나만 제자리에 남아도 프레임이 그쪽으로 늘어나고, 접힌 자동 그룹은 숨은 멤버를
     // 고를 길이 없어 막대가 제자리에 남았다(12-11 Codex 진단).
     const movingMemberIds = pickedGroups.flatMap((group) => group.cardIds);
-    const targetIds = (selected.has(cardId)
-      ? [...new Set([...selected, ...movingMemberIds])]
-      : [cardId]).filter(id => !locked.has(id));
+    const targetIds = sceneCardMoveTargets(cardId, selected, locked, movingMemberIds);
     // 통째로 옮기는 그룹 — 위의 '고른 rect 그룹'에 더해, 여러 장을 끌 때 살아 있는 멤버가 **전부** 끄는 대상에 든 그룹.
     //  그런 그룹은 프레임이 카드와 같이 가는 것이 맞다: rect 를 같이 옮기고, 멤버는 '빠른 이탈'과 놓을 때의 재배정에서 뺀다.
     //  안 그러면 Ctrl+A 로 전부 끌어 놓을 때 ① 카드가 같이 옮겨 온 옆 그룹의 **옛 자리**(시작 때 프레임)에 떨어져 그 그룹으로
@@ -257,6 +273,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const canvas = current.canvasRef.current;
     const wholeBoard =
       !!canvas &&
+      !current.scrollRef.current?.hasAttribute("data-unified-board") &&
       liveTargets.size > 1 &&
       current.cardsRef.current.every((card) => !!origins[card.id]) &&
       current.groupsRef.current.every((group) => !group.rect || movingRects.has(group.id));
@@ -355,13 +372,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       if (resultDrag && box && (moveEvent.clientX < box.left - 12 || moveEvent.clientX > box.right + 12
         || moveEvent.clientY < box.top - 12 || moveEvent.clientY > box.bottom + 12)) {
         exporting = true;
-        if (latest.nativeResultDrag?.discard()) {
-          resultNativeDragActive = true;
-          latest.nativeResultDrag.hint(targetIds, true);
-          void resultDrag.start().finally(() => {
-            resultNativeDragActive = false;
-            latest.nativeResultDrag?.hint([], false);
-          });
+        if (latest.nativeResultDrag && startSceneResultDrag(latest.nativeResultDrag, resultDrag, targetIds)) {
           return;
         }
         exporting = false;

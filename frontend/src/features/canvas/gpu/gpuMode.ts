@@ -183,7 +183,7 @@ const zoomBand = (scale: number) => (scale > 2.5 ? "hi" : scale < 2.2 ? "lo" : "
 /** SceneBoard 쪽 모드 관리 — 표식·씬·미지원·한가함·배율 경계를 gpuMode 에 알리고, 25% 단순화·편집 허용·거절 안내를 준다.
  *  표식이 꺼져 있으면 아무 이벤트도 보내지 않아 상태가 바뀌지 않는다(SceneBoard 추가 렌더 0). 배율은 경계(2.2·2.5)를 넘을 때만 보낸다 —
  *  휠 한 칸마다 보내면 상태가 매번 새 객체라 판 전체가 다시 그려진다. */
-export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported: boolean; busy: boolean; cameraSource: CameraSource;
+export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported: boolean; busy: boolean; cameraSource: CameraSource; unified?: boolean;
   /** 거절·까닭 안내(lib/flash 의 flashMsg) — SceneBoard 가 넘긴다. 여기서 import 하면 canvas api 를 쓰는 lib 모듈이 라이브러리 기능까지 불러온다 */
   flash: (msg: string) => void }) {
   const [mode, dispatch] = useReducer(gpuModeReducer, undefined, initialGpuMode);
@@ -234,7 +234,7 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
   // 배율 경계 — 카메라 출처를 듣는다(표식 켬일 때만). 25% 단순화는 GPU 판 안에서 정한다(SceneBoard 를 다시 그리지 않게).
   useEffect(() => {
     if (!o.flag) return;
-    const scaleOf = () => o.cameraSource.getSnapshot().z * (window.devicePixelRatio || 1);
+    const scaleOf = () => o.unified ? 1 : o.cameraSource.getSnapshot().z * (window.devicePixelRatio || 1);
     let band = zoomBand(scaleOf());
     let tickTimer = 0;
     let slideEnd = 0; // 진행 중인 화면 맞춤 미끄러짐이 끝나는 시각 — 그 사이 온 다른 알림(기기 배율 -1·바로 옮김 0)이 대기를 줄이지 않게(Codex 리뷰 4차)
@@ -262,7 +262,7 @@ export function useGpuBoardMode(o: { flag: boolean; sceneId: string; unsupported
       off();
       clearTimeout(tickTimer);
     };
-  }, [o.flag, o.cameraSource]);
+  }, [o.flag, o.cameraSource, o.unified]);
 
   /** 사용자 입력(누름·키·붙여넣기·끌어 놓기·창 열기) — 준비 중이면 준비를 취소하고, 편집 중(한가함을 기다리는 dom)이면 기다림을 늘인다.
    *  조용히 1초 지나야 처음부터 다시 준비한다 — 전엔 취소한 뒤 첫 입력부터 1초면 무조건 다시 준비해 편집하는 동안 1초마다 새 WebGL 을 만들었다(11-11 리뷰). */

@@ -6,10 +6,12 @@ tags:
   - mvhub
   - mvhub/문서
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # MV Hub 개발 문서 안내
+
+캔버스 G0 작업실 시제품의 구현·제한·브라우저 재현 절차는 [G0 인계](status/canvas_unified_g0_2026-12-11.md)에 있다. 관문 통과·dev 통합을 뜻하지 않는다.
 
 MV Board의 PC 설치·실행과 서버 관리 창 공개 처리는 [B+C 구현·시험 기록](status/MVBoard_Hub_구현_2026-12-10.md)을 따른다. 독립 리뷰와 실제 앱·트레이 통합 검증은 별도다.
 

@@ -1,9 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { buildHitIndex, hitTop, isOccluded, queryRect, type HitBox } from "../src/features/canvas/gpu/gpuHit";
+import { buildHitIndex, updateHitIndex, hitTop, isOccluded, queryRect, type HitBox } from "../src/features/canvas/gpu/gpuHit";
 
 const box = (id: string, x = 0, y = 0, z = 0, w = 100, h = 100): HitBox => ({ id, x, y, z, w, h });
 
 describe("GPU 공간 색인", () => {
+  it("현재 기하의 칸만 갱신하며 옛 자리·추가 영역·큰 상자·원래 겹침 순서를 지킨다", () => {
+    const a = box("a"), b = box("b", 0, 0, 1);
+    const ix = buildHitIndex([a, b]);
+    const before = ix.cells;
+    updateHitIndex(ix, [{ ...b, x: 1000, hitExtras: [{ x: 1000, y: 200, w: 100, h: 20 }] }]);
+    expect(ix.cells).toBe(before); expect(hitTop(ix, 20, 20)?.id).toBe("a");
+    expect(hitTop(ix, 1020, 210)?.id).toBe("b");
+    updateHitIndex(ix, [{ ...b, x: 0, hitExtras: undefined, w: 1e7 }]);
+    expect(ix.large).toHaveLength(1); expect(hitTop(ix, 20, 20)?.id).toBe("b");
+    expect(hitTop(ix, 1020, 210)).toBeNull();
+    updateHitIndex(ix, [{ ...b, w: 100 }]);
+    expect(ix.large).toHaveLength(0); expect(queryRect(ix, { l: 1000, t: 0, r: 1100, b: 20 })).toEqual([]);
+  });
   it("투명 몸통과 둘러싼 선은 덧판을 막지 않고 불투명 카드는 막는다", () => {
     const back = box("text", 100, 100);
     const ring = { ...box("ring", 0, 0, 1, 400, 400), hitShape: { kind: "path" as const, path: "", width: 4, segments: [0, 0, 400, 0, 400, 400, 0, 400, 0, 0] } };

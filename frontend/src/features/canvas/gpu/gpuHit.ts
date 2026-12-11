@@ -17,10 +17,42 @@ export interface HitBox {
 export interface HitRect { l: number; t: number; r: number; b: number }
 export interface HitIndex {
   readonly cell: number;
-  readonly cells: ReadonlyMap<string, readonly HitBox[]>;
+  readonly cells: Map<string, HitBox[]>;
   readonly boxes: readonly HitBox[];
-  readonly large: readonly HitBox[];
+  readonly large: HitBox[];
+  readonly byId: ReadonlyMap<string, HitBox>;
   readonly order: ReadonlyMap<HitBox, number>;
+}
+
+function buckets(box: HitBox, cell: number): string[] | null {
+  const areas = [box, ...(box.hitExtras ?? [])];
+  const left = Math.floor(Math.min(...areas.map(b => b.x)) / cell), top = Math.floor(Math.min(...areas.map(b => b.y)) / cell);
+  const right = Math.floor(Math.max(...areas.map(b => b.x + b.w)) / cell), bottom = Math.floor(Math.max(...areas.map(b => b.y + b.h)) / cell);
+  if (![left, top, right, bottom].every(Number.isSafeInteger) || (right - left + 1) * (bottom - top + 1) > 4096) return null;
+  const keys: string[] = [];
+  for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) keys.push(x + "," + y);
+  return keys;
+}
+
+/** 같은 모습의 현재 기하만 반영한다. 추가·삭제·순서는 모습 재구성에서 처리한다. */
+export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
+  for (const next of boxes) {
+    const box = ix.byId.get(next.id);
+    if (!box) continue;
+    if (box.x === next.x && box.y === next.y && box.w === next.w && box.h === next.h) { box.z = next.z; continue; }
+    if (![next.x, next.y, next.w, next.h].every(Number.isFinite) || next.w < 0 || next.h < 0) throw new RangeError("invalid hit box");
+    const before = buckets(box, ix.cell);
+    if (before) for (const key of before) {
+      const list = ix.cells.get(key); if (!list) continue;
+      const index = list.indexOf(box); if (index >= 0) list.splice(index, 1);
+      if (!list.length) ix.cells.delete(key);
+    }
+    else { const index = ix.large.indexOf(box); if (index >= 0) ix.large.splice(index, 1); }
+    Object.assign(box, next);
+    const after = buckets(box, ix.cell);
+    if (after) for (const key of after) { const list = ix.cells.get(key) ?? []; list.push(box); ix.cells.set(key, list); }
+    else ix.large.push(box);
+  }
 }
 
 export function buildHitIndex(boxes: HitBox[], cell = 256): HitIndex {
@@ -30,33 +62,21 @@ export function buildHitIndex(boxes: HitBox[], cell = 256): HitIndex {
   for (const box of boxes) {
     if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
       throw new RangeError("invalid hit box");
-    const areas = [box, ...(box.hitExtras ?? [])];
-    const left = Math.floor(Math.min(...areas.map(b => b.x)) / cell), top = Math.floor(Math.min(...areas.map(b => b.y)) / cell);
-    const right = Math.floor(Math.max(...areas.map(b => b.x + b.w)) / cell), bottom = Math.floor(Math.max(...areas.map(b => b.y + b.h)) / cell);
-    // 큰 제목 한 장 때문에 빈 격자 칸을 끝없이 할당하지 않도록 별도로 판정한다.
-    if (![left, top, right, bottom].every(Number.isSafeInteger) || (right - left + 1) * (bottom - top + 1) > 4096) {
-      large.push(box);
-      continue;
-    }
-    for (let x = left; x <= right; x++) {
-      for (let y = top; y <= bottom; y++) {
-        const key = x + "," + y;
-        const entries = cells.get(key);
-        if (entries) entries.push(box);
-        else cells.set(key, [box]);
-      }
-    }
+    const keys = buckets(box, cell);
+    if (!keys) large.push(box);
+    else for (const key of keys) { const list = cells.get(key) ?? []; list.push(box); cells.set(key, list); }
   }
-  return { cell, cells, boxes: [...boxes], large, order: new Map(boxes.map((box, i) => [box, i])) };
+  return { cell, cells, boxes: [...boxes], large, byId: new Map(boxes.map(box => [box.id, box])), order: new Map(boxes.map((box, i) => [box, i])) };
 }
 
-export function hitTop(ix: HitIndex, x: number, y: number): HitBox | null {
+export function hitTop(ix: HitIndex, x: number, y: number, ranks?: ReadonlyMap<string, number>): HitBox | null {
   let top: HitBox | null = null;
   const test = (box: HitBox) => {
     // 같은 순서이면 나중에 그린 카드가 위에 오도록 원래 입력 순서를 보존한다.
     const extra = box.hitExtras?.some(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-    if ((extra || (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h)) && (!top || box.z > top.z ||
-      (box.z === top.z && ix.order.get(box)! > ix.order.get(top)!))) {
+    const z = ranks?.get(box.id) ?? box.z, topZ = top ? ranks?.get(top.id) ?? top.z : -Infinity;
+    if ((extra || (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h)) && (!top || z > topZ ||
+      (z === topZ && ix.order.get(box)! > ix.order.get(top)!))) {
       const shape = box.hitShape, scale = box.hitScale ?? 1;
       if (extra || shape?.kind !== "path" || strokePointHit(shape.segments, (x - box.x) / scale, (y - box.y) / scale, shape.width)) top = box;
     }

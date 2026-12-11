@@ -44,12 +44,84 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("cardAtlas", () => {
+  it.each([1, 1.25, 1.5, 2])("하나의 판 축소는 화면 배율과 1 중 큰 값으로 굽고 확대는 그대로 둔다 (기기 배율 %s)", dpr => {
+    const g = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {} };
+    const upload = vi.fn();
+    const atlas = createCardAtlas({ physicalScale: true, now: () => 0,
+      uploader: { ensurePage() {}, upload, deletePage() {} }, decode: async () => null,
+      makeCanvas: (width, height) => ({ width, height, getContext: () => g }) as unknown as HTMLCanvasElement });
+    const body = { id: "text", key: "text", w: 200, h: 120, sources: [], draw() {} };
+    const spot = { ...body, id: "spot", scale: 1.35 };
+    const outside = { ...body, id: "outside" };
+    const requests = [body, spot, outside], visible = new Set([body.id, spot.id]);
+    for (const zoom of [2.36, 1.33, 1.3, 1, .75, .513158, .5, .25]) {
+      atlas.sync(requests, visible, zoom * dpr, 1, dpr); atlas.tick();
+      expect(atlas.lookup(body.id)?.tier).toBeCloseTo(Math.max(zoom * dpr, 1));
+      expect(atlas.lookup(spot.id)?.tier).toBeCloseTo(Math.max(zoom * dpr * 1.35, 1));
+      expect(atlas.lookup(outside.id)?.tier).toBe(.25);
+      expect(atlas.isReady(body)).toBe(true);
+    }
+    atlas.sync(requests, visible, .513158 * dpr, 1, dpr); atlas.tick();
+    upload.mockClear();
+    atlas.sync(requests, visible, .513158 * dpr, 1, dpr);
+    expect(atlas.tick().baked).toBe(0); expect(upload).not.toHaveBeenCalled();
+    // 25% 문턱 바로 아래와 아주 멀리 볼 때의 낮은 단계는 그대로 둔다.
+    for (const zoom of [.249, .2]) {
+      atlas.sync([body], visible, zoom * dpr, 1, dpr); atlas.tick();
+      expect(atlas.lookup(body.id)?.tier).toBe(zoom * dpr <= .3125 ? .25 : .5);
+    }
+    expect(atlas.textureBytes()).toBeLessThanOrEqual(128 * 1024 * 1024);
+    expect(atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
+    atlas.dispose();
+  });
+
+  it("최신 열쇠·크기·씬 세대의 굽기가 끝나기 전에는 교체 준비가 아니다", () => {
+    const h = harness();
+    const a = h.request("a"); h.sync([a]);
+    expect(h.atlas.isReady(a)).toBe(false); h.atlas.tick(); expect(h.atlas.isReady(a)).toBe(true);
+    const next = { ...a, key: "new", w: 80 };
+    h.sync([next]); expect(h.atlas.lookup("a")).not.toBeNull();
+    expect(h.atlas.isReady(next)).toBe(false); expect(h.atlas.isReady(a)).toBe(false);
+    h.atlas.tick(); expect(h.atlas.isReady(next)).toBe(true);
+    h.sync([next], 1, ["a"], 2); expect(h.atlas.isReady(next)).toBe(false);
+  });
+
+  it.each([1, 1.25, 1.5, 2])("G0 줌 250%% × 기기 배율 %s × 스포트라이트를 예산 안에서 그대로 굽는다", dpr => {
+    const g = { save() {}, restore() {}, setTransform: vi.fn(), beginPath() {}, rect() {}, clip() {} };
+    const atlas = createCardAtlas({ physicalScale: true, now: () => 0,
+      uploader: { ensurePage() {}, upload() {}, deletePage() {} }, decode: async () => null,
+      makeCanvas: (width, height) => ({ width, height, getContext: () => g }) as unknown as HTMLCanvasElement });
+    const r = { id: "a", key: "a", w: 152, h: 130, scale: 1.35, sources: [], draw() {} };
+    atlas.sync([r], new Set(["a"]), 2.5 * dpr, 1); atlas.tick();
+    expect(atlas.lookup("a")?.tier).toBeCloseTo(2.5 * dpr * 1.35);
+    expect(atlas.isReady(r)).toBe(true);
+    expect(atlas.textureBytes()).toBeLessThanOrEqual(128 * 1024 * 1024);
+    expect(atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
+    atlas.dispose();
+  });
+
+  it("G0 큰 카드는 예산에 맞게 해상도를 낮추고 띠로 나눠 굽는다", () => {
+    const g = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {} };
+    const atlas = createCardAtlas({ physicalScale: true, now: () => 0,
+      uploader: { ensurePage() {}, upload() {}, deletePage() {} }, decode: async () => null,
+      makeCanvas: (width, height) => ({ width, height, getContext: () => g }) as unknown as HTMLCanvasElement });
+    const r = { id: "large", key: "v1", w: 2000, h: 8000, sources: [], draw() {} };
+    atlas.sync([r], new Set([r.id]), 5, 1);
+    for (let i = 0; i < 10 && !atlas.isReady(r); i++) atlas.tick();
+    expect(atlas.isReady(r)).toBe(true); expect(atlas.lookup(r.id)?.tier).toBeCloseTo(4096 / 8000);
+    expect(atlas.textureBytes()).toBeLessThanOrEqual(128 * 1024 * 1024);
+    expect(atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
+    atlas.dispose();
+  });
+
   it("축소 하한이 있는 이름표는 기기 배율까지 반영해 굽는다", () => {
-    const h = harness(), request = { ...h.request("page"), minScreenScale: .75 };
+    const h = harness(), request = { ...h.request("page"), minScreenScale: .75, scale: 1.35 };
     h.atlas.sync([request], new Set([request.id]), .2, 1, 2);
-    h.atlas.tick(); expect(h.atlas.lookup(request.id)?.tier).toBe(1.5);
+    h.atlas.tick(); expect(h.atlas.lookup(request.id)?.tier).toBeCloseTo(1.5 * 1.35);
+    expect(h.atlas.isReady(request)).toBe(true);
+    expect(h.atlas.isReady({ ...request, minScreenScale: 1 })).toBe(false);
     h.atlas.sync([request], new Set([request.id]), 2.36, 1, 2);
-    h.atlas.tick(); expect(h.atlas.lookup(request.id)?.tier).toBe(2.36);
+    h.atlas.tick(); expect(h.atlas.lookup(request.id)?.tier).toBe(2.5); // 기존 판 상한은 유지
   });
   it("그릴 수 없는 그림(undrawable)은 지금 작업일 때만 onUndrawable 로 알리고 그림 없이 굽는다 — 취소된 작업의 늦은 결과는 버린다", async () => {
     const onUndrawable = vi.fn();
@@ -584,7 +656,176 @@ const scene = (): GpuScene => ({
   rects: [], dots: [], quads: [],
 });
 
+it("선택 미리보기는 소유 조각까지 순서를 바꾸고 표시만 부분 쓰며 해제하면 복원한다", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  s.lines = [];
+  s.cards = ["a", "b", "c"].map((id, z) => ({ ...s.cards[0], id, z,
+    previewBorder: { on: [1, 0, 1, 0.5] as [number, number, number, number], off: [1, 1, 1, 0.1] as [number, number, number, number] } }));
+  s.rects = [{ x: 0, y: 0, w: 50, h: 30, radius: 2, borderWidth: 1, fill: [0, 0, 0, 1], border: [1, 1, 1, 1], owner: "a" }];
+  renderer.setScene(s); renderer.draw(camera, () => null);
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  const drawn: number[] = []; let first = 0;
+  h.call("vertexAttribPointer").mockImplementation((location: number, _size: number, _type: number, _normalized: boolean, _stride: number, offset: number) => { if (location === 1) first = offset / 64; });
+  h.call("drawArraysInstanced").mockImplementation((_mode: number, _first: number, _count: number, instances: number) => {
+    for (let i = 0; i < instances; i++) drawn.push(first + i);
+  });
+  expect(renderer.setSelectionPreview(new Set(["a"]), new Set(), ["b", "c", "a"])).toBeGreaterThan(0);
+  renderer.draw(camera, () => null);
+  expect(drawn).toEqual([2, 3, 0, 1]); // a의 몸통과 소유 조각 모두 앞 카드 뒤로
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData").mock.calls.every(call => [1, 4].includes(call[2].length))).toBe(true);
+  expect(renderer.setSelectionPreview(new Set(["a"]), new Set(), ["b", "c", "a"])).toBe(0);
+  drawn.length = 0;
+  expect(renderer.setSelectionPreview(null, null, [])).toBeGreaterThan(0); renderer.draw(camera, () => null);
+  expect(drawn).toEqual([0, 1, 2, 3]); expect(h.call("bufferData")).not.toHaveBeenCalled();
+  renderer.destroy();
+});
+
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("Windows 끌기 표식은 몸통·소유 조각만 흐리고 숨김·선택·위치·UV 갱신 뒤에도 남는다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.cards[0].dim = true;
+    s.cards.push({ ...s.cards[0], id: "still", z: 2, dim: false });
+    s.rects.push({ owner: "a", under: true, x: -2, y: -2, w: 44, h: 24, radius: 2, fill: [0, 0, 0, .2], border: [0, 0, 0, 0], borderWidth: 0 });
+    s.quads.push({ id: "label", owner: "a", hideLow: true, x: 0, y: -20, w: 40, h: 16 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    expect(renderer.setResultExport(new Set(["a"]))).toBe(3);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[24, [4]], [88, [6]], [152, [5]]]);
+    renderer.setHidden(new Set(["a"])); renderer.setHidden(null);
+    renderer.setPositions(new Map([["a", { x: 100, y: 100 }]]));
+    renderer.setHovered("a", [1, 1, 1, .3]); renderer.setSelectionPreview(new Set(["a"]), new Set(), ["still", "a"]);
+    renderer.draw(camera, () => null);
+    expect(renderer.setResultExport(new Set(["a"]))).toBe(0);
+    h.call("bufferSubData").mockClear();
+    expect(renderer.setResultExport()).toBe(3);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[24, [0]], [88, [2]], [152, [1]]]);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+
+  it("100개 선·점 중 바뀐 구간만 올리며 멀리 떨어진 두 변경 사이를 쓰지 않는다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.lines = Array.from({ length: 100 }, (_, i) => ({ ...s.lines[0], points: new Float32Array([i * 40, 0, i * 40 + 20, 0]) }));
+    s.dots = Array.from({ length: 100 }, (_, i) => ({ x: i * 40, y: 0, r: 4, fill: [1, 1, 1, 1], border: [0, 0, 0, 1] }));
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    const lines = s.lines.map((line, i) => i === 42 || i === 88 ? { ...line, points: new Float32Array([i * 40, 10, i * 40 + 20, 0]) } : line);
+    const dots = s.dots.map((dot, i) => i === 42 ? { ...dot, y: 10 } : dot);
+    expect(renderer.setConnections(lines, dots)).toEqual({ lineUploads: 2, lineUploadBytes: 2 * 6 * 13 * 4, dotUploads: 1, dotUploadBytes: 16 * 4 });
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], call[2].byteLength])).toEqual([
+      [42 * 6 * 13 * 4, 6 * 13 * 4], [88 * 6 * 13 * 4, 6 * 13 * 4], [42 * 16 * 4, 16 * 4],
+    ]);
+    expect(renderer.setConnections(lines, dots)).toEqual({ lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 });
+    renderer.destroy();
+  });
+
+  it("테두리 없는 몸통의 선택 미리보기는 굵기 0을 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.cards[0] = { ...s.cards[0], borderWidth: 0, border: [0, 0, 0, 0], previewBorder: { on: [0, 0, 0, 0], off: [0, 0, 0, 0] } };
+    renderer.setScene(s); void h.gl.bufferSubData; h.call("bufferSubData").mockClear();
+    renderer.setSelectionPreview(new Set(["a"]), new Set(), ["a"]);
+    expect(h.call("bufferSubData").mock.calls.filter(call => call[1] === 5 * 4)).toEqual([]);
+    renderer.destroy();
+  });
+
+  it.each([false, true])("그룹 선택만 바꾸면 틀의 색·굵기만 쓰고 카드·접힌 면은 보존한다: collapsed=%s", collapsed => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.rects = [{ group: "g", x: -10, y: -20, w: 200, h: 100, radius: 8, borderWidth: 1,
+      fill: [0, 0, 0, collapsed ? .92 : .1], border: [1, 1, 1, .45],
+      previewBorder: { on: [1, .5, .5, 1], off: [1, 1, 1, .45] } }];
+    renderer.setScene(s);
+    void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    expect(renderer.setSelectionPreview(null, new Set(["g"]), [])).toBe(collapsed ? 2 : 3);
+    const writes = h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]]);
+    expect(writes).toContainEqual([5 * 4, [2]]);
+    expect(writes).toContainEqual([12 * 4, [1, .5, .5, 1]]);
+    expect(writes.map(write => write[0]).sort()).toEqual((collapsed ? [20, 48] : [20, 44, 48]).sort());
+    expect(renderer.setSelectionPreview(null, new Set(["g"]), [])).toBe(0);
+    h.call("bufferSubData").mockClear();
+    renderer.setGroups(new Map([["g", { x: 100, y: 120, w: 210, h: 110 }]]));
+    expect(renderer.setSelectionPreview(null, new Set(["g"]), [])).toBe(0);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[0, [100, 120, 210, 110]]]);
+    h.call("bufferSubData").mockClear();
+    expect(renderer.setSelectionPreview(null, new Set(), [])).toBe(collapsed ? 2 : 3);
+    expect(h.call("bufferSubData").mock.calls[0][2][0]).toBe(1);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+
+  it("연결선·끝점은 전용 버퍼만 쓰고 줄어듦·0·점선 누적 초기화와 그룹 틀 4칸 갱신을 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.rects.push({ group: "g", x: -10, y: -20, w: 200, h: 100, radius: 8, borderWidth: 1, fill: [0, 0, 0, .1], border: [1, 1, 1, .4] });
+    renderer.setScene(s);
+    const buffers = h.call("createBuffer").mock.results.map(result => result.value);
+    const uploads: { buffer: unknown; data: Float32Array }[] = [];
+    h.call("bufferData").mockImplementation((_target, data) => uploads.push({ buffer: h.call("bindBuffer").mock.calls.at(-1)![1], data: data.slice() }));
+    const line = { ...s.lines[0], points: new Float32Array([0, 0, 0, 0, 10, 0, 20, 0]) };
+    const dot = { x: 10, y: 0, r: 5, fill: [1, 1, 1, 1] as [number, number, number, number], border: [0, 0, 0, 1] as [number, number, number, number] };
+    const counts = renderer.setConnections([line, { ...line, points: new Float32Array([20, 0, 30, 0]) }], [dot, { ...dot, x: 20 }]);
+    expect(counts).toEqual({ lineUploads: 1, lineUploadBytes: 18 * 13 * 4, dotUploads: 1, dotUploadBytes: 2 * 16 * 4 });
+    expect(uploads.map(u => u.buffer)).toEqual([buffers[3], buffers[4]]);
+    expect([uploads[0].data[5], uploads[0].data[6 * 13 + 5], uploads[0].data[12 * 13 + 5]]).toEqual([0, 10, 0]);
+    const camera = { x: 0, y: 0, z: 1, dpr: 1, width: 800, height: 600 };
+    void h.gl.drawArrays; void h.gl.bufferSubData;
+    h.call("drawArrays").mockClear(); renderer.draw(camera, () => null);
+    expect(h.call("drawArrays").mock.calls.map(call => call[2])).toEqual([6, 18]);
+    renderer.setConnections([{ ...line, points: new Float32Array([0, 0, 10, 0]) }], [dot]);
+    h.call("drawArrays").mockClear(); renderer.draw(camera, () => null);
+    expect(h.call("drawArrays").mock.calls.map(call => call[2])).toEqual([6, 6]);
+    expect(renderer.setConnections([], [])).toEqual({ lineUploads: 1, lineUploadBytes: 0, dotUploads: 1, dotUploadBytes: 0 });
+    h.call("drawArrays").mockClear(); renderer.draw(camera, () => null);
+    expect(h.call("drawArrays").mock.calls.map(call => call[2])).toEqual([6]);
+    expect(renderer.setConnections([], []).lineUploads).toBe(0);
+    uploads.length = 0; h.call("bufferSubData").mockClear();
+    const moved = new Map([["g", { x: 100, y: 80, w: 300, h: 220 }]]);
+    expect(renderer.setGroups(moved)).toBe(1);
+    expect(h.call("bindBuffer").mock.calls.at(-1)![1]).toBe(buffers[1]);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[0, [100, 80, 300, 220]]]);
+    expect(renderer.setGroups(moved)).toBe(0); expect(uploads).toEqual([]);
+    renderer.setGroups(new Map([["g", { x: -10, y: -20, w: 200, h: 100 }]]));
+    expect([...h.call("bufferSubData").mock.calls.at(-1)![2]]).toEqual([-10, -20, 200, 100]);
+    renderer.destroy();
+  });
+  it("GPU 이동은 소유 조각 x/y만 쓰며 절대 좌표 반복·숨김·hover·앞 카드 순서를 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    const s = scene();
+    s.cards[0].border = [1, 1, 1, 0.1];
+    s.cards.push({ ...s.cards[0], id: "front", x: 12, y: 12, z: 2 });
+    s.rects.push({ owner: "a", x: -6, y: -5, w: 52, h: 32, radius: 4, borderWidth: 0, border: [0, 0, 0, 0], fill: [0, 0, 0, 0.2], under: true });
+    s.quads.push({ owner: "a", id: "label", x: 0, y: -20, w: 40, h: 12 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    const sub = h.call("bufferSubData"); h.call("bufferData").mockClear();
+    renderer.setHidden(new Set(["a"])); renderer.setHovered("a", [1, 1, 1, 0.3]); sub.mockClear();
+    expect(renderer.setPositions(new Map([["a", { x: 100, y: 60 }]]))).toBe(1);
+    expect(sub.mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[0, [94, 55]], [64, [100, 60]], [128, [100, 40]]]);
+    sub.mockClear(); expect(renderer.setPositions(new Map([["a", { x: 100, y: 60 }]]))).toBe(0);
+    expect(sub).not.toHaveBeenCalled();
+    for (let i = 0; i < 20; i++) renderer.setPositions(new Map([["a", { x: 100 + i / 10, y: 60 }]]));
+    sub.mockClear(); renderer.setPositions(new Map([["a", { x: 0, y: 0 }]]));
+    expect(sub.mock.calls.map(call => [...call[2]])).toEqual([[-6, -5], [0, 0], [0, -20]]);
+    sub.mockClear(); renderer.setHidden(null);
+    expect(sub.mock.calls.map(call => call[1] % 64)).toEqual([8, 8, 8]); // 크기만 복원
+    expect(h.call("bufferData")).not.toHaveBeenCalled(); renderer.destroy();
+  });
+
+  it("3차 GPU 올림 테두리는 색 4칸만 쓰고 같은 카드·선택 강조는 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    const s = scene(); s.cards[0].border = [1, 1, 1, 0.1];
+    s.cards.push({ ...s.cards[0], id: "selected", border: [1, 0, 0, 0.5], z: 2 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); const sub = h.call("bufferSubData"); sub.mockClear();
+    expect(renderer.setHovered("a", [0.7, 0.4, 1, 0.3])).toBe(true);
+    expect(sub).toHaveBeenCalledTimes(1); expect(sub.mock.calls[0][1]).toBe(12 * 4);
+    expect(sub.mock.calls[0][2]).toHaveLength(4);
+    expect(renderer.setHovered("a", [0.7, 0.4, 1, 0.3])).toBe(false); expect(sub).toHaveBeenCalledTimes(1);
+    renderer.setHovered("selected", [1, 0, 0, 0.3]); expect(sub).toHaveBeenCalledTimes(2); // 이전 카드 색 복원만
+    expect(sub.mock.calls[1][2][3]).toBeCloseTo(0.1);
+    expect(h.call("bufferData")).not.toHaveBeenCalled(); renderer.destroy();
+  });
+
   it("상자 밖 그림은 몸통 밑에 두고 이름표 축소 하한은 셰이더 자료로 넘긴다", () => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
     s.quads.push({ id: "shadow", owner: "a", under: true, x: -18, y: -18, w: 76, h: 60 },
@@ -593,6 +834,11 @@ describe("gpuRenderer (기록하는 GL)", () => {
     const data = h.call("bufferData").mock.calls[1][1] as Float32Array;
     expect(Array.from({ length: data.length / 16 }, (_, i) => data[i * 16])).toEqual([-18, 0, 0]);
     expect(data[2 * 16 + 7]).toBe(.75);
+    void h.gl.bufferSubData;
+    h.call("bufferSubData").mockClear();
+    s.cards[0].border = [1, 1, 1, .1]; renderer.setScene(s);
+    renderer.setHovered("a", [1, 1, 1, .3]);
+    expect(h.call("bufferSubData").mock.calls[0][1]).toBe((16 + 12) * 4); // 아래 그림이 아닌 몸통의 색
     const vertex = h.call("shaderSource").mock.calls.map(c => c[1]).find(s => s.includes("float scale = max(camera.x, style.w)"));
     expect(vertex).toContain("origin.y -= (box.w + 8.0) * (scale - camera.x)");
     renderer.destroy();
@@ -629,8 +875,8 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(h.call("drawArraysInstanced")).toHaveBeenCalled();
     renderer.destroy();
     expect(renderer.textureBytes()).toBe(0);
-    expect(h.call("deleteBuffer")).toHaveBeenCalledTimes(4);
-    expect(h.call("deleteVertexArray")).toHaveBeenCalledTimes(3);
+    expect(h.call("deleteBuffer")).toHaveBeenCalledTimes(5);
+    expect(h.call("deleteVertexArray")).toHaveBeenCalledTimes(4);
   });
 
   it("setHidden — 덧판 카드 한 장만 크기 0 으로 감추고 되살린다(버퍼 전체 다시 올림 없음)", () => {
@@ -653,6 +899,19 @@ describe("gpuRenderer (기록하는 GL)", () => {
     renderer.setHidden(null);
     expect(sub).toHaveBeenCalledTimes(1);
     expect([...(sub.mock.calls[0][2] as Float32Array)]).toEqual([30, 15]); // 원래 크기로 되살림
+  });
+
+  it("숨김 집합은 바뀐 카드만 갱신하고 모델 교체 뒤에도 다시 적용할 수 있다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    const s = scene(); s.cards.push({ ...s.cards[0], id: "b", x: 50, w: 30, h: 15, z: 2 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferSubData").mockClear(); h.call("bufferData").mockClear();
+    renderer.setHidden(new Set(["a", "b"])); expect(h.call("bufferSubData")).toHaveBeenCalledTimes(2);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    h.call("bufferSubData").mockClear(); renderer.setHidden(new Set(["b"]));
+    expect(h.call("bufferSubData")).toHaveBeenCalledTimes(1);
+    renderer.setScene(s); h.call("bufferSubData").mockClear(); renderer.setHidden(new Set(["b"]));
+    expect(h.call("bufferSubData")).toHaveBeenCalledTimes(1);
   });
 
   it("숨긴 카드 제외, 그룹·그룹 이름표→선→카드→포트 순서", () => {

@@ -3,30 +3,40 @@
 //  (docs/status/캔버스_GPU판설계_2026-11-11.md 계약 mode·transition·camera). jsdom 에는 WebGL 이 없다.
 //  본다: 켤 때 검사는 표본 30개·모두 유한해야 믿는다 · 검사 결과는 카메라가 쉬고 화면을 끌지 않을 때 알린다 ·
 //  렌더만 다시 해서(카메라 그대로) 알림이 와도 '조작 중'이 아니다 · 끝나면 컨텍스트를 놓는다.
-import { act, createRef, StrictMode, Suspense } from "react";
+import { act, createRef, StrictMode, Suspense, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
+import { UnifiedCards } from "../src/components/scene/UnifiedCards";
+import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
+import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
+  notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
+  setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setScene() {}, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
     destroy() { fx.destroyed++; },
-    ensurePage() {}, upload() {}, deletePage() {},
+    ensurePage() {}, upload: fx.upload, deletePage() {},
   }),
 }));
 vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
   atlasTier: (scale: number) => scale,
   createCardAtlas: (deps: { decode: (src: string, w: number, h: number) => Promise<unknown> }) => (fx.decode = deps.decode, {
-    sync() {}, tick: () => ({ uploadedPx: 0, pending: 0, baked: 0 }), lookup: () => ({ page: 0 }),
+    sync: fx.sync, tick: () => { fx.tick(); if (fx.notReady.size) fx.allocate(); return { uploadedPx: 0, pending: 0, baked: 0 }; }, lookup: () => ({ page: 0 }), isReady: (r: { id: string }) => { fx.ready(r.id); return !fx.notReady.has(r.id); },
     textureBytes: () => 0, cpuBytes: () => 0, cpuPeak: () => 0, reset() {}, dispose() {},
   }),
 }));
+vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
+  const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
+  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex) };
+});
 const { GpuBoard, imageSizeOf, decodeImage, useGpuBoardMode, UNDRAWABLE } = await import("../src/features/canvas/gpu/GpuBoard");
 const { lazyGpuBoard } = await import("../src/features/canvas/gpu/gpuMode");
 
@@ -49,6 +59,7 @@ beforeEach(() => {
   listeners = [];
   now = 1000;
   Object.assign(fx, { samples: Array(30).fill(2), destroyed: 0, draws: 0, timed: 0, hidden: [] });
+  fx.notReady.clear();
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -61,6 +72,7 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  delete window.__mvhubUnifiedProbe;
 });
 
 /** at 시각에 걸린 프레임을 돌리고, 검사 약속(마이크로태스크)을 푼다 */
@@ -84,6 +96,94 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
   return boardRef;
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
+
+it.each([1, 1.25, 1.5, 2])("축소 중에는 굽지 않고 쉰 뒤 하한 적용 전 화면 배율(51.3%% × 기기 배율 %s)을 넘긴다", async dpr => {
+  vi.stubGlobal("devicePixelRatio", dpr);
+  const before = { ...cam }, ref = createRef<HTMLDivElement>();
+  Object.assign(cam, { z: 1, x: 0, y: 0 });
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null} unified
+    boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  try {
+    await frameAt(2000);
+    fx.sync.mockClear(); fx.tick.mockClear(); fx.setScene.mockClear();
+    for (let step = 1; step <= 7; step++) {
+      now = 2000 + step * 50; cam.z = 1 / 1.1 ** step;
+      act(() => listeners.forEach(listener => listener(0)));
+      await frameAt(now);
+    }
+    await frameAt(2499);
+    expect(fx.sync).not.toHaveBeenCalled(); expect(fx.tick).not.toHaveBeenCalled();
+    await frameAt(2500);
+    expect(fx.sync).toHaveBeenCalledTimes(1);
+    expect(fx.sync.mock.calls[0].slice(2)).toEqual([cam.z * dpr, expect.any(Number), dpr]);
+    expect(fx.setScene).not.toHaveBeenCalled();
+    await frameAt(3500); expect(fx.sync).toHaveBeenCalledTimes(1);
+  } finally { Object.assign(cam, before); }
+});
+
+it("Windows 끌기 표식은 부분 표시만 바꾸고 모델이 바뀌어도 최신 대상을 다시 반영한다", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const render = (ids?: ReadonlySet<string>, m = model) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified
+    resultExportIds={ids} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  render(); await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  expensive.forEach(mock => mock.mockClear()); fx.setResultExport.mockClear();
+  const ids = new Set(["a"]); render(ids);
+  expect(fx.setResultExport).toHaveBeenLastCalledWith(ids);
+  expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
+  render(ids, { ...model });
+  expect(fx.setResultExport).toHaveBeenLastCalledWith(ids);
+  render(); expect(fx.setResultExport).toHaveBeenLastCalledWith(undefined);
+});
+
+it("화면 밖 카드를 끌어 넣으면 놓은 프레임 뒤 150ms 쉴 때 현재 위치로 한 번 굽기 준비한다", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const ref = createRef<HTMLDivElement>(); let moving = true;
+  const outside = { ...model, cards: [{ ...model.cards[0], x: 10000 }], requests: [{ id: "a", key: "a", w: 100, h: 100, sources: [], draw() {} }] };
+  const render = (x: number) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={outside} hiddenId={null} unified
+    positions={new Map([["a", { x, y: 0 }]])} bodyMoving={() => moving} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  try {
+    render(10000); await frameAt(2000); fx.sync.mockClear(); fx.setScene.mockClear();
+    render(0); await act(async () => vi.advanceTimersByTime(400));
+    expect(fx.sync).not.toHaveBeenCalled();
+    moving = false; act(() => window.dispatchEvent(new MouseEvent("mouseup")));
+    await act(async () => vi.advanceTimersByTime(149));
+    expect(fx.sync).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1)); await frameAt(2400);
+    expect(fx.sync).toHaveBeenCalledTimes(1); expect(fx.sync.mock.calls[0][1].has("a")).toBe(true);
+    expect(fx.setScene).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(500)); await frameAt(2900);
+    expect(fx.sync).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("범위 미리보기는 GPU 표시만 쓰고 장면·색인·아틀라스는 건드리지 않는다", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const preview = { current: null as null | ((cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]) => void) };
+  window.__mvhubUnifiedProbe = { liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] };
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null} unified
+    selectionPreviewRef={preview} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  expensive.forEach(mock => mock.mockClear()); fx.setSelectionPreview.mockClear();
+  act(() => { preview.current!(new Set(["a"]), new Set(["g"]), ["a"]); preview.current!(null, null, []); preview.current!(null, new Set(["g"]), []); });
+  expect(fx.setSelectionPreview).toHaveBeenCalledTimes(3);
+  expect(fx.setSelectionPreview).toHaveBeenLastCalledWith(null, new Set(["g"]), []);
+  expect(window.__mvhubUnifiedProbe?.selectionPreviewWrites).toBe(6);
+  expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
+});
+
+it("G0 교체 준비는 몸통뿐 아니라 딸린 최신 이름표 굽기도 확인한다", async () => {
+  const ref = createRef<HTMLDivElement>(), readyValues: boolean[] = [];
+  const request = (id: string) => ({ id, key: "latest", w: 100, h: 100, sources: [], draw() {} });
+  const m: GpuSceneModel = { ...model, requests: [request("a"), request("label:a")],
+    quads: [{ id: "label:a", owner: "a", x: 0, y: -20, w: 100, h: 20 }] };
+  fx.notReady.add("label:a");
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null}
+    unified hiddenIds={new Set(["a"])} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false}
+    onAtlasFrame={(_scene, _model, ready) => readyValues.push(ready("a"))} /></div>));
+  await frameAt(2000); expect(readyValues.at(-1)).toBe(false);
+});
 
 it("켤 때 검사 결과는 카메라가 150ms 쉰 뒤에야 알린다 — 검사 도중 시작한 이동 사이에 판을 바꾸지 않는다", async () => {
   const dispatch = vi.fn();
@@ -379,11 +479,11 @@ it("숨었다 돌아오면 프레임 간격 기준을 새로 잡는다 — 돌�
 describe("덧판 고르기(계약 overlay)", () => {
   const card = (id: string, x: number, y: number, z: number) => ({ id, x, y, w: 100, h: 100, radius: 12, border: [0, 0, 0, 0] as [number, number, number, number], borderWidth: 2, hidden: false, z });
   const modelOf = (...cards: ReturnType<typeof card>[]): GpuSceneModel => ({ ...model, cards });
-  function Board(p: { m: GpuSceneModel; hiddenId?: string | null; pinned?: boolean; onHover: (id: string | null) => void; boardRef: React.RefObject<HTMLDivElement | null> }) {
+  function Board(p: { m: GpuSceneModel; hiddenId?: string | null; hiddenIds?: ReadonlySet<string>; unified?: boolean; pinned?: boolean; onHover: (id: string | null) => void; boardRef: React.RefObject<HTMLDivElement | null> }) {
     return (
       <div className="scene-board" ref={p.boardRef}>
         <GpuBoard phase="gpu" token={1} sceneId="s" model={p.m} hiddenId={p.hiddenId ?? null} cameraSource={source} boardRef={p.boardRef}
-          dispatch={() => {}} onHover={p.onHover} overlayPinned={!!p.pinned} />
+          dispatch={() => {}} onHover={p.onHover} overlayPinned={!!p.pinned} unified={p.unified} hiddenIds={p.hiddenIds} />
       </div>
     );
   }
@@ -400,6 +500,16 @@ describe("덧판 고르기(계약 overlay)", () => {
   });
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => vi.useRealTimers());
+
+  it("G0은 머묾 타이머 없이 겹친 뒤 카드도 알리고, 숨김 집합을 같은 layout에서 그린다", () => {
+    const onHover = vi.fn(), ref = createRef<HTMLDivElement>();
+    const m = modelOf(card("a", 0, 0, 0), card("b", 50, 50, 1));
+    act(() => root.render(<Board m={m} unified onHover={onHover} boardRef={ref} />));
+    move(ref.current!, 20, 20); expect(onHover.mock.calls).toEqual([["a"]]);
+    const hidden = new Set(["a", "b"]), draws = fx.draws;
+    act(() => root.render(<Board m={m} unified hiddenIds={hidden} onHover={onHover} boardRef={ref} />));
+    expect(fx.hidden.at(-1)).toEqual(hidden); expect(fx.draws).toBe(draws + 1);
+  });
 
   it("마우스 아래 맨 앞 카드에 120ms 머물러야 고른다 — 빨리 지나가면 안 고른다", () => {
     const onHover = vi.fn();
@@ -634,4 +744,80 @@ it("본체를 켤 때 불러오기 — 실패하면(덩어리 404) 오류를 위
   await act(async () => { root.render(<Suspense fallback={null}><Loaded {...({ dispatch, token: 7 } as never)} /></Suspense>); });
   await act(async () => {});
   expect(seen).toEqual([expect.objectContaining({ token: 7 })]);
+});
+
+
+it("G0 숨김 30회 교체는 색인·전체 업로드·atlas sync/tick/allocate를 0회 호출한다", async () => {
+  const ref = createRef<HTMLDivElement>(), store = createUnifiedBoardStore();
+  const cards = Array.from({ length: 400 }, (_, i) => ({ ...model.cards[0], id: `cost-${i}`, x: (i % 20) * 320, y: Math.floor(i / 20) * 300, z: i }));
+  const m = { ...model, cards, requests: cards.map(c => ({ id: c.id, key: "v1", w: c.w, h: c.h, sources: [], draw() {} })) };
+  const onAtlasFrame = vi.fn();
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null}
+    unified unifiedStore={store} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} onAtlasFrame={onAtlasFrame} /></div>));
+  await frameAt(2000);
+  for (const mock of [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, fx.ready, onAtlasFrame, vi.mocked(buildHitIndex)]) mock.mockClear();
+  for (let i = 0; i < 30; i++) { act(() => store.publish(new Set([`cost-${i}`]))); await frameAt(2100 + i * 16); }
+  for (const mock of [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, onAtlasFrame, vi.mocked(buildHitIndex)]) expect(mock).not.toHaveBeenCalled();
+  expect(fx.ready).toHaveBeenCalledTimes(30); // 전체 400장 대신 이번에 올라온 한 장만
+  expect(fx.hidden.at(-1)).toEqual(new Set(["cost-29"]));
+});
+
+it.each([1, 50])("GPU %i장 몸통 이동: 시작·매 걸음·놓기·취소에 전체 갱신과 재굽기 0", async count => {
+  window.__mvhubUnifiedProbe = { liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] };
+  const ref = createRef<HTMLDivElement>(), hover = vi.fn();
+  const cards = Array.from({ length: 60 }, (_, i) => ({ ...model.cards[0], id: `m${i}`, x: i * 300, z: i }));
+  const m = { ...model, cards, requests: cards.map(c => ({ id: c.id, key: "v1", w: c.w, h: c.h, sources: [], draw() {} })) };
+  let moving = true;
+  const render = (positions: Map<string, { x: number; y: number }>) => act(() => root.render(<div ref={ref}>
+    <GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified positions={positions} bodyMoving={() => moving}
+      geometry={{ groups: new Map([["g", { ...positions.get("m0")!, w: 500, h: 200 }]]),
+        lines: [{ points: new Float32Array([positions.get("m0")!.x, 0, 300, 0]), color: [1, 1, 1, 1], width: 2, dash: 0 }],
+        dots: [{ x: positions.get("m0")!.x, y: 0, r: 5, fill: [1, 1, 1, 1], border: [0, 0, 0, 1] }] }}
+      boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={hover} overlayPinned={false} />
+  </div>));
+  const at = (dx: number) => new Map(cards.map((c, i) => [c.id, { x: c.x + (i < count ? dx : 0), y: c.y }]));
+  render(at(0)); await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  for (const [stage, dx] of [["start", 0], ["move", 110], ["move", 220], ["drop", 220], ["cancel", 0]] as const) {
+    expensive.forEach(mock => mock.mockClear()); fx.setPositions.mockClear(); fx.setGroups.mockClear(); fx.setConnections.mockClear();
+    render(at(dx)); await frameAt(now + 16);
+    for (const mock of expensive) expect(mock, stage).not.toHaveBeenCalled();
+    expect(fx.setPositions).toHaveBeenCalledWith(at(dx));
+    expect(fx.setGroups).toHaveBeenCalledWith(new Map([["g", { x: dx, y: 0, w: 500, h: 200 }]]));
+    expect(fx.setConnections.mock.calls[0][0][0].points[0]).toBe(dx);
+    expect(at(dx).get("m59")).toEqual({ x: 17700, y: 0 });
+  }
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ sceneUploads: 1, lineUploads: 6, lineUploadBytes: 6 * 312,
+    dotUploads: 6, dotUploadBytes: 6 * 64, groupWrites: 6 });
+  render(at(220)); moving = false;
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 230, clientY: 10 })));
+  expect(hover).toHaveBeenLastCalledWith("m0");
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 })));
+  expect(hover).toHaveBeenLastCalledWith(null);
+});
+
+
+it("준비 단계에서 굽기가 끝나도 GPU 진입 때 준비 계약을 받고, 같은 입력 DOM을 유지한 뒤 내린다", async () => {
+  let api: ReturnType<typeof useUnifiedBoard>;
+  const request = { id: "a", key: "latest", w: 100, h: 100, sources: [], draw() {} };
+  const m = { ...model, requests: [request] }, order = new Map([["a", 0]]), empty = new Set<string>();
+  const renderCard = (id: string) => <div key={id} data-id={id} className="scene-card"><input defaultValue="abc" /></div>;
+  function Harness({ phase, pin = false }: { phase: "preparing" | "gpu"; pin?: boolean }) {
+    const ref = useRef<HTMLDivElement>(null);
+    api = useUnifiedBoard({ enabled: phase === "gpu", sceneId: "s", model: m, boxes: m.cards, pinned: pin ? new Set(["a"]) : empty, boardRef: ref,
+      hit: () => null, blocked: () => false, popupOpen: () => false, startGeometry() {}, cancelGesture() {} });
+    return <div ref={ref}>
+      <GpuBoard phase={phase} token={1} sceneId="s" model={m} hiddenId={null} unified unifiedStore={api.store}
+        boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={api.hover} overlayPinned={false} onAtlasFrame={api.onAtlasFrame} />
+      <UnifiedCards store={api.store} enabled={phase === "gpu"} order={order} pinned={pin ? new Set(["a"]) : empty}
+        committed={api.committed} renderCard={renderCard} fallback={() => [renderCard("a")]} />
+    </div>;
+  }
+  act(() => root.render(<Harness phase="preparing" />)); await frameAt(2000);
+  const input = host.querySelector("input")!; act(() => input.focus());
+  act(() => root.render(<Harness phase="gpu" pin />)); await frameAt(2100);
+  expect(host.querySelector("input")).toBe(input); expect(document.activeElement).toBe(input);
+  // 유지 이유가 빠져도 준비 단계에 끝난 텍스처를 알고 있다.
+  act(() => { input.blur(); root.render(<Harness phase="gpu" />); }); await frameAt(2200);
+  expect(api!.ids.size).toBe(0); expect(host.querySelector("input")).toBeNull();
 });

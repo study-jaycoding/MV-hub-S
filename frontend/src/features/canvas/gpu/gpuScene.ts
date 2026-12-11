@@ -41,7 +41,7 @@ export function cardColor(card: SceneCard, listKind: string | null): string {
 }
 
 // ── 연결선 ─────────────────────────────────────────────────────────────────────────
-/** SVG path(M·L·C 만 — sceneEdges 의 edgePathXY·edgePathMerged·wireTracePath 가 내는 모양)를 점 목록으로 편다. */
+/** SVG path(M·L·C·Q — sceneEdges의 연결선·무선 짝)를 점 목록으로 편다. */
 export function flattenPath(d: string, segments = 16): number[] {
   const tok = d.replace(/,/g, " ").trim().split(/\s+/);
   const pts: number[] = [];
@@ -59,6 +59,13 @@ export function flattenPath(d: string, segments = 16): number[] {
         pts.push(u * u * u * cx + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3, u * u * u * cy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3);
       }
       cx = x3; cy = y3;
+    } else if (cmd === "Q") {
+      const x1 = num(), y1 = num(), x2 = num(), y2 = num();
+      for (let s = 1; s <= segments; s++) {
+        const t = s / segments, u = 1 - t;
+        pts.push(u * u * cx + 2 * u * t * x1 + t * t * x2, u * u * cy + 2 * u * t * y1 + t * t * y2);
+      }
+      cx = x2; cy = y2;
     } else break; // 모르는 명령 — 여기까지만(지금 만드는 path 에는 없다)
   }
   return pts;
@@ -188,7 +195,7 @@ function atOrigin(item: BoardItem): BoardItem {
 
 /** hideLow = 25% 이하 단순화(data-lod-low)에서 숨기는 조각 — 결과 수 배지·폴더 이름표·회색 끝 점. GPU 판이 그릴 때 거른다(모델을 다시 만들지 않게). */
 //  place = 그려 놓을 상자가 구운 크기와 다를 때(스포트라이트로 커진 카드의 조각) — 굽기는 w·h 그대로
-type TextQuad = { id: string; x: number; y: number; w: number; h: number; key: string; draw: AtlasRequest["draw"]; hideLow?: boolean; owner?: string; dim?: boolean;
+type TextQuad = { group?: string; id: string; x: number; y: number; w: number; h: number; key: string; draw: AtlasRequest["draw"]; hideLow?: boolean; owner?: string; dim?: boolean;
   place?: { x: number; y: number; w: number; h: number } };
 
 function measure(text: string, size: number, weight: number): number {
@@ -313,14 +320,15 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const gc = gv.color || ACCENT;
     rects.push({
       // .scene-group — 평소 면 10% + 테두리 1px 45%, 고름 = 밝힌 선 2px(1px + 외곽선 1px) + 면 14%(Jay 12-01)
-      x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 8,
+      group: gv.id, x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 8,
       fill: gv.collapsed ? [20 / 255, 22 / 255, 26 / 255, 0.92] : hexRgba(gc, gv.selected ? 0.14 : 0.1),
       border: gv.selected ? lighten(hexRgba(gc), 0.3) : hexRgba(gc, 0.45),
+      previewBorder: { on: lighten(hexRgba(gc), 0.3), off: hexRgba(gc, 0.45) },
       borderWidth: gv.selected ? 2 : 1,
       ...(gv.dim ? { dim: true } : null),
     });
     if (gv.collapsed) textQuads.push({
-      id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h, ...(gv.dim ? { dim: true } : null),
+      id: "group-folded:" + gv.id, group: gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h, ...(gv.dim ? { dim: true } : null),
       key: appearanceKey(["group-folded", gv.count, gv.w, gv.h]),
       // 오른쪽 끝 정렬 — 왼쪽은 안쪽 이름표 자리(Jay 12-11, DOM .scene-group-folded 와 같게)
       draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.textAlign = "right"; g.fillText(`카드 ${gv.count}장 접힘`, Math.max(1, gv.w - 20), gv.h / 2); },
@@ -356,6 +364,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
     const border: Rgba = noBorder ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
     cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: rules?.radius ?? (isHead || rules?.transparentBody ? 0 : card.kind === "set" ? 14 : 12), border, borderWidth: noBorder ? 0 : 2, hidden: false, z,
+      previewBorder: { on: noBorder ? [0, 0, 0, 0] : hexRgba(input.offServer.has(card.id) ? "#ff6b6b" : pc, SEL_RIM_ALPHA), off: noBorder ? [0, 0, 0, 0] : glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest },
       ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape, inputCounts: rules.inputCounts, ...(sel ? { renderBar: rules.renderBar } : {}) } : {}) });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;
@@ -489,6 +498,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         const fc = input.spot.color ?? ACCENT;
         if (!rules?.transparentBody && rules?.border !== "none") {
           inst.border = hexRgba(fc);
+          inst.previewBorder = { on: inst.border, off: inst.border };
           inst.borderWidth = 2;
           rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
           rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
@@ -510,16 +520,20 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
   for (const q of textQuads) {
     requests.push({ id: q.id, key: q.key, w: q.w, h: q.h, sources: [], draw: q.draw });
     const at = q.place ?? q;
-    quads.push({ id: q.id, x: at.x, y: at.y, w: at.w, h: at.h, ...(q.hideLow ? { hideLow: true } : null), ...(q.owner ? { owner: q.owner } : null), ...(q.dim ? { dim: true } : null) });
+    quads.push({ ...(q.group ? { group: q.group } : {}), id: q.id, x: at.x, y: at.y, w: at.w, h: at.h, ...(q.hideLow ? { hideLow: true } : null), ...(q.owner ? { owner: q.owner } : null), ...(q.dim ? { dim: true } : null) });
   }
 
+  return { requests, cards, ...buildGpuConnections(input), rects, quads, undrawable };
+}
+
+export function buildGpuConnections(input: Pick<GpuSceneInput, "lines" | "dots">) {
   const lines: GpuLine[] = input.lines.map(({ d, cls }) => {
     const st = edgeStyle(cls);
     return { points: new Float32Array(flattenPath(d)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
   });
   const dots: GpuDot[] = input.dots.map((p) => ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),
     ...(/\bidle\b/.test(p.cls) ? { hideLow: true } : null), ...(/\bspot-rest\b/.test(p.cls) ? { dim: true } : null) }));
-  return { requests, cards, lines, rects, dots, quads, undrawable };
+  return { lines, dots };
 }
 
 /** 스포트라이트 흐림(.spot-rest — grayscale + opacity .07)을 선 색에 — 모양은 셰이더 표식(dim)으로 같은 값을 낸다 */

@@ -14,9 +14,10 @@ import {
 } from "./sceneGroupSelection";
 import type { SceneCard, SceneGroup } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
-import { endSceneDragPointer, holdSceneDragPointer } from "./useSceneCardMove";
+import { endSceneDragPointer, holdSceneDragPointer, startSceneResultDrag, type SceneNativeResultDrag } from "./useSceneCardMove";
 
 interface UseSceneGroupMoveOptions {
+  nativeResultDrag?: SceneNativeResultDrag;
   cardsRef: { readonly current: SceneCard[] };
   groupsRef: { readonly current: SceneGroup[] };
   selectedGroupIdsRef: MutableRefObject<Set<string>>;
@@ -99,6 +100,8 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     let lastOffset = { x: Number.NaN, y: Number.NaN };
     let moved = false;
     let relocated = false;
+    let resultDrag: ReturnType<SceneNativeResultDrag["prepare"]> = null;
+    let exporting = false;
     let handle: CanvasMoveHandle;
 
     const move = (moveEvent: MouseEvent) => {
@@ -110,14 +113,22 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       }
       const latest = optionsRef.current;
       if (!moved) {
+        resultDrag = latest.nativeResultDrag?.prepare(memberIds.flatMap(id => cardsById.has(id) ? [cardsById.get(id)!] : [])) ?? null;
         // 카드 끌기의 '빠른 그리기'(SceneBoard 의 moveOrigins)는 여기서 켜지 않는다 — 그룹 머리로 끄는 멤버는 고르지 않은 카드가
         //  섞이는 길이고(그 그리기는 고른 카드에만 쓴다), 따로 잰 이득도 없다. 걸음마다 left/top 으로 옮긴다.
         latest.setDraggingIds(memberIds);
-        latest.setSelectedGroupIds(new Set(targetGroupIds));
+        latest.setSelectedGroupIds(previous => previous.size === targetGroupIds.length && targetGroupIds.every(id => previous.has(id)) ? previous : new Set(targetGroupIds));
         holdSceneDragPointer(latest.scrollRef.current); // 카드 끌기와 같다(useSceneCardMove)
       }
       moved = true;
       latest.scrollRef.current?.classList.add("dragging");
+      const box = latest.scrollRef.current?.getBoundingClientRect();
+      if (resultDrag && box && (moveEvent.clientX < box.left - 12 || moveEvent.clientX > box.right + 12
+        || moveEvent.clientY < box.top - 12 || moveEvent.clientY > box.bottom + 12)) {
+        exporting = true;
+        if (latest.nativeResultDrag && startSceneResultDrag(latest.nativeResultDrag, resultDrag, memberIds)) return;
+        exporting = false;
+      }
 
       const point = latest.toCanvas(moveEvent.clientX, moveEvent.clientY);
       const dx = point.x - startCanvas.x;
@@ -142,6 +153,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     };
 
     const cleanupDrag = (dropped: boolean, discarded = false) => {
+      if (!exporting) { resultDrag?.cancel(); optionsRef.current.nativeResultDrag?.hint([], false); }
       const latest = optionsRef.current;
       latest.scrollRef.current?.classList.remove("dragging");
       endSceneDragPointer((dropped || discarded) && moved, discarded);
@@ -164,7 +176,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     };
 
     // 그룹 선택과 카드 선택은 별개다 — 선택 밖 그룹을 새로 잡을 때만 카드 선택을 해제한다.
-    if (!keepCardSelection) current.setSelected(new Set());
+    if (!keepCardSelection) current.setSelected(previous => previous.size ? new Set() : previous);
     current.beginDrag(move, up, () => {
       cleanupDrag(false);
       handle.finish();

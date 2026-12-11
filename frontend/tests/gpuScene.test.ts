@@ -20,6 +20,18 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it.each(["head", "stroke", "transparent"])("테두리 없는 %s는 선택 미리보기에도 몸통 테두리가 없다", kind => {
+  const card = { ...text("a", 0), kind: kind === "transparent" ? "text" : kind } as SceneCard;
+  const opts = input({ cards: [{ card, w: 200, h: 120 }], boardDraw: { ...boardDraw, build: () => ({
+    id: "a", kind: "registered", cardKind: card.kind, x: 0, y: 0, w: 200, h: 120, appearance: null, sources: [], paint() {},
+    rules: kind === "stroke" ? { border: "none" } : kind === "transparent" ? { transparentBody: true } : {},
+  }) as never } });
+  const model = buildGpuScene(opts), selected = buildGpuScene({ ...opts, selected: new Set(["a"]) });
+  expect(model.cards[0].previewBorder!.on).toEqual(selected.cards[0].border);
+  expect(model.cards[0].previewBorder!.on[3]).toBe(0);
+  expect(selected.cards[0].borderWidth).toBe(0);
+});
+
 it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막대만 그린다", () => {
   const group = { id: "g", x: 100, y: 200, w: 300, h: 200, name: "그룹", count: 2, color: null, collapsed: false, selected: false };
   const model = buildGpuScene(input({ groups: [{ ...group, locked: true }] }));
@@ -129,6 +141,10 @@ describe("지원 판정", () => {
 });
 
 describe("연결선", () => {
+  it("무선 짝 Q 곡선도 끝과 가운데 굽힘을 그대로 편다", () => {
+    const points = flattenPath("M 0 0 Q 50 40 100 0", 2);
+    expect(points).toEqual([0, 0, 50, 20, 100, 0]);
+  });
   it("합쳐짐(m1·m2) path 를 펴면 양 끝과 곧은 줄 끝이 그대로다", () => {
     const pts = flattenPath(edgePathMerged(100, 50, 400, 250, true, true));
     expect(pts.slice(0, 4)).toEqual([100, 50, 100 + 28 / 3, 50]);
@@ -267,6 +283,7 @@ describe("필터 스포트라이트(Jay 12-03 시안 A · 1.35배+떠오름)", (
   it("맞는 카드는 필터 색 테두리 + 빛·그림자 + 가운데 기준 1.35배·위로 3px — 결과 수 배지도 같이 커지고 구운 크기는 그대로", () => {
     const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
     const g = m.cards.find((c) => c.id === "g")!;
+    expect(g.previewBorder).toEqual({ on: g.border, off: g.border });
     expect(g.dim).toBeFalsy();
     expect(g.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x45, 0x3a]);
     // 가운데 (200,150) 기준 — 폭 270·높이 135, 위로 3
