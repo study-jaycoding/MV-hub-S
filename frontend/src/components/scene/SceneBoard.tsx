@@ -934,6 +934,7 @@ export function SceneBoard({
     derivedBasis.current = { sceneId: cardsSceneId, cards, compared: cards, inputOrder };
   derivedBasis.current.compared = cards;
   const derivedCards = unifiedEnabled ? derivedBasis.current.cards : cards;
+  // 하나의 판에서는 좌표가 낡을 수 있다 — 위치·거리·포함 판정에는 현재 cardsById를 쓴다.
   const derivedCardsById = useMemo(() => unifiedEnabled
     ? new Map(derivedCards.map(card => [card.id, displayStrokeCard(card)] as const)) : cardsById,
   [unifiedEnabled, derivedCards, unifiedEnabled ? null : cardsById]);
@@ -4210,6 +4211,7 @@ export function SceneBoard({
     [collapsedMemberOf, edges, grayHidden, edgeRoles, refCardEdgeIds, genRefEdgeIds, collapsedBarById, cards, heightTick],
   );
   // 크기: heightTick·모양·미디어 비율, 포트: 내용·메타데이터·역할, 변환: spot. 위치만 이 키에서 제외한다.
+  // refParents는 포트 enabled/invalid에 영향 없음: bound 표시값은 이를 읽지 않고 unbound는 invalid 대상 아님(선 역할 변화는 edgeRoles로 반영).
   const edgeGeometryBasis = useMemo(() => unifiedEnabled ? {} : undefined, [derivedCards, visibleEdges, heightTick, edgeRoles,
     inEdges, inEdgesLaned, outEdges, unifiedEnabled, spot, displayMetadata, genData, canvasMediaRatios, cardShape, cardScale]);
   const previousGeometry = useRef<EdgeGeometry | undefined>(undefined);
