@@ -3,6 +3,8 @@ import { createUnifiedBoardStore, createUnifiedStack } from "./unifiedBoardStore
 import { flushSync } from "react-dom";
 import { STORAGE_KEYS } from "./storageKeys";
 import { claimUnifiedPress, focusUnifiedTarget, forwardUnifiedMouse, unifiedMark, unifiedMeasure, type UnifiedPress, type UnifiedProbe } from "./unifiedBoardInput";
+import type { UnifiedHit } from "./unifiedBoardGeometry";
+export type { UnifiedHit } from "./unifiedBoardGeometry";
 
 export function unifiedBoardEnabled(): boolean {
   try { return localStorage.getItem(STORAGE_KEYS.canvasUnifiedBoard) === "1"; } catch { return false; }
@@ -14,7 +16,6 @@ export interface UnifiedBox {
   paint?: readonly Pick<UnifiedBox, "x" | "y" | "w" | "h">[];
   hoverPaint?: readonly Pick<UnifiedBox, "x" | "y" | "w" | "h">[];
 }
-export interface UnifiedHit { id: string; part: "card" | "out" | "resize" }
 const HOVER_LIMIT = 8;
 const emptyStack: ReturnType<typeof createUnifiedStack> = Object.assign(() => new Set<string>(), { update() {} });
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every(id => b.has(id));
@@ -69,7 +70,7 @@ export function useUnifiedBoard(options: Options) {
     if (!o.enabled) return;
     const reasons = new Set(o.pinned);
     if (s.force) reasons.add(s.force);
-    if (s.press && !s.press.cancelled && !s.press.gpuBody) reasons.add(s.press.cardId);
+    if (s.press && s.hit?.part !== "edge" && !s.press.cancelled && !s.press.gpuBody) reasons.add(s.press.cardId);
     if (s.composition) reasons.add(s.composition);
     const focused = cardAt(document.activeElement);
     if (focused) reasons.add(focused);
@@ -167,7 +168,7 @@ export function useUnifiedBoard(options: Options) {
       if (state.current.press?.gpuBody || state.current.group) return;
       if (e.target instanceof Element && e.target.closest('.comfy-inside, [role="dialog"]')) return;
       const hit = latest.current.hit(e.clientX, e.clientY);
-      if (!hit || mountedRef.current.has(hit.id)) return;
+      if (!hit || hit.part === "edge" || mountedRef.current.has(hit.id)) return;
       state.current.hover = hit.id;
       state.current.force = hit.id;
       try { flushSync(reconcile); } finally { state.current.force = null; }
@@ -232,17 +233,29 @@ export function useUnifiedBoard(options: Options) {
       s.groupBlocked = !!(o.pinned.size || s.composition || s.scroll.size || o.popupOpen() || cardAt(document.activeElement));
       return;
     }
-    if (!o.enabled || e.button !== 0 || e.isPrimary === false || o.blocked() || !(e.target instanceof Element)
+    if (!o.enabled || (e.button !== 0 && e.button !== 2) || e.isPrimary === false || o.blocked() || !(e.target instanceof Element)
       || !o.boardRef.current?.contains(e.target) || e.target.closest('.comfy-inside, [data-comfy-enter], .scene-group-grab, .scene-group-resize, .scene-group-lock-shield, .scene-object-toolbar, .scene-tool-rail, .scene-minimap, [role="dialog"]')) return;
     const id = cardAt(e.target), hit = id ? { id, part: "card" as const } : o.hit(e.clientX, e.clientY);
     if (!hit) return;
+    if (e.button === 2) {
+      s.press = null; s.hit = null; s.moving.clear(); clearTimeout(s.releaseTimer);
+      if (hit.part !== "edge") {
+        s.popup = hit.id; s.hover = hit.id; s.force = hit.id;
+        try { flushSync(reconcile); } finally { s.force = null; }
+      }
+      return;
+    }
     clearTimeout(s.releaseTimer);
     const mark = `press-${s.generation}-${++s.sequence}`;
     unifiedMark(mark);
-    s.hit = hit; s.popup = hit.id; s.moving.clear();
+    s.hit = hit; s.popup = hit.part === "edge" ? null : hit.id; s.moving.clear();
     s.press = { cardId: hit.id, generation: s.generation, pointerId: e.pointerId, button: e.button, target: null, route: null,
       delivered: false, x: e.clientX, y: e.clientY, cancelled: false, clicked: false };
-    s.hover = hit.id;
+    s.hover = hit.part === "edge" ? null : hit.id;
+    if (hit.part === "edge") {
+      s.press.target = o.boardRef.current;
+      return;
+    }
     const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, e) : null;
     // 초점·팝업 등 독립 유지 이유가 없는 준비된 그림만 GPU로 옮긴다.
     if (targets?.length && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
@@ -325,14 +338,29 @@ export function useUnifiedBoard(options: Options) {
   const pointerUp = (e: ReactPointerEvent) => {
     if (!latest.current.enabled || !state.current.press || state.current.press.gpuBody || state.current.press.pointerId !== e.pointerId) return;
     const hit = latest.current.hit(e.clientX, e.clientY);
-    if (hit && !mountedRef.current.has(hit.id)) {
+    if (hit && hit.part !== "edge" && !mountedRef.current.has(hit.id)) {
       state.current.hover = hit.id;
       state.current.force = hit.id;
       try { flushSync(reconcile); } finally { state.current.force = null; }
     }
   };
 
-  return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click, cancel,
+  const contextMenu = (e: ReactMouseEvent): boolean => {
+    const o = latest.current, s = state.current;
+    if (!o.enabled || s.forwarding || o.blocked() || cardAt(e.target) || !(e.target instanceof Element)
+      || !o.boardRef.current?.contains(e.target) || e.target.closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, [class*="scene-group-"]')) return false;
+    const hit = o.hit(e.clientX, e.clientY);
+    if (!hit || hit.part === "edge") return false;
+    s.popup = hit.id; s.hover = hit.id; s.force = hit.id;
+    try { flushSync(reconcile); } finally { s.force = null; }
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    if (!(target instanceof HTMLElement) || cardAt(target) !== hit.id) return false;
+    e.preventDefault(); e.stopPropagation(); s.forwarding = true;
+    try { forwardUnifiedMouse(target, e.nativeEvent); } finally { s.forwarding = false; }
+    return true;
+  };
+
+  return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click, contextMenu, cancel,
     preview(order: readonly string[] | null) {
       const s = state.current, o = latest.current;
       s.previewOrder = order ? new Map(order.map((id, i) => [id, i])) : null;

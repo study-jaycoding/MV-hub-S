@@ -29,6 +29,7 @@ export interface GpuRenderer extends AtlasUploader {
   setScene(s: GpuScene): void;
   setSelectionPreview(cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]): number;
   setResultExport(ids?: ReadonlySet<string>): number;
+  setErasing(ids?: ReadonlySet<string>): number;
   setGroups(boxes: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>): number;
   setConnections(lines: GpuLine[], dots: GpuDot[]): { lineUploads: number; lineUploadBytes: number; dotUploads: number; dotUploadBytes: number };
   setPositions(positions: ReadonlyMap<string, { x: number; y: number }>): number;
@@ -95,7 +96,7 @@ void main() {
   if (textureIndex >= 0.0) origin = floor(origin * pixelScale + 0.5) / pixelScale;
   vec2 p = origin + local;
   dimmed = mod(floor(style.z / 2.0), 2.0);
-  resultOpacity = style.z >= 4.0 ? 0.4 : 1.0;
+  resultOpacity = (mod(floor(style.z / 4.0), 2.0) > 0.5 ? 0.4 : 1.0) * (style.z >= 8.0 ? 0.2 : 1.0);
   gl_Position = lowLod && mod(style.z, 2.0) > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
   texCoord = mix(uv.xy, uv.zw, unit);
   region = uv;
@@ -494,7 +495,19 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         let writes = 0;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         for (const [id, range] of cardRanges) for (let i = range.start; i < range.start + range.count; i++) {
-          const at = i * 16 + 6, flags = (shapeData[at] & 3) | (ids?.has(id) ? 4 : 0);
+          const at = i * 16 + 6, flags = (shapeData[at] & ~4) | (ids?.has(id) ? 4 : 0);
+          if (shapeData[at] === flags) continue;
+          shapeData[at] = flags;
+          g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;
+        }
+        return writes;
+      },
+      setErasing(ids) {
+        if (dead || contextLost) return 0;
+        let writes = 0;
+        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
+        for (const [id, range] of cardRanges) for (let i = range.start; i < range.start + range.count; i++) {
+          const at = i * 16 + 6, flags = (shapeData[at] & ~8) | (ids?.has(id) ? 8 : 0);
           if (shapeData[at] === flags) continue;
           shapeData[at] = flags;
           g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;

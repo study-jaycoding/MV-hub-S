@@ -14,11 +14,11 @@ import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
   notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
-  setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
+  setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setErasing: fx.setErasing, setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
@@ -134,6 +134,18 @@ it("Windows 끌기 표식은 부분 표시만 바꾸고 모델이 바뀌어도 �
   render(ids, { ...model });
   expect(fx.setResultExport).toHaveBeenLastCalledWith(ids);
   render(); expect(fx.setResultExport).toHaveBeenLastCalledWith(undefined);
+});
+
+it("지우개 예고·취소는 아틀라스·전체 업로드 없이 해당 표시만 바꾼다", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const render = (erasedIds?: ReadonlySet<string>) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null} unified
+    erasedIds={erasedIds} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  render(); await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  expensive.forEach(mock => mock.mockClear()); fx.setErasing.mockClear();
+  const ids = new Set(["a"]); render(ids); expect(fx.setErasing).toHaveBeenLastCalledWith(ids);
+  render(); expect(fx.setErasing).toHaveBeenLastCalledWith(undefined);
+  expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
 });
 
 it("화면 밖 카드를 끌어 넣으면 놓은 프레임 뒤 150ms 쉴 때 현재 위치로 한 번 굽기 준비한다", async () => {

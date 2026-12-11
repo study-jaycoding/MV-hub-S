@@ -95,6 +95,7 @@ export function edgeStyle(cls: string): LineStyle {
   if (has.has("bridge")) set("#8a8f98", 1.2, 0.6, [2, 6]);
   if (has.has("trace")) set("#ff4d5e", 3, 0.999, [8, 6]);
   if (has.has("invalid")) set("#fb7185", null, 1, [6, 5]);
+  if (has.has("rw-ghost")) set("#8a8f98", 1.4, 0.35, [3, 5]);
   return { color: hexRgba(color, opacity), width, dash, gap };
 }
 

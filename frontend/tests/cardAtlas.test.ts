@@ -682,6 +682,20 @@ it("선택 미리보기는 소유 조각까지 순서를 바꾸고 표시만 부
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("지우개 예고는 전체 업로드 없이 바뀐 카드만 흐리고 다른 임시 표식과 독립 복원한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    expect(renderer.setErasing(new Set(["a"]))).toBeGreaterThan(0);
+    expect(renderer.setErasing(new Set(["a"]))).toBe(0);
+    renderer.setResultExport(new Set(["a"]));
+    h.call("bufferSubData").mockClear();
+    renderer.setErasing();
+    expect(h.call("bufferSubData").mock.calls.every(call => (call[2][0] & 8) === 0 && (call[2][0] & 4) === 4)).toBe(true);
+    expect(renderer.setResultExport(new Set(["a"]))).toBe(0);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
   it("Windows 끌기 표식은 몸통·소유 조각만 흐리고 숨김·선택·위치·UV 갱신 뒤에도 남는다", () => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
     s.cards[0].dim = true;

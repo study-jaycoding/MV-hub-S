@@ -33,6 +33,7 @@ export type { CameraSource } from "./gpuMode";
 
 export interface GpuBoardProps {
   resultExportIds?: ReadonlySet<string>;
+  erasedIds?: ReadonlySet<string>;
   selectionPreviewRef?: { current: ((cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]) => void) | null };
   phase: Exclude<GpuPhase, "dom">;
   token: number;
@@ -402,6 +403,7 @@ export function GpuBoard(props: GpuBoardProps) {
     }
     s.renderer.setHidden(live.current.hiddenIds ?? hiddenId);
     s.renderer.setResultExport(live.current.resultExportIds);
+    s.renderer.setErasing(live.current.erasedIds);
     if (live.current.unified && s.hover.id) s.renderer.setHovered(s.hover.id, live.current.hoverColor?.(s.hover.id));
     s.renderer.setLowLod(s.lowLod);
   };
@@ -675,6 +677,11 @@ export function GpuBoard(props: GpuBoardProps) {
     if (st.current.renderer?.setResultExport(props.resultExportIds)) drawNow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.resultExportIds]);
+
+  useLayoutEffect(() => {
+    if (st.current.renderer?.setErasing(props.erasedIds)) drawNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.erasedIds]);
 
   useLayoutEffect(() => {
     const s = st.current;

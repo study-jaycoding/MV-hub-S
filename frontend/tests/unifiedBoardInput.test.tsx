@@ -8,7 +8,7 @@ let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
 let api: ReturnType<typeof useUnifiedBoard>;
 let control = "button", part: UnifiedHit["part"] = "card", popup = false;
 const model = {}, boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }];
-const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn(), body: vi.fn() };
+const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), menu: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn(), body: vi.fn() };
 function Board({ sceneId = "s", geometry = boxes, gpuBody = false, movingIds = ["a"], pinned = new Set<string>() }: { sceneId?: string; geometry?: UnifiedBox[]; gpuBody?: boolean; movingIds?: string[]; pinned?: Set<string> }) {
   const boardRef = useRef<HTMLDivElement>(null);
   api = useUnifiedBoard({ enabled: true, sceneId, model, boxes: geometry, pinned, boardRef,
@@ -19,8 +19,8 @@ function Board({ sceneId = "s", geometry = boxes, gpuBody = false, movingIds = [
   useLayoutEffect(api.committed, [liveIds]);
   return <div className="board" ref={boardRef} onPointerDownCapture={api.pointerDown} onPointerUpCapture={api.pointerUp}
     onMouseDownCapture={e => { if (!api.mouseDown(e)) calls.capture(); }}
-    onClickCapture={api.click} onDoubleClickCapture={api.click}>
-    {[...liveIds].map(id => <div className="scene-card" data-id={id} key={id}>
+    onClickCapture={api.click} onDoubleClickCapture={api.click} onContextMenuCapture={api.contextMenu}>
+    {[...liveIds].map(id => <div className="scene-card" data-id={id} key={id} onContextMenu={calls.menu}>
       {control === "button" ? <button onMouseDown={e => { calls.down(); e.stopPropagation(); }} onClick={calls.click} onDoubleClick={calls.dblclick}>Run</button>
         : <input defaultValue="한글 abc" onMouseDown={e => { calls.down(); e.stopPropagation(); }} onClick={calls.click} onDoubleClick={calls.dblclick} />}
     </div>)}
@@ -66,6 +66,21 @@ it("준비 뒤 브라우저가 실제 단추로 mousedown을 보내면 원래 �
   fire(board(), "pointerdown"); fire(target(), "mousedown"); fire(target(), "mouseup"); fire(target(), "click");
   expect(calls.capture).toHaveBeenCalledTimes(1); expect(calls.down).toHaveBeenCalledTimes(1); expect(calls.click).toHaveBeenCalledTimes(1);
   expect(window.__mvhubUnifiedProbe).toMatchObject({ native: 1, forwarded: 0, duplicates: 0 });
+});
+
+it.each([false, true])("차가운 우클릭은 선택·끌기 없이 메뉴 한 번(미리 pointerdown=%s)", pointer => {
+  if (pointer) fire(board(), "pointerdown", { button: 2, buttons: 2 });
+  fire(board(), "contextmenu", { button: 2, buttons: 0 });
+  expect(calls.menu).toHaveBeenCalledTimes(1);
+  expect(calls.down).not.toHaveBeenCalled(); expect(calls.geometry).not.toHaveBeenCalled(); expect(calls.body).not.toHaveBeenCalled();
+});
+
+it("GPU 선 누름은 카드 DOM을 붙이지 않고 공통 조작을 한 번 시작한다", () => {
+  part = "edge";
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(api.ids.size).toBe(0); expect(calls.geometry).toHaveBeenCalledTimes(1);
+  expect(calls.geometry.mock.calls[0][0]).toEqual({ id: "a", part: "edge" });
+  fire(board(), "mousedown"); expect(calls.geometry).toHaveBeenCalledTimes(1);
 });
 
 it("같은 누름이 다시 처리되면 검출하고 명령을 막는다", () => {

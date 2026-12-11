@@ -9,6 +9,7 @@ export function useSceneDrawing(options: {
   toCanvas: (x: number, y: number) => { x: number; y: number }; zoom: () => number;
   strokes: SceneCard[]; eligible: (id: string) => boolean; valid: () => boolean;
   element: (id: string) => HTMLElement | undefined;
+  previewErased?: (ids: ReadonlySet<string>) => void;
   hold: () => void; release: () => void; create: (card: SceneCard) => void; remove: (ids: string[]) => void;
 }) {
   const latest = useRef(options); latest.current = options;
@@ -28,6 +29,7 @@ export function useSceneDrawing(options: {
         const element = latest.current.element(card.id);
         touched.set(card.id, { element, opacity: element?.style.opacity ?? "" });
         if (element) element.style.opacity = "0.2";
+        latest.current.previewErased?.(new Set(touched.keys()));
       }
       previous = point;
     };
@@ -45,6 +47,7 @@ export function useSceneDrawing(options: {
       closed = true; cleanup.current = null;
       latest.current.pathRef.current?.removeAttribute("d");
       for (const { element, opacity } of touched.values()) if (element) element.style.opacity = opacity;
+      latest.current.previewErased?.(new Set());
       latest.current.release();
       if (!save || !valid()) return;
       if (settings.tool === "pen") {
