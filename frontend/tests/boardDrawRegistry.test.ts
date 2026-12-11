@@ -34,6 +34,15 @@ const input = (c = card, ctx = context): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", linkedPorts: () => "",
 });
 
+it("종류 모듈을 등록부보다 먼저 가져와도 초기화 순환이 없다", async () => {
+  vi.resetModules();
+  const io = await import("../src/lib/boardDraw/io");
+  expect(io.input.kind).toBe("input");
+  expect(io.output.kind).toBe("output");
+  vi.resetModules();
+  expect((await import("../src/lib/boardDraw/render")).render.kind).toBe("render");
+});
+
 it("한 종류를 등록하면 지원·그리기·소스·열쇠·투명 몸통·판정 경로가 함께 연결된다", () => {
   expect(buildGpuScene(input()).undrawable).toEqual([card.id]);
   dispose.push(registerBoardKind(fake));
@@ -73,13 +82,13 @@ it("그리기 등록은 React 없이 두고 UI 등록 한 줄로 측정 지문�
 
 it("등록 종류의 포트 방향·어긋남·색·이름표를 따른다", () => {
   dispose.push(registerBoardKind(defineBoardKind({
-    kind: "input", build: () => true, draw: () => {}, sources: () => [], appearance: () => true,
+    kind: "stroke", build: () => true, draw: () => {}, sources: () => [], appearance: () => true,
     rules: () => ({ color: "#123456", radius: 4, label: "Input", ports: [
       { side: "in", key: "text", dy: -10, color: "#ff0000", label: "Text" },
       { side: "out", enabled: false },
     ] }),
   })));
-  const c = { ...card, kind: "input" as const };
+  const c = { ...card, kind: "stroke" as const };
   const model = buildGpuScene(input(c));
   expect(model.cards[0].radius).toBe(4);
   expect(model.rects).toMatchObject([

@@ -115,6 +115,17 @@ it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기�
   } finally { off(); }
 });
 
+it.each(["render", "input", "output"])("%s hover는 GPU 그림을 남기고 저장하지 않는다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k4", 0, 0), kind }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  await act(async () => fixture.props?.onHover("k4"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 새 안내는 띄우지 않는다", async () => {
   let running = false;
   const off = registerBoardKind(defineBoardKind({ kind: "memo", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));

@@ -1,6 +1,9 @@
 import type { BoardBuildContext } from "../boardCanvasDraw";
 import type { SceneCard } from "../scenes";
 import type { BoardBox, BoardKindModule, RegisteredBoardItem } from "./types";
+import { render } from "./render";
+import { input, output } from "./io";
+export { defineBoardKind } from "./defineBoardKind";
 
 const legacyKinds = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 const kinds = new Set(legacyKinds);
@@ -13,19 +16,6 @@ export interface BoardKindRegistration {
 }
 const modules = new Map<string, BoardKindRegistration>();
 
-/** 자료형은 종류 파일 안에서 지키고, 공통 경로에는 그리기·열쇠·규칙만 넘긴다. */
-export function defineBoardKind<T>(module: BoardKindModule<T>): BoardKindRegistration {
-  return {
-    kind: module.kind, measurement: module.measurement, requiresDom: module.requiresDom,
-    build(card, box, context) {
-      const data = module.build(card, box, context);
-      if (data === null) return null;
-      return { ...box, kind: "registered", cardKind: module.kind,
-        appearance: module.appearance(data), sources: module.sources(data), rules: module.rules(data),
-        paint: (g, at, imageOf) => module.draw(g, data, at, imageOf) };
-    },
-  };
-}
 /** 아래 등록 목록에 한 줄 추가한다. 반환값은 격리 시험에서 등록을 되돌릴 때 쓴다. */
 export function registerBoardKind(module: BoardKindRegistration): () => void {
   if (kinds.has(module.kind)) throw new Error(`이미 등록한 GPU 종류: ${module.kind}`);
@@ -41,4 +31,6 @@ export const boardRequiresDom = (card: SceneCard, context: BoardBuildContext): b
 export const boardMeasureSignature = (card: SceneCard, context: BoardBuildContext): string | null =>
   modules.get(card.kind)?.measurement?.(card, context) ?? null;
 
-// 새 종류 등록: import 한 종류를 registerBoardKind(memo)처럼 한 줄씩 켠다. P0 에서는 추가하지 않는다.
+registerBoardKind(render);
+registerBoardKind(input);
+registerBoardKind(output);
