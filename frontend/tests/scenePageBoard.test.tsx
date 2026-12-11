@@ -50,7 +50,7 @@ it("페이지 카드 이름 옆 연필 → 그 자리 이름 칸 · Enter 로 �
   await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   expect(rename).toHaveBeenCalledExactlyOnceWith("page", "Shot A"); expect(host.querySelector(".scene-page-card-rename")).toBeNull();
 });
-it("page commands reject duplicate entrances and page connections and keep GPU disabled", () => {
+it("page commands reject duplicate entrances and page connections while GPU supports pages", () => {
   const empty = { cards: [], edges: [], groups: [] };
   const cmd = { type: "createPage" as const, id: "p", pageId: "page", position: { x: 13, y: 17 } };
   const first = applyCanvasEdit(empty, cmd, {})!;
@@ -58,7 +58,7 @@ it("page commands reject duplicate entrances and page connections and keep GPU d
   expect(applyCanvasEdit(first.snapshot, { ...cmd, id: "p2" }, {})).toBeNull();
   const text: SceneCard = { id: "text", kind: "text", x: 0, y: 0 };
   expect(canConnect(text, first.snapshot.cards[0])).toBe(false); expect(canConnect(first.snapshot.cards[0], text)).toBe(false);
-  expect(BOARD_KINDS.has("page")).toBe(false);
+  expect(BOARD_KINDS.has("page")).toBe(true);
 });
 it("copy and external clipboard paste omit page cards and every edge touching them", () => {
   const cards: SceneCard[] = [...parent.cards, { id: "t", kind: "text", text: "keep", x: 50, y: 20 }];
