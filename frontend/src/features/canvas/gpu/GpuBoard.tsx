@@ -231,6 +231,9 @@ export function GpuBoard(props: GpuBoardProps) {
     texPeak: 0,
     cpuPeak: 0,
     longFrames: [] as number[],
+    slowDrawFrames: [] as number[],
+    slowCheck: null as object | null,
+    slowCheckUntil: 0,
     longCandidates: [] as Array<{ from: number; to: number }>,
     loafOn: false,
     loafObs: null as PerformanceObserver | null,
@@ -337,7 +340,7 @@ export function GpuBoard(props: GpuBoardProps) {
 
   /** 긴 프레임 후보를 판정해 센다 — 간격에서 GPU 판과 무관한 일(저장·네트워크 응답 해석)의 시간을 덜고도 50ms 를 넘으면 센다(섞인 프레임의
    *  판 지연도 놓치지 않게). 2,060장 실측에서 이동 직후의 씬 저장(IndexedDB·응답 JSON 80~150ms)을 GPU 탓으로 세어 1배에서도 잠겼다(11-11 LoAF 진단).
-   *  LoAF 를 못 쓰는 브라우저는 후보를 그대로 센다. 기준에 닿아 잠그면 true. */
+   *  하나의 판은 LoAF가 누락하는 GC/작은 스크립트와 GPU 대기를 구별할 수 없어, draw 또는 GPU 재검사 근거도 요구한다. */
   const overlap = (c: { from: number; to: number }, e: { start: number; end: number }) => Math.max(0, Math.min(e.end, c.to) - Math.max(e.start, c.from));
   /** LoAF 보고 받기 — 관찰자 콜백과 판정 직전 takeRecords 가 같이 쓴다 */
   const collectLoaf = (entries: readonly PerformanceEntry[]) => {
@@ -379,8 +382,28 @@ export function GpuBoard(props: GpuBoardProps) {
     s.loaf = s.loaf.filter((x) => x.end >= keepFrom);
     s.timedOut = s.timedOut.filter((c) => now - c.to < 15_000);
   };
+  const confirmSlowGpu = (at: number) => {
+    const s = st.current, renderer = s.renderer;
+    if (!renderer || s.slowCheck) return;
+    const ticket = {}, generation = s.generation, { sceneId, token } = live.current;
+    s.slowCheck = ticket; s.longFrames = [];
+    const complete = (samples: number[]) => {
+      if (s.slowCheck !== ticket) return;
+      s.slowCheck = null; s.slowCheckUntil = performance.now();
+      const p = live.current;
+      if (s.failed || s.renderer !== renderer || s.generation !== generation || p.sceneId !== sceneId || p.token !== token || !p.unified || p.phase !== "gpu") return;
+      // 완료 통보 지연/질의 실패는 CPU 부하일 수도 있다. 유효한 GPU 표본 세 개가 모두 기준을 넘을 때만 잠근다.
+      if (s.slowCheckUntil - at <= LONG_FRAME_WINDOW_MS && samples.length === LONG_FRAME_LIMIT
+        && samples.every(ms => Number.isFinite(ms) && ms > LONG_FRAME_MS)) fail("slow-frames");
+    };
+    void renderer.timeGpu(LONG_FRAME_LIMIT).then(complete, () => complete([]));
+  };
   const judgeLongFrames = (now: number): boolean => {
     const s = st.current;
+    if (live.current.unified && live.current.phase !== "gpu") {
+      s.longCandidates = []; s.longFrames = []; s.slowDrawFrames = []; s.slowCheck = null;
+      return false;
+    }
     if (!s.longCandidates.length) return false;
     if (s.loafObs) {
       try { collectLoaf(s.loafObs.takeRecords()); } catch { /* 관찰자가 끊겼다 — 받은 것만으로 */ }
@@ -394,10 +417,20 @@ export function GpuBoard(props: GpuBoardProps) {
       // 그 간격과 실제로 겹친 시간만 던다(스크립트 구간 단위 — 두 간격에 걸친 일을 두 번 덜지 않는다, Codex 리뷰 2차)
       const unrelated = s.loaf.reduce((sum, e) => sum + overlap(c, e), 0);
       if (c.to - c.from - unrelated <= LONG_FRAME_MS) continue;
+      if (live.current.unified) {
+        if (s.drawSpans.reduce((sum, span) => sum + overlap(c, span), 0) > LONG_FRAME_MS) {
+          s.slowDrawFrames = s.slowDrawFrames.filter(t => c.to - t <= LONG_FRAME_WINDOW_MS);
+          s.slowDrawFrames.push(c.to);
+          if (s.slowDrawFrames.length >= LONG_FRAME_LIMIT) { fail("slow-frames"); return true; }
+        }
+        // 진단용 그리기/결과를 기다린 간격으로 재검사를 연쇄 실행하지 않는다.
+        if (s.slowCheck || c.from < s.slowCheckUntil) continue;
+      }
       if (!arrived) s.timedOut.push({ ...c, unrelated, late: 0 }); // 보고 없이 상한으로 센 후보 — 늦은 보고가 판정을 뒤집는지 본다
       s.longFrames = s.longFrames.filter((t) => c.to - t <= LONG_FRAME_WINDOW_MS);
       s.longFrames.push(c.to);
       if (s.longFrames.length >= LONG_FRAME_LIMIT) {
+        if (live.current.unified) { confirmSlowGpu(c.to); continue; }
         fail("slow-frames");
         return true;
       }
@@ -435,7 +468,7 @@ export function GpuBoard(props: GpuBoardProps) {
       return;
     }
     const c = camera();
-    const start = live.current.unified && s.loafOn ? performance.now() : null;
+    const start = live.current.unified ? performance.now() : null;
     s.renderer.draw(c, s.atlas.lookup);
     if (start !== null) {
       const end = performance.now();
@@ -609,6 +642,7 @@ export function GpuBoard(props: GpuBoardProps) {
       clearTimeout(s.lodTimer);
       clearTimeout(s.geometryTimer);
       s.atlas?.dispose();
+      s.slowCheck = null;
       renderer.destroy();
       s.atlas = null;
       s.renderer = null;
@@ -656,10 +690,14 @@ export function GpuBoard(props: GpuBoardProps) {
     if (s.sceneId === props.sceneId) return;
     s.sceneId = props.sceneId;
     s.generation += 1;
+    if (props.unified) {
+      s.slowCheck = null; s.slowCheckUntil = 0;
+      s.longFrames = []; s.slowDrawFrames = []; s.longCandidates = []; s.drawSpans = [];
+    }
     clearTimeout(s.geometryTimer); s.geometryPending = false;
     s.atlas?.reset(s.generation);
     s.synced.model = null;
-  }, [props.sceneId]);
+  }, [props.sceneId, props.unified]);
 
   // 그릴 모델 — 버퍼를 다시 채우고 아틀라스에 알린다(위치·선택이 바뀔 때만 불린다 — 카메라는 아니다). layout 단계에서 바로 그린다.
   useLayoutEffect(() => {

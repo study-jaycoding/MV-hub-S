@@ -1169,7 +1169,7 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(() => renderer.ensurePage(1, 1, 8193)).toThrow(/size unsupported/);
   });
 
-  it.each([false, true])("GPU 측정 timer=%s, 요청한 프레임 수만큼 결과 반환", async (timer) => {
+  it.each([false, true].flatMap(timer => [30, 3].map(frames => ({ timer, frames }))))("GPU 측정 timer=$timer, 요청한 $frames 프레임 수만큼 결과 반환", async ({ timer, frames }) => {
     const callbacks = new Map<number, FrameRequestCallback>();
     let id = 0;
     vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { callbacks.set(++id, fn); return id; });
@@ -1177,15 +1177,15 @@ describe("gpuRenderer (기록하는 GL)", () => {
     const h = fakeGl({ timer });
     const renderer = createGpuRenderer(h.canvas)!;
     renderer.setScene(scene()); renderer.draw(camera, () => null);
-    const result = renderer.timeGpu(30);
+    const result = renderer.timeGpu(frames);
     for (let i = 0; i < 40 && callbacks.size; i++) {
       const [key, fn] = [...callbacks][0]; callbacks.delete(key); fn(i * 16);
     }
     const times = await result;
-    expect(times).toHaveLength(30);
+    expect(times).toHaveLength(frames);
     expect(times.every(Number.isFinite)).toBe(true);
-    if (timer) expect(times).toEqual(Array(30).fill(2));
-    else expect(h.call("finish")).toHaveBeenCalledTimes(60);
+    if (timer) expect(times).toEqual(Array(frames).fill(2));
+    else expect(h.call("finish")).toHaveBeenCalledTimes(frames * 2);
     expect(callbacks.size).toBe(0);
   });
 

@@ -13,7 +13,7 @@ import { createSceneContentOffset } from "../src/lib/sceneViewport";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
-const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
+const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, timing: null as null | ((frames: number) => Promise<number[]>), destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
   notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(), setHovered: vi.fn(() => false),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
@@ -21,7 +21,7 @@ vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
     setErasing: fx.setErasing, setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: fx.setHovered, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw(camera: unknown) { fx.draws++; fx.camera(camera); },
-    timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
+    timeGpu(frames: number) { fx.timed++; return fx.timing?.(frames) ?? (fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples)); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
     destroy() { fx.destroyed++; },
     ensurePage() {}, upload: fx.upload, deletePage() {},
@@ -59,7 +59,7 @@ beforeEach(() => {
   frames = [];
   listeners = [];
   now = 1000;
-  Object.assign(fx, { samples: Array(30).fill(2), destroyed: 0, draws: 0, timed: 0, hidden: [] });
+  Object.assign(fx, { samples: Array(30).fill(2), timing: null, destroyed: 0, draws: 0, timed: 0, hidden: [] });
   fx.notReady.clear();
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal("cancelAnimationFrame", () => {});
@@ -412,6 +412,93 @@ describe("긴 프레임 까닭(LoAF)", () => {
   };
   const failures = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "failure");
 
+  it.each([false, true])("U10 scriptless CPU gaps with fast GPU: unified=%s", async unified => {
+    fx.samples = [2, 2, 2];
+    const dispatch = vi.fn(); mount(dispatch, "gpu", unified); await frameAt(1000);
+    await moveWithLongFrames([], 105);
+    expect(failures(dispatch)).toEqual(unified ? [] : [{ type: "failure", reason: "slow-frames" }]);
+    expect(fx.timed).toBe(unified ? 1 : 0);
+  });
+
+  it("U10 scriptless gaps with GPU delay still lock after three measured slow draws", async () => {
+    fx.samples = [65, 72, 61];
+    const dispatch = vi.fn(); mount(dispatch, "gpu", true); await frameAt(1000);
+    await moveWithLongFrames([], 105);
+    expect(failures(dispatch)).toEqual([{ type: "failure", reason: "slow-frames" }]);
+    expect(fx.timed).toBe(1);
+  });
+
+  it.each([new Error("timeout"), [2, 2], [65, NaN, 65], [65, -1, 65], [65, 2, 65]])("U10 failed or insufficient GPU evidence does not turn CPU gaps into a lock (%j)", async samples => {
+    fx.samples = samples;
+    const dispatch = vi.fn(); mount(dispatch, "gpu", true); await frameAt(1000);
+    await moveWithLongFrames([], 105);
+    expect(failures(dispatch)).toEqual([]); expect(fx.timed).toBe(1);
+  });
+
+  it.each(["unavailable", "missing-report"])("U10 CPU-only gaps stay unlocked when LoAF is %s", async reason => {
+    if (reason === "unavailable") vi.stubGlobal("PerformanceObserver", undefined);
+    fx.samples = [2, 2, 2];
+    const dispatch = vi.fn(); mount(dispatch, "gpu", true); await frameAt(1000);
+    for (let i = 0; i < 3; i++) await idbFrame("none", 105);
+    await idle(1500);
+    expect(failures(dispatch)).toEqual([]); expect(fx.timed).toBe(1);
+  });
+
+  it("U10 long draw still locks without LoAF or a GPU recheck", async () => {
+    vi.stubGlobal("PerformanceObserver", undefined);
+    const dispatch = vi.fn(); mount(dispatch, "gpu", true); await frameAt(1000);
+    cam.x += 10; act(() => listeners.forEach(l => l(0)));
+    for (let i = 0; i < 3; i++) {
+      await frameAt(now + 5);
+      fx.camera.mockImplementationOnce(() => { now += 55; });
+      cam.x += 10; act(() => listeners.forEach(l => l(0)));
+      await frameAt(now + 5);
+    }
+    expect(failures(dispatch)).toEqual([{ type: "failure", reason: "slow-frames" }]);
+    expect(fx.timed).toBe(0); cam.x = 0;
+  });
+
+  it("U10 a fast recheck does not disable later slow-GPU locking", async () => {
+    fx.samples = [2, 2, 2];
+    const dispatch = vi.fn(); mount(dispatch, "gpu", true); await frameAt(1000);
+    await moveWithLongFrames([], 105); expect(failures(dispatch)).toEqual([]);
+    fx.samples = [51, 51, 51];
+    await moveWithLongFrames([], 105);
+    expect(fx.timed).toBe(2); expect(failures(dispatch)).toEqual([{ type: "failure", reason: "slow-frames" }]);
+  });
+
+  it("U10 pending frame reports do not start a runtime probe after returning to preparation", async () => {
+    const dispatch = vi.fn(), boardRef = createRef<HTMLDivElement>();
+    const show = (phase: "gpu" | "preparing") => act(() => root.render(
+      <div ref={boardRef}><GpuBoard phase={phase} token={1} sceneId="s" model={model} hiddenId={null} cameraSource={source}
+        boardRef={boardRef} unified dispatch={dispatch} onHover={() => {}} overlayPinned={false} /></div>));
+    show("gpu"); await frameAt(1000);
+    for (let i = 0; i < 3; i++) await idbFrame("none", 105);
+    show("preparing"); await idle(1500);
+    expect(fx.timed).toBe(0); expect(failures(dispatch)).toEqual([]);
+  });
+
+  it.each(["current", "scene", "scene-roundtrip", "token", "disabled", "phase", "unmount", "expired"])("U10 one GPU recheck in flight ignores stale result: %s", async end => {
+    let resolve!: (ms: number[]) => void;
+    fx.timing = vi.fn(frames => { expect(frames).toBe(3); return new Promise(done => { resolve = done; }); });
+    const dispatch = vi.fn(), boardRef = createRef<HTMLDivElement>();
+    const show = (sceneId = "s", token = 1, unified = true, phase: "gpu" | "preparing" = "gpu") => act(() => root.render(
+      <div ref={boardRef}><GpuBoard phase={phase} token={token} sceneId={sceneId} model={model} hiddenId={null} cameraSource={source}
+        boardRef={boardRef} unified={unified} dispatch={dispatch} onHover={() => {}} overlayPinned={false} /></div>));
+    show(); await frameAt(1000);
+    await moveWithLongFrames([], 105); await moveWithLongFrames([], 105);
+    expect(fx.timed).toBe(1); expect(failures(dispatch)).toEqual([]);
+    if (end === "scene" || end === "scene-roundtrip") show("next");
+    if (end === "scene-roundtrip") show();
+    if (end === "token") show("s", 2);
+    if (end === "disabled") show("s", 1, false);
+    if (end === "phase") show("s", 1, true, "preparing");
+    if (end === "unmount") { act(() => root.unmount()); root = createRoot(host); }
+    if (end === "expired") now += 10001;
+    await act(async () => { resolve([65, 65, 65]); await Promise.resolve(); });
+    expect(failures(dispatch)).toEqual(end === "current" ? [{ type: "failure", reason: "slow-frames" }] : []);
+  });
+
   it.each([
     { invoker: "MessagePort.onmessage" },
     { invoker: "DIV.onwheel", invokerType: "event-listener" },
@@ -430,6 +517,7 @@ describe("긴 프레임 까닭(LoAF)", () => {
     { invoker: "MessagePort.onmessage", duration: 60, gap: 130 },
     { invoker: "DIV.onwheel", invokerType: "event-listener", duration: 30, gap: 85 },
   ])("U4 unified residual GPU delay still locks: $invoker/$gap", async ({ gap, ...script }) => {
+    fx.samples = [65, 65, 65]; // U10: 귀속 불명 간격은 실제 GPU 지연을 확인한 뒤 같은 잠금 결과.
     const dispatch = vi.fn();
     mount(dispatch, "gpu", true); await frameAt(1000);
     await moveWithLongFrames([script], gap);
@@ -459,6 +547,7 @@ describe("긴 프레임 까닭(LoAF)", () => {
   });
 
   it.each(["unavailable", "missing-report"])("U4 unified keeps conservative locking when LoAF is %s", async reason => {
+    fx.samples = [65, 65, 65]; // LoAF가 없어도 GPU 근거가 있으면 잠근다.
     if (reason === "unavailable") vi.stubGlobal("PerformanceObserver", undefined);
     const dispatch = vi.fn();
     mount(dispatch, "gpu", true); await frameAt(1000);
