@@ -10,7 +10,7 @@ import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
 import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
 import { createSceneContentOffset } from "../src/lib/sceneViewport";
-import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
+import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
@@ -36,7 +36,7 @@ vi.mock("../src/features/canvas/gpu/cardAtlas", () => ({
 }));
 vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
-  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex) };
+  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex), updateHitIndex: vi.fn(real.updateHitIndex) };
 });
 const { GpuBoard, imageSizeOf, decodeImage, useGpuBoardMode, UNDRAWABLE } = await import("../src/features/canvas/gpu/GpuBoard");
 const { lazyGpuBoard } = await import("../src/features/canvas/gpu/gpuMode");
@@ -97,6 +97,36 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
   return boardRef;
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
+
+it("U5 GPU hit index receives only one changed card from 2000 positions", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const many = { ...model, cards: Array.from({ length: 2000 }, (_, i) => ({ ...model.cards[0], id: String(i), x: i * 300 })) };
+  const positions = new Map(many.cards.map(box => [box.id, { x: box.x, y: box.y }]));
+  const render = (points: typeof positions) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={many} positions={points}
+    hiddenId={null} unified cameraSource={source} boardRef={ref} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  render(positions); await frameAt(2000); vi.mocked(updateHitIndex).mockClear();
+  render(new Map(positions).set("0", { x: 20, y: 40 }));
+  expect(vi.mocked(updateHitIndex).mock.calls.map(call => call[1].length)).toEqual([1]);
+  vi.mocked(updateHitIndex).mockClear(); render(positions);
+  expect(vi.mocked(updateHitIndex).mock.calls.map(call => call[1].length)).toEqual([1]);
+});
+
+it.each([false, true])("U5 held drag skips unified hover layout, then resumes (unified=%s)", async unified => {
+  const ref = createRef<HTMLDivElement>(), hover = vi.fn();
+  let held = true;
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null}
+    unified={unified} interacting={() => held} cameraSource={source} boardRef={ref}
+    dispatch={() => {}} onHover={hover} overlayPinned={false} /></div>));
+  await frameAt(2000);
+  const measure = vi.spyOn(ref.current!, "getBoundingClientRect"); measure.mockClear();
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
+  expect.soft(measure).toHaveBeenCalledTimes(unified ? 0 : 1);
+  if (unified) expect.soft(hover).not.toHaveBeenCalled();
+  held = false; measure.mockClear();
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true })));
+  expect(measure).toHaveBeenCalledTimes(1);
+  if (unified) expect(hover).toHaveBeenLastCalledWith("a");
+});
 
 it("U3 passed probe activation waits for camera rest, pan and marquee completion", async () => {
   const dispatch = vi.fn(), ref = createRef<HTMLDivElement>();

@@ -14,17 +14,29 @@ import { registerGpuMeasure } from "../src/features/canvas/api";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import { recorder } from "./boardDrawFixture";
 import { buildGpuConnections } from "../src/features/canvas/gpu/gpuScene";
-import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
+import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
 import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
+import type { UnifiedBox, UnifiedHit } from "../src/lib/useUnifiedBoard";
+import { comfyDisplayMetadataFor } from "../src/lib/comfyDisplayMetadata";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
-  props: null as null | GpuBoardProps }));
+  props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
+vi.mock("../src/lib/useUnifiedBoard", async original => {
+  const real = await original<typeof import("../src/lib/useUnifiedBoard")>();
+  return { ...real, useUnifiedBoard: (options: Parameters<typeof real.useUnifiedBoard>[0]) => {
+    fixture.boxes = options.boxes; fixture.hit = options.hit; return real.useUnifiedBoard(options);
+  } };
+});
+vi.mock("../src/lib/comfyDisplayMetadata", async original => {
+  const real = await original<typeof import("../src/lib/comfyDisplayMetadata")>();
+  return { ...real, comfyDisplayMetadataFor: vi.fn(real.comfyDisplayMetadataFor) };
+});
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => { fixture.renders++; return fixture.data; } }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuBoard")>();
@@ -53,7 +65,7 @@ vi.mock("../src/features/canvas/gpu/gpuScene", async original => {
 });
 vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
-  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex) };
+  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex), updateHitIndex: vi.fn(real.updateHitIndex) };
 });
 // GPU 판 본체는 canvas api 가 켤 때 불러온다(lazy) — 파일 첫 시험이 그 불러오기를 기다리지 않게 미리 불러 둔다
 beforeAll(async () => { await import("../src/features/canvas/gpu/GpuBoard"); });
@@ -120,6 +132,37 @@ const show = (cards: object[], id = "s1", extra: Partial<Scene> = {}) => act(asy
   root.render(<SceneBoard scene={{ ...sceneOf(cards, id), ...extra }} onChange={onChange} actionRef={actionRef as never} />);
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it("U5 2000-card drag retains untouched boxes and skips empty Comfy lookups", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ ...textCard(`u${i}`, i % 50 * 300, Math.floor(i / 50) * 200), kind: i % 3 === 2 ? "list" : "text" }));
+  await show(cards); await flush(); await atlasReady();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => board() });
+  await act(async () => fixture.props!.onHover("u0")); await flush();
+  const target = host.querySelector<HTMLElement>('.scene-card[data-id="u0"]')!;
+  expect(target).not.toBeNull();
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  await bodyEvent(window, "mousemove", { clientX: 85, clientY: 85 }); await flush();
+  const before = new Map(fixture.boxes.map(box => [box.id, box]));
+  const selection = actionRef.current!.selection();
+  fixture.builds.mockClear(); fixture.uploads.mockClear(); vi.mocked(comfyDisplayMetadataFor).mockClear(); vi.mocked(updateHitIndex).mockClear();
+  for (const clientX of [100, 115]) { await bodyEvent(window, "mousemove", { clientX, clientY: 85 }); await flush(); }
+  expect.soft(fixture.boxes.filter(box => box.id !== "u0").every(box => box === before.get(box.id))).toBe(true);
+  expect(fixture.boxes.find(box => box.id === "u0")).not.toBe(before.get("u0"));
+  fixture.hit!(30, 30);
+  expect.soft(vi.mocked(comfyDisplayMetadataFor).mock.calls.length).toBe(0);
+  expect(vi.mocked(updateHitIndex).mock.calls.every(call => call[1].length <= 1)).toBe(true);
+  expect(fixture.builds).not.toHaveBeenCalled(); expect(fixture.uploads).not.toHaveBeenCalled();
+  expect(host.querySelectorAll(".scene-card").length).toBeLessThan(10);
+  await bodyEvent(window, "mouseup", { clientX: 115, clientY: 85 }); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1);
+  const saved = onChange.mock.calls[0][0].cards;
+  expect(saved.filter((card: SceneCard, i: number) => card.x !== cards[i].x || card.y !== cards[i].y)).toHaveLength(1);
+  expect(saved[0]).toMatchObject({ x: 176, y: 110 });
+  expect(actionRef.current!.selection()).toEqual(selection);
+  await key("z", { ctrlKey: true }); await flush();
+  expect(fixture.props!.positions!.get("u0")).toEqual({ x: 0, y: 0 });
+});
 
 it.each(["drop", "shift", "ctrl", "blur", "Escape", "scene", "outside", "spot"])("400장 범위 선택 %s: DOM과 같은 카드·그룹, 미리보기 재구성 0·확정 최대 1", async ending => {
   const cards = Array.from({ length: 400 }, (_, i) => ({ ...textCard(`m${i}`, i % 20 * 220, Math.floor(i / 20) * 180), ...(i === 5 ? { genId: "highlight" } : {}) }));

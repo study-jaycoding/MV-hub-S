@@ -65,9 +65,10 @@ export function createUnifiedStack(boxes: readonly UnifiedBox[]) {
     return live;
   };
   return Object.assign(stack, { update(next: readonly UnifiedBox[]) {
-    if (next.every(box => byId.get(box.id) === box)) return;
-    updateHitIndex(index, next.map(box => ({ ...box, ...envelope([box, ...(box.hoverPaint ?? box.paint ?? [])]) })));
-    next.forEach(box => byId.set(box.id, box)); neighbors.clear();
+    const changed = next.filter(box => byId.get(box.id) !== box);
+    if (!changed.length) return;
+    updateHitIndex(index, changed.map(box => ({ ...box, ...envelope([box, ...(box.hoverPaint ?? box.paint ?? [])]) })));
+    changed.forEach(box => byId.set(box.id, box)); neighbors.clear();
   } });
 }
 

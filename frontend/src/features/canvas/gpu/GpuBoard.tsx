@@ -7,7 +7,7 @@ import type { UnifiedBoardStore } from "../../../lib/unifiedBoardStore";
 import type { RefObject } from "react";
 import { SCENE_LOD_PCT, type SceneCamera } from "../../../lib/sceneViewport";
 import { atlasTier, createCardAtlas, type CardAtlas } from "./cardAtlas";
-import { buildHitIndex, updateHitIndex, hitTop, isOccluded, type HitIndex, type HitBox } from "./gpuHit";
+import { buildHitIndex, updateHitIndex, hitPositionChanges, hitTop, isOccluded, type HitIndex, type HitBox } from "./gpuHit";
 import type { CameraSource, GpuModeEvent, GpuPhase } from "./gpuMode";
 import { createGpuRenderer, type GpuCamera, type GpuRenderer } from "./gpuRenderer";
 import type { GpuSceneModel } from "./gpuScene";
@@ -715,7 +715,7 @@ export function GpuBoard(props: GpuBoardProps) {
 
   useLayoutEffect(() => {
     const s = st.current;
-    if (s.hit) updateHitIndex(s.hit, props.model.cards.map(base => {
+    if (s.hit) updateHitIndex(s.hit, props.unified ? hitPositionChanges(s.hit, props.positions) : props.model.cards.map(base => {
       const point = props.positions?.get(base.id);
       return point ? { ...base, ...point, hitExtras: base.hitExtras?.map(extra => ({ ...extra,
         x: extra.x + point.x - base.x, y: extra.y + point.y - base.y })) } : base;
@@ -762,6 +762,7 @@ export function GpuBoard(props: GpuBoardProps) {
     };
     const onMove = (e: MouseEvent) => {
       if (!s.hit || live.current.bodyMoving?.()) return;
+      if (live.current.unified && live.current.interacting?.()) return;
       // 화면을 옮기는 동안(가운데 버튼 끌기·휠 직후)엔 덧판을 고르지 않는다 — 지나가는 카드마다 덧판이 뜨고 내려가 프레임을 먹었다
       //  화면 맞춤 미끄러짐 중도 같다 — 덧판 DOM 은 이미 목표 카메라에 있어 그림과 어긋난다
       if (!live.current.unified && (performance.now() - s.lastCameraAt < REST_MS || s.slide || board.hasAttribute("data-panning"))) {

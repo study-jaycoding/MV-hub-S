@@ -3,9 +3,15 @@ import { unifiedPorts, unifiedTargetAt, type UnifiedTarget } from "../src/lib/un
 import type { SceneCard } from "../src/lib/scenes";
 import { comfyInputPorts } from "../src/lib/sceneEdges";
 import { v3Fixture } from "./comfyDynamicFixture";
+import { comfyDisplayMetadataFor } from "../src/lib/comfyDisplayMetadata";
 
 const box: UnifiedTarget = { id: "a", x: 100, y: 100, w: 200, h: 100, z: 0, scale: 1, ports: [], tableSelected: false, resizable: true, locked: false };
 const laneDelta = (lane: string) => ({ model: -30, ref: -10, text: 10, set: 30 })[lane] ?? 0;
+it.each(["text", "list", "generation", "comfy"])("U5 %s without Comfy config has identical ports without metadata lookup", kind => {
+  const card = { id: "a", kind, h: 130 } as SceneCard;
+  expect(comfyDisplayMetadataFor(undefined)).toEqual({});
+  expect(unifiedPorts(card, box, 1, 24, laneDelta)).toEqual(unifiedPorts(card, box, 1, 24, laneDelta, comfyDisplayMetadataFor(undefined)));
+});
 it.each(["model", "ref", "text", "set"])("GPU 입력 역할 %s와 바깥 포트", lane => {
   const ports = unifiedPorts({ id: "a", kind: "generation" } as SceneCard, box, 1, 24, laneDelta);
   expect(unifiedTargetAt([{ ...box, ports }], 76, 150 + laneDelta(lane))).toMatchObject({ id: "a", part: "in", role: lane });

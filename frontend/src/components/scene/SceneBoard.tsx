@@ -1,7 +1,7 @@
 import { unifiedCardBox } from "../../lib/unifiedBoardStore";
 import { unifiedPorts, unifiedTargetAt, unifiedEdgesAt } from "../../lib/unifiedBoardGeometry";
 import { UnifiedCards } from "./UnifiedCards";
-import { useUnifiedBoard, unifiedBoardEnabled, type UnifiedHit } from "../../lib/useUnifiedBoard";
+import { useUnifiedBoard, unifiedBoardEnabled, type UnifiedHit, type UnifiedBox } from "../../lib/useUnifiedBoard";
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
 import { isSceneTrashed } from "../../lib/sceneTrash";
 import { TableCard, TablePlacementPreview, type TableGhost } from "./cards/TableCard";
@@ -198,7 +198,7 @@ import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
 import { buildGpuScene, buildGpuConnections, flattenPath, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, SPOT_LIFT, spotlightPoint, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
-import { buildHitIndex, updateHitIndex, queryRect, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
+import { buildHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
 import { isComfyRunning } from "../../lib/sceneComfyRunningStore";
 import { buildSceneNodePreview } from "../../lib/sceneKeep";
 import { flushSync } from "react-dom";
@@ -4457,7 +4457,7 @@ export function SceneBoard({
   /** GPU 단계의 읽기 동작 — 화면 좌표 아래 맨 앞 카드(그리는 쌓임과 같은 순서)의 크게 보기·정보. 덧판이 아직 안 떴거나 가려진 카드용. */
   /** 화면 좌표 아래 맨 앞 GPU 카드 — 그리는 쌓임 순서와 같다. covered = 그 카드보다 앞의 카드가 겹친다(덧판을 안 띄우는 카드) */
   const gpuHitIndex = useMemo(() => buildHitIndex((gpuModel?.cards ?? []).map(box => ({ ...box }))), [gpuModel]);
-  updateHitIndex(gpuHitIndex, (gpuModel?.cards ?? []).map(box => {
+  updateHitIndex(gpuHitIndex, unifiedEnabled ? hitPositionChanges(gpuHitIndex, gpuPositions) : (gpuModel?.cards ?? []).map(box => {
     const point = gpuPositions?.get(box.id);
     return point ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
       x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : box;
@@ -4575,7 +4575,7 @@ export function SceneBoard({
   }, [gpuView, unifiedView, gpuOverlayPinned, onGpuHover]);
 
   // 그림이 없거나 실행 중인 종류는 같은 산 카드로 둔다.
-  const unifiedBoxes = useMemo(() => {
+  const unifiedBaseBoxes = useMemo(() => {
     if (!unifiedView) return [];
     const drawn = new Map(gpuModel?.cards.map(card => [card.id, card]));
     const fragments = new Map<string, { x: number; y: number; w: number; h: number }[]>();
@@ -4583,18 +4583,34 @@ export function SceneBoard({
       const list = fragments.get(part.owner) ?? []; list.push(part); fragments.set(part.owner, list);
     }
     const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : selected.has(card.id) ? 2 : variantIds(card).some(isRecentlyDone) ? 1 : 0;
-    return [...visibleCards].sort((a, b) => rank(a) - rank(b)).map((card, z) => {
+    return [...gpuAppearance.visible].sort((a, b) => rank(a) - rank(b)).map((card, z) => {
       const original = drawn.get(card.id);
-      const point = gpuPositions?.get(card.id);
-      const box = original && point ? { ...original, ...point } : original ?? { id: card.id, x: card.x, y: card.y, w: widthOf(card), h: heightOf(card), z };
-      const scale = box.w / widthOf(card), ports = unifiedPorts(displayCardsById.get(card.id) ?? card, box, scale, PORT_GAP, laneDelta, comfyDisplayMetadataFor(card.comfyCfg?.content));
+      const box = original ?? { id: card.id, x: card.x, y: card.y, w: widthOf(card), h: heightOf(card), z };
+      const scale = box.w / widthOf(card), ports = unifiedPorts(displayCardsById.get(card.id) ?? card, box, scale, PORT_GAP, laneDelta, card.comfyCfg ? comfyDisplayMetadataFor(card.comfyCfg.content) : undefined);
       return unifiedCardBox(box, { scale, ports, selected: selected.has(card.id),
         shadow: !["head", "stroke"].includes(card.kind),
         glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
         fragments: (fragments.get(card.id) ?? []).map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
     });
-  }, [unifiedView, gpuModel, gpuPositions, visibleCards, selected, spot, heightTick]);
-  const unifiedOrder = useMemo(() => new Map(visibleCards.map((card, i) => [card.id, i])), [visibleCards]);
+    // 위치는 아래에서 옮긴다. 내용·측정·Comfy 입력 설명이 바뀌면 포트/그림 범위를 다시 만든다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unifiedView, gpuModel, gpuAppearance, selected, spot, heightTick, metadataRevision, displayRevision, metadataScope]);
+  const unifiedBoxCache = useRef({ base: unifiedBaseBoxes, boxes: unifiedBaseBoxes });
+  const unifiedBoxes = useMemo(() => {
+    const previous = unifiedBoxCache.current.base === unifiedBaseBoxes ? unifiedBoxCache.current.boxes : unifiedBaseBoxes;
+    const boxes = unifiedBaseBoxes.map((base, i) => {
+      const point = gpuPositions?.get(base.id) ?? cardsById.get(base.id) ?? base;
+      if (previous[i].x === point.x && previous[i].y === point.y) return previous[i];
+      if (base.x === point.x && base.y === point.y) return base;
+      const dx = point.x - base.x, dy = point.y - base.y;
+      const shift = (parts: UnifiedBox["paint"]) => parts?.map(part => ({ ...part, x: part.x + dx, y: part.y + dy }));
+      return { ...base, x: point.x, y: point.y, surface: shift(base.surface), paint: shift(base.paint), hoverPaint: shift(base.hoverPaint) };
+    });
+    unifiedBoxCache.current = { base: unifiedBaseBoxes, boxes };
+    return boxes;
+  }, [unifiedBaseBoxes, gpuPositions, cardsById]);
+  const unifiedOrderCards = unifiedView ? gpuAppearance.visible : visibleCards;
+  const unifiedOrder = useMemo(() => new Map(unifiedOrderCards.map((card, i) => [card.id, i])), [unifiedOrderCards]);
   const unifiedPinned = new Set<string>();
   if (gpuResizeId) unifiedPinned.add(gpuResizeId);
   if (unifiedView) {
@@ -4624,7 +4640,7 @@ export function SceneBoard({
       const card = currentCards.get(box.id);
       if (!card) return [];
       const scale = box.w / widthOf(card);
-      return [{ ...box, scale, z: ranks.get(box.id) ?? box.z, ports: unifiedPorts(displayCardsById.get(card.id) ?? card, box, scale, PORT_GAP, laneDelta, comfyDisplayMetadataFor(card.comfyCfg?.content)),
+      return [{ ...box, scale, z: ranks.get(box.id) ?? box.z, ports: unifiedPorts(displayCardsById.get(card.id) ?? card, box, scale, PORT_GAP, laneDelta, card.comfyCfg ? comfyDisplayMetadataFor(card.comfyCfg.content) : undefined),
         tableSelected: card.kind === "table" && !card.locked && selectedRef.current.size === 1 && selectedRef.current.has(card.id),
         resizable: !isLockedNote(card) && !["reference", "head", "stroke", "input", "output", "table"].includes(card.kind), locked: lockedCardIds.has(card.id) }];
     });

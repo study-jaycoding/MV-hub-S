@@ -1,9 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { buildHitIndex, updateHitIndex, hitTop, isOccluded, queryRect, type HitBox } from "../src/features/canvas/gpu/gpuHit";
+import { buildHitIndex, updateHitIndex, hitPositionChanges, hitTop, isOccluded, queryRect, type HitBox } from "../src/features/canvas/gpu/gpuHit";
 
 const box = (id: string, x = 0, y = 0, z = 0, w = 100, h = 100): HitBox => ({ id, x, y, z, w, h });
 
 describe("GPU 공간 색인", () => {
+  it("U5 full position maps produce only moved boxes, including extras and return to origin", () => {
+    const grid = Array.from({ length: 2000 }, (_, i) => ({ ...box(String(i), i * 300), hitExtras: [{ x: i * 300, y: -40, w: 40, h: 20 }] }));
+    const ix = buildHitIndex(grid);
+    const positions = new Map(grid.map(item => [item.id, { x: item.x, y: item.y }]));
+    expect(hitPositionChanges(ix, positions)).toEqual([]);
+    positions.set("1", { x: 1300, y: 200 }); positions.set("missing", { x: 1, y: 2 });
+    const changes = hitPositionChanges(ix, positions);
+    expect(changes).toHaveLength(1); expect(changes[0].hitExtras).toEqual([{ x: 1300, y: 160, w: 40, h: 20 }]);
+    updateHitIndex(ix, changes);
+    expect(hitTop(ix, 1310, 165)?.id).toBe("1"); expect(hitTop(ix, 310, -35)).toBeNull();
+    expect(hitPositionChanges(ix, positions)).toEqual([]);
+    positions.set("1", { x: 300, y: 0 }); updateHitIndex(ix, hitPositionChanges(ix, positions));
+    expect(hitTop(ix, 310, -35)?.id).toBe("1"); expect(hitTop(ix, 1310, 165)).toBeNull();
+  });
   it("현재 기하의 칸만 갱신하며 옛 자리·추가 영역·큰 상자·원래 겹침 순서를 지킨다", () => {
     const a = box("a"), b = box("b", 0, 0, 1);
     const ix = buildHitIndex([a, b]);

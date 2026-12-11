@@ -4,13 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { reconcileUnifiedCards, unifiedBoardEnabled, unifiedStack, useUnifiedBoard, type UnifiedBox } from "../src/lib/useUnifiedBoard";
 import { createUnifiedStack, unifiedCardBox } from "../src/lib/unifiedBoardStore";
-import { buildHitIndex, queryRect } from "../src/features/canvas/gpu/gpuHit";
+import { buildHitIndex, updateHitIndex, queryRect } from "../src/features/canvas/gpu/gpuHit";
 import { comfyCardRunning, comfyRunningScope, setComfyRunning } from "../src/lib/sceneComfyRunningStore";
 import type { SceneCard } from "../src/lib/scenes";
 
 vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
-  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex), queryRect: vi.fn(real.queryRect) };
+  return { ...real, buildHitIndex: vi.fn(real.buildHitIndex), updateHitIndex: vi.fn(real.updateHitIndex), queryRect: vi.fn(real.queryRect) };
 });
 
 const boxes: UnifiedBox[] = [
@@ -140,6 +140,20 @@ it("400장 중 바뀐 카드 이웃만 조회하고 유지·왕복 때 색인과
   expect(stack(new Set(["0", "1"]))).toEqual(new Set(["0", "1"]));
   expect(stack(new Set(["0"]))).toEqual(new Set(["0"]));
   expect(buildHitIndex).not.toHaveBeenCalled(); expect(queryRect).toHaveBeenCalledTimes(2); expect(sort).not.toHaveBeenCalled();
+});
+
+it("U5 stack updates only the changed box and refreshes overlap in both directions", () => {
+  const grid = Array.from({ length: 2000 }, (_, i) => ({ id: String(i), x: i * 300, y: 0, w: 100, h: 100, z: i }));
+  const stack = createUnifiedStack(grid);
+  expect(stack(new Set(["0"]))).toEqual(new Set(["0"]));
+  const next = grid.map(box => box.id === "1" ? { ...box, x: 80 } : box);
+  vi.mocked(updateHitIndex).mockClear(); stack.update(next);
+  expect.soft(vi.mocked(updateHitIndex).mock.calls.map(call => call[1].length)).toEqual([1]);
+  expect(stack(new Set(["0"]))).toEqual(new Set(["0", "1"]));
+  stack.update(grid);
+  expect(stack(new Set(["0"]))).toEqual(new Set(["0"]));
+  vi.mocked(updateHitIndex).mockClear(); stack.update([...grid]);
+  expect(updateHitIndex).not.toHaveBeenCalled();
 });
 
 

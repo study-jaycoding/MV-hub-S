@@ -24,6 +24,18 @@ export interface HitIndex {
   readonly order: ReadonlyMap<HitBox, number>;
 }
 
+/** 전체 절대 위치 표에서 실제 이동만 고른다. 이름표/포트 등 추가 영역도 같은 양만큼 옮긴다. */
+export function hitPositionChanges(ix: HitIndex, positions?: ReadonlyMap<string, { x: number; y: number }>): HitBox[] {
+  const changed: HitBox[] = [];
+  if (positions) for (const [id, point] of positions) {
+    const box = ix.byId.get(id);
+    if (!box || (box.x === point.x && box.y === point.y)) continue;
+    const dx = point.x - box.x, dy = point.y - box.y;
+    changed.push({ ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra, x: extra.x + dx, y: extra.y + dy })) });
+  }
+  return changed;
+}
+
 function buckets(box: HitBox, cell: number): string[] | null {
   const areas = [box, ...(box.hitExtras ?? [])];
   const left = Math.floor(Math.min(...areas.map(b => b.x)) / cell), top = Math.floor(Math.min(...areas.map(b => b.y)) / cell);
