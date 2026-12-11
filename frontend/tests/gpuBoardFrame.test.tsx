@@ -97,7 +97,7 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
 
-it.each([1, 1.25, 1.5, 2])("축소 중에는 굽지 않고 150ms 쉰 뒤 최종 51.3%% × 기기 배율 %s를 아틀라스에 넘긴다", async dpr => {
+it.each([1, 1.25, 1.5, 2])("축소 중에는 굽지 않고 쉰 뒤 하한 적용 전 화면 배율(51.3%% × 기기 배율 %s)을 넘긴다", async dpr => {
   vi.stubGlobal("devicePixelRatio", dpr);
   const before = { ...cam }, ref = createRef<HTMLDivElement>();
   Object.assign(cam, { z: 1, x: 0, y: 0 });

@@ -44,7 +44,7 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("cardAtlas", () => {
-  it.each([1, 1.25, 1.5, 2])("하나의 판 축소는 DOM 합성층처럼 기기 배율 %s 아래로 굽지 않고 확대는 그대로 둔다", dpr => {
+  it.each([1, 1.25, 1.5, 2])("하나의 판 축소는 화면 배율과 1 중 큰 값으로 굽고 확대는 그대로 둔다 (기기 배율 %s)", dpr => {
     const g = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {} };
     const upload = vi.fn();
     const atlas = createCardAtlas({ physicalScale: true, now: () => 0,
@@ -56,17 +56,20 @@ describe("cardAtlas", () => {
     const requests = [body, spot, outside], visible = new Set([body.id, spot.id]);
     for (const zoom of [2.36, 1.33, 1.3, 1, .75, .513158, .5, .25]) {
       atlas.sync(requests, visible, zoom * dpr, 1, dpr); atlas.tick();
-      expect(atlas.lookup(body.id)?.tier).toBeCloseTo(Math.max(zoom, 1) * dpr);
-      expect(atlas.lookup(spot.id)?.tier).toBeCloseTo(Math.max(zoom * 1.35, 1) * dpr);
+      expect(atlas.lookup(body.id)?.tier).toBeCloseTo(Math.max(zoom * dpr, 1));
+      expect(atlas.lookup(spot.id)?.tier).toBeCloseTo(Math.max(zoom * dpr * 1.35, 1));
       expect(atlas.lookup(outside.id)?.tier).toBe(.25);
       expect(atlas.isReady(body)).toBe(true);
     }
+    atlas.sync(requests, visible, .513158 * dpr, 1, dpr); atlas.tick();
     upload.mockClear();
     atlas.sync(requests, visible, .513158 * dpr, 1, dpr);
     expect(atlas.tick().baked).toBe(0); expect(upload).not.toHaveBeenCalled();
-    // 아주 멀리 볼 때의 낮은 단계와 예산은 그대로 둔다.
-    atlas.sync([body], visible, .2 * dpr, 1, dpr); atlas.tick();
-    expect(atlas.lookup(body.id)?.tier).toBe(.2 * dpr <= .3125 ? .25 : .5);
+    // 25% 문턱 바로 아래와 아주 멀리 볼 때의 낮은 단계는 그대로 둔다.
+    for (const zoom of [.249, .2]) {
+      atlas.sync([body], visible, zoom * dpr, 1, dpr); atlas.tick();
+      expect(atlas.lookup(body.id)?.tier).toBe(zoom * dpr <= .3125 ? .25 : .5);
+    }
     expect(atlas.textureBytes()).toBeLessThanOrEqual(128 * 1024 * 1024);
     expect(atlas.cpuPeak()).toBeLessThanOrEqual(64 * 1024 * 1024);
     atlas.dispose();
