@@ -1,5 +1,35 @@
 # 하나의 판 G0 — 구현·실측 인계
 
+## 5차 준비 — dev 합침
+
+기준 `800c558e` + dev `b906057c`의 진행 중 merge. owner: Codex(충돌 해결) · reviewer: Claude(병합·실측 대기) · status: 완료(충돌 해결·자동 확인) · updated: 2026-12-11. touched_paths는 아래 8파일과 이 인계 기록이다. `git add`·커밋·merge continue/abort는 실행하지 않았다. 파일의 충돌 표식은 0이며 index의 `UU` 8개는 총괄의 add를 기다린다.
+
+| 충돌 파일 | 해결 방식 |
+|---|---|
+| `docs/CODE_MAP.md` | G0 수명·입력·저장소 설명과 묶음 A의 종류·측정 등록부 설명을 모두 유지. |
+| `frontend/src/components/scene/SceneBoard.tsx` | G0 공유 카드 렌더·몸통 끌기·모델 재사용에 A 측정·그리기 문맥·공통 경로 판정을 연결. 준비 측정 완료 후 GPU를 붙이고, G0의 실행 중 카드는 산 카드로 유지. dev 그룹 도구 변경도 보존. |
+| `frontend/src/features/canvas/api.ts` | G0 색·색인 조회 내보내기와 A 측정 등록부·자료형·공통 판정을 함께 내보냄. |
+| `frontend/src/features/canvas/gpu/GpuBoard.tsx` | G0 부분 위치 갱신·준비 요청 재사용·계수를 유지하면서 A 기기 배율 전달과 경로/추가 영역 색인을 반영. |
+| `frontend/src/features/canvas/gpu/cardAtlas.ts` | G0 물리 배율·예산 상한·최신 준비 검사와 A 이름표 최소 화면 배율을 결합. 준비 검사에 최소 화면 배율도 포함. |
+| `frontend/src/features/canvas/gpu/gpuRenderer.ts` | A 투명 몸통·밑 그림·16칸 인스턴스를 유지. G0 이동·hover·숨김 부분 쓰기도 16칸에 맞추고 몸통 색 위치는 밑 그림 다음으로 지정. |
+| `frontend/tests/cardAtlas.test.ts` | 양쪽 시험을 유지하고 16칸 위치·이름표 하한×스포트라이트·최신 준비·밑 그림 뒤 몸통 hover를 확인. |
+| `frontend/tests/gpuBoardIntegration.test.tsx` | 양쪽 시험 유지. 표는 GPU 표시 후 hover로 DOM 편집, 메모는 GPU 지원 후에도 DOM 몸통 끌기, 선의 빈 곳은 뒤 카드 선택으로 확인. |
+
+판단 조정: `BOARD_KINDS` 확대가 메모 몸통 끌기까지 켜지 않도록 **글/리스트 판의 글 몸통**으로 조건을 명시했다(4차 실제 적용 범위 유지). A의 `pageList` 문맥이 순수 이동 때 바뀌어 `buildGpuScene`을 다시 부르는 것을 시험으로 확인했고, 이 범위에서 쓰지 않는 씬·페이지·연결 문맥만 이동 의존성에서 뺐다. G0 표식이 꺼지면 A의 씬 전체 일시 DOM 전환을, 켜지면 기존 G0의 해당 카드 유지와 최신 텍스처 교체를 따른다. 새 종류의 경로·실행 막대 판정도 G0 첫 누름에서 공통 색인을 사용한다.
+
+자동 확인(작업실 루트, node_modules 공용 캐시 보호 옵션 유지):
+
+- `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run <아래 4차의 20파일 + 추가 12파일>`: **32파일, 721 통과 / 0 실패**. 추가 파일은 `boardDrawRegistry`, `boardDraw.memo`, `boardDraw.stroke`, `boardDraw.table`, `boardDraw.view`, `boardDraw.page`, `boardDraw.render`, `boardDraw.io`, `boardDraw.comfy`, `gpuMeasure`, `comfyGpuMeasure`, `boardCanvasDraw` 시험이다. 시작·이동·놓기의 재구성/전체 업로드/굽기 0, hover 부모 렌더 0, 첫 입력·중복·연쇄 상한 계약을 포함한다.
+- `npm.cmd --prefix frontend test -- --configLoader native --cache=false --run`: **670파일, 10,787 통과 / 0 실패 / 11 건너뜀**. jsdom의 미구현 미디어·스타일 출력과 경계 시험의 의도된 오류 출력은 있었으며 종료 코드 0.
+- `npm.cmd --prefix frontend run build -- --configLoader native`: **통과**, 500 kB 초과 묶음 경고 유지.
+- `npm.cmd --prefix frontend run lint:architecture`: **통과**.
+- `python tools/check_code_map.py`: 문서 경로 **1,468개 중 저장소 누락 0**, 대상 코드 **1,144개 중 미기록 0**.
+- 수정 9파일의 **CR 바이트 0**, 충돌 표식 0, `git diff --check` 통과. `powershell -NoProfile -File tools\graft.ps1 build`는 실행 정책 `UnauthorizedAccess`로 차단되어 build/check 미실행.
+
+실제 브라우저·성능 재측정과 독립 리뷰는 총괄에게 남긴다. 4차 계수 `gpuBody`·`gpuMoves`·`sceneBuilds`·`sceneUploads`는 유지했다. 메모를 포함한 새 종류의 GPU 몸통 끌기는 확장하지 않았으며, 합쳐진 코드의 실측 통과를 이 자동 시험으로 대신하지 않는다.
+
+---
+
 owner: Codex(G0 구현) · reviewer: Claude 4차 브라우저 실측 완료·독립 리뷰 대기 · status: 검증 중 · updated: 2026-12-11
 
 touched_paths: `frontend/src/components/scene/{SceneBoard.tsx,UnifiedCards.tsx}`, `frontend/src/components/scene/cards/ComfyCard.tsx`, `frontend/src/features/canvas/api.ts`, `frontend/src/features/canvas/gpu/{GpuBoard.tsx,cardAtlas.ts,gpuMode.ts,gpuRenderer.ts}`, `frontend/src/lib/{useUnifiedBoard.ts,unifiedBoardStore.ts,unifiedBoardInput.ts,sceneComfyRunningStore.ts,storageKeys.ts,useSceneCardMove.ts}`, `frontend/tests/{unifiedBoardLifecycle.test.tsx,unifiedBoardInput.test.tsx,cardAtlas.test.ts,gpuBoardFrame.test.tsx,gpuBoardIntegration.test.tsx}`, `docs/{CODE_MAP.md,README.md,status/canvas_unified_g0_2026-12-11.md}`.
