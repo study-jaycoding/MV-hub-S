@@ -1,8 +1,8 @@
 ---
 owner: Codex
-reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS
+reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 재확인 대기
 status: 검증 중
-updated: 2026-12-11
+updated: 2026-12-12
 touched_paths:
   - frontend/src/components/scene/SceneBoard.tsx
   - frontend/src/features/canvas/api.ts
@@ -36,11 +36,15 @@ touched_paths:
   - frontend/src/features/canvas/gpu/gpuMode.ts
   - frontend/tests/gpuMode.test.ts
   - frontend/tests/canvasResultNativeDrag.test.tsx
+  - frontend/src/features/canvas/gpu/gpuHit.ts
+  - frontend/src/lib/unifiedBoardStore.ts
+  - frontend/tests/gpuHit.test.ts
+  - frontend/tests/unifiedBoardLifecycle.test.tsx
 ---
 
-# 하나의 판 U0·U1·U2·U3·U4 — 구현·검증 인계
+# 하나의 판 U0·U1·U2·U3·U4·U5 — 구현·검증 인계
 
-최신 후속 상태는 맨 아래 「U4 느린 GPU 잠금 판정」 절을 따른다. U0~U3 구현 당시 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `256faae73`이며 후속 변경은 아직 작업 트리다.
+최신 후속 상태는 맨 아래 「U5 큰 캔버스 카드 끌기 비용」 절을 따른다. 이전 구현 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `292a8f9f1`이며 후속 변경은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -699,3 +703,67 @@ owner: Codex · reviewer: Claude 253fe24d 재확인 PASS · 총괄 2,000장 재�
   - 화면 끌기·휠은 4배에서 편집 모드보다 확실히 덜 버벅인다.
   - 카드 끌기는 4배·2,000장에서 두 판 모두 200ms 넘게 멈춘다(React·이동 쪽 일, 이번 수정 범위 밖). 하나의 판은 같은 동작 동안 프레임을 약 1.4배 더 그려 50ms 넘는 프레임 수 자체는 많게 세지만, 최대 멈춤은 같다.
   - **큰 캔버스 카드 끌기 자체의 비용**(두 판 공통)은 따로 줄일 후속 후보로 남긴다.
+
+## U5 큰 캔버스 카드 끌기 비용
+
+owner: Codex · reviewer: 총괄 독립 재확인/실측 대기 · status: 검증 중 · updated: 2026-12-12.
+
+### 의도·확인 근거
+
+착수 시 작업실 `D:\ClaudeCode\work\gpu-u`, `codex/gpu-u`, HEAD `292a8f9f1`, 작업 트리 변경 0을 직접 확인했다. 총괄의 비압축 `8d3e7bda` CPU 프로파일 원자료 `D:\ClaudeCode\work\gpu-u-tmp\u5_prof_sum.txt`·`u5_prof_chain.txt`를 읽고 호출부와 대조했다. 약 450ms의 Comfy scope/저장소 조회, 상자/조각 재작성, envelope·세 색인 갱신, hover의 판 측정은 총괄의 격리 앱 측정이다. 이번 코드의 성능 실측값으로 쓰지 않는다.
+
+목표는 하나의 판의 **위치만 바뀐 걸음에서 비싼 전체 계산을 없애는 것**이다. `gpuPositions`는 움직인 카드만 담는 변경 목록이 아니라 **GPU 모델 카드 전체의 현재 절대 좌표 Map**이었다. renderer·썸네일 범위·포트 판정이 읽으므로 이 계약은 유지했다. 공통 이동/저장 함수나 `useSceneCardMove.ts`의 결과 끌기 합칠 자리는 수정하지 않았다.
+
+### 변경
+
+| 항목 | 반영 |
+|---|---|
+| 1 상자 재사용 | `SceneBoard`의 `unifiedBaseBoxes`는 기존 `gpuAppearance`(x/y만 다르면 같은 모습)를 바탕으로 정렬·순위·조각·포트를 만든다. 위치 갱신에서는 바뀐 상자와 그 surface/paint/hoverPaint만 평행 이동하고 나머지는 이전 객체를 재사용한다. 내용·측정·선택·스포트라이트·Comfy 메타데이터 변경은 기준 상자를 다시 만든다. 원래 좌표로 돌아오면 기준 상자도 재사용한다. |
+| 2 Comfy 없는 카드 | `unifiedBaseBoxes`와 `unifiedHit`에서 `comfyCfg`가 있을 때만 `comfyDisplayMetadataFor`를 부른다. 공용 Comfy/계정 함수는 변경하지 않았다. 설정 없는 글·리스트·생성·Comfy의 포트는 조회 결과 `{}`를 넘길 때와 metadata를 생략할 때 같음을 시험했다. 일반 글·리스트의 `unifiedPorts`는 metadata를 읽지 않는다. |
+| 3 stack | `createUnifiedStack.update`가 객체가 바뀐 상자만 envelope 계산·색인 갱신한다. `neighbors`는 변경이 있을 때 전체 무효화한다. 이 작은 캐시를 정교하게 부분 삭제하는 대신 이전/새 겹침 양쪽의 정확성을 유지하고, 2,000장 전체 envelope 재계산은 제거했다. |
+| 4 지나감 | unified의 `interacting()`이 참이면 `GpuBoard.onMove`가 `getBoundingClientRect` 전에 반환한다. 놓고 다음 mousemove가 오면 기존 판정으로 돌아온다. GPU만 on은 기존 경로 그대로다. |
+| 5 추가 색인 갱신 | 프로파일에 잡힌 `SceneBoard` 렌더와 `GpuBoard` 효과에 공통 `hitPositionChanges`를 연결했다. 전체 위치 표와 색인의 현재 x/y를 비교하고 실제 변경분만 복사/갱신하며 hitExtras도 같은 양만큼 옮긴다. `canvas/api`에 기존 경계대로 내보냈다. unified가 아닐 때 기존 전체 갱신 길은 유지했다. `unifiedOrder`도 위치와 무관한 기존 appearance 순서를 재사용한다. |
+
+**범위 확대 이유:** 5번의 두 호출부를 그대로 두면 사용자가 지적한 두 번의 전체 상자 복사/추가 영역 이동/색인 순회가 남는다. 같은 계산을 두 곳에 중복 구현하지 않도록 기존 `gpuHit.ts`에 작은 변경분 선택 함수를 추가했다. 새 파일·설정·의존성은 없다.
+
+### 실패 재현·시험
+
+- 최초 U5 필터 실행은 3실패/5통과/333제외였다. hover 측정과 stack 2,000개 갱신이 실패했다. 2,000장 fixture는 빈 판 이벤트로 실제 끌기가 시작되지 않아 산 카드의 기존 native 경로로 고쳤고, **제품 변경 전** `u5-box-red.log`에서 정지 상자 객체 교체 및 두 걸음의 `comfyDisplayMetadataFor(undefined)` **4,000회** 실패를 확인했다.
+- 수정 후 같은 걸음은 정지 1,999개 객체 유지·빈 Comfy 조회 **0회**다. `unifiedHit`를 직접 호출해도 조회 0이다. SceneBoard/stack이 색인에 전달하는 목록은 호출당 최대 1개이며, 실제 GpuBoard도 2,000장 위치 표에서 이동/복귀 각 1개만 전달한다.
+- 2,000장 실제 hook 끌기 시험에서 대량 DOM 없음(10장 미만), 모습 생성/모델 업로드 0, 한 카드만 `(176,110)` 저장 1회, 기존 선택 보존, Ctrl+Z `(0,0)` 복귀를 확인했다. 추가 시험 작성 중 선택을 임의로 `['u0']`라고 기대한 것은 실패했으며, 선택을 새로 만드는 제품 변경 없이 **끌기 중 선택과 놓은 뒤 선택이 같은지**로 확인했다.
+- stack은 겹치지 않던 앞 카드가 들어오고 다시 나갈 때 양방향 결과가 정확한지, 추가 hit 영역은 이동·원점 복귀 때 예전 자리에 남지 않는지 시험했다. 기존 DOM/unified 결과 비교, Comfy 포트, 스포트라이트·그룹·표·전체 이동·취소·저장/되돌리기 시험도 유지했다.
+
+| 확인 | 통과 | 실패 | 건너뜀/결과 |
+|---|---:|---:|---|
+| 관련 9파일 | 509 | 0 | 0 |
+| 전체 최종 vitest 674파일 | 11,130 | 0 | 11 |
+| build (타입 검사 포함) | 1 | 0 | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | 1 | 0 | exit 0 |
+| check_code_map.py | 1 | 0 | 문서 1,473 / 코드 1,137 · 누락/미기재 0 |
+
+신규 시험 10건. 관련 파일은 `gpuBoardIntegration.test.tsx`, `gpuBoardFrame.test.tsx`, `unifiedBoardLifecycle.test.tsx`, `unifiedBoardHit.test.ts`, `unifiedBoardGeometry.test.ts`, `gpuHit.test.ts`, `sceneMarqueeGeometry.test.tsx`, `canvasGestureHandles.test.tsx`, `cardAtlas.test.ts`다. 추가 선택/되돌리기 검증을 반영한 최종 전체 실행도 통과했다. 변경 11파일 CR 0, `git diff --check` exit 0, stage 0을 확인했다.
+
+TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --configLoader native --cache=false --run`, 빌드 `npm.cmd run build -- --configLoader native`, 경계 `npm.cmd run lint:architecture`, 지도 `python tools/check_code_map.py`. 원시 로그: `u5-red.log`, `u5-box-red.log`, `u5-target.log`, `u5-related.log`, `u5-drop-undo.log`, `u5-full.log`, `u5-build.log`, `u5-lint.log`. EPERM/무응답 없음. 새 파일이 없어 CODE_MAP 수정은 없고 inventory 대상 변경도 없다. graft는 앞서 확인한 실행 정책 차단을 우회하지 않았다.
+
+### 자기 검토·미확인
+
+자기 검토에서 appearance의 `sameCardButPlace`가 x/y 이외 모든 필드를 비교하는 점, 캐시가 모델/측정/메타데이터 변경에 다시 만들어지는 점, 조각의 동일 이동량, 추가 hit 영역의 왕복, 이웃 캐시의 양방향 무효화, off/GPU만 on 분기와 시험 기대값 유지를 확인했다. 독립 리뷰는 아니다.
+
+전체 Map 작성·좌표/객체 동일성 확인·기존 React/문서 처리의 O(카드 수) 순회까지 제거한 것은 아니다. 이 차수는 **전체 정렬/포트/조각 재작성·envelope 계산·전체 색인 갱신**을 없앤 것이다. 범위 선택 previewOrder 갱신과 모습 자체가 바뀌는 경우에는 전체 계산이 남는다. 프로파일의 모든 CPU 비용이나 공통 200~250ms 멈춤을 해결했다고 주장하지 않는다.
+
+총괄 재측정: 동일 2,000장(글 2/3·리스트 1/3)·z=.3·CPU 1/4배에서 pan 48걸음 → 휠 ±120 8회 → 카드 30걸음, 4회. 이전 unified long33 26~29 대비 DOM 17~22를 동일 입력열로 다시 비교한다. 끌기 구간의 Comfy scope 조회·unifiedCardBox·envelope·세 index 경로·GpuBoard hover 판 측정 자기 시간이 줄었는지, sceneBuilds/sceneUploads 0·대량 DOM 0·저장/선택/되돌리기 동일·U4 잠금 없음도 함께 확인한다. **설계 실측 기준 3 통과는 아직 미확인**이다.
+
+커밋/stage 없음. 코드 묶음 메시지: `perf(canvas): 카드 이동 때 상자와 색인을 변경분만 갱신`.
+
+- `frontend/src/components/scene/SceneBoard.tsx`
+- `frontend/src/features/canvas/api.ts`
+- `frontend/src/features/canvas/gpu/GpuBoard.tsx`
+- `frontend/src/features/canvas/gpu/gpuHit.ts`
+- `frontend/src/lib/unifiedBoardStore.ts`
+- `frontend/tests/gpuBoardFrame.test.tsx`
+- `frontend/tests/gpuBoardIntegration.test.tsx`
+- `frontend/tests/gpuHit.test.ts`
+- `frontend/tests/unifiedBoardHit.test.ts`
+- `frontend/tests/unifiedBoardLifecycle.test.tsx`
+
+기록 묶음 메시지: `docs(canvas): U5 끌기 비용 개선과 검증 한계 기록` — 이 파일. 프로젝트 문서에 근거/시험/미확인을 보존했으며 별도 합의된 범용 지식이 없어 기억/볼트에는 쓰지 않았다. 브라우저·Vite·다른 작업실·백엔드·공유 서버·유료 생성은 건드리지 않았다.
