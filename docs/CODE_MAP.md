@@ -12,6 +12,8 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
+캔버스 U1: `frontend/src/lib/unifiedBoardGeometry.ts`는 현재 카드 상자·쌓임·입력 역할·Comfy 입력 키·표 8손잡이·GPU 선 궤적의 공통 판정을 공급한다. 기존 연결·표·저장 명령은 유지하며 `SceneBoard.tsx`가 임시 SVG 표시·차가운 우클릭·편집 입구를 연결한다. `frontend/tests/unifiedBoardHit.test.ts`·`frontend/tests/unifiedBoardGeometry.test.ts`와 GPU 통합 시험이 이 계약을 확인한다. [U0·U1 구현·검증 인계](status/canvas_unified_u_2026-12-11.md).
+
 캔버스 G0 시제품: `frontend/src/lib/useUnifiedBoard.ts`는 산 카드 수명·겹침 순서·첫 누름 경로를, `frontend/src/lib/unifiedBoardInput.ts`는 누름 기록·전달·계측을 담당한다. `frontend/src/lib/unifiedBoardStore.ts`는 산 카드 구독 저장소와 기존 공간 색인의 이웃 조회를, `frontend/src/components/scene/UnifiedCards.tsx`는 부모를 다시 그리지 않는 산 카드 층을 맡는다. `SceneBoard.tsx`의 공유 카드 렌더와 GPU의 숨김 집합·최신 굽기 준비 확인을 연결한다. [구현·실측 인계](status/canvas_unified_g0_2026-12-11.md).
 
 GPU 종류 확장(묶음 A, 16종): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `registerBoardKind`로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. 종류 정의 함수는 `frontend/src/lib/boardDraw/define.ts` 하나다(registry 내보내기 유지). `build`·`draw`·`sources`·`appearance`·`rules`, 자동 측정 `measurement`, 일시 DOM `requiresDom`을 제공한다. 공통 `rules`에는 상자 밖 장식 `bleed`, 선분을 포함한 `hitShape`, 이름표 `always`·`minScreenScale`, 입력 종류별 수 `inputCounts`, 아래 실행 막대 `renderBar`가 있다. 구현·검증·남은 실측은 [묶음 A 인계](status/gpu_bundle_a_2026-12-11.md)를 따른다.
