@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: Claude 독립 리뷰 세션 635825a8 (CHANGES → 재확인 PASS) · Claude 총괄 격리 앱 실측
+reviewer: U1 Claude 독립 리뷰 635825a8 PASS · U2 독립 리뷰/격리 실측 총괄 인계
 status: 검증 중
 updated: 2026-12-11
 touched_paths:
@@ -23,11 +23,21 @@ touched_paths:
   - docs/CODE_MAP.md
   - docs/README.md
   - docs/status/canvas_unified_u_2026-12-11.md
+  - frontend/src/lib/sceneDragSession.ts
+  - frontend/src/lib/sceneEdges.ts
+  - frontend/src/lib/sceneViewport.ts
+  - frontend/src/lib/useSceneCardMove.ts
+  - frontend/src/lib/useSceneCardResize.ts
+  - frontend/src/lib/useSceneDragSession.ts
+  - frontend/src/lib/useSceneTableResize.ts
+  - frontend/src/lib/useSceneViewport.ts
+  - frontend/tests/gpuScene.test.ts
+  - frontend/tests/sceneZoomReraster.test.tsx
 ---
 
-# 하나의 판 U0·U1 — 구현·검증 인계
+# 하나의 판 U0·U1·U2 — 구현·검증 인계
 
-최신 후속 상태는 아래 「독립 리뷰 반영」 절을 따른다. 최초 코드/기록은 총괄이 `2792b2dea` / `e60316e3d`로 커밋했으며, 후속 수정은 아직 작업 트리다.
+최신 후속 상태는 맨 아래 「U2」 절을 따른다. U1 총괄 확인은 별도 절에 보존한다. U2 기준 HEAD는 `dd55946cd`이며 이번 변경은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -236,3 +246,102 @@ npm.cmd run lint:architecture
   - 배율 1 이면 선 끝이 아래 프롬프트 칸에 가린다. 배율 0.75 로 잰다.
   - 다시 잇기는 선 id 를 새로 만든다. 그래서 id 가 아니라 출발 카드로 찾는다.
   - GPU 판에는 선 DOM 이 없다. 편집 모드에서 선 위 점의 세계 좌표를 읽어 두고 같은 좌표를 쓴다.
+
+## U2 — 부분 갱신·표시 카메라 공유 (2026-12-11, Codex)
+
+판정: 구현·자기 검토·자동 검증 끝. **확정 시 전체 모델 CPU 계산과 조각 수 변경 시 버퍼 재할당은 아래 허용 예외로 남긴다.** 독립 리뷰와 격리 앱 실측은 총괄에게 인계하며 U3/배포 완료를 뜻하지 않는다.
+
+### 의도·범위·기준
+
+총괄의 U2 요청 1~6과 기존 확정 설계/계획을 적용했다. `codex/gpu-u` / `dd55946cd`에서 시작했고 최초 작업 트리는 비어 있었다. 두 표식의 기본값·설정·모드 단추를 유지한다. U2 동작은 두 표식이 켜진 경로에만 연결했다. U1 리뷰 1의 DOM 우선 `wireTargetAt` 분기와 제외 조건 순서는 바꾸지 않았다. 커밋·stage, node_modules 설치/삭제, Vite 개발 서버·브라우저·격리 앱, 다른 작업실·백엔드 수정은 하지 않았다.
+
+### 항목별 반영
+
+| 번호 | 반영·근거 | 시험 |
+|---|---|---|
+| 1 전체 이동 | `sceneViewport.createSceneContentOffset`가 카메라와 분리된 월드 이동량을 공급. `useSceneCardMove`의 기존 전체 층 빠른 길을 unified에도 연결. DOM translate는 표시 줌을 곱하고 GPU draw 카메라에는 같은 이동량을 더한다. 격자는 원래 카메라만 사용. settle/rebase가 이미 좌표에 넣은 부분은 빼며 drop/cancel에는 0으로 복원. | `gpuBoardIntegration`: U2 전체 이동 drop/Escape/blur/rebase, 50장·격자 고정·저장 1/취소 0·이동량 0 복원. `gpuBoardFrame`: 내용 이동의 즉시 draw, setScene/위치 버퍼/아틀라스 업로드 0. |
+| 2 스포트라이트 | 두 shortcut 제거. hit 집합/색이 같으면 spotlight 참조를 유지해 위치 변경이 모델 재생성을 일으키지 않는다. `spotlightPoint`를 카드 조각과 일반선/브릿지/임시선/무선 짝/입력 레인 판정에 공유. 기존 확대된 hit index·포트·범위 질의·쌓임 판정을 유지하고 위치만 갱신. | `gpuBoardIntegration`: U2 스포트라이트 그룹 이동 drop/Escape/blur, 포트와 선 끝 일치·이동 중 builds/uploads 0. 기존 400장 범위 선택 spot 시험과 `unifiedBoardGeometry/Hit`, `gpuScene` 회귀. |
+| 3 F 표시 카메라 | `useSceneViewport`가 unified의 250ms 보간을 소유. DOM transform, cameraSource, toCanvas, 화면 범위가 같은 표시 카메라를 사용. GPU 자체 보간/DOM 임시 복귀를 없애고 카메라 통지를 받은 프레임에 바로 그린다. 보간 중 휠·pan·브라우저 scroll·navigate는 표시 값에서 이어지고 옛 보간을 취소한다. 저장 카메라는 기존 목표 카메라 계약 유지. | `sceneZoomReraster`: 중간 배율 .75·좌표 역변환·내용 이동/격자 분리·휠/pan/scroll/navigate 중단. `gpuBoardIntegration`: 보간 중 차가운 b를 실제 화면 좌표로 누르면 b만 선택, GPU 유지·저장 0·보간 중 재구성 0. |
+| 4 줌 후 정지 놓기 | 카드/그룹은 마지막 화면 이동 이벤트를 표시 카메라로 재판정. 카드·그룹 크기 조절과 표 8손잡이는 unified에서 시작/현재 월드 좌표 차이를 사용하고 놓을 때 재계산. 새 연결/다시 잇기는 기존 mouseup의 현재 좌표 판정을 유지. 표식 off/GPU만 on의 계산은 그대로. | `gpuBoardIntegration`: body-stop/group-stop, 일반/그룹 크기·표 n/ne/e/se/s/sw/w/nw 총 10종, 연결/다시 잇기 zoom-stop. DOM에서 마지막 같은 좌표를 한 번 더 판정한 결과와 비교. 기존 DOM의 정지 놓기 버그까지 바꾼 것은 아니다. |
+| 5 예고·부분 쓰기 | Y cutKey를 unified 모델 의존값에서 제거. 일반 크기 예고 중에는 산 DOM 카드가 현재 크기를 그리고 GPU 모습/굽기 키는 유지, 선/그룹은 현재 기하로 갱신. 종료/취소 뒤 모습 반영. 표는 원래 DOM 예고라 매 움직임 재구성이 없음을 확인. 공통 drag isActive로 모든 끌기 동안 atlas tick 정지. `gpuRenderer.setScene(..., true)`는 길이가 같은 모양/UV/선 버퍼에서 바뀐 구간만 subData. 부분 확정 전에 숨김/hover/선택 예고를 복원해 이전 GL 상태가 남지 않게 함. | `gpuBoardIntegration`: Y·일반 resize·10종 손잡이 예고 builds/uploads 0. `gpuBoardFrame`: 조작 중 tick/upload/setScene 0, 놓은 뒤 tick 재개. `cardAtlas`: 2,000장 중 1장 크기 변경은 shape 64바이트만, 선만 변경하면 선 쓰기 1회·bufferData 0, 숨김/hover/선택 예고 복원. `gpuScene`: 2,000장 중 글 1장 변경은 굽기 키 1개만 변경. |
+| 6 늦은 산 카드 | **기존 안전 취소 유지.** `useUnifiedBoard.reconcile`의 reasons에는 focus/IME/scroll/실행 Comfy/DOM 필수 카드/카드 팝업이 들어 있다. 이동 대상의 겹침 연쇄에 닿거나 팝업이 열리면 취소한다. 이 집합을 통째로 미루면 활성 입력과 GPU 미지원 내용을 숨길 수 있다. 선택적 hover 교체는 이미 이동 중 미루고, 먼 Comfy 카드는 이동을 취소하지 않는다. 추가 교체 지연은 넣지 않음. | 기존 `unifiedBoardLifecycle`·`gpuBoardIntegration`의 겹침/먼 Comfy/팝업/late 이유·취소·IME 보존 시험 재실행. 새 독립 실측은 총괄 몫. |
+
+### 실패 재현과 자기 검토
+
+- 수정 전 F의 GPU 유지, Y 예고 builds=0, body-stop/group-stop 비교, 일반 resize 예고 builds=0, spotlight 선 끝, 2,000장 부분 확정 시험이 실패했다. 카메라 interruption 추가 시험 pan/scroll/navigate도 각각 실패한 뒤 수정했다.
+- 전체 이동 시험의 초기 작은 선택 픽스처는 산 DOM 전달 대상을 제공하지 않아 입력이 시작되지 않았다. 이를 제품 실패 근거로 세지 않고, 50장 GPU 직접 이동 픽스처로 고쳐 drop/Escape/blur/rebase를 검증했다.
+- 부분 renderer 자기 검토 중 CPU shapeData와 실제 GL의 숨김·hover·선택 예고 상태가 다른 반례를 발견했다. 별도 실패 시험 후 기존 표시 복원 함수를 재사용해 수정했다.
+- U1 회귀·표식 off/GPU만 on·DOM Comfy dialog/chip 놓기 시험을 포함한 전체 프런트가 통과했다. 실제 제공자 독립 리뷰는 이번 구현자가 수행했다고 기록하지 않는다.
+
+### 확정 시 남긴 예외·2,000장 비용
+
+1. **전체 모델 CPU 계산:** 선/카드 내용 확정 시 `buildGpuScene` 전체 순회는 남는다. 연결은 목록·뷰·Comfy/생성 입력의 파생 모습까지 바꿀 수 있고 현재 `BoardBuildContext`는 이 그래프를 전역으로 받는다. 임의로 직접 닿은 카드만 재계산하면 간접 의존 카드가 낡을 수 있다. 부분 모델 의존성 색인을 새로 도입하지 않고, GPU 전송과 굽기 키는 달라진 것만 반영한다. 따라서 선 확정의 `sceneBuilds`를 0이라고 보고하지 않는다. 내용 한 장 변경에 굽기 키 하나만 바뀌는 것은 자동 시험으로 확인했다.
+2. **버퍼 조각 수 변경:** 카드 추가/삭제, 레이블/배지/그룹 조각의 수 변화로 모양 버퍼 길이가 달라지면 모양·UV를 재할당한다. 기존 조밀한 카드 범위/쌓임 구조를 유지하기 위한 예외다. 길이가 같은 일반 크기 확정·선 내용 변경은 부분 쓰기다. 선/점 개수나 선분 구조가 달라질 때 그 기하 버퍼 자체를 할당하는 기존 경로도 유지한다(장면 전체 shape/UV 업로드와 구분).
+3. **비용 근거:** 이 PC의 Node/Vitest에서 단순 글 2,000장 전체 모델 계산을 6회 측정: **16.72, 13.77, 9.07, 9.29, 8.83, 7.20ms**, 중앙값 약 **9.18ms**. 로그 `D:\ClaudeCode\work\gpu-u-tmp\u2-cost.json`. 브라우저 React/레이아웃/GL/미디어 디코드가 빠진 CPU 표본이며 실제 복합 2,000장 장면 비용으로 단정하지 않는다. 단순 몸통 2,000개의 shape+UV 기본 자료는 `(16+5)×4×2000=168,000바이트`이고 선/장식은 별도다. 길이 유지 시 한 몸통 크기 변경 GL 쓰기는 **64바이트**(시험), 새 아틀라스 영역의 UV/텍스처 쓰기는 별도다. 실제 복합 장면 확정 지연은 총괄 실측 필요.
+4. 일반 크기 조절 중에는 GPU 모습 갱신을 끝까지 보류한다. 활성 산 DOM 입력·현재 선/그룹 위치는 계속 갱신하며, 동시에 도착한 다른 차가운 카드의 내용도 끌기 종료 뒤 모습에 반영될 수 있다. 이 동시 상황을 실측 목록에 포함했다.
+
+### 검증 결과
+
+| 검증 | 통과 | 실패 | 건너뜀/비고 |
+|---|---:|---:|---|
+| 관련 최종 묶음 | 635 | 0 | 15파일 |
+| 전체 vitest 최종 | **11,046** | **0** | 674파일, 11 건너뜀, 70.80초 |
+| `npm.cmd run build -- --configLoader native` | exit 0 | 0 | 타입 검사 포함, 기존 500kB chunk 경고 |
+| `npm.cmd run lint:architecture` | exit 0 | 0 | 출력 오류/경고 없음 |
+| `python tools/check_code_map.py` | exit 0 | 0 | 문서 1,473 경로 중 누락 0, 코드 1,137개 중 미기재 0 |
+| 줄 끝·공백 | CR 0 | 0 | 변경 파일 전부 LF, `git diff --check` 통과 |
+
+관련 명령(총괄 재실행용, `frontend`에서 TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`):
+
+```powershell
+npm.cmd test -- --configLoader native --cache=false --run tests/gpuBoardIntegration.test.tsx tests/gpuBoardFrame.test.tsx tests/cardAtlas.test.ts tests/gpuScene.test.ts tests/sceneZoomReraster.test.tsx tests/sceneDragSession.test.ts tests/canvasGestureHandles.test.tsx tests/unifiedBoardGeometry.test.ts tests/unifiedBoardHit.test.ts tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/canvasEdgeRewire.test.ts tests/sceneTable.test.ts tests/sceneDraw.test.ts tests/sceneGroupLock.test.ts
+npm.cmd test -- --configLoader native --cache=false --run
+npm.cmd run build -- --configLoader native
+npm.cmd run lint:architecture
+```
+
+로그: 승인된 임시 폴더의 `u2-related-final.log`, `u2-all-final.log`, `u2-build-final.log`. vitest에는 기존 jsdom 미지원 및 의도한 `chunk 404` 오류 시험 출력이 있지만 최종 실패 0이다. 이번 실행에는 EPERM/무응답이 없었다. graft는 앞서 기록된 Windows 실행 정책 차단을 반복/우회하지 않았고 build/check 동기화는 미확인. inventory 대상(endpoint/env/DB/백그라운드 작업)을 바꾸지 않아 재실행하지 않았다. 새 코드 파일이 없어 CODE_MAP 변경도 없다.
+
+### 총괄 격리 앱 실측 목록
+
+두 표식 on, 배율 **0.75**, CPU **1배**에서 준비/기존 굽기가 끝난 뒤 탐침 기준값을 복사한다. 선택 변경/누름/예고 60걸음/놓기/150ms 뒤를 따로 잰다. 이후 CPU 4배·2,000장 복합 장면으로 확장한다.
+
+| 장면 | 측정값·합격 기준 |
+|---|---|
+| 전체 50/2,000장 + 산 카드·수동 그룹 | 끄는 동안 sceneBuilds/sceneUploads/atlas baked 증가 **0**. 격자 좌표 불변, 내용 이동량과 DOM translate/표시 줌 일치. 놓기·Esc·blur·rebase·씬 전환 뒤 이동량 **0**, 저장 좌표/GPU/DOM 일치, 두 번 더해짐 **0**. 순수 이동 확정도 builds/uploads **0**. |
+| spotlight + 연결·Comfy 포트·범위 선택 | GPU 단계 유지. 확대/들림 카드·포트·선 끝·선 잡기/자르기·범위 대상이 같은 화면 위치. 그룹/카드 이동 60걸음 중 builds/uploads/baked **0**. drop 저장 **1**, Esc **0**, blur 기존 확정 결과. |
+| F 보간 0/50/125/200/250ms 입력 | data-gpu가 dom으로 바뀐 횟수 **0**. 각 시점 DOM transform과 GPU 표시 camera 일치. 차가운 카드 누름/포트/범위/붙여넣기 대상 오차·중복 **0**. 휠·pan·scroll·navigate가 보간 목표로 튀지 않는지. |
+| 줌 후 정지 놓기 | 카드 1/50장·그룹·선 양 끝·일반/그룹 크기·표 8손잡이. 마지막 화면 좌표 재판정 결과, 저장 **1**, Esc **0**, 두 판 동일한 의도 좌표. DOM 기준에는 같은 좌표 재판정 이벤트를 넣어 기존 정지 놓기 버그와 분리한다. |
+| Y/A/rewire/resize/table/eraser 예고 | 목표를 고른 뒤 예고 중 sceneBuilds/sceneUploads/baked **0**. Y는 키 누름부터 측정. 그룹·선 부분 쓰기만 증가. 일반 resize 중 연결선 위치를 함께 확인. |
+| 내용 확정·Undo | 바뀐 카드만 재굽기, 동일 조각 수에서는 sceneUploads **0**. 선만 바뀌면 선/점 쓰기만. sceneBuilds·lineUploadBytes·dotUploadBytes·확정 시간은 예외 절과 비교해 별도 기록. 조각 수 변화의 재할당도 별도 집계. |
+| 늦은 산 카드/IME/Comfy | hover는 이동 중 교체하지 않음. 먼 Comfy는 이동 유지, 이동 겹침에 닿는 필수 DOM/팝업은 안전 취소. 초점·조합·입력 손실 **0**. 일반 resize 중 외부 내용 변경이 놓은 뒤 반영되는지. |
+
+### 커밋 묶음 제안 (이번 SHA 없음)
+
+코드: `하나의 판의 표시 카메라와 내용 이동을 공유하고 예고·확정 GPU 쓰기를 줄임`
+
+- `frontend/src/components/scene/SceneBoard.tsx`
+- `frontend/src/features/canvas/api.ts`
+- `frontend/src/features/canvas/gpu/GpuBoard.tsx`
+- `frontend/src/features/canvas/gpu/gpuRenderer.ts`
+- `frontend/src/features/canvas/gpu/gpuScene.ts`
+- `frontend/src/lib/sceneDragSession.ts`
+- `frontend/src/lib/sceneEdges.ts`
+- `frontend/src/lib/sceneViewport.ts`
+- `frontend/src/lib/useSceneCardMove.ts`
+- `frontend/src/lib/useSceneCardResize.ts`
+- `frontend/src/lib/useSceneDragSession.ts`
+- `frontend/src/lib/useSceneGroupMove.ts`
+- `frontend/src/lib/useSceneTableResize.ts`
+- `frontend/src/lib/useSceneViewport.ts`
+- `frontend/tests/cardAtlas.test.ts`
+- `frontend/tests/gpuBoardFrame.test.tsx`
+- `frontend/tests/gpuBoardIntegration.test.tsx`
+- `frontend/tests/gpuScene.test.ts`
+- `frontend/tests/sceneZoomReraster.test.tsx`
+
+기록: `하나의 판 U2 검증과 확정 비용 예외·격리 실측 항목 기록`
+
+- `docs/status/canvas_unified_u_2026-12-11.md`
+
+`.mvhub-board.txt`에는 단계만 덧붙이며 Git 제외 상태를 유지한다. 프로젝트 계약/시험 기록이므로 이 문서에만 보존한다. 기억·볼트에는 프로젝트를 지우면 의미가 사라지는 내용이라 복사하지 않는다.
