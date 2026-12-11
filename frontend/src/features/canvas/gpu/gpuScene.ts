@@ -275,7 +275,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     if (gv.collapsed) textQuads.push({
       id: "group-folded:" + gv.id, x: gv.x + 10, y: gv.y, w: Math.max(1, gv.w - 20), h: gv.h, ...(gv.dim ? { dim: true } : null),
       key: appearanceKey(["group-folded", gv.count, gv.w, gv.h]),
-      draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.fillText(`카드 ${gv.count}장 접힘`, 0, gv.h / 2); },
+      // 오른쪽 끝 정렬 — 왼쪽은 안쪽 이름표 자리(Jay 12-11, DOM .scene-group-folded 와 같게)
+      draw: g => { g.font = `500 12px ${FONT}`; g.fillStyle = MUTED; g.textBaseline = "middle"; g.textAlign = "right"; g.fillText(`카드 ${gv.count}장 접힘`, Math.max(1, gv.w - 20), gv.h / 2); },
     });
   }
 

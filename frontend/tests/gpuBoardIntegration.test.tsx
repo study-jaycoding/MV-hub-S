@@ -151,7 +151,7 @@ it("GPU 보기에서도 같은 이름표(줌 50% = 화면 0.75배)·잠금 표�
   expect(phase()).toBe("gpu");
   const label = host.querySelector<HTMLElement>(".scene-group-hd")!;
   expect(label.textContent).toBe("잠긴 이름"); expect(label.querySelector("svg")).not.toBeNull();
-  expect(label.style.transform).toBe("translateY(-42px) scale(1.5)"); expect(host.querySelector(".scene-group-count")).toBeNull(); // 12-01 화면 배율 0.75~1.5 로 묶음
+  expect(label.style.transform).toBe("scale(1.5)"); expect(host.querySelector(".scene-group-count")).toBeNull(); // 12-01 화면 배율 0.75~1.5 로 묶음 · 12-11 틀 안쪽(위로 안 띄움)
   await act(async () => label.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true })));
   expect(host.querySelector(".scene-group-name-input")).toBeNull(); expect(onChange).not.toHaveBeenCalled();
 });

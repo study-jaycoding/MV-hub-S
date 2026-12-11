@@ -15,7 +15,7 @@ import type { DrawSettings } from "./SceneToolRail";
 import { normalizeTableCard, tableSelectionCells, moveTableCell, tableMinimumSize, tableMeasureSig, tableCellStyle, tableDragSize, type TableAction, type TableSelection } from "../../lib/sceneTable";
 import { useSceneTableResize } from "../../lib/useSceneTableResize";
 import { SceneToolRail, type SceneRailTool } from "./SceneToolRail";
-import { groupLabelFactor, useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
+import { useSceneGroupLabelScale } from "../../lib/useSceneGroupLabelScale";
 import { useSceneBadgeScale } from "../../lib/useSceneBadgeScale";
 import { MemoCard } from "./cards/MemoCard";
 import { MemoPlacementPreview } from "./MemoPlacementPreview";
@@ -257,8 +257,6 @@ const EMPTY_COMFY_METADATA: ComfyMetadata = {};
 const NO_FILTER: Set<string> = new Set(); // 스포트라이트가 켜진 동안 결과 노드에 넘기는 빈 필터(같은 값이라 노드를 다시 그리지 않는다)
 // 카드 속 그림·영상의 실제 비율(가로÷세로, 열쇠 = 카드 id) — 보기 창 Masonry 가 쓴다. 보드를 다시 열어도 다시 재지 않게 모듈에 둔다
 const canvasMediaRatios = new Map<string, number>();
-// 그룹 막대는 이름표(높이 24 + 간격 4, 줌을 따라 0.75~1.5배) 위에 뜬다
-const groupLabelHeaderHeight = (zoom: number) => 28 * groupLabelFactor(zoom);
 // ── 뷰포트 컬링(가상화) 플래그 — 화면 밖 카드를 렌더에서 빼 메모리·DOM 절감. 단계 롤아웃용. ──
 // CULL_ENABLED=false 면 완전 무동작(rAF·setState·ResizeObserver 없음, renderCards===visibleCards).
 // Phase 1: 켜되 마진 넉넉(먼 카드만 언마운트) — 문제 시 이 값만 false 로 되돌리면 즉시 원복.
@@ -5293,7 +5291,7 @@ export function SceneBoard({
         const g = anchor.g;
         const title = (action: string) => controlGroups.length > 1 ? `선택 그룹 ${controlGroups.length}개 ${action}` : action;
         const sharedColor = controlGroups.every(group => group.color === g.color) ? g.color : undefined;
-        return <SceneObjectToolbar target="group" headerHeight={0} headerScreenHeight={groupLabelHeaderHeight} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
+        return <SceneObjectToolbar target="group" headerHeight={0} key={scene.id} box={g.collapsed ? anchor.bar : anchor.frame} boardRef={scrollRef} canvasRef={canvasRef} cameraSource={cameraSource}>
           {locked ? <button className="on" title={title("잠금 풀기")} onClick={() => { commitDocument({ type: "lockGroups", groupIds: groupControlIds(g.id), locked: false }); setColorPopId(null); }}><LockIcon locked /></button> : <>
             <button className="scene-group-btn" title={title(g.collapsed ? "펼치기" : "접기")} onClick={() => toggleGroupCollapsed(g.id)}><GroupFoldIcon collapsed={!!g.collapsed} /></button>
             <div className="scene-group-colorwrap">

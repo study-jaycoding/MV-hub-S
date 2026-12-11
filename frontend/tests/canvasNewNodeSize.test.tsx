@@ -24,6 +24,13 @@ it("새 생성 카드(New·연결해 만들기)와 Comfy 는 180×150, SET 는 �
   expect(made({ type: "createNode", id: "s", kind: "set", position: at })).toMatchObject({ kind: "set", w: 152, h: 130 });
 });
 
+it("새 그룹 이름은 영어 'Group N'(Jay 12-11) — 이미 있는 그룹 이름은 그대로", () => {
+  const base = { cards: [{ id: "a", kind: "text", x: 0, y: 0 }, { id: "b", kind: "text", x: 300, y: 0 }] as SceneCard[], edges: [],
+    groups: [{ id: "old", name: "그룹 1", cardIds: ["a"] }] };
+  const groups = applyCanvasEdit(base as never, { type: "createGroup", id: "new", cardIds: ["b"] } as never, {})!.snapshot.groups;
+  expect(groups.map(group => group.name)).toEqual(["그룹 1", "Group 2"]);
+});
+
 it("고르면 뜨는 이름표 — 모든 노드가 한 규칙으로 자기 색 알약(종류별 규칙이 바탕을 덮지 않는다)", () => {
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const float = css.match(/\.scene-card-hd\.scene-card-hd-float \{([^}]*)\}/)?.[1] ?? "";

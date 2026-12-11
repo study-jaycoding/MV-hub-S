@@ -50,11 +50,11 @@ it("Jay 12-01 — 이름표 화면 배율 = 줌을 따라 0.75~1.5 로 묶음(�
   draw();
   // [줌, 편집 중 이름표 변형, a 의 변형, 투명도, 숨김] — 숨는 이름표(반올림 0)엔 변형을 쓰지 않아 a 는 처음(100%) 값 그대로다(12-02 휠 비용)
   const cases: Array<[number, string, string, string, string]> = [
-    [.125, "translateY(-168px) scale(6)", "translateY(-28px) scale(1)", "0", "hidden"],
-    [.375, "translateY(-56px) scale(2)", "translateY(-56px) scale(2)", "0.83", ""],
-    [1, "translateY(-28px) scale(1)", "translateY(-28px) scale(1)", "", ""],
-    [1.25, "translateY(-28px) scale(1)", "translateY(-28px) scale(1)", "", ""],
-    [3, "translateY(-14px) scale(0.5)", "translateY(-14px) scale(0.5)", "", ""],
+    [.125, "scale(6)", "scale(1)", "0", "hidden"],
+    [.375, "scale(2)", "scale(2)", "0.83", ""],
+    [1, "scale(1)", "scale(1)", "", ""],
+    [1.25, "scale(1)", "scale(1)", "", ""],
+    [3, "scale(0.5)", "scale(0.5)", "", ""],
   ];
   for (const [z, transform, shown, opacity, visibility] of cases) {
     camera = { x: 0, y: 0, z }; act(() => listener(0));
@@ -75,7 +75,7 @@ it("25%·100%·250%에도 입력칸·테두리 띠는 그대로이고 팬·같�
   const edgeWrites = vi.spyOn(group().style, "setProperty");
   for (const z of [.25, .45, 1, 2.5]) {
     camera = { x: 10, y: 20, z }; act(() => listener(0));
-    const f = groupLabelFactor(z), expected = `translateY(${-28 * f / z}px) scale(${f / z})`;
+    const f = groupLabelFactor(z), expected = `scale(${f / z})`; // 틀 안쪽 모서리 — 위로 띄우지 않는다(Jay 12-11)
     // 25% 는 숨는 배율 — 숨은 a 엔 변형을 쓰지 않고 편집 중인 b 만 맞춘다
     if (z > .25) expect(label().style.transform).toBe(expected); else expect(label().style.visibility).toBe("hidden");
     expect(label("b").style.transform).toBe(expected);
@@ -90,7 +90,7 @@ it("25%·100%·250%에도 입력칸·테두리 띠는 그대로이고 팬·같�
 it("카메라가 그대로여도 새 이름표만 보정하고 기존 이름표에는 다시 쓰지 않는다", () => {
   camera.z = .25; draw(["a"]);
   const writes = vi.spyOn(label().style, "transform", "set"), edgeWrites = vi.spyOn(group().style, "setProperty"); draw(["a", "b"]);
-  expect(writes).not.toHaveBeenCalled(); expect(label("b").style.transform).toBe("translateY(-84px) scale(3)");
+  expect(writes).not.toHaveBeenCalled(); expect(label("b").style.transform).toBe("scale(3)");
   expect(edgeWrites).not.toHaveBeenCalled(); expect(edgeHalf("b")).toBe(48);
 });
 
@@ -101,19 +101,19 @@ it("그룹이 없는 판에는 카메라 구독을 붙이지 않고 마지막 �
 
 it("화면 맞춤 250ms 동안 목표 대신 실제 CSS 배율을 따르고 해제 때 구독·프레임을 닫는다", () => {
   draw(); camera.z = 2.5; canvas.style.transform = "matrix(0.25, 0, 0, 0.25, 10, 20)";
-  act(() => listener(250)); expect(label("b").style.transform).toBe("translateY(-84px) scale(3)"); // 25% = 숨는 배율이라 편집 중인 b 로 본다
+  act(() => listener(250)); expect(label("b").style.transform).toBe("scale(3)"); // 25% = 숨는 배율이라 편집 중인 b 로 본다
   expect(edgeHalf()).toBe(48);
   time += 100; canvas.style.transform = "matrix(0.5, 0, 0, 0.5, 30, 40)";
-  act(() => frames.splice(0).forEach(callback => callback(time))); expect(label().style.transform).toBe("translateY(-42px) scale(1.5)");
+  act(() => frames.splice(0).forEach(callback => callback(time))); expect(label().style.transform).toBe("scale(1.5)");
   expect(edgeHalf()).toBe(24);
   time += 200; act(() => frames.splice(0).forEach(callback => callback(time)));
-  expect(label().style.transform).toBe(`translateY(${-28 * 1.5 / 2.5}px) scale(${1.5 / 2.5})`); expect(rendered).toHaveBeenCalledTimes(1);
+  expect(label().style.transform).toBe(`scale(${1.5 / 2.5})`); expect(rendered).toHaveBeenCalledTimes(1);
   expect(edgeHalf()).toBe(4.8);
   act(() => listener(250));
   act(() => root.render(null)); expect(off).toHaveBeenCalledTimes(1);
   act(() => frames.splice(0).forEach(callback => callback(time)));
   act(() => root.render(<Labels ids={["new"]} />));
-  expect(label("new").style.transform).toBe(`translateY(${-28 * 1.5 / 2.5}px) scale(${1.5 / 2.5})`);
+  expect(label("new").style.transform).toBe(`scale(${1.5 / 2.5})`);
 });
 
 it("12-02 — 화면(사방 반 화면 여유) 밖 이름표·틀은 줌에 쓰지 않고, 팬·보드 크기로 들어오면 그 알림에서 맞춘다", () => {
@@ -127,11 +127,11 @@ it("12-02 — 화면(사방 반 화면 여유) 밖 이름표·틀은 줌에 쓰�
   board(1000, 500); // 100% — 보이는 세계 x 0~1000, 여유 포함 -500~1500
   const farWrites = vi.spyOn(label("far").style, "transform", "set"), farEdges = vi.spyOn(group("far").style, "setProperty");
   camera = { x: 0, y: 0, z: 2 }; act(() => listener(0));
-  const at2 = "translateY(-21px) scale(0.75)";
+  const at2 = "scale(0.75)";
   expect(label("a").style.transform).toBe(at2); expect(edgeHalf("a")).toBe(6);
   // 오른쪽 멀리(5000) — 옛 값 그대로
   expect(farWrites).not.toHaveBeenCalled(); expect(farEdges).not.toHaveBeenCalled();
-  expect(label("far").style.transform).toBe("translateY(-28px) scale(1)"); expect(edgeHalf("far")).toBe(12);
+  expect(label("far").style.transform).toBe("scale(1)"); expect(edgeHalf("far")).toBe(12);
   // 이름표는 왼쪽으로는 빼지 않는다(폭 상한 없음) · 편집 중은 어디 있든 맞춘다
   expect(label("west").style.transform).toBe(at2); expect(label("edit").style.transform).toBe(at2);
   // 팬으로 5000 이 화면에 들어오면 그 알림 안에서 맞춘다
@@ -140,9 +140,9 @@ it("12-02 — 화면(사방 반 화면 여유) 밖 이름표·틀은 줌에 쓰�
   // 400% — 보이는 x 4975~5225(여유 4850~5350): 왼쪽 밖 틀 'a' 는 옛 띠, 이름표 'a' 는 맞춤, 오른쪽 밖 'east' 는 옛 값
   const aEdges = vi.spyOn(group("a").style, "setProperty");
   camera = { x: 100 - 5000 * 4, y: 0, z: 4 }; act(() => listener(0));
-  const at4 = "translateY(-10.5px) scale(0.375)";
+  const at4 = "scale(0.375)";
   expect(label("far").style.transform).toBe(at4); expect(label("a").style.transform).toBe(at4);
-  expect(aEdges).not.toHaveBeenCalled(); expect(edgeHalf("a")).toBe(6); expect(label("east").style.transform).toBe("translateY(-28px) scale(1)");
+  expect(aEdges).not.toHaveBeenCalled(); expect(edgeHalf("a")).toBe(6); expect(label("east").style.transform).toBe("scale(1)");
   // 보드가 넓어지면(창 크기) 들어온 것을 맞춘다
   board(10000, 500); expect(label("east").style.transform).toBe(at4); expect(edgeHalf("east")).toBe(3);
   act(() => root.render(null)); expect(disconnect).toHaveBeenCalledTimes(1);
@@ -150,23 +150,23 @@ it("12-02 — 화면(사방 반 화면 여유) 밖 이름표·틀은 줌에 쓰�
 
 it("12-02 — 위아래 범위는 지금 크기와 마지막으로 쓴 크기 중 큰 쪽으로 본다(옛 크기로 남은 이름표가 화면에 걸치지 않게)", () => {
   const { board } = stubBoard();
-  camera = { x: 0, y: 0, z: .375 }; // 이름표 위쪽 키 28·0.75/0.375 = 56
-  const pos: Record<string, Box> = { near: { x: 100, y: 230, w: 100, h: 100 }, away: { x: 100, y: 260, w: 100, h: 100 } };
+  camera = { x: 0, y: 0, z: .375 }; // 이름표는 틀 안쪽에서 아래로 뻗는다(Jay 12-11) — 키 24·0.75/0.375 = 48
+  const pos: Record<string, Box> = { near: { x: 100, y: -100, w: 100, h: 100 }, away: { x: 100, y: -120, w: 100, h: 100 } };
   act(() => root.render(<Labels ids={Object.keys(pos)} editing={[]} pos={pos} />));
   board(1000, 500);
-  // 400% — 아래 끝(여유 포함) 500/4 + 62.5 = 187.5, 지금 키 10.5: near 는 지금 키로는 밖(219.5)이나 옛 키로 걸쳐(174) 맞춘다
+  // 400% — 위 끝(여유 포함) -62.5, 지금 키 9: near 는 지금 키로는 밖(-91)이나 옛 키로 걸쳐(-52) 맞춘다 · away 는 옛 키로도 밖(-72)
   camera = { x: 0, y: 0, z: 4 }; act(() => listener(0));
-  expect(label("near").style.transform).toBe("translateY(-10.5px) scale(0.375)");
-  expect(label("away").style.transform).toBe("translateY(-56px) scale(2)");
+  expect(label("near").style.transform).toBe("scale(0.375)");
+  expect(label("away").style.transform).toBe("scale(2)");
 });
 
 it("12-02 — 화면 맞춤 전환 중 범위는 목표가 아니라 지금 그려진 x·y·z(CSS 행렬)로 보고, 끝나면 목표로 맞춘다", () => {
   const { board } = stubBoard();
   act(() => root.render(<Labels ids={["far"]} editing={[]} pos={{ far: { x: 5000, y: 100, w: 400, h: 200 } }} />)); board(1000, 500);
   camera = { x: 100 - 5000 * 2, y: 0, z: 2 }; canvas.style.transform = "matrix(2, 0, 0, 2, 0, 0)"; // 목표엔 보이나 아직 그려진 화면엔 없다
-  act(() => listener(250)); expect(label("far").style.transform).toBe("translateY(-28px) scale(1)");
+  act(() => listener(250)); expect(label("far").style.transform).toBe("scale(1)");
   time += 300; act(() => frames.splice(0).forEach(callback => callback(time)));
-  expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)");
+  expect(label("far").style.transform).toBe("scale(0.75)");
 });
 
 it("12-02 — 휠(카메라 알림)마다 이름표 DOM 을 읽지 않는다(querySelector 0) · 상자가 바뀐 렌더에선 새 위치로 판정", () => {
@@ -177,11 +177,11 @@ it("12-02 — 휠(카메라 알림)마다 이름표 DOM 을 읽지 않는다(que
   for (const z of [.1, .2, .3, .5, 1, 2]) { camera = { x: 0, y: 0, z }; act(() => listener(0)); }
   expect(queries).not.toHaveBeenCalled(); // 이름표 160개 × 휠마다 하던 편집칸 찾기가 4배 2,000장 휠 프레임을 문턱 위로 밀었다(프로파일)
   queries.mockRestore();
-  expect(label("a").style.transform).toBe("translateY(-21px) scale(0.75)");
-  expect(label("far").style.transform).not.toBe("translateY(-21px) scale(0.75)"); // 200% 에선 화면 밖
+  expect(label("a").style.transform).toBe("scale(0.75)");
+  expect(label("far").style.transform).not.toBe("scale(0.75)"); // 200% 에선 화면 밖
   const moved = { ...pos, far: { x: 200, y: 100, w: 400, h: 200 } }; // 그룹을 화면 안으로 옮긴 렌더
   act(() => root.render(<Labels ids={Object.keys(moved)} editing={[]} pos={moved} />));
-  expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)");
+  expect(label("far").style.transform).toBe("scale(0.75)");
 });
 
 it("12-02 — 팬(카메라 알림)에선 이름표·틀의 스타일 값을 읽지 않고 기억과 견준다(Codex 리뷰 — querySelector 만 보던 단언 보강)", () => {
@@ -205,14 +205,14 @@ it("12-02 — whole(보드 전부 끌기: 층만 밀려 렌더·카메라 알림
   const show = (whole: boolean) => act(() => root.render(<Labels ids={Object.keys(pos)} editing={[]} pos={pos} whole={whole} />));
   show(false); board(1000, 500);
   camera = { x: 0, y: 0, z: 2 }; act(() => listener(0));
-  expect(label("far").style.transform).toBe("translateY(-28px) scale(1)"); expect(edgeHalf("far")).toBe(12);
+  expect(label("far").style.transform).toBe("scale(1)"); expect(edgeHalf("far")).toBe(12);
   // 끌기가 시작되는 렌더에서 전부 맞춘다
   show(true);
-  expect(label("far").style.transform).toBe("translateY(-21px) scale(0.75)"); expect(edgeHalf("far")).toBe(6);
+  expect(label("far").style.transform).toBe("scale(0.75)"); expect(edgeHalf("far")).toBe(6);
   // 끄는 중 줌(카메라 알림)도 전부
   camera = { x: 0, y: 0, z: 4 }; act(() => listener(0));
-  expect(label("far").style.transform).toBe("translateY(-10.5px) scale(0.375)"); expect(edgeHalf("far")).toBe(3);
+  expect(label("far").style.transform).toBe("scale(0.375)"); expect(edgeHalf("far")).toBe(3);
   // 놓으면 다시 화면 안 것만
   show(false); camera = { x: 0, y: 0, z: 1 }; act(() => listener(0));
-  expect(label("far").style.transform).toBe("translateY(-10.5px) scale(0.375)"); expect(label("a").style.transform).toBe("translateY(-28px) scale(1)");
+  expect(label("far").style.transform).toBe("scale(0.375)"); expect(label("a").style.transform).toBe("scale(1)");
 });
