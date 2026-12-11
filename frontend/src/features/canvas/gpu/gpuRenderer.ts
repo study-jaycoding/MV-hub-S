@@ -5,13 +5,14 @@ export type GpuColor = [number, number, number, number];
 export interface GpuCamera { z: number; x: number; y: number; dpr: number; width: number; height: number }
 // dim = 스포트라이트에서 안 맞는 조각 — 흑백·7% 로 그린다(셰이더 표식이라 카드 그림을 다시 굽지 않는다)
 export interface GpuCardInstance { id: string; x: number; y: number; w: number; h: number; radius: number; border: GpuColor; borderWidth: number; hidden: boolean; z: number; dim?: boolean;
+  previewBorder?: { on: GpuColor; off: GpuColor };
   transparentBody?: boolean; hitShape?: BoardHitShape; hitScale?: number; hitExtras?: readonly { x: number; y: number; w: number; h: number }[];
   inputCounts?: BoardDrawRules["inputCounts"]; renderBar?: BoardDrawRules["renderBar"] }
 // 굵기·대시·점 반지름은 월드 단위다 — DOM 의 연결선 SVG·끝 점이 카메라 층 안에 있어 배율에 따라 같이 굵어지고 가늘어진다.
 //  화면에서 1px 보다 가늘어지면 1px 로 그리고 그만큼 옅게(브라우저가 가는 SVG 선을 옅게 그리는 것과 같은 인상).
 export interface GpuLine { points: Float32Array; color: GpuColor; width: number; dash: number; gap?: number }
 // under = 딸린 카드보다 먼저(밑에) 그린다 — 떠오른 카드의 그림자
-export interface GpuRect { group?: string; x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean; minScreenScale?: number }
+export interface GpuRect { previewBorder?: { on: GpuColor; off: GpuColor }; group?: string; x: number; y: number; w: number; h: number; radius: number; fill: GpuColor; border: GpuColor; borderWidth: number; owner?: string; hideLow?: boolean; dim?: boolean; under?: boolean; minScreenScale?: number }
 // hideLow = 25% 이하 단순화에서 숨기는 조각(GpuBoard 가 setScene 전에 거른다)
 export interface GpuDot { x: number; y: number; r: number; fill: GpuColor; border: GpuColor; hideLow?: boolean; dim?: boolean }
 export interface GpuQuad { group?: string; id: string; x: number; y: number; w: number; h: number; hideLow?: boolean; owner?: string; dim?: boolean; under?: boolean; minScreenScale?: number }
@@ -26,6 +27,7 @@ export interface GpuScene {
 }
 export interface GpuRenderer extends AtlasUploader {
   setScene(s: GpuScene): void;
+  setSelectionPreview(cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]): number;
   setGroups(boxes: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>): number;
   setConnections(lines: GpuLine[], dots: GpuDot[]): { lineUploads: number; lineUploadBytes: number; dotUploads: number; dotUploadBytes: number };
   setPositions(positions: ReadonlyMap<string, { x: number; y: number }>): number;
@@ -278,6 +280,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let lineData = new Float32Array(), dotData = new Float32Array();
     const groupRanges = new Map<string, number[]>();
     const groupBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
+    let previewRanges: Range[] | null = null;
+    let previewCards = new Map<string, GpuCardInstance>();
+    let previewGroups = new Map<string, GpuRect>();
+    const previewValues = new Map<number, number[]>();
     const batches = new Map<Range, Batch[]>();
     let batchesDirty = true;
     let lineCount = 0;
@@ -291,7 +297,12 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       g.uniform1iv(uniform(shapeProgram, "atlas[0]"), [0, 1, 2, 3, 4, 5, 6, 7]);
       g.uniform1i(uniform(shapeProgram, "lowLod"), lowLod ? 1 : 0);
       g.uniform2f(uniform(shapeProgram, "pixelScale"), canvas.width / camera.width, canvas.height / camera.height);
-      for (const { start, count, pages } of batches.get(range) ?? []) {
+      const source = batches.get(range) ?? [];
+      const ordered = range === cards && previewRanges ? previewRanges.flatMap(part => source.flatMap(batch => {
+        const start = Math.max(part.start, batch.start), end = Math.min(part.start + part.count, batch.start + batch.count);
+        return end > start ? [{ start, count: end - start, pages: batch.pages }] : [];
+      })) : source;
+      for (const { start, count, pages } of ordered) {
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         attribute(1, 4, 16, start * 16, 1);
         attribute(2, 4, 16, start * 16 + 4, 1);
@@ -347,6 +358,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       },
       setScene(s) {
         if (dead || contextLost) return;
+        previewRanges = null; previewValues.clear(); previewCards = new Map(s.cards.map(card => [card.id, card]));
+        previewGroups = new Map(s.rects.filter(rect => rect.group).map(rect => [rect.group!, rect]));
         const data: number[] = [];
         shapes = []; groupRanges.clear(); groupBoxes.clear();
         function add(r: GpuRect, id?: string, hideLow = false, dim = false) {
@@ -458,6 +471,44 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         }
         return counts;
       },
+      setSelectionPreview(selected, groups, order) {
+        if (dead || contextLost) return 0;
+        let writes = 0;
+        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
+        const next = new Map<number, number[]>();
+        if (selected) {
+          for (const [id, card] of previewCards) {
+            const body = cardBodies.get(id);
+            if (body === undefined || !card.previewBorder) continue;
+            next.set(body * 16 + 12, selected.has(id) ? card.previewBorder.on : card.previewBorder.off);
+            next.set(body * 16 + 5, [selected.has(id) ? 2 * (card.hitScale ?? 1) : card.borderWidth]);
+          }
+          for (const [id, indices] of groupRanges) {
+            const at = indices[0] * 16, on = !!groups?.has(id);
+            // 그룹 선택의 색과 굵기만 바꾼다. 접힌 면은 그대로 둔다.
+            next.set(at + 5, [on ? 2 : 1]);
+            const border = previewGroups.get(id)?.previewBorder;
+            if (border) next.set(at + 12, on ? border.on : border.off);
+            if (shapeData[at + 11] < 0.5) next.set(at + 11, [on ? 0.14 : 0.1]);
+          }
+        }
+        for (const at of new Set([...previewValues.keys(), ...next.keys()])) {
+          const before = previewValues.get(at), value = next.get(at) ?? Array.from(shapeData.subarray(at, at + before!.length));
+          const previous = before ?? Array.from(shapeData.subarray(at, at + value.length));
+          if (value.some((v, i) => v !== previous[i])) { g.bufferSubData(g.ARRAY_BUFFER, at * 4, new Float32Array(value)); writes++; }
+        }
+        previewValues.clear(); next.forEach((value, at) => previewValues.set(at, value));
+        const ranges: Range[] = [];
+        if (selected) for (const id of order) {
+          const part = cardRanges.get(id); if (!part) continue;
+          const last = ranges[ranges.length - 1];
+          if (last && last.start + last.count === part.start) last.count += part.count;
+          else ranges.push({ ...part });
+        }
+        if (JSON.stringify(previewRanges) !== JSON.stringify(selected ? ranges : null)) writes++;
+        previewRanges = selected ? ranges : null;
+        return writes;
+      },
       setPositions(positions) {
         if (dead || contextLost) return 0;
         let changed = 0;
@@ -479,7 +530,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         return changed;
       },
       setHovered(id, color) {
-        if (dead || contextLost || hovered === id) return false;
+        if (dead || contextLost || previewRanges || hovered === id) return false;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
         const previous = hovered ? cardBodies.get(hovered) : undefined;
         if (previous !== undefined) g.bufferSubData(g.ARRAY_BUFFER, (previous * 16 + 12) * 4, shapeData.subarray(previous * 16 + 12, previous * 16 + 16));

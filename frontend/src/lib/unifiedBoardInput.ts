@@ -31,6 +31,9 @@ export interface UnifiedProbe {
   dotUploads?: number;
   dotUploadBytes?: number;
   groupWrites?: number;
+  selectedCount?: number;
+  selectedGroupCount?: number;
+  selectionPreviewWrites?: number;
 }
 
 declare global { interface Window { __mvhubUnifiedProbe?: UnifiedProbe } }

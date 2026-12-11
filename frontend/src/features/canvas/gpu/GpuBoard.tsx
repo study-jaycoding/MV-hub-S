@@ -32,6 +32,7 @@ const loafSupported = () => typeof PerformanceObserver !== "undefined" && !!Perf
 export type { CameraSource } from "./gpuMode";
 
 export interface GpuBoardProps {
+  selectionPreviewRef?: { current: ((cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]) => void) | null };
   phase: Exclude<GpuPhase, "dom">;
   token: number;
   sceneId: string;
@@ -631,6 +632,19 @@ export function GpuBoard(props: GpuBoardProps) {
   }, [props.hiddenId, props.hiddenIds]);
 
   // preview·finish·cancel·외부 갱신이 쓴 실제 좌표를 같은 커밋에서 그린다. 놓을 때 이동량을 다시 더하지 않는다.
+  useLayoutEffect(() => {
+    const ref = props.selectionPreviewRef;
+    if (!ref) return;
+    ref.current = (cards, groups, order) => {
+      const writes = st.current.renderer?.setSelectionPreview(cards, groups, order) ?? 0;
+      if (writes && live.current.unified && window.__mvhubUnifiedProbe) {
+        window.__mvhubUnifiedProbe.selectionPreviewWrites = (window.__mvhubUnifiedProbe.selectionPreviewWrites ?? 0) + writes;
+      }
+      if (writes) drawNow();
+    };
+    return () => { ref.current = null; };
+  }, [props.selectionPreviewRef]);
+
   useLayoutEffect(() => {
     const s = st.current;
     if (s.hit) updateHitIndex(s.hit, props.model.cards.map(base => {

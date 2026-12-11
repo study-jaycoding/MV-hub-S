@@ -271,6 +271,7 @@ describe("필터 스포트라이트(Jay 12-03 시안 A · 1.35배+떠오름)", (
   it("맞는 카드는 필터 색 테두리 + 빛·그림자 + 가운데 기준 1.35배·위로 3px — 결과 수 배지도 같이 커지고 구운 크기는 그대로", () => {
     const m = buildGpuScene({ ...base, spot: { color: "#ff453a", hit: new Set(["g"]) } });
     const g = m.cards.find((c) => c.id === "g")!;
+    expect(g.previewBorder).toEqual({ on: g.border, off: g.border });
     expect(g.dim).toBeFalsy();
     expect(g.border.slice(0, 3).map((v) => Math.round(v * 255))).toEqual([0xff, 0x45, 0x3a]);
     // 가운데 (200,150) 기준 — 폭 270·높이 135, 위로 3

@@ -9,9 +9,9 @@ let api: ReturnType<typeof useUnifiedBoard>;
 let control = "button", part: UnifiedHit["part"] = "card", popup = false;
 const model = {}, boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }];
 const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn(), body: vi.fn() };
-function Board({ sceneId = "s", geometry = boxes, gpuBody = false, movingIds = ["a"] }: { sceneId?: string; geometry?: UnifiedBox[]; gpuBody?: boolean; movingIds?: string[] }) {
+function Board({ sceneId = "s", geometry = boxes, gpuBody = false, movingIds = ["a"], pinned = new Set<string>() }: { sceneId?: string; geometry?: UnifiedBox[]; gpuBody?: boolean; movingIds?: string[]; pinned?: Set<string> }) {
   const boardRef = useRef<HTMLDivElement>(null);
-  api = useUnifiedBoard({ enabled: true, sceneId, model, boxes: geometry, pinned: new Set(), boardRef,
+  api = useUnifiedBoard({ enabled: true, sceneId, model, boxes: geometry, pinned, boardRef,
     hit: () => ({ id: "a", part }), blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel,
     gpuBody: gpuBody ? () => movingIds : undefined,
     startBody: (id, event) => { calls.capture(); calls.body(id, event); } });
@@ -75,6 +75,55 @@ it("같은 누름이 다시 처리되면 검출하고 명령을 막는다", () =
 });
 
 const pileBoxes = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i ? `front${i}` : "a", x: 0, y: 0, w: 100, h: 100, z: i }));
+it.each([false, true])("pinned가 처음부터 있으면 DOM, 끄는 중 생기면 이동 취소 후 DOM(늦음=%s)", late => {
+  const geometry = pileBoxes(10);
+  act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(late ? [] : ["front9"])} />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(api.isGpuBody()).toBe(late); expect(calls.body).toHaveBeenCalledTimes(late ? 1 : 0);
+  if (late) {
+    act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(["front9"])} />));
+    expect(calls.cancel).toHaveBeenCalledTimes(1); expect(api.isGpuBody()).toBe(false);
+    fire(board(), "mousedown"); expect(calls.body).toHaveBeenCalledTimes(1);
+  }
+  expect(api.ids.has("front9")).toBe(true);
+  expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+});
+
+it("그룹은 hover만 내려서 GPU로 옮기며 pinned·미준비면 처음부터 DOM", () => {
+  act(() => root.render(<Board geometry={pileBoxes(10)} />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  act(() => api.hover("front9")); frame(); expect(api.ids.size).toBe(1);
+  act(() => expect(api.beginGroup(["a"])).toBe(true)); expect(api.ids.size).toBe(0);
+  act(() => api.endGroup());
+  act(() => root.render(<Board geometry={pileBoxes(10)} pinned={new Set(["front9"])} />));
+  expect(api.beginGroup(["a"])).toBe(false);
+  act(() => root.render(<Board geometry={pileBoxes(10)} />));
+  act(() => api.onAtlasFrame("s", model, () => false));
+  expect(api.beginGroup(["a"])).toBe(false);
+});
+
+it("범위 미리보기에서 pinned 뒤 카드가 선택되어 앞으로 오면 같은 DOM 순서로 올린다", () => {
+  act(() => root.render(<Board geometry={pileBoxes(10)} pinned={new Set(["front9"])} />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  expect(api.ids).toEqual(new Set(["front9"]));
+  act(() => api.preview([...pileBoxes(10).slice(1).map(box => box.id), "a"]));
+  expect(api.ids).toEqual(new Set(["front9", "a"]));
+  act(() => api.preview(null));
+  expect(api.ids).toEqual(new Set(["front9"]));
+});
+
+it("카드 다음 즉시 그룹 누름은 앞 기록을 재사용하지 않고 pointercancel은 그룹 이동을 버린다", () => {
+  act(() => root.render(<Board geometry={pileBoxes(10)} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  fire(board(), "pointerdown"); fire(board(), "mousedown"); fire(board(), "mouseup");
+  const group = document.createElement("div"); group.className = "scene-group-grab"; board().append(group);
+  fire(group, "pointerdown"); fire(group, "mousedown");
+  expect(calls.body).toHaveBeenCalledTimes(1); expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+  act(() => expect(api.beginGroup(["a"])).toBe(true));
+  fire(window, "pointercancel"); expect(calls.cancel).toHaveBeenCalledTimes(1); expect(api.isGpuBody()).toBe(false);
+  group.remove();
+});
 it.each([8, 9])("이동 대상 %i장: hover 한 장은 안전하게 내리고, 승격 묶음 전체로 K를 센다", count => {
   const geometry = pileBoxes(count).map((box, i) => ({ ...box, x: i * 300 }));
   act(() => root.render(<Board geometry={geometry} gpuBody movingIds={geometry.map(box => box.id)} />));

@@ -14,11 +14,11 @@ import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
   notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
-  setGroups: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
+  setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
@@ -96,6 +96,21 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
   return boardRef;
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
+
+it("범위 미리보기는 GPU 표시만 쓰고 장면·색인·아틀라스는 건드리지 않는다", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const preview = { current: null as null | ((cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]) => void) };
+  window.__mvhubUnifiedProbe = { liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] };
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null} unified
+    selectionPreviewRef={preview} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  expensive.forEach(mock => mock.mockClear()); fx.setSelectionPreview.mockClear();
+  act(() => { preview.current!(new Set(["a"]), new Set(["g"]), ["a"]); preview.current!(null, null, []); });
+  expect(fx.setSelectionPreview).toHaveBeenCalledTimes(2);
+  expect(window.__mvhubUnifiedProbe?.selectionPreviewWrites).toBe(4);
+  expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
+});
 
 it("G0 교체 준비는 몸통뿐 아니라 딸린 최신 이름표 굽기도 확인한다", async () => {
   const ref = createRef<HTMLDivElement>(), readyValues: boolean[] = [];

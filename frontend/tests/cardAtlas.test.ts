@@ -625,6 +625,31 @@ const scene = (): GpuScene => ({
   rects: [], dots: [], quads: [],
 });
 
+it("선택 미리보기는 소유 조각까지 순서를 바꾸고 표시만 부분 쓰며 해제하면 복원한다", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  s.lines = [];
+  s.cards = ["a", "b", "c"].map((id, z) => ({ ...s.cards[0], id, z,
+    previewBorder: { on: [1, 0, 1, 0.5] as [number, number, number, number], off: [1, 1, 1, 0.1] as [number, number, number, number] } }));
+  s.rects = [{ x: 0, y: 0, w: 50, h: 30, radius: 2, borderWidth: 1, fill: [0, 0, 0, 1], border: [1, 1, 1, 1], owner: "a" }];
+  renderer.setScene(s); renderer.draw(camera, () => null);
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  const drawn: number[] = []; let first = 0;
+  h.call("vertexAttribPointer").mockImplementation((location: number, _size: number, _type: number, _normalized: boolean, _stride: number, offset: number) => { if (location === 1) first = offset / 64; });
+  h.call("drawArraysInstanced").mockImplementation((_mode: number, _first: number, _count: number, instances: number) => {
+    for (let i = 0; i < instances; i++) drawn.push(first + i);
+  });
+  expect(renderer.setSelectionPreview(new Set(["a"]), new Set(), ["b", "c", "a"])).toBeGreaterThan(0);
+  renderer.draw(camera, () => null);
+  expect(drawn).toEqual([2, 3, 0, 1]); // a의 몸통과 소유 조각 모두 앞 카드 뒤로
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData").mock.calls.every(call => [1, 4].includes(call[2].length))).toBe(true);
+  expect(renderer.setSelectionPreview(new Set(["a"]), new Set(), ["b", "c", "a"])).toBe(0);
+  drawn.length = 0;
+  expect(renderer.setSelectionPreview(null, null, [])).toBeGreaterThan(0); renderer.draw(camera, () => null);
+  expect(drawn).toEqual([0, 1, 2, 3]); expect(h.call("bufferData")).not.toHaveBeenCalled();
+  renderer.destroy();
+});
+
 describe("gpuRenderer (기록하는 GL)", () => {
   it("연결선·끝점은 전용 버퍼만 쓰고 줄어듦·0·점선 누적 초기화와 그룹 틀 4칸 갱신을 보존한다", () => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();

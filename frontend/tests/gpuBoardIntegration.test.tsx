@@ -17,7 +17,7 @@ import { buildGpuConnections } from "../src/features/canvas/gpu/gpuScene";
 import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
-  renders: 0, builds: vi.fn(),
+  renders: 0, builds: vi.fn(), preview: vi.fn(),
   props: null as null | GpuBoardProps }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => { fixture.renders++; return fixture.data; } }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
@@ -27,6 +27,7 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
     if (hidden) props = { ...props, hiddenIds: hidden };
     fixture.models.push(props.model.cards.length);
     fixture.props = props;
+    if (props.selectionPreviewRef) props.selectionPreviewRef.current = fixture.preview;
     useEffect(() => { fixture.mounts++; }, []);
     useEffect(() => {
       // hold = 그 단계에서 멈춰 둔다(준비가 안 끝남·검사가 안 끝남)
@@ -110,6 +111,107 @@ const show = (cards: object[], id = "s1", extra: Partial<Scene> = {}) => act(asy
   root.render(<SceneBoard scene={{ ...sceneOf(cards, id), ...extra }} onChange={onChange} actionRef={actionRef as never} />);
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it.each(["drop", "shift", "ctrl", "blur", "Escape", "scene", "outside", "spot"])("400장 범위 선택 %s: DOM과 같은 카드·그룹, 미리보기 재구성 0·확정 최대 1", async ending => {
+  const cards = Array.from({ length: 400 }, (_, i) => ({ ...textCard(`m${i}`, i % 20 * 220, Math.floor(i / 20) * 180), ...(i === 5 ? { genId: "highlight" } : {}) }));
+  fixture.data = { ...fixture.data, genData: { highlight: { id: "highlight", status: "done", is_final: true, is_mine: true, assets: [] } } } as unknown as SceneGenDataApi;
+  const endX = ending === "spot" ? 540 : 480;
+  const groups = [{ id: "g", name: "G", cardIds: ["m0", "m1"] }, { id: "lock", name: "L", locked: true, cardIds: ["m2"] },
+    { id: "fold", name: "F", collapsed: true, cardIds: ["m20", "m21"] }];
+  const results: unknown[] = [];
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+    const scale = Number(host.querySelector<HTMLElement>(".scene-canvas")?.style.transform.match(/scale\(([^)]+)\)/)?.[1] ?? 1);
+    let x = parseFloat(this.style.left) * scale || 0, y = parseFloat(this.style.top) * scale || 0;
+    let w = this.matches(".scene-board") ? 1000 : parseFloat(this.style.width) * scale || 0;
+    let h = this.matches(".scene-board") ? 600 : parseFloat(this.style.height) * scale || 0;
+    if (this.matches(".scene-card.spot-hit")) { x -= w * 0.35 / 2; y -= h * 0.35 / 2 + 3 * scale; w *= 1.35; h *= 1.35; }
+    return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h, toJSON: noop } as DOMRect;
+  });
+  for (const gpu of [false, true]) {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await act(async () => root.render(<SceneBoard scene={{ ...sceneOf(cards, "marquee-many"), groups }} finalOnly={ending === "spot"} onChange={onChange} actionRef={actionRef as never} />)); await flush();
+    if (ending === "shift" || ending === "ctrl") {
+      await bodyEvent(host.querySelector<HTMLElement>('.scene-card[data-id="m40"]')!, "mousedown"); await bodyEvent(window, "mouseup");
+    }
+    if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
+    fixture.preview.mockClear(); fixture.builds.mockClear(); vi.mocked(buildHitIndex).mockClear();
+    const init = { clientX: -50, clientY: -50, shiftKey: ending === "shift", ctrlKey: ending === "ctrl" };
+    await bodyEvent(ending === "outside" ? document.body : board(), "mousedown", init);
+    await bodyEvent(window, "mousemove", { ...init, clientX: endX, clientY: 280 }); await flush();
+    const preview = gpu ? fixture.preview.mock.calls.at(-1) : [
+      new Set([...host.querySelectorAll<HTMLElement>(".scene-card.sel")].map(el => el.dataset.id)),
+      new Set([...host.querySelectorAll<HTMLElement>(".scene-group.selected")].map(el => el.dataset.groupId)),
+    ];
+    expect(preview?.[0].size).toBeGreaterThan(0);
+    if (ending === "spot") expect(preview![0].has("m5")).toBe(true);
+    if (gpu) {
+      expect(fixture.builds).not.toHaveBeenCalled(); expect(buildHitIndex).not.toHaveBeenCalled();
+      const order = preview![2] as string[], picked = preview![0] as Set<string>;
+      expect(order.slice(-picked.size).every(id => picked.has(id))).toBe(true);
+      expect(window.__mvhubUnifiedProbe?.selectedCount).toBe(ending === "shift" || ending === "ctrl" ? 1 : 0);
+    }
+    if (ending === "scene") { await show([textCard("other", 0, 0)], "other"); await flush(); }
+    else if (ending === "Escape") { await key("Escape"); await bodyEvent(window, "mouseup", { ...init, clientX: 480, clientY: 280, buttons: 0 }); }
+    else if (ending === "blur") await act(async () => window.dispatchEvent(new Event("blur")));
+    else await bodyEvent(window, "mouseup", { ...init, clientX: endX, clientY: 280, buttons: 0 });
+    await flush();
+    const selected = actionRef.current!.selection();
+    results.push({ preview: [preview![0], preview![1]], selected });
+    if (gpu) {
+      expect(fixture.builds.mock.calls.length).toBeLessThanOrEqual(ending === "scene" ? 2 : 1);
+      expect(fixture.preview.mock.calls.at(-1)?.slice(0, 2)).toEqual([null, null]);
+      expect(window.__mvhubUnifiedProbe?.selectedCount).toBe(selected.cardIds.length);
+    }
+    if (!gpu) { act(() => root.unmount()); root = createRoot(host); }
+  }
+  expect(results[1]).toEqual(results[0]);
+});
+
+it("범위 선택 직후 새 누름은 미리보기에서 앞으로 온 카드를 잡는다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ ...textCard("a", 0, 0), w: 300 }, { ...textCard("b", 200, 0), w: 300 }]); await flush(); await atlasReady();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('.scene-card[data-id="a"]') ?? board() });
+  await bodyEvent(board(), "mousedown", { clientX: -10, clientY: -10 });
+  await bodyEvent(window, "mousemove", { clientX: 50, clientY: 50 }); await flush();
+  await bodyEvent(board(), "pointerdown", { clientX: 125, clientY: 30 });
+  expect(host.querySelector('.scene-card[data-id="a"]')).not.toBeNull();
+  await bodyEvent(board(), "mousedown", { clientX: 125, clientY: 30 });
+  await bodyEvent(window, "mouseup", { clientX: 125, clientY: 30, buttons: 0 }); await flush();
+  expect(actionRef.current!.selection().cardIds).toEqual(["a"]);
+  expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+});
+
+it.each(["auto", "manual", "folded", "locked", "edge", "Escape", "blur"])("그룹 %s: 머리/테두리 이동의 좌표·rect·소속은 DOM과 같고 순수 이동 재구성 0", async mode => {
+  const cards = [textCard("a", 0, 0), textCard("b", 300, 0), textCard("still", 2000, 0)];
+  const groups = [{ id: "g", name: "G", cardIds: ["a", "b"], locked: mode === "locked", collapsed: mode === "folded",
+    ...(mode === "manual" ? { rect: { x: -30, y: -30, w: 700, h: 300 } } : {}) }];
+  const edges = [{ id: "e", from: "a", to: "still" }];
+  const results: unknown[] = [];
+  for (const gpu of [false, true]) {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards, "group-move", { groups, edges }); await flush();
+    const header = () => host.querySelector<HTMLElement>('.scene-group-hd[data-group-id="g"]')!;
+    await bodyEvent(header(), "mousedown"); await bodyEvent(window, "mouseup"); await flush();
+    if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
+    const target = mode === "edge" ? host.querySelector<HTMLElement>(".scene-group-edge")! : mode === "locked" ? host.querySelector<HTMLElement>(".scene-group-lock-shield")! : header();
+    expect(target).not.toBeNull();
+    fixture.builds.mockClear(); vi.mocked(buildHitIndex).mockClear(); onChange.mockClear();
+    const noRebuild = () => { if (gpu) { expect(domCards()).toBe(0); expect(fixture.builds).not.toHaveBeenCalled(); expect(buildHitIndex).not.toHaveBeenCalled(); } };
+    await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush(); noRebuild();
+    await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush(); noRebuild();
+    const group = host.querySelector<HTMLElement>('.scene-group[data-group-id="g"]')!;
+    const box = [group.style.left, group.style.top, group.style.width, group.style.height];
+    if (gpu) expect(fixture.props!.geometry!.groups.get("g")).toEqual({ x: parseFloat(box[0]), y: parseFloat(box[1]), w: parseFloat(box[2]), h: parseFloat(box[3]) });
+    if (mode === "Escape") await key("Escape");
+    else if (mode === "blur") await act(async () => window.dispatchEvent(new Event("blur")));
+    else await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 });
+    await flush(); noRebuild();
+    results.push({ saved: onChange.mock.calls, box, selection: actionRef.current!.selection() });
+    if (mode === "locked") expect(onChange).not.toHaveBeenCalled();
+    if (!gpu) { act(() => root.unmount()); root = createRoot(host); }
+  }
+  expect(results[1]).toEqual(results[0]);
+});
 
 it("hover는 장면을 다시 만들지 않고 View·Render 한 장의 입력 수만 덧판에 올린다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
@@ -541,6 +643,31 @@ it("실제 Comfy 실행이 끝나면 GPU로 복귀하고 최신 결과의 모습
     await act(async () => setComfyRunning(["cf"], false, scope)); await flush();
     expect(phase()).toBe("gpu");
     expect(fixture.props!.model.requests.find(r => r.id === "cf")!.key).not.toBe(oldKey);
+  } finally { await act(async () => setComfyRunning(["cf"], false, scope)); }
+});
+
+it.each([false, true])("Comfy 유지 이유가 있는 섞인 판: 처음엔 DOM, 끄는 중 시작하면 취소 후 DOM(늦음=%s)", async late => {
+  const { setComfyRunning, comfyRunningScope } = await import("../src/lib/sceneComfyRunningStore");
+  const { getAccountNamespace } = await import("../src/lib/accountScope");
+  const scope = comfyRunningScope(getAccountNamespace(), "s1");
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards = [{ ...textCard("back", 0, 0), w: 1200, h: 1000 }, ...Array.from({ length: 10 }, (_, i) => textCard(`front${i}`, 200 + i * 20, 200)),
+    { ...textCard("cf", 1600, 0), kind: "comfy", comfyCfg: { content: "{}", status: "done" } }];
+  try {
+    await show(cards); await flush(); await atlasReady();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('.scene-card[data-id="back"]') ?? board() });
+    if (!late) { await act(async () => setComfyRunning(["cf"], true, scope)); await flush(); await atlasReady(); }
+    await bodyEvent(board(), "pointerdown"); await bodyEvent(board(), "mousedown");
+    await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
+    expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(late ? 1 : 0);
+    if (late) { await act(async () => setComfyRunning(["cf"], true, scope)); await flush(); }
+    expect(fixture.props!.bodyMoving?.()).toBe(false);
+    const before = fixture.props!.positions!.get("back");
+    if (late) expect(before).toEqual({ x: 0, y: 0 });
+    await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
+    expect(fixture.props!.positions!.get("back")).toEqual(before);
+    expect(host.querySelector('.scene-card[data-id="cf"]')).not.toBeNull();
+    expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
   } finally { await act(async () => setComfyRunning(["cf"], false, scope)); }
 });
 

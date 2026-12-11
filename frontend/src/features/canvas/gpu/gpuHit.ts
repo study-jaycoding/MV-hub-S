@@ -38,7 +38,8 @@ function buckets(box: HitBox, cell: number): string[] | null {
 export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
   for (const next of boxes) {
     const box = ix.byId.get(next.id);
-    if (!box || (box.x === next.x && box.y === next.y && box.w === next.w && box.h === next.h)) continue;
+    if (!box) continue;
+    if (box.x === next.x && box.y === next.y && box.w === next.w && box.h === next.h) { box.z = next.z; continue; }
     if (![next.x, next.y, next.w, next.h].every(Number.isFinite) || next.w < 0 || next.h < 0) throw new RangeError("invalid hit box");
     const before = buckets(box, ix.cell);
     if (before) for (const key of before) {
@@ -68,13 +69,14 @@ export function buildHitIndex(boxes: HitBox[], cell = 256): HitIndex {
   return { cell, cells, boxes: [...boxes], large, byId: new Map(boxes.map(box => [box.id, box])), order: new Map(boxes.map((box, i) => [box, i])) };
 }
 
-export function hitTop(ix: HitIndex, x: number, y: number): HitBox | null {
+export function hitTop(ix: HitIndex, x: number, y: number, ranks?: ReadonlyMap<string, number>): HitBox | null {
   let top: HitBox | null = null;
   const test = (box: HitBox) => {
     // 같은 순서이면 나중에 그린 카드가 위에 오도록 원래 입력 순서를 보존한다.
     const extra = box.hitExtras?.some(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-    if ((extra || (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h)) && (!top || box.z > top.z ||
-      (box.z === top.z && ix.order.get(box)! > ix.order.get(top)!))) {
+    const z = ranks?.get(box.id) ?? box.z, topZ = top ? ranks?.get(top.id) ?? top.z : -Infinity;
+    if ((extra || (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h)) && (!top || z > topZ ||
+      (z === topZ && ix.order.get(box)! > ix.order.get(top)!))) {
       const shape = box.hitShape, scale = box.hitScale ?? 1;
       if (extra || shape?.kind !== "path" || strokePointHit(shape.segments, (x - box.x) / scale, (y - box.y) / scale, shape.width)) top = box;
     }

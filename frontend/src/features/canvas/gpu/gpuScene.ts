@@ -323,6 +323,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
       group: gv.id, x: gv.x, y: gv.y, w: gv.w, h: gv.h, radius: gv.collapsed ? 10 : 8,
       fill: gv.collapsed ? [20 / 255, 22 / 255, 26 / 255, 0.92] : hexRgba(gc, gv.selected ? 0.14 : 0.1),
       border: gv.selected ? lighten(hexRgba(gc), 0.3) : hexRgba(gc, 0.45),
+      previewBorder: { on: lighten(hexRgba(gc), 0.3), off: hexRgba(gc, 0.45) },
       borderWidth: gv.selected ? 2 : 1,
       ...(gv.dim ? { dim: true } : null),
     });
@@ -363,6 +364,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
     const border: Rgba = noBorder ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
     cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: rules?.radius ?? (isHead || rules?.transparentBody ? 0 : card.kind === "set" ? 14 : 12), border, borderWidth: noBorder ? 0 : 2, hidden: false, z,
+      previewBorder: { on: hexRgba(input.offServer.has(card.id) ? "#ff6b6b" : pc, SEL_RIM_ALPHA), off: noBorder ? [0, 0, 0, 0] : glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest },
       ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape, inputCounts: rules.inputCounts, ...(sel ? { renderBar: rules.renderBar } : {}) } : {}) });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;
@@ -496,6 +498,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
         const fc = input.spot.color ?? ACCENT;
         if (!rules?.transparentBody && rules?.border !== "none") {
           inst.border = hexRgba(fc);
+          inst.previewBorder = { on: inst.border, off: inst.border };
           inst.borderWidth = 2;
           rects.push({ x: card.x - 6, y: card.y - 6, w: w + 12, h: h + 12, radius: 18, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.45), borderWidth: 6, owner });
           rects.push({ x: card.x - 14, y: card.y - 14, w: w + 28, h: h + 28, radius: 26, fill: [0, 0, 0, 0], border: hexRgba(fc, 0.18), borderWidth: 8, owner });
