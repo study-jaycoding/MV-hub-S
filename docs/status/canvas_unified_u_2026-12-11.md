@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: Claude 총괄 (독립 리뷰·격리 앱 실측 대기)
+reviewer: Claude 총괄 (독립 리뷰 재확인·격리 앱 실측 대기)
 status: 검증 중
 updated: 2026-12-11
 touched_paths:
@@ -26,6 +26,8 @@ touched_paths:
 ---
 
 # 하나의 판 U0·U1 — 구현·검증 인계
+
+최신 후속 상태는 아래 「독립 리뷰 반영」 절을 따른다. 최초 코드/기록은 총괄이 `2792b2dea` / `e60316e3d`로 커밋했으며, 후속 수정은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -139,3 +141,62 @@ U1 코드 메시지: `feat(canvas): 하나의 판 입력 기하와 산 카드 �
 - `docs/README.md`
 
 남길 것: 프로젝트 문서 — 이 기록에 계약·시험·미확인 범위를 보존. 기억·볼트 — 프로젝트를 지워도 남길 별도 합의된 지식 없음.
+
+## 독립 리뷰 반영 — 2026-12-11
+
+owner: Codex · reviewer: Claude 독립 리뷰어(재확인 대기) · status: 검증 중 · updated: 2026-12-11.
+
+기준 `e60316e3d` / 코드 `2792b2dea`, 착수 때 작업 트리 변경 0을 직접 확인했다. 총괄이 전달한 `review_u1_reply.md` 전문을 읽었고 판정은 **CHANGES**다. 모델 claude-opus-5-5·읽기 전용·세션 `635825a8-8967-47d7-8dbe-f981ead0316b`라는 실행 정보는 총괄 전달값이다. 본문에서 확인한 지적 1의 조건 순서와 `fdacd1fca`의 DOM 판정을 실제 코드로 대조했다. 이 반영 기록은 동일 리뷰어의 재확인/PASS를 대신하지 않는다.
+
+### 지적별 결정과 근거
+
+| 번호 | 반영 여부 | 결과·근거 |
+|---|---|---|
+| **1 높음** | **수정** | `SceneBoard.tsx:2058`의 `wireTargetAt`에서 DOM 판정을 먼저 반환한다. `!unifiedEnabled || !gpuViewRef.current || domId`이면 기존 closest로 얻은 id·role·comfyInput만 반환하고 blocked를 붙이지 않는다. 제외 검사는 DOM 카드가 없는 GPU 조회 직전에만 적용한다. 실제 Comfy 고정 파라미터 창을 열어 off/unified × 새 연결/다시 잇기 4건의 실패를 먼저 재현했고, 같은 시험이 수정 뒤 통과했다. 입력 이름 Text 안내·대상 Comfy·키 `$text|t1`·저장 1회도 검사한다. 도구 막대가 뒤 GPU 카드로 연결되는 것은 새 연결/다시 잇기 모두 막는다. |
+| 2 낮음 | 수정 | `unifiedBoardGeometry.ts:41`에서 잠긴 몸통이면 null, 잠긴 카드의 바깥 영역이면 건너뛰어 뒤 대상을 찾는 G0 규칙을 복원했다. 바깥 포트/앞 몸통 2조건을 시험한다. |
+| 3 낮음 | 수정 | `SceneBoard.tsx:5148`에서 도구 막대·미니맵·그룹 요소·안쪽 편집/창 위의 hover는 선 판정 전에 제외하고 기존 고리를 숨긴다. GPU 선 위→겹친 도구 막대 이동 시험으로 확인했다. |
+| 4 낮음 | 유지 | `temporary-dom`의 layout effect는 하나의 판에서 스포트라이트/화면 맞춤이 시작되는 프레임을 GPU의 다른 좌표로 받지 않도록 둔다. GPU 표식만 켰을 때의 효과 실행 시점 차이는 남지만 읽기 리뷰에서도 실제 오동작 경로를 찾지 못했고 기존 모드/전환 회귀 시험을 유지했다. 이번 수정에서 효과를 두 경로로 분리하지 않았다. 실제 타이밍/깜빡임은 격리 앱 실측 대상이다. |
+| 5-a 확인 | 코드 유지·시험 추가 | `onGpuMeasured`(`SceneBoard.tsx:4408`)가 같은 씬/지문인지 확인한 뒤 `r.h`를 `heightsRef`에 넣고 `bumpHeights`를 부른다. `heightOf`(`:1482`)는 자동 높이 reference/input/output에 이 값을 쓴다. **list는 isAutoCard가 아니며 저장된 h를 쓰는 고정 높이 카드**다(`:1466`). 새 A 시험은 GPU 쪽 산 DOM 높이를 0으로 만들어 GPU 숨은 측정에서만 238을 얻도록 했다. 차가운 INPUT 238 + 리스트 196 + 뒤 카드가 DOM/unified 양쪽에서 y=0/278/514(간격 40)로 한 번 저장됨을 확인했다. |
+| 5-b 확인 | 코드 유지·시험 추가 | DOM의 `laneDelta`(`SceneBoard.tsx:299`)도 포트 간격에는 `card.h ?? CARD_H`를 쓴다. `ComfyCard.tsx:770`의 ref/text 포트는 이 함수, SET은 기존 `comfyPortDelta`를 쓴다. 판정의 `box.h`는 가운데 기준점에만 쓰는 것이 맞다. 저장 높이 없음/20/40/200과 다른 측정 상자 높이 500·배율 2에서 실제 DOM의 세 포트 style·role·key와 `unifiedPorts` 결과를 대조해 모두 일치했다. |
+| 5-c 확인 | 코드 유지 | `requestFit` 호출자를 모두 검색했다. SET 폴더 놓기/태그 종료(`SetCard.tsx:124,129`), 산 Comfy 결과 상태 변경 effect(`ComfyCard.tsx:211`), model/Comfy 모달 저장, Comfy 안쪽 편집은 각각 실제 DOM 이벤트 또는 모달/inside 유지 이유가 있다. 비동기 API 가져오기도 읽기 전에 `beginComfyBusy`(`SceneBoard.tsx:2310`), fit 요청 뒤 finally에서 해제(`:2353`)하며 busy 카드는 유지한다(`:4570`). 또한 `fitCardIdRef` 자체가 pinned에 들어가고(`:4563`), `UnifiedCards.tsx:11`는 store 알림을 기다리지 않고 pinned를 **그 렌더에서 직접** 포함한다. 따라서 렌더→DOM ref 부착→부모 passive fit effect 순서이며 검토한 호출 경로에 부착 전 fit 소진은 없다. 측정용 Comfy는 requestFit이 no-op(`:4281`), read mode에서는 fit effect도 건너뛴다. 기존 `setComfyCardFit`·`comfyLoadOrder`·수명 시험을 재실행했다. |
+
+수정 범위는 제품 2파일·시험 2파일과 이 기록이다. 새 의존성·설정·백엔드·측정/저장 로직 변경 없음. 저위험 2/3 보정은 같은 지적의 직접 경계만 처리했다. 표식 기본값과 순수 이동 경로는 바꾸지 않았다.
+
+### 리뷰 후 시험
+
+| 실행 | 통과 | 실패 | 건너뜀 |
+|---|---:|---:|---:|
+| 지적 1 수정 전 재현(검증된 fixture) | 2 | 4 | 142 |
+| 같은 재현 시험, 조건 순서 수정 후 | 6 | 0 | 142 |
+| 지적 2/3/5 집중 시험 | 9 | 0 | 166 |
+| 관련 12파일 전체 | 411 | 0 | 0 |
+| 최종 전체 674파일 | 11,015 | 0 | 11 |
+
+재현 시험 작성 중에도 4실패 실행이 7회 있었다. 파라미터 창을 노출하지 않은 fixture, GPU 전환 전에 연 팝업, 목적 Text가 둘인 자료, 안내를 SVG에서 찾던 선택자를 바로잡았다. 이것들을 제품 수정의 성공 근거로 세지 않았다. 최종 fixture를 고정한 뒤 결함 순서로 되돌려 4실패(실제 저장 0회)를 다시 확인하고, 순서 수정만으로 6통과를 확인했다. 로그: 승인된 임시 폴더의 `u-review-red.log`, `u-review-green.log`, `u-review-checks.log`, `u-review-related.log`.
+
+```powershell
+# frontend에서, TEMP/TMP/TMPDIR = D:\ClaudeCode\work\gpu-u-tmp
+npm.cmd test -- --configLoader native --cache=false --run tests/unifiedBoardHit.test.ts tests/unifiedBoardGeometry.test.ts tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/gpuBoardIntegration.test.tsx tests/gpuBoardFrame.test.tsx tests/canvasEdgeRewire.test.ts tests/canvasGestureHandles.test.tsx tests/sceneGroupLock.test.tsx tests/setComfyCardFit.test.tsx tests/comfyLoadOrder.test.tsx tests/sceneNodeToolbar.test.tsx
+npm.cmd test -- --configLoader native --cache=false --run
+npm.cmd run build -- --configLoader native
+npm.cmd run lint:architecture
+```
+
+전체 시험/빌드 로그는 같은 임시 폴더의 `u-review-all.log` / `u-review-build.log`다. 브라우저·격리 앱·Vite 개발 서버는 실행하지 않았다. 실제 Comfy 창/칩 위 놓기, 리스트를 섞은 A, 실제 픽셀/타이밍은 총괄이 재현한다. 이전 U2·U3·실측 미확인 범위는 그대로다.
+
+최종 빌드(타입 검사 포함)·`lint:architecture` exit 0. 500kB 묶음 경고와 기존 jsdom/의도된 오류 출력은 남는다. 코드 지도 1,473 경로/1,137 코드 중 없는 것·미기재 모두 0. 변경 5파일 CR 0·`git diff --check` 통과, 문서 updated=2026-12-11. graft는 앞서 확인한 실행 정책 차단이 그대로이므로 우회/반복 실행하지 않았고 색인 동기화는 미확인이다. endpoint/env/DB/작업 변경이 없어 inventory 재실행은 생략했다. 지침·node_modules·다른 작업실 변경 없음. `.mvhub-board.txt`는 Git 제외된 단계 기록만 덧붙였다.
+
+### 이번 커밋 묶음(총괄 실행)
+
+새 커밋 없음. 코드 메시지: `fix(canvas): 선 놓기의 기존 DOM 대상을 보존하고 가림 판정을 보정`
+
+- `frontend/src/components/scene/SceneBoard.tsx`
+- `frontend/src/lib/unifiedBoardGeometry.ts`
+- `frontend/tests/gpuBoardIntegration.test.tsx`
+- `frontend/tests/unifiedBoardHit.test.ts`
+
+기록 메시지: `docs(canvas): U1 독립 리뷰 지적별 반영과 재검증 기록`
+
+- `docs/status/canvas_unified_u_2026-12-11.md`
+
+남길 것: 프로젝트 문서 — 위 지적·코드 근거·시험·미확인을 이 기록에 보존. 기억·볼트 — 프로젝트 밖에 남길 별도 합의 지식 없음.
