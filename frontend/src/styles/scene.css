@@ -245,16 +245,14 @@
   background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
 }
-/* 원래 크기 = 지금의 90% · 미니맵이 닫혀 있으면 평소 그 80%(= 0.72)·흐리게, 마우스·초점이 들어오면 원래 크기 · 미니맵이 열려 있으면(.open)
-   늘 원래 크기·또렷(Jay 12-02 시안 v2). 기준점 = 오른쪽 위 모서리(줄어도 화면 끝에 붙음) · 왼쪽 세로 막대와 같은 0.14초·0.45 */
+/* 늘 원래 크기(지금의 90%)·또렷 — 미니맵을 꺼도 작아지거나 흐려지지 않는다(Jay 12-11, 12-02 시안 v2 의 '닫히면 0.72배·흐림'을 바꿈).
+   기준점 = 오른쪽 위 모서리 */
 /* 높이 34px(단추 28px·위아래 여백 2px, Jay 12-11 시안 A) — 폭·단추 폭은 그대로. 그룹 도구 막대는 위 공용 규칙의 40px 그대로 */
 .scene-minimap-zoom {
   height: 34px; padding: 2px 4px;
   position: absolute; top: 10px; right: 10px; z-index: 20;
-  transform: scale(0.72); transform-origin: right top; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
+  transform: scale(0.9); transform-origin: right top;
 }
-.scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .scene-minimap-zoom { transition: none; } }
 .scene-object-toolbar { position: absolute; top: 0; left: 0; z-index: 60; }
 .scene-minimap-zoom button, .scene-object-toolbar > button, .scene-object-toolbar .scene-group-color {
   flex: none; width: 32px; height: 32px; margin: 0; padding: 0; border: 0; border-radius: 10px; background: transparent;

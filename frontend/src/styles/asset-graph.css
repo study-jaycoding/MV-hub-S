@@ -174,13 +174,11 @@
   background: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.09) 1px, transparent 0) 64px 64px / 22px 22px;
 }
 /* 줌 막대 + 지도(Jay 12-02 — 캔버스 .scene-minimap-zoom 과 같은 모양·크기). 지도는 막대와 같은 넓이로 바로 위에 붙는다(한 덩어리 .agv-zoom).
-   지도가 닫혀 있으면 평소 0.72배·흐리게, 마우스·초점이 오거나 지도가 열려 있으면(.open) 0.9배·또렷 · 기준점 = 오른쪽 아래(줄어도 판 모서리에 붙음) */
+   지도를 꺼도 늘 0.9배·또렷(Jay 12-11 — 전엔 닫히면 0.72배·흐림) · 기준점 = 오른쪽 아래(줄어도 판 모서리에 붙음) */
 .agv-zoom {
   position: absolute; right: 12px; bottom: 12px; z-index: 15; width: 205px; display: flex; flex-direction: column; gap: 6px;
-  transform: scale(0.72); transform-origin: right bottom; opacity: 0.45; transition: transform 0.14s ease, opacity 0.14s ease;
+  transform: scale(0.9); transform-origin: right bottom;
 }
-.agv-zoom:hover, .agv-zoom:focus-within, .agv-zoom.open { transform: scale(0.9); opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .agv-zoom { transition: none; } }
 .agv-zoombar, .agv-minibar, .agv-map { box-sizing: border-box; background: #1c1e21; border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 12px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }
 .agv-zoombar, .agv-minibar { height: 40px; display: flex; align-items: center; gap: 2px; padding: 4px; }
 .agv .agv-zoombar button, .agv .agv-minibar button {
