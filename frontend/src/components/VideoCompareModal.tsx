@@ -614,7 +614,7 @@ export function VideoCompareModal({
   const hints: string[] = [];
   if (hasVideo) hints.push("눈금 줄을 누르거나 끌면 그 시각으로", ab ? "A·B 깃발을 끌면 구간 · I O = 지금 위치를 A·B 로" : "A–B 를 누르면 구간 반복(I O 로도)");
   if (picking) hints.push("그림을 눌러 A·B 로 고르기", "2장째를 고르면 바로 겹쳐 비교", "Esc 또는 취소 = 나란히로");
-  else if (showDiff) hints.push(`칠한 곳 = ${na}번과 다른 픽셀`, "민감도 칸을 낮추면 작은 차이도 칠한다 · ▾ = 칠하는 색", "단추를 다시 누르면 흰 선 비교로");
+  else if (showDiff) hints.push(`칠한 곳 = ${na}번과 다른 픽셀`, "민감도 칸을 낮추면 작은 차이도 칠한다 · 끝 동그라미 = 칠하는 색", "단추를 다시 누르면 흰 선 비교로");
   else if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", `꾹 단추를 누르는 동안 ${nb}번만`);
   if (showOverlay) hints.push(pair ? "⇄ = A·B 바꾸기" : "⇄ = 1번·2번 바꾸기");
   if (showOverlay && pair) hints.push("아래 그림에 마우스를 올려 A 로 / B 로");
@@ -1103,7 +1103,7 @@ export function VideoCompareModal({
           // 그림만 — 재생 줄·재생바 없음. 그림 2장 겹쳐 비교면 바뀐 픽셀 단추·민감도만 이 줄에(Jay 12-11 시안 v12). 보기 단추는 머리 줄
           <div className="vtl-controls mcmp-controls slim" style={hide}>
             <div className="vtl-tot" style={{ "--px": diffColor } as CSSProperties}>
-              {/* 나눈 단추(Jay 12-11 C안) — 본체 = 켜고 끄기, 끝 ▾ = 위로 색 판. 켜지면 둘 다 고른 색, 꺼지면 회색 + 글자 옆 색 점 */}
+              {/* 나눈 단추(Jay 12-11 C안) — 본체 = 켜고 끄기(켜면 고른 색), 끝 = 고른 색 동그라미 칸 → 위로 색 판(시안 v16 D, 꺼져 있어도 누름) */}
               <span ref={pxSplitRef} className={"mcmp-pxsplit" + (diffOn ? " on" : "")}>
                 <button
                   className={"mcmp-pxbtn" + (diffOn ? " on" : "")}
@@ -1113,7 +1113,6 @@ export function VideoCompareModal({
                 >
                   <ChangedPixelsIcon />
                   Show Changed Pixels
-                  {!diffOn && <i className="mcmp-pxdot" aria-hidden="true" />}
                 </button>
                 <button
                   className="mcmp-pxmore"
@@ -1123,9 +1122,7 @@ export function VideoCompareModal({
                   title="바뀐 곳 칠하는 색"
                   onClick={() => setColorOpen((o) => !o)}
                 >
-                  <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true">
-                    <path d="M1 2.5h6L4 6z" fill="currentColor" />
-                  </svg>
+                  <i className="mcmp-pxdot" aria-hidden="true" />
                 </button>
                 {colorOpen && (
                   <div className="mcmp-pxpal" role="group" aria-label="바뀐 곳 칠하는 색">

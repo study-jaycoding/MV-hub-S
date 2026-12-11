@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // 미디어 비교 새 디자인(Jay 2026-12-11 시안 v2) — 창 안 시계 하나로 영상을 맞춘다: 공용 재생바 탐색·동시 재생/정지,
 //  짧은 영상은 끝나면 마지막 장면에서 멈춤, 반복·A–B 시계, 나란히/겹쳐 비교 전환.
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -284,17 +286,23 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     expect([...host.querySelectorAll<HTMLButtonElement>(".mcmp-ovbtn")].map((b) => b.disabled)).toEqual([false, false]);
   });
 
-  it("▾ 색 판(Jay 12-11 C안) — 고르면 다시 읽지 않고 바로 그 색 · 이 PC 에 기억 · 끄면 색 점 · 바깥 누름·Esc 로 닫힘(Esc 는 창보다 먼저)", async () => {
+  it("끝 동그라미 → 색 판(Jay 12-11 C안·시안 v16 D) — 고르면 다시 읽지 않고 바로 그 색 · 이 PC 에 기억 · 바깥 누름·Esc 로 닫힘(Esc 는 창보다 먼저)", async () => {
     const put = fakePixels();
     const onClose = vi.fn();
     act(() => root.render(<VideoCompareModal onClose={onClose} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }]} />));
     overlayOn();
     const tot = () => q(".mcmp-controls .vtl-tot");
     const more = () => q<HTMLButtonElement>('.mcmp-pxmore[aria-label="칠하는 색"]');
-    expect([tot().style.getPropertyValue("--px"), !!host.querySelector(".mcmp-pxbtn .mcmp-pxdot")]).toEqual(["#c4e84a", true]); // 기본 라임 · 꺼져 있으면 글자 옆 색 점
+    // 글자 옆 색 점은 없다 — 고른 색은 끝 칸의 동그라미(끔·켬 모두, 시안 v16 D). 동그라미는 --px(.vtl-tot) 를 칠한다
+    const dotIsPicked = () => [!!host.querySelector(".mcmp-pxbtn .mcmp-pxdot"), !!more().querySelector("i.mcmp-pxdot"), more().querySelector("svg")];
+    expect([tot().style.getPropertyValue("--px"), ...dotIsPicked()]).toEqual(["#c4e84a", false, true, null]); // 기본 라임 · 끔
     act(() => q<HTMLButtonElement>(".mcmp-pxbtn").click());
     await flush();
-    expect(host.querySelector(".mcmp-pxbtn .mcmp-pxdot")).toBeNull(); // 켜면 단추 자체가 고른 색
+    expect(dotIsPicked()).toEqual([false, true, null]); // 켜도 동그라미 그대로
+    // 동그라미 = 고른 색 · 켜면 본체만 고른 색, 동그라미 칸은 어두운 바탕 + 고른 색 테(같은 색에 묻히지 않게)
+    const css = readFileSync(new NodeURL("../src/styles/admin-auth-compare.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).toMatch(/\.mcmp-pxdot \{[^}]*background: var\(--px\)/);
+    expect(css).toMatch(/\.mcmp-pxsplit\.on \.mcmp-pxmore \{ background: #24262c; border-color: var\(--px\)/);
     act(() => more().click());
     expect(more().getAttribute("aria-expanded")).toBe("true");
     expect([...host.querySelectorAll(".mcmp-pxpal .mcmp-sw")].map((s) => s.getAttribute("aria-label") ?? s.getAttribute("title"))).toEqual(["라임", "자홍", "빨강", "하늘", "노랑", "흰색", "직접 고르기"]);
