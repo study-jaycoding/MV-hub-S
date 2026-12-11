@@ -6,6 +6,7 @@ import { createGpuMeasureItem, gpuMeasureSignature, registerGpuMeasure, type Gpu
 import { gpuModeReducer, initialGpuMode } from "../src/features/canvas/gpu/gpuMode";
 import type { SceneCard } from "../src/lib/scenes";
 
+const probeKind = "probe-kind" as SceneCard["kind"];
 const dispose: Array<() => void> = [];
 afterEach(() => { dispose.splice(0).reverse().forEach(off => off()); });
 const context: BoardBuildContext = {
@@ -14,16 +15,16 @@ const context: BoardBuildContext = {
   waiting: () => false, genMissing: () => false, genKnown: () => true, disabled: () => false,
   hideFailed: false, lastViewedCardId: null, logo: "/logo.svg", refStatus: () => undefined, refHeldTitle: () => undefined,
 };
-const card: SceneCard = { id: "fake", kind: "table", x: 40, y: 60, text: "first" };
+const card: SceneCard = { id: "fake", kind: probeKind, x: 40, y: 60, text: "first" };
 const box = { id: card.id, x: card.x, y: card.y, w: 200, h: 100 };
 const draw = vi.fn();
 const fake = defineBoardKind({
-  kind: "table",
+  kind: probeKind,
   build: (card, _box, ctx) => card.text === "invalid" ? null : { text: card.text, rows: ctx.measurement?.(card)?.extra?.rowHeights },
   draw,
   sources: data => [`/${data.text}.png`],
   appearance: data => [data.text, data.rows],
-  rules: () => ({ transparentBody: true, border: "none", ports: [], label: null, hitShape: { kind: "path", path: "M 0 0 L 10 20", width: 3 } }),
+  rules: () => ({ transparentBody: true, border: "none", ports: [], label: null, hitShape: { kind: "path", path: "M 0 0 L 10 20", width: 3, segments: [0, 0, 10, 20] } }),
   measurement: card => card.text || "",
   requiresDom: card => card.text === "running",
 });
@@ -41,12 +42,15 @@ it("종류 모듈을 등록부보다 먼저 가져와도 초기화 순환이 없
   expect(io.output.kind).toBe("output");
   vi.resetModules();
   expect((await import("../src/lib/boardDraw/render")).render.kind).toBe("render");
+  vi.resetModules();
+  const { comfy } = await import("../src/lib/boardDraw/comfy");
+  expect((await import("../src/lib/boardDraw/registry")).boardKind("comfy")).toBe(comfy);
 });
 
 it("한 종류를 등록하면 지원·그리기·소스·열쇠·투명 몸통·판정 경로가 함께 연결된다", () => {
   expect(buildGpuScene(input()).undrawable).toEqual([card.id]);
   dispose.push(registerBoardKind(fake));
-  expect(BOARD_KINDS.has("table")).toBe(true);
+  expect(BOARD_KINDS.has(probeKind)).toBe(true);
   const item = buildBoardItem(card, box, context)!;
   expect(boardItemSources(item)).toEqual(["/first.png"]);
   const model = buildGpuScene(input());
@@ -62,8 +66,8 @@ it("한 종류를 등록하면 지원·그리기·소스·열쇠·투명 몸통�
   expect(buildGpuScene(input(card, { ...context, measurement: () => ({ w: 200, h: 100, extra: { rowHeights: [30, 70] } }) })).requests[0].key).not.toBe(model.requests[0].key);
   expect(buildGpuScene({ ...input(), spot: { color: "#ff0000", hit: new Set([card.id]) } }).rects).toEqual([]);
   expect(buildGpuScene(input({ ...card, text: "invalid" })).undrawable).toEqual([card.id]);
-  expect(buildGpuScene(input({ ...card, kind: "comfy" })).undrawable).toEqual([card.id]);
-  expect(boardHasReadBody("table")).toBe(false);
+  expect(buildGpuScene(input({ ...card, kind: "unsupported-kind" as SceneCard["kind"] })).undrawable).toEqual([card.id]);
+  expect(boardHasReadBody(probeKind)).toBe(false);
   expect(boardHasReadBody("memo")).toBe(false);
   expect(boardHasReadBody("text")).toBe(true);
   expect(() => registerBoardKind(fake)).toThrow("이미 등록");
@@ -73,7 +77,7 @@ it("그리기 등록은 React 없이 두고 UI 등록 한 줄로 측정 지문�
   dispose.push(registerBoardKind(fake));
   const ctx: GpuMeasureContext = { build: context, widthOf: () => 200, legacySig: () => "legacy", kindSig: card => boardMeasureSignature(card, context), legacyNode: () => null };
   expect(createGpuMeasureItem(card, ctx)).toBeNull();
-  dispose.push(registerGpuMeasure({ kind: "table", create: () => ({ className: "scene-card-memo", width: 200, node: null, readExtra: () => ({ rowHeights: [30, 70] }) }) }));
+  dispose.push(registerGpuMeasure({ kind: probeKind, create: () => ({ className: "scene-card-memo", width: 200, node: null, readExtra: () => ({ rowHeights: [30, 70] }) }) }));
   const request = createGpuMeasureItem(card, ctx)!;
   expect(request).toMatchObject({ id: card.id, sig: gpuMeasureSignature(card, ctx), width: 200 });
   expect(request.readExtra?.({} as HTMLDivElement)).toEqual({ rowHeights: [30, 70] });
@@ -83,13 +87,13 @@ it("그리기 등록은 React 없이 두고 UI 등록 한 줄로 측정 지문�
 
 it("등록 종류의 포트 방향·어긋남·색·이름표를 따른다", () => {
   dispose.push(registerBoardKind(defineBoardKind({
-    kind: "stroke", build: () => true, draw: () => {}, sources: () => [], appearance: () => true,
+    kind: probeKind, build: () => true, draw: () => {}, sources: () => [], appearance: () => true,
     rules: () => ({ color: "#123456", radius: 4, label: "Input", ports: [
       { side: "in", key: "text", dy: -10, color: "#ff0000", label: "Text" },
       { side: "out", enabled: false },
     ] }),
   })));
-  const c = { ...card, kind: "stroke" as const };
+  const c = { ...card, kind: probeKind };
   const model = buildGpuScene(input(c));
   expect(model.cards[0].radius).toBe(4);
   expect(model.rects).toMatchObject([
@@ -103,10 +107,10 @@ it("등록 종류의 포트 방향·어긋남·색·이름표를 따른다", () 
 it("아이콘 이름표와 결과 수를 종류 파일에서 공급한다", () => {
   const paint = vi.fn();
   dispose.push(registerBoardKind(defineBoardKind({
-    kind: "page", build: card => card.text, draw: () => {}, sources: () => [], appearance: text => text,
+    kind: probeKind, build: card => card.text, draw: () => {}, sources: () => [], appearance: text => text,
     rules: text => ({ ports: [], resultCount: 3, label: { w: 30, h: 26, appearance: text, sources: ["/comfy.svg"], draw: paint } }),
   })));
-  const c = { ...card, kind: "page" as const };
+  const c = { ...card, kind: probeKind };
   const model = buildGpuScene(input(c)), label = model.requests.find(request => request.id === `label:${c.id}`)!;
   expect(label.sources).toEqual(["/comfy.svg"]);
   expect(model.quads.find(quad => quad.id === label.id)).toMatchObject({ x: 40, y: 26, w: 30, h: 26, owner: c.id });

@@ -20,6 +20,8 @@ export interface GpuMeasureItem {
   width?: number;
   style?: CSSProperties;
   node: ReactNode;
+  /** 큰 표는 한 행씩 같은 노드를 재사용하고 다 잰 뒤 한 번 돌려준다. */
+  renderMeasurement?: (onResult: (result: BoardMeasurement) => void) => ReactNode;
   /** 종류별 실제 배치 결과(예: 표의 행 높이). 순수 그리기 등록부에는 DOM 을 넘기지 않는다. */
   readExtra?: (element: HTMLDivElement) => BoardMeasurement["extra"];
 }
@@ -33,23 +35,36 @@ export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; it
   // 어디까지 쟀나 — 받은 목록이 바뀌면(SceneBoard 가 반영 뒤 남은 것만 다시 줌) 처음부터
   const [pos, setPos] = useState({ items, cursor: 0 });
   const cursor = pos.items === items ? pos.cursor : 0;
-  const batch = items.slice(cursor, cursor + GPU_MEASURE_BATCH);
+  const pending = items.slice(cursor, cursor + GPU_MEASURE_BATCH);
+  const customAt = pending.findIndex(it => it.renderMeasurement);
+  const batch = customAt < 0 ? pending : pending.slice(0, Math.max(1, customAt));
   const acc = useRef({ sceneId, results: [] as GpuMeasureResult[] });
   if (acc.current.sceneId !== sceneId) acc.current = { sceneId, results: [] };
+  const custom = useRef({ sceneId, values: new Map<string, BoardMeasurement>() });
+  if (custom.current.sceneId !== sceneId) custom.current = { sceneId, values: new Map() };
+  const keyOf = (it: GpuMeasureItem) => JSON.stringify([it.id, it.sig]);
+  const activeKeys = new Set(items.map(keyOf));
+  for (const key of custom.current.values.keys()) if (!activeKeys.has(key)) custom.current.values.delete(key);
 
   useLayoutEffect(() => {
     if (!batch.length) return;
     for (const it of batch) {
       const el = els.current.get(it.id);
       // 높이 0 도 넘긴다 — 안 넘기면 그 카드가 계속 다시 골라져 뒤 카드를 영영 못 쟀다(SceneBoard 가 0 은 크기로 안 쓴다)
-      if (el) acc.current.results.push({ id: it.id, sig: it.sig, w: el.offsetWidth, h: el.offsetHeight,
+      if (el && !it.renderMeasurement) acc.current.results.push({ id: it.id, sig: it.sig, w: el.offsetWidth, h: el.offsetHeight,
         ...(it.readExtra ? { extra: it.readExtra(el) } : {}) });
     }
-    const next = cursor + GPU_MEASURE_BATCH;
+    const next = cursor + batch.length;
     const last = next >= items.length;
     // 다음 묶음·넘기기는 다음 프레임에 — layout 단계에서 바로 이어 가면 칠하기 전에 연쇄해 '프레임당 4장'을 못 지키고
     //  수백 장이면 React 최대 갱신 깊이에 닿았다(11-11 리뷰). 씬·목록이 바뀌거나 내려가면 취소.
-    const raf = requestAnimationFrame(() => {
+    let raf = 0;
+    const finish = () => {
+      if (batch.some(it => it.renderMeasurement && !custom.current.values.has(keyOf(it)))) { raf = requestAnimationFrame(finish); return; }
+      for (const it of batch) {
+        const result = custom.current.values.get(keyOf(it));
+        if (result) acc.current.results.push({ id: it.id, sig: it.sig, ...result });
+      }
       const a = acc.current;
       if ((last || a.results.length >= GPU_MEASURE_BATCH * FLUSH_BATCHES) && a.results.length) {
         const out = a.results;
@@ -57,7 +72,8 @@ export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; it
         done.current(sceneId, out);
       }
       if (!last) setPos({ items, cursor: next });
-    });
+    };
+    raf = requestAnimationFrame(finish);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneId, items, cursor]);
@@ -67,7 +83,7 @@ export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; it
     <div className="scene-gpu-measure" aria-hidden="true">
       {batch.map((it) => (
         <div
-          key={it.id}
+          key={JSON.stringify([sceneId, it.id, it.sig])}
           ref={(el) => {
             if (el) els.current.set(it.id, el);
             else els.current.delete(it.id);
@@ -75,7 +91,9 @@ export function GpuMeasure({ sceneId, items, onMeasured }: { sceneId: string; it
           className={"scene-card " + it.className}
           style={it.style || it.width ? { ...it.style, ...(it.width ? { width: it.width } : {}) } : undefined}
         >
-          {it.node}
+          {it.renderMeasurement ? it.renderMeasurement(result => {
+            if (custom.current.sceneId === sceneId) custom.current.values.set(keyOf(it), result);
+          }) : it.node}
         </div>
       ))}
     </div>

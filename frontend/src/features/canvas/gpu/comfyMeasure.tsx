@@ -46,8 +46,7 @@ export function readComfyLayout(element: HTMLDivElement): { comfy: ComfyLayout }
 export const comfyMeasure: GpuMeasureModule = {
   kind: "comfy",
   create(card, context) {
-    // 총괄 연결 대기: SceneBoard의 legacyNode가 Comfy 읽기 본문도 공급한 뒤 등록한다.
-    // 지금 P0는 reference 외에는 HeadCard를 돌려주므로 여기서 먼저 등록하면 잘못 잰다.
+    // SceneBoard가 저장 콜백 없는 읽기 본문을 공급한다. feature에서 카드 컴포넌트를 가져오지 않는다.
     return { className: "scene-card-comfy", width: context.widthOf(card), style: { height: card.h ?? 130 },
       node: context.legacyNode(card), readExtra: readComfyLayout };
   },

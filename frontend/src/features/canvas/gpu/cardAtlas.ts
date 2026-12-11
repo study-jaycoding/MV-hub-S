@@ -3,6 +3,7 @@ export interface AtlasRequest {
   key: string;
   w: number;
   h: number;
+  minScreenScale?: number;
   sources: string[];
   draw: (g: CanvasRenderingContext2D, imageOf: (src: string) => CanvasImageSource | null) => void;
 }
@@ -32,7 +33,7 @@ export interface AtlasRegion {
 }
 
 export interface CardAtlas {
-  sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number): void;
+  sync(reqs: AtlasRequest[], visibleIds: ReadonlySet<string>, screenScale: number, generation: number, pixelRatio?: number): void;
   tick(): { baked: number; uploadedPx: number; pending: number };
   lookup(id: string): AtlasRegion | null;
   textureBytes(): number;
@@ -86,6 +87,7 @@ export function createCardAtlas(deps: {
   let requests: AtlasRequest[] = [];
   let visible: ReadonlySet<string> = new Set();
   let scale = 1;
+  let dpr = 1;
   let generation = 0;
   let pageId = 0;
   let disposed = false;
@@ -103,7 +105,7 @@ export function createCardAtlas(deps: {
   const textureBytes = () => [...pages.values()].reduce((n, p) => n + p.width * p.height * 4, 0);
   const pixels = (r: AtlasRequest, tier: number) => ({ w: Math.max(1, Math.ceil(r.w * tier)), h: Math.max(1, Math.ceil(r.h * tier)) });
   const tierOf = (r: AtlasRequest) => !visible.has(r.id) || (evicted.has(r.id) && !entries.has(r.id))
-    ? 0.25 : atlasTier(scale);
+    ? 0.25 : atlasTier(Math.max(scale, (r.minScreenScale ?? 0) * dpr));
   const matches = (r: AtlasRequest, tier: number, e?: Entry) => e && e.key === r.key && e.w === r.w && e.h === r.h && e.tier === tier;
 
   function release(slot: Slot) {
@@ -275,7 +277,7 @@ export function createCardAtlas(deps: {
   }
 
   const atlas: CardAtlas = {
-    sync(reqs, visibleIds, screenScale, nextGeneration) {
+    sync(reqs, visibleIds, screenScale, nextGeneration, pixelRatio = 1) {
       if (disposed) return;
       if (generation !== nextGeneration) reset(nextGeneration);
       if (!Number.isFinite(screenScale) || screenScale <= 0) throw new RangeError("Invalid atlas scale");
@@ -287,6 +289,7 @@ export function createCardAtlas(deps: {
       requests = reqs.slice();
       visible = new Set(visibleIds);
       scale = screenScale;
+      dpr = pixelRatio;
       settled = false;
       const byId = new Map(requests.map((r) => [r.id, r]));
       for (const j of prepared.values()) {

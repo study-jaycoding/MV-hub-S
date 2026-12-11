@@ -1,6 +1,6 @@
 import { defineBoardKind } from "./define";
 import type { BoardBox, BoardPort } from "./types";
-import { boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext, type Ctx2D, type ImageOf } from "../boardCanvasDraw";
+import type { BoardBuildContext, Ctx2D, ImageOf } from "../boardCanvasDraw";
 import { comfyBound, comfyDeclaredKinds, comfyInputPorts, comfyOutputMedia, comfyPortDelta, comfyTextKeys } from "../sceneEdges";
 import { comfyMiniGraph, COMFY_C } from "../comfyCardVisuals";
 import { parseComfyWorkflow } from "../comfyWorkflow";
@@ -40,9 +40,8 @@ function buildComfy(card: SceneCard, box: BoardBox, ctx: BoardBuildContext) {
   const repId = shown.genId || shown.genIds?.[shown.genIds.length - 1];
   const rep = repId ? ownEntry(ctx.genData, repId) : undefined;
   const full = !!cfg?.content && cfg.status !== "failed" && !!rep && !texts.length;
-  const generation = rep ? buildBoardItem({ ...shown, kind: "generation", genId: repId },
-    { id: "", x: 0, y: 0, w: Math.max(96, box.w - (full ? 4 : 20)), h: full ? Math.max(60, box.h - 4) : 150 },
-    { ...ctx, waiting: () => false, lastViewedCardId: null }) : null;
+  const generation = rep ? ctx.generationBody?.({ ...shown, genId: repId },
+    { id: "", x: 0, y: 0, w: Math.max(96, box.w - (full ? 4 : 20)), h: full ? Math.max(60, box.h - 4) : 150 }) ?? null : null;
   const previews = rep ? [] : outputs.filter(o => (o.kind === "image" || o.kind === "video") && o.url)
     .map(o => ({ src: o.kind === "video" ? displayThumb(o.url!, 512) : o.url!, video: o.kind === "video" }));
   const inputPorts = comfyInputPorts(display.comfyCfg, state?.metadata);
@@ -132,9 +131,9 @@ function drawComfy(g: Ctx2D, data: ComfyDraw, box: BoardBox, imageOf: ImageOf) {
     y = r.y + r.h + 6;
   });
   if (data.generation) {
-    const r = layout?.generation ?? { x: data.full ? 2 : 10, y: data.full ? 2 : y, w: data.generation.w, h: data.generation.h };
+    const r = layout?.generation ?? { x: data.full ? 2 : 10, y: data.full ? 2 : y, w: data.generation.item.w, h: data.generation.item.h };
     // 한 겹은 HistoryBoardNode의 테두리가 0이라 기존 생성 그리기의 안쪽 2px를 바깥으로 뺀다.
-    drawBoardItem(g, { ...data.generation, ...(data.full ? { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 } : r) }, imageOf);
+    data.generation.draw(g, { id: "", ...(data.full ? { x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 } : r) }, imageOf);
     y = r.y + r.h + 6;
   }
   data.previews.forEach((preview, index) => {
@@ -196,9 +195,13 @@ function drawComfy(g: Ctx2D, data: ComfyDraw, box: BoardBox, imageOf: ImageOf) {
 
 export const comfy = defineBoardKind({
   kind: "comfy", build: buildComfy, draw: drawComfy,
-  sources: data => [...(!data.configured ? [comfyLogo] : []), ...data.previews.map(p => p.src).filter((src): src is string => !!src), ...(data.generation ? boardItemSources(data.generation) : [])],
-  appearance: data => data,
-  measurement: (card, ctx) => JSON.stringify([card.w, card.h, buildComfy(card, { id: "", x: 0, y: 0, w: card.w ?? 260, h: card.h ?? 130 }, { ...ctx, measurement: undefined })]),
+  sources: data => [...(!data.configured ? [comfyLogo] : []), ...data.previews.map(p => p.src).filter((src): src is string => !!src), ...(data.generation?.sources ?? [])],
+  appearance: data => ({ ...data, generation: data.generation?.item ?? null }),
+  measurement: (card, ctx) => {
+    const shown = ctx.kinds?.comfy(card).card ?? card, repId = shown.genId || shown.genIds?.[shown.genIds.length - 1];
+    return JSON.stringify([card.w, card.h, repId && ownEntry(ctx.genData, repId),
+      buildComfy(card, { id: "", x: 0, y: 0, w: card.w ?? 260, h: card.h ?? 130 }, { ...ctx, measurement: undefined, generationBody: undefined })]);
+  },
   requiresDom: comfyNeedsDom,
   rules: data => ({ transparentBody: false, border: "default", color: COLOR, radius: 12, ports: data.ports,
     resultCount: data.resultCount, hitShape: { kind: "rect" },

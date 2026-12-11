@@ -192,7 +192,7 @@ import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
 import { buildGpuScene, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
-import { createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
+import { buildHitIndex, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
 import { isComfyRunning } from "../../lib/sceneComfyRunningStore";
 import { buildSceneNodePreview } from "../../lib/sceneKeep";
 import { flushSync } from "react-dom";
@@ -4135,8 +4135,22 @@ export function SceneBoard({
     build: gpuBuildContext, widthOf, legacySig: measureSig, kindSig: card => boardMeasureSignature(card, gpuBuildContext),
     legacyNode: card => card.kind === "reference"
       ? <ReferenceCard mode="read" card={card} fill={fill} workspaceId={refWorkspaceId} getGen={cardFns.getGen} thumbRatio={refThumbRatio(card)} />
+      : card.kind === "comfy" ? <ComfyCard mode="read" card={projectComfyCard(card, scene)} sel={false} toolbar={null}
+        fill={fill} width={widthOf(card)} height={heightOf(card)} runtimeRunning={false} runningLocal={false}
+        runningScope={comfyRunningScope(getAccountNamespace(), scene.id)} loadingWorkflow={false} laneDelta={laneDelta}
+        getNodePreview={() => () => {}} lastViewed={genViews.lastCardId === card.id}
+        graph={{ cards, cardsById, edges, refParents, genData, missingIds }}
+        hist={{ disabledIds, typeFilter: nodeFilters.typeFilter, colorFilter: nodeFilters.colorFilter, tagFilter: nodeFilters.tagFilter,
+          sharedOnly: nodeFilters.sharedOnly, reviewFilter, commentOnly: nodeFilters.commentOnly, finalOnly: nodeFilters.finalOnly,
+          folderSel: nodeFilters.folderSel, sConfirm: null, onSClick: () => {}, onSConfirmYes: () => {}, onSConfirmNo: () => {} }}
+        tagEdit={{ cardId: null, nodeGenId: null, enabled: false, hasAutoTags: false, autoTagOptions: [],
+          applyCardTags: () => {}, applyCardAutoTags: () => {}, close: () => {} }}
+        actions={{ applyComfyApi: async () => false, pickComfyFile: () => {}, enterComfy: () => {}, setComfyModalId: () => {},
+          refreshComfy: async () => {}, setComfyParam: () => {}, flushPending: () => {}, runComfy: async () => false,
+          setCardMenu: () => {}, setCardBatch: () => {}, onOutPortDown: () => {}, onResizeDown: () => {}, requestFit: () => {} }} />
       : <HeadCard mode="read" card={card} />,
   };
+  const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
   const gpuModel = useMemo(() => {
     if (!gpuActive) return null;
     const missingHere = (refs: SceneRef[] | undefined) =>
@@ -4190,7 +4204,7 @@ export function SceneBoard({
       cards: ordered.map((card) => ({ card, w: widthOf(card), h: heightOf(card) })),
       boardDraw: BOARD_DRAW,
       build: gpuBuildContext,
-      selected, glow, offServer,
+      selected, glow, offServer, hoveredId: gpuOverlayId,
       listKind: (id) => listKinds.get(id) ?? null,
       lines, dots: [...dots.values()],
       groups: groupViews.map(({ g, frame, bar }) => {
@@ -4210,13 +4224,13 @@ export function SceneBoard({
     });
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuActive, gpuBuildContext, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
+  }, [gpuActive, gpuOverlayId, gpuBuildContext, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
     refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang, assetFolderCounts]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
-    if (!gpuView) return [];
+    if (!gpuActive || gpuTemporaryDom) return [];
     const out: GpuMeasureItem[] = [];
     for (const card of visibleCards) {
       const sig = gpuMeasureSignature(card, gpuMeasureContext);
@@ -4227,7 +4241,7 @@ export function SceneBoard({
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuView, visibleCards, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
+  }, [gpuActive, gpuTemporaryDom, visibleCards, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
   const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[]) => {
     if (sceneId !== cardsSceneId) return;
@@ -4244,14 +4258,13 @@ export function SceneBoard({
   };
   /** GPU 단계의 읽기 동작 — 화면 좌표 아래 맨 앞 카드(그리는 쌓임과 같은 순서)의 크게 보기·정보. 덧판이 아직 안 떴거나 가려진 카드용. */
   /** 화면 좌표 아래 맨 앞 GPU 카드 — 그리는 쌓임 순서와 같다. covered = 그 카드보다 앞의 카드가 겹친다(덧판을 안 띄우는 카드) */
+  const gpuHitIndex = useMemo(() => buildHitIndex(gpuModel?.cards ?? []), [gpuModel]);
   const gpuTopAt = (clientX: number, clientY: number) => {
     const p = toCanvas(clientX, clientY);
-    const cards = gpuModel?.cards ?? [];
-    let top: (typeof cards)[number] | null = null;
-    for (const c of cards) if (p.x >= c.x && p.x <= c.x + c.w && p.y >= c.y && p.y <= c.y + c.h && (!top || c.z > top.z)) top = c;
+    const top = hitTop(gpuHitIndex, p.x, p.y);
     if (!top) return null;
     const t = top;
-    const covered = cards.some((c) => c.z > t.z && c.x < t.x + t.w && c.x + c.w > t.x && c.y < t.y + t.h && c.y + c.h > t.y);
+    const covered = isOccluded(gpuHitIndex, t);
     return { card: cardById(t.id), rect: t, covered };
   };
   const gpuReadAt = (clientX: number, clientY: number, what: "preview" | "info") => {
@@ -4310,7 +4323,6 @@ export function SceneBoard({
     }
   };
   // 덧판(마우스 올린 카드 한 장, 읽기 형태) — GPU 단계에서만
-  const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
   const gpuOverlayRef = useRef<HTMLDivElement>(null);
   const [gpuOverlayPinned, setGpuOverlayPinned] = useState(false);
   useEffect(() => {
@@ -4507,7 +4519,7 @@ export function SceneBoard({
         <b>놓을 자리</b>
         <span className="scene-drop-hint-pill" />
       </div>
-      {gpuModel && gpu.mode.phase !== "dom" && (
+      {gpuModel && gpu.mode.phase !== "dom" && (gpu.mode.phase !== "preparing" || !gpuMeasureItems.length) && (
         // 본체는 처음 켤 때 불러온다(lazy) — 불러오는 동안은 준비 단계라 DOM 판이 그대로 보인다
         <Suspense fallback={null}>
           <GpuBoard
@@ -5262,7 +5274,7 @@ export function SceneBoard({
         </svg>}
       </div>
 
-      {gpuView && <GpuMeasure sceneId={cardsSceneId} items={gpuMeasureItems} onMeasured={onGpuMeasured} />}
+      {gpuActive && <GpuMeasure sceneId={cardsSceneId} items={gpuMeasureItems} onMeasured={onGpuMeasured} />}
       {/* 노드 설명 창 — 노드 안 요소의 설명(title)을 앱 모양 창으로(Jay 2026-10-30 B안) */}
       <NodeTip rootRef={scrollRef} within=".scene-card, .scene-tool-rail" />
       {/* Ctrl+K 로 프롬프트를 숨겼을 때 — 멀티선택 액션바를 캔버스 상단 중앙(씬 패널·미니맵과 같은 줄)에 얹는다. */}

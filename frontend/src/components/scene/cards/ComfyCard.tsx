@@ -99,6 +99,7 @@ export function ComfyNumberInput({ value, onChange, onBlur, label }: { value: nu
 }
 
 export function ComfyCard({
+  mode = "edit",
   card,
   sel,
   toolbar,
@@ -117,6 +118,7 @@ export function ComfyCard({
   tagEdit,
   actions,
 }: {
+  mode?: "edit" | "read";
   card: SceneCard;
   sel: boolean;
   toolbar: Omit<SceneObjectToolbarProps, "children" | "target" | "headerHeight"> | null;
@@ -203,10 +205,11 @@ export function ComfyCard({
   const fitKey = [isRunning ? "run" : "", st === "failed" ? "fail" : "", fitRepId, fitRepId && ownEntry(genData, fitRepId) ? "loaded" : "", cfg?.outputs?.length ?? 0, cfg?.output?.url ? 1 : 0].join("|");
   const lastFitKey = useRef(fitKey);
   useEffect(() => {
+    if (mode === "read") return;
     if (lastFitKey.current === fitKey) return;
     lastFitKey.current = fitKey;
     actions.requestFit(card.id);
-  }, [fitKey, card.id, actions]);
+  }, [mode, fitKey, card.id, actions]);
   const displayChoices = comfyDisplayChoices(cfg?.content ?? '', cfg?.paramValues);
   const metadataNotice = comfyDisplayNoticeText(comfyDisplayNotice(cfg?.content ?? ''));
   const params = (cfg?.params || []).filter(param => !comfyRoleBindings(cfg) || cfg.paramExposed?.includes(param.key))
@@ -227,13 +230,13 @@ export function ComfyCard({
   const [paramsPop, setParamsPop] = useState<"closed" | "hover" | "pinned">("closed");
   useEffect(() => {
     const content = cfg?.content;
-    if (paramsPop === 'closed' || !content || comfyDisplayFor(content)) return;
+    if (mode === "read" || paramsPop === 'closed' || !content || comfyDisplayFor(content)) return;
     let current = true;
     void comfyApi.parse(content).then(result => {
       if (current && metadataScope === comfyMetadataScope()) cacheComfyDisplayMetadata(content, result);
     }).catch(() => {});
     return () => { current = false; };
-  }, [cfg?.content, paramsPop, metadataScope]);
+  }, [mode, cfg?.content, paramsPop, metadataScope]);
   const popRef = useRef<HTMLDivElement>(null);
   const popTimer = useRef<number | undefined>(undefined);
   const popHover = useRef(false);

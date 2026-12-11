@@ -18,8 +18,7 @@ export const page = defineBoardKind({
   appearance: data => data,
   sources: () => [],
   rules: data => ({ color: ACCENT, radius: 16, transparentBody: false, border: "default", ports: [], hitShape: { kind: "rect" },
-    // shortcut: P0 이름표는 선택 때만 표시, 항상 표시·축소 하한은 공통 이름표 계약 확장 때 연결.
-    label: { w: 41 + data.label.length * 8, h: 26, appearance: data.label, sources: [], draw(g) {
+    label: { always: true, minScreenScale: .75, w: 41 + data.label.length * 8, h: 26, appearance: data.label, sources: [], draw(g) {
       g.save();
       g.fillStyle = "rgba(34,40,25,0.9472)";
       g.beginPath(); g.roundRect(0, 0, 41 + data.label.length * 8, 26, 8); g.fill();

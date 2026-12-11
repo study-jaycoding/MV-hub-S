@@ -2,7 +2,8 @@ import type { Ctx2D, ImageOf } from "../boardCanvasDraw";
 import { thumbOf } from "../media";
 import { ownEntry } from "../ownEntry";
 import { collectRenderGenCardIds } from "../sceneEdges";
-import { shownVariantCount, variantIds } from "../scenes";
+import { cardBatch, shownVariantCount, variantIds } from "../scenes";
+import { generationInputKind, inputCountParts } from "../sceneMedia";
 import { defineBoardKind } from "./define";
 
 const COLOR = "#4dd6c4";
@@ -36,7 +37,8 @@ export const render = defineBoardKind({
   build(card, _box, ctx) {
     const state = ctx.kinds?.render;
     const unchecked = new Set(card.unchecked || []);
-    return collectRenderGenCardIds(card.id, ctx.cardsById, ctx.resolvedEdges).map(cid => {
+    const ids = collectRenderGenCardIds(card.id, ctx.cardsById, ctx.resolvedEdges);
+    const rows = ids.map(cid => {
       const gc = ctx.cardsById.get(cid);
       const gid = gc?.genId || (gc ? variantIds(gc)[0] : undefined);
       const gen = gid ? ownEntry(ctx.genData, gid) : undefined;
@@ -46,8 +48,11 @@ export const render = defineBoardKind({
         selected: state?.rowSelection.listId === card.id && state.rowSelection.cids.has(cid),
         reordering: state?.reorderFrom === cid };
     });
+    const comfyCount = ctx.resolvedEdges.filter(edge => edge.to === card.id && ctx.cardsById.get(edge.from)?.kind === "comfy" && !ids.includes(edge.from)).length;
+    return { rows, inputCounts: inputCountParts(ids.map(id => generationInputKind(ctx.cardsById.get(id), ctx.genData))),
+      bar: state?.showRenderBar ? { batch: cardBatch(card), count: ids.filter(id => !unchecked.has(id)).length + comfyCount } : undefined };
   },
-  draw(g, rows, { x, y, w, h }, imageOf) {
+  draw(g, { rows }, { x, y, w, h }, imageOf) {
     g.save(); round(g, x, y, w, h, 12); g.fillStyle = "#0c0d11"; g.fill();
     round(g, x + 2, y + 2, w - 4, h - 4, 10); g.clip();
     g.textAlign = "left"; g.textBaseline = "middle";
@@ -91,9 +96,8 @@ export const render = defineBoardKind({
     }
     g.restore();
   },
-  sources: rows => rows.flatMap(row => row.src ? [row.src] : []),
-  appearance: rows => rows,
-  // shortcut: 바깥 실행 막대·입력 수는 P0에 배치 자리가 없다. 공통 장식 계약이 생기면 연결한다.
-  rules: () => ({ transparentBody: false, border: "default", color: COLOR, radius: 12,
-    ports: [{ side: "in" }, { side: "out" }], label: "Render", resultCount: 0, hitShape: { kind: "rect" } }),
+  sources: data => data.rows.flatMap(row => row.src ? [row.src] : []),
+  appearance: data => data,
+  rules: data => ({ transparentBody: false, border: "default", color: COLOR, radius: 12,
+    ports: [{ side: "in" }, { side: "out" }], label: "Render", resultCount: 0, hitShape: { kind: "rect" }, inputCounts: data.inputCounts, renderBar: data.bar }),
 });

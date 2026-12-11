@@ -1,3 +1,6 @@
+import type { BoardHitShape } from "../../../lib/boardDraw/types";
+import { strokePointHit } from "../../../lib/sceneStroke";
+
 export interface HitBox {
   id: string;
   x: number;
@@ -5,6 +8,8 @@ export interface HitBox {
   w: number;
   h: number;
   z: number;
+  hitShape?: BoardHitShape;
+  hitScale?: number;
 }
 
 export interface HitRect { l: number; t: number; r: number; b: number }
@@ -47,7 +52,10 @@ export function hitTop(ix: HitIndex, x: number, y: number): HitBox | null {
   const test = (box: HitBox) => {
     // 같은 순서이면 나중에 그린 카드가 위에 오도록 원래 입력 순서를 보존한다.
     if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h && (!top || box.z > top.z ||
-      (box.z === top.z && ix.order.get(box)! > ix.order.get(top)!))) top = box;
+      (box.z === top.z && ix.order.get(box)! > ix.order.get(top)!))) {
+      const shape = box.hitShape, scale = box.hitScale ?? 1;
+      if (shape?.kind !== "path" || strokePointHit(shape.segments, (x - box.x) / scale, (y - box.y) / scale, shape.width)) top = box;
+    }
   };
   (ix.cells.get(Math.floor(x / ix.cell) + "," + Math.floor(y / ix.cell)) ?? []).forEach(test);
   ix.large.forEach(test);

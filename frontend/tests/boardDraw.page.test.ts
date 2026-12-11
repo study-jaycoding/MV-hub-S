@@ -70,3 +70,9 @@ it("페이지 종류를 먼저 불러와도 등록 함수의 초기화 순환이
   const { boardKind } = await import("../src/lib/boardDraw/registry");
   expect(boardKind("page")).toBe(page);
 });
+
+it("Page 이름표는 미선택 때도 남고 축소 하한은 DOM과 같은 0.75배다", () => {
+  const model = scene(card, ctx(), box, false);
+  expect(model.quads.find(q => q.id === "label:page")).toMatchObject({ minScreenScale: .75, x: card.x, y: card.y - 34 });
+  expect(model.requests.find(q => q.id === "label:page")).toMatchObject({ minScreenScale: .75 });
+});

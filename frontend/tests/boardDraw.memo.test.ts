@@ -9,10 +9,25 @@ import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gp
 import { MEMO_COLORS } from "../src/lib/sceneMemo";
 import { inkOn } from "../src/components/scene/sceneColors";
 import type { SceneCard } from "../src/lib/scenes";
+import { recorder } from "./boardDrawFixture";
 
 const card: SceneCard = { id: "m", kind: "memo", x: 40, y: 60, w: 176, h: 176, text: "한 줄\n다음 줄", author: "작성자", bg: "#86efac" };
 const box = { id: card.id, x: 0, y: 0, w: 176, h: 176 };
 const context = {} as BoardBuildContext;
+
+it("메모 그림자와 선택 외곽선은 상자 밖에 굽고 선택 때 몸통은 다시 굽지 않는다", () => {
+  const model = buildGpuScene(input()), plain = buildGpuScene({ ...input(), selected: new Set() });
+  expect(model.cards[0]).toMatchObject({ x: card.x, y: card.y, w: 176, h: 176 });
+  expect(model.requests[0].key).toBe(plain.requests[0].key);
+  const shadow = model.requests.find(r => r.id === "bleed:m")!, unselected = plain.requests.find(r => r.id === "bleed:m")!;
+  expect(shadow.key).not.toBe(unselected.key);
+  const paint = recorder(); shadow.draw(paint.g as CanvasRenderingContext2D, () => null);
+  expect(paint.calls).toContainEqual(["shadowBlur", 12]);
+  expect(paint.calls).toContainEqual(["shadowOffsetY", 4]);
+  expect(paint.calls).toContainEqual(["roundRect", 17, 17, 178, 178, 5]);
+  const rest = recorder(); unselected.draw(rest.g as CanvasRenderingContext2D, () => null);
+  expect(rest.calls.some(c => c[0] === "stroke")).toBe(false);
+});
 const input = (c = card, ctx = context): GpuSceneInput => ({
   cards: [{ card: c, w: 176, h: 176 }], build: ctx,
   boardDraw: { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardItemSources, draw: drawBoardItem },
@@ -49,8 +64,9 @@ it("메모는 배경·글·작성자·잠금을 그리고 포트·이름표·기
   const model = buildGpuScene(input());
   expect(model.undrawable).toEqual([]);
   expect(model.cards[0]).toMatchObject({ radius: 4, borderWidth: 0, hitShape: { kind: "rect" } });
-  expect(model.rects).toEqual([]); expect(model.quads).toEqual([]);
-  expect(model.requests).toHaveLength(1); expect(boardHasReadBody("memo")).toBe(false);
+  expect(model.rects).toEqual([]);
+  expect(model.quads).toEqual([{ id: "bleed:m", x: 22, y: 42, w: 212, h: 216, owner: "m", under: true }]);
+  expect(model.requests).toHaveLength(2); expect(boardHasReadBody("memo")).toBe(false);
 });
 
 it("긴 작성자는 말줄임하고 본문은 측정한 줄·기준선 그대로 그린다", () => {

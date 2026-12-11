@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_KINDS, boardHasReadBody, boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
 import { buildGpuScene, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
-import { normalizeStrokeCard, strokeFromPoints, strokeGeometry } from "../src/lib/sceneStroke";
+import { normalizeStrokeCard, strokeFromPoints, strokeGeometry, strokeHit } from "../src/lib/sceneStroke";
+import { buildHitIndex, hitTop } from "../src/features/canvas/gpu/gpuHit";
 import type { SceneCard } from "../src/lib/scenes";
 
 const context = {} as BoardBuildContext;
@@ -14,6 +15,22 @@ const input = (c: SceneCard = card): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "", linkedPorts: () => "",
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("상자 안 빈 곳은 뒤 카드에 넘기고 선 판정은 DOM 경로와 같다 — 확대·이동 포함", () => {
+  for (const scale of [1, 1.35]) {
+    const model = buildGpuScene({ ...input(), ...(scale === 1.35 ? { spot: { color: null, hit: new Set([card.id]) } } : {}) });
+    const front = { ...model.cards[0], z: 1 };
+    const back = { id: "back", x: -100, y: -100, w: 500, h: 500, z: 0 };
+    const ix = buildHitIndex([back, front]);
+    let hits = 0, misses = 0;
+    for (let y = 0; y <= card.h; y += 2) for (let x = 0; x <= card.w; x += 2) {
+      const p = { x: card.x + x, y: card.y + y }, expected = strokeHit(card, p, p, 0);
+      expect(hitTop(ix, front.x + x * scale, front.y + y * scale)?.id).toBe(expected ? card.id : back.id);
+      if (expected) hits++; else misses++;
+    }
+    expect(hits).toBeGreaterThan(0); expect(misses).toBeGreaterThan(0);
+  }
+});
 
 it.each([2, 6] as const)("DOM과 같은 경로·색·굵기 %s와 둥근 끝을 그리며 사각형을 칠하지 않는다", width => {
   const c = normalizeStrokeCard({ ...card, stroke: { ...card.stroke, width } });

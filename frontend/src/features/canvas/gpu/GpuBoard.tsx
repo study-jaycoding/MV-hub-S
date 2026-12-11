@@ -245,7 +245,7 @@ export function GpuBoard(props: GpuBoardProps) {
     if (!force && s.synced.model === model && !moved && !zoomed && !retier && s.synced.w === c.width && s.synced.h === c.height) return;
     s.synced = { z: c.z, x: c.x, y: c.y, scale, model, w: c.width, h: c.height };
     try {
-      s.atlas.sync(model.requests, visibleIds(c, model), scale, s.generation);
+      s.atlas.sync(model.requests, visibleIds(c, model), scale, s.generation, c.dpr);
     } catch {
       fail("memory");
     }
@@ -553,7 +553,7 @@ export function GpuBoard(props: GpuBoardProps) {
     const { model } = props;
     s.sceneDirty = false;
     applyScene();
-    s.hit = buildHitIndex(model.cards.map((c) => ({ id: c.id, x: c.x, y: c.y, w: c.w, h: c.h, z: c.z })));
+    s.hit = buildHitIndex(model.cards);
     clearTimeout(s.hover.timer); // 카드 자리가 바뀌었다 — 옛 판정으로 건 덧판 예약은 버린다(다음 움직임에 다시 고른다)
     s.hover.id = null;
     syncAtlas(true);

@@ -2,14 +2,21 @@ import type { BoardBuildContext, Ctx2D, ImageOf } from "../boardCanvasDraw";
 import type { Scene, SceneCard, SceneEdge } from "../scenes";
 import type { comfyDisplayChoices, comfyDisplayMetadataFor } from "../comfyDisplayMetadata";
 import type { SceneNodePreview } from "../sceneKeep";
+import type { InputCountKind } from "../sceneMedia";
 
 export interface BoardBox { id: string; x: number; y: number; w: number; h: number }
 /** 저장하지 않는 측정값. 종류별 부가 값도 씬·측정 지문이 맞을 때만 쓴다. */
 export interface BoardMeasurement { w: number; h: number; extra?: { rowHeights?: readonly number[]; [key: string]: unknown } }
-export type BoardHitShape = { kind: "rect" } | { kind: "path"; path: string; width: number };
+export type BoardHitShape = { kind: "rect" } | { kind: "path"; path: string; width: number; segments: readonly number[] };
 export interface BoardPort { side: "in" | "out"; key?: string; dy?: number; color?: string; label?: string; enabled?: boolean }
 /** 글자 대신 아이콘을 쓰는 이름표. 카드 위 왼쪽에 같은 아틀라스 규칙으로 굽는다. */
-export interface BoardLabel { w: number; h: number; appearance: unknown; sources: string[]; draw: (g: Ctx2D, imageOf: ImageOf) => void }
+export interface BoardLabel { w: number; h: number; appearance: unknown; sources: string[]; draw: (g: Ctx2D, imageOf: ImageOf) => void; always?: boolean; minScreenScale?: number }
+/** 카드 상자 밖 그림. 적중·크기에는 넣지 않고 같은 카드 밑에 굽는다. */
+export interface BoardBleed {
+  top: number; right: number; bottom: number; left: number;
+  appearance: unknown;
+  draw: (g: Ctx2D, box: BoardBox, selected: boolean) => void;
+}
 export interface BoardDrawRules {
   transparentBody?: boolean;
   border?: "default" | "none";
@@ -20,6 +27,9 @@ export interface BoardDrawRules {
   label?: string | BoardLabel | null;
   resultCount?: number;
   hitShape?: BoardHitShape;
+  bleed?: BoardBleed;
+  inputCounts?: ReadonlyArray<readonly [InputCountKind, number]>;
+  renderBar?: { batch: number; count: number };
 }
 export interface BoardViewClip { url: string; type: "image" | "video" | "audio"; name?: string; thumb?: string | null; key?: string }
 /** 카드 본문과 같은 출처. 무거운 자료는 해당 종류가 요청할 때만 만든다. */

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, cloneElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComfyCard } from "../src/components/scene/cards/ComfyCard";
 import { comfyMeasure, readComfyLayout } from "../src/features/canvas/gpu/comfyMeasure";
-import type { GpuMeasureContext } from "../src/features/canvas/gpu/gpuMeasureRegistry";
+import { createGpuMeasureItem, type GpuMeasureContext } from "../src/features/canvas/gpu/gpuMeasureRegistry";
 import type { SceneCard } from "../src/lib/scenes";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -19,7 +19,7 @@ it("실제 ComfyCard 읽기 본문을 공급받으면 저장 없이 글 줄·실
   const card: SceneCard = { id: "c", kind: "comfy", x: 900, y: 800, w: 200, h: 180,
     comfyCfg: { content: "{}", status: "failed", error: "원인", outputs: [{ kind: "text", text: "가나다라마바사아자차" }, { kind: "image", url: "/still.png" }] } };
   const before = JSON.stringify(card), write = vi.fn();
-  const node = <ComfyCard card={card} sel={false} toolbar={null} fill={false} width={200} height={180}
+  const node = <ComfyCard mode="read" card={card} sel={false} toolbar={null} fill={false} width={200} height={180}
     runtimeRunning={false} runningLocal={false} runningScope="" loadingWorkflow={false} laneDelta={() => 0} getNodePreview={() => noop}
     graph={{ cards: [card], cardsById: new Map([[card.id, card]]), edges: [], refParents: {}, genData: {}, missingIds: new Set() }}
     hist={{ typeFilter: "all", sharedOnly: false, commentOnly: false, finalOnly: false, colorFilter: undefined, tagFilter: undefined,
@@ -27,9 +27,11 @@ it("실제 ComfyCard 읽기 본문을 공급받으면 저장 없이 글 줄·실
     tagEdit={{ cardId: null, nodeGenId: null, enabled: false, hasAutoTags: false, autoTagOptions: [], applyCardTags: write, applyCardAutoTags: write, close: noop }}
     actions={{ applyComfyApi: async () => false, pickComfyFile: write, enterComfy: noop, setComfyModalId: noop, refreshComfy: async () => {},
       setComfyParam: write, flushPending: write, runComfy: async () => false, setCardMenu: noop, setCardBatch: write,
-      onOutPortDown: noop, onResizeDown: noop, requestFit: noop }} />;
+      onOutPortDown: noop, onResizeDown: noop, requestFit: write }} />;
   const request = comfyMeasure.create(card, { widthOf: () => 200, legacyNode: () => node } as GpuMeasureContext);
   expect(request).toMatchObject({ className: "scene-card-comfy", width: 200, style: { height: 180 } });
+  expect(createGpuMeasureItem(card, { build: { fill: false, workspaceId: "w" }, widthOf: () => 200,
+    kindSig: () => "comfy-measure", legacyNode: () => node } as GpuMeasureContext)?.node).toBe(node);
   const host = document.createElement("div"), root = createRoot(host);
   document.body.append(host);
   try {
@@ -53,6 +55,7 @@ it("실제 ComfyCard 읽기 본문을 공급받으면 저장 없이 글 줄·실
     ]);
     expect(measured.previews).toHaveLength(1);
     expect(measured.failTexts).toHaveLength(4);
+    await act(async () => root.render(cloneElement(node, { card: { ...card, comfyCfg: { ...card.comfyCfg, status: "done", outputs: [] } } })));
     expect(write).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     expect(JSON.stringify(card)).toBe(before);

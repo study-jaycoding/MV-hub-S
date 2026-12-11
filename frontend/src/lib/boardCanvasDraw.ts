@@ -46,6 +46,8 @@ export type BoardItem = RegisteredBoardItem | Box & (
 );
 
 export interface BoardBuildContext {
+  /** Comfy 안의 결과는 기존 생성 그리기를 재사용한다. 등록부를 거꾸로 import하지 않는다. */
+  generationBody?: (card: SceneCard, box: Box) => { item: BoardItem; sources: string[]; draw: (g: Ctx2D, box: Box, imageOf: ImageOf) => void } | null;
   kinds?: BoardKindContext;
   measurement?: (card: SceneCard) => BoardMeasurement | undefined;
   assetFolderCounts?: Record<string, number | null>;
@@ -259,7 +261,10 @@ export function buildBoardItem(card: SceneCard, box: Box, ctx: BoardBuildContext
     const shown = String(g?.status || card.status || "pending");
     return { ...base, state: "loading", label: generationStatusLabelFor(shown, g?.error, g?.execution_phase) };
   }
-  return boardKind(card.kind)?.build(card, box, ctx) ?? null;
+  return boardKind(card.kind)?.build(card, box, card.kind === "comfy" ? { ...ctx, generationBody: (nested, at) => {
+    const item = buildBoardItem({ ...nested, kind: "generation" }, at, { ...ctx, waiting: () => false, lastViewedCardId: null });
+    return item && { item, sources: boardItemSources(item), draw: (g, box, imageOf) => drawBoardItem(g, { ...item, ...box }, imageOf) };
+  } } : ctx) ?? null;
 }
 
 /** 이 그릴 것이 쓰는 그림 주소(그림판이 불러 둔다·실패 주소 판정). */
@@ -276,7 +281,8 @@ export function boardItemSources(item: BoardItem): string[] {
 export type Ctx2D = Pick<CanvasRenderingContext2D, "save" | "restore" | "beginPath" | "rect" | "clip" | "fill" | "stroke" | "fillRect" | "fillText" | "drawImage" |
   "measureText" | "moveTo" | "lineTo" | "arcTo" | "arc" | "ellipse" | "closePath" | "translate" | "scale" | "roundRect" | "setLineDash" | "bezierCurveTo" | "quadraticCurveTo"> & { fillStyle: unknown; strokeStyle: unknown; font: string; lineWidth: number; globalAlpha: number;
   lineCap?: CanvasLineCap; lineJoin?: CanvasLineJoin;
-  textAlign: CanvasTextAlign; textBaseline: CanvasTextBaseline; filter?: string; shadowColor?: string; shadowBlur?: number; shadowOffsetY?: number };
+  textAlign: CanvasTextAlign; textBaseline: CanvasTextBaseline; filter?: string; shadowColor?: string; shadowBlur?: number; shadowOffsetY?: number;
+  getTransform?: () => DOMMatrix };
 export type ImageOf = (src: string) => CanvasImageSource | null;
 
 const CARD_BG = "#0c0d11";

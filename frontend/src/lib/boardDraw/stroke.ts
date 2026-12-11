@@ -6,7 +6,7 @@ export const stroke = defineBoardKind({
   build(card) {
     try {
       const safe = normalizeStrokeCard(card);
-      return { path: strokeGeometry(safe).path, color: safe.color, width: safe.stroke.width };
+      return { ...strokeGeometry(safe), color: safe.color, width: safe.stroke.width };
     } catch { return null; } // DOM처럼 손상된 원문은 고치거나 저장하지 않는다.
   },
   draw(g, data, box) {
@@ -22,5 +22,5 @@ export const stroke = defineBoardKind({
   sources: () => [],
   appearance: data => data,
   rules: data => ({ transparentBody: true, border: "none", ports: [], label: null,
-    hitShape: { kind: "path", path: data.path, width: data.width } }),
+    hitShape: { kind: "path", path: data.path, width: data.width, segments: data.segments } }),
 });

@@ -16,3 +16,4 @@ export { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem, type GpuMeasureResu
 export { createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, registerGpuMeasure, type GpuMeasureContext, type GpuMeasureModule } from "./gpu/gpuMeasureRegistry";
 export type { BoardBox, BoardDrawRules, BoardHitShape, BoardKindContext, BoardKindModule, BoardLabel, BoardMeasurement } from "../../lib/boardDraw/types";
 export { buildGpuScene, SPOT_SCALE, type GpuSceneInput, type GpuSceneModel } from "./gpu/gpuScene";
+export { buildHitIndex, hitTop, isOccluded } from "./gpu/gpuHit";

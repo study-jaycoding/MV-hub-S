@@ -6,6 +6,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem } from "../src/features/canvas/gpu/GpuMeasure";
+import { tableMeasure } from "../src/features/canvas/gpu/tableMeasure";
+import type { GpuMeasureContext } from "../src/features/canvas/gpu/gpuMeasureRegistry";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -31,9 +33,47 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth;
+});
+
+it("30×20 표는 한 행의 DOM을 재사용하고 Range 읽기를 나누며 같은 지문을 다시 재지 않는다", () => {
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const height = this.matches(".scene-table-row") ? 40 : 0;
+    return { x: 0, y: 0, left: 0, top: 0, width: 2000, height, right: 2000, bottom: height, toJSON() {} };
+  });
+  const read = vi.fn(() => { clock += .5; return [{ left: 8, top: 6, width: 30, height: 18 }]; });
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: read });
+  const card = { id: "large", kind: "table" as const, x: 0, y: 0,
+    table: { cols: Array(20).fill(100), rows: Array(30).fill(36), cells: Array.from({ length: 30 }, () => Array(20).fill("word")) } };
+  const request = { ...tableMeasure.create(card, {} as GpuMeasureContext), id: "large", sig: "same" };
+  const onMeasured = vi.fn();
+  try {
+    act(() => root.render(<GpuMeasure sceneId="s" items={[request]} onMeasured={onMeasured} />));
+    const cell = host.querySelector(".scene-table-cell");
+    let largestRead = 0, ticks = 0;
+    while (!onMeasured.mock.calls.length && ticks++ < 200) {
+      expect(host.querySelectorAll(".scene-table-cell")).toHaveLength(20);
+      expect(host.querySelector(".scene-table-cell")).toBe(cell);
+      const before = read.mock.calls.length;
+      runFrame(); largestRead = Math.max(largestRead, read.mock.calls.length - before);
+      if (ticks === 4) act(() => root.render(<GpuMeasure sceneId="s" items={[{ ...request }]} onMeasured={onMeasured} />));
+    }
+    expect(ticks).toBeGreaterThan(30);
+    expect(largestRead).toBeLessThanOrEqual(8); // 한 Range 0.5ms 모의 비용, 4ms마다 양보
+    expect(read).toHaveBeenCalledTimes(600);
+    expect(onMeasured).toHaveBeenCalledTimes(1);
+    const result = onMeasured.mock.calls[0][1][0];
+    expect(result).toMatchObject({ w: 2000, h: 1200, extra: { rowHeights: Array(30).fill(40) } });
+    expect(result.extra.textRuns).toHaveLength(600);
+    expect(result.extra.textRuns.at(-1)).toMatchObject({ row: 29, col: 19, y: 1166 });
+    act(() => root.render(<GpuMeasure sceneId="s" items={[{ ...request }]} onMeasured={onMeasured} />));
+    runFrame(); expect(read).toHaveBeenCalledTimes(600);
+  } finally { delete (Range.prototype as unknown as Record<string, unknown>).getClientRects; }
 });
 
 const item = (id: string, h: number, w = 260): GpuMeasureItem => ({ id, sig: "s-" + id, className: "scene-card-ref", width: 260, node: <div data-h={h} data-w={w} /> });

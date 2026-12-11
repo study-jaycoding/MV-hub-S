@@ -1,5 +1,6 @@
 import type { Ctx2D } from "../boardCanvasDraw";
 import { defineBoardKind } from "./define";
+import { inputCountParts } from "../sceneMedia";
 
 const FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
 
@@ -8,12 +9,13 @@ export const view = defineBoardKind({
   kind: "view",
   build(card, _box, ctx) {
     if (!ctx.kinds) return null;
-    const { clips, texts } = ctx.kinds.view(card);
-    return { count: clips.length, poster: clips[0]?.thumb || null, text: clips.length ? "" : texts.join("\n\n"), hasText: !clips.length && texts.length > 0 };
+    const { clips, texts, inputTexts } = ctx.kinds.view(card);
+    return { count: clips.length, poster: clips[0]?.thumb || null, text: clips.length ? "" : texts.join("\n\n"), hasText: !clips.length && texts.length > 0,
+      inputCounts: inputCountParts([...clips.map(clip => clip.type), ...inputTexts.map(() => "text" as const)]) };
   },
   sources: data => data.count && data.poster ? [data.poster] : [],
   appearance: data => data,
-  rules: () => ({ color: "#61eaff", radius: 12, transparentBody: false, border: "default", ports: [{ side: "in" }], label: "View", hitShape: { kind: "rect" } }),
+  rules: data => ({ color: "#61eaff", radius: 12, transparentBody: false, border: "default", ports: [{ side: "in" }], label: "View", hitShape: { kind: "rect" }, inputCounts: data.inputCounts }),
   draw(g, data, box, imageOf) {
     const { x, y, w, h } = box;
     const hasButton = data.count > 0 || data.hasText;

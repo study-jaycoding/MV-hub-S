@@ -44,6 +44,13 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("cardAtlas", () => {
+  it("축소 하한이 있는 이름표는 기기 배율까지 반영해 굽는다", () => {
+    const h = harness(), request = { ...h.request("page"), minScreenScale: .75 };
+    h.atlas.sync([request], new Set([request.id]), .2, 1, 2);
+    h.atlas.tick(); expect(h.atlas.lookup(request.id)?.tier).toBe(1.5);
+    h.atlas.sync([request], new Set([request.id]), 2.36, 1, 2);
+    h.atlas.tick(); expect(h.atlas.lookup(request.id)?.tier).toBe(2.36);
+  });
   it("그릴 수 없는 그림(undrawable)은 지금 작업일 때만 onUndrawable 로 알리고 그림 없이 굽는다 — 취소된 작업의 늦은 결과는 버린다", async () => {
     const onUndrawable = vi.fn();
     const pending = new Map<string, ReturnType<typeof deferred<ImageBitmap | null | "undrawable">>>();
@@ -578,6 +585,18 @@ const scene = (): GpuScene => ({
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("상자 밖 그림은 몸통 밑에 두고 이름표 축소 하한은 셰이더 자료로 넘긴다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.quads.push({ id: "shadow", owner: "a", under: true, x: -18, y: -18, w: 76, h: 60 },
+      { id: "label", owner: "a", x: 0, y: -34, w: 70, h: 26, minScreenScale: .75 });
+    renderer.setScene(s);
+    const data = h.call("bufferData").mock.calls[1][1] as Float32Array;
+    expect(Array.from({ length: data.length / 16 }, (_, i) => data[i * 16])).toEqual([-18, 0, 0]);
+    expect(data[2 * 16 + 7]).toBe(.75);
+    const vertex = h.call("shaderSource").mock.calls.map(c => c[1]).find(s => s.includes("float scale = max(camera.x, style.w)"));
+    expect(vertex).toContain("origin.y -= (box.w + 8.0) * (scale - camera.x)");
+    renderer.destroy();
+  });
   it.each([{ compile: false }, { link: false }])("셰이더 실패는 null, 만든 자원 해제 %s", (options) => {
     const h = fakeGl(options);
     expect(createGpuRenderer(h.canvas)).toBeNull();
@@ -626,7 +645,7 @@ describe("gpuRenderer (기록하는 GL)", () => {
     expect(h.call("bufferData")).not.toHaveBeenCalled();
     const sub = h.call("bufferSubData");
     expect(sub).toHaveBeenCalledTimes(1);
-    expect(sub.mock.calls[0][1]).toBe((1 * 15 + 2) * 4); // 카드 칸 1(b)의 w·h 자리
+    expect(sub.mock.calls[0][1]).toBe((1 * 16 + 2) * 4); // 카드 칸 1(b)의 w·h 자리
     expect([...(sub.mock.calls[0][2] as Float32Array)]).toEqual([0, 0]);
     sub.mockClear();
     renderer.setHidden("b"); // 같은 카드면 아무것도 안 함
@@ -692,7 +711,7 @@ describe("gpuRenderer (기록하는 GL)", () => {
     const data = h.call("bufferData").mock.calls[1][1] as Float32Array;
     expect([...data.slice(0, 4)]).toEqual([s.cards[0].x, s.cards[0].y, s.cards[0].w, s.cards[0].h]);
     expect(data[5]).toBe(0);
-    expect([...data.slice(7, 15)]).toEqual(Array(8).fill(0));
+    expect([...data.slice(8, 16)]).toEqual(Array(8).fill(0));
     renderer.destroy();
   });
 
@@ -711,15 +730,15 @@ describe("gpuRenderer (기록하는 GL)", () => {
     );
     renderer.setScene(s);
     const data = h.call("bufferData").mock.calls[1][1] as Float32Array;
-    expect(Array.from({ length: data.length / 15 }, (_, i) => data[i * 15])).toEqual([-10, 0, 11, 12, 20, 21, 22]);
-    expect(data[3 * 15 + 6]).toBe(1);
+    expect(Array.from({ length: data.length / 16 }, (_, i) => data[i * 16])).toEqual([-10, 0, 11, 12, 20, 21, 22]);
+    expect(data[3 * 16 + 6]).toBe(1);
     renderer.draw(camera, () => null);
     const orders = h.call("drawArraysInstanced").mock.invocationCallOrder;
     expect(orders[0]).toBeLessThan(h.call("drawArrays").mock.invocationCallOrder[1]);
     expect(h.call("drawArrays").mock.invocationCallOrder[1]).toBeLessThan(orders[1]);
     h.call("bufferSubData").mockClear(); h.call("bufferData").mockClear();
     renderer.setHidden("a");
-    expect(h.call("bufferSubData").mock.calls.map((c) => c[1])).toEqual([1, 2, 3].map((i) => (i * 15 + 2) * 4));
+    expect(h.call("bufferSubData").mock.calls.map((c) => c[1])).toEqual([1, 2, 3].map((i) => (i * 16 + 2) * 4));
     expect(h.call("bufferSubData").mock.calls.map((c) => [...c[2] as Float32Array])).toEqual([[0, 0], [0, 0], [0, 0]]);
     h.call("bufferSubData").mockClear();
     renderer.setHidden(null);

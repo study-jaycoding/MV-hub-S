@@ -5,6 +5,7 @@ import type { GpuMeasureItem } from "./GpuMeasure";
 import { memoMeasure } from "./memoMeasure";
 import { tableMeasure } from "./tableMeasure";
 import { inputMeasure, outputMeasure } from "./gpuIoMeasure";
+import { comfyMeasure } from "./comfyMeasure";
 
 export interface GpuMeasureContext {
   build: BoardBuildContext;
@@ -44,3 +45,4 @@ registerGpuMeasure(memoMeasure);
 registerGpuMeasure(tableMeasure);
 registerGpuMeasure(inputMeasure);
 registerGpuMeasure(outputMeasure);
+registerGpuMeasure(comfyMeasure);

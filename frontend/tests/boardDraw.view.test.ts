@@ -7,6 +7,17 @@ import { box, context, recorder, scene } from "./boardDrawFixture";
 const card: SceneCard = { id: "view", kind: "view", x: 40, y: 50 };
 const media = (clips: BoardViewClip[]) => context({ view: () => ({ clips, texts: ["미디어 밑에는 숨김"], inputTexts: [] }) });
 
+it("입력 수는 종류별 숫자를 오른쪽 위에 놓고 미선택·한 개 입력에서는 숨긴다", () => {
+  const ctx = context({ view: () => ({ clips: [{ type: "video", url: "/a" }, { type: "image", url: "/b" }], texts: ["표시 글"], inputTexts: ["입력 글"] }) });
+  const model = scene(card, ctx), q = model.quads.find(q => q.id === "inputs:view")!;
+  expect(q.x + q.w).toBe(card.x + box.w); expect(q.y).toBe(card.y - 34); expect(q.hideLow).toBe(true);
+  const r = recorder(); model.requests.find(r => r.id === q.id)!.draw(r.g as CanvasRenderingContext2D, () => null);
+  expect(r.texts()).toEqual(["1", "/", "1", "/", "1"]);
+  for (const color of ["#7fa9ff", "#c4e84a", "#f3f4f6", "#6c717b"]) expect(r.calls).toContainEqual(["fillStyle", color]);
+  expect(scene(card, ctx, box, false).requests.some(r => r.id === q.id)).toBe(false);
+  expect(scene(card, media([{ type: "image", url: "/a" }])).requests.some(r => r.id === q.id)).toBe(false);
+});
+
 it.each(["image", "video", "audio"] as const)("%s도 첫 썸네일만 contain으로 그리고 재생 주소는 굽지 않는다", type => {
   const ctx = media([{ type, url: "/first.mp4", thumb: "/first.jpg" }, { type: "image", url: "/next.png", thumb: "/next.jpg" }]);
   const item = buildBoardItem(card, box, ctx)!;

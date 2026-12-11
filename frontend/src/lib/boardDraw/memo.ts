@@ -79,6 +79,16 @@ export const memo = defineBoardKind({
   },
   sources: () => [],
   appearance: data => data,
-  rules: () => ({ border: "none", radius: 4, ports: [], label: null, hitShape: { kind: "rect" } }),
+  rules: data => ({ border: "none", radius: 4, ports: [], label: null, hitShape: { kind: "rect" },
+    bleed: { top: 18, right: 18, bottom: 22, left: 18, appearance: data.bg,
+      draw(g, box, selected) {
+        const scale = g.getTransform?.()?.a ?? 1;
+        g.save(); g.fillStyle = data.bg; g.shadowColor = "rgba(0,0,0,.22)"; g.shadowOffsetY = 4 * scale; g.shadowBlur = 12 * scale;
+        g.beginPath(); g.roundRect(box.x, box.y, box.w, box.h, 4); g.fill();
+        g.shadowColor = "transparent";
+        if (selected) { g.strokeStyle = "#c4e84a"; g.lineWidth = 2; g.beginPath(); g.roundRect(box.x - 1, box.y - 1, box.w + 2, box.h + 2, 5); g.stroke(); }
+        g.restore();
+      } },
+  }),
   measurement: card => memoMeasureSig(card),
 });
