@@ -8,6 +8,47 @@ touched_paths: `frontend/src/components/scene/{SceneBoard.tsx,UnifiedCards.tsx}`
 설계 정본은 dev의 `docs/status/캔버스_하나의판_설계_2026-12-11.md`를 읽었다. 이 노트는 설계 정본을 바꾸지 않는다.
 사용자 요청대로 guard·bind·run-test·앱·서버·유료 생성·dev 변경·push는 하지 않는다.
 
+## 3차 — 고정 40px 여백과 큰 겹침 묶음
+
+기준: 총괄이 커밋한 코드 `dc2e7b425`·문서 `f7f4da1fd`. owner Codex, reviewer Claude 재실측 대기, status 검증 중, updated 2026-12-11. 3차 변경 경로는 `SceneBoard.tsx`, `unifiedBoardStore.ts`, `useUnifiedBoard.ts`, `GpuBoard.tsx`, `gpuRenderer.ts`, `features/canvas/api.ts`, 시험 5파일(`unifiedBoardLifecycle`, `unifiedBoardInput`, `gpuBoardIntegration`, `gpuBoardFrame`, `cardAtlas`)과 이 기록이다.
+
+### 설계 보탬 1~3 판정
+
+1. **원칙 그대로, 겹침 표현을 보완했다.** 사방 40px를 없애고 몸통·실제 GPU 포트/이름표 조각·DOM 그림자·올림 때 보이는 포트를 각각 사각형으로 다룬다. 큰 외접 상자는 공간 색인의 후보 찾기에만 쓰고, 실제 겹침은 조각끼리 비교한다. 투명한 포트 잡기 영역은 그림으로 세지 않는다. 앞 카드가 아직 GPU라면 그 카드의 보이지 않는 hover 포트를 미리 더하지 않는다. 그렇지 않으면 지름 16px·중심 간격 24px인 양쪽 포트를 동시에 더해 다시 가짜 겹침을 만든다.
+   - 근거: `scene.css`의 `.scene-card` 그림자 `0 3px 12px`, `.glow::after`의 `0 0 26px 7px`, `.scene-port`의 지름 16px·간격 24px, 포트 올림 배율 1.35. 몸통의 흐린 그림자 경계는 blur의 1.5배를 보수적으로 잡아 왼쪽/오른쪽 18px, 위 15px, 아래 21px이다. 이 흐림 경계는 픽셀 실측값이 아니다. GPU의 이미 계산된 포트·이름표 위치/크기는 그대로 재사용한다.
+2. **고침: 8장 초과는 머물러도 자동 마운트하지 않는다.** 지나감/머묾 동안 GPU 그림과 GPU 올림 테두리를 유지하고, 누름·휠·놓기 같은 명시적 입력에서 기존 경로로 필요한 전체 묶음을 한 번에 올린다. 150ms 뒤 숨은 편집 카드를 여러 프레임에 나눠 붙이는 방식은 이번에 넣지 않았다. 숨은 카드도 측정·로컬 상태가 실행되고, 중간 취소·씬 전환·첫 누름과의 경쟁·두 벌의 수명이 생기기 때문이다. 기존 첫 누름 전달을 재사용하는 쪽을 더 작고 안전한 대안으로 확정했다.
+   - 상한은 hover에만 적용한다. 누름/초점/조합/편집/팝업/실행/최신 굽기 대기는 개수로 자르지 않는다. 부분 묶음은 화면에 붙이지 않는다. 상한으로 미승격된 hover도 표식 OFF 때 정리한다.
+   - GPU 올림 테두리는 몸통의 색상 float 4칸만 부분 업로드한다. 같은 카드를 계속 가리키면 다시 쓰지 않고, 선택·방금 생성의 더 진한 테두리와 원래 투명한 테두리는 보존한다. 기존 색 계산 `cardColor`·`hexRgba`를 api에서 내보내 재사용했다(P0 병합 접점 한 줄).
+3. **그대로.** 실제 겹친 더미 장면을 자동시험과 Claude 재실측 목록에 추가했다. P0 이전의 메모는 이미 DOM 유지 대상이므로, 콜드 입력 시험은 큰 메모와 같은 기하의 41장 수명/입력 fixture, 실제 SceneBoard 비용 시험은 GPU를 지원하는 큰 글 카드 위 40장으로 분리했다. 이를 P0가 합쳐진 실제 메모의 통과로 기록하지 않는다.
+
+### 왜 C44에서 관측됐는가
+
+제공된 20×20 격자(간격 260×200, 글 200×120, 세 번째마다 리스트 220×160)에 옛 ±40px를 적용해 직접 계산했다. **C44=168장, C64=151장**으로 원자료와 정확히 같다. C44의 리스트 높이 160이 아래 행까지 겹침을 만들고, z가 큰 뒤쪽 ID로 가로·세로 연쇄가 퍼진다. 글 높이 120은 세로 간격 80과 같아 경계만 닿지만, 리스트는 세로 틈 40이라 경계 안으로 들어간다. 가로 틈도 글 뒤 60, 리스트 뒤 40으로 모두 80보다 작다.
+
+**C44만의 고유 오류는 아니다.** C42=170, C43=169도 같은 방식으로 재현된다. `loaf7_unified_cpu1/result.json`의 timeline은 `[1405,808]`/`[1470,808]`에서 C44, `[1470,958]`에서 C64를 기록하고 그 밖에 `sl-panel`/`scene-board` 표적을 기록한다. 그 실제 경로에서 두 카드가 반복 관측된 것이다. 모든 포인터 구간·가림 상태를 브라우저로 다시 관찰하지 않았으므로 그 밖의 카드가 왜 표적이 아니었는지까지 단정하지 않는다. C44→C45의 실제 가로 틈은 40px이며, 60px는 글 카드 뒤의 틈이다.
+
+### 3차 시험과 재실측 인계
+
+- 아래 지정 13파일 명령: **461 통과 / 0 실패**. 기존 1·2차 묶음에 새 시험 7개를 더했다.
+- 미승격 hover의 계측 시작 표식이 누적되지 않도록 정리한 뒤 수명·입력 2파일 **29 통과 / 0 실패**를 재확인했다.
+- 2차의 추가 6파일과 `tests/cardAtlas.test.ts`를 같은 Vitest 옵션으로 실행: **208 통과 / 0 실패**(cardAtlas 86개는 지정 묶음과 중복).
+- 옛 연쇄 168/151 재현 → 새 범위에서는 400개 모든 시작점이 자기 한 장뿐이다. 60px 틈, 실제 포트·이름표 겹침, 빈 모서리 배제를 따로 확인했다.
+- 큰 판 위 40장: 지나감·1초 머묾의 붙이기 0, 첫 누름의 포인터 수신 1/전달 1/단추 명령 1/중복 0. 포커스가 남으면 묶음을 유지하며 초점 해제·취소 뒤 내린다. 8/9장 경계·표식 OFF·필수 유지 이유의 상한 예외를 확인했다.
+- 실제 SceneBoard의 격자를 실측 치수로 바꿨다. 400장 쓸기 및 40장 더미의 지나감에서 부모 렌더·모델 생성 증가 0. 기존 GPU 색인·atlas 작업 0 계약도 유지했다. GPU 올림은 기록하는 GL에서 전체 bufferData 0, 색 4칸 부분 쓰기만 확인했다.
+
+Claude 재실측: 기존 **400장, 100%, 한 칸 16ms, 5회, CPU 1배/4배**에 실제 큰 메모/표 아래 또는 위로 40장을 겹친 장면을 추가한다. 큰 묶음 위 빠른 왕복·1초 머묾은 `liveCount` 증가 0이어야 하고, 누름/더블클릭/포트/크기/휠은 바로 작동해야 한다. 첫 입력 후 수십 장을 한 번에 붙이는 비용은 여전히 있을 수 있으므로 입력 지연도 잰다. 조합·초점·팝업이 있는 카드가 상한 때문에 내려가지 않는지 확인한다. P0 이전 DOM 유지 종류의 초기 비용은 hover 증가와 구분한다.
+
+3차 추가 회귀 명령:
+
+```powershell
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/comfyCardIdleMini.test.tsx tests/setComfyCardFit.test.tsx tests/comfyRunState.test.ts tests/canvasResultNativeDrag.test.tsx tests/inlineEditCommit.test.tsx tests/canvasComfyRecovery.test.tsx tests/cardAtlas.test.ts
+# 7파일 208 통과 / 0 실패
+```
+
+3차 마무리: 빌드·`lint:architecture` 통과(기존 500 kB 묶음 경고). `python tools/check_code_map.py`는 문서 경로 1434개 중 저장소 누락 0, 대상 코드 1113개 중 미기록 0이다. 변경 12파일의 CR 바이트 0·`git diff --check`를 확인했다. `tools\graft.ps1 build`는 PowerShell 실행 정책으로 차단되어 check를 실행하지 않았다. 코드·시험 11파일의 `git add`는 작업실 밖 `D:/ClaudeCode/MV-hub-S.git/worktrees/gpu-g0/index.lock` 생성 권한 거부로 실패했다. **3차 커밋 SHA 없음. 코드·시험 11파일과 문서 1파일을 작업 트리에 남겼다.** 총괄이 분리 커밋한다.
+
+남은 범위: 실제 GPU·CSS 흐림 끝·복잡한 팝업/펼친 편집칸의 돌출과 전체 종류의 쌓임은 브라우저 재확인이 필요하다. 3차에서도 서버·앱·브라우저·dev 변경·guard·bind·run-test·push는 하지 않았다.
+
 ## 2차 — 산 카드 교체 비용 수정
 
 요청 기준은 총괄이 커밋한 코드 `131c02900`·문서 `e85029233`다. 2차 구현과 자동시험을 마쳤으며, 관문 0 기준 4의 실제 브라우저 재측정·독립 리뷰는 Claude 담당이다. 아래 1차 제한(P0 이전 종류·큰 카드 타일 등)은 유지된다.
@@ -120,7 +161,7 @@ const gpu = document.querySelector('.scene-gpu-board');
 
 ```powershell
 npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardInput.test.tsx tests/gpuMode.test.ts tests/gpuHit.test.ts tests/gpuBoardFrame.test.tsx tests/gpuBoardIntegration.test.tsx tests/gpuReadOnly.test.tsx tests/cardAtlas.test.ts tests/sceneZoomReraster.test.tsx tests/canvasGestureHandles.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneTable.test.tsx
-# 1차 450 통과 / 0 실패 → 2차 재실행 454 통과 / 0 실패
+# 1차 450 → 2차 454 → 3차 461 통과 / 모두 실패 0
 
 npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/comfyCardIdleMini.test.tsx tests/setComfyCardFit.test.tsx tests/comfyRunState.test.ts tests/canvasResultNativeDrag.test.tsx tests/inlineEditCommit.test.tsx tests/canvasComfyRecovery.test.tsx
 # 6파일, 122 통과 / 0 실패
