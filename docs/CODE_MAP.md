@@ -935,9 +935,10 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 |---|---|---|
 | `MediaPreview.tsx`(369줄) | 이미지/영상 미리보기 플로팅 창. 원본이 오는 동안 연 곳이 넘긴 썸네일(`PreviewItem.thumb`)을 그림은 바탕·영상은 표지로 깐다. 우클릭 = 앱 메뉴(캡쳐·저장), Ctrl = 바로 캡쳐, Ctrl+Shift = 바로 저장, Alt = 브라우저 메뉴(`lib/mediaCapture`) | `MediaPreview`·`fitPreviewBox` |
 | `InfoPopup.tsx`(549줄) | 생성 정보 팝업(드래그 이동·프롬프트·레퍼런스·오류). 크기가 바뀔 때마다 화면 아래로 넘치지 않게 올린다(끌어 옮긴 뒤에는 그대로). ★높이는 `offsetHeight` 로 — 열리는 애니메이션(scale 0.98) 중의 `getBoundingClientRect` 는 2% 작다 | `InfoPopup` |
-| `CompareModal.tsx`(398줄) | 생성본 N개 비교(프롬프트 diff + 창 이동/리사이즈/최대화 + A/B 와이프) | `CompareModal` |
-| `VideoCompareModal.tsx`(251줄) | 생성정보 없는 미디어 N개 비교(+ 같은 A/B 와이프) | `VideoCompareModal` — 이름과 달리 이미지도 다룸(§5-b) |
-| `compare/CompareGenerationColumn.tsx`(209줄) | 비교 모달의 한 열(미디어·파라미터) | 〃 |
+| `CompareModal.tsx`(171줄) | 버전 비교 = 미디어 비교 틀(`VideoCompareModal` 의 `extras`) + 접는 생성 정보 서랍 + 창 끌기·크기 조절(Jay 12-11 B안) | `CompareModal` |
+| `VideoCompareModal.tsx`(1113줄) | 미디어 N개 비교 틀(나란히·겹쳐 비교·바뀐 픽셀·순서 바꾸기·재생 줄). 버전 비교도 `extras` 로 이 틀을 쓴다 | `VideoCompareModal` — 이름과 달리 이미지도 다룸(§5-b) |
+| `compare/CompareInfoDrawer.tsx`(216줄) | 버전 비교의 생성 정보 서랍 — 다른 곳 개수·모델·참고 그림·프롬프트·값 줄, [다른 것만]·[글만 크게] | `CompareModal` |
+| `compare/CompareGenerationColumn.tsx`(103줄) | 서랍 칸 조각 — 프롬프트 칠하기(`renderPrompt`)·참고 그림 단추(`CompareRefButtons`) | 〃 |
 | `compare/CompareSourceLightbox.tsx`(29줄) | 비교 모달 위 원본 라이트박스 | 〃 |
 | `edit/PartialEditModal.tsx`(966줄) | 부분 수정 캔버스(펜·도형·마스크·A/B). 그리기 입력·도구 캡슐은 `edit/drawing/*` 를 쓴다 | `PartialEditModal` |
 | `edit/drawing/strokes.ts` | 그리기 획 형식·그리기 함수(수정 창·코멘트 그림 공용) + 코멘트 그림 '획 목록 v1' 정규화·해시(서버 `services/comment_strokes.py` 와 같은 바이트 — `tests/drawingStrokes.test.ts` 가 서버 값으로 고정) | `drawItem`·`renderStrokes`·`toStrokesV1`·`drawingHash` |
@@ -1445,6 +1446,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 | `project-sidebar.css` | 318 | 프로젝트 사이드바(`sidebar/ProjectSection`) |
 | `composition-manage.css` | 1098 | 관리(PM)창 구성·대시보드 화면. 옛 합성보드·옛 통계 위젯(도넛·퍼널 등)의 규칙은 2026-09-18 에 걷어냈다. 남은 휴면 규칙은 §5-d |
 | `admin-auth-compare.css` | 682 | 로그인·관리자 창·계정 비교 화면 |
+| `compare-drawer.css` | 68 | 버전 비교의 생성 정보 서랍(`.cmp-dr-*`)과 버전 창 높이 규칙(`.cmp-window.mcmp`) — `compare/CompareInfoDrawer` 가 직접 불러온다 |
 | `partial-edit.css` | 약 360 | 부분 수정 캔버스(`edit/PartialEditModal`) · 업스케일 창(`.upscale-*`, `upscale/UpscaleModal` — 생성창 칩 `.sl-*` 를 빌린다) |
 | `comment-draw.css` | 약 100 | 크게 보기 코멘트 그림 — C 단추·코멘트 모드 창(`.cm-*`)·지난 코멘트 그림 줄(`.cmt-att*`)·겹쳐 보기 띠. 수정 창 부품(`.pe-*`·`.sl-*`)은 그대로 빌린다 |
 | `edit-tab.css` | 188 | 편집 탭(`timeline/`) — 클래스는 전부 `ed-` 로 시작한다(흔한 이름은 다른 화면 규칙에 먹힌다). 생성물 카드만 라이브러리 카드의 클래스를 일부러 같이 쓴다(같은 모양) |
@@ -1663,7 +1665,7 @@ Slack 추가 라우터: `routers/slack.py`는 계정 연결 4개·서버 관리�
 
 - `components/GenerationCard.tsx`(라이브러리, 764줄) ↔ `components/scene/cards/GenerationCard.tsx`(캔버스, 336줄) — 완전히 다른 파일. grep 할 때 경로까지 봐야 한다.
 - `common/FolderTreeView.tsx`(공용) ↔ `assets/FolderTree.tsx`(에셋 전용) ↔ `admin/ProjectRenderTree.tsx` — 이름이 세 갈래로 비슷하다.
-- `CompareModal.tsx` ↔ `VideoCompareModal.tsx` — 후자는 이름과 달리 이미지도 다룬다.
+- `CompareModal.tsx` ↔ `VideoCompareModal.tsx` — 후자는 이름과 달리 이미지도 다루고, 전자(버전 비교)의 틀이기도 하다(`extras`). 비교 창 화면을 고치면 두 창이 같이 바뀐다.
 - CSS 클래스는 **접두어가 같다고 같은 부품이 아니다.** 2026-09-18 정리 때 `scene-listnode-text`(안 쓰임)와 `scene-listrow-text`(쓰임), `scene-comfynode-run`(안 쓰임)과 `scene-comfynode-status s-running`(쓰임)이 한 글자 차이로 섞여 있었다 — "접두어로 grep 해서 쓰이니까 안심"이 통하지 않는다. 클래스가 쓰이는지는 **전체 이름**으로 확인하고, 규칙을 지울 때는 선택자 전부가 죽었는지(`:not(.x)` 는 x 가 없어도 일치한다) 본다.
 - `lib/` 의 이름 규칙이 4가지로 섞여 있다: "이름 + use이름"(`menuPlacement`/`useMenuPlacement`, `sceneDragSession`/`useSceneDragSession`, `gradeStep`/`useGradeStep`), "이름 + 이름Core"(`modelPolicy`/`modelPolicyCore`), "이름 + 이름Cache"(`modelCatalog`/`modelCatalogCache`), "이름Store"(`sceneGenDataStore` 등). 어느 쪽이 순수이고 어느 쪽이 IO 인지 이름만으로 안 갈린다.
 - `SpotlightRefRoleMenu`(spotlight) 의 `startReorder` ↔ `SceneBoard.tsx` 의 `startReorder` — 같은 이름, 다른 파일의 다른 구현.
