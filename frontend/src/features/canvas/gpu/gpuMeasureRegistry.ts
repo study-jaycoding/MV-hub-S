@@ -3,6 +3,7 @@ import type { BoardBuildContext } from "../../../lib/boardCanvasDraw";
 import type { SceneCard } from "../../../lib/scenes";
 import type { GpuMeasureItem } from "./GpuMeasure";
 import { memoMeasure } from "./memoMeasure";
+import { tableMeasure } from "./tableMeasure";
 
 export interface GpuMeasureContext {
   build: BoardBuildContext;
@@ -39,3 +40,4 @@ export const gpuMeasuresWidth = (kind: string): boolean => modules.get(kind)?.au
 registerGpuMeasure({ kind: "reference", create: (card, ctx) => ({ className: "scene-card-ref", width: ctx.widthOf(card), node: ctx.legacyNode(card) }) });
 registerGpuMeasure({ kind: "head", autoWidth: true, create: (card, ctx) => ({ className: "scene-card-head", node: ctx.legacyNode(card) }) });
 registerGpuMeasure(memoMeasure);
+registerGpuMeasure(tableMeasure);

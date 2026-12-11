@@ -3,6 +3,7 @@ import type { SceneCard } from "../scenes";
 import type { BoardBox, BoardKindModule, RegisteredBoardItem } from "./types";
 import { memo } from "./memo";
 import { stroke } from "./stroke";
+import { table } from "./table";
 
 const legacyKinds = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 const kinds = new Set(legacyKinds);
@@ -45,3 +46,4 @@ export const boardMeasureSignature = (card: SceneCard, context: BoardBuildContex
 
 registerBoardKind(memo);
 registerBoardKind(stroke);
+registerBoardKind(table);

@@ -12,9 +12,11 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
-GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. K1은 메모·그리기 선을 등록한다.
+GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. K1은 메모·그리기 선을, K2는 표를 등록한다.
 
 GPU K1: `frontend/src/lib/boardDraw/memo.ts`는 메모 배경·글·작성자 말줄임·잠금 그림, `frontend/src/lib/boardDraw/stroke.ts`는 기존 `strokeGeometry`의 Path2D·투명 몸통·경로 판정 자료를 맡는다. `frontend/src/features/canvas/gpu/memoMeasure.tsx`는 실제 글 층의 높이·줄·기준선을 읽으며 저장하지 않는다. `frontend/src/shared/ui/MemoContent.tsx`는 MemoCard와 측정 부품이 함께 쓰는 글·작성자 본문이다. 카드 모습은 GPU 그리기와 DOM 두 곳에 있으므로 CSS·아이콘 변경 때 둘 다 확인한다. `frontend/tests/boardDraw.memo.test.ts`·`frontend/tests/boardDraw.stroke.test.ts`는 그리기 호출·모습 열쇠·측정·규칙을 검증한다. 공통부에 남은 판정·장식·측정 시점 한계는 [K1 인계 기록](status/gpu_k1_2026-12-11.md)에 있다.
+
+표 GPU(K2): `frontend/src/lib/boardDraw/table.ts`는 표 격자·채움·칸 글·잠금을 그린다. `frontend/src/features/canvas/gpu/tableMeasure.tsx`는 행별 실제 높이(`extra.rowHeights`)와 글의 줄바꿈·정렬 좌표(`extra.textRuns`)를 읽는다. `frontend/src/shared/ui/SceneTableRead.tsx`는 `TableCard.tsx`와 측정 칸이 함께 쓰는 읽기 껍데기·칸 글이며 저장 효과가 없다. 표에는 별도 머리 행/열·스크롤 영역이 없고 기존 정규화의 최대 100행×20열을 따른다. 측정 전에는 임시 글 배치로 그리고 측정 후 다시 굽는다. `frontend/tests/boardDraw.table.test.ts`와 표·GPU 통합 시험이 표시 열쇠·규칙·측정·hover 그림 유지를 확인한다. CSS의 표 모습이 바뀌면 GPU 그림도 함께 맞춘다.
 
 `frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts`는 React 측정 부품 등록부다. 측정 파일의 `create`가 `node`·`className`·`width`·필요한 `style`과 `readExtra`를 돌려주고 `registerGpuMeasure` 한 줄로 켠다. 행 높이는 `extra.rowHeights`, 그리기에서는 `context.measurement(card)`로 읽는다. SceneBoard가 씬·지문을 대조하며 측정으로 문서를 저장하지 않는다. UI의 공개 진입점은 `features/canvas/api.ts`이고, 그리기 등록부는 이 api에서 값으로 불러오지 않는다.
 
