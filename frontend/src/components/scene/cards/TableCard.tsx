@@ -1,4 +1,5 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { SceneTableRead, TableCellText } from "../../../shared/ui/SceneTableRead";
 import type { SceneCard } from "../../../lib/scenes";
 import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, TABLE_CELL, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneCardMeasure } from "../../../lib/useSceneCardMeasure";
@@ -92,10 +93,8 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     draftRef.current = accepted ? text : table.cells[r]?.[c] ?? ""; setDraft(draftRef.current);
   };
   const axis = (axis: "row" | "col", index: number, operation: "insert" | "delete") => { finishRef.current(); flushPending(); if (onEdit({ type: "axis", axis, operation, index })) choose({}); };
-  return <div ref={root} className="scene-tablenode" role="table" aria-label="캔버스 표"
-    onClick={event => { if (event.target === event.currentTarget) choose({}); }}
-    data-inside={table.opts!.inside} data-outline={table.opts!.outline} data-inner-fill={table.opts!.innerFill} data-outer-fill={table.opts!.outerFill}
-    style={{ "--table-cols": table.cols.map(width => `${width}px`).join(" ") } as CSSProperties}>
+  return <SceneTableRead ref={root} table={table}
+    onClick={event => { if (event.target === event.currentTarget) choose({}); }}>
     {table.rows.map((height, row) => <div className={"scene-table-row" + (selectedOnly && active?.axis === "row" && active.index === row ? " axis-chosen" : "")} role="row" data-last-row={row === table.rows.length - 1} key={row} style={{ minHeight: height }}>
       {table.cols.map((_, col) => {
         const current = editing && r === row && c === col, chosen = selectedOnly && chosenCells.has(`${row}:${col}`);
@@ -107,7 +106,7 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
             if (event.button === 0 && (event.shiftKey || event.ctrlKey || event.metaKey)) { event.preventDefault(); event.stopPropagation(); }
           }} onClick={event => { event.stopPropagation(); if (!safe.locked) onSelection(selectTableCell(active, card.id, { row, col }, event)); }}
           onDoubleClick={event => { event.stopPropagation(); choose({ row, col, editing: true }); }}>
-          <div className="scene-table-cell-text" style={current ? { visibility: "hidden" } : undefined}>{(current ? draft : table.cells[row][col]) + "\u200b"}</div>
+          <TableCellText text={current ? draft : table.cells[row][col]} hidden={current} />
           {current && !draft && <span className="scene-table-placeholder">Add text</span>}
           {current && <textarea autoFocus className="scene-table-edit" aria-label={`표 ${row + 1}줄 ${col + 1}열 내용`} value={draft} style={style}
             onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
@@ -147,5 +146,5 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
       {["n", "ne", "e", "se", "s", "sw", "w", "nw"].map(edge => <div key={edge} className={`scene-table-resize ${edge}`} aria-label={`표 크기 조절 ${edge}`} onMouseDown={event => onDrag(event, card.id, { type: "whole", edge })} />)}
     </>}
     {safe.locked && <span className="scene-table-lock" aria-label="잠긴 표"><LockIcon locked /></span>}
-  </div>;
+  </SceneTableRead>;
 });

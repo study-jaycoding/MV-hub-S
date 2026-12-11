@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { BoardBuildContext } from "../../../lib/boardCanvasDraw";
 import type { SceneCard } from "../../../lib/scenes";
 import type { GpuMeasureItem } from "./GpuMeasure";
+import { tableMeasure } from "./tableMeasure";
 
 export interface GpuMeasureContext {
   build: BoardBuildContext;
@@ -37,4 +38,4 @@ export const gpuMeasuresWidth = (kind: string): boolean => modules.get(kind)?.au
 // 기존 본문은 SceneBoard 가 넘긴다. 공개 api 를 통해 무거운 카드 컴포넌트를 미리 불러오지 않는다.
 registerGpuMeasure({ kind: "reference", create: (card, ctx) => ({ className: "scene-card-ref", width: ctx.widthOf(card), node: ctx.legacyNode(card) }) });
 registerGpuMeasure({ kind: "head", autoWidth: true, create: (card, ctx) => ({ className: "scene-card-head", node: ctx.legacyNode(card) }) });
-// 새 측정 부품은 여기에서 registerGpuMeasure(tableMeasure)처럼 한 줄씩 등록한다.
+registerGpuMeasure(tableMeasure);

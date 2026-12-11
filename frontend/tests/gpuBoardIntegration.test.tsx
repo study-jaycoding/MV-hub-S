@@ -115,6 +115,20 @@ it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기�
   } finally { off(); }
 });
 
+it("표는 GPU로 들어가고 hover에도 그림을 유지하며 측정으로 저장하지 않는다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ id: "table", kind: "table", x: 0, y: 0,
+    table: { cols: [100, 100], rows: [36, 36], cells: [["첫 행", ""], ["내용", "끝"]] } }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props?.model.undrawable).toEqual([]);
+  expect(fixture.props?.model.requests.some(item => item.id === "table")).toBe(true);
+  await act(async () => fixture.props?.onHover("table"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 새 안내는 띄우지 않는다", async () => {
   let running = false;
   const off = registerBoardKind(defineBoardKind({ kind: "memo", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));
@@ -631,7 +645,7 @@ it("카메라 출처 — 휠·화면 맞춤·한 단계 확대가 모두 알리�
   expect(calls.length).toBeGreaterThan(n);
 });
 
-it.each(["comfy", "memo", "table", "stroke"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
+it.each(["comfy", "memo", "stroke"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
   await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
   await flush();

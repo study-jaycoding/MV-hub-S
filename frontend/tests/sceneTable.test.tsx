@@ -147,7 +147,7 @@ it("파일·보관·원문 읽기는 표를 정리하며 v2 판정은 표 없는
   expect(tableMeasureSig(scene.cards[0])).toBe(tableMeasureSig({ ...scene.cards[0], x: 300, y: 500 }));
 });
 
-it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결·GPU에서 제외한다", () => {
+it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결은 막되 GPU 읽기는 허용한다", () => {
   const locked = { ...card(), locked: true }, snapshot = { cards: [locked], edges: [], groups: [] };
   expect(applyCanvasEdit(snapshot, { type: "editTable", cardId: locked.id, action: { type: "text", row: 0, col: 0, text: "막음" } }, {})).toBeNull();
   expect(applyCanvasEdit(snapshot, { type: "removeCards", cardIds: [locked.id] }, {})).toBeNull();
@@ -158,7 +158,7 @@ it("잠긴 표·잠긴 그룹 안 표의 변경을 명령에서도 막고 연결
   expect(applyCanvasEdit(grouped, { type: "setNodeColor", cardId: locked.id, color: "#ffffff" }, {})).toBeNull();
   expect(applyCanvasEdit(snapshot, { type: "editTable", cardId: locked.id, action: { type: "lock", locked: false } }, {})!.snapshot.cards[0].locked).toBe(false);
   const other: SceneCard = { id: "gen", kind: "generation", x: 0, y: 0 };
-  expect(canConnect(locked, other)).toBe(false); expect(canConnect(other, locked)).toBe(false); expect(BOARD_KINDS.has("table")).toBe(false);
+  expect(canConnect(locked, other)).toBe(false); expect(canConnect(other, locked)).toBe(false); expect(BOARD_KINDS.has("table")).toBe(true);
 });
 
 it("기존 색·크기 명령도 표 전체 스타일을 바꾸고 개별 칸의 다른 속성은 보존한다", () => {

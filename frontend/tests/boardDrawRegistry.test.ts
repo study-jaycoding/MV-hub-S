@@ -53,7 +53,7 @@ it("한 종류를 등록하면 지원·그리기·소스·열쇠·투명 몸통�
   expect(buildGpuScene(input(card, { ...context, measurement: () => ({ w: 200, h: 100, extra: { rowHeights: [30, 70] } }) })).requests[0].key).not.toBe(model.requests[0].key);
   expect(buildGpuScene({ ...input(), spot: { color: "#ff0000", hit: new Set([card.id]) } }).rects).toEqual([]);
   expect(buildGpuScene(input({ ...card, text: "invalid" })).undrawable).toEqual([card.id]);
-  expect(buildGpuScene(input({ ...card, kind: "table" })).undrawable).toEqual([card.id]);
+  expect(buildGpuScene(input({ ...card, kind: "stroke" })).undrawable).toEqual([card.id]);
   expect(boardHasReadBody("memo")).toBe(false);
   expect(boardHasReadBody("text")).toBe(true);
   expect(() => registerBoardKind(fake)).toThrow("이미 등록");
