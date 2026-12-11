@@ -54,6 +54,32 @@ it("다른 그룹 크기를 늘려도 겹친 잠긴 멤버를 가져가지 않�
   expect(groupsRef.current.map(group => group.cardIds)).toEqual([["a"], ["b"]]);
 });
 
+it("12-11 접힌 그룹은 놓기로 받지 않는다 — 펼친 틀 자리에 놓아도, 빠르게 튕겨 낸 카드가 떨어져도 숨지 않는다", () => {
+  groupsRef.current = [{ id: "fold", name: "접힘", collapsed: true, cardIds: ["a"], rect }];
+  cardsRef.current = [card("a", 0), card("b", 400), card("c", 600)];
+  const drop = gestures.beginCardMove(["b"], []);
+  drop.preview({ positions: { b: { x: 40, y: 40 } } }); drop.finish({ startFrames: [{ id: "fold", frame: rect }] });
+  expect(groupsRef.current.map(group => [group.id, group.cardIds])).toEqual([["fold", ["a"]]]);
+  groupsRef.current = [...groupsRef.current, { id: "open", name: "열림", cardIds: ["c"], rect: { ...rect, x: 600 } }];
+  const fast = gestures.beginCardMove(["c"], []);
+  fast.preview({ positions: { c: { x: 40, y: 40 } } });
+  fast.finish({ startFrames: [{ id: "fold", frame: rect }, { id: "open", frame: { ...rect, x: 600 } }], ejected: new Set(["c"]) });
+  expect(groupsRef.current.map(group => [group.id, group.cardIds])).toEqual([["fold", ["a"]]]);
+});
+
+it("12-11 다른 그룹 크기를 늘려도 접힌 그룹의 숨은 멤버는 가져오지 않는다 — 넘겨준 목록·직접 계산 둘 다", () => {
+  const twoGroups = () => [{ id: "fold", name: "접힘", collapsed: true, cardIds: ["a"], rect },
+    { id: "open", name: "열림", cardIds: ["b"], rect: { ...rect, x: 200 } }];
+  groupsRef.current = twoGroups();
+  const given = gestures.beginGroupResize("open", { ...rect, x: 200 });
+  given.preview({ x: 0, y: 0, w: 400, h: 100 }); given.finish({ containedIds: ["a", "b"] });
+  expect(groupsRef.current.map(group => [group.id, group.cardIds])).toEqual([["fold", ["a"]], ["open", ["b"]]]);
+  groupsRef.current = twoGroups();
+  const computed = gestures.beginGroupResize("open", { ...rect, x: 200 });
+  computed.preview({ x: 0, y: 0, w: 400, h: 100 }); computed.finish();
+  expect(groupsRef.current.map(group => [group.id, group.cardIds])).toEqual([["fold", ["a"]], ["open", ["b"]]]);
+});
+
 it("F: 잠긴 제목은 다른 카드·그룹과 함께 이동하거나 크기를 바꿀 수 없다", () => {
   cardsRef.current = [{ ...card("a", 0), kind: "head", locked: true }, card("b", 200)];
   groupsRef.current = [{ id: "g", name: "그룹", cardIds: ["a", "b"], rect }];

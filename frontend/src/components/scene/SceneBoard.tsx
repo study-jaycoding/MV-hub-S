@@ -126,6 +126,7 @@ import { alignNodes, alignWayOf, arrangeNodes, type AlignWay } from "../../lib/s
 import {
   GROUP_HEADER_HEIGHT,
   canvasCardFrame,
+  collapsedMemberIds,
   deriveGroupViews,
   followsCanvasCardShape,
   groupRectFromCards,
@@ -2923,7 +2924,9 @@ export function SceneBoard({
   };
 
   const arrangeSelection = (repeat: boolean): boolean => {
+    const folded = collapsedMemberIds(groupsRef.current); // Ctrl+A 는 접힌 그룹의 숨은 멤버도 고른다 — 정렬은 숨은 배치를 건드리지 않는다
     const picked = [...selectedRef.current]
+      .filter((id) => !folded.has(id))
       .map((id) => cardsRef.current.find((card) => card.id === id))
       .filter((card): card is SceneCard => !!card);
     if (picked.length < 2) return false;
@@ -3414,9 +3417,13 @@ export function SceneBoard({
     //  가운데 맞춤, Jay 11-26 이미지 2). 기준 = 누른 카드(고른 것이면), 아니면 누른 곳에서 가장 가까운 고른 카드 — 그 자리. 끄는 동안 놓일 자리를
     //  점선 상자로 미리 보이고, 손을 떼면 자동 정렬과 같은 편집 한 번으로 옮긴다(Ctrl+Z 로 되돌림).
     if (alignHeld && e.button === 0) {
+      const folded = collapsedMemberIds(groupsRef.current); // 자동 정렬(H)과 같이 — 접힌 그룹의 숨은 멤버는 줄 맞추기에서 뺀다
       const picked = [...selectedRef.current]
+        .filter((id) => !folded.has(id))
         .map((id) => cardsRef.current.find((card) => card.id === id))
         .filter((card): card is SceneCard => !!card);
+      // 숨은 멤버를 빼서 두 장이 안 되면 여기서 멈춘다 — 아래 보통 끌기로 넘어가면 고른 숨은 멤버까지 옮겨졌다(12-11 Codex 리뷰)
+      if (picked.length < 2 && [...selectedRef.current].some((id) => folded.has(id))) { e.preventDefault(); return; }
       if (picked.length >= 2) {
         e.preventDefault();
         const nodes = picked.map((card) => ({

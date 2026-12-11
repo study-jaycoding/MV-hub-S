@@ -149,6 +149,81 @@ it("한 장만 끌 때는 전과 같다 — 다른 그룹 안에 놓으면 그 �
   expect(members()).toEqual({ gB: ["b1"] });
 });
 
+it("12-11 접힌 그룹의 펼친 틀 자리에 카드를 놓아도 그 그룹에 들어가지 않고 보인다(Jay: 접힌 그룹 근처에 놓으면 사라짐)", async () => {
+  await show(
+    [textCard("a1", 110), textCard("b1", 660), textCard("x", 1200)],
+    [
+      { id: "gA", name: "A", cardIds: ["a1"], rect: { x: 66, y: 44, w: 330, h: 330 } },
+      { id: "gB", name: "B", cardIds: ["b1"], rect: { x: 616, y: 44, w: 330, h: 330 }, collapsed: true },
+    ],
+  );
+  expect(host.querySelector('.scene-card[data-id="b1"]')).toBeNull(); // 접힌 그룹의 멤버는 숨는다
+  await grab("x", 1240, 150);
+  await dragTo(700, 150, 2000); // x 의 중심이 gB 의 펼친 틀(616..946) 안 — 막대(폭 200) 밖
+  await release(700, 150);
+  expect(card("x")).not.toBeNull();
+  const saved = [...patches].reverse().find((patch) => "groups" in patch)?.groups as Group[] | undefined;
+  if (saved) expect(Object.fromEntries(saved.map((group) => [group.id, group.cardIds]))).toEqual({ gA: ["a1"], gB: ["b1"] });
+  // 한 장을 빠르게 튕겨 낸 카드가 접힌 그룹 틀에 떨어져도 숨지 않고 그냥 빠진다
+  await grab("a1", 150, 150);
+  await dragTo(400, 150, 40);
+  await dragTo(700, 150, 40);
+  await release(700, 150);
+  expect(card("a1")).not.toBeNull();
+  expect(members()).toEqual({ gB: ["b1"] });
+});
+
+it("12-11 Ctrl+A 뒤 자동 정렬(H)은 접힌 그룹의 숨은 멤버 자리를 바꾸지 않는다", async () => {
+  await show(
+    [textCard("p", 110), textCard("q", 660, 500), textCard("b1", 1200, 900)],
+    [{ id: "gB", name: "B", cardIds: ["b1"], collapsed: true }],
+  );
+  await selectAll();
+  await key({ key: "h", code: "KeyH" });
+  const moved = savedCards();
+  expect(moved.length).toBeGreaterThan(0); // 보이는 두 장은 정렬된다
+  const hidden = moved.find((item) => item.id === "b1");
+  expect([hidden?.x, hidden?.y]).toEqual([1200, 900]);
+});
+
+it("12-11 보이는 카드 한 장 + 접힌 그룹을 Ctrl+A 하고 A 를 누른 채 끌어도 숨은 멤버가 끌려가지 않는다(Codex 리뷰)", async () => {
+  await show(
+    [textCard("x", 110), textCard("b1", 660, 330)],
+    [{ id: "gB", name: "B", cardIds: ["b1"], collapsed: true }],
+  );
+  await selectAll();
+  await key({ key: "a", code: "KeyA" }); // 누르고 있다
+  await grab("x", 150, 150);
+  await dragTo(370, 150, 2000);
+  await release(370, 150);
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "a", code: "KeyA" })); });
+  const at = (id: string) => savedCards().find((item) => item.id === id);
+  const b1 = at("b1");
+  if (b1) expect([b1.x, b1.y]).toEqual([660, 330]); // 저장이 있었다면 숨은 멤버는 그 자리
+  expect(card("x").style.left).toBe("110px"); // 정렬할 두 장이 없으니 아무것도 안 옮긴다
+});
+
+it("12-11 접힌 자동 그룹을 다른 카드와 같이 골라 끌면 그룹도 같이 간다", async () => {
+  await show(
+    [textCard("x", 110), textCard("b1", 660)],
+    [{ id: "gB", name: "B", cardIds: ["b1"], collapsed: true }],
+  );
+  // 빈 곳에서 범위를 끌어 x 와 접힌 막대를 함께 감싼다 — 카드와 그룹을 같이 고르는 길(숨은 멤버 b1 은 고르지 않는다)
+  await act(async () => {
+    host.querySelector(".scene-board")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 20, clientY: 20 }));
+  });
+  await dragTo(1000, 400, 300);
+  await release(1000, 400);
+  expect(host.querySelector('.scene-group[data-group-id="gB"]')?.classList.contains("selected")).toBe(true);
+  expect(card("x").classList.contains("sel")).toBe(true);
+  await grab("x", 150, 150);
+  await dragTo(150, 370, 2000);
+  await release(150, 370);
+  expect([savedX("x"), savedX("b1")]).toEqual([110, 660]); // 가로는 그대로
+  const y = (id: string) => savedCards().find((item) => item.id === id)?.y;
+  expect([y("x"), y("b1")]).toEqual([330, 330]); // 둘 다 +220
+});
+
 it("그룹의 카드를 전부 골라 가만히 있는 다른 그룹 안에 놓으면 합쳐지지 않고 그룹째 옮겨진다 — 헤더를 잡고 끌 때와 같다", async () => {
   await show(
     [textCard("a1", 110), textCard("a2", 110, 264), textCard("b1", 660), textCard("b2", 880, 264)],
