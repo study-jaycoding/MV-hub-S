@@ -8,6 +8,68 @@ touched_paths: `frontend/src/components/scene/{SceneBoard.tsx,UnifiedCards.tsx}`
 설계 정본은 dev의 `docs/status/캔버스_하나의판_설계_2026-12-11.md`를 읽었다. 이 노트는 설계 정본을 바꾸지 않는다.
 사용자 요청대로 guard·bind·run-test·앱·서버·유료 생성·dev 변경·push는 하지 않는다.
 
+## 4차 — 큰 몸통 묶음은 GPU 위치만 바꾼다
+
+기준: 총괄이 커밋한 코드 `bf1f4a176`·문서 `27fa28dad`. owner Codex(구현), reviewer Claude(독립 리뷰·실측 대기), status 검증 중, updated 2026-12-11. 설계 근거는 정본의 「설계 보탬 2」 바로 아래 읽기 전용 Codex 세션 `01a2632e`의 확정 문단과 총괄이 제공한 `design_b2_reply.md`이다. 이번 단계에서 브라우저 실측은 하지 않았다.
+
+### 바꾼 경로와 구현 선택
+
+- `SceneBoard.tsx`: DOM과 GPU가 같은 카드 ID 기반 몸통 시작 함수를 쓴다. GPU로 끄는 동안 `draggingIds` 때문에 DOM을 올리지 않는다. 모든 카드 필드를 x/y만 빼고 비교해 모습 자료를 재사용하고, 현재 위치는 별도로 전달한다. 카드 내용·크기·순서·추가/삭제·선택 및 외부 모습 입력이 바뀌면 모델을 다시 만든다. 위치 때문에 새로 만들어지는 빈 Comfy 대기 집합과 어셋 폴더 수 객체는 내용으로 비교한다.
+- `useSceneCardMove.ts`: 기존 이동 대상 계산만 함수로 꺼내 후보 판정과 실제 끌기가 함께 쓴다. 좌표·스냅·저장·Undo/Redo의 기존 손잡이 호출은 유지한다. 선택 밖 카드는 그 한 장만 움직인다.
+- `useUnifiedBoard.ts`, `unifiedBoardInput.ts`: 누름 기록 하나에 `gpuBody`를 표시한다. **실제 이동 대상 + 앞 겹침 연쇄**를 기존 제한 탐색으로 세어 8장 이하는 DOM, 9장부터 GPU 후보로 한다. 누름·누르는 동안 유지·hover·놓기의 자동 승격을 모두 제외한다. 그림이 준비되지 않았거나 초점·조합·팝업·스크롤·고정 이유가 있으면 기존 DOM 경로다. 이미 올라온 단순 hover 카드만 준비 확인 후 내릴 수 있다. GPU 몸통의 blur는 DOM처럼 마지막 이동을 확정하며, Esc·pointercancel은 기존 unified 취소 정책대로 버린다.
+- `GpuBoard.tsx`: 현재 위치를 layout 단계에서 renderer에 전달한다. 위치만 바뀌면 모델·전체 판정 색인·atlas를 다시 만들지 않는다. 판정은 기존 색인에서 이동한 카드를 빼고 현재 위치를 합쳐 보며, 화면 안 준비 판정과 놓은 뒤 hover도 현재 위치를 읽는다.
+- `gpuRenderer.ts`: 기존 `cardRanges`를 재사용해 몸통·그림자·포트·이름표 등 그 카드 소유 조각의 x/y 두 칸만 `bufferSubData`로 쓴다. 모델의 처음 위치에서 절대 좌표로 계산한다. w/h 숨김과 hover 색, 앞 카드의 순서는 그대로다. 새 GPU 버퍼나 셰이더는 없다.
+- 시험: `unifiedBoardInput.test.tsx`, `gpuBoardIntegration.test.tsx`, `gpuBoardFrame.test.tsx`, `cardAtlas.test.ts`를 늘렸다. 기록은 이 문서에 모았다. `unifiedBoardStore.ts`, `gestures.ts`, `useSceneGroupMove.ts`, `gpuScene.ts`, `useSceneViewport.ts`는 수정하지 않았다.
+
+확정본의 방향 변경은 없다. 실제 적용 좌표를 연결하는 방법은 이동 훅에 별도 GPU 콜백을 더하는 대신 **기존 preview/finish/cancel/rebase가 쓴 cards 상태 → React layout → 부분 그리기**로 했다. 종료 때 별도 이동량을 지우거나 다시 더하지 않으므로 놓기·Esc·외부 갱신도 같은 좌표 출처를 쓴다.
+
+안전한 몸통의 시제품 범위는 **연결선·그룹·스포트라이트가 없는 글/리스트 판에서 글 카드 안쪽**이다. 오른쪽 24px·아래 26px(복사·손잡이), 테두리 8px, 입력·포트 등은 제외한다. 메모는 조건에 들어 있어도 현재 `BOARD_KINDS`가 지원하지 않으므로 GPU 몸통 후보가 되지 않는다(P0 전의 DOM 유지). 다른 종류의 몸통·행 판정, 유지 중인 DOM과의 혼합 쌓임은 확장하지 않았다. 실측 자료도 이 조건과 **이동 대상 전부의 최신 GPU 그림 준비**를 확인해야 한다.
+
+### 자동 확인 결과
+
+- 뒤 큰 글 카드 + 앞 카드 58장: 누름·이동·놓기 각각 DOM 승격 0, `buildGpuScene` 0, 같은 model/텍스처 요청 유지. 앞 카드 좌표 불변, 뒤 카드만 이동. Undo/Redo와 외부 내용·크기·삭제 및 씬 전환도 확인했다. `appearanceKey`는 `buildGpuScene` 안에서만 부르므로 이 경로에서 함께 0이다.
+- 선택한 50장 + 선택하지 않은 정지 카드: 통째 층 이동 조건을 피한 상태로 DOM과 GPU의 좌표·선택·저장 1회·Undo/Redo·Ctrl 클릭 선택 결과를 비교했다. 세 비용 단계의 대량 DOM 승격·장면 재구성은 0이다.
+- 실제 renderer를 기록하는 GL 시험: 카드 소유 조각의 x/y만 부분 쓰기, 전체 `bufferData` 0, 같은 절대 위치 재전달 0회 쓰기, 반복 이동 뒤 원점 복귀, 숨김·hover 보존을 확인했다. 실제 `GpuBoard` 시험은 1장/50장 시작·이동·놓기·취소 각각 `setScene`, `buildHitIndex`, atlas sync/tick/allocate/upload 0을 확인했다.
+- K=8/9(겹침 및 이동 대상 수), hover 한 장을 내리는 전환, 준비 안 됨·초점·팝업 차단, 더블클릭 한 번, 빠른 다음 누름, 문턱 전 클릭의 이동 저장 0, blur/Esc/pointercancel/씬 전환 정리를 확인했다. GPU 몸통의 pointerdown/mousedown 재발송 0, 중복 0이다. 더블클릭만 DOM을 준비하고 기존 동작으로 한 번 전달한다.
+- blur는 **같은 입력열의 DOM 기준**과 비교했다. pointercancel은 기존 unified의 명시적 취소 정책이므로 DOM의 Esc 취소 결과와 비교했다(일반 DOM 끌기는 pointercancel을 직접 듣지 않는다). 1~3차 hover 부모 렌더 0·버퍼/굽기 비용 0·연쇄 상한 시험도 유지했다.
+
+작업실 루트에서 실행한 최종 명령:
+
+```powershell
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/unifiedBoardLifecycle.test.tsx tests/unifiedBoardInput.test.tsx tests/gpuMode.test.ts tests/gpuHit.test.ts tests/gpuBoardFrame.test.tsx tests/gpuBoardIntegration.test.tsx tests/gpuReadOnly.test.tsx tests/cardAtlas.test.ts tests/sceneZoomReraster.test.tsx tests/canvasGestureHandles.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneHistoryGesture.test.tsx tests/sceneTable.test.tsx tests/gpuScene.test.ts tests/canvasResultNativeDrag.test.tsx tests/inlineEditCommit.test.tsx tests/canvasDocumentSession.test.tsx tests/canvasWindowClose.test.tsx tests/documentBoundaries.test.ts tests/sceneDragSession.test.ts
+# 20파일, 592 통과 / 0 실패
+npm.cmd --prefix frontend run build -- --configLoader native
+# 통과(기존 500 kB 초과 묶음 경고)
+npm.cmd --prefix frontend run lint:architecture
+# 통과
+python tools/check_code_map.py
+# 저장소에 없는 문서 경로 0 / 문서에 없는 대상 코드 0
+powershell -NoProfile -File tools\graft.ps1 build
+# PowerShell 실행 정책으로 차단. 우회하지 않았으며 check 미실행
+```
+
+수정 파일 11개 CR 0과 `git diff --check` 확인. 코드·시험 10파일의 `git add`는 `D:/ClaudeCode/MV-hub-S.git/worktrees/gpu-g0/index.lock: Permission denied`로 차단됐다. 커밋 SHA 없음. 우회하지 않고 코드·시험과 이 문서를 작업 트리에 남긴다. 총괄이 코드와 문서를 나누어 커밋한다.
+
+### 총괄 브라우저 실측 인계
+
+표식 두 개를 켜고 GPU 진입·최신 굽기가 끝난 뒤 측정한다. ① 기존 큰 더미에서 뒤 큰 글 카드의 앞 카드로 가리지 않은 본문(예: 카드 왼쪽/위에서 각각 60 월드 px) ② 50장을 미리 선택하되 별도 정지 카드를 하나 이상 둔 장면에서 고른 글 카드의 같은 안쪽을 누른다. 4 CSS px 이상 끌고 놓기, Esc, 창 blur, 즉시 다음 끌기를 각각 본다. GPU 후보가 맞으면 `gpuBody`가 누름당 1 증가한다. 비교는 같은 자료·입력 시간표로 CPU 1배/4배 각각 사전 고정한 5쌍이다.
+
+```js
+const before = {...window.__mvhubUnifiedProbe};
+// 누름 → 이동 → 놓기, 단계별로 같은 방식으로 읽는다.
+const after = {...window.__mvhubUnifiedProbe};
+Object.fromEntries(['gpuBody','gpuMoves','sceneBuilds','sceneUploads','geometry','forwarded','duplicates']
+  .map(k => [k, (after[k] ?? 0) - (before[k] ?? 0)]));
+({liveCount: after.liveCount, hiddenCount: after.hiddenCount, liveIds: after.liveIds});
+```
+
+- `gpuBody`: GPU 몸통으로 시작한 누름 수. `geometry`에도 1회 포함된다. `forwarded`·`duplicates` 증가 0을 확인한다.
+- `gpuMoves`: 부분 위치 갱신을 받은 **카드 수의 누계**(50장 한 걸음은 50). 프레임 수나 화면 표시 시간은 아니다. `sceneBuilds`는 모델 재구성, `sceneUploads`는 renderer `setScene` 호출 수다. 순수 끌기의 시작·이동·놓기 각각 두 값 증가 0, `liveCount`·`hiddenCount` 0을 본다. 단순 클릭의 선택 변경·편집·외부 내용 변경은 순수 이동이 아니므로 모델을 갱신한다.
+- 기존 `mvhub.unified.press-frame`, `attach`, `detach`, `hover-visible`은 유지한다. `press-frame`은 rAF 도달 값이므로 **첫 반응·첫 움직임은 실제 캡처 프레임으로 별도 판정**한다. 놓기/Esc 뒤 원점 번쩍임·두 번 이동, 앞으로 올라오거나 같이 움직인 앞 카드가 없는지 확인한다. 현재 자동 시험은 숫자·호출·커밋 순서를 확인했으며 물리 화면의 무깜박임을 실측한 것은 아니다.
+- 단순 클릭/4px 문턱, Ctrl·Shift·Meta, 두 번 눌러 글 편집·캐럿, 이미 hover DOM이 있는 50장 끌기도 본다. 초점·팝업·조합·스크롤 카드가 남은 혼합 층에서는 GPU 후보를 쓰지 않으므로 큰 승격 비용이 다시 생길 수 있다.
+
+4차 구현·자동 확인 완료, 실제 성능·입력/픽셀 판정과 독립 리뷰 대기다. 이 결과는 관문 0 전체 통과나 U 착수 승인이 아니다. 그룹 이동·범위 선택·연결선 갱신·혼합 DOM 쌓임은 이번 밖이며, P0 병합 뒤 계약이 바뀐 부분은 다시 확인한다.
+
 ## 3차 — 고정 40px 여백과 큰 겹침 묶음
 
 기준: 총괄이 커밋한 코드 `dc2e7b425`·문서 `f7f4da1fd`. owner Codex, reviewer Claude 재실측 대기, status 검증 중, updated 2026-12-11. 3차 변경 경로는 `SceneBoard.tsx`, `unifiedBoardStore.ts`, `useUnifiedBoard.ts`, `GpuBoard.tsx`, `gpuRenderer.ts`, `features/canvas/api.ts`, 시험 5파일(`unifiedBoardLifecycle`, `unifiedBoardInput`, `gpuBoardIntegration`, `gpuBoardFrame`, `cardAtlas`)과 이 기록이다.
