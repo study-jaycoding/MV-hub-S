@@ -121,16 +121,16 @@ it("미니맵 상자 = 막대 폭(205) × 130 고정 · 내용은 안쪽 여백 
   expect([bar(), map().style.width, map().classList.contains("has-zoom"), map().style.display]).toEqual([null, "40px", false, "block"]); // 막대 없으면 전처럼 내용 크기(최소 40)
 });
 
-it("원래 크기 90% — 미니맵을 닫아도 막대는 늘 0.9배·또렷(Jay 12-11, 12-02 시안 v2 의 '닫히면 작게·흐리게'를 바꿈)", () => {
+it("원래 크기 90% — 미니맵을 닫으면 막대는 0.75배(MV board 비율)·늘 또렷, 마우스·열림이면 0.9배(Jay 12-11)", () => {
   draw({ maxX: 3000, maxY: 1000, zoom: spies() });
   expect(bar()!.classList.contains("open")).toBe(true);
   act(() => bar()!.querySelector<HTMLButtonElement>(".scene-minimap-toggle")!.click());
   expect(bar()!.classList.contains("open")).toBe(false);
   const css = readFileSync(new NodeURL("../src/styles/scene.css", import.meta.url), "utf8");
   const zoomRule = css.match(/\n\.scene-minimap-zoom \{[^}]*\}/)![0];
-  expect(zoomRule).toContain("transform: scale(0.9); transform-origin: right top;");
-  expect(zoomRule).not.toContain("opacity");
-  expect(css).not.toContain(".scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within"); // 닫힘·열림 차이 규칙 없음
+  expect(zoomRule).toContain("transform: scale(0.75); transform-origin: right top; transition: transform 0.14s ease;");
+  expect(zoomRule).not.toContain("opacity"); // 흐림 없음
+  expect(css).toContain(".scene-minimap-zoom:hover, .scene-minimap-zoom:focus-within, .scene-minimap-zoom.open { transform: scale(0.9); }");
   expect(css).toContain(".scene-minimap.has-zoom { top: 46px; transform: scale(0.9); transform-origin: right top; }"); // 10 + (34 + 6) × 0.9
   expect(css).toMatch(/\.scene-board\[data-switching\] \.scene-minimap-zoom \{ opacity: 0; transition: none;/); // 씬 전환 틈엔 바로 숨김
 });
