@@ -10,11 +10,12 @@ export interface MvboardStatus {
 }
 
 export const mvboardApi = {
-  status: (scope: "local" | "source" | "full" = "full", signal?: AbortSignal) => scope === "source"
-    ? withRequestTimeout(timeout => jsonFetch<MvboardStatus>("/api/mvboard/status?scope=source", {
+  status: (scope: "local" | "source" | "full" = "full", signal?: AbortSignal) => scope === "full"
+    ? jsonFetch<MvboardStatus>("/api/mvboard/status?scope=full", { signal })
+    // local 도 끊는다 — 한 번이 멈추면 다음 조회가 영영 안 나가 Board 탭 색이 굳는다(Jay 12-11)
+    : withRequestTimeout(timeout => jsonFetch<MvboardStatus>(`/api/mvboard/status?scope=${scope}`, {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    }), 5000, "서버 판 확인 불가")
-    : jsonFetch<MvboardStatus>(`/api/mvboard/status?scope=${scope}`, { signal }),
+    }), scope === "source" ? 5000 : 4000, scope === "source" ? "서버 판 확인 불가" : "MV Board 상태 확인 불가"),
   install: (status: MvboardStatus) => jsonFetch("/api/mvboard/install", {
     method: "POST", body: jsonBody({ manifest_sha256: status.server?.manifest_sha256, expect_current: status.local?.version ?? null }),
   }),
@@ -23,6 +24,26 @@ export const mvboardApi = {
   }),
   launch: () => jsonFetch("/api/mvboard/launch", { method: "POST", body: "{}" }),
 };
+
+/** Board 탭: 꺼져 있고 팀 공개판이 지금 판과 다르면 그 판으로 바꾼 뒤 연다(Jay 12-11). 켜져 있으면 그 창이 앞으로 온다.
+ *  설정에서 그 판으로부터 되돌렸으면(previous) 다시 올리지 않는다. 공개판을 못 보거나 설치가 실패하면 지금 판으로 연다. */
+export async function launchLatest(current: MvboardStatus, onUpdating: (version: string | null) => void): Promise<"updated" | "kept" | "same"> {
+  let result: "updated" | "kept" | "same" = "same";
+  const local = current.local;
+  if (local && current.running === false) {
+    const server = await mvboardApi.status("source").then(found => found.server, () => null);
+    if (server && server.manifest_sha256 !== local.manifest_sha256 && server.version !== local.previous_version) {
+      onUpdating(server.version);
+      try {
+        await mvboardApi.install({ ...current, server });
+        result = "updated";
+        window.dispatchEvent(new Event("mvboard-changed"));
+      } catch { result = "kept"; } finally { onUpdating(null); }
+    }
+  }
+  await mvboardApi.launch();
+  return result;
+}
 
 export const mvboardStateText: Record<MvboardStatus["state"], string> = {
   installed: "설치됨",
@@ -45,8 +66,8 @@ export function useMvboardStatus(scope: "local" | "source" | "full" | null = "fu
     let request: AbortController | null = null;
     let last = -Infinity;
     const refresh = async (force = false, focus = false) => {
-      // local 은 작은 설치 정보와 프로세스 이름만 봐서 가볍다 — Board 탭 라임(실행 중)이 5초 안에 바뀌게
-      const interval = scope === "full" && fast.current && !focus ? 1000 : scope === "local" ? 5000 : 30000;
+      // local 은 작은 설치 정보와 프로세스 이름만 봐서 가볍다 — 켜면 5초, 끄면 1초 안에 Board 탭 색이 바뀌게
+      const interval = scope === "full" && fast.current && !focus ? 1000 : scope === "local" ? (latest.current?.running ? 1000 : 5000) : 30000;
       if (pending || (!force && Date.now() - last < interval)) return;
       last = Date.now();
       pending = true;

@@ -3,7 +3,7 @@
 // 로컬 보관)는 불필요 → 제거. '구성(compose)' 탭도 숨김(기능은 유지, 진입만 비활성).
 import { useEffect, useId, useState } from "react";
 import { api } from "../api";
-import { mvboardApi, useMvboardStatus } from "../lib/mvboard";
+import { launchLatest, useMvboardStatus } from "../lib/mvboard";
 import { APP_EVENTS, dispatchAppEvent } from "../lib/appEvents";
 import type { Filters, WorkspaceContext } from "../types";
 import type { ProviderIdentity } from "../lib/accountIdentity";
@@ -80,6 +80,8 @@ export function TopBar({
 }: Props) {
   const t = useT();
   const { status: boardStatus } = useMvboardStatus("local");
+  const [boardOpening, setBoardOpening] = useState(false); // 누른 뒤 열릴 때까지 다시 누르지 않게
+  const [boardUpdating, setBoardUpdating] = useState<string | null>(null); // 새 판으로 바꾸는 중이면 그 판
   // 제공자 신원 — CLI account status 이메일에서 잡힌 표시이름(계정 메뉴 표시용).
   const [provider, setProvider] = useState<ProviderIdentity | null>(null);
   useEffect(() => {
@@ -131,9 +133,15 @@ export function TopBar({
           {t("캔버스")}
         </button>
         {boardStatus?.local && !boardStatus.local.damaged && <button className={boardStatus.running ? "board-running" : ""}
-          title={boardStatus.running ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
-          void mvboardApi.launch().catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"));
-        }}>{t("보드")}</button>}
+          title={boardUpdating ? `MV Board ${boardUpdating} 으로 바꾸는 중 — 끝나면 바로 열립니다`
+            : boardStatus.running ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
+          if (boardOpening) return;
+          setBoardOpening(true);
+          void launchLatest(boardStatus, setBoardUpdating)
+            .then(result => { if (result === "kept") dispatchAppEvent(APP_EVENTS.flash, "새 판으로 바꾸지 못해 지금 판으로 열었습니다. 설정에서 설치 상태를 확인해 주세요"); })
+            .catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"))
+            .finally(() => setBoardOpening(false));
+        }}>{t(boardUpdating ? "보드 업데이트 중" : "보드")}</button>}
       </nav>
 
       {/* 좌(로고·탭) ↔ 우(검색·Assets·계정) 분리 */}

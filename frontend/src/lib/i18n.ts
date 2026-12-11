@@ -1154,6 +1154,7 @@ const EN: Record<string, string> = {
   "히스토리": "History",
   "캔버스": "Canvas",
   "보드": "Board", // 윗줄 MV Board 탭(Jay 12-11 — 한글 화면은 '보드')
+  "보드 업데이트 중": "Updating Board", // 그 탭을 눌러 새 판으로 바꾸는 동안
   "캔버스 — 씬 캔버스 · 히스토리 뷰": "Canvas — scene canvas & History view",
   "캔버스가 별도 창에 떠 있습니다": "Canvas is open in a separate window",
   "캔버스는 다른 탭에서 열려 있습니다. 그 탭을 닫으면 여기서 이어집니다": "Canvas is open in another tab. Close that tab to continue here",

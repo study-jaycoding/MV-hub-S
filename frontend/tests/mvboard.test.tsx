@@ -74,7 +74,7 @@ it("최신 판에는 열기와 되돌리기만, 공개판 확인 불가여도 �
 it("Board는 설치됐을 때만 캔버스 바로 옆에 생기며 별도 실행만 요청한다", async () => {
   await render(bar());
   expect(button("보드")).toBeUndefined();
-  status = { ...status, state: "up_to_date", local: { version: "1.1.0", previous_version: null } };
+  status = { ...status, state: "up_to_date", local: { version: "1.1.0", manifest_sha256: "a".repeat(64), previous_version: null } };
   await refresh();
   expect(button("보드")!.previousElementSibling?.textContent).toBe("캔버스");
   expect(button("보드")!.querySelector("svg")).toBeNull();  // 아이콘 없음(Jay 12-11)
@@ -105,7 +105,7 @@ it("설치 중에는 버튼을 잠그고 실패를 한국어로 알린다", asyn
 
 it("Board 실행 실패를 알리고 손상된 설치에는 탭을 보이지 않는다", async () => {
   vi.useFakeTimers();
-  status = { ...status, state: "up_to_date", local: { version: "1.1.0", previous_version: null } };
+  status = { ...status, state: "up_to_date", local: { version: "1.1.0", manifest_sha256: "a".repeat(64), previous_version: null } };
   function ToastHost() {
     const { toast } = useAppToast();
     return <>{bar()}{toast && <div className="toast">{toast}</div>}</>;
@@ -320,4 +320,87 @@ it("펼치면 접힌 줄의 진행 중인 source 요청을 취소하고 full의 
   await act(async () => { host.querySelector<HTMLButtonElement>(".settings-fold-head")!.click(); });
   expect(signal.aborted).toBe(true);
   expect(summary).toHaveBeenLastCalledWith("설치 안 됨 · 서버 판 1.1.0");
+});
+
+// ── Board 탭: 누르면 새 판으로 열기 · 끄면 색 되돌림(Jay 12-11) ──
+const installed = (local: Partial<NonNullable<MvboardStatus["local"]>>, running: boolean | null = false): MvboardStatus => ({
+  state: "update_available", server: { version: "1.1.0", manifest_sha256: "a".repeat(64) }, running,
+  local: { version: "1.0.0", manifest_sha256: "b".repeat(64), previous_version: "0.9.0", ...local },
+});
+
+it("Board 탭 — 공개판이 다르면 그 판으로 바꾸는 동안 '보드 업데이트 중', 끝나면 연다", async () => {
+  status = installed({});
+  let finish = () => {};
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => url === "/api/mvboard/install"
+    ? new Promise<Response>(done => { finish = () => { calls.push({ url, body: JSON.parse(String(init?.body)) }); done(new Response("{}")); }; })
+    : base(url, init)));
+  await render(bar()); await click("보드");
+  expect(reads).toContain("/api/mvboard/status?scope=source");
+  expect(button("보드 업데이트 중")).toBeDefined();
+  await click("보드 업데이트 중"); // 바꾸는 중에 또 눌러도 한 번만
+  await act(async () => { finish(); });
+  expect(calls).toEqual([
+    { url: "/api/mvboard/install", body: { manifest_sha256: "a".repeat(64), expect_current: "1.0.0" } },
+    { url: "/api/mvboard/launch", body: {} },
+  ]);
+  expect(button("보드")).toBeDefined();
+});
+
+it("Board 탭 — 같은 판·되돌린 판·공개판 없음·실행 중이면 설치 없이 바로 연다", async () => {
+  for (const next of [installed({ manifest_sha256: "a".repeat(64) }), installed({ previous_version: "1.1.0" }),
+    { ...installed({}), server: null }, installed({}, true), installed({}, null)]) {
+    calls = []; status = next;
+    await render(bar()); await refresh(); await click("보드");
+    expect(calls).toEqual([{ url: "/api/mvboard/launch", body: {} }]);
+  }
+});
+
+it("Board 탭 — 새 판 설치가 실패하면 지금 판으로 열고 알린다", async () => {
+  status = installed({});
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => url === "/api/mvboard/install"
+    ? Promise.resolve(new Response("{}", { status: 409 })) : base(url, init)));
+  function ToastHost() {
+    const { toast } = useAppToast();
+    return <>{bar()}{toast && <div className="toast">{toast}</div>}</>;
+  }
+  await render(<ToastHost />); await click("보드");
+  expect(calls).toEqual([{ url: "/api/mvboard/launch", body: {} }]);
+  expect(host.querySelector(".toast")?.textContent).toContain("지금 판으로 열었습니다");
+});
+
+it("Board 탭 — 켜져 있으면 1초마다 보고, 끄면 그다음 조회에서 색이 돌아온다", async () => {
+  vi.useFakeTimers();
+  status = installed({}, true);
+  await render(bar());
+  expect(button("보드")!.classList.contains("board-running")).toBe(true);
+  status = installed({}, false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(button("보드")!.classList.contains("board-running")).toBe(false);
+  const count = reads.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(reads).toHaveLength(count); // 꺼져 있으면 다시 5초 간격
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(reads).toHaveLength(count + 1);
+});
+
+it("Board 탭 — 멈춘 상태 조회는 4초에 끊고 다음 조회가 나간다(색이 굳지 않게)", async () => {
+  vi.useFakeTimers();
+  status = installed({}, true);
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  let hang = true;
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/mvboard/status") && hang) {
+      hang = false; reads.push(url);
+      return new Promise<Response>((_, fail) => init?.signal?.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError"))));
+    }
+    return base(url, init);
+  }));
+  await render(bar());
+  expect(button("보드")).toBeUndefined(); // 첫 조회가 멈춰 있다
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); }); // 끊김
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); }); // 다음 조회
+  expect(reads.length).toBeGreaterThanOrEqual(2);
+  expect(button("보드")!.classList.contains("board-running")).toBe(true);
 });
