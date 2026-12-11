@@ -9,6 +9,7 @@ import { view } from "./view";
 import { page } from "./page";
 import { render } from "./render";
 import { input, output } from "./io";
+import { comfy } from "./comfy";
 
 const legacyKinds = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 const kinds = new Set(legacyKinds);
@@ -37,3 +38,4 @@ registerBoardKind(page);
 registerBoardKind(render);
 registerBoardKind(input);
 registerBoardKind(output);
+registerBoardKind(comfy);

@@ -115,6 +115,43 @@ it.each(["memo", "stroke"] as const)("K1 %s는 hover에도 GPU 그림을 유지�
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it("Comfy hover는 GPU 그림을 남기고 투명 덧판 더블클릭은 기존 안쪽 보기를 연다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const card = { ...textCard("cf", 0, 0), kind: "comfy", comfyCfg: { content: "{}" } };
+  await show([card]); await flush();
+  expect(phase()).toBe("gpu");
+  await act(async () => fixture.props?.onHover("cf"));
+  const overlay = host.querySelector<HTMLElement>(".scene-gpu-overlay")!;
+  expect(overlay.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(overlay.querySelector(".scene-comfynode-body")).toBeNull();
+  await act(async () => overlay.querySelector("div")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(host.querySelector(".comfy-inside")).not.toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it("실제 Comfy 실행이 끝나면 GPU로 복귀하고 최신 결과의 모습 열쇠를 쓴다", async () => {
+  const { setComfyRunning, comfyRunningScope } = await import("../src/lib/sceneComfyRunningStore");
+  const { getAccountNamespace } = await import("../src/lib/accountScope");
+  const scope = comfyRunningScope(getAccountNamespace(), "s1");
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  const cf = { ...textCard("cf", 0, 0), kind: "comfy", genId: "g", comfyCfg: { content: "{}", status: "done" } };
+  const gen = { id: "g", status: "done", is_mine: true, prompt: "result", tags: [], created_at: "2026-12-11", assets: [{ type: "image", file_path: "/first.png" }] };
+  fixture.data = { ...fixture.data, genData: { g: gen } } as unknown as SceneGenDataApi;
+  try {
+    await show([cf]); await flush();
+    expect(phase()).toBe("gpu");
+    const oldKey = fixture.props!.model.requests.find(r => r.id === "cf")!.key;
+    await act(async () => setComfyRunning(["cf"], true, scope)); await flush();
+    expect(phase()).toBeNull();
+    expect(host.querySelector(".scene-comfynode-loading-logo")).not.toBeNull();
+    fixture.data = { ...fixture.data, genData: { g: { ...gen, assets: [{ type: "image", file_path: "/new.png" }] } } } as unknown as SceneGenDataApi;
+    await act(async () => setComfyRunning(["cf"], false, scope)); await flush();
+    expect(phase()).toBe("gpu");
+    expect(fixture.props!.model.requests.find(r => r.id === "cf")!.key).not.toBe(oldKey);
+  } finally { await act(async () => setComfyRunning(["cf"], false, scope)); }
+});
+
 it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기지 않는다", async () => {
   const off = registerBoardKind(defineBoardKind({ kind: "table", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({ ports: [] }) }));
   try {
@@ -559,8 +596,8 @@ it("검사(probing) 중 DOM 카드의 문맥 메뉴는 캡처에서 막혀 카�
 
 it("미지원 노드를 지운 씬은 모드 단추로 다시 켤 수 있다 — 지금도 있으면 까닭만 알린다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-  const comfy = { id: "cf", kind: "comfy", x: 0, y: 300, w: 200, h: 200 };
-  await show([...cards3, comfy]);
+  const unsupported = { id: "cf", kind: "table", x: 0, y: 300, w: 200, h: 200 };
+  await show([...cards3, unsupported]);
   await flush();
   expect(phase()).toBeNull();
   const button = () => host.querySelector<HTMLButtonElement>(".scene-gpu-mode")!;
@@ -568,7 +605,7 @@ it("미지원 노드를 지운 씬은 모드 단추로 다시 켤 수 있다 —
   await flush();
   expect(phase()).toBeNull();
   expect(notices.some((n) => n.includes("못 그리는 노드"))).toBe(true);
-  await show(cards3); // 같은 씬에서 Comfy 노드를 지웠다(씬 막음 기록만 남음)
+  await show(cards3); // 같은 씬에서 미지원 노드를 지웠다(씬 막음 기록만 남음)
   await flush();
   expect(phase()).toBeNull();
   await act(async () => { button().click(); });
@@ -677,6 +714,7 @@ it("카메라 출처 — 휠·화면 맞춤·한 단계 확대가 모두 알리�
   expect(calls.length).toBeGreaterThan(n);
 });
 
+// 9종이 모두 등록돼 실제 미지원 종류가 없다 — 통합 레인이 등록 안 된 가짜 종류로 바꾼다(지금은 실패하는 알려진 시험)
 it.each(["comfy"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
   await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200 }]);

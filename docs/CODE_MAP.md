@@ -12,7 +12,7 @@ updated: 2026-12-11
 
 # CODE_MAP — 파일 단위 코드 지도
 
-GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. 종류 정의 함수 자체는 `frontend/src/lib/boardDraw/define.ts`에 있다(registry 내보내기 유지). K1은 메모·그리기 선을, K2는 표를, K3은 View·페이지를, K4는 Render·Input·Output을 등록한다.
+GPU 종류 확장(P0, 기존 7종 유지): `frontend/src/lib/boardDraw/types.ts`는 표시 자료·문맥·측정 결과·투명 몸통·포트/이름표·판정 모양의 계약이다. `frontend/src/lib/boardDraw/registry.ts`의 `defineBoardKind`로 종류 파일을 만들고 `registerBoardKind` 한 줄로 지원 목록과 기존 `boardCanvasDraw.ts`에 연결한다. `build`·`draw`·`sources`·`appearance`·`rules`를 내보내며, 자동 측정은 `measurement`, 일시 DOM은 `requiresDom`으로 알린다. 종류 정의 함수 자체는 `frontend/src/lib/boardDraw/define.ts`에 있다(registry 내보내기 유지). K1은 메모·그리기 선을, K2는 표를, K3은 View·페이지를, K4는 Render·Input·Output을, K5는 Comfy를 등록한다.
 
 GPU K1: `frontend/src/lib/boardDraw/memo.ts`는 메모 배경·글·작성자 말줄임·잠금 그림, `frontend/src/lib/boardDraw/stroke.ts`는 기존 `strokeGeometry`의 Path2D·투명 몸통·경로 판정 자료를 맡는다. `frontend/src/features/canvas/gpu/memoMeasure.tsx`는 실제 글 층의 높이·줄·기준선을 읽으며 저장하지 않는다. `frontend/src/shared/ui/MemoContent.tsx`는 MemoCard와 측정 부품이 함께 쓰는 글·작성자 본문이다. 카드 모습은 GPU 그리기와 DOM 두 곳에 있으므로 CSS·아이콘 변경 때 둘 다 확인한다. `frontend/tests/boardDraw.memo.test.ts`·`frontend/tests/boardDraw.stroke.test.ts`는 그리기 호출·모습 열쇠·측정·규칙을 검증한다. 공통부에 남은 판정·장식·측정 시점 한계는 [K1 인계 기록](status/gpu_k1_2026-12-11.md)에 있다.
 
@@ -29,6 +29,12 @@ K3: `frontend/src/lib/boardDraw/view.ts`는 View의 첫 썸네일·이어보기 
 | `frontend/src/features/canvas/gpu/gpuIoMeasure.tsx` | 실제 IO 읽기 본문으로 자동 높이·머리 높이·채널 칩 폭 측정. 저장하지 않음 |
 
 K4 주의: 카드 모습은 DOM과 GPU 두 곳이다. CSS·표시를 바꾸면 두 곳을 함께 확인한다. Render의 카드 아래 실행 막대(`RenderCard.tsx`의 `bar`)와 오른쪽 위 입력 종류별 수(`ListCard.tsx`의 `InputCount`)는 P0의 몸통·왼쪽 위 이름표·가운데 결과 배지만으로 같은 자리에 놓을 수 없어 공통 계약 확장 대상으로 남는다. 행별 결과 수를 카드 밖 결과 배지로 바꾸지 않는다. IO 선택 편집 도구는 GPU 읽기 본문에 포함하지 않는다.
+
+| K5 파일 | 책임 |
+|---|---|
+| `frontend/src/lib/boardDraw/comfy.ts` | 비실행 Comfy의 미설정 로고·대기 미니 그림·글/정지 결과·실패 판, 입력 키별 포트·C 이름표·결과 수. runtime/store/로컬 실행·워크플로 읽기는 일시 DOM으로 알리고, 표시 값·결과·측정값으로 다시 굽는다. 시험: `frontend/tests/boardDraw.comfy.test.ts` |
+| `frontend/src/lib/comfyCardVisuals.ts` | ComfyCard와 SceneNodeIcon·GPU 그리기가 함께 쓰는 기존 미니 그래프 배치와 C 경로 |
+| `frontend/src/features/canvas/gpu/comfyMeasure.tsx` | 공급받은 실제 읽기 본문의 글 줄·출력/실패 상자 좌표를 카드 단위로 측정. UI 역참조를 피하도록 `legacyNode`를 받으며, 총괄의 Comfy 본문 공급 전에는 등록하지 않는다. 시험: `frontend/tests/comfyGpuMeasure.test.tsx` |
 
 `frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts`는 React 측정 부품 등록부다. 측정 파일의 `create`가 `node`·`className`·`width`·필요한 `style`과 `readExtra`를 돌려주고 `registerGpuMeasure` 한 줄로 켠다. 행 높이는 `extra.rowHeights`, 그리기에서는 `context.measurement(card)`로 읽는다. SceneBoard가 씬·지문을 대조하며 측정으로 문서를 저장하지 않는다. UI의 공개 진입점은 `features/canvas/api.ts`이고, 그리기 등록부는 이 api에서 값으로 불러오지 않는다.
 
