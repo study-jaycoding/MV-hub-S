@@ -14,7 +14,7 @@ export type { GpuBoardProps } from "./gpu/GpuBoard";
 export { GpuOverlayCard } from "./gpu/GpuOverlayCard";
 export { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem, type GpuMeasureResult } from "./gpu/GpuMeasure";
 export { buildGpuScene, patchGpuSceneCards, patchGpuSceneSelection, buildGpuConnections, flattenPath, cardColor, hexRgba, SPOT_SCALE, SPOT_LIFT, spotlightPoint, type GpuSceneInput, type GpuSceneModel } from "./gpu/gpuScene";
-export { buildHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded } from "./gpu/gpuHit";
+export { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded } from "./gpu/gpuHit";
 
 export { createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, registerGpuMeasure, type GpuMeasureContext, type GpuMeasureModule } from "./gpu/gpuMeasureRegistry";
 export type { BoardBox, BoardDrawRules, BoardHitShape, BoardKindContext, BoardKindModule, BoardLabel, BoardMeasurement } from "../../lib/boardDraw/types";

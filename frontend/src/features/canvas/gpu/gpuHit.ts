@@ -67,6 +67,27 @@ export function updateHitIndex(ix: HitIndex, boxes: readonly HitBox[]): void {
   }
 }
 
+/** Unified model refresh: preserve spatial buckets for unchanged bodies; complex extra-area changes use the full path. */
+export function refreshHitIndex(previous: HitIndex | null | undefined, boxes: readonly HitBox[], positions?: ReadonlyMap<string, { x: number; y: number }>): HitIndex {
+  const next = boxes.map(box => {
+    const point = positions?.get(box.id);
+    return point ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,
+      x: extra.x + point.x - box.x, y: extra.y + point.y - box.y })) } : { ...box };
+  });
+  if (!previous || previous.boxes.length !== next.length || next.some(box => {
+    const old = previous.byId.get(box.id);
+    return !old || (old.hitExtras?.length ?? 0) !== (box.hitExtras?.length ?? 0) || box.hitExtras?.some((extra, i) => {
+      const before = old.hitExtras![i];
+      return extra.x !== before.x || extra.y !== before.y || extra.w !== before.w || extra.h !== before.h;
+    });
+  })) return buildHitIndex(next);
+  for (const box of next) if (![box.x, box.y, box.w, box.h, box.z].every(Number.isFinite) || box.w < 0 || box.h < 0)
+    throw new RangeError("invalid hit box");
+  updateHitIndex(previous, next);
+  const ordered = next.map(box => Object.assign(previous.byId.get(box.id)!, { hitShape: undefined, hitScale: undefined, transparentBody: undefined, hitExtras: undefined }, box));
+  return { ...previous, boxes: ordered, order: new Map(ordered.map((box, i) => [box, i])) };
+}
+
 export function buildHitIndex(boxes: HitBox[], cell = 256): HitIndex {
   if (!Number.isFinite(cell) || cell <= 0) throw new RangeError("cell must be positive and finite");
   const cells = new Map<string, HitBox[]>();

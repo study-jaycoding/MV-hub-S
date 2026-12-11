@@ -83,3 +83,29 @@ it("U7 input order key preserves direct and wireless position-dependent ordering
   const cycle = new Map(cards).set("a", { id: "a", kind: "input", channel: "o", x: 0, y: 0 });
   expect(() => edgeSourceOrderKey(cycle, edges)).not.toThrow();
 });
+
+it("U8 long cubic follows the DOM curve: distance 9 misses and 7 hits", () => {
+  const d = "M 284 440 C 5570 440, 5570 10520, 10856 10520";
+  const points = flattenPath(d, 16, .5);
+  for (let i = 5; i < 96; i++) {
+    const t = i / 100, u = 1 - t;
+    const x = u ** 3 * 284 + 3 * u * u * t * 5570 + 3 * u * t * t * 5570 + t ** 3 * 10856;
+    const y = u ** 3 * 440 + 3 * u * u * t * 440 + 3 * u * t * t * 10520 + t ** 3 * 10520;
+    const dx = 3 * (u * u * 5286 + t * t * 5286), dy = 6 * u * t * 10080, length = Math.hypot(dx, dy);
+    for (const sign of [-1, 1]) {
+      expect(unifiedEdgesAt([{ id: "EDGE0095", points }], x - sign * 9 * dy / length, y + sign * 9 * dx / length)).toEqual([]);
+      expect(unifiedEdgesAt([{ id: "EDGE0095", points }], x - sign * 7 * dy / length, y + sign * 7 * dx / length)).toEqual(["EDGE0095"]);
+    }
+  }
+  expect(points.length / 2).toBeLessThanOrEqual(257);
+  const short = "M 0 0 C 10 0 10 10 20 10";
+  expect(flattenPath(short, 16, .5)).toEqual(flattenPath(short));
+});
+
+it("U8 resize with the content basis unchanged refreshes only incident paths", () => {
+  const input = geometryInput(), first = buildEdgeGeometry(input);
+  const changed = { ...input, cardsById: new Map(input.cardsById).set("a", { ...input.cardsById.get("a")!, w: 370 }) };
+  const next = buildEdgeGeometry(changed, first);
+  expect(next).toEqual(buildEdgeGeometry({ ...changed, cacheKey: undefined }));
+  expect(next.edges[1]).toBe(first.edges[1]);
+});

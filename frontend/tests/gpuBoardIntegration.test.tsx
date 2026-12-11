@@ -14,7 +14,7 @@ import { defineBoardKind, registerBoardKind } from "../src/lib/boardDraw/registr
 import { registerGpuMeasure } from "../src/features/canvas/api";
 import type { Scene, SceneCard } from "../src/lib/scenes";
 import { recorder } from "./boardDrawFixture";
-import { buildGpuConnections, flattenPath } from "../src/features/canvas/gpu/gpuScene";
+import { buildGpuConnections, flattenPath, patchGpuSceneCards } from "../src/features/canvas/gpu/gpuScene";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
@@ -76,7 +76,7 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
 });
 vi.mock("../src/features/canvas/gpu/gpuScene", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuScene")>();
-  return { ...real, flattenPath: vi.fn(real.flattenPath), buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(args[0]); return real.buildGpuScene(...args); } };
+  return { ...real, patchGpuSceneCards: vi.fn(real.patchGpuSceneCards), flattenPath: vi.fn(real.flattenPath), buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(args[0]); return real.buildGpuScene(...args); } };
 });
 vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
@@ -213,6 +213,32 @@ it.each(["dom", "gpu-only", "unified"])("U7 cached display preserves position or
   const changed = crossed.map(card => card.id === "a" ? { ...card, text: "new" } : card);
   await show(changed, "u7-order", { edges }); await flush(); expect(displayed()).toBe("B\nnew");
   await show(changed, "u7-order", { edges: edges.slice(0, 1) }); await flush(); expect(displayed()).toBe("new");
+});
+
+it.each(["resize", "table", "connect", "cut"])("U8 local %s keeps unrelated Comfy builds and measurement cached", async operation => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = [
+    { ...textCard("a", 0, 0), kind: "text" }, { ...textCard("b", 300, 0), kind: "list" },
+    { ...textCard("unrelated", 900, 0), kind: "comfy", comfyCfg: { content: "{}", paramValues: {} } },
+    { ...textCard("o", 1200, 0), kind: "output" },
+  ];
+  if (operation === "table") cards[0] = { ...cards[0], kind: "table", table: { rows: [36, 36], cols: [100, 100], cells: {} } } as SceneCard;
+  const edge = { id: "ab", from: "a", to: "b" };
+  const edges = operation === "connect" ? [] : [edge];
+  await show(cards, "u8", { edges }); await flush(); await atlasReady();
+  fixture.builds.mockClear(); vi.mocked(boardMeasureSignature).mockClear(); vi.mocked(buildBoardItem).mockClear(); vi.mocked(driveTextParams).mockClear();
+  const next = cards.map(card => card.id !== "a" ? card : operation === "resize" ? { ...card, w: 210 }
+    : operation === "table" ? { ...card, table: { ...card.table!, cells: { "0:0": { text: "changed" } } } } : card);
+  await show(next, "u8", { edges: operation === "connect" ? [edge] : operation === "cut" ? [] : edges }); await flush();
+  expect.soft(fixture.builds).not.toHaveBeenCalled();
+  expect.soft(vi.mocked(boardMeasureSignature).mock.calls.map(([card]) => card.id)).not.toContain("unrelated");
+  expect.soft(vi.mocked(buildBoardItem).mock.calls.map(([card]) => card.id)).not.toContain("unrelated");
+  if (operation === "resize" || operation === "table") expect.soft(driveTextParams).not.toHaveBeenCalled();
+  const input = vi.mocked(patchGpuSceneCards).mock.calls.at(-1)![1];
+  const { buildGpuScene: fullBuild } = await vi.importActual<typeof import("../src/features/canvas/gpu/gpuScene")>("../src/features/canvas/gpu/gpuScene");
+  const expected = fullBuild(input), actual = fixture.props!.model;
+  expect(actual.cards).toEqual(expected.cards);
+  expect(actual.requests.map(request => [request.id, request.key]).sort()).toEqual(expected.requests.map(request => [request.id, request.key]).sort());
 });
 
 it("U6 saved mixed scene: JSON echo after drop preserves the GPU model and hit index", async () => {
@@ -1375,7 +1401,7 @@ it("숨긴 카드 우회선과 겹친 끝점의 합침·분리는 현재 기하�
       const cards = original.map(c => c.id === "a" ? { ...c, x: dx } : c);
       await act(async () => root.render(<SceneBoard scene={{ ...sceneOf(cards), edges }} grayOn onChange={onChange} actionRef={actionRef as never} />));
       await flush();
-      const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
+      const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ curveTolerance: .5, lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
       expect(lines.length).toBeGreaterThan(0); expect(lines.every(line => line.dash === 2)).toBe(true);
       shapes.push(lines);
       if (dx === 0 && shapes.length === 1) fixture.builds.mockClear();
@@ -1425,7 +1451,7 @@ it.each([false, true])("고른 접힌 그룹 멤버는 준비 검사에서 제�
       const el = host.querySelector<HTMLElement>('.scene-group[data-group-id="fold"]')!;
       return { x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: parseFloat(el.style.width), h: parseFloat(el.style.height) };
     })();
-    const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
+    const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ curveTolerance: .5, lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
     await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, buttons: 0 }); await flush();
     results.push({ saved: onChange.mock.calls, group, lines });
     expect(onChange.mock.calls.at(-1)![0].cards.find((c: SceneCard) => c.id === "hidden1").x).toBe(1910);
@@ -1466,7 +1492,7 @@ it.each([1, 50].flatMap(count => ["drop", "Escape", "blur", "pointercancel", "ne
     const shape = gpu ? fixture.props!.geometry! : {
       groups: new Map([...host.querySelectorAll<HTMLElement>(".scene-group[data-group-id]")].map(el => [el.dataset.groupId!, {
         x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: parseFloat(el.style.width), h: parseFloat(el.style.height) }])),
-      ...buildGpuConnections({ lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }),
+      ...buildGpuConnections({ curveTolerance: .5, lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }),
     };
     if (ending === "next") {
       await bodyEvent(target, "pointerdown", { clientX: 80, clientY: 60 });

@@ -359,3 +359,12 @@ it("v3 GPU 포트 순서·자리·색은 DOM이 읽는 공통 포트와 같다",
   expect(rings.map(rect => rect.y + rect.h / 2)).toEqual(ports.map(port => card.y + card.h / 2 + comfyPortDelta(card, port.key)));
   expect(rings[0].border).toEqual(rings[1].border); expect(rings[2].border).toEqual(rings[3].border); expect(rings[0].border).not.toEqual(rings[2].border);
 });
+
+it("U8 unified drawing uses the precise curve while the legacy renderer keeps 16 segments", () => {
+  const input = { lines: [{ d: "M 284 440 C 5570 440, 5570 10520, 10856 10520", cls: "scene-edge" }], dots: [] };
+  const legacy = buildGpuConnections(input);
+  const precise = buildGpuConnections({ ...input, curveTolerance: .5 }, legacy);
+  expect(legacy.lines[0].points.length).toBe(34);
+  expect(precise.lines[0].points).toEqual(new Float32Array(flattenPath(input.lines[0].d, 16, .5)));
+  expect(buildGpuConnections({ ...input, curveTolerance: .5 }, precise).lines[0]).toBe(precise.lines[0]);
+});

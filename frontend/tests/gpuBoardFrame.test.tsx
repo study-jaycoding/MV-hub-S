@@ -1037,3 +1037,15 @@ it("준비 단계에서 굽기가 끝나도 GPU 진입 때 준비 계약을 받�
   act(() => { input.blur(); root.render(<Harness phase="gpu" />); }); await frameAt(2200);
   expect(api!.ids.size).toBe(0); expect(host.querySelector("input")).toBeNull();
 });
+
+it("U8 content-only model refresh keeps the hit index and uses live connection geometry in setScene", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const geometry = { groups: new Map(), lines: [], dots: [] };
+  const render = (m: GpuSceneModel) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified
+    geometry={geometry} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  render(model); await frameAt(2000);
+  vi.mocked(buildHitIndex).mockClear(); fx.setScene.mockClear();
+  render({ ...model, cards: model.cards.map(card => ({ ...card, h: 150 })) });
+  expect(buildHitIndex).not.toHaveBeenCalled();
+  expect(fx.setScene.mock.calls.at(-1)![0].lines).toBe(geometry.lines);
+});

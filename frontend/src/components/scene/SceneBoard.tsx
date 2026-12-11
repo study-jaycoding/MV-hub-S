@@ -200,7 +200,7 @@ import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
 import { buildGpuScene, patchGpuSceneCards, patchGpuSceneSelection, buildGpuConnections, flattenPath, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, SPOT_LIFT, spotlightPoint, useGpuBoardMode, type GpuSceneInput, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
-import { buildHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
+import { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, queryRect, hitTop, isOccluded, createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, type GpuMeasureContext } from "../../features/canvas/api";
 import { isComfyRunning } from "../../lib/sceneComfyRunningStore";
 import { buildSceneNodePreview } from "../../lib/sceneKeep";
 import { flushSync } from "react-dom";
@@ -925,42 +925,95 @@ export function SceneBoard({
     }
   }, [metadataContentsKey, metadataScope]);
   const cardsById = useMemo(() => new Map(cards.map((c) => [c.id, displayStrokeCard(c)] as const)), [cards]);
-  // U7: 위치 대신 내용·입력 순서를 의존값으로 쓴다. 표시 좌표는 아래 live map에서 합친다.
+  // U8: 위치·크기 대신 내용·입력 순서를 의존값으로 쓴다. 표시 기하는 아래 live map에서 합친다.
   const inputOrder = useMemo(() => unifiedEnabled ? edgeSourceOrderKey(cardsById, edges) : "", [unifiedEnabled, cardsById, edges]);
   const derivedBasis = useRef({ sceneId: cardsSceneId, cards, compared: cards, inputOrder });
   const oldDerived = derivedBasis.current;
   if (!unifiedEnabled || oldDerived.sceneId !== cardsSceneId || oldDerived.inputOrder !== inputOrder
-    || oldDerived.cards.length !== cards.length || cards.some((card, i) => card !== oldDerived.compared[i] && !sameCardButPlace(card, oldDerived.compared[i], true)))
+    || oldDerived.cards.length !== cards.length || cards.some((card, i) => card !== oldDerived.compared[i] && !sameCardButPlace({ ...card, w: oldDerived.compared[i]?.w, h: oldDerived.compared[i]?.h }, oldDerived.compared[i], true)))
     derivedBasis.current = { sceneId: cardsSceneId, cards, compared: cards, inputOrder };
   derivedBasis.current.compared = cards;
   const derivedCards = unifiedEnabled ? derivedBasis.current.cards : cards;
-  // 하나의 판에서는 좌표가 낡을 수 있다 — 위치·거리·포함 판정에는 현재 cardsById를 쓴다.
+  // 하나의 판에서는 좌표·크기가 낡을 수 있다 — 기하 판정에는 현재 cardsById를 쓴다.
   const derivedCardsById = useMemo(() => unifiedEnabled
     ? new Map(derivedCards.map(card => [card.id, displayStrokeCard(card)] as const)) : cardsById,
   [unifiedEnabled, derivedCards, unifiedEnabled ? null : cardsById]);
+  const derivedRevisionState = useRef({ cards: new Map<string, SceneCard>(), edges: [] as SceneEdge[], order: inputOrder, versions: new Map<string, object>() });
+  const derivedVersions = useMemo(() => {
+    if (!unifiedEnabled) return new Map<string, object>();
+    const previous = derivedRevisionState.current, nextCards = new Map(derivedCards.map(card => [card.id, card]));
+    const changed = new Set<string>();
+    for (const card of derivedCards) {
+      const old = previous.cards.get(card.id);
+      // Size affects this card's geometry/measurement, not downstream text or workflow values.
+      if (!old || (card !== old && !sameCardButPlace({ ...card, w: old.w, h: old.h }, old, true))) changed.add(card.id);
+    }
+    if (previous.edges !== edges) {
+      const oldEdges = new Map(previous.edges.map(edge => [edge.id, edge])), nextEdges = new Map(edges.map(edge => [edge.id, edge]));
+      for (const edge of [...previous.edges, ...edges]) if (JSON.stringify(oldEdges.get(edge.id)) !== JSON.stringify(nextEdges.get(edge.id))) {
+        changed.add(edge.from); changed.add(edge.to);
+      }
+    }
+    if (previous.order !== inputOrder) {
+      const before = new Map<string, string[]>(JSON.parse(previous.order || "[]"));
+      for (const [id, order] of JSON.parse(inputOrder || "[]") as [string, string[]][])
+        if (JSON.stringify(before.get(id)) !== JSON.stringify(order)) changed.add(id);
+    }
+    for (const id of previous.cards.keys()) if (!nextCards.has(id)) changed.add(id);
+    if (!changed.size) {
+      derivedRevisionState.current = { ...previous, cards: nextCards, edges, order: inputOrder };
+      return previous.versions;
+    }
+    const readers = new Map<string, Set<string>>();
+    const add = (from: string, to: string) => { const ids = readers.get(from) ?? new Set<string>(); ids.add(to); readers.set(from, ids); };
+    for (const edge of [...previous.edges, ...edges]) add(edge.from, edge.to);
+    for (const card of [...previous.cards.values(), ...derivedCards]) if (card.kind === "input" && card.channel) add(card.channel, card.id);
+    for (const id of changed) for (const reader of readers.get(id) ?? []) changed.add(reader);
+    const versions = new Map(derivedCards.map(card => [card.id, changed.has(card.id) ? {} : previous.versions.get(card.id) ?? {}]));
+    derivedRevisionState.current = { cards: nextCards, edges, order: inputOrder, versions };
+    return versions;
+  }, [unifiedEnabled, derivedCards, edges, inputOrder]);
+  const displayMetadataCache = useMemo(() => new Map<string | undefined, ReturnType<typeof comfyDisplayMetadataFor>>(),
+    [cardsSceneId, metadataRevision, displayRevision, metadataScope]);
   const displayMetadata = useMemo(() => {
     if (!unifiedEnabled) return comfyDisplayMetadataFor;
-    const cache = new Map<string | undefined, ReturnType<typeof comfyDisplayMetadataFor>>();
+    const cache = displayMetadataCache;
     return (content?: string) => {
       if (!cache.has(content)) cache.set(content, comfyDisplayMetadataFor(content));
       return cache.get(content);
     };
-  }, [unifiedEnabled, derivedCards, cardsSceneId, metadataRevision, displayRevision, metadataScope]);
+  }, [unifiedEnabled, displayMetadataCache]);
   const displayCfgs = useRef(new WeakMap<NonNullable<SceneCard['comfyCfg']>, NonNullable<SceneCard['comfyCfg']>>());
-  const derivedDisplayCards = useMemo(() => new Map(derivedCards.map(card => {
-    const id = card.id;
-    const cfg = card.comfyCfg;
-    if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
-    const metadata = displayMetadata(cfg.content);
-    const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, derivedCards, edges, refParents, undefined, metadata);
-    if (sameComfyParamValues(cfg.paramValues, paramValues)) return [id, card] as const;
-    let displayCfg = displayCfgs.current.get(cfg);
-    if (!displayCfg || !sameComfyParamValues(displayCfg.paramValues, paramValues)) {
-      displayCfg = { ...cfg, paramValues };
-      displayCfgs.current.set(cfg, displayCfg);
+  const drivenCache = useMemo(() => new Map<string, { version: object | undefined; cfg: SceneCard["comfyCfg"]; result: SceneCard["comfyCfg"] }>(),
+    [cardsSceneId, refParents, displayMetadata, unifiedEnabled]);
+  const derivedDisplayCards = useMemo(() => {
+    if (unifiedEnabled) {
+      const contents = new Set(derivedCards.map(card => card.comfyCfg?.content));
+      for (const content of displayMetadataCache.keys()) if (!contents.has(content)) displayMetadataCache.delete(content);
+      for (const id of drivenCache.keys()) if (!derivedCardsById.has(id)) drivenCache.delete(id);
     }
-    return [id, { ...card, comfyCfg: displayCfg }] as const;
-  })), [derivedCards, edges, refParents, displayMetadata, metadataRevision, displayRevision, metadataScope]);
+    return new Map(derivedCards.map(card => {
+      const id = card.id;
+      const cfg = card.comfyCfg;
+      if (card.kind !== 'comfy' || !cfg) return [id, card] as const;
+      const cached = unifiedEnabled ? drivenCache.get(id) : undefined;
+      if (cached && cached.version === derivedVersions.get(id) && cached.cfg === cfg)
+        return [id, cached.result === cfg ? card : { ...card, comfyCfg: cached.result }] as const;
+      const metadata = displayMetadata(cfg.content);
+      const paramValues = driveTextParams(id, cfg.paramValues ?? {}, cfg.params, derivedCards, edges, refParents, undefined, metadata);
+      if (sameComfyParamValues(cfg.paramValues, paramValues)) {
+        if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), cfg, result: cfg });
+        return [id, card] as const;
+      }
+      let displayCfg = displayCfgs.current.get(cfg);
+      if (!displayCfg || !sameComfyParamValues(displayCfg.paramValues, paramValues)) {
+        displayCfg = { ...cfg, paramValues };
+        displayCfgs.current.set(cfg, displayCfg);
+      }
+      if (unifiedEnabled) drivenCache.set(id, { version: derivedVersions.get(id), cfg, result: displayCfg });
+      return [id, { ...card, comfyCfg: displayCfg }] as const;
+    }));
+  }, [derivedCards, edges, refParents, displayMetadata, metadataRevision, displayRevision, metadataScope, unifiedEnabled, drivenCache, derivedVersions, derivedCardsById, displayMetadataCache]);
   const displayCardsById = useMemo(() => !unifiedEnabled ? derivedDisplayCards : new Map(cards.map(card => {
     const cfg = derivedDisplayCards.get(card.id)?.comfyCfg;
     return [card.id, cfg === card.comfyCfg ? card : { ...card, comfyCfg: cfg }] as const;
@@ -4210,9 +4263,9 @@ export function SceneBoard({
         : [],
     [collapsedMemberOf, edges, grayHidden, edgeRoles, refCardEdgeIds, genRefEdgeIds, collapsedBarById, cards, heightTick],
   );
-  // 크기: heightTick·모양·미디어 비율, 포트: 내용·메타데이터·역할, 변환: spot. 위치만 이 키에서 제외한다.
+  // 측정 크기: heightTick·모양·미디어 비율, 포트: 내용 버전·메타데이터·역할, 변환: spot. x/y/w/h는 선 양 끝만 비교한다.
   // refParents는 포트 enabled/invalid에 영향 없음: bound 표시값은 이를 읽지 않고 unbound는 invalid 대상 아님(선 역할 변화는 edgeRoles로 반영).
-  const edgeGeometryBasis = useMemo(() => unifiedEnabled ? {} : undefined, [derivedCards, visibleEdges, heightTick, edgeRoles,
+  const edgeGeometryBasis = useMemo(() => unifiedEnabled ? {} : undefined, [derivedVersions, visibleEdges, heightTick, edgeRoles,
     inEdges, inEdgesLaned, outEdges, unifiedEnabled, spot, displayMetadata, genData, canvasMediaRatios, cardShape, cardScale]);
   const previousGeometry = useRef<EdgeGeometry | undefined>(undefined);
   const edgeGeometry = useMemo(() => {
@@ -4231,15 +4284,24 @@ export function SceneBoard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edgeGeometryBasis, visibleEdges, displayCardsById, heightTick, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges, groupBridges, unifiedEnabled, spot, displayMetadata]);
   const cullEdgeBoxes = edgeGeometry.cullEdgeBoxes;
-  const linePoints = useRef(new WeakMap<object, number[]>());
-  const unifiedLines = useMemo(() => unifiedEnabled ? [
-    ...edgeGeometry.edges.map(line => ({ line, source: line })),
-    ...edgeGeometry.groupBridges.map(line => ({ source: line, line: { ...line, x1: line.a.x, y1: line.a.y, x2: line.b.x, y2: line.b.y } })),
-  ].map(({ line, source }) => {
-    let points = linePoints.current.get(source);
-    if (!points) { points = flattenPath(line.d); linePoints.current.set(source, points); }
-    return { ...line, points };
-  }) : [], [unifiedEnabled, edgeGeometry]);
+  const linePoints = useRef(new Map<string, { d: string; points: number[] }>());
+  const unifiedLines = useMemo(() => {
+    if (!unifiedEnabled) { linePoints.current.clear(); return []; }
+    const lines = [
+      ...edgeGeometry.edges,
+      ...edgeGeometry.groupBridges.map(line => ({ ...line, x1: line.a.x, y1: line.a.y, x2: line.b.x, y2: line.b.y })),
+    ];
+    const ids = new Set(lines.map(line => line.id));
+    for (const id of linePoints.current.keys()) if (!ids.has(id)) linePoints.current.delete(id);
+    return lines.map(line => {
+      let cached = linePoints.current.get(line.id);
+      if (!cached || cached.d !== line.d) {
+        cached = { d: line.d, points: flattenPath(line.d, 16, .5) };
+        linePoints.current.set(line.id, cached);
+      }
+      return { ...line, points: cached.points };
+    });
+  }, [unifiedEnabled, edgeGeometry]);
   const traceGeometry = useMemo(
     () => buildWireTraceGeometry(wireTrace, cardsById, card => {
       const scale = unifiedEnabled && spot?.hit.has(card.id) ? SPOT_SCALE : 1;
@@ -4277,7 +4339,7 @@ export function SceneBoard({
   if (previousAppearance.sceneId !== cardsSceneId || (!gpuPositionOnly
     ? previousAppearance.cards !== cards || previousAppearance.visible !== visibleCards
     : previousAppearance.cards.length !== cards.length
-    || !cards.every((card, i) => sameCardButPlace(previousAppearance.compared[i], card, true))
+    || !cards.every((card, i) => card === previousAppearance.compared[i] || sameCardButPlace(previousAppearance.compared[i], card, true))
     || previousAppearance.visible.length !== visibleCards.length
     || !visibleCards.every((card, i) => previousAppearance.visible[i].id === card.id))) {
     gpuAppearanceRef.current = { sceneId: cardsSceneId, cards, compared: cards, visible: visibleCards, byId: cardsById };
@@ -4300,15 +4362,16 @@ export function SceneBoard({
   const gpuMeasurementsRef = useRef({ sceneId: cardsSceneId, values: new Map<string, GpuMeasureResult>() });
   if (gpuMeasurementsRef.current.sceneId !== cardsSceneId) gpuMeasurementsRef.current = { sceneId: cardsSceneId, values: new Map() };
   // 문맥 deps가 측정 입력 전부를 덮어야 한다. 측정 함수가 저장소를 직접 읽게 되면 그 버전도 deps에 넣는다.
-  const gpuKindSignatures = useRef(new WeakMap<BoardBuildContext, Map<string, string | null>>());
+  const gpuKindSignatures = useRef(new Map<string, { basis: object; version: object | undefined; w?: number; h?: number; sig: string | null }>());
   const gpuKindSignature = (card: SceneCard, context: BoardBuildContext) => {
     if (!gpuPositionOnly) return boardMeasureSignature(card, context);
-    let signatures = gpuKindSignatures.current.get(context);
-    if (!signatures) { signatures = new Map(); gpuKindSignatures.current.set(context, signatures); }
-    if (!signatures.has(card.id)) signatures.set(card.id, boardMeasureSignature(card, context));
-    return signatures.get(card.id)!;
+    const old = gpuKindSignatures.current.get(card.id), version = derivedVersions.get(card.id);
+    if (old?.basis === gpuContextBasis && old.version === version && old.w === card.w && old.h === card.h) return old.sig;
+    const sig = boardMeasureSignature(card, context);
+    gpuKindSignatures.current.set(card.id, { basis: gpuContextBasis, version, w: card.w, h: card.h, sig });
+    return sig;
   };
-  const gpuContextBasis = useMemo(() => ({}), [cardsSceneId, scene.comfyRuns, scene.comfyCardRuns, scene.pageOf, scene.name, gpuPositionOnly ? JSON.stringify(edges) : edges, gpuResolvedEdgesKey, genData, refParents, gpuPageKey, gpuPositionOnly ? null : displayCardsById,
+  const gpuContextBasis = useMemo(() => ({}), [cardsSceneId, scene.comfyRuns, scene.comfyCardRuns, scene.pageOf, scene.name, gpuPositionOnly ? null : edges, gpuPositionOnly ? null : gpuResolvedEdgesKey, genData, refParents, gpuPageKey, gpuPositionOnly ? null : displayCardsById,
     runningComfyIds, comfyBusy, comfyRunningVersion, metadataRevision, displayRevision, metadataScope, gpuPositionOnly ? JSON.stringify([rowSel.listId, [...rowSel.cids]]) : rowSel, reorderFrom, !!onRenderCards,
     fill, refWorkspaceId, nodeFilters, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy, missingIds, answeredIds, disabledIds,
     genViews.lastCardId, gpuPositionOnly ? null : selected, refStatusVersion, assetVersion, lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts, cardShape, cardScale]);
@@ -4316,6 +4379,7 @@ export function SceneBoard({
     const cards = gpuAppearance.cards, cardsById = gpuAppearance.byId;
     const policy = currentModelPolicy();
     for (const id of gpuMeasurementsRef.current.values.keys()) if (!cardsById.has(id)) gpuMeasurementsRef.current.values.delete(id);
+    for (const id of gpuKindSignatures.current.keys()) if (!cardsById.has(id)) gpuKindSignatures.current.delete(id);
     const context: BoardBuildContext = {
       workspaceId: refWorkspaceId, fill, cardsById, resolvedEdges, genData, assetFolderCounts,
       filters: nodeFilters, // 스포트라이트가 켜지면 빈 필터 — 결과 노드는 굽기에서 흐리지 않고 판이 카드째 흐린다
@@ -4354,7 +4418,7 @@ export function SceneBoard({
     return context;
     // 그림·측정·임시 DOM 판정이 같은 자료를 읽는다. 무거운 계산은 종류가 요청할 때만 한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuContextBasis, gpuAppearance, heightTick]);
+  }, [gpuContextBasis, gpuAppearance, heightTick, gpuPositionOnly ? JSON.stringify(edges) : null, gpuPositionOnly ? gpuResolvedEdgesKey : null, derivedVersions]);
   const gpuTemporaryDom = gpuFlag && !unifiedEnabled && cards.some(card => boardRequiresDom(card, gpuBuildContext));
   useLayoutEffect(() => {
     if (gpuFlag) gpu.dispatch({ type: "temporary-dom", sceneId: cardsSceneId, required: gpuTemporaryDom });
@@ -4420,16 +4484,16 @@ export function SceneBoard({
   const gpuConnectionCache = useRef<ReturnType<typeof buildGpuConnections> | undefined>(undefined);
   const gpuGeometry = useMemo(() => gpuPositionOnly ? {
     groups: new Map(gpuGroups.map(box => [box.id, { x: box.x, y: box.y, w: box.w, h: box.h }])),
-    ...(gpuConnectionCache.current = buildGpuConnections(gpuConnections, gpuConnectionCache.current)),
+    ...(gpuConnectionCache.current = buildGpuConnections({ ...gpuConnections, curveTolerance: .5 }, gpuConnectionCache.current)),
   } : undefined, [gpuPositionOnly, groupViews, gpuConnections]);
   const gpuResizeModel = useRef<{ sceneId: string; model: ReturnType<typeof buildGpuScene> } | null>(null);
-  const gpuModelBasis = useMemo(() => ({}), [gpuActive, gpuContextBasis, gpuResolvedEdgesKey,
+  const gpuModelBasis = useMemo(() => ({}), [gpuActive, gpuContextBasis, gpuPositionOnly ? null : gpuResolvedEdgesKey,
     genData, gpuPositionOnly ? null : gpuConnections, gpuPositionOnly ? gpuGroupKey : groupViews, gpuPositionOnly ? null : selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy,
-    missingIds, answeredIds, disabledIds, genViews.lastCardId, gpuActive ? JSON.stringify([...edgeRoles]) : "",
-    gpuActive ? JSON.stringify([...refCardEdgeIds]) : "", gpuActive ? JSON.stringify([...genRefEdgeIds]) : "", pendingKey, gpuPositionOnly ? null : cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, gpuActive ? JSON.stringify([...linkedPorts]) : "", lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts]);
-  const gpuSelectionModel = useRef<{ basis: object; input: GpuSceneInput; model: ReturnType<typeof buildGpuScene>; measurements: ReadonlyMap<string, GpuMeasureResult>; visibleOrder: string[] } | null>(null);
+    missingIds, answeredIds, disabledIds, genViews.lastCardId, !gpuPositionOnly && gpuActive ? JSON.stringify([...edgeRoles]) : "",
+    !gpuPositionOnly && gpuActive ? JSON.stringify([...refCardEdgeIds]) : "", !gpuPositionOnly && gpuActive ? JSON.stringify([...genRefEdgeIds]) : "", gpuPositionOnly ? null : pendingKey, gpuPositionOnly ? null : cutKey,
+    refStatusVersion, assetVersion, recentDoneVersion, !gpuPositionOnly && gpuActive ? JSON.stringify([...linkedPorts]) : "", lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts]);
+  const gpuSelectionModel = useRef<{ basis: object; input: GpuSceneInput; model: ReturnType<typeof buildGpuScene>; measurements: ReadonlyMap<string, GpuMeasureResult>; versions: ReadonlyMap<string, object>; visibleOrder: string[] } | null>(null);
   const gpuModel = useMemo(() => {
     if (!gpuActive) return null;
     // 크기 예고는 산 카드와 현재 선 기하가 그린다. 확정·취소 뒤에만 그 카드의 아틀라스 키를 바꾼다.
@@ -4450,7 +4514,7 @@ export function SceneBoard({
     if (patchable) {
       for (const card of visibleCards) {
         const old = oldCards.get(card.id)!;
-        if (!sameCardButPlace(old.card, card, true) || old.w !== widthOf(card) || old.h !== heightOf(card)
+        if (previous.versions.get(card.id) !== derivedVersions.get(card.id) || (old.card !== card && !sameCardButPlace(old.card, card, true)) || old.w !== widthOf(card) || old.h !== heightOf(card)
           || previous.measurements.get(card.id) !== gpuMeasurementsRef.current.values.get(card.id)) changed.add(card.id);
       }
       // 다른 카드의 내용을 읽는 List·View·Render·무선 Input도 함께 갱신한다.
@@ -4503,7 +4567,7 @@ export function SceneBoard({
       laneDelta, portGap: PORT_GAP,
     };
     const model = patchable ? patchGpuSceneCards(previous.model, input, changed, ordered.map(card => card.id)) : buildGpuScene(input);
-    gpuSelectionModel.current = { basis: gpuModelBasis, input, model, measurements: new Map(gpuMeasurementsRef.current.values), visibleOrder: visibleCards.map(card => card.id) };
+    gpuSelectionModel.current = { basis: gpuModelBasis, input, model, measurements: new Map(gpuMeasurementsRef.current.values), versions: derivedVersions, visibleOrder: visibleCards.map(card => card.id) };
     return model;
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4559,7 +4623,15 @@ export function SceneBoard({
   };
   /** GPU 단계의 읽기 동작 — 화면 좌표 아래 맨 앞 카드(그리는 쌓임과 같은 순서)의 크게 보기·정보. 덧판이 아직 안 떴거나 가려진 카드용. */
   /** 화면 좌표 아래 맨 앞 GPU 카드 — 그리는 쌓임 순서와 같다. covered = 그 카드보다 앞의 카드가 겹친다(덧판을 안 띄우는 카드) */
-  const gpuHitIndex = useMemo(() => buildHitIndex((gpuModel?.cards ?? []).map(box => ({ ...box }))), [gpuModel]);
+  const previousGpuHit = useRef<ReturnType<typeof buildHitIndex> | null>(null);
+  const gpuHitIndex = useMemo(() => {
+    const next = unifiedEnabled ? refreshHitIndex(previousGpuHit.current, gpuModel?.cards ?? [], gpuPositions)
+      : buildHitIndex((gpuModel?.cards ?? []).map(box => ({ ...box })));
+    previousGpuHit.current = next;
+    return next;
+    // Positions are applied below every render; a model refresh must start at those same live positions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gpuModel, unifiedEnabled]);
   updateHitIndex(gpuHitIndex, unifiedEnabled ? hitPositionChanges(gpuHitIndex, gpuPositions) : (gpuModel?.cards ?? []).map(box => {
     const point = gpuPositions?.get(box.id);
     return point ? { ...box, ...point, hitExtras: box.hitExtras?.map(extra => ({ ...extra,

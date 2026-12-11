@@ -42,9 +42,23 @@ export function cardColor(card: SceneCard, listKind: string | null): string {
 
 // ── 연결선 ─────────────────────────────────────────────────────────────────────────
 /** SVG path(M·L·C·Q — sceneEdges의 연결선·무선 짝)를 점 목록으로 편다. */
-export function flattenPath(d: string, segments = 16): number[] {
+export function flattenPath(d: string, segments = 16, tolerance?: number): number[] {
   const tok = d.replace(/,/g, " ").trim().split(/\s+/);
   const pts: number[] = [];
+  const cubic = (ax: number, ay: number, bx: number, by: number, dx: number, dy: number, ex: number, ey: number, depth = 0): void => {
+    const distance = (x: number, y: number) => {
+      const vx = ex - ax, vy = ey - ay, t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy || 1)));
+      return Math.hypot(x - ax - t * vx, y - ay - t * vy);
+    };
+    // Convex-hull distance bounds the curve/chord error; keep at least the legacy subdivision count.
+    // shortcut: depth 12 caps pathological coordinates at 4096 segments; revisit if real scenes reach that limit.
+    if (depth >= 12 || (2 ** depth >= segments && Math.max(distance(bx, by), distance(dx, dy)) <= tolerance!)) { pts.push(ex, ey); return; }
+    const abx = (ax + bx) / 2, aby = (ay + by) / 2, bdx = (bx + dx) / 2, bdy = (by + dy) / 2, dex = (dx + ex) / 2, dey = (dy + ey) / 2;
+    const leftx = (abx + bdx) / 2, lefty = (aby + bdy) / 2, rightx = (bdx + dex) / 2, righty = (bdy + dey) / 2;
+    const mx = (leftx + rightx) / 2, my = (lefty + righty) / 2;
+    cubic(ax, ay, abx, aby, leftx, lefty, mx, my, depth + 1);
+    cubic(mx, my, rightx, righty, dex, dey, ex, ey, depth + 1);
+  };
   let i = 0, cx = 0, cy = 0;
   const num = () => Number(tok[i++]);
   while (i < tok.length) {
@@ -54,14 +68,16 @@ export function flattenPath(d: string, segments = 16): number[] {
       pts.push(cx, cy);
     } else if (cmd === "C") {
       const x1 = num(), y1 = num(), x2 = num(), y2 = num(), x3 = num(), y3 = num();
-      for (let s = 1; s <= segments; s++) {
+      if (tolerance && tolerance > 0) cubic(cx, cy, x1, y1, x2, y2, x3, y3);
+      else for (let s = 1; s <= segments; s++) {
         const t = s / segments, u = 1 - t;
         pts.push(u * u * u * cx + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3, u * u * u * cy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3);
       }
       cx = x3; cy = y3;
     } else if (cmd === "Q") {
       const x1 = num(), y1 = num(), x2 = num(), y2 = num();
-      for (let s = 1; s <= segments; s++) {
+      if (tolerance && tolerance > 0) cubic(cx, cy, cx + (x1 - cx) * 2 / 3, cy + (y1 - cy) * 2 / 3, x2 + (x1 - x2) * 2 / 3, y2 + (y1 - y2) * 2 / 3, x2, y2);
+      else for (let s = 1; s <= segments; s++) {
         const t = s / segments, u = 1 - t;
         pts.push(u * u * cx + 2 * u * t * x1 + t * t * x2, u * u * cy + 2 * u * t * y1 + t * t * y2);
       }
@@ -551,15 +567,15 @@ export function patchGpuSceneCards(model: GpuSceneModel, input: GpuSceneInput, c
   };
 }
 
-type ConnectionInput = Pick<GpuSceneInput, "lines" | "dots">;
+type ConnectionInput = Pick<GpuSceneInput, "lines" | "dots"> & { curveTolerance?: number };
 type Connections = { lines: GpuLine[]; dots: GpuDot[] };
 const connectionSources = new WeakMap<Connections, ConnectionInput>();
 export function buildGpuConnections(input: ConnectionInput, previous?: Connections): Connections {
   const before = previous && connectionSources.get(previous);
   const lines: GpuLine[] = input.lines.map(({ d, cls }, i) => {
-    if (before?.lines[i]?.d === d && before.lines[i].cls === cls) return previous!.lines[i];
+    if (before?.curveTolerance === input.curveTolerance && before?.lines[i]?.d === d && before.lines[i].cls === cls) return previous!.lines[i];
     const st = edgeStyle(cls);
-    return { points: new Float32Array(flattenPath(d)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
+    return { points: new Float32Array(flattenPath(d, 16, input.curveTolerance)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
   });
   const dots: GpuDot[] = input.dots.map((p, i) => before?.dots[i]?.x === p.x && before.dots[i].y === p.y && before.dots[i].cls === p.cls
     ? previous!.dots[i] : ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),

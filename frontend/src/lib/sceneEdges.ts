@@ -254,10 +254,10 @@ export function edgeSourceOrderKey(cards: ReadonlyMap<string, SceneCard>, edges:
     if (card?.kind === "input" && card.channel && cards.get(card.channel)?.kind === "output")
       for (const source of incoming.get(card.channel) ?? []) expand(source, ids);
   };
-  return JSON.stringify([...incoming.values()].filter(ids => ids.length > 1).map(sources => {
+  return JSON.stringify([...incoming.entries()].filter(([, ids]) => ids.length > 1).map(([target, sources]) => {
     const ids = new Set<string>();
     for (const source of sources) expand(source, ids);
-    return [...ids].filter(id => cards.has(id)).sort((a, b) => cards.get(a)!.y - cards.get(b)!.y || cards.get(a)!.x - cards.get(b)!.x);
+    return [target, [...ids].filter(id => cards.has(id)).sort((a, b) => cards.get(a)!.y - cards.get(b)!.y || cards.get(a)!.x - cards.get(b)!.x)];
   }));
 }
 
@@ -1756,7 +1756,7 @@ export interface EdgeGroupBridge {
 }
 export type EdgeLane = "model" | "ref" | "text" | "set";
 export interface EdgeGeometryInput {
-  // Unified only: renew for content, size, ports or transform changes; same key compares endpoint positions.
+  // Unified only: renew for content, measured size, ports or transform changes; same key compares endpoint x/y/w/h.
   cacheKey?: object;
   transformPoint?: (card: SceneCard, point: { x: number; y: number }) => { x: number; y: number };
   edges: readonly SceneEdge[];
@@ -1787,7 +1787,7 @@ export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeome
   const oldBridges = reuse ? new Map(previous!.bridges.map(line => [line.id, line])) : undefined;
   const samePlace = (id: string) => {
     const a = input.cardsById.get(id), b = before?.cardsById.get(id);
-    return !!a && !!b && a.x === b.x && a.y === b.y;
+    return !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
   };
   const transform = input.transformPoint ?? ((_card, point) => point);
   const { cardsById, cardSize, laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, portGap = 24 } = input;

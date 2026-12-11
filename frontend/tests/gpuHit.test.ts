@@ -129,3 +129,16 @@ describe("GPU 공간 색인", () => {
     expect(reads).toBeLessThan(20);
   });
 });
+
+it("U8 model refresh updates one body while retaining spatial buckets and live positions", async () => {
+  const { refreshHitIndex } = await import("../src/features/canvas/gpu/gpuHit");
+  const boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }, { id: "b", x: 400, y: 0, w: 100, h: 100, z: 1 }];
+  const first = buildHitIndex(boxes.map(box => ({ ...box, transparentBody: true })));
+  const next = refreshHitIndex(first, [{ ...boxes[0], h: 180 }, boxes[1]], new Map([["b", { x: 700, y: 0 }]]));
+  expect(next.cells).toBe(first.cells);
+  expect(next.byId.get("b")!.transparentBody).toBeUndefined();
+  expect(hitTop(next, 20, 170)?.id).toBe("a"); expect(hitTop(next, 750, 20)?.id).toBe("b"); expect(hitTop(next, 450, 20)).toBeNull();
+  const extra = refreshHitIndex(next, [{ ...boxes[0], hitExtras: [{ x: -50, y: -50, w: 40, h: 40 }] }, boxes[1]]);
+  expect(hitTop(extra, -30, -30)?.id).toBe("a");
+  expect(refreshHitIndex(extra, boxes.slice(1)).byId.has("a")).toBe(false);
+});

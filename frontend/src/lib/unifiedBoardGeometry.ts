@@ -56,8 +56,19 @@ export function unifiedTargetAt(targets: readonly UnifiedTarget[], x: number, y:
 }
 
 /** GPU가 그리는 꺾은선의 모든 겹친 선을 찾는다. 반지름은 DOM hit-path의 절반이다. */
+const lineBounds = new WeakMap<readonly number[], { l: number; t: number; r: number; b: number }>();
 export function unifiedEdgesAt(lines: readonly { id: string; points: readonly number[] }[], x: number, y: number, radius = 8): string[] {
   return lines.filter(line => {
+    let box = lineBounds.get(line.points);
+    if (!box) {
+      box = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+      for (let i = 0; i < line.points.length; i += 2) {
+        box.l = Math.min(box.l, line.points[i]); box.r = Math.max(box.r, line.points[i]);
+        box.t = Math.min(box.t, line.points[i + 1]); box.b = Math.max(box.b, line.points[i + 1]);
+      }
+      lineBounds.set(line.points, box);
+    }
+    if (x < box.l - radius || x > box.r + radius || y < box.t - radius || y > box.b + radius) return false;
     for (let i = 2; i < line.points.length; i += 2) {
       const ax = line.points[i - 2], ay = line.points[i - 1], dx = line.points[i] - ax, dy = line.points[i + 1] - ay;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
