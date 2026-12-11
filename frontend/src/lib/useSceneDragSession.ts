@@ -21,6 +21,7 @@ export type BeginSceneDrag = (
  *  rebase = 도는 끌기의 onRebase 를 부른다(lib/sceneDragSession) — 씬 동기화가 같은 씬의 값을 갈아 끼운 직후에.
  *  discard = Esc — 도는 끌기의 onDiscard 를 부르고 끝낸다(밀린 걸음은 버린다). 버렸으면 true. */
 export function useSceneDragSession(): {
+  isActive: () => boolean;
   begin: BeginSceneDrag; abort: () => void; settle: () => void; rebase: () => void; discard: () => boolean;
 } {
   const sessionRef = useRef<SceneDragSession<MouseEvent> | null>(null);
@@ -42,6 +43,7 @@ export function useSceneDragSession(): {
   const settle = useCallback(() => sessionRef.current?.settle(), []);
   const rebase = useCallback(() => sessionRef.current?.rebase(), []);
   const discard = useCallback(() => sessionRef.current?.discard() ?? false, []);
+  const isActive = useCallback(() => sessionRef.current?.isActive() ?? false, []);
 
   useEffect(
     () => () => {
@@ -51,5 +53,5 @@ export function useSceneDragSession(): {
     [],
   );
 
-  return { begin, abort, settle, rebase, discard };
+  return { begin, abort, settle, rebase, discard, isActive };
 }

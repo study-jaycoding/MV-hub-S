@@ -32,6 +32,7 @@ const loafSupported = () => typeof PerformanceObserver !== "undefined" && !!Perf
 export type { CameraSource } from "./gpuMode";
 
 export interface GpuBoardProps {
+  contentOffset?: import("../../../lib/sceneViewport").SceneContentOffset;
   resultExportIds?: ReadonlySet<string>;
   erasedIds?: ReadonlySet<string>;
   selectionPreviewRef?: { current: ((cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]) => void) | null };
@@ -42,6 +43,7 @@ export interface GpuBoardProps {
   positions?: ReadonlyMap<string, { x: number; y: number }>;
   geometry?: { groups: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>; lines: GpuSceneModel["lines"]; dots: GpuSceneModel["dots"] };
   bodyMoving?: () => boolean;
+  interacting?: () => boolean;
   /** 덧판이 덮는 카드 — 그 카드의 GPU 그림을 감춘다(덧판이 준비된 같은 프레임) */
   hiddenId: string | null;
   hiddenIds?: ReadonlySet<string>;
@@ -247,7 +249,8 @@ export function GpuBoard(props: GpuBoardProps) {
   const camera = (): GpuCamera => {
     const s = st.current;
     const c = s.shown ?? live.current.cameraSource.getSnapshot();
-    return { z: c.z, x: c.x, y: c.y, dpr: window.devicePixelRatio || 1, width: s.size.width, height: s.size.height };
+    const offset = live.current.contentOffset?.getSnapshot();
+    return { z: c.z, x: c.x + (offset?.x ?? 0) * c.z, y: c.y + (offset?.y ?? 0) * c.z, dpr: window.devicePixelRatio || 1, width: s.size.width, height: s.size.height };
   };
 
   // 모습 자료는 제자리에 두고 판정·가시성은 지금 자리를 본다.
@@ -391,11 +394,11 @@ export function GpuBoard(props: GpuBoardProps) {
     const s = st.current;
     if (!s.renderer) return;
     const { model, hiddenId } = live.current;
-    s.renderer.setScene({
+    const full = s.renderer.setScene({
       cards: model.cards, lines: model.lines, rects: model.rects, dots: model.dots, quads: model.quads,
       gridColor: [0, 0, 0, 0], // 점 격자는 DOM 층 그대로(.scene-grid)
-    });
-    if (live.current.unified && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneUploads = (window.__mvhubUnifiedProbe.sceneUploads ?? 0) + 1;
+    }, live.current.unified);
+    if (full !== false && live.current.unified && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneUploads = (window.__mvhubUnifiedProbe.sceneUploads ?? 0) + 1;
     if (live.current.positions) s.renderer.setPositions(live.current.positions);
     if (live.current.geometry) {
       s.renderer.setGroups(live.current.geometry.groups);
@@ -448,7 +451,7 @@ export function GpuBoard(props: GpuBoardProps) {
     }
     // 조작 중(카메라가 움직인 뒤 150ms 안)에는 굽지 않는다 — 이미 구운 그림을 늘리거나 줄여 그리고, 쉬면 또렷하게 다시 굽는다.
     //  굽기는 프레임 예산(4ms) 안이라도 느린 PC 에서는 그만큼 길어져 움직이는 프레임을 먹었다(11-11 격리 실측: CPU 4배에서 느린 GPU 잠금).
-    const interacting = now - s.lastCameraAt < REST_MS;
+    const interacting = now - s.lastCameraAt < REST_MS || !!p.interacting?.();
     let uploaded = 0, pending = 0, baked = 0;
     if (!interacting) {
       syncAtlas(false);
@@ -589,6 +592,7 @@ export function GpuBoard(props: GpuBoardProps) {
   }, []);
 
   // 카메라 — 바뀔 때마다 한 번 그린다(화면 맞춤이면 마지막으로 그린 카메라에서 같은 시간 동안 미끄러진다)
+  useLayoutEffect(() => props.contentOffset?.subscribe(() => { st.current.dirty = true; drawNow(); }), [props.contentOffset]);
   useEffect(() => {
     return props.cameraSource.subscribe((transitionMs) => {
       const s = st.current;
@@ -599,7 +603,8 @@ export function GpuBoard(props: GpuBoardProps) {
         kick();
         return;
       }
-      if (transitionMs > 0) s.slide = { from: s.drawn ?? props.cameraSource.getSnapshot(), start: now, ms: transitionMs };
+      if (live.current.unified) { s.slide = null; s.shown = null; }
+      else if (transitionMs > 0) s.slide = { from: s.drawn ?? props.cameraSource.getSnapshot(), start: now, ms: transitionMs };
       s.lastCameraAt = now;
       // 머무는 중이던 덧판 예약을 버린다 — 포인터 아래에서 카드가 떠나도 120ms 뒤에 그 카드 덧판이 떴다(Codex 리뷰 2차)
       clearTimeout(s.hover.timer);
@@ -614,6 +619,7 @@ export function GpuBoard(props: GpuBoardProps) {
         clearTimeout(s.lodTimer);
         s.lodTimer = window.setTimeout(() => { s.lowLod = false; s.sceneDirty = true; kick(); }, LOD_SHOW_MS);
       }
+      if (live.current.unified) drawNow();
       kick();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

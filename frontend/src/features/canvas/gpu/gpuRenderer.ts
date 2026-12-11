@@ -26,7 +26,8 @@ export interface GpuScene {
   gridColor?: GpuColor;
 }
 export interface GpuRenderer extends AtlasUploader {
-  setScene(s: GpuScene): void;
+  /** true = 모양/UV 버퍼를 새로 할당했다. unified 확정은 길이가 같으면 변경 칸만 쓴다. */
+  setScene(s: GpuScene, incremental?: boolean): boolean;
   setSelectionPreview(cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]): number;
   setResultExport(ids?: ReadonlySet<string>): number;
   setErasing(ids?: ReadonlySet<string>): number;
@@ -324,6 +325,26 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       }
     }
 
+    const uploadChanged = (buffer: WebGLBuffer, before: Float32Array, next: Float32Array, stride: number) => {
+      g.bindBuffer(g.ARRAY_BUFFER, buffer);
+      if (before.length !== next.length) {
+        g.bufferData(g.ARRAY_BUFFER, next, g.DYNAMIC_DRAW);
+        return [1, next.byteLength];
+      }
+      let start = -1, uploads = 0, bytes = 0;
+      // 이웃한 변경 선분/점만 합친다. 사이의 그대로인 선은 다시 올리지 않는다.
+      for (let at = 0; at <= next.length; at += stride) {
+        let changed = false;
+        for (let i = at; i < Math.min(at + stride, next.length); i++) if (before[i] !== next[i]) { changed = true; break; }
+        if (changed && start < 0) start = at;
+        if (!changed && start >= 0) {
+          g.bufferSubData(g.ARRAY_BUFFER, start * 4, next.subarray(start, at));
+          uploads++; bytes += (at - start) * 4; start = -1;
+        }
+      }
+      return [uploads, bytes];
+    };
+
     const renderer: GpuRenderer = {
       ensurePage(page, width, height = width) {
         if (dead || contextLost) return;
@@ -361,8 +382,14 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const t = textures.get(page);
         if (t) { g.deleteTexture(t.value); textures.delete(page); batchesDirty = true; }
       },
-      setScene(s) {
-        if (dead || contextLost) return;
+      setScene(s, incremental = false) {
+        if (dead || contextLost) return false;
+        if (incremental) {
+          renderer.setSelectionPreview(null, null, []);
+          renderer.setHovered(null);
+          renderer.setHidden(null);
+        }
+        const oldShapes = shapes, oldData = shapeData, oldUvs = uvs;
         previewRanges = null; previewValues.clear(); previewCards = new Map(s.cards.map(card => [card.id, card]));
         previewGroups = new Map(s.rects.filter(rect => rect.group).map(rect => [rect.group!, rect]));
         const data: number[] = [];
@@ -410,17 +437,31 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           }));
         }));
         uvs = new Float32Array(shapes.length * 5);
+        if (incremental) shapes.forEach((shape, i) => {
+          const old = oldShapes[i];
+          if (old && old.id === shape.id) {
+            shape.page = old.page; shape.region = old.region;
+            uvs.set(oldUvs.subarray(i * 5, i * 5 + 5), i * 5);
+          }
+        });
         shapeData = new Float32Array(data);
         shapeOrigins = shapeData.slice();
         hiddenIds = new Set();
         batchesDirty = true;
-        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
-        g.bufferData(g.ARRAY_BUFFER, shapeData, g.DYNAMIC_DRAW);
-        g.bindBuffer(g.ARRAY_BUFFER, uvBuffer);
-        g.bufferData(g.ARRAY_BUFFER, uvs, g.DYNAMIC_DRAW);
-        lineData = new Float32Array(); dotData = new Float32Array();
+        const full = !incremental || oldData.length !== shapeData.length;
+        if (incremental) {
+          uploadChanged(shapeBuffer, oldData, shapeData, 16);
+          uploadChanged(uvBuffer, oldUvs, uvs, 5);
+        } else {
+          g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
+          g.bufferData(g.ARRAY_BUFFER, shapeData, g.DYNAMIC_DRAW);
+          g.bindBuffer(g.ARRAY_BUFFER, uvBuffer);
+          g.bufferData(g.ARRAY_BUFFER, uvs, g.DYNAMIC_DRAW);
+          lineData = new Float32Array(); dotData = new Float32Array();
+        }
         renderer.setConnections(s.lines, s.dots);
         gridColor = s.gridColor ?? [1, 1, 1, 0.11];
+        return full;
       },
       setGroups(boxes) {
         if (dead || contextLost) return 0;
@@ -466,25 +507,6 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const nextDots = new Float32Array(dots.flatMap(d => [d.x - d.r - 1, d.y - d.r - 1, d.r * 2 + 2, d.r * 2 + 2,
           d.r + 1, 2, Number(!!d.hideLow) + (d.dim ? 2 : 0), 0, ...d.fill, ...d.border]));
         dotCount = dots.length;
-        const uploadChanged = (buffer: WebGLBuffer, before: Float32Array, next: Float32Array, stride: number) => {
-          g.bindBuffer(g.ARRAY_BUFFER, buffer);
-          if (before.length !== next.length) {
-            g.bufferData(g.ARRAY_BUFFER, next, g.DYNAMIC_DRAW);
-            return [1, next.byteLength];
-          }
-          let start = -1, uploads = 0, bytes = 0;
-          // 이웃한 변경 선분/점만 합친다. 사이의 그대로인 선은 다시 올리지 않는다.
-          for (let at = 0; at <= next.length; at += stride) {
-            let changed = false;
-            for (let i = at; i < Math.min(at + stride, next.length); i++) if (before[i] !== next[i]) { changed = true; break; }
-            if (changed && start < 0) start = at;
-            if (!changed && start >= 0) {
-              g.bufferSubData(g.ARRAY_BUFFER, start * 4, next.subarray(start, at));
-              uploads++; bytes += (at - start) * 4; start = -1;
-            }
-          }
-          return [uploads, bytes];
-        };
         [counts.lineUploads, counts.lineUploadBytes] = uploadChanged(lineBuffer, lineData, nextLines, 6 * 13);
         [counts.dotUploads, counts.dotUploadBytes] = uploadChanged(dotBuffer, dotData, nextDots, 16);
         lineData = nextLines; dotData = nextDots;

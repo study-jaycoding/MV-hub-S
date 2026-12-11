@@ -13,15 +13,15 @@ let renderTick = 0;
 let frameId = 0;
 const frames = new Map<number, FrameRequestCallback>();
 
-function Host({ sceneId, z }: { sceneId: string; z: number; tick?: number }) {
-  api = useSceneViewport({ sceneId, camera: { z, x: 0, y: 0 }, cullingEnabled: false });
+function Host({ sceneId, z, shared = false }: { sceneId: string; z: number; tick?: number; shared?: boolean }) {
+  api = useSceneViewport({ sceneId, camera: { z, x: 0, y: 0 }, cullingEnabled: false, sharedCamera: () => shared });
   return <div ref={api.scrollRef}><div ref={api.gridRef} /><div ref={api.canvasRef} /></div>;
 }
 const canvas = () => api.canvasRef.current!;
 const wc = () => canvas().style.willChange;
 const wheel = (deltaY: number) =>
   act(() => { api.scrollRef.current!.dispatchEvent(new WheelEvent("wheel", { deltaY, clientX: 500, clientY: 300, bubbles: true, cancelable: true })); });
-const show = (props: { sceneId: string; z: number }) => act(() => { root.render(<Host {...props} tick={(renderTick += 1)} />); });
+const show = (props: { sceneId: string; z: number; shared?: boolean }) => act(() => { root.render(<Host {...props} tick={(renderTick += 1)} />); });
 const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const runFrame = () => act(() => {
   const due = [...frames.values()];
@@ -47,6 +47,53 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("U2 맞춤 보간·휠·내용 이동은 DOM/GPU/입력에 같은 표시 카메라를 공급한다", async () => {
+  await show({ sceneId: "s", z: .5, shared: true });
+  const notifications: number[] = [];
+  const off = api.cameraSource.subscribe(ms => notifications.push(ms));
+  await act(() => api.frameRects([{ x: 1000, y: 500, w: 200, h: 100 }], 1));
+  const goal = api.getCamera();
+  expect(api.cameraSource.getSnapshot()).toEqual({ x: 0, y: 0, z: .5 });
+  await wait(125); await runFrame();
+  const shown = api.cameraSource.getSnapshot();
+  expect(shown).not.toEqual(goal); expect(shown.z).toBeCloseTo(.75);
+  expect(canvas().style.transform).toBe(`translate(${shown.x}px, ${shown.y}px) scale(${shown.z})`);
+  expect(api.toCanvas(300, 200)).toEqual({ x: (300 - shown.x) / shown.z, y: (200 - shown.y) / shown.z });
+  const grid = api.gridRef.current!.style.transform;
+  await act(() => api.contentOffset.set(110, 66));
+  expect(canvas().style.translate).toBe(`${110 * shown.z}px ${66 * shown.z}px`);
+  expect(api.gridRef.current!.style.transform).toBe(grid);
+  await wheel(-100);
+  const after = api.cameraSource.getSnapshot();
+  expect(after.z).toBeCloseTo(shown.z * 1.1);
+  await wait(300); await runFrame();
+  expect(api.cameraSource.getSnapshot()).toEqual(after);
+  expect(notifications.every(ms => ms <= 0)).toBe(true);
+  off();
+});
+
+it.each(["pan", "scroll", "navigate"])("U2 맞춤 보간 중 %s 입력은 표시 배율에서 이어지고 옛 보간이 덮지 않는다", async kind => {
+  await show({ sceneId: "s", z: .5, shared: true });
+  await act(() => api.frameRects([{ x: 1000, y: 500, w: 200, h: 100 }], 1));
+  await wait(125); await runFrame();
+  const shown = api.cameraSource.getSnapshot();
+  if (kind === "pan") {
+    let move!: (event: MouseEvent) => void, up!: (event: MouseEvent) => void;
+    await act(() => { api.beginPan({ button: 1, clientX: 100, clientY: 100, preventDefault() {} }, (m, u) => { move = m; up = u; });
+      move(new MouseEvent("mousemove", { clientX: 120, clientY: 110 })); up(new MouseEvent("mouseup")); });
+    expect(api.cameraSource.getSnapshot()).toEqual({ x: shown.x + 20, y: shown.y + 10, z: shown.z });
+  } else if (kind === "scroll") {
+    await act(() => { api.scrollRef.current!.scrollLeft = 30; api.scrollRef.current!.scrollTop = 20; api.scrollRef.current!.dispatchEvent(new Event("scroll")); });
+    expect(api.cameraSource.getSnapshot()).toEqual({ x: shown.x - 30, y: shown.y - 20, z: shown.z });
+  } else {
+    await act(() => api.navigateTo(0, 0, false));
+    expect(api.cameraSource.getSnapshot()).toEqual({ x: 500, y: 300, z: shown.z });
+  }
+  const after = api.cameraSource.getSnapshot();
+  await wait(300); await runFrame();
+  expect(api.cameraSource.getSnapshot()).toEqual(after);
 });
 
 it("배율이 쉬면 두 프레임만 will-change 를 떼었다 붙이고, 처음 연 배율은 건드리지 않는다", async () => {

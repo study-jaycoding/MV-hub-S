@@ -118,6 +118,10 @@ export interface GpuSceneGroup { id: string; x: number; y: number; w: number; h:
 /** 스포트라이트(Jay 2026-12-03 시안 A) — 맞는 카드는 그 자리에서 1.35배·위로 3px(scene.css .scene-card.spot-hit 와 같은 값) */
 export const SPOT_SCALE = 1.35;
 export const SPOT_LIFT = 3;
+export function spotlightPoint(box: { x: number; y: number; w: number; h: number }, point: { x: number; y: number }) {
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  return { x: cx + (point.x - cx) * SPOT_SCALE, y: cy + (point.y - cy) * SPOT_SCALE - SPOT_LIFT };
+}
 export interface GpuSceneSpot { color: string | null; hit: ReadonlySet<string> }
 /** 카드 몸통 그리기(lib/boardCanvasDraw) — SceneBoard 가 넘긴다. 여기서 값으로 import 하면 canvas api 를 쓰는 lib 모듈(sceneBackup 등)이
  *  무거운 그리기 모듈까지 불러와 첫 import 가 1.1→1.7초로 늘었다(11-11 실측, 공책 시험이 전체 시험에서 시간 초과) */
@@ -506,9 +510,8 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
           for (const [grow, dy, a] of [[-2, 6, 0.35], [4, 8, 0.2], [10, 10, 0.12]] as const)
             rects.push({ x: card.x - grow, y: card.y + dy, w: w + grow * 2, h: h + grow, radius: 12 + grow, fill: [0, 0, 0, a], border: [0, 0, 0, 0], borderWidth: 0, owner, under: true });
         }
-        const cx = card.x + w / 2, cy = card.y + h / 2;
         const lift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T =>
-          ({ ...b, x: cx + (b.x - cx) * SPOT_SCALE, y: cy + (b.y - cy) * SPOT_SCALE - SPOT_LIFT, w: b.w * SPOT_SCALE, h: b.h * SPOT_SCALE });
+          ({ ...b, ...spotlightPoint({ ...card, w, h }, b), w: b.w * SPOT_SCALE, h: b.h * SPOT_SCALE });
         if (inst.hitExtras) inst.hitExtras = inst.hitExtras.map(lift);
         Object.assign(inst, lift(inst), { radius: inst.radius * SPOT_SCALE, borderWidth: inst.borderWidth * SPOT_SCALE, hitScale: SPOT_SCALE });
         for (let i = own.rects; i < rects.length; i++) rects[i] = { ...lift(rects[i]), radius: rects[i].radius * SPOT_SCALE, borderWidth: rects[i].borderWidth * SPOT_SCALE };

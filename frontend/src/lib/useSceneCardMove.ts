@@ -10,6 +10,7 @@ import {
   type SceneGroup,
 } from "./scenes";
 import type { BeginSceneDrag } from "./useSceneDragSession";
+import type { SceneContentOffset } from "./sceneViewport";
 
 let resultNativeDragActive = false;
 export const isResultNativeDragActive = () => resultNativeDragActive;
@@ -137,6 +138,7 @@ export function startSceneResultDrag(native: SceneNativeResultDrag, drag: NonNul
 }
 
 interface UseSceneCardMoveOptions {
+  contentOffset?: SceneContentOffset;
   nativeResultDrag?: SceneNativeResultDrag;
   canvasRef: { readonly current: HTMLDivElement | null };
   layerMoveRef: MutableRefObject<SceneLayerMove | null>;
@@ -206,6 +208,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     // 잡은 자리의 캔버스 좌표 — 끈 거리를 화면 px ÷ 지금 줌으로 재면, 끄는 중 휠로 줌을 바꿨을 때 잡은 자리가 마우스에서 어긋났다
     //  (2026-10-10 격리 실측: (38,29)px). 누른 순간의 캔버스 좌표와 지금 마우스의 캔버스 좌표의 차로 잰다.
     const startCanvas = current.toCanvas(start.x, start.y);
+    let lastMove: MouseEvent | null = null;
+    let lastPoint = startCanvas;
     let moved = false;
 
     const selected = current.selectedRef.current;
@@ -273,7 +277,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const canvas = current.canvasRef.current;
     const wholeBoard =
       !!canvas &&
-      !current.scrollRef.current?.hasAttribute("data-unified-board") &&
+      (!!current.contentOffset || !current.scrollRef.current?.hasAttribute("data-unified-board")) &&
       liveTargets.size > 1 &&
       current.cardsRef.current.every((card) => !!origins[card.id]) &&
       current.groupsRef.current.every((group) => !group.rect || movingRects.has(group.id));
@@ -289,7 +293,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
       const lagX = want.x - shown.x;
       const lagY = want.y - shown.y;
-      canvas.style.translate = lagX || lagY ? `${lagX * scale}px ${lagY * scale}px` : "";
+      if (current.contentOffset) current.contentOffset.set(lagX, lagY);
+      else canvas.style.translate = lagX || lagY ? `${lagX * scale}px ${lagY * scale}px` : "";
     };
     const syncLayer = () => {
       // 쥔 카드 하나로 잰다(전부 같은 만큼 간다) — 기준 카드가 사라졌으면(밖에서 지워짐) 남은 카드로. 전엔 기준 카드만 봐서, 그것만
@@ -302,6 +307,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       else paintLayer();
     };
     const endLayer = () => {
+      current.contentOffset?.set(0, 0);
       if (canvas) {
         canvas.style.translate = "";
         canvas.toggleAttribute("data-layer-move", false);
@@ -394,6 +400,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
 
       const point = latest.toCanvas(moveEvent.clientX, moveEvent.clientY);
+      lastMove = moveEvent; lastPoint = point;
       const dragged = { x: point.x - startCanvas.x, y: point.y - startCanvas.y };
       if (wholeBoard) {
         rawWant = dragged;
@@ -461,6 +468,10 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     };
 
     const up = () => {
+      if (current.contentOffset && lastMove) {
+        const point = optionsRef.current.toCanvas(lastMove.clientX, lastMove.clientY);
+        if (point.x !== lastPoint.x || point.y !== lastPoint.y) move(lastMove);
+      }
       cleanupDrag(true);
       const latest = optionsRef.current;
       if (relocated) {

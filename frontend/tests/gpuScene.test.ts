@@ -20,6 +20,15 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it("U2 2000장 중 내용 한 장 확정은 그 카드의 굽기 키만 바꾼다", () => {
+  const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text(`c${i}`, i * 300), w: 260, h: 120 }));
+  const original = buildGpuScene(input({ cards }));
+  const nextCards = cards.map((entry, i) => i === 999 ? { ...entry, card: { ...entry.card, text: "edited" } } : entry);
+  const next = buildGpuScene(input({ cards: nextCards }));
+  const keys = new Map(original.requests.map(request => [request.id, request.key]));
+  expect(next.requests.filter(request => request.key !== keys.get(request.id)).map(request => request.id)).toEqual(["c999"]);
+});
+
 it.each(["head", "stroke", "transparent"])("테두리 없는 %s는 선택 미리보기에도 몸통 테두리가 없다", kind => {
   const card = { ...text("a", 0), kind: kind === "transparent" ? "text" : kind } as SceneCard;
   const opts = input({ cards: [{ card, w: 200, h: 120 }], boardDraw: { ...boardDraw, build: () => ({

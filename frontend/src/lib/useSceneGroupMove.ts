@@ -17,6 +17,7 @@ import type { BeginSceneDrag } from "./useSceneDragSession";
 import { endSceneDragPointer, holdSceneDragPointer } from "./useSceneCardMove";
 
 interface UseSceneGroupMoveOptions {
+  reprojectOnDrop?: boolean;
   cardsRef: { readonly current: SceneCard[] };
   groupsRef: { readonly current: SceneGroup[] };
   selectedGroupIdsRef: MutableRefObject<Set<string>>;
@@ -101,7 +102,9 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     let relocated = false;
     let handle: CanvasMoveHandle;
 
+    let lastMove: MouseEvent | null = null;
     const move = (moveEvent: MouseEvent) => {
+      lastMove = moveEvent;
       if (
         !moved &&
         Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4
@@ -149,6 +152,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     };
 
     const up = () => {
+      if (current.reprojectOnDrop && lastMove) move(lastMove);
       cleanupDrag(true);
       const latest = optionsRef.current;
       if (relocated) {

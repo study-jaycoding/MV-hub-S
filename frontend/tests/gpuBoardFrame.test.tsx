@@ -9,17 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
 import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
+import { createSceneContentOffset } from "../src/lib/sceneViewport";
 import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
-  notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
+  notReady: new Set<string>(), camera: vi.fn(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
   setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setErasing: vi.fn(() => 1), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
     setErasing: fx.setErasing, setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
-    draw() { fx.draws++; },
+    draw(camera: unknown) { fx.draws++; fx.camera(camera); },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
     destroy() { fx.destroyed++; },
@@ -96,6 +97,32 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
   return boardRef;
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
+
+it("U2 내용 이동·표시 카메라는 즉시 같은 프레임에 그리며 끌기 중 굽기·모습 업로드 0", async () => {
+  const offset = createSceneContentOffset(), ref = createRef<HTMLDivElement>(), before = { ...cam };
+  let held = false;
+  Object.assign(cam, { x: 10, y: 20, z: .75 });
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} hiddenId={null} unified
+    contentOffset={offset} interacting={() => held} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  try {
+    await frameAt(2000);
+    fx.tick.mockClear(); fx.setScene.mockClear(); fx.upload.mockClear(); fx.setPositions.mockClear();
+    held = true;
+    for (const x of [22, 44, 66]) {
+      act(() => offset.set(x, 110));
+      expect(fx.camera.mock.calls.at(-1)![0]).toMatchObject({ x: cam.x + x * cam.z, y: cam.y + 110 * cam.z, z: cam.z });
+      await frameAt(now + 200);
+    }
+    Object.assign(cam, { x: 100, y: 50, z: .8 });
+    act(() => listeners.forEach(listener => listener(0)));
+    expect(fx.camera.mock.calls.at(-1)![0]).toMatchObject({ x: 100 + 66 * .8, y: 50 + 110 * .8, z: .8 });
+    expect(fx.tick).not.toHaveBeenCalled(); expect(fx.setScene).not.toHaveBeenCalled();
+    expect(fx.upload).not.toHaveBeenCalled(); expect(fx.setPositions).not.toHaveBeenCalled();
+    act(() => offset.set(0, 0)); held = false;
+    await frameAt(now + 300);
+    expect(fx.tick).toHaveBeenCalled();
+  } finally { Object.assign(cam, before); }
+});
 
 it.each([1, 1.25, 1.5, 2])("축소 중에는 굽지 않고 쉰 뒤 하한 적용 전 화면 배율(51.3%% × 기기 배율 %s)을 넘긴다", async dpr => {
   vi.stubGlobal("devicePixelRatio", dpr);

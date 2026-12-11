@@ -1735,6 +1735,7 @@ export interface EdgeGroupBridge {
 }
 export type EdgeLane = "model" | "ref" | "text" | "set";
 export interface EdgeGeometryInput {
+  transformPoint?: (card: SceneCard, point: { x: number; y: number }) => { x: number; y: number };
   edges: readonly SceneEdge[];
   cardsById: ReadonlyMap<string, SceneCard>;
   cardSize: (card: SceneCard) => { w: number; h: number };
@@ -1756,6 +1757,7 @@ export interface EdgeGeometry {
 }
 
 export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
+  const transform = input.transformPoint ?? ((_card, point) => point);
   const { cardsById, cardSize, laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, portGap = 24 } = input;
   const edges: EdgeGeometryLine[] = [];
   const boundCounts = new Map<string, number>();
@@ -1770,13 +1772,13 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
     const lane: EdgeLane = role === "model" ? "model" : role === "text" ? "text" : role === "set" ? "set" : "ref";
     const laned = b.kind === "generation" || b.kind === "comfy";
     const as = cardSize(a), bs = cardSize(b);
-    const x1 = Math.round(a.x + as.w + portGap), y1 = Math.round(a.y + as.h / 2);
+    const { x: x1, y: y1 } = transform(a, { x: Math.round(a.x + as.w + portGap), y: Math.round(a.y + as.h / 2) });
     const bound = b.kind === "comfy" && comfyBound(b.comfyCfg);
     const inputKey = role === "set" ? COMFY_SET_PLACEHOLDER : e.comfyInput ?? "";
     const metadata = input.comfyMetadata?.(b.comfyCfg?.content);
     const port = bound ? comfyInputPorts(b.comfyCfg, metadata).find(item => item.key === inputKey) : undefined;
     const invalid = bound && (!port || port.enabled === false);
-    const x2 = Math.round(b.x - portGap), y2 = Math.round(b.y + bs.h * 0.5 + (bound || (b.kind === "comfy" && lane === "set") ? comfyPortDelta(b, inputKey, metadata) : laned ? laneDelta(lane, b) : 0));
+    const { x: x2, y: y2 } = transform(b, { x: Math.round(b.x - portGap), y: Math.round(b.y + bs.h * 0.5 + (bound || (b.kind === "comfy" && lane === "set") ? comfyPortDelta(b, inputKey, metadata) : laned ? laneDelta(lane, b) : 0)) });
     const fanList = laned ? inEdgesLaned.get(b.id + ":" + lane) : inEdges.get(b.id);
     const m1 = (outEdges.get(a.id)?.length ?? 0) > 1, m2 = bound
       ? (boundCounts.get(JSON.stringify([b.id, inputKey])) || 0) > 1 : (fanList?.length ?? 0) > 1;
@@ -1789,7 +1791,8 @@ export function buildEdgeGeometry(input: EdgeGeometryInput): EdgeGeometry {
     const a = cardsById.get(e.from), b = cardsById.get(e.to);
     if (!a || !b) continue;
     const as = cardSize(a), bs = cardSize(b);
-    bridges.push({ id: e.id, from: e.from, to: e.to, d: edgePathXY(a.x + as.w, a.y + as.h / 2, b.x, b.y + bs.h / 2) });
+    const p = transform(a, { x: a.x + as.w, y: a.y + as.h / 2 }), q = transform(b, { x: b.x, y: b.y + bs.h / 2 });
+    bridges.push({ id: e.id, from: e.from, to: e.to, d: edgePathXY(p.x, p.y, q.x, q.y) });
   }
   return { edges, bridges,
     groupBridges: (input.groupBridges ?? []).map((gb) => ({ ...gb, d: edgePathXY(gb.a.x, gb.a.y, gb.b.x, gb.b.y) })),

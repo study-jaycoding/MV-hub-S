@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { BeginSceneDrag } from "./useSceneDragSession";
 import {
   centerSceneCamera,
+  createSceneContentOffset,
   clampSceneZoom,
   clientToScenePoint,
   frameSceneRects,
@@ -45,6 +46,7 @@ interface ScenePanStartEvent {
 }
 
 interface UseSceneViewportOptions<O> {
+  sharedCamera?: () => boolean;
   sceneId: string;
   camera?: SceneCamera;
   /** 카메라 기록 — 마지막 조작 뒤 CAMERA_IDLE_SAVE_MS 쉬었을 때·떠날 때(leaveCamera) 한 번. owner = 그 카메라를 잴 때 설치돼 있던 대상.
@@ -93,6 +95,7 @@ export function useSceneViewport<O = string>({
   isInteracting,
   pageJumpRef,
   pageJumpValid,
+  sharedCamera,
 }: UseSceneViewportOptions<O>) {
   const initialCamera = normalizedCamera(camera);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -100,6 +103,10 @@ export function useSceneViewport<O = string>({
   const gridRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(initialCamera.z);
   const panRef = useRef({ x: initialCamera.x, y: initialCamera.y });
+  const sharedRef = useRef(sharedCamera); sharedRef.current = sharedCamera;
+  const displayRef = useRef<SceneCamera | null>(null);
+  const glideRef = useRef<{ from: SceneCamera; to: SceneCamera; start: number; raf: number } | null>(null);
+  const contentOffset = useMemo(createSceneContentOffset, []);
   const minimapUpdateRef = useRef<((slide?: boolean) => void) | null>(null);
   // 캔버스 transform 에 지금 들어 있는 팬 — 가운데 버튼으로 끄는 동안은 여기서부터 translate 로만 민다(slidePan)
   const shownPanRef = useRef({ x: initialCamera.x, y: initialCamera.y });
@@ -157,22 +164,34 @@ export function useSceneViewport<O = string>({
     (): SceneCamera => ({ z: zoomRef.current, x: panRef.current.x, y: panRef.current.y }),
     [],
   );
+  const getDisplayCamera = useCallback(() => displayRef.current ?? getCamera(), [getCamera]);
+  const paintContentOffset = useCallback(() => {
+    const offset = contentOffset.getSnapshot(), canvas = canvasRef.current;
+    if (canvas) canvas.style.translate = offset.x || offset.y ? `${offset.x * getDisplayCamera().z}px ${offset.y * getDisplayCamera().z}px` : "";
+  }, [contentOffset, getDisplayCamera]);
+  useLayoutEffect(() => contentOffset.subscribe(paintContentOffset), [contentOffset, paintContentOffset]);
+  const stopGlide = useCallback(() => {
+    if (glideRef.current) cancelAnimationFrame(glideRef.current.raf);
+    glideRef.current = null; displayRef.current = null;
+  }, []);
+  useEffect(() => () => { stopGlide(); contentOffset.set(0, 0); }, [sceneId, stopGlide, contentOffset]);
 
   // 마지막으로 알린 카메라 — 렌더마다 다시 적용하는 길(아래 useLayoutEffect)도 여기를 지난다. 그대로면 알리지 않는다:
   //  알리면 GPU 판이 그때마다 '조작 중'으로 보고 굽기를 멈추고, 무거운 React 렌더 프레임을 느린 GPU 로 셌다(11-11 리뷰·CPU 4배 잠금).
   const notifiedCameraRef = useRef<SceneCamera | null>(null);
   const notifyCamera = useCallback((transitionMs: number, force = false) => {
-    const c = getCamera();
+    const c = getDisplayCamera();
     const n = notifiedCameraRef.current;
     if (!force && !transitionMs && n && n.x === c.x && n.y === c.y && n.z === c.z) return;
     notifiedCameraRef.current = c;
     for (const listener of cameraListenersRef.current) listener(transitionMs);
-  }, [getCamera]);
+  }, [getDisplayCamera]);
 
   const replaceCamera = useCallback((next: SceneCamera) => {
+    stopGlide();
     zoomRef.current = next.z;
     panRef.current = { x: next.x, y: next.y };
-  }, []);
+  }, [stopGlide]);
 
   // 대기를 접수에 넘긴다. leaving = 떠남(결과와 무관하게 대기를 지운다). 유휴 타이머의 거절은 같은 owner 일 때만 대기를 남기고 다시 걸지 않는다 —
   //  다음 조작·떠남에서 한 번 더(쓰기 권한 없는 창에서 시도 고리가 돌지 않게).
@@ -226,8 +245,8 @@ export function useSceneViewport<O = string>({
       if (!viewport) return null;
       size = { width: viewport.width, height: viewport.height };
     }
-    return sceneViewRect(getCamera(), size);
-  }, [getCamera]);
+    return sceneViewRect(sharedRef.current?.() ? getDisplayCamera() : getCamera(), size);
+  }, [getCamera, getDisplayCamera]);
   const publishLive = useCallback((view: SceneViewRect) => {
     liveViewRef.current = view;
     for (const listener of liveListenersRef.current) listener();
@@ -362,7 +381,7 @@ export function useSceneViewport<O = string>({
   }, []);
 
   const applyTransform = useCallback(() => {
-    const current = getCamera();
+    const current = getDisplayCamera();
     const pct = Math.round(current.z * 100);
     setSceneZoomPct(pct); // 툴바 % — 반올림 % 가 바뀔 때만 알린다
     const canvas = canvasRef.current;
@@ -420,9 +439,10 @@ export function useSceneViewport<O = string>({
       }
     }
     minimapUpdateRef.current?.();
+    if (sharedRef.current?.()) paintContentOffset();
     scheduleCull();
     notifyCamera(cameraTransitionRef.current);
-  }, [getCamera, gridSize, scheduleCull, notifyCamera, reraster]);
+  }, [getDisplayCamera, gridSize, scheduleCull, notifyCamera, reraster, paintContentOffset]);
 
   // 가운데 버튼으로 끄는 한 걸음 — 화면 전체 레이어를 다시 합치지 않고 합성기만으로 민다. 걸음마다 transform 을 바꾸면 크롬이 그때마다
   //  레이어를 다시 합쳐(Layerize) 느린 PC 에서 끊겼다(2026-11-10 격리 실측, CPU 4배·400장 60걸음: 1.3~1.9초 → 주입 0.24~0.34초).
@@ -491,10 +511,10 @@ export function useSceneViewport<O = string>({
         clientY,
         viewport.left,
         viewport.top,
-        getCamera(),
+        sharedRef.current?.() ? getDisplayCamera() : getCamera(),
       );
     },
-    [getCamera],
+    [getCamera, getDisplayCamera],
   );
 
   const navigateTo = useCallback(
@@ -503,7 +523,7 @@ export function useSceneViewport<O = string>({
       if (!viewport) return;
       replaceCamera(
         centerSceneCamera(
-          getCamera(),
+          sharedRef.current?.() ? getDisplayCamera() : getCamera(),
           { width: viewport.width, height: viewport.height },
           worldX,
           worldY,
@@ -512,7 +532,7 @@ export function useSceneViewport<O = string>({
       applyTransform();
       if (commit) markCameraDirty();
     },
-    [applyTransform, getCamera, markCameraDirty, replaceCamera],
+    [applyTransform, getCamera, getDisplayCamera, markCameraDirty, replaceCamera],
   );
 
   // 맞춤·퀵마크가 쓰는 보드 영역 — 하단 프롬프트 도크가 보드를 덮은 만큼은 뺀다: 안 빼면 보드 한가운데에 맞춘 카드의 아래쪽이 프롬프트 뒤에 놓인다.
@@ -542,7 +562,25 @@ export function useSceneViewport<O = string>({
         applyTransform();
         if (canvas) void getComputedStyle(canvas).transform;
       }
+      const from = getDisplayCamera();
       replaceCamera(next);
+
+      if (sharedRef.current?.()) {
+        if (canvasRef.current) canvasRef.current.style.transition = "";
+        const glide = { from, to: next, start: performance.now(), raf: 0 };
+        glideRef.current = glide; displayRef.current = from;
+        const step = () => {
+          if (glideRef.current !== glide) return;
+          const k = Math.max(0, Math.min(1, (performance.now() - glide.start) / FRAME_TRANSITION_MS));
+          const e = k * k * (3 - 2 * k);
+          displayRef.current = { x: from.x + (next.x - from.x) * e, y: from.y + (next.y - from.y) * e, z: from.z + (next.z - from.z) * e };
+          if (k === 1) { glideRef.current = null; displayRef.current = null; }
+          applyTransform();
+          if (k < 1) glide.raf = requestAnimationFrame(step);
+        };
+        applyTransform(); glide.raf = requestAnimationFrame(step); markCameraDirty();
+        return;
+      }
 
       const canvas = canvasRef.current;
       if (canvas) {
@@ -560,7 +598,7 @@ export function useSceneViewport<O = string>({
       cameraTransitionRef.current = 0;
       markCameraDirty();
     },
-    [applyTransform, cancelSettle, markCameraDirty, replaceCamera],
+    [applyTransform, cancelSettle, getDisplayCamera, markCameraDirty, replaceCamera],
   );
 
   const frameRects = useCallback(
@@ -594,7 +632,7 @@ export function useSceneViewport<O = string>({
       const viewport = scrollRef.current?.getBoundingClientRect();
       if (!viewport) return;
       const next = zoomSceneCameraAt(
-        getCamera(),
+        sharedRef.current?.() ? getDisplayCamera() : getCamera(),
         viewport.width / 2,
         viewport.height / 2,
         dir > 0 ? -1 : 1, // deltaY<0 = 확대
@@ -605,7 +643,7 @@ export function useSceneViewport<O = string>({
       applyTransform();
       markCameraDirty();
     },
-    [applyTransform, cancelSettle, getCamera, markCameraDirty, replaceCamera],
+    [applyTransform, cancelSettle, getCamera, getDisplayCamera, markCameraDirty, replaceCamera],
   );
 
   const beginPan = useCallback(
@@ -629,10 +667,11 @@ export function useSceneViewport<O = string>({
         //  덮지 않게. 시작 카메라 + 끈 거리로 다시 셈하면 그 변화만큼 화면이 되튀었다(Codex 묶음 리뷰 P2·P3, 2026-11-10).
         const dx = moveEvent.clientX - lastX;
         const dy = moveEvent.clientY - lastY;
-        const next = panSceneCamera(getCamera(), dx, dy);
+        const next = panSceneCamera(sharedRef.current?.() ? getDisplayCamera() : getCamera(), dx, dy);
         lastX = moveEvent.clientX;
         lastY = moveEvent.clientY;
-        panRef.current = { x: next.x, y: next.y };
+        if (sharedRef.current?.()) replaceCamera(next);
+        else panRef.current = { x: next.x, y: next.y };
         slidePan();
         if (dx || dy) markCameraDirty(); // 표시만 — 팬 중이라 타이머는 놓을 때 건다
       };
@@ -656,7 +695,7 @@ export function useSceneViewport<O = string>({
       cameraSaveTimerRef.current = undefined;
       return true;
     },
-    [applyTransform, armCameraSave, cancelSettle, getCamera, markCameraDirty, slidePan],
+    [applyTransform, armCameraSave, cancelSettle, getCamera, getDisplayCamera, replaceCamera, markCameraDirty, slidePan],
   );
 
   useEffect(() => {
@@ -683,7 +722,7 @@ export function useSceneViewport<O = string>({
       event.preventDefault();
       const viewport = board.getBoundingClientRect();
       const next = zoomSceneCameraAt(
-        getCamera(),
+        sharedRef.current?.() ? getDisplayCamera() : getCamera(),
         event.clientX - viewport.left,
         event.clientY - viewport.top,
         event.deltaY,
@@ -695,7 +734,7 @@ export function useSceneViewport<O = string>({
     };
     board.addEventListener("wheel", onWheel, { passive: false });
     return () => board.removeEventListener("wheel", onWheel);
-  }, [applyTransform, getCamera, markCameraDirty, replaceCamera]);
+  }, [applyTransform, getCamera, getDisplayCamera, markCameraDirty, replaceCamera]);
 
   // 보드는 overflow:hidden 이라 손으로는 안 굴러가지만 브라우저는 초점·캐럿을 보이려고 스스로 스크롤한다(화면 아래쪽 글 카드에서 줄을 칠 때 등).
   //  toCanvas 는 그 스크롤을 빼지 않아 붙여넣기·새 노드가 그만큼 위에 놓였다(2026-11-10 격리 실측 121px). 스크롤 양을 팬으로 옮기고 0 으로 되돌린다 —
@@ -709,13 +748,14 @@ export function useSceneViewport<O = string>({
       if (!dx && !dy) return;
       board.scrollLeft = 0;
       board.scrollTop = 0;
-      panRef.current = { x: panRef.current.x - dx, y: panRef.current.y - dy };
+      if (sharedRef.current?.()) { const shown = getDisplayCamera(); replaceCamera({ ...shown, x: shown.x - dx, y: shown.y - dy }); }
+      else panRef.current = { x: panRef.current.x - dx, y: panRef.current.y - dy };
       applyTransform();
       markCameraDirty();
     };
     board.addEventListener("scroll", onScroll);
     return () => board.removeEventListener("scroll", onScroll);
-  }, [applyTransform, markCameraDirty]);
+  }, [applyTransform, getDisplayCamera, replaceCamera, markCameraDirty]);
 
   // 수명 — 비활성이면 타이머·표시·접수가 아무것도 하지 않는다. StrictMode 의 설정→정리→재설정에서 다시 켜진다.
   useEffect(() => {
@@ -835,9 +875,9 @@ export function useSceneViewport<O = string>({
           }
         };
       },
-      getSnapshot: getCamera,
+      getSnapshot: getDisplayCamera,
     }),
-    [getCamera, notifyCamera],
+    [getDisplayCamera, notifyCamera],
   );
 
   return {
@@ -850,6 +890,7 @@ export function useSceneViewport<O = string>({
     viewRect,
     liveView,
     cameraSource,
+    contentOffset,
     commitLiveView,
     cancelSettle,
     getCamera,

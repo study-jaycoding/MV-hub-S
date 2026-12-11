@@ -656,6 +656,41 @@ const scene = (): GpuScene => ({
   rects: [], dots: [], quads: [],
 });
 
+it("U2 확정은 같은 크기 버퍼의 바뀐 카드·선 부분만 쓰고 나머지 UV를 보존한다", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `c${i}`, x: i * 100, z: i }));
+  renderer.setScene(s); renderer.draw(camera, () => null);
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  const next = { ...s, cards: s.cards.map((card, i) => i === 999 ? { ...card, w: 90, h: 60 } : card) };
+  expect(renderer.setScene(next, true)).toBe(false);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData").mock.calls.map(call => [call[1], call[2].length])).toEqual([[999 * 64, 16]]);
+  h.call("bufferSubData").mockClear();
+  renderer.setScene({ ...next, lines: [{ ...next.lines[0], color: [1, 0, 0, 1] }] }, true);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData")).toHaveBeenCalledTimes(1);
+  renderer.setPositions(new Map([["c999", { x: 100000, y: 10 }]]));
+  renderer.setHidden(new Set(["c999"])); renderer.setHidden(null);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  renderer.destroy();
+});
+
+it("U2 부분 확정은 앞 프레임의 숨김·hover·선택 예고를 남기지 않는다", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  s.cards[0].border = [1, 0, 0, .1];
+  s.cards[0].previewBorder = { on: [0, 1, 0, 1], off: [1, 0, 0, .1] };
+  renderer.setScene(s); renderer.setHidden("a"); renderer.setHovered("a", [1, 1, 1, .3]);
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  renderer.setScene(s, true);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData").mock.calls.some(call => call[1] === 8 && call[2][0] === 40 && call[2][1] === 20)).toBe(true);
+  expect(h.call("bufferSubData").mock.calls.some(call => call[1] === 48 && call[2][1] === 0)).toBe(true);
+  renderer.setSelectionPreview(new Set(["a"]), null, ["a"]); h.call("bufferSubData").mockClear();
+  renderer.setScene(s, true);
+  expect(h.call("bufferSubData").mock.calls.some(call => call[1] === 48 && call[2][1] === 0)).toBe(true);
+  renderer.destroy();
+});
+
 it("선택 미리보기는 소유 조각까지 순서를 바꾸고 표시만 부분 쓰며 해제하면 복원한다", () => {
   const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
   s.lines = [];

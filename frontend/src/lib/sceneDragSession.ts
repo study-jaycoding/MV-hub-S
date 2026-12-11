@@ -9,6 +9,7 @@ export interface SceneDragEnvironment<Event> {
 }
 
 export interface SceneDragSession<Event> {
+  isActive: () => boolean;
   begin: (
     move: SceneDragListener<Event>,
     up: SceneDragListener<Event>,
@@ -123,6 +124,7 @@ export function createSceneDragSession<Event>(
   };
 
   return {
+    isActive: () => cleanupActive !== null,
     begin,
     settle: () => cancelActive?.(),
     rebase: () => rebaseActive?.(),

@@ -8,6 +8,8 @@ import { MEMO_MIN_SIZE, MEMO_SIZE } from "./sceneMemo";
 import { PAGE_MIN_SIZE, normalizePageCard } from "./scenePages";
 
 interface UseSceneCardResizeOptions {
+  toCanvas?: (x: number, y: number) => { x: number; y: number };
+  onStart?: (id: string) => void;
   cardsRef: { readonly current: SceneCard[] };
   zoomRef: MutableRefObject<number>;
   gestures: CanvasGestures;
@@ -41,20 +43,24 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
     });
     let startSize = sizeOf(card);
     const start = { x: event.clientX, y: event.clientY };
+    const startPoint = current.toCanvas?.(start.x, start.y);
+    let lastMove: MouseEvent | null = null;
     let resized = false;
     let handle: CanvasCardResizeHandle;
 
     const move = (moveEvent: MouseEvent) => {
       const latest = optionsRef.current;
+      lastMove = moveEvent;
+      const point = latest.toCanvas?.(moveEvent.clientX, moveEvent.clientY);
       const result = resizeSceneCard({
         cards: latest.cardsRef.current,
         cardId,
         startSize,
         clientDelta: {
-          x: moveEvent.clientX - start.x,
-          y: moveEvent.clientY - start.y,
+          x: point && startPoint ? point.x - startPoint.x : moveEvent.clientX - start.x,
+          y: point && startPoint ? point.y - startPoint.y : moveEvent.clientY - start.y,
         },
-        zoom: latest.zoomRef.current * (latest.visualScale?.(cardId) ?? 1),
+        zoom: (point ? 1 : latest.zoomRef.current) * (latest.visualScale?.(cardId) ?? 1),
         minSize: card.kind === "page" ? PAGE_MIN_SIZE : card.kind === "memo" ? MEMO_MIN_SIZE : latest.minSize,
       });
       if (!result.changed) return;
@@ -67,7 +73,7 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
       optionsRef.current.onEnd();
     };
 
-    current.beginDrag(move, commit, commit, () => {
+    current.beginDrag(move, () => { if (current.toCanvas && lastMove) move(lastMove); commit(); }, commit, () => {
       const latest = optionsRef.current;
       if (!resized) {
         const fresh = latest.cardsRef.current.find((item) => item.id === cardId);
@@ -80,6 +86,7 @@ export function useSceneCardResize(options: UseSceneCardResizeOptions) {
     });
     // 앞 끌기를 beginDrag가 확정한 뒤, 이 문서와 대상에 묶인 손잡이를 연다.
     handle = current.gestures.beginCardResize(cardId);
+    current.onStart?.(cardId);
     current.hold();
   }, []);
 }

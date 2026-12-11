@@ -7,6 +7,7 @@ export type TableDrag = { type: "col" | "row" | "move-col" | "move-row"; index: 
 export function useSceneTableResize(options: {
   beginDrag: BeginSceneDrag; settle: () => void; hold: () => void; release: () => void;
   current: (id: string) => SceneCard | undefined; zoom: () => number;
+  toCanvas?: (x: number, y: number) => { x: number; y: number };
   commit: (id: string, action: TableAction) => boolean; finishText: () => void;
   target: unknown; registerFinish: (finish: (() => void) | null) => void;
 }) {
@@ -20,6 +21,8 @@ export function useSceneTableResize(options: {
     if (!original || original.locked === true || !element) return;
     const safe = normalizeTableCard(original), table = safe.table, target = latest.current.target;
     const start = { x: event.clientX, y: event.clientY }, style = element.getAttribute("style");
+    const startPoint = latest.current.toCanvas?.(start.x, start.y);
+    let lastMove: MouseEvent | null = null;
     const body = element.querySelector<HTMLElement>(".scene-tablenode")!;
     const columns = body.style.getPropertyValue("--table-cols");
     const rows = Array.from(body.querySelectorAll<HTMLElement>(".scene-table-row"));
@@ -52,7 +55,10 @@ export function useSceneTableResize(options: {
     };
     const move = (e: MouseEvent) => {
       if (!valid()) return;
-      const dx = (e.clientX - start.x) / latest.current.zoom(), dy = (e.clientY - start.y) / latest.current.zoom();
+      lastMove = e;
+      const point = latest.current.toCanvas?.(e.clientX, e.clientY);
+      const dx = point && startPoint ? point.x - startPoint.x : (e.clientX - start.x) / latest.current.zoom();
+      const dy = point && startPoint ? point.y - startPoint.y : (e.clientY - start.y) / latest.current.zoom();
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
       if (dx === 0 && dy === 0) return;
       if (drag.type === "move-col" || drag.type === "move-row") {
@@ -93,7 +99,7 @@ export function useSceneTableResize(options: {
       tools.forEach((el, i) => { el.style.left = `${left}px`; el.style.width = `${cols[i]}px`; left += cols[i]; });
       rows.forEach((row, i) => { row.style.minHeight = `${heights[i]}px`; });
     };
-    latest.current.beginDrag(move, () => end(true), () => end(true), () => { if (!valid()) end(false); }, () => end(false));
+    latest.current.beginDrag(move, () => { if (startPoint && lastMove) move(lastMove); end(true); }, () => end(true), () => { if (!valid()) end(false); }, () => end(false));
     element.dataset.tablePreview = "";
     latest.current.registerFinish(() => latest.current.settle());
     cleanup.current = () => end(false);
