@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS
+reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4 재확인 대기
 status: 검증 중
 updated: 2026-12-11
 touched_paths:
@@ -38,9 +38,9 @@ touched_paths:
   - frontend/tests/canvasResultNativeDrag.test.tsx
 ---
 
-# 하나의 판 U0·U1·U2·U3 — 구현·검증 인계
+# 하나의 판 U0·U1·U2·U3·U4 — 구현·검증 인계
 
-최신 후속 상태는 맨 아래 「U3 실측·리뷰 반영」 절을 따른다. U0~U3 구현 당시 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `faa46715d`이며 후속 변경은 아직 작업 트리다.
+최신 후속 상태는 맨 아래 「U4 느린 GPU 잠금 판정」 절을 따른다. U0~U3 구현 당시 기록과 총괄 확인은 보존한다. 이번 수정 기준 HEAD는 `256faae73`이며 후속 변경은 아직 작업 트리다.
 
 판정: U0 기준 확인·U1 코드 구현 및 자동 시험 완료. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다. U 전체 완료·관문 0 재통과·배포 승인이 아니다.
 
@@ -624,3 +624,53 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 명령 `npm.cmd test -- -
   - 준비 중 편집 뒤 GPU 로 돌아오는 시간이 0초(`f37c4638`)에서 1.06초가 됐다. 검사 단계에서도 마지막 입력(Esc) 뒤 1초 조용해야 교체한다는 기존 규칙(`gpuMode.ts` `INPUT_QUIET_MS`)을 따른 결과다. 그동안 화면은 DOM 판이라 조작에 지장이 없다.
   - **검사 단계 중 화면 끌기(Codex 재측정 항목 2, 새 장면 `u3_probepan`)**: 새로 고친 직후 A1 편집으로 한가함을 막아 두고 Esc 직후 빈 자리에서 가운데 버튼으로 60걸음(2.4초) 끌기, 4회씩. **고친 빌드 `8232143e` = 끄는 동안 GPU 교체 0회, 놓은 뒤 119~135ms 에 GPU(카메라 150ms 쉼 규칙)**, 화면 이동·저장 정상. **고치기 전 `f37c4638` = 16~17걸음째(약 1초, 한가함 판정 시각)에 끄는 도중 GPU 로 바뀜** — 리뷰 낮음 1 이 짚은 틈이 실제로 있었고 이번 수정으로 닫혔다.
   - 실측 도구 함정: 판 아래쪽(배율 0.75, 화면 높이의 55% 근처)을 누르면 아래 프롬프트 칸이라 화면 끌기가 시작되지 않는다. 카드 없는 세계 자리를 카메라로 계산해 누른다. 같은 실행 이름을 다시 쓰면 작업 폴더가 있어 바로 실패하고 옛 결과가 남는다.
+
+## U4 느린 GPU 잠금 판정
+
+owner: Codex · reviewer: 총괄 독립 재확인/실측 대기 · status: 검증 중 · updated: 2026-12-11.
+
+착수 시 `D:\ClaudeCode\work\gpu-u`, 브랜치 `codex/gpu-u`, HEAD `256faae73`, 작업 트리 변경 0을 직접 확인했다. 총괄의 후보 `8232143e` 격리 앱 실측 보고를 근거로 수정했으며, Codex가 브라우저나 실기기를 실행한 결과는 아니다.
+
+### 판정·선택
+
+**중간 심각도의 결함으로 판정해 수정했다.** 총괄 보고에서 2,000장(50×40, 글 2/3·리스트 1/3), z=.3, CPU 4배의 공통 카드 편집 비용 때문에 세션 잠금이 걸렸다. 끌기 long33/long50은 unified 26/25와 DOM 20~26/17~24로 비슷한 반면 화면 끌기·휠은 GPU가 더 매끄러웠다. 잠기는 순간 최대 간격 384ms(504장 DOM 부착), 이후 더 느린 DOM에 고정되는 결과가 보호 목적과 어긋난다. 저장 값/데이터 손상 보고는 없어 높음으로 올리지 않았다. CPU 1배는 두 판 모두 long33 0~1, 잠금 없음이라는 총괄 보고도 보존한다.
+
+잠금의 목적을 성능 보호로 보는 데 동의한다. 다만 [기존 GPU 설계](캔버스_GPU판설계_2026-11-11.md)의 실행 규칙은 **DOM 대비 속도를 직접 재는 비교기가 아니라** 시작 30표본 검사와 조작 중 10초 내 50ms 초과 3회라는 보수적인 보호 장치다. 기존 6차 합의에서는 React·이벤트를 판의 일로 셌다. 하나의 판은 그 편집을 DOM과 함께 쓰므로 이번 총괄의 두 판 실측을 근거로 귀속만 보정한다.
+
+선택은 **B(LoAF 귀속 보정)**다. A처럼 `interacting` 전체를 제외하면 끄는 중의 진짜 GPU 지연도 숨기고, 휠만으로 생기는 공통 CPU 비용도 해결하지 못한다. C는 반복 재현된 성능 악화를 남긴다. 임계값·새 재검사·새 UI·새 의존성은 추가하지 않았다.
+
+### 고친 것·호출 경계
+
+- 제품 코드는 `frontend/src/features/canvas/gpu/GpuBoard.tsx` 한 파일이다. unified 조건 뒤에서만 LoAF의 `invokerType=event-listener` 및 `MessagePort.onmessage` 스크립트 시간을 공통 CPU 비용으로 공제한다. rAF·타이머·출처 불명은 기존처럼 센다. 기존 저장/네트워크 공제도 유지한다.
+- 이벤트/React 안에서 GPU를 즉시 그리는 `drawNow`도 있으므로 스크립트 전체를 무조건 덜지 않는다. `renderer.draw`의 시작/끝을 같은 `performance.now()` 시계로 기록하고 해당 구간을 CPU 공제에서 뺀다. 프레임의 중복 그리기 코드도 기존 `drawNow`를 재사용한다. 비동기 GPU 지연처럼 스크립트 바깥에 남은 간격 역시 그대로 센다. 추가 GPU 질의·draw 호출은 없다.
+- 그리기 구간은 최근 15초와 아직 판정을 기다리는 후보를 덮는 만큼 보존한다. 기존 늦은 보고/버퍼 수집/구간 겹침/씬 잠금 경로를 재사용한다. StrictMode 재설정 때 기록을 비운다.
+- `gpuMode.ts`의 `frame` 분기는 frontend/src 전체 검색에서 제품 dispatch 호출자가 없었다. `sceneKeyboard`의 동명 frame은 별도 키보드 명령이다. 실제 실행 경로는 `GpuBoard.judgeLongFrames → fail("slow-frames") → failure 이벤트 → gpuMode 잠금/sessionStorage`다. 휴면 frame 계약과 기존 시험은 수정하지 않았다.
+- 표식 off는 GPU 칸을 실행하지 않고, GPU만 on은 이전 LoAF 귀속/임계값을 유지한다. shared CPU 시험을 두 경로로 비교해 unified만 잠금을 피하고 옛 GPU 판은 기존대로 잠기는 것을 확인했다. 설정·저장 문서·카드 이동·백엔드·다른 작업실은 변경하지 않았다.
+
+### 시험 결과
+
+수정 전 재현은 `u4-red-final.log`: **4실패/5통과/59이름 필터 제외**다. React 60ms·wheel 60ms·pointermove 60ms, 빠른 draw 5ms+이벤트 CPU 60ms에서 오잠금을 확인했다. 최초 fixture는 첫 프레임이 휴지 상태여서 느린 draw의 후보가 2개만 생겼고, 실제 카메라 이동을 먼저 알리도록 고친 뒤 3개 후보로 재현했다. 제품 코드를 바꾸기 전에 완료한 보정이다.
+
+| 확인 | 통과 | 실패 | 건너뜀/결과 |
+|---|---:|---:|---|
+| 관련 4파일 | 459 | 0 | 0 |
+| 전체 최종 vitest 674파일 | 11,120 | 0 | 11 |
+| build (타입 검사 포함) | 1 | 0 | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | 1 | 0 | exit 0 |
+| check_code_map.py | 1 | 0 | 문서 1,473 / 코드 1,137 · 누락/미기재 0 |
+
+추가 시험 14건은 `gpuBoardFrame.test.tsx`의 `U4 shared CPU …`, `U4 unified residual GPU delay …`, `U4 event CPU subtraction preserves renderer.draw time …`, `U4 unified keeps conservative locking …`이다. 진짜 느림 보호: **기존 카메라 조작 창 안의 draw 55ms는 끌기 중에도 3회 후 잠금**, rAF/출처 불명 65ms·CPU 공제 뒤 남는 55/70ms는 잠금, LoAF 미지원/보고 없음도 기존처럼 잠금. 기존 검사 표본·잠금 10초 창·메모리·컨텍스트·늦은 보고·atlas/GL 호출 시험을 함께 유지했다.
+
+전체/빌드/경계 최종 exit 0, 변경 3파일 CR 0, `git diff --check` exit 0, stage 0. EPERM·무응답 없음. 구현자 자기 검토에서 호출부·표식 경계·직접 draw 시간 보존·기록 보존 범위·기존 잠금 경로를 확인했으며 독립 리뷰를 대신하지 않는다.
+
+관련 파일: `gpuBoardFrame.test.tsx`, `gpuMode.test.ts`, `gpuBoardIntegration.test.tsx`, `cardAtlas.test.ts`. TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --configLoader native --cache=false --run`, 빌드 `npm.cmd run build -- --configLoader native`, 경계 `npm.cmd run lint:architecture`, 지도 `python tools/check_code_map.py`. 로그는 임시 폴더의 `u4-red-final.log`, `u4-related-final.log`, `u4-full.log`, `u4-build.log`, `u4-lint.log`다. 새 파일이 없어 CODE_MAP 수정은 없고 inventory 대상도 없다. graft는 앞서 확인한 실행 정책 차단을 반복/우회하지 않았다.
+
+### 남은 것·총괄 재측정
+
+1. 같은 2,000장·z=.3·CPU 1/4배·pan 48걸음 → 휠 ±120 8회 → 카드 30걸음·4회 반복으로 비교한다. unified GPU 유지/slow-frames 잠금 0인지, pan/휠 이점과 sceneBuilds/sceneUploads 0이 유지되는지, DOM 부착 384ms 급 멈춤이 사라졌는지 확인한다. 카드 편집 CPU 자체를 줄인 수정은 아니다.
+2. 여전히 잠기면 해당 후보의 원래 간격과 LoAF invoker/invokerType·스크립트 시작/길이를 함께 전달한다. 이번 요청에는 실제 LoAF 원시 기록이 없어 각 지연이 새 공제 대상으로 분류되는지는 아직 실기기 미확인이다. 출처 불명·타이머, LoAF 미지원/1초 내 보고 없음에서는 CPU 오잠금 가능성을 보수적으로 남겼다.
+3. 느린 GPU/SwiftShader 시작 검사·실행 중 그리기 지연, WebGL 상실·메모리 실패의 기존 복귀를 재확인한다. 자동 시험은 가짜 렌더러/LoAF로 시간 계약을 검증하며 실제 GPU 성능 판정의 대체물이 아니다. 이번 작업 트리의 독립 리뷰도 대기다.
+
+커밋/stage 없음. 코드 묶음 제안: `fix(canvas): 공통 편집 CPU 지연을 GPU 잠금에서 제외하고 실제 그리기 시간 보존` — `frontend/src/features/canvas/gpu/GpuBoard.tsx`, `frontend/tests/gpuBoardFrame.test.tsx`. 기록 묶음: `docs(canvas): U4 느린 GPU 오잠금 판정과 검증 기록` — 이 파일.
+
+프로젝트 문서: 판정·재현·시험·실측 한계를 이 절에 기록했다. 기억/볼트: 별도 합의된 범용 지식이 없어 기록하지 않았다. 브라우저·Vite·유료 생성·커밋/stage를 실행하지 않았다.
