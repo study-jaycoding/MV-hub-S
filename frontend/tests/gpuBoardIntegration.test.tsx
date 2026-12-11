@@ -6,6 +6,7 @@ import { act, Profiler, useEffect, useState, useSyncExternalStore } from "react"
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
+import { boardMeasureSignature } from "../src/lib/boardCanvasDraw";
 import { saveGpuBoard } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
@@ -37,6 +38,10 @@ vi.mock("../src/lib/comfyDisplayMetadata", async original => {
   const real = await original<typeof import("../src/lib/comfyDisplayMetadata")>();
   return { ...real, comfyDisplayMetadataFor: vi.fn(real.comfyDisplayMetadataFor) };
 });
+vi.mock("../src/lib/boardCanvasDraw", async original => {
+  const real = await original<typeof import("../src/lib/boardCanvasDraw")>();
+  return { ...real, boardMeasureSignature: vi.fn(real.boardMeasureSignature) };
+});
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => { fixture.renders++; return fixture.data; } }));
 vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuBoard")>();
@@ -61,7 +66,7 @@ vi.mock("../src/features/canvas/gpu/GpuBoard", async (original) => {
 });
 vi.mock("../src/features/canvas/gpu/gpuScene", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuScene")>();
-  return { ...real, buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(); return real.buildGpuScene(...args); } };
+  return { ...real, buildGpuScene: (...args: Parameters<typeof real.buildGpuScene>) => { fixture.builds(args[0]); return real.buildGpuScene(...args); } };
 });
 vi.mock("../src/features/canvas/gpu/gpuHit", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/gpuHit")>();
@@ -132,6 +137,38 @@ const show = (cards: object[], id = "s1", extra: Partial<Scene> = {}) => act(asy
   root.render(<SceneBoard scene={{ ...sceneOf(cards, id), ...extra }} onChange={onChange} actionRef={actionRef as never} />);
 });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(0)); }); };
+
+it("U6 mixed cards: selection, drag and drop do not rebuild the scene or remeasure unchanged content", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const cards: SceneCard[] = Array.from({ length: 2000 }, (_, i) => ({ ...textCard(`u${i}`, i % 50 * 300, Math.floor(i / 50) * 200), kind: "text" }));
+  cards[1] = { ...cards[1], kind: "output" }; cards[2] = { ...cards[2], kind: "input", channel: "u1" };
+  cards[3] = { ...cards[3], kind: "generation", status: "empty" };
+  cards[4] = { ...cards[4], kind: "comfy", comfyCfg: { status: "idle", content: "{}" } };
+  cards[5] = { ...cards[5], kind: "reference", refs: [{ file_path: "synthetic.png", type: "image", name: "합성" }] };
+  cards[6] = { ...cards[6], kind: "generation", status: "empty" };
+  const edges = [{ id: "e", from: "u0", to: "u1" }, { id: "wireless", from: "u2", to: "u3", role: "text" as const }, { id: "ref", from: "u5", to: "u3", role: "ref" as const }];
+  await show(cards, "u6", { edges }); await flush(); await flush(); await atlasReady();
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => board() });
+  await act(async () => fixture.props!.onHover("u0")); await flush();
+  const target = host.querySelector<HTMLElement>('.scene-card[data-id="u0"]')!;
+  fixture.builds.mockClear(); vi.mocked(boardMeasureSignature).mockClear(); onChange.mockClear();
+  await bodyEvent(target, "mousedown"); await bodyEvent(window, "mouseup"); await flush();
+  expect(actionRef.current!.selection().cardIds).toEqual(["u0"]);
+  expect(fixture.builds).not.toHaveBeenCalled(); expect(boardMeasureSignature).not.toHaveBeenCalled();
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
+  expect.soft(fixture.builds).not.toHaveBeenCalled();
+  expect.soft(boardMeasureSignature).not.toHaveBeenCalled();
+  fixture.builds.mockClear(); vi.mocked(boardMeasureSignature).mockClear();
+  for (const clientX of [70, 85, 100]) { await bodyEvent(window, "mousemove", { clientX, clientY: 85 }); await flush(); }
+  await bodyEvent(window, "mouseup", { clientX: 100, clientY: 85 }); await flush();
+  expect.soft(fixture.builds).not.toHaveBeenCalled();
+  expect.soft(boardMeasureSignature).not.toHaveBeenCalled();
+  expect(onChange).toHaveBeenCalledTimes(1);
+  const saved = onChange.mock.calls[0][0];
+  await show(saved.cards.map((card: SceneCard) => card.id === "u4" ? { ...card, comfyCfg: { ...card.comfyCfg, content: '{"1":{"class_type":"SaveImage","inputs":{}}}' } } : card), "u6", { edges });
+  await flush();
+  expect(vi.mocked(boardMeasureSignature).mock.calls.some(([card]) => card.id === "u4")).toBe(true);
+}, 15000); // 전체 시험 병렬 실행에서도 2,000장 준비 시간을 허용한다(성능 한계는 호출 수로 검증).
 
 it("U5 2000-card drag retains untouched boxes and skips empty Comfy lookups", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
@@ -1107,9 +1144,9 @@ it.each(["native", "body", "group"])("저장 목록을 돌려주는 부모: %s �
     fixture.builds.mockClear(); fixture.uploads.mockClear();
     await key("z", { ctrlKey: true }); await flush();
     expect(fixture.props!.positions!.get("a")).toEqual({ x: 0, y: 0 });
-    // 처음 카드 선택을 비우는 모습 변경만 1회. 이미 빈 선택은 다시 만들지 않는다.
+    // 선택을 비워도 전체 모델은 다시 만들지 않고 바뀐 카드만 고친다.
     const expected = i === 0 && route !== "group" ? 1 : 0;
-    expect(fixture.builds).toHaveBeenCalledTimes(expected); expect(fixture.uploads).toHaveBeenCalledTimes(expected);
+    expect(fixture.builds).not.toHaveBeenCalled(); expect(fixture.uploads).toHaveBeenCalledTimes(expected);
     fixture.builds.mockClear(); fixture.uploads.mockClear();
     await key("z", { ctrlKey: true, shiftKey: true }); await flush();
     expect(fixture.builds).toHaveBeenCalledTimes(0); expect(fixture.uploads).toHaveBeenCalledTimes(0);

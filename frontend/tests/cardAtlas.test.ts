@@ -656,6 +656,53 @@ const scene = (): GpuScene => ({
   rects: [], dots: [], quads: [],
 });
 
+it("U6 selection rank keeps unchanged card buffer slots", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `c${i}`, x: i * 100, z: i }));
+  renderer.setScene(s, true); renderer.draw(camera, () => null);
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  const next = { ...s, cards: [...s.cards.slice(1).map((card, i) => ({ ...card, z: i })), { ...s.cards[0], z: 1999, border: [1, 0, 1, 1] as [number, number, number, number] }] };
+  renderer.setScene(next, true);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  expect(h.call("bufferSubData").mock.calls.map(call => [call[1], call[2].length])).toEqual([[0, 16]]);
+  h.call("drawArraysInstanced").mockClear(); renderer.draw(camera, () => null);
+  expect(h.call("drawArraysInstanced").mock.calls.slice(0, 2).map(call => call[3])).toEqual([1999, 1]);
+  renderer.setSelectionPreview(new Set(["c1"]), null, ["c0", ...s.cards.slice(2).map(card => card.id), "c1"]);
+  renderer.setSelectionPreview(null, null, []);
+  h.call("drawArraysInstanced").mockClear(); renderer.draw(camera, () => null);
+  expect(h.call("drawArraysInstanced").mock.calls.slice(0, 2).map(call => call[3])).toEqual([1999, 1]);
+  renderer.destroy();
+});
+
+it("U6 connection patches skip unchanged tessellation and equal a full upload", () => {
+  const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+  const read = vi.fn();
+  s.lines = Array.from({ length: 780 }, (_, i) => ({ ...s.lines[0], get points() { read(i); return new Float32Array([i * 40, 0, i * 40 + 20, 10]); } }));
+  renderer.setScene(s, true); read.mockClear(); void h.gl.bufferSubData;
+  h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+  const changed = s.lines.map((line, i) => i === 12 ? { ...line, points: new Float32Array([480, 5, 500, 10]) } : line);
+  read.mockClear();
+  const counts = renderer.setConnections(changed, [], true);
+  expect(read).not.toHaveBeenCalled();
+  expect(counts.lineUploadBytes).toBe(6 * 13 * 4);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  const patch = [...h.call("bufferSubData").mock.calls[0][2]];
+  const full = fakeGl(), other = createGpuRenderer(full.canvas)!;
+  other.setScene({ ...s, lines: changed });
+  const data = full.call("bufferData").mock.calls.find(call => call[1]?.length === 780 * 6 * 13)![1];
+  expect(patch).toEqual([...data.slice(12 * 6 * 13, 13 * 6 * 13)]);
+  read.mockClear();
+  expect(renderer.setConnections(changed, [], true).lineUploads).toBe(0); expect(read).not.toHaveBeenCalled();
+  renderer.setPositions(new Map([["no-edge", { x: 12, y: 34 }]]));
+  expect(renderer.setConnections(changed, [], true).lineUploads).toBe(0);
+  // 양 끝이 잠시 겹쳐도 뒤의 779개 선 버퍼를 밀어 쓰지 않는다.
+  h.call("bufferData").mockClear();
+  const collapsed = changed.map((line, i) => i === 12 ? { ...line, points: new Float32Array([480, 5, 480, 5]) } : line);
+  expect(renderer.setConnections(collapsed, [], true).lineUploadBytes).toBe(6 * 13 * 4);
+  expect(h.call("bufferData")).not.toHaveBeenCalled();
+  renderer.destroy(); other.destroy();
+});
+
 it("U2 확정은 같은 크기 버퍼의 바뀐 카드·선 부분만 쓰고 나머지 UV를 보존한다", () => {
   const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
   s.cards = Array.from({ length: 2000 }, (_, i) => ({ ...s.cards[0], id: `c${i}`, x: i * 100, z: i }));

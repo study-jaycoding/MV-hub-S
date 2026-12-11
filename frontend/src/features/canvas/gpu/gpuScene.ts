@@ -530,14 +530,39 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
   return { requests, cards, ...buildGpuConnections(input), rects, quads, undrawable };
 }
 
-export function buildGpuConnections(input: Pick<GpuSceneInput, "lines" | "dots">) {
-  const lines: GpuLine[] = input.lines.map(({ d, cls }) => {
+/** 선택에 따라 생기는 포트·이름표·bleed까지 바뀐 카드만 만들고 나머지 굽기 요청을 보존한다. */
+export function patchGpuSceneSelection(model: GpuSceneModel, input: GpuSceneInput, selected: ReadonlySet<string>, order: readonly string[]): GpuSceneModel {
+  const changed = new Set(input.cards.filter(({ card }) => selected.has(card.id) !== input.selected.has(card.id)).map(({ card }) => card.id));
+  if (!changed.size) return model;
+  const patch = buildGpuScene({ ...input, cards: input.cards.filter(({ card }) => changed.has(card.id)), selected,
+    build: { ...input.build, isSelected: id => selected.has(id) }, groups: [], lines: [], dots: [] });
+  const requests = new Set([...changed, ...model.quads.filter(q => q.owner && changed.has(q.owner)).map(q => q.id)]);
+  const boxes = new Map([...model.cards, ...patch.cards].map(card => [card.id, card]));
+  return { ...model,
+    cards: order.flatMap((id, z) => { const card = boxes.get(id); return card ? [card.z === z ? card : { ...card, z }] : []; }),
+    requests: [...model.requests.filter(r => !requests.has(r.id)), ...patch.requests],
+    rects: [...model.rects.filter(r => !r.owner || !changed.has(r.owner)), ...patch.rects],
+    quads: [...model.quads.filter(q => !q.owner || !changed.has(q.owner)), ...patch.quads],
+    undrawable: [...model.undrawable.filter(id => !changed.has(id)), ...patch.undrawable],
+  };
+}
+
+type ConnectionInput = Pick<GpuSceneInput, "lines" | "dots">;
+type Connections = { lines: GpuLine[]; dots: GpuDot[] };
+const connectionSources = new WeakMap<Connections, ConnectionInput>();
+export function buildGpuConnections(input: ConnectionInput, previous?: Connections): Connections {
+  const before = previous && connectionSources.get(previous);
+  const lines: GpuLine[] = input.lines.map(({ d, cls }, i) => {
+    if (before?.lines[i]?.d === d && before.lines[i].cls === cls) return previous!.lines[i];
     const st = edgeStyle(cls);
     return { points: new Float32Array(flattenPath(d)), color: /\bspot-rest\b/.test(cls) ? dimRgba(st.color) : st.color, width: st.width, dash: st.dash, gap: st.gap };
   });
-  const dots: GpuDot[] = input.dots.map((p) => ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),
-    ...(/\bidle\b/.test(p.cls) ? { hideLow: true } : null), ...(/\bspot-rest\b/.test(p.cls) ? { dim: true } : null) }));
-  return { lines, dots };
+  const dots: GpuDot[] = input.dots.map((p, i) => before?.dots[i]?.x === p.x && before.dots[i].y === p.y && before.dots[i].cls === p.cls
+    ? previous!.dots[i] : ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),
+      ...(/\bidle\b/.test(p.cls) ? { hideLow: true } : null), ...(/\bspot-rest\b/.test(p.cls) ? { dim: true } : null) }));
+  const result = { lines, dots };
+  connectionSources.set(result, input);
+  return result;
 }
 
 /** 스포트라이트 흐림(.spot-rest — grayscale + opacity .07)을 선 색에 — 모양은 셰이더 표식(dim)으로 같은 값을 낸다 */

@@ -418,7 +418,7 @@ export function GpuBoard(props: GpuBoardProps) {
     if (live.current.positions) s.renderer.setPositions(live.current.positions);
     if (live.current.geometry) {
       s.renderer.setGroups(live.current.geometry.groups);
-      s.renderer.setConnections(live.current.geometry.lines, live.current.geometry.dots);
+      s.renderer.setConnections(live.current.geometry.lines, live.current.geometry.dots, live.current.unified);
     }
     s.renderer.setHidden(live.current.hiddenIds ?? hiddenId);
     s.renderer.setResultExport(live.current.resultExportIds);
@@ -723,7 +723,7 @@ export function GpuBoard(props: GpuBoardProps) {
     if (!s.renderer) return;
     const changed = props.positions ? s.renderer.setPositions(props.positions) : 0;
     const groups = props.geometry ? s.renderer.setGroups(props.geometry.groups) : 0;
-    const connections = props.geometry ? s.renderer.setConnections(props.geometry.lines, props.geometry.dots) : null;
+    const connections = props.geometry ? s.renderer.setConnections(props.geometry.lines, props.geometry.dots, props.unified) : null;
     const probe = props.unified && window.__mvhubUnifiedProbe;
     if (probe) {
       probe.gpuMoves = (probe.gpuMoves ?? 0) + changed;

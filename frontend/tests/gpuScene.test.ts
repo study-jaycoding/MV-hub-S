@@ -1,8 +1,8 @@
 import { v3Fixture } from "./comfyDynamicFixture";
 import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
 // GPU 판 그릴 모델(features/canvas/gpu/gpuScene) — 모습 열쇠·지원 판정·선 모양·단순화(docs/status/캔버스_GPU판설계_2026-11-11.md 계약 draw·geometry).
-import { describe, expect, it } from "vitest";
-import { buildGpuScene, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
+import { describe, expect, it, vi } from "vitest";
+import { buildGpuConnections, buildGpuScene, patchGpuSceneSelection, edgeStyle, flattenPath, stableKey, type GpuSceneInput } from "../src/features/canvas/gpu/gpuScene";
 import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem, type BoardBuildContext } from "../src/lib/boardCanvasDraw";
 import { edgePathMerged } from "../src/lib/sceneEdges";
 import type { SceneCard } from "../src/lib/scenes";
@@ -18,6 +18,42 @@ const boardDraw = { kinds: BOARD_KINDS, build: buildBoardItem, sources: boardIte
 const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   cards: [{ card: text("t", 0), w: 260, h: 120 }], boardDraw, build, selected: new Set(), glow: new Set(), offServer: new Set(), listKind: () => null,
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
+});
+
+it.each([false, true])("U6 selection patch matches a full build, including ports, labels and spotlight (%s)", spotlight => {
+  const cards = ["text", "generation", "reference", "list", "comfy", "render", "view", "head"].map((kind, i) => ({
+    card: { ...text(`c${i}`, i * 300), kind, comfyCfg: kind === "comfy" ? { content: "{}", status: "idle" } : undefined } as SceneCard, w: 260, h: 180,
+  }));
+  const make = vi.fn(boardDraw.build);
+  let opts = input({ cards, boardDraw: { ...boardDraw, build: make }, linkedPorts: () => "in in-ref out",
+    spot: spotlight ? { color: "#ff0000", hit: new Set(["c1"]) } : null });
+  let model = buildGpuScene(opts);
+  for (const selected of [new Set(["c1", "c0", "c4", "c5"]), new Set(["c2", "c3", "c6"]), new Set<string>()]) {
+    const rank = (id: string) => opts.spot?.hit.has(id) ? 3 : selected.has(id) ? 2 : 0;
+    const ordered = [...cards].sort((a, b) => rank(a.card.id) - rank(b.card.id));
+    make.mockClear();
+    const patch = patchGpuSceneSelection(model, opts, selected, ordered.map(({ card }) => card.id));
+    expect(make.mock.calls.map(([card]) => card.id).sort()).toEqual(cards.filter(({ card }) => selected.has(card.id) !== opts.selected.has(card.id)).map(({ card }) => card.id).sort());
+    const full = buildGpuScene({ ...opts, cards: ordered, selected });
+    const normalize = (value: typeof model) => ({ ...value,
+      requests: value.requests.map(({ draw: _draw, ...request }) => request).sort((a, b) => a.id.localeCompare(b.id)),
+      rects: [...value.rects].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+      quads: [...value.quads].sort((a, b) => a.id.localeCompare(b.id)),
+    });
+    expect(normalize(patch)).toEqual(normalize(full));
+    const unchanged = model.requests.find(request => request.id === "c7")!;
+    expect(patch.requests.find(request => request.id === "c7")).toBe(unchanged);
+    model = patch; opts = { ...opts, selected };
+  }
+});
+
+it("U6 connection geometry reuses untouched lines/dots and invalidates role changes", () => {
+  const source = { lines: [{ d: "M 0 0 L 100 100", cls: "scene-edge" }, { d: "M 20 20 L 100 100", cls: "scene-edge text" }], dots: [{ x: 0, y: 0, cls: "idle" }] };
+  const before = buildGpuConnections(source);
+  const next = buildGpuConnections({ ...source, lines: [source.lines[0], { ...source.lines[1], d: "M 30 30 L 100 100" }] }, before);
+  expect(next.lines[0]).toBe(before.lines[0]); expect(next.lines[1]).not.toBe(before.lines[1]); expect(next.dots[0]).toBe(before.dots[0]);
+  const role = buildGpuConnections({ ...source, lines: [{ ...source.lines[0], cls: "scene-edge ref active" }, source.lines[1]] }, before);
+  expect(role.lines[0]).not.toBe(before.lines[0]);
 });
 
 it("U2 2000장 중 내용 한 장 확정은 그 카드의 굽기 키만 바꾼다", () => {

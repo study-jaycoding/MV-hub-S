@@ -32,7 +32,7 @@ export interface GpuRenderer extends AtlasUploader {
   setResultExport(ids?: ReadonlySet<string>): number;
   setErasing(ids?: ReadonlySet<string>): number;
   setGroups(boxes: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>): number;
-  setConnections(lines: GpuLine[], dots: GpuDot[]): { lineUploads: number; lineUploadBytes: number; dotUploads: number; dotUploadBytes: number };
+  setConnections(lines: GpuLine[], dots: GpuDot[], incremental?: boolean): { lineUploads: number; lineUploadBytes: number; dotUploads: number; dotUploadBytes: number };
   setPositions(positions: ReadonlyMap<string, { x: number; y: number }>): number;
   /** 산 카드 집합을 감춘다(옛 덧판은 id/null도 허용) — 바뀐 카드 칸만 고친다 */
   setHidden(ids: ReadonlySet<string> | string | null): void;
@@ -284,9 +284,11 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let rects: Range = { start: 0, count: 0 }, cards = rects;
     let dotCount = 0;
     let lineData = new Float32Array(), dotData = new Float32Array();
+    let connectionLines: GpuLine[] = [], connectionDots: GpuDot[] = [], lineParts: Float32Array[] = [];
     const groupRanges = new Map<string, number[]>();
     const groupBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
     let previewRanges: Range[] | null = null;
+    let cardDrawRanges: Range[] | null = null;
     let previewCards = new Map<string, GpuCardInstance>();
     let previewGroups = new Map<string, GpuRect>();
     const previewValues = new Map<number, number[]>();
@@ -304,7 +306,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
       g.uniform1i(uniform(shapeProgram, "lowLod"), lowLod ? 1 : 0);
       g.uniform2f(uniform(shapeProgram, "pixelScale"), canvas.width / camera.width, canvas.height / camera.height);
       const source = batches.get(range) ?? [];
-      const ordered = range === cards && previewRanges ? previewRanges.flatMap(part => source.flatMap(batch => {
+      const drawRanges = previewRanges ?? cardDrawRanges;
+      const ordered = range === cards && drawRanges ? drawRanges.flatMap(part => source.flatMap(batch => {
         const start = Math.max(part.start, batch.start), end = Math.min(part.start + part.count, batch.start + batch.count);
         return end > start ? [{ start, count: end - start, pages: batch.pages }] : [];
       })) : source;
@@ -390,6 +393,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           renderer.setHidden(null);
         }
         const oldShapes = shapes, oldData = shapeData, oldUvs = uvs;
+        const previousOrder = new Map([...cardRanges].map(([id, range]) => [id, range.start]));
         previewRanges = null; previewValues.clear(); previewCards = new Map(s.cards.map(card => [card.id, card]));
         previewGroups = new Map(s.rects.filter(rect => rect.group).map(rect => [rect.group!, rect]));
         const data: number[] = [];
@@ -422,7 +426,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           }
         });
         cardRanges.clear(); cardBodies.clear(); cardPositions.clear(); cardOrigins.clear(); hovered = null;
-        cards = range(() => s.cards.filter((c) => !c.hidden).sort((a, b) => a.z - b.z).forEach((c) => {
+        const orderedCards = s.cards.filter(c => !c.hidden).sort((a, b) => a.z - b.z);
+        // 고름 순서는 그릴 범위만 바꾼다. 버퍼 안의 나머지 카드 자리·UV는 옮기지 않는다.
+        const storedCards = incremental ? [...orderedCards].sort((a, b) => (previousOrder.get(a.id) ?? Infinity) - (previousOrder.get(b.id) ?? Infinity)) : orderedCards;
+        cards = range(() => storedCards.forEach((c) => {
           cardPositions.set(c.id, { x: c.x, y: c.y });
           cardOrigins.set(c.id, { x: c.x, y: c.y });
           cardRanges.set(c.id, range(() => {
@@ -436,6 +443,13 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             ownedQuads.get(c.id)?.forEach(q => { if (!q.under) addQuad(q); });
           }));
         }));
+        cardDrawRanges = incremental ? [] : null;
+        if (cardDrawRanges) for (const card of orderedCards) {
+          const part = cardRanges.get(card.id)!;
+          const last = cardDrawRanges[cardDrawRanges.length - 1];
+          if (last && last.start + last.count === part.start) last.count += part.count;
+          else cardDrawRanges.push({ ...part });
+        }
         uvs = new Float32Array(shapes.length * 5);
         if (incremental) shapes.forEach((shape, i) => {
           const old = oldShapes[i];
@@ -459,7 +473,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
           g.bufferData(g.ARRAY_BUFFER, uvs, g.DYNAMIC_DRAW);
           lineData = new Float32Array(); dotData = new Float32Array();
         }
-        renderer.setConnections(s.lines, s.dots);
+        renderer.setConnections(s.lines, s.dots, incremental);
         gridColor = s.gridColor ?? [1, 1, 1, 0.11];
         return full;
       },
@@ -484,32 +498,63 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         }
         return writes;
       },
-      setConnections(lines, dots) {
+      setConnections(lines, dots, incremental = false) {
         const counts = { lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 };
         if (dead || contextLost) return counts;
-        const vertices: number[] = [];
-        for (const line of lines) {
+        const parts = lines.map((line, index) => {
+          if (incremental && line === connectionLines[index]) return lineParts[index];
+          const vertices: number[] = [];
           let distance = 0;
           for (let i = 2; i + 1 < line.points.length; i += 2) {
             const ax = line.points[i - 2], ay = line.points[i - 1], bx = line.points[i], by = line.points[i + 1];
             const length = Math.hypot(bx - ax, by - ay);
-            if (!length) continue;
-            const nx = -(by - ay) / length, ny = (bx - ax) / length;
+            if (!length && !incremental) continue;
+            // 길이 0은 면적 0인 삼각형으로 남겨, 이동 중 다른 선의 버퍼 자리를 보존한다.
+            const nx = length ? -(by - ay) / length : 0, ny = length ? (bx - ax) / length : 0;
             for (const [end, side] of [[0, -1], [1, -1], [0, 1], [0, 1], [1, -1], [1, 1]]) {
               vertices.push(end ? bx : ax, end ? by : ay, nx, ny, side, distance + end * length, line.width, ...line.color, line.dash, line.gap ?? line.dash);
             }
             distance += length;
           }
+          return new Float32Array(vertices);
+        });
+        const size = parts.reduce((sum, part) => sum + part.length, 0);
+        if (incremental && lineData.length === size && parts.length === lineParts.length && parts.every((part, i) => part.length === lineParts[i].length)) {
+          g.bindBuffer(g.ARRAY_BUFFER, lineBuffer);
+          let offset = 0;
+          parts.forEach((part, i) => {
+            if (part !== lineParts[i]) {
+              lineData.set(part, offset);
+              g.bufferSubData(g.ARRAY_BUFFER, offset * 4, part);
+              counts.lineUploads++; counts.lineUploadBytes += part.byteLength;
+            }
+            offset += part.length;
+          });
+        } else {
+          const nextLines = new Float32Array(size);
+          let offset = 0;
+          for (const part of parts) { nextLines.set(part, offset); offset += part.length; }
+          [counts.lineUploads, counts.lineUploadBytes] = uploadChanged(lineBuffer, lineData, nextLines, 6 * 13);
+          lineData = nextLines;
         }
-        lineCount = vertices.length / 13;
-
-        const nextLines = new Float32Array(vertices);
-        const nextDots = new Float32Array(dots.flatMap(d => [d.x - d.r - 1, d.y - d.r - 1, d.r * 2 + 2, d.r * 2 + 2,
-          d.r + 1, 2, Number(!!d.hideLow) + (d.dim ? 2 : 0), 0, ...d.fill, ...d.border]));
+        const dotValues = (d: GpuDot) => [d.x - d.r - 1, d.y - d.r - 1, d.r * 2 + 2, d.r * 2 + 2,
+          d.r + 1, 2, Number(!!d.hideLow) + (d.dim ? 2 : 0), 0, ...d.fill, ...d.border];
+        if (incremental && dotData.length === dots.length * 16) {
+          g.bindBuffer(g.ARRAY_BUFFER, dotBuffer);
+          dots.forEach((dot, i) => {
+            if (dot === connectionDots[i]) return;
+            const part = new Float32Array(dotValues(dot));
+            dotData.set(part, i * 16); g.bufferSubData(g.ARRAY_BUFFER, i * 64, part);
+            counts.dotUploads++; counts.dotUploadBytes += part.byteLength;
+          });
+        } else {
+          const nextDots = new Float32Array(dots.flatMap(dotValues));
+          [counts.dotUploads, counts.dotUploadBytes] = uploadChanged(dotBuffer, dotData, nextDots, 16);
+          dotData = nextDots;
+        }
+        lineCount = size / 13;
         dotCount = dots.length;
-        [counts.lineUploads, counts.lineUploadBytes] = uploadChanged(lineBuffer, lineData, nextLines, 6 * 13);
-        [counts.dotUploads, counts.dotUploadBytes] = uploadChanged(dotBuffer, dotData, nextDots, 16);
-        lineData = nextLines; dotData = nextDots;
+        connectionLines = lines; connectionDots = dots; lineParts = parts;
         return counts;
       },
       setResultExport(ids) {
