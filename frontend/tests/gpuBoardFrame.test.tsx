@@ -106,9 +106,10 @@ it("범위 미리보기는 GPU 표시만 쓰고 장면·색인·아틀라스는 
   await frameAt(2000);
   const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
   expensive.forEach(mock => mock.mockClear()); fx.setSelectionPreview.mockClear();
-  act(() => { preview.current!(new Set(["a"]), new Set(["g"]), ["a"]); preview.current!(null, null, []); });
-  expect(fx.setSelectionPreview).toHaveBeenCalledTimes(2);
-  expect(window.__mvhubUnifiedProbe?.selectionPreviewWrites).toBe(4);
+  act(() => { preview.current!(new Set(["a"]), new Set(["g"]), ["a"]); preview.current!(null, null, []); preview.current!(null, new Set(["g"]), []); });
+  expect(fx.setSelectionPreview).toHaveBeenCalledTimes(3);
+  expect(fx.setSelectionPreview).toHaveBeenLastCalledWith(null, new Set(["g"]), []);
+  expect(window.__mvhubUnifiedProbe?.selectionPreviewWrites).toBe(6);
   expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
 });
 

@@ -1604,8 +1604,8 @@ export function SceneBoard({
     //  (조작 규칙 44)
     clearSelection: () => {
       tableInputRef.current = null; setTableSelection(null);
-      setSelected(new Set());
-      setSelectedGroupIds(new Set());
+      setSelected(previous => previous.size ? new Set() : previous);
+      setSelectedGroupIds(previous => previous.size ? new Set() : previous);
     },
     onChange,
     frozenRef: switchingRef,
@@ -3352,7 +3352,7 @@ export function SceneBoard({
         const order = cards ? [...visibleCards].sort((a, b) => rank(a) - rank(b)).map(card => card.id) : [];
         marqueePreviewRef.current = cards ? { cards, groups, order } : null;
         unified.preview(cards ? order : null);
-        gpuSelectionPreviewRef.current?.(cards, groups, order);
+        gpuSelectionPreviewRef.current?.(cards, groups ?? selectedGroupIdsRef.current, order);
       },
     } : undefined,
     onPlainClick: () => {
@@ -4161,6 +4161,17 @@ export function SceneBoard({
     gpuAppearanceRef.current = { sceneId: cardsSceneId, cards, visible: visibleCards, byId: cardsById };
   }
   const gpuAppearance = gpuAppearanceRef.current;
+  const gpuPageData = useMemo(() => {
+    const pages = (pageScenes ?? [scene]).map(item => item.id === scene.id ? { ...item, cards: gpuAppearance.cards } : item);
+    return new Map((gpuFlag ? gpuAppearance.cards : []).filter(card => card.kind === "page").map(card => {
+      const page = card.pageId && entryOf(pages, scene.id, card.pageId)?.id === card.id ? pages.find(item => item.id === card.pageId) : undefined;
+      return [card.id, { page, childCount: card.pageId ? childrenOf(pages, card.pageId).length : 0, nodeCount: page?.cards.length ?? 0,
+        generationCount: page?.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length ?? 0,
+        preview: page ? buildSceneNodePreview(page.cards, page.edges) : null }];
+    }));
+  }, [gpuFlag, gpuAppearance, pageScenes, scene]);
+  // 저장 왕복의 새 배열 대신 Page 그림이 읽는 값만 견준다. 자식 페이지의 미리보기 위치는 모습이다.
+  const gpuPageKey = JSON.stringify([...gpuPageData].map(([id, { page, ...data }]) => [id, { ...data, exists: !!page, name: page?.name || "" }]));
   const gpuMeasurementsRef = useRef({ sceneId: cardsSceneId, values: new Map<string, GpuMeasureResult>() });
   if (gpuMeasurementsRef.current.sceneId !== cardsSceneId) gpuMeasurementsRef.current = { sceneId: cardsSceneId, values: new Map() };
   const gpuBuildContext = useMemo(() => {
@@ -4182,12 +4193,7 @@ export function SceneBoard({
     };
     context.kinds = {
       sceneId: cardsSceneId, cards, edges, refParents, translate: t,
-      page: card => {
-        const page = card.pageId && entryOf(pageList, scene.id, card.pageId)?.id === card.id ? pageList.find(item => item.id === card.pageId) : undefined;
-        return { page, childCount: card.pageId ? childrenOf(pageList, card.pageId).length : 0, nodeCount: page?.cards.length ?? 0,
-          generationCount: page?.cards.filter(card => card.kind === "generation" || card.kind === "comfy").length ?? 0,
-          preview: page ? buildSceneNodePreview(page.cards, page.edges) : null };
-      },
+      page: card => gpuPageData.get(card.id)!,
       view: card => ({ clips: buildViewClips(card.id, cardsById, resolvedEdges),
         texts: collectViewTexts(card.id, cardsById, resolvedEdges), inputTexts: collectViewTexts(card.id, cardsById, resolvedEdges, false) }),
       comfy: card => ({
@@ -4210,7 +4216,7 @@ export function SceneBoard({
     return context;
     // 그림·측정·임시 DOM 판정이 같은 자료를 읽는다. 무거운 계산은 종류가 요청할 때만 한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cardsSceneId, scene.comfyRuns, scene.comfyCardRuns, scene.pageOf, scene.name, gpuAppearance, edges, JSON.stringify(resolvedEdges), genData, refParents, pageScenes, gpuPositionOnly ? null : displayCardsById,
+  }, [cardsSceneId, scene.comfyRuns, scene.comfyCardRuns, scene.pageOf, scene.name, gpuAppearance, gpuPositionOnly ? JSON.stringify(edges) : edges, JSON.stringify(resolvedEdges), genData, refParents, gpuPageKey, gpuPositionOnly ? null : displayCardsById,
     runningComfyIds, comfyBusy, comfyRunningVersion, metadataRevision, displayRevision, metadataScope, rowSel, reorderFrom, onRenderCards,
     heightTick, fill, refWorkspaceId, nodeFilters, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy, missingIds, answeredIds, disabledIds,
     genViews.lastCardId, selected, refStatusVersion, assetVersion, lang, assetFolderCounts, cardShape, cardScale]);
@@ -4325,7 +4331,7 @@ export function SceneBoard({
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuActive, gpuBuildContext, gpuAppearance, heightTick, JSON.stringify(resolvedEdges), genData, selected,
-    gpuPositionOnly ? null : gpuConnections, gpuPositionOnly ? gpuGroupKey : groupViews, selectedGroupIds,
+    gpuPositionOnly ? null : gpuConnections, gpuPositionOnly ? gpuGroupKey : groupViews, gpuPositionOnly ? null : selectedGroupIds,
     fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy,
     missingIds, answeredIds, disabledIds, genViews.lastCardId, JSON.stringify([...edgeRoles]),
     JSON.stringify([...refCardEdgeIds]), JSON.stringify([...genRefEdgeIds]), pendingKey, cutKey,
@@ -4602,6 +4608,9 @@ export function SceneBoard({
     if (unifiedView && preview) {
       paintMarqueePreview(preview.cards, preview.groups);
       gpuSelectionPreviewRef.current?.(preview.cards, preview.groups, preview.order);
+    } else if (unifiedView) {
+      // 머리 첫 이동의 그룹 선택도 같은 부분 쓰기로 반영한다. 카드 쌓임·그림은 그대로다.
+      gpuSelectionPreviewRef.current?.(null, selectedGroupIds, []);
     }
   });
   interactingRef.current = () => moveHeldRef.current || (unifiedView && unified.isInteracting());

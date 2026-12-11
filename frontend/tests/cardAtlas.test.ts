@@ -651,6 +651,31 @@ it("선택 미리보기는 소유 조각까지 순서를 바꾸고 표시만 부
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it.each([false, true])("그룹 선택만 바꾸면 틀의 색·굵기만 쓰고 카드·접힌 면은 보존한다: collapsed=%s", collapsed => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.rects = [{ group: "g", x: -10, y: -20, w: 200, h: 100, radius: 8, borderWidth: 1,
+      fill: [0, 0, 0, collapsed ? .92 : .1], border: [1, 1, 1, .45],
+      previewBorder: { on: [1, .5, .5, 1], off: [1, 1, 1, .45] } }];
+    renderer.setScene(s);
+    void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    expect(renderer.setSelectionPreview(null, new Set(["g"]), [])).toBe(collapsed ? 2 : 3);
+    const writes = h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]]);
+    expect(writes).toContainEqual([5 * 4, [2]]);
+    expect(writes).toContainEqual([12 * 4, [1, .5, .5, 1]]);
+    expect(writes.map(write => write[0]).sort()).toEqual((collapsed ? [20, 48] : [20, 44, 48]).sort());
+    expect(renderer.setSelectionPreview(null, new Set(["g"]), [])).toBe(0);
+    h.call("bufferSubData").mockClear();
+    renderer.setGroups(new Map([["g", { x: 100, y: 120, w: 210, h: 110 }]]));
+    expect(renderer.setSelectionPreview(null, new Set(["g"]), [])).toBe(0);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[0, [100, 120, 210, 110]]]);
+    h.call("bufferSubData").mockClear();
+    expect(renderer.setSelectionPreview(null, new Set(), [])).toBe(collapsed ? 2 : 3);
+    expect(h.call("bufferSubData").mock.calls[0][2][0]).toBe(1);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+
   it("연결선·끝점은 전용 버퍼만 쓰고 줄어듦·0·점선 누적 초기화와 그룹 틀 4칸 갱신을 보존한다", () => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
     s.rects.push({ group: "g", x: -10, y: -20, w: 200, h: 100, radius: 8, borderWidth: 1, fill: [0, 0, 0, .1], border: [1, 1, 1, .4] });

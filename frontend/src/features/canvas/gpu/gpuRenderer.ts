@@ -483,8 +483,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             next.set(body * 16 + 12, selected.has(id) ? card.previewBorder.on : card.previewBorder.off);
             next.set(body * 16 + 5, [selected.has(id) ? 2 * (card.hitScale ?? 1) : card.borderWidth]);
           }
+        }
+        if (groups) {
           for (const [id, indices] of groupRanges) {
-            const at = indices[0] * 16, on = !!groups?.has(id);
+            const at = indices[0] * 16, on = groups.has(id);
             // 그룹 선택의 색과 굵기만 바꾼다. 접힌 면은 그대로 둔다.
             next.set(at + 5, [on ? 2 : 1]);
             const border = previewGroups.get(id)?.previewBorder;
