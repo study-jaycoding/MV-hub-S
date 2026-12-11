@@ -4,6 +4,26 @@
 
 기준 `05b363c3` = 레인 A `30610314` + 레인 S `79ff02fe`. owner: Codex(연결·구현) · reviewer: Claude(독립 리뷰·격리 앱 실측 대기) · status: 검증 중 · updated: 2026-12-11. 정본의 「G0 5차」와 Codex 확정(`01a2632e`) 2·3·4를 따랐다. git add·커밋은 하지 않으며 dev는 읽기만 했다.
 
+### 재확인 PASS 뒤 낮음 정리 — `907f4c15` 이후
+
+owner: Codex · reviewer: Claude `995c3866`(기준 `907f4c15` 재확인 PASS) · status: 완료 · updated: 2026-12-11. 총괄 보고로 놓기 재구성 0/0·그룹 첫 이동 0·CPU 4배 실측 통과를 확인했다. 이번 수정의 브라우저 실측은 하지 않았다.
+
+- **A 기록만:** 끄는 중 늦게 생긴 유지 카드 위로 지나가면 이동이 버려지는 드묾·알려진 차이. U에서 '놓을 때까지 미룸'을 검토하며 이번에는 코드를 바꾸지 않았다.
+- **B 맞춤:** DOM 길 `pointercancel`은 기존 끌기 세션에 맡긴다. GPU 몸통·그룹의 취소 정리는 유지한다. 새 시험은 수정 전 취소 1회로 실패, 수정 뒤 0회로 통과했다.
+- **C 맞춤:** `beginGroupMove.nativeResultDrag`는 항상 `undefined`로 두어 두 판 모두 그룹 이동을 유지한다. 실제 SceneBoard에서 판 밖까지 같은 입력을 보내 저장 결과 일치·저장 1회·내보내기 준비/실행 0회를 확인했다(수정 전 하나의 판에서 준비/실행 2호출로 실패). 카드 길 Windows 끌기와 `prepare` 본문은 그대로다. 앞 지적 10의 그룹 내보내기 구현 기록은 이 결정으로 대체한다.
+
+touched_paths: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/lib/useUnifiedBoard.ts`, `frontend/tests/{canvasResultNativeDrag.test.tsx,unifiedBoardInput.test.tsx}`, 이 기록. git add·커밋은 하지 않는다.
+
+검증: 수정 전 B·C 2실패·70통과 → 수정 뒤 관련 6파일 296통과·0실패. 전체 671파일 10,906통과·11건너뜀·0실패. 빌드·경계 검사 통과, 코드 지도는 문서의 1,468 경로 중 없는 것 0 / 대상 코드 1,134 중 미기재 0. 변경 5파일 CR 0·`git diff --check` 통과. `powershell -NoProfile -File tools\graft.ps1 build`는 Windows 실행 정책 `UnauthorizedAccess`로 막혀 build/check 미확인, 우회하지 않았다.
+
+```powershell
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run tests/canvasResultNativeDrag.test.tsx tests/unifiedBoardInput.test.tsx tests/unifiedBoardLifecycle.test.tsx tests/gpuBoardIntegration.test.tsx tests/sceneCardGroupMove.test.tsx tests/sceneHistoryGesture.test.tsx
+npm.cmd --prefix frontend test -- --configLoader native --cache=false --run
+npm.cmd --prefix frontend run build -- --configLoader native
+npm.cmd --prefix frontend run lint:architecture
+python tools/check_code_map.py
+```
+
 ### 독립 리뷰 CHANGES 반영 — `11af0c88` 이후
 
 owner: Codex · reviewer: Claude `995c3866`(기존 판정 CHANGES, 수정 후 재리뷰 대기) · status: 검증 중 · updated: 2026-12-11. 총괄의 `r5f`·`r5fq` 실측 보고와 읽기 전용 리뷰를 받아 아래처럼 실패 시험을 먼저 확인했다. git add·커밋·앱/서버 실행은 하지 않았다.
