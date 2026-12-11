@@ -737,8 +737,12 @@ tr.row-dragover td { box-shadow: inset 0 2px 0 0 var(--accent); }
 }
 /* 겹쳐 비교 조작 — 머리 줄 가운데(Jay 12-11 시안 v6). 그림 위에 띄우지 않는다. */
 .mcmp-head { position: relative; }
-.mcmp-ovbar { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 6px; }
-.mcmp-ovchip { padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--text); font-size: 11px; white-space: nowrap; }
+/* 가운데에는 단추 묶음만 둔다 — 이름표 글자(A 1번 → A 1번 · 2번 B → B 2번)가 바뀌어도 단추가 움직이지 않게 이름표는 그 왼쪽에 띄운다(Jay 12-11) */
+.mcmp-ovbar { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; }
+.mcmp-ovchip {
+  position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%);
+  padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,0.08); color: var(--text); font-size: 11px; white-space: nowrap;
+}
 .mcmp-ovgrp { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(255,255,255,0.06); }
 .mcmp-ovbtn {
   height: 28px; min-width: 30px; padding: 0 8px; border: 0; border-radius: 7px; cursor: pointer;
