@@ -168,7 +168,7 @@
 | `MVHUB_EXECUTION_NONCE` | `""` `''` | `backend/app/services/release_update.py` `backend/app/services/runtime_activation.py` `run_agent_session.py` | `MV_agent.bat` `update_release_worker.bat` |
 | `MVHUB_LOCAL_URLS` | `"http://127.0.0.1:8010,http://127.0.0.1:8012"` | `backend/app/resources/resolve/MVHub_Importer.py` | — |
 | `MVHUB_MVBOARD_HOME` | — | `backend/app/services/mvboard_install.py` | — |
-| `MVHUB_MVBOARD_SOURCE` | — | `backend/app/services/mvboard_install.py` `tools/server_console/mvboard_stage.py` | — |
+| `MVHUB_MVBOARD_SOURCE` | — | `backend/app/services/mvboard_install.py` `tools/server_console/mvboard_stage.py` | `test_dev.bat` |
 | `MVHUB_NAMES_READONLY` | — | `backend/app/routers/library.py` | `test_dev.bat` `test_dev_server.bat` |
 | `MVHUB_NO_BROWSER` | — | `tools/dev_hub.py` | `update_release_worker.bat` |
 | `MVHUB_OPEN_LINK` | — | `backend/app/routers/open_generation.py` `backend/app/services/open_link.py` | — |
