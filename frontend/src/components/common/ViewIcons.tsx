@@ -127,6 +127,42 @@ export function FrameStepIcon({ back }: { back?: boolean }) {
     </svg>
   );
 }
+// 미디어 비교·View 재생 줄 오른쪽 끝(Jay 12-11 시안 A) — 꽉 채우기 ↔ 전체 보기(contain = 위아래 띠), 전체화면(바깥/안쪽 대각선 화살).
+//  FitIcon·FrameCornersIcon 은 라이브러리·줌 막대가 따로 써서 모양을 바꾸지 않는다.
+export function FitBandsIcon({ contain }: { contain: boolean }) {
+  return (
+    <svg {...TOGGLE_ICON} aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      {contain ? <path d="M3 8.5h18M3 15.5h18" /> : <rect x="3" y="4" width="18" height="16" rx="2" fill="currentColor" fillOpacity={0.35} stroke="none" />}
+    </svg>
+  );
+}
+export function ExpandIcon({ inward }: { inward?: boolean }) {
+  return (
+    <svg {...TOGGLE_ICON} aria-hidden="true">
+      <path d={inward ? "M14 10h6M14 10V4M10 14H4M10 14v6M14 10l6.5-6.5M10 14l-6.5 6.5" : "M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"} />
+    </svg>
+  );
+}
+// 소리 — 글자 그림 🔊·🔇 대신(Jay 12-11 시안 v3).
+export function SpeakerIcon({ muted, size = 15 }: { muted?: boolean; size?: number }) {
+  return (
+    <svg {...TOGGLE_ICON} width={size} height={size} aria-hidden="true">
+      <path d="M4 9v6h4l5 4V5L8 9z" />
+      <path d={muted ? "M17 9l5 6M22 9l-5 6" : "M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"} />
+    </svg>
+  );
+}
+// 겹쳐 비교 꾹 — 누르고 있는 동안 2번만(겹친 두 장, 앞장에 2).
+export function PushSecondIcon() {
+  return (
+    <svg {...TOGGLE_ICON} aria-hidden="true">
+      <rect x="7" y="7" width="13" height="13" rx="2" />
+      <path d="M4 16V6a2 2 0 0 1 2-2h10" />
+      <path d="M12.5 11h2.5l-2.5 5h2.5" strokeWidth={1.8} />
+    </svg>
+  );
+}
 // 재생/정지 — View 재생 창의 라임 원 단추. 글자 ▶·❚❚ 는 기준선 탓에 1.4px·0.6px 아래였다(2026-12-10 픽셀 실측).
 // 삼각형은 무게중심(x 11.67)을 칸 가운데(12)에 — 상자 가운데에 두면 왼쪽으로 쏠려 보인다.
 export function PlayPauseIcon({ playing }: { playing: boolean }) {

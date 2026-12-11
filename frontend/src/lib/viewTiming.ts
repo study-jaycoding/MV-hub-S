@@ -8,6 +8,8 @@ export const IMG_DUR = 3; // 이미지 클립 기본 길이(초) — 서버 MERG
 export const MIN_LEN = 0.1;
 export const MAX_LEN = 3600; // 서버 MERGE_MAX_LEN 과 같다
 const FPS = 30; // 타임코드 프레임 기준(HH:MM:SS:FF)
+// shortcut: 한 프레임 단추 = 1/24초 — 브라우저가 영상의 프레임 수를 알려 주지 않는다. 다른 fps 에서 어긋나 보이면 requestVideoFrameCallback 으로.
+export const FRAME_SECONDS = 1 / 24;
 
 // 끌기·숫자 칸으로 정한 길이 — 0.1초 단위, MIN_LEN~MAX_LEN
 export const clampLen = (s: number) => Math.min(MAX_LEN, Math.max(MIN_LEN, Math.round(s * 10) / 10));
@@ -21,6 +23,19 @@ export function timecode(t: number): string {
   const s = Math.floor(t % 60);
   const f = Math.floor((t - Math.floor(t)) * FPS);
   return `${p2(h)}:${p2(m)}:${p2(s)}:${p2(f)}`;
+}
+
+// 눈금 줄 — 큰 눈금(글자·띠 전체 높이)·중간·작은 눈금. 큰 눈금 간격은 8칸 안쪽, 작은 눈금은 그 1/4.
+//  View 재생 창과 미디어 비교 창이 같이 쓴다.
+export function rulerTicks(span: number): { t: number; kind: "major" | "mid" | "minor" }[] {
+  if (!(span > 0)) return [];
+  const majorStep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => span / s <= 8) ?? 600;
+  const minorStep = majorStep / 4;
+  const ticks: { t: number; kind: "major" | "mid" | "minor" }[] = [];
+  for (let k = 0; k * minorStep <= span + 0.001; k++) {
+    ticks.push({ t: k * minorStep, kind: k % 4 === 0 ? "major" : k % 2 === 0 ? "mid" : "minor" });
+  }
+  return ticks;
 }
 
 // 사람이 친 시간 → 초. "15" · "15.5s" · "1:30"(분:초) · "0:01:30"(시:분:초) · "00:00:15:12"(타임코드). 못 읽으면 null.
