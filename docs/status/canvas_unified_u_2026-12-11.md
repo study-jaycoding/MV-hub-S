@@ -846,3 +846,35 @@ TEMP/TMP/TMPDIR=`D:\ClaudeCode\work\gpu-u-tmp`. 전체 `npm.cmd test -- --config
 4. 화면 그림 비교, 최종 좌표·선택·저장·되돌리기, 전체 고르기 이동, 선이 없는 카드, 포트가 맞닿는 이동, Comfy/IO 실제 내용 변경 후 측정 갱신을 격리 앱에서 확인한다. 독립 리뷰 미실시. 커밋/stage 없음.
 
 커밋 묶음 제안: 코드 8파일 `perf(canvas): 고름·위치·선 변경만 GPU 판에 반영`, 기록은 이 문서 `docs(canvas): U6 비용 원인과 자동 검증 결과 기록`. 프로젝트 문서에 보존하며 이 프로젝트 전용 계약이므로 별도 기억/볼트 기록은 만들지 않았다.
+
+### U6 뒤 실측·놓은 뒤 다시 짓기·리뷰 낮음 (2026-12-12)
+
+- 총괄 전달: U6 코드 `93b6eb205`·기록 `eb1c756b1`, 독립 Claude 253fe24d PASS(낮음 3건). 격리 실측 1배 한 장 끌기 놓친 프레임 18~25·50ms 초과 2~3·최대 167~200ms(중앙 183.5), 클릭 최대 17ms·전체 빌드 0. 놓은 뒤 전체 빌드 1회가 남아 최대 멈춤 기준(편집 모드 중앙 166.8ms)을 아직 넘지 못했다. 이 수치는 총괄 실측이며 이번 수정 뒤 값이 아니다.
+- 정정/누락: 앞 U6의 혼합 장면 시험은 저장 목록을 부모가 JSON으로 복사해 돌려주는 과정을 포함하지 않았다. 저장 왕복 시험은 글 카드 위주여서, `comfyCfg`·`modelCfg`·`setCfg`·`genIds` 같은 **같은 내용의 중첩 객체/배열**이 새 참조가 되는 경우를 놓쳤다. `sameCardButPlace → gpuAppearance → gpuBuildContext → gpuModel` 무효화로 재구성·모델 전달·측정·판정 색인 생성이 다시 발생했다. `prof6_unified_drag_first.json`·`longtask6_unified_drag.txt`의 놓은 뒤 전체 빌드 경로와 일치하며 저장 왕복 통합 시험을 먼저 실패시켜 확인했다.
+
+| 반영 | 내용·근거 |
+|---|---|
+| 위치만 바뀐 저장 왕복 | 하나의 판에서만 중첩 값의 직렬화 내용을 비교한다. JSON이 생략한 `undefined`도 같은 값으로 취급한다. 비교를 통과한 최신 카드 목록을 다음 비교 기준으로 보관해 뒤의 이동마다 같은 설정을 재직렬화하지 않는다. 모델 원점 목록은 그대로 보존한다. |
+| 실제 내용 변경 | 전역 문맥과 카드/측정 입력을 분리하고 기존 고름 조각 교체를 `patchGpuSceneCards`로 재사용한다. 글·refs 변경은 해당 카드만 빌드한다. 내용을 읽는 유선 대상과 Output→Input→View 등 무선 대상은 함께 갱신한다. 크기가 같아도 측정의 `extra`가 바뀌면 그 카드를 갱신한다. |
+| 좌표·참조 보존 | 부분 모델은 카드별 원점을 유지한다. 먼저 이동한 A를 두고 B 내용을 바꿔도 A가 옛 자리로 돌아가지 않는 시험을 추가했다. 이전 `listKind` 콜백을 연쇄 참조하지 않고 현재 값만 복사한다. |
+| 낮음 1 | 측정 지문 캐시 옆에 “문맥 deps가 모든 측정 입력을 덮어야 하며, 측정 함수가 저장소를 직접 읽으면 그 버전도 deps에 넣는다”는 전제를 명시했다. |
+| 낮음 2 | refs의 같은 길이/다른 값과 순서만 바뀐 경우 모두 갱신됨을 확인했다. 글·생성·Comfy 혼합 카드에서 Ctrl+A와 여러 장 고름의 모델을 전체 빌드와 비교했다. |
+| 낮음 3 | 별도 색인 최적화는 하지 않았다. 저장 왕복 후 같은 모델 객체를 유지하므로 해당 놓기 경로의 `buildHitIndex` 호출도 0이라는 시험 근거가 있다. 실제 내용/전역 상태 변경으로 새 모델을 만들 때의 전체 색인 비용은 남으며 이번 브라우저 프로파일은 미실시다. |
+
+검증(새 경우 7건, 기존 표식 끔/GPU만 켬 기대값 불변):
+
+| 시험 | 결과 |
+|---|---|
+| 실패 재현 | `U6 saved mixed scene` 1 실패(전체 빌드·모델 전달·지문·색인·동일 객체 단언), 내용 변경 3조건은 전 카드 빌드로 실패. Ctrl+A/다중 고름 동등성은 기존 코드에서도 통과 |
+| 관련 첫 실행 | 496 통과·1 실패. 기존 unified 외부 내용 변경 시험이 전체 빌드 1을 기대했으나 부분 빌드로 0이 됨. 모델·굽기 키 변경 검사는 유지하고 이 기대만 강화 |
+| 관련 최종 7파일 | **499 통과·0 실패** (`gpuBoardIntegration`, `gpuScene`, `gpuBoardFrame`, `cardAtlas`, `unifiedBoardLifecycle`, `unifiedBoardGeometry`, `unifiedBoardHit`) |
+| 전체 프런트 | **674파일·11,148 통과·0 실패·11 건너뜀**, `npm.cmd test -- --configLoader native --cache=false --run` |
+| 빌드/경계/지도 | `npm.cmd run build -- --configLoader native`, `npm.cmd run lint:architecture`, `python tools/check_code_map.py` 모두 exit 0. 기존 큰 chunk 경고만 |
+| 임시 원본 장면 확인 | `gpu-u-tmp/u6/follow-replay.test.tsx`: 실제 16종 2,000장·780선·자식 Page 목록을 사용하고 부모의 JSON 저장 왕복까지 포함하여 **1 통과**. GPU/초기 측정은 모형이므로 실제 픽셀·높이·프레임 실측의 대체가 아님 |
+| 범위/줄 끝 | 변경 5파일 모두 기존 계약 목록 안. 새 저장소 파일·의존성 없음. CR 0·`git diff --check` 통과, stage/커밋 없음. graft 실행 정책 차단은 앞 기록대로 우회하지 않음 |
+
+원시 로그: 승인된 임시 폴더의 `u6-follow-red.log`, `u6-follow-content-red.log`, `u6-follow-related.log`, `u6-follow-related-final.log`, `u6-follow-full.log`, `u6-follow-build-final.log`, `u6-follow-lint.log`, `u6-follow-replay.log`.
+
+자기 검토·미확인: 읽는 카드 탐색은 Set으로 순환을 끝내고, 고름 변경만으로 그 연결 대상을 다시 빌드하지 않는다. 카드 추가/삭제/기본 순서 변경, 간선·종류 지원·메타데이터 등 전역 문맥 변경은 안전한 기존 전체 경로를 유지한다. 부분 내용 변경의 측정 갱신·무선 전달·이동 원점과 기존 DOM 결과 회귀 시험은 통과했다. 총괄은 동일 5회·1배/4배에서 놓은 뒤 `sceneBuilds=0`, 최대 멈춤 중앙 ≤166.8ms, 놓친/50ms 초과 유지 여부를 재측정해야 한다. 독립 리뷰 재확인·브라우저 실측은 미실시다.
+
+커밋 묶음: 코드 `SceneBoard.tsx`·`features/canvas/api.ts`·`gpu/gpuScene.ts`·`gpuBoardIntegration.test.tsx` — `perf(canvas): 저장 왕복의 GPU 재구성을 막고 내용 변경만 부분 갱신`; 기록은 이 문서 — `docs(canvas): U6 저장 왕복 원인과 낮음 리뷰 반영 기록`. 이 프로젝트 전용 계약을 본 문서에 보존하며 기억/볼트에는 별도 기록하지 않았다.
