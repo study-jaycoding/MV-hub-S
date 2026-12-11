@@ -17,7 +17,7 @@ const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, dr
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,

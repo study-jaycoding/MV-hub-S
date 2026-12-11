@@ -2,16 +2,16 @@
 import { act, useRef, useSyncExternalStore, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useUnifiedBoard, type UnifiedHit } from "../src/lib/useUnifiedBoard";
+import { useUnifiedBoard, type UnifiedHit, type UnifiedBox } from "../src/lib/useUnifiedBoard";
 
 let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
 let api: ReturnType<typeof useUnifiedBoard>;
 let control = "button", part: UnifiedHit["part"] = "card", popup = false;
 const model = {}, boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }];
 const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn() };
-function Board({ sceneId = "s" }: { sceneId?: string }) {
+function Board({ sceneId = "s", geometry = boxes }: { sceneId?: string; geometry?: UnifiedBox[] }) {
   const boardRef = useRef<HTMLDivElement>(null);
-  api = useUnifiedBoard({ enabled: true, sceneId, model, boxes, pinned: new Set(), boardRef,
+  api = useUnifiedBoard({ enabled: true, sceneId, model, boxes: geometry, pinned: new Set(), boardRef,
     hit: () => ({ id: "a", part }), blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel });
   const liveIds = useSyncExternalStore(api.store.subscribe, api.store.getSnapshot);
   useLayoutEffect(api.committed, [liveIds]);
@@ -122,4 +122,21 @@ it("첫 누름 뒤 같은 카드의 다른 곳에서 놓으면 원래 단추를 
   fire(board(), "pointerdown"); fire(board(), "mousedown");
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => host.querySelector('.scene-card') });
   fire(board(), "mouseup"); fire(board(), "click"); expect(calls.click).not.toHaveBeenCalled();
+});
+
+
+it("3차 큰 메모 위 40장: 지나감·머묾 붙이기 0, 첫 누름은 기존 전달로 명령 1회", () => {
+  const pile = [{ id: "a", x: 0, y: 0, w: 1000, h: 1000, z: 0 },
+    ...Array.from({ length: 40 }, (_, i) => ({ id: `front-${i}`, x: 100 + i % 8 * 100, y: 100 + Math.floor(i / 8) * 100, w: 80, h: 80, z: i + 1 }))];
+  act(() => root.render(<Board geometry={pile} />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  act(() => api.hover("a")); frame();
+  expect(host.querySelectorAll(".scene-card")).toHaveLength(0);
+  act(() => vi.advanceTimersByTime(1000)); frame(); expect(api.ids.size).toBe(0);
+  fire(board(), "pointerdown"); expect(api.ids.size).toBe(41);
+  fire(board(), "mousedown"); fire(target(), "mouseup"); fire(board(), "click");
+  expect(calls.pointer).toHaveBeenCalledTimes(1); expect(calls.capture).toHaveBeenCalledTimes(1);
+  expect(calls.click).toHaveBeenCalledTimes(1);
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ forwarded: 1, duplicates: 0 });
+  act(() => target().blur()); fire(window, "blur"); frame(); expect(api.ids.size).toBe(0);
 });

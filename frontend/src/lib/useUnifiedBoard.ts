@@ -8,9 +8,15 @@ export function unifiedBoardEnabled(): boolean {
   try { return localStorage.getItem(STORAGE_KEYS.canvasUnifiedBoard) === "1"; } catch { return false; }
 }
 
-export interface UnifiedBox { id: string; x: number; y: number; w: number; h: number; z: number }
+export interface UnifiedBox {
+  id: string; x: number; y: number; w: number; h: number; z: number;
+  surface?: readonly Pick<UnifiedBox, "x" | "y" | "w" | "h">[];
+  paint?: readonly Pick<UnifiedBox, "x" | "y" | "w" | "h">[];
+  hoverPaint?: readonly Pick<UnifiedBox, "x" | "y" | "w" | "h">[];
+}
 export interface UnifiedHit { id: string; part: "card" | "out" | "resize" }
-const emptyStack = () => new Set<string>();
+const HOVER_LIMIT = 8;
+const emptyStack: ReturnType<typeof createUnifiedStack> = () => new Set<string>();
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every(id => b.has(id));
 
 /** 뒤 카드를 DOM 으로 올리면 겹치는 앞 카드도 올린다. 연쇄 겹침까지, 선택 여부와 무관하게. */
@@ -44,7 +50,7 @@ export function useUnifiedBoard(options: Options) {
     sceneId: options.sceneId, generation: 0, sequence: 0, hover: null as string | null,
     composition: null as string | null, popup: null as string | null, scroll: new Set<string>(),
     press: null as UnifiedPress | null, hit: null as UnifiedHit | null, forwarding: false,
-    ready: (_id: string): boolean => false, readyModel: null as unknown, raf: 0, releaseTimer: 0,
+    ready: (_id: string): boolean => false, readyModel: null as unknown, force: null as string | null, raf: 0, releaseTimer: 0,
   });
   const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] });
   const store = useMemo(createUnifiedBoardStore, []);
@@ -57,7 +63,7 @@ export function useUnifiedBoard(options: Options) {
     const o = latest.current, s = state.current;
     if (!o.enabled) return;
     const reasons = new Set(o.pinned);
-    if (s.hover) reasons.add(s.hover);
+    if (s.force) reasons.add(s.force);
     if (s.press && !s.press.cancelled) reasons.add(s.press.cardId);
     if (s.composition) reasons.add(s.composition);
     const focused = cardAt(document.activeElement);
@@ -70,7 +76,12 @@ export function useUnifiedBoard(options: Options) {
       const id = cardAt(el); if (id) reasons.add(id);
     });
     for (const id of mountedRef.current) if (!reasons.has(id) && !(s.readyModel === o.model && s.ready(id))) reasons.add(id);
-    const next = stackRef.current(reasons);
+    const next = stackRef.current(reasons, s.hover);
+    if (s.hover && !next.has(s.hover)) {
+      const hovered = stackRef.current(new Set([s.hover]), s.hover, HOVER_LIMIT);
+      if (hovered.size <= HOVER_LIMIT) hovered.forEach(id => next.add(id));
+      else performance.clearMarks?.("mvhub.unified.hover-start");
+    }
     if (!sameIds(next, mountedRef.current)) {
       if ([...next].some(id => !mountedRef.current.has(id))) unifiedMark("attach-start");
       if ([...mountedRef.current].some(id => !next.has(id))) unifiedMark("detach-start");
@@ -109,13 +120,13 @@ export function useUnifiedBoard(options: Options) {
 
   useLayoutEffect(() => {
     const s = state.current;
-    if (s.sceneId !== options.sceneId || (!options.enabled && (mountedRef.current.size > 0 || s.press))) {
+    if (s.sceneId !== options.sceneId || (!options.enabled && (mountedRef.current.size > 0 || s.press || s.hover))) {
       s.generation++; s.sceneId = options.sceneId;
       s.press = null; s.hit = null; s.hover = null; s.composition = null; s.popup = null; s.scroll.clear();
       s.readyModel = null; mountedRef.current = new Set(); store.publish(mountedRef.current);
     }
     if (options.enabled) reconcile();
-  }, [options.sceneId, options.enabled, options.model, options.pinned, reconcile, store]);
+  }, [options.sceneId, options.enabled, options.model, options.boxes, options.pinned, reconcile, store]);
 
   const committed = useCallback(() => {
     if (!latest.current.enabled) return;
@@ -144,7 +155,8 @@ export function useUnifiedBoard(options: Options) {
       const hit = latest.current.hit(e.clientX, e.clientY);
       if (!hit || mountedRef.current.has(hit.id)) return;
       state.current.hover = hit.id;
-      flushSync(reconcile);
+      state.current.force = hit.id;
+      try { flushSync(reconcile); } finally { state.current.force = null; }
       for (let el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null; el && el !== board; el = el.parentElement) {
         const css = getComputedStyle(el);
         if ((css.overflowY === "auto" || css.overflowY === "scroll") && el.scrollHeight > el.clientHeight) {
@@ -258,7 +270,8 @@ export function useUnifiedBoard(options: Options) {
     const hit = latest.current.hit(e.clientX, e.clientY);
     if (hit && !mountedRef.current.has(hit.id)) {
       state.current.hover = hit.id;
-      flushSync(reconcile);
+      state.current.force = hit.id;
+      try { flushSync(reconcile); } finally { state.current.force = null; }
     }
   };
 

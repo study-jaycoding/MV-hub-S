@@ -641,7 +641,7 @@ it("G0 실제 생성 카드의 전달된 Generate 명령은 모의 생성 콜백
 
 it("G0 400장 쓸기는 SceneBoard 렌더와 buildGpuScene(내부 appearanceKey 포함)을 다시 부르지 않는다", async () => {
   localStorage.setItem("mvhub.canvas.unifiedBoard", "1"); saveGpuBoard(true);
-  const cards = Array.from({ length: 400 }, (_, i) => ({ ...textCard(`cost-${i}`, (i % 20) * 320, Math.floor(i / 20) * 300), kind: i % 3 === 2 ? "list" : "text" }));
+  const cards = Array.from({ length: 400 }, (_, i) => ({ ...textCard(`cost-${i}`, (i % 20) * 260, Math.floor(i / 20) * 200), w: i % 3 === 2 ? 220 : 200, h: i % 3 === 2 ? 160 : 120, kind: i % 3 === 2 ? "list" : "text" }));
   await show(cards); await flush(); expect(phase()).toBe("gpu");
   await act(async () => fixture.props!.onAtlasFrame!("s1", fixture.props!.model, () => true));
   const renders = fixture.renders, builds = fixture.builds.mock.calls.length;
@@ -655,4 +655,20 @@ it("G0 400장 쓸기는 SceneBoard 렌더와 buildGpuScene(내부 appearanceKey 
   expect(fixture.builds.mock.calls.length - builds).toBe(0);
   expect(fixture.props!.model).toBe(model);
   await act(async () => fixture.props!.onHover(null)); await flush(); expect(domCards()).toBe(0);
+});
+
+
+it("3차 실제 판의 40장 겹침도 지나감에 붙이기·부모 렌더·모델 재생성 0", async () => {
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1"); saveGpuBoard(true);
+  const cards = [{ ...textCard("back", 0, 0), w: 1000, h: 1000 },
+    ...Array.from({ length: 40 }, (_, i) => ({ ...textCard(`pile-${i}`, 100 + i % 8 * 100, 100 + Math.floor(i / 8) * 100), w: 80, h: 80 }))];
+  await show(cards); await flush();
+  await act(async () => fixture.props!.onAtlasFrame!("s1", fixture.props!.model, () => true));
+  const renders = fixture.renders, builds = fixture.builds.mock.calls.length;
+  for (let i = 0; i < 5; i++) {
+    await act(async () => fixture.props!.onHover("back")); await flush(); expect(domCards()).toBe(0);
+    await act(async () => fixture.props!.onHover(null)); await flush();
+  }
+  expect(fixture.renders - renders).toBe(0); expect(fixture.builds.mock.calls.length - builds).toBe(0);
+  expect(fixture.props!.unifiedStore!.getSnapshot().size).toBe(0);
 });

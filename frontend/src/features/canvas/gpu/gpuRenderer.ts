@@ -25,6 +25,7 @@ export interface GpuRenderer extends AtlasUploader {
   setScene(s: GpuScene): void;
   /** 산 카드 집합을 감춘다(옛 덧판은 id/null도 허용) — 바뀐 카드 칸만 고친다 */
   setHidden(ids: ReadonlySet<string> | string | null): void;
+  setHovered(id: string | null, color?: GpuColor): boolean;
   /** 25% 이하 단순화 — hideLow 조각(결과 수 배지·폴더 이름표·회색 끝 점)을 그리지 않는다(유니폼 하나 — 버퍼 그대로) */
   setLowLod(on: boolean): void;
   draw(camera: GpuCamera, lookup: CardAtlas["lookup"]): void;
@@ -256,6 +257,8 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let uvs = new Float32Array();
     let shapeData = new Float32Array(); // 지금 버퍼에 든 모양 자료(감춤 되살리기용)
     const cardRanges = new Map<string, Range>();
+    const cardBodies = new Map<string, number>();
+    let hovered: string | null = null;
     let hiddenIds: ReadonlySet<string> = new Set();
     let lowLod = false;
     let rects: Range = { start: 0, count: 0 }, cards = rects, dots = rects;
@@ -353,11 +356,12 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             else { const list = ownedQuads.get(q.owner) ?? []; list.push(q); ownedQuads.set(q.owner, list); }
           }
         });
-        cardRanges.clear();
+        cardRanges.clear(); cardBodies.clear(); hovered = null;
         cards = range(() => s.cards.filter((c) => !c.hidden).sort((a, b) => a.z - b.z).forEach((c) => {
           cardRanges.set(c.id, range(() => {
             const owned = ownedRects.get(c.id) ?? [];
             owned.forEach((r) => { if (r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
+            cardBodies.set(c.id, shapes.length);
             add({ ...c, fill: [0.08, 0.09, 0.11, 1] }, c.id, false, !!c.dim);
             owned.forEach((r) => { if (!r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
             ownedQuads.get(c.id)?.forEach(addQuad);
@@ -391,6 +395,18 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         g.bindBuffer(g.ARRAY_BUFFER, lineBuffer);
         g.bufferData(g.ARRAY_BUFFER, new Float32Array(vertices), g.DYNAMIC_DRAW);
         gridColor = s.gridColor ?? [1, 1, 1, 0.11];
+      },
+      setHovered(id, color) {
+        if (dead || contextLost || hovered === id) return false;
+        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
+        const previous = hovered ? cardBodies.get(hovered) : undefined;
+        if (previous !== undefined) g.bufferSubData(g.ARRAY_BUFFER, (previous * 15 + 11) * 4, shapeData.subarray(previous * 15 + 11, previous * 15 + 15));
+        const body = id ? cardBodies.get(id) : undefined;
+        // 고름·방금 생성의 더 진한 테두리는 그대로 둔다.
+        if (body !== undefined && color && shapeData[body * 15 + 14] > 0 && shapeData[body * 15 + 14] < color[3])
+          g.bufferSubData(g.ARRAY_BUFFER, (body * 15 + 11) * 4, new Float32Array(color));
+        hovered = id;
+        return true;
       },
       setHidden(ids) {
         if (dead || contextLost) return;

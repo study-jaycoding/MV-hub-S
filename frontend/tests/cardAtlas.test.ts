@@ -616,6 +616,21 @@ const scene = (): GpuScene => ({
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("3차 GPU 올림 테두리는 색 4칸만 쓰고 같은 카드·선택 강조는 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    const s = scene(); s.cards[0].border = [1, 1, 1, 0.1];
+    s.cards.push({ ...s.cards[0], id: "selected", border: [1, 0, 0, 0.5], z: 2 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); const sub = h.call("bufferSubData"); sub.mockClear();
+    expect(renderer.setHovered("a", [0.7, 0.4, 1, 0.3])).toBe(true);
+    expect(sub).toHaveBeenCalledTimes(1); expect(sub.mock.calls[0][1]).toBe(11 * 4);
+    expect(sub.mock.calls[0][2]).toHaveLength(4);
+    expect(renderer.setHovered("a", [0.7, 0.4, 1, 0.3])).toBe(false); expect(sub).toHaveBeenCalledTimes(1);
+    renderer.setHovered("selected", [1, 0, 0, 0.3]); expect(sub).toHaveBeenCalledTimes(2); // 이전 카드 색 복원만
+    expect(sub.mock.calls[1][2][3]).toBeCloseTo(0.1);
+    expect(h.call("bufferData")).not.toHaveBeenCalled(); renderer.destroy();
+  });
+
   it.each([{ compile: false }, { link: false }])("셰이더 실패는 null, 만든 자원 해제 %s", (options) => {
     const h = fakeGl(options);
     expect(createGpuRenderer(h.canvas)).toBeNull();

@@ -13,5 +13,5 @@ export const GpuBoard = lazyGpuBoard(() => import("./gpu/GpuBoard"));
 export type { GpuBoardProps } from "./gpu/GpuBoard";
 export { GpuOverlayCard } from "./gpu/GpuOverlayCard";
 export { GpuMeasure, GPU_MEASURE_BATCH, type GpuMeasureItem, type GpuMeasureResult } from "./gpu/GpuMeasure";
-export { buildGpuScene, SPOT_SCALE, type GpuSceneInput, type GpuSceneModel } from "./gpu/gpuScene";
+export { buildGpuScene, cardColor, hexRgba, SPOT_SCALE, type GpuSceneInput, type GpuSceneModel } from "./gpu/gpuScene";
 export { buildHitIndex, queryRect } from "./gpu/gpuHit";

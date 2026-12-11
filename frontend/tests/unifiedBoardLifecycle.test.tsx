@@ -3,7 +3,7 @@ import { act, useRef, useSyncExternalStore, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { reconcileUnifiedCards, unifiedBoardEnabled, unifiedStack, useUnifiedBoard, type UnifiedBox } from "../src/lib/useUnifiedBoard";
-import { createUnifiedStack } from "../src/lib/unifiedBoardStore";
+import { createUnifiedStack, unifiedCardBox } from "../src/lib/unifiedBoardStore";
 import { buildHitIndex, queryRect } from "../src/features/canvas/gpu/gpuHit";
 import { comfyCardRunning, comfyRunningScope, setComfyRunning } from "../src/lib/sceneComfyRunningStore";
 import type { SceneCard } from "../src/lib/scenes";
@@ -24,9 +24,9 @@ let frames: FrameRequestCallback[];
 let api: ReturnType<typeof useUnifiedBoard>;
 let model: object, popup: boolean;
 const cancelGesture = vi.fn();
-function Board({ enabled = true, sceneId = "s", pinned = new Set<string>() }: { enabled?: boolean; sceneId?: string; pinned?: Set<string> }) {
+function Board({ enabled = true, sceneId = "s", pinned = new Set<string>(), geometry = boxes }: { enabled?: boolean; sceneId?: string; pinned?: Set<string>; geometry?: UnifiedBox[] }) {
   const boardRef = useRef<HTMLDivElement>(null);
-  api = useUnifiedBoard({ enabled, sceneId, model, boxes, pinned, boardRef,
+  api = useUnifiedBoard({ enabled, sceneId, model, boxes: geometry, pinned, boardRef,
     hit: () => ({ id: "a", part: "card" }), blocked: () => false, popupOpen: () => popup, startGeometry: () => {}, cancelGesture });
   const liveIds = useSyncExternalStore(api.store.subscribe, api.store.getSnapshot);
   useLayoutEffect(api.committed, [liveIds]);
@@ -131,4 +131,39 @@ it("400장 중 바뀐 카드 이웃만 조회하고 유지·왕복 때 색인과
   expect(stack(new Set(["0", "1"]))).toEqual(new Set(["0", "1"]));
   expect(stack(new Set(["0"]))).toEqual(new Set(["0"]));
   expect(buildHitIndex).not.toHaveBeenCalled(); expect(queryRect).toHaveBeenCalledTimes(2); expect(sort).not.toHaveBeenCalled();
+});
+
+
+it("3차 실제 격자: 옛 40px 여백의 C44=168·C64=151을 재현하고 새 그림 범위는 한 장만 올린다", () => {
+  const grid = Array.from({ length: 400 }, (_, i) => ({ id: `C${i}`, x: i % 20 * 260, y: Math.floor(i / 20) * 200,
+    w: i % 3 === 2 ? 220 : 200, h: i % 3 === 2 ? 160 : 120, z: i }));
+  const old = createUnifiedStack(grid.map(b => ({ ...b, x: b.x - 40, y: b.y - 40, w: b.w + 80, h: b.h + 80 })));
+  expect(old(new Set(["C44"])).size).toBe(168); expect(old(new Set(["C64"])).size).toBe(151);
+  expect(old(new Set(["C42"])).size).toBe(170); // C44만의 문제가 아니다
+  const stack = createUnifiedStack(grid.map(b => unifiedCardBox(b, { scale: 1, shadow: true, glow: false, selected: false,
+    fragments: [], ports: [{ x: b.x - 24, y: b.y + b.h / 2 }, { x: b.x + b.w + 24, y: b.y + b.h / 2 }] })));
+  for (const b of grid) expect(stack(new Set([b.id]), b.id)).toEqual(new Set([b.id]));
+});
+
+it("3차 60px 틈은 연쇄 0, 실제 포트·이름표 겹침은 포함하고 빈 모서리는 뺀다", () => {
+  const a = unifiedCardBox({ id: "a", x: 0, y: 0, w: 200, h: 120, z: 0 }, {
+    scale: 1, shadow: true, glow: false, selected: false, ports: [{ x: 224, y: 60 }],
+    fragments: [{ x: 0, y: -34, w: 60, h: 26 }],
+  });
+  const neighbors = [
+    { id: "gap60", x: 260, y: 0, w: 100, h: 120, z: 1 },
+    { id: "port", x: 228, y: 55, w: 5, h: 5, z: 2 },
+    { id: "label", x: 20, y: -30, w: 5, h: 5, z: 3 },
+    { id: "corner", x: 228, y: -30, w: 5, h: 5, z: 4 },
+  ];
+  expect(createUnifiedStack([a, ...neighbors])(new Set(["a"]), "a")).toEqual(new Set(["a", "port", "label"]));
+});
+
+
+it.each([8, 9])("3차 지나감 상한 경계 %s장: 부분 마운트하지 않고, 표식을 끄면 미승격 올림도 정리한다", count => {
+  const geometry = Array.from({ length: count }, (_, i) => ({ id: i ? `p${i}` : "a", x: i * 2, y: i * 2, w: 100, h: 100, z: i }));
+  show({ geometry }); act(() => api.hover("a")); frame();
+  expect(ids()).toHaveLength(count <= 8 ? count : 0);
+  show({ geometry, enabled: false }); show(); frame(); expect(ids()).toHaveLength(0);
+  show({ geometry, pinned: new Set(["a"]) }); expect(ids()).toHaveLength(count); // 유지 이유는 상한으로 자르지 않는다
 });

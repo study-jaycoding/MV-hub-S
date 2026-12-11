@@ -1,3 +1,4 @@
+import { unifiedCardBox } from "../../lib/unifiedBoardStore";
 import { UnifiedCards } from "./UnifiedCards";
 import { useUnifiedBoard, unifiedBoardEnabled, type UnifiedHit } from "../../lib/useUnifiedBoard";
 import { useSceneAssetFolderCounts } from "../../lib/useSceneAssetFolderCounts";
@@ -194,7 +195,7 @@ import { copyText, flashMsg } from "../../lib/flash";
 import { notifyPeekDropAdded } from "../../lib/peekDragOut";
 import { hubHasFeature } from "../../lib/hubFeatures";
 import { reconcileCanvasReferences, useCanvasSession, type CanvasInputCommand, type CanvasGroupResizeHandle, type CanvasWriteReceipt } from "../../features/canvas/api";
-import { buildGpuScene, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
+import { buildGpuScene, cardColor, hexRgba, GpuBoard, GpuMeasure, GpuOverlayCard, SPOT_SCALE, useGpuBoardMode, type GpuMeasureItem, type GpuMeasureResult } from "../../features/canvas/api";
 import { flushSync } from "react-dom";
 import { BOARD_KINDS, boardItemSources, buildBoardItem, drawBoardItem } from "../../lib/boardCanvasDraw";
 import { folderChipLabel } from "../../lib/folderLabel";
@@ -4321,11 +4322,24 @@ export function SceneBoard({
   const unifiedBoxes = useMemo(() => {
     if (!unifiedView) return [];
     const drawn = new Map(gpuModel?.cards.map(card => [card.id, card]));
+    const fragments = new Map<string, { x: number; y: number; w: number; h: number }[]>();
+    for (const part of [...(gpuModel?.rects ?? []), ...(gpuModel?.quads ?? [])]) if (part.owner) {
+      const list = fragments.get(part.owner) ?? []; list.push(part); fragments.set(part.owner, list);
+    }
     const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : selected.has(card.id) ? 2 : variantIds(card).some(isRecentlyDone) ? 1 : 0;
     return [...visibleCards].sort((a, b) => rank(a) - rank(b)).map((card, z) => {
       const box = drawn.get(card.id) ?? { id: card.id, x: card.x, y: card.y, w: widthOf(card), h: heightOf(card), z };
-      // 포트·이름표까지 겹침 순서를 보존한다(그림자 여백 포함).
-      return { ...box, x: box.x - 40, y: box.y - 40, w: box.w + 80, h: box.h + 80 };
+      const scale = box.w / widthOf(card), ports: { x: number; y: number }[] = [];
+      const cy = box.y + box.h / 2;
+      if (["reference", "text", "set", "model", "list", "input", "render", "comfy", "generation"].includes(card.kind))
+        ports.push({ x: box.x + box.w + PORT_GAP * scale, y: cy });
+      if (card.kind === "text" || card.kind === "list") ports.push({ x: box.x - PORT_GAP * scale, y: cy });
+      if (card.kind === "generation") for (const lane of ["model", "ref", "text", "set"] as const)
+        ports.push({ x: box.x - PORT_GAP * scale, y: cy + laneDelta(lane, card) * scale });
+      return unifiedCardBox(box, { scale, ports, selected: selected.has(card.id),
+        shadow: !["head", "stroke"].includes(card.kind),
+        glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
+        fragments: fragments.get(card.id) ?? [] });
     });
   }, [unifiedView, gpuModel, visibleCards, selected, spot, heightTick]);
   const unifiedOrder = useMemo(() => new Map(visibleCards.map((card, i) => [card.id, i])), [visibleCards]);
@@ -4910,6 +4924,10 @@ export function SceneBoard({
             model={gpuModel}
             hiddenId={unifiedView ? null : gpuOverlayId}
             unifiedStore={unifiedView ? unified.store : undefined}
+            hoverColor={unifiedEnabled ? id => {
+              const card = cardsById.get(id);
+              return card ? hexRgba(cardColor(card, card.kind === "list" ? collectListInputs(id, cardsById, resolvedEdges).kind : null), 0.3) : [0, 0, 0, 0];
+            } : undefined}
             unified={unifiedEnabled}
             onAtlasFrame={unifiedEnabled ? unified.onAtlasFrame : undefined}
             cameraSource={cameraSource}

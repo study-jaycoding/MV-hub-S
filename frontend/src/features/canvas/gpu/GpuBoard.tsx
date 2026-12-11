@@ -41,6 +41,7 @@ export interface GpuBoardProps {
   hiddenIds?: ReadonlySet<string>;
   unifiedStore?: UnifiedBoardStore;
   unified?: boolean;
+  hoverColor?: (id: string) => [number, number, number, number];
   onAtlasFrame?: (sceneId: string, model: GpuSceneModel, ready: (id: string) => boolean) => void;
   cameraSource: CameraSource;
   boardRef: RefObject<HTMLDivElement | null>;
@@ -365,6 +366,7 @@ export function GpuBoard(props: GpuBoardProps) {
       gridColor: [0, 0, 0, 0], // 점 격자는 DOM 층 그대로(.scene-grid)
     });
     s.renderer.setHidden(live.current.hiddenIds ?? hiddenId);
+    if (live.current.unified && s.hover.id) s.renderer.setHovered(s.hover.id, live.current.hoverColor?.(s.hover.id));
     s.renderer.setLowLod(s.lowLod);
   };
 
@@ -558,6 +560,7 @@ export function GpuBoard(props: GpuBoardProps) {
       // 머무는 중이던 덧판 예약을 버린다 — 포인터 아래에서 카드가 떠나도 120ms 뒤에 그 카드 덧판이 떴다(Codex 리뷰 2차)
       clearTimeout(s.hover.timer);
       s.hover.id = null;
+      if (live.current.unified) s.renderer?.setHovered(null);
       // 25% 이하 단순화 — 숨기기는 바로, 다시 보이기는 배율이 150ms 쉰 뒤(useSceneViewport 의 data-lod-low 와 같은 규칙)
       const low = Math.round(props.cameraSource.getSnapshot().z * 100) <= SCENE_LOD_PCT;
       if (low) {
@@ -626,7 +629,13 @@ export function GpuBoard(props: GpuBoardProps) {
     const clear = () => {
       clearTimeout(s.hover.timer);
       s.hover.id = null;
+      if (live.current.unified && s.renderer?.setHovered(null)) drawNow();
       if (!live.current.overlayPinned) live.current.onHover(null);
+    };
+    const hoverUnified = (id: string) => {
+      if (s.hover.id === id) return;
+      if (s.renderer?.setHovered(id, live.current.hoverColor?.(id))) drawNow();
+      s.hover.id = id; live.current.onHover(id);
     };
     const onMove = (e: MouseEvent) => {
       if (!s.hit) return;
@@ -635,6 +644,7 @@ export function GpuBoard(props: GpuBoardProps) {
       if (performance.now() - s.lastCameraAt < REST_MS || s.slide || board.hasAttribute("data-panning")) {
         clearTimeout(s.hover.timer);
         s.hover.id = null;
+        if (live.current.unified && s.renderer?.setHovered(null)) drawNow();
         return;
       }
       const rect = board.getBoundingClientRect();
@@ -642,7 +652,7 @@ export function GpuBoard(props: GpuBoardProps) {
       const x = (e.clientX - rect.left - c.x) / c.z, y = (e.clientY - rect.top - c.y) / c.z;
       if (live.current.unified && e.target instanceof Element) {
         const id = e.target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id;
-        if (id) { s.hover.id = id; live.current.onHover(id); return; }
+        if (id) { hoverUnified(id); return; }
       }
       const top = hitTop(s.hit, x, y);
       if (!top && live.current.unified && s.hover.id) {
@@ -651,7 +661,7 @@ export function GpuBoard(props: GpuBoardProps) {
         if (previous && x >= previous.x - 40 && x <= previous.x + previous.w + 40 && y >= previous.y - 40 && y <= previous.y + previous.h + 40) return;
       }
       if (!top) return clear();
-      if (live.current.unified) { s.hover.id = top.id; live.current.onHover(top.id); return; }
+      if (live.current.unified) { hoverUnified(top.id); return; }
       if (top.id === s.hover.id) return;
       clearTimeout(s.hover.timer);
       s.hover.id = top.id;
