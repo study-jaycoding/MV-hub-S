@@ -83,13 +83,13 @@ const frameAt = (at: number) => act(async () => {
   await Promise.resolve();
   await Promise.resolve();
 });
-function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "probing") {
+function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "probing", unified = false, interacting?: () => boolean) {
   const boardRef = createRef<HTMLDivElement>();
   function Harness() {
     return (
       <div className="scene-board" ref={boardRef}>
         <GpuBoard phase={phase} token={1} sceneId="s" model={model} hiddenId={null} cameraSource={source} boardRef={boardRef}
-          dispatch={dispatch} onHover={() => {}} overlayPinned={false} />
+          unified={unified} interacting={interacting} dispatch={dispatch} onHover={() => {}} overlayPinned={false} />
       </div>
     );
   }
@@ -325,7 +325,7 @@ describe("긴 프레임 까닭(LoAF)", () => {
   };
   const idle = async (ms: number) => { const end = now + ms; while (now < end) await frameAt(now + 16); };
   // scripts 는 간격 시작(from)부터 차례로 돈 것으로 둔다 — shift 로 앞당기면(음수) 간격 밖에서 시작한 일이 된다
-  const moveWithLongFrames = async (scripts: Array<{ invoker: string; duration: number }>, gap = 65, shift = 0) => {
+  const moveWithLongFrames = async (scripts: Array<{ invoker: string; invokerType?: string; duration: number }>, gap = 65, shift = 0) => {
     for (let i = 0; i < 3; i++) {
       cam.x += 10;
       act(() => listeners.forEach((l) => l(0)));
@@ -342,6 +342,61 @@ describe("긴 프레임 까닭(LoAF)", () => {
     cam.x = 0;
   };
   const failures = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "failure");
+
+  it.each([
+    { invoker: "MessagePort.onmessage" },
+    { invoker: "DIV.onwheel", invokerType: "event-listener" },
+    { invoker: "Window.onpointermove", invokerType: "event-listener" },
+  ].flatMap(script => [false, true].map(unified => ({ ...script, unified }))))("U4 shared CPU $invoker: unified=$unified changes only unified attribution", async ({ unified, ...script }) => {
+    const dispatch = vi.fn();
+    mount(dispatch, "gpu", unified, () => true); await frameAt(1000);
+    await moveWithLongFrames([{ ...script, duration: 60 }]);
+    expect(failures(dispatch)).toEqual(unified ? [] : [{ type: "failure", reason: "slow-frames" }]);
+    expect(fx.timed).toBe(0); // 조작마다 추가 GPU 검사/그리기를 만들지 않는다.
+  });
+
+  it.each([
+    { invoker: "FrameRequestCallback", duration: 60, gap: 65 },
+    { invoker: "unknown", duration: 60, gap: 65 },
+    { invoker: "MessagePort.onmessage", duration: 60, gap: 130 },
+    { invoker: "DIV.onwheel", invokerType: "event-listener", duration: 30, gap: 85 },
+  ])("U4 unified residual GPU delay still locks: $invoker/$gap", async ({ gap, ...script }) => {
+    const dispatch = vi.fn();
+    mount(dispatch, "gpu", true); await frameAt(1000);
+    await moveWithLongFrames([script], gap);
+    expect(failures(dispatch)).toEqual([{ type: "failure", reason: "slow-frames" }]);
+  });
+
+  it.each([5, 55])("U4 event CPU subtraction preserves renderer.draw time (%i ms)", async drawMs => {
+    const dispatch = vi.fn();
+    mount(dispatch, "gpu", true, () => true); await frameAt(1000);
+    cam.x += 10;
+    act(() => listeners.forEach(l => l(0)));
+    for (let i = 0; i < 3; i++) {
+      await frameAt(now + 5);
+      const from = now;
+      fx.camera.mockImplementationOnce(() => { now += drawMs; });
+      cam.x += 10;
+      act(() => listeners.forEach(l => l(0))); // wheel/event 안에서 바로 그리는 길
+      now += 60; // 같은 이벤트의 CPU 편집 비용
+      await frameAt(now + 5);
+      act(() => deliver!([{ startTime: from, duration: now - from, scripts: [
+        { invoker: "DIV.onwheel", invokerType: "event-listener", startTime: from, duration: drawMs + 60 },
+      ] }]));
+      await frameAt(now + 16);
+    }
+    expect(failures(dispatch)).toEqual(drawMs > 50 ? [{ type: "failure", reason: "slow-frames" }] : []);
+    cam.x = 0;
+  });
+
+  it.each(["unavailable", "missing-report"])("U4 unified keeps conservative locking when LoAF is %s", async reason => {
+    if (reason === "unavailable") vi.stubGlobal("PerformanceObserver", undefined);
+    const dispatch = vi.fn();
+    mount(dispatch, "gpu", true); await frameAt(1000);
+    for (let i = 0; i < 3; i++) await idbFrame("none");
+    await idle(1500);
+    expect(failures(dispatch)).toEqual([{ type: "failure", reason: "slow-frames" }]);
+  });
 
   it("GPU 판과 무관한 일(씬 저장 IndexedDB·응답 JSON)로 늦어진 프레임은 세지 않는다 — 1배 2,060장에서 저장 때문에 잠기던 것", async () => {
     const dispatch = vi.fn();

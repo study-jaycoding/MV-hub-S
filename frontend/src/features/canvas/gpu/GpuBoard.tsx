@@ -24,8 +24,8 @@ const PROBE_FRAMES = 30;
 //  관찰자 콜백이 아직 안 와 저장 시간을 GPU 탓으로 셌다(2026-11-11 2,000장 4배 잠금 진단 — docs/status/캔버스_카메라저장묶기_2026-11-11.md).
 const LOAF_WAIT_MAX_MS = 1000;
 // 긴 애니메이션 프레임(LoAF) 기록 — scripts 는 그 프레임에 돈 스크립트(이벤트·약속·React 렌더·rAF …)
-type LoafEntry = PerformanceEntry & { scripts?: ReadonlyArray<{ invoker?: string; startTime: number; duration: number }> };
-// GPU 판과 무관함이 확실한 일 — 저장(IndexedDB)·네트워크 응답 해석·파일 읽기 콜백. 그 밖(React 렌더·이벤트·타이머·rAF·출처 불명)은 판의 일로 본다(Codex 합의 6차)
+type LoafEntry = PerformanceEntry & { scripts?: ReadonlyArray<{ invoker?: string; invokerType?: string; startTime: number; duration: number }> };
+// 옛 보기 판의 귀속은 유지한다. 하나의 판은 아래에서 공통 편집 CPU 시간을 추가로 덜되 실제 renderer.draw 구간은 보존한다.
 const UNRELATED_INVOKER = /^(IDB|Response\.|XMLHttpRequest|FileReader|WebSocket|BroadcastChannel)/;
 const loafSupported = () => typeof PerformanceObserver !== "undefined" && !!PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame");
 
@@ -235,6 +235,7 @@ export function GpuBoard(props: GpuBoardProps) {
     loafOn: false,
     loafObs: null as PerformanceObserver | null,
     loaf: [] as Array<{ start: number; end: number }>, // GPU 판과 무관한 일(저장·네트워크 응답 해석) 스크립트가 돈 구간
+    drawSpans: [] as Array<{ start: number; end: number }>, // 이벤트/React 안에서 직접 그린 구간은 CPU 공제에 섞지 않는다.
     loafSeenUntil: 0, // 받은 LoAF 보고의 가장 늦은 끝 — 이보다 앞에서 끝난 긴 프레임의 보고는 도착했다
     timedOut: [] as Array<{ from: number; to: number; unrelated: number; late: number }>, // 보고 없이 상한으로 센 후보(판정 때 던 시간·늦게 온 덜 시간) — 늦은 보고로 50ms 이하가 되면 진단에 센다
     loafLate: 0, // 위 늦은 보고 오판 수(진단 — canvas 의 data-loaf-late)
@@ -344,17 +345,31 @@ export function GpuBoard(props: GpuBoardProps) {
     for (const e of entries as LoafEntry[]) {
       s.loafSeenUntil = Math.max(s.loafSeenUntil, e.startTime + e.duration);
       for (const x of e.scripts ?? []) {
-        if (!UNRELATED_INVOKER.test(x.invoker ?? "")) continue;
-        const seg = { start: x.startTime, end: x.startTime + x.duration };
-        s.loaf.push(seg);
-        // 상한으로 세었던 후보에 덜 일이 늦게 왔다 — 덜고 나니 50ms 이하로 떨어지면(판정이 뒤집힘) 한 번 센다(판이 잠겨 내려간 뒤의 보고는 여기서 못 센다 — 진단 사본의 바깥 관찰자 몫)
-        for (let i = 0; i < s.timedOut.length; i++) {
-          const c = s.timedOut[i];
-          c.late += overlap(c, seg);
-          if (c.to - c.from - c.unrelated - c.late > LONG_FRAME_MS) continue;
-          s.timedOut.splice(i--, 1);
-          s.loafLate += 1;
-          canvasRef.current?.setAttribute("data-loaf-late", String(s.loafLate));
+        const sharedCpu = live.current.unified && (x.invokerType === "event-listener" || x.invoker === "MessagePort.onmessage");
+        if (!UNRELATED_INVOKER.test(x.invoker ?? "") && !sharedCpu) continue;
+        let segments = [{ start: x.startTime, end: x.startTime + x.duration }];
+        if (sharedCpu) for (const draw of s.drawSpans) {
+          if (draw.start >= x.startTime + x.duration) break;
+          if (draw.end <= x.startTime) continue;
+          segments = segments.flatMap(seg => {
+            if (draw.end <= seg.start || draw.start >= seg.end) return [seg];
+            return [
+              ...(draw.start > seg.start ? [{ start: seg.start, end: draw.start }] : []),
+              ...(draw.end < seg.end ? [{ start: draw.end, end: seg.end }] : []),
+            ];
+          });
+        }
+        for (const seg of segments) {
+          s.loaf.push(seg);
+          // 상한으로 세었던 후보에 덜 일이 늦게 왔다 — 덜고 나니 50ms 이하로 떨어지면(판정이 뒤집힘) 한 번 센다(판이 잠겨 내려간 뒤의 보고는 여기서 못 센다 — 진단 사본의 바깥 관찰자 몫)
+          for (let i = 0; i < s.timedOut.length; i++) {
+            const c = s.timedOut[i];
+            c.late += overlap(c, seg);
+            if (c.to - c.from - c.unrelated - c.late > LONG_FRAME_MS) continue;
+            s.timedOut.splice(i--, 1);
+            s.loafLate += 1;
+            canvasRef.current?.setAttribute("data-loaf-late", String(s.loafLate));
+          }
         }
       }
     }
@@ -419,7 +434,14 @@ export function GpuBoard(props: GpuBoardProps) {
       return;
     }
     const c = camera();
+    const start = live.current.unified && s.loafOn ? performance.now() : null;
     s.renderer.draw(c, s.atlas.lookup);
+    if (start !== null) {
+      const end = performance.now();
+      if (end > start) s.drawSpans.push({ start, end });
+      const keepFrom = Math.min(end - 15_000, ...s.longCandidates.map(candidate => candidate.from));
+      while (s.drawSpans.length && s.drawSpans[0].end < keepFrom) s.drawSpans.shift();
+    }
     s.drawn = { z: c.z, x: c.x, y: c.y };
     s.dirty = false;
   };
@@ -477,10 +499,7 @@ export function GpuBoard(props: GpuBoardProps) {
       canvasRef.current?.setAttribute("data-cpu-peak", String(s.cpuPeak));
     }
     if ((s.dirty || uploaded > 0) && p.phase !== "preparing") {
-      const c = camera();
-      s.renderer.draw(c, s.atlas.lookup);
-      s.drawn = { z: c.z, x: c.x, y: c.y };
-      s.dirty = false;
+      drawNow();
     }
     const resting = now - s.lastCameraAt >= REST_MS;
     if (p.phase === "preparing" && s.preparedSent !== p.token && resting && allVisibleBaked()) {
@@ -548,6 +567,7 @@ export function GpuBoard(props: GpuBoardProps) {
     // 긴 프레임의 까닭 — GPU 판과 무관한 일(저장·네트워크 응답 해석)의 스크립트 시간을 프레임마다 적어 둔다(최근 15초).
     //  다시 설정될 때(StrictMode) 앞 관찰자의 기록이 섞이지 않게 비우고, 만들거나 observe 하다 실패하면 덜지 않고 판정하는 길로 간다.
     s.loaf = [];
+    s.drawSpans = [];
     s.loafSeenUntil = 0;
     s.timedOut = [];
     s.loafOn = false;
