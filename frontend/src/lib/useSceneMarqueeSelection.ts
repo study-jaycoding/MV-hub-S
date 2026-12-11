@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type {
   Dispatch,
   MouseEvent as ReactMouseEvent,
@@ -10,11 +10,21 @@ import {
   resolveMarqueeSelection,
   type MarqueeHitMode,
   type MarqueeRect,
+  type MarqueeBounds,
+  type SceneMarqueeHits,
 } from "./marquee";
 import type { BeginSceneDrag } from "./useSceneDragSession";
 
 interface ElementRef {
   readonly current: HTMLElement | null;
+}
+
+export interface SceneMarqueeGeometry<Key, Group> {
+  /** 목표 배율이 아닌 현재 화면의 카메라로 변환. 이동/놓기마다 양 끝점을 새로 변환한다. */
+  toCanvas: (clientX: number, clientY: number) => { x: number; y: number };
+  query: (bounds: MarqueeBounds) => SceneMarqueeHits<Key, Group>;
+  /** 병합된 임시 선택. null/null은 확정 직전 또는 forget/언마운트의 미리보기 해제다. */
+  onPreview: (cardIds: ReadonlySet<Key> | null, groupIds: ReadonlySet<Group> | null) => void;
 }
 
 // 같은 사각형으로 함께 잡아야 하는 두 번째 대상(캔버스의 그룹) — 선택 상태가 카드와 따로
@@ -39,6 +49,8 @@ interface UseSceneMarqueeSelectionOptions<Key, Secondary = never> {
   cellSelector: string;
   keyOf: (element: HTMLElement) => Key | null | undefined;
   secondary?: MarqueeSecondary<Secondary>;
+  /** 있으면 대상 DOM 조회와 previewSelection 대신 기하 질의와 onPreview를 쓴다. */
+  geometry?: SceneMarqueeGeometry<Key, Secondary>;
   preserveSelectionOnEmptyDrag?: boolean;
   preventDefault?: boolean;
   onPlainClick?: () => void;
@@ -68,10 +80,15 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
   const settledRef = useRef<{ selected: Set<Key>; secondary: Set<Secondary> | null } | null>(null);
   settledRef.current = null;
   const settleRef = useRef<(() => void) | null>(null);
+  const forgetRef = useRef<(() => void) | null>(null);
   const settle = useCallback(() => settleRef.current?.(), []);
   const forget = useCallback(() => {
     settleRef.current = null;
+    settledRef.current = null;
+    forgetRef.current?.();
+    forgetRef.current = null;
   }, []);
+  useEffect(() => forget, [forget]);
 
   const begin = useCallback((event: ReactMouseEvent): boolean => {
     if (event.button !== 0) return false;
@@ -89,6 +106,13 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
     let moved = false;
     // 아직 확정하지 않은 마지막 결과 — 미리보기가 없으면 걸음마다 바로 확정한다(종전 동작).
     let pending: { next: Set<Key>; nextSecondary: Set<Secondary> | null } | null = null;
+    let forgotten = false;
+    const discard = () => {
+      forgotten = true;
+      if (pending) optionsRef.current.geometry?.onPreview(null, null);
+      pending = null;
+    };
+    forgetRef.current = discard;
     const commit = () => {
       if (!pending) return;
       const { next, nextSecondary } = pending;
@@ -96,7 +120,8 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
       const latest = optionsRef.current;
       // 미리보기 표시를 먼저 거둔다 — 확정 뒤 같은 입력이 선택을 또 바꿔도(Esc 로 비우기 등) 화면이 React 가 비교하는
       //  기준(마지막으로 그린 상태)과 같아야 바뀐 카드만 다시 쓰는 React 가 맞게 그린다. 같은 처리 안이라 깜빡이지 않는다.
-      latest.previewSelection?.(null, null);
+      if (latest.geometry) latest.geometry.onPreview(null, null);
+      else latest.previewSelection?.(null, null);
       settledRef.current = { selected: next, secondary: nextSecondary };
       latest.setSelected((selected) => (sameSet(selected, next) ? selected : next));
       if (nextSecondary && latest.secondary) {
@@ -109,11 +134,13 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
     // 끝난 끌기만 비운다 — 손 뗌을 놓친 채 새 끌기를 시작하면 새 begin 이 먼저 자기 commit 을 걸어 둔다.
     const done = () => {
       if (settleRef.current === commit) settleRef.current = null;
+      if (forgetRef.current === discard) forgetRef.current = null;
     };
 
     // 마지막으로 잰 포인터 자리 — 끝낼 때 **그때의 화면**으로 한 번 더 잰다(아래 remeasure).
     let lastPoint: { clientX: number; clientY: number } | null = null;
     const move = (moveEvent: MouseEvent) => {
+      if (forgotten) return;
       if (
         !moved &&
         Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 4
@@ -129,7 +156,16 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
     const measure = (point: { clientX: number; clientY: number }) => {
       const latest = optionsRef.current;
       const { rect, b } = computeMarquee(surface, start, point);
-      const boxed = marqueeHits<Key>(
+      let geometryHits: SceneMarqueeHits<Key, Secondary> | undefined;
+      if (latest.geometry) {
+        const from = latest.geometry.toCanvas(b.x0, b.y0);
+        const to = latest.geometry.toCanvas(b.x1, b.y1);
+        geometryHits = latest.geometry.query({
+          x0: Math.min(from.x, to.x), y0: Math.min(from.y, to.y),
+          x1: Math.max(from.x, to.x), y1: Math.max(from.y, to.y),
+        });
+      }
+      const boxed = geometryHits?.cardIds ?? marqueeHits<Key>(
         hitRoot,
         latest.cellSelector,
         b,
@@ -147,7 +183,7 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
       const second = latest.secondary;
       let nextSecondary: Set<Secondary> | null = null;
       if (second) {
-        const boxedSecondary = marqueeHits<Secondary>(
+        const boxedSecondary = geometryHits?.groupIds ?? marqueeHits<Secondary>(
           hitRoot,
           second.cellSelector,
           b,
@@ -167,7 +203,8 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
       }
       latest.setMarquee(rect);
       pending = { next, nextSecondary };
-      if (latest.previewSelection) latest.previewSelection(next, nextSecondary);
+      if (latest.geometry) latest.geometry.onPreview(next, nextSecondary);
+      else if (latest.previewSelection) latest.previewSelection(next, nextSecondary);
       else commit();
     };
 
@@ -178,6 +215,7 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
       if (lastPoint && pending) measure(lastPoint);
     };
     const up = () => {
+      if (forgotten) return;
       const latest = optionsRef.current;
       remeasure();
       latest.setMarquee(null);
@@ -191,6 +229,7 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
 
     // blur 취소도 마지막 움직임까지 반영한다(종전과 같음) — 미리보기였다면 여기서 확정한다.
     current.beginDrag(move, up, () => {
+      if (forgotten) return;
       remeasure();
       optionsRef.current.setMarquee(null);
       commit();
