@@ -75,6 +75,78 @@ it("같은 누름이 다시 처리되면 검출하고 명령을 막는다", () =
 });
 
 const pileBoxes = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i ? `front${i}` : "a", x: 0, y: 0, w: 100, h: 100, z: i }));
+it.each(["Escape", "blur"])("DOM 길 %s는 기존 키·끌기 세션보다 먼저 버리지 않는다", ending => {
+  fire(board(), "pointerdown"); fire(target(), "mousedown");
+  const next = vi.fn(() => calls.cancel.mock.calls.length);
+  const type = ending === "Escape" ? "keydown" : "blur";
+  window.addEventListener(type, next);
+  try {
+    act(() => window.dispatchEvent(ending === "Escape" ? new KeyboardEvent("keydown", { key: ending }) : new Event(type)));
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.results[0].value).toBe(0);
+    expect(calls.cancel).not.toHaveBeenCalled();
+  } finally { window.removeEventListener(type, next); }
+});
+
+it.each(["body", "group"])("GPU %s 끌기 중 휠은 DOM 승격·취소 없이 기존 줌 경로에 남긴다", route => {
+  const geometry = pileBoxes(10);
+  act(() => root.render(<Board geometry={geometry} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  if (route === "body") { fire(board(), "pointerdown"); fire(board(), "mousedown"); }
+  else act(() => expect(api.beginGroup(["a"])).toBe(true));
+  const zoom = vi.fn(); window.addEventListener("wheel", zoom);
+  try {
+    act(() => board().dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 30, clientY: 30, deltaY: 120, ctrlKey: true })));
+    expect(zoom).toHaveBeenCalledTimes(1);
+    expect(api.isGpuBody()).toBe(true); expect(api.ids.size).toBe(0);
+    expect(calls.cancel).not.toHaveBeenCalled();
+  } finally { window.removeEventListener("wheel", zoom); }
+});
+
+it.each(["body", "group"].flatMap(route => [-1, 20].map(z => [route, z] as const)))("GPU %s 중 먼 유지 카드는 허용하고 현재 겹침에 들어오면 취소한다(z=%i)", (route, z) => {
+  let geometry = [...pileBoxes(10), { id: "far", x: 600, y: 0, w: 100, h: 100, z }];
+  act(() => root.render(<Board geometry={geometry} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  if (route === "body") { fire(board(), "pointerdown"); fire(board(), "mousedown"); }
+  else act(() => expect(api.beginGroup(["a"])).toBe(true));
+  act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(["far"])} />));
+  expect(api.isGpuBody()).toBe(true); expect(calls.cancel).not.toHaveBeenCalled();
+  expect(api.ids).toEqual(new Set(["far"]));
+  geometry = geometry.map(box => box.id === "far" ? { ...box, x: 0 } : box);
+  act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(["far"])} />));
+  expect(api.isGpuBody()).toBe(false); expect(calls.cancel).toHaveBeenCalledTimes(1);
+  expect(api.ids.has("far")).toBe(true);
+});
+
+it.each(["body", "group"])("GPU %s의 Windows 내보내기 취소 뒤 blur·휠·다음 누름에 옛 경로가 남지 않는다", route => {
+  const geometry = [...pileBoxes(10), { id: "far", x: 600, y: 0, w: 100, h: 100, z: 20 }];
+  act(() => root.render(<Board geometry={geometry} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  if (route === "body") { fire(board(), "pointerdown"); fire(board(), "mousedown"); }
+  else act(() => expect(api.beginGroup(["a"])).toBe(true));
+  act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(["far"])} />));
+  act(() => { calls.cancel(); api.cancel(); }); frame();
+  expect(api.isGpuBody()).toBe(false); expect(api.ids).toEqual(new Set(["far"]));
+  fire(window, "blur");
+  act(() => board().dispatchEvent(new WheelEvent("wheel", { bubbles: true, clientX: 30, clientY: 30, deltaY: 120, ctrlKey: true })));
+  expect(calls.cancel).toHaveBeenCalledTimes(1); expect(api.isGpuBody()).toBe(false);
+  act(() => { root.render(<Board geometry={geometry} gpuBody />); api.hover(null); }); frame();
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(api.isGpuBody()).toBe(true); expect(calls.body).toHaveBeenCalledTimes(route === "body" ? 2 : 1);
+  expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+});
+
+it("빠른 새 GPU 몸통 누름 앞의 끝맺음이 새 이동 대상의 유지 이유 판정을 지우지 않는다", () => {
+  const geometry = pileBoxes(10);
+  act(() => root.render(<Board geometry={geometry} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  fire(board(), "pointerdown");
+  act(() => api.endGroup()); // SceneBoard의 공통 endMoveGesture는 앞 카드 끌기 끝에도 호출된다.
+  fire(board(), "mousedown");
+  act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(["front9"])} />));
+  expect(calls.cancel).toHaveBeenCalledTimes(1); expect(api.isGpuBody()).toBe(false);
+});
+
 it.each([false, true])("pinned가 처음부터 있으면 DOM, 끄는 중 생기면 이동 취소 후 DOM(늦음=%s)", late => {
   const geometry = pileBoxes(10);
   act(() => root.render(<Board geometry={geometry} gpuBody pinned={new Set(late ? [] : ["front9"])} />));

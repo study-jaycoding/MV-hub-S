@@ -20,6 +20,18 @@ const input = (over: Partial<GpuSceneInput> = {}): GpuSceneInput => ({
   lines: [], dots: [], groups: [], variantCount: () => 0, folderChip: () => undefined, refTypeLabel: () => "Image", ...over, // variantCount = 배지에 띄울 수(0 = 없음, scenes.variantBadgeCount)
 });
 
+it.each(["head", "stroke", "transparent"])("테두리 없는 %s는 선택 미리보기에도 몸통 테두리가 없다", kind => {
+  const card = { ...text("a", 0), kind: kind === "transparent" ? "text" : kind } as SceneCard;
+  const opts = input({ cards: [{ card, w: 200, h: 120 }], boardDraw: { ...boardDraw, build: () => ({
+    id: "a", kind: "registered", cardKind: card.kind, x: 0, y: 0, w: 200, h: 120, appearance: null, sources: [], paint() {},
+    rules: kind === "stroke" ? { border: "none" } : kind === "transparent" ? { transparentBody: true } : {},
+  }) as never } });
+  const model = buildGpuScene(opts), selected = buildGpuScene({ ...opts, selected: new Set(["a"]) });
+  expect(model.cards[0].previewBorder!.on).toEqual(selected.cards[0].border);
+  expect(model.cards[0].previewBorder!.on[3]).toBe(0);
+  expect(selected.cards[0].borderWidth).toBe(0);
+});
+
 it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막대만 그린다", () => {
   const group = { id: "g", x: 100, y: 200, w: 300, h: 200, name: "그룹", count: 2, color: null, collapsed: false, selected: false };
   const model = buildGpuScene(input({ groups: [{ ...group, locked: true }] }));

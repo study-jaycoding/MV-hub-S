@@ -12,8 +12,9 @@ import { HttpError, setApiPause } from "../src/lib/http";
 import { setAccountScope } from "../src/lib/accountScope";
 import { APP_EVENTS } from "../src/lib/appEvents";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
+import { saveGpuBoard } from "../src/lib/theme";
 
-const fixture = vi.hoisted(() => ({ data: {} as any, supported: true, capable: true, flash: vi.fn() }));
+const fixture = vi.hoisted(() => ({ data: {} as any, supported: true, capable: true, flash: vi.fn(), props: null as GpuBoardProps | null }));
 vi.mock("../src/lib/useSceneGenData", () => ({ useSceneGenData: () => fixture.data }));
 vi.mock("../src/lib/flash", () => ({ flashMsg: fixture.flash }));
 vi.mock("../src/components/assets/exportDrag", async original => ({
@@ -23,6 +24,7 @@ vi.mock("../src/components/assets/exportDrag", async original => ({
 vi.mock("../src/features/canvas/gpu/GpuBoard", async original => {
   const real = await original<typeof import("../src/features/canvas/gpu/GpuBoard")>();
   function FakeGpuBoard(props: GpuBoardProps) {
+    fixture.props = props;
     useEffect(() => {
       if (props.phase === "preparing") props.dispatch({ type: "prepared", token: props.token });
       if (props.phase === "probing") props.dispatch({ type: "probe", token: props.token, medianMs: 1 });
@@ -84,6 +86,41 @@ async function move(x: number, flush = true) {
 }
 async function up() { await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { clientX: 930, clientY: 130 })); }); }
 const executions = () => vi.mocked(api.nativeGenerationDrag).mock.calls.filter(([, prepare]) => !prepare);
+
+it.each(["native", "body", "group"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  const texts = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, kind: "text", text: "T", x: 110 + i * 240, y: 110, w: 180, h: 140 }));
+  const cards = [{ ...gen("c", "g"), x: 600, y: 400 }, ...texts];
+  await show(cards, route === "group" ? [{ id: "group", name: "G", cardIds: cards.map(c => c.id) }] : [], { z: 1, x: 0, y: 0 });
+  if (route === "body") await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })));
+  const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { frames.splice(0).forEach(callback => callback()); }); };
+  await act(async () => saveGpuBoard(true)); await flush();
+  await act(async () => { const p = fixture.props!; p.onAtlasFrame?.(p.sceneId, p.model, () => true); });
+  if (route === "native") { await act(async () => fixture.props!.onHover("c")); await flush(); }
+  const board = host.querySelector<HTMLElement>(".scene-board")!;
+  const target = route === "native" ? card() : route === "group" ? host.querySelector<HTMLElement>(".scene-group-hd")! : board;
+  expect(target).not.toBeNull();
+  const x = route === "native" ? 640 : 140, y = route === "native" ? 440 : 140;
+  await act(async () => {
+    const down = new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: x, clientY: y }); Object.defineProperty(down, "pointerId", { value: 17 });
+    target.dispatchEvent(down); target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: x, clientY: y }));
+  });
+  await move(x + 30); await flush();
+  const model = fixture.props!.model;
+  expect(api.nativeGenerationDrag).toHaveBeenCalledTimes(1);
+  await move(940); await flush();
+  expect(executions()).toHaveLength(1); expect(isResultNativeDragActive()).toBe(true);
+  expect(fixture.props!.resultExportIds).toEqual(new Set(["c"]));
+  expect(fixture.props!.model).toBe(model);
+  expect(fixture.props!.positions!.get("c")).toEqual({ x: 600, y: 400 });
+  if (route === "body") expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1);
+  const saved = patches.length;
+  await move(500); await up(); await act(async () => window.dispatchEvent(new Event("blur"))); await flush();
+  expect(executions()).toHaveLength(1); expect(patches).toHaveLength(saved);
+  expect(loadSceneHistory(sceneId)?.undo ?? []).toHaveLength(0);
+  await act(async () => finish.resolve({ dropped: false })); await flush();
+  expect(fixture.props!.resultExportIds?.size ?? 0).toBe(0); expect(isResultNativeDragActive()).toBe(false);
+});
 
 it.each([false, true])("판 밖 전환은 좌표·선택을 복구하고 undo 없이 끝낸다 (mouseup 밀린 걸음=%s)", async pending => {
   await show(); const before = at(); await grab(); await move(140);

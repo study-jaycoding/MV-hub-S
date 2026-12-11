@@ -32,6 +32,7 @@ const loafSupported = () => typeof PerformanceObserver !== "undefined" && !!Perf
 export type { CameraSource } from "./gpuMode";
 
 export interface GpuBoardProps {
+  resultExportIds?: ReadonlySet<string>;
   selectionPreviewRef?: { current: ((cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]) => void) | null };
   phase: Exclude<GpuPhase, "dom">;
   token: number;
@@ -219,6 +220,8 @@ export function GpuBoard(props: GpuBoardProps) {
     // 25% 이하 단순화 — 판 안에서 정한다(React 상태로 두면 경계를 넘을 때마다 SceneBoard 가 통째로 다시 그려졌다: 11-11 실측 83ms 프레임)
     lowLod: false,
     lodTimer: 0,
+    geometryTimer: 0,
+    geometryPending: false,
     sceneDirty: false, // 단순화가 바뀌어 버퍼를 다시 채울 것
     bakedPrev: false, // 바로 앞 프레임에 구웠다 — 그 프레임 간격은 GPU 느림 판정에 세지 않는다
     texPeak: 0,
@@ -287,6 +290,20 @@ export function GpuBoard(props: GpuBoardProps) {
     } catch {
       fail("memory");
     }
+  };
+
+  const scheduleGeometryAtlas = () => {
+    const s = st.current;
+    if (!s.geometryPending) return;
+    clearTimeout(s.geometryTimer);
+    s.geometryTimer = window.setTimeout(() => {
+      if (s.failed || !s.renderer || !s.atlas) return;
+      if (live.current.bodyMoving?.() || live.current.boardRef.current?.classList.contains("dragging") || performance.now() - s.lastCameraAt < REST_MS) {
+        scheduleGeometryAtlas(); return;
+      }
+      s.geometryPending = false;
+      syncAtlas(true); kick();
+    }, REST_MS);
   };
 
   const cardReady = (id: string): boolean => {
@@ -384,6 +401,7 @@ export function GpuBoard(props: GpuBoardProps) {
       s.renderer.setConnections(live.current.geometry.lines, live.current.geometry.dots);
     }
     s.renderer.setHidden(live.current.hiddenIds ?? hiddenId);
+    s.renderer.setResultExport(live.current.resultExportIds);
     if (live.current.unified && s.hover.id) s.renderer.setHovered(s.hover.id, live.current.hoverColor?.(s.hover.id));
     s.renderer.setLowLod(s.lowLod);
   };
@@ -544,8 +562,13 @@ export function GpuBoard(props: GpuBoardProps) {
       if (document.visibilityState === "visible") s.lastFrameAt = 0;
     };
     document.addEventListener("visibilitychange", onVisibility);
+    // 마지막 걸음 뒤 오래 잡고 있어도 놓는 프레임에는 굽지 않는다.
+    window.addEventListener("mouseup", scheduleGeometryAtlas);
+    window.addEventListener("blur", scheduleGeometryAtlas);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("mouseup", scheduleGeometryAtlas);
+      window.removeEventListener("blur", scheduleGeometryAtlas);
       s.loafObs?.disconnect();
       s.loafObs = null;
       s.loafOn = false;
@@ -554,6 +577,7 @@ export function GpuBoard(props: GpuBoardProps) {
       s.raf = 0;
       clearTimeout(s.hover.timer);
       clearTimeout(s.lodTimer);
+      clearTimeout(s.geometryTimer);
       s.atlas?.dispose();
       renderer.destroy();
       s.atlas = null;
@@ -599,6 +623,7 @@ export function GpuBoard(props: GpuBoardProps) {
     if (s.sceneId === props.sceneId) return;
     s.sceneId = props.sceneId;
     s.generation += 1;
+    clearTimeout(s.geometryTimer); s.geometryPending = false;
     s.atlas?.reset(s.generation);
     s.synced.model = null;
   }, [props.sceneId]);
@@ -608,6 +633,7 @@ export function GpuBoard(props: GpuBoardProps) {
     const s = st.current;
     if (!s.renderer || !s.atlas) return;
     const { model } = props;
+    clearTimeout(s.geometryTimer); s.geometryPending = false;
     s.sceneDirty = false;
     applyScene();
     s.hit = buildHitIndex(model.cards.map(box => ({ ...box })));
@@ -646,6 +672,11 @@ export function GpuBoard(props: GpuBoardProps) {
   }, [props.selectionPreviewRef]);
 
   useLayoutEffect(() => {
+    if (st.current.renderer?.setResultExport(props.resultExportIds)) drawNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.resultExportIds]);
+
+  useLayoutEffect(() => {
     const s = st.current;
     if (s.hit) updateHitIndex(s.hit, props.model.cards.map(base => {
       const point = props.positions?.get(base.id);
@@ -664,6 +695,7 @@ export function GpuBoard(props: GpuBoardProps) {
         probe[key] = (probe[key] ?? 0) + connections[key];
     }
     if (changed || groups || connections?.lineUploads || connections?.dotUploads) drawNow();
+    if (changed || groups) { s.geometryPending = true; scheduleGeometryAtlas(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.model, props.positions, props.geometry]);
 

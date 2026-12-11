@@ -204,6 +204,16 @@ describe("기하 선택의 수명 — 실제 끌기 세션", () => {
     expect(domPreview).not.toHaveBeenCalled();
   });
 
+  it.each(["mouseup", "forget", "unmount"])("기하 미리보기 중 DOM 길로 바뀌어도 원래 미리보기를 해제한다: %s", ending => {
+    show(); down(); move(40, 40);
+    expect(preview.mock.calls.at(-1)?.[0]).not.toBeNull();
+    geometry = false; show();
+    if (ending === "mouseup") up();
+    else if (ending === "forget") act(() => api.forget());
+    else { act(() => root.unmount()); root = createRoot(host); }
+    expect(preview).toHaveBeenLastCalledWith(null, null);
+  });
+
   it.each(["shiftKey", "ctrlKey", "metaKey"])("%s는 이전 카드·그룹에 더하고 놓을 때 한 번 확정한다", modifier => {
     selected = new Set(["far"]); selectedGroups = new Set(["partial"]);
     show(); down(0, 0, { [modifier]: true }); move(40, 40); up();

@@ -117,6 +117,15 @@ it("씬을 바꾸면 같은 id도 옛 유지 이유와 굽기 알림을 버린�
   act(() => api.onAtlasFrame("s", model, () => true)); expect(ids()).toHaveLength(0);
 });
 
+it("산 카드 없는 범위 미리보기 중 껐다 켜도 옛 순서가 hover를 막지 않는다", () => {
+  show();
+  act(() => { api.onAtlasFrame("s", model, () => true); api.preview(["far", "c", "b", "a"]); });
+  expect(ids()).toHaveLength(0);
+  show({ enabled: false }); show();
+  act(() => { api.onAtlasFrame("s", model, () => true); api.hover("a"); }); frame();
+  expect(ids()).toEqual(["a", "b", "c"]);
+});
+
 it("삭제된 카드는 교체 대기 중이어도 정리한다", () => {
   expect([...reconcileUnifiedCards(boxes.slice(1), new Set(["a", "b"]), new Set(), () => false)]).toEqual(["b", "c"]);
 });

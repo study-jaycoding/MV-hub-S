@@ -364,7 +364,7 @@ export function buildGpuScene(input: GpuSceneInput): GpuSceneModel {
     const rest: Rgba = item.kind === "generation" && item.final ? [0, 0, 0, 0] : REST_RIM;
     const border: Rgba = noBorder ? [0, 0, 0, 0] : sel && input.offServer.has(card.id) ? hexRgba("#ff6b6b", SEL_RIM_ALPHA) : sel || glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest;
     cards.push({ id: card.id, x: card.x, y: card.y, w, h, radius: rules?.radius ?? (isHead || rules?.transparentBody ? 0 : card.kind === "set" ? 14 : 12), border, borderWidth: noBorder ? 0 : 2, hidden: false, z,
-      previewBorder: { on: hexRgba(input.offServer.has(card.id) ? "#ff6b6b" : pc, SEL_RIM_ALPHA), off: noBorder ? [0, 0, 0, 0] : glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest },
+      previewBorder: { on: noBorder ? [0, 0, 0, 0] : hexRgba(input.offServer.has(card.id) ? "#ff6b6b" : pc, SEL_RIM_ALPHA), off: noBorder ? [0, 0, 0, 0] : glow ? hexRgba(pc, SEL_RIM_ALPHA) : rest },
       ...(rules ? { transparentBody: rules.transparentBody, hitShape: rules.hitShape, inputCounts: rules.inputCounts, ...(sel ? { renderBar: rules.renderBar } : {}) } : {}) });
     // 카드에 딸린 조각(빛·바깥선·포트·이름표·배지)은 owner 로 그 카드와 같은 높이에 그린다 — 뒤 카드의 조각이 앞 카드 위로 올라오지 않게(DOM 은 카드의 자식)
     const owner = card.id;

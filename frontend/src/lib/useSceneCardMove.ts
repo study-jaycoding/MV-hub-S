@@ -119,12 +119,25 @@ export interface SceneLayerMove {
   drop: () => void;
 }
 
+export interface SceneNativeResultDrag {
+  prepare: (cards: SceneCard[]) => { start: () => Promise<void>; cancel: () => void } | null;
+  discard: () => boolean;
+  hint: (ids: string[], active: boolean) => void;
+}
+
+export function startSceneResultDrag(native: SceneNativeResultDrag, drag: NonNullable<ReturnType<SceneNativeResultDrag["prepare"]>>, ids: string[]): boolean {
+  if (!native.discard()) return false;
+  resultNativeDragActive = true;
+  native.hint(ids, true);
+  void drag.start().finally(() => {
+    resultNativeDragActive = false;
+    native.hint([], false);
+  });
+  return true;
+}
+
 interface UseSceneCardMoveOptions {
-  nativeResultDrag?: {
-    prepare: (cards: SceneCard[]) => { start: () => Promise<void>; cancel: () => void } | null;
-    discard: () => boolean;
-    hint: (ids: string[], active: boolean) => void;
-  };
+  nativeResultDrag?: SceneNativeResultDrag;
   canvasRef: { readonly current: HTMLDivElement | null };
   layerMoveRef: MutableRefObject<SceneLayerMove | null>;
   cardsRef: { readonly current: SceneCard[] };
@@ -359,13 +372,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       if (resultDrag && box && (moveEvent.clientX < box.left - 12 || moveEvent.clientX > box.right + 12
         || moveEvent.clientY < box.top - 12 || moveEvent.clientY > box.bottom + 12)) {
         exporting = true;
-        if (latest.nativeResultDrag?.discard()) {
-          resultNativeDragActive = true;
-          latest.nativeResultDrag.hint(targetIds, true);
-          void resultDrag.start().finally(() => {
-            resultNativeDragActive = false;
-            latest.nativeResultDrag?.hint([], false);
-          });
+        if (latest.nativeResultDrag && startSceneResultDrag(latest.nativeResultDrag, resultDrag, targetIds)) {
           return;
         }
         exporting = false;

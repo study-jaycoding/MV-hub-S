@@ -52,7 +52,7 @@ export function useUnifiedBoard(options: Options) {
     sceneId: options.sceneId, generation: 0, sequence: 0, hover: null as string | null,
     composition: null as string | null, popup: null as string | null, scroll: new Set<string>(),
     press: null as UnifiedPress | null, hit: null as UnifiedHit | null, forwarding: false,
-    ready: (_id: string): boolean => false, readyModel: null as unknown, force: null as string | null, raf: 0, releaseTimer: 0, group: false, groupBlocked: false,
+    ready: (_id: string): boolean => false, readyModel: null as unknown, force: null as string | null, raf: 0, releaseTimer: 0, group: false, groupBlocked: false, moving: new Set<string>(),
     previewOrder: null as ReadonlyMap<string, number> | null,
   });
   const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0,
@@ -80,10 +80,12 @@ export function useUnifiedBoard(options: Options) {
     o.boardRef.current?.querySelectorAll('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat').forEach(el => {
       const id = cardAt(el); if (id) reasons.add(id);
     });
-    // 뒤늦게 입력/팝업이 생기면 이동을 버린 뒤 DOM을 붙인다. 끄는 도중 경로를 갈아타지 않는다.
-    if ((s.press?.gpuBody || s.group) && (reasons.size || o.popupOpen())) {
+    // 새 유지 카드가 이동 대상의 앞/뒤 겹침 연쇄에 닿을 때만 버린다. 먼 실행 카드는 끌기를 막지 않는다.
+    const touchesMove = (s.press?.gpuBody || s.group) && reasons.size && (
+      [...stackRef.current(reasons)].some(id => s.moving.has(id)) || [...stackRef.current(s.moving)].some(id => reasons.has(id)));
+    if ((s.press?.gpuBody || s.group) && (touchesMove || o.popupOpen())) {
       if (s.press) { s.press.cancelled = true; s.press = null; }
-      s.group = false; s.hover = null;
+      s.group = false; s.hover = null; s.moving.clear();
       o.cancelGesture();
     }
     for (const id of mountedRef.current) if (!reasons.has(id) && !(s.readyModel === o.model && s.ready(id))) reasons.add(id);
@@ -124,16 +126,16 @@ export function useUnifiedBoard(options: Options) {
   const cancel = useCallback(() => {
     const s = state.current;
     if (s.press) s.press.cancelled = true;
-    s.press = null; s.hit = null; s.hover = null; s.composition = null; s.group = false;
+    s.press = null; s.hit = null; s.hover = null; s.composition = null; s.group = false; s.moving.clear();
     clearTimeout(s.releaseTimer);
     schedule();
   }, [schedule]);
 
   useLayoutEffect(() => {
     const s = state.current;
-    if (s.sceneId !== options.sceneId || (!options.enabled && (mountedRef.current.size > 0 || s.press || s.hover))) {
+    if (s.sceneId !== options.sceneId || (!options.enabled && (mountedRef.current.size > 0 || s.press || s.hover || s.group || s.previewOrder))) {
       s.generation++; s.sceneId = options.sceneId;
-      s.press = null; s.hit = null; s.hover = null; s.composition = null; s.popup = null; s.scroll.clear(); s.group = false; s.previewOrder = null;
+      s.press = null; s.hit = null; s.hover = null; s.composition = null; s.popup = null; s.scroll.clear(); s.group = false; s.moving.clear(); s.previewOrder = null;
       s.readyModel = null; mountedRef.current = new Set(); store.publish(mountedRef.current);
     }
     if (options.enabled) reconcile();
@@ -162,6 +164,7 @@ export function useUnifiedBoard(options: Options) {
       schedule();
     };
     const wheel = (e: WheelEvent) => {
+      if (state.current.press?.gpuBody || state.current.group) return;
       if (e.target instanceof Element && e.target.closest('.comfy-inside, [role="dialog"]')) return;
       const hit = latest.current.hit(e.clientX, e.clientY);
       if (!hit || mountedRef.current.has(hit.id)) return;
@@ -180,7 +183,7 @@ export function useUnifiedBoard(options: Options) {
     const end = () => {
       // click 은 mouseup 다음 같은 작업에 온다. 그때까지 기록을 둔다.
       clearTimeout(state.current.releaseTimer);
-      state.current.releaseTimer = window.setTimeout(() => { state.current.press = null; state.current.hit = null; schedule(); }, 0);
+      state.current.releaseTimer = window.setTimeout(() => { state.current.press = null; state.current.hit = null; if (!state.current.group) state.current.moving.clear(); schedule(); }, 0);
     };
     const move = (e: MouseEvent) => {
       const press = state.current.press;
@@ -189,9 +192,9 @@ export function useUnifiedBoard(options: Options) {
     };
     const abort = (event?: Event) => {
       if (event && "pointerId" in event && state.current.press && event.pointerId !== state.current.press.pointerId) return;
-      // GPU 몸통의 blur는 기존 끌기가 마지막 걸음을 확정한다. Esc·pointercancel은 버린다.
+      // DOM Esc는 기존 키 순서에, 모든 blur는 기존 끌기의 마지막 걸음 확정에 맡긴다.
       const s = state.current;
-      const cancelled = (s.press || s.group) && !(event?.type === "blur" && (s.press?.gpuBody || s.group)) ? latest.current.cancelGesture() : false;
+      const cancelled = event?.type !== "blur" && (s.press?.gpuBody || s.group || (s.press && event?.type === "pointercancel")) ? latest.current.cancelGesture() : false;
       cancel();
       return cancelled;
     };
@@ -236,7 +239,7 @@ export function useUnifiedBoard(options: Options) {
     clearTimeout(s.releaseTimer);
     const mark = `press-${s.generation}-${++s.sequence}`;
     unifiedMark(mark);
-    s.hit = hit; s.popup = hit.id;
+    s.hit = hit; s.popup = hit.id; s.moving.clear();
     s.press = { cardId: hit.id, generation: s.generation, pointerId: e.pointerId, button: e.button, target: null, route: null,
       delivered: false, x: e.clientX, y: e.clientY, cancelled: false, clicked: false };
     s.hover = hit.id;
@@ -247,7 +250,7 @@ export function useUnifiedBoard(options: Options) {
       && !o.boardRef.current.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
       && targets.every(s.ready) && [...mountedRef.current].every(s.ready)
       && stackRef.current(new Set(targets), hit.id, HOVER_LIMIT).size > HOVER_LIMIT) {
-      s.press.gpuBody = true; s.hover = null; s.popup = null;
+      s.press.gpuBody = true; s.hover = null; s.popup = null; s.moving = new Set(targets);
       if (mountedRef.current.size) flushSync(reconcile);
     }
     // flushSync 는 DOM 준비에만. 명령·끌기·입력은 아래 mousedown 의 한 경로가 한다.
@@ -329,7 +332,7 @@ export function useUnifiedBoard(options: Options) {
     }
   };
 
-  return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click,
+  return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click, cancel,
     preview(order: readonly string[] | null) {
       const s = state.current, o = latest.current;
       s.previewOrder = order ? new Map(order.map((id, i) => [id, i])) : null;
@@ -343,10 +346,10 @@ export function useUnifiedBoard(options: Options) {
       if (blocked || o.pinned.size || s.composition || s.scroll.size || o.popupOpen() || cardAt(document.activeElement)
         || o.boardRef.current?.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
         || s.readyModel !== o.model || !ids.every(s.ready) || ![...mountedRef.current].every(s.ready)) return false;
-      s.group = true; s.hover = null; s.press = null; s.popup = null;
+      s.group = true; s.hover = null; s.press = null; s.popup = null; s.moving = new Set(ids);
       if (mountedRef.current.size) flushSync(reconcile);
       return true;
     },
-    endGroup() { state.current.group = false; schedule(); },
+    endGroup() { const s = state.current; if (s.group) s.moving.clear(); s.group = false; schedule(); },
     isGpuBody: () => !!state.current.press?.gpuBody || state.current.group, isInteracting: () => !!state.current.press || state.current.group };
 }

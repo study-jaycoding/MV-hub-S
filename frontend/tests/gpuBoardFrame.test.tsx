@@ -14,11 +14,11 @@ import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
   notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
-  setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
+  setGroups: vi.fn(() => 1), setSelectionPreview: vi.fn(() => 2), setResultExport: vi.fn(() => 1), setConnections: vi.fn(() => ({ lineUploads: 1, lineUploadBytes: 312, dotUploads: 1, dotUploadBytes: 64 })),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setResultExport: fx.setResultExport, setSelectionPreview: fx.setSelectionPreview, setPositions: fx.setPositions, setGroups: fx.setGroups, setConnections: fx.setConnections, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
@@ -96,6 +96,42 @@ function mount(dispatch: ReturnType<typeof vi.fn>, phase: "probing" | "gpu" = "p
   return boardRef;
 }
 const probes = (d: ReturnType<typeof vi.fn>) => d.mock.calls.map((c) => c[0]).filter((e) => e.type === "probe");
+
+it("Windows 끌기 표식은 부분 표시만 바꾸고 모델이 바뀌어도 최신 대상을 다시 반영한다", async () => {
+  const ref = createRef<HTMLDivElement>();
+  const render = (ids?: ReadonlySet<string>, m = model) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified
+    resultExportIds={ids} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  render(); await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  expensive.forEach(mock => mock.mockClear()); fx.setResultExport.mockClear();
+  const ids = new Set(["a"]); render(ids);
+  expect(fx.setResultExport).toHaveBeenLastCalledWith(ids);
+  expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
+  render(ids, { ...model });
+  expect(fx.setResultExport).toHaveBeenLastCalledWith(ids);
+  render(); expect(fx.setResultExport).toHaveBeenLastCalledWith(undefined);
+});
+
+it("화면 밖 카드를 끌어 넣으면 놓은 프레임 뒤 150ms 쉴 때 현재 위치로 한 번 굽기 준비한다", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const ref = createRef<HTMLDivElement>(); let moving = true;
+  const outside = { ...model, cards: [{ ...model.cards[0], x: 10000 }], requests: [{ id: "a", key: "a", w: 100, h: 100, sources: [], draw() {} }] };
+  const render = (x: number) => act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={outside} hiddenId={null} unified
+    positions={new Map([["a", { x, y: 0 }]])} bodyMoving={() => moving} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  try {
+    render(10000); await frameAt(2000); fx.sync.mockClear(); fx.setScene.mockClear();
+    render(0); await act(async () => vi.advanceTimersByTime(400));
+    expect(fx.sync).not.toHaveBeenCalled();
+    moving = false; act(() => window.dispatchEvent(new MouseEvent("mouseup")));
+    await act(async () => vi.advanceTimersByTime(149));
+    expect(fx.sync).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1)); await frameAt(2400);
+    expect(fx.sync).toHaveBeenCalledTimes(1); expect(fx.sync.mock.calls[0][1].has("a")).toBe(true);
+    expect(fx.setScene).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(500)); await frameAt(2900);
+    expect(fx.sync).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
 
 it("범위 미리보기는 GPU 표시만 쓰고 장면·색인·아틀라스는 건드리지 않는다", async () => {
   const ref = createRef<HTMLDivElement>();

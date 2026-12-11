@@ -28,6 +28,7 @@ export interface GpuScene {
 export interface GpuRenderer extends AtlasUploader {
   setScene(s: GpuScene): void;
   setSelectionPreview(cards: ReadonlySet<string> | null, groups: ReadonlySet<string> | null, order: readonly string[]): number;
+  setResultExport(ids?: ReadonlySet<string>): number;
   setGroups(boxes: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>): number;
   setConnections(lines: GpuLine[], dots: GpuDot[]): { lineUploads: number; lineUploadBytes: number; dotUploads: number; dotUploadBytes: number };
   setPositions(positions: ReadonlyMap<string, { x: number; y: number }>): number;
@@ -62,7 +63,7 @@ void main() {
   float a = color.a * (1.0 - smoothstep(0.65, 1.15, length(q)));
   outColor = vec4(color.rgb * a, a);
 }`;
-// style.z = 표식 합(1 = 25% 이하 단순화에서 숨길 조각 hideLow, 2 = 흐림 dim) — lowLod 유니폼이 켜지면 hideLow 조각을 화면 밖으로 보낸다(버퍼를 다시 채우지 않는다)
+// style.z = 표식 합(1 = hideLow, 2 = 흐림 dim, 4 = Windows 끌기 .4 투명도)
 const shapeVertex = `#version 300 es
 precision highp float;
 layout(location=0) in vec2 unit;
@@ -81,6 +82,7 @@ flat out vec4 fillColor; flat out vec4 borderColor;
 flat out vec4 region;
 flat out highp int textureSlot;
 flat out float dimmed;
+flat out float resultOpacity;
 void main() {
   float scale = max(camera.x, style.w);
   extent = box.zw * scale;
@@ -92,7 +94,8 @@ void main() {
   // 텍스처 모양은 시작점을 기기 픽셀에 맞춘다 — 소수 위치면 텍스처 점을 섞어 그려 흐리다(벡터 모양은 거리로 그려 그대로 둔다)
   if (textureIndex >= 0.0) origin = floor(origin * pixelScale + 0.5) / pixelScale;
   vec2 p = origin + local;
-  dimmed = style.z > 1.5 ? 1.0 : 0.0;
+  dimmed = mod(floor(style.z / 2.0), 2.0);
+  resultOpacity = style.z >= 4.0 ? 0.4 : 1.0;
   gl_Position = lowLod && mod(style.z, 2.0) > 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0, 1);
   texCoord = mix(uv.xy, uv.zw, unit);
   region = uv;
@@ -108,6 +111,7 @@ flat in vec4 fillColor; flat in vec4 borderColor;
 flat in vec4 region;
 flat in highp int textureSlot;
 flat in float dimmed;
+flat in float resultOpacity;
 out vec4 outColor;
 // 아틀라스 영역은 들여쓰지 않는다 — 줌 중 늘려 그릴 때 옆 칸이 번지지 않게 영역 안쪽 반 텍셀로 자른다
 vec4 atlasTexel(sampler2D t) {
@@ -127,7 +131,7 @@ void main() {
   float b = edge.y > 0.0 ? smoothstep(-edge.y - aa, -edge.y, distance) * borderColor.a : 0.0;
   c = vec4(borderColor.rgb * b, b) + c * (1.0 - b);
   if (dimmed > 0.5) c = vec4(vec3(dot(c.rgb, vec3(0.299, 0.587, 0.114))), c.a) * 0.07; // scene.css .spot-rest — grayscale + opacity .07
-  outColor = c * coverage;
+  outColor = c * coverage * resultOpacity;
 }`;
 const lineVertex = `#version 300 es
 precision highp float;
@@ -461,15 +465,41 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         const nextDots = new Float32Array(dots.flatMap(d => [d.x - d.r - 1, d.y - d.r - 1, d.r * 2 + 2, d.r * 2 + 2,
           d.r + 1, 2, Number(!!d.hideLow) + (d.dim ? 2 : 0), 0, ...d.fill, ...d.border]));
         dotCount = dots.length;
-        if (nextLines.length !== lineData.length || nextLines.some((v, i) => v !== lineData[i])) {
-          g.bindBuffer(g.ARRAY_BUFFER, lineBuffer); g.bufferData(g.ARRAY_BUFFER, nextLines, g.DYNAMIC_DRAW);
-          lineData = nextLines; counts.lineUploads = 1; counts.lineUploadBytes = nextLines.byteLength;
-        }
-        if (nextDots.length !== dotData.length || nextDots.some((v, i) => v !== dotData[i])) {
-          g.bindBuffer(g.ARRAY_BUFFER, dotBuffer); g.bufferData(g.ARRAY_BUFFER, nextDots, g.DYNAMIC_DRAW);
-          dotData = nextDots; counts.dotUploads = 1; counts.dotUploadBytes = nextDots.byteLength;
-        }
+        const uploadChanged = (buffer: WebGLBuffer, before: Float32Array, next: Float32Array, stride: number) => {
+          g.bindBuffer(g.ARRAY_BUFFER, buffer);
+          if (before.length !== next.length) {
+            g.bufferData(g.ARRAY_BUFFER, next, g.DYNAMIC_DRAW);
+            return [1, next.byteLength];
+          }
+          let start = -1, uploads = 0, bytes = 0;
+          // 이웃한 변경 선분/점만 합친다. 사이의 그대로인 선은 다시 올리지 않는다.
+          for (let at = 0; at <= next.length; at += stride) {
+            let changed = false;
+            for (let i = at; i < Math.min(at + stride, next.length); i++) if (before[i] !== next[i]) { changed = true; break; }
+            if (changed && start < 0) start = at;
+            if (!changed && start >= 0) {
+              g.bufferSubData(g.ARRAY_BUFFER, start * 4, next.subarray(start, at));
+              uploads++; bytes += (at - start) * 4; start = -1;
+            }
+          }
+          return [uploads, bytes];
+        };
+        [counts.lineUploads, counts.lineUploadBytes] = uploadChanged(lineBuffer, lineData, nextLines, 6 * 13);
+        [counts.dotUploads, counts.dotUploadBytes] = uploadChanged(dotBuffer, dotData, nextDots, 16);
+        lineData = nextLines; dotData = nextDots;
         return counts;
+      },
+      setResultExport(ids) {
+        if (dead || contextLost) return 0;
+        let writes = 0;
+        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
+        for (const [id, range] of cardRanges) for (let i = range.start; i < range.start + range.count; i++) {
+          const at = i * 16 + 6, flags = (shapeData[at] & 3) | (ids?.has(id) ? 4 : 0);
+          if (shapeData[at] === flags) continue;
+          shapeData[at] = flags;
+          g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 1)); writes++;
+        }
+        return writes;
       },
       setSelectionPreview(selected, groups, order) {
         if (dead || contextLost) return 0;
@@ -481,7 +511,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             const body = cardBodies.get(id);
             if (body === undefined || !card.previewBorder) continue;
             next.set(body * 16 + 12, selected.has(id) ? card.previewBorder.on : card.previewBorder.off);
-            next.set(body * 16 + 5, [selected.has(id) ? 2 * (card.hitScale ?? 1) : card.borderWidth]);
+            next.set(body * 16 + 5, [selected.has(id) && card.borderWidth > 0 ? 2 * (card.hitScale ?? 1) : card.borderWidth]);
           }
         }
         if (groups) {

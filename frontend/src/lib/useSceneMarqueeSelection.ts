@@ -106,10 +106,12 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
     let moved = false;
     // 아직 확정하지 않은 마지막 결과 — 미리보기가 없으면 걸음마다 바로 확정한다(종전 동작).
     let pending: { next: Set<Key>; nextSecondary: Set<Secondary> | null } | null = null;
+    let preview = current.geometry?.onPreview ?? current.previewSelection;
+    let geometryPreview = !!current.geometry;
     let forgotten = false;
     const discard = () => {
       forgotten = true;
-      if (pending) optionsRef.current.geometry?.onPreview(null, null);
+      if (pending) preview?.(null, null);
       pending = null;
     };
     forgetRef.current = discard;
@@ -120,8 +122,7 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
       const latest = optionsRef.current;
       // 미리보기 표시를 먼저 거둔다 — 확정 뒤 같은 입력이 선택을 또 바꿔도(Esc 로 비우기 등) 화면이 React 가 비교하는
       //  기준(마지막으로 그린 상태)과 같아야 바뀐 카드만 다시 쓰는 React 가 맞게 그린다. 같은 처리 안이라 깜빡이지 않는다.
-      if (latest.geometry) latest.geometry.onPreview(null, null);
-      else latest.previewSelection?.(null, null);
+      preview?.(null, null);
       settledRef.current = { selected: next, secondary: nextSecondary };
       latest.setSelected((selected) => (sameSet(selected, next) ? selected : next));
       if (nextSecondary && latest.secondary) {
@@ -203,8 +204,11 @@ export function useSceneMarqueeSelection<Key, Secondary = never>(
       }
       latest.setMarquee(rect);
       pending = { next, nextSecondary };
-      if (latest.geometry) latest.geometry.onPreview(next, nextSecondary);
-      else if (latest.previewSelection) latest.previewSelection(next, nextSecondary);
+      // 판이 바뀌어도 마지막 표시를 만든 쪽에서 먼저 거둔다.
+      if (geometryPreview !== !!latest.geometry) preview?.(null, null);
+      geometryPreview = !!latest.geometry;
+      preview = latest.geometry?.onPreview ?? latest.previewSelection;
+      if (preview) preview(next, nextSecondary);
       else commit();
     };
 

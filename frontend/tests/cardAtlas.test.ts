@@ -651,6 +651,54 @@ it("선택 미리보기는 소유 조각까지 순서를 바꾸고 표시만 부
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("Windows 끌기 표식은 몸통·소유 조각만 흐리고 숨김·선택·위치·UV 갱신 뒤에도 남는다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.cards[0].dim = true;
+    s.cards.push({ ...s.cards[0], id: "still", z: 2, dim: false });
+    s.rects.push({ owner: "a", under: true, x: -2, y: -2, w: 44, h: 24, radius: 2, fill: [0, 0, 0, .2], border: [0, 0, 0, 0], borderWidth: 0 });
+    s.quads.push({ id: "label", owner: "a", hideLow: true, x: 0, y: -20, w: 40, h: 16 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    expect(renderer.setResultExport(new Set(["a"]))).toBe(3);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[24, [4]], [88, [6]], [152, [5]]]);
+    renderer.setHidden(new Set(["a"])); renderer.setHidden(null);
+    renderer.setPositions(new Map([["a", { x: 100, y: 100 }]]));
+    renderer.setHovered("a", [1, 1, 1, .3]); renderer.setSelectionPreview(new Set(["a"]), new Set(), ["still", "a"]);
+    renderer.draw(camera, () => null);
+    expect(renderer.setResultExport(new Set(["a"]))).toBe(0);
+    h.call("bufferSubData").mockClear();
+    expect(renderer.setResultExport()).toBe(3);
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[24, [0]], [88, [2]], [152, [1]]]);
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+
+  it("100개 선·점 중 바뀐 구간만 올리며 멀리 떨어진 두 변경 사이를 쓰지 않는다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.lines = Array.from({ length: 100 }, (_, i) => ({ ...s.lines[0], points: new Float32Array([i * 40, 0, i * 40 + 20, 0]) }));
+    s.dots = Array.from({ length: 100 }, (_, i) => ({ x: i * 40, y: 0, r: 4, fill: [1, 1, 1, 1], border: [0, 0, 0, 1] }));
+    renderer.setScene(s); void h.gl.bufferSubData;
+    h.call("bufferData").mockClear(); h.call("bufferSubData").mockClear();
+    const lines = s.lines.map((line, i) => i === 42 || i === 88 ? { ...line, points: new Float32Array([i * 40, 10, i * 40 + 20, 0]) } : line);
+    const dots = s.dots.map((dot, i) => i === 42 ? { ...dot, y: 10 } : dot);
+    expect(renderer.setConnections(lines, dots)).toEqual({ lineUploads: 2, lineUploadBytes: 2 * 6 * 13 * 4, dotUploads: 1, dotUploadBytes: 16 * 4 });
+    expect(h.call("bufferData")).not.toHaveBeenCalled();
+    expect(h.call("bufferSubData").mock.calls.map(call => [call[1], call[2].byteLength])).toEqual([
+      [42 * 6 * 13 * 4, 6 * 13 * 4], [88 * 6 * 13 * 4, 6 * 13 * 4], [42 * 16 * 4, 16 * 4],
+    ]);
+    expect(renderer.setConnections(lines, dots)).toEqual({ lineUploads: 0, lineUploadBytes: 0, dotUploads: 0, dotUploadBytes: 0 });
+    renderer.destroy();
+  });
+
+  it("테두리 없는 몸통의 선택 미리보기는 굵기 0을 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
+    s.cards[0] = { ...s.cards[0], borderWidth: 0, border: [0, 0, 0, 0], previewBorder: { on: [0, 0, 0, 0], off: [0, 0, 0, 0] } };
+    renderer.setScene(s); void h.gl.bufferSubData; h.call("bufferSubData").mockClear();
+    renderer.setSelectionPreview(new Set(["a"]), new Set(), ["a"]);
+    expect(h.call("bufferSubData").mock.calls.filter(call => call[1] === 5 * 4)).toEqual([]);
+    renderer.destroy();
+  });
+
   it.each([false, true])("그룹 선택만 바꾸면 틀의 색·굵기만 쓰고 카드·접힌 면은 보존한다: collapsed=%s", collapsed => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!, s = scene();
     s.rects = [{ group: "g", x: -10, y: -20, w: 200, h: 100, radius: 8, borderWidth: 1,
