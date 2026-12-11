@@ -1,6 +1,6 @@
 # 하나의 판 G0 — 구현·실측 인계
 
-owner: Codex(G0 구현) · reviewer: Claude 실측·독립 리뷰 대기 · status: 검증 중 · updated: 2026-12-11
+owner: Codex(G0 구현) · reviewer: Claude 4차 브라우저 실측 완료·독립 리뷰 대기 · status: 검증 중 · updated: 2026-12-11
 
 touched_paths: `frontend/src/components/scene/{SceneBoard.tsx,UnifiedCards.tsx}`, `frontend/src/components/scene/cards/ComfyCard.tsx`, `frontend/src/features/canvas/api.ts`, `frontend/src/features/canvas/gpu/{GpuBoard.tsx,cardAtlas.ts,gpuMode.ts,gpuRenderer.ts}`, `frontend/src/lib/{useUnifiedBoard.ts,unifiedBoardStore.ts,unifiedBoardInput.ts,sceneComfyRunningStore.ts,storageKeys.ts,useSceneCardMove.ts}`, `frontend/tests/{unifiedBoardLifecycle.test.tsx,unifiedBoardInput.test.tsx,cardAtlas.test.ts,gpuBoardFrame.test.tsx,gpuBoardIntegration.test.tsx}`, `docs/{CODE_MAP.md,README.md,status/canvas_unified_g0_2026-12-11.md}`.
 
@@ -68,7 +68,27 @@ Object.fromEntries(['gpuBody','gpuMoves','sceneBuilds','sceneUploads','geometry'
 - 기존 `mvhub.unified.press-frame`, `attach`, `detach`, `hover-visible`은 유지한다. `press-frame`은 rAF 도달 값이므로 **첫 반응·첫 움직임은 실제 캡처 프레임으로 별도 판정**한다. 놓기/Esc 뒤 원점 번쩍임·두 번 이동, 앞으로 올라오거나 같이 움직인 앞 카드가 없는지 확인한다. 현재 자동 시험은 숫자·호출·커밋 순서를 확인했으며 물리 화면의 무깜박임을 실측한 것은 아니다.
 - 단순 클릭/4px 문턱, Ctrl·Shift·Meta, 두 번 눌러 글 편집·캐럿, 이미 hover DOM이 있는 50장 끌기도 본다. 초점·팝업·조합·스크롤 카드가 남은 혼합 층에서는 GPU 후보를 쓰지 않으므로 큰 승격 비용이 다시 생길 수 있다.
 
-4차 구현·자동 확인 완료, 실제 성능·입력/픽셀 판정과 독립 리뷰 대기다. 이 결과는 관문 0 전체 통과나 U 착수 승인이 아니다. 그룹 이동·범위 선택·연결선 갱신·혼합 DOM 쌓임은 이번 밖이며, P0 병합 뒤 계약이 바뀐 부분은 다시 확인한다.
+### 총괄 브라우저 실측 결과(4차, 12-11)
+
+격리 앱(빌드 `5037b678` 사본, 숨은 데스크톱 헤드리스 크롬, dpr 1, 1600×1000)에서 같은 자료·같은 입력 시간표로 하나의 판(`unifiedBoard`)과 편집 모드(DOM)를 번갈아 쟀다. 회차마다 마우스를 빈 판으로 빼고 산 카드 0 을 확인한 뒤 누른다. 6px×10 끌기(16ms 간격) 뒤 놓기. 숫자는 실측, 5회.
+
+| 경우 | CPU | 첫 움직임 ms(하나의 판 / 편집 모드) | 33ms 넘은 프레임 합 | 가장 긴 간격 ms | 끄는 동안 DOM 카드 |
+|---|---|---|---|---|---|
+| ① 큰 더미 뒤 카드 BG(앞 카드 40장) | 1배 | 24.5·63.6·65.5·64.2·64.3 / 30·63.9·62.6·63.8·68.2 | 0 / 0 | 18 / 17 | 0 / 122 |
+| ① | 4배 | 52.5·73.9·58.5·69·78.4 / 68.8·83.3·92.1·84·74.6 | 2 / 10 | 50 / 67 | 0 / 122 |
+| ② 고른 50장(정지 카드 섞음, 배율 0.4) | 1배 | 29.9·30.8·19.9·25.4·24.6 / 33.6·28.1·31.2·24.8·33.5 | 0 / 1 | 17 / 33 | 0(한 회차 hover 2장) / 323 |
+| ② | 4배 | 72.7·33·34.7·37.5·44.8 / 123.8·85.1·72·86.6·75.1 | 3 / 40 | 33 / 150 | 0 / 323 |
+
+- **비용(하나의 판, 회차마다 같음):** 누름 `gpuBody` +1 · 이동 `gpuMoves` ① +3(1장×3걸음) ② +336(48장×7걸음) · 누름·이동·놓기 각각 `sceneBuilds`·`sceneUploads`·`forwarded`·`duplicates` +0 · 놓은 뒤 `liveCount`·`hiddenCount` 0.
+- **결과 좌표가 두 판에서 같다:** ① BG 만 움직이고 앞 카드 5장 표본은 그대로(-30:370→22:374, 왕복) ② 같은 48장이 움직임(154:594 왕복). ②는 Ctrl 클릭 50번 중 48장만 골라졌다 — 두 판 같음(리스트 카드 몇 장은 Ctrl 클릭이 행 고르기로 감, 추정).
+- **끝내기 갈래(①, 1배, 각 3회):** 끄는 중 Esc → 두 판 모두 제자리(-30:370, 하나의 판은 되돌림 걸음 +1) · 끄는 중 창 blur → 두 판 모두 마지막 이동을 확정(같은 좌표) · 놓자마자 30ms 뒤 다음 끌기 → 두 판 같은 좌표, 두 번째 누름도 `gpuBody` +1. 모든 갈래에서 재구성·올리기·중복 0, 남는 산 카드 0.
+- ①의 1배 첫 움직임 ~64ms 는 두 판이 같다 — 붙임(스냅) 때문에 몇 걸음 뒤에야 카드가 움직이는 것으로 본다(추정, BG 가 60px 끌기에 52px 이동). 두 판 차이는 아니다.
+- **못 잰 것:** 표시된 프레임 캡처로 본 첫 반응·번쩍임(위 '첫 움직임'은 rAF 시점에 좌표가 바뀐 때) · 저장 1회·되돌리기/다시 하기·단순 클릭 기록 0 의 브라우저 확인 · K 8/9 경계 · 문턱 전 클릭 · 더블클릭 편집·캐럿 · 씬 전환 · 픽셀 비교 · 재굽기·전체 버퍼 올리기(브라우저 계수 없음, 자동 시험만).
+- 실측 도구 고침: 앞 판 ②는 배율 0.5 에서 10·11칸이 화면 밖이라 고르는 동안 카메라가 밀렸고, 선택을 `.selected` 로 세어 늘 0 이었다(실제 클래스 `.sel`) → 배율 0.4·고른 뒤 다시 맞춤으로 다시 잼.
+
+판정(총괄): 4차 두 경우는 설계 정본 완료 조건 중 잰 항목을 모두 만족한다(대량 승격 0 · 순수 이동 재구성 0 · 최종 좌표 같음 · 4배 첫 움직임과 33ms 넘음 ≤ 편집 모드 · 1배 33ms 넘음 0). 첫 움직임 1배 ①은 편집 모드와 같은 수준(평균 56.4 / 57.7ms).
+
+4차 구현·자동 확인·총괄 브라우저 실측 완료, 위 '못 잰 것'과 독립 리뷰 대기다. 이 결과는 관문 0 전체 통과나 U 착수 승인이 아니다. 그룹 이동·범위 선택·연결선 갱신·혼합 DOM 쌓임은 이번 밖이며, P0 병합 뒤 계약이 바뀐 부분은 다시 확인한다.
 
 ## 3차 — 고정 40px 여백과 큰 겹침 묶음
 
