@@ -71,6 +71,25 @@ function loadImage(url: string, fallback?: string): Promise<HTMLImageElement> {
   });
 }
 
+/** 순서 배열에서 from 자리를 빼 to(옮기기 전 기준 끼울 자리, 0..길이) 앞에 끼운다. 제자리면 같은 배열. */
+export function moveOrder(order: number[], from: number, to: number): number[] {
+  if (from < 0 || to === from || to === from + 1) return order;
+  const next = order.slice();
+  const [item] = next.splice(from, 1);
+  next.splice(to > from ? to - 1 : to, 0, item);
+  return next;
+}
+
+/** 칸·줄 가운데 좌표 중 at 보다 앞에 있는 개수 = 끼울 자리. */
+export const insertAt = (centers: number[], at: number) => centers.filter((c) => c < at).length;
+
+/** 순서 끌기 손잡이 — 점 여섯 개(⠿). */
+const GripIcon = () => (
+  <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor" aria-hidden="true">
+    {[0, 1, 2].flatMap((r) => [0, 1].map((c) => <circle key={r * 2 + c} cx={2 + c * 4} cy={2 + r * 4} r="1.1" />))}
+  </svg>
+);
+
 /** 바뀐 픽셀 단추 아이콘 — 짙고 옅은 칸이 섞인 3×3 픽셀 격자(시안 v12). */
 const ChangedPixelsIcon = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -112,13 +131,24 @@ export function VideoCompareModal({
   const [splitX, setSplitX] = useState(0.5);
   const canOverlay = videos.length === 2 && videos[0].type === videos[1].type;
   const showOverlay = overlay && canOverlay;
+  // 보이는 순서(Jay 12-11 시안 v8) — 원래 순번을 자리 순으로. 길이·크기·소리·영상 요소는 원래 순번에 묶여 있어 순서만 바뀐다.
+  //  저장하지 않는다(창을 다시 열면 처음 순서). 고른 미디어가 바뀌면 처음 순서로.
+  const srcKey = videos.map((v) => v.url).join("\n");
+  const [orderState, setOrderState] = useState(() => ({ key: srcKey, order: videos.map((_, i) => i) }));
+  const order = orderState.key === srcKey && orderState.order.length === videos.length ? orderState.order : videos.map((_, i) => i);
+  const setOrder = (next: number[]) => setOrderState({ key: srcKey, order: next });
+  const slot = (i: number) => order.indexOf(i) + 1; // 자리 번호(왼쪽·위층 = 1번)
+  const colsRef = useRef<HTMLDivElement>(null);
+  const lanesRef = useRef<HTMLDivElement>(null);
+  const [tileDrag, setTileDrag] = useState<{ from: number; to: number; x: number } | null>(null); // from·to = 자리, x = 놓일 선(칸 줄 기준 px)
+  const [laneDrag, setLaneDrag] = useState<{ i: number; k: number } | null>(null); // i = 끄는 영상(원래 순번), k = 끼울 줄 자리
   // Show Changed Pixels — 그림 2장 겹쳐 비교에서만(Jay 12-11 시안 v12). 켜면 2번 위에 1번과 다른 픽셀만 라임.
   const [diffOn, setDiffOn] = useState(false);
   const [sens, setSens] = useState(DIFF_DEFAULT);
   const [diff, setDiff] = useState<{ state: "busy" | "ready" | "fail"; ratio: number }>({ state: "busy", ratio: 0 });
   const diffCanvasRef = useRef<HTMLCanvasElement>(null);
   const diffPixelsRef = useRef<{ a: ImageData; b: ImageData } | null>(null);
-  const canDiff = showOverlay && videos[0].type === "image";
+  const canDiff = showOverlay && videos[order[0]].type === "image";
   const showDiff = diffOn && canDiff;
   // 이미지 표시 방식 — CompareModal 과 동일 키(cmpFit) 공유: 전체보기(contain, 블랙바) ↔ 꽉 채우기(cover, 크롭).
   const [fitContain, setFitContain] = useState<boolean>(() => {
@@ -138,7 +168,7 @@ export function VideoCompareModal({
   const [dims, setDims] = useState<Record<number, string>>({}); // 그림 칸 아래 크기(가로×세로)
 
   // 재생 — 창 안 시계(t) 하나. 모든 영상은 이 시계를 따라간다(이미지는 그대로 보인다).
-  const videoIdx = videos.flatMap((v, i) => (v.type === "video" ? [i] : []));
+  const videoIdx = order.filter((i) => videos[i].type === "video"); // 재생바 줄·소리 목록 = 보이는 순서
   const hasVideo = videoIdx.length > 0;
   const [durs, setDurs] = useState<number[]>([]);
   const maxDur = Math.max(0, ...videoIdx.map((i) => durs[i] || 0));
@@ -361,8 +391,8 @@ export function VideoCompareModal({
   };
 
   // 바뀐 픽셀 — 켜면 두 그림을 2번 크기(긴 변 DIFF_MAX_SIDE 까지)로 읽어 둔다. 다른 주소에서 온 그림은 브라우저가 픽셀을 막아 '비교할 수 없음'.
-  const diffA = canDiff ? videos[0] : null;
-  const diffB = canDiff ? videos[1] : null;
+  const diffA = canDiff ? videos[order[0]] : null;
+  const diffB = canDiff ? videos[order[1]] : null;
   useEffect(() => {
     diffPixelsRef.current = null;
     if (!showDiff || !diffA || !diffB) return;
@@ -412,6 +442,64 @@ export function VideoCompareModal({
     ? diff.state === "fail" ? "이 그림은 비교할 수 없습니다" : diff.state === "busy" ? "다른 곳 찾는 중" : null
     : pushHeld ? "B 2번" : abOn ? "A 1번 · 2번 B" : "A 1번";
 
+  // 순서 끌기 ① 칸 번호표 ⠿ — 좌우로 끌면 놓일 자리에 라임 세로선, 놓으면 그 자리로.
+  const tileDropAt = (clientX: number) => {
+    const box = colsRef.current;
+    const rects = box ? [...box.querySelectorAll<HTMLElement>(":scope > .mcmp-tile")].map((el) => el.getBoundingClientRect()) : [];
+    if (!box || !rects.length) return null;
+    const to = insertAt(rects.map((r) => r.left + r.width / 2), clientX);
+    const left = box.getBoundingClientRect().left;
+    const x = to === 0 ? rects[0].left - left - 4 : to >= rects.length ? rects[rects.length - 1].right - left + 4 : (rects[to - 1].right + rects[to].left) / 2 - left;
+    return { to, x };
+  };
+  const tileGrip = (p: number) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation(); // 칸 누름(크게 보기·재생)으로 가지 않게
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      const d = tileDropAt(e.clientX);
+      setTileDrag(d && { from: p, ...d });
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const d = tileDrag && tileDropAt(e.clientX);
+      if (d) setTileDrag((cur) => cur && { ...cur, ...d });
+    },
+    onPointerUp: () => {
+      if (tileDrag) setOrder(moveOrder(order, tileDrag.from, tileDrag.to));
+      setTileDrag(null);
+    },
+    onPointerCancel: () => setTileDrag(null),
+    onClick: (e: { stopPropagation(): void }) => e.stopPropagation(),
+  });
+  // 순서 끌기 ② 재생바 영상 줄 ⠿ — 위아래로 끌면 놓일 자리에 라임 가로선. 재생바 탐색으로 가지 않는다.
+  const laneAt = (clientY: number) => {
+    const top = lanesRef.current?.getBoundingClientRect().top ?? 0;
+    return insertAt(videoIdx.map((_, k) => 3 + k * LANE_H + LANE_H / 2), clientY - top);
+  };
+  const laneGrip = (i: number) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      setLaneDrag({ i, k: laneAt(e.clientY) });
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      if (laneDrag) setLaneDrag({ i: laneDrag.i, k: laneAt(e.clientY) });
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
+      e.stopPropagation();
+      if (laneDrag) {
+        const { i: from, k } = laneDrag;
+        const to = k < videoIdx.length ? order.indexOf(videoIdx[k]) : order.indexOf(videoIdx[videoIdx.length - 1]) + 1;
+        setOrder(moveOrder(order, order.indexOf(from), to));
+      }
+      setLaneDrag(null);
+    },
+    onPointerCancel: () => setLaneDrag(null),
+  });
+
   // 재생바 — 눈금 줄·영상 줄을 누르거나 끌면 모든 영상이 그 시각으로(구간은 그대로). A·B 깃발을 잡으면 그 끝을 옮긴다.
   const timeAt = (clientX: number) => {
     const r = rulerRef.current?.getBoundingClientRect();
@@ -448,6 +536,8 @@ export function VideoCompareModal({
   if (hasVideo) hints.push("눈금 줄을 누르거나 끌면 그 시각으로", ab ? "A·B 깃발을 끌면 구간 · I O = 지금 위치를 A·B 로" : "A–B 를 누르면 구간 반복(I O 로도)");
   if (showDiff) hints.push("라임 = 1번과 다른 픽셀", "민감도를 내리면 작은 차이도 칠한다", "단추를 다시 누르면 흰 선 비교로");
   else if (showOverlay) hints.push("분할선 단추를 켜고 마우스를 좌우로 움직여 비교", "꾹 단추를 누르는 동안 2번만");
+  if (showOverlay) hints.push("⇄ = 1번·2번 바꾸기");
+  else if (videos.length > 1) hints.push(hasVideo ? "번호표·재생바 줄의 ⠿ 를 끌어 순서 바꾸기" : "번호표 ⠿ 를 끌어 순서 바꾸기");
   if (canDiff && !showDiff) hints.push("Show Changed Pixels = 1번과 다른 곳을 라임으로");
   else if (videos.some((v) => v.type === "image")) hints.push("그림을 누르면 크게 보기");
   if (!canOverlay && !hasVideo) hints.push("겹쳐 비교는 같은 종류 2개를 골랐을 때");
@@ -499,12 +589,18 @@ export function VideoCompareModal({
           {showOverlay && (
             // 겹쳐 비교 조작 — 머리 줄 가운데(그림을 가리지 않는다). push 는 키보드로도 누르고 있을 수 있다 — Space·Enter 를 누르는 동안만.
             <div className="mcmp-ovbar">
-              <span className="mcmp-ovchip">
-                {ovChip ?? (
-                  <>
-                    2번이 1번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>
-                  </>
-                )}
+              {/* 이름표 + ⇄ 는 묶음 왼쪽에 함께 띄운다 — 글자가 바뀌어도 가운데 두 단추는 그 자리 */}
+              <span className="mcmp-ovlead">
+                <span className="mcmp-ovchip">
+                  {ovChip ?? (
+                    <>
+                      2번이 1번과 다른 곳 <b>{(diff.ratio * 100).toFixed(1)}%</b>
+                    </>
+                  )}
+                </span>
+                <button className="mcmp-swap" aria-label="1번·2번 바꾸기" title="1번·2번 자리 바꾸기" onClick={() => setOrder([order[1], order[0]])}>
+                  ⇄
+                </button>
               </span>
               <div className="mcmp-ovgrp">
                 <button
@@ -588,9 +684,9 @@ export function VideoCompareModal({
               }
               onClick={hasVideo ? togglePlay : undefined}
             >
-              {wipeMedia(videos[1], 1)}
+              {wipeMedia(videos[order[1]], order[1])}
               <div className="cmp-wipetop" style={{ clipPath: clip }}>
-                {wipeMedia(videos[0], 0)}
+                {wipeMedia(videos[order[0]], order[0])}
               </div>
               {abOn && !pushHeld && <div className="cmp-abline" style={{ left: `${(splitX * 100).toFixed(2)}%` }} />}
               {showDiff && diff.state === "ready" && <canvas ref={diffCanvasRef} className="mcmp-diff" />}
@@ -605,15 +701,19 @@ export function VideoCompareModal({
             </div>
           ) : (
             <div
+              ref={colsRef}
               className={"cmp-cols mcmp-cols" + (fitContain ? " fit-contain" : "")}
               style={{ gridTemplateColumns: `repeat(${videos.length}, minmax(220px, 1fr))` }}
             >
-              {videos.map((v, i) => {
+              {tileDrag && <div className="mcmp-dropline" style={{ left: tileDrag.x }} />}
+              {order.map((i, p) => {
+                const v = videos[i];
                 const d = durs[i] || 0;
                 // 짧은 영상이 먼저 끝났다 — 다른 영상이 끝날 때까지 마지막 장면에서 기다린다
                 const ended = v.type === "video" && d > 0 && maxDur > d + END_EPS && t >= d - END_EPS;
                 return (
-                  <div className="cmp-col mcmp-tile" key={i}>
+                  // 열쇠 = 원래 순번 — 순서가 바뀌어도 칸(영상 요소)을 옮길 뿐 다시 읽지 않는다
+                  <div className={"cmp-col mcmp-tile" + (tileDrag?.from === p ? " dragging" : "")} key={i}>
                     <div className="cmp-thumb">
                       {v.type === "video" ? (
                         videoEl(v, i, togglePlay)
@@ -645,7 +745,10 @@ export function VideoCompareModal({
                           }}
                         />
                       )}
-                      <span className="mcmp-num">{i + 1}</span>
+                      <span className="mcmp-num mcmp-grip" title="끌어서 순서 바꾸기" {...tileGrip(p)}>
+                        <GripIcon />
+                        {p + 1}
+                      </span>
                       {v.type === "video" && (
                         <button
                           className={"mcmp-snd" + (sound === i ? " on" : "")}
@@ -739,7 +842,7 @@ export function VideoCompareModal({
                     onClick={() => setSoundMenu((o) => !o)}
                   >
                     <SpeakerIcon muted={sound == null} />
-                    {sound == null ? "끔" : `${sound + 1}번`}
+                    {sound == null ? "끔" : `${slot(sound)}번`}
                     <span className="mcmp-car">▾</span>
                   </button>
                   {soundMenu && (
@@ -767,7 +870,7 @@ export function VideoCompareModal({
                           }}
                         >
                           <SpeakerIcon />
-                          {i + 1}번
+                          {slot(i)}번
                         </button>
                       ))}
                     </div>
@@ -806,14 +909,18 @@ export function VideoCompareModal({
                   );
                 })}
               </div>
-              <div className="vtl-track mcmp-lanes" style={{ height: videoIdx.length * LANE_H + 6 }}>
+              <div ref={lanesRef} className="vtl-track mcmp-lanes" style={{ height: videoIdx.length * LANE_H + 6 }}>
+                {laneDrag && <div className="mcmp-lane-drop" style={{ top: 3 + laneDrag.k * LANE_H - 4 }} />}
                 {videoIdx.map((i, k) => {
                   const d = durs[i] || 0;
                   const top = 3 + k * LANE_H;
                   return (
                     <Fragment key={i}>
-                      <div className="mcmp-clip" style={{ top, width: pct(d) }}>
-                        <span className="mcmp-clip-n">{i + 1}</span>
+                      <div className={"mcmp-clip" + (laneDrag?.i === i ? " dragging" : "")} style={{ top, width: pct(d) }}>
+                        <span className="mcmp-lane-grip" title="끌어서 순서 바꾸기" {...laneGrip(i)}>
+                          <GripIcon />
+                        </span>
+                        <span className="mcmp-clip-n">{slot(i)}</span>
                         <span className="mcmp-clip-nm">{videos[i].name}</span>
                         {d > 0 && <span className="mcmp-clip-du">{d.toFixed(1)}s</span>}
                       </div>

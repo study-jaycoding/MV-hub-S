@@ -801,6 +801,22 @@ tr.row-dragover td { box-shadow: inset 0 2px 0 0 var(--accent); }
   border-radius: 6px; background: #3b6b9f; border: 1px solid #5d8dc2;
 }
 .mcmp-clip-n { font-size: 9px; font-weight: 800; background: rgba(0,0,0,0.6); color: #fff; padding: 0 4px; border-radius: 3px; }
+/* 순서 바꾸기(Jay 12-11 시안 v8) — 칸 번호표·재생바 줄의 ⠿ 를 끈다. 놓일 자리 = 라임 선 */
+.mcmp-cols { position: relative; }
+.mcmp-num.mcmp-grip { pointer-events: auto; cursor: grab; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px 0 5px; }
+.mcmp-num.mcmp-grip svg, .mcmp-lane-grip svg { display: block; flex: none; opacity: 0.7; }
+.mcmp-num.mcmp-grip:hover svg, .mcmp-lane-grip:hover svg { opacity: 1; }
+.mcmp-tile.dragging, .mcmp-clip.dragging { opacity: 0.45; }
+.mcmp-dropline { position: absolute; top: 8px; bottom: 8px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--accent); pointer-events: none; z-index: 5; }
+.mcmp-lane-grip { pointer-events: auto; cursor: grab; display: grid; place-items: center; height: 100%; padding: 0 2px; color: #fff; }
+.mcmp-lane-drop { position: absolute; left: 0; right: 0; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; z-index: 6; }
+.mcmp-ovlead { position: absolute; right: calc(100% + 6px); top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 4px; }
+.mcmp-ovlead .mcmp-ovchip { position: static; transform: none; }
+.mcmp-swap {
+  height: 18px; min-width: 20px; padding: 0 4px; border: 0; border-radius: 5px; cursor: pointer;
+  background: rgba(255,255,255,0.1); color: var(--text); font-size: 12px; line-height: 18px;
+}
+.mcmp-swap:hover { background: var(--accent); color: #131416; }
 .mcmp-clip-nm { font-size: 11px; font-weight: 700; color: #fff; overflow: hidden; }
 .mcmp-clip-du { font-size: 11px; color: rgba(255,255,255,0.75); }
 .mcmp-hold {

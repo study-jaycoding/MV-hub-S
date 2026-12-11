@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VideoCompareModal, advanceClock, mediaTimeAt, paintChangedPixels, type CompareVideo } from "../src/components/VideoCompareModal";
+import { VideoCompareModal, advanceClock, insertAt, mediaTimeAt, moveOrder, paintChangedPixels, type CompareVideo } from "../src/components/VideoCompareModal";
 import { timecode } from "../src/lib/viewTiming";
 
 describe("시계", () => {
@@ -289,5 +289,70 @@ describe("이미지 비교 — Show Changed Pixels(Jay 12-11 시안 v12)", () =>
     act(() => root.render(<VideoCompareModal videos={[clip("a"), clip("b")]} onClose={() => {}} />));
     overlayOn();
     expect(host.querySelector(".mcmp-pxbtn")).toBeNull();
+  });
+});
+
+describe("순서 바꾸기(Jay 12-11 시안 v8)", () => {
+  it("끼울 자리·옮기기 — 제자리면 그대로", () => {
+    expect(insertAt([140, 440, 740], 700)).toBe(2);
+    expect(moveOrder([0, 1, 2], 0, 2)).toEqual([1, 0, 2]);
+    expect(moveOrder([0, 1, 2], 2, 0)).toEqual([2, 0, 1]);
+    expect(moveOrder([0, 1, 2], 0, 3)).toEqual([1, 2, 0]);
+    const same = [0, 1, 2];
+    expect(moveOrder(same, 1, 1)).toBe(same);
+    expect(moveOrder(same, 1, 2)).toBe(same);
+  });
+
+  const rect = (left: number, width: number, top = 0, height = 200) =>
+    ({ left, width, top, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
+
+  it("칸 번호표 ⠿ 를 끌면 놓일 자리에 라임 선, 놓으면 그 자리로 — 번호는 자리 번호, 칸 누름은 안 일어남", () => {
+    act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }, { url: "/c.png", name: "c", type: "image" }]} />));
+    q(".mcmp-cols").getBoundingClientRect = () => rect(0, 900);
+    host.querySelectorAll<HTMLElement>(".mcmp-tile").forEach((el, k) => { el.getBoundingClientRect = () => rect(k * 300, 280); });
+    const names = () => [...host.querySelectorAll(".mcmp-tile .mcmp-name")].map((n) => n.textContent);
+    const grips = () => [...host.querySelectorAll<HTMLElement>(".mcmp-tile .mcmp-grip")];
+    expect(grips().map((g) => g.textContent)).toEqual(["1", "2", "3"]);
+    const g = grips()[0];
+    pointer("pointerdown", g, 10);
+    pointer("pointermove", g, 700); // 셋째 칸 가운데(740) 앞 = 둘째·셋째 사이
+    expect(q<HTMLElement>(".mcmp-dropline").style.left).toBe("590px");
+    expect(host.querySelector(".mcmp-tile.dragging .mcmp-name")?.textContent).toBe("a");
+    pointer("pointerup", g, 700);
+    act(() => g.click());
+    expect(names()).toEqual(["b", "a", "c"]);
+    expect(grips().map((x) => x.textContent)).toEqual(["1", "2", "3"]);
+    expect(host.querySelector(".mcmp-dropline")).toBeNull();
+    expect(document.querySelector(".cmp-lightbox, [role='dialog'][aria-label*='크게']")).toBeNull(); // 크게 보기가 열리지 않았다
+  });
+
+  it("재생바 영상 줄 ⠿ 를 위로 끌면 그 영상이 1번 — 소리는 그 영상을 따라가고 번호는 자리, 재생바 탐색은 안 일어남", () => {
+    open([clip("a"), clip("b")], [8, 6]);
+    act(() => [...host.querySelectorAll<HTMLButtonElement>(".mcmp-snd")][1].click()); // b 소리
+    expect(q(".mcmp-sndbtn").textContent).toContain("2번");
+    q(".mcmp-lanes").getBoundingClientRect = () => rect(0, 800, 0, 82);
+    const g = [...host.querySelectorAll<HTMLElement>(".mcmp-lane-grip")][1];
+    const at = (type: string, y: number) => act(() => { g.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientY: y })); });
+    at("pointerdown", 60);
+    at("pointermove", 5);
+    expect(q<HTMLElement>(".mcmp-lane-drop").style.top).toBe("-1px");
+    at("pointerup", 5);
+    expect([...host.querySelectorAll(".mcmp-clip-nm")].map((n) => n.textContent)).toEqual(["b", "a"]);
+    expect([...host.querySelectorAll(".mcmp-clip-n")].map((n) => n.textContent)).toEqual(["1", "2"]);
+    expect([...host.querySelectorAll(".mcmp-tile .mcmp-name")].map((n) => n.textContent?.split(" · ")[0])).toEqual(["b", "a"]);
+    expect(q(".mcmp-sndbtn").textContent).toContain("1번"); // b 가 1번 자리로
+    expect(q(".vtl-time.cur").textContent).toBe(timecode(0)); // 줄 누름이 탐색으로 가지 않았다
+  });
+
+  it("겹쳐 비교 ⇄ — 1번·2번 층이 바뀌고 가운데 두 단추는 그대로", () => {
+    act(() => root.render(<VideoCompareModal onClose={() => {}} videos={[{ url: "/a.png", name: "a", type: "image" }, { url: "/b.png", name: "b", type: "image" }]} />));
+    act(() => ([...host.querySelectorAll("button")].find((b) => b.textContent === "겹쳐 비교") as HTMLButtonElement).click());
+    const top = () => q<HTMLImageElement>(".cmp-wipetop img").getAttribute("src");
+    expect(top()).toBe("/a.png");
+    act(() => q<HTMLButtonElement>('[aria-label="1번·2번 바꾸기"]').click());
+    expect(top()).toBe("/b.png");
+    expect(q<HTMLImageElement>(".cmp-imgwipe > img").getAttribute("src")).toBe("/a.png");
+    expect([...host.querySelectorAll(".mcmp-ovgrp .mcmp-ovbtn")].map((x) => x.getAttribute("aria-label"))).toEqual(["비교 A/B", "비교 push"]);
+    expect(q(".vtl-hint").textContent).toContain("⇄ = 1번·2번 바꾸기");
   });
 });
