@@ -370,19 +370,74 @@ it("Board 탭 — 새 판 설치가 실패하면 지금 판으로 열고 알린�
   expect(host.querySelector(".toast")?.textContent).toContain("지금 판으로 열었습니다");
 });
 
-it("Board 탭 — 켜져 있으면 1초마다 보고, 끄면 그다음 조회에서 색이 돌아온다", async () => {
+it("Board 탭 — 켜져 있으면 0.5초마다 보고, 끄면 그다음 조회에서 색이 돌아온다", async () => {
   vi.useFakeTimers();
   status = installed({}, true);
   await render(bar());
   expect(button("보드")!.classList.contains("board-running")).toBe(true);
   status = installed({}, false);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(499); });
+  expect(button("보드")!.classList.contains("board-running")).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(button("보드")!.classList.contains("board-running")).toBe(false);
   const count = reads.length;
-  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
   expect(reads).toHaveLength(count); // 꺼져 있으면 다시 5초 간격
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(reads).toHaveLength(count + 1);
+});
+
+it("Board 탭 — 켜져 있을 때 창이 다시 앞으로 오거나 보이면 바로 본다(보드를 닫으면 그렇다)", async () => {
+  vi.useFakeTimers();
+  status = installed({}, true);
+  await render(bar());
+  status = installed({}, false);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(button("보드")!.classList.contains("board-running")).toBe(false);
+  status = installed({}, true);
+  await refresh();
+  expect(button("보드")!.classList.contains("board-running")).toBe(true);
+  status = installed({}, false);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(button("보드")!.classList.contains("board-running")).toBe(false);
+});
+
+it("Board 탭 — 누르는 순간 하늘색, 열리면 그대로(늦게 온 옛 '꺼짐' 결과는 버린다), 못 열면 되돌린다", async () => {
+  vi.useFakeTimers();
+  status = installed({ manifest_sha256: "a".repeat(64) }, false); // 같은 판 — 설치 없이 연다
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  let openLaunch = () => {};
+  let late: ((r: Response) => void) | null = null;
+  let hangNext = false;
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+    if (url === "/api/mvboard/launch") return new Promise<Response>(done => { openLaunch = () => { calls.push({ url, body: {} }); done(new Response("{}")); }; });
+    if (url === "/api/mvboard/status?scope=local" && hangNext) { // 열기 전에 나간 조회 — 끊겨도 모른 척 늦게 '꺼짐' 을 돌려준다
+      hangNext = false; reads.push(url);
+      return new Promise<Response>(done => { late = done; });
+    }
+    return base(url, init);
+  }));
+  const running = () => button("보드")!.classList.contains("board-running");
+  await render(bar());
+  hangNext = true;
+  await click("보드");
+  expect(running()).toBe(true); // 누른 순간
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); }); // 그사이 정기 조회가 나가 멈춰 있다
+  expect(late).not.toBeNull();
+  status = installed({ manifest_sha256: "a".repeat(64) }, true);
+  await act(async () => { openLaunch(); });
+  expect(calls).toEqual([{ url: "/api/mvboard/launch", body: {} }]);
+  expect(running()).toBe(true);
+  await act(async () => { late!(new Response(JSON.stringify(installed({ manifest_sha256: "a".repeat(64) }, false)))); });
+  expect(running()).toBe(true); // 옛 결과가 덮지 않는다
+  status = installed({ manifest_sha256: "a".repeat(64) }, false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(running()).toBe(false); // 보드를 끄면 다음 조회(0.5초)에서
+
+  vi.stubGlobal("fetch", vi.fn(base)); failLaunch = true;
+  await click("보드");
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(running()).toBe(false); // 못 열면 되돌린다
 });
 
 it("Board 탭 — 멈춘 상태 조회는 4초에 끊고 다음 조회가 나간다(색이 굳지 않게)", async () => {

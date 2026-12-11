@@ -42,6 +42,8 @@ export async function launchLatest(current: MvboardStatus, onUpdating: (version:
     }
   }
   await mvboardApi.launch();
+  // 열렸으면 탭이 다음 조회를 기다리지 않고 바로 '켜짐'으로 — 조회가 곧 확정한다(Jay 12-11 "바로바로")
+  window.dispatchEvent(new CustomEvent("mvboard-changed", { detail: { running: true } }));
   return result;
 }
 
@@ -65,30 +67,46 @@ export function useMvboardStatus(scope: "local" | "source" | "full" | null = "fu
     let pending = false;
     let request: AbortController | null = null;
     let last = -Infinity;
-    const refresh = async (force = false, focus = false) => {
-      // local 은 작은 설치 정보와 프로세스 이름만 봐서 가볍다 — 켜면 5초, 끄면 1초 안에 Board 탭 색이 바뀌게
-      const interval = scope === "full" && fast.current && !focus ? 1000 : scope === "local" ? (latest.current?.running ? 1000 : 5000) : 30000;
-      if (pending || (!force && Date.now() - last < interval)) return;
+    let seq = 0;
+    const refresh = async (replace = false, focus = false) => {
+      // local 은 작은 설치 정보와 프로세스 이름만 봐서 가볍다 — 켜져 있으면 0.5초(끄면 곧 색이 돌아오게), 꺼져 있으면 5초.
+      // 켜져 있을 때 창이 다시 앞으로 오면(보드를 닫으면 그렇다) 바로 본다. 꺼져 있을 때 focus 는 5초 묶음 그대로.
+      const running = latest.current?.running;
+      const interval = scope === "full" && fast.current && !focus ? 1000 : scope === "local" ? (running ? (focus ? 0 : 500) : 5000) : 30000;
+      if (!replace && (pending || Date.now() - last < interval)) return;
+      request?.abort(); // 바뀐 뒤엔 가는 조회를 끊고 새로 — 늦게 온 옛 결과가 새 상태를 덮지 않게
+      const mine = ++seq;
       last = Date.now();
       pending = true;
-      request = new AbortController();
+      const controller = request = new AbortController();
       try {
         if (scope === "full" && !latest.current) {
-          const local = await mvboardApi.status("local", request.signal);
-          if (active) setStatus(local);
+          const local = await mvboardApi.status("local", controller.signal);
+          if (active && mine === seq) setStatus(local);
         }
-        const result = await mvboardApi.status(scope, request.signal);
-        if (active) { setStatus(result); setError(""); }
-      } catch { if (active) setError("MV Board 상태를 확인하지 못했습니다"); }
-      finally { pending = false; request = null; }
+        const result = await mvboardApi.status(scope, controller.signal);
+        if (active && mine === seq) { setStatus(result); setError(""); }
+      } catch { if (active && mine === seq) setError("MV Board 상태를 확인하지 못했습니다"); }
+      finally { if (mine === seq) { pending = false; request = null; } }
     };
     void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 1000);
+    const timer = window.setInterval(() => { void refresh(); }, 250); // 간격보다 잘게 — 같으면 한 번씩 건너뛴다
     const onFocus = () => { void refresh(false, true); };
-    const onChanged = () => { void refresh(true); };
+    const onVisible = () => { if (document.visibilityState === "visible") onFocus(); };
+    const onChanged = (event: Event) => {
+      if ((event as CustomEvent<{ running?: boolean }>).detail?.running) {
+        setStatus(previous => previous && { ...previous, running: true });
+        if (latest.current) latest.current = { ...latest.current, running: true };
+      }
+      void refresh(true);
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("mvboard-changed", onChanged);
-    return () => { active = false; request?.abort(); window.clearInterval(timer); window.removeEventListener("focus", onFocus); window.removeEventListener("mvboard-changed", onChanged); };
+    return () => {
+      active = false; request?.abort(); window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("mvboard-changed", onChanged);
+    };
   }, [scope]);
   return { status, error };
 }
