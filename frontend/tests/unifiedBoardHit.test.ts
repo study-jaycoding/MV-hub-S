@@ -23,6 +23,12 @@ it("겹친 앞 카드가 뒤 카드의 포트·손잡이를 가리며 현재 쌓
   expect(unifiedTargetAt([{ ...box, ports }, front], 324, 150, "front")).toEqual({ id: "front", part: "card" });
   expect(unifiedTargetAt([{ ...box, ports, z: 2 }, front], 324, 150, "front")).toEqual({ id: "a", part: "out" });
 });
+it("리뷰 2: 잠긴 카드 몸통은 막되 바깥 포트는 건너뛰어 뒤 카드를 찾는다", () => {
+  const locked = { ...box, z: 2, locked: true, ports: [{ part: "out" as const, x: 324, y: 150 }] };
+  const back = { ...box, id: "back", x: 300, z: 1, resizable: false };
+  expect(unifiedTargetAt([locked, back], 324, 150, "back")).toEqual({ id: "back", part: "card" });
+  expect(unifiedTargetAt([locked, back], 290, 150, "a")).toBeNull();
+});
 it("Comfy의 입력 키는 문자열을 손실 없이 운반한다", () => {
   const ports = [{ part: "in" as const, x: 76, y: 150, role: "ref" as const, comfyInput: "12|image" }];
   expect(unifiedTargetAt([{ ...box, ports }], 76, 150)).toEqual({ id: "a", part: "in", role: "ref", comfyInput: "12|image" });

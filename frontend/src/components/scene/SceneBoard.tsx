@@ -2057,11 +2057,11 @@ export function SceneBoard({
   // 끄는 선 끝이 Comfy 카드 위일 때 놓일 입력 이름·거절 사유(새 연결·다시 잇기 공용). links = 판정에 쓸 선(다시 잇기는 옮기는 선을 뺀다).
   const wireTargetAt = (clientX: number, clientY: number): { el: HTMLElement | null; id?: string; role?: string; comfyInput?: string; blocked?: boolean } => {
     const el = document.elementFromPoint?.(clientX, clientY) as HTMLElement | null;
-    const excluded = el && (!scrollRef.current?.contains(el) || el.closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, [class*="scene-group-"]'));
-    if (excluded) return { el, blocked: true };
     const domId = el?.closest<HTMLElement>(".scene-card")?.dataset.id;
     if (!unifiedEnabled || !gpuViewRef.current || domId) return { el, id: domId, role: el?.closest<HTMLElement>(".scene-port.in[data-role]")?.dataset.role,
       comfyInput: el?.closest<HTMLElement>(".scene-port.in[data-comfy-input]")?.dataset.comfyInput };
+    const excluded = el && (!scrollRef.current?.contains(el) || el.closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, [class*="scene-group-"]'));
+    if (excluded) return { el, blocked: true };
     const hit = unifiedHitRef.current(clientX, clientY);
     return { el, id: hit?.part !== "edge" ? hit?.id : undefined,
       role: hit?.part === "in" ? hit.role : undefined, comfyInput: hit?.part === "in" ? hit.comfyInput : undefined };
@@ -5145,8 +5145,9 @@ export function SceneBoard({
       onMouseMove={(e) => {
         lastMouseRef.current = { x: e.clientX, y: e.clientY, over: true };
         if (unifiedView && !e.buttons && !pressStartedCovered() && railTool === "select" && !cutHeld && !alignHeld) {
+          const covered = (e.target as Element).closest('.comfy-inside, [data-comfy-enter], [role="dialog"], .scene-tool-rail, .scene-object-toolbar, .scene-minimap, [class*="scene-group-"]');
           const p = toCanvas(e.clientX, e.clientY);
-          const hit = unifiedEdgesAt(unifiedLines, p.x, p.y).length ? unifiedHit(e.clientX, e.clientY) : null;
+          const hit = !covered && unifiedEdgesAt(unifiedLines, p.x, p.y).length ? unifiedHit(e.clientX, e.clientY) : null;
           const line = hit?.part === "edge" ? unifiedLines.find(line => line.id === hit.id) : undefined;
           if (line) showGrabRing(e, line); else hideGrabRing();
         }

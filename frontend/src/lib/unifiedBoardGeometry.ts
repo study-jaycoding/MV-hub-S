@@ -38,16 +38,16 @@ export function unifiedTargetAt(targets: readonly UnifiedTarget[], x: number, y:
   const top = targets.find(box => box.id === topId);
   for (const box of [...targets].sort((a, b) => b.z - a.z)) {
     if (top && box.z < top.z) break; // 앞 카드에 가린 뒤 카드의 바깥 손잡이를 잡지 않는다.
+    if (box.locked) { if (box.id === topId) return null; continue; }
     const near = (cx: number, cy: number, radius: number) => Math.abs(x - cx) <= radius * box.scale && Math.abs(y - cy) <= radius * box.scale;
     if (box.tableSelected) for (const handle of ["n", "ne", "e", "se", "s", "sw", "w", "nw"]) {
       const cx = box.x + box.w * (handle.includes("w") ? 0 : handle.includes("e") ? 1 : .5);
       const cy = box.y + box.h * (handle.includes("n") ? 0 : handle.includes("s") ? 1 : .5);
-      if (near(cx, cy, 4)) return box.locked ? null : { id: box.id, part: "table-resize", handle };
+      if (near(cx, cy, 4)) return { id: box.id, part: "table-resize", handle };
     }
-    for (const port of box.ports) if (near(port.x, port.y, 10)) return box.locked ? null : port.part === "out"
+    for (const port of box.ports) if (near(port.x, port.y, 10)) return port.part === "out"
       ? { id: box.id, part: "out" } : { id: box.id, part: "in", role: port.role, comfyInput: port.comfyInput };
     if (box.id === topId) {
-      if (box.locked) return null;
       const resize = box.resizable && x >= box.x + box.w - 18 * box.scale && x <= box.x + box.w && y >= box.y + box.h - 18 * box.scale && y <= box.y + box.h;
       return { id: box.id, part: resize ? "resize" : "card" };
     }

@@ -18,8 +18,9 @@ import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
-import { v3Fixture } from "./comfyDynamicFixture";
+import { v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
 import { comfyInputPorts, comfyPortDelta } from "../src/lib/sceneEdges";
+import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
   renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
@@ -488,6 +489,118 @@ it("U1 차가운 Comfy 입력의 실제 키를 기존 연결 명령으로 저장
   await bodyEvent(window, "mousemove", end); await flush(); await bodyEvent(window, "mouseup", end); await flush();
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(onChange.mock.calls[0][0].edges).toMatchObject([{ from: "source", to: target.id, comfyInput: textPort.key }]); expect(phase()).toBe("gpu");
+});
+
+it.each([false, true].flatMap(unified => ["connect", "rewire"].map(operation => ({ unified, operation }))))(
+  "리뷰 1: Comfy DOM 파라미터 창 위 $operation은 기존 대상을 유지(unified=$unified)", async ({ unified, operation }) => {
+    const f = v3ImageRefsFixture();
+    const target = { ...f.card, x: 600, y: 0, w: 300, h: 300,
+      comfyCfg: { ...f.card.comfyCfg, paramExposed: ["3|text"] } };
+    localStorage.setItem("mvhub.canvas.unifiedBoard", unified ? "1" : "0");
+    await show([textCard("source", 0, 0), { ...textCard("old", 300, 0), kind: "list" }, target], "dialog-wire", {
+      edges: operation === "rewire" ? [{ id: "e", from: "source", to: "old" }] : [],
+    }); await flush();
+    if (unified) {
+      await act(async () => saveGpuBoard(true)); await flush();
+      await act(async () => fixture.props!.onHover(target.id)); await flush();
+    }
+    await bodyEvent(host.querySelector<HTMLElement>(`.scene-card[data-id="${target.id}"]`)!, "mousedown");
+    await bodyEvent(window, "mouseup"); await flush();
+    expect(actionRef.current!.selection().cardIds).toEqual([target.id]);
+    await act(async () => host.querySelector<HTMLElement>(".scene-comfynode-gear")!.click());
+    const dialog = host.querySelector<HTMLElement>('.scene-card [role="dialog"][aria-label="파라미터"]')!;
+    expect(dialog).not.toBeNull();
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => dialog });
+    if (operation === "connect") {
+      if (unified) await act(async () => fixture.props!.onHover("source"));
+      await flush();
+      await bodyEvent(host.querySelector<HTMLElement>('.scene-card[data-id="source"] .scene-port.out')!, "mousedown", { clientX: 88, clientY: 32.5 });
+    } else if (unified) {
+      await bodyEvent(board(), "pointerdown", { clientX: 120, clientY: 32.5 });
+      await bodyEvent(board(), "mousedown", { clientX: 120, clientY: 32.5 });
+    } else await bodyEvent(host.querySelector<HTMLElement>('.scene-edge-hit[data-edge="e"]')!, "mousedown", { clientX: 120, clientY: 32.5 });
+    const end = { clientX: 320, clientY: 80 };
+    await bodyEvent(window, "mousemove", end); await flush();
+    const hint = host.querySelector(".scene-comfy-wire-name")?.textContent;
+    await bodyEvent(window, "mouseup", end); await flush();
+    expect(notices).toEqual([]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].edges).toMatchObject([{ from: "source", to: target.id, comfyInput: "$text|t1" }]);
+    expect(hint).toContain("Text");
+    expect(phase()).toBe(unified ? "gpu" : null);
+  });
+
+it.each(["connect", "rewire"])("리뷰 1: GPU 카드 위 도구 막대에는 %s를 놓지 않는다", async operation => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3.map(card => card.id === "a" ? card : { ...card, kind: "list" }), "blocked-wire", {
+    edges: operation === "rewire" ? [{ id: "e", from: "a", to: "b" }] : [],
+  }); await flush(); await atlasReady();
+  const start = { clientX: operation === "connect" ? 88 : 120, clientY: 32.5 };
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => board() });
+  await bodyEvent(board(), "pointerdown", start); await bodyEvent(board(), "mousedown", start);
+  const toolbar = host.querySelector<HTMLElement>(".scene-tool-rail")!;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => toolbar });
+  await bodyEvent(window, "mousemove", { clientX: 310, clientY: 30 });
+  await bodyEvent(window, "mouseup", { clientX: 310, clientY: 30 }); await flush();
+  expect(onChange).not.toHaveBeenCalled(); expect(phase()).toBe("gpu");
+});
+
+it("리뷰 3: 도구 막대 위에서는 GPU 선 잡기 고리를 숨긴다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show(cards3, "ring-cover", { edges: [{ id: "e", from: "a", to: "b" }] }); await flush();
+  const at = { clientX: 120, clientY: 32.5, buttons: 0 };
+  await bodyEvent(board(), "mousemove", at);
+  const ring = host.querySelector<SVGGElement>(".scene-edge-grab")!;
+  expect(ring.style.display).toBe("inline");
+  await bodyEvent(host.querySelector<HTMLElement>(".scene-tool-rail")!, "mousemove", at);
+  expect(ring.style.display).toBe("none"); expect(onChange).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("리뷰 5-a: A가 자동 높이와 고정 리스트 높이를 함께 사용(unified=%s)", async unified => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", unified ? "1" : "0");
+  localStorage.setItem("mvhub.canvas.unifiedBoard", unified ? "1" : "0");
+  let gpuReads = 0;
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".scene-card-input")) {
+      if (this.closest(".scene-gpu-measure")) { gpuReads++; return 238; }
+      return unified ? 0 : 238; // GPU 쪽은 산 DOM 측정에서 높이를 얻지 못하게 한다.
+    }
+    if (this.matches(".scene-card-list")) return 196;
+    return this.matches(".scene-card") ? 130 : 0;
+  });
+  await show([{ id: "auto", kind: "input", x: 0, y: 0 }, { ...textCard("list", 300, 0), kind: "list", h: 196 }, textCard("tail", 600, 0)]);
+  await flush();
+  if (unified) {
+    await atlasReady(); await flush();
+    expect(gpuReads).toBeGreaterThan(0); expect(domCards()).toBe(0);
+    expect(fixture.props!.model.cards.find(card => card.id === "auto")!.h).toBe(238);
+  }
+  await key("a", { ctrlKey: true }); await key("a");
+  const start = unified ? board() : host.querySelector<HTMLElement>('.scene-card[data-id="auto"]')!;
+  await bodyEvent(start, "mousedown", { clientX: 20, clientY: 20 });
+  await bodyEvent(window, "mousemove", { clientX: 20, clientY: 180 });
+  await bodyEvent(window, "mouseup", { clientX: 20, clientY: 180 }); await flush();
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(onChange.mock.calls[0][0].cards.map((card: SceneCard) => [card.id, card.y])).toEqual([["auto", 0], ["list", 278], ["tail", 514]]);
+});
+
+it.each([undefined, 20, 40, 200])("리뷰 5-b: 묶이지 않은 Comfy 포트는 DOM과 같은 저장 높이 간격(h=%s)", async h => {
+  const card: SceneCard = { id: "cf", kind: "comfy", x: 0, y: 0, w: 180, h,
+    comfyCfg: { content: '{"1":{"class_type":"CLIPTextEncode","inputs":{"text":"hello"}}}',
+      params: [{ key: "1|text", label: "text", type: "text" }], paramExposed: ["1|text"] } };
+  await show([card]); await flush();
+  const dom = [...host.querySelectorAll<HTMLElement>('.scene-card[data-id="cf"] .scene-port.in')];
+  expect(dom).toHaveLength(3);
+  const box = { x: 100, y: 200, w: 360, h: 500 }, scale = 2;
+  const ports = unifiedPorts(card, box, scale, 24, () => { throw new Error("unbound Comfy uses its own lanes"); }).filter(port => port.part === "in");
+  expect(ports).toHaveLength(dom.length);
+  for (let i = 0; i < dom.length; i++) {
+    const delta = dom[i].style.top.match(/([+-])\s*(\d+(?:\.\d+)?)px/)!;
+    const dy = (delta[1] === "-" ? -1 : 1) * Number(delta[2]);
+    expect(ports[i].y).toBe(box.y + box.h / 2 + dy * scale);
+    expect(ports[i].comfyInput).toBe(dom[i].dataset.comfyInput);
+    expect(ports[i].role).toBe(dom[i].dataset.role);
+  }
 });
 
 it("U1 Comfy 안 편집은 GPU 단계에서도 열리고 바깥 카드를 유지한다", async () => {
