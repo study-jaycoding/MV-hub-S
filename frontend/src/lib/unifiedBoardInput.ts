@@ -6,6 +6,7 @@ export interface UnifiedPress {
   pointerId: number;
   target: HTMLElement | null;
   route: "native" | "forwarded" | "geometry" | null;
+  gpuBody?: boolean;
   delivered: boolean;
   x: number;
   y: number;
@@ -21,6 +22,10 @@ export interface UnifiedProbe {
   geometry: number;
   duplicates: number;
   liveIds: string[];
+  gpuBody?: number;
+  gpuMoves?: number;
+  sceneBuilds?: number;
+  sceneUploads?: number;
 }
 
 declare global { interface Window { __mvhubUnifiedProbe?: UnifiedProbe } }

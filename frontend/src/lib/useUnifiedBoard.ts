@@ -42,6 +42,8 @@ interface Options {
   popupOpen: () => boolean;
   startGeometry: (hit: UnifiedHit, event: ReactMouseEvent, target: HTMLElement) => void;
   cancelGesture: () => void;
+  gpuBody?: (hit: UnifiedHit, event: ReactPointerEvent) => readonly string[] | null;
+  startBody?: (id: string, event: ReactMouseEvent) => void;
 }
 
 export function useUnifiedBoard(options: Options) {
@@ -52,7 +54,7 @@ export function useUnifiedBoard(options: Options) {
     press: null as UnifiedPress | null, hit: null as UnifiedHit | null, forwarding: false,
     ready: (_id: string): boolean => false, readyModel: null as unknown, force: null as string | null, raf: 0, releaseTimer: 0,
   });
-  const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [] });
+  const probe = useRef<UnifiedProbe>({ liveCount: 0, hiddenCount: 0, native: 0, forwarded: 0, geometry: 0, duplicates: 0, liveIds: [], gpuBody: 0, gpuMoves: 0, sceneBuilds: 0, sceneUploads: 0 });
   const store = useMemo(createUnifiedBoardStore, []);
   const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [options.boxes, options.enabled]);
   const stackRef = useRef(stack); stackRef.current = stack;
@@ -64,7 +66,7 @@ export function useUnifiedBoard(options: Options) {
     if (!o.enabled) return;
     const reasons = new Set(o.pinned);
     if (s.force) reasons.add(s.force);
-    if (s.press && !s.press.cancelled) reasons.add(s.press.cardId);
+    if (s.press && !s.press.cancelled && !s.press.gpuBody) reasons.add(s.press.cardId);
     if (s.composition) reasons.add(s.composition);
     const focused = cardAt(document.activeElement);
     if (focused) reasons.add(focused);
@@ -77,7 +79,7 @@ export function useUnifiedBoard(options: Options) {
     });
     for (const id of mountedRef.current) if (!reasons.has(id) && !(s.readyModel === o.model && s.ready(id))) reasons.add(id);
     const next = stackRef.current(reasons, s.hover);
-    if (s.hover && !next.has(s.hover)) {
+    if (s.hover && !s.press?.gpuBody && !next.has(s.hover)) {
       const hovered = stackRef.current(new Set([s.hover]), s.hover, HOVER_LIMIT);
       if (hovered.size <= HOVER_LIMIT) hovered.forEach(id => next.add(id));
       else performance.clearMarks?.("mvhub.unified.hover-start");
@@ -96,7 +98,7 @@ export function useUnifiedBoard(options: Options) {
   }, [reconcile]);
 
   const hover = useCallback((id: string | null) => {
-    if (!latest.current.enabled) return;
+    if (!latest.current.enabled || state.current.press?.gpuBody) return;
     if (state.current.hover === id) return;
     state.current.hover = id;
     if (id) unifiedMark("hover-start");
@@ -178,7 +180,8 @@ export function useUnifiedBoard(options: Options) {
     };
     const abort = (event?: Event) => {
       if (event && "pointerId" in event && state.current.press && event.pointerId !== state.current.press.pointerId) return;
-      if (state.current.press) latest.current.cancelGesture();
+      // GPU 몸통의 blur는 기존 끌기가 마지막 걸음을 확정한다. Esc·pointercancel은 버린다.
+      if (state.current.press && !(event?.type === "blur" && state.current.press.gpuBody)) latest.current.cancelGesture();
       cancel();
     };
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") abort(); };
@@ -215,9 +218,19 @@ export function useUnifiedBoard(options: Options) {
     s.press = { cardId: hit.id, generation: s.generation, pointerId: e.pointerId, button: e.button, target: null, route: null,
       delivered: false, x: e.clientX, y: e.clientY, cancelled: false, clicked: false };
     s.hover = hit.id;
+    const targets = hit.part === "card" && o.startBody ? o.gpuBody?.(hit, e) : null;
+    // 초점·팝업 등 독립 유지 이유가 없는 준비된 그림만 GPU로 옮긴다.
+    if (targets?.length && !o.pinned.size && !s.composition && !s.scroll.size && !o.popupOpen()
+      && !cardAt(document.activeElement) && s.readyModel === o.model
+      && !o.boardRef.current.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
+      && targets.every(s.ready) && [...mountedRef.current].every(s.ready)
+      && stackRef.current(new Set(targets), hit.id, HOVER_LIMIT).size > HOVER_LIMIT) {
+      s.press.gpuBody = true; s.hover = null; s.popup = null;
+      if (mountedRef.current.size) flushSync(reconcile);
+    }
     // flushSync 는 DOM 준비에만. 명령·끌기·입력은 아래 mousedown 의 한 경로가 한다.
-    if (!mountedRef.current.has(hit.id)) flushSync(reconcile);
-    const target = id ? e.target : document.elementFromPoint(e.clientX, e.clientY);
+    if (!s.press.gpuBody && !mountedRef.current.has(hit.id)) flushSync(reconcile);
+    const target = s.press.gpuBody ? null : id ? e.target : document.elementFromPoint(e.clientX, e.clientY);
     if (target instanceof HTMLElement && cardAt(target) === hit.id) s.press.target = target;
     else if (hit.part !== "card") s.press.target = [...o.boardRef.current.querySelectorAll<HTMLElement>('.scene-card[data-id]')].find(el => el.dataset.id === hit.id) ?? null;
     const press = s.press;
@@ -231,6 +244,13 @@ export function useUnifiedBoard(options: Options) {
     const o = latest.current, s = state.current, p = s.press;
     if (!o.enabled || s.forwarding || !p || p.button !== e.button) return false;
     if (p.generation !== s.generation || p.cancelled) return false;
+    if (p.gpuBody) {
+      if (claimUnifiedPress(p, s.generation, "geometry", probe.current)) {
+        probe.current.gpuBody = (probe.current.gpuBody ?? 0) + 1;
+        o.startBody?.(p.cardId, e);
+      }
+      e.preventDefault(); e.stopPropagation(); return true;
+    }
     if (cardAt(e.target) === p.cardId) {
       p.target = e.target as HTMLElement;
       if (!claimUnifiedPress(p, s.generation, "native", probe.current)) { e.preventDefault(); e.stopPropagation(); return true; }
@@ -253,6 +273,18 @@ export function useUnifiedBoard(options: Options) {
   const click = (e: ReactMouseEvent): boolean => {
     const s = state.current, p = s.press;
     if (!latest.current.enabled || s.forwarding || !p || e.detail === 0 || p.generation !== s.generation || p.cancelled) return false;
+    if (p.gpuBody) {
+      if (e.type === "dblclick") {
+        s.force = p.cardId;
+        try { flushSync(reconcile); } finally { s.force = null; }
+        const target = document.elementFromPoint(e.clientX, e.clientY);
+        if (target instanceof HTMLElement && cardAt(target) === p.cardId) {
+          s.forwarding = true;
+          try { forwardUnifiedMouse(target, e.nativeEvent); } finally { s.forwarding = false; }
+        }
+      }
+      e.preventDefault(); e.stopPropagation(); return true;
+    }
     if (p.clicked && e.type === "click") { e.preventDefault(); e.stopPropagation(); return true; }
     if (e.type === "click") p.clicked = true;
     if (cardAt(e.target) === p.cardId || !p.target?.isConnected) return false;
@@ -266,7 +298,7 @@ export function useUnifiedBoard(options: Options) {
   };
 
   const pointerUp = (e: ReactPointerEvent) => {
-    if (!latest.current.enabled || !state.current.press || state.current.press.pointerId !== e.pointerId) return;
+    if (!latest.current.enabled || !state.current.press || state.current.press.gpuBody || state.current.press.pointerId !== e.pointerId) return;
     const hit = latest.current.hit(e.clientX, e.clientY);
     if (hit && !mountedRef.current.has(hit.id)) {
       state.current.hover = hit.id;
@@ -276,5 +308,5 @@ export function useUnifiedBoard(options: Options) {
   };
 
   return { store, committed, get ids() { return store.getSnapshot(); }, hover, onAtlasFrame, pointerDown, pointerUp, mouseDown, click,
-    isInteracting: () => !!state.current.press };
+    isGpuBody: () => !!state.current.press?.gpuBody, isInteracting: () => !!state.current.press };
 }

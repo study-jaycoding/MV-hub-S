@@ -13,11 +13,11 @@ import { buildHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import type { GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
 const fx = vi.hoisted(() => ({ samples: [] as number[] | Error, destroyed: 0, draws: 0, timed: 0, hidden: [] as Array<string | null>,
-  notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), ready: vi.fn(),
+  notReady: new Set<string>(), sync: vi.fn(), tick: vi.fn(), allocate: vi.fn(), upload: vi.fn(), setScene: vi.fn(), setPositions: vi.fn(() => 1), ready: vi.fn(),
   decode: null as null | ((src: string, w: number, h: number) => Promise<unknown>) }));
 vi.mock("../src/features/canvas/gpu/gpuRenderer", () => ({
   createGpuRenderer: () => ({
-    setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
+    setPositions: fx.setPositions, setHovered: () => false, setScene: fx.setScene, setHidden(id: string | null) { fx.hidden.push(id); }, setLowLod() {},
     draw() { fx.draws++; },
     timeGpu() { fx.timed++; return fx.samples instanceof Error ? Promise.reject(fx.samples) : Promise.resolve(fx.samples); },
     textureBytes: () => 0, texturePeak: () => 0, lost: () => false,
@@ -672,6 +672,32 @@ it("G0 숨김 30회 교체는 색인·전체 업로드·atlas sync/tick/allocate
   for (const mock of [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, onAtlasFrame, vi.mocked(buildHitIndex)]) expect(mock).not.toHaveBeenCalled();
   expect(fx.ready).toHaveBeenCalledTimes(30); // 전체 400장 대신 이번에 올라온 한 장만
   expect(fx.hidden.at(-1)).toEqual(new Set(["cost-29"]));
+});
+
+it.each([1, 50])("GPU %i장 몸통 이동: 시작·매 걸음·놓기·취소에 전체 갱신과 재굽기 0", async count => {
+  const ref = createRef<HTMLDivElement>(), hover = vi.fn();
+  const cards = Array.from({ length: 60 }, (_, i) => ({ ...model.cards[0], id: `m${i}`, x: i * 300, z: i }));
+  const m = { ...model, cards, requests: cards.map(c => ({ id: c.id, key: "v1", w: c.w, h: c.h, sources: [], draw() {} })) };
+  let moving = true;
+  const render = (positions: Map<string, { x: number; y: number }>) => act(() => root.render(<div ref={ref}>
+    <GpuBoard phase="gpu" token={1} sceneId="s" model={m} hiddenId={null} unified positions={positions} bodyMoving={() => moving}
+      boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={hover} overlayPinned={false} />
+  </div>));
+  const at = (dx: number) => new Map(cards.map((c, i) => [c.id, { x: c.x + (i < count ? dx : 0), y: c.y }]));
+  render(at(0)); await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  for (const [stage, dx] of [["start", 0], ["move", 110], ["move", 220], ["drop", 220], ["cancel", 0]] as const) {
+    expensive.forEach(mock => mock.mockClear()); fx.setPositions.mockClear();
+    render(at(dx)); await frameAt(now + 16);
+    for (const mock of expensive) expect(mock, stage).not.toHaveBeenCalled();
+    expect(fx.setPositions).toHaveBeenCalledWith(at(dx));
+    expect(at(dx).get("m59")).toEqual({ x: 17700, y: 0 });
+  }
+  render(at(220)); moving = false;
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 230, clientY: 10 })));
+  expect(hover).toHaveBeenLastCalledWith("m0");
+  act(() => ref.current!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 10 })));
+  expect(hover).toHaveBeenLastCalledWith(null);
 });
 
 

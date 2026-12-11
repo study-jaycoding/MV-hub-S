@@ -153,6 +153,11 @@ interface UseSceneCardMoveOptions {
   ejectSpeed: number;
 }
 
+/** 누른 카드가 선택 밖이면 그 한 장만 — GPU 후보 판정과 실제 끌기가 같이 쓴다. */
+export function sceneCardMoveTargets(cardId: string, selected: ReadonlySet<string>, locked: ReadonlySet<string>, movingMembers: Iterable<string> = []): string[] {
+  return (selected.has(cardId) ? [...new Set([...selected, ...movingMembers])] : [cardId]).filter(id => !locked.has(id));
+}
+
 /** 카드 클릭 선택과 단일·복수 카드 이동 수명주기를 관리한다. */
 export function useSceneCardMove(options: UseSceneCardMoveOptions) {
   const optionsRef = useRef(options);
@@ -208,9 +213,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
           .filter((group) => movingRects.has(group.id))
           .flatMap((group) => group.cardIds)
       : [];
-    const targetIds = (selected.has(cardId)
-      ? [...new Set([...selected, ...movingMemberIds])]
-      : [cardId]).filter(id => !locked.has(id));
+    const targetIds = sceneCardMoveTargets(cardId, selected, locked, movingMemberIds);
     // 통째로 옮기는 그룹 — 위의 '고른 rect 그룹'에 더해, 여러 장을 끌 때 살아 있는 멤버가 **전부** 끄는 대상에 든 그룹.
     //  그런 그룹은 프레임이 카드와 같이 가는 것이 맞다: rect 를 같이 옮기고, 멤버는 '빠른 이탈'과 놓을 때의 재배정에서 뺀다.
     //  안 그러면 Ctrl+A 로 전부 끌어 놓을 때 ① 카드가 같이 옮겨 온 옆 그룹의 **옛 자리**(시작 때 프레임)에 떨어져 그 그룹으로

@@ -23,6 +23,7 @@ export interface GpuScene {
 }
 export interface GpuRenderer extends AtlasUploader {
   setScene(s: GpuScene): void;
+  setPositions(positions: ReadonlyMap<string, { x: number; y: number }>): number;
   /** 산 카드 집합을 감춘다(옛 덧판은 id/null도 허용) — 바뀐 카드 칸만 고친다 */
   setHidden(ids: ReadonlySet<string> | string | null): void;
   setHovered(id: string | null, color?: GpuColor): boolean;
@@ -257,6 +258,9 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
     let uvs = new Float32Array();
     let shapeData = new Float32Array(); // 지금 버퍼에 든 모양 자료(감춤 되살리기용)
     const cardRanges = new Map<string, Range>();
+    const cardPositions = new Map<string, { x: number; y: number }>();
+    let shapeOrigins = new Float32Array();
+    const cardOrigins = new Map<string, { x: number; y: number }>();
     const cardBodies = new Map<string, number>();
     let hovered: string | null = null;
     let hiddenIds: ReadonlySet<string> = new Set();
@@ -356,8 +360,10 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
             else { const list = ownedQuads.get(q.owner) ?? []; list.push(q); ownedQuads.set(q.owner, list); }
           }
         });
-        cardRanges.clear(); cardBodies.clear(); hovered = null;
+        cardRanges.clear(); cardBodies.clear(); cardPositions.clear(); cardOrigins.clear(); hovered = null;
         cards = range(() => s.cards.filter((c) => !c.hidden).sort((a, b) => a.z - b.z).forEach((c) => {
+          cardPositions.set(c.id, { x: c.x, y: c.y });
+          cardOrigins.set(c.id, { x: c.x, y: c.y });
           cardRanges.set(c.id, range(() => {
             const owned = ownedRects.get(c.id) ?? [];
             owned.forEach((r) => { if (r.under) add(r, undefined, !!r.hideLow, !!r.dim); });
@@ -371,6 +377,7 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         dots = range(() => s.dots.forEach((d) => add({ x: d.x - d.r - 1, y: d.y - d.r - 1, w: d.r * 2 + 2, h: d.r * 2 + 2, radius: d.r + 1, borderWidth: 2, fill: d.fill, border: d.border }, undefined, !!d.hideLow, !!d.dim)));
         uvs = new Float32Array(shapes.length * 5);
         shapeData = new Float32Array(data);
+        shapeOrigins = shapeData.slice();
         hiddenIds = new Set();
         batchesDirty = true;
         g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
@@ -395,6 +402,26 @@ export function createGpuRenderer(canvas: HTMLCanvasElement, opts: { onContextLo
         g.bindBuffer(g.ARRAY_BUFFER, lineBuffer);
         g.bufferData(g.ARRAY_BUFFER, new Float32Array(vertices), g.DYNAMIC_DRAW);
         gridColor = s.gridColor ?? [1, 1, 1, 0.11];
+      },
+      setPositions(positions) {
+        if (dead || contextLost) return 0;
+        let changed = 0;
+        g.bindBuffer(g.ARRAY_BUFFER, shapeBuffer);
+        for (const [id, point] of positions) {
+          const previous = cardPositions.get(id), range = cardRanges.get(id);
+          if (!previous || !range || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+          if (previous.x === point.x && previous.y === point.y) continue;
+          // 절대 좌표를 받아 모델의 처음 자리에서 계산한다. 숨김(w/h)·hover(색)는 건드리지 않는다.
+          const origin = cardOrigins.get(id)!;
+          const dx = point.x - origin.x, dy = point.y - origin.y;
+          for (let i = range.start; i < range.start + range.count; i++) {
+            const at = i * 15;
+            shapeData[at] = shapeOrigins[at] + dx; shapeData[at + 1] = shapeOrigins[at + 1] + dy;
+            g.bufferSubData(g.ARRAY_BUFFER, at * 4, shapeData.subarray(at, at + 2));
+          }
+          cardPositions.set(id, { ...point }); changed++;
+        }
+        return changed;
       },
       setHovered(id, color) {
         if (dead || contextLost || hovered === id) return false;

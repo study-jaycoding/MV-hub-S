@@ -8,11 +8,13 @@ let host: HTMLDivElement, root: Root, frames: FrameRequestCallback[];
 let api: ReturnType<typeof useUnifiedBoard>;
 let control = "button", part: UnifiedHit["part"] = "card", popup = false;
 const model = {}, boxes = [{ id: "a", x: 0, y: 0, w: 100, h: 100, z: 0 }];
-const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn() };
-function Board({ sceneId = "s", geometry = boxes }: { sceneId?: string; geometry?: UnifiedBox[] }) {
+const calls = { capture: vi.fn(), down: vi.fn(), click: vi.fn(), dblclick: vi.fn(), geometry: vi.fn(), cancel: vi.fn(), pointer: vi.fn(), body: vi.fn() };
+function Board({ sceneId = "s", geometry = boxes, gpuBody = false, movingIds = ["a"] }: { sceneId?: string; geometry?: UnifiedBox[]; gpuBody?: boolean; movingIds?: string[] }) {
   const boardRef = useRef<HTMLDivElement>(null);
   api = useUnifiedBoard({ enabled: true, sceneId, model, boxes: geometry, pinned: new Set(), boardRef,
-    hit: () => ({ id: "a", part }), blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel });
+    hit: () => ({ id: "a", part }), blocked: () => false, popupOpen: () => popup, startGeometry: calls.geometry, cancelGesture: calls.cancel,
+    gpuBody: gpuBody ? () => movingIds : undefined,
+    startBody: (id, event) => { calls.capture(); calls.body(id, event); } });
   const liveIds = useSyncExternalStore(api.store.subscribe, api.store.getSnapshot);
   useLayoutEffect(api.committed, [liveIds]);
   return <div className="board" ref={boardRef} onPointerDownCapture={api.pointerDown} onPointerUpCapture={api.pointerUp}
@@ -70,6 +72,74 @@ it("같은 누름이 다시 처리되면 검출하고 명령을 막는다", () =
   fire(board(), "pointerdown"); fire(target(), "mousedown"); fire(target(), "mousedown");
   expect(calls.down).toHaveBeenCalledTimes(1);
   expect(window.__mvhubUnifiedProbe?.duplicates).toBe(1);
+});
+
+const pileBoxes = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i ? `front${i}` : "a", x: 0, y: 0, w: 100, h: 100, z: i }));
+it.each([8, 9])("이동 대상 %i장: hover 한 장은 안전하게 내리고, 승격 묶음 전체로 K를 센다", count => {
+  const geometry = pileBoxes(count).map((box, i) => ({ ...box, x: i * 300 }));
+  act(() => root.render(<Board geometry={geometry} gpuBody movingIds={geometry.map(box => box.id)} />));
+  act(() => { api.onAtlasFrame("s", model, () => true); api.hover("a"); }); frame();
+  expect(api.ids.size).toBe(1);
+  const card = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
+  fire(card, "pointerdown");
+  fire(count > 8 ? board() : card, "mousedown");
+  expect(api.ids.size).toBe(count > 8 ? 0 : 1);
+  expect(calls.body).toHaveBeenCalledTimes(count > 8 ? 1 : 0);
+});
+
+it.each([8, 9, 41])("몸통 후보 K 경계 %i: 준비된 큰 연쇄는 누름·지나감·놓기에도 DOM 0", count => {
+  act(() => { root.render(<Board geometry={pileBoxes(count)} gpuBody />); });
+  act(() => api.onAtlasFrame("s", model, () => true));
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  if (count === 8) {
+    expect(api.ids.size).toBe(8); expect(calls.body).not.toHaveBeenCalled(); return;
+  }
+  expect(api.ids.size).toBe(0); expect(calls.body).toHaveBeenCalledTimes(1); expect(calls.capture).toHaveBeenCalledTimes(1);
+  act(() => api.hover("front1")); frame(); expect(api.ids.size).toBe(0);
+  fire(board(), "pointerup"); fire(board(), "mouseup"); fire(board(), "click");
+  expect(api.ids.size).toBe(0); expect(calls.click).not.toHaveBeenCalled();
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ gpuBody: 1, geometry: 1, forwarded: 0, duplicates: 0 });
+  expect(calls.pointer).toHaveBeenCalledTimes(1);
+});
+
+it("GPU 몸통 더블클릭만 DOM을 올려 기존 동작 한 번, 빠른 다음 누름도 새 기록 한 개", () => {
+  act(() => root.render(<Board geometry={pileBoxes(41)} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  fire(board(), "pointerdown"); fire(board(), "mousedown"); fire(board(), "mouseup"); fire(board(), "click");
+  fire(board(), "pointerdown"); fire(board(), "mousedown"); fire(board(), "mouseup"); fire(board(), "click");
+  expect(calls.body).toHaveBeenCalledTimes(2); expect(api.ids.size).toBe(0);
+  fire(board(), "dblclick", { detail: 2 });
+  expect(calls.dblclick).toHaveBeenCalledTimes(1); expect(calls.click).not.toHaveBeenCalled();
+  expect(api.ids.size).toBe(41); expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+});
+
+it("GPU 그림 미준비·입력 초점·팝업이 있으면 큰 몸통도 기존 DOM 경로를 유지한다", () => {
+  const geometry = pileBoxes(41);
+  act(() => root.render(<Board geometry={geometry} gpuBody />));
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(api.ids.size).toBe(41); expect(calls.body).not.toHaveBeenCalled();
+  fire(board(), "mouseup"); act(() => vi.runOnlyPendingTimers());
+  act(() => { api.onAtlasFrame("s", model, () => true); target().focus(); }); frame();
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(calls.body).not.toHaveBeenCalled();
+  fire(board(), "mouseup"); act(() => vi.runOnlyPendingTimers());
+  popup = true; act(() => (document.activeElement as HTMLElement).blur());
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  expect(calls.body).not.toHaveBeenCalled(); expect(api.ids.size).toBe(41);
+});
+
+it.each(["blur", "pointercancel", "Escape", "scene", "missed-up"])("GPU 몸통 %s 정리 — blur는 기존 확정 경로를 막지 않는다", kind => {
+  const geometry = pileBoxes(41);
+  act(() => root.render(<Board geometry={geometry} gpuBody />));
+  act(() => api.onAtlasFrame("s", model, () => true));
+  fire(board(), "pointerdown"); fire(board(), "mousedown");
+  if (kind === "scene") act(() => root.render(<Board sceneId="next" geometry={geometry} gpuBody />));
+  else if (kind === "Escape") act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  else if (kind === "missed-up") fire(window, "mousemove", { buttons: 0 });
+  else fire(window, kind);
+  frame();
+  expect(api.isGpuBody()).toBe(false); expect(api.ids.size).toBe(0);
+  expect(calls.cancel).toHaveBeenCalledTimes(kind === "pointercancel" || kind === "Escape" ? 1 : 0);
 });
 
 it("전달된 글칸 누름은 초점을 얻고, 이미 산 글칸의 캐럿을 다시 설정하지 않는다", () => {

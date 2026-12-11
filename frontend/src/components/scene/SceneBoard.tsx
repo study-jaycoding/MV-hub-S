@@ -218,7 +218,7 @@ import { QuickmarkToast } from "../common/QuickmarkToast";
 import { getSceneZoomPct, subscribeSceneZoomPct } from "../../lib/sceneZoomStore";
 import { useSceneClipboardDrop } from "../../lib/useSceneClipboardDrop";
 import { useSceneCardResize } from "../../lib/useSceneCardResize";
-import { releaseSceneDragPointer, useSceneCardMove } from "../../lib/useSceneCardMove";
+import { releaseSceneDragPointer, useSceneCardMove, sceneCardMoveTargets } from "../../lib/useSceneCardMove";
 import { nativeDragBrowserSupported, prepareNativeGenerationDrag } from "../assets/exportDrag";
 import { useSceneGroupMove } from "../../lib/useSceneGroupMove";
 import { useSceneMarqueeSelection } from "../../lib/useSceneMarqueeSelection";
@@ -3218,7 +3218,10 @@ export function SceneBoard({
   // 카드·그룹 끌기의 끝맺음 — 놓기, 창을 떠남, 놓친 mouseup(단추를 다 뗀 채 움직임 — lib/sceneDragSession) 어느 길로 끝나든 두 훅이
   //  이것을 부른다. 되돌리기 묶음을 닫으면서 '누르고 있는 동안' 표시(moveHeldRef — 아래 holdMove)도 같이 내린다: 그 표시는 mouseup·blur
   //  로만 내려갔는데, mouseup 을 놓친 끌기는 끝난 뒤에도 Ctrl+Z·묶기·정렬이 다음 mouseup 까지 잠겨 있었다.
+  const gpuBodyMoveRef = useRef(false);
+  useLayoutEffect(() => { gpuBodyMoveRef.current = false; }, [cardsSceneId]);
   const endMoveGesture = () => {
+    gpuBodyMoveRef.current = false;
     moveHeldRef.current = false;
   };
   // 카드 끌기 훅이 (판 밀기가 아닌) 끌기의 첫 걸음에 끌기 전 자리 표를 올리고, 끝나면 null 로 비운다(위 moveOrigins).
@@ -3371,6 +3374,24 @@ export function SceneBoard({
     window.addEventListener("mouseup", release, true);
     window.addEventListener("blur", release);
   };
+  const onCardBodyDown = (e: React.MouseEvent, cardId: string) => {
+    // ★이미 선택돼 있는 카드를 잡는 건 '선택한 것 전체를 옮긴다'는 뜻이라 그룹 선택을 살려 둔다.
+    //  여기서 지우면 그룹 rect 가 같이 안 움직여, 카드만 빠져나가고 프레임이 늘어난다
+    //  (프레임 = rect ∪ 멤버 카드 — sceneDerive.groupFrame).
+    //  선택 밖 카드를 새로 누른 것이면 종전대로 그룹 선택을 해제한다.
+    if (!selectedRef.current.has(cardId) && selectedGroupIdsRef.current.size) setSelectedGroupIds(new Set());
+    if (cardsRef.current.some(card => card.id === cardId && isLockedNote(card))) {
+      e.preventDefault();
+      setSelected(previous => {
+        if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return new Set([cardId]);
+        const next = new Set(previous); next.has(cardId) ? next.delete(cardId) : next.add(cardId); return next;
+      });
+      return;
+    }
+    beginCardMove(e, cardId);
+    holdMove();
+  };
+
   const onMouseDown = (e: React.MouseEvent) => {
     // 우클릭 누름 — 고르기·끌기·범위 선택은 시작하지 않는다(종전처럼). 가림은 문서가 적는다(lib/keyGate contextMenuCovered)
     if (e.button === 2) return;
@@ -3476,21 +3497,7 @@ export function SceneBoard({
     }
     const cardEl = (e.target as HTMLElement).closest(".scene-card") as HTMLElement | null;
     if (cardEl?.dataset.id) {
-      // ★이미 선택돼 있는 카드를 잡는 건 '선택한 것 전체를 옮긴다'는 뜻이라 그룹 선택을 살려 둔다.
-      //  여기서 지우면 그룹 rect 가 같이 안 움직여, 카드만 빠져나가고 프레임이 늘어난다
-      //  (프레임 = rect ∪ 멤버 카드 — sceneDerive.groupFrame).
-      //  선택 밖 카드를 새로 누른 것이면 종전대로 그룹 선택을 해제한다.
-      if (!selectedRef.current.has(cardEl.dataset.id)) setSelectedGroupIds(new Set());
-      if (cardsRef.current.some(card => card.id === cardEl.dataset.id && isLockedNote(card))) {
-        e.preventDefault();
-        setSelected(previous => {
-          if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return new Set([cardEl.dataset.id!]);
-          const next = new Set(previous); next.has(cardEl.dataset.id!) ? next.delete(cardEl.dataset.id!) : next.add(cardEl.dataset.id!); return next;
-        });
-        return;
-      }
-      beginCardMove(e, cardEl.dataset.id);
-      holdMove();
+      onCardBodyDown(e, cardEl.dataset.id);
       return;
     }
 
@@ -4083,8 +4090,23 @@ export function SceneBoard({
     return new Map([...m].map(([id, s]) => [id, [...s].join(" ")]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleEdges, groupBridges, edgeRoles]);
+  // shortcut: 선·그룹·무선 짝이 없는 글/메모/리스트 판부터 나눈다. 연결 이동 검증 때 범위를 넓힌다.
+  const gpuPositionOnly = gpuActive && unifiedEnabled && !edges.length && !groups.length && !spot
+    && cards.every(card => ["text", "memo", "list"].includes(card.kind));
+  const gpuAppearanceRef = useRef({ sceneId: cardsSceneId, cards, visible: visibleCards, byId: cardsById });
+  const previousAppearance = gpuAppearanceRef.current;
+  if ((!gpuPositionOnly && (previousAppearance.cards !== cards || previousAppearance.visible !== visibleCards)) || previousAppearance.sceneId !== cardsSceneId
+    || previousAppearance.cards.length !== cards.length
+    || !cards.every((card, i) => sameCardButPlace(previousAppearance.cards[i], card))
+    || previousAppearance.visible.length !== visibleCards.length
+    || !visibleCards.every((card, i) => previousAppearance.visible[i].id === card.id)) {
+    gpuAppearanceRef.current = { sceneId: cardsSceneId, cards, visible: visibleCards, byId: cardsById };
+  }
+  const gpuAppearance = gpuAppearanceRef.current;
   const gpuModel = useMemo(() => {
     if (!gpuActive) return null;
+    const visibleCards = gpuAppearance.visible, cardsById = gpuAppearance.byId;
+    if (unifiedEnabled && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneBuilds = (window.__mvhubUnifiedProbe.sceneBuilds ?? 0) + 1;
     const missingHere = (refs: SceneRef[] | undefined) =>
       !!refs?.some((r) => {
         const status = refServerStatus(refWorkspaceId, r);
@@ -4169,10 +4191,21 @@ export function SceneBoard({
     });
     // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpuActive, visibleCards, heightTick, cardsById, resolvedEdges, genData, selected, edgeGeometry, traceGeometry, groupViews, selectedGroupIds,
-    fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, genWaitingFromComfy,
-    missingIds, answeredIds, disabledIds, genViews.lastCardId, edgeRoles, refCardEdgeIds, genRefEdgeIds, pendingKey, cutKey,
-    refStatusVersion, assetVersion, recentDoneVersion, linkedPorts, lang, assetFolderCounts]);
+  }, [gpuActive, gpuAppearance, heightTick, gpuPositionOnly ? null : resolvedEdges, genData, selected,
+    gpuPositionOnly ? null : edgeGeometry, gpuPositionOnly ? null : traceGeometry, gpuPositionOnly ? null : groupViews, selectedGroupIds,
+    fill, refWorkspaceId, nodeFilters, spot, comfyWaitingIds, gpuPositionOnly ? JSON.stringify([...genWaitingFromComfy]) : genWaitingFromComfy,
+    missingIds, answeredIds, disabledIds, genViews.lastCardId, gpuPositionOnly ? null : edgeRoles,
+    gpuPositionOnly ? null : refCardEdgeIds, gpuPositionOnly ? null : genRefEdgeIds, pendingKey, cutKey,
+    refStatusVersion, assetVersion, recentDoneVersion, gpuPositionOnly ? null : linkedPorts, lang, gpuPositionOnly ? JSON.stringify(assetFolderCounts) : assetFolderCounts]);
+  const gpuPositions = useMemo(() => {
+    if (!gpuPositionOnly || !gpuModel) return undefined;
+    const positions = new Map<string, { x: number; y: number }>();
+    for (const box of gpuModel.cards) {
+      const card = cardsById.get(box.id), origin = gpuAppearance.byId.get(box.id);
+      if (card && origin) positions.set(box.id, { x: box.x + card.x - origin.x, y: box.y + card.y - origin.y });
+    }
+    return positions;
+  }, [gpuPositionOnly, gpuModel, gpuAppearance, cardsById]);
   // 숨은 측정 칸 — GPU 단계에서 크기를 다시 재야 하는 카드(측정 지문이 다르거나 한 번도 안 잰 레퍼런스·제목) 전부(칸이 프레임마다 4장씩 잰다)
   const gpuMeasureItems = useMemo(() => {
     if (!gpuView) return [];
@@ -4328,7 +4361,9 @@ export function SceneBoard({
     }
     const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : selected.has(card.id) ? 2 : variantIds(card).some(isRecentlyDone) ? 1 : 0;
     return [...visibleCards].sort((a, b) => rank(a) - rank(b)).map((card, z) => {
-      const box = drawn.get(card.id) ?? { id: card.id, x: card.x, y: card.y, w: widthOf(card), h: heightOf(card), z };
+      const original = drawn.get(card.id);
+      const point = gpuPositions?.get(card.id);
+      const box = original && point ? { ...original, ...point } : original ?? { id: card.id, x: card.x, y: card.y, w: widthOf(card), h: heightOf(card), z };
       const scale = box.w / widthOf(card), ports: { x: number; y: number }[] = [];
       const cy = box.y + box.h / 2;
       if (["reference", "text", "set", "model", "list", "input", "render", "comfy", "generation"].includes(card.kind))
@@ -4339,13 +4374,13 @@ export function SceneBoard({
       return unifiedCardBox(box, { scale, ports, selected: selected.has(card.id),
         shadow: !["head", "stroke"].includes(card.kind),
         glow: (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone),
-        fragments: fragments.get(card.id) ?? [] });
+        fragments: (fragments.get(card.id) ?? []).map(part => ({ ...part, x: part.x + box.x - (original?.x ?? box.x), y: part.y + box.y - (original?.y ?? box.y) })) });
     });
-  }, [unifiedView, gpuModel, visibleCards, selected, spot, heightTick]);
+  }, [unifiedView, gpuModel, gpuPositions, visibleCards, selected, spot, heightTick]);
   const unifiedOrder = useMemo(() => new Map(visibleCards.map((card, i) => [card.id, i])), [visibleCards]);
   const unifiedPinned = new Set<string>();
   if (unifiedView) {
-    for (const id of [editTextId, cardMenu, modelModalId, comfyModalId, listPop?.id, tagEditCardId, ...draggingIds]) if (id) unifiedPinned.add(id);
+    for (const id of [editTextId, cardMenu, modelModalId, comfyModalId, listPop?.id, tagEditCardId, ...(gpuBodyMoveRef.current ? [] : draggingIds)]) if (id) unifiedPinned.add(id);
     if (tempWire) unifiedPinned.add(tempWire.fromId);
     for (const card of visibleCards) {
       if (!BOARD_KINDS.has(card.kind)) unifiedPinned.add(card.id);
@@ -4358,8 +4393,11 @@ export function SceneBoard({
   const unifiedHit = (clientX: number, clientY: number): UnifiedHit | null => {
     const p = toCanvas(clientX, clientY);
     const boxes = [...(gpuModel?.cards ?? [])].sort((a, b) => b.z - a.z);
-    for (const box of boxes) {
-      const card = cardsById.get(box.id);
+    const currentCards = new Map(cardsRef.current.map(card => [card.id, card]));
+    for (const base of boxes) {
+      const card = currentCards.get(base.id);
+      const origin = gpuAppearance.byId.get(base.id);
+      const box = gpuPositionOnly && card && origin ? { ...base, x: base.x + card.x - origin.x, y: base.y + card.y - origin.y } : base;
       if (!card) continue;
       if (lockedCardIds.has(card.id)) {
         if (p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h) return null;
@@ -4381,6 +4419,21 @@ export function SceneBoard({
     hit: unifiedHit, blocked: () => switchingRef.current || pressStartedCovered() || railTool !== "select" || cutHeld || alignHeld,
     popupOpen: () => backgroundKeysBlocked() || !!(cardMenu || modelModalId || comfyModalId || listPop || viewTextModal || viewTimeline || tagEditCardId),
     cancelGesture: discardDrag,
+    gpuBody: (hit, event) => {
+      if (!gpuPositionOnly || groupsRef.current.length || edgesRef.current.length) return null;
+      const card = cardsRef.current.find(card => card.id === hit.id);
+      if (!card || !["text", "memo"].includes(card.kind) || !BOARD_KINDS.has(card.kind)) return null;
+      // 복사(오른쪽 아래 24px)·손잡이·스크롤바·이름표와 떨어진 본문만 판정한다(scene.css).
+      const p = toCanvas(event.clientX, event.clientY), w = widthOf(card), h = heightOf(card);
+      if (p.x < card.x + 8 || p.x > card.x + w - 24 || p.y < card.y + 8 || p.y > card.y + h - 26) return null;
+      if ((event.target as Element).closest('button, input, textarea, select, [contenteditable="true"], .scene-port, .scene-resize')) return null;
+      return sceneCardMoveTargets(card.id, selectedRef.current, lockedCardIdsRef.current);
+    },
+    startBody: (id, event) => {
+      onBoardMouseDownCapture(event);
+      gpuBodyMoveRef.current = true;
+      onCardBodyDown(event, id);
+    },
     startGeometry: (hit, event, target) => {
       const forwarded = { ...event, target, currentTarget: scrollRef.current!, preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation() } as React.MouseEvent;
       onBoardMouseDownCapture(forwarded);
@@ -4922,6 +4975,8 @@ export function SceneBoard({
             token={gpu.mode.token}
             sceneId={cardsSceneId}
             model={gpuModel}
+            positions={gpuPositions}
+            bodyMoving={unifiedView ? unified.isGpuBody : undefined}
             hiddenId={unifiedView ? null : gpuOverlayId}
             unifiedStore={unifiedView ? unified.store : undefined}
             hoverColor={unifiedEnabled ? id => {

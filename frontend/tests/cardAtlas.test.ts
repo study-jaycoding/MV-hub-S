@@ -616,6 +616,28 @@ const scene = (): GpuScene => ({
 });
 
 describe("gpuRenderer (기록하는 GL)", () => {
+  it("GPU 이동은 소유 조각 x/y만 쓰며 절대 좌표 반복·숨김·hover·앞 카드 순서를 보존한다", () => {
+    const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
+    const s = scene();
+    s.cards[0].border = [1, 1, 1, 0.1];
+    s.cards.push({ ...s.cards[0], id: "front", x: 12, y: 12, z: 2 });
+    s.rects.push({ owner: "a", x: -6, y: -5, w: 52, h: 32, radius: 4, borderWidth: 0, border: [0, 0, 0, 0], fill: [0, 0, 0, 0.2], under: true });
+    s.quads.push({ owner: "a", id: "label", x: 0, y: -20, w: 40, h: 12 });
+    renderer.setScene(s); void h.gl.bufferSubData;
+    const sub = h.call("bufferSubData"); h.call("bufferData").mockClear();
+    renderer.setHidden(new Set(["a"])); renderer.setHovered("a", [1, 1, 1, 0.3]); sub.mockClear();
+    expect(renderer.setPositions(new Map([["a", { x: 100, y: 60 }]]))).toBe(1);
+    expect(sub.mock.calls.map(call => [call[1], [...call[2]]])).toEqual([[0, [94, 55]], [60, [100, 60]], [120, [100, 40]]]);
+    sub.mockClear(); expect(renderer.setPositions(new Map([["a", { x: 100, y: 60 }]]))).toBe(0);
+    expect(sub).not.toHaveBeenCalled();
+    for (let i = 0; i < 20; i++) renderer.setPositions(new Map([["a", { x: 100 + i / 10, y: 60 }]]));
+    sub.mockClear(); renderer.setPositions(new Map([["a", { x: 0, y: 0 }]]));
+    expect(sub.mock.calls.map(call => [...call[2]])).toEqual([[-6, -5], [0, 0], [0, -20]]);
+    sub.mockClear(); renderer.setHidden(null);
+    expect(sub.mock.calls.map(call => call[1] % 60)).toEqual([8, 8, 8]); // 크기만 복원
+    expect(h.call("bufferData")).not.toHaveBeenCalled(); renderer.destroy();
+  });
+
   it("3차 GPU 올림 테두리는 색 4칸만 쓰고 같은 카드·선택 강조는 보존한다", () => {
     const h = fakeGl(), renderer = createGpuRenderer(h.canvas)!;
     const s = scene(); s.cards[0].border = [1, 1, 1, 0.1];
