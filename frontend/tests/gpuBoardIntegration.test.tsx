@@ -100,11 +100,25 @@ const key = (k: string, opts: KeyboardEventInit = {}) => act(async () => {
 });
 const cards3 = [textCard("a", 0, 0), textCard("b", 300, 0), textCard("c", 600, 0)];
 
+it.each(["memo", "stroke"] as const)("K1 %s는 hover에도 GPU 그림을 유지하고 투명 덧판만 올린다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k1", 0, 0), kind,
+    ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  expect(fixture.props?.model.undrawable).toEqual([]);
+  await act(async () => fixture.props?.onHover("k1"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(fixture.props?.model.cards[0].hidden).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기지 않는다", async () => {
-  const off = registerBoardKind(defineBoardKind({ kind: "memo", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({ ports: [] }) }));
+  const off = registerBoardKind(defineBoardKind({ kind: "table", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({ ports: [] }) }));
   try {
     localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-    await show([{ ...textCard("m", 0, 0), kind: "memo" }]);
+    await show([{ ...textCard("m", 0, 0), kind: "table" }]);
     await flush();
     expect(phase()).toBe("gpu");
     await act(async () => fixture.props?.onHover("m"));
@@ -117,8 +131,8 @@ it("새 등록 종류 hover는 투명 덧판만 올리고 GPU 그림을 숨기�
 
 it("가짜 종류의 일시 DOM이 끝나면 모드 단추 없이 복귀하고 새 안내는 띄우지 않는다", async () => {
   let running = false;
-  const off = registerBoardKind(defineBoardKind({ kind: "memo", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));
-  const cards = [{ ...textCard("m", 0, 0), kind: "memo" }];
+  const off = registerBoardKind(defineBoardKind({ kind: "table", build: () => ({}), draw: () => {}, sources: () => [], appearance: () => "fake", rules: () => ({}), requiresDom: () => running }));
+  const cards = [{ ...textCard("m", 0, 0), kind: "table" }];
   try {
     localStorage.setItem("mvhub.canvas.gpuBoard", "1");
     await show(cards); await flush();
@@ -138,16 +152,16 @@ it("등록 측정의 행 높이가 그리기 문맥으로 돌아오고 내용·�
   const seen: Array<readonly number[] | undefined> = [];
   const read = vi.fn((text: string) => ({ rowHeights: [text.length, 100] }));
   const off = registerBoardKind(defineBoardKind({
-    kind: "memo", build: (card, _box, context) => {
+    kind: "table", build: (card, _box, context) => {
       const rows = context.measurement?.(card)?.extra?.rowHeights;
       seen.push(rows);
       return { rows };
     }, draw: () => {}, sources: () => [], appearance: data => data.rows ?? null, rules: () => ({}), measurement: card => card.text ?? "",
   }));
-  const unmeasure = registerGpuMeasure({ kind: "memo", create: card => ({ className: "scene-card-memo", node: <div />, readExtra: () => read(card.text ?? "") }) });
+  const unmeasure = registerGpuMeasure({ kind: "table", create: card => ({ className: "scene-card-memo", node: <div />, readExtra: () => read(card.text ?? "") }) });
   try {
     localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-    const memo = { ...textCard("m", 0, 0), kind: "memo", text: "one" };
+    const memo = { ...textCard("m", 0, 0), kind: "table", text: "one" };
     await show([memo]); await flush();
     expect(seen.at(-1)).toEqual([3, 100]);
     const before = read.mock.calls.length;
@@ -631,9 +645,9 @@ it("카메라 출처 — 휠·화면 맞춤·한 단계 확대가 모두 알리�
   expect(calls.length).toBeGreaterThan(n);
 });
 
-it.each(["comfy", "memo", "table", "stroke"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
+it.each(["comfy", "table"] as const)("미지원 노드 %s가 있는 씬은 보기 모드에 들어가지 않는다 — 단추에 까닭", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
-  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200, ...(kind === "stroke" ? { stroke: { points: [1, 1, 100, 50], width: 2 as const } } : {}) }]);
+  await show([...cards3, { id: "cf", kind, x: 0, y: 300, w: 200, h: 200 }]);
   await flush();
   expect(phase()).toBeNull();
   expect(host.querySelector(".scene-gpu-mode")?.textContent).toContain("미지원");

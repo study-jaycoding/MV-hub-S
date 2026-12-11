@@ -4,6 +4,7 @@ import type { SceneCard } from "../../../lib/scenes";
 import { memoTextStyle, normalizeMemoCard } from "../../../lib/sceneMemo";
 import { inkOn } from "../sceneColors";
 import { LockIcon } from "../../common/ViewIcons";
+import { MemoContent } from "../../../shared/ui/MemoContent";
 
 export const MemoCard = memo(function MemoCard({ card, editing, setEditTextId, setNodeText, flushPending, onResizeDown, onHeight }: {
   card: SceneCard; editing: boolean; setEditTextId: (id: string | null) => void;
@@ -18,14 +19,11 @@ export const MemoCard = memo(function MemoCard({ card, editing, setEditTextId, s
     if (height) onHeight(card.id, height);
   });
   return <div ref={bodyRef} className="scene-memonode" style={{ background: safe.bg, ...style }} onDoubleClick={event => { event.stopPropagation(); if (!safe.locked) setEditTextId(card.id); }}>
-    <div className="scene-memonode-body">
-      {/* 같은 글 층이 높이를 정하므로 읽기와 textarea 전환 때 종이 크기가 튀지 않는다. */}
-      <div className="scene-memonode-text" style={editing && !safe.locked ? { visibility: "hidden" } : undefined}>{safe.text + "\u200b"}</div>
+    <MemoContent text={safe.text!} author={safe.author} hideAuthor={safe.hideAuthor} editing={editing && !safe.locked}>
       {editing && !safe.locked && <textarea autoFocus className="scene-memonode-edit" aria-label="메모 내용" placeholder="아무거나 쓰세요"
         value={safe.text} style={style} onMouseDown={event => event.stopPropagation()} onChange={event => setNodeText(card.id, event.target.value)}
         onBlur={() => { setEditTextId(null); flushPending(); }} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") event.currentTarget.blur(); }} />}
-    </div>
-    {!safe.hideAuthor && <span className="scene-memonode-author" title={safe.author || "사용자"}>{safe.author || "사용자"}</span>}
+    </MemoContent>
     {safe.locked ? <span className="scene-memonode-lock" aria-label="잠긴 메모"><LockIcon locked /></span>
       : <div className="scene-resize scene-memonode-resize" onMouseDown={event => onResizeDown(event, card.id)} />}
   </div>;

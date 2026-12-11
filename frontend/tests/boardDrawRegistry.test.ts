@@ -14,11 +14,11 @@ const context: BoardBuildContext = {
   waiting: () => false, genMissing: () => false, genKnown: () => true, disabled: () => false,
   hideFailed: false, lastViewedCardId: null, logo: "/logo.svg", refStatus: () => undefined, refHeldTitle: () => undefined,
 };
-const card: SceneCard = { id: "fake", kind: "memo", x: 40, y: 60, text: "first" };
+const card: SceneCard = { id: "fake", kind: "table", x: 40, y: 60, text: "first" };
 const box = { id: card.id, x: card.x, y: card.y, w: 200, h: 100 };
 const draw = vi.fn();
 const fake = defineBoardKind({
-  kind: "memo",
+  kind: "table",
   build: (card, _box, ctx) => card.text === "invalid" ? null : { text: card.text, rows: ctx.measurement?.(card)?.extra?.rowHeights },
   draw,
   sources: data => [`/${data.text}.png`],
@@ -37,7 +37,7 @@ const input = (c = card, ctx = context): GpuSceneInput => ({
 it("한 종류를 등록하면 지원·그리기·소스·열쇠·투명 몸통·판정 경로가 함께 연결된다", () => {
   expect(buildGpuScene(input()).undrawable).toEqual([card.id]);
   dispose.push(registerBoardKind(fake));
-  expect(BOARD_KINDS.has("memo")).toBe(true);
+  expect(BOARD_KINDS.has("table")).toBe(true);
   const item = buildBoardItem(card, box, context)!;
   expect(boardItemSources(item)).toEqual(["/first.png"]);
   const model = buildGpuScene(input());
@@ -53,8 +53,8 @@ it("한 종류를 등록하면 지원·그리기·소스·열쇠·투명 몸통�
   expect(buildGpuScene(input(card, { ...context, measurement: () => ({ w: 200, h: 100, extra: { rowHeights: [30, 70] } }) })).requests[0].key).not.toBe(model.requests[0].key);
   expect(buildGpuScene({ ...input(), spot: { color: "#ff0000", hit: new Set([card.id]) } }).rects).toEqual([]);
   expect(buildGpuScene(input({ ...card, text: "invalid" })).undrawable).toEqual([card.id]);
-  expect(buildGpuScene(input({ ...card, kind: "table" })).undrawable).toEqual([card.id]);
-  expect(boardHasReadBody("memo")).toBe(false);
+  expect(buildGpuScene(input({ ...card, kind: "view" })).undrawable).toEqual([card.id]);
+  expect(boardHasReadBody("table")).toBe(false);
   expect(boardHasReadBody("text")).toBe(true);
   expect(() => registerBoardKind(fake)).toThrow("이미 등록");
 });
@@ -63,7 +63,7 @@ it("그리기 등록은 React 없이 두고 UI 등록 한 줄로 측정 지문�
   dispose.push(registerBoardKind(fake));
   const ctx: GpuMeasureContext = { build: context, widthOf: () => 200, legacySig: () => "legacy", kindSig: card => boardMeasureSignature(card, context), legacyNode: () => null };
   expect(createGpuMeasureItem(card, ctx)).toBeNull();
-  dispose.push(registerGpuMeasure({ kind: "memo", create: () => ({ className: "scene-card-memo", width: 200, node: null, readExtra: () => ({ rowHeights: [30, 70] }) }) }));
+  dispose.push(registerGpuMeasure({ kind: "table", create: () => ({ className: "scene-card-memo", width: 200, node: null, readExtra: () => ({ rowHeights: [30, 70] }) }) }));
   const request = createGpuMeasureItem(card, ctx)!;
   expect(request).toMatchObject({ id: card.id, sig: gpuMeasureSignature(card, ctx), width: 200 });
   expect(request.readExtra?.({} as HTMLDivElement)).toEqual({ rowHeights: [30, 70] });
