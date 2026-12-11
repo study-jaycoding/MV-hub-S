@@ -1193,3 +1193,63 @@ stage/커밋·브라우저·허브 실행 없음. 기존 touched_paths가 모두
 - 오래 쓸 때 그리기 호출 증가.
 - 4배 잠금 1/3 의 원인.
 - Jay 손 확인.
+
+## U10 느린 CPU의 slow-frames 오판 (2026-12-12)
+
+시작 HEAD `e27baec89`, 브랜치 `codex/gpu-u`, 작업 트리 깨끗함을 확인했다. U9 3/약23·U8b 1/7 부팅 잠금은 **총괄 실측 보고**다. 구현자는 제공된 추적/LoAF와 실제 판정·렌더러 코드를 대조했다. 이전 「총괄 확인」의 잠금 원인 미확인을 아래 범위에서 보완한다.
+
+### 추적 판정: 주 스레드 CPU 작업 우세
+
+`trace_locktr_2.json`·`trace_locktr_4.json`의 `ld-sync` 시각을 `sync_ms`와 맞춰 LoAF를 주 스레드 `CrRendererMain`에 투영했다. 겹친 RunTask 구간의 합집합을 길이로 나눴다(중첩 이벤트를 더하지 않음). scripts 없는 10프레임의 작업 점유율은 **82.4~99.9%**, GC·마이크로태스크·문서 정리가 큰 몫이다. GPU wait/fence 이름의 주 스레드 이벤트는 이 구간에서 찾지 못했다. RunTask의 thread duration을 겹친 비율로 나눈 CPU 시간 추정은 15.24~42.91ms이며, 4배 감속을 적용한 비율은 약 79.7~100.1%다. 작업 점유율을 실제 CPU 실행률이라고 혼동하지 않는다.
+
+| 추적 | LoAF 시작(ms) | 길이(ms) | 작업 점유율 | 큰 자기 시간(ms) |
+|---|---:|---:|---:|---|
+| 2 | 40911.0 | 171.4 | 99.8% | GC embedder epilogue 77.5, mark compactor 34.0 |
+| 2 | 41083.2 | 103.0 | 85.0% | microtask checkpoint 62.4 |
+| 2 | 41186.9 | 103.0 | 85.9% | microtask checkpoint 63.4 |
+| 2 | 42259.7 | 146.9 | 99.9% | GC sweeping completed 127.3 |
+| 2 | 42529.0 | 67.9 | 97.1% | microtask 17.3, Frame::Detach 13.8, shutdown 11.0 |
+| 4 | 40766.7 | 170.4 | 99.8% | GC embedder epilogue 86.8, mark compactor 29.4 |
+| 4 | 40939.3 | 100.9 | 82.4% | microtask checkpoint 61.2 |
+| 4 | 41040.6 | 101.8 | 83.7% | microtask checkpoint 64.2 |
+| 4 | 42129.9 | 108.1 | 99.7% | GC sweeping completed 84.9 |
+| 4 | 42239.1 | 101.9 | 97.2% | microtask 29.3, Frame::Detach 24.5, shutdown 12.7 |
+
+구간별 결과는 `gpu-u-tmp/u10/codex_trace_busy.json`이다. 추적 두 부팅은 잠기지 않았으므로 잠긴 `lockf_10` 자체의 CPU/GPU 귀속까지 직접 확인한 것은 아니다. 다만 같은 scripts 없음·renderStart가 거의 끝인 모양이 CPU 작업으로 생김을 확인했다. `Frame::Detach`의 출처와 GPU 프로세스 전체의 혼합 부하는 미확인이다.
+
+### 선택한 방법과 제외한 방법
+
+- **(b) GPU 근거 재확인 채택**: 하나의 판에서 기존 공제 후 50ms 초과 간격이 10초 안에 3번이면 즉시 잠그지 않고 기존 `timeGpu(3)`을 호출한다. 유효한 GPU 표본 3개가 모두 50ms를 넘고 결과가 아직 유효한 씬/토큰/renderer/GPU 단계에 속할 때만 `slow-frames`로 잠근다. 초기 준비 검사의 30표본·중앙값 12ms 기준은 그대로다.
+- 실제 `renderer.draw` 구간이 긴 경우는 별도로 기록해 10초 안에 50ms 초과 3번이면 재검사 없이 잠근다. LoAF 미지원에서도 같은 draw 근거를 남긴다. 빠른 GPU 재검사는 CPU-only 간격을 잠금 근거로 확정하지 않는다.
+- 재검사는 한 번에 하나만 진행한다. 진단 중/직후 간격은 다시 재검사의 후보로 쓰지 않는다. 질의 거절·불충분/NaN/음수 표본·시간 초과는 GPU 근거로 인정하지 않는다. 씬 전환(갔다 돌아옴 포함), 토큰/표식/단계 변경, 언마운트, 오래된 응답은 잠그지 않는다. 준비 단계로 돌아가면 옛 후보를 비워 초기 검사와 충돌하지 않는다.
+- **(a) render 전 구간 일괄 공제 제외**: 웹 LoAF에는 이번 GC/작은 작업이 빠져 있고 blockingDuration도 0이었다. 추적의 RunTask/thread CPU 정보는 제품의 LoAF 콜백에서 얻을 수 없다. 따라서 renderStart 앞 전체를 CPU로 빼면 실제 GPU 대기까지 숨길 수 있다. interacting 전체 제외도 실제 느린 그리기를 놓쳐 채택하지 않았다. 기록만 하는 (c)는 확인된 오판을 남긴다.
+- GPU 표식만 켠 경로는 기존 후보 공제·10초 3번 잠금을 유지했다. `gpuMode.ts`의 frame 분기는 소스 검색상 제품 dispatch 호출이 없고 단위 시험만 사용한다. 이번에는 그 분기나 편집 모드를 수정하지 않았다.
+
+### 시험·자기 검토
+
+- 변경 전 신규 8경우 **7 실패·1 통과**(`u10-red.log`). CPU-only scriptless 간격도 잠기는 문제와 GPU 근거 검사 부재를 재현했다.
+- 신규/확장 총 23경우: CPU-only scriptless/LoAF 부재·보고 누락, 실제 GPU 표본 지연, LoAF 없는 긴 draw, 잘못된 표본/거절, 빠른 검사 뒤 실제 GPU 지연, 검사 중복 방지, 늦은 결과의 씬/왕복/토큰/표식/단계/언마운트/10초 만료, 준비 단계의 옛 후보 폐기, 실제 renderer의 3표본 timer/fallback 계약.
+- U4 GPU 잔여 지연·LoAF 부재 잠금 시험의 잠금 기대값은 유지하고, 그 경우의 가짜 GPU 표본에 느림 근거를 명시했다. GPU-only 기존 기대값은 변경하지 않았다. U4 shared CPU만 있는 경우 추가 검사 0, draw 55ms 보존, 초기 30표본/실패 잠금 시험도 통과했다.
+- 중간 관련 시험 **529 통과·1 실패**: 새 LoAF 없는 draw 시험이 첫 프레임 기준을 잡지 않아 간격이 두 개뿐이었다. 카메라 조작으로 기준 프레임을 만든 뒤 세 간격을 검사하도록 시험을 고쳤다. 제품 판정을 완화하지 않았다.
+- 자기 검토에서 준비 복귀 뒤 늦은 보고가 재검사를 시작하는 경우를 추가 **1 실패**로 재현(`u10-phase-red.log`)하고 단계 검사를 보탰다. 최종 관련 3파일 **272 통과·0 실패**.
+
+| 최종 검사 | 결과 |
+|---|---|
+| 전체 Vitest(native, cache=false) | 674파일 **11,198 통과·0 실패·11 건너뜀** |
+| build(native, 타입 검사 포함) | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | exit 0 |
+| check_code_map | exit 0, 없는 파일 참조 0·문서에 없는 코드 0 |
+| 범위·줄 끝 | 기존 계약 경로 4파일, 새 제품 파일 없음·CR 0·diff --check 통과 |
+
+로그: `gpu-u-tmp/u10-related-final.log`, `u10-full-final.log`, `u10-build-final.log`, `u10-lint-final.log`. TEMP/TMP/TMPDIR는 승인된 tmp 폴더다. 실행 명령은 기존 전체 Vitest/native/cache=false, build/native, lint:architecture, `python tools/check_code_map.py`다.
+
+### 남은 위험·총괄 확인
+
+- GPU 재검사는 의심 간격 3개마다 최대 3회 추가 그리기(무효 질의 재시도는 기존 timeGpu 계약)를 한다. 타이머 확장이 없으면 기존 gl.finish 벽시계 측정이라 동기 대기 비용이 생긴다. 실제 CPU4 비용은 총괄의 10회 이상 부팅 진단과 조작 실측으로 확인해야 한다.
+- 실제 GPU가 일시적으로 느렸다가 재검사 전에 회복하면 잠그지 않을 수 있다. GPU 타이머가 계속 실패하면 draw 근거가 없는 느림을 확정하지 않는다. 콜백 도착 지연만으로 CPU와 GPU를 구분할 수 없어 의도적으로 보수적으로 잠금을 피한다. context-lost/메모리/초기 검사 실패 계약은 유지한다.
+- 총괄: 같은 lockdiag CPU4 부팅 10회 이상에서 slow-frames 잠김 0을 확인하고, 1/4배 휠·화면 이동·카드/전체 이동 수치를 비교한다. 실제 느린 GPU 또는 통제된 draw/GPU 지연에서는 잠금 유지, GPU-only 예전 잠금, 준비/검사/편집 입력 보존도 확인한다. 이번 자동 시험을 하드웨어 성능 통과로 기록하지 않는다.
+
+코드/시험 커밋 묶음: `frontend/src/features/canvas/gpu/GpuBoard.tsx`, `frontend/tests/gpuBoardFrame.test.tsx`, `frontend/tests/cardAtlas.test.ts` — `fix(canvas): 느린 프레임 잠금에 실제 draw 또는 GPU 지연 근거 요구`.
+기록 묶음: 이 문서 — `docs(canvas): U10 CPU 추적 판정과 잠금 재검증 인계`.
+
+stage/커밋·브라우저·Vite·허브 실행 없음. touched_paths는 모두 기존 목록 안이고 updated는 2026-12-12다. graft는 앞선 실행 정책 차단을 우회하지 않았다. inventory 대상 변경 없음. 프로젝트 전용 근거는 이 문서에 보존하며 기억/볼트 기록은 없다. 독립 리뷰·실측은 총괄에게 인계한다.
