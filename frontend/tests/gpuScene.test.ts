@@ -30,6 +30,16 @@ it("그룹 이름표·잠금은 공통 DOM에 맡기고 GPU는 틀·접힌 막�
   expect(collapsed.quads.some(quad => quad.id === "group-folded:g")).toBe(true);
 });
 
+it("접힌 막대 글자는 오른쪽 끝 정렬 — 왼쪽은 안쪽 이름표 자리(Jay 12-11)", () => {
+  const group = { id: "g", x: 100, y: 200, w: 200, h: 26, name: "Group 1", count: 3, color: null, collapsed: true, selected: false };
+  const folded = buildGpuScene(input({ groups: [group] })).requests.find(request => request.id === "group-folded:g")!;
+  const calls: { align: string; x: number }[] = [];
+  const g = { textAlign: "left", font: "", fillStyle: "", textBaseline: "",
+    fillText(_text: string, x: number) { calls.push({ align: this.textAlign, x }); } };
+  folded.draw(g as never, () => undefined as never);
+  expect(calls).toEqual([{ align: "right", x: folded.w }]);
+});
+
 it("E: GPU New 이름표도 고를 때만 22px 로고를 굽고 글자는 그리지 않는다 — DOM 알약과 같은 30×26(묶음 리뷰 3 A3)", () => {
   const card: SceneCard = { id: "n", kind: "generation", x: 100, y: 100 };
   const cards = [{ card, w: 260, h: 200 }];

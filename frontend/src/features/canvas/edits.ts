@@ -422,7 +422,7 @@ export function applyCanvasEdit(
       const ids = [...new Set(command.cardIds)].filter(id => existing.has(id));
       if (!ids.length || groups.some(group => group.id === command.id)) return null;
       groups = pruneGroups(groups, new Set(ids), existing);
-      groups = [...groups, { id: command.id, name: `그룹 ${groups.length + 1}`, cardIds: ids, rect: command.rect }];
+      groups = [...groups, { id: command.id, name: `Group ${groups.length + 1}`, cardIds: ids, rect: command.rect }]; // 새 그룹 이름은 영어(Jay 12-11)
       break;
     }
     case "lockGroups": {

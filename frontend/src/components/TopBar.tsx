@@ -119,19 +119,18 @@ export function TopBar({
           {t("공유 & 리뷰")}
         </button>
         <button
-          className={!editOpen && filters.tab === "compose" ? "on" : ""}
+          className={(!editOpen && filters.tab === "compose" ? "on" : "") + (canvasFloating ? " canvas-floating" : "")}
           onClick={() => pickTab("compose")}
           // 휠 클릭 처리 안에서 창을 열면 크롬이 팝업 설정을 무시하고 같은 창의 새 탭으로 연다(실측) — 처리가 끝난 직후로 미룬다
           onAuxClick={(event) => { if (event.button === 1 && onOpenCanvas) { event.preventDefault(); setTimeout(onOpenCanvas, 0); } }}
           title={canvasFloating ? t(canvasOtherTab ? CANVAS_OTHER_TAB : "캔버스가 별도 창에 떠 있습니다") : t("캔버스 — 씬 캔버스 · 히스토리 뷰")}
         >
           {t("캔버스")}
-          {canvasFloating && <CanvasFloatIcon className="tab-float-ic" />}
         </button>
         {boardStatus?.local && !boardStatus.local.damaged && <button className={boardStatus.running ? "board-running" : ""}
           title={boardStatus.running ? "MV Board 실행 중 — 따로 창 열기" : "MV Board — 따로 창 열기"} onClick={() => {
           void mvboardApi.launch().catch(() => dispatchAppEvent(APP_EVENTS.flash, "MV Board를 열지 못했습니다. 설정에서 설치 상태를 확인해 주세요"));
-        }}>Board</button>}
+        }}>{t("보드")}</button>}
       </nav>
 
       {/* 좌(로고·탭) ↔ 우(검색·Assets·계정) 분리 */}

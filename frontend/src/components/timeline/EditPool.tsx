@@ -19,6 +19,7 @@ import { useEscapeClose } from "../../lib/useEscapeClose";
 import { useOutsideMouseDown } from "../../lib/useOutsideMouseDown";
 import { addWindowMouseDrag, removeWindowMouseDrag } from "../../lib/windowDrag";
 import { SidebarEdgeToggle } from "../common/SidebarEdgeToggle";
+import { CompareIcon } from "../common/ViewIcons";
 import { MediaThumbnail } from "../MediaThumbnail";
 import { EditCard, NO_CARD_ACTIONS, poolMark, type PoolCardActions, type PoolItem } from "./EditCard";
 
@@ -573,8 +574,8 @@ export function EditPool({
         <div className="ed-pool-sel">
           <span>{t("{count}개 선택").replace("{count}", String(pickedGens.length))}</span>
           {pickedGens.length > 1 && (
-            <button type="button" className="ed-psel-btn" onClick={() => onCompare(pickedGens)}
-              title={t("고른 생성물을 나란히 비교합니다")}>⊞ {t("비교")}</button>
+            <button type="button" className="ed-psel-btn cmp-open-btn" onClick={() => onCompare(pickedGens)}
+              title={t("고른 생성물을 나란히 비교합니다")}><CompareIcon />{t("비교")}</button>
           )}
           <button type="button" className="ed-psel-btn ed-psel-resolve" aria-busy={resolve.busy} onClick={() => resolve.send(pickedGens)}
             title={resolve.busy

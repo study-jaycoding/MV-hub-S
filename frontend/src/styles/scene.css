@@ -265,7 +265,7 @@
 .scene-minimap-zoom button:active, .scene-object-toolbar button:active { transform: none; }
 .scene-minimap-zoom .scene-minimap-toggle[aria-pressed="true"], .scene-object-toolbar > .on { color: var(--accent); background: rgba(var(--accent-rgb), 0.1); }
 .scene-object-toolbar > .danger { color: #e5484d; }
-.scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
+.scene-object-toolbar > .scene-group-fold, .scene-object-toolbar > .scene-group-fit, .scene-object-toolbar > .scene-group-ungroup, .scene-object-toolbar .scene-group-color { width: auto; padding: 0 8px; gap: 4px; }
 .scene-group-color > span { width: 14px; height: 14px; border-radius: 50%; }
 .scene-minimap-pct { flex: none; width: 48px; text-align: center; font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .scene-minimap-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, 0.1); }
@@ -364,16 +364,18 @@
 .scene-group.collapsed { pointer-events: auto; background: rgba(20, 22, 26, 0.92); border-radius: 10px; overflow: visible; }
 .scene-group.collapsed.selected { border-color: var(--g-lit); }
 /* 이름표 — 힉스필드 'Group' 알약처럼 600·줄 높이 1. 글꼴 위·아래 여백 차이로 글자가 1px 아래에 앉아(4배 실측) 아래 여백 2px 로 올린다(Jay 12-01).
-   글자 색은 그룹 색 밝기에 맞춰 SceneBoard 가 인라인으로(sceneColors.inkOn — 라임 위 검정, 진한 색 위 흰색) */
+   글자 색은 그룹 색 밝기에 맞춰 SceneBoard 가 인라인으로(sceneColors.inkOn — 라임 위 검정, 진한 색 위 흰색)
+   자리 = 틀 왼쪽 위 모서리 안쪽(Jay 12-11) — 왼쪽 위만 틀과 같은 8px 둥글기라 모서리에 딱 맞는다 */
 .scene-group-hd {
   position: absolute; z-index: 11; height: 24px; pointer-events: auto;
   display: flex; align-items: center; gap: 6px; padding: 0 8px 2px; cursor: grab;
   font-size: 13px; font-weight: 600; line-height: 1; color: #131416; transform-origin: 0 0;
-  background: var(--gc, var(--accent)); border-radius: 6px; box-sizing: border-box;
+  background: var(--gc, var(--accent)); border-radius: 8px 6px 6px 6px; box-sizing: border-box;
 }
 .scene-group-hd:active { cursor: grabbing; }
 .scene-group-hd > svg { flex: none; width: 12px; height: 12px; }
-.scene-group-folded { display: flex; align-items: center; height: 100%; padding: 0 10px; font-size: 12px; color: var(--muted); }
+/* 접힌 막대 — 왼쪽은 안쪽 이름표 자리라 글자는 오른쪽 끝(Jay 12-11, GPU gpuScene group-folded 와 같게) */
+.scene-group-folded { display: flex; align-items: center; justify-content: flex-end; height: 100%; padding: 0 10px; font-size: 12px; color: var(--muted); }
 .scene-group-lock-shield { position: absolute; z-index: 10; background: transparent; }
 /* 안쪽 빈 곳은 클릭을 통과시키고, 테두리 안팎 화면 12px 띠만 그룹 선택·이동을 받는다. */
 .scene-group-edge {
@@ -523,6 +525,9 @@
 .scene-card-body.fit-contain .scene-refthumb video { object-fit: contain; }
 .scene-refthumb-ph {
   display: block; width: 100%; height: 100%;
+/* 오디오 = 🎵 음표 타일(MediaThumbnail) — 칸(4:3·1:1)을 꽉 채우고, 여러 장 칸에서는 음표를 작게(GPU 판 boardCanvasDraw 와 같은 22px) */
+.scene-refthumb .audio-tile { height: 100%; aspect-ratio: auto; }
+.scene-card-body:not(.single) .scene-refthumb .audio-glyph { font-size: 22px; }
   background: repeating-linear-gradient(45deg, #15171d, #15171d 4px, #0f1116 4px, #0f1116 8px);
 }
 /* 받은 사람 — 붉은 빗금 + 가운데 안내(한 장) 또는 작은 아이콘(여러 장) */
