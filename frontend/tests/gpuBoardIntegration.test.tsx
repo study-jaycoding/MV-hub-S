@@ -144,6 +144,17 @@ it("표는 GPU로 들어가고 hover에도 그림을 유지하며 측정으로 �
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it.each(["render", "input", "output"])("%s hover는 GPU 그림을 남기고 저장하지 않는다", async kind => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1");
+  await show([{ ...textCard("k4", 0, 0), kind }]);
+  await flush();
+  expect(phase()).toBe("gpu");
+  await act(async () => fixture.props?.onHover("k4"));
+  expect(host.querySelector<HTMLElement>(".scene-gpu-overlay")?.style.background).toBe("transparent");
+  expect(fixture.props?.hiddenId).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it.each(["view", "page"] as const)("K3 %s hover는 투명 덧판을 올리고 GPU 그림을 유지한다", async kind => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
   await show([{ ...textCard("k3", 0, 0), kind }]);

@@ -7,6 +7,8 @@ import { stroke } from "./stroke";
 import { table } from "./table";
 import { view } from "./view";
 import { page } from "./page";
+import { render } from "./render";
+import { input, output } from "./io";
 
 const legacyKinds = new Set(["reference", "list", "text", "model", "generation", "head", "set"]);
 const kinds = new Set(legacyKinds);
@@ -32,3 +34,6 @@ registerBoardKind(stroke);
 registerBoardKind(table);
 registerBoardKind(view);
 registerBoardKind(page);
+registerBoardKind(render);
+registerBoardKind(input);
+registerBoardKind(output);

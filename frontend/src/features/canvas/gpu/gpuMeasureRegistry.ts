@@ -4,6 +4,7 @@ import type { SceneCard } from "../../../lib/scenes";
 import type { GpuMeasureItem } from "./GpuMeasure";
 import { memoMeasure } from "./memoMeasure";
 import { tableMeasure } from "./tableMeasure";
+import { inputMeasure, outputMeasure } from "./gpuIoMeasure";
 
 export interface GpuMeasureContext {
   build: BoardBuildContext;
@@ -41,3 +42,5 @@ registerGpuMeasure({ kind: "reference", create: (card, ctx) => ({ className: "sc
 registerGpuMeasure({ kind: "head", autoWidth: true, create: (card, ctx) => ({ className: "scene-card-head", node: ctx.legacyNode(card) }) });
 registerGpuMeasure(memoMeasure);
 registerGpuMeasure(tableMeasure);
+registerGpuMeasure(inputMeasure);
+registerGpuMeasure(outputMeasure);
