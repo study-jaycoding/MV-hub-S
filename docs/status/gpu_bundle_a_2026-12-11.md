@@ -9,8 +9,8 @@ updated: 2026-12-11
 # GPU 묶음 A 통합 인계
 
 - owner: Codex 구현 담당
-- reviewer: 총괄 Claude — 독립 리뷰·브라우저 실측 대기
-- status: 검증 중
+- reviewer: Claude 독립 리뷰 세션 `3a6a9a45` — PASS · 브라우저 실측은 decision ④ 시점
+- status: 완료(dev 통합 `fd4aa316`, 브라우저 확인 남음)
 - 작업실: `D:\ClaudeCode\work\gpu-a`, `codex/gpu-a`, 시작 HEAD `29a906f28`
 - 요청: P0 위에 합친 K1~K5의 실패 시험 10개와 A1~A9 공통 계약 해결. 설계 정본 `D:\ClaudeCode\MV-hub-S-dev\docs\status\캔버스_하나의판_설계_2026-12-11.md`는 dev에서 읽기만 했다(이 작업실에는 없음).
 - touched_paths: 아래 변경 범위 및 `git diff --name-only` 참조. 이 기록과 [코드 지도](../CODE_MAP.md)가 문서 변경의 전부다.
@@ -109,3 +109,198 @@ owner: Codex 구현 담당 / reviewer: 총괄 Claude 및 원 독립 리뷰어 / 
 남은 것: 6번 긴 메모의 실제 지연, A4의 실제 16ms, 화면의 픽셀 일치와 9번 확인 전용 Comfy 이름 툴팁. 브라우저 실측·독립 재리뷰는 총괄 소유다. 프로젝트 문서에는 이 절을 남기고, 프로젝트 전용 변경이라 볼트에는 기록하지 않는다.
 
 리뷰 반영 커밋 SHA: 없음. 코드 23파일을 `git add`하려 했으나 작업실 밖 `D:/ClaudeCode/MV-hub-S.git/worktrees/gpu-a/index.lock` 생성이 Permission denied로 실패했다. stage는 비어 있고 코드·시험 23파일과 이 문서 1파일을 작업 트리에 남겼다. 총괄이 코드·문서를 분리해 커밋한다. 판정은 부분(중간 지적 수정·자동 검증 완료, 6번 미반영 및 재리뷰 대기)이다.
+
+## dev 통합 (총괄 Claude, 12-11)
+
+- 총괄이 리뷰 반영을 `da0d165d`(코드)·`012be1e3`(문서)로 커밋, 같은 Claude 리뷰 세션 `3a6a9a45` 재확인 **PASS**(중간 1·2·7 해소, 새 낮음 N1~N3). 총괄 재실행: 전체 vitest 667파일 10,699 통과·0 실패, lint 0, code_map 0, build 통과.
+- 최신 dev(`bc4f1036`)를 작업실에 합침 → 후보 `04af8e85`. 충돌 1곳(`boardCanvasDraw.ts` `Ctx2D` — dev 의 오디오 타일 `createLinearGradient` 를 묶음 A 확장 목록과 함께 둠).
+- 합의 1차: Codex(`01a26344`)·Claude(`296ce841`) 모두 보류 — 설계 정본 묶음 A 브라우저 확인 누락, "표식 켠 사용자에 한정" 문구가 실제보다 좁음. 계약 2판에서 decision ②·④ 로 고침(브라우저 확인 = Jay 확인 요청·팀 기본 켬·main 전, 설계 정본 '나눔' 줄).
+- 시험 기록 front-full 3회 실패 — 매번 `previewMediaMenu` 첫 시험 5초 초과. 같은 명령으로 dev 머리 `bc4f1036` 은 2/2 통과 → 차가운 첫 불러오기가 5초 안에 든 시험 구조가 묶음 A 의 무게 증가로 드러남. Codex(`01a262fa`)가 `beforeAll` 준비로 고침 → `1b6c3483`(총괄 확인 전체 2/2 통과). 계약 3판(67경로, decision ⑤).
+- dev 가 두 번 더 움직여(`1d08cb85`·`c584925e`, 미디어 비교 — 계약 경로 겹침 0) 다시 합침 → 최종 후보 `fd4aa316`. 계약 경로 지문은 그대로라 합의·리뷰 토큰을 다시 쓴다.
+- **통합 완료**: 합의 2(Codex·Claude, 계약 `45a7c81c`) · Claude 독립 리뷰 PASS(`3a6a9a45`) · 시험 기록 4개 통과 · `check --stage integrate` 통과 · `merge --ff-only fd4aa316` → dev 머리 `fd4aa316`.
+- 남은 것: 브라우저 확인(decision ④ 시점) · 낮음 6·N1~N3 · risk.reason 의 "66파일" 표기는 67(다음 계약 수정 때).
+
+```vibe-intent
+{
+  "schema": 1,
+  "id": "canvas-gpu-bundle-a-2026-12-11",
+  "root": "D:/ClaudeCode/MV-hub-S-dev",
+  "owner": {
+    "host": "codex",
+    "session": "01a262fa-961f-75f1-be42-2bdbb1610784"
+  },
+  "risk": {
+    "level": "major",
+    "reason": "캔버스 GPU 판의 공통 그리기 계약(노드 종류 등록부)과 SceneBoard·GpuBoard 를 함께 바꾸는 66파일 변경 — 실패하면 여러 캔버스 기능의 화면·판정이 틀어진다. GPU 판 그리기 변경은 표식(mvhub.canvas.gpuBoard) 뒤이고, 편집 모드 카드 본문(메모·표·입출력·Render·리스트)의 공용 부품 추출과 빈 폴더 집계 상수화는 모든 사용자에게 들어가는 동작 불변 정리다."
+  },
+  "goal": "GPU 판이 그리지 못해 캔버스 전체를 편집 모드(DOM)로 내리던 노드 종류(메모·선·페이지·View·Render·표·Comfy·입출력)를 GPU 판이 그리게 한다. 편집 모드 동작·저장 형식·서버·DB 는 바꾸지 않는다. 모드 없는 '하나의 판'(관문 0·U)은 이 묶음 밖이다.",
+  "touched_paths": [
+    "docs/CODE_MAP.md",
+    "docs/status/gpu_k1_2026-12-11.md",
+    "frontend/src/components/scene/SceneBoard.tsx",
+    "frontend/src/components/scene/SceneNodeIcon.tsx",
+    "frontend/src/components/scene/cards/ComfyCard.tsx",
+    "frontend/src/components/scene/cards/InputCard.tsx",
+    "frontend/src/components/scene/cards/ListCard.tsx",
+    "frontend/src/components/scene/cards/MemoCard.tsx",
+    "frontend/src/components/scene/cards/OutputCard.tsx",
+    "frontend/src/components/scene/cards/RenderCard.tsx",
+    "frontend/src/components/scene/cards/TableCard.tsx",
+    "frontend/src/features/canvas/api.ts",
+    "frontend/src/features/canvas/gpu/GpuBoard.tsx",
+    "frontend/src/features/canvas/gpu/GpuMeasure.tsx",
+    "frontend/src/features/canvas/gpu/GpuOverlayCard.tsx",
+    "frontend/src/features/canvas/gpu/cardAtlas.ts",
+    "frontend/src/features/canvas/gpu/comfyMeasure.tsx",
+    "frontend/src/features/canvas/gpu/gpuHit.ts",
+    "frontend/src/features/canvas/gpu/gpuIoMeasure.tsx",
+    "frontend/src/features/canvas/gpu/gpuMeasureRegistry.ts",
+    "frontend/src/features/canvas/gpu/gpuMode.ts",
+    "frontend/src/features/canvas/gpu/gpuRenderer.ts",
+    "frontend/src/features/canvas/gpu/gpuScene.ts",
+    "frontend/src/features/canvas/gpu/memoMeasure.tsx",
+    "frontend/src/features/canvas/gpu/tableMeasure.tsx",
+    "frontend/src/lib/boardCanvasDraw.ts",
+    "frontend/src/lib/boardDraw/comfy.ts",
+    "frontend/src/lib/boardDraw/define.ts",
+    "frontend/src/lib/boardDraw/io.ts",
+    "frontend/src/lib/boardDraw/memo.ts",
+    "frontend/src/lib/boardDraw/page.ts",
+    "frontend/src/lib/boardDraw/registry.ts",
+    "frontend/src/lib/boardDraw/render.ts",
+    "frontend/src/lib/boardDraw/stroke.ts",
+    "frontend/src/lib/boardDraw/table.ts",
+    "frontend/src/lib/boardDraw/types.ts",
+    "frontend/src/lib/boardDraw/view.ts",
+    "frontend/src/lib/comfyCardVisuals.ts",
+    "frontend/src/lib/sceneIoDisplay.ts",
+    "frontend/src/lib/sceneStroke.ts",
+    "frontend/src/lib/useSceneAssetFolderCounts.ts",
+    "frontend/src/shared/ui/IoCardBody.tsx",
+    "frontend/src/shared/ui/MemoContent.tsx",
+    "frontend/src/shared/ui/SceneTableRead.tsx",
+    "frontend/tests/boardDraw.comfy.test.ts",
+    "frontend/tests/boardDraw.io.test.ts",
+    "frontend/tests/boardDraw.memo.test.ts",
+    "frontend/tests/boardDraw.page.test.ts",
+    "frontend/tests/boardDraw.render.test.ts",
+    "frontend/tests/boardDraw.stroke.test.ts",
+    "frontend/tests/boardDraw.table.test.ts",
+    "frontend/tests/boardDraw.view.test.ts",
+    "frontend/tests/boardDrawFixture.ts",
+    "frontend/tests/boardDrawK4Fixture.ts",
+    "frontend/tests/boardDrawRegistry.test.ts",
+    "frontend/tests/cardAtlas.test.ts",
+    "frontend/tests/comfyGpuMeasure.test.tsx",
+    "frontend/tests/gpuBoardFrame.test.tsx",
+    "frontend/tests/gpuBoardIntegration.test.tsx",
+    "frontend/tests/gpuHit.test.ts",
+    "frontend/tests/gpuMeasure.test.tsx",
+    "frontend/tests/gpuScene.test.ts",
+    "frontend/tests/previewMediaMenu.test.tsx",
+    "frontend/tests/sceneMemo.test.tsx",
+    "frontend/tests/scenePageBoard.test.tsx",
+    "frontend/tests/sceneTable.test.tsx",
+    "frontend/tests/setCardAssetFolder.test.tsx"
+  ],
+  "criteria": [
+    {
+      "id": "front-full",
+      "success": "프런트 전체 vitest 가 후보 커밋 그대로인 작업실에서 0 실패",
+      "failure": "실패 또는 시간 초과 1개 이상",
+      "required": true,
+      "verification": ["f671717c59e648c989a456330fffb04c"]
+    },
+    {
+      "id": "build",
+      "success": "npm run build(타입 검사 포함) 통과",
+      "failure": "타입 또는 빌드 오류",
+      "required": true,
+      "verification": ["6b85c5fa667441da84d2eedea9faea5c"]
+    },
+    {
+      "id": "lint",
+      "success": "lint:architecture 오류 0",
+      "failure": "경계 검사 오류 1개 이상",
+      "required": true,
+      "verification": ["0e8537a7bc3a4262b3fde1f9be91b6df"]
+    },
+    {
+      "id": "codemap",
+      "success": "check_code_map 존재하지 않는 참조 0·문서에 없는 코드 0",
+      "failure": "하나라도 있음",
+      "required": true,
+      "verification": ["078cff3b366c4b2d8a42655a38fd5780"]
+    }
+  ],
+  "decisions": [
+    {
+      "choice": "노드 종류를 defineBoardKind 등록부(lib/boardDraw)로 그리고, DOM 측정이 필요한 종류만 gpuMeasureRegistry 로 실제 읽기 화면을 재서 쓴다",
+      "why": "SceneBoard·gpuScene 의 종류별 분기를 늘리지 않고 종류 하나를 파일 하나로 더하며, 글자 줄바꿈·높이가 DOM 과 갈라지지 않는다",
+      "alternative": "SceneBoard·gpuScene 안 분기 확장 — 이미 큰 파일이라 충돌·누락 위험이 커서 제외",
+      "revisit": "모드 없는 하나의 판(U)에서 그리기·측정 계약이 바뀔 때"
+    },
+    {
+      "choice": "GPU 판 그리기 변경은 기존 표식 뒤에 둔다. 공용 DOM 카드 부품 추출(MemoContent·SceneTableRead·IoCardBody·RenderBar·ListCard)과 빈 폴더 집계 상수화는 동작을 바꾸지 않는 정리로 모든 사용자에게 들어가며, 그 확인은 front-full 의 기존 편집 모드 시험으로 한다. 저장 형식·서버는 그대로",
+      "why": "GPU 판을 켠 사람만 그리기가 바뀌어 되돌리기 쉽고, 편집 모드는 기존 시험이 같은 동작을 지킨다. 측정용 읽기 화면이 편집 화면과 같은 부품을 써야 두 판 모양이 갈라지지 않는다",
+      "alternative": "추출하지 않고 측정용 읽기 화면을 따로 복제 — 두 벌이 갈라질 위험이 있어 제외. 새 표식 추가 — 이미 표식이 있어 불필요",
+      "revisit": "GPU 판을 팀 기본으로 켤 때"
+    },
+    {
+      "choice": "독립 리뷰의 낮음(6 긴 메모 동기 측정, N1 실행 막대가 편집 모드를 사용자 선택으로 남김, N2 선택 안 된 선·표 bleed, N3 Comfy 워크플로 해석 메모 없음)은 기록만 하고 이번 통합에 넣지 않는다",
+      "why": "잘못된 결과·데이터 손상이 아니며 리뷰어가 PASS 판정",
+      "alternative": "지금 고침 — 리뷰 왕복이 한 번 더 들고 U 에서 같은 자리를 다시 고칠 가능성",
+      "revisit": "하나의 판(U) 구현 또는 실측에서 지연·모드 고착이 보일 때"
+    },
+    {
+      "choice": "설계 정본 '완료 조건' 묶음 A 의 브라우저 확인(16종 보기 모드·hover 덧판·지원 배율 선명도·실측 5 줌·이동·메모리 예산·Comfy 임시 DOM 과 자동 복귀·A4 표 측정 16ms·픽셀 비교)은 dev 통합 조건에서 빼고, Jay 에게 'GPU 판 9종 확인'을 요청하기 전·GPU 판 팀 기본 켬 전·main 후보 전에 격리 앱으로 잰다(설계 정본 같은 줄의 '나눔'). docs/기능설명서.md 캔버스 절은 사용 방법이 바뀌는 U 때 갱신한다",
+      "why": "표식 뒤라 되돌리기 쉽고, 같은 실측을 관문 0·U 에서 다시 하므로 측정 도구·자료를 한 번에 만든다. 묶음 A 는 사용 방법이 바뀌지 않는다",
+      "alternative": "통합 전에 지금 모두 잼 — 측정 도구를 두 번 만들고 G0 4차 실측과 같은 기계를 다툼",
+      "revisit": "실측에서 기준을 넘지 못하거나, GPU 판을 팀 기본으로 켜기 전"
+    },
+    {
+      "choice": "previewMediaMenu 시험의 첫 MediaPreview 불러오기를 beforeAll(30초) 준비 단계로 옮긴다 — 시험 내용·개별 5초 제한은 그대로",
+      "why": "같은 전체 명령에서 dev 머리 bc4f1036 은 0/2 실패, 후보 04af8e85 는 3/4 실패(첫 시험 5023~5045ms 시간 초과, 다음 시험은 남은 메뉴로 연쇄 실패). 단독·새 시험 10개와 함께는 통과, MediaPreview 의존 모듈 수 120 동일. 차가운 첫 불러오기가 시험 5초 안에 들어 있어 묶음 A 로 전체가 조금 무거워지자(SceneBoard 의존 263→284) 넘쳤다",
+      "alternative": "시험 제한 시간 늘리기·재시도 — 부하 민감성을 감춰 제외. 묶음 A 의 무게 줄이기 — 원인이 시험 구조라 제외",
+      "revisit": "같은 모양(첫 시험 안 resetModules 뒤 동적 불러오기: boardDrawRegistry.test.ts:38)이 실패하면"
+    }
+  ],
+  "evidence": {
+    "target": {
+      "kind": "revision",
+      "revision": "fd4aa316ccbacb0646e8a136ce414b437a64a7bd"
+    },
+    "design_sessions": [
+      {
+        "host": "claude",
+        "session": "0d4f4e81-a7fa-49c6-bebc-c259046f076e"
+      },
+      {
+        "host": "codex",
+        "session": "01a2632e-684f-7b30-8a51-c6745385e261"
+      },
+      {
+        "host": "codex",
+        "session": "01a26316-6fe3-7960-885a-f12c4b9d9971"
+      }
+    ],
+    "consensus": [
+      {
+        "host": "codex",
+        "session": "01a26344-c30f-7e51-94fe-96a6012e137c",
+        "transcript": "C:/Users/FX-PC06/.codex/sessions/2026/12/11/rollout-2026-12-11T13-03-01-01a26344-c30f-7e51-94fe-96a6012e137c.jsonl"
+      },
+      {
+        "host": "claude",
+        "session": "296ce841-9dea-45f1-a8d4-5206a8c81fd3",
+        "transcript": "C:/Users/FX-PC06/.claude/projects/C--Users-FX-PC06-AppData-Local-Temp-claude-s-075529548538-scratchpad/296ce841-9dea-45f1-a8d4-5206a8c81fd3.jsonl"
+      }
+    ],
+    "review": {
+      "host": "claude",
+      "session": "3a6a9a45-2264-45c8-8b57-4ca526911457",
+      "transcript": "C:/Users/FX-PC06/.claude/projects/D--ClaudeCode-work-gpu-a/3a6a9a45-2264-45c8-8b57-4ca526911457.jsonl"
+    }
+  }
+}
+```
