@@ -117,7 +117,8 @@ describe("캔버스 탭 휠 클릭 → 새 창", () => {
     expect(onRaiseCanvas).toHaveBeenCalledTimes(1);
     expect(onTab).toHaveBeenCalledTimes(2);
     const css = readFileSync(resolve(process.cwd(), "src/styles/app-shell.css"), "utf8");
-    expect(css).toMatch(/\.tabs button\.canvas-floating:not\(\.on\)[^{]*\{ color: #6fcfff; \}/);
+    // 보고 있던 캔버스 탭(.on)을 띄워도 바로 하늘색 — .on 보다 센 규칙(Jay 12-11 2차). 보드 탭은 .on 이면 라임
+    expect(css).toMatch(/\.tabs button\.canvas-floating\.on[^{]*\{ color: #6fcfff; \}/);
     expect(css).toMatch(/\.tabs button\.board-running:not\(\.on\)/);
     expect(readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8")).toContain("onRaiseCanvas={bringCanvasForward}"); // 앱이 진짜 앞으로 가져오기를 넘긴다
   });
