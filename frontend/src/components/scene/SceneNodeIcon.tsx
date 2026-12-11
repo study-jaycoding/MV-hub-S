@@ -1,3 +1,4 @@
+import { COMFY_C } from "../../lib/comfyCardVisuals";
 // 캔버스 노드 종류 아이콘 — Tab 메뉴의 색 칸과 네비게이터 칸이 같이 쓴다(Jay 2026-11-02 C안).
 //  색은 currentColor 라 바탕에 맞는 색은 쓰는 쪽(scene.css)이 정한다.
 //  New 는 빈 노드에 보이는 힉스필드 로고(그림 파일을 마스크로 칠한다), Comfy 는 로고의 C 한 글자(파일은 글자가 이어진 워드마크).
@@ -39,9 +40,6 @@ const LINE_ICONS: Record<Exclude<SceneCardKind, "generation" | "comfy">, ReactNo
     </>
   ),
 };
-
-const COMFY_C =
-  "M30.5 0H54c3 0 5.3 2.4 4.4 5.5l-2.9 10c-.9 3.3-4 5.5-7 5.5H29c-.8 0-1.4.5-1.7 1.3L22.2 40c-.3 1.1.5 2 1.6 2h18.7c2.9 0 4.7 2.2 3.9 5l-2.9 10c-1 3.5-4 6-7.5 6H13c-2.8 0-4.5-2.2-3.8-4.7l1.8-6.6c.3-1.3-.5-2.5-1.5-2.5H4.3c-2.8 0-4.8-2.2-4.1-5.2L7 19.7C8 16.2 11 14 14.5 14h5.9c.7 0 1.3-.5 1.6-1.3l2.2-7.2C25.2 2.2 27.6 0 30.5 0z";
 
 export function SceneNodeIcon({ kind, size, stroke = 2.4 }: { kind: SceneCardKind; size: number; stroke?: number }) {
   if (kind === "generation") return <span className="scene-node-logo" style={{ width: size, height: size }} />;

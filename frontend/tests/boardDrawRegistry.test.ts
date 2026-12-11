@@ -93,10 +93,10 @@ it("등록 종류의 포트 방향·어긋남·색·이름표를 따른다", () 
 it("아이콘 이름표와 결과 수를 종류 파일에서 공급한다", () => {
   const paint = vi.fn();
   dispose.push(registerBoardKind(defineBoardKind({
-    kind: "comfy", build: card => card.text, draw: () => {}, sources: () => [], appearance: text => text,
+    kind: "page", build: card => card.text, draw: () => {}, sources: () => [], appearance: text => text,
     rules: text => ({ ports: [], resultCount: 3, label: { w: 30, h: 26, appearance: text, sources: ["/comfy.svg"], draw: paint } }),
   })));
-  const c = { ...card, kind: "comfy" as const };
+  const c = { ...card, kind: "page" as const };
   const model = buildGpuScene(input(c)), label = model.requests.find(request => request.id === `label:${c.id}`)!;
   expect(label.sources).toEqual(["/comfy.svg"]);
   expect(model.quads.find(quad => quad.id === label.id)).toMatchObject({ x: 40, y: 26, w: 30, h: 26, owner: c.id });

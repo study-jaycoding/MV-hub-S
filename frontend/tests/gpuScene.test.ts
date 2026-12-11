@@ -106,15 +106,15 @@ describe("모습 열쇠", () => {
 });
 
 describe("지원 판정", () => {
-  it("Comfy·View 같은 미지원 종류는 undrawable 로 알린다(그 씬은 GPU 판에 안 들어감) — 세트는 그린다", () => {
+  it("View는 미지원으로 알리고 세트·Comfy는 그린다", () => {
     const m = buildGpuScene(input({ cards: [
       { card: text("t", 0), w: 260, h: 120 },
       { card: { id: "s", kind: "set", x: 0, y: 0, setCfg: { tagsText: "#a, b" } } as unknown as SceneCard, w: 260, h: 120 },
       { card: { id: "c", kind: "comfy", x: 0, y: 0 } as unknown as SceneCard, w: 260, h: 120 },
       { card: { id: "v", kind: "view", x: 0, y: 0 } as unknown as SceneCard, w: 260, h: 120 },
     ] }));
-    expect(m.undrawable).toEqual(["c", "v"]);
-    expect(m.cards.map((c) => c.id)).toEqual(["t", "s"]);
+    expect(m.undrawable).toEqual(["v"]);
+    expect(m.cards.map((c) => c.id)).toEqual(["t", "s", "c"]);
   });
 });
 
