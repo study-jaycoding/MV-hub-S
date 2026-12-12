@@ -1,3 +1,4 @@
+import type { MovePreviewSource, MovePreviewSnapshot } from "../../features/canvas/api";
 import { unifiedCardBox } from "../../lib/unifiedBoardStore";
 import { unifiedPorts, unifiedTargetAt, unifiedEdgesAt } from "../../lib/unifiedBoardGeometry";
 import { UnifiedCards } from "./UnifiedCards";
@@ -3449,7 +3450,15 @@ export function SceneBoard({
       },
       hint: (ids, active) => setResultDragHint(previous => ({ ...previous, ids: ids.length ? previous.ids : [], active })),
     } : undefined;
+  const moveProjection = useRef<() => MoveDisplay | null>(() => null);
+  const moveDrawing = useMemo<MovePreviewSource<MoveDisplay>>(() => ({
+    subscribe: canvasSession.movePreview.subscribe, getSnapshot: () => moveProjection.current(),
+  }), [canvasSession.movePreview]);
+  const moveGroupBoxes = useMemo(() => ({ subscribe: moveDrawing.subscribe, getSnapshot: () => moveDrawing.getSnapshot()?.groupBoxes ?? null }), [moveDrawing]);
+  const moveMinimap = useMemo(() => ({ subscribe: moveDrawing.subscribe, getSnapshot: () => moveDrawing.getSnapshot()?.minimap ?? null }), [moveDrawing]);
+  const moveBoxes = useMemo(() => ({ subscribe: moveDrawing.subscribe, getSnapshot: () => moveDrawing.getSnapshot()?.boxes ?? null }), [moveDrawing]);
   const beginCardMove = useSceneCardMove({
+    getMovePreview: () => unifiedView && gpuBodyMoveRef.current ? canvasSession.movePreview : undefined,
     contentOffset: unifiedEnabled ? contentOffset : undefined,
     canvasRef, layerMoveRef, setMoveOrigins, toCanvas: unifiedEnabled ? toMoveCanvas : toCanvas, cardsRef, groupsRef,
     selectedRef, selectedGroupIdsRef, groupFrames: currentGroupFrames, zoomRef, scrollRef,
@@ -3459,6 +3468,7 @@ export function SceneBoard({
     nativeResultDrag,
   });
   const beginGroupMove = useSceneGroupMove({
+    layerMoveRef, getMovePreview: () => unifiedView && gpuBodyMoveRef.current ? canvasSession.movePreview : undefined,
     reprojectOnDrop: unifiedEnabled,
     cardsRef, groupsRef, selectedGroupIdsRef, selectedRef, toCanvas: unifiedEnabled ? toMoveCanvas : toCanvas, scrollRef,
     setSelected, setSelectedGroupIds, setDraggingIds, beginDrag,
@@ -4067,9 +4077,10 @@ export function SceneBoard({
   // 그룹 이름표·틀 줌 보정은 화면 안 것만 — 보드의 카드를 전부 끄는 동안은 캔버스 층만 밀어(lib/useSceneCardMove 의 빠른 길) 렌더·카메라 알림 없이
   //  화면 밖 그룹이 끌려 들어오므로 그동안은 전부 맞춘다(연결선 컬링 edgeCullRect 와 같은 기준 — Codex 리뷰).
   //  상자·편집 그룹은 렌더 값을 넘긴다 — 휠마다 이름표 DOM 을 읽지 않게(12-02 프로파일: 화면 맞춤 배율에서 휠 한 칸 실제 CPU 2~4ms)
+  const groupShieldEls = useRef(new Map<string, HTMLDivElement>());
   const groupLabelBoxes = useMemo(() => new Map(groupViews.map((v) => [v.g.id, v.g.collapsed ? v.bar : v.frame] as const)), [groupViews]);
   const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0,
-    draggingIds.length > 0 && layerMoveRef.current !== null, groupLabelBoxes, editingGroupId);
+    draggingIds.length > 0 && layerMoveRef.current !== null, groupLabelBoxes, editingGroupId, unifiedView ? moveGroupBoxes : undefined);
   // 접힌 그룹 멤버에 닿는 연결선 → 멤버 대신 그룹 막대의 포트로 재연결(브릿지). 내부(같은 그룹끼리)는 숨김.
   const barOut = (id: string) => {
     const g = collapsedMemberOf.get(id);
@@ -4506,7 +4517,7 @@ export function SceneBoard({
       : <HeadCard mode="read" card={card} />,
   };
   const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
-  const gpuConnections = useMemo(() => {
+  const makeGpuConnections = (edgeGeometry: EdgeGeometry, traceGeometry: ReturnType<typeof buildWireTraceGeometry>) => {
     if (!gpuActive) return { lines: [], dots: [] };
     const lines: { id?: string; d: string; cls: string }[] = [];
     const dots = new Map<string, { x: number; y: number; cls: string; on: boolean }>();
@@ -4536,7 +4547,9 @@ export function SceneBoard({
     for (const gb of edgeGeometry.groupBridges)
       lines.push({ ...(unifiedEnabled ? { id: "group:" + gb.id } : {}), d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === gb.id ? " rw-ghost" : "") });
     return { lines, dots: [...dots.values()] };
-  }, [gpuActive, edgeGeometry, traceGeometry, edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId, unifiedEnabled]);
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const gpuConnections = useMemo(() => makeGpuConnections(edgeGeometry, traceGeometry), [gpuActive, edgeGeometry, traceGeometry, edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId, unifiedEnabled]);
   const gpuGroups = (gpuActive ? groupViews : []).map(({ g, frame, bar }) => {
     const box = g.collapsed ? bar : frame;
     return { id: g.id, ...box, color: g.color ?? null, name: g.name, count: g.cardIds.filter(id => cardsById.has(id)).length,
@@ -4869,6 +4882,91 @@ export function SceneBoard({
     unifiedBoxCache.current = { base: unifiedBaseBoxes, boxes };
     return boxes;
   }, [unifiedBaseBoxes, gpuPositions, cardsById]);
+  const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
+  const moveContext = {}; // render-time changes invalidate the projection; pointer moves do not render this component.
+  moveProjection.current = () => {
+    const snapshot = canvasSession.movePreview.getSnapshot();
+    if (!unifiedView || !snapshot || !gpuModel || !gpuPositions) return null;
+    if (moveCache.current?.snapshot === snapshot && moveCache.current.context === moveContext) return moveCache.current.display;
+    const movingCards = new Map(displayCardsById);
+    for (const [id, point] of Object.entries(snapshot.positions)) {
+      const card = movingCards.get(id);
+      if (card) movingCards.set(id, { ...card, ...point });
+    }
+    const movingGroups = groups.map(group => snapshot.rects[group.id] ? { ...group, rect: snapshot.rects[group.id] } : group);
+    const views = deriveGroupViews(movingGroups, movingCards, card => ({ w: widthOf(card), h: heightOf(card) }), snapshot.ejected);
+    const groupBoxes = new Map(views.map(({ g, frame, bar }) => [g.id, g.collapsed ? bar : frame]));
+    const endpoint = (id: string, output: boolean) => {
+      const group = collapsedMemberOf.get(id);
+      if (group) {
+        const box = groupBoxes.get(group.id)!;
+        return { x: box.x + (output ? box.w : 0), y: box.y + box.h / 2 };
+      }
+      const card = movingCards.get(id)!;
+      return displayCardPoint(card, { x: card.x + (output ? widthOf(card) : 0), y: card.y + heightOf(card) / 2 });
+    };
+    const geometry = buildEdgeGeometry({ cacheKey: edgeGeometryBasis, edges: visibleEdges, cardsById: movingCards,
+      cardSize: card => ({ w: widthOf(card), h: heightOf(card) }), transformPoint: displayCardPoint,
+      laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, bridgeEdges,
+      groupBridges: groupBridges.map(line => ({ ...line, a: endpoint(line.from, true), b: endpoint(line.to, false) })),
+      portGap: PORT_GAP, comfyMetadata: displayMetadata,
+    }, moveCache.current?.context === moveContext ? moveCache.current.edges : edgeGeometry);
+    const trace = buildWireTraceGeometry(wireTrace, movingCards, card => {
+      const scale = spot?.hit.has(card.id) ? SPOT_SCALE : 1;
+      return { ...displayCardPoint(card, card), w: widthOf(card) * scale, h: heightOf(card) * scale };
+    });
+    const connections = buildGpuConnections({ ...makeGpuConnections(geometry, trace), curveTolerance: .5 },
+      moveCache.current?.context === moveContext ? moveCache.current.connections : gpuConnectionCache.current);
+    const positions = new Map(gpuPositions);
+    for (const [id, point] of Object.entries(snapshot.positions)) {
+      const base = cardsById.get(id), shown = positions.get(id);
+      if (base && shown) positions.set(id, { x: shown.x + point.x - base.x, y: shown.y + point.y - base.y });
+    }
+    const boxes = unifiedBoxes.map(base => {
+      const point = positions.get(base.id);
+      if (!point || (point.x === base.x && point.y === base.y)) return base;
+      const shift = (parts: UnifiedBox["paint"]) => parts?.map(part => ({ ...part, x: part.x + point.x - base.x, y: part.y + point.y - base.y }));
+      return { ...base, ...point, surface: shift(base.surface), paint: shift(base.paint), hoverPaint: shift(base.hoverPaint) };
+    });
+    const miniBoxes = mmShown.map(box => snapshot.positions[box.id] ? { ...box, ...snapshot.positions[box.id] } : box);
+    const miniGroups = views.map(({ g, frame, bar }) => ({ id: g.id, ...(g.collapsed ? bar : frame), color: g.color, collapsed: !!g.collapsed }));
+    const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const box of [...miniBoxes, ...miniGroups]) {
+      bounds.minX = Math.min(bounds.minX, box.x); bounds.minY = Math.min(bounds.minY, box.y);
+      bounds.maxX = Math.max(bounds.maxX, box.x + box.w); bounds.maxY = Math.max(bounds.maxY, box.y + box.h);
+    }
+    const lines = [...geometry.edges, ...geometry.groupBridges].map(line => {
+      let cached = linePoints.current.get(line.id);
+      if (!cached || cached.d !== line.d) { cached = { d: line.d, points: flattenPath(line.d, 16, .5) }; linePoints.current.set(line.id, cached); }
+      return { id: line.id, points: cached.points };
+    });
+    const display: MoveDisplay = { positions, geometry: { ...connections, groups: groupBoxes }, boxes, groupBoxes,
+      minimap: { boxes: miniBoxes, groups: miniGroups, bounds }, lines };
+    moveCache.current = { snapshot, context: moveContext, display, edges: geometry, connections };
+    return display;
+  };
+  useLayoutEffect(() => {
+    if (!unifiedView) return;
+    const update = () => {
+      const display = moveDrawing.getSnapshot();
+      updateHitIndex(gpuHitIndex, hitPositionChanges(gpuHitIndex, display?.positions ?? gpuPositions));
+      const boxes = display?.groupBoxes ?? groupLabelBoxes;
+      for (const [id, box] of boxes) {
+        const label = groupLabelEls.current.get(id), frame = groupFrameEls.current.get(id);
+        if (label) { label.style.left = box.x + "px"; label.style.top = box.y + "px"; }
+        if (frame) { frame.style.left = box.x + "px"; frame.style.top = box.y + "px"; frame.style.width = box.w + "px"; frame.style.height = box.h + "px"; }
+        const shield = groupShieldEls.current.get(id);
+        if (shield) { shield.style.left = box.x + "px"; shield.style.top = box.y + "px"; shield.style.width = box.w + "px"; shield.style.height = box.h + "px"; }
+      }
+    };
+    update();
+    return moveDrawing.subscribe(update);
+  });
+  useLayoutEffect(() => {
+    // Resource failure/flag-off ends the held GPU gesture before the DOM fallback paints.
+    if (!unifiedView && gpuBodyMoveRef.current && canvasSession.movePreview.getSnapshot()) settleDrag();
+    canvasSession.movePreview.acknowledge(cards, groups);
+  });
   const unifiedOrderCards = unifiedView ? gpuAppearance.visible : visibleCards;
   const unifiedOrder = useMemo(() => new Map(unifiedOrderCards.map((card, i) => [card.id, i])), [unifiedOrderCards]);
   const unifiedPinned = new Set<string>();
@@ -4906,18 +5004,20 @@ export function SceneBoard({
     });
     const hit = unifiedTargetAt(targets, p.x, p.y, top?.id);
     if (hit || top) return hit;
-    const ids = unifiedEdgesAt(unifiedLines, p.x, p.y), id = ids[ids.length - 1];
+    const ids = unifiedEdgesAt(moveDrawing.getSnapshot()?.lines ?? unifiedLines, p.x, p.y), id = ids[ids.length - 1];
     return id ? { id, part: "edge" } : null;
   };
   unifiedHitRef.current = unifiedHit;
   const unified = useUnifiedBoard({
-    enabled: unifiedView, sceneId: cardsSceneId, model: gpuModel, boxes: unifiedBoxes, pinned: unifiedPinned, boardRef: scrollRef,
+    enabled: unifiedView, sceneId: cardsSceneId, model: gpuModel, boxes: unifiedBoxes, moveBoxes: unifiedView ? moveBoxes : undefined, pinned: unifiedPinned, boardRef: scrollRef,
     hit: unifiedHit, blocked: () => switchingRef.current || pressStartedCovered() || railTool !== "select" || cutHeld || alignHeld,
     popupOpen: () => backgroundKeysBlocked() || !!(cardMenu || modelModalId || comfyModalId || listPop || viewTextModal || viewTimeline || tagEditCardId),
     cancelGesture: discardDrag,
     gpuBody: (hit, event) => {
       if (!gpuPositionOnly) return null;
-      const card = cardsRef.current.find(card => card.id === hit.id);
+      const stored = cardsRef.current.find(card => card.id === hit.id);
+      const point = canvasSession.movePreview.getSnapshot()?.positions[hit.id];
+      const card = stored && point ? { ...stored, ...point } : stored;
       if (!card || (card.kind !== "text" && (card.kind !== "memo" || isLockedNote(card) || !selectedRef.current.has(card.id)))) return null;
       // 복사(오른쪽 아래 24px)·손잡이·스크롤바·이름표와 떨어진 본문만 판정한다(scene.css).
       const p = toCanvas(event.clientX, event.clientY), w = widthOf(card), h = heightOf(card);
@@ -5514,7 +5614,7 @@ export function SceneBoard({
             token={gpu.mode.token}
             sceneId={cardsSceneId}
             model={gpuModel}
-            positions={gpuPositions}
+            positions={gpuPositions} moveDrawing={unifiedView ? moveDrawing : undefined}
             geometry={gpuGeometry}
             selectionPreviewRef={unifiedView ? gpuSelectionPreviewRef : undefined}
             bodyMoving={unifiedView ? unified.isGpuBody : undefined}
@@ -5693,7 +5793,7 @@ export function SceneBoard({
                   </span>
                 )}
               </div>
-            {(!gpuView || unifiedView) && g.locked && <div className="scene-group-lock-shield" data-locked-group={g.id}
+            {(!gpuView || unifiedView) && g.locked && <div ref={element => { if (element) groupShieldEls.current.set(g.id, element); else groupShieldEls.current.delete(g.id); }} className="scene-group-lock-shield" data-locked-group={g.id}
               style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
               onMouseDown={e => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); selectLockedGroup(e, g.id); } }}
               onClick={e => e.stopPropagation()} onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}
@@ -5957,6 +6057,7 @@ export function SceneBoard({
       <DrawOverlay key={`draw:${scene.id}`} enabled={railTool === "draw" || cards.some(card => card.kind === "stroke")} pathRef={drawingPathRef} canvasRef={canvasRef} cameraSource={cameraSource} />
       {mmBounds && mmBoxes.length > 0 && (
         <SceneMinimap
+          movePreview={unifiedView ? moveMinimap : undefined}
           boxes={mmShown}
           edges={edges}
           groups={mmGroups}
@@ -6380,3 +6481,13 @@ export function SceneBoard({
     </div>
   );
 }
+
+
+type MoveDisplay = {
+  positions: ReadonlyMap<string, { x: number; y: number }>;
+  geometry: NonNullable<React.ComponentProps<typeof GpuBoard>["geometry"]>;
+  boxes: readonly UnifiedBox[];
+  groupBoxes: ReadonlyMap<string, { x: number; y: number; w: number; h: number }>;
+  minimap: Pick<React.ComponentProps<typeof SceneMinimap>, "boxes" | "groups" | "bounds">;
+  lines: readonly { id: string; points: readonly number[] }[];
+};

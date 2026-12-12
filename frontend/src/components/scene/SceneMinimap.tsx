@@ -1,3 +1,4 @@
+import type { MovePreviewSource } from "../../features/canvas/api";
 // 캔버스 우측 상단 네비게이터(미니맵) — 줌 막대의 지도 단추로 켜고 끈다(켜면 늘 보임, Jay 2026-12-01).
 //  · 노드 배치와 현재 보는 영역(뷰포트 박스)을 축소해서 보여준다. 상자 크기는 늘 같다(막대 폭 × 130, Jay 12-03 ⑫ C).
 //  · 칸 = 회색 상자 + 종류 색 테두리(⑪ B 와 같은 모양), 고른 칸 = 라임, 카드끼리 이은 선, 그리기는 실제 선(Jay 12-03 ⑫ C).
@@ -69,6 +70,7 @@ function ZoomPct() {
 }
 
 interface Props {
+  movePreview?: MovePreviewSource<{ boxes: MinimapBox[]; groups?: readonly MinimapGroup[]; bounds: MinimapBounds }>;
   boxes: MinimapBox[];
   // 카드끼리 이은 선(보낸 카드 오른쪽 가운데 → 받는 카드 왼쪽 가운데 곡선, ⑪ B 와 같은 모양)
   edges?: readonly { from: string; to: string }[];
@@ -88,6 +90,7 @@ interface Props {
 }
 
 export function SceneMinimap({
+  movePreview,
   boxes,
   edges = [],
   groups = [],
@@ -112,6 +115,10 @@ export function SceneMinimap({
     try { localStorage.setItem(STORAGE_KEYS.sceneMinimapOpen, next ? "1" : "0"); } catch { /* 기억 실패는 켜고 끄기를 막지 않는다 */ }
   };
   const mapOn = open || !zoom;
+  const [, repaintMove] = useState(0);
+  useLayoutEffect(() => mapOn ? movePreview?.subscribe(() => repaintMove(n => n + 1)) : undefined, [mapOn, movePreview]);
+  const moving = mapOn ? movePreview?.getSnapshot() : null;
+  if (moving) { boxes = moving.boxes; groups = moving.groups ?? groups; bounds = moving.bounds; }
   const dragCleanupRef = useRef<(() => void) | null>(null);
   // 드래그 중 언마운트(씬 전환·카드 삭제로 미니맵 사라짐)돼도 window 리스너가 남지 않게 정리.
   useEffect(() => () => dragCleanupRef.current?.(), []);

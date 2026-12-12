@@ -24,6 +24,8 @@ import type { SceneCard } from "../../lib/scenes";
 import type { SceneSnap } from "../../lib/sceneUndoStore";
 import { createCanvasGestures, type CanvasGestureActive } from "./gestures";
 
+import { createMovePreview } from "./movePreview";
+
 let lastOpenEpoch = 0;
 
 export type CanvasInputCommand = CanvasEditCommand | CanvasComfyCommand;
@@ -54,6 +56,8 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
   const sourceSceneRef = useRef(options.sourceScene); sourceSceneRef.current = options.sourceScene;
   const account = getAccountNamespace();
   const target = useMemo(() => Object.freeze({ accountNamespace: account, sceneId: options.sceneId, openEpoch: ++lastOpenEpoch }), [account, options.sceneId]);
+  const movePreview = useMemo(createMovePreview, [target]);
+  useLayoutEffect(() => () => movePreview.clear(), [movePreview]);
   const live = useRef(target); live.current = target;
   const mounted = useRef(true);
   const gestureActiveRef = useRef<CanvasGestureActive | null>(null);
@@ -556,6 +560,6 @@ export function useCanvasSession(options: Omit<Parameters<typeof useSceneHistory
     finishMemo(); input.flushPending(); history.beginGesture(); strokeStyleRef.current = id;
   };
   const endStrokeStyle = () => { if (strokeStyleRef.current) finishMemo(); };
-  return { target, commit, flush, dispose, gestures, beginStrokeStyle, endStrokeStyle,
+  return { target, commit, flush, dispose, gestures, movePreview, beginStrokeStyle, endStrokeStyle,
     snapshot: () => current() ? snapshot() : undefined, addReferences, pasteNodes, relinkAssets, undo, redo };
 }

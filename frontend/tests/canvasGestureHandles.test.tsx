@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCanvasGestures, type CanvasGestureActive, type CanvasGestures } from "../src/features/canvas/gestures";
 import type { SceneCard, SceneEdge, SceneGroup } from "../src/lib/scenes";
 import { useSceneHistory } from "../src/lib/useSceneHistory";
+import { createMovePreview } from "../src/features/canvas/movePreview";
 
 vi.mock("../src/lib/sceneCardLinks", () => ({
   reviveCardGenerations: vi.fn(), markCardGenerationsRemoved: vi.fn(async () => {}),
@@ -19,6 +20,96 @@ let activeRef: { current: CanvasGestureActive | null };
 let history: ReturnType<typeof useSceneHistory>, gestures: CanvasGestures;
 let alive: boolean;
 const saved = vi.fn();
+it("U18: GPU 30걸음은 문서를 쓰지 않고 놓을 때 한 번, DOM과 같은 좌표·Undo·Redo", () => {
+  const preview = createMovePreview(), write = vi.fn(setCards), writeGroup = vi.fn(setGroups);
+  const gpu = createCanvasGestures({ cardsRef, edgesRef, groupsRef, setCards: write, setGroups: writeGroup, history,
+    current: () => alive, activeRef, withGenerationRefs: reconcile, cardSize: () => ({ w: 20, h: 20 }) });
+  const move = gpu.beginCardMove(["a"], [], preview);
+  for (let step = 1; step <= 30; step++) move.preview({ positions: { a: { x: step * 8, y: 16 } } });
+  expect(write).toHaveBeenCalledTimes(0);
+  expect(writeGroup).toHaveBeenCalledTimes(0);
+  expect(cardsRef.current[0].x).toBe(0);
+  expect(preview.getSnapshot()?.positions.a).toEqual({ x: 240, y: 16 });
+  move.finish();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(cardsRef.current[0].x).toBe(240);
+  expect(preview.getSnapshot()).not.toBeNull();
+  preview.acknowledge(cardsRef.current, groupsRef.current);
+  expect(preview.getSnapshot()).toBeNull();
+  history.undo(); expect(cardsRef.current[0].x).toBe(0);
+  history.redo(); expect(cardsRef.current[0].x).toBe(240);
+});
+
+it.each(["card", "group"])("U18: %s 혼합 8장 preview·원점 복귀·소속 확정은 DOM과 같다", route => {
+  const results: unknown[] = [];
+  for (const deferred of [false, true]) {
+    const preview = createMovePreview();
+    const cs = { current: Array.from({ length: 8 }, (_, i) => ({ ...card(String(i), i * 100), kind: (["memo", "text", "list", "set", "table", "stroke", "reference", "comfy"] as const)[i] })) };
+    const gs = { current: [{ id: "g", name: "g", cardIds: cs.current.map(c => c.id), rect }] as SceneGroup[] };
+    const wc = vi.fn(), wg = vi.fn(), persist = vi.fn();
+    const ports = createCanvasGestures({ cardsRef: cs, groupsRef: gs, edgesRef: { current: [] }, setCards: wc, setGroups: wg,
+      history: { beginGesture: vi.fn(), endGesture: vi.fn(), persist }, current: () => true, activeRef: { current: null },
+      withGenerationRefs: value => value, cardSize: () => ({ w: 20, h: 20 }) });
+    const move = route === "card" ? ports.beginCardMove(cs.current.map(c => c.id), ["g"], deferred ? preview : undefined)
+      : ports.beginGroupMove(cs.current.map(c => c.id), ["g"], deferred ? preview : undefined);
+    for (let n = 1; n <= 30; n++) move.preview({ positions: Object.fromEntries(cs.current.map((c, i) => [c.id, { x: i * 100 + n * 8, y: n * 8 }])), rects: { g: { ...rect, x: n * 8, y: n * 8 } } });
+    if (deferred) { expect(wc).not.toHaveBeenCalled(); expect(wg).not.toHaveBeenCalled(); }
+    move.preview({ positions: Object.fromEntries(cs.current.map((c, i) => [c.id, { x: i * 100, y: 0 }])), rects: { g: rect } });
+    move.preview({ positions: { "0": { x: 88, y: 176 } }, rects: { g: { ...rect, x: 88, y: 176 } } });
+    if (deferred) { expect(wc).not.toHaveBeenCalled(); expect(wg).not.toHaveBeenCalled(); }
+    move.finish();
+    if (deferred) { expect(wc).toHaveBeenCalledTimes(1); expect(wg).toHaveBeenCalledTimes(1); }
+    expect(persist).toHaveBeenCalledTimes(1);
+    results.push({ cards: cs.current, groups: gs.current });
+  }
+  expect(results[1]).toEqual(results[0]);
+});
+
+it.each(["finish", "cancel"])("U18: 원격 내용·위치·삭제·잠금 뒤 %s는 DOM 기준과 같다", ending => {
+  const results: unknown[] = [];
+  for (const deferred of [false, true]) {
+    const preview = createMovePreview(), cs = { current: [card("a", 0), card("b", 100), card("c", 200), card("d", 300)] };
+    const gs = { current: [] as SceneGroup[] }, writes = vi.fn(), persist = vi.fn();
+    const port = createCanvasGestures({ cardsRef: cs, groupsRef: gs, edgesRef: { current: [] }, setCards: writes, setGroups: vi.fn(),
+      history: { beginGesture: vi.fn(), endGesture: vi.fn(), persist }, current: () => true, activeRef: { current: null },
+      withGenerationRefs: value => value, cardSize: () => ({ w: 20, h: 20 }) });
+    const move = port.beginCardMove(["a", "b", "c", "d"], [], deferred ? preview : undefined);
+    move.preview({ positions: { a: { x: 80, y: 8 }, b: { x: 180, y: 8 }, c: { x: 280, y: 8 }, d: { x: 380, y: 8 } } });
+    cs.current = [{ ...card("a", 900), text: "remote" }, card("b", 800), card("d", 700), card("new", 600)];
+    gs.current = [{ id: "locked", name: "locked", locked: true, cardIds: ["b"] }];
+    writes.mockClear(); move.rebase();
+    if (deferred) {
+      expect(writes).not.toHaveBeenCalled();
+      expect(preview.getSnapshot()?.positions).toEqual({ a: { x: 80, y: 8 }, d: { x: 380, y: 8 } });
+    }
+    if (ending === "cancel") move.cancel(); else move.finish();
+    results.push({ cards: cs.current, groups: gs.current, saved: persist.mock.calls });
+  }
+  expect(results[1]).toEqual(results[0]);
+});
+
+it("U18: 중간 저장 후 Esc는 이동만 버리고 다른 편집을 보존한다", () => {
+  const preview = createMovePreview();
+  const move = gestures.beginCardMove(["a"], [], preview);
+  move.preview({ positions: { a: { x: 80, y: 24 } } });
+  move.materialize!(); expect(cardsRef.current[0].x).toBe(80);
+  history.persist(cardsRef.current, [], []);
+  cardsRef.current = cardsRef.current.map(c => c.id === "b" ? { ...c, text: "other edit" } : c);
+  history.persist(cardsRef.current, [], []);
+  move.preview({ positions: { a: { x: 160, y: 24 } } }); move.cancel();
+  expect(cardsRef.current[0].x).toBe(0); expect(cardsRef.current[1].text).toBe("other edit");
+  preview.acknowledge(cardsRef.current, groupsRef.current); expect(preview.getSnapshot()).toBeNull();
+});
+
+it("U18: 반영 확인은 배열·제스처가 맞을 때만, 버린 세션의 알림은 다음 끌기를 지우지 않는다", () => {
+  const store = createMovePreview(), old = {}, next = {}, cards = [card("a", 0)], groups: SceneGroup[] = [];
+  store.begin(old); store.update(old, { a: { x: 100, y: 0 } }, {}); store.close(old, cards, groups);
+  store.acknowledge([...cards], groups); expect(store.getSnapshot()?.positions.a.x).toBe(100);
+  store.begin(next); store.update(next, { a: { x: 200, y: 0 } }, {});
+  store.update(old, { a: { x: 999, y: 0 } }, {}); store.close(old, cards, groups); store.acknowledge(cards, groups);
+  expect(store.getSnapshot()?.positions.a.x).toBe(200);
+  store.clear(); store.update(next, { a: { x: 999, y: 0 } }, {}); expect(store.getSnapshot()).toBeNull();
+});
 const reconcile = vi.fn((cards: SceneCard[]) => cards);
 const setCards = (next: SceneCard[] | ((cards: SceneCard[]) => SceneCard[])) => {
   cardsRef.current = typeof next === "function" ? next(cardsRef.current) : next;

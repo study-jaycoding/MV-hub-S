@@ -1,3 +1,4 @@
+import type { MovePreview } from "../features/canvas/api";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { immovableSceneCardIds } from "./sceneGroupSelection";
 import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
@@ -138,6 +139,7 @@ export function startSceneResultDrag(native: SceneNativeResultDrag, drag: NonNul
 }
 
 interface UseSceneCardMoveOptions {
+  getMovePreview?: () => MovePreview | undefined;
   contentOffset?: SceneContentOffset;
   nativeResultDrag?: SceneNativeResultDrag;
   canvasRef: { readonly current: HTMLDivElement | null };
@@ -255,6 +257,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const anchor = origins[cardId];
     if (!anchor) return;
     let handle: CanvasMoveHandle;
+    let preview: MovePreview | undefined;
     const previewMove = (dx: number, dy: number) => handle.preview({
       positions: Object.fromEntries(Object.entries(origins).map(([id, point]) => [id, { x: point.x + dx, y: point.y + dy }])),
       rects: Object.fromEntries([...movingRects].map(([id, rect]) => [id, { ...rect, x: rect.x + dx, y: rect.y + dy }])),
@@ -262,7 +265,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     const snappedMove = (dx: number, dy: number) => {
       const x = snapSceneGrid(anchor.x + dx) - anchor.x;
       const y = snapSceneGrid(anchor.y + dy) - anchor.y;
-      const liveAnchor = optionsRef.current.cardsRef.current.find((card) => card.id === cardId);
+      const liveAnchor = preview?.getSnapshot()?.positions[cardId] ?? optionsRef.current.cardsRef.current.find((card) => card.id === cardId);
       return { dx: x, dy: y, changed: !liveAnchor || liveAnchor.x !== anchor.x + x || liveAnchor.y !== anchor.y + y };
     };
 
@@ -281,6 +284,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       liveTargets.size > 1 &&
       current.cardsRef.current.every((card) => !!origins[card.id]) &&
       current.groupsRef.current.every((group) => !group.rect || movingRects.has(group.id));
+    preview = wholeBoard ? undefined : current.getMovePreview?.();
     let want = { x: 0, y: 0 }; // 보여야 할 이동량(격자에 맞춘 값)
     let rawWant = { x: 0, y: 0 }; // 그 값을 낳은 마우스 이동량 — 좌표에 넣을 때 그대로 쓴다
     let shown = { x: 0, y: 0 }; // 지금 화면의 좌표(커밋된 상태)에 들어 있는 이동량 — 커밋 때만 다시 읽는다
@@ -418,7 +422,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       if (!result.changed) return;
 
       relocated = true;
-      previewMove(result.dx, result.dy);
+      if (!preview) previewMove(result.dx, result.dy);
 
       if (memberFrames.size) {
         const movedById = new Map(latest.cardsRef.current.map((card) => [card.id, card] as const));
@@ -428,8 +432,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
           if (!card) continue;
           const size = latest.cardSize(card);
           centers.set(memberId, {
-            x: card.x + size.w / 2,
-            y: card.y + size.h / 2,
+            x: (preview ? origins[memberId].x + result.dx : card.x) + size.w / 2,
+            y: (preview ? origins[memberId].y + result.dy : card.y) + size.h / 2,
           });
         }
         const ejection = updateSceneEjectedCards(
@@ -440,10 +444,16 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
           latest.ejectSpeed,
         );
         ejected = ejection.ejected;
-        if (ejection.changed) latest.setEjectedIds(new Set(ejected));
+        if (ejection.changed && !preview) latest.setEjectedIds(new Set(ejected));
       }
+      if (preview) handle.preview({
+        positions: Object.fromEntries(Object.entries(origins).map(([id, point]) => [id, { x: point.x + result.dx, y: point.y + result.dy }])),
+        rects: Object.fromEntries([...movingRects].map(([id, rect]) => [id, { ...rect, x: rect.x + result.dx, y: rect.y + result.dy }])),
+        ejected,
+      });
     };
 
+    const previewLayer: SceneLayerMove = { settle: () => handle.materialize?.(), drop: () => preview?.clear() };
     const commitMovedCards = () => {
       if (wholeBoard) settleLayerMove(); // 층에만 있던 이동량을 좌표에 넣고 나서 확정한다
       handle.finish({ startFrames, ejected });
@@ -456,7 +466,8 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       endSceneDragPointer((dropped || discarded) && moved, discarded);
       latest.setDraggingIds([]);
       latest.setMoveOrigins(null); // 놓을 때의 좌표 확정과 같은 커밋에서 바깥 틀이 left/top 으로 돌아온다
-      if (ejected.size) latest.setEjectedIds(new Set());
+      if (ejected.size && !preview) latest.setEjectedIds(new Set());
+      if (latest.layerMoveRef.current === previewLayer) latest.layerMoveRef.current = null;
       if (wholeBoard) {
         closing = true;
         if (latest.layerMoveRef.current === layerMove) latest.layerMoveRef.current = null;
@@ -502,6 +513,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       layerSyncRef.current = syncLayer;
       current.layerMoveRef.current = layerMove;
     }
+    if (preview) current.layerMoveRef.current = previewLayer;
     current.beginDrag(move, up, () => {
       cleanupDrag(false);
       if (relocated) commitMovedCards();
@@ -528,6 +540,6 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
     });
     // 묶음은 여기서 연다 — 손을 뗀 것을 놓친 앞 끌기가 남아 있었다면 위 beginDrag 가 그것을 먼저 확정하고 닫는다(앞 끌기의 묶음으로).
     //  되돌리기의 시작점은 이 끌기가 옮기는 카드·네모의 끌기 전 자리다.
-    handle = current.gestures.beginCardMove(targetIds, [...wholeGroupIds]);
+    handle = current.gestures.beginCardMove(targetIds, [...wholeGroupIds], preview);
   }, []);
 }

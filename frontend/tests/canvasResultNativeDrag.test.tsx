@@ -93,12 +93,16 @@ const executions = () => vi.mocked(api.nativeGenerationDrag).mock.calls.filter((
 // 캔버스는 카드가 보이는 파일 하나를 고른 결과로 보낸다(Jay 12-11)
 const picked = (call: ReturnType<typeof executions>[number]) => (call[4]?.generationAssets ?? []).map(pick => pick.generation_id);
 
-it.each(["native", "body"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
+it.each(["native", "body", "partial-body"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
   localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   const texts = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, kind: "text", text: "T", x: 110 + i * 240, y: 110, w: 180, h: 140 }));
-  const cards = [{ ...gen("c", "g"), x: 600, y: 400 }, ...texts];
+  const cards = [{ ...gen("c", "g"), x: 600, y: 400 }, ...texts, ...(route === "partial-body" ? [{ id: "still", kind: "text", text: "still", x: 3000, y: 0 }] : [])];
   await show(cards, [], { z: 1, x: 0, y: 0 });
-  if (route === "body") await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })));
+  if (route !== "native") await act(async () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })));
+  if (route === "partial-body") await act(async () => {
+    card("still").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, ctrlKey: true, button: 0, clientX: 3000, clientY: 0 }));
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, ctrlKey: true, clientX: 3000, clientY: 0 }));
+  });
   const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { frames.splice(0).forEach(callback => callback()); }); };
   await act(async () => saveGpuBoard(true)); await flush();
   await act(async () => { const p = fixture.props!; p.onAtlasFrame?.(p.sceneId, p.model, () => true); });
@@ -112,6 +116,10 @@ it.each(["native", "body"])("하나의 판 %s도 Windows 끌기로 넘어가면 
     target.dispatchEvent(down); target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: x, clientY: y }));
   });
   await move(x + 30); await flush();
+  if (route === "partial-body") {
+    expect(fixture.props!.moveDrawing?.getSnapshot()?.positions.get("t0")?.x).not.toBe(110);
+    expect(patches).toHaveLength(0);
+  }
   const model = fixture.props!.model;
   expect(api.nativeGenerationDrag).toHaveBeenCalledTimes(1);
   await move(940); await flush();
@@ -119,7 +127,7 @@ it.each(["native", "body"])("하나의 판 %s도 Windows 끌기로 넘어가면 
   expect(fixture.props!.resultExportIds).toEqual(new Set(["c"]));
   expect(fixture.props!.model).toBe(model);
   expect(fixture.props!.positions!.get("c")).toEqual({ x: 600, y: 400 });
-  if (route === "body") expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1);
+  if (route !== "native") expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1);
   const saved = patches.length;
   await move(500); await up(); await act(async () => window.dispatchEvent(new Event("blur"))); await flush();
   expect(executions()).toHaveLength(1); expect(patches).toHaveLength(saved);

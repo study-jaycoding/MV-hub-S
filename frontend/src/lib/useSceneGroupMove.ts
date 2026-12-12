@@ -1,3 +1,5 @@
+import type { MovePreview } from "../features/canvas/api";
+import type { SceneLayerMove } from "./useSceneCardMove";
 import { useCallback, useRef } from "react";
 import type {
   Dispatch,
@@ -17,6 +19,8 @@ import type { BeginSceneDrag } from "./useSceneDragSession";
 import { endSceneDragPointer, holdSceneDragPointer } from "./useSceneCardMove";
 
 interface UseSceneGroupMoveOptions {
+  getMovePreview?: () => MovePreview | undefined;
+  layerMoveRef?: MutableRefObject<SceneLayerMove | null>;
   reprojectOnDrop?: boolean;
   cardsRef: { readonly current: SceneCard[] };
   groupsRef: { readonly current: SceneGroup[] };
@@ -102,6 +106,8 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     let relocated = false;
     let handle: CanvasMoveHandle;
 
+    const preview = current.getMovePreview?.();
+    const previewLayer: SceneLayerMove = { settle: () => handle.materialize?.(), drop: () => preview?.clear() };
     let lastMove: MouseEvent | null = null;
     const move = (moveEvent: MouseEvent) => {
       lastMove = moveEvent;
@@ -149,6 +155,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       latest.scrollRef.current?.classList.remove("dragging");
       endSceneDragPointer((dropped || discarded) && moved, discarded);
       latest.setDraggingIds([]);
+      if (latest.layerMoveRef?.current === previewLayer) latest.layerMoveRef.current = null;
     };
 
     const up = () => {
@@ -169,6 +176,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
 
     // 그룹 선택과 카드 선택은 별개다 — 선택 밖 그룹을 새로 잡을 때만 카드 선택을 해제한다.
     if (!keepCardSelection) current.setSelected(previous => previous.size ? new Set() : previous);
+    if (preview && current.layerMoveRef) current.layerMoveRef.current = previewLayer;
     current.beginDrag(move, up, () => {
       cleanupDrag(false);
       handle.finish();
@@ -188,7 +196,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       optionsRef.current.onEnd();
     });
     // 앞 끌기가 남아 있었다면 위 beginDrag 가 그것을 먼저 확정하고 닫는다 — 그다음에 이 끌기의 묶음을 연다
-    handle = current.gestures.beginGroupMove(memberIds, [...originalRects.keys()]);
+    handle = current.gestures.beginGroupMove(memberIds, [...originalRects.keys()], preview);
     return true;
   }, []);
 }

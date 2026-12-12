@@ -1,3 +1,4 @@
+import type { MovePreviewSource } from "../features/canvas/api";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { SceneCamera } from "./sceneViewport";
 
@@ -17,7 +18,8 @@ export const groupLabelOpacity = (z: number) => Math.min(1, Math.max(0, (z - 0.2
  *  boxes·editingId = 렌더가 이미 아는 그룹 상자·이름 편집 중 그룹 — 알림마다 이름표에서 DOM 을 읽지 않는다(querySelector·스타일 읽기가
  *  화면 맞춤 배율의 이름표 160개에서 휠 한 칸에 실제 CPU 2~4ms였다 — 12-02 프로파일). 쓴 값은 원소별로 기억해 그것과 견준다. */
 export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, cameraSource: CameraSource, enabled = true, whole = false,
-  boxes?: ReadonlyMap<string, GroupLabelBox>, editingId: string | null = null) {
+  boxes?: ReadonlyMap<string, GroupLabelBox>, editingId: string | null = null, preview?: MovePreviewSource<ReadonlyMap<string, GroupLabelBox>>) {
+  const previewRef = useRef(preview); previewRef.current = preview;
   const labels = useRef(new Map<string, HTMLDivElement>());
   const frames = useRef(new Map<string, HTMLDivElement>());
   const placeRef = useRef<(force?: boolean) => void>(() => {});
@@ -58,7 +60,7 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
       const f = groupLabelFactor(z), opacity = groupLabelOpacity(z), down = 24 * f / z;
       const transform = `scale(${f / z})`;
       const rounded = Math.round(opacity * 100) / 100;
-      const boxOf = boxesRef.current;
+      const boxOf = previewRef.current?.getSnapshot() ?? boxesRef.current;
       for (const [id, label] of labels.current) {
         // 이름 편집 중인 이름표는 늘 맞추고 멀리서도 다 보인다 — 숨기면 입력칸까지 사라졌다(Codex 리뷰). 편집이 끝나면 다음 그리기의 place(true) 가 다시 맞춘다.
         const editing = id === editingRef.current;
@@ -104,5 +106,6 @@ export function useSceneGroupLabelScale(canvasRef: RefObject<HTMLDivElement>, ca
     return () => { off(); observer?.disconnect(); cancelAnimationFrame(frame); placeRef.current = () => {}; };
   }, [canvasRef, cameraSource, enabled]);
   useLayoutEffect(() => { wholeRef.current = whole; boxesRef.current = boxes; editingRef.current = editingId; placeRef.current(true); });
+  useLayoutEffect(() => preview?.subscribe(() => placeRef.current(true)), [preview]);
   return { labels, frames };
 }

@@ -1,3 +1,4 @@
+import type { MovePreviewSource } from "../features/canvas/api";
 import { useCallback, useEffect, useLayoutEffect, useRef, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { createUnifiedBoardStore, createUnifiedStack } from "./unifiedBoardStore";
 import { flushSync } from "react-dom";
@@ -36,6 +37,7 @@ interface Options {
   sceneId: string;
   model: unknown;
   boxes: readonly UnifiedBox[];
+  moveBoxes?: MovePreviewSource<readonly UnifiedBox[]>;
   pinned: ReadonlySet<string>;
   boardRef: RefObject<HTMLDivElement | null>;
   hit: (x: number, y: number) => UnifiedHit | null;
@@ -63,8 +65,11 @@ export function useUnifiedBoard(options: Options) {
   if (!members.current || members.current.sceneId !== options.sceneId || members.current.ids.size !== options.boxes.length || options.boxes.some(box => !members.current!.ids.has(box.id)))
     members.current = { sceneId: options.sceneId, ids: new Set(options.boxes.map(box => box.id)) };
   const stack = useMemo(() => options.enabled ? createUnifiedStack(options.boxes) : emptyStack, [members.current, options.enabled]);
-  stack.update(options.boxes, state.current.previewOrder);
+  stack.update(options.moveBoxes?.getSnapshot() ?? options.boxes, state.current.previewOrder);
   const stackRef = useRef(stack); stackRef.current = stack;
+  useLayoutEffect(() => options.moveBoxes?.subscribe(() => {
+    stackRef.current.update(latest.current.moveBoxes?.getSnapshot() ?? latest.current.boxes, state.current.previewOrder);
+  }), [options.moveBoxes]);
   const mountedRef = useRef<ReadonlySet<string>>(new Set());
   const cardAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(".scene-card[data-id]")?.dataset.id ?? null : null;
 

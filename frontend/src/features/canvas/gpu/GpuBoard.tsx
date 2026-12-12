@@ -1,3 +1,4 @@
+import type { MovePreviewSource } from "../movePreview";
 // GPU 판 — 보드 크기 canvas 하나에 판을 WebGL2 로 그린다(docs/status/캔버스_GPU판설계_2026-11-11.md).
 //  SceneBoard 가 그릴 모델(gpuScene)·모드 단계(gpuMode)를 주고, 여기서는 렌더러·아틀라스 수명, 프레임마다 굽기(예산 안)·그리기,
 //  준비 끝·켤 때 30번 검사·조작 중 긴 프레임·실패를 모드에 알리고, 마우스가 머문 카드를 덧판으로 고른다.
@@ -32,6 +33,7 @@ const loafSupported = () => typeof PerformanceObserver !== "undefined" && !!Perf
 export type { CameraSource } from "./gpuMode";
 
 export interface GpuBoardProps {
+  moveDrawing?: MovePreviewSource<{ positions: NonNullable<GpuBoardProps["positions"]>; geometry: NonNullable<GpuBoardProps["geometry"]> }>;
   contentOffset?: import("../../../lib/sceneViewport").SceneContentOffset;
   resultExportIds?: ReadonlySet<string>;
   erasedIds?: ReadonlySet<string>;
@@ -274,7 +276,8 @@ export function GpuBoard(props: GpuBoardProps) {
 
   // 모습 자료는 제자리에 두고 판정·가시성은 지금 자리를 본다.
   const positioned = <T extends { x: number; y: number }>(box: T, owner: string | undefined): T => {
-    const point = owner && live.current.positions?.get(owner), base = owner && preparedRef.current.cards.get(owner);
+    const positions = live.current.moveDrawing?.getSnapshot()?.positions ?? live.current.positions;
+    const point = owner && positions?.get(owner), base = owner && preparedRef.current.cards.get(owner);
     return point && base ? { ...box, x: box.x + point.x - base.x, y: box.y + point.y - base.y } : box;
   };
   const currentHit = (x: number, y: number): HitBox | null => st.current.hit ? hitTop(st.current.hit, x, y) : null;
@@ -284,7 +287,8 @@ export function GpuBoard(props: GpuBoardProps) {
     const l = -c.x / c.z - mx, t = -c.y / c.z - my, r = (c.width - c.x) / c.z + mx, b = (c.height - c.y) / c.z + my;
     const ids = new Set<string>();
     for (const base of model.cards) { const card = positioned(base, base.id); if (card.x <= r && card.x + card.w >= l && card.y <= b && card.y + card.h >= t) ids.add(card.id); }
-    for (const base of model.quads) { const group = base.group && live.current.geometry?.groups.get(base.group);
+    const geometry = live.current.moveDrawing?.getSnapshot()?.geometry ?? live.current.geometry;
+    for (const base of model.quads) { const group = base.group && geometry?.groups.get(base.group);
       const origin = base.group && model.rects.find(r => r.group === base.group);
       const q = group && origin ? { ...base, x: base.x + group.x - origin.x, y: base.y + group.y - origin.y } : positioned(base, base.owner); if (q.x <= r && q.x + q.w >= l && q.y <= b && q.y + q.h >= t) ids.add(q.id); }
     return ids;
@@ -466,16 +470,19 @@ export function GpuBoard(props: GpuBoardProps) {
     const s = st.current;
     if (!s.renderer) return;
     const { model, hiddenId } = live.current;
-    const geometry = live.current.unified ? live.current.geometry : undefined;
+    const display = live.current.moveDrawing?.getSnapshot();
+    const currentGeometry = display?.geometry ?? live.current.geometry;
+    const geometry = live.current.unified ? currentGeometry : undefined;
+    const positions = display?.positions ?? live.current.positions;
     const full = s.renderer.setScene({
       cards: model.cards, lines: geometry?.lines ?? model.lines, rects: model.rects, dots: geometry?.dots ?? model.dots, quads: model.quads,
       gridColor: [0, 0, 0, 0], // 점 격자는 DOM 층 그대로(.scene-grid)
     }, live.current.unified, live.current.unified ? gpuScenePatch(model) : undefined);
     if (full !== false && live.current.unified && window.__mvhubUnifiedProbe) window.__mvhubUnifiedProbe.sceneUploads = (window.__mvhubUnifiedProbe.sceneUploads ?? 0) + 1;
-    if (live.current.positions) s.renderer.setPositions(live.current.positions);
-    if (live.current.geometry) {
-      s.renderer.setGroups(live.current.geometry.groups);
-      if (!live.current.unified) s.renderer.setConnections(live.current.geometry.lines, live.current.geometry.dots, false);
+    if (positions) s.renderer.setPositions(positions);
+    if (currentGeometry) {
+      s.renderer.setGroups(currentGeometry.groups);
+      if (!live.current.unified) s.renderer.setConnections(currentGeometry.lines, currentGeometry.dots, false);
     }
     s.renderer.setHidden(live.current.hiddenIds ?? hiddenId);
     s.renderer.setResultExport(live.current.resultExportIds);
@@ -730,7 +737,7 @@ export function GpuBoard(props: GpuBoardProps) {
     clearTimeout(s.geometryTimer); s.geometryPending = false;
     s.sceneDirty = false;
     applyScene();
-    s.hit = props.unified ? refreshHitIndex(s.hit, model.cards, props.positions, gpuScenePatch(model)) : buildHitIndex(model.cards.map(box => ({ ...box })));
+    s.hit = props.unified ? refreshHitIndex(s.hit, model.cards, props.moveDrawing?.getSnapshot()?.positions ?? props.positions, gpuScenePatch(model)) : buildHitIndex(model.cards.map(box => ({ ...box })));
     clearTimeout(s.hover.timer); // 카드 자리가 바뀌었다 — 옛 판정으로 건 덧판 예약은 버린다(다음 움직임에 다시 고른다)
     s.hover.id = null;
     syncAtlas(true);
@@ -776,27 +783,33 @@ export function GpuBoard(props: GpuBoardProps) {
   }, [props.erasedIds]);
 
   useLayoutEffect(() => {
-    const s = st.current;
-    if (s.hit) updateHitIndex(s.hit, props.unified ? hitPositionChanges(s.hit, props.positions) : props.model.cards.map(base => {
-      const point = props.positions?.get(base.id);
-      return point ? { ...base, ...point, hitExtras: base.hitExtras?.map(extra => ({ ...extra,
-        x: extra.x + point.x - base.x, y: extra.y + point.y - base.y })) } : base;
-    }));
-    if (!s.renderer) return;
-    const changed = props.positions ? s.renderer.setPositions(props.positions) : 0;
-    const groups = props.geometry ? s.renderer.setGroups(props.geometry.groups) : 0;
-    const connections = props.geometry ? s.renderer.setConnections(props.geometry.lines, props.geometry.dots, props.unified) : null;
-    const probe = props.unified && window.__mvhubUnifiedProbe;
-    if (probe) {
-      probe.gpuMoves = (probe.gpuMoves ?? 0) + changed;
-      probe.groupWrites = (probe.groupWrites ?? 0) + groups;
-      if (connections) for (const key of ["lineUploads", "lineUploadBytes", "dotUploads", "dotUploadBytes"] as const)
-        probe[key] = (probe[key] ?? 0) + connections[key];
-    }
-    if (changed || groups || connections?.lineUploads || connections?.dotUploads) drawNow();
-    if (changed || groups) { s.geometryPending = true; scheduleGeometryAtlas(); }
+    const update = () => {
+      const s = st.current;
+      const display = props.moveDrawing?.getSnapshot();
+      const positions = display?.positions ?? props.positions, geometry = display?.geometry ?? props.geometry;
+      if (s.hit) updateHitIndex(s.hit, props.unified ? hitPositionChanges(s.hit, positions) : props.model.cards.map(base => {
+        const point = positions?.get(base.id);
+        return point ? { ...base, ...point, hitExtras: base.hitExtras?.map(extra => ({ ...extra,
+          x: extra.x + point.x - base.x, y: extra.y + point.y - base.y })) } : base;
+      }));
+      if (!s.renderer) return;
+      const changed = positions ? s.renderer.setPositions(positions) : 0;
+      const groups = geometry ? s.renderer.setGroups(geometry.groups) : 0;
+      const connections = geometry ? s.renderer.setConnections(geometry.lines, geometry.dots, props.unified) : null;
+      const probe = props.unified && window.__mvhubUnifiedProbe;
+      if (probe) {
+        probe.gpuMoves = (probe.gpuMoves ?? 0) + changed;
+        probe.groupWrites = (probe.groupWrites ?? 0) + groups;
+        if (connections) for (const key of ["lineUploads", "lineUploadBytes", "dotUploads", "dotUploadBytes"] as const)
+          probe[key] = (probe[key] ?? 0) + connections[key];
+      }
+      if (changed || groups || connections?.lineUploads || connections?.dotUploads) drawNow();
+      if (changed || groups) { s.geometryPending = true; scheduleGeometryAtlas(); }
+    };
+    update();
+    return props.moveDrawing?.subscribe(update);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.model, props.positions, props.geometry]);
+  }, [props.model, props.positions, props.geometry, props.moveDrawing]);
 
   // 단계가 바뀌면(준비 → 검사 → 그리기) 다시 돈다
   useEffect(() => {

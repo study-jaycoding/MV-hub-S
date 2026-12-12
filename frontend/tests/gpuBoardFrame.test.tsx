@@ -10,6 +10,7 @@ import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
 import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
 import { createSceneContentOffset } from "../src/lib/sceneViewport";
+import { createMovePreview } from "../src/features/canvas/movePreview";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { buildGpuScene, patchGpuSceneCards, gpuScenePatch, type GpuSceneInput, type GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
@@ -54,6 +55,51 @@ const source = {
   getSnapshot: () => cam,
 };
 const model: GpuSceneModel = { requests: [], cards: [{ id: "a", x: 0, y: 0, w: 100, h: 100, radius: 12, border: [0, 0, 0, 0], borderWidth: 2, hidden: false, z: 0 }], lines: [], rects: [], dots: [], quads: [], undrawable: [] };
+
+it("U18: 렌더 없이 30 preview 알림으로 위치·선·그룹만 쓰고 취소 때 원복한다", async () => {
+  const store = createMovePreview(), token = {}, ref = createRef<HTMLDivElement>();
+  const base = new Map([["a", { x: 0, y: 0 }]]);
+  const moveDrawing = { subscribe: store.subscribe, getSnapshot: () => {
+    const point = store.getSnapshot()?.positions.a;
+    return point ? { positions: new Map([["a", point]]), geometry: { groups: new Map([["g", { ...point, w: 200, h: 150 }]]),
+      lines: [{ id: "e", points: new Float32Array([point.x, point.y, 500, 0]), color: [1, 1, 1, 1] as [number, number, number, number], width: 2, dash: 0 }], dots: [] } } : null;
+  } };
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={model} positions={base}
+    geometry={{ groups: new Map(), lines: [], dots: [] }} moveDrawing={moveDrawing} bodyMoving={() => true}
+    unified hiddenId={null} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  await frameAt(2000);
+  const expensive = [fx.sync, fx.tick, fx.allocate, fx.upload, fx.setScene, vi.mocked(buildHitIndex)];
+  expensive.forEach(mock => mock.mockClear());
+  act(() => store.begin(token));
+  for (let n = 1; n <= 30; n++) {
+    act(() => store.update(token, { a: { x: n * 8, y: 16 } }, {})); await frameAt(2000 + n * 16);
+    expect(fx.setPositions).toHaveBeenLastCalledWith(new Map([["a", { x: n * 8, y: 16 }]]));
+    expect(fx.setGroups).toHaveBeenLastCalledWith(new Map([["g", { x: n * 8, y: 16, w: 200, h: 150 }]]));
+    expect(fx.setConnections.mock.calls.at(-1)![0][0].points[0]).toBe(n * 8);
+  }
+  act(() => store.clear());
+  expect(fx.setPositions).toHaveBeenLastCalledWith(base);
+  expensive.forEach(mock => expect(mock).not.toHaveBeenCalled());
+});
+
+it("U18: 이동 중 모델·아틀라스 갱신도 문서의 옛 자리 대신 표시 좌표를 쓴다", async () => {
+  const store = createMovePreview(), token = {}, ref = createRef<HTMLDivElement>();
+  const base = new Map([["a", { x: 10000, y: 0 }]]);
+  const moveDrawing = { subscribe: store.subscribe, getSnapshot: () => {
+    const point = store.getSnapshot()?.positions.a;
+    return point ? { positions: new Map([["a", point]]), geometry: { groups: new Map(), lines: [], dots: [] } } : null;
+  } };
+  const render = () => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s"
+    model={{ ...model, cards: [{ ...model.cards[0], x: 10000 }] }} positions={base} moveDrawing={moveDrawing}
+    unified hiddenId={null} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>);
+  act(render); await frameAt(2000);
+  act(() => { store.begin(token); store.update(token, { a: { x: 0, y: 0 } }, {}); });
+  fx.setPositions.mockClear(); fx.sync.mockClear();
+  act(render);
+  expect(fx.setPositions.mock.calls.length).toBeGreaterThan(0);
+  for (const call of fx.setPositions.mock.calls) expect(call[0]).toEqual(new Map([["a", { x: 0, y: 0 }]]));
+  expect(fx.sync.mock.calls.at(-1)![1].has("a")).toBe(true);
+});
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

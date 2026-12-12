@@ -18,3 +18,5 @@ export { buildHitIndex, refreshHitIndex, updateHitIndex, hitPositionChanges, que
 
 export { createGpuMeasureItem, gpuMeasureSignature, gpuMeasuresWidth, registerGpuMeasure, type GpuMeasureContext, type GpuMeasureModule } from "./gpu/gpuMeasureRegistry";
 export type { BoardBox, BoardDrawRules, BoardHitShape, BoardKindContext, BoardKindModule, BoardLabel, BoardMeasurement } from "../../lib/boardDraw/types";
+
+export { createMovePreview, type MovePreview, type MovePreviewSnapshot, type MovePreviewSource } from "./movePreview";
