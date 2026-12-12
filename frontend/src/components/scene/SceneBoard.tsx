@@ -3512,7 +3512,10 @@ export function SceneBoard({
         paintMarqueePreview(cards, groups);
         const rank = (card: SceneCard) => spot?.hit.has(card.id) ? 3 : cards?.has(card.id) ? 2
           : (card.kind === "generation" || card.kind === "comfy") && variantIds(card).some(isRecentlyDone) ? 1 : 0;
-        const order = cards ? [...visibleCards].sort((a, b) => rank(a) - rank(b)).map(card => card.id) : [];
+        // 네 층의 안정 정렬은 한 번 분류로 충분하다. 비교마다 생성물 빛남을 다시 확인하지 않는다.
+        const layers: string[][] = [[], [], [], []];
+        if (cards) for (const card of visibleCards) layers[rank(card)].push(card.id);
+        const order = layers.flat();
         marqueePreviewRef.current = cards ? { cards, groups, order } : null;
         unified.preview(cards ? order : null);
         gpuSelectionPreviewRef.current?.(cards, groups ?? selectedGroupIdsRef.current, order);

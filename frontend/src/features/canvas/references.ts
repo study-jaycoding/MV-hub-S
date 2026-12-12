@@ -14,7 +14,14 @@ export function gatherCanvasReferences(
 ): SceneRef[] {
   const byId = new Map(cards.map(card => [card.id, card] as const));
   const resolved = resolvePortEdges(byId, edges);
-  const sources = resolved.filter(edge => edge.to === cardId).map(edge => byId.get(edge.from))
+  return gatherResolvedReferences(byId, resolved, generations, resolved.filter(edge => edge.to === cardId), listed);
+}
+
+function gatherResolvedReferences(
+  byId: Map<string, SceneCard>, resolved: SceneEdge[], generations: Readonly<Record<string, Generation>>,
+  incoming: readonly SceneEdge[], listed?: Set<SceneRef>,
+): SceneRef[] {
+  const sources = incoming.map(edge => byId.get(edge.from))
     .filter((card): card is SceneCard => !!card &&
       (card.kind === "reference" || card.kind === "generation" || card.kind === "list" || card.kind === "render"))
     .sort((a, b) => a.y !== b.y ? a.y - b.y : a.x - b.x);
@@ -71,7 +78,20 @@ export function reconcileCanvasReferences(
 export function withCanvasReferences(
   cards: SceneCard[], edges: SceneEdge[], generations: Readonly<Record<string, Generation>>,
 ): SceneCard[] {
-  return cards.map(card => card.kind === "generation"
-    ? { ...card, refs: reconcileCanvasReferences(card.refs || [], card.id, cards, edges, generations) }
-    : card);
+  if (!cards.some(card => card.kind === "generation")) return cards.slice();
+  // 한 확정의 같은 그래프를 생성 카드마다 다시 해석하지 않는다. 호출 사이에는 좌표/무선 입력/메타를 재사용하지 않는다.
+  const byId = new Map(cards.map(card => [card.id, card] as const));
+  const resolved = resolvePortEdges(byId, edges);
+  const incoming = new Map<string, SceneEdge[]>();
+  for (const edge of resolved) {
+    const group = incoming.get(edge.to);
+    if (group) group.push(edge);
+    else incoming.set(edge.to, [edge]);
+  }
+  return cards.map(card => {
+    if (card.kind !== "generation") return card;
+    const listed = new Set<SceneRef>();
+    const refs = gatherResolvedReferences(byId, resolved, generations, incoming.get(card.id) ?? [], listed);
+    return { ...card, refs: reconcileRefs(card.refs || [], refs, listed) };
+  });
 }

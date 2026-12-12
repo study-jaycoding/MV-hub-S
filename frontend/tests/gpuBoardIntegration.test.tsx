@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { SceneBoard } from "../src/components/scene/SceneBoard";
 import { boardMeasureSignature, buildBoardItem } from "../src/lib/boardCanvasDraw";
+import * as recentDone from "../src/lib/sceneRecentDoneStore";
 import { saveGpuBoard } from "../src/lib/theme";
 import type { SceneGenDataApi } from "../src/lib/useSceneGenData";
 import type { GpuBoardProps } from "../src/features/canvas/gpu/GpuBoard";
@@ -438,6 +439,32 @@ it("U5 2000-card drag retains untouched boxes and skips empty Comfy lookups", as
   expect(actionRef.current!.selection()).toEqual(selection);
   await key("z", { ctrlKey: true }); await flush();
   expect(fixture.props!.positions!.get("u0")).toEqual({ x: 0, y: 0 });
+});
+
+it("U12 unified marquee ranks each card once and preserves stable glow/selected stacking", async () => {
+  const cards = Array.from({ length: 200 }, (_, i) => ({ ...textCard(`rank${i}`, i % 20 * 220, Math.floor(i / 20) * 180),
+    kind: "generation" as const, status: "empty" as const, genId: `result${i}`, refs: [] }));
+  const glowing = (id: string) => Number(id.replace("result", "")) % 3 === 0;
+  const recent = vi.spyOn(recentDone, "isRecentlyDone").mockImplementation(glowing);
+  try {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", "1"); await act(async () => saveGpuBoard(true));
+    await show(cards, "u12-marquee"); await flush(); await atlasReady();
+    await bodyEvent(board(), "mousedown", { clientX: -50, clientY: -50 }); await flush();
+    recent.mockClear(); fixture.preview.mockClear(); fixture.builds.mockClear(); fixture.uploads.mockClear();
+    await bodyEvent(window, "mousemove", { clientX: 480, clientY: 280 }); await flush();
+    const preview = fixture.preview.mock.calls.at(-1)!;
+    const picked = preview[0] as Set<string>, order = preview[2] as string[];
+    expect(picked.size).toBeGreaterThan(0);
+    expect(order).toEqual([
+      ...cards.filter(card => !picked.has(card.id) && !glowing(card.genId)),
+      ...cards.filter(card => !picked.has(card.id) && glowing(card.genId)),
+      ...cards.filter(card => picked.has(card.id)),
+    ].map(card => card.id));
+    expect(recent.mock.calls.length).toBeLessThanOrEqual(cards.length);
+    await bodyEvent(window, "mouseup", { clientX: 480, clientY: 280 }); await flush();
+    expect(new Set(actionRef.current!.selection().cardIds)).toEqual(picked);
+    expect(onChange).not.toHaveBeenCalled(); expect(fixture.builds).not.toHaveBeenCalled();
+  } finally { recent.mockRestore(); }
 });
 
 it.each(["drop", "shift", "ctrl", "blur", "Escape", "scene", "outside", "spot"])("400장 범위 선택 %s: DOM과 같은 카드·그룹, 미리보기 재구성 0·확정 최대 1", async ending => {
