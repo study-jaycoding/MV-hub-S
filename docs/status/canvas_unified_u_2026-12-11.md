@@ -1,6 +1,6 @@
 ---
 owner: Codex
-reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 Claude 253fe24d PASS → 낮음 2건 반영(c327b6c6) 재확인 PASS · U6(93b6eb20) PASS → U6b(0d57f3a5) 재확인 PASS · U7(47adae79) PASS(낮음 2) · U7b(89585fc7) PASS · U8(f1f13677) CHANGES → U8b(ac63e4ef) 재확인 PASS(낮음 3) · U9(e3d64882) PASS(낮음 3)
+reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 Claude 253fe24d PASS → 낮음 2건 반영(c327b6c6) 재확인 PASS · U6(93b6eb20) PASS → U6b(0d57f3a5) 재확인 PASS · U7(47adae79) PASS(낮음 2) · U7b(89585fc7) PASS · U8(f1f13677) CHANGES → U8b(ac63e4ef) 재확인 PASS(낮음 3) · U9(e3d64882) PASS(낮음 3) · U10(7a6b152a) PASS(낮음 4) · U11(a5fd4c1a) PASS(낮음 3)
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
