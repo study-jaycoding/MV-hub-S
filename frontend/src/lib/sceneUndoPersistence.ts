@@ -306,17 +306,76 @@ interface Reservation {
 const generations = new Map<string, number>(); // 이 창이 아는 삭제 세대 — 예약 때 고정하고, 쓰기 직전(트랜잭션 안)·포인터 게시 직전에 다시 본다
 const lanes = new Map<string, { next: Reservation | null }>(); // 슬롯마다 진행 하나(이 맵에 있음)·최신 대기 하나(next)
 
-/** 편집·Undo·Redo·파생 저장 뒤에 부른다. 기록은 예약 때 모습으로 통째로 복제해 둔다(스택은 그 자리에서 바뀐다 — 안쪽 객체까지, B 리뷰 P2). */
+// 내부 기록은 항목/중첩 값을 교체하며 스택만 제자리에서 바꾼다. 공개·창 인계 입력에는 적용하지 않는다.
+let cloneAccount: string | null = null;
+const immutableClones = new Map<string, WeakMap<object, object>>();
+const nativeCloneRequired = Symbol("native-clone");
+
+function cloneImmutableHistory(key: string, history: SceneHistory): SceneHistory {
+  const cache = immutableClones.get(key) ?? new WeakMap<object, object>();
+  const pending = new Map<object, object>();
+  const stacks = new Set<object>([history.undo, history.redo]);
+  const clone = (value: unknown): unknown => {
+    if (typeof value === "function" || typeof value === "symbol") throw nativeCloneRequired;
+    if (value === null || typeof value !== "object") return value;
+    // 항목이 가변 스택을 가리키면 불변 계약 밖이다. 순환/공유를 native clone으로 보존한다.
+    if (stacks.has(value)) throw nativeCloneRequired;
+    if (pending.has(value)) return pending.get(value);
+    if (cache.has(value)) return cache.get(value);
+    const proto = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) throw nativeCloneRequired;
+    const copy: object = Array.isArray(value) ? new Array(value.length) : {};
+    pending.set(value, copy);
+    for (const name of Object.keys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, name)!;
+      // getter를 두 번 읽거나 특수 객체의 내부 공유 관계를 끊지 않는다.
+      if (!("value" in descriptor)) throw nativeCloneRequired;
+      Object.defineProperty(copy, name, { value: clone(descriptor.value), enumerable: true, writable: true, configurable: true });
+    }
+    return copy;
+  };
+  let result: SceneHistory;
+  try {
+    const undo = history.undo.map(item => clone(item) as SceneHistory["lastCommit"]);
+    result = { undo, redo: history.redo === history.undo ? undo : history.redo.map(item => clone(item) as SceneHistory["lastCommit"]),
+      lastCommit: clone(history.lastCommit) as SceneHistory["lastCommit"] };
+  } catch (error) {
+    if (error !== nativeCloneRequired) throw error;
+    // 특수 값/복제 불가 값은 기존 native 결과·예외를 유지하며 부분 캐시는 게시하지 않는다.
+    return structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit });
+  }
+  for (const [source, copy] of pending) {
+    if (import.meta.env.MODE === "test") Object.freeze(source);
+    cache.set(source, copy);
+  }
+  immutableClones.set(key, cache);
+  return result;
+}
+
+/** 공개 입력은 예약 때의 중첩 값까지 격리한다(B 리뷰 P2). */
 export function scheduleUndoCheckpoint(sceneId: string, history: SceneHistory, historyRevision: number, receipt: SceneWriteReceipt, keepEmpty = false): void {
+  reserveCheckpoint(sceneId, history, historyRevision, receipt, keepEmpty, false);
+}
+
+/** useSceneHistory 전용: 이미 예약한 항목과 그 안 객체는 변경하지 않고 새 객체로 교체한다. */
+export function scheduleImmutableUndoCheckpoint(sceneId: string, history: SceneHistory, historyRevision: number, receipt: SceneWriteReceipt, keepEmpty = false): void {
+  reserveCheckpoint(sceneId, history, historyRevision, receipt, keepEmpty, true);
+}
+
+function reserveCheckpoint(sceneId: string, history: SceneHistory, historyRevision: number, receipt: SceneWriteReceipt, keepEmpty: boolean, immutable: boolean): void {
   // 빈 기록은 쓰지 않는다 — 부팅 직후의 파생 저장이 빈 기록으로 포인터를 옮기면, 아직 들이지 못한 지난 기록을 잃는다(Codex 5차).
   //  keepEmpty: 사람이 끌기를 버려 기록을 비운 경우 — 이때는 옛 기록을 밀어내야 걷은 단계가 새로 고침 뒤 살아나지 않는다.
   if (!keepEmpty && !history.undo.length && !history.redo.length) return;
   const account = getAccountNamespace();
+  if (cloneAccount !== account) {
+    immutableClones.clear();
+    cloneAccount = account;
+  }
   const key = sceneKey(account, sceneId);
   const reservation: Reservation = {
     account, sceneId, historyRevision, receipt,
     deleteGeneration: generations.get(key) ?? 0, // 부팅 때 그 계정의 세대를 모두 읽어 둔다(readUndoSlots) — 기록에 없는 씬은 0
-    history: structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit }), // 공유 객체는 복제 안에서도 공유(크기 그대로)
+    history: immutable ? cloneImmutableHistory(key, history) : structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit }),
   };
   const lane = lanes.get(key);
   if (lane) lane.next = reservation; // 진행 중이면 대기만 최신으로 바꾼다
@@ -372,6 +431,7 @@ async function write(reservation: Reservation): Promise<void> {
 export function forgetSceneUndo(sceneId: string): void {
   const account = getAccountNamespace();
   const key = sceneKey(account, sceneId);
+  immutableClones.delete(key);
   const generation = (generations.get(key) ?? 0) + 1;
   generations.set(key, generation);
   writePointer(key, null);

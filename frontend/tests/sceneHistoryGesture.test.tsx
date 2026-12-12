@@ -17,11 +17,16 @@ vi.mock("../src/lib/sceneCardLinks", () => ({
   serverCardLinks: () => ({}),
 }));
 const schedule = vi.hoisted(() => vi.fn());
-vi.mock("../src/lib/sceneUndoPersistence", async (original) => ({
-  ...await original<typeof import("../src/lib/sceneUndoPersistence")>(),
-  // 진짜 예약처럼 복제해 넘긴다 — 스택은 예약 뒤에도 그 자리에서 바뀌어, 참조를 들고 있으면 다시 남기지 않아도 시험이 통과한다
-  scheduleUndoCheckpoint: (sceneId: string, history: unknown, ...rest: unknown[]) => schedule(sceneId, structuredClone(history), ...rest),
-}));
+vi.mock("../src/lib/sceneUndoPersistence", async (original) => {
+  const actual = await original<typeof import("../src/lib/sceneUndoPersistence")>();
+  return { ...actual,
+    scheduleImmutableUndoCheckpoint: (...args: Parameters<typeof actual.scheduleImmutableUndoCheckpoint>) => {
+      actual.scheduleImmutableUndoCheckpoint(...args); // 실제 내부 입구의 시험 전용 동결도 거친다.
+      const [sceneId, history, ...rest] = args;
+      schedule(sceneId, structuredClone(history), ...rest); // 가변 스택의 예약 시점 모습으로 기존 기대값을 검사한다.
+    },
+  };
+});
 
 type History = ReturnType<typeof useSceneHistory>;
 let host: HTMLDivElement;
@@ -55,6 +60,7 @@ const frozen = { current: false }; // 씬을 바꾸는 틈(SceneBoard 의 switch
 let receipt: SceneWriteReceipt | undefined;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  receipt = { confirmed: Promise.resolve(true) }; // 모든 묶음 시험이 실제 예약/동결 경계를 지나게 한다.
   localStorage.clear(); sessionStorage.clear(); links.revive.mockClear(); links.remove.mockClear();
   state = { cards: [card("a", 110), card("b", 660)], edges: [], groups: [] };
   saved = [];

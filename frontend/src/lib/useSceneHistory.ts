@@ -22,7 +22,7 @@ import {
   type SceneHistory,
   type SceneSnap,
 } from "./sceneUndoStore";
-import { scheduleUndoCheckpoint, type SceneWriteReceipt } from "./sceneUndoPersistence";
+import { scheduleImmutableUndoCheckpoint, type SceneWriteReceipt } from "./sceneUndoPersistence";
 import { normalizeForUndo } from "./comfyRunState";
 import {
   markCardGenerationsRemoved,
@@ -150,7 +150,7 @@ export function useSceneHistory({
   const checkpoint = (receipt: SceneWriteReceipt | void, keepEmpty = false) => {
     if (!receipt) return;
     if (gestureRef.current) gestureRef.current.receipt = receipt; // 묶음이 끝나며 기록이 또 바뀌면 이 영수증으로 다시 남긴다(endGesture)
-    scheduleUndoCheckpoint(sceneIdRef.current, { undo: undoStackRef.current, redo: redoStackRef.current, lastCommit: lastCommitRef.current },
+    scheduleImmutableUndoCheckpoint(sceneIdRef.current, { undo: undoStackRef.current, redo: redoStackRef.current, lastCommit: lastCommitRef.current },
       localSceneRevision(sceneIdRef.current), receipt, keepEmpty);
   };
 

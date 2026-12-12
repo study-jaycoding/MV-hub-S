@@ -629,13 +629,13 @@ it("U14 fingerprints only the reserved clone after its receipt succeeds", async 
   expect(fingerprint).not.toHaveBeenCalled();
 });
 
-it("U16 reservations preserve card sharing across distinct history entries", async () => {
+it.each(["scheduleUndoCheckpoint", "scheduleImmutableUndoCheckpoint"] as const)("U16 %s preserves card sharing across distinct history entries", async (schedule) => {
   const { persist } = await pageLoad();
   const cards = Array.from({ length: 2000 }, (_, i) => card("shared-" + i, i));
   const first = snap(...cards);
   const second = snap(...cards.map((value, i) => i === 0 ? { ...value, x: 5000 } : value));
   const h = { undo: [first, second], redo: [], lastCommit: snap(...AFTER) };
-  persist.scheduleUndoCheckpoint("s1", h, 1, { confirmed: Promise.resolve(true) });
+  persist[schedule]("s1", h, 1, { confirmed: Promise.resolve(true) });
   await until(() => fake.puts.length === 1);
   const saved = fake.puts[0].history;
   expect(saved.undo[0]).not.toBe(saved.undo[1]);
@@ -645,4 +645,155 @@ it("U16 reservations preserve card sharing across distinct history entries", asy
   expect(persist.logicalSize(saved)).toBe(persist.logicalSize(structuredClone(h)));
   const separate = { ...h, undo: h.undo.map(entry => structuredClone(entry)) };
   expect(persist.logicalSize(separate)).toBeGreaterThan(persist.logicalSize(saved) * 1.9);
+});
+
+describe("U16 internal immutable reservations", () => {
+  it("reuses old snapshots and cards, copies new objects and keeps mutable stacks separate", async () => {
+    const { persist } = await pageLoad();
+    const h = history();
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    const saved = fake.puts[0].history;
+    h.undo.push(snap(h.undo[0].cards[0], { ...h.undo[0].cards[0], id: "new" }));
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 2, OK);
+    await until(() => fake.puts.length === 2);
+    const next = fake.puts[1].history;
+    expect(next.undo).not.toBe(saved.undo);
+    expect(saved.undo).toHaveLength(1);
+    expect(next.undo[0]).toBe(saved.undo[0]);
+    expect(next.lastCommit).toBe(saved.lastCommit);
+    expect(next.undo[1]).not.toBe(h.undo[1]);
+    expect(next.undo[1].cards[0]).toBe(saved.undo[0].cards[0]);
+    expect(next.undo[1].cards[1]).not.toBe(h.undo[1].cards[1]);
+    expect(next).toEqual(structuredClone(h));
+    expect(persist.logicalSize(next)).toBe(persist.logicalSize(structuredClone(h)));
+    expect(Object.isFrozen(h.undo)).toBe(false);
+    expect(Object.isFrozen(h.redo)).toBe(false);
+    expect(Object.isFrozen(h.undo[0])).toBe(true);
+    expect(Object.isFrozen(h.undo[0].cards)).toBe(true);
+    expect(Object.isFrozen(h.undo[0].cards[0])).toBe(true);
+    expect(() => { h.undo[0].cards[0].x = 999; }).toThrow(TypeError);
+  });
+
+  it.each(["scene", "account"])("discards cached copies after %s reset", async (kind) => {
+    const { persist } = await pageLoad();
+    const h = history();
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    const previous = fake.puts[0].history.undo[0];
+    if (kind === "scene") {
+      persist.forgetSceneUndo("s1");
+      await settle();
+    } else {
+      sessionStorage.setItem("ch.accountScope", "other");
+      persist.scheduleImmutableUndoCheckpoint("s1", h, 2, { confirmed: Promise.resolve(false) });
+      await settle();
+      sessionStorage.setItem("ch.accountScope", "");
+    }
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 3, OK);
+    await until(() => fake.puts.length === 2);
+    expect(fake.puts[1].history.undo[0]).not.toBe(previous);
+    expect(fake.puts[1].history.undo[0]).toEqual(previous);
+  });
+
+  it.each(["production", "development"])("does not freeze source objects in %s", async (mode) => {
+    vi.stubEnv("MODE", mode);
+    try {
+      const { persist } = await pageLoad();
+      const h = history();
+      persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+      await until(() => fake.puts.length === 1);
+      expect(Object.isFrozen(h.undo[0])).toBe(false);
+      expect(Object.isFrozen(h.undo[0].cards[0])).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("keeps the same source in two scenes in separate caches", async () => {
+    const { persist } = await pageLoad();
+    vi.spyOn(await import("../src/lib/scenes"), "listPersistedScenes").mockReturnValue([
+      scene(AFTER), scene(AFTER, { id: "s2" }),
+    ] as never);
+    const h = history();
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    persist.scheduleImmutableUndoCheckpoint("s2", h, 1, OK);
+    await until(() => fake.puts.length === 2);
+    expect(fake.puts[0].history.undo[0]).toEqual(fake.puts[1].history.undo[0]);
+    expect(fake.puts[0].history.undo[0]).not.toBe(fake.puts[1].history.undo[0]);
+  });
+
+  it("freezes edges, groups and nested transition data, while undo/redo can still push and pop", async () => {
+    const { persist } = await pageLoad();
+    const entry = { cards: [], edges: [{ id: "e", from: "a", to: "b" }],
+      groups: [{ id: "g", name: "group", members: ["a"] }], removedForward: [{ cardId: "a", genIds: ["g1"] }] };
+    const h = { undo: [entry], redo: [entry], lastCommit: snap(...AFTER) };
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    expect(Object.isFrozen(entry.edges)).toBe(true);
+    expect(Object.isFrozen(entry.edges[0])).toBe(true);
+    expect(Object.isFrozen(entry.groups)).toBe(true);
+    expect(Object.isFrozen(entry.groups[0].members)).toBe(true);
+    expect(Object.isFrozen(entry.removedForward[0].genIds)).toBe(true);
+    h.redo.push(h.undo.pop()!);
+    expect(fake.puts[0].history.undo).toHaveLength(1);
+    expect(fake.puts[0].history.redo).toHaveLength(1);
+    expect(fake.puts[0].history.undo[0]).toBe(fake.puts[0].history.redo[0]);
+  });
+
+  it("calls an accessor once via native cloning and never caches its changing result", async () => {
+    const { persist } = await pageLoad();
+    const read = vi.fn(() => "first");
+    const h = { undo: [snap({ ...card("c1"), get text() { return read(); } })], redo: [], lastCommit: snap(...AFTER) };
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockReturnValue("second");
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 2, OK);
+    await until(() => fake.puts.length === 2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(fake.puts[0].history.undo[0].cards[0].text).toBe("first");
+    expect(fake.puts[1].history.undo[0].cards[0].text).toBe("second");
+  });
+
+  it("preserves cycles, sparse arrays and own __proto__ fields", async () => {
+    const { persist } = await pageLoad();
+    const nested: Record<string, unknown> = JSON.parse('{"__proto__":{"safe":true}}');
+    nested.self = nested;
+    nested.sparse = new Array(3);
+    const h = { undo: [snap({ ...card("c1"), nested, again: nested })], redo: [], lastCommit: snap(...AFTER) };
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    expect(fake.puts[0].history).toEqual(structuredClone(h));
+    expect(persist.logicalSize(fake.puts[0].history)).toBe(persist.logicalSize(structuredClone(h)));
+    expect(Object.isFrozen(nested)).toBe(true);
+  });
+
+  it("freezes plain records restored by structuredClone too", async () => {
+    const { persist } = await pageLoad();
+    const h = structuredClone(history());
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    expect(Object.isFrozen(h.undo[0])).toBe(true);
+    expect(Object.isFrozen(h.undo[0].cards[0])).toBe(true);
+  });
+
+  it("uses native clone for special values without losing cross-container aliases", async () => {
+    const { persist } = await pageLoad();
+    const shared = { label: "same" }, buffer = new ArrayBuffer(8);
+    const rich = { shared, map: new Map([[shared, shared]]), set: new Set([shared]),
+      date: new Date(123), regex: /test/gi, buffer, view: new Uint8Array(buffer) };
+    const h = { undo: [snap({ ...card("c1"), rich })], redo: [], lastCommit: snap(...AFTER) };
+    persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK);
+    await until(() => fake.puts.length === 1);
+    expect(fake.puts[0].history).toEqual(structuredClone(h));
+    expect(persist.logicalSize(fake.puts[0].history)).toBe(persist.logicalSize(structuredClone(h)));
+  });
+
+  it.each([() => {}, Symbol("invalid"), new WeakMap()])("keeps native clone errors: %s", async (invalid) => {
+    const { persist } = await pageLoad();
+    const h = { undo: [snap({ ...card("c1"), invalid })], redo: [], lastCommit: snap(...AFTER) };
+    expect(() => persist.scheduleImmutableUndoCheckpoint("s1", h, 1, OK)).toThrow(expect.objectContaining({ name: "DataCloneError" }));
+    expect(Object.isFrozen(h.undo[0])).toBe(false);
+    await settle();
+    expect(fake.puts).toHaveLength(0);
+  });
 });
