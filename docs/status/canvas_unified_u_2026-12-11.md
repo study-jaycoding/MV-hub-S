@@ -7,6 +7,8 @@ touched_paths:
   - frontend/src/components/scene/SceneBoard.tsx
   - frontend/src/features/canvas/api.ts
   - frontend/src/features/canvas/gpu/GpuBoard.tsx
+  - frontend/src/features/canvas/gpu/GpuMeasure.tsx
+  - frontend/src/features/canvas/gpu/tableMeasure.tsx
   - frontend/src/features/canvas/gpu/gpuRenderer.ts
   - frontend/src/features/canvas/gpu/gpuScene.ts
   - frontend/src/lib/unifiedBoardGeometry.ts
@@ -19,6 +21,7 @@ touched_paths:
   - frontend/tests/unifiedBoardInput.test.tsx
   - frontend/tests/gpuBoardIntegration.test.tsx
   - frontend/tests/gpuBoardFrame.test.tsx
+  - frontend/tests/gpuMeasure.test.tsx
   - frontend/tests/cardAtlas.test.ts
   - docs/CODE_MAP.md
   - docs/README.md
@@ -1253,3 +1256,89 @@ stage/커밋·브라우저·허브 실행 없음. 기존 touched_paths가 모두
 기록 묶음: 이 문서 — `docs(canvas): U10 CPU 추적 판정과 잠금 재검증 인계`.
 
 stage/커밋·브라우저·Vite·허브 실행 없음. touched_paths는 모두 기존 목록 안이고 updated는 2026-12-12다. graft는 앞선 실행 정책 차단을 우회하지 않았다. inventory 대상 변경 없음. 프로젝트 전용 근거는 이 문서에 보존하며 기억/볼트 기록은 없다. 독립 리뷰·실측은 총괄에게 인계한다.
+
+## U11 처음 열기 준비 단축 — 허용 경로 반영·표 측정 경로 추가 대기 (2026-12-12)
+
+시작 HEAD `bd77beb1a`, 작업 트리 깨끗함을 확인했다. U10 리뷰 PASS와 CPU4 잠김 0/12, 표식 끔 11장면 일치는 **총괄 보고**다. 이번 작업은 허용 경로 안의 일반 측정/결과 반영까지 구현했다. 주요 대기인 표 내부 행 전환은 계약 밖 파일이라 수정하지 않았고, 범위 추가를 질문했다. **U11 전체 완료나 10초 목표 통과 판정이 아니다.**
+
+### 준비 시간의 근거
+
+- `openw10_unified_cpu1.json` 네 회차의 preparing→probing은 **24.392·23.200·23.189·24.083초**, probing→gpu는 **4.019·2.539·3.294·2.521초**다. preparing 구간은 숨은 측정과 이후 굽기를 모두 포함하므로 단계 값만으로 두 시간을 정확히 나눌 수는 없다.
+- 실제 mix16은 **표 120장·540행**이다. `GpuMeasure`가 custom 측정을 한 장씩 기다리고, `tableMeasure.tsx`는 각 행의 Range 읽기와 다음 행 배치를 rAF로 나눈다. 60Hz·행당 두 프레임만 가정해도 **18초**의 일정상 비용이다(계산 추정, 실측 CPU 시간이 아님). 일반 카드 4장 묶음만 키워서는 이 대기를 없앨 수 없다.
+- 제공된 U9 비압축 프로파일을 직접 집계했다: idle **17,538.9ms**, program **6,934.6ms**, getError **1,971.7ms**. getError의 호출 사슬은 `ensurePage → tryAllocate → allocate → tick → frame`이다. 단순히 idle 전체가 측정 대기라고 단정하지는 않는다.
+- `SceneBoard`는 preparing에서 미측정 목록이 비어야 GpuBoard를 붙인다. 따라서 아틀라스 굽기는 측정 뒤 시작하고, 모든 화면 대상 그림이 준비되어야 초기 30표본 GPU 검사가 시작한다. `getError`는 텍스처 할당 실패 확인이라 이번 부분 구현에서 없애지 않았다. 초기 GPU 검사·메모리 실패 계약도 유지했다.
+- 기존 DOM 측정 재사용은 reference/head의 같은 지문에서 이미 있다. memo/table/input/output/comfy 등은 줄·행·글자 위치 같은 부가 결과가 필요하므로 높이만 같다는 이유로 숨은 측정을 생략할 수 없다.
+
+### 허용 경로에서 고친 것
+
+1. `GpuMeasure.tsx`: 하나의 판에서는 한 장씩 붙이고, rAF 안에서 배치/읽기/다음 카드 전환을 **4ms 예산**까지 이어 간다. 시간 정밀도가 낮아도 64단위에서 양보한다. 숨은 일반 카드 동시 DOM은 1장이다. 목록 지문·활성 키는 목록이 같으면 다시 계산하지 않는다. GPU-only는 기존 4장/프레임 및 32장 결과 전달 계약을 유지한다.
+2. 한 카드의 동기 DOM 배치/readExtra는 중간에 선점할 수 없다. 따라서 예산은 **단위 사이의 협력적 상한**이며, 한 단위가 이미 4ms를 넘으면 그 단위 직후 멈춘다. 6ms짜리 단위를 같은 프레임에서 연속 실행하지 않는 시험을 넣었다. 최종 부모 렌더 비용까지 절대 4ms 이내라고 주장하지 않는다.
+3. `SceneBoard.tsx`: 중간 32장 결과는 refs에 보존하되 판 모델 재계산은 마지막에 한 번 한다. 크기 사전도 결과 묶음당 한 번 복사한다. 입력으로 preparing이 중단되어도 이미 전달한 32장 묶음의 지문/부가 결과는 재사용한다. 아직 전달하지 않은 최대 31장 결과는 중단 시 다시 잴 수 있으며 기존 계약과 같다.
+4. 씬 교체·목록 갱신·언마운트 때 예약 작업을 취소하고 늦은 결과의 씬/지문 검사는 유지했다. custom 표 측정의 결과 수신은 기다리되 표 내부의 행별 rAF는 그대로다. 저장·편집 이벤트·모드 전환 정책을 바꾸지 않았다.
+
+### 실패 재현·검증
+
+- 새 일반 측정 시험 **2 실패**(`u11-red.log`)를 먼저 재현했다. 400장·단위당 0.5ms 모의 비용에서 매 프레임 4ms 이내, 4장씩 잰 결과와 크기/부가값/0 높이까지 일치하며 60프레임 미만으로 완료한다(기존 100프레임). 한 단위가 6ms면 그 단위만 실행하고 양보한다.
+- 32장 반영마다 모델 부분 빌드를 호출하는 시험 **1 실패**(`u11-progress-red2.log`)를 확인한 뒤 마지막 반영으로 바꿨다. 준비 중 Shift 입력으로 중단·재개해도 처음 32장을 재측정하지 않고 저장 호출 0이다.
+- 추가로 거친 시계에서 64단위 상한·씬 교체 결과 폐기, 30×20 표의 기존 행/Range 측정 결과·한 행 DOM 재사용을 하나의 판에서도 검증했다. **표 속도를 개선했다는 시험은 아니다.**
+- 경계 검사에서 Feature의 react-dom 직접 참조 **1 실패**를 확인했다. 이미 flushSync를 쓰는 SceneBoard가 측정 단위 실행 함수를 전달하도록 고쳤고 최종 경계 검사·전체 시험·빌드를 다시 통과했다.
+- 최종 관련 2파일 **258 통과·0 실패**. 초기 전체 검사도 11,201 통과였고, 마지막 시험 보강/정리 뒤 아래 전체 검사를 다시 했다.
+
+| 최종 검사 | 결과 |
+|---|---|
+| 전체 Vitest(native, cache=false) | 674파일 **11,203 통과·0 실패·11 건너뜀** |
+| build(native, 타입 검사 포함) | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | exit 0 |
+| check_code_map | exit 0, 없는 파일 참조 0·문서에 없는 코드 0 |
+| 범위·줄 끝 | 허용 코드/시험 4파일+이 기록, 새 제품 파일 없음·CR 0·diff --check 통과 |
+
+로그: `gpu-u-tmp/u11-related-final.log`, `u11-full-final.log`, `u11-build-final.log`, `u11-lint-final.log`. TEMP/TMP/TMPDIR는 승인된 tmp 폴더다. 실행 명령은 기존 전체 Vitest/native/cache=false, build/native, lint:architecture, `python tools/check_code_map.py`다.
+
+### 남은 범위·승인 필요 (U11a 제출 당시 기록)
+
+사용자의 **“그 밖의 파일이 필요하면 고치지 말고 먼저 알려라”** 제한에 따라 `frontend/src/features/canvas/gpu/tableMeasure.tsx`를 수정하지 않았다. 이 파일은 현재 `gpu-u-tmp/u6/touched_u.txt`에 없다. 범위 추가 질문은 제출했으나 아직 답을 받지 않았다. 허용되면 표의 행 배치/Range 읽기도 하나의 판 공통 시간 예산으로 이어 처리하고, 기존 GPU-only 표 경로는 유지하는 작업이 필요하다. 그 변경 없이 2,000장·카드 표시 뒤 10초 목표를 달성했다고 주장할 수 없다.
+
+총괄은 경로 추가 여부를 결정한 뒤 같은 openmem 1배 새로 고침 3회와 입력 중단/재개를 잰다. GPU 도착 시각 외에 처음 카드 표시, preparing/probing 길이, 가장 긴 측정 프레임, 표의 행 높이/글자 배치·저장 불변도 비교한다. 측정과 굽기 겹치기·getError 확인 축소는 이번에 하지 않았다.
+
+커밋 묶음(현재 부분 구현): `frontend/src/features/canvas/gpu/GpuMeasure.tsx`, `frontend/src/components/scene/SceneBoard.tsx`, `frontend/tests/gpuMeasure.test.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx` — `perf(canvas): 일반 측정을 프레임 예산으로 묶고 준비 결과 반영 횟수 축소`.
+기록 묶음: 이 문서 — `docs(canvas): U11 준비 병목과 부분 검증 및 표 측정 경로 승인 대기`.
+
+stage/커밋·브라우저·Vite·허브 실행 없음. touched_paths에 이번 두 경로를 추가했고 updated는 2026-12-12다. graft는 앞선 실행 정책 차단을 우회하지 않았다. inventory 대상 변경 없음. 프로젝트 전용 근거는 이 문서에 보존하며 기억/볼트 기록은 없다.
+
+
+### U11b 표 측정 경로 반영 (2026-12-12)
+
+총괄이 `tableMeasure.tsx`와 `tests/sceneTable.test.tsx`를 계약 목록에 추가하고 기존 미커밋 U11 위에서 진행하도록 승인했다. 위 U11a의 승인 대기는 해소됐다. 실제 새 변경은 전자의 구현과 기존 `gpuMeasure.test.tsx` 시험에 모았으며 sceneTable 시험 파일 자체는 고칠 필요가 없었다. stage/커밋하지 않았다.
+
+- `GpuMeasure`의 기존 4ms 예산 큐를 custom 측정에 선택적으로 전달한다. **unified일 때만** 전달하고 GPU-only는 undefined로 옛 rAF 길을 탄다. 새 전역 큐·의존성·렌더 루트는 만들지 않았다.
+- `tableMeasure`는 기존 readRow 순회/Range 읽기/행 높이 계산을 그대로 쓴다. 하나의 판에서는 단어·글자 읽기마다 같은 큐에 다음 단위를 예약하고 행이 끝나면 같은 노드의 다음 행을 즉시 배치한다. 따라서 행당 두 프레임을 강제로 기다리지 않고, 다른 표·일반 카드도 **하나의 공통 4ms 예산**을 쓴다. 시간 정밀도가 낮아도 전체 큐는 64단위에서 양보한다.
+- 단위별 취소 함수를 보존해 씬 교체/입력 중단으로 숨은 측정이 내려가면 예약 작업을 취소한다. 아직 다 읽지 않은 행의 textRuns 롤백과 씬/지문 검사를 유지했다. 준비 중 입력 전환 정책·저장 로직은 수정하지 않았다.
+- 자기 검토: 표의 DOM은 계속 한 행만 유지하고, 정해진 최소 행 높이와 실제 높이의 max, 텍스트 원점/누적 y, 단어가 줄을 넘을 때 글자별 읽기를 바꾸지 않았다. sync 단위 하나와 그에 딸린 React 배치는 선점할 수 없으므로 4ms는 단위 사이의 예산이며 절대 시간 보장은 아니다. 무거운 한 단위가 끝나면 다음 단위를 다음 프레임으로 미룬다.
+
+#### 실패 재현·프레임 계산
+
+120표/540행 + 일반 카드 1,880장 시험을 먼저 추가했다. U11a 상태에서 **1 실패**: 하나의 판 측정이 **1,109프레임**이라 200프레임 미만 조건에 실패했다(`u11b-red.log`). 고친 뒤 더 엄격한 100프레임 미만 조건과 기존 전체 결과 일치를 통과했다.
+
+- 같은 시험에서 GPU-only 옛 4장 길은 **1,550프레임**, U11b 하나의 판은 **90프레임**이다(`u11b-count.log`). 이는 **읽기/배치 조회당 0.05ms 모의 시계, 표 칸마다 한 단어**를 넣은 자동 시험 값이다. 실제 mix16의 모든 종류 DOM 비용을 재현한 실측이 아니다.
+- 계산 추정: 표 칸 수 `30×(3×3+4×4+5×6+6×8)=3,090`, 행 완료 540, 표 진입/완료 240, 일반 카드 1,880 → 약 **5,750단위 / 프레임당 64 = 90프레임**, 60Hz라면 약 **1.5초**. 이 모의 비용에서는 4ms 예산보다 64단위 상한이 먼저 걸린다. 실제 프레임 수는 DOM 배치 비용·문구 길이/줄바꿈·4ms 예산에 따라 늘며, 기존 고정 행 대기 1,080프레임은 제거됐다. 전체 2,000장을 모두 측정한다고 둔 수량 가정이고 실제 측정 대상은 종류/기존 지문에 따라 적을 수 있다.
+- 새 추가 시험은 길게 줄바꿈되는 단어·한글·빈 줄의 Range 결과가 GPU-only와 같음, 최소 행 높이보다 큰 실제 행 높이, 읽는 도중 씬을 바꿨을 때 옛 표의 추가 읽기/결과 전달 0을 확인한다. 기존 U11의 준비 중 Shift 중단·재개 시험도 유지했다.
+
+#### 최종 검사
+
+| 검사 | 결과 |
+|---|---|
+| 관련 4파일(gpuMeasure, sceneTable, boardDraw.table, gpuBoardIntegration) | **347 통과·0 실패** |
+| 전체 Vitest(native/cache=false) | 674파일 **11,205 통과·0 실패·11 건너뜀** |
+| build(native) | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | exit 0 |
+| check_code_map | exit 0, 없는 파일 참조 0·문서에 없는 코드 0 |
+| CR·diff·범위 | 변경 6파일 모두 계약 목록 안·CR 0·diff --check 통과·stage 없음 |
+
+로그는 `gpu-u-tmp/u11b-related-final.log`, `u11b-count.log`, `u11b-full.log`, `u11b-build.log`, `u11b-lint.log`다. TEMP/TMP/TMPDIR는 승인된 tmp 폴더다.
+
+총괄 실측: 같은 openmem 1배 새로 고침 3회에서 처음 카드 표시 이후 GPU까지 **10초 이내**인지 확인한다. 준비 중 Shift/실제 편집 중단·재개, 표 행 높이/한글 줄바꿈, GPU-only 기존 화면도 대조한다. 측정과 굽기 직렬 구조·getError 할당 실패 확인·초기 GPU 검사는 유지했다. 자동 시험을 실제 GPU 도착 시각으로 기록하지 않는다.
+
+U11+U11b 코드/시험 묶음: `frontend/src/features/canvas/gpu/GpuMeasure.tsx`, `frontend/src/features/canvas/gpu/tableMeasure.tsx`, `frontend/src/components/scene/SceneBoard.tsx`, `frontend/tests/gpuMeasure.test.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx` — `perf(canvas): 일반 카드와 표를 공통 프레임 예산으로 측정`.
+기록 묶음: 이 문서 — `docs(canvas): U11 표 측정 대기 제거와 검증 및 실측 인계`.
+
+프로젝트 문서: 근거·검증·인계를 이 절에 보존. 기억/볼트는 프로젝트 종속 내용이므로 추가하지 않았다. 브라우저·Vite·허브 실행 없음. 독립 리뷰·실측은 총괄에게 인계한다.
