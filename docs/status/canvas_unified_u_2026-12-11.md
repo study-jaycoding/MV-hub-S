@@ -3,7 +3,17 @@ owner: vibe-intent
 reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe24d PASS → 후속 수정(8232143e) 재확인 PASS · U4(8d3e7bda) 재확인 PASS · U5 Claude 253fe24d PASS → 낮음 2건 반영(c327b6c6) 재확인 PASS · U6(93b6eb20) PASS → U6b(0d57f3a5) 재확인 PASS · U7(47adae79) PASS(낮음 2) · U7b(89585fc7) PASS · U8(f1f13677) CHANGES → U8b(ac63e4ef) 재확인 PASS(낮음 3) · U9(e3d64882) PASS(낮음 3) · U10(7a6b152a) PASS(낮음 4) · U11(a5fd4c1a) PASS(낮음 3)
 status: 검증 중
 updated: 2026-12-12
-touched_paths: vibe-intent
+touched_paths:
+  - frontend/src/lib/sceneUndoPersistence.ts
+  - frontend/src/components/scene/CanvasList.tsx
+  - frontend/src/components/scene/SceneMinimap.tsx
+  - frontend/src/components/scene/SceneBoard.tsx
+  - frontend/tests/sceneUndoPersistence.test.ts
+  - frontend/tests/canvasList.test.tsx
+  - frontend/tests/sceneMinimapZoom.test.tsx
+  - frontend/tests/gpuBoardIntegration.test.tsx
+  - lane_u14_reply.md
+  - docs/status/canvas_unified_u_2026-12-11.md
 ---
 
 # 하나의 판 U0·U1·U2·U3·U4·U5·U6 — 구현·검증 인계
@@ -1624,3 +1634,12 @@ U11+U11b 코드/시험 묶음: `frontend/src/features/canvas/gpu/GpuMeasure.tsx`
 기존 카드별 빌드 결과의 변경 목록을 renderer/hit/atlas까지 전달했다. 같은 슬롯/계보이면 바뀐 카드만 숫자 버퍼·공간 칸·settled atlas 요청을 갱신한다. 숨긴 카드의 최신 그림·크기·흐림 표식은 유지하고, 순서/용량/요청 ID/세대·배율 불일치는 기존 전체 경로다. 연결 없는 표 내용 변경은 그래프 Map을 재사용한다. SceneBoard의 전체 카드 비교/참조 배열 합치기·React 렌더·draw의 atlas 위치 확인은 남으며 전체 작업의 O(변경 수)를 주장하지 않는다.
 
 새 회귀 시험 9건을 포함해 관련 7파일 555통과, 전체 674파일 11,225통과·11건너뜀·0실패. build/native·lint:architecture·check_code_map exit 0. 구현 전 1장 변경에서 정지 카드 1,999회 읽기 실패를 재현했고 수정 후 0회/전량 버퍼 할당 0을 확인했다. 4배 표 입력 최대 프레임 및 1배 33ms 목표는 총괄 재실측 대기다. stage/커밋·브라우저·허브·Vite 서버 실행 없음. 편집 모드의 저장/계산 경로와 TableCard는 수정하지 않았다.
+
+
+## U14 — 두 판 공통 확정 비용 (2026-12-12)
+
+기준 HEAD 7a7a432c9·시작 변경 0. 설계 확정·원인·파일별 변경·새 시험·보류 이유는 [U14 구현 답변](../../lane_u14_reply.md)에 기록했다. 되돌리기 예약은 예약 당시 history 전체 복제를 유지하고, 저장 영수증 성공 뒤 복제본에서 지문을 계산한다. 실패/대체된 예약의 불필요한 지문 계산을 줄였다. 미니맵은 배치/JSX만 재사용하며 카메라·ref·최신 콜백 감시는 유지한다. 목록은 미리보기 입력, SceneBoard는 카드 구조 지문·미니맵 기하·동일 INPUT 판정을 재사용한다. 두 판 공통 적용이고 저장 결과/형식 변경 없음.
+
+새 시험 5건. 먼저 최적화 시험 3실패를 확인했고 수정 후 통과했다. 추가 통합 시험의 DOM 정상 측정까지 세던 1실패는 실제 미니맵 기하 재사용/폭 갱신 시험으로 바로잡았다(기존 제품 시험 기대 변경 없음). 관련 7파일 438통과, 추가 3파일 74통과(목록 중복 포함), 전체 **674파일 11,230통과·11건너뜀·0실패**. build/native·lint:architecture·check_code_map exit 0, CR 0·diff check 통과. 로그는 gpu-u-tmp/u14-*.log. 코드/시험 8파일과 기록 2파일을 별도 커밋 묶음으로 인계하며 stage/커밋은 하지 않았다.
+
+App 복사와 되돌리기 전체 복제는 저장/예약 보존 계약 때문에 유지했다. SceneToolRail로 추정했던 프로파일 Ip는 실제 connectCards 확정 함수였다. 전체 배열 비교·React 렌더·저장 정규화는 남는다. 즉시 완료 영수증의 지문은 같은 프레임에서 실행될 수 있어 프레임 분리를 주장하지 않는다. 총괄은 두 판 2,000장/16종 1배 drag/connect/cut/resize·4배 표 입력을 각각 5회 이상 재고 54→36ms 및 표 224ms 미만 목표, 목록/지도 표시·Undo/Redo·새로고침 복원을 확인한다. 실측 목표 달성과 독립 리뷰는 대기다. 프로젝트 전용 근거라 기억/볼트에 별도 복사하지 않는다.
