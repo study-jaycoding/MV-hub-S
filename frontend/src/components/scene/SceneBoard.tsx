@@ -4918,14 +4918,16 @@ export function SceneBoard({
     gpuBody: (hit, event) => {
       if (!gpuPositionOnly) return null;
       const card = cardsRef.current.find(card => card.id === hit.id);
-      if (!card || card.kind !== "text") return null;
+      if (!card || (card.kind !== "text" && (card.kind !== "memo" || isLockedNote(card) || !selectedRef.current.has(card.id)))) return null;
       // 복사(오른쪽 아래 24px)·손잡이·스크롤바·이름표와 떨어진 본문만 판정한다(scene.css).
       const p = toCanvas(event.clientX, event.clientY), w = widthOf(card), h = heightOf(card);
       if (p.x < card.x + 8 || p.x > card.x + w - 24 || p.y < card.y + 8 || p.y > card.y + h - 26) return null;
       if ((event.target as Element).closest('button, input, textarea, select, [contenteditable="true"], .scene-port, .scene-resize')) return null;
       const members = groupsRef.current.filter(group => !group.locked && selectedGroupIdsRef.current.has(group.id)).flatMap(group => group.cardIds);
       // 접힌 멤버도 같은 손잡이가 옮긴다. 그림 준비는 실제 보이는 대상만 확인한다.
-      return sceneCardMoveTargets(card.id, selectedRef.current, lockedCardIdsRef.current, members).filter(id => gpuHitIndex.byId.has(id));
+      const targets = sceneCardMoveTargets(card.id, selectedRef.current, lockedCardIdsRef.current, members).filter(id => gpuHitIndex.byId.has(id));
+      // 메모 단독 누름·편집은 그대로, 이미 고른 묶음의 본문 끌기만 GPU로 보낸다.
+      return card.kind === "memo" && targets.length < 2 ? null : targets;
     },
     startBody: (id, event) => {
       onBoardMouseDownCapture(event);

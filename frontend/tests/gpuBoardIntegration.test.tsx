@@ -1700,6 +1700,104 @@ it.each([
   expect(results[1]).toEqual(results[0]);
 });
 
+it.each(["drop", "Escape"])("U17 2차 메모를 잡은 혼합 8장/%s: 범위 선택 뒤 누름부터 새 DOM 0, 그림·저장·Undo/Redo는 DOM과 같다", async ending => {
+  const moving = ["memo", "text", "list", "set", "table", "stroke", "reference", "comfy"].map((kind, i) =>
+    kind === "stroke" ? strokeFromPoints(`m${i}`, [i * 300, 0, i * 300 + 70, 50], 6, "#ffffff")!
+      : { ...textCard(`m${i}`, i * 300, 0), kind });
+  const cards = [...moving, ...Array.from({ length: 6 }, (_, i) => textCard(`near${i}`, 300 + i * 12, 180))];
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+    const x = parseFloat(this.style.left) * .5 || 0, y = parseFloat(this.style.top) * .5 || 0;
+    const w = this.matches(".scene-board") ? 1000 : (parseFloat(this.style.width) || 152) * .5;
+    const h = this.matches(".scene-board") ? 600 : (parseFloat(this.style.height) || 130) * .5;
+    return { x, y, left: x, top: y, right: x + w, bottom: y + h, width: w, height: h, toJSON: noop } as DOMRect;
+  });
+  const results: unknown[] = [];
+  for (const gpu of [false, true]) {
+    localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
+    await show(cards, "u17-memo", { edges: [{ id: "e", from: "m1", to: "m2" }],
+      groups: [{ id: "g", name: "G", cardIds: ["m1", "m2"] }] }); await flush();
+    if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
+    await bodyEvent(board(), "mousedown", { clientX: -10, clientY: -10 });
+    await bodyEvent(window, "mousemove", { clientX: 1200, clientY: 70 });
+    await bodyEvent(window, "mouseup", { clientX: 1200, clientY: 70, buttons: 0 }); await flush();
+    expect(new Set(actionRef.current!.selection().cardIds)).toEqual(new Set(moving.map(card => card.id)));
+    if (gpu) { await atlasReady(); await act(async () => fixture.props!.onHover("m0")); await flush(); expect(domCards()).toBe(1); }
+    const target = host.querySelector<HTMLElement>('[data-id="m0"] .scene-memonode-text')!;
+    const added: string[] = [];
+    const observer = new MutationObserver(records => records.forEach(record => record.addedNodes.forEach(node => {
+      if (!(node instanceof Element)) return;
+      for (const card of [node, ...node.querySelectorAll(".scene-card")]) if (card.matches(".scene-card")) added.push(card.getAttribute("data-id")!);
+    })));
+    observer.observe(board(), { childList: true, subtree: true });
+    onChange.mockClear(); fixture.builds.mockClear(); fixture.uploads.mockClear();
+    await bodyEvent(target, "pointerdown");
+    await bodyEvent(target.isConnected ? target : board(), "mousedown"); await flush();
+    if (gpu) { expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1); expect(domCards()).toBe(0); }
+    for (let step = 1; step <= 30; step++) {
+      await bodyEvent(window, "mousemove", { clientX: 30 + step * 2, clientY: 30 + step }); await flush();
+      if (gpu) { expect(domCards()).toBe(0); expect(fixture.builds).not.toHaveBeenCalled(); expect(fixture.uploads).not.toHaveBeenCalled(); }
+      expect(onChange).not.toHaveBeenCalled();
+    }
+    const lines = gpu ? fixture.props!.geometry!.lines : buildGpuConnections({ curveTolerance: .5,
+      lines: [...host.querySelectorAll<SVGPathElement>("path.scene-edge:not(.scene-edge-hit)")].map(el => ({ d: el.getAttribute("d")!, cls: el.getAttribute("class")! })), dots: [] }).lines;
+    const groups = gpu ? fixture.props!.geometry!.groups : new Map([...host.querySelectorAll<HTMLElement>(".scene-group[data-group-id]")].map(el => [el.dataset.groupId!, {
+      x: parseFloat(el.style.left), y: parseFloat(el.style.top), w: parseFloat(el.style.width), h: parseFloat(el.style.height) }]));
+    if (ending === "Escape") await key("Escape");
+    else { await bodyEvent(board(), "pointerup", { clientX: 90, clientY: 60, buttons: 0 }); await bodyEvent(window, "mouseup", { clientX: 90, clientY: 60, buttons: 0 }); }
+    await flush();
+    observer.disconnect();
+    if (gpu) { expect(domCards()).toBe(0); expect(added).toEqual([]); }
+    expect(onChange).toHaveBeenCalledTimes(ending === "drop" ? 1 : 0);
+    const moved = onChange.mock.calls.at(-1)?.[0], selected = actionRef.current!.selection();
+    if (ending === "drop") {
+      expect(moved.cards[0]).toMatchObject({ x: 110, y: 66 });
+      expect(moved.cards.filter((card: SceneCard) => card.id.startsWith("near"))).toEqual(cards.slice(8));
+      await key("z", { ctrlKey: true }); await flush();
+      expect(onChange.mock.calls.at(-1)![0].cards).toEqual(cards);
+      await key("z", { ctrlKey: true, shiftKey: true }); await flush();
+      expect(onChange.mock.calls.at(-1)![0]).toEqual(moved);
+    }
+    results.push({ saved: onChange.mock.calls, selected, groups, lines: lines.map(line => ({ ...line, id: undefined })) });
+    if (!gpu) { act(() => root.unmount()); root = createRoot(host); }
+  }
+  expect(results[1]).toEqual(results[0]);
+});
+
+it.each(["single", "unselected", "locked", "resize", "editing", "double"])("U17 2차 메모 %s 입력 경계와 두 번 누르기 보존", async route => {
+  localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([{ ...textCard("memo", 0, 0), kind: "memo", ...(route === "locked" ? { locked: true } : {}) }, textCard("a", 300, 0), textCard("b", 600, 0)]); await flush();
+  if (route === "single") { await bodyEvent(host.querySelector<HTMLElement>('[data-id="memo"] .scene-memonode-text')!, "mousedown"); await bodyEvent(window, "mouseup"); }
+  else {
+    await key("a", { ctrlKey: true });
+    if (route === "unselected") { await bodyEvent(host.querySelector<HTMLElement>('[data-id="memo"]')!, "mousedown", { ctrlKey: true }); await bodyEvent(window, "mouseup", { ctrlKey: true }); }
+  }
+  await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
+  await act(async () => fixture.props!.onHover("memo")); await flush();
+  const body = () => host.querySelector<HTMLElement>('[data-id="memo"] .scene-memonode-text')!;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => body() ?? board() });
+  if (route === "editing") { await bodyEvent(body(), "dblclick", { detail: 2 }); await flush(); }
+  const target = route === "resize" ? host.querySelector<HTMLElement>('[data-id="memo"] .scene-resize')!
+    : route === "editing" ? host.querySelector<HTMLElement>(".scene-memonode-edit")! : body();
+  expect(target).not.toBeNull();
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target.isConnected ? target : board(), "mousedown");
+  expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(route === "double" ? 1 : 0);
+  if (route !== "double") expect(target.isConnected).toBe(true);
+  if (route === "double") {
+    // 브라우저의 mouseup/click/dblclick은 releaseTimer보다 먼저 같은 작업에서 전달된다.
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 30, clientY: 30 }));
+      board().dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 30, clientY: 30, detail: 1 }));
+    });
+    await bodyEvent(board(), "pointerdown", { detail: 2 }); await bodyEvent(board(), "mousedown", { detail: 2 });
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 30, clientY: 30 }));
+      for (const type of ["click", "dblclick"]) board().dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 30, clientY: 30, detail: 2 }));
+    }); await flush();
+    expect(host.querySelector(".scene-memonode-edit")).not.toBeNull();
+  } else { await bodyEvent(board(), "pointerup", { buttons: 0 }); await bodyEvent(window, "mouseup", { buttons: 0 }); }
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("GPU 끌기 도중 내용·크기·삭제는 모습에 반영하고 씬 전환 뒤 누름을 남기지 않는다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
   const cards = [{ ...textCard("back", 0, 0), w: 1200, h: 1000 }, ...Array.from({ length: 10 }, (_, i) => textCard(`front${i}`, 200 + i * 20, 200))];
