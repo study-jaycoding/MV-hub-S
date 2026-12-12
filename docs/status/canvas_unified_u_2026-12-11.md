@@ -1751,3 +1751,48 @@ U16 2차 최종 검증: 관련 4파일 **95통과·0실패**. 전체 **674파일
 커밋/독립 리뷰/격리 앱 실측은 미실행이며, Proxy 호환 범위에 대한 총괄 답 전에는 최종 채택을 요청하지 않는다.
 
 **총괄 답(Claude, 2026-12-12):** 내부 입구 계약을 'Proxy 없는 생산 데이터 객체'로 한정한다. 근거: frontend/src 전체에서 `new Proxy`·immer 사용 0건(검색), 내부 입구의 생산 호출자는 useSceneHistory.ts:153 한 곳(React 상태 데이터). 공개 입구는 지금처럼 native 오류·격리를 유지한다. 다른 차이: 캐시가 복제본을 원본 수명만큼 들고 있어 기록 크기만큼 메모리가 더 든다(예전엔 쓰기 뒤 버림) — 리뷰 확인 항목.
+
+
+## U16 3차 — 빈 캐시 첫 확정은 native, 캐시 등록은 idle
+
+기준은 codex/gpu-u16 HEAD 8270d204b, 시작 작업 트리 변경 0. 총괄이 고정한 dev 통합 계약 4db1caa1(작업실 밖 문서는 읽기만)을 확인했다. 결정 ① Proxy 없는 내부 데이터 계약·② 시험 전용 동결을 유지한다. 공개 예약, 저장 형식/영수증/세대/복원/창 인계 규칙과 GPU 입력·DOM 올림은 바꾸지 않았다. 커밋하지 않는다.
+
+### 원인과 판정
+
+- 총괄 판정 실측: 1배 하나의 판 고른 것 끌기에서 33ms 초과 프레임 중앙값 1.5→2.0으로 실패. 최대 멈춤 중앙값은 63→36ms, 초과 프레임 합계는 20→17이었다. 이 사실만으로 33ms 초과 횟수의 원인을 복제라고 단정하지 않는다.
+- 총괄 프로파일: 첫 예약의 native 복제는 5.0–6.0ms, 후보 JS 복제는 9.4–10.7ms. 코드상 원인은 기존 cloneImmutableHistory의 빈 WeakMap에서도 모든 객체를 순회하고 Object.defineProperty로 새 복제본을 만드는 경로다. 첫 확정의 이 추가 비용은 제거할 수 있다.
+
+### 바꾼 것
+
+- sceneUndoPersistence.ts:360 reserveImmutableHistory: 준비된 캐시가 없으면 native structuredClone 한 번으로 예약 사본을 즉시 고정한다. 생산 모드에서 원본 속성 순회가 없는 것을 시험으로 확인했다. 스택은 얕은 배열 사본으로 잡고 snapshot/카드 참조는 승인된 불변 계약 아래 유지한다.
+- :315 cloneImmutableHistory에 이미 만든 native 사본을 원본과 대응시키는 경로를 더했다. idle에서는 그래프를 새로 복제하지 않고 원본→그 예약 사본을 WeakMap에 등록한다. 공유·순환·희소 배열·특수 값의 기존 의미를 유지한다.
+- :370 시험 모드에서는 같은 대응 순회를 즉시 수행해 원본을 얼린다. 공개 캐시 등록은 idle까지 미루며 production/development에는 이 즉시 순회가 없다.
+- :374–390 requestIdleCallback으로 등록한다. 미지원 환경은 rAF 뒤 다음 task로 넘긴다. idle을 기다리는 동안 다음 확정이 오면 그 확정도 native 사본으로 고정하고, 대기 작업은 최신 하나만 유지한다.
+- :375 작업 객체 동일성, :377 계정/삭제 세대를 다시 확인한다. 계정 변경·다른 key 예약(빈 기록을 무시하는 예약도 포함)·forgetSceneUndo(:475)는 미룬 작업을 취소한다. 취소가 늦어 콜백이 실행되더라도 옛 작업이 캐시를 게시하지 못한다.
+- 특수 객체/accessor 등으로 등록할 수 없는 그래프는 빈 맵을 준비 완료로 게시하지 않는다. 계속 native 경로를 쓰며 getter 재호출이나 잘못된 부분 캐시가 없다.
+- 공개 scheduleUndoCheckpoint의 전체 복제와 예약 후 쓰기 규칙은 유지했다. 소스 변경은 sceneUndoPersistence.ts 한 파일이다.
+
+### 따뜻한 예약도 전체 순회하는 이유 — 이번에는 조사만
+
+1. useSceneHistory.ts:251–255는 next를 만들지만 cards는 전달받은 배열을 settleComfyRunning으로 정리할 뿐 항상 통째 복제하지는 않는다. :301–302는 이전 lastCommit(또는 rewind 결과)을 undo에 쌓고 :314–315에서 next를 기준으로 삼아 onChange를 부른다.
+2. App.tsx:3196 → useSceneCoordination.ts:682–683 → scenes.ts:287 writeSceneSnapshot에서 현재 cards/edges/groups 전체를 frozen()으로 복제한다. frozen의 native 복제는 :443–445다. **Ls의 첫 사본이 여기서 생긴다.**
+3. 그 사본이 patchSceneById(:639–671)에 넘어간다. scenes.ts:721의 두 번째 frozen은 저장 큐를 격리하고, updateScene(:690–692)의 반환 목록은 첫 사본인 patch를 그대로 덮어 얹는다. mergePatchedSceneList(:111)는 수정한 활성 씬이면 latest를 반환한다.
+4. useCanvasSession.ts:474–518은 새 source.cards를 화면/ref에 받고, 값이 같아 추가 checkpoint를 생략하더라도 syncCommitBaseline(incoming)을 호출한다. useSceneHistory.ts:125–126에서 lastCommit 참조가 이 새 사본으로 교체된다.
+5. 다음 확정은 이 기준을 기록에 쌓는다. 값이 같아도 원본 객체가 달라 WeakMap의 기존 항목/카드 열쇠와 맞지 않아 다시 순회한다. 이 경로는 코드로 확인했지만, 프로파일 각 회차의 실제 2,000개 객체 동일성까지 실측한 것은 아니다.
+
+판정: 현재 씬 사본을 통한 소유권 격리(C)의 후속 과제다. 복제/반환값/동일성 보존까지 바꾸면 저장 큐와 공개 콜백 계약을 다시 검증해야 하므로 이번에는 수정하지 않았다.
+
+### 시험·자기 검토와 남은 것
+
+새 회귀 시험 10건: 첫 생산 예약 native 1회·원본 속성 순회 0, native 값/공유 크기 일치, test/production 각각 idle 등록 후 사본 재사용, 스택 변경 전 캡처, idle 전 시험 동결, 이전 작업 교체, rAF/task fallback, 계정·삭제·key·빈 key 경계, 등록 불가 그래프의 native 유지.
+먼저 기존 구현에서 5실패를 확인했고, 자기 검토에서 빈 기록 key 변경/등록 불가 그래프 2실패도 재현해 고쳤다. 기존 기대값은 유지했으며 시험의 기본 idle 스케줄러만 모사했다. 관련 4파일 105통과·0실패. 최종 전체/빌드/경계 결과는 아래에 기록한다.
+
+실측은 총괄 담당이다. 첫 확정의 JS 전체 순회를 native 복제로 바꿨다는 것은 자동 시험으로 확인했으나, 1배 33ms 초과 횟수 중앙값 통과를 아직 주장하지 않는다. idle의 최초 대응 순회, 현재 씬 전체 복제, DOM 올림 비용은 남는다. idle이 오래 오지 않으면 그동안 native 예약을 계속 쓴다.
+
+총괄 재측정: 같은 계약/조건으로 첫 고른 것 끌기 예약의 native 시간, idle 대응 등록 구간, 첫 33ms 초과 프레임 수/최대 멈춤 및 반복 후 수치. idle 등록이 새 긴 프레임으로 옮겨 갔는지도 함께 확인한다.
+
+변경 묶음: 코드·시험 = frontend/src/lib/sceneUndoPersistence.ts + frontend/tests/sceneUndoPersistence.test.ts; 기록 = 이 문서. 로그·임시 파일은 새로 저장하지 않고 명령 출력으로 검사 결과를 확인한다.
+프로젝트 문서: 최초 비용과 새 기준 객체의 경로를 이 절에 남긴다. 기억/볼트: 프로젝트 전용 계약이라 복사하지 않는다.
+
+
+U16 3차 최종 자동 검증: 관련 4파일 **105통과·0실패**, 전체 **674파일 11,256통과·11건너뜀·0실패**. build(native/타입 검사 포함), lint:architecture, check_code_map 모두 exit 0. 기존 큰 chunk 경고만 남음. 변경 3파일 CR 0·git diff --check 통과, 새 코드 파일/DB/환경변수 변경 없음, graft 폴더 없음. stage/커밋/격리 앱 실행은 하지 않았다. 최초 비용 경로의 수정과 자동 검증은 끝났으며, 독립 재리뷰·계약 실측 재판정은 총괄에게 인계한다.
