@@ -211,25 +211,48 @@ it("카드 다음 즉시 그룹 누름은 앞 기록을 재사용하지 않고 p
   fire(window, "pointercancel"); expect(calls.cancel).toHaveBeenCalledTimes(1); expect(api.isGpuBody()).toBe(false);
   group.remove();
 });
-it.each([8, 9])("이동 대상 %i장: hover 한 장은 안전하게 내리고, 승격 묶음 전체로 K를 센다", count => {
+it.each([1, 2, 8, 9])("U17 이동 대상 %i장: 새 승격이 필요하면 GPU, 이미 산 한 장이면 DOM", count => {
   const geometry = pileBoxes(count).map((box, i) => ({ ...box, x: i * 300 }));
   act(() => root.render(<Board geometry={geometry} gpuBody movingIds={geometry.map(box => box.id)} />));
   act(() => { api.onAtlasFrame("s", model, () => true); api.hover("a"); }); frame();
   expect(api.ids.size).toBe(1);
   const card = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
   fire(card, "pointerdown");
-  fire(count > 8 ? board() : card, "mousedown");
-  expect(api.ids.size).toBe(count > 8 ? 0 : 1);
-  expect(calls.body).toHaveBeenCalledTimes(count > 8 ? 1 : 0);
+  fire(count > 1 ? board() : card, "mousedown");
+  expect(api.ids.size).toBe(count > 1 ? 0 : 1);
+  expect(calls.body).toHaveBeenCalledTimes(count > 1 ? 1 : 0);
+});
+
+it("U17 두 장 모두 이미 산 카드이면 기존 DOM 경로다", () => {
+  const geometry = pileBoxes(2);
+  act(() => root.render(<Board geometry={geometry} gpuBody movingIds={geometry.map(box => box.id)} />));
+  act(() => { api.onAtlasFrame("s", model, () => true); api.hover("a"); }); frame();
+  expect(api.ids.size).toBe(2);
+  const card = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
+  fire(card, "pointerdown"); fire(card, "mousedown");
+  expect(api.isGpuBody()).toBe(false); expect(api.ids.size).toBe(2);
+  expect(calls.body).not.toHaveBeenCalled();
+});
+
+it.each(["unready", "focus", "composition", "scroll", "popup", "pinned"])("U17 작은 선택도 %s 보호가 있으면 DOM을 유지한다", reason => {
+  const geometry = pileBoxes(2).map((box, i) => ({ ...box, x: i * 300 }));
+  act(() => root.render(<Board geometry={geometry} gpuBody movingIds={geometry.map(box => box.id)}
+    pinned={new Set(reason === "pinned" ? ["a"] : [])} />));
+  act(() => { api.onAtlasFrame("s", model, id => reason !== "unready" || id === "a"); api.hover("a"); }); frame();
+  const card = host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
+  if (reason === "focus") act(() => target().focus());
+  if (reason === "composition") act(() => target().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  if (reason === "scroll") act(() => { card.scrollTop = 10; card.dispatchEvent(new Event("scroll")); });
+  if (reason === "popup") popup = true;
+  fire(card, "pointerdown"); fire(card, "mousedown");
+  expect(api.isGpuBody()).toBe(false); expect(api.ids.has("a")).toBe(true);
+  expect(calls.body).not.toHaveBeenCalled();
 });
 
 it.each([8, 9, 41])("몸통 후보 K 경계 %i: 준비된 큰 연쇄는 누름·지나감·놓기에도 DOM 0", count => {
   act(() => { root.render(<Board geometry={pileBoxes(count)} gpuBody />); });
   act(() => api.onAtlasFrame("s", model, () => true));
   fire(board(), "pointerdown"); fire(board(), "mousedown");
-  if (count === 8) {
-    expect(api.ids.size).toBe(8); expect(calls.body).not.toHaveBeenCalled(); return;
-  }
   expect(api.ids.size).toBe(0); expect(calls.body).toHaveBeenCalledTimes(1); expect(calls.capture).toHaveBeenCalledTimes(1);
   act(() => api.hover("front1")); frame(); expect(api.ids.size).toBe(0);
   fire(board(), "pointerup"); fire(board(), "mouseup"); fire(board(), "click");

@@ -265,7 +265,9 @@ export function useUnifiedBoard(options: Options) {
       && !cardAt(document.activeElement) && s.readyModel === o.model
       && !o.boardRef.current.querySelector('.scene-card [role="dialog"], .scene-card .scene-tagpop, .scene-card .scene-listfloat, .scene-card .scene-textfloat')
       && targets.every(s.ready) && [...mountedRef.current].every(s.ready)
-      && stackRef.current(new Set(targets), hit.id, HOVER_LIMIT).size > HOVER_LIMIT) {
+      // 작은 선택도 누름 순간 새 DOM을 붙여야 하면 GPU 그림으로 움직인다.
+      && (targets.some(id => !mountedRef.current.has(id))
+        || stackRef.current(new Set(targets), hit.id, HOVER_LIMIT).size > HOVER_LIMIT)) {
       s.press.gpuBody = true; s.hover = null; s.popup = null; s.moving = new Set(targets);
       if (mountedRef.current.size) flushSync(reconcile);
     }

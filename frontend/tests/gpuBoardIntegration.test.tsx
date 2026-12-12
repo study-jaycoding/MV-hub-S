@@ -530,11 +530,11 @@ it("범위 선택 직후 새 누름은 미리보기에서 앞으로 온 카드�
   await bodyEvent(board(), "mousedown", { clientX: -10, clientY: -10 });
   await bodyEvent(window, "mousemove", { clientX: 50, clientY: 50 }); await flush();
   await bodyEvent(board(), "pointerdown", { clientX: 125, clientY: 30 });
-  expect(host.querySelector('.scene-card[data-id="a"]')).not.toBeNull();
+  expect(domCards()).toBe(0); // U17: 앞으로 온 차가운 몸통도 새 DOM 없이 잡는다.
   await bodyEvent(board(), "mousedown", { clientX: 125, clientY: 30 });
   await bodyEvent(window, "mouseup", { clientX: 125, clientY: 30, buttons: 0 }); await flush();
   expect(actionRef.current!.selection().cardIds).toEqual(["a"]);
-  expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
+  expect(window.__mvhubUnifiedProbe).toMatchObject({ gpuBody: 1, duplicates: 0 });
 });
 
 it.each(["auto", "manual", "folded", "locked", "edge", "Escape", "blur"])("그룹 %s: 머리/테두리 이동의 좌표·rect·소속은 DOM과 같고 순수 이동 재구성 0", async mode => {
@@ -1349,7 +1349,8 @@ it.each(["Escape", "blur", "resize-blur", "body-wheel", "group-wheel", "body-sto
       : ending === "resize-blur" ? host.querySelector<HTMLElement>('.scene-card[data-id="a"] .scene-resize')!
         : gpu && many ? board() : host.querySelector<HTMLElement>('.scene-card[data-id="a"]')!;
     expect(target).not.toBeNull(); onChange.mockClear();
-    await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+    await bodyEvent(target, "pointerdown");
+    await bodyEvent(target.isConnected ? target : board(), "mousedown"); // GPU 전환으로 내려간 DOM에 다음 사건을 보내지 않는다.
     await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
     if (ending === "Escape") await key("Escape");
     else if (ending.endsWith("blur")) await act(async () => window.dispatchEvent(new Event("blur")));
@@ -1549,7 +1550,7 @@ it.each([false, true])("고른 접힌 그룹 멤버는 준비 검사에서 제�
   expect(results[1]).toEqual(results[0]);
 });
 
-it.each([1, 50].flatMap(count => ["drop", "Escape", "blur", "pointercancel", "next"].map(ending => [count, ending] as const)))("연결선·자동 그룹이 있는 판의 %i ID 이동/%s는 DOM과 같고 단계별 재구성·색인 생성 0", async (count, ending) => {
+it.each([1, 2, 8, 50].flatMap(count => ["drop", "Escape", "blur", "pointercancel", "next"].map(ending => [count, ending] as const)))("연결선·자동 그룹이 있는 판의 %i ID 이동/%s는 DOM과 같고 단계별 재구성·색인 생성 0", async (count, ending) => {
   const moving = Array.from({ length: count }, (_, i) => ({ ...textCard(`move${i}`, i % 10 * 300, Math.floor(i / 10) * 200),
     ...(count === 1 ? { w: 1200, h: 1000 } : {}) }));
   const cards = [...moving, textCard("still", 3400, 0), ...(count === 1 ? Array.from({ length: 9 }, (_, i) => textCard(`front${i}`, 200 + i * 20, 200)) : [])];
@@ -1560,7 +1561,7 @@ it.each([1, 50].flatMap(count => ["drop", "Escape", "blur", "pointercancel", "ne
     localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
     await act(async () => root.render(<SceneBoard scene={{ ...sceneOf(cards, "connected"), edges, groups } as Scene} onChange={onChange} actionRef={actionRef as never} />));
     await flush();
-    if (count === 50) {
+    if (count > 1) {
       await key("a", { ctrlKey: true });
       await bodyEvent(host.querySelector<HTMLElement>('.scene-card[data-id="still"]')!, "mousedown", { ctrlKey: true });
       await bodyEvent(window, "mouseup", { ctrlKey: true });
@@ -1646,20 +1647,32 @@ it.each(["content", "lock", "delete"])("연결된 GPU 끌기 중 외부 %s는 �
   expect(window.__mvhubUnifiedProbe?.duplicates).toBe(0);
 });
 
-it("미리 고른 50장과 정지 카드: DOM과 GPU의 좌표·선택·저장·Undo/Redo가 같다", async () => {
-  const cards = [...Array.from({ length: 50 }, (_, i) => textCard(`move${i}`, i % 10 * 300, Math.floor(i / 10) * 200)), textCard("still", 3400, 0)];
+it.each([
+  ...[2, 8, 50].map(count => ({ count, kind: "text" as SceneCard["kind"] })),
+  ...(["memo", "stroke", "table", "view", "page", "render", "input", "output", "comfy"] as const).map(kind => ({ count: 2, kind })),
+])("U17 미리 고른 $count장/$kind와 정지 카드: DOM과 GPU의 좌표·선택·저장·Undo/Redo가 같다", async ({ count, kind }) => {
+  const cards = [...Array.from({ length: count }, (_, i) => textCard(`move${i}`, i % 10 * 300, Math.floor(i / 10) * 200)), textCard("still", 3400, 0)];
+  cards[1] = kind === "stroke" ? strokeFromPoints("move1", [300, 0, 370, 50], 6, "#ffffff")! : { ...cards[1], kind };
   const results: unknown[] = [];
   for (const gpu of [false, true]) {
     localStorage.setItem("mvhub.canvas.unifiedBoard", gpu ? "1" : "0");
     await show(cards, `fifty-${gpu}`); await flush(); await key("a", { ctrlKey: true });
     const still = host.querySelector<HTMLElement>('[data-id="still"].scene-card')!;
     await bodyEvent(still, "mousedown", { ctrlKey: true }); await bodyEvent(window, "mouseup", { ctrlKey: true });
-    expect(actionRef.current!.selection().cardIds).toHaveLength(50);
-    if (gpu) { await act(async () => saveGpuBoard(true)); await flush(); await atlasReady(); }
+    expect(actionRef.current!.selection().cardIds).toHaveLength(count);
+    if (gpu) {
+      await act(async () => saveGpuBoard(true)); await flush(); await atlasReady();
+      await act(async () => fixture.props!.onHover("move0")); await flush();
+      expect(domCards()).toBe(1);
+      expect(fixture.props!.model.cards.some(card => card.id === "move1")).toBe(true);
+    }
     onChange.mockClear(); fixture.builds.mockClear();
-    const target = gpu ? board() : host.querySelector<HTMLElement>('[data-id="move0"].scene-card')!;
-    await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown"); await flush();
-    if (gpu) { expect(domCards()).toBe(0); expect(fixture.builds).not.toHaveBeenCalled(); }
+    const target = host.querySelector<HTMLElement>('[data-id="move0"].scene-card')!;
+    await bodyEvent(target, "pointerdown"); await bodyEvent(target.isConnected ? target : board(), "mousedown"); await flush();
+    if (gpu) {
+      expect(window.__mvhubUnifiedProbe?.gpuBody).toBe(1);
+      expect(domCards()).toBe(0); expect(fixture.builds).not.toHaveBeenCalled();
+    }
     await bodyEvent(window, "mousemove", { clientX: 80, clientY: 60 }); await flush();
     if (gpu) {
       expect(domCards()).toBe(0); expect(fixture.builds).not.toHaveBeenCalled();
@@ -1677,7 +1690,7 @@ it("미리 고른 50장과 정지 카드: DOM과 GPU의 좌표·선택·저장·
     await bodyEvent(clickTarget, "mousedown", { clientX: 80, clientY: 60, ctrlKey: true });
     await bodyEvent(window, "mouseup", { clientX: 80, clientY: 60, ctrlKey: true, buttons: 0 }); await flush();
     const toggled = actionRef.current!.selection().cardIds;
-    expect(toggled).toHaveLength(49); expect(onChange).toHaveBeenCalledTimes(1);
+    expect(toggled).toHaveLength(count - 1); expect(onChange).toHaveBeenCalledTimes(1);
     await key("z", { ctrlKey: true }); await flush(); const undo = onChange.mock.calls.at(-1)![0];
     await key("z", { ctrlKey: true, shiftKey: true }); await flush(); const redo = onChange.mock.calls.at(-1)![0];
     expect(onChange).toHaveBeenCalledTimes(3);
