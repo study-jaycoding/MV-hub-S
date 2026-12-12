@@ -4,6 +4,9 @@ reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe2
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
+  - frontend/src/lib/sceneUndoPersistence.ts
+  - frontend/src/lib/useSceneHistory.ts
+  - frontend/tests/sceneHistoryGesture.test.tsx
   - frontend/tests/sceneUndoPersistence.test.ts
   - docs/status/canvas_unified_u_2026-12-11.md
 ---
@@ -1695,3 +1698,56 @@ U16 최종 자동 검사: 새 공유 시험 1통과, 전체 **674파일 11,231�
 제품 성능 변경은 합의/실측 대기이며 이번 검증 결과를 성능 목표 통과로 보지 않는다. 이전 작업의 index.lock 권한 거부를 우회/재시도하지 않았고 stage/커밋 없음. 총괄 커밋 묶음:
 - 시험: frontend/tests/sceneUndoPersistence.test.ts — test(canvas): 기록 항목 사이 공유 객체와 보존 크기 계약 검증.
 - 문서: docs/status/canvas_unified_u_2026-12-11.md — docs(canvas): U16 복제 캐시 반례와 DOM 올림 실측·합의 조건 기록.
+
+
+## U16 2차 — 내부 불변 기록의 공유 보존 복제 캐시
+
+총괄의 A·B 승인(공개 예약 보존, 내부 경로만 불변 계약 적용)을 받아 codex/gpu-u16에서 구현했다. 시작 작업 트리는 깨끗했다. U15 코드는 들이지 않았고, 올림 임계값·입력·CSS·현재 씬 저장 경로는 수정하지 않았다. 아래 Proxy 범위 질문은 아직 총괄 응답 대기이며, 구현 후보를 독립 리뷰/채택 완료로 표시하지 않는다.
+
+### A — 내부 입구와 공유 보존
+
+- sceneUndoPersistence.ts:314의 cloneImmutableHistory는 계정+씬마다 WeakMap을 둔다. 새 일반 객체/배열만 복제하고, 옛 snapshot 및 중첩 카드/선/그룹은 동일한 복제본을 재사용한다. 예약 하나의 pending Map은 순환·공유를 보존하고 성공한 그래프만 캐시에 게시한다.
+- undo/redo 스택은 제자리 push/pop 대상(useSceneHistory.ts:229·266·302·432·435·445·447)이므로 매번 새 배열이다. 동일 스택이 undo/redo 양쪽에 쓰이면 그 공유도 보존한다. 항목 내부에서 가변 스택을 가리키는 비정상 그래프는 전체 native 복제로 처리한다.
+- 공개 scheduleUndoCheckpoint(:356)와 창 인계 listener는 native 전체 복제를 유지한다. 새 scheduleImmutableUndoCheckpoint(:361)의 생산 호출자는 useSceneHistory.ts:153 checkpoint 한 곳이다. 영수증·지문·삭제 세대·쓰기 순서·복원 형식은 공통 reserveCheckpoint/drain/write의 기존 규칙을 그대로 쓴다.
+- 계정 변경은 다음 예약에서 관찰해 전체 캐시를 비운다(:370). 실제 계정 전환은 accountScope.ts:41–44 계약상 새로 고침이므로 모듈 캐시도 사라진다. forgetSceneUndo(:434)는 해당 씬 캐시를 즉시 지운다. 씬마다 별도 맵이라 같은 원본을 공유하는 두 씬의 복제본은 분리된다. WeakMap의 키는 원본 객체이며 복제본은 원본을 참조하지 않는다.
+- Map/Set/Date/RegExp/ArrayBuffer/typed array 등 특수 객체, accessor, 함수·Symbol 등 복제 불가 값은 부분 캐시를 버리고 원래 전체 structuredClone으로 처리한다. Map의 키/값·typed array와 buffer 사이 공유, 예외, getter 1회 호출도 유지한다. 특수 객체를 따로 복제해서 바깥 일반 객체와의 공유를 끊지 않는다.
+
+**추가 합의 대기:** 브라우저 표준으로 일반 데이터 객체와 그것을 감싼 Proxy를 판별할 수 없다. 현재 재귀 캐시는 투명 Proxy의 native DataCloneError까지 보장하지 못한다. frontend/src/lib 및 frontend/src/features/canvas의 Proxy 생성 검색에서는 사용처를 찾지 않았지만, 이를 모든 입력에 대한 증명으로 보지 않는다. 내부 입구 계약을 'Proxy 없는 생산 데이터 객체'로 한정해도 되는지 총괄에게 질문했다. 공개 입구의 중첩 격리/clone 오류 계약은 변경하지 않았다. Proxy까지 같은 오류가 필수라면 현재 후보를 그대로 채택하지 않고 복제 방법/절감 범위를 다시 합의해야 한다.
+
+### B — 시험에서 불변 계약 강제
+
+- 캐시에 넣는 원본 항목과 중첩 객체/배열은 import.meta.env.MODE === "test"에서만 깊게 얼린다(sceneUndoPersistence.ts:348). 이미 캐시한 원본은 다시 순회하지 않는다. 스택은 얼리지 않는다. native 전체 복제 fallback은 원본 불변을 가정하지 않아 캐시/동결 대상이 아니다.
+- production/development 모드에서 원본이 얼지 않는 시험, clone으로 복원된 일반 기록도 얼리는 시험, 카드/edges/groups/전이 genIds 안쪽 동결 시험을 추가했다. production 빌드는 조건이 상수 false라 동결 분기가 제거된다.
+- 실제 과거 항목 갱신은 useSceneHistory.ts:294–298의 새 top 객체, :377–427의 새 snapshot/card 배열과 sceneAssetRelink.ts:620–625의 새 history 경로다. 원본 항목 제자리 변경을 새로 허용하지 않았다.
+- sceneHistoryGesture.test.tsx:20–29의 기존 감시 함수를 내부 입구로 옮겨 실제 구현(동결 포함)을 호출한 뒤 예약 시점 복사본을 기존 기대값과 비교한다. :63에서는 기본 가짜 영수증을 제공해 묶음 시험도 동결 경계를 지나게 했다. 영수증 없는 경로의 명시 시험은 유지한다.
+- 기존 중첩 격리 시험과 모든 기존 기대값은 그대로다. 첫 전체 실행 7실패는 감시 대상이 옛 공개 함수였기 때문이었다. 생산 제자리 변경이나 시험의 중첩 변경 때문에 난 실패는 현재 확인되지 않았다. 영수증을 반환하지 않아 내부 입구를 지나지 않는 개별 UI fixture까지 동결 검증했다고 주장하지 않는다.
+
+### C — 현재 씬 복제는 보류
+
+scenes.ts:287의 writeSceneSnapshot 사본과 :721의 writeScenePatch 사본은 계속 분리한다. write 콜백에 노출한 사본 또는 updateScene 반환값을 누가 수정해도 저장 큐로 새지 않는 경계가 필요하다. 내부 undo 불변 계약/시험만으로 이 공개 저장 경계를 증명할 수 없으므로 frozen(:443)과 현재 씬 복제는 건드리지 않았다.
+
+### 시험·자기 검토·인계
+
+새 시험은 공개/내부 각각 2,000장 중 1,999장 공유 및 native logicalSize 일치, 두 번째 예약의 기존 항목/카드 복제본 재사용과 새 카드 격리, 스택 독립, 씬 분리/삭제·계정 변경, test 전용 동결, 순환/희소 배열/__proto__ own property, 특수 객체 공유 및 native 오류를 확인한다. 이 결과는 실측 성능 개선의 증거가 아니라 복제 비용 절감 구조와 결과 보존의 자동 검증이다.
+
+초기 재현: 새 입구가 없을 때 8실패·38통과. 첫 전체 실행은 7실패·11,235통과·11건너뜀(감시 fixture 미연결), 수정 후 전체 674파일 11,245통과·11건너뜀·0실패. 뒤에 보강한 복원 원본 동결 시험을 포함한 최종 결과는 아래에 덧붙인다. 빌드 첫 실행은 배열 복제본 타입 오류 1건으로 실패했고 object 타입으로 바로잡았다.
+
+로그는 요청한 scratchpad/g0/u16_logs의 round2-* 파일에 남겼다. 새 제품/시험 파일은 없으며 코드 맵 변경도 없다. 기존 index.lock 권한 거부를 우회하지 않고 stage/커밋하지 않는다.
+
+총괄 실측:
+1. 같은 2,000장·기록 깊이(1/20/100/200단계)에서 내부 예약의 동기 복제 시간과 할당량. 첫 예약/후속 한 장 이동/Undo·Redo를 분리한다.
+2. 1배 한 장 놓기·고른 8장 놓기·연결·가위의 최대 프레임과 33ms 초과 수. 같은 기록 깊이로 5회 중앙값을 비교한다.
+3. 새로 고침 복원·다른 창 인계·씬 삭제 후 재생성·계정 전환 결과, 동일 슬롯 logicalSize/30MB 예산.
+4. C 비용, IndexedDB 직렬화, 동기 지문, 눌렀을 때 DOM 올림 레이아웃은 남는다. 이 캐시로 모두 없어졌다고 보지 않는다.
+
+프로젝트 문서: 내부 불변 계약·검증·합의 대기 사항을 이 절에 기록한다. 기억/볼트: 프로젝트 전용 계약으로 별도 복사하지 않는다.
+
+
+U16 2차 최종 검증: 관련 4파일 **95통과·0실패**. 전체 **674파일 11,246통과·11건너뜀·0실패**(기준보다 새 시험 15건). build(native/타입 검사), lint:architecture, check_code_map 모두 exit 0. 첫 빌드 타입 오류는 수정됐고 기존 큰 chunk 경고만 남는다. production 산출물의 native-clone 캐시 함수 구간에 Object.freeze가 없는 것도 확인했다. 변경 5파일 CR 0, git diff --check 통과. graft 폴더 없음, DB/환경변수/엔드포인트 변경 없음. 최종 로그는 round2-related-complete.log·round2-full-complete.log·round2-build-final.log·round2-lint.log·round2-code-map.log다.
+
+코드·시험 묶음: frontend/src/lib/sceneUndoPersistence.ts, frontend/src/lib/useSceneHistory.ts, frontend/tests/sceneUndoPersistence.test.ts, frontend/tests/sceneHistoryGesture.test.tsx.
+문서 묶음: docs/status/canvas_unified_u_2026-12-11.md.
+제안 메시지: perf(canvas): 내부 불변 기록의 공유 복제본 재사용 / docs(canvas): U16 2차 검증과 남은 계약 경계 기록.
+커밋/독립 리뷰/격리 앱 실측은 미실행이며, Proxy 호환 범위에 대한 총괄 답 전에는 최종 채택을 요청하지 않는다.
+
+**총괄 답(Claude, 2026-12-12):** 내부 입구 계약을 'Proxy 없는 생산 데이터 객체'로 한정한다. 근거: frontend/src 전체에서 `new Proxy`·immer 사용 0건(검색), 내부 입구의 생산 호출자는 useSceneHistory.ts:153 한 곳(React 상태 데이터). 공개 입구는 지금처럼 native 오류·격리를 유지한다. 다른 차이: 캐시가 복제본을 원본 수명만큼 들고 있어 기록 크기만큼 메모리가 더 든다(예전엔 쓰기 뒤 버림) — 리뷰 확인 항목.
