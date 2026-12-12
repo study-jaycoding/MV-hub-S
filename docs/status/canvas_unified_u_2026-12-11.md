@@ -4,15 +4,7 @@ reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe2
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
-  - frontend/src/lib/sceneUndoPersistence.ts
-  - frontend/src/components/scene/CanvasList.tsx
-  - frontend/src/components/scene/SceneMinimap.tsx
-  - frontend/src/components/scene/SceneBoard.tsx
   - frontend/tests/sceneUndoPersistence.test.ts
-  - frontend/tests/canvasList.test.tsx
-  - frontend/tests/sceneMinimapZoom.test.tsx
-  - frontend/tests/gpuBoardIntegration.test.tsx
-  - lane_u14_reply.md
   - docs/status/canvas_unified_u_2026-12-11.md
 ---
 
@@ -1643,3 +1635,63 @@ U11+U11b 코드/시험 묶음: `frontend/src/features/canvas/gpu/GpuMeasure.tsx`
 새 시험 5건. 먼저 최적화 시험 3실패를 확인했고 수정 후 통과했다. 추가 통합 시험의 DOM 정상 측정까지 세던 1실패는 실제 미니맵 기하 재사용/폭 갱신 시험으로 바로잡았다(기존 제품 시험 기대 변경 없음). 관련 7파일 438통과, 추가 3파일 74통과(목록 중복 포함), 전체 **674파일 11,230통과·11건너뜀·0실패**. build/native·lint:architecture·check_code_map exit 0, CR 0·diff check 통과. 로그는 gpu-u-tmp/u14-*.log. 코드/시험 8파일과 기록 2파일을 별도 커밋 묶음으로 인계하며 stage/커밋은 하지 않았다.
 
 App 복사와 되돌리기 전체 복제는 저장/예약 보존 계약 때문에 유지했다. SceneToolRail로 추정했던 프로파일 Ip는 실제 connectCards 확정 함수였다. 전체 배열 비교·React 렌더·저장 정규화는 남는다. 즉시 완료 영수증의 지문은 같은 프레임에서 실행될 수 있어 프레임 분리를 주장하지 않는다. 총괄은 두 판 2,000장/16종 1배 drag/connect/cut/resize·4배 표 입력을 각각 5회 이상 재고 54→36ms 및 표 224ms 미만 목표, 목록/지도 표시·Undo/Redo·새로고침 복원을 확인한다. 실측 목표 달성과 독립 리뷰는 대기다. 프로젝트 전용 근거라 기억/볼트에 별도 복사하지 않는다.
+
+
+## U16 — 확정 복제·DOM 올림 레이아웃 재검토 (2026-12-12)
+
+기준 HEAD 7aa8e60d9·codex/gpu-u16·시작 변경 0. U15는 이 브랜치에 포함되지 않았다. 총괄 보고: U15의 강제 배치 비용은 메모에서 표의 첫 offsetHeight로 이동했고 1배 10회에서 차이가 없었다. 측정 지연을 확대하지 않는다. 현재는 내부 불변 계약 합의를 요청한 단계이며 성능 개선 완료가 아니다.
+
+### 기록 복제: 실제 변경과 캐시 조건
+
+- sceneUndoPersistence.ts:310–319는 예약마다 undo/redo/lastCommit을 한 번에 structuredClone한다.
+- 실제 스택 제자리 변경: useSceneHistory.ts:229 shift, :266 pop, :294 마지막 항목 교체, :302 push, :432/435·445/447 undo/redo pop/push. 스택 배열은 예약 때 복사해야 한다.
+- 실제 과거 항목 갱신인 useSceneHistory.ts:377–426의 결과/자산/삭제 전파와 sceneAssetRelink.ts:620–625는 새 snapshot/cards/변경 card를 만든다. carryTransition(:194)도 메타가 있으면 새 snapshot을 만든다.
+- 조사한 위 생산 경로에서 이미 쌓인 항목의 중첩 직접 변경은 찾지 못했다. sceneUndoPersistence.test.ts:350 및 :620의 중첩 대입은 **시험이 직접 만든 변경**이며 생산 경로의 동일 대입을 입증하지 않는다.
+- 다만 SceneSnap/SceneHistory는 가변 타입(sceneUndoStore.ts:17–32), save/load는 참조를 보관/반환(:41–57), useSceneHistory는 초기 snapshot과 cards/edges/groups를 공유(:118–145)한다. 외부 경계까지 불변이라고 단정할 수 없다.
+
+**합의 요청:** 공개 scheduleUndoCheckpoint의 전체 복제/중첩 격리 시험은 유지하고, 내부 useSceneHistory에만 불변 항목 계약과 캐시를 적용하는 안을 총괄에게 질문했다. 답 전에는 계약/기존 시험 기대를 바꾸지 않는다. 채택 시 초기/인계·파생 상태·자산 복구·Undo/Redo·scene/account 경계의 독립 리뷰가 필요하다.
+
+**단순 항목 캐시의 반례:** WeakMap(snapshot → structuredClone(snapshot))만으로는 충분하지 않다. 현재 전체 복제는 서로 다른 snapshot이 공유하는 카드도 공유한 채 복제한다. 항목을 따로 복제하면 공유가 끊겨 logicalSize 및 IndexedDB 레코드가 커지고 30MB 한도(:15)에 일찍 닿는다. 새 U16 시험은 2,000장/서로 다른 두 항목에서 정지 카드 1,999개의 공유와 종전 logicalSize를 검증한다. 항목별 독립 복제는 이 사례에서 **1.9배보다 크다**(자동 시험 확인). 내부 캐시도 항목 사이 객체 그래프 공유를 보존해야 한다. 단순 항목 캐시는 채택하지 않는다.
+
+### Ls: 현재 씬 복제
+
+Ls는 scenes.ts:443 frozen이다. writeSceneSnapshot(:287)이 영수증 기대 모습/표 출처를 고정하고, updateScene → writeScenePatch(:721)가 저장 연산 재생 입력을 고정한다. 인자는 현재 cards/edges/groups 또는 patch이며 undo/redo가 아니다. **현재 씬 크기에 비례하며 기록 단계 수에 직접 비례하지 않는다.**
+두 사본을 합치면 write 콜백 또는 updateScene 반환값 수정이 저장 큐로 샐 수 있다. 공개 입력 경계를 유지하는 소유권 설계 없이 동일 객체 캐시로 합치지 않는다. 저장/영수증/복원/창 인계 코드는 변경하지 않는다.
+
+### DOM 올림과 containment
+
+- useUnifiedBoard.ts:19의 HOVER_LIMIT=8. pointerDown(:259–272)은 준비된 올림 연쇄가 **8보다 클 때만** GPU 본체 끌기를 쓴다. 정확히 8장은 통과하지 않는다.
+- SceneBoard.tsx:4880은 GPU 본체 끌기가 아니면 draggingIds를 pinned에 넣는다. useUnifiedBoard.ts:70–108 reconcile은 pinned·초점·조합·팝업·겹침 연쇄를 합쳐 DOM을 붙인다. 선택 8장의 이동 시작에 내용 DOM을 한꺼번에 붙일 수 있다.
+- scene.css:426의 absolute/flex 카드와 :464의 내용 배치가 더러워진 뒤 MemoCard/TableCard의 첫 offsetHeight가 비용을 낸다. CPU 표본만으로 내부 표/글/그림 비용과 판·미니맵·페이지로 퍼진 배치를 나눌 수 없다. DOM 8장이라는 수만으로 28ms 원인을 확정하지 않는다.
+
+[CSSWG 작업 초안 §3.3/3.5](https://drafts.csswg.org/css-contain/#containment-layout)를 확인했다. 카드 paint/content-visibility는 바깥 포트(scene.css:1559–1560), 이름표(:941), 표 8손잡이(:2658–2661)·넘치는 창을 자르거나 건너뛸 위험이 있다. 카드별 layout도 fixed containing block/stacking context를 바꾼다. jsdom으로 결과 동일성을 보장하지 않는다.
+
+**총괄 실측 후보:** .scene-board[data-unified-board] > .scene-canvas { contain: layout; }
+이 층은 이미 absolute/transform/filter로 containing block·stacking context를 만든다(scene.css:121–124). 다만 layout containment는 overflow 전파도 바꾸므로 제품 CSS에 바로 넣지 않고 임시 스타일 A/B 대상으로 둔다. paint/size/style/content-visibility는 함께 켜지 않는다.
+
+총괄이 볼 항목:
+1. 같은 8장/카메라에서 press→첫 프레임의 Layout·UpdateLayoutTree·RecalculateStyles 시간, Layout root/dirty node 수, 강제 배치 스택, DOM 카드 수·전체 노드 수.
+2. 표 8장/메모 8장/글 8장/원래 혼합 8장 비교. 입력·프레임 기록 조건은 유지한다.
+3. 위 한 줄만 켬/끔. 프레임 외에 카드/포트/선/그룹 rect, 표 행 높이·8손잡이·넘치는 창, 미니맵 범위, 휠/스크롤·드롭 좌표 비교. 음수 좌표·스포트라이트·F 보간·줌 포함.
+4. 개선 반복 및 결과 차이 0인 후보만 제품 CSS에 반영한다. 이번에 브라우저/격리 앱은 실행하지 않았다.
+
+### GPU 끌기 대체안 — 구현 전 보고만
+
+기존 8장 초과 길을 준비된 8장 이하 몸체 끌기로 확장할 수 있으나 임계값만 낮추지는 않는다.
+- 클릭은 선택/이동 명령 한 번 및 버튼/링크 활성화 보존. 두 번 누름은 기존 gpuBody가 강제 DOM 부착 후 elementFromPoint로 전달(useUnifiedBoard.ts:313–330)한다. 표 칸·메모·글 캐럿·Comfy 안 편집을 각각 검증해야 한다.
+- HTML5 끌기는 SceneBoard.tsx:5484의 명시적 draggable 관문과 실제 dragstart 대상/시점을 보존해야 한다.
+- 탐색기 끌기는 useSceneCardMove.ts:360–382의 첫 이동 nativeResultDrag.prepare·판 밖 startSceneResultDrag를 그대로 이어야 한다. 대상/수/취소/실패 복귀를 검증한다.
+- 활성 입력/조합/팝업/미준비 그림/포트·손잡이는 기존 DOM 길 유지. 총괄 합의 전에는 올림 임계값/입력 라우팅을 바꾸지 않는다.
+
+### 변경·검증 상태
+
+제품 코드/계약/기존 시험 기대값은 변경하지 않았다. 코드 묶음은 tests/sceneUndoPersistence.test.ts의 공유 보존 회귀 시험 1건, 문서 묶음은 이 절이다. 요청한 u16_logs 폴더 쓰기에 성공했고 로그를 그곳에 기록한다. 최종 검사 결과는 아래에 덧붙인다. 내부 불변 경로의 합의·독립 리뷰와 containment 실측은 미확인이다.
+
+프로젝트 문서: 이 절에 판정·근거·후속 측정 조건을 남긴다. 기억/볼트: 프로젝트 전용 계약이라 복사하지 않는다.
+
+
+U16 최종 자동 검사: 새 공유 시험 1통과, 전체 **674파일 11,231통과·11건너뜀·0실패**. build(native/타입 검사 포함), lint:architecture, check_code_map 모두 exit 0. 기존 큰 chunk 경고만 남음. 변경 파일 CR 0·diff check 통과, 새 코드 파일/DB/환경변수 변경 없음, graft 폴더 없음. 로그는 요청한 scratchpad/g0/u16_logs의 sharing.log·full.log·build.log·lint.log다.
+
+제품 성능 변경은 합의/실측 대기이며 이번 검증 결과를 성능 목표 통과로 보지 않는다. 이전 작업의 index.lock 권한 거부를 우회/재시도하지 않았고 stage/커밋 없음. 총괄 커밋 묶음:
+- 시험: frontend/tests/sceneUndoPersistence.test.ts — test(canvas): 기록 항목 사이 공유 객체와 보존 크기 계약 검증.
+- 문서: docs/status/canvas_unified_u_2026-12-11.md — docs(canvas): U16 복제 캐시 반례와 DOM 올림 실측·합의 조건 기록.
