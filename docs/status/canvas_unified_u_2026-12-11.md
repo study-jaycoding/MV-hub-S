@@ -4,10 +4,9 @@ reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe2
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
-  - frontend/src/lib/sceneUndoPersistence.ts
-  - frontend/src/lib/useSceneHistory.ts
-  - frontend/tests/sceneHistoryGesture.test.tsx
-  - frontend/tests/sceneUndoPersistence.test.ts
+  - frontend/src/lib/useUnifiedBoard.ts
+  - frontend/tests/unifiedBoardInput.test.tsx
+  - frontend/tests/gpuBoardIntegration.test.tsx
   - docs/status/canvas_unified_u_2026-12-11.md
 ---
 
@@ -1796,3 +1795,37 @@ U16 2차 최종 검증: 관련 4파일 **95통과·0실패**. 전체 **674파일
 
 
 U16 3차 최종 자동 검증: 관련 4파일 **105통과·0실패**, 전체 **674파일 11,256통과·11건너뜀·0실패**. build(native/타입 검사 포함), lint:architecture, check_code_map 모두 exit 0. 기존 큰 chunk 경고만 남음. 변경 3파일 CR 0·git diff --check 통과, 새 코드 파일/DB/환경변수 변경 없음, graft 폴더 없음. stage/커밋/격리 앱 실행은 하지 않았다. 최초 비용 경로의 수정과 자동 검증은 끝났으며, 독립 재리뷰·계약 실측 재판정은 총괄에게 인계한다.
+
+
+## U17 — 작은 복수 선택의 누름 순간 DOM 승격 없애기
+
+- 기준: `codex/gpu-u17`, `948eeae51`(dev에서 분기), 시작 시 작업 트리 깨끗함. Claude 총괄 제안을 코드로 확인해 같은 방향으로 확정했다. 구현자는 Codex, 독립 리뷰·격리 실측은 총괄에게 인계한다.
+- 요청 근거는 총괄 프로파일의 4배 8장 선택 누름 303ms 중 MemoCard 높이 읽기 149ms다. 강제 레이아웃을 처음 읽는 곳으로 비용이 옮겨간다는 U15 결과도 총괄 보고다. 이번 세션에서는 브라우저를 열지 않았으며 시간 절감은 아직 실측하지 않았다.
+
+### 설계 확정·변경 근거
+
+1. `useUnifiedBoard.ts:262–271`: 안전 조건을 모두 통과한 이동 후보 중 DOM에 아직 없는 ID가 하나라도 있으면 GPU 몸통 경로로 보낸다. 기존 겹침 연쇄 `> HOVER_LIMIT(8)` 조건도 유지한다. 기존 문턱은 대량 승격 제한이며 작은 선택 전용 이동 계산은 없다. G0 기록의 안전한 글 본문 제한도 유지한다.
+2. 이미 산 한 장만 끌거나 이동 대상 전부가 이미 DOM에 있으면 기존 DOM 경로다(겹침 연쇄가 8을 넘는 기존 예외는 유지). 차가운 글 몸통 한 장도 새 승격이 필요하므로 GPU 경로다. 지나감 상한은 바꾸지 않았다.
+3. `SceneBoard.tsx:4918–4933`: 기존 글 카드 안쪽 몸통에서만 시작하며 단추·입력칸·포트·손잡이 등은 제외한다. 함께 선택된 다른 종류는 기존 `sceneCardMoveTargets`로 이동한다. `GpuBoard.tsx:341–345`의 준비 검사는 몸통과 소유 조각 모두 최신 아틀라스에 있어야 참이다. `targets.every(s.ready)`와 mounted 카드 준비, 초점·조합·스크롤·팝업·pinned 보호는 그대로다. 실행 중 Comfy 등 필수 DOM도 기존 pinned 판단을 따른다.
+4. `useUnifiedBoard.ts:285–296` → `SceneBoard.tsx:4930–4933`의 공통 `onCardBodyDown`을 한 번 호출한다. `useSceneCardMove.ts:172–174,227`의 대상·스냅·예고·확정·취소·저장 경로는 바꾸지 않았다. 다음 mousedown을 기다리는 기존 경로로 새 타이머/프레임 지연은 없다. 선·그룹·선택 표시는 기존 GPU 기하 갱신을 쓴다.
+5. `SceneBoard.tsx:906,4399,4914`의 두 표식/활성 GPU 조건 뒤에서만 새 판단을 쓴다. 표식 끔·GPU만 켬의 진입점·기대값은 그대로다. HTML5/탐색기 끌기 구현도 수정하지 않았으며 관련 native drag 시험을 돌렸다.
+6. 놓는 순간 현재 씬/되돌리기 복제는 이번 제외다. 누름 때 승격 조건과 독립적인 데이터 보존 계약이고, U16에서 따로 검증한 경로를 함께 바꿀 이유가 없다.
+
+### 시험과 자기 검토
+
+- 변경 전 2장·정확히 8장 새 회귀 시험이 실패했고, 이미 산 한 장과 기존 9장 경계는 통과했다. 수정 뒤 1/2/8/9장, 모두 산 2장, 준비 미완료·초점·조합·스크롤·팝업·pinned 보호를 확인했다.
+- 통합 시험을 2/8장으로 넓혀 선·그룹의 예고/확정/취소(Escape·blur·pointercancel·다음 누름), 모델/색인 재생성 0을 편집 모드와 비교했다. hover 1장 → 나머지 차가운 2/8/50장 누름은 DOM 0, GPU 시작 1회다.
+- 글과 새 9종(memo/stroke/table/view/page/render/input/output/comfy)을 각각 2장으로 골라 함께 이동하며 GPU 모델 포함·DOM 0·저장 좌표·선택·Ctrl+Z/Shift+Ctrl+Z 결과가 편집 모드와 같음을 확인했다. 이 통합 시험은 GpuBoard/아틀라스 준비를 모사한다. 실제 그림은 기존 종류별 boardDraw 시험으로 검사하며 실제 WebGL 픽셀·레이아웃 시간 검증은 아니다.
+- 기존 범위 선택 직후 누름 시험은 새 사양에 맞춰 DOM 승격 대신 GPU 시작을 기대하되 대상/선택/중복 0은 유지했다. pointerdown에서 DOM이 내려간 경우 다음 mousedown을 연결 끊긴 옛 노드에 보내던 시험만 판으로 전달하도록 고쳤다. 편집 모드의 결과 기대값은 바꾸지 않았다.
+- 제품 변경은 승격 분기 한 곳뿐이다. 관련 **14파일 553통과·0실패**. 최종 전체·빌드·경계 결과는 아래에 덧붙인다.
+
+### 총괄이 잴 것·남은 위험
+
+- 같은 2,000장/선택 8장 실측을 1배·4배에서 반복: hover DOM 1 → pointerdown DOM 0, gpuBody 1, 누름 프레임/놓친 프레임/최대 간격, 이동 중 sceneBuilds/sceneUploads 0과 선·그룹·선택 테두리 위치. 절감 기대는 총괄 측정의 올림 레이아웃 몫(1배 약30ms/4배 약149ms)을 피하는 것이며 전체 구간이 그만큼 줄어든다는 보장은 아니다.
+- 산 한 장 클릭/끌기, 차가운 글 클릭/두 번 눌러 편집, 메모·표에서 직접 누르기, 외부 HTML5/탐색기 끌기와 놓은 뒤 GPU 그림이 유지되는지 확인한다. 메모·표 직접 누름은 기존 DOM 길이므로 해당 시작점의 승격 비용은 남는다.
+- 준비 안 된 카드·활성 입력·팝업이 있는 경우에는 안전상 DOM 승격이 남는다. 놓는 순간 복제 비용도 남는다. stage/커밋·격리 앱 실행 없음.
+- 프로젝트 문서: 이 절에 근거·변경 범위·시험과 실측 목록을 보존한다. 기억/볼트: 프로젝트 전용 계약이므로 복사하지 않는다.
+
+U17 최종 자동 검증: 관련 **14파일 553통과·0실패**, 전체 **674파일 11,286통과·11건너뜀·0실패**. `npm.cmd run build -- --configLoader native`(타입 검사 포함), `npm.cmd run lint:architecture`, `python tools/check_code_map.py` 모두 exit 0. 기존 큰 chunk 경고 및 전체 시험의 jsdom 미구현/의도한 오류 출력은 있었으나 실패 시험은 없다. 변경 4파일 CR 0, `git diff --check` 통과. 새 파일·DB·환경변수·백그라운드 작업 변경 없음, graft 폴더 없음. 독립 리뷰·실측 통과는 아직 주장하지 않는다.
+
+커밋 인계: 코드·시험 = `frontend/src/lib/useUnifiedBoard.ts`, `frontend/tests/unifiedBoardInput.test.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx` — “하나의 판 작은 선택 끌기의 누름 순간 DOM 승격 방지”. 기록 = 이 문서 — “U17 승격 조건과 자동 검증·실측 인계 기록”. 기존 Git index 권한 제약에 따라 stage/커밋은 시도하지 않았다.
