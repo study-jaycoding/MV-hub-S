@@ -4,8 +4,7 @@ reviewer: U1 Claude 635825a8 PASS · U2 Claude d799a4d7 PASS · U3 Claude 253fe2
 status: 검증 중
 updated: 2026-12-12
 touched_paths:
-  - frontend/src/lib/useUnifiedBoard.ts
-  - frontend/tests/unifiedBoardInput.test.tsx
+  - frontend/src/components/scene/SceneBoard.tsx
   - frontend/tests/gpuBoardIntegration.test.tsx
   - docs/status/canvas_unified_u_2026-12-11.md
 ---
@@ -1799,6 +1798,8 @@ U16 3차 최종 자동 검증: 관련 4파일 **105통과·0실패**, 전체 **6
 
 ## U17 — 작은 복수 선택의 누름 순간 DOM 승격 없애기
 
+**후속 실측 정정:** 1차는 글 몸통으로 시작하는 시험만 통과했으며, 실제 MEM0113에서 시작한 8장 끌기에는 닿지 않았다. 해당 실측에서는 효과 없음. 아래 「U17 2차」가 최신 구현·검증 범위다.
+
 - 기준: `codex/gpu-u17`, `948eeae51`(dev에서 분기), 시작 시 작업 트리 깨끗함. Claude 총괄 제안을 코드로 확인해 같은 방향으로 확정했다. 구현자는 Codex, 독립 리뷰·격리 실측은 총괄에게 인계한다.
 - 요청 근거는 총괄 프로파일의 4배 8장 선택 누름 303ms 중 MemoCard 높이 읽기 149ms다. 강제 레이아웃을 처음 읽는 곳으로 비용이 옮겨간다는 U15 결과도 총괄 보고다. 이번 세션에서는 브라우저를 열지 않았으며 시간 절감은 아직 실측하지 않았다.
 
@@ -1829,3 +1830,42 @@ U16 3차 최종 자동 검증: 관련 4파일 **105통과·0실패**, 전체 **6
 U17 최종 자동 검증: 관련 **14파일 553통과·0실패**, 전체 **674파일 11,286통과·11건너뜀·0실패**. `npm.cmd run build -- --configLoader native`(타입 검사 포함), `npm.cmd run lint:architecture`, `python tools/check_code_map.py` 모두 exit 0. 기존 큰 chunk 경고 및 전체 시험의 jsdom 미구현/의도한 오류 출력은 있었으나 실패 시험은 없다. 변경 4파일 CR 0, `git diff --check` 통과. 새 파일·DB·환경변수·백그라운드 작업 변경 없음, graft 폴더 없음. 독립 리뷰·실측 통과는 아직 주장하지 않는다.
 
 커밋 인계: 코드·시험 = `frontend/src/lib/useUnifiedBoard.ts`, `frontend/tests/unifiedBoardInput.test.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx` — “하나의 판 작은 선택 끌기의 누름 순간 DOM 승격 방지”. 기록 = 이 문서 — “U17 승격 조건과 자동 검증·실측 인계 기록”. 기존 Git index 권한 제약에 따라 stage/커밋은 시도하지 않았다.
+
+
+## U17 2차 — 메모에서 시작하는 선택 묶음의 진입점 수정
+
+기준 `codex/gpu-u17` / `2f921d745`(1차 코드 a0bca159 + 기록), 시작 작업 트리 깨끗함. 총괄 제안의 방향대로 기존 GPU 이동 경로에 실측 진입점을 연결한다. 별도 이동·저장 알고리즘은 만들지 않는다.
+
+### 1차 실측 실패와 원인
+
+- 총괄 10회 실측: 4배 선택 끌기 최대 간격 중앙값 269→268ms, 놓친 프레임 88.5→89.5. 1배 35→36ms, 놓친 1→1. 기준·후보 모두 gpuBody=0이다. 따라서 1차의 레이아웃 절감 예상은 이 실측 조작에 적용되지 않았다.
+- `SceneBoard.tsx:4918–4921`의 gpuBody는 원래 `card.kind !== "text"`이면 null이었다. 총괄이 잡은 MEM0113은 memo이므로 `useUnifiedBoard.ts:262`의 targets가 null이다. **1차가 바꾼 마지막 조건에 도달하기 전에 거절된다.** 준비/초점 등의 다른 조건을 원인으로 추정할 필요가 없다. 1차의 새 9종 시험은 모두 글을 잡고 그 종류를 함께 옮겨 이 누락을 잡지 못했다.
+- 그룹 머리/테두리가 아닌 메모 본문은 `useUnifiedBoard.ts:232`의 group 분기로 가지 않는다. 일반 DOM mousedown → `SceneBoard.tsx:3728–3731` → `onCardBodyDown(:3591)` → `useSceneCardMove.ts:227,235`의 실제 대상 계산으로 간다. liveTargets는 전체 보드 이동/그룹 판단용이며 GPU 승격 경로를 선택하는 값이 아니다.
+- 첫 이동 `useSceneCardMove.ts:370`이 setDraggingIds(targetIds)를 호출한다. gpuBodyMoveRef가 false라 `SceneBoard.tsx:4880`에서 8개가 unifiedPinned에 들어가고, `useUnifiedBoard.ts:73–97` reconcile → `unifiedBoardStore.ts:43–64` stack이 앞쪽 겹침 연쇄를 추가한다. hover의 8장 상한은 필수 유지 reasons에는 적용되지 않는다. 이 때문에 총괄에서 14장까지 늘어난 경로가 설명된다. **14라는 수 자체는 총괄 실측이며, 이 세션에서 해당 장면의 연쇄를 재측정하지 않았다.**
+- 제공된 d17b_repoU17_unified_cpu4/result.json을 읽어 두 회차의 MEM0113 1→14→1→0, info의 boxCards=8/moved=8/allMoved=true/undoBack=true를 직접 확인했다. DOM ID는 12개까지만 남아 정확한 14개 구성은 이 자료로 복원할 수 없다. GpuBoard.tsx:791의 gpuMoves는 바뀐 GPU 위치 수를 세므로 DOM으로 끌어도 증가한다. GPU 몸통 진입의 증거는 gpuBody다.
+- MemoCard.tsx:17–20 → useSceneCardMeasure.ts:13은 마운트 layoutEffect에서 offsetHeight를 읽는다. 총괄 프로파일의 139ms가 여기 잡혔지만 실제 부담은 추가 DOM의 배치다. 측정 시점만 옮기는 U15 방법은 반복하지 않는다.
+- 걸음마다 useSceneCardMove.ts:421의 previewMove가 공통 예고 좌표를 갱신한다. 하나의 판은 SceneBoard.tsx:3386에서 DOM 내부 그림 동결(moveDraw)을 만들지 않고, :5011의 inner는 최신 card다. 따라서 유지 중인 카드들의 React 렌더와 :5033–5038의 위치 스타일 변경이 반복된다. GPU 기하/공통 계산도 같이 남는다. **4배 67–85ms(1배 환산 약18ms)의 정확한 자기 시간 분해는 이번 자료만으로 확정할 수 없으며, 전부 DOM 비용이라고 단정하지 않는다.**
+
+### 확정 설계·고친 것
+
+- 제품 수정은 `SceneBoard.tsx:4921,4928–4930`뿐이다. 기존 text 몸통에 더해, 이미 선택된 잠기지 않은 memo이고 실제 보이는 이동 대상이 2개 이상이면 같은 GPU 몸통 후보를 반환한다. 본문 안쪽 좌표 제한, input/textarea/contenteditable/포트/손잡이 제외, 준비·pinned·초점·조합·스크롤·팝업 보호는 유지한다.
+- 메모 단독 누름/선택 밖 누름은 기존 DOM 경로다. 다른 종류의 행·칸·단추를 보편적인 몸통으로 간주하지 않는다. 이번 실측에서 확인된 메모 본문 진입점만 넓혀 다른 종류의 자체 입력 동작을 가로채지 않는다.
+- 1차 useUnifiedBoard 조건은 유지한다. 실제로 후보가 공급되면 새 승격 필요 여부를 판단하는 올바른 조건이며, 2차는 그 앞의 종류 제한을 고친다.
+- 시작은 기존 startBody(:4932–4935) → onCardBodyDown → 공통 이동 훅이다. gpuBodyMoveRef가 true가 되어 draggingIds를 pinned로 추가하지 않으므로 선택 묶음을 DOM에 붙이지 않는다. 이동은 기존 GPU 위치·선·그룹/선택 표시를 쓰고, 예고 중 문서 저장은 0, 놓기에서 공통 handle.finish로 확정한다. 스냅/안내 계산이나 저장·되돌리기 코드는 수정하지 않는다.
+- gpuPositionOnly 조건이 맨 앞에 남아 표식 끔/GPU만 켠 판은 기존 경로다. 현재 씬 복제·되돌리기 예약 등 놓는 순간 비용은 이번 범위 밖이다.
+
+### 시험·자기 검토
+
+- 새 2건: 실제 범위 선택으로 혼합 8장을 고르고, DOM에 올라온 메모 본문을 잡아 30번 이동 후 drop/Escape. 주변 카드 6장도 둔다. 변경 전 gpuBody=0으로 두 건 실패, 변경 후 통과.
+- 시작부터 놓기까지 매 걸음 DOM 0, MutationObserver로 새 카드 부착 0, 모델 재구성/업로드 호출 0, 이동 중 저장 0을 검사한다. 편집 모드와 예고 선·그룹 상자/선택·확정 좌표·정지 카드·저장·Undo/Redo 결과를 비교한다. 이 시험의 총 14장 배치는 실측 장면 복제본은 아니며, 원래의 정확한 14장 연쇄 재현이라고 주장하지 않는다.
+- 추가 6건: 메모 single/unselected/locked/resize/editing 경로는 DOM 유지, 복수 선택의 첫 클릭 후 두 번 눌러 편집 가능. click/dblclick은 브라우저처럼 releaseTimer 이전 같은 작업에서 전달한다. 실제 브라우저의 dblclick 생성·좌표별 입력은 총괄 확인 대상이다.
+- 관련 8파일 **550통과·0실패**. GpuBoard/아틀라스 준비는 통합 시험에서 모사하므로 WebGL 실측/픽셀 결과나 139ms 절감으로 해석하지 않는다. 편집 모드의 기존 기대값은 바꾸지 않았다.
+
+### 총괄 인계·남은 것
+
+같은 진단에서 MEM0113을 잡았을 때 gpuBody 1, 누름 직후 DOM 1→0, 이동 내내 새 DOM 승격 0, sceneBuilds/sceneUploads 0인지 먼저 확인한다. 그 뒤 1배/4배 10회 최대 간격·놓친 수·누름/이동/놓음 구간을 비교한다. 선·그룹·선택 테두리·안내 표시, 놓은 뒤 그림, 메모 클릭/두 번 눌러 편집·손잡이·활성 입력·HTML5/탐색기 끌기도 확인한다. 보호 조건이 활성인 경우는 기존 DOM 경로이므로 비용이 남을 수 있다.
+
+코드·시험 묶음: `frontend/src/components/scene/SceneBoard.tsx`, `frontend/tests/gpuBoardIntegration.test.tsx` — “선택된 메모 묶음 끌기를 기존 GPU 몸통 경로에 연결”. 기록 묶음: 이 문서 — “U17 1차 실측 실패와 메모 진입점 수정 검증 기록”. Git 메타데이터 쓰기 권한 제약으로 stage/커밋은 총괄에게 인계한다.
+프로젝트 문서: 1차의 잘못된 실측 적용 가정과 수정 근거를 이 절에 보존한다. 기억/볼트: 프로젝트 전용 내용이라 복사하지 않는다.
+
+U17 2차 최종 자동 검증: 관련 **8파일 550통과·0실패**, 전체 **674파일 11,294통과·11건너뜀·0실패**. build(native/타입 검사 포함)·lint:architecture·check_code_map exit 0. 기존 큰 chunk 경고와 jsdom 미구현/의도한 오류 출력 외 실패 없음. 변경 3파일 CR 0·git diff --check 통과. 새 코드 파일/DB/환경변수 변경 없음, graft 폴더 없음. stage/커밋·브라우저/격리 앱 실행 없음. 독립 리뷰와 실제 개선 판정은 총괄에게 인계한다.
