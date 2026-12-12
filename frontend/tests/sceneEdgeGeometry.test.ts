@@ -262,6 +262,18 @@ it("실제 SceneBoard는 선택만 바꾸면 일반선 기하를 재계산하지
   }
 });
 
+it("U18 2차: 동일 연결의 입력 수는 위치 preview마다 다시 세지 않고 연결 변경 때 갱신한다", () => {
+  const key = vi.fn(() => "");
+  const edge = { id: "e", from: "a", to: "b", get comfyInput() { return key(); } };
+  const input = { ...inputFor([card("a", "text", 0, 0, 100, 100), card("b", "text", 400, 0, 100, 100)], [edge]), cacheKey: {} };
+  let geometry = buildEdgeGeometry(input);
+  key.mockClear();
+  for (let n = 0; n < 30; n++) geometry = buildEdgeGeometry(input, geometry);
+  expect(key).not.toHaveBeenCalled();
+  buildEdgeGeometry({ ...input, edges: [...input.edges] }, geometry);
+  expect(key).toHaveBeenCalled();
+});
+
 it("multimodal_role_edges_keep_fixed_geometry_when_option_becomes_inactive", () => {
   const f = dynamicFixture();
   f.card.w = 220; f.card.h = 160; f.ref.w = 100; f.ref.h = 100;

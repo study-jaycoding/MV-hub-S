@@ -33,7 +33,7 @@ const loafSupported = () => typeof PerformanceObserver !== "undefined" && !!Perf
 export type { CameraSource } from "./gpuMode";
 
 export interface GpuBoardProps {
-  moveDrawing?: MovePreviewSource<{ positions: NonNullable<GpuBoardProps["positions"]>; geometry: NonNullable<GpuBoardProps["geometry"]> }>;
+  moveDrawing?: MovePreviewSource<{ changedPositions?: NonNullable<GpuBoardProps["positions"]>; positions: NonNullable<GpuBoardProps["positions"]>; geometry: NonNullable<GpuBoardProps["geometry"]> }>;
   contentOffset?: import("../../../lib/sceneViewport").SceneContentOffset;
   resultExportIds?: ReadonlySet<string>;
   erasedIds?: ReadonlySet<string>;
@@ -783,10 +783,10 @@ export function GpuBoard(props: GpuBoardProps) {
   }, [props.erasedIds]);
 
   useLayoutEffect(() => {
-    const update = () => {
+    const update = (notification = false) => {
       const s = st.current;
       const display = props.moveDrawing?.getSnapshot();
-      const positions = display?.positions ?? props.positions, geometry = display?.geometry ?? props.geometry;
+      const positions = (notification ? display?.changedPositions ?? display?.positions : display?.positions) ?? props.positions, geometry = display?.geometry ?? props.geometry;
       if (s.hit) updateHitIndex(s.hit, props.unified ? hitPositionChanges(s.hit, positions) : props.model.cards.map(base => {
         const point = positions?.get(base.id);
         return point ? { ...base, ...point, hitExtras: base.hitExtras?.map(extra => ({ ...extra,
@@ -807,7 +807,7 @@ export function GpuBoard(props: GpuBoardProps) {
       if (changed || groups) { s.geometryPending = true; scheduleGeometryAtlas(); }
     };
     update();
-    return props.moveDrawing?.subscribe(update);
+    return props.moveDrawing?.subscribe(() => update(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.model, props.positions, props.geometry, props.moveDrawing]);
 

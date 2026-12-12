@@ -518,8 +518,8 @@ export function useSceneViewport<O = string>({
   );
 
   // 상대 끌기 거리는 DOM과 같이 목표 카메라로 잰다. F의 표시 이동은 포인터 이동이 아니다.
-  const toMoveCanvas = useCallback((clientX: number, clientY: number) => {
-    const viewport = scrollRef.current!.getBoundingClientRect();
+  const toMoveCanvas = useCallback((clientX: number, clientY: number, cachedRect?: DOMRect) => {
+    const viewport = cachedRect ?? scrollRef.current!.getBoundingClientRect();
     return clientToScenePoint(clientX, clientY, viewport.left, viewport.top, getCamera());
   }, [getCamera]);
 

@@ -1,4 +1,4 @@
-import type { MovePreview } from "../features/canvas/api";
+import { captureMoveViewport, type MovePreview } from "../features/canvas/api";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { immovableSceneCardIds } from "./sceneGroupSelection";
 import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction } from "react";
@@ -153,7 +153,7 @@ interface UseSceneCardMoveOptions {
   groupFrames: () => GroupFrame[];
   zoomRef: MutableRefObject<number>;
   /** 화면 좌표 → 캔버스 좌표(지금의 팬·줌으로). 끈 거리는 캔버스 좌표로 잰다. */
-  toCanvas: (clientX: number, clientY: number) => { x: number; y: number };
+  toCanvas: (clientX: number, clientY: number, cachedRect?: DOMRect) => { x: number; y: number };
   scrollRef: MutableRefObject<HTMLDivElement | null>;
   setSelected: Dispatch<SetStateAction<Set<string>>>;
   setDraggingIds: Dispatch<SetStateAction<readonly string[]>>;
@@ -285,6 +285,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       current.cardsRef.current.every((card) => !!origins[card.id]) &&
       current.groupsRef.current.every((group) => !group.rect || movingRects.has(group.id));
     preview = wholeBoard ? undefined : current.getMovePreview?.();
+    const viewport = preview && current.scrollRef.current ? captureMoveViewport(current.scrollRef.current, () => optionsRef.current.zoomRef.current) : undefined;
     let want = { x: 0, y: 0 }; // 보여야 할 이동량(격자에 맞춘 값)
     let rawWant = { x: 0, y: 0 }; // 그 값을 낳은 마우스 이동량 — 좌표에 넣을 때 그대로 쓴다
     let shown = { x: 0, y: 0 }; // 지금 화면의 좌표(커밋된 상태)에 들어 있는 이동량 — 커밋 때만 다시 읽는다
@@ -378,7 +379,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       }
       moved = true;
       latest.scrollRef.current?.classList.add("dragging");
-      const box = latest.scrollRef.current?.getBoundingClientRect();
+      const box = viewport?.read() ?? latest.scrollRef.current?.getBoundingClientRect();
       if (resultDrag && box && (moveEvent.clientX < box.left - 12 || moveEvent.clientX > box.right + 12
         || moveEvent.clientY < box.top - 12 || moveEvent.clientY > box.bottom + 12)) {
         exporting = true;
@@ -403,7 +404,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
         };
       }
 
-      const point = latest.toCanvas(moveEvent.clientX, moveEvent.clientY);
+      const point = latest.toCanvas(moveEvent.clientX, moveEvent.clientY, viewport?.read());
       lastMove = moveEvent; lastPoint = point;
       const dragged = { x: point.x - startCanvas.x, y: point.y - startCanvas.y };
       if (wholeBoard) {
@@ -467,6 +468,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
       latest.setDraggingIds([]);
       latest.setMoveOrigins(null); // 놓을 때의 좌표 확정과 같은 커밋에서 바깥 틀이 left/top 으로 돌아온다
       if (ejected.size && !preview) latest.setEjectedIds(new Set());
+      viewport?.dispose();
       if (latest.layerMoveRef.current === previewLayer) latest.layerMoveRef.current = null;
       if (wholeBoard) {
         closing = true;
@@ -480,7 +482,7 @@ export function useSceneCardMove(options: UseSceneCardMoveOptions) {
 
     const up = () => {
       if (current.contentOffset && lastMove) {
-        const point = optionsRef.current.toCanvas(lastMove.clientX, lastMove.clientY);
+        const point = optionsRef.current.toCanvas(lastMove.clientX, lastMove.clientY, viewport?.read());
         if (point.x !== lastPoint.x || point.y !== lastPoint.y) move(lastMove);
       }
       cleanupDrag(true);

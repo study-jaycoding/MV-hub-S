@@ -1780,6 +1780,7 @@ export interface EdgeGeometry {
 }
 
 const geometryInputs = new WeakMap<EdgeGeometry, EdgeGeometryInput>();
+const geometryBoundCounts = new WeakMap<EdgeGeometry, Map<string, number>>();
 export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeometry): EdgeGeometry {
   const before = previous && geometryInputs.get(previous);
   const reuse = !!input.cacheKey && before?.cacheKey === input.cacheKey;
@@ -1792,8 +1793,9 @@ export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeome
   const transform = input.transformPoint ?? ((_card, point) => point);
   const { cardsById, cardSize, laneDelta, edgeRoles, inEdges, inEdgesLaned, outEdges, portGap = 24 } = input;
   const edges: EdgeGeometryLine[] = [];
-  const boundCounts = new Map<string, number>();
-  for (const edge of input.edges) {
+  const cachedCounts = reuse && before.edges === input.edges && before.edgeRoles === input.edgeRoles ? geometryBoundCounts.get(previous!) : undefined;
+  const boundCounts = cachedCounts ?? new Map<string, number>();
+  if (!cachedCounts) for (const edge of input.edges) {
     const key = JSON.stringify([edge.to, edgeRoles.get(edge.id) === "set" ? COMFY_SET_PLACEHOLDER : edge.comfyInput ?? ""]);
     boundCounts.set(key, (boundCounts.get(key) || 0) + 1);
   }
@@ -1838,7 +1840,7 @@ export function buildEdgeGeometry(input: EdgeGeometryInput, previous?: EdgeGeome
         && old.a.x === gb.a.x && old.a.y === gb.a.y && old.b.x === gb.b.x && old.b.y === gb.b.y
         ? old : { ...gb, d: edgePathXY(gb.a.x, gb.a.y, gb.b.x, gb.b.y) };
     }), cullEdgeBoxes: edges.map(e => e.box) };
-  if (input.cacheKey) geometryInputs.set(result, input);
+  if (input.cacheKey) { geometryInputs.set(result, input); geometryBoundCounts.set(result, boundCounts); }
   return result;
 }
 

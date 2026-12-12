@@ -32,6 +32,31 @@ const mouse = (type: string, target: EventTarget, init: MouseEventInit) =>
 const runFrames = () => act(() => { const pending = frames.splice(0); pending.forEach((callback) => callback(0)); });
 const commits = () => onNavigate.mock.calls.filter((call) => call[2] === true).length;
 
+it("U18 2차: 이동 알림을 프레임당 한 번 합치고 정지 상자 JSX를 재사용하며 종료는 즉시 맞춘다", () => {
+  const ref = <T,>(current: T) => ({ current }) as MutableRefObject<T>;
+  const kind = vi.fn(() => "text" as const);
+  const still = { id: "still", x: 500, y: 0, w: 100, h: 100, get kind() { return kind(); } };
+  const start = { id: "moving", x: 0, y: 0, w: 100, h: 100, kind: "text" as const };
+  const bounds = { minX: 0, minY: 0, maxX: 2000, maxY: 1000 };
+  let snapshot: { boxes: typeof start[]; bounds: typeof bounds } | null = null;
+  let listener = () => {};
+  const movePreview = { getSnapshot: () => snapshot, subscribe(fn: () => void) { listener = fn; return () => { listener = () => {}; }; } };
+  const props = { boxes: [start, still], bounds, selected: new Set<string>(), scrollRef: ref<HTMLDivElement>(null!),
+    panRef: ref({ x: 0, y: 0 }), zoomRef: ref(1), updateRef: ref<(() => void) | null>(null), onNavigate, movePreview };
+  act(() => root.render(<SceneMinimap {...props} />)); runFrames(); kind.mockClear();
+  const before = host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left;
+  for (let n = 1; n <= 10; n++) act(() => { snapshot = { boxes: [{ ...start, x: n * 10 }, still], bounds }; listener(); });
+  expect(frames).toHaveLength(1);
+  expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
+  runFrames();
+  expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).not.toBe(before);
+  expect(kind).not.toHaveBeenCalled();
+  act(() => { snapshot = { boxes: [{ ...start, x: 999 }, still], bounds }; listener(); });
+  act(() => { snapshot = null; listener(); });
+  expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
+  runFrames(); expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
+});
+
 it("놓으면 그 자리로 한 번 확정한다", () => {
   mouse("mousedown", map(), { clientX: 10, clientY: 10 });
   mouse("mousemove", window, { clientX: 40, clientY: 30, buttons: 1 });

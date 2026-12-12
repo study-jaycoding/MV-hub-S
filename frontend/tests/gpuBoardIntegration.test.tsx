@@ -22,7 +22,7 @@ import { strokeFromPoints } from "../src/lib/sceneStroke";
 import { api } from "../src/api";
 import { DRAG_TYPES } from "../src/lib/dragTypes";
 import { v3Fixture, v3ImageRefsFixture } from "./comfyDynamicFixture";
-import { comfyInputPorts, comfyPortDelta, collectListInputs, resolvePortEdges, buildEdgeGeometry } from "../src/lib/sceneEdges";
+import { comfyInputPorts, comfyPortDelta, collectListInputs, resolvePortEdges, buildEdgeGeometry, edgeClassName } from "../src/lib/sceneEdges";
 import { unifiedPorts } from "../src/lib/unifiedBoardGeometry";
 import type { UnifiedBox, UnifiedHit } from "../src/lib/useUnifiedBoard";
 import { comfyDisplayMetadataFor } from "../src/lib/comfyDisplayMetadata";
@@ -64,7 +64,7 @@ vi.mock("../src/lib/unifiedBoardGeometry", async original => {
 });
 vi.mock("../src/lib/sceneEdges", async original => {
   const real = await original<typeof import("../src/lib/sceneEdges")>();
-  return { ...real, collectListInputs: vi.fn(real.collectListInputs), resolvePortEdges: vi.fn(real.resolvePortEdges), buildEdgeGeometry: vi.fn(real.buildEdgeGeometry) };
+  return { ...real, edgeClassName: vi.fn(real.edgeClassName), collectListInputs: vi.fn(real.collectListInputs), resolvePortEdges: vi.fn(real.resolvePortEdges), buildEdgeGeometry: vi.fn(real.buildEdgeGeometry) };
 });
 vi.mock("../src/lib/boardCanvasDraw", async original => {
   const real = await original<typeof import("../src/lib/boardCanvasDraw")>();
@@ -756,6 +756,30 @@ it("U18: 그룹 머리 30걸음은 부모 렌더·문서 쓰기 0, 틀·이름�
     if (!gpu) { act(() => root.unmount()); root = createRoot(host); }
   }
   expect(results[1]).toEqual(results[0]);
+});
+
+it("U18 2차: 실제 board mousemove 30번은 레이아웃·부모 렌더 0, 닿은 선·색인만 갱신한다", async () => {
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  await show([...cards3, textCard("d", 900, 0)], "u18-work", { edges: [{ id: "moving", from: "a", to: "b" }, { id: "fixed", from: "c", to: "d" }] });
+  await flush(); await atlasReady();
+  await bodyEvent(board(), "pointerdown"); await bodyEvent(board(), "mousedown");
+  await bodyEvent(board(), "mousemove", { clientX: 40, clientY: 40 }); await flush();
+  const fixed = fixture.props!.geometry!.lines.find(line => line.id === "edge:fixed");
+  expect(fixed).toBeTruthy();
+  const read = vi.spyOn(board(), "getBoundingClientRect"), renders = fixture.renders;
+  read.mockClear();
+  fixture.moveWrites.mockClear(); vi.mocked(edgeClassName).mockClear(); vi.mocked(updateHitIndex).mockClear();
+  for (let n = 1; n <= 30; n++) {
+    await bodyEvent(board(), "mousemove", { clientX: 40 + n * 11, clientY: 40 + n * 11 }); await flush();
+    expect(fixture.props!.geometry!.lines.find(line => line.id === "edge:fixed")).toBe(fixed);
+    expect(fixture.renders).toBe(renders);
+  }
+  expect(read).not.toHaveBeenCalled(); expect(fixture.moveWrites).not.toHaveBeenCalled();
+  expect(edgeClassName).toHaveBeenCalledTimes(30);
+  expect(vi.mocked(updateHitIndex).mock.calls.length).toBeGreaterThan(0);
+  for (const [, boxes] of vi.mocked(updateHitIndex).mock.calls) expect(boxes.every(box => box.id === "a")).toBe(true);
+  await bodyEvent(window, "mouseup", { clientX: 370, clientY: 370, buttons: 0 }); await flush();
+  expect(fixture.moveWrites).toHaveBeenCalledTimes(1);
 });
 
 it.each(["scene", "account"])("U18: %s 전환은 옛 표시 저장소와 늦은 놓기를 다음 문서에서 격리한다", async boundary => {

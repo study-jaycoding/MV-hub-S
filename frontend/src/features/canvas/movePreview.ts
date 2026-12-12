@@ -45,3 +45,24 @@ export interface MovePreviewSource<T> {
   subscribe(listener: () => void): () => void;
   getSnapshot(): T | null;
 }
+
+/** GPU 끌기에서만 사용한다. 배치에 영향을 주는 사건 뒤 첫 읽기만 다시 잰다. */
+export function captureMoveViewport(board: HTMLElement, zoom: () => number) {
+  let rect = board.getBoundingClientRect(), scale = zoom(), dirty = false;
+  const invalidate = () => { dirty = true; };
+  window.addEventListener("scroll", invalidate, true);
+  window.addEventListener("resize", invalidate);
+  const observer = new ResizeObserver(invalidate);
+  observer.observe(board);
+  return {
+    read() {
+      if (dirty || scale !== zoom()) { rect = board.getBoundingClientRect(); scale = zoom(); dirty = false; }
+      return rect;
+    },
+    dispose() {
+      observer.disconnect();
+      window.removeEventListener("scroll", invalidate, true);
+      window.removeEventListener("resize", invalidate);
+    },
+  };
+}

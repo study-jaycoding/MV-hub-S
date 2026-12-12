@@ -1,4 +1,4 @@
-import type { MovePreview } from "../features/canvas/api";
+import { captureMoveViewport, type MovePreview } from "../features/canvas/api";
 import type { SceneLayerMove } from "./useSceneCardMove";
 import { useCallback, useRef } from "react";
 import type {
@@ -20,6 +20,7 @@ import { endSceneDragPointer, holdSceneDragPointer } from "./useSceneCardMove";
 
 interface UseSceneGroupMoveOptions {
   getMovePreview?: () => MovePreview | undefined;
+  zoomRef?: { readonly current: number };
   layerMoveRef?: MutableRefObject<SceneLayerMove | null>;
   reprojectOnDrop?: boolean;
   cardsRef: { readonly current: SceneCard[] };
@@ -27,7 +28,7 @@ interface UseSceneGroupMoveOptions {
   selectedGroupIdsRef: MutableRefObject<Set<string>>;
   selectedRef: MutableRefObject<Set<string>>;
   /** 화면 좌표 → 캔버스 좌표(지금의 팬·줌으로). 끈 거리는 캔버스 좌표로 잰다 — 카드 끌기(useSceneCardMove)와 같다. */
-  toCanvas: (clientX: number, clientY: number) => { x: number; y: number };
+  toCanvas: (clientX: number, clientY: number, cachedRect?: DOMRect) => { x: number; y: number };
   scrollRef: MutableRefObject<HTMLDivElement | null>;
   setSelected: Dispatch<SetStateAction<Set<string>>>;
   setSelectedGroupIds: Dispatch<SetStateAction<Set<string>>>;
@@ -107,6 +108,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
     let handle: CanvasMoveHandle;
 
     const preview = current.getMovePreview?.();
+    const viewport = preview && current.scrollRef.current ? captureMoveViewport(current.scrollRef.current, () => optionsRef.current.zoomRef?.current ?? 1) : undefined;
     const previewLayer: SceneLayerMove = { settle: () => handle.materialize?.(), drop: () => preview?.clear() };
     let lastMove: MouseEvent | null = null;
     const move = (moveEvent: MouseEvent) => {
@@ -128,7 +130,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       moved = true;
       latest.scrollRef.current?.classList.add("dragging");
 
-      const point = latest.toCanvas(moveEvent.clientX, moveEvent.clientY);
+      const point = latest.toCanvas(moveEvent.clientX, moveEvent.clientY, viewport?.read());
       const dx = point.x - startCanvas.x;
       const dy = point.y - startCanvas.y;
       const offset = anchor
@@ -155,6 +157,7 @@ export function useSceneGroupMove(options: UseSceneGroupMoveOptions) {
       latest.scrollRef.current?.classList.remove("dragging");
       endSceneDragPointer((dropped || discarded) && moved, discarded);
       latest.setDraggingIds([]);
+      viewport?.dispose();
       if (latest.layerMoveRef?.current === previewLayer) latest.layerMoveRef.current = null;
     };
 

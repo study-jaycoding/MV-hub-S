@@ -10,7 +10,7 @@ import { useUnifiedBoard } from "../src/lib/useUnifiedBoard";
 import { UnifiedCards } from "../src/components/scene/UnifiedCards";
 import { createUnifiedBoardStore } from "../src/lib/unifiedBoardStore";
 import { createSceneContentOffset } from "../src/lib/sceneViewport";
-import { createMovePreview } from "../src/features/canvas/movePreview";
+import { captureMoveViewport, createMovePreview } from "../src/features/canvas/movePreview";
 import { buildHitIndex, updateHitIndex } from "../src/features/canvas/gpu/gpuHit";
 import { buildGpuScene, patchGpuSceneCards, gpuScenePatch, type GpuSceneInput, type GpuSceneModel } from "../src/features/canvas/gpu/gpuScene";
 
@@ -55,6 +55,42 @@ const source = {
   getSnapshot: () => cam,
 };
 const model: GpuSceneModel = { requests: [], cards: [{ id: "a", x: 0, y: 0, w: 100, h: 100, radius: 12, border: [0, 0, 0, 0], borderWidth: 2, hidden: false, z: 0 }], lines: [], rects: [], dots: [], quads: [], undrawable: [] };
+
+it("U18 2차: 이동 rect는 30걸음 재측정 0, 스크롤·크기·줌 뒤 첫 읽기만 재측정한다", () => {
+  const read = vi.spyOn(host, "getBoundingClientRect");
+  let zoom = 1;
+  const viewport = captureMoveViewport(host, () => zoom);
+  expect(read).toHaveBeenCalledTimes(1);
+  for (let n = 0; n < 30; n++) viewport.read();
+  expect(read).toHaveBeenCalledTimes(1);
+  for (const event of ["scroll", "resize"]) {
+    window.dispatchEvent(new Event(event)); window.dispatchEvent(new Event(event));
+    viewport.read(); viewport.read();
+  }
+  zoom = 2; viewport.read(); viewport.read();
+  expect(read).toHaveBeenCalledTimes(4);
+  viewport.dispose(); window.dispatchEvent(new Event("resize")); viewport.read();
+  expect(read).toHaveBeenCalledTimes(4);
+});
+
+it("U18 2차: preview 알림의 위치 버퍼·색인은 전체 위치 표 대신 이동 대상만 받는다", async () => {
+  const ref = createRef<HTMLDivElement>(), store = createMovePreview(), token = {};
+  const base = new Map(Array.from({ length: 100 }, (_, i) => [String(i), { x: i * 200, y: 0 }]));
+  const full = { ...model, cards: [...base].map(([id, p]) => ({ ...model.cards[0], id, ...p })) };
+  const moveDrawing = { subscribe: store.subscribe, getSnapshot: () => {
+    const point = store.getSnapshot()?.positions["0"];
+    return point ? { positions: new Map([...base, ["0", point]]), changedPositions: new Map([["0", point]]), geometry: { groups: new Map(), lines: [], dots: [] } } : null;
+  } };
+  act(() => root.render(<div ref={ref}><GpuBoard phase="gpu" token={1} sceneId="s" model={full} positions={base} moveDrawing={moveDrawing}
+    unified hiddenId={null} boardRef={ref} cameraSource={source} dispatch={() => {}} onHover={() => {}} overlayPinned={false} /></div>));
+  await frameAt(2000); act(() => store.begin(token));
+  fx.setPositions.mockClear(); vi.mocked(updateHitIndex).mockClear();
+  for (let n = 1; n <= 30; n++) act(() => store.update(token, { "0": { x: n * 8, y: 0 } }, {}));
+  expect(fx.setPositions).toHaveBeenCalledTimes(30);
+  for (const [points] of fx.setPositions.mock.calls) expect(points.size).toBe(1);
+  for (const [, boxes] of vi.mocked(updateHitIndex).mock.calls) expect(boxes.map(b => b.id)).toEqual(["0"]);
+  act(() => store.clear()); expect(fx.setPositions).toHaveBeenLastCalledWith(base);
+});
 
 it("U18: 렌더 없이 30 preview 알림으로 위치·선·그룹만 쓰고 취소 때 원복한다", async () => {
   const store = createMovePreview(), token = {}, ref = createRef<HTMLDivElement>();

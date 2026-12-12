@@ -383,6 +383,14 @@ it("U8b connection identities survive insertion and legacy no-id append stays va
   expect(buildGpuConnections({ lines: [a, b].map(({ d, cls }) => ({ d, cls })), dots: [] }, old).lines).toHaveLength(2);
 });
 
+it("U18 2차: 닿는 선이 없으면 연결 배열도 그대로여서 renderer 전체 비교를 건너뛴다", () => {
+  const input = { curveTolerance: .5, lines: [{ id: "e", d: "M 0 0 L 100 100", cls: "scene-edge ref" }], dots: [{ x: 0, y: 0, cls: "scene-dot ref" }] };
+  const first = buildGpuConnections(input);
+  expect(buildGpuConnections({ ...input, lines: [...input.lines], dots: [...input.dots] }, first)).toBe(first);
+  const moved = buildGpuConnections({ ...input, lines: [{ ...input.lines[0], d: "M 10 0 L 100 100" }] }, first);
+  expect(moved).not.toBe(first); expect(moved.dots[0]).toBe(first.dots[0]);
+});
+
 it("U13 sparse model metadata identifies only edited cards and rejects reordered slots", () => {
   const cards = Array.from({ length: 2000 }, (_, i) => ({ card: text("c" + i, i * 300), w: 200, h: 120 }));
   const make = vi.fn(boardDraw.build), opts = input({ cards, boardDraw: { ...boardDraw, build: make } });

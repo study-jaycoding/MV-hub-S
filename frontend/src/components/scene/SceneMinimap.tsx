@@ -7,7 +7,7 @@ import type { MovePreviewSource } from "../../features/canvas/api";
 // 성능: 팬/줌은 부모가 리렌더 없이 처리하므로, 뷰포트 박스·표시여부는 update() 로 DOM 을 직접 갱신하고
 //       부모의 applyTransform 이 매 팬/줌마다 이 update() 를 호출한다(updateRef 로 연결).
 import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, MutableRefObject, RefObject } from "react";
+import type { ReactNode, CSSProperties, MutableRefObject, RefObject } from "react";
 import { useSceneZoomPct } from "../../lib/sceneZoomStore";
 import { linkCurveXRange, minimapViewBox } from "../../lib/sceneViewport";
 import type { SceneCardKind } from "../../lib/scenes";
@@ -116,7 +116,17 @@ export function SceneMinimap({
   };
   const mapOn = open || !zoom;
   const [, repaintMove] = useState(0);
-  useLayoutEffect(() => mapOn ? movePreview?.subscribe(() => repaintMove(n => n + 1)) : undefined, [mapOn, movePreview]);
+  useLayoutEffect(() => {
+    if (!mapOn || !movePreview) return;
+    let frame: number | null = null;
+    const stop = movePreview.subscribe(() => {
+      if (!movePreview.getSnapshot()) {
+        if (frame !== null) cancelAnimationFrame(frame);
+        frame = null; repaintMove(n => n + 1);
+      } else if (frame === null) frame = requestAnimationFrame(() => { frame = null; repaintMove(n => n + 1); });
+    });
+    return () => { stop(); if (frame !== null) cancelAnimationFrame(frame); };
+  }, [mapOn, movePreview]);
   const moving = mapOn ? movePreview?.getSnapshot() : null;
   if (moving) { boxes = moving.boxes; groups = moving.groups ?? groups; bounds = moving.bounds; }
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -292,15 +302,18 @@ export function SceneMinimap({
   };
 
   // 카메라 감시·탐색 핸들러는 매 렌더 최신으로 두고, 같은 배치의 카드/선 JSX만 재사용한다.
+  const movePlacements = useMemo(() => new WeakMap<object, { left: number; top: number; width: number; height: number }>(), [wMinX, wMinY, scale, offX, offY]);
+  const moveNodes = useMemo(() => new WeakMap<object, ReactNode>(), [movePlacements, selected]);
   const content = useMemo(() => {
     // 카드·그룹 → 미니맵 칸(테두리 안쪽 px)
-    const place = (b: { x: number; y: number; w: number; h: number }) => ({
-      left: (b.x - wMinX) * scale + offX,
-      top: (b.y - wMinY) * scale + offY,
-      width: Math.max(2, b.w * scale),
-      height: Math.max(2, b.h * scale),
-    });
-    // 카드끼리 이은 선(path 하나)과 그리기 선 — 칸 밑에 그린다. 그리기는 카드 기준 좌표의 선을 칸 자리로 옮겨 줄이고, 굵기는 화면 px 그대로
+    const place = (b: { x: number; y: number; w: number; h: number }) => {
+      const old = movePreview && movePlacements.get(b);
+      if (old) return old;
+      const at = { left: (b.x - wMinX) * scale + offX, top: (b.y - wMinY) * scale + offY,
+        width: Math.max(2, b.w * scale), height: Math.max(2, b.h * scale) };
+      if (movePreview) movePlacements.set(b, at);
+      return at;
+    };
     const byId = new Map(boxes.map((b) => [b.id, place(b)] as const));
     const r = (v: number) => Math.round(v * 10) / 10;
     let links = "";
@@ -332,11 +345,13 @@ export function SceneMinimap({
       {lines}
       {boxes.map((b) => {
         if (b.stroke) return null; // 그리기는 위 선 그림에
+        const cached = movePreview && moveNodes.get(b);
+        if (cached) return cached;
         const { left, top, width, height } = place(b);
         const short = Math.min(width, height);
         // 짝수 크기라야 칸 가운데서 반 픽셀 치우치지 않는다
         const iconSize = Math.min(MM_ICON_MAX, Math.floor(short / 2) * 2);
-        return (
+        const node = (
           <div
             key={b.id}
             className={
@@ -347,9 +362,11 @@ export function SceneMinimap({
             {short >= MM_ICON_MIN && <SceneNodeIcon kind={b.kind} size={iconSize} stroke={iconSize <= 10 ? 3 : 2.6} />}
           </div>
         );
+        if (movePreview) moveNodes.set(b, node);
+        return node;
       })}
     </>;
-  }, [boxes, edges, groups, selected, wMinX, wMinY, scale, offX, offY, clipW, clipH]);
+  }, [boxes, edges, groups, selected, wMinX, wMinY, scale, offX, offY, clipW, clipH, movePreview, movePlacements, moveNodes]);
 
   return (
     <>

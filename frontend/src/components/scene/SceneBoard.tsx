@@ -3469,7 +3469,7 @@ export function SceneBoard({
   });
   const beginGroupMove = useSceneGroupMove({
     layerMoveRef, getMovePreview: () => unifiedView && gpuBodyMoveRef.current ? canvasSession.movePreview : undefined,
-    reprojectOnDrop: unifiedEnabled,
+    reprojectOnDrop: unifiedEnabled, zoomRef,
     cardsRef, groupsRef, selectedGroupIdsRef, selectedRef, toCanvas: unifiedEnabled ? toMoveCanvas : toCanvas, scrollRef,
     setSelected, setSelectedGroupIds, setDraggingIds, beginDrag,
     gestures: canvasSession.gestures, onEnd: endMoveGesture,
@@ -4517,35 +4517,53 @@ export function SceneBoard({
       : <HeadCard mode="read" card={card} />,
   };
   const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
+  const connectionStyles = useMemo(() => ({
+    edges: new WeakMap<object, { line: { id?: string; d: string; cls: string }; dots: { x: number; y: number; cls: string; on: boolean }[]; lit: boolean }>(),
+    paths: new WeakMap<object, { id?: string; d: string; cls: string }>(),
+    dim: new WeakMap<object, { x: number; y: number; cls: string; on: boolean }>(),
+  }), [edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId, unifiedEnabled]);
   const makeGpuConnections = (edgeGeometry: EdgeGeometry, traceGeometry: ReturnType<typeof buildWireTraceGeometry>) => {
     if (!gpuActive) return { lines: [], dots: [] };
     const lines: { id?: string; d: string; cls: string }[] = [];
     const dots = new Map<string, { x: number; y: number; cls: string; on: boolean }>();
-    const putDot = (x: number, y: number, cls: string, on: boolean) => {
+    const putDot = (dot: { x: number; y: number; cls: string; on: boolean }) => {
+      const { x, y, cls, on } = dot;
       const key = x + "," + y;
       const had = dots.get(key);
-      if (!had || (on && !had.on)) dots.set(key, { x, y, cls, on });
-      else if (on && had.cls !== cls) had.cls = "scene-dot mix";
+      if (!had || (on && !had.on)) dots.set(key, dot);
+      else if (on && had.cls !== cls) dots.set(key, { ...had, cls: "scene-dot mix" });
     };
     const litDots = new Set<string>(); // 스포트라이트 — 양 끝이 다 맞는 카드인 선이 닿은 끝 점만 그대로
     for (const e of edgeGeometry.edges) {
-      const role = edgeRoles.get(e.id);
-      const active = selected.has(e.from) || selected.has(e.to);
-      const rest = !!spot && !(spot.hit.has(e.from) && spot.hit.has(e.to));
-      lines.push({ ...(unifiedEnabled ? { id: "edge:" + e.id } : {}), d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) + (rest ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === e.id ? " rw-ghost" : "") });
-      const dotCls = "scene-dot" + (active
-        ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
-          : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
-        : " idle");
-      putDot(e.x1, e.y1, dotCls, active);
-      putDot(e.x2, e.y2, dotCls, active);
-      if (!rest) { litDots.add(e.x1 + "," + e.y1); litDots.add(e.x2 + "," + e.y2); }
+      let part = unifiedView ? connectionStyles.edges.get(e) : undefined;
+      if (!part) {
+        const role = edgeRoles.get(e.id);
+        const active = selected.has(e.from) || selected.has(e.to);
+        const rest = !!spot && !(spot.hit.has(e.from) && spot.hit.has(e.to));
+        const line = { ...(unifiedEnabled ? { id: "edge:" + e.id } : {}), d: e.d, cls: edgeClassName({ role, ref: refCardEdgeIds.has(e.id), refg: genRefEdgeIds.has(e.id), active, pending: pendingInputs.has(e.from), cut: edgesToCut.has(e.id), invalid: e.invalid }) + (rest ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === e.id ? " rw-ghost" : "") };
+        const cls = "scene-dot" + (active
+          ? role === "model" ? " model" : role === "text" ? " text" : role === "set" ? " set"
+            : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
+          : " idle");
+        part = { line, dots: [{ x: e.x1, y: e.y1, cls, on: active }, { x: e.x2, y: e.y2, cls, on: active }], lit: !rest };
+        if (unifiedView) connectionStyles.edges.set(e, part);
+      }
+      lines.push(part.line);
+      for (const dot of part.dots) { putDot(dot); if (part.lit) litDots.add(dot.x + "," + dot.y); }
     }
-    if (spot) for (const [key, dot] of dots) if (!litDots.has(key)) dot.cls += " spot-rest";
-    for (const t of traceGeometry) lines.push({ ...(unifiedEnabled ? { id: "trace:" + t.id } : {}), d: t.d, cls: "scene-edge trace" });
-    for (const be of edgeGeometry.bridges) lines.push({ ...(unifiedEnabled ? { id: "bridge:" + be.id } : {}), d: be.d, cls: "scene-edge bridge" + (spot ? " spot-rest" : "") });
-    for (const gb of edgeGeometry.groupBridges)
-      lines.push({ ...(unifiedEnabled ? { id: "group:" + gb.id } : {}), d: gb.d, cls: edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === gb.id ? " rw-ghost" : "") });
+    if (spot) for (const [key, dot] of dots) if (!litDots.has(key)) {
+      let dim = unifiedView ? connectionStyles.dim.get(dot) : undefined;
+      if (!dim) { dim = { ...dot, cls: dot.cls + " spot-rest" }; if (unifiedView) connectionStyles.dim.set(dot, dim); }
+      dots.set(key, dim);
+    }
+    const path = (item: { id: string; d: string }, prefix: string, cls: () => string) => {
+      let line = unifiedView ? connectionStyles.paths.get(item) : undefined;
+      if (!line) { line = { ...(unifiedEnabled ? { id: prefix + item.id } : {}), d: item.d, cls: cls() }; if (unifiedView) connectionStyles.paths.set(item, line); }
+      lines.push(line);
+    };
+    for (const t of traceGeometry) path(t, "trace:", () => "scene-edge trace");
+    for (const be of edgeGeometry.bridges) path(be, "bridge:", () => "scene-edge bridge" + (spot ? " spot-rest" : ""));
+    for (const gb of edgeGeometry.groupBridges) path(gb, "group:", () => edgeClassName({ role: gb.role, ref: gb.ref, refg: gb.refg, active: selected.has(gb.from) || selected.has(gb.to), cut: edgesToCut.has(gb.id) }) + (spot ? " spot-rest" : "") + (unifiedView && tempWire?.edgeId === gb.id ? " rw-ghost" : ""));
     return { lines, dots: [...dots.values()] };
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4883,6 +4901,7 @@ export function SceneBoard({
     return boxes;
   }, [unifiedBaseBoxes, gpuPositions, cardsById]);
   const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
+  const baseGroupViews = new Map(groupViews.map(view => [view.g.id, view]));
   const moveContext = {}; // render-time changes invalidate the projection; pointer moves do not render this component.
   moveProjection.current = () => {
     const snapshot = canvasSession.movePreview.getSnapshot();
@@ -4894,7 +4913,11 @@ export function SceneBoard({
       if (card) movingCards.set(id, { ...card, ...point });
     }
     const movingGroups = groups.map(group => snapshot.rects[group.id] ? { ...group, rect: snapshot.rects[group.id] } : group);
-    const views = deriveGroupViews(movingGroups, movingCards, card => ({ w: widthOf(card), h: heightOf(card) }), snapshot.ejected);
+    const views = movingGroups.flatMap(group => {
+      const base = baseGroupViews.get(group.id);
+      return base && !snapshot.rects[group.id] && !group.cardIds.some(id => snapshot.positions[id] || snapshot.ejected.has(id))
+        ? [base] : deriveGroupViews([group], movingCards, card => ({ w: widthOf(card), h: heightOf(card) }), snapshot.ejected);
+    });
     const groupBoxes = new Map(views.map(({ g, frame, bar }) => [g.id, g.collapsed ? bar : frame]));
     const endpoint = (id: string, output: boolean) => {
       const group = collapsedMemberOf.get(id);
@@ -4922,6 +4945,11 @@ export function SceneBoard({
       const base = cardsById.get(id), shown = positions.get(id);
       if (base && shown) positions.set(id, { x: shown.x + point.x - base.x, y: shown.y + point.y - base.y });
     }
+    const changedPositions = new Map<string, { x: number; y: number }>();
+    for (const id of new Set([...Object.keys(snapshot.positions), ...(moveCache.current?.display.changedPositions.keys() ?? [])])) {
+      const point = positions.get(id);
+      if (point) changedPositions.set(id, point);
+    }
     const boxes = unifiedBoxes.map(base => {
       const point = positions.get(base.id);
       if (!point || (point.x === base.x && point.y === base.y)) return base;
@@ -4940,16 +4968,16 @@ export function SceneBoard({
       if (!cached || cached.d !== line.d) { cached = { d: line.d, points: flattenPath(line.d, 16, .5) }; linePoints.current.set(line.id, cached); }
       return { id: line.id, points: cached.points };
     });
-    const display: MoveDisplay = { positions, geometry: { ...connections, groups: groupBoxes }, boxes, groupBoxes,
+    const display: MoveDisplay = { positions, changedPositions, geometry: { ...connections, groups: groupBoxes }, boxes, groupBoxes,
       minimap: { boxes: miniBoxes, groups: miniGroups, bounds }, lines };
     moveCache.current = { snapshot, context: moveContext, display, edges: geometry, connections };
     return display;
   };
   useLayoutEffect(() => {
     if (!unifiedView) return;
-    const update = () => {
+    const update = (notification = false) => {
       const display = moveDrawing.getSnapshot();
-      updateHitIndex(gpuHitIndex, hitPositionChanges(gpuHitIndex, display?.positions ?? gpuPositions));
+      updateHitIndex(gpuHitIndex, hitPositionChanges(gpuHitIndex, (notification ? display?.changedPositions : display?.positions) ?? gpuPositions));
       const boxes = display?.groupBoxes ?? groupLabelBoxes;
       for (const [id, box] of boxes) {
         const label = groupLabelEls.current.get(id), frame = groupFrameEls.current.get(id);
@@ -4960,7 +4988,7 @@ export function SceneBoard({
       }
     };
     update();
-    return moveDrawing.subscribe(update);
+    return moveDrawing.subscribe(() => update(true));
   });
   useLayoutEffect(() => {
     // Resource failure/flag-off ends the held GPU gesture before the DOM fallback paints.
@@ -6484,6 +6512,7 @@ export function SceneBoard({
 
 
 type MoveDisplay = {
+  changedPositions: ReadonlyMap<string, { x: number; y: number }>;
   positions: ReadonlyMap<string, { x: number; y: number }>;
   geometry: NonNullable<React.ComponentProps<typeof GpuBoard>["geometry"]>;
   boxes: readonly UnifiedBox[];

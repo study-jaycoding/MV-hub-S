@@ -613,6 +613,8 @@ export function buildGpuConnections(input: ConnectionInput, previous?: Connectio
   const dots: GpuDot[] = input.dots.map((p, i) => before?.dots[i]?.x === p.x && before.dots[i].y === p.y && before.dots[i].cls === p.cls
     ? previous!.dots[i] : ({ x: p.x, y: p.y, r: 5, fill: dotColor(p.cls), border: hexRgba("#14161a"),
       ...(/\bidle\b/.test(p.cls) ? { hideLow: true } : null), ...(/\bspot-rest\b/.test(p.cls) ? { dim: true } : null) }));
+  if (input.curveTolerance && previous && lines.length === previous.lines.length && dots.length === previous.dots.length
+    && lines.every((line, i) => line === previous.lines[i]) && dots.every((dot, i) => dot === previous.dots[i])) return previous;
   const result = { lines, dots };
   connectionSources.set(result, input);
   return result;
