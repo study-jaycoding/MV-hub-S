@@ -628,3 +628,21 @@ it("U14 fingerprints only the reserved clone after its receipt succeeds", async 
   await settle();
   expect(fingerprint).not.toHaveBeenCalled();
 });
+
+it("U16 reservations preserve card sharing across distinct history entries", async () => {
+  const { persist } = await pageLoad();
+  const cards = Array.from({ length: 2000 }, (_, i) => card("shared-" + i, i));
+  const first = snap(...cards);
+  const second = snap(...cards.map((value, i) => i === 0 ? { ...value, x: 5000 } : value));
+  const h = { undo: [first, second], redo: [], lastCommit: snap(...AFTER) };
+  persist.scheduleUndoCheckpoint("s1", h, 1, { confirmed: Promise.resolve(true) });
+  await until(() => fake.puts.length === 1);
+  const saved = fake.puts[0].history;
+  expect(saved.undo[0]).not.toBe(saved.undo[1]);
+  expect(saved.undo[0].cards[0]).not.toBe(saved.undo[1].cards[0]);
+  for (let i = 1; i < cards.length; i++) expect(saved.undo[0].cards[i]).toBe(saved.undo[1].cards[i]);
+  expect(saved.undo[0].cards[1]).not.toBe(cards[1]);
+  expect(persist.logicalSize(saved)).toBe(persist.logicalSize(structuredClone(h)));
+  const separate = { ...h, undo: h.undo.map(entry => structuredClone(entry)) };
+  expect(persist.logicalSize(separate)).toBeGreaterThan(persist.logicalSize(saved) * 1.9);
+});
