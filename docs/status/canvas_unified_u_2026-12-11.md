@@ -1568,3 +1568,51 @@ U11+U11b 코드/시험 묶음: `frontend/src/features/canvas/gpu/GpuMeasure.tsx`
   }
 }
 ```
+
+
+## U12 놓은 뒤 확정 비용 — 참조 그래프 중복 해석 제거 (2026-12-12)
+
+작업실 `D:\ClaudeCode\work\gpu-u`, 브랜치 `codex/gpu-u`, 시작 HEAD `eeb65e557`, 초기 작업 트리 깨끗함을 확인했다. U0~U11 dev 반영과 놓은 뒤 108~251ms 실측은 총괄 보고다. 이번에도 stage/커밋·브라우저·허브·Vite 실행 없이 수정/자동 검증만 했다. 다른 세션의 `work/table-drop`·`TableCard.tsx`, dev, 사용자 데이터는 건드리지 않았다.
+
+### 직접 확인한 원인
+
+- 전달된 운영 번들(`scratchpad/g0/repoM/frontend/dist/assets`)과 CPU 프로파일을 대조했다. `Ly`는 `gatherCanvasReferences`, `Qc`는 `withCanvasReferences`, `qo`는 `resolvePortEdges`, `sA`는 `freezeLegacyCollectorOrder`, `h2`는 `SceneBoard`다. 함수명이 비슷하다는 추정이 아니라 카드 Map/입력 해석/참조 수집 코드 본문으로 확인했다.
+- `gestures.ts:96`의 persist(reconcile) → `useCanvasSession.ts:109`의 withGenerationRefs → `withCanvasReferences`; 연결/가위는 `edits.ts:127`의 withRefs를 거친다. 기존 함수는 **생성 카드마다** gatherCanvasReferences를 불러 같은 카드 Map·resolvePortEdges·전체 선 필터를 다시 만들었다. 2,000장 중 생성 200장, 선 780개면 Map 입력 400,000장과 선 해석 156,000개를 한 확정에서 반복한다. 참조 값이 없어도 실행된다.
+- 프로파일의 해당 하위 호출 샘플 합(Qc 포함 시간)은 drag **81.4ms**, connect **184.2ms**, cut **201.3ms**, marquee **0ms**다. 작업 전체 프로파일의 포함 시간이지 한 프레임의 자기 시간이나 개선량 실측은 아니다. 일반 렌더/저장 왕복도 남아 있다.
+- `useCanvasSession.ts:474` 씬 수신의 freezeLegacyCollectorOrder는 계속 한 번 실행한다. App 왕복·history snapshot 비교/저장·SceneBoard 렌더를 지연하거나 생략하지 않았다. 놓은 뒤의 정지 전부가 GPU 업로드라는 근거는 없으며 이번 변경도 GPU 실패/업로드 정책을 건드리지 않는다.
+
+### 바꾼 것과 경계
+
+1. `frontend/src/features/canvas/references.ts:78`: 한 withCanvasReferences 호출에서 카드 Map·해석된 선·목적지별 입력 묶음을 한 번 만든다. 기존 수집 본문을 private gatherResolvedReferences로 옮겨 같은 참조/수집기/무선 입력 판정을 쓴다. 생성 카드별 **O(N+E)** 중복 작업은 한 번의 **O(N+E)** 준비로 줄었다. 각 카드의 실제 참조 수집·중첩 리스트 처리·정렬 비용은 그대로다.
+2. 공용 계산이므로 편집 모드도 이 절약을 받지만 **저장값·순서·검증·정책은 변경하지 않는다.** 단일 카드 gather/reconcile API는 그대로, 생성 카드는 옛 방식대로 새 객체, 나머지 카드는 기존 객체로 반환한다. 호출 간 캐시가 없어 위치·채널·연결·생성물/메타 변경이 낡을 수 없다. 원본 카드/선/참조를 수정하지 않는다.
+3. `SceneBoard.tsx:3513`: 범위 선택은 withCanvasReferences를 부르지 않는다. 그러나 미리보기와 놓을 때 마지막 재판정에 **전체 visibleCards 비교 정렬**이 남아 있었다. 하나의 판 분기에서 0/1/2/3층(기본/빛남/선택/스포트라이트)을 한 번 분류해 연결한다. 같은 층의 원래 순서를 유지하며 O(N log N) 비교와 반복 빛남 조회를 O(N)으로 줄였다. 편집 모드 DOM 미리보기는 그대로다.
+4. 범위 선택이 카드 수와 무관해졌다고 주장하지 않는다. query 뒤 DOM 순서 보존용 카드 필터, 네 층 분류, 최종 선택 반영/렌더는 여전히 선형 순회다. 마지막 포인터 재판정은 줌 뒤 멈춘 놓기 정확성 계약 때문에 유지한다. 이를 건너뛰거나 입력/프레임을 줄이는 방법은 쓰지 않았다.
+
+### 실패 재현·자동 시험
+
+- `sceneListMixedReference.test.ts:138`: 2,000장/생성 200장/선 780개에서 **1 실패**(resolvePortEdges 예상 1회, 실제 200회)를 먼저 확인했다(`u12-red.log`). 수정 뒤 **1회**이며 공개 단일 카드 reconcile을 카드마다 부르는 종전 결과와 깊은 비교로 일치한다.
+- 같은 시험 파일에서 수동 참조·끊긴 참조 제거·중첩 리스트·render·INPUT/OUTPUT·중복 선·좌표 순서·연결 제거, connect/disconnect/arrange 저장 결과를 대조한다. 생성 카드가 없는 경우도 포함한다. 새 테스트 작성 중 moveCards라는 존재하지 않는 명령 이름을 발견해 실제 arrangeCards로 바로잡았다(제품 명령 추가 없음).
+- `gpuBoardIntegration.test.ts:444`: 200장의 범위 선택에서 기존 쌓임 결과는 맞지만 빛남 조회 **1,773회 > 200회**인 실패를 먼저 확인했다(`u12-marquee-red.log`). 수정 뒤 카드당 최대 1회, 미리보기/확정 선택·안정 쌓임 순서·저장 0·전체 모델 재구성 0을 검증한다.
+- 중간 관련 검사 **356 통과·1 실패**는 새 시험이 FakeGpuBoard의 `model` 객체 변경 알림을 실제 GL 전체 업로드로 잘못 센 탓이다. 해당 가짜 알림 단정만 제거했다. 실제 GL은 기존 gpuBoardFrame 시험으로 확인하고, 기존 시험 기대값은 바꾸지 않았다.
+
+| 최종 검사 | 결과 |
+|---|---|
+| 관련 8파일 | **460 통과·0 실패** |
+| 전체 Vitest(native/cache=false) | 674파일 **11,211 통과·0 실패·11 건너뜀** |
+| build(native, 타입 검사 포함) | exit 0, 기존 큰 chunk 경고 |
+| lint:architecture | exit 0 |
+| check_code_map | exit 0, 없는 파일 참조 0·문서에 없는 코드 0 |
+| CR·diff | CR 0·git diff --check 통과·stage 없음 |
+
+첫 전체 검사는 **11,207 통과·4 실패·11 건너뜀**이었다. canvasOneWriter/canvasSceneWindowsV2/sceneUndoPersistence에서 5초 시간 초과 3건과 같은 파일 후속 상태 불일치 1건이 나왔다. 코드/기대값/제한시간 변경 없이 빌드 종료 뒤 해당 3파일을 별도 실행해 **209 통과·0 실패**를 확인했고, 전체 검사도 단독 실행으로 다시 확인해 **11,211 통과·0 실패·11 건너뜀**이었다. 부하 영향 가능성이 있지만 원인을 확정하지 않는다(`u12-full.log`, `u12-failure-check.log`).
+
+관련 파일: gpuBoardIntegration, gpuBoardFrame, sceneListMixedReference, canvasEdgeRewire, canvasGestureHandles, audioReferenceRouting, canvasSessionDurability, sceneMarqueeGeometry. 기존 양쪽 판 결과·취소·history/undo 시험을 포함한다. 로그는 `gpu-u-tmp/u12-related-final.log`, `u12-full-final.log`, `u12-build.log`, `u12-lint.log`다. TEMP/TMP/TMPDIR는 승인된 tmp 폴더로 지정했다. 새 파일이 없어 CODE_MAP 수정 없음, 엔드포인트/환경변수/DB 변경 없음, graft 설치 폴더가 없어 재생성 대상 없음.
+
+### 기대 효과·미확인·인계
+
+- **추정:** 주 병목의 반복 횟수는 200→1이므로 놓기·연결·가위 확정의 CPU 비용이 크게 줄 것으로 기대한다. 참조 그래프 준비가 사라지는 것은 아니고 참조 합치기/React 렌더/history/실제 저장은 남는다. 33ms 초과 0 또는 최대 정지 절반 이하를 자동 시험으로 보장하지 않는다.
+- 총괄은 같은 2,000장/16종·1배/4배에서 drag/connect/cut/marquee를 5회 이상 재고 frame.gaps의 놓은 뒤 최대 정지와 33ms 초과 개수, 저장본/Undo/Redo/선택 순서를 비교한다. 편집 모드도 공용 계산 개선을 받으므로 새 후보의 양쪽 판을 함께 재야 한다.
+- 코드/시험 묶음: `frontend/src/features/canvas/references.ts`, `frontend/src/components/scene/SceneBoard.tsx`, `frontend/tests/sceneListMixedReference.test.ts`, `frontend/tests/gpuBoardIntegration.test.tsx` — `perf(canvas): 확정 시 참조 그래프를 한 번 해석하고 범위 선택 쌓임 계산 축소`.
+- 기록 묶음: 이 문서 — `docs(canvas): U12 확정 병목과 계산 횟수 검증 및 실측 인계`.
+
+프로젝트 문서에 근거·검증·미확인을 보존한다. 프로젝트 전용 내용이라 기억/볼트에 복사하지 않는다. 독립 리뷰·격리 앱 실측은 총괄에게 인계한다.
