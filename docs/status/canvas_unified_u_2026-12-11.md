@@ -12,13 +12,17 @@ touched_paths:
   - frontend/src/features/canvas/gpu/gpuScene.ts
   - frontend/src/features/canvas/movePreview.ts
   - frontend/src/lib/sceneEdges.ts
+  - frontend/src/lib/sceneDragSession.ts
   - frontend/src/lib/useSceneCardMove.ts
+  - frontend/src/lib/useSceneDragSession.ts
   - frontend/src/lib/useSceneGroupMove.ts
   - frontend/src/lib/useSceneViewport.ts
   - frontend/tests/gpuBoardFrame.test.tsx
+  - frontend/tests/canvasGestureHandles.test.tsx
   - frontend/tests/gpuBoardIntegration.test.tsx
   - frontend/tests/gpuScene.test.ts
   - frontend/tests/sceneEdgeGeometry.test.ts
+  - frontend/tests/sceneDragSession.test.ts
   - frontend/tests/sceneMinimapDrag.test.tsx
 ---
 
@@ -1950,3 +1954,32 @@ U17 2차 최종 자동 검증: 관련 **8파일 550통과·0실패**, 전체 **6
 남은 비용/위험: 전체 선 배열 순회와 끝점 겹침 합치기, 가벼운 카드 Map/배열 순회, 연결 버퍼 슬롯 비교, 실제 GL 쓰기·그리기는 남는다. 미니맵 경계가 바뀌는 이동에는 전체 배치 변경이 필요하다. 저장·Undo 알고리즘은 바꾸지 않았으며 데이터 경계 회귀는 통과했지만 독립 리뷰·브라우저 첫 프레임/네이티브 내보내기 실측은 미확인이다. 총괄은 같은 4배 8장 장면에서 rect 자기 시간, 선 꾸밈/그룹 계산, 미니맵 렌더, 놓친 프레임·최대 간격을 비교하고 scroll/resize/zoom 직후 놓기 및 표식 끈 11장면을 확인한다. ④의 초기 후속 렌더 발신자는 필요하면 React 상태 변경 추적으로 확인한다. 개선량은 아직 측정하지 않았다.
 
 프로젝트 문서에만 이 판단과 시험을 남긴다. 프로젝트 전용 좌표/표시 계약이라 기억·볼트에 복사하지 않는다.
+
+### U18 3차 — 독립 리뷰 낮음 반영 (2026-12-12)
+
+총괄이 전달한 Claude `01d9d4f3`의 PASS·낮음 5항목을 기준으로 구현했다. 시작은 `codex/gpu-u18` / `4644df06`, 작업 트리 깨끗함을 확인했다. 아래 근거와 시험은 이번 작업실에서 직접 확인했다. 이번 수정의 독립 재확인과 격리 앱 실측은 총괄에게 남긴다.
+
+| 지적 | 처리·이유·근거 |
+|---|---|
+| 1 닫힌 표시 잔류 | **고침.** `movePreview.ts:16–44`에서 마지막으로 표시한 문서 배열을 기억한다. close 이후 확정 배열·직전 배열 중 어느 쪽도 아닌 카드/그룹 배열이 반영되면 예고를 비운다. 이전 화면 및 카드/그룹 중 한쪽만 커밋된 경우는 기다려 놓기 첫 프레임의 연속성을 보존한다. 열린 끌기는 건드리지 않고 참조 비교만 한다. |
+| 2 씬 전환의 viewport 감시 누수 | **고침.** `sceneDragSession.ts:22,100`에 자원 해제 콜백을 두고 모든 teardown에서 정확히 한 번 호출한다. `useSceneDragSession.ts:30–41`을 통해 카드(`useSceneCardMove.ts:541`)·그룹(`useSceneGroupMove.ts:199`)의 viewport.dispose를 연결했다. 기존 cleanupDrag에서는 중복 해제를 뺐다. abort/dispose도 같은 길을 지나며 확정·취소·원격 반영의 문서 콜백은 바꾸지 않는다. GPU 부분 끌기만 이 콜백을 넘기므로 DOM/GPU만 켠 판의 상태·입력 경로는 그대로다. |
+| 3 포트 y 정렬 | **코드 변경 없이 기록·시험.** `sceneEdges.ts:1808–1822`는 inEdges/inEdgesLaned/outEdges의 순서나 index를 읽지 않고 길이로 m1/m2만 정한다. 위치 변화 시 움직인 끝점의 선은 이미 다시 계산한다. 상대 위아래를 넘긴 좌표와 세 목록 역순의 새 전체 기하를 비교해 같은 결과임을 확인했다(`sceneEdgeGeometry.test.ts:67`). 현재 그리기에는 재정렬이 불필요하므로 이동당 일을 추가하지 않았다. |
+| 4 접힌 그룹 브릿지 끝점 | **null 방어 고침, 변환 유지.** barOut/barIn(`SceneBoard.tsx:4085`) 자체는 원좌표지만, 실제 기본 edgeGeometry(`:4351–4353`)가 그 뒤 카드 끝점에 displayCardPoint를 적용한다. 투영도 같은 변환이므로 제거하면 오히려 점프한다. `:4922–4940`에서 사라진 상자·카드는 null, 끝점이 없으면 선을 생략하도록 바꿨다. 스포트라이트+접힌 그룹을 함께 둔 통합 시험에서 누름 전후·이동량·놓은 뒤 점이 같음을 확인했다(`gpuBoardIntegration.test.tsx:827`). |
+| 5 빠진 경계 시험 | **추가.** 원격 좌표/내용 교체 뒤 GPU 표시 및 놓기/Esc 결과를 DOM과 대조했다(`gpuBoardIntegration.test.tsx:844`). 그룹 이동 중 R 키로 materialize 후 중간 저장 좌표·계속 이동·놓기·Undo를 두 판에서 대조했다(`:871`). contentOffset 전체 이동의 키 정산·놓기 뒤 저장소 부분 이동으로 전환하여 이동량 이중 적용 없음·최종 좌표·Undo를 확인했다(`:897`). 두 표시 경로는 한 제스처에서 동시에 켜지지 않는 기존 계약을 유지했다. |
+
+새 시험은 17개다. 먼저 닫힌 저장소 방어 1개와 자원 정리 6개를 실패시켰다(**7실패·36건너뜀**), 구현 뒤 같은 명령에서 **7통과**했다. 자원 정리 단위 시험은 up/blur/Esc/abort/다음 누름/손을 뗀 mousemove를 다룬다. 실제 SceneBoard에서는 카드·그룹 각각 씬 전환/언마운트에서 해당 ResizeObserver의 disconnect 1회와 scroll/resize 리스너 제거를 확인한다. 나머지 3·4 지적은 기존 코드도 통과하는 반증 시험이며 실패 재현으로 기록하지 않는다. 2차의 30걸음 SceneBoard 렌더 0·레이아웃 읽기 0·정지 선 동일성·이동 상자만 색인 갱신 시험도 유지했다.
+
+검증 결과:
+
+| 검사 | 결과 |
+|---|---|
+| 관련 9파일 | 571통과·0실패 (언마운트 2개 추가 전; 추가분은 아래 전체에서 확인) |
+| 전체 vitest | **674파일 11,338통과·11건너뜀·0실패** |
+| build (`--configLoader native`) | 최초 타입 오류 3건: nullable 변수의 typeof가 초기 null로 좁혀짐. 명시적인 DocumentArrays 타입으로 수정 후 **exit 0**; 기존 큰 chunk 경고만 남음 |
+| lint:architecture / check_code_map | exit 0 / exit 0, 지도 누락 0·신규 코드 파일 0 |
+
+로그: `D:\ClaudeCode\work\gpu-u-tmp\u18\third-{related,full,build,build-fixed}.log`. 변경 11파일 CR 0·git diff --check 통과를 확인했다. graft 폴더가 없어 재생성 대상이 없고 DB·저장 형식·환경변수 변경도 없다.
+
+코드·시험 묶음(10파일): `frontend/src/components/scene/SceneBoard.tsx`, `frontend/src/features/canvas/movePreview.ts`, `frontend/src/lib/{sceneDragSession,useSceneDragSession,useSceneCardMove,useSceneGroupMove}.ts`, `frontend/tests/{canvasGestureHandles.test.tsx,gpuBoardIntegration.test.tsx,sceneDragSession.test.ts,sceneEdgeGeometry.test.ts}`. 메시지 제안: “GPU 끌기 종료의 감시 해제와 닫힌 표시 정리 보강”. 문서 묶음: 이 파일, 메시지 “U18 3차 리뷰 처리 근거와 경계 시험 기록”. Git 메타데이터는 쓰기 허용 범위 밖(`D:\ClaudeCode\MV-hub-S.git`)이므로 stage/커밋을 시도하지 않고 총괄에게 인계한다.
+
+남은 위험: 저장/Undo 알고리즘 변경은 없으며 기존 U18 데이터 경계 시험은 모두 통과했다. 표시 방어는 불변 배열 교체 계약에 기대므로 미래의 배열 제자리 변경까지 감지하지는 않는다. 3번의 순서가 미래에 포트 배치에 사용되면 그때 닿은 포트 재정렬이 필요하다. 실제 GL·브라우저의 프레임 시간은 이번에 재지 않았다. 총괄은 씬 전환 반복의 감시 수, 스포트라이트↔접힌 그룹의 끝점 연속성, 기존 4배 8장 끌기 지표를 재확인한다. 판단·근거는 이 프로젝트 문서에만 남기며 기억·볼트에는 복사하지 않는다.
