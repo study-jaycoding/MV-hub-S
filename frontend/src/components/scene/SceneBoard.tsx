@@ -3403,20 +3403,46 @@ export function SceneBoard({
   const nativeResultDrag: SceneNativeResultDrag | undefined = nativeResultAvailable && (!gpuView || unifiedView) ? {
       discard: () => { const discarded = discardDrag(); if (discarded && unifiedView) unified.cancel(); return discarded; },
       prepare: targets => {
-        const eligible = targets.filter(card => (card.kind === "generation" || card.kind === "comfy") && card.genId
-          && ownEntry(genDataRef.current, card.genId)?.assets?.some(asset => ["image", "video", "audio"].includes(asset.type)));
+        // 생성 카드는 카드가 보이는 파일 하나(Jay 12-11 — 썸네일로 지정된 것), 레퍼런스 카드는 담긴 레퍼런스
+        const isMedia = (type: string) => ["image", "video", "audio"].includes(type);
+        const generationAssets: { generation_id: string; file_path: string }[] = [];
+        const assets: { project: string; path: string }[] = [], urls: string[] = [], eligible: string[] = [];
+        for (const card of targets) {
+          if ((card.kind === "generation" || card.kind === "comfy") && card.genId) {
+            const shown = ownEntry(genDataRef.current, card.genId)?.assets?.find(asset => isMedia(asset.type));
+            if (!shown?.file_path) continue;
+            generationAssets.push({ generation_id: card.genId, file_path: shown.file_path });
+            eligible.push(card.id);
+          } else if (card.kind === "reference") {
+            let added = false;
+            for (const ref of card.refs ?? []) {
+              if (!isMedia(ref.type) || !ref.file_path) continue;
+              const [project, path] = ref.file_path.startsWith("asset:") ? ref.file_path.slice(6).split("|") : [];
+              if (project && path) assets.push({ project, path });
+              else if (ref.source_gen_id) generationAssets.push({ generation_id: ref.source_gen_id, file_path: ref.file_path });
+              else if (/^https?:\/\//.test(ref.file_path)) urls.push(ref.file_path);
+              else continue;
+              added = true;
+            }
+            if (added) eligible.push(card.id);
+          }
+        }
         if (!eligible.length) return null;
-        const generationIds = [...new Set(eligible.map(card => card.genId!))], key = JSON.stringify(generationIds);
+        // 같은 결과·어셋을 가리키는 카드가 여럿이어도 한 번만 — 100개 상한은 중복을 뺀 수로 센다(Codex 리뷰 1)
+        const unique = <T,>(list: T[], keyOf: (item: T) => string) => [...new Map(list.map(item => [keyOf(item), item])).values()];
+        generationAssets.splice(0, Infinity, ...unique(generationAssets, pick => `${pick.generation_id}\n${pick.file_path}`));
+        assets.splice(0, Infinity, ...unique(assets, item => `${item.project}\n${item.path}`));
+        urls.splice(0, Infinity, ...new Set(urls));
+        const key = JSON.stringify([generationAssets, assets, urls]);
         let drag = resultDragRef.current?.key === key && !resultDragRef.current.drag.cancelled ? resultDragRef.current.drag : null;
         if (!drag) {
           resultDragRef.current?.drag.cancel();
-          drag = prepareNativeGenerationDrag(generationIds, count => {
+          drag = prepareNativeGenerationDrag([], count => {
             setResultDragHint(previous => ({ ...previous, count }));
-          });
+          }, { generationAssets, assets, urls });
           resultDragRef.current = { key, drag };
         }
-        setResultDragHint({ ids: eligible.map(card => card.id), active: false,
-          count: drag.files ?? eligible.reduce((sum, card) => sum + (ownEntry(genDataRef.current, card.genId!)?.assets?.filter(asset => ["image", "video", "audio"].includes(asset.type)).length ?? 0), 0) });
+        setResultDragHint({ ids: eligible, active: false, count: drag.files ?? generationAssets.length + assets.length + urls.length });
         return drag;
       },
       hint: (ids, active) => setResultDragHint(previous => ({ ...previous, ids: ids.length ? previous.ids : [], active })),

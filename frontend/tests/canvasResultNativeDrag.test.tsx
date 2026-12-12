@@ -60,9 +60,12 @@ beforeEach(() => {
   fixture.supported = fixture.capable = true; fixture.flash.mockReset();
   finish = deferred();
   vi.spyOn(api, "nativeAssetDragCapabilities").mockImplementation(async () => ({ supported: fixture.capable }));
-  vi.spyOn(api, "nativeGenerationDrag").mockImplementation(async (ids, prepare) => prepare
-    ? { ready: true, files: ids.length, generation_ids: ids, items: ids.map(generation_id => ({ generation_id, files: 1, state: "ready" })) }
-    : finish.promise);
+  vi.spyOn(api, "nativeGenerationDrag").mockImplementation(async (ids, prepare, _time, _signal, options) => {
+    if (!prepare) return finish.promise;
+    const all = [...ids, ...(options?.generationAssets ?? []).map(pick => pick.generation_id)];
+    return { ready: true, files: all.length + (options?.assets?.length ?? 0) + (options?.urls?.length ?? 0), generation_ids: all,
+      items: all.map(generation_id => ({ generation_id, files: 1, state: "ready" })) };
+  });
   const data = Object.fromEntries(["g", "h", "old"].map(id => [id, { id, status: "completed", assets: [{ id: id + "-a", type: "image", file_path: "/media/a.png" }] }]));
   fixture.data = { genData: data, genDataRef: { current: data }, setGenData: noop, missingIds: new Set(), disabledIds: new Set(), refParents: {} };
   localStorage.clear(); sessionStorage.clear();
@@ -87,6 +90,8 @@ async function move(x: number, flush = true) {
 }
 async function up() { await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { clientX: 930, clientY: 130 })); }); }
 const executions = () => vi.mocked(api.nativeGenerationDrag).mock.calls.filter(([, prepare]) => !prepare);
+// 캔버스는 카드가 보이는 파일 하나를 고른 결과로 보낸다(Jay 12-11)
+const picked = (call: ReturnType<typeof executions>[number]) => (call[4]?.generationAssets ?? []).map(pick => pick.generation_id);
 
 it.each(["native", "body"])("하나의 판 %s도 Windows 끌기로 넘어가면 이동을 한 번 버리고 GPU 결과 표시를 쓴다", async route => {
   localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
@@ -158,7 +163,8 @@ it.each([false, true])("판 밖 전환은 좌표·선택을 복구하고 undo �
   expect(api.nativeGenerationDrag).toHaveBeenCalledTimes(1);
   expect(host.querySelector(".scene-result-drag-hint")).not.toBeNull();
   await move(913, !pending); if (pending) await up();
-  expect(executions()).toHaveLength(1); expect(executions()[0][0]).toEqual(["g"]);
+  expect(executions()).toHaveLength(1); expect(executions()[0][0]).toEqual([]);
+  expect(executions()[0][4]).toMatchObject({ generationAssets: [{ generation_id: "g", file_path: "/media/a.png" }] });
   expect(at()).toEqual(before); expect(isResultNativeDragActive()).toBe(true);
   expect(card().hasAttribute("data-result-export")).toBe(true);
   expect(host.querySelector(".scene-board")?.classList.contains("dragging")).toBe(false);
@@ -182,8 +188,24 @@ it("Comfy와 생성의 지금 genId만, 섞어 고른 글 카드는 빼고 준�
   await show([gen("c", "g", "comfy"), { ...gen("d", "h"), x: 400 }, { id: "text", kind: "text", text: "T", x: 600, y: 110 }]);
   await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })); });
   await grab(); await move(140); await move(940);
-  expect(executions()[0][0]).toEqual(["g", "h"]);
+  expect(picked(executions()[0])).toEqual(["g", "h"]);
   expect(host.querySelector(".scene-canvas")?.getAttribute("data-layer-move")).toBeNull();
+});
+
+it("생성 카드는 보이는 파일 하나만, 레퍼런스 카드는 어셋·결과 파일·주소로 나눠 보낸다", async () => {
+  fixture.data.genData.g.assets.push({ id: "g-b", type: "image", file_path: "/media/b.png" });
+  const reference = { id: "r", kind: "reference", x: 400, y: 110, refs: [
+    { file_path: "asset:P|refs/a.png", type: "image" },
+    { file_path: "https://cdn.invalid/from-result.png", type: "image", source_gen_id: "h" },
+    { file_path: "https://cdn.invalid/web.mp4", type: "video" },
+    { file_path: "asset-sync:" + "a".repeat(32), type: "image" },
+  ] };
+  await show([gen("c", "g"), reference]);
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })); });
+  await grab(); await move(140); await move(940);
+  expect(executions()[0][4]).toMatchObject({
+    generationAssets: [{ generation_id: "g", file_path: "/media/a.png" }, { generation_id: "h", file_path: "https://cdn.invalid/from-result.png" }],
+    assets: [{ project: "P", path: "refs/a.png" }], urls: ["https://cdn.invalid/web.mp4"] });
 });
 
 it("같은 창 판은 genlist·gen·Files 모두를 거절하고 다른 받는 곳은 막지 않는다", async () => {
@@ -235,6 +257,17 @@ it("씬을 떠나면 준비·실행 요청을 취소한다", async () => {
   sceneId += "-other"; await show(); expect(signal.aborted).toBe(true);
 });
 
+it("같은 파일을 가리키는 카드 여럿은 한 번만 보내고, 목록마다 100개 안이면 합이 넘어도 서버에 맡긴다", async () => {
+  const ref = (id: string, x: number) => ({ id, kind: "reference", x, y: 300, refs: [{ file_path: "asset:P|same.png", type: "image" }] });
+  await show([gen("c", "g"), { ...gen("d", "g"), x: 400 }, ref("r1", 110), ref("r2", 400)]);
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true })); });
+  await grab(); await move(140); await move(940);
+  expect(executions()[0][4]).toMatchObject({ generationAssets: [{ generation_id: "g", file_path: "/media/a.png" }], assets: [{ project: "P", path: "same.png" }] });
+  const many = prepareNativeGenerationDrag(Array.from({ length: 60 }, (_, i) => `g${i}`), undefined,
+    { urls: Array.from({ length: 60 }, (_, i) => `https://cdn.invalid/${i}.png`) });
+  expect(many.status).not.toBe("overLimit"); many.cancel();
+});
+
 it.each([false, true])("받는 중 안내 뒤 준비를 유지하고 같은 결과를 다시 끌 때 한 요청을 재사용한다 (ready=%s)", async readyBeforeRetry => {
   const prepare = deferred<{ ready: boolean; files: number }>();
   vi.mocked(api.nativeGenerationDrag).mockImplementation((_ids, preparing) => preparing ? prepare.promise : finish.promise);
@@ -247,7 +280,7 @@ it.each([false, true])("받는 중 안내 뒤 준비를 유지하고 같은 결�
   expect(api.nativeGenerationDrag).toHaveBeenCalledTimes(1);
   if (!readyBeforeRetry) await act(async () => { prepare.resolve({ ready: true, files: 1 }); });
   await move(940);
-  expect(executions()).toHaveLength(1); expect(executions()[0][0]).toEqual(["g"]);
+  expect(executions()).toHaveLength(1); expect(picked(executions()[0])).toEqual(["g"]);
 });
 
 it.each(["leave", "pause", "cancel", "account"])("받는 중 안내 뒤에도 %s는 남은 준비를 끊는다", async ending => {
