@@ -50,7 +50,7 @@ interface Props {
 }
 const noop = () => {};
 type TableProps = ComponentProps<typeof TableCard>;
-type TableActions = { select: (id: string, value: TableSelection) => void; edit: (id: string, action: TableAction) => boolean; register: TableProps["registerInput"] };
+type TableActions = { select: (id: string, value: TableSelection) => void; edit: (id: string, action: TableAction) => ReturnType<TableProps["onEdit"]>; register: TableProps["registerInput"] };
 const NoteTable = memo(function NoteTable({ card, selected, selection, onDrag, actions }: Pick<TableProps, "card" | "selected" | "selection" | "onDrag"> & { actions: RefObject<TableActions> }) {
   const onSelection = useCallback((value: TableSelection) => actions.current!.select(card.id, value), [actions, card.id]);
   const onEdit = useCallback((action: TableAction) => actions.current!.edit(card.id, action), [actions, card.id]);
@@ -137,7 +137,10 @@ export const GraphNotesLayer = memo(forwardRef<GraphNotesHandle, Props>(function
   };
   const tableActions = useRef<TableActions>(null!);
   tableActions.current = { select: (id, value) => { if (freshTable.current !== id) selectPart(value); },
-    edit: commitTable, register: fn => { tableFinish.current = fn; } };
+    edit: (id, action) => {
+      const changed = commitTable(id, action), current = state.current.data.items.find(item => item.id === id);
+      return current && !state.current.disabled && (changed || (action.type === "text" && current.table?.cells[action.row]?.[action.col] === action.text)) ? current : false;
+    }, register: fn => { tableFinish.current = fn; } };
   // 서식 막대 — 캔버스 styleMemo·styleHead·editSelectedTable 과 같은 검사(features/canvas/edits.ts)
   const styleNote = (id: string, style: HeadStyle & Pick<SceneCard, "hideAuthor">) => {
     const items = state.current.data.items, card = items.find(item => item.id === id);

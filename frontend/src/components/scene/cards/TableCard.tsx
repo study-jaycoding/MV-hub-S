@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { SceneTableRead, TableCellText } from "../../../shared/ui/SceneTableRead";
-import type { SceneCard } from "../../../lib/scenes";
+import { tableSnapshotSource, type SceneCard } from "../../../lib/scenes";
 import { cleanTableText, normalizeTableCard, selectTableCell, tableSelectionCells, tableCellStyle, tableMeasureSig, tableTextStyle, TABLE_CELL, type TableAction, type TableSelection } from "../../../lib/sceneTable";
 import { useSceneCardMeasure } from "../../../lib/useSceneCardMeasure";
 import type { TableDrag } from "../../../lib/useSceneTableResize";
@@ -40,13 +40,14 @@ export function TablePlacementPreview({ ghost, boardRef, cameraSource }: Pick<Sc
 
 export const TableCard = memo(function TableCard({ card, selected, selection, onSelection, onEdit, onDrag, onHeight, flushPending, registerInput }: {
   card: SceneCard; selected: boolean; selection: TableSelection | null;
-  onSelection: (value: TableSelection) => void; onEdit: (action: TableAction) => boolean;
+  onSelection: (value: TableSelection) => void; onEdit: (action: TableAction) => SceneCard | false;
   onDrag: (event: MouseEvent, cardId: string, drag: TableDrag) => void;
   onHeight: (id: string, height: number) => void; flushPending: () => void;
   registerInput: (finish: (() => void) | null) => void;
 }) {
   const safe = useMemo(() => normalizeTableCard(card), [card]), table = safe.table;
   const root = useRef<HTMLDivElement>(null), composing = useRef(false), draftRef = useRef("");
+  const ownTables = useRef(new WeakSet<NonNullable<SceneCard["table"]>>()), acceptedText = useRef("");
   const [draft, setDraft] = useState("");
   const active = selection?.cardId === card.id ? selection : null;
   const chosenCells = useMemo(() => new Set(tableSelectionCells(active).map(cell => `${cell.row}:${cell.col}`)), [active]);
@@ -66,11 +67,15 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     onSelection({ cardId: card.id, row: r, col: c, editing: false });
   };
   const finishRef = useRef(finish); finishRef.current = finish;
+  useLayoutEffect(() => { ownTables.current = new WeakSet(); }, [editing, card.id, r, c]);
   useLayoutEffect(() => {
     if (!editing) return;
+    // 자기 편집의 옛 객체가 돌아와도 초안을 되감지 않는다. 외부 변경은 글이 같아도 별도 객체다.
+    if (card.table && ownTables.current.has(tableSnapshotSource(card.table))) return;
     const text = table.cells[r]?.[c] ?? "";
-    draftRef.current = text; setDraft(text);
-  }, [editing, r, c, table.cells[r]?.[c]]);
+    if (composing.current && text === acceptedText.current) return;
+    acceptedText.current = text; draftRef.current = text; setDraft(text);
+  }, [editing, card.id, r, c, card.table, table.cells[r]?.[c]]);
   useLayoutEffect(() => {
     if (!editing) return;
     // 첫/끝 칸에서 Tab으로 제자리에 남아도 종료 손잡이를 다시 건다.
@@ -89,8 +94,9 @@ export const TableCard = memo(function TableCard({ card, selected, selection, on
     draftRef.current = value; setDraft(value);
     if (composing.current) return;
     const text = cleanTableText(value);
-    const accepted = text === table.cells[r]?.[c] || onEdit({ type: "text", row: r, col: c, text });
-    draftRef.current = accepted ? text : table.cells[r]?.[c] ?? ""; setDraft(draftRef.current);
+    const updated = onEdit({ type: "text", row: r, col: c, text });
+    if (updated && updated.table) { ownTables.current.add(tableSnapshotSource(updated.table)); acceptedText.current = text; }
+    draftRef.current = acceptedText.current; setDraft(draftRef.current);
   };
   const axis = (axis: "row" | "col", index: number, operation: "insert" | "delete") => { finishRef.current(); flushPending(); if (onEdit({ type: "axis", axis, operation, index })) choose({}); };
   return <SceneTableRead ref={root} table={table}

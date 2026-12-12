@@ -272,6 +272,10 @@ export interface Scene {
 // 계정×프로젝트 버킷 → 그 버킷의 씬 목록. 저장소 계층(sceneStore·sceneAbsorb)이 같은 모양을 쓴다.
 export type ScenesByProject = Record<string, Scene[]>;
 
+// 저장용 사본이 돌아와도 표 입력이 자기 편집을 알아본다. 출처는 직렬화·다른 창으로 보내지 않는다.
+const tableSnapshotSources = new WeakMap<SceneTable, SceneTable>();
+export const tableSnapshotSource = (table: SceneTable): SceneTable => tableSnapshotSources.get(table) ?? table;
+
 /** 그 편집의 저장 영수증. 합쳐진 다른 편집의 성공을 이 스냅샷의 성공으로 읽지 않는다. */
 export function writeSceneSnapshot(
   target: CanvasTarget,
@@ -281,6 +285,10 @@ export function writeSceneSnapshot(
   const { accountNamespace, sceneId } = target;
   if (accountNamespace !== getAccountNamespace()) return { queued: false, confirmed: Promise.resolve(false) };
   const value = frozen({ cards: snapshot.cards, edges: snapshot.edges, groups: snapshot.groups || [] });
+  value.cards.forEach((card, index) => {
+    const source = snapshot.cards[index].table;
+    if (card.table && source) tableSnapshotSources.set(card.table, tableSnapshotSource(source));
+  });
   const text = (snap: SceneSnap) => JSON.stringify(normalizeForUndo(snap));
   const expected = text(value);
   const result = confirmSceneWrite(() => write(sceneId, value));
