@@ -4609,18 +4609,25 @@ export function SceneBoard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuActive, gpuTemporaryDom, cardsSceneId, gpuAppearance, heightTick, gpuBuildContext, fill, refWorkspaceId, cardShape, cardScale]);
   /** 측정 결과 반영 — 최신 요청(같은 씬·카드가 있고 지문이 그대로)일 때만. 늦은 결과는 버린다. 저장은 하지 않는다(화면 크기 값만). */
-  const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[]) => {
+  const onGpuMeasured = (sceneId: string, results: GpuMeasureResult[], complete = true) => {
     if (sceneId !== cardsSceneId) return;
+    const heights = unifiedEnabled ? { ...heightsRef.current } : null, widths = unifiedEnabled ? { ...widthsRef.current } : null;
     for (const r of results) {
       const card = cardsById.get(r.id);
       if (!card || gpuMeasureSignature(card, gpuMeasureContext) !== r.sig) continue;
       gpuMeasurementsRef.current.values.set(r.id, r);
       measuredSigRef.current[r.id] = r.sig;
       if (!r.h) continue; // 0 은 못 잰 것 — 옛 크기를 둔다(지문은 적어 같은 카드를 다시 고르지 않는다)
-      if (heightsRef.current[r.id] !== r.h) heightsRef.current = { ...heightsRef.current, [r.id]: r.h };
-      if (gpuMeasuresWidth(card.kind) && widthsRef.current[r.id] !== r.w) widthsRef.current = { ...widthsRef.current, [r.id]: r.w };
+      if (heights) heights[r.id] = r.h;
+      else if (heightsRef.current[r.id] !== r.h) heightsRef.current = { ...heightsRef.current, [r.id]: r.h };
+      if (gpuMeasuresWidth(card.kind)) {
+        if (widths) widths[r.id] = r.w;
+        else if (widthsRef.current[r.id] !== r.w) widthsRef.current = { ...widthsRef.current, [r.id]: r.w };
+      }
     }
-    bumpHeights((n) => n + 1); // 남은 것만 다시 고르도록 한 번 다시 그린다(지문을 적었으니 같은 카드는 다시 안 고른다) — 칸이 묶음 8개마다 모아 부른다
+    if (heights && widths) { heightsRef.current = heights; widthsRef.current = widths; }
+    // 하나의 판은 중간 결과를 보존하되 전부 잰 뒤 한 번 그린다. 입력으로 중단되어도 완료한 지문은 다시 재지 않는다.
+    if (!unifiedEnabled || complete) bumpHeights((n) => n + 1);
   };
   /** GPU 단계의 읽기 동작 — 화면 좌표 아래 맨 앞 카드(그리는 쌓임과 같은 순서)의 크게 보기·정보. 덧판이 아직 안 떴거나 가려진 카드용. */
   /** 화면 좌표 아래 맨 앞 GPU 카드 — 그리는 쌓임 순서와 같다. covered = 그 카드보다 앞의 카드가 겹친다(덧판을 안 띄우는 카드) */
@@ -5854,7 +5861,7 @@ export function SceneBoard({
         </svg>}
       </div>
 
-      {gpuActive && <GpuMeasure sceneId={cardsSceneId} items={gpuMeasureItems} onMeasured={onGpuMeasured} />}
+      {gpuActive && <GpuMeasure flushMeasurement={flushSync} unified={unifiedEnabled} sceneId={cardsSceneId} items={gpuMeasureItems} onMeasured={onGpuMeasured} />}
       {/* 노드 설명 창 — 노드 안 요소의 설명(title)을 앱 모양 창으로(Jay 2026-10-30 B안) */}
       <NodeTip rootRef={scrollRef} within=".scene-card, .scene-tool-rail" />
       {/* Ctrl+K 로 프롬프트를 숨겼을 때 — 멀티선택 액션바를 캔버스 상단 중앙(씬 패널·미니맵과 같은 줄)에 얹는다. */}

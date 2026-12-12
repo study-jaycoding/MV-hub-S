@@ -559,6 +559,34 @@ it("hover는 장면을 다시 만들지 않고 View·Render 한 장의 입력 �
   expect(onChange).not.toHaveBeenCalled();
 });
 
+it("U11 unified keeps completed measurement progress without rebuilding the board every 32 cards", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1");
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const read = vi.fn((_id: string) => { clock += 1; return {}; });
+  const removeKind = registerBoardKind(defineBoardKind({ kind: probeKind, build: () => ({}), draw: () => {},
+    sources: () => [], appearance: () => null, measurement: () => "same", rules: () => ({}) }));
+  const removeMeasure = registerGpuMeasure({ kind: probeKind, create: card => ({ className: "probe", node: <span />, readExtra: () => read(card.id) }) });
+  const scene = sceneOf(Array.from({ length: 80 }, (_, i) => ({ ...textCard("p" + i, i * 200, 0), kind: probeKind })));
+  const tick = () => act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach(cb => cb(clock)); });
+  try {
+    await act(async () => root.render(<SceneBoard scene={scene} onChange={onChange} />));
+    fixture.builds.mockClear(); vi.mocked(patchGpuSceneCards).mockClear();
+    for (let i = 0; i < 50 && read.mock.calls.length < 40; i++) await tick();
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(40);
+    expect(fixture.builds).not.toHaveBeenCalled();
+    expect(patchGpuSceneCards).not.toHaveBeenCalled();
+    await key("Shift"); const paused = read.mock.calls.length;
+    await tick(); expect(read).toHaveBeenCalledTimes(paused);
+    await act(async () => { vi.advanceTimersByTime(1100); });
+    for (let i = 0; i < 60 && phase() !== "gpu"; i++) await tick();
+    expect(phase()).toBe("gpu");
+    for (let i = 0; i < 32; i++) expect(read.mock.calls.filter(([id]) => id === "p" + i)).toHaveLength(1);
+    expect(onChange).not.toHaveBeenCalled();
+  } finally { removeMeasure(); removeKind(); vi.useRealTimers(); }
+});
+
 it("측정 문맥 갱신·32장 결과 반영 뒤에도 같은 지문은 한 번만 재고 GPU 진입을 마친다", async () => {
   localStorage.setItem("mvhub.canvas.gpuBoard", "1");
   const read = vi.fn(() => ({}));

@@ -37,7 +37,7 @@ function* readRow(row: HTMLElement, table: SceneTable, r: number, origin: DOMRec
   }
 }
 
-function TableMeasurement({ table: input, onResult }: { table: SceneTable; onResult: (result: BoardMeasurement) => void }) {
+function TableMeasurement({ table: input, onResult, schedule }: { table: SceneTable; onResult: (result: BoardMeasurement) => void; schedule?: (job: () => void) => () => void }) {
   // 바깥 key는 씬·id·측정 지문이다. 같은 값으로 부모가 다시 그려져도 진행 중인 행을 되감지 않는다.
   const [table] = useState(input);
   const element = useRef<HTMLDivElement>(null), done = useRef(onResult);
@@ -49,22 +49,27 @@ function TableMeasurement({ table: input, onResult }: { table: SceneTable; onRes
     const origin = el.getBoundingClientRect(), height = Math.max(table.rows[row], rowEl.getBoundingClientRect().height);
     const a = result.current, startLength = a.runs.length;
     const iterator = readRow(rowEl, table, row, origin, a.height, a.runs);
-    let raf = 0, completed = false;
+    let raf = 0, completed = false, cancel: (() => void) | undefined;
     const step = () => {
       const start = performance.now();
       while (!iterator.next().done) {
+        if (schedule) { cancel = schedule(step); return; }
         if (performance.now() - start >= 4) { raf = requestAnimationFrame(step); return; }
       }
       completed = true;
       a.heights.push(height); a.height += height;
-      if (row + 1 < table.rows.length) raf = requestAnimationFrame(() => setRow(row + 1));
+      if (row + 1 < table.rows.length) {
+        if (schedule) setRow(row + 1);
+        else raf = requestAnimationFrame(() => setRow(row + 1));
+      }
       else done.current({ w: table.cols.reduce((sum, width) => sum + width, 0), h: a.height,
         extra: { rowHeights: a.heights, textRuns: a.runs } });
     };
-    // 노드를 붙이는 프레임과 Range 읽는 프레임도 나눈다.
-    raf = requestAnimationFrame(step);
-    return () => { cancelAnimationFrame(raf); if (!completed) a.runs.length = startLength; };
-  }, [row, table]);
+    // 하나의 판은 카드와 같은 4ms 예산에서 행/글자 사이에 양보한다. 옛 판은 배치/읽기 프레임을 나눈다.
+    if (schedule) cancel = schedule(step);
+    else raf = requestAnimationFrame(step);
+    return () => { cancelAnimationFrame(raf); cancel?.(); if (!completed) a.runs.length = startLength; };
+  }, [row, table, schedule]);
   return <SceneTableRead ref={element} table={table}><SceneTableRow table={table} row={row} /></SceneTableRead>;
 }
 
@@ -73,7 +78,7 @@ export const tableMeasure: GpuMeasureModule = {
   create(card) {
     const { table, w } = normalizeTableCard(card);
     return { className: "scene-card-table", width: w, node: null,
-      renderMeasurement: onResult => <TableMeasurement table={table} onResult={onResult} />,
+      renderMeasurement: (onResult, schedule) => <TableMeasurement table={table} onResult={onResult} schedule={schedule} />,
 
     };
   },
