@@ -57,6 +57,19 @@ it("U18 2차: 이동 알림을 프레임당 한 번 합치고 정지 상자 JSX�
   runFrames(); expect(host.querySelector<HTMLElement>(".scene-minimap-card")!.style.left).toBe(before);
 });
 
+it("U18 4차: preview 없는 미니맵 배치 변경은 WeakMap을 만들지 않는다", () => {
+  const created = vi.fn(), NativeWeakMap = WeakMap;
+  vi.stubGlobal("WeakMap", class extends NativeWeakMap { constructor() { super(); created(); } });
+  const ref = <T,>(current: T) => ({ current }) as MutableRefObject<T>;
+  const props = { selected: new Set<string>(), scrollRef: ref<HTMLDivElement>(null!), panRef: ref({ x: 0, y: 0 }), zoomRef: ref(1),
+    updateRef: ref<(() => void) | null>(null), onNavigate };
+  for (const x of [0, 200]) act(() => root.render(<SceneMinimap {...props}
+    boxes={[{ id: "a", kind: "text", x, y: 0, w: 100, h: 100 }]}
+    bounds={{ minX: 0, minY: 0, maxX: 1000 + x, maxY: 1000 }} />));
+  expect(host.querySelectorAll(".scene-minimap-card")).toHaveLength(1);
+  expect(created).not.toHaveBeenCalled();
+});
+
 it("놓으면 그 자리로 한 번 확정한다", () => {
   mouse("mousedown", map(), { clientX: 10, clientY: 10 });
   mouse("mousemove", window, { clientX: 40, clientY: 30, buttons: 1 });

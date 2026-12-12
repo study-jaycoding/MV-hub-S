@@ -302,18 +302,21 @@ export function SceneMinimap({
   };
 
   // 카메라 감시·탐색 핸들러는 매 렌더 최신으로 두고, 같은 배치의 카드/선 JSX만 재사용한다.
-  const movePlacements = useMemo(() => new WeakMap<object, { left: number; top: number; width: number; height: number }>(), [wMinX, wMinY, scale, offX, offY]);
-  const moveNodes = useMemo(() => new WeakMap<object, ReactNode>(), [movePlacements, selected]);
+  const movePlacements = useMemo(() => movePreview ? new WeakMap<object, { left: number; top: number; width: number; height: number }>() : null, [movePreview, wMinX, wMinY, scale, offX, offY]);
+  const moveNodes = useMemo(() => movePreview ? new WeakMap<object, ReactNode>() : null, [movePreview, movePlacements, selected]);
   const content = useMemo(() => {
     // 카드·그룹 → 미니맵 칸(테두리 안쪽 px)
-    const place = (b: { x: number; y: number; w: number; h: number }) => {
-      const old = movePreview && movePlacements.get(b);
+    const placement = (b: { x: number; y: number; w: number; h: number }) => ({
+      left: (b.x - wMinX) * scale + offX, top: (b.y - wMinY) * scale + offY,
+      width: Math.max(2, b.w * scale), height: Math.max(2, b.h * scale),
+    });
+    const place = movePlacements ? (b: Parameters<typeof placement>[0]) => {
+      const old = movePlacements.get(b);
       if (old) return old;
-      const at = { left: (b.x - wMinX) * scale + offX, top: (b.y - wMinY) * scale + offY,
-        width: Math.max(2, b.w * scale), height: Math.max(2, b.h * scale) };
-      if (movePreview) movePlacements.set(b, at);
+      const at = placement(b);
+      movePlacements.set(b, at);
       return at;
-    };
+    } : placement;
     const byId = new Map(boxes.map((b) => [b.id, place(b)] as const));
     const r = (v: number) => Math.round(v * 10) / 10;
     let links = "";
@@ -337,34 +340,38 @@ export function SceneMinimap({
       </svg>
     );
 
+    const cardNode = (b: MinimapBox) => {
+      if (b.stroke) return null; // 그리기는 위 선 그림에
+      const { left, top, width, height } = place(b);
+      const short = Math.min(width, height);
+      // 짝수 크기라야 칸 가운데서 반 픽셀 치우치지 않는다
+      const iconSize = Math.min(MM_ICON_MAX, Math.floor(short / 2) * 2);
+      return (
+        <div
+          key={b.id}
+          className={
+            "scene-minimap-card k-" + b.kind + (selected.has(b.id) ? " sel" : "") + (short < MM_TINY ? " tiny" : "")
+          }
+          style={{ left, top, width, height }}
+        >
+          {short >= MM_ICON_MIN && <SceneNodeIcon kind={b.kind} size={iconSize} stroke={iconSize <= 10 ? 3 : 2.6} />}
+        </div>
+      );
+    };
+    const renderCard = moveNodes ? (b: MinimapBox) => {
+      const cached = moveNodes.get(b);
+      if (cached) return cached;
+      const node = cardNode(b);
+      moveNodes.set(b, node);
+      return node;
+    } : cardNode;
     return <>
       {groups.map((g) => (
         <div key={"g" + g.id} className={"scene-minimap-group" + (g.collapsed ? " bar" : "")}
           style={{ ...place(g), ...(g.color ? { "--gc": g.color } : null) } as CSSProperties} />
       ))}
       {lines}
-      {boxes.map((b) => {
-        if (b.stroke) return null; // 그리기는 위 선 그림에
-        const cached = movePreview && moveNodes.get(b);
-        if (cached) return cached;
-        const { left, top, width, height } = place(b);
-        const short = Math.min(width, height);
-        // 짝수 크기라야 칸 가운데서 반 픽셀 치우치지 않는다
-        const iconSize = Math.min(MM_ICON_MAX, Math.floor(short / 2) * 2);
-        const node = (
-          <div
-            key={b.id}
-            className={
-              "scene-minimap-card k-" + b.kind + (selected.has(b.id) ? " sel" : "") + (short < MM_TINY ? " tiny" : "")
-            }
-            style={{ left, top, width, height }}
-          >
-            {short >= MM_ICON_MIN && <SceneNodeIcon kind={b.kind} size={iconSize} stroke={iconSize <= 10 ? 3 : 2.6} />}
-          </div>
-        );
-        if (movePreview) moveNodes.set(b, node);
-        return node;
-      })}
+      {boxes.map(renderCard)}
     </>;
   }, [boxes, edges, groups, selected, wMinX, wMinY, scale, offX, offY, clipW, clipH, movePreview, movePlacements, moveNodes]);
 

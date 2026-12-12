@@ -145,7 +145,10 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
         return { ...group, rect };
       });
       const result = { cards: changedCards ? cards : cardsRef.current, groups: changedGroups ? groups : groupsRef.current, changed: changedCards || changedGroups };
-      if (write) { writeCards(result.cards); writeGroups(result.groups); }
+      if (write) {
+        if (changedCards) writeCards(result.cards);
+        if (changedGroups) writeGroups(result.groups);
+      }
       return result;
     };
     const reassignGroups = (frames: readonly CanvasGroupFrame[], ejected: ReadonlySet<string>, cards = cardsRef.current, groups = groupsRef.current) => {
@@ -180,14 +183,14 @@ export function createCanvasGestures(options: GestureOptions): CanvasGestures {
         let geometryChanged = false;
         for (const [id, point] of Object.entries(geometry.positions ?? {})) {
           if (origins[id] && finitePoint(point)) {
-            geometryChanged ||= positions[id].x !== point.x || positions[id].y !== point.y;
+            if (preview) geometryChanged ||= positions[id].x !== point.x || positions[id].y !== point.y;
             positions[id] = { x: point.x, y: point.y };
           }
         }
         for (const [id, rect] of Object.entries(geometry.rects ?? {})) {
           const original = originalRects.get(id);
           if (original && finitePoint(rect)) {
-            geometryChanged ||= rects[id].x !== rect.x || rects[id].y !== rect.y;
+            if (preview) geometryChanged ||= rects[id].x !== rect.x || rects[id].y !== rect.y;
             rects[id] = { ...original, x: rect.x, y: rect.y };
           }
         }

@@ -31,8 +31,15 @@ import { parseComfyWorkflow } from "../src/lib/comfyWorkflow";
 import { driveTextParams } from "../src/lib/sceneComfyInputs";
 
 const fixture = vi.hoisted(() => ({ data: null as unknown as SceneGenDataApi, models: [] as number[], probe: 1, hold: null as null | "preparing" | "probing", mounts: 0,
-  moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
+  acknowledge: vi.fn(), moveWrites: vi.fn(), groupMoveWrites: vi.fn(), renders: 0, builds: vi.fn(), uploads: vi.fn(), preview: vi.fn(),
   props: null as null | GpuBoardProps, boxes: [] as readonly UnifiedBox[], hit: null as null | ((x: number, y: number) => UnifiedHit | null) }));
+vi.mock("../src/features/canvas/movePreview", async original => {
+  const real = await original<typeof import("../src/features/canvas/movePreview")>();
+  return { ...real, createMovePreview: () => {
+    const store = real.createMovePreview();
+    return { ...store, acknowledge: (...args: Parameters<typeof store.acknowledge>) => { fixture.acknowledge(); store.acknowledge(...args); } };
+  } };
+});
 vi.mock("../src/features/canvas/gestures", async original => {
   const real = await original<typeof import("../src/features/canvas/gestures")>();
   return { ...real, createCanvasGestures: (options: Parameters<typeof real.createCanvasGestures>[0]) => real.createCanvasGestures({ ...options,
@@ -917,6 +924,17 @@ it("U18 3차: contentOffset 전체 이동 뒤 저장소 부분 이동은 좌표�
   expect(fixture.props!.moveDrawing!.getSnapshot()).toBeNull();
   await key("z", { ctrlKey: true }); await flush();
   expect(fixture.props!.positions!.get("a")).toEqual({ x: 110, y: 66 });
+});
+
+it.each(["drag", "resize"])("U18 4차: 편집 모드 %s 렌더는 예고 acknowledge를 부르지 않는다", async operation => {
+  fixture.acknowledge.mockClear();
+  await show(cards3, "dom-no-preview"); await flush();
+  const target = host.querySelector<HTMLElement>(operation === "drag" ? '[data-id="a"]' : '[data-id="a"] .scene-resize')!;
+  await bodyEvent(target, "pointerdown"); await bodyEvent(target, "mousedown");
+  for (const clientX of [50, 70, 90]) { await bodyEvent(window, "mousemove", { clientX, clientY: 80 }); await flush(); }
+  await bodyEvent(window, "mouseup", { clientX: 90, clientY: 80 }); await flush();
+  expect(onChange).toHaveBeenCalled();
+  expect(fixture.acknowledge).not.toHaveBeenCalled();
 });
 
 it.each(["off", "context-lost"])("U18: GPU 끌기 중 %s 복귀는 마지막 위치를 한 번 확정하고 늦은 움직임을 버린다", async failure => {

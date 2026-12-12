@@ -4077,7 +4077,8 @@ export function SceneBoard({
   // 그룹 이름표·틀 줌 보정은 화면 안 것만 — 보드의 카드를 전부 끄는 동안은 캔버스 층만 밀어(lib/useSceneCardMove 의 빠른 길) 렌더·카메라 알림 없이
   //  화면 밖 그룹이 끌려 들어오므로 그동안은 전부 맞춘다(연결선 컬링 edgeCullRect 와 같은 기준 — Codex 리뷰).
   //  상자·편집 그룹은 렌더 값을 넘긴다 — 휠마다 이름표 DOM 을 읽지 않게(12-02 프로파일: 화면 맞춤 배율에서 휠 한 칸 실제 CPU 2~4ms)
-  const groupShieldEls = useRef(new Map<string, HTMLDivElement>());
+  const groupShieldEls = useRef<Map<string, HTMLDivElement> | null>(null);
+  if (unifiedView && !groupShieldEls.current) groupShieldEls.current = new Map();
   const groupLabelBoxes = useMemo(() => new Map(groupViews.map((v) => [v.g.id, v.g.collapsed ? v.bar : v.frame] as const)), [groupViews]);
   const { labels: groupLabelEls, frames: groupFrameEls } = useSceneGroupLabelScale(canvasRef, cameraSource, groups.length > 0,
     draggingIds.length > 0 && layerMoveRef.current !== null, groupLabelBoxes, editingGroupId, unifiedView ? moveGroupBoxes : undefined);
@@ -4517,11 +4518,11 @@ export function SceneBoard({
       : <HeadCard mode="read" card={card} />,
   };
   const [gpuOverlayId, setGpuOverlayId] = useState<string | null>(null);
-  const connectionStyles = useMemo(() => ({
+  const connectionStyles = useMemo(() => unifiedView ? ({
     edges: new WeakMap<object, { line: { id?: string; d: string; cls: string }; dots: { x: number; y: number; cls: string; on: boolean }[]; lit: boolean }>(),
     paths: new WeakMap<object, { id?: string; d: string; cls: string }>(),
     dim: new WeakMap<object, { x: number; y: number; cls: string; on: boolean }>(),
-  }), [edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId, unifiedEnabled]);
+  }) : null, [edgeRoles, refCardEdgeIds, genRefEdgeIds, selected, spot, pendingKey, cutKey, unifiedView, tempWire?.edgeId, unifiedEnabled]);
   const makeGpuConnections = (edgeGeometry: EdgeGeometry, traceGeometry: ReturnType<typeof buildWireTraceGeometry>) => {
     if (!gpuActive) return { lines: [], dots: [] };
     const lines: { id?: string; d: string; cls: string }[] = [];
@@ -4535,7 +4536,7 @@ export function SceneBoard({
     };
     const litDots = new Set<string>(); // 스포트라이트 — 양 끝이 다 맞는 카드인 선이 닿은 끝 점만 그대로
     for (const e of edgeGeometry.edges) {
-      let part = unifiedView ? connectionStyles.edges.get(e) : undefined;
+      let part = connectionStyles?.edges.get(e);
       if (!part) {
         const role = edgeRoles.get(e.id);
         const active = selected.has(e.from) || selected.has(e.to);
@@ -4546,19 +4547,19 @@ export function SceneBoard({
             : refCardEdgeIds.has(e.id) || genRefEdgeIds.has(e.id) || role === "ref" ? " ref" : ""
           : " idle");
         part = { line, dots: [{ x: e.x1, y: e.y1, cls, on: active }, { x: e.x2, y: e.y2, cls, on: active }], lit: !rest };
-        if (unifiedView) connectionStyles.edges.set(e, part);
+        connectionStyles?.edges.set(e, part);
       }
       lines.push(part.line);
       for (const dot of part.dots) { putDot(dot); if (part.lit) litDots.add(dot.x + "," + dot.y); }
     }
     if (spot) for (const [key, dot] of dots) if (!litDots.has(key)) {
-      let dim = unifiedView ? connectionStyles.dim.get(dot) : undefined;
-      if (!dim) { dim = { ...dot, cls: dot.cls + " spot-rest" }; if (unifiedView) connectionStyles.dim.set(dot, dim); }
+      let dim = connectionStyles?.dim.get(dot);
+      if (!dim) { dim = { ...dot, cls: dot.cls + " spot-rest" }; connectionStyles?.dim.set(dot, dim); }
       dots.set(key, dim);
     }
     const path = (item: { id: string; d: string }, prefix: string, cls: () => string) => {
-      let line = unifiedView ? connectionStyles.paths.get(item) : undefined;
-      if (!line) { line = { ...(unifiedEnabled ? { id: prefix + item.id } : {}), d: item.d, cls: cls() }; if (unifiedView) connectionStyles.paths.set(item, line); }
+      let line = connectionStyles?.paths.get(item);
+      if (!line) { line = { ...(unifiedEnabled ? { id: prefix + item.id } : {}), d: item.d, cls: cls() }; connectionStyles?.paths.set(item, line); }
       lines.push(line);
     };
     for (const t of traceGeometry) path(t, "trace:", () => "scene-edge trace");
@@ -4901,7 +4902,7 @@ export function SceneBoard({
     return boxes;
   }, [unifiedBaseBoxes, gpuPositions, cardsById]);
   const moveCache = useRef<{ snapshot: MovePreviewSnapshot; context: object; display: MoveDisplay; edges: EdgeGeometry; connections: ReturnType<typeof buildGpuConnections> } | null>(null);
-  const baseGroupViews = new Map(groupViews.map(view => [view.g.id, view]));
+  const baseGroupViews = useMemo(() => unifiedView ? new Map(groupViews.map(view => [view.g.id, view])) : null, [unifiedView, groupViews]);
   const moveContext = {}; // render-time changes invalidate the projection; pointer moves do not render this component.
   moveProjection.current = () => {
     const snapshot = canvasSession.movePreview.getSnapshot();
@@ -4914,7 +4915,7 @@ export function SceneBoard({
     }
     const movingGroups = groups.map(group => snapshot.rects[group.id] ? { ...group, rect: snapshot.rects[group.id] } : group);
     const views = movingGroups.flatMap(group => {
-      const base = baseGroupViews.get(group.id);
+      const base = baseGroupViews?.get(group.id);
       return base && !snapshot.rects[group.id] && !group.cardIds.some(id => snapshot.positions[id] || snapshot.ejected.has(id))
         ? [base] : deriveGroupViews([group], movingCards, card => ({ w: widthOf(card), h: heightOf(card) }), snapshot.ejected);
     });
@@ -4987,7 +4988,7 @@ export function SceneBoard({
         const label = groupLabelEls.current.get(id), frame = groupFrameEls.current.get(id);
         if (label) { label.style.left = box.x + "px"; label.style.top = box.y + "px"; }
         if (frame) { frame.style.left = box.x + "px"; frame.style.top = box.y + "px"; frame.style.width = box.w + "px"; frame.style.height = box.h + "px"; }
-        const shield = groupShieldEls.current.get(id);
+        const shield = groupShieldEls.current?.get(id);
         if (shield) { shield.style.left = box.x + "px"; shield.style.top = box.y + "px"; shield.style.width = box.w + "px"; shield.style.height = box.h + "px"; }
       }
     };
@@ -4996,7 +4997,10 @@ export function SceneBoard({
   });
   useLayoutEffect(() => {
     // Resource failure/flag-off ends the held GPU gesture before the DOM fallback paints.
-    if (!unifiedView && gpuBodyMoveRef.current && canvasSession.movePreview.getSnapshot()) settleDrag();
+    if (!unifiedView) {
+      if (!canvasSession.movePreview.getSnapshot()) return;
+      if (gpuBodyMoveRef.current) settleDrag();
+    }
     canvasSession.movePreview.acknowledge(cards, groups);
   });
   const unifiedOrderCards = unifiedView ? gpuAppearance.visible : visibleCards;
@@ -5825,7 +5829,7 @@ export function SceneBoard({
                   </span>
                 )}
               </div>
-            {(!gpuView || unifiedView) && g.locked && <div ref={element => { if (element) groupShieldEls.current.set(g.id, element); else groupShieldEls.current.delete(g.id); }} className="scene-group-lock-shield" data-locked-group={g.id}
+            {(!gpuView || unifiedView) && g.locked && <div ref={unifiedView ? element => { if (element) groupShieldEls.current?.set(g.id, element); else groupShieldEls.current?.delete(g.id); } : undefined} className="scene-group-lock-shield" data-locked-group={g.id}
               style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
               onMouseDown={e => { if (e.button === 0) { e.preventDefault(); e.stopPropagation(); selectLockedGroup(e, g.id); } }}
               onClick={e => e.stopPropagation()} onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}
