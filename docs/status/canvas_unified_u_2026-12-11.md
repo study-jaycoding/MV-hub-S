@@ -5,7 +5,21 @@ status: 검증 중
 updated: 2026-12-12
 touched_paths:
   - frontend/src/components/scene/SceneBoard.tsx
+  - frontend/src/components/scene/SceneMinimap.tsx
+  - frontend/src/features/canvas/api.ts
+  - frontend/src/features/canvas/gestures.ts
+  - frontend/src/features/canvas/movePreview.ts
+  - frontend/src/features/canvas/useCanvasSession.ts
+  - frontend/src/features/canvas/gpu/GpuBoard.tsx
+  - frontend/src/lib/useSceneCardMove.ts
+  - frontend/src/lib/useSceneGroupMove.ts
+  - frontend/src/lib/useSceneGroupLabelScale.ts
+  - frontend/src/lib/useUnifiedBoard.ts
+  - frontend/tests/canvasGestureHandles.test.tsx
+  - frontend/tests/canvasResultNativeDrag.test.tsx
+  - frontend/tests/gpuBoardFrame.test.tsx
   - frontend/tests/gpuBoardIntegration.test.tsx
+  - docs/CODE_MAP.md
   - docs/status/canvas_unified_u_2026-12-11.md
 ---
 
@@ -1869,3 +1883,48 @@ U17 최종 자동 검증: 관련 **14파일 553통과·0실패**, 전체 **674�
 프로젝트 문서: 1차의 잘못된 실측 적용 가정과 수정 근거를 이 절에 보존한다. 기억/볼트: 프로젝트 전용 내용이라 복사하지 않는다.
 
 U17 2차 최종 자동 검증: 관련 **8파일 550통과·0실패**, 전체 **674파일 11,294통과·11건너뜀·0실패**. build(native/타입 검사 포함)·lint:architecture·check_code_map exit 0. 기존 큰 chunk 경고와 jsdom 미구현/의도한 오류 출력 외 실패 없음. 변경 3파일 CR 0·git diff --check 통과. 새 코드 파일/DB/환경변수 변경 없음, graft 폴더 없음. stage/커밋·브라우저/격리 앱 실행 없음. 독립 리뷰와 실제 개선 판정은 총괄에게 인계한다.
+
+## U18 — GPU 끌기의 표시 좌표와 문서 확정 분리
+
+2026-12-12, 기준 `codex/gpu-u18` / `1524d367`, 시작 작업 트리 깨끗함. Jay가 승인한 design_u18.md의 마지막 「Codex 설계 확정」을 구현했다. U17 1·2차의 GPU 진입 자격은 유지한다. 이번 구현의 독립 리뷰·실측은 아직 수행하지 않았다.
+
+### 원인·확정 설계와 구현 판단
+
+- 기존 `useSceneCardMove.ts`의 previewMove → `gestures.ts`의 apply → writeCards가 매 걸음 문서를 새 배열로 썼다. U17 2차로 DOM 승격은 사라져도 SceneBoard 전체 렌더는 남았다. 수정 전 새 30걸음 시험은 카드 쓰기 기대 0/실제 30으로 실패했다. 총괄의 4배 렌더 1,329ms·SceneBoard 1,072ms는 상대 실측이며 여기서 다시 재지 않았다.
+- 새 모듈은 `features/canvas/movePreview.ts` 하나다. 세션별 저장소에 제스처 토큰·절대 표시 좌표·그룹 틀·이탈 집합을 둔다. 카드/그룹 몸통 끌기 중 문서 쓰기는 0이며, 최종 좌표·그룹 재배정·연결 레퍼런스 정리를 계산한 뒤 카드/그룹 배열을 각각 한 번 반영한다. 실제로 바뀌지 않은 배열은 쓰지 않는다. Undo/저장 구현과 저장 형식은 그대로다.
+- `useCanvasSession`의 계정+씬+열림 세대에 저장소를 묶는다. 원격 내용은 보존하고 살아 있으며 잠기지 않은 대상에 마지막 절대 좌표를 덮는다. 삭제된 카드를 복원하지 않는다. Esc·GPU pointercancel·외부 내보내기는 이동 취소, blur·놓침·다음 누름은 기존 확정 규칙이다. 중간 저장은 기존 layerMoveRef.settle을 통해 표시 좌표를 문서화하므로 **일반 30걸음 0회 조건은 명시적 중간 저장/외부 변경이 없는 구간**이다.
+- 확정 직후 표시를 지우지 않는다. 해당 토큰과 최종 카드/그룹 배열이 React layout에서 확인될 때 지운다. 이전 문서 배열이나 이전 제스처의 늦은 알림은 새 표시를 지우지 않는다. GPU 설정 끔/자원 손실은 마지막 표시 위치를 한 번 확정하고 끌기를 종료한 뒤 DOM으로 복귀하도록 정했다. 진행 중 경로를 갈아타며 좌표를 이중 적용하는 위험을 피한다.
+- SceneBoard의 기준 자료로 표시 기하를 계산해 GpuBoard의 부분 위치/선/그룹 쓰기, 두 판정 색인, 겹침 자료, 그룹 틀·잡기 영역·이름표·잠금 덮개와 열린 미니맵에 공급한다. 미니맵 자체만 구독 렌더하며 닫혀 있으면 렌더하지 않는다. 선 곡선 재사용용 이전 객체는 spread 사본이 아니라 buildGpuConnections의 원래 반환 객체로 보관한다(기존 WeakMap 캐시 키 유지).
+- 최종 검토에서 모델/아틀라스 갱신이 문서의 옛 위치를 읽는 경계를 추가로 발견했다. 새 시험은 x=0 표시 중 x=10000 문서 위치를 renderer에 넘겨 실패했다. applyScene·가시성·모델 색인 갱신에도 같은 표시 좌표를 공급해 통과시켰다. 줌/외부 내용 변경 중 자원 갱신이 옛 위치로 되튀는 것을 막는다.
+- 전체 이동의 contentOffset은 그대로이며 새 부분 이동과 겹쳐 적용하지 않는다. 표식 끔·GPU만 켬·DOM 끌기에는 표시 저장소를 전달하지 않아 기존 매 걸음 문서 쓰기와 입력 경로를 유지한다. nativeResultDrag의 공통 내보내기 함수 본문도 바꾸지 않았다.
+
+### 확정 시험 10항목과 추가 회귀
+
+| 항목 | 시험·막는 위험 |
+|---|---|
+| 1장/8장/그룹 머리 30걸음 | canvasGestureHandles·gpuBoardIntegration: 문서 쓰기 0, 놓기 각 1회. 혼합 8장/그룹 머리는 시작 상태 설정 이후 이동당 SceneBoard 렌더 0·DOM 0 확인 |
+| DOM/GPU 최종 좌표·소속·저장·Undo/Redo | 실제 useSceneHistory 손잡이 시험과 혼합 8장 통합 비교. 확정 한 단계와 취소 후 다른 편집 보존 |
+| 원점 복귀·스냅·이탈·줌 뒤 정지 놓기 | 손잡이의 원점 복귀 비교, 기존 U2 통합 body/group wheel-stop·이탈 회귀. cardsRef 대신 표시 위치로 스냅 비교 |
+| 카드·포트·선·그룹·이름표·미니맵 | 그룹 머리 통합 DOM 비교, 실제 GpuBoard 구독의 위치·선·그룹 쓰기, 기존 공통 기하/포트 시험 |
+| Esc/pointercancel·blur/놓침/다음 누름·내보내기 | 혼합 8장을 메모로 잡는 기존 drop/Escape 시험에 blur/pointercancel/다음 누름 추가. canvasResultNativeDrag에 부분 GPU 몸통 취소→외부 내보내기 추가 |
+| 원격 내용/위치·삭제·잠금 | 손잡이 finish/cancel을 기존 DOM 결과와 비교. 삭제 카드 부활·원격 내용 유실 방지 |
+| 중간 저장·씬/계정 전환·GPU 복귀 | 중간 저장 뒤 다른 편집과 Esc, 실제 SceneBoard의 씬/계정 전환과 늦은 mouseup, 설정 끔/context-lost 마지막 위치 확정 |
+| 확정 전후 표시 연속성 | 토큰·배열 일치 때만 acknowledge, 이전 알림 무시. 모델/아틀라스 재동기화도 표시 위치 사용 |
+| 부분/전체 이동·전체 업로드 0 | gpuBoardFrame 30번 알림 중 setScene·sync·bake·upload·색인 전체 생성 0, 통합 모델/업로드 0 및 기존 전체 이동 회귀 |
+| 표식 끔·GPU만 켬·DOM 끌기 | 기존 기대값 유지, 전체 프런트 회귀. GPU 자격/저장 형식 변경 없음 |
+
+추가로 겹치지 않는 차가운 단일 글 카드의 drag/click/double-click 편집 결과를 DOM과 비교했다. 통합 시험은 GPU 준비/그리기 부품을 모사하며 WebGL 픽셀·실제 브라우저 첫 프레임 검증은 아니다. 시작/종료 상태를 설정하는 상수 횟수의 부모 렌더는 남는다. 매 걸음 문서 상태 갱신과 부모 렌더를 제거한 것이지 조작 전체 렌더 0이라는 뜻은 아니다.
+
+### 검증·인계
+
+- 관련 12파일 662통과·0실패 후 경계 시험 3개를 보강했다. 최종 관련 **12파일 665통과·0실패**, 전체 **674파일 11,315통과·11건너뜀·0실패**. 기준 11,294개에서 21개 증가했다. `npm.cmd run build -- --configLoader native`(타입 검사 포함)·`npm.cmd run lint:architecture`·`python tools/check_code_map.py` 모두 exit 0. 코드 지도: 없는 경로 0/미기재 코드 0. 변경/신규 17파일 CR 0, git diff --check 통과. 기존 큰 chunk 경고·jsdom 미구현·의도한 chunk 404 출력 외 실패 없음. graft 폴더가 없어 색인 재빌드는 적용하지 않는다. DB/환경변수/백그라운드 작업 변경 없음.
+- 로그는 `D:\ClaudeCode\work\gpu-u-tmp\u18\`의 full-test.log·build.log·frame-test.log다. TEMP/TMP/TMPDIR를 같은 쓰기 허용 임시 루트로 지정했다. Vite 개발 서버·브라우저·격리 앱·공유 서버 실행 없음, 의존성 설치/삭제 없음.
+- 코드·시험 묶음: 이 문서 touched_paths의 frontend 15파일(신규 movePreview.ts 포함). 제안 메시지: “하나의 판 GPU 끌기 예고를 문서 상태에서 분리하고 확정만 한 번 반영”. 문서 묶음: 이 기록과 docs/CODE_MAP.md. 제안 메시지: “U18 표시 좌표 계약과 경계 시험·실측 인계 기록”. Git 메타데이터 `D:\ClaudeCode\MV-hub-S.git\worktrees\gpu-u`가 쓰기 허용 범위 밖이므로 stage/커밋은 시도하지 않고 총괄에게 인계한다.
+
+### 남은 위험·총괄 실측
+
+- 데이터 우선 리뷰: 원격 반영→rebase→취소, 명시적 중간 저장, 씬/계정 세대, GPU 실패 시 마지막 확정, 문서 배열 확인 전후 전환. 자동 시험은 통과했지만 실제 창 인계·네이티브 탐색기 끌기·첫 화면 픽셀은 총괄 확인 대상이다.
+- 매 움직임에 대상 위치/그룹 계산, 가벼운 카드 Map/상자 배열 순회, 전체 선 목록의 캐시 비교는 남는다. 바뀐 선의 곡선·버퍼 부분 쓰기, 색인 이동과 열린 미니맵 렌더, GPU 그리기도 남는다. 현재 씬 복제·Undo 예약·저장 비용은 이번에 수정하지 않았다.
+- 같은 2,000장 혼합 8장 장면의 1배/4배를 재측정한다: gpuBody=1, 새 DOM=0, 이동 구간 sceneBuilds/sceneUploads=0, 시작 설정 뒤 SceneBoard 이동당 렌더=0, 30걸음 문서 쓰기=0/놓기 카드·그룹 각 최대1. 누름/움직임/놓음의 긴 프레임을 나눠 기준과 비교한다. 개선 폭은 추정하지 않으며 실제 수치는 총괄이 판정한다.
+- 함께 확인: 단일 글 클릭/두 번 누름, 메모 혼합 8장 취소/blur/다음 누름, 그룹 틀·선·선택 테두리·미니맵·줌 뒤 정지 놓기, GPU 설정 끔, 표식 끈 11장면. 독립 리뷰와 실측 결과 없이 dev 통합 통과를 주장하지 않는다.
+- 프로젝트 문서: 이 절에 승인·판단·시험 근거를 보존한다. 기억/볼트: 프로젝트 전용 계약이므로 별도 복사하지 않는다.
