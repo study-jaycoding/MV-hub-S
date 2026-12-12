@@ -609,3 +609,22 @@ describe("보드에서 — useSceneHistory + 실제 씬 저장 영수증(writeSc
     board.unmount();
   });
 });
+
+it("U14 fingerprints only the reserved clone after its receipt succeeds", async () => {
+  const { persist, undo } = await pageLoad();
+  const fingerprint = vi.spyOn(undo, "snapFingerprint");
+  const h = structuredClone(history()), later = deferred();
+  persist.scheduleUndoCheckpoint("s1", h, 1, later.receipt);
+  expect(fingerprint).not.toHaveBeenCalled();
+  h.lastCommit.cards[0].x = 999;
+  h.undo[0].cards[0].x = 888;
+  later.resolve(true);
+  await until(() => fake.puts.length === 1);
+  expect(fake.puts[0].history.lastCommit.cards[0].x).toBe(50);
+  expect(fake.puts[0].history.undo[0].cards[0].x).toBe(0);
+  expect(fake.puts[0].snapFp).toBe(undo.snapFingerprint(snap(...AFTER)));
+  fingerprint.mockClear();
+  persist.scheduleUndoCheckpoint("s1", history(), 2, { confirmed: Promise.resolve(false) });
+  await settle();
+  expect(fingerprint).not.toHaveBeenCalled();
+});

@@ -1617,19 +1617,21 @@ export function SceneBoard({
 
   // 카드 실제 높이 측정 → 연결선 끝점(세로 중앙)을 정확히. offsetHeight 는 scale 영향 없는 레이아웃 높이.
   // 카드 구성(개수·레퍼런스 수)이 바뀔 때만 측정 — 단순 위치 이동(드래그)엔 재측정하지 않는다.
-  const structSig = cards
-    .map(
-      (c) =>
-        c.id +
-        ":" +
-        c.kind +
-        ":" +
-        (c.refs?.length || 0) +
+  // 카드 객체는 편집 때 교체된다. 외부 크기 문맥이 바뀌면 측정 지문 캐시도 비운다.
+  const structParts = useMemo(() => new WeakMap<SceneCard, string>(), [cardShape, cardScale, genData, heightTick]);
+  const structSig = useMemo(() => cards.map(c => {
+    const cached = structParts.get(c);
+    if (cached !== undefined) return cached;
+    const value = c.id + ":" + c.kind + ":" + (c.refs?.length || 0) +
         // head 는 글씨 내용·크기·글꼴·굵기·기울임·배경(여백)이 바뀌면 박스 크기도 달라지므로 재측정 트리거에 포함.
         // 레퍼런스는 보기 창 틀(Layout · Card size · 잰 비율)이 바뀌어도 다시 잰다(Jay 12-10)
-        ((c.kind === "memo" || c.kind === "table" || c.kind === "reference") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : ""),
-    )
-    .join("|");
+        ((c.kind === "memo" || c.kind === "table" || c.kind === "reference") ? ":" + measureSig(c) : c.kind === "head" ? ":" + (c.text || "") + ":" + (c.fontSize || 0) + ":" + c.fontFamily + ":" + c.bold + ":" + c.italic + ":" + (c.bg || "") : "");
+    structParts.set(c, value);
+    return value;
+    // measureSig의 외부 입력은 위 structParts 의존값으로 갱신한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }).join("|"), [cards, structParts]);
+
   useLayoutEffect(() => {
     let changed = false;
     const nextH: Record<string, number> = {};
@@ -3749,10 +3751,10 @@ export function SceneBoard({
   const cardById = (id: string) => cardsById.get(id);
   // INPUT·OUTPUT 하나만 골랐을 때 그 무선 짝 — 빨간 화살표·화면 밖 꼬리표(Jay 2026-10-29). 고른 동안만, 그리기만 한다.
   const wireTrace = selected.size === 1 ? wireTracePairs([...selected][0], cards, cardsById) : [];
-  // 출력을 아직 못 푸는 INPUT — 그 선은 미리 이은 선(회색 점선, 아무것도 전하지 않음)으로 그린다
-  const pendingInputs = new Set(
-    cards.filter((c) => c.kind === "input" && !resolveInputSourceId(c.id, cardsById, edges)).map((c) => c.id),
-  );
+  // 출력을 아직 못 푸는 INPUT — 같은 카드/연결이면 다시 풀지 않는다.
+  const pendingInputs = useMemo(() => new Set([...cardsById.values()]
+    .filter(c => c.kind === "input" && !resolveInputSourceId(c.id, cardsById, edges)).map(c => c.id)),
+  [cardsById, edges]);
 
   // 상류 comfy 가 'running' 인 생성카드 집합 — 어느 버튼(생성카드 Generate / comfy 노드 실행)으로 돌리든
   //  컨피가 도는 동안 그 다운스트림 생성카드가 '생성중(회색)'으로 보이게 comfy 상태에서 파생한다.
@@ -3821,19 +3823,28 @@ export function SceneBoard({
   useEffect(() => () => onSelCmpRef.current?.(null), []);
 
   // ── 미니맵(네비게이터)용 박스·바운즈 — 카드가 바뀔 때만 재계산 ──
-  const mmBoxes = useMemo(
-    () =>
-      cards.map((c): MinimapBox => {
-        const box: MinimapBox = { id: c.id, ...cardRect(c), kind: c.kind };
-        // 그리기는 실제 선으로(Jay 12-03 ⑫ C — 전엔 선이 차지하는 네모 전체를 칠했다). 손상된 선은 칸으로 남긴다
-        if (c.kind === "stroke") {
-          try { box.stroke = { path: strokeGeometry(c).path, color: normalizeStrokeCard(c).color }; } catch { /* 칸으로 */ }
-        }
-        return box;
-      }),
-    // heightTick: 레퍼런스 카드 높이 측정 후에도 bounds 가 정확하게 갱신되도록.
-    [cards, heightTick],
-  );
+  const mmBoxCache = useMemo(() => new WeakMap<SceneCard, MinimapBox>(), [heightTick, cardShape, cardScale, genData]);
+  const previousMmBoxes = useRef<MinimapBox[]>([]);
+  const mmBoxes = useMemo(() => {
+    const next = cards.map((c, i): MinimapBox => {
+      const cached = mmBoxCache.get(c);
+      if (cached) return cached;
+      let box: MinimapBox = { id: c.id, ...cardRect(c), kind: c.kind };
+      if (c.kind === "stroke") {
+        try { box.stroke = { path: strokeGeometry(c).path, color: normalizeStrokeCard(c).color }; } catch { /* 칸으로 */ }
+      }
+      const old = previousMmBoxes.current[i];
+      if (old && old.id === box.id && old.kind === box.kind && old.x === box.x && old.y === box.y
+        && old.w === box.w && old.h === box.h && old.stroke?.path === box.stroke?.path && old.stroke?.color === box.stroke?.color) box = old;
+      mmBoxCache.set(c, box);
+      return box;
+    });
+    if (next.length === previousMmBoxes.current.length && next.every((box, i) => box === previousMmBoxes.current[i])) return previousMmBoxes.current;
+    previousMmBoxes.current = next;
+    return next;
+    // cardRect의 크기 문맥은 mmBoxCache가 무효화한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards, mmBoxCache]);
   // ★그래프 파생값 memo — 셀렉션/마퀴 드래그(selected 만 변경) 중엔 cards/edges/groups 가
   //  안 바뀌므로 아래 Set/Map·분류·정렬을 매 프레임 재계산하지 않는다(드래그 렌더 비용 절감).
   // grayOn: 비활성(회색) 카드 숨김 — 그 카드와 연결선을 렌더에서 제외(상태는 유지).
@@ -4026,10 +4037,16 @@ export function SceneBoard({
     [groupViews],
   );
   // 미니맵 그룹 상자 — 판의 상자 자리·색, 접힌 그룹은 막대(Jay 12-04 ⑰ A). 접힌 그룹의 멤버는 판처럼 미니맵에서도 뺀다
-  const mmGroups = useMemo(
-    () => groupViews.map(({ g, frame, bar }) => ({ id: g.id, ...(g.collapsed ? bar : frame), color: g.color, collapsed: !!g.collapsed })),
-    [groupViews],
-  );
+  const previousMmGroups = useRef<NonNullable<React.ComponentProps<typeof SceneMinimap>["groups"]>>([]);
+  const mmGroups = useMemo(() => {
+    const next = groupViews.map(({ g, frame, bar }) => ({ id: g.id, ...(g.collapsed ? bar : frame), color: g.color, collapsed: !!g.collapsed }));
+    if (next.length === previousMmGroups.current.length && next.every((g, i) => {
+      const old = previousMmGroups.current[i];
+      return g.id === old.id && g.x === old.x && g.y === old.y && g.w === old.w && g.h === old.h && g.color === old.color && g.collapsed === old.collapsed;
+    })) return previousMmGroups.current;
+    previousMmGroups.current = next;
+    return next;
+  }, [groupViews]);
   const mmShown = useMemo(
     () => (collapsedMemberOf.size ? mmBoxes.filter((b) => !collapsedMemberOf.has(b.id)) : mmBoxes),
     [mmBoxes, collapsedMemberOf],
@@ -4615,7 +4632,7 @@ export function SceneBoard({
     const model = patchable ? patchGpuSceneCards(previous.model, input, changed, ordered.map(card => card.id)) : buildGpuScene(input);
     gpuSelectionModel.current = { basis: gpuModelBasis, input, model, measurements: new Map(gpuMeasurementsRef.current.values), versions: derivedVersions, visibleOrder: visibleCards.map(card => card.id) };
     return model;
-    // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 렌더마다 새 Set 이라 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
+    // 모든 판정 자료를 넣는다 — pendingInputs·edgesToCut 은 Set 참조가 아닌 내용 글자로, 서버 판정·어셋 버전·방금 생성은 저장소 판 번호로
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpuModelBasis, gpuBuildContext, selected, gpuResizeId]);
   if (gpuModel) gpuResizeModel.current = { sceneId: cardsSceneId, model: gpuModel };

@@ -246,3 +246,18 @@ it("판 미니맵 칸·보는 영역 CSS — 회색 상자 + 종류 색 테두�
   expect(css).toContain("border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 1px; box-shadow: 0 0 0 240px rgba(8, 9, 10, 0.5);");
   expect(css).not.toContain("border: 1.5px solid var(--accent); background: rgba(var(--accent-rgb), 0.12)"); // 라임 상자는 없앴다
 });
+
+it("U14 stable map props avoid visiting every box; new callbacks and selection stay live", () => {
+  const read = vi.fn(() => 240), nav = vi.fn();
+  const boxes = Array.from({ length: 2000 }, (_, i) => ({ id: String(i), kind: "text" as const, x: i * 300, y: 0, get w() { return read(); }, h: 100 }));
+  const props = { boxes, edges: [], groups: [], bounds: { minX: 0, minY: 0, maxX: 600000, maxY: 100 }, selected: new Set<string>(),
+    scrollRef: ref(board()), panRef: ref({ x: 0, y: 0 }), zoomRef: ref(1), updateRef: ref<(() => void) | null>(null),
+    onNavigate: nav, zoom: spies() };
+  act(() => root.render(<SceneMinimap {...props} />)); read.mockClear();
+  act(() => root.render(<SceneMinimap {...props} />)); expect(read).not.toHaveBeenCalled();
+  const nextFit = vi.fn();
+  act(() => root.render(<SceneMinimap {...props} selected={new Set(["1"])} zoom={{ ...props.zoom, onFit: nextFit }} />));
+  expect(host.querySelectorAll(".scene-minimap-card.sel")).toHaveLength(1);
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="화면 맞춤"]')!.click());
+  expect(nextFit).toHaveBeenCalledTimes(1); expect(props.zoom.onFit).not.toHaveBeenCalled();
+});

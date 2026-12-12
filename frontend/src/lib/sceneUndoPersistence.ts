@@ -300,7 +300,6 @@ interface Reservation {
   sceneId: string;
   deleteGeneration: number;
   historyRevision: number;
-  snapFp: string;
   history: SceneHistory;
   receipt: SceneWriteReceipt;
 }
@@ -317,7 +316,6 @@ export function scheduleUndoCheckpoint(sceneId: string, history: SceneHistory, h
   const reservation: Reservation = {
     account, sceneId, historyRevision, receipt,
     deleteGeneration: generations.get(key) ?? 0, // 부팅 때 그 계정의 세대를 모두 읽어 둔다(readUndoSlots) — 기록에 없는 씬은 0
-    snapFp: snapFingerprint(history.lastCommit),
     history: structuredClone({ undo: history.undo, redo: history.redo, lastCommit: history.lastCommit }), // 공유 객체는 복제 안에서도 공유(크기 그대로)
   };
   const lane = lanes.get(key);
@@ -345,10 +343,12 @@ async function write(reservation: Reservation): Promise<void> {
   const live = () => account === getAccountNamespace() && (generations.get(key) ?? 0) === deleteGeneration;
   try {
     if (!(await (reservation.receipt.settled ?? reservation.receipt.confirmed)) || !live()) return;
-    if (savedSceneFingerprint(sceneId) !== reservation.snapFp) return; // 그 뒤 편집이 또 저장됐다 — 대기 중인 더 새 예약이 쓴다
+    // 예약 때 복제한 모습을 쓴다. 영수증 실패/새 예약으로 폐기된 기록은 지문 문자열도 만들지 않는다.
+    const snapFp = snapFingerprint(reservation.history.lastCommit);
+    if (savedSceneFingerprint(sceneId) !== snapFp) return; // 그 뒤 편집이 또 저장됐다 — 대기 중인 더 새 예약이 쓴다
     const slot: UndoSlot = {
       key: slotKey(account, sceneId), writerId, account, sceneId, deleteGeneration,
-      historyRevision: reservation.historyRevision, snapFp: reservation.snapFp, history: reservation.history,
+      historyRevision: reservation.historyRevision, snapFp, history: reservation.history,
       savedAt: Date.now(), size: 0,
     };
     slot.size = logicalSize(slot);

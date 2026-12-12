@@ -581,3 +581,26 @@ it("이름 저장이 거절된 뒤 같은 카드를 눌러도 실패한 이름�
   act(() => renameInput().blur()); click(host.querySelector('[data-canvas-id="New"] .canvas-list-preview')!);
   expect(props.onOpen).not.toHaveBeenCalled(); expect(renameInput()).not.toBeNull();
 });
+
+it("U14 content-only commits keep the preview but update names/counts and geometry changes", () => {
+  const build = vi.spyOn(sceneKeep, "buildSceneNodePreview");
+  props.scenes = [{ ...scene("A"), cards: [scene("A").cards[0], { ...scene("B").cards[0], x: 400 }],
+    edges: [{ id: "e", from: "c-A", to: "c-B" }] }];
+  draw(); expect(build).toHaveBeenCalled(); build.mockClear();
+  const preview = host.querySelector(".canvas-list-minimap")!.innerHTML;
+  props.scenes = props.scenes.map(s => ({ ...s, name: "renamed", cards: s.cards.map(c => ({ ...c, text: "new text" })) }));
+  draw(); expect(build).not.toHaveBeenCalled();
+  expect(host.querySelector(".canvas-list-minimap")!.innerHTML).toBe(preview);
+  expect(host.textContent).toContain("renamed");
+  props.scenes = props.scenes.map(s => ({ ...s, cards: s.cards.map((c, i) => i ? c : { ...c, w: 350 }) }));
+  draw(); expect(build).toHaveBeenCalledTimes(1); build.mockClear();
+  expect(host.querySelector(".canvas-list-minimap")!.innerHTML).not.toBe(preview);
+  props.scenes = props.scenes.map(s => ({ ...s, edges: [] }));
+  draw(); expect(build).toHaveBeenCalledTimes(1); build.mockClear();
+  expect(host.querySelector(".canvas-list-minimap .link")).toBeNull();
+  props.scenes = props.scenes.map(s => ({ ...s, cards: [...s.cards].reverse() }));
+  draw(); expect(build).toHaveBeenCalledTimes(1); build.mockClear();
+  props.scenes = props.scenes.map(s => ({ ...s, cards: [...s.cards, scene("C").cards[0]] }));
+  draw(); expect(build).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('.canvas-list-stat[title="노드"] b')!.textContent).toBe("3");
+});

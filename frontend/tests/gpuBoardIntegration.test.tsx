@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as minimapModule from "../src/components/scene/SceneMinimap";
 // GPU 보기 모드를 실제 SceneBoard 로 본다(docs/status/캔버스_GPU판설계_2026-11-11.md 계약 off·mode·readonly·data·transition).
 //  jsdom 에는 WebGL 이 없어 GPU 판 칸(GpuBoard)만 가짜로 바꾼다 — 준비 끝·켤 때 검사를 바로 알려 보기 모드(gpu)로 들어간다.
 //  모드 관리(useGpuBoardMode)·편집 막기·세션 실행점·덧판은 진짜다.
@@ -2566,4 +2567,28 @@ it("U13 a table-only commit reuses graph maps and forwards one-card GPU work", a
   // A real graph content change must still invalidate the maps.
   await show(changed.map(card => card.id === "s" ? { ...card, setCfg: { folder: "synthetic" } } : card), "u13-table", { edges }); await flush();
   expect(vi.mocked(buildEdgeGeometry).mock.calls.at(-1)![0].inEdges).not.toBe(graph.inEdges);
+});
+
+it.each([false, true])("U14 content-only commits preserve minimap geometry in both boards (%s)", async unified => {
+  if (unified) { localStorage.setItem("mvhub.canvas.gpuBoard", "1"); localStorage.setItem("mvhub.canvas.unifiedBoard", "1"); }
+  const minimap = vi.spyOn(minimapModule, "SceneMinimap");
+  const cards: SceneCard[] = [
+    { ...textCard("t", 0, 0), kind: "table", table: { rows: [36], cols: [100], cells: [["before"]] } },
+    textCard("text", 400, 0),
+  ];
+  const groups = [{ id: "g", name: "synthetic", cardIds: ["t", "text"] }];
+  await show(cards, "u14", { groups }); await flush();
+  if (unified) { await atlasReady(); await flush(); }
+  const before = minimap.mock.calls.at(-1)![0];
+  await show(cards, "u14", { groups }); await flush();
+  expect(minimap.mock.calls.at(-1)![0].boxes).toBe(before.boxes);
+  const next = cards.map(c => c.id === "t" ? { ...c, table: { ...c.table!, cells: [["new"]] } } : c);
+  await show(next, "u14", { groups }); await flush();
+  const after = minimap.mock.calls.at(-1)![0];
+  expect(after.boxes).toBe(before.boxes); expect(after.groups).toBe(before.groups); expect(after.bounds).toBe(before.bounds);
+  const resize = next.map(c => c.id === "t" ? { ...c, table: { ...c.table!, cols: [240] } } : c);
+  await show(resize, "u14", { groups }); await flush();
+  const resized = minimap.mock.calls.at(-1)![0];
+  expect(resized.boxes[0].w).toBeGreaterThan(after.boxes[0].w);
+  expect(resized.boxes[1]).toBe(after.boxes[1]);
 });
